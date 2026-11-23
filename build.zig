@@ -59,6 +59,17 @@ pub fn build(b: *std.Build) void {
     const engine = b.addLibrary(.{ .name = "klytotech", .root_module = engine_mod });
     b.installArtifact(engine);
 
+    // ---- benchmarks: bench/bench_<name>.c ----
+    const bench_step = b.step("bench", "Run benchmarks (use -Doptimize=ReleaseFast)");
+    inline for (.{"ecs"}) |name| {
+        const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+        mod.addIncludePath(b.path("include"));
+        mod.addCSourceFiles(.{ .files = &.{"bench/bench_" ++ name ++ ".c"}, .flags = cflags });
+        mod.linkLibrary(engine);
+        const exe = b.addExecutable(.{ .name = "bench_" ++ name, .root_module = mod });
+        bench_step.dependOn(&b.addRunArtifact(exe).step);
+    }
+
     // ---- tests: tests/test_<suite>.c, one executable per suite ----
     const test_step = b.step("test", "Run all test suites");
     const test_bins_step = b.step("test-bins", "Build test suites without running them");

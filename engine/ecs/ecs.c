@@ -537,9 +537,9 @@ void ecs_delete_now(KlyEcs *ecs, KlyEntity e) {
         kly_vec_free(&uses);
         r = &ecs->records.data[idx];
     }
-    for (uint32_t c = 0; c < ecs->components.len; ++c) {
-        ComponentInfo *ci = &ecs->components.data[c];
-        if (ci->registered && ci->sparse && sparse_get(ci->sparse, e)) ecs_remove_now(ecs, e, c);
+    for (uint32_t i = 0; i < ecs->sparse_ids.len; ++i) {
+        uint32_t c = ecs->sparse_ids.data[i];
+        if (sparse_get(ecs->components.data[c].sparse, e)) ecs_remove_now(ecs, e, c);
     }
     r = &ecs->records.data[idx];
     Table *t = &ecs->tables.data[r->table];
@@ -738,9 +738,9 @@ void kly_entity_each_id(const KlyEcs *ecs, KlyEntity e, KlyIdVisitor fn, void *u
     if (!r) return;
     const Table *t = &ecs->tables.data[r->table];
     for (uint32_t i = 0; i < t->id_count; ++i) fn(t->ids[i], user);
-    for (uint32_t c = 0; c < ecs->components.len; ++c) {
-        const ComponentInfo *ci = &ecs->components.data[c];
-        if (ci->registered && ci->sparse && sparse_get(ci->sparse, e)) fn(c, user);
+    for (uint32_t i = 0; i < ecs->sparse_ids.len; ++i) {
+        uint32_t c = ecs->sparse_ids.data[i];
+        if (sparse_get(ecs->components.data[c].sparse, e)) fn(c, user);
     }
 }
 
@@ -857,6 +857,7 @@ KlyId kly_component_register(KlyEcs *ecs, const KlyComponentDesc *desc) {
     if ((desc->flags & KLY_COMPONENT_SPARSE) && !ci->sparse) {
         ci->sparse = KLY_NEW(Sparse);
         ci->sparse->type = new_type;
+        kly_vec_push(&ecs->sparse_ids, id);
     }
     if (was_component && old_type->layout_hash != new_type->layout_hash) migrate_component(ecs, id, new_type);
     else if (was_component) {
@@ -929,6 +930,7 @@ void kly_ecs_destroy(KlyEcs *ecs) {
     for (uint32_t c = 0; c < ecs->components.len; ++c)
         if (ecs->components.data[c].sparse) sparse_free(ecs, ecs->components.data[c].sparse);
     kly_vec_free(&ecs->components);
+    kly_vec_free(&ecs->sparse_ids);
     for (uint32_t i = 0; i < ecs->queries.len; ++i) {
         kly_vec_free(&ecs->queries.data[i]->matched);
         kly_free(ecs->queries.data[i]);
@@ -979,9 +981,9 @@ uint64_t kly_ecs_state_hash(KlyEcs *ecs) {
             }
         }
         KlyEntity e = ((uint64_t)r->generation << 32) | idx;
-        for (uint32_t c = 0; c < ecs->components.len; ++c) {
+        for (uint32_t si = 0; si < ecs->sparse_ids.len; ++si) {
+            uint32_t c = ecs->sparse_ids.data[si];
             const ComponentInfo *ci = &ecs->components.data[c];
-            if (!ci->registered || !ci->sparse) continue;
             void *p = sparse_get(ci->sparse, e);
             if (!p) continue;
             h = kly_hash_combine(h, c);

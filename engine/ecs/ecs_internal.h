@@ -105,6 +105,7 @@ struct KlyEcs {
     KlyJobSystem *jobs;
     bool editor;
     KlyVec(ComponentInfo) components; /* indexed by type id */
+    U32Vec sparse_ids;      /* components stored in sparse sets, registration order */
     KlyVec(Table) tables;
     KlyMap table_by_hash;   /* hash -> first table index */
     KlyVec(Record) records; /* indexed by entity index; [0] unused */
