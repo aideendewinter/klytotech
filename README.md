@@ -32,3 +32,4 @@ zig build test --cache-dir ~/.cache/klytotech-zig
 | `engine/<module>/` | Module implementation |
 | `tests/` | Test suites (`test_<suite>.c`) and the test harness |
 | `tools/` | Developer scripts |
+| `docs/` | `design.md` (specification), `conventions.md` (how the code is written) |

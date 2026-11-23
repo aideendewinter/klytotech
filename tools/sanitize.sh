@@ -12,9 +12,14 @@ out="${KLY_SANITIZE_OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/klytotech-sanitize}"
 mkdir -p "$out"
 filter="${1:-}"
 
-# Engine sources: the same lists build.zig compiles.
-mapfile -t srcs < <(grep -oE '"engine/[^"]+\.c"' "$root/build.zig" | tr -d '"')
-mapfile -t suites < <(sed -n '/^const test_suites/,/^};/p' "$root/build.zig" | grep -oE '"[a-z0-9_]+"' | tr -d '"')
+# Engine sources and suites: the same lists build.zig reads (module.zig files
+# that build.zig imports).
+mapfile -t mods < <(grep -oE '@import\("engine/[a-z0-9_]+/module.zig"\)' "$root/build.zig" | grep -oE 'engine/[a-z0-9_]+/module.zig')
+srcs=(); suites=()
+for m in "${mods[@]}"; do
+    mapfile -t -O "${#srcs[@]}" srcs < <(grep -oE '"engine/[^"]+\.(c|cpp)"' "$root/$m" | tr -d '"' | grep '\.c$')
+    mapfile -t -O "${#suites[@]}" suites < <(grep -E '^pub const tests' "$root/$m" | grep -oE '"[a-z0-9_]+"' | tr -d '"')
+done
 
 flags=(-std=c17 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined
        -fno-sanitize-recover=undefined -ffp-contract=off -D_DEFAULT_SOURCE -D_GNU_SOURCE

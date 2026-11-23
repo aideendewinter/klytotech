@@ -1,0 +1,763 @@
+# Klytotech Engine — Design Document
+
+Nov 23, 2026 · Ada Graves
+
+## Overview
+
+Klytotech is a 3D game engine written in C, built around **zones in a world** rather than scenes. The editor runs the same runtime as the game. Its standout features are seamless zone streaming with baked LODs, portals that work across zones and worlds, and scripted shifts between parallel worlds.
+
+**Goals**
+
+- One continuous world made of zones of one or more cells. Only the active zone and its linked neighbours are loaded in full; everything else visible is a baked LOD.
+- Procedural generation designed in from v0: rule-based 3D tilemaps solved with wave function collapse, and seeded zone generators that regenerate in the background.
+- Building as easy as Townscaper or Tiny Glade, indoors and out, with automatic batching and mesh merging.
+- Portals as a first-class feature: rendering, traversal, physics and streaming all aware of them.
+- A living world: save profiles that store only what changed, and NPC agents that keep their schedules while offscreen, with behavior fully in designers' hands.
+- Deterministic engine systems; only designers introduce randomness.
+- An editor that always makes the active zone and its boundaries obvious, with crash-isolated play mode, a node graph framework and an extensions interface.
+- Hot-reloadable gameplay code, with editor support driven by reflected types.
+- Every graphics option available to scripts, so games can offer it to players.
+
+**Non-goals for v1**
+
+- Consoles, mobile and web.
+- Networking and multiplayer.
+- Visual scripting.
+- D3D12 and Metal backends. The RHI is designed so they can be added later.
+
+**Platforms:** Windows and Linux first-class, macOS through MoltenVK.
+
+**Stack**
+
+| Area | Choice | Notes |
+| --- | --- | --- |
+| Language | C17, moving to C23 where compilers allow | Dear ImGui and Jolt are the only C++ dependencies, both behind C APIs |
+| Build | Zig build system and toolchain | Cross-compiles to every desktop target; `zig cc` also builds hot-reloaded game modules |
+| Platform | SDL3 | Window, input, gamepads, audio device, Vulkan surface |
+| Graphics | Own RHI, Vulkan 1.3 baseline | volk loader, VMA allocator |
+| Shaders | Slang | Compiled to SPIR-V; HLSL/MSL outputs reserved for future backends |
+| Physics | Jolt via JoltC | One physics system per loaded world |
+| Editor UI | Dear ImGui (docking) via cimgui | Custom Klytotech theme and widget layer |
+| Game UI | Own framework | Retained tree, flex layout, gamepad navigation |
+| ECS | Own | Archetype storage, Flecs-style type registration and reflection |
+| Assets | cgltf, stb_image, KTX, meshoptimizer | meshoptimizer also drives LOD simplification |
+| Text | FreeType + HarfBuzz | Shared by editor and game UI |
+| Audio | miniaudio |  |
+
+## User story: Jac's first session
+
+Jac goes from an empty project to an interior linked by a portal to an outdoor world in one session. Each step below names the system that makes it work.
+
+| # | Jac does | Engine behaviour | Section |
+| --- | --- | --- | --- |
+| 1 | Opens Klytotech | Welcome screen: recent projects, Open, New Project | Editor |
+| 2 | Creates a new project | Project scaffolded with world `Main` and zone `w:Main/x+0000.y+0000.z+0000`, which becomes the active zone | Worlds and zones |
+| 3 | Renames the zone to "Entrance Hall" | Display name saved in the world file. The location ID never changes, so links and references stay valid | Worlds and zones |
+| 4 | Imports Blender assets | glTF import; meshes, materials and textures cooked in the background; portal faces and kit metadata read from glTF extras | File formats |
+| 5 | Defines a tileset: walls, ceilings, walls with door holes, doors, and their rules | Each tile gets sockets on its faces, a layer and a weight. Tiles on different layers may share a cell (door-hole wall plus door) | Editor |
+| 6 | Paints rooms and walls on the 3D grid | The WFC solver fills walls, doors and floors from the painted layout. Loose props use object snapping, clamped to the zone's placement limit | Editor |
+| 7 | Saves | Static meshes sharing a material are instanced or merged at cook time; zone HLODs re-bake in the background | Rendering |
+| 8 | Creates world `Outdoors` and builds a terrain scene | New world file with its own zone grid; terrain tiles aligned to zone footprints | Worlds and zones, Editor |
+| 9 | Places a portal mesh in each world and links them | Each portal shows the view through its partner. Walking through moves Jac between worlds with no load screen | Portals |
+| 10 | Scripts a death sequence that shifts the player to a spirit world | `kly_world_shift` with a blend effect; both worlds resident during the transition | Multi-world and world shifting |
+
+## Architecture
+
+Four layers: platform (SDL3, Vulkan, filesystem, threads) → engine core (ECS, reflection, jobs, assets, RHI) → engine systems (worlds and zones, streaming, tiles, portals, saves, agents, rendering, UI, physics, audio) → game modules and the editor.
+
+The editor and game modules sit on the same engine core, so the editor is the runtime plus extra systems. Every core system stores its state in the ECS and describes its types through the reflection registry.
+
+## Determinism
+
+Every engine system is deterministic: the same content, seeds and player input always produce the same simulation. Only designers can introduce randomness or nondeterminism, and only by asking for it explicitly.
+
+**Rules the engine follows**
+
+- **Fixed timestep.** Gameplay, physics and agents advance in fixed simulation ticks (60 Hz by default). Frame time affects only rendering and interpolation.
+- **Simulation time, never wall-clock time.** No engine system reads the system clock to make a decision. The agent thread advances on simulation time too, so it reaches the same state however far behind it runs.
+- **Order that ignores thread timing.** The job system can run work on any thread, but results are merged in a fixed order: command buffers flush sorted by system, then by entity ID; parallel reductions combine in index order.
+- **Stable iteration.** Hash maps and sets used by simulation code iterate in insertion or key order, never by memory address.
+- **Deterministic physics.** Jolt is built with its cross-platform determinism option, and bodies are added in a stable order.
+- **Floating point.** Simulation code is compiled without fast-math and with `-ffp-contract=off`, so identical binaries give identical results.
+- **Streaming doesn't change outcomes.** Loading takes a variable amount of time, so gameplay never waits on it. Zone residency changes at tick boundaries, decided by focus position and hints, which are themselves simulation state.
+- **Seeded generation.** WFC, zone generators and HLOD baking use seeds derived from the world seed and IDs.
+
+**Randomness belongs to designers**
+
+```c
+KlyRng rng = kly_rng_stream("loot.chest");   // seeded from world seed + stream name
+uint32_t roll = kly_rng_u32(&rng);
+
+KlyRng chaos = kly_rng_entropy();              // explicit opt-in to OS entropy
+```
+
+Named streams keep systems independent: adding a roll in one stream never shifts another. RNG stream states are saved in the global chunk, so loading a save continues the same sequences.
+
+**Verification.** The engine can record input and replay a session. In CI, replays compare a hash of all simulation state every tick and report the first tick and component where they diverge.
+
+**Scope.** Rendering, audio mixing and UI animation are presentation only, and are allowed to vary. Identical results on the same platform and build is the v1 guarantee; cross-platform determinism is an open question.
+
+## ECS and type registration
+
+The ECS is archetype-based, and every component type is registered at runtime with full field metadata. That metadata drives the inspector, serialization, undo and hot-reload migration from a single description.
+
+**Storage**
+
+- **Entity IDs** are 64-bit: a 32-bit index plus a 32-bit generation. Stale handles are detected, never dereferenced.
+- **Archetypes** store components as structure-of-arrays in 16 KB chunks. Adding or removing a component moves the entity to another archetype.
+- **Tags** are zero-size components. **Relationships** are pair components such as `(ChildOf, parent)` and `(InZone, zone)`, as in Flecs.
+- **Sparse components** opt out of archetype moves. They are for data toggled often, such as `Selected` in the editor.
+
+**Type registration**
+
+Types can be registered two ways, and both produce the same `KlyTypeDesc`:
+
+1. At runtime, by passing a descriptor. This is the Flecs `meta` equivalent, and it suits tools and generated code.
+2. At compile time, with an X-macro that declares the struct and its descriptor together, so they cannot drift apart.
+
+```c
+#define HEALTH_FIELDS(F)                          \
+    F(float, current, KLY_RANGE(0.0f, 10000.0f)) \
+    F(float, max,     KLY_RANGE(1.0f, 10000.0f)) \
+    F(bool,  invulnerable, KLY_NONE)
+KLY_COMPONENT(Health, HEALTH_FIELDS)
+
+// in module init
+kly_register(world, Health);
+```
+
+A type descriptor records:
+
+- Name, size and alignment.
+- A layout hash, used to detect changes on hot reload.
+- A version number.
+- Hooks: `ctor`, `dtor`, `copy`, `move`, `on_add`, `on_remove`.
+- For each field: name, type ID, offset, array count, and attributes. Attributes include range, units (m, deg, s), editor hints (color, asset reference, entity reference, hidden, read-only) and serialization flags (transient, editor-only).
+
+Primitive types, enums (names reflected), bitmasks, fixed arrays, nested structs, `KlyVec` dynamic arrays, strings, asset handles and entity references are all reflectable.
+
+**Queries and systems**
+
+- Queries are cached and matched incrementally as archetypes are created. Terms support `read`, `write`, `optional`, `not`, and relationship wildcards (`(InZone, *)`).
+- Systems are registered into phases: `PreUpdate`, `Update`, `PostUpdate`, `PhysicsSync`, `PreRender`, `EditorUpdate`.
+- The scheduler builds a dependency graph from each system's declared read/write sets and runs independent systems on the job system. A system that writes a component runs after every system that reads it earlier in the same phase.
+- Structural changes (add, remove, destroy) made during iteration are deferred to command buffers and flushed at phase boundaries.
+
+**One ECS, many worlds and zones**
+
+There is a single entity registry per running process. World and zone membership are components and relationships, not separate registries, so queries can span worlds when needed (for example in portal rendering) and filter otherwise.
+
+**Editor-only systems** live in the editor module. They are registered only when the editor runs, so the game binary carries none of them.
+
+## Worlds and zones
+
+A world is a 3D grid of cells, and a zone is one or more connected cells. Each zone has its own file, and one world file holds the zone list and the neighbour graph. Any number of worlds can make up a project.
+
+**Zone identity**
+
+- Each world has an immutable **world key** chosen at creation, such as `Main`, plus a display name that can change.
+- A zone's **location ID** encodes its anchor cell (the zone's lowest X, then Y, then Z cell): `x+0003.y-0001.z+0000` (Y is up). Fully qualified, it is `w:Main/x+0003.y-0001.z+0000`.
+- Display names ("Entrance Hall") are metadata only. All references, links and file names use the location ID, so renaming never breaks anything.
+- Cells that have never been edited have no file and cost nothing. That is what makes empty sky and empty ground cheap.
+
+**Multi-cell zones.** A zone owns a set of face-connected cells, listed in the world file. This covers a great hall, a long corridor or a cavern without splitting it at arbitrary lines.
+
+- Each cell belongs to at most one zone.
+- Adding or removing cells never changes the zone's ID: the anchor is fixed when the zone is created. If the anchor cell itself is removed, the old ID stays as an alias.
+- Merging two zones moves the absorbed zone's entities into the survivor and keeps the absorbed ID as an alias, so references still resolve.
+- Streaming cost depends on content, not cell count, so a large, sparse zone is cheap.
+
+**Cell size** is set per world, defaulting to 128 m × 64 m × 128 m (X × Y × Z). Cell sizes must be powers of two, so physics rebasing (below) shifts positions by exact amounts. A dense interior world might use 32 m cells; an open landscape might use 256 m. Changing the cell size of a world that already has content is an offline migration, not a live edit.
+
+**Boundaries.** Every zone has three nested regions:
+
+| Region | Definition | Used for |
+| --- | --- | --- |
+| Core | The zone's cells | Ownership, active-zone detection, streaming |
+| Overlap | A margin around the core, shared with neighbours. Default 16 m per world, overridable per face of a zone | Lets objects straddle a seam (a bridge, a doorway) |
+| Placement limit | Core plus overlap | The editor will not let an object's bounding box leave it |
+
+Placement limits apply only to authoring. At runtime, NPCs, projectiles and other dynamic entities move freely between zones.
+
+**Ownership.** Every authored entity is saved in exactly one zone file: the zone that was active when it was placed, even if it sits in the overlap. Dynamic entities carry an `(InZone, zone)` relationship that the runtime updates when they cross a core boundary, with 2 m of hysteresis. Save games and streaming use that relationship.
+
+**Active zone**
+
+- In the game, the active zone is the one whose core contains the **focus point**: by default the player, or a camera the script names. It changes only once the focus is 2 m past the core boundary, so standing on a seam doesn't cause flicker.
+- In the editor, the active zone is chosen explicitly, never inferred from the camera.
+- Changes raise `ZoneExited` and `ZoneEntered` events.
+- There is exactly one active zone per world view. A split-screen game has one per player.
+
+**Neighbour graph.** Edges are **directed** and carry a level:
+
+| Level | Meaning when the source zone is active |
+| --- | --- |
+| Full | Target is loaded in full: simulated, rendered and collidable |
+| LOD | Target is shown only as its baked LOD, even when close |
+| None | Target is ignored, even if it is spatially adjacent |
+
+Edges come from three sources:
+
+1. **Spatial (implicit).** Every zone owning a cell next to one of this zone's cells, in all 26 directions, at level Full. In practice 9–12 of these are populated, and empty cells cost nothing. These are not written to the world file unless overridden.
+2. **Explicit.** Added in the editor, between any two zones in any worlds, at any distance. They are used for teleporters, elevators, cutscenes, or any place whose destination must be ready in advance.
+3. **Portal.** Generated automatically when two portals are linked (see Portals).
+
+The world file stores only **overrides**: removed or downgraded spatial edges, plus explicit edges. The editor toggles edges in symmetric pairs by default; holding a modifier edits one direction only.
+
+*Example:* zone B lies below zone A but can only be seen or entered from zone C, two cells away. The fix is to set A → B to None, and add an explicit C → B edge at Full.
+
+**Coordinates over long distances**
+
+- Entity transforms are stored zone-local in 32-bit floats, relative to the zone's origin (the anchor cell's minimum corner). Float precision therefore stays at sub-millimetre levels everywhere, whatever the world's size.
+- A global position is the cell coordinate (three `int32`) plus a local offset. It is converted to `double` only when needed.
+- Rendering is camera-relative. Each zone's offset from the camera's zone is computed in integers and doubles, then uploaded as a float.
+- Neighbours linked by explicit or portal edges have no spatial relationship. Kilometres apart, or in another world, makes no difference, because the graph decides what loads, not distance.
+
+**Physics rebasing.** Each world's Jolt system uses the active zone's anchor as its origin, so simulation near the player always runs at full float precision.
+
+- When the active zone changes, every body in that world is shifted by the offset between the old and new anchors, at the next physics step boundary.
+- Because cell sizes are powers of two, the shift is exact and bodies do not drift.
+- The cost is one pass over that world's bodies, only when the active zone changes. With 9–12 resident zones that is small, and the 2 m active-zone hysteresis prevents repeated shifts on a seam.
+- A world that is resident only through a portal uses the anchor of the zone the portal opens into.
+
+## Zone streaming and LOD
+
+The streamer keeps the active zone and its Full neighbours resident. Everything else in view is drawn from a hierarchy of baked LODs, and a zone is never swapped from LOD to full until its full data is resident.
+
+**Residency tiers**
+
+| Tier | Contents | Who is in it |
+| --- | --- | --- |
+| Active | Full data, editable in the editor | The focus zone |
+| Full | Entities, physics, full meshes | Targets of Full edges from the active zone, plus zones near a visible portal |
+| LOD | Baked HLOD meshes and textures only, no entities | Zones in view distance not in a higher tier, plus targets of LOD edges |
+| Prefetch | Zone file read into memory, not instantiated | Hint targets and predicted destinations |
+| Unloaded | Nothing | Everything else |
+
+**Baked hierarchical LODs (HLODs)**
+
+- **Level 0** is one merged, simplified mesh per zone with a baked material atlas, built with meshoptimizer.
+- **Level 1** covers a 2×2×2 block of zones, **level 2** a 4×4×4 block, and so on up to a per-world limit. Each level is simplified from the one below.
+- **The last level** can be an impostor: an octahedral billboard for small isolated content, or a single low-poly shell.
+- **Empty cells contribute nothing.** A block that is entirely empty has no HLOD at all, so the hierarchy stays sparse.
+- **Baking** runs in the background after a zone is saved. Only the zone's own level-0 and the parent blocks containing it are rebuilt. The editor shows stale HLODs with a badge until baking finishes.
+- **Level selection** is by projected screen-space error, not raw distance, so a large cliff keeps detail longer than a pebble field.
+
+**Moving vertically through empty zones**
+
+Vertical motion is the case where a naive per-zone scheme falls apart: rising from the ground, the active zone changes every 64 m, and every new zone is empty. Klytotech handles it like this:
+
+- **Empty zones are cheap to make active.** There is nothing to load, so the active zone can change many times a second with no I/O.
+- **Full residency depends on content, not adjacency.** An empty cell needs no residency, so when climbing, the Full tier usually contains only the empty cells around the focus and the ground stays as LOD.
+- **LOD levels change with altitude.** As the camera climbs, screen-space error drops and coarser HLOD levels replace finer ones. Rising high above a map therefore converges on a handful of level-2 and level-3 blocks.
+- **Transitions cross-fade** with a temporal dither over 0.25 s (configurable), in both directions. A coarse LOD stays visible until its replacement is resident and has rendered one frame, so the picture never shows a gap.
+
+**Velocity prediction.** The streamer projects the focus point ahead by its velocity (default 2 s) and prefetches zones along that path. Fast travel gets prefetching without any script involvement.
+
+**Preload hints from scripts**
+
+Scripts can tell the streamer where the focus is heading. Hints raise priority but never force synchronous loads.
+
+```c
+// Camera high above the map is about to zoom to a landmark
+KlyStreamHint h = kly_stream_hint_point(world, target_pos, (KlyHintDesc){
+    .radius_m   = 64.0f,
+    .tier       = KLY_TIER_FULL,
+    .deadline_s = 3.0f,   // when the focus is expected to arrive
+    .priority   = KLY_HINT_HIGH,
+});
+
+// Or hint a specific zone, in any world
+kly_stream_hint_zone("w:Outdoors/x+0002.y+0000.z-0005", (KlyHintDesc){ .tier = KLY_TIER_FULL });
+
+// Or a path: a camera spline sampled into points with arrival times
+kly_stream_hint_path(world, points, times, count, (KlyHintDesc){ .tier = KLY_TIER_LOD });
+
+bool ready = kly_stream_hint_ready(h);   // e.g. gate the final zoom on this
+kly_stream_hint_release(h);
+```
+
+**Scheduling.** I/O and decode run on a dedicated job queue, in this order: the active zone; Full neighbours of the active zone; zones near visible portals; hints sorted by deadline; velocity prediction; LOD refinement. Memory budgets are set per tier; when one is exceeded, the zone furthest from the focus in graph distance is evicted first.
+
+## 3D tilemaps and procedural generation
+
+Structures are built on a 3D tile grid that a wave function collapse (WFC) solver fills from rules the designer defines per tileset. The same tilesets, solver and zone generators serve hand-building in the editor and procedural generation at runtime, starting from v0.
+
+**Tilesets.** A tileset (`.ktiles`) defines:
+
+| Element | What it holds | Purpose |
+| --- | --- | --- |
+| Grid unit | Tile size, e.g. 2 × 3 × 2 m | Must divide the zone cell size evenly |
+| Tiles | Mesh (or empty), weight, rotation variants (1, 2 or 4), mirror variants | The pieces the solver chooses from |
+| Sockets | A label on each of the 6 faces, plus a compatibility table | Two tiles may touch when their facing sockets are compatible |
+| Layers | Structure, Opening, Trim, Decor | Solved in order; tiles on different layers can share a cell, so a door is chosen after the wall that holds it |
+| Constraints | Grounded, height band, exterior only, max count, must neighbour tile X | Rules that sockets alone can't express |
+| Corner rules | Tiles indexed by which of their 8 corners are filled | Turns painted cells into the right walls, corners and roofs (the Townscaper approach) |
+
+**Tileset editor**
+
+- A sample grid where the designer places tiles and clicks faces to assign sockets.
+- *Learn from example*: infers sockets and adjacency from a hand-built sample, which the designer then refines.
+- A test bench that solves random volumes with many seeds, reporting contradictions, tiles that can never be placed, and sockets with no partner.
+
+**Building the Townscaper and Tiny Glade way.** Designers paint intent, and the solver picks tiles. This works the same outdoors (buildings, walls, paths) and indoors (room layouts).
+
+| Tool | What the designer does | What the solver does |
+| --- | --- | --- |
+| Paint / Erase | Clicks cells to fill or empty them | Corner rules pick shells; WFC picks variations (windows, balconies, roof shapes) by weight |
+| Room | Drags out room volumes | Generates walls between rooms and to the outside, floors and ceilings; adds doors until every room is reachable |
+| Line | Draws a wall, fence or path line | Lays tiles along it, using diagonal and curve variants when the tileset has them |
+| Pin | Clicks a solved tile to lock it or choose a variant | Treats pinned tiles as fixed constraints |
+| Reroll | Selects a region | Re-solves it with a new seed |
+
+Each edit re-solves only the dirty cells plus a 2-tile margin, on job threads, so painting stays interactive.
+
+**Solver**
+
+- **Deterministic:** the same tileset version, seed and constraints give the same result on every platform. Selection uses integer weights and the engine's own PRNG, never floats.
+- **Algorithm:** lowest-entropy-first collapse with constraint propagation over bitset domains (256 variants per layer, which fit in four 64-bit words).
+- **Contradictions:** bounded backtracking, then a local restart over a growing radius. If that fails, the cell is highlighted in the editor and reported to scripts.
+- **Incremental:** solves any region with its boundary cells held fixed. Editor and runtime use the same C API.
+- **Output:** each cell stores a tile index and rotation (3 bytes) plus a pinned flag. Meshes are derived at load and go through the normal instancing and merge path.
+
+**Across zone boundaries.** The tile grid is continuous across the world, but tile data is stored per zone: each tile belongs to the zone that owns its cell.
+
+- In the editor, neighbour zones are always loaded, so their edge tiles act as fixed boundary conditions.
+- For runtime generation, seams are solved first, from a seed derived from both zone IDs, and then each zone's interior is solved with its seams fixed. The result is the same whichever zone generates first.
+
+**Zone generators**
+
+- A generator is a game-module function registered for a world or a region of cells: `kly_zone_generator_register(world, region, fn)`.
+- Inputs: zone ID, a seed (the world seed hashed with the zone ID), seam data, and parameters from the world file.
+- Outputs: tile content, terrain edits and entity spawns, written into the zone exactly like authored content.
+- **Baked:** the editor runs a generator and saves the result as an ordinary zone file for designers to edit further.
+- **Runtime:** the zone is generated on first load and stores only its seed and generator version. Player changes are saved as deltas (see Saving).
+- Streaming gains a **Generate** stage between Prefetch and Full, on job threads. A generator can also provide a cheap coarse pass (block silhouettes) for far LOD before full generation. HLODs are built after generation, at low priority.
+
+**Regeneration never blocks.** When a generator, its parameters or a tileset changes, affected zones regenerate in the background on job threads:
+
+- The current content (or its LOD) stays visible and playable until the new result is ready. It is then swapped at a tick boundary, with a visual cross-fade.
+- Player deltas are re-applied by entity GUID. Deltas whose entity no longer exists are logged and kept, so a later generator version can bring them back.
+- In the editor, editing generator code or a tileset triggers regeneration of the generated zones in view first, then the rest of the world at low priority.
+- In a shipped game, zones regenerate when a new generator version is installed: visited zones first, then the rest as they come near.
+
+## Portals
+
+A portal is a mesh with one face marked as the portal surface. Linking two portals renders each one's view through the other and lets entities pass through, across zones and worlds alike.
+
+**Authoring**
+
+- In Blender, the portal face is given a material named `KLY_PORTAL`, or a glTF extras property `kly_portal: true`. It can also be marked in the editor's mesh inspector.
+- A portal face must be planar. The importer checks this, then stores the face's plane, outward normal and an oriented rectangle that bounds it.
+- A `Portal` component holds the mesh, the face index and a stable portal GUID.
+- **Linking:** select two portals and choose *Link*, or drag from one portal's link gizmo onto another, in any zone or world. Links are bidirectional by default. A one-way link (a window, a security camera) renders on the source only and does not allow traversal.
+- Links within one world are stored in that world file. Links between worlds are stored in the project's `links.klinks` registry, because neither world file owns them.
+
+**The link transform** maps the source portal's frame to the destination's, rotated 180° about the portal's up axis so that entering the front of A means exiting the front of B. It is recalculated whenever either portal moves, so moving or animated portals work.
+
+**Rendering**
+
+1. Each frame, linked portal faces are frustum-culled and occlusion-tested, then sorted by screen area.
+2. For each visible portal, the destination is rendered from a **virtual camera**: the main camera multiplied by the link transform.
+3. The virtual camera uses an **oblique near plane** aligned with the destination portal's surface, so geometry behind the exit is clipped.
+4. The view renders into a pooled target sized to the portal's projected screen rectangle and scissored to it. The portal face then samples that target in screen space.
+5. **Recursion** (portals seen through portals) is limited by depth (default 2) and a per-frame budget of portal views (default 6). Past the limit, a portal shows the previous frame's result for that view, then a fallback material.
+6. A portal view renders the destination world's entities and that world's lighting, fog and post-process settings, so a portal into another world looks like that world. Each view uses the full post-process stack or a cheaper reduced mode, chosen by the scriptable `render.portal.quality` setting, which can be shown to players (see Rendering).
+
+**Camera at the portal plane.** When the camera is closer to the portal than its near-plane distance, the portal face is extruded into a thin box on the camera's side, so it never clips open for a frame.
+
+**Traversal**
+
+- An entity's centre is tested against the portal plane each physics step, using its swept position, so fast objects cannot tunnel through.
+- On crossing within the portal rectangle, the link transform is applied to position, rotation, linear and angular velocity.
+- If the destination is in another world, the entity's `(InWorld, w)` and `(InZone, z)` relationships are updated and its physics body moves to that world's Jolt system.
+- Cameras attached to the entity are transformed in the same step, so the view does not jump.
+- **Objects partly through a portal** (v2): a ghost body is created on the far side while an object straddles the plane, and collision with the wall around each portal is disabled for it. v1 ships with centre-crossing only, which suits characters and small props.
+
+**Streaming.** Each portal link becomes a pair of graph edges between the zones that contain the portals. The destination zone is promoted to Full when the source portal is within 32 m of the focus or visible above a screen-size threshold, and kept at LOD otherwise. A portal into another world therefore streams in that world's zones without the rest of it.
+
+## Multi-world and world shifting
+
+Several worlds can be resident at once. A **world shift** moves the player from one world to another at the same location, with an authored blend between them, like the shift between the material and spectral realms in Soul Reaver.
+
+**Multiple resident worlds**
+
+- Each loaded world has its own Jolt physics system, lighting environment (sky, fog, ambient, sun), post-process volume defaults and time scale.
+- Systems iterate per world by default. Cross-world queries are opt-in, used by portal rendering and shifts.
+- A world counts as resident if any of its zones are above Unloaded. Its settings load with its first zone.
+
+**Paired worlds.** Two worlds can be declared a **pair** in the project file: for example, `Main` with `Spirit`. A pair:
+
+- Must share a cell size and origin, so zone `x+0003.y+0000.z-0002` covers the same space in both.
+- Mirrors residency: when a zone is Full in one world, the same zone in its partner is kept at Prefetch (default) or LOD. A shift can then complete in one frame.
+- Can be edited side by side, with the editor's *Show paired world* overlay ghosting the other world over the viewport.
+
+Shifts between worlds that are not paired also work. The script supplies a target position, and the call reports when the destination is ready.
+
+**Shift API**
+
+```c
+KlyShift s = kly_world_shift(player, (KlyShiftDesc){
+    .to_world   = kly_world_get("Spirit"),
+    .position   = KLY_SHIFT_SAME_POSITION,  // or an explicit target
+    .effect     = kly_asset("fx/shift_death.kfx"),
+    .duration_s = 1.5f,
+    .on_ready   = KLY_SHIFT_WAIT,           // wait for residency, or KLY_SHIFT_FORCE
+    .flags      = KLY_SHIFT_CARRY_ATTACHED, // camera, held items, followers
+});
+KlyShiftState st = kly_world_shift_state(s); // Pending, Blending, Done
+```
+
+**Blend effects.** A shift effect (`.kfx`) is an asset made of:
+
+- A Slang **composite shader** that receives both worlds' colour, depth and normals plus a `t` value from 0 to 1.
+- **Curves** driving `t` and any extra parameters over the duration.
+- Optional **world-specific post-process**: desaturation, distortion, tint.
+- **Audio** cues and an optional camera shake or FOV curve.
+
+The built-in effects are crossfade, noise dissolve, radial wipe from the player, and heat-haze warp.
+
+During the blend, the renderer draws the source and destination views of the same camera, and the composite shader merges them. Gameplay runs in the destination world from the first frame of the blend; the source world only renders.
+
+**Geometry morphing (v2).** Soul Reaver's signature effect morphs geometry between realms. Klytotech can support this for meshes authored as matched pairs (same vertex count and order) by blending positions in the vertex shader during a shift. This is planned for after v1, and needs a tool to verify the pairs at import.
+
+## Saving and save profiles
+
+Every entity has a save profile that decides what a save file stores about it. Static content stores nothing, so a save holds mostly the differences from authored or generated state.
+
+| Profile | Typical use | What a save stores | Where it goes |
+| --- | --- | --- | --- |
+| None (default) | Static geometry, tiles, terrain, lights, decoration | Nothing; rebuilt from the zone file or its generator | — |
+| Zone-local | Pushable props, doors, containers, switches, pickups | Field-level deltas from the authored state; tombstones for destroyed entities; full records for entities spawned at runtime | That zone's chunk |
+| Global | The player, NPCs with schedules, quest items, anything that crosses zones on its own | Full reflected state, kept while its zone is unloaded | Global chunk |
+
+- The profile is set per prefab or per entity in the inspector (`SaveProfile` component). Individual components can be marked transient so they never save (render caches, physics handles).
+- Deltas use reflection: each saved component is compared field by field with its baseline from the zone file or generator, and only changed fields are written.
+- If a zone-local entity does cross a zone anyway (a crate pushed through a doorway), it is moved into the new zone's chunk and a tombstone is left in the old one.
+- Delta chunks for unloaded zones stay in memory, since they are small, and are applied when the zone loads again.
+- **File layout:** header (save version, type-registry hashes), global chunk, one chunk per touched zone, agent simulation state. Loading goes through the same by-name migration as hot reload, so saves survive component changes.
+- A global entity can also be flagged as an **agent**, which hands it to the offscreen simulation below.
+
+## Agents and offscreen simulation
+
+Agents are global entities that keep living when their zone is unloaded. A low-priority background thread advances offscreen agents on an abstract model, and they hand off to the full ECS simulation when their zone loads.
+
+| Level | When | Model | Cost |
+| --- | --- | --- | --- |
+| Full | Agent's zone is Active or Full | Normal ECS systems: navmesh, physics, animation, perception, behavior | Every frame |
+| Abstract | Zone is LOD or unloaded | Schedule, needs, current activity, travel along a coarse route graph | Event-driven: only agents whose next event is due are processed |
+
+**Background thread**
+
+- Owns its own agent table, never the ECS. It runs at the lowest OS priority, with a CPU budget per tick.
+- If it falls behind, it catches up in batches instead of blocking the game.
+- It exchanges messages with the main thread through double-buffered queues at frame boundaries:
+  - **Main to agents:** an agent went offscreen; world events that affect routes or activities (a door locked, a bridge destroyed).
+  - **Agents to main:** an agent entered a zone that needs it materialized; state updates for saving.
+
+**Routes.** Offscreen travel uses a coarse graph: the zone graph plus waypoints at each zone's entrances and exits, baked from the navmesh, with travel costs. Portal links are edges too, so agents can travel between worlds.
+
+**Handoff**
+
+- **In:** when a zone reaches the Full tier, agents inside it are spawned at their estimated position, snapped to the navmesh, partway through their current activity. Agents travelling between waypoints are placed by interpolating along the route.
+- **Out:** when a zone drops below Full, its agents' state goes back into the agent table and they continue abstractly.
+
+**Behavior belongs to the designer.** The engine provides the infrastructure (agent table, offscreen thread, routes, handoff, saving) but no fixed behavior model. Behavior trees, utility AI, goal planners or plain state machines are all written in game modules, and edited with graph editors built through the editor extensions interface.
+
+Each agent type registers two update functions:
+
+```c
+kly_agent_type_register(&(KlyAgentTypeDesc){
+    .name           = "Villager",
+    .state_type     = KLY_TYPE(VillagerMind),   // reflected; saved with the agent
+    .online_system  = villager_update,          // normal ECS system while in a Full zone
+    .offline_update = villager_offline,         // runs on the agent thread
+    .offline_tick   = 1.0f,                     // seconds of simulation time between calls
+    .materialize    = villager_materialize,     // abstract state -> full entity
+    .dematerialize  = villager_dematerialize,   // full entity -> abstract state
+});
+```
+
+- `offline_update` gets the agent's state, the elapsed simulation time, a read-only view of the route graph and world facts, and its own RNG stream. It must not touch the ECS. It can move the agent along routes, change its state, and post messages to the main thread.
+- Offline updates run on the agent thread in simulation-time order, so they are deterministic like the rest of the engine.
+- Designers choose how detailed the offline model is: a schedule lookup, a cheap needs simulation, or the same behavior tree with offline-only leaf nodes.
+
+The agent table is serialized into the save's global chunk.
+
+## Rendering and RHI
+
+The RHI is a thin, explicit C API modelled on Vulkan 1.3. The renderer above it is GPU-driven: static zone geometry is drawn with indirect draws grouped by material, so batching is automatic.
+
+**RHI principles**
+
+- **Baseline:** Vulkan 1.3 with dynamic rendering, synchronization2 and descriptor indexing. No render-pass objects, no per-draw descriptor sets.
+- **Handles, not pointers.** `KlyBuffer`, `KlyTexture` and `KlyPipeline` are 32-bit generational handles. Freeing is deferred until the GPU has finished with the frame that last used the resource.
+- **Bindless.** One global descriptor heap for textures, samplers and buffers. Shaders index into it with IDs passed in push constants or per-draw data.
+- **Command lists** are recorded on any thread and submitted on the render thread. There are queues for graphics, async compute (culling, HLOD transitions) and transfer (streaming uploads).
+- **Render graph.** Passes declare their reads and writes; the graph inserts barriers, aliases transient memory and culls unused passes. Portal views and world-shift blends are subgraphs, instantiated per view.
+- **Pipelines** are created from Slang modules plus a fixed-state description, and cached on disk. Slang is compiled offline in cooked builds and at runtime in the editor for shader hot reload.
+- The API leaves room for D3D12 and Metal later: nothing Vulkan-only leaks into the interface.
+
+**Frame structure**
+
+1. GPU culling (compute): frustum and hierarchical-Z occlusion per mesh cluster, for each view (main camera, portal views, shadow cascades).
+2. Depth pre-pass and visibility buffer.
+3. Clustered forward lighting, with cascaded sun shadows and point/spot shadow atlas.
+4. Transparent pass; portal surfaces composited.
+5. Post-process: tonemap, bloom, TAA, plus world-shift composite when active.
+6. Game UI, then (in the editor) Dear ImGui.
+
+**Static batching and mesh merging.** At cook time, each zone's static geometry is processed like this:
+
+- **Instances of the same mesh** (most kit pieces) become one instanced indirect draw per material.
+- **Unique meshes sharing a material** are merged into one vertex/index buffer per zone.
+- **Merged geometry is split into clusters** of about 128 triangles with bounds, so culling stays fine-grained after merging.
+- **The draw list** is one multi-draw-indirect call per material and pipeline state, with per-instance data in a storage buffer.
+- **Entities stay separate.** Merged geometry keeps a map back to the source entities, so selection and editing work. The editor renders unmerged until a zone is saved, then switches to the merged form in the background.
+
+Dynamic and skinned meshes use the same indirect path, without merging.
+
+**Graphics settings.** Every graphics option is a registered setting. Scripts can read and change any of them, and a game can show them in its options menu without extra code.
+
+- **Setting description:** each setting has a key (`render.shadows.quality`), a reflected type (bool, int, float or enum), range, default, the quality presets that set it, and an apply cost (immediate, next frame with a pipeline rebuild, or restart). A hardware check hides options the GPU can't support.
+- **API:** `kly_setting_get`, `kly_setting_set`, change callbacks, `kly_settings_apply_preset("high")`, `kly_settings_save_user()`.
+- **Presets:** Low, Medium, High, Ultra, Custom. User choices are saved per machine in `settings.user`.
+- **Options menu:** `kgui` can generate an options screen from the registry, grouped by category with descriptions, or designers can build their own with data binding.
+
+| Category | Settings in v1 |
+| --- | --- |
+| Display | Window mode, resolution, render scale, vsync, frame cap, HDR, brightness, FOV |
+| Anti-aliasing | AA mode (off, FXAA, TAA), sharpening, upscaler when available |
+| Detail | Texture quality, anisotropic filtering, mesh LOD bias, HLOD distance, view distance, foliage density |
+| Lighting | Shadow quality, cascade count, shadow distance, ambient occlusion, volumetric fog |
+| Post-process | Bloom, motion blur, depth of field, chromatic aberration, film grain |
+| Portals | `render.portal.quality` (full or reduced), recursion depth, views per frame, view resolution scale |
+| World shifts | Effect quality (full or simplified composite) |
+
+**Portal quality.** *Full* renders the destination with its complete post-process stack. *Reduced* renders at half resolution, skips ambient occlusion, volumetrics, motion blur and depth of field, and reuses the main view's shadow cascades. A per-portal override forces full quality where it matters, such as a story moment.
+
+## Editor
+
+The editor is the game runtime plus editor-only systems and Dear ImGui panels, in one executable. You open a world, pick an active zone, and the editor loads that zone and its Full neighbours; everything else shows as LOD.
+
+**Welcome screen and projects**
+
+- On launch: recent projects with thumbnails, *Open Project*, *New Project*.
+- New Project asks for a name, location and template (Empty, First Person, Third Person). It creates the project folder, world `Main`, and zone `x+0000.y+0000.z+0000`, which opens as the active zone.
+
+**Making the active zone obvious**
+
+The active zone has to be obvious at all times. It is shown in four places:
+
+- **Toolbar breadcrumb:** `Project › World › Entrance Hall (x+0000.y+0000.z+0000)`. Click a part to switch worlds or zones.
+- **Viewport overlays:** the core is drawn as a solid accent-coloured box and the placement limit as a dashed box. Full neighbours get a faint tint and LOD zones are desaturated. Entities from other zones can be seen but are locked; clicking one offers *Make this zone active*.
+- **Status bar:** active zone, number of resident zones, memory per tier, HLOD bake queue.
+- **Zone Map panel:** a 2D map of the world's zones with a layer slider for Y, coloured by tier, with the active zone outlined.
+
+**Zone Map and the neighbour graph**
+
+- Double-click a cell to make it active; empty cells are created on first edit.
+- Click the edge between two zones to cycle Full → LOD → None. Overridden edges are drawn in a distinct colour so overrides are easy to audit.
+- *Add link* drags an explicit edge to any zone, including one in another world, through a picker.
+- Per-zone settings in this panel: display name, overlap overrides per face, notes, and *Rebake HLOD*.
+
+**Placement and snapping**
+
+- Snapping modes: grid (with a per-world default unit and per-tool override), rotation increments, vertex, edge, face and pivot snapping, and surface alignment with a normal-aligned drop.
+- Placement is clamped to the active zone's placement limit. A blocked drag shows the limit face in red with a tooltip explaining why.
+- Undo and redo work at the level of reflected field changes and structural edits, using the type registry.
+
+**Building with tilemaps**
+
+Buildings, walls, paths and interiors are built with the tilemap tools described in *3D tilemaps and procedural generation*. In the editor they appear as a Build panel:
+
+| Panel area | Contents |
+| --- | --- |
+| Tileset picker | The project's tilesets, with thumbnails; one active at a time |
+| Tools | Paint, Erase, Room, Line, Pin, Reroll |
+| Overlay | Painted cells, solved tiles, pinned tiles and contradictions, drawn on the active zone's grid |
+| Solve status | Dirty region size, solve time, seed |
+
+A door lands in a wall-with-door-hole because the two tiles sit on different layers and the door's sockets only match the opening. Loose props outside the grid still use object snapping. Kit metadata such as sockets and layers can be set in Blender with glTF extras, or in the tileset editor.
+
+**Zone-native terrain**
+
+- Terrain is a heightfield split into tiles that match each zone column's XZ footprint. Tiles are stored per column (see File formats) and stream with any zone in that column.
+- Brushes (raise, lower, smooth, flatten, ramp, noise, erode) and material painting (splat layers) work across tile seams. Shared edge vertices are kept identical, so there are no cracks.
+- Editing is limited to columns of the active zone and its Full neighbours, matching the rule for objects.
+- Terrain holes let interiors and caves cut through. Overhangs, arches and cliffs are custom meshes placed over the terrain; the heightfield never needs to represent them.
+- Foliage scattering is stored per zone and included in the HLOD bake.
+
+**Play mode runs in a separate process**, so a crash in gameplay code never takes down the editor.
+
+- Pressing Play writes the loaded zones and editor state to a snapshot in shared memory, then launches the player runtime in child mode with the game modules.
+- The child renders into an image shared with the editor through Vulkan external memory, shown in the editor viewport, and the editor forwards input. Playing in a detached window is also supported.
+- An IPC channel carries pause and step, live inspector reads and edits (by reflected field), console, profiler data and hot-reload notices.
+- If the child crashes, the editor shows the stack trace and the last log lines and offers *Restart*. The editor's own state is untouched, because gameplay never ran in it.
+- Stopping play ends the child, so there is nothing to restore.
+
+**Klytotech style for Dear ImGui.** Klytotech gives ImGui its own look:
+
+- A theme file (`editor_theme.kstyle`) with colours, rounding, spacing and fonts (Inter for UI, JetBrains Mono for code). Dark and light variants.
+- An icon font for toolbar and outliner icons.
+- A `kui_` widget layer on top of ImGui (property rows, asset pickers, entity pickers, vector fields with drag labels, collapsible component headers). Every panel uses it, so the editor stays consistent.
+- The inspector is generated entirely from type metadata: field attributes choose widgets, ranges and units.
+
+## Editor extensions and node graphs
+
+The editor is extensible through a C plugin interface, and a node graph framework is part of it. The built-in shader and blend-tree editors are written against the same interface designers use, so a behavior tree editor needs no engine changes.
+
+**Editor extensions**
+
+An extension is a hot-reloadable editor module (`kly_editor_ext_load` / `unload`) that can register:
+
+| Extension point | Examples |
+| --- | --- |
+| Panels and menus | A quest browser, a dialogue timeline, a debug view of agents |
+| Inspectors | A custom widget for one component type or field attribute |
+| Asset types | Importers, thumbnails, double-click editors for new file types |
+| Viewport tools and gizmos | A spline tool, an NPC patrol-route painter |
+| Graph types | Node sets, pin types, rules and compilers for a node graph (below) |
+| Commands | Undoable operations, available from menus, hotkeys and scripts |
+
+Extensions use the `kui_` widget layer, so they match the Klytotech style. They run in the editor process for responsiveness. A *Safe mode* launch option starts the editor with every extension disabled.
+
+**Node graph framework**
+
+- **Graph asset (`.kgraph`):** nodes, pins, links, comments, groups and subgraphs, stored as text for clean diffs.
+- **Graph type:** registered by an extension. It defines the node set, pin types and colours, which pins can connect (with implicit conversion nodes), validation rules, and a **compile** callback.
+- **Node types:** declared from reflected structs. Input and output pins come from fields, and properties appear in the inspector automatically.
+- **Editor widget:** pan and zoom, search-to-add, reroute points, minimap, copy and paste between graphs, undo, live error badges on nodes.
+- **Live debugging:** while play mode runs, the editor can show values flowing through a graph and highlight active nodes (the play process reports them over IPC).
+- **Compile step:** turns the graph into runtime data. The runtime never interprets the editor graph.
+
+| Graph type | Ships with | Compiles to |
+| --- | --- | --- |
+| Shader graph | Engine | Slang module, hot-reloaded in the editor |
+| Animation blend tree | Engine | Runtime blend tree data |
+| Behavior tree, dialogue, quests | Designer extensions | Whatever the extension's compiler emits, read by game modules |
+
+## Game UI framework
+
+Game UI is a separate retained-mode framework, `kgui`, built for players rather than developers. It has flex layout, styles, gamepad navigation and world-space panels, and Dear ImGui stays in the editor only.
+
+- **Tree.** A retained tree of nodes (box, text, image, button, slider, list, scroll view, custom). Nodes are stored in the ECS as components, so they get reflection, inspection and serialization for free.
+- **Two ways to build it.** Layouts are authored as `.kui` files (a small declarative text format) and edited in a WYSIWYG panel in the editor. They can also be built from C with an immediate-style builder that produces the same retained tree.
+- **Layout:** a flexbox subset (direction, wrap, grow and shrink, align, justify, gap), absolute anchoring, and safe-area insets. Layout reruns only on dirty subtrees.
+- **Styles:** a cascade of style sheets with states (hover, focus, pressed, disabled) and tweened transitions.
+- **Text:** FreeType + HarfBuzz shaping, multi-channel SDF glyph atlases, font fallback chains, right-to-left support, and IME input via SDL3.
+- **Input:** mouse, touch, keyboard and gamepad. Focus navigation is spatial by default, and each node can override it explicitly.
+- **Data binding:** node properties can bind to reflected component fields (`player.Health.current`). Bindings update only when the value changes.
+- **World-space UI:** any panel can render into a texture shown on a mesh surface, the same mechanism as portal faces. Raycasts are routed back to it for in-world screens and terminals.
+- **Rendering:** batched into a handful of draw calls per frame, drawn after post-processing.
+- **Localization:** string tables keyed by ID, with plural rules.
+
+## Scripting and hot reload
+
+Gameplay code is C, compiled into one or more **game modules** (shared libraries) that the engine loads and hot-reloads. Every piece of persistent state lives in ECS components the engine owns, so a reload never loses it.
+
+**Module contract**
+
+```c
+KLY_EXPORT void kly_module_load(KlyModuleCtx *ctx);    // register types, systems, UI
+KLY_EXPORT void kly_module_unload(KlyModuleCtx *ctx);  // release non-ECS resources
+```
+
+- Modules use only the engine's public C API (`klytotech.h`) and never keep static pointers into engine memory across reloads.
+- Systems, observers, UI callbacks and stream hints registered by a module are tagged with its ID. Unloading removes them all at once.
+
+**Reload flow**
+
+1. A file watcher sees a source change and the build runs (`zig cc`, or clang, configured per project). The build writes to a new file name, so the old library stays loaded.
+2. At the next frame boundary the engine calls `unload`, then loads the new library and calls `load`.
+3. Each re-registered component type's layout hash is compared with the old one. If it changed, live components are migrated field by field **by name**, using both descriptors. New fields take their default values; removed fields are dropped and logged; type changes convert where safe (int to float, for example), and otherwise use the default with a warning.
+4. Cached queries are rebuilt, and the editor shows a toast with the reload time and any migration warnings.
+
+**Safety.** Debug builds of modules are compiled with AddressSanitizer and UndefinedBehaviorSanitizer. In the editor, game-module code runs only in a child process: the play-mode process, or the same kind of host when the editor previews a module's code outside play (a zone generator, say). A crash ends that process, and the editor reports it and stays open.
+
+**Scripting surface.** The C API covers entity and component access, queries, events, zone and stream hints, portals, world shifts, physics (raycasts, shapes, character controller via Jolt), audio, input actions, `kgui`, and assets. A Lua binding layer, generated from the same reflection data, is an option for later if designers need a lighter language.
+
+## File formats and project layout
+
+Source files are text and diff cleanly in version control. Runtime files are cooked binaries derived from them. One world file per world plus one file per zone keeps merge conflicts limited to the zones two people actually touched.
+
+```
+MyGame/
+  project.kproj              project settings, world list, world pairs, module list
+  links.klinks               portal links and explicit edges between worlds
+  assets/                    source assets (.glb, .png, .wav) + .kmeta sidecars
+  tilesets/                  tileset definitions and rules (.ktiles)
+  behaviors/                 agent activities and schedules
+  worlds/
+    Main/
+      Main.kworld            cell size, overlap, seed, generators, zone list and cells, edge overrides
+      zones/
+        x+0000.y+0000.z+0000.kzone
+      terrain/
+        x+0000.z+0000.kterr  heightfield, splat weights, holes for one column
+    Spirit/ ...
+  ui/                        .kui layouts, .kstyle sheets
+  fx/                        .kfx shift effects
+  shaders/                   .slang
+  src/                       game module C sources, including zone generators
+  .klyto/                    cooked data, HLODs, shader and pipeline caches (not committed)
+```
+
+| File | Format | Contents |
+| --- | --- | --- |
+| `.kproj` | Text (KDL key/value tree) | Name, version, worlds, pairs, modules, platform settings |
+| `.kworld` | Text | World key and display name, cell size, overlap default, world seed, generator regions, environment, zone entries (ID, display name, cells, aliases), edge overrides, links within the world |
+| `.kzone` | Text, with optional binary sidecar | Entities and components through the type registry, sorted by stable GUID for clean diffs; tile grid (tile index, rotation, pinned flag); generator seed and version for generated zones |
+| `.ktiles` | Text | Tiles, sockets, compatibility table, layers, constraints, corner rules, weights |
+| `.kterr` | Binary | Height (16-bit), splat weights, holes for one zone column |
+| `.klinks` | Text | Portal pairs and explicit edges between worlds |
+| `.ksave` | Binary | Header with type-registry hashes, global chunk, per-zone delta chunks, agent table |
+| `settings.user` | Text | Graphics and input settings chosen by the player |
+| Cooked `.kzc` | Binary, memory-mappable | Merged geometry, instance lists, entity blob, physics shapes |
+| Cooked `.khlod` | Binary | HLOD meshes and atlases per level and block |
+
+Every saved component records its type name and version, so loading old data goes through the same by-name migration path as hot reload. Asset references use stable GUIDs stored in `.kmeta` sidecars, so files can be moved or renamed without breaking links.
+
+## Milestones
+
+| Milestone | Scope | Gate (step of Jac's story) |
+| --- | --- | --- |
+| M0 | Build, core runtime, test harness, determinism rules | CI green on Windows and Linux |
+| M1 | ECS, reflection, serialization, KDL text formats | Components round-trip through text and binary |
+| M2 | Worlds and zones, project files, neighbour graph | Steps 2–3 |
+| M3 | Tilesets and WFC solver, building tools | Steps 5–6 |
+| M4 | Zone streaming, residency tiers, HLOD hierarchy | Step 7 |
+| M5 | Saves and save profiles | Saves survive component changes |
+| M6 | Agents and offscreen simulation | Agents keep schedules offscreen |
+| M7 | RHI, renderer, graphics settings, assets | Step 4 and 7 render |
+| M8 | Portals and world shifts | Steps 8–10 |
+| M9 | Editor, play mode, kgui, node graphs, hot reload | Step 1 to 10 end to end |
+
+Tilemaps and WFC land in M3 so procedural building shapes everything after it. Zones, streaming, saves and agents come before portals and world shifts, because those depend on the neighbour graph, residency tiers and save profiles. Each gate is a step from Jac's story, so progress is checked against the user experience, not just the feature list.
+
+## Open questions and risks
+
+The biggest risks are portal rendering cost, WFC solves that feel slow or hit contradictions while painting, and determinism breaking quietly as systems grow. Settled so far: multi-cell zones, 26-direction adjacency (9–12 populated in practice), physics rebased on the active zone, crash-isolated play mode, terrain holes plus overlay meshes, save profiles, scriptable portal quality, designer-owned behavior, background regeneration, 256 tile variants per layer, and deterministic engine systems.
+
+**Open questions**
+
+- [ ] Cross-platform determinism: is same-platform, same-build enough, or must Windows, Linux and macOS replays match each other?
+- [ ] The animation runtime (skeletons, clips, blend-tree evaluation, IK) is not yet designed.
+- [ ] Should editor extensions run in the editor process (current plan) or in an isolated host like play mode?
+- [ ] Does MoltenVK support the external memory needed to show the play-mode child in the editor viewport, or does macOS fall back to a detached window?
+
+**Risks**
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| Portal recursion and many visible portals blow the frame budget | High | Depth and per-frame view limits, reduced portal quality, reusing last frame's view |
+| WFC contradictions or slow solves make painting feel sluggish | High | Incremental region solves on job threads, tileset test bench catches bad rules early, bounded backtracking with local restarts |
+| Determinism breaks quietly as systems are added | High | Replay tests in CI comparing per-tick state hashes; lint for wall-clock reads and unseeded randomness in engine code |
+| Offscreen agents end up somewhere that contradicts what the player saw | Medium | Route graph baked from the navmesh, handoff snaps to the navmesh, world events sent to the agent thread |
+| Dense content in 9–12 Full zones exceeds memory | Medium | Per-tier budgets, LOD-edge overrides, measured in the streaming milestone |
+| HLOD bakes and background regeneration slow down iteration | Medium | Incremental work per block or zone, background jobs, stale badges rather than blocking |
+| A faulty editor extension crashes the editor | Medium | Sanitizer builds for extension development, Safe mode launch, autosave before reloading an extension |
+| Hot-reload migration corrupts state on tricky layout changes | Medium | By-name migration with logging; reloads happen in the play process, which can restart from the snapshot |
+| Vulkan driver differences, MoltenVK gaps | Medium | Vulkan 1.3 core features only, validation layers in CI, a test matrix across NVIDIA, AMD, Intel and Apple GPUs |
+| Play-mode IPC adds input or display latency | Low | Shared GPU memory with no copies; detached-window fallback |
+| C++ dependencies (ImGui, Jolt) complicate the pure-C build | Low | Isolated behind cimgui and JoltC; built as static libraries by the same build script |
