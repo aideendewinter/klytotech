@@ -41,6 +41,8 @@ const engine_modules = [_]Module{
         "engine/core/fs.c",
         "engine/core/job.c",
         "engine/core/reflect.c",
+        "engine/core/kdl.c",
+        "engine/core/serial.c",
     } },
     .{ .name = "ecs", .files = &.{
         "engine/ecs/ecs.c",
@@ -55,6 +57,7 @@ const test_suites = [_][]const u8{
     "core",
     "reflect",
     "ecs",
+    "serial",
 };
 
 pub fn build(b: *std.Build) void {

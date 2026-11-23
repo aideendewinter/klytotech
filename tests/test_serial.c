@@ -1,0 +1,359 @@
+#include "kly_test.h"
+#include "kly/kdl.h"
+#include "kly/serial.h"
+
+#include <math.h>
+#include <stdlib.h>
+
+/* ---- KDL ---- */
+
+KLY_TEST(kdl_parse_basics) {
+    const char *src =
+        "// a zone file\n"
+        "zone \"x+0000.y+0000.z+0000\" name=\"Entrance Hall\" cells=1 {\n"
+        "    entity guid=0x1f00 {\n"
+        "        Transform { pos 0.0 1.5 -2; scale 1 1 1 }\n"
+        "    }\n"
+        "    /- entity guid=2\n"
+        "    flags #true #false #null big=18446744073709551615 neg=-0b101\n"
+        "    raw #\"C:\\path \"quoted\"\"#\n"
+        "    esc \"tab\\tnew\\nline \\u{263A}\" /* inline */ n=1_000\n"
+        "    (u8)typed 7\n"
+        "    cont 1 \\\n"
+        "         2\n"
+        "}\n";
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    bool ok = kly_kdl_parse(&doc, kly_str(src));
+    if (!ok) fprintf(stderr, "%s\n", doc.error);
+    KLY_REQUIRE(ok);
+    const KlyKdlNode *zone = kly_kdl_child(&doc.root, "zone");
+    KLY_REQUIRE(zone);
+    KLY_EXPECT_STR(kly_kdl_as_str(kly_kdl_get_arg(zone, 0), NULL), "x+0000.y+0000.z+0000");
+    KLY_EXPECT_STR(kly_kdl_as_str(kly_kdl_get_prop(zone, "name"), NULL), "Entrance Hall");
+    KLY_EXPECT_EQ_INT(zone->child_count, 6); /* slashdashed node dropped */
+    const KlyKdlNode *ent = kly_kdl_child(zone, "entity");
+    KLY_EXPECT_EQ_U64(kly_kdl_as_uint(kly_kdl_get_prop(ent, "guid"), 0), 0x1f00);
+    const KlyKdlNode *tr = kly_kdl_child(ent, "Transform");
+    const KlyKdlNode *pos = kly_kdl_child(tr, "pos");
+    KLY_EXPECT_NEAR(kly_kdl_as_float(kly_kdl_get_arg(pos, 1), 0), 1.5, 0);
+    KLY_EXPECT_EQ_INT(kly_kdl_get_arg(pos, 2)->type, KLY_KDL_INT);
+    KLY_EXPECT(kly_kdl_child(tr, "scale") != NULL);
+    const KlyKdlNode *flags = kly_kdl_child(zone, "flags");
+    KLY_EXPECT(kly_kdl_as_bool(kly_kdl_get_arg(flags, 0), false));
+    KLY_EXPECT_EQ_INT(kly_kdl_get_arg(flags, 2)->type, KLY_KDL_NULL);
+    KLY_EXPECT_EQ_U64(kly_kdl_as_uint(kly_kdl_get_prop(flags, "big"), 0), UINT64_MAX);
+    KLY_EXPECT_EQ_INT(kly_kdl_as_int(kly_kdl_get_prop(flags, "neg"), 0), -5);
+    KLY_EXPECT_STR(kly_kdl_as_str(kly_kdl_get_arg(kly_kdl_child(zone, "raw"), 0), NULL), "C:\\path \"quoted\"");
+    const KlyKdlNode *esc = kly_kdl_child(zone, "esc");
+    KLY_EXPECT_STR(kly_kdl_as_str(kly_kdl_get_arg(esc, 0), NULL), "tab\tnew\nline \xE2\x98\xBA");
+    KLY_EXPECT_EQ_INT(kly_kdl_as_int(kly_kdl_get_prop(esc, "n"), 0), 1000);
+    KLY_EXPECT_STR(kly_kdl_child(zone, "typed")->annotation, "u8");
+    KLY_EXPECT_EQ_INT(kly_kdl_child(zone, "cont")->arg_count, 2);
+    kly_kdl_free(&doc);
+}
+
+KLY_TEST(kdl_errors_report_line) {
+    const char *bad[] = { "a {\n b\n", "a \"unterminated\n", "a b=\n", "}\n", "a 12x\n", "a {} b\n" };
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(bad); ++i) {
+        KlyKdlDoc doc;
+        kly_kdl_init(&doc);
+        KLY_EXPECT(!kly_kdl_parse(&doc, kly_str(bad[i])));
+        KLY_EXPECT(doc.error[0] != 0);
+        KLY_EXPECT(doc.error_line >= 1);
+        kly_kdl_free(&doc);
+    }
+}
+
+KLY_TEST(kdl_write_roundtrip_deterministic) {
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    KlyKdlNode *n = kly_kdl_add(&doc, NULL, "world");
+    kly_kdl_arg(&doc, n, kly_kdl_str(&doc, "Main"));
+    kly_kdl_prop(&doc, n, "seed", kly_kdl_uint(0xdeadbeefcafef00dull));
+    kly_kdl_prop(&doc, n, "cell", kly_kdl_float(128.0));
+    kly_kdl_prop(&doc, n, "odd name", kly_kdl_str(&doc, "with \"quotes\"\n"));
+    KlyKdlNode *c = kly_kdl_add(&doc, n, "true"); /* reserved word must be quoted */
+    kly_kdl_arg(&doc, c, kly_kdl_float(0.1));
+    kly_kdl_arg(&doc, c, kly_kdl_float(-INFINITY));
+    kly_kdl_arg(&doc, c, kly_kdl_bool(false));
+    KlyStrBuf a = { 0 }, b = { 0 };
+    kly_kdl_write(&doc.root, &a);
+    KlyKdlDoc doc2;
+    kly_kdl_init(&doc2);
+    KLY_REQUIRE(kly_kdl_parse(&doc2, kly_sb_str(&a)));
+    kly_kdl_write(&doc2.root, &b);
+    KLY_EXPECT_STR(kly_sb_cstr(&a), kly_sb_cstr(&b));
+    const KlyKdlNode *w = kly_kdl_child(&doc2.root, "world");
+    KLY_EXPECT_EQ_U64(kly_kdl_as_uint(kly_kdl_get_prop(w, "seed"), 0), 0xdeadbeefcafef00dull);
+    KLY_EXPECT_STR(kly_kdl_as_str(kly_kdl_get_prop(w, "odd name"), NULL), "with \"quotes\"\n");
+    KLY_EXPECT(strstr(kly_sb_cstr(&a), "cell=128.0") != NULL);
+    KLY_EXPECT(strstr(kly_sb_cstr(&a), "\"true\" 0.1 #-inf #false") != NULL);
+    kly_sb_free(&a);
+    kly_sb_free(&b);
+    kly_kdl_free(&doc);
+    kly_kdl_free(&doc2);
+}
+
+KLY_TEST(format_shortest_roundtrip) {
+    char buf[64];
+    kly_format_float(0.1f, buf, sizeof buf);
+    KLY_EXPECT_STR(buf, "0.1");
+    kly_format_double(1.0 / 3.0, buf, sizeof buf);
+    KLY_EXPECT(strtod(buf, NULL) == 1.0 / 3.0);
+    kly_format_double(5.0, buf, sizeof buf);
+    KLY_EXPECT_STR(buf, "5.0");
+    kly_format_double(1e300, buf, sizeof buf);
+    KLY_EXPECT(strtod(buf, NULL) == 1e300);
+}
+
+/* ---- reflection serialization ---- */
+
+typedef enum { MODE_IDLE, MODE_WALK, MODE_RUN } Mode;
+
+typedef struct Inner { float a; int32_t b; } Inner;
+typedef struct Thing {
+    KlyVec3 pos;
+    float speed;
+    Mode mode;
+    uint32_t flags;
+    char *name;
+    Inner inner;
+    int32_t grid[3];
+    KlyVec(Inner) list;
+    KlyVec(uint32_t) ids;
+    uint64_t target;
+    int32_t scratch;
+} Thing;
+
+static KlyTypeRegistry *thing_types(KlyTypeId *out) {
+    KlyTypeRegistry *reg = kly_types_create();
+    static const KlyEnumConst modes[] = { { "Idle", MODE_IDLE }, { "Walk", MODE_WALK }, { "Run", MODE_RUN } };
+    KlyTypeDesc md = { .name = "Mode", .kind = KLY_KIND_ENUM, .constants = modes, .constant_count = 3 };
+    kly_types_register(reg, &md);
+    static const KlyEnumConst bits[] = { { "Solid", 1 }, { "Lit", 2 }, { "Hidden", 4 } };
+    KlyTypeDesc bd = { .name = "Flags", .kind = KLY_KIND_BITMASK, .underlying = KLY_TYPE_U32, .constants = bits, .constant_count = 3 };
+    kly_types_register(reg, &bd);
+    KlyFieldDesc inf[] = { { .name = "a", .type = KLY_TYPE_F32, .offset = offsetof(Inner, a) },
+                           { .name = "b", .type = KLY_TYPE_I32, .offset = offsetof(Inner, b) } };
+    KlyTypeDesc id = { .name = "Inner", .kind = KLY_KIND_STRUCT, .size = sizeof(Inner), .align = 4, .fields = inf, .field_count = 2 };
+    kly_types_register(reg, &id);
+    KlyFieldDesc tf[] = {
+        { .name = "pos", .type = KLY_TYPE_VEC3, .offset = offsetof(Thing, pos) },
+        { .name = "speed", .type = KLY_TYPE_F32, .offset = offsetof(Thing, speed) },
+        { .name = "mode", .type_name = "Mode", .offset = offsetof(Thing, mode) },
+        { .name = "flags", .type_name = "Flags", .offset = offsetof(Thing, flags) },
+        { .name = "name", .type = KLY_TYPE_STRING, .offset = offsetof(Thing, name) },
+        { .name = "inner", .type_name = "Inner", .offset = offsetof(Thing, inner) },
+        { .name = "grid", .type = KLY_TYPE_I32, .offset = offsetof(Thing, grid), .count = 3 },
+        { .name = "list", .type_name = "KlyVec(Inner)", .offset = offsetof(Thing, list) },
+        { .name = "ids", .type_name = "KlyVec(uint32_t)", .offset = offsetof(Thing, ids) },
+        { .name = "target", .type = KLY_TYPE_U64, .entity_ref = true, .offset = offsetof(Thing, target) },
+        { .name = "scratch", .type = KLY_TYPE_I32, .transient = true, .offset = offsetof(Thing, scratch) },
+    };
+    KlyTypeDesc td = { .name = "Thing", .kind = KLY_KIND_STRUCT, .size = sizeof(Thing), .align = _Alignof(Thing),
+                       .fields = tf, .field_count = KLY_ARRAY_COUNT(tf) };
+    *out = kly_types_register(reg, &td);
+    return reg;
+}
+
+static void fill_thing(Thing *t) {
+    t->pos = kly_v3(1.5f, -2.0f, 0.1f);
+    t->speed = 3.25f;
+    t->mode = MODE_RUN;
+    t->flags = 1 | 4;
+    t->name = kly_strdup("Jac \"the\" builder");
+    t->inner = (Inner){ 0.5f, -7 };
+    t->grid[0] = 1; t->grid[1] = 2; t->grid[2] = 3;
+    kly_vec_push(&t->list, ((Inner){ 1, 2 }));
+    kly_vec_push(&t->list, ((Inner){ 3, 4 }));
+    kly_vec_push(&t->ids, 10u);
+    kly_vec_push(&t->ids, 20u);
+    t->target = 0x500000007ull;
+    t->scratch = 99;
+}
+
+static uint64_t remap_plus(void *user, uint64_t e) { return e + (uint64_t)(uintptr_t)user; }
+
+KLY_TEST(serial_kdl_roundtrip_all_kinds) {
+    KlyTypeId tid;
+    KlyTypeRegistry *reg = thing_types(&tid);
+    Thing a, b;
+    kly_value_init(reg, tid, &a, 1);
+    kly_value_init(reg, tid, &b, 1);
+    fill_thing(&a);
+    KlySerialCtx ctx = kly_serial_ctx(reg);
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    KlyKdlNode *n = kly_kdl_add(&doc, NULL, "Thing");
+    kly_serial_write_kdl(&ctx, tid, &a, NULL, &doc, n);
+    KlyStrBuf text = { 0 };
+    kly_kdl_write(&doc.root, &text);
+    KLY_EXPECT(strstr(text.data, "mode=\"Run\"") != NULL);
+    KLY_EXPECT(strstr(text.data, "flags=\"Solid|Hidden\"") != NULL);
+    KLY_EXPECT(strstr(text.data, "pos 1.5 -2.0 0.1") != NULL);
+    KLY_EXPECT(strstr(text.data, "scratch") == NULL); /* transient */
+
+    KlyKdlDoc doc2;
+    kly_kdl_init(&doc2);
+    KLY_REQUIRE(kly_kdl_parse(&doc2, kly_sb_str(&text)));
+    KlyStrBuf warnings = { 0 };
+    ctx.warnings = &warnings;
+    KLY_EXPECT(kly_serial_read_kdl(&ctx, tid, &b, kly_kdl_child(&doc2.root, "Thing")));
+    KLY_EXPECT_EQ_INT(warnings.len, 0);
+    b.scratch = a.scratch;
+    KLY_EXPECT(kly_value_equal(reg, tid, &a, &b));
+    kly_sb_free(&warnings);
+    kly_sb_free(&text);
+    kly_kdl_free(&doc);
+    kly_kdl_free(&doc2);
+    kly_value_fini(reg, tid, &a, 1);
+    kly_value_fini(reg, tid, &b, 1);
+    kly_types_destroy(reg);
+}
+
+KLY_TEST(serial_kdl_delta_against_baseline) {
+    KlyTypeId tid;
+    KlyTypeRegistry *reg = thing_types(&tid);
+    Thing base, cur, loaded;
+    kly_value_init(reg, tid, &base, 1);
+    kly_value_init(reg, tid, &cur, 1);
+    kly_value_init(reg, tid, &loaded, 1);
+    fill_thing(&base);
+    kly_value_copy(reg, tid, &cur, &base, 1);
+    cur.speed = 9.0f;
+    cur.inner.b = 100;
+    KlySerialCtx ctx = kly_serial_ctx(reg);
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    KlyKdlNode *n = kly_kdl_add(&doc, NULL, "delta");
+    KLY_EXPECT_EQ_INT(kly_serial_write_kdl(&ctx, tid, &cur, &base, &doc, n), 2);
+    KLY_EXPECT_EQ_INT(n->prop_count, 1);         /* speed */
+    KLY_EXPECT_EQ_INT(n->child_count, 1);        /* inner */
+    KLY_EXPECT_EQ_INT(n->first_child->prop_count, 1); /* only inner.b */
+    kly_value_copy(reg, tid, &loaded, &base, 1);
+    KLY_EXPECT(kly_serial_read_kdl(&ctx, tid, &loaded, n));
+    KLY_EXPECT(kly_value_equal(reg, tid, &loaded, &cur));
+    kly_kdl_free(&doc);
+    kly_value_fini(reg, tid, &base, 1);
+    kly_value_fini(reg, tid, &cur, 1);
+    kly_value_fini(reg, tid, &loaded, 1);
+    kly_types_destroy(reg);
+}
+
+KLY_TEST(serial_kdl_tolerates_unknown_and_wrong_fields) {
+    KlyTypeId tid;
+    KlyTypeRegistry *reg = thing_types(&tid);
+    Thing t;
+    kly_value_init(reg, tid, &t, 1);
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    KLY_REQUIRE(kly_kdl_parse(&doc, kly_str("Thing speed=2 bogus=1 mode=\"Sprint\" { extra 1 }\n")));
+    KlyStrBuf w = { 0 };
+    KlySerialCtx ctx = kly_serial_ctx(reg);
+    ctx.warnings = &w;
+    KLY_EXPECT(kly_serial_read_kdl(&ctx, tid, &t, kly_kdl_child(&doc.root, "Thing")));
+    KLY_EXPECT_NEAR(t.speed, 2, 0); /* int converts to float */
+    KLY_EXPECT(strstr(w.data, "bogus") && strstr(w.data, "extra") && strstr(w.data, "Sprint"));
+    KlyKdlDoc bad;
+    kly_kdl_init(&bad);
+    KLY_REQUIRE(kly_kdl_parse(&bad, kly_str("Thing speed=\"fast\"\n")));
+    KLY_EXPECT(!kly_serial_read_kdl(&ctx, tid, &t, kly_kdl_child(&bad.root, "Thing")));
+    kly_sb_free(&w);
+    kly_kdl_free(&doc);
+    kly_kdl_free(&bad);
+    kly_value_fini(reg, tid, &t, 1);
+    kly_types_destroy(reg);
+}
+
+KLY_TEST(serial_binary_roundtrip_delta_and_remap) {
+    KlyTypeId tid;
+    KlyTypeRegistry *reg = thing_types(&tid);
+    Thing a, b, base;
+    kly_value_init(reg, tid, &a, 1);
+    kly_value_init(reg, tid, &b, 1);
+    kly_value_init(reg, tid, &base, 1);
+    fill_thing(&a);
+    KlySerialCtx wctx = kly_serial_ctx(reg);
+    wctx.remap_entity = remap_plus;
+    wctx.remap_user = (void *)(uintptr_t)1;
+    KlyBinWriter w = { 0 };
+    kly_serial_write_bin(&wctx, tid, &a, NULL, &w);
+    KlySerialCtx rctx = wctx;
+    rctx.remap_user = (void *)(uintptr_t)-1; /* undo the remap */
+    KlyBinReader r = kly_bin_reader(w.bytes.data, w.bytes.len);
+    KLY_EXPECT(kly_serial_read_bin(&rctx, tid, &b, &r));
+    KLY_EXPECT_EQ_INT(kly_bin_remaining(&r), 0);
+    b.scratch = a.scratch;
+    KLY_EXPECT(kly_value_equal(reg, tid, &a, &b));
+    /* Delta: only changed fields are stored. */
+    kly_value_copy(reg, tid, &base, &a, 1);
+    a.mode = MODE_WALK;
+    KlyBinWriter dw = { 0 };
+    KLY_EXPECT_EQ_INT(kly_serial_write_bin(&wctx, tid, &a, &base, &dw), 1);
+    KLY_EXPECT(dw.bytes.len < w.bytes.len / 4);
+    r = kly_bin_reader(dw.bytes.data, dw.bytes.len);
+    KLY_EXPECT(kly_serial_read_bin(&rctx, tid, &base, &r));
+    KLY_EXPECT_EQ_INT(base.mode, MODE_WALK);
+    /* Truncated data fails cleanly. */
+    r = kly_bin_reader(w.bytes.data, w.bytes.len / 2);
+    Thing c;
+    kly_value_init(reg, tid, &c, 1);
+    KLY_EXPECT(!kly_serial_read_bin(&rctx, tid, &c, &r));
+    kly_value_fini(reg, tid, &c, 1);
+    kly_bin_free(&w);
+    kly_bin_free(&dw);
+    kly_value_fini(reg, tid, &a, 1);
+    kly_value_fini(reg, tid, &b, 1);
+    kly_value_fini(reg, tid, &base, 1);
+    kly_types_destroy(reg);
+}
+
+KLY_TEST(serial_binary_reads_old_layout_by_name) {
+    /* Write with a v1 layout, read into a v2 layout with reordered, retyped
+     * and missing fields. */
+    KlyTypeRegistry *reg = kly_types_create();
+    typedef struct V1 { int32_t hp; float speed; char *tag; } V1;
+    KlyFieldDesc f1[] = { { .name = "hp", .type = KLY_TYPE_I32, .offset = offsetof(V1, hp) },
+                          { .name = "speed", .type = KLY_TYPE_F32, .offset = offsetof(V1, speed) },
+                          { .name = "tag", .type = KLY_TYPE_STRING, .offset = offsetof(V1, tag) } };
+    KlyTypeDesc d1 = { .name = "Unit", .kind = KLY_KIND_STRUCT, .size = sizeof(V1), .align = 8, .fields = f1, .field_count = 3 };
+    KlyTypeId id = kly_types_register(reg, &d1);
+    V1 v1 = { 42, 1.5f, kly_strdup("orc") };
+    KlySerialCtx ctx = kly_serial_ctx(reg);
+    KlyBinWriter w = { 0 };
+    kly_serial_write_bin(&ctx, id, &v1, NULL, &w);
+    kly_free(v1.tag);
+    typedef struct V2 { double speed; float hp; int32_t armor; } V2;
+    KlyFieldDesc f2[] = { { .name = "speed", .type = KLY_TYPE_F64, .offset = offsetof(V2, speed) },
+                          { .name = "hp", .type = KLY_TYPE_F32, .offset = offsetof(V2, hp) },
+                          { .name = "armor", .type = KLY_TYPE_I32, .offset = offsetof(V2, armor) } };
+    KlyTypeDesc d2 = { .name = "Unit", .kind = KLY_KIND_STRUCT, .size = sizeof(V2), .align = 8, .fields = f2, .field_count = 3 };
+    kly_types_register(reg, &d2);
+    V2 v2 = { 0, 0, 5 };
+    KlyStrBuf warn = { 0 };
+    ctx.warnings = &warn;
+    KlyBinReader r = kly_bin_reader(w.bytes.data, w.bytes.len);
+    KLY_EXPECT(kly_serial_read_bin(&ctx, id, &v2, &r));
+    KLY_EXPECT_NEAR(v2.speed, 1.5, 0);
+    KLY_EXPECT_NEAR(v2.hp, 42, 0);
+    KLY_EXPECT_EQ_INT(v2.armor, 5);
+    KLY_EXPECT(strstr(kly_sb_cstr(&warn), "tag") != NULL);
+    kly_sb_free(&warn);
+    kly_bin_free(&w);
+    kly_types_destroy(reg);
+}
+
+KLY_TEST(bin_varints) {
+    KlyBinWriter w = { 0 };
+    int64_t vals[] = { 0, 1, -1, 63, -64, 64, INT64_MAX, INT64_MIN, 300 };
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(vals); ++i) kly_bin_vari(&w, vals[i]);
+    kly_bin_varu(&w, UINT64_MAX);
+    KlyBinReader r = kly_bin_reader(w.bytes.data, w.bytes.len);
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(vals); ++i) KLY_EXPECT_EQ_INT(kly_bin_read_vari(&r), vals[i]);
+    KLY_EXPECT_EQ_U64(kly_bin_read_varu(&r), UINT64_MAX);
+    KLY_EXPECT(!r.failed);
+    kly_bin_read_u8(&r);
+    KLY_EXPECT(r.failed);
+    kly_bin_free(&w);
+}
