@@ -1,0 +1,929 @@
+/* Klytotech ECS — entities, archetype tables, components, sparse sets. */
+#include "ecs_internal.h"
+
+#include <stdlib.h>
+
+KlyTypeId ChildOf__kly_type;
+KlyTypeId InWorld__kly_type;
+KlyTypeId InZone__kly_type;
+KlyTypeId KlyName__kly_type;
+
+/* ---- component info ---- */
+
+ComponentInfo *ecs_component(KlyEcs *ecs, KlyId id) {
+    KlyId c = kly_id_is_pair(id) ? kly_pair_rel(id) : id;
+    if (c >= ecs->components.len || !ecs->components.data[c].registered) return NULL;
+    return &ecs->components.data[c];
+}
+
+const ComponentInfo *ecs_component_c(const KlyEcs *ecs, KlyId id) {
+    return ecs_component((KlyEcs *)ecs, id);
+}
+
+const KlyTypeDesc *ecs_id_type(const KlyEcs *ecs, KlyId id) {
+    const ComponentInfo *ci = ecs_component_c(ecs, id);
+    if (!ci || !ci->type->size) return NULL;
+    return ci->type;
+}
+
+const KlyTypeDesc *kly_component_type(const KlyEcs *ecs, KlyId id) {
+    const ComponentInfo *ci = ecs_component_c(ecs, id);
+    return ci ? ci->type : NULL;
+}
+
+uint32_t kly_component_flags(const KlyEcs *ecs, KlyId id) {
+    const ComponentInfo *ci = ecs_component_c(ecs, id);
+    return ci ? ci->flags : 0;
+}
+
+KlyId kly_component_lookup(const KlyEcs *ecs, const char *name) {
+    KlyTypeId t = kly_types_find(ecs->types, name);
+    return t && t < ecs->components.len && ecs->components.data[t].registered ? t : 0;
+}
+
+KlyTypeRegistry *kly_ecs_types(KlyEcs *ecs) { return ecs->types; }
+
+/* ---- tables ---- */
+
+static uint64_t hash_ids(const KlyId *ids, uint32_t n) {
+    return kly_hash_bytes(ids, sizeof(KlyId) * n, 0x7ab1e);
+}
+
+int32_t table_id_index(const Table *t, KlyId id) {
+    uint32_t lo = 0, hi = t->id_count;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        if (t->ids[mid] < id) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < t->id_count && t->ids[lo] == id ? (int32_t)lo : -1;
+}
+
+uint32_t table_chunk_rows(const Table *t, uint32_t chunk) {
+    uint32_t start = chunk * t->chunk_cap;
+    return t->count - start < t->chunk_cap ? t->count - start : t->chunk_cap;
+}
+
+/* Computes column offsets and rows-per-chunk for the table's current columns. */
+static void table_layout(Table *t) {
+    uint32_t row_bytes = sizeof(KlyEntity);
+    uint32_t max_align = 8;
+    for (uint32_t i = 0; i < t->col_count; ++i) {
+        row_bytes += t->cols[i].size;
+        if (t->cols[i].type->align > max_align) max_align = t->cols[i].type->align;
+    }
+    uint32_t cap = KLY_CHUNK_BYTES / (row_bytes + max_align);
+    if (cap < 1) cap = 1;
+    for (;;) {
+        uint32_t off = sizeof(KlyEntity) * cap;
+        for (uint32_t i = 0; i < t->col_count; ++i) {
+            off = KLY_ALIGN_UP(off, KLY_MAX(t->cols[i].type->align, 1u));
+            t->cols[i].offset = off;
+            off += t->cols[i].size * cap;
+        }
+        if (off <= KLY_CHUNK_BYTES || cap == 1) {
+            t->chunk_cap = cap;
+            t->chunk_bytes = KLY_ALIGN_UP(KLY_MAX(off, 64u), 64u);
+            return;
+        }
+        cap--;
+    }
+}
+
+static uint32_t table_create(KlyEcs *ecs, const KlyId *ids, uint32_t n, uint64_t hash) {
+    Table t = { 0 };
+    t.id_count = n;
+    t.hash = hash;
+    t.next_same_hash = UINT32_MAX;
+    t.ids = kly_alloc(sizeof(KlyId) * (n ? n : 1));
+    t.col_of = kly_alloc(sizeof(int32_t) * (n ? n : 1));
+    if (n) memcpy(t.ids, ids, sizeof(KlyId) * n);
+    t.cols = kly_alloc(sizeof(Column) * (n ? n : 1));
+    for (uint32_t i = 0; i < n; ++i) {
+        if (kly_id_is_pair(ids[i])) t.has_pairs = true;
+        const KlyTypeDesc *type = ecs_id_type(ecs, ids[i]);
+        if (type) {
+            t.col_of[i] = (int32_t)t.col_count;
+            t.cols[t.col_count++] = (Column){ ids[i], type, type->size, 0 };
+        } else {
+            t.col_of[i] = -1;
+        }
+    }
+    table_layout(&t);
+    uint32_t idx = ecs->tables.len;
+    kly_vec_push(&ecs->tables, t);
+    uint64_t first;
+    if (kly_map_get(&ecs->table_by_hash, hash, &first)) {
+        uint32_t cur = (uint32_t)first;
+        while (ecs->tables.data[cur].next_same_hash != UINT32_MAX) cur = ecs->tables.data[cur].next_same_hash;
+        ecs->tables.data[cur].next_same_hash = idx;
+    } else {
+        kly_map_set(&ecs->table_by_hash, hash, idx);
+    }
+    ecs_queries_on_new_table(ecs, idx);
+    return idx;
+}
+
+static uint32_t table_find_or_create(KlyEcs *ecs, const KlyId *ids, uint32_t n) {
+    uint64_t h = hash_ids(ids, n);
+    uint64_t first;
+    if (kly_map_get(&ecs->table_by_hash, h, &first)) {
+        for (uint32_t cur = (uint32_t)first; cur != UINT32_MAX; cur = ecs->tables.data[cur].next_same_hash) {
+            Table *t = &ecs->tables.data[cur];
+            if (t->id_count == n && (n == 0 || memcmp(t->ids, ids, sizeof(KlyId) * n) == 0)) return cur;
+        }
+    }
+    return table_create(ecs, ids, n, h);
+}
+
+static void table_free(Table *t) {
+    for (uint32_t i = 0; i < t->chunks.len; ++i) kly_free_aligned(t->chunks.data[i]);
+    kly_vec_free(&t->chunks);
+    kly_free(t->ids);
+    kly_free(t->col_of);
+    kly_free(t->cols);
+    kly_map_free(&t->add_edges);
+    kly_map_free(&t->remove_edges);
+}
+
+/* Destination table when adding id to src (handles exclusive relations). */
+static uint32_t table_with(KlyEcs *ecs, uint32_t src, KlyId id) {
+    uint64_t cached;
+    if (kly_map_get(&ecs->tables.data[src].add_edges, id, &cached)) return (uint32_t)cached;
+    Table *t = &ecs->tables.data[src];
+    KlyId stack_ids[64];
+    KlyId *ids = t->id_count + 1 <= 64 ? stack_ids : kly_alloc(sizeof(KlyId) * (t->id_count + 1));
+    uint32_t n = 0;
+    bool exclusive = false;
+    if (kly_id_is_pair(id)) {
+        const ComponentInfo *ci = ecs_component(ecs, id);
+        exclusive = ci && (ci->flags & KLY_COMPONENT_EXCLUSIVE);
+    }
+    for (uint32_t i = 0; i < t->id_count; ++i) {
+        KlyId x = t->ids[i];
+        if (exclusive && kly_id_is_pair(x) && kly_pair_rel(x) == kly_pair_rel(id)) continue;
+        ids[n++] = x;
+    }
+    uint32_t pos = 0;
+    while (pos < n && ids[pos] < id) pos++;
+    memmove(&ids[pos + 1], &ids[pos], sizeof(KlyId) * (n - pos));
+    ids[pos] = id;
+    n++;
+    uint32_t dst = table_find_or_create(ecs, ids, n);
+    if (ids != stack_ids) kly_free(ids);
+    kly_map_set(&ecs->tables.data[src].add_edges, id, dst);
+    return dst;
+}
+
+static uint32_t table_without(KlyEcs *ecs, uint32_t src, KlyId id) {
+    uint64_t cached;
+    if (kly_map_get(&ecs->tables.data[src].remove_edges, id, &cached)) return (uint32_t)cached;
+    Table *t = &ecs->tables.data[src];
+    KlyId stack_ids[64];
+    KlyId *ids = t->id_count <= 64 ? stack_ids : kly_alloc(sizeof(KlyId) * t->id_count);
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < t->id_count; ++i)
+        if (t->ids[i] != id) ids[n++] = t->ids[i];
+    uint32_t dst = table_find_or_create(ecs, ids, n);
+    if (ids != stack_ids) kly_free(ids);
+    kly_map_set(&ecs->tables.data[src].remove_edges, id, dst);
+    return dst;
+}
+
+static uint32_t table_append(Table *t, KlyEntity e) {
+    if (t->count == t->chunks.len * t->chunk_cap) {
+        unsigned char *c = kly_alloc_aligned(t->chunk_bytes, 64);
+        kly_vec_push(&t->chunks, c);
+    }
+    uint32_t row = t->count++;
+    *table_entity_ptr(t, row) = e;
+    return row;
+}
+
+/* Removes a row whose column values were already moved out or destroyed.
+ * The last row is moved into the hole. */
+static void table_remove_row(KlyEcs *ecs, Table *t, uint32_t row) {
+    uint32_t last = t->count - 1;
+    if (row != last) {
+        KlyEntity moved = *table_entity_ptr(t, last);
+        *table_entity_ptr(t, row) = moved;
+        for (uint32_t c = 0; c < t->col_count; ++c)
+            memcpy(table_cell(t, c, row), table_cell(t, c, last), t->cols[c].size);
+        ecs->records.data[kly_entity_index(moved)].row = row;
+    }
+    t->count--;
+    if (t->chunks.len > 1 && t->count + t->chunk_cap <= (t->chunks.len - 1) * t->chunk_cap) {
+        /* Keep one spare chunk to avoid thrashing at a boundary. */
+        kly_free_aligned(kly_vec_pop(&t->chunks));
+    }
+}
+
+/* ---- records ---- */
+
+Record *ecs_record(const KlyEcs *ecs, KlyEntity e) {
+    if (e & KLY_ENTITY_PROVISIONAL) return NULL;
+    uint32_t idx = kly_entity_index(e);
+    if (idx == 0 || idx >= ecs->records.len) return NULL;
+    Record *r = &ecs->records.data[idx];
+    return r->alive && r->generation == kly_entity_generation(e) ? r : NULL;
+}
+
+bool kly_entity_alive(const KlyEcs *ecs, KlyEntity e) { return ecs_record(ecs, e) != NULL; }
+
+KlyEntity kly_entity_from_index(const KlyEcs *ecs, uint32_t index) {
+    if (index == 0 || index >= ecs->records.len || !ecs->records.data[index].alive) return 0;
+    return ((uint64_t)ecs->records.data[index].generation << 32) | index;
+}
+
+uint32_t kly_entity_count(const KlyEcs *ecs) { return ecs->alive_count; }
+
+bool ecs_id_valid_target(const KlyEcs *ecs, KlyId id) {
+    if (!kly_id_is_pair(id)) return true;
+    uint32_t ti = kly_pair_target_index(id);
+    return ti != KLY_WILDCARD_INDEX && ti < ecs->records.len && ecs->records.data[ti].alive;
+}
+
+static void place_in_root(KlyEcs *ecs, uint32_t idx) {
+    Record *r = &ecs->records.data[idx];
+    r->alive = true;
+    r->table = 0;
+    r->row = table_append(&ecs->tables.data[0], ((uint64_t)r->generation << 32) | idx);
+    ecs->alive_count++;
+}
+
+KlyEntity ecs_new_now(KlyEcs *ecs) {
+    uint32_t idx = 0;
+    while (ecs->free_list.len) {
+        uint32_t cand = kly_vec_pop(&ecs->free_list);
+        if (!ecs->records.data[cand].alive) {
+            idx = cand;
+            break;
+        }
+    }
+    if (!idx) {
+        idx = ecs->records.len;
+        KLY_CHECK(idx < KLY_WILDCARD_INDEX);
+        kly_vec_push(&ecs->records, (Record){ .generation = 1 });
+    }
+    place_in_root(ecs, idx);
+    return ((uint64_t)ecs->records.data[idx].generation << 32) | idx;
+}
+
+bool kly_entity_new_at(KlyEcs *ecs, KlyEntity e) {
+    uint32_t idx = kly_entity_index(e);
+    if (idx == 0 || idx >= KLY_WILDCARD_INDEX || (e & KLY_ENTITY_PROVISIONAL)) return false;
+    while (ecs->records.len <= idx) {
+        uint32_t fresh = ecs->records.len;
+        kly_vec_push(&ecs->records, (Record){ .generation = 1 });
+        if (fresh != idx) kly_vec_push(&ecs->free_list, fresh);
+    }
+    Record *r = &ecs->records.data[idx];
+    if (r->alive) return false;
+    r->generation = kly_entity_generation(e) ? kly_entity_generation(e) : 1;
+    place_in_root(ecs, idx);
+    return true;
+}
+
+/* ---- sparse sets ---- */
+
+static void *sparse_get(const Sparse *s, KlyEntity e) {
+    uint64_t slot;
+    if (!kly_map_get(&s->index, kly_entity_index(e), &slot)) return NULL;
+    return s->type->size ? s->data + slot * s->type->size : (void *)s;
+}
+
+static void *sparse_add(Sparse *s, KlyEntity e, bool *added) {
+    void *existing = sparse_get(s, e);
+    if (existing) {
+        *added = false;
+        return existing;
+    }
+    *added = true;
+    uint32_t slot = s->entities.len;
+    kly_vec_push(&s->entities, e);
+    kly_map_set(&s->index, kly_entity_index(e), slot);
+    if (!s->type->size) return s;
+    if (slot >= s->data_cap) {
+        uint32_t nc = s->data_cap ? s->data_cap * 2 : 16;
+        s->data = kly_realloc(s->data, (size_t)nc * s->type->size);
+        s->data_cap = nc;
+    }
+    return s->data + (size_t)slot * s->type->size;
+}
+
+/* Caller already destroyed the value. */
+static void sparse_remove(Sparse *s, KlyEntity e) {
+    uint64_t slot;
+    if (!kly_map_get(&s->index, kly_entity_index(e), &slot)) return;
+    uint32_t last = s->entities.len - 1;
+    kly_map_remove(&s->index, kly_entity_index(e));
+    if ((uint32_t)slot != last) {
+        KlyEntity moved = s->entities.data[last];
+        s->entities.data[slot] = moved;
+        if (s->type->size)
+            memcpy(s->data + slot * s->type->size, s->data + (size_t)last * s->type->size, s->type->size);
+        kly_map_set(&s->index, kly_entity_index(moved), slot);
+    }
+    s->entities.len--;
+}
+
+static void sparse_free(KlyEcs *ecs, Sparse *s) {
+    if (s->type->size)
+        for (uint32_t i = 0; i < s->entities.len; ++i)
+            kly_value_fini(ecs->types, s->type->id, s->data + (size_t)i * s->type->size, 1);
+    kly_map_free(&s->index);
+    kly_vec_free(&s->entities);
+    kly_free(s->data);
+    kly_free(s);
+}
+
+uint32_t kly_sparse_count(const KlyEcs *ecs, KlyId id) {
+    const ComponentInfo *ci = ecs_component_c(ecs, id);
+    return ci && ci->sparse ? ci->sparse->entities.len : 0;
+}
+
+KlyEntity kly_sparse_entity(const KlyEcs *ecs, KlyId id, uint32_t i) {
+    const ComponentInfo *ci = ecs_component_c(ecs, id);
+    return ci && ci->sparse && i < ci->sparse->entities.len ? ci->sparse->entities.data[i] : 0;
+}
+
+/* ---- moving entities between tables ---- */
+
+static void init_value(KlyEcs *ecs, const KlyTypeDesc *type, void *p) {
+    KLY_UNUSED(ecs);
+    if (!type->size) return;
+    memset(p, 0, type->size);
+    if (type->needs_ctor) kly_value_init(ecs->types, type->id, p, 1);
+}
+
+static void fini_value(KlyEcs *ecs, const KlyTypeDesc *type, void *p) {
+    if (type->has_heap || type->hooks.dtor) kly_value_fini(ecs->types, type->id, p, 1);
+}
+
+/* Observers run deferred: structural changes they make are queued and
+ * applied once the current operation has finished. */
+static void notify_remove(KlyEcs *ecs, KlyEntity e, KlyId id, void *data) {
+    ComponentInfo *ci = ecs_component(ecs, id);
+    if (!ci || !ci->on_remove) return;
+    ecs->defer_depth++;
+    ci->on_remove(ecs, e, id, data, ci->user);
+    ecs->defer_depth--;
+}
+
+static void notify_add(KlyEcs *ecs, KlyEntity e, KlyId id, void *data) {
+    ComponentInfo *ci = ecs_component(ecs, id);
+    if (!ci || !ci->on_add) return;
+    ecs->defer_depth++;
+    ci->on_add(ecs, e, id, data, ci->user);
+    ecs->defer_depth--;
+}
+
+/* Moves e from its table to dst. Values for ids in both tables move; ids only
+ * in src are destroyed (after on_remove); ids only in dst are constructed
+ * (on_add runs afterwards, once the entity is in place). */
+static void move_entity(KlyEcs *ecs, KlyEntity e, Record *r, uint32_t dst_idx) {
+    if (r->table == dst_idx) return;
+    uint32_t src_idx = r->table;
+    {
+        Table *src = &ecs->tables.data[src_idx];
+        Table *dst = &ecs->tables.data[dst_idx];
+        for (uint32_t i = 0; i < src->id_count; ++i) {
+            if (table_id_index(dst, src->ids[i]) >= 0) continue;
+            void *data = src->col_of[i] >= 0 ? table_cell(src, (uint32_t)src->col_of[i], r->row) : NULL;
+            notify_remove(ecs, e, src->ids[i], data);
+        }
+    }
+    /* Observers are deferred, so table pointers stay valid. */
+    Table *src = &ecs->tables.data[src_idx];
+    Table *dst = &ecs->tables.data[dst_idx];
+    uint32_t src_row = r->row;
+    uint32_t dst_row = table_append(dst, e);
+    for (uint32_t c = 0; c < dst->col_count; ++c) {
+        int32_t si = table_id_index(src, dst->cols[c].id);
+        void *to = table_cell(dst, c, dst_row);
+        if (si >= 0 && src->col_of[si] >= 0) memcpy(to, table_cell(src, (uint32_t)src->col_of[si], src_row), dst->cols[c].size);
+        else init_value(ecs, dst->cols[c].type, to);
+    }
+    for (uint32_t c = 0; c < src->col_count; ++c)
+        if (table_id_index(dst, src->cols[c].id) < 0) fini_value(ecs, src->cols[c].type, table_cell(src, c, src_row));
+    table_remove_row(ecs, src, src_row);
+    r->table = dst_idx;
+    r->row = dst_row;
+    for (uint32_t i = 0; i < dst->id_count; ++i) {
+        if (table_id_index(&ecs->tables.data[src_idx], dst->ids[i]) >= 0) continue;
+        Table *d = &ecs->tables.data[r->table];
+        int32_t ii = table_id_index(d, dst->ids[i]);
+        if (ii < 0) continue;
+        void *data = d->col_of[ii] >= 0 ? table_cell(d, (uint32_t)d->col_of[ii], r->row) : NULL;
+        notify_add(ecs, e, dst->ids[i], data);
+    }
+}
+
+static void check_id(const KlyEcs *ecs, KlyId id) {
+    if (!ecs_component_c(ecs, id)) kly_panic("unregistered component id %llu", (unsigned long long)id);
+}
+
+void ecs_add_now(KlyEcs *ecs, KlyEntity e, KlyId id) {
+    Record *r = ecs_record(ecs, e);
+    if (!r) return;
+    check_id(ecs, id);
+    ComponentInfo *ci = ecs_component(ecs, id);
+    if (ci->sparse && !kly_id_is_pair(id)) {
+        bool added;
+        void *p = sparse_add(ci->sparse, e, &added);
+        if (added) {
+            if (ci->type->size) init_value(ecs, ci->type, p);
+            notify_add(ecs, e, id, ci->type->size ? p : NULL);
+        }
+        return;
+    }
+    if (kly_id_is_pair(id)) {
+        if (!ecs_id_valid_target(ecs, id)) {
+            kly_log_warn("add of pair with dead or wildcard target ignored");
+            return;
+        }
+        ecs->records.data[kly_pair_target_index(id)].is_target = true;
+    }
+    if (table_id_index(&ecs->tables.data[r->table], id) >= 0) return;
+    move_entity(ecs, e, r, table_with(ecs, r->table, id));
+}
+
+void ecs_remove_now(KlyEcs *ecs, KlyEntity e, KlyId id) {
+    Record *r = ecs_record(ecs, e);
+    if (!r) return;
+    ComponentInfo *ci = ecs_component(ecs, id);
+    if (!ci) return;
+    if (ci->sparse && !kly_id_is_pair(id)) {
+        void *p = sparse_get(ci->sparse, e);
+        if (!p) return;
+        notify_remove(ecs, e, id, ci->type->size ? p : NULL);
+        if (ci->type->size) fini_value(ecs, ci->type, p);
+        sparse_remove(ci->sparse, e);
+        return;
+    }
+    if (kly_id_is_pair(id) && kly_pair_target_index(id) == KLY_WILDCARD_INDEX) {
+        /* Remove every pair with this relation. */
+        for (;;) {
+            Table *t = &ecs->tables.data[r->table];
+            KlyId found = 0;
+            for (uint32_t i = 0; i < t->id_count; ++i)
+                if (kly_id_is_pair(t->ids[i]) && kly_pair_rel(t->ids[i]) == kly_pair_rel(id)) found = t->ids[i];
+            if (!found) return;
+            move_entity(ecs, e, r, table_without(ecs, r->table, found));
+        }
+    }
+    if (table_id_index(&ecs->tables.data[r->table], id) < 0) return;
+    move_entity(ecs, e, r, table_without(ecs, r->table, id));
+}
+
+void ecs_set_move_now(KlyEcs *ecs, KlyEntity e, KlyId id, void *staged) {
+    const KlyTypeDesc *type = ecs_id_type(ecs, id);
+    if (!ecs_record(ecs, e) || !type) {
+        if (type) fini_value(ecs, type, staged);
+        if (ecs_record(ecs, e)) ecs_add_now(ecs, e, id); /* tag */
+        return;
+    }
+    void *dst = kly_ensure_id(ecs, e, id);
+    if (!dst) {
+        fini_value(ecs, type, staged);
+        return;
+    }
+    fini_value(ecs, type, dst);
+    memcpy(dst, staged, type->size);
+}
+
+/* Collects entities holding a pair whose target index is `target`. */
+typedef struct TargetUse {
+    KlyEntity holder;
+    KlyId pair;
+} TargetUse;
+typedef KlyVec(TargetUse) TargetUseVec;
+
+static void collect_target_uses(KlyEcs *ecs, uint32_t target, TargetUseVec *out) {
+    for (uint32_t ti = 0; ti < ecs->tables.len; ++ti) {
+        Table *t = &ecs->tables.data[ti];
+        if (!t->has_pairs || !t->count) continue;
+        for (uint32_t i = 0; i < t->id_count; ++i) {
+            KlyId id = t->ids[i];
+            if (!kly_id_is_pair(id) || kly_pair_target_index(id) != target) continue;
+            for (uint32_t row = 0; row < t->count; ++row) kly_vec_push(out, (TargetUse){ *table_entity_ptr(t, row), id });
+        }
+    }
+}
+
+static int cmp_target_use(const void *a, const void *b) {
+    const TargetUse *x = a, *y = b;
+    uint32_t ix = kly_entity_index(x->holder), iy = kly_entity_index(y->holder);
+    if (ix != iy) return ix < iy ? -1 : 1;
+    return x->pair < y->pair ? -1 : x->pair > y->pair;
+}
+
+void ecs_delete_now(KlyEcs *ecs, KlyEntity e) {
+    Record *r = ecs_record(ecs, e);
+    if (!r) return;
+    uint32_t idx = kly_entity_index(e);
+    if (r->is_target) {
+        TargetUseVec uses = { 0 };
+        collect_target_uses(ecs, idx, &uses);
+        if (uses.len > 1) qsort(uses.data, uses.len, sizeof(TargetUse), cmp_target_use);
+        for (uint32_t i = 0; i < uses.len; ++i) {
+            const ComponentInfo *ci = ecs_component(ecs, uses.data[i].pair);
+            if (ci && (ci->flags & KLY_COMPONENT_CASCADE_DELETE)) ecs_delete_now(ecs, uses.data[i].holder);
+            else ecs_remove_now(ecs, uses.data[i].holder, uses.data[i].pair);
+        }
+        kly_vec_free(&uses);
+        r = &ecs->records.data[idx];
+    }
+    for (uint32_t c = 0; c < ecs->components.len; ++c) {
+        ComponentInfo *ci = &ecs->components.data[c];
+        if (ci->registered && ci->sparse && sparse_get(ci->sparse, e)) ecs_remove_now(ecs, e, c);
+    }
+    r = &ecs->records.data[idx];
+    Table *t = &ecs->tables.data[r->table];
+    for (uint32_t i = 0; i < t->id_count; ++i)
+        notify_remove(ecs, e, t->ids[i], t->col_of[i] >= 0 ? table_cell(t, (uint32_t)t->col_of[i], r->row) : NULL);
+    t = &ecs->tables.data[r->table];
+    for (uint32_t c = 0; c < t->col_count; ++c) fini_value(ecs, t->cols[c].type, table_cell(t, c, r->row));
+    table_remove_row(ecs, t, r->row);
+    r->alive = false;
+    r->is_target = false;
+    r->generation++;
+    if (r->generation == 0) r->generation = 1;
+    ecs->alive_count--;
+    kly_vec_push(&ecs->free_list, idx);
+}
+
+/* ---- public entity API (defers when needed) ---- */
+
+KlyEntity kly_entity_new(KlyEcs *ecs) {
+    CmdBuf *b = ecs_current_buffer(ecs);
+    return b ? cmd_new(ecs, b) : ecs_new_now(ecs);
+}
+
+void kly_entity_delete(KlyEcs *ecs, KlyEntity e) {
+    CmdBuf *b = ecs_current_buffer(ecs);
+    if (b) cmd_push(b, CMD_DELETE, e, 0, NULL);
+    else {
+        ecs_delete_now(ecs, e);
+        ecs_flush_pending(ecs);
+    }
+}
+
+void kly_add_id(KlyEcs *ecs, KlyEntity e, KlyId id) {
+    CmdBuf *b = ecs_current_buffer(ecs);
+    if (b) cmd_push(b, CMD_ADD, e, id, NULL);
+    else {
+        ecs_add_now(ecs, e, id);
+        ecs_flush_pending(ecs);
+    }
+}
+
+void kly_remove_id(KlyEcs *ecs, KlyEntity e, KlyId id) {
+    CmdBuf *b = ecs_current_buffer(ecs);
+    if (b) cmd_push(b, CMD_REMOVE, e, id, NULL);
+    else {
+        ecs_remove_now(ecs, e, id);
+        ecs_flush_pending(ecs);
+    }
+}
+
+bool kly_has_id(const KlyEcs *ecs, KlyEntity e, KlyId id) {
+    Record *r = ecs_record(ecs, e);
+    if (!r) return false;
+    const ComponentInfo *ci = ecs_component_c(ecs, id);
+    if (!ci) return false;
+    if (ci->sparse && !kly_id_is_pair(id)) return sparse_get(ci->sparse, e) != NULL;
+    const Table *t = &ecs->tables.data[r->table];
+    if (kly_id_is_pair(id) && kly_pair_target_index(id) == KLY_WILDCARD_INDEX) {
+        for (uint32_t i = 0; i < t->id_count; ++i)
+            if (kly_id_is_pair(t->ids[i]) && kly_pair_rel(t->ids[i]) == kly_pair_rel(id)) return true;
+        return false;
+    }
+    return table_id_index(t, id) >= 0;
+}
+
+void *kly_get_mut_id(KlyEcs *ecs, KlyEntity e, KlyId id) {
+    Record *r = ecs_record(ecs, e);
+    if (!r) return NULL;
+    const ComponentInfo *ci = ecs_component_c(ecs, id);
+    if (!ci || !ci->type->size) return NULL;
+    if (ci->sparse && !kly_id_is_pair(id)) return sparse_get(ci->sparse, e);
+    const Table *t = &ecs->tables.data[r->table];
+    int32_t i = table_id_index(t, id);
+    if (i < 0 || t->col_of[i] < 0) return NULL;
+    return table_cell(t, (uint32_t)t->col_of[i], r->row);
+}
+
+const void *kly_get_id(const KlyEcs *ecs, KlyEntity e, KlyId id) {
+    return kly_get_mut_id((KlyEcs *)ecs, e, id);
+}
+
+void *kly_ensure_id(KlyEcs *ecs, KlyEntity e, KlyId id) {
+    void *p = kly_get_mut_id(ecs, e, id);
+    if (p) return p;
+    CmdBuf *b = ecs_current_buffer(ecs);
+    if (b) {
+        if (!ecs_id_type(ecs, id)) {
+            cmd_push(b, CMD_ADD, e, id, NULL);
+            return NULL;
+        }
+        void *staged = cmd_stage(ecs, b, id);
+        cmd_push(b, CMD_SET, e, id, staged);
+        return staged;
+    }
+    ecs_add_now(ecs, e, id);
+    ecs_flush_pending(ecs);
+    return kly_get_mut_id(ecs, e, id);
+}
+
+void kly_set_id(KlyEcs *ecs, KlyEntity e, KlyId id, const void *value) {
+    const KlyTypeDesc *type = ecs_id_type(ecs, id);
+    if (!type) {
+        kly_add_id(ecs, e, id);
+        return;
+    }
+    CmdBuf *b = ecs_current_buffer(ecs);
+    if (b) {
+        void *staged = cmd_stage(ecs, b, id);
+        kly_value_copy(ecs->types, type->id, staged, value, 1);
+        cmd_push(b, CMD_SET, e, id, staged);
+        return;
+    }
+    void *dst = kly_ensure_id(ecs, e, id);
+    if (dst) kly_value_copy(ecs->types, type->id, dst, value, 1);
+}
+
+KlyEntity kly_target(const KlyEcs *ecs, KlyEntity e, KlyId rel, uint32_t n) {
+    Record *r = ecs_record(ecs, e);
+    if (!r) return 0;
+    const Table *t = &ecs->tables.data[r->table];
+    for (uint32_t i = 0; i < t->id_count; ++i) {
+        KlyId id = t->ids[i];
+        if (kly_id_is_pair(id) && kly_pair_rel(id) == rel) {
+            if (n == 0) return kly_entity_from_index(ecs, kly_pair_target_index(id));
+            n--;
+        }
+    }
+    return 0;
+}
+
+void kly_entity_set_name(KlyEcs *ecs, KlyEntity e, const char *name) {
+    KlyName n = { (char *)name };
+    kly_set_id(ecs, e, KLY_ID(KlyName), &n);
+}
+
+const char *kly_entity_name(const KlyEcs *ecs, KlyEntity e) {
+    const KlyName *n = kly_get_id(ecs, e, KLY_ID(KlyName));
+    return n ? n->name : NULL;
+}
+
+void kly_entity_each_id(const KlyEcs *ecs, KlyEntity e, KlyIdVisitor fn, void *user) {
+    Record *r = ecs_record(ecs, e);
+    if (!r) return;
+    const Table *t = &ecs->tables.data[r->table];
+    for (uint32_t i = 0; i < t->id_count; ++i) fn(t->ids[i], user);
+    for (uint32_t c = 0; c < ecs->components.len; ++c) {
+        const ComponentInfo *ci = &ecs->components.data[c];
+        if (ci->registered && ci->sparse && sparse_get(ci->sparse, e)) fn(c, user);
+    }
+}
+
+/* ---- registration & hot-reload migration ---- */
+
+/* Rebuilds every table and sparse set holding `id` (or pairs of it) after
+ * its type changed, migrating each value by field name. */
+static void migrate_component(KlyEcs *ecs, KlyId id, const KlyTypeDesc *new_type) {
+    KlyStrBuf log = { 0 };
+    ComponentInfo *ci = ecs_component(ecs, id);
+    if (ci->sparse) {
+        Sparse *s = ci->sparse;
+        const KlyTypeDesc *old_type = s->type;
+        unsigned char *nd = new_type->size ? kly_alloc((size_t)KLY_MAX(s->data_cap, 1u) * new_type->size) : NULL;
+        for (uint32_t i = 0; i < s->entities.len; ++i) {
+            if (!new_type->size) break;
+            void *to = nd + (size_t)i * new_type->size;
+            init_value(ecs, new_type, to);
+            if (old_type->size) {
+                void *from = s->data + (size_t)i * old_type->size;
+                kly_value_migrate(ecs->types, old_type, from, new_type, to, &log);
+                fini_value(ecs, old_type, from);
+            }
+        }
+        kly_free(s->data);
+        s->data = nd;
+        if (!new_type->size) s->data_cap = 0;
+        s->type = new_type;
+    }
+    for (uint32_t ti = 0; ti < ecs->tables.len; ++ti) {
+        Table *t = &ecs->tables.data[ti];
+        bool affected = false;
+        for (uint32_t i = 0; i < t->id_count; ++i) {
+            KlyId x = t->ids[i];
+            if (x == id || (kly_id_is_pair(x) && kly_pair_rel(x) == id)) affected = true;
+        }
+        if (!affected) continue;
+        Table old = *t;
+        Column *old_cols = kly_alloc(sizeof(Column) * (old.col_count ? old.col_count : 1));
+        memcpy(old_cols, old.cols, sizeof(Column) * old.col_count);
+        old.cols = old_cols;
+        /* Rebuild the column list from current types. */
+        t->col_count = 0;
+        for (uint32_t i = 0; i < t->id_count; ++i) {
+            const KlyTypeDesc *type = ecs_id_type(ecs, t->ids[i]);
+            if (type) {
+                t->col_of[i] = (int32_t)t->col_count;
+                t->cols[t->col_count++] = (Column){ t->ids[i], type, type->size, 0 };
+            } else {
+                t->col_of[i] = -1;
+            }
+        }
+        table_layout(t);
+        t->chunks.data = NULL;
+        t->chunks.len = t->chunks.cap = 0;
+        uint32_t rows = t->count;
+        t->count = 0;
+        for (uint32_t row = 0; row < rows; ++row) {
+            KlyEntity e = ((KlyEntity *)old.chunks.data[row / old.chunk_cap])[row % old.chunk_cap];
+            uint32_t nr = table_append(t, e);
+            for (uint32_t c = 0; c < t->col_count; ++c) {
+                void *to = table_cell(t, c, nr);
+                int32_t oc = -1;
+                for (uint32_t k = 0; k < old.col_count; ++k)
+                    if (old.cols[k].id == t->cols[c].id) oc = (int32_t)k;
+                if (oc < 0) {
+                    init_value(ecs, t->cols[c].type, to);
+                    continue;
+                }
+                void *from = table_cell(&old, (uint32_t)oc, row);
+                if (old.cols[oc].type == t->cols[c].type) {
+                    memcpy(to, from, t->cols[c].size);
+                } else {
+                    init_value(ecs, t->cols[c].type, to);
+                    kly_value_migrate(ecs->types, old.cols[oc].type, from, t->cols[c].type, to, &log);
+                    fini_value(ecs, old.cols[oc].type, from);
+                }
+            }
+            /* Columns that became tags: destroy their old values. */
+            for (uint32_t k = 0; k < old.col_count; ++k) {
+                bool kept = false;
+                for (uint32_t c = 0; c < t->col_count; ++c) kept |= t->cols[c].id == old.cols[k].id;
+                if (!kept) fini_value(ecs, old.cols[k].type, table_cell(&old, k, row));
+            }
+            ecs->records.data[kly_entity_index(e)].row = nr;
+        }
+        for (uint32_t i = 0; i < old.chunks.len; ++i) kly_free_aligned(old.chunks.data[i]);
+        kly_vec_free(&old.chunks);
+        kly_free(old_cols);
+    }
+    if (log.len) kly_log_warn("migrating %s:\n%s", new_type->name, kly_sb_cstr(&log));
+    kly_sb_free(&log);
+    ecs_queries_rematch_all(ecs);
+}
+
+KlyId kly_component_register(KlyEcs *ecs, const KlyComponentDesc *desc) {
+    KLY_CHECK(desc && desc->type);
+    KlyTypeId existing = kly_types_find(ecs->types, desc->type->name);
+    bool was_component = existing && existing < ecs->components.len && ecs->components.data[existing].registered;
+    const KlyTypeDesc *old_type = was_component ? ecs->components.data[existing].type : NULL;
+    KlyTypeId id = kly_types_register(ecs->types, desc->type);
+    if (!id) kly_panic("failed to register component type '%s'", desc->type->name);
+    while (ecs->components.len <= id) kly_vec_push(&ecs->components, (ComponentInfo){ 0 });
+    ComponentInfo *ci = &ecs->components.data[id];
+    const KlyTypeDesc *new_type = kly_types_get(ecs->types, id);
+    if (was_component && ((ci->flags ^ desc->flags) & KLY_COMPONENT_SPARSE))
+        kly_panic("component '%s' changed storage kind across a reload", new_type->name);
+    ci->registered = true;
+    ci->flags = desc->flags;
+    ci->on_add = desc->on_add;
+    ci->on_remove = desc->on_remove;
+    ci->user = desc->user;
+    ci->type = new_type;
+    if ((desc->flags & KLY_COMPONENT_SPARSE) && !ci->sparse) {
+        ci->sparse = KLY_NEW(Sparse);
+        ci->sparse->type = new_type;
+    }
+    if (was_component && old_type->layout_hash != new_type->layout_hash) migrate_component(ecs, id, new_type);
+    else if (was_component) {
+        /* Same layout: just point columns at the new snapshot. */
+        for (uint32_t ti = 0; ti < ecs->tables.len; ++ti) {
+            Table *t = &ecs->tables.data[ti];
+            for (uint32_t c = 0; c < t->col_count; ++c) {
+                KlyId x = t->cols[c].id;
+                if (x == id || (kly_id_is_pair(x) && kly_pair_rel(x) == id)) t->cols[c].type = new_type;
+            }
+        }
+        if (ci->sparse) ci->sparse->type = new_type;
+    }
+    return id;
+}
+
+/* ---- lifecycle ---- */
+
+static const KlyTypeDesc *tag_desc(const char *name) {
+    static KlyTypeDesc descs[3];
+    static const char *names[3] = { "ChildOf", "InWorld", "InZone" };
+    for (int i = 0; i < 3; ++i)
+        if (strcmp(names[i], name) == 0) {
+            descs[i] = (KlyTypeDesc){ .name = names[i], .kind = KLY_KIND_STRUCT, .size = 0, .align = 1 };
+            return &descs[i];
+        }
+    return NULL;
+}
+
+KlyEcs *kly_ecs_create(const KlyEcsDesc *desc) {
+    KlyEcs *ecs = KLY_NEW(KlyEcs);
+    ecs->types = kly_types_create();
+    ecs->jobs = desc ? desc->jobs : NULL;
+    ecs->editor = desc ? desc->editor : false;
+    kly_vec_push(&ecs->records, (Record){ 0 }); /* index 0 = null entity */
+    kly_arena_init(&ecs->main_buf.data, 16 * 1024);
+    ecs->main_buf.buffer_id = ecs->next_buffer_id++;
+    for (int p = 0; p < KLY_PHASE_COUNT; ++p) ecs->levels_dirty[p] = true;
+    table_find_or_create(ecs, NULL, 0); /* root table */
+    ChildOf__kly_type = (KlyTypeId)kly_component_register(
+        ecs, &(KlyComponentDesc){ tag_desc("ChildOf"), KLY_COMPONENT_EXCLUSIVE | KLY_COMPONENT_CASCADE_DELETE });
+    InWorld__kly_type = (KlyTypeId)kly_component_register(ecs, &(KlyComponentDesc){ tag_desc("InWorld"), KLY_COMPONENT_EXCLUSIVE });
+    InZone__kly_type = (KlyTypeId)kly_component_register(ecs, &(KlyComponentDesc){ tag_desc("InZone"), KLY_COMPONENT_EXCLUSIVE });
+    static const KlyFieldDesc name_fields[] = { { .name = "name", .type = KLY_TYPE_STRING, .offset = 0 } };
+    static const KlyTypeDesc name_desc = { .name = "KlyName", .kind = KLY_KIND_STRUCT, .size = sizeof(KlyName),
+                                           .align = _Alignof(KlyName), .fields = name_fields, .field_count = 1 };
+    KlyName__kly_type = (KlyTypeId)kly_component_register(ecs, &(KlyComponentDesc){ .type = &name_desc });
+    return ecs;
+}
+
+void kly_ecs_destroy(KlyEcs *ecs) {
+    if (!ecs) return;
+    /* Release staged values first: that needs component type info. */
+    ecs_buf_reset(ecs, &ecs->main_buf);
+    ecs_systems_free(ecs);
+    /* Destroy component values (no observers: the world is going away). */
+    for (uint32_t ti = 0; ti < ecs->tables.len; ++ti) {
+        Table *t = &ecs->tables.data[ti];
+        for (uint32_t row = 0; row < t->count; ++row)
+            for (uint32_t c = 0; c < t->col_count; ++c) fini_value(ecs, t->cols[c].type, table_cell(t, c, row));
+        table_free(t);
+    }
+    kly_vec_free(&ecs->tables);
+    for (uint32_t c = 0; c < ecs->components.len; ++c)
+        if (ecs->components.data[c].sparse) sparse_free(ecs, ecs->components.data[c].sparse);
+    kly_vec_free(&ecs->components);
+    for (uint32_t i = 0; i < ecs->queries.len; ++i) {
+        kly_vec_free(&ecs->queries.data[i]->matched);
+        kly_free(ecs->queries.data[i]);
+    }
+    kly_vec_free(&ecs->queries);
+    kly_vec_free(&ecs->main_buf.cmds);
+    kly_arena_free(&ecs->main_buf.data);
+    for (uint32_t i = 0; i < ecs->buf_pool.len; ++i) {
+        CmdBuf *b = ecs->buf_pool.data[i];
+        kly_vec_free(&b->cmds);
+        kly_arena_free(&b->data);
+        kly_free(b);
+    }
+    kly_vec_free(&ecs->buf_pool);
+    kly_map_free(&ecs->table_by_hash);
+    kly_vec_free(&ecs->records);
+    kly_vec_free(&ecs->free_list);
+    kly_types_destroy(ecs->types);
+    kly_free(ecs);
+}
+
+/* ---- state hash ---- */
+
+static uint64_t hash_component(const KlyEcs *ecs, const KlyTypeDesc *type, const void *p, uint64_t h) {
+    if (type->kind != KLY_KIND_STRUCT) return kly_value_hash(ecs->types, type->id, p, h);
+    for (uint32_t i = 0; i < type->field_count; ++i) {
+        const KlyFieldDesc *f = &type->fields[i];
+        if (f->transient) continue;
+        for (uint32_t k = 0; k < f->count; ++k)
+            h = kly_value_hash(ecs->types, f->type, (const unsigned char *)p + f->offset + (size_t)k * f->type_desc->size, h);
+    }
+    return h;
+}
+
+uint64_t kly_ecs_state_hash(KlyEcs *ecs) {
+    uint64_t h = 0x57a7e;
+    for (uint32_t idx = 1; idx < ecs->records.len; ++idx) {
+        const Record *r = &ecs->records.data[idx];
+        if (!r->alive) continue;
+        h = kly_hash_combine(h, ((uint64_t)r->generation << 32) | idx);
+        const Table *t = &ecs->tables.data[r->table];
+        for (uint32_t i = 0; i < t->id_count; ++i) {
+            h = kly_hash_combine(h, t->ids[i]);
+            if (t->col_of[i] >= 0) {
+                const Column *c = &t->cols[t->col_of[i]];
+                h = hash_component(ecs, c->type, table_cell(t, (uint32_t)t->col_of[i], r->row), h);
+            }
+        }
+        KlyEntity e = ((uint64_t)r->generation << 32) | idx;
+        for (uint32_t c = 0; c < ecs->components.len; ++c) {
+            const ComponentInfo *ci = &ecs->components.data[c];
+            if (!ci->registered || !ci->sparse) continue;
+            void *p = sparse_get(ci->sparse, e);
+            if (!p) continue;
+            h = kly_hash_combine(h, c);
+            if (ci->type->size) h = hash_component(ecs, ci->type, p, h);
+        }
+    }
+    return h;
+}

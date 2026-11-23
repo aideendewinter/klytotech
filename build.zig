@@ -42,12 +42,19 @@ const engine_modules = [_]Module{
         "engine/core/job.c",
         "engine/core/reflect.c",
     } },
+    .{ .name = "ecs", .files = &.{
+        "engine/ecs/ecs.c",
+        "engine/ecs/ecs_cmd.c",
+        "engine/ecs/ecs_query.c",
+        "engine/ecs/ecs_system.c",
+    } },
 };
 
 /// Test suites: tests/test_<name>.c, each built into its own executable.
 const test_suites = [_][]const u8{
     "core",
     "reflect",
+    "ecs",
 };
 
 pub fn build(b: *std.Build) void {

@@ -1,0 +1,359 @@
+#include "kly_test.h"
+#include "kly/ecs.h"
+#include "kly/log.h"
+
+#define POS_FIELDS(F) F(float, x, KLY_NONE) F(float, y, KLY_NONE)
+KLY_COMPONENT(Pos, POS_FIELDS)
+KLY_COMPONENT_IMPL(Pos, POS_FIELDS)
+
+#define VEL_FIELDS(F) F(float, dx, KLY_NONE) F(float, dy, KLY_NONE)
+KLY_COMPONENT(Vel, VEL_FIELDS)
+KLY_COMPONENT_IMPL(Vel, VEL_FIELDS)
+
+#define LABEL_FIELDS(F) F(KlyString, text, KLY_NONE) F(int32_t, cache, KLY_TRANSIENT)
+KLY_COMPONENT(Label, LABEL_FIELDS)
+KLY_COMPONENT_IMPL(Label, LABEL_FIELDS)
+
+KLY_TAG(Enemy)
+KLY_TAG_IMPL(Enemy)
+KLY_TAG(Selected)
+KLY_TAG_IMPL(Selected)
+
+static KlyEcs *make_ecs(KlyJobSystem *jobs) {
+    KlyEcs *ecs = kly_ecs_create(&(KlyEcsDesc){ .jobs = jobs });
+    kly_register(ecs, Pos);
+    kly_register(ecs, Vel);
+    kly_register(ecs, Label);
+    kly_register(ecs, Enemy);
+    kly_register_flags(ecs, Selected, KLY_COMPONENT_SPARSE);
+    return ecs;
+}
+
+KLY_TEST(ecs_entity_lifecycle_and_generations) {
+    KlyEcs *ecs = make_ecs(NULL);
+    KlyEntity a = kly_entity_new(ecs);
+    KlyEntity b = kly_entity_new(ecs);
+    KLY_EXPECT(a != b);
+    KLY_EXPECT(kly_entity_alive(ecs, a));
+    KLY_EXPECT_EQ_INT(kly_entity_count(ecs), 2);
+    kly_entity_delete(ecs, a);
+    KLY_EXPECT(!kly_entity_alive(ecs, a));
+    KlyEntity c = kly_entity_new(ecs); /* reuses a's index with a new generation */
+    KLY_EXPECT_EQ_INT(kly_entity_index(c), kly_entity_index(a));
+    KLY_EXPECT(kly_entity_generation(c) != kly_entity_generation(a));
+    KLY_EXPECT(!kly_entity_alive(ecs, a)); /* stale handle detected */
+    KLY_EXPECT(kly_get(ecs, a, Pos) == NULL);
+    KlyEntity fixed = ((uint64_t)7 << 32) | 50;
+    KLY_EXPECT(kly_entity_new_at(ecs, fixed));
+    KLY_EXPECT(kly_entity_alive(ecs, fixed));
+    KLY_EXPECT(!kly_entity_new_at(ecs, fixed));
+    KlyEntity d = kly_entity_new(ecs); /* fills a gap below 50 */
+    KLY_EXPECT(kly_entity_index(d) < 50);
+    kly_ecs_destroy(ecs);
+}
+
+KLY_TEST(ecs_add_set_get_remove) {
+    KlyEcs *ecs = make_ecs(NULL);
+    KlyEntity e = kly_entity_new(ecs);
+    kly_set(ecs, e, Pos, { 1, 2 });
+    kly_set(ecs, e, Vel, { 3, 4 });
+    kly_add(ecs, e, Enemy);
+    KLY_EXPECT(kly_has(ecs, e, Pos) && kly_has(ecs, e, Vel) && kly_has(ecs, e, Enemy));
+    KLY_EXPECT_NEAR(kly_get(ecs, e, Pos)->y, 2, 0);
+    KLY_EXPECT_NEAR(kly_get(ecs, e, Vel)->dx, 3, 0);
+    KLY_EXPECT(kly_get(ecs, e, Enemy) == NULL); /* tags carry no data */
+    kly_remove(ecs, e, Vel);
+    KLY_EXPECT(!kly_has(ecs, e, Vel));
+    KLY_EXPECT_NEAR(kly_get(ecs, e, Pos)->x, 1, 0); /* data survives the move */
+    Pos *p = kly_ensure(ecs, e, Pos);
+    p->x = 9;
+    KLY_EXPECT_NEAR(kly_get(ecs, e, Pos)->x, 9, 0);
+    char src[] = "hello";
+    kly_set(ecs, e, Label, { .text = src });
+    KLY_EXPECT_STR(kly_get(ecs, e, Label)->text, "hello");
+    KLY_EXPECT(kly_get(ecs, e, Label)->text != src); /* deep copied */
+    kly_entity_set_name(ecs, e, "Door");
+    KLY_EXPECT_STR(kly_entity_name(ecs, e), "Door");
+    kly_ecs_destroy(ecs);
+}
+
+KLY_TEST(ecs_many_entities_cross_chunks) {
+    KlyEcs *ecs = make_ecs(NULL);
+    enum { N = 5000 };
+    KlyEntity es[N];
+    for (int i = 0; i < N; ++i) {
+        es[i] = kly_entity_new(ecs);
+        kly_set(ecs, es[i], Pos, { (float)i, 0 });
+    }
+    for (int i = 0; i < N; i += 3) kly_set(ecs, es[i], Vel, { 1, 1 });
+    for (int i = 0; i < N; i += 2) kly_entity_delete(ecs, es[i]);
+    bool ok = true;
+    for (int i = 0; i < N; ++i) {
+        bool alive = kly_entity_alive(ecs, es[i]);
+        if (alive != (i % 2 == 1)) ok = false;
+        if (alive && kly_get(ecs, es[i], Pos)->x != (float)i) ok = false;
+        if (alive && kly_has(ecs, es[i], Vel) != (i % 3 == 0)) ok = false;
+    }
+    KLY_EXPECT(ok);
+    kly_ecs_destroy(ecs);
+}
+
+KLY_TEST(ecs_query_terms) {
+    KlyEcs *ecs = make_ecs(NULL);
+    for (int i = 0; i < 100; ++i) {
+        KlyEntity e = kly_entity_new(ecs);
+        kly_set(ecs, e, Pos, { (float)i, 0 });
+        if (i % 2) kly_set(ecs, e, Vel, { 1, 0 });
+        if (i % 5 == 0) kly_add(ecs, e, Enemy);
+    }
+    KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = {
+        { KLY_ID(Pos), KLY_ACCESS_WRITE },
+        { KLY_ID(Vel), KLY_ACCESS_READ, KLY_OPER_OPTIONAL },
+        { KLY_ID(Enemy), KLY_ACCESS_NONE, KLY_OPER_NOT },
+    } });
+    KLY_EXPECT_EQ_INT(kly_query_count(ecs, q), 80);
+    int with_vel = 0, total = 0;
+    KlyIter it = kly_query_iter(ecs, q);
+    while (kly_query_next(&it)) {
+        Pos *p = kly_field(&it, Pos, 0);
+        Vel *v = kly_field(&it, Vel, 1);
+        for (uint32_t i = 0; i < it.count; ++i) {
+            if (v) {
+                p[i].x += v[i].dx;
+                with_vel++;
+            }
+            total++;
+        }
+    }
+    KLY_EXPECT_EQ_INT(total, 80);
+    KLY_EXPECT_EQ_INT(with_vel, 40);
+    /* New archetypes created after the query are matched too. */
+    KlyEntity late = kly_entity_new(ecs);
+    kly_set(ecs, late, Pos, { 0, 0 });
+    kly_set(ecs, late, Label, { .text = "x" });
+    KLY_EXPECT_EQ_INT(kly_query_count(ecs, q), 81);
+    kly_query_free(ecs, q);
+    kly_ecs_destroy(ecs);
+}
+
+KLY_TEST(ecs_sparse_component) {
+    KlyEcs *ecs = make_ecs(NULL);
+    KlyEntity a = kly_entity_new(ecs), b = kly_entity_new(ecs);
+    kly_set(ecs, a, Pos, { 1, 1 });
+    kly_add(ecs, a, Selected);
+    kly_add(ecs, b, Selected);
+    KLY_EXPECT(kly_has(ecs, a, Selected));
+    KLY_EXPECT_EQ_INT(kly_sparse_count(ecs, KLY_ID(Selected)), 2);
+    KLY_EXPECT_EQ_U64(kly_sparse_entity(ecs, KLY_ID(Selected), 0), a);
+    kly_remove(ecs, a, Selected);
+    KLY_EXPECT(!kly_has(ecs, a, Selected));
+    KLY_EXPECT_EQ_INT(kly_sparse_count(ecs, KLY_ID(Selected)), 1);
+    KLY_EXPECT_NEAR(kly_get(ecs, a, Pos)->x, 1, 0);
+    kly_entity_delete(ecs, b);
+    KLY_EXPECT_EQ_INT(kly_sparse_count(ecs, KLY_ID(Selected)), 0);
+    kly_ecs_destroy(ecs);
+}
+
+KLY_TEST(ecs_relationships_exclusive_and_cascade) {
+    KlyEcs *ecs = make_ecs(NULL);
+    KlyEntity zone_a = kly_entity_new(ecs), zone_b = kly_entity_new(ecs);
+    KlyEntity crate = kly_entity_new(ecs);
+    kly_add_id(ecs, crate, kly_pair(KLY_ID(InZone), zone_a));
+    KLY_EXPECT(kly_has_id(ecs, crate, kly_pair(KLY_ID(InZone), zone_a)));
+    KLY_EXPECT(kly_has_id(ecs, crate, kly_pair_wildcard(KLY_ID(InZone))));
+    kly_add_id(ecs, crate, kly_pair(KLY_ID(InZone), zone_b)); /* exclusive: replaces */
+    KLY_EXPECT(!kly_has_id(ecs, crate, kly_pair(KLY_ID(InZone), zone_a)));
+    KLY_EXPECT_EQ_U64(kly_target(ecs, crate, KLY_ID(InZone), 0), zone_b);
+
+    KlyEntity parent = kly_entity_new(ecs), child = kly_entity_new(ecs), grandchild = kly_entity_new(ecs);
+    kly_add_id(ecs, child, kly_pair(KLY_ID(ChildOf), parent));
+    kly_add_id(ecs, grandchild, kly_pair(KLY_ID(ChildOf), child));
+    kly_entity_delete(ecs, parent);
+    KLY_EXPECT(!kly_entity_alive(ecs, child));
+    KLY_EXPECT(!kly_entity_alive(ecs, grandchild));
+
+    /* Deleting a non-cascading target removes the pair instead. */
+    kly_entity_delete(ecs, zone_b);
+    KLY_EXPECT(kly_entity_alive(ecs, crate));
+    KLY_EXPECT(!kly_has_id(ecs, crate, kly_pair_wildcard(KLY_ID(InZone))));
+
+    /* Wildcard queries resolve the matched pair. */
+    KlyEntity z = kly_entity_new(ecs);
+    kly_add_id(ecs, crate, kly_pair(KLY_ID(InZone), z));
+    KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { kly_pair_wildcard(KLY_ID(InZone)), KLY_ACCESS_NONE } } });
+    KlyIter it = kly_query_iter(ecs, q);
+    KLY_REQUIRE(kly_query_next(&it));
+    KLY_EXPECT_EQ_INT(kly_pair_target_index(it.ids[0]), kly_entity_index(z));
+    kly_query_free(ecs, q);
+    kly_ecs_destroy(ecs);
+}
+
+static int g_adds, g_removes;
+static void on_add_vel(KlyEcs *ecs, KlyEntity e, KlyId id, void *data, void *user) {
+    g_adds++;
+    ((Vel *)data)->dx = 42; /* constructed value is writable */
+    kly_add(ecs, e, Enemy);  /* structural change from an observer is deferred */
+}
+static void on_remove_vel(KlyEcs *ecs, KlyEntity e, KlyId id, void *data, void *user) { g_removes++; }
+
+KLY_TEST(ecs_observers) {
+    KlyEcs *ecs = make_ecs(NULL);
+    g_adds = g_removes = 0;
+    kly_component_register(ecs, &(KlyComponentDesc){ .type = Vel__kly_desc(), .on_add = on_add_vel, .on_remove = on_remove_vel });
+    KlyEntity e = kly_entity_new(ecs);
+    kly_add(ecs, e, Vel);
+    KLY_EXPECT_EQ_INT(g_adds, 1);
+    KLY_EXPECT_NEAR(kly_get(ecs, e, Vel)->dx, 42, 0);
+    KLY_EXPECT(kly_has(ecs, e, Enemy));
+    kly_add(ecs, e, Pos); /* moving tables doesn't re-fire */
+    KLY_EXPECT_EQ_INT(g_adds, 1);
+    kly_entity_delete(ecs, e);
+    KLY_EXPECT_EQ_INT(g_removes, 1);
+    kly_ecs_destroy(ecs);
+}
+
+KLY_TEST(ecs_deferred_mode_and_provisional_entities) {
+    KlyEcs *ecs = make_ecs(NULL);
+    KlyEntity e = kly_entity_new(ecs);
+    kly_ecs_defer_begin(ecs);
+    kly_set(ecs, e, Pos, { 5, 5 });
+    KLY_EXPECT(!kly_has(ecs, e, Pos));
+    KlyEntity p = kly_entity_new(ecs);
+    KLY_EXPECT(p & KLY_ENTITY_PROVISIONAL);
+    kly_set(ecs, p, Label, { .text = "spawned" });
+    Vel *v = kly_ensure(ecs, p, Vel);
+    v->dx = 7;
+    kly_ecs_defer_end(ecs);
+    KLY_EXPECT_NEAR(kly_get(ecs, e, Pos)->x, 5, 0);
+    KLY_EXPECT_EQ_INT(kly_entity_count(ecs), 2);
+    KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(Label), KLY_ACCESS_READ }, { KLY_ID(Vel), KLY_ACCESS_READ } } });
+    KlyIter it = kly_query_iter(ecs, q);
+    KLY_REQUIRE(kly_query_next(&it));
+    KLY_EXPECT_STR(kly_field(&it, Label, 0)[0].text, "spawned");
+    KLY_EXPECT_NEAR(kly_field(&it, Vel, 1)[0].dx, 7, 0);
+    kly_query_free(ecs, q);
+    /* Unflushed staged values are released on destroy. */
+    kly_ecs_defer_begin(ecs);
+    kly_set(ecs, e, Label, { .text = "never applied" });
+    kly_ecs_destroy(ecs);
+}
+
+/* ---- systems ---- */
+
+static void sys_integrate(KlyIter *it) {
+    Pos *p = kly_field(it, Pos, 0);
+    const Vel *v = kly_field(it, Vel, 1);
+    for (uint32_t i = 0; i < it->count; ++i) {
+        p[i].x += v[i].dx * it->dt;
+        p[i].y += v[i].dy * it->dt;
+    }
+}
+
+static void sys_spawn_and_kill(KlyIter *it) {
+    const Pos *p = kly_field(it, Pos, 0);
+    for (uint32_t i = 0; i < it->count; ++i) {
+        if (p[i].x > 3.0f) {
+            KlyEntity child = kly_entity_new(it->ecs);
+            kly_set(it->ecs, child, Label, { .text = "debris" });
+            kly_entity_delete(it->ecs, it->entities[i]);
+        }
+    }
+}
+
+static void sys_read_vel(KlyIter *it) { KLY_UNUSED(it); }
+
+KLY_TEST(ecs_scheduler_levels) {
+    KlyEcs *ecs = make_ecs(NULL);
+    KlySystemDesc a = { .name = "integrate", .phase = KLY_PHASE_UPDATE, .fn = sys_integrate,
+                        .query = { .terms = { { KLY_ID(Pos), KLY_ACCESS_WRITE }, { KLY_ID(Vel), KLY_ACCESS_READ } } } };
+    KlySystemDesc b = { .name = "read_vel", .phase = KLY_PHASE_UPDATE, .fn = sys_read_vel,
+                        .query = { .terms = { { KLY_ID(Vel), KLY_ACCESS_READ } } } };
+    KlySystemDesc c = { .name = "kill", .phase = KLY_PHASE_UPDATE, .fn = sys_spawn_and_kill,
+                        .query = { .terms = { { KLY_ID(Pos), KLY_ACCESS_READ } } } };
+    KlySystemDesc d = { .name = "label", .phase = KLY_PHASE_UPDATE, .fn = sys_read_vel,
+                        .query = { .terms = { { KLY_ID(Label), KLY_ACCESS_WRITE } } } };
+    kly_system_register(ecs, &a);
+    kly_system_register(ecs, &b);
+    kly_system_register(ecs, &c);
+    kly_system_register(ecs, &d);
+    uint32_t lv[4];
+    KLY_EXPECT_EQ_INT(kly_ecs_phase_levels(ecs, KLY_PHASE_UPDATE, lv, 4), 4);
+    KLY_EXPECT_EQ_INT(lv[0], 0); /* writes Pos */
+    KLY_EXPECT_EQ_INT(lv[1], 0); /* reads Vel only: parallel with integrate */
+    KLY_EXPECT_EQ_INT(lv[2], 1); /* reads Pos after a writer */
+    KLY_EXPECT_EQ_INT(lv[3], 0); /* unrelated */
+    kly_ecs_destroy(ecs);
+}
+
+static uint64_t run_sim(KlyJobSystem *jobs, bool multi) {
+    KlyEcs *ecs = make_ecs(jobs);
+    kly_system_register(ecs, &(KlySystemDesc){ .name = "integrate", .phase = KLY_PHASE_UPDATE, .fn = sys_integrate,
+        .multi_threaded = multi,
+        .query = { .terms = { { KLY_ID(Pos), KLY_ACCESS_WRITE }, { KLY_ID(Vel), KLY_ACCESS_READ } } } });
+    kly_system_register(ecs, &(KlySystemDesc){ .name = "kill", .phase = KLY_PHASE_POST_UPDATE, .fn = sys_spawn_and_kill,
+        .multi_threaded = multi, .query = { .terms = { { KLY_ID(Pos), KLY_ACCESS_READ } } } });
+    for (int i = 0; i < 3000; ++i) {
+        KlyEntity e = kly_entity_new(ecs);
+        kly_set(ecs, e, Pos, { 0, 0 });
+        kly_set(ecs, e, Vel, { (float)(i % 17) * 0.25f, 1 });
+        if (i % 7 == 0) kly_add(ecs, e, Enemy);
+    }
+    for (int t = 0; t < 20; ++t) kly_ecs_progress(ecs, 1.0f / 60.0f * 4);
+    uint64_t h = kly_ecs_state_hash(ecs);
+    kly_ecs_destroy(ecs);
+    return h;
+}
+
+KLY_TEST(ecs_deterministic_across_threading) {
+    uint64_t serial = run_sim(NULL, false);
+    KlyJobSystem *js = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 4 });
+    uint64_t threaded = run_sim(js, false);
+    uint64_t chunked = run_sim(js, true);
+    uint64_t chunked2 = run_sim(js, true);
+    kly_jobs_destroy(js);
+    KlyJobSystem *js2 = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 2 });
+    uint64_t chunked3 = run_sim(js2, true);
+    kly_jobs_destroy(js2);
+    KLY_EXPECT_EQ_U64(serial, threaded);
+    KLY_EXPECT_EQ_U64(serial, chunked);
+    KLY_EXPECT_EQ_U64(serial, chunked2);
+    KLY_EXPECT_EQ_U64(serial, chunked3);
+}
+
+KLY_TEST(ecs_state_hash_ignores_transient) {
+    KlyEcs *ecs = make_ecs(NULL);
+    KlyEntity e = kly_entity_new(ecs);
+    kly_set(ecs, e, Label, { .text = "a", .cache = 1 });
+    uint64_t h1 = kly_ecs_state_hash(ecs);
+    kly_get_mut(ecs, e, Label)->cache = 99;
+    KLY_EXPECT_EQ_U64(h1, kly_ecs_state_hash(ecs));
+    kly_set(ecs, e, Label, { .text = "b" });
+    KLY_EXPECT(h1 != kly_ecs_state_hash(ecs));
+    kly_ecs_destroy(ecs);
+}
+
+KLY_TEST(ecs_hot_reload_migrates_live_components) {
+    KlyEcs *ecs = make_ecs(NULL);
+    KlyEntity e = kly_entity_new(ecs);
+    kly_set(ecs, e, Pos, { 3, 4 });
+    kly_set(ecs, e, Vel, { 1, 2 });
+    KlyEntity s = kly_entity_new(ecs);
+    kly_set(ecs, s, Pos, { 8, 9 });
+    /* "Recompiled" Pos: y removed, z added, x widened to double. */
+    typedef struct PosV2 { double x; float z; } PosV2;
+    KlyFieldDesc f[] = { { .name = "x", .type = KLY_TYPE_F64, .offset = offsetof(PosV2, x) },
+                         { .name = "z", .type = KLY_TYPE_F32, .offset = offsetof(PosV2, z) } };
+    KlyTypeDesc d = { .name = "Pos", .kind = KLY_KIND_STRUCT, .size = sizeof(PosV2), .align = _Alignof(PosV2),
+                      .version = 2, .fields = f, .field_count = 2 };
+    kly_log_set_stderr(false);
+    KlyId id = kly_component_register(ecs, &(KlyComponentDesc){ .type = &d });
+    kly_log_set_stderr(true);
+    KLY_EXPECT_EQ_U64(id, KLY_ID(Pos));
+    const PosV2 *p = kly_get_id(ecs, e, id);
+    KLY_REQUIRE(p);
+    KLY_EXPECT_NEAR(p->x, 3, 0);
+    KLY_EXPECT_NEAR(p->z, 0, 0);
+    KLY_EXPECT_NEAR(((const PosV2 *)kly_get_id(ecs, s, id))->x, 8, 0);
+    KLY_EXPECT_NEAR(kly_get(ecs, e, Vel)->dy, 2, 0); /* neighbours untouched */
+    kly_ecs_destroy(ecs);
+}

@@ -1,0 +1,174 @@
+/* Klytotech ECS — internal data structures shared by the ecs_*.c files. */
+#ifndef KLY_ECS_INTERNAL_H
+#define KLY_ECS_INTERNAL_H
+
+#include "kly/ecs.h"
+#include "kly/log.h"
+#include "kly/mem.h"
+#include "kly/thread.h"
+
+#define KLY_CHUNK_BYTES (16 * 1024)
+
+typedef KlyVec(uint32_t) U32Vec;
+
+typedef struct Column {
+    KlyId id;
+    const KlyTypeDesc *type; /* snapshot the column's memory was laid out with */
+    uint32_t size;
+    uint32_t offset;         /* byte offset of this column inside a chunk */
+} Column;
+
+typedef struct Table {
+    KlyId *ids;              /* sorted ascending */
+    int32_t *col_of;         /* per id: column index, or -1 for tags */
+    uint32_t id_count;
+    uint64_t hash;
+    uint32_t next_same_hash; /* chain for hash collisions, UINT32_MAX = end */
+    Column *cols;
+    uint32_t col_count;
+    uint32_t chunk_cap;      /* rows per chunk */
+    uint32_t chunk_bytes;
+    KlyVec(unsigned char *) chunks;
+    uint32_t count;          /* rows */
+    KlyMap add_edges;        /* id -> table index */
+    KlyMap remove_edges;
+    bool has_pairs;
+} Table;
+
+typedef struct Record {
+    uint32_t table;
+    uint32_t row;
+    uint32_t generation;
+    bool alive;
+    bool is_target;          /* used as a pair target at some point */
+} Record;
+
+typedef struct Sparse {
+    KlyMap index;            /* entity index -> dense slot */
+    KlyVec(KlyEntity) entities;
+    unsigned char *data;
+    uint32_t data_cap;
+    const KlyTypeDesc *type;
+} Sparse;
+
+typedef struct ComponentInfo {
+    bool registered;
+    const KlyTypeDesc *type;
+    uint32_t flags;
+    KlyComponentObserver on_add, on_remove;
+    void *user;
+    Sparse *sparse;
+} ComponentInfo;
+
+typedef enum CmdKind { CMD_NEW, CMD_DELETE, CMD_ADD, CMD_REMOVE, CMD_SET } CmdKind;
+
+typedef struct Cmd {
+    uint8_t kind;
+    KlyEntity e;
+    KlyId id;
+    void *data;     /* staged value for CMD_SET (owned until applied) */
+    uint32_t seq;
+} Cmd;
+
+typedef struct CmdBuf {
+    KlyVec(Cmd) cmds;
+    KlyArena data;
+    uint32_t provisional_count;
+    uint32_t buffer_id;     /* tags provisional handles */
+} CmdBuf;
+
+typedef struct MatchedTable {
+    uint32_t table;
+    int32_t cols[KLY_QUERY_MAX_TERMS];  /* column index or -1 */
+    KlyId ids[KLY_QUERY_MAX_TERMS];
+} MatchedTable;
+
+struct KlyQuery {
+    KlyQueryDesc desc;
+    uint32_t term_count;
+    KlyVec(MatchedTable) matched;
+    uint32_t slot;          /* index in ecs->queries */
+};
+
+typedef struct System {
+    KlySystemDesc desc;
+    KlyQuery *query;
+    bool enabled;
+    bool removed;
+    KlyVec(KlyId) reads;
+    KlyVec(KlyId) writes;
+    KlyVec(CmdBuf *) bufs;  /* one per batch while running */
+} System;
+
+struct KlyEcs {
+    KlyTypeRegistry *types;
+    KlyJobSystem *jobs;
+    bool editor;
+    KlyVec(ComponentInfo) components; /* indexed by type id */
+    KlyVec(Table) tables;
+    KlyMap table_by_hash;   /* hash -> first table index */
+    KlyVec(Record) records; /* indexed by entity index; [0] unused */
+    U32Vec free_list;
+    uint32_t alive_count;
+    KlyVec(KlyQuery *) queries;
+    KlyVec(System) systems;
+    bool levels_dirty[KLY_PHASE_COUNT];
+    U32Vec phase_systems[KLY_PHASE_COUNT];
+    U32Vec phase_levels[KLY_PHASE_COUNT];
+    int defer_depth;
+    CmdBuf main_buf;
+    KlyVec(CmdBuf *) buf_pool;
+    uint32_t next_buffer_id;
+    uint64_t tick;
+    bool flushing;
+};
+
+/* storage (ecs.c) */
+ComponentInfo *ecs_component(KlyEcs *ecs, KlyId id); /* for pairs: the relation */
+const ComponentInfo *ecs_component_c(const KlyEcs *ecs, KlyId id);
+const KlyTypeDesc *ecs_id_type(const KlyEcs *ecs, KlyId id);  /* NULL for tags */
+Record *ecs_record(const KlyEcs *ecs, KlyEntity e);           /* NULL if not alive */
+int32_t table_id_index(const Table *t, KlyId id);
+static inline unsigned char *table_chunk(const Table *t, uint32_t row) {
+    return t->chunks.data[row / t->chunk_cap];
+}
+static inline void *table_cell(const Table *t, uint32_t col, uint32_t row) {
+    const Column *c = &t->cols[col];
+    return table_chunk(t, row) + c->offset + (size_t)c->size * (row % t->chunk_cap);
+}
+static inline KlyEntity *table_entity_ptr(const Table *t, uint32_t row) {
+    return (KlyEntity *)table_chunk(t, row) + (row % t->chunk_cap);
+}
+uint32_t table_chunk_rows(const Table *t, uint32_t chunk);
+
+/* immediate operations (bypass deferral) */
+KlyEntity ecs_new_now(KlyEcs *ecs);
+void ecs_delete_now(KlyEcs *ecs, KlyEntity e);
+void ecs_add_now(KlyEcs *ecs, KlyEntity e, KlyId id);
+void ecs_remove_now(KlyEcs *ecs, KlyEntity e, KlyId id);
+/* Moves *staged (initialised value) into the component, leaving staged dead. */
+void ecs_set_move_now(KlyEcs *ecs, KlyEntity e, KlyId id, void *staged);
+bool ecs_id_valid_target(const KlyEcs *ecs, KlyId id);
+
+/* commands (ecs_cmd.c) */
+CmdBuf *ecs_current_buffer(KlyEcs *ecs);
+CmdBuf *ecs_buf_acquire(KlyEcs *ecs);
+void ecs_buf_release(KlyEcs *ecs, CmdBuf *b);
+void ecs_buf_reset(KlyEcs *ecs, CmdBuf *b);
+void ecs_flush_buffers(KlyEcs *ecs, CmdBuf **bufs, uint32_t count);
+void ecs_set_thread_buffer(KlyEcs *ecs, CmdBuf *b);
+/* Applies commands queued by observers during an immediate operation. */
+void ecs_flush_pending(KlyEcs *ecs);
+KlyEntity cmd_new(KlyEcs *ecs, CmdBuf *b);
+void cmd_push(CmdBuf *b, CmdKind kind, KlyEntity e, KlyId id, void *data);
+void *cmd_stage(KlyEcs *ecs, CmdBuf *b, KlyId id);
+
+/* queries (ecs_query.c) */
+void ecs_query_match_table(KlyEcs *ecs, KlyQuery *q, uint32_t table);
+void ecs_queries_on_new_table(KlyEcs *ecs, uint32_t table);
+void ecs_queries_rematch_all(KlyEcs *ecs);
+
+/* systems (ecs_system.c) */
+void ecs_systems_free(KlyEcs *ecs);
+
+#endif
