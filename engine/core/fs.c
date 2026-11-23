@@ -72,7 +72,15 @@ bool kly_fs_mkdirs(const char *path) {
     if (!path || !*path) return false;
     char *p = kly_strdup(path);
     size_t n = strlen(p);
-    for (size_t i = 1; i <= n; ++i) {
+    size_t start = 1;
+    /* Never try to create a drive ("C:") or UNC host ("//server/share"). */
+    if (n >= 2 && p[1] == ':') start = 3;
+    else if (n >= 2 && (p[0] == '/' || p[0] == '\\') && (p[1] == '/' || p[1] == '\\')) {
+        int seps = 0;
+        for (start = 2; start < n && seps < 2; ++start)
+            if (p[start] == '/' || p[start] == '\\') seps++;
+    }
+    for (size_t i = start; i <= n; ++i) {
         if (p[i] == '/' || p[i] == '\\' || p[i] == 0) {
             char c = p[i];
             p[i] = 0;

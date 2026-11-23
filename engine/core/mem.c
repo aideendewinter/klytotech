@@ -7,6 +7,8 @@
 
 #if defined(_MSC_VER)
 #include <intrin.h>
+#endif
+#if defined(_WIN32)
 #include <malloc.h>
 #endif
 
@@ -45,7 +47,7 @@ void kly_free(void *ptr) {
 void *kly_alloc_aligned(size_t size, size_t align) {
     if (align < sizeof(void *)) align = sizeof(void *);
     size = KLY_ALIGN_UP(size ? size : 1, align);
-#if defined(_MSC_VER)
+#if defined(_WIN32)
     void *p = _aligned_malloc(size, align);
 #else
     void *p = aligned_alloc(align, size);
@@ -58,7 +60,7 @@ void *kly_alloc_aligned(size_t size, size_t align) {
 void kly_free_aligned(void *ptr) {
     if (!ptr) return;
     g_live_allocs--;
-#if defined(_MSC_VER)
+#if defined(_WIN32)
     _aligned_free(ptr);
 #else
     free(ptr);

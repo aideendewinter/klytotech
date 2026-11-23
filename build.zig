@@ -61,6 +61,7 @@ pub fn build(b: *std.Build) void {
 
     // ---- tests: tests/test_<suite>.c, one executable per suite ----
     const test_step = b.step("test", "Run all test suites");
+    const test_bins_step = b.step("test-bins", "Build test suites without running them");
     inline for (modules) |m| {
         for (m.tests) |suite| {
             if (filter) |f| if (std.mem.indexOf(u8, suite, f) == null) continue;
@@ -75,6 +76,7 @@ pub fn build(b: *std.Build) void {
             mod.linkLibrary(engine);
             const exe = b.addExecutable(.{ .name = b.fmt("test_{s}", .{suite}), .root_module = mod });
             const install = b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "tests" } } });
+            test_bins_step.dependOn(&install.step);
             const run = b.addRunArtifact(exe);
             run.step.dependOn(&install.step);
             if (test_filter) |tf| run.addArg(tf);

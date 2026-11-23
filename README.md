@@ -14,6 +14,8 @@ zig build test                 # all test suites
 zig build test -Dfilter=core   # suites whose name contains "core"
 zig build test -Dtest-filter=map   # test cases whose name contains "map"
 tools/sanitize.sh              # tests under AddressSanitizer + UBSan (system cc)
+tools/test-windows.sh          # WSL: cross-compile tests for Windows, run them natively
+tools/lint-determinism.sh      # no wall-clock reads or unseeded randomness in engine code
 ```
 
 On WSL with the repository on a Windows drive (`/mnt/c`, `/mnt/b`, ...), keep

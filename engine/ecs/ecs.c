@@ -716,7 +716,7 @@ void kly_guid_get_seed(const KlyEcs *ecs, uint64_t *seed, uint64_t *counter) {
 }
 
 uint64_t kly_guid_random(void) {
-    KlyRng r = kly_rng_entropy();
+    KlyRng r = kly_rng_entropy(); // determinism: editor authoring GUIDs only
     uint64_t g;
     do g = kly_rng_u64(&r);
     while (!g);
