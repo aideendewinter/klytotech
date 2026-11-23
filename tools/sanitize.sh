@@ -8,7 +8,9 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cc="${CC:-cc}"
-out="${KLY_SANITIZE_OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/klytotech-sanitize}"
+# Object cache, unique per checkout so separate worktrees never share objects.
+root_key="$(printf '%s' "$root" | cksum | cut -d' ' -f1)"
+out="${KLY_SANITIZE_OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/klytotech-sanitize/$root_key}"
 mkdir -p "$out"
 filter="${1:-}"
 
@@ -26,11 +28,19 @@ flags=(-std=c17 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined
        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
        -I"$root/include" -I"$root/engine" -I"$root/tests")
 
+# Rebuild everything when any header changed since the last run (headers
+# are shared widely; per-file dependency tracking isn't worth it here).
+stamp="$out/.headers-stamp"
+if [[ ! -f "$stamp" || -n "$(find "$root/include" "$root/engine" -name '*.h' -newer "$stamp" -print -quit)" ]]; then
+    rm -rf "$out/obj"
+fi
+touch "$stamp"
+
 objs=()
 for s in "${srcs[@]}"; do
     o="$out/obj/${s//\//_}.o"
     mkdir -p "$(dirname "$o")"
-    if [[ ! -f "$o" || "$root/$s" -nt "$o" || -n "$(find "$root/include" -newer "$o" -name '*.h' -print -quit)" ]]; then
+    if [[ ! -f "$o" || "$root/$s" -nt "$o" ]]; then
         "$cc" "${flags[@]}" -c "$root/$s" -o "$o"
     fi
     objs+=("$o")
