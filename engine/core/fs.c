@@ -1,0 +1,206 @@
+#include "kly/fs.h"
+#include "kly/rng.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <direct.h>
+#include <windows.h>
+#define kly_mkdir(p) _mkdir(p)
+#else
+#include <dirent.h>
+#include <unistd.h>
+#define kly_mkdir(p) mkdir(p, 0755)
+#endif
+
+char *kly_fs_read(const char *path, size_t *out_size) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    long sz = ftell(f);
+    if (sz < 0) {
+        fclose(f);
+        return NULL;
+    }
+    fseek(f, 0, SEEK_SET);
+    char *buf = kly_alloc((size_t)sz + 1);
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    if (got != (size_t)sz) {
+        kly_free(buf);
+        return NULL;
+    }
+    buf[sz] = 0;
+    if (out_size) *out_size = (size_t)sz;
+    return buf;
+}
+
+bool kly_fs_write(const char *path, const void *data, size_t size) {
+    KlyStrBuf tmp = { 0 };
+    static _Atomic uint32_t counter;
+    kly_sb_appendf(&tmp, "%s.tmp%u", path, (unsigned)++counter);
+    FILE *f = fopen(tmp.data, "wb");
+    if (!f) {
+        kly_sb_free(&tmp);
+        return false;
+    }
+    bool ok = size == 0 || fwrite(data, 1, size, f) == size;
+    ok = (fclose(f) == 0) && ok;
+    if (ok) ok = kly_fs_rename(tmp.data, path);
+    if (!ok) remove(tmp.data);
+    kly_sb_free(&tmp);
+    return ok;
+}
+
+bool kly_fs_exists(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0;
+}
+
+bool kly_fs_is_dir(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR;
+}
+
+bool kly_fs_mkdirs(const char *path) {
+    if (!path || !*path) return false;
+    char *p = kly_strdup(path);
+    size_t n = strlen(p);
+    for (size_t i = 1; i <= n; ++i) {
+        if (p[i] == '/' || p[i] == '\\' || p[i] == 0) {
+            char c = p[i];
+            p[i] = 0;
+            if (!kly_fs_is_dir(p) && kly_mkdir(p) != 0 && !kly_fs_is_dir(p)) {
+                kly_free(p);
+                return false;
+            }
+            p[i] = c;
+        }
+    }
+    kly_free(p);
+    return true;
+}
+
+bool kly_fs_remove(const char *path) {
+#if defined(_WIN32)
+    if (kly_fs_is_dir(path)) return RemoveDirectoryA(path) != 0;
+#else
+    if (kly_fs_is_dir(path)) return rmdir(path) == 0;
+#endif
+    return remove(path) == 0;
+}
+
+bool kly_fs_remove_tree(const char *path) {
+    if (!path || !*path || strcmp(path, "/") == 0) return false;
+    if (!kly_fs_is_dir(path)) return kly_fs_remove(path);
+    KlyPathList list = { 0 };
+    kly_fs_list(path, &list);
+    bool ok = true;
+    for (uint32_t i = 0; i < list.len; ++i) {
+        KlyStrBuf sb = { 0 };
+        kly_path_join(&sb, path, list.data[i]);
+        ok = kly_fs_remove_tree(sb.data) && ok;
+        kly_sb_free(&sb);
+    }
+    kly_fs_list_free(&list);
+    return kly_fs_remove(path) && ok;
+}
+
+bool kly_fs_rename(const char *from, const char *to) {
+#if defined(_WIN32)
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return rename(from, to) == 0;
+#endif
+}
+
+uint64_t kly_fs_mtime(const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+#if defined(__linux__)
+    return (uint64_t)st.st_mtim.tv_sec * 1000000000ull + (uint64_t)st.st_mtim.tv_nsec;
+#elif defined(__APPLE__)
+    return (uint64_t)st.st_mtimespec.tv_sec * 1000000000ull + (uint64_t)st.st_mtimespec.tv_nsec;
+#else
+    return (uint64_t)st.st_mtime * 1000000000ull;
+#endif
+}
+
+static int cmp_cstr(const void *a, const void *b) {
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+bool kly_fs_list(const char *dir, KlyPathList *out) {
+#if defined(_WIN32)
+    KlyStrBuf pat = { 0 };
+    kly_sb_appendf(&pat, "%s\\*", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat.data, &fd);
+    kly_sb_free(&pat);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    do {
+        if (strcmp(fd.cFileName, ".") && strcmp(fd.cFileName, ".."))
+            kly_vec_push(out, kly_strdup(fd.cFileName));
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (strcmp(e->d_name, ".") && strcmp(e->d_name, ".."))
+            kly_vec_push(out, kly_strdup(e->d_name));
+    }
+    closedir(d);
+#endif
+    if (out->len) qsort(out->data, out->len, sizeof(char *), cmp_cstr);
+    return true;
+}
+
+void kly_fs_list_free(KlyPathList *list) {
+    for (uint32_t i = 0; i < list->len; ++i) kly_free(list->data[i]);
+    kly_vec_free(list);
+}
+
+void kly_path_join(KlyStrBuf *sb, const char *a, const char *b) {
+    kly_sb_append_c(sb, a);
+    size_t la = strlen(a);
+    if (la && a[la - 1] != '/' && a[la - 1] != '\\') kly_sb_append_char(sb, '/');
+    kly_sb_append_c(sb, b);
+}
+
+static ptrdiff_t last_sep(KlyStr p) {
+    for (ptrdiff_t i = (ptrdiff_t)p.len - 1; i >= 0; --i)
+        if (p.ptr[i] == '/' || p.ptr[i] == '\\') return i;
+    return -1;
+}
+
+KlyStr kly_path_filename(KlyStr p) {
+    ptrdiff_t s = last_sep(p);
+    return (KlyStr){ p.ptr + s + 1, p.len - (size_t)(s + 1) };
+}
+
+KlyStr kly_path_dirname(KlyStr p) {
+    ptrdiff_t s = last_sep(p);
+    if (s < 0) return KLY_STR("");
+    return (KlyStr){ p.ptr, (size_t)s };
+}
+
+KlyStr kly_path_extension(KlyStr p) {
+    KlyStr f = kly_path_filename(p);
+    for (ptrdiff_t i = (ptrdiff_t)f.len - 1; i > 0; --i)
+        if (f.ptr[i] == '.') return (KlyStr){ f.ptr + i + 1, f.len - (size_t)i - 1 };
+    return (KlyStr){ f.ptr + f.len, 0 };
+}
+
+KlyStr kly_path_stem(KlyStr p) {
+    KlyStr f = kly_path_filename(p);
+    KlyStr e = kly_path_extension(p);
+    return (KlyStr){ f.ptr, e.len ? f.len - e.len - 1 : f.len };
+}

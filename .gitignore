@@ -1,0 +1,10 @@
+.zig-cache/
+zig-out/
+build/
+.klyto/
+*.o
+*.so
+*.dll
+*.dylib
+*.exe
+*.pdb
