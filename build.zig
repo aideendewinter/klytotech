@@ -13,6 +13,7 @@ const std = @import("std");
 const modules = .{
     @import("engine/core/module.zig"),
     @import("engine/ecs/module.zig"),
+    @import("engine/module/module.zig"),
     @import("engine/graph/module.zig"),
     @import("engine/ui/module.zig"),
 };
