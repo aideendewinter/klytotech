@@ -40,12 +40,14 @@ const engine_modules = [_]Module{
         "engine/core/math.c",
         "engine/core/fs.c",
         "engine/core/job.c",
+        "engine/core/reflect.c",
     } },
 };
 
 /// Test suites: tests/test_<name>.c, each built into its own executable.
 const test_suites = [_][]const u8{
     "core",
+    "reflect",
 };
 
 pub fn build(b: *std.Build) void {

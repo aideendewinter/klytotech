@@ -1,0 +1,235 @@
+/* Klytotech — runtime type reflection.
+ *
+ * One KlyTypeDesc describes a type for the inspector, serialization, undo,
+ * save deltas and hot-reload migration. Types are registered at runtime with
+ * a descriptor, or at compile time with an X-macro that declares the struct
+ * and its descriptor together:
+ *
+ *   #define HEALTH_FIELDS(F)                          \
+ *       F(float, current, KLY_RANGE(0.0f, 10000.0f)) \
+ *       F(float, max,     KLY_RANGE(1.0f, 10000.0f)) \
+ *       F(bool,  invulnerable, KLY_NONE)
+ *   KLY_COMPONENT(Health, HEALTH_FIELDS)        // in a header
+ *   KLY_COMPONENT_IMPL(Health, HEALTH_FIELDS)   // in exactly one .c file
+ */
+#ifndef KLY_REFLECT_H
+#define KLY_REFLECT_H
+
+#include "base.h"
+#include "math.h"
+#include "mem.h"
+
+KLY_EXTERN_C_BEGIN
+
+typedef uint32_t KlyTypeId;
+
+/* Built-in types have fixed ids, identical in every registry. */
+typedef enum KlyBuiltinType {
+    KLY_TYPE_NONE = 0,
+    KLY_TYPE_BOOL,
+    KLY_TYPE_I8,
+    KLY_TYPE_U8,
+    KLY_TYPE_I16,
+    KLY_TYPE_U16,
+    KLY_TYPE_I32,
+    KLY_TYPE_U32,
+    KLY_TYPE_I64,
+    KLY_TYPE_U64,
+    KLY_TYPE_F32,
+    KLY_TYPE_F64,
+    KLY_TYPE_STRING,  /* char *, owned, heap-allocated with kly_alloc */
+    KLY_TYPE_VEC2,
+    KLY_TYPE_VEC3,
+    KLY_TYPE_VEC4,
+    KLY_TYPE_QUAT,
+    KLY_TYPE_IVEC3,
+    KLY_TYPE_DVEC3,
+    KLY_TYPE_ENTITY,  /* KlyEntity (uint64_t) */
+    KLY_TYPE_ASSET,   /* KlyAssetRef: 64-bit stable GUID */
+    KLY_TYPE_BUILTIN_COUNT,
+} KlyBuiltinType;
+
+typedef enum KlyTypeKind {
+    KLY_KIND_PRIMITIVE,
+    KLY_KIND_STRUCT,
+    KLY_KIND_ENUM,
+    KLY_KIND_BITMASK,
+    KLY_KIND_VECTOR, /* KlyVec of elem_type */
+} KlyTypeKind;
+
+typedef uint64_t KlyAssetRef;
+
+/* Field attributes. Each attribute macro sets its own members, so several can
+ * be combined: F(float, speed, KLY_RANGE(0, 10), KLY_UNITS("m/s")) */
+typedef struct KlyFieldDesc {
+    const char *name;
+    KlyTypeId type;          /* resolved id; 0 = resolve type_name at registration */
+    const char *type_name;   /* used when type is 0 (nested structs, enums) */
+    uint32_t offset;
+    uint32_t count;          /* fixed array length; 0 or 1 = scalar */
+    KlyTypeId elem_type;     /* KLY_KIND_VECTOR fields declared inline */
+    const char *elem_type_name;
+    /* attributes */
+    bool has_range;
+    double range_min, range_max;
+    const char *units;       /* "m", "deg", "s", ... */
+    bool hidden, read_only, color, asset_ref, entity_ref;
+    bool transient;          /* never saved */
+    bool editor_only;        /* stripped from cooked/game data */
+    /* Set by the registry: the exact descriptor of `type` at registration
+     * time, so old layouts stay readable during migration. */
+    const struct KlyTypeDesc *type_desc;
+} KlyFieldDesc;
+
+typedef void (*KlyTypeHook)(void *ptr, uint32_t count, const struct KlyTypeDesc *type);
+typedef void (*KlyTypeCopyHook)(void *dst, const void *src, uint32_t count,
+                                const struct KlyTypeDesc *type);
+
+typedef struct KlyTypeHooks {
+    KlyTypeHook ctor;      /* default: zero, then reflective defaults */
+    KlyTypeHook dtor;      /* default: frees owned strings/vectors */
+    KlyTypeCopyHook copy;  /* default: reflective deep copy */
+    KlyTypeCopyHook move;  /* default: memcpy (moves leave the source dead) */
+} KlyTypeHooks;
+
+typedef struct KlyEnumConst {
+    const char *name;
+    int64_t value;
+} KlyEnumConst;
+
+typedef struct KlyTypeDesc {
+    const char *name;
+    KlyTypeKind kind;
+    uint32_t size;
+    uint32_t align;
+    uint32_t version;
+    const KlyFieldDesc *fields;  /* structs */
+    uint32_t field_count;
+    const KlyEnumConst *constants; /* enums and bitmasks */
+    uint32_t constant_count;
+    KlyTypeId underlying;        /* enums/bitmasks: integer type (default I32) */
+    KlyTypeId elem_type;         /* vectors */
+    const char *elem_type_name;
+    KlyTypeHooks hooks;
+    /* Filled in by the registry: */
+    KlyTypeId id;
+    uint64_t layout_hash;
+    bool has_heap;               /* contains strings or vectors (needs dtor/copy) */
+    bool needs_ctor;             /* has a ctor hook, directly or in a nested field */
+    const struct KlyTypeDesc *elem_desc; /* vectors: element descriptor snapshot */
+} KlyTypeDesc;
+
+typedef struct KlyTypeRegistry KlyTypeRegistry;
+
+KlyTypeRegistry *kly_types_create(void);
+void kly_types_destroy(KlyTypeRegistry *reg);
+
+/* Registers or re-registers a type by name. Re-registering keeps the id; the
+ * previous descriptor stays readable through kly_types_previous until the
+ * next registration of the same name (used for hot-reload migration).
+ * Returns 0 if a field's type can't be resolved. */
+KlyTypeId kly_types_register(KlyTypeRegistry *reg, const KlyTypeDesc *desc);
+const KlyTypeDesc *kly_types_get(const KlyTypeRegistry *reg, KlyTypeId id);
+KlyTypeId kly_types_find(const KlyTypeRegistry *reg, const char *name);
+const KlyTypeDesc *kly_types_previous(const KlyTypeRegistry *reg, KlyTypeId id);
+uint32_t kly_types_count(const KlyTypeRegistry *reg);
+/* Hash over every registered type's layout; stored in save headers. */
+uint64_t kly_types_registry_hash(const KlyTypeRegistry *reg);
+
+/* ---- value operations (driven entirely by the descriptor) ---- */
+
+void kly_value_init(const KlyTypeRegistry *reg, KlyTypeId type, void *ptr, uint32_t count);
+void kly_value_fini(const KlyTypeRegistry *reg, KlyTypeId type, void *ptr, uint32_t count);
+void kly_value_copy(const KlyTypeRegistry *reg, KlyTypeId type, void *dst, const void *src,
+                    uint32_t count);
+bool kly_value_equal(const KlyTypeRegistry *reg, KlyTypeId type, const void *a, const void *b);
+/* Hash of the logical value (follows strings and vectors, skips padding). */
+uint64_t kly_value_hash(const KlyTypeRegistry *reg, KlyTypeId type, const void *ptr,
+                        uint64_t seed);
+
+/* Migrates a value from one descriptor to another field by field, by name.
+ * New fields keep the value dst was initialised with; removed fields are
+ * dropped; numeric conversions happen where safe. Warnings are appended to
+ * `log` (may be NULL). dst must already be initialised for new_desc. */
+void kly_value_migrate(const KlyTypeRegistry *reg, const KlyTypeDesc *old_desc,
+                       const void *src, const KlyTypeDesc *new_desc, void *dst, KlyStrBuf *log);
+
+/* Enum helpers. */
+const char *kly_enum_name(const KlyTypeDesc *e, int64_t value);
+bool kly_enum_value(const KlyTypeDesc *e, KlyStr name, int64_t *out);
+
+/* Reads/writes any integer, float or bool primitive as double / int64. */
+bool kly_prim_is_numeric(KlyTypeId t);
+double kly_prim_get_f64(KlyTypeId t, const void *p);
+void kly_prim_set_f64(KlyTypeId t, void *p, double v);
+int64_t kly_prim_get_i64(KlyTypeId t, const void *p);
+void kly_prim_set_i64(KlyTypeId t, void *p, int64_t v);
+uint32_t kly_prim_size(KlyTypeId t);
+
+/* ---- compile-time registration ---- */
+
+#define KLY_NONE
+#define KLY_RANGE(lo, hi) .has_range = true, .range_min = (lo), .range_max = (hi),
+#define KLY_UNITS(u) .units = (u),
+#define KLY_HIDDEN .hidden = true,
+#define KLY_READ_ONLY .read_only = true,
+#define KLY_COLOR .color = true,
+#define KLY_ASSET_REF .asset_ref = true,
+#define KLY_ENTITY_REF .entity_ref = true,
+#define KLY_TRANSIENT .transient = true,
+#define KLY_EDITOR_ONLY .editor_only = true,
+
+/* Maps a C type to a builtin id; anything else resolves by name. */
+#define KLY_TYPE_OF(T)                                                                      \
+    _Generic((T *)0,                                                                        \
+        bool *: KLY_TYPE_BOOL, int8_t *: KLY_TYPE_I8, uint8_t *: KLY_TYPE_U8,              \
+        int16_t *: KLY_TYPE_I16, uint16_t *: KLY_TYPE_U16, int32_t *: KLY_TYPE_I32,        \
+        uint32_t *: KLY_TYPE_U32, long long *: KLY_TYPE_I64, unsigned long long *: KLY_TYPE_U64, \
+        long *: (sizeof(long) == 8 ? KLY_TYPE_I64 : KLY_TYPE_I32),                         \
+        unsigned long *: (sizeof(long) == 8 ? KLY_TYPE_U64 : KLY_TYPE_U32),                \
+        float *: KLY_TYPE_F32, double *: KLY_TYPE_F64, char **: KLY_TYPE_STRING,           \
+        KlyVec2 *: KLY_TYPE_VEC2, KlyVec3 *: KLY_TYPE_VEC3, KlyVec4 *: KLY_TYPE_VEC4,      \
+        KlyQuat *: KLY_TYPE_QUAT, KlyIVec3 *: KLY_TYPE_IVEC3, KlyDVec3 *: KLY_TYPE_DVEC3,  \
+        default: KLY_TYPE_NONE)
+
+/* Owned string field: F(KlyString, name, KLY_NONE). Entity and asset
+ * references are uint64_t fields tagged KLY_ENTITY_REF / KLY_ASSET_REF. */
+typedef char *KlyString;
+
+#define KLY_DECL_FIELD_(T, n, ...) T n;
+#define KLY_DESC_FIELD_(T, n, ...)                                                          \
+    { .name = #n, .type = KLY_TYPE_OF(T), .type_name = #T,                                  \
+      .offset = (uint32_t)offsetof(KLY_CUR_TYPE_, n), __VA_ARGS__ },
+
+#define KLY_COMPONENT(T, FIELDS)                                                            \
+    typedef struct T { FIELDS(KLY_DECL_FIELD_) } T;                                         \
+    const KlyTypeDesc *T##__kly_desc(void);                                                 \
+    extern KlyTypeId T##__kly_type;
+
+#define KLY_COMPONENT_IMPL(T, FIELDS)                                                       \
+    KlyTypeId T##__kly_type;                                                                \
+    const KlyTypeDesc *T##__kly_desc(void) {                                                \
+        typedef T KLY_CUR_TYPE_;                                                            \
+        static const KlyFieldDesc fields[] = { FIELDS(KLY_DESC_FIELD_) };                  \
+        static const KlyTypeDesc desc = {                                                   \
+            .name = #T, .kind = KLY_KIND_STRUCT, .size = sizeof(T), .align = _Alignof(T),  \
+            .fields = fields, .field_count = KLY_ARRAY_COUNT(fields) };                     \
+        return &desc;                                                                       \
+    }
+
+/* Zero-size tag: KLY_TAG(Selected) in a header, KLY_TAG_IMPL(Selected) in a .c */
+#define KLY_TAG(T)                                                                          \
+    typedef struct T T;                                                                     \
+    const KlyTypeDesc *T##__kly_desc(void);                                                 \
+    extern KlyTypeId T##__kly_type;
+#define KLY_TAG_IMPL(T)                                                                     \
+    KlyTypeId T##__kly_type;                                                                \
+    const KlyTypeDesc *T##__kly_desc(void) {                                                \
+        static const KlyTypeDesc desc = { .name = #T, .kind = KLY_KIND_STRUCT, .size = 0,   \
+                                          .align = 1 };                                     \
+        return &desc;                                                                       \
+    }
+
+KLY_EXTERN_C_END
+
+#endif
