@@ -1,12 +1,15 @@
 /* Klytotech ECS — entities, archetype tables, components, sparse sets. */
 #include "ecs_internal.h"
 
+#include "kly/rng.h"
+
 #include <stdlib.h>
 
 KlyTypeId ChildOf__kly_type;
 KlyTypeId InWorld__kly_type;
 KlyTypeId InZone__kly_type;
 KlyTypeId KlyName__kly_type;
+KlyTypeId KlyGuid__kly_type;
 
 /* ---- component info ---- */
 
@@ -667,6 +670,59 @@ KlyEntity kly_target(const KlyEcs *ecs, KlyEntity e, KlyId rel, uint32_t n) {
     return 0;
 }
 
+/* ---- GUIDs ---- */
+
+static void guid_on_remove(KlyEcs *ecs, KlyEntity e, KlyId id, void *data, void *user) {
+    const KlyGuid *g = data;
+    uint64_t cur;
+    if (g->value && kly_map_get(&ecs->guid_index, g->value, &cur) && cur == e) kly_map_remove(&ecs->guid_index, g->value);
+}
+
+void kly_entity_set_guid(KlyEcs *ecs, KlyEntity e, uint64_t guid) {
+    KLY_CHECK(!kly_ecs_is_deferred(ecs));
+    if (!ecs_record(ecs, e)) return;
+    KlyGuid *g = kly_ensure_id(ecs, e, KLY_ID(KlyGuid));
+    if (g->value) kly_map_remove(&ecs->guid_index, g->value);
+    g->value = guid;
+    if (guid) kly_map_set(&ecs->guid_index, guid, e);
+}
+
+uint64_t kly_entity_guid(const KlyEcs *ecs, KlyEntity e) {
+    const KlyGuid *g = kly_get_id(ecs, e, KLY_ID(KlyGuid));
+    return g ? g->value : 0;
+}
+
+KlyEntity kly_entity_by_guid(const KlyEcs *ecs, uint64_t guid) {
+    uint64_t e;
+    if (!guid || !kly_map_get(&ecs->guid_index, guid, &e)) return KLY_ENTITY_NULL;
+    return kly_entity_alive(ecs, e) ? e : KLY_ENTITY_NULL;
+}
+
+uint64_t kly_guid_next(KlyEcs *ecs) {
+    for (;;) {
+        uint64_t g = kly_hash_combine(ecs->guid_seed, ++ecs->guid_counter);
+        if (g && !kly_map_has(&ecs->guid_index, g)) return g;
+    }
+}
+
+void kly_guid_set_seed(KlyEcs *ecs, uint64_t seed, uint64_t counter) {
+    ecs->guid_seed = seed;
+    ecs->guid_counter = counter;
+}
+
+void kly_guid_get_seed(const KlyEcs *ecs, uint64_t *seed, uint64_t *counter) {
+    if (seed) *seed = ecs->guid_seed;
+    if (counter) *counter = ecs->guid_counter;
+}
+
+uint64_t kly_guid_random(void) {
+    KlyRng r = kly_rng_entropy();
+    uint64_t g;
+    do g = kly_rng_u64(&r);
+    while (!g);
+    return g;
+}
+
 void kly_entity_set_name(KlyEcs *ecs, KlyEntity e, const char *name) {
     KlyName n = { (char *)name };
     kly_set_id(ecs, e, KLY_ID(KlyName), &n);
@@ -848,6 +904,12 @@ KlyEcs *kly_ecs_create(const KlyEcsDesc *desc) {
     static const KlyTypeDesc name_desc = { .name = "KlyName", .kind = KLY_KIND_STRUCT, .size = sizeof(KlyName),
                                            .align = _Alignof(KlyName), .fields = name_fields, .field_count = 1 };
     KlyName__kly_type = (KlyTypeId)kly_component_register(ecs, &(KlyComponentDesc){ .type = &name_desc });
+    static const KlyFieldDesc guid_fields[] = { { .name = "value", .type = KLY_TYPE_U64, .offset = 0, .read_only = true } };
+    static const KlyTypeDesc guid_desc = { .name = "KlyGuid", .kind = KLY_KIND_STRUCT, .size = sizeof(KlyGuid),
+                                           .align = _Alignof(KlyGuid), .fields = guid_fields, .field_count = 1 };
+    KlyGuid__kly_type = (KlyTypeId)kly_component_register(
+        ecs, &(KlyComponentDesc){ .type = &guid_desc, .on_remove = guid_on_remove });
+    ecs->guid_seed = 0x6775696473656564ull;
     return ecs;
 }
 
@@ -882,6 +944,7 @@ void kly_ecs_destroy(KlyEcs *ecs) {
     }
     kly_vec_free(&ecs->buf_pool);
     kly_map_free(&ecs->table_by_hash);
+    kly_map_free(&ecs->guid_index);
     kly_vec_free(&ecs->records);
     kly_vec_free(&ecs->free_list);
     kly_types_destroy(ecs->types);

@@ -124,6 +124,25 @@ KlyEntity kly_target(const KlyEcs *ecs, KlyEntity e, KlyId rel, uint32_t n);
 #define kly_ensure(ecs, e, T) ((T *)kly_ensure_id((ecs), (e), KLY_ID(T)))
 #define kly_set(ecs, e, T, ...) kly_set_id((ecs), (e), KLY_ID(T), &(T)__VA_ARGS__)
 
+/* ---- stable GUIDs ----
+ * Authored and saved entities carry a 64-bit GUID that survives across
+ * sessions (zone files, saves and agents refer to entities by GUID). Zone
+ * entities use their zone key as GUID. Set GUIDs only through these calls,
+ * which keep the GUID -> entity index up to date. */
+extern KlyTypeId KlyGuid__kly_type;
+typedef struct KlyGuid { uint64_t value; } KlyGuid;
+
+void kly_entity_set_guid(KlyEcs *ecs, KlyEntity e, uint64_t guid);
+uint64_t kly_entity_guid(const KlyEcs *ecs, KlyEntity e);      /* 0 if none */
+KlyEntity kly_entity_by_guid(const KlyEcs *ecs, uint64_t guid); /* NULL entity if none */
+/* Deterministic GUID for entities spawned by simulation code: derived from
+ * the ECS's GUID seed and a counter (both part of saved state). */
+uint64_t kly_guid_next(KlyEcs *ecs);
+void kly_guid_set_seed(KlyEcs *ecs, uint64_t seed, uint64_t counter);
+void kly_guid_get_seed(const KlyEcs *ecs, uint64_t *seed, uint64_t *counter);
+/* Random GUID from OS entropy, for editor authoring only (never simulation). */
+uint64_t kly_guid_random(void);
+
 void kly_entity_set_name(KlyEcs *ecs, KlyEntity e, const char *name);
 const char *kly_entity_name(const KlyEcs *ecs, KlyEntity e);
 

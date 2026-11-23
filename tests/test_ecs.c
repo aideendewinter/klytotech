@@ -357,3 +357,25 @@ KLY_TEST(ecs_hot_reload_migrates_live_components) {
     KLY_EXPECT_NEAR(kly_get(ecs, e, Vel)->dy, 2, 0); /* neighbours untouched */
     kly_ecs_destroy(ecs);
 }
+
+KLY_TEST(ecs_guids) {
+    KlyEcs *ecs = make_ecs(NULL);
+    KlyEntity a = kly_entity_new(ecs), b = kly_entity_new(ecs);
+    kly_entity_set_guid(ecs, a, 0xabc);
+    kly_entity_set_guid(ecs, b, 0xdef);
+    KLY_EXPECT_EQ_U64(kly_entity_by_guid(ecs, 0xabc), a);
+    KLY_EXPECT_EQ_U64(kly_entity_guid(ecs, b), 0xdef);
+    kly_entity_set_guid(ecs, a, 0x123); /* re-keying drops the old entry */
+    KLY_EXPECT_EQ_U64(kly_entity_by_guid(ecs, 0xabc), 0);
+    kly_entity_delete(ecs, b);
+    KLY_EXPECT_EQ_U64(kly_entity_by_guid(ecs, 0xdef), 0);
+    /* Deterministic sequence for simulation spawns. */
+    kly_guid_set_seed(ecs, 99, 0);
+    uint64_t g1 = kly_guid_next(ecs), g2 = kly_guid_next(ecs);
+    kly_guid_set_seed(ecs, 99, 0);
+    KLY_EXPECT_EQ_U64(kly_guid_next(ecs), g1);
+    KLY_EXPECT_EQ_U64(kly_guid_next(ecs), g2);
+    KLY_EXPECT(g1 != g2);
+    KLY_EXPECT(kly_guid_random() != 0);
+    kly_ecs_destroy(ecs);
+}

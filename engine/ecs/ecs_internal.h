@@ -121,6 +121,8 @@ struct KlyEcs {
     uint32_t next_buffer_id;
     uint64_t tick;
     bool flushing;
+    KlyMap guid_index;      /* guid -> entity */
+    uint64_t guid_seed, guid_counter;
 };
 
 /* storage (ecs.c) */
