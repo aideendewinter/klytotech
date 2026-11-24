@@ -484,6 +484,8 @@ void kly_physics_ecs_register(KlyEcs *ecs);
  * when it rebases. Entities without (InZone, z) use the default (zero). */
 void kly_physics_ecs_set_zone_offset(KlyPhysicsEcs *b, KlyEntity zone, KlyDVec3 offset);
 void kly_physics_ecs_set_default_offset(KlyPhysicsEcs *b, KlyDVec3 offset);
+/* The offset used for entities in `zone` (the default when it has none). */
+KlyDVec3 kly_physics_ecs_zone_offset(const KlyPhysicsEcs *b, KlyEntity zone);
 KlyPhysicsWorld *kly_physics_ecs_world(const KlyPhysicsEcs *b);
 
 /* Moves an entity's body to dst (kly_physics_body_transfer) and repoints its

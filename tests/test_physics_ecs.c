@@ -140,6 +140,11 @@ KLY_TEST(physics_ecs_zone_offsets) {
     /* Physics origin at zone A's anchor; zone B is the cell 128 m east. */
     kly_physics_ecs_set_zone_offset(r.bind, zone_a, kly_dv3(0, 0, 0));
     kly_physics_ecs_set_zone_offset(r.bind, zone_b, kly_dv3(128, 0, 0));
+    kly_physics_ecs_set_default_offset(r.bind, kly_dv3(0, -64, 0));
+    KLY_EXPECT_NEAR(kly_physics_ecs_zone_offset(r.bind, zone_b).x, 128.0, 0);
+    KLY_EXPECT_NEAR(kly_physics_ecs_zone_offset(r.bind, kly_entity_new(r.ecs)).y, -64.0, 0); /* unknown zone */
+    KLY_EXPECT_NEAR(kly_physics_ecs_zone_offset(r.bind, KLY_ENTITY_NULL).y, -64.0, 0);
+    kly_physics_ecs_set_default_offset(r.bind, kly_dv3(0, 0, 0));
     KlyEntity ga = spawn_ground(r.ecs);
     kly_add_id(r.ecs, ga, kly_pair(KLY_ID(InZone), zone_a));
     KlyEntity gb = spawn_ground(r.ecs);
