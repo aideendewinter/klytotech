@@ -302,6 +302,20 @@ typedef struct KlyViewOutputs {
     KlyRgBuffer draw_counts[8]; /* per zone (first 8): visible clusters per group, for tests */
 } KlyViewOutputs;
 
+typedef struct KlyCullOutputs {
+    KlyRgBuffer commands; /* KlyDrawIndexedIndirect per item, grouped like the batch's items */
+    KlyRgBuffer counts;   /* uint32 per draw group */
+} KlyCullOutputs;
+
+/* GPU cluster culling of one zone for one view (pass "cull", compute
+ * queue). `hiz` (optional) must be a pyramid from kly_render_add_hiz of the
+ * view's size when KLY_CULL_HIZ is set. */
+KlyCullOutputs kly_render_add_cull(KlyRenderGraph *g, KlyRenderer *r, KlyRenderZone *zone,
+                                   const KlyCullView *view, KlyRgTexture hiz);
+
+/* Zones per view drawn by kly_render_add_view. */
+#define KLY_RENDER_MAX_VIEW_ZONES 64u
+
 /* Adds a view subgraph under `scope`: per-zone cull, depth pre-pass, lit pass. */
 KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyRenderView *view,
                                    const char *scope);

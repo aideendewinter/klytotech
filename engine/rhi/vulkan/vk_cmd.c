@@ -516,8 +516,12 @@ static KlyCmd *now_begin(KlyRhi *rhi) {
 }
 
 static void now_end(KlyRhi *rhi, KlyCmd *cmd) {
-    KlyBarrier host = { .before = KLY_ACCESS_TRANSFER_WRITE, .after = KLY_ACCESS_HOST_READ };
-    kly_cmd_barriers(cmd, &host, 1);
+    /* Make the copy visible to the host and to everything submitted later on
+     * this queue (a barrier's second scope extends to later submissions; a
+     * host wait alone gives no device-side visibility). */
+    KlyBarrier after = { .before = KLY_ACCESS_TRANSFER_WRITE,
+                         .after = (KLY_ACCESS_READ_MASK | KLY_ACCESS_WRITE_MASK) & ~(uint32_t)KLY_ACCESS_PRESENT };
+    kly_cmd_barriers(cmd, &after, 1);
     KlySyncPoint p = kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1 });
     kly_rhi_sync_wait(rhi, p);
 }
