@@ -466,6 +466,12 @@ static void access(KlyRenderGraph *g, RgState *s, const RgResource *r, uint32_t 
     }
     uint32_t same_write = s->write_queue == q || s->write_pass == RG_NO_PASS ? s->last_write : 0;
     uint32_t mask = queue_accesses(q);
+    /* Transient memory is reused by later frames once their slot's fence has
+     * been waited on. Order the first write after earlier writes explicitly
+     * as well, so the dependency doesn't rest on host-side waits alone
+     * (synchronization validation can't always see those). */
+    uint32_t prior_frames = discard && !r->imported && writes ? (KLY_RHI_ACCESS_WRITE_MASK & mask) : 0;
+    alias_before |= prior_frames;
     if (transition || hazard_w || (discard && alias_before)) {
         KlyRgBarrier b = {
             .is_texture = r->is_texture,

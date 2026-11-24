@@ -231,10 +231,7 @@ KLY_TEST(portal_plan_steady_state_does_not_allocate) {
 
 /* ---- GPU ------------------------------------------------------------------------------ */
 
-/* frames: frames in flight. Tests spanning three frames use three, so no
- * frame slot (and its transient memory) is reused: synchronization
- * validation reports a write-after-write on reused transient buffers whose
- * first write has no barrier (an RHI matter, independent of portals). */
+/* frames: frames in flight. */
 static KlyRhi *gpu(uint32_t frames) {
     static bool noted;
     KlyRhi *rhi = kly_rhi_create(&(KlyRhiDesc){ .app_name = "test_portal_render", .validation = KLY_RHI_VALIDATION_ON,
@@ -326,7 +323,7 @@ static bool is_green(Rgba8 p) { return p.g > 200 && p.r < 60 && p.b < 60; }
 static bool is_red(Rgba8 p) { return p.r > 200 && p.g < 60 && p.b < 60; }
 
 KLY_TEST(portal_render_shows_destination_inside_rect) {
-    KlyRhi *rhi = gpu(3);
+    KlyRhi *rhi = gpu(2);
     if (!rhi) return;
     GpuScene gs = { 0 };
     link_pair(&gs.s, 0xa, kly_v3(0, 1, -5), 0xb, kly_v3(10, 1, 20), kly_v2(1, 1.5f));

@@ -107,9 +107,14 @@ KLY_TEST(rg_barriers_raw_war_and_layouts) {
     KLY_REQUIRE(kly_rg_compile(g, NULL));
     KLY_EXPECT_EQ_INT(kly_rg_compiled_count(g), 5);
 
-    /* First write of a transient buffer needs nothing. */
-    KLY_EXPECT(find_barrier(g, 0, args.id, false) == NULL);
-    const KlyRgBarrier *b = find_barrier(g, 1, args.id, false);
+    /* First write of a transient buffer waits for earlier frames' writes to
+     * the same (reused) memory. */
+    const KlyRgBarrier *b = find_barrier(g, 0, args.id, false);
+    KLY_REQUIRE(b);
+    KLY_EXPECT(b->discard);
+    KLY_EXPECT((b->before & KLY_RHI_ACCESS_COMPUTE_WRITE) != 0);
+    KLY_EXPECT_EQ_U64(b->after, KLY_RHI_ACCESS_COMPUTE_WRITE);
+    b = find_barrier(g, 1, args.id, false);
     KLY_REQUIRE(b);
     KLY_EXPECT_EQ_U64(b->before, KLY_RHI_ACCESS_COMPUTE_WRITE);
     KLY_EXPECT_EQ_U64(b->after, KLY_RHI_ACCESS_INDIRECT);
