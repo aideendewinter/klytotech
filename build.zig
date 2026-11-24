@@ -7,12 +7,16 @@
 //!   zig build -Doptimize=ReleaseFast   optimised build
 //!
 //! Each engine module lists its sources and test suites in
-//! engine/<module>/module.zig and is added to `modules` below.
+//! engine/<module>/module.zig and is added to `modules` below. Optional
+//! module declarations: `cxx_files` (C++ sources) and `uses` (third-party
+//! libraries and generated sources, see build_deps.zig).
 const std = @import("std");
+const deps = @import("build_deps.zig");
 
 const modules = .{
     @import("engine/core/module.zig"),
     @import("engine/ecs/module.zig"),
+    @import("engine/rhi/module.zig"),
 };
 
 const c_flags_common = [_][]const u8{
@@ -48,7 +52,13 @@ pub fn build(b: *std.Build) void {
     const engine_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
     engine_mod.addIncludePath(b.path("include"));
     engine_mod.addIncludePath(b.path("engine"));
-    inline for (modules) |m| engine_mod.addCSourceFiles(.{ .files = &m.files, .flags = cflags });
+    var third_party = deps.ThirdParty.init(b, target, optimize);
+    inline for (modules) |m| {
+        engine_mod.addCSourceFiles(.{ .files = &m.files, .flags = cflags });
+        if (@hasDecl(m, "cxx_files")) engine_mod.addCSourceFiles(.{ .files = &m.cxx_files, .flags = &deps.cxx_flags });
+        if (@hasDecl(m, "uses")) for (m.uses) |dep| third_party.use(engine_mod, dep);
+    }
+    third_party.addSanitizePrep();
     if (target.result.os.tag == .windows) {
         engine_mod.linkSystemLibrary("bcrypt", .{});
     } else {

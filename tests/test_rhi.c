@@ -1,0 +1,509 @@
+/* RHI tests: pure logic (handles, formats, layouts) and headless GPU tests.
+ * GPU tests run on any Vulkan 1.3 device (lavapipe in CI) with the
+ * validation layer when installed, and skip cleanly without a device. */
+#include "kly_test.h"
+#include "kly/fs.h"
+#include "kly/log.h"
+#include "kly/mem.h"
+#include "kly/rhi.h"
+#include "kly/thread.h"
+#include "rhi/rhi_internal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+
+/* ---- GPU helpers ---------------------------------------------------------- */
+
+static KlyRhi *gpu(void) {
+    static bool noted;
+    KlyRhi *rhi = kly_rhi_create(&(KlyRhiDesc){ .app_name = "test_rhi", .validation = KLY_RHI_VALIDATION_ON });
+    if (!rhi && !noted) {
+        fprintf(stderr, "    note: no Vulkan 1.3 device, GPU tests skipped\n");
+        noted = true;
+    }
+    if (rhi && !noted) {
+        fprintf(stderr, "    note: GPU tests on %s (validation %s)\n", kly_rhi_info(rhi)->device_name,
+                kly_rhi_info(rhi)->validation ? "on" : "off: VK_LAYER_KHRONOS_validation not installed");
+        noted = true;
+    }
+    return rhi;
+}
+
+static void gpu_done(KlyRhi *rhi) {
+    kly_rhi_wait_idle(rhi);
+    uint32_t live[4];
+    kly_rhi_live_counts(rhi, live);
+    KLY_EXPECT_EQ_INT(live[0] + live[1] + live[2] + live[3], 0);
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(rhi), 0);
+    kly_rhi_destroy(rhi);
+}
+
+static KlyBuffer storage(KlyRhi *rhi, uint64_t size, const char *name) {
+    return kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = size, .usage = KLY_BUFFER_STORAGE, .name = name });
+}
+
+/* ---- Pure logic -------------------------------------------------------------- */
+
+KLY_TEST(rhi_handle_pool_generations) {
+    RhiPool p;
+    rhi_pool_init(&p, sizeof(uint64_t));
+    uint64_t *item;
+    uint32_t a = rhi_pool_alloc(&p, (void **)&item);
+    *item = 11;
+    uint32_t b = rhi_pool_alloc(&p, NULL);
+    KLY_EXPECT(a != 0 && b != 0 && a != b);
+    KLY_EXPECT(*(uint64_t *)rhi_pool_get(&p, a) == 11);
+    KLY_EXPECT(rhi_pool_get(&p, 0) == NULL);
+    KLY_EXPECT(rhi_pool_release(&p, a));
+    KLY_EXPECT(!rhi_pool_release(&p, a)); /* double free detected */
+    KLY_EXPECT(rhi_pool_get(&p, a) == NULL);
+    uint32_t c = rhi_pool_alloc(&p, (void **)&item);
+    KLY_EXPECT_EQ_INT(kly_handle_index(c), kly_handle_index(a)); /* slot reused ... */
+    KLY_EXPECT(kly_handle_generation(c) != kly_handle_generation(a)); /* ... new generation */
+    KLY_EXPECT(*item == 0);
+    KLY_EXPECT(rhi_pool_get(&p, a) == NULL);
+    KLY_EXPECT_EQ_INT(p.live, 2);
+    /* Generations wrap without ever producing id 0. */
+    for (uint32_t i = 0; i < KLY_HANDLE_MAX_GENERATION + 5; i++) {
+        rhi_pool_release(&p, c);
+        c = rhi_pool_alloc(&p, NULL);
+        KLY_EXPECT(c != 0 && kly_handle_generation(c) != 0);
+    }
+    /* Pages keep addresses stable across growth. */
+    void *first = rhi_pool_get(&p, b);
+    for (int i = 0; i < 3000; i++) rhi_pool_alloc(&p, NULL);
+    KLY_EXPECT(rhi_pool_get(&p, b) == first);
+    uint32_t cursor = 0, n = 0, id;
+    while (rhi_pool_next(&p, &cursor, &id)) n++;
+    KLY_EXPECT_EQ_INT(n, 3002);
+    rhi_pool_free_all(&p);
+}
+
+KLY_TEST(rhi_bindless_slots) {
+    RhiSlotAlloc s;
+    rhi_slots_init(&s, 3);
+    KLY_EXPECT_EQ_INT(rhi_slots_alloc(&s), 0);
+    KLY_EXPECT_EQ_INT(rhi_slots_alloc(&s), 1);
+    KLY_EXPECT_EQ_INT(rhi_slots_alloc(&s), 2);
+    KLY_EXPECT_EQ_U64(rhi_slots_alloc(&s), KLY_BINDLESS_NONE);
+    rhi_slots_release(&s, 1);
+    KLY_EXPECT_EQ_INT(rhi_slots_alloc(&s), 1);
+    rhi_slots_free_all(&s);
+}
+
+KLY_TEST(rhi_formats_and_layouts) {
+    KLY_EXPECT_EQ_INT(kly_format_info(KLY_FORMAT_RGBA16_FLOAT).block_bytes, 8);
+    KLY_EXPECT(kly_format_info(KLY_FORMAT_D32_FLOAT).depth);
+    KLY_EXPECT(kly_format_info(KLY_FORMAT_D24_UNORM_S8_UINT).stencil);
+    KLY_EXPECT(kly_format_info(KLY_FORMAT_BC7_SRGB).compressed && kly_format_info(KLY_FORMAT_BC7_SRGB).srgb);
+    KLY_EXPECT_EQ_U64(kly_format_mip_bytes(KLY_FORMAT_RGBA8_UNORM, 64, 32, 0), 64 * 32 * 4);
+    KLY_EXPECT_EQ_U64(kly_format_mip_bytes(KLY_FORMAT_RGBA8_UNORM, 64, 32, 6), 1 * 1 * 4);
+    KLY_EXPECT_EQ_U64(kly_format_mip_bytes(KLY_FORMAT_BC1_RGBA_UNORM, 10, 10, 0), 3 * 3 * 8);
+    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_ACCESS_NONE), KLY_LAYOUT_UNDEFINED);
+    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_ACCESS_COLOR_TARGET), KLY_LAYOUT_COLOR_TARGET);
+    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_ACCESS_DEPTH_WRITE), KLY_LAYOUT_DEPTH_TARGET);
+    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_ACCESS_DEPTH_READ | KLY_ACCESS_SHADER_READ), KLY_LAYOUT_DEPTH_READ_ONLY);
+    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_ACCESS_SHADER_READ | KLY_ACCESS_COMPUTE_READ), KLY_LAYOUT_SHADER_READ_ONLY);
+    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_ACCESS_COMPUTE_WRITE | KLY_ACCESS_COMPUTE_READ), KLY_LAYOUT_GENERAL);
+    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_ACCESS_TRANSFER_READ), KLY_LAYOUT_TRANSFER_SRC);
+    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_ACCESS_TRANSFER_WRITE), KLY_LAYOUT_TRANSFER_DST);
+    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_ACCESS_PRESENT), KLY_LAYOUT_PRESENT);
+    KLY_EXPECT(kly_access_writes(KLY_ACCESS_DEPTH_WRITE) && !kly_access_writes(KLY_ACCESS_DEPTH_READ));
+}
+
+KLY_TEST(rhi_embedded_shaders) {
+    size_t size = 0;
+    const uint32_t *code = kly_rhi_embedded_shader("rhi_test.cs_fill", &size);
+    KLY_REQUIRE(code != NULL);
+    KLY_EXPECT(size > 20 && size % 4 == 0);
+    KLY_EXPECT_EQ_U64(code[0], 0x07230203u); /* SPIR-V magic */
+    KLY_EXPECT(kly_rhi_embedded_shader("rhi_test.nope", &size) == NULL && size == 0);
+}
+
+/* ---- Device ------------------------------------------------------------------ */
+
+KLY_TEST(rhi_device_create) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    const KlyRhiInfo *info = kly_rhi_info(rhi);
+    KLY_EXPECT(info->device_name[0] != 0);
+    KLY_EXPECT_EQ_INT(info->frames_in_flight, 2);
+    KLY_EXPECT(info->max_bindless_textures >= 1024);
+    KLY_EXPECT(info->max_bindless_buffers >= 1024);
+    gpu_done(rhi);
+}
+
+KLY_TEST(rhi_buffer_roundtrip_and_mapping) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    uint32_t data[256], back[256];
+    for (int i = 0; i < 256; i++) data[i] = (uint32_t)(i * 2654435761u);
+    KlyBuffer b = storage(rhi, sizeof data, "roundtrip");
+    KLY_REQUIRE(b.id != 0);
+    KLY_EXPECT(kly_rhi_buffer_map(rhi, b) == NULL); /* GPU memory is not mapped */
+    KLY_EXPECT(kly_rhi_buffer_bindless(rhi, b) != KLY_BINDLESS_NONE);
+    KLY_EXPECT_EQ_U64(kly_rhi_buffer_size(rhi, b), sizeof data);
+    KLY_EXPECT(kly_rhi_upload_buffer_now(rhi, b, 0, data, sizeof data));
+    memset(back, 0, sizeof back);
+    KLY_EXPECT(kly_rhi_readback_buffer_now(rhi, b, 0, back, sizeof back));
+    KLY_EXPECT(memcmp(data, back, sizeof data) == 0);
+    /* Partial range */
+    KLY_EXPECT(kly_rhi_readback_buffer_now(rhi, b, 16, back, 16));
+    KLY_EXPECT(memcmp(back, data + 4, 16) == 0);
+    KLY_EXPECT(!kly_rhi_readback_buffer_now(rhi, b, 1000, back, 100)); /* out of range */
+
+    KlyBuffer up = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = 64, .memory = KLY_MEMORY_UPLOAD });
+    KLY_EXPECT(kly_rhi_buffer_map(rhi, up) != NULL);
+    KLY_EXPECT_EQ_U64(kly_rhi_buffer_bindless(rhi, up), KLY_BINDLESS_NONE);
+    kly_rhi_buffer_destroy(rhi, up);
+    kly_rhi_buffer_destroy(rhi, b);
+    gpu_done(rhi);
+}
+
+KLY_TEST(rhi_compute_bindless_dispatch) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { N = 1000 };
+    uint32_t *src = KLY_NEW_ARRAY(uint32_t, N);
+    for (uint32_t i = 0; i < N; i++) src[i] = i * 3 + 1;
+    KlyBuffer in = storage(rhi, N * 4, "in"), out = storage(rhi, (N + 1) * 4, "out");
+    KlyPipeline p = kly_rhi_compute_pipeline_create(rhi, &(KlyComputePipelineDesc){
+        .cs = kly_shader_embedded("rhi_test.cs_fill"), .name = "fill" });
+    KLY_REQUIRE(p.id != 0);
+
+    kly_rhi_frame_begin(rhi);
+    KlyCmd *cmd = kly_rhi_cmd_begin(rhi, KLY_QUEUE_GRAPHICS);
+    KLY_EXPECT(kly_cmd_upload_buffer(cmd, in, 0, src, N * 4)); /* through the staging ring */
+    kly_cmd_fill_buffer(cmd, out, 0, UINT64_MAX, 0);
+    KlyBarrier bars[2] = {
+        { .buffer = in, .before = KLY_ACCESS_TRANSFER_WRITE, .after = KLY_ACCESS_COMPUTE_READ },
+        { .buffer = out, .before = KLY_ACCESS_TRANSFER_WRITE, .after = KLY_ACCESS_COMPUTE_READ | KLY_ACCESS_COMPUTE_WRITE },
+    };
+    kly_cmd_barriers(cmd, bars, 2);
+    kly_cmd_bind_pipeline(cmd, p);
+    uint32_t push[4] = { kly_rhi_buffer_bindless(rhi, in), kly_rhi_buffer_bindless(rhi, out), N, 7 };
+    kly_cmd_push_constants(cmd, push, sizeof push, 0);
+    kly_cmd_dispatch(cmd, (N + 63) / 64, 1, 1);
+    KlySyncPoint sp = kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1 });
+    KLY_EXPECT(sp.value != 0);
+    kly_rhi_frame_end(rhi);
+    kly_rhi_sync_wait(rhi, sp);
+    KLY_EXPECT(kly_rhi_sync_done(rhi, sp));
+
+    uint32_t *res = KLY_NEW_ARRAY(uint32_t, N + 1);
+    KLY_EXPECT(kly_rhi_readback_buffer_now(rhi, out, 0, res, (N + 1) * 4));
+    KLY_EXPECT_EQ_INT(res[0], N);
+    int bad = 0;
+    for (uint32_t i = 0; i < N; i++) bad += res[1 + i] != src[i] * 7 + i;
+    KLY_EXPECT_EQ_INT(bad, 0);
+    kly_free(res);
+    kly_free(src);
+    kly_rhi_pipeline_destroy(rhi, p);
+    kly_rhi_buffer_destroy(rhi, in);
+    kly_rhi_buffer_destroy(rhi, out);
+    gpu_done(rhi);
+}
+
+typedef struct Rgba8 { uint8_t r, g, b, a; } Rgba8;
+
+KLY_TEST(rhi_graphics_offscreen_triangle) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 64, H = 32 };
+    KlyTexture target = kly_rhi_texture_create(rhi, &(KlyTextureDesc){
+        .format = KLY_FORMAT_RGBA8_UNORM, .width = W, .height = H,
+        .usage = KLY_TEXTURE_COLOR_TARGET | KLY_TEXTURE_TRANSFER_SRC, .name = "target" });
+    /* A 2x2 texture: sampling at nearest gives a known colour per quadrant. */
+    KlyTexture tex = kly_rhi_texture_create(rhi, &(KlyTextureDesc){
+        .format = KLY_FORMAT_RGBA8_UNORM, .width = 2, .height = 2,
+        .usage = KLY_TEXTURE_SAMPLED | KLY_TEXTURE_TRANSFER_DST, .name = "tex" });
+    KlySampler smp = kly_rhi_sampler_create(rhi, &(KlySamplerDesc){
+        .min_filter = KLY_FILTER_NEAREST, .mag_filter = KLY_FILTER_NEAREST, .mip_filter = KLY_FILTER_NEAREST,
+        .address_u = KLY_ADDRESS_CLAMP, .address_v = KLY_ADDRESS_CLAMP });
+    Rgba8 texels[4] = { { 255, 0, 0, 255 }, { 0, 255, 0, 255 }, { 0, 0, 255, 255 }, { 255, 255, 255, 255 } };
+    KLY_REQUIRE(kly_rhi_upload_texture_now(rhi, tex, 0, 0, texels, sizeof texels, KLY_ACCESS_SHADER_READ));
+    KLY_EXPECT(kly_rhi_texture_bindless(rhi, tex) != KLY_BINDLESS_NONE);
+    KLY_EXPECT(kly_rhi_sampler_bindless(rhi, smp) != KLY_BINDLESS_NONE);
+    KLY_EXPECT_EQ_U64(kly_rhi_texture_bindless(rhi, target), KLY_BINDLESS_NONE);
+
+    KlyPipeline p = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
+        .vs = kly_shader_embedded("rhi_test.vs_tri"), .fs = kly_shader_embedded("rhi_test.fs_tri"),
+        .color_count = 1, .color_formats = { KLY_FORMAT_RGBA8_UNORM }, .name = "tri" });
+    KLY_REQUIRE(p.id != 0);
+
+    for (int pass = 0; pass < 2; pass++) {
+        kly_rhi_frame_begin(rhi);
+        KlyCmd *cmd = kly_rhi_cmd_begin(rhi, KLY_QUEUE_GRAPHICS);
+        KlyBarrier b = { .texture = target, .after = KLY_ACCESS_COLOR_TARGET, .discard = true };
+        kly_cmd_barriers(cmd, &b, 1);
+        kly_cmd_begin_rendering(cmd, &(KlyRenderingDesc){
+            .color_count = 1,
+            .colors = { { .texture = target, .load = KLY_LOAD_CLEAR, .clear = { 0, 0, 0.25f, 1 } } } });
+        kly_cmd_bind_pipeline(cmd, p);
+        struct { float color[4]; uint32_t texture, sampler; } push = {
+            { 1, 0.5f, 0, 1 }, pass ? kly_rhi_texture_bindless(rhi, tex) : KLY_BINDLESS_NONE,
+            kly_rhi_sampler_bindless(rhi, smp) };
+        if (pass) push.color[1] = 1;
+        kly_cmd_push_constants(cmd, &push, sizeof push, 0);
+        kly_cmd_draw(cmd, 3, 1, 0, 0);
+        kly_cmd_end_rendering(cmd);
+        kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1 });
+        kly_rhi_frame_end(rhi);
+
+        Rgba8 *px = KLY_NEW_ARRAY(Rgba8, W * H);
+        KLY_EXPECT(kly_rhi_readback_texture_now(rhi, target, 0, 0, KLY_ACCESS_COLOR_TARGET, px, W * H * 4));
+        Rgba8 right = px[(H / 2) * W + W * 3 / 4];
+        KLY_EXPECT(right.r == 0 && right.g == 0 && right.b == 64 && right.a == 255); /* clear colour */
+        if (pass == 0) {
+            Rgba8 left = px[(H / 2) * W + W / 4];
+            KLY_EXPECT(left.r == 255 && left.g >= 127 && left.g <= 128 && left.b == 0);
+        } else {
+            /* uv = ndc * 0.5 + 0.5: top-left quadrant of the left half samples texel 0 (red), the
+             * bottom-left samples texel 2 (blue); the push colour (1,1,0) masks out blue. */
+            Rgba8 tl = px[(H / 4) * W + W / 4], bl = px[(H * 3 / 4) * W + W / 4];
+            KLY_EXPECT(tl.r == 255 && tl.g == 0 && tl.b == 0);
+            KLY_EXPECT(bl.r == 0 && bl.g == 0 && bl.b == 0);
+        }
+        kly_free(px);
+    }
+    kly_rhi_pipeline_destroy(rhi, p);
+    kly_rhi_sampler_destroy(rhi, smp);
+    kly_rhi_texture_destroy(rhi, tex);
+    kly_rhi_texture_destroy(rhi, target);
+    gpu_done(rhi);
+}
+
+KLY_TEST(rhi_deferred_destruction_waits_for_frames) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    kly_rhi_frame_begin(rhi);
+    KlyBuffer b = storage(rhi, 256, "doomed");
+    KlyCmd *cmd = kly_rhi_cmd_begin(rhi, KLY_QUEUE_GRAPHICS);
+    kly_cmd_fill_buffer(cmd, b, 0, 256, 1);
+    kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1 });
+    kly_rhi_buffer_destroy(rhi, b); /* still in use by the frame */
+    KLY_EXPECT(kly_rhi_buffer_map(rhi, b) == NULL);
+    KLY_EXPECT_EQ_U64(kly_rhi_buffer_bindless(rhi, b), KLY_BINDLESS_NONE); /* handle is stale at once */
+    uint32_t live[4];
+    kly_rhi_live_counts(rhi, live);
+    KLY_EXPECT_EQ_INT(live[0], 0);
+    KLY_EXPECT_EQ_INT(kly_rhi_pending_destructions(rhi), 1);
+    kly_rhi_frame_end(rhi);
+    /* Frame 1 begins: frame 0 may still run (2 frames in flight). */
+    kly_rhi_frame_begin(rhi);
+    KLY_EXPECT_EQ_INT(kly_rhi_pending_destructions(rhi), 1);
+    kly_rhi_frame_end(rhi);
+    /* Frame 2 reuses frame 0's slot, so frame 0 is complete. */
+    kly_rhi_frame_begin(rhi);
+    KLY_EXPECT_EQ_INT(kly_rhi_pending_destructions(rhi), 0);
+    kly_rhi_frame_end(rhi);
+    /* A new buffer may reuse the slot but never the handle. */
+    KlyBuffer c = storage(rhi, 256, "new");
+    KLY_EXPECT(c.id != b.id);
+    kly_rhi_buffer_destroy(rhi, c);
+    kly_log_set_stderr(false);
+    kly_rhi_buffer_destroy(rhi, c); /* stale: warned and ignored */
+    kly_log_set_stderr(true);
+    gpu_done(rhi);
+}
+
+KLY_TEST(rhi_staging_ring_across_frames) {
+    KlyRhi *rhi = kly_rhi_create(&(KlyRhiDesc){ .validation = KLY_RHI_VALIDATION_ON, .staging_ring_size = 4096 });
+    if (!rhi) return;
+    enum { FRAMES = 6, SIZE = 3000 };
+    KlyBuffer bufs[FRAMES];
+    uint8_t *data = kly_alloc(SIZE * 2);
+    for (int f = 0; f < FRAMES; f++) {
+        bufs[f] = storage(rhi, SIZE * 2, "ring");
+        kly_rhi_frame_begin(rhi);
+        KlyCmd *cmd = kly_rhi_cmd_begin(rhi, KLY_QUEUE_TRANSFER);
+        for (int i = 0; i < SIZE * 2; i++) data[i] = (uint8_t)(i * 7 + f);
+        /* First fits the 4 KiB segment, second overflows into a one-off buffer. */
+        KLY_EXPECT(kly_cmd_upload_buffer(cmd, bufs[f], 0, data, SIZE));
+        KLY_EXPECT(kly_cmd_upload_buffer(cmd, bufs[f], SIZE, data + SIZE, SIZE));
+        kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1 });
+        kly_rhi_frame_end(rhi);
+    }
+    kly_rhi_wait_idle(rhi);
+    uint8_t *back = kly_alloc(SIZE * 2);
+    for (int f = 0; f < FRAMES; f++) {
+        KLY_EXPECT(kly_rhi_readback_buffer_now(rhi, bufs[f], 0, back, SIZE * 2));
+        int bad = 0;
+        for (int i = 0; i < SIZE * 2; i++) bad += back[i] != (uint8_t)(i * 7 + f);
+        KLY_EXPECT_EQ_INT(bad, 0);
+        kly_rhi_buffer_destroy(rhi, bufs[f]);
+    }
+    kly_free(back);
+    kly_free(data);
+    gpu_done(rhi);
+}
+
+typedef struct RecordJob {
+    KlyRhi *rhi;
+    KlyBuffer buffer;
+    uint32_t index;
+    KlyCmd *cmd;
+    KlyThread thread;
+} RecordJob;
+
+static void record_on_thread(void *arg) {
+    RecordJob *j = arg;
+    j->cmd = kly_rhi_cmd_begin(j->rhi, KLY_QUEUE_GRAPHICS);
+    kly_cmd_fill_buffer(j->cmd, j->buffer, j->index * 64, 64, 0x01010101u * (j->index + 1));
+}
+
+KLY_TEST(rhi_command_lists_recorded_on_threads) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { T = 6 };
+    KlyBuffer b = storage(rhi, T * 64, "threads");
+    RecordJob jobs[T];
+    kly_rhi_frame_begin(rhi);
+    for (uint32_t i = 0; i < T; i++) {
+        jobs[i] = (RecordJob){ .rhi = rhi, .buffer = b, .index = i };
+        kly_thread_start(&jobs[i].thread, "record", record_on_thread, &jobs[i], KLY_THREAD_PRIORITY_NORMAL);
+    }
+    KlyCmd *cmds[T];
+    for (uint32_t i = 0; i < T; i++) {
+        kly_thread_join(&jobs[i].thread);
+        cmds[i] = jobs[i].cmd;
+    }
+    /* Submitted on the render thread, in a fixed order. */
+    KlySyncPoint sp = kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = cmds, .cmd_count = T });
+    kly_rhi_frame_end(rhi);
+    kly_rhi_sync_wait(rhi, sp);
+    uint8_t back[T * 64];
+    KLY_EXPECT(kly_rhi_readback_buffer_now(rhi, b, 0, back, sizeof back));
+    int bad = 0;
+    for (int i = 0; i < T * 64; i++) bad += back[i] != (uint8_t)(i / 64 + 1);
+    KLY_EXPECT_EQ_INT(bad, 0);
+    kly_rhi_buffer_destroy(rhi, b);
+    gpu_done(rhi);
+}
+
+KLY_TEST(rhi_cross_queue_sync_points) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    /* Transfer writes, compute doubles, graphics copies out: each waits on
+     * the previous queue's sync point (queues may alias on small devices). */
+    enum { N = 64 };
+    uint32_t src[N];
+    for (int i = 0; i < N; i++) src[i] = (uint32_t)i;
+    KlyBuffer in = storage(rhi, N * 4, "in"), out = storage(rhi, (N + 1) * 4, "out");
+    KlyPipeline p = kly_rhi_compute_pipeline_create(rhi, &(KlyComputePipelineDesc){ .cs = kly_shader_embedded("rhi_test.cs_fill") });
+    kly_rhi_frame_begin(rhi);
+    KlyCmd *t = kly_rhi_cmd_begin(rhi, KLY_QUEUE_TRANSFER);
+    kly_cmd_upload_buffer(t, in, 0, src, sizeof src);
+    kly_cmd_fill_buffer(t, out, 0, UINT64_MAX, 0);
+    KlySyncPoint s1 = kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &t, .cmd_count = 1 });
+    KlyCmd *c = kly_rhi_cmd_begin(rhi, KLY_QUEUE_COMPUTE);
+    /* Same-queue fallback still needs the transfer -> compute barrier. */
+    KlyBarrier g = { .before = KLY_ACCESS_TRANSFER_WRITE, .after = KLY_ACCESS_COMPUTE_READ | KLY_ACCESS_COMPUTE_WRITE };
+    kly_cmd_barriers(c, &g, 1);
+    kly_cmd_bind_pipeline(c, p);
+    uint32_t push[4] = { kly_rhi_buffer_bindless(rhi, in), kly_rhi_buffer_bindless(rhi, out), N, 2 };
+    kly_cmd_push_constants(c, push, sizeof push, 0);
+    kly_cmd_dispatch(c, 1, 1, 1);
+    KlySyncPoint s2 = kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &c, .cmd_count = 1, .waits = &s1, .wait_count = 1 });
+    KLY_EXPECT_EQ_INT(s2.queue, KLY_QUEUE_COMPUTE);
+    kly_rhi_frame_end(rhi);
+    kly_rhi_sync_wait(rhi, s2);
+    uint32_t back[N + 1];
+    KLY_EXPECT(kly_rhi_readback_buffer_now(rhi, out, 0, back, sizeof back));
+    KLY_EXPECT_EQ_INT(back[0], N);
+    KLY_EXPECT_EQ_INT(back[1 + 10], 10 * 2 + 10);
+    kly_rhi_pipeline_destroy(rhi, p);
+    kly_rhi_buffer_destroy(rhi, in);
+    kly_rhi_buffer_destroy(rhi, out);
+    gpu_done(rhi);
+}
+
+KLY_TEST(rhi_pipeline_cache_on_disk) {
+    KlyStrBuf path = { 0 };
+    kly_path_join(&path, kly_test_tmpdir(), "cache/pipelines.bin");
+    KlyRhi *rhi = kly_rhi_create(&(KlyRhiDesc){ .validation = KLY_RHI_VALIDATION_ON, .pipeline_cache_path = kly_sb_cstr(&path) });
+    if (!rhi) {
+        kly_sb_free(&path);
+        return;
+    }
+    KlyPipeline p = kly_rhi_compute_pipeline_create(rhi, &(KlyComputePipelineDesc){ .cs = kly_shader_embedded("rhi_test.cs_fill") });
+    KLY_EXPECT(p.id != 0);
+    kly_rhi_pipeline_destroy(rhi, p);
+    gpu_done(rhi); /* saves the cache */
+    size_t size = 0;
+    char *file = kly_fs_read(kly_sb_cstr(&path), &size);
+    KLY_EXPECT(file != NULL && size > 40);
+    kly_free(file);
+    /* A second device loads it (and a corrupt file is ignored, not fatal). */
+    rhi = kly_rhi_create(&(KlyRhiDesc){ .validation = KLY_RHI_VALIDATION_ON, .pipeline_cache_path = kly_sb_cstr(&path) });
+    KLY_REQUIRE(rhi != NULL);
+    gpu_done(rhi);
+    kly_fs_write(kly_sb_cstr(&path), "garbage-garbage-garbage-garbage-garbage-garbage-garbage", 55);
+    rhi = kly_rhi_create(&(KlyRhiDesc){ .validation = KLY_RHI_VALIDATION_ON, .pipeline_cache_path = kly_sb_cstr(&path) });
+    KLY_REQUIRE(rhi != NULL);
+    gpu_done(rhi);
+    kly_sb_free(&path);
+}
+
+KLY_TEST(rhi_gpu_timestamps) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    if (!kly_rhi_info(rhi)->timestamps) {
+        fprintf(stderr, "    note: device has no timestamps\n");
+        gpu_done(rhi);
+        return;
+    }
+    KlyBuffer b = storage(rhi, 1 << 20, "timed");
+    kly_rhi_frame_begin(rhi);
+    KlyCmd *cmd = kly_rhi_cmd_begin(rhi, KLY_QUEUE_GRAPHICS);
+    kly_cmd_profile_begin(cmd, "outer");
+    kly_cmd_profile_begin(cmd, "fill");
+    kly_cmd_fill_buffer(cmd, b, 0, UINT64_MAX, 5);
+    kly_cmd_profile_end(cmd);
+    kly_cmd_profile_end(cmd);
+    kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1 });
+    kly_rhi_frame_end(rhi);
+    kly_rhi_wait_idle(rhi);
+    KlyGpuScope scopes[4];
+    uint32_t n = kly_rhi_gpu_scopes(rhi, scopes, 4);
+    KLY_REQUIRE(n == 2);
+    KLY_EXPECT_STR(scopes[0].name, "outer");
+    KLY_EXPECT_STR(scopes[1].name, "fill");
+    KLY_EXPECT_EQ_INT(scopes[1].depth, 1);
+    KLY_EXPECT(scopes[0].ms >= scopes[1].ms && scopes[1].ms >= 0.0);
+    kly_rhi_buffer_destroy(rhi, b);
+    gpu_done(rhi);
+}
+
+KLY_TEST(rhi_invalid_inputs_fail_cleanly) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    kly_log_set_stderr(false);
+    KLY_EXPECT(kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = 0 }).id == 0);
+    KLY_EXPECT(kly_rhi_texture_create(rhi, &(KlyTextureDesc){ .format = KLY_FORMAT_RGBA8_UNORM }).id == 0);
+    KLY_EXPECT(kly_rhi_compute_pipeline_create(rhi, &(KlyComputePipelineDesc){ 0 }).id == 0);
+    KLY_EXPECT(kly_rhi_texture_desc(rhi, (KlyTexture){ 12345 }) == NULL);
+    kly_log_set_stderr(true);
+    gpu_done(rhi);
+}
+
+KLY_TEST(rhi_validation_layer_reports_errors) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    if (!kly_rhi_info(rhi)->validation) {
+        kly_rhi_destroy(rhi);
+        return;
+    }
+    /* A copy past the end of a buffer is a validation error: proves the
+     * messenger is hooked up, so "0 errors" in other tests means something. */
+    KlyBuffer a = storage(rhi, 64, "a"), b = storage(rhi, 64, "b");
+    kly_log_set_stderr(false);
+    KlyCmd *cmd = kly_rhi_cmd_begin(rhi, KLY_QUEUE_GRAPHICS);
+    kly_cmd_copy_buffer(cmd, a, 0, b, 32, 64);
+    kly_log_set_stderr(true);
+    KLY_EXPECT(kly_rhi_validation_errors(rhi) > 0);
+    kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 0 }); /* never submitted */
+    kly_rhi_buffer_destroy(rhi, a);
+    kly_rhi_buffer_destroy(rhi, b);
+    kly_rhi_destroy(rhi);
+}
