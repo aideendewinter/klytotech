@@ -200,33 +200,93 @@ void kly_tile_grid_visit(const KlyTileGrid *g, KlyCellBox box, KlyTileGridVisitF
 
 /* ---- validation ---- */
 
+static inline bool cell_manual(KlyTileCell c) { return kly_tile_cell_state(c) == KLY_TILE_STATE_MANUAL; }
+
+static bool violation(KlyTileViolation *out, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell c,
+                      KlyIVec3 other, uint32_t other_layer, KlyTileCell oc, uint32_t rule, uint32_t face) {
+    if (out) {
+        out->cell = kly_iv3(x, y, z);
+        out->layer = layer;
+        out->other = other;
+        out->other_layer = other_layer;
+        out->rule = (uint8_t)rule;
+        out->face = (uint8_t)face;
+        out->cause = (uint8_t)(cell_manual(c) || cell_manual(oc) ? KLY_CAUSE_OVERRIDE : KLY_CAUSE_SOLVER);
+    }
+    return false;
+}
+
+bool kly_tile_grid_check_cell(const KlyTileGrid *g, const KlyTileset *ts, int32_t x, int32_t y, int32_t z,
+                              uint32_t layer, uint32_t rules, int32_t ground_y, KlyTileViolation *out) {
+    KLY_CHECK(ts->compiled && layer < KLY_TILE_LAYER_COUNT);
+    KlyTileCell c = kly_tile_grid_get(g, x, y, z, layer);
+    if (c.tile == KLY_TILE_NONE) return true;
+    const LayerTables *L = tiles_layer(ts, layer);
+    KlyIVec3 self = kly_iv3(x, y, z);
+    int32_t va = tiles_variant_of(ts, c);
+    if (va < 0 || ts->tiles.data[c.tile].layer != layer)
+        return (rules & KLY_RULE_VARIANT) ? violation(out, x, y, z, layer, c, self, layer, c, KLY_RULE_VARIANT, 0)
+                                          : true; /* nothing else can be checked */
+    if (rules & KLY_RULE_SOCKET) {
+        for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f) {
+            KlyIVec3 o = kly_iv3(x + kly_face_dx(f), y + kly_face_dy(f), z + kly_face_dz(f));
+            KlyTileCell n = kly_tile_grid_get(g, o.x, o.y, o.z, layer);
+            if (n.tile == KLY_TILE_NONE) continue;
+            int32_t vb = tiles_variant_of(ts, n);
+            if (vb < 0 || !tmask_test(&L->prop[f][va], (uint32_t)vb))
+                return violation(out, x, y, z, layer, c, o, layer, n, KLY_RULE_SOCKET, f);
+        }
+    }
+    if (rules & KLY_RULE_HOST) {
+        for (uint32_t h = 0; h < layer; ++h) {
+            if (!L->hosted[h]) continue;
+            KlyTileCell hc = kly_tile_grid_get(g, x, y, z, h);
+            int32_t hv = hc.tile == KLY_TILE_NONE ? -1 : tiles_variant_of(ts, hc);
+            const TMask *allowed = hv < 0 ? &L->hosted_none[h] : &L->hosted[h][hv];
+            if (!tmask_test(allowed, (uint32_t)va)) return violation(out, x, y, z, layer, c, self, h, hc, KLY_RULE_HOST, 0);
+        }
+    }
+    if ((rules & KLY_RULE_GROUNDED) && y > ground_y && tmask_test(&L->grounded, (uint32_t)va) &&
+        kly_tile_grid_get(g, x, y - 1, z, layer).tile == KLY_TILE_NONE)
+        return violation(out, x, y, z, layer, c, self, layer, c, KLY_RULE_GROUNDED, 0);
+    if ((rules & KLY_RULE_NEEDS) && L->has_need && tmask_test(&L->need_any, (uint32_t)va)) {
+        bool ok = false;
+        for (uint32_t f = 0; f < KLY_FACE_COUNT && !ok; ++f) {
+            if (!(L->need_faces[va] & (1u << f))) continue;
+            KlyTileCell n = kly_tile_grid_get(g, x + kly_face_dx(f), y + kly_face_dy(f), z + kly_face_dz(f), layer);
+            int32_t vb = n.tile == KLY_TILE_NONE ? -1 : tiles_variant_of(ts, n);
+            if (vb >= 0 && tmask_test(&L->need_mask[va], (uint32_t)vb)) ok = true;
+        }
+        if (!ok) return violation(out, x, y, z, layer, c, self, layer, c, KLY_RULE_NEEDS, 0);
+    }
+    return true;
+}
+
+uint32_t kly_tile_grid_validate_ex(const KlyTileGrid *g, const KlyTileset *ts, KlyCellBox box, uint32_t rules,
+                                   int32_t ground_y, KlyTileViolationList *out) {
+    KLY_CHECK(ts->compiled);
+    EntryVec v = { 0 };
+    collect(g, box, &v);
+    uint32_t violations = 0;
+    kly_vec_foreach(Entry, e, &v) {
+        KlyTileViolation tv;
+        if (kly_tile_grid_check_cell(g, ts, e->x, e->y, e->z, e->layer, rules, ground_y, &tv)) continue;
+        violations++;
+        if (out) kly_vec_push(out, tv);
+    }
+    kly_vec_free(&v);
+    return violations;
+}
+
 uint32_t kly_tile_grid_validate(const KlyTileGrid *g, const KlyTileset *ts, KlyCellBox box, KlyIVec3List *bad) {
     KLY_CHECK(ts->compiled);
     EntryVec v = { 0 };
     collect(g, box, &v);
     uint32_t violations = 0;
     kly_vec_foreach(Entry, e, &v) {
-        const LayerTables *L = tiles_layer(ts, e->layer);
-        int32_t va = tiles_variant_of(ts, e->c);
-        bool ok = va >= 0 && ts->tiles.data[e->c.tile].layer == e->layer;
-        for (uint32_t f = 0; ok && f < KLY_FACE_COUNT; ++f) {
-            KlyTileCell n = kly_tile_grid_get(g, e->x + kly_face_dx(f), e->y + kly_face_dy(f), e->z + kly_face_dz(f),
-                                              e->layer);
-            if (n.tile == KLY_TILE_NONE) continue;
-            int32_t vb = tiles_variant_of(ts, n);
-            if (vb < 0 || !tmask_test(&L->prop[f][va], (uint32_t)vb)) ok = false;
-        }
-        for (uint32_t h = 0; ok && h < e->layer; ++h) {
-            if (!L->hosted[h]) continue;
-            KlyTileCell hc = kly_tile_grid_get(g, e->x, e->y, e->z, h);
-            int32_t hv = hc.tile == KLY_TILE_NONE ? -1 : tiles_variant_of(ts, hc);
-            const TMask *allowed = hv < 0 ? &L->hosted_none[h] : &L->hosted[h][hv];
-            if (!tmask_test(allowed, (uint32_t)va)) ok = false;
-        }
-        if (!ok) {
-            violations++;
-            if (bad) kly_vec_push(bad, kly_iv3(e->x, e->y, e->z));
-        }
+        if (kly_tile_grid_check_cell(g, ts, e->x, e->y, e->z, e->layer, KLY_RULES_BASIC, 0, NULL)) continue;
+        violations++;
+        if (bad) kly_vec_push(bad, kly_iv3(e->x, e->y, e->z));
     }
     kly_vec_free(&v);
     return violations;
@@ -366,7 +426,10 @@ bool kly_tile_section_read_kdl(KlyTileGrid *g, const KlyTileset *ts, const KlyKd
 }
 
 #define TILES_BIN_MAGIC 0x534c544bu /* "KTLS" */
-#define TILES_BIN_VERSION 1u
+/* Version 2 adds the manual state (xform bit 6). The layout is unchanged:
+ * version 1 files only ever had the pinned bit and read the same way. */
+#define TILES_BIN_VERSION 2u
+#define TILES_BIN_XFORM_VALID(xf) (((xf) & 0x38u) == 0 && ((xf) & KLY_TILE_STATE_BITS) != KLY_TILE_STATE_BITS)
 
 void kly_tile_section_write_bin(const KlyTileGrid *g, const KlyTileset *ts, const KlyTileSection *s,
                                 KlyBinWriter *w) {
@@ -418,7 +481,7 @@ bool kly_tile_section_read_bin(KlyTileGrid *g, const KlyTileset *ts, KlyBinReade
         return false;
     }
     uint64_t ver = kly_bin_read_varu(r);
-    if (ver != TILES_BIN_VERSION) {
+    if (ver != 1 && ver != TILES_BIN_VERSION) {
         tiles_error(err, 0, "tiles sidecar: unsupported version %llu", (unsigned long long)ver);
         return false;
     }
@@ -453,7 +516,11 @@ bool kly_tile_section_read_bin(KlyTileGrid *g, const KlyTileset *ts, KlyBinReade
             if (r->failed || id > used) { ok = false; break; }
             if (!id) continue;
             uint8_t xf = kly_bin_read_u8(r);
-            if (ts->tiles.data[map[id]].layer != layer) { ok = false; break; }
+            if (ts->tiles.data[map[id]].layer != layer || !TILES_BIN_XFORM_VALID(xf) ||
+                (ver == 1 && (xf & KLY_TILE_MANUAL))) {
+                ok = false;
+                break;
+            }
             kly_tile_grid_set(g, x, y, z, layer, kly_tile_cell((uint16_t)map[id], xf));
         }
     }

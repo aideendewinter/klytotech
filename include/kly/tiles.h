@@ -47,6 +47,11 @@
  * attach matching intent to cells, which restricts the candidates; the solver
  * then picks among the survivors by weight. See KlyTileIntent in kly/wfc.h.
  *
+ * Authoring states. Every placed tile is AUTO (owned by the solver), PINNED
+ * (solver-chosen, then locked) or MANUAL (placed or overridden by the
+ * designer, possibly against the rules). Grids, zone sections and undo
+ * records carry the state with the tile (KlyTileState).
+ *
  * Determinism: compiling a tileset depends only on its definition; writing
  * `.ktiles` and grid sections is byte-identical for identical content. */
 #ifndef KLY_TILES_H
@@ -149,9 +154,27 @@ const char *kly_tile_layer_name(uint32_t layer);
 
 #define KLY_TILE_NONE 0xFFFFu   /* no tile */
 #define KLY_TILE_SOLVE 0xFFFEu  /* solver input only: "fill this cell" */
-#define KLY_TILE_PINNED 0x80u   /* in KlyTileCell.xform: locked by the designer */
 
-/* One layer of one cell: 3 bytes of payload (tile index, xform | pinned). */
+/* Authoring state of a placed tile, kept in the top two bits of
+ * KlyTileCell.xform. AUTO tiles belong to the solver and are re-solved when
+ * their intent changes or a neighbour makes them incompatible. PINNED tiles
+ * were chosen by the solver and then locked; MANUAL tiles were placed (or
+ * overridden) by the designer, may break socket and constraint rules, and
+ * are never changed by the solver. The pinned bit keeps its historical
+ * value, so zone data written before the manual state existed reads back
+ * unchanged. State 3 is invalid. */
+typedef enum KlyTileState {
+    KLY_TILE_STATE_AUTO = 0,
+    KLY_TILE_STATE_MANUAL = 1,
+    KLY_TILE_STATE_PINNED = 2,
+} KlyTileState;
+#define KLY_TILE_STATE_SHIFT 6u
+#define KLY_TILE_STATE_BITS 0xC0u
+#define KLY_TILE_MANUAL 0x40u   /* xform bits of KLY_TILE_STATE_MANUAL */
+#define KLY_TILE_PINNED 0x80u   /* xform bits of KLY_TILE_STATE_PINNED */
+const char *kly_tile_state_name(uint32_t state);
+
+/* One layer of one cell: 3 bytes of payload (tile index, xform | state). */
 typedef struct KlyTileCell {
     uint16_t tile;
     uint8_t xform;
@@ -163,6 +186,19 @@ static inline KlyTileCell kly_tile_cell(uint16_t tile, uint8_t xform) {
 }
 static inline bool kly_tile_cell_eq(KlyTileCell a, KlyTileCell b) { return a.tile == b.tile && a.xform == b.xform; }
 #define KLY_TILE_CELL_NONE ((KlyTileCell){ KLY_TILE_NONE, 0 })
+static inline KlyTileState kly_tile_cell_state(KlyTileCell c) {
+    return (KlyTileState)((c.xform & KLY_TILE_STATE_BITS) >> KLY_TILE_STATE_SHIFT);
+}
+static inline KlyTileCell kly_tile_cell_with_state(KlyTileCell c, KlyTileState s) {
+    c.xform = (uint8_t)((c.xform & KLY_XFORM_MASK) | (((uint32_t)s << KLY_TILE_STATE_SHIFT) & KLY_TILE_STATE_BITS));
+    return c;
+}
+/* The variant alone (tile and transform, state cleared). */
+static inline KlyTileCell kly_tile_cell_variant(KlyTileCell c) { return kly_tile_cell(c.tile, c.xform & KLY_XFORM_MASK); }
+/* Locked tiles (pinned or manual) are fixed constraints the solver keeps. */
+static inline bool kly_tile_cell_locked(KlyTileCell c) {
+    return c.tile < KLY_TILE_SOLVE && (c.xform & KLY_TILE_STATE_BITS) != 0;
+}
 
 /* ---- tileset model ------------------------------------------------------- */
 
@@ -308,7 +344,7 @@ typedef struct KlyTileVariant {
 
 uint32_t kly_tileset_variant_count(const KlyTileset *ts, uint32_t layer);
 const KlyTileVariant *kly_tileset_variant(const KlyTileset *ts, uint32_t layer, uint32_t index);
-/* Layer-local variant index of (tile, xform), or -1. The pinned bit is ignored. */
+/* Layer-local variant index of (tile, xform), or -1. The state bits are ignored. */
 int32_t kly_tileset_find_variant(const KlyTileset *ts, KlyTileCell cell);
 /* May variant a sit next to variant b across a's face `face`? Same layer. */
 bool kly_tileset_compatible(const KlyTileset *ts, uint32_t layer, uint32_t a, uint32_t face, uint32_t b);
@@ -382,6 +418,49 @@ void kly_tile_grid_visit(const KlyTileGrid *g, KlyCellBox box, KlyTileGridVisitF
 typedef KlyVec(KlyIVec3) KlyIVec3List;
 uint32_t kly_tile_grid_validate(const KlyTileGrid *g, const KlyTileset *ts, KlyCellBox box, KlyIVec3List *bad);
 
+/* Detailed validation. `rules` selects what is checked: VARIANT, SOCKET and
+ * HOST are what kly_tile_grid_validate checks; GROUNDED (a grounded tile
+ * above ground_y needs a tile below it on its layer) and NEEDS (must-
+ * neighbour rules) complete the solver's local constraints. Each violation
+ * names the tile it disagrees with and its cause: OVERRIDE when a manual
+ * tile takes part (a designer override broke the rule on purpose), SOLVER
+ * otherwise (stale or inconsistent solver output). Height bands and max
+ * counts are properties of a solve, not of a placement, and are not checked. */
+typedef enum KlyTileRule {
+    KLY_RULE_VARIANT = 1u << 0,   /* not a variant of this layer */
+    KLY_RULE_SOCKET = 1u << 1,
+    KLY_RULE_HOST = 1u << 2,
+    KLY_RULE_GROUNDED = 1u << 3,
+    KLY_RULE_NEEDS = 1u << 4,
+} KlyTileRule;
+#define KLY_RULES_BASIC (KLY_RULE_VARIANT | KLY_RULE_SOCKET | KLY_RULE_HOST)
+#define KLY_RULES_ALL 0x1Fu
+
+typedef enum KlyTileCause {
+    KLY_CAUSE_SOLVER,
+    KLY_CAUSE_OVERRIDE,
+} KlyTileCause;
+
+typedef struct KlyTileViolation {
+    KlyIVec3 cell;
+    uint32_t layer;
+    KlyIVec3 other;        /* the tile it disagrees with; == cell for VARIANT, GROUNDED, NEEDS */
+    uint32_t other_layer;
+    uint8_t rule;          /* one KlyTileRule bit */
+    uint8_t face;          /* SOCKET: the face of cell that touches other */
+    uint8_t cause;         /* KlyTileCause */
+} KlyTileViolation;
+typedef KlyVec(KlyTileViolation) KlyTileViolationList;
+
+/* One violation per offending (cell, layer) entry (the first rule that
+ * fails), in (layer, y, z, x) order; returns their number. */
+uint32_t kly_tile_grid_validate_ex(const KlyTileGrid *g, const KlyTileset *ts, KlyCellBox box, uint32_t rules,
+                                   int32_t ground_y, KlyTileViolationList *out);
+/* Checks a single entry. False (and *out filled) when it breaks a rule;
+ * empty cells are always consistent. */
+bool kly_tile_grid_check_cell(const KlyTileGrid *g, const KlyTileset *ts, int32_t x, int32_t y, int32_t z,
+                              uint32_t layer, uint32_t rules, int32_t ground_y, KlyTileViolation *out);
+
 /* ---- zone sections ---------------------------------------------------------
  * A zone file stores the tiles its zone owns. Ownership comes from the
  * caller: a cell -> owner callback compared with owner_key (NULL = every cell
@@ -395,7 +474,13 @@ uint32_t kly_tile_grid_validate(const KlyTileGrid *g, const KlyTileset *ts, KlyC
  *   }
  *
  * A row runs along +X; "-" is an empty cell, "@r" a rotation, "m" a mirror,
- * "!" pinned, "*n" a repeat count. Rows are sorted by (y, z, x). */
+ * "!" pinned, "+" manual, "*n" a repeat count; no suffix means auto. Rows are
+ * sorted by (y, z, x).
+ *
+ * Sections are stored solves: they hold the final tiles with their
+ * authoring states, and reading one never runs the solver. The binary
+ * sidecar is version 2 (same layout as version 1, which had no manual
+ * state; both read). */
 
 typedef uint64_t (*KlyTileOwnerFn)(void *user, int32_t x, int32_t y, int32_t z);
 
