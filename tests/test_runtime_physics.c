@@ -2,6 +2,7 @@
  * solved tiles (walls stop the player, door openings let it through, edits
  * rebuild only the chunks they touch) and asset-backed colliders. */
 #include "runtime_fixtures.h"
+#include "runtime/runtime_internal.h"
 
 #include <math.h>
 
@@ -50,6 +51,43 @@ KLY_TEST(runtime_character_walks_on_floors_and_stops_at_a_box_wall) {
     /* back the other way, freely */
     hold(rt, KLY_KEY_A, 60);
     KLY_EXPECT_NEAR(ptr(rt, p)->pos.x, x - 5.0, 0.2);
+    kly_runtime_destroy(rt);
+}
+
+static KlyCharacter *character_of(KlyRuntime *rt, KlyEntity e) {
+    kly_vec_foreach(RtCharacter, c, &rt->chars) if (c->e == e) return c->ch;
+    return NULL;
+}
+
+/* Characters are ordered by GUID >> 1; two GUIDs that differ only in the
+ * lowest bit share that key and must still keep their own controller. */
+KLY_TEST(runtime_characters_with_adjacent_guids_keep_their_controllers) {
+    char root[512];
+    rf_line_project(rf_dir("char-guids", root, sizeof root));
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "" });
+    KLY_REQUIRE(rt != NULL);
+    KlyEntity a = kly_runtime_spawn_player(rt, &(KlyPlayerDesc){ .world = "Main", .pos = kly_v3(60, 0, 64), .walk = true,
+                                                                 .guid = 0x100, .view = 0 });
+    KlyEntity b = kly_runtime_spawn_player(rt, &(KlyPlayerDesc){ .world = "Main", .pos = kly_v3(68, 0, 64), .walk = true,
+                                                                 .guid = 0x101, .view = 1 });
+    KLY_REQUIRE(a && b);
+    kly_runtime_settle(rt, 0);
+    kly_runtime_run_ticks(rt, 2);
+    KlyCharacter *ca = character_of(rt, a), *cb = character_of(rt, b);
+    KLY_REQUIRE(ca && cb && ca != cb);
+    /* State only a surviving controller keeps (the runtime never sets it;
+     * a recreated one, even at a reused address, starts unrotated). */
+    KlyQuat turn = kly_quat_axis_angle(kly_v3(0, 1, 0), 1.0f);
+    kly_physics_character_set_rotation(ca, turn);
+    kly_physics_character_set_rotation(cb, turn);
+    for (int i = 0; i < 4; ++i) {
+        kly_runtime_run_ticks(rt, 1);
+        KLY_EXPECT_EQ_INT(rt->chars.len, 2);
+        KlyCharacter *na = character_of(rt, a), *nb = character_of(rt, b);
+        KLY_REQUIRE(na && nb);
+        KLY_EXPECT_NEAR(kly_physics_character_rotation(na).y, turn.y, 1e-6);
+        KLY_EXPECT_NEAR(kly_physics_character_rotation(nb).y, turn.y, 1e-6);
+    }
     kly_runtime_destroy(rt);
 }
 
