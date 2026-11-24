@@ -124,3 +124,187 @@ KLY_TEST(runtime_settings_load_at_startup_and_apply_at_frame_boundaries) {
     KLY_EXPECT(kly_setting_applied(rs, info.key, &v) && v == target);
     kly_runtime_destroy(rt);
 }
+
+/* ---- streaming edge cases ---- */
+
+static KlyRuntime *line_rt(const char *name, char *root, size_t cap, uint32_t workers) {
+    rf_line_project(rf_dir(name, root, cap));
+    return kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = workers, .settings_path = "" });
+}
+
+static bool zone_instantiated(KlyRuntime *rt, int x) {
+    return kly_stream_zone_state(kly_runtime_streamer(rt), rf_zone(x)).instantiated;
+}
+
+static KlyEntity zone_of(KlyRuntime *rt, KlyEntity e) { return kly_target(kly_runtime_ecs(rt), e, KLY_ID(InZone), 0); }
+
+static int active_x(KlyRuntime *rt) {
+    KlyZoneRef a;
+    return kly_runtime_view_active(rt, 0, &a) ? a.anchor.x : -100;
+}
+
+/* Walks along x until the active zone is `target` (or gives up). */
+static void walk_to_zone(KlyRuntime *rt, int target) {
+    KlyKey k = active_x(rt) < target ? KLY_KEY_D : KLY_KEY_A;
+    rf_key(rt, k, true);
+    for (int i = 0; i < 600 && active_x(rt) != target; ++i) kly_runtime_tick(rt);
+    rf_key(rt, k, false);
+    kly_runtime_run_ticks(rt, 4);
+}
+
+static uint32_t live_with_guid(KlyRuntime *rt, uint64_t guid) {
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyTransform), KLY_ACCESS_READ, KLY_OPER_AND } } });
+    uint32_t n = 0;
+    for (KlyIter it = kly_query_iter(ecs, q); kly_query_next(&it);)
+        for (uint32_t i = 0; i < it.count; ++i) n += kly_entity_guid(ecs, it.entities[i]) == guid;
+    kly_query_free(ecs, q);
+    return n;
+}
+
+/* A zone-local entity that walked out of its zone into a neighbour that
+ * stays loaded: when its home zone loads again, the zone's other entities
+ * load and the live entity is kept (its authored record is dropped). */
+KLY_TEST(runtime_zone_reload_keeps_an_entity_that_walked_out) {
+    char root[512];
+    KlyRuntime *rt = line_rt("walked-out", root, sizeof root, 2);
+    KLY_REQUIRE(rt != NULL);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity p = kly_runtime_new_game(rt);
+    KLY_REQUIRE(p);
+    kly_get_mut(ecs, p, KlyPlayer)->speed = 64.0f;
+    KlyEntity crate = rf_by_guid(rt, rf_crate_guid(0));
+    KLY_REQUIRE(crate != 0);
+    kly_add(ecs, crate, KlyDynamic);
+    kly_get_mut(ecs, crate, KlyTransform)->pos = kly_v3(128.0f + 40.0f, 0.5f, 40.0f); /* into zone 1 */
+    kly_runtime_run_ticks(rt, 3);
+    KLY_EXPECT_EQ_U64(kly_entity_guid(ecs, zone_of(rt, crate)), rf_zone(1));
+    walk_to_zone(rt, 2); /* zone 0 drops out; zone 1 (holding the crate) stays */
+    KLY_EXPECT(!zone_instantiated(rt, 0) && zone_instantiated(rt, 1));
+    KLY_EXPECT(rf_by_guid(rt, rf_crate_guid(0)) != 0);
+    KLY_EXPECT(rf_by_guid(rt, rf_floor_guid(0)) == 0);
+    walk_to_zone(rt, 1); /* zone 0 loads again while its crate is live in zone 1 */
+    KLY_EXPECT(zone_instantiated(rt, 0));
+    KLY_EXPECT(rf_by_guid(rt, rf_floor_guid(0)) != 0); /* the rest of the zone loaded */
+    KlyEntity c2 = rf_by_guid(rt, rf_crate_guid(0));
+    KLY_REQUIRE(c2 != 0);
+    KLY_EXPECT_EQ_U64(kly_entity_guid(ecs, zone_of(rt, c2)), rf_zone(1)); /* the live one */
+    KLY_EXPECT_EQ_INT(live_with_guid(rt, rf_crate_guid(0)), 1);
+    kly_runtime_destroy(rt);
+}
+
+/* A dynamic entity heading into a zone that is not resident stays with the
+ * zone it is leaving until the destination is loaded; it then joins it,
+ * and the save records it there as a spawn. */
+KLY_TEST(runtime_dynamic_entity_waits_for_its_destination_zone) {
+    char root[512];
+    KlyRuntime *rt = line_rt("dyn-park", root, sizeof root, 2);
+    KLY_REQUIRE(rt != NULL);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KLY_REQUIRE(kly_runtime_new_game(rt));
+    KlyEntity e = kly_entity_new(ecs);
+    kly_entity_set_guid(ecs, e, 0xd0d0);
+    kly_ensure(ecs, e, KlyTransform)->pos = kly_v3(30, 1, 30);
+    kly_add(ecs, e, KlyDynamic);
+    kly_save_set_profile(ecs, e, KLY_SAVE_ZONE_LOCAL);
+    kly_add_id(ecs, e, kly_pair(KLY_ID(InZone), kly_world_zone_entity(kly_runtime_world(rt, "Main"), rf_zone(0))));
+    kly_runtime_run_ticks(rt, 2);
+    /* thrown far away, into zone 10, which is not loaded */
+    KlyVec3 far = kly_v3(RF_FAR_ZONE * 128.0f + 20.0f, 1, 30);
+    kly_get_mut(ecs, e, KlyTransform)->pos = far;
+    kly_runtime_run_ticks(rt, 3);
+    KLY_EXPECT(!zone_instantiated(rt, RF_FAR_ZONE));
+    KLY_EXPECT_EQ_U64(kly_entity_guid(ecs, zone_of(rt, e)), rf_zone(0)); /* waits in zone 0 */
+    KLY_EXPECT(kly_get(ecs, e, KlyTransform)->pos.x == far.x);         /* where it is, in zone 0's frame */
+    /* the destination streams in (a hint here; usually the player nears it) */
+    KlyStreamHint h = kly_stream_hint_zone_key(kly_runtime_streamer(rt), rf_zone(RF_FAR_ZONE),
+                                               (KlyHintDesc){ .tier = KLY_TIER_FULL });
+    for (int i = 0; i < 10 && kly_entity_guid(ecs, zone_of(rt, e)) != rf_zone(RF_FAR_ZONE); ++i) kly_runtime_tick(rt);
+    KLY_EXPECT(zone_instantiated(rt, RF_FAR_ZONE));
+    KLY_EXPECT_EQ_U64(kly_entity_guid(ecs, zone_of(rt, e)), rf_zone(RF_FAR_ZONE));
+    KLY_EXPECT(kly_get(ecs, e, KlyTransform)->pos.x == 20.0f); /* rebased into its new zone */
+    KlySaveZoneInfo info;
+    KLY_EXPECT(kly_save_zone_info(kly_runtime_save_state(rt), rf_zone(RF_FAR_ZONE), &info) && info.spawns == 1);
+    kly_stream_hint_release(kly_runtime_streamer(rt), h);
+    kly_runtime_destroy(rt);
+}
+
+/* Saving while loads are in flight settles streaming first, so a fresh
+ * runtime loading the save continues exactly like the one that saved, and
+ * a recording that contains the save replays exactly too. */
+KLY_TEST(runtime_save_while_streaming_is_not_settled) {
+    char root[512], recdir[512], path[600];
+    rf_dir("unsettled-rec", recdir, sizeof recdir);
+    snprintf(path, sizeof path, "%s/unsettled.krec", recdir);
+    KlyRuntime *a = line_rt("unsettled", root, sizeof root, 2);
+    KLY_REQUIRE(a != NULL);
+    KlyEntity p = kly_runtime_new_game(a);
+    KLY_REQUIRE(p);
+    kly_get_mut(kly_runtime_ecs(a), p, KlyPlayer)->speed = 64.0f;
+    KLY_REQUIRE(kly_runtime_record_start(a, path, KLY_DIGEST_ALL));
+    RfInput in = { 0 };
+    /* run until a tick leaves requests in flight */
+    bool unsettled = false;
+    for (int i = 0; i < 400 && !unsettled; ++i) {
+        rf_drive(a, &in);
+        kly_runtime_tick(a);
+        unsettled = kly_runtime_tick_index(a) > 30 && !kly_runtime_settled(a);
+    }
+    KLY_REQUIRE(unsettled);
+    KlyBinWriter save = { 0 };
+    kly_runtime_save_mem(a, &save);
+    KLY_EXPECT(kly_runtime_settled(a));
+    uint64_t save_tick = kly_runtime_tick_index(a);
+    enum { N = 120 };
+    static KlyStateDigest expect[N];
+    memset(expect, 0, sizeof expect);
+    for (int i = 0; i < N; ++i) {
+        rf_drive(a, &in);
+        kly_runtime_tick(a);
+        kly_runtime_digest(a, KLY_DIGEST_PORTABLE, &expect[i]);
+    }
+    KLY_EXPECT(kly_runtime_record_stop(a));
+    kly_runtime_destroy(a);
+
+    KlyRuntime *b = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "" });
+    KLY_REQUIRE(b != NULL);
+    KlySaveReport rep = { 0 };
+    KLY_REQUIRE(kly_runtime_load_mem(b, save.bytes.data, save.bytes.len, &rep));
+    kly_save_report_free(&rep);
+    KLY_EXPECT_EQ_U64(kly_runtime_tick_index(b), save_tick);
+    RfInput inb = { 0 };
+    KlyStateDigest got = { 0 };
+    int mismatches = 0;
+    for (int i = 0; i < N; ++i) {
+        rf_drive(b, &inb);
+        kly_runtime_tick(b);
+        kly_runtime_digest(b, KLY_DIGEST_PORTABLE, &got);
+        if (got.hash != expect[i].hash && mismatches++ == 0) {
+            KlyDigestCell x, y;
+            if (kly_digest_first_diff(&expect[i], &got, &x, &y))
+                fprintf(stderr, "    tick %llu: %s of %016llx differs\n", (unsigned long long)got.tick, x.name,
+                        (unsigned long long)x.guid);
+        }
+    }
+    KLY_EXPECT_EQ_INT(mismatches, 0);
+    for (int i = 0; i < N; ++i) kly_digest_free(&expect[i]);
+    kly_digest_free(&got);
+    kly_bin_free(&save);
+    kly_runtime_destroy(b);
+
+    /* The recording repeats the save's settle at the same tick boundary. */
+    KlyRuntime *r = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 1, .settings_path = "" });
+    KLY_REQUIRE(r != NULL);
+    KlyEntity rp = kly_runtime_new_game(r);
+    KLY_REQUIRE(rp);
+    kly_get_mut(kly_runtime_ecs(r), rp, KlyPlayer)->speed = 64.0f;
+    KLY_REQUIRE(kly_runtime_replay_start(r, path, true));
+    while (!kly_runtime_replay_finished(r)) kly_runtime_tick(r);
+    KlyReplayResult res;
+    kly_runtime_replay_result(r, &res);
+    KLY_EXPECT(!res.diverged);
+    if (res.diverged)
+        fprintf(stderr, "    replay diverged at %llu: %s\n", (unsigned long long)res.tick, res.component);
+    KLY_EXPECT(res.verified == res.ticks && res.ticks > N); /* every recorded tick, settle included */
+    kly_runtime_destroy(r);
+}

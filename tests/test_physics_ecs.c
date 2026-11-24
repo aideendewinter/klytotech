@@ -253,6 +253,58 @@ KLY_TEST(physics_ecs_asset_colliders_and_world_filter) {
     kly_physics_destroy(phys);
 }
 
+/* resolve_collider sees the collider type and the motion: a static mesh, a
+ * dynamic hull. */
+typedef struct ColliderCalls {
+    KlyShape *hull, *mesh;
+    uint32_t calls, last_motion;
+} ColliderCalls;
+
+static KlyShape *resolve_col(void *user, const KlyCollider *c, uint32_t motion) {
+    ColliderCalls *cc = user;
+    cc->calls++;
+    cc->last_motion = motion;
+    if (c->asset != 0x7ee) return NULL;
+    return c->type == KLY_SHAPE_MESH ? cc->mesh : cc->hull;
+}
+
+KLY_TEST(physics_ecs_resolve_collider_by_type_and_motion) {
+    KlyEcs *ecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    kly_register(ecs, Transform);
+    KlyPhysics *phys = kly_physics_create(NULL);
+    KlyPhysicsWorld *w = kly_physics_world_create(phys, NULL);
+    KlyVec3 pts[4] = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+    uint32_t tri[3] = { 0, 1, 2 };
+    ColliderCalls cc = { kly_physics_shape_convex_hull(phys, pts, 4),
+                         kly_physics_shape_mesh(phys, &(KlyMeshShapeDesc){ pts, 4, tri, 1 }), 0, 0 };
+    KlyPhysicsEcs *b = kly_physics_ecs_bind(ecs, &(KlyPhysicsEcsDesc){
+        .world = w, .transform = KLY_ID(Transform), .resolve_shape = resolve, .resolve_collider = resolve_col,
+        .user = &cc, .module = 1 });
+    KlyEntity wall = spawn(ecs, kly_v3(0, 0, 0), KLY_MOTION_STATIC, KLY_SHAPE_MESH, kly_v3(0, 0, 0));
+    kly_get_mut(ecs, wall, KlyCollider)->asset = 0x7ee;
+    kly_ecs_progress(ecs, DT);
+    KLY_EXPECT_EQ_INT(cc.calls, 1);
+    KLY_EXPECT_EQ_INT(cc.last_motion, KLY_MOTION_STATIC);
+    KLY_EXPECT(kly_physics_body_shape(w, kly_get(ecs, wall, KlyPhysicsHandle)->body) == cc.mesh);
+    KlyEntity rock = spawn(ecs, kly_v3(3, 0, 0), KLY_MOTION_DYNAMIC, KLY_SHAPE_CONVEX_HULL, kly_v3(0, 0, 0));
+    kly_get_mut(ecs, rock, KlyCollider)->asset = 0x7ee;
+    kly_ecs_progress(ecs, DT);
+    KLY_EXPECT_EQ_INT(cc.calls, 2);
+    KLY_EXPECT_EQ_INT(cc.last_motion, KLY_MOTION_DYNAMIC);
+    KLY_EXPECT(kly_physics_body_shape(w, kly_get(ecs, rock, KlyPhysicsHandle)->body) == cc.hull);
+    /* resolve_shape is not consulted when resolve_collider is set */
+    KlyEntity other = spawn(ecs, kly_v3(6, 0, 0), KLY_MOTION_STATIC, KLY_SHAPE_CONVEX_HULL, kly_v3(0, 0, 0));
+    kly_get_mut(ecs, other, KlyCollider)->asset = 0x5eed;
+    kly_ecs_progress(ecs, DT);
+    KLY_EXPECT(!kly_has(ecs, other, KlyPhysicsHandle));
+    kly_physics_shape_release(cc.hull);
+    kly_physics_shape_release(cc.mesh);
+    kly_physics_ecs_unbind(b);
+    kly_physics_world_destroy(w);
+    kly_ecs_destroy(ecs);
+    kly_physics_destroy(phys);
+}
+
 /* ---- determinism through the ECS ---- */
 
 static uint64_t ecs_run(uint32_t workers) {

@@ -11,12 +11,20 @@
  * runs as many ticks as fit; frame time only affects rendering and the
  * interpolation alpha. One tick, in this order:
  *
- *   1. input      kly_input_tick: sample (or replay) actions, record them
- *   2. ECS        PreUpdate, Update, PostUpdate, PhysicsSync (the physics
- *                 binding: push, step, pull), PreRender
+ *   1. input      kly_input_tick: sample (or replay) actions, record them;
+ *                 tile collider chunks edited since the last tick are rebuilt
+ *   2. ECS        PreUpdate, Update (game modules, the built-in player),
+ *                 PostUpdate (character controllers take their desired
+ *                 velocity and teleports), PhysicsSync (the physics binding:
+ *                 push, step, pull; characters move inside the step),
+ *                 PreRender (character positions back into the ECS)
  *   3. portals    kly_portal_step: swept traversal, cross-world transfers
  *   4. membership (InZone, z) of dynamic entities (KlyDynamic, materialized
- *                 agents), with positions rebased into their new zone
+ *                 agents), with positions rebased into their new zone. Only
+ *                 into a resident zone: an entity heading into a zone that
+ *                 is not instantiated stays a member of the zone it leaves
+ *                 (beyond its core) until the destination is loaded, so it
+ *                 is saved, parked and reloaded with a zone that is loaded
  *   5. tracking   per view: focus position (player entity or named camera)
  *                 -> KlyZoneTracker; an active-zone change rebases that
  *                 world's physics origin by the exact anchor offset (applied
@@ -47,8 +55,12 @@
  *   read      [I/O job] the zone file (or an in-memory override), plus the
  *             cooked render batch of its static meshes and tiles
  *   generate  [I/O job] zone generators (zonegen.h) for generated zones
- *   instantiate  kly_zone_read (entities with GUIDs and (InZone, zone)),
- *             tiles section into the world's tile grid, generated spawns,
+ *   instantiate  kly_zone_read (entities with GUIDs and (InZone, zone);
+ *             an entity whose GUID is already live, a zone-local entity
+ *             that walked into a neighbour that stayed loaded, keeps its
+ *             live self and its authored record is dropped), tiles section
+ *             into the world's tile grid (the stored solve: never
+ *             re-solved) and its static colliders, generated spawns,
  *             kly_save_zone_loaded, kly_agents_zone_full, GPU upload
  *   uninstantiate  kly_agents_zone_unfull, kly_save_zone_unloading,
  *             kly_zone_despawn
@@ -65,8 +77,9 @@
  *
  * Rendering draws the main view, then portal views and their surface
  * composite (portal_render.h), and while a world shift blends, the source
- * world's view and the shift composite (shift_render.h). KlyRuntimeHooks
- * add further stream inputs and views. Main thread only. */
+ * world's view and the shift composite (shift_render.h), and last the game
+ * UI. KlyRuntimeHooks add further stream inputs and views. Main thread
+ * only. */
 #ifndef KLY_RUNTIME_H
 #define KLY_RUNTIME_H
 
@@ -82,6 +95,7 @@
 #include "shift.h"
 #include "settings.h"
 #include "stream.h"
+#include "tiles.h"
 #include "world.h"
 #include "zonegen.h"
 
@@ -93,11 +107,23 @@ typedef struct KlyRuntime KlyRuntime;
 typedef struct KlyRhi KlyRhi;
 typedef struct KlyRenderer KlyRenderer;
 typedef struct KlyRenderGraph KlyRenderGraph;
+/* kgui and text types (kgui.h, text.h) */
+typedef struct KlyGuiCtx KlyGuiCtx;
+typedef struct KlyGuiDrawList KlyGuiDrawList;
+typedef struct KlyText KlyText;
+/* A font file's bytes for the game UI's text backend (copied at creation). */
+typedef struct KlyRuntimeFont {
+    const void *data;
+    size_t size;
+    const char *name;
+} KlyRuntimeFont;
 
 /* ---- components ------------------------------------------------------------ */
 
 /* Moves with the built-in controller from the actions move_x, move_y and
- * move_z (zone-local axes; -Z is forward), at `speed` m/s. */
+ * move_z (zone-local axes; -Z is forward), at `speed` m/s: kinematically
+ * (flying, through everything), or with a KlyCharacterBody by setting its
+ * desired velocity (move_x / move_z; the `jump` action jumps). */
 #define KLY_PLAYER_FIELDS(F)                                \
     F(float, speed, KLY_RANGE(0.0, 1000.0) KLY_UNITS("m/s")) \
     F(bool, frozen, KLY_NONE)
@@ -105,6 +131,26 @@ KLY_COMPONENT(KlyPlayer, KLY_PLAYER_FIELDS)
 
 /* Entities whose (InZone, z) follows their position (with 2 m hysteresis). */
 KLY_TAG(KlyDynamic)
+
+/* A character controller: the runtime keeps a sweep-based capsule
+ * (KlyCharacter) for the entity in its world's physics, so it walks on
+ * floors, steps up ledges and stops at walls. Controllers (the built-in
+ * player, game modules) write `move`, the desired velocity in zone-local
+ * axes (a positive y jumps while on the ground); each physics step moves
+ * the capsule and the runtime writes the position back to KlyTransform. The
+ * transform is at the feet: the capsule (radius, total height) stands on it.
+ * Teleports (portals, shifts, scripts) are detected from the transform and
+ * move the capsule; a cross-world move recreates it in the new world.
+ * `fall_speed` and `ground` are written back every step (fall_speed is the
+ * vertical speed while airborne, so a save made mid-jump resumes it). */
+#define KLY_CHARACTER_BODY_FIELDS(F)                                  \
+    F(float, radius, KLY_RANGE(0.05, 10.0) KLY_UNITS("m"))           \
+    F(float, height, KLY_RANGE(0.1, 20.0) KLY_UNITS("m"))            \
+    F(float, step_height, KLY_RANGE(0.0, 2.0) KLY_UNITS("m"))        \
+    F(KlyVec3, move, KLY_UNITS("m/s"))                               \
+    F(float, fall_speed, KLY_UNITS("m/s") KLY_READ_ONLY)             \
+    F(uint32_t, ground, KLY_READ_ONLY)
+KLY_COMPONENT(KlyCharacterBody, KLY_CHARACTER_BODY_FIELDS)
 
 /* Static mesh: mesh `mesh` of a model asset, drawn at the entity's transform.
  * Cooked into the zone's batch at load; never moves. */
@@ -161,6 +207,20 @@ typedef struct KlyRuntimeDesc {
     bool audio;                 /* mixer (the device belongs to the platform) */
     KlyWindow *window;          /* with renderer: present frames into this window */
     KlyRuntimeHooks hooks;
+    /* Game modules listed in the project (see "game modules" below). */
+    bool build_modules;         /* build them with zig cc and load them at creation */
+    bool hot_reload;            /* rebuild and reload them when sources change (frame boundaries) */
+    const char *engine_include; /* engine headers for module builds; NULL = $KLY_INCLUDE_DIR */
+    const char *compiler;       /* zig executable; NULL = $ZIG, then "zig" on PATH */
+    /* Modules linked into the executable instead of built (tests, targets
+     * without a compiler): a project module whose name matches is opened
+     * from here and never built. */
+    const struct KlyStaticModule *static_modules;
+    uint32_t static_module_count;
+    /* Game UI (kgui) drawn over the frame; see "game UI" below. */
+    bool ui;
+    const struct KlyRuntimeFont *fonts; /* faces for the text backend (copied) */
+    uint32_t font_count;
 } KlyRuntimeDesc;
 
 /* NULL (logged) if the project can't be loaded. */
@@ -193,6 +253,25 @@ KlyJobSystem *kly_runtime_jobs(const KlyRuntime *rt);          /* NULL with NO_T
  * shift system is also kly_shift_current() while the runtime lives. */
 KlyPortalSystem *kly_runtime_portals(const KlyRuntime *rt);
 KlyShiftSystem *kly_runtime_shifts(const KlyRuntime *rt);
+/* Physics content the runtime builds itself: static colliders for solved
+ * tiles (one triangle-mesh body per chunk of 8 x 8 tile columns of a zone,
+ * Opening-layer tiles excluded: doors and windows are gameplay's), shapes
+ * for asset-backed colliders (KlyCollider.asset, cached by asset GUID, cook
+ * key and type) and character controllers. */
+typedef struct KlyRuntimePhysicsStats {
+    uint32_t tile_chunks;       /* tile collider chunks of instantiated zones */
+    uint32_t tile_bodies;       /* of which have a body (some are empty) */
+    uint64_t tile_builds;       /* chunk meshes built so far */
+    uint32_t asset_shapes;      /* cached asset collider shapes */
+    uint32_t characters;        /* live character controllers */
+} KlyRuntimePhysicsStats;
+KlyRuntimePhysicsStats kly_runtime_physics_stats(const KlyRuntime *rt);
+/* Tiles inside box (world tile coordinates) of w's grid were edited: their
+ * collider chunks are checked at the next tick and rebuilt if their content
+ * changed. Loading a zone never re-solves or rebuilds anything else: the
+ * stored solve is used as is. */
+void kly_runtime_tiles_changed(KlyRuntime *rt, const KlyWorld *w, KlyCellBox box);
+
 /* Tilesets loaded from <project>/tilesets (compiled), by name. */
 const KlyTileset *kly_runtime_tileset(const KlyRuntime *rt, const char *name);
 /* The world's tile grid (tiles of its instantiated zones), or NULL. */
@@ -200,6 +279,72 @@ KlyTileGrid *kly_runtime_tiles(const KlyRuntime *rt, const KlyWorld *w);
 
 /* Loads a game module library now (kly_module_host_open); 0 on failure. */
 uint32_t kly_runtime_load_module(KlyRuntime *rt, const char *name, const char *lib_path);
+
+/* ---- game modules -------------------------------------------------------------
+ * project.kproj lists the game's modules (`module "jac_game"`). With
+ * KlyRuntimeDesc.build_modules, creation builds and loads each of them,
+ * before any zone loads (zone files use their components):
+ *   sources  <project>/src/<name>/ *.c (sorted), else <project>/src/<name>.c
+ *   build    zig cc (module.h: debug, UBSan in trap mode) into
+ *            <project>/.klyto/bin/<name>.<n><ext>, with the engine headers
+ *            and <project>/src on the include path
+ *   load     the module's systems go into the runtime's ECS, tagged with its
+ *            module id; ctx->host_user is the runtime's KlyGameApi
+ * With hot_reload, each module's sources (and headers in its directory) are
+ * watched; a change rebuilds it and the swap happens at the next frame
+ * boundary (kly_runtime_frame_boundary), never inside a tick. A failed
+ * build keeps the running version and is reported.
+ *
+ * Modules link no engine symbols, so they reach the runtime through this
+ * table (and the ECS through ctx->api). Fields are only appended. */
+
+#define KLY_GAME_API_VERSION 1u
+
+typedef struct KlyGameApi {
+    uint32_t size, version;
+    KlyRuntime *rt;
+    /* time */
+    uint64_t (*tick)(const KlyRuntime *rt);
+    float (*dt)(const KlyRuntime *rt);
+    /* input actions by name (0 / false when the map has no such action) */
+    float (*action_value)(const KlyRuntime *rt, const char *action);
+    bool (*action_down)(const KlyRuntime *rt, const char *action);
+    bool (*action_pressed)(const KlyRuntime *rt, const char *action);
+    /* entities */
+    KlyEntity (*entity_by_guid)(const KlyRuntime *rt, uint64_t guid);
+    uint64_t (*entity_guid)(const KlyRuntime *rt, KlyEntity e);
+    /* Position of an entity in its world (metres, double), from (InZone, z)
+     * and KlyTransform; false if it has none. */
+    bool (*entity_world_pos)(const KlyRuntime *rt, KlyEntity e, KlyWorld **world, KlyDVec3 *out);
+    /* worlds and zones */
+    KlyWorld *(*world)(const KlyRuntime *rt, const char *key);
+    const char *(*world_key)(const KlyWorld *w);
+    /* A zone-local point of a zone (any world, by key) as a global position. */
+    bool (*zone_point)(const KlyRuntime *rt, KlyZoneKey zone, KlyVec3 local, KlyWorld **world, KlyGlobalPos *out);
+    /* world shifts (shift.h) */
+    KlyShift (*world_shift)(KlyRuntime *rt, KlyEntity e, const KlyShiftDesc *desc);
+    KlyShiftState (*shift_state)(const KlyRuntime *rt, KlyShift s);
+    /* assets: GUID of a path under assets/ (0 without the asset database) */
+    uint64_t (*asset)(const KlyRuntime *rt, const char *path);
+} KlyGameApi;
+
+const KlyGameApi *kly_runtime_game_api(const KlyRuntime *rt);
+
+/* A module compiled into the executable (KLY_MODULE_STATIC). */
+typedef struct KlyStaticModule {
+    const char *name;
+    KlyModuleEntryFn load, unload;
+} KlyStaticModule;
+
+/* Builds (or opens, for static ones) and loads the project's modules now;
+ * returns how many are running. Creation does this when build_modules or
+ * static modules are given. */
+uint32_t kly_runtime_load_project_modules(KlyRuntime *rt);
+/* Module id of a project module that is running, 0 otherwise. */
+uint32_t kly_runtime_module(const KlyRuntime *rt, const char *name);
+/* Polls the hot-reload watchers now (kly_runtime_frame_boundary does) and
+ * applies swaps that are ready; returns the number of modules reloaded. */
+uint32_t kly_runtime_poll_modules(KlyRuntime *rt);
 
 /* In-memory zone content that replaces the zone file (play-mode snapshots,
  * tests). NULL text removes the override. Takes effect at the next read. */
@@ -256,6 +401,10 @@ typedef struct KlyPlayerDesc {
     uint64_t guid;              /* 0 = KLY_RUNTIME_PLAYER_GUID */
     uint32_t view;              /* view that follows it */
     bool no_body;               /* no kinematic capsule */
+    /* Walk with a character controller (KlyCharacterBody: gravity, floors,
+     * walls) instead of flying kinematically through everything. Game
+     * modules can also add KlyCharacterBody to the player themselves. */
+    bool walk;
 } KlyPlayerDesc;
 
 /* New game: spawns the player (Global save profile, KlyDynamic, KlyPlayer,
@@ -276,7 +425,12 @@ uint32_t kly_runtime_instantiated(const KlyRuntime *rt, KlyZoneKey *out, uint32_
 
 /* Everything goes through save.h: profiles, zone chunks, the agents chunk,
  * RNG streams, the GUID seed, plus a runtime chunk (tick, views, active
- * zones, physics origins). Loading restores those and settles streaming. */
+ * zones, physics origins). Loading restores those and settles streaming.
+ * Saving settles streaming first when loads are in flight (the same
+ * lockstep rounds a load runs, without advancing time), so the runtime
+ * that saved and one that loads the save continue identically; a session
+ * being recorded notes the settle and its replay repeats it. Call between
+ * ticks. */
 bool kly_runtime_save(KlyRuntime *rt, const char *path);
 bool kly_runtime_load(KlyRuntime *rt, const char *path, KlySaveReport *report);
 void kly_runtime_save_mem(KlyRuntime *rt, KlyBinWriter *out);
@@ -368,6 +522,42 @@ KlyRuntimeRenderStats kly_runtime_render_stats(const KlyRuntime *rt);
 /* Renders view 0 into KlyRuntimeDesc.window (kly_runtime_frame does this
  * after its ticks). False without a window or renderer. */
 bool kly_runtime_present(KlyRuntime *rt);
+
+/* ---- game UI --------------------------------------------------------------------
+ * With KlyRuntimeDesc.ui the runtime drives kgui (kgui.h) every frame:
+ *   nodes     an ECS of the UI's own, so UI never touches simulation state,
+ *             digests, saves or entity ids; data bindings read the
+ *             simulation ECS ("player.JacVitals.health")
+ *   text      text.h (FreeType, HarfBuzz, MSDF atlases) with desc.fonts (the
+ *             first face first in the fallback chain), else the project's
+ *             ui/fonts/ *.ttf|otf, else kgui's built-in font
+ *   content   ui/hud.kui at creation (the HUD), then the project's .kstyle
+ *             sheets in ui/ over a default look
+ *   input     kly_runtime_feed_event routes pointer, key, text and gamepad
+ *             events to the UI. Escape or gamepad Start toggles the options
+ *             screen; while it is open the game's input map gets no key,
+ *             text, button or click (releases still go through)
+ *   options   generated from the settings registry (kly_gui_build_options);
+ *             the player's changes are applied at the next frame boundary
+ *   frame     kly_runtime_frame: frame boundary (settings), ticks, UI update
+ *             (bindings, layout, events) with the frame's dt, then the frame,
+ *             whose last pass draws the UI's draw list (the render bridge's
+ *             overlay hook). Presentation only: it may vary between runs. */
+
+KlyGuiCtx *kly_runtime_gui(const KlyRuntime *rt);          /* NULL without ui */
+KlyText *kly_runtime_text(const KlyRuntime *rt);           /* NULL: built-in font */
+KlyEntity kly_runtime_ui_hud(const KlyRuntime *rt);        /* root of ui/hud.kui, if any */
+/* Opens (builds) or closes the options screen; false without ui. */
+bool kly_runtime_ui_options(KlyRuntime *rt, bool open);
+bool kly_runtime_ui_options_open(const KlyRuntime *rt);
+/* One UI frame at a viewport size (kly_runtime_frame does this with the
+ * window's size; 0 keeps the last size). */
+void kly_runtime_ui_update(KlyRuntime *rt, float dt, uint32_t width, uint32_t height);
+/* The draw list of the last UI update (owned by the UI). */
+const KlyGuiDrawList *kly_runtime_ui_draw_list(const KlyRuntime *rt);
+/* Composites the last draw list over RGBA8 (or BGRA8) pixels: the
+ * reference rasteriser the frame's UI pass uses. */
+void kly_runtime_ui_composite(const KlyRuntime *rt, uint8_t *pixels, uint32_t width, uint32_t height, bool bgra);
 
 /* ---- player executable ---------------------------------------------------------- */
 

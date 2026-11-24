@@ -198,6 +198,8 @@ typedef struct CustomEntry {
 struct KlyGuiCtx {
     KlyEcs *ecs;
     KlyTypeRegistry *types;
+    KlyEcs *data_ecs;          /* bindings read this one (usually ecs) */
+    KlyTypeRegistry *data_types;
     KlyGuiFontBackend fonts;
     KlyVec(NodeRt) nodes;          /* by entity index */
     KlyVec(KlyEntity) roots;

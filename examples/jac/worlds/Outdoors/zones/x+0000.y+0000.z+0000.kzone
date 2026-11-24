@@ -4,6 +4,22 @@ entity 5350631499571921412 {
     KlyRigidBody motion=0 friction=0.6 gravity_factor=1.0 allow_sleeping=#true
     KlyCollider type=1 { half_extents 32.0 0.5 32.0; }
 }
+entity 5350631499571921665 {
+    KlyName name="portal_to_hall"
+    KlyTransform { pos 32.0 0.0 40.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyPortal mesh=8751538168900059013 face=0
+    KlyStaticMesh asset=8751538168900059013 mesh=0
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=5 asset=8751538168900059013
+}
+entity 5350631499571921666 {
+    KlyName name="death_by_the_pond"
+    KlyTransform { pos 32.0 0.0 52.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    JacDeathZone respawn_zone=11302940439461674434 effect=5784384168098028541 duration=1.5 {
+        half_extents 3.0 2.0 3.0
+        respawn_pos 17.0 0.2 17.0
+    }
+}
 section "tiles" {
     tiles tileset="terrain" version=1 {
         layer "structure" {
