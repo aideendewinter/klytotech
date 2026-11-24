@@ -688,7 +688,10 @@ static bool bin_read_value(const KlySerialCtx *ctx, const KlyTypeDesc *d, void *
         const void *bytes = kly_bin_read_bytes(r, kly_prim_size(t));
         if (!bytes) return false;
         if (t == d->id) memcpy(p, bytes, d->size);
-        else warn(ctx, "%s: stored %s, expected %s", path, d->name);
+        else if (ctx->warnings) {
+            const KlyTypeDesc *st = kly_types_get(ctx->types, t);
+            kly_sb_appendf(ctx->warnings, "%s: stored %s, expected %s\n", path, st ? st->name : "?", d->name);
+        }
         return true;
     }
     KlyTypeId prim = d->kind == KLY_KIND_PRIMITIVE ? d->id : d->underlying;

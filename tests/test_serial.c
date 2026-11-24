@@ -369,6 +369,35 @@ KLY_TEST(bin_varints) {
     kly_bin_free(&w);
 }
 
+/* A math value stored with a different math type (vec2 saved, vec3 now)
+ * keeps the default and says so. */
+KLY_TEST(serial_binary_math_type_mismatch_warns) {
+    KlyTypeId tid;
+    KlyTypeRegistry *reg = thing_types(&tid);
+    KlySerialCtx ctx = kly_serial_ctx(reg);
+    KlyStrBuf warn = { 0 };
+    ctx.warnings = &warn;
+    KlyBinWriter w = { 0 };
+    kly_bin_u8(&w, 9); /* struct */
+    kly_bin_u32(&w, 1);
+    kly_bin_str(&w, "pos");
+    kly_bin_u8(&w, 8); /* math */
+    kly_bin_u8(&w, KLY_TYPE_VEC2);
+    KlyVec2 v2 = { 1, 2 };
+    kly_bin_bytes(&w, &v2, sizeof v2);
+    Thing t;
+    kly_value_init(reg, tid, &t, 1);
+    t.pos = kly_v3(7, 8, 9);
+    KlyBinReader r = kly_bin_reader(w.bytes.data, w.bytes.len);
+    KLY_EXPECT(kly_serial_read_bin(&ctx, tid, &t, &r));
+    KLY_EXPECT_NEAR(t.pos.x, 7, 0);
+    KLY_EXPECT(strstr(kly_sb_cstr(&warn), "Thing.pos: stored vec2, expected vec3") != NULL);
+    kly_value_fini(reg, tid, &t, 1);
+    kly_bin_free(&w);
+    kly_sb_free(&warn);
+    kly_types_destroy(reg);
+}
+
 /* Reading an empty list into a vector that never held anything: its data
  * pointer is NULL and must not reach memset/memcpy. */
 KLY_TEST(serial_reads_empty_vectors_into_fresh_values) {
