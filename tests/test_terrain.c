@@ -1074,3 +1074,48 @@ KLY_TEST(terrain_hlod_contribution_of_a_zone) {
     kly_terrain_destroy(t);
     fix_free(&f);
 }
+
+/* A zone may hold any number of columns: scattering and its HLOD
+ * contribution cover all of them (9 x 9 = 81 here). */
+KLY_TEST(terrain_large_zones_scatter_and_bake_every_column) {
+    char root[512];
+    tmp_root("terrain-large-zone", root, sizeof root);
+    KlyProject *p = kly_project_create(&(KlyProjectDesc){ .name = "L" });
+    KlyWorld *w = kly_project_world_create(p, &(KlyWorldDesc){ .key = "Outdoors", .cell_size = { 64, 32, 64 }, .seed = 3 });
+    KlyIVec3 cells[81];
+    for (int z = 0; z < 9; ++z)
+        for (int x = 0; x < 9; ++x) cells[z * 9 + x] = kly_iv3(x, 0, z);
+    KlyZoneKey zone;
+    KLY_REQUIRE(kly_world_zone_create(w, cells, 81, NULL, &zone));
+    KlyTerrainSettings s = kly_terrain_settings_default();
+    s.resolution = 17;
+    s.height_min = -64;
+    s.height_max = 192;
+    s.foliage_count = 1;
+    s.foliage[0] = (KlyFoliageType){ .name = "pine", .layer = 0, .density = 0.005f, .max_slope_deg = 40, .min_height = -64,
+                                     .max_height = 192, .min_scale = 1, .max_scale = 1, .size = 8.0f,
+                                     .shape = KLY_FOLIAGE_TREE, .color = { 0.1f, 0.3f, 0.15f, 1 }, .hlod = true };
+    kly_terrain_settings_to_world(w, &s);
+    KlyTerrain *t = kly_terrain_create(&(KlyTerrainDesc){ .world = w, .root = root });
+    for (int i = 0; i < 81; ++i) kly_terrain_tile_create(t, kly_terrain_column(cells[i].x, cells[i].z), 2.0);
+    KLY_REQUIRE(kly_terrain_save(t));
+    KlyTerrainColumn cols[81];
+    KLY_REQUIRE(kly_terrain_zone_columns(w, zone, cols, 81) == 81);
+    KLY_REQUIRE(kly_terrain_scatter_zone(t, zone) > 0);
+    uint32_t n;
+    const KlyFoliageInstance *inst = kly_terrain_foliage(t, zone, &n);
+    bool seen[81] = { false };
+    for (uint32_t i = 0; i < n; ++i) {
+        int cx = (int)floorf(inst[i].pos.x / 64.0f), cz = (int)floorf(inst[i].pos.z / 64.0f);
+        if (cx >= 0 && cx < 9 && cz >= 0 && cz < 9) seen[cz * 9 + cx] = true;
+    }
+    uint32_t missing = 0;
+    for (int i = 0; i < 81; ++i) missing += !seen[i];
+    KLY_EXPECT_EQ_INT(missing, 0);
+    KlyTerrainHlod h;
+    KLY_REQUIRE(kly_terrain_hlod_zone(w, kly_terrain_settings(t), root, zone, NULL, 0, &h));
+    KLY_EXPECT_EQ_INT(h.terrain.indices.len / 3, 81 * 16 * 16 * 2);
+    kly_terrain_hlod_free(&h);
+    kly_terrain_destroy(t);
+    kly_project_destroy(p);
+}

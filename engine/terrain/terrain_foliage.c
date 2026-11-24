@@ -158,10 +158,14 @@ uint32_t kly_terrain_scatter_zone(KlyTerrain *t, KlyZoneKey zone) {
     if (!w || !(zone = kly_world_zone_resolve(w, zone))) return 0;
     KlyIVec3 anchor = kly_world_zone_anchor(w, zone), cs = kly_world_cell_size(w);
     KlyDVec3 zo = kly_world_cell_origin(w, anchor);
-    KlyTerrainColumn cols[64];
-    uint32_t nc = kly_terrain_zone_columns(w, zone, cols, 64);
+    KlyTerrainColumn local[64], *cols = local;
+    uint32_t nc = kly_terrain_zone_columns(w, zone, local, 64);
+    if (nc > 64) { /* a large zone */
+        cols = KLY_NEW_ARRAY(KlyTerrainColumn, nc);
+        kly_terrain_zone_columns(w, zone, cols, nc);
+    }
     KlyFoliageVec all = { 0 }, mine = { 0 };
-    for (uint32_t i = 0; i < nc && i < 64; ++i) {
+    for (uint32_t i = 0; i < nc; ++i) {
         kly_vec_clear(&all);
         kly_terrain_scatter_column(t, cols[i], &all);
         KlyDVec3 co = kly_terrain_column_origin(t, cols[i]);
@@ -174,6 +178,7 @@ uint32_t kly_terrain_scatter_zone(KlyTerrain *t, KlyZoneKey zone) {
             kly_vec_push(&mine, z);
         }
     }
+    if (cols != local) kly_free(cols);
     kly_terrain_set_foliage(t, zone, mine.data, mine.len);
     uint32_t n = mine.len;
     kly_vec_free(&all);
