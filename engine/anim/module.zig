@@ -5,5 +5,10 @@ pub const name = "anim";
 pub const files = [_][]const u8{
     "engine/anim/anim_curve.c",
     "engine/anim/anim_clip.c",
+    "engine/anim/anim_mesh.c",
+    "engine/anim/anim_pose.c",
+    "engine/anim/anim_spline.c",
+    "engine/anim/anim_constraint.c",
+    "engine/anim/anim_driver.c",
 };
-pub const tests = [_][]const u8{ "anim_curve", "anim_clip" };
+pub const tests = [_][]const u8{ "anim_curve", "anim_clip", "anim_pose" };
