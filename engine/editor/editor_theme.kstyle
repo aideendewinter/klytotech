@@ -1,0 +1,64 @@
+// Klytotech editor theme. Embedded into the editor at build time; a copy
+// passed with KlyEditorDesc.theme_path (or --theme) overrides it.
+//
+// Colours are "#RRGGBB" or "#RRGGBBAA". `accent` marks the active zone and
+// primary actions everywhere, so keep it distinct from the tier colours.
+kstyle version=1
+
+theme "Klytotech Dark" variant="dark" {
+    colors {
+        bg "#15171c"
+        panel "#1d2027"
+        panel-alt "#252932"
+        border "#323744"
+        text "#e4e7ee"
+        text-dim "#8b93a5"
+        accent "#ff8a2a"
+        accent-hover "#ffa75c"
+        warning "#f2c94c"
+        error "#ef5350"
+        success "#4caf7d"
+        axis-x "#e5534b"
+        axis-y "#57ab5a"
+        axis-z "#539bf5"
+        tier-full "#3d8bfd"
+        tier-lod "#7a7f8c"
+        tier-none "#2f333d"
+        edge-override "#d65ad1"
+        limit "#ff8a2a"
+        blocked "#ff2a2a"
+        viewport-bg "#1b2330"
+    }
+    rounding window=6.0 frame=4.0 tab=4.0
+    spacing item=6.0 window-padding=8.0 frame-padding=5.0
+    fonts ui="Inter" mono="JetBrains Mono" size=15.0 mono-size=14.0 icon-size=14.0
+}
+
+theme "Klytotech Light" variant="light" {
+    colors {
+        bg "#f3f4f7"
+        panel "#ffffff"
+        panel-alt "#e7e9ef"
+        border "#c9cdd8"
+        text "#1d2027"
+        text-dim "#5d6577"
+        accent "#e8700f"
+        accent-hover "#ff8a2a"
+        warning "#b7860b"
+        error "#c62828"
+        success "#2e7d55"
+        axis-x "#c62828"
+        axis-y "#2e7d32"
+        axis-z "#1565c0"
+        tier-full "#1e6fe0"
+        tier-lod "#9aa0ad"
+        tier-none "#dde0e7"
+        edge-override "#a8329f"
+        limit "#e8700f"
+        blocked "#e00000"
+        viewport-bg "#cfd8e6"
+    }
+    rounding window=6.0 frame=4.0 tab=4.0
+    spacing item=6.0 window-padding=8.0 frame-padding=5.0
+    fonts ui="Inter" mono="JetBrains Mono" size=15.0 mono-size=14.0 icon-size=14.0
+}

@@ -1,0 +1,474 @@
+/* Klytotech editor — the node graph editor widget (Graph panel).
+ *
+ * Edits a KlyGraph (kly/graph.h) of any registered graph type: pan (middle
+ * drag) and zoom (wheel), search-to-add (right click or Space), drag nodes,
+ * drag from an output pin to an input pin to connect (implicit conversions
+ * are inserted by the framework), double-click a link to insert a reroute
+ * point, Delete removes the selection, Ctrl+C / Ctrl+V copy and paste
+ * through the graph text format, Ctrl+Z / Ctrl+Y use the graph's own undo
+ * stack while the panel has focus, a minimap shows the whole graph, and
+ * nodes with validation errors carry a live badge. */
+#include "ed_imgui.h"
+#include "ed_internal.h"
+#include "kly/graph.h"
+#include "kly/log.h"
+
+#include <float.h>
+#include <stdio.h>
+
+#define REROUTE "graph.reroute"
+
+struct EdGraphView {
+    KlyGraph *g;
+    char type[64];
+    KlyVec2 pan;
+    float zoom;
+    KlyGraphIdList sel;
+    bool moving;
+    KlyGraphId link_from;
+    char link_pin[64];
+    char search[64];
+    KlyVec2 add_at;
+    KlyGraphDiagList diags;
+    bool focused;
+    ImVec2 origin;
+};
+
+EdGraphView *ed_graph_view_create(KlyEditor *ed) {
+    (void)ed;
+    EdGraphView *v = KLY_NEW(EdGraphView);
+    v->zoom = 1.0f;
+    return v;
+}
+
+static void close_graph(EdGraphView *v) {
+    if (v->g) kly_graph_destroy(v->g);
+    v->g = NULL;
+    kly_vec_clear(&v->sel);
+    kly_vec_clear(&v->diags);
+}
+
+void ed_graph_view_destroy(EdGraphView *v) {
+    if (!v) return;
+    close_graph(v);
+    kly_vec_free(&v->sel);
+    kly_vec_free(&v->diags);
+    kly_free(v);
+}
+
+void ed_graph_view_drop_owner(KlyEditor *ed, uint32_t owner);
+void ed_graph_view_drop_owner(KlyEditor *ed, uint32_t owner) {
+    (void)owner;
+    /* The open graph's type may belong to the extension being unloaded. */
+    if (ed->graph_view && ed->graph_view->g) close_graph(ed->graph_view);
+}
+
+KlyGraph *kly_editor_open_graph(const KlyEditor *ed) { return ed->graph_view ? ed->graph_view->g : NULL; }
+
+bool kly_editor_new_graph(KlyEditor *ed, const char *type) {
+    const KlyGraphType *t = kly_graph_type_find(ed->graphs, type);
+    if (!t || !ed->graph_view) return false;
+    EdGraphView *v = ed->graph_view;
+    close_graph(v);
+    /* Every graph type gets a reroute node (one "any" pin each way). */
+    bool has = false;
+    for (uint32_t i = 0; i < kly_graph_type_node_count(t); i++) {
+        KlyGraphNodeInfo info;
+        if (kly_graph_type_node_info(t, i, &info) && strcmp(info.name, REROUTE) == 0) has = true;
+    }
+    if (!has) {
+        static const KlyGraphPin pins[] = { { "in", KLY_GRAPH_PIN_ANY, KLY_GRAPH_PIN_IN, false, false, UINT32_MAX },
+                                            { "out", KLY_GRAPH_PIN_ANY, KLY_GRAPH_PIN_OUT, false, false, UINT32_MAX } };
+        kly_graph_type_add_node((KlyGraphType *)t, &(KlyGraphNodeTypeDesc){ .name = REROUTE, .title = "Reroute",
+                                                                           .category = "Utility", .pins = pins, .pin_count = 2 });
+    }
+    v->g = kly_graph_create(t);
+    snprintf(v->type, sizeof v->type, "%s", type);
+    v->pan = kly_v2(40, 40);
+    v->zoom = 1.0f;
+    EdPanel *p = ed_find_panel(ed, "Graph");
+    if (p) {
+        p->open = true;
+        p->focus = 3;
+    }
+    return true;
+}
+
+/* Undo / redo routed to the graph while its panel has focus. */
+bool ed_graph_undo(KlyEditor *ed, bool redo);
+bool ed_graph_undo(KlyEditor *ed, bool redo) {
+    EdGraphView *v = ed->graph_view;
+    if (!v || !v->g || !v->focused) return false;
+    return redo ? kly_graph_redo(v->g) : kly_graph_undo(v->g);
+}
+
+/* ---- geometry ---- */
+
+#define NODE_W 170.0f
+#define HEAD_H 24.0f
+#define ROW_H 22.0f
+
+static ImVec2 to_screen(EdGraphView *v, KlyVec2 p) {
+    return ed_v2(v->origin.x + (p.x + v->pan.x) * v->zoom, v->origin.y + (p.y + v->pan.y) * v->zoom);
+}
+static KlyVec2 to_canvas(EdGraphView *v, ImVec2 s) {
+    return kly_v2((s.x - v->origin.x) / v->zoom - v->pan.x, (s.y - v->origin.y) / v->zoom - v->pan.y);
+}
+
+static uint32_t pin_row(const KlyGraphPin *pins, uint32_t n, uint32_t i) {
+    uint32_t r = 0;
+    for (uint32_t k = 0; k < i; k++) r += pins[k].dir == pins[i].dir;
+    (void)n;
+    return r;
+}
+
+static float node_h(const KlyGraphPin *pins, uint32_t n) {
+    uint32_t ins = 0, outs = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        if (pins[i].dir == KLY_GRAPH_PIN_IN) ins++;
+        else outs++;
+    }
+    return HEAD_H + (float)KLY_MAX(KLY_MAX(ins, outs), 1u) * ROW_H + 6;
+}
+
+static bool is_reroute(const KlyGraphNode *n) { return strcmp(n->type, REROUTE) == 0; }
+
+static ImVec2 pin_pos(EdGraphView *v, const KlyGraphNode *n, const KlyGraphPin *pins, uint32_t np, uint32_t i) {
+    if (is_reroute(n)) return to_screen(v, kly_v2(n->pos.x + 8, n->pos.y + 8));
+    float y = n->pos.y + HEAD_H + (float)pin_row(pins, np, i) * ROW_H + ROW_H * 0.5f;
+    float x = pins[i].dir == KLY_GRAPH_PIN_IN ? n->pos.x : n->pos.x + NODE_W;
+    return to_screen(v, kly_v2(x, y));
+}
+
+static bool selected(EdGraphView *v, KlyGraphId id) {
+    kly_vec_foreach(KlyGraphId, s, &v->sel) if (*s == id) return true;
+    return false;
+}
+
+static bool find_pin(EdGraphView *v, KlyGraphId node, const char *name, ImVec2 *out) {
+    KlyGraphNode n;
+    if (!kly_graph_node(v->g, node, &n)) return false;
+    const KlyGraphPin *pins;
+    uint32_t np = kly_graph_node_pins(v->g, node, &pins);
+    for (uint32_t i = 0; i < np; i++)
+        if (strcmp(pins[i].name, name) == 0) {
+            *out = pin_pos(v, &n, pins, np, i);
+            return true;
+        }
+    return false;
+}
+
+static void bezier(ImDrawList *dl, ImVec2 a, ImVec2 b, ImU32 col, float zoom) {
+    float dx = KLY_MAX(fabsf(b.x - a.x) * 0.5f, 30.0f * zoom);
+    ImDrawList_AddBezierCubic(dl, a, ed_v2(a.x + dx, a.y), ed_v2(b.x - dx, b.y), b, col, 2.5f * zoom, 0);
+}
+
+/* ---- search-to-add ---- */
+
+static void search_popup(KlyEditor *ed, EdGraphView *v) {
+    if (!igBeginPopup("graph_search", 0)) return;
+    if (igIsWindowAppearing()) {
+        v->search[0] = 0;
+        igSetKeyboardFocusHere(0);
+    }
+    igSetNextItemWidth(220);
+    igInputTextWithHint("##gsearch", KUI_ICON_SEARCH " Add node", v->search, sizeof v->search, 0, NULL, NULL);
+    ed_kui_anchor("graph.search");
+    const KlyGraphType *t = kly_graph_get_type(v->g);
+    const char *cat = NULL;
+    for (uint32_t i = 0; i < kly_graph_type_node_count(t); i++) {
+        KlyGraphNodeInfo info;
+        if (!kly_graph_type_node_info(t, i, &info) || info.hidden) continue;
+        const char *title = info.title ? info.title : info.name;
+        bool match = !v->search[0];
+        for (const char *h = title; !match && *h; h++) {
+            const char *a = h, *b = v->search;
+            while (*a && *b && ((*a | 32) == (*b | 32))) a++, b++;
+            if (!*b) match = true;
+        }
+        if (!match) continue;
+        if (info.category && (!cat || strcmp(cat, info.category) != 0)) {
+            cat = info.category;
+            kui_text_dim("%s", cat);
+        }
+        if (igSelectable_Bool(title, false, 0, ed_v2(0, 0))) {
+            KlyGraphId id = kly_graph_add_node(v->g, info.name, v->add_at);
+            kly_vec_clear(&v->sel);
+            if (id) kly_vec_push(&v->sel, id);
+        }
+        ed_kui_anchor(title);
+    }
+    igEndPopup();
+    (void)ed;
+}
+
+/* ---- panel ---- */
+
+void ed_graph_panel(KlyEditor *ed, void *user) {
+    (void)user;
+    EdGraphView *v = ed->graph_view;
+    if (!v) return;
+    if (!v->g) {
+        kui_text_dim("No graph open. Graph types:");
+        KlyGraphRegistry *reg = ed->graphs;
+        (void)reg;
+        kui_text_dim("Use a command (e.g. from an extension) or kly_editor_new_graph to open one.");
+        v->focused = false;
+        return;
+    }
+    v->focused = igIsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    const KlyGraphType *gt = kly_graph_get_type(v->g);
+    /* Toolbar. */
+    kui_text_accent(KUI_ICON_GRAPH " %s graph", kly_graph_type_name(gt));
+    igSameLine(0, 12);
+    if (kui_icon_button(KUI_ICON_UNDO, "Graph undo", false)) kly_graph_undo(v->g);
+    igSameLine(0, 2);
+    if (kui_icon_button(KUI_ICON_REDO, "Graph redo", false)) kly_graph_redo(v->g);
+    igSameLine(0, 12);
+    kly_vec_clear(&v->diags);
+    uint32_t errors = kly_graph_validate(v->g, &v->diags);
+    if (errors) kui_text_error(KUI_ICON_ERROR " %u error(s)", errors);
+    else kui_text_dim("valid");
+    ed_kui_anchor("graph.status");
+
+    /* Canvas. */
+    ImVec2 pos = igGetCursorScreenPos(), avail = igGetContentRegionAvail();
+    avail.x = KLY_MAX(avail.x, 50.0f);
+    avail.y = KLY_MAX(avail.y, 50.0f);
+    v->origin = pos;
+    igInvisibleButton("graph.canvas", avail, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
+                                                 ImGuiButtonFlags_MouseButtonMiddle);
+    bool hovered = igIsItemHovered(0);
+    ImGuiIO *io = igGetIO_Nil();
+    ImVec2 mouse = igGetMousePos();
+    ImDrawList *dl = igGetWindowDrawList();
+    const EdTheme *th = ed->light ? &ed->theme_light : &ed->theme_dark;
+    ImDrawList_PushClipRect(dl, pos, ed_v2(pos.x + avail.x, pos.y + avail.y), true);
+    ImDrawList_AddRectFilled(dl, pos, ed_v2(pos.x + avail.x, pos.y + avail.y), ed_rgba(th->colors[ED_COL_VIEWPORT_BG]), 0, 0);
+    /* grid */
+    float gs = 32.0f * v->zoom;
+    float ox = fmodf(v->pan.x * v->zoom, gs), oy = fmodf(v->pan.y * v->zoom, gs);
+    for (float x = pos.x + ox; x < pos.x + avail.x; x += gs)
+        ImDrawList_AddLine(dl, ed_v2(x, pos.y), ed_v2(x, pos.y + avail.y), ed_alpha(ed_rgba(th->colors[ED_COL_BORDER]), 0.35f), 1);
+    for (float y = pos.y + oy; y < pos.y + avail.y; y += gs)
+        ImDrawList_AddLine(dl, ed_v2(pos.x, y), ed_v2(pos.x + avail.x, y), ed_alpha(ed_rgba(th->colors[ED_COL_BORDER]), 0.35f), 1);
+
+    /* Pan / zoom. */
+    if (hovered && igIsMouseDragging(ImGuiMouseButton_Middle, 0)) {
+        v->pan.x += io->MouseDelta.x / v->zoom;
+        v->pan.y += io->MouseDelta.y / v->zoom;
+    }
+    if (hovered && io->MouseWheel != 0) {
+        KlyVec2 before = to_canvas(v, mouse);
+        v->zoom = KLY_CLAMP(v->zoom * (io->MouseWheel > 0 ? 1.12f : 0.89f), 0.3f, 2.5f);
+        KlyVec2 after = to_canvas(v, mouse);
+        v->pan.x += after.x - before.x;
+        v->pan.y += after.y - before.y;
+    }
+
+    /* Links. */
+    KlyGraphId hover_link = 0;
+    for (uint32_t i = 0; i < kly_graph_link_count(v->g); i++) {
+        KlyGraphLink l = kly_graph_link_at(v->g, i);
+        ImVec2 a, b;
+        if (!find_pin(v, l.from, l.from_pin, &a) || !find_pin(v, l.to, l.to_pin, &b)) continue;
+        const KlyGraphPin *fp = kly_graph_node_pin(v->g, l.from, l.from_pin);
+        ImU32 col = ed_rgba(kly_graph_type_pin_color(gt, fp ? fp->type : KLY_GRAPH_PIN_ANY));
+        ImVec2 m = ed_v2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+        if (fabsf(mouse.x - m.x) < 8 && fabsf(mouse.y - m.y) < 8) {
+            hover_link = l.id;
+            col = ed_rgba(th->colors[ED_COL_ACCENT_HOVER]);
+        }
+        bezier(dl, a, b, col, v->zoom);
+        char an[64];
+        snprintf(an, sizeof an, "graph.link.%u", l.id);
+        ed_kui_anchor_rect(an, m.x - 4, m.y - 4, 8, 8);
+    }
+    /* Nodes. */
+    KlyGraphId hit_node = 0;
+    bool hit_head = false;
+    KlyGraphId hit_pin_node = 0;
+    const char *hit_pin = NULL;
+    KlyGraphPinDir hit_dir = KLY_GRAPH_PIN_IN;
+    for (uint32_t i = 0; i < kly_graph_node_count(v->g); i++) {
+        KlyGraphNode n = kly_graph_node_at(v->g, i);
+        const KlyGraphPin *pins;
+        uint32_t np = kly_graph_node_pins(v->g, n.id, &pins);
+        bool sel = selected(v, n.id);
+        if (is_reroute(&n)) {
+            ImVec2 c = to_screen(v, kly_v2(n.pos.x + 8, n.pos.y + 8));
+            ImDrawList_AddCircleFilled(dl, c, 6 * v->zoom, ed_rgba(sel ? th->colors[ED_COL_ACCENT] : th->colors[ED_COL_TEXT_DIM]), 12);
+            if (fabsf(mouse.x - c.x) < 8 && fabsf(mouse.y - c.y) < 8) {
+                hit_node = n.id;
+                hit_head = true;
+            }
+            continue;
+        }
+        float h = node_h(pins, np);
+        ImVec2 a = to_screen(v, n.pos), b = to_screen(v, kly_v2(n.pos.x + NODE_W, n.pos.y + h));
+        ImDrawList_AddRectFilled(dl, a, b, ed_rgba(th->colors[ED_COL_PANEL]), 6 * v->zoom, 0);
+        ImVec2 hb = ed_v2(b.x, a.y + HEAD_H * v->zoom);
+        ImDrawList_AddRectFilled(dl, a, hb, ed_rgba(n.known ? th->colors[ED_COL_PANEL_ALT] : th->colors[ED_COL_ERROR]), 6 * v->zoom,
+                                 ImDrawFlags_RoundCornersTop);
+        ImDrawList_AddRect(dl, a, b, ed_rgba(sel ? th->colors[ED_COL_ACCENT] : th->colors[ED_COL_BORDER]), 6 * v->zoom,
+                           sel ? 2.0f : 1.0f, 0);
+        KlyGraphNodeInfo info = { 0 };
+        const char *title = n.type;
+        for (uint32_t k = 0; k < kly_graph_type_node_count(gt); k++)
+            if (kly_graph_type_node_info(gt, k, &info) && strcmp(info.name, n.type) == 0 && info.title) title = info.title;
+        ImDrawList_AddText_Vec2(dl, ed_v2(a.x + 8, a.y + 4 * v->zoom), ed_rgba(th->colors[ED_COL_TEXT]), title, NULL);
+        char an[64];
+        snprintf(an, sizeof an, "graph.node.%u", n.id);
+        ed_kui_anchor_rect(an, a.x, a.y, b.x - a.x, hb.y - a.y);
+        /* Live error badge. */
+        uint32_t ne = kly_graph_diag_count(&v->diags, kly_graph_subgraph_id(v->g), n.id, KLY_GRAPH_ERROR);
+        if (ne) {
+            ImVec2 bc = ed_v2(b.x - 4, a.y + 4);
+            ImDrawList_AddCircleFilled(dl, bc, 8, ed_rgba(th->colors[ED_COL_ERROR]), 16);
+            char cnt[8];
+            snprintf(cnt, sizeof cnt, "%u", ne);
+            ImDrawList_AddText_Vec2(dl, ed_v2(bc.x - 3, bc.y - 7), 0xffffffff, cnt, NULL);
+            char ban[64];
+            snprintf(ban, sizeof ban, "graph.badge.%u", n.id);
+            ed_kui_anchor_rect(ban, bc.x - 8, bc.y - 8, 16, 16);
+            if (fabsf(mouse.x - bc.x) < 9 && fabsf(mouse.y - bc.y) < 9) {
+                kly_vec_foreach(KlyGraphDiag, d, &v->diags) if (d->node == n.id) {
+                    snprintf(ed->tooltip, sizeof ed->tooltip, "%s", d->msg);
+                    igSetTooltip("%s", d->msg);
+                    break;
+                }
+            }
+        }
+        for (uint32_t p = 0; p < np; p++) {
+            ImVec2 pp = pin_pos(v, &n, pins, np, p);
+            ImU32 pc = ed_rgba(kly_graph_type_pin_color(gt, pins[p].type));
+            ImDrawList_AddCircleFilled(dl, pp, 5 * v->zoom, pc, 12);
+            bool in = pins[p].dir == KLY_GRAPH_PIN_IN;
+            ImVec2 tp = in ? ed_v2(pp.x + 10, pp.y - 8) : ed_v2(pp.x - 10 - igCalcTextSize(pins[p].name, NULL, false, -1).x, pp.y - 8);
+            ImDrawList_AddText_Vec2(dl, tp, ed_rgba(th->colors[ED_COL_TEXT_DIM]), pins[p].name, NULL);
+            char pan[96];
+            snprintf(pan, sizeof pan, "graph.pin.%u.%s", n.id, pins[p].name);
+            ed_kui_anchor_rect(pan, pp.x - 6, pp.y - 6, 12, 12);
+            if (fabsf(mouse.x - pp.x) < 8 && fabsf(mouse.y - pp.y) < 8) {
+                hit_pin_node = n.id;
+                hit_pin = pins[p].name;
+                hit_dir = pins[p].dir;
+            }
+        }
+        if (mouse.x >= a.x && mouse.x < b.x && mouse.y >= a.y && mouse.y < b.y) {
+            hit_node = n.id;
+            hit_head = mouse.y < hb.y;
+        }
+    }
+
+    /* Link being dragged. */
+    if (v->link_from) {
+        ImVec2 a;
+        if (find_pin(v, v->link_from, v->link_pin, &a)) bezier(dl, a, mouse, ed_rgba(th->colors[ED_COL_ACCENT]), v->zoom);
+    }
+
+    /* Minimap (bottom right). */
+    if (kly_graph_node_count(v->g)) {
+        KlyVec2 mn = kly_v2(FLT_MAX, FLT_MAX), mx = kly_v2(-FLT_MAX, -FLT_MAX);
+        for (uint32_t i = 0; i < kly_graph_node_count(v->g); i++) {
+            KlyGraphNode n = kly_graph_node_at(v->g, i);
+            mn = kly_v2(KLY_MIN(mn.x, n.pos.x), KLY_MIN(mn.y, n.pos.y));
+            mx = kly_v2(KLY_MAX(mx.x, n.pos.x + NODE_W), KLY_MAX(mx.y, n.pos.y + 80));
+        }
+        float mw = 150, mh = 90;
+        ImVec2 m0 = ed_v2(pos.x + avail.x - mw - 8, pos.y + avail.y - mh - 8);
+        ImDrawList_AddRectFilled(dl, m0, ed_v2(m0.x + mw, m0.y + mh), ed_alpha(ed_rgba(th->colors[ED_COL_PANEL]), 0.85f), 4, 0);
+        float sx = mw / KLY_MAX(mx.x - mn.x, 1.0f), sy = mh / KLY_MAX(mx.y - mn.y, 1.0f), s = KLY_MIN(sx, sy) * 0.9f;
+        for (uint32_t i = 0; i < kly_graph_node_count(v->g); i++) {
+            KlyGraphNode n = kly_graph_node_at(v->g, i);
+            ImVec2 a = ed_v2(m0.x + 4 + (n.pos.x - mn.x) * s, m0.y + 4 + (n.pos.y - mn.y) * s);
+            ImDrawList_AddRectFilled(dl, a, ed_v2(a.x + NODE_W * s, a.y + 40 * s), ed_rgba(th->colors[ED_COL_TEXT_DIM]), 1, 0);
+        }
+        KlyVec2 c0 = to_canvas(v, pos), c1 = to_canvas(v, ed_v2(pos.x + avail.x, pos.y + avail.y));
+        ImVec2 r0 = ed_v2(m0.x + 4 + (c0.x - mn.x) * s, m0.y + 4 + (c0.y - mn.y) * s);
+        ImVec2 r1 = ed_v2(m0.x + 4 + (c1.x - mn.x) * s, m0.y + 4 + (c1.y - mn.y) * s);
+        ImDrawList_PushClipRect(dl, m0, ed_v2(m0.x + mw, m0.y + mh), true);
+        ImDrawList_AddRect(dl, r0, r1, ed_rgba(th->colors[ED_COL_ACCENT]), 0, 1.5f, 0);
+        ImDrawList_PopClipRect(dl);
+        ed_kui_anchor_rect("graph.minimap", m0.x, m0.y, mw, mh);
+    }
+    ImDrawList_PopClipRect(dl);
+
+    /* Mouse. */
+    if (hovered && igIsMouseClicked_Bool(0, false)) {
+        if (hit_pin && hit_dir == KLY_GRAPH_PIN_OUT) {
+            v->link_from = hit_pin_node;
+            snprintf(v->link_pin, sizeof v->link_pin, "%s", hit_pin);
+        } else if (hit_node) {
+            if (!io->KeyShift) kly_vec_clear(&v->sel);
+            if (!selected(v, hit_node)) kly_vec_push(&v->sel, hit_node);
+            if (hit_head) {
+                v->moving = true;
+                kly_graph_begin(v->g, "Move nodes");
+            }
+        } else {
+            kly_vec_clear(&v->sel);
+        }
+    }
+    if (v->moving) {
+        if (igIsMouseDown_Nil(0)) {
+            if (io->MouseDelta.x != 0 || io->MouseDelta.y != 0)
+                kly_vec_foreach(KlyGraphId, s, &v->sel) {
+                    KlyGraphNode n;
+                    if (kly_graph_node(v->g, *s, &n))
+                        kly_graph_move_node(v->g, *s, kly_v2(n.pos.x + io->MouseDelta.x / v->zoom, n.pos.y + io->MouseDelta.y / v->zoom));
+                }
+        } else {
+            kly_graph_end(v->g);
+            v->moving = false;
+        }
+    }
+    if (v->link_from && igIsMouseReleased_Nil(0)) {
+        if (hit_pin && hit_dir == KLY_GRAPH_PIN_IN) {
+            KlyGraphConnectResult r = kly_graph_connect(v->g, v->link_from, v->link_pin, hit_pin_node, hit_pin, NULL);
+            static const char *errs[] = { "", "", "no node", "no pin", "wrong direction", "incompatible types", "would make a cycle", "already connected" };
+            if (r > KLY_GRAPH_CONNECTED_CONVERTED) ed_toast(ed, "Cannot connect: %s", errs[r]);
+        }
+        v->link_from = 0;
+    }
+    if (hovered && hover_link && igIsMouseDoubleClicked_Nil(0)) {
+        /* Reroute: split the link through a reroute node. */
+        KlyGraphLink l;
+        if (kly_graph_link(v->g, hover_link, &l)) {
+            KlyVec2 at = to_canvas(v, mouse);
+            kly_graph_begin(v->g, "Add reroute");
+            KlyGraphId r = kly_graph_add_node(v->g, REROUTE, kly_v2(at.x - 8, at.y - 8));
+            const char *fp = l.from_pin, *tp = l.to_pin;
+            KlyGraphId from = l.from, to = l.to;
+            char fpb[64], tpb[64];
+            snprintf(fpb, sizeof fpb, "%s", fp);
+            snprintf(tpb, sizeof tpb, "%s", tp);
+            kly_graph_remove(v->g, hover_link);
+            kly_graph_connect(v->g, from, fpb, r, "in", NULL);
+            kly_graph_connect(v->g, r, "out", to, tpb, NULL);
+            kly_graph_end(v->g);
+        }
+    }
+    if ((hovered && igIsMouseClicked_Bool(1, false)) || (v->focused && !io->WantTextInput && igIsKeyPressed_Bool(ImGuiKey_Space, false))) {
+        v->add_at = to_canvas(v, mouse);
+        igOpenPopup_Str("graph_search", 0);
+    }
+    search_popup(ed, v);
+    /* Keys (panel focused). */
+    if (v->focused && !io->WantTextInput) {
+        if (igIsKeyPressed_Bool(ImGuiKey_Delete, false) && v->sel.len) {
+            kly_graph_begin(v->g, "Delete");
+            kly_vec_foreach(KlyGraphId, s, &v->sel) kly_graph_remove(v->g, *s);
+            kly_graph_end(v->g);
+            kly_vec_clear(&v->sel);
+        }
+        if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_C) && v->sel.len) {
+            kly_sb_clear(&ed->clipboard);
+            kly_graph_copy(v->g, v->sel.data, v->sel.len, &ed->clipboard);
+        }
+        if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_V) && ed->clipboard.len) {
+            kly_vec_clear(&v->sel);
+            kly_graph_paste(v->g, kly_sb_str(&ed->clipboard), kly_v2(30, 30), &v->sel);
+        }
+    }
+}

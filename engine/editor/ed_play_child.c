@@ -1,0 +1,269 @@
+/* Klytotech editor — the play-mode child process.
+ *
+ * The child is the game runtime (kly/runtime.h), the same object
+ * klyto-player runs: it attaches to the editor's shared memory, creates a
+ * KlyRuntime on the project, installs the snapshot's zone texts as
+ * in-memory overrides (so unsaved edits play), starts a new game and then
+ * ticks the runtime at its fixed step, rendering each frame offscreen into
+ * the shared frame buffers. Forwarded input goes through the runtime's
+ * input map; live reads and edits address entities by GUID and components
+ * by reflected field. Crashes are caught by signal / exception handlers
+ * that write a stack trace into shared memory.
+ *
+ * The loop is the editor protocol around the runtime rather than
+ * kly_player_main itself, because commands (pause, step, field edits)
+ * arrive between ticks. */
+#include "ed_internal.h"
+#include "ed_ipc.h"
+#include "ed_types.h"
+#include "kly/ecs.h"
+#include "kly/fs.h"
+#include "kly/log.h"
+#include "kly/module.h"
+#include "kly/runtime.h"
+#include "kly/serial.h"
+#include "kly/thread.h"
+#include "kly/world.h"
+
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+typedef struct Child {
+    EdPlayShared *sh;
+    KlyRuntime *rt;
+    KlyEcs *ecs;
+    bool paused, stop;
+    uint32_t steps;
+    char root[512];
+} Child;
+
+static EdPlayShared *g_sh;
+
+static void log_sink(KlyLogLevel level, const char *file, int line, const char *msg, void *user) {
+    (void)file, (void)line, (void)user;
+    if (!g_sh) return;
+    char buf[512];
+    buf[0] = (char)level;
+    size_t n = strlen(msg);
+    if (n > sizeof buf - 2) n = sizeof buf - 2;
+    memcpy(buf + 1, msg, n);
+    buf[n + 1] = 0;
+    ed_ring_send(&g_sh->to_editor, ED_MSG_LOG, buf, (uint32_t)(n + 2));
+}
+
+/* Creates the runtime on the snapshot's project and installs the zones. */
+static bool start_runtime(Child *c, KlyStr text) {
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    if (!kly_kdl_parse(&doc, text)) {
+        kly_log_error("play: snapshot: %s", doc.error);
+        kly_kdl_free(&doc);
+        return false;
+    }
+    const KlyKdlNode *h = kly_kdl_child(&doc.root, "snapshot");
+    snprintf(c->root, sizeof c->root, "%s", h ? kly_kdl_as_str(kly_kdl_get_prop(h, "root"), "") : "");
+    c->rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = c->root, .renderer = true, .settings_path = "" });
+    if (!c->rt) {
+        kly_log_error("play: cannot start the runtime on %s", c->root);
+        kly_kdl_free(&doc);
+        return false;
+    }
+    c->ecs = kly_runtime_ecs(c->rt);
+    ed_register_types(c->ecs); /* template components the zones may hold */
+    KlyProject *p = kly_runtime_project(c->rt);
+    uint32_t zones = 0;
+    kly_kdl_foreach_child(&doc.root, n) {
+        if (strcmp(n->name, "zone") != 0) continue;
+        const char *fq = kly_kdl_as_str(kly_kdl_get_arg(n, 0), "");
+        KlyWorld *w = NULL;
+        KlyZoneKey z = kly_project_zone_find(p, kly_str(fq), &w);
+        if (!z) {
+            kly_log_warn("play: zone %s is not in the saved world file", fq);
+            continue;
+        }
+        kly_runtime_zone_override(c->rt, z, kly_kdl_as_str(kly_kdl_get_arg(n, 1), ""));
+        zones++;
+    }
+    kly_kdl_free(&doc);
+    for (uint32_t i = 0; i < kly_project_module_count(p); i++) {
+        const char *name = kly_project_module(p, i);
+        char path[700];
+        snprintf(path, sizeof path, "%s/.klyto/bin/%s%s", c->root, name, kly_module_lib_extension());
+        if (!kly_fs_exists(path)) {
+            kly_log_info("play: game module '%s' is not built (%s); running without it", name, path);
+            continue;
+        }
+        if (kly_runtime_load_module(c->rt, name, path)) {
+            char msg[256];
+            snprintf(msg, sizeof msg, "%s loaded", name);
+            ed_ring_send(&c->sh->to_editor, ED_MSG_RELOAD, msg, (uint32_t)strlen(msg) + 1);
+        }
+    }
+    kly_runtime_new_game(c->rt);
+    kly_log_info("play: %u zone(s) from the editor, %u entities", zones, kly_entity_count(c->ecs));
+    return true;
+}
+
+static void answer_read(Child *c, const uint8_t *buf) {
+    uint64_t guid;
+    memcpy(&guid, buf, 8);
+    const char *comp = (const char *)buf + 8;
+    KlyEntity e = kly_entity_by_guid(c->ecs, guid);
+    KlyId id = kly_component_lookup(c->ecs, comp);
+    const void *v = e && id ? kly_get_id(c->ecs, e, id) : NULL;
+    KlyStrBuf text = { 0 };
+    if (v) {
+        KlyKdlDoc doc;
+        kly_kdl_init(&doc);
+        KlySerialCtx sc = kly_serial_ctx(kly_ecs_types(c->ecs));
+        KlyKdlNode *n = kly_kdl_add(&doc, &doc.root, comp);
+        kly_serial_write_kdl(&sc, kly_component_type(c->ecs, id)->id, v, NULL, &doc, n);
+        kly_kdl_write(&doc.root, &text);
+        kly_kdl_free(&doc);
+    } else {
+        kly_sb_append_c(&text, "(missing)");
+    }
+    KlyStrBuf msg = { 0 };
+    kly_sb_append(&msg, (KlyStr){ (const char *)buf, 8 });
+    kly_sb_append(&msg, (KlyStr){ comp, strlen(comp) + 1 });
+    kly_sb_append(&msg, (KlyStr){ kly_sb_cstr(&text), text.len + 1 });
+    ed_ring_send(&c->sh->to_editor, ED_MSG_VALUE, msg.data, (uint32_t)msg.len);
+    kly_sb_free(&msg);
+    kly_sb_free(&text);
+}
+
+static void apply_write(Child *c, const uint8_t *buf) {
+    uint64_t guid;
+    memcpy(&guid, buf, 8);
+    const char *comp = (const char *)buf + 8;
+    const char *fields = comp + strlen(comp) + 1;
+    KlyEntity e = kly_entity_by_guid(c->ecs, guid);
+    KlyId id = kly_component_lookup(c->ecs, comp);
+    void *v = e && id ? kly_get_mut_id(c->ecs, e, id) : NULL;
+    if (!v) return;
+    KlyStrBuf text = { 0 };
+    kly_sb_appendf(&text, "c { %s }", fields);
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    if (kly_kdl_parse(&doc, kly_sb_str(&text))) {
+        KlySerialCtx sc = kly_serial_ctx(kly_ecs_types(c->ecs));
+        kly_serial_read_kdl(&sc, kly_component_type(c->ecs, id)->id, v, kly_kdl_child(&doc.root, "c"));
+    } else {
+        kly_log_warn("play: bad field edit: %s", doc.error);
+    }
+    kly_kdl_free(&doc);
+    kly_sb_free(&text);
+}
+
+/* Debug crash, the way gameplay code would crash: a fatal signal (a null
+ * write would be caught by UBSan first in sanitizer builds). */
+volatile uintptr_t ed_play_crash_address;
+static void debug_crash(void) {
+    kly_log_error("play: crashing on request (debug)");
+#if defined(_WIN32)
+    *(volatile int *)ed_play_crash_address = 42;
+#else
+    raise(SIGSEGV);
+#endif
+}
+
+static void commands(Child *c) {
+    static uint8_t buf[8192];
+    EdMsgHeader h;
+    while (ed_ring_recv(&c->sh->to_child, &h, buf, sizeof buf - 1)) {
+        buf[h.size] = 0;
+        switch (h.type) {
+        case ED_MSG_PAUSE: c->paused = true; break;
+        case ED_MSG_RESUME: c->paused = false; break;
+        case ED_MSG_STEP: c->steps++; break;
+        case ED_MSG_STOP: c->stop = true; break;
+        case ED_MSG_INPUT: {
+            KlyEvent ev;
+            if (h.size != sizeof ev) break;
+            memcpy(&ev, buf, sizeof ev);
+            kly_runtime_feed_event(c->rt, &ev);
+            break;
+        }
+        case ED_MSG_READ: answer_read(c, buf); break;
+        case ED_MSG_WRITE: apply_write(c, buf); break;
+        case ED_MSG_CRASH: debug_crash(); break;
+        default: break;
+        }
+    }
+}
+
+int kly_editor_play_child_main(const char *shm_name) {
+    if (!shm_name) shm_name = getenv("KLY_PLAY_SHM");
+    if (!shm_name) return 2;
+    EdShm *shm = ed_shm_open(shm_name);
+    if (!shm) {
+        fprintf(stderr, "play child: cannot open %s\n", shm_name);
+        return 2;
+    }
+    EdPlayShared *sh = ed_shm_ptr(shm);
+    if (sh->magic != ED_PLAY_MAGIC || sh->version != ED_PLAY_VERSION) {
+        ed_shm_close(shm);
+        return 2;
+    }
+    g_sh = sh;
+    ed_crash_handlers_install(sh->crash, ED_CRASH_TEXT, &sh->state);
+    kly_log_set_stderr(false);
+    int sink = kly_log_add_sink(log_sink, NULL);
+    Child c = { .sh = sh };
+    KlyStr snap = { (const char *)sh + sh->snapshot_offset, (size_t)sh->snapshot_size };
+    if (!start_runtime(&c, snap)) {
+        atomic_store(&sh->state, ED_CHILD_EXITED);
+        kly_log_remove_sink(sink);
+        g_sh = NULL;
+        ed_shm_close(shm);
+        return 1;
+    }
+    ed_ring_send(&sh->to_editor, ED_MSG_READY, NULL, 0);
+    atomic_store(&sh->state, ED_CHILD_RUNNING);
+    uint32_t back = 1;
+    uint64_t idle = 0;
+    const float tick_s = kly_runtime_dt(c.rt);
+    while (!c.stop) {
+        uint64_t t0 = kly_time_ns(); // determinism: frame pacing and profiler only
+        commands(&c);
+        if (!atomic_load(&sh->editor_alive)) break;
+        atomic_store(&sh->state, c.paused ? ED_CHILD_PAUSED : ED_CHILD_RUNNING);
+        float tick_ms = 0;
+        if (!c.paused || c.steps) {
+            if (c.steps) c.steps--;
+            uint64_t tt = kly_time_ns(); // determinism: profiler sample (presentation only)
+            kly_runtime_tick(c.rt);
+            kly_runtime_frame_boundary(c.rt);
+            tick_ms = (float)((double)(kly_time_ns() - tt) / 1e6); // determinism: profiler sample
+            atomic_store(&sh->ticks, kly_runtime_tick_index(c.rt));
+        }
+        uint32_t w = KLY_CLAMP(atomic_load(&sh->want_w), 16u, ED_PLAY_MAX_W);
+        uint32_t h = KLY_CLAMP(atomic_load(&sh->want_h), 16u, ED_PLAY_MAX_H);
+        /* CPU readback into shared memory (no Vulkan external memory in the
+         * RHI yet). */
+        if (kly_runtime_render_offscreen(c.rt, w, h, ed_play_frame(sh, back))) {
+            sh->frame_w[back] = w;
+            sh->frame_h[back] = h;
+            atomic_store(&sh->frame_front, back);
+            atomic_fetch_add(&sh->frame_seq, 1);
+            back ^= 1;
+        }
+        float frame_ms = (float)((double)(kly_time_ns() - t0) / 1e6); // determinism: profiler sample
+        uint64_t ticks = kly_runtime_tick_index(c.rt);
+        if (ticks % 15 == 0 || c.paused) {
+            EdProfileSample ps = { ticks, tick_ms, frame_ms, kly_entity_count(c.ecs), 0 };
+            if (!c.paused || (idle++ % 30) == 0) ed_ring_send(&sh->to_editor, ED_MSG_PROFILE, &ps, sizeof ps);
+        }
+        atomic_fetch_add(&sh->heartbeat, 1);
+        float budget = tick_s * 1000.0f;
+        if (frame_ms < budget) kly_thread_sleep_ms((uint32_t)(budget - frame_ms));
+    }
+    kly_log_info("play: stopping after %llu ticks", (unsigned long long)kly_runtime_tick_index(c.rt));
+    kly_runtime_destroy(c.rt);
+    atomic_store(&sh->state, ED_CHILD_EXITED);
+    kly_log_remove_sink(sink);
+    g_sh = NULL;
+    ed_shm_close(shm);
+    return 0;
+}

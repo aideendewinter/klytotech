@@ -244,6 +244,17 @@ bool kly_window_vulkan_create_surface(KlyWindow *w, void *vk_instance, const voi
                                       uint64_t *out_surface);
 void kly_window_vulkan_destroy_surface(KlyWindow *w, void *vk_instance, uint64_t surface,
                                        const void *vk_allocator);
+/* Native handles for an RHI swapchain (KlyNativeWindow, kly/rhi.h).
+ * system: "win32" (display = HINSTANCE, window = HWND), "x11" (display =
+ * Display *, window_id = Window), "wayland" (display = wl_display *,
+ * window = wl_surface *), or "" when the video driver has none (offscreen). */
+typedef struct KlyWindowHandles {
+    const char *system;
+    void *display;
+    void *window;
+    uint64_t window_id;
+} KlyWindowHandles;
+bool kly_window_native_handles(const KlyWindow *w, KlyWindowHandles *out);
 
 /* Native handles of a window, for an RHI swapchain (rhi.h KlyNativeWindow):
  * `system` holds a KlyWindowSystem value (1 Win32, 2 Xlib, 3 XCB,

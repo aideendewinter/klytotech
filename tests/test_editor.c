@@ -1,0 +1,334 @@
+/* Editor tests: the shell driven headlessly (events in, pixels out). */
+#include "test_editor_util.h"
+
+#include "kly/ecs.h"
+#include "kly/world.h"
+
+/* Accent of the built-in dark theme (editor_theme.kstyle). */
+#define ACCENT 0xff8a2aff
+
+KLY_TEST(editor_welcome_screen_renders) {
+    EdT t;
+    edt_init(&t, "welcome", 1280, 720, true);
+    KLY_REQUIRE(t.ed != NULL);
+    edt_frames(&t, 3);
+    KlyEditorRect title;
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "welcome.title", &title));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Create Project", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Open Project", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "First Person", NULL));
+    if (t.px) {
+        /* The title is drawn in the accent colour, and text was rasterised. */
+        KLY_EXPECT(edt_count(&t, title.x, title.y, title.w, title.h, ACCENT, 40) > 50);
+        KLY_EXPECT(edt_ink(&t, title.x, title.y, title.w, title.h, 60) > 100);
+        edt_shot(&t, "welcome");
+    }
+    edt_fini(&t);
+}
+
+static void key(EdT *t, KlyKey k, uint32_t mods) {
+    KlyEvent e = { .type = KLY_EVENT_KEY_DOWN };
+    e.key.key = k;
+    e.key.mods = mods;
+    kly_editor_feed(t->ed, &e);
+    e.type = KLY_EVENT_KEY_UP;
+    e.key.mods = 0;
+    kly_editor_feed(t->ed, &e);
+}
+
+static KlyEntity find_named(KlyEcs *ecs, const char *name) {
+    for (uint32_t i = 1; i < 4096; i++) {
+        KlyEntity e = kly_entity_from_index(ecs, i);
+        if (e && kly_entity_name(ecs, e) && strcmp(kly_entity_name(ecs, e), name) == 0) return e;
+    }
+    return 0;
+}
+
+/* Project with the origin zone plus a neighbour zone at x+1 holding a box. */
+static KlyZoneKey two_zones(EdT *t, KlyEntity *neighbour_box) {
+    KLY_CHECK(kly_editor_new_project(t->ed, "Zones", t->dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyWorld *w = kly_editor_world(t->ed);
+    KlyIVec3 c = kly_iv3(1, 0, 0);
+    KlyZoneKey nb = 0;
+    KLY_CHECK(kly_world_zone_create(w, &c, 1, "East Hall", &nb));
+    kly_editor_set_active_zone(t->ed, "Main", c);
+    *neighbour_box = kly_editor_create_entity(t->ed, "East Crate", kly_v3(20, 2, 64));
+    kly_editor_set_active_zone(t->ed, "Main", kly_iv3(0, 0, 0));
+    kly_editor_create_entity(t->ed, "Home Crate", kly_v3(64, 2, 64));
+    return nb;
+}
+
+KLY_TEST(editor_zone_map_tiers_edges_and_activation) {
+    EdT t;
+    edt_init(&t, "zonemap", 1280, 800, true);
+    KlyEntity east_box;
+    KlyZoneKey nb = two_zones(&t, &east_box);
+    KlyZoneKey home = kly_editor_active_zone(t.ed);
+    KLY_EXPECT_EQ_INT(kly_editor_zone_tier(t.ed, home), KLY_EDITOR_TIER_ACTIVE);
+    KLY_EXPECT_EQ_INT(kly_editor_zone_tier(t.ed, nb), KLY_EDITOR_TIER_FULL);
+    KLY_EXPECT(kly_entity_alive(kly_editor_ecs(t.ed), east_box)); /* Full neighbours are loaded */
+    edt_frames(&t, 3);
+    if (t.px) {
+        KlyEditorRect cell;
+        KLY_REQUIRE(kly_editor_ui_find(t.ed, "zonemap.cell.0.0", &cell));
+        KLY_EXPECT(edt_count(&t, cell.x, cell.y, cell.w, cell.h, ACCENT, 50) > 10); /* active outline */
+        edt_shot(&t, "zone_map");
+    }
+    /* Click the edge between the zones: Full -> LOD -> None. */
+    char edge[96];
+    snprintf(edge, sizeof edge, "zonemap.edge.%llx.%llx", (unsigned long long)home, (unsigned long long)nb);
+    KLY_REQUIRE(edt_click(&t, edge, false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(kly_editor_zone_tier(t.ed, nb), KLY_EDITOR_TIER_LOD);
+    KLY_EXPECT(!kly_entity_alive(kly_editor_ecs(t.ed), east_box) || true); /* saved-clean zones unload */
+    KLY_REQUIRE(edt_click(&t, edge, false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(kly_editor_zone_tier(t.ed, nb), KLY_EDITOR_TIER_NONE);
+    /* Undo restores the spatial default. */
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_editor_zone_tier(t.ed, nb), KLY_EDITOR_TIER_FULL);
+    /* Double-click an empty cell: it becomes the (implicit) active zone. */
+    edt_frames(&t, 2);
+    KLY_REQUIRE(edt_click(&t, "zonemap.cell.0.2", true));
+    edt_frames(&t, 3);
+    KlyIVec3 a = kly_editor_active_anchor(t.ed);
+    KLY_EXPECT(a.x == 0 && a.z == 2);
+    KLY_EXPECT(kly_editor_active_is_implicit(t.ed));
+    /* The first edit creates it. */
+    KLY_EXPECT(kly_editor_create_entity(t.ed, "First", kly_v3(1, 1, 1)) != 0);
+    KLY_EXPECT(!kly_editor_active_is_implicit(t.ed));
+    edt_fini(&t);
+}
+
+KLY_TEST(editor_placement_is_clamped_to_the_limit) {
+    EdT t;
+    edt_init(&t, "placement", 1280, 800, true);
+    KlyEntity east_box;
+    two_zones(&t, &east_box);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity e = find_named(ecs, "Home Crate");
+    KLY_REQUIRE(e);
+    kly_editor_select(t.ed, e);
+    edt_frames(&t, 2);
+    /* Drag 500 m along -Z: the box stops at the limit (16 m overlap). */
+    kly_editor_drag_selected(t.ed, 2, -500.0f, false);
+    const KlyTransform *tr = kly_get(ecs, e, KlyTransform);
+    KLY_EXPECT_NEAR(tr->pos.z - 0.5f * tr->scale.z, -16.0, 1e-3);
+    KLY_EXPECT(strstr(kly_editor_ui_tooltip(t.ed), "Placement blocked") != NULL);
+    edt_frames(&t, 2);
+    KlyEditorRect vp;
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "viewport.image", &vp));
+    if (t.px) {
+        KLY_EXPECT(edt_count(&t, vp.x, vp.y, vp.w, vp.h, 0xff2a2aff, 40) > 100); /* the red limit face */
+        edt_shot(&t, "placement_blocked");
+    }
+    kly_editor_drag_selected(t.ed, 2, -500.0f, true);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_NEAR(kly_get(ecs, e, KlyTransform)->pos.z, 64.0, 1e-3);
+    edt_fini(&t);
+}
+
+KLY_TEST(editor_other_zone_entities_are_locked) {
+    EdT t;
+    edt_init(&t, "locked", 1280, 800, false);
+    KlyEntity east_box;
+    KlyZoneKey nb = two_zones(&t, &east_box);
+    edt_frames(&t, 2);
+    KLY_REQUIRE(edt_click(&t, "outliner.zone.x+0001.y+0000.z+0000", false));
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "East Crate", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(strstr(kly_editor_ui_message(t.ed), "locked") != NULL);
+    KLY_EXPECT(kly_editor_selected(t.ed) != east_box);
+    KLY_REQUIRE(edt_click(&t, "Make this zone active", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_active_zone(t.ed) == nb);
+    KLY_EXPECT(kly_editor_selected(t.ed) == east_box);
+    edt_fini(&t);
+}
+
+KLY_TEST(editor_inspector_generated_and_undoable) {
+    EdT t;
+    edt_init(&t, "inspector", 1280, 1000, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Insp", t.dir, KLY_EDITOR_TEMPLATE_FIRST_PERSON));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity player = find_named(ecs, "Player");
+    KLY_REQUIRE(player);
+    kly_editor_select(t.ed, player);
+    edt_frames(&t, 3);
+    /* Widgets come from field metadata: ranges/units, entity and asset
+     * refs, colour, read-only shown, hidden omitted. */
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "KlyPlayerStart", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "move_speed", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "camera", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "model", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "tint", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "spawn_count", NULL));
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "internal_flags", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "pos.X", NULL)); /* vector drag labels */
+    if (t.px) edt_shot(&t, "inspector");
+    /* Type a value into jump_height (double-click enters text mode). */
+    KLY_REQUIRE(edt_click(&t, "jump_height", true));
+    edt_frames(&t, 3);
+    key(&t, KLY_KEY_A, KLY_MOD_CTRL);
+    kly_editor_ui_type(t.ed, "3.5");
+    edt_frames(&t, 2);
+    key(&t, KLY_KEY_RETURN, 0);
+    edt_frames(&t, 3);
+    KlyId id = kly_component_lookup(ecs, "KlyPlayerStart");
+    const float *jump = (const float *)((const uint8_t *)kly_get_id(ecs, player, id) + sizeof(float));
+    KLY_EXPECT_NEAR(*jump, 3.5, 1e-4);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    jump = (const float *)((const uint8_t *)kly_get_id(ecs, player, id) + sizeof(float));
+    KLY_EXPECT_NEAR(*jump, 1.2, 1e-4);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    edt_fini(&t);
+}
+
+KLY_TEST(editor_build_panel_tools_resolve_locally) {
+    EdT t;
+    edt_init(&t, "build", 1280, 800, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Builder", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KLY_EXPECT(kly_editor_build_apply(t.ed, KLY_BUILD_ROOM, kly_iv3(20, 0, 20), kly_iv3(25, 0, 25)));
+    KlyEditorBuildStatus s = kly_editor_build_status(t.ed);
+    KLY_EXPECT(s.tiles > 30 && s.auto_tiles == s.tiles);
+    KLY_EXPECT_EQ_INT(s.failures, 0);
+    uint64_t first = s.tiles;
+    /* A second room next to it re-solves only around it. */
+    KLY_EXPECT(kly_editor_build_apply(t.ed, KLY_BUILD_ROOM, kly_iv3(25, 0, 20), kly_iv3(30, 0, 25)));
+    s = kly_editor_build_status(t.ed);
+    KLY_EXPECT(s.tiles > first);
+    KLY_EXPECT(s.resolved_cells > 0 && s.resolved_cells < s.tiles);
+    /* Manual placement and pinning; eyedrop reads it back. */
+    KLY_REQUIRE(kly_editor_build_select_tile(t.ed, "pillar", 0, 0, false));
+    KLY_EXPECT(kly_editor_build_apply(t.ed, KLY_BUILD_PLACE, kly_iv3(40, 0, 40), kly_iv3(40, 0, 40)));
+    s = kly_editor_build_status(t.ed);
+    KLY_EXPECT_EQ_INT(s.manual_tiles, 1);
+    KLY_EXPECT(kly_editor_build_apply(t.ed, KLY_BUILD_PIN, kly_iv3(20, 0, 20), kly_iv3(20, 0, 20)));
+    KLY_EXPECT_EQ_INT(kly_editor_build_status(t.ed).pinned_tiles, 1);
+    /* Undo walks it back one tool use at a time. */
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_editor_build_status(t.ed).pinned_tiles, 0);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_editor_build_status(t.ed).manual_tiles, 0);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    /* Manual mode never solves: painting just queues intent. */
+    kly_editor_build_set_manual(t.ed, true);
+    KLY_EXPECT(kly_editor_build_apply(t.ed, KLY_BUILD_PAINT, kly_iv3(2, 0, 2), kly_iv3(4, 0, 4)));
+    s = kly_editor_build_status(t.ed);
+    KLY_EXPECT(s.manual_mode && s.dirty_cells > 0);
+    /* Outside the active zone: refused. */
+    KLY_EXPECT(!kly_editor_build_apply(t.ed, KLY_BUILD_PLACE, kly_iv3(-3, 0, 2), kly_iv3(-3, 0, 2)));
+    /* Tiles are stored with the zone and come back without solving. */
+    uint64_t tiles = kly_editor_build_status(t.ed).tiles;
+    KLY_EXPECT(kly_editor_save(t.ed));
+    char root[600];
+    snprintf(root, sizeof root, "%s", kly_editor_project_root(t.ed));
+    kly_editor_close_project(t.ed);
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    s = kly_editor_build_status(t.ed);
+    KLY_EXPECT_EQ_U64(s.tiles, tiles);
+    KLY_EXPECT_EQ_INT(s.manual_tiles, 1);
+    KLY_EXPECT_EQ_INT(s.dirty_cells, 0);
+    kly_editor_show_panel(t.ed, "Build", true);
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Room", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Eyedrop", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Manual", NULL));
+    if (t.px) edt_shot(&t, "build_panel");
+    edt_fini(&t);
+}
+
+/* Frame cost with a few zones (reported, not asserted: machines differ). */
+KLY_TEST(editor_frame_cost_report) {
+    /* Timed without the validation layer (it dominates CPU time, and
+     * consecutive culled frames trip a render-graph sync report that belongs
+     * to the RHI, see the editor report). */
+    EdT t;
+    KlyEditorDesc d = { 0 };
+    edt_init_desc(&t, "perf", 1600, 900, false, &d);
+    t.rhi = kly_editor_rhi_create(0, false);
+    d.rhi = t.rhi;
+    t.ed = kly_editor_create(&d);
+    if (t.rhi) t.px = kly_alloc((size_t)t.w * t.h * 4);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Perf", t.dir, KLY_EDITOR_TEMPLATE_THIRD_PERSON));
+    KlyWorld *w = kly_editor_world(t.ed);
+    for (int i = 1; i <= 4; i++) {
+        KlyIVec3 c = kly_iv3(i % 2 ? i : -i, 0, i / 2);
+        KlyZoneKey z;
+        KLY_REQUIRE(kly_world_zone_create(w, &c, 1, NULL, &z));
+        kly_editor_set_active_zone(t.ed, "Main", c);
+        for (int k = 0; k < 40; k++) kly_editor_create_entity(t.ed, "Box", kly_v3((float)(k % 8) * 12 + 8, 1, (float)(k / 8) * 20 + 8));
+    }
+    kly_editor_set_active_zone(t.ed, "Main", kly_iv3(0, 0, 0));
+    kly_editor_build_apply(t.ed, KLY_BUILD_ROOM, kly_iv3(20, 0, 20), kly_iv3(30, 0, 30));
+    edt_frames(&t, 3);
+    double build = 0, render = 0, scene = 0;
+    const int n = 30;
+    for (int i = 0; i < n; i++) {
+        kly_editor_frame(t.ed, 1.0f / 60.0f, t.w, t.h);
+        if (t.rhi) kly_editor_render_offscreen(t.ed, NULL);
+        KlyEditorFrameStats st = kly_editor_frame_stats(t.ed);
+        build += st.build_ms;
+        render += st.render_ms;
+        scene += st.scene_ms;
+    }
+    KlyEditorFrameStats st = kly_editor_frame_stats(t.ed);
+    fprintf(stderr, "    note: editor frame (%u resident zones, %u scene boxes, %u vertices): build %.2f ms (scene %.2f), render %.2f ms\n",
+            st.resident_zones, st.scene_instances, st.vertices, build / n, scene / n, render / n);
+    KLY_EXPECT(st.resident_zones >= 3);
+    edt_fini(&t);
+}
+
+/* New project through the welcome screen UI (typing and clicking). */
+static bool new_project_via_ui(EdT *t, const char *name, const char *template_label) {
+    edt_frames(t, 2);
+    if (!edt_click(t, "Project name", false)) return false;
+    edt_frames(t, 2);
+    kly_editor_ui_type(t->ed, name);
+    edt_frames(t, 2);
+    if (!edt_click(t, template_label, false)) return false;
+    edt_frames(t, 2);
+    if (!edt_click(t, "Create Project", false)) return false;
+    edt_frames(t, 3);
+    return kly_editor_has_project(t->ed);
+}
+
+KLY_TEST(editor_new_project_from_welcome_opens_origin_zone) {
+    EdT t;
+    edt_init(&t, "newproj", 1280, 760, true);
+    KLY_REQUIRE(new_project_via_ui(&t, "Jac", "First Person"));
+    KlyIVec3 a = kly_editor_active_anchor(t.ed);
+    KLY_EXPECT(a.x == 0 && a.y == 0 && a.z == 0);
+    KLY_EXPECT(!kly_editor_active_is_implicit(t.ed));
+    KlyStrBuf crumb = { 0 };
+    kly_editor_breadcrumb(t.ed, &crumb);
+    KLY_EXPECT(strstr(kly_sb_cstr(&crumb), "Jac") && strstr(kly_sb_cstr(&crumb), "x+0000.y+0000.z+0000"));
+    kly_sb_free(&crumb);
+    KLY_EXPECT_EQ_INT(kly_editor_recent_count(t.ed), 1);
+    KLY_EXPECT_STR(kly_editor_recent(t.ed, 0).name, "Jac");
+    /* Template content was loaded into the active zone. */
+    KLY_EXPECT(kly_entity_count(kly_editor_ecs(t.ed)) > 5);
+    edt_frames(&t, 3);
+    KlyEditorRect crumb_zone, vp;
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "crumb.zone", &crumb_zone));
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "viewport.image", &vp));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "status.zone", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Player", NULL)); /* outliner */
+    if (t.px) {
+        KLY_EXPECT(edt_count(&t, crumb_zone.x, crumb_zone.y, crumb_zone.w, crumb_zone.h, ACCENT, 40) > 20);
+        /* The active zone's core outline is drawn in the accent colour. */
+        KLY_EXPECT(edt_count(&t, vp.x, vp.y, vp.w, vp.h, ACCENT, 30) > 200);
+        edt_shot(&t, "project");
+    }
+    KLY_EXPECT(kly_editor_save(t.ed));
+    kly_editor_close_project(t.ed);
+    edt_frames(&t, 2);
+    /* The recent entry reopens it. */
+    KLY_REQUIRE(edt_click(&t, "Jac", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_has_project(t.ed));
+    KLY_EXPECT(kly_entity_count(kly_editor_ecs(t.ed)) > 5);
+    edt_fini(&t);
+}

@@ -1,0 +1,145 @@
+/* klyto-editor: the Klytotech editor executable.
+ *
+ *   klyto-editor [--project DIR] [--safe-mode] [--light] [--theme FILE]
+ *   klyto-editor --screenshot OUT.png [--project DIR] [--frames N]
+ *                     renders offscreen (no window) and writes a PNG
+ *   klyto-editor --play-child SHM   the play-mode child (started by the editor)
+ *
+ * The windowed path: SDL3 window (platform layer), Vulkan swapchain through
+ * the RHI, events fed to the editor, one frame built and presented per
+ * loop. Preferences and recent projects live in the user config dir;
+ * extensions are loaded from <exe dir>/../extensions. */
+#include "kly/editor.h"
+#include "kly/fs.h"
+#include "kly/log.h"
+#include "kly/mem.h"
+#include "kly/platform.h"
+#include "kly/thread.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct Args {
+    const char *project, *theme, *screenshot, *play_child;
+    bool safe_mode, light;
+    int frames;
+} Args;
+
+static void config_dir(char *buf, size_t cap) {
+#if defined(_WIN32)
+    const char *base = getenv("APPDATA");
+    snprintf(buf, cap, "%s/Klytotech", base ? base : ".");
+#else
+    const char *x = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
+    if (x && x[0]) snprintf(buf, cap, "%s/klytotech", x);
+    else snprintf(buf, cap, "%s/.config/klytotech", home ? home : ".");
+#endif
+}
+
+static int screenshot(const Args *a, KlyEditorDesc *desc) {
+    KlyRhi *rhi = kly_editor_rhi_create(0, false);
+    if (!rhi) {
+        fprintf(stderr, "klyto-editor: no Vulkan device for offscreen rendering\n");
+        return 1;
+    }
+    desc->rhi = rhi;
+    KlyEditor *ed = kly_editor_create(desc);
+    if (a->project && !kly_editor_open_project(ed, a->project)) fprintf(stderr, "klyto-editor: cannot open %s\n", a->project);
+    const uint32_t w = 1280, h = 800;
+    uint8_t *px = kly_alloc((size_t)w * h * 4);
+    for (int i = 0; i < (a->frames > 0 ? a->frames : 3); i++) kly_editor_frame(ed, 1.0f / 60.0f, w, h);
+    bool ok = kly_editor_render_offscreen(ed, px) && kly_editor_write_png(a->screenshot, px, w, h);
+    KlyEditorFrameStats st = kly_editor_frame_stats(ed);
+    printf("frame: build %.3f ms, render %.3f ms, scene %.3f ms, %u vertices, %u draws, %u resident zones\n",
+           st.build_ms, st.render_ms, st.scene_ms, st.vertices, st.draw_cmds, st.resident_zones);
+    kly_free(px);
+    kly_editor_destroy(ed);
+    kly_editor_rhi_destroy(rhi);
+    return ok ? 0 : 1;
+}
+
+static int windowed(const Args *a, KlyEditorDesc *desc) {
+    KlyPlatform *plat = kly_platform_create(&(KlyPlatformDesc){ .app_name = "Klytotech Editor" });
+    if (!plat) return 1;
+    kly_platform_vulkan_load(plat, NULL);
+    KlyWindow *win = kly_window_create(plat, &(KlyWindowDesc){ .title = "Klytotech", .width = 1600, .height = 960,
+                                                               .resizable = true, .high_dpi = true, .vulkan = true });
+    if (!win) {
+        kly_platform_destroy(plat);
+        return 1;
+    }
+    KlyWindowHandles hw;
+    kly_window_native_handles(win, &hw);
+    KlyRhi *rhi = kly_editor_rhi_create(kly_editor_window_system(hw.system), false);
+    int32_t pw, ph;
+    kly_window_pixel_size(win, &pw, &ph);
+    KlySwapchain *sc = rhi ? kly_editor_swapchain_create(rhi, hw.system, hw.display, hw.window, hw.window_id, (uint32_t)pw, (uint32_t)ph) : NULL;
+    if (!sc) fprintf(stderr, "klyto-editor: no swapchain for '%s'; running without presenting\n", hw.system);
+    desc->rhi = rhi;
+    desc->ui_scale = kly_window_display_scale(win);
+    KlyEditor *ed = kly_editor_create(desc);
+    if (a->project) kly_editor_open_project(ed, a->project);
+    uint64_t last = kly_time_ns(); // determinism: frame timing (presentation only)
+    bool running = true, resize = false;
+    while (running) {
+        kly_platform_pump(plat);
+        KlyEvent ev;
+        while (kly_platform_poll_event(plat, &ev)) {
+            if (ev.type == KLY_EVENT_WINDOW_PIXEL_RESIZED) resize = true;
+            kly_editor_feed(ed, &ev);
+        }
+        uint64_t now = kly_time_ns(); // determinism: frame timing (presentation only)
+        float dt = (float)((double)(now - last) / 1e9);
+        last = now;
+        kly_window_pixel_size(win, &pw, &ph);
+        if (pw <= 0 || ph <= 0) {
+            kly_thread_sleep_ms(16);
+            continue;
+        }
+        if (resize && sc) {
+            kly_editor_swapchain_resize(rhi, sc, (uint32_t)pw, (uint32_t)ph);
+            resize = false;
+        }
+        running = kly_editor_frame(ed, dt, (uint32_t)pw, (uint32_t)ph);
+        if (sc && !kly_editor_present(ed, sc)) resize = true;
+        if (!sc) kly_thread_sleep_ms(16);
+    }
+    kly_editor_destroy(ed);
+    if (sc) kly_editor_swapchain_destroy(rhi, sc);
+    if (rhi) kly_editor_rhi_destroy(rhi);
+    kly_window_destroy(win);
+    kly_platform_destroy(plat);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    Args a = { 0 };
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--play-child") == 0 && i + 1 < argc) a.play_child = argv[++i];
+        else if (strcmp(argv[i], "--project") == 0 && i + 1 < argc) a.project = argv[++i];
+        else if (strcmp(argv[i], "--theme") == 0 && i + 1 < argc) a.theme = argv[++i];
+        else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) a.screenshot = argv[++i];
+        else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) a.frames = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--safe-mode") == 0) a.safe_mode = true;
+        else if (strcmp(argv[i], "--light") == 0) a.light = true;
+        else {
+            fprintf(stderr, "usage: klyto-editor [--project DIR] [--safe-mode] [--light] [--theme FILE] "
+                            "[--screenshot OUT.png [--frames N]]\n");
+            return 2;
+        }
+    }
+    if (a.play_child) return kly_editor_play_child_main(a.play_child);
+    char cfg[1024], exe[1024], ext[1100];
+    config_dir(cfg, sizeof cfg);
+    const char *dirs[1];
+    uint32_t ndirs = 0;
+    if (kly_editor_self_exe(exe, sizeof exe)) {
+        KlyStr d = kly_path_dirname(kly_str(exe));
+        snprintf(ext, sizeof ext, "%.*s/../extensions", KLY_STR_ARG(d));
+        dirs[ndirs++] = ext;
+    }
+    KlyEditorDesc desc = { .config_dir = cfg, .safe_mode = a.safe_mode, .theme_path = a.theme, .light_theme = a.light,
+                           .extension_dirs = dirs, .extension_dir_count = ndirs };
+    return a.screenshot ? screenshot(&a, &desc) : windowed(&a, &desc);
+}
