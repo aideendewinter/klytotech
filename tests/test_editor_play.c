@@ -264,3 +264,68 @@ KLY_TEST(editor_play_uses_unsaved_terrain_edits) {
     kly_editor_play_stop(t.ed);
     edt_fini(&t);
 }
+
+/* ---- IPC ring boundaries ---- */
+
+#include "editor/ed_ipc.h"
+
+KLY_TEST(editor_ipc_ring_wraps_and_fills) {
+    EdRing *r = kly_calloc(1, sizeof *r);
+    uint8_t *msg = kly_alloc(ED_RING_SIZE);
+    uint8_t *got = kly_alloc(ED_RING_SIZE);
+    EdMsgHeader h;
+    /* Counters near the 32-bit wrap, and messages that straddle the end of the buffer. */
+    atomic_store(&r->head, UINT32_MAX - 20);
+    atomic_store(&r->tail, UINT32_MAX - 20);
+    for (uint32_t round = 0; round < 64; round++) {
+        uint32_t size = (round * 7919u) % 5000u;
+        for (uint32_t i = 0; i < size; i++) msg[i] = (uint8_t)(i + round);
+        KLY_REQUIRE(ed_ring_send(r, (uint16_t)round, msg, size));
+        KLY_REQUIRE(ed_ring_recv(r, &h, got, ED_RING_SIZE));
+        KLY_EXPECT_EQ_INT(h.type, round);
+        KLY_REQUIRE(h.size == size);
+        KLY_EXPECT(memcmp(got, msg, size) == 0);
+    }
+    KLY_EXPECT(!ed_ring_recv(r, &h, got, ED_RING_SIZE));
+    /* Exactly full, then one byte too many. */
+    uint32_t max = ED_RING_SIZE - (uint32_t)sizeof(EdMsgHeader);
+    KLY_EXPECT(!ed_ring_send(r, 1, msg, max + 1));
+    KLY_EXPECT(!ed_ring_send(r, 1, msg, UINT32_MAX - 2)); /* header + size must not wrap round */
+    KLY_REQUIRE(ed_ring_send(r, 1, msg, max));
+    KLY_EXPECT(!ed_ring_send(r, 2, NULL, 0));
+    /* Too large for the reader's buffer: skipped, the next one arrives. */
+    KLY_REQUIRE(ed_ring_recv(r, &h, got, ED_RING_SIZE) && h.size == max);
+    KLY_REQUIRE(ed_ring_send(r, 3, msg, 100));
+    KLY_REQUIRE(ed_ring_send(r, 4, msg, 10));
+    KLY_REQUIRE(ed_ring_recv(r, &h, got, 50));
+    KLY_EXPECT_EQ_INT(h.type, 4);
+    KLY_EXPECT(!ed_ring_recv(r, &h, got, 50));
+    kly_free(got);
+    kly_free(msg);
+    kly_free(r);
+}
+
+/* A crashed child can scribble over the shared block: a header claiming more
+ * bytes than the ring holds must not make the editor read garbage forever. */
+KLY_TEST(editor_ipc_ring_survives_a_corrupt_header) {
+    EdRing *r = kly_calloc(1, sizeof *r);
+    uint8_t buf[256];
+    EdMsgHeader h;
+    KLY_REQUIRE(ed_ring_send(r, 7, "hello", 5));
+    EdMsgHeader bad = { 7, 0, 0x7fffff00u };
+    memcpy(r->data, &bad, sizeof bad);
+    uint32_t received = 0;
+    for (int i = 0; i < 1000; i++) received += ed_ring_recv(r, &h, buf, sizeof buf);
+    KLY_EXPECT_EQ_INT(received, 0);
+    KLY_EXPECT_EQ_INT(atomic_load(&r->head), atomic_load(&r->tail));
+    /* Usable again afterwards. */
+    KLY_REQUIRE(ed_ring_send(r, 8, "ok", 2));
+    KLY_REQUIRE(ed_ring_recv(r, &h, buf, sizeof buf));
+    KLY_EXPECT(h.type == 8 && h.size == 2 && memcmp(buf, "ok", 2) == 0);
+    /* A tail beyond head (a scribbled counter) is dropped too. */
+    atomic_store(&r->tail, atomic_load(&r->head) + 100);
+    KLY_EXPECT(!ed_ring_recv(r, &h, buf, sizeof buf));
+    KLY_EXPECT(ed_ring_send(r, 9, "x", 1));
+    KLY_EXPECT(ed_ring_recv(r, &h, buf, sizeof buf) && h.type == 9);
+    kly_free(r);
+}

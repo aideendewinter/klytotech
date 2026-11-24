@@ -487,6 +487,49 @@ KLY_TEST(rhi_invalid_inputs_fail_cleanly) {
     gpu_done(rhi);
 }
 
+/* Uploads and readbacks check sizes against what the copy really touches:
+ * a too-small texture upload or an out-of-range buffer upload is refused
+ * (rather than copying past the staged data), and a 3D readback covers
+ * every slice of the mip. All with zero validation errors. */
+KLY_TEST(rhi_upload_and_readback_sizes) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyTexture t2 = kly_rhi_texture_create(rhi, &(KlyTextureDesc){ .format = KLY_FORMAT_RGBA8_UNORM, .width = 8, .height = 8,
+                                                                  .usage = KLY_TEXTURE_SAMPLED | KLY_TEXTURE_TRANSFER_DST,
+                                                                  .name = "t2" });
+    KlyBuffer b = storage(rhi, 64, "b");
+    uint8_t px[8 * 8 * 4] = { 0 };
+    kly_rhi_frame_begin(rhi);
+    KlyCmd *cmd = kly_rhi_cmd_begin(rhi, KLY_QUEUE_GRAPHICS);
+    KlyBarrier bar = { .texture = t2, .after = KLY_RHI_ACCESS_TRANSFER_WRITE, .discard = true };
+    kly_cmd_barriers(cmd, &bar, 1);
+    KLY_EXPECT(!kly_cmd_upload_texture(cmd, t2, 0, 0, px, 16)); /* 8x8 RGBA8 needs 256 bytes */
+    KLY_EXPECT(!kly_cmd_upload_texture(cmd, t2, 3, 0, px, sizeof px)); /* no such mip */
+    KLY_EXPECT(kly_cmd_upload_texture(cmd, t2, 0, 0, px, sizeof px));
+    KLY_EXPECT(!kly_cmd_upload_buffer(cmd, b, 32, px, 64)); /* past the end */
+    KLY_EXPECT(!kly_cmd_upload_buffer(cmd, b, UINT64_MAX - 8, px, 16));
+    KLY_EXPECT(kly_cmd_upload_buffer(cmd, b, 32, px, 32));
+    kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1 });
+    kly_rhi_frame_end(rhi);
+
+    KlyTexture t3 = kly_rhi_texture_create(rhi, &(KlyTextureDesc){ .type = KLY_TEXTURE_3D, .format = KLY_FORMAT_RGBA8_UNORM,
+                                                                  .width = 4, .height = 4, .depth_or_layers = 4,
+                                                                  .usage = KLY_TEXTURE_SAMPLED | KLY_TEXTURE_TRANSFER_DST |
+                                                                           KLY_TEXTURE_TRANSFER_SRC,
+                                                                  .name = "t3" });
+    uint8_t vol[4 * 4 * 4 * 4], back[sizeof vol];
+    for (uint32_t i = 0; i < sizeof vol; i++) vol[i] = (uint8_t)(i * 13 + 1);
+    KLY_REQUIRE(kly_rhi_upload_texture_now(rhi, t3, 0, 0, vol, sizeof vol, KLY_RHI_ACCESS_TRANSFER_READ));
+    KLY_EXPECT(!kly_rhi_readback_texture_now(rhi, t3, 0, 0, KLY_RHI_ACCESS_TRANSFER_READ, back, 64)); /* one slice */
+    memset(back, 0, sizeof back);
+    KLY_REQUIRE(kly_rhi_readback_texture_now(rhi, t3, 0, 0, KLY_RHI_ACCESS_TRANSFER_READ, back, sizeof back));
+    KLY_EXPECT(memcmp(back, vol, sizeof vol) == 0);
+    kly_rhi_texture_destroy(rhi, t2);
+    kly_rhi_texture_destroy(rhi, t3);
+    kly_rhi_buffer_destroy(rhi, b);
+    gpu_done(rhi);
+}
+
 KLY_TEST(rhi_validation_layer_reports_errors) {
     KlyRhi *rhi = gpu();
     if (!rhi) return;
