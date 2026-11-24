@@ -1,0 +1,360 @@
+/* Klytotech — hot-reloadable game modules.
+ *
+ * Gameplay code is compiled into shared libraries ("game modules") that the
+ * engine loads, and reloads when their sources change. A module exports:
+ *
+ *   KLY_MODULE_DECLARE()                                  // ABI version stamp
+ *   KLY_EXPORT void kly_module_load(KlyModuleCtx *ctx);   // register types, systems
+ *   KLY_EXPORT void kly_module_unload(KlyModuleCtx *ctx); // release non-ECS resources
+ *
+ * Key rules:
+ *
+ * - Modules reach the engine only through ctx->api, a versioned function
+ *   table. A module library links no engine symbols, so the same binary loads
+ *   into the editor, the player and test executables on every platform
+ *   (Windows DLLs can't import from the host executable). Headers are used for
+ *   types and inline helpers only: call kly_get_id and friends through
+ *   ctx->api (or the KLY_MOD_* macros below), never directly.
+ * - All persistent state lives in ECS components the engine owns. Systems the
+ *   module registers are tagged with ctx->module_id; they are removed together
+ *   when the module unloads, before the new library's load() runs.
+ * - Reload flow (kly_module_host_apply_pending, at a frame boundary): the new
+ *   library is opened first (a library that fails to open leaves the old one
+ *   running), then old unload() → remove the module's systems → new load().
+ *   Re-registered components whose layout changed are migrated by field name
+ *   by the ECS; its warnings are captured into the reload report. Components
+ *   the new version no longer registers are "orphaned": their data stays, but
+ *   type hooks and observers that point into the old library are cleared.
+ *   Only then is the old library closed.
+ * - The build writes every library to a new file name, so the loaded library
+ *   is never overwritten while in use.
+ * - The file watcher polls modification times at caller-supplied times, over
+ *   a sorted path list, so its decisions and reported order are deterministic.
+ *
+ * Module code may keep pointers to its own statics and to ctx for the
+ * lifetime of one load; it must never keep pointers into engine memory (or
+ * into its own previous instance) across a reload. */
+#ifndef KLY_MODULE_H
+#define KLY_MODULE_H
+
+#include "base.h"
+#include "ecs.h"
+#include "fs.h"
+#include "log.h"
+#include "mem.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+
+KLY_EXTERN_C_BEGIN
+
+/* ======================================================================
+ * Module side: context and API table
+ * ====================================================================== */
+
+/* Bumped on incompatible changes to KlyModuleApi or KlyModuleCtx. Fields are
+ * only ever appended within a version, so `size` tells what a host provides. */
+#define KLY_MODULE_API_VERSION 1u
+
+typedef struct KlyModuleCtx KlyModuleCtx;
+
+typedef struct KlyModuleApi {
+    uint32_t size;     /* sizeof(KlyModuleApi) of the host */
+    uint32_t version;  /* KLY_MODULE_API_VERSION of the host */
+
+    /* Registration (tagged with the module's id). */
+    KlyId (*component_register)(KlyModuleCtx *ctx, const KlyComponentDesc *desc);
+    KlyId (*component_lookup)(KlyModuleCtx *ctx, const char *name);
+    /* desc->module is overwritten with ctx->module_id. */
+    KlySystemId (*system_register)(KlyModuleCtx *ctx, const KlySystemDesc *desc);
+    void (*system_set_enabled)(KlyEcs *ecs, KlySystemId s, bool enabled);
+
+    /* Entities and components (same semantics as ecs.h). */
+    KlyEntity (*entity_new)(KlyEcs *ecs);
+    void (*entity_delete)(KlyEcs *ecs, KlyEntity e);
+    bool (*entity_alive)(const KlyEcs *ecs, KlyEntity e);
+    void (*add_id)(KlyEcs *ecs, KlyEntity e, KlyId id);
+    void (*remove_id)(KlyEcs *ecs, KlyEntity e, KlyId id);
+    bool (*has_id)(const KlyEcs *ecs, KlyEntity e, KlyId id);
+    const void *(*get_id)(const KlyEcs *ecs, KlyEntity e, KlyId id);
+    void *(*get_mut_id)(KlyEcs *ecs, KlyEntity e, KlyId id);
+    void *(*ensure_id)(KlyEcs *ecs, KlyEntity e, KlyId id);
+    void (*set_id)(KlyEcs *ecs, KlyEntity e, KlyId id, const void *value);
+    KlyEntity (*target)(const KlyEcs *ecs, KlyEntity e, KlyId rel, uint32_t n);
+    void (*entity_set_name)(KlyEcs *ecs, KlyEntity e, const char *name);
+    const char *(*entity_name)(const KlyEcs *ecs, KlyEntity e);
+    /* First live entity (lowest index) with this name, or KLY_ENTITY_NULL. */
+    KlyEntity (*entity_lookup)(KlyModuleCtx *ctx, const char *name);
+
+    /* Queries. Queries a module creates are its own: free them in unload(). */
+    KlyQuery *(*query_new)(KlyEcs *ecs, const KlyQueryDesc *desc);
+    void (*query_free)(KlyEcs *ecs, KlyQuery *q);
+    KlyIter (*query_iter)(KlyEcs *ecs, const KlyQuery *q);
+    bool (*query_next)(KlyIter *it);
+    uint32_t (*query_count)(KlyEcs *ecs, const KlyQuery *q);
+
+    /* Logging through the engine's sinks (message already formatted). */
+    void (*log)(KlyModuleCtx *ctx, KlyLogLevel level, const char *msg);
+} KlyModuleApi;
+
+struct KlyModuleCtx {
+    KlyEcs *ecs;
+    const KlyModuleApi *api;
+    uint32_t module_id;    /* stable across reloads; tags every registration */
+    uint32_t generation;   /* 1 on first load, +1 per reload */
+    const char *name;      /* module name given to the host */
+    void *host_user;       /* KlyModuleHostDesc.user */
+    /* For the module's own non-ECS resources during one load. Reset to NULL
+     * before each load(): release whatever it points to in unload(). */
+    void *module_user;
+};
+
+typedef void (*KlyModuleEntryFn)(KlyModuleCtx *ctx);
+
+/* Exported ABI stamp; a host refuses a library whose stamp differs. */
+#define KLY_MODULE_DECLARE() KLY_EXPORT const uint32_t kly_module_api_version = KLY_MODULE_API_VERSION;
+
+/* Module-side helpers: registration through the context, component access
+ * through the API table (`ctx` must be in scope). */
+#define KLY_MODULE_REGISTER(ctx, T)                                                        \
+    (T##__kly_type = (KlyTypeId)(ctx)->api->component_register(                            \
+         (ctx), &(KlyComponentDesc){ .type = T##__kly_desc() }))
+#define KLY_MODULE_REGISTER_DESC(ctx, T, ...)                                              \
+    (T##__kly_type = (KlyTypeId)(ctx)->api->component_register(                            \
+         (ctx), &(KlyComponentDesc){ .type = T##__kly_desc(), __VA_ARGS__ }))
+#define KLY_MOD_GET(ctx, e, T) ((const T *)(ctx)->api->get_id((ctx)->ecs, (e), KLY_ID(T)))
+#define KLY_MOD_GET_MUT(ctx, e, T) ((T *)(ctx)->api->get_mut_id((ctx)->ecs, (e), KLY_ID(T)))
+#define KLY_MOD_ENSURE(ctx, e, T) ((T *)(ctx)->api->ensure_id((ctx)->ecs, (e), KLY_ID(T)))
+#define KLY_MOD_SET(ctx, e, T, ...) (ctx)->api->set_id((ctx)->ecs, (e), KLY_ID(T), &(T)__VA_ARGS__)
+#define KLY_MOD_HAS(ctx, e, T) ((ctx)->api->has_id((ctx)->ecs, (e), KLY_ID(T)))
+
+static inline void kly_mod_logf(KlyModuleCtx *ctx, KlyLogLevel level, const char *fmt, ...)
+    KLY_PRINTF(3, 4);
+static inline void kly_mod_logf(KlyModuleCtx *ctx, KlyLogLevel level, const char *fmt, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    ctx->api->log(ctx, level, buf);
+}
+
+/* The engine's API table (host side). */
+const KlyModuleApi *kly_module_api(void);
+
+/* ======================================================================
+ * Host side: dynamic libraries
+ * ====================================================================== */
+
+typedef struct KlyDynLib KlyDynLib;
+
+/* dlopen(RTLD_NOW | RTLD_LOCAL) / LoadLibrary. On failure returns NULL and
+ * appends the reason to err (may be NULL). */
+KlyDynLib *kly_module_lib_open(const char *path, KlyStrBuf *err);
+void *kly_module_lib_symbol(KlyDynLib *lib, const char *name);
+void kly_module_lib_close(KlyDynLib *lib);
+/* ".so", ".dll" or ".dylib". */
+const char *kly_module_lib_extension(void);
+
+/* ======================================================================
+ * Host side: loading and reloading
+ * ====================================================================== */
+
+typedef struct KlyModuleHost KlyModuleHost;
+
+typedef struct KlyModuleHostDesc {
+    KlyEcs *ecs;
+    /* Module ids are first_module_id, +1, ...; 0 means 1. Pick a base that
+     * doesn't collide with other users of system module tags. */
+    uint32_t first_module_id;
+    void *user;               /* exposed as ctx->host_user */
+} KlyModuleHostDesc;
+
+typedef enum KlyModuleEvent {
+    KLY_MODULE_EVENT_LOAD,    /* first load */
+    KLY_MODULE_EVENT_RELOAD,
+    KLY_MODULE_EVENT_UNLOAD,
+    KLY_MODULE_EVENT_BUILD,   /* only emitted for failed builds */
+} KlyModuleEvent;
+
+/* One entry per load / reload / unload / failed build: what an editor toast
+ * shows. Strings are owned by the host until kly_module_host_clear_reports. */
+typedef struct KlyModuleReport {
+    KlyModuleEvent event;
+    bool ok;
+    uint32_t module_id;
+    uint32_t generation;          /* generation now running */
+    KlyStrBuf module_name;
+    KlyStrBuf library_path;
+    KlyStrBuf error;              /* empty on success */
+    /* Presentation-only timings (wall clock; never used for decisions). */
+    uint64_t build_ns;
+    uint64_t swap_ns;             /* unload + load + migration */
+    uint32_t systems_removed;
+    uint32_t systems_registered;
+    uint32_t components_registered;
+    uint32_t components_migrated; /* re-registered with a changed layout */
+    uint32_t components_orphaned; /* registered before, not by this version */
+    KlyStrBuf migration_warnings; /* from the ECS's by-name migration */
+    KlyStrBuf log;                /* every warning/error logged during the swap */
+    KlyStrBuf compiler_output;    /* from the build that produced the library */
+} KlyModuleReport;
+
+KlyModuleHost *kly_module_host_create(const KlyModuleHostDesc *desc);
+/* Unloads every module (in reverse load order) and closes their libraries. */
+void kly_module_host_destroy(KlyModuleHost *host);
+
+/* Loads a library now and calls its load(). Returns the module id, or 0 on
+ * failure. A report is recorded either way. */
+uint32_t kly_module_host_open(KlyModuleHost *host, const char *name, const char *lib_path);
+/* Calls unload(), removes the module's systems, orphans its components and
+ * closes the library. */
+bool kly_module_host_close(KlyModuleHost *host, uint32_t module_id);
+/* Queues a swap to lib_path, applied by the next apply_pending. A newer
+ * request for the same module replaces an older one. compiler_output and
+ * build_ns are copied into the report (may be NULL / 0). */
+bool kly_module_host_request_reload(KlyModuleHost *host, uint32_t module_id, const char *lib_path,
+                                    const char *compiler_output, uint64_t build_ns);
+bool kly_module_host_reload_pending(const KlyModuleHost *host, uint32_t module_id);
+/* Call at a frame boundary (no systems running). Applies queued reloads in
+ * module-id order. Returns the number of reloads that succeeded. */
+uint32_t kly_module_host_apply_pending(KlyModuleHost *host);
+
+uint32_t kly_module_host_find(const KlyModuleHost *host, const char *name);
+const KlyModuleCtx *kly_module_host_ctx(const KlyModuleHost *host, uint32_t module_id);
+const char *kly_module_host_library(const KlyModuleHost *host, uint32_t module_id);
+/* Systems the module's current load registered. */
+uint32_t kly_module_host_system_count(const KlyModuleHost *host, uint32_t module_id);
+
+/* Reports in the order they happened, since the last clear. */
+const KlyModuleReport *kly_module_host_reports(const KlyModuleHost *host, uint32_t *count);
+const KlyModuleReport *kly_module_host_last_report(const KlyModuleHost *host);
+void kly_module_host_clear_reports(KlyModuleHost *host);
+/* Records a failed build (compiler output goes in the report). */
+void kly_module_host_report_build_failure(KlyModuleHost *host, uint32_t module_id,
+                                          const char *compiler_output, uint64_t build_ns);
+
+/* ======================================================================
+ * Host side: building
+ * ====================================================================== */
+
+typedef enum KlyCompiler {
+    KLY_COMPILER_ZIG_CC,  /* `zig cc`; path defaults to $ZIG, then "zig" on PATH */
+    KLY_COMPILER_CLANG,   /* path defaults to $CC if it names clang, then "clang" */
+} KlyCompiler;
+
+typedef struct KlyBuildDesc {
+    KlyCompiler compiler;
+    const char *compiler_path;     /* NULL: default for the compiler kind */
+    const char *name;              /* output stem: <out_dir>/<name>.<n><ext> */
+    const char *out_dir;           /* created if missing */
+    const char *const *sources;
+    uint32_t source_count;
+    const char *const *include_dirs;
+    uint32_t include_dir_count;
+    const char *const *defines;    /* "NAME" or "NAME=VALUE" */
+    uint32_t define_count;
+    const char *const *extra_flags;
+    uint32_t extra_flag_count;
+    /* Debug: -O0 -g plus UBSan in trap mode (needs no runtime, so it loads
+     * into any host). Release: -O2. */
+    bool debug;
+    /* Debug only: also AddressSanitizer. The host must itself be an ASan
+     * build, otherwise the library won't load. */
+    bool asan;
+} KlyBuildDesc;
+
+typedef struct KlyBuildResult {
+    bool ok;
+    int exit_code;
+    uint32_t build_number;   /* the <n> used in the output name */
+    KlyStrBuf output_path;
+    KlyStrBuf command;       /* the command line, for display */
+    KlyStrBuf output;        /* compiler stdout + stderr */
+    uint64_t duration_ns;    /* presentation only */
+} KlyBuildResult;
+
+/* Compiles desc's sources into a shared library (-shared -fPIC). The output
+ * name uses the first free number >= *build_number, which is then advanced
+ * past it, so successive builds never overwrite a loaded library. Runs the
+ * compiler as a child process and captures its output. */
+bool kly_module_build(const KlyBuildDesc *desc, uint32_t *build_number, KlyBuildResult *out);
+void kly_module_build_result_free(KlyBuildResult *r);
+/* Fills argv (NULL-terminated, strings owned by `storage`) as the build would
+ * run it; exposed so tools and tests can inspect the command. */
+typedef KlyVec(char *) KlyArgv;
+void kly_module_build_argv(const KlyBuildDesc *desc, const char *output_path, KlyArgv *argv);
+void kly_module_argv_free(KlyArgv *argv);
+
+/* Runs argv[0] (searched on PATH) as a child process, capturing stdout and
+ * stderr together. Returns false if it couldn't be started; otherwise
+ * *exit_code is its exit status (-1 if it died from a signal). */
+bool kly_module_run_process(const char *const *argv, KlyStrBuf *output, int *exit_code);
+
+/* ======================================================================
+ * Host side: file watcher
+ * ====================================================================== */
+
+/* Returns a file's modification stamp (0 = missing). Replaceable for tests. */
+typedef uint64_t (*KlyMtimeFn)(const char *path, void *user);
+
+typedef struct KlyWatchEntry {
+    char *path;
+    uint64_t mtime;
+} KlyWatchEntry;
+
+typedef struct KlyFileWatcher {
+    KlyVec(KlyWatchEntry) entries;  /* sorted by path (bytewise), unique */
+    uint64_t debounce_ns;
+    KlyMtimeFn mtime_fn;            /* default: kly_fs_mtime */
+    void *mtime_user;
+    KlyPathList changed;            /* sorted; valid after poll returns true */
+    bool fired;
+    bool has_pending;
+    uint64_t last_change;           /* caller time of the last observed change */
+} KlyFileWatcher;
+
+void kly_module_watcher_init(KlyFileWatcher *w, uint64_t debounce_ns);
+void kly_module_watcher_free(KlyFileWatcher *w);
+/* Adds a path (duplicates ignored) and records its current stamp. */
+void kly_module_watcher_add(KlyFileWatcher *w, const char *path);
+/* Adds every file in dir whose extension matches ext (no dot; NULL = all). */
+uint32_t kly_module_watcher_add_dir(KlyFileWatcher *w, const char *dir, const char *ext);
+/* Polls every path at caller time now_ns (any monotonic clock). Returns true
+ * once changes have settled, i.e. no further change was seen for
+ * debounce_ns. The changed paths are then in w->changed, sorted; they are
+ * cleared by the next poll. */
+bool kly_module_watcher_poll(KlyFileWatcher *w, uint64_t now_ns);
+
+/* ======================================================================
+ * Host side: watch → build → reload driver
+ * ====================================================================== */
+
+typedef struct KlyHotReload KlyHotReload;
+
+typedef struct KlyHotReloadDesc {
+    KlyModuleHost *host;
+    const char *module_name;
+    KlyBuildDesc build;           /* copied, including its string arrays */
+    uint64_t debounce_ns;         /* default 200 ms */
+    /* Extra files that trigger a rebuild (headers). Sources are watched
+     * automatically. */
+    const char *const *watch_extra;
+    uint32_t watch_extra_count;
+} KlyHotReloadDesc;
+
+KlyHotReload *kly_module_hot_reload_create(const KlyHotReloadDesc *desc);
+/* Closes the module if it was started. */
+void kly_module_hot_reload_destroy(KlyHotReload *hr);
+/* Builds and loads the module for the first time. Returns its id or 0. */
+uint32_t kly_module_hot_reload_start(KlyHotReload *hr);
+/* Call every frame with a monotonic time. When watched files settle, builds
+ * (synchronously, as a child process) and queues a reload with the host.
+ * Returns true if a reload was queued; a failed build is reported instead. */
+bool kly_module_hot_reload_poll(KlyHotReload *hr, uint64_t now_ns);
+uint32_t kly_module_hot_reload_module(const KlyHotReload *hr);
+const KlyFileWatcher *kly_module_hot_reload_watcher(const KlyHotReload *hr);
+
+KLY_EXTERN_C_END
+
+#endif

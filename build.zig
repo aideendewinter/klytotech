@@ -18,6 +18,9 @@ const modules = .{
     @import("engine/save/module.zig"),
     @import("engine/agents/module.zig"),
     @import("engine/settings/module.zig"),
+    @import("engine/module/module.zig"),
+    @import("engine/graph/module.zig"),
+    @import("engine/ui/module.zig"),
 };
 
 const c_flags_common = [_][]const u8{
