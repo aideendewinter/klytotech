@@ -17,6 +17,7 @@ const modules = .{
     @import("engine/core/module.zig"),
     @import("engine/ecs/module.zig"),
     @import("engine/rhi/module.zig"),
+    @import("engine/render/module.zig"),
 };
 
 const c_flags_common = [_][]const u8{
