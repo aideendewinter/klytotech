@@ -90,14 +90,19 @@ bool kly_kdl_as_bool(const KlyKdlValue *v, bool dflt) { return v && v->type == K
 int64_t kly_kdl_as_int(const KlyKdlValue *v, int64_t dflt) {
     if (!v) return dflt;
     if (v->type == KLY_KDL_INT) return v->i;
-    if (v->type == KLY_KDL_FLOAT && isfinite(v->f)) return (int64_t)v->f;
+    if (v->type == KLY_KDL_FLOAT && isfinite(v->f)) { /* saturating: out-of-range casts are UB */
+        if (v->f >= 9223372036854775808.0) return INT64_MAX;
+        if (v->f <= -9223372036854775808.0) return INT64_MIN;
+        return (int64_t)v->f;
+    }
     return dflt;
 }
 
 uint64_t kly_kdl_as_uint(const KlyKdlValue *v, uint64_t dflt) {
     if (!v) return dflt;
     if (v->type == KLY_KDL_INT) return (uint64_t)v->i;
-    if (v->type == KLY_KDL_FLOAT && v->f >= 0 && isfinite(v->f)) return (uint64_t)v->f;
+    if (v->type == KLY_KDL_FLOAT && v->f >= 0 && isfinite(v->f))
+        return v->f >= 18446744073709551616.0 ? UINT64_MAX : (uint64_t)v->f; /* saturating */
     return dflt;
 }
 

@@ -206,6 +206,34 @@ KLY_TEST(fs_roundtrip) {
     kly_sb_free(&file);
 }
 
+#if !defined(_WIN32)
+#include <unistd.h>
+/* Removing a tree removes links inside it, never what they point to. */
+KLY_TEST(fs_remove_tree_does_not_follow_links) {
+    KlyStrBuf keep = { 0 }, keep_file = { 0 }, tree = { 0 }, sub = { 0 }, link = { 0 }, link2 = { 0 };
+    kly_path_join(&keep, kly_test_tmpdir(), "rt_keep");
+    kly_path_join(&keep_file, keep.data, "precious.txt");
+    kly_path_join(&tree, kly_test_tmpdir(), "rt_tree");
+    kly_path_join(&sub, tree.data, "sub");
+    kly_path_join(&link, sub.data, "dir_link");
+    kly_path_join(&link2, tree.data, "file_link");
+    KLY_REQUIRE(kly_fs_mkdirs(keep.data) && kly_fs_mkdirs(sub.data));
+    KLY_REQUIRE(kly_fs_write(keep_file.data, "data", 4));
+    KLY_REQUIRE(symlink(keep.data, link.data) == 0);
+    KLY_REQUIRE(symlink(keep_file.data, link2.data) == 0);
+    KLY_EXPECT(kly_fs_remove_tree(tree.data));
+    KLY_EXPECT(!kly_fs_exists(tree.data));
+    KLY_EXPECT(kly_fs_exists(keep_file.data));
+    KLY_EXPECT(kly_fs_remove_tree(keep.data));
+    kly_sb_free(&keep);
+    kly_sb_free(&keep_file);
+    kly_sb_free(&tree);
+    kly_sb_free(&sub);
+    kly_sb_free(&link);
+    kly_sb_free(&link2);
+}
+#endif
+
 /* ---- jobs ---- */
 
 static void sum_chunk(void *ctx, uint32_t b, uint32_t e, uint32_t chunk) {

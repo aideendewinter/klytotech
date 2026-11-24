@@ -20,9 +20,16 @@ CmdBuf *ecs_current_buffer(KlyEcs *ecs) {
     return NULL;
 }
 
-void ecs_set_thread_buffer(KlyEcs *ecs, CmdBuf *b) {
+ThreadBuf ecs_set_thread_buffer(KlyEcs *ecs, CmdBuf *b) {
+    ThreadBuf prev = { tls_ecs, tls_buf };
     tls_ecs = b ? ecs : NULL;
     tls_buf = b;
+    return prev;
+}
+
+void ecs_restore_thread_buffer(ThreadBuf prev) {
+    tls_ecs = prev.ecs;
+    tls_buf = prev.buf;
 }
 
 bool kly_ecs_is_deferred(const KlyEcs *ecs) {

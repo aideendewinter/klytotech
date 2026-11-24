@@ -41,6 +41,7 @@ typedef struct Record {
     uint32_t generation;
     bool alive;
     bool is_target;          /* used as a pair target at some point */
+    bool deleting;           /* ecs_delete_now in progress (cycle guard) */
 } Record;
 
 typedef struct Sparse {
@@ -162,7 +163,15 @@ CmdBuf *ecs_buf_acquire(KlyEcs *ecs);
 void ecs_buf_release(KlyEcs *ecs, CmdBuf *b);
 void ecs_buf_reset(KlyEcs *ecs, CmdBuf *b);
 void ecs_flush_buffers(KlyEcs *ecs, CmdBuf **bufs, uint32_t count);
-void ecs_set_thread_buffer(KlyEcs *ecs, CmdBuf *b);
+/* Points this thread's commands at b and returns what was there before; a
+ * thread waiting on jobs may run another system's batch in between, so
+ * callers restore the previous binding rather than clearing it. */
+typedef struct ThreadBuf {
+    KlyEcs *ecs;
+    CmdBuf *buf;
+} ThreadBuf;
+ThreadBuf ecs_set_thread_buffer(KlyEcs *ecs, CmdBuf *b);
+void ecs_restore_thread_buffer(ThreadBuf prev);
 /* Applies commands queued by observers during an immediate operation. */
 void ecs_flush_pending(KlyEcs *ecs);
 KlyEntity cmd_new(KlyEcs *ecs, CmdBuf *b);

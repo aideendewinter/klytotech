@@ -370,3 +370,29 @@ KLY_TEST(settings_registration_rules) {
     KLY_EXPECT_EQ_INT(kly_settings_category_count(s), 2);
     kly_settings_destroy(s);
 }
+
+/* A change callback may register settings (a mod enabling its options), which
+ * grows the settings table while the change is being dispatched. */
+static int g_late_calls;
+static void register_more(KlySettings *s, const char *key, double old_v, double new_v, void *user) {
+    for (int i = 0; i < 64; ++i) {
+        char k[32];
+        snprintf(k, sizeof k, "mod.option%d", i);
+        kly_settings_register(s, &(KlySettingDesc){ .key = k, .category = "Mod", .type = KLY_SETTING_BOOL });
+    }
+}
+static void count_late(KlySettings *s, const char *key, double old_v, double new_v, void *user) {
+    if (strcmp(key, "game.toggle") == 0) g_late_calls++;
+}
+
+KLY_TEST(settings_callback_may_register_settings) {
+    KlySettings *s = kly_settings_create();
+    kly_settings_register(s, &(KlySettingDesc){ .key = "game.toggle", .category = "Game", .type = KLY_SETTING_BOOL });
+    g_late_calls = 0;
+    kly_settings_on_change(s, "game.", register_more, NULL);
+    kly_settings_on_change(s, "game.", count_late, NULL);
+    KLY_EXPECT(kly_setting_set_bool(s, "game.toggle", true));
+    KLY_EXPECT_EQ_INT(g_late_calls, 1);
+    KLY_EXPECT_EQ_INT(kly_settings_count(s), 65);
+    kly_settings_destroy(s);
+}

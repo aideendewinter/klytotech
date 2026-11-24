@@ -505,3 +505,67 @@ KLY_TEST(agents_rejects_bad_input) {
     kly_log_set_stderr(true);
     sim_free(&s);
 }
+
+/* ---- long durations ---- */
+
+#define TICKER_FIELDS(F) F(uint32_t, updates, KLY_NONE) F(double, last_s, KLY_NONE)
+KLY_COMPONENT(Ticker, TICKER_FIELDS)
+KLY_COMPONENT_IMPL(Ticker, TICKER_FIELDS)
+
+static double g_ticker_sleep = -1;
+
+static void ticker_offline(KlyAgentCtx *c) {
+    Ticker *t = c->state;
+    t->updates++;
+    t->last_s = c->now_s;
+    if (g_ticker_sleep >= 0) kly_agent_sleep(c, g_ticker_sleep);
+}
+
+static KlyEntity ticker_materialize(KlyEcs *ecs, const KlyAgentPlacement *at, const void *state, void *user) {
+    return 0;
+}
+
+static KlyAgents *ticker_agents(KlyRouteGraph *g, uint32_t *type) {
+    KlyAgents *a = kly_agents_create(&(KlyAgentsDesc){ .routes = g, .world_seed = 1, .synchronous = true });
+    *type = kly_agent_type_register(a, &(KlyAgentTypeDesc){ .name = "Ticker", .state_type = KLY_TYPE(Ticker),
+        .offline_update = ticker_offline, .offline_tick = 1.0f, .materialize = ticker_materialize });
+    return a;
+}
+
+/* "Infinite" durations (an impassable edge's cost, sleeping until woken) must
+ * not wrap around when added to times or other costs. */
+KLY_TEST(agents_infinite_durations_do_not_wrap) {
+    KlyRouteGraph *g = make_routes();
+    kly_route_set_edge_cost(g, E_HOME_GATE1, INFINITY);
+    kly_route_set_edge_cost(g, E_GATE1_GATE2, 1e300);
+    KlyRoutePath p = { 0 };
+    KLY_REQUIRE(kly_route_find_path(g, N_HOME, N_MARKET, &p));
+    KLY_EXPECT_EQ_INT(p.edges.len, 1);
+    KLY_EXPECT_EQ_INT(p.edges.data[0], E_HOME_MARKET);
+    KLY_EXPECT_EQ_U64(p.cost_us, 60000000ull);
+    /* Through two "infinite" edges only: reachable, at a huge cost. */
+    kly_route_set_edge_enabled(g, E_HOME_MARKET, false);
+    KLY_REQUIRE(kly_route_find_path(g, N_HOME, N_MARKET, &p));
+    KLY_EXPECT(p.cost_us > 1000000000000000000ull);
+    kly_route_set_edge_enabled(g, E_HOME_MARKET, true);
+    kly_route_path_free(&p);
+
+    uint32_t type;
+    KlyAgents *a = ticker_agents(g, &type);
+    g_ticker_sleep = INFINITY;
+    kly_agents_add(a, type, 5, NULL, N_HOME);
+    for (int i = 0; i < 8; ++i) kly_agents_frame(a, 0.5f);
+    Ticker t = { 0 };
+    KLY_REQUIRE(kly_agents_read_state(a, 5, &t));
+    KLY_EXPECT_EQ_INT(t.updates, 1);
+    KlyAgentInfo info;
+    KLY_REQUIRE(kly_agents_info(a, 5, &info));
+    KLY_EXPECT(info.next_event_s > 1e12);
+    kly_agents_notify(a, 5, 1, 0, 0); /* events still wake it */
+    kly_agents_frame(a, 0.5f);
+    KLY_REQUIRE(kly_agents_read_state(a, 5, &t));
+    KLY_EXPECT_EQ_INT(t.updates, 2);
+    g_ticker_sleep = -1;
+    kly_agents_destroy(a);
+    kly_route_graph_destroy(g);
+}

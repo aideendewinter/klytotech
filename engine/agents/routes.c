@@ -36,8 +36,14 @@ uint32_t kly_route_add_node(KlyRouteGraph *g, uint64_t zone_key, KlyDVec3 pos, u
 
 uint64_t route_seconds_to_us(double s) {
     if (!(s > 0)) return 0;
+    /* Huge and infinite durations ("never") saturate well below the u64
+     * range, so adding them to simulation times can't wrap (llround of an
+     * out-of-range value is unspecified, too). */
+    if (s >= (double)ROUTE_MAX_US / 1e6) return ROUTE_MAX_US;
     return (uint64_t)llround(s * 1e6);
 }
+
+uint64_t route_add_us(uint64_t a, uint64_t b) { return a > UINT64_MAX - 1 - b ? UINT64_MAX - 1 : a + b; }
 
 uint32_t kly_route_add_edge(KlyRouteGraph *g, uint32_t from, uint32_t to, double cost_s, uint32_t flags) {
     KLY_CHECK(from < g->nodes.len && to < g->nodes.len);
@@ -155,7 +161,7 @@ bool route_find_path(KlyRouteGraph *g, uint32_t from, uint32_t to, RouteScratch 
             uint32_t ei = g->adj.data[k];
             const KlyRouteEdge *e = &g->edges.data[ei];
             if (!e->enabled || s->done.data[e->to]) continue;
-            uint64_t nd = it.dist + e->cost_us;
+            uint64_t nd = route_add_us(it.dist, e->cost_us); /* UINT64_MAX means unreached */
             /* Equal distances keep the first predecessor found; nodes pop in
              * (distance, index) order and edges scan in index order, so the
              * choice depends only on the graph. */
