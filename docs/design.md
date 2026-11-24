@@ -544,6 +544,133 @@ Dynamic and skinned meshes use the same indirect path, without merging.
 
 **Portal quality.** *Full* renders the destination with its complete post-process stack. *Reduced* renders at half resolution, skips ambient occlusion, volumetrics, motion blur and depth of field, and reuses the main view's shadow cascades. A per-portal override forces full quality where it matters, such as a story moment.
 
+## Animation and cameras
+
+Animation is one system from the lowest level up. Keyframe clips are the
+building block; animation graphs (state machines and blend trees) and the
+timeline both play clips; cameras are entities driven by the same system plus
+procedural camera behaviours. Anything reflected can be animated.
+
+**Clips and curves (Blender parity).** A clip (`.kanim`, KDL) holds f-curves,
+one per animated channel: a property path (`Arm/Hand:KlyTransform.rot`,
+`bone:Spine.rot`, `morph:smile`, `Light.color`, any reflected field) plus an
+array index, exactly like Blender's data path + index.
+
+- Keyframes: time, value, interpolation (constant, linear, bezier) and the
+  easing family (sine, quad, cubic, quart, quint, expo, circ, back, bounce,
+  elastic, each in/out/in-out), with handle types (free, aligned, vector, auto,
+  auto-clamped).
+- Extrapolation: constant, linear, cyclic, cyclic with offset. Curve modifiers:
+  noise, cycles, generator, stepped, limits.
+- Covered animation kinds: object transforms; armatures (bones, poses, bone
+  constraints including IK, copy/limit location/rotation/scale, damped track,
+  track to, stretch to, child of, follow path); shape keys (blend shapes) with
+  relative keys; drivers (expressions over other properties); material, light,
+  camera and custom properties; visibility; path animation along splines;
+  vertex caches (baked per-vertex animation); flipbook frames (the stroke and
+  image-sequence style of 2D animation). Blender's NLA (actions as strips with
+  blending) maps onto animation-graph layers and timeline tracks.
+- Import: glTF skins, animations and morph targets. Imported clips stay
+  read-only sources; edits live in a non-destructive override layer stored in
+  the project and keyed by the source clip's GUID, so re-importing keeps them.
+  *Make editable* bakes an independent copy.
+
+**Poses and blending.** A rig binds clip channels to a skeleton, morph weights
+and properties once; sampling writes a pose. Poses blend (override, additive),
+with masks per bone or channel. Root motion is extracted from a chosen bone.
+
+**Animation graphs.** State machines with transitions (conditions on
+parameters, exit times, interruption rules), sub-state machines, layers
+(override/additive with masks and weights), and blend trees (1D, 2D simple
+directional, 2D freeform, direct). Parameters (float, int, bool, trigger) are
+set by gameplay. Events fire from clips. Authored with the node graph
+framework (`.kgraph` with the `animation` graph type), compiled to runtime data.
+
+**Timeline.** `.ktimeline` assets with tracks: animation (on a rig, blending
+with or overriding its animation graph), activation, property, audio, camera,
+signal (events into gameplay), and nested timelines. Clips have ease-in/out and
+blend overlaps. A director component plays, pauses, scrubs and loops a
+timeline; cutscenes are timelines.
+
+**Cameras.** Virtual cameras are entities with a priority; a camera brain on
+each view picks the live one and blends between them with authored blend
+curves. Each virtual camera combines a body (fixed, follow/transposer, orbital,
+third person with physics collision avoidance, dolly along a spline track,
+framing), an aim (look at, composer with dead/soft zones, group framing), noise
+profiles, impulses, and confiners. State-driven cameras switch with animation
+graph states; timeline camera tracks override the brain during cutscenes.
+
+**Determinism.** Animation that affects simulation (root motion, events,
+curves that drive gameplay, camera logic read by gameplay) is evaluated in
+simulation ticks on simulation time and is part of the state hash. Pure
+presentation (bone matrices for rendering) may interpolate between ticks.
+
+**Rendering.** Skinning (linear blend, optional dual quaternion) and sparse
+morph targets run in compute and feed the normal mesh path. Animated meshes are
+excluded from static batching and HLOD merging.
+
+**Editor.** Dope sheet, graph editor (curves and handles), timeline editor,
+animation graph editor, pose mode with gizmos and IK handles, auto-key, onion
+skinning, and camera previews with virtual-camera gizmos.
+
+## Character creator
+
+A character creator for stylized characters, embeddable in games (built on
+kgui) and used by designers in the editor. It produces a character asset
+(`.kchar`) that bakes to a skinned mesh with morph targets and materials.
+
+**Bodies are a spectrum.** There are no "male" and "female" bodies.
+
+- Three authored bases (feminine, neutral, masculine) are blend endpoints on a
+  continuous *presentation* axis, not categories.
+- Every other body parameter is independent of presentation and never defaulted
+  from it: height, build, muscle, fat distribution, shoulder, chest, waist and
+  hip widths, limb and torso proportions, posture, age.
+- Neither data nor UI labels bodies by sex or gender; parameters are named for
+  the geometry they change.
+- The creator never infers pronouns or voice from a body; those are separate
+  game-level choices.
+
+**Anatomy is modular and optional.**
+
+- Nudity is off by default, enabled per project and, where the game allows,
+  per player. When it is off, bodies render smooth (or with an underwear layer)
+  and anatomy parts are not loaded.
+- When on, any combination of sex characteristics can be used on any base and
+  any presentation: chest from flat to breasts (continuous size and shape),
+  genitals (none, vulva, penis, with variations), each chosen independently.
+- Anatomy is stylized and consistent with the art style.
+- Anatomy and nudity are only available on adult bodies; the age parameter's
+  adult range gates them.
+
+**Faces.** Shape parameters for every feature (eyes, brows, nose, mouth, ears,
+jaw, cheeks), plus a standard set of expression blend shapes for animation and
+lip sync.
+
+**Skin and hair.**
+
+- Skin tone is continuous across the full human range on a perceptual scale,
+  with undertone (cool, neutral, warm, olive).
+- Skin features: freckles, vitiligo, birthmarks, scars, blush, stretch marks,
+  and body hair density per region (independent of presentation).
+- Hair styles, facial hair and colours (natural and dyed) are available to
+  every body.
+- Stylized skin shading (soft PBR or toon) is designed for readability at every
+  tone.
+
+**Diversity.** Limb differences and prosthetics, a wide age range, and
+accessories such as glasses and hearing aids.
+
+**Clothing** fits any body through shared-topology morph transfer, in layers.
+
+**Content.** Base meshes are generated procedurally from parametric shapes with
+one shared topology and skeleton. That keeps the engine free of external art
+dependencies; artists can replace the bases with their own meshes that follow
+the same topology and skeleton conventions.
+
+Characters are reflected components, so their parameters can be animated (shape
+keys), saved in save games and edited in the inspector.
+
 ## Editor
 
 The editor is the game runtime plus editor-only systems and Dear ImGui panels, in one executable. You open a world, pick an active zone, and the editor loads that zone and its Full neighbours; everything else shows as LOD.
@@ -718,6 +845,9 @@ MyGame/
 | `.kzone` | Text, with optional binary sidecar | Entities and components through the type registry, sorted by stable GUID for clean diffs; tile grid (tile index, rotation, pinned flag); generator seed and version for generated zones |
 | `.ktiles` | Text | Tiles, sockets, compatibility table, layers, constraints, corner rules, weights |
 | `.kterr` | Binary | Height (16-bit), splat weights, holes for one zone column |
+| `.kanim` | Text | Animation clip: f-curves per channel, keyframes, modifiers; or an override layer on an imported clip |
+| `.ktimeline` | Text | Timeline: tracks, clips, bindings |
+| `.kchar` | Text | Character: creator parameters, parts, materials |
 | `.klinks` | Text | Portal pairs and explicit edges between worlds |
 | `.ksave` | Binary | Header with type-registry hashes, global chunk, per-zone delta chunks, agent table |
 | `settings.user` | Text | Graphics and input settings chosen by the player |
@@ -750,7 +880,7 @@ The biggest risks are portal rendering cost, WFC solves that feel slow or hit co
 **Open questions**
 
 - [ ] Cross-platform determinism: is same-platform, same-build enough, or must Windows, Linux and macOS replays match each other?
-- [ ] The animation runtime (skeletons, clips, blend-tree evaluation, IK) is not yet designed.
+- [x] The animation runtime: see *Animation and cameras*.
 - [ ] Should editor extensions run in the editor process (current plan) or in an isolated host like play mode?
 - [ ] Does MoltenVK support the external memory needed to show the play-mode child in the editor viewport, or does macOS fall back to a detached window?
 
