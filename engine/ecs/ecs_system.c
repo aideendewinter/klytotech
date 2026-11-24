@@ -164,18 +164,18 @@ static void run_chunk(RunCtx *rc, uint32_t matched, uint32_t chunk) {
 static void batch_run(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk_index) {
     BatchCtx *bc = ctx;
     /* Buffers were created before the parallel section; no allocation races. */
-    ecs_set_thread_buffer(bc->run->ecs, bc->run->sys->bufs.data[chunk_index]);
+    ThreadBuf prev = ecs_set_thread_buffer(bc->run->ecs, bc->run->sys->bufs.data[chunk_index]);
     for (uint32_t i = begin; i < end; ++i) run_chunk(bc->run, bc->chunks[i].matched, bc->chunks[i].chunk);
-    ecs_set_thread_buffer(bc->run->ecs, NULL);
+    ecs_restore_thread_buffer(prev);
 }
 
 static void run_system(KlyEcs *ecs, System *s, float dt) {
     RunCtx rc = { ecs, s, dt };
     if (!s->query) {
-        ecs_set_thread_buffer(ecs, s->bufs.data[0]);
+        ThreadBuf prev = ecs_set_thread_buffer(ecs, s->bufs.data[0]);
         KlyIter it = { .ecs = ecs, .dt = dt, .ctx = s->desc.ctx };
         s->desc.fn(&it);
-        ecs_set_thread_buffer(ecs, NULL);
+        ecs_restore_thread_buffer(prev);
         return;
     }
     if (s->desc.multi_threaded && ecs->jobs && s->bufs.len > 1) {
@@ -197,13 +197,13 @@ static void run_system(KlyEcs *ecs, System *s, float dt) {
         memcpy(&ecs->chunk_scratch, &chunks, sizeof chunks);
         return;
     }
-    ecs_set_thread_buffer(ecs, s->bufs.data[0]);
+    ThreadBuf prev = ecs_set_thread_buffer(ecs, s->bufs.data[0]);
     KlyIter it = kly_query_iter(ecs, s->query);
     it.dt = dt;
     it.ctx = s->desc.ctx;
     while (kly_query_next(&it))
         if (it.count) s->desc.fn(&it);
-    ecs_set_thread_buffer(ecs, NULL);
+    ecs_restore_thread_buffer(prev);
 }
 
 static void run_system_job(void *arg) {

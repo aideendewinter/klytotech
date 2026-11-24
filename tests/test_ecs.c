@@ -519,3 +519,53 @@ KLY_TEST(ecs_set_from_sparse_value_of_same_component) {
     }
     kly_ecs_destroy(ecs);
 }
+
+/* A system that waits on the job system may run another system's job on its
+ * own thread meanwhile; afterwards its commands must still be deferred. */
+static _Atomic int g_blocker_started, g_blocker_release;
+static void blocker_job(void *arg) {
+    KLY_UNUSED(arg);
+    g_blocker_started = 1;
+    while (!g_blocker_release) kly_thread_yield();
+}
+static void noop_job(void *arg) { KLY_UNUSED(arg); }
+static KlyJobSystem *g_wait_jobs;
+static int g_waiter_deferred = -1;
+static void sys_waits_on_jobs(KlyIter *it) {
+    KlyJobCounter c = { 0 };
+    kly_job_submit(g_wait_jobs, noop_job, NULL, KLY_JOB_HIGH, &c);
+    kly_job_wait(g_wait_jobs, &c);
+    g_waiter_deferred = kly_ecs_is_deferred(it->ecs);
+    for (uint32_t i = 0; i < it->count; ++i) kly_add(it->ecs, it->entities[i], Enemy);
+    g_blocker_release = 1;
+}
+static void sys_nothing(KlyIter *it) { KLY_UNUSED(it); }
+
+KLY_TEST(ecs_system_commands_stay_deferred_across_job_waits) {
+    KlyJobSystem *js = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 1 });
+    g_wait_jobs = js;
+    g_blocker_started = g_blocker_release = 0;
+    g_waiter_deferred = -1;
+    KlyEcs *ecs = make_ecs(js);
+    kly_system_register(ecs, &(KlySystemDesc){ .name = "other", .phase = KLY_PHASE_UPDATE, .fn = sys_nothing,
+                                                .query = { .terms = { { KLY_ID(Vel), KLY_ACCESS_READ } } } });
+    kly_system_register(ecs, &(KlySystemDesc){ .name = "waiter", .phase = KLY_PHASE_UPDATE, .fn = sys_waits_on_jobs,
+                                                .main_thread = true,
+                                                .query = { .terms = { { KLY_ID(Pos), KLY_ACCESS_READ } } } });
+    uint32_t lv[2];
+    kly_ecs_phase_levels(ecs, KLY_PHASE_UPDATE, lv, 2);
+    KLY_REQUIRE(lv[0] == lv[1]); /* same level: "other" is queued as a job */
+    KlyEntity e = kly_entity_new(ecs);
+    kly_set(ecs, e, Pos, { 0, 0 });
+    /* Keep the only worker busy so the waiting system picks up "other". */
+    KlyJobCounter bc = { 0 };
+    kly_job_submit(js, blocker_job, NULL, KLY_JOB_HIGH, &bc);
+    while (!g_blocker_started) kly_thread_yield();
+    kly_ecs_run_phase(ecs, KLY_PHASE_UPDATE, 0.0f);
+    g_blocker_release = 1;
+    kly_job_wait(js, &bc);
+    KLY_EXPECT_EQ_INT(g_waiter_deferred, 1);
+    KLY_EXPECT(kly_has(ecs, e, Enemy));
+    kly_ecs_destroy(ecs);
+    kly_jobs_destroy(js);
+}
