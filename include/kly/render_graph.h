@@ -72,6 +72,7 @@ KlyRgTexture kly_rg_import_texture(KlyRenderGraph *g, const char *name, KlyTextu
                                    const KlyRgTextureDesc *desc, uint32_t initial, uint32_t final);
 KlyRgBuffer kly_rg_import_buffer(KlyRenderGraph *g, const char *name, KlyBuffer buffer,
                                  uint64_t size, uint32_t initial, uint32_t final);
+/* Valid until the next resource is added to the graph: copy what you need. */
 const KlyRgTextureDesc *kly_rg_texture_desc(const KlyRenderGraph *g, KlyRgTexture t);
 
 /* `data` (size bytes) is copied into the graph and handed to `fn`. */

@@ -894,6 +894,9 @@ void kly_render_add_outline(KlyRenderGraph *g, KlyRenderer *r, const KlyRenderVi
                             KlyRgTexture depth, KlyVec4 color) {
     const KlyRgTextureDesc *td = kly_rg_texture_desc(g, target);
     if (!td || !depth.id || !v->zone_count) return;
+    /* Copy: adding graph resources below can move the descriptor. */
+    const uint32_t width = td->width, height = td->height;
+    td = NULL;
     kly_rg_push_scope(g, "outline");
     ZoneDraw *zones = KLY_NEW_ARRAY(ZoneDraw, v->zone_count);
     uint32_t n = 0;
@@ -910,8 +913,8 @@ void kly_render_add_outline(KlyRenderGraph *g, KlyRenderer *r, const KlyRenderVi
     os.view_buf = small_buffer(g, "outline view", sizeof(RenderGpuView));
     KlyRgPass sp = kly_rg_add_pass(g, "setup", KLY_QUEUE_GRAPHICS, exec_outline_setup, &os, sizeof os);
     kly_rg_use_buffer(g, sp, os.view_buf, KLY_RHI_ACCESS_TRANSFER_WRITE);
-    KlyRgTexture mask = kly_rg_texture(g, "mask", &(KlyRgTextureDesc){ .format = KLY_FORMAT_RGBA8_UNORM, .width = td->width,
-                                                                       .height = td->height });
+    KlyRgTexture mask = kly_rg_texture(g, "mask", &(KlyRgTextureDesc){ .format = KLY_FORMAT_RGBA8_UNORM, .width = width,
+                                                                       .height = height });
     size_t size = sizeof(MeshPass) + zones_size(n);
     MeshPass *d = kly_alloc(size);
     memset(d, 0, sizeof *d);
@@ -928,7 +931,7 @@ void kly_render_add_outline(KlyRenderGraph *g, KlyRenderer *r, const KlyRenderVi
     kly_rg_color(g, mp, 0, mask, KLY_LOAD_CLEAR, clear);
     OutlineComposite oc = { r->outline,
                             { .p0 = color.x, .p1 = color.y, .p2 = color.z, .p3 = color.w,
-                              .src_texel = { 1.0f / (float)td->width, 1.0f / (float)td->height } },
+                              .src_texel = { 1.0f / (float)width, 1.0f / (float)height } },
                             mask };
     KlyRgPass cp = kly_rg_add_pass(g, "composite", KLY_QUEUE_GRAPHICS, exec_outline, &oc, sizeof oc);
     kly_rg_use_texture(g, cp, mask, KLY_RHI_ACCESS_SHADER_READ);
