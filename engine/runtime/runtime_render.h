@@ -21,6 +21,8 @@ typedef struct KlyRhi KlyRhi;
 typedef struct KlyRenderer KlyRenderer;
 typedef struct KlyRenderGraph KlyRenderGraph;
 typedef struct KlyTerrain KlyTerrain;
+typedef struct KlyUiRenderer KlyUiRenderer;
+typedef struct KlyUiDraw KlyUiDraw;
 
 typedef struct RtRender RtRender;
 typedef KlySceneBatch RtBatch;     /* cooked zone (or HLOD) geometry and materials */
@@ -101,13 +103,12 @@ typedef struct RtFrame {
     float time_s;                    /* seconds of presentation, animates film grain */
     KlyTerrain *terrain;             /* the camera world's terrain (may be NULL) */
     KlyDVec3 camera_world;           /* camera position in that world, metres */
-    /* The overlay hook (the game UI): the last pass of the frame. Called
-     * with the finished frame's pixels in CPU memory (RGBA8, or BGRA8 when
-     * the renderer draws in the swapchain's format), after every GPU pass
-     * and before the pixels are handed out (offscreen) or presented. A GPU
-     * UI pass can replace it without changing the runtime side. */
-    void (*overlay)(void *user, uint8_t *pixels, uint32_t width, uint32_t height, bool bgra);
-    void *overlay_user;
+    /* The game UI, drawn by the GPU after post-processing (and after the
+     * portal and world-shift composites): called while the frame is built,
+     * it brings the UI's atlas pages up to date in `u` and fills `out` with
+     * the frame's draw data (valid until the frame is built). False: no UI. */
+    bool (*ui)(void *user, KlyUiRenderer *u, KlyUiDraw *out);
+    void *ui_user;
 } RtFrame;
 
 /* Renders into an offscreen RGBA8 target and copies the pixels to rgba. */

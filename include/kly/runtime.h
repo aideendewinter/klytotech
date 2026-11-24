@@ -548,8 +548,9 @@ bool kly_runtime_present(KlyRuntime *rt);
  *             the player's changes are applied at the next frame boundary
  *   frame     kly_runtime_frame: frame boundary (settings), ticks, UI update
  *             (bindings, layout, events) with the frame's dt, then the frame,
- *             whose last pass draws the UI's draw list (the render bridge's
- *             overlay hook). Presentation only: it may vary between runs. */
+ *             whose last pass draws the UI's draw list on the GPU (batched
+ *             quads and MSDF text after post-processing). Presentation
+ *             only: it may vary between runs. */
 
 KlyGuiCtx *kly_runtime_gui(const KlyRuntime *rt);          /* NULL without ui */
 KlyText *kly_runtime_text(const KlyRuntime *rt);           /* NULL: built-in font */
@@ -562,8 +563,8 @@ bool kly_runtime_ui_options_open(const KlyRuntime *rt);
 void kly_runtime_ui_update(KlyRuntime *rt, float dt, uint32_t width, uint32_t height);
 /* The draw list of the last UI update (owned by the UI). */
 const KlyGuiDrawList *kly_runtime_ui_draw_list(const KlyRuntime *rt);
-/* Composites the last draw list over RGBA8 (or BGRA8) pixels: the
- * reference rasteriser the frame's UI pass uses. */
+/* Composites the last draw list over RGBA8 (or BGRA8) pixels on the CPU:
+ * the reference the frame's GPU UI pass is tested against. */
 void kly_runtime_ui_composite(const KlyRuntime *rt, uint8_t *pixels, uint32_t width, uint32_t height, bool bgra);
 
 /* ---- player executable ---------------------------------------------------------- */

@@ -8,14 +8,18 @@
  * input the UI leaves to the game and the settings the player changes, which
  * apply at frame boundaries.
  *
- * Drawing. The frame's draw list is composited over the finished frame by
- * the render bridge's overlay hook (RtFrame.overlay), the last pass, with
- * the reference rasteriser below: rounded solid quads with borders and MSDF
- * glyphs shaded with kly_text_sdf_coverage, exactly what the glyph shader
- * computes. Textured image quads need GPU textures and are skipped here. */
+ * Drawing. The frame's draw list becomes GPU draw data (kly/render_ui.h)
+ * through RtFrame.ui: the renderer draws it after post-processing as
+ * batched quads with MSDF text, uploading the atlas pages' dirty
+ * rectangles. The CPU rasteriser at the end (kly_runtime_ui_composite) is
+ * the reference the GPU pass is tested against: rounded solid quads with
+ * borders and MSDF glyphs shaded with kly_text_sdf_coverage, exactly what
+ * the glyph shader computes. Image quads are GPU only (bindless textures);
+ * the reference skips them. */
 #include "runtime_internal.h"
 
 #include "kly/kgui.h"
+#include "kly/render_ui.h"
 #include "kly/text.h"
 
 #include <math.h>
@@ -39,6 +43,9 @@ struct RtUi {
     KlyVec(const char *) enum_names;
     const KlyGuiDrawList *dl; /* of the last update */
     uint64_t updates;
+    /* GPU draw data of the last rt_ui_draw */
+    KlyVec(KlyUiQuad) gpu_quads;
+    KlyVec(KlyUiBatch) gpu_batches;
 };
 
 /* The default look of the generated options screen; the project's own
@@ -146,6 +153,8 @@ void rt_ui_destroy(RtUi *ui) {
     kly_vec_free(&ui->pending);
     kly_vec_free(&ui->descs);
     kly_vec_free(&ui->enum_names);
+    kly_vec_free(&ui->gpu_quads);
+    kly_vec_free(&ui->gpu_batches);
     kly_gui_destroy(ui->gui);
     kly_gui_strings_destroy(ui->strings);
     kly_ecs_destroy(ui->ecs);
@@ -424,7 +433,48 @@ void kly_runtime_ui_composite(const KlyRuntime *rt, uint8_t *pixels, uint32_t wi
     }
 }
 
-/* RtFrame.overlay: the last pass of every frame. */
-void rt_ui_overlay(void *user, uint8_t *pixels, uint32_t width, uint32_t height, bool bgra) {
-    kly_runtime_ui_composite(user, pixels, width, height, bgra);
+/* ---- the GPU pass's data ---- */
+
+/* RtFrame.ui: atlas pages (whole when new to the renderer, then their dirty
+ * rectangles) and the draw list as KlyUiQuad / KlyUiBatch arrays, glyph
+ * ranges computed as the reference does. */
+bool rt_ui_draw(void *user, KlyUiRenderer *u, KlyUiDraw *out) {
+    const KlyRuntime *rt = user;
+    RtUi *ui = rt->ui;
+    if (!ui || !ui->dl || !u) return false;
+    if (ui->text) {
+        for (uint32_t i = 0, n = kly_text_atlas_page_count(ui->text); i < n; ++i) {
+            KlyTextAtlasPage pg;
+            if (!kly_text_atlas_page(ui->text, i, &pg)) continue;
+            KlyRect dirty = { (int32_t)pg.dirty_x0, (int32_t)pg.dirty_y0, pg.dirty_x1 - pg.dirty_x0, pg.dirty_y1 - pg.dirty_y0 };
+            if (pg.dirty_x1 <= pg.dirty_x0 || pg.dirty_y1 <= pg.dirty_y0) dirty = (KlyRect){ 0 };
+            if (kly_ui_page_update(u, i, pg.width, pg.height, pg.texels, dirty)) kly_text_atlas_clean(ui->text, i);
+        }
+    }
+    kly_vec_clear(&ui->gpu_quads);
+    kly_vec_clear(&ui->gpu_batches);
+    const KlyGuiDrawList *dl = ui->dl;
+    kly_vec_foreach(const KlyGuiBatch, b, &dl->batches) {
+        KlyUiBatch gb = { .surface = b->surface, .clip = { b->clip.x, b->clip.y, b->clip.w, b->clip.h },
+                          .first = ui->gpu_quads.len };
+        for (uint32_t i = b->first; i < b->first + b->count && i < dl->quads.len; ++i) {
+            const KlyGuiQuad *q = &dl->quads.data[i];
+            KlyUiQuad o = { q->x0, q->y0, q->x1, q->y1, q->u0, q->v0, q->u1, q->v1, q->color, q->border_color,
+                            q->radius, q->border, KLY_UI_SOLID, KLY_BINDLESS_NONE, 0, 0 };
+            if (q->flags & KLY_GUI_QUAD_GLYPH) {
+                bool atlas = ui->text && b->texture >= KLY_TEXT_TEXTURE_BASE;
+                o.flags = atlas ? KLY_UI_GLYPH : KLY_UI_GLYPH_CELL;
+                o.texture = atlas ? KLY_UI_PAGE(b->texture - KLY_TEXT_TEXTURE_BASE) : KLY_BINDLESS_NONE;
+                o.px_range = atlas ? kly_text_screen_px_range(ui->text, q->y1 - q->y0 > 0 ? q->y1 - q->y0 : 1) : 0;
+            } else if ((q->flags & KLY_GUI_QUAD_TEXTURED) && !(q->flags & KLY_GUI_QUAD_SOLID)) {
+                o.flags = KLY_UI_IMAGE; /* the image's renderer texture is its bindless index */
+                o.texture = b->texture;
+            }
+            kly_vec_push(&ui->gpu_quads, o);
+        }
+        gb.count = ui->gpu_quads.len - gb.first;
+        if (gb.count) kly_vec_push(&ui->gpu_batches, gb);
+    }
+    *out = (KlyUiDraw){ ui->gpu_quads.data, ui->gpu_quads.len, ui->gpu_batches.data, ui->gpu_batches.len };
+    return true;
 }

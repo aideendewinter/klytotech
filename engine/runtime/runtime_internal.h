@@ -301,7 +301,8 @@ RtUi *rt_ui_create(KlyRuntime *rt, const KlyRuntimeFont *fonts, uint32_t font_co
 void rt_ui_destroy(RtUi *ui);
 bool rt_ui_event(RtUi *ui, const KlyEvent *ev);   /* true: consumed by the UI */
 void rt_ui_apply_settings(RtUi *ui);
-void rt_ui_overlay(void *user, uint8_t *pixels, uint32_t width, uint32_t height, bool bgra);
+/* RtFrame.ui: the last UI update's draw list as GPU draw data. */
+bool rt_ui_draw(void *user, KlyUiRenderer *u, KlyUiDraw *out);
 
 /* runtime_save.c */
 void rt_save_init(KlyRuntime *rt);
