@@ -32,6 +32,7 @@
 #include "kly/shift_fx.h"
 #include "kly/shift_render.h"
 #include "kly/stream.h"
+#include "kly/text.h"
 #include "kly/thread.h"
 #include "kly/tilebuild.h"
 #include "kly/tiles.h"
