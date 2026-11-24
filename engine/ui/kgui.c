@@ -1089,3 +1089,16 @@ void kly_gui_register_custom(KlyGuiCtx *ctx, const char *name, const KlyGuiCusto
         }
     kly_vec_push(&ctx->customs, (CustomEntry){ iname, *type });
 }
+
+void kly_gui_remove_module(KlyGuiCtx *ctx, uint32_t module) {
+    if (!module) return;
+    for (uint32_t i = 0; i < ctx->customs.len;) {
+        if (ctx->customs.data[i].type.module == module) kly_vec_remove_at(&ctx->customs, i);
+        else ++i;
+    }
+    /* Custom nodes change size when their measure callback goes away. */
+    for (uint32_t i = 1; i < ctx->nodes.len; ++i) {
+        NodeRt *n = &ctx->nodes.data[i];
+        if (n->e && n->kind == KLY_GUI_CUSTOM) gui_mark_layout(ctx, n);
+    }
+}

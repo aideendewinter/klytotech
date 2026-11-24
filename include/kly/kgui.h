@@ -441,8 +441,13 @@ typedef struct KlyGuiCustomType {
     /* Appends quads with kly_gui_draw_quad; rect is the absolute content box. */
     void (*draw)(void *user, KlyGuiCtx *ctx, KlyEntity node, KlyGuiRect rect, KlyGuiDrawList *dl);
     void *user;
+    uint32_t module;   /* owning game module (KlyModuleCtx.module_id), 0 = engine */
 } KlyGuiCustomType;
+/* Registers or replaces a custom type. Nodes of an unregistered type measure
+ * as empty and draw nothing. */
 void kly_gui_register_custom(KlyGuiCtx *ctx, const char *name, const KlyGuiCustomType *type);
+/* Drops every callback a game module registered (call before unloading it). */
+void kly_gui_remove_module(KlyGuiCtx *ctx, uint32_t module);
 
 /* ---- style sheets (.kstyle) ----------------------------------------------------------
  *

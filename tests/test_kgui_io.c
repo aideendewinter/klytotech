@@ -764,7 +764,7 @@ static void mm_draw(void *user, KlyGuiCtx *ctx, KlyEntity node, KlyGuiRect rect,
 KLY_TEST(kgui_custom_nodes) {
     Fixture f = fx_make();
     float seen_aw = 0;
-    kly_gui_register_custom(f.ui, "minimap", &(KlyGuiCustomType){ mm_measure, mm_draw, &seen_aw });
+    kly_gui_register_custom(f.ui, "minimap", &(KlyGuiCustomType){ mm_measure, mm_draw, &seen_aw, .module = 5 });
     KlyEntity r = kui(&f, "box align-items=\"start\" padding=10 { custom type=\"minimap\" id=\"m\" padding=1 }");
     KLY_REQUIRE(r);
     kly_gui_update(f.ui, 0);
@@ -776,5 +776,13 @@ KLY_TEST(kgui_custom_nodes) {
     KLY_REQUIRE(dl->quads.len == 1);
     KLY_EXPECT_NEAR(dl->quads.data[0].x0, 11, 0);
     KLY_EXPECT_EQ_INT(dl->batches.data[0].texture, 99);
+    /* Unloading the owning module drops its callbacks. */
+    kly_gui_remove_module(f.ui, 4);
+    kly_gui_update(f.ui, 0);
+    KLY_EXPECT_NEAR(kly_gui_rect(f.ui, by_id(&f, r, "m")).w, 32, 0);
+    kly_gui_remove_module(f.ui, 5);
+    kly_gui_update(f.ui, 0);
+    KLY_EXPECT_NEAR(kly_gui_rect(f.ui, by_id(&f, r, "m")).w, 2, 0); /* padding only */
+    KLY_EXPECT_EQ_INT(kly_gui_draw(f.ui)->quads.len, 0);
     fx_free(&f);
 }
