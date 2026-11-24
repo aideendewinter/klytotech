@@ -119,6 +119,7 @@ struct KlySwapchain {
     VkSemaphore present[SC_MAX_IMAGES];
     uint32_t current;
     uint32_t acquire_slot;
+    VkPresentModeKHR present_mode;
     bool acquired, submitted;
 };
 
@@ -182,19 +183,36 @@ static bool build(KlySwapchain *sc, uint32_t width, uint32_t height) {
         .clipped = VK_TRUE,
         .oldSwapchain = old,
     };
-    if (vkCreateSwapchainKHR(rhi->device, &ci, NULL, &sc->swapchain) != VK_SUCCESS) return false;
+    /* Everything is built on the side, so a failure leaves the swapchain as
+     * it was (images, format, size; a retired old swapchain only reports
+     * out of date on acquire, and the next resize tries again). */
+    VkSwapchainKHR fresh = VK_NULL_HANDLE;
+    if (vkCreateSwapchainKHR(rhi->device, &ci, NULL, &fresh) != VK_SUCCESS) {
+        kly_log_warn("rhi: swapchain rebuild (%ux%u) failed; keeping the previous one", ext.width, ext.height);
+        return false;
+    }
+    uint32_t image_count = 0;
+    VkImage images[SC_MAX_IMAGES];
+    vkGetSwapchainImagesKHR(rhi->device, fresh, &image_count, NULL);
+    image_count = KLY_MIN(image_count, SC_MAX_IMAGES);
+    if (!image_count || vkGetSwapchainImagesKHR(rhi->device, fresh, &image_count, images) < 0) {
+        vkDestroySwapchainKHR(rhi->device, fresh, NULL);
+        kly_log_warn("rhi: swapchain rebuild returned no images; keeping the previous one");
+        return false;
+    }
     if (old) {
         vkDeviceWaitIdle(rhi->device);
         destroy_images(sc);
         vkDestroySwapchainKHR(rhi->device, old, NULL);
     }
+    sc->swapchain = fresh;
+    sc->present_mode = mode;
     sc->vk_format = chosen.format;
     sc->format = vk_format_from_vk(chosen.format);
     sc->width = ext.width;
     sc->height = ext.height;
-    vkGetSwapchainImagesKHR(rhi->device, sc->swapchain, &sc->image_count, NULL);
-    sc->image_count = KLY_MIN(sc->image_count, SC_MAX_IMAGES);
-    vkGetSwapchainImagesKHR(rhi->device, sc->swapchain, &sc->image_count, sc->images);
+    sc->image_count = image_count;
+    memcpy(sc->images, images, sizeof(VkImage) * image_count);
     KlyTextureDesc td = {
         .type = KLY_TEXTURE_2D,
         .format = sc->format,
@@ -249,6 +267,17 @@ bool kly_rhi_swapchain_resize(KlyRhi *rhi, KlySwapchain *sc, uint32_t width, uin
     (void)rhi;
     return build(sc, width, height);
 }
+
+bool kly_rhi_swapchain_set_vsync(KlyRhi *rhi, KlySwapchain *sc, bool vsync) {
+    (void)rhi;
+    if (sc->desc.vsync == vsync) return true;
+    sc->desc.vsync = vsync;
+    if (build(sc, sc->width, sc->height)) return true;
+    sc->desc.vsync = !vsync; /* the old swapchain (and mode) is still in place */
+    return false;
+}
+
+bool kly_rhi_swapchain_vsync(const KlySwapchain *sc) { return sc->present_mode == VK_PRESENT_MODE_FIFO_KHR; }
 
 KlyFormat kly_rhi_swapchain_format(const KlySwapchain *sc) { return sc->format; }
 

@@ -142,8 +142,9 @@ KlySyncPoint kly_rhi_submit(KlyRhi *rhi, const KlySubmitDesc *d) {
     if (!d || d->cmd_count == 0) return (KlySyncPoint){ 0, 0 };
     KlyQueue queue = d->cmds[0]->queue;
     uint32_t phys = d->cmds[0]->phys;
-    VkCommandBufferSubmitInfo cbs[16];
-    KLY_CHECK(d->cmd_count <= KLY_ARRAY_COUNT(cbs));
+    VkCommandBufferSubmitInfo cbs_local[16];
+    VkCommandBufferSubmitInfo *cbs = d->cmd_count <= KLY_ARRAY_COUNT(cbs_local) ? cbs_local
+                                                                               : KLY_NEW_ARRAY(VkCommandBufferSubmitInfo, d->cmd_count);
     for (uint32_t i = 0; i < d->cmd_count; i++) {
         KlyCmd *c = d->cmds[i];
         KLY_CHECK(c->state == VK_CMD_RECORDING && c->phys == phys);
@@ -152,16 +153,23 @@ KlySyncPoint kly_rhi_submit(KlyRhi *rhi, const KlySubmitDesc *d) {
         VK_CHECK(vkEndCommandBuffer(c->cb));
         cbs[i] = (VkCommandBufferSubmitInfo){ .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = c->cb };
     }
-    VkSemaphoreSubmitInfo waits[8], signals[2];
+    /* Timeline values are monotonic, so any number of waits collapses to the
+     * largest value per physical queue (plus the swapchain's semaphore). */
+    VkSemaphoreSubmitInfo waits[VK_MAX_PHYS_QUEUES + 1], signals[2];
+    uint64_t wait_value[VK_MAX_PHYS_QUEUES] = { 0 };
     uint32_t nw = 0, ns = 0;
-    for (uint32_t i = 0; i < d->wait_count && nw < 7; i++) {
+    for (uint32_t i = 0; i < d->wait_count; i++) {
         KlySyncPoint w = d->waits[i];
         uint32_t wq = vk_phys_queue(rhi, (KlyQueue)w.queue);
         if (w.value == 0 || wq == phys) continue; /* same queue: submission order suffices */
+        wait_value[wq] = KLY_MAX(wait_value[wq], w.value);
+    }
+    for (uint32_t q = 0; q < VK_MAX_PHYS_QUEUES; q++) {
+        if (!wait_value[q]) continue;
         waits[nw++] = (VkSemaphoreSubmitInfo){
             .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
-            .semaphore = rhi->queues[wq].timeline,
-            .value = w.value,
+            .semaphore = rhi->queues[q].timeline,
+            .value = wait_value[q],
             .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
         };
     }
@@ -189,6 +197,7 @@ KlySyncPoint kly_rhi_submit(KlyRhi *rhi, const KlySubmitDesc *d) {
     };
     VK_CHECK(vkQueueSubmit2(q->queue, 1, &si, VK_NULL_HANDLE));
     kly_mutex_unlock(&q->lock);
+    if (cbs != cbs_local) kly_free(cbs);
     kly_mutex_lock(&rhi->cmd_lock);
     for (uint32_t i = 0; i < d->cmd_count; i++) {
         d->cmds[i]->state = VK_CMD_SUBMITTED;
@@ -236,6 +245,21 @@ static void external_transfer(KlyCmd *cmd, KlyTexture tex, uint32_t access, bool
 void kly_cmd_external_release(KlyCmd *cmd, KlyTexture t, uint32_t before) { external_transfer(cmd, t, before, true); }
 void kly_cmd_external_acquire(KlyCmd *cmd, KlyTexture t, uint32_t after) { external_transfer(cmd, t, after, false); }
 
+static void flush_barriers(KlyCmd *cmd, const VkImageMemoryBarrier2 *img, uint32_t ni, const VkBufferMemoryBarrier2 *buf,
+                           uint32_t nb, const VkMemoryBarrier2 *mem, uint32_t nm) {
+    if (ni + nb + nm == 0) return;
+    VkDependencyInfo di = {
+        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+        .memoryBarrierCount = nm,
+        .pMemoryBarriers = mem,
+        .bufferMemoryBarrierCount = nb,
+        .pBufferMemoryBarriers = buf,
+        .imageMemoryBarrierCount = ni,
+        .pImageMemoryBarriers = img,
+    };
+    vkCmdPipelineBarrier2(cmd->cb, &di);
+}
+
 void vk_cmd_barriers_layouts(KlyCmd *cmd, const KlyBarrier *bs, const KlyLayout *old_layouts,
                              const KlyLayout *new_layouts, uint32_t count) {
     KlyRhi *rhi = cmd->rhi;
@@ -260,10 +284,14 @@ void vk_cmd_barriers_layouts(KlyCmd *cmd, const KlyBarrier *bs, const KlyLayout 
         ds &= qmask;
         sa = stage_access_mask(ss, sa);
         da = stage_access_mask(ds, da);
+        /* full arrays are flushed, so any number of barriers can be recorded */
+        if (ni == KLY_ARRAY_COUNT(img) || nb == KLY_ARRAY_COUNT(buf) || nm == KLY_ARRAY_COUNT(mem)) {
+            flush_barriers(cmd, img, ni, buf, nb, mem, nm);
+            ni = nb = nm = 0;
+        }
         if (b->texture.id) {
             VkTextureRes *t = vk_texture(rhi, b->texture);
             if (!t) continue;
-            if (ni == KLY_ARRAY_COUNT(img)) break;
             img[ni++] = (VkImageMemoryBarrier2){
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                 .srcStageMask = ss,
@@ -277,11 +305,12 @@ void vk_cmd_barriers_layouts(KlyCmd *cmd, const KlyBarrier *bs, const KlyLayout 
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = t->image,
-                .subresourceRange = { t->aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS },
+                .subresourceRange = { t->aspect, b->base_mip, b->mip_count ? b->mip_count : VK_REMAINING_MIP_LEVELS,
+                                      b->base_layer, b->layer_count ? b->layer_count : VK_REMAINING_ARRAY_LAYERS },
             };
         } else if (b->buffer.id) {
             VkBufferRes *r = vk_buffer(rhi, b->buffer);
-            if (!r || nb == KLY_ARRAY_COUNT(buf)) continue;
+            if (!r) continue;
             buf[nb++] = (VkBufferMemoryBarrier2){
                 .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
                 .srcStageMask = ss,
@@ -294,7 +323,7 @@ void vk_cmd_barriers_layouts(KlyCmd *cmd, const KlyBarrier *bs, const KlyLayout 
                 .offset = 0,
                 .size = VK_WHOLE_SIZE,
             };
-        } else if (nm < KLY_ARRAY_COUNT(mem)) {
+        } else {
             mem[nm++] = (VkMemoryBarrier2){
                 .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
                 .srcStageMask = ss,
@@ -304,17 +333,7 @@ void vk_cmd_barriers_layouts(KlyCmd *cmd, const KlyBarrier *bs, const KlyLayout 
             };
         }
     }
-    if (ni + nb + nm == 0) return;
-    VkDependencyInfo di = {
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .memoryBarrierCount = nm,
-        .pMemoryBarriers = mem,
-        .bufferMemoryBarrierCount = nb,
-        .pBufferMemoryBarriers = buf,
-        .imageMemoryBarrierCount = ni,
-        .pImageMemoryBarriers = img,
-    };
-    vkCmdPipelineBarrier2(cmd->cb, &di);
+    flush_barriers(cmd, img, ni, buf, nb, mem, nm);
 }
 
 static VkAttachmentLoadOp load_op(KlyLoadOp l) {
@@ -600,6 +619,19 @@ static void now_end(KlyRhi *rhi, KlyCmd *cmd) {
     kly_rhi_sync_wait(rhi, p);
 }
 
+/* Barrier over (mips, layer) of a texture; a texture that was never
+ * written gets the whole range instead (see the blocking uploads). */
+static KlyBarrier sub_range(VkTextureRes *t, KlyTexture tex, uint32_t mip, uint32_t mips, uint32_t layer) {
+    KlyBarrier b = { .texture = tex };
+    if (t->written) return b;
+    t->written = true;
+    b.base_mip = mip;
+    b.mip_count = mips;
+    b.base_layer = t->desc.type == KLY_TEXTURE_3D ? 0 : layer;
+    b.layer_count = 1;
+    return b;
+}
+
 bool kly_rhi_upload_buffer_now(KlyRhi *rhi, KlyBuffer dst, uint64_t offset, const void *data, uint64_t size) {
     VkBufferRes *r = vk_buffer(rhi, dst);
     if (!r || offset + size > r->size) return false;
@@ -641,10 +673,17 @@ bool kly_rhi_upload_texture_now(KlyRhi *rhi, KlyTexture dst, uint32_t mip, uint3
     if (!tmp.id) return false;
     memcpy(kly_rhi_buffer_map(rhi, tmp), data, need);
     KlyCmd *cmd = now_begin(rhi);
-    KlyBarrier b = { .texture = dst, .after = KLY_RHI_ACCESS_TRANSFER_WRITE, .discard = true };
+    /* Only this subresource is replaced; the first upload brings the rest
+     * of a fresh texture into final_access too, so it is never sampled in
+     * an undefined layout. */
+    KlyBarrier b = sub_range(t, dst, mip, 1, layer);
+    b.after = KLY_RHI_ACCESS_TRANSFER_WRITE;
+    b.discard = true;
     kly_cmd_barriers(cmd, &b, 1);
     kly_cmd_copy_buffer_to_texture(cmd, tmp, 0, dst, mip, layer);
-    b = (KlyBarrier){ .texture = dst, .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = final_access };
+    b.before = KLY_RHI_ACCESS_TRANSFER_WRITE;
+    b.after = final_access;
+    b.discard = false;
     kly_cmd_barriers(cmd, &b, 1);
     now_end(rhi, cmd);
     kly_rhi_buffer_destroy(rhi, tmp);
@@ -668,10 +707,14 @@ bool kly_rhi_upload_texture_mips_now(KlyRhi *rhi, KlyTexture dst, const void *co
     for (uint32_t m = 0; m < count; m++)
         memcpy(map + offsets[m], data[m], kly_format_mip_bytes(t->desc.format, t->desc.width, t->desc.height, m));
     KlyCmd *cmd = now_begin(rhi);
-    KlyBarrier b = { .texture = dst, .after = KLY_RHI_ACCESS_TRANSFER_WRITE, .discard = true };
+    KlyBarrier b = sub_range(t, dst, 0, count, 0);
+    b.after = KLY_RHI_ACCESS_TRANSFER_WRITE;
+    b.discard = true;
     kly_cmd_barriers(cmd, &b, 1);
     for (uint32_t m = 0; m < count; m++) kly_cmd_copy_buffer_to_texture(cmd, tmp, offsets[m], dst, m, 0);
-    b = (KlyBarrier){ .texture = dst, .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = final_access };
+    b.before = KLY_RHI_ACCESS_TRANSFER_WRITE;
+    b.after = final_access;
+    b.discard = false;
     kly_cmd_barriers(cmd, &b, 1);
     now_end(rhi, cmd);
     kly_rhi_buffer_destroy(rhi, tmp);
