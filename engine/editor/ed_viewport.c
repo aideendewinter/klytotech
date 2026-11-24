@@ -295,7 +295,7 @@ static const char *face_name(uint32_t f) {
     return f < 6 ? n[f] : "?";
 }
 
-static void blocked_tooltip(KlyEditor *ed) {
+static void blocked_text(KlyEditor *ed) {
     char faces[32] = "";
     for (uint32_t f = 0; f < 6; f++) {
         if (!(ed->vp.blocked_faces & (1u << f))) continue;
@@ -309,6 +309,10 @@ static void blocked_tooltip(KlyEditor *ed) {
              "Objects are saved in the active zone, so they must stay inside it: make the neighbouring zone "
              "active to place this further.",
              faces, id, (double)kly_world_zone_overlap(ed->zones.world, ed->zones.active, KLY_FACE_POS_X));
+}
+
+static void blocked_tooltip(KlyEditor *ed) {
+    blocked_text(ed);
     igSetTooltip("%s", ed->tooltip);
 }
 
@@ -436,6 +440,7 @@ static void drag_update(KlyEditor *ed, KlyVec3 ro, KlyVec3 rd, ImVec2 mouse_delt
 static void drag_end(KlyEditor *ed) {
     EdViewport *vp = &ed->vp;
     vp->dragging = false;
+    vp->drag_scripted = false;
     vp->drag_axis = -1;
     static const char *labels[] = { "Move", "Rotate", "Scale" };
     if (kly_undo_commit(ed->undo, ed->selected, KLY_ID(KlyTransform), labels[vp->gizmo]))
@@ -570,6 +575,7 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     ImDrawList_PushClipRect(dl, pos, ed_v2(pos.x + vp->w, pos.y + vp->h), true);
     overlays(ed, dl);
     ImDrawList_PopClipRect(dl);
+    if (vp->blocked_faces && vp->dragging) blocked_tooltip(ed);
 
     /* Snapping toolbar, top-left of the viewport. */
     igSetCursorScreenPos(ed_v2(pos.x + 8, pos.y + 8));
@@ -598,7 +604,7 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     ed_ext_viewport_tools(ed);
 
     /* Input. */
-    if (!vp->hovered && !vp->dragging) return;
+    if ((!vp->hovered && !vp->dragging) || vp->drag_scripted) return;
     ImGuiIO *io = igGetIO_Nil();
     camera_input(ed, io->DeltaTime);
     ImVec2 mouse = igGetMousePos();
@@ -611,7 +617,6 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     if (vp->dragging) {
         if (igIsMouseDown_Nil(0)) {
             drag_update(ed, ro, rd, io->MouseDelta);
-            if (vp->blocked_faces) blocked_tooltip(ed);
         } else {
             drag_end(ed);
         }
@@ -648,10 +653,9 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     }
 }
 
-/* Test hook: drives a gizmo drag along an axis by a world distance, through
+/* Automation: drives a gizmo drag along an axis by a world distance, through
  * the same code path as the mouse (begin / update / end). */
-void ed_viewport_test_drag(KlyEditor *ed, int axis, float distance, bool end);
-void ed_viewport_test_drag(KlyEditor *ed, int axis, float distance, bool end) {
+void kly_editor_drag_selected(KlyEditor *ed, int axis, float distance, bool end) {
     const KlyTransform *t = kly_get(ed->ecs, ed->selected, KlyTransform);
     if (!t) return;
     KlyVec3 p = t->pos;
@@ -661,10 +665,12 @@ void ed_viewport_test_drag(KlyEditor *ed, int axis, float distance, bool end) {
         KlyVec3 rd = kly_v3_norm(kly_v3_sub(p, ro));
         ed->vp.gizmo = ED_GIZMO_MOVE;
         drag_begin(ed, axis, ro, rd);
+        ed->vp.drag_scripted = true;
     }
     KlyVec3 target = kly_v3_add(ed->vp.drag_grab, kly_v3_scale(axis_dir(axis), distance));
     KlyVec3 rd = kly_v3_norm(kly_v3_sub(target, ro));
     drag_update(ed, ro, rd, ed_v2(0, 0));
+    if (ed->vp.blocked_faces) blocked_text(ed);
     if (end) drag_end(ed);
 }
 

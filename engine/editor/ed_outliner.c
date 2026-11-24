@@ -143,7 +143,11 @@ void ed_outliner_panel(KlyEditor *ed, void *user) {
             const char *dn = kly_world_zone_display_name(rw, r->key);
             snprintf(hdr, sizeof hdr, KUI_ICON_LOCK "  %s (%s)##other%llu", dn && dn[0] ? dn : zid, zid, (unsigned long long)r->key);
             igSetNextItemOpen(false, ImGuiCond_Once);
-            if (igCollapsingHeader_TreeNodeFlags(hdr, 0)) draw_tree(ed, &o, true);
+            bool hopen = igCollapsingHeader_TreeNodeFlags(hdr, 0);
+            char an[64];
+            snprintf(an, sizeof an, "outliner.zone.%s", zid);
+            ed_kui_anchor(an);
+            if (hopen) draw_tree(ed, &o, true);
         }
         kly_vec_free(&o.nodes);
     }

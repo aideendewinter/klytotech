@@ -210,6 +210,7 @@ typedef struct EdViewport {
     bool hovered;
     /* drag state */
     bool dragging;
+    bool drag_scripted;    /* kly_editor_drag_selected: not driven by the mouse */
     int drag_axis;         /* 0..2, -1 = free */
     KlyVec3 drag_start_pos;
     KlyVec3 drag_grab;     /* world point grabbed on the axis */

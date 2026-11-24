@@ -360,7 +360,7 @@ static void toolbar(KlyEditor *ed, float y, float w, float h) {
     char id[KLY_ZONE_ID_MAX], label[200];
     kly_zone_id_format(ed->zones.anchor, id, sizeof id);
     const char *dn = !ed->zones.implicit && w0 ? kly_world_zone_display_name(w0, ed->zones.active) : NULL;
-    snprintf(label, sizeof label, "%s (%s)##crumbzone", dn && dn[0] ? dn : (ed->zones.implicit ? "Empty cell" : id), id);
+    snprintf(label, sizeof label, "%s (%s)##crumbzone", dn && dn[0] ? dn : (ed->zones.implicit ? "Empty cell" : "Unnamed zone"), id);
     igPushStyleColor_U32(ImGuiCol_Text, theme_u32(ed, ED_COL_ACCENT));
     if (ed->font_bold) igPushFont(ed->font_bold, 0.0f);
     if (igButton(label, ed_v2(0, 0))) igOpenPopup_Str("crumb_zone", 0);
@@ -499,22 +499,21 @@ static void build_default_layout(KlyEditor *ed, ImGuiID dock, float w, float h) 
     igDockBuilderRemoveNode(dock);
     igDockBuilderAddNode(dock, ImGuiDockNodeFlags_DockSpace);
     igDockBuilderSetNodeSize(dock, ed_v2(w, h));
-    ImGuiID left, center, right, bottom, left_bottom, right_bottom;
+    ImGuiID left, center, right, bottom, left_bottom;
     igDockBuilderSplitNode(dock, ImGuiDir_Left, 0.2f, &left, &center);
     igDockBuilderSplitNode(center, ImGuiDir_Right, 0.27f, &right, &center);
     igDockBuilderSplitNode(center, ImGuiDir_Down, 0.3f, &bottom, &center);
     igDockBuilderSplitNode(left, ImGuiDir_Down, 0.5f, &left_bottom, &left);
-    igDockBuilderSplitNode(right, ImGuiDir_Down, 0.35f, &right_bottom, &right);
     igDockBuilderDockWindow("Viewport", center);
     igDockBuilderDockWindow("Graph", center);
     igDockBuilderDockWindow("Outliner", left);
+    igDockBuilderDockWindow("Zone Settings", left_bottom);
     igDockBuilderDockWindow("Zone Map", left_bottom);
     igDockBuilderDockWindow("Inspector", right);
-    igDockBuilderDockWindow("Zone Settings", right_bottom);
-    igDockBuilderDockWindow("Build", bottom);
     igDockBuilderDockWindow("Console", bottom);
     igDockBuilderDockWindow("Play", bottom);
     igDockBuilderDockWindow("Extensions", bottom);
+    igDockBuilderDockWindow("Build", bottom);
     kly_vec_foreach(EdPanel, p, &ed->panels) if (p->owner) igDockBuilderDockWindow(p->name, bottom);
     igDockBuilderFinish(dock);
 }

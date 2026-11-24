@@ -210,7 +210,7 @@ static void apply_template(KlyEditor *ed, KlyEditorTemplate tpl) {
     rig->fov = tpl == KLY_EDITOR_TEMPLATE_FIRST_PERSON ? 75.0f : 60.0f;
     rig->distance = tpl == KLY_EDITOR_TEMPLATE_FIRST_PERSON ? 0.0f : 3.5f;
     rig->target = player;
-    ps->camera = cam;
+    kly_get_mut(ecs, player, KlyPlayerStart)->camera = cam; /* re-fetched: adds moved the entity */
     for (int i = 0; i < 3; i++) {
         char nm[32];
         snprintf(nm, sizeof nm, "Crate %d", i + 1);

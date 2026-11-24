@@ -187,7 +187,7 @@ bool kly_editor_set_active_zone(KlyEditor *ed, const char *world_key, KlyIVec3 c
         ed->vp.cam.pos = kly_v3_add(ed->vp.cam.pos, kly_dv3_to_v3(off));
     } else {
         KlyIVec3 cs = kly_world_cell_size(w);
-        ed->vp.cam.pos = kly_v3((float)cs.x * 0.5f, (float)cs.y * 0.35f, (float)cs.z * 0.5f + 40.0f);
+        ed->vp.cam.pos = kly_v3((float)cs.x * 0.5f, (float)cs.y * 1.3f, (float)cs.z * 1.45f);
         ed->vp.snap.grid_unit = 1.0f;
     }
     bool changed = zs->world != w || zs->active != ref.key;
@@ -195,6 +195,7 @@ bool kly_editor_set_active_zone(KlyEditor *ed, const char *world_key, KlyIVec3 c
     zs->active = ref.key;
     zs->anchor = ref.anchor;
     zs->implicit = ref.implicit;
+    ed->zone_map_layer = ref.anchor.y;
     ed_zones_refresh(ed);
     if (changed) {
         char id[KLY_ZONE_FQID_MAX];
@@ -317,7 +318,7 @@ void kly_editor_breadcrumb(const KlyEditor *ed, KlyStrBuf *out) {
     kly_zone_id_format(ed->zones.anchor, id, sizeof id);
     const char *dn = ed->zones.implicit ? NULL : kly_world_zone_display_name(ed->zones.world, ed->zones.active);
     kly_sb_appendf(out, "%s \xe2\x80\xba %s \xe2\x80\xba %s (%s)", kly_project_name(ed->project),
-                   kly_world_display_name(ed->zones.world), dn && dn[0] ? dn : (ed->zones.implicit ? "Empty cell" : id), id);
+                   kly_world_display_name(ed->zones.world), dn && dn[0] ? dn : (ed->zones.implicit ? "Empty cell" : "Unnamed zone"), id);
 }
 
 /* ---- selection and editing ---- */
@@ -344,12 +345,14 @@ KlyEntity kly_editor_create_entity(KlyEditor *ed, const char *name, KlyVec3 loca
 
 bool kly_editor_undo(KlyEditor *ed) {
     if (!ed->undo || !kly_undo_undo(ed->undo)) return false;
+    ed_zones_refresh(ed); /* graph edits may change residency */
     if (ed->selected && !kly_entity_alive(ed->ecs, ed->selected)) ed->selected = 0;
     return true;
 }
 
 bool kly_editor_redo(KlyEditor *ed) {
     if (!ed->undo || !kly_undo_redo(ed->undo)) return false;
+    ed_zones_refresh(ed);
     if (ed->selected && !kly_entity_alive(ed->ecs, ed->selected)) ed->selected = 0;
     return true;
 }

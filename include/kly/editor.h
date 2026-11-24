@@ -163,6 +163,10 @@ KlyEntity kly_editor_selected(const KlyEditor *ed);
 /* Creates an entity in the active zone (creating the zone on first edit),
  * at a zone-local position, as one undoable command. */
 KlyEntity kly_editor_create_entity(KlyEditor *ed, const char *name, KlyVec3 local_pos);
+/* Scripted gizmo move of the selection along an axis (0..2) by a distance,
+ * through the same path as a mouse drag: snapping, placement clamping (and
+ * its blocked-face overlay), one undo step when `end`. */
+void kly_editor_drag_selected(KlyEditor *ed, int axis, float distance, bool end);
 bool kly_editor_undo(KlyEditor *ed);
 bool kly_editor_redo(KlyEditor *ed);
 

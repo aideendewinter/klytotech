@@ -2,8 +2,6 @@
 #include "ed_imgui.h"
 #include "ed_internal.h"
 
-void ed_zonemap_panel(KlyEditor *ed, void *user) { (void)ed; (void)user; }
-void ed_zone_settings_panel(KlyEditor *ed, void *user) { (void)ed; (void)user; }
 void ed_build_panel(KlyEditor *ed, void *user) { (void)ed; (void)user; }
 void ed_play_panel(KlyEditor *ed, void *user) { (void)ed; (void)user; }
 void ed_extensions_panel(KlyEditor *ed, void *user) { (void)ed; (void)user; }
