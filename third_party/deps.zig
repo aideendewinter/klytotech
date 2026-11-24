@@ -16,6 +16,7 @@ const std = @import("std");
 pub const miniaudio_macros = [_][2][]const u8{
     .{ "MA_NO_DEVICE_IO", "1" },
     .{ "MA_NO_ENCODING", "1" },
+    .{ "MA_NO_RESOURCE_MANAGER", "1" },
 };
 
 const meshopt_sources = [_][]const u8{
