@@ -530,6 +530,7 @@ typedef struct KlyCharJoint {
     KlyTransform local;
     KlyMat4 inverse_bind;
     KlyVec3 position;         /* model space at rest */
+    KlyVec3 tail;             /* bone tip in the joint's own space (IK, stretch-to) */
 } KlyCharJoint;
 
 typedef enum KlyCharMorphKind {

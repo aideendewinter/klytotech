@@ -831,6 +831,15 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         oj->local = (KlyTransform){ kly_v3_sub(bk->jw[j], par), kly_quat_identity(), kly_v3(1, 1, 1) };
         oj->inverse_bind = kly_mat4_translate(kly_v3_neg(bk->jw[j]));
         oj->position = bk->jw[j];
+        /* tip: the first child's head, else the template's bone direction */
+        oj->tail = kly_v3(0, 0, 0);
+        for (int ch = j + 1; ch < J_COUNT; ++ch)
+            if (char_joint_parent[ch] == j) {
+                oj->tail = kly_v3_sub(bk->jw[ch], bk->jw[j]);
+                break;
+            }
+        if (kly_v3_len2(oj->tail) == 0)
+            oj->tail = kly_v3_scale(kly_v3_sub(bk->b->jt0[j], bk->b->j0[j]), bk->scale);
     }
 
     /* 8. morph targets */
