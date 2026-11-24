@@ -4,6 +4,7 @@
 #include "kly/tilebuild.h"
 #include "kly/zonegen.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 
 static void load(KlyTileset *ts, const char *src) {
@@ -1552,6 +1553,46 @@ KLY_TEST(build_section_intent_rows_outside_int32_are_rejected) {
     kly_tile_grid_destroy(g);
     kly_kdl_free(&ok);
     kly_tileset_free(&ts);
+}
+
+/* Generation runs on job threads while generators come and go (module
+ * reloads): a generator unregistered between lookup and use must make the
+ * call fail cleanly, never hand it a freed entry. */
+static bool gen_noop(const KlyZoneGenInput *in, KlyZoneSink *out, void *user) {
+    KLY_UNUSED(in), KLY_UNUSED(out), KLY_UNUSED(user);
+    return true;
+}
+
+typedef struct GenChurn {
+    KlyZoneGenRegistry *r;
+    _Atomic bool stop;
+} GenChurn;
+
+static void gen_churn(void *arg) {
+    GenChurn *c = arg;
+    while (!atomic_load(&c->stop)) {
+        KlyZoneGenId id = kly_zone_generator_register(c->r, &(KlyZoneGenDesc){ .name = "churn", .world_key = "Main",
+                                                                                .whole_world = true, .generate = gen_noop });
+        kly_zone_generator_unregister(c->r, id);
+    }
+}
+
+KLY_TEST(zonegen_unregister_during_generate_is_safe) {
+    GenChurn c = { kly_zone_gen_registry_create(), false };
+    KlyThread t;
+    KLY_REQUIRE(kly_thread_start(&t, "churn", gen_churn, &c, KLY_THREAD_PRIORITY_NORMAL));
+    KlyZoneGenRequest req = { .world_key = "Main", .world_seed = 1, .zone_key = 2, .cell = { 0, 0, 0 } };
+    for (int i = 0; i < 200000; ++i) {
+        KlyZoneSink sink;
+        kly_zone_sink_init(&sink, NULL);
+        KlyZoneGenId used = 0;
+        bool ok = kly_zone_generate(c.r, &req, &sink, &used);
+        KLY_EXPECT(!ok || used);
+        kly_zone_sink_free(&sink);
+    }
+    atomic_store(&c.stop, true);
+    kly_thread_join(&t);
+    kly_zone_gen_registry_destroy(c.r);
 }
 
 static void paint_setup(const KlyTileset *ts, KlyTileBuild *b) {
