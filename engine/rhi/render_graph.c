@@ -443,7 +443,7 @@ static uint32_t queue_accesses(KlyQueue q) {
 /* Applies access `a` by compiled pass `ci` on queue `q`; appends a barrier
  * when needed and records cross-queue waits. */
 static void access(KlyRenderGraph *g, RgState *s, const RgResource *r, uint32_t res, uint32_t a, uint32_t ci,
-                   KlyQueue q, uint32_t wait_first, uint32_t alias_before, bool reads_contents) {
+                   KlyQueue q, uint32_t wait_first, uint32_t alias_before) {
     bool first = !s->touched;
     s->touched = true;
     KlyLayout nl = r->is_texture ? kly_access_layout(a) : KLY_LAYOUT_UNDEFINED;
@@ -456,7 +456,6 @@ static void access(KlyRenderGraph *g, RgState *s, const RgResource *r, uint32_t 
     /* Transient contents are undefined at first use; so is aliased memory. */
     bool discard = first && !r->imported;
     if (r->imported && first && r->initial == KLY_ACCESS_NONE) discard = true;
-    (void)reads_contents;
 
     /* Cross-queue dependencies become semaphore waits. */
     if ((raw || hazard_w) && s->write_pass != RG_NO_PASS && s->write_queue != q) add_wait(g, wait_first, s->write_pass);
@@ -573,19 +572,15 @@ bool kly_rg_compile(KlyRenderGraph *g, const KlyRgCompileDesc *desc) {
     RgState *st = KLY_NEW_ARRAY(RgState, nres ? nres : 1);
     for (uint32_t i = 0; i < nres; i++) state_init(&st[i], &g->resources.data[i]);
     uint32_t *merged = KLY_NEW_ARRAY(uint32_t, nres ? nres : 1);
-    bool *reads = KLY_NEW_ARRAY(bool, nres ? nres : 1);
     for (uint32_t ci = 0; ci < g->order.len; ci++) {
         RgCompiledPass *cp = &g->order.data[ci];
         uint32_t pi = cp->pub.pass.id - 1;
         cp->barrier_first = g->barriers.len;
         cp->wait_first = g->waits.len;
         memset(merged, 0, sizeof(uint32_t) * nres);
-        memset(reads, 0, sizeof(bool) * nres);
         for (uint32_t i = 0; i < g->uses.len; i++) {
             const RgUse *u = &g->uses.data[i];
-            if (u->pass != pi) continue;
-            merged[u->res - 1] |= u->access;
-            reads[u->res - 1] |= use_reads(g, u);
+            if (u->pass == pi) merged[u->res - 1] |= u->access;
         }
         for (uint32_t ri = 0; ri < nres; ri++) {
             if (!merged[ri]) continue;
@@ -603,7 +598,7 @@ bool kly_rg_compile(KlyRenderGraph *g, const KlyRgCompileDesc *desc) {
                     if (ps->write_queue != cp->pub.queue) add_wait(g, cp->wait_first, ps->write_pass);
                 }
             }
-            access(g, &st[ri], r, ri + 1, merged[ri], ci, cp->pub.queue, cp->wait_first, alias_before, reads[ri]);
+            access(g, &st[ri], r, ri + 1, merged[ri], ci, cp->pub.queue, cp->wait_first, alias_before);
         }
         cp->pub.barrier_count = g->barriers.len - cp->barrier_first;
         cp->pub.wait_count = g->waits.len - cp->wait_first;
@@ -615,8 +610,6 @@ bool kly_rg_compile(KlyRenderGraph *g, const KlyRgCompileDesc *desc) {
         if (!r->imported || r->final == KLY_ACCESS_NONE) continue;
         RgState *s = &st[ri];
         KlyLayout nl = r->is_texture ? kly_access_layout(r->final) : KLY_LAYOUT_UNDEFINED;
-        uint32_t pend = 0;
-        for (uint32_t q = 0; q < KLY_QUEUE_COUNT; q++) pend |= s->pending[q];
         bool need = (r->is_texture && nl != s->layout) || kly_access_writes(r->final) ||
                     (s->last_write && (r->final & ~s->synced));
         if (!s->touched && !(r->is_texture && nl != s->layout)) continue;
@@ -631,9 +624,7 @@ bool kly_rg_compile(KlyRenderGraph *g, const KlyRgCompileDesc *desc) {
             .old_layout = r->is_texture ? s->layout : KLY_LAYOUT_UNDEFINED,
             .new_layout = nl,
         }));
-        (void)pend;
     }
-    kly_free(reads);
     kly_free(merged);
     kly_free(st);
     /* Publish pointers (vectors are final now). */
