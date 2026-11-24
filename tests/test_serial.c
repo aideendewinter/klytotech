@@ -103,6 +103,16 @@ KLY_TEST(format_shortest_roundtrip) {
     KLY_EXPECT(strtod(buf, NULL) == 1.0 / 3.0);
     kly_format_double(5.0, buf, sizeof buf);
     KLY_EXPECT_STR(buf, "5.0");
+    kly_format_double(100.0, buf, sizeof buf);
+    KLY_EXPECT_STR(buf, "100.0");
+    kly_format_float(1250.5f, buf, sizeof buf);
+    KLY_EXPECT_STR(buf, "1250.5");
+    kly_format_double(-0.0025, buf, sizeof buf);
+    KLY_EXPECT_STR(buf, "-0.0025");
+    kly_format_float(16777216.0f, buf, sizeof buf);
+    KLY_EXPECT_STR(buf, "16777216.0");
+    kly_format_double(1e-9, buf, sizeof buf);
+    KLY_EXPECT_STR(buf, "1e-09");
     kly_format_double(1e300, buf, sizeof buf);
     KLY_EXPECT(strtod(buf, NULL) == 1e300);
 }

@@ -120,23 +120,41 @@ static void ensure_float_marker(char *buf, size_t cap) {
     if (n + 2 < cap) memcpy(buf + n, ".0", 3);
 }
 
-void kly_format_double(double d, char *buf, size_t cap) {
-    if (isnan(d)) { snprintf(buf, cap, "#nan"); return; }
-    if (isinf(d)) { snprintf(buf, cap, d > 0 ? "#inf" : "#-inf"); return; }
-    for (int prec = 1; prec <= 17; ++prec) {
+/* Prefers plain decimal ("100.0", "0.0025") over exponent form for magnitudes
+ * people write by hand; exponent form only for very large or small values.
+ * `fits` checks the text reproduces the value at the precision being
+ * formatted (double or float). */
+static void format_shortest(double d, int max_prec, bool (*fits)(const char *, double), char *buf,
+                            size_t cap) {
+    double a = fabs(d);
+    if (a == 0.0 || (a >= 1e-5 && a < 1e15)) {
+        for (int decimals = 0; decimals <= 20; ++decimals) {
+            snprintf(buf, cap, "%.*f", decimals, d);
+            if (fits(buf, d)) {
+                ensure_float_marker(buf, cap);
+                return;
+            }
+        }
+    }
+    for (int prec = 1; prec <= max_prec; ++prec) {
         snprintf(buf, cap, "%.*g", prec, d);
-        if (strtod(buf, NULL) == d) break;
+        if (fits(buf, d)) break;
     }
     ensure_float_marker(buf, cap);
 }
 
+static bool fits_double(const char *s, double d) { return strtod(s, NULL) == d; }
+static bool fits_float(const char *s, double d) { return (float)strtod(s, NULL) == (float)d; }
+
+void kly_format_double(double d, char *buf, size_t cap) {
+    if (isnan(d)) { snprintf(buf, cap, "#nan"); return; }
+    if (isinf(d)) { snprintf(buf, cap, d > 0 ? "#inf" : "#-inf"); return; }
+    format_shortest(d, 17, fits_double, buf, cap);
+}
+
 void kly_format_float(float f, char *buf, size_t cap) {
     if (isnan(f) || isinf(f)) { kly_format_double(f, buf, cap); return; }
-    for (int prec = 1; prec <= 9; ++prec) {
-        snprintf(buf, cap, "%.*g", prec, (double)f);
-        if ((float)strtod(buf, NULL) == f) break;
-    }
-    ensure_float_marker(buf, cap);
+    format_shortest(f, 9, fits_float, buf, cap);
 }
 
 /* ---- parser ---- */
