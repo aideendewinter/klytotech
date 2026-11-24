@@ -755,3 +755,95 @@ KLY_TEST(tiles_validate_ex_rules_and_causes) {
     kly_tile_grid_destroy(g);
     kly_tileset_free(&ts);
 }
+
+/* ---- fuzzing the readers ----
+ * Mutated copies of valid inputs with fixed seeds: a reader may refuse
+ * them, but never crash or leak, and an accepted tileset writes back to
+ * text that reads to the same tileset. */
+
+#include "fuzz_mutate.h"
+
+KLY_TEST(tiles_fuzz_ktiles) {
+    KlyTileset ex;
+    KLY_REQUIRE(kly_tileset_load_example(&ex));
+    KlyStrBuf good = { 0 }, text = { 0 }, a = { 0 }, b = { 0 };
+    kly_tileset_write(&ex, &good);
+    kly_tileset_free(&ex);
+    FuzzRng r = fuzz_rng(0x6b74696c6573ull);
+    for (int i = 0; i < 600; ++i) {
+        fuzz_mutate(&r, good.data, good.len, &text);
+        KlyTileset ts;
+        KlyTilesetError err;
+        if (kly_tileset_parse(&ts, kly_sb_str(&text), &err)) {
+            kly_sb_clear(&a);
+            kly_sb_clear(&b);
+            kly_tileset_write(&ts, &a);
+            KlyTileset again;
+            bool ok = kly_tileset_parse(&again, kly_sb_str(&a), &err);
+            if (ok) kly_tileset_write(&again, &b);
+            if (!ok || strcmp(kly_sb_cstr(&a), kly_sb_cstr(&b)) != 0)
+                kly_test_fail(__FILE__, __LINE__, "round %d: accepted tileset does not round-trip (%s):\n%s", i,
+                              ok ? "text differs" : err.msg, kly_sb_cstr(&text));
+            kly_tileset_free(&again);
+        }
+        kly_tileset_free(&ts);
+    }
+    kly_sb_free(&good);
+    kly_sb_free(&text);
+    kly_sb_free(&a);
+    kly_sb_free(&b);
+}
+
+KLY_TEST(tiles_fuzz_sections) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    KlyTileGrid *g = kly_tile_grid_create();
+    fill_sample(g, &ts);
+    KlyCellBox box = kly_cell_box(-10, -10, -10, 10, 10, 10);
+    KlyTileSection sec = { box, NULL, NULL, 0 };
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    kly_tile_section_write_kdl(g, &ts, &sec, &doc, NULL);
+    KlyStrBuf good = { 0 }, text = { 0 };
+    kly_kdl_write(&doc.root, &good);
+    kly_kdl_free(&doc);
+    KlyBinWriter bin = { 0 };
+    kly_tile_section_write_bin(g, &ts, &sec, &bin);
+    FuzzRng r = fuzz_rng(0x73656374ull);
+    KlyTilesetError err;
+    for (int i = 0; i < 1500; ++i) {
+        /* text */
+        fuzz_mutate(&r, good.data, good.len, &text);
+        KlyKdlDoc d;
+        kly_kdl_init(&d);
+        if (kly_kdl_parse(&d, kly_sb_str(&text))) {
+            KlyTileGrid *h = kly_tile_grid_create();
+            const KlyKdlNode *tn = kly_kdl_child(&d.root, "tiles");
+            if (tn) kly_tile_section_read_kdl(h, &ts, tn, &err);
+            kly_tile_grid_destroy(h);
+        }
+        kly_kdl_free(&d);
+        /* binary: flip, truncate or overwrite bytes */
+        kly_sb_clear(&text);
+        kly_sb_append(&text, (KlyStr){ (const char *)bin.bytes.data, bin.bytes.len });
+        uint32_t edits = 1 + fuzz_below(&r, 3);
+        size_t len = text.len;
+        for (uint32_t e = 0; e < edits; ++e) {
+            uint32_t at = fuzz_below(&r, (uint32_t)len);
+            switch (fuzz_below(&r, 3)) {
+            case 0: text.data[at] ^= (char)(1u << fuzz_below(&r, 8)); break;
+            case 1: text.data[at] = (char)fuzz_next(&r); break;
+            default: len = at; break;
+            }
+        }
+        KlyTileGrid *h = kly_tile_grid_create();
+        KlyBinReader br = kly_bin_reader(text.data, len);
+        kly_tile_section_read_bin(h, &ts, &br, &err);
+        kly_tile_grid_destroy(h);
+    }
+    kly_sb_free(&good);
+    kly_sb_free(&text);
+    kly_bin_free(&bin);
+    kly_tile_grid_destroy(g);
+    kly_tileset_free(&ts);
+}
