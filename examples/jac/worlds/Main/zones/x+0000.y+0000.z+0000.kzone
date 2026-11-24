@@ -15,6 +15,25 @@ entity 5352135737868780034 {
     KlyStaticMesh asset=8614101272992829041 mesh=0
     SaveProfile kind="ZoneLocal"
 }
+entity 5350631499571922176 {
+    KlyName name="greeter"
+    KlyTransform { pos 14.0 0.2 14.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyAnimRig skeleton=5156137469729568487 setup=0
+    KlyAnimPlayer clip=10762529022638561871 time=0.0 speed=1.0 playing=#true loop=#true
+    KlySkinnedMesh mesh=6527534042745938575 rig=0 dual_quaternion=#false
+}
+entity 5350631499571922192 {
+    KlyName name="swing_door"
+    KlyTransform { pos 6.0 0.2 14.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyAnimRig skeleton=16766111567181793343 setup=0
+    KlyAnimPlayer clip=5119212201861937713 time=0.0 speed=0.5 playing=#true loop=#true
+    KlySkinnedMesh mesh=15899126690680186483 rig=0 dual_quaternion=#false
+}
+entity 5350631499571922193 {
+    KlyName name="swing_door_frame"
+    KlyTransform { pos 6.0 0.2 14.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyStaticMesh asset=11413751185195028507 mesh=0
+}
 entity 5350631499571921680 {
     KlyName name="door"
     KlyTransform { pos 29.00 1.50 17.00; rot 0.0 0.70710678 0.0 0.70710678; scale 1.0 1.0 1.0; }

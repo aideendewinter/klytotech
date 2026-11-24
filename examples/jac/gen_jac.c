@@ -27,7 +27,18 @@
  *                        player controller, the doors (one entity per door
  *                        tile of the solve) and the death trigger by the
  *                        Meadow's pond, which shifts Jac to the Spirit world
- *   ui/hud.kui           the HUD, bound to the player's JacVitals */
+ *   ui/hud.kui           the HUD, bound to the player's JacVitals
+ *
+ * Animation:
+ *   assets/kit/greeter   a skinned figure (joints Hips > Shoulder > Forearm)
+ *                        with a "smile" morph target and a looping "wave"
+ *                        animation: cubic-spline shoulder (an ease in and
+ *                        out), linear forearm sway, stepped smile weight
+ *   assets/kit/swing_door  a frame with a rigid door node and an "open"
+ *                        animation (cubic-spline swing about the hinge)
+ *   The greeter stands in the Entrance Hall with a KlyAnimPlayer looping its
+ *   wave; animated entities aren't part of the zone's static batch. */
+#include "kly/anim.h"
 #include "kly/assets.h"
 #include "kly/fs.h"
 #include "kly/kdl.h"
@@ -221,6 +232,219 @@ static void kit_gltf(const Kit *k, KlyStrBuf *out) {
     kly_vec_free(&all);
 }
 
+/* ---- animated glTF ---- */
+
+/* A tiny glTF writer: one buffer, one buffer view per accessor. */
+typedef struct Gltf {
+    ByteVec bin;
+    KlyStrBuf acc, views;
+    uint32_t count;
+} Gltf;
+
+static uint32_t gl_accessor(Gltf *g, const void *data, uint32_t bytes, uint32_t count, uint32_t ctype, const char *type,
+                            const char *extra) {
+    while (g->bin.len & 3) kly_vec_push(&g->bin, 0);
+    uint32_t off = g->bin.len;
+    for (uint32_t i = 0; i < bytes; ++i) kly_vec_push(&g->bin, ((const uint8_t *)data)[i]);
+    if (g->count) kly_sb_append_c(&g->acc, ",\n"), kly_sb_append_c(&g->views, ",\n");
+    kly_sb_appendf(&g->views, "    {\"buffer\": 0, \"byteOffset\": %u, \"byteLength\": %u}", off, bytes);
+    kly_sb_appendf(&g->acc, "    {\"bufferView\": %u, \"componentType\": %u, \"count\": %u, \"type\": \"%s\"%s}", g->count,
+                   ctype, count, type, extra ? extra : "");
+    return g->count++;
+}
+
+static uint32_t gl_floats(Gltf *g, const float *f, uint32_t count, uint32_t comps) {
+    static const char *const types[17] = { 0, "SCALAR", "VEC2", "VEC3", "VEC4", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "MAT4" };
+    return gl_accessor(g, f, count * comps * 4, count, 5126, types[comps], NULL);
+}
+
+/* positions need min / max */
+static uint32_t gl_positions(Gltf *g, const float *p, uint32_t count) {
+    float mn[3] = { 1e9f, 1e9f, 1e9f }, mx[3] = { -1e9f, -1e9f, -1e9f };
+    for (uint32_t i = 0; i < count; ++i)
+        for (int a = 0; a < 3; ++a) mn[a] = KLY_MIN(mn[a], p[i * 3 + a]), mx[a] = KLY_MAX(mx[a], p[i * 3 + a]);
+    KlyStrBuf e = { 0 };
+    kly_sb_append_c(&e, ", \"min\": [");
+    for (int a = 0; a < 3; ++a) fmt(&e, mn[a]), kly_sb_append_c(&e, a < 2 ? ", " : "], \"max\": [");
+    for (int a = 0; a < 3; ++a) fmt(&e, mx[a]), kly_sb_append_c(&e, a < 2 ? ", " : "]");
+    uint32_t r = gl_accessor(g, p, count * 12, count, 5126, "VEC3", kly_sb_cstr(&e));
+    kly_sb_free(&e);
+    return r;
+}
+
+static void gl_finish(Gltf *g, KlyStrBuf *out) {
+    kly_sb_appendf(out, "  \"accessors\": [\n%s\n  ],\n", kly_sb_cstr(&g->acc));
+    kly_sb_appendf(out, "  \"bufferViews\": [\n%s\n  ],\n", kly_sb_cstr(&g->views));
+    kly_sb_appendf(out, "  \"buffers\": [{\"byteLength\": %u, \"uri\": \"data:application/octet-stream;base64,", g->bin.len);
+    base64(out, g->bin.data, g->bin.len);
+    kly_sb_append_c(out, "\"}]\n}\n");
+    kly_vec_free(&g->bin);
+    kly_sb_free(&g->acc);
+    kly_sb_free(&g->views);
+}
+
+/* Appends a box (24 vertices, outward normals) to pos / nrm / idx arrays. */
+static void anim_box(float *pos, float *nrm, uint32_t *idx, uint32_t *vc, uint32_t *ic, const float lo[3], const float hi[3]) {
+    for (int axis = 0; axis < 3; ++axis)
+        for (int side = 0; side < 2; ++side) {
+            int u = (axis + 1) % 3, v = (axis + 2) % 3;
+            float corner[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+            for (int c = 0; c < 4; ++c) {
+                float *p = &pos[(*vc + (uint32_t)c) * 3], *n = &nrm[(*vc + (uint32_t)c) * 3];
+                p[axis] = side ? hi[axis] : lo[axis];
+                p[u] = corner[c][0] ? hi[u] : lo[u];
+                p[v] = corner[c][1] ? hi[v] : lo[v];
+                n[0] = n[1] = n[2] = 0;
+                n[axis] = side ? 1.0f : -1.0f;
+            }
+            uint32_t q[6] = { 0, 1, 2, 0, 2, 3 }, r[6] = { 0, 2, 1, 0, 3, 2 };
+            for (int i = 0; i < 6; ++i) idx[(*ic)++] = *vc + (side ? q[i] : r[i]);
+            *vc += 4;
+        }
+}
+
+/* Quaternion about an axis as x y z w, from the sine and cosine of the
+ * half angle (written as literals so regeneration never depends on the
+ * platform's sinf). */
+static void quat_axis(float *q, int axis, float s, float c) {
+    q[0] = q[1] = q[2] = 0.0f;
+    q[axis] = s;
+    q[3] = c;
+}
+
+/* The greeter: legs+torso+head on Hips, upper arm on Shoulder, forearm on
+ * Forearm (its inner end blended 50/50 for a smooth elbow). */
+static void greeter_gltf(KlyStrBuf *out) {
+    enum { BOXES = 5, VMAX = BOXES * 24, IMAX = BOXES * 36 };
+    float pos[VMAX * 3], nrm[VMAX * 3], wgt[VMAX * 4];
+    uint16_t jnt[VMAX * 4];
+    uint32_t idx[IMAX], vc = 0, ic = 0;
+    static const float boxes[BOXES][6] = {
+        { -0.2f, 0.0f, -0.12f, 0.2f, 0.9f, 0.12f },     /* legs */
+        { -0.25f, 0.9f, -0.15f, 0.25f, 1.5f, 0.15f },   /* torso */
+        { -0.12f, 1.5f, -0.12f, 0.12f, 1.8f, 0.12f },   /* head */
+        { 0.25f, 1.36f, -0.05f, 0.55f, 1.44f, 0.05f },  /* upper arm */
+        { 0.55f, 1.37f, -0.04f, 0.85f, 1.43f, 0.04f },  /* forearm */
+    };
+    for (int b = 0; b < BOXES; ++b) {
+        uint32_t first = vc;
+        anim_box(pos, nrm, idx, &vc, &ic, &boxes[b][0], &boxes[b][3]);
+        for (uint32_t v = first; v < vc; ++v) {
+            uint16_t j = b < 3 ? 0 : b == 3 ? 1 : 2;
+            float w0 = 1.0f;
+            uint16_t j1 = 0;
+            if (b == 4 && pos[v * 3] < 0.56f) w0 = 0.5f, j1 = 1; /* elbow */
+            jnt[v * 4] = j, jnt[v * 4 + 1] = j1, jnt[v * 4 + 2] = jnt[v * 4 + 3] = 0;
+            wgt[v * 4] = w0, wgt[v * 4 + 1] = 1.0f - w0, wgt[v * 4 + 2] = wgt[v * 4 + 3] = 0.0f;
+        }
+    }
+    /* smile: the head's front face (z = +0.12) moves forward and its upper
+     * corners up */
+    float smile[VMAX * 3];
+    memset(smile, 0, sizeof smile);
+    for (uint32_t v = 48; v < 72; ++v)
+        if (pos[v * 3 + 2] > 0.119f) smile[v * 3 + 2] = 0.03f, smile[v * 3 + 1] = pos[v * 3 + 1] > 1.7f ? 0.02f : 0.0f;
+    Gltf g = { 0 };
+    uint32_t a_pos = gl_positions(&g, pos, vc), a_nrm = gl_floats(&g, nrm, vc, 3);
+    uint32_t a_jnt = gl_accessor(&g, jnt, vc * 8, vc, 5123, "VEC4", NULL), a_wgt = gl_floats(&g, wgt, vc, 4);
+    uint32_t a_idx = gl_accessor(&g, idx, ic * 4, ic, 5125, "SCALAR", NULL);
+    uint32_t a_smile = gl_positions(&g, smile, vc);
+    /* inverse binds: joints at (0,0.9,0), (0.25,1.4,0), (0.55,1.4,0), no rotation */
+    float ibm[3][16];
+    float jp[3][3] = { { 0, 0.9f, 0 }, { 0.25f, 1.4f, 0 }, { 0.55f, 1.4f, 0 } };
+    for (int j = 0; j < 3; ++j) {
+        memset(ibm[j], 0, sizeof ibm[j]);
+        ibm[j][0] = ibm[j][5] = ibm[j][10] = ibm[j][15] = 1.0f;
+        ibm[j][12] = -jp[j][0], ibm[j][13] = -jp[j][1], ibm[j][14] = -jp[j][2];
+    }
+    uint32_t a_ibm = gl_floats(&g, &ibm[0][0], 3, 16);
+    /* wave, 2 s: shoulder cubic spline 0 -> 1.2 rad -> 0 with flat tangents
+     * (ease in and out); forearm linear sway; smile stepped */
+    float t3[3] = { 0, 1, 2 }, t5[5] = { 0, 0.5f, 1, 1.5f, 2 }, t3s[3] = { 0, 0.5f, 1.5f };
+    float sh[3 * 12];
+    memset(sh, 0, sizeof sh);
+    /* half angles 0, 0.6, 0 rad: in-tangent, value, out-tangent per key */
+    static const float ss[3][2] = { { 0, 1 }, { 0.5646424734f, 0.8253356149f }, { 0, 1 } };
+    for (int k = 0; k < 3; ++k) quat_axis(&sh[k * 12 + 4], 2, ss[k][0], ss[k][1]);
+    /* forearm 0, 0.5, -0.3, 0.5, 0 rad: half angles 0, 0.25, -0.15 */
+    static const float fs[5][2] = { { 0, 1 }, { 0.2474039593f, 0.9689124217f }, { -0.1494381325f, 0.9887710779f },
+                                    { 0.2474039593f, 0.9689124217f }, { 0, 1 } };
+    float fq[5 * 4];
+    for (int k = 0; k < 5; ++k) quat_axis(&fq[k * 4], 2, fs[k][0], fs[k][1]);
+    float sw[3] = { 0, 1, 0 };
+    uint32_t a_t3 = gl_floats(&g, t3, 3, 1), a_sh = gl_floats(&g, sh, 9, 4);
+    uint32_t a_t5 = gl_floats(&g, t5, 5, 1), a_fq = gl_floats(&g, fq, 5, 4);
+    uint32_t a_t3s = gl_floats(&g, t3s, 3, 1), a_sw = gl_floats(&g, sw, 3, 1);
+    kly_sb_append_c(out, "{\n  \"asset\": {\"version\": \"2.0\", \"generator\": \"klyto-example-jac\"},\n");
+    kly_sb_append_c(out, "  \"scene\": 0,\n  \"scenes\": [{\"nodes\": [0]}],\n");
+    kly_sb_append_c(out, "  \"nodes\": [\n"
+                         "    {\"name\": \"Greeter\", \"mesh\": 0, \"skin\": 0, \"children\": [1]},\n"
+                         "    {\"name\": \"Hips\", \"translation\": [0.0, 0.9, 0.0], \"children\": [2]},\n"
+                         "    {\"name\": \"Shoulder\", \"translation\": [0.25, 0.5, 0.0], \"children\": [3]},\n"
+                         "    {\"name\": \"Forearm\", \"translation\": [0.3, 0.0, 0.0]}\n  ],\n");
+    kly_sb_appendf(out, "  \"skins\": [{\"name\": \"Rig\", \"joints\": [1, 2, 3], \"skeleton\": 1, \"inverseBindMatrices\": %u}],\n",
+                   a_ibm);
+    kly_sb_appendf(out,
+                   "  \"meshes\": [{\"name\": \"Body\", \"weights\": [0.0], \"extras\": {\"targetNames\": [\"smile\"]}, "
+                   "\"primitives\": [{\"attributes\": {\"POSITION\": %u, \"NORMAL\": %u, \"JOINTS_0\": %u, \"WEIGHTS_0\": %u}, "
+                   "\"indices\": %u, \"material\": 0, \"targets\": [{\"POSITION\": %u}]}]}],\n",
+                   a_pos, a_nrm, a_jnt, a_wgt, a_idx, a_smile);
+    kly_sb_append_c(out, "  \"materials\": [{\"name\": \"Greeter\", \"pbrMetallicRoughness\": {\"baseColorFactor\": "
+                         "[0.85, 0.55, 0.35, 1.0], \"metallicFactor\": 0.0, \"roughnessFactor\": 0.7}}],\n");
+    kly_sb_appendf(out,
+                   "  \"animations\": [{\"name\": \"wave\", \"samplers\": [\n"
+                   "    {\"input\": %u, \"output\": %u, \"interpolation\": \"CUBICSPLINE\"},\n"
+                   "    {\"input\": %u, \"output\": %u, \"interpolation\": \"LINEAR\"},\n"
+                   "    {\"input\": %u, \"output\": %u, \"interpolation\": \"STEP\"}],\n"
+                   "    \"channels\": [{\"sampler\": 0, \"target\": {\"node\": 2, \"path\": \"rotation\"}},\n"
+                   "      {\"sampler\": 1, \"target\": {\"node\": 3, \"path\": \"rotation\"}},\n"
+                   "      {\"sampler\": 2, \"target\": {\"node\": 0, \"path\": \"weights\"}}]}],\n",
+                   a_t3, a_sh, a_t5, a_fq, a_t3s, a_sw);
+    gl_finish(&g, out);
+}
+
+/* A door frame with a rigid door node hinged at x = -0.5, opening 90
+ * degrees in 1.5 s (cubic spline with flat tangents: eases in and out). */
+static void door_gltf(KlyStrBuf *out) {
+    float pos[48 * 3], nrm[48 * 3];
+    uint32_t idx[72], vc = 0, ic = 0;
+    static const float frame[6] = { -0.6f, 2.0f, -0.08f, 0.6f, 2.15f, 0.08f };
+    static const float panel[6] = { 0.0f, 0.0f, -0.03f, 1.0f, 2.0f, 0.03f };
+    anim_box(pos, nrm, idx, &vc, &ic, &frame[0], &frame[3]);
+    uint32_t frame_v = vc, frame_i = ic;
+    anim_box(pos, nrm, idx, &vc, &ic, &panel[0], &panel[3]);
+    for (uint32_t i = frame_i; i < ic; ++i) idx[i] -= frame_v;
+    Gltf g = { 0 };
+    uint32_t a_fp = gl_positions(&g, pos, frame_v), a_fn = gl_floats(&g, nrm, frame_v, 3);
+    uint32_t a_fi = gl_accessor(&g, idx, frame_i * 4, frame_i, 5125, "SCALAR", NULL);
+    uint32_t a_pp = gl_positions(&g, pos + frame_v * 3, vc - frame_v), a_pn = gl_floats(&g, nrm + frame_v * 3, vc - frame_v, 3);
+    uint32_t a_pi = gl_accessor(&g, idx + frame_i, (ic - frame_i) * 4, ic - frame_i, 5125, "SCALAR", NULL);
+    float t[2] = { 0, 1.5f }, q[2 * 12];
+    memset(q, 0, sizeof q);
+    quat_axis(&q[4], 1, 0.0f, 1.0f);
+    quat_axis(&q[16], 1, -0.7071067812f, 0.7071067812f); /* -90 degrees about Y */
+    uint32_t a_t = gl_floats(&g, t, 2, 1), a_q = gl_floats(&g, q, 6, 4);
+    kly_sb_append_c(out, "{\n  \"asset\": {\"version\": \"2.0\", \"generator\": \"klyto-example-jac\"},\n");
+    kly_sb_append_c(out, "  \"scene\": 0,\n  \"scenes\": [{\"nodes\": [0]}],\n");
+    kly_sb_append_c(out, "  \"nodes\": [\n"
+                         "    {\"name\": \"Frame\", \"mesh\": 0, \"children\": [1]},\n"
+                         "    {\"name\": \"Door\", \"mesh\": 1, \"translation\": [-0.5, 0.0, 0.0]}\n  ],\n");
+    kly_sb_appendf(out,
+                   "  \"meshes\": [{\"name\": \"Frame\", \"primitives\": [{\"attributes\": {\"POSITION\": %u, \"NORMAL\": %u}, "
+                   "\"indices\": %u, \"material\": 0}]},\n"
+                   "    {\"name\": \"Panel\", \"primitives\": [{\"attributes\": {\"POSITION\": %u, \"NORMAL\": %u}, "
+                   "\"indices\": %u, \"material\": 0}]}],\n",
+                   a_fp, a_fn, a_fi, a_pp, a_pn, a_pi);
+    kly_sb_append_c(out, "  \"materials\": [{\"name\": \"Door\", \"pbrMetallicRoughness\": {\"baseColorFactor\": "
+                         "[0.45, 0.3, 0.2, 1.0], \"metallicFactor\": 0.0, \"roughnessFactor\": 0.8}}],\n");
+    kly_sb_appendf(out,
+                   "  \"animations\": [{\"name\": \"open\", \"samplers\": [{\"input\": %u, \"output\": %u, "
+                   "\"interpolation\": \"CUBICSPLINE\"}],\n"
+                   "    \"channels\": [{\"sampler\": 0, \"target\": {\"node\": 1, \"path\": \"rotation\"}}]}],\n",
+                   a_t, a_q);
+    gl_finish(&g, out);
+}
+
 /* Stable GUID per asset path, so references survive regeneration. */
 static uint64_t asset_guid(const char *rel) { return kly_hash_cstr(rel) | 1u; }
 
@@ -237,6 +461,20 @@ static bool write_assets(const char *root) {
         snprintf(meta, sizeof meta, "asset version=1 guid=%llu type=\"model\" hash=0\n",
                  (unsigned long long)asset_guid(rel + strlen("assets/")));
         snprintf(rel, sizeof rel, "assets/kit/%s.gltf.kmeta", kits[i].name);
+        ok = ok && put(root, rel, meta, strlen(meta));
+    }
+    static const char *const animated[2] = { "kit/greeter.gltf", "kit/swing_door.gltf" };
+    for (int i = 0; i < 2; ++i) {
+        char rel[96], meta[160];
+        snprintf(rel, sizeof rel, "assets/%s", animated[i]);
+        KlyStrBuf sb = { 0 };
+        if (i == 0) greeter_gltf(&sb);
+        else door_gltf(&sb);
+        ok = ok && put_sb(root, rel, &sb);
+        kly_sb_free(&sb);
+        snprintf(meta, sizeof meta, "asset version=1 guid=%llu type=\"model\" hash=0\n",
+                 (unsigned long long)asset_guid(animated[i]));
+        snprintf(rel, sizeof rel, "assets/%s.kmeta", animated[i]);
         ok = ok && put(root, rel, meta, strlen(meta));
     }
     return ok;
@@ -300,6 +538,8 @@ static uint64_t owner(void *user, int32_t x, int32_t y, int32_t z) {
 #define DEATH_ZONE_GUID 0x4a41430000000302ull
 #define DOOR_GUID_BASE 0x4a41430000000310ull
 #define SPIRIT_GUID_BASE 0x4a41430000000400ull
+#define GREETER_GUID 0x4a41430000000500ull
+#define SWING_DOOR_GUID 0x4a41430000000510ull
 
 /* Entities of the story that belong to a zone of Main or Outdoors (the
  * portals and the death trigger), appended to the zone's file. */
@@ -425,6 +665,40 @@ static void ground_entity(KlyStrBuf *sb, uint64_t guid, float hx, float y, float
                    (unsigned long long)guid, (double)hx, (double)(y - 0.5f), (double)hz, (double)hx, (double)hz);
 }
 
+/* The greeter waving by the hall's west wall, and an animated door (its
+ * frame is a static mesh, batched; the swinging panel is skinned rigidly to
+ * its node). Ids of imported skeletons, meshes and clips derive from the
+ * model's GUID (kly/anim.h). */
+static void animated_entities(KlyStrBuf *sb) {
+    uint64_t greeter = asset_guid("kit/greeter.gltf"), door = asset_guid("kit/swing_door.gltf");
+    kly_sb_appendf(sb,
+                   "entity %llu {\n"
+                   "    KlyName name=\"greeter\"\n"
+                   "    KlyTransform { pos 14.0 0.2 14.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
+                   "    KlyAnimRig skeleton=%llu setup=0\n"
+                   "    KlyAnimPlayer clip=%llu time=0.0 speed=1.0 playing=#true loop=#true\n"
+                   "    KlySkinnedMesh mesh=%llu rig=0 dual_quaternion=#false\n"
+                   "}\n",
+                   (unsigned long long)GREETER_GUID, (unsigned long long)kly_anim_model_skeleton_id(greeter),
+                   (unsigned long long)kly_anim_model_clip_id(greeter, 0), (unsigned long long)kly_anim_mesh_id(greeter, 0));
+    kly_sb_appendf(sb,
+                   "entity %llu {\n"
+                   "    KlyName name=\"swing_door\"\n"
+                   "    KlyTransform { pos 6.0 0.2 14.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
+                   "    KlyAnimRig skeleton=%llu setup=0\n"
+                   "    KlyAnimPlayer clip=%llu time=0.0 speed=0.5 playing=#true loop=#true\n"
+                   "    KlySkinnedMesh mesh=%llu rig=0 dual_quaternion=#false\n"
+                   "}\n"
+                   "entity %llu {\n"
+                   "    KlyName name=\"swing_door_frame\"\n"
+                   "    KlyTransform { pos 6.0 0.2 14.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
+                   "    KlyStaticMesh asset=%llu mesh=0\n"
+                   "}\n",
+                   (unsigned long long)SWING_DOOR_GUID, (unsigned long long)kly_anim_model_skeleton_id(door),
+                   (unsigned long long)kly_anim_model_clip_id(door, 0), (unsigned long long)kly_anim_mesh_id(door, 1),
+                   (unsigned long long)(SWING_DOOR_GUID + 1), (unsigned long long)door);
+}
+
 static bool interior(const char *root, KlyProject *p) {
     KlyWorld *w = kly_project_world_create(p, &(KlyWorldDesc){ .key = "Main", .display_name = "Main",
                                                               .cell_size = { 32, 16, 32 }, .overlap_m = 4, .seed = 1 });
@@ -479,6 +753,7 @@ static bool interior(const char *root, KlyProject *p) {
                            "}\n",
                            (unsigned long long)asset_guid("kit/crate.gltf"));
         }
+        if (i == 0) animated_entities(&e);
         door_entities(g, &ts, w, keys[i], per, &doors, &e);
         ok = write_zone(root, w, keys[i], kly_sb_cstr(&e), g, &ts, per);
         kly_sb_free(&e);

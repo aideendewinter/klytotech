@@ -134,3 +134,43 @@ KLY_TEST(example_renders_offscreen) {
     KLY_EXPECT(st.hlod_baked > 0); /* far zones baked in the background */
     kly_runtime_destroy(rt);
 }
+
+KLY_TEST(example_animates_the_greeter_and_the_door) {
+    char root[512];
+    rf_copy_example(rf_dir("jac-anim", root, sizeof root));
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .renderer = true, .cook_assets = true });
+    KLY_REQUIRE(rt != NULL);
+    KlyAnimLibrary *lib = kly_runtime_anim_library(rt);
+    uint64_t greeter = asset_guid("kit/greeter.gltf"), door = asset_guid("kit/swing_door.gltf");
+    const KlyClip *wave = kly_anim_library_clip(lib, kly_anim_model_clip_id(greeter, 0));
+    KLY_REQUIRE(wave != NULL);
+    KLY_EXPECT_STR(wave->name, "wave");
+    KLY_EXPECT(kly_anim_library_mesh(lib, kly_anim_mesh_id(door, 1)) != NULL);
+    KLY_REQUIRE(kly_runtime_new_game(rt));
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    /* face the greeter (south-west of the start) */
+    KlyTransform *pt = kly_get_mut(ecs, kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID), KlyTransform);
+    pt->rot = kly_quat_axis_angle(kly_v3(0, 1, 0), KLY_PI * 0.25f);
+    kly_runtime_run_ticks(rt, 60);
+    KlyEntity g = kly_entity_by_guid(ecs, GREETER_GUID), d = kly_entity_by_guid(ecs, SWING_DOOR_GUID);
+    KLY_REQUIRE(g && d);
+    /* a second of simulation: the wave at 1 s, the half-speed door at 0.5 s */
+    KLY_EXPECT_NEAR(kly_get(ecs, g, KlyAnimPlayer)->time, 1.0, 1e-4);
+    KLY_EXPECT_NEAR(kly_get(ecs, d, KlyAnimPlayer)->time, 0.5, 1e-4);
+    /* the shoulder is raised: the forearm's head is above the shoulder */
+    KlyMat4 fore;
+    const KlySkeleton *s = kly_anim_library_skeleton(lib, kly_anim_model_skeleton_id(greeter));
+    KLY_REQUIRE(s != NULL);
+    KLY_REQUIRE(kly_anim_bone_model(kly_runtime_anim(rt), g, (uint32_t)kly_skeleton_find(s, "Forearm"), &fore));
+    KLY_EXPECT(fore.m[13] > 1.6f);
+    if (kly_runtime_renderer(rt)) {
+        enum { W = 96, H = 64 };
+        uint8_t *px = kly_alloc(W * H * 4);
+        KLY_EXPECT(kly_runtime_render_offscreen(rt, W, H, px));
+        kly_runtime_run_ticks(rt, 2);
+        KLY_EXPECT(kly_runtime_render_offscreen(rt, W, H, px));
+        kly_free(px);
+    }
+    kly_runtime_destroy(rt);
+}
