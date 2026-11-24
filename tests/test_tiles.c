@@ -1,0 +1,537 @@
+#include "kly_test.h"
+#include "kly/tiles.h"
+#include "kly/wfc.h"
+
+#include <stdlib.h>
+
+static bool parse(KlyTileset *ts, const char *text, KlyTilesetError *err) {
+    return kly_tileset_parse(ts, kly_str(text), err);
+}
+
+/* ---- transforms ---- */
+
+KLY_TEST(tiles_xform_group_laws) {
+    for (uint8_t a = 0; a < 8; ++a) {
+        KLY_EXPECT_EQ_INT(kly_xform_compose(a, kly_xform_inverse(a)), 0);
+        KLY_EXPECT_EQ_INT(kly_xform_compose(kly_xform_inverse(a), a), 0);
+        for (uint8_t b = 0; b < 8; ++b) {
+            uint8_t ab = kly_xform_compose(a, b);
+            for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f)
+                KLY_EXPECT_EQ_INT(kly_xform_face(f, ab), kly_xform_face(kly_xform_face(f, b), a));
+            for (uint32_t m = 0; m < 256; m += 7)
+                KLY_EXPECT_EQ_INT(kly_xform_corners((uint8_t)m, ab),
+                                  kly_xform_corners(kly_xform_corners((uint8_t)m, b), a));
+        }
+    }
+}
+
+KLY_TEST(tiles_xform_directions) {
+    /* quarter turn by the right-hand rule around +Y: +X -> -Z -> -X -> +Z */
+    KLY_EXPECT_EQ_INT(kly_xform_face(KLY_FACE_PX, 1), KLY_FACE_NZ);
+    KLY_EXPECT_EQ_INT(kly_xform_face(KLY_FACE_NZ, 1), KLY_FACE_NX);
+    KLY_EXPECT_EQ_INT(kly_xform_face(KLY_FACE_NX, 1), KLY_FACE_PZ);
+    KLY_EXPECT_EQ_INT(kly_xform_face(KLY_FACE_PZ, 1), KLY_FACE_PX);
+    KLY_EXPECT_EQ_INT(kly_xform_face(KLY_FACE_PY, 3), KLY_FACE_PY);
+    /* mirror x -> -x */
+    KLY_EXPECT_EQ_INT(kly_xform_face(KLY_FACE_PX, KLY_XFORM_MIRROR), KLY_FACE_NX);
+    KLY_EXPECT_EQ_INT(kly_xform_face(KLY_FACE_PZ, KLY_XFORM_MIRROR), KLY_FACE_PZ);
+    /* corners and connections follow the faces */
+    static const uint8_t face_corners[KLY_FACE_COUNT] = { 0xaa, 0x55, 0xf0, 0x0f, 0xcc, 0x33 };
+    static const uint8_t face_connect[KLY_FACE_COUNT] = { KLY_CONNECT_PX, KLY_CONNECT_NX, 0, 0, KLY_CONNECT_PZ,
+                                                          KLY_CONNECT_NZ };
+    for (uint8_t x = 0; x < 8; ++x)
+        for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f) {
+            KLY_EXPECT_EQ_INT(kly_xform_corners(face_corners[f], x), face_corners[kly_xform_face(f, x)]);
+            KLY_EXPECT_EQ_INT(kly_xform_connects(face_connect[f], x), face_connect[kly_xform_face(f, x)]);
+        }
+    KLY_EXPECT_EQ_INT(kly_xform_connects(KLY_CONNECT_PX_PZ, 1), KLY_CONNECT_PX_NZ);
+    KLY_EXPECT_EQ_INT(kly_xform_connects(KLY_CONNECT_PX_PZ, KLY_XFORM_MIRROR), KLY_CONNECT_NX_PZ);
+    KLY_EXPECT_EQ_INT(kly_connect_index(1, 1), 7);
+    KLY_EXPECT_EQ_INT(kly_connect_index(0, -1), 2);
+    KLY_EXPECT_EQ_INT(kly_connect_index(0, 0), -1);
+}
+
+/* ---- socket semantics ---- */
+
+static const char *socket_kit =
+    "tileset \"sockets\" {\n"
+    "    socket \"s\"\n"
+    "    socket \"edge\" symmetry=\"asymmetric\"\n"
+    "    socket \"plug\" self=#false\n"
+    "    socket \"hole\" self=#false\n"
+    "    socket \"wild\" any=#true\n"
+    "    socket \"v\" vertical=#true\n"
+    "    socket \"beam\" vertical=#true symmetry=\"axis\"\n"
+    "    socket \"arrow\" vertical=#true symmetry=\"none\"\n"
+    "    compat \"plug\" \"hole\"\n"
+    "    tile \"wall\" rotations=4 { faces px=\"edge\" nx=\"edge'\" pz=\"s\" nz=\"s\" top=\"v\" bottom=\"v\"; }\n"
+    "    tile \"bad\" rotations=4 mirror=#true { faces px=\"edge\" nx=\"edge\" pz=\"s\" nz=\"s\" top=\"v\" bottom=\"v\"; }\n"
+    "    tile \"male\" { faces px=\"plug\" nx=\"hole\" pz=\"wild\" nz=\"s\" top=\"v\" bottom=\"v\"; }\n"
+    "    tile \"beam\" rotations=4 mirror=#true { faces sides=\"s\" top=\"beam\" bottom=\"beam\"; }\n"
+    "    tile \"arrow\" rotations=4 mirror=#true { faces sides=\"s\" top=\"arrow\" bottom=\"arrow\"; }\n"
+    "}\n";
+
+static uint32_t var(const KlyTileset *ts, const char *tile, uint8_t xf) {
+    int32_t t = kly_tileset_find_tile(ts, tile);
+    int32_t v = kly_tileset_find_variant(ts, kly_tile_cell((uint16_t)t, xf));
+    KLY_CHECK(v >= 0);
+    return (uint32_t)v;
+}
+
+KLY_TEST(tiles_socket_semantics) {
+    KlyTileset ts;
+    KlyTilesetError err;
+    bool ok = parse(&ts, socket_kit, &err);
+    if (!ok) fprintf(stderr, "line %u: %s\n", err.line, err.msg);
+    KLY_REQUIRE(ok);
+    uint32_t L = 0;
+    /* A straight asymmetric wall continues with itself in the same orientation... */
+    KLY_EXPECT(kly_tileset_compatible(&ts, L, var(&ts, "wall", 0), KLY_FACE_PX, var(&ts, "wall", 0)));
+    /* ...and not after a half turn (the profile would be flipped against itself) */
+    KLY_EXPECT(!kly_tileset_compatible(&ts, L, var(&ts, "wall", 0), KLY_FACE_PX, var(&ts, "wall", 2)));
+    /* quarter turn along Z behaves the same way */
+    KLY_EXPECT(kly_tileset_compatible(&ts, L, var(&ts, "wall", 1), KLY_FACE_NZ, var(&ts, "wall", 1)));
+    /* a tile with the same unprimed profile on both sides cannot repeat... */
+    KLY_EXPECT(!kly_tileset_compatible(&ts, L, var(&ts, "bad", 0), KLY_FACE_PX, var(&ts, "bad", 0)));
+    KLY_EXPECT(!kly_tileset_compatible(&ts, L, var(&ts, "bad", 0), KLY_FACE_PX, var(&ts, "bad", 2)));
+    /* ...but meets its mirror image */
+    KLY_EXPECT(kly_tileset_compatible(&ts, L, var(&ts, "bad", 0), KLY_FACE_PX, var(&ts, "bad", KLY_XFORM_MIRROR)));
+    /* asymmetric against symmetric: no compat entry, never */
+    KLY_EXPECT(!kly_tileset_compatible(&ts, L, var(&ts, "wall", 0), KLY_FACE_PX, var(&ts, "wall", 1)));
+    /* self=#false sockets only meet their partner */
+    uint32_t m = var(&ts, "male", 0);
+    KLY_EXPECT(kly_tileset_compatible(&ts, L, m, KLY_FACE_PX, m)); /* plug meets hole */
+    KLY_EXPECT(kly_tileset_compatible(&ts, L, m, KLY_FACE_PZ, var(&ts, "wall", 0))); /* wild meets anything */
+    KLY_EXPECT(!kly_tileset_compatible(&ts, L, m, KLY_FACE_NZ, var(&ts, "wall", 1))); /* s vs edge */
+    /* vertical axis beam: half turns and mirrors don't matter, quarter turns do */
+    uint32_t b0 = var(&ts, "beam", 0);
+    KLY_EXPECT(kly_tileset_compatible(&ts, L, b0, KLY_FACE_PY, var(&ts, "beam", 2)));
+    KLY_EXPECT(kly_tileset_compatible(&ts, L, b0, KLY_FACE_PY, var(&ts, "beam", KLY_XFORM_MIRROR)));
+    KLY_EXPECT(!kly_tileset_compatible(&ts, L, b0, KLY_FACE_PY, var(&ts, "beam", 1)));
+    KLY_EXPECT(kly_tileset_compatible(&ts, L, var(&ts, "beam", 1), KLY_FACE_NY, var(&ts, "beam", 3)));
+    /* fully oriented: only the identical orientation */
+    uint32_t a0 = var(&ts, "arrow", 0);
+    for (uint8_t x = 0; x < 8; ++x)
+        KLY_EXPECT_EQ_INT(kly_tileset_compatible(&ts, L, a0, KLY_FACE_PY, var(&ts, "arrow", x)), x == 0);
+    /* compatibility is symmetric across opposite faces */
+    uint32_t n = kly_tileset_variant_count(&ts, L);
+    for (uint32_t a = 0; a < n; ++a)
+        for (uint32_t b = 0; b < n; ++b)
+            for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f)
+                KLY_EXPECT_EQ_INT(kly_tileset_compatible(&ts, L, a, f, b),
+                                  kly_tileset_compatible(&ts, L, b, kly_face_opposite(f), a));
+    kly_tileset_free(&ts);
+}
+
+KLY_TEST(tiles_vertical_orientation_suffix) {
+    const char *src = "tileset \"v\" {\n"
+                      "    socket \"s\"\n"
+                      "    socket \"arrow\" vertical=#true symmetry=\"none\"\n"
+                      "    tile \"lower\" { faces sides=\"s\" top=\"arrow@1\" bottom=\"arrow\"; }\n"
+                      "    tile \"upper\" rotations=4 { faces sides=\"s\" top=\"arrow\" bottom=\"arrow\"; }\n"
+                      "}\n";
+    KlyTileset ts;
+    KlyTilesetError err;
+    KLY_REQUIRE(parse(&ts, src, &err));
+    uint32_t lo = var(&ts, "lower", 0);
+    for (uint8_t r = 0; r < 4; ++r)
+        KLY_EXPECT_EQ_INT(kly_tileset_compatible(&ts, 0, lo, KLY_FACE_PY, var(&ts, "upper", r)), r == 1);
+    KlyStrBuf sb = { 0 };
+    kly_tileset_write(&ts, &sb);
+    KLY_EXPECT(strstr(kly_sb_cstr(&sb), "py=\"arrow@1\"") != NULL);
+    kly_sb_free(&sb);
+    kly_tileset_free(&ts);
+}
+
+/* ---- .ktiles ---- */
+
+KLY_TEST(tiles_ktiles_round_trip) {
+    KlyTileset a, b;
+    KLY_REQUIRE(kly_tileset_load_example(&a));
+    KlyStrBuf s1 = { 0 }, s2 = { 0 };
+    kly_tileset_write(&a, &s1);
+    KlyTilesetError err;
+    bool ok = kly_tileset_parse(&b, kly_sb_str(&s1), &err);
+    if (!ok) fprintf(stderr, "line %u: %s\n%s", err.line, err.msg, kly_sb_cstr(&s1));
+    KLY_REQUIRE(ok);
+    kly_tileset_write(&b, &s2);
+    KLY_EXPECT_STR(kly_sb_cstr(&s1), kly_sb_cstr(&s2));
+    KLY_EXPECT_EQ_U64(kly_tileset_hash(&a), kly_tileset_hash(&b));
+    KLY_EXPECT_EQ_INT(b.tiles.len, a.tiles.len);
+    KLY_EXPECT_EQ_INT(kly_tileset_variant_count(&b, 0), kly_tileset_variant_count(&a, 0));
+    KLY_EXPECT_EQ_INT(kly_tileset_variant_count(&a, KLY_TILE_LAYER_OPENING), 2);
+    /* code-built copy writes the same text */
+    KlyTileset c;
+    kly_tileset_copy(&c, &a);
+    KLY_REQUIRE(kly_tileset_compile(&c, &err));
+    KlyStrBuf s3 = { 0 };
+    kly_tileset_write(&c, &s3);
+    KLY_EXPECT_STR(kly_sb_cstr(&s1), kly_sb_cstr(&s3));
+    /* file round trip */
+    KlyStrBuf path = { 0 };
+    kly_sb_appendf(&path, "%s/interior.ktiles", kly_test_tmpdir());
+    KLY_REQUIRE(kly_tileset_save(&a, kly_sb_cstr(&path)));
+    KlyTileset d;
+    KLY_REQUIRE(kly_tileset_load(&d, kly_sb_cstr(&path), &err));
+    KLY_EXPECT_EQ_U64(kly_tileset_hash(&d), kly_tileset_hash(&a));
+    kly_tileset_free(&d);
+    kly_sb_free(&path);
+    kly_sb_free(&s1);
+    kly_sb_free(&s2);
+    kly_sb_free(&s3);
+    kly_tileset_free(&a);
+    kly_tileset_free(&b);
+    kly_tileset_free(&c);
+}
+
+KLY_TEST(tiles_ktiles_full_syntax_round_trip) {
+    const char *src = "tileset \"full\" version=3 {\n"
+                      "    grid 0.5 0.25 0.5\n"
+                      "    socket \"s\"\n"
+                      "    socket \"e\" symmetry=\"asymmetric\"\n"
+                      "    socket \"v\" vertical=#true symmetry=\"rot2\"\n"
+                      "    tile \"a\" mesh=\"a.glb\" weight=7 rotations=4 mirror=#true {\n"
+                      "        faces px=\"e'\" nx=\"e\" pz=\"s\" nz=\"s\" top=\"v@1'\" bottom=\"v\"\n"
+                      "        tags \"x\" \"y\"\n"
+                      "        corners \"1100/0011\"\n"
+                      "        connects \"px\" \"nxpz\"\n"
+                      "        grounded\n"
+                      "        exterior-only\n"
+                      "        height min=-1 max=4\n"
+                      "        max-count 3\n"
+                      "        needs \"b\" faces=\"px nz\"\n"
+                      "    }\n"
+                      "    tile \"b\" { faces sides=\"s\" top=\"v\" bottom=\"v\"; corners \"any\"; empty; }\n"
+                      "    tile \"c\" layer=\"decor\" { faces sides=\"s\" top=\"v\" bottom=\"v\"\n"
+                      "        not-on \"structure\" \"b\"\n"
+                      "    }\n"
+                      "}\n";
+    KlyTileset a, b;
+    KlyTilesetError err;
+    bool ok = parse(&a, src, &err);
+    if (!ok) fprintf(stderr, "line %u: %s\n", err.line, err.msg);
+    KLY_REQUIRE(ok);
+    const KlyTileDef *t = &a.tiles.data[0];
+    KLY_EXPECT_EQ_INT(t->weight, 7);
+    KLY_EXPECT_EQ_INT(t->corners, 0xc3);
+    KLY_EXPECT_EQ_INT(t->connects, KLY_CONNECT_PX | KLY_CONNECT_NX_PZ);
+    KLY_EXPECT_EQ_INT(t->needs_faces, (1 << KLY_FACE_PX) | (1 << KLY_FACE_NZ));
+    KLY_EXPECT_EQ_INT(t->faces[KLY_FACE_PY].orient, 1 | KLY_XFORM_MIRROR);
+    KLY_EXPECT_EQ_INT(t->faces[KLY_FACE_PX].orient, 1);
+    KLY_EXPECT_EQ_INT(a.tiles.data[2].host_layer, 0);
+    KlyStrBuf s1 = { 0 }, s2 = { 0 };
+    kly_tileset_write(&a, &s1);
+    KLY_REQUIRE(kly_tileset_parse(&b, kly_sb_str(&s1), &err));
+    kly_tileset_write(&b, &s2);
+    KLY_EXPECT_STR(kly_sb_cstr(&s1), kly_sb_cstr(&s2));
+    kly_sb_free(&s1);
+    kly_sb_free(&s2);
+    kly_tileset_free(&a);
+    kly_tileset_free(&b);
+}
+
+typedef struct BadCase {
+    const char *src;
+    uint32_t line;
+    const char *needle;
+} BadCase;
+
+KLY_TEST(tiles_ktiles_errors_have_lines) {
+    static const BadCase cases[] = {
+        { "tileset \"t\" {\n  socket \"s\"\n  tile \"a\" { faces sides=\"nope\" top=\"s\" bottom=\"s\"; }\n}\n", 3,
+          "unknown socket" },
+        { "tileset \"t\" {\n  socket \"s\" color=1\n}\n", 2, "unknown property" },
+        { "tileset \"t\" {\n  socket \"s\"\n  socket \"v\" vertical=#true\n\n  tile \"a\" rotations=3 { faces sides=\"s\" top=\"v\" bottom=\"v\"; }\n}\n",
+          5, "rotations" },
+        { "tileset \"t\" {\n  socket \"s\"\n  tile \"a\" { faces sides=\"s\"; }\n}\n", 3, "no socket" },
+        { "tileset \"t\" {\n  socket \"s\"\n  socket \"v\" vertical=#true\n  tile \"a\" { faces sides=\"v\" top=\"v\" bottom=\"v\"; }\n}\n",
+          4, "vertical" },
+        { "tileset \"t\" {\n  tile \"a\" { faces; }\n  tile \"a\" { faces; }\n}\n", 3, "duplicate" },
+        { "tileset \"t\" {\n  socket \"s\"\n  socket \"v\" vertical=#true\n  tile \"a\" layer=\"opening\" {\n    faces sides=\"s\" top=\"v\" bottom=\"v\"\n    on \"structure\" \"zzz\"\n  }\n}\n",
+          6, "unknown tile" },
+        { "tileset \"t\" {\n  socket \"s\"\n  wobble 1\n}\n", 3, "unknown node" },
+        { "tileset \"t\" {\n  socket \"s\"\n  socket \"v\" vertical=#true symmetry=\"asymmetric\"\n}\n", 3, "symmetry" },
+        { "tileset \"t\" {\n  socket \"s\"\n  compat \"s\" \"q\"\n}\n", 3, "unknown socket" },
+        { "tileset \"t\" {\n  grid 1 0 1\n}\n", 2, "grid" },
+        { "tileset \"t\" {\n  socket \"s\" \n  tile \"a\" { faces sides=\"s\" top=\"s\" bottom=\"s\"; corners \"11/00\"; }\n}\n", 3,
+          "corners" },
+        { "tileset \"t\" {\n  socket \"a\n}\n", 4, "unterminated" },
+    };
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(cases); ++i) {
+        KlyTileset ts;
+        KlyTilesetError err = { { 0 }, 0 };
+        bool ok = parse(&ts, cases[i].src, &err);
+        KLY_EXPECT(!ok);
+        if (err.line != cases[i].line || !strstr(err.msg, cases[i].needle))
+            fprintf(stderr, "    case %zu: line %u: %s\n", i, err.line, err.msg);
+        KLY_EXPECT_EQ_INT(err.line, cases[i].line);
+        KLY_EXPECT(strstr(err.msg, cases[i].needle) != NULL);
+        kly_tileset_free(&ts);
+    }
+}
+
+KLY_TEST(tiles_variant_limit) {
+    KlyTileset ts;
+    kly_tileset_init(&ts, "big");
+    int32_t s = kly_tileset_add_socket(&ts, "s", false, KLY_SOCKET_SYMMETRIC);
+    int32_t v = kly_tileset_add_socket(&ts, "v", true, KLY_SOCKET_SYM_ALL);
+    char name[32];
+    for (int i = 0; i < 32; ++i) {
+        snprintf(name, sizeof name, "t%d", i);
+        KlyTileDef *t = kly_tileset_add_tile(&ts, name, 0);
+        t->rotations = 4;
+        t->mirror = true;
+        for (int f = 0; f < KLY_FACE_COUNT; ++f) t->faces[f].socket = (uint16_t)(kly_face_is_vertical((uint32_t)f) ? v : s);
+    }
+    KlyTilesetError err;
+    KLY_EXPECT(kly_tileset_compile(&ts, &err)); /* exactly 256 */
+    KLY_EXPECT_EQ_INT(kly_tileset_variant_count(&ts, 0), 256);
+    KlyTileDef *t = kly_tileset_add_tile(&ts, "one_more", 0);
+    for (int f = 0; f < KLY_FACE_COUNT; ++f) t->faces[f].socket = (uint16_t)(kly_face_is_vertical((uint32_t)f) ? v : s);
+    KLY_EXPECT(!kly_tileset_compile(&ts, &err));
+    KLY_EXPECT(strstr(err.msg, "257") != NULL);
+    /* another layer has its own budget */
+    t->layer = KLY_TILE_LAYER_DECOR;
+    KLY_EXPECT(kly_tileset_compile(&ts, &err));
+    kly_tileset_free(&ts);
+}
+
+KLY_TEST(tiles_grid_unit_divides_cell) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts)); /* 2 x 3 x 2 m */
+    KlyTilesetError err;
+    double ok_cell[3] = { 128, 96, 128 }, bad_cell[3] = { 128, 64, 128 }, tiny[3] = { 1, 3, 2 };
+    KLY_EXPECT(kly_tileset_check_grid(&ts, ok_cell, &err));
+    KLY_EXPECT(!kly_tileset_check_grid(&ts, bad_cell, &err));
+    KLY_EXPECT(strstr(err.msg, "on Y") != NULL);
+    KLY_EXPECT(!kly_tileset_check_grid(&ts, tiny, &err));
+    ts.grid[0] = 0.1; /* inexact binary fraction still divides 32 */
+    double c32[3] = { 32, 96, 128 };
+    KLY_EXPECT(kly_tileset_check_grid(&ts, c32, &err));
+    kly_tileset_free(&ts);
+}
+
+/* ---- grid ---- */
+
+KLY_TEST(tiles_grid_sparse_storage) {
+    KlyTileGrid *g = kly_tile_grid_create();
+    KLY_EXPECT_EQ_U64(kly_tile_grid_count(g), 0);
+    KLY_EXPECT(!kly_tile_grid_bounds(g, NULL));
+    KLY_EXPECT(kly_tile_grid_set(g, -1, -17, 5, 0, kly_tile_cell(3, 2)));
+    KLY_EXPECT(!kly_tile_grid_set(g, -1, -17, 5, 0, kly_tile_cell(3, 2)));
+    KLY_EXPECT(kly_tile_grid_set(g, 100000, 4, -300000, 2, kly_tile_cell(1, KLY_TILE_PINNED)));
+    KLY_EXPECT(kly_tile_grid_set(g, -1, -17, 5, 1, kly_tile_cell(7, 0)));
+    KLY_EXPECT_EQ_U64(kly_tile_grid_count(g), 3);
+    KlyTileCell c = kly_tile_grid_get(g, -1, -17, 5, 0);
+    KLY_EXPECT(c.tile == 3 && c.xform == 2);
+    KLY_EXPECT_EQ_INT(kly_tile_grid_get(g, 0, -17, 5, 0).tile, KLY_TILE_NONE);
+    KLY_EXPECT_EQ_INT(kly_tile_grid_get(g, 100000, 4, -300000, 2).xform, KLY_TILE_PINNED);
+    KlyCellBox b;
+    KLY_REQUIRE(kly_tile_grid_bounds(g, &b));
+    KLY_EXPECT(b.min[0] == -1 && b.max[0] == 100001 && b.min[1] == -17 && b.min[2] == -300000 && b.max[2] == 6);
+    uint64_t h1 = kly_tile_grid_hash(g, b);
+    KLY_EXPECT(kly_tile_grid_set(g, -1, -17, 5, 0, KLY_TILE_CELL_NONE));
+    KLY_EXPECT(kly_tile_grid_hash(g, b) != h1);
+    KLY_EXPECT(kly_tile_grid_set(g, -1, -17, 5, 1, KLY_TILE_CELL_NONE));
+    KLY_EXPECT(kly_tile_grid_set(g, 100000, 4, -300000, 2, KLY_TILE_CELL_NONE));
+    KLY_EXPECT_EQ_U64(kly_tile_grid_count(g), 0);
+    KLY_EXPECT(!kly_tile_grid_bounds(g, NULL));
+    kly_tile_grid_destroy(g);
+}
+
+typedef struct VisitLog {
+    int32_t last[4];
+    uint32_t n;
+    bool ordered;
+} VisitLog;
+
+static void visit_fn(void *user, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell c) {
+    VisitLog *log = user;
+    int32_t cur[4] = { (int32_t)layer, y, z, x };
+    if (log->n) {
+        int cmp = 0;
+        for (int i = 0; i < 4 && !cmp; ++i) cmp = cur[i] < log->last[i] ? -1 : cur[i] > log->last[i];
+        if (cmp <= 0) log->ordered = false;
+    }
+    memcpy(log->last, cur, sizeof cur);
+    log->n++;
+    (void)c;
+}
+
+KLY_TEST(tiles_grid_visit_order_and_copy) {
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyRng r = kly_rng_seed(5, 1);
+    for (int i = 0; i < 500; ++i)
+        kly_tile_grid_set(g, kly_rng_range_i32(&r, -40, 40), kly_rng_range_i32(&r, -5, 5), kly_rng_range_i32(&r, -40, 40),
+                          kly_rng_below(&r, 4), kly_tile_cell((uint16_t)kly_rng_below(&r, 9), 0));
+    VisitLog log = { { 0 }, 0, true };
+    KlyCellBox all = kly_cell_box(-100, -100, -100, 100, 100, 100);
+    kly_tile_grid_visit(g, all, visit_fn, &log);
+    KLY_EXPECT(log.ordered);
+    KLY_EXPECT_EQ_U64(log.n, kly_tile_grid_count(g));
+    KlyTileGrid *h = kly_tile_grid_create();
+    KlyCellBox half = kly_cell_box(0, -100, -100, 100, 100, 100);
+    kly_tile_grid_copy_box(h, g, half);
+    KLY_EXPECT_EQ_U64(kly_tile_grid_hash(h, all), kly_tile_grid_hash(g, half));
+    kly_tile_grid_destroy(g);
+    kly_tile_grid_destroy(h);
+}
+
+/* ---- validation and host rules ---- */
+
+KLY_TEST(tiles_validate_cross_layer_door) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    uint16_t wall = (uint16_t)kly_tileset_find_tile(&ts, "wall");
+    uint16_t hole = (uint16_t)kly_tileset_find_tile(&ts, "wall_door");
+    uint16_t door = (uint16_t)kly_tileset_find_tile(&ts, "door");
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyCellBox box = kly_cell_box(0, 0, 0, 3, 1, 1);
+    kly_tile_grid_set(g, 0, 0, 0, 0, kly_tile_cell(wall, 0));
+    kly_tile_grid_set(g, 1, 0, 0, 0, kly_tile_cell(hole, 0));
+    kly_tile_grid_set(g, 2, 0, 0, 0, kly_tile_cell(wall, 0));
+    KLY_EXPECT_EQ_INT(kly_tile_grid_validate(g, &ts, box, NULL), 0);
+    kly_tile_grid_set(g, 1, 0, 0, 1, kly_tile_cell(door, 0)); /* aligned */
+    KLY_EXPECT_EQ_INT(kly_tile_grid_validate(g, &ts, box, NULL), 0);
+    kly_tile_grid_set(g, 1, 0, 0, 1, kly_tile_cell(door, 1)); /* turned the wrong way */
+    KlyIVec3List bad = { 0 };
+    KLY_EXPECT_EQ_INT(kly_tile_grid_validate(g, &ts, box, &bad), 1);
+    KLY_EXPECT(bad.len == 1 && bad.data[0].x == 1);
+    kly_tile_grid_set(g, 1, 0, 0, 1, kly_tile_cell(door, 0));
+    kly_tile_grid_set(g, 1, 0, 0, 0, kly_tile_cell(wall, 0)); /* door without a hole */
+    KLY_EXPECT_EQ_INT(kly_tile_grid_validate(g, &ts, box, NULL), 1);
+    kly_tile_grid_set(g, 1, 0, 0, 0, kly_tile_cell(wall, 1)); /* and a broken wall run */
+    KLY_EXPECT_EQ_INT(kly_tile_grid_validate(g, &ts, box, NULL), 4);
+    kly_vec_free(&bad);
+    kly_tile_grid_destroy(g);
+    kly_tileset_free(&ts);
+}
+
+/* ---- sections ---- */
+
+static uint64_t owner_by_x(void *user, int32_t x, int32_t y, int32_t z) {
+    (void)user;
+    (void)y;
+    (void)z;
+    return x < 4 ? 1 : 2;
+}
+
+static void fill_sample(KlyTileGrid *g, const KlyTileset *ts) {
+    uint16_t wall = (uint16_t)kly_tileset_find_tile(ts, "wall");
+    uint16_t floor = (uint16_t)kly_tileset_find_tile(ts, "floor");
+    uint16_t door = (uint16_t)kly_tileset_find_tile(ts, "door");
+    for (int32_t x = -2; x < 8; ++x) kly_tile_grid_set(g, x, 0, 0, 0, kly_tile_cell(wall, 0));
+    kly_tile_grid_set(g, 3, 0, 0, 0, kly_tile_cell(wall, 1 | KLY_TILE_PINNED));
+    for (int32_t x = 0; x < 6; x += 2) kly_tile_grid_set(g, x, 0, 1, 0, kly_tile_cell(floor, 0));
+    kly_tile_grid_set(g, 9, 0, 1, 0, kly_tile_cell(floor, 0));
+    kly_tile_grid_set(g, 1, 2, -3, 1, kly_tile_cell(door, 1));
+}
+
+KLY_TEST(tiles_section_kdl_round_trip) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    KlyTileGrid *g = kly_tile_grid_create();
+    fill_sample(g, &ts);
+    KlyCellBox box = kly_cell_box(-10, -10, -10, 10, 10, 10);
+    KlyTileSection sec = { box, NULL, NULL, 0 };
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    kly_tile_section_write_kdl(g, &ts, &sec, &doc, NULL);
+    KlyStrBuf text = { 0 };
+    kly_kdl_write(&doc.root, &text);
+    kly_kdl_free(&doc);
+    /* runs, gaps, pins and rotations in the expected spelling */
+    KLY_EXPECT(strstr(kly_sb_cstr(&text), "row x=-2 y=0 z=0 \"wall*5\" \"wall@1!\" \"wall*4\"") != NULL);
+    KLY_EXPECT(strstr(kly_sb_cstr(&text), "row x=0 y=0 z=1 \"floor\" \"-\" \"floor\" \"-\" \"floor\"") != NULL);
+    KLY_EXPECT(strstr(kly_sb_cstr(&text), "layer \"opening\"") != NULL);
+    /* parse back */
+    KlyKdlDoc in;
+    kly_kdl_init(&in);
+    KLY_REQUIRE(kly_kdl_parse(&in, kly_sb_str(&text)));
+    KlyTileGrid *h = kly_tile_grid_create();
+    KlyTilesetError err;
+    KLY_REQUIRE(kly_tile_section_read_kdl(h, &ts, kly_kdl_child(&in.root, "tiles"), &err));
+    KLY_EXPECT_EQ_U64(kly_tile_grid_hash(h, box), kly_tile_grid_hash(g, box));
+    KLY_EXPECT_EQ_U64(kly_tile_grid_count(h), kly_tile_grid_count(g));
+    /* writing again gives the same bytes */
+    KlyKdlDoc doc2;
+    kly_kdl_init(&doc2);
+    kly_tile_section_write_kdl(h, &ts, &sec, &doc2, NULL);
+    KlyStrBuf text2 = { 0 };
+    kly_kdl_write(&doc2.root, &text2);
+    KLY_EXPECT_STR(kly_sb_cstr(&text), kly_sb_cstr(&text2));
+    kly_kdl_free(&doc2);
+    kly_kdl_free(&in);
+    /* ownership filter */
+    KlyTileSection mine = { box, owner_by_x, NULL, 1 };
+    KlyKdlDoc d3;
+    kly_kdl_init(&d3);
+    KlyKdlNode *node = kly_tile_section_write_kdl(g, &ts, &mine, &d3, NULL);
+    KlyTileGrid *o = kly_tile_grid_create();
+    KLY_REQUIRE(kly_tile_section_read_kdl(o, &ts, node, &err));
+    KLY_EXPECT_EQ_U64(kly_tile_grid_hash(o, box), kly_tile_grid_hash(g, kly_cell_box(-10, -10, -10, 4, 10, 10)));
+    kly_kdl_free(&d3);
+    kly_tile_grid_destroy(o);
+    kly_sb_free(&text);
+    kly_sb_free(&text2);
+    kly_tile_grid_destroy(g);
+    kly_tile_grid_destroy(h);
+    kly_tileset_free(&ts);
+}
+
+KLY_TEST(tiles_section_kdl_errors) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    static const char *bad[] = {
+        "tiles {\n layer \"structure\" {\n  row x=0 y=0 z=0 \"nope\"\n }\n}\n",
+        "tiles {\n layer \"structure\" {\n  row x=0 y=0 z=0 \"door\"\n }\n}\n",
+        "tiles {\n layer \"structure\" {\n  row x=0 y=0 z=0 \"wall@7\"\n }\n}\n",
+        "tiles {\n layer \"basement\" {\n  row x=0 y=0 z=0 \"wall\"\n }\n}\n",
+    };
+    static const uint32_t lines[] = { 3, 3, 3, 2 };
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(bad); ++i) {
+        KlyKdlDoc doc;
+        kly_kdl_init(&doc);
+        KLY_REQUIRE(kly_kdl_parse(&doc, kly_str(bad[i])));
+        KlyTileGrid *g = kly_tile_grid_create();
+        KlyTilesetError err;
+        KLY_EXPECT(!kly_tile_section_read_kdl(g, &ts, kly_kdl_child(&doc.root, "tiles"), &err));
+        KLY_EXPECT_EQ_INT(err.line, lines[i]);
+        kly_tile_grid_destroy(g);
+        kly_kdl_free(&doc);
+    }
+    kly_tileset_free(&ts);
+}
+
+KLY_TEST(tiles_section_binary_round_trip) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    KlyTileGrid *g = kly_tile_grid_create();
+    fill_sample(g, &ts);
+    KlyCellBox box = kly_cell_box(-10, -10, -10, 10, 10, 10);
+    KlyTileSection sec = { box, NULL, NULL, 0 };
+    KlyBinWriter w = { 0 };
+    kly_tile_section_write_bin(g, &ts, &sec, &w);
+    KlyTileGrid *h = kly_tile_grid_create();
+    KlyBinReader r = kly_bin_reader(w.bytes.data, w.bytes.len);
+    KlyTilesetError err;
+    KLY_REQUIRE(kly_tile_section_read_bin(h, &ts, &r, &err));
+    KLY_EXPECT_EQ_INT(kly_bin_remaining(&r), 0);
+    KLY_EXPECT_EQ_U64(kly_tile_grid_hash(h, box), kly_tile_grid_hash(g, box));
+    /* deterministic bytes */
+    KlyBinWriter w2 = { 0 };
+    kly_tile_section_write_bin(h, &ts, &sec, &w2);
+    KLY_EXPECT(w2.bytes.len == w.bytes.len && memcmp(w.bytes.data, w2.bytes.data, w.bytes.len) == 0);
+    /* every truncation fails cleanly */
+    for (uint32_t n = 0; n < w.bytes.len; ++n) {
+        KlyTileGrid *t = kly_tile_grid_create();
+        KlyBinReader tr = kly_bin_reader(w.bytes.data, n);
+        KLY_EXPECT(!kly_tile_section_read_bin(t, &ts, &tr, &err));
+        kly_tile_grid_destroy(t);
+    }
+    kly_bin_free(&w);
+    kly_bin_free(&w2);
+    kly_tile_grid_destroy(g);
+    kly_tile_grid_destroy(h);
+    kly_tileset_free(&ts);
+}

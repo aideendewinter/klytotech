@@ -1,0 +1,466 @@
+/* Sparse chunked tile grid, validation and zone-section serialization. */
+#include "tiles/tiles_internal.h"
+
+#include <stdlib.h>
+
+#define CHUNK_SHIFT 4
+#define CHUNK_DIM (1 << CHUNK_SHIFT)
+#define CHUNK_CELLS (CHUNK_DIM * CHUNK_DIM * CHUNK_DIM)
+#define CHUNK_MASK (CHUNK_DIM - 1)
+
+typedef struct Chunk {
+    int32_t cx, cy, cz;
+    uint16_t *tile[KLY_TILE_LAYER_COUNT];
+    uint8_t *xform[KLY_TILE_LAYER_COUNT];
+    uint32_t count[KLY_TILE_LAYER_COUNT];
+} Chunk;
+
+struct KlyTileGrid {
+    KlyMap chunks;  /* packed chunk coord -> Chunk* */
+    uint64_t total;
+};
+
+static inline uint32_t local_index(int32_t x, int32_t y, int32_t z) {
+    return ((uint32_t)(y & CHUNK_MASK) * CHUNK_DIM + (uint32_t)(z & CHUNK_MASK)) * CHUNK_DIM + (uint32_t)(x & CHUNK_MASK);
+}
+
+static Chunk *find_chunk(const KlyTileGrid *g, int32_t x, int32_t y, int32_t z) {
+    uint64_t v;
+    if (!kly_map_get(&g->chunks, tiles_pack_cell(x >> CHUNK_SHIFT, y >> CHUNK_SHIFT, z >> CHUNK_SHIFT), &v)) return NULL;
+    return (Chunk *)(uintptr_t)v;
+}
+
+KlyTileGrid *kly_tile_grid_create(void) { return KLY_NEW(KlyTileGrid); }
+
+static void chunk_free(Chunk *c) {
+    for (int l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
+        kly_free(c->tile[l]);
+        kly_free(c->xform[l]);
+    }
+    kly_free(c);
+}
+
+void kly_tile_grid_clear(KlyTileGrid *g) {
+    for (uint32_t i = 0; i < g->chunks.count; ++i) chunk_free((Chunk *)(uintptr_t)g->chunks.values[i]);
+    kly_map_clear(&g->chunks);
+    g->total = 0;
+}
+
+void kly_tile_grid_destroy(KlyTileGrid *g) {
+    if (!g) return;
+    kly_tile_grid_clear(g);
+    kly_map_free(&g->chunks);
+    kly_free(g);
+}
+
+KlyTileCell kly_tile_grid_get(const KlyTileGrid *g, int32_t x, int32_t y, int32_t z, uint32_t layer) {
+    Chunk *c = find_chunk(g, x, y, z);
+    if (!c || layer >= KLY_TILE_LAYER_COUNT || !c->tile[layer]) return KLY_TILE_CELL_NONE;
+    uint32_t i = local_index(x, y, z);
+    return kly_tile_cell(c->tile[layer][i], c->xform[layer][i]);
+}
+
+bool kly_tile_grid_set(KlyTileGrid *g, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell v) {
+    KLY_CHECK(layer < KLY_TILE_LAYER_COUNT);
+    if (v.tile >= KLY_TILE_SOLVE) v = KLY_TILE_CELL_NONE;
+    uint64_t key = tiles_pack_cell(x >> CHUNK_SHIFT, y >> CHUNK_SHIFT, z >> CHUNK_SHIFT);
+    uint64_t cv;
+    Chunk *c = kly_map_get(&g->chunks, key, &cv) ? (Chunk *)(uintptr_t)cv : NULL;
+    uint32_t i = local_index(x, y, z);
+    if (v.tile == KLY_TILE_NONE) {
+        if (!c || !c->tile[layer] || c->tile[layer][i] == KLY_TILE_NONE) return false;
+        c->tile[layer][i] = KLY_TILE_NONE;
+        c->xform[layer][i] = 0;
+        g->total--;
+        if (--c->count[layer] == 0) {
+            kly_free(c->tile[layer]);
+            kly_free(c->xform[layer]);
+            c->tile[layer] = NULL;
+            c->xform[layer] = NULL;
+            bool empty = true;
+            for (int l = 0; l < KLY_TILE_LAYER_COUNT; ++l)
+                if (c->count[l]) empty = false;
+            if (empty) {
+                kly_map_remove(&g->chunks, key);
+                chunk_free(c);
+            }
+        }
+        return true;
+    }
+    if (!c) {
+        c = KLY_NEW(Chunk);
+        c->cx = x >> CHUNK_SHIFT;
+        c->cy = y >> CHUNK_SHIFT;
+        c->cz = z >> CHUNK_SHIFT;
+        kly_map_set(&g->chunks, key, (uint64_t)(uintptr_t)c);
+    }
+    if (!c->tile[layer]) {
+        c->tile[layer] = (uint16_t *)kly_alloc(sizeof(uint16_t) * CHUNK_CELLS);
+        for (uint32_t k = 0; k < CHUNK_CELLS; ++k) c->tile[layer][k] = KLY_TILE_NONE;
+        c->xform[layer] = (uint8_t *)kly_calloc(CHUNK_CELLS, 1);
+    }
+    if (c->tile[layer][i] == v.tile && c->xform[layer][i] == v.xform) return false;
+    if (c->tile[layer][i] == KLY_TILE_NONE) {
+        c->count[layer]++;
+        g->total++;
+    }
+    c->tile[layer][i] = v.tile;
+    c->xform[layer][i] = v.xform;
+    return true;
+}
+
+uint64_t kly_tile_grid_count(const KlyTileGrid *g) { return g->total; }
+
+/* Entries in a box, sorted (layer, y, z, x). */
+typedef struct Entry {
+    int32_t x, y, z;
+    uint32_t layer;
+    KlyTileCell c;
+} Entry;
+typedef KlyVec(Entry) EntryVec;
+
+static int entry_cmp(const void *pa, const void *pb) {
+    const Entry *a = pa, *b = pb;
+    if (a->layer != b->layer) return a->layer < b->layer ? -1 : 1;
+    if (a->y != b->y) return a->y < b->y ? -1 : 1;
+    if (a->z != b->z) return a->z < b->z ? -1 : 1;
+    if (a->x != b->x) return a->x < b->x ? -1 : 1;
+    return 0;
+}
+
+static void collect(const KlyTileGrid *g, KlyCellBox box, EntryVec *out) {
+    for (uint32_t ci = 0; ci < g->chunks.count; ++ci) {
+        const Chunk *c = (const Chunk *)(uintptr_t)g->chunks.values[ci];
+        KlyCellBox cb = kly_cell_box(c->cx * CHUNK_DIM, c->cy * CHUNK_DIM, c->cz * CHUNK_DIM, (c->cx + 1) * CHUNK_DIM,
+                                     (c->cy + 1) * CHUNK_DIM, (c->cz + 1) * CHUNK_DIM);
+        KlyCellBox ib = kly_cell_box_intersect(cb, box);
+        if (kly_cell_box_empty(ib)) continue;
+        for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
+            if (!c->tile[l]) continue;
+            for (int32_t y = ib.min[1]; y < ib.max[1]; ++y)
+                for (int32_t z = ib.min[2]; z < ib.max[2]; ++z)
+                    for (int32_t x = ib.min[0]; x < ib.max[0]; ++x) {
+                        uint32_t i = local_index(x, y, z);
+                        if (c->tile[l][i] == KLY_TILE_NONE) continue;
+                        kly_vec_push(out, (Entry){ x, y, z, l, kly_tile_cell(c->tile[l][i], c->xform[l][i]) });
+                    }
+        }
+    }
+    if (out->len > 1) qsort(out->data, out->len, sizeof(Entry), entry_cmp);
+}
+
+bool kly_tile_grid_bounds(const KlyTileGrid *g, KlyCellBox *out) {
+    bool any = false;
+    KlyCellBox b = { { 0, 0, 0 }, { 0, 0, 0 } };
+    for (uint32_t ci = 0; ci < g->chunks.count; ++ci) {
+        const Chunk *c = (const Chunk *)(uintptr_t)g->chunks.values[ci];
+        for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
+            if (!c->tile[l]) continue;
+            for (uint32_t i = 0; i < CHUNK_CELLS; ++i) {
+                if (c->tile[l][i] == KLY_TILE_NONE) continue;
+                int32_t x = c->cx * CHUNK_DIM + (int32_t)(i & CHUNK_MASK);
+                int32_t z = c->cz * CHUNK_DIM + (int32_t)((i >> CHUNK_SHIFT) & CHUNK_MASK);
+                int32_t y = c->cy * CHUNK_DIM + (int32_t)(i >> (2 * CHUNK_SHIFT));
+                KlyCellBox cb = kly_cell_box(x, y, z, x + 1, y + 1, z + 1);
+                b = any ? kly_cell_box_union(b, cb) : cb;
+                any = true;
+            }
+        }
+    }
+    if (out) *out = b;
+    return any;
+}
+
+uint64_t kly_tile_grid_hash(const KlyTileGrid *g, KlyCellBox box) {
+    EntryVec v = { 0 };
+    collect(g, box, &v);
+    uint64_t h = 0x74696c65ull;
+    kly_vec_foreach(Entry, e, &v) {
+        uint64_t k = tiles_pack_cell(e->x, e->y, e->z) ^ ((uint64_t)e->layer << 63);
+        h = kly_hash_combine(h, k);
+        h = kly_hash_combine(h, ((uint64_t)e->c.tile << 8) | e->c.xform);
+    }
+    kly_vec_free(&v);
+    return h;
+}
+
+void kly_tile_grid_copy_box(KlyTileGrid *dst, const KlyTileGrid *src, KlyCellBox box) {
+    EntryVec v = { 0 };
+    collect(src, box, &v);
+    kly_vec_foreach(Entry, e, &v) kly_tile_grid_set(dst, e->x, e->y, e->z, e->layer, e->c);
+    kly_vec_free(&v);
+}
+
+void kly_tile_grid_visit(const KlyTileGrid *g, KlyCellBox box, KlyTileGridVisitFn fn, void *user) {
+    EntryVec v = { 0 };
+    collect(g, box, &v);
+    kly_vec_foreach(Entry, e, &v) fn(user, e->x, e->y, e->z, e->layer, e->c);
+    kly_vec_free(&v);
+}
+
+/* ---- validation ---- */
+
+uint32_t kly_tile_grid_validate(const KlyTileGrid *g, const KlyTileset *ts, KlyCellBox box, KlyIVec3List *bad) {
+    KLY_CHECK(ts->compiled);
+    EntryVec v = { 0 };
+    collect(g, box, &v);
+    uint32_t violations = 0;
+    kly_vec_foreach(Entry, e, &v) {
+        const LayerTables *L = tiles_layer(ts, e->layer);
+        int32_t va = tiles_variant_of(ts, e->c);
+        bool ok = va >= 0 && ts->tiles.data[e->c.tile].layer == e->layer;
+        for (uint32_t f = 0; ok && f < KLY_FACE_COUNT; ++f) {
+            KlyTileCell n = kly_tile_grid_get(g, e->x + kly_face_dx(f), e->y + kly_face_dy(f), e->z + kly_face_dz(f),
+                                              e->layer);
+            if (n.tile == KLY_TILE_NONE) continue;
+            int32_t vb = tiles_variant_of(ts, n);
+            if (vb < 0 || !tmask_test(&L->prop[f][va], (uint32_t)vb)) ok = false;
+        }
+        for (uint32_t h = 0; ok && h < e->layer; ++h) {
+            if (!L->hosted[h]) continue;
+            KlyTileCell hc = kly_tile_grid_get(g, e->x, e->y, e->z, h);
+            int32_t hv = hc.tile == KLY_TILE_NONE ? -1 : tiles_variant_of(ts, hc);
+            const TMask *allowed = hv < 0 ? &L->hosted_none[h] : &L->hosted[h][hv];
+            if (!tmask_test(allowed, (uint32_t)va)) ok = false;
+        }
+        if (!ok) {
+            violations++;
+            if (bad) kly_vec_push(bad, kly_iv3(e->x, e->y, e->z));
+        }
+    }
+    kly_vec_free(&v);
+    return violations;
+}
+
+/* ---- sections ---- */
+
+static void collect_owned(const KlyTileGrid *g, const KlyTileSection *s, EntryVec *out) {
+    collect(g, s->box, out);
+    if (!s->owner) return;
+    uint32_t w = 0;
+    for (uint32_t i = 0; i < out->len; ++i) {
+        Entry e = out->data[i];
+        if (s->owner(s->owner_user, e.x, e.y, e.z) == s->owner_key) out->data[w++] = e;
+    }
+    out->len = w;
+}
+
+/* Rows: runs of entries with the same (layer, y, z), x gaps of up to 2 cells
+ * bridged with empty cells. Calls fn(row_begin, row_end) on index ranges. */
+#define ROW_GAP 2
+
+static uint32_t row_end(const EntryVec *v, uint32_t b) {
+    uint32_t e = b + 1;
+    while (e < v->len && v->data[e].layer == v->data[b].layer && v->data[e].y == v->data[b].y &&
+           v->data[e].z == v->data[b].z && v->data[e].x - v->data[e - 1].x <= ROW_GAP + 1)
+        e++;
+    return e;
+}
+
+KlyKdlNode *kly_tile_section_write_kdl(const KlyTileGrid *g, const KlyTileset *ts, const KlyTileSection *s,
+                                       KlyKdlDoc *doc, KlyKdlNode *parent) {
+    EntryVec v = { 0 };
+    collect_owned(g, s, &v);
+    KlyKdlNode *root = kly_kdl_add(doc, parent, "tiles");
+    kly_kdl_prop(doc, root, "tileset", kly_kdl_str(doc, ts->name));
+    kly_kdl_prop(doc, root, "version", kly_kdl_int(ts->version));
+    KlyStrBuf tok = { 0 }, prev = { 0 };
+    KlyKdlNode *layer_node = NULL;
+    uint32_t cur_layer = UINT32_MAX;
+    for (uint32_t b = 0; b < v.len;) {
+        uint32_t e = row_end(&v, b);
+        if (v.data[b].layer != cur_layer) {
+            cur_layer = v.data[b].layer;
+            layer_node = kly_kdl_add(doc, root, "layer");
+            kly_kdl_arg(doc, layer_node, kly_kdl_str(doc, kly_tile_layer_name(cur_layer)));
+        }
+        KlyKdlNode *row = kly_kdl_add(doc, layer_node, "row");
+        kly_kdl_prop(doc, row, "x", kly_kdl_int(v.data[b].x));
+        kly_kdl_prop(doc, row, "y", kly_kdl_int(v.data[b].y));
+        kly_kdl_prop(doc, row, "z", kly_kdl_int(v.data[b].z));
+        /* expand into a dense run, then run-length encode identical tokens */
+        uint32_t run = 0;
+        int32_t x = v.data[b].x;
+        uint32_t i = b;
+        kly_sb_clear(&prev);
+        while (i < e) {
+            KlyTileCell c = KLY_TILE_CELL_NONE;
+            if (v.data[i].x == x) c = v.data[i++].c;
+            kly_sb_clear(&tok);
+            tiles_format_cell(ts, c, &tok);
+            if (run && strcmp(kly_sb_cstr(&tok), kly_sb_cstr(&prev)) == 0) {
+                run++;
+            } else {
+                if (run) {
+                    if (run > 1) kly_sb_appendf(&prev, "*%u", run);
+                    kly_kdl_arg(doc, row, kly_kdl_str(doc, kly_sb_cstr(&prev)));
+                }
+                kly_sb_clear(&prev);
+                kly_sb_append(&prev, kly_sb_str(&tok));
+                run = 1;
+            }
+            x++;
+        }
+        if (run > 1) kly_sb_appendf(&prev, "*%u", run);
+        kly_kdl_arg(doc, row, kly_kdl_str(doc, kly_sb_cstr(&prev)));
+        b = e;
+    }
+    kly_sb_free(&tok);
+    kly_sb_free(&prev);
+    kly_vec_free(&v);
+    return root;
+}
+
+bool kly_tile_section_read_kdl(KlyTileGrid *g, const KlyTileset *ts, const KlyKdlNode *node, KlyTilesetError *err) {
+    if (!node || strcmp(node->name, "tiles") != 0) {
+        tiles_error(err, node ? node->line : 0, "expected a 'tiles' node");
+        return false;
+    }
+    const char *tsn = kly_kdl_as_str(kly_kdl_get_prop(node, "tileset"), NULL);
+    if (tsn && strcmp(tsn, ts->name) != 0)
+        kly_log_warn("tiles section written with tileset \"%s\", reading with \"%s\"", tsn, ts->name);
+    kly_kdl_foreach_child(node, ln) {
+        if (strcmp(ln->name, "layer") != 0) {
+            tiles_error(err, ln->line, "unknown node '%s' in tiles", ln->name);
+            return false;
+        }
+        const char *lname = kly_kdl_as_str(kly_kdl_get_arg(ln, 0), "");
+        int layer = -1;
+        for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l)
+            if (strcmp(lname, kly_tile_layer_name(l)) == 0) layer = (int)l;
+        if (layer < 0) {
+            tiles_error(err, ln->line, "unknown layer \"%s\"", lname);
+            return false;
+        }
+        kly_kdl_foreach_child(ln, row) {
+            const KlyKdlValue *px = kly_kdl_get_prop(row, "x"), *py = kly_kdl_get_prop(row, "y"),
+                              *pz = kly_kdl_get_prop(row, "z");
+            if (strcmp(row->name, "row") != 0 || !px || !py || !pz || px->type != KLY_KDL_INT ||
+                py->type != KLY_KDL_INT || pz->type != KLY_KDL_INT) {
+                tiles_error(err, row->line, "expected 'row x=.. y=.. z=..'");
+                return false;
+            }
+            int32_t x = (int32_t)px->i, y = (int32_t)py->i, z = (int32_t)pz->i;
+            for (const KlyKdlEntry *en = row->entries; en; en = en->next) {
+                if (en->key) continue;
+                if (en->value.type != KLY_KDL_STRING) {
+                    tiles_error(err, row->line, "row entries must be strings");
+                    return false;
+                }
+                KlyTileCell c;
+                uint32_t rep;
+                if (!tiles_parse_cell(ts, en->value.s, &c, &rep)) {
+                    tiles_error(err, row->line, "bad tile \"%s\"", en->value.s);
+                    return false;
+                }
+                if (c.tile != KLY_TILE_NONE && ts->tiles.data[c.tile].layer != (uint32_t)layer) {
+                    tiles_error(err, row->line, "tile \"%s\" is not on layer %s", ts->tiles.data[c.tile].name, lname);
+                    return false;
+                }
+                for (uint32_t k = 0; k < rep; ++k, ++x)
+                    if (c.tile != KLY_TILE_NONE) kly_tile_grid_set(g, x, y, z, (uint32_t)layer, c);
+            }
+        }
+    }
+    return true;
+}
+
+#define TILES_BIN_MAGIC 0x534c544bu /* "KTLS" */
+#define TILES_BIN_VERSION 1u
+
+void kly_tile_section_write_bin(const KlyTileGrid *g, const KlyTileset *ts, const KlyTileSection *s,
+                                KlyBinWriter *w) {
+    EntryVec v = { 0 };
+    collect_owned(g, s, &v);
+    /* name table: tiles used, in tile index order */
+    uint32_t *slot = KLY_NEW_ARRAY(uint32_t, ts->tiles.len ? ts->tiles.len : 1);
+    kly_vec_foreach(Entry, e, &v) slot[e->c.tile] = 1;
+    uint32_t used = 0;
+    for (uint32_t t = 0; t < ts->tiles.len; ++t)
+        if (slot[t]) slot[t] = ++used;
+    kly_bin_u32(w, TILES_BIN_MAGIC);
+    kly_bin_varu(w, TILES_BIN_VERSION);
+    kly_bin_varu(w, used);
+    for (uint32_t t = 0; t < ts->tiles.len; ++t)
+        if (slot[t]) kly_bin_str(w, ts->tiles.data[t].name);
+    /* rows */
+    uint32_t rows = 0;
+    for (uint32_t b = 0; b < v.len; b = row_end(&v, b)) rows++;
+    kly_bin_varu(w, rows);
+    for (uint32_t b = 0; b < v.len;) {
+        uint32_t e = row_end(&v, b);
+        const Entry *f = &v.data[b];
+        kly_bin_u8(w, (uint8_t)f->layer);
+        kly_bin_vari(w, f->x);
+        kly_bin_vari(w, f->y);
+        kly_bin_vari(w, f->z);
+        uint32_t len = (uint32_t)(v.data[e - 1].x - f->x + 1);
+        kly_bin_varu(w, len);
+        int32_t x = f->x;
+        for (uint32_t i = b; i < e; ++x) {
+            if (v.data[i].x == x) {
+                kly_bin_varu(w, slot[v.data[i].c.tile]);
+                kly_bin_u8(w, v.data[i].c.xform);
+                i++;
+            } else {
+                kly_bin_varu(w, 0);
+            }
+        }
+        b = e;
+    }
+    kly_free(slot);
+    kly_vec_free(&v);
+}
+
+bool kly_tile_section_read_bin(KlyTileGrid *g, const KlyTileset *ts, KlyBinReader *r, KlyTilesetError *err) {
+    if (kly_bin_read_u32(r) != TILES_BIN_MAGIC || r->failed) {
+        tiles_error(err, 0, "tiles sidecar: bad magic");
+        return false;
+    }
+    uint64_t ver = kly_bin_read_varu(r);
+    if (ver != TILES_BIN_VERSION) {
+        tiles_error(err, 0, "tiles sidecar: unsupported version %llu", (unsigned long long)ver);
+        return false;
+    }
+    uint64_t used = kly_bin_read_varu(r);
+    if (r->failed || used > ts->tiles.len + 1024u) {
+        tiles_error(err, 0, "tiles sidecar: truncated");
+        return false;
+    }
+    int32_t *map = KLY_NEW_ARRAY(int32_t, used + 1);
+    bool ok = true;
+    for (uint64_t i = 0; i < used && ok; ++i) {
+        KlyStr name = kly_bin_read_str(r);
+        char buf[160];
+        if (r->failed || name.len >= sizeof buf) { ok = false; break; }
+        memcpy(buf, name.ptr, name.len);
+        buf[name.len] = 0;
+        map[i + 1] = kly_tileset_find_tile(ts, buf);
+        if (map[i + 1] < 0) {
+            tiles_error(err, 0, "tiles sidecar: unknown tile \"%s\"", buf);
+            kly_free(map);
+            return false;
+        }
+    }
+    uint64_t rows = ok ? kly_bin_read_varu(r) : 0;
+    for (uint64_t ri = 0; ok && ri < rows; ++ri) {
+        uint8_t layer = kly_bin_read_u8(r);
+        int32_t x = (int32_t)kly_bin_read_vari(r), y = (int32_t)kly_bin_read_vari(r), z = (int32_t)kly_bin_read_vari(r);
+        uint64_t len = kly_bin_read_varu(r);
+        if (r->failed || layer >= KLY_TILE_LAYER_COUNT || len > (1u << 24)) { ok = false; break; }
+        for (uint64_t k = 0; k < len; ++k, ++x) {
+            uint64_t id = kly_bin_read_varu(r);
+            if (r->failed || id > used) { ok = false; break; }
+            if (!id) continue;
+            uint8_t xf = kly_bin_read_u8(r);
+            if (ts->tiles.data[map[id]].layer != layer) { ok = false; break; }
+            kly_tile_grid_set(g, x, y, z, layer, kly_tile_cell((uint16_t)map[id], xf));
+        }
+    }
+    if (!ok || r->failed) {
+        tiles_error(err, 0, "tiles sidecar: truncated or corrupt");
+        ok = false;
+    }
+    kly_free(map);
+    return ok;
+}
