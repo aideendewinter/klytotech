@@ -597,17 +597,21 @@ KLY_TEST(tiles_section_states_round_trip) {
     KLY_EXPECT_EQ_INT(kly_tile_cell_state(kly_tile_grid_get(h, 4, 0, 0, 0)), KLY_TILE_STATE_AUTO);
     kly_kdl_free(&in);
     kly_sb_free(&text);
-    /* binary: version 2 carries the states */
+    /* binary: version 2 carries the states; version 3 (written now) adds an
+     * intent block, empty for grid-only sections */
     KlyBinWriter w = { 0 };
     kly_tile_section_write_bin(g, &ts, &sec, &w);
     KLY_REQUIRE(w.bytes.len > 5);
-    KLY_EXPECT_EQ_INT(w.bytes.data[4], 2);
+    KLY_EXPECT_EQ_INT(w.bytes.data[4], 3);
+    KLY_EXPECT_EQ_INT(kly_vec_last(&w.bytes), 0);
     KlyTileGrid *hb = kly_tile_grid_create();
     KlyBinReader r = kly_bin_reader(w.bytes.data, w.bytes.len);
     KLY_REQUIRE(kly_tile_section_read_bin(hb, &ts, &r, &err));
     KLY_EXPECT_EQ_U64(kly_tile_grid_hash(hb, box), kly_tile_grid_hash(g, box));
-    /* a version-1 file (no manual state) still reads; a manual tile in one is corrupt */
+    /* a version-1 file (no manual state, no intent block) still reads; a
+     * manual tile in one is corrupt */
     w.bytes.data[4] = 1;
+    w.bytes.len--;
     KlyTileGrid *v1 = kly_tile_grid_create();
     KlyBinReader r1 = kly_bin_reader(w.bytes.data, w.bytes.len);
     KLY_EXPECT(!kly_tile_section_read_bin(v1, &ts, &r1, &err));
@@ -617,6 +621,7 @@ KLY_TEST(tiles_section_states_round_trip) {
     fill_sample(old, &ts); /* auto and pinned only */
     kly_tile_section_write_bin(old, &ts, &sec, &w);
     w.bytes.data[4] = 1;
+    w.bytes.len--;
     v1 = kly_tile_grid_create();
     r1 = kly_bin_reader(w.bytes.data, w.bytes.len);
     KLY_EXPECT(kly_tile_section_read_bin(v1, &ts, &r1, &err));

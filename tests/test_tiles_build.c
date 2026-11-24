@@ -1296,3 +1296,352 @@ KLY_TEST(build_perf_single_override) {
     kly_tile_grid_destroy(g);
     kly_tileset_free(&ts);
 }
+
+/* ---- intent in zone sections ---- */
+
+/* A session: setup builds intent and solves (or leaves work pending), edit
+ * is what the designer does next. resume_run plays setup, optionally saves
+ * the section and loads it into a fresh grid and build (created with a
+ * different seed: the section restores it), then plays edit. The grid must
+ * come out bit-identical to the session that never saved. */
+typedef struct Session {
+    const KlyTileset *ts;
+    uint64_t seed;
+    KlyCellBox box;              /* section and hash box */
+    void (*setup)(const KlyTileset *ts, KlyTileBuild *b);
+    void (*edit)(const KlyTileset *ts, KlyTileBuild *b);
+    KlyTileOwnerFn owner;        /* optional: save as two sections, owners 0 and 1 */
+} Session;
+
+enum { SAVE_NONE = -1, SAVE_KDL = 0, SAVE_BIN = 1 };
+
+typedef struct Saved {
+    KlyStrBuf text[2];
+    KlyBinWriter bin[2];
+} Saved;
+
+static void saved_free(Saved *s) {
+    for (int i = 0; i < 2; ++i) {
+        kly_sb_free(&s->text[i]);
+        kly_bin_free(&s->bin[i]);
+    }
+}
+
+static void session_save(const Session *se, const KlyTileBuild *b, int fmt, Saved *out) {
+    for (uint64_t key = 0; key < (se->owner ? 2u : 1u); ++key) {
+        KlyTileSection sec = { se->box, se->owner, NULL, key };
+        if (fmt == SAVE_KDL) {
+            KlyKdlDoc doc;
+            kly_kdl_init(&doc);
+            kly_tile_build_section_write_kdl(b, &sec, &doc, NULL);
+            kly_kdl_write(&doc.root, &out->text[key]);
+            kly_kdl_free(&doc);
+        } else {
+            kly_tile_build_section_write_bin(b, &sec, &out->bin[key]);
+        }
+    }
+}
+
+static bool session_load(const Session *se, KlyTileBuild *b, int fmt, const Saved *in) {
+    for (uint32_t key = 0; key < (se->owner ? 2u : 1u); ++key) {
+        KlyTilesetError err;
+        bool ok;
+        if (fmt == SAVE_KDL) {
+            KlyKdlDoc doc;
+            kly_kdl_init(&doc);
+            ok = kly_kdl_parse(&doc, kly_sb_str(&in->text[key])) &&
+                 kly_tile_build_section_read_kdl(b, kly_kdl_child(&doc.root, "tiles"), &err);
+            kly_kdl_free(&doc);
+        } else {
+            KlyBinReader r = kly_bin_reader(in->bin[key].bytes.data, in->bin[key].bytes.len);
+            ok = kly_tile_build_section_read_bin(b, &r, &err);
+        }
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static uint64_t resume_run(const Session *se, int fmt, uint32_t *next_room) {
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = se->ts, .grid = g, .seed = se->seed });
+    se->setup(se->ts, b);
+    if (fmt != SAVE_NONE) {
+        Saved saved = { 0 };
+        session_save(se, b, fmt, &saved);
+        uint64_t stored = kly_tile_grid_hash(g, se->box);
+        kly_tile_build_destroy(b);
+        kly_tile_grid_destroy(g);
+        g = kly_tile_grid_create();
+        b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = se->ts, .grid = g, .seed = se->seed + 1000 });
+        uint64_t calls = kly_wfc_solve_count();
+        KLY_EXPECT(session_load(se, b, fmt, &saved));
+        KLY_EXPECT_EQ_U64(kly_wfc_solve_count(), calls); /* loading never solves */
+        KLY_EXPECT_EQ_U64(kly_tile_grid_hash(g, se->box), stored);
+        /* saving again right away gives the same bytes */
+        Saved again = { 0 };
+        session_save(se, b, fmt, &again);
+        for (int k = 0; k < 2; ++k) {
+            KLY_EXPECT_STR(kly_sb_cstr(&again.text[k]), kly_sb_cstr(&saved.text[k]));
+            KLY_EXPECT(again.bin[k].bytes.len == saved.bin[k].bytes.len &&
+                       (!saved.bin[k].bytes.len ||
+                        memcmp(again.bin[k].bytes.data, saved.bin[k].bytes.data, saved.bin[k].bytes.len) == 0));
+        }
+        saved_free(&again);
+        saved_free(&saved);
+        if (kly_tile_dirty_empty(kly_tile_build_dirty(b))) {
+            /* nothing was pending: a solve has nothing to do */
+            KLY_EXPECT(kly_tile_build_solve(b, NULL));
+            KLY_EXPECT_EQ_U64(kly_wfc_solve_count(), calls);
+            KLY_EXPECT_EQ_U64(kly_tile_grid_hash(g, se->box), stored);
+        }
+    }
+    se->edit(se->ts, b);
+    if (next_room) *next_room = kly_tile_room_add(b, kly_cell_box(40, 0, 40, 43, 1, 43), NULL);
+    uint64_t h = kly_tile_grid_hash(g, se->box);
+    kly_tile_build_destroy(b);
+    kly_tile_grid_destroy(g);
+    return h;
+}
+
+/* Every save format gives the result of the session that never saved. */
+static void check_resume(const Session *se) {
+    uint32_t want_room = 0, room = 0;
+    uint64_t want = resume_run(se, SAVE_NONE, &want_room);
+    for (int fmt = SAVE_KDL; fmt <= SAVE_BIN; ++fmt) {
+        KLY_EXPECT_EQ_U64(resume_run(se, fmt, &room), want);
+        KLY_EXPECT_EQ_INT(room, want_room); /* room ids continue */
+    }
+}
+
+static void rooms_setup(const KlyTileset *ts, KlyTileBuild *b) {
+
+    kly_tile_room_add(b, kly_cell_box(0, 0, 0, 5, 3, 5), NULL);
+    uint32_t gone = kly_tile_room_add(b, kly_cell_box(0, 0, 10, 5, 3, 15), NULL);
+    kly_tile_room_add(b, kly_cell_box(4, 0, 0, 9, 3, 5), NULL);
+    kly_tile_room_remove(b, gone, NULL); /* ids keep counting past it */
+    kly_tile_build_set_intent(b, 14, 0, 2, &(KlyTileIntent){ kly_tileset_tag_bit(ts, "outside"), 0, 0, KLY_INTENT_EXTERIOR },
+                              NULL);
+    kly_tile_build_solve(b, NULL);
+    KLY_CHECK(kly_tile_pin(b, 2, 1, 0, 0, NULL, NULL));
+    KLY_CHECK(kly_tile_place_named(b, 6, 1, 0, 0, "wall_window", 0, false, NULL));
+    kly_tile_build_solve(b, NULL);
+}
+
+static void edit_room_reroll(const KlyTileset *ts, KlyTileBuild *b) {
+    kly_tile_reroll(b, kly_cell_box(0, 0, 0, 9, 3, 2), 7, NULL);
+    kly_tile_build_solve(b, NULL);
+}
+
+static void edit_room_add(const KlyTileset *ts, KlyTileBuild *b) {
+    kly_tile_room_add(b, kly_cell_box(8, 0, 0, 13, 3, 5), NULL);
+    kly_tile_build_solve(b, NULL);
+}
+
+KLY_TEST(build_section_intent_rooms_resume) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    Session se = { &ts, 2026, kly_cell_box(-2, -1, -2, 50, 4, 50), rooms_setup, edit_room_reroll, NULL };
+    check_resume(&se);
+    se.edit = edit_room_add;
+    check_resume(&se);
+    kly_tileset_free(&ts);
+}
+
+/* A loaded section restores what the tools see: rooms, doors, intent. */
+KLY_TEST(build_section_intent_restores_rooms_and_doors) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    KlyCellBox all = kly_cell_box(-2, -1, -2, 20, 4, 20);
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 2026 });
+    rooms_setup(&ts, b);
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    kly_tile_build_section_write_kdl(b, &(KlyTileSection){ all, NULL, NULL, 0 }, &doc, NULL);
+    KlyStrBuf text = { 0 };
+    kly_kdl_write(&doc.root, &text);
+    const char *s = kly_sb_cstr(&text);
+    KLY_EXPECT(strstr(s, "intent seed=2026") != NULL);
+    KLY_EXPECT(strstr(s, "next-room=4") != NULL);
+    KLY_EXPECT(strstr(s, "room 1 0 0 0 5 3 5") != NULL && strstr(s, "room 3 4 0 0 9 3 5") != NULL);
+    KLY_EXPECT(strstr(s, "room 2") == NULL);
+    KLY_EXPECT(strstr(s, "tags=outside") != NULL || strstr(s, "tags=\"outside\"") != NULL);
+    KlyTileGrid *h = kly_tile_grid_create();
+    KlyTileBuild *lb = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = h, .seed = 1 });
+    KlyTilesetError err;
+    KLY_EXPECT(kly_tile_build_section_read_kdl(lb, kly_kdl_child(&doc.root, "tiles"), &err));
+    KLY_EXPECT_EQ_INT(kly_tile_room_count(lb), 2);
+    KlyIVec3List da = { 0 }, db = { 0 };
+    KLY_EXPECT_EQ_INT(kly_tile_room_doors(lb, &db), kly_tile_room_doors(b, &da));
+    KLY_EXPECT(da.len == db.len && (!da.len || memcmp(da.data, db.data, sizeof(KlyIVec3) * da.len) == 0));
+    uint32_t differ = 0;
+    for (int32_t y = all.min[1]; y < all.max[1]; ++y)
+        for (int32_t z = all.min[2]; z < all.max[2]; ++z)
+            for (int32_t x = all.min[0]; x < all.max[0]; ++x) {
+                KlyTileIntent p = kly_tile_build_intent(b, x, y, z), q = kly_tile_build_intent(lb, x, y, z);
+                if (p.tags != q.tags || p.flags != q.flags || p.corners != q.corners || p.connects != q.connects) differ++;
+            }
+    KLY_EXPECT_EQ_INT(differ, 0);
+    /* the grid-only reader takes the same section and skips the intent */
+    KlyTileGrid *plain = kly_tile_grid_create();
+    KLY_EXPECT(kly_tile_section_read_kdl(plain, &ts, kly_kdl_child(&doc.root, "tiles"), &err));
+    KLY_EXPECT_EQ_U64(kly_tile_grid_hash(plain, all), kly_tile_grid_hash(g, all));
+    KlyBinWriter bw = { 0 };
+    kly_tile_build_section_write_bin(b, &(KlyTileSection){ all, NULL, NULL, 0 }, &bw);
+    KlyTileGrid *plain_bin = kly_tile_grid_create();
+    KlyBinReader r = kly_bin_reader(bw.bytes.data, bw.bytes.len);
+    KLY_EXPECT(kly_tile_section_read_bin(plain_bin, &ts, &r, &err));
+    KLY_EXPECT_EQ_INT(kly_bin_remaining(&r), 0);
+    KLY_EXPECT_EQ_U64(kly_tile_grid_hash(plain_bin, all), kly_tile_grid_hash(g, all));
+    /* a corrupt intent block fails and leaves the build untouched */
+    KlyTileGrid *hc = kly_tile_grid_create();
+    KlyTileBuild *cb = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = hc, .seed = 1 });
+    bw.bytes.data[bw.bytes.len - 1] ^= 0x7f; /* the reroll count */
+    r = kly_bin_reader(bw.bytes.data, bw.bytes.len);
+    KLY_EXPECT(!kly_tile_build_section_read_bin(cb, &r, &err));
+    KLY_EXPECT_EQ_U64(kly_tile_grid_count(hc), 0);
+    KLY_EXPECT_EQ_INT(kly_tile_room_count(cb), 0);
+    kly_tile_build_destroy(cb);
+    kly_tile_grid_destroy(hc);
+    kly_bin_free(&bw);
+    kly_vec_free(&da);
+    kly_vec_free(&db);
+    kly_tile_grid_destroy(plain);
+    kly_tile_grid_destroy(plain_bin);
+    kly_tile_build_destroy(lb);
+    kly_tile_grid_destroy(h);
+    kly_sb_free(&text);
+    kly_kdl_free(&doc);
+    kly_tile_build_destroy(b);
+    kly_tile_grid_destroy(g);
+    kly_tileset_free(&ts);
+}
+
+static void paint_setup(const KlyTileset *ts, KlyTileBuild *b) {
+    kly_tile_paint(b, kly_cell_box(0, 0, 0, 9, 1, 9), 1, NULL);
+    kly_tile_paint(b, kly_cell_box(2, 0, 2, 5, 1, 4), 2, NULL);
+    kly_tile_paint(b, kly_cell_box(6, 0, 6, 7, 1, 7), 0, NULL); /* a hole */
+    kly_tile_paint(b, kly_cell_box(12, 0, 0, 14, 1, 2), 3, NULL);
+    kly_tile_build_solve(b, NULL);
+}
+
+static void edit_paint_reroll(const KlyTileset *ts, KlyTileBuild *b) {
+    kly_tile_reroll(b, kly_cell_box(0, 0, 0, 8, 1, 8), 5, NULL);
+    kly_tile_build_solve(b, NULL);
+}
+
+static void edit_paint_more(const KlyTileset *ts, KlyTileBuild *b) {
+    kly_tile_paint(b, kly_cell_box(8, 0, 0, 12, 1, 3), 1, NULL);
+    kly_tile_paint(b, kly_cell_box(3, 0, 3, 4, 1, 4), 0, NULL);
+    kly_tile_build_solve(b, NULL);
+}
+
+static uint64_t split_owner(void *user, int32_t x, int32_t y, int32_t z) {
+    (void)user;
+    (void)y;
+    (void)z;
+    return x < 5 ? 0 : 1;
+}
+
+KLY_TEST(build_section_intent_paint_resume) {
+    KlyTileset ts;
+    load(&ts, shell_kit);
+    Session se = { &ts, 21, kly_cell_box(-2, -2, -2, 50, 2, 50), paint_setup, edit_paint_reroll, NULL };
+    check_resume(&se);
+    se.edit = edit_paint_more;
+    check_resume(&se);
+    /* split across two zone sections, both loaded */
+    se.owner = split_owner;
+    check_resume(&se);
+    se.edit = edit_paint_reroll;
+    check_resume(&se);
+    kly_tileset_free(&ts);
+}
+
+static void line_setup(const KlyTileset *ts, KlyTileBuild *b) {
+    const int32_t pts[3][2] = { { 0, 0 }, { 4, 0 }, { 8, 4 } };
+    kly_tile_line(b, pts, 3, 0, NULL);
+    kly_tile_build_solve(b, NULL);
+}
+
+static void edit_line_cross(const KlyTileset *ts, KlyTileBuild *b) {
+    const int32_t pts[2][2] = { { 2, -3 }, { 2, 3 } };
+    kly_tile_line(b, pts, 2, 0, NULL);
+    kly_tile_build_solve(b, NULL);
+    kly_tile_reroll(b, kly_cell_box(0, 0, -3, 9, 1, 5), 11, NULL);
+    kly_tile_build_solve(b, NULL);
+}
+
+KLY_TEST(build_section_intent_line_resume) {
+    KlyTileset ts;
+    load_fence(&ts, true);
+    Session se = { &ts, 5, kly_cell_box(-2, -1, -5, 50, 2, 50), line_setup, edit_line_cross, NULL };
+    check_resume(&se);
+    kly_tileset_free(&ts);
+}
+
+/* Saved in manual mode with edits and a reroll still queued: the loaded
+ * build resumes them when auto mode solves. */
+static void pending_setup(const KlyTileset *ts, KlyTileBuild *b) {
+    paint_setup(ts, b);
+    kly_tile_build_set_mode(b, KLY_TILE_MODE_MANUAL);
+    kly_tile_paint(b, kly_cell_box(9, 0, 4, 11, 1, 8), 1, NULL);
+    KLY_CHECK(kly_tile_place_named(b, 1, 0, 1, 0, "found_4", 0, false, NULL));
+    kly_tile_reroll(b, kly_cell_box(0, 0, 0, 4, 1, 4), 9, NULL);
+    kly_tile_build_solve(b, NULL); /* manual: nothing */
+}
+
+static void edit_go_auto(const KlyTileset *ts, KlyTileBuild *b) {
+    KLY_EXPECT_EQ_INT(kly_tile_build_mode(b), KLY_TILE_MODE_MANUAL);
+    KLY_EXPECT(!kly_tile_dirty_empty(kly_tile_build_dirty(b)));
+    kly_tile_build_set_mode(b, KLY_TILE_MODE_AUTO);
+    kly_tile_build_solve(b, NULL);
+}
+
+KLY_TEST(build_section_intent_pending_resume) {
+    KlyTileset ts;
+    load(&ts, shell_kit);
+    Session se = { &ts, 21, kly_cell_box(-2, -2, -2, 50, 2, 50), pending_setup, edit_go_auto, NULL };
+    check_resume(&se);
+    kly_tileset_free(&ts);
+}
+
+/* Version 2 sidecars (no intent block) still read, with either reader. */
+KLY_TEST(build_section_reads_v2_sidecar) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 2026 });
+    rooms_setup(&ts, b);
+    KlyCellBox all = kly_cell_box(-2, -1, -2, 20, 4, 20);
+    KlyBinWriter bw = { 0 };
+    kly_tile_section_write_bin(g, &ts, &(KlyTileSection){ all, NULL, NULL, 0 }, &bw);
+    /* v3 = magic, varu 3, ..., varu 0 (empty intent block); v2 lacks the block */
+    KLY_REQUIRE(bw.bytes.len > 6 && bw.bytes.data[4] == 3 && kly_vec_last(&bw.bytes) == 0);
+    bw.bytes.data[4] = 2;
+    bw.bytes.len--;
+    for (int reader = 0; reader < 2; ++reader) {
+        KlyTileGrid *h = kly_tile_grid_create();
+        KlyTileBuild *lb = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = h, .seed = 77 });
+        KlyBinReader r = kly_bin_reader(bw.bytes.data, bw.bytes.len);
+        KlyTilesetError err;
+        uint64_t calls = kly_wfc_solve_count();
+        KLY_EXPECT(reader ? kly_tile_build_section_read_bin(lb, &r, &err) : kly_tile_section_read_bin(h, &ts, &r, &err));
+        KLY_EXPECT_EQ_U64(kly_tile_grid_hash(h, all), kly_tile_grid_hash(g, all));
+        KLY_EXPECT_EQ_INT(kly_tile_room_count(lb), 0);   /* no intent to restore */
+        KLY_EXPECT(kly_tile_build_solve(lb, NULL));       /* and nothing queued */
+        KLY_EXPECT_EQ_U64(kly_wfc_solve_count(), calls);
+        kly_tile_build_destroy(lb);
+        kly_tile_grid_destroy(h);
+    }
+    bw.bytes.data[4] = 4; /* future versions are rejected */
+    KlyTileGrid *h = kly_tile_grid_create();
+    KlyBinReader r = kly_bin_reader(bw.bytes.data, bw.bytes.len);
+    KlyTilesetError err;
+    KLY_EXPECT(!kly_tile_section_read_bin(h, &ts, &r, &err));
+    kly_tile_grid_destroy(h);
+    kly_bin_free(&bw);
+    kly_tile_build_destroy(b);
+    kly_tile_grid_destroy(g);
+    kly_tileset_free(&ts);
+}

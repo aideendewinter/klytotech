@@ -285,7 +285,8 @@ extern KlyTypeId KlyGuiNode__kly_type, KlyGuiStyle__kly_type, KlyGuiText__kly_ty
     KlyGuiPanel__kly_type, KlyGuiSetting__kly_type;
 
 /* ---- text backend ------------------------------------------------------------
- * FreeType + HarfBuzz plug in here. Without one, kgui uses a built-in
+ * The FreeType + HarfBuzz backend (MSDF atlases, fallback chains, bidi) is
+ * kly/text.h; any other backend plugs in the same way. Without one, kgui uses a built-in
  * fixed-metrics font: every codepoint advances 0.5 * size, ascent 0.8 * size,
  * descent 0.2 * size, glyphs from a 16x16 grid in texture
  * KLY_GUI_BUILTIN_ATLAS. */
@@ -300,7 +301,8 @@ typedef struct KlyGuiGlyph {
     uint32_t glyph;    /* backend glyph id */
     uint32_t cluster;  /* byte offset of the source text it came from */
     float advance;
-    float x_offset, y_offset;
+    float x_offset, y_offset; /* y down */
+    uint8_t level;     /* bidi embedding level (UAX #9): odd = right-to-left */
 } KlyGuiGlyph;
 
 typedef struct KlyGuiGlyphImage {
@@ -315,7 +317,14 @@ typedef struct KlyGuiFontBackend {
     uint32_t (*find)(void *user, const char *name);
     void (*metrics)(void *user, uint32_t font, float size, KlyGuiFontMetrics *out);
     /* Shapes UTF-8 text into at most cap glyphs in logical order, returning
-     * the count needed (call again with a bigger buffer if it exceeds cap). */
+     * the count needed (call again with a bigger buffer if it exceeds cap).
+     * rtl is the paragraph direction. Each glyph carries its bidi level;
+     * kgui breaks lines in logical order, then shows each line in visual
+     * order (UAX #9 rule L2: trailing spaces take the paragraph level, runs
+     * are reversed from the highest level down). The glyphs of a
+     * right-to-left run are listed in logical order, i.e. reversed from
+     * the visual order a shaper produces. A backend without bidi sets
+     * every level to rtl ? 1 : 0. */
     uint32_t (*shape)(void *user, uint32_t font, float size, KlyStr text, bool rtl,
                       KlyGuiGlyph *out, uint32_t cap);
     /* Rasterised glyph in the atlas. False for glyphs with no image (space). */

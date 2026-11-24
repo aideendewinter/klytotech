@@ -45,6 +45,72 @@ static float line_offset(uint8_t align, bool rtl, float cw, float lw) {
     }
 }
 
+static void draw_glyph(KlyGuiCtx *ctx, KlyGuiDrawList *dl, const TextLayout *t, const KlyGuiGlyph *g, float pen,
+                       float base, uint32_t color) {
+    KlyGuiGlyphImage im;
+    if (!ctx->fonts.glyph(ctx->fonts.user, t->font, t->size, g->glyph, &im)) return;
+    float gx = pen + g->x_offset + im.x, gy = base + g->y_offset + im.y;
+    KlyGuiQuad q = { gx, gy, gx + im.w, gy + im.h, im.u0, im.v0, im.u1, im.v1, color, 0, 0, 0, KLY_GUI_QUAD_GLYPH };
+    kly_gui_draw_quad(dl, &q, im.texture);
+}
+
+static bool is_space_glyph(const TextLayout *t, const KlyGuiGlyph *g) {
+    char c = t->source[g->cluster];
+    return c == ' ' || c == '\t';
+}
+
+/* A line whose glyphs are not all at the paragraph level, in visual order
+ * (UAX #9 L1 for trailing whitespace, then L2), drawn left to right from
+ * left. Returns the left edge used. */
+static float draw_line_bidi(KlyGuiCtx *ctx, KlyGuiDrawList *dl, const TextLayout *t, const TextLine *ln, float left,
+                            float base, uint32_t color) {
+    uint32_t cnt = ln->count;
+    const KlyGuiGlyph *gs = t->glyphs.data + ln->first;
+    uint32_t *ord = (uint32_t *)kly_alloc(sizeof(uint32_t) * cnt);
+    uint8_t *lv = (uint8_t *)kly_alloc(cnt);
+    uint8_t para = t->rtl ? 1 : 0, maxl = 0, minodd = UINT8_MAX;
+    for (uint32_t i = 0; i < cnt; ++i) lv[i] = gs[i].level;
+    float trailing = 0;
+    for (uint32_t i = cnt; i-- > 0 && is_space_glyph(t, &gs[i]);) {
+        lv[i] = para;
+        trailing += gs[i].advance;
+    }
+    for (uint32_t i = 0; i < cnt; ++i) {
+        ord[i] = i;
+        if (lv[i] > maxl) maxl = lv[i];
+        if ((lv[i] & 1) && lv[i] < minodd) minodd = lv[i];
+    }
+    for (uint32_t lev = maxl; lev >= minodd && lev > 0; --lev)
+        for (uint32_t k = 0; k < cnt;) {
+            if (lv[ord[k]] < lev) { k++; continue; }
+            uint32_t e = k;
+            while (e < cnt && lv[ord[e]] >= lev) e++;
+            for (uint32_t a = k, b = e - 1; a < b; ++a, --b) {
+                uint32_t tmp = ord[a];
+                ord[a] = ord[b];
+                ord[b] = tmp;
+            }
+            k = e;
+        }
+    /* Trailing spaces sit at the paragraph's end: on the left in RTL. */
+    float pen = t->rtl ? left - trailing : left;
+    float start = pen;
+    for (uint32_t k = 0; k < cnt; ++k) {
+        draw_glyph(ctx, dl, t, &gs[ord[k]], pen, base, color);
+        pen += gs[ord[k]].advance;
+    }
+    kly_free(ord);
+    kly_free(lv);
+    return start;
+}
+
+static bool line_mixed(const TextLayout *t, const TextLine *ln) {
+    uint8_t para = t->rtl ? 1 : 0;
+    for (uint32_t i = ln->first; i < ln->first + ln->count; ++i)
+        if (t->glyphs.data[i].level != para) return true;
+    return false;
+}
+
 static void draw_glyphs(KlyGuiCtx *ctx, KlyGuiDrawList *dl, NodeRt *n, const TextLayout *t, float x0, float y0, float cw,
                         uint32_t color) {
     float lh = t->line_height;
@@ -58,16 +124,15 @@ static void draw_glyphs(KlyGuiCtx *ctx, KlyGuiDrawList *dl, NodeRt *n, const Tex
         uint32_t b0 = ln->count ? t->glyphs.data[ln->first].cluster : 0;
         uint32_t b1 = ln->first + ln->count < t->glyphs.len ? t->glyphs.data[ln->first + ln->count].cluster
                                                              : (uint32_t)strlen(t->source);
-        for (uint32_t gi = ln->first; gi < ln->first + ln->count; ++gi) {
-            const KlyGuiGlyph *g = &t->glyphs.data[gi];
-            if (t->rtl) pen -= g->advance;
-            KlyGuiGlyphImage im;
-            if (ctx->fonts.glyph(ctx->fonts.user, t->font, t->size, g->glyph, &im)) {
-                float gx = pen + g->x_offset + im.x, gy = base + g->y_offset + im.y;
-                KlyGuiQuad q = { gx, gy, gx + im.w, gy + im.h, im.u0, im.v0, im.u1, im.v1, color, 0, 0, 0, KLY_GUI_QUAD_GLYPH };
-                kly_gui_draw_quad(dl, &q, im.texture);
+        if (line_mixed(t, ln)) {
+            run.x = draw_line_bidi(ctx, dl, t, ln, x0 + off, base, color);
+        } else {
+            for (uint32_t gi = ln->first; gi < ln->first + ln->count; ++gi) {
+                const KlyGuiGlyph *g = &t->glyphs.data[gi];
+                if (t->rtl) pen -= g->advance;
+                draw_glyph(ctx, dl, t, g, pen, base, color);
+                if (!t->rtl) pen += g->advance;
             }
-            if (!t->rtl) pen += g->advance;
         }
         run.quad_count = dl->quads.len - run.first_quad;
         run.text_offset = (uint32_t)dl->text.len;

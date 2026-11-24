@@ -298,6 +298,44 @@ KlyTileSolveStats kly_tile_build_stats(const KlyTileBuild *b);
 void kly_tile_changes_undo(KlyTileBuild *b, const KlyTileChanges *c);
 void kly_tile_changes_redo(KlyTileBuild *b, const KlyTileChanges *c);
 
+/* ---- zone sections with intent ------------------------------------------------
+ * The tiles section of a zone (kly/tiles.h) plus the build's intent, so
+ * that after a load Paint, Room, Line and Reroll build on the original
+ * intent exactly as in the session that saved it:
+ *
+ *   tiles tileset="interior" version=1 {
+ *       layer "structure" { row x=0 y=0 z=0 "wall_corner@1" "wall*3"; }
+ *       intent seed=2026 ground-y=0 mode="auto" next-room=3 {
+ *           voxels { row x=0 y=0 z=0 "1*10" 0 2; }      // paint values along +X
+ *           manual { cell 4 0 2 tags="wall" flags="present"; }
+ *           line { cell 0 0 5 tags="line" connects=17 flags="present connects exterior"; }
+ *           room 1 0 0 0 5 3 5                          // id, min, max
+ *           pending { dirty 3 0 1 flags=1; reroll 0 0 0 9 3 2 seed=5; }
+ *       }
+ *   }
+ *
+ * Saved: paint voxels, manual and line intents (tags by name), rooms with
+ * their ids and the next id (room walls and doors are derived again on
+ * load), the base seed, ground_y and mode, and pending work (queued
+ * changes in queue order, queued rerolls) so a save taken before a solve
+ * resumes too. Ownership follows the section: voxel (x, y, z) belongs to
+ * cell (x, y, z), rooms and rerolls to the cell at their min corner.
+ * Entries are written in (y, z, x) order (rooms by id), so equal content
+ * gives equal bytes.
+ *
+ * Reading restores the tiles and the intent into b without running the
+ * solver and without queueing anything but the saved pending work; the
+ * section's seed, ground_y and mode replace b's. Intent of other zones
+ * already in b is kept (rooms merge by id). A section without intent
+ * (written by kly_tile_section_write_*) only restores tiles. Write after
+ * kly_tile_build_apply: work submitted to job threads is not saved. The
+ * binary form is the version 3 sidecar with its intent block filled in. */
+KlyKdlNode *kly_tile_build_section_write_kdl(const KlyTileBuild *b, const KlyTileSection *s, KlyKdlDoc *doc,
+                                             KlyKdlNode *parent);
+bool kly_tile_build_section_read_kdl(KlyTileBuild *b, const KlyKdlNode *node, KlyTilesetError *err);
+void kly_tile_build_section_write_bin(const KlyTileBuild *b, const KlyTileSection *s, KlyBinWriter *w);
+bool kly_tile_build_section_read_bin(KlyTileBuild *b, KlyBinReader *r, KlyTilesetError *err);
+
 KLY_EXTERN_C_END
 
 #endif

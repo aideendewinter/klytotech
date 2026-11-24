@@ -478,9 +478,13 @@ bool kly_tile_grid_check_cell(const KlyTileGrid *g, const KlyTileset *ts, int32_
  * sorted by (y, z, x).
  *
  * Sections are stored solves: they hold the final tiles with their
- * authoring states, and reading one never runs the solver. The binary
- * sidecar is version 2 (same layout as version 1, which had no manual
- * state; both read). */
+ * authoring states, and reading one never runs the solver. A section may
+ * also carry the building tools' intent (an `intent` child, see
+ * kly_tile_build_section_write_kdl in kly/tilebuild.h); these grid-only
+ * functions write none and skip it when reading. The binary sidecar is
+ * version 3: the version 2 layout followed by a length-prefixed intent
+ * block (empty here). Versions 1 (no manual state) and 2 (no intent block)
+ * still read. */
 
 typedef uint64_t (*KlyTileOwnerFn)(void *user, int32_t x, int32_t y, int32_t z);
 

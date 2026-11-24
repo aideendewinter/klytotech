@@ -380,6 +380,7 @@ bool kly_tile_section_read_kdl(KlyTileGrid *g, const KlyTileset *ts, const KlyKd
     if (tsn && strcmp(tsn, ts->name) != 0)
         kly_log_warn("tiles section written with tileset \"%s\", reading with \"%s\"", tsn, ts->name);
     kly_kdl_foreach_child(node, ln) {
+        if (strcmp(ln->name, "intent") == 0) continue; /* build intent: kly_tile_build_section_read_kdl */
         if (strcmp(ln->name, "layer") != 0) {
             tiles_error(err, ln->line, "unknown node '%s' in tiles", ln->name);
             return false;
@@ -427,12 +428,14 @@ bool kly_tile_section_read_kdl(KlyTileGrid *g, const KlyTileset *ts, const KlyKd
 
 #define TILES_BIN_MAGIC 0x534c544bu /* "KTLS" */
 /* Version 2 adds the manual state (xform bit 6). The layout is unchanged:
- * version 1 files only ever had the pinned bit and read the same way. */
-#define TILES_BIN_VERSION 2u
+ * version 1 files only ever had the pinned bit and read the same way.
+ * Version 3 appends a length-prefixed intent block (empty for grid-only
+ * sections; see kly_tile_build_section_write_bin). */
+#define TILES_BIN_VERSION 3u
 #define TILES_BIN_XFORM_VALID(xf) (((xf) & 0x38u) == 0 && ((xf) & KLY_TILE_STATE_BITS) != KLY_TILE_STATE_BITS)
 
-void kly_tile_section_write_bin(const KlyTileGrid *g, const KlyTileset *ts, const KlyTileSection *s,
-                                KlyBinWriter *w) {
+void tiles_section_write_bin_ex(const KlyTileGrid *g, const KlyTileset *ts, const KlyTileSection *s,
+                                const KlyBinWriter *intent, KlyBinWriter *w) {
     EntryVec v = { 0 };
     collect_owned(g, s, &v);
     /* name table: tiles used, in tile index order */
@@ -471,17 +474,32 @@ void kly_tile_section_write_bin(const KlyTileGrid *g, const KlyTileset *ts, cons
         }
         b = e;
     }
+    uint32_t n = intent ? intent->bytes.len : 0;
+    kly_bin_varu(w, n);
+    if (n) kly_bin_bytes(w, intent->bytes.data, n);
     kly_free(slot);
     kly_vec_free(&v);
 }
 
+void kly_tile_section_write_bin(const KlyTileGrid *g, const KlyTileset *ts, const KlyTileSection *s,
+                                KlyBinWriter *w) {
+    tiles_section_write_bin_ex(g, ts, s, NULL, w);
+}
+
 bool kly_tile_section_read_bin(KlyTileGrid *g, const KlyTileset *ts, KlyBinReader *r, KlyTilesetError *err) {
+    return tiles_section_read_bin_ex(g, ts, r, err, NULL);
+}
+
+bool tiles_section_read_bin_ex(KlyTileGrid *g, const KlyTileset *ts, KlyBinReader *r, KlyTilesetError *err,
+                               KlyBinReader *intent) {
+    static const uint8_t no_intent[1] = { 0 };
+    if (intent) *intent = kly_bin_reader(no_intent, 0);
     if (kly_bin_read_u32(r) != TILES_BIN_MAGIC || r->failed) {
         tiles_error(err, 0, "tiles sidecar: bad magic");
         return false;
     }
     uint64_t ver = kly_bin_read_varu(r);
-    if (ver != 1 && ver != TILES_BIN_VERSION) {
+    if (ver < 1 || ver > TILES_BIN_VERSION) {
         tiles_error(err, 0, "tiles sidecar: unsupported version %llu", (unsigned long long)ver);
         return false;
     }
@@ -523,6 +541,12 @@ bool kly_tile_section_read_bin(KlyTileGrid *g, const KlyTileset *ts, KlyBinReade
             }
             kly_tile_grid_set(g, x, y, z, layer, kly_tile_cell((uint16_t)map[id], xf));
         }
+    }
+    if (ok && ver >= 3) {
+        uint64_t n = kly_bin_read_varu(r);
+        const void *p = r->failed || n > kly_bin_remaining(r) ? NULL : kly_bin_read_bytes(r, (size_t)n);
+        if (!p) ok = false;
+        else if (intent) *intent = kly_bin_reader(p, (size_t)n);
     }
     if (!ok || r->failed) {
         tiles_error(err, 0, "tiles sidecar: truncated or corrupt");

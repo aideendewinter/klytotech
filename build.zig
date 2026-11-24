@@ -8,8 +8,9 @@
 //!
 //! Each engine module lists its sources and test suites in
 //! engine/<module>/module.zig and is added to `modules` below. Optional
-//! module declarations: `cxx_files` (C++ sources) and `uses` (third-party
-//! libraries and generated sources, see build_deps.zig).
+//! module declarations: `cxx_files` (C++ sources), `uses` (third-party
+//! libraries and generated sources, see build_deps.zig) and `test_uses`
+//! (extra inputs of the module's test suites, also in build_deps.zig).
 const std = @import("std");
 const jolt_build = @import("third_party/jolt/build_jolt.zig");
 const deps = @import("build_deps.zig");
@@ -26,6 +27,7 @@ const modules = .{
     @import("engine/module/module.zig"),
     @import("engine/graph/module.zig"),
     @import("engine/ui/module.zig"),
+    @import("engine/text/module.zig"),
     @import("engine/tiles/module.zig"),
     @import("engine/physics/module.zig"),
     @import("engine/rhi/module.zig"),
@@ -138,6 +140,7 @@ pub fn build(b: *std.Build) void {
                 .files = &.{ b.fmt("tests/test_{s}.c", .{suite}), "tests/test_main.c" },
                 .flags = cflags,
             });
+            if (@hasDecl(m, "test_uses")) for (m.test_uses) |dep| third_party.useTest(mod, dep);
             mod.linkLibrary(engine);
             media.use(mod);
             const exe = b.addExecutable(.{ .name = b.fmt("test_{s}", .{suite}), .root_module = mod });
