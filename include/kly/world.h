@@ -55,6 +55,20 @@ typedef uint64_t KlyZoneKey;
 #define KLY_CELL_COORD_MAX ((1 << 20) - 1)
 #define KLY_ZONE_HYSTERESIS_M 2.0f
 
+/* ---- reading from job threads -------------------------------------------
+ * World and zone data belong to the main thread, which may edit them while
+ * the game runs (the editor's zone tools, implicit zone entities made on
+ * demand). Another thread reading zone tables, cells, anchors or generator
+ * state brackets the reads with the project's reader lock; the mutators
+ * below (zone create/destroy, cell edits, merges, names, overlaps,
+ * generators, implicit zone entities) take it exclusively, so they wait for
+ * readers to leave and readers wait for an edit in progress. Hold it only
+ * around the reads, never across long work, and copy out what is needed
+ * (kly_world_zone_cells returns internal storage, valid only while held).
+ * The main thread needs no lock to read; readers may nest. */
+void kly_world_read_lock(KlyWorld *w);
+void kly_world_read_unlock(KlyWorld *w);
+
 /* ---- location IDs ------------------------------------------------------ */
 
 /* Formats "x+0003.y-0001.z+0000": sign always, at least 4 digits. */
@@ -193,6 +207,10 @@ KlyZoneKey kly_project_zone_find(const KlyProject *p, KlyStr fqid, KlyWorld **ou
 KlyZoneKey kly_world_zone_at_cell(const KlyWorld *w, KlyIVec3 cell);
 
 KlyIVec3 kly_world_zone_anchor(const KlyWorld *w, KlyZoneKey zone);
+/* The zone whose anchor (location ID) is `anchor`, or 0. Unlike
+ * kly_world_zone_at_cell this finds a zone whose anchor cell has since been
+ * removed from it (zones keep their ID). */
+KlyZoneKey kly_world_zone_at_anchor(const KlyWorld *w, KlyIVec3 anchor);
 const char *kly_world_zone_display_name(const KlyWorld *w, KlyZoneKey zone);
 /* Metadata only: renaming never changes the ID, key or file name. */
 bool kly_world_zone_set_display_name(KlyWorld *w, KlyZoneKey zone, const char *name);
@@ -429,12 +447,21 @@ KlyProject *kly_project_scaffold(const char *name, const char *root, KlyEcs *ecs
 /* Named sections another module (tiles, terrain) stores in zone files
  * without the world module knowing their content. write adds children to
  * `node`; read gets the node back. Sections a project has no handler for
- * are kept verbatim per zone and written back unchanged. */
+ * are kept verbatim per zone and written back unchanged.
+ *
+ * A zone read that fails leaves nothing behind: registered sections are
+ * read last, after the entities, generator and unknown sections have been
+ * read (and only then committed); if a section's read fails, the sections
+ * read before it in the same file are discarded. `read` itself should
+ * change nothing when it fails. */
 typedef struct KlyZoneSectionDesc {
     const char *name;
     void (*write)(void *user, KlyWorld *w, KlyZoneKey zone, KlyKdlDoc *doc, KlyKdlNode *node);
     bool (*read)(void *user, KlyWorld *w, KlyZoneKey zone, const KlyKdlNode *node, KlyStrBuf *err);
     void *user;
+    /* Optional: drops what a successful read stored for the zone, when a
+     * later section of the same zone read fails. */
+    void (*discard)(void *user, KlyWorld *w, KlyZoneKey zone);
 } KlyZoneSectionDesc;
 bool kly_project_register_zone_section(KlyProject *p, const KlyZoneSectionDesc *desc);
 

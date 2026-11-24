@@ -2,10 +2,13 @@
  * in-memory overrides), zone generators, the tiles zone section, saves,
  * agent handoff, physics zone offsets, render batches and HLOD bakes.
  *
- * Callbacks marked [job] run on the I/O job system. They read only what
- * doesn't change while the game runs: zone files, the project's worlds and
- * cells, compiled tilesets, the generator registry and the render model
- * library; HLOD bakes are shared through hlod_lock. */
+ * Callbacks marked [job] run on the I/O job system. They read zone files,
+ * compiled tilesets, the generator registry and the render model library,
+ * which don't change while the game runs, and the project's worlds and
+ * zones, which the main thread may edit (editor tools, implicit zones): those
+ * reads happen under the world reader lock (kly_world_read_lock), taken
+ * around the reads and released before cooking and baking. HLOD bakes are
+ * shared through hlod_lock. */
 #include "runtime_internal.h"
 
 #include <math.h>
@@ -47,14 +50,7 @@ static char *zone_source(KlyRuntime *rt, KlyWorld *w, KlyZoneKey key, KlyIVec3 a
 
 /* Tiles per world cell along each axis (the grid unit divides the cell). */
 static bool tiles_per_cell(const KlyWorld *w, const KlyTileset *ts, int32_t out[3]) {
-    KlyIVec3 cs = kly_world_cell_size(w);
-    double c[3] = { cs.x, cs.y, cs.z };
-    for (int a = 0; a < 3; ++a) {
-        double n = c[a] / ts->grid[a];
-        if (n < 1 || n != floor(n)) return false;
-        out[a] = (int32_t)n;
-    }
-    return true;
+    return rt_tiles_per_cell(w, ts, out, NULL);
 }
 
 static KlyCellBox cell_tile_box(const int32_t per[3], KlyIVec3 c) {
@@ -116,9 +112,18 @@ static bool tiles_read(void *user, KlyWorld *w, KlyZoneKey zone, const KlyKdlNod
     return true;
 }
 
+static void remove_zone_tiles(KlyRuntime *rt, RtWorld *rw, KlyZoneKey zone);
+
+/* The zone read failed after its tiles were read: take them out again. */
+static void tiles_discard(void *user, KlyWorld *w, KlyZoneKey zone) {
+    KlyRuntime *rt = user;
+    RtWorld *rw = rt_world(rt, w);
+    if (rw) remove_zone_tiles(rt, rw, zone);
+}
+
 void rt_tiles_register_section(KlyRuntime *rt) {
     kly_project_register_zone_section(rt->project, &(KlyZoneSectionDesc){
-        .name = "tiles", .write = tiles_write, .read = tiles_read, .user = rt });
+        .name = "tiles", .write = tiles_write, .read = tiles_read, .user = rt, .discard = tiles_discard });
 }
 
 typedef struct TileList {
@@ -253,11 +258,13 @@ static bool ld_read(void *user, const KlyZoneRef *z, KlyZoneBlob *out) { /* [job
     KlyRuntime *rt = user;
     RtBlob *b = KLY_NEW(RtBlob);
     b->text = zone_source(rt, z->world, z->key, z->anchor, &b->text_len);
-    b->generated = kly_world_zone_generator(z->world, z->key).generated;
-    if (!b->generated) b->batch = cook_blob(rt, z, b);
     RtWorld *rw = rt_world(rt, z->world);
+    kly_world_read_lock(z->world);
+    b->generated = kly_world_zone_generator(z->world, z->key).generated;
     if (rw && rw->terrain) /* settings are immutable while the game runs */
         kly_terrain_read_zone(z->world, kly_terrain_settings(rw->terrain), rt->project_path, z->key, &b->terrain);
+    kly_world_read_unlock(z->world);
+    if (!b->generated) b->batch = cook_blob(rt, z, b);
     out->data = b;
     out->size = blob_size(b);
     return true;
@@ -280,8 +287,11 @@ static const KlyKdlNode *generator_params(KlyWorld *w, const char *name) {
     return NULL;
 }
 
+/* Generation queries zones at arbitrary cells (seams), so it runs under the
+ * reader lock throughout; edits on the main thread wait for it. */
 static bool ld_generate(void *user, const KlyZoneRef *z, KlyZoneBlob *blob) { /* [job] */
     KlyRuntime *rt = user;
+    kly_world_read_lock(z->world);
     RtBlob *b = blob->data;
     RtWorld *rw = rt_world(rt, z->world);
     const RtTileset *t = world_grid_tileset(rt, rw);
@@ -312,6 +322,7 @@ static bool ld_generate(void *user, const KlyZoneRef *z, KlyZoneBlob *blob) { /*
             .seams = tiled ? &lat : NULL, .params = generator_params(z->world, gd->name) };
         ok = kly_zone_generate(rt->zonegen, &req, &sink, NULL);
     }
+    kly_world_read_unlock(z->world);
     kly_vec_foreach(KlyZoneSpawn, sp, &sink.spawns)
         kly_vec_push(&b->spawns, (RtSpawn){ sp->id, kly_strdup(sp->type ? sp->type : ""), sp->pos, sp->rot });
     kly_zone_sink_free(&sink);
@@ -520,8 +531,12 @@ static bool ld_bake_hlod(void *user, KlyHlodKey node, uint64_t seed) { /* [job] 
     KLY_UNUSED(seed);
     RtHlodMesh *mesh = NULL;
     if (node.level == 0) {
-        KlyZoneKey zk = kly_world_zone_at_cell(node.world, node.block);
-        if (zk && kly_iv3_eq(kly_world_zone_anchor(node.world, zk), node.block)) {
+        /* Level-0 nodes are keyed by the zone's anchor (its location ID),
+         * which stays the zone's even when the anchor cell was removed. */
+        kly_world_read_lock(node.world);
+        KlyZoneKey zk = kly_world_zone_at_anchor(node.world, node.block);
+        if (!zk) kly_world_read_unlock(node.world);
+        if (zk) {
             size_t len = 0;
             char *text = zone_source(rt, node.world, zk, node.block, &len);
             RtInstanceVec inst = { 0 };
@@ -532,8 +547,11 @@ static bool ld_bake_hlod(void *user, KlyHlodKey node, uint64_t seed) { /* [job] 
             memset(&th, 0, sizeof th);
             RtMeshPart parts[KLY_TERRAIN_MAX_LAYERS + KLY_TERRAIN_MAX_FOLIAGE];
             uint32_t np = 0;
-            if (rw && rw->terrain &&
-                kly_terrain_hlod_zone(node.world, kly_terrain_settings(rw->terrain), rt->project_path, zk, text, len, &th)) {
+            bool terrain = rw && rw->terrain &&
+                           kly_terrain_hlod_zone(node.world, kly_terrain_settings(rw->terrain), rt->project_path, zk,
+                                                 text, len, &th);
+            kly_world_read_unlock(node.world);
+            if (terrain) {
                 for (uint32_t m = 0; m < th.material_count; ++m) {
                     bool fol = m >= kly_terrain_settings(rw->terrain)->layer_count;
                     const KlyTerrainMesh *tm = fol ? &th.foliage : &th.terrain;
