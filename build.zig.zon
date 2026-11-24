@@ -8,6 +8,32 @@
             .url = "https://github.com/jrouwe/JoltPhysics/archive/refs/tags/v5.7.0.tar.gz",
             .hash = "N-V-__8AAJgyLAKn0VQnc3MlGUbJ7hXrEJNoZ4uxMLtBWrxJ",
         },
+        .vulkan_headers = .{
+            .url = "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.341.0.tar.gz",
+            .hash = "N-V-__8AABJ5QgLfX-rcpaOGlg1YXcabW-m5cl5HEKkRsi3f",
+        },
+        .volk = .{
+            .url = "https://github.com/zeux/volk/archive/refs/tags/vulkan-sdk-1.4.341.0.tar.gz",
+            .hash = "N-V-__8AAKgrCAC8vfs_1QW3NMSkPC5_imqT0XWbO_4jJHqC",
+        },
+        .vma = .{
+            .url = "https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/archive/refs/tags/v3.4.0.tar.gz",
+            .hash = "N-V-__8AAG7MQQCXcvOh0VkmSXF9qW5CTbgporOoN7XDgeov",
+        },
+        .meshoptimizer = .{
+            .url = "https://github.com/zeux/meshoptimizer/archive/refs/tags/v1.2.tar.gz",
+            .hash = "N-V-__8AADxPIwDjyTR8ZLnwSEmQ4ANlBy86gVRpzOWqiUc0",
+        },
+        .slang_linux_x86_64 = .{
+            .url = "https://github.com/shader-slang/slang/releases/download/v2026.21/slang-2026.21-linux-x86_64.tar.gz",
+            .hash = "N-V-__8AAPLA7g6IAVtXxsnamEPcCzdG-rCCaZoTeDt8gROD",
+            .lazy = true,
+        },
+        .slang_windows_x86_64 = .{
+            .url = "https://github.com/shader-slang/slang/releases/download/v2026.21/slang-2026.21-windows-x86_64.zip",
+            .hash = "N-V-__8AAKyceArEt9SD8n4p6-4UYkUhvwkJiwBxMTC35yWF",
+            .lazy = true,
+        },
     },
     .paths = .{
         "build.zig",
@@ -18,5 +44,7 @@
         "LICENSE",
         "LINKING-EXCEPTION",
         "third_party",
+        "shaders",
+        "build_deps.zig",
     },
 }

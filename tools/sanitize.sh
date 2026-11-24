@@ -5,9 +5,15 @@
 #
 #   tools/sanitize.sh            all suites
 #   tools/sanitize.sh ecs        suites whose name contains "ecs"
+#
+# Modules with third-party dependencies (`pub const uses` in module.zig) need
+# zig once to fetch them and compile shaders: `zig build sanitize-prep`
+# (ZIG=/path/to/zig to override) writes their paths, which are then built
+# here with the system compilers too (C++ with $CXX).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cc="${CC:-cc}"
+cxx="${CXX:-c++}"
 # Object cache, unique per checkout so separate worktrees never share objects.
 root_key="$(printf '%s' "$root" | cksum | cut -d' ' -f1)"
 out="${KLY_SANITIZE_OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/klytotech-sanitize/$root_key}"
@@ -17,17 +23,35 @@ filter="${1:-}"
 # Engine sources and suites: the same lists build.zig reads (module.zig files
 # that build.zig imports).
 mapfile -t mods < <(grep -oE '@import\("engine/[a-z0-9_]+/module.zig"\)' "$root/build.zig" | grep -oE 'engine/[a-z0-9_]+/module.zig')
-srcs=(); cxx_srcs=(); suites=()
+srcs=(); jolt_srcs=(); suites=(); uses_deps=0
 for m in "${mods[@]}"; do
-    mapfile -t -O "${#srcs[@]}" srcs < <(grep -oE '"engine/[^"]+\.(c|cpp)"' "$root/$m" | tr -d '"' | grep '\.c$')
-    mapfile -t -O "${#cxx_srcs[@]}" cxx_srcs < <(grep -oE '"engine/[^"]+\.cpp"' "$root/$m" | tr -d '"')
+    # C++ that includes Jolt (`jolt_files`) is built separately with Jolt's flags.
+    mapfile -t -O "${#jolt_srcs[@]}" jolt_srcs < <(sed -n '/^pub const jolt_files/,/};/p' "$root/$m" | grep -oE '"engine/[^"]+\.cpp"' | tr -d '"')
+    mapfile -t -O "${#srcs[@]}" srcs < <(sed '/^pub const jolt_files/,/};/d' "$root/$m" | grep -oE '"engine/[^"]+\.(c|cpp)"' | tr -d '"')
     mapfile -t -O "${#suites[@]}" suites < <(grep -E '^pub const tests' "$root/$m" | grep -oE '"[a-z0-9_]+"' | tr -d '"')
+    grep -qE '^pub const uses' "$root/$m" && uses_deps=1
 done
+
+# Third-party include paths and sources (build_deps.zig), and the generated
+# shader table.
+kly_dep_includes=(); kly_dep_defines=(); kly_dep_c=(); kly_dep_cxx=()
+if [[ $uses_deps == 1 ]]; then
+    "${ZIG:-zig}" build sanitize-prep --prefix "$out/prep" \
+        --cache-dir "${XDG_CACHE_HOME:-$HOME/.cache}/klytotech-zig" >/dev/null
+    # shellcheck source=/dev/null
+    source "$out/prep/deps.sh"
+    kly_dep_includes+=("$out/prep/shaders")
+    kly_dep_c+=("$out/prep/shaders/kly_shaders.c")
+fi
+dep_flags=("${kly_dep_defines[@]}")
+for i in "${kly_dep_includes[@]}"; do dep_flags+=(-I"$i"); done
 
 flags=(-std=c17 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined
        -fno-sanitize-recover=undefined -ffp-contract=off -D_DEFAULT_SOURCE -D_GNU_SOURCE
        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
-       -I"$root/include" -I"$root/engine" -I"$root/tests")
+       -I"$root/include" -I"$root/engine" -I"$root/tests" "${dep_flags[@]}")
+cxxflags=(-std=c++17 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
+          -fno-exceptions -fno-rtti -ffp-contract=off -w -I"$root/include" -I"$root/engine" "${dep_flags[@]}")
 
 # Rebuild everything when any header changed since the last run (headers
 # are shared widely; per-file dependency tracking isn't worth it here).
@@ -38,28 +62,26 @@ fi
 touch "$stamp"
 
 objs=()
-for s in "${srcs[@]}"; do
-    o="$out/obj/${s//\//_}.o"
-    mkdir -p "$(dirname "$o")"
-    if [[ ! -f "$o" || "$root/$s" -nt "$o" ]]; then
-        "$cc" "${flags[@]}" -c "$root/$s" -o "$o"
+compile() { # source (absolute), object
+    if [[ ! -f "$2" || "$1" -nt "$2" ]]; then
+        mkdir -p "$(dirname "$2")"
+        if [[ "$1" == *.cpp ]]; then "$cxx" "${cxxflags[@]}" -c "$1" -o "$2"
+        else "$cc" "${flags[@]}" -c "$1" -o "$2"; fi
     fi
-    objs+=("$o")
-done
-
-# ---- C++ (the physics backend) and Jolt ----
-# Our wrapper is compiled under the sanitizers like the C code. Jolt itself
-# is third-party, large and has its own sanitizer CI, so it is built once
-# with the system compiler at -O2 without instrumentation and cached per
-# Jolt version. ASan still intercepts every allocation (Jolt allocates
-# through kly_alloc), so use-after-free and leaks involving Jolt memory are
-# still caught; only overflows inside Jolt's own loops are not.
-# The Jolt defines come from build_jolt.zig so both builds agree (the
-# wrapper checks this at runtime with JPH::VerifyJoltVersionID).
-link="$cc"; extra_libs=()
-if [[ ${#cxx_srcs[@]} -gt 0 ]]; then
-    cxx="${CXX:-c++}"
-    link="$cxx"
+    objs+=("$2")
+}
+for s in "${srcs[@]}"; do compile "$root/$s" "$out/obj/${s//\//_}.o"; done
+for s in "${kly_dep_c[@]}" "${kly_dep_cxx[@]}"; do compile "$s" "$out/obj/deps/$(basename "$s").o"; done
+# ---- Jolt and the physics backend ----
+# The wrapper is compiled under the sanitizers like the rest. Jolt itself is
+# third-party, large and has its own sanitizer CI, so it is built once with
+# the system compiler at -O2 without instrumentation and cached per Jolt
+# version. ASan still intercepts every allocation (Jolt allocates through
+# kly_alloc), so use-after-free and leaks involving Jolt memory are still
+# caught; only overflows inside Jolt's own loops are not. The Jolt defines
+# come from build_jolt.zig so both builds agree (the wrapper checks this at
+# runtime with JPH::VerifyJoltVersionID).
+if [[ ${#jolt_srcs[@]} -gt 0 ]]; then
     hash=$(grep -A3 '\.jolt = ' "$root/build.zig.zon" | grep -oE '"N-V-[^"]+"' | tr -d '"')
     jolt="$root/zig-pkg/$hash"
     if [[ ! -d "$jolt/Jolt" ]]; then
@@ -87,7 +109,7 @@ if [[ ${#cxx_srcs[@]} -gt 0 ]]; then
             -fno-exceptions -fno-rtti -ffp-contract=off -fno-strict-aliasing "${jdefs[@]}"
             -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
             -I"$root/include" -I"$root/engine" -I"$jolt")
-    for s in "${cxx_srcs[@]}"; do
+    for s in "${jolt_srcs[@]}"; do
         o="$out/obj/${s//\//_}.o"
         mkdir -p "$(dirname "$o")"
         if [[ ! -f "$o" || "$root/$s" -nt "$o" ]]; then
@@ -97,14 +119,15 @@ if [[ ${#cxx_srcs[@]} -gt 0 ]]; then
     done
 fi
 
+libs=(-lpthread -lm -ldl)
+[[ ${#kly_dep_cxx[@]} -gt 0 || ${#jolt_srcs[@]} -gt 0 || " ${srcs[*]} " == *".cpp "* ]] && libs+=(-lstdc++)
+
 status=0
 for suite in "${suites[@]}"; do
     [[ -n "$filter" && "$suite" != *"$filter"* ]] && continue
     exe="$out/test_$suite"
-    "$cc" "${flags[@]}" -c "$root/tests/test_$suite.c" -o "$out/test_$suite.o"
-    "$cc" "${flags[@]}" -c "$root/tests/test_main.c" -o "$out/test_main.o"
-    "$link" -fsanitize=address,undefined "$out/test_$suite.o" "$out/test_main.o" "${objs[@]}" \
-        -o "$exe" -lpthread -lm -ldl
+    "$cc" "${flags[@]}" "$root/tests/test_$suite.c" "$root/tests/test_main.c" "${objs[@]}" \
+        -o "$exe" "${libs[@]}"
     echo "== $suite"
     ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1 "$exe" || status=1
 done

@@ -31,7 +31,9 @@ jobs:
           version: 0.17.1
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev
       - name: ASan + UBSan
-        run: tools/sanitize.sh
+        run: ZIG=zig tools/sanitize.sh
+      - name: Duplicate symbols
+        run: tools/check-symbols.sh
 
   determinism-lint:
     runs-on: ubuntu-24.04
