@@ -1275,3 +1275,610 @@ static void apply_changes(KlyTileBuild *b, const KlyTileChanges *c, bool undo) {
 
 void kly_tile_changes_undo(KlyTileBuild *b, const KlyTileChanges *c) { apply_changes(b, c, true); }
 void kly_tile_changes_redo(KlyTileBuild *b, const KlyTileChanges *c) { apply_changes(b, c, false); }
+
+/* ---- zone sections with intent ---- */
+
+/* Intent read from a section, staged so a malformed one changes nothing. */
+typedef struct IntentEntry {
+    int32_t x, y, z;
+    uint64_t v;   /* voxel value, packed intent or dirty flags */
+} IntentEntry;
+typedef KlyVec(IntentEntry) IntentEntryVec;
+
+typedef struct IntentStage {
+    bool has_params;
+    uint64_t seed;
+    int32_t ground_y;
+    uint32_t mode;
+    uint32_t next_room_id;
+    IntentEntryVec voxels;
+    IntentEntryVec intents[KLY_INTENT_SRC_COUNT];
+    KlyVec(Room) rooms;
+    IntentEntryVec dirty;
+    KlyVec(Reroll) rerolls;
+} IntentStage;
+
+static void stage_free(IntentStage *st) {
+    kly_vec_free(&st->voxels);
+    for (int s = 0; s < KLY_INTENT_SRC_COUNT; ++s) kly_vec_free(&st->intents[s]);
+    kly_vec_free(&st->rooms);
+    kly_vec_free(&st->dirty);
+    kly_vec_free(&st->rerolls);
+}
+
+static int entry_yzx_cmp(const void *pa, const void *pb) {
+    const IntentEntry *a = pa, *b = pb;
+    if (a->y != b->y) return a->y < b->y ? -1 : 1;
+    if (a->z != b->z) return a->z < b->z ? -1 : 1;
+    if (a->x != b->x) return a->x < b->x ? -1 : 1;
+    return 0;
+}
+
+static bool section_owns(const KlyTileSection *s, int32_t x, int32_t y, int32_t z) {
+    if (!kly_cell_box_contains(s->box, x, y, z)) return false;
+    return !s->owner || s->owner(s->owner_user, x, y, z) == s->owner_key;
+}
+
+/* Entries of a map the section owns; sorted by (y, z, x) unless keep_order. */
+static void owned_entries(const KlyMap *m, const KlyTileSection *s, bool keep_order, IntentEntryVec *out) {
+    for (uint32_t i = 0; i < m->count; ++i) {
+        KlyIVec3 c = tiles_unpack_cell(m->keys[i]);
+        if (section_owns(s, c.x, c.y, c.z)) kly_vec_push(out, ((IntentEntry){ c.x, c.y, c.z, m->values[i] }));
+    }
+    if (!keep_order && out->len > 1) qsort(out->data, out->len, sizeof(IntentEntry), entry_yzx_cmp);
+}
+
+/* Everything the section owns, in file order. Rooms and rerolls belong to
+ * the owner of their min corner, voxel (x, y, z) to the owner of cell
+ * (x, y, z); pending changes keep their queue order. */
+static void stage_collect(const KlyTileBuild *b, const KlyTileSection *s, IntentStage *st) {
+    memset(st, 0, sizeof *st);
+    if (b->submitted) kly_log_warn("tiles section written while a solve is in flight: its pending work is not saved");
+    st->has_params = true;
+    st->seed = b->d.seed;
+    st->ground_y = b->d.ground_y;
+    st->mode = b->mode;
+    st->next_room_id = b->next_room_id;
+    owned_entries(&b->voxels, s, false, &st->voxels);
+    for (int src = 0; src < KLY_INTENT_SRC_COUNT; ++src) owned_entries(&b->intents[src], s, false, &st->intents[src]);
+    kly_vec_foreach(const Room, r, &b->rooms) /* already in id order */
+        if (section_owns(s, r->box.min[0], r->box.min[1], r->box.min[2])) kly_vec_push(&st->rooms, *r);
+    owned_entries(&b->dirty.cells, s, true, &st->dirty);
+    kly_vec_foreach(const Reroll, r, &b->rerolls)
+        if (section_owns(s, r->box.min[0], r->box.min[1], r->box.min[2])) kly_vec_push(&st->rerolls, *r);
+}
+
+/* Applies staged intent without queueing anything beyond the saved pending
+ * work: the loaded tiles already are the solve that matches it. */
+static void stage_commit(KlyTileBuild *b, const IntentStage *st) {
+    if (st->has_params) {
+        b->d.seed = st->seed;
+        b->d.ground_y = st->ground_y;
+        b->mode = st->mode == KLY_TILE_MODE_MANUAL ? KLY_TILE_MODE_MANUAL : KLY_TILE_MODE_AUTO;
+        if (st->next_room_id > b->next_room_id) b->next_room_id = st->next_room_id;
+    }
+    kly_vec_foreach(const IntentEntry, e, &st->voxels) set_voxel(b, e->x, e->y, e->z, (uint8_t)e->v, false);
+    for (int src = 0; src < KLY_INTENT_SRC_COUNT; ++src)
+        kly_vec_foreach(const IntentEntry, e, &st->intents[src])
+            kly_map_set(&b->intents[src], tiles_pack_cell(e->x, e->y, e->z), e->v);
+    kly_vec_foreach(const Room, r, &st->rooms) {
+        int32_t at = room_find(b, r->id);
+        if (at >= 0) {
+            b->rooms.data[at].box = r->box;
+        } else {
+            uint32_t pos = 0;
+            while (pos < b->rooms.len && b->rooms.data[pos].id < r->id) pos++;
+            kly_vec_insert_at(&b->rooms, pos, *r);
+        }
+        if (r->id >= b->next_room_id) b->next_room_id = r->id + 1;
+    }
+    if (st->rooms.len) rooms_rebuild(b, false);
+    kly_vec_foreach(const IntentEntry, e, &st->dirty)
+        kly_tile_dirty_add_flags(&b->dirty, e->x, e->y, e->z, (uint32_t)e->v);
+    kly_vec_foreach(const Reroll, r, &st->rerolls) kly_vec_push(&b->rerolls, *r);
+}
+
+static const char *const intent_flag_names[] = { "present", "corners", "connects", "exterior" };
+
+/* ---- KDL ---- */
+
+static void tags_to_names(const KlyTileset *ts, uint32_t tags, KlyStrBuf *out) {
+    kly_sb_clear(out);
+    for (uint32_t t = 0; t < ts->tag_count; ++t) {
+        if (!(tags & (1u << t))) continue;
+        if (out->len) kly_sb_append_char(out, ' ');
+        kly_sb_append_c(out, ts->tags[t]);
+    }
+}
+
+/* Space-separated names -> bits (tileset tags when ts, else names[]). False
+ * on an unknown name, which goes to bad. */
+static bool names_to_bits(const char *s, const char *const *names, uint32_t count, const KlyTileset *ts,
+                          uint32_t *out, char *bad, size_t bad_size) {
+    *out = 0;
+    while (s && *s) {
+        while (*s == ' ') s++;
+        const char *e = s;
+        while (*e && *e != ' ') e++;
+        if (e == s) break;
+        char word[64];
+        size_t n = (size_t)(e - s) < sizeof word - 1 ? (size_t)(e - s) : sizeof word - 1;
+        memcpy(word, s, n);
+        word[n] = 0;
+        int32_t bit = -1;
+        if (ts) bit = kly_tileset_find_tag(ts, word);
+        else
+            for (uint32_t i = 0; i < count; ++i)
+                if (strcmp(word, names[i]) == 0) bit = (int32_t)i;
+        if (bit < 0) {
+            snprintf(bad, bad_size, "%s", word);
+            return false;
+        }
+        *out |= 1u << bit;
+        s = e;
+    }
+    return true;
+}
+
+static void kdl_ints(KlyKdlDoc *doc, KlyKdlNode *n, const int32_t *v, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i) kly_kdl_arg(doc, n, kly_kdl_int(v[i]));
+}
+
+static void write_intent_cells(const KlyTileBuild *b, KlyKdlDoc *doc, KlyKdlNode *parent, const char *name,
+                               const IntentEntryVec *v) {
+    if (!v->len) return;
+    KlyKdlNode *list = kly_kdl_add(doc, parent, name);
+    KlyStrBuf sb = { 0 };
+    kly_vec_foreach(const IntentEntry, e, v) {
+        KlyTileIntent in = unpack_intent(e->v);
+        KlyKdlNode *c = kly_kdl_add(doc, list, "cell");
+        const int32_t p[3] = { e->x, e->y, e->z };
+        kdl_ints(doc, c, p, 3);
+        if (in.tags) {
+            tags_to_names(b->ts, in.tags, &sb);
+            kly_kdl_prop(doc, c, "tags", kly_kdl_str(doc, kly_sb_cstr(&sb)));
+        }
+        if (in.corners) kly_kdl_prop(doc, c, "corners", kly_kdl_int(in.corners));
+        if (in.connects) kly_kdl_prop(doc, c, "connects", kly_kdl_int(in.connects));
+        kly_sb_clear(&sb);
+        for (uint32_t f = 0; f < 4; ++f) {
+            if (!(in.flags & (1u << f))) continue;
+            if (sb.len) kly_sb_append_char(&sb, ' ');
+            kly_sb_append_c(&sb, intent_flag_names[f]);
+        }
+        kly_kdl_prop(doc, c, "flags", kly_kdl_str(doc, kly_sb_cstr(&sb)));
+    }
+    kly_sb_free(&sb);
+}
+
+/* End of the row of sorted voxels starting at i: same (y, z), gaps of up to
+ * two voxels bridged. */
+static uint32_t voxel_row_end(const IntentEntryVec *v, uint32_t i) {
+    uint32_t e = i + 1;
+    while (e < v->len && v->data[e].y == v->data[i].y && v->data[e].z == v->data[i].z &&
+           v->data[e].x - v->data[e - 1].x <= 3)
+        e++;
+    return e;
+}
+
+/* Voxel rows along +X, 0 for empty, run-length encoded as "value*count". */
+static void write_voxel_rows(KlyKdlDoc *doc, KlyKdlNode *parent, const IntentEntryVec *v) {
+    if (!v->len) return;
+    KlyKdlNode *list = kly_kdl_add(doc, parent, "voxels");
+    char tok[32];
+    for (uint32_t i = 0; i < v->len;) {
+        const IntentEntry *f = &v->data[i];
+        uint32_t e = voxel_row_end(v, i);
+        KlyKdlNode *row = kly_kdl_add(doc, list, "row");
+        kly_kdl_prop(doc, row, "x", kly_kdl_int(f->x));
+        kly_kdl_prop(doc, row, "y", kly_kdl_int(f->y));
+        kly_kdl_prop(doc, row, "z", kly_kdl_int(f->z));
+        uint32_t run = 0, prev = 0, k = i;
+        int32_t last = v->data[e - 1].x;
+        for (int32_t x = f->x; x <= last + 1; ++x) {
+            bool end = x > last;
+            uint32_t val = 0;
+            if (!end && v->data[k].x == x) val = (uint32_t)v->data[k++].v;
+            if (!end && run && val == prev) {
+                run++;
+                continue;
+            }
+            if (run == 1) {
+                kly_kdl_arg(doc, row, kly_kdl_int(prev));
+            } else if (run > 1) {
+                snprintf(tok, sizeof tok, "%u*%u", prev, run);
+                kly_kdl_arg(doc, row, kly_kdl_str(doc, tok));
+            }
+            prev = val;
+            run = 1;
+        }
+        i = e;
+    }
+}
+
+KlyKdlNode *kly_tile_build_section_write_kdl(const KlyTileBuild *b, const KlyTileSection *s, KlyKdlDoc *doc,
+                                             KlyKdlNode *parent) {
+    KlyKdlNode *root = kly_tile_section_write_kdl(b->grid, b->ts, s, doc, parent);
+    IntentStage st;
+    stage_collect(b, s, &st);
+    KlyKdlNode *in = kly_kdl_add(doc, root, "intent");
+    kly_kdl_prop(doc, in, "seed", kly_kdl_uint(st.seed));
+    kly_kdl_prop(doc, in, "ground-y", kly_kdl_int(st.ground_y));
+    kly_kdl_prop(doc, in, "mode", kly_kdl_str(doc, st.mode == KLY_TILE_MODE_MANUAL ? "manual" : "auto"));
+    kly_kdl_prop(doc, in, "next-room", kly_kdl_int(st.next_room_id));
+    write_voxel_rows(doc, in, &st.voxels);
+    write_intent_cells(b, doc, in, "manual", &st.intents[KLY_INTENT_SRC_MANUAL]);
+    write_intent_cells(b, doc, in, "line", &st.intents[KLY_INTENT_SRC_LINE]);
+    kly_vec_foreach(const Room, r, &st.rooms) {
+        KlyKdlNode *rn = kly_kdl_add(doc, in, "room");
+        kly_kdl_arg(doc, rn, kly_kdl_int(r->id));
+        kdl_ints(doc, rn, r->box.min, 3);
+        kdl_ints(doc, rn, r->box.max, 3);
+    }
+    if (st.dirty.len || st.rerolls.len) {
+        KlyKdlNode *pn = kly_kdl_add(doc, in, "pending");
+        kly_vec_foreach(const IntentEntry, e, &st.dirty) {
+            KlyKdlNode *d = kly_kdl_add(doc, pn, "dirty");
+            const int32_t p[3] = { e->x, e->y, e->z };
+            kdl_ints(doc, d, p, 3);
+            kly_kdl_prop(doc, d, "flags", kly_kdl_int((int64_t)e->v));
+        }
+        kly_vec_foreach(const Reroll, r, &st.rerolls) {
+            KlyKdlNode *d = kly_kdl_add(doc, pn, "reroll");
+            kdl_ints(doc, d, r->box.min, 3);
+            kdl_ints(doc, d, r->box.max, 3);
+            kly_kdl_prop(doc, d, "seed", kly_kdl_uint(r->seed));
+        }
+    }
+    stage_free(&st);
+    return root;
+}
+
+/* count integer arguments starting at first. */
+static bool kdl_get_ints(const KlyKdlNode *n, uint32_t first, int32_t *out, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i) {
+        const KlyKdlValue *v = kly_kdl_get_arg(n, first + i);
+        if (!v || v->type != KLY_KDL_INT || v->i < INT32_MIN || v->i > INT32_MAX) return false;
+        out[i] = (int32_t)v->i;
+    }
+    return true;
+}
+
+static bool read_intent_cell(const KlyTileBuild *b, const KlyKdlNode *c, IntentEntry *out, KlyTilesetError *err) {
+    int32_t p[3];
+    if (strcmp(c->name, "cell") != 0 || !kdl_get_ints(c, 0, p, 3)) {
+        tiles_error(err, c->line, "expected 'cell x y z'");
+        return false;
+    }
+    KlyTileIntent in = { 0 };
+    char bad[64];
+    uint32_t bits;
+    if (!names_to_bits(kly_kdl_as_str(kly_kdl_get_prop(c, "tags"), ""), NULL, 0, b->ts, &in.tags, bad, sizeof bad)) {
+        tiles_error(err, c->line, "unknown tag \"%s\"", bad);
+        return false;
+    }
+    if (!names_to_bits(kly_kdl_as_str(kly_kdl_get_prop(c, "flags"), ""), intent_flag_names, 4, NULL, &bits, bad,
+                       sizeof bad)) {
+        tiles_error(err, c->line, "unknown intent flag \"%s\"", bad);
+        return false;
+    }
+    int64_t corners = kly_kdl_as_int(kly_kdl_get_prop(c, "corners"), 0);
+    int64_t connects = kly_kdl_as_int(kly_kdl_get_prop(c, "connects"), 0);
+    if (corners < 0 || corners > 255 || connects < 0 || connects > 255 || !bits) {
+        tiles_error(err, c->line, "bad intent cell (flags required, corners and connects 0..255)");
+        return false;
+    }
+    in.flags = (uint8_t)bits;
+    in.corners = (uint8_t)corners;
+    in.connects = (uint8_t)connects;
+    *out = (IntentEntry){ p[0], p[1], p[2], pack_intent(in) };
+    return true;
+}
+
+static bool read_voxel_row(const KlyKdlNode *row, IntentEntryVec *out, KlyTilesetError *err) {
+    const KlyKdlValue *px = kly_kdl_get_prop(row, "x"), *py = kly_kdl_get_prop(row, "y"),
+                      *pz = kly_kdl_get_prop(row, "z");
+    if (strcmp(row->name, "row") != 0 || !px || !py || !pz || px->type != KLY_KDL_INT || py->type != KLY_KDL_INT ||
+        pz->type != KLY_KDL_INT) {
+        tiles_error(err, row->line, "expected 'row x=.. y=.. z=..'");
+        return false;
+    }
+    int32_t x = (int32_t)px->i;
+    for (const KlyKdlEntry *en = row->entries; en; en = en->next) {
+        if (en->key) continue;
+        long long val = -1, rep = 1;
+        if (en->value.type == KLY_KDL_INT) {
+            val = en->value.i;
+        } else if (en->value.type == KLY_KDL_STRING) {
+            char tail;
+            if (sscanf(en->value.s, "%lld*%lld%c", &val, &rep, &tail) != 2) val = -1;
+        }
+        if (val < 0 || val > 255 || rep < 1 || rep > (1 << 24)) {
+            tiles_error(err, row->line, "bad voxel value");
+            return false;
+        }
+        for (long long k = 0; k < rep; ++k, ++x)
+            if (val) kly_vec_push(out, ((IntentEntry){ x, (int32_t)py->i, (int32_t)pz->i, (uint64_t)val }));
+    }
+    return true;
+}
+
+static bool read_pending(const KlyKdlNode *n, IntentStage *st, KlyTilesetError *err) {
+    kly_kdl_foreach_child(n, c) {
+        int32_t p[6];
+        if (strcmp(c->name, "dirty") == 0 && kdl_get_ints(c, 0, p, 3)) {
+            int64_t f = kly_kdl_as_int(kly_kdl_get_prop(c, "flags"), 0);
+            if (f <= 0 || f > 0xFFFF) {
+                tiles_error(err, c->line, "bad dirty flags");
+                return false;
+            }
+            kly_vec_push(&st->dirty, ((IntentEntry){ p[0], p[1], p[2], (uint64_t)f }));
+        } else if (strcmp(c->name, "reroll") == 0 && kdl_get_ints(c, 0, p, 6)) {
+            Reroll r = { kly_cell_box(p[0], p[1], p[2], p[3], p[4], p[5]),
+                         kly_kdl_as_uint(kly_kdl_get_prop(c, "seed"), 0) };
+            kly_vec_push(&st->rerolls, r);
+        } else {
+            tiles_error(err, c->line, "bad pending entry '%s'", c->name);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool stage_read_kdl(const KlyTileBuild *b, const KlyKdlNode *in, IntentStage *st, KlyTilesetError *err) {
+    st->has_params = true;
+    st->seed = kly_kdl_as_uint(kly_kdl_get_prop(in, "seed"), b->d.seed);
+    st->ground_y = (int32_t)kly_kdl_as_int(kly_kdl_get_prop(in, "ground-y"), b->d.ground_y);
+    const char *mode = kly_kdl_as_str(kly_kdl_get_prop(in, "mode"), "auto");
+    st->mode = strcmp(mode, "manual") == 0 ? KLY_TILE_MODE_MANUAL : KLY_TILE_MODE_AUTO;
+    int64_t next = kly_kdl_as_int(kly_kdl_get_prop(in, "next-room"), 1);
+    st->next_room_id = next > 0 && next <= (int64_t)UINT32_MAX ? (uint32_t)next : 1;
+    kly_kdl_foreach_child(in, n) {
+        if (strcmp(n->name, "voxels") == 0) {
+            kly_kdl_foreach_child(n, row) if (!read_voxel_row(row, &st->voxels, err)) return false;
+        } else if (strcmp(n->name, "manual") == 0 || strcmp(n->name, "line") == 0) {
+            IntentEntryVec *v = &st->intents[n->name[0] == 'm' ? KLY_INTENT_SRC_MANUAL : KLY_INTENT_SRC_LINE];
+            kly_kdl_foreach_child(n, c) {
+                IntentEntry e;
+                if (!read_intent_cell(b, c, &e, err)) return false;
+                kly_vec_push(v, e);
+            }
+        } else if (strcmp(n->name, "room") == 0) {
+            int32_t p[7];
+            if (!kdl_get_ints(n, 0, p, 7) || p[0] <= 0) {
+                tiles_error(err, n->line, "expected 'room id x0 y0 z0 x1 y1 z1'");
+                return false;
+            }
+            kly_vec_push(&st->rooms, ((Room){ (uint32_t)p[0], kly_cell_box(p[1], p[2], p[3], p[4], p[5], p[6]) }));
+        } else if (strcmp(n->name, "pending") == 0) {
+            if (!read_pending(n, st, err)) return false;
+        } else {
+            tiles_error(err, n->line, "unknown node '%s' in intent", n->name);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool kly_tile_build_section_read_kdl(KlyTileBuild *b, const KlyKdlNode *node, KlyTilesetError *err) {
+    finish_pending(b, NULL);
+    IntentStage st;
+    memset(&st, 0, sizeof st);
+    const KlyKdlNode *in = node && strcmp(node->name, "tiles") == 0 ? kly_kdl_child(node, "intent") : NULL;
+    bool ok = !in || stage_read_kdl(b, in, &st, err);
+    if (ok) ok = kly_tile_section_read_kdl(b->grid, b->ts, node, err);
+    if (ok) stage_commit(b, &st);
+    stage_free(&st);
+    return ok;
+}
+
+/* ---- binary ----
+ * Intent block (in a version 3 sidecar, after the rows; empty when the
+ * section was written without a build):
+ *   u64 seed, vari ground_y, u8 mode, varu next_room_id
+ *   varu tag count, str names        tags used, in tileset order
+ *   varu voxel rows: vari x y z, varu len, u8 value per voxel (0 = none)
+ *   manual, then line intents: varu count, then per cell vari x y z,
+ *       varu tags (bits into the name table), u8 corners, connects, flags
+ *   varu rooms: varu id, vari x0 y0 z0 x1 y1 z1
+ *   varu pending dirty cells: vari x y z, varu flags
+ *   varu pending rerolls: vari x0 y0 z0 x1 y1 z1, u64 seed */
+
+static void bin_box(KlyBinWriter *w, KlyCellBox box) {
+    for (int k = 0; k < 3; ++k) kly_bin_vari(w, box.min[k]);
+    for (int k = 0; k < 3; ++k) kly_bin_vari(w, box.max[k]);
+}
+
+static KlyCellBox bin_read_box(KlyBinReader *r) {
+    KlyCellBox box;
+    for (int k = 0; k < 3; ++k) box.min[k] = (int32_t)kly_bin_read_vari(r);
+    for (int k = 0; k < 3; ++k) box.max[k] = (int32_t)kly_bin_read_vari(r);
+    return box;
+}
+
+static void bin_cell(KlyBinWriter *w, const IntentEntry *e) {
+    kly_bin_vari(w, e->x);
+    kly_bin_vari(w, e->y);
+    kly_bin_vari(w, e->z);
+}
+
+void kly_tile_build_section_write_bin(const KlyTileBuild *b, const KlyTileSection *s, KlyBinWriter *w) {
+    IntentStage st;
+    stage_collect(b, s, &st);
+    KlyBinWriter iw = { 0 };
+    kly_bin_u64(&iw, st.seed);
+    kly_bin_vari(&iw, st.ground_y);
+    kly_bin_u8(&iw, (uint8_t)st.mode);
+    kly_bin_varu(&iw, st.next_room_id);
+    /* tag name table: the tags the saved intents use */
+    uint32_t used_tags = 0;
+    for (int src = 0; src < KLY_INTENT_SRC_COUNT; ++src)
+        kly_vec_foreach(const IntentEntry, e, &st.intents[src]) used_tags |= unpack_intent(e->v).tags;
+    uint32_t local[KLY_TILE_MAX_TAGS] = { 0 }, nt = 0;
+    for (uint32_t t = 0; t < b->ts->tag_count; ++t)
+        if (used_tags & (1u << t)) local[t] = 1u << nt++;
+    kly_bin_varu(&iw, nt);
+    for (uint32_t t = 0; t < b->ts->tag_count; ++t)
+        if (used_tags & (1u << t)) kly_bin_str(&iw, b->ts->tags[t]);
+    uint32_t rows = 0;
+    for (uint32_t i = 0; i < st.voxels.len; i = voxel_row_end(&st.voxels, i)) rows++;
+    kly_bin_varu(&iw, rows);
+    for (uint32_t i = 0; i < st.voxels.len;) {
+        uint32_t e = voxel_row_end(&st.voxels, i);
+        const IntentEntry *f = &st.voxels.data[i];
+        bin_cell(&iw, f);
+        int32_t len = st.voxels.data[e - 1].x - f->x + 1;
+        kly_bin_varu(&iw, (uint64_t)len);
+        uint32_t k = i;
+        for (int32_t x = f->x; x < f->x + len; ++x)
+            kly_bin_u8(&iw, st.voxels.data[k].x == x ? (uint8_t)st.voxels.data[k++].v : 0);
+        i = e;
+    }
+    for (int src = 0; src < KLY_INTENT_SRC_COUNT; ++src) {
+        kly_bin_varu(&iw, st.intents[src].len);
+        kly_vec_foreach(const IntentEntry, e, &st.intents[src]) {
+            KlyTileIntent in = unpack_intent(e->v);
+            uint32_t tags = 0;
+            for (uint32_t t = 0; t < b->ts->tag_count; ++t)
+                if (in.tags & (1u << t)) tags |= local[t];
+            bin_cell(&iw, e);
+            kly_bin_varu(&iw, tags);
+            kly_bin_u8(&iw, in.corners);
+            kly_bin_u8(&iw, in.connects);
+            kly_bin_u8(&iw, in.flags);
+        }
+    }
+    kly_bin_varu(&iw, st.rooms.len);
+    kly_vec_foreach(const Room, r, &st.rooms) {
+        kly_bin_varu(&iw, r->id);
+        bin_box(&iw, r->box);
+    }
+    kly_bin_varu(&iw, st.dirty.len);
+    kly_vec_foreach(const IntentEntry, e, &st.dirty) {
+        bin_cell(&iw, e);
+        kly_bin_varu(&iw, e->v);
+    }
+    kly_bin_varu(&iw, st.rerolls.len);
+    kly_vec_foreach(const Reroll, r, &st.rerolls) {
+        bin_box(&iw, r->box);
+        kly_bin_u64(&iw, r->seed);
+    }
+    tiles_section_write_bin_ex(b->grid, b->ts, s, &iw, w);
+    kly_bin_free(&iw);
+    stage_free(&st);
+}
+
+/* Counts are bounded by the bytes left (every entry takes at least one). */
+static uint64_t bin_count(KlyBinReader *r) {
+    uint64_t n = kly_bin_read_varu(r);
+    if (n > kly_bin_remaining(r)) r->failed = true;
+    return r->failed ? 0 : n;
+}
+
+static IntentEntry bin_read_cell(KlyBinReader *r, uint64_t v) {
+    IntentEntry e;
+    e.x = (int32_t)kly_bin_read_vari(r);
+    e.y = (int32_t)kly_bin_read_vari(r);
+    e.z = (int32_t)kly_bin_read_vari(r);
+    e.v = v;
+    return e;
+}
+
+static bool stage_read_bin(const KlyTileBuild *b, KlyBinReader *r, IntentStage *st, KlyTilesetError *err) {
+    if (!kly_bin_remaining(r)) return true; /* written without a build, or an older version */
+    st->has_params = true;
+    st->seed = kly_bin_read_u64(r);
+    st->ground_y = (int32_t)kly_bin_read_vari(r);
+    st->mode = kly_bin_read_u8(r);
+    st->next_room_id = (uint32_t)kly_bin_read_varu(r);
+    uint64_t nt = bin_count(r);
+    if (nt > KLY_TILE_MAX_TAGS) r->failed = true;
+    uint32_t tag_bit[KLY_TILE_MAX_TAGS] = { 0 };
+    for (uint64_t t = 0; t < nt && !r->failed; ++t) {
+        KlyStr name = kly_bin_read_str(r);
+        char buf[128];
+        if (r->failed || name.len >= sizeof buf) {
+            r->failed = true;
+            break;
+        }
+        memcpy(buf, name.ptr, name.len);
+        buf[name.len] = 0;
+        int32_t bit = kly_tileset_find_tag(b->ts, buf);
+        if (bit < 0) {
+            tiles_error(err, 0, "tiles sidecar: unknown tag \"%s\"", buf);
+            return false;
+        }
+        tag_bit[t] = 1u << bit;
+    }
+    uint64_t rows = bin_count(r);
+    for (uint64_t i = 0; i < rows && !r->failed; ++i) {
+        IntentEntry e = bin_read_cell(r, 0);
+        uint64_t len = bin_count(r);
+        for (uint64_t k = 0; k < len && !r->failed; ++k, ++e.x) {
+            e.v = kly_bin_read_u8(r);
+            if (e.v) kly_vec_push(&st->voxels, e);
+        }
+    }
+    for (int src = 0; src < KLY_INTENT_SRC_COUNT; ++src) {
+        uint64_t n = bin_count(r);
+        for (uint64_t i = 0; i < n && !r->failed; ++i) {
+            IntentEntry e = bin_read_cell(r, 0);
+            uint64_t lt = kly_bin_read_varu(r);
+            KlyTileIntent in = { 0 };
+            for (uint64_t t = 0; t < nt; ++t)
+                if (lt & (1ull << t)) in.tags |= tag_bit[t];
+            if (nt < 64 && (lt >> nt)) r->failed = true;
+            in.corners = kly_bin_read_u8(r);
+            in.connects = kly_bin_read_u8(r);
+            in.flags = kly_bin_read_u8(r);
+            if (!in.flags || in.flags > 0x0F) r->failed = true;
+            e.v = pack_intent(in);
+            kly_vec_push(&st->intents[src], e);
+        }
+    }
+    uint64_t nr = bin_count(r);
+    for (uint64_t i = 0; i < nr && !r->failed; ++i) {
+        uint64_t id = kly_bin_read_varu(r);
+        KlyCellBox box = bin_read_box(r);
+        if (!id || id > UINT32_MAX) r->failed = true;
+        kly_vec_push(&st->rooms, ((Room){ (uint32_t)id, box }));
+    }
+    uint64_t nd = bin_count(r);
+    for (uint64_t i = 0; i < nd && !r->failed; ++i) {
+        IntentEntry e = bin_read_cell(r, 0);
+        e.v = kly_bin_read_varu(r);
+        if (!e.v || e.v > 0xFFFF) r->failed = true;
+        kly_vec_push(&st->dirty, e);
+    }
+    uint64_t nrr = bin_count(r);
+    for (uint64_t i = 0; i < nrr && !r->failed; ++i) {
+        Reroll rr;
+        rr.box = bin_read_box(r);
+        rr.seed = kly_bin_read_u64(r);
+        kly_vec_push(&st->rerolls, rr);
+    }
+    if (r->failed || kly_bin_remaining(r)) {
+        tiles_error(err, 0, "tiles sidecar: corrupt intent block");
+        return false;
+    }
+    return true;
+}
+
+bool kly_tile_build_section_read_bin(KlyTileBuild *b, KlyBinReader *r, KlyTilesetError *err) {
+    finish_pending(b, NULL);
+    /* Tiles go to a scratch grid first, so a corrupt section (tiles or
+     * intent) leaves the build untouched. */
+    KlyTileGrid *tmp = kly_tile_grid_create();
+    KlyBinReader ir;
+    IntentStage st;
+    memset(&st, 0, sizeof st);
+    bool ok = tiles_section_read_bin_ex(tmp, b->ts, r, err, &ir) && stage_read_bin(b, &ir, &st, err);
+    if (ok) {
+        KlyCellBox all;
+        if (kly_tile_grid_bounds(tmp, &all)) kly_tile_grid_copy_box(b->grid, tmp, all);
+        stage_commit(b, &st);
+    }
+    stage_free(&st);
+    kly_tile_grid_destroy(tmp);
+    return ok;
+}
