@@ -433,3 +433,123 @@ KLY_TEST(zone_file_sections_register_once) {
     QUIET_END();
     fixture_fini(&f);
 }
+
+/* ---- fuzzing the readers ----
+ * Mutated copies of valid files (fixed seeds, bounded). A reader may refuse
+ * any of them but must not crash, leak or accept something it can't write
+ * back: whatever it accepts writes, reads again and writes the same bytes. */
+
+#include "fuzz_mutate.h"
+
+#define FUZZ_ROUNDS 1500
+
+static KlyProject *fuzz_worlds(void) {
+    KlyProject *p = kly_project_create(&(KlyProjectDesc){ .name = "F" });
+    kly_project_world_create(p, &(KlyWorldDesc){ .key = "Main" });
+    return p;
+}
+
+KLY_TEST(project_fuzz_kworld) {
+    KlyProject *src = build_sample(NULL);
+    KlyStrBuf good = { 0 }, text = { 0 }, a = { 0 }, b = { 0 };
+    kly_world_write_kworld(kly_project_world(src, "Main"), &good);
+    FuzzRng r = fuzz_rng(0x6b776f726c64ull);
+    uint32_t accepted = 0;
+    QUIET_BEGIN();
+    for (int i = 0; i < FUZZ_ROUNDS; ++i) {
+        fuzz_mutate(&r, good.data, good.len, &text);
+        KlyProject *p = fuzz_worlds();
+        if (kly_world_read_kworld(kly_project_world(p, "Main"), kly_sb_str(&text), "fuzz", NULL)) {
+            accepted++;
+            kly_sb_clear(&a);
+            kly_sb_clear(&b);
+            kly_world_write_kworld(kly_project_world(p, "Main"), &a);
+            KlyProject *q = fuzz_worlds();
+            bool again = kly_world_read_kworld(kly_project_world(q, "Main"), kly_sb_str(&a), "again", NULL);
+            if (again) kly_world_write_kworld(kly_project_world(q, "Main"), &b);
+            if (!again || strcmp(kly_sb_cstr(&a), kly_sb_cstr(&b)) != 0)
+                kly_test_fail(__FILE__, __LINE__, "round %d: accepted input does not round-trip:\n%s", i, kly_sb_cstr(&text));
+            kly_project_destroy(q);
+        }
+        kly_project_destroy(p);
+    }
+    QUIET_END();
+    KLY_EXPECT(accepted > 0);
+    kly_sb_free(&good);
+    kly_sb_free(&text);
+    kly_sb_free(&a);
+    kly_sb_free(&b);
+    kly_project_destroy(src);
+}
+
+KLY_TEST(project_fuzz_kproj_and_links) {
+    KlyProject *src = build_sample(NULL);
+    KlyStrBuf kproj = { 0 }, links = { 0 }, text = { 0 }, a = { 0 }, b = { 0 };
+    kly_project_write_kproj(src, &kproj);
+    kly_project_write_links(src, &links);
+    FuzzRng r = fuzz_rng(0x6b70726f6aull);
+    QUIET_BEGIN();
+    for (int i = 0; i < FUZZ_ROUNDS; ++i) {
+        fuzz_mutate(&r, kproj.data, kproj.len, &text);
+        KlyProject *p = kly_project_create(&(KlyProjectDesc){ .name = "F" });
+        if (kly_project_read_kproj(p, kly_sb_str(&text), "fuzz", NULL)) {
+            kly_sb_clear(&a);
+            kly_sb_clear(&b);
+            kly_project_write_kproj(p, &a);
+            KlyProject *q = kly_project_create(&(KlyProjectDesc){ .name = "F" });
+            bool again = kly_project_read_kproj(q, kly_sb_str(&a), "again", NULL);
+            if (again) kly_project_write_kproj(q, &b);
+            if (!again || strcmp(kly_sb_cstr(&a), kly_sb_cstr(&b)) != 0)
+                kly_test_fail(__FILE__, __LINE__, "round %d: accepted kproj does not round-trip:\n%s", i, kly_sb_cstr(&text));
+            kly_project_destroy(q);
+        }
+        kly_project_destroy(p);
+        /* links.klinks against the full sample */
+        fuzz_mutate(&r, links.data, links.len, &text);
+        KlyProject *s = build_sample(NULL);
+        kly_project_read_links(s, kly_sb_str(&text), "fuzz", NULL);
+        kly_sb_clear(&a);
+        kly_project_write_links(s, &a);
+        kly_project_destroy(s);
+    }
+    QUIET_END();
+    kly_sb_free(&kproj);
+    kly_sb_free(&links);
+    kly_sb_free(&text);
+    kly_sb_free(&a);
+    kly_sb_free(&b);
+    kly_project_destroy(src);
+}
+
+KLY_TEST(project_fuzz_kzone) {
+    ZoneFixture f;
+    fixture_init(&f);
+    KlyEntity boss = spawn(&f, 300);
+    KlyEntity minion = spawn(&f, 100);
+    kly_set(f.ecs, boss, Health, { 50, 100, 7 });
+    kly_add(f.ecs, boss, Enemy);
+    kly_set(f.ecs, minion, Target, { .who = boss, .note = "protect" });
+    kly_add_id(f.ecs, minion, kly_pair(KLY_ID(ChildOf), boss));
+    kly_world_zone_set_generator(f.w, f.zone, (KlyZoneGenerator){ true, 5, 3 });
+    KlyStrBuf good = { 0 }, text = { 0 }, err = { 0 };
+    KLY_REQUIRE(kly_zone_write(f.w, f.zone, &good));
+    kly_zone_despawn(f.w, f.zone);
+    uint32_t base = kly_entity_count(f.ecs);
+    FuzzRng r = fuzz_rng(0x6b7a6f6e65ull);
+    QUIET_BEGIN();
+    for (int i = 0; i < FUZZ_ROUNDS; ++i) {
+        fuzz_mutate(&r, good.data, good.len, &text);
+        kly_sb_clear(&err);
+        if (kly_zone_read(f.w, f.zone, kly_sb_str(&text), "fuzz", &err)) kly_zone_despawn(f.w, f.zone);
+        if (kly_entity_count(f.ecs) != base) {
+            kly_test_fail(__FILE__, __LINE__, "round %d left %u entities behind:\n%s", i,
+                          kly_entity_count(f.ecs) - base, kly_sb_cstr(&text));
+            break;
+        }
+    }
+    QUIET_END();
+    kly_sb_free(&good);
+    kly_sb_free(&text);
+    kly_sb_free(&err);
+    fixture_fini(&f);
+}
