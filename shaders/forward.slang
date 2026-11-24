@@ -31,7 +31,7 @@ float4 fs_main(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     if (dither_discard(pc, i.pos.xy)) discard;
     Material m = load_material(pc.materials, pc.material);
     float4 base = m.base_color;
-    if (m.base_tex != 0xffffffffu) base *= tex(m.base_tex).Sample(smp(pc.sampler), i.uv);
+    if (m.base_tex != 0xffffffffu) base *= material_sample(pc.textures, m.base_tex, smp(pc.sampler), i.uv, float4(1, 1, 1, 1));
     if ((m.flags & MAT_ALPHA_MASK) != 0 && base.a < m.alpha_cutoff) discard;
     ViewData view = load_view(pc.view);
     float3 n = normalize(i.normal) * (front ? 1.0 : -1.0);
@@ -58,7 +58,55 @@ void fs_depth(MeshVsOut i) {
     Material m = load_material(pc.materials, pc.material);
     if ((m.flags & MAT_ALPHA_MASK) != 0) {
         float a = m.base_color.a;
-        if (m.base_tex != 0xffffffffu) a *= tex(m.base_tex).Sample(smp(pc.sampler), i.uv).a;
+        if (m.base_tex != 0xffffffffu) a *= material_sample(pc.textures, m.base_tex, smp(pc.sampler), i.uv, float4(1, 1, 1, 1)).a;
         if (a < m.alpha_cutoff) discard;
     }
+}
+
+// ---- motion vectors -------------------------------------------------------------------
+// Moving zones only (kly_renderer_zone_set_transforms, skinning): each
+// pixel where the zone is the visible surface gets the screen motion of
+// the point it shows, as previous minus current unjittered NDC. The
+// position this frame is computed exactly like vs_main; the previous one
+// from last frame's instance (prev_instances) and vertex position
+// (prev_positions, written by skinning), through the previous
+// view-projection (camera motion included). Hidden fragments are rejected
+// against the view's depth.
+
+struct VelocityOut {
+    float4 pos : SV_Position;
+    float4 cur;
+    float4 prev;
+    float2 uv;
+};
+
+[shader("vertex")]
+VelocityOut vs_velocity(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
+    Vertex v = load_vertex(pc.vertices, vid);
+    Instance inst = load_instance(pc.instances, iid);
+    ViewData view = load_view(pc.view);
+    float3 world = instance_point(inst, v.pos) + pc.zone_offset;
+    float3 pp = pc.prev_positions != 0xffffffffu ? asfloat(buf(pc.prev_positions).Load3(vid * 16)) : v.pos;
+    Instance pi = pc.prev_instances != 0xffffffffu ? load_instance(pc.prev_instances, iid) : inst;
+    float3 prev_world = instance_point(pi, pp) + pc.zone_offset;
+    VelocityOut o;
+    o.pos = view_project(view, world);
+    o.cur = mat_point(load_mat(pc.view, VIEW_UNJIT_VP), world);
+    o.prev = mat_point(load_mat(pc.view, VIEW_PREV_VP), prev_world);
+    o.uv = v.uv;
+    return o;
+}
+
+[shader("fragment")]
+float2 fs_velocity(VelocityOut i) : SV_Target {
+    float scene = tex(pc.depth).Load(int3(int2(i.pos.xy), 0)).r;
+    if (i.pos.z > scene + 2.0 * fwidth(i.pos.z) + 1e-6) discard; // behind the visible surface
+    Material m = load_material(pc.materials, pc.material);
+    if ((m.flags & MAT_ALPHA_MASK) != 0) {
+        float a = m.base_color.a;
+        if (m.base_tex != 0xffffffffu) a *= material_sample(pc.textures, m.base_tex, smp(pc.sampler), i.uv, float4(1, 1, 1, 1)).a;
+        if (a < m.alpha_cutoff) discard;
+    }
+    float2 cur = i.cur.xy / max(i.cur.w, 1e-6), prev = i.prev.xy / max(i.prev.w, 1e-6);
+    return prev - cur;
 }

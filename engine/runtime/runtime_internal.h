@@ -213,6 +213,8 @@ struct KlyRuntime {
 
     /* queries */
     KlyQuery *q_dynamic, *q_agents, *q_needs_world, *q_camera;
+    KlyQuery *q_env; /* KlyEnvironment (runtime_frame.c) */
+    double hlod_sse_base; /* the stream's HLOD error threshold before render.hlod.distance */
 
     /* physics content */
     KlyMap phys_models;       /* model GUID -> RtModel * (mapped cooked file) */
@@ -244,6 +246,7 @@ struct KlyRuntime {
     RtKeyVec s_keys;
     KlyVec(KlyTier) s_tiers;
     KlyVec(RtDrawZone) s_draw;
+    KlyVec(RtEnvironment) s_envs;
     KlyVec(KlyHlodKey) s_hlod;
     /* HLOD cross-fades (runtime_frame.c): nodes drawn last frame, so a
      * replaced node keeps fading out while its replacement fades in */

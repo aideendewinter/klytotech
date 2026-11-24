@@ -308,3 +308,75 @@ KLY_TEST(runtime_save_while_streaming_is_not_settled) {
     KLY_EXPECT(res.verified == res.ticks && res.ticks > N); /* every recorded tick, settle included */
     kly_runtime_destroy(r);
 }
+
+/* ---- presentation sources: environment and focus ---- */
+
+/* Fog and exposure come from the world file's environment node, then from
+ * the strongest KlyEnvironment in the world; depth of field from the
+ * camera's KlyCameraFocus (a target entity wins over the distance). */
+KLY_TEST(runtime_environment_and_focus_sources) {
+    char root[512];
+    rf_line_project(rf_dir("environment", root, sizeof root));
+    {
+        KlyProject *p = kly_project_load(root, NULL, NULL);
+        KLY_REQUIRE(p != NULL);
+        KlyWorld *w = kly_project_world(p, "Main");
+        KLY_REQUIRE(w != NULL);
+        KlyKdlDoc *x = kly_world_extras(w);
+        KlyKdlNode *env = kly_kdl_add(x, &x->root, "environment");
+        KlyKdlNode *fog = kly_kdl_add(x, env, "fog");
+        kly_kdl_prop(x, fog, "density", kly_kdl_float(0.03));
+        kly_kdl_prop(x, fog, "base_height", kly_kdl_float(-4));
+        KlyKdlNode *alb = kly_kdl_add(x, fog, "albedo");
+        kly_kdl_arg(x, alb, kly_kdl_float(0.5));
+        kly_kdl_arg(x, alb, kly_kdl_float(0.6));
+        kly_kdl_arg(x, alb, kly_kdl_float(0.7));
+        kly_kdl_arg(x, kly_kdl_add(x, env, "exposure"), kly_kdl_float(1.5));
+        KLY_REQUIRE(kly_project_save(p, root));
+        kly_project_destroy(p);
+    }
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = KLY_RUNTIME_NO_THREADS,
+                                                           .settings_path = "" });
+    KLY_REQUIRE(rt != NULL);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity player = kly_runtime_new_game(rt);
+    KLY_REQUIRE(player);
+    kly_runtime_tick(rt);
+    KlyRuntimeEnvironment e;
+    KLY_REQUIRE(kly_runtime_environment(rt, 0, &e));
+    KLY_EXPECT_NEAR(e.fog_density, 0.03, 1e-6);
+    KLY_EXPECT_NEAR(e.fog_base_height, -4, 1e-6);
+    KLY_EXPECT_NEAR(e.fog_albedo.z, 0.7, 1e-6);
+    KLY_EXPECT_NEAR(e.exposure, 1.5, 1e-6);
+    KLY_EXPECT_NEAR(e.focus_distance, 0, 0); /* no KlyCameraFocus */
+    /* a component in the world overrides the file; the higher priority wins */
+    KlyEntity crate = rf_by_guid(rt, rf_crate_guid(0));
+    KLY_REQUIRE(crate);
+    KlyEnvironment strong = { .priority = 5, .fog_density = 0.002f, .fog_height_falloff = 0.1f };
+    KlyEnvironment weak = { .priority = 1, .fog_density = 0.08f, .exposure = 0.5f };
+    kly_set_id(ecs, crate, KLY_ID(KlyEnvironment), &weak);
+    kly_set_id(ecs, player, KLY_ID(KlyEnvironment), &strong);
+    KLY_REQUIRE(kly_runtime_environment(rt, 0, &e));
+    KLY_EXPECT_NEAR(e.fog_density, 0.002, 1e-6);
+    KLY_EXPECT_NEAR(e.fog_height_falloff, 0.1, 1e-6);
+    KLY_EXPECT_NEAR(e.exposure, 0, 0);
+    kly_remove(ecs, player, KlyEnvironment);
+    KLY_REQUIRE(kly_runtime_environment(rt, 0, &e));
+    KLY_EXPECT_NEAR(e.fog_density, 0.08, 1e-6);
+    /* focus: a distance, then a target entity */
+    KlyCameraFocus cf = { .distance = 7, .range = 2 };
+    kly_set_id(ecs, player, KLY_ID(KlyCameraFocus), &cf);
+    KLY_REQUIRE(kly_runtime_environment(rt, 0, &e));
+    KLY_EXPECT_NEAR(e.focus_distance, 7, 1e-6);
+    KLY_EXPECT_NEAR(e.focus_range, 2, 1e-6);
+    kly_get_mut(ecs, player, KlyCameraFocus)->target = rf_crate_guid(0);
+    KLY_REQUIRE(kly_runtime_environment(rt, 0, &e));
+    KlyWorld *w;
+    KlyGlobalPos pp, cp;
+    KLY_REQUIRE(kly_runtime_entity_global(rt, player, &w, &pp) && kly_runtime_entity_global(rt, crate, &w, &cp));
+    pp.local.y += 1.6f; /* the eye */
+    KlyDVec3 a = kly_world_pos_to_d(w, pp), b = kly_world_pos_to_d(w, cp);
+    double d = sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));
+    KLY_EXPECT_NEAR(e.focus_distance, d, 1e-3);
+    kly_runtime_destroy(rt);
+}

@@ -169,6 +169,43 @@ KLY_COMPONENT(KlyStaticMesh, KLY_STATIC_MESH_FIELDS)
     F(float, far_m, KLY_RANGE(1.0, 1e7) KLY_UNITS("m"))
 KLY_COMPONENT(KlyCamera, KLY_CAMERA_FIELDS)
 
+/* Depth of field of a view's camera, on the camera entity (or on the focus
+ * entity a view follows): the focal plane is at the entity `target` (GUID)
+ * while it lives in the camera's world, else at `distance`; 0 and no target
+ * = no depth of field. `range` metres either side stay sharp (0 = 10% of
+ * the distance); `max_blur` is the largest blur radius in pixels at 1080p
+ * (0 = 12). Applies when render.post.depth_of_field is on. */
+#define KLY_CAMERA_FOCUS_FIELDS(F)                                \
+    F(uint64_t, target, KLY_ENTITY_REF)                           \
+    F(float, distance, KLY_RANGE(0.0, 100000.0) KLY_UNITS("m"))   \
+    F(float, range, KLY_RANGE(0.0, 100000.0) KLY_UNITS("m"))      \
+    F(float, max_blur, KLY_RANGE(0.0, 64.0) KLY_UNITS("px"))
+KLY_COMPONENT(KlyCameraFocus, KLY_CAMERA_FOCUS_FIELDS)
+
+/* The lighting environment of a world, overriding its world file's
+ * `environment` node (.kworld extras, below) while the entity is in the
+ * world a view renders; with several, the highest priority wins (ties: the
+ * lowest GUID). Fog: density per metre at base_height (absolute height,
+ * metres), falling off per metre above it, Henyey-Greenstein anisotropy,
+ * scattering albedo (0 = 0.9 grey) and froxel range (0 = 120 m); density
+ * 0 = no fog. exposure is the view's exposure compensation (0 = 1).
+ *
+ * The world file form (extras of the .kworld):
+ *   environment {
+ *       fog density=0.02 height_falloff=0.05 base_height=0 anisotropy=0.6 distance=150 { albedo 0.9 0.9 1.0 }
+ *       exposure 1.2
+ *   } */
+#define KLY_ENVIRONMENT_FIELDS(F)                                       \
+    F(int32_t, priority, KLY_NONE)                                      \
+    F(float, fog_density, KLY_RANGE(0.0, 1.0) KLY_UNITS("1/m"))         \
+    F(float, fog_height_falloff, KLY_RANGE(0.0, 10.0) KLY_UNITS("1/m")) \
+    F(float, fog_base_height, KLY_UNITS("m"))                           \
+    F(float, fog_anisotropy, KLY_RANGE(-0.9, 0.9))                      \
+    F(KlyVec3, fog_albedo, KLY_NONE)                                    \
+    F(float, fog_distance, KLY_RANGE(0.0, 10000.0) KLY_UNITS("m"))      \
+    F(float, exposure, KLY_RANGE(0.0, 16.0))
+KLY_COMPONENT(KlyEnvironment, KLY_ENVIRONMENT_FIELDS)
+
 /* ---- creation ---------------------------------------------------------------- */
 
 /* KlyRuntimeDesc.workers: run every job inline on the calling thread. */
@@ -256,6 +293,15 @@ KlyJobSystem *kly_runtime_jobs(const KlyRuntime *rt);          /* NULL with NO_T
  * shift system is also kly_shift_current() while the runtime lives. */
 KlyPortalSystem *kly_runtime_portals(const KlyRuntime *rt);
 KlyShiftSystem *kly_runtime_shifts(const KlyRuntime *rt);
+/* Compiles a custom shift composite (a .kfx `composite "<name>"`) and
+ * registers it with the renderer: <name>.slang next to the .kfx (kfx_path,
+ * may be NULL), in the project's shaders/, assets/ or assets/shaders/,
+ * compiled with slangc ($KLY_SLANGC, else slangc on PATH)
+ * against the kly_shift module (render.h, "Custom shift composites") into
+ * <project>/.klyto/shaders/, reused while unchanged. Effects compile when
+ * they load, and at creation with cook_assets. False (logged) on failure:
+ * the effect then draws as a crossfade. Tooling: not simulation state. */
+bool kly_runtime_compile_shift_shader(KlyRuntime *rt, const char *name, const char *kfx_path);
 /* Physics content the runtime builds itself: static colliders for solved
  * tiles (one triangle-mesh body per chunk of 8 x 8 tile columns of a zone,
  * Opening-layer tiles excluded: doors and windows are gameplay's), shapes
@@ -365,8 +411,13 @@ void kly_runtime_run_ticks(KlyRuntime *rt, uint64_t count);
 /* Accumulates frame_dt_s and runs the ticks that fit, then the frame
  * boundary work and, with a renderer, a frame. Returns the ticks run. */
 uint32_t kly_runtime_frame(KlyRuntime *rt, double frame_dt_s);
-/* Frame boundary work alone: pending settings, module reloads, audio. */
+/* Frame boundary work alone: pending settings (including display.window_mode
+ * for KlyRuntimeDesc.window, and the stream's HLOD threshold from
+ * render.hlod.distance), module reloads, audio. */
 void kly_runtime_frame_boundary(KlyRuntime *rt);
+/* Shortest frame display.frame_cap allows, in nanoseconds (0 = no cap):
+ * frame loops sleep out the rest (presentation only). */
+uint64_t kly_runtime_frame_min_ns(const KlyRuntime *rt);
 
 uint64_t kly_runtime_tick_index(const KlyRuntime *rt);  /* ticks run so far */
 double kly_runtime_time(const KlyRuntime *rt);          /* simulation seconds */
@@ -510,6 +561,19 @@ struct KlyRuntimeFrameView {
     float fov_y_rad;
     uint32_t width, height;
 };
+
+/* The lighting environment and depth of field a view renders with this
+ * frame (world file `environment` node, KlyEnvironment, KlyCameraFocus;
+ * presentation only). False for an unused view. */
+typedef struct KlyRuntimeEnvironment {
+    float fog_density, fog_height_falloff, fog_base_height, fog_anisotropy;
+    KlyVec3 fog_albedo;
+    float fog_distance;
+    float exposure;              /* 0 = 1 */
+    float focus_distance;        /* 0 = no depth of field */
+    float focus_range, focus_max_blur;
+} KlyRuntimeEnvironment;
+bool kly_runtime_environment(KlyRuntime *rt, uint32_t view, KlyRuntimeEnvironment *out);
 
 /* Camera of a view this tick (from its camera entity, else the focus). */
 bool kly_runtime_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uint32_t height,

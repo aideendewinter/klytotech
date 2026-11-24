@@ -20,7 +20,8 @@ typedef struct ShiftPush {
     float t;
     float center[2];
     uint32_t width, height;
-    uint32_t pad[2];
+    uint32_t sampler; /* linear clamp (custom composites sample by uv) */
+    uint32_t pad;
     float params[4];
 } ShiftPush;
 _Static_assert(sizeof(ShiftPush) == 64, "layout shared with shaders/shift.slang");
@@ -62,7 +63,7 @@ KlyPipeline render_mesh_pipeline(KlyRenderer *r, uint32_t kind, uint32_t key) {
         .depth_format = r->depth_format,
     };
     char name[64];
-    static const char *kinds[RP_COUNT] = { "depth", "basic", "pbr", "shadow", "mask" };
+    static const char *kinds[RP_COUNT] = { "depth", "basic", "pbr", "shadow", "mask", "velocity" };
     snprintf(name, sizeof name, "%s/%s%s%s%s%s", kinds[kind], ds ? "ds" : "", mask ? "+mask" : "", blend ? "+blend" : "",
              (key & PK_FLIP) ? "+flip" : "", dither ? "+dither" : "");
     d.name = name;
@@ -73,6 +74,13 @@ KlyPipeline render_mesh_pipeline(KlyRenderer *r, uint32_t kind, uint32_t key) {
         d.depth_format = KLY_FORMAT_UNDEFINED;
         d.color_count = 1;
         d.color_formats[0] = KLY_FORMAT_RGBA8_UNORM;
+        break;
+    case RP_VELOCITY: /* moving zones' motion vectors; visibility is tested against the depth in the shader */
+        d.vs = kly_shader_embedded("forward.vs_velocity");
+        d.fs = kly_shader_embedded("forward.fs_velocity");
+        d.depth_format = KLY_FORMAT_UNDEFINED;
+        d.color_count = 1;
+        d.color_formats[0] = RENDER_VELOCITY_FORMAT;
         break;
     case RP_DEPTH:
     case RP_SHADOW:
@@ -127,6 +135,9 @@ KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc) {
     r->color_format = desc && desc->color_format ? desc->color_format : KLY_FORMAT_RGBA8_UNORM;
     r->depth_format = desc && desc->depth_format ? desc->depth_format : KLY_FORMAT_D32_FLOAT;
     kly_render_settings_default(&r->settings);
+    r->streaming = desc && desc->texture_streaming;
+    r->texture_budget = desc && desc->texture_budget ? desc->texture_budget : 512ull << 20;
+    r->upload_budget = desc && desc->upload_budget ? desc->upload_budget : 8ull << 20;
     r->bc_native = kly_rhi_format_supported(rhi, KLY_FORMAT_BC1_RGBA_UNORM, KLY_TEXTURE_SAMPLED | KLY_TEXTURE_TRANSFER_DST);
     r->cull = kly_rhi_compute_pipeline_create(rhi, &(KlyComputePipelineDesc){ .cs = kly_shader_embedded("cull.cs_cull"), .name = "cull" });
     r->hiz = kly_rhi_compute_pipeline_create(rhi, &(KlyComputePipelineDesc){ .cs = kly_shader_embedded("hiz.cs_hiz"), .name = "hiz" });
@@ -142,6 +153,9 @@ KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc) {
     r->tonemap = fullscreen(r, "post.vs_fullscreen", "post.fs_tonemap", r->color_format, KLY_BLEND_OPAQUE, false, "tonemap");
     r->fxaa = fullscreen(r, "post.vs_fullscreen", "post.fs_fxaa", r->color_format, KLY_BLEND_OPAQUE, false, "fxaa");
     r->outline = fullscreen(r, "post.vs_fullscreen", "post.fs_outline", r->color_format, KLY_BLEND_ALPHA, false, "outline");
+    r->easu = fullscreen(r, "post.vs_fullscreen", "upscale.fs_easu", r->color_format, KLY_BLEND_OPAQUE, false, "easu");
+    r->rcas = fullscreen(r, "post.vs_fullscreen", "upscale.fs_rcas", r->color_format, KLY_BLEND_OPAQUE, false, "rcas");
+    r->bilinear = fullscreen(r, "post.vs_fullscreen", "upscale.fs_bilinear", r->color_format, KLY_BLEND_OPAQUE, false, "upscale");
     r->linear = material_sampler(r);
     KlySamplerDesc clamp = { .address_u = KLY_ADDRESS_CLAMP, .address_v = KLY_ADDRESS_CLAMP, .address_w = KLY_ADDRESS_CLAMP,
                              .name = "linear clamp" };
@@ -150,7 +164,8 @@ KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc) {
     clamp.name = "point clamp";
     r->point_clamp = kly_rhi_sampler_create(rhi, &clamp);
     bool ok = r->cull.id && r->hiz.id && r->clusters.id && r->shift.id && r->sky.id && r->taa.id && r->bloom_down.id &&
-              r->bloom_up.id && r->tonemap.id && r->fxaa.id && r->outline.id && r->linear.id && r->linear_clamp.id && r->point_clamp.id;
+              r->bloom_up.id && r->tonemap.id && r->fxaa.id && r->outline.id && r->linear.id && r->linear_clamp.id && r->point_clamp.id &&
+              r->easu.id && r->rcas.id && r->bilinear.id;
     ok = render_effects_create(r) && ok;
     /* The common variants up front, so a broken shader fails here. */
     ok = ok && render_mesh_pipeline(r, RP_DEPTH, 0).id && render_mesh_pipeline(r, RP_BASIC, 0).id &&
@@ -167,16 +182,24 @@ void kly_renderer_destroy(KlyRenderer *r) {
     if (!r) return;
     KlyRhi *rhi = r->rhi;
     KlyPipeline ps[] = { r->cull, r->hiz, r->clusters, r->shift, r->sky, r->taa, r->bloom_down, r->bloom_up, r->tonemap, r->fxaa,
-                         r->outline };
+                         r->outline, r->easu, r->rcas, r->bilinear };
     for (size_t i = 0; i < KLY_ARRAY_COUNT(ps); i++) kly_rhi_pipeline_destroy(rhi, ps[i]);
     render_effects_destroy(r);
     for (uint32_t k = 0; k < RP_COUNT; k++)
         for (uint32_t v = 0; v < PK_COUNT; v++) kly_rhi_pipeline_destroy(rhi, r->mesh[k][v]);
+    kly_vec_foreach(RenderShiftShader, s, &r->shift_shaders) kly_rhi_pipeline_destroy(rhi, s->pipeline);
+    kly_vec_free(&r->shift_shaders);
     kly_rhi_sampler_destroy(rhi, r->linear);
     kly_rhi_sampler_destroy(rhi, r->linear_clamp);
     kly_rhi_sampler_destroy(rhi, r->point_clamp);
     if (r->texture_live) kly_log_warn("render: %u textures still referenced at shutdown", r->texture_live);
-    kly_vec_foreach(RenderTexture, t, &r->textures) if (t->tex.id) kly_rhi_texture_destroy(rhi, t->tex);
+    kly_vec_foreach(RenderTexture, t, &r->textures) {
+        kly_rhi_texture_destroy(rhi, t->tex);
+        kly_rhi_texture_destroy(rhi, t->pending);
+        if (t->source.release) t->source.release(t->source.user);
+        kly_free(t->owned);
+    }
+    render_stream_destroy(r);
     kly_vec_free(&r->textures);
     kly_vec_free(&r->free_textures);
     kly_map_free(&r->texture_index);
@@ -192,6 +215,7 @@ void kly_render_settings_default(KlyRenderSettings *s) {
         .shadow_quality = 3, .shadow_cascades = 3, .shadow_distance = 150.0f, .aa = KLY_AA_TAA,
         .sharpening = 0.3f, .bloom = true, .brightness = 1.0f, .anisotropy = 8, .texture_quality = 2,
         .ambient_occlusion = KLY_AO_GTAO, .volumetric_fog = 2, .depth_of_field = true, .view_distance = 2000.0f,
+        .auto_exposure = true, .render_scale = 1.0f,
     };
 }
 
@@ -219,7 +243,19 @@ void kly_render_settings_from(const KlySettings *s, KlyRenderSettings *o) {
     o->motion_blur = applied(s, "render.post.motion_blur", o->motion_blur) != 0;
     o->depth_of_field = applied(s, "render.post.depth_of_field", o->depth_of_field) != 0;
     o->view_distance = (float)applied(s, "render.view_distance", o->view_distance);
+    o->auto_exposure = applied(s, "render.post.auto_exposure", o->auto_exposure) != 0;
+    o->render_scale = (float)KLY_CLAMP(applied(s, "display.render_scale", o->render_scale), 0.25, 2.0);
+    o->upscaler = (uint32_t)KLY_CLAMP(applied(s, "render.aa.upscaler", o->upscaler), 0.0, 3.0);
+    o->mesh_lod_bias = (float)KLY_CLAMP(applied(s, "render.mesh_lod_bias", o->mesh_lod_bias), -4.0, 4.0);
 }
+
+void kly_render_internal_size(const KlyRenderer *r, uint32_t ow, uint32_t oh, uint32_t *w, uint32_t *h) {
+    float sc = r->settings.render_scale > 0 ? KLY_CLAMP(r->settings.render_scale, 0.25f, 2.0f) : 1.0f;
+    *w = KLY_MAX((uint32_t)lrintf((float)ow * sc), 1u);
+    *h = KLY_MAX((uint32_t)lrintf((float)oh * sc), 1u);
+}
+
+uint32_t kly_render_view_flags(const KlyRenderer *r) { return r->settings.auto_exposure ? KLY_VIEW_AUTO_EXPOSURE : 0u; }
 
 bool kly_renderer_set_settings(KlyRenderer *r, const KlyRenderSettings *s) {
     KlyRenderSettings old = r->settings;
@@ -295,6 +331,10 @@ KlyRenderZone *kly_renderer_zone_create(KlyRenderer *r, const KlyZoneBatch *b, c
     z->items = upload(r, b->items, (uint64_t)b->item_count * sizeof(KlyDrawItem), 0, "zone items");
     z->groups = upload(r, b->groups, (uint64_t)b->group_count * sizeof(KlyDrawGroup), 0, "zone groups");
     z->draws = upload(r, b->draws, (uint64_t)b->draw_count * sizeof(KlyDrawIndexedIndirect), KLY_BUFFER_INDIRECT, "zone draws");
+    if (b->item_lods) {
+        z->item_lods = upload(r, b->item_lods, (uint64_t)b->item_count * 4, 0, "zone item lods");
+        z->lod_groups = upload(r, b->lod_groups, (uint64_t)b->lod_group_count * sizeof(KlyGpuLodGroup), 0, "zone lod groups");
+    }
     uint32_t *ig = KLY_NEW_ARRAY(uint32_t, KLY_MAX(KLY_MAX(b->item_count, b->group_count), 1u));
     z->group_bounds = KLY_NEW_ARRAY(KlyAabb, b->group_count ? b->group_count : 1);
     for (uint32_t gi = 0; gi < b->group_count; gi++) {
@@ -310,6 +350,15 @@ KlyRenderZone *kly_renderer_zone_create(KlyRenderer *r, const KlyZoneBatch *b, c
             kly_aabb_expand(&gb, wb.max);
         }
         z->group_bounds[gi] = gb;
+    }
+    z->instance_count = b->instance_count;
+    z->instance_bounds = KLY_NEW_ARRAY(KlyAabb, b->instance_count ? b->instance_count : 1);
+    for (uint32_t i = 0; i < b->instance_count; i++) z->instance_bounds[i] = kly_aabb_empty();
+    for (uint32_t it = 0; it < b->item_count; it++) {
+        const KlyGpuCluster *cl = &b->clusters[b->items[it].cluster];
+        KlyAabb *ib = &z->instance_bounds[b->items[it].instance];
+        kly_aabb_expand(ib, kly_v3(cl->aabb_min[0], cl->aabb_min[1], cl->aabb_min[2]));
+        kly_aabb_expand(ib, kly_v3(cl->aabb_max[0], cl->aabb_max[1], cl->aabb_max[2]));
     }
     z->item_groups = upload(r, ig, (uint64_t)b->item_count * 4, 0, "zone item groups");
     for (uint32_t gi = 0; gi < b->group_count; gi++) ig[gi] = b->groups[gi].draw_count;
@@ -342,13 +391,130 @@ void kly_renderer_zone_adopt_textures(KlyRenderZone *z, const uint64_t *guids, u
 void kly_renderer_zone_destroy(KlyRenderer *r, KlyRenderZone *z) {
     if (!z) return;
     KlyBuffer bufs[] = { z->vertices, z->indices, z->clusters, z->instances, z->items, z->item_groups, z->groups, z->draws, z->materials,
-                         z->draw_counts };
+                         z->draw_counts, z->item_lods, z->lod_groups };
     for (size_t i = 0; i < KLY_ARRAY_COUNT(bufs); i++) kly_rhi_buffer_destroy(r->rhi, bufs[i]);
     kly_vec_foreach(uint64_t, g, &z->textures) kly_renderer_texture_release(r, *g);
     kly_vec_free(&z->textures);
+    for (uint32_t i = 0; i < KLY_MAX_FRAMES_IN_FLIGHT; i++) {
+        kly_rhi_buffer_destroy(r->rhi, z->dyn_instances[i]);
+        kly_rhi_buffer_destroy(r->rhi, z->dyn_prev[i]);
+    }
+    kly_rhi_buffer_destroy(r->rhi, z->prev_positions);
+    kly_free(z->cur);
+    kly_free(z->prev);
+    kly_free(z->instance_bounds);
     kly_free(z->cpu_groups);
     kly_free(z->group_bounds);
     kly_free(z);
+}
+
+/* ---- Motion ------------------------------------------------------------------------------ */
+
+static KlyMat4 gpu_matrix(const KlyGpuInstance *in) {
+    KlyMat4 m = kly_mat4_identity();
+    for (int row = 0; row < 3; row++)
+        for (int c = 0; c < 4; c++) m.m[c * 4 + row] = in->model[row][c];
+    return m;
+}
+
+static bool zone_make_dynamic(KlyRenderZone *z) {
+    if (z->dynamic) return true;
+    KlyRhi *rhi = z->r->rhi;
+    uint32_t n = KLY_MAX(z->instance_count, 1u);
+    z->cur = KLY_NEW_ARRAY(KlyGpuInstance, n);
+    z->prev = KLY_NEW_ARRAY(KlyGpuInstance, n);
+    if (z->instance_count &&
+        !kly_rhi_readback_buffer_now(rhi, z->instances, 0, z->cur, sizeof(KlyGpuInstance) * z->instance_count))
+        return false;
+    memcpy(z->prev, z->cur, sizeof(KlyGpuInstance) * n);
+    for (uint32_t i = 0; i < kly_rhi_info(rhi)->frames_in_flight; i++) {
+        KlyBufferDesc d = { .size = sizeof(KlyGpuInstance) * n, .usage = KLY_BUFFER_STORAGE, .memory = KLY_MEMORY_UPLOAD,
+                            .name = "zone instances (dynamic)" };
+        z->dyn_instances[i] = kly_rhi_buffer_create(rhi, &d);
+        d.name = "zone instances (previous)";
+        z->dyn_prev[i] = kly_rhi_buffer_create(rhi, &d);
+        if (!z->dyn_instances[i].id || !z->dyn_prev[i].id) return false;
+    }
+    z->dynamic = true;
+    return true;
+}
+
+/* A new frame: last frame's transforms become the previous ones. */
+static void zone_advance(KlyRenderZone *z, uint64_t frame) {
+    if (z->cur_frame == frame) return;
+    if (z->moved || z->cur_frame + 1 != frame) memcpy(z->prev, z->cur, sizeof(KlyGpuInstance) * KLY_MAX(z->instance_count, 1u));
+    z->moved = false;
+    z->cur_frame = frame;
+}
+
+bool kly_renderer_zone_set_transforms(KlyRenderZone *z, uint32_t first, uint32_t count, const KlyMat4 *transforms) {
+    if (!z || (uint64_t)first + count > z->instance_count || !zone_make_dynamic(z)) return false;
+    uint64_t frame = kly_rhi_frame_index(z->r->rhi);
+    if (z->cur_frame != frame) {
+        memcpy(z->prev, z->cur, sizeof(KlyGpuInstance) * KLY_MAX(z->instance_count, 1u));
+        z->cur_frame = frame;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        KlyGpuInstance *in = &z->cur[first + i];
+        uint32_t entity = in->entity;
+        KlyMat4 m = transforms[i];
+        memset(in, 0, sizeof *in);
+        for (int row = 0; row < 3; row++)
+            for (int c = 0; c < 4; c++) in->model[row][c] = m.m[c * 4 + row];
+        render_normal_matrix(m, in->normal);
+        in->entity = entity;
+        in->max_scale = render_max_scale(m);
+    }
+    z->moved = true;
+    for (uint32_t i = 0; i < KLY_MAX_FRAMES_IN_FLIGHT; i++) z->dyn_written[i] = 0;
+    /* zone bounds follow the instances (culling distance, light masks) */
+    KlyAabb b = kly_aabb_empty();
+    for (uint32_t i = 0; i < z->instance_count; i++) {
+        if (z->instance_bounds[i].min.x > z->instance_bounds[i].max.x) continue;
+        KlyAabb wb = kly_aabb_transform(z->instance_bounds[i], gpu_matrix(&z->cur[i]));
+        kly_aabb_expand(&b, wb.min);
+        kly_aabb_expand(&b, wb.max);
+    }
+    if (b.min.x <= b.max.x) z->bounds = b;
+    return true;
+}
+
+KlyBuffer kly_renderer_zone_prev_positions(KlyRenderZone *z) {
+    if (!z) return (KlyBuffer){ 0 };
+    if (!z->prev_positions.id) {
+        uint64_t n = KLY_MAX(kly_rhi_buffer_size(z->r->rhi, z->vertices) / sizeof(KlyGpuVertex), 1ull);
+        z->prev_positions = kly_rhi_buffer_create(z->r->rhi, &(KlyBufferDesc){ .size = n * 16, .usage = KLY_BUFFER_STORAGE,
+                                                                               .name = "zone previous positions" });
+        /* the zone is drawn by the velocity pass from now on */
+        if (z->prev_positions.id && !zone_make_dynamic(z)) return (KlyBuffer){ 0 };
+    }
+    return z->prev_positions;
+}
+
+KlyBuffer kly_renderer_zone_vertices(const KlyRenderZone *z) { return z ? z->vertices : (KlyBuffer){ 0 }; }
+uint32_t kly_renderer_zone_vertex_count(const KlyRenderZone *z) {
+    return z ? (uint32_t)(kly_rhi_buffer_size(z->r->rhi, z->vertices) / sizeof(KlyGpuVertex)) : 0;
+}
+
+KlyBuffer render_zone_instances(const KlyRenderZone *z, KlyRhi *rhi) {
+    return z->dynamic && z->cur ? z->dyn_instances[kly_rhi_frame_slot(rhi)] : z->instances;
+}
+
+uint32_t render_zone_prev_instances(const KlyRenderZone *z, KlyRhi *rhi) {
+    return z->dynamic && z->cur ? kly_rhi_buffer_bindless(rhi, z->dyn_prev[kly_rhi_frame_slot(rhi)]) : KLY_BINDLESS_NONE;
+}
+
+void render_zone_motion_sync(KlyRenderZone *z) {
+    if (!z->dynamic || !z->cur) return;
+    KlyRhi *rhi = z->r->rhi;
+    uint64_t frame = kly_rhi_frame_index(rhi);
+    zone_advance(z, frame);
+    uint32_t slot = kly_rhi_frame_slot(rhi);
+    if (z->dyn_written[slot] == frame + 1) return;
+    size_t bytes = sizeof(KlyGpuInstance) * KLY_MAX(z->instance_count, 1u);
+    memcpy(kly_rhi_buffer_map(rhi, z->dyn_instances[slot]), z->cur, bytes);
+    memcpy(kly_rhi_buffer_map(rhi, z->dyn_prev[slot]), z->prev, bytes);
+    z->dyn_written[slot] = frame + 1;
 }
 
 KlyAabb kly_renderer_zone_bounds(const KlyRenderZone *z) { return z->bounds; }
@@ -405,7 +571,7 @@ static void exec_cull(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
         .view = vb,
         .items = kly_rhi_buffer_bindless(rhi, z->items),
         .clusters = kly_rhi_buffer_bindless(rhi, z->clusters),
-        .instances = kly_rhi_buffer_bindless(rhi, z->instances),
+        .instances = kly_rhi_buffer_bindless(rhi, render_zone_instances(z, rhi)),
         .item_groups = kly_rhi_buffer_bindless(rhi, z->item_groups),
         .groups = kly_rhi_buffer_bindless(rhi, z->groups),
         .commands = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->commands)),
@@ -419,6 +585,9 @@ static void exec_cull(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
         .hiz_height = d->cv.hiz_height,
         .late = KLY_BINDLESS_NONE,
         .hiz_view = vb,
+        .item_lods = z->item_lods.id ? kly_rhi_buffer_bindless(rhi, z->item_lods) : KLY_BINDLESS_NONE,
+        .lod_groups = z->lod_groups.id ? kly_rhi_buffer_bindless(rhi, z->lod_groups) : KLY_BINDLESS_NONE,
+        .lod_scale = d->cv.lod_scale,
     };
     if (!d->hiz.id) pc.flags &= ~(uint32_t)KLY_CULL_HIZ;
     kly_cmd_bind_pipeline(cmd, d->r->cull);
@@ -503,6 +672,7 @@ KlyRgTexture kly_render_add_hiz(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture 
 typedef struct ShiftData {
     KlyRenderer *r;
     KlyShiftComposite c;
+    KlyPipeline pipeline;
     uint32_t width, height;
 } ShiftData;
 
@@ -519,9 +689,10 @@ static void exec_shift(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
         .center = { d->c.center.x, d->c.center.y },
         .width = d->width,
         .height = d->height,
+        .sampler = kly_rhi_sampler_bindless(rhi, d->r->linear_clamp),
         .params = { d->c.params.x, d->c.params.y, d->c.params.z, d->c.params.w },
     };
-    kly_cmd_bind_pipeline(cmd, d->r->shift);
+    kly_cmd_bind_pipeline(cmd, d->pipeline);
     kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
     kly_cmd_draw(cmd, 3, 1, 0, 0);
 }
@@ -529,7 +700,18 @@ static void exec_shift(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
 KlyRgTexture kly_render_add_shift_composite(KlyRenderGraph *g, KlyRenderer *r, const KlyShiftComposite *c) {
     const KlyRgTextureDesc *fd = kly_rg_texture_desc(g, c->from_color);
     if (!fd) return (KlyRgTexture){ 0 };
-    ShiftData d = { .r = r, .c = *c, .width = fd->width, .height = fd->height };
+    ShiftData d = { .r = r, .c = *c, .pipeline = r->shift, .width = fd->width, .height = fd->height };
+    d.c.custom = NULL; /* not kept past the call */
+    if (c->custom) {
+        uint64_t h = kly_hash_str(kly_str(c->custom));
+        bool found = false;
+        kly_vec_foreach(RenderShiftShader, s, &r->shift_shaders) if (s->name_hash == h) d.pipeline = s->pipeline, found = true;
+        if (!found) {
+            if (!r->warned_shift) kly_log_warn("render: shift composite \"%s\" is not compiled; drawing a crossfade", c->custom);
+            r->warned_shift = true;
+            d.c.effect = KLY_SHIFT_CROSSFADE;
+        }
+    }
     KlyRgTexture out = kly_rg_texture(g, "shift", &(KlyRgTextureDesc){ .format = r->color_format, .width = fd->width, .height = fd->height });
     KlyRgPass p = kly_rg_add_pass(g, "shift composite", KLY_QUEUE_GRAPHICS, exec_shift, &d, sizeof d);
     kly_rg_use_texture(g, p, c->from_color, KLY_RHI_ACCESS_SHADER_READ);
@@ -538,4 +720,83 @@ KlyRgTexture kly_render_add_shift_composite(KlyRenderGraph *g, KlyRenderer *r, c
     if (c->to_depth.id) kly_rg_use_texture(g, p, c->to_depth, KLY_RHI_ACCESS_SHADER_READ);
     kly_rg_color(g, p, 0, out, KLY_LOAD_DONT_CARE, NULL);
     return out;
+}
+
+/* ---- Custom shift composites ------------------------------------------------------------- */
+
+static const char g_shift_module[] =
+    "// Klytotech world-shift composite contract (see render.h, \"Custom shift composites\").\n"
+    "// A composite imports this module and defines\n"
+    "//     [shader(\"fragment\")] float4 fs_composite(float4 pos : SV_Position) : SV_Target\n"
+    "module kly_shift;\n"
+    "\n"
+    "[[vk::binding(0, 0)]] Texture2D kly_shift_textures[];\n"
+    "[[vk::binding(1, 0)]] SamplerState kly_shift_samplers[];\n"
+    "\n"
+    "struct KlyShiftPush {\n"
+    "    uint from_color, to_color, from_depth, to_depth;\n"
+    "    uint effect;\n"
+    "    float t;\n"
+    "    float2 center;\n"
+    "    uint width, height;\n"
+    "    uint sampler, pad;\n"
+    "    float4 params;\n"
+    "};\n"
+    "[[vk::push_constant]] ConstantBuffer<KlyShiftPush> kly_shift_pc;\n"
+    "\n"
+    "Texture2D shift_tex(uint i) { return kly_shift_textures[NonUniformResourceIndex(i)]; }\n"
+    "int2 shift_clamp(int2 px) { return clamp(px, int2(0, 0), int2(int(kly_shift_pc.width) - 1, int(kly_shift_pc.height) - 1)); }\n"
+    "\n"
+    "// blend position, 0 = the world being left, 1 = the destination\n"
+    "public float shift_t() { return saturate(kly_shift_pc.t); }\n"
+    "// the effect's extra curves (file order), 0 when absent\n"
+    "public float4 shift_params() { return kly_shift_pc.params; }\n"
+    "// the player on screen (uv, 0..1)\n"
+    "public float2 shift_center() { return kly_shift_pc.center; }\n"
+    "public uint2 shift_size() { return uint2(kly_shift_pc.width, kly_shift_pc.height); }\n"
+    "public float2 shift_uv(float4 pos) { return pos.xy / float2(kly_shift_pc.width, kly_shift_pc.height); }\n"
+    "// texel loads of either view (clamped to the image)\n"
+    "public float4 from_color(int2 px) { return shift_tex(kly_shift_pc.from_color).Load(int3(shift_clamp(px), 0)); }\n"
+    "public float4 to_color(int2 px) { return shift_tex(kly_shift_pc.to_color).Load(int3(shift_clamp(px), 0)); }\n"
+    "// bilinear by uv (clamped)\n"
+    "public float4 sample_from(float2 uv) {\n"
+    "    return shift_tex(kly_shift_pc.from_color).SampleLevel(kly_shift_samplers[NonUniformResourceIndex(kly_shift_pc.sampler)], uv, 0);\n"
+    "}\n"
+    "public float4 sample_to(float2 uv) {\n"
+    "    return shift_tex(kly_shift_pc.to_color).SampleLevel(kly_shift_samplers[NonUniformResourceIndex(kly_shift_pc.sampler)], uv, 0);\n"
+    "}\n"
+    "// device depth of either view (1 = background)\n"
+    "public float from_depth(int2 px) {\n"
+    "    return kly_shift_pc.from_depth == 0xffffffffu ? 1.0 : shift_tex(kly_shift_pc.from_depth).Load(int3(shift_clamp(px), 0)).r;\n"
+    "}\n"
+    "public float to_depth(int2 px) {\n"
+    "    return kly_shift_pc.to_depth == 0xffffffffu ? 1.0 : shift_tex(kly_shift_pc.to_depth).Load(int3(shift_clamp(px), 0)).r;\n"
+    "}\n";
+
+const char *kly_render_shift_shader_module(void) { return g_shift_module; }
+
+bool kly_renderer_shift_shader(KlyRenderer *r, const char *name, const uint32_t *spirv, size_t size) {
+    if (!name || !spirv || size < 20) return false;
+    KlyPipeline p = kly_rhi_graphics_pipeline_create(r->rhi, &(KlyGraphicsPipelineDesc){
+        .vs = kly_shader_embedded("shift.vs_fullscreen"), .fs = { spirv, size, NULL } /* slangc names the entry point main */,
+        .color_count = 1, .color_formats = { r->color_format }, .name = name });
+    if (!p.id) {
+        kly_log_error("render: shift composite \"%s\": pipeline creation failed", name);
+        return false;
+    }
+    uint64_t h = kly_hash_str(kly_str(name));
+    kly_vec_foreach(RenderShiftShader, s, &r->shift_shaders) {
+        if (s->name_hash != h) continue;
+        kly_rhi_pipeline_destroy(r->rhi, s->pipeline); /* deferred: frames in flight keep it */
+        s->pipeline = p;
+        return true;
+    }
+    kly_vec_push(&r->shift_shaders, ((RenderShiftShader){ h, p }));
+    return true;
+}
+
+bool kly_renderer_has_shift_shader(const KlyRenderer *r, const char *name) {
+    uint64_t h = name ? kly_hash_str(kly_str(name)) : 0;
+    kly_vec_foreach(const RenderShiftShader, s, &r->shift_shaders) if (s->name_hash == h) return true;
+    return false;
 }

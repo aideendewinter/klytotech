@@ -6,7 +6,7 @@
 #include <meshoptimizer.h>
 
 #define BATCH_MAGIC 0x4842594bu /* "KYBH" */
-#define BATCH_VERSION 1u
+#define BATCH_VERSION 2u /* 2: mesh LODs (item_lods, lod_groups) */
 
 /* ---- Shared helpers ------------------------------------------------------ */
 
@@ -89,8 +89,94 @@ typedef struct Cook {
     KlyVec(KlyDrawGroup) groups;
     KlyVec(KlyDrawIndexedIndirect) draws;
     KlyVec(KlyEntityRange) ranges;
+    KlyVec(uint32_t) item_lods;  /* parallel to items once any LOD exists */
+    KlyVec(KlyGpuLodGroup) lod_groups;
     uint32_t max_v, max_t;
 } Cook;
+
+/* An item; lod = KLY_ITEM_NO_LOD for geometry without levels. */
+static void push_item(Cook *c, uint32_t cluster, uint32_t instance, uint32_t lod) {
+    if (lod != KLY_ITEM_NO_LOD && c->item_lods.len < c->items.len) {
+        while (c->item_lods.len < c->items.len) kly_vec_push(&c->item_lods, KLY_ITEM_NO_LOD);
+    }
+    kly_vec_push(&c->items, ((KlyDrawItem){ cluster, instance }));
+    if (c->item_lods.len || lod != KLY_ITEM_NO_LOD) kly_vec_push(&c->item_lods, lod);
+}
+
+/* ---- Mesh LODs ---------------------------------------------------------------------- */
+
+static uint32_t submesh_count(const KlyMeshData *m);
+static KlySubmesh submesh_at(const KlyMeshData *m, uint32_t i);
+
+/* Simplified index lists of a mesh's submeshes: level l of submesh s is
+ * idx[s * KLY_MAX_MESH_LODS + l] (level 0 = the source). levels is the same
+ * for every submesh of the mesh; errors are the largest over its submeshes
+ * (mesh units). */
+typedef struct MeshLods {
+    uint32_t levels;
+    float error[KLY_MAX_MESH_LODS];
+    U32Vec *idx;
+    uint32_t group;
+} MeshLods;
+
+static void mesh_lods_build(const Cook *c, const KlyMeshData *m, MeshLods *out) {
+    const KlyZoneCookDesc *d = c->d;
+    memset(out, 0, sizeof *out);
+    out->levels = 1;
+    uint32_t want = KLY_MIN(d->lod_levels, KLY_MAX_MESH_LODS);
+    uint32_t min_tris = d->lod_min_triangles ? d->lod_min_triangles : 256;
+    if (want < 2 || m->index_count / 3 < min_tris) return;
+    uint32_t subs = submesh_count(m);
+    out->idx = KLY_NEW_ARRAY(U32Vec, (size_t)subs * KLY_MAX_MESH_LODS);
+    float scale = meshopt_simplifyScale(&m->positions[0].x, m->vertex_count, sizeof(KlyVec3));
+    uint32_t levels = want;
+    for (uint32_t s = 0; s < subs; s++) {
+        KlySubmesh sm = submesh_at(m, s);
+        const uint32_t *src = m->indices + sm.first_index;
+        size_t count = sm.index_count;
+        for (uint32_t l = 1; l < levels; l++) {
+            U32Vec *dst = &out->idx[s * KLY_MAX_MESH_LODS + l];
+            size_t target = KLY_MAX((size_t)(sm.index_count >> l) / 3 * 3, (size_t)3);
+            kly_vec_resize(dst, (uint32_t)KLY_MAX(count, (size_t)3));
+            float err = 0;
+            /* borders locked: the submeshes of a mesh meet without gaps at every level */
+            size_t n = count ? meshopt_simplify(dst->data, src, count, &m->positions[0].x, m->vertex_count, sizeof(KlyVec3),
+                                                target, 1.0f, meshopt_SimplifyLockBorder, &err)
+                             : 0;
+            dst->len = (uint32_t)n;
+            /* a level that barely shrinks (or empties) ends the chain for the whole mesh */
+            if (n == 0 || (double)n > (double)count * 0.85) {
+                levels = l;
+                break;
+            }
+            out->error[l] = KLY_MAX(out->error[l], err * scale);
+            src = dst->data;
+            count = n;
+        }
+    }
+    out->levels = levels;
+    /* errors only grow with the level (selection relies on it) */
+    for (uint32_t l = 2; l < levels; l++) out->error[l] = KLY_MAX(out->error[l], out->error[l - 1]);
+}
+
+static void mesh_lods_free(MeshLods *ml, uint32_t subs) {
+    if (!ml->idx) return;
+    for (uint32_t k = 0; k < subs * KLY_MAX_MESH_LODS; k++) kly_vec_free(&ml->idx[k]);
+    kly_free(ml->idx);
+    ml->idx = NULL;
+}
+
+static uint32_t lod_group_add(Cook *c, const KlyMeshData *m, const MeshLods *ml) {
+    KlyAabb b = kly_aabb_empty();
+    for (uint32_t v = 0; v < m->vertex_count; v++) kly_aabb_expand(&b, m->positions[v]);
+    KlyVec3 ctr = kly_aabb_center(b);
+    float r = 0;
+    for (uint32_t v = 0; v < m->vertex_count; v++) r = fmaxf(r, kly_v3_dist(ctr, m->positions[v]));
+    KlyGpuLodGroup g = { .center = { ctr.x, ctr.y, ctr.z }, .radius = r, .levels = ml->levels };
+    for (uint32_t l = 1; l < ml->levels; l++) g.error[l - 1] = ml->error[l];
+    kly_vec_push(&c->lod_groups, g);
+    return c->lod_groups.len - 1;
+}
 
 static uint32_t submesh_count(const KlyMeshData *m) { return m->submeshes ? m->submesh_count : 1; }
 
@@ -251,7 +337,7 @@ static void cook_merged(Cook *c, const bool *instanced, uint32_t material, KlyDr
         kly_vec_push(&c->guids, 0);
         uint32_t first_index = c->indices.len, cf, cn;
         build_clusters(c, pos, tv.len, ti.data, ti.len, base, &cf, &cn);
-        for (uint32_t k = 0; k < cn; k++) kly_vec_push(&c->items, ((KlyDrawItem){ cf + k, inst }));
+        for (uint32_t k = 0; k < cn; k++) push_item(c, cf + k, inst, KLY_ITEM_NO_LOD);
         kly_vec_push(&c->draws, ((KlyDrawIndexedIndirect){ c->indices.len - first_index, 1, first_index, 0, inst }));
         g->draw_count++;
         kly_free(pos);
@@ -326,8 +412,13 @@ bool kly_zone_cook(const KlyZoneCookDesc *d, KlyZoneBatch *out) {
      * groups: (first cluster, count, first index, index count) per submesh. */
     uint32_t *sub_base = KLY_NEW_ARRAY(uint32_t, d->mesh_count + 1);
     for (uint32_t m = 0; m < d->mesh_count; m++) sub_base[m + 1] = sub_base[m] + submesh_count(&d->meshes[m].data);
-    uint32_t (*sub_clusters)[4] = kly_alloc(sizeof(uint32_t[4]) * (sub_base[d->mesh_count] ? sub_base[d->mesh_count] : 1));
-    for (uint32_t k = 0; k < sub_base[d->mesh_count]; k++) sub_clusters[k][0] = UINT32_MAX;
+    uint32_t nsub = sub_base[d->mesh_count] ? sub_base[d->mesh_count] : 1;
+    /* per submesh and LOD level: first cluster, count, first index, index count */
+    uint32_t (*sub_clusters)[KLY_MAX_MESH_LODS][4] = kly_alloc(sizeof(uint32_t[KLY_MAX_MESH_LODS][4]) * nsub);
+    for (uint32_t k = 0; k < nsub; k++)
+        for (uint32_t l = 0; l < KLY_MAX_MESH_LODS; l++) sub_clusters[k][l][0] = UINT32_MAX;
+    MeshLods *lods = KLY_NEW_ARRAY(MeshLods, d->mesh_count ? d->mesh_count : 1);
+    bool *lods_built = KLY_NEW_ARRAY(bool, d->mesh_count ? d->mesh_count : 1);
 
     for (uint32_t gi = 0; gi < keys.len; gi++) {
         KlyDrawGroup g = { keys.data[gi].pipeline_key, keys.data[gi].material, c.items.len, 0, c.draws.len, 0 };
@@ -359,21 +450,33 @@ bool kly_zone_cook(const KlyZoneCookDesc *d, KlyZoneBatch *out) {
                         }
                     }
                 }
-                uint32_t *sc = sub_clusters[sub_base[m] + s];
-                if (sc[0] == UINT32_MAX) {
+                if (!lods_built[m]) {
+                    mesh_lods_build(&c, md, &lods[m]);
+                    lods[m].group = lods[m].levels > 1 ? lod_group_add(&c, md, &lods[m]) : KLY_ITEM_NO_LOD;
+                    lods_built[m] = true;
+                }
+                const MeshLods *ml = &lods[m];
+                for (uint32_t l = 0; l < ml->levels; l++) {
+                    uint32_t *sc = sub_clusters[sub_base[m] + s][l];
+                    if (sc[0] != UINT32_MAX) continue;
+                    const uint32_t *idx = l ? ml->idx[s * KLY_MAX_MESH_LODS + l].data : md->indices + sm.first_index;
+                    uint32_t icount = l ? ml->idx[s * KLY_MAX_MESH_LODS + l].len : sm.index_count;
                     uint32_t first_index = c.indices.len, cf, cn;
-                    build_clusters(&c, &md->positions[0].x, md->vertex_count, md->indices + sm.first_index, sm.index_count,
-                                   mesh_vbase[m], &cf, &cn);
+                    build_clusters(&c, &md->positions[0].x, md->vertex_count, idx, icount, mesh_vbase[m], &cf, &cn);
                     sc[0] = cf;
                     sc[1] = cn;
                     sc[2] = first_index;
                     sc[3] = c.indices.len - first_index;
                 }
                 uint32_t ibase = mesh_ibase[m] + (flip_group ? n_plain : 0);
-                for (uint32_t i = 0; i < n; i++) {
-                    for (uint32_t k = 0; k < sc[1]; k++) kly_vec_push(&c.items, ((KlyDrawItem){ sc[0] + k, ibase + i }));
+                for (uint32_t l = 0; l < ml->levels; l++) {
+                    const uint32_t *sc = sub_clusters[sub_base[m] + s][l];
+                    uint32_t lod = ml->levels > 1 ? (ml->group << 2) | l : KLY_ITEM_NO_LOD;
+                    for (uint32_t i = 0; i < n; i++)
+                        for (uint32_t k = 0; k < sc[1]; k++) push_item(&c, sc[0] + k, ibase + i, lod);
                 }
-                kly_vec_push(&c.draws, ((KlyDrawIndexedIndirect){ sc[3], n, sc[2], 0, ibase }));
+                const uint32_t *sc0 = sub_clusters[sub_base[m] + s][0];
+                kly_vec_push(&c.draws, ((KlyDrawIndexedIndirect){ sc0[3], n, sc0[2], 0, ibase }));
                 g.draw_count++;
             }
         }
@@ -385,6 +488,9 @@ bool kly_zone_cook(const KlyZoneCookDesc *d, KlyZoneBatch *out) {
     kly_free(mesh_ibase);
     kly_free(sub_base);
     kly_free(sub_clusters);
+    for (uint32_t m = 0; m < d->mesh_count; m++) mesh_lods_free(&lods[m], submesh_count(&d->meshes[m].data));
+    kly_free(lods);
+    kly_free(lods_built);
     kly_free(uses);
     kly_free(mirrored);
     kly_free(inst_mirror);
@@ -400,15 +506,18 @@ bool kly_zone_cook(const KlyZoneCookDesc *d, KlyZoneBatch *out) {
     kly_vec_free(&c.groups);
     kly_vec_free(&c.draws);
     kly_vec_free(&c.ranges);
+    kly_vec_free(&c.item_lods);
+    kly_vec_free(&c.lod_groups);
     return ok;
 }
 
 /* ---- Blob ------------------------------------------------------------------------ */
 
-enum { S_VERTS, S_INDICES, S_CLUSTERS, S_INSTANCES, S_GUIDS, S_ITEMS, S_GROUPS, S_DRAWS, S_RANGES, S_COUNT };
+enum { S_VERTS, S_INDICES, S_CLUSTERS, S_INSTANCES, S_GUIDS, S_ITEMS, S_GROUPS, S_DRAWS, S_RANGES, S_ITEM_LODS, S_LOD_GROUPS, S_COUNT };
 static const uint32_t g_elem_size[S_COUNT] = {
     sizeof(KlyGpuVertex), 4, sizeof(KlyGpuCluster), sizeof(KlyGpuInstance), 8,
     sizeof(KlyDrawItem), sizeof(KlyDrawGroup), sizeof(KlyDrawIndexedIndirect), sizeof(KlyEntityRange),
+    4, sizeof(KlyGpuLodGroup),
 };
 
 typedef struct BatchHeader {
@@ -450,6 +559,16 @@ static bool bind_views(const uint8_t *blob, size_t size, KlyZoneBatch *out) {
     out->draw_count = h.counts[S_DRAWS];
     out->entity_ranges = p[S_RANGES];
     out->entity_range_count = h.counts[S_RANGES];
+    if (h.counts[S_ITEM_LODS] && h.counts[S_ITEM_LODS] != h.counts[S_ITEMS]) return false;
+    out->item_lods = h.counts[S_ITEM_LODS] ? p[S_ITEM_LODS] : NULL;
+    out->lod_groups = p[S_LOD_GROUPS];
+    out->lod_group_count = h.counts[S_LOD_GROUPS];
+    for (uint32_t i = 0; i < out->lod_group_count; i++)
+        if (out->lod_groups[i].levels < 1 || out->lod_groups[i].levels > KLY_MAX_MESH_LODS) return false;
+    for (uint32_t i = 0; out->item_lods && i < out->item_count; i++) {
+        uint32_t l = out->item_lods[i];
+        if (l != KLY_ITEM_NO_LOD && ((l >> 2) >= out->lod_group_count || (l & 3) >= out->lod_groups[l >> 2].levels)) return false;
+    }
     out->merged_mesh_count = h.merged_mesh_count;
     out->instanced_mesh_count = h.instanced_mesh_count;
     memcpy(&out->bounds, h.bounds, sizeof out->bounds);
@@ -467,10 +586,14 @@ static bool bind_views(const uint8_t *blob, size_t size, KlyZoneBatch *out) {
 }
 
 static bool pack(Cook *c, uint32_t merged, uint32_t inst_meshes, KlyZoneBatch *out) {
+    if (c->item_lods.len)
+        while (c->item_lods.len < c->items.len) kly_vec_push(&c->item_lods, KLY_ITEM_NO_LOD);
     const void *src[S_COUNT] = { c->verts.data, c->indices.data, c->clusters.data, c->instances.data, c->guids.data,
-                                 c->items.data, c->groups.data, c->draws.data, c->ranges.data };
+                                 c->items.data, c->groups.data, c->draws.data, c->ranges.data, c->item_lods.data,
+                                 c->lod_groups.data };
     uint32_t counts[S_COUNT] = { c->verts.len, c->indices.len, c->clusters.len, c->instances.len, c->guids.len,
-                                 c->items.len, c->groups.len, c->draws.len, c->ranges.len };
+                                 c->items.len, c->groups.len, c->draws.len, c->ranges.len, c->item_lods.len,
+                                 c->lod_groups.len };
     BatchHeader h = { .magic = BATCH_MAGIC, .version = BATCH_VERSION, .merged_mesh_count = merged,
                       .instanced_mesh_count = inst_meshes };
     uint64_t off = KLY_ALIGN_UP(sizeof(BatchHeader), 16ull);
@@ -483,6 +606,7 @@ static bool pack(Cook *c, uint32_t merged, uint32_t inst_meshes, KlyZoneBatch *o
     /* Zone-space bounds: merged vertices plus transformed instanced clusters. */
     KlyAabb b = kly_aabb_empty();
     for (uint32_t i = 0; i < c->items.len; i++) {
+        if (c->item_lods.len && c->item_lods.data[i] != KLY_ITEM_NO_LOD && (c->item_lods.data[i] & 3)) continue;
         const KlyGpuCluster *cl = &c->clusters.data[c->items.data[i].cluster];
         const KlyGpuInstance *in = &c->instances.data[c->items.data[i].instance];
         KlyMat4 m = kly_mat4_identity();

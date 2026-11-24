@@ -7,10 +7,11 @@
  *                     table whose textures are asset GUIDs; HLOD bakes from
  *                     instances or from child bakes.
  *   main thread       kly_scene_upload: the GPU zone. Textures are looked up
- *                     by GUID (kly_renderer_texture_acquire), uploaded with
- *                     all their mips on first use, and referenced by the
- *                     zone, so they stay resident exactly while a resident
- *                     zone uses them.
+ *                     by GUID (kly_renderer_texture_acquire), uploaded on
+ *                     first use (all mips, or streamed from the mapped
+ *                     cooked image by a streaming renderer), and referenced
+ *                     by the zone, so they stay resident exactly while a
+ *                     resident zone uses them.
  *
  * The runtime and the editor both draw through it, so a zone looks the
  * same in both. Colour textures (base colour, emissive) are sampled as

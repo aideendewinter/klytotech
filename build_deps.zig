@@ -482,7 +482,7 @@ fn absRoot(b: *std.Build) []const u8 {
 
 /// The slangc executable for the host: the prebuilt release when one exists
 /// for this host, otherwise `slangc` from PATH.
-fn slangc(b: *std.Build) ?std.Build.LazyPath {
+pub fn slangc(b: *std.Build) ?std.Build.LazyPath {
     const host = b.graph.host.result;
     const pkg: ?[]const u8 = switch (host.os.tag) {
         .linux => if (host.cpu.arch == .x86_64) "slang_linux_x86_64" else null,

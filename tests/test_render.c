@@ -330,6 +330,76 @@ KLY_TEST(render_hlod_simplifies_deterministically) {
     mesh_free(&g);
 }
 
+/* Material atlases: one atlas material for the opaque sources, charts
+ * inside the atlas, the source colours (and textures) baked where the
+ * triangles land, transparent sources kept; deterministic. */
+KLY_TEST(render_hlod_atlas_bakes_materials) {
+    TestMesh g = make_grid(32, 16, 1.0f); /* materials 0 (x < 8) and 1 */
+    TestMesh box = make_box(kly_v3(1, 1, 1));
+    box.subs[0] = (KlySubmesh){ 0, box.ni, 2 };
+    box.nsub = 1;
+    KlyHlodSource src[2] = { { mesh_view(&g), at(0, 0, 0) }, { mesh_view(&box), at(8, 3, 8) } };
+    KlyHlodDesc d = { .sources = src, .source_count = 2, .target_ratio = 0.3f };
+    /* material 0: a red/green checker texture; 1: plain blue; 2: transparent */
+    uint8_t checker[4 * 4 * 4];
+    for (int i = 0; i < 16; i++) {
+        bool odd = ((i % 4) + (i / 4)) & 1;
+        uint8_t px[4] = { odd ? 0 : 255, odd ? 255 : 0, 0, 255 };
+        memcpy(&checker[i * 4], px, 4);
+    }
+    KlyHlodAtlasMaterial mats[3] = {
+        { .desc = { .base_color = { 1, 1, 1, 1 }, .roughness = 0.5f, .metallic = 0 }, .base = { 4, 4, checker } },
+        { .desc = { .base_color = { 0, 0, 1, 1 }, .roughness = 0.8f, .metallic = 1 } },
+        { .desc = { .base_color = { 1, 1, 1, 0.5f }, .flags = KLY_RENDER_MATERIAL_ALPHA_BLEND } },
+    };
+    KlyHlodMesh a, b;
+    KlyHlodAtlas aa, ab;
+    KLY_REQUIRE(kly_hlod_bake(&d, &a));
+    KLY_REQUIRE(kly_hlod_bake(&d, &b));
+    KLY_REQUIRE(kly_hlod_bake_atlas(&a, mats, 3, 256, &aa));
+    KLY_REQUIRE(kly_hlod_bake_atlas(&b, mats, 3, 256, &ab));
+    KLY_EXPECT_EQ_U64(kly_hlod_mesh_hash(&a), kly_hlod_mesh_hash(&b));
+    KLY_EXPECT(memcmp(aa.base, ab.base, 256 * 256 * 4) == 0 && memcmp(aa.orm, ab.orm, 256 * 256 * 4) == 0);
+    KLY_EXPECT_EQ_INT(aa.size, 256);
+    KLY_EXPECT_EQ_INT(aa.mip_count, 9);
+    KLY_REQUIRE(a.tangents != NULL);
+    KLY_REQUIRE(a.submesh_count == 2); /* the atlas, and the transparent box kept */
+    KLY_EXPECT(a.submeshes[0].material == 0 && a.submeshes[1].material == 3);
+    KLY_EXPECT_EQ_INT(aa.kept, 1);
+    fprintf(stderr, "    atlas: %u triangles, %.1f texels/m\n", a.index_count / 3, (double)aa.density);
+    /* every atlas triangle's centre texel shows its source material */
+    uint32_t checked = 0, wrong = 0;
+    for (uint32_t t = 0; t < a.submeshes[0].index_count / 3; t++) {
+        const uint32_t *ix = &a.indices[t * 3];
+        KlyVec2 uv = kly_v2(0, 0);
+        KlyVec3 p = kly_v3(0, 0, 0);
+        for (int k = 0; k < 3; k++) {
+            KLY_EXPECT(a.uvs[ix[k]].x >= 0 && a.uvs[ix[k]].x <= 1 && a.uvs[ix[k]].y >= 0 && a.uvs[ix[k]].y <= 1);
+            uv = kly_v2(uv.x + a.uvs[ix[k]].x / 3.0f, uv.y + a.uvs[ix[k]].y / 3.0f);
+            p = kly_v3_add(p, kly_v3_scale(a.positions[ix[k]], 1.0f / 3.0f));
+        }
+        int x = (int)(uv.x * 256), y = (int)(uv.y * 256);
+        const uint8_t *px = &aa.base[(y * 256 + x) * 4], *orm = &aa.orm[(y * 256 + x) * 4];
+        bool left = p.x < 7.5f, right = p.x > 8.5f;
+        if (!left && !right) continue; /* near the material border */
+        checked++;
+        /* the checker, bilinear: red and green in some mix, no blue */
+        if (left && !(px[2] < 40 && px[0] + px[1] > 200 && orm[1] > 110 && orm[1] < 145)) wrong++;
+        if (right && !(px[2] > 200 && px[0] < 40 && px[1] < 40 && orm[2] > 240)) wrong++;
+    }
+    fprintf(stderr, "    atlas: %u triangle centres checked, %u wrong\n", checked, wrong);
+    KLY_EXPECT(checked > 20);
+    KLY_EXPECT(wrong <= checked / 50);
+    /* no texture means a flat normal */
+    KLY_EXPECT(aa.normal[2] > 200);
+    kly_hlod_atlas_free(&aa);
+    kly_hlod_atlas_free(&ab);
+    kly_hlod_mesh_free(&a);
+    kly_hlod_mesh_free(&b);
+    mesh_free(&g);
+    mesh_free(&box);
+}
+
 KLY_TEST(render_hlod_parent_levels_accumulate_error) {
     TestMesh g = make_grid(48, 16, 1.0f);
     KlyHlodMesh kids[4];
@@ -633,6 +703,106 @@ KLY_TEST(render_gpu_cull_matches_cpu_reference) {
     gpu_done(rhi);
 }
 
+/* Mesh LODs: an instanced mesh gets simplified levels; culling keeps one
+ * level per instance (finer near, coarser far, coarser still with a
+ * positive bias), the same on the GPU as on the CPU. */
+KLY_TEST(render_mesh_lods_selected_by_screen_error) {
+    TestMesh grid = make_grid(24, 8, 0.8f);
+    KlyCookMesh mesh = { 7, mesh_view(&grid) };
+    enum { N = 8 };
+    KlyCookInstance inst[N];
+    for (int i = 0; i < N; i++) inst[i] = (KlyCookInstance){ 0, at(-4, -1, -10.0f - (float)i * (float)(i + 1) * 12.0f), 50 + (uint64_t)i };
+    KlyMaterialDesc mats[2] = { { .base_color = { 1, 1, 1, 1 }, .base_color_texture = KLY_BINDLESS_NONE },
+                                { .base_color = { 1, 1, 1, 1 }, .base_color_texture = KLY_BINDLESS_NONE } };
+    KlyZoneBatch b;
+    KLY_REQUIRE(kly_zone_cook(&(KlyZoneCookDesc){ .meshes = &mesh, .mesh_count = 1, .instances = inst, .instance_count = N,
+                                                  .materials = mats, .material_count = 2, .lod_levels = 4 }, &b));
+    KLY_REQUIRE(b.item_lods != NULL);
+    KLY_EXPECT_EQ_INT(b.lod_group_count, 1);
+    KLY_EXPECT(b.lod_groups[0].levels >= 3);
+    for (uint32_t l = 1; l + 1 < b.lod_groups[0].levels; l++) KLY_EXPECT(b.lod_groups[0].error[l] >= b.lod_groups[0].error[l - 1]);
+    /* without LODs the same cook has only level 0 (and the old layout) */
+    KlyZoneBatch plain;
+    KLY_REQUIRE(kly_zone_cook(&(KlyZoneCookDesc){ .meshes = &mesh, .mesh_count = 1, .instances = inst, .instance_count = N,
+                                                  .materials = mats, .material_count = 2 }, &plain));
+    KLY_EXPECT(plain.item_lods == NULL && b.item_count > plain.item_count);
+    KLY_EXPECT_EQ_INT(b.draw_count, plain.draw_count); /* static draws: level 0 */
+    KlyMat4 proj = kly_mat4_perspective(60 * KLY_DEG2RAD, 16.0f / 9.0f, 0.1f, 2000.0f);
+    KlyCullView cv = { .view_proj = kly_mat4_mul(proj, kly_mat4_identity()), .flags = KLY_CULL_FRUSTUM,
+                       .lod_scale = kly_render_lod_scale(proj, 720, 0) };
+    uint32_t level_of[N], coarse_of[N];
+    for (int i = 0; i < N; i++) level_of[i] = coarse_of[i] = UINT32_MAX;
+    KlyCullView biased = cv;
+    biased.lod_scale = kly_render_lod_scale(proj, 720, 2.0f);
+    for (uint32_t i = 0; i < b.item_count; i++) {
+        uint32_t in = b.items[i].instance, lvl = b.item_lods[i] & 3;
+        if (kly_cull_item_cpu(&b, &cv, NULL, i, NULL)) {
+            KLY_EXPECT(level_of[in] == UINT32_MAX || level_of[in] == lvl); /* one level per instance */
+            level_of[in] = lvl;
+        }
+        if (kly_cull_item_cpu(&b, &biased, NULL, i, NULL)) coarse_of[in] = lvl;
+    }
+    fprintf(stderr, "    lods: %u levels, levels by distance:", b.lod_groups[0].levels);
+    for (int i = 0; i < N; i++) fprintf(stderr, " %u", level_of[i]);
+    fprintf(stderr, " (bias +2:");
+    for (int i = 0; i < N; i++) fprintf(stderr, " %u", coarse_of[i]);
+    fprintf(stderr, ")\n");
+    KLY_EXPECT_EQ_INT(level_of[0], 0);
+    KLY_EXPECT(level_of[N - 1] > 0 && level_of[N - 1] != UINT32_MAX);
+    for (int i = 1; i < N; i++) KLY_EXPECT(level_of[i] >= level_of[i - 1]);
+    for (int i = 0; i < N; i++) KLY_EXPECT(coarse_of[i] >= level_of[i]);
+    KlyCullView lod0 = cv;
+    lod0.lod_scale = 0; /* no selection: level 0 everywhere */
+    for (uint32_t i = 0; i < b.item_count; i++)
+        if ((b.item_lods[i] & 3) != 0) KLY_EXPECT(!kly_cull_item_cpu(&b, &lod0, NULL, i, NULL));
+    /* the batch blob keeps LODs through a reload */
+    KlyZoneBatch view;
+    void *copy = kly_alloc_aligned(b.blob_size, 16);
+    memcpy(copy, b.blob, b.blob_size);
+    KLY_REQUIRE(kly_zone_batch_load(copy, b.blob_size, &view));
+    KLY_EXPECT(view.item_lods && view.lod_group_count == 1 && kly_zone_batch_hash(&view) == kly_zone_batch_hash(&b));
+
+    KlyRhi *rhi = gpu();
+    if (rhi) {
+        KlyRenderer *r = kly_renderer_create(rhi, NULL);
+        KLY_REQUIRE(r != NULL);
+        KlyRenderZone *z = kly_renderer_zone_create(r, &b, mats, 2);
+        KlyBuffer hc = host_buffer(rhi, (uint64_t)b.item_count * sizeof(KlyDrawIndexedIndirect));
+        KlyBuffer hn = host_buffer(rhi, (uint64_t)b.group_count * 4);
+        kly_rhi_frame_begin(rhi);
+        KlyRenderGraph *g = kly_rg_create(rhi);
+        KlyCullOutputs co = kly_render_add_cull(g, r, z, &cv, (KlyRgTexture){ 0 });
+        readback_buf(g, co.commands, hc, kly_rhi_buffer_size(rhi, hc));
+        readback_buf(g, co.counts, hn, kly_rhi_buffer_size(rhi, hn));
+        run_graph(rhi, g);
+        kly_rg_destroy(g);
+        const KlyDrawIndexedIndirect *cmds = kly_rhi_buffer_map(rhi, hc);
+        const uint32_t *counts = kly_rhi_buffer_map(rhi, hn);
+        uint32_t mismatches = 0, drawn = 0;
+        for (uint32_t gi = 0; gi < b.group_count; gi++) {
+            const KlyDrawGroup *grp = &b.groups[gi];
+            drawn += counts[gi];
+            for (uint32_t i = grp->first_item; i < grp->first_item + grp->item_count; i++) {
+                const KlyGpuCluster *cl = &b.clusters[b.items[i].cluster];
+                bool cpu = kly_cull_item_cpu(&b, &cv, NULL, i, NULL);
+                if (cpu != gpu_has(cmds, counts, grp, gi, cl->first_index, b.items[i].instance)) mismatches++;
+            }
+        }
+        KLY_EXPECT_EQ_INT(mismatches, 0);
+        KLY_EXPECT(drawn > 0);
+        kly_rhi_buffer_destroy(rhi, hc);
+        kly_rhi_buffer_destroy(rhi, hn);
+        kly_renderer_zone_destroy(r, z);
+        kly_renderer_destroy(r);
+        gpu_done(rhi);
+    }
+    kly_zone_batch_free(&view);
+    kly_free_aligned(copy);
+    kly_zone_batch_free(&plain);
+    kly_zone_batch_free(&b);
+    mesh_free(&grid);
+}
+
 KLY_TEST(render_gpu_hiz_occlusion_matches_cpu) {
     KlyRhi *rhi = gpu();
     if (!rhi) return;
@@ -882,5 +1052,92 @@ KLY_TEST(render_world_shift_composite) {
     kly_rg_destroy(g);
     for (int i = 0; i < 3; i++) kly_rhi_buffer_destroy(rhi, px[i]);
     kly_renderer_destroy(r);
+    gpu_done(rhi);
+}
+
+/* ---- Texture streaming ------------------------------------------------------------------ */
+
+/* Acquire never blocks; the small mips arrive first, then the mips the
+ * zone's size on screen needs; far away (or over budget) only the tail
+ * stays. Pixels show the material constant until the first upload lands. */
+KLY_TEST(render_texture_streaming_by_screen_need) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { TS = 512, MIPS = 10, W = 64, H = 64 };
+    uint8_t *mip_data[MIPS];
+    KlyTextureMip mips[MIPS];
+    for (uint32_t m = 0; m < MIPS; m++) {
+        uint32_t s = TS >> m;
+        mip_data[m] = kly_alloc((size_t)s * s * 4);
+        for (uint32_t i = 0; i < s * s; i++) {
+            uint8_t *p = &mip_data[m][i * 4];
+            p[0] = (uint8_t)(m * 25), p[1] = (uint8_t)(200 - m * 15), p[2] = (uint8_t)(60 + m * 10), p[3] = 255;
+        }
+        mips[m] = (KlyTextureMip){ mip_data[m], (uint64_t)s * s * 4 };
+    }
+    KlyRenderer *r = kly_renderer_create(rhi, &(KlyRendererDesc){ .texture_streaming = true });
+    KLY_REQUIRE(r != NULL);
+    const uint64_t guid = 0x7e57;
+    uint32_t idx = kly_renderer_texture_acquire(r, guid, &(KlyRenderTextureDesc){ .format = KLY_FORMAT_RGBA8_UNORM, .width = TS,
+                                                                                   .height = TS, .mip_count = MIPS, .mips = mips });
+    for (uint32_t m = 0; m < MIPS; m++) kly_free(mip_data[m]); /* copied: no source given */
+    KLY_REQUIRE(idx != KLY_BINDLESS_NONE && (idx & KLY_TEXTURE_STREAMED));
+    KlyTextureResidency res;
+    KLY_REQUIRE(kly_renderer_texture_residency(r, guid, &res));
+    KLY_EXPECT(res.streamed && res.resident_mip == res.mip_count); /* nothing yet, and no wait */
+    TestMesh grid = make_grid(8, 4, 0);
+    KlyCookMesh cm = { 1, mesh_view(&grid) };
+    KlyCookInstance in = { 0, kly_mat4_identity(), 1 };
+    KlyMaterialDesc mats[2];
+    for (int i = 0; i < 2; i++) mats[i] = (KlyMaterialDesc){ .base_color = { 1, 1, 1, 1 }, .base_color_texture = idx };
+    KlyZoneBatch b;
+    KLY_REQUIRE(kly_zone_cook(&(KlyZoneCookDesc){ .meshes = &cm, .mesh_count = 1, .instances = &in, .instance_count = 1,
+                                                  .materials = mats, .material_count = 2 }, &b));
+    KlyRenderZone *z = kly_renderer_zone_create(r, &b, mats, 2);
+    kly_renderer_zone_adopt_textures(z, &guid, 1);
+    KlyBuffer px = host_buffer(rhi, W * H * 4);
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    KlyMat4 proj = kly_mat4_perspective(60 * KLY_DEG2RAD, 1.0f, 0.1f, 1000.0f);
+    Rgba8 first = { 0 }, last = { 0 };
+    uint32_t resident_near = 99, resident_far = 99, resident_tight = 99;
+    for (int f = 0; f < 18; f++) {
+        float dist = f < 8 ? 4.0f : 400.0f;
+        if (f == 12) kly_renderer_set_texture_budget(r, 1); /* nothing fits: the tail only */
+        KlyVec3 eye = kly_v3(2, dist, 2.5f);
+        KlyViewZone vz = { z, kly_v3_neg(eye) };
+        KlyRenderView v = { .view = kly_mat4_look_at(kly_v3(0, 0, 0), kly_v3_sub(kly_v3(2, 0, 2), eye), kly_v3(0, 0, -1)),
+                            .proj = proj, .width = W, .height = H, .clear_color = { 0, 0, 0, 1 },
+                            .sun_direction = { 0, 1, 0 }, .sun_color = { 0.8f, 0.8f, 0.8f }, .ambient = { 0.2f, 0.2f, 0.2f },
+                            .zones = &vz, .zone_count = 1 };
+        kly_rhi_frame_begin(rhi);
+        kly_rg_reset(g);
+        KlyViewOutputs vo = kly_render_add_view(g, r, &v, "main");
+        readback_tex(g, vo.color, px);
+        run_graph(rhi, g);
+        const Rgba8 *img = kly_rhi_buffer_map(rhi, px);
+        if (f == 0) first = img[(H / 2) * W + W / 2];
+        if (f == 7) last = img[(H / 2) * W + W / 2];
+        KLY_REQUIRE(kly_renderer_texture_residency(r, guid, &res));
+        if (f == 7) resident_near = res.resident_mip;
+        if (f == 11) resident_far = res.resident_mip;
+        if (f == 17) resident_tight = res.resident_mip;
+    }
+    fprintf(stderr, "    streaming: resident mip near %u, far %u, over budget %u; centre %d,%d,%d -> %d,%d,%d\n", resident_near,
+            resident_far, resident_tight, first.r, first.g, first.b, last.r, last.g, last.b);
+    KLY_EXPECT(resident_near <= 1);         /* ~180 px on screen: mip 1 (256 px) */
+    KLY_EXPECT_EQ_INT(resident_far, 2);     /* far away: the 128 px tail */
+    KLY_EXPECT_EQ_INT(resident_tight, 2);   /* over budget: the tail */
+    KLY_EXPECT(abs(first.r - first.g) < 8); /* fallback: the white material constant */
+    KLY_EXPECT(last.g > last.r + 60);       /* the texture */
+    uint64_t resident, uploading;
+    kly_renderer_texture_memory(r, &resident, &uploading);
+    KLY_EXPECT(resident > 0 && uploading == 0);
+    kly_rg_destroy(g);
+    kly_rhi_buffer_destroy(rhi, px);
+    kly_renderer_zone_destroy(r, z);
+    KLY_EXPECT_EQ_INT(kly_renderer_texture_count(r), 0);
+    kly_renderer_destroy(r);
+    kly_zone_batch_free(&b);
+    mesh_free(&grid);
     gpu_done(rhi);
 }

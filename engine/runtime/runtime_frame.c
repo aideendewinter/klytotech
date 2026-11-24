@@ -37,6 +37,125 @@ bool kly_runtime_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uin
     return true;
 }
 
+/* ---- environment and focus (presentation only) ---- */
+
+static KlyVec3 kdl_v3(const KlyKdlNode *n, KlyVec3 dflt) {
+    if (!n) return dflt;
+    return kly_v3((float)kly_kdl_as_float(kly_kdl_get_arg(n, 0), dflt.x), (float)kly_kdl_as_float(kly_kdl_get_arg(n, 1), dflt.y),
+                  (float)kly_kdl_as_float(kly_kdl_get_arg(n, 2), dflt.z));
+}
+
+/* The world file's `environment` node (see KlyEnvironment in runtime.h). */
+static void world_environment(KlyWorld *w, RtEnvironment *out) {
+    memset(out, 0, sizeof *out);
+    out->world = w;
+    const KlyKdlNode *env = kly_kdl_child(&kly_world_extras(w)->root, "environment");
+    if (!env) return;
+    const KlyKdlNode *fog = kly_kdl_child(env, "fog");
+    if (fog) {
+        out->fog.density = (float)kly_kdl_as_float(kly_kdl_get_prop(fog, "density"), 0);
+        out->fog.height_falloff = (float)kly_kdl_as_float(kly_kdl_get_prop(fog, "height_falloff"), 0);
+        out->fog.base_height = (float)kly_kdl_as_float(kly_kdl_get_prop(fog, "base_height"), 0);
+        out->fog.anisotropy = (float)kly_kdl_as_float(kly_kdl_get_prop(fog, "anisotropy"), 0.6);
+        out->fog.distance = (float)kly_kdl_as_float(kly_kdl_get_prop(fog, "distance"), 0);
+        out->fog.albedo = kdl_v3(kly_kdl_child(fog, "albedo"), kly_v3(0, 0, 0));
+    }
+    const KlyKdlNode *ex = kly_kdl_child(env, "exposure");
+    if (ex) out->exposure = (float)kly_kdl_as_float(kly_kdl_get_arg(ex, 0), 0);
+}
+
+/* World file defaults, overridden by the winning KlyEnvironment component
+ * of each world (highest priority, then lowest GUID: independent of
+ * iteration order). */
+static void collect_environments(KlyRuntime *rt, RtFrame *f) {
+    kly_vec_clear(&rt->s_envs);
+    for (uint32_t i = 0; i < f->zone_count + 1; ++i) {
+        KlyWorld *w = i == 0 ? f->world : f->zones[i - 1].world;
+        bool have = false;
+        kly_vec_foreach(RtEnvironment, e, &rt->s_envs) have |= e->world == w;
+        if (!w || have) continue;
+        RtEnvironment env;
+        world_environment(w, &env);
+        kly_vec_push(&rt->s_envs, env);
+    }
+    uint32_t n = rt->s_envs.len;
+    int32_t *prio = KLY_NEW_ARRAY(int32_t, n ? n : 1);
+    uint64_t *guid = KLY_NEW_ARRAY(uint64_t, n ? n : 1);
+    bool *set = KLY_NEW_ARRAY(bool, n ? n : 1);
+    KlyIter it = kly_query_iter(rt->ecs, rt->q_env);
+    while (kly_query_next(&it)) {
+        const KlyEnvironment *ev = kly_field(&it, KlyEnvironment, 0);
+        for (uint32_t r = 0; r < it.count; ++r) {
+            KlyWorld *w;
+            KlyGlobalPos g;
+            if (!kly_runtime_entity_global(rt, it.entities[r], &w, &g)) continue;
+            uint64_t id = kly_entity_guid(rt->ecs, it.entities[r]);
+            for (uint32_t k = 0; k < n; ++k) {
+                if (rt->s_envs.data[k].world != w) continue;
+                if (set[k] && (ev[r].priority < prio[k] || (ev[r].priority == prio[k] && id >= guid[k]))) continue;
+                set[k] = true;
+                prio[k] = ev[r].priority;
+                guid[k] = id;
+                RtEnvironment *e = &rt->s_envs.data[k];
+                e->fog = (KlyRenderFog){ .density = ev[r].fog_density, .height_falloff = ev[r].fog_height_falloff,
+                                         .base_height = ev[r].fog_base_height, .anisotropy = ev[r].fog_anisotropy,
+                                         .albedo = ev[r].fog_albedo, .distance = ev[r].fog_distance };
+                e->exposure = ev[r].exposure;
+            }
+        }
+    }
+    kly_free(prio);
+    kly_free(guid);
+    kly_free(set);
+    f->environments = rt->s_envs.data;
+    f->environment_count = rt->s_envs.len;
+}
+
+static KlyRenderFocus camera_focus(const KlyRuntime *rt, uint32_t view);
+
+bool kly_runtime_environment(KlyRuntime *rt, uint32_t view, KlyRuntimeEnvironment *out) {
+    KlyRuntimeFrameView cv;
+    if (!kly_runtime_camera(rt, view, 16, 16, &cv)) return false;
+    RtFrame f = { .world = cv.world };
+    collect_environments(rt, &f);
+    KlyRenderFocus focus = camera_focus(rt, view);
+    const RtEnvironment *e = f.environment_count ? &f.environments[0] : NULL;
+    *out = (KlyRuntimeEnvironment){ .focus_distance = focus.distance, .focus_range = focus.range, .focus_max_blur = focus.max_blur };
+    if (e) {
+        out->fog_density = e->fog.density;
+        out->fog_height_falloff = e->fog.height_falloff;
+        out->fog_base_height = e->fog.base_height;
+        out->fog_anisotropy = e->fog.anisotropy;
+        out->fog_albedo = e->fog.albedo;
+        out->fog_distance = e->fog.distance;
+        out->exposure = e->exposure;
+    }
+    return true;
+}
+
+/* Depth of field from the view's camera (or focus) entity. */
+static KlyRenderFocus camera_focus(const KlyRuntime *rt, uint32_t view) {
+    KlyRenderFocus out = { 0 };
+    const RtView *v = &rt->views[view];
+    KlyEntity e = v->focus_guid ? kly_entity_by_guid(rt->ecs, v->focus_guid)
+                                : v->camera_guid ? kly_entity_by_guid(rt->ecs, v->camera_guid) : KLY_ENTITY_NULL;
+    const KlyCameraFocus *cf = e ? kly_get(rt->ecs, e, KlyCameraFocus) : NULL;
+    if (!cf) return out;
+    out.distance = cf->distance;
+    out.range = cf->range;
+    out.max_blur = cf->max_blur;
+    KlyEntity t = cf->target ? kly_entity_by_guid(rt->ecs, cf->target) : KLY_ENTITY_NULL;
+    KlyWorld *cw, *tw;
+    KlyGlobalPos cg, tg;
+    if (t && kly_runtime_entity_global(rt, e, &cw, &cg) && kly_runtime_entity_global(rt, t, &tw, &tg) && cw == tw) {
+        if (!kly_get(rt->ecs, e, KlyCamera)) cg.local.y += RT_EYE_HEIGHT; /* the eye, as kly_runtime_camera places it */
+        KlyDVec3 a = kly_world_pos_to_d(cw, cg), b = kly_world_pos_to_d(tw, tg);
+        double dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+        out.distance = (float)sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    return out;
+}
+
 typedef struct HookCtx {
     KlyRuntime *rt;
     const KlyRuntimeFrameView *main;
@@ -168,6 +287,11 @@ static bool frame_for(KlyRuntime *rt, uint32_t width, uint32_t height, KlyRuntim
     if (!rt->render || !kly_runtime_camera(rt, 0, width, height, cv)) return false;
     memset(f, 0, sizeof *f);
     collect_zones(rt, cv, f);
+    collect_environments(rt, f);
+    f->focus = camera_focus(rt, 0);
+    double v;
+    f->foliage_density = kly_setting_applied(rt->settings, "render.foliage.density", &v) ? (float)KLY_CLAMP(v, 0.0, 1.0) : 1.0f;
+    f->shift_simplified = kly_setting_applied(rt->settings, "render.shift.quality", &v) && v == 1.0;
     if (rt->ui) { /* the game UI is the frame's last pass */
         f->ui = rt_ui_draw;
         f->ui_user = rt;

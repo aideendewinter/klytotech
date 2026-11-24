@@ -186,6 +186,7 @@ KlyMeshData kly_hlod_mesh_view(const KlyHlodMesh *m) {
         .positions = m->positions,
         .normals = m->normals,
         .uvs = m->uvs,
+        .tangents = m->tangents,
         .vertex_count = m->vertex_count,
         .indices = m->indices,
         .index_count = m->index_count,
@@ -215,6 +216,7 @@ void kly_hlod_mesh_free(KlyHlodMesh *m) {
     kly_free(m->positions);
     kly_free(m->normals);
     kly_free(m->uvs);
+    kly_free(m->tangents);
     kly_free(m->indices);
     kly_free(m->submeshes);
     memset(m, 0, sizeof *m);
@@ -224,6 +226,7 @@ uint64_t kly_hlod_mesh_hash(const KlyHlodMesh *m) {
     uint64_t h = kly_hash_bytes(m->positions, sizeof(KlyVec3) * m->vertex_count, 0x686c6f64ull);
     h = kly_hash_bytes(m->normals, sizeof(KlyVec3) * m->vertex_count, h);
     h = kly_hash_bytes(m->uvs, sizeof(KlyVec2) * m->vertex_count, h);
+    if (m->tangents) h = kly_hash_bytes(m->tangents, sizeof(KlyVec4) * m->vertex_count, h);
     h = kly_hash_bytes(m->indices, sizeof(uint32_t) * m->index_count, h);
     h = kly_hash_bytes(m->submeshes, sizeof(KlySubmesh) * m->submesh_count, h);
     return kly_hash_bytes(&m->error, sizeof m->error, h);

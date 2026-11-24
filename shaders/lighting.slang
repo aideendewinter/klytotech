@@ -272,3 +272,40 @@ public float screen_ao(uint view, float2 frag) {
     uint4 misc = vb.Load4(VIEW_MISC);
     return tex(fx.x).SampleLevel(smp(misc.y), frag * screen.zw, 0).r;
 }
+
+// ---- volumetric fog lookup ------------------------------------------------------------
+// The integrated froxel fog of the view (effects.slang cs_fog_integrate):
+// rgb = light scattered in between the eye and view depth d, a =
+// transmittance over that distance, trilinear over froxels. (0, 0, 0, 1)
+// without fog. A surface of colour c shows as rgb + a * c.
+
+float4 fog_texel(uint b, uint4 dims, int2 xy, int z) {
+    if (z < 0) return float4(0, 0, 0, 1);
+    xy = clamp(xy, int2(0, 0), int2(dims.xy) - 1);
+    uint at = ((uint(z) * dims.y + uint(xy.y)) * dims.x + uint(xy.x)) * 16;
+    return asfloat(buf(b).Load4(at));
+}
+
+public float4 froxel_fog(uint view, float2 frag, float d) {
+    RWByteAddressBuffer vb = buf(view);
+    uint4 fx = vb.Load4(VIEW_EFFECTS);
+    if ((fx.w & VIEW_FX_FOG) == 0 || fx.z == 0xffffffffu) return float4(0, 0, 0, 1);
+    uint4 dims = vb.Load4(VIEW_FOG_DIMS);
+    float4 fz = asfloat(vb.Load4(VIEW_FOG_Z));
+    // stored slice z holds the integral up to its far boundary
+    float sz = clamp(log(max(d, 1e-4)) * fz.z - fz.w, 0.0, float(dims.z)) - 1.0;
+    int z0 = int(floor(sz));
+    float fzw = sz - float(z0);
+    float2 f = frag / float(dims.w) - 0.5;
+    int2 b = int2(floor(f));
+    float2 w = f - float2(b);
+    float4 r = float4(0, 0, 0, 0);
+    for (int k = 0; k < 4; k++) {
+        int2 o = int2(k & 1, k >> 1);
+        float wx = (o.x != 0 ? w.x : 1.0 - w.x) * (o.y != 0 ? w.y : 1.0 - w.y);
+        float4 a = fog_texel(fx.z, dims, b + o, min(z0, int(dims.z) - 1));
+        float4 c = fog_texel(fx.z, dims, b + o, min(z0 + 1, int(dims.z) - 1));
+        r += lerp(a, c, fzw) * wx;
+    }
+    return r;
+}

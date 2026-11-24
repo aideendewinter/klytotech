@@ -3,6 +3,8 @@
 #include "kly_test.h"
 #include "kly/log.h"
 #include "kly/mem.h"
+#include "kly/fs.h"
+#include "kly/module.h"
 #include "kly/shift_render.h"
 
 #include <stdio.h>
@@ -36,6 +38,10 @@ KLY_TEST(shift_composite_desc_maps_effects) {
     KLY_EXPECT_EQ_INT(kly_shift_composite_desc(&b, from, to, kly_v2(0, 0), true).effect, KLY_SHIFT_CROSSFADE);
     b.composite = KLY_FX_CUSTOM;
     KLY_EXPECT_EQ_INT(kly_shift_composite_desc(&b, from, to, kly_v2(0, 0), false).effect, KLY_SHIFT_CROSSFADE);
+    KLY_EXPECT(kly_shift_composite_desc(&b, from, to, kly_v2(0, 0), false).custom == NULL); /* no shader named */
+    b.shader = "ripple";
+    KLY_EXPECT_STR(kly_shift_composite_desc(&b, from, to, kly_v2(0, 0), false).custom, "ripple");
+    KLY_EXPECT(kly_shift_composite_desc(&b, from, to, kly_v2(0, 0), true).custom == NULL); /* simplified: crossfade */
     b.composite = KLY_FX_RADIAL_WIPE;
     KLY_EXPECT_EQ_INT(kly_shift_composite_desc(&b, from, to, kly_v2(0, 0), false).effect, KLY_SHIFT_RADIAL_WIPE);
 }
@@ -87,6 +93,90 @@ KLY_TEST(shift_render_composites_on_gpu) {
     uint32_t live[4];
     kly_rhi_live_counts(rhi, live);
     KLY_EXPECT_EQ_INT(live[0] + live[1] + live[2] + live[3], 0);
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(rhi), 0);
+    kly_rhi_destroy(rhi);
+}
+
+/* A custom composite compiled against the kly_shift module contract:
+ * left half from the source, right half from the destination tinted by
+ * the first extra curve; unregistered names draw a crossfade. */
+KLY_TEST(shift_render_custom_composite) {
+    const char *slangc = getenv("KLY_SLANGC");
+    if (!slangc || !kly_fs_exists(slangc)) {
+        fprintf(stderr, "    note: no slangc (KLY_SLANGC), custom composite test skipped\n");
+        return;
+    }
+    KlyRhi *rhi = kly_rhi_create(&(KlyRhiDesc){ .app_name = "test_shift_render", .validation = KLY_RHI_VALIDATION_ON });
+    if (!rhi) return;
+    KlyStrBuf dir = { 0 }, src = { 0 }, mod = { 0 }, out = { 0 }, inc = { 0 }, log = { 0 };
+    kly_path_join(&dir, kly_test_tmpdir(), "shift_custom");
+    kly_fs_mkdirs(kly_sb_cstr(&dir));
+    kly_sb_appendf(&mod, "%s/kly_shift.slang", kly_sb_cstr(&dir));
+    kly_sb_appendf(&src, "%s/split.slang", kly_sb_cstr(&dir));
+    kly_sb_appendf(&out, "%s/split.spv", kly_sb_cstr(&dir));
+    kly_sb_appendf(&inc, "-I%s", kly_sb_cstr(&dir));
+    const char *module = kly_render_shift_shader_module();
+    static const char shader[] =
+        "import kly_shift;\n"
+        "[shader(\"fragment\")]\n"
+        "float4 fs_composite(float4 pos : SV_Position) : SV_Target {\n"
+        "    int2 px = int2(pos.xy);\n"
+        "    float2 uv = shift_uv(pos);\n"
+        "    if (uv.x < 0.5) return from_color(px);\n"
+        "    return lerp(to_color(px), float4(0, 1, 0, 1), shift_params().x) * (from_depth(px) >= 1.0 ? 1.0 : 0.0);\n"
+        "}\n";
+    KLY_REQUIRE(kly_fs_write(kly_sb_cstr(&mod), module, strlen(module)));
+    KLY_REQUIRE(kly_fs_write(kly_sb_cstr(&src), shader, sizeof shader - 1));
+    const char *argv[] = { slangc, kly_sb_cstr(&src), "-target", "spirv", "-entry", "fs_composite", "-stage", "fragment",
+                           "-O2", "-matrix-layout-column-major", kly_sb_cstr(&inc), "-o", kly_sb_cstr(&out), NULL };
+    int code = -1;
+    KLY_REQUIRE(kly_module_run_process(argv, &log, &code));
+    if (code != 0) fprintf(stderr, "%s\n", kly_sb_cstr(&log));
+    KLY_REQUIRE(code == 0);
+    size_t size = 0;
+    char *spv = kly_fs_read(kly_sb_cstr(&out), &size);
+    KLY_REQUIRE(spv && size % 4 == 0);
+    uint32_t *words = kly_alloc(size);
+    memcpy(words, spv, size);
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(kly_renderer_shift_shader(r, "split", words, size));
+    KLY_EXPECT(kly_renderer_has_shift_shader(r, "split") && !kly_renderer_has_shift_shader(r, "other"));
+    KlyBuffer px[2];
+    for (int i = 0; i < 2; i++)
+        px[i] = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = W * H * 4, .memory = KLY_MEMORY_READBACK, .name = "host" });
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    kly_rhi_frame_begin(rhi);
+    KlyRenderView from = { .view = kly_mat4_identity(), .proj = kly_mat4_identity(), .width = W, .height = H,
+                           .clear_color = { 1, 0, 0, 1 } };
+    KlyRenderView to = from;
+    to.clear_color = kly_v4(0, 0, 1, 1);
+    KlyViewOutputs a = kly_render_add_view(g, r, &from, "material");
+    KlyViewOutputs b = kly_render_add_view(g, r, &to, "spirit");
+    KlyShiftBlend custom = { .t = 0.5f, .composite = KLY_FX_CUSTOM, .shader = "split", .params = { 0.5f } };
+    KlyShiftBlend missing = { .t = 0.5f, .composite = KLY_FX_CUSTOM, .shader = "missing" };
+    readback_tex(g, kly_shift_render(g, r, &custom, a, b, kly_v2(0.5f, 0.5f), false), px[0]);
+    readback_tex(g, kly_shift_render(g, r, &missing, a, b, kly_v2(0.5f, 0.5f), false), px[1]);
+    KlySyncPoint sp = kly_rg_execute(g);
+    kly_rhi_frame_end(rhi);
+    kly_rhi_sync_wait(rhi, sp);
+    const Rgba8 *img = kly_rhi_buffer_map(rhi, px[0]), *fade = kly_rhi_buffer_map(rhi, px[1]);
+    Rgba8 left = img[(H / 2) * W + 4], right = img[(H / 2) * W + W - 4];
+    fprintf(stderr, "    custom composite: left %d,%d,%d right %d,%d,%d\n", left.r, left.g, left.b, right.r, right.g, right.b);
+    KLY_EXPECT(left.r == 255 && left.b == 0);
+    KLY_EXPECT(abs(right.g - 128) <= 1 && abs(right.b - 128) <= 1 && right.r == 0);
+    KLY_EXPECT(abs(fade[100].r - 128) <= 1 && abs(fade[100].b - 128) <= 1); /* not registered: crossfade */
+    kly_rg_destroy(g);
+    for (int i = 0; i < 2; i++) kly_rhi_buffer_destroy(rhi, px[i]);
+    kly_renderer_destroy(r);
+    kly_free(words);
+    kly_free(spv);
+    kly_sb_free(&dir);
+    kly_sb_free(&src);
+    kly_sb_free(&mod);
+    kly_sb_free(&out);
+    kly_sb_free(&inc);
+    kly_sb_free(&log);
+    kly_rhi_wait_idle(rhi);
     KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(rhi), 0);
     kly_rhi_destroy(rhi);
 }
