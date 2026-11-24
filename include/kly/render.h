@@ -412,6 +412,18 @@ void kly_renderer_zone_adopt_textures(KlyRenderZone *z, const uint64_t *guids, u
 void kly_renderer_zone_destroy(KlyRenderer *r, KlyRenderZone *z);
 KlyAabb kly_renderer_zone_bounds(const KlyRenderZone *z);
 
+/* GPU buffers of an uploaded zone, for systems that rewrite its geometry
+ * on the GPU (skinning, anim_gpu.h). The zone keeps ownership. Vertices
+ * are KlyGpuVertex, clusters KlyGpuCluster, instances KlyGpuInstance. */
+typedef struct KlyRenderZoneBuffers {
+    KlyBuffer vertices, clusters, instances;
+    uint32_t vertex_count, cluster_count, instance_count;
+} KlyRenderZoneBuffers;
+KlyRenderZoneBuffers kly_renderer_zone_buffers(const KlyRenderZone *z);
+/* Replaces the zone's bounds (and every draw group's, used for transparency
+ * sorting) after its geometry moved on the GPU. Zone space. */
+void kly_renderer_zone_set_bounds(KlyRenderZone *z, KlyAabb bounds);
+
 /* ---- Views ------------------------------------------------------------------------- */
 
 #define KLY_RENDER_MAX_CASCADES 4u

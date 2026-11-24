@@ -9,6 +9,7 @@
  * camera's world reuse the main view's sun cascades; the game UI is the
  * last GPU pass (kly/render_ui.h).
  * Presentation only: nothing here feeds back into the simulation. */
+#include "kly/anim_gpu.h"
 #include "kly/log.h"
 #include "kly/portal_render.h"
 #include "kly/render.h"
@@ -30,6 +31,7 @@ struct RtRender {
     KlySceneAssets *scene;
     KlyTerrainRenderer *terrain;
     KlyUiRenderer *ui;
+    KlySkinGpu *skin;         /* skinned meshes (runtime_anim.c) */
     const RtFrame *frame;     /* while a frame is being built (portal scenes) */
     KlyRenderSharedShadows main_shadows; /* the main view's cascades, this frame */
     KlyVec(KlyViewZone) scene_zones; /* reused per view: kly_render_add_view copies the list */
@@ -162,6 +164,7 @@ RtRender *rt_render_create(KlyAssetDb *assets, KlyWindow *window) {
         return NULL;
     }
     r->history = kly_view_history_create(r->renderer);
+    r->skin = kly_skin_gpu_create(r->renderer);
     r->scene = kly_scene_assets_create(assets);
     r->ui = kly_ui_renderer_create(rhi);
     portals_create(r);
@@ -179,6 +182,7 @@ void rt_render_destroy(RtRender *r) {
     if (r->renderer) kly_view_history_destroy(r->renderer, r->history);
     kly_terrain_renderer_destroy(r->terrain);
     kly_ui_renderer_destroy(r->ui);
+    kly_skin_gpu_destroy(r->skin);
     kly_renderer_destroy(r->renderer);
     kly_scene_assets_destroy(r->scene);
     kly_vec_free(&r->scene_zones);
@@ -188,6 +192,7 @@ void rt_render_destroy(RtRender *r) {
 }
 
 KlyRhi *rt_render_rhi(const RtRender *r) { return r->rhi; }
+KlySkinGpu *rt_render_skin(RtRender *r) { return r->skin; }
 KlyRenderer *rt_render_renderer(const RtRender *r) { return r->renderer; }
 
 /* ---- any thread: cooking and baking (kly/render_assets.h) ---- */
@@ -291,6 +296,8 @@ static bool build_frame(RtRender *r, const RtFrame *f) {
         kly_render_settings_from(f->settings, &rs);
         kly_renderer_set_settings(r->renderer, &rs);
     }
+    /* skinned vertices first: every view of the frame draws them */
+    if (r->skin) kly_skin_gpu_execute(r->skin);
     kly_rg_reset(r->graph);
     if (f->hook) f->hook(f->hook_user, r->graph);
     KlyRenderView view = { .view = f->view, .proj = f->proj, .width = f->width, .height = f->height };

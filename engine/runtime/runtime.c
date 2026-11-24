@@ -938,6 +938,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     kly_register(rt->ecs, KlyDynamic);
     kly_register(rt->ecs, KlyStaticMesh);
     kly_register(rt->ecs, KlyCamera);
+    rt->anim = rt_anim_create(rt); /* animation components and Anim.tick (PreUpdate) */
     rt_physics_content_init(rt);
 
     if (rt->project_path) {
@@ -990,6 +991,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
                 kly_assets_wait(rt->assets);
             }
             resolve_tile_meshes(rt);
+            rt_anim_load_assets(rt, rt->anim);
         }
     }
     if (rt->desc.renderer) rt->render = rt_render_create(rt->assets, rt->desc.window);
@@ -1084,6 +1086,8 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     kly_physics_destroy(rt->physics);
     kly_zone_gen_registry_destroy(rt->zonegen);
     kly_project_destroy(rt->project);
+    rt_anim_destroy(rt, rt->anim); /* before the ECS (queries) and the renderer (GPU instances) */
+    rt->anim = NULL;
     kly_ecs_destroy(rt->ecs);
     /* HLOD bakes and GPU zones are gone with the streamer; free the rest. */
     for (uint32_t i = 0; i < rt->hlod_baked.count; ++i) rt_render_hlod_free((RtHlodMesh *)(uintptr_t)rt->hlod_baked.values[i]);

@@ -79,6 +79,13 @@ typedef struct RtDrawZone {
     bool fade_complement;
 } RtDrawZone;
 
+typedef KlyVec(RtDrawZone) RtDrawZoneVec;
+
+/* The GPU skinning pass (anim_gpu.h): instances are updated while a frame
+ * is collected; their skinning runs at the start of the frame's GPU work. */
+typedef struct KlySkinGpu KlySkinGpu;
+KlySkinGpu *rt_render_skin(RtRender *r);
+
 typedef void (*RtViewsHook)(void *user, KlyRenderGraph *g);
 
 typedef struct RtFrame {

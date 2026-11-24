@@ -3,6 +3,7 @@
 #ifndef KLY_RUNTIME_INTERNAL_H
 #define KLY_RUNTIME_INTERNAL_H
 
+#include "kly/anim.h"
 #include "kly/fs.h"
 #include "kly/log.h"
 #include "kly/runtime.h"
@@ -183,6 +184,7 @@ struct KlyRuntime {
     KlyModuleHost *modules;
     KlyZoneGenRegistry *zonegen;
     RtRender *render;
+    struct RtAnim *anim;     /* animation library + Anim.tick (runtime_anim.c) */
     KlyPortalSystem *portals;
     KlyShiftSystem *shifts;
     char *settings_path;
@@ -243,7 +245,7 @@ struct KlyRuntime {
     KlyVec(uint64_t) s_anon;
     RtKeyVec s_keys;
     KlyVec(KlyTier) s_tiers;
-    KlyVec(RtDrawZone) s_draw;
+    RtDrawZoneVec s_draw;
     KlyVec(KlyHlodKey) s_hlod;
     /* HLOD cross-fades (runtime_frame.c): nodes drawn last frame, so a
      * replaced node keeps fading out while its replacement fades in */
@@ -261,6 +263,15 @@ RtWorld *rt_world(const KlyRuntime *rt, const KlyWorld *w);
 RtWorld *rt_world_of_entity(const KlyRuntime *rt, KlyEntity world_entity);
 /* World and zone ref of a zone entity (real or implicit). */
 bool rt_zone_of_entity(const KlyRuntime *rt, KlyEntity zone_entity, RtWorld **rw, KlyZoneRef *ref);
+
+/* ---- animation (runtime_anim.c) ---- */
+typedef struct RtAnim RtAnim;
+RtAnim *rt_anim_create(KlyRuntime *rt);
+/* Imports the project's animated cooked models and .kanim files. */
+void rt_anim_load_assets(KlyRuntime *rt, RtAnim *a);
+void rt_anim_destroy(KlyRuntime *rt, RtAnim *a);
+/* Presentation: interpolated poses -> skinning instances, appended as draw zones. */
+void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out);
 void rt_physics_ensure(KlyRuntime *rt, RtWorld *rw, KlyIVec3 origin_hint);
 void rt_physics_register_zone(KlyRuntime *rt, RtWorld *rw, KlyEntity zone_entity, KlyIVec3 anchor);
 void rt_assign_worlds(KlyRuntime *rt);

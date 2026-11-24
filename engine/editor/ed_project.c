@@ -4,6 +4,7 @@
  * Recent projects live in <config_dir>/editor.kdl. The layout is stored in
  * <project>/.klyto/editor_layout.kdl: ImGui's ini text and which panels are
  * open, so every project reopens the way it was left. */
+#include "kly/anim.h"
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "ed_types.h"
@@ -42,6 +43,7 @@ void ed_register_types(KlyEcs *ecs) {
         kly_register(ecs, KlyDynamic);
         kly_register(ecs, KlyStaticMesh);
         kly_register(ecs, KlyCamera);
+        kly_anim_register_components(ecs);
     }
     kly_register(ecs, KlyPlayerStart);
     kly_register(ecs, KlyCameraRig);
