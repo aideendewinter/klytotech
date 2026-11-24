@@ -80,6 +80,9 @@ extern KlyTypeId InWorld__kly_type;  /* exclusive */
 extern KlyTypeId InZone__kly_type;   /* exclusive */
 extern KlyTypeId KlyName__kly_type;  /* char *name */
 typedef struct KlyName { char *name; } KlyName;
+/* Zone-local transform (KlyTransform from math.h: pos, rot, scale), relative
+ * to the origin of the entity's zone. New values start at identity. */
+extern KlyTypeId KlyTransform__kly_type;
 
 /* ---- lifecycle ---- */
 

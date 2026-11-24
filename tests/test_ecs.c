@@ -379,3 +379,14 @@ KLY_TEST(ecs_guids) {
     KLY_EXPECT(kly_guid_random() != 0);
     kly_ecs_destroy(ecs);
 }
+
+KLY_TEST(ecs_transform_component_defaults_to_identity) {
+    KlyEcs *ecs = make_ecs(NULL);
+    KlyEntity e = kly_entity_new(ecs);
+    const KlyTransform *t = kly_ensure_id(ecs, e, KLY_ID(KlyTransform));
+    KLY_REQUIRE(t);
+    KLY_EXPECT_NEAR(t->rot.w, 1, 0);
+    KLY_EXPECT_NEAR(t->scale.y, 1, 0);
+    KLY_EXPECT_NEAR(t->pos.x, 0, 0);
+    kly_ecs_destroy(ecs);
+}

@@ -10,6 +10,13 @@ KlyTypeId InWorld__kly_type;
 KlyTypeId InZone__kly_type;
 KlyTypeId KlyName__kly_type;
 KlyTypeId KlyGuid__kly_type;
+KlyTypeId KlyTransform__kly_type;
+
+static void transform_ctor(void *ptr, uint32_t count, const KlyTypeDesc *type) {
+    KLY_UNUSED(type);
+    KlyTransform *t = ptr;
+    for (uint32_t i = 0; i < count; ++i) t[i] = kly_transform_identity();
+}
 
 /* ---- component info ---- */
 
@@ -910,6 +917,15 @@ KlyEcs *kly_ecs_create(const KlyEcsDesc *desc) {
                                            .align = _Alignof(KlyGuid), .fields = guid_fields, .field_count = 1 };
     KlyGuid__kly_type = (KlyTypeId)kly_component_register(
         ecs, &(KlyComponentDesc){ .type = &guid_desc, .on_remove = guid_on_remove });
+    static const KlyFieldDesc xf_fields[] = {
+        { .name = "pos", .type = KLY_TYPE_VEC3, .offset = offsetof(KlyTransform, pos), .units = "m" },
+        { .name = "rot", .type = KLY_TYPE_QUAT, .offset = offsetof(KlyTransform, rot) },
+        { .name = "scale", .type = KLY_TYPE_VEC3, .offset = offsetof(KlyTransform, scale) },
+    };
+    static const KlyTypeDesc xf_desc = { .name = "KlyTransform", .kind = KLY_KIND_STRUCT, .size = sizeof(KlyTransform),
+                                         .align = _Alignof(KlyTransform), .fields = xf_fields, .field_count = 3,
+                                         .hooks = { .ctor = transform_ctor } };
+    KlyTransform__kly_type = (KlyTypeId)kly_component_register(ecs, &(KlyComponentDesc){ .type = &xf_desc });
     ecs->guid_seed = 0x6775696473656564ull;
     return ecs;
 }
