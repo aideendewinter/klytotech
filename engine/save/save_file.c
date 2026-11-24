@@ -305,6 +305,23 @@ static bool load(Loader *L, const uint8_t *data, size_t size) {
     } else if (ok) {
         ok = fail(L, "save file has no state chunk");
     }
+    /* Registered chunks check their payloads too, so a chunk that would fail
+     * to read stops the load here rather than after the commit. */
+    for (uint32_t k = 0; k < s->chunks.len && ok; ++k) {
+        const KlySaveChunkDesc *d = &s->chunks.data[k];
+        if (!d->validate) continue;
+        for (uint32_t i = 0; i < chunks.len && ok; ++i) {
+            if (chunks.data[i].id != d->id) continue;
+            KlyBinReader cr = kly_bin_reader(chunks.data[i].p, chunks.data[i].n);
+            kly_sb_clear(&L->scratch);
+            if (!d->validate(d->user, &cr, &L->scratch)) {
+                snprintf(L->rep->error, sizeof L->rep->error, "chunk '%s' is invalid: %s", d->name,
+                         kly_sb_cstr(&L->scratch));
+                ok = false;
+            }
+            break;
+        }
+    }
     if (!ok) {
         for (uint32_t i = 0; i < rng_states.len; ++i) kly_free(rng_states.data[i].name);
         kly_vec_free(&rng_states);
@@ -399,8 +416,11 @@ static bool load(Loader *L, const uint8_t *data, size_t size) {
         KlyBinReader cr = kly_bin_reader(found->p, found->n);
         kly_sb_clear(&L->scratch);
         if (!d->read(d->user, &cr, &L->scratch)) {
-            snprintf(L->rep->error, sizeof L->rep->error, "chunk '%s' failed to load: %s", d->name,
-                     kly_sb_cstr(&L->scratch));
+            /* Past the commit: only chunks without a validate hook (or with
+             * one that disagrees with read) get here. */
+            snprintf(L->rep->error, sizeof L->rep->error, "chunk '%s' failed to load after the commit: %s",
+                     d->name, kly_sb_cstr(&L->scratch));
+            kly_log_error("save: %s", L->rep->error);
             ok = false;
         } else {
             report_lines(L, kly_sb_cstr(&L->scratch), L->scratch.len);

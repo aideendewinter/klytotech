@@ -706,6 +706,100 @@ KLY_TEST(save_unknown_chunks_survive) {
     kly_ecs_destroy(ecs);
 }
 
+/* A registered chunk whose payload is bad fails the load before anything
+ * changes, through its validate hook. */
+static bool quest_valid_stage(KlyBinReader *r, KlyStrBuf *warnings) {
+    uint64_t stage = kly_bin_read_varu(r);
+    if (r->failed || stage > 100) {
+        kly_sb_append_c(warnings, "quest stage out of range");
+        return false;
+    }
+    return true;
+}
+static bool quest_validate(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
+    KLY_UNUSED(user);
+    return quest_valid_stage(r, warnings);
+}
+static bool quest_read_strict(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
+    KlyBinReader copy = *r;
+    if (!quest_valid_stage(&copy, warnings)) return false;
+    return quest_read(user, r, warnings);
+}
+
+KLY_TEST(save_registered_chunk_validated_before_commit) {
+    KlyEcs *ecs = make_ecs();
+    KlySave *s = make_save(ecs);
+    Quest q = { 500, 0 }; /* a stage this build's reader rejects */
+    KlySaveChunkDesc qd = { KLY_SAVE_FOURCC('Q', 'U', 'S', 'T'), "quests", quest_write, quest_read_strict,
+                            quest_clear, &q, quest_validate };
+    KLY_REQUIRE(kly_save_register_chunk(s, &qd));
+    KlyRng loot = kly_rng_stream("loot.chest");
+    play(ecs, s, &loot);
+    KlyBinWriter w = { 0 };
+    kly_save_write_mem(s, &w);
+    /* Change the world, then try to load the bad file over it. */
+    crate(ecs, crate_guid(ZA, 3))->hp = 2;
+    KlyEntity extra = authored(ecs, by_guid(ecs, ZA), kly_guid_next(ecs), KLY_SAVE_ZONE_LOCAL);
+    kly_set(ecs, extra, Crate, { .hp = 4, .label = "extra" });
+    q.stage = 9;
+    uint64_t h = kly_save_state_hash(s);
+    uint32_t count = kly_entity_count(ecs);
+    KlySaveReport rep = { 0 };
+    KLY_EXPECT(!kly_save_read_mem(s, w.bytes.data, w.bytes.len, &rep));
+    KLY_EXPECT(strstr(rep.error, "quests") != NULL);
+    KLY_EXPECT(strstr(rep.error, "out of range") != NULL);
+    KLY_EXPECT_EQ_U64(kly_save_state_hash(s), h);
+    KLY_EXPECT_EQ_INT(kly_entity_count(ecs), count);
+    KLY_EXPECT(kly_entity_alive(ecs, extra));
+    KLY_EXPECT_EQ_INT(q.stage, 9);
+    KLY_EXPECT_EQ_INT(q.loads, 0);
+    kly_save_report_free(&rep);
+    kly_bin_free(&w);
+    kly_save_destroy(s);
+    kly_ecs_destroy(ecs);
+}
+
+/* Two zone-local entities sharing a GUID (a copy that kept it) used to write
+ * a chunk the reader rejects; the copy now gets its own GUID. */
+KLY_TEST(save_duplicate_guid_in_zone_is_split) {
+    KlyEcs *ecs = make_ecs();
+    KlySave *s = make_save(ecs);
+    KlyEntity za = load_zone(ecs, s, ZA);
+    KlyEntity original = by_guid(ecs, crate_guid(ZA, 1));
+    crate(ecs, crate_guid(ZA, 1))->hp = 50;
+    KlyEntity copy = kly_entity_new(ecs);
+    kly_add_id(ecs, copy, kly_pair(KLY_ID(InZone), za));
+    kly_save_set_profile(ecs, copy, KLY_SAVE_ZONE_LOCAL);
+    kly_set(ecs, copy, Crate, { .hp = 7, .label = "copy" });
+    kly_entity_set_guid(ecs, copy, crate_guid(ZA, 1)); /* the index now names the copy */
+    KlyBinWriter w = { 0 };
+    kly_save_write_mem(s, &w);
+    KLY_EXPECT_EQ_U64(kly_entity_guid(ecs, original), crate_guid(ZA, 1)); /* the save placed it */
+    uint64_t moved = kly_entity_guid(ecs, copy);
+    KLY_EXPECT(moved != 0 && moved != crate_guid(ZA, 1));
+    KLY_EXPECT(by_guid(ecs, crate_guid(ZA, 1)) == original);
+    KLY_EXPECT(by_guid(ecs, moved) == copy);
+    KLY_EXPECT_EQ_INT(info(s, ZA).spawns, 1);
+    KLY_EXPECT_EQ_INT(info(s, ZA).deltas, 1);
+
+    /* The file loads in a fresh session. */
+    KlyEcs *ecs2 = make_ecs();
+    KlySave *s2 = make_save(ecs2);
+    KlySaveReport rep = { 0 };
+    KLY_REQUIRE(kly_save_read_mem(s2, w.bytes.data, w.bytes.len, &rep));
+    load_zone(ecs2, s2, ZA);
+    KLY_REQUIRE(by_guid(ecs2, crate_guid(ZA, 1)) && by_guid(ecs2, moved));
+    KLY_EXPECT_NEAR(crate(ecs2, crate_guid(ZA, 1))->hp, 50, 0);
+    KLY_EXPECT_NEAR(crate(ecs2, moved)->hp, 7, 0);
+    KLY_EXPECT_STR(crate(ecs2, moved)->label, "copy");
+    kly_save_report_free(&rep);
+    kly_bin_free(&w);
+    kly_save_destroy(s2);
+    kly_ecs_destroy(ecs2);
+    kly_save_destroy(s);
+    kly_ecs_destroy(ecs);
+}
+
 KLY_TEST(save_many_entities_scale_linearly) {
     KlyEcs *ecs = make_ecs();
     KlySave *s = make_save(ecs);

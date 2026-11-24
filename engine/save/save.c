@@ -293,6 +293,29 @@ static void emit_payload(KlyBinWriter *w, U64Vec *tombs, StagedVec *recs, const 
 
 /* ---- zone snapshots ---- */
 
+/* Two saved zone-local entities of one zone share a GUID (a copy that kept
+ * its source's GUID): a chunk can hold one record per GUID, so the one the
+ * save placed or saw under that GUID keeps it (else the one the GUID index
+ * names, else the first seen) and the other is given a fresh deterministic
+ * GUID, which makes it a runtime spawn. Returns the entity now holding g. */
+static KlyEntity split_duplicate_guid(KlySave *s, SaveZone *z, uint64_t g, KlyEntity first, KlyEntity second) {
+    uint64_t live = kly_map_get_or(&s->live_guid, g, 0);
+    KlyEntity indexed = kly_entity_by_guid(s->ecs, g);
+    KlyEntity keep = live == first || live == second ? (KlyEntity)live
+                     : indexed == first || indexed == second ? indexed
+                                                             : first;
+    KlyEntity moved = keep == first ? second : first;
+    uint64_t ng = kly_guid_next(s->ecs);
+    kly_log_error("save: entities %u and %u in zone %016llx share GUID %016llx; entity %u now has GUID %016llx",
+                  kly_entity_index(first), kly_entity_index(second), (unsigned long long)z->key,
+                  (unsigned long long)g, kly_entity_index(moved), (unsigned long long)ng);
+    kly_entity_set_guid(s->ecs, moved, ng);
+    kly_entity_set_guid(s->ecs, keep, g); /* re-index: moving the other dropped g from the index */
+    if (live == moved) kly_map_set(&s->live_guid, g, keep);
+    kly_map_set(&s->live_guid, ng, moved);
+    return keep;
+}
+
 void save_zone_snapshot(KlySave *s, SaveZone *z, KlyBinWriter *w, KlySaveZoneInfo *info) {
     KlySaveZoneInfo inf = { .loaded = z->loaded };
     uint32_t start = w->bytes.len;
@@ -313,12 +336,26 @@ void save_zone_snapshot(KlySave *s, SaveZone *z, KlyBinWriter *w, KlySaveZoneInf
     }
     EntityVec ents = { 0 };
     save_gather_zone(s, kly_entity_by_guid(s->ecs, z->key), &ents);
-    KlyMap local = { 0 };
+    KlyMap local = { 0 }, saved = { 0 }; /* guid -> entity; saved: zone-local records only */
     for (uint32_t i = 0; i < ents.len; ++i) {
         KlyEntity e = ents.data[i];
-        uint64_t g = is_saved_local(s, e) ? save_ensure_guid(s, e) : kly_entity_guid(s->ecs, e);
+        bool rec = is_saved_local(s, e);
+        uint64_t g = rec ? save_ensure_guid(s, e) : kly_entity_guid(s->ecs, e);
+        uint64_t other;
+        if (rec && kly_map_get(&saved, g, &other) && other != e) {
+            KlyEntity keep = split_duplicate_guid(s, z, g, (KlyEntity)other, e);
+            KlyEntity moved = keep == e ? (KlyEntity)other : e;
+            uint64_t ng = kly_entity_guid(s->ecs, moved);
+            kly_map_set(&saved, g, keep);
+            kly_map_set(&local, g, keep);
+            kly_map_set(&saved, ng, moved);
+            kly_map_set(&local, ng, moved);
+            continue;
+        }
+        if (rec) kly_map_set(&saved, g, e);
         if (g) kly_map_set(&local, g, e);
     }
+    kly_map_free(&saved);
     SavePayload prior;
     if (!save_payload_parse_zone(z->chunk.data, z->chunk.len, &prior)) memset(&prior, 0, sizeof prior);
     U64Vec tombs = { 0 };
