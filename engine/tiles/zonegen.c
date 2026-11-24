@@ -1,0 +1,168 @@
+/* Zone generator registry: lookup by world key and cell, deterministic inputs. */
+#include "kly/thread.h"
+#include "kly/zonegen.h"
+#include "tiles/tiles_internal.h"
+
+typedef struct GenEntry {
+    KlyZoneGenId id;
+    KlyZoneGenDesc desc;      /* name and world_key owned */
+} GenEntry;
+
+struct KlyZoneGenRegistry {
+    KlyMutex lock;
+    KlyVec(GenEntry) gens;    /* registration order */
+    KlyZoneGenId next_id;
+};
+
+KlyZoneGenRegistry *kly_zone_gen_registry_create(void) {
+    KlyZoneGenRegistry *r = KLY_NEW(KlyZoneGenRegistry);
+    kly_mutex_init(&r->lock);
+    r->next_id = 1;
+    return r;
+}
+
+static void entry_free(GenEntry *e) {
+    kly_free((char *)e->desc.name);
+    kly_free((char *)e->desc.world_key);
+}
+
+void kly_zone_gen_registry_destroy(KlyZoneGenRegistry *r) {
+    if (!r) return;
+    kly_vec_foreach(GenEntry, e, &r->gens) entry_free(e);
+    kly_vec_free(&r->gens);
+    kly_mutex_destroy(&r->lock);
+    kly_free(r);
+}
+
+KlyZoneGenId kly_zone_generator_register(KlyZoneGenRegistry *r, const KlyZoneGenDesc *desc) {
+    if (!desc->generate || !desc->world_key) {
+        kly_log_error("zone generator needs a world key and a generate function");
+        return 0;
+    }
+    if (!desc->whole_world && kly_cell_box_empty(desc->region)) {
+        kly_log_error("zone generator \"%s\": empty region", desc->name ? desc->name : "?");
+        return 0;
+    }
+    GenEntry e;
+    e.desc = *desc;
+    e.desc.name = kly_strdup(desc->name ? desc->name : "");
+    e.desc.world_key = kly_strdup(desc->world_key);
+    kly_mutex_lock(&r->lock);
+    e.id = r->next_id++;
+    kly_vec_push(&r->gens, e);
+    kly_mutex_unlock(&r->lock);
+    return e.id;
+}
+
+bool kly_zone_generator_unregister(KlyZoneGenRegistry *r, KlyZoneGenId id) {
+    bool found = false;
+    kly_mutex_lock(&r->lock);
+    for (uint32_t i = 0; i < r->gens.len; ++i) {
+        if (r->gens.data[i].id != id) continue;
+        entry_free(&r->gens.data[i]);
+        kly_vec_remove_at(&r->gens, i);
+        found = true;
+        break;
+    }
+    kly_mutex_unlock(&r->lock);
+    return found;
+}
+
+static const GenEntry *find_entry(const KlyZoneGenRegistry *r, KlyZoneGenId id) {
+    for (uint32_t i = 0; i < r->gens.len; ++i)
+        if (r->gens.data[i].id == id) return &r->gens.data[i];
+    return NULL;
+}
+
+KlyZoneGenId kly_zone_generator_find(const KlyZoneGenRegistry *r, const char *world_key, int32_t cx, int32_t cy,
+                                     int32_t cz) {
+    KlyZoneGenRegistry *mr = (KlyZoneGenRegistry *)r;
+    kly_mutex_lock(&mr->lock);
+    KlyZoneGenId best = 0;
+    uint64_t best_vol = UINT64_MAX;
+    for (uint32_t i = 0; i < r->gens.len; ++i) {
+        const GenEntry *e = &r->gens.data[i];
+        if (strcmp(e->desc.world_key, world_key) != 0) continue;
+        uint64_t vol = UINT64_MAX;
+        if (!e->desc.whole_world) {
+            if (!kly_cell_box_contains(e->desc.region, cx, cy, cz)) continue;
+            vol = kly_cell_box_volume(e->desc.region);
+        }
+        /* smallest region wins; on a tie the later registration */
+        if (vol <= best_vol) {
+            best_vol = vol;
+            best = e->id;
+        }
+    }
+    kly_mutex_unlock(&mr->lock);
+    return best;
+}
+
+const KlyZoneGenDesc *kly_zone_generator_desc(const KlyZoneGenRegistry *r, KlyZoneGenId id) {
+    const GenEntry *e = find_entry(r, id);
+    return e ? &e->desc : NULL;
+}
+
+static bool run(const KlyZoneGenRegistry *r, const KlyZoneGenRequest *req, KlyZoneSink *out, KlyZoneGenId *used,
+                bool coarse) {
+    KlyZoneGenId id = kly_zone_generator_find(r, req->world_key, req->cell.x, req->cell.y, req->cell.z);
+    if (used) *used = id;
+    if (!id) return false;
+    KlyZoneGenRegistry *mr = (KlyZoneGenRegistry *)r;
+    kly_mutex_lock(&mr->lock);
+    const GenEntry *e = find_entry(r, id);
+    KlyZoneGenDesc d = e->desc; /* copy: the function runs unlocked */
+    kly_mutex_unlock(&mr->lock);
+    KlyZoneGenFn fn = coarse ? d.coarse : d.generate;
+    if (!fn) return false;
+    KlyZoneGenInput in = { 0 };
+    in.world_key = req->world_key;
+    in.world_seed = req->world_seed;
+    in.zone_key = req->zone_key;
+    in.seed = kly_wfc_zone_seed(req->world_seed, req->zone_key);
+    in.cell = req->cell;
+    in.tiles = req->tiles;
+    in.seams = req->seams;
+    in.params = req->params;
+    in.version = d.version;
+    return fn(&in, out, d.user);
+}
+
+bool kly_zone_generate(const KlyZoneGenRegistry *r, const KlyZoneGenRequest *req, KlyZoneSink *out,
+                       KlyZoneGenId *used) {
+    return run(r, req, out, used, false);
+}
+
+bool kly_zone_generate_coarse(const KlyZoneGenRegistry *r, const KlyZoneGenRequest *req, KlyZoneSink *out,
+                              KlyZoneGenId *used) {
+    return run(r, req, out, used, true);
+}
+
+/* ---- sink ---- */
+
+void kly_zone_sink_init(KlyZoneSink *s, KlyTileGrid *tiles) {
+    memset(s, 0, sizeof *s);
+    s->tiles = tiles;
+}
+
+void kly_zone_sink_free(KlyZoneSink *s) {
+    kly_vec_foreach(KlyZoneSpawn, sp, &s->spawns) kly_free((char *)sp->type);
+    kly_vec_free(&s->spawns);
+    kly_free(s->coarse);
+    memset(s, 0, sizeof *s);
+}
+
+void kly_zone_sink_spawn(KlyZoneSink *s, const KlyZoneSpawn *sp) {
+    KlyZoneSpawn c = *sp;
+    c.type = kly_strdup(sp->type ? sp->type : "");
+    kly_vec_push(&s->spawns, c);
+}
+
+uint8_t *kly_zone_sink_coarse(KlyZoneSink *s, int32_t sx, int32_t sy, int32_t sz) {
+    kly_free(s->coarse);
+    s->coarse_size[0] = sx;
+    s->coarse_size[1] = sy;
+    s->coarse_size[2] = sz;
+    s->coarse = (uint8_t *)kly_calloc((size_t)sx * (size_t)sy * (size_t)sz, 1);
+    return s->coarse;
+}
