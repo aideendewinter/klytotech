@@ -464,16 +464,16 @@ static void feed_stream_views(KlyRuntime *rt) {
 
 #define RT_JUMP_SPEED 5.0f
 
-/* Rotation of the camera of the view following the player with this GUID
- * (any view whose focus it is, else view 0), as kly_runtime_camera sees it. */
+/* Rotation of the camera entity of the view showing the player: view 0
+ * when it follows a camera by name. A view that follows the player itself
+ * has no camera of its own (its eye turns with the player, which games
+ * often turn towards its motion), so input stays on the zone's axes. */
 static bool player_camera_rot(const KlyRuntime *rt, uint64_t guid, KlyQuat *out) {
-    const RtView *v = NULL;
-    for (uint32_t i = 0; i < KLY_RUNTIME_MAX_VIEWS && !v; ++i)
-        if (rt->views[i].used && guid && rt->views[i].focus_guid == guid) v = &rt->views[i];
-    if (!v && rt->views[0].used) v = &rt->views[0];
-    if (!v) return false;
-    uint64_t g = v->focus_guid ? v->focus_guid : v->camera_guid;
-    const KlyTransform *t = g ? kly_get(rt->ecs, kly_entity_by_guid(rt->ecs, g), KlyTransform) : NULL;
+    for (uint32_t i = 0; i < KLY_RUNTIME_MAX_VIEWS; ++i)
+        if (rt->views[i].used && guid && rt->views[i].focus_guid == guid) return false;
+    const RtView *v = &rt->views[0];
+    if (!v->used || v->focus_guid || !v->camera_guid) return false;
+    const KlyTransform *t = kly_get(rt->ecs, kly_entity_by_guid(rt->ecs, v->camera_guid), KlyTransform);
     if (!t) return false;
     *out = kly_quat_norm(t->rot);
     return true;

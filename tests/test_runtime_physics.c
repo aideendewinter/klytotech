@@ -318,9 +318,10 @@ KLY_TEST(runtime_heightfield_and_compound_colliders_from_meshes) {
     kly_runtime_destroy(rt);
 }
 
-/* The built-in player moves relative to its view's camera yaw: turned a
- * quarter left, forward is -X; pitch doesn't tilt the motion; zone_axes
- * keeps the zone's axes; a view following a camera entity uses its yaw. */
+/* The built-in player moves relative to the yaw of the camera view 0
+ * follows: pitch doesn't tilt the motion, zone_axes keeps the zone's axes,
+ * and with the view on the player itself (its eye turns with it) input
+ * stays on the zone's axes. */
 KLY_TEST(runtime_player_input_is_camera_relative) {
     char root[512];
     KlyRuntime *rt = example_runtime("cam-rel", root, sizeof root);
@@ -330,38 +331,36 @@ KLY_TEST(runtime_player_input_is_camera_relative) {
                                                                  .no_body = true });
     KLY_REQUIRE(p);
     kly_runtime_settle(rt, 0);
-    KlyQuat yaw = kly_quat_axis_angle(kly_v3(0, 1, 0), KLY_PI * 0.5f);
-    kly_get_mut(ecs, p, KlyTransform)->rot = yaw;
+    /* view on the player: turning it doesn't turn the input */
+    kly_get_mut(ecs, p, KlyTransform)->rot = kly_quat_axis_angle(kly_v3(0, 1, 0), KLY_PI * 0.5f);
     KlyVec3 a = ptr(rt, p)->pos;
     hold(rt, KLY_KEY_W, 30);
     KlyVec3 b = ptr(rt, p)->pos;
-    KLY_EXPECT(b.x < a.x - 1.0f);
-    KLY_EXPECT_NEAR(b.z, a.z, 1e-3);
-    /* looking 60 degrees down: still level */
-    kly_get_mut(ecs, p, KlyTransform)->rot = kly_quat_mul(yaw, kly_quat_axis_angle(kly_v3(1, 0, 0), -KLY_PI / 3));
-    hold(rt, KLY_KEY_D, 30); /* right of a camera facing -X is -Z */
-    KlyVec3 c = ptr(rt, p)->pos;
-    KLY_EXPECT(c.z < b.z - 1.0f);
-    KLY_EXPECT_NEAR(c.y, b.y, 1e-3);
-    KLY_EXPECT_NEAR(c.x, b.x, 1e-3);
-    /* zone axes on request */
-    kly_get_mut(ecs, p, KlyPlayer)->zone_axes = true;
-    hold(rt, KLY_KEY_W, 30);
-    KlyVec3 d = ptr(rt, p)->pos;
-    KLY_EXPECT(d.z < c.z - 1.0f);
-    KLY_EXPECT_NEAR(d.x, c.x, 1e-3);
-    kly_get_mut(ecs, p, KlyPlayer)->zone_axes = false;
-    /* a view on a camera entity: the camera's yaw (facing +Z) */
+    KLY_EXPECT(b.z < a.z - 1.0f);
+    KLY_EXPECT_NEAR(b.x, a.x, 1e-3);
+    /* a camera turned a quarter left, looking 60 degrees down: forward is -X */
     KlyEntity cam = kly_entity_new(ecs);
     kly_entity_set_guid(ecs, cam, 0xca3e7a);
     kly_entity_set_name(ecs, cam, "cam");
-    kly_ensure(ecs, cam, KlyTransform)->rot = kly_quat_axis_angle(kly_v3(0, 1, 0), KLY_PI);
+    KlyQuat yaw = kly_quat_axis_angle(kly_v3(0, 1, 0), KLY_PI * 0.5f);
+    kly_ensure(ecs, cam, KlyTransform)->rot = kly_quat_mul(yaw, kly_quat_axis_angle(kly_v3(1, 0, 0), -KLY_PI / 3));
     kly_add_id(ecs, cam, kly_pair(KLY_ID(InZone), kly_target(ecs, p, KLY_ID(InZone), 0)));
     kly_runtime_view_follow_camera(rt, 0, "cam");
     kly_runtime_run_ticks(rt, 1);
     hold(rt, KLY_KEY_W, 30);
+    KlyVec3 c = ptr(rt, p)->pos;
+    KLY_EXPECT(c.x < b.x - 1.0f);
+    KLY_EXPECT_NEAR(c.z, b.z, 1e-3);
+    KLY_EXPECT_NEAR(c.y, b.y, 1e-3);
+    hold(rt, KLY_KEY_D, 30); /* right of a camera facing -X is -Z */
+    KlyVec3 d = ptr(rt, p)->pos;
+    KLY_EXPECT(d.z < c.z - 1.0f);
+    KLY_EXPECT_NEAR(d.x, c.x, 1e-3);
+    /* zone axes on request */
+    kly_get_mut(ecs, p, KlyPlayer)->zone_axes = true;
+    hold(rt, KLY_KEY_W, 30);
     KlyVec3 e = ptr(rt, p)->pos;
-    KLY_EXPECT(e.z > d.z + 1.0f);
+    KLY_EXPECT(e.z < d.z - 1.0f);
     KLY_EXPECT_NEAR(e.x, d.x, 1e-3);
     kly_runtime_destroy(rt);
 }
