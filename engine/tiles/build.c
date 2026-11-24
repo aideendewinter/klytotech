@@ -1583,7 +1583,12 @@ static bool read_voxel_row(const KlyKdlNode *row, IntentEntryVec *out, KlyTilese
         tiles_error(err, row->line, "expected 'row x=.. y=.. z=..'");
         return false;
     }
-    int32_t x = (int32_t)px->i;
+    if (px->i < INT32_MIN || px->i > INT32_MAX || py->i < INT32_MIN || py->i > INT32_MAX || pz->i < INT32_MIN ||
+        pz->i > INT32_MAX) {
+        tiles_error(err, row->line, "row position out of range");
+        return false;
+    }
+    int64_t x = px->i; /* 64-bit: a row may end at INT32_MAX */
     for (const KlyKdlEntry *en = row->entries; en; en = en->next) {
         if (en->key) continue;
         long long val = -1, rep = 1;
@@ -1593,12 +1598,12 @@ static bool read_voxel_row(const KlyKdlNode *row, IntentEntryVec *out, KlyTilese
             char tail;
             if (sscanf(en->value.s, "%lld*%lld%c", &val, &rep, &tail) != 2) val = -1;
         }
-        if (val < 0 || val > 255 || rep < 1 || rep > (1 << 24)) {
+        if (val < 0 || val > 255 || rep < 1 || rep > (1 << 24) || x + rep - 1 > INT32_MAX) {
             tiles_error(err, row->line, "bad voxel value");
             return false;
         }
         for (long long k = 0; k < rep; ++k, ++x)
-            if (val) kly_vec_push(out, ((IntentEntry){ x, (int32_t)py->i, (int32_t)pz->i, (uint64_t)val }));
+            if (val) kly_vec_push(out, ((IntentEntry){ (int32_t)x, (int32_t)py->i, (int32_t)pz->i, (uint64_t)val }));
     }
     return true;
 }
@@ -1689,10 +1694,17 @@ static void bin_box(KlyBinWriter *w, KlyCellBox box) {
     for (int k = 0; k < 3; ++k) kly_bin_vari(w, box.max[k]);
 }
 
+/* Coordinates outside int32 mark the reader failed. */
+static int32_t bin_read_coord(KlyBinReader *r) {
+    int64_t v = kly_bin_read_vari(r);
+    if (v < INT32_MIN || v > INT32_MAX) r->failed = true;
+    return r->failed ? 0 : (int32_t)v;
+}
+
 static KlyCellBox bin_read_box(KlyBinReader *r) {
     KlyCellBox box;
-    for (int k = 0; k < 3; ++k) box.min[k] = (int32_t)kly_bin_read_vari(r);
-    for (int k = 0; k < 3; ++k) box.max[k] = (int32_t)kly_bin_read_vari(r);
+    for (int k = 0; k < 3; ++k) box.min[k] = bin_read_coord(r);
+    for (int k = 0; k < 3; ++k) box.max[k] = bin_read_coord(r);
     return box;
 }
 
@@ -1777,9 +1789,9 @@ static uint64_t bin_count(KlyBinReader *r) {
 
 static IntentEntry bin_read_cell(KlyBinReader *r, uint64_t v) {
     IntentEntry e;
-    e.x = (int32_t)kly_bin_read_vari(r);
-    e.y = (int32_t)kly_bin_read_vari(r);
-    e.z = (int32_t)kly_bin_read_vari(r);
+    e.x = bin_read_coord(r);
+    e.y = bin_read_coord(r);
+    e.z = bin_read_coord(r);
     e.v = v;
     return e;
 }
@@ -1814,9 +1826,11 @@ static bool stage_read_bin(const KlyTileBuild *b, KlyBinReader *r, IntentStage *
     for (uint64_t i = 0; i < rows && !r->failed; ++i) {
         IntentEntry e = bin_read_cell(r, 0);
         uint64_t len = bin_count(r);
-        for (uint64_t k = 0; k < len && !r->failed; ++k, ++e.x) {
+        if (len && (int64_t)e.x + (int64_t)len - 1 > INT32_MAX) r->failed = true;
+        for (uint64_t k = 0; k < len && !r->failed; ++k) {
             e.v = kly_bin_read_u8(r);
             if (e.v) kly_vec_push(&st->voxels, e);
+            if (k + 1 < len) e.x++;
         }
     }
     for (int src = 0; src < KLY_INTENT_SRC_COUNT; ++src) {

@@ -1517,6 +1517,43 @@ KLY_TEST(build_section_intent_restores_rooms_and_doors) {
     kly_tileset_free(&ts);
 }
 
+/* Voxel rows run from their start x: a row ending past INT32_MAX (or
+ * starting outside int32) is corrupt and must not wrap. */
+KLY_TEST(build_section_intent_rows_outside_int32_are_rejected) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    static const char *bad[] = {
+        "tiles {\n intent {\n  voxels {\n   row x=2147483647 y=0 z=0 \"1*2\"\n  }\n }\n}\n",
+        "tiles {\n intent {\n  voxels {\n   row x=2147483646 y=0 z=0 1 0 1\n  }\n }\n}\n",
+        "tiles {\n intent {\n  voxels {\n   row x=0 y=4294967296 z=0 1\n  }\n }\n}\n",
+    };
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(bad); ++i) {
+        KlyKdlDoc doc;
+        kly_kdl_init(&doc);
+        KLY_REQUIRE(kly_kdl_parse(&doc, kly_str(bad[i])));
+        KlyTileGrid *g = kly_tile_grid_create();
+        KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 1 });
+        KlyTilesetError err;
+        KLY_EXPECT(!kly_tile_build_section_read_kdl(b, kly_kdl_child(&doc.root, "tiles"), &err));
+        kly_tile_build_destroy(b);
+        kly_tile_grid_destroy(g);
+        kly_kdl_free(&doc);
+    }
+    /* the last cells of the range are fine */
+    KlyKdlDoc ok;
+    kly_kdl_init(&ok);
+    KLY_REQUIRE(kly_kdl_parse(&ok, kly_str("tiles {\n intent {\n  voxels {\n   row x=2147483646 y=0 z=0 \"1*2\"\n  }\n }\n}\n")));
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 1 });
+    KlyTilesetError err;
+    KLY_EXPECT(kly_tile_build_section_read_kdl(b, kly_kdl_child(&ok.root, "tiles"), &err));
+    KLY_EXPECT_EQ_INT(kly_tile_build_voxel(b, INT32_MAX, 0, 0), 1);
+    kly_tile_build_destroy(b);
+    kly_tile_grid_destroy(g);
+    kly_kdl_free(&ok);
+    kly_tileset_free(&ts);
+}
+
 static void paint_setup(const KlyTileset *ts, KlyTileBuild *b) {
     kly_tile_paint(b, kly_cell_box(0, 0, 0, 9, 1, 9), 1, NULL);
     kly_tile_paint(b, kly_cell_box(2, 0, 2, 5, 1, 4), 2, NULL);

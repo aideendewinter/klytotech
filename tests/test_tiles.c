@@ -536,6 +536,65 @@ KLY_TEST(tiles_section_binary_round_trip) {
     kly_tileset_free(&ts);
 }
 
+/* Rows are read cell by cell from their start x: a row that runs past the
+ * int32 range (or starts outside it) is corrupt, not a reason to wrap. */
+KLY_TEST(tiles_section_rows_outside_int32_are_rejected) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    static const char *bad[] = {
+        "tiles {\n layer \"structure\" {\n  row x=2147483647 y=0 z=0 \"wall*2\"\n }\n}\n",
+        "tiles {\n layer \"structure\" {\n  row x=2147483646 y=0 z=0 \"wall\" \"-*2\" \"wall\"\n }\n}\n",
+        "tiles {\n layer \"structure\" {\n  row x=4294967296 y=0 z=0 \"wall\"\n }\n}\n",
+        "tiles {\n layer \"structure\" {\n  row x=0 y=-2147483649 z=0 \"wall\"\n }\n}\n",
+    };
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(bad); ++i) {
+        KlyKdlDoc doc;
+        kly_kdl_init(&doc);
+        KLY_REQUIRE(kly_kdl_parse(&doc, kly_str(bad[i])));
+        KlyTileGrid *g = kly_tile_grid_create();
+        KlyTilesetError err;
+        KLY_EXPECT(!kly_tile_section_read_kdl(g, &ts, kly_kdl_child(&doc.root, "tiles"), &err));
+        kly_tile_grid_destroy(g);
+        kly_kdl_free(&doc);
+    }
+    /* The last cell of the range is fine. */
+    KlyKdlDoc ok;
+    kly_kdl_init(&ok);
+    KLY_REQUIRE(kly_kdl_parse(&ok, kly_str("tiles {\n layer \"structure\" {\n  row x=2147483646 y=0 z=0 \"wall*2\"\n }\n}\n")));
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTilesetError err;
+    KLY_EXPECT(kly_tile_section_read_kdl(g, &ts, kly_kdl_child(&ok.root, "tiles"), &err));
+    KLY_EXPECT_EQ_U64(kly_tile_grid_count(g), 2);
+    kly_tile_grid_destroy(g);
+    kly_kdl_free(&ok);
+    /* binary: start x near the top of the range, a run that passes it */
+    const int64_t starts[] = { INT32_MAX, (int64_t)INT32_MAX + 1, (int64_t)INT32_MIN - 1 };
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(starts); ++i) {
+        KlyBinWriter w = { 0 };
+        kly_bin_u32(&w, 0x534c544bu);
+        kly_bin_varu(&w, 3);
+        kly_bin_varu(&w, 1);
+        kly_bin_str(&w, "wall");
+        kly_bin_varu(&w, 1);  /* rows */
+        kly_bin_u8(&w, 0);    /* structure */
+        kly_bin_vari(&w, starts[i]);
+        kly_bin_vari(&w, 0);
+        kly_bin_vari(&w, 0);
+        kly_bin_varu(&w, 3);  /* len */
+        for (int k = 0; k < 3; ++k) {
+            kly_bin_varu(&w, 1);
+            kly_bin_u8(&w, 0);
+        }
+        kly_bin_varu(&w, 0);  /* no intent */
+        KlyTileGrid *t = kly_tile_grid_create();
+        KlyBinReader r = kly_bin_reader(w.bytes.data, w.bytes.len);
+        KLY_EXPECT(!kly_tile_section_read_bin(t, &ts, &r, &err));
+        kly_tile_grid_destroy(t);
+        kly_bin_free(&w);
+    }
+    kly_tileset_free(&ts);
+}
+
 /* ---- authoring states ---- */
 
 KLY_TEST(tiles_cell_state_encoding) {
