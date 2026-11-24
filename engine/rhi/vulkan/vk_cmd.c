@@ -554,6 +554,8 @@ bool kly_cmd_upload_texture_region(KlyCmd *cmd, KlyTexture dst, uint32_t mip, ui
                                    const void *data, uint64_t row_bytes) {
     VkTextureRes *t = vk_texture(cmd->rhi, dst);
     if (!t || !rect.width || !rect.height || rect.x < 0 || rect.y < 0) return false;
+    if (t->desc.type == KLY_TEXTURE_3D || mip >= KLY_MAX(t->desc.mip_levels, 1u) || layer >= KLY_MAX(t->desc.depth_or_layers, 1u))
+        return false; /* 2D (array) textures only */
     KlyFormatInfo fi = kly_format_info(t->desc.format);
     if (fi.compressed) return false; /* whole blocks only: use kly_cmd_upload_texture */
     uint32_t mw = KLY_MAX(t->desc.width >> mip, 1u), mh = KLY_MAX(t->desc.height >> mip, 1u);

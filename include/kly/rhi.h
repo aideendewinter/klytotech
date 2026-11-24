@@ -559,7 +559,7 @@ bool kly_cmd_upload_buffer(KlyCmd *cmd, KlyBuffer dst, uint64_t dst_offset, cons
                            uint64_t size);
 bool kly_cmd_upload_texture(KlyCmd *cmd, KlyTexture dst, uint32_t mip, uint32_t layer,
                             const void *data, uint64_t size);
-/* A rectangle of one mip level of one layer (uncompressed formats), rows
+/* A rectangle of one mip level of one layer (uncompressed 2D formats), rows
  * `row_bytes` apart in `data`; the rest of the texture keeps its contents.
  * Texture must be in TRANSFER_WRITE. */
 bool kly_cmd_upload_texture_region(KlyCmd *cmd, KlyTexture dst, uint32_t mip, uint32_t layer, KlyRect rect,
