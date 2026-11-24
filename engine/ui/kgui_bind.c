@@ -293,7 +293,7 @@ uint64_t gui_bindings_hash(const KlyGuiCtx *ctx, KlyEntity node, uint64_t h) {
 static KlyEntity entity_by_name(KlyGuiCtx *ctx, const char *name) {
     /* Lowest entity index wins, so duplicates resolve the same way every run. */
     KlyEntity best = KLY_ENTITY_NULL;
-    for (KlyIter it = kly_query_iter(ctx->ecs, ctx->name_query); kly_query_next(&it);) {
+    for (KlyIter it = kly_query_iter(ctx->data_ecs, ctx->name_query); kly_query_next(&it);) {
         const KlyName *nm = kly_field(&it, KlyName, 0);
         for (uint32_t r = 0; r < it.count; ++r)
             if (nm[r].name && strcmp(nm[r].name, name) == 0 &&
@@ -305,11 +305,11 @@ static KlyEntity entity_by_name(KlyGuiCtx *ctx, const char *name) {
 
 static bool resolve(KlyGuiCtx *ctx, Binding *b) {
     b->resolved = false;
-    if (!b->target || !kly_entity_alive(ctx->ecs, b->target)) b->target = entity_by_name(ctx, b->entity_name);
+    if (!b->target || !kly_entity_alive(ctx->data_ecs, b->target)) b->target = entity_by_name(ctx, b->entity_name);
     if (!b->target) return false;
-    KlyId comp = kly_component_lookup(ctx->ecs, b->component);
+    KlyId comp = kly_component_lookup(ctx->data_ecs, b->component);
     if (!comp) return false;
-    const KlyTypeDesc *d = kly_component_type(ctx->ecs, comp);
+    const KlyTypeDesc *d = kly_component_type(ctx->data_ecs, comp);
     if (!d) return false;
     uint32_t offset = 0;
     KlyTypeId type = d->id;
@@ -322,7 +322,7 @@ static bool resolve(KlyGuiCtx *ctx, Binding *b) {
             if (strlen(f) != 1 || !strchr(names, f[0]) || (uint32_t)(strchr(names, f[0]) - names) >= lanes) return false;
             offset += 4 * (uint32_t)(strchr(names, f[0]) - names);
             type = KLY_TYPE_F32;
-            cur = kly_types_get(ctx->types, type);
+            cur = kly_types_get(ctx->data_types, type);
             continue;
         }
         if (!cur || cur->kind != KLY_KIND_STRUCT) return false;
@@ -374,10 +374,10 @@ void gui_bindings_update(KlyGuiCtx *ctx) {
             continue;
         }
         /* Re-resolve after hot reload (new descriptor) or when the target died. */
-        bool stale = !b->resolved || !kly_entity_alive(ctx->ecs, b->target) ||
-                     kly_component_type(ctx->ecs, b->comp) != b->comp_type;
+        bool stale = !b->resolved || !kly_entity_alive(ctx->data_ecs, b->target) ||
+                     kly_component_type(ctx->data_ecs, b->comp) != b->comp_type;
         if (stale && !resolve(ctx, b)) continue;
-        const unsigned char *base = kly_get_id(ctx->ecs, b->target, b->comp);
+        const unsigned char *base = kly_get_id(ctx->data_ecs, b->target, b->comp);
         if (!base) {
             b->resolved = false;
             continue;
@@ -401,7 +401,7 @@ void gui_bindings_update(KlyGuiCtx *ctx) {
             num = (double)v;
             h = (uint64_t)v;
         } else {
-            h = kly_value_hash(ctx->types, b->field_type, p, 0);
+            h = kly_value_hash(ctx->data_types, b->field_type, p, 0);
             str = "";
         }
         if (b->has_last && h == b->last_hash) continue; /* unchanged: touch nothing */

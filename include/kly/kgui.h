@@ -338,6 +338,10 @@ const KlyGuiFontBackend *kly_gui_builtin_font(void);
 typedef struct KlyGuiDesc {
     KlyEcs *ecs;
     const KlyGuiFontBackend *fonts; /* NULL = built-in fixed-metrics font */
+    /* The ECS data bindings read (entity names, components, fields); NULL =
+     * ecs. A game keeps its UI nodes in an ECS of their own, so they never
+     * touch simulation state, and binds to the simulation's. */
+    KlyEcs *data_ecs;
 } KlyGuiDesc;
 
 typedef struct KlyGuiInsets {
