@@ -533,7 +533,10 @@ static int cmp_target_use(const void *a, const void *b) {
 
 void ecs_delete_now(KlyEcs *ecs, KlyEntity e) {
     Record *r = ecs_record(ecs, e);
-    if (!r) return;
+    /* A cascade that comes back to an entity being deleted (a ChildOf cycle)
+     * stops there: the outer call finishes the job. */
+    if (!r || r->deleting) return;
+    r->deleting = true;
     uint32_t idx = kly_entity_index(e);
     if (r->is_target) {
         TargetUseVec uses = { 0 };
@@ -560,6 +563,7 @@ void ecs_delete_now(KlyEcs *ecs, KlyEntity e) {
     table_remove_row(ecs, t, r->row);
     r->alive = false;
     r->is_target = false;
+    r->deleting = false;
     r->generation++;
     if (r->generation == 0) r->generation = 1;
     ecs->alive_count--;

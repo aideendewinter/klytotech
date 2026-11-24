@@ -41,6 +41,7 @@ typedef struct Record {
     uint32_t generation;
     bool alive;
     bool is_target;          /* used as a pair target at some point */
+    bool deleting;           /* ecs_delete_now in progress (cycle guard) */
 } Record;
 
 typedef struct Sparse {

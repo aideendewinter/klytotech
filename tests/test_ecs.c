@@ -464,3 +464,33 @@ KLY_TEST(ecs_hot_reload_sparse_tag_gains_and_loses_fields) {
     KLY_EXPECT_EQ_INT(kly_sparse_count(ecs, KLY_ID(Selected)), 2 * N);
     kly_ecs_destroy(ecs);
 }
+
+/* ChildOf cycles (including an entity parented to itself) are a content
+ * error, but deleting such an entity must terminate. */
+KLY_TEST(ecs_cascade_delete_terminates_on_cycles) {
+    KlyEcs *ecs = make_ecs(NULL);
+    KlyEntity self = kly_entity_new(ecs);
+    kly_add_id(ecs, self, kly_pair(KLY_ID(ChildOf), self));
+    kly_entity_delete(ecs, self);
+    KLY_EXPECT(!kly_entity_alive(ecs, self));
+
+    KlyEntity a = kly_entity_new(ecs), b = kly_entity_new(ecs), c = kly_entity_new(ecs);
+    kly_add_id(ecs, b, kly_pair(KLY_ID(ChildOf), a));
+    kly_add_id(ecs, c, kly_pair(KLY_ID(ChildOf), b));
+    kly_add_id(ecs, a, kly_pair(KLY_ID(ChildOf), c));
+    KlyEntity bystander = kly_entity_new(ecs);
+    kly_set(ecs, bystander, Pos, { 1, 2 });
+    kly_entity_delete(ecs, b);
+    KLY_EXPECT(!kly_entity_alive(ecs, a));
+    KLY_EXPECT(!kly_entity_alive(ecs, b));
+    KLY_EXPECT(!kly_entity_alive(ecs, c));
+    KLY_EXPECT(kly_entity_alive(ecs, bystander));
+    KLY_EXPECT_EQ_INT(kly_entity_count(ecs), 1);
+    /* Each freed index is handed out once. */
+    KlyEntity n[4];
+    for (int i = 0; i < 4; ++i) n[i] = kly_entity_new(ecs);
+    for (int i = 0; i < 4; ++i)
+        for (int j = i + 1; j < 4; ++j) KLY_EXPECT(kly_entity_index(n[i]) != kly_entity_index(n[j]));
+    KLY_EXPECT_EQ_INT(kly_entity_count(ecs), 5);
+    kly_ecs_destroy(ecs);
+}
