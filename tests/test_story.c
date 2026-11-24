@@ -339,7 +339,7 @@ KLY_TEST(story_jac_first_session_end_to_end) {
         if (res.diverged)
             fprintf(stderr, "    replay (%u workers) diverged at %llu: %s of %016llx\n", workers[i],
                     (unsigned long long)res.tick, res.component, (unsigned long long)res.guid);
-        KLY_EXPECT_EQ_U64(res.verified, ticks - 0 - (ticks - res.ticks));
+        KLY_EXPECT_EQ_U64(res.verified, res.ticks); /* every recorded tick was compared */
         KLY_EXPECT(res.verified > 800);
         kly_runtime_destroy(r);
     }
@@ -399,10 +399,11 @@ KLY_TEST(story_module_builds_loads_and_hot_reloads_from_the_project) {
     kly_sb_append_c(&edited, text);
     kly_sb_append_c(&edited, "\n/* edited */\n");
     kly_free(text);
-    uint64_t start = kly_time_ns();
-    while (kly_fs_mtime(src) <= kly_fs_mtime(src) && kly_time_ns() - start < 20ull * 1000 * 1000) {
+    uint64_t before = kly_fs_mtime(src), start = kly_time_ns();
+    while (kly_time_ns() - start < 20ull * 1000 * 1000) { /* a newer modification time than the build saw */
     }
     KLY_REQUIRE(kly_fs_write(src, edited.data, edited.len));
+    KLY_EXPECT(kly_fs_mtime(src) != before);
     kly_sb_free(&edited);
     uint32_t reloaded = 0;
     start = kly_time_ns();
