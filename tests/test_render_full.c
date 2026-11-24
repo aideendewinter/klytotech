@@ -827,3 +827,109 @@ KLY_TEST(render_assets_cooked_model_with_texture) {
     kly_scene_assets_destroy(lib);
     kly_assets_close(db);
 }
+
+/* The selection outline: an edge in the outline colour around the selected
+ * zone's silhouette (dimmer where hidden), a faint tint inside. */
+KLY_TEST(render_outline_marks_the_selection) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 96, H = 96 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    TestMesh box = make_box(kly_v3(1, 1, 1), 0);
+    KlyCookMesh cm = { 1, mesh_view(&box) };
+    KlyCookInstance ci = { 0, at(0, 0, -6), 1 };
+    KlyMaterialDesc grey = { .base_color = { 0.5f, 0.5f, 0.5f, 1 }, .base_color_texture = KLY_BINDLESS_NONE };
+    KlyZoneBatch b;
+    KLY_REQUIRE(kly_zone_cook(&(KlyZoneCookDesc){ .meshes = &cm, .mesh_count = 1, .instances = &ci, .instance_count = 1,
+                                                  .materials = &grey, .material_count = 1 }, &b));
+    KlyRenderZone *z = kly_renderer_zone_create(r, &b, &grey, 1);
+    KlyViewZone vz = { z, kly_v3(0, 0, 0) };
+    KlyRenderView v = basic_view(W, H, &vz, 1);
+    v.path = KLY_RENDER_PATH_FULL; /* as the editor draws it */
+    v.flags = KLY_VIEW_NO_SKY;
+    KlyBuffer px = host_buffer(rhi, W * H * 4);
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    KlyViewHistory *hist = kly_view_history_create(r); /* jittered and two-phase culled, as in the editor */
+    v.history = hist;
+    v.cull_flags |= KLY_CULL_HIZ;
+    v.sun_color = kly_v3(1.9f, 1.8f, 1.65f);
+    v.proj = kly_mat4_perspective(60 * KLY_DEG2RAD, (float)W / H, 0.1f, 4000.0f);
+    for (int f = 0; f < 3; f++) { /* two-phase culling from the second frame on */
+        kly_rhi_frame_begin(rhi);
+        kly_rg_reset(g);
+        KlyViewOutputs vo = kly_render_add_view(g, r, &v, "main");
+        kly_render_add_outline(g, r, &v, vo.color, vo.depth, kly_v4(1, 0.5f, 0, 1));
+        readback_tex(g, vo.color, px);
+        run_graph(rhi, g);
+    }
+    kly_view_history_destroy(r, hist);
+    const Rgba8 *img = kly_rhi_buffer_map(rhi, px);
+    shot("outline", img, W, H);
+    uint32_t edge = 0;
+    for (int i = 0; i < W * H; i++) edge += img[i].r > 240 && img[i].g > 100 && img[i].g < 160 && img[i].b < 30;
+    KLY_EXPECT(edge > 40);
+    Rgba8 centre = img[(H / 2) * W + W / 2];
+    KLY_EXPECT(centre.r > centre.b + 10); /* tinted towards the outline colour */
+    KLY_EXPECT(img[0].r == 0 && img[0].g == 0);
+    kly_rg_destroy(g);
+    kly_rhi_buffer_destroy(rhi, px);
+    kly_renderer_zone_destroy(r, z);
+    kly_zone_batch_free(&b);
+    mesh_free(&box);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}
+
+/* Zones of different sizes culled together: each keeps its own command
+ * and count ranges. */
+KLY_TEST(render_mixed_zones_cull_independently) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 96, H = 96, N = 600 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    TestMesh box = make_box(kly_v3(0.5f, 0.5f, 0.5f), 0);
+    KlyCookMesh cm = { 1, mesh_view(&box) };
+    KlyMaterialDesc red = { .base_color = { 1, 0, 0, 1 }, .base_color_texture = KLY_BINDLESS_NONE };
+    KlyMaterialDesc green = { .base_color = { 0, 1, 0, 1 }, .base_color_texture = KLY_BINDLESS_NONE };
+    KlyCookInstance one = { 0, at(0, 0, -4), 1 };
+    KlyCookInstance *many = KLY_NEW_ARRAY(KlyCookInstance, N);
+    for (int i = 0; i < N; i++)
+        many[i] = (KlyCookInstance){ 0, kly_mat4_trs(kly_v3(-30.0f + (float)(i % 30) * 2.0f, -4, -10.0f - (float)(i / 30) * 2.0f),
+                                                    kly_quat_identity(), kly_v3(1, 0.2f, 1)), (uint64_t)i + 2 };
+    KlyZoneBatch a, b;
+    KLY_REQUIRE(kly_zone_cook(&(KlyZoneCookDesc){ .meshes = &cm, .mesh_count = 1, .instances = &one, .instance_count = 1,
+                                                  .materials = &red, .material_count = 1 }, &a));
+    KLY_REQUIRE(kly_zone_cook(&(KlyZoneCookDesc){ .meshes = &cm, .mesh_count = 1, .instances = many, .instance_count = N,
+                                                  .materials = &green, .material_count = 1 }, &b));
+    KlyRenderZone *za = kly_renderer_zone_create(r, &a, &red, 1), *zb = kly_renderer_zone_create(r, &b, &green, 1);
+    KlyViewZone vz[2] = { { za, kly_v3(0, 0, 0) }, { zb, kly_v3(0, 0, 0) } };
+    KlyBuffer px[2] = { host_buffer(rhi, W * H * 4), host_buffer(rhi, W * H * 4) };
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    kly_rhi_frame_begin(rhi);
+    for (int i = 0; i < 2; i++) {
+        KlyRenderView v = basic_view(W, H, vz, 2);
+        v.path = KLY_RENDER_PATH_FULL; /* with shadow cascades culling the same zones */
+        v.sun_color = kly_v3(1, 1, 1);
+        v.sun_direction = kly_v3_norm(kly_v3(0.3f, 1, 0.2f));
+        if (!i) v.cull_flags = 0;
+        readback_tex(g, kly_render_add_view(g, r, &v, i ? "culled" : "all").color, px[i]);
+    }
+    run_graph(rhi, g);
+    const Rgba8 *all = kly_rhi_buffer_map(rhi, px[0]), *culled = kly_rhi_buffer_map(rhi, px[1]);
+    shot("mixed_all", all, W, H);
+    shot("mixed_culled", culled, W, H);
+    uint32_t diff = 0;
+    for (int i = 0; i < W * H; i++) diff += memcmp(&all[i], &culled[i], 3) != 0;
+    KLY_EXPECT_EQ_INT(diff, 0);
+    KLY_EXPECT(culled[(H / 2) * W + W / 2].r > culled[(H / 2) * W + W / 2].g + 50);
+    kly_rg_destroy(g);
+    for (int i = 0; i < 2; i++) kly_rhi_buffer_destroy(rhi, px[i]);
+    kly_renderer_zone_destroy(r, za);
+    kly_renderer_zone_destroy(r, zb);
+    kly_zone_batch_free(&a);
+    kly_zone_batch_free(&b);
+    kly_free(many);
+    mesh_free(&box);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}

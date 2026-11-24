@@ -491,6 +491,13 @@ uint32_t kly_view_history_frames(const KlyViewHistory *h);
 KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyRenderView *view,
                                    const char *scope);
 
+/* Selection outline: the view's zones (the selected objects, offsets as
+ * for the scene) are drawn into a mask, and `color` is blended over
+ * `target` along the mask's edge (dimmer where the selection is behind
+ * `depth`, the scene's depth) with a faint tint inside. Editor use. */
+void kly_render_add_outline(KlyRenderGraph *g, KlyRenderer *r, const KlyRenderView *view, KlyRgTexture target,
+                            KlyRgTexture depth, KlyVec4 color);
+
 /* ---- Lighting helpers (CPU, deterministic) -------------------------------------------- */
 
 #define KLY_RENDER_MAX_CASCADES 4u

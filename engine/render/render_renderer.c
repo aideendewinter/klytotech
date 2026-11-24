@@ -62,11 +62,18 @@ KlyPipeline render_mesh_pipeline(KlyRenderer *r, uint32_t kind, uint32_t key) {
         .depth_format = r->depth_format,
     };
     char name[64];
-    static const char *kinds[RP_COUNT] = { "depth", "basic", "pbr", "shadow" };
+    static const char *kinds[RP_COUNT] = { "depth", "basic", "pbr", "shadow", "mask" };
     snprintf(name, sizeof name, "%s/%s%s%s%s%s", kinds[kind], ds ? "ds" : "", mask ? "+mask" : "", blend ? "+blend" : "",
              (key & PK_FLIP) ? "+flip" : "", dither ? "+dither" : "");
     d.name = name;
     switch (kind) {
+    case RP_MASK: /* selection mask: every face, no depth attachment */
+        d.fs = kly_shader_embedded("forward.fs_mask");
+        d.cull = KLY_CULL_NONE;
+        d.depth_format = KLY_FORMAT_UNDEFINED;
+        d.color_count = 1;
+        d.color_formats[0] = KLY_FORMAT_RGBA8_UNORM;
+        break;
     case RP_DEPTH:
     case RP_SHADOW:
         d.depth_compare = KLY_COMPARE_LESS;
@@ -134,6 +141,7 @@ KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc) {
     r->bloom_up = fullscreen(r, "post.vs_fullscreen", "post.fs_bloom_up", RENDER_HDR_FORMAT, KLY_BLEND_ADDITIVE, false, "bloom up");
     r->tonemap = fullscreen(r, "post.vs_fullscreen", "post.fs_tonemap", r->color_format, KLY_BLEND_OPAQUE, false, "tonemap");
     r->fxaa = fullscreen(r, "post.vs_fullscreen", "post.fs_fxaa", r->color_format, KLY_BLEND_OPAQUE, false, "fxaa");
+    r->outline = fullscreen(r, "post.vs_fullscreen", "post.fs_outline", r->color_format, KLY_BLEND_ALPHA, false, "outline");
     r->linear = material_sampler(r);
     KlySamplerDesc clamp = { .address_u = KLY_ADDRESS_CLAMP, .address_v = KLY_ADDRESS_CLAMP, .address_w = KLY_ADDRESS_CLAMP,
                              .name = "linear clamp" };
@@ -142,7 +150,7 @@ KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc) {
     clamp.name = "point clamp";
     r->point_clamp = kly_rhi_sampler_create(rhi, &clamp);
     bool ok = r->cull.id && r->hiz.id && r->clusters.id && r->shift.id && r->sky.id && r->taa.id && r->bloom_down.id &&
-              r->bloom_up.id && r->tonemap.id && r->fxaa.id && r->linear.id && r->linear_clamp.id && r->point_clamp.id;
+              r->bloom_up.id && r->tonemap.id && r->fxaa.id && r->outline.id && r->linear.id && r->linear_clamp.id && r->point_clamp.id;
     /* The common variants up front, so a broken shader fails here. */
     ok = ok && render_mesh_pipeline(r, RP_DEPTH, 0).id && render_mesh_pipeline(r, RP_BASIC, 0).id &&
          render_mesh_pipeline(r, RP_PBR, 0).id;
@@ -157,7 +165,8 @@ KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc) {
 void kly_renderer_destroy(KlyRenderer *r) {
     if (!r) return;
     KlyRhi *rhi = r->rhi;
-    KlyPipeline ps[] = { r->cull, r->hiz, r->clusters, r->shift, r->sky, r->taa, r->bloom_down, r->bloom_up, r->tonemap, r->fxaa };
+    KlyPipeline ps[] = { r->cull, r->hiz, r->clusters, r->shift, r->sky, r->taa, r->bloom_down, r->bloom_up, r->tonemap, r->fxaa,
+                         r->outline };
     for (size_t i = 0; i < KLY_ARRAY_COUNT(ps); i++) kly_rhi_pipeline_destroy(rhi, ps[i]);
     for (uint32_t k = 0; k < RP_COUNT; k++)
         for (uint32_t v = 0; v < PK_COUNT; v++) kly_rhi_pipeline_destroy(rhi, r->mesh[k][v]);
@@ -278,7 +287,7 @@ KlyRenderZone *kly_renderer_zone_create(KlyRenderer *r, const KlyZoneBatch *b, c
     z->items = upload(r, b->items, (uint64_t)b->item_count * sizeof(KlyDrawItem), 0, "zone items");
     z->groups = upload(r, b->groups, (uint64_t)b->group_count * sizeof(KlyDrawGroup), 0, "zone groups");
     z->draws = upload(r, b->draws, (uint64_t)b->draw_count * sizeof(KlyDrawIndexedIndirect), KLY_BUFFER_INDIRECT, "zone draws");
-    uint32_t *ig = KLY_NEW_ARRAY(uint32_t, b->item_count ? b->item_count : 1);
+    uint32_t *ig = KLY_NEW_ARRAY(uint32_t, KLY_MAX(KLY_MAX(b->item_count, b->group_count), 1u));
     z->group_bounds = KLY_NEW_ARRAY(KlyAabb, b->group_count ? b->group_count : 1);
     for (uint32_t gi = 0; gi < b->group_count; gi++) {
         KlyAabb gb = kly_aabb_empty();
@@ -295,6 +304,8 @@ KlyRenderZone *kly_renderer_zone_create(KlyRenderer *r, const KlyZoneBatch *b, c
         z->group_bounds[gi] = gb;
     }
     z->item_groups = upload(r, ig, (uint64_t)b->item_count * 4, 0, "zone item groups");
+    for (uint32_t gi = 0; gi < b->group_count; gi++) ig[gi] = b->groups[gi].draw_count;
+    z->draw_counts = upload(r, ig, (uint64_t)b->group_count * 4, KLY_BUFFER_INDIRECT, "zone draw counts");
     kly_free(ig);
     /* Materials referenced by groups but missing from the table draw magenta. */
     uint32_t needed = material_count;
@@ -322,7 +333,8 @@ void kly_renderer_zone_adopt_textures(KlyRenderZone *z, const uint64_t *guids, u
 
 void kly_renderer_zone_destroy(KlyRenderer *r, KlyRenderZone *z) {
     if (!z) return;
-    KlyBuffer bufs[] = { z->vertices, z->indices, z->clusters, z->instances, z->items, z->item_groups, z->groups, z->draws, z->materials };
+    KlyBuffer bufs[] = { z->vertices, z->indices, z->clusters, z->instances, z->items, z->item_groups, z->groups, z->draws, z->materials,
+                         z->draw_counts };
     for (size_t i = 0; i < KLY_ARRAY_COUNT(bufs); i++) kly_rhi_buffer_destroy(r->rhi, bufs[i]);
     kly_vec_foreach(uint64_t, g, &z->textures) kly_renderer_texture_release(r, *g);
     kly_vec_free(&z->textures);

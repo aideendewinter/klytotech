@@ -107,6 +107,7 @@ static KlyRgBuffer small_buffer(KlyRenderGraph *g, const char *name, uint64_t si
 /* Creates the pipeline variants a pass will bind (at build time, so
  * recording never creates pipelines). */
 static uint32_t pass_key(uint32_t kind, const KlyDrawGroup *g, const ZoneDraw *zd) {
+    if (kind == RP_MASK) return 0;
     uint32_t key = render_pipe_key(g->pipeline_key, zd->fade < 1.0f && kind != RP_SHADOW);
     if (kind == RP_SHADOW) key &= PK_ALPHA_MASK; /* both faces, no dither */
     if (kind == RP_DEPTH) key &= ~(uint32_t)PK_BLEND;
@@ -291,8 +292,8 @@ static void draw_group(Binder *b, const ZoneDraw *zd, uint32_t gi, uint32_t view
     };
     kly_cmd_push_constants(b->cmd, &pc, sizeof pc, 0);
     if (!phases) {
-        kly_cmd_draw_indexed_indirect(b->cmd, z->draws, (uint64_t)g->first_draw * sizeof(KlyDrawIndexedIndirect),
-                                      g->draw_count, sizeof(KlyDrawIndexedIndirect));
+        kly_cmd_draw_indexed_indirect_count(b->cmd, z->draws, (uint64_t)g->first_draw * sizeof(KlyDrawIndexedIndirect),
+                                            z->draw_counts, (uint64_t)gi * 4, g->draw_count, sizeof(KlyDrawIndexedIndirect));
         return;
     }
     for (uint32_t ph = 0; ph < phases; ph++) {
@@ -845,4 +846,91 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     kly_free(zones);
     kly_rg_pop_scope(g);
     return out;
+}
+
+/* ---- Selection outline ------------------------------------------------------------------- */
+
+typedef struct OutlineSetup {
+    RenderGpuView view;
+    KlyRgBuffer view_buf;
+    KlyRgTexture depth;
+} OutlineSetup;
+
+static void exec_outline_setup(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    const OutlineSetup *d = data;
+    RenderGpuView v = d->view;
+    v.misc[3] = kly_rhi_texture_bindless(kly_rg_rhi(ctx), kly_rg_get_texture(ctx, d->depth));
+    kly_cmd_upload_buffer(cmd, kly_rg_get_buffer(ctx, d->view_buf), 0, &v, sizeof v);
+}
+
+static void exec_outline_mask(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    const MeshPass *d = data;
+    KlyRhi *rhi = kly_rg_rhi(ctx);
+    uint32_t view = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->view_buf));
+    Binder b = { cmd, rhi, d->r, RP_MASK, -1, NULL };
+    for (uint32_t zi = 0; zi < d->zone_count; zi++)
+        for (uint32_t gi = 0; gi < d->zones[zi].z->group_count; gi++)
+            draw_group(&b, &d->zones[zi], gi, view, d->frame, NULL, NULL, 0);
+}
+
+typedef struct OutlineComposite {
+    KlyPipeline pipeline;
+    PostPush push;
+    KlyRgTexture mask;
+} OutlineComposite;
+
+static void exec_outline(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    const OutlineComposite *d = data;
+    PostPush pc = d->push;
+    pc.src = kly_rhi_texture_bindless(kly_rg_rhi(ctx), kly_rg_get_texture(ctx, d->mask));
+    kly_cmd_bind_pipeline(cmd, d->pipeline);
+    kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
+    kly_cmd_draw(cmd, 3, 1, 0, 0);
+}
+
+void kly_render_add_outline(KlyRenderGraph *g, KlyRenderer *r, const KlyRenderView *v, KlyRgTexture target,
+                            KlyRgTexture depth, KlyVec4 color) {
+    const KlyRgTextureDesc *td = kly_rg_texture_desc(g, target);
+    if (!td || !depth.id || !v->zone_count) return;
+    kly_rg_push_scope(g, "outline");
+    ZoneDraw *zones = KLY_NEW_ARRAY(ZoneDraw, v->zone_count);
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < v->zone_count; i++) {
+        if (!v->zones[i].zone || !v->zones[i].zone->group_count) continue;
+        zones[n++] = (ZoneDraw){ .z = v->zones[i].zone,
+                                 .offset = { v->zones[i].offset.x, v->zones[i].offset.y, v->zones[i].offset.z }, .fade = 1.0f };
+    }
+    render_mesh_pipeline(r, RP_MASK, 0);
+    OutlineSetup os = { .depth = depth };
+    KlyMat4 vp = kly_mat4_mul(v->proj, v->view);
+    put_mat(os.view.vp, vp);
+    fill_planes(vp, os.view.planes);
+    os.view_buf = small_buffer(g, "outline view", sizeof(RenderGpuView));
+    KlyRgPass sp = kly_rg_add_pass(g, "setup", KLY_QUEUE_GRAPHICS, exec_outline_setup, &os, sizeof os);
+    kly_rg_use_buffer(g, sp, os.view_buf, KLY_RHI_ACCESS_TRANSFER_WRITE);
+    KlyRgTexture mask = kly_rg_texture(g, "mask", &(KlyRgTextureDesc){ .format = KLY_FORMAT_RGBA8_UNORM, .width = td->width,
+                                                                       .height = td->height });
+    size_t size = sizeof(MeshPass) + zones_size(n);
+    MeshPass *d = kly_alloc(size);
+    memset(d, 0, sizeof *d);
+    d->r = r;
+    d->kind = RP_MASK;
+    d->view_buf = os.view_buf;
+    d->zone_count = n;
+    memcpy(d->zones, zones, zones_size(n));
+    KlyRgPass mp = kly_rg_add_pass(g, "mask", KLY_QUEUE_GRAPHICS, exec_outline_mask, d, size);
+    kly_free(d);
+    kly_rg_use_buffer(g, mp, os.view_buf, KLY_RHI_ACCESS_SHADER_READ);
+    kly_rg_use_texture(g, mp, depth, KLY_RHI_ACCESS_SHADER_READ);
+    float clear[4] = { 0, 0, 0, 0 };
+    kly_rg_color(g, mp, 0, mask, KLY_LOAD_CLEAR, clear);
+    OutlineComposite oc = { r->outline,
+                            { .p0 = color.x, .p1 = color.y, .p2 = color.z, .p3 = color.w,
+                              .src_texel = { 1.0f / (float)td->width, 1.0f / (float)td->height } },
+                            mask };
+    KlyRgPass cp = kly_rg_add_pass(g, "composite", KLY_QUEUE_GRAPHICS, exec_outline, &oc, sizeof oc);
+    kly_rg_use_texture(g, cp, mask, KLY_RHI_ACCESS_SHADER_READ);
+    kly_rg_color(g, cp, 0, target, KLY_LOAD_LOAD, NULL);
+    kly_free(zones);
+    kly_rg_pop_scope(g);
 }

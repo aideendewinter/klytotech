@@ -130,7 +130,7 @@ _Static_assert(sizeof(PostPush) == 64, "layout shared with shaders/post.slang");
 /* ---- Pipelines ---- */
 
 /* Mesh pass kinds; variants by a 5-bit key. */
-enum { RP_DEPTH, RP_BASIC, RP_PBR, RP_SHADOW, RP_COUNT };
+enum { RP_DEPTH, RP_BASIC, RP_PBR, RP_SHADOW, RP_MASK, RP_COUNT };
 enum {
     PK_DOUBLE_SIDED = 1u << 0,
     PK_ALPHA_MASK = 1u << 1,
@@ -155,7 +155,7 @@ struct KlyRenderer {
     KlyFormat color_format, depth_format;
     KlyPipeline cull, hiz, shift, clusters;
     KlyPipeline mesh[RP_COUNT][PK_COUNT];
-    KlyPipeline sky, taa, bloom_down, bloom_up, tonemap, fxaa;
+    KlyPipeline sky, taa, bloom_down, bloom_up, tonemap, fxaa, outline;
     KlySampler linear;       /* materials: repeat, anisotropic */
     KlySampler linear_clamp; /* post */
     KlySampler point_clamp;  /* shadow gathers */
@@ -173,6 +173,10 @@ struct KlyRenderer {
 struct KlyRenderZone {
     KlyRenderer *r;
     KlyBuffer vertices, indices, clusters, instances, items, item_groups, groups, draws, materials;
+    /* draw_count per group: static draws also go through draw-indirect-count,
+     * since some drivers (lavapipe) keep the count buffer of an earlier
+     * indirect-count draw for a later plain indirect draw */
+    KlyBuffer draw_counts;
     uint32_t item_count, group_count, material_count;
     KlyDrawGroup *cpu_groups;
     KlyAabb *group_bounds; /* zone space, per group (transparency sorting) */

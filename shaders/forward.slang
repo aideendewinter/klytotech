@@ -40,6 +40,17 @@ float4 fs_main(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     return float4(color, base.a);
 }
 
+// Selection mask (kly_render_add_outline): R = covered, G = covered and
+// in front of the scene depth (misc.w of the view: the depth texture).
+[shader("fragment")]
+float4 fs_mask(MeshVsOut i) : SV_Target {
+    uint4 misc = buf(pc.view).Load4(VIEW_MISC);
+    float scene = tex(misc.w).Load(int3(int2(i.pos.xy), 0)).r;
+    // the scene may be jittered (TAA): allow a couple of pixels' depth slope
+    float slack = 2.0 * fwidth(i.pos.z) + 1e-5;
+    return float4(1.0, i.pos.z <= scene + slack ? 1.0 : 0.0, 0.0, 1.0);
+}
+
 // Depth-only passes of alpha-masked or cross-fading draws.
 [shader("fragment")]
 void fs_depth(MeshVsOut i) {

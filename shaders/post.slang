@@ -191,6 +191,31 @@ float4 fs_tonemap(FullscreenOut i) : SV_Target {
     return float4(saturate(c), 1.0);
 }
 
+// ---- selection outline ----
+// Edge pixels of the selection mask (R covered, G visible) get the outline
+// colour (p0..p3, alpha dimmed where the selection is hidden); covered
+// pixels get a faint tint. Blended over the image.
+
+[shader("fragment")]
+float4 fs_outline(FullscreenOut i) : SV_Target {
+    int2 px = int2(i.pos.xy);
+    float2 m = tex(pc.src).Load(int3(px, 0)).rg;
+    float4 color = float4(pc.p0, pc.p1, pc.p2, pc.p3);
+    if (m.r > 0.5) return float4(color.rgb, 0.12);
+    float covered = 0.0, visible = 0.0;
+    int2 size = int2(1.0 / pc.src_texel);
+    for (int y = -2; y <= 2; y++) {
+        for (int x = -2; x <= 2; x++) {
+            int2 q = clamp(px + int2(x, y), int2(0, 0), size - 1);
+            float2 n = tex(pc.src).Load(int3(q, 0)).rg;
+            covered = max(covered, n.r);
+            visible = max(visible, n.g);
+        }
+    }
+    if (covered < 0.5) discard;
+    return float4(color.rgb, color.a * (visible > 0.5 ? 1.0 : 0.45));
+}
+
 // ---- FXAA (after tonemapping, on display values) ----
 
 float luma_at(Texture2D t, SamplerState s, float2 uv) { return dot(t.SampleLevel(s, uv, 0).rgb, float3(0.299, 0.587, 0.114)); }
