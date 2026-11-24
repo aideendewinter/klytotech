@@ -13,6 +13,19 @@
 //!                 and embedded as uint32_t arrays (see shaders/shaders.zig).
 //!                 slangc comes from Slang's prebuilt release for the host
 //!                 (a lazy dependency), or from PATH on other hosts.
+//! * text          FreeType (outlines and reference rasterisation), HarfBuzz
+//!                 (shaping, built from its amalgamated harfbuzz.cc) and
+//!                 SheenBidi (UAX #9), compiled into one static library,
+//!                 `kly_text_deps`, always optimised and without sanitizer
+//!                 instrumentation (third-party code). HarfBuzz and FreeType
+//!                 allocate through kly_alloc (hb_*_impl hooks and FT_Memory
+//!                 live in engine/text), SheenBidi through its allocator API.
+//!
+//! Test suites may declare `pub const test_uses` (see useTest):
+//!
+//! * test_fonts    OFL fonts fetched as lazy dependencies (Source Sans 3,
+//!                 Noto Sans Arabic, Noto Sans Hebrew), embedded into the test
+//!                 executable with .incbin so no font binaries are committed.
 //!
 //! `zig build sanitize-prep` writes the same lists as a shell file for
 //! tools/sanitize.sh, which rebuilds everything with the system compiler.
@@ -51,6 +64,9 @@ pub const ThirdParty = struct {
     vulkan: ?*std.Build.Step.Compile = null,
     meshopt: ?*std.Build.Step.Compile = null,
     shader_dir: ?std.Build.LazyPath = null,
+    text: ?*std.Build.Step.Compile = null,
+    text_cfg: ?std.Build.LazyPath = null,
+    test_fonts: ?std.Build.LazyPath = null,
     needs_cpp: bool = false,
 
     pub fn init(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) ThirdParty {
@@ -86,6 +102,9 @@ pub const ThirdParty = struct {
             mod.linkLibrary(lib);
             mod.addIncludePath(b.dependency("meshoptimizer", .{}).path("src"));
             tp.needs_cpp = true;
+        } else if (std.mem.eql(u8, name, "text")) {
+            mod.linkLibrary(tp.textLib());
+            tp.addTextIncludes(mod);
         } else if (std.mem.eql(u8, name, "shaders")) {
             const dir = tp.shaderDir() orelse return; // lazy slangc still being fetched
             mod.addIncludePath(dir);
@@ -94,6 +113,80 @@ pub const ThirdParty = struct {
             std.debug.panic("unknown third-party dependency '{s}'", .{name});
         }
         if (tp.needs_cpp) mod.link_libcpp = true;
+    }
+
+    /// Adds what a test suite's module declares in `test_uses`.
+    pub fn useTest(tp: *ThirdParty, mod: *std.Build.Module, name: []const u8) void {
+        if (std.mem.eql(u8, name, "test_fonts")) {
+            const file = tp.testFonts() orelse return; // lazy fonts still being fetched
+            mod.addCSourceFile(.{ .file = file, .flags = &.{"-std=c17"} });
+        } else {
+            std.debug.panic("unknown test dependency '{s}'", .{name});
+        }
+    }
+
+    fn addTextIncludes(tp: *ThirdParty, mod: *std.Build.Module) void {
+        const b = tp.b;
+        mod.addIncludePath(tp.textConfig());
+        mod.addIncludePath(b.dependency("freetype", .{}).path("include"));
+        mod.addIncludePath(b.dependency("harfbuzz", .{}).path("src"));
+        mod.addIncludePath(b.dependency("sheenbidi", .{}).path("Headers"));
+        for (text_macros) |m| mod.addCMacro(m[0], m[1]);
+    }
+
+    /// FreeType configuration headers: the module list and options we build with.
+    fn textConfig(tp: *ThirdParty) std.Build.LazyPath {
+        if (tp.text_cfg) |p| return p;
+        const wf = tp.b.addWriteFiles();
+        _ = wf.add("kly_ftmodule.h", ft_module_h);
+        _ = wf.add("kly_ftoption.h", ft_option_h);
+        tp.text_cfg = wf.getDirectory();
+        return tp.text_cfg.?;
+    }
+
+    fn textLib(tp: *ThirdParty) *std.Build.Step.Compile {
+        if (tp.text) |l| return l;
+        const b = tp.b;
+        // Third-party: always optimised (HarfBuzz at -O0 makes every shaping
+        // test slow) and never instrumented.
+        const mod = b.createModule(.{
+            .target = tp.target,
+            .optimize = .ReleaseFast,
+            .link_libc = true,
+            .link_libcpp = true, // libc++ headers for HarfBuzz; it uses no C++ runtime
+            .sanitize_c = .off,
+        });
+        tp.addTextIncludes(mod);
+        const ft = b.dependency("freetype", .{});
+        mod.addCSourceFiles(.{ .root = ft.path("src"), .files = &ft_sources, .flags = &ft_flags });
+        const hb = b.dependency("harfbuzz", .{});
+        var hb_flags: std.ArrayList([]const u8) = .empty;
+        hb_flags.appendSlice(b.allocator, &hb_cxx_flags) catch @panic("OOM");
+        if (tp.target.result.os.tag != .windows) hb_flags.append(b.allocator, "-DHAVE_PTHREAD=1") catch @panic("OOM");
+        mod.addCSourceFile(.{ .file = hb.path("src/harfbuzz.cc"), .flags = hb_flags.items });
+        const sb = b.dependency("sheenbidi", .{});
+        mod.addIncludePath(sb.path("Source"));
+        mod.addCSourceFile(.{ .file = sb.path("Source/SheenBidi.c"), .flags = &sb_flags });
+        const l = b.addLibrary(.{ .name = "kly_text_deps", .root_module = mod });
+        tp.text = l;
+        return l;
+    }
+
+    /// kly_test_fonts.c: the test fonts as .incbin blobs. Null while the lazy
+    /// font packages are still being fetched.
+    fn testFonts(tp: *ThirdParty) ?std.Build.LazyPath {
+        if (tp.test_fonts) |p| return p;
+        const b = tp.b;
+        var src: std.ArrayList(u8) = .empty;
+        const a = b.allocator;
+        src.appendSlice(a, test_fonts_prelude) catch @panic("OOM");
+        for (test_fonts) |f| {
+            const root = lazyDepRoot(b, f.dep) orelse return null;
+            appendf(&src, a, "KLY_FONT({s}, \"{s}\");\n", .{ f.sym, b.pathJoin(&.{ root, f.file }) });
+        }
+        const wf = b.addWriteFiles();
+        tp.test_fonts = wf.add("kly_test_fonts.c", src.items);
+        return tp.test_fonts;
     }
 
     fn shaderDir(tp: *ThirdParty) ?std.Build.LazyPath {
@@ -120,9 +213,20 @@ pub const ThirdParty = struct {
         const volk_root = depRoot(b, "volk", "");
         const vma_inc = depRoot(b, "vma", "include");
         const mo_src = depRoot(b, "meshoptimizer", "src");
-        appendf(&sh, a, "kly_dep_includes=(\"{s}\" \"{s}\" \"{s}\" \"{s}\")\n", .{ vk_inc, volk_root, vma_inc, mo_src });
-        appendf(&sh, a, "kly_dep_defines=(-DVK_NO_PROTOTYPES=1)\n", .{});
-        appendf(&sh, a, "kly_dep_c=(\"{s}/volk.c\")\n", .{volk_root});
+        const ft_inc = depRoot(b, "freetype", "include");
+        const hb_src = depRoot(b, "harfbuzz", "src");
+        const sb_inc = depRoot(b, "sheenbidi", "Headers");
+        // Paths under the prep prefix use $kly_prep (set by tools/sanitize.sh).
+        appendf(&sh, a, "kly_dep_includes=(\"{s}\" \"{s}\" \"{s}\" \"{s}\" \"{s}\" \"{s}\" \"{s}\" \"$kly_prep/text\")\n", .{ vk_inc, volk_root, vma_inc, mo_src, ft_inc, hb_src, sb_inc });
+        sh.appendSlice(a, "kly_dep_defines=(-DVK_NO_PROTOTYPES=1") catch @panic("OOM");
+        for (text_macros) |m| appendf(&sh, a, " '-D{s}={s}'", .{ m[0], m[1] });
+        sh.appendSlice(a, ")\n") catch @panic("OOM");
+        appendf(&sh, a, "kly_dep_c=(\"{s}/volk.c\" \"$kly_prep/text/kly_test_fonts.c\")\n", .{volk_root});
+        // Linked uninstrumented, like the media libraries.
+        sh.appendSlice(a, "kly_dep_libs=(\"$kly_prep/lib/libkly_text_deps.a\")\n") catch @panic("OOM");
+        step.dependOn(&b.addInstallArtifact(tp.textLib(), .{}).step);
+        step.dependOn(&b.addInstallDirectory(.{ .source_dir = tp.textConfig(), .install_dir = .prefix, .install_subdir = "text" }).step);
+        if (tp.testFonts()) |f| step.dependOn(&b.addInstallFile(f, "text/kly_test_fonts.c").step);
         sh.appendSlice(a, "kly_dep_cxx=(") catch @panic("OOM");
         for (meshopt_sources) |s| appendf(&sh, a, "\"{s}/{s}\" ", .{ mo_src, s });
         sh.appendSlice(a, ")\n") catch @panic("OOM");
@@ -141,6 +245,98 @@ pub const ThirdParty = struct {
 
 fn appendf(list: *std.ArrayList(u8), a: std.mem.Allocator, comptime fmt: []const u8, args: anytype) void {
     list.print(a, fmt, args) catch @panic("OOM");
+}
+
+/// Defines shared by the text libraries and the code that includes their
+/// headers (so both see the same FreeType configuration).
+const text_macros = [_][2][]const u8{
+    .{ "FT_CONFIG_MODULES_H", "<kly_ftmodule.h>" },
+    .{ "FT_CONFIG_OPTIONS_H", "<kly_ftoption.h>" },
+};
+
+const ft_sources = [_][]const u8{
+    "base/ftsystem.c",     "base/ftinit.c",       "base/ftdebug.c",  "base/ftbase.c",
+    "base/ftbbox.c",       "base/ftglyph.c",      "base/ftbitmap.c", "base/ftmm.c",
+    "sfnt/sfnt.c",         "truetype/truetype.c", "cff/cff.c",       "psaux/psaux.c",
+    "pshinter/pshinter.c", "psnames/psnames.c",   "smooth/smooth.c",
+};
+
+const ft_flags = [_][]const u8{ "-std=c11", "-w", "-ffp-contract=off", "-fno-fast-math", "-DFT2_BUILD_LIBRARY" };
+const sb_flags = [_][]const u8{
+    "-std=c11",         "-w",                                 "-ffp-contract=off", "-fno-fast-math",
+    "-DSB_CONFIG_UNITY", "-DSB_CONFIG_DISABLE_SCRATCH_MEMORY",
+};
+// HarfBuzz allocates through hooks defined in engine/text/text.c. No
+// exceptions, RTTI or thread-safe statics, so it needs no C++ runtime.
+const hb_cxx_flags = [_][]const u8{
+    "-std=c++17",                     "-w",                               "-ffp-contract=off",
+    "-fno-fast-math",                 "-fno-exceptions",                  "-fno-rtti",
+    "-fno-threadsafe-statics",        "-fvisibility-inlines-hidden",      "-Dhb_malloc_impl=kly_hb_malloc",
+    "-Dhb_calloc_impl=kly_hb_calloc", "-Dhb_realloc_impl=kly_hb_realloc", "-Dhb_free_impl=kly_hb_free",
+};
+
+/// FreeType drivers: TrueType and CFF outlines (sfnt container), plus the
+/// smooth rasteriser for reference coverage. No hinting is used.
+const ft_module_h =
+    \\FT_USE_MODULE( FT_Driver_ClassRec, tt_driver_class )
+    \\FT_USE_MODULE( FT_Driver_ClassRec, cff_driver_class )
+    \\FT_USE_MODULE( FT_Module_Class, psaux_module_class )
+    \\FT_USE_MODULE( FT_Module_Class, psnames_module_class )
+    \\FT_USE_MODULE( FT_Module_Class, pshinter_module_class )
+    \\FT_USE_MODULE( FT_Module_Class, sfnt_module_class )
+    \\FT_USE_MODULE( FT_Renderer_Class, ft_smooth_renderer_class )
+    \\
+;
+
+/// FreeType's default options minus compressed formats (no zlib), Mac
+/// resource forks and the FREETYPE_PROPERTIES environment variable (output
+/// must not depend on the environment).
+const ft_option_h =
+    \\#ifndef KLY_FTOPTION_H
+    \\#define KLY_FTOPTION_H
+    \\#include <freetype/config/ftoption.h>
+    \\#undef FT_CONFIG_OPTION_USE_LZW
+    \\#undef FT_CONFIG_OPTION_USE_ZLIB
+    \\#undef FT_CONFIG_OPTION_MAC_FONTS
+    \\#undef FT_CONFIG_OPTION_GUESSING_EMBEDDED_RFORK
+    \\#undef FT_CONFIG_OPTION_ENVIRONMENT_PROPERTIES
+    \\#endif
+    \\
+;
+
+const test_fonts_prelude =
+    \\/* Generated by build_deps.zig: OFL test fonts embedded with .incbin.
+    \\ * Each font spans <sym>[] up to <sym>_end[]. */
+    \\#define KLY_STR2(x) #x
+    \\#define KLY_STR(x) KLY_STR2(x)
+    \\#if defined(_WIN32)
+    \\#define KLY_RODATA ".section .rdata,\"dr\"\n"
+    \\#elif defined(__APPLE__)
+    \\#define KLY_RODATA ".const\n"
+    \\#else
+    \\#define KLY_RODATA ".section .rodata\n"
+    \\#endif
+    \\#define KLY_SYM(s) KLY_STR(__USER_LABEL_PREFIX__) #s
+    \\#define KLY_FONT(s, path) \
+    \\    __asm__(KLY_RODATA ".globl " KLY_SYM(s) "\n.balign 16\n" KLY_SYM(s) ":\n.incbin \"" path \
+    \\            "\"\n.globl " KLY_SYM(s##_end) "\n" KLY_SYM(s##_end) ":\n.byte 0\n.text\n")
+    \\
+;
+
+const TestFont = struct { sym: []const u8, dep: []const u8, file: []const u8 };
+const test_fonts = [_]TestFont{
+    .{ .sym = "kly_test_font_latin", .dep = "source_sans", .file = "OTF/SourceSans3-Regular.otf" },
+    .{ .sym = "kly_test_font_arabic", .dep = "noto_sans_arabic", .file = "NotoSansArabic/unhinted/ttf/NotoSansArabic-Regular.ttf" },
+    .{ .sym = "kly_test_font_hebrew", .dep = "noto_sans_hebrew", .file = "NotoSansHebrew/unhinted/ttf/NotoSansHebrew-Regular.ttf" },
+};
+
+/// Absolute root of a lazy dependency, or null while it is being fetched.
+fn lazyDepRoot(b: *std.Build, name: []const u8) ?[]const u8 {
+    const dep = b.lazyDependency(name, .{}) orelse return null;
+    const r = dep.builder.root;
+    const dir = r.root_dir.path orelse ".";
+    const base = b.pathJoin(&.{ dir, r.sub_path });
+    return if (std.fs.path.isAbsolute(base)) base else b.pathJoin(&.{ absRoot(b), base });
 }
 
 /// Absolute source directory of a fetched dependency (configure time).
