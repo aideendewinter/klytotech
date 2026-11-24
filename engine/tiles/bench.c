@@ -46,7 +46,7 @@ bool kly_tileset_bench(const KlyTileset *ts, const KlyTilesetBenchDesc *desc, Kl
     kly_vec_resize(&out->placed, ts->tiles.len);
     KlyWfc *w = kly_wfc_create();
     KlyWfcResult r = { 0 };
-    uint64_t t0 = kly_time_ns();
+    uint64_t t0 = kly_time_ns(); // determinism: test-bench timing report only
     for (uint32_t run = 0; run < runs; ++run) {
         KlyWfcProblem p = { 0 };
         p.ts = ts;
@@ -67,7 +67,7 @@ bool kly_tileset_bench(const KlyTileset *ts, const KlyTilesetBenchDesc *desc, Kl
             for (uint64_t i = 0; i < vol; ++i)
                 if (p.cells[l][i].tile < ts->tiles.len) out->placed.data[p.cells[l][i].tile]++;
     }
-    out->total_ns = kly_time_ns() - t0;
+    out->total_ns = kly_time_ns() - t0; // determinism: test-bench timing report only
     out->runs = runs;
     out->contradiction_rate = runs ? (double)out->failed_runs / (double)runs : 0.0;
     for (uint32_t t = 0; t < ts->tiles.len; ++t)
