@@ -158,6 +158,12 @@ KLY_TEST(project_read_errors_have_lines) {
     expect_error(p, NULL, "project \"E\"\nstart \"Main/x+0000\"\n", "project.kproj:2: start");
     expect_error(p, NULL, "project \"E\" {\n", "project.kproj:");
     kly_project_destroy(p);
+    /* a world has at most one partner, in files as in the API */
+    p = kly_project_create(&(KlyProjectDesc){ .name = "E" });
+    expect_error(p, NULL, "project \"E\"\nworld \"A\"\nworld \"B\"\nworld \"C\"\npair \"A\" \"B\"\npair \"C\" \"B\"\n",
+                 "project.kproj:6: pair");
+    KLY_EXPECT_EQ_INT(kly_project_pair_count(p), 1);
+    kly_project_destroy(p);
     const char *bad_worlds[][2] = {
         { "world \"Other\"\n", "Main.kworld:1: world key must be" },
         { "world \"Main\"\ncell-size 100 64 128\n", "Main.kworld:2: cell-size" },
@@ -168,6 +174,10 @@ KLY_TEST(project_read_errors_have_lines) {
         { "world \"Main\"\nzone \"x+0000.y+0000.z+0000\" {\n cell 0 0 0\n}\nedge \"x+0000.y+0000.z+0000\" \"x+0009.y+0000.z+0000\" level=\"full\"\n", "Main.kworld:5: edge" },
         { "world \"Main\"\nedge \"a\" \"b\" level=\"most\"\n", "Main.kworld:2: edge needs" },
         { "world \"Main\"\noverlap 40\n", "overlap is more than half" },
+        { "world \"Main\"\noverlap #nan\n", "Main.kworld:2: overlap" },
+        { "world \"Main\"\nzone \"x+0000.y+0000.z+0000\" {\n cell 0 0 0\n overlap -x=\"wide\"\n}\n", "Main.kworld:4: zone x+0000.y+0000.z+0000: overlap -x" },
+        { "world \"Main\"\nzone \"x+0000.y+0000.z+0000\" {\n cell 0 0 0\n overlap +y=-3\n}\n", "Main.kworld:4: zone x+0000.y+0000.z+0000: overlap +y" },
+        { "world \"Main\"\nzone \"x+0000.y+0000.z+0000\" {\n cell 0 0 0\n overlap +y=#nan\n}\n", "Main.kworld:4: zone x+0000.y+0000.z+0000: overlap +y" },
     };
     for (size_t i = 0; i < KLY_ARRAY_COUNT(bad_worlds); ++i) {
         KlyProject *q = kly_project_create(&(KlyProjectDesc){ .name = "E" });

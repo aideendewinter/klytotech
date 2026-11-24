@@ -5,6 +5,7 @@
 
 #include "kly/fs.h"
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -148,6 +149,10 @@ bool kly_project_read_kproj(KlyProject *p, KlyStr text, const char *file, KlyStr
                 ok = false;
             } else if (!kly_project_world(p, a) || !kly_project_world(p, b) || strcmp(a, b) == 0) {
                 kdl_err(err, file, n->line, "pair \"%s\" \"%s\": worlds must be listed before and differ", a, b);
+                ok = false;
+            } else if (kly_project_world_partner(p, kly_project_world(p, a), NULL) ||
+                       kly_project_world_partner(p, kly_project_world(p, b), NULL)) {
+                kdl_err(err, file, n->line, "pair \"%s\" \"%s\": a world can only have one partner", a, b);
                 ok = false;
             } else {
                 /* Cell sizes are only known once the .kworld files are read;
@@ -301,7 +306,7 @@ static void read_world_setting(KlyWorld *w, const KlyKdlNode *n, ReadCtx *rc) {
         else w->cell_size = s;
     } else if (strcmp(n->name, "overlap") == 0) {
         const KlyKdlValue *v = kly_kdl_get_arg(n, 0);
-        if (!v || !kly_kdl_is_number(v) || kly_kdl_as_float(v, -1) < 0)
+        if (!v || !kly_kdl_is_number(v) || !(kly_kdl_as_float(v, -1) >= 0) || !isfinite(kly_kdl_as_float(v, -1)))
             READ_FAIL(rc, n->line, "overlap needs a non-negative number (metres)");
         else w->overlap = (float)kly_kdl_as_float(v, 16);
     } else {
@@ -357,7 +362,10 @@ static void read_zone(KlyWorld *w, const KlyKdlNode *n, ReadCtx *rc) {
         }
         for (int f = 0; overlap && f < KLY_FACE_COUNT; ++f) {
             const KlyKdlValue *v = kly_kdl_get_prop(overlap, k_faces[f]);
-            if (v && !kly_world_zone_set_overlap(w, z->key, (KlyFace)f, (float)kly_kdl_as_float(v, -1)))
+            if (!v) continue;
+            /* A negative value means "no override" to the setter; in a file it is an error. */
+            float ov = kly_kdl_is_number(v) ? (float)kly_kdl_as_float(v, -1) : -1.0f;
+            if (!(ov >= 0.0f) || !kly_world_zone_set_overlap(w, z->key, (KlyFace)f, ov))
                 READ_FAIL(rc, overlap->line, "zone %s: overlap %s out of range", ids, k_faces[f]);
         }
     }
