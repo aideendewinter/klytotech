@@ -40,7 +40,8 @@
  *     neighbours on its layer and the higher layers of the same cell (host
  *     rules). Only AUTO dependents whose current tile now breaks a rule
  *     (sockets, host, grounded, needs) are re-solved; an empty higher layer
- *     of a cell with intent is re-solved too when its host changed;
+ *     of a cell with intent is re-solved too when its host changed to one
+ *     that can hold a tile there (a wall_door can take a door);
  *  3. the cells to solve are grouped into clusters (touching cells share
  *     one) and each is solved with everything else fixed. When a cluster
  *     has a contradiction its frontier grows by a ring of AUTO cells around
