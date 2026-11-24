@@ -521,6 +521,11 @@ bool kly_cmd_upload_buffer(KlyCmd *cmd, KlyBuffer dst, uint64_t dst_offset, cons
                            uint64_t size);
 bool kly_cmd_upload_texture(KlyCmd *cmd, KlyTexture dst, uint32_t mip, uint32_t layer,
                             const void *data, uint64_t size);
+/* A rectangle of one mip level of one layer (uncompressed formats), rows
+ * `row_bytes` apart in `data`; the rest of the texture keeps its contents.
+ * Texture must be in TRANSFER_WRITE. */
+bool kly_cmd_upload_texture_region(KlyCmd *cmd, KlyTexture dst, uint32_t mip, uint32_t layer, KlyRect rect,
+                                   const void *data, uint64_t row_bytes);
 void kly_cmd_begin_label(KlyCmd *cmd, const char *name);
 void kly_cmd_end_label(KlyCmd *cmd);
 /* GPU timing scopes (timestamp queries); nest freely. `name` must outlive the
@@ -549,6 +554,11 @@ bool kly_rhi_upload_texture_now(KlyRhi *rhi, KlyTexture dst, uint32_t mip, uint3
  * leaving the texture in `final_access`. Previous contents are discarded. */
 bool kly_rhi_upload_texture_mips_now(KlyRhi *rhi, KlyTexture dst, const void *const *data, const uint64_t *sizes,
                                      uint32_t count, uint32_t final_access);
+/* A rectangle of one mip level (uncompressed formats; rows `row_bytes`
+ * apart), keeping the rest of the texture. `access` is the texture's
+ * current access; it is left in `final_access`. */
+bool kly_rhi_upload_texture_region_now(KlyRhi *rhi, KlyTexture dst, uint32_t mip, uint32_t layer, KlyRect rect,
+                                       const void *data, uint64_t row_bytes, uint32_t access, uint32_t final_access);
 bool kly_rhi_readback_buffer_now(KlyRhi *rhi, KlyBuffer src, uint64_t offset, void *out,
                                  uint64_t size);
 /* `access` is the texture's current access; it is restored afterwards. */

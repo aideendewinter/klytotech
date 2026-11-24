@@ -504,6 +504,32 @@ bool kly_cmd_upload_texture(KlyCmd *cmd, KlyTexture dst, uint32_t mip, uint32_t 
     return true;
 }
 
+bool kly_cmd_upload_texture_region(KlyCmd *cmd, KlyTexture dst, uint32_t mip, uint32_t layer, KlyRect rect,
+                                   const void *data, uint64_t row_bytes) {
+    VkTextureRes *t = vk_texture(cmd->rhi, dst);
+    if (!t || !rect.width || !rect.height || rect.x < 0 || rect.y < 0) return false;
+    KlyFormatInfo fi = kly_format_info(t->desc.format);
+    if (fi.compressed) return false; /* whole blocks only: use kly_cmd_upload_texture */
+    uint32_t mw = KLY_MAX(t->desc.width >> mip, 1u), mh = KLY_MAX(t->desc.height >> mip, 1u);
+    if ((uint32_t)rect.x + rect.width > mw || (uint32_t)rect.y + rect.height > mh) return false;
+    uint64_t packed = (uint64_t)rect.width * fi.block_bytes, size = packed * rect.height;
+    if (row_bytes < packed) return false;
+    KlyBuffer sb;
+    uint64_t so;
+    if (!staging_alloc(cmd, size, &sb, &so)) return false;
+    uint8_t *dstp = staging_ptr(cmd->rhi, sb, so);
+    for (uint32_t y = 0; y < rect.height; y++) memcpy(dstp + y * packed, (const uint8_t *)data + y * row_bytes, packed);
+    VkBufferRes *s = vk_buffer(cmd->rhi, sb);
+    if (s) {
+        VkBufferImageCopy r = image_region(t, so, mip, layer);
+        r.imageOffset = (VkOffset3D){ rect.x, rect.y, 0 };
+        r.imageExtent = (VkExtent3D){ rect.width, rect.height, 1 };
+        vkCmdCopyBufferToImage(cmd->cb, s->buffer, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+    }
+    staging_done(cmd->rhi, sb);
+    return s != NULL;
+}
+
 /* ---- Blocking transfers ------------------------------------------------------------- */
 
 static KlyCmd *now_begin(KlyRhi *rhi) {
@@ -541,6 +567,20 @@ bool kly_rhi_upload_buffer_now(KlyRhi *rhi, KlyBuffer dst, uint64_t offset, cons
     now_end(rhi, cmd);
     kly_rhi_buffer_destroy(rhi, tmp);
     return true;
+}
+
+bool kly_rhi_upload_texture_region_now(KlyRhi *rhi, KlyTexture dst, uint32_t mip, uint32_t layer, KlyRect rect,
+                                       const void *data, uint64_t row_bytes, uint32_t access, uint32_t final_access) {
+    if (!vk_texture(rhi, dst)) return false;
+    KlyCmd *cmd = now_begin(rhi);
+    /* keeps the contents (no discard) unless nothing was ever written */
+    KlyBarrier b = { .texture = dst, .before = access, .after = KLY_RHI_ACCESS_TRANSFER_WRITE, .discard = access == KLY_RHI_ACCESS_NONE };
+    kly_cmd_barriers(cmd, &b, 1);
+    bool ok = kly_cmd_upload_texture_region(cmd, dst, mip, layer, rect, data, row_bytes);
+    b = (KlyBarrier){ .texture = dst, .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = final_access };
+    kly_cmd_barriers(cmd, &b, 1);
+    now_end(rhi, cmd);
+    return ok;
 }
 
 bool kly_rhi_upload_texture_now(KlyRhi *rhi, KlyTexture dst, uint32_t mip, uint32_t layer, const void *data,
