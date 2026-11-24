@@ -148,6 +148,170 @@ KLY_TEST(editor_undo_custom_commands_and_owners) {
     kly_ecs_destroy(ecs);
 }
 
+/* A failed set_field (bad path) must not throw away captures of an
+ * unrelated gesture in progress. */
+KLY_TEST(editor_undo_bad_field_path_keeps_other_captures) {
+    KlyEcs *ecs = mk();
+    KlyUndoStack *u = kly_undo_create(ecs);
+    KlyEntity a = kly_entity_new(ecs), b = kly_entity_new(ecs);
+    kly_ensure(ecs, a, UHealth)->current = 1;
+    kly_ensure(ecs, b, UHealth)->current = 2;
+    kly_undo_begin(u, "Drag");
+    KLY_REQUIRE(kly_undo_capture(u, a, KLY_ID(UHealth)));
+    kly_get_mut(ecs, a, UHealth)->current = 3;
+    float v = 9;
+    KLY_EXPECT(!kly_undo_set_field(u, b, KLY_ID(UHealth), "no_such_field", &v));
+    KLY_EXPECT(kly_undo_capturing(u, a, KLY_ID(UHealth)));
+    KLY_EXPECT(!kly_undo_capturing(u, b, KLY_ID(UHealth)));
+    KLY_EXPECT(kly_undo_commit(u, a, KLY_ID(UHealth), "step"));
+    kly_undo_end(u);
+    KLY_EXPECT(kly_undo_undo(u));
+    KLY_EXPECT(kly_get(ecs, a, UHealth)->current == 1);
+    kly_undo_destroy(u);
+    kly_ecs_destroy(ecs);
+}
+
+/* Model-based check of undo/redo: random edits, groups, undos and redos on
+ * a small hierarchy; after every step the world must equal the model's
+ * state at the stack's cursor. Entities are compared by GUID. */
+#define UM_MAX 48
+typedef struct UmEnt {
+    uint64_t guid, parent; /* parent GUID, 0 = root */
+    bool alive, health, marker;
+    float current;
+} UmEnt;
+typedef struct UmState {
+    UmEnt e[UM_MAX];
+    uint32_t n;
+} UmState;
+
+static uint64_t um_rand(uint64_t *s) {
+    *s = *s * 6364136223846793005ull + 1442695040888963407ull;
+    return *s >> 33;
+}
+
+static void um_capture(KlyEcs *ecs, const UmState *known, UmState *out) {
+    *out = *known;
+    for (uint32_t i = 0; i < out->n; i++) {
+        UmEnt *m = &out->e[i];
+        KlyEntity e = kly_entity_by_guid(ecs, m->guid);
+        m->alive = e && kly_entity_alive(ecs, e);
+        m->health = m->alive && kly_has(ecs, e, UHealth);
+        m->marker = m->alive && kly_has(ecs, e, UMarker);
+        m->current = m->health ? kly_get(ecs, e, UHealth)->current : 0;
+        KlyEntity p = m->alive ? kly_target(ecs, e, KLY_ID(ChildOf), 0) : 0;
+        m->parent = p ? kly_entity_guid(ecs, p) : 0;
+        if (!m->alive) m->parent = 0;
+    }
+}
+
+static bool um_equal(const UmState *a, const UmState *b) {
+    if (a->n != b->n) return false;
+    for (uint32_t i = 0; i < a->n; i++) {
+        const UmEnt *x = &a->e[i], *y = &b->e[i];
+        if (x->alive != y->alive) return false;
+        if (!x->alive) continue;
+        if (x->health != y->health || x->marker != y->marker || x->parent != y->parent) return false;
+        if (x->health && x->current != y->current) return false;
+    }
+    return true;
+}
+
+static KlyEntity um_pick(KlyEcs *ecs, const UmState *s, uint64_t *rng) {
+    if (!s->n) return 0;
+    for (int tries = 0; tries < 8; tries++) {
+        const UmEnt *m = &s->e[um_rand(rng) % s->n];
+        KlyEntity e = kly_entity_by_guid(ecs, m->guid);
+        if (e && kly_entity_alive(ecs, e)) return e;
+    }
+    return 0;
+}
+
+KLY_TEST(editor_undo_matches_model) {
+    for (uint64_t seed = 1; seed <= 12; seed++) {
+        KlyEcs *ecs = mk();
+        KlyUndoStack *u = kly_undo_create(ecs);
+        uint64_t rng = seed;
+        UmState known = { .n = 0 };       /* every entity ever created (GUIDs) */
+        UmState *hist = KLY_NEW_ARRAY(UmState, 400);
+        uint32_t hist_len = 1, cursor = 0; /* hist[cursor] = state with `cursor` entries applied */
+        um_capture(ecs, &known, &hist[0]);
+        for (uint32_t step = 0; step < 250; step++) {
+            uint32_t r = (uint32_t)(um_rand(&rng) % 100);
+            bool recorded = false;
+            if (r < 12 && kly_undo_can_undo(u)) {
+                KLY_REQUIRE(kly_undo_undo(u));
+                cursor--;
+            } else if (r < 20 && kly_undo_can_redo(u)) {
+                KLY_REQUIRE(kly_undo_redo(u));
+                cursor++;
+            } else {
+                /* One recorded entry: a single edit or a group of two or three. */
+                bool group = um_rand(&rng) % 4 == 0;
+                uint32_t edits = group ? 2 + (uint32_t)(um_rand(&rng) % 2) : 1;
+                if (group) kly_undo_begin(u, "Group");
+                uint32_t before = kly_undo_depth(u);
+                for (uint32_t k = 0; k < edits; k++) {
+                    uint32_t what = (uint32_t)(um_rand(&rng) % 6);
+                    KlyEntity e = um_pick(ecs, &known, &rng);
+                    if (what == 0 || !e) {
+                        if (known.n >= UM_MAX) continue;
+                        KlyId ids[2] = { KLY_ID(UHealth), 0 };
+                        uint32_t nid = 1;
+                        if (e && um_rand(&rng) % 2) ids[nid++] = kly_pair(KLY_ID(ChildOf), e);
+                        KlyEntity c = kly_undo_create_entity(u, "e", ids, nid);
+                        known.e[known.n++] = (UmEnt){ .guid = kly_entity_guid(ecs, c) };
+                    } else if (what == 1) {
+                        kly_undo_delete_entity(u, e);
+                    } else if (what == 2 && kly_has(ecs, e, UHealth)) {
+                        float v = (float)(um_rand(&rng) % 1000);
+                        kly_undo_set_field(u, e, KLY_ID(UHealth), "current", &v);
+                    } else if (what == 3) {
+                        if (kly_has(ecs, e, UMarker)) kly_undo_remove_component(u, e, KLY_ID(UMarker));
+                        else kly_undo_add_component(u, e, KLY_ID(UMarker), NULL);
+                    } else if (what == 4) {
+                        if (kly_has(ecs, e, UHealth)) {
+                            kly_undo_remove_component(u, e, KLY_ID(UHealth));
+                        } else {
+                            UHealth h = { .current = (float)(um_rand(&rng) % 50), .max = 100 };
+                            kly_undo_add_component(u, e, KLY_ID(UHealth), &h);
+                        }
+                    } else if (kly_has(ecs, e, UHealth)) {
+                        /* An inspector-style gesture: capture, edit, commit. */
+                        kly_undo_capture(u, e, KLY_ID(UHealth));
+                        kly_get_mut(ecs, e, UHealth)->current += 1;
+                        kly_undo_commit(u, e, KLY_ID(UHealth), "nudge");
+                    }
+                }
+                if (group) kly_undo_end(u);
+                recorded = kly_undo_depth(u) == before + 1;
+                if (recorded) {
+                    cursor++;
+                    hist_len = cursor + 1;
+                    KLY_REQUIRE(hist_len <= 400);
+                    um_capture(ecs, &known, &hist[cursor]);
+                }
+            }
+            KLY_REQUIRE(kly_undo_depth(u) == cursor);
+            UmState now;
+            um_capture(ecs, &known, &now);
+            /* The model may know newer GUIDs than the snapshot: compare on the common prefix. */
+            UmState want = hist[cursor];
+            for (uint32_t i = want.n; i < now.n; i++) want.e[i] = (UmEnt){ .guid = now.e[i].guid };
+            want.n = now.n;
+            if (!um_equal(&now, &want)) {
+                kly_test_fail(__FILE__, __LINE__, "seed %llu step %u: world differs from the model at cursor %u",
+                              (unsigned long long)seed, step, cursor);
+                break;
+            }
+        }
+        KLY_EXPECT(hist_len >= 1);
+        kly_free(hist);
+        kly_undo_destroy(u);
+        kly_ecs_destroy(ecs);
+    }
+}
+
 /* ---- tool math ---- */
 
 KLY_TEST(editor_snap_grid_and_angles) {
