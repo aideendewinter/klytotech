@@ -191,7 +191,7 @@ void kly_render_settings_default(KlyRenderSettings *s) {
     *s = (KlyRenderSettings){
         .shadow_quality = 3, .shadow_cascades = 3, .shadow_distance = 150.0f, .aa = KLY_AA_TAA,
         .sharpening = 0.3f, .bloom = true, .brightness = 1.0f, .anisotropy = 8, .texture_quality = 2,
-        .ambient_occlusion = KLY_AO_GTAO, .volumetric_fog = 2, .depth_of_field = true,
+        .ambient_occlusion = KLY_AO_GTAO, .volumetric_fog = 2, .depth_of_field = true, .view_distance = 2000.0f,
     };
 }
 
@@ -218,6 +218,7 @@ void kly_render_settings_from(const KlySettings *s, KlyRenderSettings *o) {
     o->volumetric_fog = (uint32_t)KLY_CLAMP(applied(s, "render.volumetric_fog", o->volumetric_fog), 0.0, 2.0);
     o->motion_blur = applied(s, "render.post.motion_blur", o->motion_blur) != 0;
     o->depth_of_field = applied(s, "render.post.depth_of_field", o->depth_of_field) != 0;
+    o->view_distance = (float)applied(s, "render.view_distance", o->view_distance);
 }
 
 bool kly_renderer_set_settings(KlyRenderer *r, const KlyRenderSettings *s) {

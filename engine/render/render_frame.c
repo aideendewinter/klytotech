@@ -564,6 +564,12 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     for (uint32_t i = 0; i < v->zone_count; i++) {
         const KlyViewZone *vz = &v->zones[i];
         if (!vz->zone || !vz->zone->group_count) continue;
+        if (rs->view_distance > 0) { /* render.view_distance: the zone's nearest point (the camera is at the origin) */
+            KlyAabb b = vz->zone->bounds;
+            KlyVec3 lo = kly_v3_add(b.min, vz->offset), hi = kly_v3_add(b.max, vz->offset);
+            KlyVec3 q = kly_v3(KLY_CLAMP(0.0f, lo.x, hi.x), KLY_CLAMP(0.0f, lo.y, hi.y), KLY_CLAMP(0.0f, lo.z, hi.z));
+            if (kly_v3_len(q) > rs->view_distance) continue;
+        }
         float fade = vz->fade > 0 ? KLY_MIN(vz->fade, 1.0f) : 1.0f;
         zones[n] = (ZoneDraw){ .z = vz->zone, .offset = { vz->offset.x, vz->offset.y, vz->offset.z }, .fade = fade,
                                .draw_flags = vz->fade_complement && fade < 1.0f ? DRAW_FADE_COMPLEMENT : 0,
@@ -751,7 +757,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     }
 
     /* effects: AO, fog and auto exposure (reduced views skip all but exposure) */
-    bool want_ao = full && !reduced && rs->ambient_occlusion != KLY_AO_OFF;
+    bool want_ao = full && !reduced && rs->ambient_occlusion != KLY_AO_OFF && (n > 0 || v->hook);
     bool want_fog = full && !reduced && rs->volumetric_fog > 0 && v->fog.density > 0;
     bool want_ae = full && (v->flags & KLY_VIEW_AUTO_EXPOSURE) != 0;
     uint32_t fog_dims[4] = { 0 };

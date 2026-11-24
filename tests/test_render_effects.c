@@ -905,3 +905,47 @@ KLY_TEST(render_effects_gpu_timings) {
     kly_settings_destroy(set);
     gpu_done(rhi);
 }
+
+/* ---- View distance ------------------------------------------------------------------------------ */
+
+KLY_TEST(render_effects_view_distance_drops_far_zones) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 96, H = 64 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    apply(r, set);
+    KlyMaterialDesc mats[1] = { mat(0.8f, 0.2f, 0.1f, 0.8f) };
+    BoxDesc near_box = { { -6, 0, -20 }, { 2, 2, 2 }, 0, 0 }, far_box = { { 60, 0, -400 }, { 40, 40, 4 }, 0, 0 };
+    Scene *near = scene_create(r, &near_box, 1, mats, 1), *far = scene_create(r, &far_box, 1, mats, 1);
+    Cam cam = { kly_v3(0, 0, 0), kly_mat4_look_at(kly_v3(0, 0, 0), kly_v3(0, 0, -1), kly_v3(0, 1, 0)),
+                kly_mat4_perspective(60 * KLY_DEG2RAD, (float)W / (float)H, 0.1f, 1000.0f), W, H };
+    KlyViewZone vz[2] = { { near->zone, kly_v3(0, 0, 0) }, { far->zone, kly_v3(0, 0, 0) } };
+    KlyRenderView v = cam_view(&cam, &vz[0], near);
+    vz[0] = (KlyViewZone){ near->zone, kly_v3(0, 0, 0) };
+    v.zones = vz;
+    v.zone_count = 2;
+    v.flags = KLY_VIEW_NO_SKY;
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    Rgba8 *img = kly_alloc(W * H * 4);
+    int nx, ny, fx, fy;
+    cam_pixel(&cam, kly_v3(-6, 0, -20), &nx, &ny);
+    cam_pixel(&cam, kly_v3(60, 0, -396), &fx, &fy);
+    render(rhi, r, g, &v, img); /* the default: 2000 m */
+    Rgba8 n0 = img[ny * W + nx], f0 = img[fy * W + fx];
+    KLY_EXPECT(n0.r > n0.b + 40 && f0.r > f0.b + 40); /* both boxes drawn */
+    kly_setting_set_float(set, "render.view_distance", 250);
+    apply(r, set);
+    render(rhi, r, g, &v, img);
+    Rgba8 n1 = img[ny * W + nx], f1 = img[fy * W + fx];
+    KLY_EXPECT(n1.r > n1.b + 40);                                 /* near: still drawn */
+    KLY_EXPECT(f1.b > f1.r && abs((int)f1.b - (int)(0.8f * 255)) < 3); /* far: the clear colour */
+    kly_free(img);
+    kly_rg_destroy(g);
+    scene_destroy(r, near);
+    scene_destroy(r, far);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}

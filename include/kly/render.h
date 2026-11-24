@@ -354,6 +354,7 @@ typedef struct KlyRenderSettings {
     uint32_t volumetric_fog;  /* render.volumetric_fog: 0 off, 1 low, 2 high (froxel grid size) */
     bool motion_blur;         /* render.post.motion_blur */
     bool depth_of_field;      /* render.post.depth_of_field (views with a focus distance) */
+    float view_distance;      /* render.view_distance: zones wholly beyond it aren't drawn; 0 = no limit */
 } KlyRenderSettings;
 
 enum { KLY_AO_OFF, KLY_AO_SSAO, KLY_AO_GTAO };
