@@ -19,4 +19,4 @@ pub const files = [_][]const u8{
     "engine/character/char_skin.c",
     "engine/character/char_file.c",
 };
-pub const tests = [_][]const u8{"character"};
+pub const tests = [_][]const u8{ "character", "character_render" };

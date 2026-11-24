@@ -752,6 +752,7 @@ bool attach_facial_hair(const CharBase *b, int facial, CharAttach *out) {
     if (facial == KLY_CHAR_FACIAL_NONE || facial == KLY_CHAR_FACIAL_STUBBLE) return false;
     FacialCtx ctx = { &b->body0, facial };
     shell(b, out, facial_field, facial_off, &ctx);
+    attach_bind(b, out, GB(G_HEAD) | GB(G_NECK));
     return out->p.len > 0;
 }
 
