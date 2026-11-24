@@ -44,6 +44,7 @@ struct KlyPhysicsEcs {
     void *user;
     uint32_t module;
     KlyMap zone_slots;  /* zone entity index -> index into offsets */
+    KlyMap warned;      /* entities already reported for an unusable collider */
     DVec3Vec offsets;
     KlyDVec3 default_offset;
     PendingVec pending;
@@ -146,7 +147,9 @@ static void push_system(KlyIter *it) {
             const KlyRigidBody *rb = &rbs[i];
             KlyShape *shape = collider_shape(b, &cols[i], rb->motion);
             if (!shape) {
-                kly_log_warn("physics: entity %llu has an unusable collider", (unsigned long long)it->entities[i]);
+                /* Retried every tick (an asset may still be cooking); say so once. */
+                if (kly_map_set(&b->warned, it->entities[i], 1))
+                    kly_log_warn("physics: entity %llu has an unusable collider", (unsigned long long)it->entities[i]);
                 continue;
             }
             KlyBodyDesc d = kly_physics_body_desc(shape, (KlyMotionType)rb->motion);
@@ -342,6 +345,7 @@ void kly_physics_ecs_unbind(KlyPhysicsEcs *b) {
     kly_vec_free(&b->ids);
     kly_vec_free(&b->offsets);
     kly_map_free(&b->zone_slots);
+    kly_map_free(&b->warned);
     kly_free(b);
 }
 

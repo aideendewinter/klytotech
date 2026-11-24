@@ -63,7 +63,22 @@ static bool start_runtime(Child *c, KlyStr text) {
     }
     const KlyKdlNode *h = kly_kdl_child(&doc.root, "snapshot");
     snprintf(c->root, sizeof c->root, "%s", h ? kly_kdl_as_str(kly_kdl_get_prop(h, "root"), "") : "");
-    c->rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = c->root, .renderer = true, .settings_path = "" });
+    /* Game modules are built from the project's sources and hot-reloaded by
+     * the runtime. Engine headers: $KLY_INCLUDE_DIR, else the install tree
+     * next to this executable (<prefix>/bin/.. /include). */
+    char include_dir[700] = { 0 };
+    if (!getenv("KLY_INCLUDE_DIR") && ed_self_exe(include_dir, sizeof include_dir)) {
+        KlyStr bin = kly_path_dirname(kly_str(include_dir));
+        KlyStr prefix = kly_path_dirname(bin);
+        char cand[700];
+        snprintf(cand, sizeof cand, "%.*s/include", KLY_STR_ARG(prefix));
+        snprintf(include_dir, sizeof include_dir, "%s", kly_fs_is_dir(cand) ? cand : "");
+    } else {
+        include_dir[0] = 0;
+    }
+    c->rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = c->root, .renderer = true, .settings_path = "",
+                                                  .build_modules = true, .hot_reload = true,
+                                                  .engine_include = include_dir[0] ? include_dir : NULL });
     if (!c->rt) {
         kly_log_error("play: cannot start the runtime on %s", c->root);
         kly_kdl_free(&doc);
@@ -86,19 +101,13 @@ static bool start_runtime(Child *c, KlyStr text) {
         zones++;
     }
     kly_kdl_free(&doc);
-    for (uint32_t i = 0; i < kly_project_module_count(p); i++) {
+    KlyModuleHost *mh = kly_runtime_modules(c->rt);
+    for (uint32_t i = 0; mh && i < kly_project_module_count(p); i++) {
         const char *name = kly_project_module(p, i);
-        char path[700];
-        snprintf(path, sizeof path, "%s/.klyto/bin/%s%s", c->root, name, kly_module_lib_extension());
-        if (!kly_fs_exists(path)) {
-            kly_log_info("play: game module '%s' is not built (%s); running without it", name, path);
-            continue;
-        }
-        if (kly_runtime_load_module(c->rt, name, path)) {
-            char msg[256];
-            snprintf(msg, sizeof msg, "%s loaded", name);
-            ed_ring_send(&c->sh->to_editor, ED_MSG_RELOAD, msg, (uint32_t)strlen(msg) + 1);
-        }
+        char msg[256];
+        if (kly_module_host_find(mh, name)) snprintf(msg, sizeof msg, "%s loaded", name);
+        else snprintf(msg, sizeof msg, "%s is not running (see the log)", name);
+        ed_ring_send(&c->sh->to_editor, ED_MSG_RELOAD, msg, (uint32_t)strlen(msg) + 1);
     }
     kly_runtime_new_game(c->rt);
     kly_log_info("play: %u zone(s) from the editor, %u entities", zones, kly_entity_count(c->ecs));
