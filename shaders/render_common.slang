@@ -204,6 +204,8 @@ public struct Material {
     public uint base_tex, normal_tex, mr_tex, emissive_tex;
     public uint occlusion_tex;
     public float occlusion_strength;
+    public float wrap; // soft diffuse wrap with a warm tint (skin), 0 = off
+    public float toon; // diffuse bands (>= 2), 0 = off
 };
 
 public Material load_material(uint buffer, uint index) {
@@ -224,9 +226,11 @@ public Material load_material(uint buffer, uint index) {
     m.normal_tex = t.y;
     m.mr_tex = t.z;
     m.emissive_tex = t.w;
-    uint2 o = b.Load2(at + 64);
+    uint4 o = b.Load4(at + 64);
     m.occlusion_tex = o.x;
     m.occlusion_strength = asfloat(o.y);
+    m.wrap = asfloat(o.z);
+    m.toon = asfloat(o.w);
     return m;
 }
 

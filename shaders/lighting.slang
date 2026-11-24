@@ -70,20 +70,41 @@ public struct Surface {
     public float alpha;    // roughness^2
     public float3 n;
     public float3 v;
+    public float wrap;     // 0..1: diffuse wraps past the terminator, warm-tinted (skin)
+    public float toon;     // >= 2: diffuse quantised into soft bands; 0 = off
 };
+
+// Diffuse response of a stylized surface for n.l (wrap and toon bands);
+// `scatter` is the part of it that comes from wrapping.
+float stylized_ndl(Surface s, float ndl_raw, out float scatter) {
+    float ndl = saturate(ndl_raw);
+    float d = s.wrap > 0.0 ? saturate((ndl_raw + s.wrap) / (1.0 + s.wrap)) : ndl;
+    scatter = saturate(d - ndl);
+    if (s.toon >= 2.0) {
+        float q = d * s.toon, f = floor(q);
+        d = (f + smoothstep(0.42, 0.58, q - f)) / s.toon;
+    }
+    return d;
+}
 
 // Reflected radiance from a light with radiance `radiance` along l.
 public float3 shade(Surface s, float3 l, float3 radiance) {
-    float ndl = saturate(dot(s.n, l));
-    if (ndl <= 0.0) return float3(0);
+    float ndl_raw = dot(s.n, l);
+    float scatter;
+    float ndl_d = stylized_ndl(s, ndl_raw, scatter);
+    if (ndl_d <= 0.0) return float3(0);
+    float ndl = saturate(ndl_raw);
     float3 h = normalize(s.v + l);
     float ndv = max(dot(s.n, s.v), 1e-4);
     float ndh = saturate(dot(s.n, h));
     float vdh = saturate(dot(s.v, h));
     float3 f = f_schlick(s.f0, vdh);
-    float3 spec = f * (d_ggx(ndh, s.alpha) * v_smith(ndv, ndl, s.alpha) * PI);
-    float3 diff = (1.0 - f) * s.albedo;
-    return (diff + spec) * radiance * ndl;
+    float3 spec = ndl > 0.0 ? f * (d_ggx(ndh, s.alpha) * v_smith(max(ndv, 1e-4), max(ndl, 1e-4), s.alpha) * PI) : float3(0);
+    // light wrapping past the terminator picks up a warm tint, as light
+    // scattered under skin would; it scales with the albedo, so it reads
+    // the same at every skin tone
+    float3 diff = (1.0 - f) * s.albedo * lerp(float3(1.0, 1.0, 1.0), float3(1.0, 0.55, 0.42), saturate(scatter * 2.5));
+    return (diff * ndl_d + spec * ndl) * radiance;
 }
 
 // Karis' analytic approximation of the split-sum environment BRDF.
@@ -247,7 +268,7 @@ public float3 direct_lighting(uint view, Surface s, float3 world, float3 ng, flo
     ViewData v = load_view(view);
     float3 color = float3(0, 0, 0);
     float3 l = v.sun_dir.xyz;
-    if (dot(ng, l) > 0.0 || dot(s.n, l) > 0.0) color += shade(s, l, v.sun_color.rgb * sun_shadow(view, world, ng, view_depth));
+    if (dot(ng, l) > -s.wrap || dot(s.n, l) > -s.wrap) color += shade(s, l, v.sun_color.rgb * sun_shadow(view, world, ng, view_depth));
     uint cluster = light_cluster(view, frag, view_depth);
     if (cluster == 0xffffffffu) return color;
     uint4 lb = vb.Load4(VIEW_LIGHTS);
