@@ -15,6 +15,7 @@
 typedef struct ZoneDraw {
     KlyRenderZone *z;
     float offset[3];
+    float morph;         /* KlyViewZone.morph */
     float fade;          /* 1 = fully drawn */
     uint32_t draw_flags; /* DRAW_FADE_COMPLEMENT */
     uint32_t item_base, group_base;
@@ -311,6 +312,8 @@ static void draw_group(Binder *b, const ZoneDraw *zd, uint32_t gi, uint32_t view
                                                                          : KLY_BINDLESS_NONE,
         .depth = b->depth,
         .textures = b->textures,
+        .morph = z->morph.id && zd->morph > 0 ? kly_rhi_buffer_bindless(b->rhi, z->morph) : KLY_BINDLESS_NONE,
+        .morph_t = zd->morph,
     };
     kly_cmd_push_constants(b->cmd, &pc, sizeof pc, 0);
     if (!phases) {
@@ -599,7 +602,8 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
             render_stream_need(r, vz->zone, 2.0f * rad * fabsf(v->proj.m[5]) * 0.5f * (float)KLY_MAX(v->height, 1u) / d);
         }
         float fade = vz->fade > 0 ? KLY_MIN(vz->fade, 1.0f) : 1.0f;
-        zones[n] = (ZoneDraw){ .z = vz->zone, .offset = { vz->offset.x, vz->offset.y, vz->offset.z }, .fade = fade,
+        zones[n] = (ZoneDraw){ .z = vz->zone, .offset = { vz->offset.x, vz->offset.y, vz->offset.z },
+                               .morph = KLY_CLAMP(vz->morph, 0.0f, 1.0f), .fade = fade,
                                .draw_flags = vz->fade_complement && fade < 1.0f ? DRAW_FADE_COMPLEMENT : 0,
                                .item_base = total_items, .group_base = total_groups };
         total_items += vz->zone->item_count;

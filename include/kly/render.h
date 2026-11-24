@@ -78,6 +78,11 @@ typedef struct KlyMeshData {
     const KlyVec3 *normals;
     const KlyVec2 *uvs;
     const KlyVec4 *tangents; /* xyz + handedness in w */
+    /* World-shift geometry morphing: the shape of the paired mesh in the
+     * other world, vertex for vertex (same count and order; NULL = none).
+     * Drawn with KlyViewZone.morph, positions and normals blend towards it. */
+    const KlyVec3 *morph_positions;
+    const KlyVec3 *morph_normals;
     uint32_t vertex_count;
     const uint32_t *indices;
     uint32_t index_count;
@@ -165,6 +170,13 @@ typedef struct KlyGpuLodGroup {
 /* KlyZoneBatch.item_lods entries: (lod group << 2) | level, or this. */
 #define KLY_ITEM_NO_LOD 0xffffffffu
 
+/* 16 bytes. The morph target of one vertex (KlyMeshData.morph_positions),
+ * in the space of the vertex; octahedral normal. */
+typedef struct KlyGpuMorph {
+    float px, py, pz;
+    uint32_t normal;
+} KlyGpuMorph;
+
 /* A cluster drawn for one instance; the unit of GPU culling. */
 typedef struct KlyDrawItem {
     uint32_t cluster;
@@ -243,6 +255,7 @@ typedef struct KlyZoneBatch {
     const KlyEntityRange *entity_ranges; /* sorted by first_vertex */
     uint32_t entity_range_count;
     const uint32_t *item_lods;      /* per item (KLY_ITEM_NO_LOD: always drawn), NULL without LODs */
+    const KlyGpuMorph *morph;       /* per vertex, NULL when no mesh morphs (vertices without a target: themselves) */
     const KlyGpuLodGroup *lod_groups;
     uint32_t lod_group_count;
     uint32_t merged_mesh_count, instanced_mesh_count;
@@ -605,6 +618,9 @@ typedef struct KlyViewZone {
      * 1 - fade leaves out, so a pair covers every pixel once. */
     float fade;
     bool fade_complement;
+    /* World-shift geometry morphing: how far the zone's paired meshes have
+     * turned into their pair's shape, 0..1 (0 = as authored). */
+    float morph;
 } KlyViewZone;
 
 typedef enum KlyLightType { KLY_LIGHT_POINT, KLY_LIGHT_SPOT } KlyLightType;

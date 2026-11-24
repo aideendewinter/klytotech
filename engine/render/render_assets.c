@@ -199,6 +199,7 @@ static uint32_t material(MatTable *t, const SceneModel *m, int32_t index) {
 /* Owned arrays behind a KlyMeshData. */
 typedef struct MeshArrays {
     KlyVec(KlyVec3) pos, nrm;
+    KlyVec(KlyVec3) mpos, mnrm; /* the morph pair's shape (world shifts), parallel to pos */
     KlyVec(KlyVec2) uv;
     KlyVec(KlyVec4) tan;
     KlyVec(uint32_t) idx;
@@ -208,6 +209,8 @@ typedef struct MeshArrays {
 static void arrays_free(MeshArrays *a) {
     kly_vec_free(&a->pos);
     kly_vec_free(&a->nrm);
+    kly_vec_free(&a->mpos);
+    kly_vec_free(&a->mnrm);
     kly_vec_free(&a->uv);
     kly_vec_free(&a->tan);
     kly_vec_free(&a->idx);
@@ -237,11 +240,31 @@ static bool mesh_arrays(const SceneModel *m, uint32_t mesh, MatTable *mt, MeshAr
         }
         kly_vec_push(&a->subs, (KlySubmesh){ first, a->idx.len - first, material(mt, m, sm->material) });
     }
+    /* the morph pair (verified at import: same submeshes, vertex counts and order) */
+    uint32_t pair = v->morph_pairs ? v->morph_pairs[mesh] : UINT32_MAX;
+    if (pair != UINT32_MAX && pair < v->mesh_count) {
+        const KlyCookedMesh *pm = &v->meshes[pair];
+        for (uint32_t s = pm->first_submesh; s < pm->first_submesh + pm->submesh_count && s < v->submesh_count; ++s) {
+            const KlyCookedSubmesh *sm = &v->submeshes[s];
+            if (sm->flags & KLY_SUBMESH_PORTAL) continue;
+            for (uint32_t i = 0; i < sm->vertex_count && sm->base_vertex + i < v->vertex_count; ++i) {
+                const KlyCookedVertex *cv = &v->vertices[sm->base_vertex + i];
+                kly_vec_push(&a->mpos, kly_v3(cv->position[0], cv->position[1], cv->position[2]));
+                kly_vec_push(&a->mnrm, kly_v3(cv->normal[0], cv->normal[1], cv->normal[2]));
+            }
+        }
+        if (a->mpos.len != a->pos.len) { /* not parallel after all: no morphing */
+            kly_vec_clear(&a->mpos);
+            kly_vec_clear(&a->mnrm);
+        }
+    }
     return a->idx.len > 0;
 }
 
 static KlyMeshData arrays_view(const MeshArrays *a) {
+    bool morph = a->mpos.len && a->mpos.len == a->pos.len;
     return (KlyMeshData){ .positions = a->pos.data, .normals = a->nrm.data, .uvs = a->uv.data, .tangents = a->tan.data,
+                          .morph_positions = morph ? a->mpos.data : NULL, .morph_normals = morph ? a->mnrm.data : NULL,
                           .vertex_count = a->pos.len, .indices = a->idx.data, .index_count = a->idx.len,
                           .submeshes = a->subs.data, .submesh_count = a->subs.len };
 }

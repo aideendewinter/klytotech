@@ -1141,3 +1141,69 @@ KLY_TEST(render_texture_streaming_by_screen_need) {
     mesh_free(&grid);
     gpu_done(rhi);
 }
+
+/* ---- World-shift geometry morphing ------------------------------------------------------- */
+
+/* A mesh with a morph target (its pair's shape): the batch carries the
+ * targets, culling bounds cover both shapes, and the vertex shader blends
+ * by KlyViewZone.morph (here a box sliding from x = -3 to x = +3). */
+KLY_TEST(render_geometry_morph_blends_paired_shapes) {
+    TestMesh a = make_box(kly_v3(0.8f, 0.8f, 0.8f));
+    KlyVec3 *target = KLY_NEW_ARRAY(KlyVec3, a.nv);
+    for (uint32_t i = 0; i < a.nv; i++) {
+        a.pos[i].x -= 3.0f;
+        target[i] = kly_v3(a.pos[i].x + 6.0f, a.pos[i].y, a.pos[i].z);
+    }
+    KlyMeshData md = mesh_view(&a);
+    md.morph_positions = target;
+    md.morph_normals = a.nrm;
+    KlyCookMesh cm = { 9, md };
+    KlyCookInstance in = { 0, at(0, 0, -10), 1 };
+    KlyZoneBatch b;
+    KLY_REQUIRE(kly_zone_cook(&(KlyZoneCookDesc){ .meshes = &cm, .mesh_count = 1, .instances = &in, .instance_count = 1 }, &b));
+    KLY_REQUIRE(b.morph != NULL);
+    float lo = INFINITY, hi = -INFINITY;
+    for (uint32_t c = 0; c < b.cluster_count; c++) lo = fminf(lo, b.clusters[c].aabb_min[0]), hi = fmaxf(hi, b.clusters[c].aabb_max[0]);
+    KLY_EXPECT(lo < -3.5f && hi > 3.5f); /* both shapes inside the culling bounds */
+    KlyRhi *rhi = gpu();
+    if (rhi) {
+        enum { W = 96, H = 48 };
+        KlyRenderer *r = kly_renderer_create(rhi, NULL);
+        KlyMaterialDesc mat = { .base_color = { 1, 1, 1, 1 }, .base_color_texture = KLY_BINDLESS_NONE };
+        KlyRenderZone *z = kly_renderer_zone_create(r, &b, &mat, 1);
+        KlyBuffer px = host_buffer(rhi, W * H * 4);
+        KlyRenderGraph *g = kly_rg_create(rhi);
+        float lit_x[3];
+        const float ts[3] = { 0, 0.5f, 1 };
+        for (int k = 0; k < 3; k++) {
+            KlyViewZone vz = { z, kly_v3(0, 0, 0), 0, false, ts[k] };
+            KlyRenderView v = { .view = kly_mat4_identity(), .proj = kly_mat4_perspective(1.2f, 2.0f, 0.1f, 100.0f), .width = W,
+                                .height = H, .clear_color = { 0, 0, 0, 1 }, .sun_direction = { 0, 0, 1 }, .sun_color = { 1, 1, 1 },
+                                .ambient = { 0.3f, 0.3f, 0.3f }, .zones = &vz, .zone_count = 1,
+                                .cull_flags = KLY_CULL_FRUSTUM | KLY_CULL_CONE };
+            kly_rhi_frame_begin(rhi);
+            kly_rg_reset(g);
+            KlyViewOutputs vo = kly_render_add_view(g, r, &v, "main");
+            readback_tex(g, vo.color, px);
+            run_graph(rhi, g);
+            const Rgba8 *img = kly_rhi_buffer_map(rhi, px);
+            double sx = 0, n = 0;
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++)
+                    if (img[y * W + x].r > 40) sx += x, n++;
+            lit_x[k] = n ? (float)(sx / n) : -1;
+        }
+        fprintf(stderr, "    morph: box centre at x = %.1f, %.1f, %.1f px\n", (double)lit_x[0], (double)lit_x[1], (double)lit_x[2]);
+        KLY_EXPECT(lit_x[0] > 0 && lit_x[0] < W * 0.4f);
+        KLY_EXPECT(fabsf(lit_x[1] - W * 0.5f) < 3.0f);
+        KLY_EXPECT(lit_x[2] > W * 0.6f);
+        kly_rg_destroy(g);
+        kly_rhi_buffer_destroy(rhi, px);
+        kly_renderer_zone_destroy(r, z);
+        kly_renderer_destroy(r);
+        gpu_done(rhi);
+    }
+    kly_zone_batch_free(&b);
+    kly_free(target);
+    mesh_free(&a);
+}

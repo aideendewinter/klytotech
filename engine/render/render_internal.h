@@ -26,6 +26,7 @@ _Static_assert(sizeof(KlyGpuCluster) == 64, "KlyGpuCluster layout is shared with
 _Static_assert(sizeof(KlyGpuInstance) == 96, "KlyGpuInstance layout is shared with shaders");
 _Static_assert(sizeof(KlyDrawItem) == 8, "KlyDrawItem layout is shared with shaders");
 _Static_assert(sizeof(KlyDrawGroup) == 24, "KlyDrawGroup layout is shared with shaders");
+_Static_assert(sizeof(KlyGpuMorph) == 16, "KlyGpuMorph layout is shared with shaders");
 
 /* Octahedral encoding of a unit vector as snorm16x2. */
 uint32_t render_oct_encode(KlyVec3 n);
@@ -122,8 +123,10 @@ typedef struct DrawPush {
     uint32_t prev_instances, prev_positions;
     uint32_t depth;    /* velocity pass: the view's depth (visibility test) */
     uint32_t textures; /* residency table of streamed textures (NONE without streaming) */
+    uint32_t morph;    /* the zone's KlyGpuMorph buffer (NONE without) */
+    float morph_t;     /* KlyViewZone.morph */
 } DrawPush;
-_Static_assert(sizeof(DrawPush) == 64, "layout shared with shaders/render_common.slang");
+_Static_assert(sizeof(DrawPush) == 72, "layout shared with shaders/render_common.slang");
 enum { DRAW_FADE_COMPLEMENT = 1, DRAW_FLIP = 2 };
 
 typedef struct CullPush {
@@ -230,6 +233,7 @@ struct KlyRenderZone {
     KlyRenderer *r;
     KlyBuffer vertices, indices, clusters, instances, items, item_groups, groups, draws, materials;
     KlyBuffer item_lods, lod_groups; /* mesh LODs; 0 without */
+    KlyBuffer morph; /* world-shift morph targets (KlyGpuMorph per vertex); 0 without */
     /* draw_count per group: static draws also go through draw-indirect-count,
      * since some drivers (lavapipe) keep the count buffer of an earlier
      * indirect-count draw for a later plain indirect draw */

@@ -427,7 +427,7 @@ The built-in effects are crossfade, noise dissolve, radial wipe from the player,
 
 During the blend, the renderer draws the source and destination views of the same camera, and the composite shader merges them. Gameplay runs in the destination world from the first frame of the blend; the source world only renders.
 
-**Geometry morphing (v2).** Soul Reaver's signature effect morphs geometry between realms. Klytotech can support this for meshes authored as matched pairs (same vertex count and order) by blending positions in the vertex shader during a shift. This is planned for after v1, and needs a tool to verify the pairs at import.
+**Geometry morphing.** Soul Reaver's signature effect morphs geometry between realms. Meshes authored as matched pairs (same vertex count and order) name each other in glTF extras (`"kly_morph_pair": "<mesh>"`); the importer verifies the pair (submeshes, vertex counts and index order must match, else it warns and drops the pair). During a shift the vertex shader blends positions and normals by the shift's `t`: the source world's meshes towards their pair, the destination's from their pair's shape, so both views show the same geometry while the composite runs.
 
 ## Saving and save profiles
 

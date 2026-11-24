@@ -6,7 +6,7 @@
 #include <meshoptimizer.h>
 
 #define BATCH_MAGIC 0x4842594bu /* "KYBH" */
-#define BATCH_VERSION 2u /* 2: mesh LODs (item_lods, lod_groups) */
+#define BATCH_VERSION 3u /* 2: mesh LODs (item_lods, lod_groups); 3: morph targets */
 
 /* ---- Shared helpers ------------------------------------------------------ */
 
@@ -91,6 +91,8 @@ typedef struct Cook {
     KlyVec(KlyEntityRange) ranges;
     KlyVec(uint32_t) item_lods;  /* parallel to items once any LOD exists */
     KlyVec(KlyGpuLodGroup) lod_groups;
+    KlyVec(KlyGpuMorph) morph;   /* parallel to verts when any mesh has a morph target */
+    bool any_morph;
     uint32_t max_v, max_t;
 } Cook;
 
@@ -213,6 +215,19 @@ static KlyGpuVertex encode_vertex(const KlyMeshData *m, uint32_t v, const KlyMat
     };
 }
 
+/* The morph target of a vertex in the same space as encode_vertex puts it
+ * (the vertex itself when its mesh has none). */
+static KlyGpuMorph encode_morph(const KlyMeshData *m, uint32_t v, const KlyMat4 *xf, const float nm[3][3]) {
+    KlyVec3 p = m->morph_positions ? m->morph_positions[v] : m->positions[v];
+    KlyVec3 n = m->morph_positions && m->morph_normals ? m->morph_normals[v] : m->normals ? m->normals[v] : kly_v3(0, 1, 0);
+    if (xf) {
+        p = kly_mat4_mul_point(*xf, p);
+        n = kly_v3(nm[0][0] * n.x + nm[0][1] * n.y + nm[0][2] * n.z, nm[1][0] * n.x + nm[1][1] * n.y + nm[1][2] * n.z,
+                   nm[2][0] * n.x + nm[2][1] * n.y + nm[2][2] * n.z);
+    }
+    return (KlyGpuMorph){ p.x, p.y, p.z, render_oct_encode(kly_v3_norm(n)) };
+}
+
 /* Splits triangles (indices relative to `pos`) into clusters appended to the
  * cook; indices are stored absolute (+ vertex_base). */
 static void build_clusters(Cook *c, const float *pos, uint32_t vcount, const uint32_t *idx, uint32_t icount,
@@ -288,6 +303,7 @@ static bool validate(const KlyZoneCookDesc *d) {
 static void cook_merged(Cook *c, const bool *instanced, uint32_t material, KlyDrawGroup *g, uint32_t *remap) {
     const KlyZoneCookDesc *d = c->d;
     VertVec tv = { 0 };
+    KlyVec(KlyGpuMorph) tm = { 0 };
     U32Vec ti = { 0 };
     KlyVec(KlyEntityRange) tr = { 0 };
     for (uint32_t i = 0; i < d->instance_count; i++) {
@@ -309,6 +325,7 @@ static void cook_merged(Cook *c, const bool *instanced, uint32_t material, KlyDr
                 if (remap[v] == UINT32_MAX || remap[v] < first) {
                     remap[v] = tv.len;
                     kly_vec_push(&tv, encode_vertex(m, v, &in->transform, nm, mirror));
+                    if (c->any_morph) kly_vec_push(&tm, encode_morph(m, v, &in->transform, nm));
                 }
                 kly_vec_push(&ti, remap[v]);
             }
@@ -319,6 +336,7 @@ static void cook_merged(Cook *c, const bool *instanced, uint32_t material, KlyDr
     if (ti.len) {
         uint32_t base = c->verts.len;
         for (uint32_t k = 0; k < tv.len; k++) kly_vec_push(&c->verts, tv.data[k]);
+        for (uint32_t k = 0; k < tm.len; k++) kly_vec_push(&c->morph, tm.data[k]);
         for (uint32_t k = 0; k < tr.len; k++) {
             KlyEntityRange r = tr.data[k];
             r.first_vertex += base;
@@ -343,6 +361,7 @@ static void cook_merged(Cook *c, const bool *instanced, uint32_t material, KlyDr
         kly_free(pos);
     }
     kly_vec_free(&tv);
+    kly_vec_free(&tm);
     kly_vec_free(&ti);
     kly_vec_free(&tr);
 }
@@ -360,6 +379,7 @@ bool kly_zone_cook(const KlyZoneCookDesc *d, KlyZoneBatch *out) {
     if (c.max_t < 4) c.max_t = 4;
     if (c.max_v < 3) c.max_v = 3;
     uint32_t threshold = d->instancing_threshold ? d->instancing_threshold : 2;
+    for (uint32_t m = 0; m < d->mesh_count; m++) c.any_morph |= d->meshes[m].data.morph_positions != NULL;
 
     uint32_t *uses = KLY_NEW_ARRAY(uint32_t, d->mesh_count ? d->mesh_count : 1);
     uint32_t *mirrored = KLY_NEW_ARRAY(uint32_t, d->mesh_count ? d->mesh_count : 1);
@@ -439,6 +459,8 @@ bool kly_zone_cook(const KlyZoneCookDesc *d, KlyZoneBatch *out) {
                 if (mesh_vbase[m] == UINT32_MAX) {
                     mesh_vbase[m] = c.verts.len;
                     for (uint32_t v = 0; v < md->vertex_count; v++) kly_vec_push(&c.verts, encode_vertex(md, v, NULL, NULL, false));
+                    if (c.any_morph)
+                        for (uint32_t v = 0; v < md->vertex_count; v++) kly_vec_push(&c.morph, encode_morph(md, v, NULL, NULL));
                     mesh_ibase[m] = c.instances.len;
                     for (int pass = 0; pass < 2; pass++) {
                         for (uint32_t i = 0; i < d->instance_count; i++) {
@@ -496,6 +518,29 @@ bool kly_zone_cook(const KlyZoneCookDesc *d, KlyZoneBatch *out) {
     kly_free(inst_mirror);
     kly_free(instanced);
     kly_vec_free(&keys);
+    /* morphing geometry: culling bounds cover both shapes (and the back-face
+     * cone, which only holds for one, is off) */
+    for (uint32_t ci = 0; c.any_morph && ci < c.clusters.len; ci++) {
+        KlyGpuCluster *cl = &c.clusters.data[ci];
+        bool moves = false;
+        for (uint32_t k = cl->first_index; k < cl->first_index + cl->index_count; k++) {
+            const KlyGpuMorph *mt = &c.morph.data[c.indices.data[k]];
+            const KlyGpuVertex *vx = &c.verts.data[c.indices.data[k]];
+            if (mt->px == vx->px && mt->py == vx->py && mt->pz == vx->pz) continue;
+            moves = true;
+            KlyVec3 p = kly_v3(mt->px, mt->py, mt->pz);
+            for (int a = 0; a < 3; a++) {
+                cl->aabb_min[a] = fminf(cl->aabb_min[a], (&p.x)[a]);
+                cl->aabb_max[a] = fmaxf(cl->aabb_max[a], (&p.x)[a]);
+            }
+        }
+        if (!moves) continue;
+        KlyVec3 lo = kly_v3(cl->aabb_min[0], cl->aabb_min[1], cl->aabb_min[2]), hi = kly_v3(cl->aabb_max[0], cl->aabb_max[1], cl->aabb_max[2]);
+        KlyVec3 ctr = kly_v3_scale(kly_v3_add(lo, hi), 0.5f);
+        memcpy(cl->center, &ctr, sizeof cl->center);
+        cl->radius = 0.5f * kly_v3_len(kly_v3_sub(hi, lo));
+        cl->cone_cutoff = 1.0f;
+    }
     bool ok = pack(&c, merged, inst_meshes, out);
     kly_vec_free(&c.verts);
     kly_vec_free(&c.indices);
@@ -508,16 +553,18 @@ bool kly_zone_cook(const KlyZoneCookDesc *d, KlyZoneBatch *out) {
     kly_vec_free(&c.ranges);
     kly_vec_free(&c.item_lods);
     kly_vec_free(&c.lod_groups);
+    kly_vec_free(&c.morph);
     return ok;
 }
 
 /* ---- Blob ------------------------------------------------------------------------ */
 
-enum { S_VERTS, S_INDICES, S_CLUSTERS, S_INSTANCES, S_GUIDS, S_ITEMS, S_GROUPS, S_DRAWS, S_RANGES, S_ITEM_LODS, S_LOD_GROUPS, S_COUNT };
+enum { S_VERTS, S_INDICES, S_CLUSTERS, S_INSTANCES, S_GUIDS, S_ITEMS, S_GROUPS, S_DRAWS, S_RANGES, S_ITEM_LODS, S_LOD_GROUPS,
+       S_MORPH, S_COUNT };
 static const uint32_t g_elem_size[S_COUNT] = {
     sizeof(KlyGpuVertex), 4, sizeof(KlyGpuCluster), sizeof(KlyGpuInstance), 8,
     sizeof(KlyDrawItem), sizeof(KlyDrawGroup), sizeof(KlyDrawIndexedIndirect), sizeof(KlyEntityRange),
-    4, sizeof(KlyGpuLodGroup),
+    4, sizeof(KlyGpuLodGroup), sizeof(KlyGpuMorph),
 };
 
 typedef struct BatchHeader {
@@ -560,6 +607,8 @@ static bool bind_views(const uint8_t *blob, size_t size, KlyZoneBatch *out) {
     out->entity_ranges = p[S_RANGES];
     out->entity_range_count = h.counts[S_RANGES];
     if (h.counts[S_ITEM_LODS] && h.counts[S_ITEM_LODS] != h.counts[S_ITEMS]) return false;
+    if (h.counts[S_MORPH] && h.counts[S_MORPH] != h.counts[S_VERTS]) return false;
+    out->morph = h.counts[S_MORPH] ? p[S_MORPH] : NULL;
     out->item_lods = h.counts[S_ITEM_LODS] ? p[S_ITEM_LODS] : NULL;
     out->lod_groups = p[S_LOD_GROUPS];
     out->lod_group_count = h.counts[S_LOD_GROUPS];
@@ -590,10 +639,10 @@ static bool pack(Cook *c, uint32_t merged, uint32_t inst_meshes, KlyZoneBatch *o
         while (c->item_lods.len < c->items.len) kly_vec_push(&c->item_lods, KLY_ITEM_NO_LOD);
     const void *src[S_COUNT] = { c->verts.data, c->indices.data, c->clusters.data, c->instances.data, c->guids.data,
                                  c->items.data, c->groups.data, c->draws.data, c->ranges.data, c->item_lods.data,
-                                 c->lod_groups.data };
+                                 c->lod_groups.data, c->morph.data };
     uint32_t counts[S_COUNT] = { c->verts.len, c->indices.len, c->clusters.len, c->instances.len, c->guids.len,
                                  c->items.len, c->groups.len, c->draws.len, c->ranges.len, c->item_lods.len,
-                                 c->lod_groups.len };
+                                 c->lod_groups.len, c->morph.len };
     BatchHeader h = { .magic = BATCH_MAGIC, .version = BATCH_VERSION, .merged_mesh_count = merged,
                       .instanced_mesh_count = inst_meshes };
     uint64_t off = KLY_ALIGN_UP(sizeof(BatchHeader), 16ull);

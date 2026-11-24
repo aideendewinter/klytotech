@@ -58,6 +58,58 @@ static void gl_free(void *user, void *ptr) { kly_free(ptr); }
 
 /* ---- extras ---- */
 
+static char *extras_string(const cgltf_data *d, const cgltf_extras *e, const char *key);
+
+/* World-shift geometry morphing (render.h): a mesh whose extras name its
+ * pair (`"kly_morph_pair": "<mesh>"`, in either mesh or both) morphs into it
+ * during a shift. A pair must match exactly after cooking: as many
+ * submeshes, each with the same vertex count and the same index list (the
+ * same order), or it is dropped with a warning (disable "optimize" if the
+ * optimiser reordered one of them). Returns the MPAR section (pair per
+ * mesh, UINT32_MAX = none), or NULL when no mesh is paired. */
+static bool meshes_match(const ModelBuild *b, uint32_t m0, uint32_t m1) {
+    const KlyCookedMesh *a = &b->meshes.data[m0], *c = &b->meshes.data[m1];
+    if (a->submesh_count != c->submesh_count) return false;
+    for (uint32_t s = 0; s < a->submesh_count; ++s) {
+        const KlyCookedSubmesh *sa = &b->submeshes.data[a->first_submesh + s], *sc = &b->submeshes.data[c->first_submesh + s];
+        if (sa->vertex_count != sc->vertex_count || sa->index_count != sc->index_count) return false;
+        if (memcmp(&b->indices.data[sa->first_index], &b->indices.data[sc->first_index], sizeof(uint32_t) * sa->index_count) != 0)
+            return false;
+    }
+    return true;
+}
+
+static uint32_t *morph_pairs(ModelBuild *b) {
+    uint32_t n = (uint32_t)b->data->meshes_count, *pairs = NULL;
+    for (uint32_t i = 0; i < n && i < b->meshes.len; ++i) {
+        char *want = extras_string(b->data, &b->data->meshes[i].extras, "kly_morph_pair");
+        if (!want) continue;
+        uint32_t j = UINT32_MAX;
+        for (uint32_t k = 0; k < n && j == UINT32_MAX; ++k)
+            if (k != i && b->data->meshes[k].name && strcmp(b->data->meshes[k].name, want) == 0) j = k;
+        const char *name = b->data->meshes[i].name ? b->data->meshes[i].name : "?";
+        if (j == UINT32_MAX) {
+            WARN(b, "%s: mesh \"%s\" names morph pair \"%s\", which is not in the file", b->in->source_path, name, want);
+        } else if (!meshes_match(b, i, j)) {
+            WARN(b, "%s: meshes \"%s\" and \"%s\" are not a morph pair (submeshes, vertex counts or vertex order differ)",
+                 b->in->source_path, name, want);
+        } else {
+            if (!pairs) {
+                pairs = kly_alloc(sizeof(uint32_t) * b->meshes.len);
+                for (uint32_t k = 0; k < b->meshes.len; ++k) pairs[k] = UINT32_MAX;
+            }
+            if ((pairs[i] == UINT32_MAX || pairs[i] == j) && (pairs[j] == UINT32_MAX || pairs[j] == i)) {
+                pairs[i] = j;
+                pairs[j] = i;
+            } else {
+                WARN(b, "%s: mesh \"%s\" is already paired; \"%s\" ignored", b->in->source_path, name, want);
+            }
+        }
+        kly_free(want);
+    }
+    return pairs;
+}
+
 /* Extras JSON text (kly_alloc'd) or NULL. cgltf fills `data` for most
  * objects but only the offsets for meshes, so fall back to copying. */
 static char *extras_json(const cgltf_data *d, const cgltf_extras *e) {
@@ -88,6 +140,24 @@ static bool extras_flag(const cgltf_data *d, const cgltf_extras *e, const char *
     kly_kdl_free(&doc);
     kly_free(json);
     return on;
+}
+
+/* A string value of the extras (kly_alloc'd), or NULL. */
+static char *extras_string(const cgltf_data *d, const cgltf_extras *e, const char *key) {
+    char *json = extras_json(d, e);
+    if (!json) return NULL;
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    doc.arena.block_size = 2048;
+    char *out = NULL;
+    if (kly_assets_json_to_kdl(json, &doc, &doc.root)) {
+        const KlyKdlNode *n = kly_kdl_child(&doc.root, key);
+        const char *s = n ? kly_kdl_as_str(kly_kdl_get_arg(n, 0), NULL) : NULL;
+        if (s && s[0]) out = kly_strdup(s);
+    }
+    kly_kdl_free(&doc);
+    kly_free(json);
+    return out;
 }
 
 static uint32_t extras_str(ModelBuild *b, const cgltf_extras *e) {
@@ -467,6 +537,7 @@ bool cook_model(const CookInput *in, CookOutput *out) {
         kly_vec_push(&b.meshes, cm);
     }
     build_nodes(&b);
+    uint32_t *pairs = morph_pairs(&b);
     cgltf_free(b.data);
 
     cw_section(&b.w, KLY_FOURCC('V', 'E', 'R', 'T'), b.verts.len, b.verts.data, sizeof(KlyCookedVertex) * b.verts.len);
@@ -481,6 +552,8 @@ bool cook_model(const CookInput *in, CookOutput *out) {
     cw_section(&b.w, KLY_FOURCC('N', 'O', 'D', 'E'), b.nodes.len, b.nodes.data, sizeof(KlyCookedNode) * b.nodes.len);
     cw_section(&b.w, KLY_FOURCC('P', 'R', 'T', 'L'), b.portals.len, b.portals.data,
                sizeof(KlyCookedPortal) * b.portals.len);
+    if (pairs) cw_section(&b.w, KLY_FOURCC('M', 'P', 'A', 'R'), b.meshes.len, pairs, sizeof(uint32_t) * b.meshes.len);
+    kly_free(pairs);
     cw_finish(&b.w, out);
     out->warnings = b.warnings;
 

@@ -331,6 +331,7 @@ KlyRenderZone *kly_renderer_zone_create(KlyRenderer *r, const KlyZoneBatch *b, c
     z->items = upload(r, b->items, (uint64_t)b->item_count * sizeof(KlyDrawItem), 0, "zone items");
     z->groups = upload(r, b->groups, (uint64_t)b->group_count * sizeof(KlyDrawGroup), 0, "zone groups");
     z->draws = upload(r, b->draws, (uint64_t)b->draw_count * sizeof(KlyDrawIndexedIndirect), KLY_BUFFER_INDIRECT, "zone draws");
+    if (b->morph) z->morph = upload(r, b->morph, (uint64_t)b->vertex_count * sizeof(KlyGpuMorph), 0, "zone morph targets");
     if (b->item_lods) {
         z->item_lods = upload(r, b->item_lods, (uint64_t)b->item_count * 4, 0, "zone item lods");
         z->lod_groups = upload(r, b->lod_groups, (uint64_t)b->lod_group_count * sizeof(KlyGpuLodGroup), 0, "zone lod groups");
@@ -391,7 +392,7 @@ void kly_renderer_zone_adopt_textures(KlyRenderZone *z, const uint64_t *guids, u
 void kly_renderer_zone_destroy(KlyRenderer *r, KlyRenderZone *z) {
     if (!z) return;
     KlyBuffer bufs[] = { z->vertices, z->indices, z->clusters, z->instances, z->items, z->item_groups, z->groups, z->draws, z->materials,
-                         z->draw_counts, z->item_lods, z->lod_groups };
+                         z->draw_counts, z->item_lods, z->lod_groups, z->morph };
     for (size_t i = 0; i < KLY_ARRAY_COUNT(bufs); i++) kly_rhi_buffer_destroy(r->rhi, bufs[i]);
     kly_vec_foreach(uint64_t, g, &z->textures) kly_renderer_texture_release(r, *g);
     kly_vec_free(&z->textures);
