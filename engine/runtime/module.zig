@@ -15,6 +15,6 @@ pub const files = [_][]const u8{
     "engine/runtime/runtime_render.c",
     "engine/runtime/runtime_cli.c",
 };
-pub const tests = [_][]const u8{ "runtime", "runtime_world", "runtime_portal", "runtime_physics", "runtime_ui", "runtime_example" };
+pub const tests = [_][]const u8{ "runtime", "runtime_world", "runtime_portal", "runtime_physics", "runtime_ui", "runtime_example", "story" };
 // The UI suite shapes real text with an OFL font fetched at build time.
 pub const test_uses = [_][]const u8{"test_fonts"};
