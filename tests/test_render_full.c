@@ -377,3 +377,367 @@ KLY_TEST(render_full_two_phase_occlusion_loses_nothing) {
     room_free(&rm);
     gpu_done(rhi);
 }
+
+/* ---- CPU pieces -------------------------------------------------------------------- */
+
+KLY_TEST(render_bc_decode_matches_the_block_formats) {
+    /* BC1: c0 = pure red (0xf800), c1 = pure blue (0x001f), c0 > c1 so four
+     * colours; texel i uses index i % 4 (0 red, 1 blue, 2 2/3 red, 3 1/3 red) */
+    uint8_t bc1[8] = { 0x00, 0xf8, 0x1f, 0x00, 0xe4, 0xe4, 0xe4, 0xe4 };
+    uint8_t out[16 * 4];
+    KLY_REQUIRE(kly_bc_decode_rgba8(KLY_FORMAT_BC1_RGBA_UNORM, bc1, 4, 4, out));
+    KLY_EXPECT(out[0] == 255 && out[1] == 0 && out[2] == 0 && out[3] == 255);
+    KLY_EXPECT(out[4] == 0 && out[6] == 255);
+    KLY_EXPECT(out[8] == 170 && out[10] == 85);
+    KLY_EXPECT(out[12] == 85 && out[14] == 170);
+    /* BC1 three-colour mode (c0 <= c1): index 3 is transparent black */
+    uint8_t bc1t[8] = { 0x1f, 0x00, 0x00, 0xf8, 0xff, 0xff, 0xff, 0xff };
+    KLY_REQUIRE(kly_bc_decode_rgba8(KLY_FORMAT_BC1_RGBA_SRGB, bc1t, 4, 4, out));
+    KLY_EXPECT(out[0] == 0 && out[1] == 0 && out[2] == 0 && out[3] == 0);
+    /* BC4: endpoints 255 and 0 (eight values), all texels index 1 -> 0 */
+    uint8_t bc4[8] = { 255, 0, 0x49, 0x92, 0x24, 0x49, 0x92, 0x24 };
+    KLY_REQUIRE(kly_bc_decode_rgba8(KLY_FORMAT_BC4_UNORM, bc4, 4, 4, out));
+    for (int i = 0; i < 16; i++) KLY_EXPECT(out[i * 4] == 0 && out[i * 4 + 3] == 255);
+    /* BC5: two BC4 channels; first all index 0 (200), second all index 0 (50) */
+    uint8_t bc5[16] = { 200, 10, 0, 0, 0, 0, 0, 0, 50, 10, 0, 0, 0, 0, 0, 0 };
+    KLY_REQUIRE(kly_bc_decode_rgba8(KLY_FORMAT_BC5_UNORM, bc5, 4, 4, out));
+    KLY_EXPECT(out[0] == 200 && out[1] == 50 && out[2] == 0);
+    /* BC3: alpha block (all 128) + colour block (white) */
+    uint8_t bc3[16] = { 128, 128, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0 };
+    KLY_REQUIRE(kly_bc_decode_rgba8(KLY_FORMAT_BC3_UNORM, bc3, 3, 2, out)); /* partial block */
+    KLY_EXPECT(out[0] == 255 && out[1] == 255 && out[2] == 255 && out[3] == 128);
+    KLY_EXPECT(!kly_bc_decode_rgba8(KLY_FORMAT_BC7_UNORM, bc3, 4, 4, out));
+}
+
+KLY_TEST(render_cascades_are_stable) {
+    KlyMat4 proj = kly_mat4_perspective(70 * KLY_DEG2RAD, 16.0f / 9.0f, 0.1f, 1000.0f);
+    KlyVec3 sun = kly_v3_norm(kly_v3(0.3f, 1.0f, 0.4f));
+    const uint32_t res = 1024;
+    KlyCascades a, b;
+    /* turning the camera keeps every cascade's size */
+    kly_render_cascades(kly_mat4_from_quat(kly_quat_axis_angle(kly_v3(0, 1, 0), 0.0f)), proj, sun, kly_dv3(0, 0, 0), 3, 150,
+                        res, &a);
+    kly_render_cascades(kly_mat4_from_quat(kly_quat_axis_angle(kly_v3(0, 1, 0), 1.1f)), proj, sun, kly_dv3(0, 0, 0), 3, 150,
+                        res, &b);
+    KLY_EXPECT_EQ_INT(a.count, 3);
+    for (uint32_t c = 0; c < 3; c++) {
+        KLY_EXPECT(fabsf(a.view_proj[c].m[0] - b.view_proj[c].m[0]) < 1e-6f);
+        KLY_EXPECT(a.texel_world[c] == b.texel_world[c]);
+        if (c) KLY_EXPECT(a.split_far[c] > a.split_far[c - 1]);
+    }
+    KLY_EXPECT(fabsf(a.split_far[2] - 150) < 1e-3f);
+    /* moving the camera moves a fixed world point by whole texels in the
+     * cascade (or not at all): no crawling shadow edges */
+    KlyMat4 view = kly_mat4_identity();
+    KlyDVec3 world_pt = kly_dv3(1000.25, 3.5, -2000.75);
+    float frac0 = -1;
+    for (int i = 0; i < 6; i++) {
+        KlyDVec3 cam = kly_dv3(1000.0 + 0.37 * i, 2.0, -2000.0 + 0.21 * i);
+        KlyCascades c;
+        kly_render_cascades(view, proj, sun, cam, 2, 100, res, &c);
+        KlyVec3 rel = kly_v3((float)(world_pt.x - cam.x), (float)(world_pt.y - cam.y), (float)(world_pt.z - cam.z));
+        KlyVec4 clip = kly_mat4_mul_v4(c.view_proj[0], kly_v4(rel.x, rel.y, rel.z, 1));
+        float texels = (clip.x * 0.5f + 0.5f) * (float)res;
+        float frac = texels - floorf(texels);
+        if (frac0 < 0) frac0 = frac;
+        KLY_EXPECT(fabsf(frac - frac0) < 0.02f || fabsf(fabsf(frac - frac0) - 1.0f) < 0.02f);
+    }
+}
+
+KLY_TEST(render_jitter_is_a_subpixel_sequence) {
+    float sx = 0, sy = 0;
+    for (uint32_t i = 0; i < 8; i++) {
+        KlyVec2 j = kly_render_jitter(i);
+        KLY_EXPECT(j.x >= -0.5f && j.x < 0.5f && j.y >= -0.5f && j.y < 0.5f);
+        KlyVec2 k = kly_render_jitter(i + 8);
+        KLY_EXPECT(j.x == k.x && j.y == k.y);
+        sx += j.x;
+        sy += j.y;
+    }
+    KLY_EXPECT(fabsf(sx) < 0.6f && fabsf(sy) < 0.6f); /* roughly centred */
+}
+
+/* Mirrored instances get flipped groups; merged mirrored geometry is
+ * re-wound so its triangles still face along their normals. */
+KLY_TEST(render_cook_mirrored_instances) {
+    TestMesh box = make_box(kly_v3(1, 1, 1), 0);
+    KlyCookMesh meshes[2] = { { 1, mesh_view(&box) }, { 2, mesh_view(&box) } };
+    KlyMat4 mirror = kly_mat4_trs(kly_v3(5, 0, 0), kly_quat_identity(), kly_v3(-1, 1, 1));
+    KlyCookInstance inst[4] = {
+        { 0, at(0, 0, 0), 1 }, { 0, mirror, 2 }, /* mesh 0: instanced (plain + mirrored) */
+        { 1, mirror, 3 },                          /* mesh 1: merged, mirrored */
+        { 0, at(0, 0, 9), 4 },
+    };
+    KlyMaterialDesc mat = { .base_color = { 1, 1, 1, 1 }, .base_color_texture = KLY_BINDLESS_NONE };
+    KlyZoneBatch b;
+    KLY_REQUIRE(kly_zone_cook(&(KlyZoneCookDesc){ .meshes = meshes, .mesh_count = 2, .instances = inst, .instance_count = 4,
+                                                  .materials = &mat, .material_count = 1 }, &b));
+    KLY_EXPECT_EQ_INT(b.group_count, 2);
+    uint32_t flipped = 0;
+    for (uint32_t g = 0; g < b.group_count; g++) {
+        if (!(b.groups[g].pipeline_key & KLY_RENDER_GROUP_FLIP_WINDING)) continue;
+        flipped++;
+        /* one instanced draw of the single mirrored instance */
+        KLY_EXPECT_EQ_INT(b.groups[g].draw_count, 1);
+        KLY_EXPECT_EQ_INT(b.draws[b.groups[g].first_draw].instance_count, 1);
+    }
+    KLY_EXPECT_EQ_INT(flipped, 1);
+    /* merged geometry: every triangle's winding agrees with its normal */
+    uint32_t bad = 0, merged_tris = 0;
+    for (uint32_t g = 0; g < b.group_count; g++) {
+        if (b.groups[g].pipeline_key & KLY_RENDER_GROUP_FLIP_WINDING) continue;
+        for (uint32_t i = 0; i < b.groups[g].item_count; i++) {
+            const KlyDrawItem *it = &b.items[b.groups[g].first_item + i];
+            if (b.instance_guids[it->instance]) continue; /* instanced, not merged */
+            const KlyGpuCluster *cl = &b.clusters[it->cluster];
+            for (uint32_t t = 0; t < cl->index_count; t += 3) {
+                const KlyGpuVertex *v0 = &b.vertices[b.indices[cl->first_index + t]];
+                const KlyGpuVertex *v1 = &b.vertices[b.indices[cl->first_index + t + 1]];
+                const KlyGpuVertex *v2 = &b.vertices[b.indices[cl->first_index + t + 2]];
+                KlyVec3 e1 = kly_v3(v1->px - v0->px, v1->py - v0->py, v1->pz - v0->pz);
+                KlyVec3 e2 = kly_v3(v2->px - v0->px, v2->py - v0->py, v2->pz - v0->pz);
+                /* decode the stored normal's sign along the geometric normal */
+                KlyVec3 gn = kly_v3_cross(e1, e2);
+                float nx = (float)(int16_t)(v0->normal & 0xffff), ny = (float)(int16_t)(v0->normal >> 16);
+                float nz = 32767.0f - fabsf(nx) - fabsf(ny);
+                if (nz >= 0 && kly_v3_dot(gn, kly_v3(nx, ny, nz)) < 0) bad++;
+                merged_tris++;
+            }
+        }
+    }
+    KLY_EXPECT(merged_tris > 0);
+    KLY_EXPECT_EQ_INT(bad, 0);
+    kly_zone_batch_free(&b);
+    mesh_free(&box);
+}
+
+/* ---- GPU: textures, settings, zones, mirroring, dithering ------------------------------ */
+
+static KlyRenderView basic_view(uint32_t w, uint32_t h, const KlyViewZone *vz, uint32_t n) {
+    return (KlyRenderView){
+        .view = kly_mat4_look_at(kly_v3(0, 0, 0), kly_v3(0, 0, -1), kly_v3(0, 1, 0)),
+        .proj = kly_mat4_perspective(60 * KLY_DEG2RAD, (float)w / (float)h, 0.1f, 200.0f),
+        .width = w, .height = h, .clear_color = { 0, 0, 0, 1 },
+        .sun_direction = { 0, 0, 1 }, .sun_color = { 0, 0, 0 }, .ambient = { 1, 1, 1 },
+        .zones = vz, .zone_count = n, .cull_flags = KLY_CULL_FRUSTUM | KLY_CULL_CONE,
+    };
+}
+
+KLY_TEST(render_textures_are_resident_while_used) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 64, H = 64 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    /* 8x8 checker (red / green) with its whole mip chain */
+    uint8_t mip0[8 * 8 * 4], mip1[4 * 4 * 4], mip2[2 * 2 * 4], mip3[4];
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++) {
+            uint8_t *p = &mip0[(y * 8 + x) * 4];
+            bool red = ((x >> 2) ^ (y >> 2)) & 1;
+            p[0] = red ? 255 : 0, p[1] = red ? 0 : 255, p[2] = 0, p[3] = 255;
+        }
+    memset(mip1, 128, sizeof mip1);
+    memset(mip2, 128, sizeof mip2);
+    memset(mip3, 128, sizeof mip3);
+    KlyTextureMip mips[4] = { { mip0, sizeof mip0 }, { mip1, sizeof mip1 }, { mip2, sizeof mip2 }, { mip3, sizeof mip3 } };
+    KlyRenderTextureDesc td = { .format = KLY_FORMAT_RGBA8_UNORM, .width = 8, .height = 8, .mip_count = 4, .mips = mips,
+                                .name = "checker" };
+    uint32_t idx = kly_renderer_texture_acquire(r, 77, &td);
+    KLY_REQUIRE(idx != KLY_BINDLESS_NONE);
+    KLY_EXPECT(kly_renderer_texture_acquire(r, 77, NULL) == idx); /* resident: by GUID only */
+    KLY_EXPECT(kly_renderer_texture_find(r, 77) == idx);
+    KLY_EXPECT(kly_renderer_texture_acquire(r, 78, NULL) == KLY_BINDLESS_NONE);
+    KLY_EXPECT_EQ_INT(kly_renderer_texture_count(r), 1);
+    kly_renderer_texture_release(r, 77);
+    KLY_EXPECT_EQ_INT(kly_renderer_texture_count(r), 1);
+    /* a block-compressed texture: native, or decoded when the device can't */
+    uint8_t bc1[8] = { 0x00, 0xf8, 0x00, 0xf8, 0, 0, 0, 0 };
+    KlyTextureMip bm = { bc1, 8 };
+    KLY_EXPECT(kly_renderer_texture_acquire(r, 90, &(KlyRenderTextureDesc){ .format = KLY_FORMAT_BC1_RGBA_SRGB, .width = 4,
+                                                                            .height = 4, .mip_count = 1, .mips = &bm })
+               != KLY_BINDLESS_NONE);
+    /* a box textured with the checker; the zone owns the remaining reference */
+    TestMesh box = make_box(kly_v3(1, 1, 1), 0);
+    KlyCookMesh cm = { 1, mesh_view(&box) };
+    KlyCookInstance ci = { 0, at(0, 0, -4), 1 };
+    KlyMaterialDesc mat = { .base_color = { 1, 1, 1, 1 }, .base_color_texture = idx };
+    KlyZoneBatch b;
+    KLY_REQUIRE(kly_zone_cook(&(KlyZoneCookDesc){ .meshes = &cm, .mesh_count = 1, .instances = &ci, .instance_count = 1,
+                                                  .materials = &mat, .material_count = 1 }, &b));
+    KlyRenderZone *z = kly_renderer_zone_create(r, &b, &mat, 1);
+    uint64_t guid = 77;
+    kly_renderer_zone_adopt_textures(z, &guid, 1);
+    KlyViewZone vz = { z, kly_v3(0, 0, 0) };
+    KlyRenderView v = basic_view(W, H, &vz, 1);
+    KlyBuffer px = host_buffer(rhi, W * H * 4);
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    kly_rhi_frame_begin(rhi);
+    readback_tex(g, kly_render_add_view(g, r, &v, "main").color, px);
+    run_graph(rhi, g);
+    const Rgba8 *img = kly_rhi_buffer_map(rhi, px);
+    shot("textured", img, W, H);
+    uint32_t red = 0, green = 0;
+    for (int i = 0; i < W * H; i++) {
+        red += img[i].r > 200 && img[i].g < 60;
+        green += img[i].g > 200 && img[i].r < 60;
+    }
+    KLY_EXPECT(red > 100 && green > 100);
+    kly_renderer_zone_destroy(r, z);
+    KLY_EXPECT_EQ_INT(kly_renderer_texture_count(r), 1); /* only the BC1 one */
+    kly_renderer_texture_release(r, 90);
+    KLY_EXPECT_EQ_INT(kly_renderer_texture_count(r), 0);
+    kly_rg_destroy(g);
+    kly_rhi_buffer_destroy(rhi, px);
+    kly_zone_batch_free(&b);
+    mesh_free(&box);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}
+
+KLY_TEST(render_settings_from_the_registry) {
+    KlySettings *s = kly_settings_create();
+    kly_settings_register_engine_defaults(s);
+    KlyRenderSettings rs, def;
+    kly_render_settings_default(&def);
+    kly_render_settings_from(s, &rs);
+    /* the table's defaults are the renderer's defaults */
+    KLY_EXPECT(rs.shadow_quality == def.shadow_quality && rs.shadow_cascades == def.shadow_cascades);
+    KLY_EXPECT(rs.shadow_distance == def.shadow_distance && rs.aa == def.aa && rs.bloom == def.bloom);
+    KLY_EXPECT(fabsf(rs.sharpening - def.sharpening) < 1e-6f && rs.brightness == def.brightness);
+    KLY_EXPECT(rs.anisotropy == def.anisotropy && rs.texture_quality == def.texture_quality);
+    KLY_EXPECT(!rs.chromatic_aberration && !rs.film_grain);
+    KLY_EXPECT(kly_setting_set_int(s, "render.shadows.cascades", 2));
+    KLY_EXPECT(kly_setting_set_enum(s, "render.aa.mode", "fxaa"));
+    KLY_EXPECT(kly_setting_set_float(s, "display.brightness", 1.5));
+    kly_render_settings_from(s, &rs);
+    KLY_EXPECT_EQ_INT(rs.shadow_cascades, 3); /* next-frame cost: not applied yet */
+    KLY_EXPECT(rs.brightness == 1.5f);         /* immediate */
+    kly_settings_apply_pending(s, KLY_APPLY_NEXT_FRAME);
+    kly_render_settings_from(s, &rs);
+    KLY_EXPECT_EQ_INT(rs.shadow_cascades, 2);
+    KLY_EXPECT_EQ_INT(rs.aa, KLY_AA_FXAA);
+    kly_settings_destroy(s);
+}
+
+KLY_TEST(render_full_settings_rebuild_and_paths) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 96, H = 64 };
+    Room rm;
+    room_init(&rm);
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KlyRenderZone *z = kly_renderer_zone_create(r, &rm.batch, rm.mats, 5);
+    KlyRenderSettings rs = *kly_renderer_settings(r);
+    KLY_EXPECT(!kly_renderer_set_settings(r, &rs)); /* nothing changed */
+    rs.shadow_quality = 4;
+    KLY_EXPECT(kly_renderer_set_settings(r, &rs)); /* shadow pipelines (depth bias) */
+    rs.anisotropy = 2;
+    KLY_EXPECT(kly_renderer_set_settings(r, &rs)); /* material sampler */
+    KlyBuffer px[4];
+    for (int i = 0; i < 4; i++) px[i] = host_buffer(rhi, W * H * 4);
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    KlyVec3 eye = kly_v3(0, 4, 12);
+    KlyViewZone vz = { z, kly_v3_sub(kly_v3(0, 0, 0), eye) };
+    /* FXAA, no shadows, reduced (portal) quality and chromatic aberration +
+     * grain each produce a valid image */
+    for (int i = 0; i < 4; i++) {
+        KlyRenderSettings s = rs;
+        s.aa = i == 0 ? KLY_AA_FXAA : KLY_AA_OFF;
+        s.shadow_quality = i == 1 ? 0 : 2;
+        s.chromatic_aberration = s.film_grain = i == 3;
+        kly_renderer_set_settings(r, &s);
+        KlyRenderView v = room_view(W, H, eye, &vz, NULL, 0);
+        if (i == 2) v.flags |= KLY_VIEW_REDUCED;
+        kly_rhi_frame_begin(rhi);
+        kly_rg_reset(g);
+        KlyViewOutputs vo = kly_render_add_view(g, r, &v, "main");
+        KLY_EXPECT((vo.shadow_atlas.id != 0) == (i != 1));
+        readback_tex(g, vo.color, px[i]);
+        run_graph(rhi, g);
+        const Rgba8 *img = kly_rhi_buffer_map(rhi, px[i]);
+        float avg = area_lum(img, W, 0, 0, W, H);
+        KLY_EXPECT(avg > 40 && avg < 230);
+    }
+    shot("settings_fxaa", kly_rhi_buffer_map(rhi, px[0]), W, H);
+    shot("settings_noshadow", kly_rhi_buffer_map(rhi, px[1]), W, H);
+    /* with shadows the pillar's shadow darkens the floor */
+    float with = area_lum(kly_rhi_buffer_map(rhi, px[0]), W, 0, H / 2, W, H);
+    float without = area_lum(kly_rhi_buffer_map(rhi, px[1]), W, 0, H / 2, W, H);
+    KLY_EXPECT(with < without);
+    kly_rg_destroy(g);
+    for (int i = 0; i < 4; i++) kly_rhi_buffer_destroy(rhi, px[i]);
+    kly_renderer_zone_destroy(r, z);
+    kly_renderer_destroy(r);
+    room_free(&rm);
+    gpu_done(rhi);
+}
+
+/* More zones than the old 64-zone limit, mirrored instances drawn facing
+ * the camera, and a cross-fade pair covering every pixel exactly once. */
+KLY_TEST(render_many_zones_mirroring_and_crossfade) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 96, H = 96, NZ = 100 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    TestMesh box = make_box(kly_v3(0.4f, 0.4f, 0.4f), 0);
+    KlyCookMesh cm = { 1, mesh_view(&box) };
+    KlyMaterialDesc red = { .base_color = { 1, 0, 0, 1 }, .base_color_texture = KLY_BINDLESS_NONE };
+    KlyMaterialDesc green = { .base_color = { 0, 1, 0, 1 }, .base_color_texture = KLY_BINDLESS_NONE };
+    /* one box per zone, mirrored and instanced (threshold 1) */
+    KlyMat4 mirror = kly_mat4_trs(kly_v3(0, 0, 0), kly_quat_axis_angle(kly_v3(0, 1, 0), 0.4f), kly_v3(-1, 1, 1));
+    KlyCookInstance ci = { 0, mirror, 1 };
+    KlyZoneBatch b;
+    KLY_REQUIRE(kly_zone_cook(&(KlyZoneCookDesc){ .meshes = &cm, .mesh_count = 1, .instances = &ci, .instance_count = 1,
+                                                  .materials = &red, .material_count = 1, .instancing_threshold = 1 }, &b));
+    KLY_EXPECT(b.groups[0].pipeline_key & KLY_RENDER_GROUP_FLIP_WINDING);
+    KlyRenderZone *zr = kly_renderer_zone_create(r, &b, &red, 1), *zg = kly_renderer_zone_create(r, &b, &green, 1);
+    KlyViewZone vz[NZ];
+    for (int i = 0; i < NZ; i++) /* a 10 x 10 wall of boxes */
+        vz[i] = (KlyViewZone){ zr, kly_v3(-4.5f + (float)(i % 10), -4.5f + (float)(i / 10), -12) };
+    KlyBuffer px[2] = { host_buffer(rhi, W * H * 4), host_buffer(rhi, W * H * 4) };
+    KlyBuffer counts = host_buffer(rhi, NZ * 4);
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    kly_rhi_frame_begin(rhi);
+    KlyRenderView v = basic_view(W, H, vz, NZ);
+    KlyViewOutputs vo = kly_render_add_view(g, r, &v, "wall");
+    readback_tex(g, vo.color, px[0]);
+    readback_buf(g, vo.counts, counts, NZ * 4);
+    /* cross-fade: red at 30% and green as the complement, same place */
+    KlyViewZone pair[2] = { { zr, kly_v3(0, 0, -2), 0.3f, false }, { zg, kly_v3(0, 0, -2), 0.7f, true } };
+    KlyRenderView fv = basic_view(W, H, pair, 2);
+    readback_tex(g, kly_render_add_view(g, r, &fv, "fade").color, px[1]);
+    run_graph(rhi, g);
+    const Rgba8 *wall = kly_rhi_buffer_map(rhi, px[0]), *fade = kly_rhi_buffer_map(rhi, px[1]);
+    shot("wall", wall, W, H);
+    shot("crossfade", fade, W, H);
+    const uint32_t *n = kly_rhi_buffer_map(rhi, counts);
+    uint32_t zones_drawn = 0;
+    for (int i = 0; i < NZ; i++) zones_drawn += n[i] > 0;
+    KLY_EXPECT_EQ_INT(zones_drawn, NZ);
+    /* front faces of the mirrored boxes face the camera: lots of red */
+    uint32_t red_px = 0;
+    for (int i = 0; i < W * H; i++) red_px += wall[i].r > 100;
+    KLY_EXPECT(red_px > W * H / 4);
+    /* every covered pixel is red or green, never the clear colour or a mix */
+    uint32_t rp = 0, gp = 0, other = 0;
+    for (int y = H / 2 - 8; y < H / 2 + 8; y++)
+        for (int x = W / 2 - 8; x < W / 2 + 8; x++) {
+            Rgba8 p = fade[y * W + x];
+            if (p.r > 200 && p.g < 30) rp++;
+            else if (p.g > 200 && p.r < 30) gp++;
+            else other++;
+        }
+    KLY_EXPECT_EQ_INT(other, 0);
+    KLY_EXPECT(rp > 256 * 15 / 100 && rp < 256 * 45 / 100);
+    KLY_EXPECT(gp > rp);
+    kly_rg_destroy(g);
+    kly_rhi_buffer_destroy(rhi, px[0]);
+    kly_rhi_buffer_destroy(rhi, px[1]);
+    kly_rhi_buffer_destroy(rhi, counts);
+    kly_renderer_zone_destroy(r, zr);
+    kly_renderer_zone_destroy(r, zg);
+    kly_zone_batch_free(&b);
+    mesh_free(&box);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}
