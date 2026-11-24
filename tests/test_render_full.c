@@ -6,15 +6,20 @@
  *
  * Set KLY_TEST_SHOTS=<dir> to write the rendered images there (PPM). */
 #include "kly_test.h"
+#include "fixtures/asset_fixtures.h"
+#include "kly/assets.h"
+#include "kly/fs.h"
 #include "kly/log.h"
 #include "kly/mem.h"
 #include "kly/render.h"
+#include "kly/render_assets.h"
 #include "kly/render_view.h"
 #include "kly/settings.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stb_image_write.h>
 
 /* ---- Helpers ------------------------------------------------------------------ */
 
@@ -740,4 +745,85 @@ KLY_TEST(render_many_zones_mirroring_and_crossfade) {
     mesh_free(&box);
     kly_renderer_destroy(r);
     gpu_done(rhi);
+}
+
+/* ---- Cooked assets -> GPU (render_assets.h) ------------------------------------------ */
+
+/* A glTF cube with a base-colour PNG: cooked, mapped, turned into a batch
+ * and uploaded; the image becomes a GPU texture (all mips) while a zone
+ * uses it and goes when the last one does. */
+KLY_TEST(render_assets_cooked_model_with_texture) {
+    char proj[512], dir[600];
+    snprintf(proj, sizeof proj, "%s/render_assets", kly_test_tmpdir());
+    kly_fs_remove_tree(proj);
+    snprintf(dir, sizeof dir, "%s/assets", proj);
+    kly_fs_mkdirs(dir);
+    /* 16x16 image: left half yellow, right half blue */
+    uint8_t px[16 * 16 * 4];
+    for (int i = 0; i < 16 * 16; i++) {
+        bool left = (i % 16) < 8;
+        px[i * 4 + 0] = left ? 255 : 0, px[i * 4 + 1] = left ? 255 : 0, px[i * 4 + 2] = left ? 0 : 255, px[i * 4 + 3] = 255;
+    }
+    FxBytes png = { 0 };
+    stbi_write_png_to_func(fx_write_cb, &png, 16, 16, 4, px, 16 * 4);
+    char path[700];
+    snprintf(path, sizeof path, "%s/tex.png", dir);
+    kly_fs_write(path, png.data, png.len);
+    kly_vec_free(&png);
+    GPrim prim = { fx_cube_pos, fx_cube_nrm, fx_cube_uv, 24, fx_cube_idx, 36, 0, NULL };
+    GMesh mesh = { "Cube", &prim, 1, NULL };
+    GMat mat = { "Painted", { 1, 1, 1, 1 }, 0.0f, 0.9f, "tex.png", NULL, 0 };
+    GNode node = { "Root", 0, { 0 }, 0, { 0, 0, 0 }, NULL };
+    GModel m = { &mesh, 1, &mat, 1, &node, 1 };
+    KLY_REQUIRE(fx_write_gltf(dir, "cube", &m));
+    KlyAssetDb *db = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = proj });
+    KLY_REQUIRE(db != NULL);
+    kly_assets_cook(db);
+    kly_assets_wait(db);
+    uint64_t model = kly_assets_find(db, "cube.gltf");
+    KLY_REQUIRE(model != 0);
+    KlySceneAssets *lib = kly_scene_assets_create(db);
+    KLY_EXPECT(kly_scene_assets_has_model(lib, model));
+    KlyAabb bounds;
+    KLY_EXPECT(kly_scene_assets_mesh_bounds(lib, model, 0, &bounds) && bounds.max.x > bounds.min.x);
+    KlySceneInstance inst[2] = { { model, 0, at(0, 0, -3), 1 }, { model, 0, at(5, 0, -3), 2 } };
+    KlySceneBatch *batch = kly_scene_cook(lib, inst, 2);
+    KLY_REQUIRE(batch != NULL);
+    KLY_EXPECT_EQ_INT(kly_scene_batch_texture_count(batch), 1);
+    KlySceneInstance unknown = { 12345, 0, at(0, 0, 0), 0 };
+    KLY_EXPECT(kly_scene_cook(lib, &unknown, 1) == NULL);
+    KlyRhi *rhi = gpu();
+    if (rhi) {
+        enum { W = 64, H = 64 };
+        KlyRenderer *r = kly_renderer_create(rhi, NULL);
+        KlyRenderZone *z1 = kly_scene_upload(lib, r, batch), *z2 = kly_scene_upload(lib, r, batch);
+        KLY_EXPECT(z1 && z2);
+        KLY_EXPECT_EQ_INT(kly_renderer_texture_count(r), 1); /* shared by both zones */
+        KlyViewZone vz = { z1, kly_v3(0, 0, 0) };
+        KlyRenderView v = basic_view(W, H, &vz, 1);
+        KlyBuffer out = host_buffer(rhi, W * H * 4);
+        KlyRenderGraph *g = kly_rg_create(rhi);
+        kly_rhi_frame_begin(rhi);
+        readback_tex(g, kly_render_add_view(g, r, &v, "main").color, out);
+        run_graph(rhi, g);
+        const Rgba8 *img = kly_rhi_buffer_map(rhi, out);
+        shot("cooked_texture", img, W, H);
+        uint32_t yellow = 0, blue = 0;
+        for (int i = 0; i < W * H; i++) {
+            yellow += img[i].r > 150 && img[i].g > 150 && img[i].b < 60;
+            blue += img[i].b > 150 && img[i].r < 60;
+        }
+        KLY_EXPECT(yellow > 50 && blue > 50);
+        kly_renderer_zone_destroy(r, z1);
+        KLY_EXPECT_EQ_INT(kly_renderer_texture_count(r), 1);
+        kly_renderer_zone_destroy(r, z2);
+        KLY_EXPECT_EQ_INT(kly_renderer_texture_count(r), 0);
+        kly_rg_destroy(g);
+        kly_rhi_buffer_destroy(rhi, out);
+        kly_renderer_destroy(r);
+        gpu_done(rhi);
+    }
+    kly_scene_batch_free(batch);
+    kly_scene_assets_destroy(lib);
+    kly_assets_close(db);
 }
