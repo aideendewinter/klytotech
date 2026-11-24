@@ -146,6 +146,8 @@ KLY_TEST(physics_ecs_zone_offsets) {
     kly_add_id(r.ecs, gb, kly_pair(KLY_ID(InZone), zone_b));
     KlyEntity box = spawn(r.ecs, kly_v3(5, 3, 0), KLY_MOTION_DYNAMIC, KLY_SHAPE_BOX, kly_v3(0.5f, 0.5f, 0.5f));
     kly_add_id(r.ecs, box, kly_pair(KLY_ID(InZone), zone_b));
+    KlyEntity lift = spawn(r.ecs, kly_v3(-5, 3, 0), KLY_MOTION_KINEMATIC, KLY_SHAPE_BOX, kly_v3(1, 0.1f, 1));
+    kly_add_id(r.ecs, lift, kly_pair(KLY_ID(InZone), zone_b));
     kly_ecs_progress(r.ecs, DT);
     KlyBodyId bb = kly_get(r.ecs, box, KlyPhysicsHandle)->body;
     KlyBodyId gbb = kly_get(r.ecs, gb, KlyPhysicsHandle)->body;
@@ -167,6 +169,11 @@ KLY_TEST(physics_ecs_zone_offsets) {
     kly_ecs_progress(r.ecs, DT);
     KLY_EXPECT_NEAR(kly_physics_body_position(r.world, bb).x, 5.0, 1e-3);
     KLY_EXPECT_NEAR(kly_physics_body_position(r.world, gbb).x, 0.0, 0);
+    /* The kinematic target was computed in the new frame after the shift:
+     * no 128 m jump in one step. */
+    KlyBodyId lb = kly_get(r.ecs, lift, KlyPhysicsHandle)->body;
+    KLY_EXPECT_NEAR(kly_physics_body_linear_velocity(r.world, lb).x, 0.0, 1e-3);
+    KLY_EXPECT_NEAR(kly_physics_body_position(r.world, lb).x, -5.0, 1e-4);
     KLY_EXPECT_NEAR(tr(r.ecs, box)->pos.x, before.x, 1e-3);
     KLY_EXPECT_NEAR(tr(r.ecs, box)->pos.y, before.y, 1e-2);
     rig_free(&r);

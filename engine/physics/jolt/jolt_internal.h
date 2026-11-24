@@ -99,7 +99,7 @@ public:
 
     JPH::uint GetNumBroadPhaseLayers() const override { return kBroadPhaseCount; }
     JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer layer) const override {
-        return JPH::BroadPhaseLayer((JPH::uint8)broadphase_[layer < KLY_LAYER_COUNT ? layer : KLY_LAYER_DYNAMIC]);
+        return JPH::BroadPhaseLayer((JPH::uint8)broadphase_[layer < KLY_LAYER_COUNT ? (uint32_t)layer : (uint32_t)KLY_LAYER_DYNAMIC]);
     }
 #if defined(JPH_EXTERNAL_PROFILE) || defined(JPH_PROFILE_ENABLED)
     const char *GetBroadPhaseLayerName(JPH::BroadPhaseLayer) const override { return "kly"; }

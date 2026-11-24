@@ -15,5 +15,6 @@
         "include",
         "engine",
         "tests",
+        "third_party",
     },
 }

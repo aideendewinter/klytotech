@@ -214,6 +214,7 @@ extern "C" void kly_physics_rebase(KlyPhysicsWorld *w, KlyDVec3 offset) {
     w->rebase_pending = true;
 }
 
+extern "C" void kly_physics_world_apply_rebase(KlyPhysicsWorld *w) { world_apply_rebase(w); }
 extern "C" bool kly_physics_rebase_pending(const KlyPhysicsWorld *w) { return w->rebase_pending; }
 extern "C" KlyDVec3 kly_physics_world_origin_offset(const KlyPhysicsWorld *w) { return w->origin_offset; }
 

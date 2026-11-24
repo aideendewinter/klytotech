@@ -119,6 +119,10 @@ uint64_t kly_physics_world_state_hash(const KlyPhysicsWorld *world);
  * Rotations, velocities and contact caches are unchanged. */
 void kly_physics_rebase(KlyPhysicsWorld *world, KlyDVec3 offset);
 bool kly_physics_rebase_pending(const KlyPhysicsWorld *world);
+/* Applies a pending rebase now. Only call it between steps; the step does it
+ * itself. Positions passed in (teleports, kinematic targets) are in the new
+ * frame afterwards, so the ECS push applies it before reading transforms. */
+void kly_physics_world_apply_rebase(KlyPhysicsWorld *world);
 /* Sum of every applied rebase offset (physics space = caller space + this). */
 KlyDVec3 kly_physics_world_origin_offset(const KlyPhysicsWorld *world);
 

@@ -1076,8 +1076,8 @@ KLY_TEST(physics_determinism_recorded_checksum) {
 
 /* ---- performance ---- */
 
-KLY_TEST(physics_perf_1000_bodies) {
-    KlyJobSystem *js = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 3 });
+static void perf_run(uint32_t workers) {
+    KlyJobSystem *js = workers ? kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = workers }) : NULL;
     KlyPhysics *p = kly_physics_create(&(KlyPhysicsDesc){ .jobs = js });
     KlyPhysicsWorld *w = kly_physics_world_create(p, NULL);
     uint64_t t0 = kly_time_ns();
@@ -1085,22 +1085,31 @@ KLY_TEST(physics_perf_1000_bodies) {
     uint64_t t1 = kly_time_ns();
     KLY_EXPECT_EQ_INT(kly_physics_world_body_count(w), 1001);
     int64_t allocs_before = 0;
-    uint64_t worst = 0, total = 0;
-    enum { STEPS = 300 };
+    uint64_t worst = 0, early = 0, total = 0;
+    enum { STEPS = 300, EARLY = 120 };
     for (int i = 0; i < STEPS; ++i) {
         if (i == 100) allocs_before = kly_mem_live_allocations();
         uint64_t s = kly_time_ns();
         kly_physics_world_step(w);
         uint64_t e = kly_time_ns() - s;
         total += e;
+        if (i < EARLY) early += e;
         if (e > worst) worst = e;
     }
     int64_t alloc_delta = kly_mem_live_allocations() - allocs_before;
-    fprintf(stderr, "    1000 bodies, 3 workers: create %.2f ms, step avg %.3f ms, worst %.3f ms, live alloc delta %lld\n",
-            (double)(t1 - t0) / 1e6, (double)total / STEPS / 1e6, (double)worst / 1e6, (long long)alloc_delta);
+    fprintf(stderr,
+            "    1000 bodies, %u workers: batch create %.2f ms; step avg %.3f ms (first %d steps, all awake: %.3f ms), "
+            "worst %.3f ms; live allocation delta %lld\n",
+            workers, (double)(t1 - t0) / 1e6, (double)total / STEPS / 1e6, EARLY, (double)early / EARLY / 1e6,
+            (double)worst / 1e6, (long long)alloc_delta);
     /* Steady state: no net allocations per step. */
     KLY_EXPECT(alloc_delta <= 0);
     kly_physics_world_destroy(w);
     kly_physics_destroy(p);
-    kly_jobs_destroy(js);
+    if (js) kly_jobs_destroy(js);
+}
+
+KLY_TEST(physics_perf_1000_bodies) {
+    perf_run(0);
+    perf_run(3);
 }

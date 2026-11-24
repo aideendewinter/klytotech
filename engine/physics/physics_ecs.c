@@ -128,6 +128,9 @@ static void push_system(KlyIter *it) {
     const KlyRigidBody *rbs = it->fields[PUSH_BODY];
     const KlyCollider *cols = it->fields[PUSH_COLLIDER];
     KlyPhysicsHandle *handles = it->fields[PUSH_HANDLE];
+    /* Zone offsets already describe the new origin when a rebase is
+     * pending; shift the bodies first so targets and teleports agree. */
+    kly_physics_world_apply_rebase(b->world);
     KlyDVec3 off = offset_for(b, it->ids[PUSH_ZONE]);
     uint64_t world_tag = (uint64_t)(uintptr_t)b->world;
     for (uint32_t i = 0; i < it->count; ++i) {
