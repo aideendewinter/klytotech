@@ -12,4 +12,4 @@ pub const files = [_][]const u8{
     "engine/ui/kgui_build.c",
     "engine/ui/kgui_options.c",
 };
-pub const tests = [_][]const u8{"kgui"};
+pub const tests = [_][]const u8{ "kgui", "kgui_io" };
