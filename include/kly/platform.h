@@ -245,6 +245,17 @@ bool kly_window_vulkan_create_surface(KlyWindow *w, void *vk_instance, const voi
 void kly_window_vulkan_destroy_surface(KlyWindow *w, void *vk_instance, uint64_t surface,
                                        const void *vk_allocator);
 
+/* Native handles of a window, for an RHI swapchain (rhi.h KlyNativeWindow):
+ * `system` holds a KlyWindowSystem value (1 Win32, 2 Xlib, 3 XCB,
+ * 4 Wayland, 5 Metal; 0 = none, e.g. the offscreen driver). */
+typedef struct KlyWindowNative {
+    uint32_t system;
+    void *display;
+    void *window;
+    uint64_t window_id;
+} KlyWindowNative;
+bool kly_window_native(KlyWindow *w, KlyWindowNative *out);
+
 /* ---- Audio device ----
  * The mixer (audio module) renders interleaved float frames on request; the
  * platform owns the device and calls this from its audio thread. */
