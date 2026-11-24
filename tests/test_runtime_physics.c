@@ -240,3 +240,128 @@ KLY_TEST(runtime_asset_colliders_are_built_from_cooked_meshes_and_cached) {
     KLY_EXPECT(x > 18.7f && x < 19.2f);
     kly_runtime_destroy(rt);
 }
+
+/* Heightfield and compound asset colliders come from the cooked meshes too:
+ * the crate's top as a heightfield, one hull per mesh node as a compound
+ * (which moving bodies keep). A two-node copy of the crate makes a real
+ * compound (Jolt folds a one-part compound into its part). */
+KLY_TEST(runtime_heightfield_and_compound_colliders_from_meshes) {
+    char root[512];
+    rf_copy_example(rf_dir("asset-hf", root, sizeof root));
+    char path[600];
+    snprintf(path, sizeof path, "%s/assets/kit/crate.gltf", root);
+    size_t n;
+    char *src = kly_fs_read(path, &n);
+    KLY_REQUIRE(src);
+    const char *scene = "\"scenes\": [{\"nodes\": [0]}]", *node = "\"mesh\": 0}]";
+    char *at_scene = strstr(src, scene), *at_node = strstr(src, "\"nodes\": [{");
+    at_node = at_node ? strstr(at_node, node) : NULL;
+    KLY_REQUIRE(at_scene && at_node && at_scene < at_node);
+    KlyStrBuf two = { 0 };
+    kly_sb_append(&two, (KlyStr){ src, (size_t)(at_scene - src) });
+    kly_sb_append_c(&two, "\"scenes\": [{\"nodes\": [0, 1]}]");
+    const char *mid = at_scene + strlen(scene);
+    kly_sb_append(&two, (KlyStr){ mid, (size_t)(at_node - mid) });
+    kly_sb_append_c(&two, "\"mesh\": 0}, {\"name\": \"crate_b\", \"mesh\": 0, \"translation\": [2.0, 0.0, 0.0]}]");
+    kly_sb_append_c(&two, at_node + strlen(node));
+    snprintf(path, sizeof path, "%s/assets/kit/crate_pair.gltf", root);
+    KLY_REQUIRE(kly_fs_write(path, two.data, two.len));
+    kly_sb_free(&two);
+    kly_free(src);
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .assets = true, .cook_assets = true });
+    KLY_REQUIRE(rt != NULL);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KLY_REQUIRE(walker(rt, "Main", kly_v3(17.0f, 0.2f, 17.0f))); /* streams the hall in */
+    uint64_t crate = kly_assets_find(kly_runtime_assets(rt), "kit/crate.gltf");
+    uint64_t pair = kly_assets_find(kly_runtime_assets(rt), "kit/crate_pair.gltf");
+    KLY_REQUIRE(crate != 0 && pair != 0);
+    kly_runtime_run_ticks(rt, 2);
+    KlyEntity hall = kly_world_zone_entity(kly_runtime_world(rt, "Main"), kly_zone_key("Main", kly_iv3(0, 0, 0)));
+    static const uint32_t types[4] = { KLY_SHAPE_HEIGHTFIELD, KLY_SHAPE_COMPOUND, KLY_SHAPE_COMPOUND, KLY_SHAPE_COMPOUND };
+    static const uint32_t motions[4] = { KLY_MOTION_STATIC, KLY_MOTION_STATIC, KLY_MOTION_DYNAMIC, KLY_MOTION_STATIC };
+    uint64_t assets[4] = { crate, pair, pair, crate };
+    KlyEntity e[4];
+    for (int i = 0; i < 4; ++i) {
+        e[i] = kly_entity_new(ecs);
+        kly_ensure(ecs, e[i], KlyTransform)->pos = kly_v3(4.0f + 4.0f * (float)i, i == 2 ? 3.0f : 0.7f, 6.0f);
+        KlyRigidBody rb = kly_rigid_body_default((KlyMotionType)motions[i]);
+        kly_set_id(ecs, e[i], KLY_ID(KlyRigidBody), &rb);
+        kly_set(ecs, e[i], KlyCollider, { .type = types[i], .asset = assets[i] });
+        kly_add_id(ecs, e[i], kly_pair(KLY_ID(InZone), hall));
+    }
+    kly_runtime_run_ticks(rt, 90);
+    KlyPhysicsWorld *pw = kly_runtime_physics_world(rt, kly_runtime_world(rt, "Main"));
+    const KlyShape *shape[4];
+    for (int i = 0; i < 4; ++i) {
+        const KlyPhysicsHandle *h = kly_get(ecs, e[i], KlyPhysicsHandle);
+        KLY_REQUIRE(h);
+        shape[i] = kly_physics_body_shape(pw, h->body);
+        KLY_REQUIRE(shape[i]);
+    }
+    /* the crate's top surface: a 1 m square at y = 0.5 */
+    KLY_EXPECT_EQ_INT(kly_physics_shape_type(shape[0]), KLY_SHAPE_HEIGHTFIELD);
+    KlyAabb hb = kly_physics_shape_bounds(shape[0]);
+    KLY_EXPECT_NEAR(hb.max.y, 0.5, 0.01);
+    KLY_EXPECT_NEAR(hb.max.x - hb.min.x, 1.0, 0.01);
+    KLY_EXPECT_NEAR(hb.max.z - hb.min.z, 1.0, 0.01);
+    /* two crates 2 m apart: a compound spanning both, static and moving alike */
+    KLY_EXPECT_EQ_INT(kly_physics_shape_type(shape[1]), KLY_SHAPE_COMPOUND);
+    KLY_EXPECT(shape[1] == shape[2]);
+    KlyAabb cb = kly_physics_shape_bounds(shape[1]);
+    KLY_EXPECT_NEAR(cb.max.x - cb.min.x, 3.0, 0.12);
+    KLY_EXPECT_NEAR(cb.max.y, 0.5, 0.06);
+    /* a one-part compound is its hull */
+    KLY_EXPECT_EQ_INT(kly_physics_shape_type(shape[3]), KLY_SHAPE_CONVEX_HULL);
+    /* the dynamic compound fell and rests on the floor */
+    KLY_EXPECT_NEAR(kly_get(ecs, e[2], KlyTransform)->pos.y, 0.7, 0.05);
+    kly_runtime_destroy(rt);
+}
+
+/* The built-in player moves relative to its view's camera yaw: turned a
+ * quarter left, forward is -X; pitch doesn't tilt the motion; zone_axes
+ * keeps the zone's axes; a view following a camera entity uses its yaw. */
+KLY_TEST(runtime_player_input_is_camera_relative) {
+    char root[512];
+    KlyRuntime *rt = example_runtime("cam-rel", root, sizeof root);
+    KLY_REQUIRE(rt != NULL);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity p = kly_runtime_spawn_player(rt, &(KlyPlayerDesc){ .world = "Main", .pos = kly_v3(16, 3, 16),
+                                                                 .no_body = true });
+    KLY_REQUIRE(p);
+    kly_runtime_settle(rt, 0);
+    KlyQuat yaw = kly_quat_axis_angle(kly_v3(0, 1, 0), KLY_PI * 0.5f);
+    kly_get_mut(ecs, p, KlyTransform)->rot = yaw;
+    KlyVec3 a = ptr(rt, p)->pos;
+    hold(rt, KLY_KEY_W, 30);
+    KlyVec3 b = ptr(rt, p)->pos;
+    KLY_EXPECT(b.x < a.x - 1.0f);
+    KLY_EXPECT_NEAR(b.z, a.z, 1e-3);
+    /* looking 60 degrees down: still level */
+    kly_get_mut(ecs, p, KlyTransform)->rot = kly_quat_mul(yaw, kly_quat_axis_angle(kly_v3(1, 0, 0), -KLY_PI / 3));
+    hold(rt, KLY_KEY_D, 30); /* right of a camera facing -X is -Z */
+    KlyVec3 c = ptr(rt, p)->pos;
+    KLY_EXPECT(c.z < b.z - 1.0f);
+    KLY_EXPECT_NEAR(c.y, b.y, 1e-3);
+    KLY_EXPECT_NEAR(c.x, b.x, 1e-3);
+    /* zone axes on request */
+    kly_get_mut(ecs, p, KlyPlayer)->zone_axes = true;
+    hold(rt, KLY_KEY_W, 30);
+    KlyVec3 d = ptr(rt, p)->pos;
+    KLY_EXPECT(d.z < c.z - 1.0f);
+    KLY_EXPECT_NEAR(d.x, c.x, 1e-3);
+    kly_get_mut(ecs, p, KlyPlayer)->zone_axes = false;
+    /* a view on a camera entity: the camera's yaw (facing +Z) */
+    KlyEntity cam = kly_entity_new(ecs);
+    kly_entity_set_guid(ecs, cam, 0xca3e7a);
+    kly_entity_set_name(ecs, cam, "cam");
+    kly_ensure(ecs, cam, KlyTransform)->rot = kly_quat_axis_angle(kly_v3(0, 1, 0), KLY_PI);
+    kly_add_id(ecs, cam, kly_pair(KLY_ID(InZone), kly_target(ecs, p, KLY_ID(InZone), 0)));
+    kly_runtime_view_follow_camera(rt, 0, "cam");
+    kly_runtime_run_ticks(rt, 1);
+    hold(rt, KLY_KEY_W, 30);
+    KlyVec3 e = ptr(rt, p)->pos;
+    KLY_EXPECT(e.z > d.z + 1.0f);
+    KLY_EXPECT_NEAR(e.x, d.x, 1e-3);
+    kly_runtime_destroy(rt);
+}
