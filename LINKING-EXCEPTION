@@ -1,0 +1,52 @@
+Klytotech Game Linking Exception
+
+This is an additional permission under section 7 of the GNU General Public
+License, version 3 ("GPLv3"). It applies to Klytotech, which is licensed
+under the GPLv3 or (at your option) any later version.
+
+1. Definitions
+
+"The Engine" means Klytotech: the source code in this repository and any
+object code built from it, including versions you have modified.
+
+"Public Interface" means the declarations in the Engine's public headers
+(the files under include/), and the entry points the Engine uses to load
+game modules (kly_module_load and kly_module_unload).
+
+"A Game" means a work, such as a game, a game module, a zone generator or
+other gameplay code, that uses the Engine only through its Public Interface
+and that contains no part of the Engine, modified or not, other than what
+compiling against or linking with the Public Interface puts into it (for
+example inline functions and macros from the public headers). Content a
+Game uses, such as art, audio, levels, zone and world files, UI layouts
+and scripts, is not part of the Engine, whatever tools made it.
+
+"A Combined Work" means a Game linked with the Engine, statically or
+dynamically, or loaded by it, including any executable, library or package
+that contains both.
+
+2. Additional permission
+
+As a special exception, the copyright holders of the Engine give you
+permission to combine the Engine with a Game, and to convey the resulting
+Combined Work under terms of your choice, provided that:
+
+  a) the Game's own code and content may be under any license you choose,
+     and you are not required to provide its source code;
+
+  b) the Engine portion of the Combined Work remains under the GPLv3, so
+     the GPLv3's requirements apply to the Engine as if it were conveyed on
+     its own. In particular, when you convey the Engine in object code form
+     you must make its Corresponding Source available as section 6 of the
+     GPLv3 requires, including any modifications you made to the Engine.
+
+This permission does not extend to works that copy or adapt Engine source
+code outside the Public Interface; such works are covered by the GPLv3
+alone. Tools built on the Engine, such as editors or editor extensions,
+are not Games unless they are distributed solely as part of a Game.
+
+3. Modified versions
+
+If you modify the Engine, you may extend this exception to your version,
+but you are not obliged to. If you do not wish to do so, delete this
+exception statement from your version.

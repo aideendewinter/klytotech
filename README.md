@@ -42,3 +42,9 @@ Klytotech is free software: you can redistribute it and/or modify it under the
 terms of the GNU General Public License as published by the Free Software
 Foundation, either version 3 of the License, or (at your option) any later
 version (`GPL-3.0-or-later`). See [LICENSE](LICENSE).
+
+**Games are exempt.** The [game linking exception](LINKING-EXCEPTION) lets you
+ship games built with Klytotech under any license, closed source included.
+Your game's code and content stay yours; the engine itself, including any
+changes you make to it, stays under the GPL, so its source must be available
+when you distribute it.

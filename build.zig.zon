@@ -11,5 +11,6 @@
         "engine",
         "tests",
         "LICENSE",
+        "LINKING-EXCEPTION",
     },
 }
