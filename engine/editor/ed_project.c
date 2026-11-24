@@ -12,6 +12,8 @@
 #include "kly/fs.h"
 #include "kly/log.h"
 #include "kly/physics.h"
+#include "kly/runtime.h"
+#include "kly/save.h"
 #include "kly/world.h"
 
 #include <stdio.h>
@@ -30,7 +32,17 @@ void ed_register_types(KlyEcs *ecs) {
                          .align = _Alignof(KlyCameraMode), .constants = modes, .constant_count = 3,
                          .underlying = KLY_TYPE_I32 };
     if (!kly_types_find(kly_ecs_types(ecs), "KlyCameraMode")) kly_types_register(kly_ecs_types(ecs), &mode);
-    if (!kly_component_lookup(ecs, "KlyRigidBody")) kly_physics_ecs_register(ecs); /* the runtime has them already */
+    /* The runtime's components, in the runtime's order, so zone files the
+     * game reads open in the editor with every component (a runtime ECS
+     * already has them). */
+    if (!kly_component_lookup(ecs, "KlyRigidBody")) {
+        kly_physics_ecs_register(ecs);
+        kly_save_register_types(ecs);
+        kly_register(ecs, KlyPlayer);
+        kly_register(ecs, KlyDynamic);
+        kly_register(ecs, KlyStaticMesh);
+        kly_register(ecs, KlyCamera);
+    }
     kly_register(ecs, KlyPlayerStart);
     kly_register(ecs, KlyCameraRig);
     kly_register(ecs, KlyEditorProxy);

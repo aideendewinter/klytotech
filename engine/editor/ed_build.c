@@ -5,7 +5,7 @@
  * switch where Manual never runs the solver). Every tool use records its
  * KlyTileChanges (with the solve it triggered) as one undo step. Solves are
  * stored, never recomputed: zones save their tiles (with authoring states)
- * in a "tilemap" zone-file section and loading never runs the solver; an
+ * in the "tiles" zone-file section (the runtime reads the same section) and loading never runs the solver; an
  * edit re-solves only what it invalidated (the tracker's dirty cells and
  * neighbour checks), which the status area reports.
  *
@@ -136,7 +136,7 @@ EdBuild *ed_build_create(KlyEditor *ed) {
     b->grid = kly_tile_grid_create();
     b->build = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &b->ts, .grid = b->grid, .seed = b->seed });
     b->tile = 0;
-    b->section_glue = ed_register_zone_section(ed, "tilemap", section_write, section_read, b);
+    b->section_glue = ed_register_zone_section(ed, "tiles", section_write, section_read, b);
     return b;
 }
 
