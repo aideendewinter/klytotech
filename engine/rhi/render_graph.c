@@ -384,12 +384,17 @@ static void place(KlyRenderGraph *g, const KlyRgCompileDesc *cd) {
         r->placement.heap = heap;
         r->placement.offset = best;
         hp->size = KLY_MAX(hp->size, best + r->req.size);
-        /* Earlier occupants of this memory: the first use must wait for them. */
+        /* Occupants of the same memory at other times: a resource's first use
+         * must wait for whoever used the memory before it. Placement order
+         * (largest first) is not time order, so the relation goes both
+         * ways: a later tenant may have been placed before this one. */
         for (uint32_t o = 0; o < nplaced; o++) {
-            const RgResource *q = &g->resources.data[placed[o]];
+            RgResource *q = &g->resources.data[placed[o]];
             if (q->placement.heap != heap) continue;
             bool mem = best < q->placement.offset + q->placement.size && q->placement.offset < best + r->req.size;
-            if (mem && q->placement.last_pass < r->placement.first_pass) kly_vec_push(&r->alias_preds, placed[o] + 1);
+            if (!mem) continue;
+            if (q->placement.last_pass < r->placement.first_pass) kly_vec_push(&r->alias_preds, placed[o] + 1);
+            else if (r->placement.last_pass < q->placement.first_pass) kly_vec_push(&q->alias_preds, list[k] + 1);
         }
         placed[nplaced++] = list[k];
     }
@@ -405,7 +410,8 @@ typedef struct RgState {
     KlyQueue write_queue;
     uint32_t pending[KLY_QUEUE_COUNT];     /* reads since then, per queue */
     uint32_t reader_pass[KLY_QUEUE_COUNT]; /* latest such read pass per queue */
-    uint32_t synced;         /* accesses that already see the last write */
+    uint32_t synced;         /* accesses on write_queue that already see the last write */
+    uint32_t waited;         /* other queues (bit per queue) that already waited for it */
     KlyLayout layout;
     bool touched;
 } RgState;
@@ -451,7 +457,11 @@ static void access(KlyRenderGraph *g, RgState *s, const RgResource *r, uint32_t 
     bool writes = kly_rhi_access_writes(a);
     uint32_t any_pending = 0;
     for (uint32_t k = 0; k < KLY_QUEUE_COUNT; k++) any_pending |= s->pending[k];
-    bool raw = (a & KLY_RHI_ACCESS_READ_MASK) && s->last_write && (a & ~s->synced);
+    /* `synced` is about the writer's queue only: a read on another queue
+     * needs its own semaphore wait, whatever was synchronised there. */
+    bool cross = s->write_pass != RG_NO_PASS && s->write_queue != q;
+    bool raw = (a & KLY_RHI_ACCESS_READ_MASK) && s->last_write &&
+               (cross ? !(s->waited & (1u << q)) : (a & ~s->synced) != 0);
     bool hazard_w = (writes || transition) && (s->last_write || any_pending);
     /* Transient contents are undefined at first use; so is aliased memory. */
     bool discard = first && !r->imported;
@@ -491,6 +501,7 @@ static void access(KlyRenderGraph *g, RgState *s, const RgResource *r, uint32_t 
         s->write_queue = q;
         state_reset_reads(s);
         s->synced = a;
+        s->waited = 0;
         if (!writes) {
             s->pending[q] = a;
             s->reader_pass[q] = ci;
@@ -505,7 +516,8 @@ static void access(KlyRenderGraph *g, RgState *s, const RgResource *r, uint32_t 
             .old_layout = r->is_texture ? s->layout : KLY_LAYOUT_UNDEFINED,
             .new_layout = r->is_texture ? nl : KLY_LAYOUT_UNDEFINED,
         }));
-        s->synced |= a;
+        if (cross) s->waited |= 1u << q;
+        else s->synced |= a;
         s->pending[q] |= a;
         s->reader_pass[q] = ci;
     } else if (writes) {
@@ -515,6 +527,7 @@ static void access(KlyRenderGraph *g, RgState *s, const RgResource *r, uint32_t 
         s->write_queue = q;
         state_reset_reads(s);
         s->synced = a;
+        s->waited = 0;
     } else {
         s->pending[q] |= a;
         s->reader_pass[q] = ci;

@@ -70,6 +70,13 @@ static void hover_chain(KlyGuiCtx *ctx, uint32_t idx, int delta) {
     }
 }
 
+/* Whether p hovers node idx or one of its descendants. */
+static bool hovers_within(const KlyGuiCtx *ctx, const Pointer *p, uint32_t idx) {
+    for (NodeRt *a = gui_at(ctx, p->hover); a; a = gui_at(ctx, a->parent))
+        if (kly_entity_index(a->e) == idx) return true;
+    return false;
+}
+
 static void set_hover(KlyGuiCtx *ctx, Pointer *p, NodeRt *n) {
     uint32_t idx = n ? kly_entity_index(n->e) : NONE_IDX;
     if (p->hover == idx) return;
@@ -550,21 +557,58 @@ void gui_input_node_removed(KlyGuiCtx *ctx, uint32_t idx) {
             p->pressed = NONE_IDX;
             p->dragging = false;
         }
-        if (p->hover == idx) {
-            /* The chain above the removed node loses this pointer. */
-            NodeRt *n = gui_at(ctx, idx);
-            hover_chain(ctx, n ? n->parent : NONE_IDX, -1);
+        /* The removed node or a hovered descendant: the pointer leaves the
+         * whole chain, so nodes below the removed one that survive (children
+         * promoted to roots) don't keep a stale count. */
+        if (p->hover && hovers_within(ctx, p, idx)) {
+            hover_chain(ctx, p->hover, -1);
             p->hover = NONE_IDX;
-        } else if (p->hover) {
-            /* A hovered descendant goes away with its ancestor. */
-            for (NodeRt *a = gui_at(ctx, p->hover); a; a = gui_at(ctx, a->parent))
-                if (kly_entity_index(a->e) == idx) {
-                    NodeRt *n = gui_at(ctx, idx);
-                    hover_chain(ctx, n ? n->parent : NONE_IDX, -1);
-                    p->hover = NONE_IDX;
-                    break;
-                }
         }
+    }
+}
+
+void gui_input_subtree_moving(KlyGuiCtx *ctx, NodeRt *n, int delta) {
+    uint32_t idx = kly_entity_index(n->e);
+    for (int i = 0; i < MAX_POINTERS; ++i) {
+        Pointer *p = &ctx->pointers[i];
+        if (p->used && p->hover && hovers_within(ctx, p, idx)) hover_chain(ctx, n->parent, delta);
+    }
+}
+
+void gui_input_detach(KlyGuiCtx *ctx, GuiInputRefs *out) {
+    memset(out, 0, sizeof *out);
+    for (int i = 0; i < MAX_POINTERS; ++i) {
+        Pointer *p = &ctx->pointers[i];
+        NodeRt *h = gui_at(ctx, p->hover), *pr = gui_at(ctx, p->pressed);
+        out->hover[i] = h ? h->e : KLY_ENTITY_NULL;
+        out->pressed[i] = pr ? pr->e : KLY_ENTITY_NULL;
+        p->hover = p->pressed = NONE_IDX;
+    }
+    NodeRt *f = gui_at(ctx, ctx->focus);
+    out->focus = f ? f->e : KLY_ENTITY_NULL;
+    ctx->focus = NONE_IDX;
+}
+
+void gui_input_attach(KlyGuiCtx *ctx, const GuiInputRefs *in) {
+    for (int i = 0; i < MAX_POINTERS; ++i) {
+        Pointer *p = &ctx->pointers[i];
+        if (!p->used) continue;
+        NodeRt *h = gui_rt(ctx, in->hover[i]), *pr = gui_rt(ctx, in->pressed[i]);
+        if (h) {
+            p->hover = kly_entity_index(h->e);
+            hover_chain(ctx, p->hover, +1);
+        }
+        if (pr) {
+            p->pressed = kly_entity_index(pr->e);
+            gui_set_state(ctx, pr, KLY_GUI_STATE_PRESSED, true);
+        } else {
+            p->dragging = false;
+        }
+    }
+    NodeRt *f = gui_rt(ctx, in->focus);
+    if (f) {
+        ctx->focus = kly_entity_index(f->e);
+        gui_set_state(ctx, f, KLY_GUI_STATE_FOCUS, true);
     }
 }
 

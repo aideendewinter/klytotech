@@ -438,6 +438,10 @@ static int cmp_sync(const void *a, const void *b) {
 }
 
 void kly_gui_sync_from_ecs(KlyGuiCtx *ctx) {
+    /* Pointers and focus name nodes by mirror index, and the rebuild resets
+     * hover counts and states: carry them over by entity. */
+    GuiInputRefs refs;
+    gui_input_detach(ctx, &refs);
     for (uint32_t i = 0; i < ctx->nodes.len; ++i)
         if (ctx->nodes.data[i].e) rt_release(ctx, &ctx->nodes.data[i]);
     kly_vec_clear(&ctx->roots);
@@ -469,6 +473,7 @@ void kly_gui_sync_from_ecs(KlyGuiCtx *ctx) {
         if (panel) r->surface = panel->surface;
     }
     kly_vec_free(&items);
+    gui_input_attach(ctx, &refs);
 }
 
 /* ---- tree API ---- */
@@ -523,6 +528,7 @@ bool kly_gui_node_insert(KlyGuiCtx *ctx, KlyEntity parent, KlyEntity node, uint3
     for (NodeRt *a = p; a; a = gui_at(ctx, a->parent))
         if (a == n) return false; /* would create a cycle */
     NodeRt *old_parent = gui_at(ctx, n->parent);
+    gui_input_subtree_moving(ctx, n, -1);
     rt_unlink(ctx, n);
     if (old_parent != p) renumber_children(ctx, old_parent);
     NodeRt *before = NULL;
@@ -537,6 +543,7 @@ bool kly_gui_node_insert(KlyGuiCtx *ctx, KlyEntity parent, KlyEntity node, uint3
         before = gui_rt(ctx, ctx->roots.data[index]);
     }
     rt_link(ctx, p, n, before);
+    gui_input_subtree_moving(ctx, n, +1);
     if (p) kly_add_id(ctx->ecs, node, kly_pair(ChildOf__kly_type, parent));
     else kly_remove_id(ctx->ecs, node, kly_pair(ChildOf__kly_type, kly_target(ctx->ecs, node, ChildOf__kly_type, 0)));
     renumber_children(ctx, p);
