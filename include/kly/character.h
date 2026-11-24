@@ -1,0 +1,644 @@
+/* Klytotech — character creator core.
+ *
+ * Stylized humanoid characters built from one procedurally generated base:
+ * a single shared topology and skeleton, continuous body and face
+ * parameters stored as morph targets on that topology, modular anatomy,
+ * skin, hair, accessories and clothing, baked to a skinned mesh with morph
+ * targets and materials. Pure CPU, deterministic, any thread.
+ *
+ *   base     KlyCharBase: template mesh (quad-dominant, edge loops at the
+ *            joints, UV atlas), standard skeleton, smooth skin weights and
+ *            every parameter/expression morph target. Generated from
+ *            parametric shapes (kly_char_base_generate) by the
+ *            klyto-charbase tool at build time (`zig build charbase`), or at
+ *            load when no generated file is present. Same seed and
+ *            generator version give the same bytes on every platform.
+ *   desc     KlyCharacter: the reflected component and the content of a
+ *            .kchar file. Parameters, never meshes: saves store this.
+ *   bake     KlyCharBaker: description -> KlyCharBake (glTF-style skinned
+ *            mesh, skeleton with inverse binds, sparse morph targets,
+ *            materials and RGBA8 textures). Re-baking after an edit only
+ *            redoes what the edit touched.
+ *
+ * Rules the API enforces (docs/design.md, "Character creator"):
+ * - Bodies are a spectrum. `presentation` blends three bases (feminine,
+ *   neutral, masculine) along one continuous axis. Every other parameter
+ *   is independent of it and no default is derived from it. Parameters are
+ *   named for the geometry they change; nothing is labelled by sex or
+ *   gender, and nothing here infers pronouns or voice.
+ * - Anatomy is modular: chest form (flat to breasts, size and shape) and
+ *   genitals (none, vulva, penis, with variations) combine freely with any
+ *   base and presentation.
+ * - Anatomy exists only on adult bodies (age >= KLY_CHAR_ADULT_AGE). Setting
+ *   a younger age clears it, readers drop it, the bake ignores it. Below
+ *   that age nothing anatomical is stored, loaded or baked.
+ * - Nudity is off by default. Anatomical detail (genitals, chest detail) is
+ *   baked only when the project allows it, the player opted in and the
+ *   character allows it (KlyCharGates, KlyCharacter.nudity), and the body is
+ *   adult. Otherwise the body is a smooth neutral surface, or wears an
+ *   underwear layer (KlyCharGates.cover). The anatomy morph targets live in
+ *   a separate base file that is loaded only when needed.
+ * - Ages below the adult range (younger proportions) exist only when the
+ *   project enables them (KlyCharGates.young_ages).
+ *
+ * Coordinates: metres, Y up, the character faces +Z, its left is +X, feet
+ * on y = 0 (glTF conventions). The rest pose is an A-pose. */
+#ifndef KLY_CHARACTER_H
+#define KLY_CHARACTER_H
+
+#include "base.h"
+#include "ecs.h"
+#include "kdl.h"
+#include "math.h"
+#include "mem.h"
+#include "reflect.h"
+#include "render.h"
+#include "settings.h"
+
+KLY_EXTERN_C_BEGIN
+
+#define KLY_CHAR_ADULT_AGE 18.0f
+#define KLY_CHAR_MIN_AGE 6.0f   /* lowest age when KlyCharGates.young_ages is set */
+#define KLY_CHAR_MAX_AGE 90.0f
+#define KLY_CHAR_FILE_VERSION 1
+#define KLY_CHAR_BASE_VERSION 1 /* generator version: bump on any output change */
+
+/* ---- parameters ------------------------------------------------------------
+ * Continuous parameters, one float field each. The X-macro lists are the
+ * single source of the reflected fields and of the metadata UIs read
+ * (kly_char_param_info): field, label, group, min, max, default, flags,
+ * label at min, label at max. Defaults are constants. */
+
+typedef enum KlyCharGroup {
+    KLY_CHAR_GROUP_BODY,
+    KLY_CHAR_GROUP_PROPORTIONS,
+    KLY_CHAR_GROUP_FAT,
+    KLY_CHAR_GROUP_FACE,
+    KLY_CHAR_GROUP_EYES,
+    KLY_CHAR_GROUP_BROWS,
+    KLY_CHAR_GROUP_NOSE,
+    KLY_CHAR_GROUP_MOUTH,
+    KLY_CHAR_GROUP_EARS,
+    KLY_CHAR_GROUP_JAW,
+    KLY_CHAR_GROUP_CHEEKS,
+    KLY_CHAR_GROUP_CHEST,      /* anatomy: adult bodies only */
+    KLY_CHAR_GROUP_GENITALS,   /* anatomy: adult bodies with nudity allowed */
+    KLY_CHAR_GROUP_SKIN,
+    KLY_CHAR_GROUP_SKIN_FEATURES,
+    KLY_CHAR_GROUP_BODY_HAIR,
+    KLY_CHAR_GROUP_HAIR,
+    KLY_CHAR_GROUP_LIMBS,
+    KLY_CHAR_GROUP_ACCESSORIES,
+    KLY_CHAR_GROUP_CLOTHING,
+    KLY_CHAR_GROUP_RENDERING,
+    KLY_CHAR_GROUP_COUNT,
+} KlyCharGroup;
+
+typedef enum KlyCharParamFlags {
+    /* Moves joints: always baked into the rest pose and skeleton, never a
+     * live morph (a live morph cannot move bones). */
+    KLY_CHAR_PARAM_SKELETAL = 1u << 0,
+    /* Available on adult bodies only (age >= KLY_CHAR_ADULT_AGE). */
+    KLY_CHAR_PARAM_ADULT_ONLY = 1u << 1,
+    /* Baked only when nudity is allowed (KlyCharGates and the character). */
+    KLY_CHAR_PARAM_NUDITY = 1u << 2,
+    /* Shape parameter backed by morph targets in the base. */
+    KLY_CHAR_PARAM_MORPH = 1u << 3,
+    /* The age parameter: its range depends on KlyCharGates.young_ages. */
+    KLY_CHAR_PARAM_AGE = 1u << 4,
+    /* Changes only textures/materials (no geometry). */
+    KLY_CHAR_PARAM_MATERIAL = 1u << 5,
+    /* Changes attachment geometry (hair, clothing, accessories). */
+    KLY_CHAR_PARAM_ATTACHMENT = 1u << 6,
+} KlyCharParamFlags;
+
+#define KLY_CHAR_SK (KLY_CHAR_PARAM_SKELETAL | KLY_CHAR_PARAM_MORPH)
+#define KLY_CHAR_MO KLY_CHAR_PARAM_MORPH
+#define KLY_CHAR_MAT KLY_CHAR_PARAM_MATERIAL
+
+#define KLY_CHAR_SHAPE_PARAMS(X)                                                                          \
+    X(presentation, "Presentation", BODY, -1, 1, 0, KLY_CHAR_SK, "Feminine", "Masculine")                 \
+    X(height, "Height", BODY, 1.40, 2.10, 1.72, KLY_CHAR_PARAM_SKELETAL, "Short", "Tall")                 \
+    X(age, "Age", BODY, 18, 90, 30, KLY_CHAR_SK | KLY_CHAR_PARAM_AGE, "Younger", "Older")                 \
+    X(frame, "Frame width", BODY, -1, 1, 0, KLY_CHAR_SK, "Narrow", "Broad")                                \
+    X(muscle, "Muscle", BODY, 0, 1, 0.3, KLY_CHAR_MO, "Soft", "Muscular")                                 \
+    X(fat, "Body fat", BODY, 0, 1, 0.25, KLY_CHAR_MO, "Lean", "Heavy")                                    \
+    X(posture, "Posture", BODY, -1, 1, 0, KLY_CHAR_SK, "Slouched", "Upright")                             \
+    X(shoulder_width, "Shoulder width", PROPORTIONS, -1, 1, 0, KLY_CHAR_SK, "Narrow", "Wide")             \
+    X(chest_width, "Ribcage width", PROPORTIONS, -1, 1, 0, KLY_CHAR_MO, "Narrow", "Wide")                 \
+    X(waist_width, "Waist width", PROPORTIONS, -1, 1, 0, KLY_CHAR_MO, "Narrow", "Wide")                   \
+    X(hip_width, "Hip width", PROPORTIONS, -1, 1, 0, KLY_CHAR_SK, "Narrow", "Wide")                       \
+    X(torso_length, "Torso length", PROPORTIONS, -1, 1, 0, KLY_CHAR_SK, "Short", "Long")                  \
+    X(leg_length, "Leg length", PROPORTIONS, -1, 1, 0, KLY_CHAR_SK, "Short", "Long")                      \
+    X(arm_length, "Arm length", PROPORTIONS, -1, 1, 0, KLY_CHAR_SK, "Short", "Long")                      \
+    X(neck_length, "Neck length", PROPORTIONS, -1, 1, 0, KLY_CHAR_SK, "Short", "Long")                    \
+    X(neck_width, "Neck thickness", PROPORTIONS, -1, 1, 0, KLY_CHAR_MO, "Slender", "Thick")               \
+    X(head_size, "Head size", PROPORTIONS, -1, 1, 0, KLY_CHAR_SK, "Small", "Large")                       \
+    X(hand_size, "Hand size", PROPORTIONS, -1, 1, 0, KLY_CHAR_SK, "Small", "Large")                       \
+    X(foot_size, "Foot size", PROPORTIONS, -1, 1, 0, KLY_CHAR_SK, "Small", "Large")                       \
+    X(fat_abdomen, "Abdomen", FAT, -1, 1, 0, KLY_CHAR_MO, "Flat", "Round")                                \
+    X(fat_hips, "Hips and seat", FAT, -1, 1, 0, KLY_CHAR_MO, "Flat", "Full")                              \
+    X(fat_thighs, "Thighs", FAT, -1, 1, 0, KLY_CHAR_MO, "Slim", "Full")                                   \
+    X(fat_arms, "Upper arms", FAT, -1, 1, 0, KLY_CHAR_MO, "Slim", "Full")                                 \
+    X(fat_face, "Face fullness", FAT, -1, 1, 0, KLY_CHAR_MO, "Gaunt", "Full")                             \
+    X(face_width, "Face width", FACE, -1, 1, 0, KLY_CHAR_MO, "Narrow", "Wide")                            \
+    X(face_length, "Face length", FACE, -1, 1, 0, KLY_CHAR_MO, "Short", "Long")                           \
+    X(eye_size, "Eye size", EYES, -1, 1, 0, KLY_CHAR_SK, "Small", "Large")                                \
+    X(eye_spacing, "Eye spacing", EYES, -1, 1, 0, KLY_CHAR_SK, "Close", "Wide")                           \
+    X(eye_height, "Eye height", EYES, -1, 1, 0, KLY_CHAR_SK, "Low", "High")                               \
+    X(eye_tilt, "Eye tilt", EYES, -1, 1, 0, KLY_CHAR_MO, "Down", "Up")                                    \
+    X(eyelid, "Upper eyelid", EYES, -1, 1, 0, KLY_CHAR_MO, "Smooth", "Creased")                           \
+    X(brow_height, "Brow height", BROWS, -1, 1, 0, KLY_CHAR_MO, "Low", "High")                            \
+    X(brow_ridge, "Brow ridge", BROWS, -1, 1, 0, KLY_CHAR_MO, "Flat", "Prominent")                        \
+    X(nose_width, "Nose width", NOSE, -1, 1, 0, KLY_CHAR_MO, "Narrow", "Wide")                            \
+    X(nose_length, "Nose length", NOSE, -1, 1, 0, KLY_CHAR_MO, "Short", "Long")                           \
+    X(nose_bridge, "Nose bridge", NOSE, -1, 1, 0, KLY_CHAR_MO, "Low", "High")                             \
+    X(nose_tip, "Nose tip", NOSE, -1, 1, 0, KLY_CHAR_MO, "Down", "Up")                                    \
+    X(mouth_width, "Mouth width", MOUTH, -1, 1, 0, KLY_CHAR_MO, "Narrow", "Wide")                         \
+    X(lip_upper, "Upper lip", MOUTH, -1, 1, 0, KLY_CHAR_MO, "Thin", "Full")                               \
+    X(lip_lower, "Lower lip", MOUTH, -1, 1, 0, KLY_CHAR_MO, "Thin", "Full")                               \
+    X(mouth_height, "Mouth height", MOUTH, -1, 1, 0, KLY_CHAR_MO, "Low", "High")                          \
+    X(ear_size, "Ear size", EARS, -1, 1, 0, KLY_CHAR_MO, "Small", "Large")                                \
+    X(ear_angle, "Ear angle", EARS, -1, 1, 0, KLY_CHAR_MO, "Flat", "Protruding")                          \
+    X(ear_point, "Ear point", EARS, 0, 1, 0, KLY_CHAR_MO, "Round", "Pointed")                             \
+    X(jaw_width, "Jaw width", JAW, -1, 1, 0, KLY_CHAR_MO, "Narrow", "Wide")                               \
+    X(chin_length, "Chin length", JAW, -1, 1, 0, KLY_CHAR_MO, "Short", "Long")                            \
+    X(chin_width, "Chin width", JAW, -1, 1, 0, KLY_CHAR_MO, "Pointed", "Square")                          \
+    X(cheekbones, "Cheekbones", CHEEKS, -1, 1, 0, KLY_CHAR_MO, "Soft", "Prominent")                       \
+    X(cheek_fullness, "Cheeks", CHEEKS, -1, 1, 0, KLY_CHAR_MO, "Hollow", "Full")
+
+/* Anatomy: continuous parts. Chest form is adult-only; genital parameters
+ * also need nudity. */
+#define KLY_CHAR_ANATOMY_PARAMS(X)                                                                        \
+    X(chest_size, "Chest size", CHEST, 0, 1, 0, KLY_CHAR_MO | KLY_CHAR_PARAM_ADULT_ONLY, "Flat", "Full")  \
+    X(chest_shape, "Chest shape", CHEST, -1, 1, 0, KLY_CHAR_MO | KLY_CHAR_PARAM_ADULT_ONLY, "Round", "Low") \
+    X(genital_size, "Size", GENITALS, -1, 1, 0,                                                           \
+      KLY_CHAR_PARAM_ADULT_ONLY | KLY_CHAR_PARAM_NUDITY, "Small", "Large")
+
+#define KLY_CHAR_SKIN_PARAMS(X)                                                                           \
+    X(tone, "Skin tone", SKIN, 0, 1, 0.45, KLY_CHAR_MAT, "Light", "Deep")                                 \
+    X(undertone_strength, "Undertone strength", SKIN, 0, 1, 0.5, KLY_CHAR_MAT, "Subtle", "Strong")        \
+    X(freckles, "Freckles", SKIN_FEATURES, 0, 1, 0, KLY_CHAR_MAT, "None", "Many")                         \
+    X(vitiligo, "Vitiligo", SKIN_FEATURES, 0, 1, 0, KLY_CHAR_MAT, "None", "Extensive")                    \
+    X(birthmarks, "Birthmarks", SKIN_FEATURES, 0, 1, 0, KLY_CHAR_MAT, "None", "Several")                  \
+    X(scars, "Scars", SKIN_FEATURES, 0, 1, 0, KLY_CHAR_MAT, "None", "Many")                               \
+    X(blush, "Blush", SKIN_FEATURES, 0, 1, 0.2, KLY_CHAR_MAT, "None", "Strong")                           \
+    X(stretch_marks, "Stretch marks", SKIN_FEATURES, 0, 1, 0, KLY_CHAR_MAT, "None", "Many")               \
+    X(hair_arms, "Arms", BODY_HAIR, 0, 1, 0, KLY_CHAR_MAT, "None", "Dense")                               \
+    X(hair_legs, "Legs", BODY_HAIR, 0, 1, 0, KLY_CHAR_MAT, "None", "Dense")                               \
+    X(hair_chest, "Chest", BODY_HAIR, 0, 1, 0, KLY_CHAR_MAT, "None", "Dense")                             \
+    X(hair_abdomen, "Abdomen", BODY_HAIR, 0, 1, 0, KLY_CHAR_MAT, "None", "Dense")                         \
+    X(hair_back, "Back", BODY_HAIR, 0, 1, 0, KLY_CHAR_MAT, "None", "Dense")                               \
+    X(hair_face, "Face", BODY_HAIR, 0, 1, 0, KLY_CHAR_MAT, "None", "Dense")
+
+#define KLY_CHAR_HAIR_PARAMS(X)                                                                           \
+    X(length, "Length", HAIR, 0, 1, 0.5, KLY_CHAR_PARAM_ATTACHMENT, "Short", "Long")                      \
+    X(volume, "Volume", HAIR, 0, 1, 0.5, KLY_CHAR_PARAM_ATTACHMENT, "Flat", "Full")                       \
+    X(melanin, "Hair darkness", HAIR, 0, 1, 0.6, KLY_CHAR_MAT, "Light", "Dark")                           \
+    X(redness, "Hair warmth", HAIR, 0, 1, 0.15, KLY_CHAR_MAT, "Ash", "Red")                               \
+    X(gray, "Gray", HAIR, 0, 1, 0, KLY_CHAR_MAT, "None", "White")                                         \
+    X(brows, "Eyebrows", HAIR, 0, 1, 0.5, KLY_CHAR_MAT, "Sparse", "Thick")
+
+#define KLY_CHAR_DECL_PARAM_(f, ...) float f;
+typedef struct KlyCharShape { KLY_CHAR_SHAPE_PARAMS(KLY_CHAR_DECL_PARAM_) } KlyCharShape;
+
+/* ---- choices (discrete options) ---- */
+
+typedef enum KlyCharUndertone {
+    KLY_CHAR_UNDERTONE_COOL, KLY_CHAR_UNDERTONE_NEUTRAL, KLY_CHAR_UNDERTONE_WARM, KLY_CHAR_UNDERTONE_OLIVE,
+    KLY_CHAR_UNDERTONE_COUNT,
+} KlyCharUndertone;
+
+typedef enum KlyCharGenitals {
+    KLY_CHAR_GENITALS_NONE, KLY_CHAR_GENITALS_VULVA, KLY_CHAR_GENITALS_PENIS, KLY_CHAR_GENITALS_COUNT,
+} KlyCharGenitals;
+
+typedef enum KlyCharHairStyle {
+    KLY_CHAR_HAIR_BALD, KLY_CHAR_HAIR_BUZZ, KLY_CHAR_HAIR_SHORT, KLY_CHAR_HAIR_LONG, KLY_CHAR_HAIR_CURLY,
+    KLY_CHAR_HAIR_COILY, KLY_CHAR_HAIR_BRAIDS, KLY_CHAR_HAIR_LOCS, KLY_CHAR_HAIR_PONYTAIL, KLY_CHAR_HAIR_BUN,
+    KLY_CHAR_HAIR_COUNT,
+} KlyCharHairStyle;
+
+typedef enum KlyCharFacialHair {
+    KLY_CHAR_FACIAL_NONE, KLY_CHAR_FACIAL_STUBBLE, KLY_CHAR_FACIAL_MUSTACHE, KLY_CHAR_FACIAL_GOATEE,
+    KLY_CHAR_FACIAL_SHORT_BEARD, KLY_CHAR_FACIAL_FULL_BEARD, KLY_CHAR_FACIAL_COUNT,
+} KlyCharFacialHair;
+
+/* Where a limb ends. Removing a limb caps the residual limb at that joint;
+ * with a prosthesis, a prosthetic part replaces the missing segments (the
+ * skeleton keeps every bone, so animation is unchanged). */
+typedef enum KlyCharLimbCut {
+    KLY_CHAR_LIMB_FULL,   /* no limb difference */
+    KLY_CHAR_LIMB_DISTAL, /* hand removed at the wrist / foot at the ankle */
+    KLY_CHAR_LIMB_MIDDLE, /* removed at the elbow / knee */
+    KLY_CHAR_LIMB_ROOT,   /* removed at the shoulder / hip */
+    KLY_CHAR_LIMB_CUT_COUNT,
+} KlyCharLimbCut;
+
+typedef enum KlyCharLimbId {
+    KLY_CHAR_ARM_LEFT, KLY_CHAR_ARM_RIGHT, KLY_CHAR_LEG_LEFT, KLY_CHAR_LEG_RIGHT, KLY_CHAR_LIMB_COUNT,
+} KlyCharLimbId;
+
+typedef enum KlyCharGlasses {
+    KLY_CHAR_GLASSES_NONE, KLY_CHAR_GLASSES_ROUND, KLY_CHAR_GLASSES_RECT, KLY_CHAR_GLASSES_COUNT,
+} KlyCharGlasses;
+
+typedef enum KlyCharHearingAids {
+    KLY_CHAR_HEARING_NONE, KLY_CHAR_HEARING_LEFT, KLY_CHAR_HEARING_RIGHT, KLY_CHAR_HEARING_BOTH,
+    KLY_CHAR_HEARING_COUNT,
+} KlyCharHearingAids;
+
+/* Built-in garments, authored on the template. Layers are drawn inside
+ * out: 0 underwear, 1 base, 2 outer. */
+typedef enum KlyCharGarmentKind {
+    KLY_CHAR_GARMENT_BRIEFS, KLY_CHAR_GARMENT_TOP, KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_LONGSLEEVE,
+    KLY_CHAR_GARMENT_SHORTS, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SKIRT, KLY_CHAR_GARMENT_SHOES,
+    KLY_CHAR_GARMENT_COAT, KLY_CHAR_GARMENT_COUNT,
+} KlyCharGarmentKind;
+
+typedef enum KlyCharShading { KLY_CHAR_SHADING_SOFT, KLY_CHAR_SHADING_TOON, KLY_CHAR_SHADING_COUNT } KlyCharShading;
+
+/* What covers the body when anatomy is not baked. */
+typedef enum KlyCharCover { KLY_CHAR_COVER_SMOOTH, KLY_CHAR_COVER_UNDERWEAR } KlyCharCover;
+
+/* ---- the character description (reflected component "KlyCharacter") ---- */
+
+typedef struct KlyCharAnatomy {
+    KLY_CHAR_ANATOMY_PARAMS(KLY_CHAR_DECL_PARAM_)
+    int32_t genitals; /* KlyCharGenitals */
+    int32_t genital_variant; /* 0..2: proportions of the chosen form */
+} KlyCharAnatomy;
+
+typedef struct KlyCharSkin {
+    KLY_CHAR_SKIN_PARAMS(KLY_CHAR_DECL_PARAM_)
+    int32_t undertone; /* KlyCharUndertone */
+} KlyCharSkin;
+
+typedef struct KlyCharHair {
+    KLY_CHAR_HAIR_PARAMS(KLY_CHAR_DECL_PARAM_)
+    int32_t style;  /* KlyCharHairStyle */
+    int32_t facial; /* KlyCharFacialHair */
+    bool dyed;
+    KlyVec3 dye;    /* sRGB, used when dyed */
+} KlyCharHair;
+
+typedef struct KlyCharEyes {
+    KlyVec3 iris;       /* sRGB */
+    KlyVec3 iris_right; /* sRGB, used when heterochromia */
+    bool heterochromia;
+} KlyCharEyes;
+
+typedef struct KlyCharLimb {
+    int32_t cut; /* KlyCharLimbCut */
+    bool prosthetic; /* a prosthesis replaces the missing segments */
+    KlyVec3 color; /* prosthesis, sRGB */
+} KlyCharLimb;
+
+typedef struct KlyCharAccessories {
+    int32_t glasses;      /* KlyCharGlasses */
+    KlyVec3 glasses_color;
+    int32_t hearing_aids; /* KlyCharHearingAids */
+    KlyVec3 hearing_aid_color;
+} KlyCharAccessories;
+
+typedef struct KlyCharGarment {
+    int32_t kind;  /* KlyCharGarmentKind */
+    KlyVec3 color; /* sRGB */
+} KlyCharGarment;
+
+typedef KlyVec(KlyCharGarment) KlyCharGarmentVec;
+
+typedef struct KlyCharacter {
+    uint64_t seed;            /* placement of procedural skin features */
+    KlyCharShape shape;
+    KlyCharAnatomy anatomy;
+    KlyCharSkin skin;
+    KlyCharHair hair;
+    KlyCharEyes eyes;
+    KlyCharLimb limbs[KLY_CHAR_LIMB_COUNT];
+    KlyCharAccessories accessories;
+    KlyCharGarmentVec garments; /* any order; drawn by layer */
+    int32_t shading;          /* KlyCharShading */
+    /* This character may appear without clothing when the project and the
+     * player allow nudity. Default false. */
+    bool nudity;
+    bool cover_top;           /* the underwear layer includes a top */
+    /* Bake shape parameters that can be live morphs as morph targets
+     * (weights in KlyCharMorph.weight) instead of into the rest mesh. */
+    bool live_morphs;
+} KlyCharacter;
+
+/* Reflected component id (set by kly_char_register). */
+extern KlyTypeId KlyCharacter__kly_type;
+
+/* Registers KlyCharacter and its nested types in a registry (idempotent). */
+KlyTypeId kly_char_register_types(KlyTypeRegistry *types);
+/* Registers the component with an ECS (idempotent). */
+KlyId kly_char_register(KlyEcs *ecs);
+
+/* Defaults (constants; nothing derived from presentation). Frees nothing:
+ * call on uninitialised memory. */
+void kly_char_init(KlyCharacter *c);
+void kly_char_fini(KlyCharacter *c);
+void kly_char_copy(KlyCharacter *dst, const KlyCharacter *src); /* dst initialised */
+bool kly_char_equal(const KlyCharacter *a, const KlyCharacter *b);
+uint64_t kly_char_hash(const KlyCharacter *c);
+
+/* ---- gates ---- */
+
+typedef struct KlyCharGates {
+    bool project_nudity;    /* the project allows nudity at all */
+    bool player_nudity;     /* the player opted in (setting "content.nudity") */
+    bool young_ages;        /* the project allows ages below the adult range */
+    bool chest_form_needs_nudity; /* treat chest form as gated detail too */
+    KlyCharCover cover;     /* when anatomy is not baked */
+} KlyCharGates;
+
+/* Everything off, smooth cover. */
+KlyCharGates kly_char_gates_default(void);
+bool kly_char_is_adult(const KlyCharacter *c);
+/* Chest form can be shown (adult; and nudity when chest_form_needs_nudity). */
+bool kly_char_chest_allowed(const KlyCharacter *c, const KlyCharGates *g);
+/* Genitals and chest detail can be baked: adult, project, player, character. */
+bool kly_char_nudity_allowed(const KlyCharacter *c, const KlyCharGates *g);
+/* Clamps every value into range (non-finite values become defaults),
+ * validates choices, clamps age to the gated range and clears anatomy on
+ * bodies below the adult age. Returns the number of corrections. */
+uint32_t kly_char_sanitize(KlyCharacter *c, const KlyCharGates *g);
+
+/* Registers the player-level setting "content.nudity" (bool, default
+ * false, category "Content"). A game whose project disallows nudity
+ * should not register it. Returns false if it exists. */
+bool kly_char_register_settings(KlySettings *s);
+/* Gates from the project flags and the player's setting. */
+KlyCharGates kly_char_gates_from_settings(const KlySettings *s, bool project_nudity, bool young_ages);
+
+/* ---- parameter metadata (for creator UIs) ---- */
+
+typedef struct KlyCharParamInfo {
+    const char *id;           /* field name: "hip_width" */
+    const char *label;        /* geometry-descriptive: "Hip width" */
+    const char *label_min, *label_max; /* ends of the slider */
+    const char *path;         /* reflected path in KlyCharacter: "shape.hip_width" */
+    KlyCharGroup group;
+    float min, max, def;      /* range and constant default */
+    uint32_t flags;           /* KlyCharParamFlags */
+    uint32_t offset;          /* byte offset of the float in KlyCharacter */
+} KlyCharParamInfo;
+
+uint32_t kly_char_param_count(void);
+const KlyCharParamInfo *kly_char_param_info(uint32_t index);
+int32_t kly_char_param_find(const char *id); /* -1 if unknown */
+const char *kly_char_group_label(KlyCharGroup g);
+/* Range under the gates (age: KLY_CHAR_MIN_AGE.. only with young_ages). */
+void kly_char_param_range(uint32_t index, const KlyCharGates *g, float *min, float *max);
+/* Whether the parameter is usable now (false: show it disabled/hidden). */
+bool kly_char_param_available(const KlyCharacter *c, uint32_t index, const KlyCharGates *g);
+float kly_char_get(const KlyCharacter *c, uint32_t index);
+/* Clamps into the gated range. Gated parameters that are unavailable are
+ * left untouched and false is returned. Setting age below the adult age
+ * clears the anatomy. Touches no other parameter. */
+bool kly_char_set(KlyCharacter *c, uint32_t index, float value, const KlyCharGates *g);
+
+typedef struct KlyCharChoiceOption { const char *id, *label; } KlyCharChoiceOption;
+
+typedef struct KlyCharChoiceInfo {
+    const char *id, *label, *path;
+    KlyCharGroup group;
+    uint32_t flags;           /* KlyCharParamFlags (gating) */
+    const KlyCharChoiceOption *options;
+    uint32_t option_count;
+    int32_t def;
+    uint32_t offset;          /* byte offset of the int32 in KlyCharacter */
+} KlyCharChoiceInfo;
+
+uint32_t kly_char_choice_count(void);
+const KlyCharChoiceInfo *kly_char_choice_info(uint32_t index);
+int32_t kly_char_choice_find(const char *id);
+int32_t kly_char_get_choice(const KlyCharacter *c, uint32_t index);
+bool kly_char_set_choice(KlyCharacter *c, uint32_t index, int32_t value, const KlyCharGates *g);
+bool kly_char_choice_available(const KlyCharacter *c, uint32_t index, const KlyCharGates *g);
+
+/* On/off options (bool fields) and colour fields (sRGB KlyVec3). */
+typedef struct KlyCharToggleInfo {
+    const char *id, *label, *path;
+    KlyCharGroup group;
+    uint32_t flags;           /* KlyCharParamFlags (gating) */
+    bool def;
+    uint32_t offset;          /* byte offset of the bool in KlyCharacter */
+} KlyCharToggleInfo;
+uint32_t kly_char_toggle_count(void);
+const KlyCharToggleInfo *kly_char_toggle_info(uint32_t index);
+bool kly_char_get_toggle(const KlyCharacter *c, uint32_t index);
+bool kly_char_set_toggle(KlyCharacter *c, uint32_t index, bool value, const KlyCharGates *g);
+
+typedef struct KlyCharColorInfo {
+    const char *id, *label, *path;
+    KlyCharGroup group;
+    KlyVec3 def;
+    uint32_t offset;          /* byte offset of the KlyVec3 in KlyCharacter */
+} KlyCharColorInfo;
+uint32_t kly_char_color_count(void);
+const KlyCharColorInfo *kly_char_color_info(uint32_t index);
+/* Garment metadata: id, label, layer (0 underwear, 1 base, 2 outer). */
+const char *kly_char_garment_id(KlyCharGarmentKind k);
+const char *kly_char_garment_label(KlyCharGarmentKind k);
+uint32_t kly_char_garment_layer(KlyCharGarmentKind k);
+void kly_char_add_garment(KlyCharacter *c, KlyCharGarmentKind k, KlyVec3 color);
+
+/* ARKit-style expression blend shapes, always live morph targets. */
+#define KLY_CHAR_EXPRESSION_COUNT 52
+const char *kly_char_expression_name(uint32_t index); /* "eyeBlinkLeft" ... */
+int32_t kly_char_expression_find(const char *name);
+
+/* ---- skin and hair colour ---- */
+
+/* Skin tone: `tone` 0..1 walks a curve through measured skin colour
+ * (CIELAB lightness ~74 down to ~24, with the hue angle and chroma of
+ * measured skin) reparameterised by arc length in Oklab, so equal steps
+ * look equally different. The undertone shifts hue and chroma in Oklab. */
+KlyVec3 kly_char_skin_lab(float tone, KlyCharUndertone undertone, float strength); /* CIELAB D65 */
+KlyVec3 kly_char_skin_srgb(float tone, KlyCharUndertone undertone, float strength); /* 0..1 */
+/* Natural hair colour from melanin (eumelanin amount), redness
+ * (pheomelanin share) and gray, or the dye colour. sRGB 0..1. */
+KlyVec3 kly_char_hair_srgb(const KlyCharHair *h);
+/* CIELAB <-> sRGB (D65), shared with tests and tools. */
+KlyVec3 kly_char_lab_to_srgb(KlyVec3 lab);
+KlyVec3 kly_char_srgb_to_lab(KlyVec3 srgb);
+
+/* ---- the base ---- */
+
+typedef struct KlyCharBase KlyCharBase;
+
+typedef struct KlyCharBaseDesc {
+    uint64_t seed;      /* surface variation of the template; 0 = none */
+    float variation;    /* amplitude of that variation in millimetres (0 = none) */
+    bool anatomy;       /* also generate the anatomy targets */
+} KlyCharBaseDesc;
+
+/* Generates the base (deterministic: same desc, same bytes everywhere). */
+KlyCharBase *kly_char_base_generate(const KlyCharBaseDesc *desc);
+void kly_char_base_free(KlyCharBase *b);
+/* The core file and the separate anatomy file. */
+typedef KlyVec(uint8_t) KlyCharBytes;
+bool kly_char_base_save(const KlyCharBase *b, KlyCharBytes *core, KlyCharBytes *anatomy);
+bool kly_char_base_write(const KlyCharBase *b, const char *core_path, const char *anatomy_path);
+/* Loads a core file (validated; corrupt input fails cleanly). */
+KlyCharBase *kly_char_base_load(const void *data, size_t size);
+KlyCharBase *kly_char_base_read(const char *path);
+/* Adds the anatomy targets (validated against the core). Bakes ask for
+ * them only when nudity or chest form is allowed. */
+bool kly_char_base_load_anatomy(KlyCharBase *b, const void *data, size_t size);
+bool kly_char_base_has_anatomy(const KlyCharBase *b);
+uint64_t kly_char_base_hash(const KlyCharBase *b);
+
+typedef struct KlyCharBaseInfo {
+    uint32_t vertex_count;    /* welded */
+    uint32_t face_count;      /* quads and triangles of the template */
+    uint32_t triangle_count;
+    uint32_t joint_count;
+    uint32_t target_count;    /* morph targets in the core */
+    uint32_t anatomy_target_count;
+    uint64_t seed;
+    uint32_t version;
+} KlyCharBaseInfo;
+void kly_char_base_info(const KlyCharBase *b, KlyCharBaseInfo *out);
+
+/* Standard skeleton, parents before children. Names follow the common
+ * humanoid convention used by retargeting tools (Hips, Spine, Spine1,
+ * Spine2, Neck, Head, LeftShoulder, LeftArm, LeftForeArm, LeftHand,
+ * LeftHandThumb1..3, ..., LeftUpLeg, LeftLeg, LeftFoot, LeftToeBase), with
+ * Root at the floor, Jaw and LeftEye/RightEye. */
+uint32_t kly_char_joint_count(void);
+const char *kly_char_joint_name(uint32_t joint);
+int32_t kly_char_joint_parent(uint32_t joint);
+int32_t kly_char_joint_find(const char *name);
+
+/* ---- baking ---- */
+
+typedef struct KlyCharBakeOptions {
+    KlyCharGates gates;
+    uint32_t texture_size;    /* skin texture side, power of two; 0 = 512 */
+    bool no_textures;         /* skip textures (materials keep flat colours) */
+} KlyCharBakeOptions;
+
+/* glTF-style joint: local rest transform relative to the parent and the
+ * inverse bind matrix (model space -> joint space at rest). */
+typedef struct KlyCharJoint {
+    const char *name;
+    int32_t parent;           /* -1 for the root */
+    KlyTransform local;
+    KlyMat4 inverse_bind;
+    KlyVec3 position;         /* model space at rest */
+} KlyCharJoint;
+
+typedef enum KlyCharMorphKind {
+    KLY_CHAR_MORPH_EXPRESSION, /* ARKit set, weight 0 at rest */
+    KLY_CHAR_MORPH_SHAPE,      /* a live body/face parameter target */
+} KlyCharMorphKind;
+
+/* Sparse morph target (maps to a glTF sparse accessor): deltas for the
+ * listed vertices of the baked mesh, indices ascending. */
+typedef struct KlyCharMorph {
+    const char *name;          /* expression name, or "<param>+" / "<param>-" */
+    KlyCharMorphKind kind;
+    int32_t param;             /* shape: parameter index; -1 otherwise */
+    float weight;              /* current weight (shape targets) */
+    uint32_t count;
+    const uint32_t *indices;
+    const KlyVec3 *positions;  /* deltas */
+    const KlyVec3 *normals;    /* deltas */
+} KlyCharMorph;
+
+typedef struct KlyCharTexture {
+    const char *name;
+    uint32_t width, height, mip_count;
+    const uint8_t *pixels;     /* RGBA8 sRGB, all mips largest first, tightly packed */
+    uint64_t size;
+    uint64_t hash;             /* content hash: re-upload only when it changes */
+} KlyCharTexture;
+
+/* A renderer material plus the texture it samples (index into textures,
+ * -1 = none). desc.base_color_texture is KLY_BINDLESS_NONE: the uploader
+ * sets it from the uploaded texture. */
+typedef struct KlyCharMaterial {
+    const char *name;          /* "skin", "eyes", "mouth", "hair", "garment.pants", ... */
+    KlyMaterialDesc desc;
+    int32_t texture;
+} KlyCharMaterial;
+
+typedef struct KlyCharBake {
+    uint32_t vertex_count;
+    const KlyVec3 *positions, *normals;
+    const KlyVec4 *tangents;
+    const KlyVec2 *uvs;
+    const uint16_t (*joints)[4];  /* JOINTS_0 */
+    const float (*weights)[4];    /* WEIGHTS_0, sum 1 */
+    uint32_t index_count;
+    const uint32_t *indices;      /* triangles, counter-clockwise front faces */
+    const KlySubmesh *submeshes;  /* one per material in use */
+    uint32_t submesh_count;
+    const KlyCharJoint *joints_desc;
+    uint32_t joint_count;
+    const KlyCharMorph *morphs;
+    uint32_t morph_count;
+    const KlyCharMaterial *materials;
+    uint32_t material_count;
+    const KlyCharTexture *textures;
+    uint32_t texture_count;
+    KlyAabb bounds;
+    bool anatomy;                 /* anatomy detail was baked */
+    bool chest_form;              /* chest form was applied */
+} KlyCharBake;
+
+/* What the last update changed (re-upload only those). */
+typedef enum KlyCharDirty {
+    KLY_CHAR_DIRTY_POSITIONS = 1u << 0, /* positions, normals, tangents, bounds */
+    KLY_CHAR_DIRTY_TOPOLOGY = 1u << 1,  /* vertex/index counts or order, uvs, weights */
+    KLY_CHAR_DIRTY_SKELETON = 1u << 2,
+    KLY_CHAR_DIRTY_MORPHS = 1u << 3,
+    KLY_CHAR_DIRTY_MATERIALS = 1u << 4,
+    KLY_CHAR_DIRTY_TEXTURES = 1u << 5,
+} KlyCharDirty;
+
+typedef struct KlyCharBaker KlyCharBaker;
+
+/* The base must outlive the baker. */
+KlyCharBaker *kly_char_baker_create(const KlyCharBase *base);
+void kly_char_baker_destroy(KlyCharBaker *bk);
+/* Bakes `c` (sanitised copy) and returns KlyCharDirty flags relative to the
+ * previous bake (everything on the first). The result stays valid until
+ * the next update or destroy. */
+uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c, const KlyCharBakeOptions *opt);
+const KlyCharBake *kly_char_baker_result(const KlyCharBaker *bk);
+/* Hash of the whole result (geometry, skeleton, morphs, materials, textures). */
+uint64_t kly_char_bake_hash(const KlyCharBake *b);
+/* Static-mesh view (no skinning) for the zone/static path. */
+KlyMeshData kly_char_bake_mesh(const KlyCharBake *b);
+int32_t kly_char_bake_find_morph(const KlyCharBake *b, const char *name);
+int32_t kly_char_bake_find_material(const KlyCharBake *b, const char *name);
+/* Applies morph weights (count = morph_count) to the positions on the CPU,
+ * for tests and tools; out holds vertex_count positions. */
+void kly_char_bake_apply_morphs(const KlyCharBake *b, const float *weights, KlyVec3 *out);
+
+/* ---- .kchar files ----
+ *
+ *   kchar version=1
+ *   character seed=0x2a nudity=#false ... {
+ *       shape presentation=0.0 height=1.72 ...
+ *       anatomy ...; skin ...; hair ...; eyes ...; limbs ...; accessories ...
+ *       garments { garment kind="pants" color=... }
+ *   }
+ *
+ * Writing is deterministic (same description, same bytes) and reading is
+ * fuzz-tested: unknown entries are skipped with a warning, values are
+ * clamped and gated (kly_char_sanitize with default gates plus
+ * young_ages from the caller). */
+void kly_char_write_kdl(const KlyCharacter *c, KlyStrBuf *out);
+bool kly_char_read_kdl(KlyCharacter *c, KlyStr text, const KlyCharGates *g, KlyStrBuf *warnings);
+bool kly_char_save(const KlyCharacter *c, const char *path);
+bool kly_char_load(KlyCharacter *c, const char *path, const KlyCharGates *g, KlyStrBuf *warnings);
+
+KLY_EXTERN_C_END
+
+#endif
