@@ -955,3 +955,52 @@ KLY_TEST(kgui_random_edits_keep_hover_consistent) {
         fx_free(&f);
     }
 }
+
+/* ---- fuzzing the .kui and .kstyle loaders ---- */
+
+/* Byte mutations of valid sources: the loaders must fail cleanly (or build
+ * something) and leave a context that still updates, lays out and draws. */
+KLY_TEST(kgui_kui_and_kstyle_fuzz) {
+    static const char *kui_src =
+        "box id=\"root\" class=\"menu dark\" direction=\"row\" padding=8 {\n"
+        "  text \"Hello\" id=\"t\" loc=\"menu.title\"\n"
+        "  button id=\"b\" on-click=\"game.start\" width=\"50%\" { text \"Go\" }\n"
+        "  slider id=\"s\" min=0 max=10 step=1 value=3\n"
+        "  list id=\"l\" { text \"a\"; text \"b\" }\n"
+        "  scroll height=100 { box height=400 }\n"
+        "  edit id=\"e\" text=\"abc\"\n"
+        "}\n";
+    static const char *style_src =
+        "style \"box.menu text\" color=\"#fff\"\n"
+        "style \"button:hover\" { background \"#123456\"; transition \"background\" 0.2 \"ease-in\" }\n"
+        "style \"#root text\" { padding 1 2 3 4; font-size 18; margin \"4px 50%\" }\n";
+    char buf[1024];
+    uint64_t rng = 0x1234567ull;
+    kly_log_set_stderr(false);
+    for (uint32_t iter = 0; iter < 400; iter++) {
+        Fixture f = fx_make();
+        const char *src = iter % 2 ? style_src : kui_src;
+        size_t n = strlen(src);
+        memcpy(buf, src, n + 1);
+        uint32_t edits = 1 + rk_rand(&rng) % 4;
+        for (uint32_t e = 0; e < edits; e++) {
+            size_t at = rk_rand(&rng) % n;
+            static const char pool[] = "{}\"=;#.:-0123456789 \n\\%";
+            buf[at] = rk_rand(&rng) % 3 ? pool[rk_rand(&rng) % (sizeof pool - 1)] : (char)(rk_rand(&rng) % 256);
+            if (!buf[at]) buf[at] = ' ';
+        }
+        if (iter % 2) {
+            kui(&f, kui_src);
+            kly_gui_load_style(f.ui, kly_str(buf), "fuzz.kstyle");
+        } else {
+            kly_gui_load_kui(f.ui, KLY_ENTITY_NULL, kly_str(buf));
+        }
+        kly_gui_update(f.ui, 0.1f);
+        ptr(&f, KLY_GUI_IN_POINTER_MOVE, 20, 20);
+        kly_gui_update(f.ui, 0.1f);
+        (void)kly_gui_draw(f.ui);
+        drain(&f);
+        fx_free(&f);
+    }
+    kly_log_set_stderr(true);
+}
