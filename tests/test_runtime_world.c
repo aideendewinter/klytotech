@@ -380,3 +380,22 @@ KLY_TEST(runtime_environment_and_focus_sources) {
     KLY_EXPECT_NEAR(e.focus_distance, d, 1e-3);
     kly_runtime_destroy(rt);
 }
+
+/* display.frame_cap gives frame loops their shortest frame; render.hlod.distance
+ * moves the stream's HLOD threshold at the frame boundary. */
+KLY_TEST(runtime_frame_cap_and_hlod_distance) {
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .workers = KLY_RUNTIME_NO_THREADS, .settings_path = "" });
+    KLY_REQUIRE(rt != NULL);
+    KlySettings *s = kly_runtime_settings(rt);
+    KLY_EXPECT_EQ_U64(kly_runtime_frame_min_ns(rt), 0); /* unlimited */
+    KLY_REQUIRE(kly_setting_set_int(s, "display.frame_cap", 60));
+    kly_runtime_frame_boundary(rt);
+    KLY_EXPECT_EQ_U64(kly_runtime_frame_min_ns(rt), 16666666);
+    /* the built-in upscaler is a capability, so the option can be chosen */
+    KLY_EXPECT(kly_setting_set_enum(s, "render.aa.upscaler", "fsr"));
+    KLY_REQUIRE(kly_setting_set_float(s, "render.hlod.distance", 2.0));
+    kly_runtime_frame_boundary(rt);
+    double v = 0;
+    KLY_EXPECT(kly_setting_applied(s, "render.hlod.distance", &v) && v == 2.0);
+    kly_runtime_destroy(rt);
+}
