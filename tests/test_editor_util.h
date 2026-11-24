@@ -12,6 +12,7 @@
 #include "kly/fs.h"
 #include "kly/log.h"
 #include "kly/mem.h"
+#include "kly/thread.h"
 
 #include <stdio.h>
 #include <stdlib.h>

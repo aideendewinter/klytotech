@@ -452,6 +452,7 @@ void ed_ext_update(KlyEditor *ed);
 bool ed_ext_draw_inspector(KlyEditor *ed, const char *type_name, KlyEntity e, void *data);
 bool ed_ext_draw_field(KlyEditor *ed, const char *type_name, const char *field, void *value, bool *changed);
 void ed_ext_viewport_tools(KlyEditor *ed);
+bool ed_ext_viewport_input(KlyEditor *ed, KlyVec3 origin, KlyVec3 dir, bool pressed, bool down);
 
 /* Graph editor (ed_graph.c). */
 EdGraphView *ed_graph_view_create(KlyEditor *ed);

@@ -19,8 +19,10 @@ static bool cmd_close(KlyEditor *ed, void *u) {
     kly_editor_close_project(ed);
     return true;
 }
-static bool cmd_undo(KlyEditor *ed, void *u) { (void)u; return kly_editor_undo(ed); }
-static bool cmd_redo(KlyEditor *ed, void *u) { (void)u; return kly_editor_redo(ed); }
+bool ed_graph_undo(KlyEditor *ed, bool redo);
+/* While the Graph panel has focus, undo goes to the graph's own stack. */
+static bool cmd_undo(KlyEditor *ed, void *u) { (void)u; return ed_graph_undo(ed, false) || kly_editor_undo(ed); }
+static bool cmd_redo(KlyEditor *ed, void *u) { (void)u; return ed_graph_undo(ed, true) || kly_editor_redo(ed); }
 static bool cmd_delete(KlyEditor *ed, void *u) {
     (void)u;
     if (!ed->selected || !ed->undo) return false;

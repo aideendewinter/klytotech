@@ -138,12 +138,15 @@ pub fn build(b: *std.Build) void {
 
     // Example editor extension: a shared library that links nothing from the
     // engine (it reaches the editor through the API table it is handed).
+    var ext_installs: std.ArrayList(*std.Build.Step) = .empty;
     for (editor_module.extensions) |ext| {
         const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
         mod.addIncludePath(b.path("include"));
         mod.addCSourceFiles(.{ .files = ext.files, .flags = cflags });
         const lib = b.addLibrary(.{ .name = ext.name, .linkage = .dynamic, .root_module = mod });
-        b.getInstallStep().dependOn(&b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .{ .custom = "extensions" } } }).step);
+        const inst = b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .{ .custom = "extensions" } } });
+        b.getInstallStep().dependOn(&inst.step);
+        ext_installs.append(b.allocator, &inst.step) catch @panic("OOM");
     }
 
     // ---- apps ----
@@ -194,6 +197,11 @@ pub fn build(b: *std.Build) void {
             const run = b.addRunArtifact(exe);
             run.step.dependOn(&install.step);
             if (test_filter) |tf| run.addArg(tf);
+            // Editor suites load the example extension from <prefix>/extensions.
+            if (is_editor) for (ext_installs.items) |s| {
+                run.step.dependOn(s);
+                test_bins_step.dependOn(s);
+            };
             test_step.dependOn(&run.step);
         }
     }

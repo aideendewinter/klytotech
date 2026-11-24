@@ -610,6 +610,7 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     ImVec2 mouse = igGetMousePos();
     KlyVec3 ro, rd;
     ed_viewport_ray(ed, mouse.x, mouse.y, &ro, &rd);
+    if (ed_ext_viewport_input(ed, ro, rd, igIsMouseClicked_Bool(0, false), igIsMouseDown_Nil(0))) return;
     if (ed_build_tool_active(ed)) {
         ed_build_viewport_input(ed, ro, rd, igIsMouseClicked_Bool(0, false), igIsMouseDown_Nil(0), igIsMouseReleased_Nil(0));
         return;
