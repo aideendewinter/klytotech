@@ -1,4 +1,7 @@
 project "Jac's First Session" version="0.1.0"
 world "Main"
 world "Outdoors"
+world "Spirit"
+pair "Main" "Spirit" mirror="prefetch"
+module "jac_game"
 start "w:Main/x+0000.y+0000.z+0000"

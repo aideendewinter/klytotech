@@ -398,6 +398,9 @@ void kly_physics_character_set_rotation(KlyCharacter *ch, KlyQuat rot);
 KlyVec3 kly_physics_character_position(const KlyCharacter *ch);
 KlyQuat kly_physics_character_rotation(const KlyCharacter *ch);
 KlyVec3 kly_physics_character_velocity(const KlyCharacter *ch);
+/* Overrides the current velocity (restoring a saved character: the vertical
+ * part carries a fall or a jump into the next step). */
+void kly_physics_character_set_velocity(KlyCharacter *ch, KlyVec3 velocity);
 KlyGroundState kly_physics_character_ground(const KlyCharacter *ch);
 KlyVec3 kly_physics_character_ground_normal(const KlyCharacter *ch);
 KlyBodyId kly_physics_character_ground_body(const KlyCharacter *ch);
@@ -469,6 +472,10 @@ typedef struct KlyPhysicsEcsDesc {
     KlyId transform;
     /* Shapes for asset-backed colliders (borrowed reference). */
     KlyShape *(*resolve_shape)(void *user, uint64_t asset);
+    /* Preferred over resolve_shape when set: sees the whole collider (its
+     * type picks a hull or a triangle mesh) and the body's KlyMotionType
+     * (moving bodies need convex shapes). Borrowed reference. */
+    KlyShape *(*resolve_collider)(void *user, const KlyCollider *collider, uint32_t motion);
     void *user;
     uint32_t module;          /* system owner tag, see kly_systems_remove_module */
 } KlyPhysicsEcsDesc;

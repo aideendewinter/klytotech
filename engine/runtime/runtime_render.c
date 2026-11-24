@@ -35,6 +35,7 @@ struct RtRender {
     KlyWindow *window;
     KlySwapchain *swapchain;
     uint32_t sc_width, sc_height;
+    bool bgra;                /* the renderer draws in a B, G, R, A format */
 };
 
 struct RtBatch {
@@ -477,7 +478,10 @@ bool rt_render_offscreen(RtRender *r, const RtFrame *f, uint8_t *rgba) {
     KlySyncPoint sp = kly_rg_execute(r->graph);
     kly_rhi_frame_end(r->rhi);
     kly_rhi_sync_wait(r->rhi, sp);
-    if (rgba) memcpy(rgba, kly_rhi_buffer_map(r->rhi, r->readback), (size_t)f->width * f->height * 4);
+    if (rgba) {
+        memcpy(rgba, kly_rhi_buffer_map(r->rhi, r->readback), (size_t)f->width * f->height * 4);
+        if (f->overlay) f->overlay(f->overlay_user, rgba, f->width, f->height, r->bgra);
+    }
     return true;
 }
 
@@ -499,6 +503,7 @@ bool rt_render_attach_window(RtRender *r, KlyWindow *window) {
     if (fmt != KLY_FORMAT_RGBA8_UNORM && !r->live_zones) {
         kly_renderer_destroy(r->renderer);
         r->renderer = kly_renderer_create(r->rhi, &(KlyRendererDesc){ .color_format = fmt });
+        r->bgra = fmt == KLY_FORMAT_BGRA8_UNORM || fmt == KLY_FORMAT_BGRA8_SRGB;
         portals_create(r);
     }
     return r->renderer != NULL;
@@ -522,7 +527,11 @@ bool rt_render_present(RtRender *r, const RtFrame *frame) {
         kly_rhi_frame_end(r->rhi);
         return false;
     }
-    kly_rg_execute(r->graph);
+    KlySyncPoint sp = kly_rg_execute(r->graph);
+    if (f.overlay) { /* the overlay pass draws into the finished frame before it goes out */
+        kly_rhi_sync_wait(r->rhi, sp);
+        f.overlay(f.overlay_user, kly_rhi_buffer_map(r->rhi, r->readback), f.width, f.height, r->bgra);
+    }
     /* readback buffer -> swapchain image, then present */
     KlyCmd *cmd = kly_rhi_cmd_begin(r->rhi, KLY_QUEUE_GRAPHICS);
     KlyBarrier to_dst = { .texture = img, .before = KLY_RHI_ACCESS_NONE, .after = KLY_RHI_ACCESS_TRANSFER_WRITE, .discard = true };

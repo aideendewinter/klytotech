@@ -13,14 +13,20 @@ typedef struct PlayerArgs {
     uint32_t workers;
     const char *record, *replay, *load, *save;
     bool verify, bench, quiet;
+    bool modules, hot_reload, no_ui;
+    const char *fonts[4];
+    uint32_t font_count;
 } PlayerArgs;
 
 static void usage(void) {
     fprintf(stderr,
             "usage: klyto-player [PROJECT] [--headless] [--ticks N] [--workers N]\n"
             "                    [--record FILE | --replay FILE [--verify]] [--load SAVE] [--save SAVE]\n"
-            "                    [--bench] [--quiet]\n"
-            "  A replay must start like its recording did: a new game, or the same --load.\n");
+            "                    [--modules [--hot-reload]] [--no-ui] [--font FILE]... [--bench] [--quiet]\n"
+            "  A replay must start like its recording did: a new game, or the same --load.\n"
+            "  --modules builds the project's game modules with zig cc ($ZIG; engine headers from\n"
+            "  $KLY_INCLUDE_DIR); --hot-reload rebuilds them when their sources change. The game UI\n"
+            "  runs with a window; --font gives it font files (else the project's ui/fonts).\n");
 }
 
 static bool parse_u64(const char *s, uint64_t *out) {
@@ -41,6 +47,10 @@ static bool parse_args(int argc, char **argv, PlayerArgs *a) {
         else if (strcmp(s, "--verify") == 0) a->verify = true;
         else if (strcmp(s, "--bench") == 0) a->bench = true;
         else if (strcmp(s, "--quiet") == 0) a->quiet = true;
+        else if (strcmp(s, "--modules") == 0) a->modules = true;
+        else if (strcmp(s, "--hot-reload") == 0) a->modules = a->hot_reload = true;
+        else if (strcmp(s, "--no-ui") == 0) a->no_ui = true;
+        else if (strcmp(s, "--font") == 0 && next && a->font_count < 4) a->fonts[a->font_count++] = next, ++i;
         else if (strcmp(s, "--ticks") == 0 && next && parse_u64(next, &v)) a->ticks = v, a->ticks_set = true, ++i;
         else if (strcmp(s, "--workers") == 0 && next && parse_u64(next, &v)) a->workers = v ? (uint32_t)v : KLY_RUNTIME_NO_THREADS, ++i;
         else if (strcmp(s, "--record") == 0 && next) a->record = next, ++i;
@@ -78,9 +88,19 @@ static int run(const PlayerArgs *a) {
             return 1;
         }
     }
+    KlyRuntimeFont fonts[4] = { { 0 } };
+    char *font_data[4] = { 0 };
+    for (uint32_t i = 0; i < a->font_count; ++i) {
+        size_t size = 0;
+        font_data[i] = kly_fs_read(a->fonts[i], &size);
+        if (!font_data[i]) fprintf(stderr, "klyto-player: can't read font %s\n", a->fonts[i]);
+        fonts[i] = (KlyRuntimeFont){ font_data[i], font_data[i] ? size : 0, a->fonts[i] };
+    }
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){
         .project_path = a->project, .workers = a->workers, .renderer = !a->headless, .audio = !a->headless,
-        .window = window });
+        .window = window, .build_modules = a->modules, .hot_reload = a->hot_reload,
+        .ui = !a->headless && !a->no_ui, .fonts = fonts, .font_count = a->font_count });
+    for (uint32_t i = 0; i < a->font_count; ++i) kly_free(font_data[i]); /* the runtime copied them */
     if (!rt) {
         kly_window_destroy(window);
         kly_platform_destroy(platform);

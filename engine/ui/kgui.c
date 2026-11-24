@@ -343,6 +343,8 @@ KlyGuiCtx *kly_gui_create(const KlyGuiDesc *desc) {
     KlyGuiCtx *ctx = KLY_NEW(KlyGuiCtx);
     ctx->ecs = desc->ecs;
     ctx->types = kly_ecs_types(desc->ecs);
+    ctx->data_ecs = desc->data_ecs ? desc->data_ecs : desc->ecs;
+    ctx->data_types = kly_ecs_types(ctx->data_ecs);
     ctx->fonts = desc->fonts ? *desc->fonts : *kly_gui_builtin_font();
     ctx->next_sheet_id = 1;
     kly_arena_init(&ctx->pool_arena, 8192);
@@ -362,7 +364,7 @@ KlyGuiCtx *kly_gui_create(const KlyGuiDesc *desc) {
     KlyGuiNav__kly_type = reg(ecs, &nav_desc, NULL, NULL);
     KlyGuiPanel__kly_type = reg(ecs, &panel_desc, NULL, NULL);
     KlyGuiSetting__kly_type = reg(ecs, &setting_desc, NULL, NULL);
-    ctx->name_query = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { .id = KlyName__kly_type } } });
+    ctx->name_query = kly_query_new(ctx->data_ecs, &(KlyQueryDesc){ .terms = { { .id = KlyName__kly_type } } });
     ctx->vw = 1280;
     ctx->vh = 720;
     ctx->positions_dirty = true;
@@ -384,7 +386,7 @@ void kly_gui_destroy(KlyGuiCtx *ctx) {
     kly_map_free(&ctx->font_ids);
     kly_vec_free(&ctx->customs);
     gui_bindings_free(ctx);
-    kly_query_free(ctx->ecs, ctx->name_query);
+    kly_query_free(ctx->data_ecs, ctx->name_query);
     kly_vec_free(&ctx->events);
     kly_sb_free(&ctx->composition);
     gui_draw_list_free(&ctx->dl);

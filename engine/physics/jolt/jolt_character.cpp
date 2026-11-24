@@ -116,6 +116,7 @@ extern "C" void kly_physics_character_set_rotation(KlyCharacter *ch, KlyQuat q) 
 extern "C" KlyVec3 kly_physics_character_position(const KlyCharacter *ch) { return to_kly(JPH::Vec3(ch->cv->GetPosition())); }
 extern "C" KlyQuat kly_physics_character_rotation(const KlyCharacter *ch) { return to_kly(ch->cv->GetRotation()); }
 extern "C" KlyVec3 kly_physics_character_velocity(const KlyCharacter *ch) { return to_kly(ch->cv->GetLinearVelocity()); }
+extern "C" void kly_physics_character_set_velocity(KlyCharacter *ch, KlyVec3 v) { ch->cv->SetLinearVelocity(to_jph(v)); }
 extern "C" KlyGroundState kly_physics_character_ground(const KlyCharacter *ch) { return to_kly_ground(ch->cv->GetGroundState()); }
 extern "C" KlyVec3 kly_physics_character_ground_normal(const KlyCharacter *ch) { return to_kly(ch->cv->GetGroundNormal()); }
 extern "C" KlyBodyId kly_physics_character_ground_body(const KlyCharacter *ch) { return to_kly_id(ch->cv->GetGroundBodyID()); }
