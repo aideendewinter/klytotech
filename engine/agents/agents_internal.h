@@ -33,7 +33,10 @@ typedef struct RouteScratch {
     KlyVec(uint8_t) done;
 } RouteScratch;
 
+/* Durations are capped at ROUTE_MAX_US (~146,000 years); sums saturate. */
+#define ROUTE_MAX_US (1ull << 62)
 uint64_t route_seconds_to_us(double s);
+uint64_t route_add_us(uint64_t a, uint64_t b);
 bool route_find_path(KlyRouteGraph *g, uint32_t from, uint32_t to, RouteScratch *s, KlyRoutePath *out);
 void route_scratch_free(RouteScratch *s);
 

@@ -340,7 +340,7 @@ static void sparse_remove(Sparse *s, KlyEntity e) {
 static void sparse_free(KlyEcs *ecs, Sparse *s) {
     if (s->type->size)
         for (uint32_t i = 0; i < s->entities.len; ++i)
-            kly_value_fini(ecs->types, s->type->id, s->data + (size_t)i * s->type->size, 1);
+            kly_value_fini_desc(s->type, s->data + (size_t)i * s->type->size, 1);
     kly_map_free(&s->index);
     kly_vec_free(&s->entities);
     kly_free(s->data);
@@ -366,8 +366,11 @@ static void init_value(KlyEcs *ecs, const KlyTypeDesc *type, void *p) {
     if (type->needs_ctor) kly_value_init(ecs->types, type->id, p, 1);
 }
 
+/* By descriptor, not id: during hot-reload migration the id already resolves
+ * to the new layout while old values still have the old one. */
 static void fini_value(KlyEcs *ecs, const KlyTypeDesc *type, void *p) {
-    if (type->has_heap || type->hooks.dtor) kly_value_fini(ecs->types, type->id, p, 1);
+    KLY_UNUSED(ecs);
+    if (type->has_heap || type->hooks.dtor) kly_value_fini_desc(type, p, 1);
 }
 
 /* Observers run deferred: structural changes they make are queued and
@@ -530,7 +533,10 @@ static int cmp_target_use(const void *a, const void *b) {
 
 void ecs_delete_now(KlyEcs *ecs, KlyEntity e) {
     Record *r = ecs_record(ecs, e);
-    if (!r) return;
+    /* A cascade that comes back to an entity being deleted (a ChildOf cycle)
+     * stops there: the outer call finishes the job. */
+    if (!r || r->deleting) return;
+    r->deleting = true;
     uint32_t idx = kly_entity_index(e);
     if (r->is_target) {
         TargetUseVec uses = { 0 };
@@ -557,6 +563,7 @@ void ecs_delete_now(KlyEcs *ecs, KlyEntity e) {
     table_remove_row(ecs, t, r->row);
     r->alive = false;
     r->is_target = false;
+    r->deleting = false;
     r->generation++;
     if (r->generation == 0) r->generation = 1;
     ecs->alive_count--;
@@ -659,8 +666,19 @@ void kly_set_id(KlyEcs *ecs, KlyEntity e, KlyId id, const void *value) {
         cmd_push(b, CMD_SET, e, id, staged);
         return;
     }
-    void *dst = kly_ensure_id(ecs, e, id);
-    if (dst) kly_value_copy(ecs->types, type->id, dst, value, 1);
+    void *dst = kly_get_mut_id(ecs, e, id);
+    if (dst) {
+        kly_value_copy(ecs->types, type->id, dst, value, 1);
+        return;
+    }
+    if (!ecs_record(ecs, e)) return;
+    /* Adding moves storage (sparse sets grow, table rows shuffle), and value
+     * may point into it (copying another entity's component): copy first. */
+    void *staged = kly_alloc_aligned(type->size, KLY_MAX(type->align, 1u));
+    init_value(ecs, type, staged);
+    kly_value_copy(ecs->types, type->id, staged, value, 1);
+    ecs_set_move_now(ecs, e, id, staged);
+    kly_free_aligned(staged);
 }
 
 KlyEntity kly_target(const KlyEcs *ecs, KlyEntity e, KlyId rel, uint32_t n) {
@@ -761,20 +779,22 @@ static void migrate_component(KlyEcs *ecs, KlyId id, const KlyTypeDesc *new_type
     if (ci->sparse) {
         Sparse *s = ci->sparse;
         const KlyTypeDesc *old_type = s->type;
-        unsigned char *nd = new_type->size ? kly_alloc((size_t)KLY_MAX(s->data_cap, 1u) * new_type->size) : NULL;
+        /* A tag never had storage (data_cap 0): size the new one for every
+         * entity holding the component. */
+        uint32_t cap = KLY_MAX(KLY_MAX(s->data_cap, s->entities.len), 1u);
+        unsigned char *nd = new_type->size ? kly_alloc((size_t)cap * new_type->size) : NULL;
         for (uint32_t i = 0; i < s->entities.len; ++i) {
-            if (!new_type->size) break;
-            void *to = nd + (size_t)i * new_type->size;
-            init_value(ecs, new_type, to);
+            void *to = new_type->size ? nd + (size_t)i * new_type->size : NULL;
+            if (to) init_value(ecs, new_type, to);
             if (old_type->size) {
                 void *from = s->data + (size_t)i * old_type->size;
-                kly_value_migrate(ecs->types, old_type, from, new_type, to, &log);
+                if (to) kly_value_migrate(ecs->types, old_type, from, new_type, to, &log);
                 fini_value(ecs, old_type, from);
             }
         }
         kly_free(s->data);
         s->data = nd;
-        if (!new_type->size) s->data_cap = 0;
+        s->data_cap = new_type->size ? cap : 0;
         s->type = new_type;
     }
     for (uint32_t ti = 0; ti < ecs->tables.len; ++ti) {

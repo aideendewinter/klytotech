@@ -170,13 +170,16 @@ static void compact_callbacks(KlySettings *s) {
     }
 }
 
-static void fire(KlySettings *s, const Setting *st, double old_v, double new_v) {
+static void fire(KlySettings *s, uint32_t idx, double old_v, double new_v) {
+    /* The key string is owned by the setting and never moves; the Setting
+     * itself may (a callback can register settings). */
+    const char *key = s->settings.data[idx].d.key;
     s->dispatching++;
     for (uint32_t i = 0; i < s->callbacks.len; ++i) {
         SettingCallback cb = s->callbacks.data[i];
         if (!cb.fn) continue;
-        if (cb.prefix[0] && strncmp(st->d.key, cb.prefix, strlen(cb.prefix)) != 0) continue;
-        cb.fn(s, st->d.key, old_v, new_v, cb.user);
+        if (cb.prefix[0] && strncmp(key, cb.prefix, strlen(cb.prefix)) != 0) continue;
+        cb.fn(s, key, old_v, new_v, cb.user);
     }
     if (--s->dispatching == 0) compact_callbacks(s);
 }
@@ -186,7 +189,7 @@ static void apply_now(KlySettings *s, uint32_t idx) {
     double old_v = st->applied, new_v = st->value;
     if (old_v == new_v) return;
     st->applied = new_v;
-    fire(s, &s->settings.data[idx], old_v, new_v);
+    fire(s, idx, old_v, new_v);
 }
 
 static void pending_remove(KlySettings *s, KlySettingApply cost, uint32_t idx) {

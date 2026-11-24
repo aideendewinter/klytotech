@@ -140,6 +140,9 @@ uint64_t kly_types_registry_hash(const KlyTypeRegistry *reg);
 
 void kly_value_init(const KlyTypeRegistry *reg, KlyTypeId type, void *ptr, uint32_t count);
 void kly_value_fini(const KlyTypeRegistry *reg, KlyTypeId type, void *ptr, uint32_t count);
+/* Destroys values laid out with a specific snapshot (e.g. the layout before a
+ * hot reload, when the id already resolves to the new one). */
+void kly_value_fini_desc(const KlyTypeDesc *type, void *ptr, uint32_t count);
 void kly_value_copy(const KlyTypeRegistry *reg, KlyTypeId type, void *dst, const void *src,
                     uint32_t count);
 bool kly_value_equal(const KlyTypeRegistry *reg, KlyTypeId type, const void *a, const void *b);

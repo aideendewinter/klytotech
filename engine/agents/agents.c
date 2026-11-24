@@ -153,7 +153,7 @@ static void start_next_edge(KlyAgents *a, Agent *ag, uint64_t t) {
         ag->route_pos++;
         ag->edge = ei;
         ag->depart_us = t;
-        ag->arrive_us = t + e->cost_us;
+        ag->arrive_us = route_add_us(t, e->cost_us);
         return;
     }
     ag->blocked = true;
@@ -204,7 +204,7 @@ static void run_update(KlyAgents *a, Agent *ag, uint64_t t, const KlyAgentEvent 
     ty->offline(&ctx);
     ag->last_update_us = t;
     uint64_t step = scope.sleep_us >= 0 ? (uint64_t)scope.sleep_us : ty->tick_us;
-    ag->next_update_us = t + (step ? step : 1);
+    ag->next_update_us = route_add_us(t, step ? step : 1);
     ag->updates++;
 }
 

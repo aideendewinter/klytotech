@@ -1,6 +1,10 @@
 #include "kly_test.h"
 #include "kly/ecs.h"
 #include "kly/log.h"
+#include "kly/rng.h"
+
+#include <stdio.h>
+#include <string.h>
 
 #define POS_FIELDS(F) F(float, x, KLY_NONE) F(float, y, KLY_NONE)
 KLY_COMPONENT(Pos, POS_FIELDS)
@@ -388,5 +392,300 @@ KLY_TEST(ecs_transform_component_defaults_to_identity) {
     KLY_EXPECT_NEAR(t->rot.w, 1, 0);
     KLY_EXPECT_NEAR(t->scale.y, 1, 0);
     KLY_EXPECT_NEAR(t->pos.x, 0, 0);
+    kly_ecs_destroy(ecs);
+}
+
+/* Old values are destroyed with the layout they were built with: here the
+ * string moves from offset 0 to offset 8, and in v3 it disappears. */
+KLY_TEST(ecs_hot_reload_destroys_old_values_with_old_layout) {
+    KlyEcs *ecs = make_ecs(NULL);
+    KlyEntity e[3];
+    for (int i = 0; i < 3; ++i) {
+        e[i] = kly_entity_new(ecs);
+        kly_set(ecs, e[i], Label, { .text = "hello", .cache = 0x7fffffff });
+    }
+    typedef struct LabelV2 { int64_t id; char *text; } LabelV2;
+    KlyFieldDesc f2[] = { { .name = "id", .type = KLY_TYPE_I64, .offset = offsetof(LabelV2, id) },
+                          { .name = "text", .type = KLY_TYPE_STRING, .offset = offsetof(LabelV2, text) } };
+    KlyTypeDesc d2 = { .name = "Label", .kind = KLY_KIND_STRUCT, .size = sizeof(LabelV2), .align = 8,
+                       .fields = f2, .field_count = 2 };
+    kly_log_set_stderr(false);
+    KlyId id = kly_component_register(ecs, &(KlyComponentDesc){ .type = &d2 });
+    kly_log_set_stderr(true);
+    for (int i = 0; i < 3; ++i) KLY_EXPECT_STR(((const LabelV2 *)kly_get_id(ecs, e[i], id))->text, "hello");
+    typedef struct LabelV3 { double weight; } LabelV3;
+    KlyFieldDesc f3[] = { { .name = "weight", .type = KLY_TYPE_F64, .offset = 0 } };
+    KlyTypeDesc d3 = { .name = "Label", .kind = KLY_KIND_STRUCT, .size = sizeof(LabelV3), .align = 8,
+                       .fields = f3, .field_count = 1 };
+    kly_log_set_stderr(false);
+    kly_component_register(ecs, &(KlyComponentDesc){ .type = &d3 }); /* strings released (leak check) */
+    kly_log_set_stderr(true);
+    KLY_EXPECT(kly_get_id(ecs, e[1], id) != NULL);
+    kly_ecs_destroy(ecs);
+}
+
+/* A sparse tag that gains fields on reload must get storage for every
+ * entity holding it, and one that loses them must release their values. */
+KLY_TEST(ecs_hot_reload_sparse_tag_gains_and_loses_fields) {
+    KlyEcs *ecs = make_ecs(NULL);
+    enum { N = 40 };
+    KlyEntity es[N];
+    for (int i = 0; i < N; ++i) {
+        es[i] = kly_entity_new(ecs);
+        kly_add(ecs, es[i], Selected);
+    }
+    typedef struct SelV2 { uint64_t since; char *who; } SelV2;
+    KlyFieldDesc f[] = { { .name = "since", .type = KLY_TYPE_U64, .offset = offsetof(SelV2, since) },
+                         { .name = "who", .type = KLY_TYPE_STRING, .offset = offsetof(SelV2, who) } };
+    KlyTypeDesc d = { .name = "Selected", .kind = KLY_KIND_STRUCT, .size = sizeof(SelV2), .align = _Alignof(SelV2),
+                      .fields = f, .field_count = 2 };
+    kly_log_set_stderr(false);
+    KlyId id = kly_component_register(ecs, &(KlyComponentDesc){ .type = &d, .flags = KLY_COMPONENT_SPARSE });
+    kly_log_set_stderr(true);
+    KLY_EXPECT_EQ_U64(id, KLY_ID(Selected));
+    for (int i = 0; i < N; ++i) {
+        const SelV2 *s = kly_get_id(ecs, es[i], id);
+        KLY_REQUIRE(s);
+        KLY_EXPECT_EQ_U64(s->since, 0);
+        kly_set_id(ecs, es[i], id, &(SelV2){ (uint64_t)i + 1, "x" });
+    }
+    /* Growing past the migrated storage keeps every value. */
+    KlyEntity more[N];
+    for (int i = 0; i < N; ++i) {
+        more[i] = kly_entity_new(ecs);
+        kly_set_id(ecs, more[i], id, &(SelV2){ 1000 + (uint64_t)i, "y" });
+    }
+    for (int i = 0; i < N; ++i) {
+        KLY_EXPECT_EQ_U64(((const SelV2 *)kly_get_id(ecs, es[i], id))->since, (uint64_t)i + 1);
+        KLY_EXPECT_EQ_U64(((const SelV2 *)kly_get_id(ecs, more[i], id))->since, 1000 + (uint64_t)i);
+    }
+    /* Back to a tag: the strings are released (the harness checks for leaks). */
+    KlyTypeDesc tag = { .name = "Selected", .kind = KLY_KIND_STRUCT, .size = 0, .align = 1 };
+    kly_log_set_stderr(false);
+    kly_component_register(ecs, &(KlyComponentDesc){ .type = &tag, .flags = KLY_COMPONENT_SPARSE });
+    kly_log_set_stderr(true);
+    KLY_EXPECT(kly_has(ecs, es[3], Selected));
+    KLY_EXPECT_EQ_INT(kly_sparse_count(ecs, KLY_ID(Selected)), 2 * N);
+    kly_ecs_destroy(ecs);
+}
+
+/* ChildOf cycles (including an entity parented to itself) are a content
+ * error, but deleting such an entity must terminate. */
+KLY_TEST(ecs_cascade_delete_terminates_on_cycles) {
+    KlyEcs *ecs = make_ecs(NULL);
+    KlyEntity self = kly_entity_new(ecs);
+    kly_add_id(ecs, self, kly_pair(KLY_ID(ChildOf), self));
+    kly_entity_delete(ecs, self);
+    KLY_EXPECT(!kly_entity_alive(ecs, self));
+
+    KlyEntity a = kly_entity_new(ecs), b = kly_entity_new(ecs), c = kly_entity_new(ecs);
+    kly_add_id(ecs, b, kly_pair(KLY_ID(ChildOf), a));
+    kly_add_id(ecs, c, kly_pair(KLY_ID(ChildOf), b));
+    kly_add_id(ecs, a, kly_pair(KLY_ID(ChildOf), c));
+    KlyEntity bystander = kly_entity_new(ecs);
+    kly_set(ecs, bystander, Pos, { 1, 2 });
+    kly_entity_delete(ecs, b);
+    KLY_EXPECT(!kly_entity_alive(ecs, a));
+    KLY_EXPECT(!kly_entity_alive(ecs, b));
+    KLY_EXPECT(!kly_entity_alive(ecs, c));
+    KLY_EXPECT(kly_entity_alive(ecs, bystander));
+    KLY_EXPECT_EQ_INT(kly_entity_count(ecs), 1);
+    /* Each freed index is handed out once. */
+    KlyEntity n[4];
+    for (int i = 0; i < 4; ++i) n[i] = kly_entity_new(ecs);
+    for (int i = 0; i < 4; ++i)
+        for (int j = i + 1; j < 4; ++j) KLY_EXPECT(kly_entity_index(n[i]) != kly_entity_index(n[j]));
+    KLY_EXPECT_EQ_INT(kly_entity_count(ecs), 5);
+    kly_ecs_destroy(ecs);
+}
+
+#define MARKED_FIELDS(F) F(uint64_t, tick, KLY_NONE) F(uint64_t, check, KLY_NONE)
+KLY_COMPONENT(Marked, MARKED_FIELDS)
+KLY_COMPONENT_IMPL(Marked, MARKED_FIELDS)
+
+/* Copying a sparse component's value from one entity to another: adding the
+ * destination may grow the storage the source pointer points into. */
+KLY_TEST(ecs_set_from_sparse_value_of_same_component) {
+    KlyEcs *ecs = make_ecs(NULL);
+    kly_register_flags(ecs, Marked, KLY_COMPONENT_SPARSE);
+    KlyEntity src = kly_entity_new(ecs);
+    kly_set(ecs, src, Marked, { 0x1122334455667788ull, 0x99aabbccddeeff00ull });
+    for (int round = 0; round < 6; ++round) {
+        /* Fill the storage so the next add has to grow it. */
+        for (uint32_t n = kly_sparse_count(ecs, KLY_ID(Marked)); n < (16u << round); ++n)
+            kly_set(ecs, kly_entity_new(ecs), Marked, { 1, 1 });
+        KlyEntity dst = kly_entity_new(ecs);
+        kly_set_id(ecs, dst, KLY_ID(Marked), kly_get(ecs, src, Marked));
+        const Marked *m = kly_get(ecs, dst, Marked);
+        KLY_REQUIRE(m);
+        KLY_EXPECT_EQ_U64(m->tick, 0x1122334455667788ull);
+        KLY_EXPECT_EQ_U64(m->check, 0x99aabbccddeeff00ull);
+    }
+    kly_ecs_destroy(ecs);
+}
+
+/* A system that waits on the job system may run another system's job on its
+ * own thread meanwhile; afterwards its commands must still be deferred. */
+static _Atomic int g_blocker_started, g_blocker_release;
+static void blocker_job(void *arg) {
+    KLY_UNUSED(arg);
+    g_blocker_started = 1;
+    while (!g_blocker_release) kly_thread_yield();
+}
+static void noop_job(void *arg) { KLY_UNUSED(arg); }
+static KlyJobSystem *g_wait_jobs;
+static int g_waiter_deferred = -1;
+static void sys_waits_on_jobs(KlyIter *it) {
+    KlyJobCounter c = { 0 };
+    kly_job_submit(g_wait_jobs, noop_job, NULL, KLY_JOB_HIGH, &c);
+    kly_job_wait(g_wait_jobs, &c);
+    g_waiter_deferred = kly_ecs_is_deferred(it->ecs);
+    for (uint32_t i = 0; i < it->count; ++i) kly_add(it->ecs, it->entities[i], Enemy);
+    g_blocker_release = 1;
+}
+static void sys_nothing(KlyIter *it) { KLY_UNUSED(it); }
+
+KLY_TEST(ecs_system_commands_stay_deferred_across_job_waits) {
+    KlyJobSystem *js = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 1 });
+    g_wait_jobs = js;
+    g_blocker_started = g_blocker_release = 0;
+    g_waiter_deferred = -1;
+    KlyEcs *ecs = make_ecs(js);
+    kly_system_register(ecs, &(KlySystemDesc){ .name = "other", .phase = KLY_PHASE_UPDATE, .fn = sys_nothing,
+                                                .query = { .terms = { { KLY_ID(Vel), KLY_ACCESS_READ } } } });
+    kly_system_register(ecs, &(KlySystemDesc){ .name = "waiter", .phase = KLY_PHASE_UPDATE, .fn = sys_waits_on_jobs,
+                                                .main_thread = true,
+                                                .query = { .terms = { { KLY_ID(Pos), KLY_ACCESS_READ } } } });
+    uint32_t lv[2];
+    kly_ecs_phase_levels(ecs, KLY_PHASE_UPDATE, lv, 2);
+    KLY_REQUIRE(lv[0] == lv[1]); /* same level: "other" is queued as a job */
+    KlyEntity e = kly_entity_new(ecs);
+    kly_set(ecs, e, Pos, { 0, 0 });
+    /* Keep the only worker busy so the waiting system picks up "other". */
+    KlyJobCounter bc = { 0 };
+    kly_job_submit(js, blocker_job, NULL, KLY_JOB_HIGH, &bc);
+    while (!g_blocker_started) kly_thread_yield();
+    kly_ecs_run_phase(ecs, KLY_PHASE_UPDATE, 0.0f);
+    g_blocker_release = 1;
+    kly_job_wait(js, &bc);
+    KLY_EXPECT_EQ_INT(g_waiter_deferred, 1);
+    KLY_EXPECT(kly_has(ecs, e, Enemy));
+    kly_ecs_destroy(ecs);
+    kly_jobs_destroy(js);
+}
+
+/* ---- property test: random operations against a simple model ---- */
+
+typedef struct ModelEnt {
+    KlyEntity e;
+    bool alive, has_pos, enemy, sel, has_label;
+    float x;
+    int parent; /* slot, or -1 */
+    uint32_t label;
+} ModelEnt;
+
+static void model_kill(ModelEnt *m, int n, int slot) {
+    if (!m[slot].alive) return;
+    m[slot].alive = false;
+    for (int i = 0; i < n; ++i)
+        if (m[i].alive && m[i].parent == slot) model_kill(m, n, i); /* ChildOf cascades */
+}
+
+KLY_TEST(ecs_random_operations_match_model) {
+    enum { SLOTS = 96, STEPS = 6000 };
+    KlyEcs *ecs = make_ecs(NULL);
+    ModelEnt m[SLOTS];
+    memset(m, 0, sizeof m);
+    int n = 0;
+    KlyRng rng = kly_rng_seed(0xec5, 9);
+    char text[32];
+    for (int step = 0; step < STEPS; ++step) {
+        int s = n ? (int)kly_rng_below(&rng, (uint32_t)n) : -1;
+        uint32_t op = n < 4 ? 0 : kly_rng_below(&rng, 10);
+        if (op == 0 && n < SLOTS) {
+            m[n] = (ModelEnt){ .e = kly_entity_new(ecs), .alive = true, .parent = -1 };
+            n++;
+            continue;
+        }
+        if (s < 0 || !m[s].alive) continue;
+        KlyEntity e = m[s].e;
+        switch (op) {
+        case 1:
+            if (kly_rng_below(&rng, 4) == 0) {
+                kly_entity_delete(ecs, e);
+                model_kill(m, n, s);
+            }
+            break;
+        case 2:
+            m[s].x = (float)kly_rng_below(&rng, 1000);
+            m[s].has_pos = true;
+            kly_set(ecs, e, Pos, { m[s].x, -m[s].x });
+            break;
+        case 3:
+            kly_remove(ecs, e, Pos);
+            m[s].has_pos = false;
+            break;
+        case 4:
+            if (m[s].enemy) kly_remove(ecs, e, Enemy);
+            else kly_add(ecs, e, Enemy);
+            m[s].enemy = !m[s].enemy;
+            break;
+        case 5:
+            if (m[s].sel) kly_remove(ecs, e, Selected);
+            else kly_add(ecs, e, Selected);
+            m[s].sel = !m[s].sel;
+            break;
+        case 6: {
+            int p = (int)kly_rng_below(&rng, (uint32_t)n);
+            if (!m[p].alive) break;
+            kly_add_id(ecs, e, kly_pair(KLY_ID(ChildOf), m[p].e)); /* exclusive: replaces */
+            m[s].parent = p;
+            break;
+        }
+        case 7:
+            kly_remove_id(ecs, e, kly_pair_wildcard(KLY_ID(ChildOf)));
+            m[s].parent = -1;
+            break;
+        case 8:
+            m[s].label = kly_rng_u32(&rng);
+            m[s].has_label = true;
+            snprintf(text, sizeof text, "L%u", m[s].label);
+            kly_set(ecs, e, Label, { .text = text });
+            break;
+        default: { /* copy a component from another entity */
+            int o = (int)kly_rng_below(&rng, (uint32_t)n);
+            if (!m[o].alive || !m[o].has_label) break;
+            kly_set_id(ecs, e, KLY_ID(Label), kly_get(ecs, m[o].e, Label));
+            m[s].label = m[o].label;
+            m[s].has_label = true;
+            break;
+        }
+        }
+        bool ok = true;
+        uint32_t alive = 0;
+        for (int i = 0; i < n; ++i) {
+            const ModelEnt *me = &m[i];
+            ok &= kly_entity_alive(ecs, me->e) == me->alive;
+            if (!me->alive) continue;
+            alive++;
+            const Pos *p = kly_get(ecs, me->e, Pos);
+            ok &= (p != NULL) == me->has_pos;
+            if (p && me->has_pos) ok &= p->x == me->x && p->y == -me->x;
+            ok &= kly_has(ecs, me->e, Enemy) == me->enemy;
+            ok &= kly_has(ecs, me->e, Selected) == me->sel;
+            ok &= kly_target(ecs, me->e, KLY_ID(ChildOf), 0) == (me->parent >= 0 ? m[me->parent].e : 0);
+            const Label *l = kly_get(ecs, me->e, Label);
+            ok &= (l != NULL) == me->has_label;
+            if (l && me->has_label) {
+                snprintf(text, sizeof text, "L%u", me->label);
+                ok &= l->text && strcmp(l->text, text) == 0;
+            }
+        }
+        ok &= kly_entity_count(ecs) == alive;
+        if (!ok) {
+            kly_test_fail(__FILE__, __LINE__, "ECS diverged from the model at step %d (op %u)", step, op);
+            break;
+        }
+    }
     kly_ecs_destroy(ecs);
 }

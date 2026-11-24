@@ -104,8 +104,25 @@ bool kly_fs_remove(const char *path) {
     return remove(path) == 0;
 }
 
+/* Removes a symbolic link (or junction) itself; false if path isn't one. */
+static bool remove_if_link(const char *path, bool *removed) {
+#if defined(_WIN32)
+    DWORD attr = GetFileAttributesA(path);
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    *removed = (attr & FILE_ATTRIBUTE_DIRECTORY) ? RemoveDirectoryA(path) != 0 : DeleteFileA(path) != 0;
+#else
+    struct stat st;
+    if (lstat(path, &st) != 0 || !S_ISLNK(st.st_mode)) return false;
+    *removed = unlink(path) == 0;
+#endif
+    return true;
+}
+
 bool kly_fs_remove_tree(const char *path) {
     if (!path || !*path || strcmp(path, "/") == 0) return false;
+    /* Never descend through a link: that would empty its target. */
+    bool removed;
+    if (remove_if_link(path, &removed)) return removed;
     if (!kly_fs_is_dir(path)) return kly_fs_remove(path);
     KlyPathList list = { 0 };
     kly_fs_list(path, &list);
