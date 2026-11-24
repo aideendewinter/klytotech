@@ -8,6 +8,7 @@
 #include "kly/render.h"
 #include "kly/render_view.h"
 #include "kly/shift_render.h"
+#include "kly/terrain_render.h"
 
 #include "runtime_render.h"
 
@@ -24,6 +25,7 @@ struct RtRender {
     KlyRenderer *renderer;
     KlyRenderGraph *graph;
     KlyPortalRenderer *portals;
+    KlyTerrainRenderer *terrain;
     const RtFrame *frame;     /* while a frame is being built (portal scenes) */
     KlyViewZone scene_zones[KLY_RENDER_MAX_VIEW_ZONES];
     KlyVec(RtModel) models;
@@ -82,10 +84,16 @@ static bool portal_scene(void *user, const KlyPortalSceneRequest *req, KlyRender
     return true;
 }
 
-static void portals_create(RtRender *r) {
+static void portals_create(RtRender *r, KlyFormat color_format) {
     if (r->portals) kly_portal_renderer_destroy(r->portals);
     r->portals = r->renderer ? kly_portal_renderer_create(r->rhi, r->renderer, &(KlyPortalRendererDesc){
                                    .scene = portal_scene, .user = r }) : NULL;
+    kly_terrain_renderer_destroy(r->terrain);
+    r->terrain = r->renderer ? kly_terrain_renderer_create(r->rhi, color_format, 0) : NULL;
+}
+
+void rt_render_terrain_release(RtRender *r, const KlyTerrain *t) {
+    if (r) kly_terrain_renderer_release(r->terrain, t);
 }
 
 static void map_models(RtRender *r, KlyAssetDb *db) {
@@ -121,7 +129,7 @@ RtRender *rt_render_create(KlyAssetDb *assets, KlyWindow *window) {
         return NULL;
     }
     map_models(r, assets);
-    portals_create(r);
+    portals_create(r, 0);
     if (window && nw.system && !rt_render_attach_window(r, window)) kly_log_warn("runtime: no swapchain for the window");
     return r;
 }
@@ -133,6 +141,7 @@ void rt_render_destroy(RtRender *r) {
     if (r->readback.id) kly_rhi_buffer_destroy(r->rhi, r->readback);
     kly_rg_destroy(r->graph);
     kly_portal_renderer_destroy(r->portals);
+    kly_terrain_renderer_destroy(r->terrain);
     kly_renderer_destroy(r->renderer);
     kly_vec_foreach(RtModel, m, &r->models) kly_cooked_unmap(&m->file);
     kly_vec_free(&r->models);
@@ -334,6 +343,43 @@ RtHlodMesh *rt_render_hlod_bake(const RtRender *r, const RtStaticInstance *inst,
     return h;
 }
 
+RtHlodMesh *rt_render_hlod_bake_parts(const RtRender *r, const RtStaticInstance *inst, uint32_t count,
+                                      const RtMeshPart *parts, uint32_t part_count) {
+    MeshSet ms;
+    mesh_set_build(r, inst, count, &ms);
+    KlyVec(KlyHlodSource) src = { 0 };
+    for (uint32_t i = 0; i < count; ++i)
+        if (ms.of_instance.data[i] != UINT32_MAX)
+            kly_vec_push(&src, (KlyHlodSource){ arrays_view(&ms.arrays.data[ms.of_instance.data[i]]), inst[i].transform });
+    KlySubmesh *subs = KLY_NEW_ARRAY(KlySubmesh, part_count ? part_count : 1);
+    for (uint32_t i = 0; i < part_count; ++i) {
+        const RtMeshPart *p = &parts[i];
+        if (!p->index_count) continue;
+        KlyMaterialDesc d = { .base_color = p->color, .roughness = 0.9f, .base_color_texture = KLY_BINDLESS_NONE };
+        kly_vec_push(&ms.mt.mats, d);
+        kly_vec_push(&ms.mt.keys, kly_hash_combine(0x7061727473ull, i)); /* "parts" */
+        subs[i] = (KlySubmesh){ 0, p->index_count, ms.mt.mats.len - 1 };
+        KlyMeshData md = { .positions = p->positions, .normals = p->normals, .uvs = p->uvs, .vertex_count = p->vertex_count,
+                           .indices = p->indices, .index_count = p->index_count, .submeshes = &subs[i], .submesh_count = 1 };
+        kly_vec_push(&src, (KlyHlodSource){ md, kly_mat4_identity() });
+    }
+    RtHlodMesh *h = NULL;
+    if (src.len) {
+        h = KLY_NEW(RtHlodMesh);
+        if (!kly_hlod_bake(&(KlyHlodDesc){ .sources = src.data, .source_count = src.len }, &h->mesh)) {
+            kly_free(h);
+            h = NULL;
+        } else {
+            h->mats = take_mats(&ms.mt, &h->mat_count);
+        }
+    }
+    kly_free(subs);
+    kly_vec_free(&ms.mt.mats);
+    kly_vec_free(&src);
+    mesh_set_free(&ms);
+    return h;
+}
+
 RtHlodMesh *rt_render_hlod_bake_parent(const RtRender *r, RtHlodMesh *const *children, const KlyVec3 *offsets,
                                        uint32_t count) {
     KLY_UNUSED(r);
@@ -447,6 +493,11 @@ static bool build_frame(RtRender *r, const RtFrame *f) {
     view.zone_count = scene_zones(r, f, f->world, f->camera_cell, f->camera_local);
     view.zones = r->scene_zones;
     KlyViewOutputs vo = kly_render_add_view(r->graph, r->renderer, &view, "main");
+    if (f->terrain && r->terrain) {
+        KlyTerrainView tv = { .view = f->view, .proj = f->proj, .camera = f->camera_world, .sun_direction = view.sun_direction,
+                              .sun_color = view.sun_color, .ambient = view.ambient };
+        kly_terrain_render_add(r->graph, r->terrain, f->terrain, &tv, vo.color, vo.depth, "main/terrain");
+    }
     KlyRgTexture color = vo.color;
     if (r->portals && f->portal_count) {
         if (f->settings) kly_portal_renderer_apply_settings(r->portals, f->settings);
@@ -504,7 +555,7 @@ bool rt_render_attach_window(RtRender *r, KlyWindow *window) {
         kly_renderer_destroy(r->renderer);
         r->renderer = kly_renderer_create(r->rhi, &(KlyRendererDesc){ .color_format = fmt });
         r->bgra = fmt == KLY_FORMAT_BGRA8_UNORM || fmt == KLY_FORMAT_BGRA8_SRGB;
-        portals_create(r);
+        portals_create(r, fmt);
     }
     return r->renderer != NULL;
 }

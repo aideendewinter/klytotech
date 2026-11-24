@@ -254,6 +254,7 @@ static void begin_project(KlyEditor *ed, const char *root) {
     ed_viewport_init(ed);
     ed_zones_init(ed);
     ed->build = ed_build_create(ed);
+    ed->terrain = ed_terrain_create(ed);
     layout_load(ed);
     ed_recents_touch(ed, kly_project_name(ed->project), root);
     KlyZoneKey start = kly_project_start_zone(ed->project);
@@ -358,7 +359,8 @@ bool kly_editor_open_project(KlyEditor *ed, const char *root) {
 
 bool kly_editor_save(KlyEditor *ed) {
     if (!ed->project) return false;
-    bool ok = ed_zones_save_all(ed);
+    bool ok = ed_terrain_save(ed); /* settings go into the world files */
+    ok &= ed_zones_save_all(ed);
     ok &= kly_project_save(ed->project, ed->root);
     ed_layout_save(ed);
     if (ok) ed_toast(ed, "Saved %s", kly_project_name(ed->project));
@@ -374,6 +376,8 @@ void kly_editor_close_project(KlyEditor *ed) {
     ed_zones_fini(ed);
     kly_undo_destroy(ed->undo);
     ed->undo = NULL;
+    ed_terrain_destroy(ed->terrain);
+    ed->terrain = NULL;
     kly_project_destroy(ed->project);
     ed->project = NULL;
     kly_ecs_destroy(ed->ecs);

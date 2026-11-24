@@ -92,6 +92,9 @@ static void collect_zones(KlyRuntime *rt, const KlyRuntimeFrameView *cv, RtFrame
     f->width = cv->width;
     f->height = cv->height;
     f->clear_color = kly_v4(0.45f, 0.6f, 0.8f, 1.0f);
+    RtWorld *rw = rt_world(rt, cv->world);
+    f->terrain = rw ? rw->terrain : NULL;
+    f->camera_world = kly_world_pos_to_d(cv->world, cv->camera);
 }
 
 static bool frame_for(KlyRuntime *rt, uint32_t width, uint32_t height, KlyRuntimeFrameView *cv, RtFrame *f,

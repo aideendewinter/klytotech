@@ -157,7 +157,9 @@ extern "C" KlyShape *kly_physics_shape_mesh(KlyPhysics *phys, const KlyMeshShape
 }
 
 extern "C" KlyShape *kly_physics_shape_heightfield(KlyPhysics *phys, const KlyHeightfieldDesc *d) {
-    if (!d || !d->heights || d->samples < 4 || (d->samples & (d->samples - 1))) return nullptr;
+    /* Jolt pads other counts up to its block size with holes, so terrain
+     * tiles of 2^n + 1 samples work as they are. */
+    if (!d || !d->heights || d->samples < 4 || d->samples > 8192) return nullptr;
     Hasher h(KLY_SHAPE_HEIGHTFIELD);
     h.u(d->samples);
     h.v3(d->offset), h.v3(d->scale);

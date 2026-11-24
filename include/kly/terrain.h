@@ -1,0 +1,527 @@
+/* Klytotech — zone-native terrain.
+ *
+ * A world's terrain is a heightfield split into tiles, one per zone column:
+ * the XZ footprint of a cell column (cell x, z; every y). A tile covers its
+ * column exactly, with `resolution` x `resolution` samples (2^n + 1), so the
+ * last row and column of a tile are the first ones of its +X / +Z
+ * neighbours. Key rules:
+ *
+ * - Sparse. Columns without terrain have no tile, no file and cost nothing.
+ * - Samples. Heights are 16-bit, quantised over the world's height range
+ *   (KlyTerrainSettings.height_min..max). Splat weights are layer_count
+ *   bytes per sample that always sum to 255. Holes are one bit per sample;
+ *   a triangle exists only when none of its three samples is a hole (the
+ *   physics heightfield follows the same rule).
+ * - Seams without cracks. Samples are addressed by global sample
+ *   coordinates (gx, gz) = column * (resolution - 1) + (i, j). Every write
+ *   goes to every resident tile holding that sample (one, two or four), so
+ *   shared edges are identical by construction. A sample is writable only
+ *   when every column holding it may be edited; a new tile copies its
+ *   edges from resident neighbours.
+ * - Determinism. Brushes, erosion, noise and foliage scattering are pure
+ *   functions of the terrain data, the brush and seeds (kly_hash_*, KlyRng);
+ *   no wall clock, no iteration by address. Tiles are kept in insertion
+ *   order and every bulk operation walks them sorted by column key.
+ * - Files. One .kterr per column (worlds/<W>/terrain/x+0000.z+0000.kterr):
+ *   a versioned little-endian header with CRCs, delta + varint encoded
+ *   samples, deterministic bytes, written atomically; corrupt files are
+ *   rejected with a message. World settings (resolution, height range,
+ *   splat layers, foliage rules) live in the .kworld file as a `terrain`
+ *   node. Foliage instances are stored per zone in a "foliage" zone section.
+ * - Streaming. A column's tile is resident while any instantiated zone has
+ *   a cell in that column (kly_terrain_zone_loaded / _unloaded, reference
+ *   counted per column); reading and decoding happen off the main thread
+ *   (kly_terrain_read_zone).
+ *
+ * Coordinates: terrain positions are world metres relative to the world
+ * origin (double where they can be far away). A tile's local space has its
+ * origin at the column's minimum corner at y = 0, so local y is the world
+ * height. Sample spacing is cell_size / (resolution - 1) per axis, a power
+ * of two, so sample positions are exact.
+ *
+ * GPU drawing lives in kly/terrain_render.h (it can't share a translation
+ * unit with the ECS headers). */
+#ifndef KLY_TERRAIN_H
+#define KLY_TERRAIN_H
+
+#include "base.h"
+#include "kdl.h"
+#include "math.h"
+#include "mem.h"
+
+KLY_EXTERN_C_BEGIN
+
+typedef struct KlyWorld KlyWorld;
+typedef struct KlyProject KlyProject;
+typedef struct KlyPhysicsWorld KlyPhysicsWorld;
+typedef uint64_t KlyZoneKey;
+
+typedef struct KlyTerrain KlyTerrain;
+typedef struct KlyTerrainTile KlyTerrainTile;
+
+#define KLY_TERRAIN_MAX_LAYERS 8u
+#define KLY_TERRAIN_MAX_FOLIAGE 16u
+#define KLY_TERRAIN_NAME_MAX 32u
+#define KLY_TERRAIN_MIN_RESOLUTION 17u
+#define KLY_TERRAIN_MAX_RESOLUTION 1025u
+#define KLY_TERRAIN_DEFAULT_RESOLUTION 129u
+/* Quads per side of a render chunk (smaller tiles use one chunk). */
+#define KLY_TERRAIN_CHUNK_QUADS 32u
+
+typedef struct KlyTerrainColumn {
+    int32_t x, z;
+} KlyTerrainColumn;
+
+static inline KlyTerrainColumn kly_terrain_column(int32_t x, int32_t z) {
+    KlyTerrainColumn c = { x, z };
+    return c;
+}
+static inline bool kly_terrain_column_eq(KlyTerrainColumn a, KlyTerrainColumn b) { return a.x == b.x && a.z == b.z; }
+/* Order-preserving key: sorting keys sorts columns by (z, x). */
+uint64_t kly_terrain_column_key(KlyTerrainColumn c);
+KlyTerrainColumn kly_terrain_column_of_key(uint64_t key);
+/* "x+0003.z-0001", the file stem. */
+void kly_terrain_column_format(KlyTerrainColumn c, char *buf, size_t cap);
+bool kly_terrain_column_parse(KlyStr s, KlyTerrainColumn *out);
+
+/* ---- settings (the .kworld `terrain` node) ------------------------------- */
+
+typedef struct KlyTerrainLayer {
+    char name[KLY_TERRAIN_NAME_MAX];
+    KlyVec4 color;            /* linear albedo */
+    float detail;             /* 0..1 strength of the procedural detail variation */
+} KlyTerrainLayer;
+
+typedef enum KlyFoliageShape {
+    KLY_FOLIAGE_GRASS,        /* two crossed quads */
+    KLY_FOLIAGE_BUSH,         /* a low dome */
+    KLY_FOLIAGE_TREE,         /* trunk and crown */
+    KLY_FOLIAGE_ROCK,
+    KLY_FOLIAGE_SHAPE_COUNT,
+} KlyFoliageShape;
+
+/* A scatter rule: instances appear where `layer` is painted, `density`
+ * per square metre at full weight, within the slope and height limits. */
+typedef struct KlyFoliageType {
+    char name[KLY_TERRAIN_NAME_MAX];
+    uint32_t layer;
+    float density;            /* instances per m^2 at weight 255 */
+    float min_slope_deg, max_slope_deg;
+    float min_height, max_height;
+    float min_scale, max_scale;
+    float size;               /* height of the mesh at scale 1, metres */
+    uint32_t shape;           /* KlyFoliageShape */
+    KlyVec4 color;
+    bool hlod;                /* include in zone HLOD bakes */
+} KlyFoliageType;
+
+typedef struct KlyTerrainSettings {
+    uint32_t resolution;      /* samples per tile side: 2^n + 1 in [17, 1025] */
+    float height_min, height_max; /* metres; the 16-bit range */
+    uint32_t layer_count;     /* 1..8 */
+    KlyTerrainLayer layers[KLY_TERRAIN_MAX_LAYERS];
+    uint32_t foliage_count;
+    KlyFoliageType foliage[KLY_TERRAIN_MAX_FOLIAGE];
+} KlyTerrainSettings;
+
+/* Resolution 129, heights -256..768 m, layers grass / dirt / rock / sand,
+ * no foliage. */
+KlyTerrainSettings kly_terrain_settings_default(void);
+bool kly_terrain_settings_valid(const KlyTerrainSettings *s, KlyStrBuf *err);
+/* `terrain resolution=129 height-min=.. height-max=.. { layer ..; foliage .. }` */
+void kly_terrain_settings_write(const KlyTerrainSettings *s, KlyKdlDoc *doc, KlyKdlNode *parent);
+bool kly_terrain_settings_read(KlyTerrainSettings *s, const KlyKdlNode *node, KlyStrBuf *err);
+/* The world's `terrain` extras node (defaults when there is none; false
+ * and logged when it is invalid). */
+bool kly_terrain_settings_from_world(KlyWorld *w, KlyTerrainSettings *out);
+/* Replaces (or adds) the world's `terrain` extras node. */
+void kly_terrain_settings_to_world(KlyWorld *w, const KlyTerrainSettings *s);
+/* Height <-> 16-bit sample. */
+uint16_t kly_terrain_quantize(const KlyTerrainSettings *s, double height);
+float kly_terrain_dequantize(const KlyTerrainSettings *s, uint16_t q);
+
+/* ---- tile data and .kterr files ------------------------------------------ */
+
+/* Plain sample arrays of one tile (row-major: z rows, x columns). */
+typedef struct KlyTerrainTileData {
+    KlyTerrainColumn column;
+    uint32_t resolution;
+    uint32_t layer_count;
+    float height_min, height_max;
+    uint16_t *heights;        /* res * res */
+    uint8_t *splat;           /* res * res * layer_count, sums of 255 */
+    uint8_t *holes;           /* (res * res + 7) / 8 bits, LSB first */
+} KlyTerrainTileData;
+
+/* Allocates arrays for a flat tile at `height` with layer 0 at full weight. */
+void kly_terrain_tile_data_init(KlyTerrainTileData *d, const KlyTerrainSettings *s, KlyTerrainColumn c,
+                                double height);
+void kly_terrain_tile_data_free(KlyTerrainTileData *d);
+uint64_t kly_terrain_tile_data_hash(const KlyTerrainTileData *d);
+
+#define KLY_KTERR_VERSION 1u
+
+/* Encodes deterministically (same data, same bytes). */
+void kly_kterr_encode(const KlyTerrainTileData *d, KlyStrBuf *out);
+/* Validates everything (magic, version, CRCs, sizes, encoding, splat sums,
+ * padding bits); on failure returns false with a reason in err. */
+bool kly_kterr_decode(const void *bytes, size_t size, KlyTerrainTileData *out, KlyStrBuf *err);
+/* <root>/worlds/<W>/terrain/<column>.kterr */
+void kly_terrain_tile_path(const KlyWorld *w, const char *root, KlyTerrainColumn c, KlyStrBuf *out);
+/* Reads and decodes a tile file. false (not logged) if the file is missing;
+ * a corrupt file is logged and also returns false. */
+bool kly_terrain_tile_read_file(const char *path, KlyTerrainTileData *out, bool *exists);
+/* Atomic (temp file + rename). Creates the directory. */
+bool kly_terrain_tile_write_file(const char *path, const KlyTerrainTileData *d);
+
+/* ---- the terrain of a world ------------------------------------------------ */
+
+typedef struct KlyTerrainDesc {
+    KlyWorld *world;          /* cell size, seed, zones */
+    /* NULL = kly_terrain_settings_from_world. Copied. */
+    const KlyTerrainSettings *settings;
+    /* Project directory for tile files (may be NULL: memory only). */
+    const char *root;
+} KlyTerrainDesc;
+
+KlyTerrain *kly_terrain_create(const KlyTerrainDesc *desc);
+/* Destroys physics bodies too (detach first if the physics world is gone). */
+void kly_terrain_destroy(KlyTerrain *t);
+const KlyTerrainSettings *kly_terrain_settings(const KlyTerrain *t);
+/* Changes layers and foliage rules (resolution and height range must stay:
+ * changing them is an offline migration). */
+bool kly_terrain_set_settings(KlyTerrain *t, const KlyTerrainSettings *s);
+KlyWorld *kly_terrain_world(const KlyTerrain *t);
+/* Sample spacing in metres (x, z) and the tile size (cell x, z). */
+KlyVec2 kly_terrain_spacing(const KlyTerrain *t);
+KlyVec2 kly_terrain_tile_size(const KlyTerrain *t);
+/* Column holding a world position. */
+KlyTerrainColumn kly_terrain_column_at(const KlyTerrain *t, double x, double z);
+/* World position of a column's local origin (y = 0). */
+KlyDVec3 kly_terrain_column_origin(const KlyTerrain *t, KlyTerrainColumn c);
+/* World position of a zone's origin (its anchor cell's minimum corner). */
+KlyDVec3 kly_terrain_zone_origin(const KlyTerrain *t, KlyZoneKey zone);
+
+/* Resident tiles, insertion order. */
+uint32_t kly_terrain_tile_count(const KlyTerrain *t);
+KlyTerrainTile *kly_terrain_tile_at(const KlyTerrain *t, uint32_t i);
+KlyTerrainTile *kly_terrain_tile(const KlyTerrain *t, KlyTerrainColumn c);
+/* Columns of resident tiles sorted by key; returns the total, copies up to cap. */
+uint32_t kly_terrain_columns(const KlyTerrain *t, KlyTerrainColumn *out, uint32_t cap);
+
+/* Adds a tile from data (ownership of the arrays moves to the terrain;
+ * *d is cleared). Edges shared with resident neighbours are overwritten by
+ * theirs, so a stale file can never open a crack. Replaces an existing
+ * tile. False if the data doesn't match the settings. */
+bool kly_terrain_tile_adopt(KlyTerrain *t, KlyTerrainTileData *d);
+/* A new flat tile at `height` (edges from resident neighbours, the
+ * interior blended towards them). Returns the existing tile if there is one. */
+KlyTerrainTile *kly_terrain_tile_create(KlyTerrain *t, KlyTerrainColumn c, double height);
+bool kly_terrain_tile_remove(KlyTerrain *t, KlyTerrainColumn c);
+
+KlyTerrainColumn kly_terrain_tile_column(const KlyTerrainTile *tile);
+/* Read-only view of the tile's arrays (valid until the tile changes). */
+const KlyTerrainTileData *kly_terrain_tile_data(const KlyTerrainTile *tile);
+/* Unique per tile object within its terrain (a removed and re-added column
+ * gets a new one), so caches never mistake a new tile for an old one. */
+uint64_t kly_terrain_tile_uid(const KlyTerrainTile *tile);
+/* Bumped on every change to the tile's samples. */
+uint32_t kly_terrain_tile_revision(const KlyTerrainTile *tile);
+/* Revisions per render chunk (chunks per side = (res - 1) / chunk quads),
+ * row-major; a chunk's revision changes when a sample it draws (or one
+ * next to it, for normals) changes. */
+const uint32_t *kly_terrain_tile_chunk_revisions(const KlyTerrainTile *tile, uint32_t *chunks_per_side);
+uint32_t kly_terrain_tile_splat_revision(const KlyTerrainTile *tile);
+uint32_t kly_terrain_tile_holes_revision(const KlyTerrainTile *tile);
+/* Changed since the last save / load. */
+bool kly_terrain_tile_dirty(const KlyTerrainTile *tile);
+/* Hash of every resident tile's samples (sorted by column). */
+uint64_t kly_terrain_hash(const KlyTerrain *t);
+
+/* Chunk edge length in quads for a resolution. */
+uint32_t kly_terrain_chunk_quads(uint32_t resolution);
+
+/* ---- sample access (global sample coordinates) -------------------------- */
+
+/* Global sample of a world position (floor) and back. */
+void kly_terrain_sample_of(const KlyTerrain *t, double x, double z, int64_t *gx, int64_t *gz);
+double kly_terrain_sample_x(const KlyTerrain *t, int64_t gx);
+double kly_terrain_sample_z(const KlyTerrain *t, int64_t gz);
+/* From any resident tile holding the sample; false if none. */
+bool kly_terrain_get_height(const KlyTerrain *t, int64_t gx, int64_t gz, float *out);
+bool kly_terrain_get_hole(const KlyTerrain *t, int64_t gx, int64_t gz, bool *out);
+bool kly_terrain_get_splat(const KlyTerrain *t, int64_t gx, int64_t gz, uint8_t out[KLY_TERRAIN_MAX_LAYERS]);
+/* Writes to every resident tile holding the sample. Returns the number of
+ * tiles written (0 when none is resident). Ignores the editable set. */
+uint32_t kly_terrain_set_height(KlyTerrain *t, int64_t gx, int64_t gz, double height);
+uint32_t kly_terrain_set_hole(KlyTerrain *t, int64_t gx, int64_t gz, bool hole);
+/* Weights are renormalised to sum to 255. */
+uint32_t kly_terrain_set_splat(KlyTerrain *t, int64_t gx, int64_t gz, const uint8_t *weights);
+/* Bilinear height at a world position (holes ignored); false off terrain. */
+bool kly_terrain_height_at(const KlyTerrain *t, double x, double z, float *out);
+/* Surface normal from central differences. */
+KlyVec3 kly_terrain_normal_at(const KlyTerrain *t, double x, double z);
+/* Is (x, z) inside a hole triangle (or off the terrain)? */
+bool kly_terrain_hole_at(const KlyTerrain *t, double x, double z);
+
+/* Ray against resident tiles (holes respected), world space. */
+typedef struct KlyTerrainHit {
+    KlyDVec3 point;
+    KlyVec3 normal;
+    double distance;
+    KlyTerrainColumn column;
+} KlyTerrainHit;
+bool kly_terrain_raycast(const KlyTerrain *t, KlyDVec3 origin, KlyVec3 dir, double max_distance, KlyTerrainHit *hit);
+
+/* ---- editing limits ------------------------------------------------------------ */
+
+/* Restricts brushes to these columns (NULL / 0 = no limit). Copied. */
+void kly_terrain_set_editable(KlyTerrain *t, const KlyTerrainColumn *cols, uint32_t count);
+bool kly_terrain_column_editable(const KlyTerrain *t, KlyTerrainColumn c);
+/* Columns of the active zone and its Full neighbours in the same world
+ * (from the neighbour graph), sorted by key. Returns the total. */
+uint32_t kly_terrain_editable_columns(KlyProject *p, KlyWorld *w, KlyZoneKey active, KlyTerrainColumn *out,
+                                      uint32_t cap);
+/* Columns of a zone's cells, sorted by key, without duplicates. */
+uint32_t kly_terrain_zone_columns(KlyWorld *w, KlyZoneKey zone, KlyTerrainColumn *out, uint32_t cap);
+
+/* ---- brushes ----------------------------------------------------------------------- */
+
+typedef enum KlyTerrainTool {
+    KLY_TERRAIN_RAISE,
+    KLY_TERRAIN_LOWER,
+    KLY_TERRAIN_SMOOTH,
+    KLY_TERRAIN_FLATTEN,      /* towards target_height */
+    KLY_TERRAIN_RAMP,         /* a slope from ramp_start to ramp_end, radius = half width */
+    KLY_TERRAIN_NOISE,        /* seeded value noise */
+    KLY_TERRAIN_ERODE,        /* thermal erosion */
+    KLY_TERRAIN_PAINT,        /* splat layer */
+    KLY_TERRAIN_HOLE,         /* cut (or fill with `erase`) holes */
+    KLY_TERRAIN_TOOL_COUNT,
+} KlyTerrainTool;
+const char *kly_terrain_tool_name(KlyTerrainTool t);
+
+typedef enum KlyTerrainFalloff {
+    KLY_FALLOFF_SMOOTH,       /* smoothstep */
+    KLY_FALLOFF_LINEAR,
+    KLY_FALLOFF_SPHERE,       /* sqrt(1 - d^2) */
+    KLY_FALLOFF_CONSTANT,     /* full strength inside the radius */
+    KLY_FALLOFF_COUNT,
+} KlyTerrainFalloff;
+const char *kly_terrain_falloff_name(KlyTerrainFalloff f);
+/* Weight at a normalised distance (0 = centre, 1 = edge); hardness is the
+ * fraction of the radius at full weight. */
+float kly_terrain_falloff(KlyTerrainFalloff f, float hardness, float d);
+
+typedef struct KlyTerrainBrush {
+    KlyTerrainTool tool;
+    KlyTerrainFalloff falloff;
+    float radius;             /* metres */
+    float strength;           /* 0..1 per dab */
+    float hardness;           /* 0..1 */
+    float target_height;      /* flatten */
+    KlyDVec3 ramp_start, ramp_end;
+    uint32_t layer;           /* paint */
+    bool erase;               /* hole: fill instead of cut */
+    uint64_t seed;            /* noise */
+    float noise_scale;        /* metres per noise cell; 0 = radius / 2 */
+    uint32_t iterations;      /* erode; 0 = 8 */
+} KlyTerrainBrush;
+
+typedef struct KlyTerrainStroke KlyTerrainStroke;
+typedef struct KlyTerrainUndo KlyTerrainUndo;
+
+typedef struct KlyTerrainDabResult {
+    uint32_t changed;         /* samples changed (counted once per global sample) */
+    uint32_t blocked;         /* samples inside the brush that may not be edited */
+    uint32_t tiles_created;
+} KlyTerrainDabResult;
+
+/* A stroke groups dabs into one undo record. Editable columns without a
+ * tile get one on first touch (flat at the brush's centre height). */
+KlyTerrainStroke *kly_terrain_stroke_begin(KlyTerrain *t);
+KlyTerrainDabResult kly_terrain_stroke_dab(KlyTerrainStroke *s, const KlyTerrainBrush *b, double x, double z);
+/* Ends the stroke. Returns its undo record (NULL when nothing changed). */
+KlyTerrainUndo *kly_terrain_stroke_end(KlyTerrainStroke *s);
+/* One dab as its own stroke; *undo (optional) receives the record. */
+KlyTerrainDabResult kly_terrain_apply(KlyTerrain *t, const KlyTerrainBrush *b, double x, double z,
+                                      KlyTerrainUndo **undo);
+
+/* Undo records list only changed samples (index, before, after) per tile,
+ * plus tiles the stroke created. */
+void kly_terrain_undo_apply(KlyTerrain *t, const KlyTerrainUndo *u, bool redo);
+size_t kly_terrain_undo_bytes(const KlyTerrainUndo *u);
+uint32_t kly_terrain_undo_samples(const KlyTerrainUndo *u);
+void kly_terrain_undo_free(KlyTerrainUndo *u);
+
+/* ---- streaming (the runtime's hook) ------------------------------------------- */
+
+/* The decoded tiles of a zone's columns, read on any thread. */
+typedef struct KlyTerrainZoneBlob {
+    KlyZoneKey zone;
+    uint32_t count;
+    KlyTerrainTileData *tiles;   /* columns that have a file */
+} KlyTerrainZoneBlob;
+
+/* [any thread] Reads every column file of the zone (missing files are
+ * skipped, corrupt ones logged). Uses only immutable world data. */
+bool kly_terrain_read_zone(KlyWorld *w, const KlyTerrainSettings *s, const char *root, KlyZoneKey zone,
+                           KlyTerrainZoneBlob *out);
+void kly_terrain_zone_blob_free(KlyTerrainZoneBlob *b);
+size_t kly_terrain_zone_blob_bytes(const KlyTerrainZoneBlob *b);
+/* [main thread] The zone is instantiated: its columns' reference counts go
+ * up and columns becoming resident take a copy of the blob's tiles (a blob
+ * may be instantiated again later). A physics heightfield is added for each
+ * new tile when physics is attached. blob may be NULL. */
+void kly_terrain_zone_loaded(KlyTerrain *t, KlyZoneKey zone, const KlyTerrainZoneBlob *blob);
+/* The zone is uninstantiated: columns no zone holds any more are dropped
+ * (with their bodies and foliage of the zone). */
+void kly_terrain_zone_unloaded(KlyTerrain *t, KlyZoneKey zone);
+/* Resident zones holding a column. */
+uint32_t kly_terrain_column_refs(const KlyTerrain *t, KlyTerrainColumn c);
+
+/* Writes every dirty tile (atomically) under the desc's root. */
+bool kly_terrain_save(KlyTerrain *t);
+/* Loads the files of these columns that aren't resident yet (missing files
+ * are skipped). Returns the number loaded. Editor use: loaded columns are
+ * pinned (no zone reference needed) until kly_terrain_tile_remove. */
+uint32_t kly_terrain_load_columns(KlyTerrain *t, const KlyTerrainColumn *cols, uint32_t count);
+
+/* ---- physics ----------------------------------------------------------------------- */
+
+/* Attaches a physics world whose origin is the minimum corner of cell
+ * `origin_cell` (the runtime's rebasing origin): one static heightfield body
+ * per resident tile, holes respected. Re-attaching moves nothing (bodies
+ * follow rebases with the rest of the world); call it again with the new
+ * origin after a rebase so new bodies land in the right place. */
+void kly_terrain_attach_physics(KlyTerrain *t, KlyPhysicsWorld *pw, KlyIVec3 origin_cell);
+/* Destroys the bodies (call before destroying the physics world). */
+void kly_terrain_detach_physics(KlyTerrain *t);
+uint32_t kly_terrain_body_count(const KlyTerrain *t);
+/* Rebuilds bodies of tiles changed since they were built (editor play). */
+void kly_terrain_sync_physics(KlyTerrain *t);
+
+/* ---- foliage --------------------------------------------------------------------------- */
+
+typedef struct KlyFoliageInstance {
+    KlyVec3 pos;              /* zone-local */
+    float yaw;                /* radians */
+    float scale;
+    uint32_t type;            /* index into the settings' foliage */
+} KlyFoliageInstance;
+typedef KlyVec(KlyFoliageInstance) KlyFoliageVec;
+
+/* Scatters every rule over a column (resident tile required), seeded by
+ * (world seed, column, rule). Positions are world metres in `out` (pos
+ * relative to the column origin). Deterministic. */
+void kly_terrain_scatter_column(const KlyTerrain *t, KlyTerrainColumn c, KlyFoliageVec *out);
+/* Rescatters the zone's foliage from its columns: instances whose cell
+ * belongs to the zone are kept (zone-local). Returns the count. */
+uint32_t kly_terrain_scatter_zone(KlyTerrain *t, KlyZoneKey zone);
+/* Instances stored for a zone (resident zones and zones read from files). */
+const KlyFoliageInstance *kly_terrain_foliage(const KlyTerrain *t, KlyZoneKey zone, uint32_t *count);
+void kly_terrain_set_foliage(KlyTerrain *t, KlyZoneKey zone, const KlyFoliageInstance *inst, uint32_t count);
+/* Zones with foliage, sorted by key. */
+uint32_t kly_terrain_foliage_zones(const KlyTerrain *t, KlyZoneKey *out, uint32_t cap);
+uint32_t kly_terrain_foliage_revision(const KlyTerrain *t);
+/* The "foliage" zone section (registered on the world's project). */
+void kly_terrain_foliage_write(const KlyFoliageInstance *inst, uint32_t count, const KlyTerrainSettings *s,
+                               KlyKdlDoc *doc, KlyKdlNode *section);
+bool kly_terrain_foliage_read(const KlyKdlNode *section, const KlyTerrainSettings *s, KlyFoliageVec *out,
+                              KlyStrBuf *err);
+/* Registers the "foliage" zone section on a project (once): written zones
+ * get the foliage stored in their world's terrain, read zones set it.
+ * hook->lookup finds the terrain of a world (NULL = the world has none).
+ * Instances are stored quantised (centimetres, tenths of a degree,
+ * percent), and set_foliage quantises too, so files round-trip exactly. */
+typedef struct KlyTerrainSectionHook {
+    KlyTerrain *(*lookup)(void *user, KlyWorld *w);
+    void *user;
+} KlyTerrainSectionHook;
+/* `hook` is kept by pointer: it must outlive the project. */
+bool kly_terrain_register_foliage_section(KlyProject *p, const KlyTerrainSectionHook *hook);
+/* Foliage of a zone file's text ("foliage" section), any thread. */
+bool kly_terrain_foliage_from_zone_text(const char *text, size_t len, const KlyTerrainSettings *s,
+                                        KlyFoliageVec *out);
+
+/* ---- meshes (CPU; shared by rendering, HLOD baking and tests) ---------------- */
+
+/* Index list of one chunk drawn at `lod` (step 2^lod samples) with the
+ * edges in `coarser_mask` (bit 0 -X, 1 +X, 2 -Z, 3 +Z) stitched to a
+ * neighbour one level coarser. Indices address the chunk's (q+1)^2 vertex
+ * grid, row-major. Quads split along (i, j)-(i+1, j+1), like physics. */
+typedef KlyVec(uint32_t) KlyTerrainIndexVec;
+void kly_terrain_chunk_indices(uint32_t chunk_quads, uint32_t lod, uint32_t coarser_mask, KlyTerrainIndexVec *out);
+uint32_t kly_terrain_lod_count(uint32_t chunk_quads);
+
+/* Per-chunk LOD for a camera at `camera` (world metres) over every
+ * resident tile: level l + 1 beyond lod0_distance * 2^l, then relaxed so
+ * neighbours (also across tile seams) differ by at most one level; mask
+ * marks the edges whose neighbour is one level coarser. Output per tile,
+ * sorted by column, chunks row-major. */
+typedef struct KlyTerrainLodParams {
+    float lod0_distance;      /* chunks closer than this draw at full detail; 0 = 2 chunk sizes */
+    uint32_t max_lod;         /* clamp; 0 = no clamp */
+} KlyTerrainLodParams;
+typedef struct KlyTerrainLodTile {
+    KlyTerrainColumn column;
+    uint32_t chunks;          /* per side */
+    uint8_t *lod;             /* chunks * chunks */
+    uint8_t *mask;            /* coarser-neighbour edges per chunk */
+} KlyTerrainLodTile;
+typedef KlyVec(KlyTerrainLodTile) KlyTerrainLodVec;
+void kly_terrain_select_lods(const KlyTerrain *t, KlyDVec3 camera, const KlyTerrainLodParams *p, KlyTerrainLodVec *out);
+void kly_terrain_lods_free(KlyTerrainLodVec *v);
+
+/* Vertex of a chunk: tile-local position and normal. */
+typedef struct KlyTerrainVertex {
+    float x, y, z;
+    uint32_t normal;          /* octahedral snorm16x2 */
+} KlyTerrainVertex;
+/* (q+1)^2 vertices of chunk (cx, cz) of a tile. Normals use neighbouring
+ * tiles where resident, so lighting is continuous across seams. */
+void kly_terrain_chunk_vertices(const KlyTerrain *t, const KlyTerrainTile *tile, uint32_t cx, uint32_t cz,
+                                KlyTerrainVertex *out);
+uint32_t kly_terrain_oct_encode(KlyVec3 n);
+
+/* A simplified mesh of a column for HLOD bakes: every 2^step_log2 samples,
+ * triangles touching holes dropped, one submesh per dominant splat layer
+ * (submesh.material = layer). Positions are relative to `origin`. */
+typedef struct KlyTerrainMesh {
+    KlyVec(KlyVec3) positions;
+    KlyVec(KlyVec3) normals;
+    KlyVec(KlyVec2) uvs;
+    KlyVec(uint32_t) indices;
+    uint32_t first_index[KLY_TERRAIN_MAX_LAYERS + 1]; /* per layer ranges into indices */
+} KlyTerrainMesh;
+void kly_terrain_mesh_from_data(const KlyTerrainTileData *d, KlyVec2 spacing, uint32_t step_log2, KlyVec3 origin,
+                                KlyTerrainMesh *out);
+void kly_terrain_mesh_free(KlyTerrainMesh *m);
+/* The low mesh of a foliage shape (unit height, base at y = 0). */
+void kly_foliage_shape_mesh(KlyFoliageShape shape, KlyTerrainMesh *out);
+
+/* ---- HLOD (zone bakes, any thread) -------------------------------------------- */
+
+/* Which zone of a column carries its terrain in HLOD bakes: the one owning
+ * the cell at the tile's median height, else the column's zone nearest in
+ * y (ties: lower y). 0 when the column has no zone. */
+KlyZoneKey kly_terrain_column_hlod_zone(KlyWorld *w, KlyTerrainColumn c, double median_height);
+
+/* Terrain and foliage of a zone in zone space for its level-0 HLOD bake:
+ * columns read from files (they may not be resident), the zone text's
+ * foliage section. Materials: one per splat layer, then one per foliage
+ * type. Returns false when there is nothing to add. */
+typedef struct KlyTerrainHlod {
+    KlyTerrainMesh terrain;                 /* materials 0..layer_count-1 */
+    KlyTerrainMesh foliage;                 /* indices of type k: foliage_ranges[k]..[k+1] */
+    uint32_t foliage_ranges[KLY_TERRAIN_MAX_FOLIAGE + 1];
+    KlyVec4 colors[KLY_TERRAIN_MAX_LAYERS + KLY_TERRAIN_MAX_FOLIAGE];
+    uint32_t material_count;
+} KlyTerrainHlod;
+bool kly_terrain_hlod_zone(KlyWorld *w, const KlyTerrainSettings *s, const char *root, KlyZoneKey zone,
+                           const char *zone_text, size_t zone_len, KlyTerrainHlod *out);
+void kly_terrain_hlod_free(KlyTerrainHlod *h);
+
+KLY_EXTERN_C_END
+
+#endif

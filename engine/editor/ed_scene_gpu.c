@@ -10,6 +10,7 @@
 #include "ed_internal.h"
 #include "kly/log.h"
 #include "kly/render.h"
+#include "kly/terrain_render.h"
 
 typedef struct CachedZone {
     KlyZoneKey key;
@@ -21,6 +22,7 @@ typedef struct CachedZone {
 struct EdSceneGpu {
     KlyRhi *rhi;
     KlyRenderer *renderer;
+    KlyTerrainRenderer *terrain;
     KlyVec(CachedZone) zones;
     /* unit cube centred on the origin */
     KlyVec3 pos[24], nrm[24];
@@ -52,6 +54,7 @@ EdSceneGpu *ed_scene_gpu_create(KlyRhi *rhi) {
     s->rhi = rhi;
     s->renderer = kly_renderer_create(rhi, NULL);
     if (!s->renderer) kly_log_warn("editor: renderer unavailable, the viewport stays empty");
+    else s->terrain = kly_terrain_renderer_create(rhi, 0, 0);
     make_cube(s);
     return s;
 }
@@ -61,7 +64,12 @@ void ed_scene_gpu_destroy(EdSceneGpu *s) {
     kly_vec_foreach(CachedZone, z, &s->zones) if (z->zone) kly_renderer_zone_destroy(s->renderer, z->zone);
     kly_vec_free(&s->zones);
     if (s->renderer) kly_renderer_destroy(s->renderer);
+    kly_terrain_renderer_destroy(s->terrain);
     kly_free(s);
+}
+
+void ed_scene_gpu_release_terrain(EdSceneGpu *s, const KlyTerrain *t) {
+    if (s) kly_terrain_renderer_release(s->terrain, t);
 }
 
 static uint64_t boxes_hash(const EdScene *scene, const EdSceneZone *z) {
@@ -166,6 +174,11 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
         .zones = vz, .zone_count = nvz, .cull_flags = KLY_CULL_FRUSTUM,
     };
     KlyViewOutputs vo = kly_render_add_view(g, s->renderer, &rv, "editor/scene");
+    if (scene->terrain && s->terrain) {
+        KlyTerrainView tv = { .view = view, .proj = scene->proj, .camera = scene->cam_world, .sun_direction = rv.sun_direction,
+                              .sun_color = rv.sun_color, .ambient = rv.ambient };
+        kly_terrain_render_add(g, s->terrain, scene->terrain, &tv, vo.color, vo.depth, "editor/terrain");
+    }
     return vo.color.id;
 }
 
