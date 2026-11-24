@@ -31,6 +31,7 @@ typedef struct Op {
     KlyId comp;
     KlyBinWriter before, after;  /* FIELDS: deltas; ADD/REMOVE: value in `after` / `before` */
     void *orig;                  /* FIELDS while a group is open: value before the group */
+    const KlyTypeDesc *orig_desc; /* the layout orig was made with */
     Snapshot snap;               /* CREATE / DELETE */
     KlyUndoCommandDesc custom;
 } Op;
@@ -44,6 +45,7 @@ typedef struct Capture {
     KlyEntity e;
     KlyId comp;
     void *value;
+    const KlyTypeDesc *desc;     /* the component's layout when captured */
 } Capture;
 
 struct KlyUndoStack {
@@ -165,6 +167,24 @@ static void snap_delete(KlyUndoStack *u, const Snapshot *s) {
 
 /* ---- lifetime ---- */
 
+/* Frees a value made with layout d. Descriptors stay valid for the
+ * registry's life, but once the component was re-registered (a module
+ * reload) an old one's hooks may point into a closed library: then only
+ * the reflective defaults run (owned strings and vectors). */
+static void value_free(KlyUndoStack *u, KlyId comp, const KlyTypeDesc *d, void *v) {
+    if (!v) return;
+    if (d) {
+        if (d == kly_component_type(u->ecs, comp)) {
+            kly_value_fini_desc(d, v, 1);
+        } else {
+            KlyTypeDesc plain = *d;
+            plain.hooks = (KlyTypeHooks){ 0 };
+            kly_value_fini_desc(&plain, v, 1);
+        }
+    }
+    kly_free(v);
+}
+
 KlyUndoStack *kly_undo_create(KlyEcs *ecs) {
     KlyUndoStack *u = KLY_NEW(KlyUndoStack);
     u->ecs = ecs;
@@ -174,11 +194,8 @@ KlyUndoStack *kly_undo_create(KlyEcs *ecs) {
 static void op_free(KlyUndoStack *u, Op *op) {
     kly_bin_free(&op->before);
     kly_bin_free(&op->after);
-    if (op->orig) {
-        const KlyTypeDesc *t = kly_component_type(u->ecs, op->comp);
-        if (t) kly_value_fini(kly_ecs_types(u->ecs), t->id, op->orig, 1);
-        kly_free(op->orig);
-    }
+    value_free(u, op->comp, op->orig_desc, op->orig);
+    op->orig = NULL;
     snap_free(&op->snap);
     if (op->kind == OP_CUSTOM && op->custom.free) op->custom.free(op->custom.data);
 }
@@ -189,11 +206,7 @@ static void entry_free(KlyUndoStack *u, Entry *e) {
 }
 
 static void caps_clear(KlyUndoStack *u) {
-    kly_vec_foreach(Capture, c, &u->caps) {
-        const KlyTypeDesc *t = kly_component_type(u->ecs, c->comp);
-        if (t) kly_value_fini(kly_ecs_types(u->ecs), t->id, c->value, 1);
-        kly_free(c->value);
-    }
+    kly_vec_foreach(Capture, c, &u->caps) value_free(u, c->comp, c->desc, c->value);
     kly_vec_clear(&u->caps);
 }
 
@@ -201,9 +214,7 @@ static void caps_drop(KlyUndoStack *u, KlyEntity e, KlyId comp) {
     for (uint32_t i = 0; i < u->caps.len; i++) {
         Capture *c = &u->caps.data[i];
         if (c->e != e || c->comp != comp) continue;
-        const KlyTypeDesc *t = kly_component_type(u->ecs, c->comp);
-        if (t) kly_value_fini(kly_ecs_types(u->ecs), t->id, c->value, 1);
-        kly_free(c->value);
+        value_free(u, c->comp, c->desc, c->value);
         kly_vec_remove_at(&u->caps, i);
         return;
     }
@@ -235,12 +246,8 @@ void kly_undo_destroy(KlyUndoStack *u) {
 static void finalize_ops(KlyUndoStack *u, Entry *e) {
     /* Coalesced field ops dropped their temporary original values. */
     kly_vec_foreach(Op, op, &e->ops) {
-        if (op->orig) {
-            const KlyTypeDesc *t = kly_component_type(u->ecs, op->comp);
-            if (t) kly_value_fini(kly_ecs_types(u->ecs), t->id, op->orig, 1);
-            kly_free(op->orig);
-            op->orig = NULL;
-        }
+        value_free(u, op->comp, op->orig_desc, op->orig);
+        op->orig = NULL;
     }
 }
 
@@ -309,7 +316,7 @@ bool kly_undo_capture_value(KlyUndoStack *u, KlyEntity e, KlyId comp, const void
     if (!t || !v) return false;
     kly_vec_foreach(Capture, c, &u->caps) if (c->e == e && c->comp == comp) return true;
     /* kly_alloc is malloc-aligned, enough for every reflectable type. */
-    Capture c = { e, comp, kly_alloc(KLY_MAX(t->size, 16u)) };
+    Capture c = { e, comp, kly_alloc(KLY_MAX(t->size, 16u)), t };
     kly_value_init(kly_ecs_types(u->ecs), t->id, c.value, 1);
     kly_value_copy(kly_ecs_types(u->ecs), t->id, c.value, v, 1);
     kly_vec_push(&u->caps, c);
@@ -336,19 +343,24 @@ bool kly_undo_commit(KlyUndoStack *u, KlyEntity e, KlyId comp, const char *label
     const KlyTypeRegistry *reg = kly_ecs_types(u->ecs);
     const void *now = kly_get_id(u->ecs, e, comp);
     bool recorded = false;
-    if (t && now && !kly_value_equal(reg, t->id, cap.value, now)) {
+    /* The component may have been re-registered with another layout since
+     * the capture (a module reload): the captured bytes no longer compare
+     * or diff against it, so the gesture is dropped. */
+    bool same_layout = t && (t == cap.desc || t->layout_hash == cap.desc->layout_hash);
+    if (same_layout && now && !kly_value_equal(reg, t->id, cap.value, now)) {
         uint64_t guid = ensure_guid(u, e);
         /* Coalesce with an earlier change to the same component in this group. */
         Op *prev = NULL;
         if (u->has_pending)
             kly_vec_foreach(Op, op, &u->pending.ops) if (op->kind == OP_FIELDS && op->guid == guid && op->comp == comp && op->orig) prev = op;
-        if (prev) {
+        if (prev && prev->orig_desc && prev->orig_desc->layout_hash == t->layout_hash) {
             deltas(u, t, prev->orig, now, prev);
         } else {
             Op op = { .kind = OP_FIELDS, .guid = guid, .comp = comp };
             deltas(u, t, cap.value, now, &op);
             if (u->depth > 0) {
                 op.orig = cap.value; /* kept until the group ends */
+                op.orig_desc = cap.desc;
                 cap.value = NULL;
             }
             add_op(u, label, op);
@@ -357,10 +369,7 @@ bool kly_undo_commit(KlyUndoStack *u, KlyEntity e, KlyId comp, const char *label
         note(u, e);
         recorded = true;
     }
-    if (cap.value) {
-        kly_value_fini(reg, t->id, cap.value, 1);
-        kly_free(cap.value);
-    }
+    value_free(u, comp, cap.desc, cap.value);
     return recorded;
 }
 
@@ -487,13 +496,24 @@ void kly_undo_push(KlyUndoStack *u, const KlyUndoCommandDesc *cmd) {
     add_op(u, cmd->label, op);
 }
 
+static bool op_owned(const Op *op, uint32_t owner) { return op->kind == OP_CUSTOM && op->custom.owner == owner; }
+
 void kly_undo_remove_owner(KlyUndoStack *u, uint32_t owner) {
     if (!owner) return;
+    /* An open group is cut the same way: from the owner's first op on (the
+     * ones after it may depend on it), keeping what came before. */
+    if (u->has_pending)
+        for (uint32_t i = 0; i < u->pending.ops.len; i++) {
+            if (!op_owned(&u->pending.ops.data[i], owner)) continue;
+            for (uint32_t k = i; k < u->pending.ops.len; k++) op_free(u, &u->pending.ops.data[k]);
+            u->pending.ops.len = i;
+            break;
+        }
     /* History through an owner's command can't be replayed without it:
      * drop every entry that contains one, and everything after it. */
     for (uint32_t i = 0; i < u->entries.len; i++) {
         bool has = false;
-        kly_vec_foreach(Op, op, &u->entries.data[i].ops) if (op->kind == OP_CUSTOM && op->custom.owner == owner) has = true;
+        kly_vec_foreach(Op, op, &u->entries.data[i].ops) if (op_owned(op, owner)) has = true;
         if (!has) continue;
         for (uint32_t k = i; k < u->entries.len; k++) entry_free(u, &u->entries.data[k]);
         u->entries.len = i;
