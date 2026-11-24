@@ -13,6 +13,7 @@ const std = @import("std");
 const modules = .{
     @import("engine/core/module.zig"),
     @import("engine/ecs/module.zig"),
+    @import("engine/save/module.zig"),
 };
 
 const c_flags_common = [_][]const u8{
