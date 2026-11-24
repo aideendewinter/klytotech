@@ -122,6 +122,14 @@ typedef struct RtEntGuid {
 
 /* ---- the runtime ---- */
 
+/* Something fading in this frame (an HLOD node or a Full zone's level-0
+ * cell) and its coverage. */
+typedef struct RtFading {
+    KlyHlodKey key;
+    float alpha;
+    uint32_t draw; /* a Full zone's index in s_draw, UINT32_MAX for nodes */
+} RtFading;
+
 struct KlyRuntime {
     KlyRuntimeDesc desc;
     char *project_path;
@@ -188,6 +196,10 @@ struct KlyRuntime {
     KlyVec(KlyTier) s_tiers;
     KlyVec(RtDrawZone) s_draw;
     KlyVec(KlyHlodKey) s_hlod;
+    /* HLOD cross-fades (runtime_frame.c): nodes drawn last frame, so a
+     * replaced node keeps fading out while its replacement fades in */
+    KlyVec(KlyHlodKey) hlod_drawn, s_hlod_now;
+    KlyVec(RtFading) s_fading;
     RtImplicitVec s_new_implicit;
     KlyVec(RtHlodMesh *) hlod_retired;  /* replaced bakes, kept until destroy (loads may read them) */
 };

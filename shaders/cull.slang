@@ -2,6 +2,12 @@
 // items append a DrawIndexedIndirect command to their draw group's range;
 // counts[group] feeds vkCmdDrawIndexedIndirectCount. Mirrors
 // kly_cull_item_cpu (engine/render/render_cull.c) operation for operation.
+//
+// Every zone of a view is culled into one command/count buffer (item_base,
+// group_base). Two-phase occlusion: phase 1 tests HiZ against the previous
+// frame's depth (hiz_view projects with last frame's matrix) and flags the
+// items that failed only that test; phase 2 re-tests just those against
+// this frame's depth after the first depth pass.
 import bindless;
 import render_common;
 
@@ -25,14 +31,19 @@ struct CullPush {
     float3 zone_offset;
     uint hiz_width;
     uint hiz_height;
+    uint item_base;  // first command slot / late flag of this zone
+    uint group_base; // first count of this zone
+    uint late;       // uint per item: failed only HiZ in phase 1 (NONE = no flags)
+    uint phase;      // 0 = single pass, 1 = phase 1, 2 = phase 2 (flagged items only)
+    uint hiz_view;   // its first 64 bytes: the matrix the HiZ test projects with
 };
 [[vk::push_constant]] ConstantBuffer<CullPush> pc;
 
-bool hiz_visible(ViewData v, float3 bmin, float3 bmax) {
+bool hiz_visible(float4x4 vp, float3 bmin, float3 bmax) {
     float minx = 1, miny = 1, maxx = 0, maxy = 0, minz = 1;
     for (uint i = 0; i < 8; i++) {
         float3 c = float3((i & 1) != 0 ? bmax.x : bmin.x, (i & 2) != 0 ? bmax.y : bmin.y, (i & 4) != 0 ? bmax.z : bmin.z);
-        float4 p = view_project(v, c);
+        float4 p = mat_point(vp, c);
         if (p.w <= 1e-4) return true;
         float x = p.x / p.w * 0.5 + 0.5, y = p.y / p.w * 0.5 + 0.5, z = p.z / p.w;
         minx = min(minx, x);
@@ -55,8 +66,10 @@ bool hiz_visible(ViewData v, float3 bmin, float3 bmax) {
     while (level + 1 < pc.hiz_mips && (((x1 >> level) - (x0 >> level)) > 1 || ((y1 >> level) - (y0 >> level)) > 1)) level++;
     int lw = max(w >> level, 1), lh = max(h >> level, 1);
     float far = 0.0;
-    for (int y = y0 >> level; y <= min(y1 >> level, lh - 1); y++) {
-        for (int x = x0 >> level; x <= min(x1 >> level, lw - 1); x++)
+    // odd sizes fold their last row/column into the previous texel of the
+    // next mip, so clamp both ends of the range
+    for (int y = min(y0 >> level, lh - 1); y <= min(y1 >> level, lh - 1); y++) {
+        for (int x = min(x0 >> level, lw - 1); x <= min(x1 >> level, lw - 1); x++)
             far = max(far, tex(pc.hiz).Load(int3(x, y, int(level))).r);
     }
     return minz <= far;
@@ -67,20 +80,25 @@ bool hiz_visible(ViewData v, float3 bmin, float3 bmax) {
 void cs_cull(uint3 id: SV_DispatchThreadID) {
     uint i = id.x;
     if (i >= pc.item_count) return;
+    bool late_flags = pc.late != 0xffffffffu;
+    if (pc.phase == 2 && buf(pc.late).Load((pc.item_base + i) * 4) == 0) return;
     uint2 item = buf(pc.items).Load2(i * 8);
     Cluster c = load_cluster(pc.clusters, item.x);
     Instance inst = load_instance(pc.instances, item.y);
     ViewData v = load_view(pc.view);
     float3 center = instance_point(inst, c.center) + pc.zone_offset;
     float radius = c.radius * inst.max_scale;
-    if ((pc.flags & CULL_FRUSTUM) != 0) {
-        for (uint p = 0; p < 6; p++) {
-            if (dot(v.planes[p].xyz, center) + v.planes[p].w + radius < 0.0) return;
+    if (pc.phase != 2) {
+        if (late_flags) buf(pc.late).Store((pc.item_base + i) * 4, 0);
+        if ((pc.flags & CULL_FRUSTUM) != 0) {
+            for (uint p = 0; p < 6; p++) {
+                if (dot(v.planes[p].xyz, center) + v.planes[p].w + radius < 0.0) return;
+            }
         }
-    }
-    if ((pc.flags & CULL_CONE) != 0 && c.cone_cutoff < 1.0) {
-        float3 axis = normalize(instance_dir(inst, c.cone_axis));
-        if (dot(center, axis) >= c.cone_cutoff * length(center) + radius) return;
+        if ((pc.flags & CULL_CONE) != 0 && c.cone_cutoff < 1.0) {
+            float3 axis = normalize(instance_dir(inst, c.cone_axis));
+            if (dot(center, axis) >= c.cone_cutoff * length(center) + radius) return;
+        }
     }
     if ((pc.flags & CULL_HIZ) != 0) {
         float3 lo = float3(1e30), hi = float3(-1e30);
@@ -91,13 +109,17 @@ void cs_cull(uint3 id: SV_DispatchThreadID) {
             lo = min(lo, p);
             hi = max(hi, p);
         }
-        if (!hiz_visible(v, lo, hi)) return;
+        float4x4 hvp = load_mat(pc.hiz_view, 0);
+        if (!hiz_visible(hvp, lo, hi)) {
+            if (pc.phase == 1 && late_flags) buf(pc.late).Store((pc.item_base + i) * 4, 1);
+            return;
+        }
     }
     uint group = buf(pc.item_groups).Load(i * 4);
     uint first_item = buf(pc.groups).Load(group * 24 + 8);
     uint slot;
-    buf(pc.counts).InterlockedAdd(group * 4, 1, slot);
-    uint at = (first_item + slot) * 20;
+    buf(pc.counts).InterlockedAdd((pc.group_base + group) * 4, 1, slot);
+    uint at = (pc.item_base + first_item + slot) * 20;
     RWByteAddressBuffer cmds = buf(pc.commands);
     cmds.Store4(at, uint4(c.index_count, 1, c.first_index, 0));
     cmds.Store(at + 16, item.y);

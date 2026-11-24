@@ -5,7 +5,7 @@ pub const Stage = enum { vertex, fragment, compute };
 pub const Entry = struct { file: []const u8, entry: []const u8, stage: Stage };
 
 /// Shared modules imported by the shaders below (rebuild triggers).
-pub const modules = [_][]const u8{ "bindless", "render_common" };
+pub const modules = [_][]const u8{ "bindless", "render_common", "lighting" };
 
 pub const entries = [_]Entry{
     .{ .file = "rhi_test", .entry = "cs_fill", .stage = .compute },
@@ -15,6 +15,17 @@ pub const entries = [_]Entry{
     .{ .file = "hiz", .entry = "cs_hiz", .stage = .compute },
     .{ .file = "forward", .entry = "vs_main", .stage = .vertex },
     .{ .file = "forward", .entry = "fs_main", .stage = .fragment },
+    .{ .file = "forward", .entry = "fs_depth", .stage = .fragment },
+    .{ .file = "pbr", .entry = "fs_pbr", .stage = .fragment },
+    .{ .file = "clusters", .entry = "cs_clusters", .stage = .compute },
+    .{ .file = "post", .entry = "vs_fullscreen", .stage = .vertex },
+    .{ .file = "post", .entry = "vs_far", .stage = .vertex },
+    .{ .file = "post", .entry = "fs_sky", .stage = .fragment },
+    .{ .file = "post", .entry = "fs_taa", .stage = .fragment },
+    .{ .file = "post", .entry = "fs_bloom_down", .stage = .fragment },
+    .{ .file = "post", .entry = "fs_bloom_up", .stage = .fragment },
+    .{ .file = "post", .entry = "fs_tonemap", .stage = .fragment },
+    .{ .file = "post", .entry = "fs_fxaa", .stage = .fragment },
     .{ .file = "shift", .entry = "vs_fullscreen", .stage = .vertex },
     .{ .file = "shift", .entry = "fs_composite", .stage = .fragment },
     .{ .file = "portal", .entry = "vs_composite", .stage = .vertex },

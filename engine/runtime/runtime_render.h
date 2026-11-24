@@ -3,12 +3,15 @@
  * The GPU side (runtime_render.c) stays apart from the simulation: it
  * never sees the ECS. Everything crosses this header as plain data: static
  * mesh instances in zone space, cooked batches and HLOD meshes (CPU, any
- * thread), GPU zones and frames (main thread). */
+ * thread), GPU zones and frames (main thread). Geometry, materials and
+ * textures come from the renderer's asset library (kly/render_assets.h),
+ * which the editor uses too. */
 #ifndef KLY_RUNTIME_RENDER_H
 #define KLY_RUNTIME_RENDER_H
 
 #include "kly/assets.h"
 #include "kly/math.h"
+#include "kly/render_assets.h"
 #include "kly/platform.h"
 #include "kly/portal_types.h"
 #include "kly/settings.h"
@@ -19,17 +22,12 @@ typedef struct KlyRenderer KlyRenderer;
 typedef struct KlyRenderGraph KlyRenderGraph;
 
 typedef struct RtRender RtRender;
-typedef struct RtBatch RtBatch;      /* cooked zone (or HLOD) geometry and materials */
-typedef struct RtHlodMesh RtHlodMesh; /* one baked HLOD level of a node */
-typedef struct RtGpuZone RtGpuZone;  /* an uploaded batch */
+typedef KlySceneBatch RtBatch;     /* cooked zone (or HLOD) geometry and materials */
+typedef KlySceneHlod RtHlodMesh;   /* one baked HLOD level of a node */
+typedef struct RtGpuZone RtGpuZone; /* an uploaded batch */
 
 /* Mesh `mesh` of the model asset `model`, placed in zone (or node) space. */
-typedef struct RtStaticInstance {
-    uint64_t model;
-    uint32_t mesh;
-    KlyMat4 transform;
-    uint64_t entity_guid;    /* 0 for tiles */
-} RtStaticInstance;
+typedef KlySceneInstance RtStaticInstance;
 typedef KlyVec(RtStaticInstance) RtInstanceVec;
 
 /* Cooked models are mapped from `assets` (may be NULL) at creation; with a
@@ -67,6 +65,10 @@ typedef struct RtDrawZone {
     KlyWorld *world;
     RtGpuZone *zone;
     KlyIVec3 origin_cell;    /* cell whose minimum corner is the batch's origin */
+    /* Cross-fade coverage (KlyViewZone.fade): 0 = fully drawn. The LOD side
+     * of a fade sets fade_complement. */
+    float fade;
+    bool fade_complement;
 } RtDrawZone;
 
 typedef void (*RtViewsHook)(void *user, KlyRenderGraph *g);
@@ -90,6 +92,7 @@ typedef struct RtFrame {
     const KlySettings *settings;     /* portal quality, recursion and budget */
     bool shifting;                   /* a world shift is blending: also draw blend.from */
     KlyShiftBlend blend;
+    float time_s;                    /* presentation time (film grain) */
 } RtFrame;
 
 /* Renders into an offscreen RGBA8 target and copies the pixels to rgba. */

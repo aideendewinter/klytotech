@@ -8,6 +8,8 @@ import bindless;
 public struct Vertex {
     public float3 pos;
     public float3 normal;
+    public float3 tangent;
+    public float tangent_sign; // bitangent = cross(n, t) * sign
     public float2 uv;
 };
 
@@ -31,6 +33,8 @@ public Vertex load_vertex(uint buffer, uint index) {
     Vertex v;
     v.pos = asfloat(a.xyz);
     v.normal = oct_decode(a.w);
+    v.tangent = oct_decode(b.x);
+    v.tangent_sign = b.w != 0 ? -1.0 : 1.0;
     v.uv = asfloat(b.yz);
     return v;
 }
@@ -123,3 +127,155 @@ public ViewData load_view(uint buffer) {
 public float4 view_project(ViewData v, float3 p) {
     return v.c0 * p.x + v.c1 * p.y + v.c2 * p.z + v.c3;
 }
+
+public float4x4 load_mat(uint buffer, uint offset) {
+    RWByteAddressBuffer b = buf(buffer);
+    // columns, so mul(m, v) below is written as column combinations
+    return float4x4(asfloat(b.Load4(offset)), asfloat(b.Load4(offset + 16)), asfloat(b.Load4(offset + 32)),
+                    asfloat(b.Load4(offset + 48)));
+}
+
+// Column-major matrix (rows of the float4x4 hold the columns) times a point.
+public float4 mat_point(float4x4 cols, float3 p) {
+    return cols[0] * p.x + cols[1] * p.y + cols[2] * p.z + cols[3];
+}
+
+// The FULL-path part of the view constants (RenderGpuView, render_internal.h).
+public static const uint VIEW_GROUND = 208;
+public static const uint VIEW_VIEW = 224;
+public static const uint VIEW_INV_PROJ = 288;
+public static const uint VIEW_UNJIT_VP = 352;
+public static const uint VIEW_PREV_VP = 416;
+public static const uint VIEW_SCREEN = 480;
+public static const uint VIEW_JITTER = 496;
+public static const uint VIEW_CLUSTER_Z = 512;
+public static const uint VIEW_CLUSTER_DIMS = 528;
+public static const uint VIEW_LIGHTS = 544;
+public static const uint VIEW_SHADOW = 560;
+public static const uint VIEW_CASCADE_FAR = 576;
+public static const uint VIEW_CASCADE_VP = 592;
+public static const uint VIEW_SHADOW_PARAMS = 848;
+public static const uint VIEW_MISC = 864;
+public static const uint VIEW_LOCAL_PARAMS = 880;
+public static const uint VIEW_SKY = 896;
+public static const uint VIEW_EYE = 912;
+public static const uint VIEW_INV_UNJIT_VP = 928;
+public static const uint VIEW_CLEAR = 992;
+public static const uint VIEW_SIZE = 1008;
+
+public static const uint CLUSTER_MAX_LIGHTS = 32;
+
+// KlyMaterialDesc on the GPU (RenderGpuMaterial): 80 bytes.
+public static const uint MAT_STRIDE = 80;
+public static const uint MAT_DOUBLE_SIDED = 1;
+public static const uint MAT_ALPHA_MASK = 2;
+public static const uint MAT_ALPHA_BLEND = 4;
+public static const uint MAT_UNLIT = 8;
+
+public struct Material {
+    public float4 base_color;
+    public float roughness, metallic, normal_scale, alpha_cutoff;
+    public float3 emissive;
+    public uint flags;
+    public uint base_tex, normal_tex, mr_tex, emissive_tex;
+    public uint occlusion_tex;
+    public float occlusion_strength;
+};
+
+public Material load_material(uint buffer, uint index) {
+    RWByteAddressBuffer b = buf(buffer);
+    uint at = index * MAT_STRIDE;
+    Material m;
+    m.base_color = asfloat(b.Load4(at));
+    float4 p = asfloat(b.Load4(at + 16));
+    m.roughness = p.x;
+    m.metallic = p.y;
+    m.normal_scale = p.z;
+    m.alpha_cutoff = p.w;
+    uint4 e = b.Load4(at + 32);
+    m.emissive = asfloat(e.xyz);
+    m.flags = e.w;
+    uint4 t = b.Load4(at + 48);
+    m.base_tex = t.x;
+    m.normal_tex = t.y;
+    m.mr_tex = t.z;
+    m.emissive_tex = t.w;
+    uint2 o = b.Load2(at + 64);
+    m.occlusion_tex = o.x;
+    m.occlusion_strength = asfloat(o.y);
+    return m;
+}
+
+// Per-draw push constants shared by every mesh pass (DrawPush in
+// render_internal.h): 48 bytes.
+public struct DrawPush {
+    public uint view;
+    public uint vertices;
+    public uint instances;
+    public uint materials;
+    public uint material;
+    public uint sampler;
+    public float fade;     // dither coverage, 1 = everything
+    public uint draw_flags; // DRAW_*
+    public float3 zone_offset;
+    public uint frame;
+};
+public static const uint DRAW_FADE_COMPLEMENT = 1;
+public static const uint DRAW_FLIP = 2;
+
+// Temporal dither in [0, 1): a hashed per-pixel threshold that changes every
+// frame (TAA averages it into a smooth cross-fade).
+public float dither_noise(uint2 px, uint frame) {
+    uint h = px.x * 0x8da6b343u ^ px.y * 0xd8163841u ^ (frame & 63u) * 0xcb1ab31fu;
+    h = (h ^ (h >> 15)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12)) * 0x297a2d39u;
+    h ^= h >> 15;
+    return float(h >> 8) / 16777216.0;
+}
+
+// True when the fragment is hidden by the zone's cross-fade.
+public bool dither_discard(DrawPush p, float2 frag) {
+    if (p.fade >= 1.0) return false;
+    float n = dither_noise(uint2(frag), p.frame);
+    if ((p.draw_flags & DRAW_FADE_COMPLEMENT) != 0) return n < 1.0 - p.fade;
+    return n >= p.fade;
+}
+
+// Vertex -> fragment interface of every mesh pass.
+public struct MeshVsOut {
+    public float4 pos : SV_Position;
+    public float3 world;   // camera-relative position
+    public float3 normal;
+    public float3 tangent;
+    public float tangent_sign;
+    public float2 uv;
+};
+
+// Fullscreen triangle (post passes, sky).
+public struct FullscreenOut {
+    public float4 pos : SV_Position;
+    public float2 uv;
+};
+
+public FullscreenOut fullscreen_vertex(uint vid, float z) {
+    float2 p = float2(float((vid << 1) & 2), float(vid & 2));
+    FullscreenOut o;
+    o.pos = float4(p * 2.0 - 1.0, z, 1.0);
+    o.uv = p;
+    return o;
+}
+
+public float3 srgb_encode(float3 c) {
+    c = saturate(c);
+    float3 lo = c * 12.92;
+    float3 hi = 1.055 * pow(c, float3(1.0 / 2.4)) - 0.055;
+    return float3(c.x <= 0.0031308 ? lo.x : hi.x, c.y <= 0.0031308 ? lo.y : hi.y, c.z <= 0.0031308 ? lo.z : hi.z);
+}
+
+public float3 srgb_decode(float3 c) {
+    float3 lo = c / 12.92;
+    float3 hi = pow((c + 0.055) / 1.055, float3(2.4));
+    return float3(c.x <= 0.04045 ? lo.x : hi.x, c.y <= 0.04045 ? lo.y : hi.y, c.z <= 0.04045 ? lo.z : hi.z);
+}
+
+public float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }

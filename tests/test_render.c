@@ -772,7 +772,7 @@ KLY_TEST(render_forward_draws_merged_zone) {
         kly_rg_reset(g);
         KlyViewOutputs vo = kly_render_add_view(g, r, &view, "main");
         readback_tex(g, vo.color, px_buf[pass]);
-        if (pass) readback_buf(g, vo.draw_counts[0], counts, rm.batch.group_count * 4);
+        if (pass) readback_buf(g, vo.counts, counts, rm.batch.group_count * 4);
         run_graph(rhi, g);
     }
     const Rgba8 *a = kly_rhi_buffer_map(rhi, px_buf[0]), *c = kly_rhi_buffer_map(rhi, px_buf[1]);

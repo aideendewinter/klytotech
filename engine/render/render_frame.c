@@ -1,0 +1,848 @@
+/* View subgraphs (kly_render_add_view, see render.h for the frame
+ * structure): one setup pass uploads every constant buffer of the view,
+ * culling covers all zones per pass (two-phase with a view history), the
+ * depth pre-pass, sun cascades and the local shadow atlas, light clusters,
+ * the lit passes and the transparent pass; render_post.c finishes FULL
+ * views. Pass data carries a flexible array of zones, so a view can draw
+ * any number of them. */
+#include "render_internal.h"
+
+#include <math.h>
+#include <stdlib.h>
+
+typedef struct ZoneDraw {
+    KlyRenderZone *z;
+    float offset[3];
+    float fade;          /* 1 = fully drawn */
+    uint32_t draw_flags; /* DRAW_FADE_COMPLEMENT */
+    uint32_t item_base, group_base;
+} ZoneDraw;
+
+typedef struct SortedGroup {
+    uint32_t zone, group;
+} SortedGroup;
+
+enum { MP_OPAQUE = 1, MP_BLEND = 2 };
+
+/* A mesh pass over the view's zones. */
+typedef struct MeshPass {
+    KlyRenderer *r;
+    uint32_t kind;  /* RP_* */
+    uint32_t which; /* MP_* */
+    bool culled;
+    uint32_t phases;
+    KlyRgBuffer commands[2], counts[2];
+    KlyRgBuffer view_buf;
+    uint32_t frame;
+    bool sky; /* FULL lit pass: the sky after the opaque draws */
+    uint32_t zone_count, sorted_count;
+    ZoneDraw zones[]; /* then SortedGroup[sorted_count] */
+} MeshPass;
+
+#define LOCAL_TILES 16u
+#define MAX_TILES (LOCAL_TILES > KLY_RENDER_MAX_CASCADES ? LOCAL_TILES : KLY_RENDER_MAX_CASCADES)
+
+typedef struct ShadowTile {
+    KlyRect rect;
+    KlyRgBuffer view_buf;
+    KlyRgBuffer commands, counts; /* culled (cascades); 0 = static draws */
+} ShadowTile;
+
+typedef struct ShadowPass {
+    KlyRenderer *r;
+    uint32_t frame;
+    uint32_t tile_count;
+    ShadowTile tiles[MAX_TILES];
+    uint32_t zone_count, mask_words;
+    ZoneDraw zones[]; /* then uint32_t masks[tile_count][mask_words] (local tiles) */
+} ShadowPass;
+
+typedef struct CullPass {
+    KlyRenderer *r;
+    float view[16], planes[6][4];
+    float hiz_vp[16];
+    KlyRgBuffer view_buf, hiz_view_buf, commands, counts, late;
+    KlyRgTexture hiz;
+    uint32_t flags, phase, hiz_w, hiz_h, hiz_mips;
+    uint32_t zone_count, total_groups;
+    ZoneDraw zones[];
+} CullPass;
+
+/* Constant buffers of a view, uploaded by its setup pass. View-type
+ * buffers get the bindless indices of their transient resources patched in
+ * at execution. */
+typedef struct SetupPass {
+    KlyRenderer *r;
+    RenderGpuView main;
+    KlyRgBuffer main_buf;
+    KlyRgBuffer lights, cluster_counts, cluster_indices, tiles;
+    KlyRgTexture sun_atlas, local_atlas;
+    uint32_t light_count, tile_count, extra_count;
+    RenderGpuLight light_data[KLY_RENDER_MAX_LIGHTS];
+    RenderGpuShadowTile tile_data[LOCAL_TILES];
+    KlyRgBuffer extra_bufs[MAX_TILES + KLY_RENDER_MAX_CASCADES];
+    float extra_vp[MAX_TILES + KLY_RENDER_MAX_CASCADES][16];
+} SetupPass;
+
+/* ---- Helpers --------------------------------------------------------------------------- */
+
+static void fill_planes(KlyMat4 vp, float planes[6][4]) {
+    KlyFrustum f = kly_frustum_from_matrix(vp);
+    for (int i = 0; i < 6; i++) {
+        planes[i][0] = f.planes[i].n.x;
+        planes[i][1] = f.planes[i].n.y;
+        planes[i][2] = f.planes[i].n.z;
+        planes[i][3] = f.planes[i].d;
+    }
+}
+
+static void put_mat(float dst[16], KlyMat4 m) { memcpy(dst, m.m, sizeof m.m); }
+
+static size_t zones_size(uint32_t n) { return sizeof(ZoneDraw) * n; }
+
+static KlyRgBuffer small_buffer(KlyRenderGraph *g, const char *name, uint64_t size) {
+    return kly_rg_buffer(g, name, &(KlyRgBufferDesc){ KLY_MAX(size, 16ull) });
+}
+
+/* Creates the pipeline variants a pass will bind (at build time, so
+ * recording never creates pipelines). */
+static uint32_t pass_key(uint32_t kind, const KlyDrawGroup *g, const ZoneDraw *zd) {
+    uint32_t key = render_pipe_key(g->pipeline_key, zd->fade < 1.0f && kind != RP_SHADOW);
+    if (kind == RP_SHADOW) key &= PK_ALPHA_MASK; /* both faces, no dither */
+    if (kind == RP_DEPTH) key &= ~(uint32_t)PK_BLEND;
+    return key;
+}
+
+static void ensure_pipelines(KlyRenderer *r, uint32_t kind, uint32_t which, const ZoneDraw *zones, uint32_t n) {
+    for (uint32_t zi = 0; zi < n; zi++) {
+        const KlyRenderZone *z = zones[zi].z;
+        for (uint32_t gi = 0; gi < z->group_count; gi++) {
+            const KlyDrawGroup *g = &z->cpu_groups[gi];
+            bool blend = g->pipeline_key & KLY_RENDER_MATERIAL_ALPHA_BLEND;
+            if (!(which & (blend ? MP_BLEND : MP_OPAQUE))) continue;
+            render_mesh_pipeline(r, kind, pass_key(kind, g, &zones[zi]));
+        }
+    }
+}
+
+/* ---- Setup ---------------------------------------------------------------------------- */
+
+static void exec_setup(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    const SetupPass *d = data;
+    KlyRhi *rhi = kly_rg_rhi(ctx);
+    RenderGpuView v = d->main;
+    if (d->lights.id) {
+        v.lights[0] = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->lights));
+        v.lights[2] = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->cluster_counts));
+        v.lights[3] = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->cluster_indices));
+        kly_cmd_upload_buffer(cmd, kly_rg_get_buffer(ctx, d->lights), 0, d->light_data, sizeof(RenderGpuLight) * d->light_count);
+    }
+    if (d->sun_atlas.id) v.shadow[0] = kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->sun_atlas));
+    if (d->local_atlas.id) {
+        v.shadow[2] = kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->local_atlas));
+        v.shadow[3] = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->tiles));
+        kly_cmd_upload_buffer(cmd, kly_rg_get_buffer(ctx, d->tiles), 0, d->tile_data, sizeof(RenderGpuShadowTile) * d->tile_count);
+    }
+    kly_cmd_upload_buffer(cmd, kly_rg_get_buffer(ctx, d->main_buf), 0, &v, sizeof v);
+    /* shadow-tile views: the vertex shader reads the ViewData prefix */
+    for (uint32_t i = 0; i < d->extra_count; i++) {
+        RenderGpuView t = d->main;
+        memcpy(t.vp, d->extra_vp[i], sizeof t.vp);
+        KlyMat4 m;
+        memcpy(m.m, d->extra_vp[i], sizeof m.m);
+        fill_planes(m, t.planes);
+        kly_cmd_upload_buffer(cmd, kly_rg_get_buffer(ctx, d->extra_bufs[i]), 0, &t, 208);
+    }
+}
+
+/* ---- Culling --------------------------------------------------------------------------- */
+
+static void exec_cull_pass(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    const CullPass *d = data;
+    KlyRhi *rhi = kly_rg_rhi(ctx);
+    KlyBuffer view = kly_rg_get_buffer(ctx, d->view_buf), hview = kly_rg_get_buffer(ctx, d->hiz_view_buf);
+    KlyBuffer counts = kly_rg_get_buffer(ctx, d->counts);
+    float head[52] = { 0 }; /* ViewData's culling prefix: vp, planes, (unused) lighting */
+    memcpy(head, d->view, sizeof d->view);
+    memcpy(head + 16, d->planes, sizeof d->planes);
+    kly_cmd_upload_buffer(cmd, view, 0, head, sizeof head);
+    kly_cmd_upload_buffer(cmd, hview, 0, d->hiz_vp, sizeof d->hiz_vp);
+    kly_cmd_fill_buffer(cmd, counts, 0, UINT64_MAX, 0);
+    KlyBarrier b = { .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE };
+    kly_cmd_barriers(cmd, &b, 1);
+    kly_cmd_bind_pipeline(cmd, d->r->cull);
+    uint32_t cmds = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->commands));
+    uint32_t cnts = kly_rhi_buffer_bindless(rhi, counts);
+    uint32_t late = d->late.id ? kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->late)) : KLY_BINDLESS_NONE;
+    uint32_t hiz = d->hiz.id ? kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->hiz)) : KLY_BINDLESS_NONE;
+    for (uint32_t zi = 0; zi < d->zone_count; zi++) {
+        const ZoneDraw *zd = &d->zones[zi];
+        const KlyRenderZone *z = zd->z;
+        if (!z->item_count) continue;
+        CullPush pc = {
+            .view = kly_rhi_buffer_bindless(rhi, view),
+            .items = kly_rhi_buffer_bindless(rhi, z->items),
+            .clusters = kly_rhi_buffer_bindless(rhi, z->clusters),
+            .instances = kly_rhi_buffer_bindless(rhi, z->instances),
+            .item_groups = kly_rhi_buffer_bindless(rhi, z->item_groups),
+            .groups = kly_rhi_buffer_bindless(rhi, z->groups),
+            .commands = cmds,
+            .counts = cnts,
+            .item_count = z->item_count,
+            .flags = d->hiz.id ? d->flags : d->flags & ~(uint32_t)KLY_CULL_HIZ,
+            .hiz = hiz,
+            .hiz_mips = d->hiz_mips,
+            .zone_offset = { zd->offset[0], zd->offset[1], zd->offset[2] },
+            .hiz_width = d->hiz_w,
+            .hiz_height = d->hiz_h,
+            .item_base = zd->item_base,
+            .group_base = zd->group_base,
+            .late = late,
+            .phase = d->phase,
+            .hiz_view = kly_rhi_buffer_bindless(rhi, hview),
+        };
+        kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
+        kly_cmd_dispatch(cmd, (z->item_count + 63) / 64, 1, 1);
+    }
+}
+
+typedef struct CullDesc {
+    KlyMat4 vp, hiz_vp;
+    uint32_t flags, phase;
+    KlyRgTexture hiz;
+    uint32_t hiz_w, hiz_h, hiz_mips;
+    KlyRgBuffer late; /* phase 1 writes it, phase 2 reads it */
+} CullDesc;
+
+static KlyCullOutputs add_cull_pass(KlyRenderGraph *g, KlyRenderer *r, const ZoneDraw *zones, uint32_t n,
+                                    uint32_t total_items, uint32_t total_groups, const CullDesc *cd, const char *name) {
+    size_t size = sizeof(CullPass) + zones_size(n);
+    CullPass *d = kly_alloc(size);
+    memset(d, 0, sizeof *d);
+    d->r = r;
+    put_mat(d->view, cd->vp);
+    fill_planes(cd->vp, d->planes);
+    put_mat(d->hiz_vp, cd->hiz_vp);
+    d->view_buf = small_buffer(g, "cull view", sizeof(float) * 52);
+    d->hiz_view_buf = small_buffer(g, "hiz view", 64);
+    d->commands = small_buffer(g, "commands", (uint64_t)total_items * sizeof(KlyDrawIndexedIndirect));
+    d->counts = small_buffer(g, "counts", (uint64_t)total_groups * 4);
+    d->late = cd->late;
+    d->hiz = cd->hiz;
+    d->flags = cd->flags;
+    d->phase = cd->phase;
+    d->hiz_w = cd->hiz_w;
+    d->hiz_h = cd->hiz_h;
+    d->hiz_mips = cd->hiz_mips;
+    d->zone_count = n;
+    d->total_groups = total_groups;
+    memcpy(d->zones, zones, zones_size(n));
+    KlyRgPass p = kly_rg_add_pass(g, name, KLY_QUEUE_COMPUTE, exec_cull_pass, d, size);
+    kly_rg_use_buffer(g, p, d->view_buf, KLY_RHI_ACCESS_TRANSFER_WRITE | KLY_RHI_ACCESS_COMPUTE_READ);
+    kly_rg_use_buffer(g, p, d->hiz_view_buf, KLY_RHI_ACCESS_TRANSFER_WRITE | KLY_RHI_ACCESS_COMPUTE_READ);
+    kly_rg_use_buffer(g, p, d->counts, KLY_RHI_ACCESS_TRANSFER_WRITE | KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE);
+    kly_rg_use_buffer(g, p, d->commands, KLY_RHI_ACCESS_COMPUTE_WRITE);
+    if (cd->late.id)
+        kly_rg_use_buffer(g, p, cd->late, cd->phase == 2 ? KLY_RHI_ACCESS_COMPUTE_READ : KLY_RHI_ACCESS_COMPUTE_WRITE);
+    if (cd->hiz.id) kly_rg_use_texture(g, p, cd->hiz, KLY_RHI_ACCESS_COMPUTE_READ);
+    KlyCullOutputs out = { d->commands, d->counts };
+    kly_free(d);
+    return out;
+}
+
+/* ---- Mesh passes ------------------------------------------------------------------------ */
+
+typedef struct Binder {
+    KlyCmd *cmd;
+    KlyRhi *rhi;
+    KlyRenderer *r;
+    uint32_t kind;
+    int bound_key;
+    const KlyRenderZone *bound_zone;
+} Binder;
+
+/* One draw group of one zone, with the given command sets (culled) or the
+ * zone's static commands. */
+static void draw_group(Binder *b, const ZoneDraw *zd, uint32_t gi, uint32_t view, uint32_t frame, const KlyBuffer *cmds,
+                       const KlyBuffer *counts, uint32_t phases) {
+    const KlyRenderZone *z = zd->z;
+    const KlyDrawGroup *g = &z->cpu_groups[gi];
+    if (!g->item_count && !g->draw_count) return;
+    if (b->bound_zone != z) {
+        kly_cmd_bind_index_buffer(b->cmd, z->indices, 0, false);
+        b->bound_zone = z;
+    }
+    uint32_t key = pass_key(b->kind, g, zd);
+    if ((int)key != b->bound_key) {
+        kly_cmd_bind_pipeline(b->cmd, render_mesh_pipeline(b->r, b->kind, key));
+        b->bound_key = (int)key;
+    }
+    DrawPush pc = {
+        .view = view,
+        .vertices = kly_rhi_buffer_bindless(b->rhi, z->vertices),
+        .instances = kly_rhi_buffer_bindless(b->rhi, z->instances),
+        .materials = kly_rhi_buffer_bindless(b->rhi, z->materials),
+        .material = g->material,
+        .sampler = kly_rhi_sampler_bindless(b->rhi, b->r->linear),
+        .fade = b->kind == RP_SHADOW ? 1.0f : zd->fade,
+        .draw_flags = zd->draw_flags,
+        .zone_offset = { zd->offset[0], zd->offset[1], zd->offset[2] },
+        .frame = frame,
+    };
+    kly_cmd_push_constants(b->cmd, &pc, sizeof pc, 0);
+    if (!phases) {
+        kly_cmd_draw_indexed_indirect(b->cmd, z->draws, (uint64_t)g->first_draw * sizeof(KlyDrawIndexedIndirect),
+                                      g->draw_count, sizeof(KlyDrawIndexedIndirect));
+        return;
+    }
+    for (uint32_t ph = 0; ph < phases; ph++) {
+        kly_cmd_draw_indexed_indirect_count(b->cmd, cmds[ph],
+                                            (uint64_t)(zd->item_base + g->first_item) * sizeof(KlyDrawIndexedIndirect),
+                                            counts[ph], (uint64_t)(zd->group_base + gi) * 4, g->item_count,
+                                            sizeof(KlyDrawIndexedIndirect));
+    }
+}
+
+static void exec_mesh(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    const MeshPass *d = data;
+    KlyRhi *rhi = kly_rg_rhi(ctx);
+    uint32_t view = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->view_buf));
+    KlyBuffer cmds[2] = { { 0 }, { 0 } }, counts[2] = { { 0 }, { 0 } };
+    uint32_t phases = d->culled ? d->phases : 0;
+    for (uint32_t p = 0; p < phases; p++) {
+        cmds[p] = kly_rg_get_buffer(ctx, d->commands[p]);
+        counts[p] = kly_rg_get_buffer(ctx, d->counts[p]);
+    }
+    Binder b = { cmd, rhi, d->r, d->kind, -1, NULL };
+    if (d->which & MP_OPAQUE) {
+        for (uint32_t zi = 0; zi < d->zone_count; zi++) {
+            const ZoneDraw *zd = &d->zones[zi];
+            for (uint32_t gi = 0; gi < zd->z->group_count; gi++) {
+                if (zd->z->cpu_groups[gi].pipeline_key & KLY_RENDER_MATERIAL_ALPHA_BLEND) continue;
+                draw_group(&b, zd, gi, view, d->frame, cmds, counts, phases);
+            }
+        }
+    }
+    if (d->sky) {
+        kly_cmd_bind_pipeline(cmd, d->r->sky);
+        PostPush pc = { .view = view, .sampler = kly_rhi_sampler_bindless(rhi, d->r->linear_clamp) };
+        kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
+        kly_cmd_draw(cmd, 3, 1, 0, 0);
+        b.bound_key = -1;
+    }
+    if (d->which & MP_BLEND) {
+        const SortedGroup *sorted = (const SortedGroup *)(d->zones + d->zone_count);
+        for (uint32_t i = 0; i < d->sorted_count; i++)
+            draw_group(&b, &d->zones[sorted[i].zone], sorted[i].group, view, d->frame, cmds, counts, phases);
+    }
+}
+
+typedef struct SortKey {
+    float dist;
+    uint32_t zone, group;
+} SortKey;
+
+static int sort_far_first(const void *pa, const void *pb) {
+    const SortKey *a = pa, *b = pb;
+    if (a->dist != b->dist) return a->dist > b->dist ? -1 : 1;
+    if (a->zone != b->zone) return a->zone < b->zone ? -1 : 1;
+    return a->group < b->group ? -1 : a->group > b->group;
+}
+
+/* Transparent groups back to front by the distance of their bounds' centre
+ * from the eye (ties: zone, then group, so the order is deterministic). */
+static uint32_t sort_blend(const ZoneDraw *zones, uint32_t n, KlyVec3 eye, SortedGroup **out) {
+    KlyVec(SortKey) keys = { 0 };
+    for (uint32_t zi = 0; zi < n; zi++) {
+        const KlyRenderZone *z = zones[zi].z;
+        for (uint32_t gi = 0; gi < z->group_count; gi++) {
+            if (!(z->cpu_groups[gi].pipeline_key & KLY_RENDER_MATERIAL_ALPHA_BLEND)) continue;
+            KlyVec3 c = kly_v3_add(kly_aabb_center(z->group_bounds[gi]), kly_v3(zones[zi].offset[0], zones[zi].offset[1], zones[zi].offset[2]));
+            kly_vec_push(&keys, ((SortKey){ kly_v3_dist(c, eye), zi, gi }));
+        }
+    }
+    if (keys.len) qsort(keys.data, keys.len, sizeof(SortKey), sort_far_first);
+    *out = KLY_NEW_ARRAY(SortedGroup, keys.len ? keys.len : 1);
+    for (uint32_t i = 0; i < keys.len; i++) (*out)[i] = (SortedGroup){ keys.data[i].zone, keys.data[i].group };
+    uint32_t count = keys.len;
+    kly_vec_free(&keys);
+    return count;
+}
+
+typedef struct MeshDesc {
+    uint32_t kind, which;
+    bool culled, sky;
+    uint32_t phases;
+    KlyCullOutputs cull[2];
+    KlyRgBuffer view_buf;
+    uint32_t frame;
+    const SortedGroup *sorted;
+    uint32_t sorted_count;
+} MeshDesc;
+
+static KlyRgPass add_mesh_pass(KlyRenderGraph *g, KlyRenderer *r, const char *name, const ZoneDraw *zones, uint32_t n,
+                               const MeshDesc *md) {
+    ensure_pipelines(r, md->kind, md->which, zones, n);
+    size_t size = sizeof(MeshPass) + zones_size(n) + sizeof(SortedGroup) * md->sorted_count;
+    MeshPass *d = kly_alloc(size);
+    memset(d, 0, sizeof *d);
+    d->r = r;
+    d->kind = md->kind;
+    d->which = md->which;
+    d->culled = md->culled;
+    d->phases = md->phases;
+    d->view_buf = md->view_buf;
+    d->frame = md->frame;
+    d->sky = md->sky;
+    d->zone_count = n;
+    d->sorted_count = md->sorted_count;
+    for (uint32_t p = 0; p < md->phases; p++) {
+        d->commands[p] = md->cull[p].commands;
+        d->counts[p] = md->cull[p].counts;
+    }
+    memcpy(d->zones, zones, zones_size(n));
+    if (md->sorted_count) memcpy(d->zones + n, md->sorted, sizeof(SortedGroup) * md->sorted_count);
+    KlyRgPass p = kly_rg_add_pass(g, name, KLY_QUEUE_GRAPHICS, exec_mesh, d, size);
+    kly_free(d);
+    kly_rg_use_buffer(g, p, md->view_buf, KLY_RHI_ACCESS_SHADER_READ);
+    for (uint32_t ph = 0; ph < md->phases && md->culled; ph++) {
+        kly_rg_use_buffer(g, p, md->cull[ph].commands, KLY_RHI_ACCESS_INDIRECT);
+        kly_rg_use_buffer(g, p, md->cull[ph].counts, KLY_RHI_ACCESS_INDIRECT);
+    }
+    return p;
+}
+
+/* ---- Shadows ---------------------------------------------------------------------------------- */
+
+static void exec_shadow(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    const ShadowPass *d = data;
+    KlyRhi *rhi = kly_rg_rhi(ctx);
+    const uint32_t *masks = (const uint32_t *)(d->zones + d->zone_count);
+    for (uint32_t t = 0; t < d->tile_count; t++) {
+        const ShadowTile *st = &d->tiles[t];
+        kly_cmd_set_viewport(cmd, (float)st->rect.x, (float)st->rect.y, (float)st->rect.width, (float)st->rect.height, 0, 1);
+        kly_cmd_set_scissor(cmd, st->rect);
+        uint32_t view = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, st->view_buf));
+        KlyBuffer cmds = kly_rg_get_buffer(ctx, st->commands), counts = kly_rg_get_buffer(ctx, st->counts);
+        uint32_t phases = st->commands.id ? 1 : 0;
+        Binder b = { cmd, rhi, d->r, RP_SHADOW, -1, NULL };
+        for (uint32_t zi = 0; zi < d->zone_count; zi++) {
+            if (d->mask_words && !(masks[t * d->mask_words + zi / 32] & (1u << (zi % 32)))) continue;
+            const ZoneDraw *zd = &d->zones[zi];
+            for (uint32_t gi = 0; gi < zd->z->group_count; gi++) {
+                if (zd->z->cpu_groups[gi].pipeline_key & KLY_RENDER_MATERIAL_ALPHA_BLEND) continue;
+                draw_group(&b, zd, gi, view, d->frame, &cmds, &counts, phases);
+            }
+        }
+    }
+}
+
+static KlyRgPass add_shadow_pass(KlyRenderGraph *g, KlyRenderer *r, const char *name, KlyRgTexture atlas,
+                                 const ZoneDraw *zones, uint32_t n, const ShadowTile *tiles, uint32_t tile_count,
+                                 const uint32_t *masks, uint32_t mask_words, uint32_t frame) {
+    ensure_pipelines(r, RP_SHADOW, MP_OPAQUE, zones, n);
+    size_t size = sizeof(ShadowPass) + zones_size(n) + sizeof(uint32_t) * tile_count * mask_words;
+    ShadowPass *d = kly_alloc(size);
+    memset(d, 0, sizeof *d);
+    d->r = r;
+    d->frame = frame;
+    d->tile_count = tile_count;
+    memcpy(d->tiles, tiles, sizeof(ShadowTile) * tile_count);
+    d->zone_count = n;
+    d->mask_words = mask_words;
+    memcpy(d->zones, zones, zones_size(n));
+    if (mask_words) memcpy(d->zones + n, masks, sizeof(uint32_t) * tile_count * mask_words);
+    KlyRgPass p = kly_rg_add_pass(g, name, KLY_QUEUE_GRAPHICS, exec_shadow, d, size);
+    kly_free(d);
+    kly_rg_depth(g, p, atlas, KLY_LOAD_CLEAR, 1.0f, true);
+    for (uint32_t t = 0; t < tile_count; t++) {
+        kly_rg_use_buffer(g, p, tiles[t].view_buf, KLY_RHI_ACCESS_SHADER_READ);
+        if (tiles[t].commands.id) {
+            kly_rg_use_buffer(g, p, tiles[t].commands, KLY_RHI_ACCESS_INDIRECT);
+            kly_rg_use_buffer(g, p, tiles[t].counts, KLY_RHI_ACCESS_INDIRECT);
+        }
+    }
+    return p;
+}
+
+/* ---- Light clusters ------------------------------------------------------------------------------ */
+
+typedef struct ClusterPass {
+    KlyRenderer *r;
+    KlyRgBuffer view_buf;
+    uint32_t total;
+} ClusterPass;
+
+static void exec_clusters(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    const ClusterPass *d = data;
+    uint32_t pc[4] = { kly_rhi_buffer_bindless(kly_rg_rhi(ctx), kly_rg_get_buffer(ctx, d->view_buf)), 0, 0, 0 };
+    kly_cmd_bind_pipeline(cmd, d->r->clusters);
+    kly_cmd_push_constants(cmd, pc, sizeof pc, 0);
+    kly_cmd_dispatch(cmd, (d->total + 63) / 64, 1, 1);
+}
+
+/* ---- The view ------------------------------------------------------------------------------------- */
+
+static KlyMat4 translate(KlyVec3 t) { return kly_mat4_translate(t); }
+
+static float srgb_to_linear(float c) {
+    c = KLY_CLAMP(c, 0.0f, 1.0f);
+    return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f);
+}
+
+static bool history_textures(KlyRenderer *r, KlyViewHistory *h, uint32_t w, uint32_t hh, bool taa, bool hiz) {
+    if (h->width != w || h->height != hh) {
+        kly_rhi_texture_destroy(r->rhi, h->taa[0]);
+        kly_rhi_texture_destroy(r->rhi, h->taa[1]);
+        kly_rhi_texture_destroy(r->rhi, h->hiz);
+        h->taa[0] = h->taa[1] = h->hiz = (KlyTexture){ 0 };
+        h->width = w;
+        h->height = hh;
+        kly_view_history_reset(h);
+    }
+    if (taa && !h->taa[0].id) {
+        for (int i = 0; i < 2; i++)
+            h->taa[i] = kly_rhi_texture_create(r->rhi, &(KlyTextureDesc){ .format = RENDER_HDR_FORMAT, .width = w, .height = hh,
+                                                                          .usage = KLY_TEXTURE_SAMPLED | KLY_TEXTURE_COLOR_TARGET,
+                                                                          .name = "taa history" });
+        h->taa_valid = false;
+    }
+    if (hiz && !h->hiz.id) {
+        h->hiz_w = w;
+        h->hiz_h = hh;
+        h->hiz_mips = KLY_MIN(kly_hiz_mip_count(w, hh), 16u);
+        h->hiz = kly_rhi_texture_create(r->rhi, &(KlyTextureDesc){ .format = KLY_FORMAT_R32_FLOAT, .width = w, .height = hh,
+                                                                   .mip_levels = h->hiz_mips,
+                                                                   .usage = KLY_TEXTURE_SAMPLED | KLY_TEXTURE_STORAGE,
+                                                                   .name = "hiz history" });
+        h->hiz_valid = false;
+    }
+    return (!taa || h->taa[0].id) && (!hiz || h->hiz.id);
+}
+
+KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyRenderView *v, const char *scope) {
+    KlyViewOutputs out = { 0 };
+    kly_rg_push_scope(g, scope ? scope : "view");
+    const KlyRenderSettings *rs = &r->settings;
+    bool full = v->path == KLY_RENDER_PATH_FULL;
+    bool reduced = (v->flags & KLY_VIEW_REDUCED) != 0;
+    KlyViewHistory *h = v->history;
+    uint32_t w = KLY_MAX(v->width, 1u), hh = KLY_MAX(v->height, 1u);
+
+    /* ---- zones ---- */
+    ZoneDraw *zones = KLY_NEW_ARRAY(ZoneDraw, v->zone_count ? v->zone_count : 1);
+    uint32_t n = 0, total_items = 0, total_groups = 0;
+    for (uint32_t i = 0; i < v->zone_count; i++) {
+        const KlyViewZone *vz = &v->zones[i];
+        if (!vz->zone || !vz->zone->group_count) continue;
+        float fade = vz->fade > 0 ? KLY_MIN(vz->fade, 1.0f) : 1.0f;
+        zones[n] = (ZoneDraw){ .z = vz->zone, .offset = { vz->offset.x, vz->offset.y, vz->offset.z }, .fade = fade,
+                               .draw_flags = vz->fade_complement && fade < 1.0f ? DRAW_FADE_COMPLEMENT : 0,
+                               .item_base = total_items, .group_base = total_groups };
+        total_items += vz->zone->item_count;
+        total_groups += vz->zone->group_count;
+        n++;
+    }
+
+    /* ---- temporal state and matrices ---- */
+    bool want_taa = full && h && rs->aa == KLY_AA_TAA && !(v->flags & KLY_VIEW_NO_AA);
+    bool culled = v->cull_flags != 0 && n > 0;
+    bool want_hiz = culled && (v->cull_flags & KLY_CULL_HIZ) && h;
+    if (h && !history_textures(r, h, w, hh, want_taa, want_hiz)) {
+        want_taa = false;
+        want_hiz = false;
+    }
+    uint32_t frame = h ? h->sequence : (uint32_t)r->frame;
+    r->frame++;
+    KlyVec2 jit_px = want_taa ? kly_render_jitter(frame) : kly_v2(0, 0);
+    KlyVec2 jit = kly_v2(jit_px.x * 2.0f / (float)w, jit_px.y * 2.0f / (float)hh);
+    KlyMat4 proj_jit = render_jitter_proj(v->proj, jit.x, jit.y);
+    KlyMat4 vp = kly_mat4_mul(proj_jit, v->view), vp_unjit = kly_mat4_mul(v->proj, v->view);
+    bool have_prev = h && h->valid;
+    KlyMat4 motion = translate(v->camera_motion);
+    KlyMat4 prev_unjit = have_prev ? kly_mat4_mul(h->prev_vp_unjit, motion) : vp_unjit;
+    KlyMat4 prev_jit = have_prev ? kly_mat4_mul(h->prev_vp_jit, motion) : vp;
+    bool two_phase = want_hiz && h->hiz_valid && have_prev;
+
+    /* ---- view constants ---- */
+    SetupPass *setup = KLY_NEW(SetupPass);
+    setup->r = r;
+    RenderGpuView *gv = &setup->main;
+    put_mat(gv->vp, vp);
+    fill_planes(vp, gv->planes);
+    KlyVec3 sd = kly_v3_norm(v->sun_direction);
+    memcpy(gv->sun_dir, &sd, sizeof sd);
+    memcpy(gv->sun_color, &v->sun_color, sizeof v->sun_color);
+    memcpy(gv->ambient, &v->ambient, sizeof v->ambient);
+    KlyVec3 ground = kly_v3_len2(v->ground_ambient) > 0 ? v->ground_ambient : kly_v3_scale(v->ambient, 0.4f);
+    memcpy(gv->ground, &ground, sizeof ground);
+    float exposure = (v->exposure > 0 ? v->exposure : 1.0f) * rs->brightness;
+    gv->ground[3] = exposure;
+    put_mat(gv->view, v->view);
+    put_mat(gv->inv_proj, kly_mat4_inverse(proj_jit));
+    put_mat(gv->unjit_vp, vp_unjit);
+    put_mat(gv->prev_vp, prev_unjit);
+    put_mat(gv->inv_unjit_vp, kly_mat4_inverse(vp_unjit));
+    gv->screen[0] = (float)w;
+    gv->screen[1] = (float)hh;
+    gv->screen[2] = 1.0f / (float)w;
+    gv->screen[3] = 1.0f / (float)hh;
+    gv->jitter[0] = jit.x;
+    gv->jitter[1] = jit.y;
+    gv->jitter[2] = h ? h->prev_jitter_ndc.x : 0;
+    gv->jitter[3] = h ? h->prev_jitter_ndc.y : 0;
+    gv->misc[0] = frame;
+    gv->misc[1] = kly_rhi_sampler_bindless(r->rhi, r->linear_clamp);
+    gv->misc[2] = kly_rhi_sampler_bindless(r->rhi, r->point_clamp);
+    gv->sky[0] = srgb_to_linear(v->clear_color.x) * 1.4f;
+    gv->sky[1] = srgb_to_linear(v->clear_color.y) * 1.4f;
+    gv->sky[2] = srgb_to_linear(v->clear_color.z) * 1.4f;
+    memcpy(gv->clear, &v->clear_color, sizeof gv->clear);
+    KlyVec3 eye = kly_mat4_mul_point(kly_mat4_inverse(v->view), kly_v3(0, 0, 0));
+    memcpy(gv->eye, &eye, sizeof eye);
+    gv->shadow[0] = gv->shadow[2] = gv->shadow[3] = KLY_BINDLESS_NONE;
+    gv->lights[0] = gv->lights[2] = gv->lights[3] = KLY_BINDLESS_NONE;
+    float znear, zfar;
+    render_proj_planes(v->proj, &znear, &zfar);
+
+    /* lights and clusters */
+    uint32_t light_src[KLY_RENDER_MAX_LIGHTS];
+    uint32_t nl = full && v->lights ? render_pack_lights(v->lights, v->light_count, setup->light_data, light_src) : 0;
+    setup->light_count = nl;
+    uint32_t tiles_x = (w + 63) / 64, tiles_y = (hh + 63) / 64, slices = 16;
+    if (nl) {
+        float cfar = KLY_MIN(zfar, 1000.0f), cnear = KLY_MAX(znear, 0.05f);
+        float scale = (float)slices / logf(cfar / cnear);
+        gv->cluster_z[0] = cnear;
+        gv->cluster_z[1] = zfar;
+        gv->cluster_z[2] = scale;
+        gv->cluster_z[3] = logf(cnear) * scale;
+        gv->cluster_dims[0] = tiles_x;
+        gv->cluster_dims[1] = tiles_y;
+        gv->cluster_dims[2] = slices;
+        gv->cluster_dims[3] = 64;
+        gv->lights[1] = nl;
+        setup->lights = small_buffer(g, "lights", sizeof(RenderGpuLight) * nl);
+        uint32_t clusters = tiles_x * tiles_y * slices;
+        setup->cluster_counts = small_buffer(g, "cluster counts", (uint64_t)clusters * 4);
+        setup->cluster_indices = small_buffer(g, "cluster lights", (uint64_t)clusters * 32 * 4);
+    }
+
+    /* sun cascades */
+    bool shadows = full && rs->shadow_quality > 0 && !(v->flags & KLY_VIEW_NO_SHADOWS) && n > 0 &&
+                   kly_v3_len2(v->sun_color) > 0;
+    uint32_t res = render_shadow_resolution(rs->shadow_quality);
+    KlyCascades cas = { 0 };
+    if (shadows) {
+        kly_render_cascades(v->view, v->proj, sd, v->camera_position, reduced ? 1 : rs->shadow_cascades,
+                            rs->shadow_distance, res, &cas);
+        uint32_t cols = cas.count > 1 ? 2 : 1, rows = cas.count > 2 ? 2 : 1;
+        gv->shadow[1] = cas.count;
+        for (uint32_t c = 0; c < cas.count; c++) {
+            gv->cascade_far[c] = cas.split_far[c];
+            put_mat(gv->cascade_vp[c], cas.view_proj[c]);
+            gv->local_params[c] = cas.texel_world[c];
+        }
+        gv->shadow_params[0] = 1.0f / (float)(res * cols);
+        gv->shadow_params[1] = 1.0f / (float)(res * rows);
+        gv->shadow_params[3] = (float)render_shadow_taps(rs->shadow_quality);
+        setup->sun_atlas = kly_rg_texture(g, "sun shadows", &(KlyRgTextureDesc){ .format = r->depth_format,
+                                                                                 .width = res * cols, .height = res * rows });
+    }
+
+    /* local shadow atlas: tiles for shadowed spot (one) and point (six) lights in order */
+    uint32_t local_tiles = 0;
+    uint32_t local_size = rs->shadow_quality >= 3 ? 2048 : 1024, tile_px = local_size / 4;
+    uint32_t tile_mask_words = (n + 31) / 32;
+    uint32_t *tile_masks = NULL;
+    if (shadows && !reduced && rs->shadow_quality >= 2) {
+        tile_masks = KLY_NEW_ARRAY(uint32_t, LOCAL_TILES * (tile_mask_words ? tile_mask_words : 1));
+        for (uint32_t i = 0; i < nl; i++) {
+            const KlyRenderLight *src = &v->lights[light_src[i]];
+            uint32_t need = src->type == KLY_LIGHT_POINT ? 6 : 1;
+            if (!src->shadows || local_tiles + need > LOCAL_TILES) continue;
+            setup->light_data[i].shadow_tile = (int32_t)local_tiles;
+            for (uint32_t f = 0; f < need; f++) {
+                static const float dirs[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+                KlyVec3 d = need == 6 ? kly_v3(dirs[f][0], dirs[f][1], dirs[f][2]) : kly_v3_norm(src->direction);
+                KlyVec3 up = fabsf(d.y) > 0.99f ? kly_v3(0, 0, 1) : kly_v3(0, 1, 0);
+                float fov = need == 6 ? 95.0f * KLY_DEG2RAD : KLY_MIN(2.0f * src->outer_angle + 0.1f, 170.0f * KLY_DEG2RAD);
+                KlyMat4 lv = kly_mat4_look_at(src->position, kly_v3_add(src->position, d), up);
+                KlyMat4 lp = kly_mat4_perspective(fov, 1.0f, 0.05f, src->range);
+                RenderGpuShadowTile *t = &setup->tile_data[local_tiles];
+                put_mat(t->vp, kly_mat4_mul(lp, lv));
+                uint32_t tx = local_tiles % 4, ty = local_tiles / 4;
+                t->rect[0] = (float)tx * 0.25f;
+                t->rect[1] = (float)ty * 0.25f;
+                t->rect[2] = t->rect[3] = 0.25f;
+                /* zones the light can reach */
+                uint32_t *mask = &tile_masks[local_tiles * tile_mask_words];
+                memset(mask, 0, sizeof(uint32_t) * tile_mask_words);
+                for (uint32_t zi = 0; zi < n; zi++) {
+                    KlyVec3 o = kly_v3(zones[zi].offset[0], zones[zi].offset[1], zones[zi].offset[2]);
+                    KlyAabb b = { kly_v3_add(zones[zi].z->bounds.min, o), kly_v3_add(zones[zi].z->bounds.max, o) };
+                    KlyVec3 q = kly_v3(KLY_CLAMP(src->position.x, b.min.x, b.max.x), KLY_CLAMP(src->position.y, b.min.y, b.max.y),
+                                       KLY_CLAMP(src->position.z, b.min.z, b.max.z));
+                    if (kly_v3_dist(q, src->position) <= src->range) mask[zi / 32] |= 1u << (zi % 32);
+                }
+                local_tiles++;
+            }
+        }
+        if (local_tiles) {
+            setup->tile_count = local_tiles;
+            setup->tiles = small_buffer(g, "shadow tiles", sizeof(RenderGpuShadowTile) * local_tiles);
+            setup->local_atlas = kly_rg_texture(g, "local shadows", &(KlyRgTextureDesc){ .format = r->depth_format,
+                                                                                         .width = local_size, .height = local_size });
+            gv->shadow_params[2] = 1.0f / (float)local_size;
+        }
+    }
+
+    /* shadow-tile view buffers (cascades first, then local tiles) */
+    for (uint32_t c = 0; c < cas.count; c++) {
+        put_mat(setup->extra_vp[setup->extra_count], cas.view_proj[c]);
+        setup->extra_bufs[setup->extra_count++] = small_buffer(g, "cascade view", 208);
+    }
+    for (uint32_t t = 0; t < local_tiles; t++) {
+        memcpy(setup->extra_vp[setup->extra_count], setup->tile_data[t].vp, sizeof(float) * 16);
+        setup->extra_bufs[setup->extra_count++] = small_buffer(g, "shadow tile view", 208);
+    }
+
+    setup->main_buf = small_buffer(g, "view constants", sizeof(RenderGpuView));
+    KlyRgPass sp = kly_rg_add_pass(g, "setup", KLY_QUEUE_GRAPHICS, exec_setup, setup, sizeof *setup);
+    kly_rg_use_buffer(g, sp, setup->main_buf, KLY_RHI_ACCESS_TRANSFER_WRITE);
+    if (setup->lights.id) kly_rg_use_buffer(g, sp, setup->lights, KLY_RHI_ACCESS_TRANSFER_WRITE);
+    if (setup->tiles.id) kly_rg_use_buffer(g, sp, setup->tiles, KLY_RHI_ACCESS_TRANSFER_WRITE);
+    for (uint32_t i = 0; i < setup->extra_count; i++) kly_rg_use_buffer(g, sp, setup->extra_bufs[i], KLY_RHI_ACCESS_TRANSFER_WRITE);
+    KlyRgBuffer view_buf = setup->main_buf;
+
+    /* ---- culling and depth (two-phase occlusion with a history) ---- */
+    KlyRgTexture hiz_hist = { 0 };
+    if (want_hiz) {
+        KlyRgTextureDesc hd = { .format = KLY_FORMAT_R32_FLOAT, .width = h->hiz_w, .height = h->hiz_h, .mip_levels = h->hiz_mips };
+        hiz_hist = kly_rg_import_texture(g, "hiz history", h->hiz, &hd, h->hiz_valid ? KLY_RHI_ACCESS_COMPUTE_READ : KLY_RHI_ACCESS_NONE,
+                                         KLY_RHI_ACCESS_COMPUTE_READ);
+    }
+    KlyCullOutputs cull[2] = { { { 0 }, { 0 } }, { { 0 }, { 0 } } };
+    uint32_t phases = 0;
+    KlyRgBuffer late = { 0 };
+    uint32_t base_flags = v->cull_flags & ~(uint32_t)KLY_CULL_HIZ;
+    if (culled) {
+        if (two_phase) late = small_buffer(g, "late items", (uint64_t)total_items * 4);
+        CullDesc cd = { .vp = vp, .hiz_vp = prev_jit, .flags = base_flags | (two_phase ? KLY_CULL_HIZ : 0u),
+                        .phase = two_phase ? 1u : 0u, .hiz = two_phase ? hiz_hist : (KlyRgTexture){ 0 },
+                        .hiz_w = want_hiz ? h->hiz_w : 0, .hiz_h = want_hiz ? h->hiz_h : 0, .hiz_mips = want_hiz ? h->hiz_mips : 0,
+                        .late = late };
+        cull[0] = add_cull_pass(g, r, zones, n, total_items, total_groups, &cd, "cull");
+        phases = 1;
+    }
+    out.depth = kly_rg_texture(g, "depth", &(KlyRgTextureDesc){ .format = r->depth_format, .width = w, .height = hh });
+    MeshDesc md = { .kind = RP_DEPTH, .which = MP_OPAQUE, .culled = culled, .phases = phases, .cull = { cull[0] },
+                    .view_buf = view_buf, .frame = frame };
+    KlyRgPass dp = add_mesh_pass(g, r, "depth", zones, n, &md);
+    kly_rg_depth(g, dp, out.depth, KLY_LOAD_CLEAR, 1.0f, true);
+    if (want_hiz) render_add_hiz_into(g, r, out.depth, hiz_hist, h->hiz_w, h->hiz_h, h->hiz_mips);
+    if (two_phase) {
+        CullDesc cd = { .vp = vp, .hiz_vp = vp, .flags = KLY_CULL_HIZ, .phase = 2, .hiz = hiz_hist, .hiz_w = h->hiz_w,
+                        .hiz_h = h->hiz_h, .hiz_mips = h->hiz_mips, .late = late };
+        cull[1] = add_cull_pass(g, r, zones, n, total_items, total_groups, &cd, "cull late");
+        MeshDesc md2 = { .kind = RP_DEPTH, .which = MP_OPAQUE, .culled = true, .phases = 1, .cull = { cull[1] },
+                         .view_buf = view_buf, .frame = frame };
+        KlyRgPass dp2 = add_mesh_pass(g, r, "depth late", zones, n, &md2);
+        kly_rg_depth(g, dp2, out.depth, KLY_LOAD_LOAD, 1.0f, true);
+        phases = 2;
+        out.counts_late = cull[1].counts;
+    }
+    out.counts = cull[0].counts;
+
+    SortedGroup *sorted = NULL;
+    uint32_t nsorted = sort_blend(zones, n, eye, &sorted);
+    float clear[4] = { v->clear_color.x, v->clear_color.y, v->clear_color.z, v->clear_color.w };
+
+    if (!full) {
+        out.color = kly_rg_texture(g, "color", &(KlyRgTextureDesc){ .format = r->color_format, .width = w, .height = hh });
+        MeshDesc lm = { .kind = RP_BASIC, .which = MP_OPAQUE | MP_BLEND, .culled = culled, .phases = phases,
+                        .cull = { cull[0], cull[1] }, .view_buf = view_buf, .frame = frame, .sorted = sorted,
+                        .sorted_count = nsorted };
+        KlyRgPass lp = add_mesh_pass(g, r, "lit", zones, n, &lm);
+        kly_rg_color(g, lp, 0, out.color, KLY_LOAD_CLEAR, clear);
+        kly_rg_depth(g, lp, out.depth, KLY_LOAD_LOAD, 0, false);
+        out.hdr = out.color;
+    } else {
+        /* sun cascades: culled per cascade, one pass into the atlas */
+        if (cas.count) {
+            ShadowTile tiles[KLY_RENDER_MAX_CASCADES];
+            uint32_t cols = cas.count > 1 ? 2 : 1;
+            for (uint32_t c = 0; c < cas.count; c++) {
+                CullDesc cd = { .vp = cas.view_proj[c], .hiz_vp = cas.view_proj[c], .flags = KLY_CULL_FRUSTUM };
+                KlyCullOutputs co = add_cull_pass(g, r, zones, n, total_items, total_groups, &cd, "cull cascade");
+                tiles[c] = (ShadowTile){ .rect = { (int32_t)((c % cols) * res), (int32_t)((c / cols) * res), res, res },
+                                         .view_buf = setup->extra_bufs[c], .commands = co.commands, .counts = co.counts };
+            }
+            add_shadow_pass(g, r, "sun shadows", setup->sun_atlas, zones, n, tiles, cas.count, NULL, 0, frame);
+            out.shadow_atlas = setup->sun_atlas;
+        }
+        if (local_tiles) {
+            ShadowTile tiles[LOCAL_TILES];
+            for (uint32_t t = 0; t < local_tiles; t++)
+                tiles[t] = (ShadowTile){ .rect = { (int32_t)((t % 4) * tile_px), (int32_t)((t / 4) * tile_px), tile_px, tile_px },
+                                         .view_buf = setup->extra_bufs[cas.count + t] };
+            add_shadow_pass(g, r, "local shadows", setup->local_atlas, zones, n, tiles, local_tiles, tile_masks,
+                            tile_mask_words, frame);
+        }
+        if (nl) {
+            ClusterPass cp = { r, view_buf, tiles_x * tiles_y * slices };
+            KlyRgPass p = kly_rg_add_pass(g, "light clusters", KLY_QUEUE_COMPUTE, exec_clusters, &cp, sizeof cp);
+            kly_rg_use_buffer(g, p, view_buf, KLY_RHI_ACCESS_COMPUTE_READ);
+            kly_rg_use_buffer(g, p, setup->lights, KLY_RHI_ACCESS_COMPUTE_READ);
+            kly_rg_use_buffer(g, p, setup->cluster_counts, KLY_RHI_ACCESS_COMPUTE_WRITE);
+            kly_rg_use_buffer(g, p, setup->cluster_indices, KLY_RHI_ACCESS_COMPUTE_WRITE);
+        }
+        out.hdr = kly_rg_texture(g, "hdr", &(KlyRgTextureDesc){ .format = RENDER_HDR_FORMAT, .width = w, .height = hh });
+        float hdr_clear[4] = { srgb_to_linear(clear[0]), srgb_to_linear(clear[1]), srgb_to_linear(clear[2]), 1.0f };
+        for (int pass = 0; pass < 2; pass++) {
+            bool blend = pass == 1;
+            if (blend && !nsorted) break;
+            MeshDesc lm = { .kind = RP_PBR, .which = blend ? MP_BLEND : MP_OPAQUE, .culled = culled, .phases = phases,
+                            .cull = { cull[0], cull[1] }, .view_buf = view_buf, .frame = frame,
+                            .sky = !blend && !(v->flags & KLY_VIEW_NO_SKY), .sorted = sorted,
+                            .sorted_count = blend ? nsorted : 0 };
+            KlyRgPass lp = add_mesh_pass(g, r, blend ? "transparent" : "lit", zones, n, &lm);
+            kly_rg_color(g, lp, 0, out.hdr, blend ? KLY_LOAD_LOAD : KLY_LOAD_CLEAR, hdr_clear);
+            kly_rg_depth(g, lp, out.depth, KLY_LOAD_LOAD, 0, false);
+            if (setup->sun_atlas.id) kly_rg_use_texture(g, lp, setup->sun_atlas, KLY_RHI_ACCESS_SHADER_READ);
+            if (setup->local_atlas.id) kly_rg_use_texture(g, lp, setup->local_atlas, KLY_RHI_ACCESS_SHADER_READ);
+            if (setup->tiles.id) kly_rg_use_buffer(g, lp, setup->tiles, KLY_RHI_ACCESS_SHADER_READ);
+            if (nl) {
+                kly_rg_use_buffer(g, lp, setup->lights, KLY_RHI_ACCESS_SHADER_READ);
+                kly_rg_use_buffer(g, lp, setup->cluster_counts, KLY_RHI_ACCESS_SHADER_READ);
+                kly_rg_use_buffer(g, lp, setup->cluster_indices, KLY_RHI_ACCESS_SHADER_READ);
+            }
+        }
+        RenderPostInput pin = {
+            .hdr = out.hdr, .depth = out.depth, .view_buf = view_buf, .width = w, .height = hh,
+            .history = want_taa ? h : NULL, .taa = want_taa,
+            .bloom = rs->bloom && !reduced && !(v->flags & KLY_VIEW_NO_BLOOM),
+            .fxaa = rs->aa == KLY_AA_FXAA && !(v->flags & KLY_VIEW_NO_AA),
+            .exposure = exposure, .frame = frame, .time_s = v->time_s,
+            .clear_background = (v->flags & KLY_VIEW_NO_SKY) != 0,
+        };
+        out.color = render_add_post(g, r, &pin);
+    }
+
+    /* ---- history for the next frame ---- */
+    if (h) {
+        h->prev_vp_jit = vp;
+        h->prev_vp_unjit = vp_unjit;
+        h->prev_jitter_ndc = jit;
+        h->valid = true;
+        h->frames++;
+        h->sequence++;
+        if (want_hiz) h->hiz_valid = true;
+    }
+    kly_free(sorted);
+    kly_free(tile_masks);
+    kly_free(setup);
+    kly_free(zones);
+    kly_rg_pop_scope(g);
+    return out;
+}

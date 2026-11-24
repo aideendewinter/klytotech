@@ -127,9 +127,8 @@ static KlyRenderZone *cook_zone(EdSceneGpu *s, const EdScene *scene, const EdSce
 uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene) {
     if (!s || !s->renderer || !scene->width || !scene->height) return 0;
     kly_vec_foreach(CachedZone, c, &s->zones) c->used = false;
-    KlyViewZone vz[KLY_RENDER_MAX_VIEW_ZONES];
-    uint32_t nvz = 0;
-    for (uint32_t i = 0; i < scene->zones.len && nvz < KLY_RENDER_MAX_VIEW_ZONES; i++) {
+    KlyVec(KlyViewZone) vz = { 0 };
+    for (uint32_t i = 0; i < scene->zones.len; i++) {
         const EdSceneZone *z = &scene->zones.data[i];
         uint64_t h = boxes_hash(scene, z);
         CachedZone *c = NULL;
@@ -144,7 +143,7 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
             c->hash = h;
         }
         c->used = true;
-        if (c->zone) vz[nvz++] = (KlyViewZone){ c->zone, kly_v3_sub(z->offset, scene->cam_pos) };
+        if (c->zone) kly_vec_push(&vz, ((KlyViewZone){ c->zone, kly_v3_sub(z->offset, scene->cam_pos) }));
     }
     /* Drop zones no longer resident. */
     for (uint32_t i = 0; i < s->zones.len;) {
@@ -163,9 +162,10 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
         .view = view, .proj = scene->proj, .width = scene->width, .height = scene->height,
         .clear_color = clear, .sun_direction = kly_v3_norm(kly_v3(0.35f, 1.0f, 0.55f)),
         .sun_color = kly_v3(0.75f, 0.75f, 0.72f), .ambient = kly_v3(0.3f, 0.3f, 0.33f),
-        .zones = vz, .zone_count = nvz, .cull_flags = KLY_CULL_FRUSTUM,
+        .zones = vz.data, .zone_count = vz.len, .cull_flags = KLY_CULL_FRUSTUM,
     };
     KlyViewOutputs vo = kly_render_add_view(g, s->renderer, &rv, "editor/scene");
+    kly_vec_free(&vz);
     return vo.color.id;
 }
 
