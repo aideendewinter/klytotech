@@ -3,82 +3,32 @@
  * one (lavapipe in CI). */
 #include "runtime_fixtures.h"
 
+#include <stdlib.h>
+
 #include "../examples/jac/gen_jac.c"
-
-/* examples/jac next to this file's tests/ directory. */
-static void example_dir(char *buf, size_t cap) {
-    KlyStr tests = kly_path_dirname(kly_str(__FILE__));
-    KlyStr root = kly_path_dirname(tests);
-    snprintf(buf, cap, "%.*s%sexamples/jac", (int)root.len, root.ptr, root.len ? "/" : "");
-}
-
-typedef KlyVec(char *) NameList;
-
-/* Relative paths of every file under dir (sorted walk), skipping .klyto. */
-static void list_files(const char *dir, const char *rel, NameList *out) {
-    KlyStrBuf full = { 0 };
-    kly_path_join(&full, dir, rel);
-    KlyPathList names = { 0 };
-    if (kly_fs_list(kly_sb_cstr(&full), &names)) {
-        kly_vec_foreach(char *, n, &names) {
-            if (strcmp(*n, ".klyto") == 0) continue;
-            KlyStrBuf r = { 0 }, f = { 0 };
-            if (rel[0]) kly_path_join(&r, rel, *n);
-            else kly_sb_append_c(&r, *n);
-            kly_path_join(&f, dir, kly_sb_cstr(&r));
-            if (kly_fs_is_dir(kly_sb_cstr(&f))) list_files(dir, kly_sb_cstr(&r), out);
-            else kly_vec_push(out, kly_strdup(kly_sb_cstr(&r)));
-            kly_sb_free(&r);
-            kly_sb_free(&f);
-        }
-    }
-    kly_fs_list_free(&names);
-    kly_sb_free(&full);
-}
-
-static void free_list(NameList *l) {
-    kly_vec_foreach(char *, n, l) kly_free(*n);
-    kly_vec_free(l);
-}
-
-static char *read_rel(const char *dir, const char *rel, size_t *size) {
-    KlyStrBuf p = { 0 };
-    kly_path_join(&p, dir, rel);
-    char *d = kly_fs_read(kly_sb_cstr(&p), size);
-    kly_sb_free(&p);
-    return d;
-}
-
-static void copy_example(const char *dst) {
-    char src[512];
-    example_dir(src, sizeof src);
-    NameList files = { 0 };
-    list_files(src, "", &files);
-    KLY_CHECK(files.len > 0);
-    kly_vec_foreach(char *, f, &files) {
-        size_t n;
-        char *d = read_rel(src, *f, &n);
-        KLY_CHECK(d);
-        rf_write(dst, *f, d);
-        kly_free(d);
-    }
-    free_list(&files);
-}
 
 KLY_TEST(example_matches_its_generator) {
     char src[512], out[512];
-    example_dir(src, sizeof src);
+    rf_example_dir(src, sizeof src);
     rf_dir("jac-regen", out, sizeof out);
+    /* KLY_EXAMPLE_REGEN=1 rewrites examples/jac first (what klyto-example-jac does) */
+    const char *regen = getenv("KLY_EXAMPLE_REGEN");
+    if (regen && regen[0] == '1') KLY_REQUIRE(kly_example_jac_generate(src));
     KLY_REQUIRE(kly_example_jac_generate(out));
-    NameList want = { 0 }, have = { 0 };
-    list_files(out, "", &want);
-    list_files(src, "", &have);
+    RfNameList want = { 0 }, have = { 0 };
+    rf_list_files(out, "", &want);
+    rf_list_files(src, "", &have);
     uint32_t i = 0, j = 0, differ = 0;
     while (i < want.len || j < have.len) {
+        /* the game module's sources (src/) are written by hand, not generated */
+        if (j < have.len && strncmp(have.data[j], "src/", 4) == 0) {
+            j++;
+            continue;
+        }
         int c = i == want.len ? 1 : j == have.len ? -1 : strcmp(want.data[i], have.data[j]);
         if (c == 0 && strcmp(want.data[i], "gen_jac.c") != 0) {
             size_t a, b;
-            char *x = read_rel(out, want.data[i], &a), *y = read_rel(src, have.data[j], &b);
+            char *x = rf_read_rel(out, want.data[i], &a), *y = rf_read_rel(src, have.data[j], &b);
             if (!x || !y || a != b || memcmp(x, y, a) != 0) {
                 fprintf(stderr, "    %s differs: run klyto-example-jac examples/jac\n", want.data[i]);
                 differ++;
@@ -97,8 +47,8 @@ KLY_TEST(example_matches_its_generator) {
     }
     KLY_EXPECT_EQ_INT(differ, 0);
     KLY_EXPECT(want.len > 40);
-    free_list(&want);
-    free_list(&have);
+    rf_free_list(&want);
+    rf_free_list(&have);
 }
 
 static uint32_t count_tile(const KlyTileGrid *g, const KlyTileset *ts, const char *name, uint32_t layer) {
@@ -114,7 +64,7 @@ static uint32_t count_tile(const KlyTileGrid *g, const KlyTileset *ts, const cha
 
 KLY_TEST(example_plays_headless_from_the_entrance_hall_into_the_gallery) {
     char root[512];
-    copy_example(rf_dir("jac-play", root, sizeof root));
+    rf_copy_example(rf_dir("jac-play", root, sizeof root));
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "" });
     KLY_REQUIRE(rt != NULL);
     KLY_EXPECT_STR(kly_project_name(kly_runtime_project(rt)), "Jac's First Session");
@@ -148,7 +98,7 @@ KLY_TEST(example_plays_headless_from_the_entrance_hall_into_the_gallery) {
 
 KLY_TEST(example_renders_offscreen) {
     char root[512];
-    copy_example(rf_dir("jac-render", root, sizeof root));
+    rf_copy_example(rf_dir("jac-render", root, sizeof root));
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
                                                            .renderer = true, .cook_assets = true });
     KLY_REQUIRE(rt != NULL);

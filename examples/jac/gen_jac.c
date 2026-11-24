@@ -14,7 +14,17 @@
  *   worlds/Outdoors      64 x 32 x 64 m cells: a 3 x 3 meadow of terrain
  *                        tiles solved by WFC, one zone per footprint
  *
- * Steps 9 and 10 (portals, world shifts) wait for those modules. */
+ * Steps 9 and 10:
+ *   assets/kit/portal    a frame with a KLY_PORTAL face; one portal in the
+ *                        Entrance Hall and one in the Meadow, linked across
+ *                        worlds in links.klinks
+ *   worlds/Spirit        the spirit world, paired with Main (same cells)
+ *   assets/fx/           shift_death.kfx, the death sequence's blend
+ *   src/jac_game/        the game module (project.kproj lists it): the
+ *                        player controller, the doors (one entity per door
+ *                        tile of the solve) and the death trigger by the
+ *                        Meadow's pond, which shifts Jac to the Spirit world
+ *   ui/hud.kui           the HUD, bound to the player's JacVitals */
 #include "kly/assets.h"
 #include "kly/fs.h"
 #include "kly/kdl.h"
@@ -56,7 +66,12 @@ typedef struct Kit {
     float color[3];
     Box boxes[6];
     uint32_t count;
+    bool portal;           /* adds a second primitive: the KLY_PORTAL face (portal_face below) */
 } Kit;
+
+/* The portal's face: x -1..1, y -0.3..2.8 at z = 0, facing +Z (its front).
+ * It reaches below the floor so a walker's centre (its feet) crosses inside. */
+static const float portal_face[4][3] = { { -1, -0.3f, 0 }, { 1, -0.3f, 0 }, { 1, 2.8f, 0 }, { -1, 2.8f, 0 } };
 
 static const Kit kits[] = {
     { "wall", { 0.85f, 0.8f, 0.7f }, { { -1, 0, -0.2f, 1, 4, 0.2f } }, 1 },
@@ -79,6 +94,9 @@ static const Kit kits[] = {
       { { -2, -0.5f, -2, 2, 0, 2 }, { -1, 0, -1, -0.8f, 0.3f, -0.8f }, { 0.6f, 0, 0.4f, 0.8f, 0.3f, 0.6f } }, 3 },
     { "pond", { 0.2f, 0.4f, 0.7f }, { { -2, -0.6f, -2, 2, -0.2f, 2 } }, 1 },
     { "crate", { 0.6f, 0.45f, 0.25f }, { { -0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f } }, 1 },
+    { "portal", { 0.35f, 0.3f, 0.45f },
+      { { -1.25f, 0, -0.1f, -1.05f, 3, 0.1f }, { 1.05f, 0, -0.1f, 1.25f, 3, 0.1f }, { -1.25f, 2.8f, -0.1f, 1.25f, 3, 0.1f } },
+      3, true },
 };
 
 typedef KlyVec(uint8_t) ByteVec;
@@ -147,22 +165,49 @@ static void kit_gltf(const Kit *k, KlyStrBuf *out) {
     for (uint32_t i = 0; i < pos.len; ++i) kly_vec_push(&all, pos.data[i]);
     for (uint32_t i = 0; i < nrm.len; ++i) kly_vec_push(&all, nrm.data[i]);
     for (uint32_t i = 0; i < idx.len; ++i) kly_vec_push(&all, idx.data[i]);
+    /* the portal face: positions, normals and indices after the frame's */
+    uint32_t face_at = all.len;
+    if (k->portal) {
+        for (int c = 0; c < 4; ++c)
+            for (int a = 0; a < 3; ++a) put_f32(&all, portal_face[c][a]);
+        for (int c = 0; c < 4; ++c) put_f32(&all, 0), put_f32(&all, 0), put_f32(&all, 1);
+        uint32_t q[6] = { 0, 1, 2, 0, 2, 3 };
+        for (int i = 0; i < 6; ++i) put_u32(&all, q[i]);
+    }
     kly_sb_appendf(out, "{\n  \"asset\": {\"version\": \"2.0\", \"generator\": \"klyto-example-jac\"},\n");
     kly_sb_appendf(out, "  \"scene\": 0,\n  \"scenes\": [{\"nodes\": [0]}],\n");
     kly_sb_appendf(out, "  \"nodes\": [{\"name\": \"%s\", \"mesh\": 0}],\n", k->name);
     kly_sb_appendf(out, "  \"meshes\": [{\"name\": \"%s\", \"primitives\": [{\"attributes\": {\"POSITION\": 0, \"NORMAL\": 1}, "
-                        "\"indices\": 2, \"material\": 0}]}],\n", k->name);
+                        "\"indices\": 2, \"material\": 0}%s]}],\n", k->name,
+                   k->portal ? ", {\"attributes\": {\"POSITION\": 3, \"NORMAL\": 4}, \"indices\": 5, \"material\": 1}" : "");
     kly_sb_appendf(out, "  \"materials\": [{\"name\": \"%s\", \"pbrMetallicRoughness\": {\"baseColorFactor\": [", k->name);
     for (int i = 0; i < 3; ++i) fmt(out, k->color[i]), kly_sb_append_c(out, ", ");
-    kly_sb_appendf(out, "1.0], \"metallicFactor\": 0.0, \"roughnessFactor\": 0.8}}],\n");
+    kly_sb_appendf(out, "1.0], \"metallicFactor\": 0.0, \"roughnessFactor\": 0.8}}%s],\n",
+                   k->portal ? ", {\"name\": \"KLY_PORTAL\"}" : "");
     kly_sb_appendf(out, "  \"accessors\": [\n    {\"bufferView\": 0, \"componentType\": 5126, \"count\": %u, \"type\": \"VEC3\", \"min\": [", vcount);
     for (int i = 0; i < 3; ++i) fmt(out, mn[i]), kly_sb_append_c(out, i < 2 ? ", " : "], \"max\": [");
     for (int i = 0; i < 3; ++i) fmt(out, mx[i]), kly_sb_append_c(out, i < 2 ? ", " : "]},\n");
     kly_sb_appendf(out, "    {\"bufferView\": 1, \"componentType\": 5126, \"count\": %u, \"type\": \"VEC3\"},\n", vcount);
-    kly_sb_appendf(out, "    {\"bufferView\": 2, \"componentType\": 5125, \"count\": %u, \"type\": \"SCALAR\"}\n  ],\n", icount);
+    kly_sb_appendf(out, "    {\"bufferView\": 2, \"componentType\": 5125, \"count\": %u, \"type\": \"SCALAR\"}%s\n", icount,
+                   k->portal ? "," : "");
+    if (k->portal) {
+        kly_sb_appendf(out, "    {\"bufferView\": 3, \"componentType\": 5126, \"count\": 4, \"type\": \"VEC3\", \"min\": [");
+        for (int i = 0; i < 3; ++i) fmt(out, portal_face[0][i]), kly_sb_append_c(out, i < 2 ? ", " : "], \"max\": [");
+        for (int i = 0; i < 3; ++i) fmt(out, portal_face[2][i]), kly_sb_append_c(out, i < 2 ? ", " : "]},\n");
+        kly_sb_appendf(out, "    {\"bufferView\": 4, \"componentType\": 5126, \"count\": 4, \"type\": \"VEC3\"},\n");
+        kly_sb_appendf(out, "    {\"bufferView\": 5, \"componentType\": 5125, \"count\": 6, \"type\": \"SCALAR\"}\n");
+    }
+    kly_sb_appendf(out, "  ],\n");
     kly_sb_appendf(out, "  \"bufferViews\": [\n    {\"buffer\": 0, \"byteOffset\": 0, \"byteLength\": %u},\n", pos.len);
     kly_sb_appendf(out, "    {\"buffer\": 0, \"byteOffset\": %u, \"byteLength\": %u},\n", pos.len, nrm.len);
-    kly_sb_appendf(out, "    {\"buffer\": 0, \"byteOffset\": %u, \"byteLength\": %u}\n  ],\n", pos.len + nrm.len, idx.len);
+    kly_sb_appendf(out, "    {\"buffer\": 0, \"byteOffset\": %u, \"byteLength\": %u}%s\n", pos.len + nrm.len, idx.len,
+                   k->portal ? "," : "");
+    if (k->portal) {
+        kly_sb_appendf(out, "    {\"buffer\": 0, \"byteOffset\": %u, \"byteLength\": 48},\n", face_at);
+        kly_sb_appendf(out, "    {\"buffer\": 0, \"byteOffset\": %u, \"byteLength\": 48},\n", face_at + 48);
+        kly_sb_appendf(out, "    {\"buffer\": 0, \"byteOffset\": %u, \"byteLength\": 24}\n", face_at + 96);
+    }
+    kly_sb_appendf(out, "  ],\n");
     kly_sb_appendf(out, "  \"buffers\": [{\"byteLength\": %u, \"uri\": \"data:application/octet-stream;base64,", all.len);
     base64(out, all.data, all.len);
     kly_sb_append_c(out, "\"}]\n}\n");
@@ -244,6 +289,99 @@ static uint64_t owner(void *user, int32_t x, int32_t y, int32_t z) {
     return kly_world_zone_at_cell(o->w, kly_iv3(floor_div(x, o->per[0]), floor_div(y, o->per[1]), floor_div(z, o->per[2])));
 }
 
+/* ---- steps 9 and 10: portals, doors, the death trigger, the spirit world ---- */
+
+#define PORTAL_HALL_GUID 0x4a41430000000300ull
+#define PORTAL_MEADOW_GUID 0x4a41430000000301ull
+#define DEATH_ZONE_GUID 0x4a41430000000302ull
+#define DOOR_GUID_BASE 0x4a41430000000310ull
+#define SPIRIT_GUID_BASE 0x4a41430000000400ull
+
+/* Entities of the story that belong to a zone of Main or Outdoors (the
+ * portals and the death trigger), appended to the zone's file. */
+static void story_entities(KlyWorld *w, KlyZoneKey key, KlyStrBuf *sb) {
+    const char *wk = kly_world_key(w);
+    KlyIVec3 a = kly_world_zone_anchor(w, key);
+    if (a.x != 0 || a.y != 0 || a.z != 0) return;
+    uint64_t portal = asset_guid("kit/portal.gltf");
+    if (strcmp(wk, "Main") == 0 || strcmp(wk, "Outdoors") == 0) {
+        bool hall = strcmp(wk, "Main") == 0;
+        /* A portal facing +Z: walk into its front (towards -Z) to go through.
+         * Its frame collides (a mesh collider of the asset without the face). */
+        kly_sb_appendf(sb,
+                       "entity %llu {\n"
+                       "    KlyName name=\"%s\"\n"
+                       "    KlyTransform { pos %s; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
+                       "    KlyPortal mesh=%llu face=0\n"
+                       "    KlyStaticMesh asset=%llu mesh=0\n"
+                       "    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true\n"
+                       "    KlyCollider type=5 asset=%llu\n"
+                       "}\n",
+                       (unsigned long long)(hall ? PORTAL_HALL_GUID : PORTAL_MEADOW_GUID),
+                       hall ? "portal_to_meadow" : "portal_to_hall", hall ? "10.0 0.2 20.0" : "32.0 0.0 40.0",
+                       (unsigned long long)portal, (unsigned long long)portal, (unsigned long long)portal);
+    }
+    if (strcmp(wk, "Outdoors") == 0) {
+        /* The pond past the Meadow's portal: walking into it kills Jac, who
+         * wakes in the Spirit world's Entrance Hall. */
+        kly_sb_appendf(sb,
+                       "entity %llu {\n"
+                       "    KlyName name=\"death_by_the_pond\"\n"
+                       "    KlyTransform { pos 32.0 0.0 52.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
+                       "    JacDeathZone respawn_zone=%llu effect=%llu duration=1.5 {\n"
+                       "        half_extents 3.0 2.0 3.0\n"
+                       "        respawn_pos 17.0 0.2 17.0\n"
+                       "    }\n"
+                       "}\n",
+                       (unsigned long long)DEATH_ZONE_GUID, (unsigned long long)kly_zone_key("Spirit", kly_iv3(0, 0, 0)),
+                       (unsigned long long)asset_guid("fx/shift_death.kfx"));
+    }
+}
+
+typedef struct DoorCtx {
+    const KlyTileset *ts;
+    KlyWorld *w;
+    KlyZoneKey zone;
+    int32_t per[3];
+    KlyStrBuf *sb;
+    uint32_t *next;
+} DoorCtx;
+
+static void door_tile(void *user, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell c) {
+    DoorCtx *d = user;
+    if (layer != KLY_TILE_LAYER_OPENING || c.tile != (uint16_t)kly_tileset_find_tile(d->ts, "door")) return;
+    KlyDVec3 o = kly_world_cell_origin(d->w, kly_world_zone_anchor(d->w, d->zone));
+    const double *g = d->ts->grid;
+    /* the door kit is 1 x 2.6 x 0.1 m on the cell's floor; turn it like the tile */
+    uint32_t rot = c.xform & KLY_XFORM_ROT_MASK;
+    char q[64], pos[96];
+    /* quarter turns about +Y: (0, sin(r * 45 deg), 0, cos(r * 45 deg)) */
+    double sy = rot == 0 ? 0.0 : rot == 1 ? 0.70710678118654752 : rot == 2 ? 1.0 : 0.70710678118654752;
+    double cw = rot == 0 ? 1.0 : rot == 1 ? 0.70710678118654752 : rot == 2 ? 0.0 : -0.70710678118654752;
+    snprintf(q, sizeof q, "0.0 %.8f 0.0 %.8f", sy, cw);
+    snprintf(pos, sizeof pos, "%.2f %.2f %.2f", (x + 0.5) * g[0] - o.x, y * g[1] - o.y + 0.2 + 1.3, (z + 0.5) * g[2] - o.z);
+    kly_sb_appendf(d->sb,
+                   "entity %llu {\n"
+                   "    KlyName name=\"door\"\n"
+                   "    KlyTransform { pos %s; rot %s; scale 1.0 1.0 1.0; }\n"
+                   "    KlyRigidBody motion=1 friction=0.5 gravity_factor=1.0\n"
+                   "    KlyCollider type=1 { half_extents 0.5 1.3 0.1; }\n"
+                   "    JacDoor radius=3.0 open_height=2.7 speed=2.0\n"
+                   "    SaveProfile kind=\"ZoneLocal\"\n"
+                   "}\n",
+                   (unsigned long long)(DOOR_GUID_BASE + (*d->next)++), pos, q);
+}
+
+/* One gameplay door (JacDoor, a kinematic box) per door tile the zone owns:
+ * door tiles are on the Opening layer, which gets no static collider. */
+static void door_entities(const KlyTileGrid *g, const KlyTileset *ts, KlyWorld *w, KlyZoneKey zone,
+                          const int32_t per[3], uint32_t *next, KlyStrBuf *sb) {
+    KlyIVec3 a = kly_world_zone_anchor(w, zone);
+    DoorCtx d = { ts, w, zone, { per[0], per[1], per[2] }, sb, next };
+    kly_tile_grid_visit(g, kly_cell_box(a.x * per[0], a.y * per[1], a.z * per[2], (a.x + 1) * per[0],
+                                        (a.y + 1) * per[1], (a.z + 1) * per[2]), door_tile, &d);
+}
+
 /* Writes a zone file: hand-written entities, then the zone's tiles. */
 static bool write_zone(const char *root, KlyWorld *w, KlyZoneKey key, const char *entities, const KlyTileGrid *g,
                        const KlyTileset *ts, const int32_t per[3]) {
@@ -252,6 +390,7 @@ static bool write_zone(const char *root, KlyWorld *w, KlyZoneKey key, const char
     kly_zone_id_format(a, id, sizeof id);
     KlyStrBuf text = { 0 };
     kly_sb_appendf(&text, "zone \"%s\" world=\"%s\"\n%s", id, kly_world_key(w), entities);
+    story_entities(w, key, &text);
     KlyKdlDoc doc;
     kly_kdl_init(&doc);
     KlyKdlNode *sec = kly_kdl_add(&doc, NULL, "section");
@@ -315,6 +454,7 @@ static bool interior(const char *root, KlyProject *p) {
     ok = ok && kly_tile_room_doors(b, NULL) >= 2 && kly_tile_room_unreachable(b) == 0;
     if (!ok) kly_log_error("example: the rooms did not solve");
     int32_t per[3] = { 16, 4, 16 };
+    uint32_t doors = 0;
     for (int i = 0; i < 3 && ok; ++i) {
         KlyStrBuf e = { 0 };
         ground_entity(&e, 0x4a41430000000100ull + (uint64_t)i, 16.0f, 0.2f, 16.0f);
@@ -335,6 +475,7 @@ static bool interior(const char *root, KlyProject *p) {
                            "}\n",
                            (unsigned long long)asset_guid("kit/crate.gltf"));
         }
+        door_entities(g, &ts, w, keys[i], per, &doors, &e);
         ok = write_zone(root, w, keys[i], kly_sb_cstr(&e), g, &ts, per);
         kly_sb_free(&e);
     }
@@ -386,6 +527,81 @@ static bool outdoors(const char *root, KlyProject *p) {
     return ok;
 }
 
+/* Step 10's spirit world: paired with Main (same cells), so a shift between
+ * them keeps the position. Bare floors and a ring of pillars. */
+static bool spirit(const char *root, KlyProject *p) {
+    KlyWorld *w = kly_project_world_create(p, &(KlyWorldDesc){ .key = "Spirit", .display_name = "Spirit",
+                                                              .cell_size = { 32, 16, 32 }, .overlap_m = 4, .seed = 3 });
+    const char *names[] = { "Spirit Hall", "Spirit Gallery", "Spirit Library" };
+    bool ok = true;
+    uint64_t pillar = asset_guid("kit/pillar.gltf");
+    for (int i = 0; i < 3 && ok; ++i) {
+        KlyIVec3 c = kly_iv3(i, 0, 0);
+        KlyZoneKey k;
+        ok = kly_world_zone_create(w, &c, 1, names[i], &k);
+        char id[KLY_ZONE_ID_MAX];
+        kly_zone_id_format(c, id, sizeof id);
+        KlyStrBuf text = { 0 };
+        kly_sb_appendf(&text, "zone \"%s\" world=\"Spirit\"\n", id);
+        ground_entity(&text, SPIRIT_GUID_BASE + (uint64_t)i * 16, 16.0f, 0.2f, 16.0f);
+        for (int j = 0; j < 4; ++j)
+            kly_sb_appendf(&text,
+                           "entity %llu {\n"
+                           "    KlyTransform { pos %.1f 0.2 %.1f; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
+                           "    KlyStaticMesh asset=%llu mesh=0\n"
+                           "}\n",
+                           (unsigned long long)(SPIRIT_GUID_BASE + (uint64_t)i * 16 + 1 + (uint64_t)j),
+                           (double)(j & 1 ? 24.0f : 8.0f), (double)(j & 2 ? 24.0f : 8.0f), (unsigned long long)pillar);
+        KlyStrBuf path = { 0 };
+        kly_project_zone_path(w, c, "", &path);
+        ok = ok && put_sb(root, kly_sb_cstr(&path) + (kly_sb_cstr(&path)[0] == '/'), &text);
+        kly_sb_free(&path);
+        kly_sb_free(&text);
+    }
+    return ok && kly_project_pair_worlds(p, "Main", "Spirit", false);
+}
+
+/* The hall's portal and the Meadow's, linked across worlds (links.klinks). */
+static void link_portals(KlyProject *p) {
+    KlyKdlDoc *d = kly_project_link_extras(p);
+    KlyKdlNode *n = kly_kdl_add(d, NULL, "portal");
+    kly_kdl_prop(d, n, "a", kly_kdl_uint(PORTAL_HALL_GUID));
+    kly_kdl_prop(d, n, "b", kly_kdl_uint(PORTAL_MEADOW_GUID));
+    kly_kdl_prop(d, n, "zone-a", kly_kdl_str(d, "w:Main/x+0000.y+0000.z+0000"));
+    kly_kdl_prop(d, n, "zone-b", kly_kdl_str(d, "w:Outdoors/x+0000.y+0000.z+0000"));
+}
+
+/* The death sequence's blend: a dissolve into the spirit world's tint. */
+static const char shift_death_kfx[] =
+    "kfx version=1\n"
+    "composite \"dissolve\"\n"
+    "duration 1.5\n"
+    "curve \"t\" {\n"
+    "    key 0 0 interp=\"smooth\"\n"
+    "    key 1 1\n"
+    "}\n"
+    "post \"Spirit\" desaturate=0.6 distortion=0.1 {\n"
+    "    tint 0.6 0.7 1.0\n"
+    "}\n"
+    "cue \"sfx/shift_whoosh\" at=0.0\n";
+
+static const char hud_kui[] =
+    "box id=\"hud\" position=\"absolute\" left=16 top=16 padding=8 gap=4 direction=\"column\" {\n"
+    "    text id=\"health\" bind=\"player.JacVitals.health\" format=\"Health {0:.0}\"\n"
+    "    text id=\"deaths\" bind=\"player.JacVitals.deaths\" format=\"Deaths {0}\"\n"
+    "}\n";
+
+static bool story_files(const char *root, KlyProject *p) {
+    link_portals(p);
+    kly_project_add_module(p, "jac_game");
+    char meta[160];
+    snprintf(meta, sizeof meta, "asset version=1 guid=%llu type=\"unknown\" hash=0\n",
+             (unsigned long long)asset_guid("fx/shift_death.kfx"));
+    return put(root, "assets/fx/shift_death.kfx", shift_death_kfx, strlen(shift_death_kfx)) &&
+           put(root, "assets/fx/shift_death.kfx.kmeta", meta, strlen(meta)) &&
+           put(root, "ui/hud.kui", hud_kui, strlen(hud_kui));
+}
+
 static const char input_text[] =
     "action \"move_x\" kind=\"axis\" {\n"
     "    key \"D\"\n    key \"A\" scale=-1.0\n    gamepad-axis \"left_x\" deadzone=0.2\n}\n"
@@ -397,7 +613,7 @@ static const char input_text[] =
 bool kly_example_jac_generate(const char *root) {
     kly_fs_mkdirs(root);
     KlyProject *p = kly_project_create(&(KlyProjectDesc){ .name = "Jac's First Session" });
-    bool ok = write_assets(root) && interior(root, p) && outdoors(root, p);
+    bool ok = write_assets(root) && interior(root, p) && outdoors(root, p) && spirit(root, p) && story_files(root, p);
     ok = ok && kly_project_save(p, root);
     ok = ok && put(root, "input.kdl", input_text, strlen(input_text));
     ok = ok && put(root, ".gitignore", ".klyto/\nsettings.user\n", strlen(".klyto/\nsettings.user\n"));

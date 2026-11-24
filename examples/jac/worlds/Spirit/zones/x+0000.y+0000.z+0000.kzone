@@ -1,0 +1,22 @@
+zone "x+0000.y+0000.z+0000" world="Spirit"
+entity 5350631499571921920 {
+    KlyTransform { pos 16.0 -0.30 16.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.6 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 16.0 0.5 16.0; }
+}
+entity 5350631499571921921 {
+    KlyTransform { pos 8.0 0.2 8.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyStaticMesh asset=18166846357963478537 mesh=0
+}
+entity 5350631499571921922 {
+    KlyTransform { pos 24.0 0.2 8.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyStaticMesh asset=18166846357963478537 mesh=0
+}
+entity 5350631499571921923 {
+    KlyTransform { pos 8.0 0.2 24.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyStaticMesh asset=18166846357963478537 mesh=0
+}
+entity 5350631499571921924 {
+    KlyTransform { pos 24.0 0.2 24.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyStaticMesh asset=18166846357963478537 mesh=0
+}

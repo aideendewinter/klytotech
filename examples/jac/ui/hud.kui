@@ -1,0 +1,4 @@
+box id="hud" position="absolute" left=16 top=16 padding=8 gap=4 direction="column" {
+    text id="health" bind="player.JacVitals.health" format="Health {0:.0}"
+    text id="deaths" bind="player.JacVitals.deaths" format="Deaths {0}"
+}

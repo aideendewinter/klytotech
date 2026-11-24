@@ -15,6 +15,22 @@ entity 5352135737868780034 {
     KlyStaticMesh asset=8614101272992829041 mesh=0
     SaveProfile kind="ZoneLocal"
 }
+entity 5350631499571921680 {
+    KlyName name="door"
+    KlyTransform { pos 29.00 1.50 17.00; rot 0.0 0.70710678 0.0 0.70710678; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=1 friction=0.5 gravity_factor=1.0
+    KlyCollider type=1 { half_extents 0.5 1.3 0.1; }
+    JacDoor radius=3.0 open_height=2.7 speed=2.0
+    SaveProfile kind="ZoneLocal"
+}
+entity 5350631499571921664 {
+    KlyName name="portal_to_meadow"
+    KlyTransform { pos 10.0 0.2 20.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyPortal mesh=8751538168900059013 face=0
+    KlyStaticMesh asset=8751538168900059013 mesh=0
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=5 asset=8751538168900059013
+}
 section "tiles" {
     tiles tileset="interior" version=1 {
         layer "structure" {
