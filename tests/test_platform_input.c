@@ -419,3 +419,46 @@ KLY_TEST(input_recording_rejects_corrupt_files) {
     kly_input_recording_destroy(rec);
     kly_input_map_destroy(m);
 }
+
+/* The runtime hands out its map mutable: actions added after the input was
+ * created get state at the next tick (no overflow), and a recording in
+ * progress keeps the actions it started with. */
+KLY_TEST(input_map_grows_after_create) {
+    KlyInputMap *m = load_map(k_map_kdl);
+    KlyInput *in = kly_input_create(m);
+    KlyInputRecording *rec = kly_input_recording_create();
+    kly_input_record(in, rec);
+    kly_input_tick(in);
+    uint32_t first = kly_input_map_action_count(m);
+    uint32_t added[40];
+    char name[32];
+    for (uint32_t i = 0; i < 40; ++i) {
+        snprintf(name, sizeof name, "extra_%u", i);
+        added[i] = kly_input_map_add_action(m, name, KLY_ACTION_BUTTON);
+        KlyBinding b = { .source = KLY_BIND_KEY, .code = (int32_t)(KLY_KEY_A + (int)(i % 26)), .gamepad = -1 };
+        kly_input_map_bind(m, added[i], &b);
+    }
+    KLY_EXPECT_EQ_INT(kly_input_map_action_count(m), first + 40);
+    /* Before the next tick the new actions read as idle. */
+    KLY_EXPECT(!kly_input_down(in, added[39]));
+    feed(in, key_ev(KLY_KEY_A, true));
+    kly_input_tick(in);
+    KLY_EXPECT(kly_input_down(in, added[0]) && kly_input_pressed(in, added[0]));
+    KLY_EXPECT(kly_input_down(in, added[26]));
+    KLY_EXPECT(!kly_input_down(in, added[1]));
+    (void)kly_input_state_hash(in);
+    feed(in, key_ev(KLY_KEY_A, false));
+    kly_input_tick(in);
+    KLY_EXPECT(kly_input_released(in, added[0]) && kly_input_released(in, added[26]));
+    kly_input_record(in, NULL);
+    /* The recording names only the original actions and replays cleanly. */
+    KLY_EXPECT_EQ_INT(kly_input_recording_ticks(rec), 3);
+    KlyInput *re = kly_input_create(m);
+    KLY_EXPECT(kly_input_replay(re, rec));
+    for (int t = 0; t < 3; ++t) kly_input_tick(re);
+    KLY_EXPECT(kly_input_replay_finished(re));
+    kly_input_destroy(re);
+    kly_input_recording_destroy(rec);
+    kly_input_destroy(in);
+    kly_input_map_destroy(m);
+}
