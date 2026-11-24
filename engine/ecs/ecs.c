@@ -666,8 +666,19 @@ void kly_set_id(KlyEcs *ecs, KlyEntity e, KlyId id, const void *value) {
         cmd_push(b, CMD_SET, e, id, staged);
         return;
     }
-    void *dst = kly_ensure_id(ecs, e, id);
-    if (dst) kly_value_copy(ecs->types, type->id, dst, value, 1);
+    void *dst = kly_get_mut_id(ecs, e, id);
+    if (dst) {
+        kly_value_copy(ecs->types, type->id, dst, value, 1);
+        return;
+    }
+    if (!ecs_record(ecs, e)) return;
+    /* Adding moves storage (sparse sets grow, table rows shuffle), and value
+     * may point into it (copying another entity's component): copy first. */
+    void *staged = kly_alloc_aligned(type->size, KLY_MAX(type->align, 1u));
+    init_value(ecs, type, staged);
+    kly_value_copy(ecs->types, type->id, staged, value, 1);
+    ecs_set_move_now(ecs, e, id, staged);
+    kly_free_aligned(staged);
 }
 
 KlyEntity kly_target(const KlyEcs *ecs, KlyEntity e, KlyId rel, uint32_t n) {

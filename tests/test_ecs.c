@@ -494,3 +494,28 @@ KLY_TEST(ecs_cascade_delete_terminates_on_cycles) {
     KLY_EXPECT_EQ_INT(kly_entity_count(ecs), 5);
     kly_ecs_destroy(ecs);
 }
+
+#define MARKED_FIELDS(F) F(uint64_t, tick, KLY_NONE) F(uint64_t, check, KLY_NONE)
+KLY_COMPONENT(Marked, MARKED_FIELDS)
+KLY_COMPONENT_IMPL(Marked, MARKED_FIELDS)
+
+/* Copying a sparse component's value from one entity to another: adding the
+ * destination may grow the storage the source pointer points into. */
+KLY_TEST(ecs_set_from_sparse_value_of_same_component) {
+    KlyEcs *ecs = make_ecs(NULL);
+    kly_register_flags(ecs, Marked, KLY_COMPONENT_SPARSE);
+    KlyEntity src = kly_entity_new(ecs);
+    kly_set(ecs, src, Marked, { 0x1122334455667788ull, 0x99aabbccddeeff00ull });
+    for (int round = 0; round < 6; ++round) {
+        /* Fill the storage so the next add has to grow it. */
+        for (uint32_t n = kly_sparse_count(ecs, KLY_ID(Marked)); n < (16u << round); ++n)
+            kly_set(ecs, kly_entity_new(ecs), Marked, { 1, 1 });
+        KlyEntity dst = kly_entity_new(ecs);
+        kly_set_id(ecs, dst, KLY_ID(Marked), kly_get(ecs, src, Marked));
+        const Marked *m = kly_get(ecs, dst, Marked);
+        KLY_REQUIRE(m);
+        KLY_EXPECT_EQ_U64(m->tick, 0x1122334455667788ull);
+        KLY_EXPECT_EQ_U64(m->check, 0x99aabbccddeeff00ull);
+    }
+    kly_ecs_destroy(ecs);
+}
