@@ -296,6 +296,22 @@ uint32_t kly_prim_size(KlyTypeId t) { return t < KLY_TYPE_BUILTIN_COUNT ? g_buil
 
 bool kly_prim_is_numeric(KlyTypeId t) { return t >= KLY_TYPE_BOOL && t <= KLY_TYPE_F64; }
 
+/* Float -> integer conversions saturate (NaN -> 0): out-of-range casts are
+ * undefined behaviour and give different results on different CPUs, and
+ * these values come from files (hand-edited KDL, retyped fields in saves). */
+static int64_t f64_to_i64(double v) {
+    if (v != v) return 0;
+    if (v >= 9223372036854775808.0) return INT64_MAX;
+    if (v <= -9223372036854775808.0) return INT64_MIN;
+    return (int64_t)v;
+}
+
+static uint64_t f64_to_u64(double v) {
+    if (!(v > 0)) return 0; /* also NaN */
+    if (v >= 18446744073709551616.0) return UINT64_MAX;
+    return (uint64_t)v;
+}
+
 int64_t kly_prim_get_i64(KlyTypeId t, const void *p) {
     switch (t) {
     case KLY_TYPE_BOOL: return *(const bool *)p;
@@ -307,8 +323,8 @@ int64_t kly_prim_get_i64(KlyTypeId t, const void *p) {
     case KLY_TYPE_U32: return *(const uint32_t *)p;
     case KLY_TYPE_I64: return *(const int64_t *)p;
     case KLY_TYPE_U64: case KLY_TYPE_ENTITY: case KLY_TYPE_ASSET: return (int64_t)*(const uint64_t *)p;
-    case KLY_TYPE_F32: return (int64_t)*(const float *)p;
-    case KLY_TYPE_F64: return (int64_t)*(const double *)p;
+    case KLY_TYPE_F32: return f64_to_i64(*(const float *)p);
+    case KLY_TYPE_F64: return f64_to_i64(*(const double *)p);
     default: return 0;
     }
 }
@@ -338,9 +354,21 @@ double kly_prim_get_f64(KlyTypeId t, const void *p) {
 }
 
 void kly_prim_set_f64(KlyTypeId t, void *p, double v) {
-    if (t == KLY_TYPE_F32) *(float *)p = (float)v;
-    else if (t == KLY_TYPE_F64) *(double *)p = v;
-    else kly_prim_set_i64(t, p, (int64_t)v);
+    if (v != v && t != KLY_TYPE_F32 && t != KLY_TYPE_F64) v = 0;
+    switch (t) {
+    case KLY_TYPE_F32: *(float *)p = (float)v; return;
+    case KLY_TYPE_F64: *(double *)p = v; return;
+    case KLY_TYPE_BOOL: *(bool *)p = v != 0; return;
+    case KLY_TYPE_U64: case KLY_TYPE_ENTITY: case KLY_TYPE_ASSET: *(uint64_t *)p = f64_to_u64(v); return;
+    case KLY_TYPE_I8: v = KLY_CLAMP(v, INT8_MIN, INT8_MAX); break;
+    case KLY_TYPE_U8: v = KLY_CLAMP(v, 0, UINT8_MAX); break;
+    case KLY_TYPE_I16: v = KLY_CLAMP(v, INT16_MIN, INT16_MAX); break;
+    case KLY_TYPE_U16: v = KLY_CLAMP(v, 0, UINT16_MAX); break;
+    case KLY_TYPE_I32: v = KLY_CLAMP(v, INT32_MIN, INT32_MAX); break;
+    case KLY_TYPE_U32: v = KLY_CLAMP(v, 0, (double)UINT32_MAX); break;
+    default: break;
+    }
+    kly_prim_set_i64(t, p, f64_to_i64(v));
 }
 
 /* ---- value operations ---- */

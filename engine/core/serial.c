@@ -148,7 +148,7 @@ static bool kdl_to_scalar(const KlySerialCtx *ctx, const KlyTypeDesc *d, const K
         return true;
     default:
         if (v->type == KLY_KDL_INT) kly_prim_set_i64(d->id, p, v->i);
-        else if (v->type == KLY_KDL_FLOAT) kly_prim_set_i64(d->id, p, (int64_t)v->f);
+        else if (v->type == KLY_KDL_FLOAT) kly_prim_set_f64(d->id, p, v->f);
         else if (v->type == KLY_KDL_BOOL) kly_prim_set_i64(d->id, p, v->b);
         else return false;
         return true;

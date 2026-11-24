@@ -396,3 +396,66 @@ KLY_TEST(serial_reads_empty_vectors_into_fresh_values) {
     kly_kdl_free(&doc);
     kly_types_destroy(reg);
 }
+
+/* Floating-point data stored into integer fields (hand-edited KDL, a field
+ * retyped since a save) saturates instead of overflowing the conversion,
+ * which is undefined in C and differs between CPUs. */
+KLY_TEST(serial_float_into_integer_saturates) {
+    int32_t i32 = 7;
+    kly_prim_set_f64(KLY_TYPE_I32, &i32, 1e30);
+    KLY_EXPECT_EQ_INT(i32, INT32_MAX);
+    kly_prim_set_f64(KLY_TYPE_I32, &i32, -1e30);
+    KLY_EXPECT_EQ_INT(i32, INT32_MIN);
+    kly_prim_set_f64(KLY_TYPE_I32, &i32, NAN);
+    KLY_EXPECT_EQ_INT(i32, 0);
+    kly_prim_set_f64(KLY_TYPE_I32, &i32, -2.75);
+    KLY_EXPECT_EQ_INT(i32, -2);
+    uint8_t u8 = 0;
+    kly_prim_set_f64(KLY_TYPE_U8, &u8, 300.5);
+    KLY_EXPECT_EQ_INT(u8, 255);
+    kly_prim_set_f64(KLY_TYPE_U8, &u8, -4);
+    KLY_EXPECT_EQ_INT(u8, 0);
+    uint64_t u64 = 0;
+    kly_prim_set_f64(KLY_TYPE_U64, &u64, 1e30);
+    KLY_EXPECT_EQ_U64(u64, UINT64_MAX);
+    kly_prim_set_f64(KLY_TYPE_U64, &u64, 1e19);
+    KLY_EXPECT_EQ_U64(u64, 10000000000000000000ull);
+    int64_t i64 = 0;
+    kly_prim_set_f64(KLY_TYPE_I64, &i64, -INFINITY);
+    KLY_EXPECT_EQ_INT(i64, INT64_MIN);
+    float f = 1e30f;
+    KLY_EXPECT_EQ_INT(kly_prim_get_i64(KLY_TYPE_F32, &f), INT64_MAX);
+
+    KlyKdlValue big = kly_kdl_float(1e30);
+    KLY_EXPECT_EQ_INT(kly_kdl_as_int(&big, 0), INT64_MAX);
+    KLY_EXPECT_EQ_U64(kly_kdl_as_uint(&big, 0), UINT64_MAX);
+
+    KlyTypeId tid;
+    KlyTypeRegistry *reg = thing_types(&tid);
+    KlyTypeId inner = kly_types_find(reg, "Inner");
+    KlySerialCtx ctx = kly_serial_ctx(reg);
+    const char *texts[] = { "Inner b=1e30", "Inner b=-1e300", "Inner b=#nan", "Inner b=#inf" };
+    const int32_t want[] = { INT32_MAX, INT32_MIN, 0, INT32_MAX };
+    for (int i = 0; i < 4; ++i) {
+        KlyKdlDoc doc;
+        kly_kdl_init(&doc);
+        KLY_REQUIRE(kly_kdl_parse(&doc, kly_str(texts[i])));
+        Inner v = { 0, 5 };
+        KLY_EXPECT(kly_serial_read_kdl(&ctx, inner, &v, kly_kdl_child(&doc.root, "Inner")));
+        KLY_EXPECT_EQ_INT(v.b, want[i]);
+        kly_kdl_free(&doc);
+    }
+    /* Binary: an f64 written where the reader now has an i32. */
+    KlyBinWriter w = { 0 };
+    kly_bin_u8(&w, 9); /* struct */
+    kly_bin_u32(&w, 1);
+    kly_bin_str(&w, "b");
+    kly_bin_u8(&w, 5); /* f64 */
+    kly_bin_f64(&w, -1e200);
+    Inner v = { 0, 5 };
+    KlyBinReader r = kly_bin_reader(w.bytes.data, w.bytes.len);
+    KLY_EXPECT(kly_serial_read_bin(&ctx, inner, &v, &r));
+    KLY_EXPECT_EQ_INT(v.b, INT32_MIN);
+    kly_bin_free(&w);
+    kly_types_destroy(reg);
+}
