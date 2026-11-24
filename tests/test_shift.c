@@ -424,6 +424,47 @@ KLY_TEST(shift_carries_attached_camera_and_items) {
     rig_free(&r);
 }
 
+/* The move is bit-exact: the landing position is the double sum of the
+ * local position and the whole-cell offset between the zone anchors, rounded
+ * once (and an explicit target lands exactly on its float position). */
+KLY_TEST(shift_move_is_bit_exact) {
+    Rig r;
+    rig_init(&r, false);
+    KlyWorld *echo = kly_project_world_create(r.project, &(KlyWorldDesc){ .key = "Echo" });
+    KlyIVec3 cells[] = { { -1, 0, 0 }, { 0, 0, 0 } };
+    KlyZoneKey ez;
+    KLY_REQUIRE(kly_world_zone_create(echo, cells, 2, "Echo Hall", &ez)); /* anchored one cell west */
+    enum { N = 64 };
+    KlyEntity ents[N];
+    KlyVec3 start[N];
+    for (int i = 0; i < N; ++i) {
+        start[i] = kly_v3(0.1f + 1.937f * (float)i, 1.3f + 0.011f * (float)i, 37.77f + 0.5f * (float)i);
+        ents[i] = spawn(&r, r.main, r.hall, start[i]);
+        KLY_REQUIRE(kly_shift_begin(r.sys, ents[i], &(KlyShiftDesc){ .to_world = echo, .duration_s = 1 }));
+    }
+    rig_tick(&r);
+    int exact = 0;
+    for (int i = 0; i < N; ++i) {
+        const KlyTransform *t = kly_get(r.ecs, ents[i], KlyTransform);
+        KLY_REQUIRE(t);
+        float want = (float)((double)start[i].x + 128.0);
+        exact += t->pos.x == want && t->pos.y == start[i].y && t->pos.z == start[i].z;
+    }
+    KLY_EXPECT_EQ_INT(exact, N);
+    KLY_EXPECT(zone_of(&r, ents[0]) == kly_world_zone_entity(echo, ez));
+    /* Explicit target: exactly the target's float position in the zone. */
+    KlyEntity e = spawn(&r, r.main, r.hall, kly_v3(3.3f, 1, 1));
+    KlyGlobalPos target = { { 0, 0, 0 }, { 17.123457f, 0.7f, 99.98765f } };
+    KLY_REQUIRE(kly_shift_begin(r.sys, e, &(KlyShiftDesc){ .to_world = echo, .position = { .explicit_target = true,
+                                                                                     .target = target } }));
+    rig_tick(&r);
+    const KlyTransform *t = kly_get(r.ecs, e, KlyTransform);
+    KLY_REQUIRE(t);
+    KLY_EXPECT(t->pos.x == (float)(128.0 + (double)target.local.x));
+    KLY_EXPECT(t->pos.y == target.local.y && t->pos.z == target.local.z);
+    rig_free(&r);
+}
+
 KLY_TEST(shift_simulation_continues_only_in_destination) {
     Rig r;
     rig_init(&r, false);

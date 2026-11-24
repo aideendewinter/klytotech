@@ -103,19 +103,22 @@ static ShiftRec *find(const KlyShiftSystem *sys, KlyShift s) {
     return NULL;
 }
 
-/* Where the entity would land now: destination zone and its local position. */
+/* Where the entity would land now: destination zone and its local position,
+ * in double. The cell lookup normalizes, but the position itself is never
+ * round-tripped through float: same-position shifts add the exact integer
+ * offset between the two zone anchors to the local position. */
 static bool destination(KlyShiftSystem *sys, const ShiftRec *r, KlyWorld *from, KlyZoneRef fz, KlyVec3 local,
-                        KlyZoneRef *dz, KlyVec3 *dlocal) {
+                        KlyZoneRef *dz, KlyDVec3 *dlocal) {
     KlyWorld *to = r->desc.to_world;
-    KlyGlobalPos target;
     if (r->desc.position.explicit_target) {
-        target = kly_world_pos_normalize(to, r->desc.position.target);
+        KlyGlobalPos t = r->desc.position.target;
+        *dz = kly_world_zone_ref_at_cell(to, kly_world_pos_normalize(to, t).cell);
+        *dlocal = kly_dv3_add(kly_world_rebase_offset(to, t.cell, dz->anchor), kly_v3_to_dv3(t.local));
     } else {
         /* Same cell size, same origin: the global position carries over. */
-        target = kly_world_zone_to_global(from, fz.anchor, local);
+        *dz = kly_world_zone_ref_at_cell(to, kly_world_zone_to_global(from, fz.anchor, local).cell);
+        *dlocal = kly_dv3_add(kly_world_rebase_offset(from, fz.anchor, dz->anchor), kly_v3_to_dv3(local));
     }
-    *dz = kly_world_zone_ref_at_cell(to, target.cell);
-    *dlocal = kly_world_global_to_zone(to, dz->anchor, target);
     (void)sys;
     return true;
 }
@@ -151,7 +154,7 @@ KlyShift kly_shift_begin(KlyShiftSystem *sys, KlyEntity e, const KlyShiftDesc *d
     resolve_effect(sys, desc->effect, &r.fx);
     r.duration_s = desc->duration_s > 0 ? desc->duration_s : r.fx.duration_s;
     KlyZoneRef dz;
-    KlyVec3 dl;
+    KlyDVec3 dl;
     destination(sys, &r, from, fz, t->pos, &dz, &dl);
     hint_destination(sys, &r, dz);
     kly_vec_push(&sys->shifts, r);
@@ -219,12 +222,19 @@ static bool start(KlyShiftSystem *sys, ShiftRec *r) {
     if (!kly_entity_alive(sys->ecs, r->entity) || !t || !kly_portal_entity_zone(sys->desc.portals, r->entity, &from, &fz))
         return false;
     KlyZoneRef dz;
-    KlyVec3 dl;
+    KlyDVec3 dl;
     destination(sys, r, from, fz, t->pos, &dz, &dl);
     r->from = from;
-    KlyPortalXf xf = { kly_quat_identity(), kly_v3_sub(dl, t->pos) };
+    /* The offset is exact for same-position shifts (whole cells), so the
+     * relocation's single float add rounds once, like the double result. */
+    KlyVec3 land = kly_dv3_to_v3(dl);
+    KlyPortalXf xf = { kly_quat_identity(), kly_dv3_to_v3(kly_dv3_sub(dl, kly_v3_to_dv3(t->pos))) };
     bool carry = (r->desc.flags & KLY_SHIFT_CARRY_ATTACHED) != 0;
-    return kly_portal_relocate(sys->desc.portals, r->entity, r->desc.to_world, dz, xf, carry);
+    if (!kly_portal_relocate(sys->desc.portals, r->entity, r->desc.to_world, dz, xf, carry)) return false;
+    /* An explicit target's offset may itself round: land exactly there. */
+    KlyTransform *mt = kly_get_mut(sys->ecs, r->entity, KlyTransform);
+    if (mt) mt->pos = land;
+    return true;
 }
 
 static void fire_cues(KlyShiftSystem *sys, ShiftRec *r, float u) {
@@ -244,7 +254,7 @@ void kly_shift_update(KlyShiftSystem *sys, double now) {
             const KlyTransform *t = kly_get(sys->ecs, r->entity, KlyTransform);
             if (!r->desc.position.explicit_target && t && kly_portal_entity_zone(sys->desc.portals, r->entity, &from, &fz)) {
                 KlyZoneRef dz;
-                KlyVec3 dl;
+                KlyDVec3 dl;
                 destination(sys, r, from, fz, t->pos, &dz, &dl);
                 hint_destination(sys, r, dz);
             }
