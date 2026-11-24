@@ -445,7 +445,10 @@ typedef struct KlyBarrier {
     KlyTexture texture; /* set one of texture / buffer; neither = global memory barrier */
     KlyBuffer buffer;
     uint32_t before, after; /* KlyAccess */
-    bool discard;           /* previous contents not needed (layout from UNDEFINED) */
+    /* Previous contents not needed (layout from UNDEFINED). With before =
+     * NONE the barrier still waits for all earlier work on the queue, so
+     * reused memory is safe. */
+    bool discard;
 } KlyBarrier;
 
 typedef enum KlyLoadOp { KLY_LOAD_CLEAR, KLY_LOAD_LOAD, KLY_LOAD_DONT_CARE } KlyLoadOp;

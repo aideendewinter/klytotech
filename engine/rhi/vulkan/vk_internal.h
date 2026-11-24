@@ -225,6 +225,9 @@ void vk_memory_free_deferred(KlyRhi *rhi, VmaAllocation alloc);
 void vk_access_to_vk(uint32_t access, VkPipelineStageFlags2 *stages, VkAccessFlags2 *flags);
 VkImageLayout vk_layout(KlyLayout l);
 void vk_cmd_lists_destroy(KlyRhi *rhi);
+/* Barriers with explicit image layouts (NULL = derived from the accesses). */
+void vk_cmd_barriers_layouts(KlyCmd *cmd, const KlyBarrier *barriers, const KlyLayout *old_layouts,
+                             const KlyLayout *new_layouts, uint32_t count);
 void vk_frame_resolve_scopes(KlyRhi *rhi, VkFrame *f);
 
 /* vk_pipeline.c */

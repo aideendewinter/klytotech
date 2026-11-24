@@ -201,6 +201,11 @@ KlySyncPoint kly_rhi_submit(KlyRhi *rhi, const KlySubmitDesc *d) {
 /* ---- Barriers and rendering -------------------------------------------------------- */
 
 void kly_cmd_barriers(KlyCmd *cmd, const KlyBarrier *bs, uint32_t count) {
+    vk_cmd_barriers_layouts(cmd, bs, NULL, NULL, count);
+}
+
+void vk_cmd_barriers_layouts(KlyCmd *cmd, const KlyBarrier *bs, const KlyLayout *old_layouts,
+                             const KlyLayout *new_layouts, uint32_t count) {
     KlyRhi *rhi = cmd->rhi;
     VkImageMemoryBarrier2 img[32];
     VkBufferMemoryBarrier2 buf[32];
@@ -211,8 +216,14 @@ void kly_cmd_barriers(KlyCmd *cmd, const KlyBarrier *bs, uint32_t count) {
         const KlyBarrier *b = &bs[i];
         VkPipelineStageFlags2 ss, ds;
         VkAccessFlags2 sa, da;
-        vk_access_to_vk(b->discard ? KLY_ACCESS_NONE : b->before, &ss, &sa);
+        vk_access_to_vk(b->before, &ss, &sa);
         vk_access_to_vk(b->after, &ds, &da);
+        if (b->discard && b->before == KLY_ACCESS_NONE) {
+            /* Unknown previous user (memory reused from an earlier frame or
+             * another resource): wait for all earlier work on this queue. */
+            ss = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            sa = VK_ACCESS_2_MEMORY_WRITE_BIT;
+        }
         ss &= qmask;
         ds &= qmask;
         sa = stage_access_mask(ss, sa);
@@ -227,8 +238,10 @@ void kly_cmd_barriers(KlyCmd *cmd, const KlyBarrier *bs, uint32_t count) {
                 .srcAccessMask = sa,
                 .dstStageMask = ds,
                 .dstAccessMask = da,
-                .oldLayout = b->discard ? VK_IMAGE_LAYOUT_UNDEFINED : vk_layout(kly_access_layout(b->before)),
-                .newLayout = vk_layout(kly_access_layout(b->after)),
+                .oldLayout = b->discard     ? VK_IMAGE_LAYOUT_UNDEFINED
+                             : old_layouts ? vk_layout(old_layouts[i])
+                                           : vk_layout(kly_access_layout(b->before)),
+                .newLayout = vk_layout(new_layouts ? new_layouts[i] : kly_access_layout(b->after)),
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = t->image,
@@ -309,7 +322,10 @@ void kly_cmd_begin_rendering(KlyCmd *cmd, const KlyRenderingDesc *d) {
             .imageView = dt->view,
             .imageLayout = d->depth.read_only ? VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
             .loadOp = load_op(d->depth.load),
-            .storeOp = d->depth.store == KLY_STORE_STORE ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            /* A read-only attachment must neither store nor discard. */
+            .storeOp = d->depth.read_only               ? VK_ATTACHMENT_STORE_OP_NONE
+                       : d->depth.store == KLY_STORE_STORE ? VK_ATTACHMENT_STORE_OP_STORE
+                                                           : VK_ATTACHMENT_STORE_OP_DONT_CARE,
             .clearValue.depthStencil = { d->depth.clear_depth, d->depth.clear_stencil },
         };
         ri.pDepthAttachment = &depth;

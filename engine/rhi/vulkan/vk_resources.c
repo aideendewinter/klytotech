@@ -465,7 +465,8 @@ bool vk_texture_requirements(KlyRhi *rhi, const KlyTextureDesc *d, VkMemoryRequi
 }
 
 VmaAllocation vk_memory_alloc(KlyRhi *rhi, const VkMemoryRequirements *req) {
-    VmaAllocationCreateInfo aci = { .usage = VMA_MEMORY_USAGE_AUTO, .preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT };
+    /* Raw allocations can't use VMA_MEMORY_USAGE_AUTO (no resource to inspect). */
+    VmaAllocationCreateInfo aci = { .usage = VMA_MEMORY_USAGE_UNKNOWN, .preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT };
     VmaAllocation a = NULL;
     if (vmaAllocateMemory(rhi->vma, req, &aci, &a, NULL) != VK_SUCCESS) return NULL;
     return a;
