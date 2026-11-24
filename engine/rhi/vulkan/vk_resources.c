@@ -125,6 +125,7 @@ static void destroy_texture_now(KlyRhi *rhi, VkTextureRes *t) {
         if (t->alloc) vmaDestroyImage(rhi->vma, t->image, t->alloc);
         else vkDestroyImage(rhi->device, t->image, NULL);
     }
+    if (t->external) vkFreeMemory(rhi->device, t->external, NULL);
 }
 
 static void destroy_deferred(KlyRhi *rhi, VkDeferred *d) {
@@ -445,6 +446,147 @@ KlyTexture kly_rhi_texture_create(KlyRhi *rhi, const KlyTextureDesc *d) {
         return (KlyTexture){ 0 };
     }
     return texture_register(rhi, &t);
+}
+
+/* ---- External memory ---- */
+
+#if defined(_WIN32)
+#define EXT_HANDLE_TYPE VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT
+/* VK_KHR_external_memory_win32 without <windows.h> (vulkan_win32.h needs it):
+ * the structures as the specification lays them out. */
+typedef struct ExtWin32Import {
+    VkStructureType sType;
+    const void *pNext;
+    VkExternalMemoryHandleTypeFlagBits handleType;
+    void *handle;
+    const wchar_t *name;
+} ExtWin32Import;
+typedef struct ExtWin32Get {
+    VkStructureType sType;
+    const void *pNext;
+    VkDeviceMemory memory;
+    VkExternalMemoryHandleTypeFlagBits handleType;
+} ExtWin32Get;
+typedef VkResult(VKAPI_PTR *GetWin32HandleFn)(VkDevice, const ExtWin32Get *, void **);
+__declspec(dllimport) int __stdcall CloseHandle(void *);
+#else
+#include <unistd.h>
+#define EXT_HANDLE_TYPE VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT
+#endif
+
+/* An exclusive (graphics queue) image with external memory, unbound. */
+static VkImage external_image(KlyRhi *rhi, const KlyTextureDesc *d) {
+    VkImageCreateInfo ici;
+    texture_create_info(rhi, d, &ici);
+    ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ici.queueFamilyIndexCount = 0;
+    ici.pQueueFamilyIndices = NULL;
+    VkExternalMemoryImageCreateInfo ext = { .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+                                            .handleTypes = EXT_HANDLE_TYPE };
+    ici.pNext = &ext;
+    VkImage image = VK_NULL_HANDLE;
+    if (vkCreateImage(rhi->device, &ici, NULL, &image) != VK_SUCCESS) return VK_NULL_HANDLE;
+    return image;
+}
+
+static KlyTexture external_finish(KlyRhi *rhi, const KlyTextureDesc *d, VkImage image, VkDeviceMemory mem) {
+    VkTextureRes t = { .desc = *d, .image = image, .owns_image = true, .external = mem };
+    if (vkBindImageMemory(rhi->device, image, mem, 0) != VK_SUCCESS || !texture_finish(rhi, &t)) {
+        destroy_texture_now(rhi, &t);
+        return (KlyTexture){ 0 };
+    }
+    return texture_register(rhi, &t);
+}
+
+KlyTexture kly_rhi_texture_create_exportable(KlyRhi *rhi, const KlyTextureDesc *d, KlyExternalMemory *out) {
+    *out = (KlyExternalMemory){ .handle = -1 };
+    if (!rhi->external_memory || !texture_desc_valid(d)) return (KlyTexture){ 0 };
+    VkImage image = external_image(rhi, d);
+    if (!image) return (KlyTexture){ 0 };
+    VkMemoryRequirements req;
+    vkGetImageMemoryRequirements(rhi->device, image, &req);
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(rhi->phys, &mp);
+    uint32_t type = UINT32_MAX;
+    for (uint32_t i = 0; i < mp.memoryTypeCount && type == UINT32_MAX; i++)
+        if ((req.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) type = i;
+    for (uint32_t i = 0; i < mp.memoryTypeCount && type == UINT32_MAX; i++)
+        if (req.memoryTypeBits & (1u << i)) type = i;
+    VkMemoryDedicatedAllocateInfo ded = { .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .image = image };
+    VkExportMemoryAllocateInfo exp = { .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, .pNext = &ded,
+                                       .handleTypes = EXT_HANDLE_TYPE };
+    VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &exp,
+                                 .allocationSize = req.size, .memoryTypeIndex = type };
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    if (type == UINT32_MAX || vkAllocateMemory(rhi->device, &mai, NULL, &mem) != VK_SUCCESS) {
+        vkDestroyImage(rhi->device, image, NULL);
+        kly_log_error("rhi: exportable texture '%s': no memory", d->name ? d->name : "");
+        return (KlyTexture){ 0 };
+    }
+    KlyTexture tex = external_finish(rhi, d, image, mem);
+    if (!tex.id) return tex;
+#if defined(_WIN32)
+    GetWin32HandleFn get = (GetWin32HandleFn)vkGetDeviceProcAddr(rhi->device, "vkGetMemoryWin32HandleKHR");
+    ExtWin32Get gi = { .sType = VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR, .memory = mem,
+                       .handleType = EXT_HANDLE_TYPE };
+    void *h = NULL;
+    bool ok = get && get(rhi->device, &gi, &h) == VK_SUCCESS;
+    out->handle = ok ? (int64_t)(intptr_t)h : -1;
+#else
+    VkMemoryGetFdInfoKHR gi = { .sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, .memory = mem,
+                                .handleType = EXT_HANDLE_TYPE };
+    int fd = -1;
+    bool ok = vkGetMemoryFdKHR(rhi->device, &gi, &fd) == VK_SUCCESS;
+    out->handle = ok ? fd : -1;
+#endif
+    if (!ok) {
+        kly_log_error("rhi: exporting texture '%s' failed", d->name ? d->name : "");
+        kly_rhi_texture_destroy(rhi, tex);
+        return (KlyTexture){ 0 };
+    }
+    out->size = req.size;
+    out->memory_type = type;
+    return tex;
+}
+
+KlyTexture kly_rhi_texture_import(KlyRhi *rhi, const KlyTextureDesc *d, const KlyExternalMemory *m) {
+    if (!rhi->external_memory || !texture_desc_valid(d) || !m || m->handle < 0) return (KlyTexture){ 0 };
+    VkImage image = external_image(rhi, d);
+    if (!image) return (KlyTexture){ 0 };
+    VkMemoryRequirements req;
+    vkGetImageMemoryRequirements(rhi->device, image, &req);
+    if (req.size > m->size || !(req.memoryTypeBits & (1u << m->memory_type))) {
+        vkDestroyImage(rhi->device, image, NULL);
+        kly_log_error("rhi: imported memory doesn't fit texture '%s'", d->name ? d->name : "");
+        return (KlyTexture){ 0 };
+    }
+    VkMemoryDedicatedAllocateInfo ded = { .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .image = image };
+#if defined(_WIN32)
+    ExtWin32Import imp = { .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR, .pNext = &ded,
+                           .handleType = EXT_HANDLE_TYPE, .handle = (void *)(intptr_t)m->handle };
+#else
+    VkImportMemoryFdInfoKHR imp = { .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, .pNext = &ded,
+                                    .handleType = EXT_HANDLE_TYPE, .fd = (int)m->handle };
+#endif
+    VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &imp,
+                                 .allocationSize = m->size, .memoryTypeIndex = m->memory_type };
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    if (vkAllocateMemory(rhi->device, &mai, NULL, &mem) != VK_SUCCESS) {
+        vkDestroyImage(rhi->device, image, NULL);
+        kly_log_error("rhi: importing memory for texture '%s' failed", d->name ? d->name : "");
+        return (KlyTexture){ 0 };
+    }
+    return external_finish(rhi, d, image, mem);
+}
+
+void kly_rhi_external_close(KlyExternalMemory *m) {
+    if (!m || m->handle < 0) return;
+#if defined(_WIN32)
+    CloseHandle((void *)(intptr_t)m->handle);
+#else
+    close((int)m->handle);
+#endif
+    m->handle = -1;
 }
 
 KlyTexture vk_texture_create_aliased(KlyRhi *rhi, const KlyTextureDesc *d, VmaAllocation memory, uint64_t offset) {

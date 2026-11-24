@@ -37,6 +37,7 @@ typedef struct VkBufferRes {
 typedef struct VkTextureRes {
     VkImage image;
     VmaAllocation alloc; /* NULL: swapchain image, or aliased into a transient heap */
+    VkDeviceMemory external; /* exportable / imported memory (owned), else NULL */
     bool owns_image;
     VkImageView view;
     VkImageView mip_views[VK_MAX_MIPS]; /* storage views, one per mip */
@@ -148,6 +149,7 @@ struct KlyRhi {
     VmaAllocator vma;
     bool debug_utils;
     bool bc_enabled; /* textureCompressionBC */
+    bool external_memory; /* VK_KHR_external_memory_fd / _win32 enabled */
     _Atomic uint32_t validation_errors;
 
     VkPhysQueue queues[VK_MAX_PHYS_QUEUES];
