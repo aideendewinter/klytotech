@@ -55,13 +55,13 @@ static uint32_t builtin_shape(void *user, uint32_t font, float size, KlyStr text
                               uint32_t cap) {
     KLY_UNUSED(user);
     KLY_UNUSED(font);
-    KLY_UNUSED(rtl);
     uint32_t n = 0;
     for (size_t i = 0; i < text.len;) {
         size_t start = i;
         uint32_t cp = gui_utf8_decode(text.ptr, text.len, &i);
         if (n < cap)
-            out[n] = (KlyGuiGlyph){ .glyph = cp, .cluster = (uint32_t)start, .advance = cp == '\n' ? 0 : 0.5f * size };
+            out[n] = (KlyGuiGlyph){ .glyph = cp, .cluster = (uint32_t)start, .advance = cp == '\n' ? 0 : 0.5f * size,
+                                    .level = rtl ? 1 : 0 };
         n++;
     }
     return n;
