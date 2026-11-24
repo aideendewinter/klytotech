@@ -186,6 +186,60 @@ KLY_TEST(editor_inspector_generated_and_undoable) {
     edt_fini(&t);
 }
 
+KLY_TEST(editor_build_panel_tools_resolve_locally) {
+    EdT t;
+    edt_init(&t, "build", 1280, 800, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Builder", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KLY_EXPECT(kly_editor_build_apply(t.ed, KLY_BUILD_ROOM, kly_iv3(20, 0, 20), kly_iv3(25, 0, 25)));
+    KlyEditorBuildStatus s = kly_editor_build_status(t.ed);
+    KLY_EXPECT(s.tiles > 30 && s.auto_tiles == s.tiles);
+    KLY_EXPECT_EQ_INT(s.failures, 0);
+    uint64_t first = s.tiles;
+    /* A second room next to it re-solves only around it. */
+    KLY_EXPECT(kly_editor_build_apply(t.ed, KLY_BUILD_ROOM, kly_iv3(25, 0, 20), kly_iv3(30, 0, 25)));
+    s = kly_editor_build_status(t.ed);
+    KLY_EXPECT(s.tiles > first);
+    KLY_EXPECT(s.resolved_cells > 0 && s.resolved_cells < s.tiles);
+    /* Manual placement and pinning; eyedrop reads it back. */
+    KLY_REQUIRE(kly_editor_build_select_tile(t.ed, "pillar", 0, 0, false));
+    KLY_EXPECT(kly_editor_build_apply(t.ed, KLY_BUILD_PLACE, kly_iv3(40, 0, 40), kly_iv3(40, 0, 40)));
+    s = kly_editor_build_status(t.ed);
+    KLY_EXPECT_EQ_INT(s.manual_tiles, 1);
+    KLY_EXPECT(kly_editor_build_apply(t.ed, KLY_BUILD_PIN, kly_iv3(20, 0, 20), kly_iv3(20, 0, 20)));
+    KLY_EXPECT_EQ_INT(kly_editor_build_status(t.ed).pinned_tiles, 1);
+    /* Undo walks it back one tool use at a time. */
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_editor_build_status(t.ed).pinned_tiles, 0);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_editor_build_status(t.ed).manual_tiles, 0);
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    /* Manual mode never solves: painting just queues intent. */
+    kly_editor_build_set_manual(t.ed, true);
+    KLY_EXPECT(kly_editor_build_apply(t.ed, KLY_BUILD_PAINT, kly_iv3(2, 0, 2), kly_iv3(4, 0, 4)));
+    s = kly_editor_build_status(t.ed);
+    KLY_EXPECT(s.manual_mode && s.dirty_cells > 0);
+    /* Outside the active zone: refused. */
+    KLY_EXPECT(!kly_editor_build_apply(t.ed, KLY_BUILD_PLACE, kly_iv3(-3, 0, 2), kly_iv3(-3, 0, 2)));
+    /* Tiles are stored with the zone and come back without solving. */
+    uint64_t tiles = kly_editor_build_status(t.ed).tiles;
+    KLY_EXPECT(kly_editor_save(t.ed));
+    char root[600];
+    snprintf(root, sizeof root, "%s", kly_editor_project_root(t.ed));
+    kly_editor_close_project(t.ed);
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    s = kly_editor_build_status(t.ed);
+    KLY_EXPECT_EQ_U64(s.tiles, tiles);
+    KLY_EXPECT_EQ_INT(s.manual_tiles, 1);
+    KLY_EXPECT_EQ_INT(s.dirty_cells, 0);
+    kly_editor_show_panel(t.ed, "Build", true);
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Room", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Eyedrop", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Manual", NULL));
+    if (t.px) edt_shot(&t, "build_panel");
+    edt_fini(&t);
+}
+
 /* New project through the welcome screen UI (typing and clicking). */
 static bool new_project_via_ui(EdT *t, const char *name, const char *template_label) {
     edt_frames(t, 2);

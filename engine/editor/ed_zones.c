@@ -356,3 +356,56 @@ bool kly_editor_redo(KlyEditor *ed) {
     if (ed->selected && !kly_entity_alive(ed->ecs, ed->selected)) ed->selected = 0;
     return true;
 }
+
+/* ---- world queries for tile code (kly/world.h and kly/tiles.h clash) ---- */
+
+KlyDVec3 ed_zone_origin(KlyEditor *ed, KlyZoneKey zone) {
+    KlyWorld *w = ed->zones.world;
+    if (!w) return kly_dv3(0, 0, 0);
+    KlyIVec3 a = zone == ed->zones.active ? ed->zones.anchor : kly_world_zone_anchor(w, zone);
+    return kly_world_cell_origin(w, a);
+}
+
+KlyDVec3 ed_active_origin(KlyEditor *ed) {
+    return ed->zones.world ? kly_world_cell_origin(ed->zones.world, ed->zones.anchor) : kly_dv3(0, 0, 0);
+}
+
+KlyZoneKey ed_zone_at_point(KlyEditor *ed, KlyDVec3 p) {
+    KlyWorld *w = ed->zones.world;
+    return w ? kly_world_zone_at_cell(w, kly_world_cell_of(w, p)) : 0;
+}
+
+KlyAabb ed_zone_core_local(KlyEditor *ed, KlyZoneKey zone) {
+    KlyWorld *w = ed->zones.world;
+    if (!w) return kly_aabb_empty();
+    if (zone == ed->zones.active && ed->zones.implicit) {
+        KlyIVec3 cs = kly_world_cell_size(w);
+        return (KlyAabb){ kly_v3(0, 0, 0), kly_v3((float)cs.x, (float)cs.y, (float)cs.z) };
+    }
+    return kly_world_zone_bounds(w, zone, KLY_REGION_CORE);
+}
+
+typedef struct SectionGlue {
+    EdSectionWriteFn write;
+    EdSectionReadFn read;
+    void *user;
+} SectionGlue;
+
+static void glue_write(void *user, KlyWorld *w, KlyZoneKey zone, KlyKdlDoc *doc, KlyKdlNode *node) {
+    (void)w;
+    SectionGlue *g = user;
+    g->write(g->user, zone, doc, node);
+}
+static bool glue_read(void *user, KlyWorld *w, KlyZoneKey zone, const KlyKdlNode *node, KlyStrBuf *err) {
+    (void)w;
+    SectionGlue *g = user;
+    return g->read(g->user, zone, node, err);
+}
+
+void *ed_register_zone_section(KlyEditor *ed, const char *name, EdSectionWriteFn wfn, EdSectionReadFn rfn, void *user) {
+    /* The returned record must outlive the project (the caller frees it). */
+    SectionGlue *g = KLY_NEW(SectionGlue);
+    *g = (SectionGlue){ wfn, rfn, user };
+    kly_project_register_zone_section(ed->project, &(KlyZoneSectionDesc){ .name = name, .write = glue_write, .read = glue_read, .user = g });
+    return g;
+}

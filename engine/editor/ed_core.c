@@ -107,6 +107,7 @@ bool kly_editor_show_panel(KlyEditor *ed, const char *name, bool open) {
     EdPanel *p = ed_find_panel(ed, name);
     if (!p) return false;
     p->open = open;
+    p->focus = open ? 3 : 0;
     return true;
 }
 
@@ -516,6 +517,8 @@ static void build_default_layout(KlyEditor *ed, ImGuiID dock, float w, float h) 
     igDockBuilderDockWindow("Build", bottom);
     kly_vec_foreach(EdPanel, p, &ed->panels) if (p->owner) igDockBuilderDockWindow(p->name, bottom);
     igDockBuilderFinish(dock);
+    EdPanel *b = ed_find_panel(ed, "Build");
+    if (b) b->focus = 2;
 }
 
 static void draw_panels(KlyEditor *ed) {
@@ -525,6 +528,10 @@ static void draw_panels(KlyEditor *ed) {
         char title[96];
         snprintf(title, sizeof title, "%s", p->name);
         if (p->no_padding) igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding, ed_v2(0, 0));
+        if (p->focus) {
+            igSetNextWindowFocus();
+            p->focus--;
+        }
         bool vis = igBegin(title, &p->open, ImGuiWindowFlags_NoCollapse);
         if (p->no_padding) igPopStyleVar(1);
         ImVec2 pos = igGetWindowPos(), sz = igGetWindowSize();

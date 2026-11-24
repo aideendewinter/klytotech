@@ -106,6 +106,7 @@ typedef struct EdPanel {
     bool open;
     uint32_t owner;        /* 0 = built in, else extension id */
     bool no_padding;
+    uint8_t focus;         /* frames left to bring it to front */
 } EdPanel;
 
 typedef bool (*EdCommandFn)(KlyEditor *ed, void *user);
@@ -408,6 +409,15 @@ void ed_build_panel(KlyEditor *ed, void *user);
 void ed_play_panel(KlyEditor *ed, void *user);
 void ed_extensions_panel(KlyEditor *ed, void *user);
 void ed_graph_panel(KlyEditor *ed, void *user);
+
+/* World queries for files that can't include kly/world.h (ed_zones.c). */
+KlyDVec3 ed_zone_origin(KlyEditor *ed, KlyZoneKey zone);   /* anchor cell's min corner, metres */
+KlyDVec3 ed_active_origin(KlyEditor *ed);
+KlyZoneKey ed_zone_at_point(KlyEditor *ed, KlyDVec3 world_pos); /* 0 = empty cell */
+KlyAabb ed_zone_core_local(KlyEditor *ed, KlyZoneKey zone);  /* zone-local core bounds */
+typedef void (*EdSectionWriteFn)(void *user, KlyZoneKey zone, KlyKdlDoc *doc, KlyKdlNode *node);
+typedef bool (*EdSectionReadFn)(void *user, KlyZoneKey zone, const KlyKdlNode *node, KlyStrBuf *err);
+void *ed_register_zone_section(KlyEditor *ed, const char *name, EdSectionWriteFn w, EdSectionReadFn r, void *user);
 
 /* Build panel (ed_build.c). */
 EdBuild *ed_build_create(KlyEditor *ed);

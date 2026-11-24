@@ -170,6 +170,42 @@ void kly_editor_drag_selected(KlyEditor *ed, int axis, float distance, bool end)
 bool kly_editor_undo(KlyEditor *ed);
 bool kly_editor_redo(KlyEditor *ed);
 
+/* ---- tilemap building (Build panel) ---------------------------------------------
+ * Tile cells are coordinates of the world's continuous tile grid (the
+ * active tileset's grid unit). Tools behave exactly as in the viewport:
+ * each use is one undoable step; in Auto mode it re-solves only what it
+ * invalidated. */
+typedef enum KlyEditorBuildTool {
+    KLY_BUILD_PAINT,
+    KLY_BUILD_ERASE,
+    KLY_BUILD_ROOM,     /* box a..b */
+    KLY_BUILD_LINE,     /* a to b at a.y */
+    KLY_BUILD_PLACE,    /* the selected tile variant at a */
+    KLY_BUILD_REMOVE,
+    KLY_BUILD_EYEDROP,
+    KLY_BUILD_PIN,
+    KLY_BUILD_REROLL,   /* box a..b with a new seed */
+    KLY_BUILD_TOOL_COUNT,
+} KlyEditorBuildTool;
+const char *kly_editor_build_tool_name(KlyEditorBuildTool t);
+
+typedef struct KlyEditorBuildStatus {
+    uint64_t tiles;           /* placed (cell, layer) entries */
+    uint32_t auto_tiles, pinned_tiles, manual_tiles;
+    uint32_t dirty_cells;     /* queued for the next solve */
+    uint32_t resolved_cells;  /* cells the last edit re-solved */
+    uint32_t conflicts, override_conflicts, failures;
+    double solve_ms;          /* last solve (presentation only) */
+    uint64_t seed;
+    bool manual_mode;
+    char tileset[64];
+} KlyEditorBuildStatus;
+
+bool kly_editor_build_apply(KlyEditor *ed, KlyEditorBuildTool tool, KlyIVec3 a, KlyIVec3 b);
+bool kly_editor_build_select_tile(KlyEditor *ed, const char *tile, uint32_t layer, uint32_t rotation, bool mirror);
+void kly_editor_build_set_manual(KlyEditor *ed, bool manual);
+KlyEditorBuildStatus kly_editor_build_status(const KlyEditor *ed);
+
 /* ---- commands --------------------------------------------------------------------- */
 
 /* Runs a registered command by name ("edit.undo", "file.save",

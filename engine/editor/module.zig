@@ -22,6 +22,7 @@ pub const files = [_][]const u8{
     "engine/editor/ed_outliner.c",
     "engine/editor/ed_inspector.c",
     "engine/editor/ed_zonemap.c",
+    "engine/editor/ed_build.c",
     "engine/editor/ed_stubs.c",
 };
 /// Third-party libraries and generated sources (build_deps.zig).
