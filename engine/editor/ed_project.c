@@ -255,6 +255,7 @@ static void begin_project(KlyEditor *ed, const char *root) {
     ed_zones_init(ed);
     ed->build = ed_build_create(ed);
     ed->terrain = ed_terrain_create(ed);
+    ed->assets = ed_asset_db_open(ed);
     layout_load(ed);
     ed_recents_touch(ed, kly_project_name(ed->project), root);
     KlyZoneKey start = kly_project_start_zone(ed->project);
@@ -378,6 +379,11 @@ void kly_editor_close_project(KlyEditor *ed) {
     ed->undo = NULL;
     ed_terrain_destroy(ed->terrain);
     ed->terrain = NULL;
+    ed_gpu_set_assets(ed->gpu, NULL, 0); /* the renderer's zones go before the database */
+    ed_asset_db_close(ed->assets);
+    ed->assets = NULL;
+    ed_assets_free(ed); /* picker lists */
+    ed->asset_scan_frame = 0;
     kly_project_destroy(ed->project);
     ed->project = NULL;
     kly_ecs_destroy(ed->ecs);

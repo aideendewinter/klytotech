@@ -1,10 +1,17 @@
 /* Play mode in a separate process. The child is this test executable run
  * again with the filter "play_child_entry" and KLY_PLAY_SHM set: the
- * play_child_entry test then becomes the child's main. */
+ * play_child_entry test then becomes the child's main ("play_child_hang"
+ * is a child that never gets past creating its runtime).
+ *
+ * Starting is bounded by the editor's own timeouts (module build, child
+ * start); the waits here are longer than those, so a slow machine shows up
+ * as a clear start error, never as a hung or flaky test. */
 #include "test_editor_util.h"
 
+#include "editor/ed_ipc.h"
 #include "kly/ecs.h"
 #include "kly/editor_play.h"
+#include "kly/terrain.h"
 
 #include <stdlib.h>
 #if defined(_WIN32)
@@ -23,24 +30,72 @@ KLY_TEST(play_child_entry) {
     test_exit(code);
 }
 
-static void play_editor(EdT *t, const char *name, bool gpu) {
+/* A child stuck while creating its runtime (start timeout test). */
+KLY_TEST(play_child_hang) {
+    const char *name = getenv("KLY_PLAY_SHM");
+    if (!name) return;
+    EdShm *shm = ed_shm_open(name);
+    if (shm) {
+        EdPlayShared *sh = ed_shm_ptr(shm);
+        atomic_store(&sh->stage, ED_STAGE_RUNTIME);
+    }
+    for (int i = 0; i < 600; i++) kly_thread_sleep_ms(100); /* killed long before */
+    test_exit(0);
+}
+
+#define START_WAIT_MS 300000u /* longer than the editor's build + start timeouts */
+
+static void play_editor_desc(EdT *t, const char *name, bool gpu, const char *child_test, KlyEditorDesc *d) {
     static char exe[1024];
-    static const char *args[] = { "play_child_entry" };
-    KlyEditorDesc d = { 0 };
-    edt_init_desc(t, name, 1280, 800, gpu, &d);
+    static const char *args[1];
+    args[0] = child_test;
+    memset(d, 0, sizeof *d);
+    edt_init_desc(t, name, 1280, 800, gpu, d);
     KLY_CHECK(kly_editor_self_exe(exe, sizeof exe));
-    d.play_child_exe = exe;
-    d.play_child_args = args;
-    d.play_child_arg_count = 1;
+    d->play_child_exe = exe;
+    d->play_child_args = args;
+    d->play_child_arg_count = 1;
+}
+
+static void play_editor(EdT *t, const char *name, bool gpu) {
+    KlyEditorDesc d;
+    play_editor_desc(t, name, gpu, "play_child_entry", &d);
     t->ed = kly_editor_create(&d);
     if (t->rhi) t->px = kly_alloc((size_t)t->w * t->h * 4);
 }
 
+/* Game modules build against the engine headers of this checkout. */
+static void use_engine_headers(void) {
+    KlyStr tests = kly_path_dirname(kly_str(__FILE__));
+    KlyStr root = kly_path_dirname(tests);
+    char inc[700];
+    snprintf(inc, sizeof inc, "%.*s%sinclude", (int)root.len, root.ptr, root.len ? "/" : "");
+#if defined(_WIN32)
+    _putenv_s("KLY_INCLUDE_DIR", inc);
+#else
+    setenv("KLY_INCLUDE_DIR", inc, 1);
+#endif
+}
+
 static bool is_running(const KlyEditor *ed) { return kly_editor_play_state(ed) == KLY_PLAY_RUNNING && kly_editor_play_ticks(ed) > 3; }
+static bool running_or_done(const KlyEditor *ed) {
+    KlyPlayState s = kly_editor_play_state(ed);
+    return is_running(ed) || s == KLY_PLAY_FAILED || s == KLY_PLAY_CRASHED || s == KLY_PLAY_STOPPED;
+}
 static bool is_paused(const KlyEditor *ed) { return kly_editor_play_state(ed) == KLY_PLAY_PAUSED; }
 static bool is_crashed(const KlyEditor *ed) { return kly_editor_play_state(ed) == KLY_PLAY_CRASHED; }
 static bool is_stopped(const KlyEditor *ed) { return kly_editor_play_state(ed) == KLY_PLAY_STOPPED; }
+static bool is_failed(const KlyEditor *ed) { return kly_editor_play_state(ed) == KLY_PLAY_FAILED; }
 static bool has_frames(const KlyEditor *ed) { return kly_editor_play_frames(ed) > 2; }
+
+/* Waits for the session to run; on failure says why. */
+static bool wait_running(EdT *t) {
+    bool ok = kly_editor_play_wait(t->ed, running_or_done, START_WAIT_MS) && is_running(t->ed);
+    if (!ok)
+        fprintf(stderr, "    play did not start: state %s, %s%s\n", kly_play_state_name(kly_editor_play_state(t->ed)),
+                kly_editor_play_error(t->ed), kly_editor_play_crash_report(t->ed));
+    return ok;
+}
 
 static KlyEntity named(KlyEcs *ecs, const char *name) {
     for (uint32_t i = 1; i < 4096; i++) {
@@ -57,6 +112,7 @@ static bool has_value(const KlyEditor *ed) {
 }
 
 KLY_TEST(editor_play_runs_in_a_child_process) {
+    use_engine_headers();
     EdT t;
     play_editor(&t, "play", true);
     KLY_REQUIRE(kly_editor_new_project(t.ed, "Player", t.dir, KLY_EDITOR_TEMPLATE_FIRST_PERSON));
@@ -66,11 +122,24 @@ KLY_TEST(editor_play_runs_in_a_child_process) {
     KLY_REQUIRE(player);
     KlyVec3 before = kly_get(ecs, player, KlyTransform)->pos;
     KLY_REQUIRE(kly_editor_run_command(t.ed, "play.start"));
-    KLY_REQUIRE(kly_editor_play_wait(t.ed, is_running, 30000));
+    /* Preparing first: the module build runs before the child starts. */
+    KLY_EXPECT_EQ_INT(kly_editor_play_state(t.ed), KLY_PLAY_PREPARING);
+    edt_frames(&t, 2);
+    if (t.rhi) {
+        KlyEditorRect r;
+        KLY_EXPECT(kly_editor_ui_find(t.ed, "viewport.play", &r)); /* the progress shows in the viewport */
+    }
+    KLY_REQUIRE(wait_running(&t));
+    uint32_t failed = 0;
+    if (getenv("ZIG")) { /* a compiler to build the template's game module */
+        for (int i = 0; i < 100 && !kly_editor_play_modules(t.ed, &failed) && !failed; i++) kly_editor_play_wait(t.ed, is_stopped, 20);
+        KLY_EXPECT_EQ_INT(kly_editor_play_modules(t.ed, &failed), 1);
+        KLY_EXPECT_EQ_INT(failed, 0);
+    }
     /* Live edit and read back by reflected field. */
     g_guid = kly_entity_guid(ecs, player);
     kly_editor_play_write_fields(t.ed, g_guid, "KlyTransform", "pos 77.0 1.5 64.0");
-    for (int i = 0; i < 200 && !has_value(t.ed); i++) {
+    for (int i = 0; i < 400 && !has_value(t.ed); i++) {
         kly_editor_play_request_component(t.ed, g_guid, "KlyTransform");
         kly_editor_play_wait(t.ed, has_value, 50);
     }
@@ -78,7 +147,7 @@ KLY_TEST(editor_play_runs_in_a_child_process) {
     /* The editor's own entity never changed. */
     KLY_EXPECT(kly_v3_near(kly_get(ecs, player, KlyTransform)->pos, before, 0));
     if (t.rhi) {
-        KLY_EXPECT(kly_editor_play_wait(t.ed, has_frames, 30000));
+        KLY_EXPECT(kly_editor_play_wait(t.ed, has_frames, START_WAIT_MS));
         edt_frames(&t, 3);
         KlyEditorRect r;
         KLY_EXPECT(kly_editor_ui_find(t.ed, "viewport.play", &r));
@@ -87,10 +156,10 @@ KLY_TEST(editor_play_runs_in_a_child_process) {
         edt_shot(&t, "play_mode");
     }
     kly_editor_play_pause(t.ed, true);
-    KLY_EXPECT(kly_editor_play_wait(t.ed, is_paused, 10000));
+    KLY_EXPECT(kly_editor_play_wait(t.ed, is_paused, 60000));
     uint64_t ticks = kly_editor_play_ticks(t.ed);
     kly_editor_play_step(t.ed);
-    for (int i = 0; i < 100 && kly_editor_play_ticks(t.ed) == ticks; i++) kly_editor_play_wait(t.ed, is_stopped, 20);
+    for (int i = 0; i < 1000 && kly_editor_play_ticks(t.ed) == ticks; i++) kly_editor_play_wait(t.ed, is_stopped, 20);
     KLY_EXPECT_EQ_U64(kly_editor_play_ticks(t.ed), ticks + 1);
     KLY_REQUIRE(kly_editor_run_command(t.ed, "play.stop"));
     KLY_EXPECT(is_stopped(t.ed));
@@ -98,17 +167,16 @@ KLY_TEST(editor_play_runs_in_a_child_process) {
 }
 
 KLY_TEST(editor_play_child_crash_leaves_the_editor_untouched) {
+    use_engine_headers();
     EdT t;
     play_editor(&t, "crash", true);
     KLY_REQUIRE(kly_editor_new_project(t.ed, "Crashy", t.dir, KLY_EDITOR_TEMPLATE_THIRD_PERSON));
     KlyEcs *ecs = kly_editor_ecs(t.ed);
     uint32_t entities = kly_entity_count(ecs);
-    uint32_t undo_before = kly_editor_undo(t.ed) ? 1 : 0;
-    (void)undo_before;
     KLY_REQUIRE(kly_editor_play_start(t.ed));
-    KLY_REQUIRE(kly_editor_play_wait(t.ed, is_running, 30000));
+    KLY_REQUIRE(wait_running(&t));
     kly_editor_play_debug_crash(t.ed);
-    KLY_REQUIRE(kly_editor_play_wait(t.ed, is_crashed, 30000));
+    KLY_REQUIRE(kly_editor_play_wait(t.ed, is_crashed, 60000));
     const char *report = kly_editor_play_crash_report(t.ed);
     KLY_EXPECT(strstr(report, "crashed") != NULL);
 #if !defined(_WIN32)
@@ -131,7 +199,68 @@ KLY_TEST(editor_play_child_crash_leaves_the_editor_untouched) {
     /* Restart from the Play panel. */
     KLY_REQUIRE(edt_click(&t, "Restart", false));
     edt_frames(&t, 3);
-    KLY_EXPECT(kly_editor_play_wait(t.ed, is_running, 30000));
+    KLY_EXPECT(wait_running(&t));
+    kly_editor_play_stop(t.ed);
+    edt_fini(&t);
+}
+
+/* A child that doesn't reach its first tick in time is ended, and the start
+ * fails with the stage it was stuck in; the editor stays usable. */
+KLY_TEST(editor_play_start_timeout_names_the_stage) {
+    EdT t;
+    KlyEditorDesc d;
+    play_editor_desc(&t, "play_timeout", false, "play_child_hang", &d);
+    d.play_start_timeout_ms = 2500;
+    t.ed = kly_editor_create(&d);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Slow", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KLY_REQUIRE(kly_editor_play_start(t.ed));
+    KLY_REQUIRE(kly_editor_play_wait(t.ed, is_failed, START_WAIT_MS));
+    const char *err = kly_editor_play_error(t.ed);
+    fprintf(stderr, "    note: %s\n", err);
+    KLY_EXPECT(strstr(err, "not running after 2 s") != NULL);
+    KLY_EXPECT(strstr(err, "creating the runtime") != NULL);
+    edt_frames(&t, 2);
+    KLY_EXPECT(strstr(kly_editor_ui_message(t.ed), "could not start") != NULL);
+    KLY_EXPECT(kly_editor_create_entity(t.ed, "Still editable", kly_v3(5, 1, 5)) != 0);
+    /* A second try runs the same sequence again (and fails the same way). */
+    KLY_REQUIRE(kly_editor_play_start(t.ed));
+    KLY_EXPECT(kly_editor_play_wait(t.ed, is_failed, START_WAIT_MS));
+    edt_fini(&t);
+}
+
+static char g_query[96];
+static bool has_terrain_value(const KlyEditor *ed) { return kly_editor_play_component_text(ed, 0, g_query) != NULL; }
+
+/* Unsaved terrain edits play: the snapshot carries the edited tiles. */
+KLY_TEST(editor_play_uses_unsaved_terrain_edits) {
+    EdT t;
+    play_editor(&t, "play_terrain", false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Hills", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyTerrainBrush raise = { .tool = KLY_TERRAIN_RAISE, .falloff = KLY_FALLOFF_SMOOTH, .radius = 12, .strength = 1,
+                              .hardness = 0.5f, .seed = 4, .layer = 1, .iterations = 6 };
+    KlyVec2 pts[1] = { { 64, 64 } };
+    for (int i = 0; i < 6; i++) KLY_REQUIRE(kly_editor_terrain_stroke(t.ed, &raise, pts, 1, NULL) > 0);
+    float h = 0;
+    KLY_REQUIRE(kly_terrain_height_at(kly_editor_terrain(t.ed), 64, 64, &h));
+    KLY_EXPECT(h > 1.0f);
+    /* nothing saved: the tile file does not exist */
+    char tile[800];
+    snprintf(tile, sizeof tile, "%s/worlds/Main/terrain/x+0000.z+0000.kterr", kly_editor_project_root(t.ed));
+    KLY_EXPECT(!kly_fs_exists(tile));
+    KLY_REQUIRE(kly_editor_play_start(t.ed));
+    KLY_REQUIRE(wait_running(&t));
+    snprintf(g_query, sizeof g_query, "@terrain Main 64.0 64.0");
+    for (int i = 0; i < 400 && !has_terrain_value(t.ed); i++) {
+        kly_editor_play_request_component(t.ed, 0, g_query);
+        kly_editor_play_wait(t.ed, has_terrain_value, 50);
+    }
+    const char *v = kly_editor_play_component_text(t.ed, 0, g_query);
+    KLY_REQUIRE(v != NULL);
+    float child_h = -1;
+    KLY_EXPECT(sscanf(v, "height %f", &child_h) == 1);
+    fprintf(stderr, "    note: editor height %.3f, game height %.3f\n", (double)h, (double)child_h);
+    KLY_EXPECT_NEAR(child_h, h, 0.01);
+    KLY_EXPECT(!kly_fs_exists(tile)); /* still unsaved */
     kly_editor_play_stop(t.ed);
     edt_fini(&t);
 }

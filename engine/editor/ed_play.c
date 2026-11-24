@@ -1,27 +1,64 @@
 /* Klytotech editor — play mode, editor side (kly/editor_play.h).
  *
- * Writes the snapshot, starts the child, pumps the message ring every
- * frame, shows the child's frames in the viewport, forwards input while
- * the viewport is hovered, and turns a dead child into a crash report with
- * Restart. Nothing the child does can change editor state: the only data
- * coming back are log lines, profiler samples and field values. */
+ * Starting is a fixed sequence, every step bounded:
+ *
+ *   Play     save the project and world files, take the snapshot (zones,
+ *            unsaved terrain tiles), poll the asset database
+ *   PREPARING  wait for cooks in flight and build the game modules on a
+ *            worker thread with the runtime's own build (so the child's
+ *            build is a zig cache hit); play_build_timeout_ms
+ *   STARTING spawn the child; it reports its stage in shared memory and
+ *            must reach its first tick within play_start_timeout_ms, else it
+ *            is killed and the start fails naming the stage it was stuck in
+ *   RUNNING  pump the message ring every frame, show the child's frames in
+ *            the viewport, forward input while the viewport is hovered
+ *
+ * A dead child turns into a crash report with Restart. Nothing the child
+ * does can change editor state: the only data coming back are log lines,
+ * profiler samples, module reports and field values. Wall-clock reads here
+ * are timeouts and progress display, never simulation input. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "ed_ipc.h"
 #include "kly/ecs.h"
 #include "kly/editor_play.h"
+#include "kly/fs.h"
 #include "kly/log.h"
+#include "kly/module.h"
 #include "kly/thread.h"
 #include "kly/world.h"
 
 #include <float.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
+
+#define ED_PLAY_BUILD_TIMEOUT_MS 180000u
+#define ED_PLAY_START_TIMEOUT_MS 90000u
 
 typedef struct FieldValue {
     uint64_t guid;
     char comp[64];
     char *text;
 } FieldValue;
+
+/* One game module built before the child starts. */
+typedef struct ModuleBuild {
+    char name[64];
+    bool ok;
+    bool no_sources;
+    KlyStrBuf output;       /* compiler output, or why it couldn't build */
+    uint64_t ns;            /* presentation only */
+} ModuleBuild;
+
+/* The worker thread's job: everything it reads is copied in first. */
+typedef struct BuildJob {
+    char project[512];
+    char include[700];
+    KlyVec(ModuleBuild) modules;
+    _Atomic uint32_t current;  /* module being built */
+    _Atomic uint32_t done;
+} BuildJob;
 
 struct EdPlay {
     KlyEditor *ed;
@@ -35,26 +72,64 @@ struct EdPlay {
     EdProfileSample prof[120];
     uint32_t prof_count;
     KlyStrBuf crash;
+    KlyStrBuf error;
+    char progress[192];
     KlyVec(FieldValue) values;
     bool forward_input;
     uint32_t session;
     int exit_code;
+    uint32_t modules_ok, modules_failed;
+    /* starting */
+    KlyStrBuf snap, blob;      /* taken when Play was pressed */
+    char include[700];
+    uint64_t phase_ns;         /* start of the current phase (wall clock, timeouts only) */
+    KlyThread build_thread;
+    BuildJob *build;           /* in flight or finished, not yet joined */
+    bool build_reported;
 };
 
 const char *kly_play_state_name(KlyPlayState s) {
-    static const char *n[] = { "Stopped", "Starting", "Running", "Paused", "Crashed" };
-    return s <= KLY_PLAY_CRASHED ? n[s] : "?";
+    static const char *n[] = { "Stopped", "Preparing", "Starting", "Running", "Paused", "Crashed", "Failed" };
+    return s <= KLY_PLAY_FAILED ? n[s] : "?";
+}
+
+static uint64_t now_ns(void) { return kly_time_ns(); } // determinism: play start timeouts and progress (editor only)
+
+static uint32_t build_timeout(const KlyEditor *ed) {
+    return ed->desc.play_build_timeout_ms ? ed->desc.play_build_timeout_ms : ED_PLAY_BUILD_TIMEOUT_MS;
+}
+static uint32_t start_timeout(const KlyEditor *ed) {
+    return ed->desc.play_start_timeout_ms ? ed->desc.play_start_timeout_ms : ED_PLAY_START_TIMEOUT_MS;
+}
+
+/* Engine headers for game module builds, as the child resolves them too:
+ * $KLY_INCLUDE_DIR, else the install tree next to the executable
+ * (<prefix>/bin/.. /include). "" if neither exists. */
+static void engine_include(char *out, size_t cap) {
+    const char *env = getenv("KLY_INCLUDE_DIR");
+    out[0] = 0;
+    if (env && *env) {
+        snprintf(out, cap, "%s", env);
+        return;
+    }
+    char exe[700];
+    if (!ed_self_exe(exe, sizeof exe)) return;
+    KlyStr prefix = kly_path_dirname(kly_path_dirname(kly_str(exe)));
+    char cand[760];
+    snprintf(cand, sizeof cand, "%.*s/include", KLY_STR_ARG(prefix));
+    if (kly_fs_is_dir(cand)) snprintf(out, cap, "%s", cand);
 }
 
 /* ---- snapshot ---- */
 
-static void snapshot(KlyEditor *ed, KlyStrBuf *out) {
+static void snapshot(KlyEditor *ed, const char *include, KlyStrBuf *out, KlyStrBuf *blob) {
     KlyKdlDoc doc;
     kly_kdl_init(&doc);
     KlyKdlNode *h = kly_kdl_add(&doc, &doc.root, "snapshot");
-    kly_kdl_prop(&doc, h, "version", kly_kdl_int(1));
+    kly_kdl_prop(&doc, h, "version", kly_kdl_int(2));
     kly_kdl_prop(&doc, h, "root", kly_kdl_str(&doc, ed->root));
     kly_kdl_prop(&doc, h, "world", kly_kdl_str(&doc, kly_world_key(ed->zones.world)));
+    kly_kdl_prop(&doc, h, "engine_include", kly_kdl_str(&doc, include));
     KlyKdlNode *a = kly_kdl_add(&doc, &doc.root, "active");
     kly_kdl_arg(&doc, a, kly_kdl_int(ed->zones.anchor.x));
     kly_kdl_arg(&doc, a, kly_kdl_int(ed->zones.anchor.y));
@@ -94,8 +169,87 @@ static void snapshot(KlyEditor *ed, KlyStrBuf *out) {
         kly_kdl_arg(&doc, n, kly_kdl_str(&doc, kly_sb_cstr(&t)));
     }
     kly_sb_free(&t);
+    /* Unsaved terrain tiles (binary, after the text). */
+    ed_terrain_snapshot(ed, &doc, blob);
     kly_kdl_write(&doc.root, out);
     kly_kdl_free(&doc);
+}
+
+/* ---- module builds (worker thread) ---- */
+
+static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+/* The runtime's module build (runtime_modules.c): sources src/<name>/ *.c
+ * sorted, else src/<name>.c; zig cc, debug, the project's src/ and the
+ * engine headers on the include path, into .klyto/bin. Identical inputs
+ * make the child's own build of the same module a cache hit. */
+static void build_module(const BuildJob *job, ModuleBuild *m) {
+    KlyArgv sources = { 0 };
+    KlyStrBuf dir = { 0 };
+    kly_sb_appendf(&dir, "%s/src/%s", job->project, m->name);
+    KlyPathList names = { 0 };
+    if (kly_fs_is_dir(kly_sb_cstr(&dir)) && kly_fs_list(kly_sb_cstr(&dir), &names)) {
+        kly_vec_foreach(char *, n, &names) {
+            if (!kly_str_eq_c(kly_path_extension(kly_str(*n)), "c")) continue;
+            KlyStrBuf p = { 0 };
+            kly_path_join(&p, kly_sb_cstr(&dir), *n);
+            kly_vec_push(&sources, kly_strdup(kly_sb_cstr(&p)));
+            kly_sb_free(&p);
+        }
+    }
+    kly_fs_list_free(&names);
+    if (!sources.len) {
+        kly_sb_clear(&dir);
+        kly_sb_appendf(&dir, "%s/src/%s.c", job->project, m->name);
+        if (kly_fs_exists(kly_sb_cstr(&dir))) kly_vec_push(&sources, kly_strdup(kly_sb_cstr(&dir)));
+    }
+    kly_sb_free(&dir);
+    if (!sources.len) {
+        m->no_sources = true;
+        kly_sb_appendf(&m->output, "no sources under src/%s/ or src/%s.c", m->name, m->name);
+        kly_module_argv_free(&sources);
+        return;
+    }
+    if (sources.len > 1) qsort(sources.data, sources.len, sizeof(char *), cmp_str);
+    KlyStrBuf out = { 0 }, src = { 0 };
+    kly_sb_appendf(&out, "%s/.klyto/bin", job->project);
+    kly_sb_appendf(&src, "%s/src", job->project);
+    const char *incs[2] = { kly_sb_cstr(&src), job->include };
+    const char *zig = getenv("ZIG");
+    KlyBuildDesc bd = { .compiler = KLY_COMPILER_ZIG_CC, .compiler_path = zig && *zig ? zig : NULL, .name = m->name,
+                        .out_dir = kly_sb_cstr(&out), .sources = (const char *const *)sources.data,
+                        .source_count = sources.len, .include_dirs = incs, .include_dir_count = job->include[0] ? 2 : 1,
+                        .debug = true };
+    uint32_t number = 1;
+    KlyBuildResult br;
+    m->ok = kly_module_build(&bd, &number, &br);
+    if (!job->include[0])
+        kly_sb_append_c(&m->output, "no engine include directory (set KLY_INCLUDE_DIR, or install the engine headers "
+                                    "next to the editor)\n");
+    kly_sb_append(&m->output, kly_sb_str(&br.output));
+    m->ns = br.duration_ns;
+    kly_module_build_result_free(&br);
+    kly_sb_free(&out);
+    kly_sb_free(&src);
+    kly_module_argv_free(&sources);
+}
+
+static void build_thread(void *arg) {
+    BuildJob *job = arg;
+    for (uint32_t i = 0; i < job->modules.len; i++) {
+        atomic_store(&job->current, i);
+        build_module(job, &job->modules.data[i]);
+    }
+    atomic_store(&job->done, 1);
+}
+
+static void build_free(EdPlay *p) {
+    if (!p->build) return;
+    kly_thread_join(&p->build_thread);
+    kly_vec_foreach(ModuleBuild, m, &p->build->modules) kly_sb_free(&m->output);
+    kly_vec_free(&p->build->modules);
+    kly_free(p->build);
+    p->build = NULL;
 }
 
 /* ---- lifetime ---- */
@@ -130,60 +284,131 @@ void ed_play_destroy(EdPlay *p) {
         atomic_store(&p->sh->editor_alive, 0);
     }
     end_session(p);
+    build_free(p); /* waits for a build in flight */
     values_clear(p);
     kly_vec_free(&p->values);
     kly_sb_free(&p->crash);
+    kly_sb_free(&p->error);
+    kly_sb_free(&p->snap);
+    kly_sb_free(&p->blob);
     kly_free(p);
 }
 
 bool ed_play_running(const KlyEditor *ed) {
-    return ed->play && (ed->play->state == KLY_PLAY_STARTING || ed->play->state == KLY_PLAY_RUNNING ||
-                        ed->play->state == KLY_PLAY_PAUSED);
+    return ed->play && (ed->play->state == KLY_PLAY_PREPARING || ed->play->state == KLY_PLAY_STARTING ||
+                        ed->play->state == KLY_PLAY_RUNNING || ed->play->state == KLY_PLAY_PAUSED);
 }
 
 KlyPlayState kly_editor_play_state(const KlyEditor *ed) { return ed->play ? ed->play->state : KLY_PLAY_STOPPED; }
 uint64_t kly_editor_play_ticks(const KlyEditor *ed) { return ed->play ? ed->play->ticks : 0; }
 uint64_t kly_editor_play_frames(const KlyEditor *ed) { return ed->play ? ed->play->frames_seen : 0; }
 const char *kly_editor_play_crash_report(const KlyEditor *ed) { return ed->play ? kly_sb_cstr(&ed->play->crash) : ""; }
+const char *kly_editor_play_error(const KlyEditor *ed) { return ed->play ? kly_sb_cstr(&ed->play->error) : ""; }
+const char *kly_editor_play_progress(const KlyEditor *ed) { return ed->play ? ed->play->progress : ""; }
+uint32_t kly_editor_play_modules(const KlyEditor *ed, uint32_t *failed) {
+    if (failed) *failed = ed->play ? ed->play->modules_failed : 0;
+    return ed->play ? ed->play->modules_ok : 0;
+}
+
+/* Ends a start that can't go on: the reason stays for the Play panel. */
+static void fail_start(EdPlay *p, const char *fmt, ...) KLY_PRINTF(2, 3);
+static void fail_start(EdPlay *p, const char *fmt, ...) {
+    KlyEditor *ed = p->ed;
+    kly_sb_clear(&p->error);
+    va_list ap;
+    va_start(ap, fmt);
+    char buf[1024];
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    kly_sb_append_c(&p->error, buf);
+    if (p->proc) ed_proc_kill(p->proc);
+    end_session(p);
+    p->state = KLY_PLAY_FAILED;
+    p->progress[0] = 0;
+    char line[300];
+    snprintf(line, sizeof line, "[play] could not start: %s", buf);
+    ed_console_add(ed, KLY_LOG_ERROR, line);
+    snprintf(ed->message, sizeof ed->message, "Play could not start: %.200s", buf);
+    EdPanel *pp = ed_find_panel(ed, "Play");
+    if (pp) {
+        pp->open = true;
+        pp->focus = 3;
+    }
+}
 
 bool kly_editor_play_start(KlyEditor *ed) {
     EdPlay *p = ed->play;
     if (!p || !ed->project || ed_play_running(ed)) return false;
     end_session(p);
+    build_free(p); /* a build left over from a failed start */
     kly_sb_clear(&p->crash);
+    kly_sb_clear(&p->error);
     values_clear(p);
     p->frames_seen = p->last_seq = p->ticks = 0;
     p->prof_count = 0;
+    p->modules_ok = p->modules_failed = 0;
     /* The child's runtime reads the project and world files from disk, so
-     * structural edits (new zones, edges, names) are saved first; zone
-     * content, saved or not, travels in the snapshot. */
+     * structural edits (new zones, edges, names, terrain settings) are saved
+     * first; zone content and terrain tiles, saved or not, travel in the
+     * snapshot. */
+    engine_include(p->include, sizeof p->include);
+    kly_sb_clear(&p->snap);
+    kly_sb_clear(&p->blob);
+    snapshot(ed, p->include, &p->snap, &p->blob);
     kly_project_save(ed->project, ed->root);
-    KlyStrBuf snap = { 0 };
-    snapshot(ed, &snap);
+    /* Cooks: whatever changed since the last poll is scheduled now. */
+    kly_editor_assets_poll(ed);
+    /* Game modules: built on a worker thread with the runtime's build. */
+    BuildJob *job = KLY_NEW(BuildJob);
+    snprintf(job->project, sizeof job->project, "%s", ed->root);
+    snprintf(job->include, sizeof job->include, "%s", p->include);
+    for (uint32_t i = 0; i < kly_project_module_count(ed->project); i++) {
+        ModuleBuild *m = kly_vec_push_zero(&job->modules);
+        snprintf(m->name, sizeof m->name, "%s", kly_project_module(ed->project, i));
+    }
+    p->build = job;
+    p->build_reported = false;
+    if (!kly_thread_start(&p->build_thread, "play-build", build_thread, job, KLY_THREAD_PRIORITY_NORMAL)) {
+        build_thread(job); /* no thread: build here */
+        p->build_thread = (KlyThread){ 0 };
+    }
     p->session++;
+    p->state = KLY_PLAY_PREPARING;
+    p->phase_ns = now_ns();
+    snprintf(p->progress, sizeof p->progress, "Preparing");
+    ed_console_add(ed, KLY_LOG_INFO, "[play] preparing: cooking assets and building game modules");
+    return true;
+}
+
+/* Everything is ready: shared memory, snapshot, child. */
+static void launch(EdPlay *p) {
+    KlyEditor *ed = p->ed;
 #if defined(_WIN32)
     snprintf(p->shm_name, sizeof p->shm_name, "Local\\klyto-play-%u-%u", ed_self_pid(), p->session);
 #else
     snprintf(p->shm_name, sizeof p->shm_name, "/klyto-play-%u-%u", ed_self_pid(), p->session);
 #endif
-    p->shm = ed_shm_create(p->shm_name, ed_play_shared_size(snap.len + 1));
+    p->shm = ed_shm_create(p->shm_name, ed_play_shared_size(p->snap.len + 1, p->blob.len));
     if (!p->shm) {
-        ed_toast(ed, "Play: could not create shared memory");
-        kly_sb_free(&snap);
-        return false;
+        fail_start(p, "could not create shared memory (%s)", p->shm_name);
+        return;
     }
     EdPlayShared *sh = ed_shm_ptr(p->shm);
     sh->magic = ED_PLAY_MAGIC;
     sh->version = ED_PLAY_VERSION;
     sh->snapshot_offset = KLY_ALIGN_UP(sizeof(EdPlayShared), (size_t)64);
-    sh->snapshot_size = snap.len;
-    sh->frames_offset = sh->snapshot_offset + KLY_ALIGN_UP(snap.len + 1, (size_t)64);
-    memcpy((uint8_t *)sh + sh->snapshot_offset, snap.data, snap.len);
+    sh->snapshot_size = p->snap.len;
+    sh->blob_offset = sh->snapshot_offset + KLY_ALIGN_UP(p->snap.len + 1, (size_t)64);
+    sh->blob_size = p->blob.len;
+    sh->frames_offset = sh->blob_offset + KLY_ALIGN_UP(p->blob.len, (size_t)64);
+    memcpy((uint8_t *)sh + sh->snapshot_offset, p->snap.data, p->snap.len);
+    if (p->blob.len) memcpy((uint8_t *)sh + sh->blob_offset, p->blob.data, p->blob.len);
     atomic_store(&sh->editor_alive, 1);
     atomic_store(&sh->want_w, ed->vp.w > 16 ? (uint32_t)ed->vp.w : 640);
     atomic_store(&sh->want_h, ed->vp.h > 16 ? (uint32_t)ed->vp.h : 360);
     p->sh = sh;
-    kly_sb_free(&snap);
+    kly_sb_clear(&p->snap);
+    kly_sb_clear(&p->blob);
     /* The child: the host's play_child_exe and args, or this executable with
      * --play-child. The shared memory name goes in KLY_PLAY_SHM. */
     char exe[1024];
@@ -201,37 +426,99 @@ bool kly_editor_play_start(KlyEditor *ed) {
     argv[n] = NULL;
     p->proc = exe[0] ? ed_proc_spawn(exe, argv, "KLY_PLAY_SHM", p->shm_name) : NULL;
     if (!p->proc) {
-        ed_toast(ed, "Play: could not start %s", exe);
-        end_session(p);
-        return false;
+        fail_start(p, "could not start the game process %s", exe[0] ? exe : "(no executable)");
+        return;
     }
     p->state = KLY_PLAY_STARTING;
+    p->phase_ns = now_ns();
     ed_console_add(ed, KLY_LOG_INFO, "[play] session started");
-    return true;
+}
+
+/* PREPARING: cooks done and modules built (or the time is up). */
+static void prepare(EdPlay *p) {
+    KlyEditor *ed = p->ed;
+    ed_asset_db_collect(ed);
+    uint32_t cooking = ed_asset_cooking(ed);
+    bool built = !p->build || atomic_load(&p->build->done);
+    double secs = (double)(now_ns() - p->phase_ns) / 1e9;
+    if (!built) {
+        uint32_t cur = atomic_load(&p->build->current);
+        const char *name = cur < p->build->modules.len ? p->build->modules.data[cur].name : "?";
+        snprintf(p->progress, sizeof p->progress, "Building game module %s (%u of %u), %.0f s", name, cur + 1,
+                 p->build->modules.len, secs);
+    } else if (cooking) {
+        snprintf(p->progress, sizeof p->progress, "Cooking %u asset(s), %.0f s", cooking, secs);
+    }
+    if (built && p->build && !p->build_reported) {
+        p->build_reported = true;
+        kly_vec_foreach(ModuleBuild, m, &p->build->modules) {
+            char line[256];
+            if (m->ok) {
+                snprintf(line, sizeof line, "[play] built game module %s (%.1f s)", m->name, (double)m->ns / 1e9);
+                ed_console_add(ed, KLY_LOG_INFO, line);
+            } else {
+                snprintf(line, sizeof line, "[play] game module %s did not build; playing without it:", m->name);
+                ed_console_add(ed, KLY_LOG_WARN, line);
+                ed_console_add(ed, KLY_LOG_WARN, kly_sb_cstr(&m->output));
+                ed_toast(ed, "Game module %s did not build (see the Console)", m->name);
+            }
+        }
+    }
+    if (built && !cooking) {
+        build_free(p);
+        snprintf(p->progress, sizeof p->progress, "Starting the game process");
+        launch(p);
+        return;
+    }
+    if (secs * 1000.0 > (double)build_timeout(ed)) {
+        if (!built) {
+            uint32_t cur = atomic_load(&p->build->current);
+            fail_start(p, "building game module %s took longer than %u s (is the compiler stuck? set ZIG to the zig "
+                       "executable)", cur < p->build->modules.len ? p->build->modules.data[cur].name : "?",
+                       build_timeout(ed) / 1000);
+        } else {
+            fail_start(p, "%u asset(s) were still cooking after %u s", cooking, build_timeout(ed) / 1000);
+        }
+        /* a build still running is joined by the next start or on exit */
+    }
 }
 
 void kly_editor_play_stop(KlyEditor *ed) {
     EdPlay *p = ed->play;
-    if (!p || !p->sh) return;
+    if (!p) return;
+    if (p->state == KLY_PLAY_PREPARING) {
+        /* nothing started yet; a build in flight is joined later */
+        p->state = KLY_PLAY_STOPPED;
+        p->progress[0] = 0;
+        ed_console_add(ed, KLY_LOG_INFO, "[play] start cancelled");
+        return;
+    }
+    if (!p->sh) return;
     if (ed_play_running(ed)) ed_ring_send(&p->sh->to_child, ED_MSG_STOP, NULL, 0);
     end_session(p);
-    if (p->state != KLY_PLAY_CRASHED) p->state = KLY_PLAY_STOPPED;
+    if (p->state != KLY_PLAY_CRASHED && p->state != KLY_PLAY_FAILED) p->state = KLY_PLAY_STOPPED;
+    p->progress[0] = 0;
     ed_console_add(ed, KLY_LOG_INFO, "[play] session stopped");
+}
+
+static bool child_live(const EdPlay *p, const KlyEditor *ed) {
+    return p && p->sh && (p->state == KLY_PLAY_STARTING || p->state == KLY_PLAY_RUNNING || p->state == KLY_PLAY_PAUSED) &&
+           ed_play_running(ed);
 }
 
 void kly_editor_play_pause(KlyEditor *ed, bool paused) {
     EdPlay *p = ed->play;
-    if (p && p->sh && ed_play_running(ed)) ed_ring_send(&p->sh->to_child, paused ? ED_MSG_PAUSE : ED_MSG_RESUME, NULL, 0);
+    if (child_live(p, ed)) ed_ring_send(&p->sh->to_child, paused ? ED_MSG_PAUSE : ED_MSG_RESUME, NULL, 0);
 }
 
 void kly_editor_play_step(KlyEditor *ed) {
     EdPlay *p = ed->play;
-    if (p && p->sh && ed_play_running(ed)) ed_ring_send(&p->sh->to_child, ED_MSG_STEP, NULL, 0);
+    if (child_live(p, ed)) ed_ring_send(&p->sh->to_child, ED_MSG_STEP, NULL, 0);
 }
 
 void kly_editor_play_debug_crash(KlyEditor *ed) {
     EdPlay *p = ed->play;
-    if (p && p->sh && ed_play_running(ed)) ed_ring_send(&p->sh->to_child, ED_MSG_CRASH, NULL, 0);
+    if (child_live(p, ed)) ed_ring_send(&p->sh->to_child, ED_MSG_CRASH, NULL, 0);
 }
 
 static void send_guid_comp(EdPlay *p, uint16_t type, uint64_t guid, const char *comp, const char *extra) {
@@ -246,12 +533,12 @@ static void send_guid_comp(EdPlay *p, uint16_t type, uint64_t guid, const char *
 
 void kly_editor_play_request_component(KlyEditor *ed, uint64_t guid, const char *component) {
     EdPlay *p = ed->play;
-    if (p && p->sh && ed_play_running(ed)) send_guid_comp(p, ED_MSG_READ, guid, component, NULL);
+    if (child_live(p, ed)) send_guid_comp(p, ED_MSG_READ, guid, component, NULL);
 }
 
 void kly_editor_play_write_fields(KlyEditor *ed, uint64_t guid, const char *component, const char *kdl_fields) {
     EdPlay *p = ed->play;
-    if (p && p->sh && ed_play_running(ed)) send_guid_comp(p, ED_MSG_WRITE, guid, component, kdl_fields);
+    if (child_live(p, ed)) send_guid_comp(p, ED_MSG_WRITE, guid, component, kdl_fields);
 }
 
 const char *kly_editor_play_component_text(const KlyEditor *ed, uint64_t guid, const char *component) {
@@ -309,7 +596,14 @@ static void pump(EdPlay *p) {
             slot->text = kly_strdup(text);
             break;
         }
-        case ED_MSG_RELOAD: ed_toast(ed, "Hot reload: %s", (const char *)buf); break;
+        case ED_MSG_RELOAD: {
+            const char *msg = (const char *)buf;
+            size_t n = strlen(msg);
+            if (n > 7 && strcmp(msg + n - 7, " loaded") == 0) p->modules_ok++;
+            else if (strstr(msg, "not running")) p->modules_failed++;
+            ed_toast(ed, "Hot reload: %s", msg);
+            break;
+        }
         case ED_MSG_READY: ed_console_add(ed, KLY_LOG_INFO, "[play] child ready"); break;
         default: break;
         }
@@ -327,7 +621,13 @@ static void pump(EdPlay *p) {
 
 void ed_play_update(KlyEditor *ed) {
     EdPlay *p = ed->play;
-    if (!p || !p->sh || !p->proc) return;
+    if (!p) return;
+    if (p->state == KLY_PLAY_PREPARING) {
+        prepare(p);
+        return;
+    }
+    if (p->build && atomic_load(&p->build->done)) build_free(p); /* left over from a failed start */
+    if (!p->sh || !p->proc) return;
     pump(p);
     /* Forward input while the play viewport has the mouse. */
     if (p->forward_input)
@@ -338,11 +638,13 @@ void ed_play_update(KlyEditor *ed) {
     int code = 0;
     if (ed_proc_poll(p->proc, &code)) {
         pump(p); /* last messages */
+        bool starting = p->state == KLY_PLAY_STARTING;
         bool crashed = atomic_load(&p->sh->state) == ED_CHILD_CRASHED || (p->state != KLY_PLAY_STOPPED && code != 0);
         p->exit_code = code;
         if (crashed) {
             kly_sb_clear(&p->crash);
-            kly_sb_appendf(&p->crash, "The play session crashed (exit code %d). The editor is unaffected.\n\n", code);
+            kly_sb_appendf(&p->crash, "The play session %s (exit code %d). The editor is unaffected.\n\n",
+                           starting ? "ended while starting" : "crashed", code);
             if (p->sh->crash[0]) kly_sb_append_c(&p->crash, p->sh->crash);
             else kly_sb_append_c(&p->crash, "(no stack trace captured)\n");
             kly_sb_append_c(&p->crash, "\nLast log lines:\n");
@@ -358,14 +660,28 @@ void ed_play_update(KlyEditor *ed) {
         } else {
             p->state = KLY_PLAY_STOPPED;
         }
+        p->progress[0] = 0;
         end_session(p);
+        return;
+    }
+    if (p->state == KLY_PLAY_STARTING) {
+        uint32_t stage = atomic_load(&p->sh->stage);
+        double secs = (double)(now_ns() - p->phase_ns) / 1e9;
+        snprintf(p->progress, sizeof p->progress, "Starting: %s, %.0f s", ed_child_stage_name(stage), secs);
+        if (secs * 1000.0 > (double)start_timeout(ed))
+            fail_start(p, "the game process was not running after %u s; it was still %s", start_timeout(ed) / 1000,
+                       ed_child_stage_name(stage));
+    } else {
+        p->progress[0] = 0;
     }
 }
 
 bool kly_editor_play_wait(KlyEditor *ed, bool (*pred)(const KlyEditor *ed), uint32_t timeout_ms) {
-    for (uint32_t t = 0; t < timeout_ms; t += 5) {
+    uint64_t start = now_ns();
+    for (;;) {
         ed_play_update(ed);
         if (pred(ed)) return true;
+        if ((double)(now_ns() - start) / 1e6 >= (double)timeout_ms) break;
         kly_thread_sleep_ms(5);
     }
     ed_play_update(ed);
@@ -376,25 +692,31 @@ bool kly_editor_play_wait(KlyEditor *ed, bool (*pred)(const KlyEditor *ed), uint
 
 bool ed_play_viewport(KlyEditor *ed, float x, float y, float w, float h) {
     EdPlay *p = ed->play;
-    if (!p || !p->sh) return false;
+    if (!p || (!p->sh && p->state != KLY_PLAY_PREPARING)) return false;
     EdPlayShared *sh = p->sh;
-    atomic_store(&sh->want_w, (uint32_t)KLY_MIN(w, (float)ED_PLAY_MAX_W));
-    atomic_store(&sh->want_h, (uint32_t)KLY_MIN(h, (float)ED_PLAY_MAX_H));
+    if (sh) {
+        atomic_store(&sh->want_w, (uint32_t)KLY_MIN(w, (float)ED_PLAY_MAX_W));
+        atomic_store(&sh->want_h, (uint32_t)KLY_MIN(h, (float)ED_PLAY_MAX_H));
+    }
     ImDrawList *dl = igGetWindowDrawList();
-    uint64_t seq = atomic_load(&sh->frame_seq);
-    uint32_t front = atomic_load(&sh->frame_front) & 1;
+    uint64_t seq = sh ? atomic_load(&sh->frame_seq) : 0;
     uint64_t tex = 0;
-    if (seq) tex = ed_gpu_cpu_texture(ed->gpu, 0, ed_play_frame(sh, front), sh->frame_w[front], sh->frame_h[front], seq);
+    if (seq) {
+        uint32_t front = atomic_load(&sh->frame_front) & 1;
+        tex = ed_gpu_cpu_texture(ed->gpu, 0, ed_play_frame(sh, front), sh->frame_w[front], sh->frame_h[front], seq);
+    }
     if (tex) {
         ImTextureRef_c ref = { NULL, tex };
         igImage(ref, ed_v2(w, h), ed_v2(0, 0), ed_v2(1, 1));
     } else {
         igDummy(ed_v2(w, h));
         ImDrawList_AddRectFilled(dl, ed_v2(x, y), ed_v2(x + w, y + h), ed_rgba(0x101318ff), 0, 0);
-        ImDrawList_AddText_Vec2(dl, ed_v2(x + 16, y + 16), ed_rgba(0xc0c6d0ff), "Starting play session...", NULL);
+        char line[220];
+        snprintf(line, sizeof line, "%s...", p->progress[0] ? p->progress : "Starting play session");
+        ImDrawList_AddText_Vec2(dl, ed_v2(x + 16, y + 16), ed_rgba(0xc0c6d0ff), line, NULL);
     }
     ed_kui_anchor("viewport.play");
-    p->forward_input = igIsItemHovered(0);
+    p->forward_input = sh && igIsItemHovered(0);
     /* A play-mode frame around the viewport so it is never mistaken for editing. */
     const EdTheme *t = ed->light ? &ed->theme_light : &ed->theme_dark;
     ImDrawList_AddRect(dl, ed_v2(x + 1, y + 1), ed_v2(x + w - 1, y + h - 1), ed_rgba(t->colors[ED_COL_SUCCESS]), 0, 3.0f, 0);
@@ -413,17 +735,34 @@ void ed_play_panel(KlyEditor *ed, void *user) {
     ed_kui_anchor("play.state");
     igSameLine(0, 16);
     if (!running) {
-        if (kui_button_primary(p->state == KLY_PLAY_CRASHED ? KUI_ICON_REDO " Restart" : KUI_ICON_PLAY " Play")) kly_editor_play_start(ed);
+        const char *label = p->state == KLY_PLAY_CRASHED ? KUI_ICON_REDO " Restart"
+                            : p->state == KLY_PLAY_FAILED ? KUI_ICON_REDO " Retry"
+                                                          : KUI_ICON_PLAY " Play";
+        if (kui_button_primary(label)) kly_editor_play_start(ed);
     } else {
         if (kui_button(KUI_ICON_STOP " Stop")) kly_editor_play_stop(ed);
-        igSameLine(0, -1);
-        if (kui_button(p->state == KLY_PLAY_PAUSED ? KUI_ICON_PLAY " Resume" : KUI_ICON_PAUSE " Pause"))
-            kly_editor_play_pause(ed, p->state != KLY_PLAY_PAUSED);
-        igSameLine(0, -1);
-        if (kui_button(KUI_ICON_STEP " Step")) kly_editor_play_step(ed);
-        igSameLine(0, -1);
-        if (kui_button(KUI_ICON_BUG " Crash child")) kly_editor_play_debug_crash(ed);
-        kui_tooltip("Debug: makes the play process crash, to check that the editor survives it");
+        if (p->state != KLY_PLAY_PREPARING) {
+            igSameLine(0, -1);
+            if (kui_button(p->state == KLY_PLAY_PAUSED ? KUI_ICON_PLAY " Resume" : KUI_ICON_PAUSE " Pause"))
+                kly_editor_play_pause(ed, p->state != KLY_PLAY_PAUSED);
+            igSameLine(0, -1);
+            if (kui_button(KUI_ICON_STEP " Step")) kly_editor_play_step(ed);
+            igSameLine(0, -1);
+            if (kui_button(KUI_ICON_BUG " Crash child")) kly_editor_play_debug_crash(ed);
+            kui_tooltip("Debug: makes the play process crash, to check that the editor survives it");
+        }
+    }
+    if (p->progress[0]) {
+        kui_text_accent("%s", p->progress);
+        ed_kui_anchor("play.progress");
+    }
+    if (p->state == KLY_PLAY_FAILED) {
+        igSeparator();
+        kui_text_error(KUI_ICON_ERROR " Play could not start");
+        igPushTextWrapPos(0);
+        igTextUnformatted(kly_sb_cstr(&p->error), NULL);
+        igPopTextWrapPos();
+        ed_kui_anchor("play.error");
     }
     if (p->state == KLY_PLAY_CRASHED) {
         igSeparator();
@@ -445,7 +784,7 @@ void ed_play_panel(KlyEditor *ed, void *user) {
         ed_kui_anchor("play.profiler");
     }
     /* Live inspector: the selection's components as the child sees them. */
-    if (running && ed->selected && kly_entity_alive(ed->ecs, ed->selected)) {
+    if (child_live(p, ed) && ed->selected && kly_entity_alive(ed->ecs, ed->selected)) {
         uint64_t guid = kly_entity_guid(ed->ecs, ed->selected);
         if ((ed->frame_index % 10) == 0) kly_editor_play_request_component(ed, guid, "KlyTransform");
         const char *txt = kly_editor_play_component_text(ed, guid, "KlyTransform");

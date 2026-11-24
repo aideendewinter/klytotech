@@ -3,18 +3,36 @@
  * Gameplay never runs in the editor process, so a crash in game code can't
  * take the editor down:
  *
- *  1. Play writes a snapshot into shared memory: the project and world files
- *     as they are in memory, plus every loaded zone's current content
- *     (unsaved edits included) and the editor state (active zone, camera,
- *     selection).
+ *  0. Preparing (KLY_PLAY_PREPARING): Play saves the project and world
+ *     files, takes the snapshot, waits for asset cooks in flight and builds
+ *     the project's game modules on a worker thread with exactly the build
+ *     the runtime uses (zig cc, same flags, sources and include paths), so
+ *     the child's own build is a cache hit. Progress shows in the viewport
+ *     and the Play panel. A module that fails to build is reported (its
+ *     compiler output goes to the console) and play starts without it, as
+ *     the runtime does; a build or cook that takes longer than
+ *     play_build_timeout_ms fails the start with a clear error
+ *     (KLY_PLAY_FAILED, kly_editor_play_error).
+ *  1. The snapshot goes into shared memory: the project and world files as
+ *     they are in memory, every loaded zone's current content and every
+ *     unsaved terrain tile (unsaved edits included), the engine include
+ *     directory for module builds, and the editor state (active zone,
+ *     camera, selection).
  *  2. The editor starts a child (`klyto-editor --play-child`, or the host's
  *     play_child_exe), which attaches to the shared memory, rebuilds the
- *     ECS from the snapshot and runs it with the project's game modules.
+ *     ECS from the snapshot and runs it with the project's game modules
+ *     (built and hot-reloaded by the runtime itself). The child reports
+ *     its startup stage; if it isn't running within play_start_timeout_ms
+ *     the editor ends it and fails the start, naming the stage it was
+ *     stuck in.
  *  3. The child renders into an image the editor shows in its viewport, and
  *     the editor forwards input to it. The image crosses as pixels in shared
- *     memory (a CPU readback in the child, an upload in the editor): the
- *     RHI does not export Vulkan external memory yet, which is the zero-copy
- *     path this is meant to grow into (VK_KHR_external_memory_fd / _win32).
+ *     memory (a CPU readback in the child, an upload in the editor). The
+ *     RHI can share a texture's memory between processes
+ *     (kly_rhi_texture_create_exportable / kly_rhi_texture_import over
+ *     VK_KHR_external_memory_fd / _win32), which is the zero-copy path this
+ *     moves to once the runtime can render a frame into a caller's texture
+ *     (today kly_runtime_render_offscreen only reads pixels back).
  *  4. Two ring buffers carry commands (pause, step, stop, input, field reads
  *     and writes by reflected field) and messages (log lines, profiler
  *     samples, field values, hot-reload reports).
@@ -30,10 +48,12 @@ KLY_EXTERN_C_BEGIN
 
 typedef enum KlyPlayState {
     KLY_PLAY_STOPPED,
-    KLY_PLAY_STARTING,
+    KLY_PLAY_PREPARING,     /* cooking assets, building game modules */
+    KLY_PLAY_STARTING,      /* the child is starting */
     KLY_PLAY_RUNNING,
     KLY_PLAY_PAUSED,
     KLY_PLAY_CRASHED,
+    KLY_PLAY_FAILED,        /* could not start: see kly_editor_play_error */
 } KlyPlayState;
 const char *kly_play_state_name(KlyPlayState s);
 
@@ -48,11 +68,19 @@ uint64_t kly_editor_play_ticks(const KlyEditor *ed);
 uint64_t kly_editor_play_frames(const KlyEditor *ed);
 /* After a crash: the reason, stack trace and the last log lines. */
 const char *kly_editor_play_crash_report(const KlyEditor *ed);
+/* Why the last start failed (KLY_PLAY_FAILED), "" otherwise. */
+const char *kly_editor_play_error(const KlyEditor *ed);
+/* What a starting session is doing ("Building game module game", ...). */
+const char *kly_editor_play_progress(const KlyEditor *ed);
+/* Game modules the child reported running / not running this session. */
+uint32_t kly_editor_play_modules(const KlyEditor *ed, uint32_t *failed);
 /* Debug: asks the child to crash (tests the crash path). */
 void kly_editor_play_debug_crash(KlyEditor *ed);
 /* Live inspector: requests a component of an entity (by GUID) from the
  * child; the reply arrives in a later frame as reflected KDL text
- * ("KlyTransform { pos 1.0 2.0 3.0; ... }"). */
+ * ("KlyTransform { pos 1.0 2.0 3.0; ... }"). The pseudo-component
+ * "@terrain <world> <x> <z>" (guid 0) reads the game's terrain height at a
+ * world position ("height 3.2500"). */
 void kly_editor_play_request_component(KlyEditor *ed, uint64_t guid, const char *component);
 const char *kly_editor_play_component_text(const KlyEditor *ed, uint64_t guid, const char *component);
 /* Sets reflected fields in the child from KDL text of the component's

@@ -62,9 +62,17 @@ bool ed_ring_recv(EdRing *r, EdMsgHeader *hdr, void *buf, uint32_t cap) {
     }
 }
 
-size_t ed_play_shared_size(size_t snapshot_bytes) {
-    size_t s = KLY_ALIGN_UP(sizeof(EdPlayShared), (size_t)64) + KLY_ALIGN_UP(snapshot_bytes, (size_t)64);
+size_t ed_play_shared_size(size_t snapshot_bytes, size_t blob_bytes) {
+    size_t s = KLY_ALIGN_UP(sizeof(EdPlayShared), (size_t)64) + KLY_ALIGN_UP(snapshot_bytes, (size_t)64) +
+               KLY_ALIGN_UP(blob_bytes, (size_t)64);
     return s + (size_t)2 * ED_PLAY_MAX_W * ED_PLAY_MAX_H * 4;
+}
+
+const char *ed_child_stage_name(uint32_t stage) {
+    static const char *n[] = { "starting the process", "attaching to the editor",
+                               "creating the runtime (GPU, renderer, game modules)", "loading the zones",
+                               "running" };
+    return stage < sizeof n / sizeof n[0] ? n[stage] : "?";
 }
 
 /* ---- shared memory ---- */

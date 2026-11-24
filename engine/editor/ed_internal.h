@@ -27,6 +27,7 @@
  *   ed_play.c       play mode (editor side); ed_play_child.c child process;
  *   ed_ipc.c        shared memory, rings, processes, crash capture
  *   ed_ext.c        extensions; ed_graph.c node graph editor widget
+ *   ed_assets.c     asset database, hot reload, Assets panel
  *   ed_console.c    console and log sink */
 #ifndef KLY_ED_INTERNAL_H
 #define KLY_ED_INTERNAL_H
@@ -53,6 +54,8 @@ typedef struct EdBuild EdBuild;
 typedef struct EdTerrain EdTerrain;
 typedef struct KlyTerrain KlyTerrain;
 typedef struct EdGraphView EdGraphView;
+typedef struct EdAssets EdAssets;
+typedef struct KlyAssetDb KlyAssetDb;
 
 /* ---- theme ---- */
 
@@ -271,6 +274,7 @@ typedef struct EdSceneZone {
     uint32_t revision;
     uint8_t tier;
     KlyVec3 offset;        /* origin relative to the active zone */
+    KlyAabb core;          /* zone-local core bounds (tier visuals) */
     uint32_t first_box, box_count;
     uint32_t first_mesh, mesh_count;
 } EdSceneZone;
@@ -283,7 +287,7 @@ typedef struct EdScene {
     uint32_t width, height;
     uint32_t clear;        /* 0xRRGGBBAA */
     uint32_t accent;       /* selection outline, 0xRRGGBBAA */
-    const char *root;      /* project directory (assets), NULL = none */
+    uint32_t tint_full;    /* Full neighbours' tint, 0xRRGGBBAA */
     KlyTerrain *terrain;   /* the active world's terrain (may be NULL) */
     KlyDVec3 cam_world;    /* camera position in that world, metres */
 } EdScene;
@@ -304,6 +308,12 @@ bool ed_gpu_render_offscreen(EdGpu *g, ImDrawData *dd, uint32_t w, uint32_t h, u
 bool ed_gpu_present(EdGpu *g, ImDrawData *dd, KlySwapchain *sc, KlyEditorFrameStats *st);
 /* Drops the scene renderer's GPU copies of a terrain (before destroying it). */
 void ed_gpu_release_terrain(EdGpu *g, const KlyTerrain *t);
+/* The project's asset database and its generation (ed_assets.c). */
+void ed_gpu_set_assets(EdGpu *g, KlyAssetDb *db, uint64_t generation);
+/* ImTextureID of an asset's thumbnail (kind 1 = model, 2 = image), cached by
+ * GUID and cook key; 0 while it is being made (a few per frame). */
+uint64_t ed_gpu_thumbnail(EdGpu *g, uint64_t guid, uint64_t cook_key, uint32_t kind);
+uint32_t ed_gpu_thumbnail_count(const EdGpu *g);
 /* Scene renderer (ed_scene_gpu.c), called by ed_gpu.c inside the frame. */
 typedef struct EdSceneGpu EdSceneGpu;
 typedef struct KlyRenderGraph KlyRenderGraph;
@@ -313,8 +323,20 @@ void ed_scene_gpu_destroy(EdSceneGpu *s);
 uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene);
 /* Local bounds of a model's mesh from the project's cooked assets (picking). */
 bool ed_scene_gpu_mesh_bounds(EdSceneGpu *s, uint64_t model, uint32_t mesh, KlyAabb *out);
+void ed_scene_gpu_set_assets(EdSceneGpu *s, KlyAssetDb *db, uint64_t generation);
+/* Ages released zones and textures (end of every frame). */
+void ed_scene_gpu_frame_end(EdSceneGpu *s);
+/* A thumbnail's source: a graph texture (models, rendered size x size) or a
+ * bindless texture (images). */
+typedef struct EdThumbSource {
+    uint32_t color;        /* KlyRgTexture id, 0 = none */
+    uint32_t bindless;
+} EdThumbSource;
+bool ed_scene_gpu_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uint32_t kind, uint32_t size, uint32_t clear,
+                            EdThumbSource *out);
 typedef struct EdSceneGpuStats {
     uint32_t meshes, proxies; /* last frame: mesh instances drawn, boxes drawn */
+    uint32_t tinted_zones;    /* Full / LOD zones the tier pass covered */
     uint32_t textures;        /* resident GPU textures */
     uint32_t models;          /* cooked models known */
 } EdSceneGpuStats;
@@ -393,9 +415,15 @@ struct KlyEditor {
     EdTerrain *terrain;
     EdPlay *play;
     EdExtHost *ext;
+    EdAssets *assets;
     KlyGraphRegistry *graphs;
     struct KlyTypeRegistry *graph_types;  /* props types of graph node sets */
     EdGraphView *graph_view;
+    /* inspector source: the later of an entity and a graph node selection */
+    KlyEntity inspector_entity;
+    uint64_t entity_sel_frame, graph_sel_frame;
+    bool graph_props_gesture;       /* kly_graph_begin open for a props edit */
+    uint32_t graph_props_node;
 
     /* panels, commands, messages */
     KlyVec(EdPanel) panels;
@@ -413,6 +441,10 @@ struct KlyEditor {
     float zone_map_zoom;
     KlyVec2 zone_map_pan;
     bool zone_link_picker;
+    bool zone_link_mode;            /* Add link: dragging between zones links them */
+    bool zone_link_lod;             /* new links are LOD (else Full) */
+    KlyZoneKey zone_link_from;      /* source of the link being dragged / picked */
+    char zone_link_filter[64];
 
     /* project assets for asset pickers (rescanned now and then) */
     KlyVec(char *) asset_names;
@@ -476,6 +508,8 @@ KlyTerrain *ed_terrain_current(KlyEditor *ed);
 /* Editable columns follow the active zone; their tiles are loaded. */
 void ed_terrain_update(KlyEditor *ed);
 bool ed_terrain_save(KlyEditor *ed);
+/* Unsaved tiles for a play snapshot (see ed_play.c); returns the count. */
+uint32_t ed_terrain_snapshot(KlyEditor *ed, KlyKdlDoc *doc, KlyStrBuf *blob);
 bool ed_terrain_tool_active(const KlyEditor *ed);
 bool ed_terrain_viewport_input(KlyEditor *ed, KlyVec3 origin, KlyVec3 dir, bool pressed, bool down, bool released);
 void ed_terrain_overlay(KlyEditor *ed, void *draw_list);
@@ -499,7 +533,24 @@ bool ed_ext_draw_field(KlyEditor *ed, const char *type_name, const char *field, 
 void ed_ext_viewport_tools(KlyEditor *ed);
 bool ed_ext_viewport_input(KlyEditor *ed, KlyVec3 origin, KlyVec3 dir, bool pressed, bool down);
 
+/* Asset database and Assets panel (ed_assets.c). */
+EdAssets *ed_asset_db_open(KlyEditor *ed);
+void ed_asset_db_close(EdAssets *a);
+void ed_asset_db_update(KlyEditor *ed);
+uint64_t ed_asset_generation(const KlyEditor *ed);
+uint32_t ed_asset_cooking(const KlyEditor *ed);
+void ed_asset_db_collect(KlyEditor *ed);
+void ed_asset_browser_panel(KlyEditor *ed, void *user);
+/* Accepts an asset dropped on the last item (the viewport image). */
+void ed_asset_drop_target(KlyEditor *ed);
+/* Extension asset type of a file (by extension); out params optional. */
+bool ed_ext_asset_type(KlyEditor *ed, const char *path, uint32_t *rgba, const char **icon, const char **name);
+/* Terrain under a ray in active-zone space (distance along dir). */
+bool ed_terrain_ray(KlyEditor *ed, KlyVec3 origin, KlyVec3 dir, float *t);
+
 /* Graph editor (ed_graph.c). */
+/* The one node selected in the Graph panel (0 if none or several). */
+uint32_t ed_graph_selected_node(KlyEditor *ed, KlyGraph **graph);
 EdGraphView *ed_graph_view_create(KlyEditor *ed);
 void ed_graph_view_destroy(EdGraphView *v);
 

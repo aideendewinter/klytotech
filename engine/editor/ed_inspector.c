@@ -11,12 +11,22 @@
  * a widget starts a gesture that copy becomes the undo capture, and when
  * the gesture finishes the stack records the delta of changed fields
  * (kly/editor_undo.h). A drag is one undo step, however many frames it
- * lasts. */
+ * lasts.
+ *
+ * Graph nodes. When a node was selected in the Graph panel more recently
+ * than an entity anywhere else, the inspector shows that node's reflected
+ * props instead, with the same generated widgets: in_<pin> fields are the
+ * pin's value while unconnected (read-only while a link drives it),
+ * out_<pin> fields are runtime data and hidden. Edits go through the
+ * graph's own undo stack (kly_graph_set_props inside kly_graph_begin/end),
+ * so a drag is one graph undo step. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
+#include "kly/assets.h"
 #include "kly/ecs.h"
 #include "kly/editor_undo.h"
 #include "kly/fs.h"
+#include "kly/graph.h"
 #include "kly/world.h"
 
 #include <float.h>
@@ -67,6 +77,16 @@ void ed_assets_scan(KlyEditor *ed) {
     ed->asset_scan_frame = ed->frame_index ? ed->frame_index : 1;
     ed_assets_free(ed);
     if (!ed->project) return;
+    KlyAssetDb *db = kly_editor_assets(ed);
+    if (db) { /* the editor's database (ed_assets.c): current after every poll */
+        for (uint32_t i = 0; i < kly_assets_count(db); i++) {
+            KlyAssetInfo info;
+            if (!kly_assets_at(db, i, &info)) continue;
+            kly_vec_push(&ed->asset_names, kly_strdup(info.path));
+            kly_vec_push(&ed->asset_guids, info.ref);
+        }
+        return;
+    }
     KlyStrBuf d = { 0 };
     kly_path_join(&d, ed->root, "assets");
     scan_dir(ed, kly_sb_cstr(&d), "", 0);
@@ -103,6 +123,9 @@ typedef struct DrawCtx {
     const KlyTypeRegistry *reg;
     const char *comp_name;
     bool started, finished, changed;
+    /* graph node props: pin fields follow the in_ / out_ convention */
+    const KlyGraph *graph;
+    KlyGraphId node;
 } DrawCtx;
 
 static void gather(DrawCtx *c) {
@@ -118,6 +141,19 @@ static bool draw_struct_fields(DrawCtx *c, const KlyTypeDesc *t, void *base) {
         const KlyFieldDesc *f = &t->fields[i];
         if (f->hidden) continue;
         void *fp = (uint8_t *)base + f->offset;
+        bool pin_driven = false;
+        const char *shown = f->name;
+        if (c->graph) {
+            if (strncmp(f->name, "out_", 4) == 0) continue; /* runtime data */
+            if (strncmp(f->name, "in_", 3) == 0) {
+                shown = f->name + 3;
+                pin_driven = kly_graph_input_source(c->graph, c->node, shown, NULL) != 0;
+            }
+        }
+        if (pin_driven) {
+            kui_prop_readonly(shown, KUI_ICON_LINK " connected");
+            continue;
+        }
         uint32_t n = f->count > 1 ? f->count : 1;
         KlyTypeId ft = f->type;
         const KlyTypeDesc *fd = kly_types_get(c->reg, ft);
@@ -134,8 +170,8 @@ static bool draw_struct_fields(DrawCtx *c, const KlyTypeDesc *t, void *base) {
         if (f->read_only) igBeginDisabled(true);
         for (uint32_t k = 0; k < n; k++) {
             char label[96];
-            if (n > 1) snprintf(label, sizeof label, "%s[%u]", f->name, k);
-            else snprintf(label, sizeof label, "%s", f->name);
+            if (n > 1) snprintf(label, sizeof label, "%s[%u]", shown, k);
+            else snprintf(label, sizeof label, "%s", shown);
             changed |= draw_value(c, label, f, ft, (uint8_t *)fp + (size_t)stride * k);
         }
         if (f->read_only) igEndDisabled();
@@ -372,9 +408,77 @@ static void draw_component(KlyEditor *ed, KlyEntity e, KlyId id, bool locked) {
     igPopID();
 }
 
+/* The Graph panel's selected node, edited through the graph's undo stack. */
+static void graph_node_inspector(KlyEditor *ed, KlyGraph *g, KlyGraphId id) {
+    KlyGraphNode n;
+    if (!kly_graph_node(g, id, &n)) return;
+    const KlyGraphType *gt = kly_graph_get_type(g);
+    const char *title = n.type;
+    for (uint32_t k = 0; k < kly_graph_type_node_count(gt); k++) {
+        KlyGraphNodeInfo info;
+        if (kly_graph_type_node_info(gt, k, &info) && strcmp(info.name, n.type) == 0 && info.title) title = info.title;
+    }
+    if (ed->font_bold) igPushFont(ed->font_bold, 0.0f);
+    kui_text_accent(KUI_ICON_GRAPH " %s", title);
+    if (ed->font_bold) igPopFont();
+    ed_kui_anchor("inspector.graph_node");
+    if (kui_props_begin("node")) {
+        kui_prop_readonly("Node", "#%u  %s", id, n.type);
+        kui_prop_readonly("Position", "%.0f, %.0f", (double)n.pos.x, (double)n.pos.y);
+        kui_props_end();
+    }
+    const KlyTypeDesc *t = n.props && n.props_type ? kly_types_get(ed->graph_types, n.props_type) : NULL;
+    if (!t || !t->size) {
+        kui_text_dim("This node has no properties.");
+        return;
+    }
+    void *v = kly_alloc(KLY_MAX(t->size, 16u));
+    kly_value_init(ed->graph_types, t->id, v, 1);
+    kly_value_copy(ed->graph_types, t->id, v, n.props, 1);
+    DrawCtx c = { .ed = ed, .reg = ed->graph_types, .comp_name = t->name, .graph = g, .node = id };
+    igPushID_Int((int)id);
+    if (kui_component_header(t->name, KUI_ICON_GRAPH, NULL) && kui_props_begin("props")) {
+        c.changed = draw_struct_fields(&c, t, v);
+        kui_props_end();
+    }
+    igPopID();
+    bool differs = c.changed && !kly_value_equal(ed->graph_types, t->id, v, n.props);
+    if (differs) {
+        if (!ed->graph_props_gesture) {
+            char label[96];
+            snprintf(label, sizeof label, "Edit %s", title);
+            kly_graph_begin(g, label);
+            ed->graph_props_gesture = true;
+            ed->graph_props_node = id;
+        }
+        kly_graph_set_props(g, id, v); /* coalesces inside the gesture */
+    }
+    if (ed->graph_props_gesture && (c.finished || !igIsAnyItemActive())) {
+        kly_graph_end(g);
+        ed->graph_props_gesture = false;
+    }
+    kly_value_fini(ed->graph_types, t->id, v, 1);
+    kly_free(v);
+}
+
 void ed_inspector_panel(KlyEditor *ed, void *user) {
     (void)user;
     if (!ed->project) return;
+    /* Whichever was selected last: an entity, or a node in the Graph panel. */
+    if (ed->selected != ed->inspector_entity) {
+        ed->inspector_entity = ed->selected;
+        ed->entity_sel_frame = ed->frame_index + 1;
+    }
+    KlyGraph *graph = NULL;
+    KlyGraphId gnode = ed_graph_selected_node(ed, &graph);
+    if (gnode && ed->graph_sel_frame >= ed->entity_sel_frame) {
+        graph_node_inspector(ed, graph, gnode);
+        return;
+    }
+    if (ed->graph_props_gesture && graph) { /* selection moved on mid-gesture */
+        kly_graph_end(graph);
+        ed->graph_props_gesture = false;
+    }
     KlyEntity e = ed->selected;
     if (!e || !kly_entity_alive(ed->ecs, e)) {
         kui_text_dim("Select an entity in the viewport or the outliner.");

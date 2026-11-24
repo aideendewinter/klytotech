@@ -1,0 +1,320 @@
+/* The editor's asset database: the Assets panel (thumbnails, search and
+ * filter, drag to the viewport, rename / move keeping GUIDs, reimport, cook
+ * status), hot reload of recooked meshes and textures in the viewport, and
+ * the viewport's tier visuals on real meshes. Assets are generated in code
+ * (glTF cubes, PNGs) inside a new project. */
+#include "editor/ed_internal.h"
+#include "fixtures/asset_fixtures.h"
+#include "kly/assets.h"
+#include "kly/ecs.h"
+#include "kly/runtime.h"
+#include "kly/world.h"
+#include "test_editor_util.h"
+
+/* A 16x16 PNG of one colour (0xRRGGBBAA). */
+static void write_png(const char *dir, const char *name, uint32_t rgba) {
+    uint8_t px[16 * 16 * 4];
+    for (int i = 0; i < 16 * 16; i++) {
+        px[i * 4 + 0] = (uint8_t)(rgba >> 24), px[i * 4 + 1] = (uint8_t)(rgba >> 16);
+        px[i * 4 + 2] = (uint8_t)(rgba >> 8), px[i * 4 + 3] = 255;
+    }
+    char path[700];
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    KlyStr d = kly_path_dirname(kly_str(path));
+    char dd[700];
+    snprintf(dd, sizeof dd, "%.*s", KLY_STR_ARG(d));
+    kly_fs_mkdirs(dd);
+    KLY_CHECK(kly_editor_write_png(path, px, 16, 16));
+}
+
+/* A 2 m cube <stem>.gltf: base colour factor `base`, textured with `tex`
+ * (a PNG next to it) or not. */
+static void write_cube(const char *dir, const char *stem, const float base[4], const char *tex) {
+    GPrim prim = { fx_cube_pos, fx_cube_nrm, fx_cube_uv, 24, fx_cube_idx, 36, 0, NULL, NULL, NULL };
+    GMesh mesh = { "Cube", &prim, 1, NULL };
+    GMat mat = { "Paint", { base[0], base[1], base[2], base[3] }, 0.0f, 0.8f, tex, NULL, 0 };
+    GNode node = { "Root", 0, { 0 }, 0, { 0, 0, 0 }, NULL };
+    GModel m = { &mesh, 1, &mat, 1, &node, 1 };
+    KLY_CHECK(fx_write_gltf(dir, stem, &m));
+}
+
+static const char *assets_dir(EdT *t, char *buf, size_t cap) {
+    snprintf(buf, cap, "%s/assets", kly_editor_project_root(t->ed));
+    return buf;
+}
+
+static KlyCookState cook_state(KlyAssetDb *db, KlyAssetRef ref) {
+    KlyAssetInfo info;
+    return kly_assets_info(db, ref, &info) ? info.cook_state : KLY_COOK_NONE;
+}
+
+/* Pixels in a rectangle whose colour is dominated by one channel (0 r, 1 g, 2 b). */
+static uint32_t dominant(const EdT *t, KlyEditorRect r, int ch) {
+    uint32_t n = 0;
+    if (!t->px) return 0;
+    for (int y = (int)r.y; y < (int)(r.y + r.h) && y < (int)t->h; y++)
+        for (int x = (int)r.x; x < (int)(r.x + r.w) && x < (int)t->w; x++) {
+            const uint8_t *p = &t->px[((size_t)y * t->w + (size_t)x) * 4];
+            int c = p[ch], o1 = p[(ch + 1) % 3], o2 = p[(ch + 2) % 3];
+            if (c > o1 + 50 && c > o2 + 50) n++;
+        }
+    return n;
+}
+
+static bool anchor(EdT *t, const char *name) { return kly_editor_ui_find(t->ed, name, NULL); }
+
+KLY_TEST(editor_assets_panel_browse_place_rename_reimport) {
+    EdT t;
+    edt_init(&t, "assets_panel", 1280, 800, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Browser", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char dir[700];
+    assets_dir(&t, dir, sizeof dir);
+    static const float white[4] = { 1, 1, 1, 1 };
+    write_png(dir, "tex.png", 0xd04030ff);
+    write_cube(dir, "cube", white, "tex.png");
+    write_png(dir, "ui/logo.png", 0x3050e0ff);
+    char broken[760];
+    snprintf(broken, sizeof broken, "%s/broken.gltf", dir);
+    KLY_REQUIRE(kly_fs_write(broken, "{ not a gltf", 12));
+    kly_editor_assets_wait(t.ed);
+    KlyAssetDb *db = kly_editor_assets(t.ed);
+    KLY_REQUIRE(db != NULL);
+    KlyAssetRef cube = kly_assets_find(db, "cube.gltf"), logo = kly_assets_find(db, "ui/logo.png");
+    KlyAssetRef bad = kly_assets_find(db, "broken.gltf");
+    KLY_REQUIRE(cube && logo && bad);
+    KLY_EXPECT_EQ_INT(cook_state(db, cube), KLY_COOK_READY);
+    KLY_EXPECT_EQ_INT(cook_state(db, bad), KLY_COOK_FAILED);
+
+    /* The panel: tiles, a folder, status; thumbnails rendered a few per frame. */
+    kly_editor_show_panel(t.ed, "Assets", true);
+    for (int i = 0; i < 8; i++) edt_frames(&t, 1); /* thumbnails are made while rendering */
+    KLY_EXPECT(anchor(&t, "asset.cube.gltf"));
+    KLY_EXPECT(anchor(&t, "asset.tex.png"));
+    KLY_EXPECT(anchor(&t, "asset.broken.gltf"));
+    KLY_EXPECT(anchor(&t, "assets.folder.ui"));
+    KLY_EXPECT(!anchor(&t, "asset.ui/logo.png")); /* inside the folder */
+    if (t.rhi) {
+        KLY_EXPECT(ed_gpu_thumbnail_count(t.ed->gpu) >= 2); /* the cube and the texture */
+        KlyEditorRect tile;
+        KLY_REQUIRE(kly_editor_ui_find(t.ed, "asset.tex.png", &tile));
+        KLY_EXPECT(dominant(&t, tile, 0) > 200); /* the red texture's thumbnail */
+        KLY_REQUIRE(kly_editor_ui_find(t.ed, "asset.cube.gltf", &tile));
+        KLY_EXPECT(dominant(&t, tile, 0) > 50); /* the cube, painted with it */
+        edt_shot(&t, "assets_panel");
+    }
+    /* Folders: double-click to enter, the breadcrumb's root to leave. */
+    KLY_REQUIRE(edt_click(&t, "assets.folder.ui", true));
+    edt_frames(&t, 5);
+    KLY_EXPECT(anchor(&t, "asset.ui/logo.png"));
+    KLY_EXPECT(!anchor(&t, "asset.cube.gltf"));
+    KLY_REQUIRE(edt_click(&t, "assets.root", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(anchor(&t, "asset.cube.gltf"));
+    /* Search spans folders. */
+    KLY_REQUIRE(edt_click(&t, "assets.search", false));
+    edt_frames(&t, 1);
+    kly_editor_ui_type(t.ed, "logo");
+    edt_frames(&t, 3);
+    KLY_EXPECT(anchor(&t, "asset.ui/logo.png"));
+    KLY_EXPECT(!anchor(&t, "asset.cube.gltf"));
+    for (int i = 0; i < 4; i++) edt_key(&t, KLY_KEY_BACKSPACE, 0);
+    edt_frames(&t, 12); /* key events reach ImGui one per frame */
+    KLY_EXPECT(anchor(&t, "asset.cube.gltf"));
+    /* The failed cook shows in the details; reimport after a fix cooks it. */
+    KLY_REQUIRE(edt_click(&t, "asset.broken.gltf", false));
+    edt_frames(&t, 2);
+    KLY_EXPECT(anchor(&t, "asset.cook_state"));
+    if (t.px) edt_shot(&t, "assets_failed_cook");
+    write_cube(dir, "broken", white, NULL);
+    KLY_EXPECT(kly_editor_asset_reimport(t.ed, bad));
+    kly_editor_assets_wait(t.ed);
+    KLY_EXPECT_EQ_INT(cook_state(db, bad), KLY_COOK_READY);
+
+    /* Drag the cube onto the viewport: an entity with its mesh, one undo step. */
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    uint32_t before = kly_entity_count(ecs);
+    edt_frames(&t, 2); /* broken.bin appeared with the fix: the tiles moved */
+    KLY_REQUIRE(edt_drag(&t, "asset.cube.gltf", "viewport.image"));
+    KlyEntity placed = kly_editor_selected(t.ed);
+    KLY_REQUIRE(placed != 0);
+    const KlyStaticMesh *sm = kly_get(ecs, placed, KlyStaticMesh);
+    KLY_REQUIRE(sm != NULL);
+    KLY_EXPECT_EQ_U64(sm->asset, cube);
+    KLY_EXPECT(kly_entity_count(ecs) > before);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(!kly_entity_alive(ecs, placed));
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT(kly_entity_alive(ecs, placed));
+    /* Placement far outside is clamped to the placement limit. */
+    KlyEntity far = kly_editor_place_asset(t.ed, cube, kly_v3(1000, 0, 1000));
+    KLY_REQUIRE(far != 0);
+    KlyAabb lim = kly_world_zone_bounds(kly_editor_world(t.ed), kly_editor_active_zone(t.ed), KLY_REGION_LIMIT);
+    KlyVec3 p = kly_get(ecs, far, KlyTransform)->pos;
+    KLY_EXPECT(p.x + 1.0f <= lim.max.x + 1e-3f && p.z + 1.0f <= lim.max.z + 1e-3f);
+    edt_frames(&t, 2);
+
+    /* Rename / move with the sidecar: the GUID is kept. */
+    KLY_EXPECT(kly_editor_asset_move(t.ed, logo, "textures/logo2.png"));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "textures/logo2.png"), logo);
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "ui/logo.png"), 0);
+    char moved[800];
+    snprintf(moved, sizeof moved, "%s/textures/logo2.png.kmeta", dir);
+    KLY_EXPECT(kly_fs_exists(moved));
+    KLY_EXPECT(!kly_editor_asset_move(t.ed, logo, "../outside.png")); /* stays under assets/ */
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "assets.folder.textures", true));
+    edt_frames(&t, 5);
+    KLY_EXPECT(anchor(&t, "asset.textures/logo2.png"));
+    edt_fini(&t);
+}
+
+/* Recooked textures and meshes refresh in the viewport at the editor's poll
+ * cadence, without reopening the project. */
+KLY_TEST(editor_assets_hot_reload_in_the_viewport) {
+    EdT t;
+    edt_init(&t, "assets_reload", 1280, 800, true);
+    if (!t.rhi) {
+        edt_fini(&t);
+        return;
+    }
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Reload", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char dir[700];
+    assets_dir(&t, dir, sizeof dir);
+    static const float white[4] = { 1, 1, 1, 1 };
+    write_png(dir, "paint.png", 0xe02020ff);
+    write_cube(dir, "box", white, "paint.png");
+    kly_editor_assets_wait(t.ed);
+    KlyAssetDb *db = kly_editor_assets(t.ed);
+    KlyAssetRef box = kly_assets_find(db, "box.gltf");
+    KLY_REQUIRE(box != 0);
+    KlyEntity e = kly_editor_place_asset(t.ed, box, kly_v3(64, 2, 60));
+    KLY_REQUIRE(e != 0);
+    kly_get_mut(kly_editor_ecs(t.ed), e, KlyTransform)->scale = kly_v3(3, 3, 3);
+    kly_editor_select(t.ed, 0);
+    t.ed->vp.cam.pos = kly_v3(64, 5, 74);
+    t.ed->vp.cam.yaw = 0;
+    t.ed->vp.cam.pitch = -0.2f;
+    edt_frames(&t, 4);
+    KlyEditorRect vp;
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "viewport.image", &vp));
+    uint32_t red = dominant(&t, vp, 0);
+    fprintf(stderr, "    note: red pixels before the recook: %u\n", red);
+    KLY_EXPECT(red > 2000);
+    edt_shot(&t, "hot_reload_before");
+    /* The texture changes on disk: the editor's poll notices it, the cook
+     * runs in the background, the viewport shows the new image. */
+    write_png(dir, "paint.png", 0x20c040ff);
+    uint32_t green = 0;
+    for (int i = 0; i < 600 && green < 2000; i++) {
+        edt_frames(&t, 1);
+        green = dominant(&t, vp, 1);
+        if (green < 2000) kly_thread_sleep_ms(5);
+    }
+    fprintf(stderr, "    note: green pixels after the texture recook: %u\n", green);
+    KLY_EXPECT(green > 2000);
+    KLY_EXPECT(dominant(&t, vp, 0) < red / 4);
+    edt_shot(&t, "hot_reload_texture");
+    /* The model changes (untextured, blue): its zone is recooked from the
+     * remapped model. */
+    static const float blue[4] = { 0.1f, 0.2f, 1.0f, 1 };
+    write_cube(dir, "box", blue, NULL);
+    uint32_t b = 0;
+    for (int i = 0; i < 600 && b < 2000; i++) {
+        edt_frames(&t, 1);
+        b = dominant(&t, vp, 2);
+        if (b < 2000) kly_thread_sleep_ms(5);
+    }
+    fprintf(stderr, "    note: blue pixels after the model recook: %u\n", b);
+    KLY_EXPECT(b > 2000);
+    edt_shot(&t, "hot_reload_model");
+    edt_fini(&t);
+}
+
+/* Full neighbours' meshes are tinted and LOD zones desaturated on the real
+ * render; clicking a locked mesh offers "Make this zone active". */
+KLY_TEST(editor_viewport_tiers_on_real_meshes) {
+    EdT t;
+    edt_init(&t, "assets_tiers", 1280, 800, true);
+    if (!t.rhi) {
+        edt_fini(&t);
+        return;
+    }
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Tiers", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char dir[700];
+    assets_dir(&t, dir, sizeof dir);
+    static const float white[4] = { 0.9f, 0.9f, 0.9f, 1 };
+    write_cube(dir, "block", white, NULL);
+    kly_editor_assets_wait(t.ed);
+    KlyAssetRef block = kly_assets_find(kly_editor_assets(t.ed), "block.gltf");
+    KLY_REQUIRE(block != 0);
+    KlyWorld *w = kly_editor_world(t.ed);
+    KlyZoneKey home = 0, east = 0, west = 0;
+    KlyIVec3 ce = kly_iv3(1, 0, 0), cw = kly_iv3(-1, 0, 0);
+    KLY_REQUIRE(kly_world_zone_create(w, &ce, 1, "East", &east));
+    KLY_REQUIRE(kly_world_zone_create(w, &cw, 1, "West", &west));
+    /* a block in the east zone, near the shared face */
+    KLY_REQUIRE(kly_editor_set_active_zone(t.ed, "Main", ce));
+    KlyEntity east_block = kly_editor_place_asset(t.ed, block, kly_v3(6, 0, 60));
+    KLY_REQUIRE(east_block != 0);
+    kly_editor_save(t.ed);
+    KLY_REQUIRE(kly_editor_set_active_zone(t.ed, "Main", kly_iv3(0, 0, 0)));
+    home = kly_editor_active_zone(t.ed);
+    KlyEntity home_block = kly_editor_place_asset(t.ed, block, kly_v3(122, 0, 68));
+    KLY_REQUIRE(home_block != 0);
+    kly_project_edge_set_symmetric(kly_editor_project(t.ed), home, west, KLY_EDGE_LOD);
+    KLY_REQUIRE(kly_editor_set_active_zone(t.ed, "Main", kly_iv3(0, 0, 0)));
+    KLY_EXPECT_EQ_INT(kly_editor_zone_tier(t.ed, east), KLY_EDITOR_TIER_FULL);
+    KLY_EXPECT_EQ_INT(kly_editor_zone_tier(t.ed, west), KLY_EDITOR_TIER_LOD);
+    kly_editor_select(t.ed, 0);
+    /* looking along +X across the shared face */
+    t.ed->vp.cam.pos = kly_v3(112, 4, 64);
+    t.ed->vp.cam.yaw = -KLY_PI / 2;
+    t.ed->vp.cam.pitch = -0.12f;
+    t.ed->vp.show_grid = false;
+    edt_frames(&t, 4);
+    EdSceneGpuStats st = ed_scene_gpu_stats(ed_gpu_scene(t.ed->gpu));
+    KLY_EXPECT(st.meshes >= 2);
+    KLY_EXPECT(st.tinted_zones >= 2);
+    float hx, hy, ex, ey;
+    KLY_REQUIRE(ed_viewport_project(t.ed, kly_v3(122, 1, 68), &hx, &hy));
+    KLY_REQUIRE(ed_viewport_project(t.ed, kly_v3(128 + 6, 1, 60), &ex, &ey));
+    uint32_t hp = edt_pixel(&t, hx, hy), ep = edt_pixel(&t, ex, ey);
+    const EdTheme *th = t.ed->light ? &t.ed->theme_light : &t.ed->theme_dark;
+    uint32_t tint = th->colors[ED_COL_TIER_FULL];
+    fprintf(stderr, "    note: active block %08x, Full neighbour block %08x, tint %08x\n", hp, ep, tint);
+    /* the neighbour's block moved towards the tint colour */
+    int dh = 0, de = 0;
+    for (int s = 8; s <= 24; s += 8) {
+        int tc = (int)((tint >> s) & 0xff);
+        dh += abs((int)((hp >> s) & 0xff) - tc);
+        de += abs((int)((ep >> s) & 0xff) - tc);
+    }
+    KLY_EXPECT(de + 12 < dh);
+    edt_shot(&t, "tiers_full");
+    /* LOD: the west zone's footprint is grey. */
+    t.ed->vp.cam.pos = kly_v3(10, 30, 64);
+    t.ed->vp.cam.yaw = KLY_PI / 2;
+    t.ed->vp.cam.pitch = -0.6f;
+    edt_frames(&t, 3);
+    float lx, ly;
+    KLY_REQUIRE(ed_viewport_project(t.ed, kly_v3(-40, 0.2f, 64), &lx, &ly));
+    uint32_t lp = edt_pixel(&t, lx, ly);
+    int r = (int)(lp >> 24), g = (int)((lp >> 16) & 0xff), b = (int)((lp >> 8) & 0xff);
+    fprintf(stderr, "    note: LOD footprint %08x\n", lp);
+    KLY_EXPECT(abs(r - g) < 14 && abs(g - b) < 14);
+    edt_shot(&t, "tiers_lod");
+    /* Clicking the Full neighbour's mesh: locked, "Make this zone active". */
+    t.ed->vp.cam.pos = kly_v3(112, 4, 64);
+    t.ed->vp.cam.yaw = -KLY_PI / 2;
+    t.ed->vp.cam.pitch = -0.12f;
+    edt_frames(&t, 2);
+    KLY_REQUIRE(ed_viewport_project(t.ed, kly_v3(128 + 6, 1, 60), &ex, &ey));
+    kly_editor_ui_click(t.ed, ex, ey, false);
+    edt_frames(&t, 3);
+    KLY_EXPECT(strstr(kly_editor_ui_message(t.ed), "belongs to zone") != NULL);
+    KLY_REQUIRE(edt_click(&t, "Make this zone active", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_U64(kly_editor_active_zone(t.ed), east);
+    KLY_EXPECT_EQ_U64(kly_editor_selected(t.ed), east_block);
+    edt_fini(&t);
+}

@@ -17,13 +17,20 @@
  *    UI pass may sample the scene image from (ED_TEX_SCENE). Offscreen
  *    rendering reads "ui" back; presenting blits it into the swapchain image
  *    with a fullscreen triangle in a separate submission that waits on and
- *    signals the swapchain. */
+ *    signals the swapchain.
+ *  - Thumbnails (Assets panel): requested by GUID and cook key, made a few
+ *    per frame in the same graph (ed_scene_gpu.c renders the model or
+ *    uploads the image, a fullscreen pass shrinks it into a 96 px tile) and
+ *    cached until unused for a while; a recook has a new key, so a new
+ *    thumbnail. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/log.h"
 #include "kly/render_graph.h"
 #include "kly/rhi.h"
 #include "kly/thread.h"
+
+#include <stdio.h>
 
 const uint32_t *kly_editor_embedded_shader(const char *name, size_t *out_size);
 
@@ -45,8 +52,21 @@ typedef struct FrameBuffers {
 
 typedef struct PipeEntry {
     KlyFormat format;
-    KlyPipeline ui, blit;
+    KlyPipeline ui, blit, thumb;
 } PipeEntry;
+
+#define ED_THUMB_SIZE 96u
+#define ED_THUMBS_PER_FRAME 2u
+
+typedef struct Thumb {
+    uint64_t key;          /* hash of GUID and cook key */
+    uint64_t guid, cook_key;
+    uint32_t kind;
+    KlyTexture tex;
+    bool ready, pending;
+    uint64_t failed_gen;   /* asset generation it failed in (retried after) */
+    uint64_t last_used;    /* frame */
+} Thumb;
 
 struct EdGpu {
     KlyRhi *rhi;
@@ -63,6 +83,9 @@ struct EdGpu {
     KlyVec(uint8_t) idx_scratch;
     struct { KlyTexture tex; uint32_t w, h; uint64_t gen; } cpu[ED_CPU_SLOTS];
     uint32_t live_textures;
+    KlyVec(Thumb) thumbs;
+    uint64_t asset_gen;
+    uint64_t frame;
 };
 
 static KlyShaderDesc shader(const char *name) {
@@ -92,7 +115,10 @@ static PipeEntry *pipes_for(EdGpu *g, KlyFormat fmt) {
     d.blend[0] = KLY_BLEND_OPAQUE;
     d.name = "editor.blit";
     p->blit = kly_rhi_graphics_pipeline_create(g->rhi, &d);
-    if (!p->ui.id || !p->blit.id) return NULL;
+    d.fs = shader("imgui.fs_thumb");
+    d.name = "editor.thumbnail";
+    p->thumb = kly_rhi_graphics_pipeline_create(g->rhi, &d);
+    if (!p->ui.id || !p->blit.id || !p->thumb.id) return NULL;
     p->format = fmt;
     g->pipe_count++;
     return p;
@@ -123,7 +149,10 @@ void ed_gpu_destroy(EdGpu *g) {
     for (uint32_t i = 0; i < g->pipe_count; i++) {
         kly_rhi_pipeline_destroy(g->rhi, g->pipes[i].ui);
         kly_rhi_pipeline_destroy(g->rhi, g->pipes[i].blit);
+        kly_rhi_pipeline_destroy(g->rhi, g->pipes[i].thumb);
     }
+    kly_vec_foreach(Thumb, t, &g->thumbs) if (t->tex.id) kly_rhi_texture_destroy(g->rhi, t->tex);
+    kly_vec_free(&g->thumbs);
     for (uint32_t i = 0; i < KLY_MAX_FRAMES_IN_FLIGHT; i++) {
         if (g->frames[i].vb.id) kly_rhi_buffer_destroy(g->rhi, g->frames[i].vb);
         if (g->frames[i].ib.id) kly_rhi_buffer_destroy(g->rhi, g->frames[i].ib);
@@ -142,6 +171,98 @@ void ed_gpu_destroy(EdGpu *g) {
 
 void ed_gpu_release_terrain(EdGpu *g, const KlyTerrain *t) {
     if (g) ed_scene_gpu_release_terrain(g->scene_gpu, t);
+}
+
+void ed_gpu_set_assets(EdGpu *g, KlyAssetDb *db, uint64_t generation) {
+    if (!g) return;
+    ed_scene_gpu_set_assets(g->scene_gpu, db, generation);
+    g->asset_gen = generation;
+}
+
+/* ---- thumbnails ------------------------------------------------------------ */
+
+uint64_t ed_gpu_thumbnail(EdGpu *g, uint64_t guid, uint64_t cook_key, uint32_t kind) {
+    if (!g || !guid || !cook_key) return 0;
+    uint64_t key = kly_hash_combine(guid, cook_key);
+    Thumb *t = NULL;
+    kly_vec_foreach(Thumb, it, &g->thumbs) if (it->key == key) t = it;
+    if (!t) {
+        t = kly_vec_push_zero(&g->thumbs);
+        *t = (Thumb){ .key = key, .guid = guid, .cook_key = cook_key, .kind = kind };
+    }
+    t->last_used = g->frame;
+    if (t->ready) return t->tex.id;
+    if (t->failed_gen && t->failed_gen == g->asset_gen) return 0;
+    t->pending = true;
+    return 0;
+}
+
+uint32_t ed_gpu_thumbnail_count(const EdGpu *g) {
+    uint32_t n = 0;
+    if (g) kly_vec_foreach(Thumb, t, &g->thumbs) n += t->ready;
+    return n;
+}
+
+typedef struct ThumbPass {
+    KlyPipeline pipe;
+    KlyRgTexture src;      /* rendered model, or */
+    uint32_t bindless;     /* an image texture */
+    uint32_t sampler;
+} ThumbPass;
+
+static void exec_thumb(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    const ThumbPass *p = data;
+    ImguiPush pc = { .sampler = p->sampler };
+    pc.texture = p->src.id ? kly_rhi_texture_bindless(kly_rg_rhi(ctx), kly_rg_get_texture(ctx, p->src)) : p->bindless;
+    kly_cmd_bind_pipeline(cmd, p->pipe);
+    kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
+    kly_cmd_draw(cmd, 3, 1, 0, 0);
+}
+
+/* Makes up to ED_THUMBS_PER_FRAME pending thumbnails in this frame's graph;
+ * drops thumbnails nobody asked for in a while. */
+static void thumbnails(EdGpu *g, KlyRenderGraph *rg, PipeEntry *pipes) {
+    uint32_t made = 0;
+    for (uint32_t i = 0; i < g->thumbs.len && made < ED_THUMBS_PER_FRAME; i++) {
+        Thumb *t = &g->thumbs.data[i];
+        if (!t->pending) continue;
+        t->pending = false;
+        made++;
+        if (!t->tex.id) {
+            t->tex = kly_rhi_texture_create(g->rhi, &(KlyTextureDesc){
+                .format = KLY_FORMAT_RGBA8_UNORM, .width = ED_THUMB_SIZE, .height = ED_THUMB_SIZE,
+                .usage = KLY_TEXTURE_COLOR_TARGET | KLY_TEXTURE_SAMPLED, .name = "editor.thumbnail" });
+            if (!t->tex.id) continue;
+        }
+        EdThumbSource src;
+        if (!ed_scene_gpu_thumbnail(g->scene_gpu, rg, t->guid, t->kind, ED_THUMB_SIZE, 0x2a2f38ff, &src)) {
+            t->failed_gen = g->asset_gen ? g->asset_gen : 1;
+            continue;
+        }
+        KlyRgTextureDesc td = { .format = KLY_FORMAT_RGBA8_UNORM, .width = ED_THUMB_SIZE, .height = ED_THUMB_SIZE };
+        char name[48];
+        snprintf(name, sizeof name, "editor/thumb.%u", i);
+        KlyRgTexture dst = kly_rg_import_texture(rg, name, t->tex, &td, KLY_RHI_ACCESS_NONE, KLY_RHI_ACCESS_SHADER_READ);
+        ThumbPass tp = { pipes->thumb, { src.color }, src.bindless, kly_rhi_sampler_bindless(g->rhi, g->sampler) };
+        KlyRgPass p = kly_rg_add_pass(rg, "editor/thumbnail", KLY_QUEUE_GRAPHICS, exec_thumb, &tp, sizeof tp);
+        if (src.color) kly_rg_use_texture(rg, p, (KlyRgTexture){ src.color }, KLY_RHI_ACCESS_SHADER_READ);
+        kly_rg_color(rg, p, 0, dst, KLY_LOAD_DONT_CARE, NULL);
+        kly_rg_side_effect(rg, p);
+        t->ready = true;
+        t->failed_gen = 0;
+    }
+    /* Unused for ~10 s (stale cook keys, scrolled away): free. */
+    if (g->frame % 60 == 0) {
+        for (uint32_t i = 0; i < g->thumbs.len;) {
+            Thumb *t = &g->thumbs.data[i];
+            if (g->frame - t->last_used > 600) {
+                if (t->tex.id) kly_rhi_texture_destroy(g->rhi, t->tex);
+                kly_vec_swap_remove(&g->thumbs, i);
+            } else {
+                i++;
+            }
+        }
+    }
 }
 
 /* ---- textures ------------------------------------------------------------- */
@@ -356,6 +477,7 @@ static KlySyncPoint draw_frame(EdGpu *g, ImDrawData *dd, uint32_t w, uint32_t h,
         kly_rg_reset(rg);
         KlyRgTexture scene = { 0 };
         if (g->scene && g->scene_gpu) scene.id = ed_scene_gpu_add(g->scene_gpu, rg, g->scene);
+        if (g->scene_gpu) thumbnails(g, rg, pipes);
         KlyRgTextureDesc td = { .format = KLY_FORMAT_RGBA8_UNORM, .width = w, .height = h };
         KlyRgTexture ui = kly_rg_import_texture(rg, "editor/ui", g->ui, &td, g->ui_access, KLY_RHI_ACCESS_SHADER_READ);
         KlyRgBuffer vb = kly_rg_import_buffer(rg, "editor/vb", fb->vb, fb->vcap, fb->vb_access, KLY_RHI_ACCESS_SHADER_READ);
@@ -378,6 +500,8 @@ static KlySyncPoint draw_frame(EdGpu *g, ImDrawData *dd, uint32_t w, uint32_t h,
         fb->ib_access = KLY_RHI_ACCESS_INDEX;
     }
     g->scene = NULL;
+    g->frame++;
+    ed_scene_gpu_frame_end(g->scene_gpu);
     if (st) {
         st->vertices = dd ? (uint32_t)dd->TotalVtxCount : 0;
         st->indices = dd ? (uint32_t)dd->TotalIdxCount : 0;

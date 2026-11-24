@@ -42,6 +42,7 @@ EdGraphView *ed_graph_view_create(KlyEditor *ed) {
 }
 
 static void close_graph(EdGraphView *v) {
+    if (ed_current) ed_current->graph_props_gesture = false; /* its graph goes */
     if (v->g) kly_graph_destroy(v->g);
     v->g = NULL;
     kly_vec_clear(&v->sel);
@@ -64,6 +65,14 @@ void ed_graph_view_drop_owner(KlyEditor *ed, uint32_t owner) {
 }
 
 KlyGraph *kly_editor_open_graph(const KlyEditor *ed) { return ed->graph_view ? ed->graph_view->g : NULL; }
+
+uint32_t ed_graph_selected_node(KlyEditor *ed, KlyGraph **graph) {
+    EdGraphView *v = ed->graph_view;
+    *graph = v ? v->g : NULL;
+    if (!v || !v->g || v->sel.len != 1) return 0;
+    KlyGraphNode n;
+    return kly_graph_node(v->g, v->sel.data[0], &n) ? v->sel.data[0] : 0;
+}
 
 bool kly_editor_new_graph(KlyEditor *ed, const char *type) {
     const KlyGraphType *t = kly_graph_type_find(ed->graphs, type);
@@ -195,6 +204,7 @@ static void search_popup(KlyEditor *ed, EdGraphView *v) {
             KlyGraphId id = kly_graph_add_node(v->g, info.name, v->add_at);
             kly_vec_clear(&v->sel);
             if (id) kly_vec_push(&v->sel, id);
+            ed->graph_sel_frame = ed->frame_index + 1;
         }
         ed_kui_anchor(title);
     }
@@ -402,6 +412,7 @@ void ed_graph_panel(KlyEditor *ed, void *user) {
         } else if (hit_node) {
             if (!io->KeyShift) kly_vec_clear(&v->sel);
             if (!selected(v, hit_node)) kly_vec_push(&v->sel, hit_node);
+            ed->graph_sel_frame = ed->frame_index + 1; /* the Inspector shows its props */
             if (hit_head) {
                 v->moving = true;
                 kly_graph_begin(v->g, "Move nodes");

@@ -497,6 +497,20 @@ bool ed_ext_viewport_input(KlyEditor *ed, KlyVec3 origin, KlyVec3 dir, bool pres
     return true;
 }
 
+bool ed_ext_asset_type(KlyEditor *ed, const char *path, uint32_t *rgba, const char **icon, const char **name) {
+    EdExtHost *h = ed->ext;
+    if (!h) return false;
+    KlyStr x = kly_path_extension(kly_str(path));
+    kly_vec_foreach(AssetReg, a, &h->assets) {
+        if (!kly_str_eq_c(x, a->ext_name)) continue;
+        if (rgba) *rgba = a->d.thumbnail_rgba;
+        if (icon) *icon = a->d.icon;
+        if (name) *name = a->name;
+        return true;
+    }
+    return false;
+}
+
 bool kly_editor_open_asset(KlyEditor *ed, const char *path) {
     EdExtHost *h = ed->ext;
     if (!h) return false;

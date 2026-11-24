@@ -59,3 +59,11 @@ BlitOut vs_blit(uint vid: SV_VulkanVertexID) {
 float4 fs_blit(BlitOut i) : SV_Target {
     return tex(pc.texture).SampleLevel(smp(pc.sampler), i.uv, 0);
 }
+
+// Thumbnails: the same triangle, sampling with mip selection (a large image
+// shrunk to a tile), opaque.
+[shader("fragment")]
+float4 fs_thumb(BlitOut i) : SV_Target {
+    float4 c = tex(pc.texture).Sample(smp(pc.sampler), i.uv);
+    return float4(c.rgb, 1.0);
+}

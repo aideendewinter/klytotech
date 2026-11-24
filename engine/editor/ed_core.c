@@ -197,6 +197,7 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_register_panel(ed, "Play", KUI_ICON_PLAY, ed_play_panel, NULL, 0);
     ed_register_panel(ed, "Extensions", KUI_ICON_PLUG, ed_extensions_panel, NULL, 0);
     ed_register_panel(ed, "Graph", KUI_ICON_GRAPH, ed_graph_panel, NULL, 0);
+    ed_register_panel(ed, "Assets", KUI_ICON_FOLDER_OPEN, ed_asset_browser_panel, NULL, 0);
     ed_find_panel(ed, "Viewport")->no_padding = true;
     ed_find_panel(ed, "Graph")->open = false;
     ed_builtin_commands(ed);
@@ -515,6 +516,7 @@ static void build_default_layout(KlyEditor *ed, ImGuiID dock, float w, float h) 
     igDockBuilderDockWindow("Extensions", bottom);
     igDockBuilderDockWindow("Build", bottom);
     igDockBuilderDockWindow("Terrain", bottom);
+    igDockBuilderDockWindow("Assets", bottom);
     kly_vec_foreach(EdPanel, p, &ed->panels) if (p->owner) igDockBuilderDockWindow(p->name, bottom);
     igDockBuilderFinish(dock);
     EdPanel *b = ed_find_panel(ed, "Build");
@@ -645,6 +647,7 @@ bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height) 
     ed_ext_update(ed);
     ed_play_update(ed);
     if (ed->project) ed_zones_update(ed);
+    if (ed->project) ed_asset_db_update(ed);
 
     igNewFrame();
     ed_kui_begin_frame(ed);

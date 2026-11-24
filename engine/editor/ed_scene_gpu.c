@@ -15,7 +15,22 @@
  * The view is camera-relative (the camera sits at the origin and every
  * zone is offset from it) and keeps a view history (TAA, two-phase
  * occlusion culling). The selection is cooked into its own small zone and
- * drawn as an outline over the image. */
+ * drawn as an outline over the image.
+ *
+ * Tiers. A full-screen pass over the lit image tints surfaces lying in a
+ * Full neighbour's core and desaturates those in LOD zones, from the scene
+ * depth, so real meshes, terrain and proxies all show their zone's tier.
+ *
+ * Hot reload. The editor owns the asset database (ed_assets.c) and hands it
+ * over with a generation that changes whenever a model or image recooks:
+ * the model library is then refreshed (recooked models remapped) and every
+ * zone is recooked, which uploads recooked images as new textures (the
+ * renderer keys them by GUID and cook key).
+ *
+ * Thumbnails (Assets panel): a model is rendered on its own through the
+ * same FULL path into a small view; an image is uploaded through the
+ * renderer's texture cache. ed_gpu.c copies either into the tile. Their
+ * temporary zones and textures are released a few frames later. */
 #include "ed_internal.h"
 #include "kly/assets.h"
 #include "kly/log.h"
@@ -33,15 +48,27 @@ typedef struct CachedZone {
     bool used;
 } CachedZone;
 
+/* Something to release once no frame in flight can still use it. */
+typedef struct Retired {
+    KlyRenderZone *zone;
+    uint64_t texture_key; /* renderer texture reference, 0 = none */
+    uint32_t frames;      /* frames left */
+} Retired;
+
+typedef struct TierPipe {
+    KlyFormat format;
+    KlyPipeline pipe;
+} TierPipe;
+
 struct EdSceneGpu {
     KlyRhi *rhi;
     KlyRenderer *renderer;
     KlyViewHistory *history;
     KlyTerrainRenderer *terrain;
     KlyVec(CachedZone) zones;
-    /* project assets */
-    char root[512];
+    /* project assets (owned by the editor) */
     KlyAssetDb *db;
+    uint64_t asset_gen;
     KlySceneAssets *lib;
     KlyMap path_models; /* hash of a tile mesh path -> model GUID + 1 (0 + 1 = unknown) */
     /* selection outline */
@@ -51,6 +78,9 @@ struct EdSceneGpu {
     KlyVec3 prev_cam;
     bool have_prev;
     EdSceneGpuStats stats;
+    KlyVec(Retired) retired;
+    TierPipe tier_pipes[2];
+    uint32_t tier_pipe_count;
     /* unit cube centred on the origin */
     KlyVec3 pos[24], nrm[24];
     KlyVec2 uv[24];
@@ -100,38 +130,63 @@ static void selection_free(EdSceneGpu *s) {
     s->sel_hash = 0;
 }
 
+static void retired_flush(EdSceneGpu *s, bool all) {
+    for (uint32_t i = 0; i < s->retired.len;) {
+        Retired *r = &s->retired.data[i];
+        if (!all && r->frames) {
+            r->frames--;
+            i++;
+            continue;
+        }
+        if (r->zone) kly_renderer_zone_destroy(s->renderer, r->zone);
+        if (r->texture_key) kly_renderer_texture_release(s->renderer, r->texture_key);
+        kly_vec_swap_remove(&s->retired, i);
+    }
+}
+
+static void retire(EdSceneGpu *s, KlyRenderZone *z, uint64_t texture_key) {
+    kly_vec_push(&s->retired, ((Retired){ z, texture_key, KLY_MAX_FRAMES_IN_FLIGHT + 1 }));
+}
+
+void ed_scene_gpu_frame_end(EdSceneGpu *s) {
+    if (s) retired_flush(s, false);
+}
+
 /* Zones hold texture references from the library: drop them before it. */
-static void project_close(EdSceneGpu *s) {
+static void assets_close(EdSceneGpu *s) {
     kly_vec_foreach(CachedZone, z, &s->zones) zone_free(s, z);
     kly_vec_clear(&s->zones);
     selection_free(s);
+    retired_flush(s, true);
     kly_scene_assets_destroy(s->lib);
     s->lib = NULL;
-    if (s->db) kly_assets_close(s->db);
     s->db = NULL;
     kly_map_clear(&s->path_models);
-    s->root[0] = 0;
 }
 
-/* Opens (and cooks) the project's assets the first time a scene of that
- * project is drawn. Cooking is incremental: up-to-date assets are skipped. */
-static void project_open(EdSceneGpu *s, const char *root) {
-    if (!root) root = "";
-    if (strcmp(s->root, root) == 0) return;
-    project_close(s);
-    snprintf(s->root, sizeof s->root, "%s", root);
-    if (!root[0]) return;
-    s->db = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = root });
-    if (s->db) {
-        kly_assets_cook(s->db);
-        kly_assets_wait(s->db);
+void ed_scene_gpu_set_assets(EdSceneGpu *s, KlyAssetDb *db, uint64_t generation) {
+    if (!s) return;
+    if (db != s->db) {
+        assets_close(s);
+        s->db = db;
+        s->lib = db ? kly_scene_assets_create(db) : NULL;
+        s->asset_gen = generation;
+        return;
     }
-    s->lib = kly_scene_assets_create(s->db);
+    if (generation != s->asset_gen) {
+        /* Recooked or moved assets: remap models, resolve tile paths again,
+         * and recook every zone (zone_hash includes the generation). */
+        kly_scene_assets_refresh(s->lib);
+        kly_map_clear(&s->path_models);
+        s->asset_gen = generation;
+    }
 }
 
 void ed_scene_gpu_destroy(EdSceneGpu *s) {
     if (!s) return;
-    project_close(s);
+    assets_close(s);
+    kly_vec_free(&s->retired);
+    for (uint32_t i = 0; i < s->tier_pipe_count; i++) kly_rhi_pipeline_destroy(s->rhi, s->tier_pipes[i].pipe);
     kly_vec_free(&s->zones);
     kly_map_free(&s->path_models);
     kly_terrain_renderer_destroy(s->terrain);
@@ -248,6 +303,7 @@ static void zone_lists(EdSceneGpu *s, const EdScene *scene, const EdSceneZone *z
 
 static uint64_t zone_hash(EdSceneGpu *s, const EdScene *scene, const EdSceneZone *z) {
     uint64_t h = kly_hash_u64(z->key ^ ((uint64_t)z->revision << 32));
+    h = kly_hash_combine(h, s->asset_gen);
     for (uint32_t i = 0; i < z->box_count; i++) { /* fields, not bytes: structs have padding */
         const EdSceneBox *b = &scene->boxes.data[z->first_box + i];
         h = kly_hash_bytes(&b->model, sizeof b->model, kly_hash_combine(h, b->color));
@@ -266,7 +322,7 @@ static uint64_t zone_hash(EdSceneGpu *s, const EdScene *scene, const EdSceneZone
 static void update_selection(EdSceneGpu *s, const EdScene *scene) {
     InstVec inst = { 0 };
     ProxyVec boxes = { 0 };
-    uint64_t h = 0x5e1ec7ull;
+    uint64_t h = kly_hash_combine(0x5e1ec7ull, s->asset_gen);
     for (uint32_t i = 0; i < scene->meshes.len; i++) {
         const EdSceneMesh *m = &scene->meshes.data[i];
         if (!m->selected) continue;
@@ -309,9 +365,124 @@ static void draw_terrain(void *user, KlyRenderGraph *g, KlyRgTexture color, KlyR
     kly_terrain_render_add(g, t->s->terrain, t->scene->terrain, &tv, color, depth, "terrain");
 }
 
+/* ---- tiers ---- */
+
+typedef struct TierPush {
+    float inv[16];
+    uint32_t color, depth, zones, zone_count;
+    float full_tint[4];
+    float lod_desaturate, lod_dim;
+    float texel[2];
+} TierPush;
+
+typedef struct TierZone {
+    float min[3];
+    uint32_t tier;
+    float max[3];
+    float pad;
+} TierZone;
+
+#define ED_TIER_MAX_ZONES 128
+
+typedef struct TierPass {
+    KlyPipeline pipe;
+    KlyRgTexture color, depth;
+    KlyRgBuffer zones;
+    TierPush push;
+    uint32_t count;
+    TierZone z[ED_TIER_MAX_ZONES];
+} TierPass;
+
+const uint32_t *kly_editor_embedded_shader(const char *name, size_t *out_size);
+
+static KlyPipeline tier_pipe(EdSceneGpu *s, KlyFormat fmt) {
+    for (uint32_t i = 0; i < s->tier_pipe_count; i++)
+        if (s->tier_pipes[i].format == fmt) return s->tier_pipes[i].pipe;
+    if (s->tier_pipe_count == KLY_ARRAY_COUNT(s->tier_pipes)) return (KlyPipeline){ 0 };
+    KlyGraphicsPipelineDesc d = { .topology = KLY_TOPOLOGY_TRIANGLE_LIST, .cull = KLY_CULL_NONE, .color_count = 1,
+                                  .color_formats = { fmt }, .blend = { KLY_BLEND_OPAQUE }, .name = "editor.tiers" };
+    d.vs.code = kly_editor_embedded_shader("tiers.vs_tiers", &d.vs.size);
+    d.fs.code = kly_editor_embedded_shader("tiers.fs_tiers", &d.fs.size);
+    KlyPipeline p = d.vs.code && d.fs.code ? kly_rhi_graphics_pipeline_create(s->rhi, &d) : (KlyPipeline){ 0 };
+    if (p.id) s->tier_pipes[s->tier_pipe_count++] = (TierPipe){ fmt, p };
+    return p;
+}
+
+static void exec_tier_upload(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    const TierPass *t = data;
+    kly_cmd_upload_buffer(cmd, kly_rg_get_buffer(ctx, t->zones), 0, t->z, sizeof(TierZone) * t->count);
+}
+
+static void exec_tiers(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    const TierPass *t = data;
+    KlyRhi *rhi = kly_rg_rhi(ctx);
+    TierPush pc = t->push;
+    pc.color = kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, t->color));
+    pc.depth = kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, t->depth));
+    pc.zones = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, t->zones));
+    kly_cmd_bind_pipeline(cmd, t->pipe);
+    kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
+    kly_cmd_draw(cmd, 3, 1, 0, 0);
+}
+
+/* Full neighbours tinted, LOD zones desaturated; returns the new image (or
+ * `color` when there is nothing to do). */
+static KlyRgTexture add_tiers(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene, KlyMat4 view, KlyRgTexture color,
+                              KlyRgTexture depth) {
+    const KlyRgTextureDesc *cd = kly_rg_texture_desc(g, color);
+    const KlyRgTextureDesc *dd = kly_rg_texture_desc(g, depth);
+    if (!cd || !dd || cd->width != dd->width || cd->height != dd->height) return color;
+    KlyRgTextureDesc out_desc = *cd;
+    out_desc.mip_levels = 1;
+    TierPass *t = KLY_NEW(TierPass);
+    for (uint32_t i = 0; i < scene->zones.len && t->count < ED_TIER_MAX_ZONES; i++) {
+        const EdSceneZone *z = &scene->zones.data[i];
+        if (z->tier != KLY_EDITOR_TIER_FULL && z->tier != KLY_EDITOR_TIER_LOD) continue;
+        KlyVec3 o = kly_v3_sub(z->offset, scene->cam_pos);
+        /* a hair inside the core, so the shared face belongs to the active zone */
+        KlyVec3 mn = kly_v3_add(kly_v3_add(z->core.min, o), kly_v3(0.01f, -0.05f, 0.01f));
+        KlyVec3 mx = kly_v3_add(kly_v3_add(z->core.max, o), kly_v3(-0.01f, 0.05f, -0.01f));
+        t->z[t->count++] = (TierZone){ { mn.x, mn.y, mn.z }, z->tier == KLY_EDITOR_TIER_FULL ? 2u : 1u, { mx.x, mx.y, mx.z }, 0 };
+    }
+    KlyPipeline pipe = t->count ? tier_pipe(s, cd->format) : (KlyPipeline){ 0 };
+    if (!pipe.id) {
+        kly_free(t);
+        return color;
+    }
+    KlyMat4 inv = kly_mat4_inverse(kly_mat4_mul(scene->proj, view));
+    memcpy(t->push.inv, inv.m, sizeof t->push.inv);
+    t->push.zone_count = t->count;
+    uint32_t tint = scene->tint_full;
+    t->push.full_tint[0] = (float)(tint >> 24) / 255.0f;
+    t->push.full_tint[1] = (float)((tint >> 16) & 0xff) / 255.0f;
+    t->push.full_tint[2] = (float)((tint >> 8) & 0xff) / 255.0f;
+    t->push.full_tint[3] = 0.22f;
+    t->push.lod_desaturate = 0.85f;
+    t->push.lod_dim = 0.8f;
+    t->push.texel[0] = 1.0f / (float)cd->width;
+    t->push.texel[1] = 1.0f / (float)cd->height;
+    t->pipe = pipe;
+    t->color = color;
+    t->depth = depth;
+    kly_rg_push_scope(g, "tiers");
+    t->zones = kly_rg_buffer(g, "zones", &(KlyRgBufferDesc){ sizeof(TierZone) * ED_TIER_MAX_ZONES });
+    KlyRgPass up = kly_rg_add_pass(g, "upload", KLY_QUEUE_GRAPHICS, exec_tier_upload, t, sizeof *t);
+    kly_rg_use_buffer(g, up, t->zones, KLY_RHI_ACCESS_TRANSFER_WRITE);
+    KlyRgTexture out = kly_rg_texture(g, "color", &out_desc);
+    KlyRgPass p = kly_rg_add_pass(g, "tint", KLY_QUEUE_GRAPHICS, exec_tiers, t, sizeof *t);
+    kly_rg_use_buffer(g, p, t->zones, KLY_RHI_ACCESS_SHADER_READ);
+    kly_rg_use_texture(g, p, color, KLY_RHI_ACCESS_SHADER_READ);
+    kly_rg_use_texture(g, p, depth, KLY_RHI_ACCESS_SHADER_READ);
+    kly_rg_color(g, p, 0, out, KLY_LOAD_DONT_CARE, NULL);
+    kly_rg_pop_scope(g);
+    s->stats.tinted_zones = t->count;
+    kly_free(t);
+    return out;
+}
+
 uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene) {
     if (!s || !s->renderer || !scene->width || !scene->height) return 0;
-    project_open(s, scene->root);
+    s->stats.tinted_zones = 0;
     s->stats.meshes = s->stats.proxies = 0;
     kly_vec_foreach(CachedZone, c, &s->zones) c->used = false;
     KlyVec(KlyViewZone) vz = { 0 };
@@ -380,6 +551,7 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
     }
     KlyViewOutputs vo = kly_render_add_view(g, s->renderer, &rv, "editor/scene");
     kly_vec_free(&vz);
+    KlyRgTexture color = add_tiers(s, g, scene, view, vo.color, vo.depth);
     update_selection(s, scene);
     KlyViewZone sel[2];
     uint32_t nsel = 0;
@@ -390,9 +562,125 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
         KlyRenderView ov = rv;
         ov.zones = sel;
         ov.zone_count = nsel;
-        kly_render_add_outline(g, s->renderer, &ov, vo.color, vo.depth, rgba_v4(scene->accent));
+        kly_render_add_outline(g, s->renderer, &ov, color, vo.depth, rgba_v4(scene->accent));
     }
-    return vo.color.id;
+    return color.id;
+}
+
+/* ---- thumbnails ---- */
+
+static KlyFormat display_format(uint32_t pf) {
+    switch ((KlyPixelFormat)pf) {
+    case KLY_PIXEL_RGBA8_UNORM:
+    case KLY_PIXEL_RGBA8_SRGB: return KLY_FORMAT_RGBA8_SRGB;
+    case KLY_PIXEL_RGBA16_FLOAT: return KLY_FORMAT_RGBA16_FLOAT;
+    case KLY_PIXEL_RGBA32_FLOAT: return KLY_FORMAT_RGBA32_FLOAT;
+    case KLY_PIXEL_BC1_UNORM:
+    case KLY_PIXEL_BC1_SRGB: return KLY_FORMAT_BC1_RGBA_SRGB;
+    case KLY_PIXEL_BC3_UNORM:
+    case KLY_PIXEL_BC3_SRGB: return KLY_FORMAT_BC3_SRGB;
+    case KLY_PIXEL_BC4_UNORM: return KLY_FORMAT_BC4_UNORM;
+    case KLY_PIXEL_BC5_UNORM: return KLY_FORMAT_BC5_UNORM;
+    case KLY_PIXEL_BC6H_UFLOAT: return KLY_FORMAT_BC6H_UFLOAT;
+    case KLY_PIXEL_BC7_UNORM:
+    case KLY_PIXEL_BC7_SRGB: return KLY_FORMAT_BC7_SRGB;
+    default: return KLY_FORMAT_UNDEFINED;
+    }
+}
+
+static bool image_thumbnail(EdSceneGpu *s, uint64_t guid, EdThumbSource *out) {
+    KlyAssetInfo info;
+    if (!kly_assets_info(s->db, guid, &info) || !info.cook_key) return false;
+    uint64_t key = kly_hash_combine(kly_hash_combine(guid, info.cook_key), 0x7468756d62ull);
+    uint32_t idx = kly_renderer_texture_find(s->renderer, key);
+    if (idx != KLY_BINDLESS_NONE) {
+        idx = kly_renderer_texture_acquire(s->renderer, key, NULL);
+    } else {
+        KlyMappedFile f;
+        if (!kly_assets_map(s->db, guid, &f)) return false;
+        KlyImageView iv;
+        if (kly_cooked_image_view(f.data, f.size, &iv)) {
+            KlyTextureMip mips[16];
+            uint32_t n = KLY_MIN(iv.info->mip_count, 16u);
+            for (uint32_t m = 0; m < n; m++) mips[m] = (KlyTextureMip){ iv.pixels + iv.mips[m].offset, iv.mips[m].size };
+            KlyRenderTextureDesc d = { .format = display_format(iv.info->format), .width = iv.info->width,
+                                       .height = iv.info->height, .mip_count = n, .mips = mips, .name = "editor.thumbnail" };
+            if (d.format != KLY_FORMAT_UNDEFINED) idx = kly_renderer_texture_acquire(s->renderer, key, &d);
+        }
+        kly_cooked_unmap(&f);
+    }
+    if (idx == KLY_BINDLESS_NONE) return false;
+    retire(s, NULL, key);
+    out->bindless = idx;
+    return true;
+}
+
+static bool model_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uint32_t size, uint32_t clear,
+                            EdThumbSource *out) {
+    if (!kly_scene_assets_has_model(s->lib, guid)) return false;
+    KlyMappedFile f;
+    if (!kly_assets_map(s->db, guid, &f)) return false;
+    KlyModelView mv;
+    InstVec inst = { 0 };
+    KlyAabb bounds = kly_aabb_empty();
+    if (kly_cooked_model_view(f.data, f.size, &mv)) {
+        /* every node with a mesh, at its world transform (parents walked up) */
+        for (uint32_t i = 0; i < mv.node_count; i++) {
+            const KlyCookedNode *n = &mv.nodes[i];
+            if (n->mesh < 0) continue;
+            KlyMat4 m;
+            memcpy(m.m, n->local, sizeof m.m);
+            int32_t p = n->parent;
+            for (int d = 0; p >= 0 && (uint32_t)p < mv.node_count && d < 32; d++) {
+                KlyMat4 pm;
+                memcpy(pm.m, mv.nodes[p].local, sizeof pm.m);
+                m = kly_mat4_mul(pm, m);
+                p = mv.nodes[p].parent;
+            }
+            kly_vec_push(&inst, ((KlySceneInstance){ guid, (uint32_t)n->mesh, m, 0 }));
+        }
+        if (!inst.len)
+            for (uint32_t i = 0; i < mv.mesh_count; i++) kly_vec_push(&inst, ((KlySceneInstance){ guid, i, kly_mat4_identity(), 0 }));
+    }
+    kly_cooked_unmap(&f);
+    kly_vec_foreach(KlySceneInstance, it, &inst) {
+        KlyAabb mb;
+        if (!kly_scene_assets_mesh_bounds(s->lib, guid, it->mesh, &mb)) continue;
+        KlyAabb wb = kly_aabb_transform(mb, it->transform);
+        kly_aabb_expand(&bounds, wb.min);
+        kly_aabb_expand(&bounds, wb.max);
+    }
+    KlyRenderZone *z = bounds.min.x <= bounds.max.x ? cook_meshes(s, inst.data, inst.len) : NULL;
+    kly_vec_free(&inst);
+    if (!z) return false;
+    retire(s, z, 0);
+    /* three-quarter view from the front right, framing the bounding sphere */
+    KlyVec3 c = kly_aabb_center(bounds);
+    float r = KLY_MAX(kly_v3_len(kly_v3_sub(bounds.max, bounds.min)) * 0.5f, 0.01f);
+    const float fov = 35.0f * KLY_DEG2RAD;
+    float dist = r / sinf(fov * 0.5f) * 1.05f;
+    KlyVec3 dir = kly_v3_norm(kly_v3(0.7f, 0.55f, 1.0f));
+    KlyVec3 eye = kly_v3_add(c, kly_v3_scale(dir, dist));
+    KlyMat4 view = kly_mat4_look_at(kly_v3(0, 0, 0), kly_v3_scale(dir, -1.0f), kly_v3(0, 1, 0));
+    KlyViewZone vz = { z, kly_v3_scale(eye, -1.0f), 0, false };
+    KlyRenderView rv = {
+        .view = view, .proj = kly_mat4_perspective(fov, 1.0f, KLY_MAX(dist - r * 1.5f, dist * 0.01f), dist + r * 1.5f),
+        .width = size, .height = size, .clear_color = rgba_v4(clear),
+        .sun_direction = kly_v3_norm(kly_v3(0.35f, 1.0f, 0.55f)), .sun_color = kly_v3(1.9f, 1.8f, 1.65f),
+        .ambient = kly_v3(0.55f, 0.58f, 0.65f), .ground_ambient = kly_v3(0.3f, 0.26f, 0.22f),
+        .zones = &vz, .zone_count = 1, .path = KLY_RENDER_PATH_FULL,
+        .flags = KLY_VIEW_NO_SKY | KLY_VIEW_NO_BLOOM | KLY_VIEW_NO_SHADOWS,
+    };
+    KlyViewOutputs vo = kly_render_add_view(g, s->renderer, &rv, "editor/thumbnail");
+    out->color = vo.color.id;
+    return vo.color.id != 0;
+}
+
+bool ed_scene_gpu_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uint32_t kind, uint32_t size, uint32_t clear,
+                            EdThumbSource *out) {
+    *out = (EdThumbSource){ .bindless = KLY_BINDLESS_NONE };
+    if (!s || !s->renderer || !s->db) return false;
+    return kind == 1 ? model_thumbnail(s, g, guid, size, clear, out) : image_thumbnail(s, guid, out);
 }
 
 /* HLOD level 0 of a zone's proxy boxes (CPU): merged and simplified with

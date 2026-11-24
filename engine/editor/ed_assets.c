@@ -1,0 +1,636 @@
+/* Klytotech editor — the project's asset database, hot reload and the
+ * Assets panel.
+ *
+ * Database. The editor opens the project's asset database (kly/assets.h)
+ * with its own job system, so cooking never runs on the UI thread. Every
+ * frame collects finished cooks; every ED_ASSET_POLL_FRAMES frames it polls
+ * (scan + cook + collect), so edits made in other tools are noticed at the
+ * editor's cadence. Events arrive in the database's deterministic order. A
+ * fresh cook of a model or image bumps the asset generation, which the
+ * viewport's renderer (ed_scene_gpu.c) uses to remap recooked models and
+ * recook the zones that draw them: textures are keyed by image GUID and
+ * cook key in the renderer, so a recooked image is a new texture and the
+ * old one goes when the last zone using it does. Nothing needs the project
+ * reopened.
+ *
+ * Assets panel. A folder view of assets/: breadcrumb, sub-folders, then
+ * tiles with thumbnails (models and images rendered through the renderer
+ * into small textures, cached by GUID and cook key, see ed_gpu.c), cook
+ * status badges, search (across folders) and a type filter. The selected
+ * asset's details show its GUID, cook state and errors, and offer Rename,
+ * Move and Reimport; renames and moves carry the sidecar along, so the GUID
+ * (and every reference to it) survives. Dragging a model tile onto the
+ * viewport places it in the active zone (clamped to the placement limit,
+ * one undo step). Double-clicking an asset of an extension's asset type
+ * opens it in that type's editor. */
+#include "ed_imgui.h"
+#include "ed_internal.h"
+#include "kly/assets.h"
+#include "kly/ecs.h"
+#include "kly/editor_ext.h"
+#include "kly/editor_tools.h"
+#include "kly/editor_undo.h"
+#include "kly/fs.h"
+#include "kly/job.h"
+#include "kly/log.h"
+#include "kly/runtime.h"
+#include "kly/world.h"
+
+#include <ctype.h>
+#include <float.h>
+#include <stdio.h>
+
+#define ED_ASSET_POLL_FRAMES 30
+#define ED_ASSET_PAYLOAD "KLY_ASSET"
+
+typedef enum EdAssetFilter { FILTER_ALL, FILTER_MODELS, FILTER_IMAGES, FILTER_AUDIO, FILTER_OTHER, FILTER_COUNT } EdAssetFilter;
+
+typedef struct FailedCook {
+    uint64_t guid;
+    uint64_t frame;
+} FailedCook;
+
+struct EdAssets {
+    KlyAssetDb *db;
+    KlyJobSystem *jobs;
+    uint64_t generation;   /* bumped when a cooked model or image changes */
+    uint64_t list_generation; /* bumped when assets are added, moved or removed */
+    uint64_t last_poll;
+    uint32_t cooked_events, failed_events;
+    KlyVec(FailedCook) failed;
+    /* panel */
+    char folder[256];
+    char search[96];
+    int filter;
+    uint64_t selected;
+    char rename[256];
+    uint64_t rename_for;
+    char status[256];
+};
+
+/* ---- database ---- */
+
+EdAssets *ed_asset_db_open(KlyEditor *ed) {
+    EdAssets *a = KLY_NEW(EdAssets);
+    a->jobs = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 2, .name = "editor-cook",
+                                                    .thread_priority = KLY_THREAD_PRIORITY_LOW });
+    a->db = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = ed->root, .jobs = a->jobs });
+    if (a->db) {
+        while (kly_assets_next_event(a->db, &(KlyAssetEvent){ 0 })) {
+        } /* the initial scan's events describe nothing new */
+        kly_assets_cook(a->db);
+    } else {
+        kly_log_warn("editor: no asset database for %s", ed->root);
+    }
+    a->generation = 1;
+    a->list_generation = 1;
+    return a;
+}
+
+void ed_asset_db_close(EdAssets *a) {
+    if (!a) return;
+    if (a->db) kly_assets_close(a->db); /* waits for cooks in flight */
+    kly_jobs_destroy(a->jobs);
+    kly_vec_free(&a->failed);
+    kly_free(a);
+}
+
+KlyAssetDb *kly_editor_assets(const KlyEditor *ed) { return ed->assets ? ed->assets->db : NULL; }
+uint64_t ed_asset_generation(const KlyEditor *ed) { return ed->assets ? ed->assets->generation : 0; }
+
+static void forget_failure(EdAssets *a, uint64_t guid) {
+    for (uint32_t i = 0; i < a->failed.len;) {
+        if (a->failed.data[i].guid == guid) kly_vec_remove_at(&a->failed, i);
+        else i++;
+    }
+}
+
+/* Handles the database's queued events; returns how many there were. */
+static uint32_t drain_events(KlyEditor *ed) {
+    EdAssets *a = ed->assets;
+    KlyAssetEvent ev;
+    uint32_t n = 0;
+    bool regen = false;
+    while (kly_assets_next_event(a->db, &ev)) {
+        n++;
+        KlyAssetInfo info = { 0 };
+        bool known = kly_assets_info(a->db, ev.ref, &info);
+        switch (ev.type) {
+        case KLY_ASSET_COOKED:
+            a->cooked_events++;
+            forget_failure(a, ev.ref);
+            if (known && (info.type == KLY_ASSET_MODEL || info.type == KLY_ASSET_IMAGE)) regen = true;
+            break;
+        case KLY_ASSET_COOK_FAILED:
+            a->failed_events++;
+            forget_failure(a, ev.ref);
+            kly_vec_push(&a->failed, ((FailedCook){ ev.ref, ed->frame_index }));
+            ed_console_add(ed, KLY_LOG_ERROR, known ? info.path : "asset cook failed");
+            break;
+        case KLY_ASSET_REMOVED:
+            forget_failure(a, ev.ref);
+            if (a->selected == ev.ref) a->selected = 0;
+            a->list_generation++;
+            regen = true;
+            break;
+        default: a->list_generation++; break;
+        }
+    }
+    if (regen) a->generation++;
+    if (n) ed->asset_scan_frame = 0; /* pickers rescan */
+    return n;
+}
+
+void ed_asset_db_update(KlyEditor *ed) {
+    EdAssets *a = ed->assets;
+    if (!a || !a->db) return;
+    if (ed->frame_index - a->last_poll >= ED_ASSET_POLL_FRAMES || !a->last_poll) {
+        a->last_poll = ed->frame_index ? ed->frame_index : 1;
+        kly_assets_poll(a->db);
+    } else {
+        kly_assets_update(a->db); /* collect finished cooks */
+    }
+    drain_events(ed);
+    ed_gpu_set_assets(ed->gpu, a->db, a->generation);
+}
+
+uint32_t kly_editor_assets_poll(KlyEditor *ed) {
+    EdAssets *a = ed->assets;
+    if (!a || !a->db) return 0;
+    kly_assets_poll(a->db);
+    uint32_t n = drain_events(ed);
+    ed_gpu_set_assets(ed->gpu, a->db, a->generation);
+    return n;
+}
+
+/* Collects finished cooks now (play start waits on them). */
+void ed_asset_db_collect(KlyEditor *ed) {
+    EdAssets *a = ed->assets;
+    if (!a || !a->db) return;
+    kly_assets_update(a->db);
+    drain_events(ed);
+    ed_gpu_set_assets(ed->gpu, a->db, a->generation);
+}
+
+uint32_t ed_asset_cooking(const KlyEditor *ed) {
+    return ed->assets && ed->assets->db ? kly_assets_cooking(ed->assets->db) : 0;
+}
+
+void kly_editor_assets_wait(KlyEditor *ed) {
+    EdAssets *a = ed->assets;
+    if (!a || !a->db) return;
+    kly_assets_poll(a->db);
+    kly_assets_wait(a->db);
+    drain_events(ed);
+    ed_gpu_set_assets(ed->gpu, a->db, a->generation);
+}
+
+/* ---- operations ---- */
+
+static bool asset_abs(const KlyEditor *ed, const char *rel, KlyStrBuf *out) {
+    kly_sb_clear(out);
+    KlyStrBuf d = { 0 };
+    kly_path_join(&d, ed->root, "assets");
+    kly_path_join(out, kly_sb_cstr(&d), rel);
+    kly_sb_free(&d);
+    return true;
+}
+
+static bool valid_rel_path(const char *p) {
+    if (!p || !p[0] || p[0] == '/' || p[0] == '\\') return false;
+    for (const char *c = p; *c; c++) {
+        if (*c == '\\' || *c == ':') return false;
+        if (c[0] == '.' && c[1] == '.' && (c == p || c[-1] == '/')) return false;
+    }
+    return p[strlen(p) - 1] != '/';
+}
+
+bool kly_editor_asset_move(KlyEditor *ed, uint64_t guid, const char *new_path) {
+    EdAssets *a = ed->assets;
+    KlyAssetInfo info;
+    if (!a || !a->db || !kly_assets_info(a->db, guid, &info)) return false;
+    if (!valid_rel_path(new_path)) {
+        snprintf(a->status, sizeof a->status, "Invalid path \"%s\"", new_path ? new_path : "");
+        return false;
+    }
+    if (strcmp(info.path, new_path) == 0) return true;
+    KlyStrBuf from = { 0 }, to = { 0 }, mf = { 0 }, mt = { 0 };
+    char old_path[512];
+    snprintf(old_path, sizeof old_path, "%s", info.path);
+    asset_abs(ed, old_path, &from);
+    asset_abs(ed, new_path, &to);
+    bool ok = !kly_fs_exists(kly_sb_cstr(&to));
+    if (!ok) snprintf(a->status, sizeof a->status, "%s already exists", new_path);
+    if (ok) {
+        KlyStr dir = kly_path_dirname(kly_sb_str(&to));
+        char d[700];
+        snprintf(d, sizeof d, "%.*s", KLY_STR_ARG(dir));
+        kly_fs_mkdirs(d);
+        /* The sidecar moves first: a source that turned up without one would
+         * adopt the GUID by content hash anyway, but this keeps it exact. */
+        kly_sb_appendf(&mf, "%s.kmeta", kly_sb_cstr(&from));
+        kly_sb_appendf(&mt, "%s.kmeta", kly_sb_cstr(&to));
+        if (kly_fs_exists(kly_sb_cstr(&mf))) ok = kly_fs_rename(kly_sb_cstr(&mf), kly_sb_cstr(&mt));
+        ok = ok && kly_fs_rename(kly_sb_cstr(&from), kly_sb_cstr(&to));
+        if (!ok) snprintf(a->status, sizeof a->status, "Could not move %s to %s", old_path, new_path);
+    }
+    kly_sb_free(&from);
+    kly_sb_free(&to);
+    kly_sb_free(&mf);
+    kly_sb_free(&mt);
+    if (!ok) return false;
+    kly_assets_scan(a->db);
+    drain_events(ed);
+    bool same = kly_assets_find(a->db, new_path) == guid;
+    snprintf(a->status, sizeof a->status, same ? "Moved %s to %s (GUID kept)" : "Moved %s to %s", old_path, new_path);
+    ed_toast(ed, "%s", a->status);
+    return same;
+}
+
+bool kly_editor_asset_reimport(KlyEditor *ed, uint64_t guid) {
+    EdAssets *a = ed->assets;
+    if (!a || !a->db || !kly_assets_reimport(a->db, guid)) return false;
+    kly_assets_poll(a->db);
+    drain_events(ed);
+    return true;
+}
+
+/* Zone-local point under a viewport ray: the nearest object, the terrain, or
+ * the active zone's floor. */
+static KlyVec3 drop_point(KlyEditor *ed, KlyVec3 ro, KlyVec3 rd) {
+    float best = FLT_MAX;
+    kly_vec_foreach(EdPickable, p, &ed->vp.pick) {
+        float t;
+        if (kly_ray_box(ro, rd, p->model, &t) && t < best) best = t;
+    }
+    KlyTerrain *terr = ed_terrain_current(ed);
+    if (terr) {
+        float t;
+        if (ed_terrain_ray(ed, ro, rd, &t) && t < best) best = t;
+    }
+    KlyAabb core = ed->zones.implicit || !ed->zones.world
+                       ? (KlyAabb){ kly_v3(0, 0, 0), kly_v3(1, 1, 1) }
+                       : kly_world_zone_bounds(ed->zones.world, ed->zones.active, KLY_REGION_CORE);
+    float t;
+    if (best == FLT_MAX && kly_ray_plane(ro, rd, kly_v3(0, core.min.y, 0), kly_v3(0, 1, 0), &t) && t > 0) best = t;
+    if (best == FLT_MAX || best > 2000.0f) best = 10.0f;
+    return kly_v3_add(ro, kly_v3_scale(rd, best));
+}
+
+KlyEntity kly_editor_place_asset(KlyEditor *ed, uint64_t guid, KlyVec3 local_pos) {
+    EdAssets *a = ed->assets;
+    KlyAssetInfo info;
+    if (!ed->project || !a || !a->db || !kly_assets_info(a->db, guid, &info) || info.type != KLY_ASSET_MODEL) return 0;
+    KlyZoneKey z = ed_zones_materialize_active(ed);
+    if (!z) return 0;
+    /* Stand the mesh on the point: its bounds' bottom at local_pos.y. */
+    KlyAabb mb;
+    KlyVec3 pos = local_pos;
+    if (ed_scene_gpu_mesh_bounds(ed_gpu_scene(ed->gpu), guid, 0, &mb)) pos.y -= mb.min.y;
+    KlyStr stem = kly_path_stem(kly_str(info.path));
+    char name[96];
+    snprintf(name, sizeof name, "%.*s", KLY_STR_ARG(stem));
+    KlyEntity zent = kly_world_zone_entity(ed->zones.world, z);
+    KlyEntity e = kly_entity_new(ed->ecs);
+    kly_entity_set_guid(ed->ecs, e, kly_guid_random()); // determinism: editor authoring GUID
+    kly_entity_set_name(ed->ecs, e, name);
+    kly_ensure(ed->ecs, e, KlyTransform)->pos = pos;
+    KlyStaticMesh *sm = kly_ensure(ed->ecs, e, KlyStaticMesh);
+    sm->asset = guid;
+    sm->mesh = 0;
+    kly_add_id(ed->ecs, e, kly_pair(KLY_ID(InZone), zent));
+    bool blocked = false;
+    ed_place_entity(ed, e, pos, &blocked);
+    ed->vp.blocked_faces = 0;
+    kly_undo_record_created(ed->undo, e);
+    ed_zones_mark_dirty(ed, z);
+    ed->selected = e;
+    if (blocked) ed_toast(ed, "Placed %s at the edge of the placement limit", name);
+    return e;
+}
+
+/* Viewport drop target (called right after the viewport image item). */
+void ed_asset_drop_target(KlyEditor *ed) {
+    if (!igBeginDragDropTarget()) return;
+    const ImGuiPayload *pl = igAcceptDragDropPayload(ED_ASSET_PAYLOAD, 0);
+    if (pl && pl->Delivery && pl->DataSize == (int)sizeof(uint64_t)) {
+        uint64_t guid;
+        memcpy(&guid, pl->Data, sizeof guid);
+        ImVec2 m = igGetMousePos();
+        KlyVec3 ro, rd;
+        ed_viewport_ray(ed, m.x, m.y, &ro, &rd);
+        kly_editor_place_asset(ed, guid, drop_point(ed, ro, rd));
+    }
+    igEndDragDropTarget();
+}
+
+/* ---- panel ---- */
+
+static const char *type_label(KlyAssetType t) {
+    switch (t) {
+    case KLY_ASSET_MODEL: return "Model";
+    case KLY_ASSET_IMAGE: return "Image";
+    case KLY_ASSET_AUDIO: return "Audio";
+    default: return "File";
+    }
+}
+
+static const char *state_label(KlyCookState s) {
+    switch (s) {
+    case KLY_COOK_QUEUED: return "Cooking";
+    case KLY_COOK_READY: return "Cooked";
+    case KLY_COOK_FAILED: return "Cook failed";
+    default: return "Not cooked";
+    }
+}
+
+static bool passes_filter(int filter, const KlyAssetInfo *info) {
+    switch (filter) {
+    case FILTER_MODELS: return info->type == KLY_ASSET_MODEL;
+    case FILTER_IMAGES: return info->type == KLY_ASSET_IMAGE;
+    case FILTER_AUDIO: return info->type == KLY_ASSET_AUDIO;
+    case FILTER_OTHER: return info->type == KLY_ASSET_UNKNOWN;
+    default: return true;
+    }
+}
+
+static bool contains_nocase(const char *hay, const char *needle) {
+    if (!needle[0]) return true;
+    for (const char *h = hay; *h; h++) {
+        const char *x = h, *y = needle;
+        while (*x && *y && tolower((unsigned char)*x) == tolower((unsigned char)*y)) x++, y++;
+        if (!*y) return true;
+    }
+    return false;
+}
+
+static const char *base_name(const char *path) {
+    const char *s = strrchr(path, '/');
+    return s ? s + 1 : path;
+}
+
+/* A tile: thumbnail (or type colour), name, status badge. Returns true if
+ * double-clicked. */
+static bool asset_tile(KlyEditor *ed, const KlyAssetInfo *info, float size, bool selected) {
+    EdAssets *a = ed->assets;
+    const EdTheme *th = ed->light ? &ed->theme_light : &ed->theme_dark;
+    igPushID_Str(info->path);
+    ImVec2 p = igGetCursorScreenPos();
+    float text_h = igGetTextLineHeight();
+    igInvisibleButton("tile", ed_v2(size, size + text_h + 4), 0);
+    bool hovered = igIsItemHovered(0);
+    bool dbl = hovered && igIsMouseDoubleClicked_Nil(0);
+    if (igIsItemClicked(0)) a->selected = info->ref;
+    char an[300];
+    snprintf(an, sizeof an, "asset.%s", info->path);
+    ed_kui_anchor(an);
+    if (info->type == KLY_ASSET_MODEL && igBeginDragDropSource(0)) {
+        igSetDragDropPayload(ED_ASSET_PAYLOAD, &info->ref, sizeof info->ref, 0);
+        kui_text(KUI_ICON_CUBE " %s", base_name(info->path));
+        kui_text_dim("Drop on the viewport to place it in the active zone");
+        igEndDragDropSource();
+    }
+    ImDrawList *dl = igGetWindowDrawList();
+    ImVec2 q = ed_v2(p.x + size, p.y + size);
+    ImDrawList_AddRectFilled(dl, p, q, ed_rgba(th->colors[ED_COL_PANEL_ALT]), 4, 0);
+    uint64_t tex = 0;
+    if ((info->type == KLY_ASSET_MODEL || info->type == KLY_ASSET_IMAGE) && info->cook_key)
+        tex = ed_gpu_thumbnail(ed->gpu, info->ref, info->cook_key, info->type == KLY_ASSET_MODEL ? 1u : 2u);
+    uint32_t ext_rgba = 0;
+    const char *ext_icon = NULL;
+    bool ext = ed_ext_asset_type(ed, info->path, &ext_rgba, &ext_icon, NULL);
+    if (tex) {
+        ImTextureRef_c ref = { NULL, tex };
+        ImDrawList_AddImage(dl, ref, ed_v2(p.x + 2, p.y + 2), ed_v2(q.x - 2, q.y - 2), ed_v2(0, 0), ed_v2(1, 1), 0xffffffff);
+    } else {
+        const char *icon = info->type == KLY_ASSET_MODEL ? KUI_ICON_CUBE
+                           : info->type == KLY_ASSET_IMAGE ? KUI_ICON_EYE
+                           : info->type == KLY_ASSET_AUDIO ? KUI_ICON_CHART
+                           : ext && ext_icon ? ext_icon : KUI_ICON_FILE;
+        if (ext) ImDrawList_AddRectFilled(dl, ed_v2(p.x + 6, p.y + 6), ed_v2(q.x - 6, q.y - 6), ed_rgba(ext_rgba), 4, 0);
+        ImVec2 ts = igCalcTextSize(icon, NULL, false, -1);
+        ImDrawList_AddText_Vec2(dl, ed_v2(p.x + (size - ts.x) * 0.5f, p.y + (size - ts.y) * 0.5f),
+                                ed_rgba(th->colors[ED_COL_TEXT_DIM]), icon, NULL);
+    }
+    if (selected || hovered)
+        ImDrawList_AddRect(dl, p, q, ed_rgba(th->colors[selected ? ED_COL_ACCENT : ED_COL_ACCENT_HOVER]), 4, selected ? 2.0f : 1.0f, 0);
+    /* status badge, top right */
+    if (info->cook_state == KLY_COOK_FAILED || info->cook_state == KLY_COOK_QUEUED || info->warnings) {
+        bool failed = info->cook_state == KLY_COOK_FAILED;
+        ImU32 col = ed_rgba(th->colors[failed ? ED_COL_ERROR : info->cook_state == KLY_COOK_QUEUED ? ED_COL_ACCENT : ED_COL_WARNING]);
+        ImVec2 c = ed_v2(q.x - 9, p.y + 9);
+        ImDrawList_AddCircleFilled(dl, c, 7, col, 12);
+        ImDrawList_AddText_Vec2(dl, ed_v2(c.x - 3, c.y - text_h * 0.5f), 0xffffffff,
+                                failed ? "!" : info->cook_state == KLY_COOK_QUEUED ? "~" : "w", NULL);
+    }
+    /* name, clipped to the tile */
+    const char *nm = base_name(info->path);
+    ImDrawList_PushClipRect(dl, ed_v2(p.x, q.y), ed_v2(q.x, q.y + text_h + 4), true);
+    ImVec2 ns = igCalcTextSize(nm, NULL, false, -1);
+    ImDrawList_AddText_Vec2(dl, ed_v2(p.x + KLY_MAX((size - ns.x) * 0.5f, 0.0f), q.y + 2), ed_rgba(th->colors[ED_COL_TEXT]), nm, NULL);
+    ImDrawList_PopClipRect(dl);
+    if (hovered) {
+        snprintf(ed->tooltip, sizeof ed->tooltip, "%s\n%s, %s%s", info->path, type_label(info->type), state_label(info->cook_state),
+                 info->warnings ? " (with warnings)" : "");
+        igSetTooltip("%s", ed->tooltip);
+    }
+    igPopID();
+    return dbl;
+}
+
+static void open_asset(KlyEditor *ed, const KlyAssetInfo *info) {
+    KlyStrBuf abs = { 0 };
+    asset_abs(ed, info->path, &abs);
+    if (!kly_editor_open_asset(ed, kly_sb_cstr(&abs))) {
+        if (info->type == KLY_ASSET_MODEL) ed_toast(ed, "Drag %s onto the viewport to place it", base_name(info->path));
+        else ed_toast(ed, "No editor is registered for %s", base_name(info->path));
+    }
+    kly_sb_free(&abs);
+}
+
+static void details(KlyEditor *ed) {
+    EdAssets *a = ed->assets;
+    KlyAssetInfo info;
+    if (!a->selected || !kly_assets_info(a->db, a->selected, &info)) return;
+    igSeparator();
+    if (a->rename_for != info.ref) {
+        snprintf(a->rename, sizeof a->rename, "%s", info.path);
+        a->rename_for = info.ref;
+    }
+    if (kui_props_begin("asset")) {
+        kui_prop_readonly("GUID", "0x%016llx", (unsigned long long)info.ref);
+        kui_prop_readonly("Type", "%s", type_label(info.type));
+        kui_prop_readonly("Cook", "%s%s", state_label(info.cook_state), info.warnings ? " (with warnings)" : "");
+        ed_kui_anchor("asset.cook_state");
+        if (info.cook_key) kui_prop_readonly("Cooked", "%016llx", (unsigned long long)info.cook_key);
+        kui_prop_text("Path", a->rename, sizeof a->rename);
+        ed_kui_anchor("asset.path");
+        kui_props_end();
+    }
+    if (info.cook_state == KLY_COOK_FAILED)
+        kui_text_error(KUI_ICON_ERROR " The importer rejected this file (details in the Console). The last good cook stays in use.");
+    if (info.warnings) kui_text_accent(KUI_ICON_WARNING " %u importer warning(s) in the last cook", info.warnings);
+    if (kui_button(KUI_ICON_TAG " Rename / Move")) {
+        char to[256];
+        snprintf(to, sizeof to, "%s", a->rename);
+        kly_editor_asset_move(ed, info.ref, to);
+        a->rename_for = 0;
+    }
+    kui_tooltip("Moves the file with its .kmeta sidecar, so its GUID and every reference to it are kept");
+    igSameLine(0, -1);
+    if (kui_button(KUI_ICON_REDO " Reimport")) kly_editor_asset_reimport(ed, info.ref);
+    igSameLine(0, -1);
+    if (kui_button(KUI_ICON_FOLDER_OPEN " Open")) open_asset(ed, &info);
+    if (a->status[0]) kui_text_dim("%s", a->status);
+}
+
+typedef KlyVec(char *) NameVec;
+
+void ed_asset_browser_panel(KlyEditor *ed, void *user) {
+    (void)user;
+    EdAssets *a = ed->assets;
+    if (!ed->project || !a || !a->db) {
+        kui_text_dim("No asset database.");
+        return;
+    }
+    /* toolbar: search, type filter, cook summary */
+    igSetNextItemWidth(180);
+    igInputTextWithHint("##assetsearch", KUI_ICON_SEARCH " Search assets", a->search, sizeof a->search, 0, NULL, NULL);
+    ed_kui_anchor("assets.search");
+    igSameLine(0, 8);
+    static const char *filters[FILTER_COUNT] = { "All types", "Models", "Images", "Audio", "Other" };
+    igSetNextItemWidth(110);
+    if (igBeginCombo("##assetfilter", filters[a->filter], 0)) {
+        for (int i = 0; i < FILTER_COUNT; i++) {
+            if (igSelectable_Bool(filters[i], a->filter == i, 0, ed_v2(0, 0))) a->filter = i;
+            ed_kui_anchor(filters[i]);
+        }
+        igEndCombo();
+    }
+    ed_kui_anchor("assets.filter");
+    uint32_t n = kly_assets_count(a->db), cooked = 0, failed = 0, queued = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        KlyAssetInfo info;
+        if (!kly_assets_at(a->db, i, &info)) continue;
+        cooked += info.cook_state == KLY_COOK_READY;
+        failed += info.cook_state == KLY_COOK_FAILED;
+        queued += info.cook_state == KLY_COOK_QUEUED;
+    }
+    igSameLine(0, 12);
+    kui_text_dim("%u assets, %u cooked", n, cooked);
+    if (queued) {
+        igSameLine(0, 8);
+        kui_text_accent("%u cooking", queued);
+    }
+    if (failed) {
+        igSameLine(0, 8);
+        kui_text_error(KUI_ICON_ERROR " %u failed", failed);
+    }
+    ed_kui_anchor("assets.summary");
+    /* breadcrumb */
+    bool searching = a->search[0] != 0;
+    if (!searching) {
+        if (igSmallButton(KUI_ICON_FOLDER " assets")) a->folder[0] = 0;
+        ed_kui_anchor("assets.root");
+        const char *f = a->folder;
+        while (*f) {
+            const char *slash = strchr(f, '/');
+            size_t len = slash ? (size_t)(slash - f) : strlen(f);
+            igSameLine(0, 4);
+            igTextDisabled(KUI_ICON_CHEVRON);
+            igSameLine(0, 4);
+            char part[128];
+            snprintf(part, sizeof part, "%.*s", (int)len, f);
+            size_t upto = (size_t)(f - a->folder) + len;
+            igPushID_Int((int)upto);
+            if (igSmallButton(part)) {
+                a->folder[upto] = 0;
+                igPopID();
+                break;
+            }
+            igPopID();
+            f += len + (slash ? 1 : 0);
+        }
+    }
+    /* grid */
+    ImVec2 avail = igGetContentRegionAvail();
+    float details_h = a->selected ? igGetFrameHeightWithSpacing() * 7.5f : 0.0f;
+    igBeginChild_Str("##assetgrid", ed_v2(0, KLY_MAX(avail.y - details_h, 80.0f)), 0, 0);
+    const float tile = 72.0f * ed->scale, gap = 8.0f;
+    float width = igGetContentRegionAvail().x;
+    int cols = KLY_MAX((int)((width + gap) / (tile + gap)), 1);
+    int col = 0;
+#define NEXT_CELL()                     \
+    do {                                \
+        if (++col < cols) igSameLine(0, gap); \
+        else col = 0;                   \
+    } while (0)
+    size_t flen = strlen(a->folder);
+    /* sub-folders (paths are sorted, so each appears as one run) */
+    if (!searching) {
+        char last[128] = "";
+        const EdTheme *th = ed->light ? &ed->theme_light : &ed->theme_dark;
+        for (uint32_t i = 0; i < n; i++) {
+            KlyAssetInfo info;
+            if (!kly_assets_at(a->db, i, &info)) continue;
+            const char *rest = info.path;
+            if (flen) {
+                if (strncmp(info.path, a->folder, flen) != 0 || info.path[flen] != '/') continue;
+                rest = info.path + flen + 1;
+            }
+            const char *slash = strchr(rest, '/');
+            if (!slash) continue;
+            char sub[128];
+            snprintf(sub, sizeof sub, "%.*s", (int)(slash - rest), rest);
+            if (strcmp(sub, last) == 0) continue;
+            snprintf(last, sizeof last, "%s", sub);
+            igPushID_Str(sub);
+            ImVec2 p = igGetCursorScreenPos();
+            float text_h = igGetTextLineHeight();
+            igInvisibleButton("folder", ed_v2(tile, tile + text_h + 4), 0);
+            bool open = igIsItemHovered(0) && igIsMouseDoubleClicked_Nil(0);
+            char an[200];
+            snprintf(an, sizeof an, "assets.folder.%s", sub);
+            ed_kui_anchor(an);
+            ImDrawList *dl = igGetWindowDrawList();
+            ImDrawList_AddRectFilled(dl, p, ed_v2(p.x + tile, p.y + tile), ed_rgba(th->colors[ED_COL_PANEL_ALT]), 4, 0);
+            ImVec2 ts = igCalcTextSize(KUI_ICON_FOLDER, NULL, false, -1);
+            ImDrawList_AddText_Vec2(dl, ed_v2(p.x + (tile - ts.x) * 0.5f, p.y + (tile - ts.y) * 0.5f),
+                                    ed_rgba(th->colors[ED_COL_ACCENT]), KUI_ICON_FOLDER, NULL);
+            ImVec2 ns = igCalcTextSize(sub, NULL, false, -1);
+            ImDrawList_AddText_Vec2(dl, ed_v2(p.x + KLY_MAX((tile - ns.x) * 0.5f, 0.0f), p.y + tile + 2),
+                                    ed_rgba(th->colors[ED_COL_TEXT]), sub, NULL);
+            igPopID();
+            if (open) {
+                size_t l = strlen(a->folder);
+                snprintf(a->folder + l, sizeof a->folder - l, "%s%s", l ? "/" : "", sub);
+                igEndChild();
+                return;
+            }
+            NEXT_CELL();
+        }
+    }
+    /* assets */
+    uint32_t shown = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        KlyAssetInfo info;
+        if (!kly_assets_at(a->db, i, &info) || !passes_filter(a->filter, &info)) continue;
+        if (searching) {
+            if (!contains_nocase(info.path, a->search)) continue;
+        } else {
+            const char *rest = info.path;
+            if (flen) {
+                if (strncmp(info.path, a->folder, flen) != 0 || info.path[flen] != '/') continue;
+                rest = info.path + flen + 1;
+            }
+            if (strchr(rest, '/')) continue;
+        }
+        shown++;
+        if (asset_tile(ed, &info, tile, a->selected == info.ref)) open_asset(ed, &info);
+        NEXT_CELL();
+    }
+#undef NEXT_CELL
+    if (!shown && col == 0) kui_text_dim(searching ? "No assets match." : "No assets here. Put source files under assets/.");
+    igEndChild();
+    details(ed);
+}
