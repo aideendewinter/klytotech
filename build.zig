@@ -40,6 +40,7 @@ const modules = .{
     @import("engine/audio/module.zig"),
     @import("engine/portal/module.zig"),
     @import("engine/shift/module.zig"),
+    @import("engine/terrain/module.zig"),
     @import("engine/runtime/module.zig"),
 };
 

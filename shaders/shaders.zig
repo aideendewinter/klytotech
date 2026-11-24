@@ -21,4 +21,8 @@ pub const entries = [_]Entry{
     .{ .file = "portal", .entry = "fs_composite", .stage = .fragment },
     .{ .file = "portal", .entry = "vs_blit", .stage = .vertex },
     .{ .file = "portal", .entry = "fs_blit", .stage = .fragment },
+    .{ .file = "terrain", .entry = "vs_terrain", .stage = .vertex },
+    .{ .file = "terrain", .entry = "fs_terrain", .stage = .fragment },
+    .{ .file = "terrain", .entry = "vs_foliage", .stage = .vertex },
+    .{ .file = "terrain", .entry = "fs_foliage", .stage = .fragment },
 };
