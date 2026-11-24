@@ -159,6 +159,7 @@ static void push_system(KlyIter *it) {
             d.sensor = rb->sensor;
             d.allow_sleeping = rb->allow_sleeping;
             d.continuous = rb->continuous;
+            d.start_asleep = rb->asleep && rb->motion == KLY_MOTION_DYNAMIC;
             d.user_data = it->entities[i];
             uint64_t guid = kly_entity_guid(it->ecs, it->entities[i]);
             /* GUID order first; entities without one after, by id. */
@@ -210,7 +211,7 @@ static void pull_system(KlyIter *it) {
     KlyPhysicsEcs *b = it->ctx;
     char *tr = it->fields[PULL_TRANSFORM];
     KlyPhysicsHandle *handles = it->fields[PULL_HANDLE];
-    const KlyRigidBody *rbs = it->fields[PULL_BODY];
+    KlyRigidBody *rbs = it->fields[PULL_BODY];
     KlyDVec3 off = offset_for(b, it->ids[PULL_ZONE]);
     uint64_t world_tag = (uint64_t)(uintptr_t)b->world;
     for (uint32_t i = 0; i < it->count; ++i) {
@@ -222,6 +223,11 @@ static void pull_system(KlyIter *it) {
         bool active = kly_physics_body_active(b->world, h->body);
         bool was_awake = h->awake;
         h->awake = active;
+        if (rbs[i].motion == KLY_MOTION_DYNAMIC && (active || was_awake)) {
+            rbs[i].asleep = !active;
+            rbs[i].linear_velocity = active ? kly_physics_body_linear_velocity(b->world, h->body) : kly_v3(0, 0, 0);
+            rbs[i].angular_velocity = active ? kly_physics_body_angular_velocity(b->world, h->body) : kly_v3(0, 0, 0);
+        }
         if (!active && !was_awake && !h->pull_next) continue;
         KlyVec3 *pos = (KlyVec3 *)(tr + (size_t)i * b->transform_size + b->pos_offset);
         KlyQuat *rot = (KlyQuat *)(tr + (size_t)i * b->transform_size + b->rot_offset);
@@ -296,7 +302,7 @@ KlyPhysicsEcs *kly_physics_ecs_bind(KlyEcs *ecs, const KlyPhysicsEcsDesc *desc) 
                            .ctx = b, .module = b->module, .multi_threaded = true };
     pull.query.terms[PULL_TRANSFORM] = (KlyTerm){ b->transform, KLY_ACCESS_WRITE, KLY_OPER_AND };
     pull.query.terms[PULL_HANDLE] = (KlyTerm){ KLY_ID(KlyPhysicsHandle), KLY_ACCESS_WRITE, KLY_OPER_AND };
-    pull.query.terms[PULL_BODY] = (KlyTerm){ KLY_ID(KlyRigidBody), KLY_ACCESS_READ, KLY_OPER_AND };
+    pull.query.terms[PULL_BODY] = (KlyTerm){ KLY_ID(KlyRigidBody), KLY_ACCESS_WRITE, KLY_OPER_AND };
     pull.query.terms[PULL_ZONE] = (KlyTerm){ zone, KLY_ACCESS_NONE, KLY_OPER_OPTIONAL };
     if (in_world) pull.query.terms[PULL_WORLD] = (KlyTerm){ in_world, KLY_ACCESS_NONE, KLY_OPER_AND };
     kly_system_register(ecs, &pull);
