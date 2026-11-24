@@ -114,7 +114,7 @@ struct KlyAnim {
     KlyJobSystem *jobs;
     KlyAnimLibrary *lib;
     uint32_t grain;
-    KlyQuery *q_rig, *q_player, *q_mesh, *q_named;
+    KlyQuery *q_rig, *q_player, *q_mesh, *q_named, *q_path;
     KlyMap by_entity;              /* entity -> state + 1 */
     KlyVec(RigState *) states;     /* sorted by entity */
     KlyMap mesh_by_entity;
@@ -398,6 +398,10 @@ KlyAnim *kly_anim_create(const KlyAnimDesc *desc) {
     q.terms[0] = (KlyTerm){ (KlyId)KlyName__kly_type, KLY_ACCESS_READ, KLY_OPER_AND };
     q.terms[1] = (KlyTerm){ kly_pair_wildcard(ChildOf__kly_type), KLY_ACCESS_NONE, KLY_OPER_AND };
     a->q_named = kly_query_new(a->ecs, &q);
+    memset(&q, 0, sizeof q);
+    q.terms[0] = (KlyTerm){ KLY_ID(KlyFollowPath), KLY_ACCESS_READ, KLY_OPER_AND };
+    q.terms[1] = (KlyTerm){ (KlyId)KlyTransform__kly_type, KLY_ACCESS_WRITE, KLY_OPER_AND };
+    a->q_path = kly_query_new(a->ecs, &q);
     if (!desc->no_system) {
         KlySystemDesc sd = { 0 };
         sd.name = "Anim.tick";
@@ -431,6 +435,7 @@ void kly_anim_destroy(KlyAnim *a) {
     kly_query_free(a->ecs, a->q_player);
     kly_query_free(a->ecs, a->q_mesh);
     kly_query_free(a->ecs, a->q_named);
+    kly_query_free(a->ecs, a->q_path);
     kly_free(a);
 }
 
@@ -665,11 +670,7 @@ static void apply_state(KlyAnim *a, RigState *s) {
 /* Follow-path entities (no rig needed): placed after the players so an
  * animated offset applies this tick. */
 static void follow_paths(KlyAnim *a) {
-    KlyQueryDesc q = { 0 };
-    q.terms[0] = (KlyTerm){ KLY_ID(KlyFollowPath), KLY_ACCESS_READ, KLY_OPER_AND };
-    q.terms[1] = (KlyTerm){ (KlyId)KlyTransform__kly_type, KLY_ACCESS_WRITE, KLY_OPER_AND };
-    KlyQuery *qq = kly_query_new(a->ecs, &q);
-    KlyIter it = kly_query_iter(a->ecs, qq);
+    KlyIter it = kly_query_iter(a->ecs, a->q_path);
     while (kly_query_next(&it)) {
         const KlyFollowPath *fp = kly_field(&it, KlyFollowPath, 0);
         KlyTransform *t = kly_field(&it, KlyTransform, 1);
@@ -688,7 +689,6 @@ static void follow_paths(KlyAnim *a) {
             }
         }
     }
-    kly_query_free(a->ecs, qq);
 }
 
 void kly_anim_tick(KlyAnim *a, float dt) {
