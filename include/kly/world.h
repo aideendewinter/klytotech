@@ -107,7 +107,7 @@ typedef struct KlyWorldDesc {
     KlyIVec3 cell_size;       /* metres, powers of two; 0 = default 128 x 64 x 128 */
     float overlap_m;          /* 0 = default 16 m, < 0 = none; at most half the smallest cell side */
     uint64_t seed;
-    uint32_t hlod_levels;     /* max HLOD level for streaming; 0 = default 4 */
+    uint32_t hlod_levels;     /* highest HLOD level (levels 0..n); 0 = default 4, max 16 */
 } KlyWorldDesc;
 
 /* Returns NULL (and logs) on an invalid desc or duplicate key. */
