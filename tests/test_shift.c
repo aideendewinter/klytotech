@@ -122,6 +122,34 @@ KLY_TEST(shift_curve_eval_nan_stays_in_bounds) {
     KLY_EXPECT(b.t >= 0.0f && b.t <= 1.0f);
 }
 
+/* Mutated copies of a valid effect: refused or accepted, never a crash, and
+ * whatever is accepted writes and reads back to the same text. */
+#include "fuzz_mutate.h"
+
+KLY_TEST(shift_fx_fuzz) {
+    FuzzRng r = fuzz_rng(0x6b6678ull);
+    KlyStrBuf text = { 0 }, a = { 0 }, b = { 0 };
+    for (int i = 0; i < 3000; ++i) {
+        fuzz_mutate(&r, k_fx, sizeof k_fx - 1, &text);
+        KlyShiftFx fx, again;
+        if (!kly_shift_fx_parse(kly_sb_str(&text), "fuzz", &fx, NULL)) continue;
+        kly_sb_clear(&a);
+        kly_sb_clear(&b);
+        kly_shift_fx_write(&fx, &a);
+        bool ok = kly_shift_fx_parse(kly_sb_str(&a), "again", &again, NULL);
+        if (ok) kly_shift_fx_write(&again, &b);
+        if (!ok || strcmp(kly_sb_cstr(&a), kly_sb_cstr(&b)) != 0) {
+            kly_test_fail(__FILE__, __LINE__, "round %d: accepted effect does not round-trip:\n%s", i, kly_sb_cstr(&text));
+            break;
+        }
+        KlyShiftBlend bl;
+        for (int k = 0; k <= 4; ++k) kly_shift_fx_blend(&fx, (float)k * 0.25f, &bl);
+    }
+    kly_sb_free(&text);
+    kly_sb_free(&a);
+    kly_sb_free(&b);
+}
+
 KLY_TEST(shift_curve_evaluation) {
     KlyCurve c = { .name = "x", .key_count = 4,
                    .keys = { { 0.0f, 1.0f, KLY_CURVE_LINEAR }, { 0.5f, 3.0f, KLY_CURVE_SMOOTH },
