@@ -2,7 +2,9 @@
  *
  * Walls are whole cells. Side sockets: W joins wall to wall along the wall's
  * run, S is a wall's side (facing a room or the outside), F/A/C are floor,
- * room-air and ceiling edges, O is outside air. Vertical faces are free. The
+ * room-air and ceiling edges, O is outside air. Vertical faces are free. Wall
+ * pieces also declare which neighbours they join (connects), so the Room
+ * tool's wall layout picks straight runs, corners and junctions exactly. The
  * door sits on the Opening layer and only fits an aligned wall_door. */
 #include "tiles/tiles_internal.h"
 
@@ -25,35 +27,43 @@ static const char example_text[] =
     "    tile \"wall\" mesh=\"kit/wall.glb\" weight=10 rotations=2 {\n"
     "        faces px=\"W\" nx=\"W\" pz=\"S\" nz=\"S\" top=\"v\" bottom=\"v\"\n"
     "        tags \"wall\"\n"
+    "        connects \"px\" \"nx\"\n"
     "    }\n"
     "    tile \"wall_window\" mesh=\"kit/wall_window.glb\" weight=3 rotations=2 {\n"
     "        faces px=\"W\" nx=\"W\" pz=\"S\" nz=\"S\" top=\"v\" bottom=\"v\"\n"
     "        tags \"wall\"\n"
+    "        connects \"px\" \"nx\"\n"
     "        exterior-only\n"
     "    }\n"
     "    tile \"wall_corner\" mesh=\"kit/wall_corner.glb\" weight=10 rotations=4 {\n"
     "        faces px=\"W\" nx=\"S\" pz=\"W\" nz=\"S\" top=\"v\" bottom=\"v\"\n"
     "        tags \"wall\"\n"
+    "        connects \"px\" \"pz\"\n"
     "    }\n"
     "    tile \"wall_t\" mesh=\"kit/wall_t.glb\" weight=10 rotations=4 {\n"
     "        faces px=\"W\" nx=\"W\" pz=\"W\" nz=\"S\" top=\"v\" bottom=\"v\"\n"
     "        tags \"wall\"\n"
+    "        connects \"px\" \"nx\" \"pz\"\n"
     "    }\n"
     "    tile \"wall_x\" mesh=\"kit/wall_x.glb\" weight=10 {\n"
     "        faces sides=\"W\" top=\"v\" bottom=\"v\"\n"
     "        tags \"wall\"\n"
+    "        connects \"px\" \"nx\" \"pz\" \"nz\"\n"
     "    }\n"
     "    tile \"wall_end\" mesh=\"kit/wall_end.glb\" weight=10 rotations=4 {\n"
     "        faces px=\"W\" nx=\"S\" pz=\"S\" nz=\"S\" top=\"v\" bottom=\"v\"\n"
     "        tags \"wall\"\n"
+    "        connects \"px\"\n"
     "    }\n"
     "    tile \"pillar\" mesh=\"kit/pillar.glb\" weight=10 {\n"
     "        faces sides=\"S\" top=\"v\" bottom=\"v\"\n"
     "        tags \"wall\"\n"
+    "        connects\n"
     "    }\n"
     "    tile \"wall_door\" mesh=\"kit/wall_door.glb\" weight=10 rotations=2 {\n"
     "        faces px=\"W\" nx=\"W\" pz=\"S\" nz=\"S\" top=\"v\" bottom=\"v\"\n"
     "        tags \"doorway\"\n"
+    "        connects \"px\" \"nx\"\n"
     "    }\n"
     "    tile \"floor\" mesh=\"kit/floor.glb\" weight=10 {\n"
     "        faces sides=\"F\" top=\"v\" bottom=\"v\"\n"

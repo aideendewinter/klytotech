@@ -8,5 +8,7 @@ pub const files = [_][]const u8{
     "engine/tiles/example.c",
     "engine/tiles/seam.c",
     "engine/tiles/bench.c",
+    "engine/tiles/build.c",
+    "engine/tiles/zonegen.c",
 };
-pub const tests = [_][]const u8{ "tiles", "wfc" };
+pub const tests = [_][]const u8{ "tiles", "wfc", "tiles_build" };
