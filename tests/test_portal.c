@@ -231,6 +231,16 @@ KLY_TEST(portal_link_edges_and_mirrors) {
     const KlyPortalInfo *ia = kly_portal_find(s.sys, 0xa000);
     KLY_REQUIRE(ia && ia->active);
     KLY_EXPECT(ia->world == s.main && ia->zone.key == s.hall);
+    /* The render snapshot: both ends, sorted by GUID, with their links. */
+    uint32_t ns;
+    const KlyPortalSurface *ps = kly_portal_surfaces(s.sys, &ns);
+    KLY_REQUIRE(ns == 2);
+    KLY_EXPECT_EQ_U64(ps[0].guid, 0xa000);
+    KLY_EXPECT_EQ_U64(ps[1].partner, 0xa000);
+    KLY_EXPECT(ps[1].world == s.out && kly_iv3_eq(ps[1].anchor, kly_iv3(3, 0, -2)));
+    KLY_EXPECT(kly_iv3_eq(ps[0].cell_size, kly_world_cell_size(s.main)));
+    KLY_EXPECT(kly_mat4_near(kly_portal_xf_matrix(ps[0].link), kly_portal_xf_matrix(ia->link), 0));
+    KLY_EXPECT(v3_near(kly_portal_rebase(ps[0].cell_size, kly_iv3(1, 0, -1), kly_iv3(0, 0, 0)), kly_v3(128, 0, -128), 0));
     /* Each portal links at most once; a portal never links to itself. */
     KlyEntity c = portal(&s, 0xc000, s.far_room, xf_at(kly_v3(5, 1, 5), kly_quat_identity()));
     KLY_EXPECT(!kly_portal_link(s.sys, a, c, 0));

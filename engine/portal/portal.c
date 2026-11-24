@@ -445,6 +445,7 @@ void kly_portal_system_destroy(KlyPortalSystem *sys) {
     kly_vec_free(&sys->crossings);
     kly_vec_free(&sys->carried);
     kly_vec_free(&sys->promoted);
+    kly_vec_free(&sys->surfaces);
     kly_vec_free(&sys->zone_cache);
     kly_map_free(&sys->zone_slot);
     kly_free(sys);
@@ -567,10 +568,22 @@ void kly_portal_sync(KlyPortalSystem *sys) {
         r->info.active = true;
         r->info.link = kly_portal_link_xf(r->info.frame.pose, o->info.frame.pose);
     }
+    kly_vec_clear(&sys->surfaces);
+    kly_vec_foreach(PortalRec, r, &sys->recs) {
+        if (!r->info.active) continue;
+        kly_vec_push(&sys->surfaces, (KlyPortalSurface){ r->info.guid, r->info.partner, r->info.world, r->info.zone.anchor,
+                                                         kly_world_cell_size(r->info.world), r->info.frame, r->info.link,
+                                                         r->info.flags, r->info.quality });
+    }
     if (sys->links_dirty) portal_links_write(sys);
 }
 
 /* ---- queries -------------------------------------------------------------------------------- */
+
+const KlyPortalSurface *kly_portal_surfaces(const KlyPortalSystem *sys, uint32_t *count) {
+    *count = sys->surfaces.len;
+    return sys->surfaces.data;
+}
 
 uint32_t kly_portal_count(const KlyPortalSystem *sys) { return sys->recs.len; }
 const KlyPortalInfo *kly_portal_at(const KlyPortalSystem *sys, uint32_t i) {

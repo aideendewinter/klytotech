@@ -4,8 +4,9 @@
  * importer stores the face's plane, outward normal and an oriented
  * rectangle; see KlyCookedPortal in assets.h). Linking two portals shows
  * each one's view through the other and lets entities pass through, across
- * zones and worlds alike. Rendering lives in portal_render.h, so this header
- * stays free of GPU types. Key rules:
+ * zones and worlds alike. Rendering lives in portal_render.h and only sees
+ * the KlyPortalSurface snapshot (portal_types.h), so this header stays free
+ * of GPU types. Key rules:
  *
  * - Frames. A portal frame is a rigid transform in its zone's local space
  *   whose local -Z is the outward normal (the "front") and +Y the
@@ -47,29 +48,16 @@
 #ifndef KLY_PORTAL_H
 #define KLY_PORTAL_H
 
-#include "assets.h"
 #include "ecs.h"
 #include "math.h"
 #include "physics.h"
+#include "portal_types.h"
 #include "stream.h"
 #include "world.h"
 
 KLY_EXTERN_C_BEGIN
 
 /* ---- components ------------------------------------------------------------ */
-
-typedef enum KlyPortalQuality {
-    KLY_PORTAL_QUALITY_DEFAULT, /* follow render.portal.quality */
-    KLY_PORTAL_QUALITY_FULL,    /* always full (a story moment) */
-    KLY_PORTAL_QUALITY_REDUCED, /* always reduced */
-} KlyPortalQuality;
-
-/* KlyPortal.link_flags */
-enum {
-    KLY_PORTAL_LINKED = 1u << 0,
-    KLY_PORTAL_ONE_WAY = 1u << 1, /* link flag and portal flag: the link is one-way */
-    KLY_PORTAL_SOURCE = 1u << 2,  /* this portal is the source of its link (always set for two-way) */
-};
 
 /* The portal surface. `guid` is the stable portal GUID used by links (0 =
  * use the entity's GUID). The face rectangle (portal-local, i.e. mesh space
@@ -128,42 +116,19 @@ typedef struct KlyPortalFace {
     KlyVec2 half_extents;
 } KlyPortalFace;
 
-KlyPortalFace kly_portal_face_from_cooked(const KlyCookedPortal *p);
+/* From the importer's record (assets.h; not included here because its
+ * material flags clash with render.h's in files that need both). */
+struct KlyCookedPortal;
+KlyPortalFace kly_portal_face_from_cooked(const struct KlyCookedPortal *p);
 /* Stores the face cache directly (procedural portals, tests). */
 void kly_portal_set_face(KlyEcs *ecs, KlyEntity e, const KlyPortalFace *face);
 /* Resolver for KlyPortalSystemDesc.resolve_face that maps the model's
  * cooked file from an asset database (user = KlyAssetDb *). */
 bool kly_portal_resolve_face_assets(void *user, KlyAssetRef mesh, uint32_t face, KlyPortalFace *out);
 
-/* Rigid transform p' = rot * p + pos. */
-typedef struct KlyPortalXf {
-    KlyQuat rot;
-    KlyVec3 pos;
-} KlyPortalXf;
-
-static inline KlyPortalXf kly_portal_xf_identity(void) { return (KlyPortalXf){ kly_quat_identity(), { 0, 0, 0 } }; }
-static inline KlyVec3 kly_portal_xf_point(KlyPortalXf x, KlyVec3 p) {
-    return kly_v3_add(kly_quat_rotate(x.rot, p), x.pos);
-}
-static inline KlyVec3 kly_portal_xf_dir(KlyPortalXf x, KlyVec3 d) { return kly_quat_rotate(x.rot, d); }
-/* a after b: (a * b)(p) = a(b(p)). */
-KlyPortalXf kly_portal_xf_mul(KlyPortalXf a, KlyPortalXf b);
-KlyPortalXf kly_portal_xf_inverse(KlyPortalXf x);
-KlyMat4 kly_portal_xf_matrix(KlyPortalXf x);
-
-/* A portal frame: rigid pose (local -Z = outward normal, +Y = up) and the
- * rectangle's half extents, in its zone's local space. */
-typedef struct KlyPortalFrame {
-    KlyPortalXf pose;
-    KlyVec2 half_extents;
-} KlyPortalFrame;
-
 /* Frame of a face on an entity with the given zone-local transform (scale
  * is folded into the extents; the pose stays rigid). */
 KlyPortalFrame kly_portal_frame_from(KlyTransform entity, const KlyPortalFace *face);
-/* Source frame to destination frame turned 180 degrees about +Y. */
-KlyPortalXf kly_portal_link_xf(KlyPortalXf src, KlyPortalXf dst);
-
 /* Swept centre test of the segment p0 -> p1, both in the portal zone's local
  * space, against the portal at the start (f0) and end (f1) of the step.
  * True when the point goes from in front of the plane (or on it) to
@@ -283,6 +248,10 @@ typedef struct KlyPortalInfo {
     bool active;                      /* both ends loaded with a face: renders */
     KlyPortalXf link;                 /* this zone -> partner's zone (valid when active) */
 } KlyPortalInfo;
+
+/* Active portals (both ends loaded with a face) as the renderer needs them,
+ * sorted by GUID; rebuilt by every sync. Pass to kly_portal_render. */
+const KlyPortalSurface *kly_portal_surfaces(const KlyPortalSystem *sys, uint32_t *count);
 
 /* Loaded portals that are part of a link, sorted by GUID. */
 uint32_t kly_portal_count(const KlyPortalSystem *sys);

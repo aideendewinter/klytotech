@@ -2,6 +2,7 @@
 #ifndef KLY_PORTAL_INTERNAL_H
 #define KLY_PORTAL_INTERNAL_H
 
+#include "kly/assets.h"
 #include "kly/log.h"
 #include "kly/mem.h"
 #include "kly/portal.h"
@@ -20,6 +21,7 @@ typedef KlyVec(PortalRec) PortalRecVec;
 typedef KlyVec(KlyPortalLink) PortalLinkVec;
 typedef KlyVec(KlyPortalCrossing) CrossingVec;
 typedef KlyVec(KlyZoneKey) ZoneKeyVec;
+typedef KlyVec(KlyPortalSurface) SurfaceVec;
 
 /* A crossing found during the sweep, applied after iteration. */
 typedef struct Candidate {
@@ -59,6 +61,7 @@ struct KlyPortalSystem {
     CrossingVec crossings;
     CarriedVec carried;
     ZoneKeyVec promoted;
+    SurfaceVec surfaces;      /* active portals for rendering, by GUID */
     ZoneCacheVec zone_cache;
     KlyMap zone_slot;         /* zone entity index -> zone_cache slot */
     bool links_dirty;         /* link extras need rewriting */
