@@ -638,8 +638,8 @@ static void apply_state(KlyAnim *a, RigState *s) {
         case KLY_SLOT_FLIPBOOK: {
             KlyFlipbook *fb = kly_ensure(a->ecs, st->entity, KlyFlipbook);
             if (!fb) break;
-            int64_t f = (int64_t)floorf(v[0] + 0.5f);
-            fb->frame = f < 0 ? 0 : (uint32_t)f;
+            float fv = v[0] + 0.5f;
+            fb->frame = !(fv >= 1.0f) ? 0u : fv >= 4.0e9f ? UINT32_MAX : (uint32_t)fv;
             if (s->clip && s->clip->flipbook.len) {
                 const KlyFlipbookFrame *fr = &s->clip->flipbook.data[KLY_MIN(fb->frame, s->clip->flipbook.len - 1)];
                 fb->model = fr->model, fb->mesh = fr->mesh, fb->material = fr->material, fb->image = fr->image;

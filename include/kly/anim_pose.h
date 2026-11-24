@@ -132,7 +132,8 @@ void kly_pose_init(KlyPose *p, const KlyRig *rig);
 void kly_pose_free(KlyPose *p);
 /* Grows to the rig's current sizes (new slots at rest); keeps values. */
 void kly_pose_resize(KlyPose *p, const KlyRig *rig);
-/* Rest pose, morphs at their default weights, props at rest, nothing written. */
+/* Rest pose, morphs 0 (palettes use a mesh's default weight for morphs no
+ * channel wrote), props at rest, nothing written. */
 void kly_pose_reset(KlyPose *p, const KlyRig *rig);
 void kly_pose_copy(KlyPose *dst, const KlyPose *src); /* same sizes */
 uint64_t kly_pose_hash(const KlyPose *p, uint64_t seed);

@@ -11,7 +11,7 @@ apps            klyto-player · klyto-editor · example generators
 runtime         the fixed-tick loop that drives every system below
 editor          ImGui panels, undo, play-mode host, extensions (never in games)
 -------------------------------------------------------------------------
-gameplay        world · stream · tiles · terrain · save · agents · portal · shift
+gameplay        world · stream · tiles · terrain · save · agents · portal · shift · anim
                 physics · settings · ui (kgui) · text · graph · module
 presentation    rhi (Vulkan) · render · audio
 input/assets    platform (SDL3, input actions) · assets (import, cook)

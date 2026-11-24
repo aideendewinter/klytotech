@@ -1226,6 +1226,9 @@ static bool mod_in_range(const KlyFCurveMod *m, float t) {
     return !(m->flags & KLY_FMOD_RANGE) || (m->range_start <= t && m->range_end >= t);
 }
 
+/* (int)x % 2 without the overflow of a huge x */
+static bool odd(float x) { return fmod(trunc((double)x), 2.0) != 0.0; }
+
 static float cycles_time(const KlyFCurve *c, const KlyFCurveMod *m, float evaltime, bool first, float *cycyofs) {
     *cycyofs = 0.0f;
     if (!first || c->key_count == 0) return evaltime; /* Blender: only first in the stack */
@@ -1252,8 +1255,8 @@ static float cycles_time(const KlyFCurve *c, const KlyFCurveMod *m, float evalti
     }
     if (cyct == 0.0f) {
         evaltime = side == 1 ? lastkey[0] : prevkey[0];
-        if (mode == KLY_CYCLES_REPEAT_MIRROR && ((int)cycle % 2)) evaltime = side == 1 ? prevkey[0] : lastkey[0];
-    } else if (mode == KLY_CYCLES_REPEAT_MIRROR && ((int)(cycle + 1) % 2)) {
+        if (mode == KLY_CYCLES_REPEAT_MIRROR && odd(cycle)) evaltime = side == 1 ? prevkey[0] : lastkey[0];
+    } else if (mode == KLY_CYCLES_REPEAT_MIRROR && odd(cycle + 1)) {
         evaltime = side < 0 ? prevkey[0] - cyct : lastkey[0] - cyct;
     } else {
         evaltime = prevkey[0] + cyct;
@@ -1267,8 +1270,8 @@ static float stepped_time(const KlyFCurveMod *m, float evaltime) {
     if ((m->flags & KLY_FMOD_STEP_NO_BEFORE) && evaltime < m->stepped.start) return evaltime;
     if ((m->flags & KLY_FMOD_STEP_NO_AFTER) && evaltime > m->stepped.end) return evaltime;
     if (m->stepped.step == 0.0f) return evaltime;
-    int snapblock = (int)((evaltime - m->stepped.offset) / m->stepped.step);
-    return ((float)snapblock * m->stepped.step) + m->stepped.offset;
+    double snapblock = trunc(((double)evaltime - m->stepped.offset) / m->stepped.step); /* Blender: (int) */
+    return (float)(snapblock * m->stepped.step) + m->stepped.offset;
 }
 
 static float limits_time(const KlyFCurveMod *m, float evaltime) {
@@ -1309,6 +1312,10 @@ static float fade(float t) { return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f)
 static float lerpf(float a, float b, float t) { return a + (b - a) * t; }
 
 static float gradient_noise(float x, float y, float z) {
+    /* keep lattice coordinates in int range (the noise repeats far out) */
+    if (!(fabsf(x) < 1048576.0f)) x = isfinite(x) ? fmodf(x, 1048576.0f) : 0.0f;
+    if (!(fabsf(y) < 1048576.0f)) y = isfinite(y) ? fmodf(y, 1048576.0f) : 0.0f;
+    if (!(fabsf(z) < 1048576.0f)) z = isfinite(z) ? fmodf(z, 1048576.0f) : 0.0f;
     float fx = floorf(x), fy = floorf(y), fz = floorf(z);
     int32_t ix = (int32_t)fx, iy = (int32_t)fy, iz = (int32_t)fz;
     x -= fx, y -= fy, z -= fz;

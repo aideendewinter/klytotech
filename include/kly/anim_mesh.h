@@ -173,7 +173,7 @@ typedef struct KlyAnimMesh KlyAnimMesh;
 
 /* NULL (logged) for invalid input: indices out of range, joints out of
  * range, more than KLY_ANIM_MAX_* joints or morphs, duplicate morph names,
- * a relative_to cycle. */
+ * a target relative to itself. */
 KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc);
 void kly_anim_mesh_destroy(KlyAnimMesh *m);
 uint64_t kly_anim_mesh_id(uint64_t model_guid, uint32_t mesh_index);
