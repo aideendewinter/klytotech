@@ -961,6 +961,8 @@ void kly_ecs_destroy(KlyEcs *ecs) {
         kly_free(b);
     }
     kly_vec_free(&ecs->buf_pool);
+    kly_vec_free_raw(&ecs->run_scratch);
+    kly_vec_free_raw(&ecs->chunk_scratch);
     kly_map_free(&ecs->table_by_hash);
     kly_map_free(&ecs->guid_index);
     kly_vec_free(&ecs->records);
