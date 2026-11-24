@@ -1,0 +1,4 @@
+project "Jac's First Session" version="0.1.0"
+world "Main"
+world "Outdoors"
+start "w:Main/x+0000.y+0000.z+0000"

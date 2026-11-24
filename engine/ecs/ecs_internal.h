@@ -124,6 +124,9 @@ struct KlyEcs {
     bool flushing;
     KlyMap guid_index;      /* guid -> entity */
     uint64_t guid_seed, guid_counter;
+    /* Scheduler scratch, kept so running phases doesn't allocate. */
+    KlyVecRaw run_scratch;   /* RunCtx per system of a phase */
+    KlyVecRaw chunk_scratch; /* ChunkRef of a multi-threaded system */
 };
 
 /* storage (ecs.c) */

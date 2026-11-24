@@ -97,22 +97,25 @@ static void fold_candidates(CandVec *c, KlyZoneEdgeVec *out) {
 
 static void zone_edges(KlyWorld *w, Zone *z, KlyZoneEdgeVec *out) {
     const KlyProject *p = w->project;
-    CandVec c = { 0 };
     const KeyVec *adj = world_zone_adjacency(w, z);
-    for (uint32_t i = 0; i < adj->len; ++i) kly_vec_push(&c, (Cand){ adj->data[i], w, CAND_SPATIAL, KLY_EDGE_FULL });
+    /* Streaming asks every tick: candidates live on the stack when they fit. */
+    Cand local[64];
+    uint32_t need = adj->len + z->edges.len + z->portal_edges.len;
+    CandVec c = { need <= 64 ? local : KLY_NEW_ARRAY(Cand, need), 0, need };
+    for (uint32_t i = 0; i < adj->len; ++i) c.data[c.len++] = (Cand){ adj->data[i], w, CAND_SPATIAL, KLY_EDGE_FULL };
     kly_vec_foreach(AuthoredEdge, e, &z->edges) {
         KlyWorld *tw;
         Zone *t = project_zone(p, e->to, &tw);
-        if (t && t != z) kly_vec_push(&c, (Cand){ t->key, tw, CAND_AUTHORED, e->level });
+        if (t && t != z) c.data[c.len++] = (Cand){ t->key, tw, CAND_AUTHORED, e->level };
     }
     kly_vec_foreach(PortalEdge, e, &z->portal_edges) {
         KlyWorld *tw;
         Zone *t = project_zone(p, e->to, &tw);
         uint8_t level = e->refs[KLY_EDGE_FULL] ? KLY_EDGE_FULL : e->refs[KLY_EDGE_LOD] ? KLY_EDGE_LOD : KLY_EDGE_NONE;
-        if (t && t != z) kly_vec_push(&c, (Cand){ t->key, tw, CAND_PORTAL, level });
+        if (t && t != z) c.data[c.len++] = (Cand){ t->key, tw, CAND_PORTAL, level };
     }
     fold_candidates(&c, out);
-    kly_vec_free(&c);
+    if (c.data != local) kly_free(c.data);
 }
 
 bool kly_project_zone_edges(KlyProject *p, KlyZoneKey from, KlyZoneEdgeVec *out) {
@@ -132,11 +135,12 @@ void kly_zone_ref_edges(KlyZoneRef from, KlyZoneEdgeVec *out) {
         zone_edges(from.world, z, out);
         return;
     }
-    KeyVec adj = { 0 };
+    /* An empty cell has at most 26 neighbours. */
+    KlyZoneKey keys[26];
+    KeyVec adj = { keys, 0, 26 };
     spatial_neighbours(from.world, &from.anchor, 1, NULL, &adj);
     for (uint32_t i = 0; i < adj.len; ++i)
         kly_vec_push(out, (KlyZoneEdge){ adj.data[i], from.world, KLY_EDGE_FULL, KLY_EDGE_SPATIAL });
-    kly_vec_free(&adj);
 }
 
 KlyEdgeLevel kly_project_edge_level(KlyProject *p, KlyZoneKey from, KlyZoneKey to) {

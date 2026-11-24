@@ -128,6 +128,23 @@ void kly_stream_destroy(KlyStreamer *s) {
     kly_vec_free(&s->portal_zones);
     kly_vec_free(&s->done);
     kly_vec_free(&s->edges);
+    StreamScratch *sc = &s->scratch;
+    kly_vec_free(&sc->zones);
+    kly_vec_free(&sc->nodes);
+    kly_vec_free(&sc->ranked);
+    kly_vec_free(&sc->full);
+    kly_vec_free(&sc->prefetch);
+    kly_map_free(&sc->hops);
+    kly_map_free(&sc->cut_nodes);
+    kly_map_free(&sc->cut_full);
+    kly_map_free(&sc->unready);
+    kly_map_free(&sc->unready_below);
+    kly_vec_free(&sc->cut_keys);
+    kly_vec_free(&sc->cut_out);
+    kly_vec_free(&sc->cut_stack);
+    kly_vec_free(&sc->cut_pairs);
+    kly_vec_free(&sc->wants);
+    kly_vec_free(&sc->done);
     kly_mutex_destroy(&s->lock);
     kly_free(s);
 }

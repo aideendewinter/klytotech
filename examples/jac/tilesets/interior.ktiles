@@ -1,0 +1,79 @@
+tileset "interior" version=1 {
+    grid 2.0 4.0 2.0
+    tags "wall" "doorway" "floor" "ceiling" "air" "outside"
+    socket "W"
+    socket "S"
+    socket "F"
+    socket "A"
+    socket "C"
+    socket "O"
+    socket "open" any=#true
+    socket "v" vertical=#true
+    compat "S" "F"
+    compat "S" "A"
+    compat "S" "C"
+    compat "S" "O"
+    tile "wall" layer="structure" mesh="kit/wall.gltf" weight=10 rotations=2 {
+        faces px="W" nx="W" py="v" ny="v" pz="S" nz="S"
+        tags "wall"
+        connects "px" "nx"
+    }
+    tile "wall_window" layer="structure" mesh="kit/wall_window.gltf" weight=3 rotations=2 {
+        faces px="W" nx="W" py="v" ny="v" pz="S" nz="S"
+        tags "wall"
+        connects "px" "nx"
+        exterior-only
+    }
+    tile "wall_corner" layer="structure" mesh="kit/wall_corner.gltf" weight=10 rotations=4 {
+        faces px="W" nx="S" py="v" ny="v" pz="W" nz="S"
+        tags "wall"
+        connects "px" "pz"
+    }
+    tile "wall_t" layer="structure" mesh="kit/wall_t.gltf" weight=10 rotations=4 {
+        faces px="W" nx="W" py="v" ny="v" pz="W" nz="S"
+        tags "wall"
+        connects "px" "nx" "pz"
+    }
+    tile "wall_x" layer="structure" mesh="kit/wall_x.gltf" weight=10 {
+        faces px="W" nx="W" py="v" ny="v" pz="W" nz="W"
+        tags "wall"
+        connects "px" "nz" "nx" "pz"
+    }
+    tile "wall_end" layer="structure" mesh="kit/wall_end.gltf" weight=10 rotations=4 {
+        faces px="W" nx="S" py="v" ny="v" pz="S" nz="S"
+        tags "wall"
+        connects "px"
+    }
+    tile "pillar" layer="structure" mesh="kit/pillar.gltf" weight=10 {
+        faces px="S" nx="S" py="v" ny="v" pz="S" nz="S"
+        tags "wall"
+        connects
+    }
+    tile "wall_door" layer="structure" mesh="kit/wall_door.gltf" weight=10 rotations=2 {
+        faces px="W" nx="W" py="v" ny="v" pz="S" nz="S"
+        tags "doorway"
+        connects "px" "nx"
+    }
+    tile "floor" layer="structure" mesh="kit/floor.gltf" weight=10 {
+        faces px="F" nx="F" py="v" ny="v" pz="F" nz="F"
+        tags "floor"
+    }
+    tile "ceiling" layer="structure" mesh="kit/ceiling.gltf" weight=10 {
+        faces px="C" nx="C" py="v" ny="v" pz="C" nz="C"
+        tags "ceiling"
+    }
+    tile "air" layer="structure" weight=10 {
+        faces px="A" nx="A" py="v" ny="v" pz="A" nz="A"
+        tags "air"
+        empty
+    }
+    tile "outside" layer="structure" weight=10 {
+        faces px="O" nx="O" py="v" ny="v" pz="O" nz="O"
+        tags "outside"
+        empty
+    }
+    tile "door" layer="opening" mesh="kit/door.gltf" weight=10 rotations=2 {
+        faces px="open" nx="open" py="v" ny="v" pz="open" nz="open"
+        on "structure" "wall_door" align=#true
+    }
+}

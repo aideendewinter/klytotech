@@ -157,11 +157,6 @@ static void graph_distances(KlyStreamer *s, KlyMap *dist) {
     kly_vec_free(&queue);
 }
 
-typedef struct Ranked {
-    ZoneRec *z;
-    uint64_t hops;
-} Ranked;
-typedef KlyVec(Ranked) RankedVec;
 
 static int ranked_cmp(const void *a, const void *b) {
     const Ranked *x = a, *y = b;
@@ -194,14 +189,17 @@ static void enforce(KlyStreamer *s, RankedVec *group, size_t budget, KlyMap *hop
 }
 
 void stream_apply_budgets(KlyStreamer *s) {
-    RankedVec full = { 0 }, prefetch = { 0 };
+    RankedVec full = s->scratch.full, prefetch = s->scratch.prefetch;
+    kly_vec_clear(&full);
+    kly_vec_clear(&prefetch);
     kly_vec_foreach(ZoneRec *, zp, &s->wants) {
         ZoneRec *z = *zp;
         if (z->content != 1) continue;
         if (z->desired >= KLY_TIER_FULL) kly_vec_push(&full, (Ranked){ z, 0 });
         else if (z->want_file) kly_vec_push(&prefetch, (Ranked){ z, 0 });
     }
-    KlyMap hops = { 0 };
+    KlyMap hops = s->scratch.hops;
+    kly_map_clear(&hops);
     bool have = false;
     enforce(s, &full, s->desc.budget_full, &hops, &have);
     /* A zone denied Full falls back to LOD. */
@@ -215,7 +213,7 @@ void stream_apply_budgets(KlyStreamer *s) {
         r->z->want_file = false;
         if (r->z->desired == KLY_TIER_PREFETCH) r->z->desired = KLY_TIER_UNLOADED;
     }
-    kly_map_free(&hops);
-    kly_vec_free(&full);
-    kly_vec_free(&prefetch);
+    s->scratch.hops = hops;
+    s->scratch.full = full;
+    s->scratch.prefetch = prefetch;
 }

@@ -1,0 +1,16 @@
+tileset "terrain" version=1 {
+    grid 4.0 4.0 4.0
+    socket "g"
+    socket "w"
+    socket "v" vertical=#true
+    compat "g" "w"
+    tile "grass" layer="structure" mesh="kit/grass.gltf" weight=20 {
+        faces px="g" nx="g" py="v" ny="v" pz="g" nz="g"
+    }
+    tile "flowers" layer="structure" mesh="kit/flowers.gltf" weight=5 {
+        faces px="g" nx="g" py="v" ny="v" pz="g" nz="g"
+    }
+    tile "pond" layer="structure" mesh="kit/pond.gltf" weight=3 {
+        faces px="w" nx="w" py="v" ny="v" pz="w" nz="w"
+    }
+}

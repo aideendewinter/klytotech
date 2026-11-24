@@ -410,7 +410,10 @@ KLY_EXTERN_C_END
 #include "ecs.h"
 KLY_EXTERN_C_BEGIN
 
-/* Authored rigid body. motion is a KlyMotionType, layer a KlyPhysicsLayer. */
+/* Authored rigid body. motion is a KlyMotionType, layer a KlyPhysicsLayer.
+ * The velocities are the initial ones; for dynamic bodies the binding keeps
+ * them and `asleep` up to date, so a saved body resumes where it was (an
+ * asleep body is recreated asleep). */
 #define KLY_RIGID_BODY_FIELDS(F)                                    \
     F(uint32_t, motion, KLY_NONE)                                   \
     F(uint32_t, layer, KLY_NONE)                                    \
@@ -424,7 +427,8 @@ KLY_EXTERN_C_BEGIN
     F(KlyVec3, angular_velocity, KLY_UNITS("rad/s"))                \
     F(bool, sensor, KLY_NONE)                                       \
     F(bool, allow_sleeping, KLY_NONE)                               \
-    F(bool, continuous, KLY_NONE)
+    F(bool, continuous, KLY_NONE)                                   \
+    F(bool, asleep, KLY_NONE)
 KLY_COMPONENT(KlyRigidBody, KLY_RIGID_BODY_FIELDS)
 
 /* Authored collider. type is a KlyShapeType. Primitive shapes use the size

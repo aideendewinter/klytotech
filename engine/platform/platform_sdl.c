@@ -435,6 +435,37 @@ void kly_window_vulkan_destroy_surface(KlyWindow *w, void *vk_instance, uint64_t
                               (const struct VkAllocationCallbacks *)vk_allocator);
 }
 
+bool kly_window_native(KlyWindow *w, KlyWindowNative *out) {
+    memset(out, 0, sizeof *out);
+    SDL_PropertiesID props = SDL_GetWindowProperties(w->sdl);
+    if (!props) return false;
+#if defined(_WIN32)
+    out->system = 1;
+    out->display = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER, NULL);
+    out->window = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+    return out->window != NULL;
+#elif defined(__APPLE__)
+    SDL_MetalView view = SDL_Metal_CreateView(w->sdl);
+    out->system = 5;
+    out->window = view ? SDL_Metal_GetLayer(view) : NULL;
+    return out->window != NULL;
+#else
+    out->display = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL);
+    if (out->display) {
+        out->system = 4;
+        out->window = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL);
+        return out->window != NULL;
+    }
+    out->display = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
+    if (out->display) {
+        out->system = 2;
+        out->window_id = (uint64_t)SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+        return out->window_id != 0;
+    }
+    return false;
+#endif
+}
+
 /* ---- audio device ---- */
 
 static void SDLCALL audio_callback(void *user, SDL_AudioStream *stream, int additional, int total) {

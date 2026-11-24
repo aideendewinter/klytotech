@@ -25,6 +25,7 @@
 #include "kly/render_view.h"
 #include "kly/rhi.h"
 #include "kly/rng.h"
+#include "kly/runtime.h"
 #include "kly/save.h"
 #include "kly/serial.h"
 #include "kly/settings.h"

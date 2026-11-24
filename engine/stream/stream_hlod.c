@@ -80,11 +80,6 @@ bool stream_node_ready(const KlyStreamer *s, const NodeRec *n) {
 
 /* ---- selection ---- */
 
-typedef struct Pair {
-    uint64_t parent, child;
-} Pair;
-typedef KlyVec(Pair) PairVec;
-typedef KlyVec(KlyHlodKey) KeyVec;
 
 static int pair_cmp(const void *a, const void *b) {
     const Pair *x = a, *y = b;
@@ -166,7 +161,8 @@ static void cut_build(Cut *c) {
 /* Top-down: keep a node if its error is small enough and it holds no Full
  * zone, else refine into its children. */
 static void cut_walk(Cut *c) {
-    KeyVec stack = { 0 };
+    KeyVec stack = c->s->scratch.cut_stack;
+    kly_vec_clear(&stack);
     kly_vec_foreach(KlyHlodKey, k, &c->keys) if (k->level == kly_world_hlod_levels(k->world)) kly_vec_push(&stack, *k);
     if (stack.len > 1) qsort(stack.data, stack.len, sizeof(KlyHlodKey), key_cmp);
     while (stack.len) {
@@ -188,22 +184,19 @@ static void cut_walk(Cut *c) {
             if (kly_map_get(&c->nodes, c->pairs.data[i].child, &idx)) kly_vec_push(&stack, c->keys.data[idx]);
         }
     }
-    kly_vec_free(&stack);
+    c->s->scratch.cut_stack = stack;
 }
 
-typedef struct NodeRank {
-    NodeRec *n;
-} NodeRank;
-
 static int rank_cmp(const void *a, const void *b) {
-    const NodeRec *x = ((const NodeRank *)a)->n, *y = ((const NodeRank *)b)->n;
+    const NodeRec *x = *(NodeRec *const *)a, *y = *(NodeRec *const *)b;
     if (x->dist != y->dist) return x->dist < y->dist ? -1 : 1;
     return x->id < y->id ? -1 : x->id > y->id;
 }
 
 /* Marks the cut as wanted, dropping the furthest nodes past the budget. */
 static void cut_commit(KlyStreamer *s, KeyVec *cut) {
-    KlyVec(NodeRank) ranked = { 0 };
+    NodeRecVec ranked = s->scratch.ranked;
+    kly_vec_clear(&ranked);
     size_t total = 0;
     kly_vec_foreach(KlyHlodKey, k, cut) {
         NodeRec *n = stream_node_ensure(s, *k);
@@ -211,21 +204,22 @@ static void cut_commit(KlyStreamer *s, KeyVec *cut) {
         n->selected = true;
         n->dist = node_view_distance(s, *k);
         total += n->state == NODE_RESIDENT ? n->size : n->known_size;
-        kly_vec_push(&ranked, (NodeRank){ n });
+        kly_vec_push(&ranked, n);
     }
-    if (ranked.len > 1) qsort(ranked.data, ranked.len, sizeof(NodeRank), rank_cmp);
+    if (ranked.len > 1) qsort(ranked.data, ranked.len, sizeof(NodeRec *), rank_cmp);
     size_t used = 0, budget = s->desc.budget_lod;
-    kly_vec_foreach(NodeRank, r, &ranked) {
-        size_t sz = r->n->state == NODE_RESIDENT ? r->n->size : r->n->known_size;
+    kly_vec_foreach(NodeRec *, r, &ranked) {
+        NodeRec *n = *r;
+        size_t sz = n->state == NODE_RESIDENT ? n->size : n->known_size;
         if (budget && total > budget && used + sz > budget) {
-            r->n->selected = false;
+            n->selected = false;
             continue;
         }
         used += sz;
-        r->n->want_tick = s->tick;
-        kly_vec_push(&s->selected, r->n->key);
+        n->want_tick = s->tick;
+        kly_vec_push(&s->selected, n->key);
     }
-    kly_vec_free(&ranked);
+    s->scratch.ranked = ranked;
     stream_sort_selected(s);
 }
 
@@ -236,13 +230,20 @@ void stream_sort_selected(KlyStreamer *s) {
 void stream_select_hlod(KlyStreamer *s) {
     kly_vec_clear(&s->selected);
     kly_vec_foreach(NodeRec *, n, &s->nodes) (*n)->selected = false;
-    Cut c = { .s = s };
+    StreamScratch *sc = &s->scratch;
+    Cut c = { .s = s, .nodes = sc->cut_nodes, .keys = sc->cut_keys, .pairs = sc->cut_pairs,
+              .holds_full = sc->cut_full, .out = sc->cut_out };
+    kly_map_clear(&c.nodes);
+    kly_map_clear(&c.holds_full);
+    kly_vec_clear(&c.keys);
+    kly_vec_clear(&c.pairs);
+    kly_vec_clear(&c.out);
     cut_build(&c);
     cut_walk(&c);
     cut_commit(s, &c.out);
-    kly_map_free(&c.nodes);
-    kly_map_free(&c.holds_full);
-    kly_vec_free(&c.keys);
-    kly_vec_free(&c.pairs);
-    kly_vec_free(&c.out);
+    sc->cut_nodes = c.nodes;
+    sc->cut_full = c.holds_full;
+    sc->cut_keys = c.keys;
+    sc->cut_pairs = c.pairs;
+    sc->cut_out = c.out;
 }

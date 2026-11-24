@@ -131,6 +131,38 @@ typedef struct StaleNode {
     uint64_t id;
 } StaleNode;
 
+/* Per-tick working sets, kept between ticks so steady state doesn't
+ * allocate (contents are rebuilt from scratch every time). */
+typedef struct Pair {
+    uint64_t parent, child;
+} Pair;
+typedef KlyVec(Pair) PairVec;
+typedef KlyVec(KlyHlodKey) KeyVec;
+typedef struct Ranked {
+    ZoneRec *z;
+    uint64_t hops;
+} Ranked;
+typedef KlyVec(Ranked) RankedVec;
+typedef struct Want {
+    uint8_t kind, klass;
+    int64_t sub;
+    uint64_t id;
+    ZoneRec *zone;
+    NodeRec *node;
+} Want;
+typedef KlyVec(Want) WantVec;
+
+typedef struct StreamScratch {
+    ZoneRecVec zones;
+    NodeRecVec nodes, ranked;
+    RankedVec full, prefetch;
+    KlyMap hops, cut_nodes, cut_full, unready, unready_below;
+    KeyVec cut_keys, cut_out, cut_stack;
+    PairVec cut_pairs;
+    WantVec wants;
+    RequestVec done;
+} StreamScratch;
+
 struct KlyStreamer {
     KlyStreamDesc desc;
     KlyProject *project;
@@ -159,6 +191,7 @@ struct KlyStreamer {
 
     KlyStreamStats stats;
     KlyZoneEdgeVec edges;     /* scratch */
+    StreamScratch scratch;
 };
 
 /* ---- shared helpers ---- */

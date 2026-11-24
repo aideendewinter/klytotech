@@ -1,0 +1,547 @@
+/* The streaming loader wired to the real modules: zone files (and
+ * in-memory overrides), zone generators, the tiles zone section, saves,
+ * agent handoff, physics zone offsets, render batches and HLOD bakes.
+ *
+ * Callbacks marked [job] run on the I/O job system. They read only what
+ * doesn't change while the game runs: zone files, the project's worlds and
+ * cells, compiled tilesets, the generator registry and the render model
+ * library; HLOD bakes are shared through hlod_lock. */
+#include "runtime_internal.h"
+
+#include <math.h>
+#include <stdatomic.h>
+
+/* ---- blobs ---- */
+
+void rt_blob_free(RtBlob *b) {
+    if (!b) return;
+    kly_free(b->text);
+    kly_vec_foreach(RtSpawn, sp, &b->spawns) kly_free(sp->type);
+    kly_vec_free(&b->spawns);
+    if (b->gen_tiles) kly_tile_grid_destroy(b->gen_tiles);
+    rt_render_batch_free(b->batch);
+    kly_free(b);
+}
+
+/* Zone source text: the override if any, else the zone file. [job] */
+static char *zone_source(KlyRuntime *rt, KlyWorld *w, KlyZoneKey key, KlyIVec3 anchor, size_t *len) {
+    char *text = NULL;
+    kly_mutex_lock(&rt->override_lock);
+    uint64_t v;
+    if (kly_map_get(&rt->overrides, key, &v)) text = kly_strdup((const char *)(uintptr_t)v);
+    kly_mutex_unlock(&rt->override_lock);
+    if (text) {
+        *len = strlen(text);
+        return text;
+    }
+    if (!rt->project_path) return NULL;
+    KlyStrBuf path = { 0 };
+    kly_project_zone_path(w, anchor, rt->project_path, &path);
+    text = kly_fs_read(kly_sb_cstr(&path), len);
+    kly_sb_free(&path);
+    return text;
+}
+
+/* ---- tiles ---- */
+
+/* Tiles per world cell along each axis (the grid unit divides the cell). */
+static bool tiles_per_cell(const KlyWorld *w, const KlyTileset *ts, int32_t out[3]) {
+    KlyIVec3 cs = kly_world_cell_size(w);
+    double c[3] = { cs.x, cs.y, cs.z };
+    for (int a = 0; a < 3; ++a) {
+        double n = c[a] / ts->grid[a];
+        if (n < 1 || n != floor(n)) return false;
+        out[a] = (int32_t)n;
+    }
+    return true;
+}
+
+static KlyCellBox cell_tile_box(const int32_t per[3], KlyIVec3 c) {
+    return kly_cell_box(c.x * per[0], c.y * per[1], c.z * per[2], (c.x + 1) * per[0], (c.y + 1) * per[1],
+                        (c.z + 1) * per[2]);
+}
+
+typedef struct OwnerCtx {
+    KlyWorld *w;
+    int32_t per[3];
+} OwnerCtx;
+
+static int32_t floordiv(int32_t a, int32_t b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+
+static uint64_t tile_owner(void *user, int32_t x, int32_t y, int32_t z) {
+    OwnerCtx *o = user;
+    KlyIVec3 c = kly_iv3(floordiv(x, o->per[0]), floordiv(y, o->per[1]), floordiv(z, o->per[2]));
+    return kly_world_zone_at_cell(o->w, c);
+}
+
+static const RtTileset *world_grid_tileset(KlyRuntime *rt, RtWorld *rw) {
+    if (rw->tileset) return rw->tileset;
+    return rt->tilesets.len ? rt->tilesets.data[0] : NULL;
+}
+
+static void tiles_write(void *user, KlyWorld *w, KlyZoneKey zone, KlyKdlDoc *doc, KlyKdlNode *node) {
+    KlyRuntime *rt = user;
+    RtWorld *rw = rt_world(rt, w);
+    const RtTileset *t = rw ? world_grid_tileset(rt, rw) : NULL;
+    OwnerCtx o = { w, { 0 } };
+    if (!t || !kly_tile_grid_count(rw->tiles) || !tiles_per_cell(w, &t->ts, o.per)) return;
+    uint32_t n;
+    const KlyIVec3 *cells = kly_world_zone_cells(w, zone, &n);
+    if (!n) return;
+    KlyCellBox box = cell_tile_box(o.per, cells[0]);
+    for (uint32_t i = 1; i < n; ++i) box = kly_cell_box_union(box, cell_tile_box(o.per, cells[i]));
+    KlyTileSection s = { box, tile_owner, &o, zone };
+    kly_tile_section_write_kdl(rw->tiles, &t->ts, &s, doc, node);
+}
+
+static bool tiles_read(void *user, KlyWorld *w, KlyZoneKey zone, const KlyKdlNode *node, KlyStrBuf *err) {
+    KlyRuntime *rt = user;
+    KLY_UNUSED(zone);
+    RtWorld *rw = rt_world(rt, w);
+    const KlyKdlNode *tn = kly_kdl_child(node, "tiles");
+    if (!rw || !tn) return true;
+    const char *name = kly_kdl_as_str(kly_kdl_get_prop(tn, "tileset"), NULL);
+    const RtTileset *t = rt_tileset_find(rt, name);
+    if (!t) {
+        kly_log_warn("world %s: zone tiles use unknown tileset \"%s\"; skipped", kly_world_key(w), name ? name : "");
+        return true;
+    }
+    if (t != world_grid_tileset(rt, rw)) kly_log_warn("world %s: zone tiles use tileset \"%s\", not the world's", kly_world_key(w), name);
+    KlyTilesetError te;
+    if (!kly_tile_section_read_kdl(rw->tiles, &t->ts, tn, &te)) {
+        kly_sb_appendf(err, "tiles section, line %u: %s\n", te.line, te.msg);
+        return false;
+    }
+    return true;
+}
+
+void rt_tiles_register_section(KlyRuntime *rt) {
+    kly_project_register_zone_section(rt->project, &(KlyZoneSectionDesc){
+        .name = "tiles", .write = tiles_write, .read = tiles_read, .user = rt });
+}
+
+typedef struct TileList {
+    KlyVec(KlyIVec3) cells;
+    KlyVec(uint32_t) layers;
+} TileList;
+
+static void collect_tile(void *user, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell c) {
+    KLY_UNUSED(c);
+    TileList *l = user;
+    kly_vec_push(&l->cells, kly_iv3(x, y, z));
+    kly_vec_push(&l->layers, layer);
+}
+
+/* Removes the tiles a zone owns from its world's grid. */
+static void remove_zone_tiles(KlyRuntime *rt, RtWorld *rw, KlyZoneKey zone) {
+    const RtTileset *t = world_grid_tileset(rt, rw);
+    int32_t per[3];
+    if (!t || !kly_tile_grid_count(rw->tiles) || !tiles_per_cell(rw->world, &t->ts, per)) return;
+    uint32_t n;
+    const KlyIVec3 *cells = kly_world_zone_cells(rw->world, zone, &n);
+    TileList l = { 0 };
+    for (uint32_t i = 0; i < n; ++i) kly_tile_grid_visit(rw->tiles, cell_tile_box(per, cells[i]), collect_tile, &l);
+    for (uint32_t i = 0; i < l.cells.len; ++i)
+        kly_tile_grid_set(rw->tiles, l.cells.data[i].x, l.cells.data[i].y, l.cells.data[i].z, l.layers.data[i],
+                          KLY_TILE_CELL_NONE);
+    kly_vec_free(&l.cells);
+    kly_vec_free(&l.layers);
+}
+
+/* ---- static mesh instances (pure; any thread) ---- */
+
+static void read_floats(const KlyKdlNode *n, float *out, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i) out[i] = (float)kly_kdl_as_float(kly_kdl_get_arg(n, i), out[i]);
+}
+
+typedef struct TileInstCtx {
+    const RtTileset *t;
+    KlyDVec3 origin;          /* zone origin (metres) */
+    RtInstanceVec *out;
+} TileInstCtx;
+
+static void tile_instance(void *user, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell c) {
+    KLY_UNUSED(layer);
+    TileInstCtx *tc = user;
+    if (c.tile >= tc->t->ts.tiles.len || !tc->t->mesh_models[c.tile]) return;
+    const double *g = tc->t->ts.grid;
+    /* Kit meshes sit on the cell's floor, centred in X and Z. */
+    KlyVec3 pos = kly_v3((float)((x + 0.5) * g[0] - tc->origin.x), (float)(y * g[1] - tc->origin.y),
+                         (float)((z + 0.5) * g[2] - tc->origin.z));
+    uint8_t xf = c.xform & KLY_XFORM_MASK;
+    KlyQuat rot = kly_quat_axis_angle(kly_v3(0, 1, 0), (float)(xf & KLY_XFORM_ROT_MASK) * (KLY_PI * 0.5f));
+    KlyVec3 scale = kly_v3((xf & KLY_XFORM_MIRROR) ? -1.0f : 1.0f, 1, 1);
+    kly_vec_push(tc->out, (RtStaticInstance){ tc->t->mesh_models[c.tile], 0, kly_mat4_trs(pos, rot, scale), 0 });
+}
+
+static void grid_instances(const RtTileset *t, const KlyTileGrid *g, KlyDVec3 origin, RtInstanceVec *out) {
+    KlyCellBox box;
+    if (!t || !g || !kly_tile_grid_bounds(g, &box)) return;
+    TileInstCtx tc = { t, origin, out };
+    kly_tile_grid_visit(g, box, tile_instance, &tc);
+}
+
+void rt_zone_static_instances(const KlyRuntime *rt, KlyWorld *w, KlyIVec3 anchor, const char *text, size_t len,
+                              const KlyTileGrid *extra_tiles, RtInstanceVec *out) {
+    KlyDVec3 origin = kly_world_cell_origin(w, anchor);
+    RtWorld *rw = rt_world(rt, w);
+    if (extra_tiles && rw) grid_instances(world_grid_tileset((KlyRuntime *)rt, rw), extra_tiles, origin, out);
+    if (!text) return;
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    if (!kly_kdl_parse(&doc, (KlyStr){ text, len })) {
+        kly_kdl_free(&doc);
+        return;
+    }
+    kly_kdl_foreach_child(&doc.root, n) {
+        if (strcmp(n->name, "entity") == 0) {
+            const KlyKdlNode *sm = kly_kdl_child(n, "KlyStaticMesh");
+            if (!sm) continue;
+            uint64_t model = kly_kdl_as_uint(kly_kdl_get_prop(sm, "asset"), 0);
+            if (!model || !rt->render || !rt_render_has_model(rt->render, model)) continue;
+            KlyTransform t = kly_transform_identity();
+            const KlyKdlNode *tn = kly_kdl_child(n, "KlyTransform");
+            if (tn) {
+                const KlyKdlNode *c;
+                if ((c = kly_kdl_child(tn, "pos"))) read_floats(c, &t.pos.x, 3);
+                if ((c = kly_kdl_child(tn, "rot"))) read_floats(c, &t.rot.x, 4);
+                if ((c = kly_kdl_child(tn, "scale"))) read_floats(c, &t.scale.x, 3);
+            }
+            uint32_t mesh = (uint32_t)kly_kdl_as_int(kly_kdl_get_prop(sm, "mesh"), 0);
+            kly_vec_push(out, (RtStaticInstance){ model, mesh, kly_transform_matrix(t),
+                                                  kly_kdl_as_uint(kly_kdl_get_arg(n, 0), 0) });
+        } else if (strcmp(n->name, "section") == 0 && rw) {
+            const char *sname = kly_kdl_as_str(kly_kdl_get_arg(n, 0), "");
+            const KlyKdlNode *tn = kly_kdl_child(n, "tiles");
+            if (strcmp(sname, "tiles") != 0 || !tn) continue;
+            const RtTileset *t = rt_tileset_find(rt, kly_kdl_as_str(kly_kdl_get_prop(tn, "tileset"), NULL));
+            if (!t) continue;
+            KlyTileGrid *g = kly_tile_grid_create();
+            KlyTilesetError te;
+            if (kly_tile_section_read_kdl(g, &t->ts, tn, &te)) grid_instances(t, g, origin, out);
+            kly_tile_grid_destroy(g);
+        }
+    }
+    kly_kdl_free(&doc);
+}
+
+static RtBatch *cook_blob(KlyRuntime *rt, const KlyZoneRef *z, const RtBlob *b) {
+    if (!rt->render) return NULL;
+    RtInstanceVec inst = { 0 };
+    rt_zone_static_instances(rt, z->world, z->anchor, b->text, b->text_len, b->gen_tiles, &inst);
+    RtBatch *batch = inst.len ? rt_render_cook(rt->render, inst.data, inst.len) : NULL;
+    kly_vec_free(&inst);
+    return batch;
+}
+
+static size_t blob_size(const RtBlob *b) {
+    return b->text_len + b->spawns.len * sizeof(RtSpawn) + (b->batch ? rt_render_batch_bytes(b->batch) : 0);
+}
+
+/* ---- loader callbacks ---- */
+
+/* Every real zone goes through the loader, so saves and agents see its
+ * lifecycle even when it has no file (empty zones cost an empty read). */
+static bool ld_has_content(void *user, const KlyZoneRef *z) {
+    KLY_UNUSED(user);
+    return !z->implicit;
+}
+
+static bool ld_read(void *user, const KlyZoneRef *z, KlyZoneBlob *out) { /* [job] */
+    KlyRuntime *rt = user;
+    RtBlob *b = KLY_NEW(RtBlob);
+    b->text = zone_source(rt, z->world, z->key, z->anchor, &b->text_len);
+    b->generated = kly_world_zone_generator(z->world, z->key).generated;
+    if (!b->generated) b->batch = cook_blob(rt, z, b);
+    out->data = b;
+    out->size = blob_size(b);
+    return true;
+}
+
+static uint64_t lattice_key(void *user, int32_t bx, int32_t by, int32_t bz) {
+    KlyWorld *w = user;
+    KlyIVec3 c = kly_iv3(bx, by, bz);
+    KlyZoneKey k = kly_world_zone_at_cell(w, c);
+    return k ? k : kly_zone_key(kly_world_key(w), c);
+}
+
+/* The world file's `generator name="..."` node is the generator's parameters. */
+static const KlyKdlNode *generator_params(KlyWorld *w, const char *name) {
+    kly_kdl_foreach_child(&kly_world_extras(w)->root, n) {
+        if (strcmp(n->name, "generator") != 0) continue;
+        const char *gn = kly_kdl_as_str(kly_kdl_get_prop(n, "name"), NULL);
+        if (gn && name && strcmp(gn, name) == 0) return n;
+    }
+    return NULL;
+}
+
+static bool ld_generate(void *user, const KlyZoneRef *z, KlyZoneBlob *blob) { /* [job] */
+    KlyRuntime *rt = user;
+    RtBlob *b = blob->data;
+    RtWorld *rw = rt_world(rt, z->world);
+    const RtTileset *t = world_grid_tileset(rt, rw);
+    int32_t per[3] = { 0, 0, 0 };
+    bool tiled = t && tiles_per_cell(z->world, &t->ts, per) && per[0] >= 3 && per[1] >= 3 && per[2] >= 3;
+    KlyWfcLattice lat = { 0 };
+    if (tiled) {
+        lat.ts = &t->ts;
+        memcpy(lat.block_tiles, per, sizeof per);
+        lat.world_seed = kly_world_seed(z->world);
+        lat.key = lattice_key;
+        lat.key_user = z->world;
+    }
+    b->gen_tiles = kly_tile_grid_create();
+    KlyZoneSink sink;
+    kly_zone_sink_init(&sink, b->gen_tiles);
+    uint32_t n;
+    const KlyIVec3 *cells = kly_world_zone_cells(z->world, z->key, &n);
+    bool ok = true;
+    for (uint32_t i = 0; i < n && ok; ++i) {
+        const char *wk = kly_world_key(z->world);
+        KlyZoneGenId id = kly_zone_generator_find(rt->zonegen, wk, cells[i].x, cells[i].y, cells[i].z);
+        const KlyZoneGenDesc *gd = id ? kly_zone_generator_desc(rt->zonegen, id) : NULL;
+        if (!gd) continue; /* no generator here (yet): keep the authored content */
+        KlyZoneGenRequest req = {
+            .world_key = wk, .world_seed = kly_world_seed(z->world), .zone_key = z->key, .cell = cells[i],
+            .tiles = tiled ? cell_tile_box(per, cells[i]) : kly_cell_box(0, 0, 0, 0, 0, 0),
+            .seams = tiled ? &lat : NULL, .params = generator_params(z->world, gd->name) };
+        ok = kly_zone_generate(rt->zonegen, &req, &sink, NULL);
+    }
+    kly_vec_foreach(KlyZoneSpawn, sp, &sink.spawns)
+        kly_vec_push(&b->spawns, (RtSpawn){ sp->id, kly_strdup(sp->type ? sp->type : ""), sp->pos, sp->rot });
+    kly_zone_sink_free(&sink);
+    b->batch = cook_blob(rt, z, b);
+    blob->size = blob_size(b);
+    return ok;
+}
+
+static void insert_sorted(RtKeyVec *v, KlyZoneKey k) {
+    uint32_t i = 0;
+    while (i < v->len && v->data[i] < k) ++i;
+    if (i < v->len && v->data[i] == k) return;
+    kly_vec_insert_at(v, i, k);
+}
+
+static void remove_sorted(RtKeyVec *v, KlyZoneKey k) {
+    for (uint32_t i = 0; i < v->len; ++i)
+        if (v->data[i] == k) {
+            kly_vec_remove_at(v, i);
+            return;
+        }
+}
+
+static void spawn_generated(KlyRuntime *rt, RtWorld *rw, const KlyZoneRef *z, const RtBlob *b, KlyEntity zone_e) {
+    KlyEcs *ecs = rt->ecs;
+    kly_vec_foreach(const RtSpawn, sp, &b->spawns) {
+        if (kly_entity_by_guid(ecs, sp->id)) continue; /* already live (moved here and kept) */
+        KlyEntity e = kly_entity_new(ecs);
+        kly_entity_set_guid(ecs, e, sp->id);
+        KlyTransform *t = kly_ensure(ecs, e, KlyTransform);
+        t->pos = sp->pos;
+        t->rot = sp->rot;
+        if (sp->type[0]) kly_entity_set_name(ecs, e, sp->type);
+        kly_add_id(ecs, e, kly_pair(KLY_ID(InZone), zone_e));
+        if (rw->entity) kly_add_id(ecs, e, kly_pair(KLY_ID(InWorld), rw->entity));
+        if (rt->desc.hooks.spawn) rt->desc.hooks.spawn(rt->desc.hooks.user, rt, e, sp->type);
+    }
+    KlyCellBox box;
+    if (b->gen_tiles && kly_tile_grid_bounds(b->gen_tiles, &box)) kly_tile_grid_copy_box(rw->tiles, b->gen_tiles, box);
+    KLY_UNUSED(z);
+}
+
+static bool ld_instantiate(void *user, const KlyZoneRef *z, const KlyZoneBlob *blob) {
+    KlyRuntime *rt = user;
+    const RtBlob *b = blob->data;
+    RtWorld *rw = rt_world(rt, z->world);
+    KlyEntity zone_e = kly_world_zone_entity(z->world, z->key);
+    rt_physics_ensure(rt, rw, z->anchor);
+    if (b && b->text) {
+        char id[KLY_ZONE_FQID_MAX];
+        kly_world_zone_fqid(z->world, z->key, id, sizeof id);
+        KlyStrBuf err = { 0 };
+        bool ok = kly_zone_read(z->world, z->key, (KlyStr){ b->text, b->text_len }, id, &err);
+        if (!ok) kly_log_error("runtime: zone %s failed to load: %s", id, kly_sb_cstr(&err));
+        kly_sb_free(&err);
+        if (!ok) return false;
+    }
+    if (b && b->generated) spawn_generated(rt, rw, z, b, zone_e);
+    /* Authored state is the baseline; then the save's chunk and parked
+     * globals, then agents that live here. */
+    kly_save_zone_loaded(rt->save, z->key);
+    rt_assign_worlds(rt);
+    rt_physics_register_zone(rt, rw, zone_e, z->anchor);
+    kly_agents_zone_full(rt->agents, z->key);
+    if (b && b->batch && rt->render) {
+        RtGpuZone *gz = rt_render_upload(rt->render, b->batch);
+        if (gz) kly_map_set(&rt->render_zones, z->key, (uint64_t)(uintptr_t)gz);
+        rt->zones_cooked++;
+    }
+    insert_sorted(&rt->instantiated, z->key);
+    rw->instantiated++;
+    return true;
+}
+
+static void ld_uninstantiate(void *user, const KlyZoneRef *z) {
+    KlyRuntime *rt = user;
+    RtWorld *rw = rt_world(rt, z->world);
+    kly_agents_zone_unfull(rt->agents, z->key);
+    kly_save_zone_unloading(rt->save, z->key);
+    kly_zone_despawn(z->world, z->key);
+    remove_zone_tiles(rt, rw, z->key);
+    uint64_t gz;
+    if (kly_map_get(&rt->render_zones, z->key, &gz)) {
+        rt_render_gpu_free(rt->render, (RtGpuZone *)(uintptr_t)gz);
+        kly_map_remove(&rt->render_zones, z->key);
+    }
+    remove_sorted(&rt->instantiated, z->key);
+    rw->instantiated--;
+}
+
+static void ld_free_blob(void *user, const KlyZoneRef *z, KlyZoneBlob *blob) {
+    KLY_UNUSED(user), KLY_UNUSED(z);
+    rt_blob_free(blob->data);
+    blob->data = NULL;
+}
+
+/* ---- HLODs ---- */
+
+typedef struct RtHlodHandle {
+    RtBatch *batch;
+    RtGpuZone *gpu;
+} RtHlodHandle;
+
+/* Cell whose minimum corner is the node's origin. */
+static KlyIVec3 node_origin(KlyHlodKey k) {
+    return kly_iv3(k.block.x * (1 << k.level), k.block.y * (1 << k.level), k.block.z * (1 << k.level));
+}
+
+static RtHlodMesh *baked(KlyRuntime *rt, uint64_t id) {
+    kly_mutex_lock(&rt->hlod_lock);
+    RtHlodMesh *m = (RtHlodMesh *)(uintptr_t)kly_map_get_or(&rt->hlod_baked, id, 0);
+    kly_mutex_unlock(&rt->hlod_lock);
+    return m;
+}
+
+/* Not baked yet loads as an empty node: the bake that follows makes the
+ * streamer reload it. */
+static bool ld_load_hlod(void *user, KlyHlodKey node, void **out, size_t *size) { /* [job] */
+    KlyRuntime *rt = user;
+    RtHlodHandle *h = KLY_NEW(RtHlodHandle);
+    RtHlodMesh *m = baked(rt, kly_hlod_id(node));
+    if (m) h->batch = rt_render_hlod_batch(rt->render, m);
+    kly_mutex_lock(&rt->hlod_lock);
+    kly_map_set(&rt->hlod_handles, kly_hlod_id(node), (uint64_t)(uintptr_t)h);
+    kly_mutex_unlock(&rt->hlod_lock);
+    *out = h;
+    *size = h->batch ? rt_render_batch_bytes(h->batch) : 0;
+    return true;
+}
+
+static void ld_unload_hlod(void *user, KlyHlodKey node, void *handle) {
+    KlyRuntime *rt = user;
+    RtHlodHandle *h = handle;
+    if (!h) return;
+    kly_mutex_lock(&rt->hlod_lock);
+    if (kly_map_get_or(&rt->hlod_handles, kly_hlod_id(node), 0) == (uint64_t)(uintptr_t)h)
+        kly_map_remove(&rt->hlod_handles, kly_hlod_id(node));
+    kly_mutex_unlock(&rt->hlod_lock);
+    if (h->gpu) rt_render_gpu_free(rt->render, h->gpu);
+    rt_render_batch_free(h->batch);
+    kly_free(h);
+}
+
+static bool ld_bake_hlod(void *user, KlyHlodKey node, uint64_t seed) { /* [job] */
+    KlyRuntime *rt = user;
+    KLY_UNUSED(seed);
+    RtHlodMesh *mesh = NULL;
+    if (node.level == 0) {
+        KlyZoneKey zk = kly_world_zone_at_cell(node.world, node.block);
+        if (zk && kly_iv3_eq(kly_world_zone_anchor(node.world, zk), node.block)) {
+            size_t len = 0;
+            char *text = zone_source(rt, node.world, zk, node.block, &len);
+            RtInstanceVec inst = { 0 };
+            rt_zone_static_instances(rt, node.world, node.block, text, len, NULL, &inst);
+            if (inst.len) mesh = rt_render_hlod_bake(rt->render, inst.data, inst.len);
+            kly_vec_free(&inst);
+            kly_free(text);
+        }
+    } else {
+        RtHlodMesh *children[8];
+        KlyVec3 offsets[8];
+        uint32_t n = 0;
+        KlyIVec3 po = node_origin(node);
+        for (int i = 0; i < 8; ++i) {
+            KlyHlodKey c = { node.world, (uint8_t)(node.level - 1),
+                             kly_iv3(node.block.x * 2 + (i & 1), node.block.y * 2 + ((i >> 1) & 1), node.block.z * 2 + (i >> 2)) };
+            RtHlodMesh *m = baked(rt, kly_hlod_id(c));
+            if (!m) continue;
+            children[n] = m;
+            offsets[n++] = kly_dv3_to_v3(kly_world_rebase_offset(node.world, node_origin(c), po));
+        }
+        if (n) mesh = rt_render_hlod_bake_parent(rt->render, children, offsets, n);
+    }
+    kly_mutex_lock(&rt->hlod_lock);
+    uint64_t id = kly_hlod_id(node), old;
+    if (kly_map_get(&rt->hlod_baked, id, &old) && old) kly_vec_push(&rt->hlod_retired, (RtHlodMesh *)(uintptr_t)old);
+    if (mesh) kly_map_set(&rt->hlod_baked, id, (uint64_t)(uintptr_t)mesh);
+    else kly_map_remove(&rt->hlod_baked, id);
+    rt->hlod_bakes++;
+    kly_mutex_unlock(&rt->hlod_lock);
+    return true;
+}
+
+void rt_loader_init(KlyRuntime *rt, KlyStreamLoader *L) {
+    *L = (KlyStreamLoader){
+        .user = rt, .has_content = ld_has_content, .read_zone = ld_read, .generate = ld_generate,
+        .instantiate = ld_instantiate, .uninstantiate = ld_uninstantiate, .free_blob = ld_free_blob };
+    if (rt->render) {
+        L->load_hlod = ld_load_hlod;
+        L->unload_hlod = ld_unload_hlod;
+        L->bake_hlod = ld_bake_hlod;
+    }
+}
+
+/* GPU copy of a resident HLOD node, uploaded on first use (main thread). */
+RtGpuZone *rt_hlod_gpu(KlyRuntime *rt, KlyHlodKey node) {
+    kly_mutex_lock(&rt->hlod_lock);
+    RtHlodHandle *h = (RtHlodHandle *)(uintptr_t)kly_map_get_or(&rt->hlod_handles, kly_hlod_id(node), 0);
+    kly_mutex_unlock(&rt->hlod_lock);
+    if (!h || !h->batch) return NULL;
+    if (!h->gpu) h->gpu = rt_render_upload(rt->render, h->batch);
+    return h->gpu;
+}
+
+/* ---- implicit zones ---- */
+
+uint32_t rt_despawn_members(KlyRuntime *rt, KlyEntity zone_entity) {
+    KlyEcs *ecs = rt->ecs;
+    KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = {
+        { kly_pair(KLY_ID(InZone), zone_entity), KLY_ACCESS_NONE, KLY_OPER_AND } } });
+    kly_vec_clear(&rt->s_assign);
+    for (KlyIter it = kly_query_iter(ecs, q); kly_query_next(&it);)
+        for (uint32_t i = 0; i < it.count; ++i) kly_vec_push(&rt->s_assign, it.entities[i]);
+    kly_query_free(ecs, q);
+    kly_vec_foreach(KlyEntity, e, &rt->s_assign) if (kly_entity_alive(ecs, *e)) kly_entity_delete(ecs, *e);
+    uint32_t n = rt->s_assign.len;
+    kly_vec_clear(&rt->s_assign);
+    return n;
+}
+
+void rt_implicit_load(KlyRuntime *rt, RtWorld *rw, KlyZoneRef ref) {
+    KlyEntity ze = kly_world_zone_ensure_entity(rw->world, ref);
+    kly_vec_push(&rt->implicit, (RtImplicit){ ref.key, rw, ref.anchor, ze, true });
+    rw->implicit++;
+    rt_physics_ensure(rt, rw, ref.anchor);
+    rt_physics_register_zone(rt, rw, ze, ref.anchor);
+    kly_save_zone_loaded(rt->save, ref.key);
+    kly_agents_zone_full(rt->agents, ref.key);
+}
+
+void rt_implicit_unload(KlyRuntime *rt, uint32_t index) {
+    RtImplicit im = rt->implicit.data[index];
+    kly_vec_remove_at(&rt->implicit, index);
+    kly_agents_zone_unfull(rt->agents, im.key);
+    kly_save_zone_unloading(rt->save, im.key);
+    rt_despawn_members(rt, im.entity);
+    im.world->implicit--;
+}

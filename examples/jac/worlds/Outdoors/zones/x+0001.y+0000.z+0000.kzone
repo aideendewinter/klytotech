@@ -1,0 +1,28 @@
+zone "x+0001.y+0000.z+0000" world="Outdoors"
+entity 5350631499571921413 {
+    KlyTransform { pos 32.0 -0.50 32.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.6 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 32.0 0.5 32.0; }
+}
+section "tiles" {
+    tiles tileset="terrain" version=1 {
+        layer "structure" {
+            row x=16 y=0 z=0 "flowers" "grass" "flowers*2" "grass*3" "flowers" "grass*2" "flowers" "grass" "flowers" "grass" "pond*2"
+            row x=16 y=0 z=1 "grass*3" "pond" "grass*2" "flowers" "grass" "flowers" "grass" "pond*2" "grass" "flowers" "grass*2"
+            row x=16 y=0 z=2 "grass*2" "flowers*4" "grass" "flowers" "grass*3" "pond" "grass*3" "flowers"
+            row x=16 y=0 z=3 "grass*16"
+            row x=16 y=0 z=4 "grass" "flowers" "grass" "pond" "flowers" "grass" "pond" "grass*5" "flowers" "grass*3"
+            row x=16 y=0 z=5 "grass*4" "flowers" "grass" "flowers" "grass" "flowers*2" "grass*6"
+            row x=16 y=0 z=6 "grass*2" "pond" "grass*2" "pond" "grass*2" "flowers*2" "pond" "grass*2" "pond" "flowers" "pond"
+            row x=16 y=0 z=7 "grass*6" "pond" "grass" "pond" "grass*6" "flowers"
+            row x=16 y=0 z=8 "grass*3" "flowers" "grass" "flowers" "grass" "pond" "grass*2" "flowers" "grass*4" "flowers"
+            row x=16 y=0 z=9 "grass*16"
+            row x=16 y=0 z=10 "grass*2" "pond" "grass*2" "pond" "grass*5" "flowers" "grass*3" "flowers"
+            row x=16 y=0 z=11 "grass*7" "pond" "flowers" "grass*2" "flowers" "grass*2" "flowers" "grass"
+            row x=16 y=0 z=12 "flowers" "grass" "pond" "grass*2" "flowers" "grass*4" "flowers" "grass*5"
+            row x=16 y=0 z=13 "grass" "pond" "grass" "pond*2" "flowers*2" "grass" "pond" "grass*5" "pond" "grass"
+            row x=16 y=0 z=14 "grass*16"
+            row x=16 y=0 z=15 "grass" "pond" "grass*3" "flowers" "grass" "pond" "grass" "pond" "grass*6"
+        }
+    }
+}
