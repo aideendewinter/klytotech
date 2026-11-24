@@ -167,6 +167,9 @@ bool kly_editor_ext_unload_library(KlyEditor *ed, uint32_t ext_id);
 uint32_t kly_editor_ext_poll(KlyEditor *ed);
 uint32_t kly_editor_ext_count(const KlyEditor *ed);
 KlyEditorExtInfo kly_editor_ext_info(const KlyEditor *ed, uint32_t i);
+/* The loaded extension that registered a reflected type (register_type),
+ * or 0. An unloaded extension's types stay registered, without hooks. */
+uint32_t kly_editor_ext_type_owner(const KlyEditor *ed, KlyTypeId type);
 /* The editor's graph registry (graph types from the engine and extensions). */
 KlyGraphRegistry *kly_editor_graphs(const KlyEditor *ed);
 /* The graph open in the Graph panel, or NULL. */

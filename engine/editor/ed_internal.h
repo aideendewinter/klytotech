@@ -113,6 +113,7 @@ typedef struct EdPanel {
     uint32_t owner;        /* 0 = built in, else extension id */
     bool no_padding;
     uint8_t focus;         /* frames left to bring it to front */
+    uint32_t shadowed_by;  /* in ed->shadowed_panels: the owner that replaced it */
 } EdPanel;
 
 typedef bool (*EdCommandFn)(KlyEditor *ed, void *user);
@@ -126,11 +127,15 @@ typedef struct EdCommand {
     uint32_t owner;
     int key;               /* KlyKey of the shortcut, 0 = none */
     uint32_t mods;
+    uint32_t shadowed_by;  /* in ed->shadowed_commands: the owner that replaced it */
 } EdCommand;
 
 void ed_register_panel(KlyEditor *ed, const char *name, const char *icon, EdPanelFn fn, void *user,
                        uint32_t owner);
 EdPanel *ed_find_panel(KlyEditor *ed, const char *name);
+/* Registering a panel or command under a name another owner holds replaces
+ * it for as long as the new owner is loaded: ed_remove_owner brings the
+ * replaced one back (built-ins can't be lost to an extension). */
 void ed_register_command(KlyEditor *ed, const EdCommand *cmd);
 void ed_remove_owner(KlyEditor *ed, uint32_t owner);
 void ed_toast(KlyEditor *ed, const char *fmt, ...) KLY_PRINTF(2, 3);
@@ -428,6 +433,8 @@ struct KlyEditor {
     /* panels, commands, messages */
     KlyVec(EdPanel) panels;
     KlyVec(EdCommand) commands;
+    KlyVec(EdPanel) shadowed_panels;     /* replaced by another owner, restored on its removal */
+    KlyVec(EdCommand) shadowed_commands;
     char toast[256];
     float toast_time;
     char message[256];              /* modal-ish prompt ("Make this zone active") */
@@ -524,7 +531,12 @@ bool ed_play_running(const KlyEditor *ed);
 bool ed_play_viewport(KlyEditor *ed, float x, float y, float w, float h);
 
 /* Extensions (ed_ext.c). */
+struct KlyEditorExtCtx;
 EdExtHost *ed_ext_create(KlyEditor *ed);
+/* An extension compiled into this process (tests): the same host path as a
+ * library, without the copy and dlopen. Returns its id. */
+uint32_t ed_ext_load_static(KlyEditor *ed, const char *name, void (*load)(struct KlyEditorExtCtx *),
+                            void (*unload)(struct KlyEditorExtCtx *));
 void ed_ext_destroy(EdExtHost *h);
 void ed_ext_update(KlyEditor *ed);
 /* Custom inspector for a component type name (NULL if none). */
