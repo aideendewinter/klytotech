@@ -245,10 +245,10 @@ bool ed_offscreen_render(EdOffscreen *o, const EdScene *scene, uint8_t *rgba) {
     KlyRgTexture color = { ed_scene_gpu_add(o->scene, o->graph, scene) };
     KlySyncPoint sp = { 0 };
     if (color.id) {
-        CopyOut c = { color, kly_rg_import_buffer(o->graph, "play/readback", o->readback, need, KLY_ACCESS_HOST_READ, KLY_ACCESS_HOST_READ) };
+        CopyOut c = { color, kly_rg_import_buffer(o->graph, "play/readback", o->readback, need, KLY_RHI_ACCESS_HOST_READ, KLY_RHI_ACCESS_HOST_READ) };
         KlyRgPass p = kly_rg_add_pass(o->graph, "play/readback", KLY_QUEUE_GRAPHICS, exec_copy_out, &c, sizeof c);
-        kly_rg_use_texture(o->graph, p, color, KLY_ACCESS_TRANSFER_READ);
-        kly_rg_use_buffer(o->graph, p, c.dst, KLY_ACCESS_TRANSFER_WRITE);
+        kly_rg_use_texture(o->graph, p, color, KLY_RHI_ACCESS_TRANSFER_READ);
+        kly_rg_use_buffer(o->graph, p, c.dst, KLY_RHI_ACCESS_TRANSFER_WRITE);
         sp = kly_rg_execute(o->graph);
     }
     kly_rhi_frame_end(o->rhi);

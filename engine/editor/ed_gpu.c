@@ -147,14 +147,14 @@ static KlyTexture texture_from(EdGpu *g, ImTextureData *t) {
     if (!tex.id) return tex;
     size_t n = (size_t)t->Width * (size_t)t->Height;
     if (t->Format == ImTextureFormat_RGBA32) {
-        kly_rhi_upload_texture_now(g->rhi, tex, 0, 0, t->Pixels, n * 4, KLY_ACCESS_SHADER_READ);
+        kly_rhi_upload_texture_now(g->rhi, tex, 0, 0, t->Pixels, n * 4, KLY_RHI_ACCESS_SHADER_READ);
     } else {
         uint8_t *rgba = kly_alloc(n * 4);
         for (size_t i = 0; i < n; i++) {
             rgba[i * 4 + 0] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = 255;
             rgba[i * 4 + 3] = t->Pixels[i];
         }
-        kly_rhi_upload_texture_now(g->rhi, tex, 0, 0, rgba, n * 4, KLY_ACCESS_SHADER_READ);
+        kly_rhi_upload_texture_now(g->rhi, tex, 0, 0, rgba, n * 4, KLY_RHI_ACCESS_SHADER_READ);
         kly_free(rgba);
     }
     return tex;
@@ -214,7 +214,7 @@ uint64_t ed_gpu_cpu_texture(EdGpu *g, uint32_t slot, const uint8_t *rgba, uint32
             .format = KLY_FORMAT_RGBA8_UNORM, .width = w, .height = h,
             .usage = KLY_TEXTURE_SAMPLED | KLY_TEXTURE_TRANSFER_DST, .name = "editor.cpu_image" });
         if (!g->cpu[slot].tex.id) return 0;
-        kly_rhi_upload_texture_now(g->rhi, g->cpu[slot].tex, 0, 0, rgba, (uint64_t)w * h * 4, KLY_ACCESS_SHADER_READ);
+        kly_rhi_upload_texture_now(g->rhi, g->cpu[slot].tex, 0, 0, rgba, (uint64_t)w * h * 4, KLY_RHI_ACCESS_SHADER_READ);
         g->cpu[slot].w = w;
         g->cpu[slot].h = h;
         g->cpu[slot].gen = gen;
@@ -299,7 +299,7 @@ static bool ensure_buffer(EdGpu *g, KlyBuffer *b, uint64_t *cap, uint64_t need, 
     if (b->id) kly_rhi_buffer_destroy(g->rhi, *b);
     *b = kly_rhi_buffer_create(g->rhi, &(KlyBufferDesc){ .size = sz, .usage = usage, .memory = KLY_MEMORY_GPU, .name = name });
     *cap = b->id ? sz : 0;
-    *access = KLY_ACCESS_NONE;
+    *access = KLY_RHI_ACCESS_NONE;
     return b->id != 0;
 }
 
@@ -311,7 +311,7 @@ static bool ensure_ui_target(EdGpu *g, uint32_t w, uint32_t h) {
         .usage = KLY_TEXTURE_COLOR_TARGET | KLY_TEXTURE_SAMPLED | KLY_TEXTURE_TRANSFER_SRC, .name = "editor.ui" });
     g->ui_w = w;
     g->ui_h = h;
-    g->ui_access = KLY_ACCESS_NONE;
+    g->ui_access = KLY_RHI_ACCESS_NONE;
     return g->ui.id != 0;
 }
 
@@ -351,25 +351,25 @@ static KlySyncPoint draw_frame(EdGpu *g, ImDrawData *dd, uint32_t w, uint32_t h,
         KlyRgTexture scene = { 0 };
         if (g->scene && g->scene_gpu) scene.id = ed_scene_gpu_add(g->scene_gpu, rg, g->scene);
         KlyRgTextureDesc td = { .format = KLY_FORMAT_RGBA8_UNORM, .width = w, .height = h };
-        KlyRgTexture ui = kly_rg_import_texture(rg, "editor/ui", g->ui, &td, g->ui_access, KLY_ACCESS_SHADER_READ);
-        KlyRgBuffer vb = kly_rg_import_buffer(rg, "editor/vb", fb->vb, fb->vcap, fb->vb_access, KLY_ACCESS_SHADER_READ);
-        KlyRgBuffer ib = kly_rg_import_buffer(rg, "editor/ib", fb->ib, fb->icap, fb->ib_access, KLY_ACCESS_INDEX);
+        KlyRgTexture ui = kly_rg_import_texture(rg, "editor/ui", g->ui, &td, g->ui_access, KLY_RHI_ACCESS_SHADER_READ);
+        KlyRgBuffer vb = kly_rg_import_buffer(rg, "editor/vb", fb->vb, fb->vcap, fb->vb_access, KLY_RHI_ACCESS_SHADER_READ);
+        KlyRgBuffer ib = kly_rg_import_buffer(rg, "editor/ib", fb->ib, fb->icap, fb->ib_access, KLY_RHI_ACCESS_INDEX);
         UploadPass up = { g, vb, ib, vbytes, ibytes };
         KlyRgPass pu = kly_rg_add_pass(rg, "editor/upload", KLY_QUEUE_GRAPHICS, exec_upload, &up, sizeof up);
-        kly_rg_use_buffer(rg, pu, vb, KLY_ACCESS_TRANSFER_WRITE);
-        kly_rg_use_buffer(rg, pu, ib, KLY_ACCESS_TRANSFER_WRITE);
+        kly_rg_use_buffer(rg, pu, vb, KLY_RHI_ACCESS_TRANSFER_WRITE);
+        kly_rg_use_buffer(rg, pu, ib, KLY_RHI_ACCESS_TRANSFER_WRITE);
         UiPass upass = { g, dd, vb, ib, scene, pipes->ui, w, h };
         KlyRgPass pd = kly_rg_add_pass(rg, "editor/ui", KLY_QUEUE_GRAPHICS, exec_ui, &upass, sizeof upass);
         const float clear[4] = { 0, 0, 0, 1 };
         kly_rg_color(rg, pd, 0, ui, KLY_LOAD_CLEAR, clear);
-        kly_rg_use_buffer(rg, pd, vb, KLY_ACCESS_SHADER_READ);
-        kly_rg_use_buffer(rg, pd, ib, KLY_ACCESS_INDEX);
-        if (scene.id) kly_rg_use_texture(rg, pd, scene, KLY_ACCESS_SHADER_READ);
+        kly_rg_use_buffer(rg, pd, vb, KLY_RHI_ACCESS_SHADER_READ);
+        kly_rg_use_buffer(rg, pd, ib, KLY_RHI_ACCESS_INDEX);
+        if (scene.id) kly_rg_use_texture(rg, pd, scene, KLY_RHI_ACCESS_SHADER_READ);
         kly_rg_side_effect(rg, pd);
         sp = kly_rg_execute(rg);
-        g->ui_access = KLY_ACCESS_SHADER_READ;
-        fb->vb_access = KLY_ACCESS_SHADER_READ;
-        fb->ib_access = KLY_ACCESS_INDEX;
+        g->ui_access = KLY_RHI_ACCESS_SHADER_READ;
+        fb->vb_access = KLY_RHI_ACCESS_SHADER_READ;
+        fb->ib_access = KLY_RHI_ACCESS_INDEX;
     }
     g->scene = NULL;
     if (st) {
@@ -388,7 +388,7 @@ bool ed_gpu_render_offscreen(EdGpu *g, ImDrawData *dd, uint32_t w, uint32_t h, u
     if (!sp.value) return false;
     kly_rhi_sync_wait(g->rhi, sp);
     if (!out) return true;
-    return kly_rhi_readback_texture_now(g->rhi, g->ui, 0, 0, KLY_ACCESS_SHADER_READ, out, (uint64_t)w * h * 4);
+    return kly_rhi_readback_texture_now(g->rhi, g->ui, 0, 0, KLY_RHI_ACCESS_SHADER_READ, out, (uint64_t)w * h * 4);
 }
 
 typedef struct BlitData {
@@ -408,7 +408,7 @@ bool ed_gpu_present(EdGpu *g, ImDrawData *dd, KlySwapchain *sc, KlyEditorFrameSt
         return false;
     }
     KlyCmd *cmd = kly_rhi_cmd_begin(g->rhi, KLY_QUEUE_GRAPHICS);
-    KlyBarrier b = { .texture = img, .before = KLY_ACCESS_NONE, .after = KLY_ACCESS_COLOR_TARGET, .discard = true };
+    KlyBarrier b = { .texture = img, .before = KLY_RHI_ACCESS_NONE, .after = KLY_RHI_ACCESS_COLOR_TARGET, .discard = true };
     kly_cmd_barriers(cmd, &b, 1);
     kly_cmd_begin_rendering(cmd, &(KlyRenderingDesc){
         .color_count = 1, .colors = { { .texture = img, .load = KLY_LOAD_DONT_CARE, .store = KLY_STORE_STORE } } });
@@ -417,7 +417,7 @@ bool ed_gpu_present(EdGpu *g, ImDrawData *dd, KlySwapchain *sc, KlyEditorFrameSt
     kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
     kly_cmd_draw(cmd, 3, 1, 0, 0);
     kly_cmd_end_rendering(cmd);
-    b = (KlyBarrier){ .texture = img, .before = KLY_ACCESS_COLOR_TARGET, .after = KLY_ACCESS_PRESENT };
+    b = (KlyBarrier){ .texture = img, .before = KLY_RHI_ACCESS_COLOR_TARGET, .after = KLY_RHI_ACCESS_PRESENT };
     kly_cmd_barriers(cmd, &b, 1);
     kly_rhi_submit(g->rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1, .swapchain = sc });
     bool ok = kly_rhi_swapchain_present(g->rhi, sc);

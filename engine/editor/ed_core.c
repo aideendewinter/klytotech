@@ -529,7 +529,7 @@ static void draw_panels(KlyEditor *ed) {
         char title[96];
         snprintf(title, sizeof title, "%s", p->name);
         if (p->no_padding) igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding, ed_v2(0, 0));
-        if (p->focus) {
+        if (p->focus && !ed->message[0]) { /* focusing would close the modal */
             igSetNextWindowFocus();
             p->focus--;
         }
@@ -598,7 +598,7 @@ static void project_shell(KlyEditor *ed, float dt, float w, float h) {
     igEnd();
     draw_panels(ed);
     if (ed->message[0]) {
-        igOpenPopup_Str("Editor##message", 0);
+        if (!igIsPopupOpen_Str("Editor##message", 0)) igOpenPopup_Str("Editor##message", 0);
         if (igBeginPopupModal("Editor##message", NULL, ImGuiWindowFlags_AlwaysAutoResize)) {
             igTextUnformatted(ed->message, NULL);
             if (ed->vp.locked_zone && kui_button_primary("Make this zone active")) {

@@ -120,8 +120,12 @@ KLY_TEST(editor_play_child_crash_leaves_the_editor_untouched) {
     /* The editor is fine: same entities, still editable. */
     KLY_EXPECT_EQ_INT(kly_entity_count(ecs), entities);
     KLY_EXPECT(kly_editor_create_entity(t.ed, "After crash", kly_v3(10, 1, 10)) != 0);
-    kly_editor_show_panel(t.ed, "Play", true);
+    /* The crash prompt; closing it shows the Play panel with the report. */
     edt_frames(&t, 3);
+    KLY_EXPECT(strstr(kly_editor_ui_message(t.ed), "crashed") != NULL);
+    KLY_REQUIRE(edt_click(&t, "Close", false));
+    kly_editor_show_panel(t.ed, "Play", true);
+    edt_frames(&t, 4);
     KLY_EXPECT(kly_editor_ui_find(t.ed, "play.crash", NULL));
     if (t.px) edt_shot(&t, "play_crash");
     /* Restart from the Play panel. */
