@@ -459,3 +459,45 @@ KLY_TEST(serial_float_into_integer_saturates) {
     kly_bin_free(&w);
     kly_types_destroy(reg);
 }
+
+/* Unknown fields are skipped without their type, so their nesting comes from
+ * the data: a hostile stream must not be able to recurse without bound. */
+KLY_TEST(serial_binary_skip_rejects_hostile_nesting) {
+    KlyTypeId tid;
+    KlyTypeRegistry *reg = thing_types(&tid);
+    KlyTypeId inner = kly_types_find(reg, "Inner");
+    KlySerialCtx ctx = kly_serial_ctx(reg);
+    KlyBinWriter w = { 0 };
+    kly_bin_u8(&w, 9); /* struct */
+    kly_bin_u32(&w, 1);
+    kly_bin_str(&w, "unknown");
+    for (int i = 0; i < 2000000; ++i) {
+        kly_bin_u8(&w, 10); /* array of one element... */
+        kly_bin_varu(&w, 1);
+    }
+    kly_bin_u8(&w, 1); /* ...finally a bool */
+    kly_bin_u8(&w, 1);
+    Inner v = { 0, 5 };
+    KlyBinReader r = kly_bin_reader(w.bytes.data, w.bytes.len);
+    KLY_EXPECT(!kly_serial_read_bin(&ctx, inner, &v, &r));
+    KLY_EXPECT_EQ_INT(v.b, 5);
+    /* Reasonable nesting of unknown data still skips. */
+    w.bytes.len = 0;
+    kly_bin_u8(&w, 9);
+    kly_bin_u32(&w, 2);
+    kly_bin_str(&w, "unknown");
+    for (int i = 0; i < 20; ++i) {
+        kly_bin_u8(&w, 10);
+        kly_bin_varu(&w, 1);
+    }
+    kly_bin_u8(&w, 1);
+    kly_bin_u8(&w, 1);
+    kly_bin_str(&w, "b");
+    kly_bin_u8(&w, 2);
+    kly_bin_vari(&w, 9);
+    r = kly_bin_reader(w.bytes.data, w.bytes.len);
+    KLY_EXPECT(kly_serial_read_bin(&ctx, inner, &v, &r));
+    KLY_EXPECT_EQ_INT(v.b, 9);
+    kly_bin_free(&w);
+    kly_types_destroy(reg);
+}

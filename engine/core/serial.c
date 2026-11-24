@@ -575,7 +575,15 @@ uint32_t kly_serial_write_bin(const KlySerialCtx *ctx, KlyTypeId type, const voi
     return 1;
 }
 
-static void bin_skip(KlyBinReader *r, uint8_t tag) {
+/* Unknown data is skipped without a type, so its nesting comes from the
+ * stream: bound it (real types nest a handful of levels). */
+#define BIN_SKIP_MAX_DEPTH 128
+
+static void bin_skip_at(KlyBinReader *r, uint8_t tag, uint32_t depth) {
+    if (depth > BIN_SKIP_MAX_DEPTH) {
+        r->failed = true;
+        return;
+    }
     switch (tag) {
     case TAG_BOOL: kly_bin_read_u8(r); break;
     case TAG_INT: kly_bin_read_vari(r); break;
@@ -592,18 +600,20 @@ static void bin_skip(KlyBinReader *r, uint8_t tag) {
         uint32_t n = kly_bin_read_u32(r);
         for (uint32_t i = 0; i < n && !r->failed; ++i) {
             kly_bin_read_str(r);
-            bin_skip(r, kly_bin_read_u8(r));
+            bin_skip_at(r, kly_bin_read_u8(r), depth + 1);
         }
         break;
     }
     case TAG_ARRAY: {
         uint64_t n = kly_bin_read_varu(r);
-        for (uint64_t i = 0; i < n && !r->failed; ++i) bin_skip(r, kly_bin_read_u8(r));
+        for (uint64_t i = 0; i < n && !r->failed; ++i) bin_skip_at(r, kly_bin_read_u8(r), depth + 1);
         break;
     }
     default: r->failed = true; break;
     }
 }
+
+static void bin_skip(KlyBinReader *r, uint8_t tag) { bin_skip_at(r, tag, 0); }
 
 static bool bin_read_value(const KlySerialCtx *ctx, const KlyTypeDesc *d, void *p, uint8_t tag, KlyBinReader *r,
                            const char *path);
