@@ -118,6 +118,59 @@ KLY_TEST(kgui_input_hover_press_click) {
     fx_free(&f);
 }
 
+/* Hover counts follow nodes that move: reparenting a hovered node, removing
+ * a node whose children survive as roots, and rebuilding the mirror must
+ * leave no ancestor stuck in :hover (or wrapped round from zero). */
+KLY_TEST(kgui_hover_survives_reparent_and_sync) {
+    Fixture f = fx_make();
+    KlyEntity r = kui(&f, "box align-items=\"start\" {\n"
+                          " box id=\"left\" width=200 height=100 { button id=\"a\" width=50 height=50 }\n"
+                          " box id=\"right\" width=200 height=100 }");
+    KLY_REQUIRE(r);
+    kly_gui_update(f.ui, 0);
+    KlyEntity left = by_id(&f, r, "left"), right = by_id(&f, r, "right"), a = by_id(&f, r, "a");
+    ptr(&f, KLY_GUI_IN_POINTER_MOVE, 10, 10);
+    KLY_REQUIRE(kly_gui_hovered(f.ui) == a);
+    KLY_EXPECT(kly_gui_state(f.ui, left) & KLY_GUI_STATE_HOVER);
+
+    /* Move the hovered button under `right`: hover moves with it. */
+    KLY_REQUIRE(kly_gui_node_insert(f.ui, right, a, 0));
+    KLY_EXPECT(!(kly_gui_state(f.ui, left) & KLY_GUI_STATE_HOVER));
+    KLY_EXPECT(kly_gui_state(f.ui, right) & KLY_GUI_STATE_HOVER);
+    kly_gui_update(f.ui, 0);
+    ptr(&f, KLY_GUI_IN_POINTER_MOVE, 700, 500); /* only the root is under the pointer */
+    KLY_EXPECT(!(kly_gui_state(f.ui, left) & KLY_GUI_STATE_HOVER));
+    KLY_EXPECT(!(kly_gui_state(f.ui, right) & KLY_GUI_STATE_HOVER));
+    KLY_EXPECT(!(kly_gui_state(f.ui, a) & KLY_GUI_STATE_HOVER));
+    KLY_EXPECT(kly_gui_state(f.ui, r) & KLY_GUI_STATE_HOVER);
+
+    /* Rebuild the mirror while `a` (now first in `right`, at y=100) is hovered and focused. */
+    ptr(&f, KLY_GUI_IN_POINTER_MOVE, 10, 110);
+    KLY_REQUIRE(kly_gui_hovered(f.ui) == a);
+    kly_gui_focus(f.ui, a);
+    kly_gui_sync_from_ecs(f.ui);
+    kly_gui_update(f.ui, 0);
+    KLY_EXPECT_EQ_U64(kly_gui_hovered(f.ui), a);
+    KLY_EXPECT_EQ_U64(kly_gui_focused(f.ui), a);
+    KLY_EXPECT(kly_gui_state(f.ui, a) & KLY_GUI_STATE_HOVER);
+    KLY_EXPECT(kly_gui_state(f.ui, right) & KLY_GUI_STATE_HOVER);
+    ptr(&f, KLY_GUI_IN_POINTER_MOVE, 700, 500);
+    KLY_EXPECT(!(kly_gui_state(f.ui, a) & KLY_GUI_STATE_HOVER));
+    KLY_EXPECT(!(kly_gui_state(f.ui, right) & KLY_GUI_STATE_HOVER));
+
+    /* Remove the node component of `right` while `a` is hovered: `a`
+     * survives as a root and must not keep the pointer's count. */
+    ptr(&f, KLY_GUI_IN_POINTER_MOVE, 10, 110);
+    KLY_REQUIRE(kly_gui_hovered(f.ui) == a);
+    kly_remove_id(f.ecs, right, KlyGuiNode__kly_type);
+    KLY_EXPECT(kly_gui_is_node(f.ui, a));
+    KLY_EXPECT_EQ_U64(kly_gui_hovered(f.ui), 0);
+    KLY_EXPECT(!(kly_gui_state(f.ui, a) & KLY_GUI_STATE_HOVER));
+    KLY_EXPECT(!(kly_gui_state(f.ui, r) & KLY_GUI_STATE_HOVER));
+    drain(&f);
+    fx_free(&f);
+}
+
 KLY_TEST(kgui_input_slider_and_list) {
     Fixture f = fx_make();
     KlyEntity r = kui(&f, "box align-items=\"start\" {\n"
@@ -820,4 +873,85 @@ KLY_TEST(kgui_custom_nodes) {
     KLY_EXPECT_NEAR(kly_gui_rect(f.ui, by_id(&f, r, "m")).w, 2, 0); /* padding only */
     KLY_EXPECT_EQ_INT(kly_gui_draw(f.ui)->quads.len, 0);
     fx_free(&f);
+}
+
+/* ---- randomized tree edits against the hover / focus invariants ---- */
+
+static uint32_t rk_rand(uint64_t *s) {
+    *s = *s * 6364136223846793005ull + 1442695040888963407ull;
+    return (uint32_t)(*s >> 33);
+}
+
+/* With one pointer, a node is :hover exactly when it is the hovered node
+ * or one of its ancestors. Edits, reparenting, mirror rebuilds and odd
+ * sizes (zero, negative, percentages of nothing) must keep that true. */
+KLY_TEST(kgui_random_edits_keep_hover_consistent) {
+    for (uint64_t seed = 1; seed <= 40; seed++) {
+        Fixture f = fx_make();
+        uint64_t rng = seed;
+        KlyEntity nodes[64];
+        uint32_t n = 0;
+        nodes[n++] = kly_gui_node_new(f.ui, KLY_GUI_BOX, KLY_ENTITY_NULL);
+        for (uint32_t step = 0; step < 300; step++) {
+            uint32_t op = rk_rand(&rng) % 12;
+            KlyEntity pick = nodes[rk_rand(&rng) % n];
+            bool live = kly_gui_is_node(f.ui, pick);
+            if (op <= 2 && n < 64) {
+                static const KlyGuiKind kinds[] = { KLY_GUI_BOX, KLY_GUI_BUTTON, KLY_GUI_TEXT, KLY_GUI_SCROLL, KLY_GUI_LIST };
+                KlyEntity parent = live && rk_rand(&rng) % 8 ? pick : KLY_ENTITY_NULL;
+                KlyEntity e = kly_gui_node_new(f.ui, kinds[rk_rand(&rng) % 5], parent);
+                if (e) nodes[n++] = e;
+            } else if (op == 3 && live) {
+                kly_gui_node_destroy(f.ui, pick);
+            } else if (op == 4 && live) {
+                KlyEntity to = nodes[rk_rand(&rng) % n];
+                kly_gui_node_insert(f.ui, kly_gui_is_node(f.ui, to) && rk_rand(&rng) % 6 ? to : KLY_ENTITY_NULL, pick,
+                                    rk_rand(&rng) % 4);
+            } else if (op == 5 && live) {
+                static const float sizes[] = { 0, -20, 40, 120, 600, 1e7f };
+                kly_gui_set_len(f.ui, pick, rk_rand(&rng) % 2 ? KLY_GUI_P_WIDTH : KLY_GUI_P_HEIGHT,
+                                rk_rand(&rng) % 3 ? kly_gui_px(sizes[rk_rand(&rng) % 6])
+                                                  : kly_gui_pct((float)(rk_rand(&rng) % 150)));
+            } else if (op == 6 && live) {
+                kly_gui_set_float(f.ui, pick, (KlyGuiProp)(KLY_GUI_P_PADDING_LEFT + rk_rand(&rng) % 9),
+                                  (float)((int)(rk_rand(&rng) % 60) - 20));
+                kly_gui_set_enum(f.ui, pick, KLY_GUI_P_DIRECTION, (int)(rk_rand(&rng) % 4));
+                kly_gui_set_enum(f.ui, pick, KLY_GUI_P_WRAP, (int)(rk_rand(&rng) % 2));
+                kly_gui_set_float(f.ui, pick, KLY_GUI_P_GROW, (float)(rk_rand(&rng) % 3));
+            } else if (op == 7 && live) {
+                kly_gui_set_flags(f.ui, pick, KLY_GUI_HIDDEN, rk_rand(&rng) % 3 == 0);
+                kly_gui_set_enum(f.ui, pick, KLY_GUI_P_POSITION, (int)(rk_rand(&rng) % 4 == 0));
+            } else if (op == 8 && live) {
+                kly_gui_set_text(f.ui, pick, rk_rand(&rng) % 2 ? "" : "some words that wrap around");
+                kly_gui_focus(f.ui, pick);
+            } else if (op == 9) {
+                kly_gui_sync_from_ecs(f.ui);
+            } else {
+                kly_gui_update(f.ui, 1.0f / 60.0f);
+                ptr(&f, KLY_GUI_IN_POINTER_MOVE, (float)(rk_rand(&rng) % 800), (float)(rk_rand(&rng) % 600));
+                if (rk_rand(&rng) % 4 == 0) ptr(&f, KLY_GUI_IN_POINTER_DOWN, 10, 10);
+                if (rk_rand(&rng) % 4 == 0) ptr(&f, KLY_GUI_IN_POINTER_UP, 10, 10);
+            }
+            /* Invariants. */
+            KlyEntity h = kly_gui_hovered(f.ui);
+            KLY_REQUIRE(!h || kly_gui_is_node(f.ui, h));
+            KlyEntity fo = kly_gui_focused(f.ui);
+            KLY_REQUIRE(!fo || kly_gui_is_node(f.ui, fo));
+            for (uint32_t i = 0; i < n; i++) {
+                if (!kly_gui_is_node(f.ui, nodes[i])) continue;
+                bool chain = false;
+                for (KlyEntity a = h; a && !chain; a = kly_gui_parent(f.ui, a)) chain = a == nodes[i];
+                bool hov = (kly_gui_state(f.ui, nodes[i]) & KLY_GUI_STATE_HOVER) != 0;
+                if (hov != chain) {
+                    kly_test_fail(__FILE__, __LINE__, "seed %llu step %u op %u: node %u hover %d, in chain %d",
+                                  (unsigned long long)seed, step, op, i, hov, chain);
+                    step = 1000;
+                    break;
+                }
+            }
+        }
+        kly_gui_update(f.ui, 0);
+        drain(&f);
+        fx_free(&f);
+    }
 }

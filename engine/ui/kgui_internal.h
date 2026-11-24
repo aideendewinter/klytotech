@@ -301,6 +301,15 @@ const char *gui_resolve_loc(KlyGuiCtx *ctx, const char *key, KlyStrBuf *tmp);
 
 /* kgui_input.c */
 void gui_input_node_removed(KlyGuiCtx *ctx, uint32_t idx);
+/* Hover counts follow a subtree being moved: -1 on its old ancestors before
+ * unlinking, +1 on the new ones after linking. */
+void gui_input_subtree_moving(KlyGuiCtx *ctx, NodeRt *n, int delta);
+/* Interaction state by entity across a mirror rebuild (sync from the ECS). */
+typedef struct GuiInputRefs {
+    KlyEntity hover[MAX_POINTERS], pressed[MAX_POINTERS], focus;
+} GuiInputRefs;
+void gui_input_detach(KlyGuiCtx *ctx, GuiInputRefs *out);
+void gui_input_attach(KlyGuiCtx *ctx, const GuiInputRefs *in);
 void gui_scroll_into_view(KlyGuiCtx *ctx, NodeRt *n);
 void gui_activate(KlyGuiCtx *ctx, NodeRt *n);
 
