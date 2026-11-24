@@ -8,3 +8,4 @@ build/
 *.dylib
 *.exe
 *.pdb
+zig-pkg/
