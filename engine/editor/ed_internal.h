@@ -23,6 +23,7 @@
  *   ed_viewport.c   camera, picking, gizmos, placement, overlays
  *   ed_snap.c       snapping and gizmo math (pure)
  *   ed_build.c      tilemap Build panel
+ *   ed_terrain.c    Terrain panel, brush tool and gizmo
  *   ed_play.c       play mode (editor side); ed_play_child.c child process;
  *   ed_ipc.c        shared memory, rings, processes, crash capture
  *   ed_ext.c        extensions; ed_graph.c node graph editor widget
@@ -49,6 +50,8 @@ typedef struct EdGpu EdGpu;
 typedef struct EdPlay EdPlay;
 typedef struct EdExtHost EdExtHost;
 typedef struct EdBuild EdBuild;
+typedef struct EdTerrain EdTerrain;
+typedef struct KlyTerrain KlyTerrain;
 typedef struct EdGraphView EdGraphView;
 
 /* ---- theme ---- */
@@ -281,6 +284,8 @@ typedef struct EdScene {
     uint32_t clear;        /* 0xRRGGBBAA */
     uint32_t accent;       /* selection outline, 0xRRGGBBAA */
     const char *root;      /* project directory (assets), NULL = none */
+    KlyTerrain *terrain;   /* the active world's terrain (may be NULL) */
+    KlyDVec3 cam_world;    /* camera position in that world, metres */
 } EdScene;
 
 /* ---- GPU (ed_gpu.c) ---- */
@@ -297,6 +302,8 @@ uint64_t ed_gpu_scene_texture(EdGpu *g, const EdScene *scene);
 uint64_t ed_gpu_cpu_texture(EdGpu *g, uint32_t slot, const uint8_t *rgba, uint32_t w, uint32_t h, uint64_t gen);
 bool ed_gpu_render_offscreen(EdGpu *g, ImDrawData *dd, uint32_t w, uint32_t h, uint8_t *out, KlyEditorFrameStats *st);
 bool ed_gpu_present(EdGpu *g, ImDrawData *dd, KlySwapchain *sc, KlyEditorFrameStats *st);
+/* Drops the scene renderer's GPU copies of a terrain (before destroying it). */
+void ed_gpu_release_terrain(EdGpu *g, const KlyTerrain *t);
 /* Scene renderer (ed_scene_gpu.c), called by ed_gpu.c inside the frame. */
 typedef struct EdSceneGpu EdSceneGpu;
 typedef struct KlyRenderGraph KlyRenderGraph;
@@ -314,6 +321,7 @@ typedef struct EdSceneGpuStats {
 EdSceneGpuStats ed_scene_gpu_stats(const EdSceneGpu *s);
 /* The viewport's scene renderer (NULL without a GPU). */
 EdSceneGpu *ed_gpu_scene(EdGpu *g);
+void ed_scene_gpu_release_terrain(EdSceneGpu *s, const KlyTerrain *t);
 
 /* ---- UI test anchors (ed_kui.c) ---- */
 
@@ -382,6 +390,7 @@ struct KlyEditor {
     EdViewport vp;
     EdScene scene;
     EdBuild *build;
+    EdTerrain *terrain;
     EdPlay *play;
     EdExtHost *ext;
     KlyGraphRegistry *graphs;
@@ -458,6 +467,19 @@ void ed_build_scene(KlyEditor *ed, EdScene *scene);
 bool ed_build_viewport_input(KlyEditor *ed, KlyVec3 origin, KlyVec3 dir, bool pressed, bool down, bool released);
 void ed_build_overlay(KlyEditor *ed, void *draw_list);
 bool ed_build_tool_active(const KlyEditor *ed);
+
+/* Terrain panel (ed_terrain.c). */
+EdTerrain *ed_terrain_create(KlyEditor *ed);
+void ed_terrain_destroy(EdTerrain *t);
+/* The active world's terrain (created on first use). */
+KlyTerrain *ed_terrain_current(KlyEditor *ed);
+/* Editable columns follow the active zone; their tiles are loaded. */
+void ed_terrain_update(KlyEditor *ed);
+bool ed_terrain_save(KlyEditor *ed);
+bool ed_terrain_tool_active(const KlyEditor *ed);
+bool ed_terrain_viewport_input(KlyEditor *ed, KlyVec3 origin, KlyVec3 dir, bool pressed, bool down, bool released);
+void ed_terrain_overlay(KlyEditor *ed, void *draw_list);
+void ed_terrain_panel(KlyEditor *ed, void *user);
 
 /* Play mode (ed_play.c). */
 EdPlay *ed_play_create(KlyEditor *ed);

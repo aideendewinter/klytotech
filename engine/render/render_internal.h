@@ -141,7 +141,7 @@ enum {
 };
 uint32_t render_pipe_key(uint32_t group_key, bool dither);
 
-#define RENDER_HDR_FORMAT KLY_FORMAT_RGBA16_FLOAT
+#define RENDER_HDR_FORMAT KLY_RENDER_HDR_FORMAT
 
 typedef struct RenderTexture {
     uint64_t guid;

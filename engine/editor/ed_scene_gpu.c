@@ -21,6 +21,7 @@
 #include "kly/log.h"
 #include "kly/render.h"
 #include "kly/render_assets.h"
+#include "kly/terrain_render.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -36,6 +37,7 @@ struct EdSceneGpu {
     KlyRhi *rhi;
     KlyRenderer *renderer;
     KlyViewHistory *history;
+    KlyTerrainRenderer *terrain;
     KlyVec(CachedZone) zones;
     /* project assets */
     char root[512];
@@ -80,6 +82,7 @@ EdSceneGpu *ed_scene_gpu_create(KlyRhi *rhi) {
     s->renderer = kly_renderer_create(rhi, NULL);
     if (!s->renderer) kly_log_warn("editor: renderer unavailable, the viewport stays empty");
     else s->history = kly_view_history_create(s->renderer);
+    if (s->renderer) s->terrain = kly_terrain_renderer_create(rhi, KLY_RENDER_HDR_FORMAT, 0);
     make_cube(s);
     return s;
 }
@@ -131,11 +134,16 @@ void ed_scene_gpu_destroy(EdSceneGpu *s) {
     project_close(s);
     kly_vec_free(&s->zones);
     kly_map_free(&s->path_models);
+    kly_terrain_renderer_destroy(s->terrain);
     if (s->renderer) {
         kly_view_history_destroy(s->renderer, s->history);
         kly_renderer_destroy(s->renderer);
     }
     kly_free(s);
+}
+
+void ed_scene_gpu_release_terrain(EdSceneGpu *s, const KlyTerrain *t) {
+    if (s) kly_terrain_renderer_release(s->terrain, t);
 }
 
 bool ed_scene_gpu_mesh_bounds(EdSceneGpu *s, uint64_t model, uint32_t mesh, KlyAabb *out) {
@@ -285,6 +293,22 @@ static void update_selection(EdSceneGpu *s, const EdScene *scene) {
     kly_vec_free(&boxes);
 }
 
+/* Terrain draws into the lit HDR image (KlyRenderView.draw_hook), so it
+ * gets the same TAA, bloom and tonemapping as the meshes. */
+typedef struct EdTerrainDraw {
+    EdSceneGpu *s;
+    const EdScene *scene;
+    const KlyRenderView *view;
+} EdTerrainDraw;
+
+static void draw_terrain(void *user, KlyRenderGraph *g, KlyRgTexture color, KlyRgTexture depth, KlyMat4 proj) {
+    const EdTerrainDraw *t = user;
+    KlyTerrainView tv = { .view = t->view->view, .proj = proj, .camera = t->scene->cam_world,
+                          .sun_direction = t->view->sun_direction, .sun_color = t->view->sun_color,
+                          .ambient = t->view->ambient };
+    kly_terrain_render_add(g, t->s->terrain, t->scene->terrain, &tv, color, depth, "terrain");
+}
+
 uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene) {
     if (!s || !s->renderer || !scene->width || !scene->height) return 0;
     project_open(s, scene->root);
@@ -349,6 +373,11 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
         .zones = vz.data, .zone_count = vz.len, .cull_flags = KLY_CULL_FRUSTUM | KLY_CULL_CONE | KLY_CULL_HIZ,
         .path = KLY_RENDER_PATH_FULL, .flags = KLY_VIEW_NO_SKY, .history = s->history, .camera_motion = motion,
     };
+    EdTerrainDraw td = { s, scene, &rv };
+    if (scene->terrain && s->terrain) {
+        rv.draw_hook = draw_terrain;
+        rv.draw_user = &td;
+    }
     KlyViewOutputs vo = kly_render_add_view(g, s->renderer, &rv, "editor/scene");
     kly_vec_free(&vz);
     update_selection(s, scene);

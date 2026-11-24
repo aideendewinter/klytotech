@@ -40,6 +40,7 @@ const modules = .{
     @import("engine/audio/module.zig"),
     @import("engine/portal/module.zig"),
     @import("engine/shift/module.zig"),
+    @import("engine/terrain/module.zig"),
     @import("engine/runtime/module.zig"),
 };
 
@@ -130,6 +131,9 @@ pub fn build(b: *std.Build) void {
     }
     const engine = b.addLibrary(.{ .name = "klytotech", .root_module = engine_mod });
     b.installArtifact(engine);
+    // Public headers, for game modules built outside this build (the runtime
+    // and the editor's play mode look in <prefix>/include).
+    b.installDirectory(.{ .source_dir = b.path("include/kly"), .install_dir = .header, .install_subdir = "kly" });
 
     // ---- editor library ----
     const editor_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });

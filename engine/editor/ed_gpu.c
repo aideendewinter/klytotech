@@ -140,6 +140,10 @@ void ed_gpu_destroy(EdGpu *g) {
     kly_free(g);
 }
 
+void ed_gpu_release_terrain(EdGpu *g, const KlyTerrain *t) {
+    if (g) ed_scene_gpu_release_terrain(g->scene_gpu, t);
+}
+
 /* ---- textures ------------------------------------------------------------- */
 
 static KlyTexture texture_from(EdGpu *g, ImTextureData *t) {

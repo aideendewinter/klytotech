@@ -98,6 +98,7 @@ static int run(const PlayerArgs *a) {
     }
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){
         .project_path = a->project, .workers = a->workers, .renderer = !a->headless, .audio = !a->headless,
+        .assets = true, .cook_assets = true, /* source projects: cook what's stale before playing */
         .window = window, .build_modules = a->modules, .hot_reload = a->hot_reload,
         .ui = !a->headless && !a->no_ui, .fonts = fonts, .font_count = a->font_count });
     for (uint32_t i = 0; i < a->font_count; ++i) kly_free(font_data[i]); /* the runtime copied them */

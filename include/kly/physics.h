@@ -155,7 +155,7 @@ typedef struct KlyMeshShapeDesc {
 
 typedef struct KlyHeightfieldDesc {
     const float *heights;  /* samples x samples, row-major (z rows, x columns) */
-    uint32_t samples;      /* per side; a power of two (>= 4) */
+    uint32_t samples;      /* per side, >= 4 (powers of two and 2^n + 1 are cheapest) */
     KlyVec3 offset;        /* local position of sample (0, 0) */
     KlyVec3 scale;         /* sample spacing in x/z, height scale in y */
 } KlyHeightfieldDesc;

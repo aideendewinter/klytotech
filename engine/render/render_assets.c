@@ -303,12 +303,30 @@ void kly_scene_batch_free(KlySceneBatch *b) {
 /* ---- HLOD ---- */
 
 KlySceneHlod *kly_scene_hlod_bake(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count) {
+    return kly_scene_hlod_bake_parts(a, inst, count, NULL, 0);
+}
+
+KlySceneHlod *kly_scene_hlod_bake_parts(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count,
+                                        const KlySceneMeshPart *parts, uint32_t part_count) {
     MeshSet ms;
     mesh_set_build(a, inst, count, &ms);
     KlyVec(KlyHlodSource) src = { 0 };
     for (uint32_t i = 0; i < count; ++i)
         if (ms.of_instance.data[i] != UINT32_MAX)
             kly_vec_push(&src, ((KlyHlodSource){ arrays_view(&ms.arrays.data[ms.of_instance.data[i]]), inst[i].transform }));
+    /* each part gets a flat material of its colour */
+    KlySubmesh *subs = KLY_NEW_ARRAY(KlySubmesh, part_count ? part_count : 1);
+    for (uint32_t i = 0; i < part_count; ++i) {
+        const KlySceneMeshPart *p = &parts[i];
+        if (!p->index_count) continue;
+        SceneMaterial m = { .desc = { .base_color = p->color, .roughness = 0.9f, .base_color_texture = KLY_BINDLESS_NONE } };
+        kly_vec_push(&ms.mt.mats, m);
+        kly_vec_push(&ms.mt.keys, kly_hash_combine(0x7061727473ull, i)); /* "parts" */
+        subs[i] = (KlySubmesh){ 0, p->index_count, ms.mt.mats.len - 1 };
+        KlyMeshData md = { .positions = p->positions, .normals = p->normals, .uvs = p->uvs, .vertex_count = p->vertex_count,
+                           .indices = p->indices, .index_count = p->index_count, .submeshes = &subs[i], .submesh_count = 1 };
+        kly_vec_push(&src, ((KlyHlodSource){ md, kly_mat4_identity() }));
+    }
     KlySceneHlod *h = NULL;
     if (src.len) {
         h = KLY_NEW(KlySceneHlod);
@@ -319,6 +337,7 @@ KlySceneHlod *kly_scene_hlod_bake(const KlySceneAssets *a, const KlySceneInstanc
             h->mats = take_mats(&ms.mt, &h->mat_count);
         }
     }
+    kly_free(subs);
     kly_vec_free(&src);
     mesh_set_free(&ms);
     return h;

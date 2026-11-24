@@ -10,15 +10,20 @@
 
 #include <stdio.h>
 
-static inline void rf_write(const char *root, const char *rel, const char *text) {
+/* Writes `size` bytes (binary safe: terrain tiles are .kterr files). */
+static inline void rf_write_n(const char *root, const char *rel, const void *data, size_t size) {
     KlyStrBuf p = { 0 };
     kly_path_join(&p, root, rel);
     KlyStr dir = kly_path_dirname(kly_sb_str(&p));
     char *d = kly_strndup(dir.ptr, dir.len);
     kly_fs_mkdirs(d);
     kly_free(d);
-    KLY_CHECK(kly_fs_write(kly_sb_cstr(&p), text, strlen(text)));
+    KLY_CHECK(kly_fs_write(kly_sb_cstr(&p), data, size));
     kly_sb_free(&p);
+}
+
+static inline void rf_write(const char *root, const char *rel, const char *text) {
+    rf_write_n(root, rel, text, strlen(text));
 }
 
 static inline const char *rf_dir(const char *name, char *buf, size_t cap) {
@@ -207,7 +212,7 @@ static inline void rf_copy_example(const char *dst) {
         size_t n;
         char *d = rf_read_rel(src, *f, &n);
         KLY_CHECK(d);
-        rf_write(dst, *f, d);
+        rf_write_n(dst, *f, d, n);
         kly_free(d);
     }
     rf_free_list(&files);

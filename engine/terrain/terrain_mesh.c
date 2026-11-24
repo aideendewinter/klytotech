@@ -1,0 +1,451 @@
+/* Terrain meshes on the CPU.
+ *
+ * Chunked geomipmapping: a tile is split into chunks of chunk_q quads; a
+ * chunk at LOD l uses every 2^l-th sample. Neighbouring chunks (also across
+ * tile seams) differ by at most one level, and a finer chunk collapses the
+ * odd vertices of an edge it shares with a coarser chunk onto the even vertex
+ * before them. Both sides then draw exactly the same edge segments between
+ * the same samples, so there are no cracks and no T-junctions. The index
+ * lists depend only on (chunk_q, lod, mask) and are shared by every chunk.
+ *
+ * HLOD meshes are the same grid at a fixed coarse step, with triangles over
+ * holes dropped and one submesh per dominant splat layer. */
+#include "terrain_internal.h"
+
+#include "kly/fs.h"
+#include "kly/world.h"
+
+#include <stdlib.h>
+
+/* ---- chunk index lists ---- */
+
+uint32_t kly_terrain_lod_count(uint32_t chunk_quads) {
+    uint32_t n = 1;
+    while ((1u << n) <= chunk_quads) n++;
+    return n;
+}
+
+void kly_terrain_chunk_indices(uint32_t cq, uint32_t lod, uint32_t mask, KlyTerrainIndexVec *out) {
+    kly_vec_clear(out);
+    uint32_t step = 1u << lod;
+    if (step > cq) step = cq;
+    uint32_t n = cq / step, V = cq + 1;
+    /* Collapses odd vertices (in this level's steps) on stitched edges. */
+#define SNAP(I, J, OUT)                                                            \
+    do {                                                                           \
+        uint32_t si_ = (I), sj_ = (J);                                             \
+        if (((mask & 1u) && si_ == 0) || ((mask & 2u) && si_ == cq)) {             \
+            if ((sj_ / step) & 1u) sj_ -= step;                                    \
+        }                                                                          \
+        if (((mask & 4u) && sj_ == 0) || ((mask & 8u) && sj_ == cq)) {             \
+            if ((si_ / step) & 1u) si_ -= step;                                    \
+        }                                                                          \
+        (OUT) = sj_ * V + si_;                                                     \
+    } while (0)
+    for (uint32_t b = 0; b < n; ++b)
+        for (uint32_t a = 0; a < n; ++a) {
+            uint32_t i0 = a * step, i1 = i0 + step, j0 = b * step, j1 = j0 + step;
+            uint32_t v00, v10, v01, v11;
+            SNAP(i0, j0, v00);
+            SNAP(i1, j0, v10);
+            SNAP(i0, j1, v01);
+            SNAP(i1, j1, v11);
+            /* split along (i0, j0)-(i1, j1); counter-clockwise seen from +Y */
+            if (v00 != v01 && v01 != v11 && v00 != v11) {
+                kly_vec_push(out, v00);
+                kly_vec_push(out, v01);
+                kly_vec_push(out, v11);
+            }
+            if (v00 != v11 && v11 != v10 && v00 != v10) {
+                kly_vec_push(out, v00);
+                kly_vec_push(out, v11);
+                kly_vec_push(out, v10);
+            }
+        }
+#undef SNAP
+}
+
+/* ---- vertices ---- */
+
+uint32_t kly_terrain_oct_encode(KlyVec3 n) {
+    float s = fabsf(n.x) + fabsf(n.y) + fabsf(n.z);
+    float x = s > 0 ? n.x / s : 0, y = s > 0 ? n.y / s : 0;
+    if (n.z < 0) {
+        float ox = (1.0f - fabsf(y)) * (x >= 0 ? 1.0f : -1.0f);
+        float oy = (1.0f - fabsf(x)) * (y >= 0 ? 1.0f : -1.0f);
+        x = ox, y = oy;
+    }
+    int32_t ix = (int32_t)lrintf(KLY_CLAMP(x, -1.0f, 1.0f) * 32767.0f);
+    int32_t iy = (int32_t)lrintf(KLY_CLAMP(y, -1.0f, 1.0f) * 32767.0f);
+    return ((uint32_t)(uint16_t)(int16_t)ix) | ((uint32_t)(uint16_t)(int16_t)iy << 16);
+}
+
+void kly_terrain_chunk_vertices(const KlyTerrain *t, const KlyTerrainTile *tile, uint32_t cx, uint32_t cz,
+                                KlyTerrainVertex *out) {
+    uint32_t cq = t->chunk_q, W = cq + 3, res = t->res;
+    int64_t bi = (int64_t)cx * cq - 1, bj = (int64_t)cz * cq - 1; /* window origin (tile-local) */
+    int64_t gx0 = (int64_t)tile->data.column.x * t->q, gz0 = (int64_t)tile->data.column.z * t->q;
+    float *win = KLY_NEW_ARRAY(float, (size_t)W * W);
+    for (uint32_t j = 0; j < W; ++j)
+        for (uint32_t i = 0; i < W; ++i) {
+            int64_t li = bi + i, lj = bj + j;
+            float h;
+            if (li >= 0 && lj >= 0 && li < res && lj < res) {
+                h = kly_terrain_dequantize(&t->s, tile->data.heights[lj * res + li]);
+            } else if (!kly_terrain_get_height(t, gx0 + li, gz0 + lj, &h)) {
+                /* no neighbour: extend the edge */
+                int64_t ci = KLY_CLAMP(li, 0, (int64_t)res - 1), cj = KLY_CLAMP(lj, 0, (int64_t)res - 1);
+                h = kly_terrain_dequantize(&t->s, tile->data.heights[cj * res + ci]);
+            }
+            win[j * W + i] = h;
+        }
+    float sx = (float)t->sx, sz = (float)t->sz;
+    for (uint32_t j = 0; j <= cq; ++j)
+        for (uint32_t i = 0; i <= cq; ++i) {
+            uint32_t wi = i + 1, wj = j + 1;
+            float h = win[wj * W + wi];
+            float dx = (win[wj * W + wi + 1] - win[wj * W + wi - 1]) / (2 * sx);
+            float dz = (win[(wj + 1) * W + wi] - win[(wj - 1) * W + wi]) / (2 * sz);
+            KlyTerrainVertex *v = &out[j * (cq + 1) + i];
+            v->x = (float)(bi + 1 + i) * sx;
+            v->y = h;
+            v->z = (float)(bj + 1 + j) * sz;
+            v->normal = kly_terrain_oct_encode(kly_v3_norm(kly_v3(-dx, 1.0f, -dz)));
+        }
+    kly_free(win);
+}
+
+/* ---- LOD selection ---- */
+
+static int lod_cmp(const void *a, const void *b) {
+    uint64_t x = kly_terrain_column_key(((const KlyTerrainLodTile *)a)->column);
+    uint64_t y = kly_terrain_column_key(((const KlyTerrainLodTile *)b)->column);
+    return x < y ? -1 : x > y;
+}
+
+void kly_terrain_lods_free(KlyTerrainLodVec *v) {
+    kly_vec_foreach(KlyTerrainLodTile, lt, v) {
+        kly_free(lt->lod);
+        kly_free(lt->mask);
+    }
+    kly_vec_free(v);
+}
+
+void kly_terrain_select_lods(const KlyTerrain *t, KlyDVec3 cam, const KlyTerrainLodParams *p, KlyTerrainLodVec *out) {
+    kly_terrain_lods_free(out);
+    uint32_t C = t->chunks, cq = t->chunk_q;
+    uint32_t lods = kly_terrain_lod_count(cq);
+    uint32_t max_lod = lods - 1;
+    if (p && p->max_lod && p->max_lod < max_lod) max_lod = p->max_lod;
+    double chunk_x = cq * t->sx, chunk_z = cq * t->sz;
+    double d0 = p && p->lod0_distance > 0 ? p->lod0_distance : 2.0 * KLY_MAX(chunk_x, chunk_z);
+    double radius = 0.5 * sqrt(chunk_x * chunk_x + chunk_z * chunk_z);
+    kly_vec_foreach(KlyTerrainTile *, tp, &t->tiles) {
+        KlyTerrainLodTile lt = { .column = (*tp)->data.column, .chunks = C };
+        lt.lod = KLY_NEW_ARRAY(uint8_t, (size_t)C * C);
+        lt.mask = KLY_NEW_ARRAY(uint8_t, (size_t)C * C);
+        const KlyTerrainTileData *d = &(*tp)->data;
+        KlyDVec3 o = kly_terrain_column_origin(t, d->column);
+        for (uint32_t cz = 0; cz < C; ++cz)
+            for (uint32_t cx = 0; cx < C; ++cx) {
+                uint32_t mi = cx * cq + cq / 2, mj = cz * cq + cq / 2;
+                double cy = kly_terrain_dequantize(&t->s, d->heights[mj * t->res + mi]);
+                double dx = o.x + (cx + 0.5) * chunk_x - cam.x, dy = cy - cam.y, dz = o.z + (cz + 0.5) * chunk_z - cam.z;
+                double dist = sqrt(dx * dx + dy * dy + dz * dz) - radius;
+                uint32_t l = 0;
+                if (dist > d0) l = (uint32_t)floor(log2(dist / d0)) + 1;
+                lt.lod[cz * C + cx] = (uint8_t)KLY_MIN(l, max_lod);
+            }
+        kly_vec_push(out, lt);
+    }
+    if (out->len) qsort(out->data, out->len, sizeof *out->data, lod_cmp);
+    KlyMap at = { 0 };
+    for (uint32_t i = 0; i < out->len; ++i) kly_map_set(&at, kly_terrain_column_key(out->data[i].column), i);
+    /* Neighbour of chunk (cx, cz) of tile i in direction k: tile index and chunk. */
+#define NEIGHBOUR_LOD(I, CX, CZ, K, OUT_LOD)                                                  \
+    do {                                                                                      \
+        static const int ddx_[4] = { -1, 1, 0, 0 }, ddz_[4] = { 0, 0, -1, 1 };                 \
+        int64_t nx_ = (int64_t)(CX) + ddx_[K], nz_ = (int64_t)(CZ) + ddz_[K];                 \
+        KlyTerrainColumn c_ = out->data[I].column;                                            \
+        if (nx_ < 0) c_.x--, nx_ += C;                                                        \
+        if (nx_ >= C) c_.x++, nx_ -= C;                                                       \
+        if (nz_ < 0) c_.z--, nz_ += C;                                                        \
+        if (nz_ >= C) c_.z++, nz_ -= C;                                                       \
+        uint64_t ni_;                                                                         \
+        (OUT_LOD) = -1;                                                                       \
+        if (kly_map_get(&at, kly_terrain_column_key(c_), &ni_))                               \
+            (OUT_LOD) = out->data[ni_].lod[nz_ * C + nx_];                                    \
+    } while (0)
+    /* Relax: lower (refine) any chunk more than one level above a neighbour.
+     * Levels only decrease, so this terminates. */
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (uint32_t i = 0; i < out->len; ++i)
+            for (uint32_t cz = 0; cz < C; ++cz)
+                for (uint32_t cx = 0; cx < C; ++cx) {
+                    uint8_t *l = &out->data[i].lod[cz * C + cx];
+                    for (int k = 0; k < 4; ++k) {
+                        int nl;
+                        NEIGHBOUR_LOD(i, cx, cz, k, nl);
+                        if (nl >= 0 && *l > nl + 1) {
+                            *l = (uint8_t)(nl + 1);
+                            changed = true;
+                        }
+                    }
+                }
+    }
+    for (uint32_t i = 0; i < out->len; ++i)
+        for (uint32_t cz = 0; cz < C; ++cz)
+            for (uint32_t cx = 0; cx < C; ++cx) {
+                uint8_t m = 0, l = out->data[i].lod[cz * C + cx];
+                for (int k = 0; k < 4; ++k) {
+                    int nl;
+                    NEIGHBOUR_LOD(i, cx, cz, k, nl);
+                    if (nl > (int)l) m |= (uint8_t)(1u << k);
+                }
+                out->data[i].mask[cz * C + cx] = m;
+            }
+#undef NEIGHBOUR_LOD
+    kly_map_free(&at);
+}
+
+/* ---- simplified meshes ---- */
+
+void kly_terrain_mesh_free(KlyTerrainMesh *m) {
+    kly_vec_free(&m->positions);
+    kly_vec_free(&m->normals);
+    kly_vec_free(&m->uvs);
+    kly_vec_free(&m->indices);
+    memset(m, 0, sizeof *m);
+}
+
+typedef KlyVec(uint32_t) IndexVec;
+
+/* Appends per-group index lists to m in group order and fills ranges. */
+static void flush_groups(KlyTerrainMesh *m, IndexVec *groups, uint32_t count, uint32_t *ranges) {
+    for (uint32_t g = 0; g < count; ++g) {
+        ranges[g] = m->indices.len;
+        for (uint32_t k = 0; k < groups[g].len; ++k) kly_vec_push(&m->indices, groups[g].data[k]);
+        kly_vec_free(&groups[g]);
+    }
+    ranges[count] = m->indices.len;
+}
+
+static void mesh_grid(const KlyTerrainTileData *d, KlyVec2 spacing, uint32_t step_log2, KlyVec3 origin,
+                      KlyTerrainMesh *m, IndexVec *layer_groups) {
+    uint32_t res = d->resolution, q = res - 1, L = d->layer_count;
+    uint32_t step = 1u << step_log2;
+    if (step > q) step = q;
+    uint32_t n = q / step, V = n + 1, base = m->positions.len;
+    float hscale = (d->height_max - d->height_min) / 65535.0f;
+#define H(I, J) (d->height_min + (float)d->heights[(J) * res + (I)] * hscale)
+    for (uint32_t b = 0; b <= n; ++b)
+        for (uint32_t a = 0; a <= n; ++a) {
+            uint32_t i = a * step, j = b * step;
+            uint32_t il = i >= step ? i - step : i, ir = i + step <= q ? i + step : i;
+            uint32_t jd = j >= step ? j - step : j, ju = j + step <= q ? j + step : j;
+            float dx = (H(ir, j) - H(il, j)) / ((float)(ir - il) * spacing.x);
+            float dz = (H(i, ju) - H(i, jd)) / ((float)(ju - jd) * spacing.y);
+            kly_vec_push(&m->positions, kly_v3(origin.x + (float)i * spacing.x, origin.y + H(i, j), origin.z + (float)j * spacing.y));
+            kly_vec_push(&m->normals, kly_v3_norm(kly_v3(-dx, 1.0f, -dz)));
+            kly_vec_push(&m->uvs, kly_v2((float)i / (float)q, (float)j / (float)q));
+        }
+    for (uint32_t b = 0; b < n; ++b)
+        for (uint32_t a = 0; a < n; ++a) {
+            uint32_t i0 = a * step, j0 = b * step;
+            bool hole = false;
+            for (uint32_t j = j0; j <= j0 + step && !hole; ++j)
+                for (uint32_t i = i0; i <= i0 + step && !hole; ++i) hole = terrain_hole_get(d->holes, j * res + i);
+            if (hole) continue;
+            uint32_t v00 = base + b * V + a, v10 = v00 + 1, v01 = v00 + V, v11 = v01 + 1;
+            uint32_t tris[2][3] = { { v00, v01, v11 }, { v00, v11, v10 } };
+            uint32_t s00 = j0 * res + i0, s10 = s00 + step, s01 = s00 + step * res, s11 = s01 + step;
+            uint32_t samples[2][3] = { { s00, s01, s11 }, { s00, s11, s10 } };
+            for (int tri = 0; tri < 2; ++tri) {
+                uint32_t sum[KLY_TERRAIN_MAX_LAYERS] = { 0 }, best = 0;
+                for (int k = 0; k < 3; ++k)
+                    for (uint32_t l = 0; l < L; ++l) sum[l] += d->splat[(size_t)samples[tri][k] * L + l];
+                for (uint32_t l = 1; l < L; ++l)
+                    if (sum[l] > sum[best]) best = l;
+                for (int k = 0; k < 3; ++k) kly_vec_push(&layer_groups[best], tris[tri][k]);
+            }
+        }
+#undef H
+}
+
+void kly_terrain_mesh_from_data(const KlyTerrainTileData *d, KlyVec2 spacing, uint32_t step_log2, KlyVec3 origin,
+                                KlyTerrainMesh *out) {
+    memset(out, 0, sizeof *out);
+    IndexVec groups[KLY_TERRAIN_MAX_LAYERS] = { { 0 } };
+    mesh_grid(d, spacing, step_log2, origin, out, groups);
+    flush_groups(out, groups, d->layer_count, out->first_index);
+    for (uint32_t l = d->layer_count; l <= KLY_TERRAIN_MAX_LAYERS; ++l) out->first_index[l] = out->indices.len;
+}
+
+/* ---- foliage low meshes ---- */
+
+static uint32_t add_vertex(KlyTerrainMesh *m, KlyVec3 p, KlyVec3 n) {
+    kly_vec_push(&m->positions, p);
+    kly_vec_push(&m->normals, n);
+    kly_vec_push(&m->uvs, kly_v2(p.x + 0.5f, p.y));
+    return m->positions.len - 1;
+}
+
+static void add_tri(KlyTerrainMesh *m, KlyVec3 a, KlyVec3 b, KlyVec3 c) {
+    KlyVec3 n = kly_v3_norm(kly_v3_cross(kly_v3_sub(b, a), kly_v3_sub(c, a)));
+    uint32_t ia = add_vertex(m, a, n), ib = add_vertex(m, b, n), ic = add_vertex(m, c, n);
+    kly_vec_push(&m->indices, ia);
+    kly_vec_push(&m->indices, ib);
+    kly_vec_push(&m->indices, ic);
+}
+
+static void add_quad2(KlyTerrainMesh *m, KlyVec3 a, KlyVec3 b, KlyVec3 c, KlyVec3 d) {
+    /* both sides, normals up so thin blades light like the ground */
+    KlyVec3 up = kly_v3(0, 1, 0);
+    uint32_t i[4] = { add_vertex(m, a, up), add_vertex(m, b, up), add_vertex(m, c, up), add_vertex(m, d, up) };
+    uint32_t idx[12] = { i[0], i[1], i[2], i[0], i[2], i[3], i[0], i[2], i[1], i[0], i[3], i[2] };
+    for (int k = 0; k < 12; ++k) kly_vec_push(&m->indices, idx[k]);
+}
+
+/* A ring-to-apex cone or ring-to-ring band with `seg` segments. */
+static void add_band(KlyTerrainMesh *m, float y0, float r0, float y1, float r1, uint32_t seg) {
+    for (uint32_t s = 0; s < seg; ++s) {
+        float a0 = (float)s / (float)seg * 2.0f * KLY_PI, a1 = (float)(s + 1) / (float)seg * 2.0f * KLY_PI;
+        KlyVec3 p0 = kly_v3(cosf(a0) * r0, y0, sinf(a0) * r0), p1 = kly_v3(cosf(a1) * r0, y0, sinf(a1) * r0);
+        KlyVec3 q0 = kly_v3(cosf(a0) * r1, y1, sinf(a0) * r1), q1 = kly_v3(cosf(a1) * r1, y1, sinf(a1) * r1);
+        add_tri(m, p0, q1, p1);
+        if (r1 > 0) add_tri(m, p0, q0, q1);
+    }
+}
+
+void kly_foliage_shape_mesh(KlyFoliageShape shape, KlyTerrainMesh *out) {
+    memset(out, 0, sizeof *out);
+    switch (shape) {
+    case KLY_FOLIAGE_GRASS:
+        add_quad2(out, kly_v3(-0.5f, 0, 0), kly_v3(0.5f, 0, 0), kly_v3(0.5f, 1, 0), kly_v3(-0.5f, 1, 0));
+        add_quad2(out, kly_v3(0, 0, -0.5f), kly_v3(0, 0, 0.5f), kly_v3(0, 1, 0.5f), kly_v3(0, 1, -0.5f));
+        break;
+    case KLY_FOLIAGE_BUSH:
+        add_band(out, 0.0f, 0.45f, 0.55f, 0.5f, 7);
+        add_band(out, 0.55f, 0.5f, 1.0f, 0.0f, 7);
+        break;
+    case KLY_FOLIAGE_TREE:
+        add_band(out, 0.0f, 0.06f, 0.35f, 0.06f, 5);
+        add_band(out, 0.3f, 0.32f, 1.0f, 0.0f, 7);
+        break;
+    default: /* rock */
+        add_band(out, 0.0f, 0.5f, 0.35f, 0.4f, 5);
+        add_band(out, 0.35f, 0.4f, 0.6f, 0.0f, 5);
+        break;
+    }
+    out->first_index[0] = 0;
+    for (uint32_t l = 1; l <= KLY_TERRAIN_MAX_LAYERS; ++l) out->first_index[l] = out->indices.len;
+}
+
+/* ---- HLOD ---- */
+
+KlyZoneKey kly_terrain_column_hlod_zone(KlyWorld *w, KlyTerrainColumn c, double median) {
+    KlyIVec3 cs = kly_world_cell_size(w);
+    int32_t cy = (int32_t)floor(median / cs.y);
+    KlyZoneKey z = kly_world_zone_at_cell(w, kly_iv3(c.x, cy, c.z));
+    if (z) return z;
+    KlyZoneKey best = 0;
+    int64_t best_d = INT64_MAX, best_y = 0;
+    for (uint32_t i = 0, n = kly_world_zone_count(w); i < n; ++i) {
+        KlyZoneKey k = kly_world_zone_at(w, i);
+        uint32_t nc;
+        const KlyIVec3 *cells = kly_world_zone_cells(w, k, &nc);
+        for (uint32_t j = 0; j < nc; ++j) {
+            if (cells[j].x != c.x || cells[j].z != c.z) continue;
+            int64_t d = cells[j].y > cy ? (int64_t)cells[j].y - cy : (int64_t)cy - cells[j].y;
+            if (d < best_d || (d == best_d && cells[j].y < best_y)) {
+                best = k, best_d = d, best_y = cells[j].y;
+            }
+        }
+    }
+    return best;
+}
+
+static int u16_cmp(const void *a, const void *b) {
+    return (int)*(const uint16_t *)a - (int)*(const uint16_t *)b;
+}
+
+static double median_height(const KlyTerrainTileData *d) {
+    uint32_t res = d->resolution, step = (res - 1) / 16 ? (res - 1) / 16 : 1;
+    uint16_t buf[17 * 17];
+    uint32_t n = 0;
+    for (uint32_t j = 0; j < res; j += step)
+        for (uint32_t i = 0; i < res; i += step) buf[n++] = d->heights[j * res + i];
+    qsort(buf, n, sizeof *buf, u16_cmp);
+    return d->height_min + (double)buf[n / 2] * ((double)d->height_max - d->height_min) / 65535.0;
+}
+
+void kly_terrain_hlod_free(KlyTerrainHlod *h) {
+    kly_terrain_mesh_free(&h->terrain);
+    kly_terrain_mesh_free(&h->foliage);
+    memset(h, 0, sizeof *h);
+}
+
+bool kly_terrain_hlod_zone(KlyWorld *w, const KlyTerrainSettings *s, const char *root, KlyZoneKey zone,
+                           const char *text, size_t len, KlyTerrainHlod *out) {
+    memset(out, 0, sizeof *out);
+    zone = kly_world_zone_resolve(w, zone);
+    if (!zone) return false;
+    uint32_t L = s->layer_count, F = s->foliage_count;
+    for (uint32_t l = 0; l < L; ++l) out->colors[l] = s->layers[l].color;
+    for (uint32_t f = 0; f < F; ++f) out->colors[L + f] = s->foliage[f].color;
+    out->material_count = L + F;
+    KlyIVec3 anchor = kly_world_zone_anchor(w, zone), cs = kly_world_cell_size(w);
+    IndexVec groups[KLY_TERRAIN_MAX_LAYERS] = { { 0 } };
+    if (root) {
+        KlyTerrainColumn cols[64];
+        uint32_t nc = kly_terrain_zone_columns(w, zone, cols, 64);
+        for (uint32_t i = 0; i < nc && i < 64; ++i) {
+            KlyStrBuf path = { 0 };
+            kly_terrain_tile_path(w, root, cols[i], &path);
+            KlyTerrainTileData d;
+            bool exists;
+            if (kly_terrain_tile_read_file(kly_sb_cstr(&path), &d, &exists)) {
+                if (d.layer_count == L && kly_terrain_column_hlod_zone(w, cols[i], median_height(&d)) == zone) {
+                    uint32_t q = d.resolution - 1, step_log2 = 0;
+                    while ((q >> step_log2) > 16) step_log2++;
+                    KlyVec3 origin = kly_v3((float)((int64_t)(cols[i].x - anchor.x) * cs.x), (float)(-(int64_t)anchor.y * cs.y),
+                                            (float)((int64_t)(cols[i].z - anchor.z) * cs.z));
+                    KlyVec2 spacing = kly_v2((float)cs.x / (float)q, (float)cs.z / (float)q);
+                    mesh_grid(&d, spacing, step_log2, origin, &out->terrain, groups);
+                }
+                kly_terrain_tile_data_free(&d);
+            }
+            kly_sb_free(&path);
+        }
+    }
+    flush_groups(&out->terrain, groups, L, out->terrain.first_index);
+    for (uint32_t l = L; l <= KLY_TERRAIN_MAX_LAYERS; ++l) out->terrain.first_index[l] = out->terrain.indices.len;
+    /* foliage marked for HLOD, as low meshes, grouped by type */
+    KlyFoliageVec inst = { 0 };
+    if (text && F) kly_terrain_foliage_from_zone_text(text, len, s, &inst);
+    KlyTerrainMesh shapes[KLY_FOLIAGE_SHAPE_COUNT];
+    for (uint32_t k = 0; k < KLY_FOLIAGE_SHAPE_COUNT; ++k) kly_foliage_shape_mesh((KlyFoliageShape)k, &shapes[k]);
+    for (uint32_t f = 0; f < F; ++f) {
+        out->foliage_ranges[f] = out->foliage.indices.len;
+        if (!s->foliage[f].hlod) continue;
+        const KlyTerrainMesh *sm = &shapes[s->foliage[f].shape];
+        kly_vec_foreach(KlyFoliageInstance, fi, &inst) {
+            if (fi->type != f) continue;
+            float sc = fi->scale * s->foliage[f].size, c = cosf(fi->yaw), sn = sinf(fi->yaw);
+            uint32_t base = out->foliage.positions.len;
+            for (uint32_t v = 0; v < sm->positions.len; ++v) {
+                KlyVec3 p = sm->positions.data[v], n = sm->normals.data[v];
+                KlyVec3 rp = kly_v3(p.x * c + p.z * sn, p.y, -p.x * sn + p.z * c);
+                kly_vec_push(&out->foliage.positions, kly_v3_add(fi->pos, kly_v3_scale(rp, sc)));
+                kly_vec_push(&out->foliage.normals, kly_v3(n.x * c + n.z * sn, n.y, -n.x * sn + n.z * c));
+                kly_vec_push(&out->foliage.uvs, sm->uvs.data[v]);
+            }
+            for (uint32_t k = 0; k < sm->indices.len; ++k) kly_vec_push(&out->foliage.indices, base + sm->indices.data[k]);
+        }
+    }
+    for (uint32_t f = F; f <= KLY_TERRAIN_MAX_FOLIAGE; ++f) out->foliage_ranges[f] = out->foliage.indices.len;
+    for (uint32_t k = 0; k < KLY_FOLIAGE_SHAPE_COUNT; ++k) kly_terrain_mesh_free(&shapes[k]);
+    kly_vec_free(&inst);
+    return out->terrain.indices.len || out->foliage.indices.len;
+}

@@ -10,6 +10,7 @@
 #include "kly/render.h"
 #include "kly/render_view.h"
 #include "kly/shift_render.h"
+#include "kly/terrain_render.h"
 
 #include "runtime_render.h"
 
@@ -22,6 +23,7 @@ struct RtRender {
     KlyRenderGraph *graph;
     KlyPortalRenderer *portals;
     KlySceneAssets *scene;
+    KlyTerrainRenderer *terrain;
     const RtFrame *frame;     /* while a frame is being built (portal scenes) */
     KlyVec(KlyViewZone) scene_zones; /* reused per view: kly_render_add_view copies the list */
     uint32_t live_zones;
@@ -78,10 +80,32 @@ static bool portal_scene(void *user, const KlyPortalSceneRequest *req, KlyRender
     return true;
 }
 
+/* Terrain draws into the FULL path's HDR image (KlyRenderView.draw_hook),
+ * before TAA, bloom and tonemapping. */
 static void portals_create(RtRender *r) {
     if (r->portals) kly_portal_renderer_destroy(r->portals);
     r->portals = r->renderer ? kly_portal_renderer_create(r->rhi, r->renderer, &(KlyPortalRendererDesc){
                                    .scene = portal_scene, .user = r }) : NULL;
+    kly_terrain_renderer_destroy(r->terrain);
+    r->terrain = r->renderer ? kly_terrain_renderer_create(r->rhi, KLY_RENDER_HDR_FORMAT, 0) : NULL;
+}
+
+typedef struct TerrainDraw {
+    RtRender *r;
+    const RtFrame *f;
+    const KlyRenderView *view;
+} TerrainDraw;
+
+static void draw_terrain(void *user, KlyRenderGraph *g, KlyRgTexture color, KlyRgTexture depth, KlyMat4 proj) {
+    const TerrainDraw *t = user;
+    KlyTerrainView tv = { .view = t->view->view, .proj = proj, .camera = t->f->camera_world,
+                          .sun_direction = t->view->sun_direction, .sun_color = t->view->sun_color,
+                          .ambient = t->view->ambient };
+    kly_terrain_render_add(g, t->r->terrain, t->f->terrain, &tv, color, depth, "terrain");
+}
+
+void rt_render_terrain_release(RtRender *r, const KlyTerrain *t) {
+    if (r) kly_terrain_renderer_release(r->terrain, t);
 }
 
 RtRender *rt_render_create(KlyAssetDb *assets, KlyWindow *window) {
@@ -115,6 +139,7 @@ void rt_render_destroy(RtRender *r) {
     kly_rg_destroy(r->graph);
     kly_portal_renderer_destroy(r->portals);
     if (r->renderer) kly_view_history_destroy(r->renderer, r->history);
+    kly_terrain_renderer_destroy(r->terrain);
     kly_renderer_destroy(r->renderer);
     kly_scene_assets_destroy(r->scene);
     kly_vec_free(&r->scene_zones);
@@ -139,6 +164,11 @@ void rt_render_batch_free(RtBatch *b) { kly_scene_batch_free(b); }
 
 RtHlodMesh *rt_render_hlod_bake(const RtRender *r, const RtStaticInstance *inst, uint32_t count) {
     return kly_scene_hlod_bake(r->scene, inst, count);
+}
+
+RtHlodMesh *rt_render_hlod_bake_parts(const RtRender *r, const RtStaticInstance *inst, uint32_t count,
+                                      const RtMeshPart *parts, uint32_t part_count) {
+    return kly_scene_hlod_bake_parts(r->scene, inst, count, parts, part_count);
 }
 
 RtHlodMesh *rt_render_hlod_bake_parent(const RtRender *r, RtHlodMesh *const *children, const KlyVec3 *offsets,
@@ -231,6 +261,11 @@ static bool build_frame(RtRender *r, const RtFrame *f) {
     camera_motion(r, f, &view);
     view.zone_count = scene_zones(r, f, f->world, f->camera_cell, f->camera_local);
     view.zones = r->scene_zones.data;
+    TerrainDraw td = { r, f, &view };
+    if (f->terrain && r->terrain) {
+        view.draw_hook = draw_terrain;
+        view.draw_user = &td;
+    }
     KlyViewOutputs vo = kly_render_add_view(r->graph, r->renderer, &view, "main");
     KlyRgTexture color = vo.color;
     if (r->portals && f->portal_count) {
@@ -242,6 +277,7 @@ static bool build_frame(RtRender *r, const RtFrame *f) {
         /* the same camera in the world being left (no history of its own) */
         KlyRenderView from_view = view;
         from_view.history = NULL;
+        from_view.draw_hook = NULL; /* the terrain belongs to the camera's world */
         from_view.cull_flags &= ~(uint32_t)KLY_CULL_HIZ;
         from_view.zone_count = scene_zones(r, f, f->blend.from, f->camera_cell, f->camera_local);
         from_view.zones = r->scene_zones.data;

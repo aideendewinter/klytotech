@@ -20,6 +20,7 @@
 typedef struct KlyRhi KlyRhi;
 typedef struct KlyRenderer KlyRenderer;
 typedef struct KlyRenderGraph KlyRenderGraph;
+typedef struct KlyTerrain KlyTerrain;
 
 typedef struct RtRender RtRender;
 typedef KlySceneBatch RtBatch;     /* cooked zone (or HLOD) geometry and materials */
@@ -50,6 +51,11 @@ void rt_render_batch_free(RtBatch *b);
  * meshes moved by offsets[i] into the parent's space. seed is the stream's
  * bake seed (simplification is deterministic either way). NULL = empty. */
 RtHlodMesh *rt_render_hlod_bake(const RtRender *r, const RtStaticInstance *inst, uint32_t count);
+/* Raw geometry baked alongside the instances (terrain, foliage): node
+ * space, one colour each. */
+typedef KlySceneMeshPart RtMeshPart;
+RtHlodMesh *rt_render_hlod_bake_parts(const RtRender *r, const RtStaticInstance *inst, uint32_t count,
+                                      const RtMeshPart *parts, uint32_t part_count);
 RtHlodMesh *rt_render_hlod_bake_parent(const RtRender *r, RtHlodMesh *const *children, const KlyVec3 *offsets,
                                        uint32_t count);
 RtBatch *rt_render_hlod_batch(const RtRender *r, const RtHlodMesh *m);
@@ -93,6 +99,8 @@ typedef struct RtFrame {
     bool shifting;                   /* a world shift is blending: also draw blend.from */
     KlyShiftBlend blend;
     float time_s;                    /* seconds of presentation, animates film grain */
+    KlyTerrain *terrain;             /* the camera world's terrain (may be NULL) */
+    KlyDVec3 camera_world;           /* camera position in that world, metres */
     /* The overlay hook (the game UI): the last pass of the frame. Called
      * with the finished frame's pixels in CPU memory (RGBA8, or BGRA8 when
      * the renderer draws in the swapchain's format), after every GPU pass
@@ -106,5 +114,7 @@ typedef struct RtFrame {
 bool rt_render_offscreen(RtRender *r, const RtFrame *f, uint8_t *rgba);
 bool rt_render_attach_window(RtRender *r, KlyWindow *window);
 bool rt_render_present(RtRender *r, const RtFrame *f);
+/* Drops the GPU copies of a terrain before it is destroyed. */
+void rt_render_terrain_release(RtRender *r, const KlyTerrain *t);
 
 #endif

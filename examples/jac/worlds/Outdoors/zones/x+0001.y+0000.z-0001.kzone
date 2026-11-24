@@ -1,28 +1,82 @@
 zone "x+0001.y+0000.z-0001" world="Outdoors"
-entity 5350631499571921410 {
-    KlyTransform { pos 32.0 -0.50 32.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
-    KlyRigidBody motion=0 friction=0.6 gravity_factor=1.0 allow_sleeping=#true
-    KlyCollider type=1 { half_extents 32.0 0.5 32.0; }
-}
-section "tiles" {
-    tiles tileset="terrain" version=1 {
-        layer "structure" {
-            row x=16 y=0 z=-16 "flowers" "grass*6" "flowers" "pond" "grass*2" "flowers" "grass" "pond" "grass*2"
-            row x=16 y=0 z=-15 "grass*5" "pond" "grass*7" "flowers*2" "grass"
-            row x=16 y=0 z=-14 "grass*9" "flowers" "grass" "flowers" "grass" "flowers" "grass*2"
-            row x=16 y=0 z=-13 "grass" "flowers" "grass" "flowers" "grass" "flowers" "grass*2" "flowers*3" "grass" "flowers" "grass*3"
-            row x=16 y=0 z=-12 "grass" "pond*3" "grass*2" "pond*2" "grass" "pond" "grass" "flowers*3" "grass" "flowers"
-            row x=16 y=0 z=-11 "grass*6" "flowers" "grass*9"
-            row x=16 y=0 z=-10 "grass*3" "pond" "grass" "flowers" "grass*2" "flowers" "grass*2" "flowers" "grass*4"
-            row x=16 y=0 z=-9 "pond" "flowers" "grass" "flowers" "grass*5" "flowers" "grass*6"
-            row x=16 y=0 z=-8 "grass*2" "pond*2" "grass*2" "flowers*2" "grass*2" "pond" "grass*5"
-            row x=16 y=0 z=-7 "pond" "flowers" "grass" "pond" "grass" "flowers" "grass" "flowers" "grass*5" "flowers" "grass*2"
-            row x=16 y=0 z=-6 "grass*4" "flowers" "grass*10" "pond"
-            row x=16 y=0 z=-5 "pond" "grass*4" "flowers" "grass*8" "pond" "flowers"
-            row x=16 y=0 z=-4 "grass*4" "flowers" "grass*2" "pond" "grass*3" "flowers" "grass" "flowers" "grass" "pond"
-            row x=16 y=0 z=-3 "grass" "flowers" "grass*2" "flowers" "grass*2" "pond" "grass*2" "flowers" "pond*2" "grass*3"
-            row x=16 y=0 z=-2 "pond" "grass*2" "flowers" "grass*4" "pond" "flowers" "grass*2" "flowers" "grass*3"
-            row x=16 y=0 z=-1 "grass*2" "flowers" "grass" "flowers" "grass*3" "flowers" "pond" "grass*3" "flowers" "grass" "flowers"
+section "foliage" {
+    foliage version=1 {
+        type "tuft" {
+            i 614 1603 789 1098 89
+            i 1216 1640 311 2930 93
+            i 2383 1665 792 2484 92
+            i 3007 1618 20 2841 82
+            i 3914 1598 628 204 123
+            i 4175 1615 174 3203 78
+            i 5403 1635 482 2748 106
+            i 342 1593 873 3414 96
+            i 885 1553 1573 1064 99
+            i 2386 1672 1057 657 126
+            i 3225 1644 1219 1856 104
+            i 3649 1595 1159 2353 75
+            i 4580 1445 1443 332 104
+            i 5260 1585 1085 522 80
+            i 5941 1653 1170 2528 87
+            i 16 1463 1744 921 125
+            i 1291 1554 2000 389 89
+            i 2101 1635 2342 3540 120
+            i 2528 1653 1781 117 106
+            i 3449 1633 1749 2262 80
+            i 4117 1450 2050 1456 76
+            i 5447 1549 2053 2392 77
+            i 293 1257 2900 44 106
+            i 1627 1556 2481 3598 107
+            i 1971 1531 3011 987 87
+            i 3229 1629 2543 1430 78
+            i 3420 1591 2792 2260 107
+            i 4192 1547 3258 2139 100
+            i 5079 1506 2606 2651 110
+            i 5875 1611 3216 4 100
+            i 207 1070 3966 1554 126
+            i 1123 1250 4043 2913 128
+            i 1872 1320 3979 29 118
+            i 2610 1519 3428 1588 78
+            i 3453 1517 4050 814 120
+            i 4748 1532 3806 2257 78
+            i 5587 1594 3616 2349 127
+            i 5803 1612 3875 3213 92
+            i 412 862 4764 2536 101
+            i 921 974 4881 2058 115
+            i 2432 1314 4311 3175 106
+            i 2791 1396 4207 1625 117
+            i 3679 1469 4893 3285 127
+            i 4332 1529 4773 1751 82
+            i 5107 1545 4557 3098 126
+            i 126 466 5675 763 98
+            i 1210 970 5241 534 97
+            i 2089 1217 5019 2122 123
+            i 3047 1393 5662 1233 95
+            i 3322 1410 5402 2627 129
+            i 4625 1559 5101 3375 122
+            i 5381 1550 5337 2424 114
+            i 5724 1534 5120 448 117
+            i 155 350 6082 1905 101
+            i 904 685 5758 2512 116
+            i 2317 1210 6155 3150 122
+            i 2904 1381 5990 2029 76
+            i 3430 1511 6005 2633 105
+            i 4640 1678 6384 2123 104
+            i 5775 1566 5964 1028 91
+        }
+        type "bush" {
+            i 804 1614 811 658 81
+            i 4080 1470 2216 1699 108
+            i 1439 1171 4621 1402 112
+            i 2822 1429 4010 1315 78
+            i 5633 1594 2945 1879 122
+        }
+        type "pine" {
+            i 1729 1667 978 1413 92
+            i 4866 1628 105 303 102
+            i 5743 1652 744 3255 119
+            i 1498 1246 4304 616 83
+            i 4511 1540 3086 2040 110
+            i 4754 1687 6296 2493 91
         }
     }
 }

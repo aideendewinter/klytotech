@@ -58,9 +58,23 @@ uint32_t kly_scene_batch_texture_count(const KlySceneBatch *b); /* distinct text
 size_t kly_scene_batch_bytes(const KlySceneBatch *b);
 void kly_scene_batch_free(KlySceneBatch *b);
 
-/* Level 0 from instances (node space), or a parent from its children's
- * meshes moved by offsets[i] into the parent's space. NULL = empty. */
+/* Raw geometry baked alongside the instances (terrain, foliage): node
+ * space, one colour each. */
+typedef struct KlySceneMeshPart {
+    const KlyVec3 *positions, *normals;
+    const KlyVec2 *uvs;
+    uint32_t vertex_count;
+    const uint32_t *indices;
+    uint32_t index_count;
+    KlyVec4 color;
+} KlySceneMeshPart;
+
+/* Level 0 from instances (node space) and optional raw parts, or a parent
+ * from its children's meshes moved by offsets[i] into the parent's space.
+ * NULL = empty. */
 KlySceneHlod *kly_scene_hlod_bake(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count);
+KlySceneHlod *kly_scene_hlod_bake_parts(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count,
+                                        const KlySceneMeshPart *parts, uint32_t part_count);
 KlySceneHlod *kly_scene_hlod_bake_parent(KlySceneHlod *const *children, const KlyVec3 *offsets, uint32_t count);
 KlySceneBatch *kly_scene_hlod_batch(const KlySceneHlod *h);
 float kly_scene_hlod_error(const KlySceneHlod *h);

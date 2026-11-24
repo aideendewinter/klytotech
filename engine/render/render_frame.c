@@ -767,6 +767,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         KlyRgPass lp = add_mesh_pass(g, r, "lit", zones, n, &lm);
         kly_rg_color(g, lp, 0, out.color, KLY_LOAD_CLEAR, clear);
         kly_rg_depth(g, lp, out.depth, KLY_LOAD_LOAD, 0, false);
+        if (v->draw_hook) v->draw_hook(v->draw_user, g, out.color, out.depth, proj_jit);
         out.hdr = out.color;
     } else {
         /* sun cascades: culled per cascade, one pass into the atlas */
@@ -802,6 +803,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         float hdr_clear[4] = { srgb_to_linear(clear[0]), srgb_to_linear(clear[1]), srgb_to_linear(clear[2]), 1.0f };
         for (int pass = 0; pass < 2; pass++) {
             bool blend = pass == 1;
+            if (blend && v->draw_hook) v->draw_hook(v->draw_user, g, out.hdr, out.depth, proj_jit);
             if (blend && !nsorted) break;
             MeshDesc lm = { .kind = RP_PBR, .which = blend ? MP_BLEND : MP_OPAQUE, .culled = culled, .phases = phases,
                             .cull = { cull[0], cull[1] }, .view_buf = view_buf, .frame = frame,

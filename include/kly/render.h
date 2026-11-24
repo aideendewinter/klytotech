@@ -425,6 +425,17 @@ typedef struct KlyRenderLight {
 
 #define KLY_RENDER_MAX_LIGHTS 256u
 
+/* The FULL path's lit image (what KlyRenderView.draw_hook draws into). */
+#define KLY_RENDER_HDR_FORMAT KLY_FORMAT_RGBA16_FLOAT
+
+/* Opaque geometry another system draws itself (terrain): called after the
+ * view's opaque pass with its colour target (FULL: the HDR image, format
+ * KLY_RENDER_HDR_FORMAT, linear radiance; BASIC: the colour target) and
+ * depth, before the transparent pass and post-processing, so it gets TAA,
+ * bloom and tonemapping. `proj` is the projection the view rasterises with
+ * (jittered under TAA) and must be used for depth to match. */
+typedef void (*KlyRenderDrawHook)(void *user, KlyRenderGraph *g, KlyRgTexture color, KlyRgTexture depth, KlyMat4 proj);
+
 typedef enum KlyRenderPath {
     KLY_RENDER_PATH_BASIC, /* Lambert straight into the colour target; no shadows or post */
     KLY_RENDER_PATH_FULL,  /* PBR, clustered lights, shadows, sky, transparency, post */
@@ -466,6 +477,8 @@ typedef struct KlyRenderView {
     KlyVec3 ground_ambient;   /* ambient from below; 0 = ambient * 0.4 */
     float exposure;           /* linear multiplier before tonemapping; 0 = 1 */
     float time_s;             /* animates film grain; optional */
+    KlyRenderDrawHook draw_hook; /* optional, see above */
+    void *draw_user;
 } KlyRenderView;
 
 typedef struct KlyViewOutputs {

@@ -289,6 +289,9 @@ static void extract(KlyEditor *ed) {
         kly_vec_push(&s->zones, z);
     }
     ed_build_scene(ed, s);
+    s->terrain = ed_terrain_current(ed);
+    KlyDVec3 o = ed_active_origin(ed);
+    s->cam_world = kly_dv3(o.x + s->cam_pos.x, o.y + s->cam_pos.y, o.z + s->cam_pos.z);
 }
 
 /* ---- placement ---- */
@@ -568,6 +571,7 @@ static void overlays(KlyEditor *ed, ImDrawList *dl) {
         }
     }
     ed_build_overlay(ed, dl);
+    ed_terrain_overlay(ed, dl);
 }
 
 void ed_viewport_panel(KlyEditor *ed, void *user) {
@@ -640,6 +644,10 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     if (ed_ext_viewport_input(ed, ro, rd, igIsMouseClicked_Bool(0, false), igIsMouseDown_Nil(0))) return;
     if (ed_build_tool_active(ed)) {
         ed_build_viewport_input(ed, ro, rd, igIsMouseClicked_Bool(0, false), igIsMouseDown_Nil(0), igIsMouseReleased_Nil(0));
+        return;
+    }
+    if (ed_terrain_tool_active(ed)) {
+        ed_terrain_viewport_input(ed, ro, rd, igIsMouseClicked_Bool(0, false), igIsMouseDown_Nil(0), igIsMouseReleased_Nil(0));
         return;
     }
     if (vp->dragging) {

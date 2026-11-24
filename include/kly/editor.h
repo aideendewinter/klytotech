@@ -206,6 +206,28 @@ bool kly_editor_build_select_tile(KlyEditor *ed, const char *tile, uint32_t laye
 void kly_editor_build_set_manual(KlyEditor *ed, bool manual);
 KlyEditorBuildStatus kly_editor_build_status(const KlyEditor *ed);
 
+/* ---- terrain (Terrain panel) -------------------------------------------------------
+ * Brushes edit only columns of the active zone and its Full neighbours
+ * (kly/terrain.h); a first stroke in an empty cell creates the zone. */
+typedef struct KlyTerrain KlyTerrain;
+typedef struct KlyTerrainBrush KlyTerrainBrush;
+/* The active world's terrain (tiles of the editable columns and a ring
+ * around them are loaded). */
+KlyTerrain *kly_editor_terrain(KlyEditor *ed);
+/* Selects the panel's tool (a KlyTerrainTool; -1 = none). */
+void kly_editor_terrain_set_tool(KlyEditor *ed, int tool);
+/* A scripted stroke through the viewport's path: points are active-zone
+ * local (x, z), dabbed every quarter radius between them (Ramp: from the
+ * first to the last point). One undo step. Returns the samples changed;
+ * *blocked (optional) the samples refused as not editable. */
+uint32_t kly_editor_terrain_stroke(KlyEditor *ed, const KlyTerrainBrush *brush, const KlyVec2 *points, uint32_t count,
+                                   uint32_t *blocked);
+/* Rescatters foliage over the active zone and its Full neighbours (one
+ * undo step); returns the instances placed. */
+uint32_t kly_editor_terrain_scatter(KlyEditor *ed);
+/* The panel's last status line ("Raise: 120 samples changed, ..."). */
+const char *kly_editor_terrain_status(const KlyEditor *ed);
+
 /* ---- commands --------------------------------------------------------------------- */
 
 /* Runs a registered command by name ("edit.undo", "file.save",
