@@ -5,6 +5,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 zig="${ZIG:-zig}"
 cd "$root"
+rm -rf zig-out/windows/tests # never run executables left over from an earlier, wider build
 "$zig" build test-bins -Dtarget=x86_64-windows-gnu \
     --cache-dir "${XDG_CACHE_HOME:-$HOME/.cache}/klytotech-zig" --prefix zig-out/windows "$@"
 status=0
