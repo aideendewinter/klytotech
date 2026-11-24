@@ -1,7 +1,8 @@
 /* Terrain drawing (see kly/terrain_render.h): GPU tiles kept in sync with
  * chunk, splat and hole revisions, shared stitched index lists per
  * (lod, edge mask), CPU frustum culling per chunk, the splat pass and
- * instanced foliage. No ECS headers here (rhi.h and ecs.h clash). */
+ * instanced foliage, plus the depth, shadow-cascade and renderer-lit
+ * variants the renderer's view hook uses. */
 #include "terrain_internal.h"
 
 #include "kly/render_graph.h"
@@ -56,7 +57,12 @@ typedef KlyVec(DrawCmd) DrawVec;
 
 struct KlyTerrainRenderer {
     KlyRhi *rhi;
-    KlyPipeline terrain, foliage;
+    KlyPipeline terrain, foliage;             /* plain sun and ambient */
+    KlyPipeline terrain_lit, foliage_lit;     /* the renderer's lighting */
+    KlyPipeline terrain_depth, foliage_depth; /* depth pre-pass */
+    KlyPipeline terrain_shadow, foliage_shadow; /* shadow cascades (bias as fixed state) */
+    float shadow_bias[2];
+    KlyFormat depth_format;
     KlySampler clamp;
     KlyVec(GpuTile) tiles;
     KlyVec(IndexSet) index_sets;
@@ -71,14 +77,14 @@ struct KlyTerrainRenderer {
 
 /* Push constants (shaders/terrain.slang TerrainPush / FoliagePush). */
 typedef struct TerrainPush {
-    uint32_t view, vertices, splat0, splat1, holes, sampler, materials, res, layers, pad0, pad1, pad2;
+    uint32_t view, vertices, splat0, splat1, holes, sampler, materials, res, layers, light_view, pad1, pad2;
     float offset[3], pad3;
     float tile_size[2], noise_origin[2];
 } TerrainPush;
 _Static_assert(sizeof(TerrainPush) == 80, "layout shared with shaders/terrain.slang");
 
 typedef struct FoliagePush {
-    uint32_t view, vertices, instances, materials, type, pad0, pad1, pad2;
+    uint32_t view, vertices, instances, materials, type, light_view, pad1, pad2;
     float offset[3], pad3;
 } FoliagePush;
 _Static_assert(sizeof(FoliagePush) == 48, "layout shared with shaders/terrain.slang");
@@ -140,9 +146,26 @@ KlyTerrainRenderer *kly_terrain_renderer_create(KlyRhi *rhi, KlyFormat color_for
         .vs = kly_shader_embedded("terrain.vs_foliage"), .fs = kly_shader_embedded("terrain.fs_foliage"),
         .cull = KLY_CULL_NONE, .depth_compare = KLY_COMPARE_LESS_EQUAL, .depth_write = true, .color_count = 1,
         .color_formats = { color_format }, .depth_format = depth_format, .name = "foliage" });
+    r->terrain_lit = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
+        .vs = kly_shader_embedded("terrain.vs_terrain"), .fs = kly_shader_embedded("terrain.fs_terrain_lit"),
+        .cull = KLY_CULL_BACK, .depth_compare = KLY_COMPARE_LESS_EQUAL, .depth_write = true, .color_count = 1,
+        .color_formats = { color_format }, .depth_format = depth_format, .name = "terrain lit" });
+    r->foliage_lit = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
+        .vs = kly_shader_embedded("terrain.vs_foliage"), .fs = kly_shader_embedded("terrain.fs_foliage_lit"),
+        .cull = KLY_CULL_NONE, .depth_compare = KLY_COMPARE_LESS_EQUAL, .depth_write = true, .color_count = 1,
+        .color_formats = { color_format }, .depth_format = depth_format, .name = "foliage lit" });
+    r->terrain_depth = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
+        .vs = kly_shader_embedded("terrain.vs_terrain"), .fs = kly_shader_embedded("terrain.fs_terrain_depth"),
+        .cull = KLY_CULL_BACK, .depth_compare = KLY_COMPARE_LESS, .depth_write = true, .depth_format = depth_format,
+        .name = "terrain depth" });
+    r->foliage_depth = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
+        .vs = kly_shader_embedded("terrain.vs_foliage"), .cull = KLY_CULL_NONE, .depth_compare = KLY_COMPARE_LESS,
+        .depth_write = true, .depth_format = depth_format, .name = "foliage depth" });
+    r->depth_format = depth_format;
     r->clamp = kly_rhi_sampler_create(rhi, &(KlySamplerDesc){ .address_u = KLY_ADDRESS_CLAMP, .address_v = KLY_ADDRESS_CLAMP,
                                                                .address_w = KLY_ADDRESS_CLAMP, .name = "terrain splat" });
-    if (!r->terrain.id || !r->foliage.id || !r->clamp.id) {
+    if (!r->terrain.id || !r->foliage.id || !r->terrain_lit.id || !r->foliage_lit.id || !r->terrain_depth.id ||
+        !r->foliage_depth.id || !r->clamp.id) {
         kly_log_error("terrain: pipelines failed");
         kly_terrain_renderer_destroy(r);
         return NULL;
@@ -212,6 +235,10 @@ void kly_terrain_renderer_destroy(KlyTerrainRenderer *r) {
     if (r->shape_ib.id) kly_rhi_buffer_destroy(r->rhi, r->shape_ib);
     if (r->terrain.id) kly_rhi_pipeline_destroy(r->rhi, r->terrain);
     if (r->foliage.id) kly_rhi_pipeline_destroy(r->rhi, r->foliage);
+    KlyPipeline extra[] = { r->terrain_lit, r->foliage_lit, r->terrain_depth, r->foliage_depth, r->terrain_shadow,
+                            r->foliage_shadow };
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(extra); ++i)
+        if (extra[i].id) kly_rhi_pipeline_destroy(r->rhi, extra[i]);
     if (r->clamp.id) kly_rhi_sampler_destroy(r->rhi, r->clamp);
     kly_free(r);
 }
@@ -369,47 +396,77 @@ static void sync_foliage(KlyTerrainRenderer *r, const KlyTerrain *t, FoliageSet 
 
 /* ---- passes ---- */
 
+enum { MODE_PLAIN, MODE_LIT, MODE_DEPTH, MODE_SHADOW };
+
 typedef struct SetupData {
-    ViewData view;
+    uint32_t view_count;
+    ViewData views[4];
     Materials mats;
-    KlyRgBuffer view_buf, mat_buf;
+    KlyRgBuffer view_bufs[4], mat_buf;
 } SetupData;
 
 static void exec_setup(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
     const SetupData *d = data;
-    kly_cmd_upload_buffer(cmd, kly_rg_get_buffer(ctx, d->view_buf), 0, &d->view, sizeof d->view);
+    for (uint32_t i = 0; i < d->view_count; ++i)
+        kly_cmd_upload_buffer(cmd, kly_rg_get_buffer(ctx, d->view_bufs[i]), 0, &d->views[i], sizeof d->views[i]);
     kly_cmd_upload_buffer(cmd, kly_rg_get_buffer(ctx, d->mat_buf), 0, &d->mats, sizeof d->mats);
 }
 
 typedef struct DrawData {
     KlyTerrainRenderer *r;
-    const DrawVec *list;
-    KlyRgBuffer view_buf, mat_buf;
+    uint32_t mode, view_count;
+    const DrawVec *lists[4];
+    KlyRgBuffer view_bufs[4], mat_buf, light_view;
+    KlyRect rects[4]; /* shadow cascades */
 } DrawData;
+
+static void pipelines(const KlyTerrainRenderer *r, uint32_t mode, KlyPipeline out[2]) {
+    switch (mode) {
+    case MODE_LIT: out[0] = r->terrain_lit, out[1] = r->foliage_lit; break;
+    case MODE_DEPTH: out[0] = r->terrain_depth, out[1] = r->foliage_depth; break;
+    case MODE_SHADOW: out[0] = r->terrain_shadow, out[1] = r->foliage_shadow; break;
+    default: out[0] = r->terrain, out[1] = r->foliage; break;
+    }
+}
 
 static void exec_draw(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
     const DrawData *d = data;
     KlyRhi *rhi = kly_rg_rhi(ctx);
-    uint32_t view = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->view_buf));
     uint32_t mats = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->mat_buf));
-    int bound = -1;
-    uint32_t bound_ib = 0;
-    kly_vec_foreach(const DrawCmd, c, d->list) {
-        if (bound != (int)c->foliage) {
-            kly_cmd_bind_pipeline(cmd, c->foliage ? d->r->foliage : d->r->terrain);
-            bound = c->foliage;
+    uint32_t lv = d->light_view.id ? kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->light_view)) : KLY_BINDLESS_NONE;
+    KlyPipeline pipes[2];
+    pipelines(d->r, d->mode, pipes);
+    for (uint32_t vi = 0; vi < d->view_count; ++vi) {
+        if (d->mode == MODE_SHADOW) {
+            KlyRect rc = d->rects[vi];
+            kly_cmd_set_viewport(cmd, (float)rc.x, (float)rc.y, (float)rc.width, (float)rc.height, 0, 1);
+            kly_cmd_set_scissor(cmd, rc);
         }
-        if (bound_ib != c->ib.id) {
-            kly_cmd_bind_index_buffer(cmd, c->ib, 0, false);
-            bound_ib = c->ib.id;
+        uint32_t view = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->view_bufs[vi]));
+        int bound = -1;
+        uint32_t bound_ib = 0;
+        kly_vec_foreach(const DrawCmd, c, d->lists[vi]) {
+            if (bound != (int)c->foliage) {
+                kly_cmd_bind_pipeline(cmd, pipes[c->foliage ? 1 : 0]);
+                bound = c->foliage;
+            }
+            if (bound_ib != c->ib.id) {
+                kly_cmd_bind_index_buffer(cmd, c->ib, 0, false);
+                bound_ib = c->ib.id;
+            }
+            uint32_t push[24];
+            memcpy(push, c->push, sizeof push);
+            push[0] = view;
+            if (c->foliage) {
+                push[3] = mats;
+                push[5] = lv;
+            } else {
+                push[6] = mats;
+                push[9] = lv;
+            }
+            kly_cmd_push_constants(cmd, push, c->foliage ? sizeof(FoliagePush) : sizeof(TerrainPush), 0);
+            kly_cmd_draw_indexed(cmd, c->index_count, c->instance_count, c->first_index, c->vertex_offset, c->first_instance);
         }
-        uint32_t push[24];
-        memcpy(push, c->push, sizeof push);
-        push[0] = view;
-        if (c->foliage) push[3] = mats;
-        else push[6] = mats;
-        kly_cmd_push_constants(cmd, push, c->foliage ? sizeof(FoliagePush) : sizeof(TerrainPush), 0);
-        kly_cmd_draw_indexed(cmd, c->index_count, c->instance_count, c->first_index, c->vertex_offset, c->first_instance);
     }
 }
 
@@ -436,11 +493,9 @@ static void fill_materials(const KlyTerrainSettings *s, Materials *m) {
     }
 }
 
-void kly_terrain_render_add(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrainView *v,
-                            KlyRgTexture color, KlyRgTexture depth, const char *scope) {
-    if (!r || !t || !color.id || !depth.id) return;
-    KlyRhi *rhi = r->rhi;
-    /* Sync GPU tiles with the terrain; drop the ones that left. */
+/* Syncs the GPU copies with the terrain (dropping tiles that left) and its
+ * foliage. False when there is nothing to draw. */
+static bool sync(KlyTerrainRenderer *r, KlyTerrain *t, FoliageSet **fs) {
     kly_vec_foreach(GpuTile, gt, &r->tiles) if (gt->terrain == t) gt->used = false;
     for (uint32_t i = 0, n = kly_terrain_tile_count(t); i < n; ++i) sync_tile(r, t, kly_terrain_tile_at(t, i));
     for (uint32_t i = 0; i < r->tiles.len;) {
@@ -452,21 +507,32 @@ void kly_terrain_render_add(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain
             i++;
         }
     }
-    FoliageSet *fs;
-    sync_foliage(r, t, &fs);
+    sync_foliage(r, t, fs);
+    return kly_terrain_tile_count(t) || (*fs)->zones.len;
+}
 
-    const KlyTerrainSettings *s = kly_terrain_settings(t);
-    KlyVec2 spacing = kly_terrain_spacing(t), tsize = kly_terrain_tile_size(t);
+static KlyMat4 view_proj(const KlyTerrainView *v) {
     KlyMat4 view = v->view;
     view.m[12] = view.m[13] = view.m[14] = 0.0f;
-    KlyMat4 vp = kly_mat4_mul(v->proj, view);
-    KlyFrustum fr = kly_frustum_from_matrix(vp);
+    return kly_mat4_mul(v->proj, view);
+}
+
+/* Draws of the visible chunks (culled by `cull_vp`, LODs from the camera)
+ * and the foliage in range. Stats are counted for the main pass only. */
+static DrawVec *build_list(KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrainView *v, const FoliageSet *fs,
+                           KlyMat4 cull_vp, bool stats) {
+    KlyRhi *rhi = r->rhi;
+    const KlyTerrainSettings *s = kly_terrain_settings(t);
+    KlyVec2 spacing = kly_terrain_spacing(t), tsize = kly_terrain_tile_size(t);
+    KlyFrustum fr = kly_frustum_from_matrix(cull_vp);
     DrawVec *list = new_list(r);
     KlyTerrainLodVec lods = { 0 };
     kly_terrain_select_lods(t, v->camera, &v->lod, &lods);
-    r->stats.chunks_drawn = r->stats.chunks_culled = 0;
-    r->stats.triangles = 0;
-    r->stats.foliage_instances = 0;
+    if (stats) {
+        r->stats.chunks_drawn = r->stats.chunks_culled = 0;
+        r->stats.triangles = 0;
+        r->stats.foliage_instances = 0;
+    }
     kly_vec_foreach(KlyTerrainLodTile, lt, &lods) {
         GpuTile *gt = gpu_tile(r, t, lt->column);
         if (!gt) continue;
@@ -494,7 +560,7 @@ void kly_terrain_render_add(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain
                 KlyAabb box = { kly_v3(off.x + cx * cw, off.y + gt->chunk_lo[k], off.z + cz * ch),
                                 kly_v3(off.x + (cx + 1) * cw, off.y + gt->chunk_hi[k] + 0.01f, off.z + (cz + 1) * ch) };
                 if (!kly_frustum_test_aabb(&fr, box)) {
-                    r->stats.chunks_culled++;
+                    if (stats) r->stats.chunks_culled++;
                     continue;
                 }
                 uint32_t lod = KLY_MIN((uint32_t)lt->lod[k], is->lods - 1), mask = lt->mask[k];
@@ -502,16 +568,17 @@ void kly_terrain_render_add(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain
                               .vertex_offset = (int32_t)(k * per), .instance_count = 1 };
                 memcpy(c.push, &tp, sizeof tp);
                 kly_vec_push(list, c);
-                r->stats.chunks_drawn++;
-                r->stats.triangles += c.index_count / 3;
+                if (stats) {
+                    r->stats.chunks_drawn++;
+                    r->stats.triangles += c.index_count / 3;
+                }
             }
     }
     kly_terrain_lods_free(&lods);
-    if (!kly_terrain_tile_count(t) && !fs->zones.len) return; /* nothing to draw: no passes */
     /* foliage, per zone and type */
     float fdist = v->foliage_distance > 0 ? v->foliage_distance : 400.0f;
     float zone_reach = fdist + 1.5f * KLY_MAX(tsize.x, tsize.y);
-    kly_vec_foreach(FoliageZoneGpu, z, &fs->zones) {
+    kly_vec_foreach(const FoliageZoneGpu, z, &fs->zones) {
         double dx = z->origin.x + tsize.x * 0.5 - v->camera.x, dz = z->origin.z + tsize.y * 0.5 - v->camera.z;
         if (dx * dx + dz * dz > (double)zone_reach * zone_reach) continue;
         KlyVec3 off = kly_v3((float)(z->origin.x - v->camera.x), (float)(z->origin.y - v->camera.y), (float)(z->origin.z - v->camera.z));
@@ -525,31 +592,118 @@ void kly_terrain_render_add(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain
                           .vertex_offset = r->shape_base[shape], .first_instance = z->ranges[f], .instance_count = n };
             memcpy(c.push, &fp, sizeof fp);
             kly_vec_push(list, c);
-            r->stats.foliage_instances += n;
+            if (stats) r->stats.foliage_instances += n;
         }
     }
+    return list;
+}
 
-    kly_rg_push_scope(g, scope ? scope : "terrain");
+/* The setup pass: one ViewData per view-projection and the materials. */
+static SetupData setup_pass(KlyRenderGraph *g, KlyTerrain *t, const KlyTerrainView *v, const KlyMat4 *vps, uint32_t count) {
     SetupData sd;
     memset(&sd, 0, sizeof sd);
-    memcpy(sd.view.vp, vp.m, sizeof sd.view.vp);
+    sd.view_count = count;
     KlyVec3 sun = kly_v3_len2(v->sun_direction) > 0 ? kly_v3_norm(v->sun_direction) : kly_v3_norm(kly_v3(0.35f, 1.0f, 0.55f));
     KlyVec3 sc = kly_v3_len2(v->sun_color) > 0 ? v->sun_color : kly_v3(0.85f, 0.85f, 0.8f);
     KlyVec3 am = kly_v3_len2(v->ambient) > 0 ? v->ambient : kly_v3(0.25f, 0.25f, 0.3f);
-    memcpy(sd.view.sun_dir, &sun, sizeof sun);
-    memcpy(sd.view.sun_color, &sc, sizeof sc);
-    memcpy(sd.view.ambient, &am, sizeof am);
-    fill_materials(s, &sd.mats);
-    sd.view_buf = kly_rg_buffer(g, "terrain view", &(KlyRgBufferDesc){ sizeof(ViewData) });
+    for (uint32_t i = 0; i < count; ++i) {
+        memcpy(sd.views[i].vp, vps[i].m, sizeof sd.views[i].vp);
+        memcpy(sd.views[i].sun_dir, &sun, sizeof sun);
+        memcpy(sd.views[i].sun_color, &sc, sizeof sc);
+        memcpy(sd.views[i].ambient, &am, sizeof am);
+        sd.view_bufs[i] = kly_rg_buffer(g, "terrain view", &(KlyRgBufferDesc){ sizeof(ViewData) });
+    }
+    fill_materials(kly_terrain_settings(t), &sd.mats);
     sd.mat_buf = kly_rg_buffer(g, "terrain materials", &(KlyRgBufferDesc){ sizeof(Materials) });
     KlyRgPass sp = kly_rg_add_pass(g, "setup", KLY_QUEUE_GRAPHICS, exec_setup, &sd, sizeof sd);
-    kly_rg_use_buffer(g, sp, sd.view_buf, KLY_RHI_ACCESS_TRANSFER_WRITE);
+    for (uint32_t i = 0; i < count; ++i) kly_rg_use_buffer(g, sp, sd.view_bufs[i], KLY_RHI_ACCESS_TRANSFER_WRITE);
     kly_rg_use_buffer(g, sp, sd.mat_buf, KLY_RHI_ACCESS_TRANSFER_WRITE);
-    DrawData dd = { r, list, sd.view_buf, sd.mat_buf };
-    KlyRgPass p = kly_rg_add_pass(g, "draw", KLY_QUEUE_GRAPHICS, exec_draw, &dd, sizeof dd);
-    kly_rg_use_buffer(g, p, sd.view_buf, KLY_RHI_ACCESS_SHADER_READ);
-    kly_rg_use_buffer(g, p, sd.mat_buf, KLY_RHI_ACCESS_SHADER_READ);
+    return sd;
+}
+
+static KlyRgPass draw_pass(KlyRenderGraph *g, const DrawData *dd) {
+    KlyRgPass p = kly_rg_add_pass(g, "draw", KLY_QUEUE_GRAPHICS, exec_draw, dd, sizeof *dd);
+    for (uint32_t i = 0; i < dd->view_count; ++i) kly_rg_use_buffer(g, p, dd->view_bufs[i], KLY_RHI_ACCESS_SHADER_READ);
+    kly_rg_use_buffer(g, p, dd->mat_buf, KLY_RHI_ACCESS_SHADER_READ);
+    return p;
+}
+
+void kly_terrain_render_add(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrainView *v,
+                            KlyRgTexture color, KlyRgTexture depth, const char *scope) {
+    if (!r || !t || !color.id || !depth.id) return;
+    FoliageSet *fs;
+    bool any = sync(r, t, &fs);
+    KlyMat4 vp = view_proj(v);
+    const DrawVec *list = build_list(r, t, v, fs, vp, true);
+    if (!any) return; /* nothing to draw: no passes */
+    const KlyTerrainLighting *l = v->lighting;
+    kly_rg_push_scope(g, scope ? scope : "terrain");
+    SetupData sd = setup_pass(g, t, v, &vp, 1);
+    DrawData dd = { r, l ? MODE_LIT : MODE_PLAIN, 1, { list }, { sd.view_bufs[0] }, sd.mat_buf,
+                    l ? l->view_constants : (KlyRgBuffer){ 0 }, { { 0 } } };
+    KlyRgPass p = draw_pass(g, &dd);
+    if (l) {
+        const KlyRgBuffer bufs[] = { l->view_constants, l->lights, l->cluster_counts, l->cluster_indices, l->shadow_tiles };
+        for (size_t i = 0; i < KLY_ARRAY_COUNT(bufs); ++i)
+            if (bufs[i].id) kly_rg_use_buffer(g, p, bufs[i], KLY_RHI_ACCESS_SHADER_READ);
+        const KlyRgTexture texs[] = { l->sun_shadows, l->local_shadows, l->ao };
+        for (size_t i = 0; i < KLY_ARRAY_COUNT(texs); ++i)
+            if (texs[i].id) kly_rg_use_texture(g, p, texs[i], KLY_RHI_ACCESS_SHADER_READ);
+    }
     kly_rg_color(g, p, 0, color, KLY_LOAD_LOAD, NULL);
     kly_rg_depth(g, p, depth, KLY_LOAD_LOAD, 0, true);
+    kly_rg_pop_scope(g);
+}
+
+void kly_terrain_render_add_depth(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrainView *v,
+                                  KlyRgTexture depth, const char *scope) {
+    if (!r || !t || !depth.id) return;
+    FoliageSet *fs;
+    if (!sync(r, t, &fs)) return;
+    KlyMat4 vp = view_proj(v);
+    const DrawVec *list = build_list(r, t, v, fs, vp, false);
+    kly_rg_push_scope(g, scope ? scope : "terrain depth");
+    SetupData sd = setup_pass(g, t, v, &vp, 1);
+    DrawData dd = { r, MODE_DEPTH, 1, { list }, { sd.view_bufs[0] }, sd.mat_buf, { 0 }, { { 0 } } };
+    KlyRgPass p = draw_pass(g, &dd);
+    kly_rg_depth(g, p, depth, KLY_LOAD_LOAD, 0, true);
+    kly_rg_pop_scope(g);
+}
+
+/* Shadow pipelines carry the caster bias as fixed state: rebuilt when it changes. */
+static bool shadow_pipelines(KlyTerrainRenderer *r, float bias, float slope) {
+    if (r->terrain_shadow.id && r->shadow_bias[0] == bias && r->shadow_bias[1] == slope) return true;
+    if (r->terrain_shadow.id) kly_rhi_pipeline_destroy(r->rhi, r->terrain_shadow);
+    if (r->foliage_shadow.id) kly_rhi_pipeline_destroy(r->rhi, r->foliage_shadow);
+    r->terrain_shadow = kly_rhi_graphics_pipeline_create(r->rhi, &(KlyGraphicsPipelineDesc){
+        .vs = kly_shader_embedded("terrain.vs_terrain"), .fs = kly_shader_embedded("terrain.fs_terrain_depth"),
+        .cull = KLY_CULL_NONE, .depth_compare = KLY_COMPARE_LESS, .depth_write = true, .depth_bias = bias,
+        .depth_bias_slope = slope, .depth_format = r->depth_format, .name = "terrain shadow" });
+    r->foliage_shadow = kly_rhi_graphics_pipeline_create(r->rhi, &(KlyGraphicsPipelineDesc){
+        .vs = kly_shader_embedded("terrain.vs_foliage"), .cull = KLY_CULL_NONE, .depth_compare = KLY_COMPARE_LESS,
+        .depth_write = true, .depth_bias = bias, .depth_bias_slope = slope, .depth_format = r->depth_format,
+        .name = "foliage shadow" });
+    r->shadow_bias[0] = bias;
+    r->shadow_bias[1] = slope;
+    return r->terrain_shadow.id && r->foliage_shadow.id;
+}
+
+void kly_terrain_render_add_shadows(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrainView *v,
+                                    const KlyTerrainShadowView *s, const char *scope) {
+    if (!r || !t || !s || !s->atlas.id || !s->cascade_count) return;
+    FoliageSet *fs;
+    if (!sync(r, t, &fs) || !shadow_pipelines(r, s->depth_bias, s->depth_bias_slope)) return;
+    uint32_t n = KLY_MIN(s->cascade_count, 4u);
+    DrawData dd = { r, MODE_SHADOW, n, { NULL }, { { 0 } }, { 0 }, { 0 }, { { 0 } } };
+    for (uint32_t i = 0; i < n; ++i) {
+        dd.lists[i] = build_list(r, t, v, fs, s->view_proj[i], false);
+        dd.rects[i] = s->rect[i];
+    }
+    kly_rg_push_scope(g, scope ? scope : "terrain shadows");
+    SetupData sd = setup_pass(g, t, v, s->view_proj, n);
+    for (uint32_t i = 0; i < n; ++i) dd.view_bufs[i] = sd.view_bufs[i];
+    dd.mat_buf = sd.mat_buf;
+    KlyRgPass p = draw_pass(g, &dd);
+    kly_rg_depth(g, p, s->atlas, KLY_LOAD_LOAD, 0, true);
     kly_rg_pop_scope(g);
 }

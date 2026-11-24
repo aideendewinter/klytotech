@@ -49,4 +49,7 @@ pub const entries = [_]Entry{
     .{ .file = "terrain", .entry = "fs_terrain", .stage = .fragment },
     .{ .file = "terrain", .entry = "vs_foliage", .stage = .vertex },
     .{ .file = "terrain", .entry = "fs_foliage", .stage = .fragment },
+    .{ .file = "terrain", .entry = "fs_terrain_lit", .stage = .fragment },
+    .{ .file = "terrain", .entry = "fs_terrain_depth", .stage = .fragment },
+    .{ .file = "terrain", .entry = "fs_foliage_lit", .stage = .fragment },
 };

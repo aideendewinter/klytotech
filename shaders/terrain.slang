@@ -3,8 +3,14 @@
 // textures with procedural detail, and holes discarded per full-resolution
 // triangle (a triangle exists only if none of its three samples is a hole,
 // like the physics heightfield). Foliage: instanced low meshes.
+// The *_lit fragment shaders shade with the renderer's lighting (its view
+// constants in `light_view`: sun with cascaded shadows, clustered lights,
+// screen-space AO; lighting.slang); fs_terrain_depth serves the depth
+// pre-pass and the shadow cascades (holes cast no shadow).
 // Layouts match engine/terrain/terrain_render.c.
 import bindless;
+import render_common;
+import lighting;
 
 struct TerrainPush {
     uint view;          // TerrainViewData buffer
@@ -16,7 +22,8 @@ struct TerrainPush {
     uint materials;     // TerrainMaterials buffer
     uint res;           // samples per side
     uint layers;
-    uint pad0, pad1, pad2;
+    uint light_view;    // the renderer's view constants (lit pipelines)
+    uint pad1, pad2;
     float3 offset;      // tile origin relative to the camera
     float pad3;
     float2 tile_size;   // metres
@@ -30,7 +37,7 @@ struct View {
     float4 sun_dir, sun_color, ambient;
 };
 
-View load_view(uint b) {
+View load_tview(uint b) {
     RWByteAddressBuffer v = buf(b);
     View o;
     o.c0 = asfloat(v.Load4(0));
@@ -41,19 +48,6 @@ View load_view(uint b) {
     o.sun_color = asfloat(v.Load4(80));
     o.ambient = asfloat(v.Load4(96));
     return o;
-}
-
-float3 oct_decode(uint p) {
-    float x = float(int(p << 16) >> 16) / 32767.0;
-    float y = float(int(p) >> 16) / 32767.0;
-    float z = 1.0 - abs(x) - abs(y);
-    if (z < 0.0) {
-        float ox = (1.0 - abs(y)) * (x >= 0.0 ? 1.0 : -1.0);
-        float oy = (1.0 - abs(x)) * (y >= 0.0 ? 1.0 : -1.0);
-        x = ox;
-        y = oy;
-    }
-    return normalize(float3(x, y, z));
 }
 
 float hash2(int2 p) {
@@ -80,41 +74,64 @@ struct VsOut {
     float4 pos : SV_Position;
     float3 normal;
     float2 local;       // tile-local x, z
+    float3 world;       // camera-relative position
 };
+
+// Shading with the renderer's lights: rough dielectric, hemisphere ambient
+// darkened by screen-space AO.
+float3 lit_full(uint lv, float3 albedo, float3 n, float3 world, float2 frag, float roughness) {
+    RWByteAddressBuffer vb = buf(lv);
+    ViewData view = load_view(lv);
+    Surface s;
+    s.albedo = albedo;
+    s.f0 = float3(0.04, 0.04, 0.04);
+    s.alpha = roughness * roughness;
+    s.n = n;
+    s.v = normalize(asfloat(vb.Load3(VIEW_EYE)) - world);
+    float view_depth = -mat_point(load_mat(lv, VIEW_VIEW), world).z;
+    float3 c = direct_lighting(lv, s, world, n, frag, view_depth);
+    float4 ground = asfloat(vb.Load4(VIEW_GROUND));
+    float3 hemi = lerp(ground.rgb, view.ambient.rgb, n.y * 0.5 + 0.5);
+    return c + albedo * hemi * screen_ao(lv, frag);
+}
 
 [shader("vertex")]
 VsOut vs_terrain(uint vid: SV_VulkanVertexID) {
     uint4 a = buf(pc.vertices).Load4(vid * 16);
     float3 p = asfloat(a.xyz);
-    View v = load_view(pc.view);
+    View v = load_tview(pc.view);
     float3 rel = p + pc.offset;
     VsOut o;
     o.pos = v.c0 * rel.x + v.c1 * rel.y + v.c2 * rel.z + v.c3;
     o.normal = oct_decode(a.w);
     o.local = p.xz;
+    o.world = rel;
     return o;
 }
 
-// TerrainMaterials: 8 layer colours (float4), 8 detail strengths (float),
-// then 16 foliage colours (float4) and 16 foliage sizes (float).
-[shader("fragment")]
-float4 fs_terrain(VsOut i) : SV_Target {
+// A full-resolution triangle with a hole sample is not there.
+bool terrain_hole(float2 local) {
     float q = float(pc.res - 1);
-    float2 s = i.local / pc.tile_size * q;
+    float2 s = local / pc.tile_size * q;
     int2 c = clamp(int2(floor(s)), int2(0, 0), int2(pc.res - 2, pc.res - 2));
     float2 f = s - float2(c);
     Texture2D ht = tex(pc.holes);
     float h00 = ht.Load(int3(c, 0)).r;
     float h11 = ht.Load(int3(c + int2(1, 1), 0)).r;
     float hc = f.y > f.x ? ht.Load(int3(c + int2(0, 1), 0)).r : ht.Load(int3(c + int2(1, 0), 0)).r;
-    if (h00 + h11 + hc > 0.5) discard;
+    return h00 + h11 + hc > 0.5;
+}
 
+// TerrainMaterials: 8 layer colours (float4), 8 detail strengths (float),
+// then 16 foliage colours (float4) and 16 foliage sizes (float).
+float3 terrain_albedo(float2 local) {
+    float2 s = local / pc.tile_size * float(pc.res - 1);
     float2 uv = (s + 0.5) / float(pc.res);
     float4 w0 = tex(pc.splat0).SampleLevel(smp(pc.sampler), uv, 0);
     float4 w1 = pc.splat1 != 0xffffffffu ? tex(pc.splat1).SampleLevel(smp(pc.sampler), uv, 0) : float4(0, 0, 0, 0);
     float w[8] = { w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w };
     RWByteAddressBuffer m = buf(pc.materials);
-    float2 wp = i.local + pc.noise_origin;
+    float2 wp = local + pc.noise_origin;
     float n1 = value_noise(wp * 0.6), n2 = value_noise(wp * 0.13 + 17.0);
     float detail = n1 * 0.6 + n2 * 0.4 - 0.5;
     float3 albedo = float3(0, 0, 0);
@@ -125,8 +142,24 @@ float4 fs_terrain(VsOut i) : SV_Target {
         albedo += w[l] * col * (1.0 + d * detail);
         total += w[l];
     }
-    albedo /= max(total, 1e-4);
-    return float4(lit(load_view(pc.view), albedo, i.normal), 1.0);
+    return albedo / max(total, 1e-4);
+}
+
+[shader("fragment")]
+float4 fs_terrain(VsOut i) : SV_Target {
+    if (terrain_hole(i.local)) discard;
+    return float4(lit(load_tview(pc.view), terrain_albedo(i.local), i.normal), 1.0);
+}
+
+[shader("fragment")]
+float4 fs_terrain_lit(VsOut i) : SV_Target {
+    if (terrain_hole(i.local)) discard;
+    return float4(lit_full(pc.light_view, terrain_albedo(i.local), normalize(i.normal), i.world, i.pos.xy, 0.9), 1.0);
+}
+
+[shader("fragment")]
+void fs_terrain_depth(VsOut i) {
+    if (terrain_hole(i.local)) discard;
 }
 
 // ---- foliage ----
@@ -137,7 +170,8 @@ struct FoliagePush {
     uint instances;     // FoliageGpuInstance[]: pos.xyz, yaw, scale, pad*3 (32 bytes)
     uint materials;
     uint type;
-    uint pad0, pad1, pad2;
+    uint light_view;    // the renderer's view constants (lit pipeline)
+    uint pad1, pad2;
     float3 offset;      // zone origin relative to the camera
     float pad3;
 };
@@ -147,6 +181,7 @@ struct FsIn {
     float4 pos : SV_Position;
     float3 normal;
     float shade;
+    float3 world;
 };
 
 [shader("vertex")]
@@ -163,11 +198,12 @@ FsIn vs_foliage(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
     float3 rp = float3(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy) * (scale * size);
     float3 rn = float3(n.x * cy + n.z * sy, n.y, -n.x * sy + n.z * cy);
     float3 rel = ia.xyz + rp + fp.offset;
-    View v = load_view(fp.view);
+    View v = load_tview(fp.view);
     FsIn o;
     o.pos = v.c0 * rel.x + v.c1 * rel.y + v.c2 * rel.z + v.c3;
     o.normal = rn;
     o.shade = 0.75 + 0.25 * p.y; // darker at the base
+    o.world = rel;
     return o;
 }
 
@@ -176,5 +212,13 @@ float4 fs_foliage(FsIn i, bool front: SV_IsFrontFace) : SV_Target {
     RWByteAddressBuffer m = buf(fp.materials);
     float3 col = asfloat(m.Load3(160 + fp.type * 16));
     float3 n = normalize(i.normal) * (front ? 1.0 : -1.0);
-    return float4(lit(load_view(fp.view), col * i.shade, n), 1.0);
+    return float4(lit(load_tview(fp.view), col * i.shade, n), 1.0);
+}
+
+[shader("fragment")]
+float4 fs_foliage_lit(FsIn i, bool front: SV_IsFrontFace) : SV_Target {
+    RWByteAddressBuffer m = buf(fp.materials);
+    float3 col = asfloat(m.Load3(160 + fp.type * 16));
+    float3 n = normalize(i.normal) * (front ? 1.0 : -1.0);
+    return float4(lit_full(fp.light_view, col * i.shade, n, i.world, i.pos.xy, 0.8), 1.0);
 }
