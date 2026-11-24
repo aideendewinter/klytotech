@@ -742,21 +742,20 @@ KlyZoneRef kly_world_zone_ref(KlyWorld *w, KlyZoneKey key) {
     return (KlyZoneRef){ w, z->anchor, z->key, false };
 }
 
-static KlyEntity zone_ensure_entity_unlocked(KlyWorld *w, KlyZoneRef ref) {
+KlyEntity kly_world_zone_ensure_entity(KlyWorld *w, KlyZoneRef ref) {
     if (!w->project->ecs || !ref.world) return KLY_ENTITY_NULL;
     if (!ref.implicit) return kly_world_zone_entity(w, ref.key);
     /* An implicit zone may have become real since the ref was taken. */
     Zone *z = world_zone(w, ref.key);
     if (z) return z->entity;
-    kly_map_set(&w->implicit, ref.key, cell_pack(ref.anchor));
+    /* Only recording a new implicit zone writes the tables (the main thread
+     * reads them without the lock), so gameplay rarely waits on readers. */
+    if (!kly_map_has(&w->implicit, ref.key)) {
+        world_write_begin(w->project);
+        kly_map_set(&w->implicit, ref.key, cell_pack(ref.anchor));
+        world_write_end(w->project);
+    }
     return world_make_zone_entity(w, ref.key);
-}
-
-KlyEntity kly_world_zone_ensure_entity(KlyWorld *w, KlyZoneRef ref) {
-    world_write_begin(w->project);
-    KlyEntity r = zone_ensure_entity_unlocked(w, ref);
-    world_write_end(w->project);
-    return r;
 }
 
 KlyZoneRef kly_world_zone_ref_of_entity(KlyWorld *w, KlyEntity e) {
