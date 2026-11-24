@@ -4,5 +4,6 @@
 pub const name = "anim";
 pub const files = [_][]const u8{
     "engine/anim/anim_curve.c",
+    "engine/anim/anim_clip.c",
 };
-pub const tests = [_][]const u8{"anim_curve"};
+pub const tests = [_][]const u8{ "anim_curve", "anim_clip" };
