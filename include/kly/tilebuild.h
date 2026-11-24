@@ -1,7 +1,8 @@
 /* Klytotech — building with tilemaps (Townscaper / Tiny Glade style).
  *
- * Designers paint intent, the solver picks tiles. A KlyTileBuild ties a
- * compiled tileset to a tile grid and keeps the intent layers the tools edit:
+ * Designers paint intent and the solver picks tiles, or they place tiles by
+ * hand. A KlyTileBuild ties a compiled tileset to a tile grid and keeps the
+ * intent layers the tools edit:
  *
  *  - Paint / Erase set voxels of a paint grid. Tile cells sit on the dual
  *    grid: tile cell (x, y, z) has the eight paint voxels (x..x+1, y..y+1,
@@ -14,21 +15,63 @@
  *  - Line lays a wall, fence or path along a polyline, using diagonal and
  *    curve pieces (connection masks) when the tileset has them, otherwise a
  *    four-connected staircase.
- *  - Pin locks a solved tile or replaces it with a chosen variant; pinned
- *    tiles are fixed constraints.
+ *  - Place / Remove / Eyedrop work on single tiles with no solver involved:
+ *    any variant of any tile, on its layer, even where it breaks socket or
+ *    constraint rules. Placing over a solved tile overrides it.
+ *  - Pin locks a solved tile; Unpin hands a locked tile back to the solver.
  *  - Reroll re-solves a region with a new seed.
  *
- * Every edit marks its cells dirty; a solve re-solves the dirty cells plus a
- * margin (default 2) with everything else fixed. Solves can run on a job
- * system: all regions are snapshotted when submitted and their results are
- * applied in region order, so the final grid is the same whatever the thread
- * timing (and the same as a synchronous solve). Tools called while a solve is
- * in flight first apply it.
+ * Authoring states (kly/tiles.h). Solved tiles are AUTO; Pin makes them
+ * PINNED; placed and overridden tiles are MANUAL. Locked (PINNED, MANUAL)
+ * tiles are hard constraints the solver never changes.
+ *
+ * Stored solves. The grid holds the results: a solve writes tiles once and
+ * they stay until something invalidates them. Loading a zone (its tiles
+ * section) never runs the solver, and a solve with nothing queued does no
+ * work.
+ *
+ * Neighbour-driven re-solving. Edits queue changes in the tracker: intent
+ * changes (Paint, Room, Line, set_intent) and tile changes (Place, Remove,
+ * undo / redo). A solve then works out the smallest set of cells to solve:
+ *
+ *  1. cells whose intent changed are re-solved (or cleared when they lost
+ *     their intent), and Reroll boxes are re-solved;
+ *  2. for every changed tile, its dependents are checked: the six face
+ *     neighbours on its layer and the higher layers of the same cell (host
+ *     rules). Only AUTO dependents whose current tile now breaks a rule
+ *     (sockets, host, grounded, needs) are re-solved; an empty higher layer
+ *     of a cell with intent is re-solved too when its host changed;
+ *  3. the cells to solve are grouped into clusters (touching cells share
+ *     one) and each is solved with everything else fixed. When a cluster
+ *     has a contradiction its frontier grows by a ring of AUTO cells around
+ *     the failed cells and it is solved again, up to max_spread rings; the
+ *     solver's backtracking and local restarts run inside each attempt;
+ *  4. tiles the solve changed are checked the same way (step 2) in further
+ *     rounds, up to max_rounds, until nothing more is incompatible.
+ *
+ * Every other cell keeps its tile exactly. A cluster made only of
+ * neighbours (step 2) that still cannot be solved is left untouched: the
+ * change that broke it stays, and the incompatibility is reported as a
+ * conflict. A cell that had to be solved (step 1) and got no tile is left
+ * empty and reported as failed. Conflicts say whether a manual tile caused
+ * them (for failures: the cluster solves once manual tiles are ignored).
+ *
+ * Manual mode (KLY_TILE_MODE_MANUAL) never invokes the solver: placements
+ * queue nothing, and intent edits stay queued until auto mode solves them.
+ *
+ * Solves can run on a job system: the first round of clusters runs in
+ * parallel against the unchanged grid and is applied in cluster order;
+ * further rounds are deterministic too, so the final grid is the same
+ * whatever the thread timing (and the same as a synchronous solve). Tools
+ * called while a solve is in flight first apply it.
  *
  * Undo: each tool records what it changed (voxels, line/manual intents, room
- * list, tiles) into an optional KlyTileChanges, which can be undone/redone.
+ * list, tiles with their states) into an optional KlyTileChanges. Undo and
+ * redo restore all of it and queue the restored tiles for the neighbour
+ * check, so the next solve repairs only what the restore made incompatible
+ * (usually nothing).
  *
- * Intent layers and the dirty tracker pack cell coordinates into 21 signed
+ * Intent layers and the change tracker pack cell coordinates into 21 signed
  * bits per axis, so builds cover cells in [-2^20, 2^20) (the tile grid itself
  * is not limited this way). */
 #ifndef KLY_TILEBUILD_H
@@ -38,23 +81,30 @@
 
 KLY_EXTERN_C_BEGIN
 
-/* ---- dirty region tracker ---------------------------------------------------- */
+/* ---- change tracker ----------------------------------------------------------- */
 
 typedef KlyVec(KlyCellBox) KlyCellBoxList;
 
+/* Per-cell change flags. */
+#define KLY_DIRTY_INTENT 0x01u                     /* intent changed: re-solve the cell */
+#define KLY_DIRTY_TILE(layer) (0x02u << (layer))   /* tile changed: check its dependents */
+#define KLY_DIRTY_CHECK(layer) (0x20u << (layer))  /* check this entry itself */
+
 typedef struct KlyTileDirty {
-    KlyMap cells;          /* packed cell -> 1, insertion ordered */
+    KlyMap cells;          /* packed cell -> KLY_DIRTY_* flags, insertion ordered */
 } KlyTileDirty;
 
 void kly_tile_dirty_free(KlyTileDirty *d);
-void kly_tile_dirty_add(KlyTileDirty *d, int32_t x, int32_t y, int32_t z);
+void kly_tile_dirty_add(KlyTileDirty *d, int32_t x, int32_t y, int32_t z); /* KLY_DIRTY_INTENT */
 void kly_tile_dirty_add_box(KlyTileDirty *d, KlyCellBox b);
+void kly_tile_dirty_add_flags(KlyTileDirty *d, int32_t x, int32_t y, int32_t z, uint32_t flags);
+uint32_t kly_tile_dirty_flags(const KlyTileDirty *d, int32_t x, int32_t y, int32_t z);
 bool kly_tile_dirty_has(const KlyTileDirty *d, int32_t x, int32_t y, int32_t z);
 static inline bool kly_tile_dirty_empty(const KlyTileDirty *d) { return d->cells.count == 0; }
 static inline void kly_tile_dirty_clear(KlyTileDirty *d) { kly_map_clear(&d->cells); }
-/* Solve regions: dirty cells grown by margin, merged until no two regions are
- * within one cell of each other (so one region's result never feeds
- * another's boundary), sorted by min corner. Does not clear. */
+/* Bounding boxes of the queued cells grown by margin, merged until no two
+ * are within one cell of each other, sorted by min corner (for overlays and
+ * solve status; solving does not use a margin). Does not clear. */
 void kly_tile_dirty_regions(const KlyTileDirty *d, int32_t margin, KlyCellBoxList *out);
 
 /* ---- change sets ---------------------------------------------------------------- */
@@ -68,7 +118,7 @@ typedef enum KlyIntentSource {
 typedef struct KlyTileChange {
     KlyIVec3 cell;
     uint32_t layer;
-    KlyTileCell before, after;
+    KlyTileCell before, after;   /* with their authoring states */
 } KlyTileChange;
 
 typedef struct KlyVoxelChange {
@@ -104,12 +154,18 @@ static inline bool kly_tile_changes_empty(const KlyTileChanges *c) {
 
 typedef struct KlyTileBuild KlyTileBuild;
 
+typedef enum KlyTileBuildMode {
+    KLY_TILE_MODE_AUTO,       /* edits re-solve what they invalidate */
+    KLY_TILE_MODE_MANUAL,     /* the solver never runs */
+} KlyTileBuildMode;
+
 typedef struct KlyTileBuildDesc {
     const KlyTileset *ts;     /* compiled; must outlive the build */
     KlyTileGrid *grid;        /* edited in place; must outlive the build */
     uint64_t seed;            /* base seed of solves */
     int32_t ground_y;
-    int32_t margin;           /* re-solve margin around dirty cells, default 2 */
+    uint32_t max_spread;      /* rings a contradiction may grow a cluster by, default 4 */
+    uint32_t max_rounds;      /* propagation rounds per solve, default 8 */
     KlyJobSystem *jobs;       /* optional, for kly_tile_build_solve_async */
     /* Tag names the Room tool uses (defaults in parentheses). */
     const char *tag_wall;     /* "wall" */
@@ -121,10 +177,13 @@ typedef struct KlyTileBuildDesc {
     const char *tag_line;     /* "line": restricts Line cells to line pieces */
 } KlyTileBuildDesc;
 
+/* The grid may already hold content (a loaded zone): it is kept as stored. */
 KlyTileBuild *kly_tile_build_create(const KlyTileBuildDesc *desc);
 void kly_tile_build_destroy(KlyTileBuild *b);
 KlyTileGrid *kly_tile_build_grid(KlyTileBuild *b);
 const KlyTileDirty *kly_tile_build_dirty(const KlyTileBuild *b);
+void kly_tile_build_set_mode(KlyTileBuild *b, KlyTileBuildMode mode);
+KlyTileBuildMode kly_tile_build_mode(const KlyTileBuild *b);
 
 /* Effective intent of a cell (all sources combined); flags == 0 if none. */
 KlyTileIntent kly_tile_build_intent(const KlyTileBuild *b, int32_t x, int32_t y, int32_t z);
@@ -132,7 +191,7 @@ KlyTileIntent kly_tile_build_intent(const KlyTileBuild *b, int32_t x, int32_t y,
 void kly_tile_build_set_intent(KlyTileBuild *b, int32_t x, int32_t y, int32_t z, const KlyTileIntent *in,
                                KlyTileChanges *ch);
 
-/* ---- tools ------------------------------------------------------------------- */
+/* ---- intent tools ------------------------------------------------------------ */
 
 /* Paint (value 1..255) or erase (0) the paint voxels in box. */
 void kly_tile_paint(KlyTileBuild *b, KlyCellBox voxels, uint8_t value, KlyTileChanges *ch);
@@ -151,39 +210,90 @@ uint32_t kly_tile_room_unreachable(const KlyTileBuild *b);
  * tileset has no piece for some cell even with the four-connected fallback. */
 bool kly_tile_line(KlyTileBuild *b, const int32_t (*points)[2], uint32_t count, int32_t y, KlyTileChanges *ch);
 
-/* Pins the current tile, or replaces it with `choice` (any variant of the
- * cell's layer) and pins that. Unpin releases it to the solver. */
+/* Marks box for re-solving with `seed` instead of the base seed: its AUTO
+ * tiles in cells with intent are solved again. */
+void kly_tile_reroll(KlyTileBuild *b, KlyCellBox box, uint64_t seed, KlyTileChanges *ch);
+
+/* ---- manual tools --------------------------------------------------------------- */
+
+/* Places variant (any variant of a tile on `layer`; its state bits are
+ * ignored) as a MANUAL tile, overriding whatever was there. No solver runs
+ * here; in auto mode the next solve re-solves the neighbours it made
+ * incompatible. Replacing a tile with the same variant only changes its
+ * state, which queues nothing. False for an unknown variant or wrong layer. */
+bool kly_tile_place(KlyTileBuild *b, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell variant,
+                    KlyTileChanges *ch);
+/* By tile name with rotation (0..3) and mirror. */
+bool kly_tile_place_named(KlyTileBuild *b, int32_t x, int32_t y, int32_t z, uint32_t layer, const char *tile,
+                          uint32_t rotation, bool mirror, KlyTileChanges *ch);
+/* Removes the tile on layer (any state). False when the entry was empty. */
+bool kly_tile_remove(KlyTileBuild *b, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileChanges *ch);
+/* Reads the variant and state at a cell; false when it is empty. */
+bool kly_tile_eyedrop(const KlyTileBuild *b, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell *variant,
+                      KlyTileState *state);
+
+/* Pins the current AUTO tile (PINNED), or with `choice` places that variant
+ * like kly_tile_place (MANUAL). Unpin hands a pinned or manual tile back to
+ * the solver (AUTO); the next solve re-solves it only if it is incompatible. */
 bool kly_tile_pin(KlyTileBuild *b, int32_t x, int32_t y, int32_t z, uint32_t layer, const KlyTileCell *choice,
                   KlyTileChanges *ch);
 bool kly_tile_unpin(KlyTileBuild *b, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileChanges *ch);
 
-/* Marks box for re-solving with `seed` instead of the base seed. */
-void kly_tile_reroll(KlyTileBuild *b, KlyCellBox box, uint64_t seed, KlyTileChanges *ch);
+/* Queues every tile in box for a consistency check: the next solve re-solves
+ * the AUTO tiles that break a rule (e.g. after manual mode or an import). */
+void kly_tile_build_recheck(KlyTileBuild *b, KlyCellBox box);
 
 /* ---- solving ------------------------------------------------------------------ */
 
-/* Solves every dirty region now; tile changes go to ch. Returns true when no
- * cell failed. */
+/* Solves what the queued changes invalidate; tile changes go to ch. Returns
+ * true when no cell failed. Does nothing in manual mode. */
 bool kly_tile_build_solve(KlyTileBuild *b, KlyTileChanges *ch);
-/* Snapshots the dirty regions and solves them on the job system (or inline
- * without one). Returns the number of regions submitted. */
+/* Works out the first round of clusters and solves them on the job system
+ * (or inline without one). Returns the number of clusters submitted. */
 uint32_t kly_tile_build_solve_async(KlyTileBuild *b);
 bool kly_tile_build_busy(const KlyTileBuild *b);
-/* Waits for the submitted solve and applies it in region order. */
+/* Waits for the submitted solve, applies it in cluster order and runs any
+ * further rounds. */
 bool kly_tile_build_apply(KlyTileBuild *b, KlyTileChanges *ch);
 /* Cells that failed in the last applied solve. */
 const KlyWfcFailure *kly_tile_build_failures(const KlyTileBuild *b, uint32_t *count);
-/* Stats of the last applied solve (sums over regions). */
+
+typedef enum KlyTileConflictKind {
+    KLY_CONFLICT_LOCKED,   /* a locked tile breaks a rule; the solver may not change it */
+    KLY_CONFLICT_KEPT,     /* an AUTO tile broken by a change could not be re-solved and was kept */
+    KLY_CONFLICT_FAILED,   /* a cell to solve got no tile and was left empty */
+} KlyTileConflictKind;
+
+typedef struct KlyTileConflict {
+    KlyIVec3 cell;
+    uint32_t layer;
+    uint8_t kind;          /* KlyTileConflictKind */
+    uint8_t cause;         /* KlyTileCause: OVERRIDE when a manual tile is to blame */
+    uint8_t rule;          /* KlyTileRule broken (0 for FAILED) */
+    KlyIVec3 other;        /* the tile it disagrees with (== cell when none) */
+    uint32_t other_layer;
+} KlyTileConflict;
+
+/* Problems found around the cells the last applied solve touched, in the
+ * order found (for editor highlighting; kly_tile_grid_validate_ex gives the
+ * full picture of any box). */
+const KlyTileConflict *kly_tile_build_conflicts(const KlyTileBuild *b, uint32_t *count);
+
+/* Stats of the last applied solve (sums over clusters and rounds). */
 typedef struct KlyTileSolveStats {
-    uint32_t regions;
-    uint64_t cells;
-    uint32_t decisions, backtracks, restarts, failures;
-    uint64_t seed;           /* seed of the first region */
+    uint32_t regions;        /* clusters solved */
+    uint32_t rounds;         /* propagation rounds that solved something */
+    uint64_t cells;          /* (cell, layer) entries solved */
+    uint64_t checked;        /* dependents checked for compatibility */
+    uint32_t decisions, backtracks, restarts, failures, conflicts;
+    uint32_t spread;         /* frontier growth steps taken */
+    uint64_t seed;           /* seed of the first cluster */
 } KlyTileSolveStats;
 KlyTileSolveStats kly_tile_build_stats(const KlyTileBuild *b);
 
 /* Undo / redo a change set recorded by the tools and solves above. Restores
- * tiles, voxels, intents and rooms directly (no re-solve). */
+ * tiles (with states), voxels, intents and rooms directly and queues the
+ * restored tiles for the neighbour check of the next solve. */
 void kly_tile_changes_undo(KlyTileBuild *b, const KlyTileChanges *c);
 void kly_tile_changes_redo(KlyTileBuild *b, const KlyTileChanges *c);
 
