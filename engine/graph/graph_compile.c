@@ -63,21 +63,99 @@ static uint32_t subgraph_ref(const KlyGraph *g, const Node *n) {
     return ((const KlyGraphSubgraphRef *)n->props)->subgraph;
 }
 
-/* True if subgraph `sid` (transitively) instantiates `target`. */
-static bool sub_reaches(const KlyGraph *root, KlyGraphId sid, KlyGraphId target, uint32_t depth) {
-    const Subgraph *s = graph_sub_ptr(root, sid);
-    if (!s || depth > 64) return depth > 64;
-    kly_vec_foreach(Node, n, &s->graph->nodes) {
-        uint32_t r = subgraph_ref(s->graph, n);
-        if (!r) continue;
-        if (r == target || sub_reaches(root, r, target, depth + 1)) return true;
+/* Which subgraphs (transitively) instantiate themselves. Computed once per
+ * validation or flatten with Tarjan's strongly connected components over the
+ * "instantiates" edges, so it is linear in subgraphs plus instance nodes even
+ * when a subgraph is referenced many times (a naive walk is exponential). */
+typedef struct SubCycles {
+    const KlyGraph *root;
+    bool *on_cycle; /* by index in root->subs */
+} SubCycles;
+
+static uint32_t sub_index(const KlyGraph *root, KlyGraphId id) {
+    const Subgraph *s = graph_sub_ptr(root, id);
+    return s ? (uint32_t)(s - root->subs.data) : UINT32_MAX;
+}
+
+static SubCycles sub_cycles(const KlyGraph *root) {
+    uint32_t n = root->subs.len;
+    SubCycles sc = { root, KLY_NEW_ARRAY(bool, n ? n : 1) };
+    uint32_t *first = KLY_NEW_ARRAY(uint32_t, n + 1);
+    for (uint32_t i = 0; i < n; ++i) {
+        const KlyGraph *sg = root->subs.data[i].graph;
+        kly_vec_foreach(Node, nd, &sg->nodes) first[i + 1] += sub_index(root, subgraph_ref(sg, nd)) != UINT32_MAX;
     }
-    return false;
+    for (uint32_t i = 0; i < n; ++i) first[i + 1] += first[i];
+    uint32_t *adj = KLY_NEW_ARRAY(uint32_t, first[n] ? first[n] : 1);
+    for (uint32_t i = 0, k = 0; i < n; ++i) {
+        const KlyGraph *sg = root->subs.data[i].graph;
+        kly_vec_foreach(Node, nd, &sg->nodes) {
+            uint32_t j = sub_index(root, subgraph_ref(sg, nd));
+            if (j == UINT32_MAX) continue;
+            adj[k++] = j;
+            if (j == i) sc.on_cycle[i] = true;
+        }
+    }
+    /* Iterative Tarjan: index/low per vertex, an explicit call stack holding
+     * each vertex's next edge, and the SCC stack. */
+    uint32_t *index = KLY_NEW_ARRAY(uint32_t, n ? n : 1), *low = KLY_NEW_ARRAY(uint32_t, n ? n : 1);
+    uint32_t *edge = KLY_NEW_ARRAY(uint32_t, n ? n : 1), *call = KLY_NEW_ARRAY(uint32_t, n ? n : 1);
+    uint32_t *stack = KLY_NEW_ARRAY(uint32_t, n ? n : 1);
+    bool *on_stack = KLY_NEW_ARRAY(bool, n ? n : 1);
+    uint32_t next_index = 1, sp = 0, cp = 0; /* index 0 = unvisited */
+    for (uint32_t root_v = 0; root_v < n; ++root_v) {
+        if (index[root_v]) continue;
+        call[cp++] = root_v;
+        index[root_v] = low[root_v] = next_index++;
+        edge[root_v] = first[root_v];
+        stack[sp++] = root_v;
+        on_stack[root_v] = true;
+        while (cp) {
+            uint32_t v = call[cp - 1];
+            if (edge[v] < first[v + 1]) {
+                uint32_t w = adj[edge[v]++];
+                if (!index[w]) {
+                    index[w] = low[w] = next_index++;
+                    edge[w] = first[w];
+                    stack[sp++] = w;
+                    on_stack[w] = true;
+                    call[cp++] = w;
+                } else if (on_stack[w] && index[w] < low[v]) {
+                    low[v] = index[w];
+                }
+                continue;
+            }
+            cp--;
+            if (cp && low[v] < low[call[cp - 1]]) low[call[cp - 1]] = low[v];
+            if (low[v] != index[v]) continue;
+            uint32_t base = sp;
+            do on_stack[stack[--base]] = false;
+            while (stack[base] != v);
+            if (sp - base > 1)
+                for (uint32_t k = base; k < sp; ++k) sc.on_cycle[stack[k]] = true;
+            sp = base;
+        }
+    }
+    kly_free(first);
+    kly_free(adj);
+    kly_free(index);
+    kly_free(low);
+    kly_free(edge);
+    kly_free(call);
+    kly_free(stack);
+    kly_free(on_stack);
+    return sc;
+}
+
+/* True if subgraph `sid` (transitively) instantiates itself. */
+static bool sub_recursive(const SubCycles *sc, KlyGraphId sid) {
+    uint32_t i = sub_index(sc->root, sid);
+    return i != UINT32_MAX && sc->on_cycle[i];
 }
 
 /* ---- validation ---- */
 
-static void validate_one(const KlyGraph *g, KlyGraphDiagList *out) {
+static void validate_one(const KlyGraph *g, const SubCycles *cycles, KlyGraphDiagList *out) {
     const KlyGraphType *t = g->type;
     kly_vec_foreach(Node, n, &g->nodes) {
         if (n->type == NODE_TYPE_UNKNOWN) {
@@ -88,7 +166,7 @@ static void validate_one(const KlyGraph *g, KlyGraphDiagList *out) {
         if (n->type == t->node_subgraph) {
             if (!graph_sub_ptr(g->root, ref))
                 kly_graph_report(out, g, n->id, KLY_GRAPH_ERROR, "missing subgraph %u", ref);
-            else if (ref == g->sub_id || sub_reaches(g->root, ref, ref, 0))
+            else if (ref == g->sub_id || sub_recursive(cycles, ref))
                 kly_graph_report(out, g, n->id, KLY_GRAPH_ERROR, "subgraph %u instantiates itself", ref);
         }
         const KlyGraphPinList *pins = graph_node_pins(g, n);
@@ -153,8 +231,10 @@ static bool diag_less(const KlyGraphDiag *a, const KlyGraphDiag *b) {
 uint32_t kly_graph_validate(const KlyGraph *g, KlyGraphDiagList *out) {
     g = g->root;
     uint32_t start = out->len;
-    validate_one(g, out);
-    kly_vec_foreach(Subgraph, s, &g->subs) validate_one(s->graph, out);
+    SubCycles cycles = sub_cycles(g);
+    validate_one(g, &cycles, out);
+    kly_vec_foreach(Subgraph, s, &g->subs) validate_one(s->graph, &cycles, out);
+    kly_free(cycles.on_cycle);
     /* Stable insertion sort of what we added (lists are short). */
     for (uint32_t i = start + 1; i < out->len; ++i) {
         KlyGraphDiag d = out->data[i];
@@ -245,6 +325,7 @@ KlyGraph *kly_graph_flatten(const KlyGraph *g, KlyGraphDiagList *diags) {
     const KlyGraph *root = g->root;
     /* Reject missing and recursive references up front. */
     bool ok = true;
+    SubCycles cycles = sub_cycles(root);
     for (int pass = -1; pass < (int)root->subs.len; ++pass) {
         const KlyGraph *sg = pass < 0 ? g : root->subs.data[pass].graph;
         kly_vec_foreach(Node, n, &sg->nodes) {
@@ -253,12 +334,13 @@ KlyGraph *kly_graph_flatten(const KlyGraph *g, KlyGraphDiagList *diags) {
             if (!graph_sub_ptr(root, r)) {
                 kly_graph_report(diags, sg, n->id, KLY_GRAPH_ERROR, "missing subgraph %u", r);
                 ok = false;
-            } else if (sub_reaches(root, r, r, 0)) {
+            } else if (sub_recursive(&cycles, r)) {
                 kly_graph_report(diags, sg, n->id, KLY_GRAPH_ERROR, "subgraph %u instantiates itself", r);
                 ok = false;
             }
         }
     }
+    kly_free(cycles.on_cycle);
     if (!ok) return NULL;
     KlyGraph *flat = graph_new(g->type, NULL, false);
     flat->next_id = root->next_id;
