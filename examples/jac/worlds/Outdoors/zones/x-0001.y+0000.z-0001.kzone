@@ -1,0 +1,28 @@
+zone "x-0001.y+0000.z-0001" world="Outdoors"
+entity 5350631499571921408 {
+    KlyTransform { pos 32.0 -0.50 32.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.6 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 32.0 0.5 32.0; }
+}
+section "tiles" {
+    tiles tileset="terrain" version=1 {
+        layer "structure" {
+            row x=-16 y=0 z=-16 "grass" "pond" "grass*3" "pond" "grass" "flowers" "grass*4" "pond" "grass*2" "flowers"
+            row x=-16 y=0 z=-15 "grass*2" "flowers" "grass*11" "flowers" "grass"
+            row x=-16 y=0 z=-14 "pond" "flowers" "grass*3" "flowers" "grass*3" "flowers" "grass*4" "pond" "grass"
+            row x=-16 y=0 z=-13 "grass" "pond" "grass*2" "flowers" "pond" "grass*6" "flowers" "grass*3"
+            row x=-16 y=0 z=-12 "grass*7" "pond" "flowers" "grass*2" "pond" "grass" "pond" "grass*2"
+            row x=-16 y=0 z=-11 "flowers" "grass*2" "flowers" "grass*2" "pond" "flowers" "grass*2" "flowers" "grass" "flowers" "grass*2" "flowers"
+            row x=-16 y=0 z=-10 "grass" "flowers" "grass" "pond" "grass*9" "flowers" "grass" "flowers"
+            row x=-16 y=0 z=-9 "grass" "flowers" "grass*2" "flowers*2" "grass*4" "flowers" "grass*2" "flowers" "grass*2"
+            row x=-16 y=0 z=-8 "grass" "flowers" "grass*5" "flowers" "grass*7" "flowers"
+            row x=-16 y=0 z=-7 "flowers*2" "grass*3" "flowers*2" "grass" "flowers" "grass" "pond" "grass" "pond" "grass" "flowers" "grass"
+            row x=-16 y=0 z=-6 "flowers" "grass" "flowers" "grass" "pond" "grass*3" "flowers" "grass" "flowers" "grass*3" "flowers" "pond"
+            row x=-16 y=0 z=-5 "flowers" "grass" "flowers*2" "grass*6" "flowers" "grass*3" "pond" "grass"
+            row x=-16 y=0 z=-4 "grass*11" "flowers" "pond" "flowers" "grass*2"
+            row x=-16 y=0 z=-3 "grass" "pond" "flowers" "grass*2" "flowers" "grass*9" "flowers"
+            row x=-16 y=0 z=-2 "grass*3" "pond" "flowers" "grass*7" "flowers" "pond" "grass*2"
+            row x=-16 y=0 z=-1 "grass" "pond" "flowers" "grass*3" "flowers*2" "grass" "pond" "grass" "flowers" "grass*4"
+        }
+    }
+}

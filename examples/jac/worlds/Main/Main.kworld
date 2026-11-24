@@ -1,0 +1,14 @@
+world "Main" name="Main" seed=1
+cell-size 32 16 32
+overlap 4.0
+hlod-levels 4
+tileset "interior"
+zone "x+0000.y+0000.z+0000" name="Entrance Hall" {
+    cell 0 0 0
+}
+zone "x+0001.y+0000.z+0000" name="Gallery" {
+    cell 1 0 0
+}
+zone "x+0002.y+0000.z+0000" name="Library" {
+    cell 2 0 0
+}

@@ -1,0 +1,54 @@
+zone "x+0002.y+0000.z+0000" world="Main"
+entity 5350631499571921154 {
+    KlyTransform { pos 16.0 -0.30 16.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyRigidBody motion=0 friction=0.6 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=1 { half_extents 16.0 0.5 16.0; }
+}
+section "tiles" {
+    tiles tileset="interior" version=1 {
+        layer "structure" {
+            row x=32 y=0 z=1 "outside*15"
+            row x=32 y=0 z=2 "wall*5" "wall_window" "wall" "wall_window" "wall*2" "wall_window" "wall*2" "wall_corner@3" "outside"
+            row x=32 y=0 z=3 "floor*13" "wall_window@1" "outside"
+            row x=32 y=0 z=4 "floor*13" "wall@1" "outside"
+            row x=32 y=0 z=5 "floor*13" "wall@1" "outside"
+            row x=32 y=0 z=6 "floor*13" "wall_window@1" "outside"
+            row x=32 y=0 z=7 "floor*13" "wall_window@1" "outside"
+            row x=32 y=0 z=8 "floor*13" "wall@1" "outside"
+            row x=32 y=0 z=9 "floor*13" "wall@1" "outside"
+            row x=32 y=0 z=10 "floor*13" "wall@1" "outside"
+            row x=32 y=0 z=11 "floor*13" "wall@1" "outside"
+            row x=32 y=0 z=12 "floor*13" "wall@1" "outside"
+            row x=32 y=0 z=13 "wall*13" "wall_corner@2" "outside"
+            row x=32 y=0 z=14 "outside*15"
+            row x=32 y=1 z=1 "outside*15"
+            row x=32 y=1 z=2 "wall_window" "wall*5" "wall_window" "wall*3" "wall_window" "wall" "wall_window" "wall_corner@3" "outside"
+            row x=32 y=1 z=3 "air*13" "wall@1" "outside"
+            row x=32 y=1 z=4 "air*13" "wall_window@1" "outside"
+            row x=32 y=1 z=5 "air*13" "wall_window@1" "outside"
+            row x=32 y=1 z=6 "air*13" "wall_window@1" "outside"
+            row x=32 y=1 z=7 "air*13" "wall@1" "outside"
+            row x=32 y=1 z=8 "air*13" "wall@1" "outside"
+            row x=32 y=1 z=9 "air*13" "wall_window@1" "outside"
+            row x=32 y=1 z=10 "air*13" "wall@1" "outside"
+            row x=32 y=1 z=11 "air*13" "wall@1" "outside"
+            row x=32 y=1 z=12 "air*13" "wall@1" "outside"
+            row x=32 y=1 z=13 "wall_window*4" "wall*3" "wall_window" "wall*4" "wall_window" "wall_corner@2" "outside"
+            row x=32 y=1 z=14 "outside*15"
+            row x=32 y=2 z=1 "outside*15"
+            row x=32 y=2 z=2 "wall*10" "wall_window" "wall*2" "wall_corner@3" "outside"
+            row x=32 y=2 z=3 "ceiling*13" "wall_window@1" "outside"
+            row x=32 y=2 z=4 "ceiling*13" "wall_window@1" "outside"
+            row x=32 y=2 z=5 "ceiling*13" "wall@1" "outside"
+            row x=32 y=2 z=6 "ceiling*13" "wall@1" "outside"
+            row x=32 y=2 z=7 "ceiling*13" "wall@1" "outside"
+            row x=32 y=2 z=8 "ceiling*13" "wall_window@1" "outside"
+            row x=32 y=2 z=9 "ceiling*13" "wall@1" "outside"
+            row x=32 y=2 z=10 "ceiling*13" "wall_window@1" "outside"
+            row x=32 y=2 z=11 "ceiling*13" "wall_window@1" "outside"
+            row x=32 y=2 z=12 "ceiling*13" "wall@1" "outside"
+            row x=32 y=2 z=13 "wall*7" "wall_window" "wall*5" "wall_corner@2" "outside"
+            row x=32 y=2 z=14 "outside*15"
+        }
+    }
+}

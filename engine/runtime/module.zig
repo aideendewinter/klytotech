@@ -12,4 +12,4 @@ pub const files = [_][]const u8{
     "engine/runtime/runtime_render.c",
     "engine/runtime/runtime_cli.c",
 };
-pub const tests = [_][]const u8{"runtime"};
+pub const tests = [_][]const u8{ "runtime", "runtime_world", "runtime_example" };
