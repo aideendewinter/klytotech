@@ -18,8 +18,9 @@
  *
  * Incremental solves. Cells in the box can be fixed (any tile value) or free
  * (KLY_TILE_NONE: no tile, unconstrained); cells just outside the box are
- * read through a callback and act as fixed boundary conditions. Pinned tiles
- * are just fixed cells.
+ * read through a callback and act as fixed boundary conditions. Locked tiles
+ * (pinned or manual, kly/tiles.h) are just fixed cells. Solved cells come
+ * out in the AUTO state.
  *
  * Zones. Runtime generation solves zone seams before interiors with seeds
  * derived from the keys on both sides, so a zone's tiles never depend on
@@ -109,16 +110,19 @@ KlyWfc *kly_wfc_create(void);
 void kly_wfc_destroy(KlyWfc *w);
 /* Returns r->ok. r is reset first. */
 bool kly_wfc_solve(KlyWfc *w, const KlyWfcProblem *p, KlyWfcResult *r);
+/* Number of kly_wfc_solve calls so far in this process, on every thread
+ * (instrumentation for tests and the editor's solve status). */
+uint64_t kly_wfc_solve_count(void);
 
 /* Convenience: solves the cells of box that have an intent (cells without one
- * are left alone and act as fixed boundary), reading neighbours and pinned
+ * are left alone and act as fixed boundary), reading neighbours and locked
  * tiles from the grid and writing the result back. */
 typedef void (*KlyWfcIntentFn)(void *user, int32_t x, int32_t y, int32_t z, KlyTileIntent *out);
 typedef struct KlyWfcGridSolve {
     KlyCellBox box;
     uint64_t seed;
     int32_t ground_y;
-    KlyWfcIntentFn intent;         /* NULL: solve every unpinned cell of box */
+    KlyWfcIntentFn intent;         /* NULL: solve every unlocked cell of box */
     void *intent_user;
 } KlyWfcGridSolve;
 bool kly_wfc_solve_grid(KlyWfc *w, const KlyTileset *ts, KlyTileGrid *g, const KlyWfcGridSolve *s,
