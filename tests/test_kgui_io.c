@@ -512,6 +512,17 @@ KLY_TEST(kgui_string_tables) {
     kly_gui_strings_destroy(ru);
 }
 
+/* Setting a form from its own current text (strings_get) must not read freed memory. */
+KLY_TEST(kgui_strings_set_from_own_text) {
+    KlyGuiStrings *s = kly_gui_strings_create("en", NULL);
+    kly_gui_strings_set(s, "k", KLY_GUI_PLURAL_ONE, "one apple");
+    kly_gui_strings_set(s, "k", KLY_GUI_PLURAL_ONE, kly_gui_strings_get(s, "k", KLY_GUI_PLURAL_ONE));
+    KLY_EXPECT_STR(kly_gui_strings_get(s, "k", KLY_GUI_PLURAL_ONE), "one apple");
+    kly_gui_strings_set(s, "k", (KlyGuiPlural)99, "ignored"); /* out of range: ignored */
+    KLY_EXPECT_STR(kly_gui_strings_get(s, "k", KLY_GUI_PLURAL_ONE), "one apple");
+    kly_gui_strings_destroy(s);
+}
+
 KLY_TEST(kgui_localized_nodes_follow_the_table) {
     Fixture f = fx_make();
     KlyGuiStrings *en = load_strings("strings lang=\"en\" { \"menu.play\" \"Play\"; \"items\" one=\"{0} item\" other=\"{0} items\" }");
