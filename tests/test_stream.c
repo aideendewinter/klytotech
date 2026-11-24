@@ -819,6 +819,30 @@ KLY_TEST(stream_edit_during_bake_keeps_the_node_stale) {
     scene_fini(&sc);
 }
 
+/* A record made while the focus stood in an empty cell keeps the cell's
+ * key when a zone is created there with that anchor: it must not keep
+ * believing the zone is empty. */
+KLY_TEST(stream_implicit_zone_becoming_real_loads) {
+    Scene sc;
+    scene_world(&sc);
+    scene_start(&sc, (KlyStreamDesc){ 0 });
+    KlyStreamView v = view_at(sc.w, 64, 10, 64);
+    KLY_REQUIRE(v.active.implicit);
+    kly_stream_set_view(sc.s, 0, &v);
+    settle(sc.s, &sc.f, 0);
+    KlyZoneKey a = make_zone(sc.w, C(0, 0, 0));
+    KLY_REQUIRE(a == v.active.key);
+    v = view_at(sc.w, 64, 10, 64);
+    KLY_REQUIRE(!v.active.implicit);
+    kly_stream_set_view(sc.s, 0, &v);
+    settle(sc.s, &sc.f, 1);
+    KlyZoneStreamState st = kly_stream_zone_state(sc.s, a);
+    KLY_EXPECT(st.has_content);
+    KLY_EXPECT(st.instantiated);
+    KLY_EXPECT_EQ_INT(sc.f.instantiated, 1);
+    scene_fini(&sc);
+}
+
 /* ---- scale ---- */
 
 KLY_TEST(stream_tick_scales_to_a_thousand_zones) {
