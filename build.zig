@@ -33,6 +33,8 @@ const modules = .{
     @import("engine/platform/module.zig"),
     @import("engine/assets/module.zig"),
     @import("engine/audio/module.zig"),
+    @import("engine/portal/module.zig"),
+    @import("engine/shift/module.zig"),
 };
 
 const c_flags_common = [_][]const u8{

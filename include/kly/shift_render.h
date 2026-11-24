@@ -1,0 +1,29 @@
+/* Klytotech — rendering a world-shift blend.
+ *
+ * During a shift the caller renders the source and destination worlds from
+ * the same camera (kly_render_add_view twice) and merges them here with
+ * the effect's composite at the blend's t (kly_shift_blend). Built-in
+ * composites map onto the renderer's shift composite pass; custom composite
+ * shaders are not supported yet and draw as a crossfade. With
+ * render.shift.quality = simplified every effect draws as a crossfade.
+ * Presentation only. Separate from shift.h because ecs.h cannot be mixed
+ * with the renderer headers. */
+#ifndef KLY_SHIFT_RENDER_H
+#define KLY_SHIFT_RENDER_H
+
+#include "render.h"
+#include "shift_fx.h"
+
+KLY_EXTERN_C_BEGIN
+
+/* The renderer's composite description for a blend. center_uv is the
+ * player's position on screen (radial wipe). */
+KlyShiftComposite kly_shift_composite_desc(const KlyShiftBlend *b, KlyViewOutputs from, KlyViewOutputs to,
+                                           KlyVec2 center_uv, bool simplified);
+/* Adds the composite pass; returns the blended colour. */
+KlyRgTexture kly_shift_render(KlyRenderGraph *g, KlyRenderer *r, const KlyShiftBlend *b, KlyViewOutputs from,
+                              KlyViewOutputs to, KlyVec2 center_uv, bool simplified);
+
+KLY_EXTERN_C_END
+
+#endif

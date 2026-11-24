@@ -327,6 +327,7 @@ typedef enum KlyShiftEffect {
     KLY_SHIFT_CROSSFADE,
     KLY_SHIFT_DISSOLVE,    /* hashed noise threshold */
     KLY_SHIFT_RADIAL_WIPE, /* from `center` (uv) outwards */
+    KLY_SHIFT_HEAT_HAZE,   /* both views rippled (strongest mid-blend), cross-faded */
 } KlyShiftEffect;
 
 typedef struct KlyShiftComposite {
@@ -335,6 +336,9 @@ typedef struct KlyShiftComposite {
     float t; /* 0 = from, 1 = to */
     KlyShiftEffect effect;
     KlyVec2 center;
+    /* Effect parameters (0 = default). Heat haze: x = amplitude in uv
+     * (0.02), y = ripple frequency (40). */
+    KlyVec4 params;
 } KlyShiftComposite;
 
 /* World-shift blend of two views of the same camera into a new texture. */
