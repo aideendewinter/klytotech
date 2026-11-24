@@ -448,6 +448,11 @@ void kly_portal_system_destroy(KlyPortalSystem *sys) {
     kly_vec_free(&sys->surfaces);
     kly_vec_free(&sys->zone_cache);
     kly_map_free(&sys->zone_slot);
+    /* Ghost bodies belong to their physics worlds, which may be gone by
+     * now; kly_portal_ghosts_clear removes them while the worlds live. */
+    kly_vec_free(&sys->ghosts);
+    kly_vec_free(&sys->straddles);
+    kly_vec_free(&sys->ghost_layered);
     kly_free(sys);
 }
 

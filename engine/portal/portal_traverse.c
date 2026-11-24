@@ -204,6 +204,7 @@ uint32_t kly_portal_step(KlyPortalSystem *sys) {
         KlyPortalCrossing rep = { c->entity, r->info.guid, exit->guid, fw, exit->world, fz.key, exit->zone.key, c->xf, c->t };
         portal_move(sys, c->entity, fw, fz, exit->world, exit->zone, c->xf, true, &rep);
     }
+    portal_ghosts_update(sys);
     kly_vec_foreach(PortalRec, r, &sys->recs) {
         r->prev = r->info.frame;
         r->has_prev = r->has_face;
