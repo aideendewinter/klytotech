@@ -9,10 +9,12 @@
 //! Each engine module lists its sources and test suites in
 //! engine/<module>/module.zig and is added to `modules` below.
 const std = @import("std");
+const third_party = @import("third_party/deps.zig");
 
 const modules = .{
     @import("engine/core/module.zig"),
     @import("engine/ecs/module.zig"),
+    @import("engine/platform/module.zig"),
 };
 
 const c_flags_common = [_][]const u8{
@@ -44,11 +46,20 @@ pub fn build(b: *std.Build) void {
     if (werror) flags.append(b.allocator, "-Werror") catch @panic("OOM");
     const cflags = flags.items;
 
+    // ---- third-party libraries (third_party/deps.zig) ----
+    const deps = third_party.add(b, target, optimize);
+    // Installs the prebuilt third-party archives; tools/sanitize.sh links
+    // them into its system-compiler builds.
+    const tp_step = b.step("third-party", "Install third-party static libraries");
+    tp_step.dependOn(&b.addInstallArtifact(deps.sdl, .{}).step);
+    tp_step.dependOn(&b.addInstallArtifact(deps.third_party, .{}).step);
+
     // ---- engine library ----
     const engine_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
     engine_mod.addIncludePath(b.path("include"));
     engine_mod.addIncludePath(b.path("engine"));
     inline for (modules) |m| engine_mod.addCSourceFiles(.{ .files = &m.files, .flags = cflags });
+    deps.use(engine_mod);
     if (target.result.os.tag == .windows) {
         engine_mod.linkSystemLibrary("bcrypt", .{});
     } else {
@@ -66,6 +77,7 @@ pub fn build(b: *std.Build) void {
         mod.addIncludePath(b.path("include"));
         mod.addCSourceFiles(.{ .files = &.{"bench/bench_" ++ name ++ ".c"}, .flags = cflags });
         mod.linkLibrary(engine);
+        deps.use(mod);
         const exe = b.addExecutable(.{ .name = "bench_" ++ name, .root_module = mod });
         bench_step.dependOn(&b.addRunArtifact(exe).step);
     }
@@ -85,6 +97,7 @@ pub fn build(b: *std.Build) void {
                 .flags = cflags,
             });
             mod.linkLibrary(engine);
+            deps.use(mod);
             const exe = b.addExecutable(.{ .name = b.fmt("test_{s}", .{suite}), .root_module = mod });
             const install = b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "tests" } } });
             test_bins_step.dependOn(&install.step);
