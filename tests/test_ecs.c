@@ -390,3 +390,77 @@ KLY_TEST(ecs_transform_component_defaults_to_identity) {
     KLY_EXPECT_NEAR(t->pos.x, 0, 0);
     kly_ecs_destroy(ecs);
 }
+
+/* Old values are destroyed with the layout they were built with: here the
+ * string moves from offset 0 to offset 8, and in v3 it disappears. */
+KLY_TEST(ecs_hot_reload_destroys_old_values_with_old_layout) {
+    KlyEcs *ecs = make_ecs(NULL);
+    KlyEntity e[3];
+    for (int i = 0; i < 3; ++i) {
+        e[i] = kly_entity_new(ecs);
+        kly_set(ecs, e[i], Label, { .text = "hello", .cache = 0x7fffffff });
+    }
+    typedef struct LabelV2 { int64_t id; char *text; } LabelV2;
+    KlyFieldDesc f2[] = { { .name = "id", .type = KLY_TYPE_I64, .offset = offsetof(LabelV2, id) },
+                          { .name = "text", .type = KLY_TYPE_STRING, .offset = offsetof(LabelV2, text) } };
+    KlyTypeDesc d2 = { .name = "Label", .kind = KLY_KIND_STRUCT, .size = sizeof(LabelV2), .align = 8,
+                       .fields = f2, .field_count = 2 };
+    kly_log_set_stderr(false);
+    KlyId id = kly_component_register(ecs, &(KlyComponentDesc){ .type = &d2 });
+    kly_log_set_stderr(true);
+    for (int i = 0; i < 3; ++i) KLY_EXPECT_STR(((const LabelV2 *)kly_get_id(ecs, e[i], id))->text, "hello");
+    typedef struct LabelV3 { double weight; } LabelV3;
+    KlyFieldDesc f3[] = { { .name = "weight", .type = KLY_TYPE_F64, .offset = 0 } };
+    KlyTypeDesc d3 = { .name = "Label", .kind = KLY_KIND_STRUCT, .size = sizeof(LabelV3), .align = 8,
+                       .fields = f3, .field_count = 1 };
+    kly_log_set_stderr(false);
+    kly_component_register(ecs, &(KlyComponentDesc){ .type = &d3 }); /* strings released (leak check) */
+    kly_log_set_stderr(true);
+    KLY_EXPECT(kly_get_id(ecs, e[1], id) != NULL);
+    kly_ecs_destroy(ecs);
+}
+
+/* A sparse tag that gains fields on reload must get storage for every
+ * entity holding it, and one that loses them must release their values. */
+KLY_TEST(ecs_hot_reload_sparse_tag_gains_and_loses_fields) {
+    KlyEcs *ecs = make_ecs(NULL);
+    enum { N = 40 };
+    KlyEntity es[N];
+    for (int i = 0; i < N; ++i) {
+        es[i] = kly_entity_new(ecs);
+        kly_add(ecs, es[i], Selected);
+    }
+    typedef struct SelV2 { uint64_t since; char *who; } SelV2;
+    KlyFieldDesc f[] = { { .name = "since", .type = KLY_TYPE_U64, .offset = offsetof(SelV2, since) },
+                         { .name = "who", .type = KLY_TYPE_STRING, .offset = offsetof(SelV2, who) } };
+    KlyTypeDesc d = { .name = "Selected", .kind = KLY_KIND_STRUCT, .size = sizeof(SelV2), .align = _Alignof(SelV2),
+                      .fields = f, .field_count = 2 };
+    kly_log_set_stderr(false);
+    KlyId id = kly_component_register(ecs, &(KlyComponentDesc){ .type = &d, .flags = KLY_COMPONENT_SPARSE });
+    kly_log_set_stderr(true);
+    KLY_EXPECT_EQ_U64(id, KLY_ID(Selected));
+    for (int i = 0; i < N; ++i) {
+        const SelV2 *s = kly_get_id(ecs, es[i], id);
+        KLY_REQUIRE(s);
+        KLY_EXPECT_EQ_U64(s->since, 0);
+        kly_set_id(ecs, es[i], id, &(SelV2){ (uint64_t)i + 1, "x" });
+    }
+    /* Growing past the migrated storage keeps every value. */
+    KlyEntity more[N];
+    for (int i = 0; i < N; ++i) {
+        more[i] = kly_entity_new(ecs);
+        kly_set_id(ecs, more[i], id, &(SelV2){ 1000 + (uint64_t)i, "y" });
+    }
+    for (int i = 0; i < N; ++i) {
+        KLY_EXPECT_EQ_U64(((const SelV2 *)kly_get_id(ecs, es[i], id))->since, (uint64_t)i + 1);
+        KLY_EXPECT_EQ_U64(((const SelV2 *)kly_get_id(ecs, more[i], id))->since, 1000 + (uint64_t)i);
+    }
+    /* Back to a tag: the strings are released (the harness checks for leaks). */
+    KlyTypeDesc tag = { .name = "Selected", .kind = KLY_KIND_STRUCT, .size = 0, .align = 1 };
+    kly_log_set_stderr(false);
+    kly_component_register(ecs, &(KlyComponentDesc){ .type = &tag, .flags = KLY_COMPONENT_SPARSE });
+    kly_log_set_stderr(true);
+    KLY_EXPECT(kly_has(ecs, es[3], Selected));
+    KLY_EXPECT_EQ_INT(kly_sparse_count(ecs, KLY_ID(Selected)), 2 * N);
+    kly_ecs_destroy(ecs);
+}

@@ -521,6 +521,8 @@ void kly_value_fini(const KlyTypeRegistry *reg, KlyTypeId type, void *ptr, uint3
     fini_desc(kly_types_get(reg, type), ptr, count);
 }
 
+void kly_value_fini_desc(const KlyTypeDesc *type, void *ptr, uint32_t count) { fini_desc(type, ptr, count); }
+
 void kly_value_copy(const KlyTypeRegistry *reg, KlyTypeId type, void *dst, const void *src,
                     uint32_t count) {
     const KlyTypeDesc *d = kly_types_get(reg, type);
