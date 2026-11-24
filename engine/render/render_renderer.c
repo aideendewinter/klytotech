@@ -52,7 +52,10 @@ typedef struct ShiftPush {
     float t;
     float center[2];
     uint32_t width, height;
+    uint32_t pad[2];
+    float params[4];
 } ShiftPush;
+_Static_assert(sizeof(ShiftPush) == 64, "layout shared with shaders/shift.slang");
 
 /* ---- Create / destroy -------------------------------------------------------- */
 
@@ -426,6 +429,7 @@ static void exec_shift(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
         .center = { d->c.center.x, d->c.center.y },
         .width = d->width,
         .height = d->height,
+        .params = { d->c.params.x, d->c.params.y, d->c.params.z, d->c.params.w },
     };
     kly_cmd_bind_pipeline(cmd, d->r->shift);
     kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
