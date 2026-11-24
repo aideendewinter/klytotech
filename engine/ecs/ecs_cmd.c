@@ -1,12 +1,15 @@
 /* Klytotech ECS — deferred command buffers.
  *
  * Flushing applies the commands of a list of buffers (one system's batches,
- * in batch order) sorted by entity id. Commands for the same entity keep
- * their recorded order, so the result never depends on which thread
- * recorded what or how work was split into batches. */
+ * in batch order) in recorded order. Batches are contiguous slices of the
+ * system's chunks, so the concatenated order is the same however the work
+ * was split across threads, and structural effects that span entities
+ * (deleting a target, then pairing with it) match immediate mode.
+ *
+ * Provisional handles resolve per buffer: an entity created in a buffer is
+ * created when its CMD_NEW applies, before any later command that names it,
+ * either as the subject or as a pair target (KLY_PAIR_PROVISIONAL). */
 #include "ecs_internal.h"
-
-#include <stdlib.h>
 
 static _Thread_local KlyEcs *tls_ecs;
 static _Thread_local CmdBuf *tls_buf;
@@ -67,12 +70,21 @@ void ecs_buf_reset(KlyEcs *ecs, CmdBuf *b) {
     b->provisional_count = 0;
 }
 
+static bool id_has_provisional_target(KlyId id) {
+    return kly_id_is_pair(id) && (kly_pair_target_index(id) & KLY_PAIR_PROVISIONAL);
+}
+
 void cmd_push(CmdBuf *b, CmdKind kind, KlyEntity e, KlyId id, void *data) {
+    /* A pair carries only the provisional slot, not the buffer: catch slots
+     * this buffer never handed out (a handle from another scope) here. */
+    if (id_has_provisional_target(id) && (kly_pair_target_index(id) & ~KLY_PAIR_PROVISIONAL) >= b->provisional_count)
+        kly_panic("pair targets a provisional entity from another command buffer");
     kly_vec_push(&b->cmds, (Cmd){ (uint8_t)kind, e, id, data, b->cmds.len });
 }
 
 KlyEntity cmd_new(KlyEcs *ecs, CmdBuf *b) {
     KLY_UNUSED(ecs);
+    KLY_CHECK(b->provisional_count < KLY_PAIR_PROVISIONAL - 1);
     KlyEntity e = KLY_ENTITY_PROVISIONAL | ((uint64_t)(b->buffer_id & PROV_BUF_MASK) << PROV_BUF_SHIFT) |
                   b->provisional_count++;
     cmd_push(b, CMD_NEW, e, 0, NULL);
@@ -87,63 +99,70 @@ void *cmd_stage(KlyEcs *ecs, CmdBuf *b, KlyId id) {
     return p;
 }
 
-typedef struct CmdRef {
-    uint64_t key_hi;  /* 0 = real entity, 1 + buffer slot = provisional */
-    uint64_t key_lo;  /* entity index or provisional local index */
-    uint32_t buf;
-    uint32_t cmd;
-} CmdRef;
-
-static int cmp_ref(const void *pa, const void *pb) {
-    const CmdRef *a = pa, *b = pb;
-    if (a->key_hi != b->key_hi) return a->key_hi < b->key_hi ? -1 : 1;
-    if (a->key_lo != b->key_lo) return a->key_lo < b->key_lo ? -1 : 1;
-    if (a->buf != b->buf) return a->buf < b->buf ? -1 : 1;
-    return a->cmd < b->cmd ? -1 : a->cmd > b->cmd;
+/* Maps a provisional handle (as a subject or pair target) to the entity
+ * created for it; 0 if it was never created or has died since, in which case
+ * the command is dropped, as it would be for a dead entity immediately. */
+static KlyEntity resolve_entity(const KlyEcs *ecs, const CmdBuf *b, const KlyEntity *resolved, KlyEntity e) {
+    if (!(e & KLY_ENTITY_PROVISIONAL)) return e;
+    if (((e >> PROV_BUF_SHIFT) & PROV_BUF_MASK) != b->buffer_id)
+        kly_panic("provisional entity used outside the command buffer that created it");
+    uint32_t local = (uint32_t)e;
+    KlyEntity r = local < b->provisional_count ? resolved[local] : 0;
+    return kly_entity_alive(ecs, r) ? r : 0;
 }
 
-static void apply_buffers(KlyEcs *ecs, CmdBuf **bufs, uint32_t count) {
-    uint32_t total = 0;
-    for (uint32_t i = 0; i < count; ++i) total += bufs[i]->cmds.len;
-    if (!total) return;
-    CmdRef *refs = kly_alloc(sizeof(CmdRef) * total);
-    KlyEntity **resolved = kly_alloc(sizeof(KlyEntity *) * count);
-    uint32_t n = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        CmdBuf *b = bufs[i];
-        resolved[i] = b->provisional_count ? kly_calloc(b->provisional_count, sizeof(KlyEntity)) : NULL;
-        for (uint32_t j = 0; j < b->cmds.len; ++j) {
-            KlyEntity e = b->cmds.data[j].e;
-            CmdRef r = { 0, kly_entity_index(e), i, j };
-            if (e & KLY_ENTITY_PROVISIONAL) {
-                if (((e >> PROV_BUF_SHIFT) & PROV_BUF_MASK) != b->buffer_id)
-                    kly_panic("provisional entity used outside the command buffer that created it");
-                r.key_hi = 1 + i;
-                r.key_lo = (uint32_t)e;
-            }
-            refs[n++] = r;
+static bool resolve_id(const KlyEcs *ecs, const CmdBuf *b, const KlyEntity *resolved, KlyId *id) {
+    if (!id_has_provisional_target(*id)) return true;
+    uint32_t local = kly_pair_target_index(*id) & ~KLY_PAIR_PROVISIONAL;
+    KlyEntity t = local < b->provisional_count ? resolved[local] : 0;
+    if (!kly_entity_alive(ecs, t)) return false;
+    *id = (*id & ~0xffffffffull) | kly_entity_index(t);
+    return true;
+}
+
+static void drop_staged(KlyEcs *ecs, Cmd *c) {
+    if (c->kind != CMD_SET || !c->data) return;
+    const KlyTypeDesc *type = ecs_id_type(ecs, c->id);
+    if (type) kly_value_fini(ecs->types, type->id, c->data, 1);
+    c->data = NULL;
+}
+
+static void apply_buffer(KlyEcs *ecs, CmdBuf *b) {
+    if (!b->cmds.len) return;
+    KlyEntity *resolved = b->provisional_count ? kly_calloc(b->provisional_count, sizeof(KlyEntity)) : NULL;
+    for (uint32_t k = 0; k < b->cmds.len; ++k) {
+        Cmd *c = &b->cmds.data[k];
+        if (c->kind == CMD_NEW) {
+            resolved[(uint32_t)c->e] = ecs_new_now(ecs);
+            continue;
         }
-    }
-    qsort(refs, n, sizeof(CmdRef), cmp_ref);
-    for (uint32_t k = 0; k < n; ++k) {
-        CmdBuf *b = bufs[refs[k].buf];
-        Cmd *c = &b->cmds.data[refs[k].cmd];
-        KlyEntity e = c->e;
-        if (e & KLY_ENTITY_PROVISIONAL) e = c->kind == CMD_NEW ? 0 : resolved[refs[k].buf][(uint32_t)c->e];
+        KlyEntity e = resolve_entity(ecs, b, resolved, c->e);
+        KlyId id = c->id;
+        if (!resolve_id(ecs, b, resolved, &id)) {
+            kly_log_warn("command on a pair whose provisional target was deleted ignored");
+            drop_staged(ecs, c);
+            continue;
+        }
         switch ((CmdKind)c->kind) {
-        case CMD_NEW: resolved[refs[k].buf][(uint32_t)c->e] = ecs_new_now(ecs); break;
+        case CMD_NEW: break;
+        case CMD_NEW_AT:
+            if (!ecs_new_at_now(ecs, e))
+                kly_log_error("deferred kly_entity_new_at(%u): index taken before the command applied", kly_entity_index(e));
+            break;
         case CMD_DELETE: ecs_delete_now(ecs, e); break;
-        case CMD_ADD: ecs_add_now(ecs, e, c->id); break;
-        case CMD_REMOVE: ecs_remove_now(ecs, e, c->id); break;
+        case CMD_ADD: ecs_add_now(ecs, e, id); break;
+        case CMD_REMOVE: ecs_remove_now(ecs, e, id); break;
         case CMD_SET:
-            ecs_set_move_now(ecs, e, c->id, c->data);
+            ecs_set_move_now(ecs, e, id, c->data);
             c->data = NULL; /* moved (or destroyed) */
             break;
         }
     }
-    for (uint32_t i = 0; i < count; ++i) kly_free(resolved[i]);
     kly_free(resolved);
-    kly_free(refs);
+}
+
+static void apply_buffers(KlyEcs *ecs, CmdBuf **bufs, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i) apply_buffer(ecs, bufs[i]);
 }
 
 static void flush_main(KlyEcs *ecs) {

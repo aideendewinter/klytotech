@@ -280,6 +280,33 @@ KlyTypeId kly_types_register(KlyTypeRegistry *reg, const KlyTypeDesc *in) {
     return add_entry(reg, s);
 }
 
+static bool desc_stale(const KlyTypeRegistry *reg, const KlyTypeDesc *d) {
+    for (uint32_t i = 0; i < d->field_count; ++i)
+        if (d->fields[i].type_desc && d->fields[i].type_desc != kly_types_get(reg, d->fields[i].type)) return true;
+    return d->elem_desc && d->elem_desc != kly_types_get(reg, d->elem_type);
+}
+
+uint32_t kly_types_refresh(KlyTypeRegistry *reg) {
+    uint32_t refreshed = 0;
+    /* Nesting is acyclic, so each pass fixes at least one more level; the
+     * bound only guards against a malformed self-referencing chain. */
+    for (uint32_t pass = 0; pass <= reg->entries.len; ++pass) {
+        bool changed = false;
+        for (uint32_t i = KLY_TYPE_BUILTIN_COUNT; i < reg->entries.len; ++i) {
+            const KlyTypeDesc *d = &reg->entries.data[i].current->desc;
+            if (!desc_stale(reg, d)) continue;
+            /* d stays alive (older snapshots are kept), so it can be the input. */
+            KlyTypeDesc copy = *d;
+            if (!kly_types_register(reg, &copy)) continue;
+            refreshed++;
+            changed = true;
+        }
+        if (!changed) return refreshed;
+    }
+    kly_log_warn("type refresh did not settle (self-referencing nested types?)");
+    return refreshed;
+}
+
 uint64_t kly_types_registry_hash(const KlyTypeRegistry *reg) {
     uint64_t h = 0x5eed;
     for (uint32_t i = KLY_TYPE_BUILTIN_COUNT; i < reg->entries.len; ++i) {

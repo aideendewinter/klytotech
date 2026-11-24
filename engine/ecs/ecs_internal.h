@@ -61,7 +61,7 @@ typedef struct ComponentInfo {
     Sparse *sparse;
 } ComponentInfo;
 
-typedef enum CmdKind { CMD_NEW, CMD_DELETE, CMD_ADD, CMD_REMOVE, CMD_SET } CmdKind;
+typedef enum CmdKind { CMD_NEW, CMD_NEW_AT, CMD_DELETE, CMD_ADD, CMD_REMOVE, CMD_SET } CmdKind;
 
 typedef struct Cmd {
     uint8_t kind;
@@ -150,6 +150,7 @@ uint32_t table_chunk_rows(const Table *t, uint32_t chunk);
 
 /* immediate operations (bypass deferral) */
 KlyEntity ecs_new_now(KlyEcs *ecs);
+bool ecs_new_at_now(KlyEcs *ecs, KlyEntity e);
 void ecs_delete_now(KlyEcs *ecs, KlyEntity e);
 void ecs_add_now(KlyEcs *ecs, KlyEntity e, KlyId id);
 void ecs_remove_now(KlyEcs *ecs, KlyEntity e, KlyId id);
