@@ -39,23 +39,33 @@ struct KlySceneHlod {
 
 /* ---- library ---- */
 
+/* Maps models cooked since the last call and remaps recooked ones (their
+ * cook key changed): the hot-reload hook. Zones already uploaded keep their
+ * own GPU copy, so dropping an old mapping never affects what is drawn. */
 static uint32_t map_new_models(KlySceneAssets *a) {
     if (!a->db) return 0;
-    uint32_t added = 0;
+    uint32_t changed = 0;
     for (uint32_t i = 0, n = kly_assets_count(a->db); i < n; ++i) {
         KlyAssetInfo info;
-        if (!kly_assets_at(a->db, i, &info) || info.type != KLY_ASSET_MODEL || kly_map_has(&a->index, info.ref)) continue;
+        if (!kly_assets_at(a->db, i, &info) || info.type != KLY_ASSET_MODEL) continue;
+        uint64_t have = kly_map_get_or(&a->index, info.ref, 0);
+        if (have && a->models.data[have - 1].view.header->cook_key == info.cook_key) continue;
         SceneModel m = { .guid = info.ref };
         if (!kly_assets_map(a->db, info.ref, &m.file)) continue;
         if (!kly_cooked_model_view(m.file.data, m.file.size, &m.view)) {
             kly_cooked_unmap(&m.file);
             continue;
         }
-        kly_vec_push(&a->models, m);
-        kly_map_set(&a->index, m.guid, a->models.len);
-        added++;
+        if (have) {
+            kly_cooked_unmap(&a->models.data[have - 1].file);
+            a->models.data[have - 1] = m;
+        } else {
+            kly_vec_push(&a->models, m);
+            kly_map_set(&a->index, m.guid, a->models.len);
+        }
+        changed++;
     }
-    return added;
+    return changed;
 }
 
 KlySceneAssets *kly_scene_assets_create(KlyAssetDb *db) {
@@ -434,7 +444,11 @@ typedef KlyVec(uint64_t) U64Vec;
 
 static uint32_t texture_ref(KlySceneAssets *a, KlyRenderer *r, uint64_t guid, bool linear, U64Vec *refs) {
     if (!guid) return KLY_BINDLESS_NONE;
-    uint64_t key = kly_hash_combine(guid, linear ? 0x6c696e656172ull : 0x73726762ull);
+    /* Keyed by the cook too: a recooked image is a new texture, while zones
+     * cooked before keep (and eventually release) the old one. */
+    KlyAssetInfo info;
+    uint64_t cook = a->db && kly_assets_info(a->db, guid, &info) ? info.cook_key : 0;
+    uint64_t key = kly_hash_combine(kly_hash_combine(guid, cook), linear ? 0x6c696e656172ull : 0x73726762ull);
     uint32_t idx = KLY_BINDLESS_NONE;
     if (kly_renderer_texture_find(r, key) != KLY_BINDLESS_NONE) {
         idx = kly_renderer_texture_acquire(r, key, NULL);

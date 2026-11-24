@@ -101,5 +101,14 @@ Portal views and world-shift blends are subgraphs per view.
 ## Editor and play mode
 
 The editor is the runtime plus editor-only panels. Pressing Play starts a
-child process running the real runtime on a snapshot of the editor's zones,
-talking over shared memory; a crash in game code ends only the child.
+child process running the real runtime on a snapshot of the editor's zones
+and unsaved terrain tiles, talking over shared memory; a crash in game code
+ends only the child. Starting is a fixed, bounded sequence: save the
+project files, take the snapshot, wait for asset cooks, build the game
+modules with the runtime's own build (so the child's build is a cache hit),
+then launch the child, which must reach its first tick within a timeout.
+
+The editor owns the project's asset database and cooks in the background;
+it polls for changes every 30 frames, and recooked models and textures
+replace the old ones in the viewport (the renderer keys textures by GUID
+and cook key).

@@ -10,4 +10,7 @@ pub const entries = [_]engine.Entry{
     .{ .file = "imgui", .entry = "fs_imgui", .stage = .fragment },
     .{ .file = "imgui", .entry = "vs_blit", .stage = .vertex },
     .{ .file = "imgui", .entry = "fs_blit", .stage = .fragment },
+    .{ .file = "imgui", .entry = "fs_thumb", .stage = .fragment },
+    .{ .file = "tiers", .entry = "vs_tiers", .stage = .vertex },
+    .{ .file = "tiers", .entry = "fs_tiers", .stage = .fragment },
 };

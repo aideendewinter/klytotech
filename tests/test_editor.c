@@ -354,3 +354,92 @@ KLY_TEST(editor_new_project_from_welcome_opens_origin_zone) {
     KLY_EXPECT(kly_entity_count(kly_editor_ecs(t.ed)) > 5);
     edt_fini(&t);
 }
+
+/* Override colour of the built-in dark theme (explicit links, overrides). */
+#define OVERRIDE 0xd65ad1ff
+
+static bool has_link(EdT *t, KlyZoneKey from, KlyZoneKey to, KlyEdgeLevel *level) {
+    KlyZoneEdgeVec v = { 0 };
+    kly_project_zone_edges(kly_editor_project(t->ed), from, &v);
+    bool found = false;
+    kly_vec_foreach(KlyZoneEdge, e, &v) if (e->to == to && (e->sources & KLY_EDGE_EXPLICIT)) {
+        found = true;
+        if (level) *level = (KlyEdgeLevel)e->level;
+    }
+    kly_vec_free(&v);
+    return found;
+}
+
+/* Zone Map links: drag from a zone to another to link them, drop elsewhere
+ * for the picker (any world), toggle the level and remove; every edit
+ * undoable; explicit links drawn in the override colour. */
+KLY_TEST(editor_zone_map_drag_links) {
+    EdT t;
+    edt_init(&t, "zonelinks", 1280, 800, true);
+    KlyEntity box;
+    two_zones(&t, &box);
+    KlyWorld *w = kly_editor_world(t.ed);
+    KlyIVec3 c = kly_iv3(3, 0, 1);
+    KlyZoneKey far = 0;
+    KLY_REQUIRE(kly_world_zone_create(w, &c, 1, "Far Tower", &far));
+    KlyProject *p = kly_editor_project(t.ed);
+    KlyWorld *outdoors = kly_project_world_create(p, &(KlyWorldDesc){ .key = "Outdoors", .seed = 7 });
+    KLY_REQUIRE(outdoors != NULL);
+    KlyIVec3 oc = kly_iv3(0, 0, 0);
+    KlyZoneKey meadow = 0;
+    KLY_REQUIRE(kly_world_zone_create(outdoors, &oc, 1, "Meadow", &meadow));
+    KlyZoneKey home = kly_editor_active_zone(t.ed);
+    kly_editor_show_panel(t.ed, "Zone Map", true);
+    edt_frames(&t, 3);
+    /* Link mode on, drag home -> far tower. */
+    KLY_REQUIRE(edt_click(&t, "zonemap.add_link", false));
+    edt_frames(&t, 2);
+    KLY_REQUIRE(edt_drag(&t, "zonemap.cell.0.0", "zonemap.cell.3.1"));
+    KlyEdgeLevel lvl = KLY_EDGE_NONE;
+    KLY_EXPECT(has_link(&t, home, far, &lvl));
+    KLY_EXPECT_EQ_INT(lvl, KLY_EDGE_FULL);
+    KLY_EXPECT_EQ_INT(kly_editor_zone_tier(t.ed, far), KLY_EDITOR_TIER_FULL); /* linked zones load */
+    edt_frames(&t, 2);
+    if (t.px) {
+        KlyEditorRect a, b;
+        KLY_REQUIRE(kly_editor_ui_find(t.ed, "zonemap.cell.0.0", &a) && kly_editor_ui_find(t.ed, "zonemap.cell.3.1", &b));
+        float x0 = KLY_MIN(a.x, b.x), y0 = KLY_MIN(a.y, b.y);
+        float x1 = KLY_MAX(a.x + a.w, b.x + b.w), y1 = KLY_MAX(a.y + a.h, b.y + b.h);
+        KLY_EXPECT(edt_count(&t, x0, y0, x1 - x0, y1 - y0, OVERRIDE, 40) > 30); /* the arrow */
+        edt_shot(&t, "zone_map_link");
+    }
+    /* Undo / redo. */
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(!has_link(&t, home, far, NULL));
+    KLY_EXPECT(kly_editor_redo(t.ed));
+    KLY_EXPECT(has_link(&t, home, far, NULL));
+    /* Drop on empty space: the picker lists every world's zones. */
+    KlyEditorRect cell;
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "zonemap.cell.0.0", &cell));
+    edt_drag_xy(&t, cell.x + cell.w * 0.5f, cell.y + cell.h * 0.5f, cell.x + cell.w * 0.5f, cell.y + cell.h * 2.5f);
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "zonemap.link_filter", NULL));
+    char meadow_fq[KLY_ZONE_FQID_MAX];
+    kly_world_zone_fqid(outdoors, meadow, meadow_fq, sizeof meadow_fq);
+    KLY_REQUIRE(edt_click(&t, meadow_fq, false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(has_link(&t, home, meadow, NULL));
+    if (t.px) edt_shot(&t, "zone_map_cross_world_link");
+    /* Toggle the far link to LOD, then remove it; both undoable. */
+    char far_fq[KLY_ZONE_FQID_MAX], an[200];
+    kly_world_zone_fqid(w, far, far_fq, sizeof far_fq);
+    snprintf(an, sizeof an, "zonemap.link.level.%s", far_fq);
+    KLY_REQUIRE(edt_click(&t, an, false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(has_link(&t, home, far, &lvl) && lvl == KLY_EDGE_LOD);
+    KLY_EXPECT_EQ_INT(kly_editor_zone_tier(t.ed, far), KLY_EDITOR_TIER_LOD);
+    snprintf(an, sizeof an, "zonemap.link.remove.%s", far_fq);
+    KLY_REQUIRE(edt_click(&t, an, false));
+    edt_frames(&t, 2);
+    KLY_EXPECT(!has_link(&t, home, far, NULL));
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(has_link(&t, home, far, &lvl) && lvl == KLY_EDGE_LOD);
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT(has_link(&t, home, far, &lvl) && lvl == KLY_EDGE_FULL);
+    edt_fini(&t);
+}

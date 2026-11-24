@@ -8,7 +8,9 @@
  *  - the active zone's core as a solid accent-coloured box and its
  *    placement limit as a dashed box;
  *  - Full neighbours tinted faintly, LOD zones desaturated (their content is
- *    not loaded: they show as footprints), both with thin outlines;
+ *    not loaded: they show as footprints), both with thin outlines; the
+ *    tint and desaturation are a pass over the rendered image
+ *    (ed_scene_gpu.c), so real meshes and terrain show them too;
  *  - entities of other zones visible but locked: clicking one offers "Make
  *    this zone active";
  *  - gizmos (move / rotate / scale) on the selection; drags snap (grid with
@@ -174,13 +176,6 @@ static uint32_t mix_rgba(uint32_t a, uint32_t b, float t) {
     return r;
 }
 
-static uint32_t desaturate(uint32_t c) {
-    float r = (float)(c >> 24), g = (float)((c >> 16) & 0xff), b = (float)((c >> 8) & 0xff);
-    uint32_t l = (uint32_t)(0.3f * r + 0.59f * g + 0.11f * b);
-    l = l * 7 / 10 + 40;
-    return (l << 24) | (l << 16) | (l << 8) | 0xff;
-}
-
 static uint32_t entity_color(KlyEditor *ed, KlyEntity e) {
     const KlyEditorProxy *p = kly_get(ed->ecs, e, KlyEditorProxy);
     if (p && (p->color.x > 0 || p->color.y > 0 || p->color.z > 0)) {
@@ -192,11 +187,14 @@ static uint32_t entity_color(KlyEditor *ed, KlyEntity e) {
     return palette[kly_hash_u64(g) % KLY_ARRAY_COUNT(palette)];
 }
 
+/* The entity's box in its zone: its mesh's bounds when the mesh is cooked,
+ * else the unit proxy box. */
 KlyAabb ed_entity_box(KlyEditor *ed, KlyEntity e, const KlyTransform *t) {
-    (void)ed;
-    (void)e;
-    KlyAabb unit = { kly_v3(-0.5f, -0.5f, -0.5f), kly_v3(0.5f, 0.5f, 0.5f) };
-    return kly_aabb_transform(unit, kly_transform_matrix(*t));
+    KlyAabb box = { kly_v3(-0.5f, -0.5f, -0.5f), kly_v3(0.5f, 0.5f, 0.5f) };
+    const KlyStaticMesh *sm = kly_get(ed->ecs, e, KlyStaticMesh);
+    KlyAabb mb;
+    if (sm && sm->asset && ed_scene_gpu_mesh_bounds(ed_gpu_scene(ed->gpu), sm->asset, sm->mesh, &mb)) box = mb;
+    return kly_aabb_transform(box, kly_transform_matrix(*t));
 }
 
 typedef EdPickable Pickable;
@@ -213,11 +211,10 @@ static void extract(KlyEditor *ed) {
     s->cam_pos = ed->vp.cam.pos;
     s->clear = th(ed)->colors[ED_COL_VIEWPORT_BG];
     s->accent = th(ed)->colors[ED_COL_ACCENT];
-    s->root = ed->project ? ed->root : NULL;
+    s->tint_full = th(ed)->colors[ED_COL_TIER_FULL];
     EdSceneGpu *sg = ed_gpu_scene(ed->gpu);
     KlyWorld *w = ed->zones.world;
     if (!w || !ed->ecs) return;
-    uint32_t tint_full = th(ed)->colors[ED_COL_TIER_FULL];
     uint32_t accent = th(ed)->colors[ED_COL_ACCENT];
     kly_vec_foreach(EdResident, r, &ed->zones.resident) {
         KlyWorld *rw = NULL;
@@ -225,7 +222,7 @@ static void extract(KlyEditor *ed) {
         if (r->tier == KLY_EDITOR_TIER_NONE && !r->loaded) continue;
         EdSceneZone z = { .key = r->key, .revision = r->revision, .tier = r->tier,
                           .offset = ed_zone_offset(ed, r->anchor), .first_box = s->boxes.len,
-                          .first_mesh = s->meshes.len };
+                          .first_mesh = s->meshes.len, .core = kly_world_zone_bounds(w, r->key, KLY_REGION_CORE) };
         if (r->loaded) {
             KlyEntity zent = kly_world_zone_entity(w, r->key);
             KlyQuery *q = kly_query_new(ed->ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyTransform), KLY_ACCESS_READ },
@@ -251,9 +248,8 @@ static void extract(KlyEditor *ed) {
                         }
                         parent = kly_target(ed->ecs, parent, KLY_ID(ChildOf), 0);
                     }
+                    /* tier tint and desaturation come from the GPU pass */
                     uint32_t c = entity_color(ed, e);
-                    if (r->tier == KLY_EDITOR_TIER_FULL) c = mix_rgba(c, tint_full, 0.3f);
-                    else if (r->tier < KLY_EDITOR_TIER_FULL) c = desaturate(c);
                     bool selected = e == ed->selected;
                     if (selected) c = mix_rgba(c, accent, 0.55f);
                     KlyMat4 pick = m;
@@ -282,7 +278,7 @@ static void extract(KlyEditor *ed) {
             KlyVec3 size = kly_v3_sub(b.max, b.min);
             KlyMat4 m = kly_mat4_trs(kly_v3(b.min.x + size.x * 0.5f, b.min.y + 0.1f, b.min.z + size.z * 0.5f),
                                      kly_quat_identity(), kly_v3(size.x * 0.98f, 0.2f, size.z * 0.98f));
-            kly_vec_push(&s->boxes, (EdSceneBox){ .model = m, .color = desaturate(0x7d8a70ff), .zone = s->zones.len });
+            kly_vec_push(&s->boxes, (EdSceneBox){ .model = m, .color = 0x7d8a70ff, .zone = s->zones.len });
         }
         z.box_count = s->boxes.len - z.first_box;
         z.mesh_count = s->meshes.len - z.first_mesh;
@@ -603,6 +599,7 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     }
     ed_kui_anchor("viewport.image");
     vp->hovered = igIsItemHovered(0);
+    ed_asset_drop_target(ed);
     ImDrawList_PushClipRect(dl, pos, ed_v2(pos.x + vp->w, pos.y + vp->h), true);
     overlays(ed, dl);
     ImDrawList_PopClipRect(dl);

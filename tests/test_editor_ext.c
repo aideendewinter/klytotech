@@ -87,7 +87,17 @@ KLY_TEST(editor_ext_example_extension) {
     edt_frames(&t, 3);
     KLY_EXPECT(kly_editor_ui_find(t.ed, "Snap to ground", NULL));
     KLY_EXPECT(kly_editor_ui_find(t.ed, "Walk", NULL));
-    /* Asset type: double-click opens a quest graph. */
+    /* Asset type: double-clicking its tile in the Assets panel opens a quest graph. */
+    char quest[800];
+    snprintf(quest, sizeof quest, "%s/assets/first.kquest", kly_editor_project_root(t.ed));
+    KLY_REQUIRE(kly_fs_write(quest, "quest\n", 6));
+    kly_editor_assets_wait(t.ed);
+    kly_editor_show_panel(t.ed, "Assets", true);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(edt_click(&t, "asset.first.kquest", true));
+    edt_frames(&t, 5); /* press, release, press, release: one per frame */
+    KLY_EXPECT(kly_editor_open_graph(t.ed) != NULL);
+    if (t.px) edt_shot(&t, "assets_extension_type");
     KLY_EXPECT(kly_editor_open_asset(t.ed, "assets/first.kquest"));
     KLY_REQUIRE(kly_editor_open_graph(t.ed) != NULL);
     KlyGraph *g = kly_editor_open_graph(t.ed);
@@ -108,6 +118,41 @@ KLY_TEST(editor_ext_example_extension) {
     KLY_REQUIRE(kly_editor_ui_find(t.ed, a, &ra) && kly_editor_ui_find(t.ed, b, &rb));
     drag(&t, ra, rb);
     KLY_EXPECT_EQ_INT(kly_graph_link_count(g), 1);
+    /* Node props in the Inspector, edited through the graph's own undo. */
+    char node_anchor[64];
+    snprintf(node_anchor, sizeof node_anchor, "graph.node.%u", o);
+    KLY_REQUIRE(edt_click(&t, node_anchor, false));
+    kly_editor_show_panel(t.ed, "Inspector", true);
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "inspector.graph_node", NULL));
+    KLY_REQUIRE(edt_click(&t, "text", false));
+    edt_frames(&t, 1);
+    kly_editor_ui_type(t.ed, "Find the key");
+    edt_frames(&t, 2);
+    edt_key(&t, KLY_KEY_RETURN, 0);
+    edt_frames(&t, 3);
+    KlyStrBuf saved = { 0 };
+    kly_graph_save(g, &saved);
+    KLY_EXPECT(strstr(kly_sb_cstr(&saved), "Find the key") != NULL);
+    if (t.px) edt_shot(&t, "graph_node_inspector");
+    KLY_EXPECT(kly_graph_undo(g)); /* the whole edit is one graph undo step */
+    kly_sb_clear(&saved);
+    kly_graph_save(g, &saved);
+    KLY_EXPECT(strstr(kly_sb_cstr(&saved), "Find the key") == NULL);
+    KLY_EXPECT(kly_graph_redo(g));
+    kly_sb_clear(&saved);
+    kly_graph_save(g, &saved);
+    KLY_EXPECT(strstr(kly_sb_cstr(&saved), "Find the key") != NULL);
+    kly_sb_free(&saved);
+    /* Reroute: double-click the link to split it through a reroute node. */
+    uint32_t nodes = kly_graph_node_count(g);
+    char link_anchor[64];
+    snprintf(link_anchor, sizeof link_anchor, "graph.link.%u", kly_graph_link_at(g, 0).id);
+    edt_frames(&t, 2);
+    KLY_REQUIRE(edt_click(&t, link_anchor, true));
+    edt_frames(&t, 5);
+    KLY_EXPECT_EQ_INT(kly_graph_node_count(g), nodes + 1);
+    KLY_EXPECT_EQ_INT(kly_graph_link_count(g), 2);
     KLY_EXPECT(kly_editor_ui_find(t.ed, "graph.minimap", NULL));
     if (t.px) edt_shot(&t, "graph_editor");
     /* Graph undo through the editor's undo while the panel has focus. */

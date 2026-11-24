@@ -550,3 +550,61 @@ KLY_TEST(rhi_validation_layer_reports_errors) {
     kly_rhi_buffer_destroy(rhi, b);
     kly_rhi_destroy(rhi);
 }
+
+/* ---- External memory ---------------------------------------------------------- */
+
+/* One device exports a texture's memory, a second device (as another
+ * process would) imports it and reads what the first one wrote: the
+ * zero-copy path for play-mode frames. Skipped when the driver lacks the
+ * extension (lavapipe has VK_KHR_external_memory_fd). */
+KLY_TEST(rhi_external_memory_shares_a_texture) {
+    KlyRhi *a = gpu();
+    if (!a) return;
+    const KlyRhiInfo *ia = kly_rhi_info(a);
+    if (!ia->external_memory) {
+        fprintf(stderr, "    note: %s has no external memory support, skipped\n", ia->device_name);
+        gpu_done(a);
+        return;
+    }
+    KlyRhi *b = gpu();
+    KLY_REQUIRE(b != NULL);
+    const KlyRhiInfo *ib = kly_rhi_info(b);
+    KLY_EXPECT(memcmp(ia->device_uuid, ib->device_uuid, 16) == 0 && memcmp(ia->driver_uuid, ib->driver_uuid, 16) == 0);
+    enum { W = 32, H = 16 };
+    KlyTextureDesc d = { .format = KLY_FORMAT_RGBA8_UNORM, .width = W, .height = H,
+                         .usage = KLY_TEXTURE_SAMPLED | KLY_TEXTURE_COLOR_TARGET | KLY_TEXTURE_TRANSFER_SRC |
+                                  KLY_TEXTURE_TRANSFER_DST,
+                         .name = "shared frame" };
+    KlyExternalMemory mem;
+    KlyTexture ta = kly_rhi_texture_create_exportable(a, &d, &mem);
+    KLY_REQUIRE(ta.id != 0);
+    KLY_EXPECT(mem.handle >= 0 && mem.size >= (uint64_t)W * H * 4);
+    /* the exporter writes a pattern and hands the image over */
+    uint8_t px[W * H * 4], back[W * H * 4];
+    for (uint32_t i = 0; i < W * H; i++) {
+        px[i * 4 + 0] = (uint8_t)(i * 7), px[i * 4 + 1] = (uint8_t)(i >> 2), px[i * 4 + 2] = 0x5a, px[i * 4 + 3] = 255;
+    }
+    KLY_REQUIRE(kly_rhi_upload_texture_now(a, ta, 0, 0, px, sizeof px, KLY_RHI_ACCESS_SHADER_READ));
+    KlyCmd *cmd = kly_rhi_cmd_begin(a, KLY_QUEUE_GRAPHICS);
+    kly_cmd_external_release(cmd, ta, KLY_RHI_ACCESS_SHADER_READ);
+    kly_rhi_sync_wait(a, kly_rhi_submit(a, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1 }));
+    /* the importer takes it over and reads it back */
+    KlyTexture tb = kly_rhi_texture_import(b, &d, &mem);
+    KLY_REQUIRE(tb.id != 0);
+    cmd = kly_rhi_cmd_begin(b, KLY_QUEUE_GRAPHICS);
+    kly_cmd_external_acquire(cmd, tb, KLY_RHI_ACCESS_TRANSFER_READ);
+    kly_rhi_sync_wait(b, kly_rhi_submit(b, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1 }));
+    memset(back, 0, sizeof back);
+    KLY_REQUIRE(kly_rhi_readback_texture_now(b, tb, 0, 0, KLY_RHI_ACCESS_TRANSFER_READ, back, sizeof back));
+    KLY_EXPECT(memcmp(px, back, sizeof px) == 0);
+#if defined(_WIN32)
+    kly_rhi_external_close(&mem); /* Windows: importing doesn't take the handle */
+#endif
+    /* a memory that doesn't fit is refused */
+    KlyExternalMemory none = { .handle = -1 };
+    KLY_EXPECT(kly_rhi_texture_import(b, &d, &none).id == 0);
+    kly_rhi_texture_destroy(b, tb);
+    kly_rhi_texture_destroy(a, ta);
+    gpu_done(b);
+    gpu_done(a);
+}

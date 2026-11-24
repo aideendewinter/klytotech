@@ -5,7 +5,10 @@
  * KlyRuntime on the project, installs the snapshot's zone texts as
  * in-memory overrides (so unsaved edits play), starts a new game and then
  * ticks the runtime at its fixed step, rendering each frame offscreen into
- * the shared frame buffers. Forwarded input goes through the runtime's
+ * the shared frame buffers. Unsaved terrain tiles from the snapshot are
+ * adopted (and pinned) before the game starts, so the zones that stream in
+ * find them resident instead of reading the files. The child reports its
+ * startup stage in shared memory, so a slow start can be named. Forwarded input goes through the runtime's
  * input map; live reads and edits address entities by GUID and components
  * by reflected field. Crashes are caught by signal / exception handlers
  * that write a stack trace into shared memory.
@@ -22,6 +25,7 @@
 #include "kly/module.h"
 #include "kly/runtime.h"
 #include "kly/serial.h"
+#include "kly/terrain.h"
 #include "kly/thread.h"
 #include "kly/world.h"
 
@@ -52,6 +56,37 @@ static void log_sink(KlyLogLevel level, const char *file, int line, const char *
     ed_ring_send(&g_sh->to_editor, ED_MSG_LOG, buf, (uint32_t)(n + 2));
 }
 
+/* Unsaved terrain tiles (.kterr bytes in the snapshot's binary part). */
+static uint32_t install_terrain(Child *c, const KlyKdlDoc *doc) {
+    const uint8_t *blob = (const uint8_t *)c->sh + c->sh->blob_offset;
+    uint32_t n = 0;
+    kly_kdl_foreach_child(&doc->root, node) {
+        if (strcmp(node->name, "terrain") != 0) continue;
+        KlyWorld *w = kly_runtime_world(c->rt, kly_kdl_as_str(kly_kdl_get_arg(node, 0), ""));
+        KlyTerrain *t = w ? kly_runtime_terrain(c->rt, w) : NULL;
+        uint64_t off = (uint64_t)kly_kdl_as_int(kly_kdl_get_prop(node, "offset"), 0);
+        uint64_t size = (uint64_t)kly_kdl_as_int(kly_kdl_get_prop(node, "size"), 0);
+        if (!t || off + size > c->sh->blob_size) {
+            kly_log_warn("play: terrain tile for a world without terrain (or out of range) skipped");
+            continue;
+        }
+        KlyTerrainTileData d;
+        KlyStrBuf err = { 0 };
+        if (kly_kterr_decode(blob + off, (size_t)size, &d, &err)) {
+            KlyTerrainColumn col = d.column;
+            if (kly_terrain_tile_adopt(t, &d)) {
+                kly_terrain_load_columns(t, &col, 1); /* pins it: streaming keeps this version */
+                n++;
+            }
+            kly_terrain_tile_data_free(&d);
+        } else {
+            kly_log_warn("play: bad terrain tile in the snapshot: %s", kly_sb_cstr(&err));
+        }
+        kly_sb_free(&err);
+    }
+    return n;
+}
+
 /* Creates the runtime on the snapshot's project and installs the zones. */
 static bool start_runtime(Child *c, KlyStr text) {
     KlyKdlDoc doc;
@@ -64,18 +99,13 @@ static bool start_runtime(Child *c, KlyStr text) {
     const KlyKdlNode *h = kly_kdl_child(&doc.root, "snapshot");
     snprintf(c->root, sizeof c->root, "%s", h ? kly_kdl_as_str(kly_kdl_get_prop(h, "root"), "") : "");
     /* Game modules are built from the project's sources and hot-reloaded by
-     * the runtime. Engine headers: $KLY_INCLUDE_DIR, else the install tree
-     * next to this executable (<prefix>/bin/.. /include). */
+     * the runtime, with the engine headers the editor resolved (and built
+     * them with before starting this process, so this build is a cache
+     * hit). */
     char include_dir[700] = { 0 };
-    if (!getenv("KLY_INCLUDE_DIR") && ed_self_exe(include_dir, sizeof include_dir)) {
-        KlyStr bin = kly_path_dirname(kly_str(include_dir));
-        KlyStr prefix = kly_path_dirname(bin);
-        char cand[700];
-        snprintf(cand, sizeof cand, "%.*s/include", KLY_STR_ARG(prefix));
-        snprintf(include_dir, sizeof include_dir, "%s", kly_fs_is_dir(cand) ? cand : "");
-    } else {
-        include_dir[0] = 0;
-    }
+    snprintf(include_dir, sizeof include_dir, "%s", h ? kly_kdl_as_str(kly_kdl_get_prop(h, "engine_include"), "") : "");
+    atomic_store(&c->sh->stage, ED_STAGE_RUNTIME);
+    uint64_t t0 = kly_time_ns(); // determinism: startup timing for the log (presentation only)
     c->rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = c->root, .renderer = true, .settings_path = "",
                                                   .build_modules = true, .hot_reload = true,
                                                   .engine_include = include_dir[0] ? include_dir : NULL });
@@ -84,8 +114,11 @@ static bool start_runtime(Child *c, KlyStr text) {
         kly_kdl_free(&doc);
         return false;
     }
+    kly_log_info("play: runtime ready in %.0f ms", (double)(kly_time_ns() - t0) / 1e6); // determinism: log only
+    atomic_store(&c->sh->stage, ED_STAGE_WORLD);
     c->ecs = kly_runtime_ecs(c->rt);
     ed_register_types(c->ecs); /* template components the zones may hold */
+    uint32_t tiles = install_terrain(c, &doc);
     KlyProject *p = kly_runtime_project(c->rt);
     uint32_t zones = 0;
     kly_kdl_foreach_child(&doc.root, n) {
@@ -110,19 +143,39 @@ static bool start_runtime(Child *c, KlyStr text) {
         ed_ring_send(&c->sh->to_editor, ED_MSG_RELOAD, msg, (uint32_t)strlen(msg) + 1);
     }
     kly_runtime_new_game(c->rt);
-    kly_log_info("play: %u zone(s) from the editor, %u entities", zones, kly_entity_count(c->ecs));
+    kly_log_info("play: %u zone(s) and %u terrain tile(s) from the editor, %u entities", zones, tiles,
+                 kly_entity_count(c->ecs));
     return true;
+}
+
+/* "@terrain <world> <x> <z>": the terrain height at a world position, as
+ * the game sees it (live inspection of terrain edits). */
+static void terrain_query(Child *c, const char *q, KlyStrBuf *out) {
+    char world[64];
+    double x, z;
+    if (sscanf(q, "@terrain %63s %lf %lf", world, &x, &z) != 3) {
+        kly_sb_append_c(out, "(bad terrain query)");
+        return;
+    }
+    KlyWorld *w = kly_runtime_world(c->rt, world);
+    KlyTerrain *t = w ? kly_runtime_terrain(c->rt, w) : NULL;
+    float h;
+    if (t && kly_terrain_height_at(t, x, z, &h)) kly_sb_appendf(out, "height %.4f", (double)h);
+    else kly_sb_append_c(out, "(no terrain)");
 }
 
 static void answer_read(Child *c, const uint8_t *buf) {
     uint64_t guid;
     memcpy(&guid, buf, 8);
     const char *comp = (const char *)buf + 8;
-    KlyEntity e = kly_entity_by_guid(c->ecs, guid);
-    KlyId id = kly_component_lookup(c->ecs, comp);
+    bool terrain = strncmp(comp, "@terrain ", 9) == 0;
+    KlyEntity e = terrain ? 0 : kly_entity_by_guid(c->ecs, guid);
+    KlyId id = terrain ? 0 : kly_component_lookup(c->ecs, comp);
     const void *v = e && id ? kly_get_id(c->ecs, e, id) : NULL;
     KlyStrBuf text = { 0 };
-    if (v) {
+    if (terrain) {
+        terrain_query(c, comp, &text);
+    } else if (v) {
         KlyKdlDoc doc;
         kly_kdl_init(&doc);
         KlySerialCtx sc = kly_serial_ctx(kly_ecs_types(c->ecs));
@@ -216,6 +269,7 @@ int kly_editor_play_child_main(const char *shm_name) {
         return 2;
     }
     g_sh = sh;
+    atomic_store(&sh->stage, ED_STAGE_ATTACHED);
     ed_crash_handlers_install(sh->crash, ED_CRASH_TEXT, &sh->state);
     kly_log_set_stderr(false);
     int sink = kly_log_add_sink(log_sink, NULL);
@@ -229,6 +283,7 @@ int kly_editor_play_child_main(const char *shm_name) {
         return 1;
     }
     ed_ring_send(&sh->to_editor, ED_MSG_READY, NULL, 0);
+    atomic_store(&sh->stage, ED_STAGE_RUNNING);
     atomic_store(&sh->state, ED_CHILD_RUNNING);
     uint32_t back = 1;
     uint64_t idle = 0;

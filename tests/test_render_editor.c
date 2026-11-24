@@ -55,6 +55,7 @@ KLY_TEST(render_editor_viewport_draws_real_meshes) {
     snprintf(root, sizeof root, "%s/jac", t.dir);
     copy_tree(src, root);
     KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    kly_editor_assets_wait(t.ed); /* cooking runs in the background */
     KLY_REQUIRE(kly_editor_set_active_zone(t.ed, "Main", kly_iv3(0, 0, 0)));
     /* inside the hall, looking at the crate (at 10, 0.7, 10) */
     t.ed->vp.cam.pos = kly_v3(12, 1.6f, 13);

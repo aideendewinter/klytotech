@@ -204,6 +204,38 @@ void kly_cmd_barriers(KlyCmd *cmd, const KlyBarrier *bs, uint32_t count) {
     vk_cmd_barriers_layouts(cmd, bs, NULL, NULL, count);
 }
 
+/* Queue family ownership transfer to / from outside the device, in
+ * VK_IMAGE_LAYOUT_GENERAL (external textures, see rhi.h). */
+static void external_transfer(KlyCmd *cmd, KlyTexture tex, uint32_t access, bool release) {
+    KlyRhi *rhi = cmd->rhi;
+    VkTextureRes *t = vk_texture(rhi, tex);
+    if (!t || !t->external) return;
+    VkPipelineStageFlags2 st;
+    VkAccessFlags2 ac;
+    vk_access_to_vk(access, &st, &ac);
+    uint32_t family = rhi->queues[cmd->phys].family;
+    VkImageLayout layout = vk_layout(kly_access_layout(access));
+    VkImageMemoryBarrier2 b = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+        .srcStageMask = release ? st : VK_PIPELINE_STAGE_2_NONE,
+        .srcAccessMask = release ? ac : 0,
+        .dstStageMask = release ? VK_PIPELINE_STAGE_2_NONE : st,
+        .dstAccessMask = release ? 0 : ac,
+        .oldLayout = release ? layout : VK_IMAGE_LAYOUT_GENERAL,
+        .newLayout = release ? VK_IMAGE_LAYOUT_GENERAL : layout,
+        .srcQueueFamilyIndex = release ? family : VK_QUEUE_FAMILY_EXTERNAL,
+        .dstQueueFamilyIndex = release ? VK_QUEUE_FAMILY_EXTERNAL : family,
+        .image = t->image,
+        .subresourceRange = { t->aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS },
+    };
+    VkDependencyInfo di = { .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
+                            .pImageMemoryBarriers = &b };
+    vkCmdPipelineBarrier2(cmd->cb, &di);
+}
+
+void kly_cmd_external_release(KlyCmd *cmd, KlyTexture t, uint32_t before) { external_transfer(cmd, t, before, true); }
+void kly_cmd_external_acquire(KlyCmd *cmd, KlyTexture t, uint32_t after) { external_transfer(cmd, t, after, false); }
+
 void vk_cmd_barriers_layouts(KlyCmd *cmd, const KlyBarrier *bs, const KlyLayout *old_layouts,
                              const KlyLayout *new_layouts, uint32_t count) {
     KlyRhi *rhi = cmd->rhi;

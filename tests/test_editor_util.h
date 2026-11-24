@@ -120,6 +120,63 @@ static inline uint32_t edt_ink(const EdT *t, float x, float y, float w, float h,
     return n;
 }
 
+/* A left-button drag from (x0, y0) to (x1, y1) over several frames, as a
+ * user would (ImGui needs frames between press, motion and release). */
+static inline void edt_drag_xy(EdT *t, float x0, float y0, float x1, float y1) {
+    KlyEvent e = { .type = KLY_EVENT_MOUSE_MOTION };
+    e.motion.x = x0;
+    e.motion.y = y0;
+    kly_editor_feed(t->ed, &e);
+    edt_frames(t, 1);
+    KlyEvent d = { .type = KLY_EVENT_MOUSE_BUTTON_DOWN };
+    d.button.button = KLY_MOUSE_LEFT;
+    d.button.x = x0;
+    d.button.y = y0;
+    d.button.clicks = 1;
+    kly_editor_feed(t->ed, &d);
+    edt_frames(t, 1);
+    for (int i = 1; i <= 6; i++) {
+        e.motion.x = x0 + (x1 - x0) * (float)i / 6;
+        e.motion.y = y0 + (y1 - y0) * (float)i / 6;
+        kly_editor_feed(t->ed, &e);
+        edt_frames(t, 1);
+    }
+    d.type = KLY_EVENT_MOUSE_BUTTON_UP;
+    d.button.x = x1;
+    d.button.y = y1;
+    kly_editor_feed(t->ed, &d);
+    edt_frames(t, 2);
+}
+
+/* Drags from the centre of one anchor to the centre of another. */
+static inline bool edt_drag(EdT *t, const char *from, const char *to) {
+    KlyEditorRect a, b;
+    if (!kly_editor_ui_find(t->ed, from, &a) || !kly_editor_ui_find(t->ed, to, &b)) {
+        fprintf(stderr, "    (no UI anchor '%s' or '%s')\n", from, to);
+        return false;
+    }
+    edt_drag_xy(t, a.x + a.w * 0.5f, a.y + a.h * 0.5f, b.x + b.w * 0.5f, b.y + b.h * 0.5f);
+    return true;
+}
+
+/* Pressing and releasing a key (with modifiers). */
+static inline void edt_key(EdT *t, KlyKey k, uint32_t mods) {
+    KlyEvent e = { .type = KLY_EVENT_KEY_DOWN };
+    e.key.key = k;
+    e.key.mods = mods;
+    kly_editor_feed(t->ed, &e);
+    e.type = KLY_EVENT_KEY_UP;
+    e.key.mods = 0;
+    kly_editor_feed(t->ed, &e);
+}
+
+/* Pixel at (x, y) of the last rendered frame as 0xRRGGBBAA (0 without one). */
+static inline uint32_t edt_pixel(const EdT *t, float x, float y) {
+    if (!t->px || x < 0 || y < 0 || x >= (float)t->w || y >= (float)t->h) return 0;
+    const uint8_t *p = &t->px[((size_t)y * t->w + (size_t)x) * 4];
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
 /* Clicks the centre of a named UI anchor (found in the last built frame). */
 static inline bool edt_click(EdT *t, const char *label, bool dbl) {
     KlyEditorRect r;
