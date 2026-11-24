@@ -21,8 +21,9 @@
  *  - Thumbnails (Assets panel): requested by GUID and cook key, made a few
  *    per frame in the same graph (ed_scene_gpu.c renders the model or
  *    uploads the image, a fullscreen pass shrinks it into a 96 px tile) and
- *    cached until unused for a while; a recook has a new key, so a new
- *    thumbnail. */
+ *    cached until unused for a while, within a byte budget: past it the
+ *    least recently used tiles go first (never one drawn this frame). A
+ *    recook has a new key, so a new thumbnail. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/log.h"
@@ -57,6 +58,8 @@ typedef struct PipeEntry {
 
 #define ED_THUMB_SIZE 96u
 #define ED_THUMBS_PER_FRAME 2u
+#define ED_THUMB_BYTES ((uint64_t)ED_THUMB_SIZE * ED_THUMB_SIZE * 4u)
+#define ED_THUMB_BUDGET ((uint64_t)32 << 20) /* about 900 tiles */
 
 typedef struct Thumb {
     uint64_t key;          /* hash of GUID and cook key */
@@ -84,6 +87,7 @@ struct EdGpu {
     struct { KlyTexture tex; uint32_t w, h; uint64_t gen; } cpu[ED_CPU_SLOTS];
     uint32_t live_textures;
     KlyVec(Thumb) thumbs;
+    uint64_t thumb_bytes, thumb_budget; /* textures held by thumbs; cap */
     uint64_t asset_gen;
     uint64_t frame;
 };
@@ -127,6 +131,7 @@ static PipeEntry *pipes_for(EdGpu *g, KlyFormat fmt) {
 EdGpu *ed_gpu_create(KlyRhi *rhi) {
     if (!rhi) return NULL;
     EdGpu *g = KLY_NEW(EdGpu);
+    g->thumb_budget = ED_THUMB_BUDGET;
     g->rhi = rhi;
     g->sampler = kly_rhi_sampler_create(rhi, &(KlySamplerDesc){
         .min_filter = KLY_FILTER_LINEAR, .mag_filter = KLY_FILTER_LINEAR, .mip_filter = KLY_FILTER_LINEAR,
@@ -203,6 +208,38 @@ uint32_t ed_gpu_thumbnail_count(const EdGpu *g) {
     return n;
 }
 
+uint64_t ed_gpu_thumbnail_bytes(const EdGpu *g) { return g ? g->thumb_bytes : 0; }
+
+void ed_gpu_set_thumbnail_budget(EdGpu *g, uint64_t bytes) {
+    if (g) g->thumb_budget = bytes ? bytes : ED_THUMB_BUDGET;
+}
+
+static void thumb_free(EdGpu *g, uint32_t i) {
+    Thumb *t = &g->thumbs.data[i];
+    if (t->tex.id) {
+        kly_rhi_texture_destroy(g->rhi, t->tex);
+        g->thumb_bytes -= ED_THUMB_BYTES;
+    }
+    kly_vec_swap_remove(&g->thumbs, i);
+}
+
+/* Least recently used first, down to the budget. Tiles asked for this
+ * frame stay even past it (they are on screen). Ties go by key, so the
+ * order never depends on where entries sit in the array. */
+static void thumbs_trim(EdGpu *g) {
+    while (g->thumb_bytes > g->thumb_budget) {
+        int victim = -1;
+        for (uint32_t i = 0; i < g->thumbs.len; i++) {
+            const Thumb *t = &g->thumbs.data[i];
+            if (!t->tex.id || t->last_used >= g->frame) continue;
+            const Thumb *v = victim >= 0 ? &g->thumbs.data[victim] : NULL;
+            if (!v || t->last_used < v->last_used || (t->last_used == v->last_used && t->key < v->key)) victim = (int)i;
+        }
+        if (victim < 0) return;
+        thumb_free(g, (uint32_t)victim);
+    }
+}
+
 typedef struct ThumbPass {
     KlyPipeline pipe;
     KlyRgTexture src;      /* rendered model, or */
@@ -233,6 +270,7 @@ static void thumbnails(EdGpu *g, KlyRenderGraph *rg, PipeEntry *pipes) {
                 .format = KLY_FORMAT_RGBA8_UNORM, .width = ED_THUMB_SIZE, .height = ED_THUMB_SIZE,
                 .usage = KLY_TEXTURE_COLOR_TARGET | KLY_TEXTURE_SAMPLED, .name = "editor.thumbnail" });
             if (!t->tex.id) continue;
+            g->thumb_bytes += ED_THUMB_BYTES;
         }
         EdThumbSource src;
         if (!ed_scene_gpu_thumbnail(g->scene_gpu, rg, t->guid, t->kind, ED_THUMB_SIZE, 0x2a2f38ff, &src)) {
@@ -254,15 +292,11 @@ static void thumbnails(EdGpu *g, KlyRenderGraph *rg, PipeEntry *pipes) {
     /* Unused for ~10 s (stale cook keys, scrolled away): free. */
     if (g->frame % 60 == 0) {
         for (uint32_t i = 0; i < g->thumbs.len;) {
-            Thumb *t = &g->thumbs.data[i];
-            if (g->frame - t->last_used > 600) {
-                if (t->tex.id) kly_rhi_texture_destroy(g->rhi, t->tex);
-                kly_vec_swap_remove(&g->thumbs, i);
-            } else {
-                i++;
-            }
+            if (g->frame - g->thumbs.data[i].last_used > 600) thumb_free(g, i);
+            else i++;
         }
     }
+    thumbs_trim(g);
 }
 
 /* ---- textures ------------------------------------------------------------- */

@@ -319,6 +319,9 @@ void ed_gpu_set_assets(EdGpu *g, KlyAssetDb *db, uint64_t generation);
  * GUID and cook key; 0 while it is being made (a few per frame). */
 uint64_t ed_gpu_thumbnail(EdGpu *g, uint64_t guid, uint64_t cook_key, uint32_t kind);
 uint32_t ed_gpu_thumbnail_count(const EdGpu *g);
+/* GPU memory held by thumbnails, and its cap (0 = the default, 32 MiB). */
+uint64_t ed_gpu_thumbnail_bytes(const EdGpu *g);
+void ed_gpu_set_thumbnail_budget(EdGpu *g, uint64_t bytes);
 /* Scene renderer (ed_scene_gpu.c), called by ed_gpu.c inside the frame. */
 typedef struct EdSceneGpu EdSceneGpu;
 typedef struct KlyRenderGraph KlyRenderGraph;

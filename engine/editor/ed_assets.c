@@ -125,7 +125,13 @@ static uint32_t drain_events(KlyEditor *ed) {
             a->failed_events++;
             forget_failure(a, ev.ref);
             kly_vec_push(&a->failed, ((FailedCook){ ev.ref, ed->frame_index }));
-            ed_console_add(ed, KLY_LOG_ERROR, known ? info.path : "asset cook failed");
+            if (known && info.error) {
+                char line[400];
+                snprintf(line, sizeof line, "%s: %s", info.path, info.error);
+                ed_console_add(ed, KLY_LOG_ERROR, line);
+            } else {
+                ed_console_add(ed, KLY_LOG_ERROR, known ? info.path : "asset cook failed");
+            }
             break;
         case KLY_ASSET_REMOVED:
             forget_failure(a, ev.ref);
@@ -205,6 +211,144 @@ static bool valid_rel_path(const char *p) {
     return p[strlen(p) - 1] != '/';
 }
 
+/* "a/b/../c" -> "a/c" (relative to assets/); false if it climbs out. */
+static bool norm_rel(const char *in, char *out, size_t cap) {
+    char segs[32][128];
+    uint32_t n = 0;
+    for (const char *p = in; *p;) {
+        const char *e = p;
+        while (*e && *e != '/' && *e != '\\') e++;
+        size_t len = (size_t)(e - p);
+        if (len == 2 && p[0] == '.' && p[1] == '.') {
+            if (!n) return false;
+            n--;
+        } else if (len && !(len == 1 && p[0] == '.')) {
+            if (n == KLY_ARRAY_COUNT(segs) || len >= sizeof segs[0]) return false;
+            memcpy(segs[n], p, len);
+            segs[n++][len] = 0;
+        }
+        p = *e ? e + 1 : e;
+    }
+    size_t at = 0;
+    out[0] = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        int w = snprintf(out + at, cap - at, "%s%s", i ? "/" : "", segs[i]);
+        if (w < 0 || (size_t)w >= cap - at) return false;
+        at += (size_t)w;
+    }
+    return n > 0;
+}
+
+/* rel's folder joined with uri, normalised (relative to assets/). */
+static bool beside(const char *rel, const char *uri, char *out, size_t cap) {
+    KlyStr dir = kly_path_dirname(kly_str(rel));
+    char joined[600];
+    if (dir.len && !(dir.len == 1 && dir.ptr[0] == '.'))
+        snprintf(joined, sizeof joined, "%.*s/%s", KLY_STR_ARG(dir), uri);
+    else
+        snprintf(joined, sizeof joined, "%s", uri);
+    return norm_rel(joined, out, cap);
+}
+
+/* Moves a file and its .kmeta sidecar (when there is one). The sidecar
+ * moves first: a source that turned up without one would adopt the GUID
+ * by content hash anyway, but this keeps it exact. */
+static bool move_with_sidecar(const KlyEditor *ed, const char *from_rel, const char *to_rel) {
+    KlyStrBuf from = { 0 }, to = { 0 }, mf = { 0 }, mt = { 0 };
+    asset_abs(ed, from_rel, &from);
+    asset_abs(ed, to_rel, &to);
+    KlyStr dir = kly_path_dirname(kly_sb_str(&to));
+    char d[700];
+    snprintf(d, sizeof d, "%.*s", KLY_STR_ARG(dir));
+    kly_fs_mkdirs(d);
+    kly_sb_appendf(&mf, "%s.kmeta", kly_sb_cstr(&from));
+    kly_sb_appendf(&mt, "%s.kmeta", kly_sb_cstr(&to));
+    bool ok = true;
+    bool meta = kly_fs_exists(kly_sb_cstr(&mf));
+    if (meta) ok = kly_fs_rename(kly_sb_cstr(&mf), kly_sb_cstr(&mt));
+    if (ok && !kly_fs_rename(kly_sb_cstr(&from), kly_sb_cstr(&to))) {
+        if (meta) kly_fs_rename(kly_sb_cstr(&mt), kly_sb_cstr(&mf));
+        ok = false;
+    }
+    kly_sb_free(&from);
+    kly_sb_free(&to);
+    kly_sb_free(&mf);
+    kly_sb_free(&mt);
+    return ok;
+}
+
+typedef struct MovePlan {
+    char from[512], to[512];
+} MovePlan;
+typedef KlyVec(MovePlan) MovePlanVec;
+
+/* True if a model other than `self` refers to the file `rel`. */
+static bool used_by_other_model(KlyEditor *ed, uint64_t self, const char *rel, char *who, size_t cap) {
+    KlyAssetDb *db = ed->assets->db;
+    KlyStrBuf abs = { 0 };
+    bool found = false;
+    for (uint32_t i = 0; i < kly_assets_count(db) && !found; i++) {
+        KlyAssetInfo o;
+        if (!kly_assets_at(db, i, &o) || o.ref == self || o.type != KLY_ASSET_MODEL) continue;
+        asset_abs(ed, o.path, &abs);
+        KlyPathList refs = { 0 };
+        kly_assets_model_references(kly_sb_cstr(&abs), &refs);
+        kly_vec_foreach(char *, u, &refs) {
+            char r[512];
+            if (beside(o.path, *u, r, sizeof r) && strcmp(r, rel) == 0) {
+                snprintf(who, cap, "%s", o.path);
+                found = true;
+            }
+        }
+        kly_fs_list_free(&refs);
+    }
+    kly_sb_free(&abs);
+    return found;
+}
+
+/* A .gltf names its buffers and images by URIs relative to itself: they
+ * move with it, keeping the same relative layout, so nothing in the file
+ * is rewritten. If one of them can't follow (outside assets/, in the way of
+ * an existing file, used by another model), nothing moves and the status
+ * says why. */
+static bool plan_model_files(KlyEditor *ed, const KlyAssetInfo *info, const char *new_path, MovePlanVec *plan,
+                             char *why, size_t cap) {
+    KlyStrBuf abs = { 0 };
+    asset_abs(ed, info->path, &abs);
+    KlyPathList refs = { 0 };
+    kly_assets_model_references(kly_sb_cstr(&abs), &refs);
+    bool ok = true;
+    kly_vec_foreach(char *, u, &refs) {
+        MovePlan m;
+        bool src_ok = beside(info->path, *u, m.from, sizeof m.from);
+        bool dst_ok = beside(new_path, *u, m.to, sizeof m.to);
+        if (src_ok && dst_ok && strcmp(m.from, m.to) == 0) continue; /* still found from the new place */
+        if (!src_ok || !dst_ok) {
+            snprintf(why, cap, "it refers to \"%s\", which would end up outside assets/", *u);
+            ok = false;
+            break;
+        }
+        asset_abs(ed, m.from, &abs);
+        if (!kly_fs_exists(kly_sb_cstr(&abs))) continue; /* already missing: nothing to carry */
+        asset_abs(ed, m.to, &abs);
+        if (kly_fs_exists(kly_sb_cstr(&abs))) {
+            snprintf(why, cap, "its file \"%s\" would replace the existing %s", *u, m.to);
+            ok = false;
+            break;
+        }
+        char who[512];
+        if (used_by_other_model(ed, info->ref, m.from, who, sizeof who)) {
+            snprintf(why, cap, "its file %s is also used by %s", m.from, who);
+            ok = false;
+            break;
+        }
+        kly_vec_push(plan, m);
+    }
+    kly_fs_list_free(&refs);
+    kly_sb_free(&abs);
+    return ok;
+}
+
 bool kly_editor_asset_move(KlyEditor *ed, uint64_t guid, const char *new_path) {
     EdAssets *a = ed->assets;
     KlyAssetInfo info;
@@ -214,35 +358,49 @@ bool kly_editor_asset_move(KlyEditor *ed, uint64_t guid, const char *new_path) {
         return false;
     }
     if (strcmp(info.path, new_path) == 0) return true;
-    KlyStrBuf from = { 0 }, to = { 0 }, mf = { 0 }, mt = { 0 };
     char old_path[512];
     snprintf(old_path, sizeof old_path, "%s", info.path);
-    asset_abs(ed, old_path, &from);
+    KlyStrBuf to = { 0 };
     asset_abs(ed, new_path, &to);
     bool ok = !kly_fs_exists(kly_sb_cstr(&to));
-    if (!ok) snprintf(a->status, sizeof a->status, "%s already exists", new_path);
-    if (ok) {
-        KlyStr dir = kly_path_dirname(kly_sb_str(&to));
-        char d[700];
-        snprintf(d, sizeof d, "%.*s", KLY_STR_ARG(dir));
-        kly_fs_mkdirs(d);
-        /* The sidecar moves first: a source that turned up without one would
-         * adopt the GUID by content hash anyway, but this keeps it exact. */
-        kly_sb_appendf(&mf, "%s.kmeta", kly_sb_cstr(&from));
-        kly_sb_appendf(&mt, "%s.kmeta", kly_sb_cstr(&to));
-        if (kly_fs_exists(kly_sb_cstr(&mf))) ok = kly_fs_rename(kly_sb_cstr(&mf), kly_sb_cstr(&mt));
-        ok = ok && kly_fs_rename(kly_sb_cstr(&from), kly_sb_cstr(&to));
-        if (!ok) snprintf(a->status, sizeof a->status, "Could not move %s to %s", old_path, new_path);
-    }
-    kly_sb_free(&from);
     kly_sb_free(&to);
-    kly_sb_free(&mf);
-    kly_sb_free(&mt);
+    if (!ok) {
+        snprintf(a->status, sizeof a->status, "%s already exists", new_path);
+        return false;
+    }
+    MovePlanVec plan = { 0 };
+    char why[400] = "";
+    if (info.type == KLY_ASSET_MODEL && !plan_model_files(ed, &info, new_path, &plan, why, sizeof why)) {
+        snprintf(a->status, sizeof a->status, "Can't move %s: %s. Nothing was moved.", old_path, why);
+        ed_console_add(ed, KLY_LOG_WARN, a->status);
+        ed_toast(ed, "%s", a->status);
+        kly_vec_free(&plan);
+        return false;
+    }
+    MovePlan self;
+    snprintf(self.from, sizeof self.from, "%s", old_path);
+    snprintf(self.to, sizeof self.to, "%s", new_path);
+    kly_vec_push(&plan, self);
+    uint32_t done = 0;
+    for (; done < plan.len; done++)
+        if (!move_with_sidecar(ed, plan.data[done].from, plan.data[done].to)) break;
+    ok = done == plan.len;
+    if (!ok) {
+        /* Put back what already moved, so the model stays whole. */
+        while (done-- > 0) move_with_sidecar(ed, plan.data[done].to, plan.data[done].from);
+        snprintf(a->status, sizeof a->status, "Could not move %s to %s", old_path, new_path);
+    }
+    uint32_t carried = plan.len - 1;
+    kly_vec_free(&plan);
     if (!ok) return false;
     kly_assets_scan(a->db);
     drain_events(ed);
     bool same = kly_assets_find(a->db, new_path) == guid;
-    snprintf(a->status, sizeof a->status, same ? "Moved %s to %s (GUID kept)" : "Moved %s to %s", old_path, new_path);
+    if (carried)
+        snprintf(a->status, sizeof a->status, "Moved %s to %s with the %u file%s it uses%s", old_path, new_path, carried,
+                 carried == 1 ? "" : "s", same ? " (GUIDs kept)" : "");
+    else
+        snprintf(a->status, sizeof a->status, same ? "Moved %s to %s (GUID kept)" : "Moved %s to %s", old_path, new_path);
     ed_toast(ed, "%s", a->status);
     return same;
 }
@@ -430,8 +588,9 @@ static bool asset_tile(KlyEditor *ed, const KlyAssetInfo *info, float size, bool
     ImDrawList_AddText_Vec2(dl, ed_v2(p.x + KLY_MAX((size - ns.x) * 0.5f, 0.0f), q.y + 2), ed_rgba(th->colors[ED_COL_TEXT]), nm, NULL);
     ImDrawList_PopClipRect(dl);
     if (hovered) {
-        snprintf(ed->tooltip, sizeof ed->tooltip, "%s\n%s, %s%s", info->path, type_label(info->type), state_label(info->cook_state),
-                 info->warnings ? " (with warnings)" : "");
+        snprintf(ed->tooltip, sizeof ed->tooltip, "%s\n%s, %s%s%s%s", info->path, type_label(info->type),
+                 state_label(info->cook_state), info->warnings ? " (with warnings)" : "", info->error ? "\n" : "",
+                 info->error ? info->error : "");
         igSetTooltip("%s", ed->tooltip);
     }
     igPopID();
@@ -467,8 +626,13 @@ static void details(KlyEditor *ed) {
         ed_kui_anchor("asset.path");
         kui_props_end();
     }
-    if (info.cook_state == KLY_COOK_FAILED)
-        kui_text_error(KUI_ICON_ERROR " The importer rejected this file (details in the Console). The last good cook stays in use.");
+    if (info.cook_state == KLY_COOK_FAILED) {
+        kui_text_error(KUI_ICON_ERROR " The importer rejected this file. The last good cook stays in use.");
+        igPushTextWrapPos(0);
+        kui_text_dim("%s", info.error ? info.error : "No details.");
+        igPopTextWrapPos();
+        ed_kui_anchor("asset.cook_error");
+    }
     if (info.warnings) kui_text_accent(KUI_ICON_WARNING " %u importer warning(s) in the last cook", info.warnings);
     if (kui_button(KUI_ICON_TAG " Rename / Move")) {
         char to[256];
@@ -476,7 +640,8 @@ static void details(KlyEditor *ed) {
         kly_editor_asset_move(ed, info.ref, to);
         a->rename_for = 0;
     }
-    kui_tooltip("Moves the file with its .kmeta sidecar, so its GUID and every reference to it are kept");
+    kui_tooltip("Moves the file with its .kmeta sidecar, so its GUID and every reference to it are kept (a .gltf takes "
+                "the buffers and images it names along)");
     igSameLine(0, -1);
     if (kui_button(KUI_ICON_REDO " Reimport")) kly_editor_asset_reimport(ed, info.ref);
     igSameLine(0, -1);
