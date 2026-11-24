@@ -1,6 +1,8 @@
 /* kgui — UTF-8 helpers, the built-in fixed-metrics font and line breaking. */
 #include "kgui_internal.h"
 
+#include <stdlib.h>
+
 /* ---- UTF-8 ---- */
 
 uint32_t gui_utf8_decode(const char *s, size_t len, size_t *i) {
@@ -212,4 +214,236 @@ void gui_text_layout(KlyGuiCtx *ctx, NodeRt *n, const char *text, float wrap_wid
     float w = break_lines(t, (LineVec *)(void *)&ctx->scratch_lines, text, wrap_width);
     if (out_w) *out_w = w;
     if (out_lines) *out_lines = ctx->scratch_lines.len;
+}
+
+/* ---- visual order, caret and selection (bidi) ---- */
+
+float gui_line_offset(uint8_t align, bool rtl, float cw, float lw) {
+    if (align == KLY_GUI_TEXT_START) align = rtl ? KLY_GUI_TEXT_RIGHT : KLY_GUI_TEXT_LEFT;
+    else if (align == KLY_GUI_TEXT_END) align = rtl ? KLY_GUI_TEXT_LEFT : KLY_GUI_TEXT_RIGHT;
+    switch (align) {
+    case KLY_GUI_TEXT_RIGHT: return cw - lw;
+    case KLY_GUI_TEXT_CENTER: return (cw - lw) / 2;
+    default: return 0;
+    }
+}
+
+static bool space_glyph(const TextLayout *t, const KlyGuiGlyph *g) {
+    char c = t->source[g->cluster];
+    return c == ' ' || c == '\t';
+}
+
+float gui_line_visual(const TextLayout *t, const TextLine *ln, uint32_t *ord, float *x) {
+    uint32_t cnt = ln->count;
+    const KlyGuiGlyph *gs = t->glyphs.data + ln->first;
+    uint8_t *lv = (uint8_t *)kly_alloc(cnt ? cnt : 1);
+    uint8_t para = t->rtl ? 1 : 0, maxl = 0, minodd = UINT8_MAX;
+    for (uint32_t i = 0; i < cnt; ++i) lv[i] = gs[i].level;
+    float trailing = 0;
+    /* UAX #9 L1: trailing whitespace takes the paragraph level. */
+    for (uint32_t i = cnt; i-- > 0 && space_glyph(t, &gs[i]);) {
+        lv[i] = para;
+        trailing += gs[i].advance;
+    }
+    for (uint32_t i = 0; i < cnt; ++i) {
+        ord[i] = i;
+        if (lv[i] > maxl) maxl = lv[i];
+        if ((lv[i] & 1) && lv[i] < minodd) minodd = lv[i];
+    }
+    /* L2: reverse every run at or above each level, highest first. */
+    for (uint32_t lev = maxl; lev >= minodd && lev > 0; --lev)
+        for (uint32_t k = 0; k < cnt;) {
+            if (lv[ord[k]] < lev) {
+                k++;
+                continue;
+            }
+            uint32_t e = k;
+            while (e < cnt && lv[ord[e]] >= lev) e++;
+            for (uint32_t a = k, b = e - 1; a < b; ++a, --b) {
+                uint32_t tmp = ord[a];
+                ord[a] = ord[b];
+                ord[b] = tmp;
+            }
+            k = e;
+        }
+    kly_free(lv);
+    /* Trailing spaces sit at the paragraph's end: on the left in RTL. */
+    float start = t->rtl ? -trailing : 0;
+    if (x) {
+        float pen = start;
+        for (uint32_t k = 0; k < cnt; ++k) {
+            x[ord[k]] = pen;
+            pen += gs[ord[k]].advance;
+        }
+    }
+    return start;
+}
+
+/* The first line's clusters (glyphs sharing a cluster form one group) with
+ * their logical byte ranges and visual edges: a group's start edge is where
+ * its text begins (left for LTR, right for RTL), its end edge where it ends. */
+typedef struct CaretMap {
+    uint32_t n;
+    uint32_t *byte;   /* n + 1: group starts, then the end of the text */
+    float *s, *e;     /* start and end edges */
+    uint8_t *level;
+    uint8_t para;
+    float para_start, para_end; /* x of the paragraph's start and end sides */
+} CaretMap;
+
+static void caret_map(const TextLayout *t, CaretMap *m) {
+    memset(m, 0, sizeof *m);
+    m->para = t->rtl ? 1 : 0;
+    const TextLine *ln = t->lines.len ? &t->lines.data[0] : NULL;
+    uint32_t cnt = ln ? ln->count : 0;
+    uint32_t end = ln && ln->first + cnt < t->glyphs.len ? t->glyphs.data[ln->first + cnt].cluster
+                   : t->source                           ? (uint32_t)strlen(t->source)
+                                                         : 0;
+    m->byte = (uint32_t *)kly_alloc(sizeof(uint32_t) * (cnt + 1));
+    m->s = (float *)kly_alloc(sizeof(float) * (cnt + 1));
+    m->e = (float *)kly_alloc(sizeof(float) * (cnt + 1));
+    m->level = (uint8_t *)kly_alloc(cnt + 1);
+    if (!cnt) {
+        m->byte[0] = end;
+        return;
+    }
+    const KlyGuiGlyph *gs = t->glyphs.data + ln->first;
+    uint32_t *ord = (uint32_t *)kly_alloc(sizeof(uint32_t) * cnt);
+    float *x = (float *)kly_alloc(sizeof(float) * cnt);
+    float start = gui_line_visual(t, ln, ord, x), total = 0;
+    for (uint32_t i = 0; i < cnt;) {
+        uint32_t j = i;
+        float x0 = x[i], x1 = x[i] + gs[i].advance;
+        for (; j < cnt && gs[j].cluster == gs[i].cluster; ++j) {
+            x0 = fminf(x0, x[j]);
+            x1 = fmaxf(x1, x[j] + gs[j].advance);
+            total += gs[j].advance;
+        }
+        bool rtl = gs[i].level & 1;
+        m->byte[m->n] = gs[i].cluster;
+        m->s[m->n] = rtl ? x1 : x0;
+        m->e[m->n] = rtl ? x0 : x1;
+        m->level[m->n] = gs[i].level;
+        m->n++;
+        i = j;
+    }
+    m->byte[m->n] = end;
+    m->para_start = t->rtl ? start + total : start;
+    m->para_end = t->rtl ? start : start + total;
+    kly_free(ord);
+    kly_free(x);
+}
+
+static void caret_map_free(CaretMap *m) {
+    kly_free(m->byte);
+    kly_free(m->s);
+    kly_free(m->e);
+    kly_free(m->level);
+}
+
+/* Where a logical position shows. Inside a run it is the shared edge of
+ * its neighbours; at a direction change the less embedded neighbour (lower
+ * level) owns it, and the text's ends count as neighbours at the paragraph
+ * level on the paragraph's sides. That way each visual boundary of a line
+ * with simple runs is reached by exactly one position. */
+static float caret_at(const CaretMap *m, uint32_t byte) {
+    if (!m->n) return m->para_start;
+    if (byte >= m->byte[m->n]) {
+        uint32_t p = m->n - 1;
+        return m->level[p] > m->para ? m->para_end : m->e[p];
+    }
+    uint32_t g = 0;
+    while (g + 1 < m->n && m->byte[g + 1] <= byte) g++;
+    if (byte < m->byte[g]) return m->level[0] > m->para ? m->para_start : m->s[0];
+    if (byte > m->byte[g]) { /* inside a cluster (ligature): interpolate */
+        float f = (float)(byte - m->byte[g]) / (float)(m->byte[g + 1] - m->byte[g]);
+        return m->s[g] + (m->e[g] - m->s[g]) * f;
+    }
+    if (g == 0) return m->level[0] > m->para ? m->para_start : m->s[0];
+    uint32_t p = g - 1;
+    if (m->level[p] == m->level[g]) return m->s[g];
+    return m->level[p] < m->level[g] ? m->e[p] : m->s[g];
+}
+
+float gui_caret_x(const TextLayout *t, uint32_t byte) {
+    CaretMap m;
+    caret_map(t, &m);
+    float x = caret_at(&m, byte);
+    caret_map_free(&m);
+    return x;
+}
+
+uint32_t gui_caret_hit(const TextLayout *t, float x) {
+    CaretMap m;
+    caret_map(t, &m);
+    uint32_t best = m.byte[0];
+    float best_d = INFINITY;
+    for (uint32_t g = 0; g <= m.n; ++g) {
+        float d = fabsf(caret_at(&m, m.byte[g]) - x);
+        if (d < best_d || (d == best_d && m.byte[g] < best)) {
+            best_d = d;
+            best = m.byte[g];
+        }
+    }
+    caret_map_free(&m);
+    return best;
+}
+
+uint32_t gui_caret_move(const TextLayout *t, uint32_t byte, int dir) {
+    CaretMap m;
+    caret_map(t, &m);
+    float cur = caret_at(&m, byte), best_x = 0;
+    uint32_t best = byte;
+    bool found = false;
+    for (uint32_t g = 0; g <= m.n; ++g) {
+        float x = caret_at(&m, m.byte[g]);
+        if (dir > 0 ? x <= cur + 1e-4f : x >= cur - 1e-4f) continue;
+        bool closer = !found || (dir > 0 ? x < best_x : x > best_x) || (x == best_x && m.byte[g] < best);
+        if (closer) {
+            found = true;
+            best_x = x;
+            best = m.byte[g];
+        }
+    }
+    caret_map_free(&m);
+    return best;
+}
+
+typedef struct Span {
+    float x0, x1;
+} Span;
+
+static int span_cmp(const void *a, const void *b) {
+    const Span *x = a, *y = b;
+    return x->x0 < y->x0 ? -1 : x->x0 > y->x0;
+}
+
+uint32_t gui_selection_spans(const TextLayout *t, uint32_t from, uint32_t to, float *out, uint32_t cap) {
+    if (from > to) {
+        uint32_t tmp = from;
+        from = to;
+        to = tmp;
+    }
+    CaretMap m;
+    caret_map(t, &m);
+    Span *sp = (Span *)kly_alloc(sizeof(Span) * (m.n ? m.n : 1));
+    uint32_t k = 0;
+    for (uint32_t g = 0; g < m.n; ++g)
+        if (m.byte[g] < to && m.byte[g + 1] > from)
+            sp[k++] = (Span){ fminf(m.s[g], m.e[g]), fmaxf(m.s[g], m.e[g]) };
+    if (k > 1) qsort(sp, k, sizeof(Span), span_cmp);
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < k; ++i) {
+        if (n && sp[i].x0 <= out[2 * (n - 1) + 1] + 1e-3f) {
+            out[2 * (n - 1) + 1] = fmaxf(out[2 * (n - 1) + 1], sp[i].x1);
+            continue;
+        }
+        if (n == cap) break;
+        out[2 * n] = sp[i].x0;
+        out[2 * n + 1] = sp[i].x1;
+        n++;
+    }
+    kly_free(sp);
+    caret_map_free(&m);
+    return n;
 }

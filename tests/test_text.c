@@ -9,6 +9,7 @@
 #include "kly/kgui.h"
 #include "kly/log.h"
 #include "kly/text.h"
+#include "text/text_internal.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -505,4 +506,55 @@ KLY_TEST(text_kgui_bidi_visual_order) {
     kly_vec_free(&rg);
     kly_vec_free(&lg);
     ui_free(&u);
+}
+
+/* Two overlapping squares wound the same way (variable fonts keep overlaps
+ * unmerged): A = [0, 100] x [0, 100], B = [60, 160] x [0, 100], clockwise
+ * (TrueType outer contours, y up). One font unit per pixel. */
+static void overlap_field(uint8_t *rgba, uint32_t w, uint32_t h, double range) {
+    FT_Vector pts[8] = { { 0, 0 }, { 0, 100 }, { 100, 100 }, { 100, 0 },
+                         { 60, 0 }, { 60, 100 }, { 160, 100 }, { 160, 0 } };
+    char tags[8] = { 1, 1, 1, 1, 1, 1, 1, 1 };
+    short ends[2] = { 3, 7 };
+    FT_Outline o = { 0 };
+    o.n_contours = 2;
+    o.n_points = 8;
+    o.points = pts;
+    o.tags = (void *)tags;
+    o.contours = (void *)ends;
+    /* pixel (i, j) centre: (i - 20 + 0.5, 120 - j - 0.5) */
+    text_msdf_generate(&o, 1.0, -20, 120, w, h, range, rgba, (size_t)w * 4);
+}
+
+static double field_dist(const uint8_t *px, double range) {
+    int a = px[0], b = px[1], c = px[2];
+    int med = KLY_MAX(KLY_MIN(a, b), KLY_MIN(KLY_MAX(a, b), c));
+    return ((double)med / 255.0 - 0.5) * range;
+}
+
+/* Along y = 50 the union's distance grows to 50 and falls again; the edges
+ * of each square inside the other (x = 60 and x = 100) are not boundaries,
+ * so the field has no dip there. */
+KLY_TEST(text_msdf_overlapping_contours) {
+    enum { W = 200, H = 140 };
+    const double range = 128;
+    uint8_t *rgba = kly_alloc(W * H * 4);
+    overlap_field(rgba, W, H, range);
+    uint32_t row = 120 - 50; /* centre y = 49.5 */
+    double min_inner = 1e9;
+    for (uint32_t i = 20 + 40; i < 20 + 120; ++i) { /* x in [40, 120) */
+        const uint8_t *px = rgba + ((size_t)row * W + i) * 4;
+        double d = field_dist(px, range), a = ((double)px[3] / 255.0 - 0.5) * range;
+        min_inner = fmin(min_inner, d);
+        KLY_EXPECT(d > 15); /* nearest edge only: ~|x - 60| near the overlap edge */
+        KLY_EXPECT(a > 15);
+    }
+    KLY_EXPECT(min_inner > 15); /* 20 at x = 80, between the interior edges */
+    /* The true outline still sits at 0.5: outside left, inside, outside right. */
+    KLY_EXPECT(field_dist(rgba + ((size_t)row * W + 20 - 5) * 4, range) < 0);
+    KLY_EXPECT(field_dist(rgba + ((size_t)row * W + 20 + 5) * 4, range) > 0);
+    KLY_EXPECT(field_dist(rgba + ((size_t)row * W + 20 + 165) * 4, range) < 0);
+    double edge = field_dist(rgba + ((size_t)row * W + 20 + 2) * 4, range);
+    KLY_EXPECT(edge > 1 && edge < 4); /* x = 2.5 */
+    kly_free(rgba);
 }

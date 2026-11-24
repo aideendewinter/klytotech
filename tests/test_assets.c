@@ -467,6 +467,9 @@ KLY_TEST(assets_cook_failure_is_reported_once) {
     KlyAssetInfo info;
     kly_assets_info(db, kly_assets_find(db, "broken.png"), &info);
     KLY_EXPECT_EQ_INT(info.cook_state, KLY_COOK_FAILED);
+    /* The reason is kept with the asset, not only logged. */
+    KLY_REQUIRE(info.error != NULL);
+    KLY_EXPECT(strstr(info.error, "broken.png") != NULL);
     KLY_EXPECT_EQ_INT(kly_assets_cook(db), 0); /* same inputs: not retried */
     KlyMappedFile f;
     KLY_EXPECT(!kly_assets_map(db, info.ref, &f));
@@ -477,5 +480,6 @@ KLY_TEST(assets_cook_failure_is_reported_once) {
     kly_assets_update(db);
     kly_assets_info(db, info.ref, &info);
     KLY_EXPECT_EQ_INT(info.cook_state, KLY_COOK_READY);
+    KLY_EXPECT(info.error == NULL);
     kly_assets_close(db);
 }

@@ -352,3 +352,85 @@ KLY_TEST(editor_gizmo_rays) {
     KLY_EXPECT_NEAR(s, 3.0, 1e-4);
     KLY_EXPECT_NEAR(kly_point_segment_distance(kly_v2(5, 3), kly_v2(0, 0), kly_v2(10, 0)), 3.0, 1e-5);
 }
+
+/* An extension unloaded while a group is open: its commands leave the group
+ * (their code is about to go), what came before them stays undoable. */
+static int g_freed;
+static void c_free_count(void *d) {
+    g_freed++;
+    kly_free(d);
+}
+
+KLY_TEST(editor_undo_open_group_drops_unloaded_owner) {
+    KlyEcs *ecs = mk();
+    KlyUndoStack *u = kly_undo_create(ecs);
+    g_custom = 0;
+    g_freed = 0;
+    KlyEntity e = kly_entity_new(ecs);
+    kly_ensure(ecs, e, UHealth)->current = 10;
+    kly_undo_begin(u, "Mixed");
+    float v = 20;
+    KLY_EXPECT(kly_undo_set_field(u, e, KLY_ID(UHealth), "current", &v));
+    for (int i = 0; i < 2; i++) {
+        int *d = kly_alloc(sizeof(int));
+        *d = 5;
+        g_custom += 5;
+        kly_undo_push(u, &(KlyUndoCommandDesc){ .label = "Ext", .redo = c_redo, .undo = c_undo, .free = c_free_count,
+                                                .data = d, .owner = 9 });
+    }
+    kly_undo_remove_owner(u, 9);
+    KLY_EXPECT_EQ_INT(g_freed, 2);
+    kly_undo_end(u);
+    KLY_EXPECT_EQ_INT(kly_undo_depth(u), 1);
+    KLY_EXPECT(kly_undo_undo(u));
+    KLY_EXPECT_NEAR(kly_get(ecs, e, UHealth)->current, 10, 0);
+    KLY_EXPECT_EQ_INT(g_custom, 10); /* the dropped commands are not undone */
+    kly_undo_destroy(u);
+    kly_ecs_destroy(ecs);
+}
+
+/* The component's layout changed between capture and commit (a module
+ * reload re-registered it): the capture is dropped, not diffed. */
+typedef struct UHealth2 {
+    KlyString label;
+    double current;
+    KlyString note;
+    float max;
+} UHealth2;
+
+KLY_TEST(editor_undo_commit_after_layout_change) {
+    KlyEcs *ecs = mk();
+    KlyUndoStack *u = kly_undo_create(ecs);
+    KlyEntity e = kly_entity_new(ecs);
+    UHealth *h = kly_ensure(ecs, e, UHealth);
+    h->current = 10;
+    h->max = 100;
+    h->label = kly_strdup("before");
+    kly_undo_begin(u, "Drag");
+    KLY_REQUIRE(kly_undo_capture(u, e, KLY_ID(UHealth)));
+    /* Same name, new layout (strings where floats were). */
+    static const KlyFieldDesc fields[] = {
+        { .name = "label", .type = KLY_TYPE_STRING, .offset = offsetof(UHealth2, label) },
+        { .name = "current", .type = KLY_TYPE_F64, .offset = offsetof(UHealth2, current) },
+        { .name = "note", .type = KLY_TYPE_STRING, .offset = offsetof(UHealth2, note) },
+        { .name = "max", .type = KLY_TYPE_F32, .offset = offsetof(UHealth2, max) },
+    };
+    KlyTypeDesc d2 = { .name = UHealth__kly_desc()->name, .kind = KLY_KIND_STRUCT, .size = sizeof(UHealth2),
+                       .align = _Alignof(UHealth2), .fields = fields, .field_count = 4 };
+    KLY_REQUIRE(kly_component_register(ecs, &(KlyComponentDesc){ .type = &d2 }) == KLY_ID(UHealth));
+    UHealth2 *h2 = kly_get_mut_id(ecs, e, KLY_ID(UHealth));
+    KLY_REQUIRE(h2);
+    h2->current = 55;
+    KLY_EXPECT(!kly_undo_commit(u, e, KLY_ID(UHealth), "Drag"));
+    kly_undo_end(u);
+    KLY_EXPECT_EQ_INT(kly_undo_depth(u), 0);
+    /* A gesture against the new layout records normally. */
+    KLY_REQUIRE(kly_undo_capture(u, e, KLY_ID(UHealth)));
+    h2 = kly_get_mut_id(ecs, e, KLY_ID(UHealth));
+    h2->current = 60;
+    KLY_EXPECT(kly_undo_commit(u, e, KLY_ID(UHealth), "Set"));
+    KLY_EXPECT(kly_undo_undo(u));
+    KLY_EXPECT_NEAR(((const UHealth2 *)kly_get_id(ecs, e, KLY_ID(UHealth)))->current, 55, 0);
+    kly_undo_destroy(u);
+    kly_ecs_destroy(ecs);
+}

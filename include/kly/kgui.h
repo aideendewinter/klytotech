@@ -729,6 +729,18 @@ KlyEntity kly_gui_nav_target(KlyGuiCtx *ctx, KlyEntity from, KlyGuiNavDir dir);
 bool kly_gui_text_input_active(const KlyGuiCtx *ctx, KlyGuiRect *rect);
 const char *kly_gui_composition(const KlyGuiCtx *ctx);
 
+/* Edit fields handle mixed-direction text: Left/Right move the caret
+ * visually (bidi-aware), Home/End to the logical start/end, Shift (or a
+ * pointer drag) extends a selection that typing or deleting replaces. The
+ * selection is the logical byte range [*start, *end); false when empty. It
+ * lasts while KlyGuiEdit.cursor is only moved by kgui. */
+bool kly_gui_edit_selection(const KlyGuiCtx *ctx, KlyEntity edit, uint32_t *start, uint32_t *end);
+/* Selects from anchor to cursor (bytes, clamped); anchor == cursor clears. */
+void kly_gui_edit_select(KlyGuiCtx *ctx, KlyEntity edit, uint32_t anchor, uint32_t cursor);
+/* Where the caret for a byte offset shows: x in surface pixels. At a
+ * direction change it sits next to the less embedded run. */
+float kly_gui_edit_caret_x(KlyGuiCtx *ctx, KlyEntity edit, uint32_t byte);
+
 /* ---- world-space panels ------------------------------------------------------------------------- */
 
 /* Creates a panel root rendering into `surface` with a pixel size. */

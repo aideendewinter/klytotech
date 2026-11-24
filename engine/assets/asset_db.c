@@ -262,6 +262,7 @@ static Asset *asset_new(KlyAssetDb *db, const char *rel) {
 static void asset_free(Asset *a) {
     kly_kdl_free(&a->meta);
     kly_free(a->path);
+    kly_free(a->error);
     kly_free(a);
 }
 
@@ -347,6 +348,7 @@ static void fill_info(const Asset *a, KlyAssetInfo *out) {
     out->cook_state = a->state;
     out->warnings = a->warnings;
     out->cook_key = a->cooked_key;
+    out->error = a->error;
 }
 
 bool kly_assets_info(const KlyAssetDb *db, KlyAssetRef ref, KlyAssetInfo *out) {
@@ -751,8 +753,12 @@ static void run_cook(void *arg) {
     case KLY_ASSET_AUDIO: ok = cook_audio(&job->in, &out); break;
     default: ok = false; break;
     }
-    if (ok) ok = kly_fs_write(job->cooked_path, out.bytes.data, out.bytes.len);
-    CookResult r = { job->in.guid, job->in.key, out.warnings, ok };
+    if (ok && !kly_fs_write(job->cooked_path, out.bytes.data, out.bytes.len)) {
+        ok = false;
+        COOK_ERROR(&out, "can't write the cooked file %s", job->cooked_path);
+    }
+    CookResult r = { job->in.guid, job->in.key, out.warnings, ok, { 0 } };
+    if (!ok) snprintf(r.error, sizeof r.error, "%s", out.error[0] ? out.error : "the importer failed");
     kly_mutex_lock(&job->db->done_lock);
     kly_vec_push(&job->db->done, r);
     kly_mutex_unlock(&job->db->done_lock);
@@ -834,11 +840,15 @@ void kly_assets_update(KlyAssetDb *db) {
             }
             a->cooked_key = r->key;
             a->state = KLY_COOK_READY;
+            kly_free(a->error);
+            a->error = NULL;
             push_event(db, KLY_ASSET_COOKED, a->guid);
         } else {
             /* cooked_key keeps naming the last good cook, which stays
              * mappable until the source is fixed. */
             a->state = KLY_COOK_FAILED;
+            kly_free(a->error);
+            a->error = kly_strdup(r->error);
             push_event(db, KLY_ASSET_COOK_FAILED, a->guid);
         }
     }
