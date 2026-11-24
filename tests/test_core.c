@@ -4,6 +4,7 @@
 #include "kly/math.h"
 #include "kly/mem.h"
 #include "kly/rng.h"
+#include "kly/thread.h"
 
 /* ---- containers ---- */
 
@@ -191,6 +192,13 @@ KLY_TEST(fs_roundtrip) {
     KLY_EXPECT(kly_fs_list(dir.data, &list));
     KLY_EXPECT_EQ_INT(list.len, 1);
     kly_fs_list_free(&list);
+    /* Modification times resolve well below a second on every platform. */
+    uint64_t m1 = kly_fs_mtime(file.data);
+    KLY_EXPECT(m1 != 0);
+    kly_thread_sleep_ms(30);
+    KLY_EXPECT(kly_fs_write(file.data, "hello!", 6));
+    KLY_EXPECT(kly_fs_mtime(file.data) != m1);
+    KLY_EXPECT_EQ_U64(kly_fs_mtime("definitely/not/here"), 0);
     KLY_EXPECT(kly_str_eq_c(kly_path_extension(kly_str("a/b.c/file.kzone")), "kzone"));
     KLY_EXPECT(kly_str_eq_c(kly_path_stem(kly_str("a/b.c/file.kzone")), "file"));
     KLY_EXPECT(kly_str_eq_c(kly_path_dirname(kly_str("a/b.c/file.kzone")), "a/b.c"));

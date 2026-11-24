@@ -2,6 +2,7 @@
 #include "test_editor_util.h"
 
 #include "kly/ecs.h"
+#include "kly/rhi.h"
 #include "kly/world.h"
 
 /* Accent of the built-in dark theme (editor_theme.kstyle). */
@@ -242,9 +243,7 @@ KLY_TEST(editor_build_panel_tools_resolve_locally) {
 
 /* Frame cost with a few zones (reported, not asserted: machines differ). */
 KLY_TEST(editor_frame_cost_report) {
-    /* Timed without the validation layer (it dominates CPU time, and
-     * consecutive culled frames trip a render-graph sync report that belongs
-     * to the RHI, see the editor report). */
+    /* Timed without the validation layer, which dominates CPU time. */
     EdT t;
     KlyEditorDesc d = { 0 };
     edt_init_desc(&t, "perf", 1600, 900, false, &d);
@@ -278,6 +277,29 @@ KLY_TEST(editor_frame_cost_report) {
     fprintf(stderr, "    note: editor frame (%u resident zones, %u scene boxes, %u vertices): build %.2f ms (scene %.2f), render %.2f ms\n",
             st.resident_zones, st.scene_instances, st.vertices, build / n, scene / n, render / n);
     KLY_EXPECT(st.resident_zones >= 3);
+    edt_fini(&t);
+}
+
+/* Many consecutive culled frames with synchronization validation on: frame
+ * slots and transient memory are reused, and must stay hazard-free. */
+KLY_TEST(editor_consecutive_frames_validation_clean) {
+    EdT t;
+    KlyEditorDesc d = { 0 };
+    edt_init_desc(&t, "syncval", 640, 360, false, &d);
+    t.rhi = kly_editor_rhi_create(0, true);
+    d.rhi = t.rhi;
+    t.ed = kly_editor_create(&d);
+    if (!t.rhi) {
+        edt_fini(&t);
+        return;
+    }
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Sync", t.dir, KLY_EDITOR_TEMPLATE_THIRD_PERSON));
+    for (int k = 0; k < 20; k++) kly_editor_create_entity(t.ed, "Box", kly_v3((float)k * 4, 1, 8));
+    for (int i = 0; i < 8; i++) {
+        kly_editor_frame(t.ed, 1.0f / 60.0f, t.w, t.h);
+        KLY_EXPECT(kly_editor_render_offscreen(t.ed, NULL));
+    }
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(t.rhi), 0);
     edt_fini(&t);
 }
 

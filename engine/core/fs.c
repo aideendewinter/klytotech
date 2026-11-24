@@ -129,6 +129,13 @@ bool kly_fs_rename(const char *from, const char *to) {
 }
 
 uint64_t kly_fs_mtime(const char *path) {
+#if defined(_WIN32)
+    /* stat() only has one-second resolution here; use the 100 ns write time. */
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &fa)) return 0;
+    uint64_t t = ((uint64_t)fa.ftLastWriteTime.dwHighDateTime << 32) | fa.ftLastWriteTime.dwLowDateTime;
+    return t * 100u;
+#else
     struct stat st;
     if (stat(path, &st) != 0) return 0;
 #if defined(__linux__)
@@ -137,6 +144,7 @@ uint64_t kly_fs_mtime(const char *path) {
     return (uint64_t)st.st_mtimespec.tv_sec * 1000000000ull + (uint64_t)st.st_mtimespec.tv_nsec;
 #else
     return (uint64_t)st.st_mtime * 1000000000ull;
+#endif
 #endif
 }
 
