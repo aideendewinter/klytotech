@@ -75,7 +75,10 @@ typedef struct KlyWfcProblem {
     int32_t ground_y;              /* lowest walkable row: y <= ground_y rests on the ground */
     uint64_t seed;
     uint32_t max_backtracks;       /* 0 = default (256) */
-    uint32_t max_restarts;         /* 0 = default (6); radius doubles from 2 */
+    /* Local restarts allowed before a cell is reported failed (0 = 6). The
+     * restart radius starts at 2 and doubles with every restart since the
+     * last reported failure, so repeated trouble in one area widens the reset. */
+    uint32_t max_restarts;
 } KlyWfcProblem;
 
 static inline uint32_t kly_wfc_cell_index(KlyCellBox b, int32_t x, int32_t y, int32_t z) {

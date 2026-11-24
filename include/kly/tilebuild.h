@@ -26,7 +26,11 @@
  * in flight first apply it.
  *
  * Undo: each tool records what it changed (voxels, line/manual intents, room
- * list, tiles) into an optional KlyTileChanges, which can be undone/redone. */
+ * list, tiles) into an optional KlyTileChanges, which can be undone/redone.
+ *
+ * Intent layers and the dirty tracker pack cell coordinates into 21 signed
+ * bits per axis, so builds cover cells in [-2^20, 2^20) (the tile grid itself
+ * is not limited this way). */
 #ifndef KLY_TILEBUILD_H
 #define KLY_TILEBUILD_H
 
