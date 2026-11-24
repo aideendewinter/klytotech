@@ -227,6 +227,69 @@ KLY_TEST(terrain_kterr_round_trips_with_deterministic_bytes) {
     kly_terrain_tile_data_free(&flat);
 }
 
+/* CRC-32 (IEEE, reflected) to re-seal mutated files, so the fuzzer gets
+ * past the checksums into the decoder proper. */
+static uint32_t test_crc32(const uint8_t *p, size_t n) {
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; ++i) {
+        c ^= p[i];
+        for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+static void put32(uint8_t *p, uint32_t v) {
+    for (int i = 0; i < 4; ++i) p[i] = (uint8_t)(v >> (8 * i));
+}
+
+/* Mutated, re-sealed tiles: the decoder refuses or accepts, never crashes,
+ * and whatever it accepts encodes back to data that decodes the same. */
+KLY_TEST(terrain_kterr_fuzz) {
+    KlyTerrainSettings s = kly_terrain_settings_default();
+    s.resolution = 17;
+    KlyTerrainTileData d;
+    rough_tile(&d, &s, kly_terrain_column(1, -2), 5);
+    KlyStrBuf good = { 0 }, enc = { 0 };
+    kly_kterr_encode(&d, &good);
+    kly_terrain_tile_data_free(&d);
+    uint64_t st = 0x6b74657272ull;
+    uint8_t *buf = kly_alloc(good.len + 256);
+    uint32_t accepted = 0;
+    for (int round = 0; round < 3000; ++round) {
+        size_t n = good.len;
+        memcpy(buf, good.data, n);
+        uint32_t edits = 1 + (uint32_t)(kly_hash_u64(++st) % 4);
+        for (uint32_t e = 0; e < edits; ++e) {
+            uint64_t h = kly_hash_u64(++st);
+            /* mostly the payload; sometimes header fields (sizes, flags, ranges) */
+            size_t lo = (h & 7) == 0 ? 8 : 48;
+            size_t at = lo + (size_t)((h >> 8) % (n > lo ? n - lo : 1));
+            switch ((h >> 4) & 3) {
+            case 0: buf[at] ^= (uint8_t)(1u << ((h >> 40) & 7)); break;
+            case 1: buf[at] = (uint8_t)(h >> 48); break;
+            case 2: n = at > 48 ? at : n; break;                       /* truncate */
+            default: if (n < good.len + 200) buf[n++] = (uint8_t)(h >> 32); break; /* extend */
+            }
+        }
+        put32(buf + 36, (uint32_t)(n - 48));
+        put32(buf + 40, test_crc32(buf + 48, n - 48));
+        put32(buf + 44, test_crc32(buf, 44));
+        KlyTerrainTileData out, back;
+        if (!kly_kterr_decode(buf, n, &out, NULL)) continue;
+        accepted++;
+        kly_sb_clear(&enc);
+        kly_kterr_encode(&out, &enc);
+        bool again = kly_kterr_decode(enc.data, enc.len, &back, NULL);
+        if (!again || kly_terrain_tile_data_hash(&back) != kly_terrain_tile_data_hash(&out))
+            kly_test_fail(__FILE__, __LINE__, "round %d: accepted tile does not re-encode faithfully", round);
+        if (again) kly_terrain_tile_data_free(&back);
+        kly_terrain_tile_data_free(&out);
+    }
+    KLY_EXPECT(accepted > 0);
+    kly_free(buf);
+    kly_sb_free(&good);
+    kly_sb_free(&enc);
+}
+
 KLY_TEST(terrain_kterr_rejects_corrupt_files) {
     KlyTerrainSettings s = kly_terrain_settings_default();
     s.resolution = 33;
