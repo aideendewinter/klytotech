@@ -436,11 +436,7 @@ static void tier_memory(KlyEditor *ed, uint64_t out[4]) {
         uint64_t guid = kly_entity_guid(ed->ecs, zent);
         EdResident *r = ed_zones_find(ed, guid);
         uint32_t tier = r ? r->tier : KLY_EDITOR_TIER_NONE;
-        /* Approximate per-entity size from its first row's ids. */
-        uint64_t per = 0;
-        for (uint32_t t = 0; t < kly_types_count(kly_ecs_types(ed->ecs)) && it.count; t++) (void)t;
-        per = 64; /* entity record and indexes */
-        out[tier] += per * it.count;
+        out[tier] += 64u * it.count; /* entity record and indexes (estimate) */
     }
     kly_query_free(ed->ecs, q);
     /* Component payloads. */
