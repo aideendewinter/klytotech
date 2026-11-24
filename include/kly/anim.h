@@ -1,0 +1,224 @@
+/* Klytotech — animation: the library of animation data and its ECS layer.
+ *
+ * Headers of the animation module:
+ *   anim_curve.h  f-curves (Blender evaluation: interpolation, easing,
+ *                 handles, extrapolation, modifiers)
+ *   anim_clip.h   clips (.kanim), channels and data paths, events, markers,
+ *                 vertex caches, flipbooks, override layers, clip editing
+ *   anim_mesh.h   skeletons, skins, morph targets (the deformable-mesh data
+ *                 contract), CPU deformation reference
+ *   anim_pose.h   rigs, poses, binding and sampling, blending, masks, root
+ *                 motion, constraints and IK, drivers, splines
+ *   anim_gpu.h    compute skinning and morphs feeding the renderer
+ *   anim.h        this file: KlyAnimLibrary and the ECS components/systems
+ *
+ * KlyAnimLibrary holds skeletons, deformable meshes, clips (sources and
+ * their override layers), rig setups and splines by 64-bit id (asset GUIDs
+ * or ids derived from them). kly_anim_library_import_model turns a cooked
+ * model (assets.h) into one skeleton of its node hierarchy (glTF joints are
+ * nodes), one KlyAnimMesh per mesh (skinned to the joints of the node's
+ * skin, or rigidly bound to its node) and one read-only clip per glTF
+ * animation (TRS channels -> bone channels, weights -> morph channels;
+ * step / linear / cubic-spline samplers -> constant / linear / bezier keys
+ * with exact Hermite handles). A layer (clip with `source`) added before or
+ * after its source is applied whenever the source is (re)imported.
+ *
+ * ECS layer (KlyAnim). Components:
+ *   KlyAnimRig      the entity owns a pose: skeleton id (0 = no bones),
+ *                   rig setup id (constraints, drivers)
+ *   KlyAnimPlayer   plays one clip on the rig: time, speed, loop, playing;
+ *                   root-motion flags; loop count and finished (read-only)
+ *   KlySkinnedMesh  a deformable mesh drawn with a rig's pose
+ *   KlyVisibility   animated visibility
+ *   KlyFlipbook     the current flipbook frame (mesh / material / image)
+ *   KlyFollowPath   places the entity along a spline (offset animatable)
+ *
+ * Tick placement. kly_anim_create registers "Anim.tick" in PreUpdate (main
+ * thread; game systems in Update see this tick's poses and events):
+ *   1. players advance on simulation time (dt * speed), loop or clamp, and
+ *      collect the events they cross, in playback order;
+ *   2. per entity, in parallel over the job system: reset the pose, sample
+ *      the clip, root motion, pose-only drivers, constraints, model-space
+ *      matrices. Each entity writes only its own slot;
+ *   3. merged on the main thread in entity order: player state, root motion
+ *      (applied to KlyTransform), property / transform / visibility /
+ *      flipbook channels written to the ECS, events appended.
+ * Everything in 1-3 is simulation state: deterministic for any number of
+ * threads (kly_anim_state_hash), saved through the reflected components
+ * (player time, loops); poses are derived from them.
+ *
+ * Presentation. kly_anim_present(alpha) interpolates every rig's pose
+ * between the previous and the current tick (render frames between ticks)
+ * into model-space matrices and skinning palettes; it never writes
+ * simulation state.
+ *
+ * Ragdoll-ready: kly_anim_bone_model / kly_anim_set_bone_model read and
+ * write a rig's model-space bone matrices; with kly_anim_set_driven
+ * (entity, true) sampling is skipped and the pose stays what was written
+ * (physics drives it), presentation still interpolates. */
+#ifndef KLY_ANIM_H
+#define KLY_ANIM_H
+
+#include "anim_clip.h"
+#include "anim_curve.h"
+#include "anim_mesh.h"
+#include "anim_pose.h"
+#include "assets.h"
+#include "ecs.h"
+#include "job.h"
+
+KLY_EXTERN_C_BEGIN
+
+/* ---- library --------------------------------------------------------------- */
+
+typedef struct KlyAnimLibrary KlyAnimLibrary;
+
+KlyAnimLibrary *kly_anim_library_create(void);
+void kly_anim_library_destroy(KlyAnimLibrary *lib);
+/* Changes whenever content changes (players rebind lazily). */
+uint64_t kly_anim_library_generation(const KlyAnimLibrary *lib);
+
+/* The library takes ownership; an existing id is replaced. */
+void kly_anim_library_add_skeleton(KlyAnimLibrary *lib, uint64_t id, KlySkeleton *s);
+void kly_anim_library_add_mesh(KlyAnimLibrary *lib, uint64_t id, KlyAnimMesh *m);
+void kly_anim_library_add_spline(KlyAnimLibrary *lib, uint64_t id, KlySpline *s);
+void kly_anim_library_add_setup(KlyAnimLibrary *lib, uint64_t id, KlyRigSetup *setup); /* moved in */
+/* Copies the clip. A clip with `source` is a layer: the effective clip of
+ * its source is rebuilt. */
+void kly_anim_library_add_clip(KlyAnimLibrary *lib, const KlyClip *clip);
+bool kly_anim_library_remove_clip(KlyAnimLibrary *lib, uint64_t id);
+/* Loads every .kanim under dir (recursive, sorted by path). Returns count. */
+uint32_t kly_anim_library_load_dir(KlyAnimLibrary *lib, const char *dir);
+
+const KlySkeleton *kly_anim_library_skeleton(const KlyAnimLibrary *lib, uint64_t id);
+const KlyAnimMesh *kly_anim_library_mesh(const KlyAnimLibrary *lib, uint64_t id);
+const KlySpline *kly_anim_library_spline(const KlyAnimLibrary *lib, uint64_t id);
+const KlyRigSetup *kly_anim_library_setup(const KlyAnimLibrary *lib, uint64_t id);
+/* The effective clip (source with its layer applied), or the clip as added. */
+const KlyClip *kly_anim_library_clip(const KlyAnimLibrary *lib, uint64_t id);
+/* The clip as added (no layer applied) and its layer, if any. */
+const KlyClip *kly_anim_library_clip_source(const KlyAnimLibrary *lib, uint64_t id);
+const KlyClip *kly_anim_library_clip_layer(const KlyAnimLibrary *lib, uint64_t source_id);
+uint32_t kly_anim_library_clip_count(const KlyAnimLibrary *lib);
+const KlyClip *kly_anim_library_clip_at(const KlyAnimLibrary *lib, uint32_t i); /* insertion order */
+
+/* Ids of imported data, derived from the model's GUID. */
+uint64_t kly_anim_model_skeleton_id(uint64_t model_guid);
+uint64_t kly_anim_model_clip_id(uint64_t model_guid, uint32_t animation_index);
+/* Imports skeleton, meshes and clips of a cooked model (see above).
+ * Returns the number of clips imported. */
+uint32_t kly_anim_library_import_model(KlyAnimLibrary *lib, const KlyModelView *model, uint64_t model_guid);
+
+/* ---- components ------------------------------------------------------------- */
+
+#define KLY_ANIM_RIG_FIELDS(F)              \
+    F(uint64_t, skeleton, KLY_ASSET_REF)    \
+    F(uint64_t, setup, KLY_ASSET_REF)
+KLY_COMPONENT(KlyAnimRig, KLY_ANIM_RIG_FIELDS)
+
+#define KLY_ANIM_PLAYER_FIELDS(F)                                \
+    F(uint64_t, clip, KLY_ASSET_REF)                             \
+    F(float, time, KLY_UNITS("s"))                               \
+    F(float, speed, KLY_RANGE(-100.0, 100.0))                    \
+    F(bool, playing, KLY_NONE)                                   \
+    F(bool, loop, KLY_NONE)                                      \
+    F(uint32_t, root_motion, KLY_NONE)                           \
+    F(int32_t, root_bone, KLY_NONE)                              \
+    F(int32_t, loops, KLY_READ_ONLY)                             \
+    F(bool, finished, KLY_READ_ONLY)
+KLY_COMPONENT(KlyAnimPlayer, KLY_ANIM_PLAYER_FIELDS)
+
+/* mesh: a library mesh id (kly_anim_mesh_id(model, index) for imported
+ * ones); rig: the entity whose KlyAnimRig poses it (0 = this entity). */
+#define KLY_SKINNED_MESH_FIELDS(F)          \
+    F(uint64_t, mesh, KLY_ASSET_REF)        \
+    F(uint64_t, rig, KLY_ENTITY_REF)        \
+    F(bool, dual_quaternion, KLY_NONE)
+KLY_COMPONENT(KlySkinnedMesh, KLY_SKINNED_MESH_FIELDS)
+
+#define KLY_VISIBILITY_FIELDS(F) F(bool, visible, KLY_NONE)
+KLY_COMPONENT(KlyVisibility, KLY_VISIBILITY_FIELDS)
+
+#define KLY_FLIPBOOK_FIELDS(F)              \
+    F(uint32_t, frame, KLY_NONE)            \
+    F(uint64_t, model, KLY_ASSET_REF)       \
+    F(uint32_t, mesh, KLY_NONE)             \
+    F(uint64_t, material, KLY_ASSET_REF)    \
+    F(uint64_t, image, KLY_ASSET_REF)
+KLY_COMPONENT(KlyFlipbook, KLY_FLIPBOOK_FIELDS)
+
+/* offset in [0, 1] along the spline's length; follow: orient the entity's
+ * -Z along the path with +Y towards the spline's up. Written to KlyTransform
+ * each tick (spline points are in the entity's zone space). */
+#define KLY_FOLLOW_PATH_FIELDS(F)           \
+    F(uint64_t, spline, KLY_ASSET_REF)      \
+    F(float, offset, KLY_RANGE(0.0, 1.0))   \
+    F(bool, follow, KLY_NONE)
+KLY_COMPONENT(KlyFollowPath, KLY_FOLLOW_PATH_FIELDS)
+
+/* ---- system -------------------------------------------------------------------- */
+
+typedef struct KlyAnim KlyAnim;
+
+typedef struct KlyAnimDesc {
+    KlyEcs *ecs;
+    KlyJobSystem *jobs;          /* NULL = sample on the calling thread */
+    KlyAnimLibrary *library;     /* not owned */
+    uint32_t grain;              /* entities per job; 0 = 16 */
+    bool no_system;              /* don't register Anim.tick (call kly_anim_tick yourself) */
+} KlyAnimDesc;
+
+/* Registers the components (idempotent) and the Anim.tick system. */
+KlyAnim *kly_anim_create(const KlyAnimDesc *desc);
+void kly_anim_destroy(KlyAnim *a);
+void kly_anim_register_components(KlyEcs *ecs);
+KlyAnimLibrary *kly_anim_library(const KlyAnim *a);
+
+/* One simulation step (what Anim.tick runs). */
+void kly_anim_tick(KlyAnim *a, float dt);
+
+typedef struct KlyAnimEvent {
+    KlyEntity entity;
+    uint64_t clip;
+    const char *name;            /* valid until the next tick */
+    const char *payload;
+    float value, time;
+} KlyAnimEvent;
+
+/* Events fired in the last tick: entity order, then playback order. */
+const KlyAnimEvent *kly_anim_events(const KlyAnim *a, uint32_t *count);
+/* Root motion applied to e in the last tick (identity if none). */
+KlyTransform kly_anim_root_motion(const KlyAnim *a, KlyEntity e);
+
+/* Simulation pose of a rig (this tick), NULL if e has no rig state yet. */
+const KlyPose *kly_anim_pose(const KlyAnim *a, KlyEntity e);
+const KlyRig *kly_anim_rig(const KlyAnim *a, KlyEntity e);
+/* Model-space bone matrices of this tick's pose (bone_count entries). */
+const KlyMat4 *kly_anim_bone_models(const KlyAnim *a, KlyEntity e, uint32_t *count);
+bool kly_anim_bone_model(const KlyAnim *a, KlyEntity e, uint32_t bone, KlyMat4 *out);
+bool kly_anim_set_bone_model(KlyAnim *a, KlyEntity e, uint32_t bone, KlyMat4 m);
+/* Driven externally (ragdoll): sampling and constraints are skipped. */
+void kly_anim_set_driven(KlyAnim *a, KlyEntity e, bool driven);
+/* Morph weight override by name (NaN clears it); applied after sampling. */
+bool kly_anim_set_morph(KlyAnim *a, KlyEntity e, const char *name, float weight);
+/* External constraint targets of a rig setup (by index), rig model space. */
+bool kly_anim_set_target(KlyAnim *a, KlyEntity e, uint32_t index, KlyMat4 m);
+
+/* Presentation: interpolate every rig between the previous and current
+ * tick (alpha in [0, 1], kly_runtime_alpha) and build skinning palettes. */
+void kly_anim_present(KlyAnim *a, float alpha);
+/* Presentation model-space bone matrices (after kly_anim_present). */
+const KlyMat4 *kly_anim_present_models(const KlyAnim *a, KlyEntity e, uint32_t *count);
+/* Palette of a skinned-mesh entity (joint_count matrices, mesh space ->
+ * the rig entity's local space) and its morph weights, after present. */
+const KlyMat4 *kly_anim_palette_of(const KlyAnim *a, KlyEntity mesh_entity, uint32_t *count);
+const float *kly_anim_morphs_of(const KlyAnim *a, KlyEntity mesh_entity, uint32_t *count);
+
+/* Hash of every rig's simulation pose, player state and events (entity
+ * order): equal across runs and thread counts. */
+uint64_t kly_anim_state_hash(const KlyAnim *a);
+uint32_t kly_anim_rig_count(const KlyAnim *a);
+
+KLY_EXTERN_C_END
+
+#endif

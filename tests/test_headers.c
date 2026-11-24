@@ -1,6 +1,12 @@
 /* Every public header must compile alongside every other one (no clashing
  * names). tools/check-symbols.sh verifies this list covers include/kly/. */
 #include "kly/agents.h"
+#include "kly/anim.h"
+#include "kly/anim_clip.h"
+#include "kly/anim_curve.h"
+#include "kly/anim_gpu.h"
+#include "kly/anim_mesh.h"
+#include "kly/anim_pose.h"
 #include "kly/assets.h"
 #include "kly/audio.h"
 #include "kly/editor.h"
