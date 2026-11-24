@@ -1116,6 +1116,44 @@ KLY_TEST(build_stored_solve_loads_without_solving) {
     kly_tileset_free(&ts);
 }
 
+/* A section that fails part-way leaves the build's grid and intent as they
+ * were (the binary reader always did). */
+KLY_TEST(build_section_read_kdl_is_atomic) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 2026 });
+    KLY_EXPECT(kly_tile_place_named(b, 1, 0, 0, 0, "wall", 0, false, NULL));
+    KlyCellBox all = kly_cell_box(-20, -20, -20, 20, 20, 20);
+    uint64_t before = kly_tile_grid_hash(g, all);
+    static const char *bad[] = {
+        /* good rows, then a bad tile */
+        "tiles {\n layer \"structure\" {\n  row x=5 y=0 z=0 \"wall\" \"wall\"\n }\n"
+        " layer \"structure\" {\n  row x=0 y=0 z=0 \"nope\"\n }\n}\n",
+        /* good tiles, then a bad intent block */
+        "tiles {\n layer \"structure\" {\n  row x=7 y=0 z=0 \"wall\"\n }\n"
+        " intent seed=1 {\n  wobble\n }\n}\n",
+    };
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(bad); ++i) {
+        KlyKdlDoc doc;
+        kly_kdl_init(&doc);
+        KLY_REQUIRE(kly_kdl_parse(&doc, kly_str(bad[i])));
+        KlyTilesetError err;
+        KLY_EXPECT(!kly_tile_build_section_read_kdl(b, kly_kdl_child(&doc.root, "tiles"), &err));
+        KLY_EXPECT_EQ_U64(kly_tile_grid_hash(g, all), before);
+        KLY_EXPECT_EQ_U64(kly_tile_grid_count(g), 1);
+        /* the plain grid reader too */
+        KLY_EXPECT(!kly_tile_section_read_kdl(g, &ts, kly_kdl_child(&doc.root, "tiles"), &err) || i == 1);
+        KLY_EXPECT_EQ_U64(kly_tile_grid_count(g), i == 1 ? 2 : 1);
+        if (i == 1) kly_tile_grid_set(g, 7, 0, 0, 0, KLY_TILE_CELL_NONE);
+        kly_kdl_free(&doc);
+    }
+    KLY_EXPECT_EQ_U64(kly_tile_grid_hash(g, all), before);
+    kly_tile_build_destroy(b);
+    kly_tile_grid_destroy(g);
+    kly_tileset_free(&ts);
+}
+
 KLY_TEST(build_room_edit_resolves_only_changed_intent) {
     KlyTileset ts;
     KLY_REQUIRE(kly_tileset_load_example(&ts));

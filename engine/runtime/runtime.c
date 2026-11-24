@@ -823,6 +823,12 @@ static void load_tilesets(KlyRuntime *rt) {
     kly_sb_free(&dir);
 }
 
+bool rt_tiles_per_cell(const KlyWorld *w, const KlyTileset *ts, int32_t out[3], KlyTilesetError *err) {
+    KlyIVec3 cs = kly_world_cell_size(w);
+    double c[3] = { cs.x, cs.y, cs.z };
+    return kly_tileset_tiles_per_cell(ts, c, out, err);
+}
+
 /* Tile meshes are asset paths; resolve them to model GUIDs once. */
 static void resolve_tile_meshes(KlyRuntime *rt) {
     if (!rt->assets) return;
@@ -848,6 +854,14 @@ static void add_world(KlyRuntime *rt, KlyWorld *w) {
         rw->tileset = rt_tileset_find(rt, name);
         if (!rw->tileset) kly_log_warn("world %s: unknown tileset \"%s\"", kly_world_key(w), name ? name : "");
     }
+    /* A grid unit that doesn't fit the world's cells leaves the world's
+     * tiles unused; say so once, here, rather than per zone. */
+    const RtTileset *gt = rw->tileset ? rw->tileset : rt->tilesets.len ? rt->tilesets.data[0] : NULL;
+    KlyTilesetError te;
+    int32_t per[3];
+    if (gt && !rt_tiles_per_cell(w, &gt->ts, per, &te))
+        kly_log_error("world %s: tileset \"%s\" (.ktiles) does not fit its cells: %s; tiles are not loaded",
+                      kly_world_key(w), gt->name, te.msg);
     rw->terrain = kly_terrain_create(&(KlyTerrainDesc){ .world = w, .root = rt->project_path });
     kly_vec_push(&rt->worlds, rw);
 }

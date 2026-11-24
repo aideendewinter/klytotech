@@ -328,8 +328,19 @@ bool kly_tileset_is_compiled(const KlyTileset *ts);
 /* Hash of the definition (changes whenever solving could change). */
 uint64_t kly_tileset_hash(const KlyTileset *ts);
 
-/* The grid unit must divide the cell size evenly on every axis. */
+/* Most tiles per world cell along an axis. World cell coordinates span
+ * +-2^20, so tile coordinates (cell * tiles per cell) then stay well inside
+ * int32. `.ktiles` grid units below 1/KLY_TILES_PER_CELL_MAX m are rejected
+ * at parse time (cells are at least 1 m). */
+#define KLY_TILES_PER_CELL_MAX 1024
+
+/* The grid unit must divide the cell size evenly on every axis, at most
+ * KLY_TILES_PER_CELL_MAX times. */
 bool kly_tileset_check_grid(const KlyTileset *ts, const double cell_size[3], KlyTilesetError *err);
+/* Tiles per cell on each axis for a world cell size; false (with err) when
+ * kly_tileset_check_grid fails. */
+bool kly_tileset_tiles_per_cell(const KlyTileset *ts, const double cell_size[3], int32_t out[3],
+                                KlyTilesetError *err);
 
 /* ---- compiled variants ---------------------------------------------------- */
 

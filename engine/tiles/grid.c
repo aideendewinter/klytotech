@@ -8,8 +8,15 @@
 #define CHUNK_CELLS (CHUNK_DIM * CHUNK_DIM * CHUNK_DIM)
 #define CHUNK_MASK (CHUNK_DIM - 1)
 
+/* Chunks are keyed by their coordinates packed into 21 bits per axis
+ * (tiles_pack_cell), which covers tiles in [-2^24, 2^24). Tile coordinates
+ * reach +-2^30 (2^20 cells at up to KLY_TILES_PER_CELL_MAX tiles), so chunks
+ * whose coordinates alias in the packed key share a map slot and are
+ * chained, each holding its exact coordinates: lookups never alias, and a
+ * grid with no aliasing chunks behaves (and iterates) exactly as a flat map. */
 typedef struct Chunk {
     int32_t cx, cy, cz;
+    struct Chunk *next;  /* next chunk with the same packed key */
     uint16_t *tile[KLY_TILE_LAYER_COUNT];
     uint8_t *xform[KLY_TILE_LAYER_COUNT];
     uint32_t count[KLY_TILE_LAYER_COUNT];
@@ -24,11 +31,21 @@ static inline uint32_t local_index(int32_t x, int32_t y, int32_t z) {
     return ((uint32_t)(y & CHUNK_MASK) * CHUNK_DIM + (uint32_t)(z & CHUNK_MASK)) * CHUNK_DIM + (uint32_t)(x & CHUNK_MASK);
 }
 
+static uint64_t chunk_key(int32_t cx, int32_t cy, int32_t cz) { return tiles_pack_cell(cx, cy, cz); }
+
 static Chunk *find_chunk(const KlyTileGrid *g, int32_t x, int32_t y, int32_t z) {
+    int32_t cx = x >> CHUNK_SHIFT, cy = y >> CHUNK_SHIFT, cz = z >> CHUNK_SHIFT;
     uint64_t v;
-    if (!kly_map_get(&g->chunks, tiles_pack_cell(x >> CHUNK_SHIFT, y >> CHUNK_SHIFT, z >> CHUNK_SHIFT), &v)) return NULL;
-    return (Chunk *)(uintptr_t)v;
+    if (!kly_map_get(&g->chunks, chunk_key(cx, cy, cz), &v)) return NULL;
+    for (Chunk *c = (Chunk *)(uintptr_t)v; c; c = c->next)
+        if (c->cx == cx && c->cy == cy && c->cz == cz) return c;
+    return NULL;
 }
+
+/* Every chunk: map slots in insertion order, then each slot's chain. */
+#define FOR_EACH_CHUNK(g, c)                                                                   \
+    for (uint32_t ci_ = 0; ci_ < (g)->chunks.count; ++ci_)                                     \
+        for (Chunk *c = (Chunk *)(uintptr_t)(g)->chunks.values[ci_]; c; c = c->next)
 
 KlyTileGrid *kly_tile_grid_create(void) { return KLY_NEW(KlyTileGrid); }
 
@@ -41,7 +58,11 @@ static void chunk_free(Chunk *c) {
 }
 
 void kly_tile_grid_clear(KlyTileGrid *g) {
-    for (uint32_t i = 0; i < g->chunks.count; ++i) chunk_free((Chunk *)(uintptr_t)g->chunks.values[i]);
+    for (uint32_t i = 0; i < g->chunks.count; ++i)
+        for (Chunk *c = (Chunk *)(uintptr_t)g->chunks.values[i], *next; c; c = next) {
+            next = c->next;
+            chunk_free(c);
+        }
     kly_map_clear(&g->chunks);
     g->total = 0;
 }
@@ -63,9 +84,8 @@ KlyTileCell kly_tile_grid_get(const KlyTileGrid *g, int32_t x, int32_t y, int32_
 bool kly_tile_grid_set(KlyTileGrid *g, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell v) {
     KLY_CHECK(layer < KLY_TILE_LAYER_COUNT);
     if (v.tile >= KLY_TILE_SOLVE) v = KLY_TILE_CELL_NONE;
-    uint64_t key = tiles_pack_cell(x >> CHUNK_SHIFT, y >> CHUNK_SHIFT, z >> CHUNK_SHIFT);
-    uint64_t cv;
-    Chunk *c = kly_map_get(&g->chunks, key, &cv) ? (Chunk *)(uintptr_t)cv : NULL;
+    uint64_t key = chunk_key(x >> CHUNK_SHIFT, y >> CHUNK_SHIFT, z >> CHUNK_SHIFT);
+    Chunk *c = find_chunk(g, x, y, z);
     uint32_t i = local_index(x, y, z);
     if (v.tile == KLY_TILE_NONE) {
         if (!c || !c->tile[layer] || c->tile[layer][i] == KLY_TILE_NONE) return false;
@@ -81,7 +101,15 @@ bool kly_tile_grid_set(KlyTileGrid *g, int32_t x, int32_t y, int32_t z, uint32_t
             for (int l = 0; l < KLY_TILE_LAYER_COUNT; ++l)
                 if (c->count[l]) empty = false;
             if (empty) {
-                kly_map_remove(&g->chunks, key);
+                Chunk *head = (Chunk *)(uintptr_t)kly_map_get_or(&g->chunks, key, 0);
+                if (head == c) {
+                    if (c->next) kly_map_set(&g->chunks, key, (uint64_t)(uintptr_t)c->next);
+                    else kly_map_remove(&g->chunks, key);
+                } else {
+                    Chunk *p = head;
+                    while (p->next != c) p = p->next;
+                    p->next = c->next;
+                }
                 chunk_free(c);
             }
         }
@@ -92,7 +120,14 @@ bool kly_tile_grid_set(KlyTileGrid *g, int32_t x, int32_t y, int32_t z, uint32_t
         c->cx = x >> CHUNK_SHIFT;
         c->cy = y >> CHUNK_SHIFT;
         c->cz = z >> CHUNK_SHIFT;
-        kly_map_set(&g->chunks, key, (uint64_t)(uintptr_t)c);
+        uint64_t hv;
+        if (kly_map_get(&g->chunks, key, &hv)) {
+            Chunk *p = (Chunk *)(uintptr_t)hv;
+            while (p->next) p = p->next;
+            p->next = c;
+        } else {
+            kly_map_set(&g->chunks, key, (uint64_t)(uintptr_t)c);
+        }
     }
     if (!c->tile[layer]) {
         c->tile[layer] = (uint16_t *)kly_alloc(sizeof(uint16_t) * CHUNK_CELLS);
@@ -129,8 +164,7 @@ static int entry_cmp(const void *pa, const void *pb) {
 }
 
 static void collect(const KlyTileGrid *g, KlyCellBox box, EntryVec *out) {
-    for (uint32_t ci = 0; ci < g->chunks.count; ++ci) {
-        const Chunk *c = (const Chunk *)(uintptr_t)g->chunks.values[ci];
+    FOR_EACH_CHUNK(g, c) {
         KlyCellBox cb = kly_cell_box(c->cx * CHUNK_DIM, c->cy * CHUNK_DIM, c->cz * CHUNK_DIM, (c->cx + 1) * CHUNK_DIM,
                                      (c->cy + 1) * CHUNK_DIM, (c->cz + 1) * CHUNK_DIM);
         KlyCellBox ib = kly_cell_box_intersect(cb, box);
@@ -152,8 +186,7 @@ static void collect(const KlyTileGrid *g, KlyCellBox box, EntryVec *out) {
 bool kly_tile_grid_bounds(const KlyTileGrid *g, KlyCellBox *out) {
     bool any = false;
     KlyCellBox b = { { 0, 0, 0 }, { 0, 0, 0 } };
-    for (uint32_t ci = 0; ci < g->chunks.count; ++ci) {
-        const Chunk *c = (const Chunk *)(uintptr_t)g->chunks.values[ci];
+    FOR_EACH_CHUNK(g, c) {
         for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
             if (!c->tile[l]) continue;
             for (uint32_t i = 0; i < CHUNK_CELLS; ++i) {
@@ -178,6 +211,13 @@ uint64_t kly_tile_grid_hash(const KlyTileGrid *g, KlyCellBox box) {
     kly_vec_foreach(Entry, e, &v) {
         uint64_t k = tiles_pack_cell(e->x, e->y, e->z) ^ ((uint64_t)e->layer << 63);
         h = kly_hash_combine(h, k);
+        /* Coordinates past 21 bits add their high bits, so far tiles don't
+         * alias near ones (and hashes of near content are unchanged). */
+        uint64_t hi = ((uint64_t)((uint32_t)e->x >> 21) | ((uint64_t)((uint32_t)e->y >> 21) << 11) |
+                       ((uint64_t)((uint32_t)e->z >> 21) << 22));
+        bool near = tiles_sext21((uint64_t)(uint32_t)e->x) == e->x && tiles_sext21((uint64_t)(uint32_t)e->y) == e->y &&
+                    tiles_sext21((uint64_t)(uint32_t)e->z) == e->z;
+        if (!near) h = kly_hash_combine(h, hi);
         h = kly_hash_combine(h, ((uint64_t)e->c.tile << 8) | e->c.xform);
     }
     kly_vec_free(&v);
@@ -373,7 +413,34 @@ KlyKdlNode *kly_tile_section_write_kdl(const KlyTileGrid *g, const KlyTileset *t
 
 static bool int32_coord(int64_t v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
+static bool section_read_kdl(KlyTileGrid *g, const KlyTileset *ts, const KlyKdlNode *node, KlyTilesetError *err);
+
+/* Atomic, like the binary reader: rows go to a scratch grid and are copied
+ * over only once the whole section parsed. */
 bool kly_tile_section_read_kdl(KlyTileGrid *g, const KlyTileset *ts, const KlyKdlNode *node, KlyTilesetError *err) {
+    KlyTileGrid *tmp = kly_tile_grid_create();
+    bool ok = section_read_kdl(tmp, ts, node, err);
+    if (ok) tiles_grid_merge(g, tmp);
+    kly_tile_grid_destroy(tmp);
+    return ok;
+}
+
+void tiles_grid_merge(KlyTileGrid *dst, const KlyTileGrid *src) {
+    FOR_EACH_CHUNK(src, c) {
+        for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
+            if (!c->tile[l]) continue;
+            for (uint32_t i = 0; i < CHUNK_CELLS; ++i) {
+                if (c->tile[l][i] == KLY_TILE_NONE) continue;
+                int32_t x = c->cx * CHUNK_DIM + (int32_t)(i & CHUNK_MASK);
+                int32_t z = c->cz * CHUNK_DIM + (int32_t)((i >> CHUNK_SHIFT) & CHUNK_MASK);
+                int32_t y = c->cy * CHUNK_DIM + (int32_t)(i >> (2 * CHUNK_SHIFT));
+                kly_tile_grid_set(dst, x, y, z, l, kly_tile_cell(c->tile[l][i], c->xform[l][i]));
+            }
+        }
+    }
+}
+
+static bool section_read_kdl(KlyTileGrid *g, const KlyTileset *ts, const KlyKdlNode *node, KlyTilesetError *err) {
     if (!node || strcmp(node->name, "tiles") != 0) {
         tiles_error(err, node ? node->line : 0, "expected a 'tiles' node");
         return false;

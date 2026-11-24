@@ -136,14 +136,7 @@ KlyShape *rt_resolve_collider(void *user, const KlyCollider *c, uint32_t motion)
 /* ---- tile colliders ---- */
 
 static bool tile_per_cell(const KlyWorld *w, const KlyTileset *ts, int32_t out[3]) {
-    KlyIVec3 cs = kly_world_cell_size(w);
-    double c[3] = { cs.x, cs.y, cs.z };
-    for (int a = 0; a < 3; ++a) {
-        double n = c[a] / ts->grid[a];
-        if (n < 1 || n != floor(n)) return false;
-        out[a] = (int32_t)n;
-    }
-    return true;
+    return rt_tiles_per_cell(w, ts, out, NULL);
 }
 
 static const RtTileset *grid_tileset(const KlyRuntime *rt, const RtWorld *rw) {
