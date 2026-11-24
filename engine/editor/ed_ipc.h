@@ -1,0 +1,126 @@
+/* Klytotech editor — play-mode IPC: shared memory, rings, child processes,
+ * crash capture. Plain C over POSIX / Win32, no engine dependencies beyond
+ * kly/base.h, so the child side stays small. */
+#ifndef KLY_ED_IPC_H
+#define KLY_ED_IPC_H
+
+#include "kly/base.h"
+#include "kly/mem.h"
+
+#include <stdatomic.h>
+
+/* ---- shared memory ---- */
+
+typedef struct EdShm EdShm;
+EdShm *ed_shm_create(const char *name, size_t size);
+EdShm *ed_shm_open(const char *name);
+void *ed_shm_ptr(EdShm *s);
+size_t ed_shm_size(const EdShm *s);
+void ed_shm_close(EdShm *s);   /* unlinks it when this side created it */
+
+/* ---- single-producer / single-consumer byte ring in shared memory ---- */
+
+#define ED_RING_SIZE (256u * 1024u)
+typedef struct EdRing {
+    _Atomic uint32_t head;   /* written by the producer */
+    _Atomic uint32_t tail;   /* written by the consumer */
+    uint8_t data[ED_RING_SIZE];
+} EdRing;
+
+typedef struct EdMsgHeader {
+    uint16_t type;
+    uint16_t flags;
+    uint32_t size;           /* payload bytes */
+} EdMsgHeader;
+
+/* False when the ring is full (the message is dropped). */
+bool ed_ring_send(EdRing *r, uint16_t type, const void *payload, uint32_t size);
+/* Copies the next message into buf (cap bytes); false when empty. Messages
+ * larger than cap are skipped. */
+bool ed_ring_recv(EdRing *r, EdMsgHeader *hdr, void *buf, uint32_t cap);
+
+/* ---- the shared block ---- */
+
+#define ED_PLAY_MAGIC 0x6b6c7970u /* "klyp" */
+#define ED_PLAY_VERSION 1u
+#define ED_PLAY_MAX_W 1920u
+#define ED_PLAY_MAX_H 1200u
+#define ED_CRASH_TEXT 8192u
+
+typedef enum EdChildState {
+    ED_CHILD_STARTING,
+    ED_CHILD_RUNNING,
+    ED_CHILD_PAUSED,
+    ED_CHILD_EXITED,
+    ED_CHILD_CRASHED,
+} EdChildState;
+
+typedef struct EdPlayShared {
+    uint32_t magic, version;
+    _Atomic uint32_t state;          /* EdChildState, written by the child */
+    _Atomic uint64_t ticks;
+    _Atomic uint64_t heartbeat;      /* child loop iterations */
+    _Atomic uint32_t editor_alive;
+    /* the frame the editor wants and the frames the child produced */
+    _Atomic uint32_t want_w, want_h;
+    _Atomic uint64_t frame_seq;      /* incremented after a frame is complete */
+    _Atomic uint32_t frame_front;    /* which buffer holds the latest frame */
+    uint32_t frame_w[2], frame_h[2];
+    EdRing to_child, to_editor;
+    char crash[ED_CRASH_TEXT];
+    uint64_t snapshot_offset, snapshot_size;
+    uint64_t frames_offset;          /* two RGBA8 buffers of MAX_W * MAX_H */
+} EdPlayShared;
+
+size_t ed_play_shared_size(size_t snapshot_bytes);
+static inline uint8_t *ed_play_frame(EdPlayShared *s, uint32_t i) {
+    return (uint8_t *)s + s->frames_offset + (size_t)i * ED_PLAY_MAX_W * ED_PLAY_MAX_H * 4;
+}
+
+/* Messages. Editor -> child: */
+enum {
+    ED_MSG_PAUSE = 1,
+    ED_MSG_RESUME,
+    ED_MSG_STEP,
+    ED_MSG_STOP,
+    ED_MSG_INPUT,        /* KlyEvent */
+    ED_MSG_READ,         /* u64 guid, component name (NUL) */
+    ED_MSG_WRITE,        /* u64 guid, component name (NUL), KDL fields (NUL) */
+    ED_MSG_CRASH,        /* debug: crash on purpose */
+    /* child -> editor */
+    ED_MSG_LOG = 64,     /* u8 level, text */
+    ED_MSG_PROFILE,      /* EdProfileSample */
+    ED_MSG_VALUE,        /* u64 guid, component name (NUL), KDL text (NUL) */
+    ED_MSG_RELOAD,       /* text: hot-reload report */
+    ED_MSG_READY,
+};
+
+typedef struct EdProfileSample {
+    uint64_t tick;
+    float tick_ms, frame_ms;
+    uint32_t entities;
+    uint32_t systems;
+} EdProfileSample;
+
+/* ---- processes ---- */
+
+typedef struct EdProc EdProc;
+/* Starts exe with argv (argv[0] included, NULL-terminated) and one extra
+ * environment variable. */
+EdProc *ed_proc_spawn(const char *exe, const char *const *argv, const char *env_name, const char *env_value);
+/* Non-blocking: true once the process ended (exit code, or -signal). */
+bool ed_proc_poll(EdProc *p, int *exit_code);
+/* Waits up to timeout_ms; true if it ended. */
+bool ed_proc_wait(EdProc *p, uint32_t timeout_ms, int *exit_code);
+void ed_proc_kill(EdProc *p);
+void ed_proc_free(EdProc *p);
+/* This process's executable path. */
+bool ed_self_exe(char *buf, size_t cap);
+uint32_t ed_self_pid(void);
+
+/* Installs fatal-signal / unhandled-exception handlers that write the
+ * reason and a stack trace into `crash` (cap bytes), set *state to
+ * ED_CHILD_CRASHED and end the process. */
+void ed_crash_handlers_install(char *crash, size_t cap, _Atomic uint32_t *state);
+
+#endif

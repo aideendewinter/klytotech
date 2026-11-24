@@ -9,6 +9,7 @@
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/ecs.h"
+#include "kly/editor_play.h"
 #include "kly/editor_undo.h"
 #include "kly/fs.h"
 #include "kly/graph.h"
@@ -610,6 +611,11 @@ static void project_shell(KlyEditor *ed, float dt, float w, float h) {
                 kly_editor_select(ed, sel);
                 igCloseCurrentPopup();
             }
+            if (kly_editor_play_state(ed) == KLY_PLAY_CRASHED && kui_button_primary(KUI_ICON_REDO " Restart")) {
+                ed->message[0] = 0;
+                igCloseCurrentPopup();
+                kly_editor_play_start(ed);
+            }
             igSameLine(0, -1);
             if (kui_button("Close")) {
                 ed->message[0] = 0;
@@ -661,6 +667,7 @@ bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height) 
         }
     }
     ed->first_frame = false;
+    ed->frame_index++;
     ed->stats.build_ms = (double)(kly_time_ns() - t0) / 1e6; // determinism: presentation timing
     ed->stats.resident_zones = kly_editor_resident_count(ed);
     ed->stats.scene_instances = ed->scene.boxes.len;

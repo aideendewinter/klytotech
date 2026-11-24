@@ -245,6 +245,9 @@ KlyRhi *kly_editor_rhi_create(int window_system, bool validation);
 void kly_editor_rhi_report(KlyRhi *rhi, uint32_t *live_resources, uint32_t *validation_errors);
 void kly_editor_rhi_destroy(KlyRhi *rhi);
 
+/* Path of the running executable (hosts pass it as play_child_exe). */
+bool kly_editor_self_exe(char *buf, size_t cap);
+
 /* ---- play-mode child entry point --------------------------------------------------------
  * `klyto-editor --play-child <shm-name>` (and test executables) call this:
  * attaches to the editor's shared memory, loads the snapshot and runs the

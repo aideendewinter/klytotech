@@ -191,3 +191,69 @@ void ed_hlod_bake_boxes(const KlyMat4 *boxes, uint32_t count, uint32_t *out_tria
     }
     kly_free(src);
 }
+
+/* ---- offscreen scene rendering (the play-mode child) ---- */
+
+struct EdOffscreen {
+    KlyRhi *rhi;
+    EdSceneGpu *scene;
+    KlyRenderGraph *graph;
+    KlyBuffer readback;
+    uint64_t readback_size;
+};
+
+typedef struct CopyOut {
+    KlyRgTexture src;
+    KlyRgBuffer dst;
+} CopyOut;
+
+static void exec_copy_out(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    const CopyOut *c = data;
+    kly_cmd_copy_texture_to_buffer(cmd, kly_rg_get_texture(ctx, c->src), 0, 0, kly_rg_get_buffer(ctx, c->dst), 0);
+}
+
+EdOffscreen *ed_offscreen_create(void) {
+    KlyRhi *rhi = kly_rhi_create(&(KlyRhiDesc){ .app_name = "klyto-play" });
+    if (!rhi) return NULL;
+    EdOffscreen *o = KLY_NEW(EdOffscreen);
+    o->rhi = rhi;
+    o->scene = ed_scene_gpu_create(rhi);
+    o->graph = kly_rg_create(rhi);
+    return o;
+}
+
+void ed_offscreen_destroy(EdOffscreen *o) {
+    if (!o) return;
+    kly_rhi_wait_idle(o->rhi);
+    if (o->readback.id) kly_rhi_buffer_destroy(o->rhi, o->readback);
+    kly_rg_destroy(o->graph);
+    ed_scene_gpu_destroy(o->scene);
+    kly_rhi_destroy(o->rhi);
+    kly_free(o);
+}
+
+bool ed_offscreen_render(EdOffscreen *o, const EdScene *scene, uint8_t *rgba) {
+    uint64_t need = (uint64_t)scene->width * scene->height * 4;
+    if (!need) return false;
+    if (o->readback_size < need) {
+        if (o->readback.id) kly_rhi_buffer_destroy(o->rhi, o->readback);
+        o->readback = kly_rhi_buffer_create(o->rhi, &(KlyBufferDesc){ .size = need, .memory = KLY_MEMORY_READBACK, .name = "play.frame" });
+        o->readback_size = need;
+    }
+    kly_rhi_frame_begin(o->rhi);
+    kly_rg_reset(o->graph);
+    KlyRgTexture color = { ed_scene_gpu_add(o->scene, o->graph, scene) };
+    KlySyncPoint sp = { 0 };
+    if (color.id) {
+        CopyOut c = { color, kly_rg_import_buffer(o->graph, "play/readback", o->readback, need, KLY_ACCESS_HOST_READ, KLY_ACCESS_HOST_READ) };
+        KlyRgPass p = kly_rg_add_pass(o->graph, "play/readback", KLY_QUEUE_GRAPHICS, exec_copy_out, &c, sizeof c);
+        kly_rg_use_texture(o->graph, p, color, KLY_ACCESS_TRANSFER_READ);
+        kly_rg_use_buffer(o->graph, p, c.dst, KLY_ACCESS_TRANSFER_WRITE);
+        sp = kly_rg_execute(o->graph);
+    }
+    kly_rhi_frame_end(o->rhi);
+    if (!sp.value) return false;
+    kly_rhi_sync_wait(o->rhi, sp);
+    memcpy(rgba, kly_rhi_buffer_map(o->rhi, o->readback), need);
+    return true;
+}
