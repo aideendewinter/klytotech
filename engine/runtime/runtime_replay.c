@@ -1,0 +1,340 @@
+/* Session recording and replay verification.
+ *
+ * A session is two files: `path`, the platform's input recording (the
+ * per-tick action states), and `path`.khash, the digest stream: a header,
+ * then per tick the digest cells that changed since the previous tick:
+ *
+ *   header   "KLYH" u32, version u32, tick_hz, digest flags, input map hash
+ *            u64, project name, tick count u32 (patched when recording stops)
+ *   per tick new names (strings, appended to the name table), removed cells
+ *            (guid u64, name index), changed cells (guid u64, name index,
+ *            hash u64), the digest hash u64
+ *
+ * Verifying rebuilds the recorded digest tick by tick and compares it with
+ * the live one; the first mismatch names its tick and cell. */
+#include "runtime_internal.h"
+
+#define KHASH_MAGIC 0x48594c4bu /* "KLYH" */
+#define KHASH_VERSION 1u
+
+typedef KlyVec(const char *) NameVec;
+
+struct RtSession {
+    bool recording, replaying, verify, verify_done;
+    uint32_t flags;
+    char *path;
+    KlyInputRecording *rec;
+    /* digest stream */
+    KlyBinWriter out;
+    uint32_t count_at;
+    uint32_t ticks;
+    KlyMap name_index;        /* interned name -> index */
+    NameVec names;
+    KlyStateDigest prev, cur, next;
+    /* verify */
+    char *file;
+    size_t file_size;
+    KlyBinReader rd;
+    uint32_t file_ticks;
+    KlyReplayResult result;
+};
+
+static RtSession *session_new(KlyRuntime *rt, const char *path) {
+    rt_session_free(rt);
+    RtSession *s = KLY_NEW(RtSession);
+    s->path = kly_strdup(path);
+    rt->session = s;
+    return s;
+}
+
+void rt_session_free(KlyRuntime *rt) {
+    RtSession *s = rt->session;
+    if (!s) return;
+    if (s->recording) kly_input_record(rt->input, NULL);
+    if (s->replaying) kly_input_replay(rt->input, NULL);
+    kly_input_recording_destroy(s->rec);
+    kly_bin_free(&s->out);
+    kly_map_free(&s->name_index);
+    kly_vec_free(&s->names);
+    kly_digest_free(&s->prev);
+    kly_digest_free(&s->cur);
+    kly_digest_free(&s->next);
+    kly_free(s->file);
+    kly_free(s->path);
+    kly_free(s);
+    rt->session = NULL;
+}
+
+static void hash_path(const char *path, KlyStrBuf *sb) {
+    kly_sb_append_c(sb, path);
+    kly_sb_append_c(sb, ".khash");
+}
+
+/* ---- recording ---- */
+
+static int cell_cmp(const KlyDigestCell *x, const KlyDigestCell *y) {
+    if (x->guid != y->guid) return x->guid < y->guid ? -1 : 1;
+    return strcmp(x->name, y->name);
+}
+
+static uint32_t name_id(RtSession *s, const char *name, uint32_t *new_names) {
+    uint64_t v;
+    if (kly_map_get(&s->name_index, (uint64_t)(uintptr_t)name, &v)) return (uint32_t)v;
+    kly_map_set(&s->name_index, (uint64_t)(uintptr_t)name, s->names.len);
+    kly_vec_push(&s->names, name);
+    (*new_names)++;
+    return s->names.len - 1;
+}
+
+/* Writes the difference between prev and cur. */
+static void write_delta(RtSession *s) {
+    KlyBinWriter *w = &s->out;
+    const KlyStateDigest *a = &s->prev, *b = &s->cur;
+    /* Names first, so every index below is defined when read. */
+    uint32_t first_new = s->names.len, added = 0;
+    kly_vec_foreach(KlyDigestCell, c, &b->cells) name_id(s, c->name, &added);
+    kly_bin_varu(w, added);
+    for (uint32_t i = first_new; i < s->names.len; ++i) kly_bin_str(w, s->names.data[i]);
+    uint32_t removed = 0, changed = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        uint32_t at = kly_bin_reserve_u32(w);
+        uint32_t i = 0, j = 0, n = 0;
+        while (i < a->cells.len || j < b->cells.len) {
+            const KlyDigestCell *x = i < a->cells.len ? &a->cells.data[i] : NULL;
+            const KlyDigestCell *y = j < b->cells.len ? &b->cells.data[j] : NULL;
+            int c = !x ? 1 : !y ? -1 : cell_cmp(x, y);
+            if (c < 0) { /* removed */
+                if (pass == 0) {
+                    kly_bin_u64(w, x->guid);
+                    kly_bin_varu(w, name_id(s, x->name, &added));
+                    n++;
+                }
+                i++;
+            } else if (c > 0 || x->hash != y->hash) { /* added or changed */
+                if (pass == 1) {
+                    kly_bin_u64(w, y->guid);
+                    kly_bin_varu(w, name_id(s, y->name, &added));
+                    kly_bin_u64(w, y->hash);
+                    n++;
+                }
+                if (c == 0) i++;
+                j++;
+            } else {
+                i++, j++;
+            }
+        }
+        kly_bin_patch_u32(w, at, n);
+        if (pass == 0) removed = n;
+        else changed = n;
+    }
+    KLY_UNUSED(removed), KLY_UNUSED(changed);
+    kly_bin_u64(w, b->hash);
+}
+
+bool kly_runtime_record_start(KlyRuntime *rt, const char *path, uint32_t flags) {
+    RtSession *s = session_new(rt, path);
+    s->recording = true;
+    s->flags = flags ? flags : KLY_DIGEST_ALL;
+    s->rec = kly_input_recording_create();
+    kly_input_record(rt->input, s->rec);
+    KlyBinWriter *w = &s->out;
+    kly_bin_u32(w, KHASH_MAGIC);
+    kly_bin_u32(w, KHASH_VERSION);
+    kly_bin_varu(w, rt->hz);
+    kly_bin_varu(w, s->flags);
+    kly_bin_u64(w, kly_input_map_hash(rt->input_map));
+    kly_bin_str(w, kly_project_name(rt->project));
+    s->count_at = kly_bin_reserve_u32(w);
+    return true;
+}
+
+bool kly_runtime_record_stop(KlyRuntime *rt) {
+    RtSession *s = rt->session;
+    if (!s || !s->recording) return false;
+    kly_input_record(rt->input, NULL);
+    s->recording = false;
+    kly_bin_patch_u32(&s->out, s->count_at, s->ticks);
+    bool ok = kly_input_recording_save(s->rec, s->path);
+    KlyStrBuf hp = { 0 };
+    hash_path(s->path, &hp);
+    ok = ok && kly_fs_write(kly_sb_cstr(&hp), s->out.bytes.data, s->out.bytes.len);
+    if (!ok) kly_log_error("runtime: could not write session %s", s->path);
+    kly_sb_free(&hp);
+    rt_session_free(rt);
+    return ok;
+}
+
+/* ---- replay ---- */
+
+static bool read_header(KlyRuntime *rt, RtSession *s) {
+    KlyBinReader *r = &s->rd;
+    if (kly_bin_read_u32(r) != KHASH_MAGIC || kly_bin_read_u32(r) != KHASH_VERSION) return false;
+    uint64_t hz = kly_bin_read_varu(r);
+    s->flags = (uint32_t)kly_bin_read_varu(r);
+    uint64_t map_hash = kly_bin_read_u64(r);
+    KlyStr project = kly_bin_read_str(r);
+    s->file_ticks = kly_bin_read_u32(r);
+    if (r->failed) return false;
+    if (hz != rt->hz) {
+        kly_log_error("runtime: session was recorded at %llu Hz, the runtime ticks at %u Hz", (unsigned long long)hz, rt->hz);
+        return false;
+    }
+    if (map_hash != kly_input_map_hash(rt->input_map)) kly_log_warn("runtime: session input map differs; actions are matched by name");
+    if (!kly_str_eq_c(project, kly_project_name(rt->project)))
+        kly_log_warn("runtime: session was recorded with project \"" KLY_STR_FMT "\"", KLY_STR_ARG(project));
+    return true;
+}
+
+bool kly_runtime_replay_start(KlyRuntime *rt, const char *path, bool verify) {
+    KlyInputRecording *rec = kly_input_recording_load(path);
+    if (!rec) return false;
+    RtSession *s = session_new(rt, path);
+    s->rec = rec;
+    s->replaying = true;
+    if (!kly_input_replay(rt->input, rec)) {
+        kly_log_error("runtime: no recorded action matches the input map");
+        rt_session_free(rt);
+        return false;
+    }
+    if (verify) {
+        KlyStrBuf hp = { 0 };
+        hash_path(path, &hp);
+        s->file = kly_fs_read(kly_sb_cstr(&hp), &s->file_size);
+        kly_sb_free(&hp);
+        s->rd = kly_bin_reader(s->file, s->file ? s->file_size : 0);
+        if (!s->file || !read_header(rt, s)) {
+            kly_log_error("runtime: missing or invalid digest stream for %s", path);
+            rt_session_free(rt);
+            return false;
+        }
+        s->verify = true;
+    }
+    return true;
+}
+
+/* Applies one tick record to prev (the recorded digest so far) into next. */
+static bool read_delta(RtSession *s, uint64_t *total) {
+    KlyBinReader *r = &s->rd;
+    uint64_t added = kly_bin_read_varu(r);
+    for (uint64_t i = 0; i < added && !r->failed; ++i) {
+        KlyStr n = kly_bin_read_str(r);
+        if (!r->failed) kly_vec_push(&s->names, kly_intern(n));
+    }
+    uint32_t removed = kly_bin_read_u32(r);
+    if (r->failed) return false;
+    /* Removals and changes are both in cell order; merge them with prev. */
+    const uint8_t *rm = r->p;
+    for (uint32_t i = 0; i < removed && !r->failed; ++i) {
+        kly_bin_read_u64(r);
+        kly_bin_read_varu(r);
+    }
+    uint32_t changed = kly_bin_read_u32(r);
+    const uint8_t *ch = r->p;
+    if (r->failed) return false;
+    KlyBinReader rr = { rm, r->end, false }, cr = { ch, r->end, false };
+    kly_vec_clear(&s->next.cells);
+    uint32_t i = 0, nr = 0, nc = 0;
+    KlyDigestCell rcell = { 0 }, ccell = { 0 };
+    bool have_r = false, have_c = false;
+    for (;;) {
+        if (!have_r && nr < removed) {
+            rcell.guid = kly_bin_read_u64(&rr);
+            uint64_t ni = kly_bin_read_varu(&rr);
+            if (ni >= s->names.len) return false;
+            rcell.name = s->names.data[ni];
+            have_r = true, nr++;
+        }
+        if (!have_c && nc < changed) {
+            ccell.guid = kly_bin_read_u64(&cr);
+            uint64_t ni = kly_bin_read_varu(&cr);
+            if (ni >= s->names.len) return false;
+            ccell.name = s->names.data[ni];
+            ccell.hash = kly_bin_read_u64(&cr);
+            have_c = true, nc++;
+        }
+        const KlyDigestCell *p = i < s->prev.cells.len ? &s->prev.cells.data[i] : NULL;
+        if (!p && !have_c) break;
+        if (p && have_r && cell_cmp(p, &rcell) == 0) { /* removed */
+            i++;
+            have_r = false;
+            continue;
+        }
+        int c = !p ? 1 : !have_c ? -1 : cell_cmp(p, &ccell);
+        if (c < 0) {
+            kly_vec_push(&s->next.cells, *p);
+            i++;
+        } else {
+            kly_vec_push(&s->next.cells, ccell);
+            have_c = false;
+            if (c == 0) i++;
+        }
+    }
+    r->p = cr.p;
+    *total = kly_bin_read_u64(r);
+    if (r->failed || rr.failed || cr.failed) return false;
+    /* next becomes prev */
+    KlyStateDigest t = s->prev;
+    s->prev = s->next;
+    s->next = t;
+    return true;
+}
+
+static void diverge(RtSession *s, uint64_t tick, const KlyDigestCell *expected, const KlyDigestCell *actual) {
+    s->result.diverged = true;
+    s->result.tick = tick;
+    const KlyDigestCell *c = expected->name ? expected : actual;
+    s->result.guid = c->guid;
+    snprintf(s->result.component, sizeof s->result.component, "%s", c->name ? c->name : "?");
+    s->result.expected = expected->hash;
+    s->result.actual = actual->hash;
+    s->verify_done = true;
+}
+
+void rt_session_tick(KlyRuntime *rt) {
+    RtSession *s = rt->session;
+    if (s->recording) {
+        rt_digest_compute(rt, s->flags, &s->cur);
+        write_delta(s);
+        KlyStateDigest t = s->prev;
+        s->prev = s->cur;
+        s->cur = t;
+        s->ticks++;
+        return;
+    }
+    if (!s->replaying) return;
+    s->result.ticks++;
+    if (!s->verify || s->verify_done) return;
+    if (s->result.verified >= s->file_ticks) {
+        s->verify_done = true;
+        return;
+    }
+    uint64_t total = 0;
+    if (!read_delta(s, &total)) {
+        kly_log_error("runtime: digest stream is corrupt at tick %llu", (unsigned long long)rt->tick);
+        s->verify_done = true;
+        s->result.diverged = true;
+        s->result.tick = rt->tick;
+        snprintf(s->result.component, sizeof s->result.component, "#corrupt");
+        return;
+    }
+    rt_digest_compute(rt, s->flags, &s->cur);
+    s->result.verified++;
+    if (s->cur.hash == total) return;
+    KlyDigestCell e = { 0 }, a = { 0 };
+    if (!kly_digest_first_diff(&s->prev, &s->cur, &e, &a)) e.name = "#digest";
+    diverge(s, rt->tick, &e, &a);
+}
+
+bool kly_runtime_replay_finished(const KlyRuntime *rt) {
+    const RtSession *s = rt->session;
+    return !s || !s->replaying || kly_input_replay_finished(rt->input);
+}
+
+void kly_runtime_replay_result(const KlyRuntime *rt, KlyReplayResult *out) {
+    if (rt->session) *out = rt->session->result;
+    else memset(out, 0, sizeof *out);
+}
+
+void kly_runtime_replay_stop(KlyRuntime *rt) {
+    if (rt->session && rt->session->replaying) rt_session_free(rt);
+}

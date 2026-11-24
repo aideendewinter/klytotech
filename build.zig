@@ -33,6 +33,13 @@ const modules = .{
     @import("engine/platform/module.zig"),
     @import("engine/assets/module.zig"),
     @import("engine/audio/module.zig"),
+    @import("engine/runtime/module.zig"),
+};
+
+/// Executables: name and sources (main first), linked with the engine and installed.
+const apps = .{
+    .{ "klyto-player", .{"apps/player/main.c"} },
+    .{ "klyto-example-jac", .{ "apps/example-jac/main.c", "examples/jac/gen_jac.c" } },
 };
 
 const c_flags_common = [_][]const u8{
@@ -120,6 +127,16 @@ pub fn build(b: *std.Build) void {
         media.use(mod);
         const exe = b.addExecutable(.{ .name = "bench_" ++ name, .root_module = mod });
         bench_step.dependOn(&b.addRunArtifact(exe).step);
+    }
+
+    // ---- apps: apps/<name>/main.c ----
+    inline for (apps) |app| {
+        const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+        mod.addIncludePath(b.path("include"));
+        mod.addCSourceFiles(.{ .files = &app[1], .flags = cflags });
+        mod.linkLibrary(engine);
+        media.use(mod);
+        b.installArtifact(b.addExecutable(.{ .name = app[0], .root_module = mod }));
     }
 
     // ---- tests: tests/test_<suite>.c, one executable per suite ----
