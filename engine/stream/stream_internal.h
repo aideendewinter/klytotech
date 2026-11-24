@@ -76,6 +76,7 @@ typedef struct NodeRec {
     uint32_t want_tick;       /* wanted (selected, not denied) this tick */
     bool selected;
     bool baking;
+    bool restale;             /* its zone changed while baking: bake again */
     bool reload;              /* re-baked while loading: reload when done */
     double dist;
     float alpha;

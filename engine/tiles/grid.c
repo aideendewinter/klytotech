@@ -371,6 +371,8 @@ KlyKdlNode *kly_tile_section_write_kdl(const KlyTileGrid *g, const KlyTileset *t
     return root;
 }
 
+static bool int32_coord(int64_t v) { return v >= INT32_MIN && v <= INT32_MAX; }
+
 bool kly_tile_section_read_kdl(KlyTileGrid *g, const KlyTileset *ts, const KlyKdlNode *node, KlyTilesetError *err) {
     if (!node || strcmp(node->name, "tiles") != 0) {
         tiles_error(err, node ? node->line : 0, "expected a 'tiles' node");
@@ -401,7 +403,13 @@ bool kly_tile_section_read_kdl(KlyTileGrid *g, const KlyTileset *ts, const KlyKd
                 tiles_error(err, row->line, "expected 'row x=.. y=.. z=..'");
                 return false;
             }
-            int32_t x = (int32_t)px->i, y = (int32_t)py->i, z = (int32_t)pz->i;
+            if (!int32_coord(px->i) || !int32_coord(py->i) || !int32_coord(pz->i)) {
+                tiles_error(err, row->line, "row position out of range");
+                return false;
+            }
+            /* x runs along the row in 64 bits: a row may end at INT32_MAX */
+            int64_t x = px->i;
+            int32_t y = (int32_t)py->i, z = (int32_t)pz->i;
             for (const KlyKdlEntry *en = row->entries; en; en = en->next) {
                 if (en->key) continue;
                 if (en->value.type != KLY_KDL_STRING) {
@@ -418,8 +426,12 @@ bool kly_tile_section_read_kdl(KlyTileGrid *g, const KlyTileset *ts, const KlyKd
                     tiles_error(err, row->line, "tile \"%s\" is not on layer %s", ts->tiles.data[c.tile].name, lname);
                     return false;
                 }
+                if (x + rep - 1 > INT32_MAX) {
+                    tiles_error(err, row->line, "row runs past the end of the grid");
+                    return false;
+                }
                 for (uint32_t k = 0; k < rep; ++k, ++x)
-                    if (c.tile != KLY_TILE_NONE) kly_tile_grid_set(g, x, y, z, (uint32_t)layer, c);
+                    if (c.tile != KLY_TILE_NONE) kly_tile_grid_set(g, (int32_t)x, y, z, (uint32_t)layer, c);
             }
         }
     }
@@ -526,9 +538,13 @@ bool tiles_section_read_bin_ex(KlyTileGrid *g, const KlyTileset *ts, KlyBinReade
     uint64_t rows = ok ? kly_bin_read_varu(r) : 0;
     for (uint64_t ri = 0; ok && ri < rows; ++ri) {
         uint8_t layer = kly_bin_read_u8(r);
-        int32_t x = (int32_t)kly_bin_read_vari(r), y = (int32_t)kly_bin_read_vari(r), z = (int32_t)kly_bin_read_vari(r);
+        int64_t x = kly_bin_read_vari(r), y = kly_bin_read_vari(r), z = kly_bin_read_vari(r);
         uint64_t len = kly_bin_read_varu(r);
-        if (r->failed || layer >= KLY_TILE_LAYER_COUNT || len > (1u << 24)) { ok = false; break; }
+        if (r->failed || layer >= KLY_TILE_LAYER_COUNT || len > (1u << 24) || !int32_coord(x) || !int32_coord(y) ||
+            !int32_coord(z) || (len && x + (int64_t)len - 1 > INT32_MAX)) {
+            ok = false;
+            break;
+        }
         for (uint64_t k = 0; k < len; ++k, ++x) {
             uint64_t id = kly_bin_read_varu(r);
             if (r->failed || id > used) { ok = false; break; }
@@ -539,7 +555,7 @@ bool tiles_section_read_bin_ex(KlyTileGrid *g, const KlyTileset *ts, KlyBinReade
                 ok = false;
                 break;
             }
-            kly_tile_grid_set(g, x, y, z, layer, kly_tile_cell((uint16_t)map[id], xf));
+            kly_tile_grid_set(g, (int32_t)x, (int32_t)y, (int32_t)z, layer, kly_tile_cell((uint16_t)map[id], xf));
         }
     }
     if (ok && ver >= 3) {

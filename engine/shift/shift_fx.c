@@ -39,7 +39,8 @@ void kly_shift_fx_builtin(KlyFxComposite c, KlyShiftFx *out) {
 float kly_curve_eval(const KlyCurve *c, float u) {
     if (!c || !c->key_count) return 0.0f;
     const KlyCurveKey *k = c->keys;
-    if (u <= k[0].time) return k[0].value;
+    /* NaN fails every comparison: it takes the first key, never a slot past the last. */
+    if (!(u > k[0].time)) return k[0].value;
     uint32_t n = c->key_count;
     if (u >= k[n - 1].time) return k[n - 1].value;
     uint32_t i = 0;

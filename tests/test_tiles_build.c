@@ -4,6 +4,7 @@
 #include "kly/tilebuild.h"
 #include "kly/zonegen.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 
 static void load(KlyTileset *ts, const char *src) {
@@ -1515,6 +1516,83 @@ KLY_TEST(build_section_intent_restores_rooms_and_doors) {
     kly_tile_build_destroy(b);
     kly_tile_grid_destroy(g);
     kly_tileset_free(&ts);
+}
+
+/* Voxel rows run from their start x: a row ending past INT32_MAX (or
+ * starting outside int32) is corrupt and must not wrap. */
+KLY_TEST(build_section_intent_rows_outside_int32_are_rejected) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    static const char *bad[] = {
+        "tiles {\n intent {\n  voxels {\n   row x=2147483647 y=0 z=0 \"1*2\"\n  }\n }\n}\n",
+        "tiles {\n intent {\n  voxels {\n   row x=2147483646 y=0 z=0 1 0 1\n  }\n }\n}\n",
+        "tiles {\n intent {\n  voxels {\n   row x=0 y=4294967296 z=0 1\n  }\n }\n}\n",
+    };
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(bad); ++i) {
+        KlyKdlDoc doc;
+        kly_kdl_init(&doc);
+        KLY_REQUIRE(kly_kdl_parse(&doc, kly_str(bad[i])));
+        KlyTileGrid *g = kly_tile_grid_create();
+        KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 1 });
+        KlyTilesetError err;
+        KLY_EXPECT(!kly_tile_build_section_read_kdl(b, kly_kdl_child(&doc.root, "tiles"), &err));
+        kly_tile_build_destroy(b);
+        kly_tile_grid_destroy(g);
+        kly_kdl_free(&doc);
+    }
+    /* the last cells of the range are fine */
+    KlyKdlDoc ok;
+    kly_kdl_init(&ok);
+    KLY_REQUIRE(kly_kdl_parse(&ok, kly_str("tiles {\n intent {\n  voxels {\n   row x=2147483646 y=0 z=0 \"1*2\"\n  }\n }\n}\n")));
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 1 });
+    KlyTilesetError err;
+    KLY_EXPECT(kly_tile_build_section_read_kdl(b, kly_kdl_child(&ok.root, "tiles"), &err));
+    KLY_EXPECT_EQ_INT(kly_tile_build_voxel(b, INT32_MAX, 0, 0), 1);
+    kly_tile_build_destroy(b);
+    kly_tile_grid_destroy(g);
+    kly_kdl_free(&ok);
+    kly_tileset_free(&ts);
+}
+
+/* Generation runs on job threads while generators come and go (module
+ * reloads): a generator unregistered between lookup and use must make the
+ * call fail cleanly, never hand it a freed entry. */
+static bool gen_noop(const KlyZoneGenInput *in, KlyZoneSink *out, void *user) {
+    KLY_UNUSED(in), KLY_UNUSED(out), KLY_UNUSED(user);
+    return true;
+}
+
+typedef struct GenChurn {
+    KlyZoneGenRegistry *r;
+    _Atomic bool stop;
+} GenChurn;
+
+static void gen_churn(void *arg) {
+    GenChurn *c = arg;
+    while (!atomic_load(&c->stop)) {
+        KlyZoneGenId id = kly_zone_generator_register(c->r, &(KlyZoneGenDesc){ .name = "churn", .world_key = "Main",
+                                                                                .whole_world = true, .generate = gen_noop });
+        kly_zone_generator_unregister(c->r, id);
+    }
+}
+
+KLY_TEST(zonegen_unregister_during_generate_is_safe) {
+    GenChurn c = { kly_zone_gen_registry_create(), false };
+    KlyThread t;
+    KLY_REQUIRE(kly_thread_start(&t, "churn", gen_churn, &c, KLY_THREAD_PRIORITY_NORMAL));
+    KlyZoneGenRequest req = { .world_key = "Main", .world_seed = 1, .zone_key = 2, .cell = { 0, 0, 0 } };
+    for (int i = 0; i < 200000; ++i) {
+        KlyZoneSink sink;
+        kly_zone_sink_init(&sink, NULL);
+        KlyZoneGenId used = 0;
+        bool ok = kly_zone_generate(c.r, &req, &sink, &used);
+        KLY_EXPECT(!ok || used);
+        kly_zone_sink_free(&sink);
+    }
+    atomic_store(&c.stop, true);
+    kly_thread_join(&t);
+    kly_zone_gen_registry_destroy(c.r);
 }
 
 static void paint_setup(const KlyTileset *ts, KlyTileBuild *b) {
