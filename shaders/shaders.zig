@@ -39,6 +39,8 @@ pub const entries = [_]Entry{
     .{ .file = "effects", .entry = "fs_dof_blur", .stage = .fragment },
     .{ .file = "effects", .entry = "fs_dof_composite", .stage = .fragment },
     .{ .file = "effects", .entry = "fs_motion_blur", .stage = .fragment },
+    .{ .file = "ui", .entry = "vs_ui", .stage = .vertex },
+    .{ .file = "ui", .entry = "fs_ui", .stage = .fragment },
     .{ .file = "shift", .entry = "vs_fullscreen", .stage = .vertex },
     .{ .file = "shift", .entry = "fs_composite", .stage = .fragment },
     .{ .file = "portal", .entry = "vs_composite", .stage = .vertex },

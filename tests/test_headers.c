@@ -29,6 +29,7 @@
 #include "kly/render.h"
 #include "kly/render_assets.h"
 #include "kly/render_graph.h"
+#include "kly/render_ui.h"
 #include "kly/render_view.h"
 #include "kly/rhi.h"
 #include "kly/rng.h"
