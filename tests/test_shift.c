@@ -108,6 +108,20 @@ KLY_TEST(shift_fx_errors) {
     }
 }
 
+/* A NaN position compares false everywhere: the key search must not walk
+ * past the last key (a full curve has no slot after it). */
+KLY_TEST(shift_curve_eval_nan_stays_in_bounds) {
+    KlyCurve c = { .name = "full", .key_count = KLY_FX_MAX_KEYS };
+    for (uint32_t i = 0; i < KLY_FX_MAX_KEYS; ++i)
+        c.keys[i] = (KlyCurveKey){ (float)i / (float)(KLY_FX_MAX_KEYS - 1), (float)i + 1.0f, KLY_CURVE_LINEAR };
+    KLY_EXPECT_NEAR(kly_curve_eval(&c, NAN), 1.0, 0);
+    KlyShiftFx fx;
+    kly_shift_fx_builtin(KLY_FX_CROSSFADE, &fx);
+    KlyShiftBlend b;
+    kly_shift_fx_blend(&fx, NAN, &b);
+    KLY_EXPECT(b.t >= 0.0f && b.t <= 1.0f);
+}
+
 KLY_TEST(shift_curve_evaluation) {
     KlyCurve c = { .name = "x", .key_count = 4,
                    .keys = { { 0.0f, 1.0f, KLY_CURVE_LINEAR }, { 0.5f, 3.0f, KLY_CURVE_SMOOTH },
