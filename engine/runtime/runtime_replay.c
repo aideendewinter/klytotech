@@ -5,17 +5,29 @@
  * then per tick the digest cells that changed since the previous tick:
  *
  *   header   "KLYH" u32, version u32, tick_hz, digest flags, input map hash
- *            u64, project name, tick count u32 (patched when recording stops)
+ *            u64, project name, tick count u32 and (version 2) the offset of
+ *            the event list u32 (both patched when recording stops)
  *   per tick new names (strings, appended to the name table), removed cells
  *            (guid u64, name index), changed cells (guid u64, name index,
  *            hash u64), the digest hash u64
+ *   events   (version 2) count varu, then per event: tick u64, kind varu.
+ *            Simulation-affecting runtime events that are not input: a
+ *            streaming settle made by a save (kind 1) after that tick. A
+ *            replay repeats them at the same tick boundary.
  *
  * Verifying rebuilds the recorded digest tick by tick and compares it with
  * the live one; the first mismatch names its tick and cell. */
 #include "runtime_internal.h"
 
 #define KHASH_MAGIC 0x48594c4bu /* "KLYH" */
-#define KHASH_VERSION 1u
+#define KHASH_VERSION 2u
+
+enum { EVENT_SETTLE = 1 };
+
+typedef struct RtSessionEvent {
+    uint64_t tick;
+    uint32_t kind;
+} RtSessionEvent;
 
 typedef KlyVec(const char *) NameVec;
 
@@ -26,7 +38,9 @@ struct RtSession {
     KlyInputRecording *rec;
     /* digest stream */
     KlyBinWriter out;
-    uint32_t count_at;
+    uint32_t count_at, events_at;
+    KlyVec(RtSessionEvent) events;
+    uint32_t next_event;
     uint32_t ticks;
     KlyMap name_index;        /* interned name -> index */
     NameVec names;
@@ -56,6 +70,7 @@ void rt_session_free(KlyRuntime *rt) {
     kly_bin_free(&s->out);
     kly_map_free(&s->name_index);
     kly_vec_free(&s->names);
+    kly_vec_free(&s->events);
     kly_digest_free(&s->prev);
     kly_digest_free(&s->cur);
     kly_digest_free(&s->next);
@@ -145,7 +160,13 @@ bool kly_runtime_record_start(KlyRuntime *rt, const char *path, uint32_t flags) 
     kly_bin_u64(w, kly_input_map_hash(rt->input_map));
     kly_bin_str(w, kly_project_name(rt->project));
     s->count_at = kly_bin_reserve_u32(w);
+    s->events_at = kly_bin_reserve_u32(w);
     return true;
+}
+
+void rt_session_mark_settle(KlyRuntime *rt) {
+    RtSession *s = rt->session;
+    if (s && s->recording) kly_vec_push(&s->events, ((RtSessionEvent){ rt->tick, EVENT_SETTLE }));
 }
 
 bool kly_runtime_record_stop(KlyRuntime *rt) {
@@ -154,6 +175,12 @@ bool kly_runtime_record_stop(KlyRuntime *rt) {
     kly_input_record(rt->input, NULL);
     s->recording = false;
     kly_bin_patch_u32(&s->out, s->count_at, s->ticks);
+    kly_bin_patch_u32(&s->out, s->events_at, s->out.bytes.len);
+    kly_bin_varu(&s->out, s->events.len);
+    kly_vec_foreach(RtSessionEvent, ev, &s->events) {
+        kly_bin_u64(&s->out, ev->tick);
+        kly_bin_varu(&s->out, ev->kind);
+    }
     bool ok = kly_input_recording_save(s->rec, s->path);
     KlyStrBuf hp = { 0 };
     hash_path(s->path, &hp);
@@ -168,13 +195,28 @@ bool kly_runtime_record_stop(KlyRuntime *rt) {
 
 static bool read_header(KlyRuntime *rt, RtSession *s) {
     KlyBinReader *r = &s->rd;
-    if (kly_bin_read_u32(r) != KHASH_MAGIC || kly_bin_read_u32(r) != KHASH_VERSION) return false;
+    if (kly_bin_read_u32(r) != KHASH_MAGIC) return false;
+    uint32_t version = kly_bin_read_u32(r);
+    if (version < 1 || version > KHASH_VERSION) return false;
     uint64_t hz = kly_bin_read_varu(r);
     s->flags = (uint32_t)kly_bin_read_varu(r);
     uint64_t map_hash = kly_bin_read_u64(r);
     KlyStr project = kly_bin_read_str(r);
     s->file_ticks = kly_bin_read_u32(r);
+    uint32_t events_at = version >= 2 ? kly_bin_read_u32(r) : 0;
     if (r->failed) return false;
+    if (events_at) {
+        if (events_at > s->file_size) return false;
+        KlyBinReader er = kly_bin_reader(s->file + events_at, s->file_size - events_at);
+        uint64_t n = kly_bin_read_varu(&er);
+        for (uint64_t i = 0; i < n && !er.failed; ++i) {
+            RtSessionEvent ev;
+            ev.tick = kly_bin_read_u64(&er);
+            ev.kind = (uint32_t)kly_bin_read_varu(&er);
+            if (!er.failed) kly_vec_push(&s->events, ev);
+        }
+        if (er.failed) return false;
+    }
     if (hz != rt->hz) {
         kly_log_error("runtime: session was recorded at %llu Hz, the runtime ticks at %u Hz", (unsigned long long)hz, rt->hz);
         return false;
@@ -196,19 +238,21 @@ bool kly_runtime_replay_start(KlyRuntime *rt, const char *path, bool verify) {
         rt_session_free(rt);
         return false;
     }
-    if (verify) {
-        KlyStrBuf hp = { 0 };
-        hash_path(path, &hp);
-        s->file = kly_fs_read(kly_sb_cstr(&hp), &s->file_size);
-        kly_sb_free(&hp);
-        s->rd = kly_bin_reader(s->file, s->file ? s->file_size : 0);
-        if (!s->file || !read_header(rt, s)) {
-            kly_log_error("runtime: missing or invalid digest stream for %s", path);
-            rt_session_free(rt);
-            return false;
-        }
-        s->verify = true;
+    /* The digest stream also carries the session's events, so it is read
+     * (when present) even without verification. */
+    KlyStrBuf hp = { 0 };
+    hash_path(path, &hp);
+    s->file = kly_fs_read(kly_sb_cstr(&hp), &s->file_size);
+    kly_sb_free(&hp);
+    s->rd = kly_bin_reader(s->file, s->file ? s->file_size : 0);
+    bool header = s->file && read_header(rt, s);
+    if (verify && !header) {
+        kly_log_error("runtime: missing or invalid digest stream for %s", path);
+        rt_session_free(rt);
+        return false;
     }
+    if (!header) kly_vec_clear(&s->events);
+    s->verify = verify;
     return true;
 }
 
@@ -290,6 +334,8 @@ static void diverge(RtSession *s, uint64_t tick, const KlyDigestCell *expected, 
     s->verify_done = true;
 }
 
+static void verify_tick(KlyRuntime *rt, RtSession *s);
+
 void rt_session_tick(KlyRuntime *rt) {
     RtSession *s = rt->session;
     if (s->recording) {
@@ -303,6 +349,15 @@ void rt_session_tick(KlyRuntime *rt) {
     }
     if (!s->replaying) return;
     s->result.ticks++;
+    verify_tick(rt, s);
+    /* events recorded after this tick, repeated at the same boundary */
+    while (s->next_event < s->events.len && s->events.data[s->next_event].tick <= rt->tick) {
+        RtSessionEvent ev = s->events.data[s->next_event++];
+        if (ev.tick == rt->tick && ev.kind == EVENT_SETTLE) rt_settle_streaming(rt, 0);
+    }
+}
+
+static void verify_tick(KlyRuntime *rt, RtSession *s) {
     if (!s->verify || s->verify_done) return;
     if (s->result.verified >= s->file_ticks) {
         s->verify_done = true;

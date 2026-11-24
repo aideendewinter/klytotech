@@ -344,6 +344,30 @@ KLY_COMPONENT_IMPL(Inner, INNER_FIELDS)
 KLY_COMPONENT(Outer, OUTER_FIELDS)
 KLY_COMPONENT_IMPL(Outer, OUTER_FIELDS)
 
+/* UI nodes in one ECS, bound to data in another (a game's simulation): the
+ * data ECS sees no UI entities and the bindings still resolve by name. */
+KLY_TEST(kgui_bindings_read_a_separate_data_ecs) {
+    KlyEcs *data = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    KlyEcs *ui_ecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    kly_register(data, Health);
+    KlyEntity player = kly_entity_new(data);
+    kly_entity_set_name(data, player, "player");
+    kly_set(data, player, Health, { 42, 100, true });
+    uint32_t before = kly_entity_count(data);
+    KlyGuiCtx *ui = kly_gui_create(&(KlyGuiDesc){ .ecs = ui_ecs, .data_ecs = data });
+    KlyEntity r = kly_gui_load_kui(ui, KLY_ENTITY_NULL, kly_str("box { text id=\"hp\" bind=\"player.Health.current\" }"));
+    KLY_REQUIRE(r);
+    kly_gui_update(ui, 0);
+    KLY_EXPECT_STR(kly_gui_text(ui, kly_gui_find(ui, r, "hp")), "42");
+    KLY_EXPECT_EQ_INT(kly_entity_count(data), before); /* no UI node in the data ECS */
+    kly_get_mut(data, player, Health)->current = 7;
+    kly_gui_update(ui, 0);
+    KLY_EXPECT_STR(kly_gui_text(ui, kly_gui_find(ui, r, "hp")), "7");
+    kly_gui_destroy(ui);
+    kly_ecs_destroy(ui_ecs);
+    kly_ecs_destroy(data);
+}
+
 KLY_TEST(kgui_bindings_update_only_on_change) {
     Fixture f = fx_make();
     kly_register(f.ecs, Health);

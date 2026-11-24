@@ -105,6 +105,13 @@ typedef struct RtFrame {
     KlyShiftBlend blend;
     KlyTerrain *terrain;             /* the camera world's terrain (may be NULL) */
     KlyDVec3 camera_world;           /* camera position in that world, metres */
+    /* The overlay hook (the game UI): the last pass of the frame. Called
+     * with the finished frame's pixels in CPU memory (RGBA8, or BGRA8 when
+     * the renderer draws in the swapchain's format), after every GPU pass
+     * and before the pixels are handed out (offscreen) or presented. A GPU
+     * UI pass can replace it without changing the runtime side. */
+    void (*overlay)(void *user, uint8_t *pixels, uint32_t width, uint32_t height, bool bgra);
+    void *overlay_user;
 } RtFrame;
 
 /* Renders into an offscreen RGBA8 target and copies the pixels to rgba. */

@@ -118,6 +118,57 @@ static uint64_t fake_mtime(const char *path, void *user) {
     return 0;
 }
 
+/* ---- static modules (linked into the host) ---- */
+
+#define TICKS_FIELDS(F) F(int32_t, n, KLY_NONE)
+KLY_COMPONENT(StaticTicks, TICKS_FIELDS)
+KLY_COMPONENT_IMPL(StaticTicks, TICKS_FIELDS)
+
+static int g_static_unloads;
+
+static void static_tick(KlyIter *it) {
+    StaticTicks *t = kly_field(it, StaticTicks, 0);
+    for (uint32_t i = 0; i < it->count; ++i) t[i].n++;
+}
+
+static void static_load(KlyModuleCtx *ctx) {
+    KLY_MODULE_REGISTER(ctx, StaticTicks);
+    ctx->api->system_register(ctx, &(KlySystemDesc){
+        .name = "static_tick", .phase = KLY_PHASE_UPDATE, .fn = static_tick,
+        .query = { .terms = { { KLY_ID(StaticTicks), KLY_ACCESS_WRITE, KLY_OPER_AND } } } });
+    KLY_EXPECT(ctx->host_user == &g_static_unloads);
+}
+
+static void static_unload(KlyModuleCtx *ctx) {
+    KLY_UNUSED(ctx);
+    g_static_unloads++;
+}
+
+KLY_TEST(module_static_open_runs_and_closes) {
+    KlyEcs *ecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    KlyModuleHost *h = kly_module_host_create(&(KlyModuleHostDesc){ .ecs = ecs, .first_module_id = 50,
+                                                                     .user = &g_static_unloads });
+    g_static_unloads = 0;
+    KLY_EXPECT_EQ_INT(kly_module_host_open_static(h, "s", NULL, NULL), 0);
+    uint32_t id = kly_module_host_open_static(h, "s", static_load, static_unload);
+    KLY_REQUIRE(id == 50);
+    KLY_EXPECT_EQ_INT(kly_module_host_system_count(h, id), 1);
+    KLY_EXPECT_STR(kly_module_host_library(h, id), "(static)");
+    KLY_EXPECT(kly_module_host_last_report(h)->ok);
+    KLY_EXPECT_EQ_INT(kly_module_host_open_static(h, "s", static_load, static_unload), 0); /* same name */
+    KlyEntity e = kly_entity_new(ecs);
+    kly_set(ecs, e, StaticTicks, { 0 });
+    kly_ecs_progress(ecs, 1.0f / 60.0f);
+    kly_ecs_progress(ecs, 1.0f / 60.0f);
+    KLY_EXPECT_EQ_INT(kly_get(ecs, e, StaticTicks)->n, 2);
+    KLY_EXPECT(kly_module_host_close(h, id));
+    KLY_EXPECT_EQ_INT(g_static_unloads, 1);
+    kly_ecs_progress(ecs, 1.0f / 60.0f); /* its system is gone */
+    KLY_EXPECT_EQ_INT(kly_get(ecs, e, StaticTicks)->n, 2);
+    kly_module_host_destroy(h);
+    kly_ecs_destroy(ecs);
+}
+
 KLY_TEST(module_watcher_debounce_and_sorted_changes) {
     FakeFs fs = { { "src/zeta.c", "src/alpha.c", "src/mid.h", NULL }, { 10, 10, 10, 0 } };
     KlyFileWatcher w;

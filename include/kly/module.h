@@ -122,6 +122,17 @@ typedef void (*KlyModuleEntryFn)(KlyModuleCtx *ctx);
 #define KLY_MODULE_REGISTER_DESC(ctx, T, ...)                                              \
     (T##__kly_type = (KlyTypeId)(ctx)->api->component_register(                            \
          (ctx), &(KlyComponentDesc){ .type = T##__kly_desc(), __VA_ARGS__ }))
+/* Storage for the id of an engine component a module uses (KlyTransform,
+ * KlyName, ...); set it in load() with
+ *   T##__kly_type = (KlyTypeId)ctx->api->component_lookup(ctx, "T").
+ * A module built into the host (KLY_MODULE_STATIC) shares the engine's. */
+#ifdef KLY_MODULE_STATIC
+#define KLY_MODULE_USES(T)
+#else
+#define KLY_MODULE_USES(T) KlyTypeId T##__kly_type;
+#endif
+#define KLY_MOD_LOOKUP(ctx, T) (T##__kly_type = (KlyTypeId)(ctx)->api->component_lookup((ctx), #T))
+
 #define KLY_MOD_GET(ctx, e, T) ((const T *)(ctx)->api->get_id((ctx)->ecs, (e), KLY_ID(T)))
 #define KLY_MOD_GET_MUT(ctx, e, T) ((T *)(ctx)->api->get_mut_id((ctx)->ecs, (e), KLY_ID(T)))
 #define KLY_MOD_ENSURE(ctx, e, T) ((T *)(ctx)->api->ensure_id((ctx)->ecs, (e), KLY_ID(T)))
@@ -207,6 +218,13 @@ void kly_module_host_destroy(KlyModuleHost *host);
 /* Loads a library now and calls its load(). Returns the module id, or 0 on
  * failure. A report is recorded either way. */
 uint32_t kly_module_host_open(KlyModuleHost *host, const char *name, const char *lib_path);
+/* A module linked into the host executable: the same contract and
+ * bookkeeping without a library (tests, platforms without a compiler).
+ * Its source must not define storage for engine component ids
+ * (KLY_MODULE_USES expands to nothing when KLY_MODULE_STATIC is defined).
+ * A reload request swaps it for a library like any other module. */
+uint32_t kly_module_host_open_static(KlyModuleHost *host, const char *name, KlyModuleEntryFn load,
+                                     KlyModuleEntryFn unload);
 /* Calls unload(), removes the module's systems, orphans its components and
  * closes the library. */
 bool kly_module_host_close(KlyModuleHost *host, uint32_t module_id);

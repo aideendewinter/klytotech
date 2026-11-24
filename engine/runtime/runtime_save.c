@@ -2,7 +2,17 @@
  * globals, the agents chunk, RNG streams, the GUID seed). The runtime adds
  * one chunk of its own with the tick, the views and their active zones,
  * and each world's physics origin; loading restores them and then settles
- * streaming so the views' zones are instantiated again. */
+ * streaming so the views' zones are instantiated again.
+ *
+ * Exactness when streaming is not settled. Lockstep loads requested in
+ * tick N land in tick N+1, so a save taken while requests are in flight
+ * would describe a state the loader can't reproduce (it would instantiate
+ * those zones before tick N+1 instead of during it). Saving therefore
+ * settles streaming first, like a loading screen: the same lockstep rounds
+ * the loader runs, without advancing time or touching the views. Both
+ * sides then continue from the same settled state. The settle is part of
+ * the simulation: a session being recorded notes it, and replays repeat it
+ * at the same tick boundary. Save between ticks, never from inside one. */
 #include "runtime_internal.h"
 
 #define RT_CHUNK_VERSION 1u
@@ -122,6 +132,11 @@ static bool chunk_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
             v->focus = read_pos(r);
             v->prev_focus = read_pos(r);
             v->has_focus = v != &tmp;
+            if (v->has_tracker) { /* the velocity the next tick's prediction starts from */
+                KlyWorld *w = v->tracker.world;
+                KlyDVec3 d = kly_dv3_sub(kly_world_pos_to_d(w, v->focus), kly_world_pos_to_d(w, v->prev_focus));
+                v->velocity = kly_v3((float)(d.x * rt->hz), (float)(d.y * rt->hz), (float)(d.z * rt->hz));
+            }
         }
     }
     uint64_t nworlds = kly_bin_read_varu(r);
@@ -156,15 +171,27 @@ void rt_save_init(KlyRuntime *rt) {
         .id = RT_CHUNK_RUNTIME, .name = "runtime", .write = chunk_write, .read = chunk_read, .user = rt });
 }
 
-void kly_runtime_save_mem(KlyRuntime *rt, KlyBinWriter *out) { kly_save_write_mem(rt->save, out); }
+static void settle_for_save(KlyRuntime *rt) {
+    if (kly_runtime_settled(rt)) return;
+    rt_settle_streaming(rt, 0);
+    rt_session_mark_settle(rt);
+}
 
-bool kly_runtime_save(KlyRuntime *rt, const char *path) { return kly_save_write_file(rt->save, path); }
+void kly_runtime_save_mem(KlyRuntime *rt, KlyBinWriter *out) {
+    settle_for_save(rt);
+    kly_save_write_mem(rt->save, out);
+}
+
+bool kly_runtime_save(KlyRuntime *rt, const char *path) {
+    settle_for_save(rt);
+    return kly_save_write_file(rt->save, path);
+}
 
 static bool after_load(KlyRuntime *rt, bool ok) {
     if (!ok) return false;
     /* The save only knows zones by key; bring the views' zones back now,
      * like a loading screen, so the next tick starts complete. */
-    return kly_runtime_settle(rt, 0);
+    return rt_settle_streaming(rt, 2);
 }
 
 bool kly_runtime_load_mem(KlyRuntime *rt, const void *data, size_t size, KlySaveReport *report) {

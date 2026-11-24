@@ -354,22 +354,79 @@ static void spawn_generated(KlyRuntime *rt, RtWorld *rw, const KlyZoneRef *z, co
     KLY_UNUSED(z);
 }
 
+/* A zone file whose entities include one that is already live: a
+ * zone-local entity that left this zone for a neighbour, which stayed
+ * loaded while this zone was unloaded. The live entity wins (it carries the
+ * newer state, and the save holds its tombstone here and its record in its
+ * new zone): its authored record is dropped from this load, which keeps
+ * every other entity. Depends only on which GUIDs are live, so it is
+ * deterministic. Returns the filtered text (NULL if nothing was dropped). */
+static char *drop_live_entities(KlyRuntime *rt, const char *text, size_t len, uint32_t *dropped) {
+    *dropped = 0;
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    if (!kly_kdl_parse(&doc, (KlyStr){ text, len })) {
+        kly_kdl_free(&doc);
+        return NULL;
+    }
+    KlyKdlNode *prev = NULL;
+    for (KlyKdlNode *n = doc.root.first_child; n;) {
+        KlyKdlNode *next = n->next;
+        const KlyKdlValue *gv = strcmp(n->name, "entity") == 0 ? kly_kdl_get_arg(n, 0) : NULL;
+        uint64_t guid = gv && gv->type == KLY_KDL_INT ? kly_kdl_as_uint(gv, 0) : 0;
+        if (guid && kly_entity_by_guid(rt->ecs, guid)) {
+            if (prev) prev->next = next;
+            else doc.root.first_child = next;
+            if (doc.root.last_child == n) doc.root.last_child = prev;
+            doc.root.child_count--;
+            (*dropped)++;
+            kly_log_info("runtime: zone entity %016llx is already live elsewhere; keeping the live one",
+                         (unsigned long long)guid);
+        } else {
+            prev = n;
+        }
+        n = next;
+    }
+    char *out = NULL;
+    if (*dropped) {
+        KlyStrBuf sb = { 0 };
+        kly_kdl_write(&doc.root, &sb);
+        out = kly_strdup(kly_sb_cstr(&sb));
+        kly_sb_free(&sb);
+    }
+    kly_kdl_free(&doc);
+    return out;
+}
+
+static bool zone_read(KlyRuntime *rt, const KlyZoneRef *z, const char *text, size_t len) {
+    char id[KLY_ZONE_FQID_MAX];
+    kly_world_zone_fqid(z->world, z->key, id, sizeof id);
+    KlyStrBuf err = { 0 };
+    bool ok = kly_zone_read(z->world, z->key, (KlyStr){ text, len }, id, &err);
+    if (!ok) {
+        /* Nothing was created: retry without entities that are live already. */
+        uint32_t dropped;
+        char *filtered = drop_live_entities(rt, text, len, &dropped);
+        if (filtered) {
+            kly_sb_clear(&err);
+            ok = kly_zone_read(z->world, z->key, kly_str(filtered), id, &err);
+            kly_free(filtered);
+        }
+    }
+    if (!ok) kly_log_error("runtime: zone %s failed to load: %s", id, kly_sb_cstr(&err));
+    kly_sb_free(&err);
+    return ok;
+}
+
 static bool ld_instantiate(void *user, const KlyZoneRef *z, const KlyZoneBlob *blob) {
     KlyRuntime *rt = user;
     const RtBlob *b = blob->data;
     RtWorld *rw = rt_world(rt, z->world);
     KlyEntity zone_e = kly_world_zone_entity(z->world, z->key);
     rt_physics_ensure(rt, rw, z->anchor);
-    if (b && b->text) {
-        char id[KLY_ZONE_FQID_MAX];
-        kly_world_zone_fqid(z->world, z->key, id, sizeof id);
-        KlyStrBuf err = { 0 };
-        bool ok = kly_zone_read(z->world, z->key, (KlyStr){ b->text, b->text_len }, id, &err);
-        if (!ok) kly_log_error("runtime: zone %s failed to load: %s", id, kly_sb_cstr(&err));
-        kly_sb_free(&err);
-        if (!ok) return false;
-    }
+    if (b && b->text && !zone_read(rt, z, b->text, b->text_len)) return false;
     if (b && b->generated) spawn_generated(rt, rw, z, b, zone_e);
+    rt_tiles_zone_loaded(rt, rw, z->key);
     if (rw->terrain) kly_terrain_zone_loaded(rw->terrain, z->key, b ? &b->terrain : NULL);
     /* Authored state is the baseline; then the save's chunk and parked
      * globals, then agents that live here. */
@@ -393,6 +450,7 @@ static void ld_uninstantiate(void *user, const KlyZoneRef *z) {
     kly_agents_zone_unfull(rt->agents, z->key);
     kly_save_zone_unloading(rt->save, z->key);
     kly_zone_despawn(z->world, z->key);
+    rt_tiles_zone_unloaded(rt, z->key);
     remove_zone_tiles(rt, rw, z->key);
     if (rw->terrain) kly_terrain_zone_unloaded(rw->terrain, z->key);
     uint64_t gz;

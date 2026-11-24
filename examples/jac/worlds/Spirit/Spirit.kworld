@@ -1,0 +1,13 @@
+world "Spirit" name="Spirit" seed=3
+cell-size 32 16 32
+overlap 4.0
+hlod-levels 4
+zone "x+0000.y+0000.z+0000" name="Spirit Hall" {
+    cell 0 0 0
+}
+zone "x+0001.y+0000.z+0000" name="Spirit Gallery" {
+    cell 1 0 0
+}
+zone "x+0002.y+0000.z+0000" name="Spirit Library" {
+    cell 2 0 0
+}

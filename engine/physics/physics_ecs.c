@@ -40,6 +40,7 @@ struct KlyPhysicsEcs {
     KlyId transform;
     uint32_t transform_size, pos_offset, rot_offset;
     KlyShape *(*resolve_shape)(void *user, uint64_t asset);
+    KlyShape *(*resolve_collider)(void *user, const KlyCollider *collider, uint32_t motion);
     void *user;
     uint32_t module;
     KlyMap zone_slots;  /* zone entity index -> index into offsets */
@@ -108,7 +109,7 @@ static bool same_bits(const void *a, const void *b, size_t n) { return memcmp(a,
 
 /* ---- shapes ---- */
 
-static KlyShape *collider_shape(KlyPhysicsEcs *b, const KlyCollider *c) {
+static KlyShape *collider_shape(KlyPhysicsEcs *b, const KlyCollider *c, uint32_t motion) {
     KlyPhysics *phys = kly_physics_world_context(b->world);
     switch ((KlyShapeType)c->type) {
     case KLY_SHAPE_SPHERE: return kly_physics_shape_sphere(phys, c->radius);
@@ -116,6 +117,7 @@ static KlyShape *collider_shape(KlyPhysicsEcs *b, const KlyCollider *c) {
     case KLY_SHAPE_CAPSULE: return kly_physics_shape_capsule(phys, c->half_height, c->radius);
     case KLY_SHAPE_CYLINDER: return kly_physics_shape_cylinder(phys, c->half_height, c->radius);
     default:
+        if (b->resolve_collider) return kly_physics_shape_retain(b->resolve_collider(b->user, c, motion));
         if (!b->resolve_shape) return NULL;
         return kly_physics_shape_retain(b->resolve_shape(b->user, c->asset));
     }
@@ -142,7 +144,7 @@ static void push_system(KlyIter *it) {
         KlyPhysicsHandle *h = handles ? &handles[i] : NULL;
         if (!h) {
             const KlyRigidBody *rb = &rbs[i];
-            KlyShape *shape = collider_shape(b, &cols[i]);
+            KlyShape *shape = collider_shape(b, &cols[i], rb->motion);
             if (!shape) {
                 kly_log_warn("physics: entity %llu has an unusable collider", (unsigned long long)it->entities[i]);
                 continue;
@@ -281,6 +283,7 @@ KlyPhysicsEcs *kly_physics_ecs_bind(KlyEcs *ecs, const KlyPhysicsEcsDesc *desc) 
     b->pos_offset = pos_off;
     b->rot_offset = rot_off;
     b->resolve_shape = desc->resolve_shape;
+    b->resolve_collider = desc->resolve_collider;
     b->user = desc->user;
     b->module = desc->module;
 

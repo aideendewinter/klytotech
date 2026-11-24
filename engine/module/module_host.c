@@ -268,7 +268,8 @@ static void run_unload(Module *m, KlyModuleReport *r) {
     m->system_count = 0;
 }
 
-uint32_t kly_module_host_open(KlyModuleHost *h, const char *name, const char *lib_path) {
+static uint32_t open_module(KlyModuleHost *h, const char *name, const char *lib_path, KlyModuleEntryFn load_fn,
+                            KlyModuleEntryFn unload_fn) {
     KlyModuleReport r;
     report_init(&r, KLY_MODULE_EVENT_LOAD, NULL, lib_path);
     kly_sb_append_c(&r.module_name, name);
@@ -278,12 +279,14 @@ uint32_t kly_module_host_open(KlyModuleHost *h, const char *name, const char *li
         report_push(h, &r);
         return 0;
     }
-    KlyModuleEntryFn load_fn, unload_fn;
-    KlyDynLib *lib = open_module_lib(lib_path, &load_fn, &unload_fn, &r.error);
-    if (!lib) {
-        r.ok = false;
-        report_push(h, &r);
-        return 0;
+    KlyDynLib *lib = NULL;
+    if (!load_fn) {
+        lib = open_module_lib(lib_path, &load_fn, &unload_fn, &r.error);
+        if (!lib) {
+            r.ok = false;
+            report_push(h, &r);
+            return 0;
+        }
     }
     Module *m = KLY_NEW(Module);
     m->host = h;
@@ -311,6 +314,16 @@ uint32_t kly_module_host_open(KlyModuleHost *h, const char *name, const char *li
     return m->ctx.module_id;
 }
 
+uint32_t kly_module_host_open(KlyModuleHost *h, const char *name, const char *lib_path) {
+    return open_module(h, name, lib_path, NULL, NULL);
+}
+
+uint32_t kly_module_host_open_static(KlyModuleHost *h, const char *name, KlyModuleEntryFn load,
+                                     KlyModuleEntryFn unload) {
+    if (!load) return 0;
+    return open_module(h, name, "(static)", load, unload);
+}
+
 bool kly_module_host_close(KlyModuleHost *h, uint32_t id) {
     Module *m = host_module(h, id);
     if (!m || !m->open) return false;
@@ -324,7 +337,7 @@ bool kly_module_host_close(KlyModuleHost *h, uint32_t id) {
     r.components_orphaned = m->components.len;
     kly_vec_clear(&m->components);
     capture_end(&c);
-    kly_module_lib_close(m->lib);
+    if (m->lib) kly_module_lib_close(m->lib);
     m->lib = NULL;
     m->open = false;
     r.swap_ns = kly_time_ns() - t0;
@@ -377,7 +390,7 @@ static bool apply_reload(KlyModuleHost *h, Module *m) {
     capture_end(&c);
     /* Old code is unreachable now: systems are gone and hooks/observers were
      * either replaced by re-registration or orphaned. */
-    kly_module_lib_close(m->lib);
+    if (m->lib) kly_module_lib_close(m->lib); /* a static module has none */
     m->lib = lib;
     m->load_fn = load_fn;
     m->unload_fn = unload_fn;

@@ -1,0 +1,11 @@
+kfx version=1
+composite "dissolve"
+duration 1.5
+curve "t" {
+    key 0 0 interp="smooth"
+    key 1 1
+}
+post "Spirit" desaturate=0.6 distortion=0.1 {
+    tint 0.6 0.7 1.0
+}
+cue "sfx/shift_whoosh" at=0.0

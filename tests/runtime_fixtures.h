@@ -10,15 +10,20 @@
 
 #include <stdio.h>
 
-static inline void rf_write(const char *root, const char *rel, const char *text) {
+/* Writes `size` bytes (binary safe: terrain tiles are .kterr files). */
+static inline void rf_write_n(const char *root, const char *rel, const void *data, size_t size) {
     KlyStrBuf p = { 0 };
     kly_path_join(&p, root, rel);
     KlyStr dir = kly_path_dirname(kly_sb_str(&p));
     char *d = kly_strndup(dir.ptr, dir.len);
     kly_fs_mkdirs(d);
     kly_free(d);
-    KLY_CHECK(kly_fs_write(kly_sb_cstr(&p), text, strlen(text)));
+    KLY_CHECK(kly_fs_write(kly_sb_cstr(&p), data, size));
     kly_sb_free(&p);
+}
+
+static inline void rf_write(const char *root, const char *rel, const char *text) {
+    rf_write_n(root, rel, text, strlen(text));
 }
 
 static inline const char *rf_dir(const char *name, char *buf, size_t cap) {
@@ -150,5 +155,68 @@ static inline void rf_add_walker(KlyRuntime *rt, uint32_t node) {
 }
 
 static inline KlyEntity rf_by_guid(KlyRuntime *rt, uint64_t g) { return kly_entity_by_guid(kly_runtime_ecs(rt), g); }
+
+/* ---- the example project (examples/jac) ---- */
+
+/* examples/jac next to this file's tests/ directory. */
+static inline void rf_example_dir(char *buf, size_t cap) {
+    KlyStr tests = kly_path_dirname(kly_str(__FILE__));
+    KlyStr root = kly_path_dirname(tests);
+    snprintf(buf, cap, "%.*s%sexamples/jac", (int)root.len, root.ptr, root.len ? "/" : "");
+}
+
+typedef KlyVec(char *) RfNameList;
+
+/* Relative paths of every file under dir (sorted walk), skipping .klyto. */
+static inline void rf_list_files(const char *dir, const char *rel, RfNameList *out) {
+    KlyStrBuf full = { 0 };
+    kly_path_join(&full, dir, rel);
+    KlyPathList names = { 0 };
+    if (kly_fs_list(kly_sb_cstr(&full), &names)) {
+        kly_vec_foreach(char *, n, &names) {
+            if (strcmp(*n, ".klyto") == 0) continue;
+            KlyStrBuf r = { 0 }, f = { 0 };
+            if (rel[0]) kly_path_join(&r, rel, *n);
+            else kly_sb_append_c(&r, *n);
+            kly_path_join(&f, dir, kly_sb_cstr(&r));
+            if (kly_fs_is_dir(kly_sb_cstr(&f))) rf_list_files(dir, kly_sb_cstr(&r), out);
+            else kly_vec_push(out, kly_strdup(kly_sb_cstr(&r)));
+            kly_sb_free(&r);
+            kly_sb_free(&f);
+        }
+    }
+    kly_fs_list_free(&names);
+    kly_sb_free(&full);
+}
+
+static inline void rf_free_list(RfNameList *l) {
+    kly_vec_foreach(char *, n, l) kly_free(*n);
+    kly_vec_free(l);
+}
+
+static inline char *rf_read_rel(const char *dir, const char *rel, size_t *size) {
+    KlyStrBuf p = { 0 };
+    kly_path_join(&p, dir, rel);
+    char *d = kly_fs_read(kly_sb_cstr(&p), size);
+    kly_sb_free(&p);
+    return d;
+}
+
+static inline void rf_copy_example(const char *dst) {
+    char src[512];
+    rf_example_dir(src, sizeof src);
+    RfNameList files = { 0 };
+    rf_list_files(src, "", &files);
+    KLY_CHECK(files.len > 0);
+    kly_vec_foreach(char *, f, &files) {
+        size_t n;
+        char *d = rf_read_rel(src, *f, &n);
+        KLY_CHECK(d);
+        rf_write_n(dst, *f, d, n);
+        kly_free(d);
+    }
+    rf_free_list(&files);
+}
+
 
 #endif

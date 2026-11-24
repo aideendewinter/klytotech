@@ -766,6 +766,11 @@ KLY_TEST(physics_character_falls_lands_and_walks) {
 
     kly_physics_character_set_position(ch, kly_v3(10, 0.8f, 10));
     KLY_EXPECT(vec_bits_eq(kly_physics_character_position(ch), kly_v3(10, 0.8f, 10)));
+    /* A restored upward velocity carries into the next steps like a jump. */
+    kly_physics_character_set_velocity(ch, kly_v3(0, 4, 0));
+    KLY_EXPECT(vec_bits_eq(kly_physics_character_velocity(ch), kly_v3(0, 4, 0)));
+    for (int i = 0; i < 10; ++i) kly_physics_world_step(w);
+    KLY_EXPECT(kly_physics_character_position(ch).y > 1.2f);
     kly_physics_character_destroy(ch);
     kly_physics_world_destroy(w);
     kly_physics_destroy(p);

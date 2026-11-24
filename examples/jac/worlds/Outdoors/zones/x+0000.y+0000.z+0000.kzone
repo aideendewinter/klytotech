@@ -1,4 +1,20 @@
 zone "x+0000.y+0000.z+0000" world="Outdoors"
+entity 5350631499571921665 {
+    KlyName name="portal_to_hall"
+    KlyTransform { pos 32.0 0.0 40.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyPortal mesh=8751538168900059013 face=0
+    KlyStaticMesh asset=8751538168900059013 mesh=0
+    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
+    KlyCollider type=5 asset=8751538168900059013
+}
+entity 5350631499571921666 {
+    KlyName name="death_by_the_pond"
+    KlyTransform { pos 32.0 0.0 52.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    JacDeathZone respawn_zone=11302940439461674434 effect=5784384168098028541 duration=1.5 {
+        half_extents 3.0 2.0 3.0
+        respawn_pos 17.0 0.2 17.0
+    }
+}
 section "foliage" {
     foliage version=1 {
         type "tuft" {
@@ -38,12 +54,14 @@ section "foliage" {
             i 6164 86 4396 683 100
             i 133 141 5171 2868 101
             i 1152 18 5167 426 87
-            i 3524 2 5350 2003 105
+            i 2568 0 5455 826 80
             i 4870 18 5220 2108 108
             i 5040 28 5315 1808 109
             i 6326 207 5621 725 126
             i 783 136 6315 1181 111
-            i 4159 83 6320 2254 90
+            i 2561 0 6045 1830 123
+            i 3293 0 6328 2437 126
+            i 4159 63 6320 2254 90
             i 6239 214 5861 2544 118
         }
         type "flower" {
@@ -63,7 +81,7 @@ section "foliage" {
         }
         type "bush" {
             i 1706 0 4180 1390 98
-            i 3734 2 5162 1817 82
+            i 3734 0 5162 1817 82
             i 5910 89 5068 2699 80
             i 5869 101 5326 2077 105
         }
