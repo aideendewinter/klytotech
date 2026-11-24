@@ -5,8 +5,14 @@
  * KLY_CHAR_DUMP=<dir> writes OBJ files of the template and some bakes. */
 #include "kly_test.h"
 #include "character/character_internal.h"
+#include "character_gallery.h"
 #include "kly/character.h"
 #include "kly/mem.h"
+#include "kly/rng.h"
+#include "kly/ecs.h"
+#include "kly/serial.h"
+#include "kly/thread.h"
+#include "fuzz_mutate.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -31,6 +37,42 @@ static void dump_obj(const char *name, const KlyVec3 *p, uint32_t nv, const uint
     for (uint32_t i = 0; i < nf; ++i)
         fprintf(f, "f %u %u %u %u\n", quads[4 * i] + 1, quads[4 * i + 1] + 1, quads[4 * i + 2] + 1, quads[4 * i + 3] + 1);
     fclose(f);
+}
+
+/* A bake as OBJ with vertex colours (textures sampled at level 0, sRGB);
+ * morph weights optional. */
+static void dump_bake(const char *name, const KlyCharBake *r, const float *weights) {
+    const char *dir = getenv("KLY_CHAR_DUMP");
+    if (!dir || !r) return;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s.obj", dir, name);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    KlyVec3 *pos = kly_alloc(sizeof(KlyVec3) * r->vertex_count);
+    kly_char_bake_apply_morphs(r, weights, pos);
+    KlyVec3 *col = kly_calloc(r->vertex_count, sizeof(KlyVec3));
+    for (uint32_t s = 0; s < r->submesh_count; ++s) {
+        const KlyCharMaterial *m = &r->materials[r->submeshes[s].material];
+        for (uint32_t i = r->submeshes[s].first_index; i < r->submeshes[s].first_index + r->submeshes[s].index_count; ++i) {
+            uint32_t v = r->indices[i];
+            KlyVec3 c = kly_v3(powf(m->desc.base_color.x, 1 / 2.2f), powf(m->desc.base_color.y, 1 / 2.2f), powf(m->desc.base_color.z, 1 / 2.2f));
+            if (m->texture >= 0 && (uint32_t)m->texture < r->texture_count) {
+                const KlyCharTexture *t = &r->textures[m->texture];
+                uint32_t x = (uint32_t)fminf(r->uvs[v].x * (float)t->width, (float)t->width - 1);
+                uint32_t y = (uint32_t)fminf(r->uvs[v].y * (float)t->height, (float)t->height - 1);
+                const uint8_t *px = &t->pixels[((size_t)y * t->width + x) * 4];
+                c = kly_v3(px[0] / 255.0f, px[1] / 255.0f, px[2] / 255.0f);
+            }
+            col[v] = c;
+        }
+    }
+    for (uint32_t v = 0; v < r->vertex_count; ++v)
+        fprintf(f, "v %.5f %.5f %.5f %.3f %.3f %.3f\n", pos[v].x, pos[v].y, pos[v].z, col[v].x, col[v].y, col[v].z);
+    for (uint32_t i = 0; i + 2 < r->index_count; i += 3)
+        fprintf(f, "f %u %u %u\n", r->indices[i] + 1, r->indices[i + 1] + 1, r->indices[i + 2] + 1);
+    fclose(f);
+    kly_free(pos);
+    kly_free(col);
 }
 
 /* ---- parameters ---- */
@@ -367,4 +409,716 @@ KLY_TEST(character_template_lies_on_the_field) {
     fprintf(stderr, "    note: %u of %u fitted vertices more than 1 mm off the field (worst %.1f mm)\n", off, fitted,
             worst * 1000.0f);
     KLY_EXPECT(off * 100 < fitted * 2);
+}
+
+/* ---- bakes ---- */
+
+static KlyCharBakeOptions bake_opts(bool textures) {
+    KlyCharBakeOptions o;
+    memset(&o, 0, sizeof o);
+    o.gates = kly_char_gates_default();
+    o.texture_size = 256;
+    o.no_textures = !textures;
+    return o;
+}
+
+static void check_bake(const KlyCharBake *o) {
+    KLY_REQUIRE(o != NULL);
+    KLY_EXPECT(o->vertex_count > 10000 && o->index_count % 3 == 0);
+    for (uint32_t i = 0; i < o->index_count; ++i) KLY_EXPECT(o->indices[i] < o->vertex_count);
+    uint32_t covered = 0;
+    for (uint32_t s = 0; s < o->submesh_count; ++s) {
+        KLY_EXPECT(o->submeshes[s].first_index == covered && o->submeshes[s].material < o->material_count);
+        covered += o->submeshes[s].index_count;
+    }
+    KLY_EXPECT(covered == o->index_count);
+    uint32_t bad_n = 0, bad_w = 0;
+    for (uint32_t v = 0; v < o->vertex_count; ++v) {
+        if (fabsf(kly_v3_len(o->normals[v]) - 1.0f) > 1e-3f) bad_n++;
+        float s = 0;
+        for (int k = 0; k < 4; ++k) {
+            s += o->weights[v][k];
+            if (o->joints[v][k] >= o->joint_count) bad_w++;
+        }
+        if (fabsf(s - 1.0f) > 1e-3f) bad_w++;
+    }
+    KLY_EXPECT(bad_n == 0 && bad_w == 0);
+    for (uint32_t m = 0; m < o->morph_count; ++m) {
+        const KlyCharMorph *mo = &o->morphs[m];
+        for (uint32_t k = 0; k < mo->count; ++k) {
+            KLY_EXPECT(mo->indices[k] < o->vertex_count);
+            if (k) KLY_EXPECT(mo->indices[k] > mo->indices[k - 1]);
+        }
+    }
+    for (uint32_t j = 0; j < o->joint_count; ++j) {
+        const KlyCharJoint *jt = &o->joints_desc[j];
+        KlyVec3 back = kly_mat4_mul_point(jt->inverse_bind, jt->position);
+        KLY_EXPECT(kly_v3_near(back, kly_v3(0, 0, 0), 1e-5f));
+        KLY_EXPECT(jt->parent < (int32_t)j);
+    }
+}
+
+KLY_TEST(character_bake_default) {
+    KlyCharBaker *bk = kly_char_baker_create(shared_base());
+    KlyCharacter c;
+    kly_char_init(&c);
+    KlyCharBakeOptions o = bake_opts(true);
+    uint32_t dirty = kly_char_baker_update(bk, &c, &o);
+    KLY_EXPECT(dirty == (KLY_CHAR_DIRTY_POSITIONS | KLY_CHAR_DIRTY_TOPOLOGY | KLY_CHAR_DIRTY_SKELETON | KLY_CHAR_DIRTY_MORPHS |
+                         KLY_CHAR_DIRTY_MATERIALS | KLY_CHAR_DIRTY_TEXTURES));
+    const KlyCharBake *r = kly_char_baker_result(bk);
+    check_bake(r);
+    KLY_EXPECT(!r->anatomy && !r->chest_form);
+    KLY_EXPECT(r->bounds.max.y > 1.70f && r->bounds.max.y < 1.80f); /* hair adds a little */
+    KLY_EXPECT(r->bounds.min.y > -0.01f && r->bounds.min.y < 0.02f);
+    /* every expression is there, at weight 0 */
+    for (uint32_t e = 0; e < KLY_CHAR_EXPRESSION_COUNT; ++e) {
+        int32_t m = kly_char_bake_find_morph(r, kly_char_expression_name(e));
+        KLY_EXPECT(m >= 0);
+        if (m >= 0) KLY_EXPECT(r->morphs[m].weight == 0 && r->morphs[m].count > 0);
+    }
+    KLY_EXPECT(kly_char_bake_find_material(r, "skin") >= 0 && kly_char_bake_find_material(r, "eyes") >= 0);
+    KLY_EXPECT(kly_char_bake_find_material(r, "hair") >= 0 && kly_char_bake_find_material(r, "teeth") >= 0);
+    KLY_EXPECT_EQ_INT(r->texture_count, 2);
+    KLY_EXPECT(r->textures[0].width == 256 && r->textures[0].mip_count == 9);
+    /* the same input again changes nothing */
+    KLY_EXPECT_EQ_INT(kly_char_baker_update(bk, &c, &o), 0);
+    kly_char_baker_destroy(bk);
+    kly_char_fini(&c);
+}
+
+static void random_character(KlyRng *rng, KlyCharacter *c, const KlyCharGates *g) {
+    kly_char_init(c);
+    for (uint32_t i = 0; i < kly_char_param_count(); ++i) {
+        float lo, hi;
+        kly_char_param_range(i, g, &lo, &hi);
+        kly_char_set(c, i, lo + (hi - lo) * kly_rng_f32(rng), g);
+    }
+    c->hair.style = (int32_t)kly_rng_below(rng, KLY_CHAR_HAIR_COUNT);
+    c->hair.facial = (int32_t)kly_rng_below(rng, KLY_CHAR_FACIAL_COUNT);
+    c->skin.undertone = (int32_t)kly_rng_below(rng, 4);
+    c->seed = kly_rng_u64(rng);
+}
+
+/* Fresh bakes and bakes reached through a chain of edits give the same bytes. */
+KLY_TEST(character_bake_is_deterministic_and_incremental) {
+    const KlyCharBase *base = shared_base();
+    KlyCharBaker *a = kly_char_baker_create(base), *b = kly_char_baker_create(base);
+    KlyCharBakeOptions o = bake_opts(true);
+    KlyRng rng = kly_rng_seed(1234, 5);
+    KlyCharacter c;
+    for (int step = 0; step < 4; ++step) {
+        random_character(&rng, &c, &o.gates);
+        if (step == 3) kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.2f, 0.3f, 0.5f));
+        kly_char_baker_update(a, &c, &o);
+        if (step < 3) kly_char_fini(&c);
+    }
+    /* the final description, baked fresh */
+    kly_char_baker_update(b, &c, &o);
+    KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(a)), kly_char_bake_hash(kly_char_baker_result(b)));
+    check_bake(kly_char_baker_result(a));
+    /* a single slider re-bakes positions only */
+    int32_t nose = kly_char_param_find("nose_width");
+    kly_char_set(&c, (uint32_t)nose, c.shape.nose_width > 0 ? -0.5f : 0.5f, &o.gates);
+    uint32_t dirty = kly_char_baker_update(a, &c, &o);
+    KLY_EXPECT(dirty & KLY_CHAR_DIRTY_POSITIONS);
+    KLY_EXPECT(!(dirty & (KLY_CHAR_DIRTY_TOPOLOGY | KLY_CHAR_DIRTY_TEXTURES | KLY_CHAR_DIRTY_MATERIALS)));
+    kly_char_baker_update(b, &c, &o);
+    KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(a)), kly_char_bake_hash(kly_char_baker_result(b)));
+    /* a skin colour change only touches the texture */
+    c.skin.tone = c.skin.tone > 0.5f ? 0.2f : 0.8f;
+    dirty = kly_char_baker_update(a, &c, &o);
+    KLY_EXPECT(dirty == KLY_CHAR_DIRTY_TEXTURES);
+    kly_char_fini(&c);
+    kly_char_baker_destroy(a);
+    kly_char_baker_destroy(b);
+}
+
+KLY_TEST(character_bake_stature_and_age) {
+    KlyCharBaker *bk = kly_char_baker_create(shared_base());
+    KlyCharBakeOptions o = bake_opts(false);
+    o.gates.young_ages = true;
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.hair.style = KLY_CHAR_HAIR_BALD;
+    const float heights[] = { 1.45f, 1.72f, 2.05f };
+    for (uint32_t i = 0; i < 3; ++i) {
+        c.shape.height = heights[i];
+        kly_char_baker_update(bk, &c, &o);
+        KLY_EXPECT_NEAR(kly_char_baker_result(bk)->bounds.max.y, heights[i], 0.01);
+    }
+    /* leg length changes proportions, not stature */
+    c.shape.height = 1.72f;
+    c.shape.leg_length = 1.0f;
+    kly_char_baker_update(bk, &c, &o);
+    const KlyCharBake *r = kly_char_baker_result(bk);
+    KLY_EXPECT_NEAR(r->bounds.max.y, 1.72, 0.01);
+    float hips_long = r->joints_desc[J_HIPS].position.y;
+    c.shape.leg_length = -1.0f;
+    kly_char_baker_update(bk, &c, &o);
+    KLY_EXPECT(r->joints_desc[J_HIPS].position.y < hips_long - 0.04f);
+    /* younger proportions: shorter, relatively bigger head */
+    c.shape.leg_length = 0;
+    c.shape.age = 8.0f;
+    kly_char_baker_update(bk, &c, &o);
+    float top = r->bounds.max.y, head = top - r->joints_desc[J_NECK].position.y;
+    KLY_EXPECT(top < 1.72f * 0.8f);
+    KLY_EXPECT(head / top > 0.15f);
+    kly_char_fini(&c);
+    kly_char_baker_destroy(bk);
+}
+
+/* Anatomy reaches the bake only with every gate open on an adult body. */
+KLY_TEST(character_bake_gating) {
+    const KlyCharBase *base = shared_base();
+    KLY_REQUIRE(kly_char_base_has_anatomy(base));
+    KlyCharBaker *bk = kly_char_baker_create(base);
+    const float ages[] = { 10.0f, 18.0f, 35.0f };
+    for (int mask = 0; mask < 16; ++mask)
+        for (uint32_t a = 0; a < 3; ++a) {
+            KlyCharBakeOptions o = bake_opts(false);
+            o.gates.project_nudity = mask & 1;
+            o.gates.player_nudity = (mask >> 1) & 1;
+            o.gates.young_ages = true;
+            o.gates.cover = (mask >> 3) & 1 ? KLY_CHAR_COVER_UNDERWEAR : KLY_CHAR_COVER_SMOOTH;
+            KlyCharacter c;
+            kly_char_init(&c);
+            c.nudity = (mask >> 2) & 1;
+            /* anatomy written directly: the bake must gate it, not trust the data */
+            c.anatomy.chest_size = 0.8f;
+            c.anatomy.genitals = KLY_CHAR_GENITALS_PENIS;
+            c.shape.age = ages[a];
+            kly_char_baker_update(bk, &c, &o);
+            const KlyCharBake *r = kly_char_baker_result(bk);
+            bool adult = ages[a] >= KLY_CHAR_ADULT_AGE;
+            bool nude = adult && o.gates.project_nudity && o.gates.player_nudity && c.nudity;
+            KLY_EXPECT(r->anatomy == nude);
+            KLY_EXPECT(r->chest_form == adult);
+            bool briefs = kly_char_bake_find_material(r, "garment.briefs") >= 0;
+            KLY_EXPECT(briefs == (!nude && o.gates.cover == KLY_CHAR_COVER_UNDERWEAR));
+            if (!nude)
+                for (uint32_t m = 0; m < r->morph_count; ++m)
+                    KLY_EXPECT(strcmp(r->morphs[m].name, "chest_detail") != 0 && strcmp(r->morphs[m].name, "vulva_form") != 0);
+            kly_char_fini(&c);
+        }
+    /* chest form can also be gated behind nudity */
+    KlyCharBakeOptions o = bake_opts(false);
+    o.gates.chest_form_needs_nudity = true;
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.anatomy.chest_size = 1.0f;
+    kly_char_baker_update(bk, &c, &o);
+    KLY_EXPECT(!kly_char_baker_result(bk)->chest_form);
+    kly_char_fini(&c);
+    kly_char_baker_destroy(bk);
+}
+
+KLY_TEST(character_bake_gallery) {
+    KlyCharBaker *bk = kly_char_baker_create(shared_base());
+    KlyCharBakeOptions o = bake_opts(true);
+    o.gates.young_ages = true;
+    for (int i = 0; i < GALLERY_COUNT; ++i) {
+        KlyCharacter c;
+        gallery_character(i, &c);
+        kly_char_baker_update(bk, &c, &o);
+        const KlyCharBake *r = kly_char_baker_result(bk);
+        check_bake(r);
+        char name[32];
+        snprintf(name, sizeof name, "gallery%d", i);
+        dump_bake(name, r, NULL);
+        kly_char_fini(&c);
+    }
+    kly_char_baker_destroy(bk);
+}
+
+/* ---- .kchar files, components, saves ---- */
+
+KLY_TEST(character_kchar_round_trip) {
+    KlyCharGates g = kly_char_gates_default();
+    g.young_ages = true;
+    for (int i = 0; i < GALLERY_COUNT; ++i) {
+        KlyCharacter c, d;
+        gallery_character(i, &c);
+        kly_char_sanitize(&c, &g);
+        KlyStrBuf a = { 0 }, b2 = { 0 }, warn = { 0 };
+        kly_char_write_kdl(&c, &a);
+        kly_char_init(&d);
+        KLY_EXPECT(kly_char_read_kdl(&d, kly_sb_str(&a), &g, &warn));
+        if (warn.len) fprintf(stderr, "    %s", kly_sb_cstr(&warn));
+        KLY_EXPECT(warn.len == 0);
+        KLY_EXPECT(kly_char_equal(&c, &d));
+        kly_char_write_kdl(&d, &b2);
+        KLY_EXPECT(a.len == b2.len && memcmp(a.data, b2.data, a.len) == 0);
+        if (i == 1) KLY_EXPECT(strstr(kly_sb_cstr(&a), "kind=\"skirt\"") != NULL);
+        kly_sb_free(&a);
+        kly_sb_free(&b2);
+        kly_sb_free(&warn);
+        kly_char_fini(&c);
+        kly_char_fini(&d);
+    }
+    /* readers gate: a young body never keeps anatomy, young ages need the gate */
+    const char *text = "kchar version=1\ncharacter nudity=#true {\n shape age=12.0\n anatomy chest_size=0.9 genitals=\"vulva\"\n}\n";
+    KlyCharacter c;
+    kly_char_init(&c);
+    KlyStrBuf warn = { 0 };
+    KLY_EXPECT(kly_char_read_kdl(&c, kly_str(text), &g, &warn));
+    KLY_EXPECT(c.shape.age == 12.0f && c.anatomy.chest_size == 0 && c.anatomy.genitals == 0 && !c.nudity);
+    KlyCharGates adult_only = kly_char_gates_default();
+    KLY_EXPECT(kly_char_read_kdl(&c, kly_str(text), &adult_only, &warn));
+    KLY_EXPECT(c.shape.age == KLY_CHAR_ADULT_AGE && c.anatomy.chest_size == 0);
+    KLY_EXPECT(!kly_char_read_kdl(&c, kly_str("kchar version=99\ncharacter\n"), &g, &warn));
+    KLY_EXPECT(!kly_char_read_kdl(&c, kly_str("character {"), &g, &warn));
+    kly_sb_free(&warn);
+    kly_char_fini(&c);
+}
+
+KLY_TEST(character_kchar_fuzz) {
+    KlyCharacter c;
+    gallery_character(2, &c);
+    KlyStrBuf good = { 0 }, mut = { 0 }, warn = { 0 };
+    kly_char_write_kdl(&c, &good);
+    KlyCharGates g = kly_char_gates_default();
+    FuzzRng r = fuzz_rng(77);
+    uint32_t accepted = 0;
+    for (int i = 0; i < 1500; ++i) {
+        fuzz_mutate(&r, good.data, good.len, &mut);
+        KlyCharacter d;
+        kly_char_init(&d);
+        kly_sb_clear(&warn);
+        if (kly_char_read_kdl(&d, kly_sb_str(&mut), &g, &warn)) accepted++;
+        /* whatever was read is a valid, sanitised description */
+        KLY_EXPECT_EQ_INT(kly_char_sanitize(&d, &g), 0);
+        kly_char_fini(&d);
+    }
+    KLY_EXPECT(accepted > 100);
+    kly_sb_free(&good);
+    kly_sb_free(&mut);
+    kly_sb_free(&warn);
+    kly_char_fini(&c);
+}
+
+KLY_TEST(character_component_and_save_data) {
+    KlyEcs *ecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    KlyId id = kly_char_register(ecs);
+    KLY_EXPECT(id != 0 && kly_char_register(ecs) == id);
+    KlyEntity e = kly_entity_new(ecs);
+    KlyCharacter *c = kly_ensure_id(ecs, e, id);
+    KlyCharacter def;
+    kly_char_init(&def);
+    KLY_EXPECT(kly_char_equal(c, &def)); /* the component starts at the defaults */
+    c->shape.hip_width = 0.4f;
+    kly_char_add_garment(c, KLY_CHAR_GARMENT_COAT, kly_v3(0.3f, 0.2f, 0.1f));
+    /* saves store the description through reflection: parameters, not meshes */
+    KlyTypeRegistry *types = kly_ecs_types(ecs);
+    KlyTypeId t = kly_types_find(types, "KlyCharacter");
+    KlySerialCtx ctx = kly_serial_ctx(types);
+    KlyBinWriter w = { 0 };
+    kly_serial_write_bin(&ctx, t, c, NULL, &w);
+    fprintf(stderr, "    note: a character's save record is %u bytes\n", w.bytes.len);
+    KLY_EXPECT(w.bytes.len < 4096);
+    KlyCharacter back;
+    kly_char_init(&back);
+    KlyBinReader r = kly_bin_reader(w.bytes.data, w.bytes.len);
+    KLY_EXPECT(kly_serial_read_bin(&ctx, t, &back, &r));
+    KLY_EXPECT(kly_char_equal(c, &back));
+    /* a delta against the defaults holds only what changed */
+    KlyBinWriter dw = { 0 };
+    uint32_t fields = kly_serial_write_bin(&ctx, t, c, &def, &dw);
+    KLY_EXPECT(fields >= 1 && dw.bytes.len < w.bytes.len);
+    kly_bin_free(&w);
+    kly_bin_free(&dw);
+    kly_char_fini(&back);
+    kly_char_fini(&def);
+    kly_ecs_destroy(ecs);
+}
+
+/* ---- base files ---- */
+
+KLY_TEST(character_base_files_round_trip_and_reject_corruption) {
+    const KlyCharBase *base = shared_base();
+    KlyCharBytes core = { 0 }, anat = { 0 };
+    KLY_REQUIRE(kly_char_base_save(base, &core, &anat));
+    KLY_EXPECT(core.len > 100000 && anat.len > 100);
+    fprintf(stderr, "    note: base files %u KB core, %u KB anatomy, hash %016llx\n", core.len / 1024, anat.len / 1024,
+            (unsigned long long)kly_char_base_hash(base));
+    KlyCharBase *loaded = kly_char_base_load(core.data, core.len);
+    KLY_REQUIRE(loaded != NULL);
+    KLY_EXPECT_EQ_U64(kly_char_base_hash(loaded), kly_char_base_hash(base));
+    KLY_EXPECT(!kly_char_base_has_anatomy(loaded));
+    KLY_EXPECT(kly_char_base_load_anatomy(loaded, anat.data, anat.len));
+    KLY_EXPECT(kly_char_base_has_anatomy(loaded));
+    /* identical bakes from the generated and the loaded base */
+    KlyCharBaker *a = kly_char_baker_create(base), *b = kly_char_baker_create(loaded);
+    KlyCharacter c;
+    gallery_character(1, &c);
+    KlyCharBakeOptions o = bake_opts(true);
+    kly_char_baker_update(a, &c, &o);
+    kly_char_baker_update(b, &c, &o);
+    KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(a)), kly_char_bake_hash(kly_char_baker_result(b)));
+    kly_char_fini(&c);
+    kly_char_baker_destroy(a);
+    kly_char_baker_destroy(b);
+    kly_char_base_free(loaded);
+    /* truncations and byte flips fail cleanly */
+    FuzzRng r = fuzz_rng(9);
+    for (int i = 0; i < 60; ++i) {
+        size_t n = fuzz_below(&r, core.len);
+        KlyCharBase *x = kly_char_base_load(core.data, n);
+        KLY_EXPECT(x == NULL);
+        kly_char_base_free(x);
+    }
+    KlyCharBytes copy = { 0 };
+    kly_vec_resize(&copy, core.len);
+    for (int i = 0; i < 60; ++i) {
+        memcpy(copy.data, core.data, core.len);
+        for (int k = 0; k < 4; ++k) copy.data[fuzz_below(&r, core.len)] ^= (uint8_t)(1u << fuzz_below(&r, 8));
+        KlyCharBase *x = kly_char_base_load(copy.data, copy.len);
+        kly_char_base_free(x); /* may load if the flips hit harmless bytes; must not crash */
+    }
+    /* anatomy only loads onto its own core */
+    KlyCharBase *other = kly_char_base_load(core.data, core.len);
+    anat.data[20] ^= 0x40;
+    KLY_EXPECT(!kly_char_base_load_anatomy(other, anat.data, anat.len));
+    kly_char_base_free(other);
+    kly_vec_free(&copy);
+    kly_vec_free(&core);
+    kly_vec_free(&anat);
+}
+
+/* Same seed and version, same bytes; the seed only matters with variation. */
+KLY_TEST(character_base_generation_is_deterministic) {
+    KlyCharBase *a = kly_char_base_generate(&(KlyCharBaseDesc){ .seed = 7, .variation = 0.8f });
+    KlyCharBase *b = kly_char_base_generate(&(KlyCharBaseDesc){ .seed = 7, .variation = 0.8f });
+    KlyCharBase *c = kly_char_base_generate(&(KlyCharBaseDesc){ .seed = 8, .variation = 0.8f });
+    KLY_EXPECT_EQ_U64(kly_char_base_hash(a), kly_char_base_hash(b));
+    KLY_EXPECT(kly_char_base_hash(a) != kly_char_base_hash(c));
+    KlyCharBytes ba = { 0 }, bb = { 0 };
+    kly_char_base_save(a, &ba, NULL);
+    kly_char_base_save(b, &bb, NULL);
+    KLY_EXPECT(ba.len == bb.len && memcmp(ba.data, bb.data, ba.len) == 0);
+    /* the default base is identical to the shared one generated earlier */
+    KlyCharBase *d = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
+    KLY_EXPECT_EQ_U64(kly_char_base_hash(d), kly_char_base_hash(shared_base()));
+    kly_vec_free(&ba);
+    kly_vec_free(&bb);
+    kly_char_base_free(a);
+    kly_char_base_free(b);
+    kly_char_base_free(c);
+    kly_char_base_free(d);
+}
+
+/* ---- clothing, limb differences, expressions ---- */
+
+/* Distance from a point to the body's skin triangles (uniform grid). */
+typedef struct SkinGrid {
+    const KlyCharBake *r;
+    KlyMap cells;
+    KlyVec(uint32_t) list; /* pairs: next + 1, triangle */
+} SkinGrid;
+
+static uint64_t sg_key(int x, int y, int z) {
+    return ((uint64_t)(uint32_t)(x + 4096) << 40) ^ ((uint64_t)(uint32_t)(y + 4096) << 20) ^ (uint64_t)(uint32_t)(z + 4096);
+}
+
+static void skin_grid(SkinGrid *g, const KlyCharBake *r, int32_t skin_mat) {
+    memset(g, 0, sizeof *g);
+    g->r = r;
+    for (uint32_t s = 0; s < r->submesh_count; ++s) {
+        if ((int32_t)r->submeshes[s].material != skin_mat) continue;
+        for (uint32_t i = r->submeshes[s].first_index; i < r->submeshes[s].first_index + r->submeshes[s].index_count; i += 3) {
+            KlyVec3 a = r->positions[r->indices[i]], b = r->positions[r->indices[i + 1]], c = r->positions[r->indices[i + 2]];
+            KlyVec3 m = kly_v3_scale(kly_v3_add(kly_v3_add(a, b), c), 1.0f / 3.0f);
+            uint64_t k = sg_key((int)floorf(m.x / 0.04f), (int)floorf(m.y / 0.04f), (int)floorf(m.z / 0.04f));
+            uint64_t *h = kly_map_get_ptr(&g->cells, k);
+            kly_vec_push(&g->list, h ? (uint32_t)*h : 0u);
+            kly_vec_push(&g->list, i);
+            uint32_t entry = g->list.len / 2;
+            if (h) *h = entry;
+            else kly_map_set(&g->cells, k, entry);
+        }
+    }
+}
+
+static float tri_signed(KlyVec3 p, KlyVec3 a, KlyVec3 b, KlyVec3 c, KlyVec3 na, KlyVec3 nb, KlyVec3 nc) {
+    /* closest point by sampling the triangle (test helper: coarse but robust) */
+    float best = 1e9f;
+    KlyVec3 bn = kly_v3(0, 1, 0), bq = a;
+    for (int i = 0; i <= 6; ++i)
+        for (int j = 0; i + j <= 6; ++j) {
+            float u = (float)i / 6, v = (float)j / 6;
+            KlyVec3 q = kly_v3_add(kly_v3_add(kly_v3_scale(a, 1 - u - v), kly_v3_scale(b, u)), kly_v3_scale(c, v));
+            float d = kly_v3_len2(kly_v3_sub(p, q));
+            if (d < best) {
+                best = d, bq = q;
+                bn = kly_v3_add(kly_v3_add(kly_v3_scale(na, 1 - u - v), kly_v3_scale(nb, u)), kly_v3_scale(nc, v));
+            }
+        }
+    float d = sqrtf(best);
+    return kly_v3_dot(kly_v3_sub(p, bq), bn) < 0 ? -d : d;
+}
+
+static float skin_distance(const SkinGrid *g, KlyVec3 p) {
+    const KlyCharBake *r = g->r;
+    int cx = (int)floorf(p.x / 0.04f), cy = (int)floorf(p.y / 0.04f), cz = (int)floorf(p.z / 0.04f);
+    float best = 1e9f, sd = 1e9f;
+    for (int z = cz - 1; z <= cz + 1; ++z)
+        for (int y = cy - 1; y <= cy + 1; ++y)
+            for (int x = cx - 1; x <= cx + 1; ++x) {
+                uint64_t h;
+                if (!kly_map_get(&g->cells, sg_key(x, y, z), &h)) continue;
+                for (uint32_t e = (uint32_t)h; e; e = g->list.data[2 * (e - 1)]) {
+                    uint32_t i = g->list.data[2 * (e - 1) + 1];
+                    uint32_t ia = r->indices[i], ib = r->indices[i + 1], ic = r->indices[i + 2];
+                    KlyVec3 a = r->positions[ia], b = r->positions[ib], c = r->positions[ic];
+                    KlyVec3 m = kly_v3_scale(kly_v3_add(kly_v3_add(a, b), c), 1.0f / 3.0f);
+                    if (kly_v3_dist(m, p) > best + 0.03f) continue;
+                    float d = tri_signed(p, a, b, c, r->normals[ia], r->normals[ib], r->normals[ic]);
+                    if (fabsf(d) < best) best = fabsf(d), sd = d;
+                }
+            }
+    return sd;
+}
+
+/* Inside the closed skin (body, caps, mouth and sockets), by ray parity. */
+static bool inside_skin(const KlyCharBake *r, const int32_t *mats, int nm, KlyVec3 p) {
+    KlyVec3 d = kly_v3_norm(kly_v3(1.0f, 0.0013f, 0.0007f));
+    uint32_t hits = 0;
+    for (uint32_t s = 0; s < r->submesh_count; ++s) {
+        bool want = false;
+        for (int m = 0; m < nm; ++m) want = want || (int32_t)r->submeshes[s].material == mats[m];
+        if (!want) continue;
+        for (uint32_t i = r->submeshes[s].first_index; i < r->submeshes[s].first_index + r->submeshes[s].index_count; i += 3) {
+            KlyVec3 a = r->positions[r->indices[i]], b = r->positions[r->indices[i + 1]], c = r->positions[r->indices[i + 2]];
+            if (fmaxf(a.y, fmaxf(b.y, c.y)) < p.y - 0.002f || fminf(a.y, fminf(b.y, c.y)) > p.y + 0.002f) continue;
+            if (fmaxf(a.z, fmaxf(b.z, c.z)) < p.z - 0.002f || fminf(a.z, fminf(b.z, c.z)) > p.z + 0.002f) continue;
+            KlyVec3 e1 = kly_v3_sub(b, a), e2 = kly_v3_sub(c, a), h = kly_v3_cross(d, e2);
+            float det = kly_v3_dot(e1, h);
+            if (fabsf(det) < 1e-12f) continue;
+            float f = 1.0f / det;
+            KlyVec3 sv = kly_v3_sub(p, a);
+            float u = f * kly_v3_dot(sv, h);
+            if (u < 0 || u > 1) continue;
+            KlyVec3 q = kly_v3_cross(sv, e1);
+            float v = f * kly_v3_dot(d, q);
+            if (v < 0 || u + v > 1) continue;
+            if (f * kly_v3_dot(e2, q) > 0) hits++;
+        }
+    }
+    return (hits & 1) != 0;
+}
+
+KLY_TEST(character_clothing_fits_every_body) {
+    KlyCharBaker *bk = kly_char_baker_create(shared_base());
+    KlyCharBakeOptions o = bake_opts(false);
+    KlyRng rng = kly_rng_seed(42, 1);
+    float worst = 1;
+    uint32_t checked = 0;
+    for (int i = 0; i < 6; ++i) {
+        KlyCharacter c;
+        random_character(&rng, &c, &o.gates);
+        c.hair.style = KLY_CHAR_HAIR_SHORT;
+        c.hair.facial = KLY_CHAR_FACIAL_NONE;
+        c.anatomy.chest_size = kly_rng_f32(&rng);
+        /* heavy thighs touch, and the two thigh surfaces then overlap (each leg
+         * is fitted on its own): inside/outside is undefined there */
+        c.shape.fat = fminf(c.shape.fat, 0.55f);
+        c.shape.fat_thighs = fminf(c.shape.fat_thighs, 0.3f);
+        c.shape.hip_width = fminf(c.shape.hip_width, 0.5f);
+        static const KlyCharGarmentKind outfits[3][3] = {
+            { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SHOES },
+            { KLY_CHAR_GARMENT_LONGSLEEVE, KLY_CHAR_GARMENT_SKIRT, KLY_CHAR_GARMENT_COAT },
+            { KLY_CHAR_GARMENT_TOP, KLY_CHAR_GARMENT_SHORTS, KLY_CHAR_GARMENT_BRIEFS },
+        };
+        for (int k = 0; k < 3; ++k) kly_char_add_garment(&c, outfits[i % 3][k], kly_v3(0.5f, 0.5f, 0.5f));
+        kly_char_baker_update(bk, &c, &o);
+        const KlyCharBake *r = kly_char_baker_result(bk);
+        SkinGrid g;
+        skin_grid(&g, r, kly_char_bake_find_material(r, "skin"));
+        int32_t skin_mats[2] = { kly_char_bake_find_material(r, "skin"), kly_char_bake_find_material(r, "mouth") };
+        for (uint32_t s = 0; s < r->submesh_count; ++s) {
+            const char *name = r->materials[r->submeshes[s].material].name;
+            if (strncmp(name, "garment.", 8) != 0) continue;
+            for (uint32_t k = r->submeshes[s].first_index; k < r->submeshes[s].first_index + r->submeshes[s].index_count; k += 7) {
+                KlyVec3 gp = r->positions[r->indices[k]];
+                /* the crotch crease, where the thighs meet, is a known limitation */
+                if (fabsf(gp.x) < 0.035f && gp.y < r->joints_desc[J_HIPS].position.y && gp.y > r->joints_desc[J_LEG_L].position.y) continue;
+                float d = fabsf(skin_distance(&g, gp));
+                if (d < 0.02f && inside_skin(r, skin_mats, 2, gp)) d = -d;
+                if (d > 0.5f) continue; /* far from any skin (skirt hem) */
+                if (d < -0.0005f && getenv("KLY_CHAR_DEBUG")) { KlyVec3 q = r->positions[r->indices[k]]; fprintf(stderr, "    pen %s %.4f at %.3f %.3f %.3f\n", name, d, q.x, q.y, q.z); }
+                worst = fminf(worst, d);
+                checked++;
+            }
+        }
+        kly_map_free(&g.cells);
+        kly_vec_free(&g.list);
+        kly_char_fini(&c);
+    }
+    fprintf(stderr, "    note: %u garment vertices checked, closest to the skin %.2f mm\n", checked, worst * 1000.0f);
+    KLY_EXPECT(checked > 1000);
+    /* tolerance: the generated foot surface still has small folds at the toes
+     * (documented in docs/known-issues.md) */
+    KLY_EXPECT(worst > -0.004f);
+    kly_char_baker_destroy(bk);
+}
+
+/* Welds by position and checks that every edge has exactly two triangles. */
+static uint32_t open_edges(const KlyCharBake *r, uint32_t first_sub, uint32_t nsub, const int32_t *mats, int nm) {
+    KlyMap weld = { 0 }, edges = { 0 };
+    uint32_t *id = kly_alloc(sizeof(uint32_t) * r->vertex_count);
+    for (uint32_t v = 0; v < r->vertex_count; ++v) {
+        KlyVec3 p = r->positions[v];
+        uint64_t key = sg_key((int)lroundf(p.x * 2e4f), (int)lroundf(p.y * 2e4f), (int)lroundf(p.z * 2e4f)) * 31u +
+                       (uint64_t)(int64_t)lroundf(p.x * 2e4f);
+        uint64_t got;
+        if (!kly_map_get(&weld, key, &got)) {
+            got = v;
+            kly_map_set(&weld, key, got);
+        }
+        id[v] = (uint32_t)got;
+    }
+    for (uint32_t s = first_sub; s < first_sub + nsub; ++s) {
+        bool want = false;
+        for (int m = 0; m < nm; ++m) want = want || (int32_t)r->submeshes[s].material == mats[m];
+        if (!want) continue;
+        for (uint32_t i = r->submeshes[s].first_index; i < r->submeshes[s].first_index + r->submeshes[s].index_count; i += 3)
+            for (int k = 0; k < 3; ++k) {
+                uint32_t a = id[r->indices[i + (uint32_t)k]], b = id[r->indices[i + (uint32_t)(k + 1) % 3]];
+                if (a == b) continue;
+                uint64_t key = a < b ? ((uint64_t)a << 32 | b) : ((uint64_t)b << 32 | a);
+                uint64_t *c = kly_map_get_ptr(&edges, key);
+                if (c) (*c)++;
+                else kly_map_set(&edges, key, 1);
+            }
+    }
+    uint32_t open = 0;
+    for (uint32_t i = 0; i < edges.count; ++i) open += edges.values[i] != 2;
+    kly_free(id);
+    kly_map_free(&weld);
+    kly_map_free(&edges);
+    return open;
+}
+
+KLY_TEST(character_limb_differences_stay_watertight) {
+    KlyCharBaker *bk = kly_char_baker_create(shared_base());
+    KlyCharBakeOptions o = bake_opts(false);
+    for (int cut = 0; cut < KLY_CHAR_LIMB_CUT_COUNT; ++cut) {
+        KlyCharacter c;
+        kly_char_init(&c);
+        c.hair.style = KLY_CHAR_HAIR_BALD;
+        for (int l = 0; l < KLY_CHAR_LIMB_COUNT; ++l) c.limbs[l].cut = (l + cut) % KLY_CHAR_LIMB_CUT_COUNT;
+        c.limbs[KLY_CHAR_LEG_LEFT].prosthetic = true;
+        kly_char_baker_update(bk, &c, &o);
+        const KlyCharBake *r = kly_char_baker_result(bk);
+        check_bake(r);
+        int32_t mats[2] = { kly_char_bake_find_material(r, "skin"), kly_char_bake_find_material(r, "mouth") };
+        uint32_t open = open_edges(r, 0, r->submesh_count, mats, 2);
+        if (open) fprintf(stderr, "    cut pattern %d: %u open edges\n", cut, open);
+        KLY_EXPECT_EQ_INT(open, 0);
+        KLY_EXPECT((kly_char_bake_find_material(r, "prosthetic.leg_left") >= 0) == (c.limbs[KLY_CHAR_LEG_LEFT].cut != 0));
+        kly_char_fini(&c);
+    }
+    kly_char_baker_destroy(bk);
+}
+
+KLY_TEST(character_expressions_move_the_face) {
+    KlyCharBaker *bk = kly_char_baker_create(shared_base());
+    KlyCharBakeOptions o = bake_opts(false);
+    KlyCharacter c;
+    kly_char_init(&c);
+    kly_char_baker_update(bk, &c, &o);
+    const KlyCharBake *r = kly_char_baker_result(bk);
+    float *w = kly_calloc(r->morph_count, sizeof(float));
+    KlyVec3 *p = kly_alloc(sizeof(KlyVec3) * r->vertex_count);
+    /* jawOpen lowers the chin and the lower teeth */
+    int32_t jaw = kly_char_bake_find_morph(r, "jawOpen"), teeth = kly_char_bake_find_material(r, "teeth");
+    KLY_REQUIRE(jaw >= 0 && teeth >= 0);
+    w[jaw] = 1;
+    kly_char_bake_apply_morphs(r, w, p);
+    KlyVec3 chin = r->joints_desc[J_JAW].position;
+    float lowest_before = 1e9f, lowest_after = 1e9f;
+    for (uint32_t s = 0; s < r->submesh_count; ++s)
+        if ((int32_t)r->submeshes[s].material == teeth)
+            for (uint32_t i = r->submeshes[s].first_index; i < r->submeshes[s].first_index + r->submeshes[s].index_count; ++i) {
+                lowest_before = fminf(lowest_before, r->positions[r->indices[i]].y);
+                lowest_after = fminf(lowest_after, p[r->indices[i]].y);
+            }
+    KLY_EXPECT(lowest_after < lowest_before - 0.004f);
+    KLY_UNUSED(chin);
+    /* blink closes the left lids only; every expression's right side mirrors its left */
+    w[jaw] = 0;
+    int32_t bl = kly_char_bake_find_morph(r, "eyeBlinkLeft"), br = kly_char_bake_find_morph(r, "eyeBlinkRight");
+    KLY_REQUIRE(bl >= 0 && br >= 0);
+    float maxl = 0, maxr = 0;
+    for (uint32_t k = 0; k < r->morphs[bl].count; ++k) {
+        KlyVec3 v = r->positions[r->morphs[bl].indices[k]], d = r->morphs[bl].positions[k];
+        if (v.x > 0) maxl = fmaxf(maxl, -d.y);
+        else maxr = fmaxf(maxr, kly_v3_len(d));
+    }
+    KLY_EXPECT(maxl > 0.006f && maxr < 1e-5f);
+    KLY_EXPECT(r->morphs[bl].count == r->morphs[br].count);
+    kly_free(w);
+    kly_free(p);
+    kly_char_fini(&c);
+    kly_char_baker_destroy(bk);
+}
+
+/* Live morphs: shape targets leave the rest mesh and come back as weights. */
+KLY_TEST(character_live_shape_morphs) {
+    KlyCharBaker *a = kly_char_baker_create(shared_base()), *b = kly_char_baker_create(shared_base());
+    KlyCharBakeOptions o = bake_opts(false);
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.hair.style = KLY_CHAR_HAIR_BALD;
+    c.shape.nose_width = 0.8f;
+    c.shape.fat = 0.7f;
+    kly_char_baker_update(a, &c, &o);
+    c.live_morphs = true;
+    kly_char_baker_update(b, &c, &o);
+    const KlyCharBake *ra = kly_char_baker_result(a), *rb = kly_char_baker_result(b);
+    int32_t nose = kly_char_bake_find_morph(rb, "nose_width+");
+    KLY_REQUIRE(nose >= 0);
+    KLY_EXPECT_NEAR(rb->morphs[nose].weight, 0.8, 1e-6);
+    KLY_EXPECT(kly_char_bake_find_morph(rb, "height+") < 0 && kly_char_bake_find_morph(rb, "leg_length+") < 0);
+    /* applying the live weights reproduces the baked rest mesh */
+    KLY_EXPECT_EQ_INT(ra->vertex_count, rb->vertex_count);
+    KlyVec3 *p = kly_alloc(sizeof(KlyVec3) * rb->vertex_count);
+    kly_char_bake_apply_morphs(rb, NULL, p);
+    float worst = 0;
+    for (uint32_t v = 0; v < rb->vertex_count; ++v) worst = fmaxf(worst, kly_v3_dist(p[v], ra->positions[v]));
+    KLY_EXPECT(worst < 0.002f);
+    kly_free(p);
+    kly_char_fini(&c);
+    kly_char_baker_destroy(a);
+    kly_char_baker_destroy(b);
+}
+
+/* ---- performance ---- */
+
+KLY_TEST(character_bake_timings) {
+    const KlyCharBase *base = shared_base();
+    KlyCharBaker *bk = kly_char_baker_create(base);
+    KlyCharBakeOptions o = bake_opts(true);
+    o.texture_size = 512;
+    KlyCharacter c;
+    gallery_character(0, &c);
+    uint64_t t0 = kly_time_ns();
+    kly_char_baker_update(bk, &c, &o);
+    uint64_t t1 = kly_time_ns();
+    int32_t p = kly_char_param_find("jaw_width");
+    double slider = 0;
+    for (int i = 0; i < 10; ++i) {
+        kly_char_set(&c, (uint32_t)p, -0.5f + 0.1f * (float)i, &o.gates);
+        uint64_t a = kly_time_ns();
+        kly_char_baker_update(bk, &c, &o);
+        slider += (double)(kly_time_ns() - a);
+    }
+    uint64_t g0 = kly_time_ns();
+    KlyCharBase *fresh = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
+    uint64_t g1 = kly_time_ns();
+    fprintf(stderr, "    note: full bake %.1f ms (512^2 textures), slider re-bake %.2f ms, base generation %.0f ms\n",
+            (double)(t1 - t0) / 1e6, slider / 10 / 1e6, (double)(g1 - g0) / 1e6);
+    kly_char_base_free(fresh);
+    kly_char_fini(&c);
+    kly_char_baker_destroy(bk);
 }

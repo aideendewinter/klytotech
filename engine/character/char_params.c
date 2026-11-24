@@ -381,6 +381,9 @@ static uint32_t fix_color(KlyVec3 *v, KlyVec3 def) {
 
 uint32_t kly_char_sanitize(KlyCharacter *c, const KlyCharGates *g) {
     uint32_t fixes = 0;
+    /* data that describes a body below the adult age keeps no anatomy, even
+     * when the gates then clamp the age up into the adult range */
+    bool was_young = !(c->shape.age >= KLY_CHAR_ADULT_AGE);
     for (uint32_t i = 0; i < PARAM_COUNT; ++i) {
         float *p = param_ptr(c, i), lo, hi;
         kly_char_param_range(i, g, &lo, &hi);
@@ -419,7 +422,7 @@ uint32_t kly_char_sanitize(KlyCharacter *c, const KlyCharGates *g) {
         fixes += fix_color(&gm->color, kly_v3(0.5f, 0.5f, 0.5f));
         i++;
     }
-    if (!kly_char_is_adult(c)) {
+    if (was_young || !kly_char_is_adult(c)) {
         fixes += clear_anatomy(c);
         if (c->nudity) {
             c->nudity = false;

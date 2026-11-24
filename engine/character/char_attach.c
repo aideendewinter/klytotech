@@ -1,0 +1,882 @@
+/* Attachments authored on the template and fitted to any body by shared-
+ * topology transfer: hair, facial hair and garments.
+ *
+ * Shells (hair caps, beards, close-fitting garments) are copies of template
+ * faces offset along the normals; each vertex is bound to the template
+ * vertex it came from, so on any body it sits at that vertex's new
+ * position plus the same offset. Free-standing geometry (long hair, braids,
+ * locs, skirts, coat hems) binds to the nearest template triangle with an
+ * offset in that triangle's frame. Morph targets transfer through the same
+ * bindings, and after evaluation every bound vertex is pushed out of the
+ * body to its layer's clearance, so clothing never cuts into the body and
+ * outer layers stay outside inner ones. */
+#include "character_internal.h"
+
+#include <math.h>
+#include <stdlib.h>
+
+void attach_free(CharAttach *a) {
+    kly_vec_free(&a->p);
+    kly_vec_free(&a->uv);
+    kly_vec_free(&a->tri);
+    kly_vec_free(&a->bind);
+    memset(a, 0, sizeof *a);
+}
+
+/* ---- triangle grid ---- */
+
+/* Dense uniform grid of triangles over the mesh bounds: each cell lists
+ * the triangles whose bounds touch it (a linked list through `next`). */
+typedef struct TriGrid {
+    float cell;
+    KlyVec3 lo;
+    int nx, ny, nz;
+    uint32_t *head; /* cell -> entry + 1 */
+    KlyVec(uint32_t) next; /* pairs: next entry + 1, triangle */
+    KlyVec(uint32_t) tri;  /* 3 indices per triangle */
+    const KlyVec3 *p;
+} TriGrid;
+
+static int cell_index(const TriGrid *g, int x, int y, int z) {
+    if (x < 0 || y < 0 || z < 0 || x >= g->nx || y >= g->ny || z >= g->nz) return -1;
+    return (z * g->ny + y) * g->nx + x;
+}
+
+static void grid_cell_of(const TriGrid *g, KlyVec3 p, int *x, int *y, int *z) {
+    *x = (int)floorf((p.x - g->lo.x) / g->cell);
+    *y = (int)floorf((p.y - g->lo.y) / g->cell);
+    *z = (int)floorf((p.z - g->lo.z) / g->cell);
+}
+
+static void grid_add(TriGrid *g, uint32_t a, uint32_t b, uint32_t c) {
+    uint32_t t = g->tri.len / 3;
+    kly_vec_push(&g->tri, a);
+    kly_vec_push(&g->tri, b);
+    kly_vec_push(&g->tri, c);
+    KlyVec3 lo = kly_v3_min(g->p[a], kly_v3_min(g->p[b], g->p[c])), hi = kly_v3_max(g->p[a], kly_v3_max(g->p[b], g->p[c]));
+    int x0, y0, z0, x1, y1, z1;
+    grid_cell_of(g, lo, &x0, &y0, &z0);
+    grid_cell_of(g, hi, &x1, &y1, &z1);
+    for (int z = z0; z <= z1; ++z)
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x) {
+                int ci = cell_index(g, x, y, z);
+                if (ci < 0) continue;
+                kly_vec_push(&g->next, g->head[ci]);
+                kly_vec_push(&g->next, t);
+                g->head[ci] = g->next.len / 2;
+            }
+}
+
+/* Allocates the grid over the bounds of the triangles that will be added. */
+static void grid_init(TriGrid *g, const KlyVec3 *p, KlyAabb bounds, float cell) {
+    memset(g, 0, sizeof *g);
+    g->cell = cell;
+    g->p = p;
+    g->lo = kly_v3_sub(bounds.min, kly_v3(cell, cell, cell));
+    KlyVec3 ext = kly_v3_sub(kly_v3_add(bounds.max, kly_v3(cell, cell, cell)), g->lo);
+    g->nx = (int)(ext.x / cell) + 1, g->ny = (int)(ext.y / cell) + 1, g->nz = (int)(ext.z / cell) + 1;
+    g->head = kly_calloc((size_t)g->nx * g->ny * g->nz, sizeof(uint32_t));
+}
+
+static void grid_build(TriGrid *g, const CharBase *b, const KlyVec3 *p, uint32_t part_mask, const uint8_t *removed, float cell) {
+    KlyAabb bb = kly_aabb_empty();
+    for (uint32_t v = 0; v < b->nv; ++v) kly_aabb_expand(&bb, p[v]);
+    grid_init(g, p, bb, cell);
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        if (removed && removed[f]) continue;
+        if (!(part_mask & GB(b->ftag[f].part)) || (b->ftag[f].flags & FL_ANALYTIC)) continue;
+        const uint32_t *q = &b->quads[4 * f];
+        grid_add(g, q[0], q[1], q[2]);
+        grid_add(g, q[0], q[2], q[3]);
+    }
+}
+
+static void grid_free(TriGrid *g) {
+    kly_free(g->head);
+    kly_vec_free(&g->next);
+    kly_vec_free(&g->tri);
+}
+
+/* Closest point on triangle abc to p (Ericson), with barycentrics of b, c. */
+static KlyVec3 closest_on_tri(KlyVec3 p, KlyVec3 a, KlyVec3 b, KlyVec3 c, float *ou, float *ov) {
+    KlyVec3 ab = kly_v3_sub(b, a), ac = kly_v3_sub(c, a), ap = kly_v3_sub(p, a);
+    float d1 = kly_v3_dot(ab, ap), d2 = kly_v3_dot(ac, ap);
+    if (d1 <= 0 && d2 <= 0) return *ou = 0, *ov = 0, a;
+    KlyVec3 bp = kly_v3_sub(p, b);
+    float d3 = kly_v3_dot(ab, bp), d4 = kly_v3_dot(ac, bp);
+    if (d3 >= 0 && d4 <= d3) return *ou = 1, *ov = 0, b;
+    float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+        float v = d1 / (d1 - d3);
+        *ou = v, *ov = 0;
+        return kly_v3_add(a, kly_v3_scale(ab, v));
+    }
+    KlyVec3 cp = kly_v3_sub(p, c);
+    float d5 = kly_v3_dot(ab, cp), d6 = kly_v3_dot(ac, cp);
+    if (d6 >= 0 && d5 <= d6) return *ou = 0, *ov = 1, c;
+    float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+        float w = d2 / (d2 - d6);
+        *ou = 0, *ov = w;
+        return kly_v3_add(a, kly_v3_scale(ac, w));
+    }
+    float va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+        float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        *ou = 1 - w, *ov = w;
+        return kly_v3_add(b, kly_v3_scale(kly_v3_sub(c, b), w));
+    }
+    float den = 1.0f / (va + vb + vc), v = vb * den, w = vc * den;
+    *ou = v, *ov = w;
+    return kly_v3_add(a, kly_v3_add(kly_v3_scale(ab, v), kly_v3_scale(ac, w)));
+}
+
+/* Nearest triangle within reach; false if none. */
+static bool grid_nearest(const TriGrid *g, KlyVec3 p, float reach, uint32_t *tri, KlyVec3 *q, float *u, float *v) {
+    int r = (int)ceilf(reach / g->cell);
+    int cx, cy, cz;
+    grid_cell_of(g, p, &cx, &cy, &cz);
+    float best = 1e30f;
+    bool found = false;
+    for (int ring = 0; ring <= r; ++ring) {
+        for (int z = cz - ring; z <= cz + ring; ++z)
+            for (int y = cy - ring; y <= cy + ring; ++y)
+                for (int x = cx - ring; x <= cx + ring; ++x) {
+                    if (ring && abs(x - cx) != ring && abs(y - cy) != ring && abs(z - cz) != ring) continue;
+                    int ci = cell_index(g, x, y, z);
+                    if (ci < 0) continue;
+                    for (uint32_t e = g->head[ci]; e; e = g->next.data[2 * (e - 1)]) {
+                        uint32_t t = g->next.data[2 * (e - 1) + 1];
+                        const uint32_t *ti = &g->tri.data[3 * t];
+                        float uu, vv;
+                        KlyVec3 c = closest_on_tri(p, g->p[ti[0]], g->p[ti[1]], g->p[ti[2]], &uu, &vv);
+                        float d = kly_v3_len2(kly_v3_sub(p, c));
+                        if (d < best || (d == best && t < *tri)) {
+                            best = d, *tri = t, *q = c, *u = uu, *v = vv;
+                            found = true;
+                        }
+                    }
+                }
+        /* anything further out than this ring cannot be closer */
+        if (found && sqrtf(best) <= (float)ring * g->cell) break;
+    }
+    return found;
+}
+
+static void tri_frame(KlyVec3 a, KlyVec3 b, KlyVec3 c, KlyVec3 *n, KlyVec3 *t1, KlyVec3 *t2) {
+    *n = kly_v3_norm(kly_v3_cross(kly_v3_sub(b, a), kly_v3_sub(c, a)));
+    *t1 = kly_v3_norm(kly_v3_sub(b, a));
+    *t2 = kly_v3_cross(*n, *t1);
+}
+
+void attach_bind(const CharBase *b, CharAttach *a, uint32_t part_mask) {
+    TriGrid g;
+    grid_build(&g, b, b->v0, part_mask, NULL, 0.03f);
+    for (uint32_t i = 0; i < a->p.len; ++i) {
+        CharBind *bd = &a->bind.data[i];
+        if (bd->kind == 0) continue;
+        uint32_t t = 0;
+        KlyVec3 q;
+        float u, v;
+        if (!grid_nearest(&g, a->p.data[i], 0.4f, &t, &q, &u, &v)) {
+            bd->kind = 0, bd->a = 0, bd->off = kly_v3(0, 0, 0);
+            continue;
+        }
+        const uint32_t *ti = &g.tri.data[3 * t];
+        KlyVec3 n, t1, t2;
+        tri_frame(b->v0[ti[0]], b->v0[ti[1]], b->v0[ti[2]], &n, &t1, &t2);
+        KlyVec3 d = kly_v3_sub(a->p.data[i], q);
+        bd->kind = 1;
+        bd->a = ti[0], bd->b = ti[1], bd->c = ti[2];
+        bd->u = u, bd->v = v;
+        bd->off = kly_v3(kly_v3_dot(d, n), kly_v3_dot(d, t1), kly_v3_dot(d, t2));
+    }
+    grid_free(&g);
+}
+
+/* ---- evaluation ---- */
+
+static void blend_skin(const CharBase *b, const uint32_t *v, const float *w, int n, CharSkinW *out) {
+    uint16_t j[12];
+    float s[12];
+    int m = 0;
+    for (int i = 0; i < n; ++i)
+        for (int k = 0; k < 4; ++k) {
+            float x = b->sw[v[i]][k] * w[i];
+            if (x <= 0) continue;
+            uint16_t jj = b->sj[v[i]][k];
+            int at = -1;
+            for (int q = 0; q < m; ++q)
+                if (j[q] == jj) at = q;
+            if (at < 0) j[m] = jj, s[m] = 0, at = m++;
+            s[at] += x;
+        }
+    memset(out, 0, sizeof *out);
+    float total = 0;
+    for (int k = 0; k < 4; ++k) {
+        int best = -1;
+        for (int q = 0; q < m; ++q)
+            if (s[q] > 0 && (best < 0 || s[q] > s[best] || (s[q] == s[best] && j[q] < j[best]))) best = q;
+        if (best < 0) break;
+        out->j[k] = j[best];
+        out->w[k] = s[best];
+        total += s[best];
+        s[best] = -1;
+    }
+    for (int k = 0; k < 4; ++k) out->w[k] = total > 0 ? out->w[k] / total : (k == 0 ? 1.0f : 0.0f);
+}
+
+void attach_eval(const CharAttach *a, const CharPose *ps, CharPart *out) {
+    const CharBase *b = ps->base;
+    out->material = a->material;
+    out->kind = PART_BOUND;
+    out->min_gap = a->min_gap;
+    float S = ps->scale;
+    for (uint32_t i = 0; i < a->p.len; ++i) {
+        const CharBind *bd = &a->bind.data[i];
+        KlyVec3 p;
+        CharSkinW s;
+        if (bd->kind == 0) {
+            p = kly_v3_add(ps->p[bd->a], kly_v3_scale(ps->n[bd->a], bd->off.x * S));
+            for (int k = 0; k < 4; ++k) s.j[k] = b->sj[bd->a][k], s.w[k] = b->sw[bd->a][k];
+        } else {
+            KlyVec3 pa = ps->p[bd->a], pb = ps->p[bd->b], pc = ps->p[bd->c];
+            KlyVec3 q = kly_v3_add(kly_v3_add(kly_v3_scale(pa, 1.0f - bd->u - bd->v), kly_v3_scale(pb, bd->u)), kly_v3_scale(pc, bd->v));
+            KlyVec3 n, t1, t2;
+            tri_frame(pa, pb, pc, &n, &t1, &t2);
+            p = kly_v3_add(q, kly_v3_scale(kly_v3_add(kly_v3_add(kly_v3_scale(n, bd->off.x), kly_v3_scale(t1, bd->off.y)),
+                                                      kly_v3_scale(t2, bd->off.z)),
+                                           S));
+            uint32_t v3[3] = { bd->a, bd->b, bd->c };
+            float w3[3] = { 1.0f - bd->u - bd->v, bd->u, bd->v };
+            blend_skin(b, v3, w3, 3, &s);
+        }
+        kly_vec_push(&out->p, p);
+        kly_vec_push(&out->n, kly_v3(0, 1, 0));
+        kly_vec_push(&out->uv, a->uv.data[i]);
+        kly_vec_push(&out->skin, s);
+        kly_vec_push(&out->bind, *bd);
+    }
+    for (uint32_t i = 0; i < a->tri.len; ++i) kly_vec_push(&out->tri, a->tri.data[i]);
+    part_normals(out);
+}
+
+/* Whether x is a or shares a face with a. */
+static bool near_vertex(const CharBase *b, uint32_t a, uint32_t x) {
+    if (a == x) return true;
+    for (uint32_t k = b->vf_start[a]; k < b->vf_start[a + 1]; ++k) {
+        const uint32_t *q = &b->quads[4 * b->vf_list[k]];
+        if (q[0] == x || q[1] == x || q[2] == x || q[3] == x) return true;
+    }
+    return false;
+}
+
+/* Signed distance from p to the faces around welded vertex a (the
+ * bound vertex's own neighbourhood), by face normals. */
+static float ring_clearance(const CharBase *b, const CharPose *ps, uint32_t a, KlyVec3 p) {
+    float best = 1e9f, sd = 1e9f;
+    for (uint32_t k = b->vf_start[a]; k < b->vf_start[a + 1]; ++k) {
+        const uint32_t *q = &b->quads[4 * b->vf_list[k]];
+        for (int t = 0; t < 2; ++t) {
+            KlyVec3 x = ps->p[q[0]], y = ps->p[q[t + 1]], z = ps->p[q[t + 2]];
+            float u, v;
+            KlyVec3 c = closest_on_tri(p, x, y, z, &u, &v);
+            float d = kly_v3_dist(p, c);
+            if (d < best) {
+                KlyVec3 fn = kly_v3_cross(kly_v3_sub(y, x), kly_v3_sub(z, x));
+                best = d;
+                sd = kly_v3_dot(kly_v3_sub(p, c), fn) < 0 ? -d : d;
+            }
+        }
+    }
+    return sd;
+}
+
+/* Pushes every bound part's vertices out of the body to its clearance,
+ * against one grid of the posed body shared by all parts. */
+void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed) {
+    const CharBase *b = ps->base;
+    bool any = false;
+    for (uint32_t i = 0; i < parts->len; ++i) any = any || (parts->data[i].kind == PART_BOUND && parts->data[i].min_gap > 0);
+    if (!any) return;
+    TriGrid g;
+    grid_build(&g, b, ps->p, 0xffffffffu, face_removed, 0.012f);
+    for (uint32_t pi = 0; pi < parts->len; ++pi) {
+        CharPart *part = &parts->data[pi];
+        if (part->kind != PART_BOUND || !(part->min_gap > 0)) continue;
+        float gap0 = part->min_gap * ps->scale;
+        bool moved = false;
+        for (uint32_t i = 0; i < part->p.len; ++i) {
+            KlyVec3 p = part->p.data[i];
+            /* shells keep the clearance their crease allowed */
+            const CharBind *bd = i < part->bind.len ? &part->bind.data[i] : NULL;
+            float gap = gap0 * (bd && bd->kind == 0 && bd->off.y > 0 ? bd->off.y : 1.0f);
+            if (gap < 1e-5f) continue;
+            /* shell vertices away from creases sit at their own offset, which
+             * is at least their clearance: nothing else can reach them */
+            if (bd && bd->kind == 0 && bd->off.z == 0.0f && bd->off.x * ps->scale >= gap &&
+                ring_clearance(b, ps, bd->a, p) >= gap)
+                continue;
+            for (int it = 0; it < 8; ++it) {
+                uint32_t t = 0;
+                KlyVec3 q;
+                float u, v;
+                if (!grid_nearest(&g, p, gap + 0.03f, &t, &q, &u, &v)) break;
+                const uint32_t *ti = &g.tri.data[3 * t];
+                /* a shell vertex whose nearest skin is some other surface
+                 * within its clearance sits in a crease (crotch, armpit,
+                 * between touching folds): lay it on its own skin point
+                 * rather than pushing it towards the opposite surface */
+                if (bd && bd->kind == 0 && !near_vertex(b, bd->a, ti[0]) && !near_vertex(b, bd->a, ti[1]) &&
+                    !near_vertex(b, bd->a, ti[2]) && kly_v3_dist(p, q) < gap) {
+                    p = kly_v3_add(ps->p[bd->a], kly_v3_scale(ps->n[bd->a], 0.0004f * ps->scale));
+                    moved = true;
+                    break;
+                }
+                /* smooth normal at the closest point decides inside/outside */
+                KlyVec3 n = kly_v3_norm(kly_v3_add(kly_v3_add(kly_v3_scale(ps->n[ti[0]], 1.0f - u - v), kly_v3_scale(ps->n[ti[1]], u)),
+                                                   kly_v3_scale(ps->n[ti[2]], v)));
+                float dist = kly_v3_dist(p, q);
+                if (kly_v3_dot(kly_v3_sub(p, q), n) < 0) dist = -dist;
+                if (dist >= gap - 1e-6f) break;
+                p = kly_v3_add(q, kly_v3_scale(n, gap));
+                moved = true;
+            }
+            part->p.data[i] = p;
+        }
+        if (moved) part_normals(part);
+    }
+    grid_free(&g);
+}
+
+/* ---- shells from template faces ---- */
+
+/* Primitive groups of the limb or region a face belongs to. */
+static uint32_t part_family(int part) {
+    switch (part) {
+    case G_ARM_L: case G_HAND_L: case G_THUMB_L: case G_INDEX_L: case G_MIDDLE_L: case G_RING_L: case G_PINKY_L:
+        return GB(G_ARM_L) | GB(G_HAND_L) | GB(G_THUMB_L) | GB(G_INDEX_L) | GB(G_MIDDLE_L) | GB(G_RING_L) | GB(G_PINKY_L);
+    case G_ARM_R: case G_HAND_R: case G_THUMB_R: case G_INDEX_R: case G_MIDDLE_R: case G_RING_R: case G_PINKY_R:
+        return GB(G_ARM_R) | GB(G_HAND_R) | GB(G_THUMB_R) | GB(G_INDEX_R) | GB(G_MIDDLE_R) | GB(G_RING_R) | GB(G_PINKY_R);
+    case G_LEG_L: case G_FOOT_L: return GB(G_LEG_L) | GB(G_FOOT_L);
+    case G_LEG_R: case G_FOOT_R: return GB(G_LEG_R) | GB(G_FOOT_R);
+    case G_HEAD: case G_NOSE: case G_EAR_L: case G_EAR_R: return GB(G_HEAD) | GB(G_NOSE) | GB(G_EAR_L) | GB(G_EAR_R);
+    default: return GB(part);
+    }
+}
+
+/* Inside-ness of a template vertex as seen from a face (> 0 inside). */
+typedef float (*VertField)(const CharBase *b, uint32_t f, KlyVec3 p, const void *ctx);
+typedef float (*OffsetFn)(const CharBase *b, uint32_t v, KlyVec3 p, int depth, const void *ctx);
+
+/* Copies the template faces touching the field's inside as a shell. Corners
+ * outside are slid along their face edges onto the field's zero crossing,
+ * so hems follow the field smoothly instead of the face grid; those
+ * vertices bind to the nearest triangle, the rest to their own vertex.
+ * `depth` passed to the offset is the ring distance from the hem. */
+static void shell(const CharBase *b, CharAttach *a, VertField field, OffsetFn off, const void *ctx) {
+    uint8_t *sel = kly_calloc(b->nf, 1);
+    float *fv = kly_alloc(sizeof(float) * 4 * b->nf);
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        if (b->ftag[f].flags & FL_ANALYTIC) continue;
+        float best = -1e9f;
+        for (int k = 0; k < 4; ++k) {
+            fv[4 * f + k] = field(b, f, b->v0[b->quads[4 * f + k]], ctx);
+            best = fmaxf(best, fv[4 * f + k]);
+        }
+        sel[f] = best > 0;
+    }
+    /* hem vertices: outside corners of selected faces, moved to the crossings */
+    KlyVec3 *acc = kly_calloc(b->nv, sizeof(KlyVec3));
+    uint32_t *cnt = kly_calloc(b->nv, sizeof(uint32_t));
+    uint8_t *inside = kly_calloc(b->nv, 1);
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        if (!sel[f]) continue;
+        for (int k = 0; k < 4; ++k) {
+            uint32_t v = b->quads[4 * f + k];
+            float fk = fv[4 * f + k];
+            if (fk > 0) {
+                inside[v] = 1;
+                continue;
+            }
+            KlyVec3 sum = kly_v3(0, 0, 0);
+            int n = 0;
+            for (int d = 1; d <= 3; ++d) {
+                int o = (k + d) % 4;
+                if (d == 2 && n) break; /* the diagonal only when no edge neighbour is inside */
+                float fo = fv[4 * f + o];
+                if (fo <= 0) continue;
+                float t = fk / (fk - fo);
+                t = cm_clamp(t, 0.0f, 0.98f);
+                sum = kly_v3_add(sum, kly_v3_lerp(b->v0[v], b->v0[b->quads[4 * f + o]], t));
+                n++;
+            }
+            if (n) {
+                acc[v] = kly_v3_add(acc[v], kly_v3_scale(sum, 1.0f / (float)n));
+                cnt[v]++;
+            }
+        }
+    }
+    /* ring distance from the hem through selected faces */
+    int32_t *depth = kly_alloc(sizeof(int32_t) * b->nv);
+    KlyVec(uint32_t) front = { 0 };
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        depth[v] = -1;
+        if (cnt[v] && !inside[v]) {
+            depth[v] = 0;
+            kly_vec_push(&front, v);
+        }
+    }
+    for (int d = 1; d < 64 && front.len; ++d) {
+        KlyVec(uint32_t) next = { 0 };
+        for (uint32_t i = 0; i < front.len; ++i) {
+            uint32_t v = front.data[i];
+            for (uint32_t k = b->vf_start[v]; k < b->vf_start[v + 1]; ++k) {
+                uint32_t f = b->vf_list[k];
+                if (!sel[f]) continue;
+                for (int c = 0; c < 4; ++c) {
+                    uint32_t u = b->quads[4 * f + c];
+                    if (depth[u] < 0) {
+                        depth[u] = d;
+                        kly_vec_push(&next, u);
+                    }
+                }
+            }
+        }
+        kly_vec_free(&front);
+        front.data = next.data, front.len = next.len, front.cap = next.cap;
+    }
+    kly_vec_free(&front);
+    KlyVec3 *n = kly_alloc(sizeof(KlyVec3) * b->nv);
+    char_vertex_normals(b->nv, b->v0, b->nf, b->quads, n);
+    uint32_t *remap = kly_alloc(sizeof(uint32_t) * b->nv);
+    for (uint32_t v = 0; v < b->nv; ++v) remap[v] = UINT32_MAX;
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        if (!sel[f]) continue;
+        uint32_t id[4];
+        for (int k = 0; k < 4; ++k) {
+            uint32_t v = b->quads[4 * f + k];
+            if (remap[v] == UINT32_MAX) {
+                bool hem = !inside[v];
+                KlyVec3 p = hem && cnt[v] ? kly_v3_scale(acc[v], 1.0f / (float)cnt[v]) : b->v0[v];
+                float h = off(b, v, p, depth[v] < 0 ? 64 : depth[v], ctx);
+                /* creases (crotch, under the chest, armpits): where the offset
+                 * point would come closer to another surface than the offset,
+                 * shrink it, and remember by how much for the push-out */
+                float crease = 1.0f;
+                for (int step = 0; step < 6; ++step) {
+                    float t = 1.0f - 0.2f * (float)step;
+                    float d = body_sdf(&b->body0, kly_v3_add(p, kly_v3_scale(n[v], h * t)), 0xffffffffu);
+                    crease = t;
+                    if (d >= 0.6f * h * t) break;
+                }
+                h *= crease;
+                remap[v] = a->p.len;
+                kly_vec_push(&a->p, kly_v3_add(p, kly_v3_scale(n[v], h)));
+                /* UVs follow the body's */
+                kly_vec_push(&a->uv, b->r_uv[b->corner_r[4 * f + k]]);
+                CharBind bd = { 0 };
+                bd.kind = hem ? 1u : 0u; /* hem vertices bind to the nearest triangle */
+                /* off.y: clearance factor; off.z: another body region is
+                 * near enough to reach this vertex (checked at bake time) */
+                float others = body_sdf(&b->body0, kly_v3_add(p, kly_v3_scale(n[v], h)),
+                                        0xffffffffu & ~part_family(b->ftag[f].part));
+                bd.a = v, bd.off = kly_v3(h, crease, others < 0.035f ? 1.0f : 0.0f);
+                kly_vec_push(&a->bind, bd);
+            }
+            id[k] = remap[v];
+        }
+        kly_vec_push(&a->tri, id[0]);
+        kly_vec_push(&a->tri, id[1]);
+        kly_vec_push(&a->tri, id[2]);
+        kly_vec_push(&a->tri, id[0]);
+        kly_vec_push(&a->tri, id[2]);
+        kly_vec_push(&a->tri, id[3]);
+    }
+    kly_free(remap);
+    kly_free(n);
+    kly_free(depth);
+    kly_free(acc);
+    kly_free(cnt);
+    kly_free(inside);
+    kly_free(fv);
+    kly_free(sel);
+}
+
+/* Appends a tube (strands, braids, skirts' rings use their own builder). */
+static void add_tube(CharAttach *a, const KlyVec3 *pts, const float *rad, uint32_t n, int sides, float flatten, KlyVec3 flat) {
+    CharPart tmp = { 0 };
+    part_tube(&tmp, pts, rad, n, sides, flatten, flat, true, 0, kly_v2(0, 0), kly_v2(1, 1));
+    uint32_t base = a->p.len;
+    for (uint32_t i = 0; i < tmp.p.len; ++i) {
+        kly_vec_push(&a->p, tmp.p.data[i]);
+        kly_vec_push(&a->uv, kly_v2(0, 0));
+        CharBind bd = { 0 };
+        bd.kind = 1; /* bound later to the nearest triangle */
+        kly_vec_push(&a->bind, bd);
+    }
+    for (uint32_t i = 0; i < tmp.tri.len; ++i) kly_vec_push(&a->tri, base + tmp.tri.data[i]);
+    part_free(&tmp);
+}
+
+/* ---- hair ---- */
+
+typedef struct HairCtx {
+    const CharBody *bd;
+    int style;
+    float length, volume;
+    uint32_t seed;
+} HairCtx;
+
+/* Height of the hairline around the head (front: forehead, sides: above
+ * the ears, back: the nape). */
+static float hairline(const CharBody *bd, KlyVec3 p) {
+    KlyVec3 hc = bd->land[L_HEAD_CENTER];
+    float a = cm_atan2(p.x - hc.x, p.z - hc.z), ca = cm_cos(a);
+    float front = bd->land[L_BROW].y + 0.024f, side = bd->land[L_EAR_L].y + 0.030f, back = bd->land[L_JAW_L].y - 0.004f;
+    return ca > 0 ? cm_lerp(side, front, ca * ca) : cm_lerp(side, back, sqrtf(-ca));
+}
+
+static float scalp_field(const CharBase *b, uint32_t f, KlyVec3 p, const void *ctx) {
+    const HairCtx *h = ctx;
+    if (b->ftag[f].part != G_HEAD) return -1;
+    if (b->ftag[f].flags & (FL_LID_UPPER | FL_LID_LOWER | FL_LIP_UPPER | FL_LIP_LOWER)) return -1;
+    float v = p.y - hairline(h->bd, p);
+    /* keep the ears clear */
+    if (p.y < h->bd->land[L_EAR_L].y + 0.030f)
+        for (int s = 0; s < 2; ++s) v = fminf(v, kly_v3_dist(p, h->bd->land[s ? L_EAR_R : L_EAR_L]) - 0.026f);
+    return v;
+}
+
+static float scalp_off(const CharBase *b, uint32_t v, KlyVec3 p, int depth, const void *ctx) {
+    const HairCtx *h = ctx;
+    KlyVec3 hc = h->bd->land[L_HEAD_CENTER];
+    float top = cm_saturate((p.y - (hc.y - 0.06f)) / 0.15f);
+    float base, taper_rings = 3;
+    switch (h->style) {
+    case KLY_CHAR_HAIR_SHORT: base = (0.005f + 0.014f * h->volume) * (0.55f + 0.45f * top); break;
+    case KLY_CHAR_HAIR_CURLY: {
+        float bump = 0.5f + 0.5f * cm_fbm3(kly_v3_scale(p, 60.0f), h->seed, 3);
+        base = (0.012f + 0.028f * h->volume) * (0.6f + 0.4f * top) * (0.75f + 0.5f * bump);
+        taper_rings = 4;
+        break;
+    }
+    case KLY_CHAR_HAIR_COILY: {
+        uint32_t ch;
+        float cell = cm_cells3(kly_v3_scale(p, 55.0f), h->seed, &ch);
+        base = (0.030f + 0.050f * h->volume) * (0.70f + 0.30f * top) * (1.0f - 0.12f * cm_saturate(cell));
+        taper_rings = 6;
+        break;
+    }
+    default: base = (0.003f + 0.006f * h->volume) * (0.6f + 0.4f * top); break; /* sleek cap under long styles */
+    }
+    float taper = cm_smoothstep(0.0f, taper_rings, (float)depth);
+    KLY_UNUSED(b);
+    KLY_UNUSED(v);
+    return 0.0012f + base * taper;
+}
+
+/* A strand grown down from a root, kept outside the body. */
+static uint32_t grow(const CharBody *bd, KlyVec3 root, KlyVec3 dir, float len, float clear, KlyVec3 *pts, uint32_t cap) {
+    uint32_t mask = GB(G_HEAD) | GB(G_NECK) | GB(G_TORSO) | GB(G_ARM_L) | GB(G_ARM_R) | GB(G_EAR_L) | GB(G_EAR_R);
+    uint32_t n = 0;
+    float step = len / (float)(cap - 1);
+    KlyVec3 p = root;
+    pts[n++] = p;
+    while (n < cap) {
+        dir = kly_v3_norm(kly_v3_add(dir, kly_v3(0, -0.55f, 0)));
+        p = kly_v3_add(p, kly_v3_scale(dir, step));
+        for (int it = 0; it < 4; ++it) {
+            float d = body_sdf(bd, p, mask);
+            if (d >= clear) break;
+            KlyVec3 g = body_sdf_grad(bd, p, mask);
+            p = kly_v3_add(p, kly_v3_scale(g, clear - d));
+        }
+        if (p.y < 0.05f) break;
+        pts[n++] = p;
+    }
+    return n;
+}
+
+static KlyVec3 outward(const CharBody *bd, KlyVec3 p) {
+    KlyVec3 hc = bd->land[L_HEAD_CENTER];
+    return kly_v3_norm(kly_v3_sub(p, kly_v3(hc.x, hc.y - 0.02f, hc.z - 0.01f)));
+}
+
+bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out) {
+    memset(out, 0, sizeof *out);
+    out->material = MAT_HAIR;
+    out->min_gap = 0.0015f;
+    if (h->style == KLY_CHAR_HAIR_BALD || h->style == KLY_CHAR_HAIR_BUZZ) return false;
+    HairCtx ctx = { &b->body0, h->style, cm_saturate(h->length), cm_saturate(h->volume), 0x4a1du };
+    shell(b, out, scalp_field, scalp_off, &ctx);
+    const CharBody *bd = &b->body0;
+    KlyVec3 hc = bd->land[L_HEAD_CENTER];
+    float L = 0.12f + 0.42f * ctx.length;
+    enum { NP = 14 };
+    KlyVec3 pts[NP];
+    float rad[NP];
+    switch (h->style) {
+    case KLY_CHAR_HAIR_LONG:
+    case KLY_CHAR_HAIR_LOCS: {
+        bool locs = h->style == KLY_CHAR_HAIR_LOCS;
+        int rows = 3, cols = locs ? 14 : 17;
+        for (int r = 0; r < rows; ++r)
+            for (int c = 0; c < cols; ++c) {
+                /* roots on a band around the back and sides of the head */
+                float a = (-0.62f + 1.24f * (float)c / (float)(cols - 1)) * KLY_PI + (r & 1 ? 0.04f : 0.0f);
+                float y = hc.y + 0.035f - 0.035f * (float)r;
+                KlyVec3 dir = kly_v3(cm_sin(a), 0, -cm_cos(a));
+                KlyVec3 o = kly_v3(hc.x, y, hc.z - 0.01f), root;
+                if (!body_ray(bd, o, dir, GB(G_HEAD), 0.2f, &root)) continue;
+                root = kly_v3_add(root, kly_v3_scale(dir, 0.004f + 0.006f * ctx.volume));
+                float len = L * (locs ? 1.0f : (0.85f + 0.15f * (float)((c * 7 + r * 3) % 5) / 4.0f));
+                uint32_t n = grow(bd, root, kly_v3_add(dir, kly_v3(0, 0.3f, 0)), len, 0.008f + 0.012f * ctx.volume, pts, NP);
+                if (n < 3) continue;
+                for (uint32_t i = 0; i < n; ++i) {
+                    float t = (float)i / (float)(n - 1);
+                    rad[i] = locs ? 0.0055f * (1.0f - 0.2f * t) : (0.024f + 0.012f * ctx.volume) * (1.0f - 0.5f * t);
+                }
+                KlyVec3 flat = kly_v3_cross(kly_v3(0, 1, 0), outward(bd, root));
+                add_tube(out, pts, rad, n, locs ? 6 : 5, locs ? 1.0f : 0.3f, flat);
+            }
+        break;
+    }
+    case KLY_CHAR_HAIR_PONYTAIL: {
+        KlyVec3 o = kly_v3(hc.x, hc.y + 0.02f, hc.z), root;
+        if (body_ray(bd, o, kly_v3_norm(kly_v3(0, 0.25f, -1)), GB(G_HEAD), 0.2f, &root)) {
+            uint32_t n = grow(bd, kly_v3_add(root, kly_v3(0, 0, -0.012f)), kly_v3(0, 0.2f, -1), 0.6f * L + 0.06f, 0.01f, pts, NP);
+            for (uint32_t i = 0; i < n; ++i) {
+                float t = (float)i / (float)(n - 1);
+                rad[i] = (0.020f + 0.012f * ctx.volume) * (0.55f + 0.45f * cm_sin(KLY_PI * (0.15f + 0.85f * (1.0f - t)) * 0.6f + 0.6f) * (1.0f - 0.5f * t));
+            }
+            add_tube(out, pts, rad, n, 8, 0.8f, kly_v3(1, 0, 0));
+        }
+        break;
+    }
+    case KLY_CHAR_HAIR_BUN: {
+        KlyVec3 o = kly_v3(hc.x, hc.y + 0.04f, hc.z), root;
+        if (body_ray(bd, o, kly_v3_norm(kly_v3(0, 0.5f, -1)), GB(G_HEAD), 0.2f, &root)) {
+            float r = 0.030f + 0.014f * ctx.volume;
+            KlyVec3 c = kly_v3_add(root, kly_v3_scale(kly_v3_norm(kly_v3(0, 0.5f, -1)), r * 0.7f));
+            CharPart tmp = { 0 };
+            part_sphere(&tmp, c, kly_v3(1, 0, 0), kly_v3(0, 1, 0), kly_v3(0, 0, 1), kly_v3(r * 1.1f, r * 0.9f, r), 8, 12, 0,
+                        kly_v2(0, 0), kly_v2(1, 1));
+            uint32_t base = out->p.len;
+            for (uint32_t i = 0; i < tmp.p.len; ++i) {
+                kly_vec_push(&out->p, tmp.p.data[i]);
+                kly_vec_push(&out->uv, kly_v2(0, 0));
+                CharBind bdg = { 0 };
+                bdg.kind = 1;
+                kly_vec_push(&out->bind, bdg);
+            }
+            for (uint32_t i = 0; i < tmp.tri.len; ++i) kly_vec_push(&out->tri, base + tmp.tri.data[i]);
+            part_free(&tmp);
+        }
+        break;
+    }
+    case KLY_CHAR_HAIR_BRAIDS: {
+        for (int s = 0; s < 2; ++s) {
+            KlyVec3 ear = bd->land[s ? L_EAR_R : L_EAR_L];
+            KlyVec3 root = kly_v3_add(ear, kly_v3((s ? 0.006f : -0.006f), -0.004f, -0.034f));
+            KlyVec3 dir = kly_v3((s ? -0.2f : 0.2f), 0.0f, -0.6f);
+            uint32_t n = grow(bd, root, dir, 0.7f * L + 0.05f, 0.012f, pts, NP);
+            /* lumpy, slightly zig-zag plait */
+            KlyVec3 lumpy[NP];
+            for (uint32_t i = 0; i < n; ++i) {
+                float t = (float)i / (float)(n > 1 ? n - 1 : 1);
+                float ph = (float)i * 2.1f;
+                lumpy[i] = kly_v3_add(pts[i], kly_v3(0.003f * cm_sin(ph), 0, 0.003f * cm_cos(ph)));
+                rad[i] = (0.011f + 0.004f * ctx.volume) * (0.8f + 0.25f * fabsf(cm_sin(ph))) * (1.0f - 0.35f * t);
+            }
+            add_tube(out, lumpy, rad, n, 7, 0.9f, kly_v3(1, 0, 0));
+        }
+        break;
+    }
+    default: break;
+    }
+    attach_bind(b, out, GB(G_HEAD) | GB(G_NECK) | GB(G_TORSO) | GB(G_ARM_L) | GB(G_ARM_R));
+    return out->p.len > 0;
+}
+
+/* ---- facial hair ---- */
+
+typedef struct FacialCtx {
+    const CharBody *bd;
+    int kind;
+} FacialCtx;
+
+static float box3(float a, float b, float c, float d) { return fminf(fminf(a, b), fminf(c, d)); }
+
+static float beard_field(const CharBody *bd, KlyVec3 c, int kind, bool neck) {
+    KlyVec3 m = bd->land[L_MOUTH], tip = bd->land[L_NOSE_TIP], ear = bd->land[L_EAR_L];
+    float hw = bd->land[L_MOUTH_L].x;
+    float ax = fabsf(c.x);
+    float mustache = box3(c.y - (m.y + 0.0055f), (tip.y - 0.009f) - c.y, (hw + 0.010f) - ax, c.z - (m.z - 0.03f));
+    float goatee = box3((m.y - 0.007f) - c.y, 0.022f - ax, c.z - (m.z - 0.05f), c.y - (bd->land[L_CHIN].y - 0.03f));
+    if (kind == KLY_CHAR_FACIAL_MUSTACHE) return neck ? -1.0f : mustache;
+    if (kind == KLY_CHAR_FACIAL_GOATEE) return neck ? -1.0f : fmaxf(goatee, fminf(mustache, hw + 0.004f - ax));
+    if (neck) return kind == KLY_CHAR_FACIAL_FULL_BEARD ? fminf(c.z + 0.005f, c.y - (bd->joint[J_HEAD].y - 0.045f)) : -1.0f;
+    /* cheeks and jaw below a line from the nose to just under the ear */
+    float side = cm_saturate((ax - 0.02f) / 0.05f);
+    float limit = cm_lerp(tip.y - 0.012f, ear.y - 0.012f, side);
+    float ell = (c.x / hw) * (c.x / hw) + ((c.y - m.y) / 0.011f) * ((c.y - m.y) / 0.011f);
+    float lips = c.z > m.z - 0.015f ? (ell - 1.2f) * 0.01f : 1.0f; /* negative on the lips */
+    return fminf(fminf(limit - c.y, c.z - (ear.z + 0.006f)), lips);
+}
+
+static float facial_field(const CharBase *b, uint32_t f, KlyVec3 c, const void *ctx) {
+    const FacialCtx *fc = ctx;
+    uint8_t part = b->ftag[f].part;
+    if (b->ftag[f].flags & (FL_LIP_UPPER | FL_LIP_LOWER | FL_LID_UPPER | FL_LID_LOWER)) return -1;
+    if (part == G_HEAD) return beard_field(fc->bd, c, fc->kind, false);
+    if (part == G_NECK) return beard_field(fc->bd, c, fc->kind, true);
+    return -1;
+}
+
+static float facial_off(const CharBase *b, uint32_t v, KlyVec3 p, int depth, const void *ctx) {
+    const FacialCtx *fc = ctx;
+    float base = fc->kind == KLY_CHAR_FACIAL_FULL_BEARD ? 0.012f : fc->kind == KLY_CHAR_FACIAL_SHORT_BEARD ? 0.0045f : 0.0035f;
+    if (fc->kind == KLY_CHAR_FACIAL_FULL_BEARD)
+        base += 0.012f * cm_saturate((fc->bd->land[L_MOUTH].y - p.y) / 0.06f); /* fuller towards the chin */
+    KLY_UNUSED(b);
+    KLY_UNUSED(v);
+    return 0.0008f + base * cm_smoothstep(0.0f, 2.5f, (float)depth);
+}
+
+bool attach_facial_hair(const CharBase *b, int facial, CharAttach *out) {
+    memset(out, 0, sizeof *out);
+    out->material = MAT_HAIR;
+    out->min_gap = 0.0006f;
+    if (facial == KLY_CHAR_FACIAL_NONE || facial == KLY_CHAR_FACIAL_STUBBLE) return false;
+    FacialCtx ctx = { &b->body0, facial };
+    shell(b, out, facial_field, facial_off, &ctx);
+    return out->p.len > 0;
+}
+
+/* ---- garments ---- */
+
+typedef struct GarmentCtx {
+    const CharBody *bd;
+    KlyCharGarmentKind kind;
+    float off;
+} GarmentCtx;
+
+static float garment_field(const CharBase *b, uint32_t f, KlyVec3 c, const void *ctx) {
+    const GarmentCtx *g = ctx;
+    const CharBody *bd = g->bd;
+    const FaceTag *t = &b->ftag[f];
+    float hips = bd->joint[J_HIPS].y, waist = bd->joint[J_SPINE].y, chest = bd->joint[J_SPINE2].y, neck = bd->joint[J_NECK].y;
+    float pub = bd->land[L_PUBIS].y, upleg = bd->joint[J_UPLEG_L].y, knee = bd->joint[J_LEG_L].y, ankle = bd->joint[J_FOOT_L].y;
+    bool torso = t->part == G_TORSO, arm = t->part == G_ARM_L || t->part == G_ARM_R;
+    bool leg = t->part == G_LEG_L || t->part == G_LEG_R, foot = t->part == G_FOOT_L || t->part == G_FOOT_R;
+    /* neckline: a scoop at the front */
+    float scoop = c.z > 0 ? 0.035f * cm_saturate(1.0f - fabsf(c.x) / 0.08f) : 0.0f;
+    float necklimit = (neck - 0.035f - scoop) - c.y;
+    /* along the arm from the shoulder, in units of the arm's length */
+    int o = c.x >= 0 ? 0 : J_SIDE_OFFSET;
+    KlyVec3 sh = bd->joint[J_ARM_L + o], wr = bd->joint[J_HAND_L + o];
+    float alen = kly_v3_dist(sh, wr), along = kly_v3_dot(kly_v3_sub(c, sh), kly_v3_scale(kly_v3_sub(wr, sh), 1.0f / alen)) / alen;
+    switch (g->kind) {
+    case KLY_CHAR_GARMENT_BRIEFS:
+        if (torso) return fminf(hips + 0.005f - c.y, c.y - (pub - 0.08f));
+        if (leg) return c.y - (upleg - 0.055f);
+        return -1;
+    case KLY_CHAR_GARMENT_TOP: return torso ? fminf(c.y - (chest - 0.075f), chest + 0.065f - c.y) : -1;
+    case KLY_CHAR_GARMENT_TSHIRT:
+        if (torso) return fminf(c.y - (hips - 0.02f), necklimit);
+        if (arm) return 0.30f - along;
+        return -1;
+    case KLY_CHAR_GARMENT_LONGSLEEVE:
+    case KLY_CHAR_GARMENT_COAT:
+        if (torso) return fminf(c.y - (hips - (g->kind == KLY_CHAR_GARMENT_COAT ? 0.05f : 0.02f)), necklimit);
+        if (arm) return 0.985f - along;
+        return -1;
+    case KLY_CHAR_GARMENT_SHORTS:
+        if (torso) return waist - c.y;
+        if (leg) return c.y - (knee + 0.13f);
+        return -1;
+    case KLY_CHAR_GARMENT_PANTS:
+        if (torso) return waist - c.y;
+        if (leg) return c.y - (ankle + 0.035f);
+        return -1;
+    case KLY_CHAR_GARMENT_SKIRT: return torso ? fminf(waist + 0.01f - c.y, c.y - (hips - 0.04f)) : -1;
+    case KLY_CHAR_GARMENT_SHOES:
+        if (foot) return 1;
+        if (leg) return (ankle + 0.03f) - c.y;
+        return -1;
+    default: return -1;
+    }
+}
+
+static float garment_off(const CharBase *b, uint32_t v, KlyVec3 p, int depth, const void *ctx) {
+    const GarmentCtx *g = ctx;
+    KLY_UNUSED(b);
+    KLY_UNUSED(v);
+    KLY_UNUSED(p);
+    KLY_UNUSED(depth);
+    return g->off;
+}
+
+/* Silhouette distance from an axis point along a direction (from outside in). */
+static float outer_extent(const CharBody *bd, KlyVec3 c, KlyVec3 d, uint32_t mask) {
+    for (float t = 0.40f; t > 0.0f; t -= 0.002f)
+        if (body_sdf(bd, kly_v3_add(c, kly_v3_scale(d, t)), mask) <= 0.0f) return t;
+    return 0.05f;
+}
+
+/* A flared skirt surface from y0 down to y1. */
+static void flare(const CharBody *bd, CharAttach *a, float y0, float y1, float gap, float flare_amount) {
+    enum { SEG = 32, RINGS = 9 };
+    uint32_t mask = GB(G_TORSO) | GB(G_LEG_L) | GB(G_LEG_R) | GB(G_ARM_L) | GB(G_ARM_R) | GB(G_HAND_L) | GB(G_HAND_R);
+    uint32_t base = a->p.len;
+    float rmax[SEG];
+    for (int s = 0; s < SEG; ++s) rmax[s] = 0;
+    for (int r = 0; r < RINGS; ++r) {
+        float t = (float)r / (float)(RINGS - 1), y = cm_lerp(y0, y1, t);
+        for (int s = 0; s < SEG; ++s) {
+            float a2 = 2.0f * KLY_PI * (float)s / (float)SEG;
+            KlyVec3 d = kly_v3(cm_sin(a2), 0, cm_cos(a2));
+            /* hands hang beside the hips: ignore them below the hips */
+            float e = outer_extent(bd, kly_v3(0, y, -0.012f), d, r == 0 ? mask : (mask & ~(GB(G_ARM_L) | GB(G_ARM_R) | GB(G_HAND_L) | GB(G_HAND_R))));
+            if (e > 0.30f) e = rmax[s];
+            /* a skirt never narrows below its widest point */
+            rmax[s] = fmaxf(rmax[s], e);
+            float rr = rmax[s] + gap + flare_amount * t * t;
+            kly_vec_push(&a->p, kly_v3(d.x * rr, y, -0.012f + d.z * rr));
+            kly_vec_push(&a->uv, kly_v2((float)s / SEG, t));
+            CharBind bdg = { 0 };
+            bdg.kind = 1;
+            kly_vec_push(&a->bind, bdg);
+        }
+    }
+    for (int r = 0; r + 1 < RINGS; ++r)
+        for (int s = 0; s < SEG; ++s) {
+            uint32_t p0 = base + (uint32_t)(r * SEG + s), p1 = base + (uint32_t)(r * SEG + (s + 1) % SEG);
+            uint32_t p2 = p0 + SEG, p3 = p1 + SEG;
+            kly_vec_push(&a->tri, p0);
+            kly_vec_push(&a->tri, p2);
+            kly_vec_push(&a->tri, p3);
+            kly_vec_push(&a->tri, p0);
+            kly_vec_push(&a->tri, p3);
+            kly_vec_push(&a->tri, p1);
+        }
+}
+
+bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, CharAttach *out) {
+    memset(out, 0, sizeof *out);
+    out->material = (uint8_t)(MAT_GARMENT + kind);
+    float off = 0.0035f + 0.0035f * (float)rank + (kind == KLY_CHAR_GARMENT_COAT ? 0.008f : 0.0f) +
+                (kind == KLY_CHAR_GARMENT_SHOES ? 0.003f : 0.0f);
+    out->min_gap = off * 0.6f;
+    GarmentCtx ctx = { &b->body0, kind, off };
+    shell(b, out, garment_field, garment_off, &ctx);
+    const CharBody *bd = &b->body0;
+    if (kind == KLY_CHAR_GARMENT_SKIRT)
+        flare(bd, out, bd->joint[J_HIPS].y - 0.03f, bd->joint[J_LEG_L].y + 0.07f, off, 0.07f);
+    if (kind == KLY_CHAR_GARMENT_COAT)
+        flare(bd, out, bd->joint[J_HIPS].y - 0.04f, bd->joint[J_UPLEG_L].y - 0.24f, off, 0.04f);
+    attach_bind(b, out, GB(G_TORSO) | GB(G_LEG_L) | GB(G_LEG_R) | GB(G_ARM_L) | GB(G_ARM_R) | GB(G_FOOT_L) | GB(G_FOOT_R));
+    return out->p.len > 0;
+}

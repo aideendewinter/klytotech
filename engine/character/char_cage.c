@@ -241,7 +241,8 @@ static void build_leg(Cage *cg, int side, const uint32_t *base) {
             best = fz;
             front = i;
         }
-        H[i] = vtx(cg, surf(cg, hc, d, mask, 0.05f), false);
+        /* the front stays short of the toes; the heel and sides reach the surface */
+        H[i] = vtx(cg, surf(cg, hc, d, mask, d.z > 0.3f ? 0.05f : 0.12f), false);
     }
     for (int i = 0; i < 8; ++i) {
         int i1 = (i + 1) % 8;
@@ -254,10 +255,10 @@ static void build_leg(Cage *cg, int side, const uint32_t *base) {
     uint32_t base6[6] = { L[6][fm], L[6][front], L[6][fq], H[fq], H[front], H[fm] };
     KlyVec3 toe = b->joint[J_TOE_L + o], tip = b->land[side ? L_TOETIP_R : L_TOETIP_L];
     Tube ft = { .nrings = 3, .mask = mask, .part = fp, .band0 = 1, .even = 0.0f, .tmax = 0.08f };
-    ft.c[0] = kly_v3_lerp(kly_v3(an.x, 0.040f, an.z), toe, 0.45f);
-    ft.c[1] = kly_v3_lerp(kly_v3(an.x, 0.032f, an.z), toe, 0.95f);
-    ft.c[2] = kly_v3_lerp(toe, tip, 0.70f);
-    for (int k = 0; k < 3; ++k) ft.axis[k] = kly_v3_norm(kly_v3_sub(tip, kly_v3(an.x, 0.03f, an.z)));
+    ft.c[0] = kly_v3_lerp(kly_v3(an.x, 0.036f, an.z), toe, 0.50f);
+    ft.c[1] = kly_v3_lerp(kly_v3(an.x, 0.028f, an.z), toe, 0.95f);
+    ft.c[2] = kly_v3_add(kly_v3_lerp(toe, tip, 0.78f), kly_v3(0, -0.002f, 0));
+    for (int k = 0; k < 3; ++k) ft.axis[k] = kly_v3(0, 0, 1);
     uint32_t F[3][MAXR];
     tube(cg, base6, 6, &ft, F);
     cap(cg, F[2], 6, fp, 4, 0);

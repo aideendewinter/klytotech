@@ -285,5 +285,113 @@ void char_vertex_normals(uint32_t nv, const KlyVec3 *p, uint32_t nf, const uint3
 
 /* Expression table helpers (char_expr.c). */
 extern const char *const char_expression_names[KLY_CHAR_EXPRESSION_COUNT];
+enum { EXPR_JAW_FORWARD = 14, EXPR_JAW_LEFT = 15, EXPR_JAW_RIGHT = 16, EXPR_JAW_OPEN = 17, EXPR_TONGUE_OUT = 51 };
+
+/* ---- bake parts --------------------------------------------------------------- */
+
+/* Material slots; the bake emits the used ones in this order. */
+enum {
+    MAT_SKIN, MAT_INNER, MAT_EYES, MAT_TEETH, MAT_TONGUE, MAT_HAIR, MAT_GLASSES_FRAME, MAT_GLASSES_LENS,
+    MAT_HEARING, MAT_PROSTHETIC, /* + limb (4) */
+    MAT_GARMENT = MAT_PROSTHETIC + KLY_CHAR_LIMB_COUNT, /* + garment kind */
+    MAT_COUNT = MAT_GARMENT + KLY_CHAR_GARMENT_COUNT
+};
+
+typedef struct CharSkinW {
+    uint16_t j[4];
+    float w[4];
+} CharSkinW;
+
+/* Binding of an attachment vertex to the body: to a welded vertex (kind 0,
+ * offset along its normal in off.x) or to a body triangle (kind 1,
+ * barycentrics u, v and an offset in the triangle's frame: normal, first
+ * edge, their cross product). Offsets are template metres. */
+typedef struct CharBind {
+    uint32_t kind;
+    uint32_t a, b, c;
+    float u, v;
+    KlyVec3 off;
+} CharBind;
+
+typedef enum PartKind { PART_RIGID, PART_BOUND, PART_JAW, PART_TONGUE } PartKind;
+
+typedef struct CharPart {
+    uint8_t material, kind;
+    float min_gap;     /* bound parts: kept at least this far outside the body */
+    KlyVec(KlyVec3) p; /* model space (evaluated) */
+    KlyVec(KlyVec3) n;
+    KlyVec(KlyVec2) uv;
+    KlyVec(CharSkinW) skin;
+    KlyVec(uint32_t) tri;
+    KlyVec(CharBind) bind; /* PART_BOUND: one per vertex */
+} CharPart;
+
+typedef KlyVec(CharPart) CharPartVec;
+
+void part_free(CharPart *p);
+void part_clear(CharPart *p);
+uint32_t part_vertex(CharPart *p, KlyVec3 pos, KlyVec2 uv, int bone);
+void part_tri(CharPart *p, uint32_t a, uint32_t b, uint32_t c);
+/* Smooth normals from the triangles. */
+void part_normals(CharPart *p);
+/* Generators (rigid, single bone). */
+void part_sphere(CharPart *p, KlyVec3 c, KlyVec3 ax, KlyVec3 ay, KlyVec3 az, KlyVec3 r, int rings, int segs, int bone,
+                 KlyVec2 uv0, KlyVec2 uv1);
+void part_tube(CharPart *p, const KlyVec3 *pts, const float *radius, uint32_t n, int sides, float flatten,
+               KlyVec3 flat_axis, bool caps, int bone, KlyVec2 uv0, KlyVec2 uv1);
+
+/* Evaluated body for parts and attachments. */
+typedef struct CharPose {
+    const CharBase *base;
+    const KlyVec3 *p, *n; /* welded positions and normals, model space */
+    const KlyVec3 *joint;  /* J_COUNT */
+    const KlyVec3 *land;   /* L_COUNT */
+    float eye_radius, scale;
+} CharPose;
+
+/* Template-space attachments (hair, beards, garments), generated once per
+ * key and evaluated against each bake's body. */
+typedef struct CharAttach {
+    uint8_t material;
+    float min_gap;
+    KlyVec(KlyVec3) p; /* template positions */
+    KlyVec(KlyVec2) uv;
+    KlyVec(uint32_t) tri;
+    KlyVec(CharBind) bind;
+} CharAttach;
+
+void attach_free(CharAttach *a);
+/* Binds every vertex of `a` to the template (vertex binding where the
+ * vertex came from one, else the nearest triangle among `part_mask`). */
+void attach_bind(const CharBase *b, CharAttach *a, uint32_t part_mask);
+bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out);
+bool attach_facial_hair(const CharBase *b, int facial, CharAttach *out);
+bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, CharAttach *out);
+/* Evaluates an attachment on a posed body into a bound part. */
+void attach_eval(const CharAttach *a, const CharPose *ps, CharPart *out);
+/* Pushes bound part vertices out of the body (min_gap). */
+void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed);
+
+/* Parts made at bake time from the pose. */
+void parts_eyes(const CharPose *ps, CharPartVec *out);
+void parts_mouth(const CharPose *ps, CharPartVec *out);
+void parts_glasses(const CharPose *ps, int style, CharPartVec *out);
+void parts_hearing_aids(const CharPose *ps, int which, CharPartVec *out);
+void parts_prosthesis(const CharPose *ps, int limb, int cut, CharPartVec *out);
+void parts_genital(const CharPose *ps, int variant, float size, CharPartVec *out);
+
+/* Textures (char_skin.c). */
+typedef struct CharTexel {
+    KlyVec3 p;       /* template position */
+    uint8_t part, chart, island;
+    uint16_t flags;
+    bool set;
+} CharTexel;
+CharTexel *skin_gbuffer(const CharBase *b, uint32_t size);
+void skin_texture(const CharBase *b, const CharTexel *g, uint32_t size, const KlyCharacter *c, bool nudity, bool chest,
+                  KlyCharBytes *pixels, uint32_t *mips);
+void eye_texture(const KlyCharEyes *e, KlyCharBytes *pixels, uint32_t *w, uint32_t *h, uint32_t *mips);
+KlyVec3 char_srgb_to_linear3(KlyVec3 s);
+KlyVec3 char_linear_to_srgb3(KlyVec3 c);
 
 #endif

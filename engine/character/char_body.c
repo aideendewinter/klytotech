@@ -213,10 +213,10 @@ void body_eval(const float *sp, CharBody *out) {
     float armf = 1.0f + 0.06f * P(arm_length) - 0.05f * child;
     float handf = (1.0f + 0.10f * P(hand_size) + 0.05f * masc - 0.04f * fem) * (1.0f - 0.18f * child);
     float footf = (1.0f + 0.10f * P(foot_size) + 0.04f * masc - 0.03f * fem) * (1.0f - 0.18f * child);
-    float hipw = 1.0f + 0.10f * P(hip_width) + 0.07f * fem - 0.04f * masc + 0.05f * frame - 0.06f * child;
-    float shw = 1.0f + 0.10f * P(shoulder_width) + 0.07f * masc - 0.06f * fem + 0.06f * frame - 0.10f * child;
-    float chestw = 1.0f + 0.08f * P(chest_width) + 0.04f * masc - 0.03f * fem + 0.04f * frame - 0.04f * child;
-    float waistw = 1.0f + 0.10f * P(waist_width) - 0.06f * fem + 0.03f * masc + 0.03f * frame + 0.08f * child;
+    float hipw = 1.0f + 0.10f * P(hip_width) + 0.08f * fem - 0.07f * masc + 0.05f * frame - 0.06f * child;
+    float shw = 1.0f + 0.10f * P(shoulder_width) + 0.13f * masc - 0.08f * fem + 0.06f * frame - 0.10f * child;
+    float chestw = 1.0f + 0.08f * P(chest_width) + 0.08f * masc - 0.05f * fem + 0.04f * frame - 0.04f * child;
+    float waistw = 1.0f + 0.10f * P(waist_width) - 0.08f * fem + 0.07f * masc + 0.03f * frame + 0.08f * child;
 
     /* vertical layout */
     float ankle_y = 0.085f;
@@ -381,7 +381,7 @@ void body_eval(const float *sp, CharBody *out) {
     uint32_t first;
 
     /* torso, centre line */
-    ellipsoid(b, J_HIPS, G_TORSO, kly_v3(0, hips_y - 0.02f, -0.012f), kly_v3(0.142f * hipw * ff, 0.105f, 0.100f * ff),
+    ellipsoid(b, J_HIPS, G_TORSO, kly_v3(0, hips_y - 0.02f, -0.012f), kly_v3(0.136f * hipw * ff, 0.105f, 0.100f * ff),
               0.04f);
     ellipsoid(b, J_SPINE, G_TORSO, kly_v3(0, spine_y - 0.005f, 0.004f),
               kly_v3(0.130f * waistw * ff, 0.10f * torf, 0.088f * ff), 0.05f);
@@ -397,15 +397,15 @@ void body_eval(const float *sp, CharBody *out) {
     first = b->prim_count;
     /* paired torso */
     cone(b, J_SPINE2, G_TORSO, kly_v3(0.0f, neck_y + 0.01f, -0.035f), kly_v3(0.125f * shw, neck_y - 0.045f, -0.03f),
-         0.040f * (1.0f + 0.3f * mm + 0.1f * masc), 0.026f * (1.0f + 0.3f * mm), 0.035f);
-    ellipsoid(b, J_SPINE2, G_TORSO, kly_v3(0.060f * chestw, spine2_y + 0.035f, 0.062f),
-              kly_v3(0.064f, 0.048f, 0.022f + 0.030f * cm_pos(mm + 0.25f)), 0.03f);
+         0.040f * (1.0f + 0.3f * mm + 0.25f * masc), 0.026f * (1.0f + 0.3f * mm + 0.15f * masc), 0.035f);
+    ellipsoid(b, J_SPINE2, G_TORSO, kly_v3(0.062f * chestw, spine2_y + 0.038f, 0.066f),
+              kly_v3(0.074f, 0.050f, 0.010f + 0.024f * cm_pos(mm + 0.2f) + 0.004f * masc + 0.010f * cm_pos(fatr)), 0.035f);
     ellipsoid(b, J_HIPS, G_TORSO, kly_v3(0.072f * hipw, hips_y - 0.05f, -0.07f),
               kly_v3(0.08f, 0.085f,
-                     (0.040f + 0.02f * cm_pos(P(fat_hips) + 0.5f) + 0.014f * fem + 0.01f * mm) * ff),
+                     (0.040f + 0.02f * cm_pos(P(fat_hips) + 0.5f) + 0.016f * fem - 0.010f * masc + 0.01f * mm) * ff),
               0.04f);
     ellipsoid(b, J_HIPS, G_TORSO, kly_v3(0.128f * hipw, hips_y + 0.01f, -0.012f),
-              kly_v3(0.020f + 0.03f * cm_pos(P(fat_hips)) + 0.025f * cm_pos(fatr) + 0.018f * fem, 0.07f, 0.07f), 0.05f);
+              kly_v3(0.014f + 0.03f * cm_pos(P(fat_hips)) + 0.025f * cm_pos(fatr) + 0.020f * fem, 0.07f, 0.07f), 0.05f);
     /* lats */
     ellipsoid(b, J_SPINE2, G_TORSO, kly_v3(0.105f * chestw, spine2_y - 0.02f, -0.045f),
               kly_v3(0.03f + 0.02f * cm_pos(mm), 0.09f, 0.05f), 0.04f);
@@ -426,14 +426,14 @@ void body_eval(const float *sp, CharBody *out) {
     }
 
     /* neck */
-    float nw = 1.0f + 0.12f * P(neck_width) + 0.08f * masc - 0.06f * fem + 0.06f * mm + 0.05f * fatr - 0.08f * child;
+    float nw = 1.0f + 0.12f * P(neck_width) + 0.12f * masc - 0.08f * fem + 0.06f * mm + 0.05f * fatr - 0.08f * child;
     cone(b, J_NECK, G_NECK, kly_v3(0, neck_y - 0.03f, -0.03f), kly_v3(0, headj_y + 0.025f, -0.006f), 0.052f * nw,
          0.046f * nw, 0.03f);
 
     /* head */
     float fw = 1.0f + 0.08f * P(face_width) + 0.05f * P(fat_face) + 0.04f * child;
-    float jw = 1.0f + 0.12f * P(jaw_width) + 0.06f * masc - 0.05f * fem - 0.06f * child + 0.05f * P(fat_face);
-    float cw = 1.0f + 0.25f * P(chin_width) + 0.10f * masc - 0.08f * fem;
+    float jw = 1.0f + 0.12f * P(jaw_width) + 0.10f * masc - 0.07f * fem - 0.06f * child + 0.05f * P(fat_face);
+    float cw = 1.0f + 0.25f * P(chin_width) + 0.15f * masc - 0.10f * fem;
     ellipsoid(b, J_HEAD, G_HEAD, HP(0, 0.008f, -0.010f), kly_v3(0.077f * hs * (1.0f + 0.03f * P(face_width)), 0.092f * hs, 0.100f * hs),
               0.03f);
     ellipsoid(b, J_HEAD, G_HEAD, HP(0, -0.052f * fl, 0.030f), kly_v3(0.062f * fw * hs, 0.050f * fl * hs, 0.064f * hs), 0.04f);
@@ -442,7 +442,7 @@ void body_eval(const float *sp, CharBody *out) {
     ellipsoid(b, J_HEAD, G_HEAD, HP(0, chin_y + 0.004f, 0.071f), kly_v3(0.020f * cw * hs, 0.017f * hs, 0.016f * hs), 0.025f);
     ellipsoid(b, J_HEAD, G_HEAD, HP(0, 0.022f + 0.006f * P(brow_height), 0.082f),
               kly_v3(0.050f * hs, 0.016f * hs,
-                     0.0075f * hs * cm_clamp(1.0f + 0.6f * P(brow_ridge) + 0.4f * masc - 0.3f * fem - 0.6f * child, 0.2f, 3.0f)),
+                     0.0075f * hs * cm_clamp(1.0f + 0.6f * P(brow_ridge) + 0.8f * masc - 0.4f * fem - 0.6f * child, 0.2f, 3.0f)),
               0.022f);
     /* eyelids: the orbit is recessed, then the skin around each eyeball
      * hugs a sphere slightly larger than the eye (the mesh's lid rim opens
@@ -512,8 +512,8 @@ void body_eval(const float *sp, CharBody *out) {
     float agf = 1.0f + 0.15f * P(fat_arms) + 0.30f * fatr - 0.08f * child;
     float mus = cm_clamp(1.0f + 0.35f * mm, 0.6f, 1.6f);
     first = b->prim_count;
-    ellipsoid(b, J_SHOULDER_L, G_ARM_L, kly_v3_add(sh, kly_v3(0.008f, 0.010f, 0)),
-              kly_v3_scale(kly_v3(0.052f, 0.056f, 0.054f), mus * (1.0f - 0.1f * child)), 0.035f);
+    ellipsoid(b, J_SHOULDER_L, G_ARM_L, kly_v3_add(sh, kly_v3(0.006f, -0.006f, 0)),
+              kly_v3_scale(kly_v3(0.050f, 0.050f, 0.052f), mus * (1.0f - 0.1f * child + 0.08f * masc)), 0.035f);
     cone(b, J_ARM_L, G_ARM_L, sh, el, 0.044f * agf, 0.036f * agf, 0.03f);
     ellipsoid_along(b, J_ARM_L, G_ARM_L, kly_v3_add(kly_v3_lerp(sh, el, 0.48f), kly_v3(0, 0, 0.012f)), adir, kly_v3(0, 0, 1),
                     kly_v3(0.024f + 0.012f * cm_pos(mm), 0.075f, 0.022f + 0.014f * cm_pos(mm + 0.2f)), 0.02f);
@@ -551,7 +551,7 @@ void body_eval(const float *sp, CharBody *out) {
                     kly_v3(0.046f + 0.012f * cm_pos(mm), 0.13f, 0.040f + 0.016f * cm_pos(mm + 0.2f)), 0.03f);
     ellipsoid_along(b, J_UPLEG_L, G_LEG_L, kly_v3_add(kly_v3_lerp(hipj, kn, 0.30f), kly_v3(0.028f, 0, -0.005f)),
                     kly_v3_sub(hipj, kn), kly_v3(1, 0, 0),
-                    kly_v3(0.05f, 0.12f, 0.014f + 0.022f * fem + 0.025f * cm_pos(P(fat_thighs)) + 0.02f * cm_pos(fatr)), 0.04f);
+                    kly_v3(0.05f, 0.12f, 0.012f + 0.024f * fem + 0.025f * cm_pos(P(fat_thighs)) + 0.02f * cm_pos(fatr)), 0.04f);
     ellipsoid_along(b, J_UPLEG_L, G_LEG_L, kly_v3_add(kly_v3_lerp(hipj, kn, 0.35f), kly_v3(-0.03f, 0, 0)),
                     kly_v3_sub(hipj, kn), kly_v3(-1, 0, 0),
                     kly_v3(0.05f, 0.11f, 0.018f + 0.02f * cm_pos(P(fat_thighs)) + 0.02f * cm_pos(fatr)), 0.04f);
@@ -564,11 +564,11 @@ void body_eval(const float *sp, CharBody *out) {
     ellipsoid(b, J_FOOT_L, G_FOOT_L, an, kly_v3(0.032f, 0.036f, 0.034f), 0.02f);
     ellipsoid(b, J_FOOT_L, G_FOOT_L, kly_v3(an.x, 0.038f, an.z - 0.045f * fs), kly_v3(0.034f * fs, 0.037f, 0.036f * fs), 0.02f);
     box(b, J_FOOT_L, G_FOOT_L, kly_v3(an.x + 0.005f, 0.031f, an.z + 0.048f * fs), kly_v3(1, 0, 0), kly_v3(0, 1, 0),
-        kly_v3(0, 0, 1), kly_v3(0.034f * fs, 0.027f, 0.075f * fs), 0.020f, 0.02f);
+        kly_v3(0, 0, 1), kly_v3(0.034f * fs, 0.027f, 0.070f * fs), 0.020f, 0.03f);
     ellipsoid_along(b, J_FOOT_L, G_FOOT_L, kly_v3(an.x + 0.003f, 0.062f, an.z + 0.035f * fs), kly_v3(0, -0.5f, 1.0f),
                     kly_v3(0, 1, 0), kly_v3(0.030f * fs, 0.055f * fs, 0.020f), 0.02f);
-    box(b, J_TOE_L, G_FOOT_L, kly_v3(an.x + 0.010f, 0.020f, an.z + 0.152f * fs), kly_v3(1, 0, 0), kly_v3(0, 1, 0),
-        kly_v3(0, 0, 1), kly_v3(0.036f * fs, 0.014f, 0.036f * fs), 0.013f, 0.015f);
+    box(b, J_TOE_L, G_FOOT_L, kly_v3(an.x + 0.010f, 0.022f, an.z + 0.150f * fs), kly_v3(1, 0, 0), kly_v3(0, 1, 0),
+        kly_v3(0, 0, 1), kly_v3(0.036f * fs, 0.017f, 0.038f * fs), 0.015f, 0.035f);
     mirror_prims(b, first); /* arm, hand and leg */
 
     /* ---- posture ---- */

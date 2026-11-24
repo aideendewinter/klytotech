@@ -633,7 +633,8 @@ void kly_char_bake_apply_morphs(const KlyCharBake *b, const float *weights, KlyV
  * Writing is deterministic (same description, same bytes) and reading is
  * fuzz-tested: unknown entries are skipped with a warning, values are
  * clamped and gated (kly_char_sanitize with default gates plus
- * young_ages from the caller). */
+ * young_ages from the caller). Readers replace the whole description: `c`
+ * must be initialised (kly_char_init); on failure it holds the defaults. */
 void kly_char_write_kdl(const KlyCharacter *c, KlyStrBuf *out);
 bool kly_char_read_kdl(KlyCharacter *c, KlyStr text, const KlyCharGates *g, KlyStrBuf *warnings);
 bool kly_char_save(const KlyCharacter *c, const char *path);
