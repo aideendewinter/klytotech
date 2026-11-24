@@ -27,6 +27,7 @@ bool kly_runtime_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uin
     float znear = cam && cam->near_m > 0 ? cam->near_m : 0.1f, zfar = cam && cam->far_m > 0 ? cam->far_m : 4000.0f;
     out->world = w;
     out->camera = kly_world_pos_normalize(w, g);
+    out->rot = kly_quat_norm(t->rot);
     out->fov_y_rad = (float)(fov_deg * KLY_DEG2RAD);
     out->width = width;
     out->height = height;
@@ -54,26 +55,33 @@ static bool hlod_has_full_zone(const KlyRuntime *rt, KlyHlodKey k) {
     return st.instantiated && !st.fade.draw_lod;
 }
 
-/* Fills f's zone list for the camera's world (main thread). */
+/* Fills f's zone list (every resident world: portal views may look into
+ * any), portal surfaces and the blending shift (main thread). */
 static void collect_zones(KlyRuntime *rt, const KlyRuntimeFrameView *cv, RtFrame *f) {
     kly_vec_clear(&rt->s_draw);
     kly_vec_foreach(KlyZoneKey, k, &rt->instantiated) {
         KlyWorld *w;
         KlyZoneKey key = kly_project_zone_resolve(rt->project, *k, &w);
-        if (w != cv->world) continue;
         RtGpuZone *gz = (RtGpuZone *)(uintptr_t)kly_map_get_or(&rt->render_zones, key, 0);
-        if (gz) kly_vec_push(&rt->s_draw, (RtDrawZone){ gz, kly_world_zone_anchor(w, key) });
+        if (gz) kly_vec_push(&rt->s_draw, (RtDrawZone){ w, gz, kly_world_zone_anchor(w, key) });
     }
     uint32_t n = kly_stream_hlod_selected(rt->stream, NULL, 0);
     kly_vec_resize(&rt->s_hlod, n);
     kly_stream_hlod_selected(rt->stream, rt->s_hlod.data, n);
     kly_vec_foreach(KlyHlodKey, k, &rt->s_hlod) {
-        if (k->world != cv->world || !kly_stream_hlod_resident(rt->stream, *k) || hlod_has_full_zone(rt, *k)) continue;
+        if (!kly_stream_hlod_resident(rt->stream, *k) || hlod_has_full_zone(rt, *k)) continue;
         RtGpuZone *gz = rt_hlod_gpu(rt, *k);
         KlyIVec3 origin = kly_iv3(k->block.x * (1 << k->level), k->block.y * (1 << k->level), k->block.z * (1 << k->level));
-        if (gz) kly_vec_push(&rt->s_draw, (RtDrawZone){ gz, origin });
+        if (gz) kly_vec_push(&rt->s_draw, (RtDrawZone){ k->world, gz, origin });
     }
     KlyIVec3 cs = kly_world_cell_size(cv->world);
+    f->world = cv->world;
+    f->rot = cv->rot;
+    f->near_m = 0.1f;
+    f->portals = kly_portal_surfaces(rt->portals, &f->portal_count);
+    f->settings = rt->settings;
+    KlyShift sh = kly_shift_active(rt->shifts);
+    f->shifting = sh && kly_shift_blend(rt->shifts, sh, kly_runtime_time(rt), &f->blend);
     f->view = cv->view;
     f->proj = cv->proj;
     f->camera_cell = cv->camera.cell;

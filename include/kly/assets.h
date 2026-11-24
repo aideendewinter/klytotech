@@ -259,12 +259,8 @@ typedef struct KlyCookedMaterial {
     KlyCookedTexRef emissive_tex;
 } KlyCookedMaterial;            /* 136 bytes */
 
-/* Same bit in cooked materials (assets.h) and render materials (render.h),
- * shared so both headers can be included together. */
-#ifndef KLY_MATERIAL_DOUBLE_SIDED
-#define KLY_MATERIAL_DOUBLE_SIDED (1u << 0)
-#endif
 enum {
+    KLY_MATERIAL_DOUBLE_SIDED = 1u << 0,
     KLY_MATERIAL_PORTAL = 1u << 1,       /* named KLY_PORTAL or extras kly_portal */
     KLY_MATERIAL_UNLIT = 1u << 2,
 };

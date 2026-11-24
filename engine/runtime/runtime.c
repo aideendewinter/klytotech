@@ -141,6 +141,21 @@ bool kly_runtime_entity_global(const KlyRuntime *rt, KlyEntity e, KlyWorld **wor
     return true;
 }
 
+/* ---- portals ---- */
+
+static KlyPhysicsEcs *portal_physics(void *user, KlyWorld *w) {
+    RtWorld *rw = rt_world(user, w);
+    return rw ? rw->binding : NULL;
+}
+
+static bool portal_face(void *user, KlyAssetRef mesh, uint32_t face, KlyPortalFace *out) {
+    KlyRuntime *rt = user;
+    return kly_portal_resolve_face_assets(rt->assets, mesh, face, out);
+}
+
+KlyPortalSystem *kly_runtime_portals(const KlyRuntime *rt) { return rt->portals; }
+KlyShiftSystem *kly_runtime_shifts(const KlyRuntime *rt) { return rt->shifts; }
+
 /* ---- physics worlds ---- */
 
 static KlyShape *resolve_shape(void *user, uint64_t asset) {
@@ -557,29 +572,64 @@ static void update_membership(KlyRuntime *rt) {
     }
 }
 
+/* Portal promotion needs each view's focus (and camera) in its active
+ * zone's frame. */
+static void feed_portals(KlyRuntime *rt) {
+    KlyPortalFocus foci[KLY_RUNTIME_MAX_VIEWS];
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < KLY_RUNTIME_MAX_VIEWS; ++i) {
+        RtView *v = &rt->views[i];
+        if (!v->used || !v->has_tracker || !v->tracker.has_active || !v->has_focus) continue;
+        KlyWorld *w = v->tracker.world;
+        KlyZoneRef a = v->tracker.active;
+        foci[n] = (KlyPortalFocus){ .world = w, .zone = a, .focus = kly_world_global_to_zone(w, a.anchor, v->focus) };
+        KlyRuntimeFrameView cam;
+        if (kly_runtime_camera(rt, i, 1920, 1080, &cam) && cam.world == w) {
+            foci[n].has_camera = true;
+            foci[n].camera = kly_world_global_to_zone(w, a.anchor, cam.camera);
+            foci[n].camera_rot = cam.rot;
+            foci[n].fov_y_rad = cam.fov_y_rad;
+        }
+        n++;
+    }
+    kly_portal_update_streaming(rt->portals, rt->stream, foci, n);
+}
+
+/* Active zones, portal and script inputs, then one streaming tick whose
+ * loads and unloads land here. */
+static void stream_step(KlyRuntime *rt, bool wait) {
+    for (uint32_t i = 0; i < KLY_RUNTIME_MAX_VIEWS; ++i)
+        if (rt->views[i].used) track_view(rt, &rt->views[i]);
+    feed_portals(rt);
+    if (rt->desc.hooks.pre_stream) rt->desc.hooks.pre_stream(rt->desc.hooks.user, rt);
+    feed_stream_views(rt);
+    /* Lockstep: requests from the previous tick are applied now, so
+     * residency never depends on I/O timing. */
+    if (wait) kly_stream_wait_idle(rt->stream);
+    kly_stream_tick(rt->stream, kly_runtime_time(rt));
+    rt_apply_residency(rt);
+}
+
 void kly_runtime_tick(KlyRuntime *rt) {
     /* 1. input */
     kly_input_tick(rt->input);
-    /* 2. active zones (and physics rebases) */
-    for (uint32_t i = 0; i < KLY_RUNTIME_MAX_VIEWS; ++i)
-        if (rt->views[i].used) track_view(rt, &rt->views[i]);
-    /* 3. portals and other stream inputs */
-    if (rt->desc.hooks.pre_stream) rt->desc.hooks.pre_stream(rt->desc.hooks.user, rt);
-    /* 4. streaming: lockstep waits for last tick's requests here */
-    feed_stream_views(rt);
-    if (!rt->desc.async_streaming) kly_stream_wait_idle(rt->stream);
-    kly_stream_tick(rt->stream, kly_runtime_time(rt));
-    /* 5. implicit zones, physics worlds, world membership of new entities */
-    rt_apply_residency(rt);
-    /* 6. ECS phases (physics steps inside PhysicsSync) */
+    /* 2. ECS phases (PhysicsSync steps every resident world) */
     kly_ecs_progress(rt->ecs, rt->dt);
-    /* 7. zone membership of dynamic entities */
+    /* 3. portal traversal, before membership sees the new positions */
+    kly_portal_step(rt->portals);
+    /* 4. zone membership of dynamic entities */
     update_membership(rt);
-    /* 8. agents */
+    /* 5-7. active zones (physics rebases), portal and script stream inputs,
+     * streaming with its residency changes */
+    stream_step(rt, !rt->desc.async_streaming);
+    /* 8. world shifts (move entities once the destination is resident) */
+    kly_shift_update(rt->shifts, kly_runtime_time(rt));
+    rt_assign_worlds(rt);
+    /* 9. agents */
     kly_agents_frame(rt->agents, rt->dt);
     rt_assign_worlds(rt);
     rt->tick++;
-    /* 9. record / verify */
+    /* 10. record / verify */
     if (rt->session) rt_session_tick(rt);
 }
 
@@ -640,13 +690,7 @@ bool kly_runtime_settled(const KlyRuntime *rt) {
 bool kly_runtime_settle(KlyRuntime *rt, uint32_t max_rounds) {
     if (!max_rounds) max_rounds = 1000;
     for (uint32_t round = 0; round < max_rounds; ++round) {
-        for (uint32_t i = 0; i < KLY_RUNTIME_MAX_VIEWS; ++i)
-            if (rt->views[i].used) track_view(rt, &rt->views[i]);
-        if (rt->desc.hooks.pre_stream) rt->desc.hooks.pre_stream(rt->desc.hooks.user, rt);
-        feed_stream_views(rt);
-        kly_stream_wait_idle(rt->stream);
-        kly_stream_tick(rt->stream, kly_runtime_time(rt));
-        rt_apply_residency(rt);
+        stream_step(rt, true);
         if (round > 0 && kly_runtime_settled(rt)) return true;
     }
     kly_log_warn("runtime: streaming did not settle in %u rounds", max_rounds);
@@ -845,11 +889,15 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     if (rt->desc.audio) rt->audio = kly_audio_create(&(KlyAudioDesc){ 0 });
     rt->modules = kly_module_host_create(&(KlyModuleHostDesc){ .ecs = rt->ecs, .first_module_id = RT_GAME_MODULE_BASE, .user = rt });
 
+    rt->portals = kly_portal_system_create(&(KlyPortalSystemDesc){
+        .project = rt->project, .physics = portal_physics, .resolve_face = rt->assets ? portal_face : NULL, .user = rt });
     rt_tiles_register_section(rt);
     KlyStreamDesc sd = { .project = rt->project, .jobs = rt->io, .presentation = rt->render != NULL };
     rt_loader_init(rt, &sd.loader);
     rt->stream = kly_stream_create(&sd);
     rt_save_init(rt);
+    rt->shifts = kly_shift_system_create(&(KlyShiftSystemDesc){ .portals = rt->portals, .streamer = rt->stream });
+    kly_shift_set_current(rt->shifts);
 
     rt->q_dynamic = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = {
         { KLY_ID(KlyDynamic), KLY_ACCESS_NONE, KLY_OPER_AND }, { KLY_ID(KlyTransform), KLY_ACCESS_READ, KLY_OPER_AND } } });
@@ -877,6 +925,8 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
 void kly_runtime_destroy(KlyRuntime *rt) {
     if (!rt) return;
     rt_session_free(rt);
+    if (rt->shifts && kly_shift_current() == rt->shifts) kly_shift_set_current(NULL);
+    kly_shift_system_destroy(rt->shifts);
     /* Uninstantiates every zone through the loader (saves, agents, ECS). */
     kly_stream_destroy(rt->stream);
     rt->stream = NULL;
@@ -886,6 +936,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     }
     while (rt->implicit.len) rt_implicit_unload(rt, rt->implicit.len - 1);
     kly_vec_free(&rt->implicit);
+    kly_portal_system_destroy(rt->portals);
     kly_module_host_destroy(rt->modules);
     kly_vec_foreach(RtWorld *, rwp, &rt->worlds) {
         RtWorld *rw = *rwp;

@@ -92,6 +92,9 @@ void kly_physics_ecs_set_zone_offset(KlyPhysicsEcs *b, KlyEntity zone, KlyDVec3 
 }
 
 void kly_physics_ecs_set_default_offset(KlyPhysicsEcs *b, KlyDVec3 offset) { b->default_offset = offset; }
+KlyDVec3 kly_physics_ecs_zone_offset(const KlyPhysicsEcs *b, KlyEntity zone) {
+    return zone ? offset_for(b, kly_pair(KLY_ID(InZone), zone)) : b->default_offset;
+}
 KlyPhysicsWorld *kly_physics_ecs_world(const KlyPhysicsEcs *b) { return b->world; }
 
 static KlyVec3 to_physics(KlyVec3 local, KlyDVec3 off) {

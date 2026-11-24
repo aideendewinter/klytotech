@@ -353,7 +353,7 @@ KLY_TEST(wfc_max_count_needs_height_exterior) {
                     if (t == lamp) {
                         lamps++;
                         bool ok = false;
-                        for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f) {
+                        for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f) {
                             if (kly_face_is_vertical(f)) continue;
                             if (kly_tile_grid_get(g, x + kly_face_dx(f), y, z + kly_face_dz(f), 0).tile == post) ok = true;
                         }
@@ -624,7 +624,7 @@ static void build_pipe_kit(KlyTileset *ts) {
         snprintf(name, sizeof name, "pipe%02u", m);
         KlyTileDef *t = kly_tileset_add_tile(ts, name, 0);
         t->weight = m == 0 ? 40 : 1 + (m % 7);
-        for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f) {
+        for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f) {
             bool on = (m >> f) & 1u;
             t->faces[f].socket = (uint16_t)(kly_face_is_vertical(f) ? (on ? vp : vn) : (on ? p : n));
         }
@@ -635,7 +635,7 @@ static void build_pipe_kit(KlyTileset *ts) {
         t->weight = 2;
         t->rotations = 4;
         t->mirror = m & 1u;
-        for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f)
+        for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f)
             t->faces[f].socket = (uint16_t)(kly_face_is_vertical(f) ? vn : ((m >> (f / 2)) & 1u ? e : n));
         t->faces[KLY_FACE_NX].orient = 1;
     }

@@ -143,6 +143,8 @@ struct KlyRuntime {
     KlyModuleHost *modules;
     KlyZoneGenRegistry *zonegen;
     RtRender *render;
+    KlyPortalSystem *portals;
+    KlyShiftSystem *shifts;
     char *settings_path;
 
     RtWorldVec worlds;

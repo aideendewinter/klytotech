@@ -21,7 +21,7 @@
  * - Frames: kly_rhi_frame_begin waits until the frame slot's previous GPU work
  *   is done, then releases deferred destructions and reclaims staging memory.
  * - Synchronization is explicit (kly_cmd_barriers) or computed by the render
- *   graph (render_graph.h). Accesses are described with KlyAccess flags.
+ *   graph (render_graph.h). Accesses are described with KlyRhiAccess flags.
  * - Resources are shared between queue families (concurrent sharing), so
  *   crossing queues needs a semaphore wait (KlySyncPoint) but no ownership
  *   transfer.
@@ -108,39 +108,39 @@ uint64_t kly_format_mip_bytes(KlyFormat format, uint32_t width, uint32_t height,
  * How a command uses a resource. Barriers go from one access set to
  * another; the backend derives stages, access masks and image layouts. */
 
-typedef enum KlyAccess {
-    KLY_ACCESS_NONE = 0,
-    KLY_ACCESS_INDIRECT = 1u << 0,
-    KLY_ACCESS_INDEX = 1u << 1,
-    KLY_ACCESS_VERTEX = 1u << 2,
-    KLY_ACCESS_UNIFORM = 1u << 3,
-    KLY_ACCESS_SHADER_READ = 1u << 4,   /* graphics stages: sampled or storage read */
-    KLY_ACCESS_SHADER_WRITE = 1u << 5,  /* graphics stages: storage write */
-    KLY_ACCESS_COMPUTE_READ = 1u << 6,
-    KLY_ACCESS_COMPUTE_WRITE = 1u << 7,
-    KLY_ACCESS_COLOR_TARGET = 1u << 8,  /* colour attachment read/write */
-    KLY_ACCESS_DEPTH_WRITE = 1u << 9,   /* depth attachment test + write */
-    KLY_ACCESS_DEPTH_READ = 1u << 10,   /* depth attachment test, read-only */
-    KLY_ACCESS_TRANSFER_READ = 1u << 11,
-    KLY_ACCESS_TRANSFER_WRITE = 1u << 12,
-    KLY_ACCESS_HOST_READ = 1u << 13,
-    KLY_ACCESS_HOST_WRITE = 1u << 14,
-    KLY_ACCESS_PRESENT = 1u << 15,
-} KlyAccess;
+typedef enum KlyRhiAccess {
+    KLY_RHI_ACCESS_NONE = 0,
+    KLY_RHI_ACCESS_INDIRECT = 1u << 0,
+    KLY_RHI_ACCESS_INDEX = 1u << 1,
+    KLY_RHI_ACCESS_VERTEX = 1u << 2,
+    KLY_RHI_ACCESS_UNIFORM = 1u << 3,
+    KLY_RHI_ACCESS_SHADER_READ = 1u << 4,   /* graphics stages: sampled or storage read */
+    KLY_RHI_ACCESS_SHADER_WRITE = 1u << 5,  /* graphics stages: storage write */
+    KLY_RHI_ACCESS_COMPUTE_READ = 1u << 6,
+    KLY_RHI_ACCESS_COMPUTE_WRITE = 1u << 7,
+    KLY_RHI_ACCESS_COLOR_TARGET = 1u << 8,  /* colour attachment read/write */
+    KLY_RHI_ACCESS_DEPTH_WRITE = 1u << 9,   /* depth attachment test + write */
+    KLY_RHI_ACCESS_DEPTH_READ = 1u << 10,   /* depth attachment test, read-only */
+    KLY_RHI_ACCESS_TRANSFER_READ = 1u << 11,
+    KLY_RHI_ACCESS_TRANSFER_WRITE = 1u << 12,
+    KLY_RHI_ACCESS_HOST_READ = 1u << 13,
+    KLY_RHI_ACCESS_HOST_WRITE = 1u << 14,
+    KLY_RHI_ACCESS_PRESENT = 1u << 15,
+} KlyRhiAccess;
 
-#define KLY_ACCESS_WRITE_MASK                                                                  \
-    (KLY_ACCESS_SHADER_WRITE | KLY_ACCESS_COMPUTE_WRITE | KLY_ACCESS_COLOR_TARGET |           \
-     KLY_ACCESS_DEPTH_WRITE | KLY_ACCESS_TRANSFER_WRITE | KLY_ACCESS_HOST_WRITE)
-#define KLY_ACCESS_READ_MASK                                                                   \
-    (KLY_ACCESS_INDIRECT | KLY_ACCESS_INDEX | KLY_ACCESS_VERTEX | KLY_ACCESS_UNIFORM |         \
-     KLY_ACCESS_SHADER_READ | KLY_ACCESS_COMPUTE_READ | KLY_ACCESS_DEPTH_READ |                \
-     KLY_ACCESS_TRANSFER_READ | KLY_ACCESS_HOST_READ | KLY_ACCESS_PRESENT)
+#define KLY_RHI_ACCESS_WRITE_MASK                                                                  \
+    (KLY_RHI_ACCESS_SHADER_WRITE | KLY_RHI_ACCESS_COMPUTE_WRITE | KLY_RHI_ACCESS_COLOR_TARGET |           \
+     KLY_RHI_ACCESS_DEPTH_WRITE | KLY_RHI_ACCESS_TRANSFER_WRITE | KLY_RHI_ACCESS_HOST_WRITE)
+#define KLY_RHI_ACCESS_READ_MASK                                                                   \
+    (KLY_RHI_ACCESS_INDIRECT | KLY_RHI_ACCESS_INDEX | KLY_RHI_ACCESS_VERTEX | KLY_RHI_ACCESS_UNIFORM |         \
+     KLY_RHI_ACCESS_SHADER_READ | KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_DEPTH_READ |                \
+     KLY_RHI_ACCESS_TRANSFER_READ | KLY_RHI_ACCESS_HOST_READ | KLY_RHI_ACCESS_PRESENT)
 /* Accesses a compute or transfer queue can perform. */
-#define KLY_ACCESS_COMPUTE_QUEUE_MASK                                                          \
-    (KLY_ACCESS_INDIRECT | KLY_ACCESS_UNIFORM | KLY_ACCESS_COMPUTE_READ |                      \
-     KLY_ACCESS_COMPUTE_WRITE | KLY_ACCESS_TRANSFER_READ | KLY_ACCESS_TRANSFER_WRITE)
+#define KLY_RHI_ACCESS_COMPUTE_QUEUE_MASK                                                          \
+    (KLY_RHI_ACCESS_INDIRECT | KLY_RHI_ACCESS_UNIFORM | KLY_RHI_ACCESS_COMPUTE_READ |                      \
+     KLY_RHI_ACCESS_COMPUTE_WRITE | KLY_RHI_ACCESS_TRANSFER_READ | KLY_RHI_ACCESS_TRANSFER_WRITE)
 
-static inline bool kly_access_writes(uint32_t a) { return (a & KLY_ACCESS_WRITE_MASK) != 0; }
+static inline bool kly_rhi_access_writes(uint32_t a) { return (a & KLY_RHI_ACCESS_WRITE_MASK) != 0; }
 
 /* Image layout implied by an access set. Any write other than attachment or
  * transfer means storage, which uses GENERAL. */
@@ -444,7 +444,7 @@ bool kly_rhi_pipeline_cache_save(KlyRhi *rhi);
 typedef struct KlyBarrier {
     KlyTexture texture; /* set one of texture / buffer; neither = global memory barrier */
     KlyBuffer buffer;
-    uint32_t before, after; /* KlyAccess */
+    uint32_t before, after; /* KlyRhiAccess */
     /* Previous contents not needed (layout from UNDEFINED). With before =
      * NONE the barrier still waits for all earlier work on the queue, so
      * reused memory is safe. */
@@ -590,7 +590,7 @@ KlyFormat kly_rhi_swapchain_format(const KlySwapchain *sc);
 /* The image to render this frame, in access NONE (contents undefined); null
  * when the swapchain is out of date (resize and retry). */
 KlyTexture kly_rhi_swapchain_acquire(KlyRhi *rhi, KlySwapchain *sc);
-/* The image must be in KLY_ACCESS_PRESENT, with a submit that named this swapchain. */
+/* The image must be in KLY_RHI_ACCESS_PRESENT, with a submit that named this swapchain. */
 bool kly_rhi_swapchain_present(KlyRhi *rhi, KlySwapchain *sc);
 
 KLY_EXTERN_C_END

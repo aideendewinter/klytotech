@@ -31,7 +31,7 @@ static uint32_t compiled_index(const KlyRenderGraph *g, KlyRgPass p) {
 
 KLY_TEST(rg_culls_passes_nobody_consumes) {
     KlyRenderGraph *g = kly_rg_create(NULL);
-    KlyRgTexture out = kly_rg_import_texture(g, "backbuffer", (KlyTexture){ 1 }, &k_rt, KLY_ACCESS_NONE, KLY_ACCESS_PRESENT);
+    KlyRgTexture out = kly_rg_import_texture(g, "backbuffer", (KlyTexture){ 1 }, &k_rt, KLY_RHI_ACCESS_NONE, KLY_RHI_ACCESS_PRESENT);
     KlyRgTexture unused = kly_rg_texture(g, "unused", &k_rt);
     KlyRgTexture mid = kly_rg_texture(g, "mid", &k_rt);
     KlyRgPass a = kly_rg_add_pass(g, "dead", KLY_QUEUE_GRAPHICS, NULL, NULL, 0);
@@ -39,10 +39,10 @@ KLY_TEST(rg_culls_passes_nobody_consumes) {
     KlyRgPass b = kly_rg_add_pass(g, "produce", KLY_QUEUE_GRAPHICS, NULL, NULL, 0);
     kly_rg_color(g, b, 0, mid, KLY_LOAD_CLEAR, k_black);
     KlyRgPass c = kly_rg_add_pass(g, "consume", KLY_QUEUE_GRAPHICS, NULL, NULL, 0);
-    kly_rg_use_texture(g, c, mid, KLY_ACCESS_SHADER_READ);
+    kly_rg_use_texture(g, c, mid, KLY_RHI_ACCESS_SHADER_READ);
     kly_rg_color(g, c, 0, out, KLY_LOAD_CLEAR, k_black);
     KlyRgPass d = kly_rg_add_pass(g, "capture", KLY_QUEUE_GRAPHICS, NULL, NULL, 0);
-    kly_rg_use_texture(g, d, unused, KLY_ACCESS_TRANSFER_READ); /* reads 'unused' but ... */
+    kly_rg_use_texture(g, d, unused, KLY_RHI_ACCESS_TRANSFER_READ); /* reads 'unused' but ... */
     KLY_REQUIRE(kly_rg_compile(g, NULL));
     KLY_EXPECT(kly_rg_pass_culled(g, a)); /* ... 'capture' itself is culled, so 'dead' is too */
     KLY_EXPECT(kly_rg_pass_culled(g, d));
@@ -60,7 +60,7 @@ KLY_TEST(rg_culls_passes_nobody_consumes) {
 KLY_TEST(rg_load_op_decides_dependencies) {
     for (int load = 0; load < 2; load++) {
         KlyRenderGraph *g = kly_rg_create(NULL);
-        KlyRgTexture out = kly_rg_import_texture(g, "out", (KlyTexture){ 1 }, &k_rt, KLY_ACCESS_NONE, KLY_ACCESS_NONE);
+        KlyRgTexture out = kly_rg_import_texture(g, "out", (KlyTexture){ 1 }, &k_rt, KLY_RHI_ACCESS_NONE, KLY_RHI_ACCESS_NONE);
         KlyRgTexture depth = kly_rg_texture(g, "depth", &k_depth);
         KlyRgPass pre = kly_rg_add_pass(g, "prepass", KLY_QUEUE_GRAPHICS, NULL, NULL, 0);
         kly_rg_depth(g, pre, depth, KLY_LOAD_CLEAR, 1.0f, true);
@@ -74,8 +74,8 @@ KLY_TEST(rg_load_op_decides_dependencies) {
         if (load) {
             const KlyRgBarrier *b = find_barrier(g, 1, depth.id, true);
             KLY_REQUIRE(b != NULL);
-            KLY_EXPECT_EQ_U64(b->before, KLY_ACCESS_DEPTH_WRITE);
-            KLY_EXPECT_EQ_U64(b->after, KLY_ACCESS_DEPTH_READ);
+            KLY_EXPECT_EQ_U64(b->before, KLY_RHI_ACCESS_DEPTH_WRITE);
+            KLY_EXPECT_EQ_U64(b->after, KLY_RHI_ACCESS_DEPTH_READ);
             KLY_EXPECT_EQ_INT(b->old_layout, KLY_LAYOUT_DEPTH_TARGET);
             KLY_EXPECT_EQ_INT(b->new_layout, KLY_LAYOUT_DEPTH_READ_ONLY);
         }
@@ -87,23 +87,23 @@ KLY_TEST(rg_load_op_decides_dependencies) {
 
 KLY_TEST(rg_barriers_raw_war_and_layouts) {
     KlyRenderGraph *g = kly_rg_create(NULL);
-    KlyRgTexture out = kly_rg_import_texture(g, "out", (KlyTexture){ 1 }, &k_rt, KLY_ACCESS_NONE, KLY_ACCESS_PRESENT);
+    KlyRgTexture out = kly_rg_import_texture(g, "out", (KlyTexture){ 1 }, &k_rt, KLY_RHI_ACCESS_NONE, KLY_RHI_ACCESS_PRESENT);
     KlyRgTexture color = kly_rg_texture(g, "color", &k_rt);
     KlyRgBuffer args = kly_rg_buffer(g, "args", &(KlyRgBufferDesc){ 256 });
     KlyRgPass p0 = kly_rg_add_pass(g, "cull", KLY_QUEUE_GRAPHICS, NULL, NULL, 0);
-    kly_rg_use_buffer(g, p0, args, KLY_ACCESS_COMPUTE_WRITE);
+    kly_rg_use_buffer(g, p0, args, KLY_RHI_ACCESS_COMPUTE_WRITE);
     KlyRgPass p1 = kly_rg_add_pass(g, "draw", KLY_QUEUE_GRAPHICS, NULL, NULL, 0);
-    kly_rg_use_buffer(g, p1, args, KLY_ACCESS_INDIRECT);
+    kly_rg_use_buffer(g, p1, args, KLY_RHI_ACCESS_INDIRECT);
     kly_rg_color(g, p1, 0, color, KLY_LOAD_CLEAR, k_black);
     KlyRgPass p2 = kly_rg_add_pass(g, "post", KLY_QUEUE_GRAPHICS, NULL, NULL, 0);
-    kly_rg_use_texture(g, p2, color, KLY_ACCESS_SHADER_READ);
+    kly_rg_use_texture(g, p2, color, KLY_RHI_ACCESS_SHADER_READ);
     kly_rg_color(g, p2, 0, out, KLY_LOAD_CLEAR, k_black);
     KlyRgPass p3 = kly_rg_add_pass(g, "post2", KLY_QUEUE_GRAPHICS, NULL, NULL, 0);
-    kly_rg_use_texture(g, p3, color, KLY_ACCESS_SHADER_READ); /* same read again: no barrier */
+    kly_rg_use_texture(g, p3, color, KLY_RHI_ACCESS_SHADER_READ); /* same read again: no barrier */
     kly_rg_color(g, p3, 0, out, KLY_LOAD_LOAD, NULL);
     KlyRgPass p4 = kly_rg_add_pass(g, "reuse", KLY_QUEUE_GRAPHICS, NULL, NULL, 0);
-    kly_rg_use_buffer(g, p4, args, KLY_ACCESS_COMPUTE_WRITE); /* WAR after the indirect read */
-    kly_rg_use_texture(g, p4, out, KLY_ACCESS_TRANSFER_WRITE);
+    kly_rg_use_buffer(g, p4, args, KLY_RHI_ACCESS_COMPUTE_WRITE); /* WAR after the indirect read */
+    kly_rg_use_texture(g, p4, out, KLY_RHI_ACCESS_TRANSFER_WRITE);
     KLY_REQUIRE(kly_rg_compile(g, NULL));
     KLY_EXPECT_EQ_INT(kly_rg_compiled_count(g), 5);
 
@@ -111,8 +111,8 @@ KLY_TEST(rg_barriers_raw_war_and_layouts) {
     KLY_EXPECT(find_barrier(g, 0, args.id, false) == NULL);
     const KlyRgBarrier *b = find_barrier(g, 1, args.id, false);
     KLY_REQUIRE(b);
-    KLY_EXPECT_EQ_U64(b->before, KLY_ACCESS_COMPUTE_WRITE);
-    KLY_EXPECT_EQ_U64(b->after, KLY_ACCESS_INDIRECT);
+    KLY_EXPECT_EQ_U64(b->before, KLY_RHI_ACCESS_COMPUTE_WRITE);
+    KLY_EXPECT_EQ_U64(b->after, KLY_RHI_ACCESS_INDIRECT);
     b = find_barrier(g, 1, color.id, true); /* first use: discard into an attachment */
     KLY_REQUIRE(b);
     KLY_EXPECT(b->discard);
@@ -120,17 +120,17 @@ KLY_TEST(rg_barriers_raw_war_and_layouts) {
     KLY_EXPECT_EQ_INT(b->new_layout, KLY_LAYOUT_COLOR_TARGET);
     b = find_barrier(g, 2, color.id, true);
     KLY_REQUIRE(b);
-    KLY_EXPECT_EQ_U64(b->before, KLY_ACCESS_COLOR_TARGET);
-    KLY_EXPECT_EQ_U64(b->after, KLY_ACCESS_SHADER_READ);
+    KLY_EXPECT_EQ_U64(b->before, KLY_RHI_ACCESS_COLOR_TARGET);
+    KLY_EXPECT_EQ_U64(b->after, KLY_RHI_ACCESS_SHADER_READ);
     KLY_EXPECT_EQ_INT(b->new_layout, KLY_LAYOUT_SHADER_READ_ONLY);
     KLY_EXPECT(find_barrier(g, 3, color.id, true) == NULL);
     b = find_barrier(g, 3, out.id, true); /* WAW on the same attachment */
     KLY_REQUIRE(b);
-    KLY_EXPECT_EQ_U64(b->before, KLY_ACCESS_COLOR_TARGET);
+    KLY_EXPECT_EQ_U64(b->before, KLY_RHI_ACCESS_COLOR_TARGET);
     b = find_barrier(g, 4, args.id, false);
     KLY_REQUIRE(b);
-    KLY_EXPECT_EQ_U64(b->before, KLY_ACCESS_INDIRECT);
-    KLY_EXPECT_EQ_U64(b->after, KLY_ACCESS_COMPUTE_WRITE);
+    KLY_EXPECT_EQ_U64(b->before, KLY_RHI_ACCESS_INDIRECT);
+    KLY_EXPECT_EQ_U64(b->after, KLY_RHI_ACCESS_COMPUTE_WRITE);
     b = find_barrier(g, 4, out.id, true);
     KLY_REQUIRE(b);
     KLY_EXPECT_EQ_INT(b->old_layout, KLY_LAYOUT_COLOR_TARGET);
@@ -140,22 +140,22 @@ KLY_TEST(rg_barriers_raw_war_and_layouts) {
     const KlyRgBarrier *fb = kly_rg_final_barriers(g, &nf);
     KLY_REQUIRE(nf == 1);
     KLY_EXPECT_EQ_U64(fb[0].resource, out.id);
-    KLY_EXPECT_EQ_U64(fb[0].before, KLY_ACCESS_TRANSFER_WRITE);
+    KLY_EXPECT_EQ_U64(fb[0].before, KLY_RHI_ACCESS_TRANSFER_WRITE);
     KLY_EXPECT_EQ_INT(fb[0].new_layout, KLY_LAYOUT_PRESENT);
     kly_rg_destroy(g);
 }
 
 KLY_TEST(rg_imported_initial_state_is_respected) {
     KlyRenderGraph *g = kly_rg_create(NULL);
-    KlyRgTexture hist = kly_rg_import_texture(g, "history", (KlyTexture){ 1 }, &k_rt, KLY_ACCESS_SHADER_READ,
-                                              KLY_ACCESS_SHADER_READ);
-    KlyRgTexture out = kly_rg_import_texture(g, "out", (KlyTexture){ 2 }, &k_rt, KLY_ACCESS_NONE, KLY_ACCESS_NONE);
+    KlyRgTexture hist = kly_rg_import_texture(g, "history", (KlyTexture){ 1 }, &k_rt, KLY_RHI_ACCESS_SHADER_READ,
+                                              KLY_RHI_ACCESS_SHADER_READ);
+    KlyRgTexture out = kly_rg_import_texture(g, "out", (KlyTexture){ 2 }, &k_rt, KLY_RHI_ACCESS_NONE, KLY_RHI_ACCESS_NONE);
     KlyRgPass p = kly_rg_add_pass(g, "taa", KLY_QUEUE_GRAPHICS, NULL, NULL, 0);
-    kly_rg_use_texture(g, p, hist, KLY_ACCESS_SHADER_READ);
+    kly_rg_use_texture(g, p, hist, KLY_RHI_ACCESS_SHADER_READ);
     kly_rg_color(g, p, 0, out, KLY_LOAD_CLEAR, k_black);
     KlyRgPass w = kly_rg_add_pass(g, "update history", KLY_QUEUE_GRAPHICS, NULL, NULL, 0);
-    kly_rg_use_texture(g, w, out, KLY_ACCESS_TRANSFER_READ);
-    kly_rg_use_texture(g, w, hist, KLY_ACCESS_TRANSFER_WRITE);
+    kly_rg_use_texture(g, w, out, KLY_RHI_ACCESS_TRANSFER_READ);
+    kly_rg_use_texture(g, w, hist, KLY_RHI_ACCESS_TRANSFER_WRITE);
     KLY_REQUIRE(kly_rg_compile(g, NULL));
     /* History keeps its contents (not discarded) and transitions back at the end. */
     const KlyRgBarrier *b = find_barrier(g, 0, hist.id, true);
@@ -164,7 +164,7 @@ KLY_TEST(rg_imported_initial_state_is_respected) {
     KLY_EXPECT_EQ_INT(b->old_layout, KLY_LAYOUT_SHADER_READ_ONLY);
     b = find_barrier(g, 1, hist.id, true);
     KLY_REQUIRE(b);
-    KLY_EXPECT_EQ_U64(b->before, KLY_ACCESS_SHADER_READ); /* WAR */
+    KLY_EXPECT_EQ_U64(b->before, KLY_RHI_ACCESS_SHADER_READ); /* WAR */
     KLY_EXPECT_EQ_INT(b->new_layout, KLY_LAYOUT_TRANSFER_DST);
     uint32_t nf = 0;
     const KlyRgBarrier *fb = kly_rg_final_barriers(g, &nf);
@@ -187,7 +187,7 @@ static KlyRgMemoryReq fixed_req(void *user, const KlyRgTextureDesc *t, const Kly
  * t1 and t3) never overlap in time, so they can share memory. */
 static KlyRenderGraph *chain_graph(KlyRgTexture t[4]) {
     KlyRenderGraph *g = kly_rg_create(NULL);
-    KlyRgTexture out = kly_rg_import_texture(g, "out", (KlyTexture){ 1 }, &k_rt, KLY_ACCESS_NONE, KLY_ACCESS_NONE);
+    KlyRgTexture out = kly_rg_import_texture(g, "out", (KlyTexture){ 1 }, &k_rt, KLY_RHI_ACCESS_NONE, KLY_RHI_ACCESS_NONE);
     for (int i = 0; i < 4; i++) {
         char name[16];
         snprintf(name, sizeof name, "t%d", i);
@@ -197,7 +197,7 @@ static KlyRenderGraph *chain_graph(KlyRgTexture t[4]) {
         char name[16];
         snprintf(name, sizeof name, "p%d", i);
         KlyRgPass p = kly_rg_add_pass(g, name, KLY_QUEUE_GRAPHICS, NULL, NULL, 0);
-        if (i > 0) kly_rg_use_texture(g, p, t[i - 1], KLY_ACCESS_SHADER_READ);
+        if (i > 0) kly_rg_use_texture(g, p, t[i - 1], KLY_RHI_ACCESS_SHADER_READ);
         kly_rg_color(g, p, 0, i < 4 ? t[i] : out, KLY_LOAD_CLEAR, k_black);
     }
     return g;
@@ -223,7 +223,7 @@ KLY_TEST(rg_aliases_transients_by_lifetime) {
     const KlyRgBarrier *b = find_barrier(g, 2, t[2].id, true);
     KLY_REQUIRE(b);
     KLY_EXPECT(b->discard);
-    KLY_EXPECT(b->before & KLY_ACCESS_SHADER_READ);
+    KLY_EXPECT(b->before & KLY_RHI_ACCESS_SHADER_READ);
     /* Without aliasing every transient gets its own range. */
     KLY_REQUIRE(kly_rg_compile(g, &(KlyRgCompileDesc){ .memory = fixed_req, .disable_aliasing = true }));
     KLY_EXPECT_EQ_U64(kly_rg_heap_size(g, 0), 3 * 65536 + 64000);
@@ -232,13 +232,13 @@ KLY_TEST(rg_aliases_transients_by_lifetime) {
 
 KLY_TEST(rg_heaps_split_by_memory_type) {
     KlyRenderGraph *g = kly_rg_create(NULL);
-    KlyRgTexture out = kly_rg_import_texture(g, "out", (KlyTexture){ 1 }, &k_rt, KLY_ACCESS_NONE, KLY_ACCESS_NONE);
+    KlyRgTexture out = kly_rg_import_texture(g, "out", (KlyTexture){ 1 }, &k_rt, KLY_RHI_ACCESS_NONE, KLY_RHI_ACCESS_NONE);
     KlyRgTexture d = kly_rg_texture(g, "depth", &k_depth);
     KlyRgBuffer buf = kly_rg_buffer(g, "buf", &(KlyRgBufferDesc){ 5000 });
     KlyRgPass p = kly_rg_add_pass(g, "p", KLY_QUEUE_GRAPHICS, NULL, NULL, 0);
     kly_rg_color(g, p, 0, out, KLY_LOAD_CLEAR, k_black);
     kly_rg_depth(g, p, d, KLY_LOAD_CLEAR, 1, true);
-    kly_rg_use_buffer(g, p, buf, KLY_ACCESS_SHADER_READ);
+    kly_rg_use_buffer(g, p, buf, KLY_RHI_ACCESS_SHADER_READ);
     uint32_t bits[2] = { 0x1, 0x2 };
     KLY_REQUIRE(kly_rg_compile(g, &(KlyRgCompileDesc){ .memory = fixed_req, .memory_user = bits }));
     /* buffers never share with textures; the depth texture's memory types don't match colour's */
@@ -253,14 +253,14 @@ KLY_TEST(rg_heaps_split_by_memory_type) {
 
 static KlyRenderGraph *async_graph(KlyRgBuffer *args, KlyRgPass *cull, KlyRgPass *draw) {
     KlyRenderGraph *g = kly_rg_create(NULL);
-    KlyRgTexture out = kly_rg_import_texture(g, "out", (KlyTexture){ 1 }, &k_rt, KLY_ACCESS_NONE, KLY_ACCESS_NONE);
+    KlyRgTexture out = kly_rg_import_texture(g, "out", (KlyTexture){ 1 }, &k_rt, KLY_RHI_ACCESS_NONE, KLY_RHI_ACCESS_NONE);
     *args = kly_rg_buffer(g, "args", &(KlyRgBufferDesc){ 1024 });
     KlyRgPass shadow = kly_rg_add_pass(g, "shadow", KLY_QUEUE_GRAPHICS, NULL, NULL, 0);
     kly_rg_color(g, shadow, 0, out, KLY_LOAD_CLEAR, k_black);
     *cull = kly_rg_add_pass(g, "cull", KLY_QUEUE_COMPUTE, NULL, NULL, 0);
-    kly_rg_use_buffer(g, *cull, *args, KLY_ACCESS_COMPUTE_WRITE);
+    kly_rg_use_buffer(g, *cull, *args, KLY_RHI_ACCESS_COMPUTE_WRITE);
     *draw = kly_rg_add_pass(g, "draw", KLY_QUEUE_GRAPHICS, NULL, NULL, 0);
-    kly_rg_use_buffer(g, *draw, *args, KLY_ACCESS_INDIRECT);
+    kly_rg_use_buffer(g, *draw, *args, KLY_RHI_ACCESS_INDIRECT);
     kly_rg_color(g, *draw, 0, out, KLY_LOAD_LOAD, NULL);
     return g;
 }
@@ -284,13 +284,13 @@ KLY_TEST(rg_async_compute_waits) {
     KLY_EXPECT_EQ_INT(kly_rg_compiled(g, di)->wait_count, 0);
     const KlyRgBarrier *b = find_barrier(g, di, args.id, false);
     KLY_REQUIRE(b);
-    KLY_EXPECT_EQ_U64(b->before, KLY_ACCESS_COMPUTE_WRITE);
+    KLY_EXPECT_EQ_U64(b->before, KLY_RHI_ACCESS_COMPUTE_WRITE);
     kly_rg_destroy(g);
 }
 
 KLY_TEST(rg_rejects_graphics_access_on_compute_queue) {
     KlyRenderGraph *g = kly_rg_create(NULL);
-    KlyRgTexture out = kly_rg_import_texture(g, "out", (KlyTexture){ 1 }, &k_rt, KLY_ACCESS_NONE, KLY_ACCESS_NONE);
+    KlyRgTexture out = kly_rg_import_texture(g, "out", (KlyTexture){ 1 }, &k_rt, KLY_RHI_ACCESS_NONE, KLY_RHI_ACCESS_NONE);
     KlyRgPass p = kly_rg_add_pass(g, "bad", KLY_QUEUE_COMPUTE, NULL, NULL, 0);
     kly_rg_color(g, p, 0, out, KLY_LOAD_CLEAR, k_black);
     kly_log_set_stderr(false);
@@ -318,14 +318,14 @@ static ViewOut build_view(KlyRenderGraph *g, const char *name) {
 
 KLY_TEST(rg_subgraphs_per_view) {
     KlyRenderGraph *g = kly_rg_create(NULL);
-    KlyRgTexture out = kly_rg_import_texture(g, "backbuffer", (KlyTexture){ 1 }, &k_rt, KLY_ACCESS_NONE, KLY_ACCESS_PRESENT);
+    KlyRgTexture out = kly_rg_import_texture(g, "backbuffer", (KlyTexture){ 1 }, &k_rt, KLY_RHI_ACCESS_NONE, KLY_RHI_ACCESS_PRESENT);
     ViewOut main_view = build_view(g, "main");
     ViewOut portal0 = build_view(g, "portal0");
     ViewOut portal1 = build_view(g, "portal1"); /* not visible this frame */
     (void)portal1;
     KlyRgPass comp = kly_rg_add_pass(g, "composite", KLY_QUEUE_GRAPHICS, NULL, NULL, 0);
-    kly_rg_use_texture(g, comp, main_view.color, KLY_ACCESS_SHADER_READ);
-    kly_rg_use_texture(g, comp, portal0.color, KLY_ACCESS_SHADER_READ);
+    kly_rg_use_texture(g, comp, main_view.color, KLY_RHI_ACCESS_SHADER_READ);
+    kly_rg_use_texture(g, comp, portal0.color, KLY_RHI_ACCESS_SHADER_READ);
     kly_rg_color(g, comp, 0, out, KLY_LOAD_CLEAR, k_black);
     KLY_REQUIRE(kly_rg_compile(g, NULL));
     KLY_EXPECT_STR(kly_rg_texture_name(g, portal0.color), "portal0/color");
@@ -420,8 +420,8 @@ KLY_TEST(rg_execute_aliased_passes_on_gpu) {
         KlyRgBuffer ob[2];
         for (int i = 0; i < 2; i++) {
             /* Last frame the CPU read it: the first GPU write must wait for that. */
-            ob[i] = kly_rg_import_buffer(g, i ? "out1" : "out0", out[i], W * H * 4, KLY_ACCESS_HOST_READ,
-                                         KLY_ACCESS_HOST_READ);
+            ob[i] = kly_rg_import_buffer(g, i ? "out1" : "out0", out[i], W * H * 4, KLY_RHI_ACCESS_HOST_READ,
+                                         KLY_RHI_ACCESS_HOST_READ);
             t[i] = kly_rg_texture(g, i ? "t1" : "t0", &td);
             float c = (float)(frame + 1) / 8.0f;
             DrawData dd = { pipe, { i ? 0.0f : c, i ? c : 0.0f, 0.5f, 1.0f } };
@@ -430,8 +430,8 @@ KLY_TEST(rg_execute_aliased_passes_on_gpu) {
             kly_rg_color(g, draw, 0, t[i], KLY_LOAD_CLEAR, clear);
             CopyData cd = { t[i], ob[i] };
             KlyRgPass copy = kly_rg_add_pass(g, "copy", KLY_QUEUE_GRAPHICS, exec_copy, &cd, sizeof cd);
-            kly_rg_use_texture(g, copy, t[i], KLY_ACCESS_TRANSFER_READ);
-            kly_rg_use_buffer(g, copy, ob[i], KLY_ACCESS_TRANSFER_WRITE);
+            kly_rg_use_texture(g, copy, t[i], KLY_RHI_ACCESS_TRANSFER_READ);
+            kly_rg_use_buffer(g, copy, ob[i], KLY_RHI_ACCESS_TRANSFER_WRITE);
         }
         KlySyncPoint sp = kly_rg_execute(g);
         KLY_EXPECT(sp.value != 0);
@@ -503,18 +503,18 @@ KLY_TEST(rg_execute_compute_queue_pass_on_gpu) {
     kly_rhi_frame_begin(rhi);
     KlyRgBuffer src = kly_rg_buffer(g, "src", &(KlyRgBufferDesc){ N * 4 });
     KlyRgBuffer dst = kly_rg_buffer(g, "dst", &(KlyRgBufferDesc){ (N + 1) * 4 });
-    KlyRgBuffer res = kly_rg_import_buffer(g, "result", result, (N + 1) * 4, KLY_ACCESS_NONE, KLY_ACCESS_HOST_READ);
+    KlyRgBuffer res = kly_rg_import_buffer(g, "result", result, (N + 1) * 4, KLY_RHI_ACCESS_NONE, KLY_RHI_ACCESS_HOST_READ);
     FillData fd = { pipe, src, dst, N };
     KlyRgPass seed = kly_rg_add_pass(g, "seed", KLY_QUEUE_GRAPHICS, exec_seed, &fd, sizeof fd);
-    kly_rg_use_buffer(g, seed, src, KLY_ACCESS_TRANSFER_WRITE);
-    kly_rg_use_buffer(g, seed, dst, KLY_ACCESS_TRANSFER_WRITE);
+    kly_rg_use_buffer(g, seed, src, KLY_RHI_ACCESS_TRANSFER_WRITE);
+    kly_rg_use_buffer(g, seed, dst, KLY_RHI_ACCESS_TRANSFER_WRITE);
     KlyRgPass fill = kly_rg_add_pass(g, "fill", KLY_QUEUE_COMPUTE, exec_fill, &fd, sizeof fd);
-    kly_rg_use_buffer(g, fill, src, KLY_ACCESS_COMPUTE_READ);
-    kly_rg_use_buffer(g, fill, dst, KLY_ACCESS_COMPUTE_READ | KLY_ACCESS_COMPUTE_WRITE);
+    kly_rg_use_buffer(g, fill, src, KLY_RHI_ACCESS_COMPUTE_READ);
+    kly_rg_use_buffer(g, fill, dst, KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE);
     FillData cd = { pipe, res, dst, N };
     KlyRgPass copy = kly_rg_add_pass(g, "copy", KLY_QUEUE_GRAPHICS, exec_copy_buf, &cd, sizeof cd);
-    kly_rg_use_buffer(g, copy, dst, KLY_ACCESS_TRANSFER_READ);
-    kly_rg_use_buffer(g, copy, res, KLY_ACCESS_TRANSFER_WRITE);
+    kly_rg_use_buffer(g, copy, dst, KLY_RHI_ACCESS_TRANSFER_READ);
+    kly_rg_use_buffer(g, copy, res, KLY_RHI_ACCESS_TRANSFER_WRITE);
     KlySyncPoint sp = kly_rg_execute(g);
     kly_rhi_frame_end(rhi);
     kly_rhi_sync_wait(rhi, sp);

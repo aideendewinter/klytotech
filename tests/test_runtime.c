@@ -30,6 +30,8 @@ static bool instantiated(KlyRuntime *rt, KlyZoneKey k) {
 
 /* Every instantiated line zone's static floor sits exactly at its zone-local
  * position plus (zone anchor - physics origin anchor) in physics space. */
+static int checked;
+
 static void expect_floors_exact(KlyRuntime *rt, int active_x) {
     KlyEcs *ecs = kly_runtime_ecs(rt);
     KlyPhysicsWorld *pw = kly_runtime_physics_world(rt, kly_runtime_world(rt, "Main"));
@@ -38,7 +40,8 @@ static void expect_floors_exact(KlyRuntime *rt, int active_x) {
         if (!instantiated(rt, rf_zone(x))) continue;
         KlyEntity f = rf_by_guid(rt, rf_floor_guid(x));
         const KlyPhysicsHandle *h = f ? kly_get(ecs, f, KlyPhysicsHandle) : NULL;
-        KLY_REQUIRE(h && h->body);
+        if (!h || !h->body) continue; /* instantiated this tick: its body comes with the next step */
+        checked++;
         KlyVec3 p = kly_physics_body_position(pw, h->body);
         KLY_EXPECT(p.x == 64.0f + (float)((x - active_x) * 128) && p.y == -0.5f && p.z == 64.0f);
         KLY_EXPECT(kly_get(ecs, f, KlyTransform)->pos.x == 64.0f); /* ECS stays zone-local */
@@ -68,17 +71,23 @@ KLY_TEST(runtime_walk_streams_zones_agents_and_rebases) {
     kly_runtime_tick(rt); /* bodies are created by the first PhysicsSync */
     expect_floors_exact(rt, 0);
 
-    int last_active = 0, changes = 0;
+    int last_active = 0, changes = 0, pending = -1;
     bool agent_seen = false, agent_gone_again = false;
     for (int t = 0; t < 420; ++t) {
         rf_drive(rt, &in);
         kly_runtime_tick(rt);
         KLY_REQUIRE(kly_runtime_view_active(rt, 0, &active));
         int ax = kly_world_zone_anchor(kly_runtime_world(rt, "Main"), active.key).x;
+        /* The active zone changes at the end of a tick; the rebase lands at
+         * the next physics step. */
+        if (pending >= 0) {
+            expect_floors_exact(rt, pending);
+            pending = -1;
+        }
         if (ax != last_active) {
             changes++;
             last_active = ax;
-            expect_floors_exact(rt, ax);
+            pending = ax;
             /* zones two cells behind are dropped */
             if (ax >= 2) KLY_EXPECT(!instantiated(rt, rf_zone(ax - 2)) || ax - 2 < 0);
         }
@@ -88,6 +97,7 @@ KLY_TEST(runtime_walk_streams_zones_agents_and_rebases) {
         if (agent) KLY_EXPECT(instantiated(rt, rf_zone(2)));
     }
     KLY_EXPECT_EQ_INT(changes, 3);
+    KLY_EXPECT(checked >= 6);
     KLY_EXPECT_EQ_INT(last_active, 3);
     KLY_EXPECT(agent_seen);
     KLY_EXPECT(!agent_gone_again); /* zone 2 stays Full next to zone 3 */

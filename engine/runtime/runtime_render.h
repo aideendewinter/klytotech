@@ -1,15 +1,18 @@
 /* Klytotech runtime — the bridge to the renderer.
  *
- * rhi.h and ecs.h both define KlyAccess, so the files that talk to the GPU
- * (runtime_render.c) never include the ECS. Everything crosses this header
- * as plain data: static mesh instances in zone space, cooked batches and
- * HLOD meshes (CPU, any thread), GPU zones and frames (main thread). */
+ * The GPU side (runtime_render.c) stays apart from the simulation: it
+ * never sees the ECS. Everything crosses this header as plain data: static
+ * mesh instances in zone space, cooked batches and HLOD meshes (CPU, any
+ * thread), GPU zones and frames (main thread). */
 #ifndef KLY_RUNTIME_RENDER_H
 #define KLY_RUNTIME_RENDER_H
 
 #include "kly/assets.h"
 #include "kly/math.h"
 #include "kly/platform.h"
+#include "kly/portal_types.h"
+#include "kly/settings.h"
+#include "kly/shift_fx.h"
 
 typedef struct KlyRhi KlyRhi;
 typedef struct KlyRenderer KlyRenderer;
@@ -61,6 +64,7 @@ RtGpuZone *rt_render_upload(RtRender *r, const RtBatch *b);
 void rt_render_gpu_free(RtRender *r, RtGpuZone *z);
 
 typedef struct RtDrawZone {
+    KlyWorld *world;
     RtGpuZone *zone;
     KlyIVec3 origin_cell;    /* cell whose minimum corner is the batch's origin */
 } RtDrawZone;
@@ -68,6 +72,9 @@ typedef struct RtDrawZone {
 typedef void (*RtViewsHook)(void *user, KlyRenderGraph *g);
 
 typedef struct RtFrame {
+    KlyWorld *world;         /* the camera's world; zones of other worlds are for portal views */
+    KlyQuat rot;             /* camera orientation */
+    float near_m;
     KlyMat4 view, proj;      /* camera-relative */
     KlyIVec3 camera_cell;
     KlyVec3 camera_local;
@@ -76,8 +83,13 @@ typedef struct RtFrame {
     uint32_t zone_count;
     uint32_t width, height;
     KlyVec4 clear_color;
-    RtViewsHook hook;        /* portal / shift views, added before the main view */
+    RtViewsHook hook;        /* extra views, added before the main view */
     void *hook_user;
+    const KlyPortalSurface *portals; /* linked portal surfaces (any world) */
+    uint32_t portal_count;
+    const KlySettings *settings;     /* portal quality, recursion and budget */
+    bool shifting;                   /* a world shift is blending: also draw blend.from */
+    KlyShiftBlend blend;
 } RtFrame;
 
 /* Renders into an offscreen RGBA8 target and copies the pixels to rgba. */

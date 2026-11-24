@@ -12,21 +12,24 @@
  * interpolation alpha. One tick, in this order:
  *
  *   1. input      kly_input_tick: sample (or replay) actions, record them
- *   2. tracking   per view: focus position (player entity or named camera)
- *                 -> KlyZoneTracker; an active-zone change rebases that
- *                 world's physics origin by the exact anchor offset
- *   3. hooks      pre_stream (portals feed destination zones and hints)
- *   4. streaming  kly_stream_tick; zones are instantiated / uninstantiated
- *                 through the loader below
- *   5. residency  empty cells around each active zone (implicit zones) load
- *                 and unload; zone entities get (InWorld, w); physics worlds
- *                 are created and destroyed with world residency
- *   6. ECS        PreUpdate, Update, PostUpdate, PhysicsSync (the physics
+ *   2. ECS        PreUpdate, Update, PostUpdate, PhysicsSync (the physics
  *                 binding: push, step, pull), PreRender
- *   7. membership (InZone, z) of dynamic entities (KlyDynamic, materialized
+ *   3. portals    kly_portal_step: swept traversal, cross-world transfers
+ *   4. membership (InZone, z) of dynamic entities (KlyDynamic, materialized
  *                 agents), with positions rebased into their new zone
- *   8. agents     kly_agents_frame (handoff requests, offline simulation)
- *   9. digest     per-tick state digest when recording or verifying
+ *   5. tracking   per view: focus position (player entity or named camera)
+ *                 -> KlyZoneTracker; an active-zone change rebases that
+ *                 world's physics origin by the exact anchor offset (applied
+ *                 at the next physics step)
+ *   6. inputs     kly_portal_update_streaming, then hooks.pre_stream
+ *   7. streaming  kly_stream_tick; zones are instantiated / uninstantiated
+ *                 through the loader below; then empty cells around each
+ *                 active zone (implicit zones) load and unload, zone
+ *                 entities get (InWorld, w), physics worlds are created and
+ *                 destroyed with world residency
+ *   8. shifts     kly_shift_update (moves shifted entities once ready)
+ *   9. agents     kly_agents_frame (handoff requests, offline simulation)
+ *  10. digest     per-tick state digest when recording or verifying
  *
  * Settings changes (KLY_APPLY_NEXT_FRAME), module reloads and rendering
  * happen at frame boundaries, never inside a tick.
@@ -60,9 +63,10 @@
  * cells that changed each tick; verifying a replay reports the first tick
  * and cell (component and GUID) that differ.
  *
- * Portals plug in through KlyRuntimeHooks: pre_stream feeds portal zones
- * (kly_stream_set_portal_zones) and render_views adds portal view subgraphs
- * (render_view.h) before the main view. Main thread only. */
+ * Rendering draws the main view, then portal views and their surface
+ * composite (portal_render.h), and while a world shift blends, the source
+ * world's view and the shift composite (shift_render.h). KlyRuntimeHooks
+ * add further stream inputs and views. Main thread only. */
 #ifndef KLY_RUNTIME_H
 #define KLY_RUNTIME_H
 
@@ -73,7 +77,9 @@
 #include "module.h"
 #include "physics.h"
 #include "platform.h"
+#include "portal.h"
 #include "save.h"
+#include "shift.h"
 #include "settings.h"
 #include "stream.h"
 #include "world.h"
@@ -82,8 +88,8 @@
 KLY_EXTERN_C_BEGIN
 
 typedef struct KlyRuntime KlyRuntime;
-/* Render types stay opaque here: rhi.h and ecs.h both define KlyAccess, so
- * code using both talks through these handles (see runtime_render.h). */
+/* Render types stay opaque so including the runtime doesn't pull in the
+ * GPU headers. */
 typedef struct KlyRhi KlyRhi;
 typedef struct KlyRenderer KlyRenderer;
 typedef struct KlyRenderGraph KlyRenderGraph;
@@ -124,11 +130,11 @@ KLY_COMPONENT(KlyCamera, KLY_CAMERA_FIELDS)
 typedef struct KlyRuntimeFrameView KlyRuntimeFrameView;
 
 typedef struct KlyRuntimeHooks {
-    /* Tick step 3, after active-zone tracking: portals feed the streamer
-     * (kly_stream_set_portal_zones, hints) here. */
+    /* Tick step 6, after active-zone tracking and portal promotion: extra
+     * streaming hints. */
     void (*pre_stream)(void *user, KlyRuntime *rt);
-    /* While building a frame, before the main view is added: portal views
-     * and world-shift source views go here (kly_render_add_view). */
+    /* While building a frame, before the main view is added: extra views
+     * (kly_render_add_view), e.g. a minimap or a security camera. */
     void (*render_views)(void *user, KlyRuntime *rt, KlyRenderGraph *g, const KlyRuntimeFrameView *main);
     /* An entity a zone generator spawned (KlyZoneSpawn.type, also its
      * KlyName): give it its components here. */
@@ -183,6 +189,10 @@ KlyRhi *kly_runtime_rhi(const KlyRuntime *rt);
 KlyModuleHost *kly_runtime_modules(const KlyRuntime *rt);
 KlyZoneGenRegistry *kly_runtime_zone_generators(const KlyRuntime *rt);
 KlyJobSystem *kly_runtime_jobs(const KlyRuntime *rt);          /* NULL with NO_THREADS */
+/* Portals (links in the project and world files) and world shifts; the
+ * shift system is also kly_shift_current() while the runtime lives. */
+KlyPortalSystem *kly_runtime_portals(const KlyRuntime *rt);
+KlyShiftSystem *kly_runtime_shifts(const KlyRuntime *rt);
 /* Tilesets loaded from <project>/tilesets (compiled), by name. */
 const KlyTileset *kly_runtime_tileset(const KlyRuntime *rt, const char *name);
 /* The world's tile grid (tiles of its instantiated zones), or NULL. */
@@ -334,6 +344,7 @@ void kly_runtime_replay_stop(KlyRuntime *rt);
 struct KlyRuntimeFrameView {
     KlyWorld *world;
     KlyGlobalPos camera;        /* camera-relative rendering origin */
+    KlyQuat rot;                /* camera orientation (looks down -Z) */
     KlyMat4 view, proj;         /* camera-relative view (translation 0) */
     float fov_y_rad;
     uint32_t width, height;
