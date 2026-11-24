@@ -376,10 +376,21 @@ bool kly_assets_set_setting(KlyAssetDb *db, KlyAssetRef ref, const char *key, Kl
     return write_sidecar(db, a);
 }
 
-void kly_assets_cooked_path(const KlyAssetDb *db, KlyAssetRef ref, KlyStrBuf *sb) {
-    char name[32];
-    snprintf(name, sizeof name, "%016llx.kc", (unsigned long long)ref);
+/* Cooked files are named by GUID and cook key. A recook writes a new
+ * file instead of replacing one a reader may have mapped (Windows can't
+ * replace a mapped file), and a file whose name matches the current key
+ * is current by construction, so incremental checks are a stat. */
+static void cooked_file_path(const KlyAssetDb *db, uint64_t guid, uint64_t key, KlyStrBuf *sb) {
+    char name[48];
+    snprintf(name, sizeof name, "%016llx-%016llx.kc", (unsigned long long)guid, (unsigned long long)key);
     kly_path_join(sb, db->cooked_dir, name);
+}
+
+bool kly_assets_cooked_path(const KlyAssetDb *db, KlyAssetRef ref, KlyStrBuf *sb) {
+    const Asset *a = find_guid(db, ref);
+    if (!a || !a->cooked_key) return false;
+    cooked_file_path(db, a->guid, a->cooked_key, sb);
+    return true;
 }
 
 /* ---- scanning ---- */
@@ -751,20 +762,6 @@ static void run_cook(void *arg) {
     kly_free(job);
 }
 
-/* Cook key stored in an existing cooked file's header, 0 if none. */
-static uint64_t cooked_file_key(const char *path) {
-    KlyMappedFile f;
-    if (!kly_cooked_map(path, &f)) return 0;
-    uint64_t key = 0;
-    if (f.size >= sizeof(KlyCookedHeader)) {
-        const KlyCookedHeader *h = (const KlyCookedHeader *)f.data;
-        if (h->magic == KLY_COOKED_MAGIC && h->version == KLY_COOKED_FORMAT_VERSION && h->file_size == f.size)
-            key = h->cook_key;
-    }
-    kly_cooked_unmap(&f);
-    return key;
-}
-
 uint32_t kly_assets_cook(KlyAssetDb *db) {
     uint32_t scheduled = 0;
     KlyStrBuf sb = { 0 };
@@ -772,14 +769,19 @@ uint32_t kly_assets_cook(KlyAssetDb *db) {
         Asset *a = *ap;
         if (a->type == KLY_ASSET_UNKNOWN || a->cooking) continue;
         uint64_t key = cook_key(a);
-        kly_sb_clear(&sb);
-        kly_assets_cooked_path(db, a->guid, &sb);
-        if (!a->cooked_key) a->cooked_key = cooked_file_key(kly_sb_cstr(&sb));
-        if (a->cooked_key == key) {
-            if (a->state != KLY_COOK_READY && a->state != KLY_COOK_FAILED) a->state = KLY_COOK_READY;
-            if (a->state == KLY_COOK_READY) continue;
-        }
+        if (a->state == KLY_COOK_READY && a->cooked_key == key) continue;
         if (a->state == KLY_COOK_FAILED && a->pending_key == key) continue; /* same inputs, same failure */
+        kly_sb_clear(&sb);
+        cooked_file_path(db, a->guid, key, &sb);
+        if (kly_fs_exists(kly_sb_cstr(&sb))) {
+            /* Cooked earlier (previous session, or the source went back to
+             * an earlier version): current without recooking. */
+            bool was_other = a->cooked_key && a->cooked_key != key;
+            a->cooked_key = key;
+            a->state = KLY_COOK_READY;
+            if (was_other) push_event(db, KLY_ASSET_COOKED, a->guid);
+            continue;
+        }
 
         CookJob *job = KLY_NEW(CookJob);
         job->db = db;
@@ -822,11 +824,19 @@ void kly_assets_update(KlyAssetDb *db) {
         a->cooking = false;
         a->warnings = r->warnings;
         if (r->ok) {
+            if (a->cooked_key && a->cooked_key != r->key) {
+                /* Best effort: fails harmlessly while a reader maps it. */
+                KlyStrBuf old = { 0 };
+                cooked_file_path(db, a->guid, a->cooked_key, &old);
+                kly_fs_remove(kly_sb_cstr(&old));
+                kly_sb_free(&old);
+            }
             a->cooked_key = r->key;
             a->state = KLY_COOK_READY;
             push_event(db, KLY_ASSET_COOKED, a->guid);
         } else {
-            a->cooked_key = 0;
+            /* cooked_key keeps naming the last good cook, which stays
+             * mappable until the source is fixed. */
             a->state = KLY_COOK_FAILED;
             push_event(db, KLY_ASSET_COOK_FAILED, a->guid);
         }
@@ -858,11 +868,8 @@ bool kly_assets_next_event(KlyAssetDb *db, KlyAssetEvent *out) {
 }
 
 bool kly_assets_map(const KlyAssetDb *db, KlyAssetRef ref, KlyMappedFile *out) {
-    const Asset *a = find_guid(db, ref);
-    if (!a || a->state != KLY_COOK_READY) return false;
     KlyStrBuf sb = { 0 };
-    kly_assets_cooked_path(db, ref, &sb);
-    bool ok = kly_cooked_map(kly_sb_cstr(&sb), out);
+    bool ok = kly_assets_cooked_path(db, ref, &sb) && kly_cooked_map(kly_sb_cstr(&sb), out);
     kly_sb_free(&sb);
     return ok;
 }

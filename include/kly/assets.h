@@ -130,8 +130,11 @@ void kly_assets_wait(KlyAssetDb *db);
 uint32_t kly_assets_poll(KlyAssetDb *db);
 bool kly_assets_next_event(KlyAssetDb *db, KlyAssetEvent *out);
 
-/* Cooked file path for an asset (into sb). */
-void kly_assets_cooked_path(const KlyAssetDb *db, KlyAssetRef ref, KlyStrBuf *sb);
+/* Path of an asset's latest successfully cooked file (appended to sb),
+ * named <guid>-<cook key>.kc; false if it was never cooked. While a recook
+ * is queued or after it failed, this is still the last good file. A recook
+ * writes a new file, so existing mappings stay valid until unmapped. */
+bool kly_assets_cooked_path(const KlyAssetDb *db, KlyAssetRef ref, KlyStrBuf *sb);
 
 /* ======================================================================
  * Cooked formats
@@ -387,7 +390,7 @@ typedef struct KlyMappedFile {
 
 bool kly_cooked_map(const char *path, KlyMappedFile *out);
 void kly_cooked_unmap(KlyMappedFile *f);
-/* Maps an asset's current cooked file (false if it isn't cooked). */
+/* Maps an asset's latest cooked file (see kly_assets_cooked_path). */
 bool kly_assets_map(const KlyAssetDb *db, KlyAssetRef ref, KlyMappedFile *out);
 
 /* ---- glTF extras as KDL ----

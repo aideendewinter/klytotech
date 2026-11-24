@@ -23,6 +23,8 @@ typedef struct GPrim {
     uint32_t icount;
     int material;              /* -1 = none */
     const char *extras;        /* JSON object text or NULL */
+    const uint16_t *joints;    /* optional JOINTS_0 (4 per vertex) */
+    const float *weights;      /* optional WEIGHTS_0 (4 per vertex) */
 } GPrim;
 
 typedef struct GMesh {
@@ -105,6 +107,15 @@ static inline bool fx_write_gltf(const char *dir, const char *stem, const GModel
                 FX_VIEW(p->uv, sizeof(float) * 2 * p->vcount, 34962);
                 kly_sb_appendf(&accs, ",{\"bufferView\":%u,\"componentType\":5126,\"count\":%u,\"type\":\"VEC2\"}", a, p->vcount);
                 kly_sb_appendf(&meshes, ",\"TEXCOORD_0\":%u", a);
+            }
+            if (p->joints && p->weights) {
+                uint32_t j = nviews;
+                FX_VIEW(p->joints, sizeof(uint16_t) * 4 * p->vcount, 34962);
+                kly_sb_appendf(&accs, ",{\"bufferView\":%u,\"componentType\":5123,\"count\":%u,\"type\":\"VEC4\"}", j, p->vcount);
+                uint32_t w = nviews;
+                FX_VIEW(p->weights, sizeof(float) * 4 * p->vcount, 34962);
+                kly_sb_appendf(&accs, ",{\"bufferView\":%u,\"componentType\":5126,\"count\":%u,\"type\":\"VEC4\"}", w, p->vcount);
+                kly_sb_appendf(&meshes, ",\"JOINTS_0\":%u,\"WEIGHTS_0\":%u", j, w);
             }
             kly_sb_append_c(&meshes, "}");
             if (p->idx) {

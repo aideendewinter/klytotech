@@ -413,6 +413,12 @@ KLY_TEST(assets_hot_reload_poll) {
     while (kly_assets_next_event(db, &ev)) {}
     KLY_EXPECT_EQ_INT(kly_assets_poll(db), 0);
 
+    /* A reader holding the old cooked file keeps a valid mapping. */
+    KlyMappedFile held;
+    KLY_REQUIRE(kly_assets_map(db, kly_assets_find(db, "a.png"), &held));
+    KlyStrBuf old_path = { 0 };
+    kly_assets_cooked_path(db, kly_assets_find(db, "a.png"), &old_path);
+
     /* Change both (b first on disk): events still come in path order. */
     write_png(proj, "b.png", 8, 8, 3);
     write_png(proj, "a.png", 8, 8, 4);
@@ -441,6 +447,12 @@ KLY_TEST(assets_hot_reload_poll) {
     KlyImageView iv;
     KLY_EXPECT(kly_cooked_image_view(f.data, f.size, &iv) && iv.info->width == 8);
     kly_cooked_unmap(&f);
+    KLY_EXPECT(kly_cooked_image_view(held.data, held.size, &iv) && iv.info->width == 4);
+    kly_cooked_unmap(&held);
+#if !defined(_WIN32) /* Windows can't delete a file while it is mapped */
+    KLY_EXPECT(!kly_fs_exists(kly_sb_cstr(&old_path)));
+#endif
+    kly_sb_free(&old_path);
     kly_assets_close(db);
 }
 

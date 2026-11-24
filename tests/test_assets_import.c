@@ -209,6 +209,37 @@ KLY_TEST(import_gltf_optimization_preserves_triangles) {
     KLY_EXPECT_EQ_INT(matched, n / 3);
 }
 
+KLY_TEST(import_gltf_skinned_stream) {
+    /* Mesh 0 static, mesh 1 skinned: SKIN covers every vertex, with zero
+     * weights backfilled for the static primitive. */
+    new_project("skin");
+    static const float tri[9] = { 0, 0, 0, 1, 0, 0, 0, 1, 0 };
+    static const uint16_t joints[12] = { 0, 1, 0, 0, 2, 3, 0, 0, 1, 0, 0, 0 };
+    static const float weights[12] = { 0.75f, 0.25f, 0, 0, 0.5f, 0.5f, 0, 0, 1, 0, 0, 0 };
+    GPrim stat = { tri, NULL, NULL, 3, NULL, 0, -1, NULL, NULL, NULL };
+    GPrim skin = { tri, NULL, NULL, 3, NULL, 0, -1, NULL, joints, weights };
+    GMesh meshes[2] = { { "Static", &stat, 1, NULL }, { "Skinned", &skin, 1, NULL } };
+    GModel m = { meshes, 2, NULL, 0, NULL, 0 };
+    KLY_REQUIRE(fx_write_gltf(assets_dir(), "rig", &m));
+    KlyAssetDb *db = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = g_proj });
+    kly_assets_set_setting(db, kly_assets_find(db, "rig.gltf"), "optimize", kly_kdl_bool(false));
+    kly_assets_close(db);
+    Cooked c;
+    KLY_REQUIRE(cook_one(&c, "rig.gltf"));
+    KlyModelView v;
+    KLY_REQUIRE(kly_cooked_model_view(c.file.data, c.file.size, &v));
+    KLY_REQUIRE(v.skin != NULL);
+    KLY_EXPECT(!(v.submeshes[0].flags & KLY_SUBMESH_SKINNED));
+    KLY_EXPECT(v.submeshes[1].flags & KLY_SUBMESH_SKINNED);
+    KLY_EXPECT_NEAR(v.skin[0].weights[0], 0.0, 0);
+    const KlyCookedSkin *s = &v.skin[v.submeshes[1].base_vertex];
+    KLY_EXPECT_EQ_INT(s[0].joints[1], 1);
+    KLY_EXPECT_NEAR(s[0].weights[0], 0.75, 1e-6);
+    KLY_EXPECT_EQ_INT(s[1].joints[1], 3);
+    KLY_EXPECT_NEAR(s[2].weights[0], 1.0, 1e-6);
+    cooked_done(&c);
+}
+
 /* ---- portals ---- */
 
 KLY_TEST(import_portal_fit_rotated_rectangle) {
