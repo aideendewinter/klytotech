@@ -69,7 +69,7 @@ when no device is present.
 | `tests/` | Test suites (`test_<suite>.c`) and the test harness |
 | `third_party/` | Build helpers for fetched dependencies |
 | `tools/` | Developer scripts |
-| `docs/` | [design](docs/design.md), [architecture](docs/architecture.md), [getting started](docs/getting-started.md), [conventions](docs/conventions.md) |
+| `docs/` | [design](docs/design.md), [architecture](docs/architecture.md), [getting started](docs/getting-started.md), [conventions](docs/conventions.md), [known issues](docs/known-issues.md) |
 
 ## License
 
