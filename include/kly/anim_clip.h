@@ -80,7 +80,7 @@ typedef struct KlyChannel {
     uint32_t index;
     char *group;               /* owned, may be NULL (Blender action group) */
     uint32_t rotation_mode;    /* KlyRotationMode for euler / axis-angle channels */
-    KlyCurve curve;
+    KlyFCurve curve;
     /* override layers only */
     uint32_t mode;             /* KlyChannelMode */
     float value_offset, time_shift;
@@ -188,7 +188,7 @@ void kly_clip_edit_end(KlyClipEdit *e);
 const KlyClip *kly_clip_edit_result(const KlyClipEdit *e);
 bool kly_clip_edit_layered(const KlyClipEdit *e);
 /* Returns the key index in the result channel, or -1 if refused. */
-int32_t kly_clip_edit_set_key(KlyClipEdit *e, const char *path, uint32_t index, KlyKey key);
+int32_t kly_clip_edit_set_key(KlyClipEdit *e, const char *path, uint32_t index, KlyKeyframe key);
 bool kly_clip_edit_delete_key(KlyClipEdit *e, const char *path, uint32_t index, float time);
 int32_t kly_clip_edit_move_key(KlyClipEdit *e, const char *path, uint32_t index, float time, float new_time,
                                float new_value);

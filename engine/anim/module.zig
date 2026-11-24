@@ -10,5 +10,6 @@ pub const files = [_][]const u8{
     "engine/anim/anim_spline.c",
     "engine/anim/anim_constraint.c",
     "engine/anim/anim_driver.c",
+    "engine/anim/anim_library.c",
 };
-pub const tests = [_][]const u8{ "anim_curve", "anim_clip", "anim_pose" };
+pub const tests = [_][]const u8{ "anim_curve", "anim_clip", "anim_pose", "anim_import" };

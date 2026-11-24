@@ -31,6 +31,13 @@ _Static_assert(sizeof(KlyCookedPortal) == 80, "portal layout");
 _Static_assert(sizeof(KlyCookedImageInfo) == 32, "image info layout");
 _Static_assert(sizeof(KlyCookedMip) == 24, "mip layout");
 _Static_assert(sizeof(KlyCookedAudioInfo) == 32, "audio info layout");
+_Static_assert(sizeof(KlyCookedNodeAnim) == 16, "node anim layout");
+_Static_assert(sizeof(KlyCookedSkinInfo) == 16, "skin info layout");
+_Static_assert(sizeof(KlyCookedJoint) == 72, "joint layout");
+_Static_assert(sizeof(KlyCookedMorph) == 24, "morph layout");
+_Static_assert(sizeof(KlyCookedMorphDelta) == 40, "morph delta layout");
+_Static_assert(sizeof(KlyCookedAnim) == 16, "anim layout");
+_Static_assert(sizeof(KlyCookedAnimChannel) == 32, "anim channel layout");
 
 #define STRS KLY_FOURCC('S', 'T', 'R', 'S')
 
@@ -86,7 +93,8 @@ void cw_finish(CookWriter *w, CookOutput *out) {
     uint64_t total = base + w->payload.len;
     kly_vec_clear(&out->bytes);
     kly_vec_resize(&out->bytes, (uint32_t)total); /* zero-filled */
-    KlyCookedHeader h = { KLY_COOKED_MAGIC, w->kind, KLY_COOKED_FORMAT_VERSION, nsec,
+    uint32_t version = w->kind == KLY_COOKED_MODEL ? KLY_COOKED_MODEL_VERSION : KLY_COOKED_FORMAT_VERSION;
+    KlyCookedHeader h = { KLY_COOKED_MAGIC, w->kind, version, nsec,
                           w->guid, w->key, total, 0 };
     memcpy(out->bytes.data, &h, sizeof h);
     for (uint32_t i = 0; i < nsec; ++i) {
@@ -109,7 +117,8 @@ static const KlyCookedSection *find_section(const uint8_t *data, const KlyCooked
 static const KlyCookedHeader *check_header(const void *data, size_t size, uint32_t kind) {
     if (!data || size < sizeof(KlyCookedHeader) || ((uintptr_t)data & 7)) return NULL;
     const KlyCookedHeader *h = (const KlyCookedHeader *)data;
-    if (h->magic != KLY_COOKED_MAGIC || h->kind != kind || h->version != KLY_COOKED_FORMAT_VERSION ||
+    uint32_t version = kind == KLY_COOKED_MODEL ? KLY_COOKED_MODEL_VERSION : KLY_COOKED_FORMAT_VERSION;
+    if (h->magic != KLY_COOKED_MAGIC || h->kind != kind || h->version != version ||
         h->file_size != size || h->section_count > 64 ||
         sizeof *h + (uint64_t)h->section_count * sizeof(KlyCookedSection) > size)
         return NULL;
@@ -129,6 +138,64 @@ static bool get_array(const uint8_t *data, const KlyCookedHeader *h, uint32_t fo
     if ((uint64_t)s->count * elem != s->size) return false;
     *out = data + s->offset;
     *count = s->count;
+    return true;
+}
+
+/* Skins, morphs and animations: every index and range checked. */
+static bool model_anim_view(const uint8_t *d, const KlyCookedHeader *h, KlyModelView *v) {
+    uint32_t nanm = 0;
+    bool ok = get_array(d, h, KLY_FOURCC('N', 'A', 'N', 'M'), sizeof(KlyCookedNodeAnim), (const void **)&v->node_anim, &nanm) &&
+              get_array(d, h, KLY_FOURCC('S', 'K', 'N', 'S'), sizeof(KlyCookedSkinInfo), (const void **)&v->skins, &v->skin_count) &&
+              get_array(d, h, KLY_FOURCC('J', 'N', 'T', 'S'), sizeof(KlyCookedJoint), (const void **)&v->joints, &v->joint_count) &&
+              get_array(d, h, KLY_FOURCC('M', 'T', 'G', 'T'), sizeof(KlyCookedMorph), (const void **)&v->morphs, &v->morph_count) &&
+              get_array(d, h, KLY_FOURCC('M', 'D', 'L', 'T'), sizeof(KlyCookedMorphDelta), (const void **)&v->morph_deltas,
+                        &v->morph_delta_count) &&
+              get_array(d, h, KLY_FOURCC('M', 'W', 'T', 'S'), sizeof(float), (const void **)&v->morph_weights, &v->morph_weight_count) &&
+              get_array(d, h, KLY_FOURCC('A', 'N', 'I', 'M'), sizeof(KlyCookedAnim), (const void **)&v->anims, &v->anim_count) &&
+              get_array(d, h, KLY_FOURCC('A', 'C', 'H', 'N'), sizeof(KlyCookedAnimChannel), (const void **)&v->anim_channels,
+                        &v->anim_channel_count) &&
+              get_array(d, h, KLY_FOURCC('A', 'K', 'E', 'Y'), sizeof(float), (const void **)&v->anim_floats, &v->anim_float_count);
+    if (!ok || (v->node_anim && nanm != v->node_count)) return false;
+    for (uint32_t i = 0; v->node_anim && i < nanm; i++) {
+        const KlyCookedNodeAnim *na = &v->node_anim[i];
+        if (na->skin < -1 || (na->skin >= 0 && (uint32_t)na->skin >= v->skin_count) ||
+            (uint64_t)na->first_weight + na->weight_count > v->morph_weight_count)
+            return false;
+    }
+    for (uint32_t i = 0; i < v->skin_count; i++) {
+        const KlyCookedSkinInfo *s = &v->skins[i];
+        if ((uint64_t)s->first_joint + s->joint_count > v->joint_count || s->skeleton < -1 ||
+            (s->skeleton >= 0 && (uint32_t)s->skeleton >= v->node_count) || s->name >= v->strings_size)
+            return false;
+    }
+    for (uint32_t i = 0; i < v->joint_count; i++)
+        if (v->joints[i].node >= v->node_count || v->joints[i].skin >= v->skin_count) return false;
+    for (uint32_t i = 0; i < v->morph_count; i++) {
+        const KlyCookedMorph *m = &v->morphs[i];
+        if (m->mesh >= v->mesh_count || (uint64_t)m->first_delta + m->delta_count > v->morph_delta_count ||
+            m->name >= v->strings_size)
+            return false;
+    }
+    for (uint32_t i = 0; i < v->morph_delta_count; i++)
+        if (v->morph_deltas[i].vertex >= v->vertex_count) return false;
+    for (uint32_t i = 0; i < v->anim_count; i++) {
+        const KlyCookedAnim *a = &v->anims[i];
+        if ((uint64_t)a->first_channel + a->channel_count > v->anim_channel_count || a->name >= v->strings_size ||
+            !(a->duration >= 0.0f && a->duration < 1e9f))
+            return false;
+    }
+    for (uint32_t i = 0; i < v->anim_channel_count; i++) {
+        const KlyCookedAnimChannel *c = &v->anim_channels[i];
+        uint64_t per = (uint64_t)c->components * (c->interp == KLY_ANIM_INTERP_CUBIC ? 3u : 1u);
+        if (c->node >= v->node_count || c->path > KLY_ANIM_PATH_WEIGHTS || c->interp > KLY_ANIM_INTERP_CUBIC ||
+            c->components == 0 || c->components > 1024 || c->key_count == 0 ||
+            (uint64_t)c->times + c->key_count > v->anim_float_count ||
+            (uint64_t)c->values + per * c->key_count > v->anim_float_count)
+            return false;
+        if ((c->path == KLY_ANIM_PATH_ROTATION && c->components != 4) ||
+            ((c->path == KLY_ANIM_PATH_TRANSLATION || c->path == KLY_ANIM_PATH_SCALE) && c->components != 3))
+            return false;
+    }
     return true;
 }
 
@@ -168,8 +235,12 @@ bool kly_cooked_model_view(const void *data, size_t size, KlyModelView *v) {
     for (uint32_t i = 0; i < v->mesh_count; ++i)
         if ((uint64_t)v->meshes[i].first_submesh + v->meshes[i].submesh_count > v->submesh_count) return false;
     for (uint32_t i = 0; i < v->node_count; ++i)
-        if (v->nodes[i].parent >= (int32_t)i || (v->nodes[i].mesh >= 0 && (uint32_t)v->nodes[i].mesh >= v->mesh_count))
+        if (v->nodes[i].parent >= (int32_t)i || v->nodes[i].parent < -1 || (v->nodes[i].mesh >= 0 && (uint32_t)v->nodes[i].mesh >= v->mesh_count))
             return false;
+    if (!model_anim_view(d, h, v)) {
+        memset(v, 0, sizeof *v);
+        return false;
+    }
     v->header = h;
     return true;
 }

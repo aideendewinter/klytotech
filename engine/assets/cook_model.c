@@ -15,7 +15,15 @@
  * Nodes are written in depth-first order from the roots, so a node's parent
  * always precedes it. Extras are copied through as JSON text (see
  * kly_assets_json_to_kdl). Embedded images (GLB buffer views, data URIs)
- * are not extracted yet: their texture references stay 0 with a warning. */
+ * are not extracted yet: their texture references stay 0 with a warning.
+ *
+ * Animation data (format version 2): skins (joint nodes in NODE order and
+ * inverse bind matrices), per-node skin and default morph weights, morph
+ * targets per mesh (sparse deltas of position / normal / tangent, remapped
+ * with the vertices when optimising), and animations (channels on nodes,
+ * key times and values copied as glTF stores them: rotations x y z w,
+ * cubic-spline in-tangent / value / out-tangent triples). Consumers (the
+ * animation library) turn them into skeletons, meshes and clips. */
 #include "assets_internal.h"
 
 #include "kly/fs.h"
@@ -29,6 +37,12 @@ typedef KlyVec(KlyCookedVertex) VertexVec;
 typedef KlyVec(KlyCookedSkin) SkinVec;
 typedef KlyVec(uint32_t) U32Vec;
 
+typedef struct MorphD {
+    float p[3], n[3], t[3];
+} MorphD;
+
+typedef KlyVec(KlyCookedMorphDelta) DeltaVec;
+
 typedef struct ModelBuild {
     const CookInput *in;
     cgltf_data *data;
@@ -41,6 +55,19 @@ typedef struct ModelBuild {
     KlyVec(KlyCookedMaterial) materials;
     KlyVec(KlyCookedNode) nodes;
     KlyVec(KlyCookedPortal) portals;
+    KlyVec(KlyCookedNodeAnim) node_anim;
+    KlyVec(KlyCookedSkinInfo) skins;
+    KlyVec(KlyCookedJoint) joints;
+    KlyVec(KlyCookedMorph) morphs;
+    DeltaVec deltas;
+    KlyVec(float) mweights;
+    KlyVec(KlyCookedAnim) anims;
+    KlyVec(KlyCookedAnimChannel) chans;
+    KlyVec(float) akeys;
+    int32_t *node_remap;       /* glTF node -> NODE index */
+    DeltaVec *mesh_targets;    /* while reading a mesh: deltas per target */
+    uint32_t mesh_target_count;
+    uint32_t morph_flags;      /* KLY_MORPH_* seen in the current mesh */
     bool any_skin;
     bool optimize, gen_tangents;
     float portal_tolerance;
@@ -289,6 +316,26 @@ static void read_primitive(ModelBuild *b, uint32_t mesh_index, const cgltf_mesh 
         }
     }
 
+    /* morph targets: dense per primitive, remapped with the vertices below */
+    uint32_t tc = (uint32_t)KLY_MIN(p->targets_count, (cgltf_size)b->mesh_target_count);
+    MorphD *md = tc ? KLY_NEW_ARRAY(MorphD, (size_t)vc * tc) : NULL;
+    for (uint32_t t = 0; t < tc; t++) {
+        const cgltf_morph_target *mt = &p->targets[t];
+        for (cgltf_size a = 0; a < mt->attributes_count; a++) {
+            const cgltf_attribute *at = &mt->attributes[a];
+            if (at->index != 0 || !at->data || at->data->count != vc) continue;
+            int which = at->type == cgltf_attribute_type_position ? 0 : at->type == cgltf_attribute_type_normal ? 1
+                        : at->type == cgltf_attribute_type_tangent ? 2 : -1;
+            if (which < 0) continue;
+            if (which == 1) b->morph_flags |= KLY_MORPH_HAS_NORMALS;
+            if (which == 2) b->morph_flags |= KLY_MORPH_HAS_TANGENTS;
+            for (uint32_t i = 0; i < vc; i++) {
+                MorphD *d = &md[(size_t)t * vc + i];
+                cgltf_accessor_read_float(at->data, i, which == 0 ? d->p : which == 1 ? d->n : d->t, 3);
+            }
+        }
+    }
+
     uint32_t ic = p->indices ? (uint32_t)p->indices->count : vc;
     uint32_t *idx = (uint32_t *)kly_alloc(sizeof(uint32_t) * (ic ? ic : 1));
     bool bad = ic % 3 != 0;
@@ -301,6 +348,7 @@ static void read_primitive(ModelBuild *b, uint32_t mesh_index, const cgltf_mesh 
         kly_free(v);
         kly_free(sk);
         kly_free(idx);
+        kly_free(md);
         return;
     }
 
@@ -323,6 +371,8 @@ static void read_primitive(ModelBuild *b, uint32_t mesh_index, const cgltf_mesh 
         meshopt_remapIndexBuffer(idx, idx, ic, remap);
         meshopt_remapVertexBuffer(v, v, vc, sizeof *v, remap);
         if (sk) meshopt_remapVertexBuffer(sk, sk, vc, sizeof *sk, remap);
+        for (uint32_t t = 0; t < tc; t++)
+            meshopt_remapVertexBuffer(md + (size_t)t * vc, md + (size_t)t * vc, vc, sizeof *md, remap);
         kly_free(remap);
         vc = (uint32_t)unique;
     }
@@ -375,9 +425,26 @@ static void read_primitive(ModelBuild *b, uint32_t mesh_index, const cgltf_mesh 
         }
     }
     for (uint32_t i = 0; i < ic; ++i) kly_vec_push(&b->indices, idx[i]);
+    /* sparse deltas, absolute vertex index (vc is the remapped count) */
+    uint32_t vbase = b->verts.len - vc;
+    for (uint32_t t = 0; t < tc; t++) {
+        for (uint32_t i = 0; i < vc; i++) {
+            const MorphD *d = &md[(size_t)t * vc + i];
+            bool any = false;
+            for (int k = 0; k < 3; k++) any |= d->p[k] != 0.0f || d->n[k] != 0.0f || d->t[k] != 0.0f;
+            if (!any) continue;
+            KlyCookedMorphDelta cd;
+            cd.vertex = vbase + i;
+            memcpy(cd.position, d->p, sizeof cd.position);
+            memcpy(cd.normal, d->n, sizeof cd.normal);
+            memcpy(cd.tangent, d->t, sizeof cd.tangent);
+            kly_vec_push(&b->mesh_targets[t], cd);
+        }
+    }
     kly_free(v);
     kly_free(sk);
     kly_free(idx);
+    kly_free(md);
 }
 
 /* ---- nodes ---- */
@@ -403,7 +470,124 @@ static void build_nodes(ModelBuild *b) {
     for (cgltf_size i = 0; i < n; ++i) remap[i] = -1;
     for (cgltf_size i = 0; i < n; ++i)
         if (!b->data->nodes[i].parent) emit_node(b, &b->data->nodes[i], -1, remap, 0);
-    kly_free(remap);
+    b->node_remap = remap;
+}
+
+/* ---- skins, node weights, animations ---- */
+
+static int32_t node_ref(const ModelBuild *b, const cgltf_node *n) {
+    return n ? b->node_remap[cgltf_node_index(b->data, n)] : -1;
+}
+
+static void build_skins(ModelBuild *b) {
+    const cgltf_data *d = b->data;
+    for (cgltf_size si = 0; si < d->skins_count; si++) {
+        const cgltf_skin *s = &d->skins[si];
+        KlyCookedSkinInfo info = { cw_str(&b->w, s->name), b->joints.len, 0, node_ref(b, s->skeleton) };
+        for (cgltf_size j = 0; j < s->joints_count; j++) {
+            int32_t node = node_ref(b, s->joints[j]);
+            if (node < 0) {
+                WARN(b, "model %s: skin %u joint %u is not in the node tree", b->in->source_path, (unsigned)si, (unsigned)j);
+                node = 0;
+            }
+            KlyCookedJoint cj;
+            cj.node = (uint32_t)node;
+            cj.skin = (uint32_t)si;
+            static const float id[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+            memcpy(cj.inverse_bind, id, sizeof id);
+            if (s->inverse_bind_matrices && j < s->inverse_bind_matrices->count)
+                cgltf_accessor_read_float(s->inverse_bind_matrices, j, cj.inverse_bind, 16);
+            kly_vec_push(&b->joints, cj);
+        }
+        info.joint_count = b->joints.len - info.first_joint;
+        kly_vec_push(&b->skins, info);
+    }
+    /* per node, in NODE order */
+    bool any = d->skins_count > 0;
+    for (cgltf_size i = 0; i < d->nodes_count && !any; i++)
+        any = d->nodes[i].weights_count || (d->nodes[i].mesh && d->nodes[i].mesh->weights_count);
+    if (!any) return;
+    kly_vec_resize(&b->node_anim, b->nodes.len);
+    for (cgltf_size i = 0; i < d->nodes_count; i++) {
+        const cgltf_node *n = &d->nodes[i];
+        int32_t ni = b->node_remap[i];
+        if (ni < 0) continue;
+        KlyCookedNodeAnim na = { n->skin ? (int32_t)cgltf_skin_index(d, n->skin) : -1, b->mweights.len, 0, 0 };
+        const cgltf_float *w = n->weights_count ? n->weights : n->mesh ? n->mesh->weights : NULL;
+        cgltf_size wc = n->weights_count ? n->weights_count : n->mesh ? n->mesh->weights_count : 0;
+        for (cgltf_size k = 0; w && k < wc; k++) kly_vec_push(&b->mweights, w[k]);
+        na.weight_count = b->mweights.len - na.first_weight;
+        b->node_anim.data[ni] = na;
+    }
+}
+
+static void build_animations(ModelBuild *b) {
+    const cgltf_data *d = b->data;
+    for (cgltf_size ai = 0; ai < d->animations_count; ai++) {
+        const cgltf_animation *a = &d->animations[ai];
+        KlyCookedAnim ca = { cw_str(&b->w, a->name), b->chans.len, 0, 0.0f };
+        for (cgltf_size ci = 0; ci < a->channels_count; ci++) {
+            const cgltf_animation_channel *c = &a->channels[ci];
+            const cgltf_animation_sampler *s = c->sampler;
+            int32_t node = node_ref(b, c->target_node);
+            if (!s || !s->input || !s->output || node < 0 || c->target_path == cgltf_animation_path_type_invalid ||
+                c->target_path >= cgltf_animation_path_type_max_enum || s->input->count == 0) {
+                WARN(b, "model %s: animation %u channel %u is unusable (skipped)", b->in->source_path, (unsigned)ai,
+                     (unsigned)ci);
+                continue;
+            }
+            uint32_t keys = (uint32_t)s->input->count;
+            uint32_t interp = s->interpolation == cgltf_interpolation_type_step           ? KLY_ANIM_INTERP_STEP
+                              : s->interpolation == cgltf_interpolation_type_cubic_spline ? KLY_ANIM_INTERP_CUBIC
+                                                                                          : KLY_ANIM_INTERP_LINEAR;
+            uint32_t mult = interp == KLY_ANIM_INTERP_CUBIC ? 3u : 1u;
+            uint32_t path = c->target_path == cgltf_animation_path_type_translation ? KLY_ANIM_PATH_TRANSLATION
+                            : c->target_path == cgltf_animation_path_type_rotation  ? KLY_ANIM_PATH_ROTATION
+                            : c->target_path == cgltf_animation_path_type_scale     ? KLY_ANIM_PATH_SCALE
+                                                                                    : KLY_ANIM_PATH_WEIGHTS;
+            uint32_t comps = path == KLY_ANIM_PATH_ROTATION ? 4u : 3u;
+            if (path == KLY_ANIM_PATH_WEIGHTS) {
+                comps = (uint32_t)(s->output->count / ((cgltf_size)keys * mult));
+                if (comps == 0 || (cgltf_size)comps * keys * mult != s->output->count || comps > 1024) {
+                    WARN(b, "model %s: animation %u weights channel has a bad size (skipped)", b->in->source_path, (unsigned)ai);
+                    continue;
+                }
+            } else if (s->output->count != (cgltf_size)keys * mult) {
+                WARN(b, "model %s: animation %u channel %u has a bad output size (skipped)", b->in->source_path,
+                     (unsigned)ai, (unsigned)ci);
+                continue;
+            }
+            KlyCookedAnimChannel ch = { (uint32_t)node, path, interp, comps, keys, b->akeys.len, 0, 0 };
+            float prev = -INFINITY;
+            bool bad = false;
+            for (uint32_t k = 0; k < keys; k++) {
+                float t = 0;
+                cgltf_accessor_read_float(s->input, k, &t, 1);
+                if (!(t >= prev) || !isfinite(t)) bad = true;
+                prev = t;
+                kly_vec_push(&b->akeys, t);
+                if (t > ca.duration) ca.duration = t;
+            }
+            if (bad) {
+                WARN(b, "model %s: animation %u channel %u key times are not increasing (skipped)", b->in->source_path,
+                     (unsigned)ai, (unsigned)ci);
+                b->akeys.len = ch.times;
+                continue;
+            }
+            ch.values = b->akeys.len;
+            uint32_t elems = keys * mult * (path == KLY_ANIM_PATH_WEIGHTS ? comps : 1u);
+            uint32_t per = path == KLY_ANIM_PATH_WEIGHTS ? 1u : comps;
+            for (uint32_t e = 0; e < elems; e++) {
+                float v[4] = { 0, 0, 0, 0 };
+                cgltf_accessor_read_float(s->output, e, v, per);
+                for (uint32_t k = 0; k < per; k++) kly_vec_push(&b->akeys, isfinite(v[k]) ? v[k] : 0.0f);
+            }
+            kly_vec_push(&b->chans, ch);
+        }
+        ca.channel_count = b->chans.len - ca.first_channel;
+        if (!isfinite(ca.duration) || ca.duration < 0) ca.duration = 0;
+        kly_vec_push(&b->anims, ca);
+    }
 }
 
 /* ---- dependencies ---- */
@@ -461,12 +645,28 @@ bool cook_model(const CookInput *in, CookOutput *out) {
     for (cgltf_size mi = 0; mi < b.data->meshes_count; ++mi) {
         const cgltf_mesh *m = &b.data->meshes[mi];
         KlyCookedMesh cm = { cw_str(&b.w, m->name), b.submeshes.len, 0, extras_str(&b, &m->extras) };
+        b.mesh_target_count = m->primitives_count ? (uint32_t)KLY_MIN(m->primitives[0].targets_count, (cgltf_size)1024) : 0;
+        b.mesh_targets = b.mesh_target_count ? KLY_NEW_ARRAY(DeltaVec, b.mesh_target_count) : NULL;
+        b.morph_flags = 0;
         for (cgltf_size pi = 0; pi < m->primitives_count; ++pi)
             read_primitive(&b, (uint32_t)mi, m, &m->primitives[pi]);
         cm.submesh_count = b.submeshes.len - cm.first_submesh;
         kly_vec_push(&b.meshes, cm);
+        for (uint32_t t = 0; t < b.mesh_target_count; t++) {
+            const char *tn = t < m->target_names_count ? m->target_names[t] : NULL;
+            KlyCookedMorph mo = { (uint32_t)mi, cw_str(&b.w, tn), b.deltas.len, b.mesh_targets[t].len,
+                                  t < m->weights_count ? m->weights[t] : 0.0f, b.morph_flags };
+            kly_vec_push(&b.morphs, mo);
+            for (uint32_t k = 0; k < b.mesh_targets[t].len; k++) kly_vec_push(&b.deltas, b.mesh_targets[t].data[k]);
+            kly_vec_free(&b.mesh_targets[t]);
+        }
+        kly_free(b.mesh_targets);
+        b.mesh_targets = NULL;
     }
     build_nodes(&b);
+    build_skins(&b);
+    build_animations(&b);
+    kly_free(b.node_remap);
     cgltf_free(b.data);
 
     cw_section(&b.w, KLY_FOURCC('V', 'E', 'R', 'T'), b.verts.len, b.verts.data, sizeof(KlyCookedVertex) * b.verts.len);
@@ -481,6 +681,18 @@ bool cook_model(const CookInput *in, CookOutput *out) {
     cw_section(&b.w, KLY_FOURCC('N', 'O', 'D', 'E'), b.nodes.len, b.nodes.data, sizeof(KlyCookedNode) * b.nodes.len);
     cw_section(&b.w, KLY_FOURCC('P', 'R', 'T', 'L'), b.portals.len, b.portals.data,
                sizeof(KlyCookedPortal) * b.portals.len);
+#define OPT_SECTION(a, b2, c, d, vec)                                                                        \
+    if ((vec).len) cw_section(&b.w, KLY_FOURCC(a, b2, c, d), (vec).len, (vec).data, sizeof(*(vec).data) * (vec).len)
+    OPT_SECTION('N', 'A', 'N', 'M', b.node_anim);
+    OPT_SECTION('S', 'K', 'N', 'S', b.skins);
+    OPT_SECTION('J', 'N', 'T', 'S', b.joints);
+    OPT_SECTION('M', 'T', 'G', 'T', b.morphs);
+    OPT_SECTION('M', 'D', 'L', 'T', b.deltas);
+    OPT_SECTION('M', 'W', 'T', 'S', b.mweights);
+    OPT_SECTION('A', 'N', 'I', 'M', b.anims);
+    OPT_SECTION('A', 'C', 'H', 'N', b.chans);
+    OPT_SECTION('A', 'K', 'E', 'Y', b.akeys);
+#undef OPT_SECTION
     cw_finish(&b.w, out);
     out->warnings = b.warnings;
 
@@ -493,5 +705,14 @@ bool cook_model(const CookInput *in, CookOutput *out) {
     kly_vec_free(&b.materials);
     kly_vec_free(&b.nodes);
     kly_vec_free(&b.portals);
+    kly_vec_free(&b.node_anim);
+    kly_vec_free(&b.skins);
+    kly_vec_free(&b.joints);
+    kly_vec_free(&b.morphs);
+    kly_vec_free(&b.deltas);
+    kly_vec_free(&b.mweights);
+    kly_vec_free(&b.anims);
+    kly_vec_free(&b.chans);
+    kly_vec_free(&b.akeys);
     return true;
 }

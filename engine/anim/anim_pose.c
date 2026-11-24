@@ -365,7 +365,7 @@ void kly_pose_set_model(const KlySkeleton *s, KlyPose *p, const KlyMat4 *model, 
 enum { E_LOC, E_QUAT, E_EULER, E_AXIS, E_SCALE, E_MORPH, E_PROP };
 
 typedef struct BindEntry {
-    const KlyCurve *curve;
+    const KlyFCurve *curve;
     uint16_t kind, comp;
     uint32_t target;  /* bone, morph or prop float index */
 } BindEntry;
@@ -411,7 +411,7 @@ KlyClipBinding *kly_clip_bind(const KlyClip *clip, KlyRig *rig, const KlyBindDes
     const KlySkeleton *skel = rig->skel;
     for (uint32_t i = 0; i < clip->channels.len; i++) {
         const KlyChannel *ch = &clip->channels.data[i];
-        if (ch->curve.flags & KLY_CURVE_MUTED) continue;
+        if (ch->curve.flags & KLY_FCURVE_MUTED) continue;
         KlyPathInfo pi;
         if (!kly_anim_path_parse(ch->path, &pi)) {
             b->unresolved++;
@@ -476,7 +476,7 @@ KlyClipBinding *kly_clip_bind(const KlyClip *clip, KlyRig *rig, const KlyBindDes
                 continue;
             }
             KlySlot *s = &rig->slots.data[si];
-            if (ch->curve.flags & KLY_CURVE_DISCRETE) s->discrete = true;
+            if (ch->curve.flags & KLY_FCURVE_DISCRETE) s->discrete = true;
             uint32_t off = 0;
             if (s->kind == KLY_SLOT_TRANSFORM) off = pi.bone_prop == 0 ? 0 : pi.bone_prop == 1 ? 3 : 7;
             if (s->kind == KLY_SLOT_EULER && ch->rotation_mode) s->rotation_mode = ch->rotation_mode;
@@ -506,7 +506,7 @@ uint32_t kly_clip_binding_unresolved(const KlyClipBinding *b) { return b->unreso
 uint32_t kly_clip_binding_channel_count(const KlyClipBinding *b) { return b->count; }
 
 static inline float eval_entry(const BindEntry *e, float t, uint32_t *cursor) {
-    return cursor ? kly_curve_eval_cursor(e->curve, t, cursor) : kly_curve_eval(e->curve, t);
+    return cursor ? kly_fcurve_eval_cursor(e->curve, t, cursor) : kly_fcurve_eval(e->curve, t);
 }
 
 static void set_comp(float *v, uint32_t c, float x) { v[c] = x; }
@@ -605,7 +605,7 @@ static void sample_root(const KlyClipBinding *b, float t, KlyTransform *out) {
     }
     for (uint32_t i = 0; i < b->root_entry_count; i++) {
         const BindEntry *e = &b->entries[b->root_entries[i]];
-        float v = kly_curve_eval(e->curve, t);
+        float v = kly_fcurve_eval(e->curve, t);
         if (e->kind == E_LOC) set_comp(&tr.pos.x, e->comp, v);
         else if (e->kind == E_SCALE) set_comp(&tr.scale.x, e->comp, v);
         else set_comp(&tr.rot.x, e->comp, v);

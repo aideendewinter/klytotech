@@ -35,7 +35,7 @@ const char *kly_handle_name(KlyHandleType h) { return (unsigned)h < KLY_HANDLE_C
 const char *kly_extrapolation_name(KlyExtrapolation e) {
     return (unsigned)e < KLY_EXTRAP_COUNT ? extrap_names[e] : "constant";
 }
-const char *kly_curve_mod_name(KlyCurveModType t) { return (unsigned)t < KLY_FMOD_COUNT ? mod_names[t] : "generator"; }
+const char *kly_fcurve_mod_name(KlyFCurveModType t) { return (unsigned)t < KLY_FMOD_COUNT ? mod_names[t] : "generator"; }
 
 #define PARSE_FN(fn, T, names, n)                                \
     bool fn(const char *s, T *out) {                             \
@@ -48,17 +48,17 @@ PARSE_FN(kly_interp_parse, KlyInterp, interp_names, KLY_INTERP_COUNT)
 PARSE_FN(kly_easing_parse, KlyEasing, easing_names, KLY_EASE_COUNT)
 PARSE_FN(kly_handle_parse, KlyHandleType, handle_names, KLY_HANDLE_COUNT)
 PARSE_FN(kly_extrapolation_parse, KlyExtrapolation, extrap_names, KLY_EXTRAP_COUNT)
-PARSE_FN(kly_curve_mod_parse, KlyCurveModType, mod_names, KLY_FMOD_COUNT)
+PARSE_FN(kly_fcurve_mod_parse, KlyFCurveModType, mod_names, KLY_FMOD_COUNT)
 
 /* ---- keys ---- */
 
-KlyKey kly_key(float time, float value) {
-    return kly_key_interp(time, value, KLY_INTERP_BEZIER, KLY_EASE_AUTO);
+KlyKeyframe kly_keyframe(float time, float value) {
+    return kly_keyframe_interp(time, value, KLY_INTERP_BEZIER, KLY_EASE_AUTO);
 }
 
-KlyKey kly_key_interp(float time, float value, KlyInterp interp, KlyEasing easing) {
+KlyKeyframe kly_keyframe_interp(float time, float value, KlyInterp interp, KlyEasing easing) {
     /* Blender inserts handles one frame either side; we use 1/24 s. */
-    KlyKey k = { 0 };
+    KlyKeyframe k = { 0 };
     k.time = time;
     k.value = value;
     k.left_time = time - ANIM_DEFAULT_HANDLE;
@@ -74,8 +74,8 @@ KlyKey kly_key_interp(float time, float value, KlyInterp interp, KlyEasing easin
     return k;
 }
 
-KlyCurveMod kly_curve_mod(KlyCurveModType type) {
-    KlyCurveMod m;
+KlyFCurveMod kly_fcurve_mod(KlyFCurveModType type) {
+    KlyFCurveMod m;
     memset(&m, 0, sizeof m);
     m.type = type;
     m.influence = 1.0f;
@@ -100,34 +100,34 @@ KlyCurveMod kly_curve_mod(KlyCurveModType type) {
 
 /* ---- curve storage ---- */
 
-void kly_curve_init(KlyCurve *c) {
+void kly_fcurve_init(KlyFCurve *c) {
     memset(c, 0, sizeof *c);
     c->smoothing = KLY_SMOOTH_CONT_ACCEL;
 }
 
-void kly_curve_free(KlyCurve *c) {
+void kly_fcurve_free(KlyFCurve *c) {
     kly_free(c->keys);
     kly_free(c->mods);
     memset(c, 0, sizeof *c);
 }
 
-void kly_curve_copy(KlyCurve *dst, const KlyCurve *src) {
+void kly_fcurve_copy(KlyFCurve *dst, const KlyFCurve *src) {
     *dst = *src;
     dst->keys = NULL;
     dst->mods = NULL;
     dst->key_cap = src->key_count;
     dst->mod_cap = src->mod_count;
     if (src->key_count) {
-        dst->keys = (KlyKey *)kly_alloc(sizeof(KlyKey) * src->key_count);
-        memcpy(dst->keys, src->keys, sizeof(KlyKey) * src->key_count);
+        dst->keys = (KlyKeyframe *)kly_alloc(sizeof(KlyKeyframe) * src->key_count);
+        memcpy(dst->keys, src->keys, sizeof(KlyKeyframe) * src->key_count);
     }
     if (src->mod_count) {
-        dst->mods = (KlyCurveMod *)kly_alloc(sizeof(KlyCurveMod) * src->mod_count);
-        memcpy(dst->mods, src->mods, sizeof(KlyCurveMod) * src->mod_count);
+        dst->mods = (KlyFCurveMod *)kly_alloc(sizeof(KlyFCurveMod) * src->mod_count);
+        memcpy(dst->mods, src->mods, sizeof(KlyFCurveMod) * src->mod_count);
     }
 }
 
-static uint64_t mod_hash(const KlyCurveMod *m, uint64_t h) {
+static uint64_t mod_hash(const KlyFCurveMod *m, uint64_t h) {
     float f[16];
     uint32_t n = 0;
     f[n++] = m->influence, f[n++] = m->range_start, f[n++] = m->range_end, f[n++] = m->blend_in, f[n++] = m->blend_out;
@@ -157,32 +157,32 @@ static uint64_t mod_hash(const KlyCurveMod *m, uint64_t h) {
     return kly_hash_bytes(f, sizeof(float) * n, h);
 }
 
-uint64_t kly_curve_hash(const KlyCurve *c, uint64_t seed) {
+uint64_t kly_fcurve_hash(const KlyFCurve *c, uint64_t seed) {
     uint32_t hdr[4] = { c->key_count, c->extrapolation, c->smoothing, c->flags };
     uint64_t h = kly_hash_bytes(hdr, sizeof hdr, seed);
-    if (c->key_count) h = kly_hash_bytes(c->keys, sizeof(KlyKey) * c->key_count, h);
+    if (c->key_count) h = kly_hash_bytes(c->keys, sizeof(KlyKeyframe) * c->key_count, h);
     for (uint32_t i = 0; i < c->mod_count; i++) h = mod_hash(&c->mods[i], h);
     return h;
 }
 
-bool kly_curve_equal(const KlyCurve *a, const KlyCurve *b) {
-    return a->key_count == b->key_count && a->mod_count == b->mod_count && kly_curve_hash(a, 7) == kly_curve_hash(b, 7);
+bool kly_fcurve_equal(const KlyFCurve *a, const KlyFCurve *b) {
+    return a->key_count == b->key_count && a->mod_count == b->mod_count && kly_fcurve_hash(a, 7) == kly_fcurve_hash(b, 7);
 }
 
-static void reserve_keys(KlyCurve *c, uint32_t n) {
+static void reserve_keys(KlyFCurve *c, uint32_t n) {
     if (n <= c->key_cap) return;
     uint32_t cap = c->key_cap ? c->key_cap * 2 : 4;
     while (cap < n) cap *= 2;
-    c->keys = (KlyKey *)kly_realloc(c->keys, sizeof(KlyKey) * cap);
+    c->keys = (KlyKeyframe *)kly_realloc(c->keys, sizeof(KlyKeyframe) * cap);
     c->key_cap = cap;
 }
 
-void kly_curve_push(KlyCurve *c, KlyKey key) {
+void kly_fcurve_push(KlyFCurve *c, KlyKeyframe key) {
     reserve_keys(c, c->key_count + 1);
     c->keys[c->key_count++] = key;
 }
 
-static uint32_t lower_bound(const KlyCurve *c, float t) {
+static uint32_t lower_bound(const KlyFCurve *c, float t) {
     uint32_t lo = 0, hi = c->key_count;
     while (lo < hi) {
         uint32_t mid = (lo + hi) / 2;
@@ -192,14 +192,14 @@ static uint32_t lower_bound(const KlyCurve *c, float t) {
     return lo;
 }
 
-int32_t kly_curve_find(const KlyCurve *c, float time, float eps) {
+int32_t kly_fcurve_find(const KlyFCurve *c, float time, float eps) {
     uint32_t i = lower_bound(c, time - eps);
     if (i < c->key_count && fabsf(c->keys[i].time - time) <= eps) return (int32_t)i;
     return -1;
 }
 
-uint32_t kly_curve_insert(KlyCurve *c, KlyKey key) {
-    int32_t at = kly_curve_find(c, key.time, KEY_EPS);
+uint32_t kly_fcurve_insert(KlyFCurve *c, KlyKeyframe key) {
+    int32_t at = kly_fcurve_find(c, key.time, KEY_EPS);
     uint32_t i;
     if (at >= 0) {
         i = (uint32_t)at;
@@ -207,18 +207,18 @@ uint32_t kly_curve_insert(KlyCurve *c, KlyKey key) {
     } else {
         i = lower_bound(c, key.time);
         reserve_keys(c, c->key_count + 1);
-        memmove(&c->keys[i + 1], &c->keys[i], sizeof(KlyKey) * (c->key_count - i));
+        memmove(&c->keys[i + 1], &c->keys[i], sizeof(KlyKeyframe) * (c->key_count - i));
         c->keys[i] = key;
         c->key_count++;
     }
-    kly_curve_recalc_handles(c);
+    kly_fcurve_recalc_handles(c);
     return i;
 }
 
-void kly_curve_finish(KlyCurve *c) {
+void kly_fcurve_finish(KlyFCurve *c) {
     /* stable insertion sort (keys mostly arrive in order) */
     for (uint32_t i = 1; i < c->key_count; i++) {
-        KlyKey k = c->keys[i];
+        KlyKeyframe k = c->keys[i];
         uint32_t j = i;
         while (j > 0 && c->keys[j - 1].time > k.time) {
             c->keys[j] = c->keys[j - 1];
@@ -232,38 +232,38 @@ void kly_curve_finish(KlyCurve *c) {
         else c->keys[n++] = c->keys[i];
     }
     c->key_count = n;
-    kly_curve_recalc_handles(c);
+    kly_fcurve_recalc_handles(c);
 }
 
-bool kly_curve_remove(KlyCurve *c, uint32_t index) {
+bool kly_fcurve_remove(KlyFCurve *c, uint32_t index) {
     if (index >= c->key_count) return false;
-    memmove(&c->keys[index], &c->keys[index + 1], sizeof(KlyKey) * (c->key_count - index - 1));
+    memmove(&c->keys[index], &c->keys[index + 1], sizeof(KlyKeyframe) * (c->key_count - index - 1));
     c->key_count--;
-    kly_curve_recalc_handles(c);
+    kly_fcurve_recalc_handles(c);
     return true;
 }
 
-uint32_t kly_curve_move(KlyCurve *c, uint32_t index, float time, float value) {
+uint32_t kly_fcurve_move(KlyFCurve *c, uint32_t index, float time, float value) {
     if (index >= c->key_count) return index;
-    KlyKey k = c->keys[index];
+    KlyKeyframe k = c->keys[index];
     float dt = time - k.time, dv = value - k.value;
     k.time = time, k.value = value;
     k.left_time += dt, k.right_time += dt;
     k.left_value += dv, k.right_value += dv;
-    memmove(&c->keys[index], &c->keys[index + 1], sizeof(KlyKey) * (c->key_count - index - 1));
+    memmove(&c->keys[index], &c->keys[index + 1], sizeof(KlyKeyframe) * (c->key_count - index - 1));
     c->key_count--;
-    return kly_curve_insert(c, k);
+    return kly_fcurve_insert(c, k);
 }
 
-void kly_curve_set_interp(KlyCurve *c, uint32_t index, KlyInterp interp, KlyEasing easing) {
+void kly_fcurve_set_interp(KlyFCurve *c, uint32_t index, KlyInterp interp, KlyEasing easing) {
     if (index >= c->key_count) return;
     c->keys[index].interp = (uint8_t)interp;
     c->keys[index].easing = (uint8_t)easing;
 }
 
-void kly_curve_set_handle(KlyCurve *c, uint32_t index, int side, KlyHandleType type, float time, float value) {
+void kly_fcurve_set_handle(KlyFCurve *c, uint32_t index, int side, KlyHandleType type, float time, float value) {
     if (index >= c->key_count) return;
-    KlyKey *k = &c->keys[index];
+    KlyKeyframe *k = &c->keys[index];
     bool moved = !isnan(time) && !isnan(value);
     if (moved && (type == KLY_HANDLE_AUTO || type == KLY_HANDLE_AUTO_CLAMPED)) type = KLY_HANDLE_ALIGNED;
     if (side == 0) {
@@ -293,37 +293,37 @@ void kly_curve_set_handle(KlyCurve *c, uint32_t index, int side, KlyHandleType t
             }
         }
     }
-    kly_curve_recalc_handles(c);
+    kly_fcurve_recalc_handles(c);
 }
 
-void kly_curve_add_mod(KlyCurve *c, const KlyCurveMod *m) {
+void kly_fcurve_add_mod(KlyFCurve *c, const KlyFCurveMod *m) {
     if (c->mod_count >= ANIM_MAX_MODS) {
         kly_log_warn("anim: curve modifier stack full (%u)", ANIM_MAX_MODS);
         return;
     }
     if (c->mod_count == c->mod_cap) {
         c->mod_cap = c->mod_cap ? c->mod_cap * 2 : 2;
-        c->mods = (KlyCurveMod *)kly_realloc(c->mods, sizeof(KlyCurveMod) * c->mod_cap);
+        c->mods = (KlyFCurveMod *)kly_realloc(c->mods, sizeof(KlyFCurveMod) * c->mod_cap);
     }
     c->mods[c->mod_count++] = *m;
-    kly_curve_recalc_handles(c);
+    kly_fcurve_recalc_handles(c);
 }
 
-void kly_curve_remove_mod(KlyCurve *c, uint32_t index) {
+void kly_fcurve_remove_mod(KlyFCurve *c, uint32_t index) {
     if (index >= c->mod_count) return;
-    memmove(&c->mods[index], &c->mods[index + 1], sizeof(KlyCurveMod) * (c->mod_count - index - 1));
+    memmove(&c->mods[index], &c->mods[index + 1], sizeof(KlyFCurveMod) * (c->mod_count - index - 1));
     c->mod_count--;
-    kly_curve_recalc_handles(c);
+    kly_fcurve_recalc_handles(c);
 }
 
-void kly_curve_range(const KlyCurve *c, float *start, float *end) {
+void kly_fcurve_range(const KlyFCurve *c, float *start, float *end) {
     *start = c->key_count ? c->keys[0].time : 0.0f;
     *end = c->key_count ? c->keys[c->key_count - 1].time : 0.0f;
 }
 
 /* ---- cyclic detection ---- */
 
-static bool mod_is_cyclic(const KlyCurveMod *m) {
+static bool mod_is_cyclic(const KlyFCurveMod *m) {
     if (m->type != KLY_FMOD_CYCLES) return false;
     if (m->flags & (KLY_FMOD_MUTED | KLY_FMOD_RANGE | KLY_FMOD_USE_INFLUENCE)) return false;
     bool b = m->cycles.before == KLY_CYCLES_REPEAT || m->cycles.before == KLY_CYCLES_REPEAT_OFFSET;
@@ -332,18 +332,18 @@ static bool mod_is_cyclic(const KlyCurveMod *m) {
 }
 
 /* The implicit Cycles modifier of cyclic extrapolation (bottom of the stack). */
-static bool implicit_cycles(const KlyCurve *c, KlyCurveMod *out) {
+static bool implicit_cycles(const KlyFCurve *c, KlyFCurveMod *out) {
     if (c->extrapolation != KLY_EXTRAP_CYCLIC && c->extrapolation != KLY_EXTRAP_CYCLIC_OFFSET) return false;
-    *out = kly_curve_mod(KLY_FMOD_CYCLES);
+    *out = kly_fcurve_mod(KLY_FMOD_CYCLES);
     uint32_t mode = c->extrapolation == KLY_EXTRAP_CYCLIC ? KLY_CYCLES_REPEAT : KLY_CYCLES_REPEAT_OFFSET;
     out->cycles.before = out->cycles.after = mode;
     return true;
 }
 
-bool kly_curve_is_cyclic(const KlyCurve *c) {
-    KlyCurveMod m;
+bool kly_fcurve_is_cyclic(const KlyFCurve *c) {
+    KlyFCurveMod m;
     if (implicit_cycles(c, &m)) return true;
-    return c->mod_count && mod_is_cyclic(&c->mods[0]) && !(c->flags & KLY_CURVE_MODS_OFF);
+    return c->mod_count && mod_is_cyclic(&c->mods[0]) && !(c->flags & KLY_FCURVE_MODS_OFF);
 }
 
 /* ---- handles (Blender) ---- */
@@ -802,19 +802,19 @@ static void cycle_offset(Bez *out, const Bez *in, const Bez *from, const Bez *to
     for (int i = 0; i < 3; i++) out->vec[i][0] += dx, out->vec[i][1] += dy;
 }
 
-void kly_curve_recalc_handles(KlyCurve *c) {
+void kly_fcurve_recalc_handles(KlyFCurve *c) {
     int total = (int)c->key_count;
     if (total < 2) return;
     Bez stack_buf[64];
     Bez *bz = total <= 64 ? stack_buf : (Bez *)kly_alloc(sizeof(Bez) * (size_t)total);
     for (int i = 0; i < total; i++) {
-        const KlyKey *k = &c->keys[i];
+        const KlyKeyframe *k = &c->keys[i];
         bz[i] = (Bez){ { { k->left_time, k->left_value }, { k->time, k->value }, { k->right_time, k->right_value } },
                        k->left_type < KLY_HANDLE_COUNT ? k->left_type : HD_AUTO_ANIM,
                        k->right_type < KLY_HANDLE_COUNT ? k->right_type : HD_AUTO_ANIM, AUTOTYPE_NORMAL };
     }
     Bez *first = &bz[0], *last = &bz[total - 1];
-    bool cycle = kly_curve_is_cyclic(c) && BEZ_IS_AUTOH(first) && BEZ_IS_AUTOH(last);
+    bool cycle = kly_fcurve_is_cyclic(c) && BEZ_IS_AUTOH(first) && BEZ_IS_AUTOH(last);
     bool smoothing = c->smoothing != KLY_SMOOTH_NONE;
     Bez tmp;
     Bez *prev = NULL, *next;
@@ -864,7 +864,7 @@ void kly_curve_recalc_handles(KlyCurve *c) {
         kly_free(sc.u8);
     }
     for (int i = 0; i < total; i++) {
-        KlyKey *k = &c->keys[i];
+        KlyKeyframe *k = &c->keys[i];
         k->left_time = bz[i].vec[0][0], k->left_value = bz[i].vec[0][1];
         k->right_time = bz[i].vec[2][0], k->right_value = bz[i].vec[2][1];
     }
@@ -1108,7 +1108,7 @@ static inline float bez(float p0, float p1, float p2, float p3, float u) {
     return iu * iu * iu * p0 + 3.0f * iu * iu * u * p1 + 3.0f * iu * u * u * p2 + u * u * u * p3;
 }
 
-float anim_bezier_segment(const KlyKey *k0, const KlyKey *k1, float t) {
+float anim_bezier_segment(const KlyKeyframe *k0, const KlyKeyframe *k1, float t) {
     float v1[2] = { k0->time, k0->value }, v2[2] = { k0->right_time, k0->right_value };
     float v3[2] = { k1->left_time, k1->left_value }, v4[2] = { k1->time, k1->value };
     if (fabsf(v1[1] - v4[1]) < FLT_EPSILON && fabsf(v2[1] - v3[1]) < FLT_EPSILON && fabsf(v3[1] - v4[1]) < FLT_EPSILON)
@@ -1136,13 +1136,13 @@ float anim_bezier_segment(const KlyKey *k0, const KlyKey *k1, float t) {
 
 /* ---- keyframe evaluation ---- */
 
-static float extrapolate(const KlyCurve *c, float t, bool before) {
-    const KlyKey *e = before ? &c->keys[0] : &c->keys[c->key_count - 1];
-    if (e->interp == KLY_INTERP_CONSTANT || c->extrapolation != KLY_EXTRAP_LINEAR || (c->flags & KLY_CURVE_DISCRETE))
+static float extrapolate(const KlyFCurve *c, float t, bool before) {
+    const KlyKeyframe *e = before ? &c->keys[0] : &c->keys[c->key_count - 1];
+    if (e->interp == KLY_INTERP_CONSTANT || c->extrapolation != KLY_EXTRAP_LINEAR || (c->flags & KLY_FCURVE_DISCRETE))
         return e->value;
     if (e->interp == KLY_INTERP_LINEAR) {
         if (c->key_count == 1) return e->value;
-        const KlyKey *nb = before ? e + 1 : e - 1;
+        const KlyKeyframe *nb = before ? e + 1 : e - 1;
         float dx = e->time - t, fac = nb->time - e->time;
         if (fac == 0.0f) return e->value;
         fac = (nb->value - e->value) / fac;
@@ -1155,7 +1155,7 @@ static float extrapolate(const KlyCurve *c, float t, bool before) {
     return e->value - fac * dx;
 }
 
-static float eval_segment(const KlyKey *prev, const KlyKey *next, float t) {
+static float eval_segment(const KlyKeyframe *prev, const KlyKeyframe *next, float t) {
     if (fabsf(next->time - t) < EXACT_EPS) return next->value;
     switch (prev->interp) {
     case KLY_INTERP_CONSTANT: return prev->value;
@@ -1174,7 +1174,7 @@ static float eval_segment(const KlyKey *prev, const KlyKey *next, float t) {
 }
 
 /* Segment index i such that keys[i].time <= t < keys[i+1].time (t inside). */
-static uint32_t find_segment(const KlyCurve *c, float t, uint32_t hint) {
+static uint32_t find_segment(const KlyFCurve *c, float t, uint32_t hint) {
     uint32_t n = c->key_count;
     if (hint + 1 < n && c->keys[hint].time <= t && t < c->keys[hint + 1].time) return hint;
     if (hint + 2 < n && c->keys[hint + 1].time <= t && t < c->keys[hint + 2].time) return hint + 1;
@@ -1183,7 +1183,7 @@ static uint32_t find_segment(const KlyCurve *c, float t, uint32_t hint) {
     return i ? i - 1 : 0;
 }
 
-static float eval_keys(const KlyCurve *c, float t, uint32_t *cursor) {
+static float eval_keys(const KlyFCurve *c, float t, uint32_t *cursor) {
     uint32_t n = c->key_count;
     if (n == 0) return 0.0f;
     if (t <= c->keys[0].time) return extrapolate(c, t, true);
@@ -1194,11 +1194,11 @@ static float eval_keys(const KlyCurve *c, float t, uint32_t *cursor) {
     return eval_segment(&c->keys[s], &c->keys[s + 1], t);
 }
 
-float kly_curve_eval_keys(const KlyCurve *c, float time) { return eval_keys(c, time, NULL); }
+float kly_fcurve_eval_keys(const KlyFCurve *c, float time) { return eval_keys(c, time, NULL); }
 
 /* ---- modifiers ---- */
 
-static float mod_influence(const KlyCurveMod *m, float t) {
+static float mod_influence(const KlyFCurveMod *m, float t) {
     float influence = (m->flags & KLY_FMOD_USE_INFLUENCE) ? m->influence : 1.0f;
     if (m->flags & KLY_FMOD_RANGE) {
         if (t < m->range_start || t > m->range_end) return 0.0f;
@@ -1214,11 +1214,11 @@ static float mod_influence(const KlyCurveMod *m, float t) {
     return influence;
 }
 
-static bool mod_in_range(const KlyCurveMod *m, float t) {
+static bool mod_in_range(const KlyFCurveMod *m, float t) {
     return !(m->flags & KLY_FMOD_RANGE) || (m->range_start <= t && m->range_end >= t);
 }
 
-static float cycles_time(const KlyCurve *c, const KlyCurveMod *m, float evaltime, bool first, float *cycyofs) {
+static float cycles_time(const KlyFCurve *c, const KlyFCurveMod *m, float evaltime, bool first, float *cycyofs) {
     *cycyofs = 0.0f;
     if (!first || c->key_count == 0) return evaltime; /* Blender: only first in the stack */
     float prevkey[2] = { c->keys[0].time, c->keys[0].value };
@@ -1255,7 +1255,7 @@ static float cycles_time(const KlyCurve *c, const KlyCurveMod *m, float evaltime
     return evaltime;
 }
 
-static float stepped_time(const KlyCurveMod *m, float evaltime) {
+static float stepped_time(const KlyFCurveMod *m, float evaltime) {
     if ((m->flags & KLY_FMOD_STEP_NO_BEFORE) && evaltime < m->stepped.start) return evaltime;
     if ((m->flags & KLY_FMOD_STEP_NO_AFTER) && evaltime > m->stepped.end) return evaltime;
     if (m->stepped.step == 0.0f) return evaltime;
@@ -1263,7 +1263,7 @@ static float stepped_time(const KlyCurveMod *m, float evaltime) {
     return ((float)snapblock * m->stepped.step) + m->stepped.offset;
 }
 
-static float limits_time(const KlyCurveMod *m, float evaltime) {
+static float limits_time(const KlyFCurveMod *m, float evaltime) {
     if ((m->flags & KLY_FMOD_LIMIT_TMIN) && evaltime < m->limits.tmin) return m->limits.tmin;
     if ((m->flags & KLY_FMOD_LIMIT_TMAX) && evaltime > m->limits.tmax) return m->limits.tmax;
     return evaltime;
@@ -1319,7 +1319,7 @@ static float hnoise(float size, float x, float y, float z) {
     return gradient_noise((1.0f + x) / size, (1.0f + y) / size, (1.0f + z) / size);
 }
 
-float kly_curve_noise(float scale, float x, float y, float z, uint32_t depth) {
+float kly_fcurve_noise(float scale, float x, float y, float z, uint32_t depth) {
     float s, d = 0.5f, div = 1.0f;
     s = hnoise(scale, x, y, z);
     while (depth > 0 && depth < 32) {
@@ -1331,7 +1331,7 @@ float kly_curve_noise(float scale, float x, float y, float z, uint32_t depth) {
     return s / div;
 }
 
-static void mod_value(const KlyCurveMod *m, float t, float cycyofs, float *v) {
+static void mod_value(const KlyFCurveMod *m, float t, float cycyofs, float *v) {
     switch (m->type) {
     case KLY_FMOD_GENERATOR: {
         uint32_t order = m->generator.order;
@@ -1354,7 +1354,7 @@ static void mod_value(const KlyCurveMod *m, float t, float cycyofs, float *v) {
         break;
     }
     case KLY_FMOD_NOISE: {
-        float n = kly_curve_noise(m->noise.scale, t - m->noise.offset, m->noise.phase, 0.1f, m->noise.depth);
+        float n = kly_fcurve_noise(m->noise.scale, t - m->noise.offset, m->noise.phase, 0.1f, m->noise.depth);
         switch (m->noise.blend) {
         case KLY_NOISE_ADD: *v = *v + n * m->noise.strength; break;
         case KLY_NOISE_SUBTRACT: *v = *v - n * m->noise.strength; break;
@@ -1372,20 +1372,20 @@ static void mod_value(const KlyCurveMod *m, float t, float cycyofs, float *v) {
     }
 }
 
-static float eval_full(const KlyCurve *c, float t, uint32_t *cursor) {
-    KlyCurveMod stack[ANIM_MAX_MODS + 1];
+static float eval_full(const KlyFCurve *c, float t, uint32_t *cursor) {
+    KlyFCurveMod stack[ANIM_MAX_MODS + 1];
     uint32_t n = 0;
     if (implicit_cycles(c, &stack[0])) n = 1;
-    if (!(c->flags & KLY_CURVE_MODS_OFF))
+    if (!(c->flags & KLY_FCURVE_MODS_OFF))
         for (uint32_t i = 0; i < c->mod_count && n < ANIM_MAX_MODS + 1; i++) stack[n++] = c->mods[i];
     if (n == 0) {
         float v = eval_keys(c, t, cursor);
-        return (c->flags & KLY_CURVE_DISCRETE) ? floorf(v + 0.5f) : v;
+        return (c->flags & KLY_FCURVE_DISCRETE) ? floorf(v + 0.5f) : v;
     }
     float ofs[ANIM_MAX_MODS + 1] = { 0 };
     /* time modifiers, last to first */
     for (uint32_t k = n; k-- > 0;) {
-        const KlyCurveMod *m = &stack[k];
+        const KlyFCurveMod *m = &stack[k];
         if ((m->flags & KLY_FMOD_MUTED) || !mod_in_range(m, t)) continue;
         float nt;
         switch (m->type) {
@@ -1399,7 +1399,7 @@ static float eval_full(const KlyCurve *c, float t, uint32_t *cursor) {
     }
     float v = eval_keys(c, t, cursor);
     for (uint32_t k = 0; k < n; k++) {
-        const KlyCurveMod *m = &stack[k];
+        const KlyFCurveMod *m = &stack[k];
         if ((m->flags & KLY_FMOD_MUTED) || !mod_in_range(m, t)) continue;
         if (m->type == KLY_FMOD_STEPPED) continue;
         float nv = v;
@@ -1407,8 +1407,8 @@ static float eval_full(const KlyCurve *c, float t, uint32_t *cursor) {
         float infl = mod_influence(m, t);
         v = infl * nv + (1.0f - infl) * v;
     }
-    return (c->flags & KLY_CURVE_DISCRETE) ? floorf(v + 0.5f) : v;
+    return (c->flags & KLY_FCURVE_DISCRETE) ? floorf(v + 0.5f) : v;
 }
 
-float kly_curve_eval(const KlyCurve *c, float time) { return eval_full(c, time, NULL); }
-float kly_curve_eval_cursor(const KlyCurve *c, float time, uint32_t *cursor) { return eval_full(c, time, cursor); }
+float kly_fcurve_eval(const KlyFCurve *c, float time) { return eval_full(c, time, NULL); }
+float kly_fcurve_eval_cursor(const KlyFCurve *c, float time, uint32_t *cursor) { return eval_full(c, time, cursor); }

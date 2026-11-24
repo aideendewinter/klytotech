@@ -17,7 +17,7 @@ static void channel_free(KlyChannel *ch) {
     kly_free(ch->path);
     kly_free(ch->group);
     kly_free(ch->deleted);
-    kly_curve_free(&ch->curve);
+    kly_fcurve_free(&ch->curve);
     memset(ch, 0, sizeof *ch);
 }
 
@@ -25,7 +25,7 @@ static void channel_copy(KlyChannel *dst, const KlyChannel *src) {
     *dst = *src;
     dst->path = dup_or_null(src->path);
     dst->group = dup_or_null(src->group);
-    kly_curve_copy(&dst->curve, &src->curve);
+    kly_fcurve_copy(&dst->curve, &src->curve);
     dst->deleted = NULL;
     if (src->deleted_count) {
         dst->deleted = (float *)kly_alloc(sizeof(float) * src->deleted_count);
@@ -37,7 +37,7 @@ static void channel_init(KlyChannel *ch, const char *path, uint32_t index) {
     memset(ch, 0, sizeof *ch);
     ch->path = kly_strdup(path);
     ch->index = index;
-    kly_curve_init(&ch->curve);
+    kly_fcurve_init(&ch->curve);
 }
 
 /* ---- clips ---- */
@@ -115,7 +115,7 @@ uint64_t kly_clip_hash(const KlyClip *c) {
         float o[2] = { ch->value_offset, ch->time_shift };
         h = kly_hash_bytes(o, sizeof o, h);
         if (ch->deleted_count) h = kly_hash_bytes(ch->deleted, sizeof(float) * ch->deleted_count, h);
-        h = kly_curve_hash(&ch->curve, h);
+        h = kly_fcurve_hash(&ch->curve, h);
     }
     for (uint32_t i = 0; i < c->events.len; i++) {
         const KlyClipEvent *e = &c->events.data[i];
@@ -186,7 +186,7 @@ void kly_clip_fit_range(KlyClip *c) {
     kly_vec_foreach(KlyChannel, ch, &c->channels) {
         if (!ch->curve.key_count) continue;
         float s, e;
-        kly_curve_range(&ch->curve, &s, &e);
+        kly_fcurve_range(&ch->curve, &s, &e);
         if (!any || s < lo) lo = s;
         if (!any || e > hi) hi = e;
         any = true;
@@ -219,7 +219,7 @@ void kly_clip_finish(KlyClip *c) {
         }
         c->markers.data[j] = m;
     }
-    kly_vec_foreach(KlyChannel, ch, &c->channels) kly_curve_finish(&ch->curve);
+    kly_vec_foreach(KlyChannel, ch, &c->channels) kly_fcurve_finish(&ch->curve);
 }
 
 /* ---- vertex caches ---- */
@@ -256,12 +256,12 @@ static void put_f(KlyKdlDoc *d, KlyKdlNode *n, const char *key, float v) { kly_k
 static void arg_f(KlyKdlDoc *d, KlyKdlNode *n, float v) { kly_kdl_arg(d, n, kly_kdl_float(v)); }
 static void put_s(KlyKdlDoc *d, KlyKdlNode *n, const char *key, const char *v) { kly_kdl_prop(d, n, key, kly_kdl_str(d, v)); }
 
-static bool key_handles_explicit(const KlyKey *k) {
+static bool key_handles_explicit(const KlyKeyframe *k) {
     return k->left_type == KLY_HANDLE_FREE || k->left_type == KLY_HANDLE_ALIGNED || k->right_type == KLY_HANDLE_FREE ||
            k->right_type == KLY_HANDLE_ALIGNED;
 }
 
-static void write_key(KlyKdlDoc *d, KlyKdlNode *parent, const KlyKey *k, bool single) {
+static void write_key(KlyKdlDoc *d, KlyKdlNode *parent, const KlyKeyframe *k, bool single) {
     KlyKdlNode *n = kly_kdl_add(d, parent, "key");
     arg_f(d, n, k->time);
     arg_f(d, n, k->value);
@@ -282,9 +282,9 @@ static void write_key(KlyKdlDoc *d, KlyKdlNode *parent, const KlyKey *k, bool si
     if (k->period != ANIM_DEFAULT_PERIOD) put_f(d, n, "period", k->period);
 }
 
-static void write_mod(KlyKdlDoc *d, KlyKdlNode *parent, const KlyCurveMod *m) {
+static void write_mod(KlyKdlDoc *d, KlyKdlNode *parent, const KlyFCurveMod *m) {
     KlyKdlNode *n = kly_kdl_add(d, parent, "mod");
-    kly_kdl_arg(d, n, kly_kdl_str(d, kly_curve_mod_name((KlyCurveModType)m->type)));
+    kly_kdl_arg(d, n, kly_kdl_str(d, kly_fcurve_mod_name((KlyFCurveModType)m->type)));
     if (m->flags & KLY_FMOD_MUTED) kly_kdl_prop(d, n, "muted", kly_kdl_bool(true));
     if (m->flags & KLY_FMOD_USE_INFLUENCE) put_f(d, n, "influence", m->influence);
     if (m->flags & KLY_FMOD_RANGE) {
@@ -344,10 +344,10 @@ static void write_channel(KlyKdlDoc *d, KlyKdlNode *parent, const KlyChannel *ch
     if (ch->curve.extrapolation != KLY_EXTRAP_CONSTANT || ch->has_extrapolation)
         put_s(d, n, "extrapolation", kly_extrapolation_name((KlyExtrapolation)ch->curve.extrapolation));
     if (ch->curve.smoothing != KLY_SMOOTH_CONT_ACCEL) put_s(d, n, "smoothing", "none");
-    if (ch->curve.flags & KLY_CURVE_MUTED) kly_kdl_prop(d, n, "muted", kly_kdl_bool(true));
-    if (ch->curve.flags & KLY_CURVE_LOCKED) kly_kdl_prop(d, n, "locked", kly_kdl_bool(true));
-    if (ch->curve.flags & KLY_CURVE_DISCRETE) kly_kdl_prop(d, n, "discrete", kly_kdl_bool(true));
-    if (ch->curve.flags & KLY_CURVE_MODS_OFF) kly_kdl_prop(d, n, "mods_off", kly_kdl_bool(true));
+    if (ch->curve.flags & KLY_FCURVE_MUTED) kly_kdl_prop(d, n, "muted", kly_kdl_bool(true));
+    if (ch->curve.flags & KLY_FCURVE_LOCKED) kly_kdl_prop(d, n, "locked", kly_kdl_bool(true));
+    if (ch->curve.flags & KLY_FCURVE_DISCRETE) kly_kdl_prop(d, n, "discrete", kly_kdl_bool(true));
+    if (ch->curve.flags & KLY_FCURVE_MODS_OFF) kly_kdl_prop(d, n, "mods_off", kly_kdl_bool(true));
     if (ch->value_offset != 0.0f) put_f(d, n, "offset", ch->value_offset);
     if (ch->time_shift != 0.0f) put_f(d, n, "shift", ch->time_shift);
     if (ch->has_mods && !ch->curve.mod_count) kly_kdl_prop(d, n, "clear_mods", kly_kdl_bool(true));
@@ -457,10 +457,10 @@ static uint32_t prop_u32(const KlyKdlNode *n, const char *k, uint32_t dflt, uint
 
 static bool prop_b(const KlyKdlNode *n, const char *k) { return kly_kdl_as_bool(kly_kdl_get_prop(n, k), false); }
 
-static bool read_key(const KlyKdlNode *n, KlyKey *k, KlyStrBuf *err) {
+static bool read_key(const KlyKdlNode *n, KlyKeyframe *k, KlyStrBuf *err) {
     const KlyKdlValue *t = kly_kdl_get_arg(n, 0), *v = kly_kdl_get_arg(n, 1);
     if (!finite_num(t) || !finite_num(v)) RFAIL("line %u: key needs a time and a value", n->line);
-    *k = kly_key((float)kly_kdl_as_float(t, 0), (float)kly_kdl_as_float(v, 0));
+    *k = kly_keyframe((float)kly_kdl_as_float(t, 0), (float)kly_kdl_as_float(v, 0));
     const char *s;
     if ((s = kly_kdl_as_str(kly_kdl_get_prop(n, "interp"), NULL))) {
         KlyInterp i;
@@ -492,11 +492,11 @@ static bool read_key(const KlyKdlNode *n, KlyKey *k, KlyStrBuf *err) {
     return true;
 }
 
-static bool read_mod(const KlyKdlNode *n, KlyCurveMod *m, KlyStrBuf *err) {
-    KlyCurveModType t;
+static bool read_mod(const KlyKdlNode *n, KlyFCurveMod *m, KlyStrBuf *err) {
+    KlyFCurveModType t;
     const char *s = kly_kdl_as_str(kly_kdl_get_arg(n, 0), NULL);
-    if (!kly_curve_mod_parse(s, &t)) RFAIL("line %u: unknown modifier \"%s\"", n->line, s ? s : "");
-    *m = kly_curve_mod(t);
+    if (!kly_fcurve_mod_parse(s, &t)) RFAIL("line %u: unknown modifier \"%s\"", n->line, s ? s : "");
+    *m = kly_fcurve_mod(t);
     if (prop_b(n, "muted")) m->flags |= KLY_FMOD_MUTED;
     if (kly_kdl_get_prop(n, "influence")) {
         m->flags |= KLY_FMOD_USE_INFLUENCE;
@@ -584,23 +584,23 @@ static bool read_channel(const KlyKdlNode *n, KlyClip *c, bool layer, KlyStrBuf 
     }
     if ((s = kly_kdl_as_str(kly_kdl_get_prop(n, "smoothing"), NULL)) && strcmp(s, "none") == 0)
         ch->curve.smoothing = KLY_SMOOTH_NONE;
-    if (prop_b(n, "muted")) ch->curve.flags |= KLY_CURVE_MUTED;
-    if (prop_b(n, "locked")) ch->curve.flags |= KLY_CURVE_LOCKED;
-    if (prop_b(n, "discrete")) ch->curve.flags |= KLY_CURVE_DISCRETE;
-    if (prop_b(n, "mods_off")) ch->curve.flags |= KLY_CURVE_MODS_OFF;
+    if (prop_b(n, "muted")) ch->curve.flags |= KLY_FCURVE_MUTED;
+    if (prop_b(n, "locked")) ch->curve.flags |= KLY_FCURVE_LOCKED;
+    if (prop_b(n, "discrete")) ch->curve.flags |= KLY_FCURVE_DISCRETE;
+    if (prop_b(n, "mods_off")) ch->curve.flags |= KLY_FCURVE_MODS_OFF;
     ch->value_offset = prop_f(n, "offset", 0);
     ch->time_shift = prop_f(n, "shift", 0);
     if (prop_b(n, "clear_mods")) ch->has_mods = true;
     kly_kdl_foreach_child(n, k) {
         if (strcmp(k->name, "key") == 0) {
-            KlyKey key;
+            KlyKeyframe key;
             if (!read_key(k, &key, err)) return false;
-            kly_curve_push(&ch->curve, key);
+            kly_fcurve_push(&ch->curve, key);
         } else if (strcmp(k->name, "mod") == 0) {
-            KlyCurveMod m;
+            KlyFCurveMod m;
             if (!read_mod(k, &m, err)) return false;
             if (ch->curve.mod_count >= ANIM_MAX_MODS) RFAIL("line %u: too many modifiers", k->line);
-            kly_curve_add_mod(&ch->curve, &m);
+            kly_fcurve_add_mod(&ch->curve, &m);
             ch->has_mods = layer;
         } else if (strcmp(k->name, "delete") == 0) {
             for (uint32_t i = 0; i < k->arg_count; i++) {
@@ -612,7 +612,7 @@ static bool read_channel(const KlyKdlNode *n, KlyClip *c, bool layer, KlyStrBuf 
         }
     }
     /* A single key keeps the handles it was written with. */
-    if (ch->curve.key_count != 1) kly_curve_finish(&ch->curve);
+    if (ch->curve.key_count != 1) kly_fcurve_finish(&ch->curve);
     return true;
 }
 
@@ -753,32 +753,32 @@ void kly_clip_layer_init(KlyClip *layer, const KlyClip *source) {
     layer->end = source->end;
 }
 
-static void curve_shift(KlyCurve *c, float dt, float dv) {
+static void curve_shift(KlyFCurve *c, float dt, float dv) {
     for (uint32_t i = 0; i < c->key_count; i++) {
-        KlyKey *k = &c->keys[i];
+        KlyKeyframe *k = &c->keys[i];
         k->time += dt, k->left_time += dt, k->right_time += dt;
         k->value += dv, k->left_value += dv, k->right_value += dv;
     }
 }
 
 static void merge_channel(KlyChannel *dst, const KlyChannel *lc) {
-    KlyCurve *c = &dst->curve;
+    KlyFCurve *c = &dst->curve;
     if (lc->time_shift != 0.0f) curve_shift(c, lc->time_shift, 0.0f);
     for (uint32_t i = 0; i < lc->deleted_count; i++) {
-        int32_t k = kly_curve_find(c, lc->deleted[i], LAYER_EPS);
+        int32_t k = kly_fcurve_find(c, lc->deleted[i], LAYER_EPS);
         if (k >= 0) {
-            memmove(&c->keys[k], &c->keys[k + 1], sizeof(KlyKey) * (c->key_count - (uint32_t)k - 1));
+            memmove(&c->keys[k], &c->keys[k + 1], sizeof(KlyKeyframe) * (c->key_count - (uint32_t)k - 1));
             c->key_count--;
         }
     }
     if (lc->value_offset != 0.0f) curve_shift(c, 0.0f, lc->value_offset);
     for (uint32_t i = 0; i < lc->curve.key_count; i++) {
-        const KlyKey *k = &lc->curve.keys[i];
-        int32_t at = kly_curve_find(c, k->time, LAYER_EPS);
+        const KlyKeyframe *k = &lc->curve.keys[i];
+        int32_t at = kly_fcurve_find(c, k->time, LAYER_EPS);
         if (at >= 0) {
             c->keys[at] = *k;
         } else {
-            kly_curve_push(c, *k);
+            kly_fcurve_push(c, *k);
         }
     }
     if (lc->has_extrapolation) c->extrapolation = lc->curve.extrapolation;
@@ -789,12 +789,12 @@ static void merge_channel(KlyChannel *dst, const KlyChannel *lc) {
         for (uint32_t i = 0; i < lc->curve.mod_count; i++) {
             if (c->mod_count == c->mod_cap) {
                 c->mod_cap = c->mod_cap ? c->mod_cap * 2 : 2;
-                c->mods = (KlyCurveMod *)kly_realloc(c->mods, sizeof(KlyCurveMod) * c->mod_cap);
+                c->mods = (KlyFCurveMod *)kly_realloc(c->mods, sizeof(KlyFCurveMod) * c->mod_cap);
             }
             c->mods[c->mod_count++] = lc->curve.mods[i];
         }
     }
-    kly_curve_finish(c);
+    kly_fcurve_finish(c);
 }
 
 bool kly_clip_apply_layer(const KlyClip *source, const KlyClip *layer, KlyClip *out) {
@@ -818,7 +818,7 @@ bool kly_clip_apply_layer(const KlyClip *source, const KlyClip *layer, KlyClip *
             nc.deleted_count = 0;
             nc.value_offset = nc.time_shift = 0;
             nc.has_extrapolation = nc.has_mods = false;
-            kly_curve_finish(&nc.curve);
+            kly_fcurve_finish(&nc.curve);
             if (at >= 0) {
                 channel_free(&out->channels.data[at]);
                 out->channels.data[at] = nc;
@@ -923,7 +923,7 @@ static const KlyChannel *result_channel(const KlyClipEdit *e, const char *path, 
 
 static bool locked(const KlyClipEdit *e, const char *path, uint32_t index) {
     const KlyChannel *ch = result_channel(e, path, index);
-    return ch && (ch->curve.flags & KLY_CURVE_LOCKED);
+    return ch && (ch->curve.flags & KLY_FCURVE_LOCKED);
 }
 
 /* The layer channel that records edits of (path, index). */
@@ -949,20 +949,20 @@ static void drop_deleted(KlyChannel *ch, float time) {
 
 static int32_t result_key_index(const KlyClipEdit *e, const char *path, uint32_t index, float time) {
     const KlyChannel *ch = result_channel(e, path, index);
-    return ch ? kly_curve_find(&ch->curve, time, LAYER_EPS) : -1;
+    return ch ? kly_fcurve_find(&ch->curve, time, LAYER_EPS) : -1;
 }
 
-int32_t kly_clip_edit_set_key(KlyClipEdit *e, const char *path, uint32_t index, KlyKey key) {
+int32_t kly_clip_edit_set_key(KlyClipEdit *e, const char *path, uint32_t index, KlyKeyframe key) {
     if (!editable(e) || locked(e, path, index) || !isfinite(key.time) || !isfinite(key.value)) return -1;
     if (!e->source) {
         KlyChannel *ch = kly_clip_channel(e->clip, path, index);
-        return (int32_t)kly_curve_insert(&ch->curve, key);
+        return (int32_t)kly_fcurve_insert(&ch->curve, key);
     }
     KlyChannel *ch = layer_channel(e, path, index);
     drop_deleted(ch, key.time);
-    int32_t at = kly_curve_find(&ch->curve, key.time, LAYER_EPS);
+    int32_t at = kly_fcurve_find(&ch->curve, key.time, LAYER_EPS);
     if (at >= 0) ch->curve.keys[at] = key;
-    else kly_curve_insert(&ch->curve, key);
+    else kly_fcurve_insert(&ch->curve, key);
     edit_rederive(e);
     return result_key_index(e, path, index, key.time);
 }
@@ -972,20 +972,20 @@ bool kly_clip_edit_delete_key(KlyClipEdit *e, const char *path, uint32_t index, 
     if (!e->source) {
         int32_t ci = kly_clip_find_channel(e->clip, path, index);
         if (ci < 0) return false;
-        int32_t k = kly_curve_find(&e->clip->channels.data[ci].curve, time, LAYER_EPS);
-        return k >= 0 && kly_curve_remove(&e->clip->channels.data[ci].curve, (uint32_t)k);
+        int32_t k = kly_fcurve_find(&e->clip->channels.data[ci].curve, time, LAYER_EPS);
+        return k >= 0 && kly_fcurve_remove(&e->clip->channels.data[ci].curve, (uint32_t)k);
     }
     if (result_key_index(e, path, index, time) < 0) return false;
     KlyChannel *ch = layer_channel(e, path, index);
-    int32_t k = kly_curve_find(&ch->curve, time, LAYER_EPS);
+    int32_t k = kly_fcurve_find(&ch->curve, time, LAYER_EPS);
     if (k >= 0) {
-        memmove(&ch->curve.keys[k], &ch->curve.keys[k + 1], sizeof(KlyKey) * (ch->curve.key_count - (uint32_t)k - 1));
+        memmove(&ch->curve.keys[k], &ch->curve.keys[k + 1], sizeof(KlyKeyframe) * (ch->curve.key_count - (uint32_t)k - 1));
         ch->curve.key_count--;
     }
     if (ch->mode == KLY_CHANNEL_MERGE) {
         /* a source key at this (shifted) time must go too */
         int32_t si = kly_clip_find_channel(e->source, path, index);
-        if (si >= 0 && kly_curve_find(&e->source->channels.data[si].curve, time - ch->time_shift, LAYER_EPS) >= 0) {
+        if (si >= 0 && kly_fcurve_find(&e->source->channels.data[si].curve, time - ch->time_shift, LAYER_EPS) >= 0) {
             ch->deleted = (float *)kly_realloc(ch->deleted, sizeof(float) * (ch->deleted_count + 1));
             ch->deleted[ch->deleted_count++] = time;
         }
@@ -994,9 +994,9 @@ bool kly_clip_edit_delete_key(KlyClipEdit *e, const char *path, uint32_t index, 
     return true;
 }
 
-static bool result_key(const KlyClipEdit *e, const char *path, uint32_t index, float time, KlyKey *out) {
+static bool result_key(const KlyClipEdit *e, const char *path, uint32_t index, float time, KlyKeyframe *out) {
     const KlyChannel *ch = result_channel(e, path, index);
-    int32_t k = ch ? kly_curve_find(&ch->curve, time, LAYER_EPS) : -1;
+    int32_t k = ch ? kly_fcurve_find(&ch->curve, time, LAYER_EPS) : -1;
     if (k < 0) return false;
     *out = ch->curve.keys[k];
     return true;
@@ -1004,12 +1004,12 @@ static bool result_key(const KlyClipEdit *e, const char *path, uint32_t index, f
 
 int32_t kly_clip_edit_move_key(KlyClipEdit *e, const char *path, uint32_t index, float time, float new_time,
                                float new_value) {
-    KlyKey k;
+    KlyKeyframe k;
     if (!editable(e) || locked(e, path, index) || !result_key(e, path, index, time, &k)) return -1;
     if (!e->source) {
         int32_t ci = kly_clip_find_channel(e->clip, path, index);
-        int32_t ki = kly_curve_find(&e->clip->channels.data[ci].curve, time, LAYER_EPS);
-        return (int32_t)kly_curve_move(&e->clip->channels.data[ci].curve, (uint32_t)ki, new_time, new_value);
+        int32_t ki = kly_fcurve_find(&e->clip->channels.data[ci].curve, time, LAYER_EPS);
+        return (int32_t)kly_fcurve_move(&e->clip->channels.data[ci].curve, (uint32_t)ki, new_time, new_value);
     }
     float dt = new_time - k.time, dv = new_value - k.value;
     k.time = new_time, k.value = new_value;
@@ -1020,7 +1020,7 @@ int32_t kly_clip_edit_move_key(KlyClipEdit *e, const char *path, uint32_t index,
 
 bool kly_clip_edit_set_interp(KlyClipEdit *e, const char *path, uint32_t index, float time, KlyInterp interp,
                               KlyEasing easing) {
-    KlyKey k;
+    KlyKeyframe k;
     if (!editable(e) || locked(e, path, index) || !result_key(e, path, index, time, &k)) return false;
     k.interp = (uint8_t)interp;
     k.easing = (uint8_t)easing;
@@ -1031,18 +1031,18 @@ bool kly_clip_edit_set_handle(KlyClipEdit *e, const char *path, uint32_t index, 
                               KlyHandleType type, float handle_time, float handle_value) {
     const KlyChannel *ch = result_channel(e, path, index);
     if (!ch || !editable(e) || locked(e, path, index)) return false;
-    int32_t ki = kly_curve_find(&ch->curve, time, LAYER_EPS);
+    int32_t ki = kly_fcurve_find(&ch->curve, time, LAYER_EPS);
     if (ki < 0) return false;
     if (!e->source) {
-        kly_curve_set_handle(&e->clip->channels.data[kly_clip_find_channel(e->clip, path, index)].curve, (uint32_t)ki,
+        kly_fcurve_set_handle(&e->clip->channels.data[kly_clip_find_channel(e->clip, path, index)].curve, (uint32_t)ki,
                              side, type, handle_time, handle_value);
         return true;
     }
-    KlyCurve tmp;
-    kly_curve_copy(&tmp, &ch->curve);
-    kly_curve_set_handle(&tmp, (uint32_t)ki, side, type, handle_time, handle_value);
-    KlyKey k = tmp.keys[ki];
-    kly_curve_free(&tmp);
+    KlyFCurve tmp;
+    kly_fcurve_copy(&tmp, &ch->curve);
+    kly_fcurve_set_handle(&tmp, (uint32_t)ki, side, type, handle_time, handle_value);
+    KlyKeyframe k = tmp.keys[ki];
+    kly_fcurve_free(&tmp);
     return kly_clip_edit_set_key(e, path, index, k) >= 0;
 }
 
@@ -1051,7 +1051,7 @@ bool kly_clip_edit_set_extrapolation(KlyClipEdit *e, const char *path, uint32_t 
     if (!e->source) {
         KlyChannel *ch = kly_clip_channel(e->clip, path, index);
         ch->curve.extrapolation = (uint8_t)x;
-        kly_curve_recalc_handles(&ch->curve);
+        kly_fcurve_recalc_handles(&ch->curve);
         return true;
     }
     KlyChannel *ch = layer_channel(e, path, index);

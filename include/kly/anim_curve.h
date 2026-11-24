@@ -20,11 +20,11 @@
  * (Blender's "Make Cyclic"), and makes auto handles cycle-aware.
  *
  * Handles are absolute (time, value) points. Auto and auto-clamped handles
- * are recomputed from the neighbouring keys by kly_curve_recalc_handles
+ * are recomputed from the neighbouring keys by kly_fcurve_recalc_handles
  * with Blender's math (BKE_nurb_handle_calc for f-curves with "None"
  * smoothing, or "Continuous Acceleration" smoothing on top), vector handles
  * point a third of the way to the neighbours, aligned handles keep the
- * opposite handle's direction. Any edit goes through kly_curve_* calls that
+ * opposite handle's direction. Any edit goes through kly_fcurve_* calls that
  * keep keys sorted and handles current.
  *
  * Times are seconds; fps is only for editors and importers. Evaluation is
@@ -85,7 +85,7 @@ typedef enum KlyAutoSmoothing {
     KLY_SMOOTH_CONT_ACCEL,    /* Blender "Continuous Acceleration" (default for new curves) */
 } KlyAutoSmoothing;
 
-typedef struct KlyKey {
+typedef struct KlyKeyframe {
     float time, value;
     float left_time, left_value;   /* left handle, absolute */
     float right_time, right_value; /* right handle, absolute */
@@ -94,23 +94,23 @@ typedef struct KlyKey {
     uint8_t left_type, right_type; /* KlyHandleType */
     float back;                    /* back overshoot (Blender default 1.70158) */
     float amplitude, period;       /* elastic; 0 = Blender's defaults */
-} KlyKey;                          /* 40 bytes */
+} KlyKeyframe;                          /* 40 bytes */
 
 /* A key with Blender's defaults for new keyframes: bezier, auto-clamped
  * handles (placed by the next handle recalculation), back 1.70158. */
-KlyKey kly_key(float time, float value);
-KlyKey kly_key_interp(float time, float value, KlyInterp interp, KlyEasing easing);
+KlyKeyframe kly_keyframe(float time, float value);
+KlyKeyframe kly_keyframe_interp(float time, float value, KlyInterp interp, KlyEasing easing);
 
 /* ---- modifiers ---- */
 
-typedef enum KlyCurveModType {
+typedef enum KlyFCurveModType {
     KLY_FMOD_GENERATOR,
     KLY_FMOD_NOISE,
     KLY_FMOD_CYCLES,
     KLY_FMOD_STEPPED,
     KLY_FMOD_LIMITS,
     KLY_FMOD_COUNT,
-} KlyCurveModType;
+} KlyFCurveModType;
 
 typedef enum KlyCyclesMode {
     KLY_CYCLES_OFF,
@@ -145,8 +145,8 @@ enum {
 
 #define KLY_FMOD_MAX_COEFFS 8u
 
-typedef struct KlyCurveMod {
-    uint32_t type;              /* KlyCurveModType */
+typedef struct KlyFCurveMod {
+    uint32_t type;              /* KlyFCurveModType */
     uint32_t flags;
     float influence;            /* with KLY_FMOD_USE_INFLUENCE */
     float range_start, range_end, blend_in, blend_out; /* with KLY_FMOD_RANGE */
@@ -157,80 +157,80 @@ typedef struct KlyCurveMod {
         struct { float step, offset, start, end; } stepped;
         struct { float tmin, tmax, vmin, vmax; } limits;
     };
-} KlyCurveMod;
+} KlyFCurveMod;
 
-KlyCurveMod kly_curve_mod(KlyCurveModType type); /* Blender's defaults for that type */
+KlyFCurveMod kly_fcurve_mod(KlyFCurveModType type); /* Blender's defaults for that type */
 
 /* ---- curves ---- */
 
 enum {
-    KLY_CURVE_MUTED = 1u << 0,      /* ignored when sampling clips */
-    KLY_CURVE_LOCKED = 1u << 1,     /* editors refuse to change it */
-    KLY_CURVE_DISCRETE = 1u << 2,   /* integer / bool / enum target: round to nearest */
-    KLY_CURVE_MODS_OFF = 1u << 3,   /* modifiers bypassed */
+    KLY_FCURVE_MUTED = 1u << 0,      /* ignored when sampling clips */
+    KLY_FCURVE_LOCKED = 1u << 1,     /* editors refuse to change it */
+    KLY_FCURVE_DISCRETE = 1u << 2,   /* integer / bool / enum target: round to nearest */
+    KLY_FCURVE_MODS_OFF = 1u << 3,   /* modifiers bypassed */
 };
 
-typedef struct KlyCurve {
-    KlyKey *keys;               /* sorted by time, unique times */
+typedef struct KlyFCurve {
+    KlyKeyframe *keys;               /* sorted by time, unique times */
     uint32_t key_count, key_cap;
-    KlyCurveMod *mods;
+    KlyFCurveMod *mods;
     uint32_t mod_count, mod_cap;
     uint8_t extrapolation;      /* KlyExtrapolation */
     uint8_t smoothing;          /* KlyAutoSmoothing */
     uint16_t pad;
-    uint32_t flags;             /* KLY_CURVE_* */
-} KlyCurve;
+    uint32_t flags;             /* KLY_FCURVE_* */
+} KlyFCurve;
 
-void kly_curve_init(KlyCurve *c);
-void kly_curve_free(KlyCurve *c);
-void kly_curve_copy(KlyCurve *dst, const KlyCurve *src); /* dst uninitialised or freed */
-bool kly_curve_equal(const KlyCurve *a, const KlyCurve *b);
-uint64_t kly_curve_hash(const KlyCurve *c, uint64_t seed);
+void kly_fcurve_init(KlyFCurve *c);
+void kly_fcurve_free(KlyFCurve *c);
+void kly_fcurve_copy(KlyFCurve *dst, const KlyFCurve *src); /* dst uninitialised or freed */
+bool kly_fcurve_equal(const KlyFCurve *a, const KlyFCurve *b);
+uint64_t kly_fcurve_hash(const KlyFCurve *c, uint64_t seed);
 
 /* Inserts or replaces (a key within 1e-6 s) and recomputes handles. Returns
  * the key's index. */
-uint32_t kly_curve_insert(KlyCurve *c, KlyKey key);
+uint32_t kly_fcurve_insert(KlyFCurve *c, KlyKeyframe key);
 /* Appends without sorting or handle updates (bulk import): call
- * kly_curve_finish afterwards. */
-void kly_curve_push(KlyCurve *c, KlyKey key);
+ * kly_fcurve_finish afterwards. */
+void kly_fcurve_push(KlyFCurve *c, KlyKeyframe key);
 /* Sorts (stable), drops keys at the same time as their predecessor (the
  * later one wins) and recomputes handles. */
-void kly_curve_finish(KlyCurve *c);
-bool kly_curve_remove(KlyCurve *c, uint32_t index);
+void kly_fcurve_finish(KlyFCurve *c);
+bool kly_fcurve_remove(KlyFCurve *c, uint32_t index);
 /* Moves a key in time and/or value; handles move with it. Returns its new index. */
-uint32_t kly_curve_move(KlyCurve *c, uint32_t index, float time, float value);
-void kly_curve_set_interp(KlyCurve *c, uint32_t index, KlyInterp interp, KlyEasing easing);
+uint32_t kly_fcurve_move(KlyFCurve *c, uint32_t index, float time, float value);
+void kly_fcurve_set_interp(KlyFCurve *c, uint32_t index, KlyInterp interp, KlyEasing easing);
 /* Sets a handle (side 0 = left, 1 = right) position and/or type. Setting a
  * position on an auto handle turns it into an aligned one (as Blender does
  * when a handle is dragged). */
-void kly_curve_set_handle(KlyCurve *c, uint32_t index, int side, KlyHandleType type, float time, float value);
+void kly_fcurve_set_handle(KlyFCurve *c, uint32_t index, int side, KlyHandleType type, float time, float value);
 /* Index of the key at time (within eps), or -1. */
-int32_t kly_curve_find(const KlyCurve *c, float time, float eps);
-void kly_curve_add_mod(KlyCurve *c, const KlyCurveMod *m);
-void kly_curve_remove_mod(KlyCurve *c, uint32_t index);
-void kly_curve_recalc_handles(KlyCurve *c);
+int32_t kly_fcurve_find(const KlyFCurve *c, float time, float eps);
+void kly_fcurve_add_mod(KlyFCurve *c, const KlyFCurveMod *m);
+void kly_fcurve_remove_mod(KlyFCurve *c, uint32_t index);
+void kly_fcurve_recalc_handles(KlyFCurve *c);
 /* True if the curve repeats (cyclic extrapolation, or an unrestricted
  * Cycles modifier first in the stack): auto handles then see the cycle. */
-bool kly_curve_is_cyclic(const KlyCurve *c);
+bool kly_fcurve_is_cyclic(const KlyFCurve *c);
 
 /* ---- evaluation ---- */
 
-float kly_curve_eval(const KlyCurve *c, float time);
+float kly_fcurve_eval(const KlyFCurve *c, float time);
 /* Keyframes only (no modifiers): interpolation and extrapolation. */
-float kly_curve_eval_keys(const KlyCurve *c, float time);
+float kly_fcurve_eval_keys(const KlyFCurve *c, float time);
 /* Evaluation with a segment cursor for sequential sampling (players keep
- * one per channel): same result as kly_curve_eval, O(1) when time moves a
+ * one per channel): same result as kly_fcurve_eval, O(1) when time moves a
  * little. *cursor starts at 0. */
-float kly_curve_eval_cursor(const KlyCurve *c, float time, uint32_t *cursor);
+float kly_fcurve_eval_cursor(const KlyFCurve *c, float time, uint32_t *cursor);
 /* Time range of the keys (0, 0 when empty). */
-void kly_curve_range(const KlyCurve *c, float *start, float *end);
+void kly_fcurve_range(const KlyFCurve *c, float *start, float *end);
 
 /* The easing equations (Blender's BLI_easing_*): t in [0, duration]. */
 float kly_ease(KlyInterp interp, KlyEasing easing, float t, float begin, float change, float duration, float back,
                float amplitude, float period);
 /* Blender's turbulence-style noise used by the noise modifier, in [0, 1]:
  * deterministic hash-based gradient noise (not Blender's lookup table). */
-float kly_curve_noise(float scale, float x, float y, float z, uint32_t depth);
+float kly_fcurve_noise(float scale, float x, float y, float z, uint32_t depth);
 
 const char *kly_interp_name(KlyInterp i);
 bool kly_interp_parse(const char *s, KlyInterp *out);
@@ -240,8 +240,8 @@ const char *kly_handle_name(KlyHandleType h);
 bool kly_handle_parse(const char *s, KlyHandleType *out);
 const char *kly_extrapolation_name(KlyExtrapolation e);
 bool kly_extrapolation_parse(const char *s, KlyExtrapolation *out);
-const char *kly_curve_mod_name(KlyCurveModType t);
-bool kly_curve_mod_parse(const char *s, KlyCurveModType *out);
+const char *kly_fcurve_mod_name(KlyFCurveModType t);
+bool kly_fcurve_mod_parse(const char *s, KlyFCurveModType *out);
 
 KLY_EXTERN_C_END
 

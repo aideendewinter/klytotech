@@ -13,6 +13,6 @@
 
 /* Value of a bezier segment from k0 to k1 at time t (Blender's handle
  * correction + solve). */
-float anim_bezier_segment(const KlyKey *k0, const KlyKey *k1, float t);
+float anim_bezier_segment(const KlyKeyframe *k0, const KlyKeyframe *k1, float t);
 
 #endif

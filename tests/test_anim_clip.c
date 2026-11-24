@@ -11,30 +11,30 @@ static void build_clip(KlyClip *c) {
     c->fps = 30.0f;
     KlyChannel *ch = kly_clip_channel(c, "bone:upper_arm.L.rot", 2);
     ch->group = kly_strdup("upper_arm.L");
-    kly_curve_insert(&ch->curve, kly_key(0.0f, 0.0f));
-    kly_curve_insert(&ch->curve, kly_key_interp(1.0f, 0.7f, KLY_INTERP_BACK, KLY_EASE_OUT));
-    KlyKey k = kly_key(2.0f, 0.1f);
+    kly_fcurve_insert(&ch->curve, kly_keyframe(0.0f, 0.0f));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(1.0f, 0.7f, KLY_INTERP_BACK, KLY_EASE_OUT));
+    KlyKeyframe k = kly_keyframe(2.0f, 0.1f);
     k.left_type = KLY_HANDLE_FREE;
     k.left_time = 1.6f, k.left_value = 0.3f;
     k.right_type = KLY_HANDLE_VECTOR;
-    kly_curve_insert(&ch->curve, k);
-    KlyCurveMod nz = kly_curve_mod(KLY_FMOD_NOISE);
+    kly_fcurve_insert(&ch->curve, k);
+    KlyFCurveMod nz = kly_fcurve_mod(KLY_FMOD_NOISE);
     nz.noise.strength = 0.05f;
-    kly_curve_add_mod(&ch->curve, &nz);
+    kly_fcurve_add_mod(&ch->curve, &nz);
     ch = kly_clip_channel(c, "loc", 1);
     ch->curve.extrapolation = KLY_EXTRAP_CYCLIC;
-    kly_curve_insert(&ch->curve, kly_key_interp(0.0f, 0.0f, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
-    kly_curve_insert(&ch->curve, kly_key_interp(2.0f, 1.0f, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(0.0f, 0.0f, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(2.0f, 1.0f, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
     ch = kly_clip_channel(c, "Arm/Hand:euler", 0);
     ch->rotation_mode = KLY_ROT_ZXY;
-    kly_curve_insert(&ch->curve, kly_key(0.5f, 1.5f));
+    kly_fcurve_insert(&ch->curve, kly_keyframe(0.5f, 1.5f));
     ch = kly_clip_channel(c, "Light.color", 2);
-    kly_curve_insert(&ch->curve, kly_key(0.0f, 0.25f));
-    kly_curve_insert(&ch->curve, kly_key(1.0f, 1.0f));
+    kly_fcurve_insert(&ch->curve, kly_keyframe(0.0f, 0.25f));
+    kly_fcurve_insert(&ch->curve, kly_keyframe(1.0f, 1.0f));
     ch = kly_clip_channel(c, "flipbook", 0);
-    ch->curve.flags |= KLY_CURVE_DISCRETE;
-    kly_curve_insert(&ch->curve, kly_key_interp(0.0f, 0.0f, KLY_INTERP_CONSTANT, KLY_EASE_AUTO));
-    kly_curve_insert(&ch->curve, kly_key_interp(0.5f, 1.0f, KLY_INTERP_CONSTANT, KLY_EASE_AUTO));
+    ch->curve.flags |= KLY_FCURVE_DISCRETE;
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(0.0f, 0.0f, KLY_INTERP_CONSTANT, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(0.5f, 1.0f, KLY_INTERP_CONSTANT, KLY_EASE_AUTO));
     kly_vec_push(&c->flipbook, ((KlyFlipbookFrame){ 0x11, 0, 0, 0x21 }));
     kly_vec_push(&c->flipbook, ((KlyFlipbookFrame){ 0x11, 1, 0, 0x22 }));
     kly_clip_add_event(c, 1.0f, "wave_peak", "left", 1.0f);
@@ -68,7 +68,7 @@ KLY_TEST(anim_clip_text_round_trip) {
     /* the evaluated curves are identical (auto handles recomputed on load) */
     for (uint32_t i = 0; i < c.channels.len; i++)
         for (float t = -0.5f; t < 3.0f; t += 0.05f)
-            KLY_EXPECT(kly_curve_eval(&c.channels.data[i].curve, t) == kly_curve_eval(&r.channels.data[i].curve, t));
+            KLY_EXPECT(kly_fcurve_eval(&c.channels.data[i].curve, t) == kly_fcurve_eval(&r.channels.data[i].curve, t));
     /* free handle positions are kept, auto ones not written */
     KLY_EXPECT(strstr(kly_sb_cstr(&a), "lt=1.6") != NULL);
     KLY_EXPECT(strstr(kly_sb_cstr(&a), "interp=\"back\"") != NULL);
@@ -124,7 +124,7 @@ KLY_TEST(anim_clip_reader_fuzz) {
             KlyClip r2;
             KLY_EXPECT(kly_clip_from_text(kly_sb_str(&w), &r2, NULL));
             KLY_EXPECT(kly_clip_equal(&r, &r2));
-            for (uint32_t ci = 0; ci < r.channels.len; ci++) (void)kly_curve_eval(&r.channels.data[ci].curve, 0.7f);
+            for (uint32_t ci = 0; ci < r.channels.len; ci++) (void)kly_fcurve_eval(&r.channels.data[ci].curve, 0.7f);
             kly_clip_free(&r2);
             kly_sb_free(&w);
         }
@@ -140,20 +140,20 @@ static void import_source(KlyClip *src, float peak) {
     src->guid = 0xabc;
     src->flags = KLY_CLIP_READ_ONLY;
     KlyChannel *ch = kly_clip_channel(src, "bone:Arm.rot", 0);
-    kly_curve_insert(&ch->curve, kly_key_interp(0, 0, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
-    kly_curve_insert(&ch->curve, kly_key_interp(1, peak, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
-    kly_curve_insert(&ch->curve, kly_key_interp(2, 0, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(0, 0, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(1, peak, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(2, 0, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
     ch = kly_clip_channel(src, "bone:Leg.loc", 1);
-    kly_curve_insert(&ch->curve, kly_key_interp(0, 1, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(0, 1, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
     ch = kly_clip_channel(src, "morph:smile", 0);
-    kly_curve_insert(&ch->curve, kly_key_interp(0, 0, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
-    kly_curve_insert(&ch->curve, kly_key_interp(2, 1, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(0, 0, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(2, 1, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
     src->end = 2.0f;
 }
 
 static float eval(const KlyClip *c, const char *path, uint32_t index, float t) {
     int32_t i = kly_clip_find_channel(c, path, index);
-    return i < 0 ? NAN : kly_curve_eval(&c->channels.data[i].curve, t);
+    return i < 0 ? NAN : kly_fcurve_eval(&c->channels.data[i].curve, t);
 }
 
 KLY_TEST(anim_clip_layers_survive_reimport) {
@@ -165,10 +165,10 @@ KLY_TEST(anim_clip_layers_survive_reimport) {
     KLY_EXPECT(kly_clip_edit_layered(e));
     /* read-only source can't be edited directly */
     KlyClipEdit *direct = kly_clip_edit_clip(&src);
-    KLY_EXPECT(kly_clip_edit_set_key(direct, "bone:Arm.rot", 0, kly_key(0.5f, 9)) < 0);
+    KLY_EXPECT(kly_clip_edit_set_key(direct, "bone:Arm.rot", 0, kly_keyframe(0.5f, 9)) < 0);
     kly_clip_edit_end(direct);
     /* add a key, move one, delete one, offset a channel, remove a channel */
-    KLY_EXPECT(kly_clip_edit_set_key(e, "bone:Arm.rot", 0, kly_key_interp(0.5f, 2.0f, KLY_INTERP_LINEAR, KLY_EASE_AUTO)) == 1);
+    KLY_EXPECT(kly_clip_edit_set_key(e, "bone:Arm.rot", 0, kly_keyframe_interp(0.5f, 2.0f, KLY_INTERP_LINEAR, KLY_EASE_AUTO)) == 1);
     KLY_EXPECT(kly_clip_edit_move_key(e, "bone:Arm.rot", 0, 1.0f, 1.25f, 1.5f) >= 0);
     KLY_EXPECT(kly_clip_edit_delete_key(e, "bone:Arm.rot", 0, 2.0f));
     KLY_EXPECT(kly_clip_edit_offset(e, "morph:smile", 0, 0.5f));
@@ -201,15 +201,15 @@ KLY_TEST(anim_clip_layers_survive_reimport) {
     import_source(&src2, 3.0f);
     KlyChannel *sm = kly_clip_channel(&src2, "morph:smile", 0);
     sm->curve.keys[1].value = 2.0f;
-    kly_curve_recalc_handles(&sm->curve);
+    kly_fcurve_recalc_handles(&sm->curve);
     KlyClip eff;
     KLY_REQUIRE(kly_clip_apply_layer(&src2, &layer2, &eff));
     KLY_EXPECT_NEAR(eval(&eff, "morph:smile", 0, 2.0f), 2.5, 1e-5);
     KLY_EXPECT_NEAR(eval(&eff, "bone:Arm.rot", 0, 1.25f), 1.5, 1e-5);
     const KlyChannel *arm2 = &eff.channels.data[kly_clip_find_channel(&eff, "bone:Arm.rot", 0)];
     /* the moved key (old time 1.0, source now has 3.0 there) was deleted */
-    KLY_EXPECT(kly_curve_find(&arm2->curve, 1.0f, 1e-4f) < 0);
-    KLY_EXPECT(kly_curve_find(&arm2->curve, 2.0f, 1e-4f) < 0);
+    KLY_EXPECT(kly_fcurve_find(&arm2->curve, 1.0f, 1e-4f) < 0);
+    KLY_EXPECT(kly_fcurve_find(&arm2->curve, 2.0f, 1e-4f) < 0);
     KLY_EXPECT(kly_clip_find_channel(&eff, "bone:Leg.loc", 1) < 0);
     /* a layer for another source is rejected */
     src2.guid = 0xdef;
@@ -224,7 +224,7 @@ KLY_TEST(anim_clip_layers_survive_reimport) {
     KLY_EXPECT_EQ_U64(baked.guid, 0x777);
     KLY_EXPECT(!(baked.flags & KLY_CLIP_READ_ONLY));
     KlyClipEdit *be = kly_clip_edit_clip(&baked);
-    KLY_EXPECT(kly_clip_edit_set_key(be, "bone:Arm.rot", 0, kly_key(3.0f, 1.0f)) >= 0);
+    KLY_EXPECT(kly_clip_edit_set_key(be, "bone:Arm.rot", 0, kly_keyframe(3.0f, 1.0f)) >= 0);
     KLY_EXPECT(kly_clip_edit_set_handle(be, "bone:Arm.rot", 0, 3.0f, 0, KLY_HANDLE_FREE, 2.9f, 0.5f));
     KLY_EXPECT(kly_clip_edit_set_extrapolation(be, "bone:Arm.rot", 0, KLY_EXTRAP_LINEAR));
     kly_clip_edit_end(be);

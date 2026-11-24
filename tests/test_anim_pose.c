@@ -186,21 +186,21 @@ static KlyClip arm_clip(void) {
     c.guid = 1;
     /* lower bone: euler Z 0 -> 90 degrees (linear) */
     KlyChannel *ch = kly_clip_channel(&c, "bone:lower.euler", 2);
-    kly_curve_insert(&ch->curve, kly_key_interp(0, 0, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
-    kly_curve_insert(&ch->curve, kly_key_interp(1, PI / 2, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(0, 0, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(1, PI / 2, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
     /* root: walks +X 2 m per second */
     ch = kly_clip_channel(&c, "bone:root.loc", 0);
-    kly_curve_insert(&ch->curve, kly_key_interp(0, 0, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
-    kly_curve_insert(&ch->curve, kly_key_interp(1, 2, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(0, 0, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(1, 2, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
     ch = kly_clip_channel(&c, "morph:smile", 0);
-    kly_curve_insert(&ch->curve, kly_key_interp(0, 0, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
-    kly_curve_insert(&ch->curve, kly_key_interp(1, 1, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(0, 0, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(1, 1, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
     ch = kly_clip_channel(&c, "Light.color", 1);
-    kly_curve_insert(&ch->curve, kly_key_interp(0, 0.5f, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(0, 0.5f, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
     ch = kly_clip_channel(&c, "Lamp:loc", 1);
-    kly_curve_insert(&ch->curve, kly_key_interp(0, 3, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(0, 3, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
     ch = kly_clip_channel(&c, "bone:missing.loc", 0);
-    kly_curve_insert(&ch->curve, kly_key(0, 1));
+    kly_fcurve_insert(&ch->curve, kly_keyframe(0, 1));
     c.start = 0, c.end = 1;
     return c;
 }
@@ -304,8 +304,8 @@ KLY_TEST(anim_root_motion) {
     KlyClip clip = arm_clip();
     /* a yaw on the root too: 0 -> 90 degrees about Y */
     KlyChannel *ch = kly_clip_channel(&clip, "bone:root.euler", 1);
-    kly_curve_insert(&ch->curve, kly_key_interp(0, 0, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
-    kly_curve_insert(&ch->curve, kly_key_interp(1, PI / 2, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(0, 0, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(&ch->curve, kly_keyframe_interp(1, PI / 2, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
     KlyClipBinding *b = kly_clip_bind(&clip, rig, &(KlyBindDesc){ 0, KLY_ROOT_MOTION_XZ });
     KlyPose p;
     kly_pose_init(&p, rig);

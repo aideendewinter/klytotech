@@ -169,7 +169,19 @@ bool kly_assets_cooked_path(const KlyAssetDb *db, KlyAssetRef ref, KlyStrBuf *sb
  *   MATL  KlyCookedMaterial[]
  *   NODE  KlyCookedNode[]                    hierarchy in glTF order
  *   PRTL  KlyCookedPortal[]                  portal faces
+ *   NANM  KlyCookedNodeAnim[node_count]      optional: per node skin and morph weights
+ *   SKNS  KlyCookedSkinInfo[]                optional: glTF skins (joint ranges)
+ *   JNTS  KlyCookedJoint[]                   optional: joint nodes + inverse binds
+ *   MTGT  KlyCookedMorph[]                   optional: morph targets per mesh
+ *   MDLT  KlyCookedMorphDelta[]              optional: sparse deltas, absolute vertex
+ *   MWTS  float[]                            optional: default morph weights pool
+ *   ANIM  KlyCookedAnim[]                    optional: glTF animations
+ *   ACHN  KlyCookedAnimChannel[]             optional: sampler channels
+ *   AKEY  float[]                            optional: key times and values pool
  *   STRS  char[]                             string table; offset 0 is ""
+ * Model files are format version 2 (KLY_COOKED_MODEL_VERSION; version 1
+ * had no skin, morph or animation sections). The reader rejects any index
+ * or range outside its section, so consumers index without checks.
  * Image files (kind 'IMAG'):
  *   IMGI  KlyCookedImageInfo[1]
  *   MIPS  KlyCookedMip[mip_count]            largest first
@@ -185,7 +197,8 @@ bool kly_assets_cooked_path(const KlyAssetDb *db, KlyAssetRef ref, KlyStrBuf *sb
 #define KLY_COOKED_MODEL KLY_FOURCC('M', 'O', 'D', 'L')
 #define KLY_COOKED_IMAGE KLY_FOURCC('I', 'M', 'A', 'G')
 #define KLY_COOKED_AUDIO KLY_FOURCC('A', 'U', 'D', 'I')
-#define KLY_COOKED_FORMAT_VERSION 1u
+#define KLY_COOKED_FORMAT_VERSION 1u /* image and audio files */
+#define KLY_COOKED_MODEL_VERSION 2u
 
 typedef struct KlyCookedHeader {
     uint32_t magic;
@@ -298,6 +311,68 @@ typedef struct KlyCookedPortal {
     uint32_t reserved;
 } KlyCookedPortal;              /* 80 bytes */
 
+/* Per node: its glTF skin (-1 = none) and default morph weights (node
+ * weights, else its mesh's), as a range of MWTS. */
+typedef struct KlyCookedNodeAnim {
+    int32_t skin;
+    uint32_t first_weight;
+    uint32_t weight_count;
+    uint32_t reserved;
+} KlyCookedNodeAnim;            /* 16 bytes */
+
+typedef struct KlyCookedSkinInfo {
+    uint32_t name;
+    uint32_t first_joint;      /* into JNTS */
+    uint32_t joint_count;
+    int32_t skeleton;          /* glTF skeleton root node, -1 = none */
+} KlyCookedSkinInfo;            /* 16 bytes */
+
+typedef struct KlyCookedJoint {
+    uint32_t node;             /* into NODE */
+    uint32_t skin;
+    float inverse_bind[16];    /* column-major; identity when the skin had none */
+} KlyCookedJoint;               /* 72 bytes */
+
+enum { KLY_MORPH_HAS_NORMALS = 1u << 0, KLY_MORPH_HAS_TANGENTS = 1u << 1 };
+
+typedef struct KlyCookedMorph {
+    uint32_t mesh;             /* into MESH; target index = order among the mesh's morphs */
+    uint32_t name;             /* mesh extras targetNames, or 0 */
+    uint32_t first_delta;      /* into MDLT, sorted by vertex */
+    uint32_t delta_count;
+    float default_weight;      /* the mesh's weights[] */
+    uint32_t flags;            /* KLY_MORPH_* */
+} KlyCookedMorph;               /* 24 bytes */
+
+typedef struct KlyCookedMorphDelta {
+    uint32_t vertex;           /* absolute into VERT */
+    float position[3], normal[3], tangent[3];
+} KlyCookedMorphDelta;          /* 40 bytes */
+
+enum { KLY_ANIM_PATH_TRANSLATION, KLY_ANIM_PATH_ROTATION, KLY_ANIM_PATH_SCALE, KLY_ANIM_PATH_WEIGHTS };
+enum { KLY_ANIM_INTERP_STEP, KLY_ANIM_INTERP_LINEAR, KLY_ANIM_INTERP_CUBIC };
+
+typedef struct KlyCookedAnim {
+    uint32_t name;
+    uint32_t first_channel;    /* into ACHN */
+    uint32_t channel_count;
+    float duration;            /* last key time, seconds */
+} KlyCookedAnim;                /* 16 bytes */
+
+/* Times are key_count floats at AKEY[times]; values key_count * components
+ * floats at AKEY[values] (x3 for cubic: in-tangent, value, out-tangent per
+ * key, as glTF stores them). Rotations are x y z w. */
+typedef struct KlyCookedAnimChannel {
+    uint32_t node;             /* into NODE */
+    uint32_t path;             /* KLY_ANIM_PATH_* */
+    uint32_t interp;           /* KLY_ANIM_INTERP_* */
+    uint32_t components;       /* 3, 4, or the morph target count */
+    uint32_t key_count;
+    uint32_t times;
+    uint32_t values;
+    uint32_t reserved;
+} KlyCookedAnimChannel;         /* 32 bytes */
+
 typedef struct KlyModelView {
     const KlyCookedHeader *header;
     const KlyCookedVertex *vertices;
@@ -311,6 +386,18 @@ typedef struct KlyModelView {
     const char *strings;
     uint32_t vertex_count, index_count, submesh_count, mesh_count, material_count, node_count,
         portal_count, strings_size;
+    /* skins, morph targets, animations (NULL / 0 when absent) */
+    const KlyCookedNodeAnim *node_anim; /* node_count entries or NULL */
+    const KlyCookedSkinInfo *skins;
+    const KlyCookedJoint *joints;
+    const KlyCookedMorph *morphs;
+    const KlyCookedMorphDelta *morph_deltas;
+    const float *morph_weights;
+    const KlyCookedAnim *anims;
+    const KlyCookedAnimChannel *anim_channels;
+    const float *anim_floats;
+    uint32_t skin_count, joint_count, morph_count, morph_delta_count, morph_weight_count, anim_count,
+        anim_channel_count, anim_float_count;
 } KlyModelView;
 
 /* ---- image ---- */

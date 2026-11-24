@@ -191,9 +191,9 @@ const KlyMorphTarget *kly_anim_mesh_morph(const KlyAnimMesh *m, uint32_t index);
 int32_t kly_anim_mesh_find_morph(const KlyAnimMesh *m, const char *name);
 const uint32_t *kly_anim_mesh_morph_offsets(const KlyAnimMesh *m); /* vertex_count + 1 */
 const KlyMorphEntry *kly_anim_mesh_morph_entries(const KlyAnimMesh *m);
-/* Rest-space bounds of the vertices each joint influences (weight > 0),
- * in that joint's bind space: skinned bounds are the union of these
- * transformed by the joints' palette matrices. */
+/* Mesh-space bounds of the vertices each joint influences (weight > 0):
+ * linear-blend skinned bounds are the union of these transformed by the
+ * joints' palette matrices (a blend of points inside convex boxes). */
 const KlyAabb *kly_anim_mesh_joint_bounds(const KlyAnimMesh *m);
 KlyAabb kly_anim_mesh_rest_bounds(const KlyAnimMesh *m);
 uint64_t kly_anim_mesh_hash(const KlyAnimMesh *m);
