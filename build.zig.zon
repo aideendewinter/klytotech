@@ -10,5 +10,6 @@
         "include",
         "engine",
         "tests",
+        "LICENSE",
     },
 }

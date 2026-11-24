@@ -35,3 +35,10 @@ zig build test --cache-dir ~/.cache/klytotech-zig
 | `tests/` | Test suites (`test_<suite>.c`) and the test harness |
 | `tools/` | Developer scripts |
 | `docs/` | `design.md` (specification), `conventions.md` (how the code is written) |
+
+## License
+
+Klytotech is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version (`GPL-3.0-or-later`). See [LICENSE](LICENSE).
