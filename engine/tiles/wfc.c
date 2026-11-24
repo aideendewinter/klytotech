@@ -46,7 +46,7 @@ struct KlyWfc {
     const LayerTables *L;
     uint32_t layer;
     int32_t px, py, pz;        /* padded size */
-    int32_t off[KLY_FACE_COUNT];
+    int32_t off[KLY_TILE_FACE_COUNT];
     uint32_t n;                /* padded cell count */
     KlyRng rng;
     uint32_t backtracks, restarts, decisions_made;
@@ -250,7 +250,7 @@ static bool check_needs(KlyWfc *w, uint32_t x) {
     tmask_clear(&remove);
     TMASK_FOREACH(&cand, v) {
         bool ok = false;
-        for (uint32_t f = 0; f < KLY_FACE_COUNT && !ok; ++f) {
+        for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT && !ok; ++f) {
             if (!(L->need_faces[v] & (1u << f))) continue;
             uint32_t m = (uint32_t)((int32_t)x + w->off[f]);
             if ((w->state[m] == ST_ACTIVE || w->state[m] == ST_FIXED) && tmask_intersects(&w->dom[m], &L->need_mask[v]))
@@ -314,7 +314,7 @@ static bool propagate(KlyWfc *w) {
         uint8_t sc = w->state[c];
         if (sc != ST_ACTIVE && sc != ST_FIXED) continue;
         const TMask dc = w->dom[c];
-        for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f) {
+        for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f) {
             uint32_t nb = (uint32_t)((int32_t)c + w->off[f]);
             if (nb >= w->n || w->state[nb] != ST_ACTIVE) continue; /* padding cells sit at the edge */
             const TMask *dn = &w->dom[nb];
@@ -344,7 +344,7 @@ static bool propagate(KlyWfc *w) {
         }
         if (L->has_need) {
             if (!check_needs(w, c)) { clear_queue(w); return false; }
-            for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f) {
+            for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f) {
                 uint32_t nb = (uint32_t)((int32_t)c + w->off[f]);
                 if (nb < w->n && !check_needs(w, nb)) { clear_queue(w); return false; }
             }

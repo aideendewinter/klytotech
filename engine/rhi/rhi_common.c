@@ -52,20 +52,20 @@ uint64_t kly_format_mip_bytes(KlyFormat format, uint32_t width, uint32_t height,
 /* ---- Access -> layout ---------------------------------------------------- */
 
 KlyLayout kly_access_layout(uint32_t a) {
-    if (a == KLY_ACCESS_NONE) return KLY_LAYOUT_UNDEFINED;
-    if (a & KLY_ACCESS_PRESENT) return KLY_LAYOUT_PRESENT;
-    if (a & KLY_ACCESS_COLOR_TARGET) return KLY_LAYOUT_COLOR_TARGET;
-    if (a & KLY_ACCESS_DEPTH_WRITE) return KLY_LAYOUT_DEPTH_TARGET;
-    if (a & (KLY_ACCESS_SHADER_WRITE | KLY_ACCESS_COMPUTE_WRITE)) return KLY_LAYOUT_GENERAL;
-    if (a & KLY_ACCESS_DEPTH_READ) return KLY_LAYOUT_DEPTH_READ_ONLY;
-    if (a & KLY_ACCESS_TRANSFER_WRITE) {
-        return (a & KLY_ACCESS_TRANSFER_READ) ? KLY_LAYOUT_GENERAL : KLY_LAYOUT_TRANSFER_DST;
+    if (a == KLY_RHI_ACCESS_NONE) return KLY_LAYOUT_UNDEFINED;
+    if (a & KLY_RHI_ACCESS_PRESENT) return KLY_LAYOUT_PRESENT;
+    if (a & KLY_RHI_ACCESS_COLOR_TARGET) return KLY_LAYOUT_COLOR_TARGET;
+    if (a & KLY_RHI_ACCESS_DEPTH_WRITE) return KLY_LAYOUT_DEPTH_TARGET;
+    if (a & (KLY_RHI_ACCESS_SHADER_WRITE | KLY_RHI_ACCESS_COMPUTE_WRITE)) return KLY_LAYOUT_GENERAL;
+    if (a & KLY_RHI_ACCESS_DEPTH_READ) return KLY_LAYOUT_DEPTH_READ_ONLY;
+    if (a & KLY_RHI_ACCESS_TRANSFER_WRITE) {
+        return (a & KLY_RHI_ACCESS_TRANSFER_READ) ? KLY_LAYOUT_GENERAL : KLY_LAYOUT_TRANSFER_DST;
     }
-    if (a & KLY_ACCESS_TRANSFER_READ) {
-        return (a & (KLY_ACCESS_SHADER_READ | KLY_ACCESS_COMPUTE_READ)) ? KLY_LAYOUT_GENERAL
+    if (a & KLY_RHI_ACCESS_TRANSFER_READ) {
+        return (a & (KLY_RHI_ACCESS_SHADER_READ | KLY_RHI_ACCESS_COMPUTE_READ)) ? KLY_LAYOUT_GENERAL
                                                                          : KLY_LAYOUT_TRANSFER_SRC;
     }
-    if (a & (KLY_ACCESS_SHADER_READ | KLY_ACCESS_COMPUTE_READ)) return KLY_LAYOUT_SHADER_READ_ONLY;
+    if (a & (KLY_RHI_ACCESS_SHADER_READ | KLY_RHI_ACCESS_COMPUTE_READ)) return KLY_LAYOUT_SHADER_READ_ONLY;
     return KLY_LAYOUT_GENERAL;
 }
 

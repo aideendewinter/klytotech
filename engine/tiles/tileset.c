@@ -32,7 +32,7 @@ bool kly_cell_box_overlaps(KlyCellBox a, KlyCellBox b) {
  * A quarter turn (right-hand rule around +Y) advances one step; the mirror
  * x -> -x maps ring index h to 2 - h. An xform mirrors first, then rotates. */
 
-static const uint8_t face_to_ring[KLY_FACE_COUNT] = { 0, 2, 0xff, 0xff, 3, 1 };
+static const uint8_t face_to_ring[KLY_TILE_FACE_COUNT] = { 0, 2, 0xff, 0xff, 3, 1 };
 static const uint8_t ring_to_face[4] = { KLY_FACE_PX, KLY_FACE_NZ, KLY_FACE_NX, KLY_FACE_PZ };
 
 uint32_t kly_xform_face(uint32_t f, uint8_t xform) {
@@ -133,7 +133,7 @@ void tiles_tiledef_init(KlyTileDef *t, const char *name, uint32_t layer) {
     t->layer = (uint8_t)layer;
     t->rotations = 1;
     t->host_layer = -1;
-    for (int f = 0; f < KLY_FACE_COUNT; ++f) t->faces[f].socket = 0xFFFF;
+    for (int f = 0; f < KLY_TILE_FACE_COUNT; ++f) t->faces[f].socket = 0xFFFF;
 }
 
 void tiles_tiledef_free(KlyTileDef *t) {
@@ -306,7 +306,7 @@ bool tiles_socket_match(const KlyTileset *ts, KlySocketRef a, KlySocketRef b, bo
 static void layer_free(LayerTables *L) {
     kly_free(L->variants);
     kly_free(L->weights);
-    for (int f = 0; f < KLY_FACE_COUNT; ++f) kly_free(L->prop[f]);
+    for (int f = 0; f < KLY_TILE_FACE_COUNT; ++f) kly_free(L->prop[f]);
     kly_free(L->corners);
     kly_free(L->connects);
     kly_free(L->height_min);
@@ -386,7 +386,7 @@ static bool validate(const KlyTileset *ts, KlyTilesetError *err) {
             tiles_error(err, t->line, "tile \"%s\": rotations must be 1, 2 or 4", t->name);
             return false;
         }
-        for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f) {
+        for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f) {
             uint16_t s = t->faces[f].socket;
             if (s >= ts->sockets.len) {
                 tiles_error(err, t->line, "tile \"%s\": face %u has no socket", t->name, f);
@@ -469,7 +469,7 @@ bool kly_tileset_compile(KlyTileset *ts, KlyTilesetError *err) {
                     var->xform = x;
                     var->weight = t->weight;
                     L->weights[v] = t->weight;
-                    for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f) {
+                    for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f) {
                         KlySocketRef s = t->faces[f];
                         uint32_t wf = kly_xform_face(f, x);
                         if (kly_face_is_vertical(f)) s.orient = kly_xform_compose(x, s.orient);
@@ -490,7 +490,7 @@ bool kly_tileset_compile(KlyTileset *ts, KlyTilesetError *err) {
     for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
         LayerTables *L = &c->layer[l];
         uint32_t n = L->count;
-        for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f) L->prop[f] = KLY_NEW_ARRAY(TMask, n ? n : 1);
+        for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f) L->prop[f] = KLY_NEW_ARRAY(TMask, n ? n : 1);
         for (uint32_t v = 0; v < n; ++v) {
             const KlyTileVariant *var = &L->variants[v];
             const KlyTileDef *t = &ts->tiles.data[var->tile];
@@ -508,7 +508,7 @@ bool kly_tileset_compile(KlyTileset *ts, KlyTilesetError *err) {
         }
         /* Adjacency: one symmetric relation, then the bitset tables. */
         for (uint32_t a = 0; a < n; ++a) {
-            for (uint32_t f = 0; f < KLY_FACE_COUNT; f += 2) {
+            for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; f += 2) {
                 uint32_t g = f + 1; /* opposite face */
                 for (uint32_t b = 0; b < n; ++b) {
                     /* b sits across face f of a: a.faces[f] meets b.faces[g] */

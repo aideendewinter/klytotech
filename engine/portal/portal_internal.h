@@ -1,0 +1,83 @@
+/* Portal module internals shared by its .c files. */
+#ifndef KLY_PORTAL_INTERNAL_H
+#define KLY_PORTAL_INTERNAL_H
+
+#include "kly/assets.h"
+#include "kly/log.h"
+#include "kly/mem.h"
+#include "kly/portal.h"
+
+/* A loaded portal that takes part in a link. `info` is what queries return;
+ * `prev` is the frame at the previous step (moving portals). */
+typedef struct PortalRec {
+    KlyPortalInfo info;
+    KlyPortalFrame prev;
+    bool has_prev;
+    bool has_face;
+    uint32_t link;            /* index into links */
+} PortalRec;
+
+typedef KlyVec(PortalRec) PortalRecVec;
+typedef KlyVec(KlyPortalLink) PortalLinkVec;
+typedef KlyVec(KlyPortalCrossing) CrossingVec;
+typedef KlyVec(KlyZoneKey) ZoneKeyVec;
+typedef KlyVec(KlyPortalSurface) SurfaceVec;
+
+/* A crossing found during the sweep, applied after iteration. */
+typedef struct Candidate {
+    KlyEntity entity;
+    uint64_t sort_guid;
+    uint32_t rec;
+    float t;
+    KlyPortalXf xf;           /* entity-zone-local -> destination-zone-local */
+} Candidate;
+typedef KlyVec(Candidate) CandidateVec;
+
+/* An entity being moved along with its root (attachment tree). */
+typedef struct Carried {
+    KlyEntity entity;
+    KlyPortalXf xf;           /* its zone-local -> destination-zone-local */
+    KlyEntity from_zone;      /* its zone entity */
+} Carried;
+typedef KlyVec(Carried) CarriedVec;
+
+typedef struct ZoneCache {
+    uint32_t zone_index;      /* zone entity index */
+    KlyWorld *world;
+    KlyZoneRef ref;
+} ZoneCache;
+typedef KlyVec(ZoneCache) ZoneCacheVec;
+
+struct KlyPortalSystem {
+    KlyPortalSystemDesc desc;
+    KlyProject *project;
+    KlyEcs *ecs;
+    PortalLinkVec links;      /* sorted by (a, b) */
+    KlyMap link_of;           /* portal guid -> link index */
+    PortalRecVec recs, scratch; /* sorted by guid; scratch is the next table */
+    KlyMap rec_of;            /* portal guid -> rec index */
+    KlyQuery *portals, *travellers, *attached;
+    CandidateVec candidates;
+    CrossingVec crossings;
+    CarriedVec carried;
+    ZoneKeyVec promoted;
+    SurfaceVec surfaces;      /* active portals for rendering, by GUID */
+    ZoneCacheVec zone_cache;
+    KlyMap zone_slot;         /* zone entity index -> zone_cache slot */
+    bool links_dirty;         /* link extras need rewriting */
+};
+
+/* portal.c */
+void portal_links_write(KlyPortalSystem *sys);
+bool portal_zone_of(KlyPortalSystem *sys, KlyEntity zone_entity, KlyWorld **world, KlyZoneRef *ref);
+void portal_zone_cache_reset(KlyPortalSystem *sys);
+/* Offset to add to a position local to `from` to make it local to `to`
+ * (same world), rounded once to float. */
+KlyVec3 portal_rebase(KlyWorld *w, KlyIVec3 from_anchor, KlyIVec3 to_anchor);
+KlyPortalXf portal_xf_translate(KlyVec3 t);
+
+/* portal_traverse.c */
+bool portal_move(KlyPortalSystem *sys, KlyEntity e, KlyWorld *from_world, KlyZoneRef from_zone, KlyWorld *to_world,
+                 KlyZoneRef to_zone, KlyPortalXf xf, bool carry, KlyPortalCrossing *report);
+
+#endif

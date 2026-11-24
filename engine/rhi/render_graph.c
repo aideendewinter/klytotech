@@ -196,14 +196,14 @@ void kly_rg_color(KlyRenderGraph *g, KlyRgPass p, uint32_t slot, KlyRgTexture t,
     *a = (RgAttachment){ .res = t.id, .load = load };
     if (clear) memcpy(a->clear, clear, sizeof a->clear);
     rp->color_count = KLY_MAX(rp->color_count, slot + 1);
-    add_use(g, p, t.id, KLY_ACCESS_COLOR_TARGET, true);
+    add_use(g, p, t.id, KLY_RHI_ACCESS_COLOR_TARGET, true);
 }
 
 void kly_rg_depth(KlyRenderGraph *g, KlyRgPass p, KlyRgTexture t, KlyLoadOp load, float clear, bool write) {
     RgPass *rp = pass_get(g, p);
     if (!rp) return;
     rp->depth = (RgAttachment){ .res = t.id, .load = load, .clear = { clear }, .write = write };
-    add_use(g, p, t.id, write ? KLY_ACCESS_DEPTH_WRITE : KLY_ACCESS_DEPTH_READ, true);
+    add_use(g, p, t.id, write ? KLY_RHI_ACCESS_DEPTH_WRITE : KLY_RHI_ACCESS_DEPTH_READ, true);
 }
 
 void kly_rg_side_effect(KlyRenderGraph *g, KlyRgPass p) {
@@ -215,15 +215,15 @@ void kly_rg_side_effect(KlyRenderGraph *g, KlyRgPass p) {
 /* Whether a use consumes the resource's previous contents. Attachments
  * read them only when loaded. */
 static bool use_reads(const KlyRenderGraph *g, const RgUse *u) {
-    if (u->access & KLY_ACCESS_READ_MASK) return true;
+    if (u->access & KLY_RHI_ACCESS_READ_MASK) return true;
     const RgPass *p = &g->passes.data[u->pass];
-    if (u->access & KLY_ACCESS_COLOR_TARGET) {
+    if (u->access & KLY_RHI_ACCESS_COLOR_TARGET) {
         for (uint32_t i = 0; i < p->color_count; i++) {
             if (p->colors[i].res == u->res && p->colors[i].load == KLY_LOAD_LOAD) return true;
         }
         return false;
     }
-    if (u->access & KLY_ACCESS_DEPTH_WRITE) return p->depth.res == u->res && p->depth.load == KLY_LOAD_LOAD;
+    if (u->access & KLY_RHI_ACCESS_DEPTH_WRITE) return p->depth.res == u->res && p->depth.load == KLY_LOAD_LOAD;
     return false;
 }
 
@@ -234,7 +234,7 @@ static void cull(KlyRenderGraph *g) {
     bool *needed = KLY_NEW_ARRAY(bool, np ? np : 1);
     for (uint32_t i = 0; i < g->uses.len; i++) {
         const RgUse *u = &g->uses.data[i];
-        if (kly_access_writes(u->access) && g->resources.data[u->res - 1].imported) needed[u->pass] = true;
+        if (kly_rhi_access_writes(u->access) && g->resources.data[u->res - 1].imported) needed[u->pass] = true;
     }
     for (uint32_t i = 0; i < np; i++) needed[i] |= g->passes.data[i].side_effect;
     /* Walk backwards: a needed pass makes the latest earlier writer of each
@@ -247,7 +247,7 @@ static void cull(KlyRenderGraph *g) {
             uint32_t writer = RG_NO_PASS;
             for (uint32_t j = 0; j < g->uses.len; j++) {
                 const RgUse *w = &g->uses.data[j];
-                if (w->res == u->res && w->pass < pi && kly_access_writes(w->access) &&
+                if (w->res == u->res && w->pass < pi && kly_rhi_access_writes(w->access) &&
                     (writer == RG_NO_PASS || w->pass > writer))
                     writer = w->pass;
             }
@@ -262,22 +262,22 @@ static void cull(KlyRenderGraph *g) {
 
 static uint32_t texture_usage(uint32_t a) {
     uint32_t u = 0;
-    if (a & KLY_ACCESS_COLOR_TARGET) u |= KLY_TEXTURE_COLOR_TARGET;
-    if (a & (KLY_ACCESS_DEPTH_WRITE | KLY_ACCESS_DEPTH_READ)) u |= KLY_TEXTURE_DEPTH_TARGET;
-    if (a & (KLY_ACCESS_SHADER_READ | KLY_ACCESS_COMPUTE_READ)) u |= KLY_TEXTURE_SAMPLED;
-    if (a & (KLY_ACCESS_SHADER_WRITE | KLY_ACCESS_COMPUTE_WRITE)) u |= KLY_TEXTURE_STORAGE;
-    if (a & KLY_ACCESS_TRANSFER_READ) u |= KLY_TEXTURE_TRANSFER_SRC;
-    if (a & KLY_ACCESS_TRANSFER_WRITE) u |= KLY_TEXTURE_TRANSFER_DST;
+    if (a & KLY_RHI_ACCESS_COLOR_TARGET) u |= KLY_TEXTURE_COLOR_TARGET;
+    if (a & (KLY_RHI_ACCESS_DEPTH_WRITE | KLY_RHI_ACCESS_DEPTH_READ)) u |= KLY_TEXTURE_DEPTH_TARGET;
+    if (a & (KLY_RHI_ACCESS_SHADER_READ | KLY_RHI_ACCESS_COMPUTE_READ)) u |= KLY_TEXTURE_SAMPLED;
+    if (a & (KLY_RHI_ACCESS_SHADER_WRITE | KLY_RHI_ACCESS_COMPUTE_WRITE)) u |= KLY_TEXTURE_STORAGE;
+    if (a & KLY_RHI_ACCESS_TRANSFER_READ) u |= KLY_TEXTURE_TRANSFER_SRC;
+    if (a & KLY_RHI_ACCESS_TRANSFER_WRITE) u |= KLY_TEXTURE_TRANSFER_DST;
     return u;
 }
 
 static uint32_t buffer_usage(uint32_t a) {
     uint32_t u = KLY_BUFFER_TRANSFER_SRC | KLY_BUFFER_TRANSFER_DST;
-    if (a & KLY_ACCESS_INDIRECT) u |= KLY_BUFFER_INDIRECT;
-    if (a & KLY_ACCESS_INDEX) u |= KLY_BUFFER_INDEX;
-    if (a & KLY_ACCESS_VERTEX) u |= KLY_BUFFER_VERTEX;
-    if (a & KLY_ACCESS_UNIFORM) u |= KLY_BUFFER_UNIFORM;
-    if (a & (KLY_ACCESS_SHADER_READ | KLY_ACCESS_SHADER_WRITE | KLY_ACCESS_COMPUTE_READ | KLY_ACCESS_COMPUTE_WRITE))
+    if (a & KLY_RHI_ACCESS_INDIRECT) u |= KLY_BUFFER_INDIRECT;
+    if (a & KLY_RHI_ACCESS_INDEX) u |= KLY_BUFFER_INDEX;
+    if (a & KLY_RHI_ACCESS_VERTEX) u |= KLY_BUFFER_VERTEX;
+    if (a & KLY_RHI_ACCESS_UNIFORM) u |= KLY_BUFFER_UNIFORM;
+    if (a & (KLY_RHI_ACCESS_SHADER_READ | KLY_RHI_ACCESS_SHADER_WRITE | KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE))
         u |= KLY_BUFFER_STORAGE;
     return u;
 }
@@ -437,7 +437,7 @@ static void state_init(RgState *s, const RgResource *r) {
 }
 
 static uint32_t queue_accesses(KlyQueue q) {
-    return q == KLY_QUEUE_GRAPHICS ? ~0u : (uint32_t)KLY_ACCESS_COMPUTE_QUEUE_MASK;
+    return q == KLY_QUEUE_GRAPHICS ? ~0u : (uint32_t)KLY_RHI_ACCESS_COMPUTE_QUEUE_MASK;
 }
 
 /* Applies access `a` by compiled pass `ci` on queue `q`; appends a barrier
@@ -448,14 +448,14 @@ static void access(KlyRenderGraph *g, RgState *s, const RgResource *r, uint32_t 
     s->touched = true;
     KlyLayout nl = r->is_texture ? kly_access_layout(a) : KLY_LAYOUT_UNDEFINED;
     bool transition = r->is_texture && nl != s->layout;
-    bool writes = kly_access_writes(a);
+    bool writes = kly_rhi_access_writes(a);
     uint32_t any_pending = 0;
     for (uint32_t k = 0; k < KLY_QUEUE_COUNT; k++) any_pending |= s->pending[k];
-    bool raw = (a & KLY_ACCESS_READ_MASK) && s->last_write && (a & ~s->synced);
+    bool raw = (a & KLY_RHI_ACCESS_READ_MASK) && s->last_write && (a & ~s->synced);
     bool hazard_w = (writes || transition) && (s->last_write || any_pending);
     /* Transient contents are undefined at first use; so is aliased memory. */
     bool discard = first && !r->imported;
-    if (r->imported && first && r->initial == KLY_ACCESS_NONE) discard = true;
+    if (r->imported && first && r->initial == KLY_RHI_ACCESS_NONE) discard = true;
 
     /* Cross-queue dependencies become semaphore waits. */
     if ((raw || hazard_w) && s->write_pass != RG_NO_PASS && s->write_queue != q) add_wait(g, wait_first, s->write_pass);
@@ -537,7 +537,7 @@ bool kly_rg_compile(KlyRenderGraph *g, const KlyRgCompileDesc *desc) {
     for (uint32_t i = 0; i < g->uses.len; i++) {
         const RgUse *u = &g->uses.data[i];
         const RgPass *p = &g->passes.data[u->pass];
-        if (p->queue != KLY_QUEUE_GRAPHICS && (u->access & ~(uint32_t)KLY_ACCESS_COMPUTE_QUEUE_MASK)) {
+        if (p->queue != KLY_QUEUE_GRAPHICS && (u->access & ~(uint32_t)KLY_RHI_ACCESS_COMPUTE_QUEUE_MASK)) {
             kly_log_error("rg: pass '%s' on a non-graphics queue uses '%s' with graphics-only access",
                           p->name, g->resources.data[u->res - 1].name);
             return false;
@@ -607,10 +607,10 @@ bool kly_rg_compile(KlyRenderGraph *g, const KlyRgCompileDesc *desc) {
      * every other queue's work. */
     for (uint32_t ri = 0; ri < nres; ri++) {
         RgResource *r = &g->resources.data[ri];
-        if (!r->imported || r->final == KLY_ACCESS_NONE) continue;
+        if (!r->imported || r->final == KLY_RHI_ACCESS_NONE) continue;
         RgState *s = &st[ri];
         KlyLayout nl = r->is_texture ? kly_access_layout(r->final) : KLY_LAYOUT_UNDEFINED;
-        bool need = (r->is_texture && nl != s->layout) || kly_access_writes(r->final) ||
+        bool need = (r->is_texture && nl != s->layout) || kly_rhi_access_writes(r->final) ||
                     (s->last_write && (r->final & ~s->synced));
         if (!s->touched && !(r->is_texture && nl != s->layout)) continue;
         if (!need) continue;
