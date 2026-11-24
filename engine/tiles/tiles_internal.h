@@ -127,4 +127,12 @@ void tiles_format_cell(const KlyTileset *ts, KlyTileCell c, KlyStrBuf *out);
 /* Parses a cell token. */
 bool tiles_parse_cell(const KlyTileset *ts, const char *tok, KlyTileCell *out, uint32_t *repeat);
 
+/* Zone sections with an intent block (version 3 sidecar): the writer
+ * appends intent's bytes (NULL = empty block); the reader returns a reader
+ * over the block (empty for older versions). */
+void tiles_section_write_bin_ex(const KlyTileGrid *g, const KlyTileset *ts, const KlyTileSection *s,
+                                const KlyBinWriter *intent, KlyBinWriter *w);
+bool tiles_section_read_bin_ex(KlyTileGrid *g, const KlyTileset *ts, KlyBinReader *r, KlyTilesetError *err,
+                               KlyBinReader *intent);
+
 #endif
