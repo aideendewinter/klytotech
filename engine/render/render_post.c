@@ -1,7 +1,9 @@
 /* FULL-path post-processing as render graph passes: TAA (history in the
- * view's KlyViewHistory, ping-pong), bloom (downsample chain, additive
- * upsample), exposure + ACES tonemapping with optional chromatic
- * aberration, film grain and sharpening, then optional FXAA. */
+ * view's KlyViewHistory, ping-pong), depth of field (half-resolution
+ * prepare and bokeh gather, full-resolution composite), motion blur, auto
+ * exposure (render_effects.c), bloom (downsample chain, additive upsample),
+ * exposure + ACES tonemapping with optional chromatic aberration, film
+ * grain and sharpening, then optional FXAA. */
 #include "render_internal.h"
 
 typedef struct PostData {
@@ -67,6 +69,34 @@ KlyRgTexture render_add_post(KlyRenderGraph *g, KlyRenderer *r, const RenderPost
         color = next;
     }
 
+    /* depth of field: focus distance and sharp range in metres, the largest
+     * blur radius scaled with the image height */
+    if (in->focus.distance > 0) {
+        float max_px = (in->focus.max_blur > 0 ? in->focus.max_blur : 12.0f) * (float)h / 1080.0f;
+        max_px = KLY_CLAMP(max_px, 1.0f, 64.0f);
+        PostPush dp = { .p0 = in->focus.distance, .p1 = in->focus.range > 0 ? in->focus.range : in->focus.distance * 0.1f,
+                        .p2 = max_px, .frame = in->frame };
+        uint32_t hw = KLY_MAX((w + 1) / 2, 1u), hh = KLY_MAX((h + 1) / 2, 1u);
+        KlyRgTextureDesc hd = { .format = RENDER_HDR_FORMAT, .width = hw, .height = hh };
+        KlyRgTexture half = kly_rg_texture(g, "dof half", &hd), blur = kly_rg_texture(g, "dof blur", &hd);
+        KlyRgTexture sharp = kly_rg_texture(g, "dof", &(KlyRgTextureDesc){ .format = RENDER_HDR_FORMAT, .width = w, .height = h });
+        post_pass(g, r, "dof prepare", r->dof_prepare, color, in->depth, none, in->view_buf, half, KLY_LOAD_DONT_CARE, dp);
+        post_pass(g, r, "dof blur", r->dof_blur, half, none, none, in->view_buf, blur, KLY_LOAD_DONT_CARE, dp);
+        post_pass(g, r, "dof composite", r->dof_composite, color, blur, in->depth, in->view_buf, sharp, KLY_LOAD_DONT_CARE, dp);
+        color = sharp;
+    }
+
+    /* motion blur over half a frame's motion, at most 32 px at 1080p */
+    if (in->motion_blur) {
+        KlyRgTexture mb = kly_rg_texture(g, "motion blur", &(KlyRgTextureDesc){ .format = RENDER_HDR_FORMAT, .width = w, .height = h });
+        PostPush mp = { .p0 = 0.5f, .p1 = KLY_MAX(32.0f * (float)h / 1080.0f, 4.0f), .frame = in->taa ? in->frame : 0u };
+        post_pass(g, r, "motion blur", r->motion_blur, color, in->depth, none, in->view_buf, mb, KLY_LOAD_DONT_CARE, mp);
+        color = mb;
+    }
+
+    bool auto_exposure = in->exposure_buf.id != 0;
+    if (auto_exposure) render_add_exposure(g, r, color, w, h, in->exposure_buf, in->adapt_dt);
+
     KlyRgTexture bloom = none;
     if (in->bloom) {
         KlyRgTexture lv[BLOOM_LEVELS];
@@ -77,8 +107,12 @@ KlyRgTexture render_add_post(KlyRenderGraph *g, KlyRenderer *r, const RenderPost
             lv[count++] = kly_rg_texture(g, "bloom", &(KlyRgTextureDesc){ .format = RENDER_HDR_FORMAT, .width = lw, .height = lh });
         }
         for (uint32_t i = 0; i < count; i++) {
-            PostPush pc = { .flags = i == 0, .p0 = 1.0f, .p1 = 0.5f }; /* threshold, knee */
-            post_pass(g, r, "bloom down", r->bloom_down, i ? lv[i - 1] : color, none, none, no_buf, lv[i], KLY_LOAD_DONT_CARE, pc);
+            /* threshold, knee; flag 2: threshold the auto-exposed values */
+            bool ae = i == 0 && auto_exposure;
+            PostPush pc = { .flags = (i == 0 ? 1u : 0u) | (ae ? 2u : 0u), .p0 = 1.0f, .p1 = 0.5f };
+            KlyRgPass bp = post_pass(g, r, "bloom down", r->bloom_down, i ? lv[i - 1] : color, none, none,
+                                     ae ? in->view_buf : no_buf, lv[i], KLY_LOAD_DONT_CARE, pc);
+            if (ae) kly_rg_use_buffer(g, bp, in->exposure_buf, KLY_RHI_ACCESS_SHADER_READ);
         }
         for (uint32_t i = count; i-- > 1;) {
             PostPush pc = { .p0 = 1.0f };
@@ -88,16 +122,18 @@ KlyRgTexture render_add_post(KlyRenderGraph *g, KlyRenderer *r, const RenderPost
     }
 
     KlyRgTexture ldr = kly_rg_texture(g, "color", &(KlyRgTextureDesc){ .format = r->color_format, .width = w, .height = h });
-    enum { TM_SRGB = 1, TM_BLOOM = 2, TM_CHROMATIC = 4, TM_GRAIN = 8, TM_SHARPEN = 16, TM_CLEAR = 32 };
+    enum { TM_SRGB = 1, TM_BLOOM = 2, TM_CHROMATIC = 4, TM_GRAIN = 8, TM_SHARPEN = 16, TM_CLEAR = 32, TM_AUTO = 64 };
     uint32_t flags = kly_format_info(r->color_format).srgb ? 0u : (uint32_t)TM_SRGB;
     if (bloom.id) flags |= TM_BLOOM;
     if (rs->chromatic_aberration) flags |= TM_CHROMATIC;
     if (rs->film_grain) flags |= TM_GRAIN;
     if (in->taa && rs->sharpening > 0) flags |= TM_SHARPEN;
     if (in->clear_background) flags |= TM_CLEAR;
+    if (auto_exposure) flags |= TM_AUTO;
     PostPush tp = { .flags = flags, .p0 = in->exposure, .p1 = 0.05f, .p2 = rs->sharpening, .frame = in->frame };
-    post_pass(g, r, "tonemap", r->tonemap, color, bloom, in->clear_background ? in->depth : none,
-              in->clear_background ? in->view_buf : no_buf, ldr, KLY_LOAD_DONT_CARE, tp);
+    KlyRgPass tpass = post_pass(g, r, "tonemap", r->tonemap, color, bloom, in->clear_background ? in->depth : none,
+                                in->view_buf, ldr, KLY_LOAD_DONT_CARE, tp);
+    if (auto_exposure) kly_rg_use_buffer(g, tpass, in->exposure_buf, KLY_RHI_ACCESS_SHADER_READ);
 
     if (in->fxaa) {
         KlyRgTexture aa = kly_rg_texture(g, "fxaa", &(KlyRgTextureDesc){ .format = r->color_format, .width = w, .height = h });

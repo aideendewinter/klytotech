@@ -1,10 +1,12 @@
 /* View subgraphs (kly_render_add_view, see render.h for the frame
  * structure): one setup pass uploads every constant buffer of the view,
  * culling covers all zones per pass (two-phase with a view history), the
- * depth pre-pass, sun cascades and the local shadow atlas, light clusters,
- * the lit passes and the transparent pass; render_post.c finishes FULL
- * views. Pass data carries a flexible array of zones, so a view can draw
- * any number of them. */
+ * depth pre-pass, ambient occlusion, sun cascades and the local shadow
+ * atlas, light clusters, the lit passes, volumetric fog and the transparent
+ * pass; render_post.c finishes FULL views. The view's hook (terrain) is
+ * called after the depth pre-pass, the sun cascades and the opaque pass.
+ * Pass data carries a flexible array of zones, so a view can draw any
+ * number of them. */
 #include "render_internal.h"
 
 #include <math.h>
@@ -77,6 +79,8 @@ typedef struct SetupPass {
     KlyRgBuffer main_buf;
     KlyRgBuffer lights, cluster_counts, cluster_indices, tiles;
     KlyRgTexture sun_atlas, local_atlas;
+    KlyRgTexture ao;            /* -> effects[0] */
+    KlyRgBuffer exposure, fog;  /* -> effects[1], effects[2] */
     uint32_t light_count, tile_count, extra_count;
     RenderGpuLight light_data[KLY_RENDER_MAX_LIGHTS];
     RenderGpuShadowTile tile_data[LOCAL_TILES];
@@ -139,6 +143,9 @@ static void exec_setup(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
         kly_cmd_upload_buffer(cmd, kly_rg_get_buffer(ctx, d->lights), 0, d->light_data, sizeof(RenderGpuLight) * d->light_count);
     }
     if (d->sun_atlas.id) v.shadow[0] = kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->sun_atlas));
+    if (d->ao.id) v.effects[0] = kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->ao));
+    if (d->exposure.id) v.effects[1] = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->exposure));
+    if (d->fog.id) v.effects[2] = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->fog));
     if (d->local_atlas.id) {
         v.shadow[2] = kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->local_atlas));
         v.shadow[3] = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->tiles));
@@ -521,6 +528,27 @@ static bool history_textures(KlyRenderer *r, KlyViewHistory *h, uint32_t w, uint
     return (!taa || h->taa[0].id) && (!hiz || h->hiz.id);
 }
 
+static bool history_exposure(KlyRenderer *r, KlyViewHistory *h) {
+    if (h->exposure.id) return true;
+    h->exposure = kly_rhi_buffer_create(r->rhi, &(KlyBufferDesc){ .size = sizeof(RenderExposure), .usage = KLY_BUFFER_STORAGE,
+                                                                  .name = "exposure" });
+    RenderExposure zero = { 0 };
+    if (!h->exposure.id || !kly_rhi_upload_buffer_now(r->rhi, h->exposure, 0, &zero, sizeof zero)) return false;
+    h->exposure_valid = false;
+    return true;
+}
+
+/* Calls the view's hook (and declares nothing itself: the hook's passes do). */
+static void call_hook(const KlyRenderView *v, KlyRenderGraph *g, const KlyRenderHookContext *ctx) {
+    if (v->hook) v->hook(v->hook_user, g, ctx);
+}
+
+/* Reads of the textures the view's materials sample (world-space panels). */
+static void use_material_textures(KlyRenderGraph *g, KlyRgPass p, const KlyRenderView *v) {
+    for (uint32_t i = 0; i < v->material_texture_count; i++)
+        if (v->material_textures[i].id) kly_rg_use_texture(g, p, v->material_textures[i], KLY_RHI_ACCESS_SHADER_READ);
+}
+
 KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyRenderView *v, const char *scope) {
     KlyViewOutputs out = { 0 };
     kly_rg_push_scope(g, scope ? scope : "view");
@@ -536,6 +564,12 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     for (uint32_t i = 0; i < v->zone_count; i++) {
         const KlyViewZone *vz = &v->zones[i];
         if (!vz->zone || !vz->zone->group_count) continue;
+        if (rs->view_distance > 0) { /* render.view_distance: the zone's nearest point (the camera is at the origin) */
+            KlyAabb b = vz->zone->bounds;
+            KlyVec3 lo = kly_v3_add(b.min, vz->offset), hi = kly_v3_add(b.max, vz->offset);
+            KlyVec3 q = kly_v3(KLY_CLAMP(0.0f, lo.x, hi.x), KLY_CLAMP(0.0f, lo.y, hi.y), KLY_CLAMP(0.0f, lo.z, hi.z));
+            if (kly_v3_len(q) > rs->view_distance) continue;
+        }
         float fade = vz->fade > 0 ? KLY_MIN(vz->fade, 1.0f) : 1.0f;
         zones[n] = (ZoneDraw){ .z = vz->zone, .offset = { vz->offset.x, vz->offset.y, vz->offset.z }, .fade = fade,
                                .draw_flags = vz->fade_complement && fade < 1.0f ? DRAW_FADE_COMPLEMENT : 0,
@@ -554,6 +588,8 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         want_hiz = false;
     }
     uint32_t frame = h ? h->sequence : (uint32_t)r->frame;
+    /* AO and fog noise rotates per frame only under TAA (which averages it); otherwise it holds still */
+    uint32_t noise_frame = want_taa ? frame : 0u;
     r->frame++;
     KlyVec2 jit_px = want_taa ? kly_render_jitter(frame) : kly_v2(0, 0);
     KlyVec2 jit = kly_v2(jit_px.x * 2.0f / (float)w, jit_px.y * 2.0f / (float)hh);
@@ -629,11 +665,32 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         setup->cluster_indices = small_buffer(g, "cluster lights", (uint64_t)clusters * 32 * 4);
     }
 
-    /* sun cascades */
-    bool shadows = full && rs->shadow_quality > 0 && !(v->flags & KLY_VIEW_NO_SHADOWS) && n > 0 &&
-                   kly_v3_len2(v->sun_color) > 0;
+    /* sun cascades: a reduced view with shared cascades samples the other
+     * view's atlas instead of rendering its own */
+    bool sun_lit = full && !(v->flags & KLY_VIEW_NO_SHADOWS) && kly_v3_len2(v->sun_color) > 0;
+    const KlyRenderSharedShadows *shared = reduced && sun_lit && v->shared_shadows && v->shared_shadows->atlas.id &&
+                                                   v->shared_shadows->cascades.count ? v->shared_shadows : NULL;
+    bool shadows = sun_lit && rs->shadow_quality > 0 && (n > 0 || v->hook) && !shared;
     uint32_t res = render_shadow_resolution(rs->shadow_quality);
     KlyCascades cas = { 0 };
+    if (shared) {
+        const KlyCascades *sc = &shared->cascades;
+        uint32_t cols = sc->count > 1 ? 2 : 1, rows = sc->count > 2 ? 2 : 1;
+        gv->shadow[1] = sc->count;
+        for (uint32_t c = 0; c < sc->count; c++) {
+            gv->cascade_far[c] = sc->split_far[c];
+            put_mat(gv->cascade_vp[c], sc->view_proj[c]);
+            gv->local_params[c] = sc->texel_world[c];
+        }
+        gv->shadow_params[0] = 1.0f / (float)(shared->resolution * cols);
+        gv->shadow_params[1] = 1.0f / (float)(shared->resolution * rows);
+        gv->shadow_params[3] = (float)KLY_MAX(shared->taps, 1u);
+        gv->shadow_offset[0] = (float)(v->camera_position.x - shared->camera_position.x);
+        gv->shadow_offset[1] = (float)(v->camera_position.y - shared->camera_position.y);
+        gv->shadow_offset[2] = (float)(v->camera_position.z - shared->camera_position.z);
+        gv->effects[3] |= VIEW_FX_SHARED_CASCADES;
+        setup->sun_atlas = shared->atlas;
+    }
     if (shadows) {
         kly_render_cascades(v->view, v->proj, sd, v->camera_position, reduced ? 1 : rs->shadow_cascades,
                             rs->shadow_distance, res, &cas);
@@ -656,7 +713,8 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     uint32_t local_size = rs->shadow_quality >= 3 ? 2048 : 1024, tile_px = local_size / 4;
     uint32_t tile_mask_words = (n + 31) / 32;
     uint32_t *tile_masks = NULL;
-    if (shadows && !reduced && rs->shadow_quality >= 2) {
+    /* (independent of the sun: lamps at night cast shadows too) */
+    if (full && nl && n > 0 && !reduced && rs->shadow_quality >= 2 && !(v->flags & KLY_VIEW_NO_SHADOWS)) {
         tile_masks = KLY_NEW_ARRAY(uint32_t, LOCAL_TILES * (tile_mask_words ? tile_mask_words : 1));
         for (uint32_t i = 0; i < nl; i++) {
             const KlyRenderLight *src = &v->lights[light_src[i]];
@@ -696,6 +754,55 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
                                                                                          .width = local_size, .height = local_size });
             gv->shadow_params[2] = 1.0f / (float)local_size;
         }
+    }
+
+    /* effects: AO, fog and auto exposure (reduced views skip all but exposure) */
+    bool want_ao = full && !reduced && rs->ambient_occlusion != KLY_AO_OFF && (n > 0 || v->hook);
+    bool want_fog = full && !reduced && rs->volumetric_fog > 0 && v->fog.density > 0;
+    bool want_ae = full && (v->flags & KLY_VIEW_AUTO_EXPOSURE) != 0;
+    uint32_t fog_dims[4] = { 0 };
+    gv->effects[0] = gv->effects[1] = gv->effects[2] = KLY_BINDLESS_NONE;
+    if (want_ao) {
+        gv->effects[3] |= VIEW_FX_AO;
+        gv->ao_params[0] = 0.75f;
+        gv->ao_params[1] = rs->ambient_occlusion == KLY_AO_SSAO ? 1.0f : 1.5f;
+        gv->ao_params[2] = (float)((w + 1) / 2);
+        gv->ao_params[3] = (float)((hh + 1) / 2);
+    }
+    if (want_fog) {
+        render_fog_dims(rs->volumetric_fog, w, hh, fog_dims);
+        float range = v->fog.distance > 0 ? v->fog.distance : 120.0f;
+        float fnear = 0.25f, ffar = KLY_MAX(KLY_MIN(range, zfar), fnear * 2.0f);
+        float scale = (float)fog_dims[2] / logf(ffar / fnear);
+        gv->fog[0] = v->fog.density;
+        gv->fog[1] = KLY_MAX(v->fog.height_falloff, 0.0f);
+        gv->fog[2] = (float)(v->fog.base_height - v->camera_position.y);
+        gv->fog[3] = KLY_CLAMP(v->fog.anisotropy, -0.9f, 0.9f);
+        KlyVec3 alb = kly_v3_len2(v->fog.albedo) > 0 ? v->fog.albedo : kly_v3(0.9f, 0.9f, 0.9f);
+        memcpy(gv->fog_albedo, &alb, sizeof alb);
+        gv->fog_albedo[3] = ffar;
+        memcpy(gv->fog_dims, fog_dims, sizeof fog_dims);
+        gv->fog_z[0] = fnear;
+        gv->fog_z[1] = ffar;
+        gv->fog_z[2] = scale;
+        gv->fog_z[3] = logf(fnear) * scale;
+        gv->effects[3] |= VIEW_FX_FOG;
+    }
+    if (want_ao) setup->ao = render_ao_texture(g, w, hh);
+    if (want_fog) setup->fog = render_fog_buffer(g, fog_dims);
+    float adapt_dt = -1.0f;
+    if (want_ae) {
+        if (h && history_exposure(r, h)) {
+            setup->exposure = kly_rg_import_buffer(g, "exposure", h->exposure, sizeof(RenderExposure),
+                                                   h->exposure_valid ? KLY_RHI_ACCESS_COMPUTE_READ : KLY_RHI_ACCESS_NONE,
+                                                   KLY_RHI_ACCESS_COMPUTE_READ);
+            if (h->exposure_valid) adapt_dt = KLY_CLAMP(v->time_s - h->exposure_time, 0.0f, 1.0f);
+            h->exposure_valid = true;
+            h->exposure_time = v->time_s;
+        } else {
+            setup->exposure = small_buffer(g, "exposure", sizeof(RenderExposure));
+        }
+        gv->effects[3] |= VIEW_FX_AUTO_EXPOSURE;
     }
 
     /* shadow-tile view buffers (cascades first, then local tiles) */
@@ -741,6 +848,12 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
                     .view_buf = view_buf, .frame = frame };
     KlyRgPass dp = add_mesh_pass(g, r, "depth", zones, n, &md);
     kly_rg_depth(g, dp, out.depth, KLY_LOAD_CLEAR, 1.0f, true);
+    KlyRenderHookContext hook = { .view = v->view, .proj = proj_jit, .width = w, .height = hh };
+    if (v->hook) {
+        hook.stage = KLY_RENDER_HOOK_DEPTH;
+        hook.depth = out.depth;
+        call_hook(v, g, &hook);
+    }
     if (want_hiz) render_add_hiz_into(g, r, out.depth, hiz_hist, h->hiz_w, h->hiz_h, h->hiz_mips);
     if (two_phase) {
         CullDesc cd = { .vp = vp, .hiz_vp = vp, .flags = KLY_CULL_HIZ, .phase = 2, .hiz = hiz_hist, .hiz_w = h->hiz_w,
@@ -767,9 +880,21 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         KlyRgPass lp = add_mesh_pass(g, r, "lit", zones, n, &lm);
         kly_rg_color(g, lp, 0, out.color, KLY_LOAD_CLEAR, clear);
         kly_rg_depth(g, lp, out.depth, KLY_LOAD_LOAD, 0, false);
+        use_material_textures(g, lp, v);
+        if (v->hook) { /* no lighting resources on the BASIC path */
+            hook.stage = KLY_RENDER_HOOK_OPAQUE;
+            hook.color = out.color;
+            hook.depth = out.depth;
+            call_hook(v, g, &hook);
+        }
         if (v->draw_hook) v->draw_hook(v->draw_user, g, out.color, out.depth, proj_jit);
         out.hdr = out.color;
     } else {
+        /* ambient occlusion from the finished depth (terrain included) */
+        if (want_ao) {
+            render_add_ao(g, r, out.depth, view_buf, w, hh, rs->ambient_occlusion, noise_frame, setup->ao);
+            out.ao = setup->ao;
+        }
         /* sun cascades: culled per cascade, one pass into the atlas */
         if (cas.count) {
             ShadowTile tiles[KLY_RENDER_MAX_CASCADES];
@@ -782,6 +907,20 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
             }
             add_shadow_pass(g, r, "sun shadows", setup->sun_atlas, zones, n, tiles, cas.count, NULL, 0, frame);
             out.shadow_atlas = setup->sun_atlas;
+            out.sun_shadows = (KlyRenderSharedShadows){ setup->sun_atlas, cas, v->camera_position, res,
+                                                        render_shadow_taps(rs->shadow_quality) };
+            if (v->hook) {
+                KlyRenderHookShadow hs = { .atlas = setup->sun_atlas, .cascade_count = cas.count };
+                for (uint32_t c = 0; c < cas.count; c++) {
+                    hs.view_proj[c] = cas.view_proj[c];
+                    hs.rect[c] = tiles[c].rect;
+                }
+                render_shadow_bias(KLY_MAX(rs->shadow_quality, 1u), &hs.depth_bias, &hs.depth_bias_slope);
+                hook.stage = KLY_RENDER_HOOK_SHADOW;
+                hook.shadow = &hs;
+                call_hook(v, g, &hook);
+                hook.shadow = NULL;
+            }
         }
         if (local_tiles) {
             ShadowTile tiles[LOCAL_TILES];
@@ -801,9 +940,37 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         }
         out.hdr = kly_rg_texture(g, "hdr", &(KlyRgTextureDesc){ .format = RENDER_HDR_FORMAT, .width = w, .height = hh });
         float hdr_clear[4] = { srgb_to_linear(clear[0]), srgb_to_linear(clear[1]), srgb_to_linear(clear[2]), 1.0f };
+        KlyRgBuffer fog = { 0 };
+        if (want_fog) {
+            RenderFogInput fi = { .view_buf = view_buf, .lights = setup->lights, .cluster_counts = setup->cluster_counts,
+                                  .cluster_indices = setup->cluster_indices, .tiles = setup->tiles,
+                                  .sun_atlas = setup->sun_atlas,
+                                  .local_atlas = rs->volumetric_fog >= 2 ? setup->local_atlas : (KlyRgTexture){ 0 },
+                                  .dims = { fog_dims[0], fog_dims[1], fog_dims[2] }, .frame = noise_frame };
+            fog = setup->fog;
+            render_add_fog(g, r, &fi, fog);
+        }
         for (int pass = 0; pass < 2; pass++) {
             bool blend = pass == 1;
-            if (blend && v->draw_hook) v->draw_hook(v->draw_user, g, out.hdr, out.depth, proj_jit);
+            if (blend) {
+                if (v->hook) {
+                    hook.stage = KLY_RENDER_HOOK_OPAQUE;
+                    hook.color = out.hdr;
+                    hook.depth = out.depth;
+                    hook.view_constants = view_buf;
+                    hook.lights = setup->lights;
+                    hook.cluster_counts = setup->cluster_counts;
+                    hook.cluster_indices = setup->cluster_indices;
+                    hook.shadow_tiles = setup->tiles;
+                    hook.sun_shadows = setup->sun_atlas;
+                    hook.local_shadows = setup->local_atlas;
+                    hook.ao = setup->ao;
+                    call_hook(v, g, &hook);
+                }
+                if (v->draw_hook) v->draw_hook(v->draw_user, g, out.hdr, out.depth, proj_jit);
+                /* fog over everything opaque (transparent surfaces are drawn over it) */
+                if (fog.id) render_add_fog_apply(g, r, out.hdr, out.depth, view_buf, fog);
+            }
             if (blend && !nsorted) break;
             MeshDesc lm = { .kind = RP_PBR, .which = blend ? MP_BLEND : MP_OPAQUE, .culled = culled, .phases = phases,
                             .cull = { cull[0], cull[1] }, .view_buf = view_buf, .frame = frame,
@@ -814,6 +981,8 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
             kly_rg_depth(g, lp, out.depth, KLY_LOAD_LOAD, 0, false);
             if (setup->sun_atlas.id) kly_rg_use_texture(g, lp, setup->sun_atlas, KLY_RHI_ACCESS_SHADER_READ);
             if (setup->local_atlas.id) kly_rg_use_texture(g, lp, setup->local_atlas, KLY_RHI_ACCESS_SHADER_READ);
+            if (setup->ao.id && !blend) kly_rg_use_texture(g, lp, setup->ao, KLY_RHI_ACCESS_SHADER_READ);
+            use_material_textures(g, lp, v);
             if (setup->tiles.id) kly_rg_use_buffer(g, lp, setup->tiles, KLY_RHI_ACCESS_SHADER_READ);
             if (nl) {
                 kly_rg_use_buffer(g, lp, setup->lights, KLY_RHI_ACCESS_SHADER_READ);
@@ -826,10 +995,14 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
             .history = want_taa ? h : NULL, .taa = want_taa,
             .bloom = rs->bloom && !reduced && !(v->flags & KLY_VIEW_NO_BLOOM),
             .fxaa = rs->aa == KLY_AA_FXAA && !(v->flags & KLY_VIEW_NO_AA),
+            .motion_blur = rs->motion_blur && !reduced && have_prev,
             .exposure = exposure, .frame = frame, .time_s = v->time_s,
             .clear_background = (v->flags & KLY_VIEW_NO_SKY) != 0,
+            .exposure_buf = setup->exposure, .adapt_dt = adapt_dt,
         };
+        if (rs->depth_of_field && !reduced) pin.focus = v->focus;
         out.color = render_add_post(g, r, &pin);
+        out.exposure = setup->exposure;
     }
 
     /* ---- history for the next frame ---- */

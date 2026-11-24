@@ -132,17 +132,31 @@ public float sun_shadow(uint view, float3 world, float3 n, float view_depth) {
     uint4 sh = b.Load4(VIEW_SHADOW);
     uint count = sh.y;
     if (count == 0) return 1.0;
-    float4 far = asfloat(b.Load4(VIEW_CASCADE_FAR));
-    uint c = 0;
-    while (c < count && view_depth > far[c]) c++;
-    if (c >= count) return 1.0;
     float4 params = asfloat(b.Load4(VIEW_SHADOW_PARAMS));
     float4 texel = asfloat(b.Load4(VIEW_LOCAL_PARAMS));
     uint4 misc = b.Load4(VIEW_MISC);
-    float4x4 vp = load_mat(view, VIEW_CASCADE_VP + c * 64);
-    float4 clip = mat_point(vp, world + n * (texel[c] * 1.5));
-    float2 uv = clip.xy * 0.5 + 0.5;
-    if (any(uv < 0.0) || any(uv > 1.0) || clip.z > 1.0) return 1.0;
+    uint c = 0;
+    float4 clip;
+    float2 uv;
+    if ((b.Load(VIEW_EFFECTS + 12) & VIEW_FX_SHARED_CASCADES) != 0) {
+        // Another view's cascades (reduced portal views): move into its
+        // camera-relative space and take the first cascade that covers the
+        // point, since the split depths belong to the other camera.
+        world += asfloat(b.Load4(VIEW_SHADOW_OFFSET)).xyz;
+        for (; c < count; c++) {
+            clip = mat_point(load_mat(view, VIEW_CASCADE_VP + c * 64), world + n * (texel[c] * 1.5));
+            uv = clip.xy * 0.5 + 0.5;
+            if (all(uv > 0.0) && all(uv < 1.0) && clip.z <= 1.0) break;
+        }
+        if (c >= count) return 1.0;
+    } else {
+        float4 far = asfloat(b.Load4(VIEW_CASCADE_FAR));
+        while (c < count && view_depth > far[c]) c++;
+        if (c >= count) return 1.0;
+        clip = mat_point(load_mat(view, VIEW_CASCADE_VP + c * 64), world + n * (texel[c] * 1.5));
+        uv = clip.xy * 0.5 + 0.5;
+        if (any(uv < 0.0) || any(uv > 1.0) || clip.z > 1.0) return 1.0;
+    }
     uint cols = count > 1 ? 2 : 1, rows = count > 2 ? 2 : 1;
     float2 tile = float2(float(c % cols), float(c / cols));
     float2 scale = float2(1.0 / float(cols), 1.0 / float(rows));
@@ -191,4 +205,70 @@ public float local_shadow(uint view, Light l, float3 world, float3 n) {
     float2 auv = rect.xy + uv * rect.zw;
     float4 clamp_rect = float4(rect.xy + 0.5 * params.z, rect.xy + rect.zw - 0.5 * params.z);
     return pcf_gather(sh.z, misc.z, auv, size, p.z - 0.0002, clamp_rect);
+}
+
+// ---- Clustered lights and ambient occlusion ----
+
+// Cluster of a fragment (screen pixel, view depth); UINT_MAX without lights.
+public uint light_cluster(uint view, float2 frag, float view_depth) {
+    RWByteAddressBuffer vb = buf(view);
+    uint4 lb = vb.Load4(VIEW_LIGHTS);
+    if (lb.y == 0) return 0xffffffffu;
+    uint4 dims = vb.Load4(VIEW_CLUSTER_DIMS);
+    float4 cz = asfloat(vb.Load4(VIEW_CLUSTER_Z));
+    uint2 tile = min(uint2(frag) / dims.w, dims.xy - 1);
+    uint slice = uint(clamp(log(max(view_depth, cz.x)) * cz.z - cz.w, 0.0, float(dims.z - 1)));
+    return (slice * dims.y + tile.y) * dims.x + tile.x;
+}
+
+// Radiance of a point or spot light arriving at `world` (inverse square
+// with a smooth range window, spot cone), 0 outside its range.
+public float3 light_radiance(Light lt, float3 world, out float3 ld) {
+    float3 d = lt.pos - world;
+    float dist2 = dot(d, d);
+    ld = float3(0, 1, 0);
+    if (dist2 >= lt.range * lt.range) return float3(0, 0, 0);
+    float dist = sqrt(dist2);
+    ld = d / max(dist, 1e-4);
+    float r = dist / lt.range;
+    float window = saturate(1.0 - r * r * r * r);
+    float atten = window * window / max(dist2, 0.01);
+    if (lt.type == 1) {
+        float cd = dot(-ld, lt.dir);
+        atten *= saturate((cd - lt.cos_outer) / max(lt.cos_inner - lt.cos_outer, 1e-4));
+    }
+    return lt.color * atten;
+}
+
+// Sun (cascaded shadows) and clustered point/spot lights (atlas shadows)
+// reflected by a surface. `ng` is the geometric normal (shadow offsets).
+public float3 direct_lighting(uint view, Surface s, float3 world, float3 ng, float2 frag, float view_depth) {
+    RWByteAddressBuffer vb = buf(view);
+    ViewData v = load_view(view);
+    float3 color = float3(0, 0, 0);
+    float3 l = v.sun_dir.xyz;
+    if (dot(ng, l) > 0.0 || dot(s.n, l) > 0.0) color += shade(s, l, v.sun_color.rgb * sun_shadow(view, world, ng, view_depth));
+    uint cluster = light_cluster(view, frag, view_depth);
+    if (cluster == 0xffffffffu) return color;
+    uint4 lb = vb.Load4(VIEW_LIGHTS);
+    uint count = min(buf(lb.z).Load(cluster * 4), CLUSTER_MAX_LIGHTS);
+    for (uint k = 0; k < count; k++) {
+        Light lt = load_light(lb.x, buf(lb.w).Load((cluster * CLUSTER_MAX_LIGHTS + k) * 4));
+        float3 ld;
+        float3 rad = light_radiance(lt, world, ld);
+        if (all(rad <= 0.0)) continue;
+        color += shade(s, ld, rad * local_shadow(view, lt, world, ng));
+    }
+    return color;
+}
+
+// Screen-space ambient occlusion at a fragment (1 = open), from the view's
+// half-resolution AO texture.
+public float screen_ao(uint view, float2 frag) {
+    RWByteAddressBuffer vb = buf(view);
+    uint4 fx = vb.Load4(VIEW_EFFECTS);
+    if ((fx.w & VIEW_FX_AO) == 0) return 1.0;
+    float4 screen = asfloat(vb.Load4(VIEW_SCREEN));
+    uint4 misc = vb.Load4(VIEW_MISC);
+    return tex(fx.x).SampleLevel(smp(misc.y), frag * screen.zw, 0).r;
 }

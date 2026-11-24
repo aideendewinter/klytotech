@@ -1,0 +1,951 @@
+/* Render tests for the lighting and post effects of the FULL path:
+ * point/spot shadows and clustered light lists (pixel checks of lit and
+ * shadowed floor), ambient occlusion, volumetric fog, depth of field,
+ * motion blur and auto exposure (each switched through the settings
+ * registry with a measurable effect), reduced portal quality (no AO, fog,
+ * blur or cascades of its own, the main view's shadows reused) and the
+ * terrain in the lighting pipeline (shadowed by a caster, casting into the
+ * cascades). Every GPU test ends with zero validation errors (sync
+ * validation included) and skips without a Vulkan device.
+ *
+ * Set KLY_TEST_SHOTS=<dir> to write the rendered images there (PPM). */
+#include "kly_test.h"
+#include "kly/log.h"
+#include "kly/mem.h"
+#include "kly/render.h"
+#include "kly/settings.h"
+#include "kly/terrain.h"
+#include "kly/terrain_render.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+/* ---- GPU helpers ----------------------------------------------------------------------- */
+
+static KlyRhi *gpu(void) {
+    static bool noted;
+    KlyRhi *rhi = kly_rhi_create(&(KlyRhiDesc){ .app_name = "test_render_effects", .validation = KLY_RHI_VALIDATION_ON });
+    if (!noted) {
+        fprintf(stderr, "    note: %s\n", rhi ? "effect GPU tests on a Vulkan device" : "no Vulkan device, GPU tests skipped");
+        noted = true;
+    }
+    return rhi;
+}
+
+/* Readback buffers kept for the whole test (a buffer per frame would put
+ * new resources on memory the GPU just wrote). */
+static KlyBuffer g_host[3];
+static uint64_t g_host_size[3];
+
+static KlyBuffer cached_host(KlyRhi *rhi, int slot, uint64_t size) {
+    if (g_host[slot].id && g_host_size[slot] >= size) return g_host[slot];
+    if (g_host[slot].id) kly_rhi_buffer_destroy(rhi, g_host[slot]);
+    g_host[slot] = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = size, .memory = KLY_MEMORY_READBACK, .name = "host" });
+    g_host_size[slot] = size;
+    return g_host[slot];
+}
+
+static void gpu_done(KlyRhi *rhi) {
+    for (int i = 0; i < 3; i++) {
+        if (g_host[i].id) kly_rhi_buffer_destroy(rhi, g_host[i]);
+        g_host[i] = (KlyBuffer){ 0 };
+        g_host_size[i] = 0;
+    }
+    kly_rhi_wait_idle(rhi);
+    uint32_t live[4];
+    kly_rhi_live_counts(rhi, live);
+    KLY_EXPECT_EQ_INT(live[0] + live[1] + live[2] + live[3], 0);
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(rhi), 0);
+    kly_rhi_destroy(rhi);
+}
+
+typedef struct CopyTex { KlyRgTexture src; KlyRgBuffer dst; } CopyTex;
+typedef struct CopyBuf { KlyRgBuffer src, dst; uint64_t size; } CopyBuf;
+
+static void exec_copy_tex(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    const CopyTex *d = data;
+    kly_cmd_copy_texture_to_buffer(cmd, kly_rg_get_texture(ctx, d->src), 0, 0, kly_rg_get_buffer(ctx, d->dst), 0);
+}
+
+static void exec_copy_buf(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    const CopyBuf *d = data;
+    kly_cmd_copy_buffer(cmd, kly_rg_get_buffer(ctx, d->src), 0, kly_rg_get_buffer(ctx, d->dst), 0, d->size);
+}
+
+static void readback_tex(KlyRenderGraph *g, KlyRgTexture t, KlyBuffer dst) {
+    CopyTex d = { t, kly_rg_import_buffer(g, "readback", dst, 0, KLY_RHI_ACCESS_HOST_READ, KLY_RHI_ACCESS_HOST_READ) };
+    KlyRgPass p = kly_rg_add_pass(g, "readback", KLY_QUEUE_GRAPHICS, exec_copy_tex, &d, sizeof d);
+    kly_rg_use_texture(g, p, t, KLY_RHI_ACCESS_TRANSFER_READ);
+    kly_rg_use_buffer(g, p, d.dst, KLY_RHI_ACCESS_TRANSFER_WRITE);
+}
+
+static void readback_buf(KlyRenderGraph *g, KlyRgBuffer b, KlyBuffer dst, uint64_t size) {
+    CopyBuf d = { b, kly_rg_import_buffer(g, "readback buf", dst, size, KLY_RHI_ACCESS_HOST_READ, KLY_RHI_ACCESS_HOST_READ), size };
+    KlyRgPass p = kly_rg_add_pass(g, "readback buf", KLY_QUEUE_GRAPHICS, exec_copy_buf, &d, sizeof d);
+    kly_rg_use_buffer(g, p, b, KLY_RHI_ACCESS_TRANSFER_READ);
+    kly_rg_use_buffer(g, p, d.dst, KLY_RHI_ACCESS_TRANSFER_WRITE);
+}
+
+static void run_graph(KlyRhi *rhi, KlyRenderGraph *g) {
+    KlySyncPoint sp = kly_rg_execute(g);
+    kly_rhi_frame_end(rhi);
+    kly_rhi_sync_wait(rhi, sp);
+}
+
+typedef struct Rgba8 { uint8_t r, g, b, a; } Rgba8;
+
+static void shot(const char *name, const Rgba8 *px, uint32_t w, uint32_t h) {
+    const char *dir = getenv("KLY_TEST_SHOTS");
+    if (!dir) return;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s.ppm", dir, name);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "P6 %u %u 255\n", w, h);
+    for (uint32_t i = 0; i < w * h; i++) fwrite(&px[i], 1, 3, f);
+    fclose(f);
+}
+
+static float lum(Rgba8 p) { return 0.2126f * p.r + 0.7152f * p.g + 0.0722f * p.b; }
+
+/* Average luminance of a square of pixels around (x, y). */
+static float lum_at(const Rgba8 *px, uint32_t w, uint32_t h, int x, int y, int r) {
+    float s = 0;
+    int n = 0;
+    for (int j = y - r; j <= y + r; j++)
+        for (int i = x - r; i <= x + r; i++) {
+            if (i < 0 || j < 0 || i >= (int)w || j >= (int)h) continue;
+            s += lum(px[j * (int)w + i]);
+            n++;
+        }
+    return n ? s / (float)n : 0;
+}
+
+/* Sum of absolute horizontal and vertical luminance steps in a rectangle:
+ * high for sharp detail, lower once blurred. */
+static float detail(const Rgba8 *px, uint32_t w, int x0, int y0, int x1, int y1) {
+    float s = 0;
+    for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++)
+            s += fabsf(lum(px[y * (int)w + x + 1]) - lum(px[y * (int)w + x])) + fabsf(lum(px[(y + 1) * (int)w + x]) - lum(px[y * (int)w + x]));
+    return s;
+}
+
+static float mean_lum(const Rgba8 *px, uint32_t n) {
+    double s = 0;
+    for (uint32_t i = 0; i < n; i++) s += lum(px[i]);
+    return (float)(s / n);
+}
+
+/* ---- Scenes of boxes ----------------------------------------------------------------- */
+
+typedef struct TestMesh {
+    KlyVec3 pos[24], nrm[24];
+    KlyVec2 uv[24];
+    KlyVec4 tan[24];
+    uint32_t idx[36];
+    KlySubmesh sub;
+} TestMesh;
+
+/* Box centred on the origin; UVs repeat `tiles` times across each face. */
+static void make_box(TestMesh *m, KlyVec3 half, uint32_t mat, float tiles) {
+    static const float faces[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    for (int f = 0; f < 6; f++) {
+        KlyVec3 n = kly_v3(faces[f][0], faces[f][1], faces[f][2]);
+        KlyVec3 u = fabsf(n.y) > 0.5f ? kly_v3(1, 0, 0) : kly_v3(0, 1, 0);
+        KlyVec3 v = kly_v3_cross(n, u);
+        for (int k = 0; k < 4; k++) {
+            float su = (k == 1 || k == 2) ? 1.0f : -1.0f, sv = (k >= 2) ? 1.0f : -1.0f;
+            KlyVec3 p = kly_v3_add(n, kly_v3_add(kly_v3_scale(u, su), kly_v3_scale(v, sv)));
+            m->pos[f * 4 + k] = kly_v3_mul(p, half);
+            m->nrm[f * 4 + k] = n;
+            m->uv[f * 4 + k] = kly_v2((su * 0.5f + 0.5f) * tiles, (sv * 0.5f + 0.5f) * tiles);
+            m->tan[f * 4 + k] = kly_v4(u.x, u.y, u.z, 1.0f);
+        }
+        uint32_t b = (uint32_t)f * 4;
+        uint32_t tri[6] = { b, b + 1, b + 2, b, b + 2, b + 3 };
+        memcpy(&m->idx[f * 6], tri, sizeof tri);
+    }
+    m->sub = (KlySubmesh){ 0, 36, mat };
+}
+
+typedef struct BoxDesc {
+    KlyVec3 center, half;
+    uint32_t material;
+    float uv_tiles; /* 0 = 1 */
+} BoxDesc;
+
+typedef struct Scene {
+    TestMesh meshes[16];
+    KlyCookMesh cook[16];
+    KlyCookInstance inst[16];
+    KlyZoneBatch batch;
+    KlyRenderZone *zone;
+} Scene;
+
+static Scene *scene_create(KlyRenderer *r, const BoxDesc *boxes, uint32_t n, const KlyMaterialDesc *mats, uint32_t nm) {
+    Scene *s = KLY_NEW(Scene);
+    for (uint32_t i = 0; i < n; i++) {
+        make_box(&s->meshes[i], boxes[i].half, boxes[i].material, boxes[i].uv_tiles > 0 ? boxes[i].uv_tiles : 1);
+        TestMesh *m = &s->meshes[i];
+        s->cook[i] = (KlyCookMesh){ 100 + i, { .positions = m->pos, .normals = m->nrm, .uvs = m->uv, .tangents = m->tan,
+                                               .vertex_count = 24, .indices = m->idx, .index_count = 36, .submeshes = &m->sub,
+                                               .submesh_count = 1 } };
+        s->inst[i] = (KlyCookInstance){ i, kly_mat4_translate(boxes[i].center), 1000 + i };
+    }
+    KLY_CHECK(kly_zone_cook(&(KlyZoneCookDesc){ .meshes = s->cook, .mesh_count = n, .instances = s->inst, .instance_count = n,
+                                                .materials = mats, .material_count = nm }, &s->batch));
+    s->zone = kly_renderer_zone_create(r, &s->batch, mats, nm);
+    return s;
+}
+
+static void scene_destroy(KlyRenderer *r, Scene *s) {
+    kly_renderer_zone_destroy(r, s->zone);
+    kly_zone_batch_free(&s->batch);
+    kly_free(s);
+}
+
+static KlyMaterialDesc mat(float r, float g, float b, float rough) {
+    return (KlyMaterialDesc){ .base_color = { r, g, b, 1 }, .roughness = rough, .base_color_texture = KLY_BINDLESS_NONE };
+}
+
+/* A camera at `eye` looking at `target` (camera-relative view, zone offset -eye). */
+typedef struct Cam {
+    KlyVec3 eye;
+    KlyMat4 view, proj;
+    uint32_t w, h;
+} Cam;
+
+static Cam cam_make(KlyVec3 eye, KlyVec3 target, uint32_t w, uint32_t h, float fov_deg) {
+    Cam c = { eye, kly_mat4_look_at(kly_v3(0, 0, 0), kly_v3_sub(target, eye), kly_v3(0, 1, 0)),
+              kly_mat4_perspective(fov_deg * KLY_DEG2RAD, (float)w / (float)h, 0.1f, 300.0f), w, h };
+    return c;
+}
+
+/* Pixel of a world point (the rasteriser's mapping: ndc = uv * 2 - 1). */
+static void cam_pixel(const Cam *c, KlyVec3 p, int *x, int *y) {
+    KlyVec4 q = kly_mat4_mul_v4(kly_mat4_mul(c->proj, c->view), kly_v4(p.x - c->eye.x, p.y - c->eye.y, p.z - c->eye.z, 1));
+    *x = (int)floorf((q.x / q.w * 0.5f + 0.5f) * (float)c->w);
+    *y = (int)floorf((q.y / q.w * 0.5f + 0.5f) * (float)c->h);
+}
+
+static KlyRenderView cam_view(const Cam *c, KlyViewZone *vz, Scene *s) {
+    *vz = (KlyViewZone){ s->zone, kly_v3_scale(c->eye, -1.0f) };
+    return (KlyRenderView){
+        .view = c->view, .proj = c->proj, .width = c->w, .height = c->h,
+        .clear_color = { 0.45f, 0.6f, 0.8f, 1 },
+        .sun_direction = kly_v3_norm(kly_v3(-0.4f, 1.0f, -0.6f)),
+        .sun_color = { 1.6f, 1.55f, 1.45f },
+        .ambient = { 0.25f, 0.3f, 0.38f },
+        .zones = vz, .zone_count = 1,
+        .cull_flags = KLY_CULL_FRUSTUM | KLY_CULL_CONE,
+        .path = KLY_RENDER_PATH_FULL,
+        .camera_position = { c->eye.x, c->eye.y, c->eye.z },
+    };
+}
+
+/* One frame of one view into `out` (w * h pixels). Returns GPU ms. */
+static double render(KlyRhi *rhi, KlyRenderer *r, KlyRenderGraph *g, const KlyRenderView *v, Rgba8 *out) {
+    KlyBuffer px = cached_host(rhi, 0, (uint64_t)v->width * v->height * 4);
+    kly_rhi_frame_begin(rhi);
+    kly_rg_reset(g);
+    KlyViewOutputs vo = kly_render_add_view(g, r, v, "main");
+    readback_tex(g, vo.color, px);
+    run_graph(rhi, g);
+    memcpy(out, kly_rhi_buffer_map(rhi, px), (size_t)v->width * v->height * 4);
+    KlyGpuScope sc[128];
+    uint32_t ns = kly_rhi_gpu_scopes(rhi, sc, 128);
+    double ms = 0;
+    for (uint32_t i = 0; i < ns; i++)
+        if (sc[i].depth == 0) ms += sc[i].ms;
+    return ms;
+}
+
+/* The engine's settings table with every effect off, the renderer synced to it. */
+static KlySettings *settings_plain(void) {
+    KlySettings *s = kly_settings_create();
+    kly_settings_register_engine_defaults(s);
+    kly_setting_set_enum(s, "render.aa.mode", "off");
+    kly_setting_set_bool(s, "render.post.bloom", false);
+    kly_setting_set_float(s, "render.aa.sharpening", 0);
+    kly_setting_set_enum(s, "render.ao", "off");
+    kly_setting_set_enum(s, "render.volumetric_fog", "off");
+    kly_setting_set_bool(s, "render.post.depth_of_field", false);
+    kly_setting_set_bool(s, "render.post.motion_blur", false);
+    return s;
+}
+
+static void apply(KlyRenderer *r, KlySettings *s) {
+    kly_settings_apply_pending(s, KLY_APPLY_NEXT_FRAME);
+    kly_settings_apply_pending(s, KLY_APPLY_RESTART);
+    KlyRenderSettings rs;
+    kly_render_settings_from(s, &rs);
+    kly_renderer_set_settings(r, &rs);
+}
+
+/* ---- Point and spot shadows, cluster light lists ---------------------------------------------- */
+
+KLY_TEST(render_effects_local_light_shadows_and_clusters) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 192, H = 128 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    apply(r, set);
+    KlyMaterialDesc mats[1] = { mat(0.7f, 0.7f, 0.7f, 0.9f) };
+    BoxDesc boxes[3] = {
+        { { 0, -0.5f, 0 }, { 30, 0.5f, 30 }, 0, 0 },  /* floor, top at y = 0 */
+        { { 0, 1, 0 }, { 1, 1, 1 }, 0, 0 },           /* a box the point light shades the floor behind */
+        { { 5, 3, -7 }, { 0.5f, 0.5f, 0.5f }, 0, 0 }, /* a floating cube under the spot light */
+    };
+    Scene *sc = scene_create(r, boxes, 3, mats, 1);
+    Cam cam = cam_make(kly_v3(0, 18, 9), kly_v3(0, 0, -2), W, H, 70);
+    KlyViewZone vz;
+    KlyRenderView v = cam_view(&cam, &vz, sc);
+    v.sun_color = kly_v3(0, 0, 0);
+    v.ambient = kly_v3(0.02f, 0.02f, 0.02f);
+    v.ground_ambient = kly_v3(0.02f, 0.02f, 0.02f);
+    /* the lights' ranges don't overlap on the floor: each region is lit by one */
+    KlyVec3 point = kly_v3(-4, 1.5f, 0), spot = kly_v3(5, 6, -7);
+    KlyRenderLight lights[2] = {
+        { .type = KLY_LIGHT_POINT, .position = kly_v3_sub(point, cam.eye), .color = { 1, 0.9f, 0.8f }, .intensity = 40,
+          .range = 9, .shadows = true },
+        { .type = KLY_LIGHT_SPOT, .position = kly_v3_sub(spot, cam.eye), .direction = { 0, -1, 0 }, .color = { 0.8f, 0.9f, 1 },
+          .intensity = 80, .range = 12, .inner_angle = 0.25f, .outer_angle = 0.35f, .shadows = true },
+    };
+    v.lights = lights;
+    v.light_count = 2;
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    Rgba8 *img = kly_alloc(W * H * 4), *noshadow = kly_alloc(W * H * 4);
+    render(rhi, r, g, &v, img);
+    shot("effects_local_shadows", img, W, H);
+    /* point light: the floor behind the box (seen from the light) is dark,
+     * a floor point at the same distance in the open is lit */
+    int sx, sy, ox, oy;
+    cam_pixel(&cam, kly_v3(2.5f, 0, 0), &sx, &sy);
+    cam_pixel(&cam, kly_v3(-4, 0, 6.66f), &ox, &oy);
+    float shadowed = lum_at(img, W, H, sx, sy, 1), open = lum_at(img, W, H, ox, oy, 1);
+    fprintf(stderr, "    point light: shadowed %.1f, open %.1f\n", shadowed, open);
+    KLY_EXPECT(open > 40);
+    KLY_EXPECT(shadowed < open * 0.35f);
+    /* spot light: inside the cone lit, outside dark, the cube's shadow at its centre */
+    int cx, cy, ix, iy, fx, fy;
+    cam_pixel(&cam, kly_v3(5, 0, -7), &cx, &cy);
+    cam_pixel(&cam, kly_v3(6.5f, 0, -7), &ix, &iy);
+    cam_pixel(&cam, kly_v3(8.5f, 0, -7), &fx, &fy);
+    float centre = lum_at(img, W, H, cx, cy, 1), inside = lum_at(img, W, H, ix, iy, 1), outside = lum_at(img, W, H, fx, fy, 1);
+    fprintf(stderr, "    spot light: centre (shadowed) %.1f, inside %.1f, outside %.1f\n", centre, inside, outside);
+    KLY_EXPECT(inside > 40);
+    KLY_EXPECT(outside < inside * 0.25f);
+    KLY_EXPECT(centre < inside * 0.25f);
+    /* without shadow tiles the same places are lit */
+    lights[0].shadows = lights[1].shadows = false;
+    render(rhi, r, g, &v, noshadow);
+    KLY_EXPECT(lum_at(noshadow, W, H, sx, sy, 1) > open * 0.6f);
+    KLY_EXPECT(lum_at(noshadow, W, H, cx, cy, 1) > inside * 0.8f);
+
+    /* cluster light lists: a 8 x 6 grid of small lights, each lighting its
+     * own spot of floor; between them stays dark. A light missing from a
+     * cluster's list would leave its spot dark. */
+    enum { NX = 8, NZ = 6 };
+    KlyRenderLight grid[NX * NZ];
+    KlyVec3 at[NX * NZ];
+    for (int z = 0; z < NZ; z++)
+        for (int x = 0; x < NX; x++) {
+            int i = z * NX + x;
+            at[i] = kly_v3(-10.5f + 3.0f * (float)x, 0.4f, -9.0f + 3.0f * (float)z);
+            grid[i] = (KlyRenderLight){ .type = KLY_LIGHT_POINT, .position = kly_v3_sub(at[i], cam.eye),
+                                        .color = { (float)(x % 2), 1, (float)(z % 2) }, .intensity = 2, .range = 1.2f };
+        }
+    BoxDesc flat = { { 0, -0.5f, 0 }, { 30, 0.5f, 30 }, 0, 0 };
+    Scene *floor = scene_create(r, &flat, 1, mats, 1);
+    KlyRenderView gv = cam_view(&cam, &vz, floor);
+    gv.sun_color = kly_v3(0, 0, 0);
+    gv.ambient = gv.ground_ambient = kly_v3(0.01f, 0.01f, 0.01f);
+    gv.lights = grid;
+    gv.light_count = NX * NZ;
+    render(rhi, r, g, &gv, img);
+    shot("effects_cluster_grid", img, W, H);
+    int lit = 0, dark = 0, visible = 0;
+    for (int i = 0; i < NX * NZ; i++) {
+        int px, py, qx, qy;
+        cam_pixel(&cam, kly_v3(at[i].x, 0, at[i].z), &px, &py);
+        cam_pixel(&cam, kly_v3(at[i].x + 1.5f, 0, at[i].z + 1.5f), &qx, &qy); /* between four lights, out of range */
+        if (px < 1 || py < 1 || px >= W - 1 || py >= H - 1 || qx < 1 || qy < 1 || qx >= W - 1 || qy >= H - 1) continue;
+        visible++;
+        lit += lum_at(img, W, H, px, py, 0) > 25;
+        dark += lum_at(img, W, H, qx, qy, 0) < 6;
+    }
+    fprintf(stderr, "    cluster grid: %d visible, %d spots lit, %d gaps dark\n", visible, lit, dark);
+    KLY_EXPECT(visible >= 30);
+    KLY_EXPECT_EQ_INT(lit, visible);
+    KLY_EXPECT_EQ_INT(dark, visible);
+    kly_free(img);
+    kly_free(noshadow);
+    kly_rg_destroy(g);
+    scene_destroy(r, floor);
+    scene_destroy(r, sc);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
+/* ---- Effects switched by settings ------------------------------------------------------------ */
+
+/* A floor with a box on it and a wall behind: creases for AO, depth range
+ * for fog and depth of field. A checker texture on the floor gives the
+ * blur something to blur. */
+typedef struct Stage {
+    KlyRenderer *r;
+    Scene *scene;
+    uint64_t tex_guid;
+} Stage;
+
+static Stage stage_make(KlyRenderer *r) {
+    Stage st = { r, NULL, 0xC0FFEEu };
+    enum { T = 64 };
+    uint8_t *px = kly_alloc(T * T * 4);
+    for (int y = 0; y < T; y++)
+        for (int x = 0; x < T; x++) {
+            uint8_t c = ((x / 4 + y / 4) & 1) ? 230 : 40;
+            uint8_t *p = &px[(y * T + x) * 4];
+            p[0] = p[1] = p[2] = c;
+            p[3] = 255;
+        }
+    KlyTextureMip mip = { px, T * T * 4 };
+    uint32_t tex = kly_renderer_texture_acquire(r, st.tex_guid, &(KlyRenderTextureDesc){
+        .format = KLY_FORMAT_RGBA8_SRGB, .width = T, .height = T, .mip_count = 1, .mips = &mip, .name = "checker" });
+    kly_free(px);
+    KlyMaterialDesc mats[3] = { mat(0.8f, 0.8f, 0.8f, 0.9f), mat(0.8f, 0.3f, 0.2f, 0.6f), mat(0.6f, 0.65f, 0.7f, 0.8f) };
+    mats[0].base_color_texture = tex;
+    BoxDesc boxes[4] = {
+        { { 0, -0.5f, -20 }, { 20, 0.5f, 30 }, 0, 24 }, /* floor */
+        { { 0, 1, 0 }, { 1, 1, 1 }, 1, 0 },             /* box */
+        { { 0, 5, -40 }, { 20, 5, 0.5f }, 2, 0 },       /* far wall */
+        { { -4, 3, -12 }, { 0.6f, 3, 0.6f }, 2, 0 },    /* a pillar */
+    };
+    st.scene = scene_create(r, boxes, 4, mats, 3);
+    kly_renderer_zone_adopt_textures(st.scene->zone, &st.tex_guid, 1);
+    return st;
+}
+
+KLY_TEST(render_effects_switched_by_settings) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 192, H = 112 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    apply(r, set);
+    Stage st = stage_make(r);
+    Cam cam = cam_make(kly_v3(0, 2.2f, 5), kly_v3(0, 0.6f, -2), W, H, 75);
+    KlyViewZone vz;
+    KlyRenderView v = cam_view(&cam, &vz, st.scene);
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    Rgba8 *off = kly_alloc(W * H * 4), *on = kly_alloc(W * H * 4);
+    render(rhi, r, g, &v, off);
+    shot("effects_off", off, W, H);
+
+    /* ambient occlusion: the crease where the box meets the floor darkens,
+     * open floor does not (GTAO and SSAO alike) */
+    int kx, ky, fx, fy;
+    cam_pixel(&cam, kly_v3(0, 0.05f, 1.12f), &kx, &ky); /* the floor at the box's front face */
+    cam_pixel(&cam, kly_v3(2.6f, 0, 2.2f), &fx, &fy);   /* open floor */
+    const char *modes[2] = { "gtao", "ssao" };
+    for (int m = 0; m < 2; m++) {
+        kly_setting_set_enum(set, "render.ao", modes[m]);
+        apply(r, set);
+        render(rhi, r, g, &v, on);
+        shot(m ? "effects_ssao" : "effects_gtao", on, W, H);
+        float c_off = lum_at(off, W, H, kx, ky + 1, 1), c_on = lum_at(on, W, H, kx, ky + 1, 1);
+        float o_off = lum_at(off, W, H, fx, fy, 2), o_on = lum_at(on, W, H, fx, fy, 2);
+        fprintf(stderr, "    %s: crease %.1f -> %.1f, open floor %.1f -> %.1f\n", modes[m], c_off, c_on, o_off, o_on);
+        KLY_EXPECT(c_on < c_off - 4);
+        KLY_EXPECT(fabsf(o_on - o_off) < 0.1f * o_off + 2);
+    }
+    kly_setting_set_enum(set, "render.ao", "off");
+    apply(r, set);
+
+    /* volumetric fog: with a density the far wall fades towards the fog's
+     * colour much more than the near floor; the setting turns it off */
+    v.fog = (KlyRenderFog){ .density = 0.04f, .anisotropy = 0.5f, .distance = 80 };
+    render(rhi, r, g, &v, on);
+    KLY_EXPECT_EQ_INT(memcmp(on, off, W * H * 4), 0); /* render.volumetric_fog is off */
+    int wx, wy, nx, ny;
+    cam_pixel(&cam, kly_v3(6, 4, -39.4f), &wx, &wy);
+    cam_pixel(&cam, kly_v3(1.8f, 0, 3.0f), &nx, &ny);
+    const char *fogq[2] = { "low", "high" };
+    for (int q = 0; q < 2; q++) {
+        kly_setting_set_enum(set, "render.volumetric_fog", fogq[q]);
+        apply(r, set);
+        render(rhi, r, g, &v, on);
+        shot(q ? "effects_fog_high" : "effects_fog_low", on, W, H);
+        float far_d = fabsf(lum_at(on, W, H, wx, wy, 2) - lum_at(off, W, H, wx, wy, 2));
+        float near_d = fabsf(lum_at(on, W, H, nx, ny, 2) - lum_at(off, W, H, nx, ny, 2));
+        fprintf(stderr, "    fog %s: far change %.1f, near change %.1f\n", fogq[q], far_d, near_d);
+        KLY_EXPECT(far_d > 12);
+        KLY_EXPECT(far_d > near_d * 2);
+    }
+    /* light shafts: the fog is lit through the sun's shadow map, so turning
+     * the shadows off brightens the fog behind the pillar */
+    kly_setting_set_enum(set, "render.shadows.quality", "off");
+    apply(r, set);
+    Rgba8 *unshadowed = kly_alloc(W * H * 4);
+    render(rhi, r, g, &v, unshadowed);
+    kly_setting_set_enum(set, "render.shadows.quality", "high");
+    apply(r, set);
+    KLY_EXPECT(mean_lum(unshadowed, W * H) > mean_lum(on, W * H) + 0.5f);
+    kly_free(unshadowed);
+    kly_setting_set_enum(set, "render.volumetric_fog", "off");
+    v.fog = (KlyRenderFog){ 0 };
+
+    /* depth of field: focused on the box, the far floor's checker blurs
+     * while the box's own edge region keeps its detail */
+    v.focus = (KlyRenderFocus){ .distance = 5.0f, .range = 1.0f, .max_blur = 64 }; /* 64 px at 1080p: 6.6 px here */
+    render(rhi, r, g, &v, on);
+    KLY_EXPECT_EQ_INT(memcmp(on, off, W * H * 4), 0); /* render.post.depth_of_field is off */
+    kly_setting_set_bool(set, "render.post.depth_of_field", true);
+    apply(r, set);
+    render(rhi, r, g, &v, on);
+    shot("effects_dof", on, W, H);
+    /* the far floor (about 15 m) and the floor beside the box (about 5.5 m, in focus) */
+    int ax, ay, bx, by;
+    cam_pixel(&cam, kly_v3(-6, 0, -9), &ax, &ay);
+    int x0 = KLY_MAX(ax - 10, 1), x1 = KLY_MIN(ax + 10, W - 2), y0 = KLY_MAX(ay - 3, 1), y1 = KLY_MIN(ay + 3, H - 2);
+    float far_off = detail(off, W, x0, y0, x1, y1), far_on = detail(on, W, x0, y0, x1, y1);
+    cam_pixel(&cam, kly_v3(2.6f, 0, 0.5f), &bx, &by);
+    int bx0 = KLY_MAX(bx - 8, 1), bx1 = KLY_MIN(bx + 8, W - 2), by0 = KLY_MAX(by - 5, 1), by1 = KLY_MIN(by + 5, H - 2);
+    float box_off = detail(off, W, bx0, by0, bx1, by1), box_on = detail(on, W, bx0, by0, bx1, by1);
+    fprintf(stderr, "    dof: far detail %.0f -> %.0f, in focus %.0f -> %.0f\n", far_off, far_on, box_off, box_on);
+    KLY_EXPECT(far_on < far_off * 0.6f);
+    KLY_EXPECT(box_on > box_off * 0.8f);
+    kly_setting_set_bool(set, "render.post.depth_of_field", false);
+    apply(r, set);
+    v.focus = (KlyRenderFocus){ 0 };
+
+    /* motion blur: a fast sideways camera move smears the floor's checker;
+     * a still camera is untouched */
+    Rgba8 *moving[2] = { kly_alloc(W * H * 4), kly_alloc(W * H * 4) }, *still[2] = { kly_alloc(W * H * 4), kly_alloc(W * H * 4) };
+    for (int pass = 0; pass < 2; pass++) {
+        kly_setting_set_bool(set, "render.post.motion_blur", pass == 1);
+        apply(r, set);
+        KlyViewHistory *h = kly_view_history_create(r);
+        for (int f = 0; f < 4; f++) {
+            float x = 0.5f * (float)KLY_MIN(f, 2);
+            Cam c = cam_make(kly_v3(x, 2.2f, 5), kly_v3(x, 0.6f, -2), W, H, 75);
+            KlyRenderView mv = cam_view(&c, &vz, st.scene);
+            mv.history = h;
+            mv.camera_motion = f == 1 || f == 2 ? kly_v3(0.5f, 0, 0) : kly_v3(0, 0, 0);
+            render(rhi, r, g, &mv, f == 2 ? moving[pass] : still[pass]);
+        }
+        kly_view_history_destroy(r, h);
+    }
+    shot("effects_motion_off", moving[0], W, H);
+    shot("effects_motion_blur", moving[1], W, H);
+    cam_pixel(&cam, kly_v3(-4, 0, -6), &ax, &ay);
+    cam_pixel(&cam, kly_v3(4, 0, 0), &bx, &by);
+    y0 = KLY_MAX(KLY_MIN(ay, by), 1), y1 = KLY_MIN(KLY_MAX(ay, by), H - 2), x0 = KLY_MAX(KLY_MIN(ax, bx), 2),
+    x1 = KLY_MIN(KLY_MAX(ax, bx), W - 3);
+    float mb_off = detail(moving[0], W, x0, y0, x1, y1), mb_on = detail(moving[1], W, x0, y0, x1, y1);
+    double still_diff = 0;
+    for (uint32_t i = 0; i < W * H; i++) still_diff += fabsf(lum(still[0][i]) - lum(still[1][i]));
+    fprintf(stderr, "    motion blur: moving detail %.0f -> %.0f, still frame difference %.3f\n", mb_off, mb_on, still_diff / (W * H));
+    KLY_EXPECT(mb_on < mb_off * 0.75f);
+    KLY_EXPECT(still_diff / (W * H) < 0.05);
+    for (int i = 0; i < 2; i++) {
+        kly_free(moving[i]);
+        kly_free(still[i]);
+    }
+
+    kly_free(on);
+    kly_free(off);
+    kly_rg_destroy(g);
+    scene_destroy(r, st.scene);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
+/* ---- Auto exposure ------------------------------------------------------------------------- */
+
+typedef struct ExposureState { float exposure, average, target, frames; } ExposureState;
+
+/* One frame; returns the adapted exposure after it. */
+static float render_exposed(KlyRhi *rhi, KlyRenderer *r, KlyRenderGraph *g, const KlyRenderView *v, Rgba8 *out) {
+    KlyBuffer px = cached_host(rhi, 0, (uint64_t)v->width * v->height * 4), eb = cached_host(rhi, 1, sizeof(ExposureState));
+    kly_rhi_frame_begin(rhi);
+    kly_rg_reset(g);
+    KlyViewOutputs vo = kly_render_add_view(g, r, v, "main");
+    readback_tex(g, vo.color, px);
+    KLY_EXPECT(vo.exposure.id != 0);
+    if (vo.exposure.id) readback_buf(g, vo.exposure, eb, sizeof(ExposureState));
+    run_graph(rhi, g);
+    memcpy(out, kly_rhi_buffer_map(rhi, px), (size_t)v->width * v->height * 4);
+    ExposureState es;
+    memcpy(&es, kly_rhi_buffer_map(rhi, eb), sizeof es);
+    return es.exposure;
+}
+
+KLY_TEST(render_effects_auto_exposure_adapts_over_presentation_time) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 128, H = 80 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    apply(r, set);
+    Stage st = stage_make(r);
+    Cam cam = cam_make(kly_v3(0, 2.2f, 5), kly_v3(0, 0.6f, -2), W, H, 75);
+    KlyViewZone vz;
+    KlyRenderView dark = cam_view(&cam, &vz, st.scene), bright = dark;
+    dark.sun_color = kly_v3(0.08f, 0.08f, 0.07f);
+    dark.ambient = dark.ground_ambient = kly_v3(0.015f, 0.015f, 0.02f);
+    dark.clear_color = kly_v4(0.02f, 0.03f, 0.05f, 1);
+    bright.sun_color = kly_v3(9, 8.8f, 8.5f);
+    bright.ambient = bright.ground_ambient = kly_v3(2.5f, 2.6f, 2.8f);
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    Rgba8 *img = kly_alloc(W * H * 4);
+    /* fixed exposure: one scene is nearly black, the other blown out */
+    render(rhi, r, g, &dark, img);
+    float fixed_dark = mean_lum(img, W * H);
+    render(rhi, r, g, &bright, img);
+    float fixed_bright = mean_lum(img, W * H);
+    shot("effects_exposure_fixed_bright", img, W, H);
+    /* auto exposure: the first frame snaps to the target */
+    KlyViewHistory *h = kly_view_history_create(r);
+    dark.flags = bright.flags = KLY_VIEW_AUTO_EXPOSURE;
+    dark.history = bright.history = h;
+    dark.time_s = 0;
+    float e_dark = render_exposed(rhi, r, g, &dark, img);
+    float auto_dark = mean_lum(img, W * H);
+    shot("effects_exposure_auto_dark", img, W, H);
+    /* the same presentation time: no adaptation at all */
+    float e_same = render_exposed(rhi, r, g, &dark, img);
+    KLY_EXPECT(fabsf(e_same - e_dark) <= 1e-6f * e_dark);
+    /* the scene brightens: the exposure moves towards the new target over time */
+    float t = 0, e = e_dark, prev = e_dark;
+    bool monotonic = true;
+    float e_first = 0;
+    for (int f = 0; f < 10; f++) {
+        t += 0.25f;
+        bright.time_s = t;
+        e = render_exposed(rhi, r, g, &bright, img);
+        if (f == 0) e_first = e;
+        monotonic = monotonic && e <= prev * 1.0001f;
+        prev = e;
+    }
+    float auto_bright = mean_lum(img, W * H);
+    shot("effects_exposure_auto_bright", img, W, H);
+    fprintf(stderr, "    exposure: fixed %.1f / %.1f, auto %.1f / %.1f; exposure %.3f -> %.4f (first step %.4f)\n", fixed_dark,
+            fixed_bright, auto_dark, auto_bright, e_dark, e, e_first);
+    KLY_EXPECT(fixed_bright > fixed_dark * 4);
+    KLY_EXPECT(auto_bright < auto_dark * 2.0f && auto_dark < auto_bright * 2.0f);
+    KLY_EXPECT(auto_dark > 30 && auto_bright < 200);
+    KLY_EXPECT(monotonic);
+    KLY_EXPECT(e < e_dark * 0.05f);                   /* adapted to the bright scene */
+    KLY_EXPECT(e_first < e_dark && e_first > e * 1.5f); /* but not in one step */
+    kly_view_history_destroy(r, h);
+    kly_free(img);
+    kly_rg_destroy(g);
+    scene_destroy(r, st.scene);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
+/* ---- Reduced portal quality -------------------------------------------------------------------- */
+
+static bool has_pass(KlyRenderGraph *g, const char *name) { return kly_rg_find_pass(g, name).id != 0; }
+
+KLY_TEST(render_effects_reduced_views_skip_effects_and_share_cascades) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 128, H = 96 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = kly_settings_create();
+    kly_settings_register_engine_defaults(set);
+    kly_setting_set_bool(set, "render.post.motion_blur", true);
+    apply(r, set); /* the High preset: GTAO, high fog, depth of field, motion blur on */
+    KlyMaterialDesc mats[2] = { mat(0.7f, 0.7f, 0.7f, 0.9f), mat(0.6f, 0.5f, 0.4f, 0.8f) };
+    BoxDesc boxes[2] = { { { 0, -0.5f, 0 }, { 30, 0.5f, 30 }, 0, 0 }, { { 0, 4, 0 }, { 1, 4, 1 }, 1, 0 } };
+    Scene *sc = scene_create(r, boxes, 2, mats, 2);
+    /* main camera and a "portal" camera elsewhere looking at the pillar's shadow */
+    Cam main = cam_make(kly_v3(0, 6, 14), kly_v3(0, 1, 0), W, H, 70);
+    Cam portal = cam_make(kly_v3(9, 7, 3), kly_v3(2, 0, 2), W / 2, H / 2, 70);
+    KlyViewZone vz_main, vz_portal;
+    KlyRenderView mv = cam_view(&main, &vz_main, sc);
+    mv.sun_direction = kly_v3_norm(kly_v3(-1.0f, 1.0f, -0.6f)); /* the pillar's shadow falls towards +x, +z */
+    mv.fog = (KlyRenderFog){ .density = 0.01f };
+    mv.focus = (KlyRenderFocus){ .distance = 14 };
+    KlyViewHistory *hist = kly_view_history_create(r);
+    mv.history = hist;
+    KlyRenderView pv = cam_view(&portal, &vz_portal, sc);
+    pv.sun_direction = mv.sun_direction;
+    pv.fog = mv.fog;
+    pv.focus = mv.focus;
+    pv.flags = KLY_VIEW_REDUCED;
+    KlyViewHistory *phist = kly_view_history_create(r);
+    pv.history = phist;
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    KlyBuffer px = cached_host(rhi, 0, (W / 2) * (H / 2) * 4), mpx = cached_host(rhi, 2, W * H * 4);
+    Rgba8 *img = kly_alloc((W / 2) * (H / 2) * 4);
+    for (int f = 0; f < 2; f++) { /* the second frame has the previous matrices motion blur needs */
+        kly_rhi_frame_begin(rhi);
+        kly_rg_reset(g);
+        KlyViewOutputs vo = kly_render_add_view(g, r, &mv, "main");
+        KLY_EXPECT(vo.sun_shadows.atlas.id != 0 && vo.sun_shadows.cascades.count == 3);
+        pv.shared_shadows = &vo.sun_shadows;
+        KlyViewOutputs po = kly_render_add_view(g, r, &pv, "portal0");
+        KLY_EXPECT(po.sun_shadows.atlas.id == 0); /* nothing of its own */
+        readback_tex(g, po.color, px);
+        readback_tex(g, vo.color, mpx);
+        if (f == 1) {
+            const char *full[] = { "main/ao", "main/fog inject", "main/fog apply", "main/dof prepare", "main/motion blur",
+                                   "main/sun shadows", "main/local shadows" };
+            const char *skipped[] = { "portal0/ao", "portal0/ao blur", "portal0/fog inject", "portal0/fog apply",
+                                      "portal0/dof prepare", "portal0/motion blur", "portal0/sun shadows",
+                                      "portal0/cull cascade", "portal0/local shadows", "portal0/bloom down" };
+            for (size_t i = 0; i < KLY_ARRAY_COUNT(full) - 1; i++) KLY_EXPECT(has_pass(g, full[i]));
+            for (size_t i = 0; i < KLY_ARRAY_COUNT(skipped); i++) {
+                if (has_pass(g, skipped[i])) fprintf(stderr, "    unexpected pass %s\n", skipped[i]);
+                KLY_EXPECT(!has_pass(g, skipped[i]));
+            }
+            KLY_EXPECT(has_pass(g, "portal0/lit") && has_pass(g, "portal0/tonemap"));
+        }
+        run_graph(rhi, g);
+    }
+    memcpy(img, kly_rhi_buffer_map(rhi, px), (W / 2) * (H / 2) * 4);
+    shot("effects_reduced_portal", img, W / 2, H / 2);
+    shot("effects_reduced_main", kly_rhi_buffer_map(rhi, mpx), W, H);
+    /* the reduced view shows the pillar's shadow from the main view's cascades */
+    int sx, sy, lx, ly;
+    cam_pixel(&portal, kly_v3(3.5f, 0, 2.1f), &sx, &sy); /* in the shadow */
+    cam_pixel(&portal, kly_v3(3.5f, 0, -3.0f), &lx, &ly); /* sunlit */
+    float shadowed = lum_at(img, W / 2, H / 2, sx, sy, 1), lit = lum_at(img, W / 2, H / 2, lx, ly, 1);
+    fprintf(stderr, "    reduced view: shadowed %.1f, lit %.1f\n", shadowed, lit);
+    KLY_EXPECT(shadowed < lit * 0.75f);
+    kly_free(img);
+    kly_view_history_destroy(r, hist);
+    kly_view_history_destroy(r, phist);
+    kly_rg_destroy(g);
+    scene_destroy(r, sc);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
+/* ---- Terrain in the lighting pipeline --------------------------------------------------------------- */
+
+typedef struct TerrainHook {
+    KlyTerrainRenderer *tr;
+    KlyTerrain *t;
+    KlyDVec3 camera;
+    const KlyRenderView *view;
+    bool cast; /* draw into the sun cascades */
+    uint32_t stages;
+} TerrainHook;
+
+static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookContext *c) {
+    TerrainHook *th = user;
+    th->stages |= 1u << c->stage;
+    KlyTerrainView tv = { .view = th->view->view, .proj = c->proj, .camera = th->camera, .sun_direction = th->view->sun_direction,
+                          .sun_color = th->view->sun_color, .ambient = th->view->ambient };
+    if (c->stage == KLY_RENDER_HOOK_DEPTH) {
+        kly_terrain_render_add_depth(g, th->tr, th->t, &tv, c->depth, "terrain depth");
+    } else if (c->stage == KLY_RENDER_HOOK_SHADOW) {
+        if (!th->cast) return;
+        KlyTerrainShadowView sv = { .atlas = c->shadow->atlas, .cascade_count = c->shadow->cascade_count,
+                                    .depth_bias = c->shadow->depth_bias, .depth_bias_slope = c->shadow->depth_bias_slope };
+        for (uint32_t i = 0; i < sv.cascade_count; i++) {
+            sv.view_proj[i] = c->shadow->view_proj[i];
+            sv.rect[i] = c->shadow->rect[i];
+        }
+        kly_terrain_render_add_shadows(g, th->tr, th->t, &tv, &sv, "terrain shadows");
+    } else {
+        KlyTerrainLighting l = { c->view_constants, c->lights, c->cluster_counts, c->cluster_indices, c->shadow_tiles,
+                                 c->sun_shadows, c->local_shadows, c->ao };
+        tv.lighting = &l;
+        kly_terrain_render_add(g, th->tr, th->t, &tv, c->color, c->depth, "terrain");
+    }
+}
+
+KLY_TEST(render_effects_terrain_receives_and_casts_sun_shadows) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 160, H = 120 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    kly_setting_set_enum(set, "render.ao", "gtao");
+    apply(r, set);
+    /* one 128 m tile, flat at 0, with a 20 m ridge along z at x = 40 */
+    KlyTerrainSettings ts = kly_terrain_settings_default();
+    ts.resolution = 129;
+    ts.layer_count = 1;
+    ts.layers[0].color = kly_v4(0.45f, 0.6f, 0.35f, 1);
+    ts.layers[0].detail = 0;
+    KlyTerrain *t = kly_terrain_create(&(KlyTerrainDesc){ .settings = &ts });
+    kly_terrain_tile_create(t, kly_terrain_column(0, 0), 0.0);
+    for (int z = 30; z <= 98; z += 4)
+        for (int i = 0; i < 40; i++)
+            kly_terrain_apply(t, &(KlyTerrainBrush){ .tool = KLY_TERRAIN_RAISE, .falloff = KLY_FALLOFF_SMOOTH, .radius = 9, .strength = 1 },
+                              40, z, NULL);
+    float ridge;
+    KLY_REQUIRE(kly_terrain_height_at(t, 40, 64, &ridge));
+    fprintf(stderr, "    terrain: ridge %.1f m high\n", ridge);
+    KLY_EXPECT(ridge > 10);
+    KlyTerrainRenderer *tr = kly_terrain_renderer_create(rhi, KLY_RENDER_HDR_FORMAT, 0);
+    KLY_REQUIRE(tr != NULL);
+    /* a floating slab above the flat part (casts on the terrain) and a
+     * crate east of the ridge (in the ridge's shadow) */
+    KlyMaterialDesc mats[1] = { mat(0.75f, 0.72f, 0.7f, 0.8f) };
+    BoxDesc boxes[2] = { { { 90, 8, 64 }, { 4, 0.3f, 4 }, 0, 0 }, { { 50, 1, 64 }, { 1, 1, 1 }, 0, 0 } };
+    Scene *sc = scene_create(r, boxes, 2, mats, 1);
+    Cam cam = cam_make(kly_v3(70, 60, 110), kly_v3(70, 0, 60), W, H, 60);
+    KlyViewZone vz;
+    KlyRenderView v = cam_view(&cam, &vz, sc);
+    v.sun_direction = kly_v3_norm(kly_v3(-1.0f, 0.75f, 0.0f)); /* low sun from -x: the ridge shades +x */
+    v.sun_color = kly_v3(2.2f, 2.1f, 2.0f);
+    v.ambient = v.ground_ambient = kly_v3(0.12f, 0.13f, 0.15f);
+    KlyRenderSettings rs = *kly_renderer_settings(r);
+    rs.shadow_distance = 200;
+    kly_renderer_set_settings(r, &rs);
+    TerrainHook th = { tr, t, kly_dv3(cam.eye.x, cam.eye.y, cam.eye.z), &v, true, 0 };
+    v.hook = terrain_hook;
+    v.hook_user = &th;
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    Rgba8 *img = kly_alloc(W * H * 4), *nocast = kly_alloc(W * H * 4);
+    render(rhi, r, g, &v, img);
+    shot("effects_terrain_shadows", img, W, H);
+    KLY_EXPECT_EQ_INT(th.stages, 7u); /* depth, shadow and opaque stages */
+    /* the slab's shadow on the terrain: offset along -sun from the slab */
+    float k = 8.0f / v.sun_direction.y;
+    KlyVec3 shadow_at = kly_v3(90 - v.sun_direction.x * k, 0, 64);
+    int sx, sy, ox, oy;
+    cam_pixel(&cam, shadow_at, &sx, &sy);
+    cam_pixel(&cam, kly_v3(90 - v.sun_direction.x * k, 0, 80), &ox, &oy);
+    float under = lum_at(img, W, H, sx, sy, 1), open = lum_at(img, W, H, ox, oy, 1);
+    fprintf(stderr, "    terrain: slab shadow %.1f, open terrain %.1f\n", under, open);
+    KLY_EXPECT(under < open * 0.6f);
+    /* the ridge casts into the cascades: the crate's top is in its shadow,
+     * and lit when the terrain doesn't cast */
+    int cx, cy;
+    cam_pixel(&cam, kly_v3(50, 2, 64), &cx, &cy);
+    th.cast = false;
+    render(rhi, r, g, &v, nocast);
+    float crate = lum_at(img, W, H, cx, cy, 1), crate_lit = lum_at(nocast, W, H, cx, cy, 1);
+    fprintf(stderr, "    terrain: crate in the ridge's shadow %.1f, without terrain casting %.1f\n", crate, crate_lit);
+    KLY_EXPECT(crate < crate_lit * 0.6f);
+    kly_free(img);
+    kly_free(nocast);
+    kly_rg_destroy(g);
+    scene_destroy(r, sc);
+    kly_terrain_renderer_release(tr, t);
+    kly_terrain_renderer_destroy(tr);
+    kly_terrain_destroy(t);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
+/* ---- Timings -------------------------------------------------------------------------------------- */
+
+KLY_TEST(render_effects_gpu_timings) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 640, H = 360 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = kly_settings_create();
+    kly_settings_register_engine_defaults(set);
+    kly_setting_set_bool(set, "render.post.motion_blur", true);
+    apply(r, set); /* High preset plus motion blur */
+    Stage st = stage_make(r);
+    Cam cam = cam_make(kly_v3(0, 2.2f, 5), kly_v3(0, 0.6f, -2), W, H, 75);
+    KlyViewZone vz;
+    KlyRenderView v = cam_view(&cam, &vz, st.scene);
+    v.fog = (KlyRenderFog){ .density = 0.02f };
+    v.focus = (KlyRenderFocus){ .distance = 5 };
+    v.flags = KLY_VIEW_AUTO_EXPOSURE;
+    KlyViewHistory *h = kly_view_history_create(r);
+    v.history = h;
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    Rgba8 *img = kly_alloc(W * H * 4);
+    double total = 0;
+    for (int f = 0; f < 5; f++) {
+        v.time_s = (float)f / 60.0f;
+        total = render(rhi, r, g, &v, img);
+    }
+    shot("effects_all", img, W, H);
+    KlyGpuScope sc[128];
+    uint32_t ns = kly_rhi_gpu_scopes(rhi, sc, 128);
+    static const char *watch[] = { "ao", "ao blur", "fog inject", "fog integrate", "fog apply", "dof prepare", "dof blur",
+                                   "dof composite", "motion blur", "exposure histogram", "exposure adapt", "lit", "tonemap" };
+    if (ns) {
+        fprintf(stderr, "    note: %ux%u with every effect: %.2f ms GPU per frame;", W, H, total);
+        for (size_t k = 0; k < KLY_ARRAY_COUNT(watch); k++) {
+            double ms = 0;
+            for (uint32_t i = 0; i < ns; i++) {
+                const char *n = sc[i].name, *slash = strrchr(n, '/');
+                if (strcmp(slash ? slash + 1 : n, watch[k]) == 0) ms += sc[i].ms;
+            }
+            fprintf(stderr, " %s %.2f", watch[k], ms);
+        }
+        fprintf(stderr, "\n");
+    }
+    KLY_EXPECT(mean_lum(img, W * H) > 20);
+    kly_view_history_destroy(r, h);
+    kly_free(img);
+    kly_rg_destroy(g);
+    scene_destroy(r, st.scene);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
+/* ---- View distance ------------------------------------------------------------------------------ */
+
+KLY_TEST(render_effects_view_distance_drops_far_zones) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 96, H = 64 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    apply(r, set);
+    KlyMaterialDesc mats[1] = { mat(0.8f, 0.2f, 0.1f, 0.8f) };
+    BoxDesc near_box = { { -6, 0, -20 }, { 2, 2, 2 }, 0, 0 }, far_box = { { 60, 0, -400 }, { 40, 40, 4 }, 0, 0 };
+    Scene *near = scene_create(r, &near_box, 1, mats, 1), *far = scene_create(r, &far_box, 1, mats, 1);
+    Cam cam = { kly_v3(0, 0, 0), kly_mat4_look_at(kly_v3(0, 0, 0), kly_v3(0, 0, -1), kly_v3(0, 1, 0)),
+                kly_mat4_perspective(60 * KLY_DEG2RAD, (float)W / (float)H, 0.1f, 1000.0f), W, H };
+    KlyViewZone vz[2] = { { near->zone, kly_v3(0, 0, 0) }, { far->zone, kly_v3(0, 0, 0) } };
+    KlyRenderView v = cam_view(&cam, &vz[0], near);
+    vz[0] = (KlyViewZone){ near->zone, kly_v3(0, 0, 0) };
+    v.zones = vz;
+    v.zone_count = 2;
+    v.flags = KLY_VIEW_NO_SKY;
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    Rgba8 *img = kly_alloc(W * H * 4);
+    int nx, ny, fx, fy;
+    cam_pixel(&cam, kly_v3(-6, 0, -20), &nx, &ny);
+    cam_pixel(&cam, kly_v3(60, 0, -396), &fx, &fy);
+    render(rhi, r, g, &v, img); /* the default: 2000 m */
+    Rgba8 n0 = img[ny * W + nx], f0 = img[fy * W + fx];
+    KLY_EXPECT(n0.r > n0.b + 40 && f0.r > f0.b + 40); /* both boxes drawn */
+    kly_setting_set_float(set, "render.view_distance", 250);
+    apply(r, set);
+    render(rhi, r, g, &v, img);
+    Rgba8 n1 = img[ny * W + nx], f1 = img[fy * W + fx];
+    KLY_EXPECT(n1.r > n1.b + 40);                                 /* near: still drawn */
+    KLY_EXPECT(f1.b > f1.r && abs((int)f1.b - (int)(0.8f * 255)) < 3); /* far: the clear colour */
+    kly_free(img);
+    kly_rg_destroy(g);
+    scene_destroy(r, near);
+    scene_destroy(r, far);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}

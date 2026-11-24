@@ -7,6 +7,8 @@
 #include "kly/kgui.h"
 #include "kly/text.h"
 
+#include <stdlib.h>
+
 extern const unsigned char kly_test_font_latin[], kly_test_font_latin_end[];
 
 static const char hud_kui[] =
@@ -191,5 +193,52 @@ KLY_TEST(runtime_ui_renders_as_the_last_pass) {
     KLY_EXPECT(changed > W * H / 4);
     kly_free(plain);
     kly_free(menu);
+    kly_runtime_destroy(rt);
+}
+
+/* The GPU UI pass (batched quads and MSDF text sampled from the atlas
+ * pages) matches the CPU reference rasteriser composited over the same
+ * frame, within rounding at glyph edges. */
+KLY_TEST(runtime_ui_gpu_pass_matches_the_cpu_reference) {
+    char root[512];
+    KlyRuntime *rt = ui_runtime("ui-gpu-ref", root, sizeof root, true);
+    KLY_REQUIRE(rt != NULL);
+    if (!kly_runtime_renderer(rt)) {
+        fprintf(stderr, "    note: no Vulkan device, UI reference test skipped\n");
+        kly_runtime_destroy(rt);
+        return;
+    }
+    /* frames that repeat exactly: no temporal effects */
+    KlySettings *s = kly_runtime_settings(rt);
+    KLY_EXPECT(kly_setting_set_enum(s, "render.aa.mode", "off"));
+    KLY_EXPECT(kly_setting_set_enum(s, "render.ao", "off"));
+    kly_runtime_frame_boundary(rt);
+    KLY_REQUIRE(kly_runtime_new_game(rt));
+    enum { W = 320, H = 180 };
+    uint8_t *base = kly_alloc(W * H * 4), *gpu = kly_alloc(W * H * 4), *ref = kly_alloc(W * H * 4);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, base)); /* no UI frame yet: no UI pass */
+    kly_runtime_ui_options(rt, true);                          /* panels, borders, text */
+    kly_runtime_ui_update(rt, 1.0f / 60, W, H);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, gpu));
+    memcpy(ref, base, W * H * 4);
+    kly_runtime_ui_composite(rt, ref, W, H, false);
+    uint32_t drawn = 0, off3 = 0, off24 = 0;
+    int worst = 0;
+    for (uint32_t i = 0; i < W * H; ++i) {
+        drawn += memcmp(&base[i * 4], &ref[i * 4], 3) != 0;
+        int d = 0;
+        for (int c = 0; c < 3; ++c) d = KLY_MAX(d, abs((int)gpu[i * 4 + c] - (int)ref[i * 4 + c]));
+        off3 += d > 3;
+        off24 += d > 24;
+        worst = KLY_MAX(worst, d);
+    }
+    fprintf(stderr, "    GPU UI vs reference: %u pixels drawn, %u differ by more than 3, %u by more than 24 (worst %d)\n",
+            drawn, off3, off24, worst);
+    KLY_EXPECT(drawn > W * H / 10);
+    KLY_EXPECT(off3 < drawn / 50);
+    KLY_EXPECT(off24 < drawn / 500 + 1);
+    kly_free(base);
+    kly_free(gpu);
+    kly_free(ref);
     kly_runtime_destroy(rt);
 }

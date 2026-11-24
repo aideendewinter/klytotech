@@ -1,4 +1,6 @@
-// FULL path full-screen passes: sky, TAA, bloom, tonemapping and FXAA.
+// FULL path full-screen passes: sky, TAA, bloom, tonemapping and FXAA
+// (ambient occlusion, fog, depth of field, motion blur and auto exposure
+// are in effects.slang).
 // Everything is a fragment shader on a fullscreen triangle, reading the
 // bindless heap, so no storage-image formats are needed.
 import bindless;
@@ -109,6 +111,14 @@ float4 fs_taa(FullscreenOut i) : SV_Target {
 
 float3 karis(float3 c) { return c / (1.0 + luminance(c)); }
 
+// The adapted exposure of the view (RenderExposure.exposure), 1 without one.
+float auto_exposure(uint view) {
+    uint4 fx = buf(view).Load4(VIEW_EFFECTS);
+    if ((fx.w & VIEW_FX_AUTO_EXPOSURE) == 0) return 1.0;
+    float e = asfloat(buf(fx.y).Load(0));
+    return e > 0.0 ? e : 1.0;
+}
+
 [shader("fragment")]
 float4 fs_bloom_down(FullscreenOut i) : SV_Target {
     Texture2D t = tex(pc.src);
@@ -128,7 +138,9 @@ float4 fs_bloom_down(FullscreenOut i) : SV_Target {
         float3 g3 = karis((dd + e + g + h) * 0.25), g4 = karis((e + f + h + k) * 0.25);
         o = g0 * 0.5 + (g1 + g2 + g3 + g4) * 0.125;
         o = o / max(1.0 - luminance(o), 1e-3); // undo the Karis weighting
-        // soft threshold (p0 = threshold, p1 = knee)
+        // soft threshold (p0 = threshold, p1 = knee) on exposed values:
+        // with auto exposure (flags & 2) the scene's exposure applies first
+        if ((pc.flags & 2u) != 0) o *= auto_exposure(pc.view);
         float br = max(o.r, max(o.g, o.b));
         float rq = clamp(br - pc.p0 + pc.p1, 0.0, 2.0 * pc.p1);
         rq = rq * rq / (4.0 * pc.p1 + 1e-5);
@@ -160,6 +172,7 @@ static const uint TM_CHROMATIC = 4;
 static const uint TM_GRAIN = 8;
 static const uint TM_SHARPEN = 16;
 static const uint TM_CLEAR = 32;        // background (depth 1) shows the clear colour as given
+static const uint TM_AUTO = 64;         // multiply by the view's adapted exposure (bloom is already exposed)
 
 // ACES filmic fit (Narkowicz), including the fit's 0.6 input scale.
 float3 aces(float3 x) {
@@ -184,8 +197,16 @@ float4 fs_tonemap(FullscreenOut i) : SV_Target {
                    t.Load(int3(px + int2(-1, 0), 0)).rgb + t.Load(int3(px + int2(1, 0), 0)).rgb;
         c = max(c + (c * 4.0 - n) * (pc.p2 * 0.25), 0.0);
     }
-    if ((pc.flags & TM_BLOOM) != 0) c += tex(pc.aux).SampleLevel(smp(pc.sampler), i.uv, 0).rgb * pc.p1;
-    c = aces(c * pc.p0);
+    float exposure = pc.p0;
+    float3 bloom = float3(0, 0, 0);
+    if ((pc.flags & TM_BLOOM) != 0) bloom = tex(pc.aux).SampleLevel(smp(pc.sampler), i.uv, 0).rgb * pc.p1;
+    if ((pc.flags & TM_AUTO) != 0) {
+        float e = auto_exposure(pc.view);
+        c = c * e + bloom; // the bloom chain thresholded exposed values
+    } else {
+        c += bloom;
+    }
+    c = aces(c * exposure);
     if ((pc.flags & TM_GRAIN) != 0) c += (dither_noise(uint2(px), pc.frame) - 0.5) * 0.04;
     if ((pc.flags & TM_SRGB) != 0) c = srgb_encode(c);
     return float4(saturate(c), 1.0);

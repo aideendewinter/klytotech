@@ -169,8 +169,8 @@ static bool frame_for(KlyRuntime *rt, uint32_t width, uint32_t height, KlyRuntim
     memset(f, 0, sizeof *f);
     collect_zones(rt, cv, f);
     if (rt->ui) { /* the game UI is the frame's last pass */
-        f->overlay = rt_ui_overlay;
-        f->overlay_user = rt;
+        f->ui = rt_ui_draw;
+        f->ui_user = rt;
     }
     if (rt->desc.hooks.render_views) {
         hc->rt = rt;

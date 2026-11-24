@@ -1,6 +1,7 @@
 // FULL path lit pass (opaque and transparent): metallic-roughness PBR with
 // normal maps (cooked tangents), sun with cascaded shadows, clustered
-// point/spot lights with atlas shadows, hemisphere + sky ambient, emissive.
+// point/spot lights with atlas shadows (lighting.slang direct_lighting),
+// hemisphere + sky ambient darkened by material and screen-space AO, emissive.
 // Output is linear HDR; the alpha is used by transparent (blended) groups.
 import bindless;
 import render_common;
@@ -62,42 +63,10 @@ float4 fs_pbr(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     float4x4 vm = load_mat(pc.view, VIEW_VIEW);
     float view_depth = -mat_point(vm, i.world).z;
 
-    // sun
-    float3 color = float3(0, 0, 0);
+    float3 color = direct_lighting(pc.view, surf, i.world, ng, i.pos.xy, view_depth);
     float3 l = view.sun_dir.xyz;
-    if (dot(ng, l) > 0.0 || dot(n, l) > 0.0) {
-        float vis = sun_shadow(pc.view, i.world, ng, view_depth);
-        color += shade(surf, l, view.sun_color.rgb * vis);
-    }
-
-    // clustered point and spot lights
-    uint4 lb = vb.Load4(VIEW_LIGHTS);
-    if (lb.y > 0) {
-        uint4 dims = vb.Load4(VIEW_CLUSTER_DIMS);
-        float4 cz = asfloat(vb.Load4(VIEW_CLUSTER_Z));
-        uint2 tile = min(uint2(i.pos.xy) / dims.w, dims.xy - 1);
-        uint slice = uint(clamp(log(max(view_depth, cz.x)) * cz.z - cz.w, 0.0, float(dims.z - 1)));
-        uint cluster = (slice * dims.y + tile.y) * dims.x + tile.x;
-        uint count = min(buf(lb.z).Load(cluster * 4), CLUSTER_MAX_LIGHTS);
-        for (uint k = 0; k < count; k++) {
-            Light lt = load_light(lb.x, buf(lb.w).Load((cluster * CLUSTER_MAX_LIGHTS + k) * 4));
-            float3 d = lt.pos - i.world;
-            float dist2 = dot(d, d);
-            if (dist2 >= lt.range * lt.range) continue;
-            float dist = sqrt(dist2);
-            float3 ld = d / max(dist, 1e-4);
-            float r = dist / lt.range;
-            float window = saturate(1.0 - r * r * r * r);
-            float atten = window * window / max(dist2, 0.01);
-            if (lt.type == 1) {
-                float cd = dot(-ld, lt.dir);
-                atten *= saturate((cd - lt.cos_outer) / max(lt.cos_inner - lt.cos_outer, 1e-4));
-            }
-            if (atten <= 0.0) continue;
-            float vis = local_shadow(pc.view, lt, i.world, ng);
-            color += shade(surf, ld, lt.color * atten * vis);
-        }
-    }
+    // screen-space AO describes the opaque surface (transparent ones are not in the depth buffer)
+    if ((m.flags & MAT_ALPHA_BLEND) == 0) ao *= screen_ao(pc.view, i.pos.xy);
 
     // ambient: hemisphere irradiance for diffuse, the sky along the
     // reflection for specular
