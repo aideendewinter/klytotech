@@ -447,6 +447,28 @@ KLY_TEST(graph_portal_edges_refcounted) {
     kly_project_destroy(p);
 }
 
+/* A portal edge stored before its target was merged away still names the
+ * absorbed zone: adding and removing through either key must find it. */
+KLY_TEST(graph_portal_edges_survive_target_merge) {
+    KlyProject *p = make_project(NULL);
+    KlyWorld *w = kly_project_world_create(p, &(KlyWorldDesc){ .key = "Main" });
+    KlyZoneKey x = make_zone(w, C(0, 0, 9));
+    KlyZoneKey a = make_zone(w, C(5, 0, 0));
+    KlyZoneKey b = make_zone(w, C(6, 0, 0));
+    KLY_REQUIRE(kly_project_portal_edge_add(p, x, a, KLY_EDGE_LOD, true));
+    KLY_REQUIRE(kly_world_zone_merge(w, b, a));
+    KLY_EXPECT_EQ_INT(kly_project_edge_level(p, x, b), KLY_EDGE_LOD);
+    /* A second link to the survivor shares the record. */
+    KLY_EXPECT(kly_project_portal_edge_add(p, x, b, KLY_EDGE_LOD, false));
+    KLY_EXPECT(kly_project_portal_edge_remove(p, x, b, KLY_EDGE_LOD, false));
+    KLY_EXPECT_EQ_INT(kly_project_edge_level(p, x, b), KLY_EDGE_LOD);
+    /* The original link goes away completely, named by the alias. */
+    KLY_EXPECT(kly_project_portal_edge_remove(p, x, a, KLY_EDGE_LOD, true));
+    KLY_EXPECT_EQ_INT(kly_project_edge_level(p, x, b), KLY_EDGE_NONE);
+    KLY_EXPECT_EQ_INT(kly_project_edge_level(p, b, x), KLY_EDGE_NONE);
+    kly_project_destroy(p);
+}
+
 KLY_TEST(graph_follows_cell_edits_and_merges) {
     KlyProject *p = make_project(NULL);
     KlyWorld *w = kly_project_world_create(p, &(KlyWorldDesc){ .key = "Main" });
