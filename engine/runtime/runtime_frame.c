@@ -99,6 +99,10 @@ static bool frame_for(KlyRuntime *rt, uint32_t width, uint32_t height, KlyRuntim
     if (!rt->render || !kly_runtime_camera(rt, 0, width, height, cv)) return false;
     memset(f, 0, sizeof *f);
     collect_zones(rt, cv, f);
+    if (rt->ui) { /* the game UI is the frame's last pass */
+        f->overlay = rt_ui_overlay;
+        f->overlay_user = rt;
+    }
     if (rt->desc.hooks.render_views) {
         hc->rt = rt;
         hc->main = cv;

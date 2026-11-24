@@ -103,9 +103,38 @@ typedef struct RtBlob {
     RtBatch *batch;           /* cooked static geometry (with a renderer) */
 } RtBlob;
 
+/* ---- physics content (runtime_physics.c) ---- */
+
+typedef KlyVec(KlyVec3) RtVec3Vec;
+typedef KlyVec(uint32_t) RtU32Vec;
+
+/* Static collider of up to 8 x 8 tile columns of one zone. */
+typedef struct RtTileChunk {
+    KlyZoneKey zone;
+    RtWorld *rw;
+    KlyIVec3 anchor;          /* the zone's anchor: the mesh's frame */
+    KlyCellBox box;           /* world tile coordinates */
+    uint64_t hash;            /* tiles the body was built from (0 = none) */
+    KlyBodyId body;
+    bool dirty;
+} RtTileChunk;
+typedef KlyVec(RtTileChunk) RtTileChunkVec;
+
+typedef struct RtCharacter {
+    uint64_t sort;            /* GUID order (anonymous entities after, by id) */
+    KlyEntity e;
+    KlyCharacter *ch;
+    RtWorld *rw;
+    KlyEntity zone;           /* zone the synced position is relative to */
+    KlyVec3 synced;           /* transform position written last */
+    bool seen;
+} RtCharacter;
+typedef KlyVec(RtCharacter) RtCharacterVec;
+
 /* ---- record / replay ---- */
 
 typedef struct RtSession RtSession;
+typedef struct RtUi RtUi;
 
 /* ---- digest scratch ---- */
 
@@ -173,6 +202,22 @@ struct KlyRuntime {
     /* queries */
     KlyQuery *q_dynamic, *q_agents, *q_needs_world, *q_camera;
 
+    /* physics content */
+    KlyMap phys_models;       /* model GUID -> RtModel * (mapped cooked file) */
+    KlyMap asset_shapes;      /* hash(GUID, cook key, type) -> KlyShape * */
+    RtTileChunkVec tile_chunks; /* in creation order */
+    bool tiles_dirty;
+    uint64_t tile_builds;
+    RtCharacterVec chars;     /* sorted by `sort` */
+    KlyQuery *q_chars;
+
+    /* game UI (NULL without desc.ui) */
+    RtUi *ui;
+
+    /* game modules */
+    KlyGameApi game_api;      /* ctx->host_user of every module */
+    KlyVec(KlyHotReload *) hot_reloads;
+
     /* record / replay */
     RtSession *session;
 
@@ -189,6 +234,9 @@ struct KlyRuntime {
     KlyVec(RtDrawZone) s_draw;
     KlyVec(KlyHlodKey) s_hlod;
     RtImplicitVec s_new_implicit;
+    RtCharacterVec s_new_chars;
+    RtVec3Vec s_tri_v;
+    RtU32Vec s_tri_i;
     KlyVec(RtHlodMesh *) hlod_retired;  /* replaced bakes, kept until destroy (loads may read them) */
 };
 
@@ -201,6 +249,10 @@ void rt_physics_ensure(KlyRuntime *rt, RtWorld *rw, KlyIVec3 origin_hint);
 void rt_physics_register_zone(KlyRuntime *rt, RtWorld *rw, KlyEntity zone_entity, KlyIVec3 anchor);
 void rt_assign_worlds(KlyRuntime *rt);
 void rt_apply_residency(KlyRuntime *rt);
+/* Streams in lockstep until settled (after at least min_rounds rounds)
+ * without touching the views (saves and loads: the focus, velocity and
+ * active zones stay what they were). */
+bool rt_settle_streaming(KlyRuntime *rt, uint32_t min_rounds);
 const RtTileset *rt_tileset_find(const KlyRuntime *rt, const char *name);
 
 /* runtime_loader.c */
@@ -215,6 +267,26 @@ void rt_implicit_load(KlyRuntime *rt, RtWorld *rw, KlyZoneRef ref);
 void rt_implicit_unload(KlyRuntime *rt, uint32_t index);
 uint32_t rt_despawn_members(KlyRuntime *rt, KlyEntity zone_entity);
 
+/* runtime_physics.c */
+void rt_physics_content_init(KlyRuntime *rt);
+void rt_physics_content_fini(KlyRuntime *rt);
+KlyShape *rt_resolve_collider(void *user, const KlyCollider *c, uint32_t motion);
+void rt_tiles_zone_loaded(KlyRuntime *rt, RtWorld *rw, KlyZoneKey zone);
+void rt_tiles_zone_unloaded(KlyRuntime *rt, KlyZoneKey zone);
+void rt_tiles_update(KlyRuntime *rt);
+void rt_characters_release_world(KlyRuntime *rt, RtWorld *rw);
+
+/* runtime_modules.c */
+void rt_game_api_init(KlyRuntime *rt);
+void rt_modules_fini(KlyRuntime *rt);
+
+/* runtime_ui.c */
+RtUi *rt_ui_create(KlyRuntime *rt, const KlyRuntimeFont *fonts, uint32_t font_count);
+void rt_ui_destroy(RtUi *ui);
+bool rt_ui_event(RtUi *ui, const KlyEvent *ev);   /* true: consumed by the UI */
+void rt_ui_apply_settings(RtUi *ui);
+void rt_ui_overlay(void *user, uint8_t *pixels, uint32_t width, uint32_t height, bool bgra);
+
 /* runtime_save.c */
 void rt_save_init(KlyRuntime *rt);
 
@@ -224,6 +296,7 @@ void rt_digest_compute(KlyRuntime *rt, uint32_t flags, KlyStateDigest *out);
 /* runtime_replay.c */
 void rt_session_tick(KlyRuntime *rt);   /* after a tick: record / verify */
 void rt_session_free(KlyRuntime *rt);
+void rt_session_mark_settle(KlyRuntime *rt); /* a save settled streaming after this tick */
 
 
 static inline int rt_key_cmp(const void *a, const void *b) {
