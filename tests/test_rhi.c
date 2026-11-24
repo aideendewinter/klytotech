@@ -663,6 +663,8 @@ KLY_TEST(rhi_windowed_swapchain_presents) {
     KlyRhi *rhi = kly_rhi_create(&(KlyRhiDesc){ .app_name = "test_rhi_window", .validation = KLY_RHI_VALIDATION_ON,
                                                 .window_system = (KlyWindowSystem)wn.system });
     if (!rhi) {
+        const char *req = getenv("KLY_TEST_REQUIRE_WINDOW");
+        if (req && req[0] && strcmp(req, "0") != 0) kly_test_fail(__FILE__, __LINE__, "no Vulkan device for the window");
         fprintf(stderr, "    skip: no Vulkan device with surface support\n");
         kly_window_destroy(w);
         kly_platform_destroy(p);
@@ -673,7 +675,18 @@ KLY_TEST(rhi_windowed_swapchain_presents) {
     KlyNativeWindow nw = { (KlyWindowSystem)wn.system, wn.display, wn.window, wn.window_id };
     KlySwapchain *sc = kly_rhi_swapchain_create(rhi, &(KlySwapchainDesc){ .window = nw, .width = (uint32_t)pw,
                                                                          .height = (uint32_t)ph, .vsync = false });
-    KLY_REQUIRE(sc != NULL);
+    if (!sc) {
+        /* Some devices can't present to this window (a headless adapter).
+         * CI's windowed job sets KLY_TEST_REQUIRE_WINDOW so this can't pass
+         * there by skipping. */
+        const char *req = getenv("KLY_TEST_REQUIRE_WINDOW");
+        if (req && req[0] && strcmp(req, "0") != 0) kly_test_fail(__FILE__, __LINE__, "no swapchain for the window");
+        else fprintf(stderr, "    skip: the device can't present to this window\n");
+        kly_rhi_destroy(rhi);
+        kly_window_destroy(w);
+        kly_platform_destroy(p);
+        return;
+    }
     KLY_EXPECT(kly_rhi_swapchain_format(sc) != KLY_FORMAT_UNDEFINED);
     uint32_t presented = 0;
     for (int frame = 0; frame < 12; ++frame) {

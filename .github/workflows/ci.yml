@@ -47,6 +47,8 @@ jobs:
           version: 0.17.1
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev xvfb
       - name: Swapchain on Xvfb
+        env:
+          KLY_TEST_REQUIRE_WINDOW: 1 # a skip here would hide a broken swapchain
         run: xvfb-run -a zig build test -Dfilter=rhi -Dtest-filter=windowed
 
   determinism-lint:
