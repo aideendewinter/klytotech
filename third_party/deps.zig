@@ -92,5 +92,12 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
         mod.linkSystemLibrary("dl", .{});
     }
     deps.third_party = b.addLibrary(.{ .name = "kly_third_party", .root_module = mod });
+    // Installed with the library for builds outside zig (tools/sanitize.sh).
+    const headers = [_]struct { *std.Build.Dependency, []const u8 }{
+        .{ deps.cgltf, "cgltf.h" },         .{ deps.stb, "stb_image.h" },
+        .{ deps.stb, "stb_image_write.h" }, .{ deps.miniaudio, "miniaudio.h" },
+        .{ deps.meshopt, "src/meshoptimizer.h" },
+    };
+    for (headers) |h| deps.third_party.installHeader(h[0].path(h[1]), std.fs.path.basename(h[1]));
     return deps;
 }

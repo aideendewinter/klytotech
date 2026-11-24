@@ -28,6 +28,18 @@ flags=(-std=c17 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined
        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
        -I"$root/include" -I"$root/engine" -I"$root/tests")
 
+# Third-party code (SDL3, cgltf, stb, miniaudio, meshoptimizer) is built
+# once by zig into static libraries and linked uninstrumented: we sanitize
+# our code, not theirs. Headers are installed next to the libraries.
+zig="${ZIG:-zig}"
+tp="$out/third-party"
+"$zig" build third-party --build-file "$root/build.zig" -Doptimize=ReleaseFast --prefix "$tp" \
+    --cache-dir "${XDG_CACHE_HOME:-$HOME/.cache}/klytotech-zig"
+flags+=(-I"$tp/include")
+mapfile -t tp_macros < <(grep -oE '\.\{ "MA_[A-Z_]+", "1" \}' "$root/third_party/deps.zig" | grep -oE 'MA_[A-Z_]+')
+for m in "${tp_macros[@]}"; do flags+=(-D"$m=1"); done
+tp_libs=("$tp/lib/libkly_third_party.a" "$tp/lib/libSDL3.a" -lstdc++)
+
 # Rebuild everything when any header changed since the last run (headers
 # are shared widely; per-file dependency tracking isn't worth it here).
 stamp="$out/.headers-stamp"
@@ -51,7 +63,7 @@ for suite in "${suites[@]}"; do
     [[ -n "$filter" && "$suite" != *"$filter"* ]] && continue
     exe="$out/test_$suite"
     "$cc" "${flags[@]}" "$root/tests/test_$suite.c" "$root/tests/test_main.c" "${objs[@]}" \
-        -o "$exe" -lpthread -lm -ldl
+        "${tp_libs[@]}" -o "$exe" -lpthread -lm -ldl
     echo "== $suite"
     ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1 "$exe" || status=1
 done
