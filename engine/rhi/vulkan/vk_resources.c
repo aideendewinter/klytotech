@@ -31,6 +31,8 @@ static const VkFormat g_vk_formats[KLY_FORMAT_COUNT] = {
     [KLY_FORMAT_BC5_UNORM] = VK_FORMAT_BC5_UNORM_BLOCK,
     [KLY_FORMAT_BC7_UNORM] = VK_FORMAT_BC7_UNORM_BLOCK,
     [KLY_FORMAT_BC7_SRGB] = VK_FORMAT_BC7_SRGB_BLOCK,
+    [KLY_FORMAT_BC4_UNORM] = VK_FORMAT_BC4_UNORM_BLOCK,
+    [KLY_FORMAT_BC6H_UFLOAT] = VK_FORMAT_BC6H_UFLOAT_BLOCK,
 };
 
 VkFormat vk_format(KlyFormat f) {
@@ -329,6 +331,23 @@ static void texture_create_info(const KlyRhi *rhi, const KlyTextureDesc *d, VkIm
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
     set_sharing(rhi, &ici->sharingMode, &ici->queueFamilyIndexCount, &ici->pQueueFamilyIndices);
+}
+
+bool kly_rhi_format_supported(KlyRhi *rhi, KlyFormat format, uint32_t usage) {
+    VkFormat vf = vk_format(format);
+    if (vf == VK_FORMAT_UNDEFINED) return false;
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(rhi->phys, vf, &fp);
+    VkFormatFeatureFlags have = fp.optimalTilingFeatures, need = 0;
+    if (usage & KLY_TEXTURE_SAMPLED) need |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    if (usage & KLY_TEXTURE_STORAGE) need |= VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
+    if (usage & KLY_TEXTURE_COLOR_TARGET) need |= VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+    if (usage & KLY_TEXTURE_DEPTH_TARGET) need |= VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    if (usage & KLY_TEXTURE_TRANSFER_SRC) need |= VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+    if (usage & KLY_TEXTURE_TRANSFER_DST) need |= VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    /* Block-compressed formats also need the device feature enabled. */
+    if (kly_format_info(format).compressed && !rhi->bc_enabled) return false;
+    return have != 0 && (have & need) == need;
 }
 
 static bool texture_desc_valid(const KlyTextureDesc *d) {
