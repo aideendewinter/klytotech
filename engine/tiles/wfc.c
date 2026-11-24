@@ -2,6 +2,7 @@
  * 256-bit domains, bounded backtracking, local restarts. */
 #include "tiles/tiles_internal.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 
 enum { ST_FREE, ST_FIXED, ST_ACTIVE, ST_FAILED };
@@ -645,7 +646,12 @@ static int failure_cmp(const void *pa, const void *pb) {
     return 0;
 }
 
+static _Atomic uint64_t solve_calls;
+
+uint64_t kly_wfc_solve_count(void) { return atomic_load(&solve_calls); }
+
 bool kly_wfc_solve(KlyWfc *w, const KlyWfcProblem *p, KlyWfcResult *r) {
+    atomic_fetch_add(&solve_calls, 1);
     kly_vec_clear(&r->failures);
     r->ok = true;
     r->decisions = r->backtracks = r->restarts = 0;
@@ -734,7 +740,7 @@ bool kly_wfc_solve_grid(KlyWfc *w, const KlyTileset *ts, KlyTileGrid *g, const K
                 }
                 for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
                     KlyTileCell c = kly_tile_grid_get(g, x, y, z, l);
-                    p.cells[l][i] = (solve && !(c.xform & KLY_TILE_PINNED)) ? kly_tile_cell(KLY_TILE_SOLVE, 0) : c;
+                    p.cells[l][i] = (solve && !kly_tile_cell_locked(c)) ? kly_tile_cell(KLY_TILE_SOLVE, 0) : c;
                 }
             }
     /* Remember which cells we solve before the arrays are overwritten. */

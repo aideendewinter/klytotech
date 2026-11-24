@@ -1,34 +1,38 @@
-/* Building tools: intent layers, dirty tracking, region solves (sync and on
- * job threads, applied in region order), undo records. */
+/* Building tools: intent layers, manual placement, the change tracker,
+ * neighbour-driven re-solves (sync and on job threads, applied in cluster
+ * order), conflict reports, undo records. */
 #include "kly/tilebuild.h"
 #include "tiles/tiles_internal.h"
 
 #include <stdlib.h>
 
-/* ---- dirty tracker ---- */
+/* ---- change tracker ---- */
 
-#define DIRTY_CLEAR 1u   /* intent changed here: cells without intent are emptied */
-#define DIRTY_TOUCH 2u   /* only re-solve around this cell */
+void kly_tile_dirty_free(KlyTileDirty *d) { kly_map_free(&d->cells); }
 
-static void dirty_add_flags(KlyTileDirty *d, int32_t x, int32_t y, int32_t z, uint64_t flags) {
+void kly_tile_dirty_add_flags(KlyTileDirty *d, int32_t x, int32_t y, int32_t z, uint32_t flags) {
     uint64_t key = tiles_pack_cell(x, y, z);
     uint64_t *v = kly_map_get_ptr(&d->cells, key);
     if (v) *v |= flags;
     else kly_map_set(&d->cells, key, flags);
 }
 
-void kly_tile_dirty_free(KlyTileDirty *d) { kly_map_free(&d->cells); }
-void kly_tile_dirty_add(KlyTileDirty *d, int32_t x, int32_t y, int32_t z) { dirty_add_flags(d, x, y, z, DIRTY_CLEAR); }
+void kly_tile_dirty_add(KlyTileDirty *d, int32_t x, int32_t y, int32_t z) {
+    kly_tile_dirty_add_flags(d, x, y, z, KLY_DIRTY_INTENT);
+}
+
 void kly_tile_dirty_add_box(KlyTileDirty *d, KlyCellBox b) {
     for (int32_t y = b.min[1]; y < b.max[1]; ++y)
         for (int32_t z = b.min[2]; z < b.max[2]; ++z)
-            for (int32_t x = b.min[0]; x < b.max[0]; ++x) dirty_add_flags(d, x, y, z, DIRTY_CLEAR);
+            for (int32_t x = b.min[0]; x < b.max[0]; ++x) kly_tile_dirty_add_flags(d, x, y, z, KLY_DIRTY_INTENT);
 }
+
 bool kly_tile_dirty_has(const KlyTileDirty *d, int32_t x, int32_t y, int32_t z) {
     return kly_map_has(&d->cells, tiles_pack_cell(x, y, z));
 }
-static uint64_t dirty_flags(const KlyTileDirty *d, int32_t x, int32_t y, int32_t z) {
-    return kly_map_get_or(&d->cells, tiles_pack_cell(x, y, z), 0);
+
+uint32_t kly_tile_dirty_flags(const KlyTileDirty *d, int32_t x, int32_t y, int32_t z) {
+    return (uint32_t)kly_map_get_or(&d->cells, tiles_pack_cell(x, y, z), 0);
 }
 
 static int box_cmp(const void *pa, const void *pb) {
@@ -42,43 +46,79 @@ static int box_cmp(const void *pa, const void *pb) {
     return 0;
 }
 
-/* Merges boxes until no two are within one cell of each other, then sorts. */
-static void merge_boxes(KlyCellBoxList *v) {
+/* Merges boxes until no two are within one cell of each other (so one
+ * box's result never feeds another's boundary), then sorts them. With
+ * group, group[i] receives the output index of the box holding input i. */
+static void merge_boxes(KlyCellBoxList *v, uint32_t *group) {
+    uint32_t n = v->len;
+    uint32_t *parent = KLY_NEW_ARRAY(uint32_t, n ? n : 1);
+    for (uint32_t i = 0; i < n; ++i) parent[i] = i;
     bool changed = true;
     while (changed) {
         changed = false;
-        for (uint32_t i = 0; i < v->len; ++i) {
-            for (uint32_t j = i + 1; j < v->len; ++j) {
+        for (uint32_t i = 0; i < n; ++i) {
+            if (parent[i] != i) continue;
+            for (uint32_t j = i + 1; j < n; ++j) {
+                if (parent[j] != j) continue;
                 if (!kly_cell_box_overlaps(kly_cell_box_expand(v->data[i], 1), v->data[j])) continue;
                 v->data[i] = kly_cell_box_union(v->data[i], v->data[j]);
-                kly_vec_remove_at(v, j);
+                parent[j] = i;
                 changed = true;
                 j = i; /* rescan against the grown box */
             }
         }
     }
-    if (v->len > 1) qsort(v->data, v->len, sizeof(KlyCellBox), box_cmp);
+    /* roots, sorted; then every input finds its root's rank */
+    typedef struct Root {
+        KlyCellBox box;
+        uint32_t index;
+    } Root;
+    KlyVec(Root) roots = { 0 };
+    for (uint32_t i = 0; i < n; ++i)
+        if (parent[i] == i) kly_vec_push(&roots, ((Root){ v->data[i], i }));
+    /* box_cmp compares the leading KlyCellBox; roots never share a box */
+    if (roots.len > 1) qsort(roots.data, roots.len, sizeof(Root), box_cmp);
+    if (group) {
+        uint32_t *rank = KLY_NEW_ARRAY(uint32_t, n ? n : 1);
+        for (uint32_t r = 0; r < roots.len; ++r) rank[roots.data[r].index] = r;
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t root = i;
+            while (parent[root] != root) root = parent[root];
+            group[i] = rank[root];
+        }
+        kly_free(rank);
+    }
+    v->len = 0;
+    for (uint32_t r = 0; r < roots.len; ++r) kly_vec_push(v, roots.data[r].box);
+    kly_vec_free(&roots);
+    kly_free(parent);
 }
 
-void kly_tile_dirty_regions(const KlyTileDirty *d, int32_t margin, KlyCellBoxList *out) {
-    /* Bound per 4^3 block first so merging works on few boxes. */
-    KlyMap blocks = { 0 };
-    KlyCellBoxList v = { 0 };
-    for (uint32_t i = 0; i < d->cells.count; ++i) {
-        KlyIVec3 c = tiles_unpack_cell(d->cells.keys[i]);
+/* Boxes of cells keyed by packed cell: one per 4^3 block, so merging works
+ * on few boxes. block_of (optional) maps a block key to its box index. */
+static void block_boxes(const KlyMap *cells, KlyCellBoxList *v, KlyMap *block_of) {
+    KlyMap local = { 0 };
+    KlyMap *blocks = block_of ? block_of : &local;
+    for (uint32_t i = 0; i < cells->count; ++i) {
+        KlyIVec3 c = tiles_unpack_cell(cells->keys[i]);
         uint64_t bk = tiles_pack_cell(c.x >> 2, c.y >> 2, c.z >> 2);
         KlyCellBox cb = kly_cell_box(c.x, c.y, c.z, c.x + 1, c.y + 1, c.z + 1);
         uint64_t idx;
-        if (kly_map_get(&blocks, bk, &idx)) {
-            v.data[idx] = kly_cell_box_union(v.data[idx], cb);
+        if (kly_map_get(blocks, bk, &idx)) {
+            v->data[idx] = kly_cell_box_union(v->data[idx], cb);
         } else {
-            kly_map_set(&blocks, bk, v.len);
-            kly_vec_push(&v, cb);
+            kly_map_set(blocks, bk, v->len);
+            kly_vec_push(v, cb);
         }
     }
-    kly_map_free(&blocks);
+    kly_map_free(&local);
+}
+
+void kly_tile_dirty_regions(const KlyTileDirty *d, int32_t margin, KlyCellBoxList *out) {
+    KlyCellBoxList v = { 0 };
+    block_boxes(&d->cells, &v, NULL);
     for (uint32_t i = 0; i < v.len; ++i) v.data[i] = kly_cell_box_expand(v.data[i], margin);
-    merge_boxes(&v);
+    merge_boxes(&v, NULL);
     for (uint32_t i = 0; i < v.len; ++i) kly_vec_push(out, v.data[i]);
     kly_vec_free(&v);
 }
@@ -104,23 +144,45 @@ typedef struct Reroll {
     uint64_t seed;
 } Reroll;
 
-typedef struct SolveJob {
+/* Solve sets map a packed cell to layer bits: bit l = solve layer l, bit
+ * 4 + l = it must be solved (intent changed or rerolled) rather than being
+ * repaired because a neighbour broke it. */
+#define SOLVE_LAYER(l) (1u << (l))
+#define SOLVE_REQUIRED(l) (0x10u << (l))
+#define SOLVE_LAYERS 0x0Fu
+#define SOLVE_REQUIRED_ANY 0xF0u
+
+typedef struct Attempt {
     KlyCellBox box;
-    uint64_t seed;
-    const KlyTileset *ts;
-    const KlyTileGrid *grid;  /* read-only while jobs run */
-    int32_t ground_y;
-    KlyTileCell *cells;       /* [layer][cell] */
-    uint8_t *write;           /* [layer][cell]: 1 = write the result back */
-    KlyTileIntent *intents;
-    KlyWfcResult result;
+    KlyTileCell *out;         /* [layer][cell of box] */
+    uint8_t *write;           /* [layer][cell]: 1 = solved here, write back */
     uint64_t solve_cells;
+    KlyWfcResult result;
+} Attempt;
+
+typedef struct SolveJob {
+    const struct KlyTileBuild *b;  /* read-only while jobs run */
+    KlyCellBox seed_box;
+    uint64_t seed;
+    KlyMap cells;             /* solve set of this cluster; grows on contradictions */
+    bool required;
+    Attempt main;
+    uint32_t attempts;
+    bool rejected;            /* repair-only cluster that stayed unsolvable: nothing is written */
+    bool override_caused;     /* the failures go away when manual tiles are ignored */
 } SolveJob;
+
+typedef struct TileEvent {
+    KlyIVec3 cell;
+    uint32_t layer;
+} TileEvent;
+typedef KlyVec(TileEvent) TileEventList;
 
 struct KlyTileBuild {
     KlyTileBuildDesc d;
     const KlyTileset *ts;
     KlyTileGrid *grid;
+    KlyTileBuildMode mode;
     KlyMap voxels;                       /* packed voxel -> value */
     KlyMap intents[KLY_INTENT_SRC_COUNT]; /* packed cell -> packed intent */
     KlyMap room_intents;
@@ -130,9 +192,17 @@ struct KlyTileBuild {
     uint32_t unreachable;
     KlyTileDirty dirty;
     KlyVec(Reroll) rerolls;
+    /* the solve in progress */
+    bool submitted;
     KlyVec(SolveJob *) jobs;
     KlyJobCounter counter;
+    KlyVec(KlyTileChange) cleared;       /* tiles cleared when submitting, flushed by apply */
+    KlyMap touched;                      /* packed cell -> layer mask looked at by this solve */
+    KlyMap solved;                       /* packed cell -> layer mask solved by the last round */
+    uint64_t checked;
+    /* results of the last applied solve */
     KlyWfcFailureList failures;
+    KlyVec(KlyTileConflict) conflicts;
     KlyTileSolveStats stats;
     uint32_t tag_wall, tag_doorway, tag_floor, tag_ceiling, tag_air, tag_outside, tag_line;
 };
@@ -157,7 +227,8 @@ KlyTileBuild *kly_tile_build_create(const KlyTileBuildDesc *desc) {
     KLY_CHECK(desc->ts && desc->ts->compiled && desc->grid);
     KlyTileBuild *b = KLY_NEW(KlyTileBuild);
     b->d = *desc;
-    if (b->d.margin <= 0) b->d.margin = 2;
+    if (!b->d.max_spread) b->d.max_spread = 4;
+    if (!b->d.max_rounds) b->d.max_rounds = 8;
     b->ts = desc->ts;
     b->grid = desc->grid;
     b->next_room_id = 1;
@@ -171,11 +242,16 @@ KlyTileBuild *kly_tile_build_create(const KlyTileBuildDesc *desc) {
     return b;
 }
 
+static void attempt_free(Attempt *a) {
+    kly_free(a->out);
+    kly_free(a->write);
+    kly_wfc_result_free(&a->result);
+    memset(a, 0, sizeof *a);
+}
+
 static void job_free(SolveJob *j) {
-    kly_free(j->cells);
-    kly_free(j->write);
-    kly_free(j->intents);
-    kly_wfc_result_free(&j->result);
+    kly_map_free(&j->cells);
+    attempt_free(&j->main);
     kly_free(j);
 }
 
@@ -191,7 +267,11 @@ void kly_tile_build_destroy(KlyTileBuild *b) {
     kly_vec_free(&b->doors);
     kly_tile_dirty_free(&b->dirty);
     kly_vec_free(&b->rerolls);
+    kly_vec_free(&b->cleared);
+    kly_map_free(&b->touched);
+    kly_map_free(&b->solved);
     kly_vec_free(&b->failures);
+    kly_vec_free(&b->conflicts);
     kly_free(b);
 }
 
@@ -235,9 +315,20 @@ KlyTileIntent kly_tile_build_intent(const KlyTileBuild *b, int32_t x, int32_t y,
     return out;
 }
 
-static void finish_pending(KlyTileBuild *b, KlyTileChanges *ch) {
-    if (b->jobs.len) kly_tile_build_apply(b, ch);
+static inline bool has_intent(const KlyTileBuild *b, int32_t x, int32_t y, int32_t z) {
+    return (kly_tile_build_intent(b, x, y, z).flags & KLY_INTENT_PRESENT) != 0;
 }
+
+static void finish_pending(KlyTileBuild *b, KlyTileChanges *ch) {
+    if (b->submitted) kly_tile_build_apply(b, ch);
+}
+
+void kly_tile_build_set_mode(KlyTileBuild *b, KlyTileBuildMode mode) {
+    finish_pending(b, NULL);
+    b->mode = mode;
+}
+
+KlyTileBuildMode kly_tile_build_mode(const KlyTileBuild *b) { return b->mode; }
 
 static void set_source_intent(KlyTileBuild *b, uint32_t src, int32_t x, int32_t y, int32_t z, const KlyTileIntent *in,
                               KlyTileChanges *ch) {
@@ -646,25 +737,76 @@ bool kly_tile_line(KlyTileBuild *b, const int32_t (*pts)[2], uint32_t count, int
     return ok;
 }
 
-/* ---- Pin / Reroll ---- */
+/* ---- manual tools ---- */
 
 static void record_tile(KlyTileChanges *ch, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell before,
                         KlyTileCell after) {
     if (ch && !kly_tile_cell_eq(before, after)) kly_vec_push(&ch->tiles, (KlyTileChange){ kly_iv3(x, y, z), layer, before, after });
 }
 
-bool kly_tile_pin(KlyTileBuild *b, int32_t x, int32_t y, int32_t z, uint32_t layer, const KlyTileCell *choice,
-                  KlyTileChanges *ch) {
+/* A tile changed by hand: its dependents are checked by the next solve,
+ * unless the build is in manual mode. */
+static void queue_tile_change(KlyTileBuild *b, int32_t x, int32_t y, int32_t z, uint32_t layer) {
+    if (b->mode == KLY_TILE_MODE_AUTO) kly_tile_dirty_add_flags(&b->dirty, x, y, z, KLY_DIRTY_TILE(layer));
+}
+
+static bool valid_variant(const KlyTileBuild *b, uint32_t layer, KlyTileCell v) {
+    return layer < KLY_TILE_LAYER_COUNT && v.tile < b->ts->tiles.len && b->ts->tiles.data[v.tile].layer == layer &&
+           tiles_variant_of(b->ts, v) >= 0;
+}
+
+bool kly_tile_place(KlyTileBuild *b, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell variant,
+                    KlyTileChanges *ch) {
+    finish_pending(b, ch);
+    KlyTileCell v = kly_tile_cell_variant(variant);
+    if (!valid_variant(b, layer, v)) return false;
+    KlyTileCell nw = kly_tile_cell_with_state(v, KLY_TILE_STATE_MANUAL);
+    KlyTileCell cur = kly_tile_grid_get(b->grid, x, y, z, layer);
+    if (kly_tile_cell_eq(cur, nw)) return true;
+    kly_tile_grid_set(b->grid, x, y, z, layer, nw);
+    record_tile(ch, x, y, z, layer, cur, nw);
+    /* a state-only change (overriding a tile with itself) cannot break a neighbour */
+    if (!kly_tile_cell_eq(kly_tile_cell_variant(cur), v)) queue_tile_change(b, x, y, z, layer);
+    return true;
+}
+
+bool kly_tile_place_named(KlyTileBuild *b, int32_t x, int32_t y, int32_t z, uint32_t layer, const char *tile,
+                          uint32_t rotation, bool mirror, KlyTileChanges *ch) {
+    int32_t t = tile ? kly_tileset_find_tile(b->ts, tile) : -1;
+    if (t < 0 || rotation > 3) return false;
+    return kly_tile_place(b, x, y, z, layer, kly_tile_cell((uint16_t)t, kly_xform(rotation, mirror)), ch);
+}
+
+bool kly_tile_remove(KlyTileBuild *b, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileChanges *ch) {
     finish_pending(b, ch);
     if (layer >= KLY_TILE_LAYER_COUNT) return false;
     KlyTileCell cur = kly_tile_grid_get(b->grid, x, y, z, layer);
-    KlyTileCell nw = choice ? *choice : cur;
-    if (nw.tile == KLY_TILE_NONE) return false;
-    nw.xform = (uint8_t)((nw.xform & KLY_XFORM_MASK) | KLY_TILE_PINNED);
-    if (kly_tileset_find_variant(b->ts, nw) < 0 || b->ts->tiles.data[nw.tile].layer != layer) return false;
+    if (cur.tile == KLY_TILE_NONE) return false;
+    kly_tile_grid_set(b->grid, x, y, z, layer, KLY_TILE_CELL_NONE);
+    record_tile(ch, x, y, z, layer, cur, KLY_TILE_CELL_NONE);
+    queue_tile_change(b, x, y, z, layer);
+    return true;
+}
+
+bool kly_tile_eyedrop(const KlyTileBuild *b, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell *variant,
+                      KlyTileState *state) {
+    KlyTileCell c = layer < KLY_TILE_LAYER_COUNT ? kly_tile_grid_get(b->grid, x, y, z, layer) : KLY_TILE_CELL_NONE;
+    if (variant) *variant = kly_tile_cell_variant(c);
+    if (state) *state = c.tile == KLY_TILE_NONE ? KLY_TILE_STATE_AUTO : kly_tile_cell_state(c);
+    return c.tile != KLY_TILE_NONE;
+}
+
+bool kly_tile_pin(KlyTileBuild *b, int32_t x, int32_t y, int32_t z, uint32_t layer, const KlyTileCell *choice,
+                  KlyTileChanges *ch) {
+    if (choice) return kly_tile_place(b, x, y, z, layer, *choice, ch);
+    finish_pending(b, ch);
+    if (layer >= KLY_TILE_LAYER_COUNT) return false;
+    KlyTileCell cur = kly_tile_grid_get(b->grid, x, y, z, layer);
+    if (cur.tile == KLY_TILE_NONE || !valid_variant(b, layer, kly_tile_cell_variant(cur))) return false;
+    if (kly_tile_cell_locked(cur)) return true; /* already locked (pinned or manual) */
+    KlyTileCell nw = kly_tile_cell_with_state(cur, KLY_TILE_STATE_PINNED);
     kly_tile_grid_set(b->grid, x, y, z, layer, nw);
     record_tile(ch, x, y, z, layer, cur, nw);
-    dirty_add_flags(&b->dirty, x, y, z, DIRTY_TOUCH);
     return true;
 }
 
@@ -672,12 +814,23 @@ bool kly_tile_unpin(KlyTileBuild *b, int32_t x, int32_t y, int32_t z, uint32_t l
     finish_pending(b, ch);
     if (layer >= KLY_TILE_LAYER_COUNT) return false;
     KlyTileCell cur = kly_tile_grid_get(b->grid, x, y, z, layer);
-    if (cur.tile == KLY_TILE_NONE || !(cur.xform & KLY_TILE_PINNED)) return false;
-    KlyTileCell nw = kly_tile_cell(cur.tile, cur.xform & KLY_XFORM_MASK);
+    if (!kly_tile_cell_locked(cur)) return false;
+    KlyTileCell nw = kly_tile_cell_variant(cur);
     kly_tile_grid_set(b->grid, x, y, z, layer, nw);
     record_tile(ch, x, y, z, layer, cur, nw);
-    dirty_add_flags(&b->dirty, x, y, z, DIRTY_TOUCH);
+    /* an override handed back may break the rules: let the solver look at it */
+    if (b->mode == KLY_TILE_MODE_AUTO) kly_tile_dirty_add_flags(&b->dirty, x, y, z, KLY_DIRTY_CHECK(layer));
     return true;
+}
+
+static void recheck_visit(void *user, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell c) {
+    (void)c;
+    kly_tile_dirty_add_flags(&((KlyTileBuild *)user)->dirty, x, y, z, KLY_DIRTY_CHECK(layer));
+}
+
+void kly_tile_build_recheck(KlyTileBuild *b, KlyCellBox box) {
+    finish_pending(b, NULL);
+    kly_tile_grid_visit(b->grid, box, recheck_visit, b);
 }
 
 void kly_tile_reroll(KlyTileBuild *b, KlyCellBox box, uint64_t seed, KlyTileChanges *ch) {
@@ -686,90 +839,278 @@ void kly_tile_reroll(KlyTileBuild *b, KlyCellBox box, uint64_t seed, KlyTileChan
     kly_vec_push(&b->rerolls, (Reroll){ box, seed });
 }
 
-/* ---- solving ---- */
+/* ---- propagation ---- */
+
+static void solve_add(KlyMap *m, int32_t x, int32_t y, int32_t z, uint32_t layer, bool required) {
+    uint64_t key = tiles_pack_cell(x, y, z);
+    uint64_t bits = SOLVE_LAYER(layer) | (required ? SOLVE_REQUIRED(layer) : 0u);
+    uint64_t *v = kly_map_get_ptr(m, key);
+    if (v) *v |= bits;
+    else kly_map_set(m, key, bits);
+}
+
+static void touch(KlyTileBuild *b, int32_t x, int32_t y, int32_t z, uint32_t layer) {
+    uint64_t key = tiles_pack_cell(x, y, z);
+    uint64_t *v = kly_map_get_ptr(&b->touched, key);
+    if (v) *v |= 1u << layer;
+    else kly_map_set(&b->touched, key, 1u << layer);
+}
+
+/* Queues an AUTO entry for repair when its current tile breaks a rule.
+ * Locked entries are never re-solved (the final pass reports them). */
+static void consider(KlyTileBuild *b, KlyMap *solve, int32_t x, int32_t y, int32_t z, uint32_t layer) {
+    b->checked++;
+    touch(b, x, y, z, layer);
+    KlyTileCell c = kly_tile_grid_get(b->grid, x, y, z, layer);
+    if (c.tile == KLY_TILE_NONE || kly_tile_cell_locked(c)) return;
+    if (kly_tile_grid_check_cell(b->grid, b->ts, x, y, z, layer, KLY_RULES_ALL, b->d.ground_y, NULL)) return;
+    solve_add(solve, x, y, z, layer, false);
+}
+
+/* The tile at (x, y, z, layer) changed: check it (an AUTO tile restored by
+ * undo may no longer fit) and what depends on it. */
+static void check_dependents(KlyTileBuild *b, KlyMap *solve, int32_t x, int32_t y, int32_t z, uint32_t layer) {
+    consider(b, solve, x, y, z, layer);
+    for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f)
+        consider(b, solve, x + kly_face_dx(f), y + kly_face_dy(f), z + kly_face_dz(f), layer);
+    KlyTileCell host = kly_tile_grid_get(b->grid, x, y, z, layer);
+    int32_t hv = host.tile == KLY_TILE_NONE ? -1 : tiles_variant_of(b->ts, host);
+    for (uint32_t up = layer + 1; up < KLY_TILE_LAYER_COUNT; ++up) {
+        const LayerTables *U = tiles_layer(b->ts, up);
+        if (!U->hosted[layer]) continue;
+        KlyTileCell c = kly_tile_grid_get(b->grid, x, y, z, up);
+        if (c.tile != KLY_TILE_NONE) {
+            consider(b, solve, x, y, z, up);
+            continue;
+        }
+        /* An empty higher layer was solved against the old host. Re-evaluate
+         * it when the new host can hold something there (a wall_door can
+         * take a door, a window can't), the cell is part of the build, and
+         * the round that changed the host didn't just solve it too. */
+        const TMask *allowed = hv < 0 ? &U->hosted_none[layer] : &U->hosted[layer][hv];
+        if (!tmask_any(allowed) || (kly_map_get_or(&b->solved, tiles_pack_cell(x, y, z), 0) & (1u << up))) continue;
+        b->checked++;
+        touch(b, x, y, z, up);
+        if (has_intent(b, x, y, z)) solve_add(solve, x, y, z, up, false);
+    }
+}
+
+typedef struct RerollVisit {
+    KlyTileBuild *b;
+    KlyMap *solve;
+} RerollVisit;
+
+/* Turns the queued changes into the first solve set. */
+static void gather(KlyTileBuild *b, KlyMap *solve) {
+    const KlyMap *d = &b->dirty.cells;
+    TileEventList cleared = { 0 };
+    /* 1. Intent changes: re-solve, or clear the AUTO tiles of cells that lost it. */
+    for (uint32_t i = 0; i < d->count; ++i) {
+        if (!(d->values[i] & KLY_DIRTY_INTENT)) continue;
+        KlyIVec3 c = tiles_unpack_cell(d->keys[i]);
+        bool present = has_intent(b, c.x, c.y, c.z);
+        for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
+            KlyTileCell t = kly_tile_grid_get(b->grid, c.x, c.y, c.z, l);
+            touch(b, c.x, c.y, c.z, l);
+            if (kly_tile_cell_locked(t)) continue;
+            if (present) {
+                solve_add(solve, c.x, c.y, c.z, l, true);
+            } else if (t.tile != KLY_TILE_NONE) {
+                kly_tile_grid_set(b->grid, c.x, c.y, c.z, l, KLY_TILE_CELL_NONE);
+                kly_vec_push(&b->cleared, ((KlyTileChange){ c, l, t, KLY_TILE_CELL_NONE }));
+                kly_vec_push(&cleared, ((TileEvent){ c, l }));
+            }
+        }
+    }
+    /* 2. Rerolls: every AUTO entry of a cell with intent. */
+    kly_vec_foreach(Reroll, r, &b->rerolls) {
+        for (int32_t y = r->box.min[1]; y < r->box.max[1]; ++y)
+            for (int32_t z = r->box.min[2]; z < r->box.max[2]; ++z)
+                for (int32_t x = r->box.min[0]; x < r->box.max[0]; ++x) {
+                    if (!has_intent(b, x, y, z)) continue;
+                    for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l)
+                        if (!kly_tile_cell_locked(kly_tile_grid_get(b->grid, x, y, z, l))) solve_add(solve, x, y, z, l, true);
+                }
+    }
+    /* 3. Tile changes (after the clears above, so dependents see the new grid). */
+    for (uint32_t i = 0; i < d->count; ++i) {
+        KlyIVec3 c = tiles_unpack_cell(d->keys[i]);
+        for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
+            if (d->values[i] & KLY_DIRTY_TILE(l)) check_dependents(b, solve, c.x, c.y, c.z, l);
+            if (d->values[i] & KLY_DIRTY_CHECK(l)) consider(b, solve, c.x, c.y, c.z, l);
+        }
+    }
+    kly_vec_foreach(TileEvent, e, &cleared) check_dependents(b, solve, e->cell.x, e->cell.y, e->cell.z, e->layer);
+    kly_vec_free(&cleared);
+}
+
+/* ---- solve jobs ---- */
+
+typedef struct OutsideCtx {
+    const KlyTileGrid *grid;
+    bool free_manual;
+} OutsideCtx;
+
+static inline KlyTileCell fixed_cell(const KlyTileGrid *g, int32_t x, int32_t y, int32_t z, uint32_t layer,
+                                     bool free_manual) {
+    KlyTileCell c = kly_tile_grid_get(g, x, y, z, layer);
+    if (free_manual && c.tile != KLY_TILE_NONE && kly_tile_cell_state(c) == KLY_TILE_STATE_MANUAL) return KLY_TILE_CELL_NONE;
+    return c;
+}
 
 static KlyTileCell job_outside(void *user, int32_t x, int32_t y, int32_t z, uint32_t layer) {
-    const SolveJob *j = user;
-    return kly_tile_grid_get(j->grid, x, y, z, layer);
+    const OutsideCtx *o = user;
+    return fixed_cell(o->grid, x, y, z, layer, o->free_manual);
 }
 
-static void job_run(void *arg) {
-    SolveJob *j = arg;
-    uint64_t vol = kly_cell_box_volume(j->box);
-    KlyWfcProblem p = { 0 };
-    p.ts = j->ts;
-    p.box = j->box;
-    for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) p.cells[l] = j->cells + (uint64_t)l * vol;
-    p.intents = j->intents;
-    p.outside = job_outside;
-    p.outside_user = j;
-    p.ground_y = j->ground_y;
-    p.seed = j->seed;
-    KlyWfc *w = kly_wfc_create();
-    kly_wfc_solve(w, &p, &j->result);
-    kly_wfc_destroy(w);
-}
-
-static SolveJob *job_snapshot(KlyTileBuild *b, KlyCellBox box, uint64_t seed) {
-    SolveJob *j = KLY_NEW(SolveJob);
-    j->box = box;
-    j->seed = seed;
-    j->ts = b->ts;
-    j->grid = b->grid;
-    j->ground_y = b->d.ground_y;
+/* Solves the job's current solve set with everything else fixed. With
+ * free_manual, manual tiles are treated as absent (to tell whether they
+ * caused a contradiction). */
+static void attempt_run(const SolveJob *j, KlyWfc *w, bool free_manual, Attempt *a) {
+    const KlyTileBuild *b = j->b;
+    KlyCellBox box = { { 0, 0, 0 }, { 0, 0, 0 } };
+    for (uint32_t i = 0; i < j->cells.count; ++i) {
+        KlyIVec3 c = tiles_unpack_cell(j->cells.keys[i]);
+        KlyCellBox cb = kly_cell_box(c.x, c.y, c.z, c.x + 1, c.y + 1, c.z + 1);
+        box = i ? kly_cell_box_union(box, cb) : cb;
+    }
     uint64_t vol = kly_cell_box_volume(box);
-    j->cells = KLY_NEW_ARRAY(KlyTileCell, vol * KLY_TILE_LAYER_COUNT);
-    j->write = (uint8_t *)kly_calloc(vol, KLY_TILE_LAYER_COUNT);
-    j->intents = KLY_NEW_ARRAY(KlyTileIntent, vol);
+    a->box = box;
+    a->out = KLY_NEW_ARRAY(KlyTileCell, vol * KLY_TILE_LAYER_COUNT);
+    a->write = (uint8_t *)kly_calloc(vol, KLY_TILE_LAYER_COUNT);
+    a->solve_cells = 0;
+    KlyTileIntent *intents = KLY_NEW_ARRAY(KlyTileIntent, vol);
     for (int32_t y = box.min[1]; y < box.max[1]; ++y)
         for (int32_t z = box.min[2]; z < box.max[2]; ++z)
             for (int32_t x = box.min[0]; x < box.max[0]; ++x) {
                 uint32_t i = kly_wfc_cell_index(box, x, y, z);
-                KlyTileIntent in = kly_tile_build_intent(b, x, y, z);
-                j->intents[i] = in;
-                bool present = (in.flags & KLY_INTENT_PRESENT) != 0;
-                bool clear = !present && (dirty_flags(&b->dirty, x, y, z) & DIRTY_CLEAR);
+                uint64_t bits = kly_map_get_or(&j->cells, tiles_pack_cell(x, y, z), 0);
+                intents[i] = kly_tile_build_intent(b, x, y, z);
                 for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
-                    KlyTileCell c = kly_tile_grid_get(b->grid, x, y, z, l);
                     uint64_t k = (uint64_t)l * vol + i;
-                    if (c.xform & KLY_TILE_PINNED) {
-                        j->cells[k] = c;
-                    } else if (present) {
-                        j->cells[k] = kly_tile_cell(KLY_TILE_SOLVE, 0);
-                        j->write[k] = 1;
-                        j->solve_cells++;
-                    } else if (clear) {
-                        j->cells[k] = KLY_TILE_CELL_NONE;
-                        j->write[k] = c.tile != KLY_TILE_NONE;
+                    if (bits & SOLVE_LAYER(l)) {
+                        a->out[k] = kly_tile_cell(KLY_TILE_SOLVE, 0);
+                        a->write[k] = 1;
+                        a->solve_cells++;
                     } else {
-                        j->cells[k] = c;
+                        a->out[k] = fixed_cell(b->grid, x, y, z, l, free_manual);
                     }
                 }
             }
-    return j;
+    OutsideCtx oc = { b->grid, free_manual };
+    KlyWfcProblem p = { 0 };
+    p.ts = b->ts;
+    p.box = box;
+    for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) p.cells[l] = a->out + (uint64_t)l * vol;
+    p.intents = intents;
+    p.outside = job_outside;
+    p.outside_user = &oc;
+    p.ground_y = b->d.ground_y;
+    p.seed = j->seed;
+    kly_wfc_solve(w, &p, &a->result);
+    kly_free(intents);
 }
 
-uint32_t kly_tile_build_solve_async(KlyTileBuild *b) {
-    finish_pending(b, NULL);
-    KlyCellBoxList regions = { 0 };
-    kly_tile_dirty_regions(&b->dirty, b->d.margin, &regions);
-    for (uint32_t i = 0; i < b->rerolls.len; ++i) kly_vec_push(&regions, b->rerolls.data[i].box);
-    merge_boxes(&regions);
-    for (uint32_t i = 0; i < regions.len; ++i) {
-        KlyCellBox box = regions.data[i];
-        uint64_t seed = kly_wfc_region_seed(b->d.seed, box);
-        for (uint32_t r = 0; r < b->rerolls.len; ++r)
-            if (kly_cell_box_overlaps(box, b->rerolls.data[r].box)) seed = kly_hash_combine(seed, b->rerolls.data[r].seed);
-        kly_vec_push(&b->jobs, job_snapshot(b, box, seed));
+/* Contradiction: release the AUTO tiles around the failed cells (one ring)
+ * so the next attempt may change them too. Empty cells join only when they
+ * have intent (the solver must not fill empty space). */
+static bool job_grow(SolveJob *j, const KlyWfcFailureList *fails) {
+    const KlyTileBuild *b = j->b;
+    bool grew = false;
+    kly_vec_foreach(const KlyWfcFailure, f, fails) {
+        for (int32_t dy = -1; dy <= 1; ++dy)
+            for (int32_t dz = -1; dz <= 1; ++dz)
+                for (int32_t dx = -1; dx <= 1; ++dx) {
+                    int32_t x = f->cell.x + dx, y = f->cell.y + dy, z = f->cell.z + dz;
+                    uint64_t key = tiles_pack_cell(x, y, z);
+                    uint64_t bits = kly_map_get_or(&j->cells, key, 0);
+                    if (bits & SOLVE_LAYER(f->layer)) continue;
+                    KlyTileCell c = kly_tile_grid_get(b->grid, x, y, z, f->layer);
+                    if (kly_tile_cell_locked(c)) continue;
+                    if (c.tile == KLY_TILE_NONE && !has_intent(b, x, y, z)) continue;
+                    kly_map_set(&j->cells, key, bits | SOLVE_LAYER(f->layer));
+                    grew = true;
+                }
     }
-    kly_vec_free(&regions);
-    kly_tile_dirty_clear(&b->dirty);
-    kly_vec_clear(&b->rerolls);
-    /* Submit after every snapshot is taken: results depend only on them. */
+    return grew;
+}
+
+static void job_run(void *arg) {
+    SolveJob *j = arg;
+    KlyWfc *w = kly_wfc_create();
+    for (;;) {
+        attempt_free(&j->main);
+        attempt_run(j, w, false, &j->main);
+        j->attempts++;
+        if (j->main.result.ok || j->attempts > j->b->d.max_spread) break;
+        if (!job_grow(j, &j->main.result.failures)) break;
+    }
+    if (!j->main.result.ok) {
+        Attempt cf = { 0 };
+        attempt_run(j, w, true, &cf);
+        j->override_caused = cf.result.ok;
+        attempt_free(&cf);
+        j->rejected = !j->required;
+    }
+    kly_wfc_destroy(w);
+}
+
+/* Splits a solve set into clusters (touching cells share one, clusters are
+ * at least one fixed cell apart) and creates their jobs in cluster order. */
+static void make_jobs(KlyTileBuild *b, const KlyMap *solve, bool rerolls) {
+    if (!solve->count) return;
+    KlyCellBoxList boxes = { 0 };
+    KlyMap block_of = { 0 };
+    block_boxes(solve, &boxes, &block_of);
+    uint32_t *group = KLY_NEW_ARRAY(uint32_t, boxes.len);
+    merge_boxes(&boxes, group);
+    uint32_t first = b->jobs.len;
+    for (uint32_t i = 0; i < boxes.len; ++i) {
+        SolveJob *j = KLY_NEW(SolveJob);
+        j->b = b;
+        j->seed_box = boxes.data[i];
+        j->seed = kly_wfc_region_seed(b->d.seed, boxes.data[i]);
+        for (uint32_t r = 0; rerolls && r < b->rerolls.len; ++r)
+            if (kly_cell_box_overlaps(boxes.data[i], b->rerolls.data[r].box))
+                j->seed = kly_hash_combine(j->seed, b->rerolls.data[r].seed);
+        kly_vec_push(&b->jobs, j);
+    }
+    for (uint32_t i = 0; i < solve->count; ++i) {
+        KlyIVec3 c = tiles_unpack_cell(solve->keys[i]);
+        uint64_t pre = kly_map_get_or(&block_of, tiles_pack_cell(c.x >> 2, c.y >> 2, c.z >> 2), 0);
+        SolveJob *j = b->jobs.data[first + group[pre]];
+        kly_map_set(&j->cells, solve->keys[i], solve->values[i]);
+        if (solve->values[i] & SOLVE_REQUIRED_ANY) j->required = true;
+    }
+    kly_free(group);
+    kly_map_free(&block_of);
+    kly_vec_free(&boxes);
+}
+
+/* Runs the queued jobs: on the job system when there is one (results only
+ * depend on the grid, which nothing changes until they are applied). */
+static void run_jobs(KlyTileBuild *b, bool wait) {
     for (uint32_t i = 0; i < b->jobs.len; ++i) {
         if (b->d.jobs) kly_job_submit(b->d.jobs, job_run, b->jobs.data[i], KLY_JOB_NORMAL, &b->counter);
         else job_run(b->jobs.data[i]);
     }
+    if (wait && b->d.jobs && b->jobs.len) kly_job_wait(b->d.jobs, &b->counter);
+}
+
+uint32_t kly_tile_build_solve_async(KlyTileBuild *b) {
+    finish_pending(b, NULL);
+    if (b->mode == KLY_TILE_MODE_MANUAL) return 0;
+    KlyMap solve = { 0 };
+    b->checked = 0;
+    kly_map_clear(&b->touched);
+    gather(b, &solve);
+    kly_tile_dirty_clear(&b->dirty);
+    make_jobs(b, &solve, true);
+    kly_vec_clear(&b->rerolls);
+    kly_map_free(&solve);
+    b->submitted = true;
+    /* Submit after every cluster is set up: results depend only on the grid. */
+    run_jobs(b, false);
     return b->jobs.len;
 }
 
@@ -777,41 +1118,100 @@ bool kly_tile_build_busy(const KlyTileBuild *b) {
     return atomic_load(&((KlyTileBuild *)b)->counter.pending) > 0;
 }
 
+static void push_conflict(KlyTileBuild *b, KlyIVec3 cell, uint32_t layer, uint32_t kind, uint32_t cause,
+                          uint32_t rule, KlyIVec3 other, uint32_t other_layer) {
+    KlyTileConflict c = { cell, layer, (uint8_t)kind, (uint8_t)cause, (uint8_t)rule, other, other_layer };
+    kly_vec_push(&b->conflicts, c);
+}
+
+/* Writes a finished job back; changed entries become events. */
+static void apply_job(KlyTileBuild *b, SolveJob *j, KlyTileChanges *ch, TileEventList *events) {
+    const Attempt *a = &j->main;
+    if (!b->stats.regions) b->stats.seed = j->seed;
+    b->stats.regions++;
+    b->stats.cells += a->solve_cells;
+    b->stats.decisions += a->result.decisions;
+    b->stats.backtracks += a->result.backtracks;
+    b->stats.restarts += a->result.restarts;
+    b->stats.spread += j->attempts ? j->attempts - 1 : 0;
+    if (j->rejected) return; /* kept as it was; the final pass reports what is still broken */
+    uint64_t vol = kly_cell_box_volume(a->box);
+    for (int32_t y = a->box.min[1]; y < a->box.max[1]; ++y)
+        for (int32_t z = a->box.min[2]; z < a->box.max[2]; ++z)
+            for (int32_t x = a->box.min[0]; x < a->box.max[0]; ++x) {
+                uint32_t i = kly_wfc_cell_index(a->box, x, y, z);
+                for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
+                    uint64_t k = (uint64_t)l * vol + i;
+                    if (!a->write[k]) continue;
+                    touch(b, x, y, z, l);
+                    uint64_t key = tiles_pack_cell(x, y, z);
+                    kly_map_set(&b->solved, key, kly_map_get_or(&b->solved, key, 0) | (1u << l));
+                    KlyTileCell before = kly_tile_grid_get(b->grid, x, y, z, l);
+                    if (!kly_tile_grid_set(b->grid, x, y, z, l, a->out[k])) continue;
+                    record_tile(ch, x, y, z, l, before, kly_tile_grid_get(b->grid, x, y, z, l));
+                    kly_vec_push(events, ((TileEvent){ kly_iv3(x, y, z), l }));
+                }
+            }
+    uint32_t cause = j->override_caused ? KLY_CAUSE_OVERRIDE : KLY_CAUSE_SOLVER;
+    kly_vec_foreach(KlyWfcFailure, f, &a->result.failures) {
+        kly_vec_push(&b->failures, *f);
+        push_conflict(b, f->cell, f->layer, KLY_CONFLICT_FAILED, cause, 0, f->cell, f->layer);
+    }
+}
+
 bool kly_tile_build_apply(KlyTileBuild *b, KlyTileChanges *ch) {
     if (b->d.jobs && b->jobs.len) kly_job_wait(b->d.jobs, &b->counter);
     kly_vec_clear(&b->failures);
+    kly_vec_clear(&b->conflicts);
     memset(&b->stats, 0, sizeof b->stats);
-    for (uint32_t ji = 0; ji < b->jobs.len; ++ji) {
-        SolveJob *j = b->jobs.data[ji];
-        uint64_t vol = kly_cell_box_volume(j->box);
-        if (ji == 0) b->stats.seed = j->seed;
-        b->stats.regions++;
-        b->stats.cells += j->solve_cells;
-        b->stats.decisions += j->result.decisions;
-        b->stats.backtracks += j->result.backtracks;
-        b->stats.restarts += j->result.restarts;
-        for (int32_t y = j->box.min[1]; y < j->box.max[1]; ++y)
-            for (int32_t z = j->box.min[2]; z < j->box.max[2]; ++z)
-                for (int32_t x = j->box.min[0]; x < j->box.max[0]; ++x) {
-                    uint32_t i = kly_wfc_cell_index(j->box, x, y, z);
-                    for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
-                        uint64_t k = (uint64_t)l * vol + i;
-                        if (!j->write[k]) continue;
-                        KlyTileCell before = kly_tile_grid_get(b->grid, x, y, z, l);
-                        if (kly_tile_grid_set(b->grid, x, y, z, l, j->cells[k]))
-                            record_tile(ch, x, y, z, l, before, kly_tile_grid_get(b->grid, x, y, z, l));
-                    }
-                }
-        kly_vec_foreach(KlyWfcFailure, f, &j->result.failures) kly_vec_push(&b->failures, *f);
-        job_free(j);
+    if (!b->submitted) return true;
+    b->submitted = false;
+    if (ch) kly_vec_foreach(KlyTileChange, c, &b->cleared) kly_vec_push(&ch->tiles, *c);
+    kly_vec_clear(&b->cleared);
+    /* Rounds: apply the clusters in order, then check what the new tiles
+     * broke and solve that, until nothing more is incompatible. */
+    for (uint32_t round = 1;; ++round) {
+        TileEventList events = { 0 };
+        kly_map_clear(&b->solved);
+        if (b->jobs.len) b->stats.rounds++;
+        for (uint32_t ji = 0; ji < b->jobs.len; ++ji) {
+            apply_job(b, b->jobs.data[ji], ch, &events);
+            job_free(b->jobs.data[ji]);
+        }
+        kly_vec_clear(&b->jobs);
+        KlyMap solve = { 0 };
+        kly_vec_foreach(TileEvent, e, &events) check_dependents(b, &solve, e->cell.x, e->cell.y, e->cell.z, e->layer);
+        kly_vec_free(&events);
+        if (solve.count && round < b->d.max_rounds) {
+            make_jobs(b, &solve, false);
+            run_jobs(b, true);
+        }
+        kly_map_free(&solve);
+        if (!b->jobs.len) break;
     }
+    /* Final pass: whatever this solve looked at and is still broken. */
+    for (uint32_t i = 0; i < b->touched.count; ++i) {
+        KlyIVec3 c = tiles_unpack_cell(b->touched.keys[i]);
+        for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
+            if (!(b->touched.values[i] & (1u << l))) continue;
+            KlyTileViolation v;
+            if (kly_tile_grid_check_cell(b->grid, b->ts, c.x, c.y, c.z, l, KLY_RULES_ALL, b->d.ground_y, &v)) continue;
+            bool locked = kly_tile_cell_locked(kly_tile_grid_get(b->grid, c.x, c.y, c.z, l));
+            push_conflict(b, c, l, locked ? KLY_CONFLICT_LOCKED : KLY_CONFLICT_KEPT, v.cause, v.rule, v.other,
+                          v.other_layer);
+        }
+    }
+    kly_map_clear(&b->touched);
+    kly_map_clear(&b->solved);
+    b->stats.checked = b->checked;
     b->stats.failures = b->failures.len;
-    kly_vec_clear(&b->jobs);
+    b->stats.conflicts = b->conflicts.len;
     return b->failures.len == 0;
 }
 
 bool kly_tile_build_solve(KlyTileBuild *b, KlyTileChanges *ch) {
     finish_pending(b, ch);
+    if (b->mode == KLY_TILE_MODE_MANUAL) return true;
     kly_tile_build_solve_async(b);
     return kly_tile_build_apply(b, ch);
 }
@@ -821,6 +1221,11 @@ const KlyWfcFailure *kly_tile_build_failures(const KlyTileBuild *b, uint32_t *co
     return b->failures.data;
 }
 
+const KlyTileConflict *kly_tile_build_conflicts(const KlyTileBuild *b, uint32_t *count) {
+    if (count) *count = b->conflicts.len;
+    return b->conflicts.data;
+}
+
 KlyTileSolveStats kly_tile_build_stats(const KlyTileBuild *b) { return b->stats; }
 
 /* ---- undo / redo ---- */
@@ -828,6 +1233,8 @@ KlyTileSolveStats kly_tile_build_stats(const KlyTileBuild *b) { return b->stats;
 static void apply_changes(KlyTileBuild *b, const KlyTileChanges *c, bool undo) {
     finish_pending(b, NULL);
     uint32_t n;
+    /* Intent is restored without queueing a re-solve: the recorded tiles
+     * already are the solve that matches it. */
     n = c->voxels.len;
     for (uint32_t k = 0; k < n; ++k) {
         const KlyVoxelChange *v = &c->voxels.data[undo ? n - 1 - k : k];
@@ -856,10 +1263,13 @@ static void apply_changes(KlyTileBuild *b, const KlyTileChanges *c, bool undo) {
         }
     }
     if (n) rooms_rebuild(b, false);
+    /* Tiles and their states come back exactly; their neighbours are
+     * checked by the next solve like any other tile change. */
     n = c->tiles.len;
     for (uint32_t k = 0; k < n; ++k) {
         const KlyTileChange *v = &c->tiles.data[undo ? n - 1 - k : k];
-        kly_tile_grid_set(b->grid, v->cell.x, v->cell.y, v->cell.z, v->layer, undo ? v->before : v->after);
+        if (kly_tile_grid_set(b->grid, v->cell.x, v->cell.y, v->cell.z, v->layer, undo ? v->before : v->after))
+            queue_tile_change(b, v->cell.x, v->cell.y, v->cell.z, v->layer);
     }
 }
 

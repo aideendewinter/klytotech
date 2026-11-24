@@ -615,7 +615,9 @@ void tiles_format_cell(const KlyTileset *ts, KlyTileCell c, KlyStrBuf *out) {
     kly_sb_append_c(out, ts->tiles.data[c.tile].name);
     uint8_t x = c.xform & KLY_XFORM_MASK;
     if (x) kly_sb_appendf(out, "@%u%s", x & 3u, (x & KLY_XFORM_MIRROR) ? "m" : "");
-    if (c.xform & KLY_TILE_PINNED) kly_sb_append_char(out, '!');
+    KlyTileState st = kly_tile_cell_state(c);
+    if (st == KLY_TILE_STATE_PINNED) kly_sb_append_char(out, '!');
+    else if (st == KLY_TILE_STATE_MANUAL) kly_sb_append_char(out, '+');
 }
 
 bool tiles_parse_cell(const KlyTileset *ts, const char *tok, KlyTileCell *out, uint32_t *repeat) {
@@ -640,6 +642,9 @@ bool tiles_parse_cell(const KlyTileset *ts, const char *tok, KlyTileCell *out, u
     len = strlen(buf);
     if (len && buf[len - 1] == '!') {
         xf |= KLY_TILE_PINNED;
+        buf[--len] = 0;
+    } else if (len && buf[len - 1] == '+') {
+        xf |= KLY_TILE_MANUAL;
         buf[--len] = 0;
     }
     char *at = strchr(buf, '@');

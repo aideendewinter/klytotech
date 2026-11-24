@@ -101,6 +101,11 @@ const char *kly_tile_layer_name(uint32_t layer) {
     return layer < KLY_TILE_LAYER_COUNT ? names[layer] : "?";
 }
 
+const char *kly_tile_state_name(uint32_t state) {
+    static const char *names[3] = { "auto", "manual", "pinned" };
+    return state < 3 ? names[state] : "?";
+}
+
 /* ---- errors ---- */
 
 void tiles_error(KlyTilesetError *err, uint32_t line, const char *fmt, ...) {

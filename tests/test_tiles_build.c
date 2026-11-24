@@ -25,6 +25,8 @@ static const char *tile_name(const KlyTileset *ts, const KlyTileGrid *g, int32_t
     return t < 0 ? "-" : ts->tiles.data[t].name;
 }
 
+static uint32_t diff_cells(const KlyTileGrid *a, const KlyTileGrid *b, KlyCellBox box, KlyCellBox allowed);
+
 static bool is_wall_piece(const char *n) { return strncmp(n, "wall", 4) == 0 || strcmp(n, "pillar") == 0; }
 
 /* ---- Jac's story, steps 5-6 ---- */
@@ -198,7 +200,7 @@ KLY_TEST(build_paint_corner_rules_pick_shells) {
     kly_tileset_free(&ts);
 }
 
-KLY_TEST(build_edits_resolve_only_dirty_plus_margin) {
+KLY_TEST(build_paint_resolves_only_changed_cells) {
     KlyTileset ts;
     load(&ts, shell_kit);
     KlyTileGrid *g = kly_tile_grid_create();
@@ -206,22 +208,27 @@ KLY_TEST(build_edits_resolve_only_dirty_plus_margin) {
     kly_tile_paint(b, kly_cell_box(0, 0, 0, 16, 1, 16), 1, NULL);
     KLY_EXPECT(kly_tile_build_solve(b, NULL));
     KLY_EXPECT(kly_tile_dirty_empty(kly_tile_build_dirty(b)));
+    KlyCellBox all = kly_cell_box(-2, -2, -2, 18, 2, 18);
+    KlyTileGrid *before = kly_tile_grid_create();
+    kly_tile_grid_copy_box(before, g, all);
     KlyTileChanges ch = { 0 };
     kly_tile_paint(b, kly_cell_box(8, 0, 8, 9, 1, 9), 0, &ch);
     KLY_EXPECT_EQ_INT(ch.voxels.len, 1);
-    /* the voxel touches tile cells 7..8 on each axis (y -1..0) */
+    /* the voxel is a corner of tile cells 7..8 on each axis (y -1..0) */
+    KlyCellBox r = kly_cell_box(7, -1, 7, 9, 1, 9);
     KlyCellBoxList regions = { 0 };
-    kly_tile_dirty_regions(kly_tile_build_dirty(b), 2, &regions);
+    kly_tile_dirty_regions(kly_tile_build_dirty(b), 0, &regions);
     KLY_REQUIRE(regions.len == 1);
-    KlyCellBox r = regions.data[0];
-    KLY_EXPECT(r.min[0] == 5 && r.max[0] == 11 && r.min[1] == -3 && r.max[1] == 3);
+    KLY_EXPECT(memcmp(&regions.data[0], &r, sizeof r) == 0);
     KLY_EXPECT(kly_tile_build_solve(b, &ch));
     KLY_EXPECT(ch.tiles.len > 0);
     kly_vec_foreach(KlyTileChange, c, &ch.tiles) KLY_EXPECT(kly_cell_box_contains(r, c->cell.x, c->cell.y, c->cell.z));
     KlyTileSolveStats st = kly_tile_build_stats(b);
     KLY_EXPECT_EQ_INT(st.regions, 1);
-    KLY_EXPECT(st.cells > 0 && st.cells <= kly_cell_box_volume(r) * KLY_TILE_LAYER_COUNT);
-    check_corners(&ts, g, b, kly_cell_box(-2, -2, -2, 18, 2, 18));
+    KLY_EXPECT_EQ_U64(st.cells, 8 * KLY_TILE_LAYER_COUNT); /* no margin: the 8 cells, every layer */
+    KLY_EXPECT_EQ_INT(diff_cells(before, g, all, r), 0);
+    check_corners(&ts, g, b, all);
+    kly_tile_grid_destroy(before);
     kly_vec_free(&regions);
     kly_tile_changes_free(&ch);
     kly_tile_build_destroy(b);
@@ -367,13 +374,13 @@ KLY_TEST(build_pin_and_reroll) {
         KLY_EXPECT(kly_tile_build_solve(b, NULL));
         KLY_EXPECT_EQ_INT(tile_at(g, 3, 1, 0, 0), window);
         KLY_EXPECT_EQ_INT(tile_at(g, 4, 1, 0, 0), wall);
-        KLY_EXPECT(kly_tile_grid_get(g, 3, 1, 0, 0).xform & KLY_TILE_PINNED);
+        KLY_EXPECT_EQ_INT(kly_tile_cell_state(kly_tile_grid_get(g, 3, 1, 0, 0)), KLY_TILE_STATE_MANUAL);
         KLY_EXPECT_EQ_INT(kly_tile_grid_validate(g, &ts, kly_cell_box(-1, -1, -1, 10, 4, 8), NULL), 0);
     }
     KLY_EXPECT(kly_tile_unpin(b, 3, 1, 0, 0, NULL));
     KLY_EXPECT(!kly_tile_unpin(b, 3, 1, 0, 0, NULL));
     KLY_EXPECT(kly_tile_build_solve(b, NULL));
-    KLY_EXPECT(!(kly_tile_grid_get(g, 3, 1, 0, 0).xform & KLY_TILE_PINNED));
+    KLY_EXPECT_EQ_INT(kly_tile_cell_state(kly_tile_grid_get(g, 3, 1, 0, 0)), KLY_TILE_STATE_AUTO);
     kly_tile_changes_free(&ch);
     kly_tile_build_destroy(b);
     kly_tile_grid_destroy(g);
@@ -743,6 +750,549 @@ KLY_TEST(zonegen_output_to_zone_section) {
     kly_tile_grid_destroy(hb);
     kly_wfc_result_free(&res);
     kly_wfc_destroy(w);
+    kly_tile_grid_destroy(g);
+    kly_tileset_free(&ts);
+}
+
+/* ---- manual placement, overrides, stored solves ---- */
+
+/* Pipes: every pattern of open faces has exactly one piece (valve doubles
+ * the straight one), so any single cell can always be re-solved against
+ * fixed neighbours. */
+static void pipes_kit(KlyTileset *ts) {
+    load(ts, "tileset \"pipes\" {\n"
+             "    socket \"p\"\n    socket \"n\"\n    socket \"v\" vertical=#true\n"
+             "    tile \"empty\" weight=6 { faces sides=\"n\" top=\"v\" bottom=\"v\"; }\n"
+             "    tile \"line\" rotations=2 { faces px=\"p\" nx=\"p\" pz=\"n\" nz=\"n\" top=\"v\" bottom=\"v\"; }\n"
+             "    tile \"valve\" weight=0 rotations=2 { faces px=\"p\" nx=\"p\" pz=\"n\" nz=\"n\" top=\"v\" bottom=\"v\"; }\n"
+             "    tile \"bend\" rotations=4 { faces px=\"p\" nx=\"n\" pz=\"p\" nz=\"n\" top=\"v\" bottom=\"v\"; }\n"
+             "    tile \"tee\" rotations=4 { faces px=\"p\" nx=\"p\" pz=\"p\" nz=\"n\" top=\"v\" bottom=\"v\"; }\n"
+             "    tile \"end\" rotations=4 { faces px=\"p\" nx=\"n\" pz=\"n\" nz=\"n\" top=\"v\" bottom=\"v\"; }\n"
+             "    tile \"cross\" { faces sides=\"p\" top=\"v\" bottom=\"v\"; }\n"
+             "}\n");
+}
+
+#define PIPES_N 24
+
+/* A solved PIPES_N x 1 x PIPES_N field of pipes. */
+static KlyTileBuild *pipes_field(const KlyTileset *ts, KlyTileGrid *g, KlyJobSystem *js) {
+    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = ts, .grid = g, .seed = 404, .jobs = js });
+    KlyTileIntent in = { 0, 0, 0, KLY_INTENT_PRESENT };
+    for (int32_t z = 0; z < PIPES_N; ++z)
+        for (int32_t x = 0; x < PIPES_N; ++x) kly_tile_build_set_intent(b, x, 0, z, &in, NULL);
+    KLY_CHECK(kly_tile_build_solve(b, NULL));
+    return b;
+}
+
+static const KlyCellBox pipes_box = { { -1, -1, -1 }, { PIPES_N + 1, 2, PIPES_N + 1 } };
+
+/* Cells (any layer) whose entry differs between two grids. */
+static uint32_t diff_cells(const KlyTileGrid *a, const KlyTileGrid *b, KlyCellBox box, KlyCellBox allowed) {
+    uint32_t outside = 0;
+    for (int32_t y = box.min[1]; y < box.max[1]; ++y)
+        for (int32_t z = box.min[2]; z < box.max[2]; ++z)
+            for (int32_t x = box.min[0]; x < box.max[0]; ++x)
+                for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
+                    if (kly_tile_cell_eq(kly_tile_grid_get(a, x, y, z, l), kly_tile_grid_get(b, x, y, z, l))) continue;
+                    if (!kly_cell_box_contains(allowed, x, y, z)) outside++;
+                }
+    return outside;
+}
+
+static uint16_t tile_id(const KlyTileset *ts, const char *name) {
+    int32_t t = kly_tileset_find_tile(ts, name);
+    KLY_CHECK(t >= 0);
+    return (uint16_t)t;
+}
+
+KLY_TEST(build_manual_mode_never_solves) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 1 });
+    kly_tile_build_set_mode(b, KLY_TILE_MODE_MANUAL);
+    KLY_EXPECT_EQ_INT(kly_tile_build_mode(b), KLY_TILE_MODE_MANUAL);
+    uint64_t calls = kly_wfc_solve_count();
+    KlyTileChanges ch = { 0 };
+    /* a wall run with a door, placed by hand, rules or not */
+    KLY_EXPECT(kly_tile_place_named(b, 0, 0, 0, 0, "wall_corner", 0, false, &ch));
+    KLY_EXPECT(kly_tile_place_named(b, 1, 0, 0, 0, "wall", 0, false, &ch));
+    KLY_EXPECT(kly_tile_place_named(b, 2, 0, 0, 0, "wall_door", 0, false, &ch));
+    KLY_EXPECT(kly_tile_place_named(b, 2, 0, 0, 1, "door", 0, false, &ch));
+    KLY_EXPECT(kly_tile_place_named(b, 3, 0, 0, 0, "floor", 0, false, &ch)); /* breaks the wall's W socket */
+    KLY_EXPECT(!kly_tile_place_named(b, 4, 0, 0, 0, "door", 0, false, &ch)); /* wrong layer */
+    KLY_EXPECT(!kly_tile_place_named(b, 4, 0, 0, 0, "wall", 2, false, &ch)); /* not a variant: 2 rotations */
+    KLY_EXPECT(!kly_tile_place_named(b, 4, 0, 0, 0, "nope", 0, false, &ch));
+    KLY_EXPECT_EQ_INT(ch.tiles.len, 5);
+    KLY_EXPECT_EQ_U64(kly_tile_grid_count(g), 5);
+    /* eyedropper */
+    KlyTileCell v;
+    KlyTileState st;
+    KLY_EXPECT(kly_tile_eyedrop(b, 2, 0, 0, 1, &v, &st));
+    KLY_EXPECT(v.tile == tile_id(&ts, "door") && v.xform == 0 && st == KLY_TILE_STATE_MANUAL);
+    KLY_EXPECT(!kly_tile_eyedrop(b, 9, 0, 0, 0, &v, &st));
+    /* intent edits queue, but manual mode never solves */
+    kly_tile_room_add(b, kly_cell_box(10, 0, 0, 15, 2, 5), NULL);
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    KLY_EXPECT_EQ_U64(kly_tile_build_solve_async(b), 0);
+    KLY_EXPECT(kly_tile_remove(b, 3, 0, 0, 0, &ch));
+    KLY_EXPECT(!kly_tile_remove(b, 3, 0, 0, 0, &ch));
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    KLY_EXPECT_EQ_U64(kly_wfc_solve_count(), calls);
+    KLY_EXPECT_EQ_U64(kly_tile_grid_count(g), 4);
+    /* the hand-placed run stays exactly as placed when auto mode solves the room */
+    uint64_t run = kly_tile_grid_hash(g, kly_cell_box(-1, -1, -1, 5, 2, 2));
+    kly_tile_build_set_mode(b, KLY_TILE_MODE_AUTO);
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    KLY_EXPECT(kly_wfc_solve_count() > calls);
+    KLY_EXPECT_STR(tile_name(&ts, g, 10, 0, 0, 0), "wall_corner");
+    KLY_EXPECT_EQ_U64(kly_tile_grid_hash(g, kly_cell_box(-1, -1, -1, 5, 2, 2)), run);
+    kly_tile_changes_free(&ch);
+    kly_tile_build_destroy(b);
+    kly_tile_grid_destroy(g);
+    kly_tileset_free(&ts);
+}
+
+KLY_TEST(build_override_resolves_only_incompatible_neighbours) {
+    KlyTileset ts;
+    pipes_kit(&ts);
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = pipes_field(&ts, g, NULL);
+    KLY_EXPECT_EQ_INT(kly_tile_grid_validate(g, &ts, pipes_box, NULL), 0);
+    KlyTileGrid *before = kly_tile_grid_create();
+    kly_tile_grid_copy_box(before, g, pipes_box);
+    /* a cross in the middle: every neighbour that doesn't open towards it breaks */
+    const int32_t cx = 12, cz = 12;
+    uint32_t broken = 0;
+    uint16_t cross = tile_id(&ts, "cross");
+    static const int32_t d4[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+    kly_tile_grid_set(before, cx, 0, cz, 0, kly_tile_cell(cross, 0));
+    for (int k = 0; k < 4; ++k)
+        broken += !kly_tile_grid_check_cell(before, &ts, cx + d4[k][0], 0, cz + d4[k][1], 0, KLY_RULES_ALL, 0, NULL);
+    kly_tile_grid_copy_box(before, g, pipes_box);
+    KLY_REQUIRE(broken > 0); /* seed 404 leaves some neighbour closed */
+    KlyTileChanges ch = { 0 };
+    uint64_t calls = kly_wfc_solve_count();
+    KLY_EXPECT(kly_tile_place(b, cx, 0, cz, 0, kly_tile_cell(cross, 0), &ch));
+    KLY_EXPECT_EQ_U64(kly_wfc_solve_count(), calls); /* placing never solves */
+    KLY_EXPECT(kly_tile_build_solve(b, &ch));
+    KlyTileSolveStats st = kly_tile_build_stats(b);
+    KLY_EXPECT_EQ_U64(st.cells, broken);  /* exactly the broken neighbours */
+    KLY_EXPECT(st.regions >= 1 && st.regions <= broken); /* opposite neighbours are separate clusters */
+    KLY_EXPECT_EQ_INT(st.spread, 0);
+    KLY_EXPECT_EQ_INT(st.conflicts, 0);
+    KLY_EXPECT_EQ_U64(kly_wfc_solve_count(), calls + st.regions);
+    KLY_EXPECT_EQ_INT(ch.tiles.len, 1 + broken);
+    kly_vec_foreach(KlyTileChange, c, &ch.tiles) {
+        int32_t d = abs(c->cell.x - cx) + abs(c->cell.z - cz);
+        KLY_EXPECT(d <= 1);
+    }
+    /* every other cell is bit-identical; the override is manual and stays */
+    KLY_EXPECT_EQ_INT(diff_cells(before, g, pipes_box, kly_cell_box(cx - 1, 0, cz - 1, cx + 2, 1, cz + 2)), 0);
+    KlyCellBox far = kly_cell_box(0, 0, 16, PIPES_N, 1, PIPES_N);
+    KLY_EXPECT_EQ_U64(kly_tile_grid_hash(g, far), kly_tile_grid_hash(before, far));
+    KLY_EXPECT_EQ_INT(kly_tile_cell_state(kly_tile_grid_get(g, cx, 0, cz, 0)), KLY_TILE_STATE_MANUAL);
+    KLY_EXPECT_EQ_INT(kly_tile_grid_validate_ex(g, &ts, pipes_box, KLY_RULES_ALL, 0, NULL), 0);
+    for (int k = 0; k < 4; ++k)
+        KLY_EXPECT_EQ_INT(kly_tile_cell_state(kly_tile_grid_get(g, cx + d4[k][0], 0, cz + d4[k][1], 0)),
+                          KLY_TILE_STATE_AUTO);
+    /* a compatible override (valve for a straight line) solves nothing */
+    int32_t lx = -1, lz = -1;
+    uint16_t line = tile_id(&ts, "line");
+    for (int32_t z = 0; z < PIPES_N && lx < 0; ++z)
+        for (int32_t x = 0; x < PIPES_N && lx < 0; ++x)
+            if (kly_tile_grid_get(g, x, 0, z, 0).tile == line) { lx = x; lz = z; }
+    KLY_REQUIRE(lx >= 0);
+    kly_tile_grid_copy_box(before, g, pipes_box);
+    calls = kly_wfc_solve_count();
+    KlyTileCell valve = kly_tile_cell(tile_id(&ts, "valve"), kly_tile_grid_get(g, lx, 0, lz, 0).xform);
+    KLY_EXPECT(kly_tile_place(b, lx, 0, lz, 0, valve, NULL));
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    KLY_EXPECT_EQ_U64(kly_wfc_solve_count(), calls);
+    st = kly_tile_build_stats(b);
+    KLY_EXPECT(st.checked > 0 && st.cells == 0 && st.regions == 0);
+    KLY_EXPECT_EQ_INT(diff_cells(before, g, pipes_box, kly_cell_box(lx, 0, lz, lx + 1, 1, lz + 1)), 0);
+    /* overriding a tile with its own variant only locks it */
+    KlyTileCell cur = kly_tile_cell_variant(kly_tile_grid_get(g, 3, 0, 3, 0));
+    KLY_EXPECT(kly_tile_place(b, 3, 0, 3, 0, cur, NULL));
+    KLY_EXPECT_EQ_INT(kly_tile_build_solve_async(b), 0);
+    KLY_EXPECT(kly_tile_build_apply(b, NULL));
+    KLY_EXPECT_EQ_U64(kly_wfc_solve_count(), calls);
+    kly_tile_changes_free(&ch);
+    kly_tile_grid_destroy(before);
+    kly_tile_build_destroy(b);
+    kly_tile_grid_destroy(g);
+    kly_tileset_free(&ts);
+}
+
+KLY_TEST(build_override_reaches_other_layers) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 2026 });
+    kly_tile_room_add(b, kly_cell_box(0, 0, 0, 5, 3, 5), NULL);
+    kly_tile_room_add(b, kly_cell_box(4, 0, 0, 9, 3, 5), NULL);
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    KlyCellBox all = kly_cell_box(-2, -1, -2, 11, 4, 7);
+    KlyTileGrid *before = kly_tile_grid_create();
+    kly_tile_grid_copy_box(before, g, all);
+    KLY_REQUIRE(tile_at(g, 4, 0, 2, KLY_TILE_LAYER_OPENING) == tile_id(&ts, "door"));
+    /* wall the doorway up: the door on the Opening layer loses its host */
+    KlyTileChanges ch = { 0 };
+    KLY_EXPECT(kly_tile_place_named(b, 4, 0, 2, 0, "wall", 1, false, &ch));
+    KLY_EXPECT(kly_tile_build_solve(b, &ch));
+    KLY_EXPECT_EQ_INT(tile_at(g, 4, 0, 2, KLY_TILE_LAYER_OPENING), -1);
+    KLY_EXPECT_EQ_INT(ch.tiles.len, 2);
+    KLY_EXPECT_EQ_INT(diff_cells(before, g, all, kly_cell_box(4, 0, 2, 5, 1, 3)), 0);
+    KLY_EXPECT_EQ_INT(kly_tile_grid_validate_ex(g, &ts, all, KLY_RULES_ALL, 0, NULL), 0);
+    /* put the door hole back by hand: the empty Opening entry is solved again */
+    KLY_EXPECT(kly_tile_place_named(b, 4, 0, 2, 0, "wall_door", 1, false, NULL));
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    KLY_EXPECT_STR(tile_name(&ts, g, 4, 0, 2, KLY_TILE_LAYER_OPENING), "door");
+    KLY_EXPECT_EQ_INT(kly_tile_grid_get(g, 4, 0, 2, KLY_TILE_LAYER_OPENING).xform, 1);
+    KLY_EXPECT_EQ_INT(diff_cells(before, g, all, kly_cell_box(4, 0, 2, 5, 1, 3)), 0);
+    kly_tile_changes_free(&ch);
+    kly_tile_grid_destroy(before);
+    kly_tile_build_destroy(b);
+    kly_tile_grid_destroy(g);
+    kly_tileset_free(&ts);
+}
+
+KLY_TEST(build_conflicting_override_is_kept_and_reported) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 9 });
+    kly_tile_room_add(b, kly_cell_box(0, 0, 0, 7, 3, 7), NULL);
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    KlyCellBox all = kly_cell_box(-2, -1, -2, 9, 4, 9);
+    KlyTileGrid *before = kly_tile_grid_create();
+    kly_tile_grid_copy_box(before, g, all);
+    /* a wall in the middle of the floor: its W faces can't meet a floor, and
+     * the floor intent allows nothing else */
+    KlyTileChanges ch = { 0 };
+    KLY_EXPECT(kly_tile_place_named(b, 3, 0, 3, 0, "wall", 0, false, &ch));
+    KLY_EXPECT(kly_tile_build_solve(b, &ch)); /* no cell had to be solved, so none failed */
+    KlyTileSolveStats st = kly_tile_build_stats(b);
+    KLY_EXPECT_EQ_INT(st.failures, 0);   /* nothing had to be solved, so nothing failed */
+    KLY_EXPECT(st.spread > 0);           /* the frontier grew before giving up */
+    KLY_EXPECT_EQ_INT(ch.tiles.len, 1);  /* only the override itself changed */
+    KLY_EXPECT_EQ_INT(diff_cells(before, g, all, kly_cell_box(3, 0, 3, 4, 1, 4)), 0);
+    KLY_EXPECT_STR(tile_name(&ts, g, 3, 0, 3, 0), "wall");
+    uint32_t n = 0;
+    const KlyTileConflict *cf = kly_tile_build_conflicts(b, &n);
+    KLY_EXPECT_EQ_INT(n, 3);
+    uint32_t kept = 0, locked = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        KLY_EXPECT_EQ_INT(cf[i].cause, KLY_CAUSE_OVERRIDE);
+        KLY_EXPECT_EQ_INT(cf[i].rule, KLY_RULE_SOCKET);
+        if (cf[i].kind == KLY_CONFLICT_KEPT) {
+            kept++;
+            KLY_EXPECT(cf[i].cell.z == 3 && (cf[i].cell.x == 2 || cf[i].cell.x == 4));
+            KLY_EXPECT(cf[i].other.x == 3 && cf[i].other.z == 3);
+        } else if (cf[i].kind == KLY_CONFLICT_LOCKED) {
+            locked++;
+            KLY_EXPECT(cf[i].cell.x == 3 && cf[i].cell.z == 3);
+        }
+    }
+    KLY_EXPECT(kept == 2 && locked == 1);
+    /* the validator sees the same three, all caused by the override */
+    KlyTileViolationList v = { 0 };
+    KLY_EXPECT_EQ_INT(kly_tile_grid_validate_ex(g, &ts, all, KLY_RULES_ALL, 0, &v), 3);
+    kly_vec_foreach(KlyTileViolation, e, &v) KLY_EXPECT_EQ_INT(e->cause, KLY_CAUSE_OVERRIDE);
+    kly_vec_free(&v);
+    /* an unrelated solve keeps the override */
+    kly_tile_build_set_intent(b, 20, 0, 0, &(KlyTileIntent){ kly_tileset_tag_bit(&ts, "outside"), 0, 0, 1 }, NULL);
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    KLY_EXPECT_STR(tile_name(&ts, g, 3, 0, 3, 0), "wall");
+    KLY_EXPECT_EQ_INT(kly_tile_grid_validate_ex(g, &ts, all, KLY_RULES_ALL, 0, NULL), 3);
+    /* undo removes the override and the conflict */
+    kly_tile_changes_undo(b, &ch);
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    KLY_EXPECT_EQ_INT(kly_tile_build_stats(b).conflicts, 0);
+    KLY_EXPECT_EQ_INT(diff_cells(before, g, all, kly_cell_box(0, 0, 0, 0, 0, 0)), 0);
+    kly_tile_changes_free(&ch);
+    kly_tile_grid_destroy(before);
+    kly_tile_build_destroy(b);
+    kly_tile_grid_destroy(g);
+    kly_tileset_free(&ts);
+}
+
+KLY_TEST(build_failures_are_classified) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 3 });
+    /* a solver failure: no doorway piece turns a corner */
+    KlyTileIntent corner_door = { kly_tileset_tag_bit(&ts, "doorway"), 0, KLY_CONNECT_PX | KLY_CONNECT_PZ,
+                                  KLY_INTENT_PRESENT | KLY_INTENT_HAS_CONNECTS };
+    kly_tile_build_set_intent(b, 0, 0, 0, &corner_door, NULL);
+    KLY_EXPECT(!kly_tile_build_solve(b, NULL));
+    uint32_t n = 0;
+    const KlyTileConflict *cf = kly_tile_build_conflicts(b, &n);
+    KLY_REQUIRE(n == 1);
+    KLY_EXPECT(cf[0].kind == KLY_CONFLICT_FAILED && cf[0].cause == KLY_CAUSE_SOLVER && cf[0].cell.x == 0);
+    KLY_EXPECT_EQ_INT(tile_at(g, 0, 0, 0, 0), -1);
+    /* a failure caused by an override: a floor asked for next to a hand-placed wall end */
+    KLY_EXPECT(kly_tile_place_named(b, 10, 0, 0, 0, "wall", 0, false, NULL));
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    KlyTileIntent floor = { kly_tileset_tag_bit(&ts, "floor"), 0, 0, KLY_INTENT_PRESENT };
+    kly_tile_build_set_intent(b, 11, 0, 0, &floor, NULL);
+    KLY_EXPECT(!kly_tile_build_solve(b, NULL));
+    cf = kly_tile_build_conflicts(b, &n);
+    uint32_t failed = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (cf[i].kind != KLY_CONFLICT_FAILED) continue;
+        failed++;
+        KLY_EXPECT(cf[i].cell.x == 11 && cf[i].cause == KLY_CAUSE_OVERRIDE);
+    }
+    KLY_EXPECT_EQ_INT(failed, 1);
+    KLY_EXPECT_STR(tile_name(&ts, g, 10, 0, 0, 0), "wall");
+    kly_tile_build_destroy(b);
+    kly_tile_grid_destroy(g);
+    kly_tileset_free(&ts);
+}
+
+/* Saves the grid as a zone section (KDL text and binary), loads both into
+ * fresh grids and checks a build over them runs the solver zero times. */
+KLY_TEST(build_stored_solve_loads_without_solving) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 2026 });
+    kly_tile_room_add(b, kly_cell_box(0, 0, 0, 5, 3, 5), NULL);
+    kly_tile_room_add(b, kly_cell_box(4, 0, 0, 9, 3, 5), NULL);
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    KLY_EXPECT(kly_tile_pin(b, 2, 1, 0, 0, NULL, NULL));
+    KLY_EXPECT(kly_tile_place_named(b, 6, 1, 0, 0, "wall_window", 0, false, NULL));
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    kly_tile_build_destroy(b);
+    KlyCellBox all = kly_cell_box(-2, -1, -2, 11, 4, 7);
+    uint64_t want = kly_tile_grid_hash(g, all); /* tiles and states */
+    KlyTileSection sec = { all, NULL, NULL, 0 };
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    kly_tile_section_write_kdl(g, &ts, &sec, &doc, NULL);
+    KlyStrBuf text = { 0 };
+    kly_kdl_write(&doc.root, &text);
+    KlyBinWriter bw = { 0 };
+    kly_tile_section_write_bin(g, &ts, &sec, &bw);
+    uint64_t calls = kly_wfc_solve_count();
+    for (int fmt = 0; fmt < 2; ++fmt) {
+        KlyTileGrid *h = kly_tile_grid_create();
+        KlyTilesetError err;
+        if (fmt == 0) {
+            KlyKdlDoc in;
+            kly_kdl_init(&in);
+            KLY_REQUIRE(kly_kdl_parse(&in, kly_sb_str(&text)));
+            KLY_REQUIRE(kly_tile_section_read_kdl(h, &ts, kly_kdl_child(&in.root, "tiles"), &err));
+            kly_kdl_free(&in);
+        } else {
+            KlyBinReader r = kly_bin_reader(bw.bytes.data, bw.bytes.len);
+            KLY_REQUIRE(kly_tile_section_read_bin(h, &ts, &r, &err));
+        }
+        KLY_EXPECT_EQ_U64(kly_tile_grid_hash(h, all), want);
+        KLY_EXPECT_EQ_INT(kly_tile_cell_state(kly_tile_grid_get(h, 2, 1, 0, 0)), KLY_TILE_STATE_PINNED);
+        KLY_EXPECT_EQ_INT(kly_tile_cell_state(kly_tile_grid_get(h, 6, 1, 0, 0)), KLY_TILE_STATE_MANUAL);
+        KLY_EXPECT_EQ_INT(kly_tile_cell_state(kly_tile_grid_get(h, 1, 1, 0, 0)), KLY_TILE_STATE_AUTO);
+        /* editing tools over the loaded zone: solving with nothing queued is free */
+        KlyTileBuild *lb = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = h, .seed = 2026 });
+        KLY_EXPECT_EQ_INT(kly_tile_build_solve_async(lb), 0);
+        KLY_EXPECT(kly_tile_build_apply(lb, NULL));
+        KLY_EXPECT(kly_tile_build_solve(lb, NULL));
+        KLY_EXPECT_EQ_U64(kly_tile_grid_hash(h, all), want);
+        /* a compatible manual edit doesn't solve either */
+        KLY_EXPECT(kly_tile_place_named(lb, 1, 1, 0, 0, "wall_window", 0, false, NULL));
+        KLY_EXPECT(kly_tile_build_solve(lb, NULL));
+        KLY_EXPECT_EQ_U64(kly_wfc_solve_count(), calls);
+        kly_tile_build_destroy(lb);
+        kly_tile_grid_destroy(h);
+    }
+    kly_bin_free(&bw);
+    kly_sb_free(&text);
+    kly_kdl_free(&doc);
+    kly_tile_grid_destroy(g);
+    kly_tileset_free(&ts);
+}
+
+KLY_TEST(build_room_edit_resolves_only_changed_intent) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 2026 });
+    kly_tile_room_add(b, kly_cell_box(0, 0, 0, 5, 3, 5), NULL);
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    KlyCellBox all = kly_cell_box(-2, -1, -2, 11, 4, 7);
+    uint64_t vol = kly_cell_box_volume(all);
+    KlyTileIntent *was = KLY_NEW_ARRAY(KlyTileIntent, vol);
+    for (int32_t y = all.min[1]; y < all.max[1]; ++y)
+        for (int32_t z = all.min[2]; z < all.max[2]; ++z)
+            for (int32_t x = all.min[0]; x < all.max[0]; ++x)
+                was[kly_wfc_cell_index(all, x, y, z)] = kly_tile_build_intent(b, x, y, z);
+    KlyTileChanges ch = { 0 };
+    kly_tile_room_add(b, kly_cell_box(4, 0, 0, 9, 3, 5), &ch);
+    KLY_EXPECT(kly_tile_build_solve(b, &ch));
+    KLY_EXPECT(ch.tiles.len > 0);
+    /* every changed tile sits in a cell whose intent changed */
+    uint32_t stray = 0;
+    kly_vec_foreach(KlyTileChange, c, &ch.tiles) {
+        KlyTileIntent o = was[kly_wfc_cell_index(all, c->cell.x, c->cell.y, c->cell.z)];
+        KlyTileIntent n = kly_tile_build_intent(b, c->cell.x, c->cell.y, c->cell.z);
+        if (o.tags == n.tags && o.flags == n.flags && o.connects == n.connects && o.corners == n.corners) stray++;
+    }
+    KLY_EXPECT_EQ_INT(stray, 0);
+    /* and the far wall of the first room was not re-solved */
+    KLY_EXPECT_EQ_INT(kly_tile_build_stats(b).rounds, 1);
+    KLY_EXPECT_STR(tile_name(&ts, g, 4, 0, 2, 0), "wall_door");
+    KLY_EXPECT_STR(tile_name(&ts, g, 4, 0, 2, KLY_TILE_LAYER_OPENING), "door");
+    KLY_EXPECT_EQ_INT(kly_tile_grid_validate_ex(g, &ts, all, KLY_RULES_ALL, 0, NULL), 0);
+    kly_free(was);
+    kly_tile_changes_free(&ch);
+    kly_tile_build_destroy(b);
+    kly_tile_grid_destroy(g);
+    kly_tileset_free(&ts);
+}
+
+KLY_TEST(build_undo_redo_manual_changes) {
+    KlyTileset ts;
+    pipes_kit(&ts);
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = pipes_field(&ts, g, NULL);
+    uint64_t h0 = kly_tile_grid_hash(g, pipes_box);
+    uint16_t cross = tile_id(&ts, "cross");
+    KlyTileCell was = kly_tile_grid_get(g, 5, 0, 5, 0);
+    /* step 1: an override and the repair it caused, in one change set */
+    KlyTileChanges s1 = { 0 };
+    KLY_EXPECT(kly_tile_place(b, 5, 0, 5, 0, kly_tile_cell(cross, 0), &s1));
+    KLY_EXPECT(kly_tile_build_solve(b, &s1));
+    uint64_t h1 = kly_tile_grid_hash(g, pipes_box);
+    KLY_REQUIRE(h1 != h0);
+    /* undo restores tiles and states; the neighbour check then finds nothing to do */
+    uint64_t calls = kly_wfc_solve_count();
+    kly_tile_changes_undo(b, &s1);
+    KLY_EXPECT_EQ_U64(kly_tile_grid_hash(g, pipes_box), h0);
+    KlyTileCell v;
+    KlyTileState st;
+    KLY_EXPECT(kly_tile_eyedrop(b, 5, 0, 5, 0, &v, &st));
+    KLY_EXPECT(kly_tile_cell_eq(v, kly_tile_cell_variant(was)) && st == KLY_TILE_STATE_AUTO);
+    KLY_EXPECT(!kly_tile_dirty_empty(kly_tile_build_dirty(b)));
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    KLY_EXPECT(kly_tile_build_stats(b).checked > 0);
+    KLY_EXPECT_EQ_U64(kly_wfc_solve_count(), calls);
+    KLY_EXPECT_EQ_U64(kly_tile_grid_hash(g, pipes_box), h0);
+    kly_tile_changes_redo(b, &s1);
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    KLY_EXPECT_EQ_U64(kly_wfc_solve_count(), calls);
+    KLY_EXPECT_EQ_U64(kly_tile_grid_hash(g, pipes_box), h1);
+    KLY_EXPECT_EQ_INT(kly_tile_cell_state(kly_tile_grid_get(g, 5, 0, 5, 0)), KLY_TILE_STATE_MANUAL);
+    /* undo out of order: restoring a tile that no longer fits re-solves it */
+    KlyTileChanges s2 = { 0 }, s3 = { 0 };
+    KlyTileCell old6 = kly_tile_grid_get(g, 6, 0, 5, 0);
+    KLY_EXPECT(kly_tile_place(b, 6, 0, 5, 0, kly_tile_cell(cross, 0), &s2)); /* fits: (5,0,5) is a cross */
+    KLY_EXPECT(kly_tile_build_solve(b, &s3));                                  /* repairs recorded apart */
+    KLY_EXPECT(kly_tile_place(b, 7, 0, 5, 0, kly_tile_cell(cross, 0), NULL));
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    kly_tile_changes_undo(b, &s2); /* (6,0,5) gets its old tile back, between two crosses */
+    KLY_EXPECT(kly_tile_cell_eq(kly_tile_grid_get(g, 6, 0, 5, 0), old6));
+    calls = kly_wfc_solve_count();
+    bool broken6 = !kly_tile_grid_check_cell(g, &ts, 6, 0, 5, 0, KLY_RULES_ALL, 0, NULL);
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    if (broken6) KLY_EXPECT(kly_wfc_solve_count() > calls);
+    KLY_EXPECT_EQ_INT(kly_tile_grid_validate_ex(g, &ts, pipes_box, KLY_RULES_ALL, 0, NULL), 0);
+    KlyTileCell now6 = kly_tile_grid_get(g, 6, 0, 5, 0);
+    KLY_EXPECT_EQ_INT(kly_tile_cell_state(now6), KLY_TILE_STATE_AUTO);
+    kly_tile_changes_free(&s1);
+    kly_tile_changes_free(&s2);
+    kly_tile_changes_free(&s3);
+    kly_tile_build_destroy(b);
+    kly_tile_grid_destroy(g);
+    kly_tileset_free(&ts);
+}
+
+/* An edit sequence mixing overrides, removals, intent edits and undo. */
+static uint64_t override_sequence(const KlyTileset *ts, KlyJobSystem *js) {
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = pipes_field(ts, g, js);
+    uint16_t cross = (uint16_t)kly_tileset_find_tile(ts, "cross");
+    uint16_t empty = (uint16_t)kly_tileset_find_tile(ts, "empty");
+    KlyTileChanges ch = { 0 };
+    /* scattered overrides: several clusters solved in parallel */
+    for (int32_t i = 0; i < 5; ++i) kly_tile_place(b, 2 + i * 5, 0, 3 + (i * 7) % 18, 0, kly_tile_cell(cross, 0), &ch);
+    kly_tile_build_solve_async(b);
+    kly_tile_place(b, 20, 0, 20, 0, kly_tile_cell(empty, 0), NULL); /* applies the pending solve first */
+    kly_tile_remove(b, 1, 0, 1, 0, NULL);
+    kly_tile_build_solve_async(b);
+    kly_tile_build_apply(b, NULL);
+    KlyTileIntent in = { 0, 0, 0, KLY_INTENT_PRESENT };
+    for (int32_t x = 0; x < PIPES_N; ++x) kly_tile_build_set_intent(b, x, 0, PIPES_N, &in, NULL);
+    kly_tile_reroll(b, kly_cell_box(8, 0, 8, 14, 1, 14), 7, NULL);
+    kly_tile_build_solve_async(b);
+    kly_tile_build_apply(b, NULL);
+    kly_tile_changes_undo(b, &ch);
+    kly_tile_build_solve(b, NULL);
+    uint64_t h = kly_tile_grid_hash(g, kly_cell_box(-2, -2, -2, PIPES_N + 2, 2, PIPES_N + 2));
+    kly_tile_changes_free(&ch);
+    kly_tile_build_destroy(b);
+    kly_tile_grid_destroy(g);
+    return h;
+}
+
+KLY_TEST(build_propagation_deterministic_across_threads) {
+    KlyTileset ts;
+    pipes_kit(&ts);
+    uint64_t sync = override_sequence(&ts, NULL);
+    KLY_EXPECT_EQ_U64(override_sequence(&ts, NULL), sync);
+    uint32_t workers[] = { 1, 3, 4 };
+    for (uint32_t i = 0; i < KLY_ARRAY_COUNT(workers); ++i) {
+        KlyJobSystem *js = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = workers[i], .name = "tiles-prop" });
+        for (int run = 0; run < 2; ++run) KLY_EXPECT_EQ_U64(override_sequence(&ts, js), sync);
+        kly_jobs_destroy(js);
+    }
+    kly_tileset_free(&ts);
+}
+
+KLY_TEST(build_perf_single_override) {
+    KlyTileset ts;
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 99 });
+    for (int32_t s = 0; s < 3; ++s)
+        for (int32_t i = 0; i < 4; ++i)
+            for (int32_t j = 0; j < 4; ++j)
+                kly_tile_room_add(b, kly_cell_box(i * 8, s * 3, j * 8, i * 8 + 9, s * 3 + 3, j * 8 + 9), NULL);
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    KlyCellBox all = kly_cell_box(-2, -1, -2, 36, 10, 36);
+    uint64_t full = kly_tile_build_stats(b).cells;
+    /* a window into an outer wall (compatible), then a plain wall over a
+     * door hole (its door goes): each touches a handful of entries */
+    uint64_t t0 = kly_time_ns();
+    KLY_EXPECT(kly_tile_place_named(b, 3, 4, 0, 0, "wall_window", 0, false, NULL));
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    double ms1 = (double)(kly_time_ns() - t0) / 1e6;
+    KlyTileSolveStats s1 = kly_tile_build_stats(b);
+    KlyIVec3List doors = { 0 };
+    kly_tile_room_doors(b, &doors);
+    KLY_REQUIRE(doors.len > 0);
+    KlyIVec3 d = doors.data[0];
+    KlyTileCell hole = kly_tile_grid_get(g, d.x, d.y, d.z, 0);
+    t0 = kly_time_ns();
+    KLY_EXPECT(kly_tile_place_named(b, d.x, d.y, d.z, 0, "wall", hole.xform & KLY_XFORM_MASK, false, NULL));
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    double ms2 = (double)(kly_time_ns() - t0) / 1e6;
+    KlyTileSolveStats s2 = kly_tile_build_stats(b);
+    if (getenv("KLY_TEST_VERBOSE") || getenv("KLY_TEST_BENCH"))
+        fprintf(stderr,
+                "    override in %llu solved entries: compatible %.3f ms (%llu checked, %llu solved), "
+                "door wall-up %.3f ms (%llu checked, %llu solved)\n",
+                (unsigned long long)full, ms1, (unsigned long long)s1.checked, (unsigned long long)s1.cells, ms2,
+                (unsigned long long)s2.checked, (unsigned long long)s2.cells);
+    KLY_EXPECT_EQ_U64(s1.cells, 0);
+    KLY_EXPECT_EQ_U64(s2.cells, 1);
+    KLY_EXPECT(s2.checked <= 16);
+    KLY_EXPECT_EQ_INT(tile_at(g, d.x, d.y, d.z, KLY_TILE_LAYER_OPENING), -1);
+    KLY_EXPECT_EQ_INT(kly_tile_grid_validate_ex(g, &ts, all, KLY_RULES_ALL, 0, NULL), 0);
+    kly_vec_free(&doors);
+    kly_tile_build_destroy(b);
     kly_tile_grid_destroy(g);
     kly_tileset_free(&ts);
 }

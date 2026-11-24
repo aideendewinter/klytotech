@@ -300,17 +300,25 @@ Structures are built on a 3D tile grid that a wave function collapse (WFC) solve
 - *Learn from example*: infers sockets and adjacency from a hand-built sample, which the designer then refines.
 - A test bench that solves random volumes with many seeds, reporting contradictions, tiles that can never be placed, and sockets with no partner.
 
-**Building the Townscaper and Tiny Glade way.** Designers paint intent, and the solver picks tiles. This works the same outdoors (buildings, walls, paths) and indoors (room layouts).
+**Building the Townscaper and Tiny Glade way.** Designers paint intent, and the solver picks tiles, or they place tiles by hand. This works the same outdoors (buildings, walls, paths) and indoors (room layouts).
 
 | Tool | What the designer does | What the solver does |
 | --- | --- | --- |
 | Paint / Erase | Clicks cells to fill or empty them | Corner rules pick shells; WFC picks variations (windows, balconies, roof shapes) by weight |
 | Room | Drags out room volumes | Generates walls between rooms and to the outside, floors and ceilings; adds doors until every room is reachable |
 | Line | Draws a wall, fence or path line | Lays tiles along it, using diagonal and curve variants when the tileset has them |
-| Pin | Clicks a solved tile to lock it or choose a variant | Treats pinned tiles as fixed constraints |
+| Place / Remove | Puts any tile (by name, rotation and mirror, on its layer) in a cell, or clears it; placing over a solved tile overrides it | Nothing for the cell itself; re-solves only the neighbours the change made incompatible |
+| Eyedrop | Clicks a tile | Nothing: reads its variant and state for the next Place |
+| Pin | Clicks a solved tile to lock it | Treats locked tiles as fixed constraints |
 | Reroll | Selects a region | Re-solves it with a new seed |
 
-Each edit re-solves only the dirty cells plus a 2-tile margin, on job threads, so painting stays interactive.
+**Authoring states.** Every placed tile is *auto* (owned by the solver), *pinned* (solver-chosen, then locked) or *manual* (placed or overridden by the designer). Locked tiles are hard constraints the solver never changes. A manual tile may break socket and constraint rules on purpose. The state is stored with the tile in zone files and undo records.
+
+**Solves are stored, not recomputed.** A zone's tiles section holds the final tiles and their states. Loading a zone never runs the solver; the solver runs only in response to an edit or an explicit Reroll.
+
+**Edits re-solve only what they invalidate.** When a cell's intent changes, the cell is re-solved. When a tile changes (Place, Remove, a solve result, undo or redo), its dependents are checked: the six face neighbours on its layer and the higher layers of the same cell. Only *auto* dependents whose tile now breaks a rule are re-solved, together, with everything else fixed. If that hits a contradiction, the frontier grows a ring at a time around the failing cells (bounded, with the solver's backtracking and local restarts inside each attempt). Tiles a re-solve changes are checked the same way, so the change spreads only as far as the incompatibility does. Every other cell keeps its exact tile. Re-solves run on job threads and are applied in a fixed order, so the same edits give the same grid whatever the thread timing.
+
+**Conflicts.** An override stays even when a neighbour can't be satisfied. The neighbour keeps its old tile, and the conflict is reported with the cells and the broken rule for the editor to highlight. The validator tells violations caused by a manual override apart from solver failures. A pure manual mode never runs the solver at all.
 
 **Solver**
 
@@ -318,7 +326,7 @@ Each edit re-solves only the dirty cells plus a 2-tile margin, on job threads, s
 - **Algorithm:** lowest-entropy-first collapse with constraint propagation over bitset domains (256 variants per layer, which fit in four 64-bit words).
 - **Contradictions:** bounded backtracking, then a local restart over a growing radius. If that fails, the cell is highlighted in the editor and reported to scripts.
 - **Incremental:** solves any region with its boundary cells held fixed. Editor and runtime use the same C API.
-- **Output:** each cell stores a tile index and rotation (3 bytes) plus a pinned flag. Meshes are derived at load and go through the normal instancing and merge path.
+- **Output:** each cell stores a tile index and rotation (3 bytes), with the authoring state in two spare bits. Meshes are derived at load and go through the normal instancing and merge path.
 
 **Across zone boundaries.** The tile grid is continuous across the world, but tile data is stored per zone: each tile belongs to the zone that owns its cell.
 
@@ -574,9 +582,9 @@ Buildings, walls, paths and interiors are built with the tilemap tools described
 | Panel area | Contents |
 | --- | --- |
 | Tileset picker | The project's tilesets, with thumbnails; one active at a time |
-| Tools | Paint, Erase, Room, Line, Pin, Reroll |
-| Overlay | Painted cells, solved tiles, pinned tiles and contradictions, drawn on the active zone's grid |
-| Solve status | Dirty region size, solve time, seed |
+| Tools | Paint, Erase, Room, Line, Place, Remove, Eyedrop, Pin, Reroll; an Auto / Manual mode switch (Manual never runs the solver) |
+| Overlay | Painted cells, solved tiles, tile states (auto, pinned, manual), conflicts and failed cells, drawn on the active zone's grid |
+| Solve status | Cells re-solved by the last edit, solve time, seed, conflicts (override-caused or solver) |
 
 A door lands in a wall-with-door-hole because the two tiles sit on different layers and the door's sockets only match the opening. Loose props outside the grid still use object snapping. Kit metadata such as sockets and layers can be set in Blender with glTF extras, or in the tileset editor.
 
