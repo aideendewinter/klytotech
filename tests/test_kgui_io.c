@@ -1004,3 +1004,169 @@ KLY_TEST(kgui_kui_and_kstyle_fuzz) {
     }
     kly_log_set_stderr(true);
 }
+
+/* ---- bidi caret and selection ---- */
+
+/* A shaper with bidi levels and no font: Hebrew letters are right-to-left
+ * (level 1, or 1 in an RTL paragraph), everything else takes the
+ * paragraph's direction (0 in LTR; 2, embedded LTR, in RTL except spaces).
+ * Every glyph is 10 px wide. */
+static uint32_t bidi_shape(void *user, uint32_t font, float size, KlyStr text, bool rtl, KlyGuiGlyph *out,
+                           uint32_t cap) {
+    (void)user, (void)font, (void)size;
+    uint32_t n = 0;
+    for (size_t i = 0; i < text.len;) {
+        size_t start = i;
+        unsigned char c = (unsigned char)text.ptr[i];
+        uint32_t cp = c;
+        if (c >= 0xC0) {
+            cp = ((uint32_t)(c & 0x1F) << 6) | ((unsigned char)text.ptr[i + 1] & 0x3F);
+            i += 2;
+        } else {
+            i += 1;
+        }
+        bool hebrew = cp >= 0x5D0 && cp <= 0x5EA;
+        uint8_t level = hebrew ? 1 : rtl ? (cp == ' ' ? 1 : 2) : 0;
+        if (n < cap) out[n] = (KlyGuiGlyph){ .glyph = cp, .cluster = (uint32_t)start, .advance = 10, .level = level };
+        n++;
+    }
+    return n;
+}
+
+typedef struct BidiFx {
+    Fixture f;
+    KlyEntity e;
+    float left; /* x of the line start (the edit's content box) */
+} BidiFx;
+
+static BidiFx bidi_make(const char *text, bool rtl) {
+    static KlyGuiFontBackend fonts;
+    fonts = *kly_gui_builtin_font();
+    fonts.shape = bidi_shape;
+    BidiFx b;
+    b.f.ecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    b.f.ui = kly_gui_create(&(KlyGuiDesc){ .ecs = b.f.ecs, .fonts = &fonts });
+    kly_gui_set_viewport(b.f.ui, 800, 600, (KlyGuiInsets){ 0 });
+    KlyEntity r = kui(&b.f, "box align-items=\"start\" { edit id=\"e\" }");
+    b.e = by_id(&b.f, r, "e");
+    kly_gui_set_text(b.f.ui, b.e, text);
+    kly_gui_set_rtl(b.f.ui, b.e, rtl);
+    kly_gui_update(b.f.ui, 0);
+    kly_gui_focus(b.f.ui, b.e);
+    b.left = kly_gui_rect(b.f.ui, b.e).x;
+    return b;
+}
+
+static uint32_t cursor_of(BidiFx *b) { return kly_get(b->f.ecs, b->e, KlyGuiEdit)->cursor; }
+
+/* "ab" + Hebrew alef bet gimel + "cd" in a left-to-right paragraph shows as
+ * a b GIMEL BET ALEF c d. Each visual boundary belongs to one logical
+ * position; at the run edges the caret sits by the left-to-right run. */
+KLY_TEST(kgui_edit_bidi_caret_ltr_paragraph) {
+    BidiFx b = bidi_make("ab\xd7\x90\xd7\x91\xd7\x92" "cd", false);
+    /* byte offsets 0 1 2 4 6 8 9 10 -> boundary x */
+    static const uint32_t bytes[8] = { 0, 1, 2, 4, 6, 8, 9, 10 };
+    static const float xs[8] = { 0, 10, 20, 40, 30, 50, 60, 70 };
+    for (int i = 0; i < 8; ++i) KLY_EXPECT_NEAR(kly_gui_edit_caret_x(b.f.ui, b.e, bytes[i]) - b.left, xs[i], 1e-4);
+    /* Right arrow walks the boundaries left to right: through the Hebrew
+     * run it goes backwards in the text. */
+    key(&b.f, KLY_GUI_KEY_HOME, 0);
+    static const uint32_t right[8] = { 0, 1, 2, 6, 4, 8, 9, 10 };
+    for (int i = 0; i < 8; ++i) {
+        KLY_EXPECT_EQ_INT(cursor_of(&b), right[i]);
+        key(&b.f, KLY_GUI_KEY_RIGHT, 0);
+    }
+    KLY_EXPECT_EQ_INT(cursor_of(&b), 10); /* stays at the right end */
+    for (int i = 7; i >= 0; --i) {
+        KLY_EXPECT_EQ_INT(cursor_of(&b), right[i]);
+        key(&b.f, KLY_GUI_KEY_LEFT, 0);
+    }
+    /* A click lands on the nearest boundary. */
+    ptr(&b.f, KLY_GUI_IN_POINTER_DOWN, b.left + 33, 5);
+    ptr(&b.f, KLY_GUI_IN_POINTER_UP, b.left + 33, 5);
+    KLY_EXPECT_EQ_INT(cursor_of(&b), 6);
+    ptr(&b.f, KLY_GUI_IN_POINTER_DOWN, b.left + 44, 5);
+    ptr(&b.f, KLY_GUI_IN_POINTER_UP, b.left + 44, 5);
+    KLY_EXPECT_EQ_INT(cursor_of(&b), 4);
+    fx_free(&b.f);
+}
+
+static uint32_t selection_quads(const KlyGuiDrawList *dl, float left, float *spans, uint32_t cap) {
+    uint32_t n = 0;
+    kly_vec_foreach(const KlyGuiQuad, q, &dl->quads) {
+        if ((q->flags & KLY_GUI_QUAD_SOLID) && q->color == 0x4C8DFF60u && n < cap) {
+            spans[2 * n] = q->x0 - left;
+            spans[2 * n + 1] = q->x1 - left;
+            n++;
+        }
+    }
+    return n;
+}
+
+KLY_TEST(kgui_edit_bidi_selection) {
+    BidiFx b = bidi_make("ab\xd7\x90\xd7\x91\xd7\x92" "cd", false);
+    uint32_t s0, s1;
+    KLY_EXPECT(!kly_gui_edit_selection(b.f.ui, b.e, &s0, &s1));
+    /* Shift+Right from the start: a logical range growing to the right. */
+    key(&b.f, KLY_GUI_KEY_HOME, 0);
+    key(&b.f, KLY_GUI_KEY_RIGHT, KLY_GUI_MOD_SHIFT);
+    key(&b.f, KLY_GUI_KEY_RIGHT, KLY_GUI_MOD_SHIFT);
+    KLY_EXPECT(kly_gui_edit_selection(b.f.ui, b.e, &s0, &s1));
+    KLY_EXPECT(s0 == 0 && s1 == 2);
+    /* "b" plus alef (logical [1, 4)) shows as two separate spans. */
+    kly_gui_edit_select(b.f.ui, b.e, 1, 4);
+    KLY_EXPECT(kly_gui_edit_selection(b.f.ui, b.e, &s0, &s1));
+    KLY_EXPECT(s0 == 1 && s1 == 4);
+    float sp[8];
+    uint32_t n = selection_quads(kly_gui_draw(b.f.ui), b.left, sp, 4);
+    KLY_EXPECT_EQ_INT(n, 2);
+    KLY_EXPECT(n == 2 && fabsf(sp[0] - 10) < 1e-4f && fabsf(sp[1] - 20) < 1e-4f);
+    KLY_EXPECT(n == 2 && fabsf(sp[2] - 40) < 1e-4f && fabsf(sp[3] - 50) < 1e-4f);
+    /* The whole Hebrew run is one span. */
+    kly_gui_edit_select(b.f.ui, b.e, 2, 8);
+    n = selection_quads(kly_gui_draw(b.f.ui), b.left, sp, 4);
+    KLY_EXPECT(n == 1 && fabsf(sp[0] - 20) < 1e-4f && fabsf(sp[1] - 50) < 1e-4f);
+    /* Left without Shift collapses to the selection's left side: byte 2. */
+    key(&b.f, KLY_GUI_KEY_LEFT, 0);
+    KLY_EXPECT(!kly_gui_edit_selection(b.f.ui, b.e, NULL, NULL));
+    KLY_EXPECT_EQ_INT(cursor_of(&b), 2);
+    /* Typing replaces a selection; Backspace deletes one. */
+    kly_gui_edit_select(b.f.ui, b.e, 2, 8);
+    text_in(&b.f, KLY_GUI_IN_TEXT, "X");
+    KLY_EXPECT_STR(kly_gui_text(b.f.ui, b.e), "abXcd");
+    KLY_EXPECT_EQ_INT(cursor_of(&b), 3);
+    kly_gui_edit_select(b.f.ui, b.e, 4, 1);
+    key(&b.f, KLY_GUI_KEY_BACKSPACE, 0);
+    KLY_EXPECT_STR(kly_gui_text(b.f.ui, b.e), "ad");
+    KLY_EXPECT_EQ_INT(cursor_of(&b), 1);
+    /* Dragging selects from where the press landed. */
+    kly_gui_set_text(b.f.ui, b.e, "abcdef");
+    kly_gui_update(b.f.ui, 0);
+    ptr(&b.f, KLY_GUI_IN_POINTER_DOWN, b.left + 11, 5);
+    ptr(&b.f, KLY_GUI_IN_POINTER_MOVE, b.left + 39, 5);
+    ptr(&b.f, KLY_GUI_IN_POINTER_UP, b.left + 39, 5);
+    KLY_EXPECT(kly_gui_edit_selection(b.f.ui, b.e, &s0, &s1));
+    KLY_EXPECT(s0 == 1 && s1 == 4);
+    /* Moving the cursor from outside kgui drops the selection. */
+    kly_get_mut(b.f.ecs, b.e, KlyGuiEdit)->cursor = 0;
+    KLY_EXPECT(!kly_gui_edit_selection(b.f.ui, b.e, NULL, NULL));
+    fx_free(&b.f);
+}
+
+/* Right-to-left paragraph ending in embedded Latin: alef bet "cd" shows as
+ * c d BET ALEF, right-aligned. */
+KLY_TEST(kgui_edit_bidi_caret_rtl_paragraph) {
+    BidiFx b = bidi_make("\xd7\x90\xd7\x91" "cd", true);
+    float line = kly_gui_rect(b.f.ui, b.e).x + kly_gui_rect(b.f.ui, b.e).w - 40; /* start aligns right */
+    static const uint32_t bytes[5] = { 0, 2, 4, 5, 6 };
+    static const float xs[5] = { 40, 30, 20, 10, 0 };
+    for (int i = 0; i < 5; ++i) KLY_EXPECT_NEAR(kly_gui_edit_caret_x(b.f.ui, b.e, bytes[i]) - line, xs[i], 1e-4);
+    key(&b.f, KLY_GUI_KEY_HOME, 0);
+    key(&b.f, KLY_GUI_KEY_RIGHT, 0); /* already at the right end */
+    KLY_EXPECT_EQ_INT(cursor_of(&b), 0);
+    for (int i = 1; i < 5; ++i) {
+        key(&b.f, KLY_GUI_KEY_LEFT, 0);
+        KLY_EXPECT_EQ_INT(cursor_of(&b), bytes[i]);
+    }
+    fx_free(&b.f);
+}
