@@ -1,28 +1,83 @@
 zone "x+0000.y+0000.z+0001" world="Outdoors"
-entity 5350631499571921415 {
-    KlyTransform { pos 32.0 -0.50 32.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
-    KlyRigidBody motion=0 friction=0.6 gravity_factor=1.0 allow_sleeping=#true
-    KlyCollider type=1 { half_extents 32.0 0.5 32.0; }
-}
-section "tiles" {
-    tiles tileset="terrain" version=1 {
-        layer "structure" {
-            row x=0 y=0 z=16 "grass" "flowers" "grass*2" "pond" "grass*8" "flowers" "grass*2"
-            row x=0 y=0 z=17 "grass*3" "pond" "grass*3" "pond" "flowers" "grass" "flowers" "grass*3" "pond" "grass"
-            row x=0 y=0 z=18 "grass" "flowers" "grass*3" "flowers" "grass*4" "flowers" "grass*5"
-            row x=0 y=0 z=19 "grass" "flowers" "grass*2" "flowers*2" "grass" "pond" "grass" "flowers" "grass" "flowers" "pond" "flowers" "pond" "grass"
-            row x=0 y=0 z=20 "grass*9" "flowers" "grass*3" "pond" "grass*2"
-            row x=0 y=0 z=21 "grass*3" "pond" "grass*2" "pond*2" "grass*2" "pond" "grass" "flowers" "grass*3"
-            row x=0 y=0 z=22 "pond" "flowers" "pond" "grass*2" "flowers" "grass*4" "flowers" "grass" "flowers" "grass*3"
-            row x=0 y=0 z=23 "grass*5" "flowers" "grass*2" "pond*2" "grass*2" "flowers" "grass*2" "pond"
-            row x=0 y=0 z=24 "grass*2" "pond" "grass*9" "pond" "grass" "pond" "grass"
-            row x=0 y=0 z=25 "flowers" "grass*6" "flowers" "grass*5" "flowers" "grass*2"
-            row x=0 y=0 z=26 "flowers" "pond" "grass*12" "flowers" "grass"
-            row x=0 y=0 z=27 "grass*5" "flowers" "grass*2" "pond" "grass*7"
-            row x=0 y=0 z=28 "grass*4" "flowers" "grass*2" "pond" "grass*7" "flowers"
-            row x=0 y=0 z=29 "grass" "flowers" "grass*2" "flowers" "grass" "pond" "flowers" "grass*4" "flowers" "grass*3"
-            row x=0 y=0 z=30 "grass*13" "flowers" "grass*2"
-            row x=0 y=0 z=31 "grass*2" "pond" "grass*6" "pond" "grass*2" "flowers" "grass*3"
+section "foliage" {
+    foliage version=1 {
+        type "tuft" {
+            i 404 296 486 2096 126
+            i 833 148 133 1798 114
+            i 2208 22 392 1180 77
+            i 3914 80 113 300 84
+            i 4481 292 762 710 123
+            i 5697 375 654 858 129
+            i 6183 415 752 2406 126
+            i 544 452 1280 362 126
+            i 1543 261 1333 3232 108
+            i 1842 131 886 3027 82
+            i 3105 309 1267 1796 98
+            i 3583 322 1170 3462 106
+            i 4554 473 1571 3027 125
+            i 5265 488 1570 2090 92
+            i 5758 447 1144 336 103
+            i 252 702 1817 3326 83
+            i 1091 557 2089 1921 96
+            i 2177 403 1854 3074 129
+            i 3121 426 1845 1488 114
+            i 3461 413 1663 2929 120
+            i 4114 542 2094 2269 96
+            i 5071 617 2180 897 89
+            i 672 846 2601 3186 87
+            i 955 733 2504 1474 97
+            i 2165 665 2530 1456 78
+            i 3077 897 3169 410 101
+            i 3739 729 2763 273 111
+            i 4182 686 2532 1500 104
+            i 5548 750 2503 946 111
+            i 5762 1024 3045 285 117
+            i 652 1248 3585 1041 95
+            i 1080 1173 3441 1567 101
+            i 2043 1096 3546 2059 103
+            i 2660 1079 3559 1220 104
+            i 3998 979 3284 2145 128
+            i 4395 1206 3706 2000 121
+            i 5017 1323 3940 377 121
+            i 5906 1358 3804 1374 87
+            i 812 1441 4251 967 96
+            i 1390 1376 4091 3114 124
+            i 1970 1495 4808 3453 110
+            i 3129 1503 4816 2417 87
+            i 3694 1528 4812 2545 125
+            i 4758 1469 4334 631 79
+            i 4941 1534 4712 3455 78
+            i 5820 1438 4184 2076 93
+            i 655 1568 4963 2300 123
+            i 1431 1590 5314 1372 124
+            i 1925 1516 5614 1647 111
+            i 3102 1539 5441 1358 127
+            i 3641 1558 5258 2766 84
+            i 4244 1609 5618 260 112
+            i 5361 1563 5286 2150 117
+            i 6384 1638 5332 3001 102
+            i 1234 1559 6103 1004 96
+            i 2259 1478 5780 941 82
+            i 3454 1557 5752 2452 94
+            i 4813 1603 5757 3380 78
+            i 4931 1602 6048 3317 93
+            i 5865 1553 6394 1416 93
+        }
+        type "bush" {
+            i 1814 434 1908 3585 93
+            i 3723 518 2160 234 102
+            i 5239 382 955 701 87
+            i 2482 1431 4548 3363 127
+            i 4463 1565 4619 3030 83
+            i 728 1618 5298 709 106
+        }
+        type "pine" {
+            i 442 773 2186 3342 113
+            i 6160 651 1981 566 81
+            i 2423 1507 5018 1438 119
+            i 4126 1292 3922 773 123
+            i 643 1647 5859 2102 124
+            i 4944 1615 6335 2873 122
         }
     }
 }

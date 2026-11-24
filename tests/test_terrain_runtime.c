@@ -5,6 +5,9 @@
 #include "runtime_fixtures.h"
 #include "kly/terrain.h"
 
+#include <math.h>
+#include <stdlib.h>
+
 #define CRATE_HILL 0x7e11a00000000001ull
 #define CRATE_HOLE 0x7e11a00000000002ull
 
@@ -128,5 +131,118 @@ KLY_TEST(terrain_runtime_draws_terrain_in_the_main_view) {
         }
     KLY_EXPECT(ground > n / 2);
     kly_free(px);
+    kly_runtime_destroy(rt);
+}
+
+/* ---- Jac's Outdoors world (examples/jac, step 8) ---- */
+
+/* Copies a directory tree (binary safe), skipping .klyto. */
+static void copy_tree(const char *src, const char *dst) {
+    kly_fs_mkdirs(dst);
+    KlyPathList names = { 0 };
+    if (!kly_fs_list(src, &names)) return;
+    kly_vec_foreach(char *, n, &names) {
+        if (strcmp(*n, ".klyto") == 0) continue;
+        KlyStrBuf s = { 0 }, d = { 0 };
+        kly_path_join(&s, src, *n);
+        kly_path_join(&d, dst, *n);
+        if (kly_fs_is_dir(kly_sb_cstr(&s))) {
+            copy_tree(kly_sb_cstr(&s), kly_sb_cstr(&d));
+        } else {
+            size_t len;
+            char *data = kly_fs_read(kly_sb_cstr(&s), &len);
+            KLY_CHECK(data && kly_fs_write(kly_sb_cstr(&d), data, len));
+            kly_free(data);
+        }
+        kly_sb_free(&s);
+        kly_sb_free(&d);
+    }
+    kly_fs_list_free(&names);
+}
+
+static void jac_copy(const char *name, char *root, size_t cap) {
+    KlyStr tests = kly_path_dirname(kly_str(__FILE__));
+    KlyStr repo = kly_path_dirname(tests);
+    char src[512];
+    snprintf(src, sizeof src, "%.*s%sexamples/jac", (int)repo.len, repo.ptr, repo.len ? "/" : "");
+    copy_tree(src, rf_dir(name, root, cap));
+}
+
+KLY_TEST(terrain_runtime_jac_outdoors_has_terrain_under_every_zone) {
+    char root[512];
+    jac_copy("terrain-jac", root, sizeof root);
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "", .renderer = true });
+    KLY_REQUIRE(rt != NULL);
+    KlyWorld *w = kly_runtime_world(rt, "Outdoors");
+    KlyTerrain *t = kly_runtime_terrain(rt, w);
+    KLY_REQUIRE(t != NULL);
+    const KlyTerrainSettings *s = kly_terrain_settings(t);
+    KLY_EXPECT_EQ_INT(s->resolution, 65);
+    KLY_EXPECT_EQ_INT(s->foliage_count, 5);
+    /* stand in the Meadow: it and its eight Full neighbours bring every tile */
+    KlyZoneKey meadow = kly_world_zone_at_cell(w, kly_iv3(0, 0, 0));
+    KLY_EXPECT_STR(kly_world_zone_display_name(w, meadow), "Meadow");
+    KLY_REQUIRE(kly_runtime_spawn_player(rt, &(KlyPlayerDesc){ .world = "Outdoors", .zone = meadow, .pos = { 32, 1.6f, 60 }, .no_body = true }));
+    KLY_REQUIRE(kly_runtime_settle(rt, 0));
+    KLY_EXPECT_EQ_INT(kly_terrain_tile_count(t), 9);
+    KLY_EXPECT_EQ_INT(kly_terrain_body_count(t), 9);
+    /* every tile footprint is a zone footprint; the meadow is level, the rim hilly */
+    for (uint32_t i = 0; i < kly_terrain_tile_count(t); ++i) {
+        KlyTerrainColumn c = kly_terrain_tile_column(kly_terrain_tile_at(t, i));
+        KLY_EXPECT(kly_world_zone_at_cell(w, kly_iv3(c.x, 0, c.z)) != 0);
+    }
+    float h;
+    KLY_REQUIRE(kly_terrain_height_at(t, 32, 32, &h));
+    KLY_EXPECT(fabsf(h) < 0.5f);
+    KLY_REQUIRE(kly_terrain_height_at(t, -50, -50, &h));
+    KLY_EXPECT(h > 6.0f);
+    /* foliage came in with the zones' sections */
+    uint32_t total = 0;
+    for (uint32_t i = 0; i < kly_world_zone_count(w); ++i) {
+        uint32_t n;
+        kly_terrain_foliage(t, kly_world_zone_at(w, i), &n);
+        KLY_EXPECT(n > 0);
+        total += n;
+    }
+    KLY_EXPECT(total > 300);
+    /* a crate dropped on the hillside comes to rest on it */
+    KlyPhysicsWorld *pw = kly_runtime_physics_world(rt, w);
+    KlyShape *box = kly_physics_shape_box(kly_runtime_physics(rt), kly_v3(0.5f, 0.5f, 0.5f));
+    KlyBodyDesc bd = kly_physics_body_desc(box, KLY_MOTION_DYNAMIC);
+    float hill;
+    KLY_REQUIRE(kly_terrain_height_at(t, 90, 90, &hill));
+    bd.position = kly_v3(90, hill + 4, 90); /* physics origin: the Meadow's anchor = world origin */
+    bd.friction = 1.0f;
+    KlyBodyId crate = kly_physics_body_create(pw, &bd);
+    kly_runtime_run_ticks(rt, 240);
+    KlyVec3 cp = kly_physics_body_position(pw, crate);
+    float under;
+    KLY_REQUIRE(kly_terrain_height_at(t, cp.x, cp.z, &under));
+    KLY_EXPECT(cp.y > under && cp.y < under + 1.5f);
+    kly_physics_shape_release(box);
+    if (kly_runtime_renderer(rt)) {
+        /* looking north over the meadow: terrain below the horizon, foliage on it */
+        enum { W = 160, H = 90 };
+        uint8_t *px = kly_alloc(W * H * 4);
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+        uint32_t ground = 0, sky = 0;
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const uint8_t *p = &px[(y * W + x) * 4];
+                if (y > H / 2 + 6) ground += p[1] > p[2];
+                if (y < 6) sky += p[2] > p[0] + 40;
+            }
+        KLY_EXPECT(ground > (uint32_t)(W * (H / 2 - 6)) * 3 / 4);
+        KLY_EXPECT(sky > W * 3);
+        const char *keep = getenv("KLY_EDITOR_SCREENSHOTS");
+        if (keep && keep[0]) {
+            /* raw RGBA dump for inspection; PNG writing lives in the editor */
+            char path[600];
+            snprintf(path, sizeof path, "%s/jac_outdoors_%dx%d.rgba", keep, W, H);
+            kly_fs_mkdirs(keep);
+            kly_fs_write(path, px, W * H * 4);
+        }
+        kly_free(px);
+    }
     kly_runtime_destroy(rt);
 }

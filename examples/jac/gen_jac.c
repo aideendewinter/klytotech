@@ -11,14 +11,18 @@
  *   worlds/Main          32 x 16 x 32 m interior cells: "Entrance Hall",
  *                        "Gallery" and "Library", three rooms painted with
  *                        the Room tool and joined by doors
- *   worlds/Outdoors      64 x 32 x 64 m cells: a 3 x 3 meadow of terrain
- *                        tiles solved by WFC, one zone per footprint
+ *   worlds/Outdoors      64 x 32 x 64 m cells: a 3 x 3 grid of zones with
+ *                        one heightfield terrain tile per zone footprint
+ *                        (terrain/<column>.kterr): a level meadow in a bowl of
+ *                        rolling hills, a dirt path, rocky slopes, and
+ *                        foliage scattered into the zones it stands in
  *
  * Steps 9 and 10 (portals, world shifts) wait for those modules. */
 #include "kly/assets.h"
 #include "kly/fs.h"
 #include "kly/kdl.h"
 #include "kly/log.h"
+#include "kly/terrain.h"
 #include "kly/tilebuild.h"
 #include "kly/world.h"
 
@@ -344,9 +348,139 @@ static bool interior(const char *root, KlyProject *p) {
     return ok;
 }
 
+/* ---- Outdoors terrain ---- */
+
+static KlyTerrainLayer layer(const char *name, float r, float g, float b, float detail) {
+    KlyTerrainLayer l = { .color = { r, g, b, 1.0f }, .detail = detail };
+    snprintf(l.name, sizeof l.name, "%s", name);
+    return l;
+}
+
+static KlyFoliageType foliage(const char *name, KlyFoliageShape shape, uint32_t layer_index, float density, float max_slope,
+                              float min_height, float size, float r, float g, float b, bool hlod) {
+    KlyFoliageType f = { .layer = layer_index, .density = density, .max_slope_deg = max_slope, .min_height = min_height,
+                         .max_height = 96.0f, .min_scale = 0.75f, .max_scale = 1.3f, .size = size, .shape = (uint32_t)shape,
+                         .color = { r, g, b, 1.0f }, .hlod = hlod };
+    snprintf(f.name, sizeof f.name, "%s", name);
+    return f;
+}
+
+static KlyTerrainSettings outdoor_settings(void) {
+    KlyTerrainSettings s = kly_terrain_settings_default();
+    s.resolution = 65; /* 1 m samples over 64 m cells */
+    s.height_min = -32.0f;
+    s.height_max = 96.0f;
+    s.layer_count = 4;
+    s.layers[0] = layer("grass", 0.22f, 0.40f, 0.11f, 0.35f);
+    s.layers[1] = layer("dirt", 0.40f, 0.30f, 0.18f, 0.30f);
+    s.layers[2] = layer("rock", 0.45f, 0.44f, 0.42f, 0.50f);
+    s.layers[3] = layer("meadow", 0.36f, 0.47f, 0.15f, 0.40f);
+    s.foliage_count = 5;
+    s.foliage[0] = foliage("tuft", KLY_FOLIAGE_GRASS, 0, 0.015f, 30, -32, 0.7f, 0.28f, 0.52f, 0.16f, false);
+    s.foliage[1] = foliage("flower", KLY_FOLIAGE_GRASS, 3, 0.04f, 25, -32, 0.45f, 0.86f, 0.74f, 0.26f, false);
+    s.foliage[2] = foliage("bush", KLY_FOLIAGE_BUSH, 0, 0.0015f, 25, -32, 1.4f, 0.18f, 0.36f, 0.12f, true);
+    s.foliage[3] = foliage("pine", KLY_FOLIAGE_TREE, 0, 0.0015f, 35, 5, 9.0f, 0.12f, 0.28f, 0.12f, true);
+    s.foliage[4] = foliage("boulder", KLY_FOLIAGE_ROCK, 2, 0.004f, 60, -32, 1.2f, 0.50f, 0.49f, 0.46f, true);
+    return s;
+}
+
+static double smooth01(double e0, double e1, double x) {
+    double u = (x - e0) / (e1 - e0);
+    u = u < 0 ? 0 : u > 1 ? 1 : u;
+    return u * u * (3 - 2 * u);
+}
+
+/* A flat meadow (centred on the "Meadow" zone) in a bowl of rolling hills,
+ * a dirt path out of it, rock on the steep slopes. Only brushes, seeded
+ * noise and plain arithmetic: the same bytes on every platform. */
+static void outdoor_shape(KlyTerrain *t) {
+    for (int z = -1; z <= 1; ++z)
+        for (int x = -1; x <= 1; ++x) kly_terrain_tile_create(t, kly_terrain_column(x, z), 0.0);
+    /* the bowl: 1 m samples over x, z in [-64, 128] */
+    for (int64_t gz = -64; gz <= 128; ++gz)
+        for (int64_t gx = -64; gx <= 128; ++gx) {
+            double dx = (double)gx - 32.0, dz = (double)gz - 32.0, r = sqrt(dx * dx + dz * dz);
+            kly_terrain_set_height(t, gx, gz, 16.0 * smooth01(24.0, 92.0, r));
+        }
+    /* rolling hills, stronger away from the meadow */
+    for (int i = 0; i < 5; ++i)
+        for (int j = 0; j < 5; ++j) {
+            double cx = -48.0 + 44.0 * i, cz = -48.0 + 44.0 * j;
+            double dx = cx - 32.0, dz = cz - 32.0;
+            if (dx * dx + dz * dz < 40.0 * 40.0) continue;
+            kly_terrain_apply(t, &(KlyTerrainBrush){ .tool = KLY_TERRAIN_NOISE, .falloff = KLY_FALLOFF_SMOOTH, .radius = 40,
+                                                     .strength = 1, .hardness = 0.3f, .seed = 8, .noise_scale = 22 },
+                              cx, cz, NULL);
+        }
+    /* the meadow stays level, then everything is softened */
+    for (int i = 0; i < 4; ++i)
+        kly_terrain_apply(t, &(KlyTerrainBrush){ .tool = KLY_TERRAIN_FLATTEN, .falloff = KLY_FALLOFF_SMOOTH, .radius = 26,
+                                                 .strength = 0.8f, .hardness = 0.5f, .target_height = 0.0f },
+                          32, 32, NULL);
+    for (int i = 0; i < 5; ++i)
+        for (int j = 0; j < 5; ++j)
+            kly_terrain_apply(t, &(KlyTerrainBrush){ .tool = KLY_TERRAIN_SMOOTH, .falloff = KLY_FALLOFF_LINEAR, .radius = 30,
+                                                     .strength = 0.6f },
+                              -48.0 + 44.0 * i, -48.0 + 44.0 * j, NULL);
+    /* splat: meadow flowers in the middle, a dirt path east and north */
+    kly_terrain_apply(t, &(KlyTerrainBrush){ .tool = KLY_TERRAIN_PAINT, .falloff = KLY_FALLOFF_SMOOTH, .radius = 18,
+                                             .strength = 0.85f, .hardness = 0.4f, .layer = 3 },
+                      32, 32, NULL);
+    static const double path[][2] = { { 32, 32 }, { 56, 40 }, { 84, 46 }, { 112, 60 }, { 127, 70 } };
+    static const double north[][2] = { { 32, 32 }, { 26, 10 }, { 18, -20 }, { 14, -63 } };
+    KlyTerrainBrush dirt = { .tool = KLY_TERRAIN_PAINT, .falloff = KLY_FALLOFF_SMOOTH, .radius = 2.5f, .strength = 0.9f,
+                             .hardness = 0.5f, .layer = 1 };
+    for (int leg = 0; leg < 2; ++leg) {
+        const double (*pts)[2] = leg ? north : path;
+        int n = leg ? 4 : 5;
+        for (int k = 0; k + 1 < n; ++k)
+            for (int s = 0; s < 24; ++s) {
+                double u = s / 24.0;
+                kly_terrain_apply(t, &dirt, pts[k][0] + (pts[k + 1][0] - pts[k][0]) * u, pts[k][1] + (pts[k + 1][1] - pts[k][1]) * u, NULL);
+            }
+    }
+    /* rock where the ground is steeper than ~28 degrees */
+    for (int64_t gz = -64; gz <= 128; ++gz)
+        for (int64_t gx = -64; gx <= 128; ++gx) {
+            KlyVec3 nrm = kly_terrain_normal_at(t, (double)gx, (double)gz);
+            if (nrm.y > 0.883f) continue;
+            uint8_t w[KLY_TERRAIN_MAX_LAYERS];
+            kly_terrain_get_splat(t, gx, gz, w);
+            float steep = (0.883f - nrm.y) * 8.0f;
+            uint32_t rock = (uint32_t)(255.0f * (steep > 1 ? 1 : steep));
+            w[2] = (uint8_t)(w[2] > rock ? w[2] : rock);
+            kly_terrain_set_splat(t, gx, gz, w);
+        }
+}
+
+/* A zone file of the Outdoors world: its foliage section. */
+static bool write_outdoor_zone(const char *root, KlyWorld *w, KlyZoneKey key, const KlyTerrain *t) {
+    KlyIVec3 a = kly_world_zone_anchor(w, key);
+    char id[KLY_ZONE_ID_MAX];
+    kly_zone_id_format(a, id, sizeof id);
+    KlyStrBuf text = { 0 };
+    kly_sb_appendf(&text, "zone \"%s\" world=\"%s\"\n", id, kly_world_key(w));
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    KlyKdlNode *sec = kly_kdl_add(&doc, NULL, "section");
+    kly_kdl_arg(&doc, sec, kly_kdl_str(&doc, "foliage"));
+    uint32_t n;
+    const KlyFoliageInstance *inst = kly_terrain_foliage(t, key, &n);
+    kly_terrain_foliage_write(inst, n, kly_terrain_settings(t), &doc, sec);
+    kly_kdl_write(&doc.root, &text);
+    kly_kdl_free(&doc);
+    KlyStrBuf path = { 0 };
+    kly_project_zone_path(w, a, "", &path);
+    bool ok = put_sb(root, kly_sb_cstr(&path) + (kly_sb_cstr(&path)[0] == '/'), &text);
+    kly_sb_free(&path);
+    kly_sb_free(&text);
+    return ok;
+}
+
 static bool outdoors(const char *root, KlyProject *p) {
-    /* Step 8: a second world with its own grid, terrain tiles aligned to the
-     * zone footprints. */
+    /* Step 8: a second world with its own grid, and terrain tiles aligned to
+     * the zone footprints: one heightfield tile per zone column, foliage
+     * scattered into the zones it stands in. */
     KlyWorld *w = kly_project_world_create(p, &(KlyWorldDesc){ .key = "Outdoors", .display_name = "Outdoors",
                                                               .cell_size = { 64, 32, 64 }, .seed = 8 });
     kly_kdl_add(kly_world_extras(w), NULL, "tileset");
@@ -362,27 +496,27 @@ static bool outdoors(const char *root, KlyProject *p) {
     kly_tileset_write(&ts, &tsb);
     bool ok = put_sb(root, "tilesets/terrain.ktiles", &tsb);
     kly_sb_free(&tsb);
-    KlyTileGrid *g = kly_tile_grid_create();
-    KlyWfc *wfc = kly_wfc_create();
-    KlyWfcResult r = { 0 };
-    KlyWfcGridSolve s = { kly_cell_box(-16, 0, -16, 32, 1, 32), 88, 0, NULL, NULL };
-    ok = ok && kly_wfc_solve_grid(wfc, &ts, g, &s, &r);
-    kly_wfc_result_free(&r);
-    kly_wfc_destroy(wfc);
-    int32_t per[3] = { 16, 8, 16 };
+    kly_tileset_free(&ts);
+    KlyZoneKey keys[9];
     uint32_t n = 0;
     for (int z = -1; z <= 1 && ok; ++z)
         for (int x = -1; x <= 1 && ok; ++x) {
             KlyIVec3 c = kly_iv3(x, 0, z);
-            KlyZoneKey k;
-            ok = kly_world_zone_create(w, &c, 1, x == 0 && z == 0 ? "Meadow" : NULL, &k);
-            KlyStrBuf e = { 0 };
-            ground_entity(&e, 0x4a41430000000200ull + n++, 32.0f, 0.0f, 32.0f);
-            ok = ok && write_zone(root, w, k, kly_sb_cstr(&e), g, &ts, per);
-            kly_sb_free(&e);
+            ok = kly_world_zone_create(w, &c, 1, x == 0 && z == 0 ? "Meadow" : NULL, &keys[n++]);
         }
-    kly_tile_grid_destroy(g);
-    kly_tileset_free(&ts);
+    KlyTerrainSettings s = outdoor_settings();
+    kly_terrain_settings_to_world(w, &s);
+    KlyTerrain *t = ok ? kly_terrain_create(&(KlyTerrainDesc){ .world = w, .root = root }) : NULL;
+    ok = ok && t;
+    if (ok) {
+        outdoor_shape(t);
+        ok = kly_terrain_save(t);
+        for (uint32_t i = 0; i < n && ok; ++i) {
+            kly_terrain_scatter_zone(t, keys[i]);
+            ok = write_outdoor_zone(root, w, keys[i], t);
+        }
+    }
+    kly_terrain_destroy(t);
     return ok;
 }
 
