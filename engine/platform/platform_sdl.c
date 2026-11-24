@@ -340,6 +340,29 @@ void kly_window_destroy(KlyWindow *w) {
 uint32_t kly_window_id(const KlyWindow *w) { return SDL_GetWindowID(w->sdl); }
 void kly_window_set_title(KlyWindow *w, const char *title) { SDL_SetWindowTitle(w->sdl, title); }
 
+bool kly_window_native_handles(const KlyWindow *w, KlyWindowHandles *out) {
+    memset(out, 0, sizeof *out);
+    out->system = "";
+    SDL_PropertiesID p = SDL_GetWindowProperties(w->sdl);
+    if (!p) return false;
+    void *hwnd = SDL_GetPointerProperty(p, SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+    if (hwnd) {
+        *out = (KlyWindowHandles){ "win32", SDL_GetPointerProperty(p, SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER, NULL), hwnd, 0 };
+        return true;
+    }
+    void *wl = SDL_GetPointerProperty(p, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL);
+    if (wl) {
+        *out = (KlyWindowHandles){ "wayland", wl, SDL_GetPointerProperty(p, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL), 0 };
+        return true;
+    }
+    void *x = SDL_GetPointerProperty(p, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
+    if (x) {
+        *out = (KlyWindowHandles){ "x11", x, NULL, (uint64_t)SDL_GetNumberProperty(p, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0) };
+        return true;
+    }
+    return false;
+}
+
 bool kly_window_set_size(KlyWindow *w, int32_t width, int32_t height) {
     bool ok = SDL_SetWindowSize(w->sdl, width, height);
     SDL_SyncWindow(w->sdl);

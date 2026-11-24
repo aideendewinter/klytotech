@@ -429,7 +429,7 @@ bool ed_gpu_present(EdGpu *g, ImDrawData *dd, KlySwapchain *sc, KlyEditorFrameSt
 
 KlyRhi *kly_editor_rhi_create(int window_system, bool validation) {
     return kly_rhi_create(&(KlyRhiDesc){ .app_name = "klyto-editor",
-                                         .validation = validation ? KLY_RHI_VALIDATION_ON : KLY_RHI_VALIDATION_AUTO,
+                                         .validation = validation ? KLY_RHI_VALIDATION_ON : KLY_RHI_VALIDATION_OFF,
                                          .window_system = (KlyWindowSystem)window_system });
 }
 
@@ -442,3 +442,23 @@ void kly_editor_rhi_report(KlyRhi *rhi, uint32_t *live_resources, uint32_t *vali
 }
 
 void kly_editor_rhi_destroy(KlyRhi *rhi) { kly_rhi_destroy(rhi); }
+
+int kly_editor_window_system(const char *system) {
+    if (!system) return KLY_WINDOW_NONE;
+    if (strcmp(system, "win32") == 0) return KLY_WINDOW_WIN32;
+    if (strcmp(system, "x11") == 0) return KLY_WINDOW_XLIB;
+    if (strcmp(system, "wayland") == 0) return KLY_WINDOW_WAYLAND;
+    return KLY_WINDOW_NONE;
+}
+
+KlySwapchain *kly_editor_swapchain_create(KlyRhi *rhi, const char *system, void *display, void *window,
+                                          uint64_t window_id, uint32_t width, uint32_t height) {
+    KlyNativeWindow nw = { (KlyWindowSystem)kly_editor_window_system(system), display, window, window_id };
+    return kly_rhi_swapchain_create(rhi, &(KlySwapchainDesc){ .window = nw, .width = width, .height = height, .vsync = true });
+}
+
+bool kly_editor_swapchain_resize(KlyRhi *rhi, KlySwapchain *sc, uint32_t width, uint32_t height) {
+    return kly_rhi_swapchain_resize(rhi, sc, width, height);
+}
+
+void kly_editor_swapchain_destroy(KlyRhi *rhi, KlySwapchain *sc) { kly_rhi_swapchain_destroy(rhi, sc); }

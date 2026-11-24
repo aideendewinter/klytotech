@@ -240,6 +240,47 @@ KLY_TEST(editor_build_panel_tools_resolve_locally) {
     edt_fini(&t);
 }
 
+/* Frame cost with a few zones (reported, not asserted: machines differ). */
+KLY_TEST(editor_frame_cost_report) {
+    /* Timed without the validation layer (it dominates CPU time, and
+     * consecutive culled frames trip a render-graph sync report that belongs
+     * to the RHI, see the editor report). */
+    EdT t;
+    KlyEditorDesc d = { 0 };
+    edt_init_desc(&t, "perf", 1600, 900, false, &d);
+    t.rhi = kly_editor_rhi_create(0, false);
+    d.rhi = t.rhi;
+    t.ed = kly_editor_create(&d);
+    if (t.rhi) t.px = kly_alloc((size_t)t.w * t.h * 4);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Perf", t.dir, KLY_EDITOR_TEMPLATE_THIRD_PERSON));
+    KlyWorld *w = kly_editor_world(t.ed);
+    for (int i = 1; i <= 4; i++) {
+        KlyIVec3 c = kly_iv3(i % 2 ? i : -i, 0, i / 2);
+        KlyZoneKey z;
+        KLY_REQUIRE(kly_world_zone_create(w, &c, 1, NULL, &z));
+        kly_editor_set_active_zone(t.ed, "Main", c);
+        for (int k = 0; k < 40; k++) kly_editor_create_entity(t.ed, "Box", kly_v3((float)(k % 8) * 12 + 8, 1, (float)(k / 8) * 20 + 8));
+    }
+    kly_editor_set_active_zone(t.ed, "Main", kly_iv3(0, 0, 0));
+    kly_editor_build_apply(t.ed, KLY_BUILD_ROOM, kly_iv3(20, 0, 20), kly_iv3(30, 0, 30));
+    edt_frames(&t, 3);
+    double build = 0, render = 0, scene = 0;
+    const int n = 30;
+    for (int i = 0; i < n; i++) {
+        kly_editor_frame(t.ed, 1.0f / 60.0f, t.w, t.h);
+        if (t.rhi) kly_editor_render_offscreen(t.ed, NULL);
+        KlyEditorFrameStats st = kly_editor_frame_stats(t.ed);
+        build += st.build_ms;
+        render += st.render_ms;
+        scene += st.scene_ms;
+    }
+    KlyEditorFrameStats st = kly_editor_frame_stats(t.ed);
+    fprintf(stderr, "    note: editor frame (%u resident zones, %u scene boxes, %u vertices): build %.2f ms (scene %.2f), render %.2f ms\n",
+            st.resident_zones, st.scene_instances, st.vertices, build / n, scene / n, render / n);
+    KLY_EXPECT(st.resident_zones >= 3);
+    edt_fini(&t);
+}
+
 /* New project through the welcome screen UI (typing and clicking). */
 static bool new_project_via_ui(EdT *t, const char *name, const char *template_label) {
     edt_frames(t, 2);

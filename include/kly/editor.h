@@ -244,6 +244,13 @@ KlyRhi *kly_editor_rhi_create(int window_system, bool validation);
 /* Waits for the GPU, then reports live resources and validation errors. */
 void kly_editor_rhi_report(KlyRhi *rhi, uint32_t *live_resources, uint32_t *validation_errors);
 void kly_editor_rhi_destroy(KlyRhi *rhi);
+/* Window system id for kly_editor_rhi_create from a KlyWindowHandles.system
+ * name ("win32", "x11", "wayland"); 0 for anything else. */
+int kly_editor_window_system(const char *system);
+KlySwapchain *kly_editor_swapchain_create(KlyRhi *rhi, const char *system, void *display, void *window,
+                                          uint64_t window_id, uint32_t width, uint32_t height);
+bool kly_editor_swapchain_resize(KlyRhi *rhi, KlySwapchain *sc, uint32_t width, uint32_t height);
+void kly_editor_swapchain_destroy(KlyRhi *rhi, KlySwapchain *sc);
 
 /* Path of the running executable (hosts pass it as play_child_exe). */
 bool kly_editor_self_exe(char *buf, size_t cap);
