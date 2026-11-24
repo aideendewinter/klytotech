@@ -74,8 +74,12 @@ typedef enum KlyTileFace {
     KLY_FACE_NY,
     KLY_FACE_PZ,
     KLY_FACE_NZ,
-    KLY_FACE_COUNT,
 } KlyTileFace;
+/* Both face enums have six faces; the count is shared so world.h and
+ * tiles.h can be included together. */
+#ifndef KLY_FACE_COUNT
+#define KLY_FACE_COUNT 6
+#endif
 
 static inline int32_t kly_face_dx(uint32_t f) { return f == KLY_FACE_PX ? 1 : f == KLY_FACE_NX ? -1 : 0; }
 static inline int32_t kly_face_dy(uint32_t f) { return f == KLY_FACE_PY ? 1 : f == KLY_FACE_NY ? -1 : 0; }

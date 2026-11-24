@@ -151,8 +151,12 @@ typedef enum KlyFace {
     KLY_FACE_NEG_X, KLY_FACE_POS_X,
     KLY_FACE_NEG_Y, KLY_FACE_POS_Y,
     KLY_FACE_NEG_Z, KLY_FACE_POS_Z,
-    KLY_FACE_COUNT,
 } KlyFace;
+/* Both face enums have six faces; the count is shared so world.h and
+ * tiles.h can be included together. */
+#ifndef KLY_FACE_COUNT
+#define KLY_FACE_COUNT 6
+#endif
 #define KLY_FACE_BIT(f) (1u << (f))
 
 /* Creates a zone owning the given face-connected, unowned cells. The anchor

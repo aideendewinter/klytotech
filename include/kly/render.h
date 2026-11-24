@@ -53,8 +53,12 @@ typedef struct KlyMeshData {
     uint32_t submesh_count;
 } KlyMeshData;
 
+/* Same bit in cooked materials (assets.h) and render materials (render.h),
+ * shared so both headers can be included together. */
+#ifndef KLY_MATERIAL_DOUBLE_SIDED
+#define KLY_MATERIAL_DOUBLE_SIDED (1u << 0)
+#endif
 typedef enum KlyMaterialFlags {
-    KLY_MATERIAL_DOUBLE_SIDED = 1u << 0,
     KLY_MATERIAL_ALPHA_MASK = 1u << 1,
 } KlyMaterialFlags;
 
