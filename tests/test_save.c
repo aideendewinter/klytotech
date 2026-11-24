@@ -729,3 +729,69 @@ KLY_TEST(save_many_entities_scale_linearly) {
     kly_save_destroy(s);
     kly_ecs_destroy(ecs);
 }
+
+/* ---- fuzzing: mutated files with a valid checksum reach every parser ---- */
+
+static void fix_checksum(uint8_t *p, uint32_t len) {
+    uint64_t h = kly_hash_bytes(p, len - 8, 0x6b736176652d6331ull); /* KSAVE_CHECK_SEED */
+    for (int i = 0; i < 8; ++i) p[len - 8 + i] = (uint8_t)(h >> (8 * i));
+}
+
+KLY_TEST(fuzz_save_reader) {
+    KlyEcs *ecs = make_ecs();
+    KlySave *s = make_save(ecs);
+    KlyRng loot = kly_rng_stream("loot.chest");
+    play(ecs, s, &loot);
+    KlyBinWriter w = { 0 };
+    kly_save_write_mem(s, &w);
+    uint32_t cap = w.bytes.len + 64;
+    uint8_t *buf = kly_alloc(cap);
+    KlyRng rng = kly_rng_seed(0x5a7e, 3);
+    KlySaveReport rep = { 0 };
+    kly_log_set_stderr(false);
+    int loaded = 0;
+    for (int iter = 0; iter < 3000; ++iter) {
+        uint32_t len = w.bytes.len - 8;
+        memcpy(buf, w.bytes.data, len);
+        /* Keep the magic so mutations reach the structure behind it. */
+        uint32_t edits = 1 + kly_rng_below(&rng, 3);
+        for (uint32_t e = 0; e < edits; ++e) {
+            uint32_t at = 4 + kly_rng_below(&rng, len - 4);
+            switch (kly_rng_below(&rng, 4)) {
+            case 0: buf[at] ^= (uint8_t)(1u << kly_rng_below(&rng, 8)); break;
+            case 1: buf[at] = (uint8_t)kly_rng_u32(&rng); break;
+            case 2: buf[at] = (uint8_t)(buf[at] + 1); break;
+            default: { /* delete a span */
+                uint32_t r = 1 + kly_rng_below(&rng, 8); /* KLY_MIN evaluates twice */
+                uint32_t n = KLY_MIN(len - at, r);
+                memmove(buf + at, buf + at + n, len - at - n);
+                len -= n;
+                break;
+            }
+            }
+        }
+        len += 8;
+        fix_checksum(buf, len);
+        uint64_t before = kly_save_state_hash(s);
+        if (kly_save_read_mem(s, buf, len, &rep)) {
+            loaded++;
+            /* Whatever loaded writes back as a file that loads again. */
+            KlyBinWriter w2 = { 0 };
+            kly_save_write_mem(s, &w2);
+            KLY_EXPECT(kly_save_read_mem(s, w2.bytes.data, w2.bytes.len, &rep));
+            kly_bin_free(&w2);
+        } else {
+            KLY_EXPECT(rep.error[0] != 0);
+            KLY_EXPECT_EQ_U64(kly_save_state_hash(s), before); /* rejected before any change */
+        }
+        kly_save_report_free(&rep);
+    }
+    kly_log_set_stderr(true);
+    KLY_EXPECT(loaded > 0);
+    /* The original still loads. */
+    KLY_EXPECT(kly_save_read_mem(s, w.bytes.data, w.bytes.len, NULL));
+    kly_free(buf);
+    kly_bin_free(&w);
+    kly_save_destroy(s);
+    kly_ecs_destroy(ecs);
+}

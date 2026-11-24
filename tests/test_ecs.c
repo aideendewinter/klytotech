@@ -1,6 +1,10 @@
 #include "kly_test.h"
 #include "kly/ecs.h"
 #include "kly/log.h"
+#include "kly/rng.h"
+
+#include <stdio.h>
+#include <string.h>
 
 #define POS_FIELDS(F) F(float, x, KLY_NONE) F(float, y, KLY_NONE)
 KLY_COMPONENT(Pos, POS_FIELDS)
@@ -568,4 +572,120 @@ KLY_TEST(ecs_system_commands_stay_deferred_across_job_waits) {
     KLY_EXPECT(kly_has(ecs, e, Enemy));
     kly_ecs_destroy(ecs);
     kly_jobs_destroy(js);
+}
+
+/* ---- property test: random operations against a simple model ---- */
+
+typedef struct ModelEnt {
+    KlyEntity e;
+    bool alive, has_pos, enemy, sel, has_label;
+    float x;
+    int parent; /* slot, or -1 */
+    uint32_t label;
+} ModelEnt;
+
+static void model_kill(ModelEnt *m, int n, int slot) {
+    if (!m[slot].alive) return;
+    m[slot].alive = false;
+    for (int i = 0; i < n; ++i)
+        if (m[i].alive && m[i].parent == slot) model_kill(m, n, i); /* ChildOf cascades */
+}
+
+KLY_TEST(ecs_random_operations_match_model) {
+    enum { SLOTS = 96, STEPS = 6000 };
+    KlyEcs *ecs = make_ecs(NULL);
+    ModelEnt m[SLOTS];
+    memset(m, 0, sizeof m);
+    int n = 0;
+    KlyRng rng = kly_rng_seed(0xec5, 9);
+    char text[32];
+    for (int step = 0; step < STEPS; ++step) {
+        int s = n ? (int)kly_rng_below(&rng, (uint32_t)n) : -1;
+        uint32_t op = n < 4 ? 0 : kly_rng_below(&rng, 10);
+        if (op == 0 && n < SLOTS) {
+            m[n] = (ModelEnt){ .e = kly_entity_new(ecs), .alive = true, .parent = -1 };
+            n++;
+            continue;
+        }
+        if (s < 0 || !m[s].alive) continue;
+        KlyEntity e = m[s].e;
+        switch (op) {
+        case 1:
+            if (kly_rng_below(&rng, 4) == 0) {
+                kly_entity_delete(ecs, e);
+                model_kill(m, n, s);
+            }
+            break;
+        case 2:
+            m[s].x = (float)kly_rng_below(&rng, 1000);
+            m[s].has_pos = true;
+            kly_set(ecs, e, Pos, { m[s].x, -m[s].x });
+            break;
+        case 3:
+            kly_remove(ecs, e, Pos);
+            m[s].has_pos = false;
+            break;
+        case 4:
+            if (m[s].enemy) kly_remove(ecs, e, Enemy);
+            else kly_add(ecs, e, Enemy);
+            m[s].enemy = !m[s].enemy;
+            break;
+        case 5:
+            if (m[s].sel) kly_remove(ecs, e, Selected);
+            else kly_add(ecs, e, Selected);
+            m[s].sel = !m[s].sel;
+            break;
+        case 6: {
+            int p = (int)kly_rng_below(&rng, (uint32_t)n);
+            if (!m[p].alive) break;
+            kly_add_id(ecs, e, kly_pair(KLY_ID(ChildOf), m[p].e)); /* exclusive: replaces */
+            m[s].parent = p;
+            break;
+        }
+        case 7:
+            kly_remove_id(ecs, e, kly_pair_wildcard(KLY_ID(ChildOf)));
+            m[s].parent = -1;
+            break;
+        case 8:
+            m[s].label = kly_rng_u32(&rng);
+            m[s].has_label = true;
+            snprintf(text, sizeof text, "L%u", m[s].label);
+            kly_set(ecs, e, Label, { .text = text });
+            break;
+        default: { /* copy a component from another entity */
+            int o = (int)kly_rng_below(&rng, (uint32_t)n);
+            if (!m[o].alive || !m[o].has_label) break;
+            kly_set_id(ecs, e, KLY_ID(Label), kly_get(ecs, m[o].e, Label));
+            m[s].label = m[o].label;
+            m[s].has_label = true;
+            break;
+        }
+        }
+        bool ok = true;
+        uint32_t alive = 0;
+        for (int i = 0; i < n; ++i) {
+            const ModelEnt *me = &m[i];
+            ok &= kly_entity_alive(ecs, me->e) == me->alive;
+            if (!me->alive) continue;
+            alive++;
+            const Pos *p = kly_get(ecs, me->e, Pos);
+            ok &= (p != NULL) == me->has_pos;
+            if (p && me->has_pos) ok &= p->x == me->x && p->y == -me->x;
+            ok &= kly_has(ecs, me->e, Enemy) == me->enemy;
+            ok &= kly_has(ecs, me->e, Selected) == me->sel;
+            ok &= kly_target(ecs, me->e, KLY_ID(ChildOf), 0) == (me->parent >= 0 ? m[me->parent].e : 0);
+            const Label *l = kly_get(ecs, me->e, Label);
+            ok &= (l != NULL) == me->has_label;
+            if (l && me->has_label) {
+                snprintf(text, sizeof text, "L%u", me->label);
+                ok &= l->text && strcmp(l->text, text) == 0;
+            }
+        }
+        ok &= kly_entity_count(ecs) == alive;
+        if (!ok) {
+            kly_test_fail(__FILE__, __LINE__, "ECS diverged from the model at step %d (op %u)", step, op);
+            break;
+        }
+    }
+    kly_ecs_destroy(ecs);
 }

@@ -1,5 +1,6 @@
 #include "kly_test.h"
 #include "kly/kdl.h"
+#include "kly/rng.h"
 #include "kly/serial.h"
 
 #include <math.h>
@@ -499,5 +500,140 @@ KLY_TEST(serial_binary_skip_rejects_hostile_nesting) {
     KLY_EXPECT(kly_serial_read_bin(&ctx, inner, &v, &r));
     KLY_EXPECT_EQ_INT(v.b, 9);
     kly_bin_free(&w);
+    kly_types_destroy(reg);
+}
+
+/* ---- fuzzing (deterministic seeds, bounded) ---- */
+
+static void mutate(KlyRng *rng, uint8_t *p, uint32_t *len, uint32_t cap) {
+    uint32_t edits = 1 + kly_rng_below(rng, 4);
+    for (uint32_t e = 0; e < edits && *len; ++e) {
+        uint32_t at = kly_rng_below(rng, *len);
+        switch (kly_rng_below(rng, 6)) {
+        case 0: p[at] ^= (uint8_t)(1u << kly_rng_below(rng, 8)); break;
+        case 1: p[at] = (uint8_t)kly_rng_u32(rng); break;
+        case 2: *len = at; break; /* truncate */
+        case 3: /* duplicate a span */
+            if (*len < cap) {
+                uint32_t r = 1 + kly_rng_below(rng, 16); /* KLY_MIN evaluates twice */
+                uint32_t n = KLY_MIN(cap - *len, r);
+                n = KLY_MIN(n, *len - at);
+                memmove(p + at + n, p + at, *len - at);
+                *len += n;
+            }
+            break;
+        case 4: { /* delete a span */
+            uint32_t r = 1 + kly_rng_below(rng, 8);
+            uint32_t n = KLY_MIN(*len - at, r);
+            memmove(p + at, p + at + n, *len - at - n);
+            *len -= n;
+            break;
+        }
+        default: { /* interesting values */
+            static const uint8_t vals[] = { 0, 0x7f, 0x80, 0xff, 9, 10, 6, 8 };
+            p[at] = vals[kly_rng_below(rng, KLY_ARRAY_COUNT(vals))];
+            break;
+        }
+        }
+    }
+}
+
+KLY_TEST(fuzz_serial_binary_reader) {
+    KlyTypeId tid;
+    KlyTypeRegistry *reg = thing_types(&tid);
+    Thing a;
+    kly_value_init(reg, tid, &a, 1);
+    fill_thing(&a);
+    KlySerialCtx ctx = kly_serial_ctx(reg);
+    KlyStrBuf warn = { 0 };
+    ctx.warnings = &warn;
+    KlyBinWriter w = { 0 };
+    kly_serial_write_bin(&ctx, tid, &a, NULL, &w);
+    uint32_t cap = w.bytes.len + 256;
+    uint8_t *buf = kly_alloc(cap);
+    KlyRng rng = kly_rng_seed(0xf022, 1);
+    for (int iter = 0; iter < 20000; ++iter) {
+        uint32_t len = w.bytes.len;
+        memcpy(buf, w.bytes.data, len);
+        mutate(&rng, buf, &len, cap);
+        Thing b;
+        kly_value_init(reg, tid, &b, 1);
+        KlyBinReader r = kly_bin_reader(buf, len);
+        kly_serial_read_bin(&ctx, tid, &b, &r);
+        /* Whatever was read is a valid value: copy, hash and write it. */
+        Thing c;
+        kly_value_init(reg, tid, &c, 1);
+        kly_value_copy(reg, tid, &c, &b, 1);
+        KLY_EXPECT(kly_value_equal(reg, tid, &b, &c));
+        kly_value_hash(reg, tid, &b, 0);
+        KlyBinWriter w2 = { 0 };
+        kly_serial_write_bin(&ctx, tid, &b, NULL, &w2);
+        kly_bin_free(&w2);
+        kly_value_fini(reg, tid, &c, 1);
+        kly_value_fini(reg, tid, &b, 1);
+        kly_sb_clear(&warn);
+    }
+    kly_free(buf);
+    kly_sb_free(&warn);
+    kly_bin_free(&w);
+    kly_value_fini(reg, tid, &a, 1);
+    kly_types_destroy(reg);
+}
+
+KLY_TEST(fuzz_kdl_parser_and_reader) {
+    KlyTypeId tid;
+    KlyTypeRegistry *reg = thing_types(&tid);
+    Thing a;
+    kly_value_init(reg, tid, &a, 1);
+    fill_thing(&a);
+    KlySerialCtx ctx = kly_serial_ctx(reg);
+    KlyStrBuf warn = { 0 };
+    ctx.warnings = &warn;
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    KlyKdlNode *n = kly_kdl_add(&doc, NULL, "Thing");
+    kly_serial_write_kdl(&ctx, tid, &a, NULL, &doc, n);
+    KlyStrBuf text = { 0 };
+    kly_kdl_write(&doc.root, &text);
+    kly_sb_append_c(&text, "x (t)#\"raw\"# 0x1f -0b1 1_0.5e3 \"\\u{1F600}\\n\" /* c */ k=#null { y; }\n");
+    kly_kdl_free(&doc);
+    uint32_t cap = (uint32_t)text.len + 256;
+    uint8_t *buf = kly_alloc(cap);
+    KlyRng rng = kly_rng_seed(0xfd1, 2);
+    for (int iter = 0; iter < 20000; ++iter) {
+        uint32_t len = (uint32_t)text.len;
+        memcpy(buf, text.data, len);
+        mutate(&rng, buf, &len, cap);
+        KlyKdlDoc d;
+        kly_kdl_init(&d);
+        if (kly_kdl_parse(&d, (KlyStr){ (const char *)buf, len })) {
+            /* Round trip: what we write must parse to the same text again. */
+            KlyStrBuf o1 = { 0 }, o2 = { 0 };
+            kly_kdl_write(&d.root, &o1);
+            KlyKdlDoc d2;
+            kly_kdl_init(&d2);
+            KLY_EXPECT(kly_kdl_parse(&d2, kly_sb_str(&o1)));
+            kly_kdl_write(&d2.root, &o2);
+            KLY_EXPECT(o1.len == o2.len && memcmp(kly_sb_cstr(&o1), kly_sb_cstr(&o2), o1.len) == 0);
+            kly_kdl_free(&d2);
+            kly_sb_free(&o1);
+            kly_sb_free(&o2);
+            const KlyKdlNode *t = kly_kdl_child(&d.root, "Thing");
+            if (t) {
+                Thing b;
+                kly_value_init(reg, tid, &b, 1);
+                kly_serial_read_kdl(&ctx, tid, &b, t);
+                kly_value_fini(reg, tid, &b, 1);
+            }
+        } else {
+            KLY_EXPECT(d.error[0] != 0);
+        }
+        kly_kdl_free(&d);
+        kly_sb_clear(&warn);
+    }
+    kly_free(buf);
+    kly_sb_free(&text);
+    kly_sb_free(&warn);
+    kly_value_fini(reg, tid, &a, 1);
     kly_types_destroy(reg);
 }
