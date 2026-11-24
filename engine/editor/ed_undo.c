@@ -197,6 +197,18 @@ static void caps_clear(KlyUndoStack *u) {
     kly_vec_clear(&u->caps);
 }
 
+static void caps_drop(KlyUndoStack *u, KlyEntity e, KlyId comp) {
+    for (uint32_t i = 0; i < u->caps.len; i++) {
+        Capture *c = &u->caps.data[i];
+        if (c->e != e || c->comp != comp) continue;
+        const KlyTypeDesc *t = kly_component_type(u->ecs, c->comp);
+        if (t) kly_value_fini(kly_ecs_types(u->ecs), t->id, c->value, 1);
+        kly_free(c->value);
+        kly_vec_remove_at(&u->caps, i);
+        return;
+    }
+}
+
 void kly_undo_clear(KlyUndoStack *u) {
     kly_vec_foreach(Entry, e, &u->entries) entry_free(u, e);
     kly_vec_clear(&u->entries);
@@ -383,12 +395,15 @@ static void *field_at(const KlyTypeRegistry *reg, const KlyTypeDesc *t, void *ba
 bool kly_undo_set_field(KlyUndoStack *u, KlyEntity e, KlyId comp, const char *path, const void *value) {
     const KlyTypeDesc *t = kly_component_type(u->ecs, comp);
     if (!t || !kly_get_id(u->ecs, e, comp)) return false;
+    bool had = kly_undo_capturing(u, e, comp);
     if (!kly_undo_capture(u, e, comp)) return false;
     void *v = kly_get_mut_id(u->ecs, e, comp);
     KlyTypeId ft = 0;
     void *dst = field_at(kly_ecs_types(u->ecs), t, v, path, &ft);
     if (!dst) {
-        caps_clear(u);
+        /* Drop only the capture made here: others belong to gestures in
+         * progress (an inspector drag on another component). */
+        if (!had) caps_drop(u, e, comp);
         return false;
     }
     kly_value_copy(kly_ecs_types(u->ecs), ft, dst, value, 1);
