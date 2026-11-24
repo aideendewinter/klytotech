@@ -204,6 +204,38 @@ void kly_cmd_barriers(KlyCmd *cmd, const KlyBarrier *bs, uint32_t count) {
     vk_cmd_barriers_layouts(cmd, bs, NULL, NULL, count);
 }
 
+/* Queue family ownership transfer to / from outside the device, in
+ * VK_IMAGE_LAYOUT_GENERAL (external textures, see rhi.h). */
+static void external_transfer(KlyCmd *cmd, KlyTexture tex, uint32_t access, bool release) {
+    KlyRhi *rhi = cmd->rhi;
+    VkTextureRes *t = vk_texture(rhi, tex);
+    if (!t || !t->external) return;
+    VkPipelineStageFlags2 st;
+    VkAccessFlags2 ac;
+    vk_access_to_vk(access, &st, &ac);
+    uint32_t family = rhi->queues[cmd->phys].family;
+    VkImageLayout layout = vk_layout(kly_access_layout(access));
+    VkImageMemoryBarrier2 b = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+        .srcStageMask = release ? st : VK_PIPELINE_STAGE_2_NONE,
+        .srcAccessMask = release ? ac : 0,
+        .dstStageMask = release ? VK_PIPELINE_STAGE_2_NONE : st,
+        .dstAccessMask = release ? 0 : ac,
+        .oldLayout = release ? layout : VK_IMAGE_LAYOUT_GENERAL,
+        .newLayout = release ? VK_IMAGE_LAYOUT_GENERAL : layout,
+        .srcQueueFamilyIndex = release ? family : VK_QUEUE_FAMILY_EXTERNAL,
+        .dstQueueFamilyIndex = release ? VK_QUEUE_FAMILY_EXTERNAL : family,
+        .image = t->image,
+        .subresourceRange = { t->aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS },
+    };
+    VkDependencyInfo di = { .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
+                            .pImageMemoryBarriers = &b };
+    vkCmdPipelineBarrier2(cmd->cb, &di);
+}
+
+void kly_cmd_external_release(KlyCmd *cmd, KlyTexture t, uint32_t before) { external_transfer(cmd, t, before, true); }
+void kly_cmd_external_acquire(KlyCmd *cmd, KlyTexture t, uint32_t after) { external_transfer(cmd, t, after, false); }
+
 void vk_cmd_barriers_layouts(KlyCmd *cmd, const KlyBarrier *bs, const KlyLayout *old_layouts,
                              const KlyLayout *new_layouts, uint32_t count) {
     KlyRhi *rhi = cmd->rhi;
@@ -483,8 +515,18 @@ static void staging_done(KlyRhi *rhi, KlyBuffer b) {
     if (b.id != rhi->staging.id) kly_rhi_buffer_destroy(rhi, b);
 }
 
+/* Bytes one (mip, layer) copy of the texture reads or writes: a 3D mip is
+ * copied whole, every slice of it. */
+static uint64_t subresource_bytes(const VkTextureRes *t, uint32_t mip) {
+    uint64_t n = kly_format_mip_bytes(t->desc.format, t->desc.width, t->desc.height, mip);
+    if (t->desc.type == KLY_TEXTURE_3D) n *= KLY_MAX(t->desc.depth_or_layers >> mip, 1u);
+    return n;
+}
+
 bool kly_cmd_upload_buffer(KlyCmd *cmd, KlyBuffer dst, uint64_t dof, const void *data, uint64_t size) {
     if (size == 0) return true;
+    VkBufferRes *d = vk_buffer(cmd->rhi, dst);
+    if (!d || dof > d->size || size > d->size - dof) return false;
     KlyBuffer sb;
     uint64_t so;
     if (!staging_alloc(cmd, size, &sb, &so)) return false;
@@ -495,6 +537,10 @@ bool kly_cmd_upload_buffer(KlyCmd *cmd, KlyBuffer dst, uint64_t dof, const void 
 }
 
 bool kly_cmd_upload_texture(KlyCmd *cmd, KlyTexture dst, uint32_t mip, uint32_t layer, const void *data, uint64_t size) {
+    /* The copy reads the whole subresource from staging, whatever size says. */
+    VkTextureRes *t = vk_texture(cmd->rhi, dst);
+    if (!t || mip >= t->desc.mip_levels || size < subresource_bytes(t, mip)) return false;
+    size = subresource_bytes(t, mip);
     KlyBuffer sb;
     uint64_t so;
     if (!staging_alloc(cmd, size, &sb, &so)) return false;
@@ -587,8 +633,7 @@ bool kly_rhi_upload_texture_now(KlyRhi *rhi, KlyTexture dst, uint32_t mip, uint3
                                 uint64_t size, uint32_t final_access) {
     VkTextureRes *t = vk_texture(rhi, dst);
     if (!t) return false;
-    uint64_t need = kly_format_mip_bytes(t->desc.format, t->desc.width, t->desc.height, mip);
-    if (t->desc.type == KLY_TEXTURE_3D) need *= KLY_MAX(t->desc.depth_or_layers >> mip, 1u);
+    uint64_t need = subresource_bytes(t, mip);
     if (size < need) return false;
     KlyBuffer tmp = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = need, .memory = KLY_MEMORY_UPLOAD, .name = "upload" });
     if (!tmp.id) return false;
@@ -648,7 +693,7 @@ bool kly_rhi_readback_texture_now(KlyRhi *rhi, KlyTexture src, uint32_t mip, uin
                                   void *out, uint64_t size) {
     VkTextureRes *t = vk_texture(rhi, src);
     if (!t) return false;
-    uint64_t need = kly_format_mip_bytes(t->desc.format, t->desc.width, t->desc.height, mip);
+    uint64_t need = subresource_bytes(t, mip); /* a 3D mip comes back whole */
     if (size < need) return false;
     KlyBuffer tmp = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = need, .memory = KLY_MEMORY_READBACK, .name = "readback" });
     if (!tmp.id) return false;

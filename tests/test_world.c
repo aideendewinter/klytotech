@@ -447,6 +447,28 @@ KLY_TEST(graph_portal_edges_refcounted) {
     kly_project_destroy(p);
 }
 
+/* A portal edge stored before its target was merged away still names the
+ * absorbed zone: adding and removing through either key must find it. */
+KLY_TEST(graph_portal_edges_survive_target_merge) {
+    KlyProject *p = make_project(NULL);
+    KlyWorld *w = kly_project_world_create(p, &(KlyWorldDesc){ .key = "Main" });
+    KlyZoneKey x = make_zone(w, C(0, 0, 9));
+    KlyZoneKey a = make_zone(w, C(5, 0, 0));
+    KlyZoneKey b = make_zone(w, C(6, 0, 0));
+    KLY_REQUIRE(kly_project_portal_edge_add(p, x, a, KLY_EDGE_LOD, true));
+    KLY_REQUIRE(kly_world_zone_merge(w, b, a));
+    KLY_EXPECT_EQ_INT(kly_project_edge_level(p, x, b), KLY_EDGE_LOD);
+    /* A second link to the survivor shares the record. */
+    KLY_EXPECT(kly_project_portal_edge_add(p, x, b, KLY_EDGE_LOD, false));
+    KLY_EXPECT(kly_project_portal_edge_remove(p, x, b, KLY_EDGE_LOD, false));
+    KLY_EXPECT_EQ_INT(kly_project_edge_level(p, x, b), KLY_EDGE_LOD);
+    /* The original link goes away completely, named by the alias. */
+    KLY_EXPECT(kly_project_portal_edge_remove(p, x, a, KLY_EDGE_LOD, true));
+    KLY_EXPECT_EQ_INT(kly_project_edge_level(p, x, b), KLY_EDGE_NONE);
+    KLY_EXPECT_EQ_INT(kly_project_edge_level(p, b, x), KLY_EDGE_NONE);
+    kly_project_destroy(p);
+}
+
 KLY_TEST(graph_follows_cell_edits_and_merges) {
     KlyProject *p = make_project(NULL);
     KlyWorld *w = kly_project_world_create(p, &(KlyWorldDesc){ .key = "Main" });
@@ -707,4 +729,240 @@ KLY_TEST(membership_updates_in_zone_with_hysteresis) {
     KLY_EXPECT(kly_world_zone_entity(w, real) == sky);
     kly_project_destroy(p);
     kly_ecs_destroy(ecs);
+}
+
+/* ---- property: zone cell edits against a reference model ----
+ * Random creates, cell additions and removals, merges and destroys in a
+ * small box (near the origin, and against both ends of the cell range),
+ * checked after every step against a plain model of who owns what, which
+ * IDs are taken and where aliases lead; every few steps the world also
+ * round-trips through its file. */
+
+#define PM_X 6
+#define PM_Y 2
+#define PM_Z 5
+#define PM_CELLS (PM_X * PM_Y * PM_Z)
+#define PM_ZONES 64
+
+typedef struct PmZone {
+    KlyZoneKey key;
+    KlyIVec3 anchor;
+    bool alive;
+    int forward; /* merged into (when !alive and forward >= 0) */
+} PmZone;
+
+typedef struct PmModel {
+    KlyIVec3 base;
+    int owner[PM_CELLS]; /* zone index or -1 */
+    PmZone z[PM_ZONES];
+    int count;
+} PmModel;
+
+static KlyIVec3 pm_cell(const PmModel *m, int i) {
+    return kly_iv3(m->base.x + i % PM_X, m->base.y + (i / PM_X) % PM_Y, m->base.z + i / (PM_X * PM_Y));
+}
+static int pm_index(const PmModel *m, KlyIVec3 c) {
+    int64_t x = (int64_t)c.x - m->base.x, y = (int64_t)c.y - m->base.y, z = (int64_t)c.z - m->base.z;
+    if (x < 0 || y < 0 || z < 0 || x >= PM_X || y >= PM_Y || z >= PM_Z) return -1;
+    return (int)(x + PM_X * (y + PM_Y * z));
+}
+static int pm_resolve(const PmModel *m, int z) {
+    while (z >= 0 && !m->z[z].alive) z = m->z[z].forward;
+    return z;
+}
+/* A location ID is taken while a live zone has it as key or alias. */
+static bool pm_taken(const PmModel *m, KlyZoneKey k) {
+    for (int i = 0; i < m->count; ++i)
+        if (m->z[i].key == k && pm_resolve(m, i) >= 0) return true;
+    return false;
+}
+static const KlyIVec3 pm_dirs[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+
+/* Are the cells marked in `set` face-connected (and non-empty)? */
+static bool pm_connected(const PmModel *m, const bool *set) {
+    int first = -1, total = 0;
+    for (int i = 0; i < PM_CELLS; ++i)
+        if (set[i]) {
+            total++;
+            if (first < 0) first = i;
+        }
+    if (!total) return false;
+    bool seen[PM_CELLS] = { false };
+    int stack[PM_CELLS], sp = 0, reached = 0;
+    stack[sp++] = first;
+    seen[first] = true;
+    while (sp) {
+        int c = stack[--sp];
+        reached++;
+        for (int d = 0; d < 6; ++d) {
+            int n = pm_index(m, kly_iv3_add(pm_cell(m, c), pm_dirs[d]));
+            if (n >= 0 && set[n] && !seen[n]) {
+                seen[n] = true;
+                stack[sp++] = n;
+            }
+        }
+    }
+    return reached == total;
+}
+
+static void pm_check(const PmModel *m, KlyWorld *w, int step) {
+    uint32_t alive = 0;
+    for (int i = 0; i < PM_CELLS; ++i) {
+        int o = m->owner[i];
+        KlyZoneKey want = o >= 0 ? m->z[o].key : 0;
+        if (kly_world_zone_at_cell(w, pm_cell(m, i)) != want) {
+            kly_test_fail(__FILE__, __LINE__, "step %d: owner of cell %d differs", step, i);
+            return;
+        }
+    }
+    for (int z = 0; z < m->count; ++z) {
+        /* A freed location ID may be taken again by a later zone. */
+        KlyZoneKey want = 0;
+        for (int j = 0; j < m->count && !want; ++j) {
+            int to = m->z[j].key == m->z[z].key ? pm_resolve(m, j) : -1;
+            if (to >= 0) want = m->z[to].key;
+        }
+        if (kly_world_zone_resolve(w, m->z[z].key) != want) {
+            kly_test_fail(__FILE__, __LINE__, "step %d: zone %d resolves wrongly", step, z);
+            return;
+        }
+        if (!m->z[z].alive) continue;
+        alive++;
+        uint32_t n = 0, mine = 0;
+        kly_world_zone_cells(w, m->z[z].key, &n);
+        for (int i = 0; i < PM_CELLS; ++i) mine += m->owner[i] == z;
+        if (n != mine || !kly_iv3_eq(kly_world_zone_anchor(w, m->z[z].key), m->z[z].anchor))
+            kly_test_fail(__FILE__, __LINE__, "step %d: zone %d has %u cells (model %u) or moved", step, z, n, mine);
+    }
+    KLY_EXPECT_EQ_INT(kly_world_zone_count(w), alive);
+}
+
+static void pm_round_trip(KlyWorld *w, int step) {
+    KlyStrBuf a = { 0 }, b = { 0 }, err = { 0 };
+    kly_world_write_kworld(w, &a);
+    KlyProject *q = make_project(NULL);
+    KlyWorld *v = kly_project_world_create(q, &(KlyWorldDesc){ .key = "Main" });
+    if (!kly_world_read_kworld(v, kly_sb_str(&a), "pm", &err))
+        kly_test_fail(__FILE__, __LINE__, "step %d: written world does not read back: %s", step, kly_sb_cstr(&err));
+    kly_world_write_kworld(v, &b);
+    if (strcmp(kly_sb_cstr(&a), kly_sb_cstr(&b)) != 0)
+        kly_test_fail(__FILE__, __LINE__, "step %d: world file changes on a round trip", step);
+    kly_project_destroy(q);
+    kly_sb_free(&a);
+    kly_sb_free(&b);
+    kly_sb_free(&err);
+}
+
+static uint64_t pm_rand(uint64_t *s) {
+    uint64_t z = (*s += 0x9e3779b97f4a7c15ull);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    return z ^ (z >> 31);
+}
+
+static bool pm_less(KlyIVec3 a, KlyIVec3 b) {
+    if (a.x != b.x) return a.x < b.x;
+    if (a.y != b.y) return a.y < b.y;
+    return a.z < b.z;
+}
+
+static void pm_step(PmModel *m, KlyWorld *w, uint64_t *s) {
+    uint32_t op = (uint32_t)(pm_rand(s) % 5);
+    int pick = (int)(pm_rand(s) % PM_CELLS);
+    int any = m->count ? (int)(pm_rand(s) % (uint64_t)m->count) : -1;
+    if (op == 0) { /* create from a random blob of free cells */
+        KlyIVec3 cells[4];
+        uint32_t n = 0;
+        bool set[PM_CELLS] = { false };
+        int c = pick;
+        for (int k = 0; k < 4 && c >= 0 && m->owner[c] < 0 && !set[c]; ++k) {
+            set[c] = true;
+            cells[n++] = pm_cell(m, c);
+            c = pm_index(m, kly_iv3_add(pm_cell(m, c), pm_dirs[pm_rand(s) % 6]));
+        }
+        if (!n || m->count == PM_ZONES) return;
+        KlyIVec3 anchor = cells[0];
+        for (uint32_t k = 1; k < n; ++k)
+            if (pm_less(cells[k], anchor)) anchor = cells[k];
+        KlyZoneKey key = kly_zone_key("Main", anchor);
+        bool expect = !pm_taken(m, key);
+        KlyZoneKey got = 0;
+        bool ok = kly_world_zone_create(w, cells, n, NULL, &got);
+        KLY_EXPECT_EQ_INT(ok, expect);
+        if (!ok) return;
+        KLY_EXPECT_EQ_U64(got, key);
+        m->z[m->count] = (PmZone){ key, anchor, true, -1 };
+        for (uint32_t k = 0; k < n; ++k) m->owner[pm_index(m, cells[k])] = m->count;
+        m->count++;
+    } else if (op == 1 || op == 2) { /* add or remove one cell */
+        if (any < 0 || !m->z[any].alive) return;
+        bool set[PM_CELLS];
+        for (int i = 0; i < PM_CELLS; ++i) set[i] = m->owner[i] == any;
+        KlyIVec3 c = pm_cell(m, pick);
+        if (op == 1) {
+            if (m->owner[pick] >= 0) return;
+            set[pick] = true;
+            bool expect = pm_connected(m, set);
+            KLY_EXPECT_EQ_INT(kly_world_zone_add_cells(w, m->z[any].key, &c, 1), expect);
+            if (expect) m->owner[pick] = any;
+        } else {
+            if (m->owner[pick] != any) return;
+            set[pick] = false;
+            bool expect = pm_connected(m, set);
+            KLY_EXPECT_EQ_INT(kly_world_zone_remove_cells(w, m->z[any].key, &c, 1), expect);
+            if (expect) m->owner[pick] = -1;
+        }
+    } else if (op == 3) { /* merge the zone at a cell into a random zone */
+        int a = m->owner[pick], b = any >= 0 ? pm_resolve(m, any) : -1;
+        if (a < 0 || b < 0 || a == b) return;
+        bool touch = false;
+        for (int i = 0; i < PM_CELLS && !touch; ++i) {
+            if (m->owner[i] != a) continue;
+            for (int d = 0; d < 6; ++d) {
+                int n = pm_index(m, kly_iv3_add(pm_cell(m, i), pm_dirs[d]));
+                if (n >= 0 && m->owner[n] == b) touch = true;
+            }
+        }
+        /* name the survivor by the (possibly aliased) key the dice gave */
+        KLY_EXPECT_EQ_INT(kly_world_zone_merge(w, m->z[any].key, m->z[a].key), touch);
+        if (!touch) return;
+        for (int i = 0; i < PM_CELLS; ++i)
+            if (m->owner[i] == a) m->owner[i] = b;
+        m->z[a].alive = false;
+        m->z[a].forward = b;
+    } else { /* destroy, now and then */
+        int z = m->owner[pick];
+        if (z < 0 || pm_rand(s) % 3) return;
+        KLY_EXPECT(kly_world_zone_destroy(w, m->z[z].key));
+        for (int i = 0; i < PM_CELLS; ++i)
+            if (m->owner[i] == z) m->owner[i] = -1;
+        m->z[z].alive = false;
+        m->z[z].forward = -1;
+    }
+}
+
+static void pm_run(uint64_t seed, KlyIVec3 base) {
+    PmModel m;
+    memset(&m, 0, sizeof m);
+    m.base = base;
+    for (int i = 0; i < PM_CELLS; ++i) m.owner[i] = -1;
+    KlyProject *p = make_project(NULL);
+    KlyWorld *w = kly_project_world_create(p, &(KlyWorldDesc){ .key = "Main" });
+    uint64_t s = seed;
+    QUIET_BEGIN();
+    for (int step = 0; step < 400; ++step) {
+        pm_step(&m, w, &s);
+        pm_check(&m, w, step);
+        if (step % 25 == 24) pm_round_trip(w, step);
+    }
+    QUIET_END();
+    pm_round_trip(w, -1);
+    kly_project_destroy(p);
+}
+
+KLY_TEST(world_zone_edits_match_a_reference_model) {
+    const KlyIVec3 bases[] = { { -3, -1, -2 },
+                               { KLY_CELL_COORD_MAX - PM_X + 1, KLY_CELL_COORD_MAX - PM_Y + 1, KLY_CELL_COORD_MAX - PM_Z + 1 },
+                               { -KLY_CELL_COORD_MAX, -KLY_CELL_COORD_MAX, -KLY_CELL_COORD_MAX } };
+    for (uint64_t seed = 1; seed <= 24; ++seed) pm_run(seed * 7919, bases[seed % 3]);
 }

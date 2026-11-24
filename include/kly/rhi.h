@@ -214,6 +214,10 @@ typedef struct KlyRhiInfo {
     uint32_t frames_in_flight;
     uint32_t max_bindless_textures, max_bindless_samplers;
     uint32_t max_bindless_buffers, max_bindless_storage_images;
+    /* Textures can be shared with other processes (see "External memory"). */
+    bool external_memory;
+    uint8_t device_uuid[16]; /* VkPhysicalDeviceIDProperties::deviceUUID */
+    uint8_t driver_uuid[16];
 } KlyRhiInfo;
 
 /* Returns NULL (and logs why) when no suitable device exists. */
@@ -318,6 +322,35 @@ typedef struct KlyTextureDesc {
 } KlyTextureDesc;
 
 KlyTexture kly_rhi_texture_create(KlyRhi *rhi, const KlyTextureDesc *desc);
+
+/* ---- External memory --------------------------------------------------------
+ * A texture whose memory another process on the same GPU can import (play
+ * mode's frames): VK_KHR_external_memory_fd (an opaque file descriptor) on
+ * Linux, VK_KHR_external_memory_win32 (an opaque NT handle) on Windows.
+ * Available when KlyRhiInfo.external_memory is set; both sides must report
+ * the same device and driver UUIDs and use the same texture description.
+ *
+ *  - The exporter gets a handle it owns (close it, or pass it on: a file
+ *    descriptor over a Unix socket or with pidfd_getfd, a handle with
+ *    DuplicateHandle) plus the allocation size and memory type.
+ *  - Importing takes ownership of the handle on success (POSIX; on Windows
+ *    the caller keeps its handle).
+ *  - The RHI adds no cross-process synchronisation: the writer waits for its
+ *    GPU work before telling the reader a new image is there. The image is
+ *    handed over in KLY_LAYOUT_GENERAL with queue family ownership released
+ *    to / acquired from outside the device (kly_cmd_external_release /
+ *    kly_cmd_external_acquire). Exported and imported textures use the
+ *    graphics queue only. */
+typedef struct KlyExternalMemory {
+    int64_t handle;       /* file descriptor or HANDLE; -1 = none */
+    uint64_t size;        /* allocation size in bytes */
+    uint32_t memory_type; /* memory type index (identical devices agree on it) */
+} KlyExternalMemory;
+
+KlyTexture kly_rhi_texture_create_exportable(KlyRhi *rhi, const KlyTextureDesc *desc, KlyExternalMemory *out);
+KlyTexture kly_rhi_texture_import(KlyRhi *rhi, const KlyTextureDesc *desc, const KlyExternalMemory *mem);
+/* Closes a handle that was not imported. */
+void kly_rhi_external_close(KlyExternalMemory *mem);
 /* Whether textures of this format support every KlyTextureUsage in `usage`
  * (e.g. BCn formats need the device's block-compression feature). */
 bool kly_rhi_format_supported(KlyRhi *rhi, KlyFormat format, uint32_t usage);
@@ -485,6 +518,11 @@ typedef struct KlyRenderingDesc {
 } KlyRenderingDesc;
 
 void kly_cmd_barriers(KlyCmd *cmd, const KlyBarrier *barriers, uint32_t count);
+/* External textures (see "External memory"): hand the image to another
+ * process after `before` (to KLY_LAYOUT_GENERAL, ownership released), or take
+ * it back for `after` (from KLY_LAYOUT_GENERAL, ownership acquired). */
+void kly_cmd_external_release(KlyCmd *cmd, KlyTexture t, uint32_t before);
+void kly_cmd_external_acquire(KlyCmd *cmd, KlyTexture t, uint32_t after);
 void kly_cmd_begin_rendering(KlyCmd *cmd, const KlyRenderingDesc *desc);
 void kly_cmd_end_rendering(KlyCmd *cmd);
 void kly_cmd_set_viewport(KlyCmd *cmd, float x, float y, float w, float h, float min_depth,

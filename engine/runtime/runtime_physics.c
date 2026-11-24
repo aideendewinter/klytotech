@@ -281,9 +281,12 @@ void rt_tiles_update(KlyRuntime *rt) {
 
 /* ---- characters ---- */
 
+/* Entities sharing a sort key (GUIDs that differ only in the lowest bit)
+ * fall back to entity order, so the list is a total order. */
 static int char_cmp(const void *a, const void *b) {
-    uint64_t x = ((const RtCharacter *)a)->sort, y = ((const RtCharacter *)b)->sort;
-    return x < y ? -1 : x > y;
+    const RtCharacter *x = a, *y = b;
+    if (x->sort != y->sort) return x->sort < y->sort ? -1 : 1;
+    return x->e < y->e ? -1 : x->e > y->e;
 }
 
 static KlyVec3 to_phys(KlyVec3 local, KlyDVec3 off) {
@@ -330,14 +333,15 @@ static float char_lift(const KlyCharacterBody *b) {
     return lift;
 }
 
-static RtCharacter *char_find(KlyRuntime *rt, uint64_t sort) {
+static RtCharacter *char_find(KlyRuntime *rt, uint64_t sort, KlyEntity e) {
+    RtCharacter key = { .sort = sort, .e = e };
     uint32_t lo = 0, hi = rt->chars.len;
     while (lo < hi) {
         uint32_t mid = (lo + hi) / 2;
-        if (rt->chars.data[mid].sort < sort) lo = mid + 1;
+        if (char_cmp(&rt->chars.data[mid], &key) < 0) lo = mid + 1;
         else hi = mid;
     }
-    return lo < rt->chars.len && rt->chars.data[lo].sort == sort ? &rt->chars.data[lo] : NULL;
+    return lo < rt->chars.len && char_cmp(&rt->chars.data[lo], &key) == 0 ? &rt->chars.data[lo] : NULL;
 }
 
 static uint64_t char_sort_key(KlyEcs *ecs, KlyEntity e) {
@@ -355,8 +359,8 @@ static void chars_push(KlyIter *it) {
     for (KlyIter q = kly_query_iter(ecs, rt->q_chars); kly_query_next(&q);)
         for (uint32_t i = 0; i < q.count; ++i) {
             KlyEntity e = q.entities[i];
-            RtCharacter *c = char_find(rt, char_sort_key(ecs, e));
-            if (c && c->e == e) c->seen = true;
+            RtCharacter *c = char_find(rt, char_sort_key(ecs, e), e);
+            if (c) c->seen = true;
             else kly_vec_push(&rt->s_new_chars, (RtCharacter){ .sort = char_sort_key(ecs, e), .e = e, .seen = true });
         }
     /* gone: entity deleted or component removed */

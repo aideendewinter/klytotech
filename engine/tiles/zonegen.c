@@ -74,10 +74,9 @@ static const GenEntry *find_entry(const KlyZoneGenRegistry *r, KlyZoneGenId id) 
     return NULL;
 }
 
-KlyZoneGenId kly_zone_generator_find(const KlyZoneGenRegistry *r, const char *world_key, int32_t cx, int32_t cy,
-                                     int32_t cz) {
-    KlyZoneGenRegistry *mr = (KlyZoneGenRegistry *)r;
-    kly_mutex_lock(&mr->lock);
+/* Caller holds the lock. */
+static KlyZoneGenId find_locked(const KlyZoneGenRegistry *r, const char *world_key, int32_t cx, int32_t cy,
+                                int32_t cz) {
     KlyZoneGenId best = 0;
     uint64_t best_vol = UINT64_MAX;
     for (uint32_t i = 0; i < r->gens.len; ++i) {
@@ -94,6 +93,14 @@ KlyZoneGenId kly_zone_generator_find(const KlyZoneGenRegistry *r, const char *wo
             best = e->id;
         }
     }
+    return best;
+}
+
+KlyZoneGenId kly_zone_generator_find(const KlyZoneGenRegistry *r, const char *world_key, int32_t cx, int32_t cy,
+                                     int32_t cz) {
+    KlyZoneGenRegistry *mr = (KlyZoneGenRegistry *)r;
+    kly_mutex_lock(&mr->lock);
+    KlyZoneGenId best = find_locked(r, world_key, cx, cy, cz);
     kly_mutex_unlock(&mr->lock);
     return best;
 }
@@ -105,14 +112,16 @@ const KlyZoneGenDesc *kly_zone_generator_desc(const KlyZoneGenRegistry *r, KlyZo
 
 static bool run(const KlyZoneGenRegistry *r, const KlyZoneGenRequest *req, KlyZoneSink *out, KlyZoneGenId *used,
                 bool coarse) {
-    KlyZoneGenId id = kly_zone_generator_find(r, req->world_key, req->cell.x, req->cell.y, req->cell.z);
-    if (used) *used = id;
-    if (!id) return false;
+    /* Lookup and copy under one lock: a generator unregistered in between
+     * (another thread, a module reload) must not leave us a dangling entry. */
     KlyZoneGenRegistry *mr = (KlyZoneGenRegistry *)r;
     kly_mutex_lock(&mr->lock);
-    const GenEntry *e = find_entry(r, id);
-    KlyZoneGenDesc d = e->desc; /* copy: the function runs unlocked */
+    KlyZoneGenId id = find_locked(r, req->world_key, req->cell.x, req->cell.y, req->cell.z);
+    const GenEntry *e = id ? find_entry(r, id) : NULL;
+    KlyZoneGenDesc d = e ? e->desc : (KlyZoneGenDesc){ 0 }; /* copy: the function runs unlocked */
     kly_mutex_unlock(&mr->lock);
+    if (used) *used = id;
+    if (!id) return false;
     KlyZoneGenFn fn = coarse ? d.coarse : d.generate;
     if (!fn) return false;
     KlyZoneGenInput in = { 0 };

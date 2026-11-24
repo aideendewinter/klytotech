@@ -74,6 +74,16 @@ KlyTerrain *ed_terrain_current(KlyEditor *ed) {
 
 KlyTerrain *kly_editor_terrain(KlyEditor *ed) { return ed_terrain_current(ed); }
 
+bool ed_terrain_ray(KlyEditor *ed, KlyVec3 origin, KlyVec3 dir, float *t) {
+    KlyTerrain *terr = ed_terrain_current(ed);
+    if (!terr || !kly_terrain_tile_count(terr)) return false;
+    KlyDVec3 o = ed_active_origin(ed);
+    KlyTerrainHit hit;
+    if (!kly_terrain_raycast(terr, kly_dv3(o.x + origin.x, o.y + origin.y, o.z + origin.z), dir, 4096.0, &hit)) return false;
+    *t = (float)hit.distance;
+    return true;
+}
+
 /* "foliage" zone section: zones written carry their world's foliage. */
 static void section_write(void *user, KlyZoneKey zone, KlyKdlDoc *doc, KlyKdlNode *node) {
     EdTerrain *et = user;
@@ -139,6 +149,35 @@ bool ed_terrain_save(KlyEditor *ed) {
         ok &= kly_terrain_save(tw->terrain);
     }
     return ok;
+}
+
+/* Play mode: terrain settings go into the world files (saved before the
+ * child starts) and every unsaved tile into the snapshot, as .kterr bytes
+ * in `blob` (16-byte aligned) with a node naming world, column and range. */
+uint32_t ed_terrain_snapshot(KlyEditor *ed, KlyKdlDoc *doc, KlyStrBuf *blob) {
+    EdTerrain *et = ed->terrain;
+    uint32_t n = 0;
+    if (!et) return 0;
+    kly_vec_foreach(EdTerrainWorld, tw, &et->worlds) {
+        if (!tw->terrain) continue;
+        kly_terrain_settings_to_world(tw->world, kly_terrain_settings(tw->terrain));
+        for (uint32_t i = 0; i < kly_terrain_tile_count(tw->terrain); i++) {
+            const KlyTerrainTile *tile = kly_terrain_tile_at(tw->terrain, i);
+            if (!kly_terrain_tile_dirty(tile)) continue;
+            while (blob->len % 16) kly_sb_append(blob, (KlyStr){ "", 1 });
+            uint64_t off = blob->len;
+            kly_kterr_encode(kly_terrain_tile_data(tile), blob);
+            KlyTerrainColumn c = kly_terrain_tile_column(tile);
+            KlyKdlNode *node = kly_kdl_add(doc, &doc->root, "terrain");
+            kly_kdl_arg(doc, node, kly_kdl_str(doc, kly_world_key(tw->world)));
+            kly_kdl_prop(doc, node, "x", kly_kdl_int(c.x));
+            kly_kdl_prop(doc, node, "z", kly_kdl_int(c.z));
+            kly_kdl_prop(doc, node, "offset", kly_kdl_int((int64_t)off));
+            kly_kdl_prop(doc, node, "size", kly_kdl_int((int64_t)(blob->len - off)));
+            n++;
+        }
+    }
+    return n;
 }
 
 /* Editable columns of the active zone and its Full neighbours; their tiles

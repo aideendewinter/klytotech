@@ -40,8 +40,9 @@ bool ed_ring_send(EdRing *r, uint16_t type, const void *payload, uint32_t size) 
     uint32_t head = atomic_load_explicit(&r->head, memory_order_relaxed);
     uint32_t tail = atomic_load_explicit(&r->tail, memory_order_acquire);
     uint32_t used = head - tail;
+    if (size > ED_RING_SIZE - (uint32_t)sizeof(EdMsgHeader)) return false; /* never fits (and need can't wrap) */
     uint32_t need = (uint32_t)sizeof(EdMsgHeader) + size;
-    if (need > ED_RING_SIZE - used) return false;
+    if (used > ED_RING_SIZE || need > ED_RING_SIZE - used) return false;
     EdMsgHeader h = { type, 0, size };
     ring_write(r, head, &h, sizeof h);
     if (size) ring_write(r, head + (uint32_t)sizeof h, payload, size);
@@ -54,7 +55,20 @@ bool ed_ring_recv(EdRing *r, EdMsgHeader *hdr, void *buf, uint32_t cap) {
         uint32_t tail = atomic_load_explicit(&r->tail, memory_order_relaxed);
         uint32_t head = atomic_load_explicit(&r->head, memory_order_acquire);
         if (head == tail) return false;
+        /* The other side is a separate process that may have crashed with
+         * a wild write into this block: a header that claims more than the
+         * ring holds would move tail past head and turn every later call
+         * into garbage messages. Drop what's there instead. */
+        uint32_t avail = head - tail;
+        if (avail > ED_RING_SIZE || avail < (uint32_t)sizeof *hdr) {
+            atomic_store_explicit(&r->tail, head, memory_order_release);
+            return false;
+        }
         ring_read(r, tail, hdr, sizeof *hdr);
+        if (hdr->size > avail - (uint32_t)sizeof *hdr) {
+            atomic_store_explicit(&r->tail, head, memory_order_release);
+            return false;
+        }
         bool fits = hdr->size <= cap;
         if (fits && hdr->size) ring_read(r, tail + (uint32_t)sizeof *hdr, buf, hdr->size);
         atomic_store_explicit(&r->tail, tail + (uint32_t)sizeof *hdr + hdr->size, memory_order_release);
@@ -62,9 +76,17 @@ bool ed_ring_recv(EdRing *r, EdMsgHeader *hdr, void *buf, uint32_t cap) {
     }
 }
 
-size_t ed_play_shared_size(size_t snapshot_bytes) {
-    size_t s = KLY_ALIGN_UP(sizeof(EdPlayShared), (size_t)64) + KLY_ALIGN_UP(snapshot_bytes, (size_t)64);
+size_t ed_play_shared_size(size_t snapshot_bytes, size_t blob_bytes) {
+    size_t s = KLY_ALIGN_UP(sizeof(EdPlayShared), (size_t)64) + KLY_ALIGN_UP(snapshot_bytes, (size_t)64) +
+               KLY_ALIGN_UP(blob_bytes, (size_t)64);
     return s + (size_t)2 * ED_PLAY_MAX_W * ED_PLAY_MAX_H * 4;
+}
+
+const char *ed_child_stage_name(uint32_t stage) {
+    static const char *n[] = { "starting the process", "attaching to the editor",
+                               "creating the runtime (GPU, renderer, game modules)", "loading the zones",
+                               "running" };
+    return stage < sizeof n / sizeof n[0] ? n[stage] : "?";
 }
 
 /* ---- shared memory ---- */

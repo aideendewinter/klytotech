@@ -13,6 +13,9 @@ ZoneRec *stream_zone(const KlyStreamer *s, KlyZoneKey key) {
 ZoneRec *stream_zone_ensure(KlyStreamer *s, KlyZoneRef ref) {
     ZoneRec *z = stream_zone(s, ref.key);
     if (z) {
+        /* An empty cell that got a zone with that anchor keeps the key (or a
+         * zone went away and left an empty cell): what was known no longer holds. */
+        if (z->ref.implicit != ref.implicit) z->content = CONTENT_UNKNOWN;
         z->ref = ref;
         return z;
     }

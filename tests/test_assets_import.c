@@ -608,6 +608,206 @@ KLY_TEST(import_cooked_readers_reject_corruption) {
     kly_vec_free(&out.bytes);
 }
 
+static void cooked_image(CookOutput *out, KlyCookedImageInfo info, const KlyCookedMip *mips, const void *pixels,
+                         uint32_t pixel_bytes) {
+    CookWriter w;
+    cw_init(&w, KLY_COOKED_IMAGE, 1, 2);
+    cw_section(&w, KLY_FOURCC('I', 'M', 'G', 'I'), 1, &info, sizeof info);
+    cw_section(&w, KLY_FOURCC('M', 'I', 'P', 'S'), info.mip_count, mips, sizeof(KlyCookedMip) * info.mip_count);
+    cw_section(&w, KLY_FOURCC('P', 'I', 'X', 'L'), pixel_bytes, pixels, pixel_bytes);
+    cw_finish(&w, out);
+    cw_free(&w);
+}
+
+static void cooked_audio(CookOutput *out, KlyCookedAudioInfo info, const void *data, uint32_t bytes) {
+    CookWriter w;
+    cw_init(&w, KLY_COOKED_AUDIO, 1, 2);
+    cw_section(&w, KLY_FOURCC('A', 'U', 'D', 'I'), 1, &info, sizeof info);
+    cw_section(&w, KLY_FOURCC('D', 'A', 'T', 'A'), 1, data, bytes);
+    cw_finish(&w, out);
+    cw_free(&w);
+}
+
+/* The image reader must not accept mips that are smaller than their
+ * dimensions or a chain longer than the image: the renderer creates the
+ * image and copies whole mips from those numbers. */
+KLY_TEST(import_cooked_image_rejects_bad_mip_chains) {
+    uint8_t px[64 + 16 + 4] = { 0 };
+    KlyCookedMip good[3] = { { 4, 4, 0, 64 }, { 2, 2, 64, 16 }, { 1, 1, 80, 4 } };
+    KlyCookedImageInfo info = { 4, 4, 3, KLY_PIXEL_RGBA8_UNORM, 0, { 0 } };
+    CookOutput out = { 0 };
+    KlyImageView iv;
+    cooked_image(&out, info, good, px, sizeof px);
+    KLY_EXPECT(kly_cooked_image_view(out.bytes.data, out.bytes.len, &iv));
+
+    /* 16 mips of a 4x4 image, each claiming 4 bytes. */
+    KlyCookedMip many[16];
+    for (uint32_t i = 0; i < 16; ++i) many[i] = (KlyCookedMip){ 1, 1, 0, 4 };
+    KlyCookedImageInfo long_chain = { 4, 4, 16, KLY_PIXEL_RGBA8_UNORM, 0, { 0 } };
+    cooked_image(&out, long_chain, many, px, sizeof px);
+    KLY_EXPECT(!kly_cooked_image_view(out.bytes.data, out.bytes.len, &iv));
+
+    /* Mip 0 of a 4x4 RGBA8 image holding 4 bytes. */
+    KlyCookedMip small[1] = { { 4, 4, 0, 4 } };
+    KlyCookedImageInfo one = { 4, 4, 1, KLY_PIXEL_RGBA8_UNORM, 0, { 0 } };
+    cooked_image(&out, one, small, px, sizeof px);
+    KLY_EXPECT(!kly_cooked_image_view(out.bytes.data, out.bytes.len, &iv));
+
+    /* Unknown format, zero size. */
+    KlyCookedImageInfo unknown = { 4, 4, 1, KLY_PIXEL_UNKNOWN, 0, { 0 } };
+    cooked_image(&out, unknown, good, px, sizeof px);
+    KLY_EXPECT(!kly_cooked_image_view(out.bytes.data, out.bytes.len, &iv));
+    KlyCookedImageInfo empty = { 0, 4, 1, KLY_PIXEL_RGBA8_UNORM, 0, { 0 } };
+    cooked_image(&out, empty, good, px, sizeof px);
+    KLY_EXPECT(!kly_cooked_image_view(out.bytes.data, out.bytes.len, &iv));
+    kly_vec_free(&out.bytes);
+}
+
+/* frame_count * channels * 2 must not wrap around to the DATA size. */
+KLY_TEST(import_cooked_audio_rejects_overflowing_frame_count) {
+    int16_t pcm[4] = { 1, 2, 3, 4 };
+    CookOutput out = { 0 };
+    KlyAudioView av;
+    cooked_audio(&out, (KlyCookedAudioInfo){ 48000, 2, 2, KLY_AUDIO_PCM_S16, { 0 } }, pcm, sizeof pcm);
+    KLY_EXPECT(kly_cooked_audio_view(out.bytes.data, out.bytes.len, &av));
+    /* 2^62 frames * 2 channels * 2 bytes = 2^64 = 0 (mod 2^64): an empty DATA section. */
+    cooked_audio(&out, (KlyCookedAudioInfo){ 48000, 2, 1ull << 62, KLY_AUDIO_PCM_S16, { 0 } }, NULL, 0);
+    KLY_EXPECT(!kly_cooked_audio_view(out.bytes.data, out.bytes.len, &av));
+    /* 2^63 + 2 frames, mono: (2^64 + 4) wraps to the 4 bytes present. */
+    cooked_audio(&out, (KlyCookedAudioInfo){ 48000, 1, (1ull << 63) + 2, KLY_AUDIO_PCM_S16, { 0 } }, pcm, 4);
+    KLY_EXPECT(!kly_cooked_audio_view(out.bytes.data, out.bytes.len, &av));
+    kly_vec_free(&out.bytes);
+}
+
+/* Deterministic mutation fuzzing of the cooked readers: whatever a view
+ * accepts must be safe to walk the way the renderer, physics and mixer do
+ * (ASan catches the rest). */
+static uint64_t fuzz_next(uint64_t *s) {
+    *s ^= *s << 13;
+    *s ^= *s >> 7;
+    *s ^= *s << 17;
+    return *s;
+}
+
+static void fuzz_mutate(uint8_t *b, size_t n, uint64_t *rng) {
+    uint32_t edits = 1 + (uint32_t)(fuzz_next(rng) % 4);
+    for (uint32_t e = 0; e < edits; ++e) {
+        size_t at = (size_t)(fuzz_next(rng) % n);
+        switch (fuzz_next(rng) % 4) {
+        case 0: b[at] ^= (uint8_t)(1u << (fuzz_next(rng) % 8)); break;
+        case 1: b[at] = (uint8_t)fuzz_next(rng); break;
+        case 2: b[at] = 0xff; break;
+        default: /* a whole little-endian word, aligned */
+            at &= ~(size_t)3;
+            if (at + 4 <= n) {
+                uint32_t v = (uint32_t)fuzz_next(rng);
+                memcpy(b + at, &v, 4);
+            }
+            break;
+        }
+    }
+}
+
+static uint32_t fuzz_bits(float f) {
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    return u;
+}
+
+static uint64_t walk_model(const KlyModelView *v) {
+    uint64_t sum = 0;
+    for (uint32_t m = 0; m < v->mesh_count; ++m) {
+        const KlyCookedMesh *cm = &v->meshes[m];
+        sum += strlen(kly_cooked_str(v, cm->name));
+        for (uint32_t s = cm->first_submesh; s < cm->first_submesh + cm->submesh_count; ++s) {
+            const KlyCookedSubmesh *sm = &v->submeshes[s];
+            for (uint32_t i = 0; i < sm->index_count; ++i) sum += v->indices[sm->first_index + i];
+            for (uint32_t i = 0; i < sm->vertex_count; ++i) sum += fuzz_bits(v->vertices[sm->base_vertex + i].position[0]);
+            if (sm->material >= 0) sum += fuzz_bits(v->materials[sm->material].roughness);
+        }
+    }
+    for (uint32_t n = 0; n < v->node_count; ++n) {
+        if (v->nodes[n].parent >= 0) sum += (uint64_t)v->nodes[v->nodes[n].parent].mesh;
+        if (v->nodes[n].mesh >= 0) sum += v->meshes[v->nodes[n].mesh].submesh_count;
+    }
+    return sum;
+}
+
+KLY_TEST(import_cooked_readers_fuzz) {
+    /* Seeds: a small model, a 4x4 RGBA8 image with mips, a PCM clip. */
+    CookOutput model = { 0 }, image = { 0 }, audio = { 0 };
+    {
+        CookWriter w;
+        cw_init(&w, KLY_COOKED_MODEL, 7, 9);
+        KlyCookedVertex vtx[4] = { 0 };
+        uint32_t idx[6] = { 0, 1, 2, 2, 3, 0 };
+        KlyCookedSubmesh sm[2] = { { 0, 3, 0, 3, 0, 0, { 0 }, { 0 } }, { 3, 3, 0, 4, -1, 0, { 0 }, { 0 } } };
+        KlyCookedMaterial mat = { 0 };
+        KlyCookedMesh mesh = { cw_str(&w, "mesh"), 0, 2, 0 };
+        KlyCookedNode nodes[2] = { { cw_str(&w, "root"), -1, 0, 0, { 1 } }, { 0, 0, -1, 0, { 1 } } };
+        cw_section(&w, KLY_FOURCC('V', 'E', 'R', 'T'), 4, vtx, sizeof vtx);
+        cw_section(&w, KLY_FOURCC('I', 'N', 'D', 'X'), 6, idx, sizeof idx);
+        cw_section(&w, KLY_FOURCC('S', 'U', 'B', 'M'), 2, sm, sizeof sm);
+        cw_section(&w, KLY_FOURCC('M', 'E', 'S', 'H'), 1, &mesh, sizeof mesh);
+        cw_section(&w, KLY_FOURCC('M', 'A', 'T', 'L'), 1, &mat, sizeof mat);
+        cw_section(&w, KLY_FOURCC('N', 'O', 'D', 'E'), 2, nodes, sizeof nodes);
+        cw_finish(&w, &model);
+        cw_free(&w);
+    }
+    uint8_t px[84];
+    for (uint32_t i = 0; i < sizeof px; ++i) px[i] = (uint8_t)i;
+    KlyCookedMip mips[3] = { { 4, 4, 0, 64 }, { 2, 2, 64, 16 }, { 1, 1, 80, 4 } };
+    cooked_image(&image, (KlyCookedImageInfo){ 4, 4, 3, KLY_PIXEL_RGBA8_SRGB, 0, { 0 } }, mips, px, sizeof px);
+    int16_t pcm[8] = { 0 };
+    cooked_audio(&audio, (KlyCookedAudioInfo){ 22050, 2, 4, KLY_AUDIO_PCM_S16, { 0 } }, pcm, sizeof pcm);
+
+    KlyModelView mv;
+    KlyImageView iv;
+    KlyAudioView av;
+    KLY_REQUIRE(kly_cooked_model_view(model.bytes.data, model.bytes.len, &mv));
+    KLY_REQUIRE(kly_cooked_image_view(image.bytes.data, image.bytes.len, &iv));
+    KLY_REQUIRE(kly_cooked_audio_view(audio.bytes.data, audio.bytes.len, &av));
+
+    const CookOutput *seeds[3] = { &model, &image, &audio };
+    uint64_t rng = 0x9e3779b97f4a7c15ull, sink = 0;
+    uint32_t accepted[3] = { 0 };
+    for (uint32_t iter = 0; iter < 6000; ++iter) {
+        uint32_t k = iter % 3;
+        size_t n = seeds[k]->bytes.len;
+        /* An exact-size heap copy, so ASan sees any read past the end. */
+        uint8_t *b = (uint8_t *)kly_alloc(n);
+        memcpy(b, seeds[k]->bytes.data, n);
+        fuzz_mutate(b, n, &rng);
+        if (k == 0 && kly_cooked_model_view(b, n, &mv)) {
+            accepted[0]++;
+            sink += walk_model(&mv);
+        } else if (k == 1 && kly_cooked_image_view(b, n, &iv)) {
+            accepted[1]++;
+            const KlyCookedImageInfo *info = iv.info;
+            for (uint32_t m = 0; m < info->mip_count; ++m) {
+                uint64_t need = (uint64_t)KLY_MAX(info->width >> m, 1u) * KLY_MAX(info->height >> m, 1u) *
+                                kly_pixel_format_block_bytes((KlyPixelFormat)info->format);
+                if (!kly_pixel_format_is_compressed((KlyPixelFormat)info->format)) KLY_EXPECT(iv.mips[m].size >= need);
+                for (uint64_t i = 0; i < iv.mips[m].size; ++i) sink += iv.pixels[iv.mips[m].offset + i];
+            }
+        } else if (k == 2 && kly_cooked_audio_view(b, n, &av)) {
+            accepted[2]++;
+            if (av.info->encoding == KLY_AUDIO_PCM_S16) {
+                KLY_EXPECT_EQ_U64(av.data_size, av.info->frame_count * av.info->channels * 2);
+                const int16_t *s = (const int16_t *)av.data;
+                for (uint64_t i = 0; i < av.info->frame_count * av.info->channels; ++i) sink += (uint16_t)s[i];
+            }
+        }
+        kly_free(b);
+    }
+    /* Most mutations hit bytes the readers don't check (payload): some must pass. */
+    KLY_EXPECT(accepted[0] > 0 && accepted[1] > 0 && accepted[2] > 0);
+    (void)sink;
+    kly_vec_free(&model.bytes);
+    kly_vec_free(&image.bytes);
+    kly_vec_free(&audio.bytes);
+}
+
 KLY_TEST(import_gltf_buffer_edit_triggers_recook) {
     new_project("bin_edit");
     GPrim prim = { fx_cube_pos, fx_cube_nrm, fx_cube_uv, 24, fx_cube_idx, 36, -1, NULL };

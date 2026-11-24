@@ -41,8 +41,11 @@ typedef struct KlySceneInstance {
  * the library: images are mapped from it when first uploaded. */
 KlySceneAssets *kly_scene_assets_create(KlyAssetDb *db);
 void kly_scene_assets_destroy(KlySceneAssets *a);
-/* Maps models cooked since creation (main thread, no cooks in flight on
- * other threads). Returns how many were added. */
+/* Maps models cooked since creation and remaps models recooked since they
+ * were mapped (hot reload; main thread). Zones uploaded before keep drawing
+ * the old geometry until they are recooked. Returns how many were added or
+ * remapped. Textures are keyed by image GUID and cook key, so a recooked
+ * image uploads as a new texture on the next kly_scene_upload. */
 uint32_t kly_scene_assets_refresh(KlySceneAssets *a);
 bool kly_scene_assets_has_model(const KlySceneAssets *a, uint64_t model);
 uint32_t kly_scene_assets_model_count(const KlySceneAssets *a);

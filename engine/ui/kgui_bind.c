@@ -76,6 +76,7 @@ static StrEntry *find_entry(const KlyGuiStrings *s, const char *key) {
 }
 
 void kly_gui_strings_set(KlyGuiStrings *s, const char *key, KlyGuiPlural form, const char *text) {
+    if ((unsigned)form >= KLY_GUI_PLURAL_COUNT) return;
     StrEntry *e = find_entry(s, key);
     if (!e) {
         KLY_CHECK(!kly_map_has(&s->index, kly_hash_cstr(key))); /* 64-bit key hash collision */
@@ -83,8 +84,10 @@ void kly_gui_strings_set(KlyGuiStrings *s, const char *key, KlyGuiPlural form, c
         e = kly_vec_push_zero(&s->entries);
         e->key = kly_strdup(key);
     }
+    /* Copy before freeing: text may be this very form (from strings_get). */
+    char *copy = kly_strdup(text ? text : "");
     kly_free(e->forms[form]);
-    e->forms[form] = kly_strdup(text ? text : "");
+    e->forms[form] = copy;
 }
 
 const char *kly_gui_strings_get(const KlyGuiStrings *s, const char *key, KlyGuiPlural form) {

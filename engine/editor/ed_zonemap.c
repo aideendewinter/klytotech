@@ -7,8 +7,14 @@
  * edit). Click the edge between two zones to cycle its level Full -> LOD ->
  * None (both directions; Shift edits only the direction away from the
  * active zone); overridden edges are drawn in their own colour so
- * overrides are easy to audit. "Add link" makes an explicit edge from the
- * active zone to any zone in any world.
+ * overrides are easy to audit. Explicit links: with "Add link" on, drag
+ * from a zone to another zone on the map to link them; dropping anywhere
+ * else (or clicking a zone) opens a picker listing every zone of every
+ * world, so links can cross worlds. Explicit links are drawn as arrows in
+ * the override colour (an arrow stub with the target's name when the target
+ * is in another world or layer), listed under the map with their level
+ * (click to toggle Full / LOD) and a remove button. Every edge edit is one
+ * undo step.
  *
  * Zone Settings: display name, overlap overrides per face, notes (kept in
  * the world file's extras), and Rebake HLOD. Name, edge and overlap edits
@@ -32,6 +38,7 @@ typedef struct EdgeCmd {
     KlyProject *p;
     KlyZoneKey a, b;
     bool symmetric;
+    bool clear;            /* the edit removes the authored edge */
     uint8_t before_ab, before_ba, after;
     bool authored_ab, authored_ba;
 } EdgeCmd;
@@ -66,8 +73,14 @@ static void edge_undo(void *d) {
 
 static void edge_redo(void *d) {
     EdgeCmd *c = d;
-    if (c->symmetric) kly_project_edge_set_symmetric(c->p, c->a, c->b, (KlyEdgeLevel)c->after);
-    else kly_project_edge_set(c->p, c->a, c->b, (KlyEdgeLevel)c->after);
+    if (c->clear) {
+        kly_project_edge_clear(c->p, c->a, c->b);
+        if (c->symmetric) kly_project_edge_clear(c->p, c->b, c->a);
+    } else if (c->symmetric) {
+        kly_project_edge_set_symmetric(c->p, c->a, c->b, (KlyEdgeLevel)c->after);
+    } else {
+        kly_project_edge_set(c->p, c->a, c->b, (KlyEdgeLevel)c->after);
+    }
     if (ed_current) ed_zones_refresh(ed_current);
 }
 
@@ -87,6 +100,28 @@ void ed_set_edge(KlyEditor *ed, KlyZoneKey a, KlyZoneKey b, KlyEdgeLevel level, 
     ed_zones_refresh(ed);
 }
 
+/* Removes an authored edge (explicit link or override) as one undo step. */
+void ed_clear_edge(KlyEditor *ed, KlyZoneKey a, KlyZoneKey b);
+void ed_clear_edge(KlyEditor *ed, KlyZoneKey a, KlyZoneKey b) {
+    EdgeCmd *c = KLY_NEW(EdgeCmd);
+    *c = (EdgeCmd){ .p = ed->project, .a = a, .b = b, .clear = true };
+    c->authored_ab = edge_authored(ed->project, a, b, &c->before_ab);
+    c->authored_ba = edge_authored(ed->project, b, a, &c->before_ba);
+    edge_redo(c);
+    kly_undo_push(ed->undo, &(KlyUndoCommandDesc){ .label = "Remove link", .redo = edge_redo, .undo = edge_undo,
+                                                   .free = kly_free, .data = c });
+    ed_zones_refresh(ed);
+}
+
+/* Explicit link from `from` to `to` (one way), one undo step. */
+static void add_link(KlyEditor *ed, KlyZoneKey from, KlyZoneKey to, KlyEdgeLevel level) {
+    if (!from || !to || from == to) return;
+    ed_set_edge(ed, from, to, level, false);
+    KlyWorld *w = NULL;
+    char fq[KLY_ZONE_FQID_MAX] = "?";
+    if (kly_project_zone_resolve(ed->project, to, &w) && w) kly_world_zone_fqid(w, to, fq, sizeof fq);
+    ed_toast(ed, KUI_ICON_LINK " Linked to %s (%s)", fq, level == KLY_EDGE_FULL ? "Full" : "LOD");
+}
 typedef struct NameCmd {
     KlyWorld *w;
     KlyZoneKey z;
@@ -178,26 +213,63 @@ static void edge_marker(KlyEditor *ed, ImDrawList *dl, ImVec2 p0, ImVec2 p1, Kly
     }
 }
 
-static int g_link_world;
-
+/* Picker: every zone of every world but the source, filtered by text. */
 static void link_picker(KlyEditor *ed) {
     if (!igBeginPopup("add_link", 0)) return;
+    KlyZoneKey from = ed->zone_link_from ? ed->zone_link_from : ed->zones.active;
+    char src[KLY_ZONE_FQID_MAX] = "?";
+    KlyWorld *sw = NULL;
+    if (kly_project_zone_resolve(ed->project, from, &sw) && sw) kly_world_zone_fqid(sw, from, src, sizeof src);
     kui_heading(KUI_ICON_LINK "  Link to zone");
+    kui_text_dim("from %s", src);
+    if (igIsWindowAppearing()) {
+        ed->zone_link_filter[0] = 0;
+        igSetKeyboardFocusHere(0);
+    }
+    igSetNextItemWidth(260);
+    igInputTextWithHint("##linkfilter", KUI_ICON_SEARCH " Filter zones", ed->zone_link_filter, sizeof ed->zone_link_filter, 0,
+                        NULL, NULL);
+    ed_kui_anchor("zonemap.link_filter");
+    igBeginChild_Str("##linkzones", ed_v2(320, 240), 0, 0);
     for (uint32_t wi = 0; wi < kly_project_world_count(ed->project); wi++) {
         KlyWorld *w = kly_project_world_at(ed->project, wi);
+        bool header = false;
         for (uint32_t i = 0; i < kly_world_zone_count(w); i++) {
             KlyZoneKey z = kly_world_zone_at(w, i);
-            if (z == ed->zones.active) continue;
+            if (z == from) continue;
             char fq[KLY_ZONE_FQID_MAX], label[200];
             kly_world_zone_fqid(w, z, fq, sizeof fq);
             const char *dn = kly_world_zone_display_name(w, z);
-            snprintf(label, sizeof label, "%s%s%s##l%llx", fq, dn && dn[0] ? "  " : "", dn ? dn : "", (unsigned long long)z);
-            if (igSelectable_Bool(label, false, 0, ed_v2(0, 0))) ed_set_edge(ed, ed->zones.active, z, KLY_EDGE_FULL, false);
+            snprintf(label, sizeof label, "%s%s%s", fq, dn && dn[0] ? "  " : "", dn ? dn : "");
+            if (ed->zone_link_filter[0] && !strstr(label, ed->zone_link_filter)) continue;
+            if (!header) {
+                kui_text_accent(KUI_ICON_GLOBE " %s", kly_world_display_name(w));
+                header = true;
+            }
+            char id[220];
+            snprintf(id, sizeof id, "%s##l%llx", label, (unsigned long long)z);
+            if (igSelectable_Bool(id, false, 0, ed_v2(0, 0))) {
+                add_link(ed, from, z, ed->zone_link_lod ? KLY_EDGE_LOD : KLY_EDGE_FULL);
+                ed->zone_link_from = 0;
+                igCloseCurrentPopup();
+            }
             ed_kui_anchor(fq);
         }
     }
+    igEndChild();
     igEndPopup();
-    (void)g_link_world;
+}
+
+/* Arrowhead at b pointing away from a. */
+static void arrow(ImDrawList *dl, ImVec2 a, ImVec2 b, ImU32 col, float thick) {
+    ImDrawList_AddLine(dl, a, b, col, thick);
+    float dx = b.x - a.x, dy = b.y - a.y, len = sqrtf(dx * dx + dy * dy);
+    if (len < 1e-3f) return;
+    dx /= len, dy /= len;
+    float s = 7.0f + thick;
+    ImVec2 l = ed_v2(b.x - dx * s - dy * s * 0.55f, b.y - dy * s + dx * s * 0.55f);
+    ImVec2 r = ed_v2(b.x - dx * s + dy * s * 0.55f, b.y - dy * s - dx * s * 0.55f);
+    ImDrawList_AddTriangleFilled(dl, b, l, r, col);
 }
 
 void ed_zonemap_panel(KlyEditor *ed, void *user) {
@@ -210,7 +282,20 @@ void ed_zonemap_panel(KlyEditor *ed, void *user) {
     igSliderInt("Layer Y", &ed->zone_map_layer, -16, 16, "y %d", 0);
     ed_kui_anchor("zonemap.layer");
     igSameLine(0, 12);
-    if (kui_button(KUI_ICON_LINK " Add link")) igOpenPopup_Str("add_link", 0);
+    if (kui_icon_button(KUI_ICON_LINK, "Add link: drag from a zone to the zone to link (drop elsewhere for a list of every "
+                                       "zone, in any world)", ed->zone_link_mode)) {
+        ed->zone_link_mode = !ed->zone_link_mode;
+        ed->zone_link_from = 0;
+    }
+    ed_kui_anchor("zonemap.add_link");
+    igSameLine(0, 4);
+    igSetNextItemWidth(64);
+    static const char *levels[2] = { "Full", "LOD" };
+    if (igBeginCombo("##linklevel", levels[ed->zone_link_lod ? 1 : 0], 0)) {
+        for (int i = 0; i < 2; i++)
+            if (igSelectable_Bool(levels[i], (ed->zone_link_lod ? 1 : 0) == i, 0, ed_v2(0, 0))) ed->zone_link_lod = i == 1;
+        igEndCombo();
+    }
     link_picker(ed);
     igSameLine(0, 12);
     if (kui_button(KUI_ICON_HOUSE " Active")) {
@@ -241,7 +326,10 @@ void ed_zonemap_panel(KlyEditor *ed, void *user) {
     bool clicked = hovered && igIsMouseClicked_Bool(0, false);
     bool dbl = hovered && igIsMouseDoubleClicked_Nil(0);
     bool consumed = false;
-#define CELL_MIN(x, z) ed_v2(centre.x + ((float)((x) - ax) - 0.5f) * cs, centre.y + ((float)((z) - az) - 0.5f) * cs)
+    bool linking = ed->zone_link_mode;
+    KlyZoneKey under = 0;      /* zone of the cell under the mouse */
+    ImVec2 link_src = { 0, 0 };
+#define CELL_MIN(cx_, cz_) ed_v2(centre.x + ((float)((cx_) - ax) - 0.5f) * cs, centre.y + ((float)((cz_) - az) - 0.5f) * cs)
     for (int z = oz - rz; z <= oz + rz; z++) {
         for (int x = ox - rx; x <= ox + rx; x++) {
             ImVec2 a = CELL_MIN(x, z), b = ed_v2(a.x + cs, a.y + cs);
@@ -255,8 +343,11 @@ void ed_zonemap_panel(KlyEditor *ed, void *user) {
             char an[64];
             snprintf(an, sizeof an, "zonemap.cell.%d.%d", x, z);
             ed_kui_anchor_rect(an, a.x, a.y, cs, cs);
-            if (dbl && mouse.x >= a.x && mouse.x < b.x && mouse.y >= a.y && mouse.y < b.y)
-                kly_editor_set_active_zone(ed, kly_world_key(w), kly_iv3(x, ay, z));
+            bool inside = mouse.x >= a.x && mouse.x < b.x && mouse.y >= a.y && mouse.y < b.y;
+            if (inside && hovered) under = zk;
+            if (linking && zk && zk == ed->zone_link_from && !(link_src.x || link_src.y))
+                link_src = ed_v2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+            if (dbl && inside && !linking) kly_editor_set_active_zone(ed, kly_world_key(w), kly_iv3(x, ay, z));
         }
     }
     /* Active outline (per cell of the active zone, outer borders only). */
@@ -285,9 +376,70 @@ void ed_zonemap_panel(KlyEditor *ed, void *user) {
             if (!zk) continue;
             ImVec2 a = CELL_MIN(x, z), b = ed_v2(a.x + cs, a.y + cs);
             KlyZoneKey r = zone_of(w, x + 1, ay, z), d = zone_of(w, x, ay, z + 1);
-            if (r && r != zk) edge_marker(ed, dl, ed_v2(b.x, a.y), b, zk, r, mouse, clicked, &consumed);
-            if (d && d != zk) edge_marker(ed, dl, ed_v2(a.x, b.y), b, zk, d, mouse, clicked, &consumed);
+            if (r && r != zk) edge_marker(ed, dl, ed_v2(b.x, a.y), b, zk, r, mouse, clicked && !linking, &consumed);
+            if (d && d != zk) edge_marker(ed, dl, ed_v2(a.x, b.y), b, zk, d, mouse, clicked && !linking, &consumed);
         }
+    }
+    /* Explicit links of the zones on this layer: arrows in the override colour. */
+    {
+        ImU32 oc = tc(ed, ED_COL_EDGE_OVERRIDE);
+        for (uint32_t i = 0; i < kly_world_zone_count(w); i++) {
+            KlyZoneKey zk = kly_world_zone_at(w, i);
+            KlyIVec3 an = kly_world_zone_anchor(w, zk);
+            if (an.y != ay) continue;
+            KlyZoneEdgeVec v = { 0 };
+            kly_project_zone_edges(ed->project, zk, &v);
+            kly_vec_foreach(KlyZoneEdge, e, &v) {
+                if (!(e->sources & KLY_EDGE_EXPLICIT)) continue;
+                int acx = an.x, acz = an.z;
+                ImVec2 a = CELL_MIN(acx, acz);
+                ImVec2 from = ed_v2(a.x + cs * 0.5f, a.y + cs * 0.5f);
+                bool lod = e->level == KLY_EDGE_LOD;
+                float thick = lod ? 2.0f : 3.0f;
+                KlyIVec3 tn = e->to_world ? kly_world_zone_anchor(e->to_world, e->to) : kly_iv3(0, 0, 0);
+                if (e->to_world == w && tn.y == ay) {
+                    int tcx = tn.x, tcz = tn.z;
+                    ImVec2 ta = CELL_MIN(tcx, tcz);
+                    ImVec2 to = ed_v2(ta.x + cs * 0.5f, ta.y + cs * 0.5f);
+                    /* stop at the target cell's edge */
+                    float dx = to.x - from.x, dy = to.y - from.y, len = sqrtf(dx * dx + dy * dy);
+                    if (len > cs * 0.4f) to = ed_v2(to.x - dx / len * cs * 0.3f, to.y - dy / len * cs * 0.3f);
+                    arrow(dl, from, to, oc, thick);
+                } else {
+                    /* another world or layer: a stub with the target's id */
+                    ImVec2 to = ed_v2(from.x + cs * 0.9f, from.y - cs * 0.9f);
+                    arrow(dl, from, to, oc, thick);
+                    char fq[KLY_ZONE_FQID_MAX];
+                    if (e->to_world) kly_world_zone_fqid(e->to_world, e->to, fq, sizeof fq);
+                    else snprintf(fq, sizeof fq, "?");
+                    ImDrawList_AddText_Vec2(dl, ed_v2(to.x + 3, to.y - igGetTextLineHeight()), oc, fq, NULL);
+                }
+            }
+            kly_vec_free(&v);
+        }
+    }
+    /* Link drag: press on a zone, release on another (or anywhere for the picker). */
+    if (linking) {
+        if (clicked && under && !consumed) {
+            ed->zone_link_from = under;
+            consumed = true;
+        }
+        if (ed->zone_link_from && (link_src.x || link_src.y) && igIsMouseDown_Nil(0))
+            arrow(dl, link_src, mouse, tc(ed, ED_COL_EDGE_OVERRIDE), 2.5f);
+        if (ed->zone_link_from && igIsMouseReleased_Nil(0)) {
+            if (under && under != ed->zone_link_from) {
+                add_link(ed, ed->zone_link_from, under, ed->zone_link_lod ? KLY_EDGE_LOD : KLY_EDGE_FULL);
+                ed->zone_link_from = 0;
+            } else {
+                igOpenPopup_Str("add_link", 0); /* keeps zone_link_from as the source */
+            }
+        }
+        if (hovered && igIsMouseClicked_Bool(1, false)) {
+            ed->zone_link_mode = false;
+            ed->zone_link_from = 0;
+        }
+        ImDrawList_AddText_Vec2(dl, ed_v2(pos.x + 8, pos.y + 6), tc(ed, ED_COL_EDGE_OVERRIDE),
+                                KUI_ICON_LINK "  Drag from a zone to the zone to link (right-click: done)", NULL);
     }
 #undef CELL_MIN
     ImDrawList_PopClipRect(dl);
@@ -308,17 +460,31 @@ void ed_zonemap_panel(KlyEditor *ed, void *user) {
         kly_project_zone_edges(ed->project, ed->zones.active, &v);
         kly_vec_foreach(KlyZoneEdge, e, &v) {
             if (!(e->sources & KLY_EDGE_EXPLICIT)) continue;
-            char fq[KLY_ZONE_FQID_MAX];
+            char fq[KLY_ZONE_FQID_MAX], an[KLY_ZONE_FQID_MAX + 32];
             kly_world_zone_fqid(e->to_world, e->to, fq, sizeof fq);
-            kui_text(KUI_ICON_LINK " %s  (%s)", fq, e->level == KLY_EDGE_FULL ? "Full" : "LOD");
-            igSameLine(0, 8);
+            /* buttons first, so a narrow panel never hides them */
             igPushID_Str(fq);
-            if (igSmallButton(KUI_ICON_TRASH)) {
-                kly_project_edge_clear(ed->project, ed->zones.active, e->to);
-                ed_zones_refresh(ed);
+            KlyZoneKey to = e->to;
+            bool full = e->level == KLY_EDGE_FULL;
+            if (igSmallButton(full ? "Full" : "LOD")) {
+                ed_set_edge(ed, ed->zones.active, to, full ? KLY_EDGE_LOD : KLY_EDGE_FULL, false);
                 igPopID();
                 break;
             }
+            snprintf(an, sizeof an, "zonemap.link.level.%s", fq);
+            ed_kui_anchor(an);
+            igSameLine(0, 4);
+            if (igSmallButton(KUI_ICON_TRASH)) {
+                ed_clear_edge(ed, ed->zones.active, to);
+                igPopID();
+                break;
+            }
+            snprintf(an, sizeof an, "zonemap.link.remove.%s", fq);
+            ed_kui_anchor(an);
+            igSameLine(0, 8);
+            igPushStyleColor_U32(ImGuiCol_Text, tc(ed, ED_COL_EDGE_OVERRIDE));
+            kui_text(KUI_ICON_LINK " %s", fq);
+            igPopStyleColor(1);
             igPopID();
         }
         kly_vec_free(&v);

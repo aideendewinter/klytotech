@@ -42,7 +42,7 @@ bool ed_ring_recv(EdRing *r, EdMsgHeader *hdr, void *buf, uint32_t cap);
 /* ---- the shared block ---- */
 
 #define ED_PLAY_MAGIC 0x6b6c7970u /* "klyp" */
-#define ED_PLAY_VERSION 1u
+#define ED_PLAY_VERSION 2u
 #define ED_PLAY_MAX_W 1920u
 #define ED_PLAY_MAX_H 1200u
 #define ED_CRASH_TEXT 8192u
@@ -55,12 +55,23 @@ typedef enum EdChildState {
     ED_CHILD_CRASHED,
 } EdChildState;
 
+/* How far a starting child got (named in start timeout errors). */
+typedef enum EdChildStage {
+    ED_STAGE_SPAWNED,        /* process started, not attached yet */
+    ED_STAGE_ATTACHED,       /* reading the snapshot */
+    ED_STAGE_RUNTIME,        /* creating the runtime: GPU, renderer, game modules */
+    ED_STAGE_WORLD,          /* installing the snapshot, starting the game */
+    ED_STAGE_RUNNING,        /* ticking */
+} EdChildStage;
+const char *ed_child_stage_name(uint32_t stage);
+
 typedef struct EdPlayShared {
     uint32_t magic, version;
     _Atomic uint32_t state;          /* EdChildState, written by the child */
     _Atomic uint64_t ticks;
     _Atomic uint64_t heartbeat;      /* child loop iterations */
     _Atomic uint32_t editor_alive;
+    _Atomic uint32_t stage;          /* EdChildStage, written by the child */
     /* the frame the editor wants and the frames the child produced */
     _Atomic uint32_t want_w, want_h;
     _Atomic uint64_t frame_seq;      /* incremented after a frame is complete */
@@ -69,10 +80,11 @@ typedef struct EdPlayShared {
     EdRing to_child, to_editor;
     char crash[ED_CRASH_TEXT];
     uint64_t snapshot_offset, snapshot_size;
+    uint64_t blob_offset, blob_size; /* binary snapshot data (terrain tiles) */
     uint64_t frames_offset;          /* two RGBA8 buffers of MAX_W * MAX_H */
 } EdPlayShared;
 
-size_t ed_play_shared_size(size_t snapshot_bytes);
+size_t ed_play_shared_size(size_t snapshot_bytes, size_t blob_bytes);
 static inline uint8_t *ed_play_frame(EdPlayShared *s, uint32_t i) {
     return (uint8_t *)s + s->frames_offset + (size_t)i * ED_PLAY_MAX_W * ED_PLAY_MAX_H * 4;
 }

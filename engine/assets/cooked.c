@@ -208,10 +208,25 @@ bool kly_cooked_image_view(const void *data, size_t size, KlyImageView *v) {
         !get_array(d, h, KLY_FOURCC('P', 'I', 'X', 'L'), 1, (const void **)&v->pixels, &pixel_bytes))
         return false;
     if (info_count != 1 || mip_count != v->info->mip_count || !mip_count) return false;
+    /* The renderer sizes the GPU image and its copies from these, so a mip
+     * chain longer than the image allows, or a mip smaller than its
+     * dimensions need, must not get through. */
+    const KlyCookedImageInfo *info = v->info;
+    uint32_t block = kly_pixel_format_block_bytes((KlyPixelFormat)info->format);
+    if (!block || !info->width || !info->height) return false;
+    uint32_t chain = 1;
+    for (uint32_t s = KLY_MAX(info->width, info->height); s > 1; s >>= 1) chain++;
+    if (mip_count > chain) return false;
     v->pixels_size = pixel_bytes;
-    for (uint32_t i = 0; i < mip_count; ++i)
-        if (v->mips[i].offset > v->pixels_size || v->mips[i].size > v->pixels_size - v->mips[i].offset)
-            return false;
+    for (uint32_t i = 0; i < mip_count; ++i) {
+        const KlyCookedMip *m = &v->mips[i];
+        uint32_t mw = KLY_MAX(info->width >> i, 1u), mh = KLY_MAX(info->height >> i, 1u);
+        uint64_t need = kly_pixel_format_is_compressed((KlyPixelFormat)info->format)
+                            ? (uint64_t)((mw + 3) / 4) * ((mh + 3) / 4) * block
+                            : (uint64_t)mw * mh * block;
+        if (m->width != mw || m->height != mh || m->size < need) return false;
+        if (m->offset > v->pixels_size || m->size > v->pixels_size - m->offset) return false;
+    }
     v->header = h;
     return true;
 }
@@ -227,8 +242,11 @@ bool kly_cooked_audio_view(const void *data, size_t size, KlyAudioView *v) {
         return false;
     const KlyCookedSection *s = find_section(d, h, KLY_FOURCC('D', 'A', 'T', 'A'));
     if (!s || !v->info->channels || !v->info->sample_rate) return false;
+    /* Checked without overflow: a huge frame count must not wrap to the
+     * section size and let the mixer read past it. */
     if (v->info->encoding == KLY_AUDIO_PCM_S16 &&
-        s->size != v->info->frame_count * v->info->channels * sizeof(int16_t))
+        (v->info->frame_count > UINT64_MAX / ((uint64_t)v->info->channels * sizeof(int16_t)) ||
+         s->size != v->info->frame_count * v->info->channels * sizeof(int16_t)))
         return false;
     v->data = d + s->offset;
     v->data_size = s->size;

@@ -46,6 +46,7 @@ typedef struct KlyWorld KlyWorld;
 typedef struct KlyRhi KlyRhi;
 typedef struct KlySwapchain KlySwapchain;
 typedef struct KlyUndoStack KlyUndoStack;
+typedef struct KlyAssetDb KlyAssetDb;
 typedef uint64_t KlyEntity;
 typedef uint64_t KlyZoneKey;
 
@@ -75,6 +76,10 @@ typedef struct KlyEditorDesc {
     const char *play_child_exe;
     const char *const *play_child_args;
     uint32_t play_child_arg_count;
+    /* Play start limits (kly/editor_play.h): cooking and module builds
+     * (0 = 180 s), and the child reaching its first tick (0 = 90 s). */
+    uint32_t play_build_timeout_ms;
+    uint32_t play_start_timeout_ms;
     /* Directories scanned for extensions (<dir>/<name>.so|.dll). */
     const char *const *extension_dirs;
     uint32_t extension_dir_count;
@@ -227,6 +232,29 @@ uint32_t kly_editor_terrain_stroke(KlyEditor *ed, const KlyTerrainBrush *brush, 
 uint32_t kly_editor_terrain_scatter(KlyEditor *ed);
 /* The panel's last status line ("Raise: 120 samples changed, ..."). */
 const char *kly_editor_terrain_status(const KlyEditor *ed);
+
+/* ---- assets (Assets panel) -----------------------------------------------------------
+ * The editor owns the project's asset database (kly/assets.h) and cooks in
+ * the background. It polls the database every 30 frames (scan, cook,
+ * collect); recooked models and images refresh in the viewport (the
+ * renderer's caches are keyed by GUID and cook key) without reopening the
+ * project. */
+KlyAssetDb *kly_editor_assets(const KlyEditor *ed);
+/* Polls now instead of at the next cadence; returns the events handled. */
+uint32_t kly_editor_assets_poll(KlyEditor *ed);
+/* Polls, then waits for every cook in flight and collects the results. */
+void kly_editor_assets_wait(KlyEditor *ed);
+/* What dropping a model from the Assets panel on the viewport does: a new
+ * entity with the model's mesh standing on a zone-local point of the active
+ * zone (created on first edit), clamped to its placement limit, one undo
+ * step. Returns the entity (selected) or 0. */
+KlyEntity kly_editor_place_asset(KlyEditor *ed, uint64_t guid, KlyVec3 local_pos);
+/* Renames / moves an asset (new path relative to assets/) with its .kmeta
+ * sidecar, so its GUID is kept. */
+bool kly_editor_asset_move(KlyEditor *ed, uint64_t guid, const char *new_path);
+/* Re-reads the source and settings and recooks if they changed (retries a
+ * failed cook). */
+bool kly_editor_asset_reimport(KlyEditor *ed, uint64_t guid);
 
 /* ---- commands --------------------------------------------------------------------- */
 

@@ -216,11 +216,19 @@ bool kly_project_edge_clear(KlyProject *p, KlyZoneKey from, KlyZoneKey to) {
 
 /* ---- portal edges ---- */
 
+/* A stored target may name a zone merged away since (an alias): compare
+ * resolved keys, and store the survivor's key once found. */
+static bool portal_edge_is(const KlyProject *p, PortalEdge *e, KlyZoneKey resolved) {
+    if (e->to != resolved && kly_project_zone_resolve(p, e->to, NULL) != resolved) return false;
+    e->to = resolved;
+    return true;
+}
+
 static bool portal_add_one(KlyProject *p, KlyZoneKey from, KlyZoneKey to, KlyEdgeLevel level) {
     KlyWorld *wf, *wt;
     Zone *zf, *zt;
     if (!resolve_pair(p, from, to, &wf, &zf, &wt, &zt)) return false;
-    kly_vec_foreach(PortalEdge, e, &zf->portal_edges) if (e->to == zt->key) {
+    kly_vec_foreach(PortalEdge, e, &zf->portal_edges) if (portal_edge_is(p, e, zt->key)) {
         e->refs[level]++;
         return true;
     }
@@ -236,7 +244,7 @@ static bool portal_remove_one(KlyProject *p, KlyZoneKey from, KlyZoneKey to, Kly
     if (!resolve_pair(p, from, to, &wf, &zf, &wt, &zt)) return false;
     for (uint32_t i = 0; i < zf->portal_edges.len; ++i) {
         PortalEdge *e = &zf->portal_edges.data[i];
-        if (e->to != zt->key || e->refs[level] == 0) continue;
+        if (e->refs[level] == 0 || !portal_edge_is(p, e, zt->key)) continue;
         e->refs[level]--;
         if (!e->refs[0] && !e->refs[1] && !e->refs[2]) kly_vec_remove_at(&zf->portal_edges, i);
         return true;

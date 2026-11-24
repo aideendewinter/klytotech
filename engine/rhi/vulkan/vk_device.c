@@ -347,9 +347,24 @@ static bool create_device(KlyRhi *rhi) {
     en.v13.maintenance4 = sup.v13.maintenance4;
     en.v13.shaderDemoteToHelperInvocation = sup.v13.shaderDemoteToHelperInvocation;
 
-    const char *exts[2];
+    const char *exts[3];
     uint32_t next = 0;
     if (rhi->desc.window_system != KLY_WINDOW_NONE) exts[next++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    /* External memory (sharing textures with another process; rhi.h). */
+#if defined(_WIN32)
+    const char *ext_mem = "VK_KHR_external_memory_win32";
+#else
+    const char *ext_mem = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
+#endif
+    {
+        uint32_t n = 0;
+        vkEnumerateDeviceExtensionProperties(rhi->phys, NULL, &n, NULL);
+        VkExtensionProperties *e = KLY_NEW_ARRAY(VkExtensionProperties, n ? n : 1);
+        vkEnumerateDeviceExtensionProperties(rhi->phys, NULL, &n, e);
+        rhi->external_memory = has_instance_ext(e, n, ext_mem);
+        kly_free(e);
+        if (rhi->external_memory) exts[next++] = ext_mem;
+    }
 
     VkDeviceCreateInfo dci = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
@@ -544,6 +559,14 @@ KlyRhi *kly_rhi_create(const KlyRhiDesc *desc) {
     rhi->info.software = rhi->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
     rhi->info.timestamp_period_ns = rhi->props.limits.timestampPeriod;
     if (!create_device(rhi)) goto fail;
+    {
+        VkPhysicalDeviceIDProperties id = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES };
+        VkPhysicalDeviceProperties2 p2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &id };
+        vkGetPhysicalDeviceProperties2(rhi->phys, &p2);
+        memcpy(rhi->info.device_uuid, id.deviceUUID, sizeof rhi->info.device_uuid);
+        memcpy(rhi->info.driver_uuid, id.driverUUID, sizeof rhi->info.driver_uuid);
+        rhi->info.external_memory = rhi->external_memory;
+    }
     rhi->info.timestamps = rhi->props.limits.timestampComputeAndGraphics && rhi->queues[0].timestamps;
     if (!create_allocator(rhi)) goto fail;
     if (!create_heap(rhi)) goto fail;

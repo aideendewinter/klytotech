@@ -346,6 +346,7 @@ static void fill_info(const Asset *a, KlyAssetInfo *out) {
     out->content_hash = a->content_hash;
     out->cook_state = a->state;
     out->warnings = a->warnings;
+    out->cook_key = a->cooked_key;
 }
 
 bool kly_assets_info(const KlyAssetDb *db, KlyAssetRef ref, KlyAssetInfo *out) {
@@ -864,6 +865,22 @@ bool kly_assets_next_event(KlyAssetDb *db, KlyAssetEvent *out) {
         return false;
     }
     *out = db->events.data[db->event_head++];
+    return true;
+}
+
+uint32_t kly_assets_cooking(const KlyAssetDb *db) {
+    uint32_t n = 0;
+    kly_vec_foreach(Asset *, a, &db->assets) n += (*a)->cooking;
+    return n;
+}
+
+bool kly_assets_reimport(KlyAssetDb *db, KlyAssetRef ref) {
+    Asset *a = find_guid(db, ref);
+    if (!a) return false;
+    a->mtime = 0; /* rehash on the next scan */
+    a->size = UINT64_MAX;
+    a->meta_mtime = 0; /* re-read the sidecar */
+    if (a->state == KLY_COOK_FAILED) a->pending_key = 0;
     return true;
 }
 

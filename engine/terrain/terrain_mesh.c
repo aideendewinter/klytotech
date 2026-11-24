@@ -398,9 +398,13 @@ bool kly_terrain_hlod_zone(KlyWorld *w, const KlyTerrainSettings *s, const char 
     KlyIVec3 anchor = kly_world_zone_anchor(w, zone), cs = kly_world_cell_size(w);
     IndexVec groups[KLY_TERRAIN_MAX_LAYERS] = { { 0 } };
     if (root) {
-        KlyTerrainColumn cols[64];
-        uint32_t nc = kly_terrain_zone_columns(w, zone, cols, 64);
-        for (uint32_t i = 0; i < nc && i < 64; ++i) {
+        KlyTerrainColumn local[64], *cols = local;
+        uint32_t nc = kly_terrain_zone_columns(w, zone, local, 64);
+        if (nc > 64) { /* a large zone */
+            cols = KLY_NEW_ARRAY(KlyTerrainColumn, nc);
+            kly_terrain_zone_columns(w, zone, cols, nc);
+        }
+        for (uint32_t i = 0; i < nc; ++i) {
             KlyStrBuf path = { 0 };
             kly_terrain_tile_path(w, root, cols[i], &path);
             KlyTerrainTileData d;
@@ -418,6 +422,7 @@ bool kly_terrain_hlod_zone(KlyWorld *w, const KlyTerrainSettings *s, const char 
             }
             kly_sb_free(&path);
         }
+        if (cols != local) kly_free(cols);
     }
     flush_groups(&out->terrain, groups, L, out->terrain.first_index);
     for (uint32_t l = L; l <= KLY_TERRAIN_MAX_LAYERS; ++l) out->terrain.first_index[l] = out->terrain.indices.len;

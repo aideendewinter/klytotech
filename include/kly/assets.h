@@ -85,6 +85,9 @@ typedef struct KlyAssetInfo {
     uint64_t content_hash;
     KlyCookState cook_state;
     uint32_t warnings;         /* importer warnings from the last cook */
+    uint64_t cook_key;         /* key of the current cooked file (0 = never cooked); a
+                                * recook with new inputs changes it, so caches of cooked
+                                * data (GPU textures, thumbnails) can key on it */
 } KlyAssetInfo;
 
 bool kly_assets_info(const KlyAssetDb *db, KlyAssetRef ref, KlyAssetInfo *out);
@@ -129,6 +132,13 @@ void kly_assets_wait(KlyAssetDb *db);
  * 30 ticks in the editor); events arrive in a deterministic order. */
 uint32_t kly_assets_poll(KlyAssetDb *db);
 bool kly_assets_next_event(KlyAssetDb *db, KlyAssetEvent *out);
+/* Cooks scheduled and not yet collected by kly_assets_update. */
+uint32_t kly_assets_cooking(const KlyAssetDb *db);
+/* Reimport (editor): the next scan re-reads the source and its sidecar
+ * whatever their mtimes, and a failed cook is retried by the next
+ * kly_assets_cook. Unchanged inputs still cook to the same file, so this
+ * never invalidates mappings of a current cooked file. */
+bool kly_assets_reimport(KlyAssetDb *db, KlyAssetRef ref);
 
 /* Path of an asset's latest successfully cooked file (appended to sb),
  * named <guid>-<cook key>.kc; false if it was never cooked. While a recook
