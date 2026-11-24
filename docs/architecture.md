@@ -11,7 +11,7 @@ apps            klyto-player · klyto-editor · example generators
 runtime         the fixed-tick loop that drives every system below
 editor          ImGui panels, undo, play-mode host, extensions (never in games)
 -------------------------------------------------------------------------
-gameplay        world · stream · tiles · save · agents · portal · shift
+gameplay        world · stream · tiles · terrain · save · agents · portal · shift
                 physics · settings · ui (kgui) · text · graph · module
 presentation    rhi (Vulkan) · render · audio
 input/assets    platform (SDL3, input actions) · assets (import, cook)
@@ -62,6 +62,7 @@ Unloaded) from the neighbour graph, hints, portals and velocity. The runtime's
 loader then:
 
 1. reads the `.kzone` file (or runs a zone generator) on the I/O job queue,
+   along with the column's `.kterr` terrain tile if it isn't resident yet,
 2. instantiates its entities with GUIDs and `(InZone, zone)`,
 3. lets `save` apply the zone's deltas and `agents` materialize its agents,
 4. creates physics bodies and uploads render batches.
