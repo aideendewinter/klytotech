@@ -214,6 +214,7 @@ struct KlyRuntime {
     /* queries */
     KlyQuery *q_dynamic, *q_agents, *q_needs_world, *q_camera;
     KlyQuery *q_env; /* KlyEnvironment (runtime_frame.c) */
+    KlyMap render_targets; /* texture ids kly_runtime_render_to_texture has written */
     double hlod_sse_base; /* the stream's HLOD error threshold before render.hlod.distance */
 
     /* physics content */

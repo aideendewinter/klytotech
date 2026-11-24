@@ -557,6 +557,9 @@ void kly_cmd_copy_buffer(KlyCmd *cmd, KlyBuffer src, uint64_t src_offset, KlyBuf
 /* Whole mip level of one layer; tightly packed. Texture must be in TRANSFER_WRITE. */
 void kly_cmd_copy_buffer_to_texture(KlyCmd *cmd, KlyBuffer src, uint64_t src_offset,
                                     KlyTexture dst, uint32_t mip, uint32_t layer);
+/* Mip 0 of layer 0 into another texture of the same size and format
+ * (src in TRANSFER_READ, dst in TRANSFER_WRITE). */
+void kly_cmd_copy_texture(KlyCmd *cmd, KlyTexture src, KlyTexture dst);
 /* Texture must be in TRANSFER_READ. */
 void kly_cmd_copy_texture_to_buffer(KlyCmd *cmd, KlyTexture src, uint32_t mip, uint32_t layer,
                                     KlyBuffer dst, uint64_t dst_offset);

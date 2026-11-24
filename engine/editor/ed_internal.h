@@ -304,6 +304,15 @@ uint64_t ed_gpu_scene_texture(EdGpu *g, const EdScene *scene);
 /* ImTextureID of a CPU image (play-mode frames), re-uploaded when its
  * generation changes. */
 uint64_t ed_gpu_cpu_texture(EdGpu *g, uint32_t slot, const uint8_t *rgba, uint32_t w, uint32_t h, uint64_t gen);
+/* Play mode's zero-copy frames: whether the editor's device can import
+ * external memory (and its UUIDs), and the latest frame from the child's
+ * buffer `b` copied on the GPU into slot `slot` (importing the buffer when
+ * its generation changed: mem's handle then belongs to the RHI on POSIX).
+ * 0 with *failed set when the import failed. */
+typedef struct KlyExternalMemory KlyExternalMemory;
+bool ed_gpu_external_ok(const EdGpu *g, uint8_t device_uuid[16], uint8_t driver_uuid[16]);
+uint64_t ed_gpu_external_frame(EdGpu *g, uint32_t slot, uint32_t b, KlyExternalMemory *mem, uint32_t w, uint32_t h,
+                               uint32_t generation, bool *failed);
 bool ed_gpu_render_offscreen(EdGpu *g, ImDrawData *dd, uint32_t w, uint32_t h, uint8_t *out, KlyEditorFrameStats *st);
 bool ed_gpu_present(EdGpu *g, ImDrawData *dd, KlySwapchain *sc, KlyEditorFrameStats *st);
 /* Drops the scene renderer's GPU copies of a terrain (before destroying it). */

@@ -127,6 +127,9 @@ typedef struct RtFrame {
 
 /* Renders into an offscreen RGBA8 target and copies the pixels to rgba. */
 bool rt_render_offscreen(RtRender *r, const RtFrame *f, uint8_t *rgba);
+/* Renders into `target` (the renderer's colour format, sized like the
+ * frame; see kly_runtime_render_to_texture). Blocks until the GPU is done. */
+bool rt_render_to_texture(RtRender *r, const RtFrame *f, KlyTexture target, bool external, bool first_use);
 bool rt_render_attach_window(RtRender *r, KlyWindow *window);
 bool rt_render_present(RtRender *r, const RtFrame *f);
 /* Drops the GPU copies of a terrain before it is destroyed. */

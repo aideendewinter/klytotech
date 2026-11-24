@@ -46,6 +46,7 @@ struct RtRender {
     KlySwapchain *swapchain;
     uint32_t sc_width, sc_height;
     bool bgra;                /* the renderer draws in a B, G, R, A format */
+    KlyFormat renderer_format;
 };
 
 /* ---- lifecycle ---- */
@@ -188,6 +189,7 @@ RtRender *rt_render_create(KlyAssetDb *assets, KlyWindow *window) {
     RtRender *r = KLY_NEW(RtRender);
     r->rhi = rhi;
     r->renderer = kly_renderer_create(rhi, &(KlyRendererDesc){ .texture_streaming = true });
+    r->renderer_format = KLY_FORMAT_RGBA8_UNORM;
     r->graph = kly_rg_create(rhi);
     if (!r->renderer) {
         rt_render_destroy(r);
@@ -276,11 +278,13 @@ void rt_render_gpu_free(RtRender *r, RtGpuZone *z) {
 typedef struct CopyTex {
     KlyRgTexture src;
     KlyRgBuffer dst;
+    KlyRgTexture dst_tex; /* render to texture */
 } CopyTex;
 
 static void exec_copy(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
     const CopyTex *d = data;
-    kly_cmd_copy_texture_to_buffer(cmd, kly_rg_get_texture(ctx, d->src), 0, 0, kly_rg_get_buffer(ctx, d->dst), 0);
+    if (d->dst_tex.id) kly_cmd_copy_texture(cmd, kly_rg_get_texture(ctx, d->src), kly_rg_get_texture(ctx, d->dst_tex));
+    else kly_cmd_copy_texture_to_buffer(cmd, kly_rg_get_texture(ctx, d->src), 0, 0, kly_rg_get_buffer(ctx, d->dst), 0);
 }
 
 static bool ensure_readback(RtRender *r, uint64_t size) {
@@ -314,9 +318,10 @@ static void camera_motion(RtRender *r, const RtFrame *f, KlyRenderView *view) {
 
 /* Builds the frame's graph: hook views, the main view, portal views and
  * their composite, the world-shift composite while one blends, the game
- * UI, and a copy into the readback buffer. */
-static bool build_frame(RtRender *r, const RtFrame *f) {
-    if (!f->width || !f->height || !ensure_readback(r, (uint64_t)f->width * f->height * 4)) return false;
+ * UI, and a copy into the readback buffer (or into `target`, a texture in
+ * TRANSFER_WRITE that stays there). */
+static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
+    if (!f->width || !f->height || (!target.id && !ensure_readback(r, (uint64_t)f->width * f->height * 4))) return false;
     r->frame = f;
     if (f->settings) {
         KlyRenderSettings rs;
@@ -370,17 +375,62 @@ static bool build_frame(RtRender *r, const RtFrame *f) {
     KlyUiDraw ui = { 0 };
     if (f->ui && r->ui && f->ui(f->ui_user, r->ui, &ui)) kly_render_add_ui(r->graph, r->ui, &ui, 0, color, false);
     r->main_shadows = (KlyRenderSharedShadows){ 0 };
+    if (target.id) {
+        const KlyTextureDesc *tgt = kly_rhi_texture_desc(r->rhi, target);
+        KlyRgTextureDesc rd = { .format = tgt->format, .width = tgt->width, .height = tgt->height };
+        CopyTex d = { color, { 0 }, kly_rg_import_texture(r->graph, "target", target, &rd, KLY_RHI_ACCESS_TRANSFER_WRITE,
+                                                          KLY_RHI_ACCESS_TRANSFER_WRITE) };
+        KlyRgPass p = kly_rg_add_pass(r->graph, "to target", KLY_QUEUE_GRAPHICS, exec_copy, &d, sizeof d);
+        kly_rg_use_texture(r->graph, p, color, KLY_RHI_ACCESS_TRANSFER_READ);
+        kly_rg_use_texture(r->graph, p, d.dst_tex, KLY_RHI_ACCESS_TRANSFER_WRITE);
+        return true;
+    }
     CopyTex d = { color, kly_rg_import_buffer(r->graph, "readback", r->readback, (uint64_t)f->width * f->height * 4,
-                                              KLY_RHI_ACCESS_HOST_READ, KLY_RHI_ACCESS_HOST_READ) };
+                                              KLY_RHI_ACCESS_HOST_READ, KLY_RHI_ACCESS_HOST_READ), { 0 } };
     KlyRgPass p = kly_rg_add_pass(r->graph, "readback", KLY_QUEUE_GRAPHICS, exec_copy, &d, sizeof d);
     kly_rg_use_texture(r->graph, p, color, KLY_RHI_ACCESS_TRANSFER_READ);
     kly_rg_use_buffer(r->graph, p, d.dst, KLY_RHI_ACCESS_TRANSFER_WRITE);
     return true;
 }
 
+bool rt_render_to_texture(RtRender *r, const RtFrame *f, KlyTexture target, bool external, bool first_use) {
+    const KlyTextureDesc *td = kly_rhi_texture_desc(r->rhi, target);
+    if (!td || td->format != r->renderer_format) return false;
+    kly_rhi_frame_begin(r->rhi);
+    /* into TRANSFER_WRITE: taken back from the other process, or (first use) from nothing */
+    KlyCmd *pre = kly_rhi_cmd_begin(r->rhi, KLY_QUEUE_GRAPHICS);
+    if (external && !first_use) {
+        kly_cmd_external_acquire(pre, target, KLY_RHI_ACCESS_TRANSFER_WRITE);
+    } else {
+        KlyBarrier b = { .texture = target, .after = KLY_RHI_ACCESS_TRANSFER_WRITE, .discard = true };
+        kly_cmd_barriers(pre, &b, 1);
+    }
+    kly_rhi_submit(r->rhi, &(KlySubmitDesc){ .cmds = &pre, .cmd_count = 1 });
+    if (!build_frame(r, f, target)) {
+        /* still leave it where the caller expects it */
+        KlyCmd *c = kly_rhi_cmd_begin(r->rhi, KLY_QUEUE_GRAPHICS);
+        if (external) kly_cmd_external_release(c, target, KLY_RHI_ACCESS_TRANSFER_WRITE);
+        kly_rhi_sync_wait(r->rhi, kly_rhi_submit(r->rhi, &(KlySubmitDesc){ .cmds = &c, .cmd_count = 1 }));
+        kly_rhi_frame_end(r->rhi);
+        return false;
+    }
+    kly_rg_execute(r->graph);
+    KlyCmd *post = kly_rhi_cmd_begin(r->rhi, KLY_QUEUE_GRAPHICS);
+    if (external) {
+        kly_cmd_external_release(post, target, KLY_RHI_ACCESS_TRANSFER_WRITE);
+    } else {
+        KlyBarrier b = { .texture = target, .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_SHADER_READ };
+        kly_cmd_barriers(post, &b, 1);
+    }
+    KlySyncPoint sp = kly_rhi_submit(r->rhi, &(KlySubmitDesc){ .cmds = &post, .cmd_count = 1 });
+    kly_rhi_frame_end(r->rhi);
+    kly_rhi_sync_wait(r->rhi, sp); /* the other side reads it as soon as we return */
+    return true;
+}
+
 bool rt_render_offscreen(RtRender *r, const RtFrame *f, uint8_t *rgba) {
     kly_rhi_frame_begin(r->rhi);
-    if (!build_frame(r, f)) {
+    if (!build_frame(r, f, (KlyTexture){ 0 })) {
         kly_rhi_frame_end(r->rhi);
         return false;
     }
@@ -410,6 +460,7 @@ bool rt_render_attach_window(RtRender *r, KlyWindow *window) {
         kly_view_history_destroy(r->renderer, r->history);
         kly_renderer_destroy(r->renderer);
         r->renderer = kly_renderer_create(r->rhi, &(KlyRendererDesc){ .color_format = fmt, .texture_streaming = true });
+        r->renderer_format = fmt;
         r->history = r->renderer ? kly_view_history_create(r->renderer) : NULL;
         r->bgra = fmt == KLY_FORMAT_BGRA8_UNORM || fmt == KLY_FORMAT_BGRA8_SRGB;
         portals_create(r);
@@ -434,7 +485,7 @@ bool rt_render_present(RtRender *r, const RtFrame *frame) {
     f.height = r->sc_height;
     kly_rhi_frame_begin(r->rhi);
     KlyTexture img = kly_rhi_swapchain_acquire(r->rhi, r->swapchain);
-    if (!img.id || !build_frame(r, &f)) {
+    if (!img.id || !build_frame(r, &f, (KlyTexture){ 0 })) {
         kly_rhi_frame_end(r->rhi);
         return false;
     }

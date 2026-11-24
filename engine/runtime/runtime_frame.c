@@ -315,6 +315,24 @@ bool kly_runtime_render_offscreen(KlyRuntime *rt, uint32_t width, uint32_t heigh
     return ok;
 }
 
+bool kly_runtime_render_to_texture(KlyRuntime *rt, KlyTexture target, bool external) {
+    KlyRhi *rhi = rt->render ? rt_render_rhi(rt->render) : NULL;
+    const KlyTextureDesc *td = rhi ? kly_rhi_texture_desc(rhi, target) : NULL;
+    if (!td) return false;
+    KlyRuntimeFrameView cv;
+    RtFrame f;
+    HookCtx hc;
+    if (!frame_for(rt, td->width, td->height, &cv, &f, &hc)) return false;
+    /* the first frame into a texture finds it in no layout yet */
+    bool first = !kly_map_has(&rt->render_targets, target.id);
+    bool ok = rt_render_to_texture(rt->render, &f, target, external, first);
+    kly_map_set(&rt->render_targets, target.id, 1);
+    if (ok) kly_stream_present(rt->stream, rt->dt);
+    return ok;
+}
+
+void kly_runtime_forget_render_target(KlyRuntime *rt, KlyTexture target) { kly_map_remove(&rt->render_targets, target.id); }
+
 bool kly_runtime_present(KlyRuntime *rt) {
     if (!rt->render || !rt->desc.window) return false;
     int32_t w, h;

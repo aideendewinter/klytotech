@@ -499,6 +499,17 @@ void kly_cmd_copy_texture_to_buffer(KlyCmd *cmd, KlyTexture src, uint32_t mip, u
     vkCmdCopyImageToBuffer(cmd->cb, t->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, d->buffer, 1, &r);
 }
 
+void kly_cmd_copy_texture(KlyCmd *cmd, KlyTexture src, KlyTexture dst) {
+    VkTextureRes *s = vk_texture(cmd->rhi, src), *d = vk_texture(cmd->rhi, dst);
+    if (!s || !d || s->desc.width != d->desc.width || s->desc.height != d->desc.height || s->format != d->format) return;
+    VkImageCopy c = {
+        .srcSubresource = { s->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : s->aspect, 0, 0, 1 },
+        .dstSubresource = { d->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : d->aspect, 0, 0, 1 },
+        .extent = { s->desc.width, s->desc.height, 1 },
+    };
+    vkCmdCopyImage(cmd->cb, s->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, d->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+}
+
 void kly_cmd_fill_buffer(KlyCmd *cmd, KlyBuffer b, uint64_t offset, uint64_t size, uint32_t value) {
     VkBufferRes *r = vk_buffer(cmd->rhi, b);
     if (r && size) vkCmdFillBuffer(cmd->cb, r->buffer, offset, size == UINT64_MAX ? VK_WHOLE_SIZE : size, value);

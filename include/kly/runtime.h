@@ -107,6 +107,7 @@ typedef struct KlyRuntime KlyRuntime;
 /* Render types stay opaque so including the runtime doesn't pull in the
  * GPU headers. */
 typedef struct KlyRhi KlyRhi;
+typedef struct KlyTexture KlyTexture; /* rhi.h (passed by value: include it to call) */
 typedef struct KlyRenderer KlyRenderer;
 typedef struct KlyRenderGraph KlyRenderGraph;
 typedef struct KlyTerrain KlyTerrain;
@@ -581,6 +582,19 @@ bool kly_runtime_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uin
 /* Renders view 0 into an offscreen RGBA8 target and reads it back into
  * rgba (width * height * 4 bytes). False without a renderer. */
 bool kly_runtime_render_offscreen(KlyRuntime *rt, uint32_t width, uint32_t height, uint8_t *rgba);
+/* Renders view 0 into `target`, a texture of the runtime's RHI
+ * (kly_runtime_rhi) in the renderer's colour format (RGBA8 without a
+ * window) with COLOR_TARGET or TRANSFER_DST usage, at its size: the frame
+ * is copied into it on the GPU, without a CPU readback. With `external`
+ * the texture is shared with another process (kly_rhi_texture_create_
+ * exportable): it is taken back from it before the frame and handed to
+ * it afterwards (kly_cmd_external_acquire / _release, GENERAL layout);
+ * otherwise it is left in SHADER_READ. Blocks until the GPU is done, so
+ * the other side may read it right away. The first frame into a texture
+ * needs no hand-back; call kly_runtime_forget_render_target before
+ * destroying one. False without a renderer or on a format mismatch. */
+bool kly_runtime_render_to_texture(KlyRuntime *rt, KlyTexture target, bool external);
+void kly_runtime_forget_render_target(KlyRuntime *rt, KlyTexture target);
 
 typedef struct KlyRuntimeRenderStats {
     uint32_t gpu_zones;         /* instantiated zones with an uploaded batch */

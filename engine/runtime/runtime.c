@@ -1257,6 +1257,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     kly_vec_free(&rt->s_tiers);
     kly_vec_free(&rt->s_draw);
     kly_vec_free(&rt->s_envs);
+    kly_map_free(&rt->render_targets);
     kly_vec_free(&rt->s_hlod);
     kly_vec_free(&rt->hlod_drawn);
     kly_vec_free(&rt->s_hlod_now);

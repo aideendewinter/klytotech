@@ -80,6 +80,7 @@ typedef struct KlyEditorDesc {
      * (0 = 180 s), and the child reaching its first tick (0 = 90 s). */
     uint32_t play_build_timeout_ms;
     uint32_t play_start_timeout_ms;
+    bool play_no_zero_copy;     /* play frames as pixels in shared memory even when textures could be shared */
     /* Directories scanned for extensions (<dir>/<name>.so|.dll). */
     const char *const *extension_dirs;
     uint32_t extension_dir_count;

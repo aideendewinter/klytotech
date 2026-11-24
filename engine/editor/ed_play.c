@@ -25,6 +25,7 @@
 #include "kly/fs.h"
 #include "kly/log.h"
 #include "kly/module.h"
+#include "kly/rhi.h"
 #include "kly/thread.h"
 #include "kly/world.h"
 
@@ -68,6 +69,8 @@ struct EdPlay {
     EdProc *proc;
     char shm_name[96];
     uint64_t frames_seen, last_seq;
+    uint64_t ext_frames;       /* frames that came through shared textures */
+    uint32_t ext_gen[2];       /* buffer generations imported */
     uint64_t ticks;
     EdProfileSample prof[120];
     uint32_t prof_count;
@@ -404,6 +407,11 @@ static void launch(EdPlay *p) {
     memcpy((uint8_t *)sh + sh->snapshot_offset, p->snap.data, p->snap.len);
     if (p->blob.len) memcpy((uint8_t *)sh + sh->blob_offset, p->blob.data, p->blob.len);
     atomic_store(&sh->editor_alive, 1);
+    /* zero-copy frames when the editor's device can import them */
+    if (!ed->desc.play_no_zero_copy && ed_gpu_external_ok(ed->gpu, sh->ext_device_uuid, sh->ext_driver_uuid))
+        atomic_store(&sh->ext_editor, 1);
+    p->ext_gen[0] = p->ext_gen[1] = 0;
+    p->ext_frames = 0;
     atomic_store(&sh->want_w, ed->vp.w > 16 ? (uint32_t)ed->vp.w : 640);
     atomic_store(&sh->want_h, ed->vp.h > 16 ? (uint32_t)ed->vp.h : 360);
     p->sh = sh;
@@ -688,6 +696,61 @@ bool kly_editor_play_wait(KlyEditor *ed, bool (*pred)(const KlyEditor *ed), uint
     return pred(ed);
 }
 
+/* ---- zero-copy frames ---- */
+
+/* The child's latest frame from its shared textures: claim the front
+ * buffer (ext_reading, re-checked so the child can't be writing it), take
+ * its handle when the buffer is new, copy it on the GPU. */
+static uint64_t play_external_frame(EdPlay *p, uint64_t seq) {
+    EdPlayShared *sh = p->sh;
+    static uint64_t shown_seq;
+    uint32_t b;
+    for (;;) {
+        b = atomic_load(&sh->frame_front) & 1;
+        atomic_store(&sh->ext_reading, b + 1);
+        if ((atomic_load(&sh->frame_front) & 1) == b) break;
+    }
+    uint32_t gen = atomic_load(&sh->ext[b].generation);
+    KlyExternalMemory mem = { -1, sh->ext[b].size, sh->ext[b].memory_type }, *mp = NULL;
+    bool fresh = gen != p->ext_gen[b];
+    if (fresh) {
+        int64_t h;
+        if (!ed_proc_take_handle(p->proc, sh->ext[b].handle, &h)) {
+            kly_log_warn("play: cannot take the game's frame buffer (%s); using pixels in shared memory",
+#if defined(_WIN32)
+                         "DuplicateHandle"
+#else
+                         "pidfd_getfd"
+#endif
+            );
+            atomic_store(&sh->ext_failed, 1);
+            atomic_store(&sh->ext_reading, 0);
+            return 0;
+        }
+        mem.handle = h;
+        mp = &mem;
+    }
+    bool failed = false;
+    uint64_t tex = ed_gpu_external_frame(p->ed->gpu, 0, b, mp, sh->ext[b].width, sh->ext[b].height, gen, &failed);
+#if defined(_WIN32)
+    if (mp && mp->handle >= 0) kly_rhi_external_close(mp); /* Windows: importing keeps its own reference */
+#else
+    if (mp && mp->handle >= 0 && failed) kly_rhi_external_close(mp); /* POSIX: a successful import owns it */
+#endif
+    if (failed) {
+        kly_log_warn("play: importing the game's frame buffer failed; using pixels in shared memory");
+        atomic_store(&sh->ext_failed, 1);
+    } else {
+        p->ext_gen[b] = gen;
+        if (seq != shown_seq) p->ext_frames++;
+        shown_seq = seq;
+    }
+    atomic_store(&sh->ext_reading, 0);
+    return tex;
+}
+
+uint64_t kly_editor_play_zero_copy_frames(const KlyEditor *ed) { return ed->play ? ed->play->ext_frames : 0; }
+
 /* ---- viewport and panel ---- */
 
 bool ed_play_viewport(KlyEditor *ed, float x, float y, float w, float h) {
@@ -701,7 +764,9 @@ bool ed_play_viewport(KlyEditor *ed, float x, float y, float w, float h) {
     ImDrawList *dl = igGetWindowDrawList();
     uint64_t seq = sh ? atomic_load(&sh->frame_seq) : 0;
     uint64_t tex = 0;
-    if (seq) {
+    if (seq && atomic_load(&sh->frame_ext) && !atomic_load(&sh->ext_failed)) {
+        tex = play_external_frame(p, seq);
+    } else if (seq) {
         uint32_t front = atomic_load(&sh->frame_front) & 1;
         tex = ed_gpu_cpu_texture(ed->gpu, 0, ed_play_frame(sh, front), sh->frame_w[front], sh->frame_h[front], seq);
     }
