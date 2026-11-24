@@ -82,8 +82,11 @@ static void apply_node_completion(KlyStreamer *s, Request *r) {
     KLY_CHECK(n);
     if (r->kind == REQ_BAKE) {
         n->baking = false;
+        /* An edit made while the bake ran may be missing from it. */
+        bool again = n->restale;
+        n->restale = false;
         if (r->ok) {
-            stale_remove(s, n->id);
+            if (!again) stale_remove(s, n->id);
             if (n->state == NODE_RESIDENT) unload_node(s, n); /* reload the fresh bake */
             else if (n->state == NODE_LOADING) n->reload = true;
         }
@@ -372,6 +375,8 @@ void kly_stream_zone_changed(KlyStreamer *s, KlyWorld *w, KlyZoneKey key) {
         KlyHlodKey hk = kly_hlod_key(w, anchor, l);
         uint64_t id = kly_hlod_id(hk);
         if (kly_map_set(&s->stale_by_id, id, 1)) kly_vec_push(&s->stale, (StaleNode){ hk, id });
+        NodeRec *n = stream_node(s, hk);
+        if (n && n->baking) n->restale = true;
     }
 }
 

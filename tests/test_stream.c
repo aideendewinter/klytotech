@@ -793,6 +793,32 @@ KLY_TEST(stream_stale_marks_and_bakes_children_first) {
     kly_jobs_destroy(js);
 }
 
+/* An edit that lands while a node's bake is in flight may not be in that
+ * bake: the node must stay stale and bake again. */
+KLY_TEST(stream_edit_during_bake_keeps_the_node_stale) {
+    Scene sc;
+    scene_world(&sc);
+    KlyZoneKey a = make_zone(sc.w, C(0, 0, 0));
+    KlyStreamDesc d = { .view_distance_m = 100000 };
+    d.loader = fake_loader(&sc.f);
+    d.loader.bake_hlod = f_bake;
+    scene_start(&sc, d);
+    KlyStreamView v = view_at(sc.w, 64, 600, 64);
+    kly_stream_set_view(sc.s, 0, &v);
+    settle(sc.s, &sc.f, 0);
+    kly_stream_zone_changed(sc.s, sc.w, a);
+    KlyHlodKey l0 = kly_hlod_key(sc.w, C(0, 0, 0), 0);
+    tick(sc.s, &sc.f, 1); /* level 0 bakes (no job system: done, not yet applied) */
+    KLY_REQUIRE(sc.f.bakes == 1);
+    kly_stream_zone_changed(sc.s, sc.w, a); /* edited meanwhile */
+    tick(sc.s, &sc.f, 1);                   /* the bake completes */
+    KLY_EXPECT(kly_stream_hlod_stale(sc.s, l0));
+    settle(sc.s, &sc.f, 2);
+    KLY_EXPECT_EQ_INT(kly_stream_stale_count(sc.s), 0);
+    KLY_EXPECT_EQ_INT(sc.f.bake_order_level[1], 0); /* level 0 baked again */
+    scene_fini(&sc);
+}
+
 /* ---- scale ---- */
 
 KLY_TEST(stream_tick_scales_to_a_thousand_zones) {
