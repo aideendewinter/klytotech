@@ -263,10 +263,10 @@ static void exec_copy_tex(KlyCmd *cmd, const KlyRgContext *ctx, const void *data
 }
 
 static void readback_tex(KlyRenderGraph *g, KlyRgTexture t, KlyBuffer dst) {
-    CopyTex d = { t, kly_rg_import_buffer(g, "readback", dst, 0, KLY_ACCESS_HOST_READ, KLY_ACCESS_HOST_READ) };
+    CopyTex d = { t, kly_rg_import_buffer(g, "readback", dst, 0, KLY_RHI_ACCESS_HOST_READ, KLY_RHI_ACCESS_HOST_READ) };
     KlyRgPass p = kly_rg_add_pass(g, "readback", KLY_QUEUE_GRAPHICS, exec_copy_tex, &d, sizeof d);
-    kly_rg_use_texture(g, p, t, KLY_ACCESS_TRANSFER_READ);
-    kly_rg_use_buffer(g, p, d.dst, KLY_ACCESS_TRANSFER_WRITE);
+    kly_rg_use_texture(g, p, t, KLY_RHI_ACCESS_TRANSFER_READ);
+    kly_rg_use_buffer(g, p, d.dst, KLY_RHI_ACCESS_TRANSFER_WRITE);
 }
 
 typedef struct Rgba8 { uint8_t r, g, b, a; } Rgba8;

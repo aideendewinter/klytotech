@@ -99,16 +99,16 @@ KLY_TEST(rhi_formats_and_layouts) {
     KLY_EXPECT_EQ_U64(kly_format_mip_bytes(KLY_FORMAT_RGBA8_UNORM, 64, 32, 0), 64 * 32 * 4);
     KLY_EXPECT_EQ_U64(kly_format_mip_bytes(KLY_FORMAT_RGBA8_UNORM, 64, 32, 6), 1 * 1 * 4);
     KLY_EXPECT_EQ_U64(kly_format_mip_bytes(KLY_FORMAT_BC1_RGBA_UNORM, 10, 10, 0), 3 * 3 * 8);
-    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_ACCESS_NONE), KLY_LAYOUT_UNDEFINED);
-    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_ACCESS_COLOR_TARGET), KLY_LAYOUT_COLOR_TARGET);
-    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_ACCESS_DEPTH_WRITE), KLY_LAYOUT_DEPTH_TARGET);
-    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_ACCESS_DEPTH_READ | KLY_ACCESS_SHADER_READ), KLY_LAYOUT_DEPTH_READ_ONLY);
-    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_ACCESS_SHADER_READ | KLY_ACCESS_COMPUTE_READ), KLY_LAYOUT_SHADER_READ_ONLY);
-    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_ACCESS_COMPUTE_WRITE | KLY_ACCESS_COMPUTE_READ), KLY_LAYOUT_GENERAL);
-    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_ACCESS_TRANSFER_READ), KLY_LAYOUT_TRANSFER_SRC);
-    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_ACCESS_TRANSFER_WRITE), KLY_LAYOUT_TRANSFER_DST);
-    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_ACCESS_PRESENT), KLY_LAYOUT_PRESENT);
-    KLY_EXPECT(kly_access_writes(KLY_ACCESS_DEPTH_WRITE) && !kly_access_writes(KLY_ACCESS_DEPTH_READ));
+    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_RHI_ACCESS_NONE), KLY_LAYOUT_UNDEFINED);
+    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_RHI_ACCESS_COLOR_TARGET), KLY_LAYOUT_COLOR_TARGET);
+    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_RHI_ACCESS_DEPTH_WRITE), KLY_LAYOUT_DEPTH_TARGET);
+    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_RHI_ACCESS_DEPTH_READ | KLY_RHI_ACCESS_SHADER_READ), KLY_LAYOUT_DEPTH_READ_ONLY);
+    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_RHI_ACCESS_SHADER_READ | KLY_RHI_ACCESS_COMPUTE_READ), KLY_LAYOUT_SHADER_READ_ONLY);
+    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_RHI_ACCESS_COMPUTE_WRITE | KLY_RHI_ACCESS_COMPUTE_READ), KLY_LAYOUT_GENERAL);
+    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_RHI_ACCESS_TRANSFER_READ), KLY_LAYOUT_TRANSFER_SRC);
+    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_RHI_ACCESS_TRANSFER_WRITE), KLY_LAYOUT_TRANSFER_DST);
+    KLY_EXPECT_EQ_INT(kly_access_layout(KLY_RHI_ACCESS_PRESENT), KLY_LAYOUT_PRESENT);
+    KLY_EXPECT(kly_rhi_access_writes(KLY_RHI_ACCESS_DEPTH_WRITE) && !kly_rhi_access_writes(KLY_RHI_ACCESS_DEPTH_READ));
 }
 
 KLY_TEST(rhi_embedded_shaders) {
@@ -176,8 +176,8 @@ KLY_TEST(rhi_compute_bindless_dispatch) {
     KLY_EXPECT(kly_cmd_upload_buffer(cmd, in, 0, src, N * 4)); /* through the staging ring */
     kly_cmd_fill_buffer(cmd, out, 0, UINT64_MAX, 0);
     KlyBarrier bars[2] = {
-        { .buffer = in, .before = KLY_ACCESS_TRANSFER_WRITE, .after = KLY_ACCESS_COMPUTE_READ },
-        { .buffer = out, .before = KLY_ACCESS_TRANSFER_WRITE, .after = KLY_ACCESS_COMPUTE_READ | KLY_ACCESS_COMPUTE_WRITE },
+        { .buffer = in, .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_COMPUTE_READ },
+        { .buffer = out, .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE },
     };
     kly_cmd_barriers(cmd, bars, 2);
     kly_cmd_bind_pipeline(cmd, p);
@@ -221,7 +221,7 @@ KLY_TEST(rhi_graphics_offscreen_triangle) {
         .min_filter = KLY_FILTER_NEAREST, .mag_filter = KLY_FILTER_NEAREST, .mip_filter = KLY_FILTER_NEAREST,
         .address_u = KLY_ADDRESS_CLAMP, .address_v = KLY_ADDRESS_CLAMP });
     Rgba8 texels[4] = { { 255, 0, 0, 255 }, { 0, 255, 0, 255 }, { 0, 0, 255, 255 }, { 255, 255, 255, 255 } };
-    KLY_REQUIRE(kly_rhi_upload_texture_now(rhi, tex, 0, 0, texels, sizeof texels, KLY_ACCESS_SHADER_READ));
+    KLY_REQUIRE(kly_rhi_upload_texture_now(rhi, tex, 0, 0, texels, sizeof texels, KLY_RHI_ACCESS_SHADER_READ));
     KLY_EXPECT(kly_rhi_texture_bindless(rhi, tex) != KLY_BINDLESS_NONE);
     KLY_EXPECT(kly_rhi_sampler_bindless(rhi, smp) != KLY_BINDLESS_NONE);
     KLY_EXPECT_EQ_U64(kly_rhi_texture_bindless(rhi, target), KLY_BINDLESS_NONE);
@@ -234,7 +234,7 @@ KLY_TEST(rhi_graphics_offscreen_triangle) {
     for (int pass = 0; pass < 2; pass++) {
         kly_rhi_frame_begin(rhi);
         KlyCmd *cmd = kly_rhi_cmd_begin(rhi, KLY_QUEUE_GRAPHICS);
-        KlyBarrier b = { .texture = target, .after = KLY_ACCESS_COLOR_TARGET, .discard = true };
+        KlyBarrier b = { .texture = target, .after = KLY_RHI_ACCESS_COLOR_TARGET, .discard = true };
         kly_cmd_barriers(cmd, &b, 1);
         kly_cmd_begin_rendering(cmd, &(KlyRenderingDesc){
             .color_count = 1,
@@ -251,7 +251,7 @@ KLY_TEST(rhi_graphics_offscreen_triangle) {
         kly_rhi_frame_end(rhi);
 
         Rgba8 *px = KLY_NEW_ARRAY(Rgba8, W * H);
-        KLY_EXPECT(kly_rhi_readback_texture_now(rhi, target, 0, 0, KLY_ACCESS_COLOR_TARGET, px, W * H * 4));
+        KLY_EXPECT(kly_rhi_readback_texture_now(rhi, target, 0, 0, KLY_RHI_ACCESS_COLOR_TARGET, px, W * H * 4));
         Rgba8 right = px[(H / 2) * W + W * 3 / 4];
         KLY_EXPECT(right.r == 0 && right.g == 0 && right.b == 64 && right.a == 255); /* clear colour */
         if (pass == 0) {
@@ -398,7 +398,7 @@ KLY_TEST(rhi_cross_queue_sync_points) {
     KlySyncPoint s1 = kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &t, .cmd_count = 1 });
     KlyCmd *c = kly_rhi_cmd_begin(rhi, KLY_QUEUE_COMPUTE);
     /* Same-queue fallback still needs the transfer -> compute barrier. */
-    KlyBarrier g = { .before = KLY_ACCESS_TRANSFER_WRITE, .after = KLY_ACCESS_COMPUTE_READ | KLY_ACCESS_COMPUTE_WRITE };
+    KlyBarrier g = { .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE };
     kly_cmd_barriers(c, &g, 1);
     kly_cmd_bind_pipeline(c, p);
     uint32_t push[4] = { kly_rhi_buffer_bindless(rhi, in), kly_rhi_buffer_bindless(rhi, out), N, 2 };

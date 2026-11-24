@@ -373,8 +373,8 @@ static KlyRgTexture slot_import(KlyRenderGraph *g, KlyPortalRenderer *pr, uint32
     Slot *sl = &pr->slots.data[s];
     if (!sl->rg.id) {
         KlyRgTextureDesc d = { .format = pr->color_format, .width = sl->width, .height = sl->height };
-        sl->rg = kly_rg_import_texture(g, "portal target", sl->tex, &d, sl->written ? KLY_ACCESS_SHADER_READ : KLY_ACCESS_NONE,
-                                       KLY_ACCESS_SHADER_READ);
+        sl->rg = kly_rg_import_texture(g, "portal target", sl->tex, &d, sl->written ? KLY_RHI_ACCESS_SHADER_READ : KLY_RHI_ACCESS_NONE,
+                                       KLY_RHI_ACCESS_SHADER_READ);
     }
     return sl->rg;
 }
@@ -420,8 +420,8 @@ static void emit_composite(Emit *e, uint32_t i, KlyRgTexture color, KlyRgTexture
         d.push.uv_scale[1] = sl->scale / (float)sl->height;
     }
     KlyRgPass p = kly_rg_add_pass(e->g, "portal composite", KLY_QUEUE_GRAPHICS, exec_composite, &d, sizeof d);
-    kly_rg_use_buffer(e->g, p, e->surfaces, KLY_ACCESS_SHADER_READ);
-    if (d.target.id) kly_rg_use_texture(e->g, p, d.target, KLY_ACCESS_SHADER_READ);
+    kly_rg_use_buffer(e->g, p, e->surfaces, KLY_RHI_ACCESS_SHADER_READ);
+    if (d.target.id) kly_rg_use_texture(e->g, p, d.target, KLY_RHI_ACCESS_SHADER_READ);
     kly_rg_color(e->g, p, 0, color, KLY_LOAD_LOAD, NULL);
     if (depth.id) kly_rg_depth(e->g, p, depth, KLY_LOAD_LOAD, 0, false);
 }
@@ -449,7 +449,7 @@ static void emit_view(Emit *e, uint32_t i) {
     KlyRgTexture dst = slot_import(e->g, pr, s);
     BlitData bd = { pr, vo.color };
     KlyRgPass p = kly_rg_add_pass(e->g, "portal blit", KLY_QUEUE_GRAPHICS, exec_blit, &bd, sizeof bd);
-    kly_rg_use_texture(e->g, p, vo.color, KLY_ACCESS_SHADER_READ);
+    kly_rg_use_texture(e->g, p, vo.color, KLY_RHI_ACCESS_SHADER_READ);
     kly_rg_color(e->g, p, 0, dst, KLY_LOAD_DONT_CARE, NULL);
     sl->written = true;
     sl->origin[0] = v->origin[0];
@@ -480,7 +480,7 @@ KlyRgTexture kly_portal_render(KlyRenderGraph *g, KlyPortalRenderer *pr, const K
     KlyVec4 *dst = kly_rhi_buffer_map(pr->rhi, sb);
     for (uint32_t i = 0; i < n; ++i) memcpy(&dst[i * 8], pr->plan[i].clip_corners, sizeof pr->plan[i].clip_corners);
     KlyRgBuffer surf = kly_rg_import_buffer(g, "portal surfaces", sb, KLY_PORTAL_MAX_PLAN * 8 * sizeof(KlyVec4),
-                                            KLY_ACCESS_HOST_WRITE, KLY_ACCESS_NONE);
+                                            KLY_RHI_ACCESS_HOST_WRITE, KLY_RHI_ACCESS_NONE);
     Emit e = { g, pr, surf };
     emit_children(&e, UINT32_MAX, color, depth);
     uint32_t targets = 0;

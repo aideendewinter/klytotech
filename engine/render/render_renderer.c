@@ -210,7 +210,7 @@ static void exec_cull(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
     KlyBuffer view = kly_rg_get_buffer(ctx, d->view_buf), counts = kly_rg_get_buffer(ctx, d->counts);
     kly_cmd_upload_buffer(cmd, view, 0, &d->view, sizeof d->view);
     kly_cmd_fill_buffer(cmd, counts, 0, UINT64_MAX, 0);
-    KlyBarrier b = { .before = KLY_ACCESS_TRANSFER_WRITE, .after = KLY_ACCESS_COMPUTE_READ | KLY_ACCESS_COMPUTE_WRITE };
+    KlyBarrier b = { .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE };
     kly_cmd_barriers(cmd, &b, 1);
     const KlyRenderZone *z = d->z;
     CullPush pc = {
@@ -244,10 +244,10 @@ KlyCullOutputs kly_render_add_cull(KlyRenderGraph *g, KlyRenderer *r, KlyRenderZ
     d.commands = kly_rg_buffer(g, "commands", &(KlyRgBufferDesc){ (uint64_t)KLY_MAX(z->item_count, 1u) * sizeof(KlyDrawIndexedIndirect) });
     d.counts = kly_rg_buffer(g, "counts", &(KlyRgBufferDesc){ (uint64_t)KLY_MAX(z->group_count, 1u) * 4 });
     KlyRgPass p = kly_rg_add_pass(g, "cull", KLY_QUEUE_COMPUTE, exec_cull, &d, sizeof d);
-    kly_rg_use_buffer(g, p, d.view_buf, KLY_ACCESS_TRANSFER_WRITE | KLY_ACCESS_COMPUTE_READ);
-    kly_rg_use_buffer(g, p, d.counts, KLY_ACCESS_TRANSFER_WRITE | KLY_ACCESS_COMPUTE_READ | KLY_ACCESS_COMPUTE_WRITE);
-    kly_rg_use_buffer(g, p, d.commands, KLY_ACCESS_COMPUTE_WRITE);
-    if (hiz.id) kly_rg_use_texture(g, p, hiz, KLY_ACCESS_COMPUTE_READ);
+    kly_rg_use_buffer(g, p, d.view_buf, KLY_RHI_ACCESS_TRANSFER_WRITE | KLY_RHI_ACCESS_COMPUTE_READ);
+    kly_rg_use_buffer(g, p, d.counts, KLY_RHI_ACCESS_TRANSFER_WRITE | KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE);
+    kly_rg_use_buffer(g, p, d.commands, KLY_RHI_ACCESS_COMPUTE_WRITE);
+    if (hiz.id) kly_rg_use_texture(g, p, hiz, KLY_RHI_ACCESS_COMPUTE_READ);
     return (KlyCullOutputs){ d.commands, d.counts };
 }
 
@@ -276,7 +276,7 @@ static void exec_hiz(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
         };
         kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
         kly_cmd_dispatch(cmd, (dw + 7) / 8, (dh + 7) / 8, 1);
-        KlyBarrier b = { .before = KLY_ACCESS_COMPUTE_WRITE, .after = KLY_ACCESS_COMPUTE_READ | KLY_ACCESS_COMPUTE_WRITE };
+        KlyBarrier b = { .before = KLY_RHI_ACCESS_COMPUTE_WRITE, .after = KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE };
         kly_cmd_barriers(cmd, &b, 1);
         sw = dw;
         sh = dh;
@@ -291,8 +291,8 @@ KlyRgTexture kly_render_add_hiz(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture 
     d.hiz = kly_rg_texture(g, "hiz", &(KlyRgTextureDesc){ .format = KLY_FORMAT_R32_FLOAT, .width = d.width,
                                                           .height = d.height, .mip_levels = d.mips });
     KlyRgPass p = kly_rg_add_pass(g, "hiz", KLY_QUEUE_COMPUTE, exec_hiz, &d, sizeof d);
-    kly_rg_use_texture(g, p, depth, KLY_ACCESS_COMPUTE_READ);
-    kly_rg_use_texture(g, p, d.hiz, KLY_ACCESS_COMPUTE_READ | KLY_ACCESS_COMPUTE_WRITE);
+    kly_rg_use_texture(g, p, depth, KLY_RHI_ACCESS_COMPUTE_READ);
+    kly_rg_use_texture(g, p, d.hiz, KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE);
     return d.hiz;
 }
 
@@ -336,7 +336,7 @@ static void exec_draw(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
         KlyBuffer counts = d->culled ? kly_rg_get_buffer(ctx, zd->counts) : (KlyBuffer){ 0 };
         for (uint32_t gi = 0; gi < z->group_count; gi++) {
             const KlyDrawGroup *g = &z->cpu_groups[gi];
-            int ds = (g->pipeline_key & KLY_MATERIAL_DOUBLE_SIDED) ? 1 : 0;
+            int ds = (g->pipeline_key & KLY_RENDER_MATERIAL_DOUBLE_SIDED) ? 1 : 0;
             if (ds != bound) {
                 kly_cmd_bind_pipeline(cmd, d->lit ? d->r->lit[ds] : d->r->depth[ds]);
                 bound = ds;
@@ -369,7 +369,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     ViewSetupData setup = { .view = gpu_view(vp, v->sun_direction, v->sun_color, v->ambient) };
     setup.view_buf = kly_rg_buffer(g, "view constants", &(KlyRgBufferDesc){ sizeof(RenderGpuView) });
     KlyRgPass sp = kly_rg_add_pass(g, "setup", KLY_QUEUE_GRAPHICS, exec_view_setup, &setup, sizeof setup);
-    kly_rg_use_buffer(g, sp, setup.view_buf, KLY_ACCESS_TRANSFER_WRITE);
+    kly_rg_use_buffer(g, sp, setup.view_buf, KLY_RHI_ACCESS_TRANSFER_WRITE);
 
     DrawData dd = { .r = r, .culled = v->cull_flags != 0, .view_buf = setup.view_buf };
     dd.zone_count = KLY_MIN(v->zone_count, KLY_RENDER_MAX_VIEW_ZONES);
@@ -391,10 +391,10 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     for (int lit = 0; lit < 2; lit++) {
         dd.lit = lit;
         KlyRgPass p = kly_rg_add_pass(g, lit ? "lit" : "depth", KLY_QUEUE_GRAPHICS, exec_draw, &dd, sizeof dd);
-        kly_rg_use_buffer(g, p, setup.view_buf, KLY_ACCESS_SHADER_READ);
+        kly_rg_use_buffer(g, p, setup.view_buf, KLY_RHI_ACCESS_SHADER_READ);
         for (uint32_t zi = 0; zi < dd.zone_count && dd.culled; zi++) {
-            kly_rg_use_buffer(g, p, dd.zones[zi].commands, KLY_ACCESS_INDIRECT);
-            kly_rg_use_buffer(g, p, dd.zones[zi].counts, KLY_ACCESS_INDIRECT);
+            kly_rg_use_buffer(g, p, dd.zones[zi].commands, KLY_RHI_ACCESS_INDIRECT);
+            kly_rg_use_buffer(g, p, dd.zones[zi].counts, KLY_RHI_ACCESS_INDIRECT);
         }
         if (lit) {
             float clear[4] = { v->clear_color.x, v->clear_color.y, v->clear_color.z, v->clear_color.w };
@@ -442,10 +442,10 @@ KlyRgTexture kly_render_add_shift_composite(KlyRenderGraph *g, KlyRenderer *r, c
     ShiftData d = { .r = r, .c = *c, .width = fd->width, .height = fd->height };
     KlyRgTexture out = kly_rg_texture(g, "shift", &(KlyRgTextureDesc){ .format = r->color_format, .width = fd->width, .height = fd->height });
     KlyRgPass p = kly_rg_add_pass(g, "shift composite", KLY_QUEUE_GRAPHICS, exec_shift, &d, sizeof d);
-    kly_rg_use_texture(g, p, c->from_color, KLY_ACCESS_SHADER_READ);
-    kly_rg_use_texture(g, p, c->to_color, KLY_ACCESS_SHADER_READ);
-    if (c->from_depth.id) kly_rg_use_texture(g, p, c->from_depth, KLY_ACCESS_SHADER_READ);
-    if (c->to_depth.id) kly_rg_use_texture(g, p, c->to_depth, KLY_ACCESS_SHADER_READ);
+    kly_rg_use_texture(g, p, c->from_color, KLY_RHI_ACCESS_SHADER_READ);
+    kly_rg_use_texture(g, p, c->to_color, KLY_RHI_ACCESS_SHADER_READ);
+    if (c->from_depth.id) kly_rg_use_texture(g, p, c->from_depth, KLY_RHI_ACCESS_SHADER_READ);
+    if (c->to_depth.id) kly_rg_use_texture(g, p, c->to_depth, KLY_RHI_ACCESS_SHADER_READ);
     kly_rg_color(g, p, 0, out, KLY_LOAD_DONT_CARE, NULL);
     return out;
 }
