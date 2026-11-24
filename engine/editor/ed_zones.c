@@ -1,0 +1,355 @@
+/* Klytotech editor — the active zone and what is resident around it.
+ *
+ * In the editor the active zone is chosen explicitly (never from the
+ * camera). Choosing one computes residency from the neighbour graph: the
+ * active zone and the targets of its Full edges are loaded in full (their
+ * zone files instantiated into the ECS), LOD-edge targets and other zones
+ * within view distance are shown as LOD (no entities). Zones with unsaved
+ * edits stay loaded until saved, whatever their tier, so switching zones
+ * never loses work and never writes files behind the designer's back.
+ *
+ * An empty cell can be active as an implicit zone; the first edit creates
+ * the real zone (ed_zones_materialize_active). */
+#include "ed_internal.h"
+#include "kly/ecs.h"
+#include "kly/editor_undo.h"
+#include "kly/fs.h"
+#include "kly/log.h"
+#include "kly/world.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+
+/* LOD view distance in cells around the active zone's anchor. */
+#define ED_LOD_RADIUS 6
+
+void ed_hlod_bake_boxes(const KlyMat4 *boxes, uint32_t count, uint32_t *out_triangles, float *out_error);
+
+void ed_zones_init(KlyEditor *ed) { memset(&ed->zones, 0, sizeof ed->zones); }
+
+void ed_zones_fini(KlyEditor *ed) {
+    kly_vec_foreach(EdResident, r, &ed->zones.resident) {
+        if (r->loaded) {
+            KlyWorld *w = NULL;
+            if (kly_project_zone_resolve(ed->project, r->key, &w) && w) kly_zone_despawn(w, r->key);
+        }
+    }
+    kly_vec_free(&ed->zones.resident);
+    memset(&ed->zones, 0, sizeof ed->zones);
+}
+
+EdResident *ed_zones_find(KlyEditor *ed, KlyZoneKey key) {
+    kly_vec_foreach(EdResident, r, &ed->zones.resident) if (r->key == key) return r;
+    return NULL;
+}
+
+KlyEditorTier kly_editor_zone_tier(const KlyEditor *ed, KlyZoneKey zone) {
+    KlyZoneKey k = zone;
+    if (ed->project) {
+        KlyZoneKey res = kly_project_zone_resolve(ed->project, zone, NULL);
+        if (res) k = res;
+    }
+    kly_vec_foreach(EdResident, r, &ed->zones.resident) if (r->key == k) return (KlyEditorTier)r->tier;
+    return KLY_EDITOR_TIER_NONE;
+}
+
+uint32_t kly_editor_resident_count(const KlyEditor *ed) {
+    uint32_t n = 0;
+    kly_vec_foreach(EdResident, r, &ed->zones.resident) if (r->tier != KLY_EDITOR_TIER_NONE) n++;
+    return n;
+}
+
+static bool load_zone(KlyEditor *ed, KlyWorld *w, EdResident *r) {
+    KlyStrBuf path = { 0 }, err = { 0 };
+    kly_project_zone_path(w, r->anchor, ed->root, &path);
+    bool ok = true;
+    if (kly_fs_exists(kly_sb_cstr(&path))) {
+        size_t n;
+        char *text = kly_fs_read(kly_sb_cstr(&path), &n);
+        ok = text && kly_zone_read(w, r->key, (KlyStr){ text, n }, kly_sb_cstr(&path), &err);
+        if (!ok) kly_log_error("editor: %s", kly_sb_cstr(&err));
+        kly_free(text);
+    }
+    r->loaded = true;
+    kly_sb_free(&path);
+    kly_sb_free(&err);
+    return ok;
+}
+
+static bool save_zone(KlyEditor *ed, KlyWorld *w, EdResident *r) {
+    KlyStrBuf text = { 0 }, path = { 0 };
+    bool ok = kly_zone_write(w, r->key, &text);
+    if (ok) {
+        kly_project_zone_path(w, r->anchor, ed->root, &path);
+        KlyStr dir = kly_path_dirname(kly_sb_str(&path));
+        char d[600];
+        snprintf(d, sizeof d, "%.*s", KLY_STR_ARG(dir));
+        kly_fs_mkdirs(d);
+        ok = kly_fs_write(kly_sb_cstr(&path), text.data, text.len);
+    }
+    if (ok && r->dirty) {
+        r->dirty = false;
+        r->hlod_stale = true; /* baked in the background after a save */
+    }
+    kly_sb_free(&text);
+    kly_sb_free(&path);
+    return ok;
+}
+
+static void add_resident(KlyVec(EdResident) *v, KlyZoneKey key, KlyIVec3 anchor, uint8_t tier) {
+    kly_vec_foreach(EdResident, r, v) {
+        if (r->key == key) {
+            if (tier > r->tier) r->tier = tier;
+            return;
+        }
+    }
+    kly_vec_push(v, (EdResident){ .key = key, .anchor = anchor, .tier = tier });
+}
+
+void ed_zones_refresh(KlyEditor *ed) {
+    EdZoneState *zs = &ed->zones;
+    KlyWorld *w = zs->world;
+    if (!w) return;
+    KlyVec(EdResident) want = { 0 };
+    add_resident((void *)&want, zs->active, zs->anchor, KLY_EDITOR_TIER_ACTIVE);
+    KlyZoneEdgeVec edges = { 0 };
+    if (zs->implicit) kly_zone_ref_edges(kly_world_zone_ref_at_cell(w, zs->anchor), &edges);
+    else kly_project_zone_edges(ed->project, zs->active, &edges);
+    kly_vec_foreach(KlyZoneEdge, e, &edges) {
+        if (e->level == KLY_EDGE_NONE) continue;
+        KlyIVec3 a = kly_world_zone_anchor(e->to_world, e->to);
+        add_resident((void *)&want, e->to, a, e->level == KLY_EDGE_FULL ? KLY_EDITOR_TIER_FULL : KLY_EDITOR_TIER_LOD);
+    }
+    kly_vec_free(&edges);
+    /* Everything else in view distance shows as LOD, except zones the graph
+     * explicitly cut off (None edges to spatial neighbours). */
+    for (uint32_t i = 0; i < kly_world_zone_count(w); i++) {
+        KlyZoneKey k = kly_world_zone_at(w, i);
+        KlyIVec3 a = kly_world_zone_anchor(w, k);
+        if (abs(a.x - zs->anchor.x) > ED_LOD_RADIUS || abs(a.y - zs->anchor.y) > ED_LOD_RADIUS ||
+            abs(a.z - zs->anchor.z) > ED_LOD_RADIUS)
+            continue;
+        if (!zs->implicit && kly_project_zones_adjacent(ed->project, zs->active, k) &&
+            kly_project_edge_level(ed->project, zs->active, k) == KLY_EDGE_NONE)
+            continue;
+        add_resident((void *)&want, k, a, KLY_EDITOR_TIER_LOD);
+    }
+    /* Carry over load state; keep dirty zones loaded. */
+    kly_vec_foreach(EdResident, old, &zs->resident) {
+        EdResident *n = NULL;
+        kly_vec_foreach(EdResident, x, &want) if (x->key == old->key) n = x;
+        if (n) {
+            n->loaded = old->loaded;
+            n->dirty = old->dirty;
+            n->revision = old->revision;
+            n->hlod_stale = old->hlod_stale;
+        } else if (old->loaded && old->dirty) {
+            EdResident keep = *old;
+            keep.tier = KLY_EDITOR_TIER_NONE;
+            kly_vec_push(&want, keep);
+        } else if (old->loaded) {
+            KlyWorld *ow = NULL;
+            if (kly_project_zone_resolve(ed->project, old->key, &ow) && ow) kly_zone_despawn(ow, old->key);
+        }
+    }
+    kly_vec_free(&zs->resident);
+    zs->resident.data = want.data;
+    zs->resident.len = want.len;
+    zs->resident.cap = want.cap;
+    /* Load what became Active / Full. */
+    kly_vec_foreach(EdResident, r, &zs->resident) {
+        bool real = !(r->key == zs->active && zs->implicit);
+        if (real && !r->loaded && r->tier >= KLY_EDITOR_TIER_FULL) {
+            KlyWorld *rw = NULL;
+            if (kly_project_zone_resolve(ed->project, r->key, &rw) && rw) {
+                load_zone(ed, rw, r);
+                r->revision++;
+            }
+        } else if (real && r->loaded && r->tier < KLY_EDITOR_TIER_FULL && !r->dirty) {
+            KlyWorld *rw = NULL;
+            if (kly_project_zone_resolve(ed->project, r->key, &rw) && rw) kly_zone_despawn(rw, r->key);
+            r->loaded = false;
+            r->revision++;
+        }
+    }
+}
+
+bool kly_editor_set_active_zone(KlyEditor *ed, const char *world_key, KlyIVec3 cell) {
+    if (!ed->project) return false;
+    KlyWorld *w = kly_project_world(ed->project, world_key);
+    if (!w) return false;
+    EdZoneState *zs = &ed->zones;
+    KlyZoneRef ref = kly_world_zone_ref_at_cell(w, cell);
+    if (!ref.world) return false;
+    /* Keep the camera where it is: rebase it into the new zone's space. */
+    if (zs->world == w) {
+        KlyDVec3 off = kly_world_rebase_offset(w, zs->anchor, ref.anchor);
+        ed->vp.cam.pos = kly_v3_add(ed->vp.cam.pos, kly_dv3_to_v3(off));
+    } else {
+        KlyIVec3 cs = kly_world_cell_size(w);
+        ed->vp.cam.pos = kly_v3((float)cs.x * 0.5f, (float)cs.y * 0.35f, (float)cs.z * 0.5f + 40.0f);
+        ed->vp.snap.grid_unit = 1.0f;
+    }
+    bool changed = zs->world != w || zs->active != ref.key;
+    zs->world = w;
+    zs->active = ref.key;
+    zs->anchor = ref.anchor;
+    zs->implicit = ref.implicit;
+    ed_zones_refresh(ed);
+    if (changed) {
+        char id[KLY_ZONE_FQID_MAX];
+        kly_zone_fqid_format(kly_world_key(w), ref.anchor, id, sizeof id);
+        ed_console_add(ed, KLY_LOG_INFO, id);
+        /* Selections in other zones are locked now. */
+        if (ed->selected && ed_entity_zone(ed, ed->selected) != zs->active) ed->selected = 0;
+    }
+    return true;
+}
+
+KlyWorld *kly_editor_world(const KlyEditor *ed) { return ed->zones.world; }
+KlyZoneKey kly_editor_active_zone(const KlyEditor *ed) { return ed->zones.active; }
+KlyIVec3 kly_editor_active_anchor(const KlyEditor *ed) { return ed->zones.anchor; }
+bool kly_editor_active_is_implicit(const KlyEditor *ed) { return ed->zones.implicit; }
+
+KlyZoneKey ed_zones_materialize_active(KlyEditor *ed) {
+    EdZoneState *zs = &ed->zones;
+    if (!zs->world) return 0;
+    if (!zs->implicit) return zs->active;
+    KlyZoneKey key = 0;
+    if (!kly_world_zone_create(zs->world, &zs->anchor, 1, NULL, &key)) return 0;
+    zs->implicit = false;
+    zs->active = key;
+    EdResident *r = ed_zones_find(ed, key);
+    if (r) {
+        r->loaded = true; /* nothing on disk yet */
+        r->dirty = true;
+        r->revision++;
+    }
+    ed_zones_refresh(ed);
+    ed_toast(ed, "Created zone on first edit");
+    return key;
+}
+
+void ed_zones_mark_dirty(KlyEditor *ed, KlyZoneKey key) {
+    EdResident *r = ed_zones_find(ed, key);
+    if (r) {
+        r->dirty = true;
+        r->revision++;
+    }
+}
+
+bool ed_zones_save_all(KlyEditor *ed) {
+    bool ok = true;
+    kly_vec_foreach(EdResident, r, &ed->zones.resident) {
+        if (!r->loaded) continue;
+        KlyWorld *w = NULL;
+        if (!kly_project_zone_resolve(ed->project, r->key, &w) || !w) continue;
+        if (r->dirty || r->tier >= KLY_EDITOR_TIER_FULL) ok &= save_zone(ed, w, r);
+    }
+    ed_zones_refresh(ed); /* unloads saved zones that are no longer resident */
+    uint32_t q = 0;
+    kly_vec_foreach(EdResident, r, &ed->zones.resident) q += r->hlod_stale;
+    ed->zones.hlod_queue = q;
+    return ok;
+}
+
+KlyZoneKey ed_entity_zone(KlyEditor *ed, KlyEntity e) {
+    if (!ed->ecs || !kly_entity_alive(ed->ecs, e)) return 0;
+    KlyEntity z = kly_target(ed->ecs, e, KLY_ID(InZone), 0);
+    return z ? kly_entity_guid(ed->ecs, z) : 0;
+}
+
+void ed_zones_rebake(KlyEditor *ed, KlyZoneKey key) {
+    EdResident *r = ed_zones_find(ed, key);
+    if (r) r->hlod_stale = true;
+}
+
+/* One HLOD bake per frame from the queue (background work, never blocks
+ * editing): the zone's content is merged and simplified. */
+void ed_zones_update(KlyEditor *ed) {
+    uint32_t q = 0;
+    EdResident *next = NULL;
+    kly_vec_foreach(EdResident, r, &ed->zones.resident) {
+        if (r->hlod_stale) {
+            q++;
+            if (!next) next = r;
+        }
+    }
+    /* Field edits since last frame mark their zones dirty. */
+    if (ed->undo && kly_undo_revision(ed->undo) != ed->zones.undo_seen) {
+        ed->zones.undo_seen = kly_undo_revision(ed->undo);
+        const KlyEntity *ents;
+        uint32_t n = kly_undo_last_entities(ed->undo, &ents);
+        for (uint32_t i = 0; i < n; i++) {
+            KlyZoneKey z = ed_entity_zone(ed, ents[i]);
+            if (z) ed_zones_mark_dirty(ed, z);
+        }
+    }
+    if (next && next->loaded) {
+        KlyVec(KlyMat4) boxes = { 0 };
+        KlyEntity zent = kly_world_zone_entity(ed->zones.world, next->key);
+        KlyQuery *qq = kly_query_new(ed->ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyTransform), KLY_ACCESS_READ },
+                                                                         { kly_pair(KLY_ID(InZone), zent), KLY_ACCESS_NONE } } });
+        for (KlyIter it = kly_query_iter(ed->ecs, qq); kly_query_next(&it);) {
+            const KlyTransform *t = kly_field(&it, KlyTransform, 0);
+            for (uint32_t i = 0; i < it.count; i++) kly_vec_push(&boxes, kly_transform_matrix(t[i]));
+        }
+        kly_query_free(ed->ecs, qq);
+        uint32_t tris = 0;
+        float err = 0;
+        ed_hlod_bake_boxes(boxes.data, boxes.len, &tris, &err);
+        kly_vec_free(&boxes);
+        next->hlod_triangles = tris;
+        next->hlod_error = err;
+        next->hlod_stale = false;
+        ed->zones.hlod_baked++;
+        q--;
+    } else if (next) {
+        next->hlod_stale = false; /* nothing loaded: nothing to bake */
+        q--;
+    }
+    ed->zones.hlod_queue = q;
+}
+
+void kly_editor_breadcrumb(const KlyEditor *ed, KlyStrBuf *out) {
+    if (!ed->project || !ed->zones.world) return;
+    char id[KLY_ZONE_ID_MAX];
+    kly_zone_id_format(ed->zones.anchor, id, sizeof id);
+    const char *dn = ed->zones.implicit ? NULL : kly_world_zone_display_name(ed->zones.world, ed->zones.active);
+    kly_sb_appendf(out, "%s \xe2\x80\xba %s \xe2\x80\xba %s (%s)", kly_project_name(ed->project),
+                   kly_world_display_name(ed->zones.world), dn && dn[0] ? dn : (ed->zones.implicit ? "Empty cell" : id), id);
+}
+
+/* ---- selection and editing ---- */
+
+void kly_editor_select(KlyEditor *ed, KlyEntity e) { ed->selected = e; }
+KlyEntity kly_editor_selected(const KlyEditor *ed) { return ed->selected; }
+
+KlyEntity kly_editor_create_entity(KlyEditor *ed, const char *name, KlyVec3 local_pos) {
+    if (!ed->project) return 0;
+    KlyZoneKey z = ed_zones_materialize_active(ed);
+    if (!z) return 0;
+    KlyEntity zent = kly_world_zone_entity(ed->zones.world, z);
+    KlyEntity e = kly_entity_new(ed->ecs);
+    kly_entity_set_guid(ed->ecs, e, kly_guid_random()); // determinism: editor authoring GUID
+    kly_entity_set_name(ed->ecs, e, name);
+    KlyTransform *t = kly_ensure(ed->ecs, e, KlyTransform);
+    t->pos = local_pos;
+    kly_add_id(ed->ecs, e, kly_pair(KLY_ID(InZone), zent));
+    kly_undo_record_created(ed->undo, e);
+    ed_zones_mark_dirty(ed, z);
+    ed->selected = e;
+    return e;
+}
+
+bool kly_editor_undo(KlyEditor *ed) {
+    if (!ed->undo || !kly_undo_undo(ed->undo)) return false;
+    if (ed->selected && !kly_entity_alive(ed->ecs, ed->selected)) ed->selected = 0;
+    return true;
+}
+
+bool kly_editor_redo(KlyEditor *ed) {
+    if (!ed->undo || !kly_undo_redo(ed->undo)) return false;
+    if (ed->selected && !kly_entity_alive(ed->ecs, ed->selected)) ed->selected = 0;
+    return true;
+}

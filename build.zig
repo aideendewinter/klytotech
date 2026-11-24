@@ -10,6 +10,10 @@
 //! engine/<module>/module.zig and is added to `modules` below. Optional
 //! module declarations: `cxx_files` (C++ sources) and `uses` (third-party
 //! libraries and generated sources, see build_deps.zig).
+//!
+//! The editor is a separate library (`editor_module`) on top of the engine,
+//! so game binaries never link editor-only code. Executables live in
+//! apps/<name>/ (see `apps` below).
 const std = @import("std");
 const jolt_build = @import("third_party/jolt/build_jolt.zig");
 const deps = @import("build_deps.zig");
@@ -33,6 +37,15 @@ const modules = .{
     @import("engine/platform/module.zig"),
     @import("engine/assets/module.zig"),
     @import("engine/audio/module.zig"),
+};
+
+/// Editor-only systems and Dear ImGui panels: library klytotech_editor.
+const editor_module = @import("engine/editor/module.zig");
+
+/// Executables: apps/<dir>/main.c. `editor` links the editor library.
+const App = struct { name: []const u8, dir: []const u8, editor: bool };
+const apps = [_]App{
+    .{ .name = "klyto-editor", .dir = "apps/editor", .editor = true },
 };
 
 const c_flags_common = [_][]const u8{
@@ -85,7 +98,6 @@ pub fn build(b: *std.Build) void {
         if (@hasDecl(m, "cxx_files")) engine_mod.addCSourceFiles(.{ .files = &m.cxx_files, .flags = &deps.cxx_flags });
         if (@hasDecl(m, "uses")) for (m.uses) |dep| third_party.use(engine_mod, dep);
     }
-    third_party.addSanitizePrep();
 
     // ---- Jolt and the C++ backend files that include it ----
     const jolt = jolt_build.build(b, target, jolt_optimize);
@@ -110,6 +122,40 @@ pub fn build(b: *std.Build) void {
     const engine = b.addLibrary(.{ .name = "klytotech", .root_module = engine_mod });
     b.installArtifact(engine);
 
+    // ---- editor library ----
+    const editor_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+    editor_mod.addIncludePath(b.path("include"));
+    editor_mod.addIncludePath(b.path("engine"));
+    editor_mod.addCSourceFiles(.{ .files = &editor_module.files, .flags = cflags });
+    for (editor_module.uses) |dep| third_party.use(editor_mod, dep);
+    third_party.addSanitizePrep();
+    editor_mod.linkLibrary(engine);
+    media.use(editor_mod);
+    const editor = b.addLibrary(.{ .name = "klytotech_editor", .root_module = editor_mod });
+    b.installArtifact(editor);
+
+    // Example editor extension: a shared library that links nothing from the
+    // engine (it reaches the editor through the API table it is handed).
+    for (editor_module.extensions) |ext| {
+        const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+        mod.addIncludePath(b.path("include"));
+        mod.addCSourceFiles(.{ .files = ext.files, .flags = cflags });
+        const lib = b.addLibrary(.{ .name = ext.name, .linkage = .dynamic, .root_module = mod });
+        b.getInstallStep().dependOn(&b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .{ .custom = "extensions" } } }).step);
+    }
+
+    // ---- apps ----
+    for (apps) |app| {
+        const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+        mod.addIncludePath(b.path("include"));
+        mod.addCSourceFiles(.{ .files = &.{b.fmt("{s}/main.c", .{app.dir})}, .flags = cflags });
+        if (app.editor) mod.linkLibrary(editor);
+        mod.linkLibrary(engine);
+        media.use(mod);
+        const exe = b.addExecutable(.{ .name = app.name, .root_module = mod });
+        b.installArtifact(exe);
+    }
+
     // ---- benchmarks: bench/bench_<name>.c ----
     const bench_step = b.step("bench", "Run benchmarks (use -Doptimize=ReleaseFast)");
     inline for (.{"ecs"}) |name| {
@@ -125,7 +171,8 @@ pub fn build(b: *std.Build) void {
     // ---- tests: tests/test_<suite>.c, one executable per suite ----
     const test_step = b.step("test", "Run all test suites");
     const test_bins_step = b.step("test-bins", "Build test suites without running them");
-    inline for (modules) |m| {
+    inline for (modules ++ .{editor_module}) |m| {
+        const is_editor = @hasDecl(m, "extensions");
         for (m.tests) |suite| {
             if (filter) |f| if (std.mem.indexOf(u8, suite, f) == null) continue;
             const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
@@ -136,6 +183,7 @@ pub fn build(b: *std.Build) void {
                 .files = &.{ b.fmt("tests/test_{s}.c", .{suite}), "tests/test_main.c" },
                 .flags = cflags,
             });
+            if (is_editor) mod.linkLibrary(editor);
             mod.linkLibrary(engine);
             media.use(mod);
             const exe = b.addExecutable(.{ .name = b.fmt("test_{s}", .{suite}), .root_module = mod });

@@ -1,0 +1,34 @@
+//! The editor: Dear ImGui (docking, via cimgui) on the RHI, the Klytotech
+//! theme and kui_ widget layer, zone-aware panels, the tilemap Build panel,
+//! a reflection-driven inspector with undo, crash-isolated play mode and
+//! the extensions interface. Built as its own library (klytotech_editor)
+//! so game binaries never link it (see build.zig).
+pub const name = "editor";
+pub const files = [_][]const u8{
+    "engine/editor/ed_core.c",
+    "engine/editor/ed_commands.c",
+    "engine/editor/ed_platform.c",
+    "engine/editor/ed_gpu.c",
+    "engine/editor/ed_scene_gpu.c",
+    "engine/editor/ed_theme.c",
+    "engine/editor/ed_kui.c",
+    "engine/editor/ed_undo.c",
+    "engine/editor/ed_project.c",
+    "engine/editor/ed_welcome.c",
+    "engine/editor/ed_zones.c",
+    "engine/editor/ed_console.c",
+    "engine/editor/ed_snap.c",
+    "engine/editor/ed_viewport.c",
+    "engine/editor/ed_outliner.c",
+    "engine/editor/ed_inspector.c",
+    "engine/editor/ed_stubs.c",
+};
+/// Third-party libraries and generated sources (build_deps.zig).
+pub const uses = [_][]const u8{ "imgui", "editor_shaders", "editor_fonts" };
+pub const tests = [_][]const u8{ "editor", "editor_undo" };
+
+/// Editor extensions built as shared libraries next to the editor.
+pub const Extension = struct { name: []const u8, files: []const []const u8 };
+pub const extensions = [_]Extension{
+    .{ .name = "kly_ext_example", .files = &.{"apps/editor/extensions/example_ext.c"} },
+};

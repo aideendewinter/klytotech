@@ -39,7 +39,7 @@ if [[ $uses_deps == 1 ]]; then
     "${ZIG:-zig}" build sanitize-prep --prefix "$out/prep" \
         --cache-dir "${XDG_CACHE_HOME:-$HOME/.cache}/klytotech-zig" >/dev/null
     # shellcheck source=/dev/null
-    source "$out/prep/deps.sh"
+    kly_prep="$out/prep" source "$out/prep/deps.sh"
     kly_dep_includes+=("$out/prep/shaders")
     kly_dep_c+=("$out/prep/shaders/kly_shaders.c")
 fi

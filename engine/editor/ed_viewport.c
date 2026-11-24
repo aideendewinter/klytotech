@@ -1,0 +1,670 @@
+/* Klytotech editor — the viewport.
+ *
+ * Renders the resident zones (through the renderer, ed_scene_gpu.c) and
+ * draws everything that makes the active zone obvious on top:
+ *
+ *  - the active zone's core as a solid accent-coloured box and its
+ *    placement limit as a dashed box;
+ *  - Full neighbours tinted faintly, LOD zones desaturated (their content is
+ *    not loaded: they show as footprints), both with thin outlines;
+ *  - entities of other zones visible but locked: clicking one offers "Make
+ *    this zone active";
+ *  - gizmos (move / rotate / scale) on the selection; drags snap (grid with
+ *    per-world unit and per-tool override, rotation increments, object
+ *    snapping, surface alignment) and are clamped to the placement limit;
+ *    a blocked drag shows the limit face in red with an explanatory tooltip.
+ *
+ * All positions are in the active zone's local space; other zones are
+ * offset by the exact difference of their origins. The camera never picks
+ * the active zone: only explicit choices do. */
+#include "ed_imgui.h"
+#include "ed_internal.h"
+#include "ed_types.h"
+#include "kly/ecs.h"
+#include "kly/editor_tools.h"
+#include "kly/editor_undo.h"
+#include "kly/log.h"
+#include "kly/world.h"
+
+#include <float.h>
+#include <stdio.h>
+
+static const EdTheme *th(const KlyEditor *ed) { return ed->light ? &ed->theme_light : &ed->theme_dark; }
+static ImU32 tc(const KlyEditor *ed, EdColor c) { return ed_rgba(th(ed)->colors[c]); }
+
+void ed_viewport_init(KlyEditor *ed) {
+    EdViewport *vp = &ed->vp;
+    kly_vec_free(&vp->pick);
+    memset(vp, 0, sizeof *vp);
+    vp->cam.fov_y = 60.0f * KLY_DEG2RAD;
+    vp->cam.speed = 20.0f;
+    vp->cam.yaw = 0.0f;
+    vp->cam.pitch = -0.42f;
+    vp->gizmo = ED_GIZMO_MOVE;
+    vp->snap = (EdSnapSettings){ .grid = true, .grid_unit = 1.0f, .rotate = true, .rotate_deg = 15.0f,
+                                 .scale = false, .scale_step = 0.1f };
+    vp->drag_axis = -1;
+    vp->show_grid = true;
+}
+
+static KlyVec3 cam_forward(const EdCamera *c) {
+    return kly_v3(-sinf(c->yaw) * cosf(c->pitch), sinf(c->pitch), -cosf(c->yaw) * cosf(c->pitch));
+}
+
+KlyMat4 ed_viewport_view(const KlyEditor *ed) {
+    const EdCamera *c = &ed->vp.cam;
+    return kly_mat4_look_at(c->pos, kly_v3_add(c->pos, cam_forward(c)), kly_v3(0, 1, 0));
+}
+
+KlyMat4 ed_viewport_proj(const KlyEditor *ed) {
+    float aspect = ed->vp.h > 0 ? ed->vp.w / ed->vp.h : 1.0f;
+    return kly_mat4_perspective(ed->vp.cam.fov_y, aspect, 0.1f, 4000.0f);
+}
+
+KlyVec3 ed_zone_offset(const KlyEditor *ed, KlyIVec3 anchor) {
+    if (!ed->zones.world) return kly_v3(0, 0, 0);
+    return kly_world_camera_offset(ed->zones.world, anchor, ed->zones.anchor);
+}
+
+static KlyVec4 clip_of(const KlyEditor *ed, KlyVec3 p) {
+    KlyMat4 vpm = kly_mat4_mul(ed_viewport_proj(ed), ed_viewport_view(ed));
+    return kly_mat4_mul_v4(vpm, kly_v4(p.x, p.y, p.z, 1));
+}
+
+static ImVec2 clip_to_screen(const KlyEditor *ed, KlyVec4 c) {
+    float x = c.x / c.w, y = c.y / c.w;
+    return ed_v2(ed->vp.x + (x * 0.5f + 0.5f) * ed->vp.w, ed->vp.y + (y * 0.5f + 0.5f) * ed->vp.h);
+}
+
+bool ed_viewport_project(const KlyEditor *ed, KlyVec3 p, float *sx, float *sy) {
+    KlyVec4 c = clip_of(ed, p);
+    if (c.w <= 1e-4f) return false;
+    ImVec2 s = clip_to_screen(ed, c);
+    *sx = s.x;
+    *sy = s.y;
+    return true;
+}
+
+void ed_viewport_ray(const KlyEditor *ed, float sx, float sy, KlyVec3 *origin, KlyVec3 *dir) {
+    float nx = ((sx - ed->vp.x) / KLY_MAX(ed->vp.w, 1.0f)) * 2.0f - 1.0f;
+    float ny = ((sy - ed->vp.y) / KLY_MAX(ed->vp.h, 1.0f)) * 2.0f - 1.0f;
+    KlyMat4 inv = kly_mat4_inverse(kly_mat4_mul(ed_viewport_proj(ed), ed_viewport_view(ed)));
+    KlyVec4 a = kly_mat4_mul_v4(inv, kly_v4(nx, ny, 0.0f, 1));
+    KlyVec4 b = kly_mat4_mul_v4(inv, kly_v4(nx, ny, 1.0f, 1));
+    KlyVec3 pa = kly_v3(a.x / a.w, a.y / a.w, a.z / a.w), pb = kly_v3(b.x / b.w, b.y / b.w, b.z / b.w);
+    *origin = ed->vp.cam.pos;
+    *dir = kly_v3_norm(kly_v3_sub(pb, pa));
+}
+
+/* ---- drawing helpers ---- */
+
+/* Clips a 3D segment to the space in front of the camera, then draws it
+ * (solid, or dashed in screen space). */
+static void line3(KlyEditor *ed, ImDrawList *dl, KlyVec3 a, KlyVec3 b, ImU32 col, float thick, float dash) {
+    KlyVec4 ca = clip_of(ed, a), cb = clip_of(ed, b);
+    const float nearw = 0.1f;
+    if (ca.w < nearw && cb.w < nearw) return;
+    if (ca.w < nearw || cb.w < nearw) {
+        float t = (nearw - ca.w) / (cb.w - ca.w);
+        KlyVec4 m = kly_v4(ca.x + (cb.x - ca.x) * t, ca.y + (cb.y - ca.y) * t, ca.z + (cb.z - ca.z) * t, nearw);
+        if (ca.w < nearw) ca = m;
+        else cb = m;
+    }
+    ImVec2 sa = clip_to_screen(ed, ca), sb = clip_to_screen(ed, cb);
+    if (dash <= 0) {
+        ImDrawList_AddLine(dl, sa, sb, col, thick);
+        return;
+    }
+    float dx = sb.x - sa.x, dy = sb.y - sa.y, len = sqrtf(dx * dx + dy * dy);
+    if (len < 1e-3f || len > 1e5f) return;
+    float ux = dx / len, uy = dy / len;
+    for (float s = 0; s < len; s += dash * 2) {
+        float e = KLY_MIN(s + dash, len);
+        ImDrawList_AddLine(dl, ed_v2(sa.x + ux * s, sa.y + uy * s), ed_v2(sa.x + ux * e, sa.y + uy * e), col, thick);
+    }
+}
+
+static void box3(KlyEditor *ed, ImDrawList *dl, KlyAabb b, ImU32 col, float thick, float dash) {
+    KlyVec3 c[8];
+    for (int i = 0; i < 8; i++)
+        c[i] = kly_v3((i & 1) ? b.max.x : b.min.x, (i & 2) ? b.max.y : b.min.y, (i & 4) ? b.max.z : b.min.z);
+    static const int e[12][2] = { { 0, 1 }, { 2, 3 }, { 4, 5 }, { 6, 7 }, { 0, 2 }, { 1, 3 },
+                                  { 4, 6 }, { 5, 7 }, { 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 } };
+    for (int i = 0; i < 12; i++) line3(ed, dl, c[e[i][0]], c[e[i][1]], col, thick, dash);
+}
+
+static KlyAabb aabb_offset(KlyAabb b, KlyVec3 o) { return (KlyAabb){ kly_v3_add(b.min, o), kly_v3_add(b.max, o) }; }
+
+/* Filled quad of one face of a box (blocked placement limit face). */
+static void face3(KlyEditor *ed, ImDrawList *dl, KlyAabb b, uint32_t face, ImU32 fill, ImU32 edge) {
+    int axis = (int)face / 2;
+    bool pos = face & 1;
+    KlyVec3 q[4];
+    for (int i = 0; i < 4; i++) {
+        float u = (i == 1 || i == 2) ? 1.0f : 0.0f, v = (i >= 2) ? 1.0f : 0.0f;
+        float *mn = &b.min.x, *mx = &b.max.x;
+        float p[3];
+        int a1 = (axis + 1) % 3, a2 = (axis + 2) % 3;
+        p[axis] = pos ? mx[axis] : mn[axis];
+        p[a1] = mn[a1] + (mx[a1] - mn[a1]) * u;
+        p[a2] = mn[a2] + (mx[a2] - mn[a2]) * v;
+        q[i] = kly_v3(p[0], p[1], p[2]);
+    }
+    ImVec2 s[4];
+    for (int i = 0; i < 4; i++) {
+        float x, y;
+        if (!ed_viewport_project(ed, q[i], &x, &y)) return;
+        s[i] = ed_v2(x, y);
+    }
+    ImDrawList_AddQuadFilled(dl, s[0], s[1], s[2], s[3], fill);
+    for (int i = 0; i < 4; i++) line3(ed, dl, q[i], q[(i + 1) % 4], edge, 3.0f, 0);
+}
+
+/* ---- scene extraction ---- */
+
+static uint32_t mix_rgba(uint32_t a, uint32_t b, float t) {
+    uint32_t r = 0;
+    for (int s = 24; s >= 0; s -= 8) {
+        float x = (float)((a >> s) & 0xff), y = (float)((b >> s) & 0xff);
+        r |= (uint32_t)(x + (y - x) * t + 0.5f) << s;
+    }
+    return r;
+}
+
+static uint32_t desaturate(uint32_t c) {
+    float r = (float)(c >> 24), g = (float)((c >> 16) & 0xff), b = (float)((c >> 8) & 0xff);
+    uint32_t l = (uint32_t)(0.3f * r + 0.59f * g + 0.11f * b);
+    l = l * 7 / 10 + 40;
+    return (l << 24) | (l << 16) | (l << 8) | 0xff;
+}
+
+static uint32_t entity_color(KlyEditor *ed, KlyEntity e) {
+    const KlyEditorProxy *p = kly_get(ed->ecs, e, KlyEditorProxy);
+    if (p && (p->color.x > 0 || p->color.y > 0 || p->color.z > 0)) {
+        ImVec4 v = ed_v4(p->color.x, p->color.y, p->color.z, 1);
+        return ed_v4_rgba(v);
+    }
+    static const uint32_t palette[] = { 0x8fa3bfff, 0xb39b7dff, 0x8fb39bff, 0xa98fbfff, 0xbfae8fff, 0x8fb7bfff };
+    uint64_t g = kly_entity_guid(ed->ecs, e);
+    return palette[kly_hash_u64(g) % KLY_ARRAY_COUNT(palette)];
+}
+
+KlyAabb ed_entity_box(KlyEditor *ed, KlyEntity e, const KlyTransform *t) {
+    (void)ed;
+    (void)e;
+    KlyAabb unit = { kly_v3(-0.5f, -0.5f, -0.5f), kly_v3(0.5f, 0.5f, 0.5f) };
+    return kly_aabb_transform(unit, kly_transform_matrix(*t));
+}
+
+typedef EdPickable Pickable;
+#define g_pick (ed->vp.pick)
+
+static void extract(KlyEditor *ed) {
+    EdScene *s = &ed->scene;
+    kly_vec_clear(&s->zones);
+    kly_vec_clear(&s->boxes);
+    kly_vec_clear(&g_pick);
+    s->view = ed_viewport_view(ed);
+    s->proj = ed_viewport_proj(ed);
+    s->cam_pos = ed->vp.cam.pos;
+    s->clear = th(ed)->colors[ED_COL_VIEWPORT_BG];
+    KlyWorld *w = ed->zones.world;
+    if (!w || !ed->ecs) return;
+    uint32_t tint_full = th(ed)->colors[ED_COL_TIER_FULL];
+    uint32_t accent = th(ed)->colors[ED_COL_ACCENT];
+    kly_vec_foreach(EdResident, r, &ed->zones.resident) {
+        KlyWorld *rw = NULL;
+        if (!kly_project_zone_resolve(ed->project, r->key, &rw) || rw != w) continue;
+        if (r->tier == KLY_EDITOR_TIER_NONE && !r->loaded) continue;
+        EdSceneZone z = { .key = r->key, .revision = r->revision, .tier = r->tier,
+                          .offset = ed_zone_offset(ed, r->anchor), .first_box = s->boxes.len };
+        if (r->loaded) {
+            KlyEntity zent = kly_world_zone_entity(w, r->key);
+            KlyQuery *q = kly_query_new(ed->ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyTransform), KLY_ACCESS_READ },
+                                                                            { kly_pair(KLY_ID(InZone), zent), KLY_ACCESS_NONE } } });
+            for (KlyIter it = kly_query_iter(ed->ecs, q); kly_query_next(&it);) {
+                const KlyTransform *t = kly_field(&it, KlyTransform, 0);
+                for (uint32_t i = 0; i < it.count; i++) {
+                    KlyEntity e = it.entities[i];
+                    const KlyEditorProxy *px = kly_get(ed->ecs, e, KlyEditorProxy);
+                    if (px && px->hidden) continue;
+                    /* Children are placed relative to their parent. */
+                    KlyMat4 m = kly_transform_matrix(t[i]);
+                    KlyEntity parent = kly_target(ed->ecs, e, KLY_ID(ChildOf), 0);
+                    for (int d = 0; parent && d < 16; d++) {
+                        const KlyTransform *pt = kly_get(ed->ecs, parent, KlyTransform);
+                        if (pt) {
+                            KlyTransform pr = *pt;
+                            pr.scale = kly_v3(1, 1, 1); /* proxies: don't inherit the box size */
+                            m = kly_mat4_mul(kly_transform_matrix(pr), m);
+                        }
+                        parent = kly_target(ed->ecs, parent, KLY_ID(ChildOf), 0);
+                    }
+                    uint32_t c = entity_color(ed, e);
+                    if (r->tier == KLY_EDITOR_TIER_FULL) c = mix_rgba(c, tint_full, 0.3f);
+                    else if (r->tier < KLY_EDITOR_TIER_FULL) c = desaturate(c);
+                    if (e == ed->selected) c = mix_rgba(c, accent, 0.55f);
+                    kly_vec_push(&s->boxes, (EdSceneBox){ .model = m, .color = c, .zone = s->zones.len });
+                    KlyMat4 am = kly_mat4_mul(kly_mat4_translate(z.offset), m);
+                    kly_vec_push(&g_pick, (Pickable){ e, r->key, am });
+                }
+            }
+            kly_query_free(ed->ecs, q);
+        } else if (r->tier == KLY_EDITOR_TIER_LOD) {
+            /* LOD: no entities, just the (desaturated) footprint slab. */
+            KlyAabb b = kly_world_zone_bounds(w, r->key, KLY_REGION_CORE);
+            KlyVec3 size = kly_v3_sub(b.max, b.min);
+            KlyMat4 m = kly_mat4_trs(kly_v3(b.min.x + size.x * 0.5f, b.min.y + 0.1f, b.min.z + size.z * 0.5f),
+                                     kly_quat_identity(), kly_v3(size.x * 0.98f, 0.2f, size.z * 0.98f));
+            kly_vec_push(&s->boxes, (EdSceneBox){ .model = m, .color = desaturate(0x7d8a70ff), .zone = s->zones.len });
+        }
+        z.box_count = s->boxes.len - z.first_box;
+        kly_vec_push(&s->zones, z);
+    }
+    ed_build_scene(ed, s);
+}
+
+/* ---- placement ---- */
+
+KlyVec3 ed_place_entity(KlyEditor *ed, KlyEntity e, KlyVec3 want_pos, bool *blocked) {
+    KlyTransform *t = kly_get_mut(ed->ecs, e, KlyTransform);
+    if (blocked) *blocked = false;
+    if (!t || ed->zones.implicit) {
+        if (t) t->pos = want_pos;
+        return want_pos;
+    }
+    KlyTransform test = *t;
+    test.pos = want_pos;
+    KlyAabb box = ed_entity_box(ed, e, &test);
+    KlyPlacementResult r = kly_world_zone_place(ed->zones.world, ed->zones.active, box);
+    KlyVec3 applied = want_pos;
+    if (!r.inside) {
+        applied = kly_v3_add(want_pos, kly_v3_sub(r.box.min, box.min));
+        ed->vp.blocked_faces = r.blocked;
+        ed->vp.blocked_box = kly_world_zone_bounds(ed->zones.world, ed->zones.active, KLY_REGION_LIMIT);
+        if (blocked) *blocked = r.blocked != 0;
+    } else {
+        ed->vp.blocked_faces = 0;
+    }
+    t->pos = applied;
+    return applied;
+}
+
+static const char *face_name(uint32_t f) {
+    static const char *n[] = { "-X", "+X", "-Y", "+Y", "-Z", "+Z" };
+    return f < 6 ? n[f] : "?";
+}
+
+static void blocked_tooltip(KlyEditor *ed) {
+    char faces[32] = "";
+    for (uint32_t f = 0; f < 6; f++) {
+        if (!(ed->vp.blocked_faces & (1u << f))) continue;
+        size_t n = strlen(faces);
+        snprintf(faces + n, sizeof faces - n, "%s%s", n ? ", " : "", face_name(f));
+    }
+    char id[KLY_ZONE_ID_MAX];
+    kly_zone_id_format(ed->zones.anchor, id, sizeof id);
+    snprintf(ed->tooltip, sizeof ed->tooltip,
+             "Placement blocked at the %s face of %s's placement limit (core + %.0f m overlap). "
+             "Objects are saved in the active zone, so they must stay inside it: make the neighbouring zone "
+             "active to place this further.",
+             faces, id, (double)kly_world_zone_overlap(ed->zones.world, ed->zones.active, KLY_FACE_POS_X));
+    igSetTooltip("%s", ed->tooltip);
+}
+
+/* ---- gizmo ---- */
+
+static KlyVec3 axis_dir(int a) { return kly_v3(a == 0 ? 1.0f : 0.0f, a == 1 ? 1.0f : 0.0f, a == 2 ? 1.0f : 0.0f); }
+
+static float gizmo_len(const KlyEditor *ed, KlyVec3 p) {
+    return KLY_MAX(kly_v3_dist(ed->vp.cam.pos, p) * 0.15f, 0.5f);
+}
+
+/* Returns the axis under the mouse (0..2) or -1. */
+static int gizmo_hit(KlyEditor *ed, KlyVec3 p, ImVec2 mouse) {
+    float len = gizmo_len(ed, p);
+    float sx, sy;
+    if (!ed_viewport_project(ed, p, &sx, &sy)) return -1;
+    int best = -1;
+    float bd = 9.0f;
+    for (int a = 0; a < 3; a++) {
+        float ex, ey;
+        if (!ed_viewport_project(ed, kly_v3_add(p, kly_v3_scale(axis_dir(a), len)), &ex, &ey)) continue;
+        float d = kly_point_segment_distance(kly_v2(mouse.x, mouse.y), kly_v2(sx, sy), kly_v2(ex, ey));
+        if (d < bd) { bd = d; best = a; }
+    }
+    return best;
+}
+
+static void gizmo_draw(KlyEditor *ed, ImDrawList *dl, KlyVec3 p) {
+    float len = gizmo_len(ed, p);
+    static const EdColor cols[3] = { ED_COL_AXIS_X, ED_COL_AXIS_Y, ED_COL_AXIS_Z };
+    for (int a = 0; a < 3; a++) {
+        ImU32 col = tc(ed, cols[a]);
+        if (ed->vp.dragging && ed->vp.drag_axis == a) col = tc(ed, ED_COL_ACCENT_HOVER);
+        KlyVec3 end = kly_v3_add(p, kly_v3_scale(axis_dir(a), len));
+        if (ed->vp.gizmo == ED_GIZMO_ROTATE) {
+            /* circle around the axis */
+            KlyVec3 u = axis_dir((a + 1) % 3), v = axis_dir((a + 2) % 3);
+            for (int i = 0; i < 32; i++) {
+                float t0 = (float)i / 32.0f * 2 * KLY_PI, t1 = (float)(i + 1) / 32.0f * 2 * KLY_PI;
+                KlyVec3 q0 = kly_v3_add(p, kly_v3_add(kly_v3_scale(u, cosf(t0) * len), kly_v3_scale(v, sinf(t0) * len)));
+                KlyVec3 q1 = kly_v3_add(p, kly_v3_add(kly_v3_scale(u, cosf(t1) * len), kly_v3_scale(v, sinf(t1) * len)));
+                line3(ed, dl, q0, q1, col, 2.5f, 0);
+            }
+            continue;
+        }
+        line3(ed, dl, p, end, col, 3.0f, 0);
+        float ex, ey;
+        if (ed_viewport_project(ed, end, &ex, &ey)) {
+            if (ed->vp.gizmo == ED_GIZMO_SCALE) ImDrawList_AddRectFilled(dl, ed_v2(ex - 5, ey - 5), ed_v2(ex + 5, ey + 5), col, 0, 0);
+            else ImDrawList_AddCircleFilled(dl, ed_v2(ex, ey), 6.0f, col, 12);
+        }
+    }
+}
+
+static void drag_begin(KlyEditor *ed, int axis, KlyVec3 ro, KlyVec3 rd) {
+    EdViewport *vp = &ed->vp;
+    const KlyTransform *t = kly_get(ed->ecs, ed->selected, KlyTransform);
+    if (!t) return;
+    vp->dragging = true;
+    vp->drag_axis = axis;
+    vp->drag_before = *t;
+    vp->drag_start_pos = t->pos;
+    float s = 0;
+    kly_ray_axis_closest(ro, rd, t->pos, axis_dir(axis), &s);
+    vp->drag_grab = kly_v3_add(t->pos, kly_v3_scale(axis_dir(axis), s));
+    kly_undo_capture(ed->undo, ed->selected, KLY_ID(KlyTransform));
+}
+
+static void collect_snap_targets(KlyEditor *ed, KlyVec(KlyMat4) *out) {
+    kly_vec_foreach(Pickable, p, &g_pick) if (p->e != ed->selected) kly_vec_push(out, p->model);
+}
+
+static void drag_update(KlyEditor *ed, KlyVec3 ro, KlyVec3 rd, ImVec2 mouse_delta) {
+    EdViewport *vp = &ed->vp;
+    KlyTransform *t = kly_get_mut(ed->ecs, ed->selected, KlyTransform);
+    if (!t) return;
+    int a = vp->drag_axis;
+    if (vp->gizmo == ED_GIZMO_MOVE) {
+        float s = 0;
+        if (!kly_ray_axis_closest(ro, rd, vp->drag_start_pos, axis_dir(a), &s)) return;
+        KlyVec3 grab_now = kly_v3_add(vp->drag_start_pos, kly_v3_scale(axis_dir(a), s));
+        KlyVec3 want = kly_v3_add(vp->drag_start_pos, kly_v3_sub(grab_now, vp->drag_grab));
+        if (vp->snap.grid) {
+            float unit = kly_snap_unit(vp->snap.grid_unit, vp->snap.tool_unit);
+            float *c = &want.x;
+            c[a] = kly_snap_value(c[a], unit);
+        }
+        if (vp->snap.object_mode != KLY_SNAP_OBJECT_NONE) {
+            KlyVec(KlyMat4) targets = { 0 };
+            collect_snap_targets(ed, (void *)&targets);
+            KlySnapHit hit;
+            if (kly_snap_object((KlySnapObject)vp->snap.object_mode, want, targets.data, targets.len,
+                                kly_snap_unit(vp->snap.grid_unit, vp->snap.tool_unit) * 2.0f, &hit)) {
+                want = hit.point;
+                if (vp->snap.surface_align && vp->snap.object_mode == KLY_SNAP_OBJECT_FACE)
+                    t->rot = kly_snap_align_to_normal(t->rot, hit.normal);
+            }
+            kly_vec_free(&targets);
+        }
+        bool blocked = false;
+        ed_place_entity(ed, ed->selected, want, &blocked);
+    } else if (vp->gizmo == ED_GIZMO_ROTATE) {
+        float ang = (mouse_delta.x) * 0.01f;
+        vp->rot_acc += ang;
+        float applied = vp->snap.rotate ? kly_snap_angle(vp->rot_acc, vp->snap.rotate_deg) : vp->rot_acc;
+        if (applied != 0.0f) {
+            t->rot = kly_quat_norm(kly_quat_mul(kly_quat_axis_angle(axis_dir(a), applied), t->rot));
+            vp->rot_acc -= applied;
+        }
+    } else {
+        float s = 0;
+        if (!kly_ray_axis_closest(ro, rd, vp->drag_start_pos, axis_dir(a), &s)) return;
+        float grab = kly_v3_dot(kly_v3_sub(vp->drag_grab, vp->drag_start_pos), axis_dir(a));
+        float now = s;
+        float ratio = fabsf(grab) > 1e-3f ? now / grab : 1.0f;
+        float *sc = &t->scale.x;
+        const float *b0 = &vp->drag_before.scale.x;
+        float v = KLY_MAX(b0[a] * ratio, 0.01f);
+        if (vp->snap.scale) v = KLY_MAX(kly_snap_value(v, vp->snap.scale_step), vp->snap.scale_step);
+        sc[a] = v;
+        ed_place_entity(ed, ed->selected, t->pos, NULL);
+    }
+}
+
+static void drag_end(KlyEditor *ed) {
+    EdViewport *vp = &ed->vp;
+    vp->dragging = false;
+    vp->drag_axis = -1;
+    static const char *labels[] = { "Move", "Rotate", "Scale" };
+    if (kly_undo_commit(ed->undo, ed->selected, KLY_ID(KlyTransform), labels[vp->gizmo]))
+        ed_zones_mark_dirty(ed, ed->zones.active);
+    vp->blocked_faces = 0;
+}
+
+/* ---- picking ---- */
+
+static KlyEntity pick(KlyEditor *ed, KlyVec3 ro, KlyVec3 rd, KlyZoneKey *zone) {
+    float best = FLT_MAX;
+    KlyEntity hit = 0;
+    kly_vec_foreach(Pickable, p, &g_pick) {
+        float t;
+        if (kly_ray_box(ro, rd, p->model, &t) && t < best) {
+            best = t;
+            hit = p->e;
+            *zone = p->zone;
+        }
+    }
+    return hit;
+}
+
+/* ---- camera ---- */
+
+static void camera_input(KlyEditor *ed, float dt) {
+    ImGuiIO *io = igGetIO_Nil();
+    EdCamera *c = &ed->vp.cam;
+    if (igIsMouseDown_Nil(ImGuiMouseButton_Right)) {
+        c->yaw -= io->MouseDelta.x * 0.005f;
+        c->pitch = KLY_CLAMP(c->pitch - io->MouseDelta.y * 0.005f, -1.5f, 1.5f);
+        KlyVec3 f = cam_forward(c), r = kly_v3_norm(kly_v3_cross(f, kly_v3(0, 1, 0)));
+        float sp = c->speed * dt * (igIsKeyDown_Nil(ImGuiKey_LeftShift) ? 4.0f : 1.0f);
+        if (igIsKeyDown_Nil(ImGuiKey_W)) c->pos = kly_v3_add(c->pos, kly_v3_scale(f, sp));
+        if (igIsKeyDown_Nil(ImGuiKey_S)) c->pos = kly_v3_sub(c->pos, kly_v3_scale(f, sp));
+        if (igIsKeyDown_Nil(ImGuiKey_D)) c->pos = kly_v3_add(c->pos, kly_v3_scale(r, sp));
+        if (igIsKeyDown_Nil(ImGuiKey_A)) c->pos = kly_v3_sub(c->pos, kly_v3_scale(r, sp));
+        if (igIsKeyDown_Nil(ImGuiKey_E)) c->pos.y += sp;
+        if (igIsKeyDown_Nil(ImGuiKey_Q)) c->pos.y -= sp;
+    }
+    if (igIsMouseDown_Nil(ImGuiMouseButton_Middle)) {
+        KlyVec3 f = cam_forward(c), r = kly_v3_norm(kly_v3_cross(f, kly_v3(0, 1, 0))), u = kly_v3_cross(r, f);
+        float k = 0.05f;
+        c->pos = kly_v3_add(c->pos, kly_v3_add(kly_v3_scale(r, -io->MouseDelta.x * k), kly_v3_scale(u, io->MouseDelta.y * k)));
+    }
+    if (io->MouseWheel != 0.0f) c->pos = kly_v3_add(c->pos, kly_v3_scale(cam_forward(c), io->MouseWheel * 3.0f));
+}
+
+/* ---- panel ---- */
+
+static void overlays(KlyEditor *ed, ImDrawList *dl) {
+    KlyWorld *w = ed->zones.world;
+    if (!w) return;
+    /* Grid on the active zone's floor (per-world unit, every 8 units). */
+    KlyAabb core;
+    if (ed->zones.implicit) {
+        KlyIVec3 cs = kly_world_cell_size(w);
+        core = (KlyAabb){ kly_v3(0, 0, 0), kly_v3((float)cs.x, (float)cs.y, (float)cs.z) };
+    } else {
+        core = kly_world_zone_bounds(w, ed->zones.active, KLY_REGION_CORE);
+    }
+    if (ed->vp.show_grid) {
+        float step = kly_snap_unit(ed->vp.snap.grid_unit, ed->vp.snap.tool_unit) * 8.0f;
+        ImU32 gc = ed_alpha(tc(ed, ED_COL_BORDER), 0.6f);
+        for (float x = core.min.x; x <= core.max.x + 1e-3f; x += step)
+            line3(ed, dl, kly_v3(x, core.min.y, core.min.z), kly_v3(x, core.min.y, core.max.z), gc, 1.0f, 0);
+        for (float z = core.min.z; z <= core.max.z + 1e-3f; z += step)
+            line3(ed, dl, kly_v3(core.min.x, core.min.y, z), kly_v3(core.max.x, core.min.y, z), gc, 1.0f, 0);
+    }
+    /* Neighbours: Full faint tint outline, LOD desaturated outline. */
+    kly_vec_foreach(EdResident, r, &ed->zones.resident) {
+        if (r->key == ed->zones.active || r->tier == KLY_EDITOR_TIER_NONE) continue;
+        KlyWorld *rw = NULL;
+        if (!kly_project_zone_resolve(ed->project, r->key, &rw) || rw != w) continue;
+        KlyAabb b = aabb_offset(kly_world_zone_bounds(w, r->key, KLY_REGION_CORE), ed_zone_offset(ed, r->anchor));
+        ImU32 col = r->tier == KLY_EDITOR_TIER_FULL ? ed_alpha(tc(ed, ED_COL_TIER_FULL), 0.55f) : ed_alpha(tc(ed, ED_COL_TIER_LOD), 0.45f);
+        box3(ed, dl, b, col, 1.0f, 0);
+    }
+    /* Active zone: solid accent core, dashed placement limit. */
+    box3(ed, dl, core, tc(ed, ED_COL_ACCENT), 2.5f, 0);
+    if (!ed->zones.implicit) {
+        KlyAabb lim = kly_world_zone_bounds(w, ed->zones.active, KLY_REGION_LIMIT);
+        box3(ed, dl, lim, ed_alpha(tc(ed, ED_COL_LIMIT), 0.8f), 1.5f, 6.0f);
+    }
+    /* Blocked drag: the limit face in red. */
+    if (ed->vp.blocked_faces) {
+        for (uint32_t f = 0; f < 6; f++)
+            if (ed->vp.blocked_faces & (1u << f))
+                face3(ed, dl, ed->vp.blocked_box, f, ed_alpha(tc(ed, ED_COL_BLOCKED), 0.28f), tc(ed, ED_COL_BLOCKED));
+    }
+    /* Selection outline and gizmo. */
+    if (ed->selected && kly_entity_alive(ed->ecs, ed->selected)) {
+        kly_vec_foreach(Pickable, p, &g_pick) {
+            if (p->e != ed->selected) continue;
+            KlyAabb b = kly_aabb_transform((KlyAabb){ kly_v3(-0.5f, -0.5f, -0.5f), kly_v3(0.5f, 0.5f, 0.5f) }, p->model);
+            box3(ed, dl, b, tc(ed, ED_COL_ACCENT_HOVER), 1.5f, 0);
+            if (p->zone == ed->zones.active) gizmo_draw(ed, dl, kly_v3(p->model.m[12], p->model.m[13], p->model.m[14]));
+        }
+    }
+    ed_build_overlay(ed, dl);
+}
+
+void ed_viewport_panel(KlyEditor *ed, void *user) {
+    (void)user;
+    if (!ed->project) return;
+    ImVec2 pos = igGetCursorScreenPos(), avail = igGetContentRegionAvail();
+    EdViewport *vp = &ed->vp;
+    vp->x = pos.x;
+    vp->y = pos.y;
+    vp->w = KLY_MAX(avail.x, 16.0f);
+    vp->h = KLY_MAX(avail.y, 16.0f);
+    ImDrawList *dl = igGetWindowDrawList();
+
+    /* Play mode shows the child's image here instead of the scene. */
+    if (ed_play_running(ed) && ed_play_viewport(ed, vp->x, vp->y, vp->w, vp->h)) return;
+
+    uint64_t t0 = kly_time_ns(); // determinism: editor scene timing (presentation only)
+    extract(ed);
+    ed->scene.width = (uint32_t)vp->w;
+    ed->scene.height = (uint32_t)vp->h;
+    ed->stats.scene_ms = (double)(kly_time_ns() - t0) / 1e6; // determinism: presentation timing
+    uint64_t tex = ed_gpu_scene_texture(ed->gpu, &ed->scene);
+    if (tex) {
+        ImTextureRef_c ref = { NULL, tex };
+        igImage(ref, ed_v2(vp->w, vp->h), ed_v2(0, 0), ed_v2(1, 1));
+    } else {
+        ImDrawList_AddRectFilled(dl, pos, ed_v2(pos.x + vp->w, pos.y + vp->h), tc(ed, ED_COL_VIEWPORT_BG), 0, 0);
+        igDummy(ed_v2(vp->w, vp->h));
+    }
+    ed_kui_anchor("viewport.image");
+    vp->hovered = igIsItemHovered(0);
+    ImDrawList_PushClipRect(dl, pos, ed_v2(pos.x + vp->w, pos.y + vp->h), true);
+    overlays(ed, dl);
+    ImDrawList_PopClipRect(dl);
+
+    /* Snapping toolbar, top-left of the viewport. */
+    igSetCursorScreenPos(ed_v2(pos.x + 8, pos.y + 8));
+    igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding, ed_v2(6, 3));
+    if (kui_icon_button(KUI_ICON_GRID, "Grid snapping", vp->snap.grid)) vp->snap.grid = !vp->snap.grid;
+    igSameLine(0, 4);
+    igSetNextItemWidth(70);
+    igDragFloat("##unit", &vp->snap.grid_unit, 0.05f, 0.05f, 64.0f, "%.2f m", 0);
+    ed_kui_anchor("snap.unit");
+    igSameLine(0, 4);
+    if (kui_icon_button(KUI_ICON_ROTATE, "Rotation snapping", vp->snap.rotate)) vp->snap.rotate = !vp->snap.rotate;
+    igSameLine(0, 4);
+    igSetNextItemWidth(60);
+    igDragFloat("##rot", &vp->snap.rotate_deg, 1.0f, 1.0f, 90.0f, "%.0f deg", 0);
+    igSameLine(0, 4);
+    igSetNextItemWidth(84);
+    static const char *modes[] = { "No object snap", "Vertex", "Edge", "Face", "Pivot" };
+    if (igBeginCombo("##objsnap", modes[vp->snap.object_mode], 0)) {
+        for (uint8_t m = 0; m < 5; m++)
+            if (igSelectable_Bool(modes[m], vp->snap.object_mode == m, 0, ed_v2(0, 0))) vp->snap.object_mode = m;
+        igEndCombo();
+    }
+    igSameLine(0, 4);
+    if (kui_icon_button(KUI_ICON_MAGNET, "Align to surface", vp->snap.surface_align)) vp->snap.surface_align = !vp->snap.surface_align;
+    igPopStyleVar(1);
+    ed_ext_viewport_tools(ed);
+
+    /* Input. */
+    if (!vp->hovered && !vp->dragging) return;
+    ImGuiIO *io = igGetIO_Nil();
+    camera_input(ed, io->DeltaTime);
+    ImVec2 mouse = igGetMousePos();
+    KlyVec3 ro, rd;
+    ed_viewport_ray(ed, mouse.x, mouse.y, &ro, &rd);
+    if (ed_build_tool_active(ed)) {
+        ed_build_viewport_input(ed, ro, rd, igIsMouseClicked_Bool(0, false), igIsMouseDown_Nil(0), igIsMouseReleased_Nil(0));
+        return;
+    }
+    if (vp->dragging) {
+        if (igIsMouseDown_Nil(0)) {
+            drag_update(ed, ro, rd, io->MouseDelta);
+            if (vp->blocked_faces) blocked_tooltip(ed);
+        } else {
+            drag_end(ed);
+        }
+        return;
+    }
+    if (igIsMouseClicked_Bool(0, false)) {
+        /* Gizmo first, then picking. */
+        if (ed->selected && ed_entity_zone(ed, ed->selected) == ed->zones.active) {
+            const KlyTransform *t = kly_get(ed->ecs, ed->selected, KlyTransform);
+            int axis = -1;
+            kly_vec_foreach(Pickable, p, &g_pick) if (p->e == ed->selected) axis = gizmo_hit(ed, kly_v3(p->model.m[12], p->model.m[13], p->model.m[14]), mouse);
+            if (t && axis >= 0) {
+                drag_begin(ed, axis, ro, rd);
+                return;
+            }
+        }
+        KlyZoneKey zone = 0;
+        KlyEntity hit = pick(ed, ro, rd, &zone);
+        if (!hit) {
+            ed->selected = 0;
+        } else if (zone == ed->zones.active) {
+            ed->selected = hit;
+        } else {
+            /* Locked: belongs to another zone. */
+            char id[KLY_ZONE_ID_MAX];
+            kly_zone_id_format(kly_world_zone_anchor(ed->zones.world, zone), id, sizeof id);
+            const char *dn = kly_world_zone_display_name(ed->zones.world, zone);
+            snprintf(ed->message, sizeof ed->message,
+                     KUI_ICON_LOCK "  \"%s\" belongs to zone %s (%s).\nEntities from other zones are locked.",
+                     kly_entity_name(ed->ecs, hit) ? kly_entity_name(ed->ecs, hit) : "Entity", dn && dn[0] ? dn : id, id);
+            vp->locked_click = hit;
+            vp->locked_zone = zone;
+        }
+    }
+}
+
+/* Test hook: drives a gizmo drag along an axis by a world distance, through
+ * the same code path as the mouse (begin / update / end). */
+void ed_viewport_test_drag(KlyEditor *ed, int axis, float distance, bool end);
+void ed_viewport_test_drag(KlyEditor *ed, int axis, float distance, bool end) {
+    const KlyTransform *t = kly_get(ed->ecs, ed->selected, KlyTransform);
+    if (!t) return;
+    KlyVec3 p = t->pos;
+    /* A ray from above-ish through the target point on the axis. */
+    KlyVec3 ro = kly_v3_add(p, kly_v3(3.0f, 7.0f, 11.0f));
+    if (!ed->vp.dragging) {
+        KlyVec3 rd = kly_v3_norm(kly_v3_sub(p, ro));
+        ed->vp.gizmo = ED_GIZMO_MOVE;
+        drag_begin(ed, axis, ro, rd);
+    }
+    KlyVec3 target = kly_v3_add(ed->vp.drag_grab, kly_v3_scale(axis_dir(axis), distance));
+    KlyVec3 rd = kly_v3_norm(kly_v3_sub(target, ro));
+    drag_update(ed, ro, rd, ed_v2(0, 0));
+    if (end) drag_end(ed);
+}
+

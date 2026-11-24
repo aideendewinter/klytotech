@@ -1,0 +1,216 @@
+/* Klytotech — the editor.
+ *
+ * The editor is the runtime plus editor-only systems and Dear ImGui panels.
+ * It lives in its own library (klytotech_editor), so game binaries never
+ * link any of it. This header is the application-level API the klyto-editor
+ * executable and the tests drive:
+ *
+ *  - Shell: docking layout persisted per project, Klytotech theme
+ *    (editor_theme.kstyle: colours, rounding, spacing, fonts; dark and light),
+ *    Inter / JetBrains Mono / Font Awesome embedded, and the kui_ widget
+ *    layer every panel uses (kly/editor_kui.h).
+ *  - Welcome screen: recent projects, Open Project, New Project (name,
+ *    location, template) scaffolding world Main with x+0000.y+0000.z+0000
+ *    as the active zone.
+ *  - The active zone is always obvious (toolbar breadcrumb, viewport
+ *    overlays, status bar, Zone Map panel) and always chosen explicitly,
+ *    never inferred from the camera.
+ *  - Outliner and reflection-generated Inspector with undo (kly/editor_undo.h),
+ *    viewport with gizmos, snapping and placement clamped to the active
+ *    zone's placement limit, tilemap Build panel, crash-isolated play mode
+ *    (kly/editor_play.h) and extensions (kly/editor_ext.h).
+ *
+ * Headless use. Nothing here needs a window: events are plain KlyEvents
+ * (from the platform layer or injected by tests), a frame is built with
+ * kly_editor_frame, and kly_editor_render_offscreen draws it with the RHI
+ * into an offscreen image and reads the pixels back. A windowed host renders
+ * the same frame into a swapchain with kly_editor_present.
+ *
+ * Threading: everything is main-thread only. */
+#ifndef KLY_EDITOR_H
+#define KLY_EDITOR_H
+
+#include "base.h"
+#include "math.h"
+#include "mem.h"
+#include "platform.h"
+
+KLY_EXTERN_C_BEGIN
+
+typedef struct KlyEditor KlyEditor;
+/* Forward declarations (kly/ecs.h, kly/world.h, kly/rhi.h): this header
+ * includes none of them so any editor file can use it. */
+typedef struct KlyEcs KlyEcs;
+typedef struct KlyProject KlyProject;
+typedef struct KlyWorld KlyWorld;
+typedef struct KlyRhi KlyRhi;
+typedef struct KlySwapchain KlySwapchain;
+typedef struct KlyUndoStack KlyUndoStack;
+typedef uint64_t KlyEntity;
+typedef uint64_t KlyZoneKey;
+
+typedef enum KlyEditorTemplate {
+    KLY_EDITOR_TEMPLATE_EMPTY,
+    KLY_EDITOR_TEMPLATE_FIRST_PERSON,
+    KLY_EDITOR_TEMPLATE_THIRD_PERSON,
+    KLY_EDITOR_TEMPLATE_COUNT,
+} KlyEditorTemplate;
+const char *kly_editor_template_name(KlyEditorTemplate t);
+
+typedef struct KlyEditorDesc {
+    /* Recent projects and editor preferences (editor.kdl). Required. */
+    const char *config_dir;
+    /* GPU for rendering; NULL builds frames without drawing them. */
+    KlyRhi *rhi;
+    /* Disables every extension (the safe-mode launch option). */
+    bool safe_mode;
+    /* Theme file; NULL = the built-in editor_theme.kstyle. */
+    const char *theme_path;
+    bool light_theme;
+    /* UI scale (fonts and spacing); 0 = 1. */
+    float ui_scale;
+    /* Executable and arguments that start a play-mode child, followed by
+     * the shared-memory name. NULL = this process's executable with
+     * "--play-child". Tests point it at themselves. */
+    const char *play_child_exe;
+    const char *const *play_child_args;
+    uint32_t play_child_arg_count;
+    /* Directories scanned for extensions (<dir>/<name>.so|.dll). */
+    const char *const *extension_dirs;
+    uint32_t extension_dir_count;
+} KlyEditorDesc;
+
+KlyEditor *kly_editor_create(const KlyEditorDesc *desc);
+/* Closes the project (saving the layout) and stops any play session. */
+void kly_editor_destroy(KlyEditor *ed);
+
+/* ---- frames -------------------------------------------------------------- */
+
+/* Feeds a platform event (mouse, keys, text, window size, focus). */
+void kly_editor_feed(KlyEditor *ed, const KlyEvent *ev);
+/* Builds one frame of UI for a display of width x height pixels. dt in
+ * seconds (presentation only). Returns false once the user asked to quit. */
+bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height);
+/* Renders the last built frame into an offscreen RGBA8 image and reads it
+ * back (width * height * 4 bytes). False without a GPU. */
+bool kly_editor_render_offscreen(KlyEditor *ed, uint8_t *rgba_out);
+/* Renders the last built frame into a swapchain image and presents it.
+ * False when the swapchain is out of date (resize it and retry). */
+bool kly_editor_present(KlyEditor *ed, KlySwapchain *sc);
+/* Writes rgba (width x height) as a PNG. */
+bool kly_editor_write_png(const char *path, const uint8_t *rgba, uint32_t width, uint32_t height);
+
+typedef struct KlyEditorFrameStats {
+    double build_ms;        /* CPU: UI build + editor logic of the last frame */
+    double render_ms;       /* CPU: draw list translation + submission */
+    double scene_ms;        /* CPU: viewport scene extraction and cook */
+    uint32_t vertices, indices, draw_cmds;
+    uint32_t resident_zones;
+    uint32_t scene_instances;
+} KlyEditorFrameStats;
+KlyEditorFrameStats kly_editor_frame_stats(const KlyEditor *ed);
+
+/* ---- projects -------------------------------------------------------------- */
+
+typedef struct KlyEditorRecent {
+    const char *name;
+    const char *path;
+    uint64_t opened;        /* order stamp: larger = more recent */
+} KlyEditorRecent;
+uint32_t kly_editor_recent_count(const KlyEditor *ed);
+KlyEditorRecent kly_editor_recent(const KlyEditor *ed, uint32_t i); /* most recent first */
+
+/* Scaffolds <location>/<name> from a template and opens it with world Main
+ * and x+0000.y+0000.z+0000 as the active zone. */
+bool kly_editor_new_project(KlyEditor *ed, const char *name, const char *location, KlyEditorTemplate t);
+bool kly_editor_open_project(KlyEditor *ed, const char *root);
+/* Saves zones, worlds and the layout. */
+bool kly_editor_save(KlyEditor *ed);
+void kly_editor_close_project(KlyEditor *ed);
+bool kly_editor_has_project(const KlyEditor *ed);
+const char *kly_editor_project_root(const KlyEditor *ed);
+KlyProject *kly_editor_project(const KlyEditor *ed);
+KlyEcs *kly_editor_ecs(const KlyEditor *ed);
+KlyUndoStack *kly_editor_undo_stack(const KlyEditor *ed);
+
+/* ---- active zone ------------------------------------------------------------- */
+
+typedef enum KlyEditorTier {
+    KLY_EDITOR_TIER_NONE,
+    KLY_EDITOR_TIER_LOD,
+    KLY_EDITOR_TIER_FULL,
+    KLY_EDITOR_TIER_ACTIVE,
+} KlyEditorTier;
+
+/* Makes the zone owning `cell` in world `world_key` active (an empty cell is
+ * active as an implicit zone until the first edit creates it). Loads the
+ * zone and its Full neighbours, unloads what is no longer resident. */
+bool kly_editor_set_active_zone(KlyEditor *ed, const char *world_key, KlyIVec3 cell);
+KlyWorld *kly_editor_world(const KlyEditor *ed);
+KlyZoneKey kly_editor_active_zone(const KlyEditor *ed);
+KlyIVec3 kly_editor_active_anchor(const KlyEditor *ed);
+bool kly_editor_active_is_implicit(const KlyEditor *ed);
+/* Tier of a zone as the editor shows it (by key; aliases accepted). */
+KlyEditorTier kly_editor_zone_tier(const KlyEditor *ed, KlyZoneKey zone);
+uint32_t kly_editor_resident_count(const KlyEditor *ed);
+/* "Project › World › Entrance Hall (x+0000.y+0000.z+0000)". */
+void kly_editor_breadcrumb(const KlyEditor *ed, KlyStrBuf *out);
+
+/* ---- selection and editing ----------------------------------------------------- */
+
+void kly_editor_select(KlyEditor *ed, KlyEntity e);
+KlyEntity kly_editor_selected(const KlyEditor *ed);
+/* Creates an entity in the active zone (creating the zone on first edit),
+ * at a zone-local position, as one undoable command. */
+KlyEntity kly_editor_create_entity(KlyEditor *ed, const char *name, KlyVec3 local_pos);
+bool kly_editor_undo(KlyEditor *ed);
+bool kly_editor_redo(KlyEditor *ed);
+
+/* ---- commands --------------------------------------------------------------------- */
+
+/* Runs a registered command by name ("edit.undo", "file.save",
+ * "play.start", "view.zone_map", ...). Built-in and extension commands share
+ * one registry; see kly/editor_ext.h. */
+bool kly_editor_run_command(KlyEditor *ed, const char *name);
+bool kly_editor_has_command(const KlyEditor *ed, const char *name);
+
+/* ---- panels ------------------------------------------------------------------------- */
+
+/* Opens/closes a panel by name ("Zone Map", "Inspector", "Build", ...). */
+bool kly_editor_show_panel(KlyEditor *ed, const char *name, bool open);
+bool kly_editor_panel_open(const KlyEditor *ed, const char *name);
+
+/* ---- UI testing hooks ------------------------------------------------------------------
+ * Widgets drawn through the kui_ layer record their screen rectangle under
+ * their label every frame, so tests (and automation) can find and click
+ * them by name after a frame was built. */
+typedef struct KlyEditorRect { float x, y, w, h; } KlyEditorRect;
+bool kly_editor_ui_find(const KlyEditor *ed, const char *label, KlyEditorRect *out);
+/* Convenience: mouse move + press + release at a point (queued events). */
+void kly_editor_ui_click(KlyEditor *ed, float x, float y, bool double_click);
+/* Queues typed text (KLY_EVENT_TEXT_INPUT). */
+void kly_editor_ui_type(KlyEditor *ed, const char *utf8);
+/* Last tooltip text shown (placement blocked messages, ...); "" if none. */
+const char *kly_editor_ui_tooltip(const KlyEditor *ed);
+/* Pending modal or toast message ("Make this zone active", crash report). */
+const char *kly_editor_ui_message(const KlyEditor *ed);
+
+/* ---- GPU helpers ----------------------------------------------------------------
+ * For hosts (and tests) that use the ECS too: kly/rhi.h can't share a
+ * translation unit with kly/ecs.h (both define KlyAccess), so the editor
+ * wraps the few RHI calls a host needs. */
+/* Headless or windowed device (window_system = KlyWindowSystem, 0 = none). */
+KlyRhi *kly_editor_rhi_create(int window_system, bool validation);
+/* Waits for the GPU, then reports live resources and validation errors. */
+void kly_editor_rhi_report(KlyRhi *rhi, uint32_t *live_resources, uint32_t *validation_errors);
+void kly_editor_rhi_destroy(KlyRhi *rhi);
+
+/* ---- play-mode child entry point --------------------------------------------------------
+ * `klyto-editor --play-child <shm-name>` (and test executables) call this:
+ * attaches to the editor's shared memory, loads the snapshot and runs the
+ * ECS and game modules until told to stop. Returns the exit code. */
+int kly_editor_play_child_main(const char *shm_name);
+
+KLY_EXTERN_C_END
+
+#endif

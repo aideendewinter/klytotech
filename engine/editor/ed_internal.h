@@ -1,0 +1,442 @@
+/* Klytotech editor — internals shared by the editor module's files.
+ *
+ * Some engine headers can't share a translation unit (ecs.h and rhi.h both
+ * define KlyAccess; world.h and tiles.h both define KLY_FACE_COUNT), so this
+ * header includes none of them: engine types are forward-declared and files
+ * include what they need. GPU code (ed_gpu.c, ed_scene_gpu.c) never sees
+ * the ECS; scene data crosses as plain EdScene structs.
+ *
+ * File map:
+ *   ed_core.c       editor lifetime, frame loop, docking shell, menus,
+ *                   toolbar breadcrumb, status bar, panels and commands
+ *   ed_platform.c   KlyEvent -> ImGui IO (the platform backend)
+ *   ed_gpu.c        ImGui renderer on the RHI, offscreen/swapchain targets
+ *   ed_scene_gpu.c  viewport scene drawing with the renderer (cooked zones)
+ *   ed_theme.c      editor_theme.kstyle, ImGui style, embedded fonts
+ *   ed_kui.c        the kui_ widget layer and UI test anchors
+ *   ed_undo.c       undo stack over reflected fields and structural edits
+ *   ed_project.c    recent projects, templates, open/new/save
+ *   ed_welcome.c    welcome screen
+ *   ed_zones.c      active zone, residency tiers, loading, zone edits
+ *   ed_zonemap.c    Zone Map panel and zone settings
+ *   ed_outliner.c   outliner; ed_inspector.c reflection-driven inspector
+ *   ed_viewport.c   camera, picking, gizmos, placement, overlays
+ *   ed_snap.c       snapping and gizmo math (pure)
+ *   ed_build.c      tilemap Build panel
+ *   ed_play.c       play mode (editor side); ed_play_child.c child process;
+ *   ed_ipc.c        shared memory, rings, processes, crash capture
+ *   ed_ext.c        extensions; ed_graph.c node graph editor widget
+ *   ed_console.c    console and log sink */
+#ifndef KLY_ED_INTERNAL_H
+#define KLY_ED_INTERNAL_H
+
+#include "kly/editor.h"
+#include "kly/editor_kui.h"
+#include "kly/kdl.h"
+#include "kly/math.h"
+#include "kly/mem.h"
+
+/* Forward declarations of engine types (see the note above). */
+typedef struct KlyTileset KlyTileset;
+typedef struct KlyTileGrid KlyTileGrid;
+typedef struct KlyTileBuild KlyTileBuild;
+typedef struct KlyGraphRegistry KlyGraphRegistry;
+typedef struct KlyGraph KlyGraph;
+typedef struct ImGuiContext ImGuiContext;
+typedef struct ImFont ImFont;
+typedef struct ImDrawData ImDrawData;
+typedef struct EdGpu EdGpu;
+typedef struct EdPlay EdPlay;
+typedef struct EdExtHost EdExtHost;
+typedef struct EdBuild EdBuild;
+typedef struct EdGraphView EdGraphView;
+
+/* ---- theme ---- */
+
+typedef enum EdColor {
+    ED_COL_BG,           /* window background */
+    ED_COL_PANEL,        /* child / frame background */
+    ED_COL_PANEL_ALT,    /* headers, title bars */
+    ED_COL_BORDER,
+    ED_COL_TEXT,
+    ED_COL_TEXT_DIM,
+    ED_COL_ACCENT,       /* the active zone, primary actions, selection */
+    ED_COL_ACCENT_HOVER,
+    ED_COL_WARNING,
+    ED_COL_ERROR,
+    ED_COL_SUCCESS,
+    ED_COL_AXIS_X,
+    ED_COL_AXIS_Y,
+    ED_COL_AXIS_Z,
+    ED_COL_TIER_FULL,    /* zone map / viewport tint of Full neighbours */
+    ED_COL_TIER_LOD,
+    ED_COL_TIER_NONE,    /* existing zones not resident */
+    ED_COL_EDGE_OVERRIDE,/* overridden neighbour edges */
+    ED_COL_LIMIT,        /* dashed placement limit */
+    ED_COL_BLOCKED,      /* placement limit face that blocked a drag */
+    ED_COL_VIEWPORT_BG,
+    ED_COL_COUNT,
+} EdColor;
+
+typedef struct EdTheme {
+    char name[64];
+    uint32_t colors[ED_COL_COUNT];  /* 0xRRGGBBAA */
+    float rounding, frame_rounding, tab_rounding;
+    float spacing, padding, frame_padding;
+    float font_size, mono_size, icon_size;
+    char ui_font[32], mono_font[32];
+} EdTheme;
+
+const char *ed_color_name(EdColor c);
+/* Built-in theme text (both variants) and parsing. */
+const char *ed_theme_builtin_text(void);
+bool ed_theme_parse(EdTheme *out, KlyStr text, bool light, KlyStrBuf *err);
+void ed_theme_write(const EdTheme *dark, const EdTheme *light, KlyStrBuf *out);
+void ed_theme_apply(KlyEditor *ed);   /* ImGui style + colours */
+void ed_fonts_load(KlyEditor *ed);    /* embedded fonts into the atlas */
+
+/* ---- panels and commands ---- */
+
+typedef void (*EdPanelFn)(KlyEditor *ed, void *user);
+typedef struct EdPanel {
+    char name[64];
+    char icon[8];
+    EdPanelFn draw;
+    void *user;
+    bool open;
+    uint32_t owner;        /* 0 = built in, else extension id */
+    bool no_padding;
+} EdPanel;
+
+typedef bool (*EdCommandFn)(KlyEditor *ed, void *user);
+typedef struct EdCommand {
+    char name[64];         /* "edit.undo" */
+    char label[64];        /* menu text */
+    char menu[32];         /* top-level menu, "" = none */
+    char shortcut[32];     /* "Ctrl+Z" */
+    EdCommandFn fn;
+    void *user;
+    uint32_t owner;
+    int key;               /* KlyKey of the shortcut, 0 = none */
+    uint32_t mods;
+} EdCommand;
+
+void ed_register_panel(KlyEditor *ed, const char *name, const char *icon, EdPanelFn fn, void *user,
+                       uint32_t owner);
+EdPanel *ed_find_panel(KlyEditor *ed, const char *name);
+void ed_register_command(KlyEditor *ed, const EdCommand *cmd);
+void ed_remove_owner(KlyEditor *ed, uint32_t owner);
+void ed_toast(KlyEditor *ed, const char *fmt, ...) KLY_PRINTF(2, 3);
+
+/* ---- zones (ed_zones.c) ---- */
+
+typedef struct EdResident {
+    KlyZoneKey key;
+    KlyIVec3 anchor;
+    uint8_t tier;          /* KlyEditorTier */
+    bool loaded;           /* entities instantiated from the zone file */
+    bool dirty;            /* edited since load / save */
+    uint32_t revision;     /* bumped on every edit (scene cache key) */
+    bool hlod_stale;
+    uint32_t hlod_triangles;   /* last bake */
+    float hlod_error;
+} EdResident;
+
+typedef struct EdZoneState {
+    KlyWorld *world;
+    KlyZoneKey active;     /* key (the implicit zone's key when implicit) */
+    KlyIVec3 anchor;
+    bool implicit;
+    KlyVec(EdResident) resident;   /* sorted by key; active first is not guaranteed */
+    uint32_t hlod_queue;           /* zones whose HLOD bake is pending */
+    uint32_t hlod_baked;
+    uint64_t undo_seen;            /* undo revision already folded into dirty flags */
+} EdZoneState;
+
+void ed_zones_init(KlyEditor *ed);
+void ed_zones_fini(KlyEditor *ed);
+/* Recomputes tiers from the neighbour graph and loads / unloads zones. */
+void ed_zones_refresh(KlyEditor *ed);
+EdResident *ed_zones_find(KlyEditor *ed, KlyZoneKey key);
+/* Makes sure the active zone exists as a real zone (first edit). Returns
+ * its key. */
+KlyZoneKey ed_zones_materialize_active(KlyEditor *ed);
+void ed_zones_mark_dirty(KlyEditor *ed, KlyZoneKey key);
+bool ed_zones_save_all(KlyEditor *ed);
+/* Zone of an entity ((InZone, z) target's key), 0 if none. */
+KlyZoneKey ed_entity_zone(KlyEditor *ed, KlyEntity e);
+void ed_zones_rebake(KlyEditor *ed, KlyZoneKey key);
+/* Pumps background work (HLOD bake queue). */
+void ed_zones_update(KlyEditor *ed);
+
+/* ---- viewport (ed_viewport.c) ---- */
+
+typedef enum EdGizmo { ED_GIZMO_MOVE, ED_GIZMO_ROTATE, ED_GIZMO_SCALE } EdGizmo;
+
+typedef struct EdSnapSettings {
+    bool grid;             /* grid snapping on */
+    float grid_unit;       /* per-world default unit (metres) */
+    float tool_unit;       /* per-tool override; 0 = use grid_unit */
+    bool rotate;
+    float rotate_deg;
+    bool scale;
+    float scale_step;
+    uint8_t object_mode;   /* EdObjectSnap: none, vertex, edge, face, pivot */
+    bool surface_align;    /* align to the surface normal on drop */
+} EdSnapSettings;
+
+typedef struct EdCamera {
+    KlyVec3 pos;           /* active-zone local */
+    float yaw, pitch;      /* radians; yaw 0 looks down -Z */
+    float fov_y;
+    float speed;
+} EdCamera;
+
+/* An entity drawn this frame (for picking and object snapping). */
+typedef struct EdPickable {
+    KlyEntity e;
+    KlyZoneKey zone;
+    KlyMat4 model;         /* unit cube -> active-zone space */
+} EdPickable;
+typedef KlyVec(EdPickable) EdPickList;
+
+typedef struct EdViewport {
+    EdCamera cam;
+    EdPickList pick;
+    float rot_acc;         /* rotation drag accumulated below the snap step */
+    EdGizmo gizmo;
+    EdSnapSettings snap;
+    float x, y, w, h;      /* last screen rect of the image */
+    bool hovered;
+    /* drag state */
+    bool dragging;
+    int drag_axis;         /* 0..2, -1 = free */
+    KlyVec3 drag_start_pos;
+    KlyVec3 drag_grab;     /* world point grabbed on the axis */
+    KlyTransform drag_before;
+    uint32_t blocked_faces;    /* KLY_FACE_BIT of limit faces blocking the drag */
+    KlyAabb blocked_box;
+    /* locked entity clicked in another zone */
+    KlyEntity locked_click;
+    KlyZoneKey locked_zone;
+    uint32_t image_w, image_h; /* scene image size */
+    bool show_grid;
+} EdViewport;
+
+void ed_viewport_init(KlyEditor *ed);
+void ed_viewport_panel(KlyEditor *ed, void *user);
+KlyMat4 ed_viewport_view(const KlyEditor *ed);
+KlyMat4 ed_viewport_proj(const KlyEditor *ed);
+/* Zone-local -> screen (viewport) position relative to the active zone;
+ * false when behind the camera. */
+bool ed_viewport_project(const KlyEditor *ed, KlyVec3 p, float *sx, float *sy);
+/* Offset of a zone's origin from the active zone's origin (metres). */
+KlyVec3 ed_zone_offset(const KlyEditor *ed, KlyIVec3 anchor);
+/* Ray through a viewport pixel in active-zone space. */
+void ed_viewport_ray(const KlyEditor *ed, float sx, float sy, KlyVec3 *origin, KlyVec3 *dir);
+/* Moves an entity of the active zone, clamping its box to the placement
+ * limit; records blocked faces for the overlay. Returns the applied pos. */
+KlyVec3 ed_place_entity(KlyEditor *ed, KlyEntity e, KlyVec3 want_pos, bool *blocked);
+KlyAabb ed_entity_box(KlyEditor *ed, KlyEntity e, const KlyTransform *t);
+
+/* Scene extraction for the GPU (ed_viewport.c fills, ed_scene_gpu.c draws). */
+typedef struct EdSceneBox {
+    KlyMat4 model;         /* active-zone relative */
+    uint32_t color;        /* 0xRRGGBBAA */
+    uint32_t zone;         /* index into EdScene.zones */
+} EdSceneBox;
+typedef struct EdSceneZone {
+    KlyZoneKey key;
+    uint32_t revision;
+    uint8_t tier;
+    KlyVec3 offset;        /* origin relative to the active zone */
+    uint32_t first_box, box_count;
+} EdSceneZone;
+typedef struct EdScene {
+    KlyVec(EdSceneZone) zones;
+    KlyVec(EdSceneBox) boxes;
+    KlyMat4 view, proj;    /* active-zone relative camera */
+    KlyVec3 cam_pos;
+    uint32_t width, height;
+    uint32_t clear;        /* 0xRRGGBBAA */
+} EdScene;
+
+/* ---- GPU (ed_gpu.c) ---- */
+
+EdGpu *ed_gpu_create(KlyRhi *rhi);
+void ed_gpu_destroy(EdGpu *g);
+/* Processes ImGui texture requests (font atlas creation/updates). */
+void ed_gpu_textures(EdGpu *g, ImDrawData *dd);
+/* ImTextureID of the viewport scene image for this frame (drawn into the
+ * same render graph); 0 without a GPU. */
+uint64_t ed_gpu_scene_texture(EdGpu *g, const EdScene *scene);
+/* ImTextureID of a CPU image (play-mode frames), re-uploaded when its
+ * generation changes. */
+uint64_t ed_gpu_cpu_texture(EdGpu *g, uint32_t slot, const uint8_t *rgba, uint32_t w, uint32_t h, uint64_t gen);
+bool ed_gpu_render_offscreen(EdGpu *g, ImDrawData *dd, uint32_t w, uint32_t h, uint8_t *out, KlyEditorFrameStats *st);
+bool ed_gpu_present(EdGpu *g, ImDrawData *dd, KlySwapchain *sc, KlyEditorFrameStats *st);
+/* Scene renderer (ed_scene_gpu.c), called by ed_gpu.c inside the frame. */
+typedef struct EdSceneGpu EdSceneGpu;
+typedef struct KlyRenderGraph KlyRenderGraph;
+EdSceneGpu *ed_scene_gpu_create(KlyRhi *rhi);
+void ed_scene_gpu_destroy(EdSceneGpu *s);
+/* Adds the scene's passes; returns the colour graph texture id (0 = none). */
+uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene);
+
+/* ---- UI test anchors (ed_kui.c) ---- */
+
+void ed_kui_begin_frame(KlyEditor *ed);
+void ed_kui_anchor(const char *label);  /* records the last item's rect */
+void ed_kui_anchor_rect(const char *label, float x, float y, float w, float h);
+
+/* ---- console ---- */
+
+typedef struct EdLogLine {
+    uint8_t level;
+    char text[240];
+} EdLogLine;
+#define ED_LOG_LINES 512
+void ed_console_init(KlyEditor *ed);
+void ed_console_fini(KlyEditor *ed);
+void ed_console_add(KlyEditor *ed, int level, const char *text);
+void ed_console_panel(KlyEditor *ed, void *user);
+
+/* ---- the editor ---- */
+
+typedef struct EdRecentEntry {
+    char *name, *path;
+    uint64_t opened;
+} EdRecentEntry;
+
+typedef enum EdScreen { ED_SCREEN_WELCOME, ED_SCREEN_PROJECT } EdScreen;
+
+struct KlyEditor {
+    KlyEditorDesc desc;
+    char config_dir[512];
+    char theme_path[512];
+    KlyVec(char *) play_args;
+    KlyVec(char *) ext_dirs;
+    ImGuiContext *imgui;
+    ImFont *font_ui, *font_bold, *font_mono;
+    EdTheme theme_dark, theme_light;
+    bool light;
+    float scale;
+    EdGpu *gpu;
+    ImDrawData *draw_data;          /* last built frame */
+    KlyEditorFrameStats stats;
+    uint32_t width, height;
+    bool quit;
+    bool first_frame;
+    KlyStrBuf clipboard;
+
+    /* screens */
+    EdScreen screen;
+    KlyVec(EdRecentEntry) recents;
+    uint64_t recent_stamp;
+    char new_name[128], new_location[512], open_path[512];
+    int new_template;
+    char welcome_error[256];
+
+    /* project */
+    KlyEcs *ecs;
+    KlyProject *project;
+    char root[512];
+    char layout_path[600];
+    bool layout_loaded;
+    bool layout_built;
+    KlyUndoStack *undo;
+    EdZoneState zones;
+    KlyEntity selected;
+    EdViewport vp;
+    EdScene scene;
+    EdBuild *build;
+    EdPlay *play;
+    EdExtHost *ext;
+    KlyGraphRegistry *graphs;
+    struct KlyTypeRegistry *graph_types;  /* props types of graph node sets */
+    EdGraphView *graph_view;
+
+    /* panels, commands, messages */
+    KlyVec(EdPanel) panels;
+    KlyVec(EdCommand) commands;
+    char toast[256];
+    float toast_time;
+    char message[256];              /* modal-ish prompt ("Make this zone active") */
+    char tooltip[256];              /* last tooltip shown */
+    EdLogLine *log;
+    uint32_t log_head, log_count;
+    int log_sink;
+    char zone_map_selected_world[32];
+    KlyZoneKey zone_map_selected;
+    int zone_map_layer;
+    float zone_map_zoom;
+    KlyVec2 zone_map_pan;
+    bool zone_link_picker;
+
+    /* project assets for asset pickers (rescanned now and then) */
+    KlyVec(char *) asset_names;
+    KlyVec(uint64_t) asset_guids;
+    uint64_t asset_scan_frame;
+    uint64_t frame_index;
+
+    /* test anchors: label hash -> index into anchor_rects */
+    KlyMap anchors;
+    KlyVec(KlyEditorRect) anchor_rects;
+    KlyVec(KlyEvent) queued;        /* injected by kly_editor_ui_* */
+};
+
+/* Current editor while a frame is being built (kui pickers use it). */
+extern KlyEditor *ed_current;
+
+/* Project helpers (ed_project.c). */
+void ed_recents_load(KlyEditor *ed);
+void ed_recents_save(KlyEditor *ed);
+void ed_recents_touch(KlyEditor *ed, const char *name, const char *path);
+void ed_recents_free(KlyEditor *ed);
+void ed_layout_save(KlyEditor *ed);
+void ed_assets_scan(KlyEditor *ed);
+void ed_assets_free(KlyEditor *ed);
+void ed_welcome_draw(KlyEditor *ed);
+
+/* Per-panel entry points. */
+void ed_outliner_panel(KlyEditor *ed, void *user);
+void ed_inspector_panel(KlyEditor *ed, void *user);
+void ed_zonemap_panel(KlyEditor *ed, void *user);
+void ed_zone_settings_panel(KlyEditor *ed, void *user);
+void ed_build_panel(KlyEditor *ed, void *user);
+void ed_play_panel(KlyEditor *ed, void *user);
+void ed_extensions_panel(KlyEditor *ed, void *user);
+void ed_graph_panel(KlyEditor *ed, void *user);
+
+/* Build panel (ed_build.c). */
+EdBuild *ed_build_create(KlyEditor *ed);
+void ed_build_destroy(EdBuild *b);
+/* Scene boxes for the tiles of resident zones (called by the viewport). */
+void ed_build_scene(KlyEditor *ed, EdScene *scene);
+/* Viewport click / drag on the tile grid (zone-local hit point). */
+bool ed_build_viewport_input(KlyEditor *ed, KlyVec3 origin, KlyVec3 dir, bool pressed, bool down, bool released);
+void ed_build_overlay(KlyEditor *ed, void *draw_list);
+bool ed_build_tool_active(const KlyEditor *ed);
+
+/* Play mode (ed_play.c). */
+EdPlay *ed_play_create(KlyEditor *ed);
+void ed_play_destroy(EdPlay *p);
+void ed_play_update(KlyEditor *ed);
+bool ed_play_running(const KlyEditor *ed);
+/* Viewport content while playing; returns true if it drew the child image. */
+bool ed_play_viewport(KlyEditor *ed, float x, float y, float w, float h);
+
+/* Extensions (ed_ext.c). */
+EdExtHost *ed_ext_create(KlyEditor *ed);
+void ed_ext_destroy(EdExtHost *h);
+void ed_ext_update(KlyEditor *ed);
+/* Custom inspector for a component type name (NULL if none). */
+bool ed_ext_draw_inspector(KlyEditor *ed, const char *type_name, KlyEntity e, void *data);
+bool ed_ext_draw_field(KlyEditor *ed, const char *type_name, const char *field, void *value, bool *changed);
+void ed_ext_viewport_tools(KlyEditor *ed);
+
+/* Graph editor (ed_graph.c). */
+EdGraphView *ed_graph_view_create(KlyEditor *ed);
+void ed_graph_view_destroy(EdGraphView *v);
+
+#endif
