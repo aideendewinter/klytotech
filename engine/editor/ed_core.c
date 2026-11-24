@@ -51,6 +51,11 @@ void ed_register_panel(KlyEditor *ed, const char *name, const char *icon, EdPane
     if (!p) {
         p = kly_vec_push_zero(&ed->panels);
         p->open = true;
+    } else if (p->owner != owner) {
+        EdPanel keep = *p;
+        keep.shadowed_by = owner;
+        kly_vec_push(&ed->shadowed_panels, keep);
+        p = ed_find_panel(ed, name);
     }
     snprintf(p->name, sizeof p->name, "%s", name);
     snprintf(p->icon, sizeof p->icon, "%s", icon ? icon : "");
@@ -67,21 +72,94 @@ EdPanel *ed_find_panel(KlyEditor *ed, const char *name) {
 void ed_register_command(KlyEditor *ed, const EdCommand *cmd) {
     kly_vec_foreach(EdCommand, c, &ed->commands) {
         if (strcmp(c->name, cmd->name) == 0) {
+            if (c->owner != cmd->owner) {
+                EdCommand keep = *c;
+                keep.shadowed_by = cmd->owner;
+                kly_vec_push(&ed->shadowed_commands, keep);
+            }
             *c = *cmd;
+            c->shadowed_by = 0;
             return;
         }
     }
     kly_vec_push(&ed->commands, *cmd);
+    kly_vec_last(&ed->commands).shadowed_by = 0;
+}
+
+/* The most recent registration that `owner` replaced under this name. */
+static int shadow_panel(KlyEditor *ed, const char *name, uint32_t owner) {
+    for (uint32_t i = ed->shadowed_panels.len; i-- > 0;)
+        if (ed->shadowed_panels.data[i].shadowed_by == owner && strcmp(ed->shadowed_panels.data[i].name, name) == 0)
+            return (int)i;
+    return -1;
+}
+static int shadow_command(KlyEditor *ed, const char *name, uint32_t owner) {
+    for (uint32_t i = ed->shadowed_commands.len; i-- > 0;)
+        if (ed->shadowed_commands.data[i].shadowed_by == owner && strcmp(ed->shadowed_commands.data[i].name, name) == 0)
+            return (int)i;
+    return -1;
 }
 
 void ed_remove_owner(KlyEditor *ed, uint32_t owner) {
+    /* Replacements of the owner's own registrations die with it; a later
+     * owner that replaced one of them now restores to what it replaced. */
+    for (uint32_t i = 0; i < ed->shadowed_panels.len;) {
+        if (ed->shadowed_panels.data[i].owner == owner) {
+            uint32_t by = ed->shadowed_panels.data[i].shadowed_by;
+            char name[64];
+            snprintf(name, sizeof name, "%s", ed->shadowed_panels.data[i].name);
+            kly_vec_remove_at(&ed->shadowed_panels, i);
+            kly_vec_foreach(EdPanel, s, &ed->shadowed_panels) if (s->shadowed_by == owner && strcmp(s->name, name) == 0) s->shadowed_by = by;
+        } else {
+            i++;
+        }
+    }
+    for (uint32_t i = 0; i < ed->shadowed_commands.len;) {
+        if (ed->shadowed_commands.data[i].owner == owner) {
+            uint32_t by = ed->shadowed_commands.data[i].shadowed_by;
+            char name[64];
+            snprintf(name, sizeof name, "%s", ed->shadowed_commands.data[i].name);
+            kly_vec_remove_at(&ed->shadowed_commands, i);
+            kly_vec_foreach(EdCommand, s, &ed->shadowed_commands) if (s->shadowed_by == owner && strcmp(s->name, name) == 0) s->shadowed_by = by;
+        } else {
+            i++;
+        }
+    }
     for (uint32_t i = 0; i < ed->panels.len;) {
-        if (ed->panels.data[i].owner == owner) kly_vec_remove_at(&ed->panels, i);
-        else i++;
+        EdPanel *p = &ed->panels.data[i];
+        if (p->owner != owner) {
+            i++;
+            continue;
+        }
+        int k = shadow_panel(ed, p->name, owner);
+        if (k < 0) {
+            kly_vec_remove_at(&ed->panels, i);
+            continue;
+        }
+        /* Bring back what it replaced, keeping the window's state. */
+        EdPanel back = ed->shadowed_panels.data[k];
+        kly_vec_remove_at(&ed->shadowed_panels, (uint32_t)k);
+        back.open = p->open;
+        back.focus = p->focus;
+        back.shadowed_by = 0;
+        *p = back;
+        i++;
     }
     for (uint32_t i = 0; i < ed->commands.len;) {
-        if (ed->commands.data[i].owner == owner) kly_vec_remove_at(&ed->commands, i);
-        else i++;
+        EdCommand *c = &ed->commands.data[i];
+        if (c->owner != owner) {
+            i++;
+            continue;
+        }
+        int k = shadow_command(ed, c->name, owner);
+        if (k < 0) {
+            kly_vec_remove_at(&ed->commands, i);
+            continue;
+        }
+        *c = ed->shadowed_commands.data[k];
+        c->shadowed_by = 0;
+        kly_vec_remove_at(&ed->shadowed_commands, (uint32_t)k);
+        i++;
     }
 }
 
@@ -247,6 +325,8 @@ void kly_editor_destroy(KlyEditor *ed) {
     kly_free((void *)ed->desc.play_child_exe);
     kly_vec_free(&ed->panels);
     kly_vec_free(&ed->commands);
+    kly_vec_free(&ed->shadowed_panels);
+    kly_vec_free(&ed->shadowed_commands);
     kly_map_free(&ed->anchors);
     kly_vec_free(&ed->anchor_rects);
     kly_vec_free(&ed->queued);

@@ -5,7 +5,9 @@
  * (mtime) is reloaded at the next frame: unload, drop every registration
  * tagged with the extension (panels, commands, inspectors, field widgets,
  * asset types, viewport tools, graph types, undo entries), then load the
- * new copy under the same id. */
+ * new copy under the same id. Panels and commands it replaced come back;
+ * reflected types it registered stay (data may use them) but are orphaned:
+ * re-registered without the hooks that point into the library. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/editor_ext.h"
@@ -25,6 +27,8 @@ typedef struct Ext {
     uint64_t mtime;
     KlyEditorExtCtx ctx;
     KlyEditorExtEntryFn unload;
+    KlyEditorExtEntryFn static_load; /* in-process extension (no library) */
+    KlyVec(KlyTypeId) types;         /* registered through register_type */
     bool loaded;
 } Ext;
 
@@ -194,7 +198,35 @@ static void a_register_tool(KlyEditorExtCtx *ctx, const KlyEditorViewportToolDes
 }
 
 static KlyTypeId a_register_type(KlyEditorExtCtx *ctx, const KlyTypeDesc *desc) {
-    return kly_types_register(ed_of(ctx)->graph_types, desc);
+    KlyTypeId id = kly_types_register(ed_of(ctx)->graph_types, desc);
+    Ext *e = ext_of(ctx);
+    if (!id || !e) return id;
+    kly_vec_foreach(KlyTypeId, t, &e->types) if (*t == id) return id;
+    kly_vec_push(&e->types, id);
+    return id;
+}
+
+/* Keeps the types (graphs and values may still use them) without the
+ * hooks that point into the library about to close. */
+static void orphan_types(EdExtHost *h, Ext *e) {
+    KlyTypeRegistry *reg = h->ed->graph_types;
+    kly_vec_foreach(KlyTypeId, t, &e->types) {
+        const KlyTypeDesc *d = kly_types_get(reg, *t);
+        if (!d) continue;
+        KlyTypeDesc copy = *d;
+        copy.hooks = (KlyTypeHooks){ 0 };
+        kly_types_register(reg, &copy);
+    }
+    kly_vec_free(&e->types);
+}
+
+uint32_t kly_editor_ext_type_owner(const KlyEditor *ed, KlyTypeId type) {
+    if (!ed->ext || !type) return 0;
+    kly_vec_foreach(Ext *, e, &ed->ext->exts) {
+        if (!(*e)->loaded) continue;
+        kly_vec_foreach(KlyTypeId, t, &(*e)->types) if (*t == type) return (*e)->id;
+    }
+    return 0;
 }
 
 static KlyGraphType *a_register_graph_type(KlyEditorExtCtx *ctx, const KlyGraphTypeDesc *desc) {
@@ -314,13 +346,30 @@ static void unload_ext(EdExtHost *h, Ext *e) {
     if (!e->loaded) return;
     if (e->unload) e->unload(&e->ctx);
     drop_registrations(h, e->id);
-    kly_module_lib_close(e->lib);
+    orphan_types(h, e);
+    if (e->lib) kly_module_lib_close(e->lib);
     e->lib = NULL;
     e->loaded = false;
 }
 
+static void run_load(EdExtHost *h, Ext *e, KlyEditorExtEntryFn load) {
+    e->ctx.generation++;
+    e->ctx.ext_user = NULL;
+    e->mtime = e->path[0] ? kly_fs_mtime(e->path) : 0;
+    e->loaded = true;
+    e->error[0] = 0;
+    KlyEditor *prev = ed_current;
+    ed_current = h->ed;
+    load(&e->ctx);
+    ed_current = prev;
+}
+
 static bool load_copy(EdExtHost *h, Ext *e) {
     KlyEditor *ed = h->ed;
+    if (e->static_load) {
+        run_load(h, e, e->static_load);
+        return true;
+    }
     size_t n;
     char *bytes = kly_fs_read(e->path, &n);
     if (!bytes) {
@@ -356,15 +405,7 @@ static bool load_copy(EdExtHost *h, Ext *e) {
         e->lib = NULL;
         return false;
     }
-    e->ctx.generation++;
-    e->ctx.ext_user = NULL;
-    e->mtime = kly_fs_mtime(e->path);
-    e->loaded = true;
-    e->error[0] = 0;
-    KlyEditor *prev = ed_current;
-    ed_current = ed;
-    load(&e->ctx);
-    ed_current = prev;
+    run_load(h, e, load);
     return true;
 }
 
@@ -386,6 +427,20 @@ uint32_t kly_editor_ext_load_library(KlyEditor *ed, const char *path) {
     return e->id;
 }
 
+uint32_t ed_ext_load_static(KlyEditor *ed, const char *name, KlyEditorExtEntryFn load, KlyEditorExtEntryFn unload) {
+    EdExtHost *h = ed->ext;
+    if (!h || ed->desc.safe_mode || !load) return 0;
+    Ext *e = KLY_NEW(Ext);
+    e->id = h->next_id++;
+    snprintf(e->name, sizeof e->name, "%s", name);
+    e->static_load = load;
+    e->unload = unload;
+    e->ctx = (KlyEditorExtCtx){ .api = &g_api, .ext_id = e->id, .name = e->name, .editor = ed };
+    kly_vec_push(&h->exts, e);
+    load_copy(h, e);
+    return e->id;
+}
+
 bool kly_editor_ext_unload_library(KlyEditor *ed, uint32_t id) {
     EdExtHost *h = ed->ext;
     if (!h) return false;
@@ -393,6 +448,7 @@ bool kly_editor_ext_unload_library(KlyEditor *ed, uint32_t id) {
         Ext *e = h->exts.data[i];
         if (e->id != id) continue;
         unload_ext(h, e);
+        kly_vec_free(&e->types);
         kly_free(e);
         kly_vec_remove_at(&h->exts, i);
         return true;
@@ -406,6 +462,7 @@ uint32_t kly_editor_ext_poll(KlyEditor *ed) {
     uint32_t n = 0;
     kly_vec_foreach(Ext *, ep, &h->exts) {
         Ext *e = *ep;
+        if (e->static_load) continue;
         uint64_t m = kly_fs_mtime(e->path);
         if (!m || m == e->mtime) continue;
         unload_ext(h, e);

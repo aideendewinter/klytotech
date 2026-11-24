@@ -4,8 +4,11 @@
 
 #include "kly/assets.h"
 #include "kly/kdl.h"
+#include "kly/log.h"
 #include "kly/mem.h"
 #include "kly/thread.h"
+
+#include <stdio.h>
 
 /* Bump an importer's version whenever its output for the same input
  * changes; that invalidates every asset it cooked. */
@@ -30,6 +33,7 @@ typedef struct Asset {
     uint64_t cooked_key;       /* key of the cooked file on disk; 0 = unknown */
     uint64_t pending_key;      /* key of the cook in flight */
     uint32_t warnings;
+    char *error;               /* why the last cook failed (owned), NULL after a success */
     bool cooking;
     bool seen;                 /* scan bookkeeping */
 } Asset;
@@ -39,6 +43,7 @@ typedef struct CookResult {
     uint64_t key;
     uint32_t warnings;
     bool ok;
+    char error[256];
 } CookResult;
 
 typedef KlyVec(Asset *) AssetPtrVec;
@@ -72,7 +77,15 @@ typedef struct CookInput {
 typedef struct CookOutput {
     KlyVec(uint8_t) bytes;
     uint32_t warnings;
+    char error[256];           /* set by COOK_ERROR when the cook fails */
 } CookOutput;
+
+/* A cook failure: logged, and kept as the asset's error text. */
+#define COOK_ERROR(out, ...)                                           \
+    do {                                                               \
+        snprintf((out)->error, sizeof (out)->error, __VA_ARGS__);      \
+        kly_log_error("%s", (out)->error);                             \
+    } while (0)
 
 bool cook_model(const CookInput *in, CookOutput *out);
 /* Folds the hashes of a glTF's external buffer files into h. */

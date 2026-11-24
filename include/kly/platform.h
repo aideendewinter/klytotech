@@ -364,7 +364,10 @@ typedef struct KlyActionState {
 typedef struct KlyInput KlyInput;
 typedef struct KlyInputRecording KlyInputRecording;
 
-/* The map must outlive the input and not change while it is in use. */
+/* The map must outlive the input. Actions may be added to it (or bindings
+ * changed) while it is in use: they take effect at the next tick, new
+ * actions starting up. A recording in progress keeps the actions it
+ * started with. */
 KlyInput *kly_input_create(const KlyInputMap *map);
 void kly_input_destroy(KlyInput *in);
 /* Feeds a raw event (frame rate). Gamepads get player slots in connection

@@ -5,6 +5,7 @@
 #include "kly/fs.h"
 #include "kly/log.h"
 #include "kly/mem.h"
+#include "kly/platform.h"
 #include "kly/rhi.h"
 #include "kly/thread.h"
 #include "rhi/rhi_internal.h"
@@ -607,4 +608,114 @@ KLY_TEST(rhi_external_memory_shares_a_texture) {
     kly_rhi_texture_destroy(a, ta);
     gpu_done(b);
     gpu_done(a);
+}
+
+/* ---- Windowed swapchain ---------------------------------------------------------
+ * Needs a display: a desktop session, or Xvfb in CI (the "windowed" job runs
+ * this suite under xvfb-run). Skips cleanly without one, with KLY_HEADLESS
+ * set, or when the device can't present to the window. */
+
+static bool display_available(void) {
+    const char *headless = getenv("KLY_HEADLESS");
+    if (headless && headless[0] && strcmp(headless, "0") != 0) return false;
+#if defined(_WIN32) || defined(__APPLE__)
+    return true;
+#else
+    const char *x = getenv("DISPLAY"), *wl = getenv("WAYLAND_DISPLAY");
+    return (x && x[0]) || (wl && wl[0]);
+#endif
+}
+
+static void clear_and_present(KlyRhi *rhi, KlySwapchain *sc, KlyTexture img, float shade) {
+    KlyCmd *cmd = kly_rhi_cmd_begin(rhi, KLY_QUEUE_GRAPHICS);
+    KlyBarrier b = { .texture = img, .before = KLY_RHI_ACCESS_NONE, .after = KLY_RHI_ACCESS_COLOR_TARGET, .discard = true };
+    kly_cmd_barriers(cmd, &b, 1);
+    kly_cmd_begin_rendering(cmd, &(KlyRenderingDesc){
+        .color_count = 1,
+        .colors = { { .texture = img, .load = KLY_LOAD_CLEAR, .store = KLY_STORE_STORE,
+                      .clear = { shade, 0.3f, 1.0f - shade, 1.0f } } } });
+    kly_cmd_end_rendering(cmd);
+    b = (KlyBarrier){ .texture = img, .before = KLY_RHI_ACCESS_COLOR_TARGET, .after = KLY_RHI_ACCESS_PRESENT };
+    kly_cmd_barriers(cmd, &b, 1);
+    kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1, .swapchain = sc });
+}
+
+KLY_TEST(rhi_windowed_swapchain_presents) {
+    if (!display_available()) {
+        fprintf(stderr, "    skip: no display (run under xvfb-run for the windowed swapchain test)\n");
+        return;
+    }
+    KlyPlatform *p = kly_platform_create(&(KlyPlatformDesc){ .app_name = "kly-test-swapchain" });
+    if (!p || kly_platform_headless(p)) {
+        fprintf(stderr, "    skip: no windowing backend\n");
+        kly_platform_destroy(p);
+        return;
+    }
+    KlyWindow *w = kly_window_create(p, &(KlyWindowDesc){ .title = "klytotech swapchain test", .width = 320, .height = 200, .vulkan = true,
+                                                           .resizable = true });
+    KlyWindowNative wn = { 0 };
+    if (!w || !kly_window_native(w, &wn) || !wn.system) {
+        fprintf(stderr, "    skip: no native window handles\n");
+        kly_window_destroy(w);
+        kly_platform_destroy(p);
+        return;
+    }
+    KlyRhi *rhi = kly_rhi_create(&(KlyRhiDesc){ .app_name = "test_rhi_window", .validation = KLY_RHI_VALIDATION_ON,
+                                                .window_system = (KlyWindowSystem)wn.system });
+    if (!rhi) {
+        const char *req = getenv("KLY_TEST_REQUIRE_WINDOW");
+        if (req && req[0] && strcmp(req, "0") != 0) kly_test_fail(__FILE__, __LINE__, "no Vulkan device for the window");
+        fprintf(stderr, "    skip: no Vulkan device with surface support\n");
+        kly_window_destroy(w);
+        kly_platform_destroy(p);
+        return;
+    }
+    int32_t pw, ph;
+    kly_window_pixel_size(w, &pw, &ph);
+    KlyNativeWindow nw = { (KlyWindowSystem)wn.system, wn.display, wn.window, wn.window_id };
+    KlySwapchain *sc = kly_rhi_swapchain_create(rhi, &(KlySwapchainDesc){ .window = nw, .width = (uint32_t)pw,
+                                                                         .height = (uint32_t)ph, .vsync = false });
+    if (!sc) {
+        /* Some devices can't present to this window (a headless adapter).
+         * CI's windowed job sets KLY_TEST_REQUIRE_WINDOW so this can't pass
+         * there by skipping. */
+        const char *req = getenv("KLY_TEST_REQUIRE_WINDOW");
+        if (req && req[0] && strcmp(req, "0") != 0) kly_test_fail(__FILE__, __LINE__, "no swapchain for the window");
+        else fprintf(stderr, "    skip: the device can't present to this window\n");
+        kly_rhi_destroy(rhi);
+        kly_window_destroy(w);
+        kly_platform_destroy(p);
+        return;
+    }
+    KLY_EXPECT(kly_rhi_swapchain_format(sc) != KLY_FORMAT_UNDEFINED);
+    uint32_t presented = 0;
+    for (int frame = 0; frame < 12; ++frame) {
+        kly_platform_pump(p);
+        KlyEvent ev;
+        while (kly_platform_poll_event(p, &ev)) {
+        }
+        if (frame == 6) {
+            /* A resize mid-run rebuilds the swapchain. */
+            kly_window_set_size(w, 400, 240);
+            kly_window_pixel_size(w, &pw, &ph);
+            KLY_EXPECT(kly_rhi_swapchain_resize(rhi, sc, (uint32_t)pw, (uint32_t)ph));
+        }
+        kly_rhi_frame_begin(rhi);
+        KlyTexture img = kly_rhi_swapchain_acquire(rhi, sc);
+        if (!img.id) {
+            kly_rhi_frame_end(rhi);
+            kly_window_pixel_size(w, &pw, &ph);
+            kly_rhi_swapchain_resize(rhi, sc, (uint32_t)pw, (uint32_t)ph);
+            continue;
+        }
+        clear_and_present(rhi, sc, img, (float)frame / 12.0f);
+        presented += kly_rhi_swapchain_present(rhi, sc);
+        kly_rhi_frame_end(rhi);
+    }
+    KLY_EXPECT(presented >= 8);
+    kly_rhi_wait_idle(rhi);
+    kly_rhi_swapchain_destroy(rhi, sc);
+    gpu_done(rhi);
+    kly_window_destroy(w);
+    kly_platform_destroy(p);
 }
