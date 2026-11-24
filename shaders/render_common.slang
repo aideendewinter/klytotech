@@ -161,7 +161,31 @@ public static const uint VIEW_SKY = 896;
 public static const uint VIEW_EYE = 912;
 public static const uint VIEW_INV_UNJIT_VP = 928;
 public static const uint VIEW_CLEAR = 992;
-public static const uint VIEW_SIZE = 1008;
+public static const uint VIEW_EFFECTS = 1008;     // AO texture, exposure buffer, fog buffer, VIEW_FX_*
+public static const uint VIEW_FOG = 1024;         // density, height falloff, base height, anisotropy
+public static const uint VIEW_FOG_ALBEDO = 1040;  // rgb, froxel range
+public static const uint VIEW_FOG_DIMS = 1056;    // froxels x, y, slices, tile px
+public static const uint VIEW_FOG_Z = 1072;       // near, far, scale, bias of the exponential slices
+public static const uint VIEW_AO = 1088;          // radius (m), power, AO texture w, h
+public static const uint VIEW_SHADOW_OFFSET = 1104;
+public static const uint VIEW_SIZE = 1120;
+
+public static const uint VIEW_FX_AO = 1;
+public static const uint VIEW_FX_FOG = 2;
+public static const uint VIEW_FX_SHARED_CASCADES = 4;
+public static const uint VIEW_FX_AUTO_EXPOSURE = 8;
+
+// View-space position (camera looks down -z) of a pixel's depth through an
+// inverse projection; ndc = uv * 2 - 1 as the rasteriser maps it.
+public float3 view_position(float4x4 inv_proj, float2 uv, float depth) {
+    float4 p = mat_point(inv_proj, float3(uv * 2.0 - 1.0, depth));
+    return p.xyz / p.w;
+}
+
+// Camera-relative direction of a view-space vector (rigid view: transpose).
+public float3 view_to_world_dir(float4x4 view_cols, float3 v) {
+    return float3(dot(view_cols[0].xyz, v), dot(view_cols[1].xyz, v), dot(view_cols[2].xyz, v));
+}
 
 public static const uint CLUSTER_MAX_LIGHTS = 32;
 

@@ -7,7 +7,9 @@
  *   render_texture.c   GUID-keyed texture residency, BCn decode
  *   render_light.c     cascades, jitter, light packing (CPU)
  *   render_frame.c     view subgraphs: culling, depth, shadows, lit passes
- *   render_post.c      TAA, bloom, tonemapping, FXAA
+ *   render_effects.c   ambient occlusion, volumetric fog, auto exposure
+ *   render_post.c      TAA, depth of field, motion blur, bloom, tonemapping, FXAA
+ *   render_ui.c        game UI pass (batched quads, MSDF text), world-space panels
  *   render_assets.c    cooked models/images -> batches, materials, textures */
 #ifndef KLY_RENDER_INTERNAL_H
 #define KLY_RENDER_INTERNAL_H
@@ -73,13 +75,23 @@ typedef struct RenderGpuView {
     float eye[4];           /* eye position (camera-relative space) */
     float inv_unjit_vp[16];
     float clear[4];         /* the view's clear colour as given (display values) */
+    uint32_t effects[4];    /* AO texture, exposure buffer, integrated fog buffer, VIEW_FX_* */
+    float fog[4];           /* density, height falloff, base height (camera-relative y), anisotropy */
+    float fog_albedo[4];    /* rgb, froxel range (m) */
+    uint32_t fog_dims[4];   /* froxels x, y, slices, tile size (px) */
+    float fog_z[4];         /* near, far, slices / log(far / near), log(near) * that */
+    float ao_params[4];     /* radius (m), power, AO texture w, h */
+    float shadow_offset[4]; /* xyz: this view's camera in the shared cascades' space */
 } RenderGpuView;
 _Static_assert(offsetof(RenderGpuView, ground) == 208, "view layout is shared with shaders");
 _Static_assert(offsetof(RenderGpuView, screen) == 480, "view layout is shared with shaders");
 _Static_assert(offsetof(RenderGpuView, cascade_vp) == 592, "view layout is shared with shaders");
 _Static_assert(offsetof(RenderGpuView, shadow_params) == 848, "view layout is shared with shaders");
 _Static_assert(offsetof(RenderGpuView, eye) == 912, "view layout is shared with shaders");
-_Static_assert(sizeof(RenderGpuView) == 1008, "view layout is shared with shaders");
+_Static_assert(offsetof(RenderGpuView, effects) == 1008, "view layout is shared with shaders");
+_Static_assert(offsetof(RenderGpuView, shadow_offset) == 1104, "view layout is shared with shaders");
+_Static_assert(sizeof(RenderGpuView) == 1120, "view layout is shared with shaders");
+enum { VIEW_FX_AO = 1, VIEW_FX_FOG = 2, VIEW_FX_SHARED_CASCADES = 4, VIEW_FX_AUTO_EXPOSURE = 8 };
 
 typedef struct RenderGpuLight {
     float pos_range[4];
@@ -156,6 +168,9 @@ struct KlyRenderer {
     KlyPipeline cull, hiz, shift, clusters;
     KlyPipeline mesh[RP_COUNT][PK_COUNT];
     KlyPipeline sky, taa, bloom_down, bloom_up, tonemap, fxaa, outline;
+    KlyPipeline ao[2], ao_blur, fog_inject, fog_integrate, fog_apply;
+    KlyPipeline exposure_histogram, exposure_adapt;
+    KlyPipeline dof_prepare, dof_blur, dof_composite, motion_blur;
     KlySampler linear;       /* materials: repeat, anisotropic */
     KlySampler linear_clamp; /* post */
     KlySampler point_clamp;  /* shadow gathers */
@@ -198,12 +213,23 @@ struct KlyViewHistory {
     KlyTexture hiz;
     uint32_t hiz_w, hiz_h, hiz_mips;
     bool hiz_valid;
+    KlyBuffer exposure; /* auto exposure state (RenderExposure) */
+    bool exposure_valid;
+    float exposure_time; /* time_s of the last adaptation */
 };
+
+/* Auto exposure state, shared with shaders/effects.slang. */
+typedef struct RenderExposure {
+    float exposure, average_luminance, target, frames;
+} RenderExposure;
+#define RENDER_EXPOSURE_BINS 64u
 
 KlyPipeline render_mesh_pipeline(KlyRenderer *r, uint32_t kind, uint32_t key);
 /* Shadow resolution and filtering per quality level. */
 uint32_t render_shadow_resolution(uint32_t quality);
 uint32_t render_shadow_taps(uint32_t quality);
+/* Constant and slope depth bias of shadow casters per quality level. */
+void render_shadow_bias(uint32_t quality, float *constant, float *slope);
 
 /* ---- Lighting (render_light.c) ---- */
 
@@ -222,13 +248,45 @@ typedef struct RenderPostInput {
     uint32_t width, height;
     KlyViewHistory *history; /* TAA when set */
     bool taa, bloom, fxaa;
+    bool motion_blur;
     bool clear_background; /* background pixels show the clear colour exactly */
     float exposure;
     uint32_t frame;
     float time_s;
+    KlyRenderFocus focus;  /* depth of field when distance > 0 */
+    KlyRgBuffer exposure_buf; /* auto exposure state (0 = fixed exposure) */
+    float adapt_dt;        /* seconds to adapt over; < 0 = snap to the target */
 } RenderPostInput;
 
 KlyRgTexture render_add_post(KlyRenderGraph *g, KlyRenderer *r, const RenderPostInput *in);
+
+/* ---- Effects (render_effects.c) ---- */
+
+/* Half-resolution ambient occlusion of `depth` into `ao` (a texture from
+ * render_ao_texture; RG16F: visibility, view depth). */
+KlyRgTexture render_ao_texture(KlyRenderGraph *g, uint32_t width, uint32_t height);
+void render_add_ao(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture depth, KlyRgBuffer view_buf, uint32_t width,
+                   uint32_t height, uint32_t mode, uint32_t frame, KlyRgTexture ao);
+
+typedef struct RenderFogInput {
+    KlyRgBuffer view_buf, lights, cluster_counts, cluster_indices, tiles;
+    KlyRgTexture sun_atlas, local_atlas;
+    uint32_t dims[3];
+    uint32_t frame;
+} RenderFogInput;
+/* Froxel scattering and its front-to-back integral into `integral` (from
+ * render_fog_buffer: float4 per froxel). */
+KlyRgBuffer render_fog_buffer(KlyRenderGraph *g, const uint32_t dims[3]);
+void render_add_fog(KlyRenderGraph *g, KlyRenderer *r, const RenderFogInput *in, KlyRgBuffer integral);
+void render_add_fog_apply(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, KlyRgTexture depth, KlyRgBuffer view_buf,
+                          KlyRgBuffer fog);
+/* Histogram of `hdr` and the adapted exposure into `state` (RenderExposure). */
+void render_add_exposure(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture hdr, uint32_t width, uint32_t height,
+                         KlyRgBuffer state, float dt);
+/* Froxel grid of a view for a fog quality (1 low, 2 high). */
+void render_fog_dims(uint32_t quality, uint32_t width, uint32_t height, uint32_t dims[4]);
+bool render_effects_create(KlyRenderer *r);
+void render_effects_destroy(KlyRenderer *r);
 /* HiZ pyramid of `depth` into `hiz` (a texture with `mips` levels). */
 void render_add_hiz_into(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture depth, KlyRgTexture hiz, uint32_t width,
                          uint32_t height, uint32_t mips);

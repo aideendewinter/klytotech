@@ -28,15 +28,23 @@
  *      drawn in a second phase, so nothing visible is ever lost (two-phase
  *      occlusion culling).
  *   2. Depth pre-pass (both phases).
- *   3. KLY_RENDER_PATH_FULL: froxel light lists built on compute, cascaded
- *      sun shadows and a point/spot shadow atlas, the opaque PBR pass
- *      (metallic-roughness, normal maps) into an HDR target, the sky, then
- *      transparent groups sorted back to front.
+ *   3. KLY_RENDER_PATH_FULL: ambient occlusion from the depth buffer (half
+ *      resolution, GTAO or SSAO, rotated every frame so TAA converges it),
+ *      froxel light lists built on compute, cascaded sun shadows and a
+ *      point/spot shadow atlas, the opaque PBR pass (metallic-roughness,
+ *      normal maps; AO darkens the ambient term) into an HDR target, the
+ *      sky, volumetric fog (froxels lit by the sun through its cascades and
+ *      by the clustered lights, integrated front to back on compute, then
+ *      applied by depth), then transparent groups sorted back to front.
  *      KLY_RENDER_PATH_BASIC: one Lambert pass straight into the colour
  *      target (tools, tests, the editor's proxies).
  *   4. FULL only: TAA (jittered projection, reprojection from depth for
- *      static geometry), bloom, exposure and tonemapping (ACES), optional
- *      FXAA, into the renderer's colour format.
+ *      static geometry), depth of field (half-resolution bokeh gather),
+ *      motion blur (per-pixel camera motion from depth), auto exposure
+ *      (log-luminance histogram on compute, adapted over presentation
+ *      time), bloom, tonemapping (ACES) with chromatic aberration, film
+ *      grain and sharpening, optional FXAA, into the renderer's colour
+ *      format. Game UI is drawn after all of this (kly_render_add_ui).
  *
  * Draw groups are keyed by (pipeline state, material). Pipeline state
  * comes from the material (double-sided, alpha mask, alpha blend) and the
@@ -342,7 +350,13 @@ typedef struct KlyRenderSettings {
     float brightness;         /* display.brightness: exposure multiplier */
     uint32_t anisotropy;      /* 1..16 */
     uint32_t texture_quality; /* 0 low .. 3 ultra: low skips two top mips, medium one */
+    uint32_t ambient_occlusion; /* render.ao: KLY_AO_* */
+    uint32_t volumetric_fog;  /* render.volumetric_fog: 0 off, 1 low, 2 high (froxel grid size) */
+    bool motion_blur;         /* render.post.motion_blur */
+    bool depth_of_field;      /* render.post.depth_of_field (views with a focus distance) */
 } KlyRenderSettings;
+
+enum { KLY_AO_OFF, KLY_AO_SSAO, KLY_AO_GTAO };
 
 /* The defaults of the settings table (the High preset). */
 void kly_render_settings_default(KlyRenderSettings *out);
@@ -399,6 +413,16 @@ KlyAabb kly_renderer_zone_bounds(const KlyRenderZone *z);
 
 /* ---- Views ------------------------------------------------------------------------- */
 
+#define KLY_RENDER_MAX_CASCADES 4u
+
+typedef struct KlyCascades {
+    uint32_t count;
+    float split_far[KLY_RENDER_MAX_CASCADES];   /* view depth where each cascade ends */
+    KlyMat4 view_proj[KLY_RENDER_MAX_CASCADES]; /* camera-relative space -> cascade clip */
+    float texel_world[KLY_RENDER_MAX_CASCADES]; /* world size of one shadow texel */
+} KlyCascades;
+
+
 typedef struct KlyViewZone {
     KlyRenderZone *zone;
     KlyVec3 offset; /* camera-relative, see kly_render_zone_offset */
@@ -436,6 +460,71 @@ typedef struct KlyRenderLight {
  * (jittered under TAA) and must be used for depth to match. */
 typedef void (*KlyRenderDrawHook)(void *user, KlyRenderGraph *g, KlyRgTexture color, KlyRgTexture depth, KlyMat4 proj);
 
+/* The lighting-aware hook (KlyRenderView.hook) for geometry another system
+ * draws (terrain), called at three points of a FULL view:
+ *
+ *   DEPTH   after the depth pre-pass: draw depth into `depth` (LESS, write),
+ *           so ambient occlusion, fog and next frame's occlusion culling see it.
+ *   SHADOW  after the sun cascades: draw depth into `shadow->atlas`, one
+ *           viewport per cascade (`rect`, `view_proj`), with the given bias.
+ *   OPAQUE  after the opaque pass: shade into `color` (HDR) with depth test
+ *           LESS_EQUAL against `depth`. `view_constants` is the view's
+ *           RenderGpuView (shaders/render_common.slang, VIEW_*): sun, the
+ *           cascades, cluster light lists, the shadow atlases and the AO
+ *           texture are reached through it (shaders/lighting.slang), so a
+ *           pass must declare reads of every non-zero handle below.
+ *
+ * `proj` is the projection the view rasterises with (jittered under TAA). */
+typedef enum KlyRenderHookStage { KLY_RENDER_HOOK_DEPTH, KLY_RENDER_HOOK_SHADOW, KLY_RENDER_HOOK_OPAQUE } KlyRenderHookStage;
+
+typedef struct KlyRenderHookShadow {
+    KlyRgTexture atlas;
+    uint32_t cascade_count;
+    KlyMat4 view_proj[KLY_RENDER_MAX_CASCADES]; /* camera-relative -> cascade clip */
+    KlyRect rect[KLY_RENDER_MAX_CASCADES];      /* atlas pixels */
+    float depth_bias, depth_bias_slope;
+} KlyRenderHookShadow;
+
+typedef struct KlyRenderHookContext {
+    KlyRenderHookStage stage;
+    KlyRgTexture color, depth;
+    KlyMat4 view, proj;
+    uint32_t width, height;
+    const KlyRenderHookShadow *shadow; /* SHADOW only */
+    /* OPAQUE: lighting resources (0 when absent) */
+    KlyRgBuffer view_constants;
+    KlyRgBuffer lights, cluster_counts, cluster_indices, shadow_tiles;
+    KlyRgTexture sun_shadows, local_shadows, ao;
+} KlyRenderHookContext;
+
+typedef void (*KlyRenderHook)(void *user, KlyRenderGraph *g, const KlyRenderHookContext *ctx);
+
+/* Volumetric fog of a view (render.volumetric_fog). Density 0 = no fog. */
+typedef struct KlyRenderFog {
+    float density;        /* extinction per metre at the base height */
+    float height_falloff; /* per metre above base_height; 0 = uniform */
+    float base_height;    /* absolute world height (metres) */
+    float anisotropy;     /* Henyey-Greenstein g, -0.9..0.9 (0.6: forward scattering) */
+    KlyVec3 albedo;       /* scattering colour; 0 = (0.9, 0.9, 0.9) */
+    float distance;       /* froxel range in metres; 0 = 120 */
+} KlyRenderFog;
+
+/* Depth of field of a view (render.post.depth_of_field). Distance 0 = none. */
+typedef struct KlyRenderFocus {
+    float distance;   /* metres to the focal plane */
+    float range;      /* metres either side that stay sharp; 0 = distance * 0.1 */
+    float max_blur;   /* largest blur radius in pixels at 1080p (scaled with height); 0 = 12 */
+} KlyRenderFocus;
+
+/* Sun cascades a view rendered, for reuse by reduced portal views. */
+typedef struct KlyRenderSharedShadows {
+    KlyRgTexture atlas;       /* 0 = none */
+    KlyCascades cascades;     /* camera-relative to camera_position */
+    KlyDVec3 camera_position; /* absolute camera position of the view that rendered them */
+    uint32_t resolution;      /* texels per cascade tile */
+    uint32_t taps;            /* PCF taps (shadow quality) */
+} KlyRenderSharedShadows;
+
 typedef enum KlyRenderPath {
     KLY_RENDER_PATH_BASIC, /* Lambert straight into the colour target; no shadows or post */
     KLY_RENDER_PATH_FULL,  /* PBR, clustered lights, shadows, sky, transparency, post */
@@ -446,11 +535,16 @@ enum {
     KLY_VIEW_NO_SHADOWS = 1u << 0,
     KLY_VIEW_NO_BLOOM = 1u << 1,
     KLY_VIEW_NO_AA = 1u << 2,
-    /* Reduced portal quality: one sun cascade, no point/spot shadows, no bloom. */
+    /* Reduced portal quality: no ambient occlusion, volumetric fog, motion
+     * blur, depth of field, bloom or point/spot shadows; the sun cascades
+     * of KlyRenderView.shared_shadows (one of its own without them). */
     KLY_VIEW_REDUCED = 1u << 3,
     /* No sky: the background shows the clear colour exactly as given
      * (display values, past tonemapping) */
     KLY_VIEW_NO_SKY = 1u << 4,
+    /* Exposure adapts to the scene's luminance (histogram on compute) over
+     * presentation time (time_s); KlyRenderView.exposure compensates. */
+    KLY_VIEW_AUTO_EXPOSURE = 1u << 5,
 };
 
 typedef struct KlyRenderView {
@@ -476,9 +570,22 @@ typedef struct KlyRenderView {
     uint32_t light_count;     /* at most KLY_RENDER_MAX_LIGHTS are used */
     KlyVec3 ground_ambient;   /* ambient from below; 0 = ambient * 0.4 */
     float exposure;           /* linear multiplier before tonemapping; 0 = 1 */
-    float time_s;             /* animates film grain; optional */
-    KlyRenderDrawHook draw_hook; /* optional, see above */
+    float time_s;             /* presentation seconds: film grain, exposure adaptation */
+    KlyRenderDrawHook draw_hook; /* optional, see above (no lighting information) */
     void *draw_user;
+    KlyRenderHook hook;       /* optional, see above; called before draw_hook */
+    void *hook_user;
+    KlyRenderFog fog;
+    KlyRenderFocus focus;
+    /* Sun cascades of another view (the main camera) used instead of
+     * rendering its own by a KLY_VIEW_REDUCED view of the same world;
+     * camera_position maps between the two views' spaces. */
+    const KlyRenderSharedShadows *shared_shadows;
+    /* Textures written earlier in this graph that the view's materials
+     * sample through bindless indices (world-space UI panels): the lit
+     * passes declare reads of them so the graph orders and transitions them. */
+    const KlyRgTexture *material_textures;
+    uint32_t material_texture_count;
 } KlyRenderView;
 
 typedef struct KlyViewOutputs {
@@ -490,6 +597,9 @@ typedef struct KlyViewOutputs {
      * occlusion culling (0 when it didn't run). For tests and stats. */
     KlyRgBuffer counts, counts_late;
     KlyRgTexture shadow_atlas; /* sun cascades (FULL with shadows), for inspection */
+    KlyRgTexture ao;           /* ambient occlusion (half resolution, R = visibility), when computed */
+    KlyRgBuffer exposure;      /* auto exposure: float exposure, float average luminance */
+    KlyRenderSharedShadows sun_shadows; /* for kly_render_add_view of reduced views */
 } KlyViewOutputs;
 
 /* Temporal state of one view. */
@@ -512,15 +622,6 @@ void kly_render_add_outline(KlyRenderGraph *g, KlyRenderer *r, const KlyRenderVi
                             KlyRgTexture depth, KlyVec4 color);
 
 /* ---- Lighting helpers (CPU, deterministic) -------------------------------------------- */
-
-#define KLY_RENDER_MAX_CASCADES 4u
-
-typedef struct KlyCascades {
-    uint32_t count;
-    float split_far[KLY_RENDER_MAX_CASCADES];   /* view depth where each cascade ends */
-    KlyMat4 view_proj[KLY_RENDER_MAX_CASCADES]; /* camera-relative space -> cascade clip */
-    float texel_world[KLY_RENDER_MAX_CASCADES]; /* world size of one shadow texel */
-} KlyCascades;
 
 /* Stable sun cascades: bounding spheres of the view-frustum slices (so
  * rotating the camera doesn't change their size), snapped to whole texels

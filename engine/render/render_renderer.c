@@ -45,7 +45,7 @@ uint32_t render_shadow_taps(uint32_t quality) {
 }
 
 /* Coarser maps need more bias against acne. */
-static void shadow_bias(uint32_t quality, float *constant, float *slope) {
+void render_shadow_bias(uint32_t quality, float *constant, float *slope) {
     static const float c[5] = { 0, 2.0f, 1.5f, 1.25f, 1.0f }, s[5] = { 0, 3.0f, 2.5f, 2.0f, 1.75f };
     *constant = c[KLY_MIN(quality, 4u)];
     *slope = s[KLY_MIN(quality, 4u)];
@@ -81,7 +81,7 @@ KlyPipeline render_mesh_pipeline(KlyRenderer *r, uint32_t kind, uint32_t key) {
         if (mask || dither) d.fs = kly_shader_embedded("forward.fs_depth");
         if (kind == RP_SHADOW) {
             d.cull = KLY_CULL_NONE; /* both faces cast */
-            shadow_bias(KLY_MAX(r->settings.shadow_quality, 1u), &d.depth_bias, &d.depth_bias_slope);
+            render_shadow_bias(KLY_MAX(r->settings.shadow_quality, 1u), &d.depth_bias, &d.depth_bias_slope);
         }
         break;
     default:
@@ -151,6 +151,7 @@ KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc) {
     r->point_clamp = kly_rhi_sampler_create(rhi, &clamp);
     bool ok = r->cull.id && r->hiz.id && r->clusters.id && r->shift.id && r->sky.id && r->taa.id && r->bloom_down.id &&
               r->bloom_up.id && r->tonemap.id && r->fxaa.id && r->outline.id && r->linear.id && r->linear_clamp.id && r->point_clamp.id;
+    ok = render_effects_create(r) && ok;
     /* The common variants up front, so a broken shader fails here. */
     ok = ok && render_mesh_pipeline(r, RP_DEPTH, 0).id && render_mesh_pipeline(r, RP_BASIC, 0).id &&
          render_mesh_pipeline(r, RP_PBR, 0).id;
@@ -168,6 +169,7 @@ void kly_renderer_destroy(KlyRenderer *r) {
     KlyPipeline ps[] = { r->cull, r->hiz, r->clusters, r->shift, r->sky, r->taa, r->bloom_down, r->bloom_up, r->tonemap, r->fxaa,
                          r->outline };
     for (size_t i = 0; i < KLY_ARRAY_COUNT(ps); i++) kly_rhi_pipeline_destroy(rhi, ps[i]);
+    render_effects_destroy(r);
     for (uint32_t k = 0; k < RP_COUNT; k++)
         for (uint32_t v = 0; v < PK_COUNT; v++) kly_rhi_pipeline_destroy(rhi, r->mesh[k][v]);
     kly_rhi_sampler_destroy(rhi, r->linear);
@@ -189,6 +191,7 @@ void kly_render_settings_default(KlyRenderSettings *s) {
     *s = (KlyRenderSettings){
         .shadow_quality = 3, .shadow_cascades = 3, .shadow_distance = 150.0f, .aa = KLY_AA_TAA,
         .sharpening = 0.3f, .bloom = true, .brightness = 1.0f, .anisotropy = 8, .texture_quality = 2,
+        .ambient_occlusion = KLY_AO_GTAO, .volumetric_fog = 2, .depth_of_field = true,
     };
 }
 
@@ -211,6 +214,10 @@ void kly_render_settings_from(const KlySettings *s, KlyRenderSettings *o) {
     o->brightness = (float)applied(s, "display.brightness", o->brightness);
     o->anisotropy = (uint32_t)KLY_CLAMP(applied(s, "render.anisotropy", o->anisotropy), 1.0, 16.0);
     o->texture_quality = (uint32_t)applied(s, "render.texture.quality", o->texture_quality);
+    o->ambient_occlusion = (uint32_t)KLY_CLAMP(applied(s, "render.ao", o->ambient_occlusion), 0.0, 2.0);
+    o->volumetric_fog = (uint32_t)KLY_CLAMP(applied(s, "render.volumetric_fog", o->volumetric_fog), 0.0, 2.0);
+    o->motion_blur = applied(s, "render.post.motion_blur", o->motion_blur) != 0;
+    o->depth_of_field = applied(s, "render.post.depth_of_field", o->depth_of_field) != 0;
 }
 
 bool kly_renderer_set_settings(KlyRenderer *r, const KlyRenderSettings *s) {
@@ -357,6 +364,7 @@ void kly_view_history_destroy(KlyRenderer *r, KlyViewHistory *h) {
     kly_rhi_texture_destroy(r->rhi, h->taa[0]);
     kly_rhi_texture_destroy(r->rhi, h->taa[1]);
     kly_rhi_texture_destroy(r->rhi, h->hiz);
+    kly_rhi_buffer_destroy(r->rhi, h->exposure);
     kly_free(h);
 }
 
@@ -366,6 +374,7 @@ void kly_view_history_reset(KlyViewHistory *h) {
     h->valid = false;
     h->taa_valid = false;
     h->hiz_valid = false;
+    h->exposure_valid = false;
 }
 
 uint32_t kly_view_history_frames(const KlyViewHistory *h) { return h ? h->frames : 0; }
