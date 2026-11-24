@@ -1,0 +1,104 @@
+# Architecture
+
+How the modules fit together. The design (what and why) is in
+[design.md](design.md); code rules are in [conventions.md](conventions.md).
+
+## Layers
+
+```
+apps            klyto-player · klyto-editor · example generators
+-------------------------------------------------------------------------
+runtime         the fixed-tick loop that drives every system below
+editor          ImGui panels, undo, play-mode host, extensions (never in games)
+-------------------------------------------------------------------------
+gameplay        world · stream · tiles · save · agents · portal · shift
+                physics · settings · ui (kgui) · text · graph · module
+presentation    rhi (Vulkan) · render · audio
+input/assets    platform (SDL3, input actions) · assets (import, cook)
+-------------------------------------------------------------------------
+core            ecs · reflection · KDL · serialization · jobs · math · fs
+```
+
+Each module is a public header in `include/kly/` and a directory in
+`engine/<module>/`. Modules talk through public headers only; internals live
+in `*_internal.h`.
+
+## Everything is data in one ECS
+
+There is one entity registry per process. Worlds and zones are entities;
+membership is a relationship (`(InWorld, w)`, `(InZone, z)`). Every component
+type is registered with a full reflected description, which drives:
+
+- the editor inspector and undo (field-level deltas),
+- text (KDL) and binary serialization, zone files and save deltas,
+- hot-reload migration (by field name),
+- per-component state digests for replay verification.
+
+Stable identity across sessions comes from 64-bit GUIDs (`kly_entity_guid`).
+A zone entity's GUID is its zone key, the hash of its fully qualified location
+ID (`w:Main/x+0003.y-0001.z+0000`).
+
+## A tick
+
+`kly_runtime_tick` advances the simulation by one fixed step (60 Hz default):
+
+1. Sample input actions (or replay them).
+2. ECS phases: PreUpdate, Update, PostUpdate, PhysicsSync (Jolt step), PreRender.
+3. Portal traversal (`kly_portal_step`).
+4. Zone membership for dynamic entities (2 m hysteresis).
+5. Active zone per view; on change, exact physics rebase for that world.
+6. Portal streaming inputs, then the streaming tick: residency changes are
+   applied only here, at tick boundaries, decided by simulation state alone.
+7. World shifts (`kly_shift_update`).
+8. Offscreen agents.
+9. State digest when recording or verifying.
+
+Rendering, settings application and module reloads happen between ticks.
+
+## Streaming a zone
+
+`stream` decides what each zone should be (Active, Full, LOD, Prefetch,
+Unloaded) from the neighbour graph, hints, portals and velocity. The runtime's
+loader then:
+
+1. reads the `.kzone` file (or runs a zone generator) on the I/O job queue,
+2. instantiates its entities with GUIDs and `(InZone, zone)`,
+3. lets `save` apply the zone's deltas and `agents` materialize its agents,
+4. creates physics bodies and uploads render batches.
+
+Unloading runs the same steps in reverse. Loads requested in one tick apply in
+the next, so replays stay deterministic regardless of I/O speed.
+
+## Determinism
+
+- Fixed timestep; simulation never reads the wall clock (`tools/lint-determinism.sh`).
+- Containers iterate in insertion order; parallel work merges by index.
+- ECS command buffers flush in system order, sorted by entity.
+- Jolt is built with cross-platform determinism; bodies are created in GUID order.
+- Randomness comes only from named, seeded `KlyRng` streams.
+- Floating point: no fast-math, no FMA contraction.
+
+The replay tests run the same session on 0, 1 and 4 worker threads and compare
+per-tick digests.
+
+## Saves
+
+`save` stores only what changed: field-level deltas against each zone's
+authored state, tombstones for destroyed entities, full records for runtime
+spawns and global entities (the player, agents). Binary data is
+self-describing by field name, so older saves load into newer builds.
+
+## Rendering
+
+The RHI is a thin Vulkan 1.3 layer (bindless, dynamic rendering, timeline
+semaphores, generational handles). Frames are render graphs: passes declare
+reads and writes, the graph orders them, inserts barriers and aliases
+transient memory. Zone geometry is cooked into instanced and merged draws
+split into clusters, culled on the GPU and drawn with multi-draw-indirect.
+Portal views and world-shift blends are subgraphs per view.
+
+## Editor and play mode
+
+The editor is the runtime plus editor-only panels. Pressing Play starts a
+child process running the real runtime on a snapshot of the editor's zones,
+talking over shared memory; a crash in game code ends only the child.
