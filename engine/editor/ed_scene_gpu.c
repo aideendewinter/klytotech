@@ -569,21 +569,23 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
 
 /* ---- thumbnails ---- */
 
+/* Thumbnails show the stored bytes as they are, like every other image in
+ * the UI (the UI target is UNORM, so sampling as sRGB would darken them). */
 static KlyFormat display_format(uint32_t pf) {
     switch ((KlyPixelFormat)pf) {
     case KLY_PIXEL_RGBA8_UNORM:
-    case KLY_PIXEL_RGBA8_SRGB: return KLY_FORMAT_RGBA8_SRGB;
+    case KLY_PIXEL_RGBA8_SRGB: return KLY_FORMAT_RGBA8_UNORM;
     case KLY_PIXEL_RGBA16_FLOAT: return KLY_FORMAT_RGBA16_FLOAT;
     case KLY_PIXEL_RGBA32_FLOAT: return KLY_FORMAT_RGBA32_FLOAT;
     case KLY_PIXEL_BC1_UNORM:
-    case KLY_PIXEL_BC1_SRGB: return KLY_FORMAT_BC1_RGBA_SRGB;
+    case KLY_PIXEL_BC1_SRGB: return KLY_FORMAT_BC1_RGBA_UNORM;
     case KLY_PIXEL_BC3_UNORM:
-    case KLY_PIXEL_BC3_SRGB: return KLY_FORMAT_BC3_SRGB;
+    case KLY_PIXEL_BC3_SRGB: return KLY_FORMAT_BC3_UNORM;
     case KLY_PIXEL_BC4_UNORM: return KLY_FORMAT_BC4_UNORM;
     case KLY_PIXEL_BC5_UNORM: return KLY_FORMAT_BC5_UNORM;
     case KLY_PIXEL_BC6H_UFLOAT: return KLY_FORMAT_BC6H_UFLOAT;
     case KLY_PIXEL_BC7_UNORM:
-    case KLY_PIXEL_BC7_SRGB: return KLY_FORMAT_BC7_SRGB;
+    case KLY_PIXEL_BC7_SRGB: return KLY_FORMAT_BC7_UNORM;
     default: return KLY_FORMAT_UNDEFINED;
     }
 }
