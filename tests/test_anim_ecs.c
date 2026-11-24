@@ -1,0 +1,308 @@
+/* The ECS layer: playback on simulation time, looping and events, root
+ * motion, channels written through reflection, presentation interpolation,
+ * palettes, ragdoll access, determinism across thread counts, and a
+ * sampling benchmark (1000 characters x 60 bones). */
+#include "kly_test.h"
+#include "kly/anim.h"
+#include "kly/log.h"
+#include "kly/thread.h"
+
+#include <math.h>
+#include <stdio.h>
+
+#define PI 3.14159265358979f
+
+#define LAMP_FIELDS(F)                     \
+    F(KlyVec3, color, KLY_COLOR)           \
+    F(float, intensity, KLY_NONE)          \
+    F(int32_t, mode, KLY_NONE)
+KLY_COMPONENT(TestLamp, LAMP_FIELDS)
+KLY_COMPONENT_IMPL(TestLamp, LAMP_FIELDS)
+
+static KlySkeleton *chain_skeleton(uint32_t n) {
+    KlyBoneDesc b[64];
+    char names[64][16];
+    for (uint32_t i = 0; i < n; i++) {
+        snprintf(names[i], sizeof names[i], "b%u", i);
+        b[i] = (KlyBoneDesc){ names[i], (int32_t)i - 1, { { 0, i ? 0.2f : 0.0f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 };
+    }
+    return kly_skeleton_create(b, n);
+}
+
+static void linear(KlyFCurve *c, float t0, float v0, float t1, float v1) {
+    kly_fcurve_insert(c, kly_keyframe_interp(t0, v0, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(c, kly_keyframe_interp(t1, v1, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+}
+
+/* 1 s clip: root walks +Z 1 m, b1 bends, lamp colour and mode, child
+ * entity "Lamp" moves, visibility toggles, events at 0.25 and 0.75. */
+static void build_clip(KlyClip *c) {
+    kly_clip_init(c, "walk");
+    c->guid = 0xc11;
+    c->start = 0, c->end = 1;
+    linear(&kly_clip_channel(c, "bone:b0.loc", 2)->curve, 0, 0, 1, 1);
+    linear(&kly_clip_channel(c, "bone:b1.euler", 0)->curve, 0, 0, 1, PI / 2);
+    linear(&kly_clip_channel(c, "TestLamp.color", 1)->curve, 0, 0, 1, 1);
+    KlyChannel *mode = kly_clip_channel(c, "TestLamp.mode", 0);
+    mode->curve.flags |= KLY_FCURVE_DISCRETE;
+    linear(&mode->curve, 0, 0, 1, 4);
+    linear(&kly_clip_channel(c, "Lamp:loc", 0)->curve, 0, 0, 1, 2);
+    KlyChannel *vis = kly_clip_channel(c, "visible", 0);
+    kly_fcurve_insert(&vis->curve, kly_keyframe_interp(0, 1, KLY_INTERP_CONSTANT, KLY_EASE_AUTO));
+    kly_fcurve_insert(&vis->curve, kly_keyframe_interp(0.5f, 0, KLY_INTERP_CONSTANT, KLY_EASE_AUTO));
+    kly_clip_add_event(c, 0.25f, "step_l", NULL, 1);
+    kly_clip_add_event(c, 0.75f, "step_r", "right", 2);
+}
+
+typedef struct World {
+    KlyEcs *ecs;
+    KlyJobSystem *jobs;
+    KlyAnimLibrary *lib;
+    KlyAnim *anim;
+} World;
+
+static void world_init(World *w, uint32_t workers) {
+    memset(w, 0, sizeof *w);
+    w->jobs = workers ? kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = workers }) : NULL;
+    w->ecs = kly_ecs_create(&(KlyEcsDesc){ .jobs = w->jobs });
+    kly_register(w->ecs, TestLamp);
+    w->lib = kly_anim_library_create();
+    kly_anim_library_add_skeleton(w->lib, 0x5e1, chain_skeleton(4));
+    KlyClip c;
+    build_clip(&c);
+    kly_anim_library_add_clip(w->lib, &c);
+    kly_clip_free(&c);
+    w->anim = kly_anim_create(&(KlyAnimDesc){ .ecs = w->ecs, .jobs = w->jobs, .library = w->lib, .grain = 8 });
+}
+
+static void world_free(World *w) {
+    kly_anim_destroy(w->anim);
+    kly_ecs_destroy(w->ecs);
+    kly_anim_library_destroy(w->lib);
+    if (w->jobs) kly_jobs_destroy(w->jobs);
+}
+
+static KlyEntity spawn(World *w, uint32_t i, bool root_motion) {
+    KlyEntity e = kly_entity_new(w->ecs);
+    kly_entity_set_guid(w->ecs, e, 0x1000 + i);
+    kly_set(w->ecs, e, KlyTransform, { { (float)i, 0, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } });
+    kly_set(w->ecs, e, KlyAnimRig, { 0x5e1, 0 });
+    KlyAnimPlayer *p = kly_ensure(w->ecs, e, KlyAnimPlayer);
+    p->clip = 0xc11;
+    p->speed = 1.0f + 0.01f * (float)(i % 7);
+    p->time = 0.013f * (float)(i % 11);
+    p->root_motion = root_motion ? KLY_ROOT_MOTION_XZ : 0;
+    kly_set(w->ecs, e, TestLamp, { { 0.5f, 0.5f, 0.5f }, 3.0f, 0 });
+    KlyEntity child = kly_entity_new(w->ecs);
+    kly_entity_set_name(w->ecs, child, "Lamp");
+    kly_add_id(w->ecs, child, kly_pair(ChildOf__kly_type, e));
+    kly_set(w->ecs, child, KlyTransform, { { 0, 1, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } });
+    return e;
+}
+
+KLY_TEST(anim_ecs_player_channels_events) {
+    World w;
+    world_init(&w, 0);
+    KlyEntity e = kly_entity_new(w.ecs);
+    kly_set(w.ecs, e, KlyTransform, { { 0, 0, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } });
+    kly_set(w.ecs, e, KlyAnimRig, { 0x5e1, 0 });
+    kly_set(w.ecs, e, TestLamp, { { 0.5f, 0.5f, 0.5f }, 3.0f, 0 });
+    KlyAnimPlayer *p = kly_ensure(w.ecs, e, KlyAnimPlayer);
+    KLY_EXPECT_NEAR(p->speed, 1.0, 0); /* constructor defaults */
+    KLY_EXPECT(p->playing && p->loop);
+    p->clip = 0xc11;
+    p->root_motion = KLY_ROOT_MOTION_XZ;
+    KlyEntity child = kly_entity_new(w.ecs);
+    kly_entity_set_name(w.ecs, child, "Lamp");
+    kly_add_id(w.ecs, child, kly_pair(ChildOf__kly_type, e));
+    kly_set(w.ecs, child, KlyTransform, { { 0, 1, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } });
+
+    const float dt = 1.0f / 60.0f;
+    uint32_t step_l = 0, step_r = 0;
+    for (int i = 0; i < 30; i++) {
+        kly_ecs_progress(w.ecs, dt); /* Anim.tick runs in PreUpdate */
+        uint32_t n;
+        const KlyAnimEvent *ev = kly_anim_events(w.anim, &n);
+        for (uint32_t k = 0; k < n; k++) {
+            KLY_EXPECT(ev[k].entity == e);
+            if (strcmp(ev[k].name, "step_l") == 0) step_l++;
+            if (strcmp(ev[k].name, "step_r") == 0) {
+                step_r++;
+                KLY_EXPECT_STR(ev[k].payload, "right");
+            }
+        }
+    }
+    p = kly_get_mut(w.ecs, e, KlyAnimPlayer);
+    KLY_EXPECT_NEAR(p->time, 0.5, 1e-5);
+    KLY_EXPECT_EQ_INT(step_l, 1);
+    KLY_EXPECT_EQ_INT(step_r, 0);
+    /* channels written into the ECS */
+    const TestLamp *lamp = kly_get(w.ecs, e, TestLamp);
+    KLY_EXPECT_NEAR(lamp->color.y, 0.5, 1e-5);
+    KLY_EXPECT_NEAR(lamp->color.x, 0.5, 0);   /* unanimated: kept */
+    KLY_EXPECT_NEAR(lamp->intensity, 3.0, 0);
+    KLY_EXPECT_EQ_INT(lamp->mode, 2);         /* discrete: round(2.0) */
+    KLY_EXPECT_NEAR(kly_get(w.ecs, child, KlyTransform)->pos.x, 1.0, 1e-5);
+    KLY_EXPECT_NEAR(kly_get(w.ecs, child, KlyTransform)->pos.y, 1.0, 0); /* kept */
+    KLY_EXPECT(!kly_get(w.ecs, e, KlyVisibility)->visible);
+    /* root motion moved the entity half a metre; the pose stays in place */
+    KLY_EXPECT_NEAR(kly_get(w.ecs, e, KlyTransform)->pos.z, 0.5, 1e-5);
+    KLY_EXPECT_NEAR(kly_anim_pose(w.anim, e)->local[0].pos.z, 0.0, 1e-6);
+    /* bone 1 bent 45 degrees: bone 2's head swings about +X */
+    KlyMat4 m;
+    KLY_REQUIRE(kly_anim_bone_model(w.anim, e, 2, &m));
+    KLY_EXPECT_NEAR(m.m[13], 0.2 + 0.2 * cos(PI / 4), 1e-5);
+    KLY_EXPECT_NEAR(m.m[14], 0.2 * sin(PI / 4), 1e-5);
+
+    /* looping: after 40 more ticks (0.5 + 0.667 = 1.167 -> 0.167, 1 loop) */
+    for (int i = 0; i < 40; i++) {
+        kly_ecs_progress(w.ecs, dt);
+        uint32_t n;
+        const KlyAnimEvent *ev = kly_anim_events(w.anim, &n);
+        for (uint32_t k = 0; k < n; k++) step_r += strcmp(ev[k].name, "step_r") == 0;
+    }
+    p = kly_get_mut(w.ecs, e, KlyAnimPlayer);
+    KLY_EXPECT_EQ_INT(p->loops, 1);
+    KLY_EXPECT_NEAR(p->time, 70.0 / 60.0 - 1.0, 1e-4);
+    KLY_EXPECT_EQ_INT(step_r, 1);
+    /* root motion across the wrap: 1 m per second of playback */
+    KLY_EXPECT_NEAR(kly_get(w.ecs, e, KlyTransform)->pos.z, 70.0 / 60.0, 1e-4);
+
+    /* non-looping clamps and finishes */
+    p->loop = false;
+    for (int i = 0; i < 60; i++) kly_ecs_progress(w.ecs, dt);
+    p = kly_get_mut(w.ecs, e, KlyAnimPlayer);
+    KLY_EXPECT(p->finished);
+    KLY_EXPECT_NEAR(p->time, 1.0, 0);
+    world_free(&w);
+}
+
+KLY_TEST(anim_ecs_presentation_and_palette) {
+    World w;
+    world_init(&w, 0);
+    KlyEntity e = spawn(&w, 0, false);
+    kly_get_mut(w.ecs, e, KlyAnimPlayer)->time = 0.0f;
+    /* a rigid-free mesh skinned to b1 and b2 */
+    static const KlyVec3 pos[3] = { { 0, 0.2f, 0 }, { 0, 0.4f, 0 }, { 0.1f, 0.4f, 0 } };
+    static const uint32_t idx[3] = { 0, 1, 2 };
+    static const KlyVertexSkin sk[3] = { { { 0, 0, 0, 0 }, { 1, 0, 0, 0 } }, { { 1, 0, 0, 0 }, { 1, 0, 0, 0 } }, { { 1, 0, 0, 0 }, { 1, 0, 0, 0 } } };
+    static const char *jn[2] = { "b1", "b2" };
+    KlyAnimMeshDesc md = { 0 };
+    md.id = 0x3e5;
+    md.geometry = (KlyMeshData){ pos, NULL, NULL, NULL, 3, idx, 3, NULL, 0 };
+    md.skin = sk;
+    md.joints = (KlySkinDesc){ 2, jn, NULL };
+    kly_anim_library_add_mesh(w.lib, md.id, kly_anim_mesh_create(&md));
+    kly_set(w.ecs, e, KlySkinnedMesh, { 0x3e5, 0, false });
+    const float dt = 1.0f / 60.0f;
+    for (int i = 0; i < 2; i++) kly_ecs_progress(w.ecs, dt);
+    /* present halfway between tick 1 (t = 1/60) and tick 2 (t = 2/60) */
+    kly_anim_present(w.anim, 0.5f);
+    uint32_t n;
+    const KlyMat4 *pm = kly_anim_present_models(w.anim, e, &n);
+    KLY_REQUIRE(pm && n == 4);
+    float angle = PI / 2 * 1.5f / 60.0f; /* b1 euler x at t = 1.5/60 */
+    float rootz = 1.5f / 60.0f; /* b0 walks 1 m/s (no root motion extraction here) */
+    KLY_EXPECT_NEAR(pm[2].m[14], rootz + 0.2 * sin(angle), 1e-5);
+    /* palette: present model * inverse rest; deforms the third vertex */
+    const KlyMat4 *pal = kly_anim_palette_of(w.anim, e, &n);
+    KLY_REQUIRE(pal && n == 2);
+    KlyVec3 out[3];
+    kly_anim_deform(kly_anim_library_mesh(w.lib, 0x3e5), NULL, pal, KLY_SKINNING_LINEAR, &(KlyDeformOut){ out, NULL, NULL });
+    KLY_EXPECT(kly_v3_near(out[1], kly_v3(0, 0.2f + 0.2f * cosf(angle), rootz + 0.2f * sinf(angle)), 1e-5f));
+
+    /* ragdoll: driven rigs keep what physics writes */
+    kly_anim_set_driven(w.anim, e, true);
+    KlyMat4 m = kly_mat4_translate(kly_v3(5, 6, 7));
+    KLY_EXPECT(kly_anim_set_bone_model(w.anim, e, 3, m));
+    kly_ecs_progress(w.ecs, dt);
+    KlyMat4 got;
+    KLY_EXPECT(kly_anim_bone_model(w.anim, e, 3, &got));
+    KLY_EXPECT(kly_mat4_near(got, m, 1e-5f));
+    /* morph override by name */
+    KLY_EXPECT(kly_anim_set_morph(w.anim, e, "blink", 0.25f));
+    kly_anim_set_driven(w.anim, e, false);
+    kly_ecs_progress(w.ecs, dt);
+    const KlyRig *rig = kly_anim_rig(w.anim, e);
+    int32_t bi = kly_rig_find_morph(rig, "blink");
+    KLY_REQUIRE(bi >= 0);
+    KLY_EXPECT_NEAR(kly_anim_pose(w.anim, e)->morphs[bi], 0.25, 0);
+    world_free(&w);
+}
+
+static void run_hashes(uint32_t workers, uint64_t *hashes, uint32_t ticks) {
+    World w;
+    world_init(&w, workers);
+    for (uint32_t i = 0; i < 200; i++) spawn(&w, i, i % 3 == 0);
+    for (uint32_t t = 0; t < ticks; t++) {
+        kly_ecs_progress(w.ecs, 1.0f / 60.0f);
+        hashes[t] = kly_hash_combine(kly_anim_state_hash(w.anim), kly_ecs_state_hash(w.ecs));
+    }
+    world_free(&w);
+}
+
+KLY_TEST(anim_ecs_determinism_across_threads) {
+    enum { TICKS = 90 };
+    uint64_t h0[TICKS], h1[TICKS], h4[TICKS];
+    run_hashes(0, h0, TICKS);
+    run_hashes(1, h1, TICKS);
+    run_hashes(4, h4, TICKS);
+    for (int t = 0; t < TICKS; t++) {
+        KLY_EXPECT_EQ_U64(h0[t], h1[t]);
+        KLY_EXPECT_EQ_U64(h0[t], h4[t]);
+    }
+    KLY_EXPECT(h0[0] != h0[1]);
+}
+
+/* 1000 characters x 60 bones, every bone with a bezier rotation (4
+ * channels) and the root with a location: sampling + model space per tick. */
+KLY_TEST(anim_ecs_benchmark_sampling) {
+    enum { CHARS = 1000, BONES = 60, TICKS = 20 };
+    KlyJobSystem *jobs = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 0 });
+    KlyEcs *ecs = kly_ecs_create(&(KlyEcsDesc){ .jobs = jobs });
+    KlyAnimLibrary *lib = kly_anim_library_create();
+    kly_anim_library_add_skeleton(lib, 1, chain_skeleton(BONES));
+    KlyClip c;
+    kly_clip_init(&c, "idle");
+    c.guid = 2;
+    c.end = 2.0f;
+    char path[64];
+    for (uint32_t b = 0; b < BONES; b++) {
+        snprintf(path, sizeof path, "bone:b%u.rot", b);
+        for (uint32_t k = 0; k < 4; k++) {
+            KlyChannel *ch = kly_clip_channel(&c, path, k);
+            for (int key = 0; key <= 30; key++) {
+                float t = (float)key / 15.0f;
+                float v = k == 3 ? 1.0f : 0.1f * sinf(t * 3.0f + (float)b + (float)k);
+                kly_fcurve_push(&ch->curve, kly_keyframe(t, v));
+            }
+            kly_fcurve_finish(&ch->curve);
+        }
+    }
+    linear(&kly_clip_channel(&c, "bone:b0.loc", 0)->curve, 0, 0, 2, 1);
+    kly_anim_library_add_clip(lib, &c);
+    kly_clip_free(&c);
+    KlyAnim *anim = kly_anim_create(&(KlyAnimDesc){ .ecs = ecs, .jobs = jobs, .library = lib, .grain = 16, .no_system = true });
+    for (uint32_t i = 0; i < CHARS; i++) {
+        KlyEntity e = kly_entity_new(ecs);
+        kly_set(ecs, e, KlyAnimRig, { 1, 0 });
+        KlyAnimPlayer *p = kly_ensure(ecs, e, KlyAnimPlayer);
+        p->clip = 2;
+        p->time = (float)(i % 100) * 0.019f;
+    }
+    kly_anim_tick(anim, 1.0f / 60.0f); /* bind */
+    uint64_t t0 = kly_time_ns();
+    for (int t = 0; t < TICKS; t++) kly_anim_tick(anim, 1.0f / 60.0f);
+    uint64_t t1 = kly_time_ns();
+    for (int t = 0; t < TICKS; t++) kly_anim_present(anim, 0.5f);
+    uint64_t t2 = kly_time_ns();
+    double tick_ms = (double)(t1 - t0) / 1e6 / TICKS, present_ms = (double)(t2 - t1) / 1e6 / TICKS;
+    printf("anim bench: %d characters x %d bones (%d curves each), %u workers: tick %.3f ms, present %.3f ms\n",
+                 CHARS, BONES, BONES * 4 + 1, kly_jobs_worker_count(jobs), tick_ms, present_ms);
+    fflush(stdout);
+    KLY_EXPECT_EQ_INT(kly_anim_rig_count(anim), CHARS);
+    kly_anim_destroy(anim);
+    kly_ecs_destroy(ecs);
+    kly_anim_library_destroy(lib);
+    kly_jobs_destroy(jobs);
+}

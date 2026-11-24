@@ -1,0 +1,202 @@
+/* GPU skinning and morphs: compute output compared with the CPU reference
+ * (positions, no pixels), previous positions, culling bounds, and a frame
+ * drawing the skinned zone, under validation (incl. synchronization).
+ * Skips cleanly without a Vulkan device. */
+#include "kly_test.h"
+#include "kly/anim.h"
+#include "kly/anim_gpu.h"
+#include "kly/render.h"
+
+#include <math.h>
+#include <stdio.h>
+
+static KlyRhi *gpu(void) {
+    static bool noted;
+    KlyRhi *rhi = kly_rhi_create(&(KlyRhiDesc){ .app_name = "test_anim_gpu", .validation = KLY_RHI_VALIDATION_ON });
+    if (!noted) {
+        fprintf(stderr, "    note: %s\n", rhi ? "skinning tests on a Vulkan device" : "no Vulkan device, GPU tests skipped");
+        noted = true;
+    }
+    return rhi;
+}
+
+static void gpu_done(KlyRhi *rhi) {
+    kly_rhi_wait_idle(rhi);
+    uint32_t live[4];
+    kly_rhi_live_counts(rhi, live);
+    KLY_EXPECT_EQ_INT(live[0] + live[1] + live[2] + live[3], 0);
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(rhi), 0);
+    kly_rhi_destroy(rhi);
+}
+
+/* A tube of rings along +Y (y = 0..2), skinned to two joints with a soft
+ * middle, plus two morph targets. */
+typedef struct Tube {
+    KlyVec3 pos[9 * 8];
+    uint32_t idx[8 * 8 * 6];
+    KlyVertexSkin skin[9 * 8];
+    uint32_t vc, ic;
+} Tube;
+
+static KlyAnimMesh *tube_mesh(Tube *t) {
+    memset(t, 0, sizeof *t);
+    for (uint32_t r = 0; r < 9; r++)
+        for (uint32_t s = 0; s < 8; s++) {
+            float a = (float)s / 8.0f * 6.2831853f;
+            uint32_t v = r * 8 + s;
+            t->pos[v] = kly_v3(0.2f * cosf(a), (float)r * 0.25f, 0.2f * sinf(a));
+            float w1 = r <= 3 ? 0.0f : r >= 5 ? 1.0f : (float)(r - 3) / 2.0f;
+            t->skin[v] = (KlyVertexSkin){ { 0, 1, 0, 0 }, { 1.0f - w1, w1, 0, 0 } };
+        }
+    t->vc = 72;
+    for (uint32_t r = 0; r < 8; r++)
+        for (uint32_t s = 0; s < 8; s++) {
+            uint32_t a = r * 8 + s, b = r * 8 + (s + 1) % 8, c = a + 8, d = b + 8;
+            uint32_t q[6] = { a, c, b, b, c, d };
+            for (int k = 0; k < 6; k++) t->idx[t->ic++] = q[k];
+        }
+    static const char *joints[2] = { "base", "tip" };
+    static uint32_t top_idx[8];
+    static KlyVec3 top_d[8];
+    for (uint32_t s = 0; s < 8; s++) top_idx[s] = 64 + s, top_d[s] = kly_v3(0, 0.3f, 0);
+    static KlyVec3 bulge[72];
+    for (uint32_t v = 0; v < 72; v++) bulge[v] = kly_v3(t->pos[v].x * 0.5f, 0, t->pos[v].z * 0.5f);
+    KlyMorphTargetDesc morphs[2] = { { "stretch", 8, top_idx, top_d, NULL, NULL, 0, 0, -1, 0 },
+                                     { "bulge", 0, NULL, bulge, NULL, NULL, 0, 0, -1, 0 } };
+    KlyAnimMeshDesc d = { 0 };
+    d.name = "tube";
+    d.id = 42;
+    d.geometry = (KlyMeshData){ t->pos, NULL, NULL, NULL, t->vc, t->idx, t->ic, NULL, 0 };
+    d.skin = t->skin;
+    d.joints = (KlySkinDesc){ 2, joints, NULL };
+    d.morphs = morphs;
+    d.morph_count = 2;
+    return kly_anim_mesh_create(&d);
+}
+
+static void palette_for(float angle, KlyMat4 *pal) {
+    /* base at the origin, tip at y = 1 bending about Z; inverse binds are
+     * the rest models' inverses */
+    KlyMat4 base = kly_mat4_identity();
+    KlyMat4 tip = kly_mat4_mul(kly_mat4_translate(kly_v3(0, 1, 0)), kly_mat4_from_quat(kly_quat_axis_angle(kly_v3(0, 0, 1), angle)));
+    KlyMat4 obj = kly_mat4_translate(kly_v3(3, 0, -5)); /* zone space */
+    pal[0] = kly_mat4_mul(obj, base);
+    pal[1] = kly_mat4_mul(obj, kly_mat4_mul(tip, kly_mat4_inverse(kly_mat4_translate(kly_v3(0, 1, 0)))));
+}
+
+static void readback(KlyRhi *rhi, KlyBuffer src, uint64_t size, void *out) { KLY_EXPECT(kly_rhi_readback_buffer_now(rhi, src, 0, out, size)); }
+
+KLY_TEST(anim_gpu_skinning_matches_cpu) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KlySkinGpu *sg = kly_skin_gpu_create(r);
+    KLY_REQUIRE(sg);
+    Tube tube;
+    KlyAnimMesh *mesh = tube_mesh(&tube);
+    KlyMaterialDesc mat = { .base_color = { 0.8f, 0.4f, 0.2f, 1 }, .roughness = 0.6f, .base_color_texture = KLY_BINDLESS_NONE };
+    KlySkinInstance *inst = kly_skin_instance_create(sg, mesh, &mat, 1, KLY_SKINNING_LINEAR);
+    KLY_REQUIRE(inst);
+    KLY_EXPECT_EQ_INT(kly_skin_instance_vertex_count(inst), 72);
+    KlyGpuVertex *gv = KLY_NEW_ARRAY(KlyGpuVertex, 72);
+    KlyVec3 cpu[72], prev[72], first[72];
+    for (int mode = 0; mode < 2; mode++) {
+        kly_skin_instance_set_mode(inst, mode ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR);
+        for (int frame = 0; frame < 3; frame++) {
+            KlyMat4 pal[2];
+            palette_for(0.4f * (float)(frame + 1), pal);
+            float w[2] = { 0.25f * (float)frame, frame == 2 ? 0.5f : 0.0f };
+            kly_skin_instance_update(inst, pal, w);
+            kly_rhi_frame_begin(rhi);
+            KLY_EXPECT_EQ_INT(kly_skin_gpu_execute(sg), 1);
+            KLY_EXPECT_EQ_INT(kly_skin_gpu_execute(sg), 0); /* nothing new */
+            kly_rhi_frame_end(rhi);
+            kly_rhi_wait_idle(rhi);
+            readback(rhi, kly_skin_instance_vertices(inst), sizeof(KlyGpuVertex) * 72, gv);
+            readback(rhi, kly_skin_instance_prev_positions(inst), sizeof(KlyVec3) * 72, prev);
+            kly_anim_deform(mesh, w, pal, mode ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR,
+                            &(KlyDeformOut){ cpu, NULL, NULL });
+            KlyAabb bb = kly_skin_instance_bounds(inst);
+            for (uint32_t v = 0; v < 72; v++) {
+                KlyVec3 g = kly_v3(gv[v].px, gv[v].py, gv[v].pz);
+                KLY_EXPECT(kly_v3_near(g, cpu[v], 2e-5f));
+                KlyAabb pt = { g, g };
+                KLY_EXPECT(kly_aabb_contains(bb, pt));
+                /* previous positions: last frame's output (the first frame: itself) */
+                if (mode == 0 && frame == 0) {
+                    KLY_EXPECT(kly_v3_near(prev[v], g, 1e-6f));
+                    first[v] = g;
+                } else if (mode == 0 && frame == 1) {
+                    KLY_EXPECT(kly_v3_near(prev[v], first[v], 1e-6f));
+                }
+            }
+        }
+    }
+    KLY_EXPECT(kly_aabb_contains(kly_renderer_zone_bounds(kly_skin_instance_zone(inst)), kly_skin_instance_bounds(inst)));
+    kly_free(gv);
+    kly_skin_instance_destroy(sg, inst);
+    kly_skin_gpu_destroy(sg);
+    kly_anim_mesh_destroy(mesh);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}
+
+typedef struct CopyTex { KlyRgTexture src; KlyRgBuffer dst; } CopyTex;
+static void exec_copy_tex(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    const CopyTex *d = data;
+    kly_cmd_copy_texture_to_buffer(cmd, kly_rg_get_texture(ctx, d->src), 0, 0, kly_rg_get_buffer(ctx, d->dst), 0);
+}
+
+KLY_TEST(anim_gpu_skinned_zone_draws) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 64, H = 64 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KlySkinGpu *sg = kly_skin_gpu_create(r);
+    Tube tube;
+    KlyAnimMesh *mesh = tube_mesh(&tube);
+    KlyMaterialDesc mat = { .base_color = { 1, 0, 0, 1 }, .roughness = 1, .base_color_texture = KLY_BINDLESS_NONE,
+                            .flags = KLY_RENDER_MATERIAL_DOUBLE_SIDED | KLY_RENDER_MATERIAL_UNLIT };
+    KlySkinInstance *inst = kly_skin_instance_create(sg, mesh, &mat, 1, KLY_SKINNING_LINEAR);
+    KlyBuffer px = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = W * H * 4, .memory = KLY_MEMORY_READBACK, .name = "px" });
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    uint32_t lit[2] = { 0, 0 };
+    for (int frame = 0; frame < 2; frame++) {
+        KlyMat4 pal[2];
+        palette_for(frame ? 1.2f : 0.0f, pal);
+        kly_skin_instance_update(inst, pal, NULL);
+        kly_rhi_frame_begin(rhi);
+        kly_skin_gpu_execute(sg); /* before the views that draw it */
+        kly_rg_reset(g);
+        KlyViewZone vz = { kly_skin_instance_zone(inst), { 0, 0, 0 }, 0, false };
+        KlyRenderView view = {
+            .view = kly_mat4_look_at(kly_v3(3, 1, 0), kly_v3(3, 1, -5), kly_v3(0, 1, 0)),
+            .proj = kly_mat4_perspective(50 * KLY_DEG2RAD, 1.0f, 0.1f, 50.0f),
+            .width = W, .height = H,
+            .clear_color = { 0, 0, 0, 1 },
+            .sun_direction = { 0, 1, 0 }, .sun_color = { 1, 1, 1 }, .ambient = { 0.5f, 0.5f, 0.5f },
+            .zones = &vz, .zone_count = 1, .cull_flags = KLY_CULL_FRUSTUM,
+        };
+        KlyViewOutputs vo = kly_render_add_view(g, r, &view, "main");
+        CopyTex d = { vo.color, kly_rg_import_buffer(g, "readback", px, 0, KLY_RHI_ACCESS_HOST_READ, KLY_RHI_ACCESS_HOST_READ) };
+        KlyRgPass p = kly_rg_add_pass(g, "readback", KLY_QUEUE_GRAPHICS, exec_copy_tex, &d, sizeof d);
+        kly_rg_use_texture(g, p, vo.color, KLY_RHI_ACCESS_TRANSFER_READ);
+        kly_rg_use_buffer(g, p, d.dst, KLY_RHI_ACCESS_TRANSFER_WRITE);
+        KlySyncPoint sp = kly_rg_execute(g);
+        kly_rhi_frame_end(rhi);
+        kly_rhi_sync_wait(rhi, sp);
+        const uint8_t *img = kly_rhi_buffer_map(rhi, px);
+        /* the left half: the bent tip swings to -X (the camera's left) */
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W / 2; x++) lit[frame] += img[(y * W + x) * 4] > 100;
+    }
+    /* straight: nothing at the far left; bent: the tip shows there */
+    KLY_EXPECT(lit[1] > lit[0]);
+    kly_rg_destroy(g);
+    kly_rhi_buffer_destroy(rhi, px);
+    kly_skin_instance_destroy(sg, inst);
+    kly_skin_gpu_destroy(sg);
+    kly_anim_mesh_destroy(mesh);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}

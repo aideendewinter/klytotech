@@ -1114,8 +1114,16 @@ float anim_bezier_segment(const KlyKeyframe *k0, const KlyKeyframe *k1, float t)
     if (fabsf(v1[1] - v4[1]) < FLT_EPSILON && fabsf(v2[1] - v3[1]) < FLT_EPSILON && fabsf(v3[1] - v4[1]) < FLT_EPSILON)
         return v1[1];
     correct_bezpart(v1, v2, v3, v4);
+    float span = v4[0] - v1[0];
+    /* Handles a third of the way along (Blender's smoothed auto handles,
+     * imported Hermite curves): x(u) is linear, no solve needed. */
+    float third = span * (1.0f / 3.0f), eps = span * 1e-6f;
+    if (span > 0.0f && fabsf(v2[0] - v1[0] - third) <= eps && fabsf(v4[0] - v3[0] - third) <= eps) {
+        float u = (t - v1[0]) / span;
+        return bez(v1[1], v2[1], v3[1], v4[1], u < 0.0f ? 0.0f : u > 1.0f ? 1.0f : u);
+    }
     /* Solve x(u) = t on [0, 1]: Newton steps kept inside a bisection bracket. */
-    float lo = 0.0f, hi = 1.0f, span = v4[0] - v1[0];
+    float lo = 0.0f, hi = 1.0f;
     float u = span > 0.0f ? (t - v1[0]) / span : 0.0f;
     u = u < 0.0f ? 0.0f : u > 1.0f ? 1.0f : u;
     float tol = fmaxf(span, 1e-6f) * 1e-7f;

@@ -1,0 +1,129 @@
+// GPU skinning and morph targets (include/kly/anim_gpu.h): one thread per
+// vertex. Morph entries (vertex-major, KlyMorphEntry) add their weighted
+// deltas to the rest vertex, then linear-blend or dual-quaternion skinning
+// moves it into the palette's space. The previous output position is kept
+// for motion vectors before the vertex is overwritten. Mirrors
+// kly_anim_deform (engine/anim/anim_mesh.c).
+import bindless;
+
+struct SkinPush {
+    uint rest;        // 48 B per vertex: pos3 normal3 tangent4 uv2
+    uint skin;        // KlyVertexSkin, 24 B (NONE: every vertex on joint 0)
+    uint offsets;     // uint per vertex + 1
+    uint entries;     // KlyMorphEntry, 40 B
+    uint weights;     // float per morph target
+    uint palette;     // LBS: float4x4 column-major (64 B); DQ: real, dual (32 B)
+    uint output;      // KlyGpuVertex, 32 B
+    uint prev;        // float3 per vertex
+    uint vertex_count;
+    uint mode;        // 0 linear, 1 dual quaternion
+    uint first;       // 1: no previous output yet
+    uint morph_count;
+};
+[[vk::push_constant]] ConstantBuffer<SkinPush> pc;
+
+static const uint NONE = 0xffffffffu;
+
+int snorm16(float v) { return int(round(clamp(v, -1.0, 1.0) * 32767.0)); }
+
+uint oct_encode(float3 n) {
+    float l1 = abs(n.x) + abs(n.y) + abs(n.z);
+    if (l1 <= 0.0) return 0;
+    float x = n.x / l1, y = n.y / l1;
+    if (n.z < 0.0) {
+        float ox = (1.0 - abs(y)) * (x >= 0.0 ? 1.0 : -1.0);
+        float oy = (1.0 - abs(x)) * (y >= 0.0 ? 1.0 : -1.0);
+        x = ox;
+        y = oy;
+    }
+    return (uint(snorm16(x)) & 0xffffu) | (uint(snorm16(y)) << 16);
+}
+
+float4 qmul(float4 a, float4 b) {
+    return float4(a.w * b.xyz + b.w * a.xyz + cross(a.xyz, b.xyz), a.w * b.w - dot(a.xyz, b.xyz));
+}
+
+float3 qrot(float4 q, float3 v) {
+    float3 t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+float4x4 load_mat(uint j) {
+    RWByteAddressBuffer b = buf(pc.palette);
+    float4 c0 = asfloat(b.Load4(j * 64)), c1 = asfloat(b.Load4(j * 64 + 16));
+    float4 c2 = asfloat(b.Load4(j * 64 + 32)), c3 = asfloat(b.Load4(j * 64 + 48));
+    return float4x4(c0, c1, c2, c3); // rows of the transposed matrix = columns
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void cs_skin(uint3 id: SV_DispatchThreadID) {
+    uint v = id.x;
+    if (v >= pc.vertex_count) return;
+    RWByteAddressBuffer rest = buf(pc.rest);
+    float3 p = asfloat(rest.Load3(v * 48));
+    float3 n = asfloat(rest.Load3(v * 48 + 12));
+    float4 t4 = asfloat(rest.Load4(v * 48 + 24));
+    float2 uv = asfloat(rest.Load2(v * 48 + 40));
+    float3 t = t4.xyz;
+    if (pc.morph_count != 0) {
+        RWByteAddressBuffer off = buf(pc.offsets), ent = buf(pc.entries), w = buf(pc.weights);
+        uint e0 = off.Load(v * 4), e1 = off.Load(v * 4 + 4);
+        for (uint e = e0; e < e1; e++) {
+            uint base = e * 40;
+            uint target = ent.Load(base);
+            float wt = asfloat(w.Load(target * 4));
+            if (wt == 0.0) continue;
+            p += asfloat(ent.Load3(base + 4)) * wt;
+            n += asfloat(ent.Load3(base + 16)) * wt;
+            t += asfloat(ent.Load3(base + 28)) * wt;
+        }
+    }
+    uint4 joints = uint4(0, 0, 0, 0);
+    float4 wts = float4(1, 0, 0, 0);
+    if (pc.skin != NONE) {
+        RWByteAddressBuffer sk = buf(pc.skin);
+        uint2 jj = sk.Load2(v * 24);
+        joints = uint4(jj.x & 0xffffu, jj.x >> 16, jj.y & 0xffffu, jj.y >> 16);
+        wts = asfloat(sk.Load4(v * 24 + 8));
+    }
+    if (pc.mode == 1) {
+        RWByteAddressBuffer pal = buf(pc.palette);
+        float4 pivot = asfloat(pal.Load4(joints.x * 32));
+        float4 br = float4(0, 0, 0, 0), bd = float4(0, 0, 0, 0);
+        for (uint k = 0; k < 4; k++) {
+            float wk = wts[k];
+            if (wk == 0.0) continue;
+            float4 r = asfloat(pal.Load4(joints[k] * 32)), d = asfloat(pal.Load4(joints[k] * 32 + 16));
+            if (dot(r, pivot) < 0.0) wk = -wk;
+            br += r * wk;
+            bd += d * wk;
+        }
+        float len = length(br);
+        float inv = len > 0.0 ? 1.0 / len : 0.0;
+        br *= inv;
+        bd *= inv;
+        float3 tr = 2.0 * (br.w * bd.xyz - bd.w * br.xyz + cross(br.xyz, bd.xyz));
+        p = qrot(br, p) + tr;
+        n = qrot(br, n);
+        t = qrot(br, t);
+    } else {
+        float4x4 m = float4x4(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        for (uint k = 0; k < 4; k++) {
+            if (wts[k] == 0.0) continue;
+            m += load_mat(joints[k]) * wts[k];
+        }
+        // m holds the columns as rows: p' = p.x * c0 + p.y * c1 + p.z * c2 + c3
+        p = m[0].xyz * p.x + m[1].xyz * p.y + m[2].xyz * p.z + m[3].xyz;
+        n = m[0].xyz * n.x + m[1].xyz * n.y + m[2].xyz * n.z;
+        t = m[0].xyz * t.x + m[1].xyz * t.y + m[2].xyz * t.z;
+    }
+    n = normalize(n);
+    t = normalize(t);
+    RWByteAddressBuffer o = buf(pc.output);
+    RWByteAddressBuffer pr = buf(pc.prev);
+    float3 old = pc.first != 0 ? p : asfloat(o.Load3(v * 32));
+    pr.Store3(v * 12, asuint(old));
+    o.Store4(v * 32, uint4(asuint(p), oct_encode(n)));
+    o.Store4(v * 32 + 16, uint4(oct_encode(t), asuint(uv), t4.w < 0.0 ? 1u : 0u));
+}
