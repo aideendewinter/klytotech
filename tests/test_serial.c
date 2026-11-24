@@ -367,3 +367,32 @@ KLY_TEST(bin_varints) {
     KLY_EXPECT(r.failed);
     kly_bin_free(&w);
 }
+
+/* Reading an empty list into a vector that never held anything: its data
+ * pointer is NULL and must not reach memset/memcpy. */
+KLY_TEST(serial_reads_empty_vectors_into_fresh_values) {
+    KlyTypeId tid;
+    KlyTypeRegistry *reg = thing_types(&tid);
+    KlySerialCtx ctx = kly_serial_ctx(reg);
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    KLY_REQUIRE(kly_kdl_parse(&doc, kly_str("Thing speed=2.0 { list; ids }")));
+    Thing t;
+    kly_value_init(reg, tid, &t, 1);
+    KLY_EXPECT(kly_serial_read_kdl(&ctx, tid, &t, kly_kdl_child(&doc.root, "Thing")));
+    KLY_EXPECT_EQ_INT(t.list.len, 0);
+    KLY_EXPECT_EQ_INT(t.ids.len, 0);
+    Thing c;
+    kly_value_init(reg, tid, &c, 1);
+    kly_value_copy(reg, tid, &c, &t, 1);
+    KlyBinWriter w = { 0 };
+    kly_serial_write_bin(&ctx, tid, &t, NULL, &w);
+    KlyBinReader r = kly_bin_reader(w.bytes.data, w.bytes.len);
+    KLY_EXPECT(kly_serial_read_bin(&ctx, tid, &c, &r));
+    KLY_EXPECT_EQ_INT(c.ids.len, 0);
+    kly_bin_free(&w);
+    kly_value_fini(reg, tid, &c, 1);
+    kly_value_fini(reg, tid, &t, 1);
+    kly_kdl_free(&doc);
+    kly_types_destroy(reg);
+}

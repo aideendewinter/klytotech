@@ -346,7 +346,7 @@ void kly_prim_set_f64(KlyTypeId t, void *p, double v) {
 /* ---- value operations ---- */
 
 static void init_desc(const KlyTypeDesc *d, void *ptr, uint32_t count) {
-    if (!d->size) return;
+    if (!d->size || !count) return; /* an empty vector's data may be NULL */
     memset(ptr, 0, (size_t)d->size * count);
     if (!d->needs_ctor) return;
     for (uint32_t c = 0; c < count; ++c) {
@@ -386,7 +386,7 @@ static void fini_desc(const KlyTypeDesc *d, void *ptr, uint32_t count) {
 
 /* dst is uninitialised memory. */
 static void copy_construct(const KlyTypeDesc *d, void *dst, const void *src, uint32_t count) {
-    if (!d->size) return;
+    if (!d->size || !count) return;
     if (d->hooks.copy) {
         memset(dst, 0, (size_t)d->size * count);
         d->hooks.copy(dst, src, count, d);
