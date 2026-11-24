@@ -18,4 +18,4 @@ pub const files = [_][]const u8{
 };
 /// Third-party dependencies (build_deps.zig).
 pub const uses = [_][]const u8{"meshoptimizer"};
-pub const tests = [_][]const u8{ "render", "render_view", "render_full" };
+pub const tests = [_][]const u8{ "render", "render_view", "render_full", "render_effects", "render_ui" };
