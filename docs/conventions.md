@@ -19,7 +19,7 @@ and add one `@import` line to the `modules` tuple in `build.zig`.
 
 Module dependency order (a module may only include headers of modules to its left):
 
-`core → ecs → world → stream / tiles / save / agents → portal / shift → rhi → render → ui → editor`
+`core → ecs → world → stream / tiles / save / agents → portal / shift → rhi → render → ui → text → editor`
 
 ## C style
 

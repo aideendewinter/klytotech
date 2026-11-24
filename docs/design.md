@@ -653,7 +653,7 @@ Game UI is a separate retained-mode framework, `kgui`, built for players rather 
 - **Two ways to build it.** Layouts are authored as `.kui` files (a small declarative text format) and edited in a WYSIWYG panel in the editor. They can also be built from C with an immediate-style builder that produces the same retained tree.
 - **Layout:** a flexbox subset (direction, wrap, grow and shrink, align, justify, gap), absolute anchoring, and safe-area insets. Layout reruns only on dirty subtrees.
 - **Styles:** a cascade of style sheets with states (hover, focus, pressed, disabled) and tweened transitions.
-- **Text:** FreeType + HarfBuzz shaping, multi-channel SDF glyph atlases, font fallback chains, right-to-left support, and IME input via SDL3.
+- **Text:** FreeType + HarfBuzz shaping, multi-channel SDF glyph atlases, font fallback chains, right-to-left support, and IME input via SDL3. The backend (`kly/text.h`) uses SheenBidi for the Unicode bidirectional algorithm and generates MSDFs with a C port of msdfgen's core; atlas pages only grow, so glyph UVs never move.
 - **Input:** mouse, touch, keyboard and gamepad. Focus navigation is spatial by default, and each node can override it explicitly.
 - **Data binding:** node properties can bind to reflected component fields (`player.Health.current`). Bindings update only when the value changes.
 - **World-space UI:** any panel can render into a texture shown on a mesh surface, the same mechanism as portal faces. Raycasts are routed back to it for in-world screens and terminals.
