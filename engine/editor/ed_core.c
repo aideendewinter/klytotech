@@ -513,6 +513,7 @@ static void build_default_layout(KlyEditor *ed, ImGuiID dock, float w, float h) 
     igDockBuilderDockWindow("Play", bottom);
     igDockBuilderDockWindow("Extensions", bottom);
     igDockBuilderDockWindow("Build", bottom);
+    igDockBuilderDockWindow("Terrain", bottom);
     kly_vec_foreach(EdPanel, p, &ed->panels) if (p->owner) igDockBuilderDockWindow(p->name, bottom);
     igDockBuilderFinish(dock);
     EdPanel *b = ed_find_panel(ed, "Build");

@@ -454,10 +454,11 @@ typedef KlyVec(uint32_t) KlyTerrainIndexVec;
 void kly_terrain_chunk_indices(uint32_t chunk_quads, uint32_t lod, uint32_t coarser_mask, KlyTerrainIndexVec *out);
 uint32_t kly_terrain_lod_count(uint32_t chunk_quads);
 
-/* Per-chunk LOD for a camera at `camera` (tile-local of nothing: world
- * metres) over every resident tile: distance based, then relaxed so
- * neighbours (also across tile seams) differ by at most one level. Output
- * per tile in kly_terrain_tile_at order, row-major chunks. */
+/* Per-chunk LOD for a camera at `camera` (world metres) over every
+ * resident tile: level l + 1 beyond lod0_distance * 2^l, then relaxed so
+ * neighbours (also across tile seams) differ by at most one level; mask
+ * marks the edges whose neighbour is one level coarser. Output per tile,
+ * sorted by column, chunks row-major. */
 typedef struct KlyTerrainLodParams {
     float lod0_distance;      /* chunks closer than this draw at full detail; 0 = 2 chunk sizes */
     uint32_t max_lod;         /* clamp; 0 = no clamp */

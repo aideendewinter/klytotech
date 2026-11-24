@@ -230,8 +230,12 @@ KLY_TEST(physics_shapes_all_types) {
     KLY_EXPECT(kly_physics_shape_convex_hull(p, pts, 3) == NULL);
     uint32_t bad[3] = { 0, 1, 9 };
     KLY_EXPECT(kly_physics_shape_mesh(p, &(KlyMeshShapeDesc){ verts, 4, bad, 1 }) == NULL);
-    KLY_EXPECT(kly_physics_shape_heightfield(p, &(KlyHeightfieldDesc){ heights, 15, { 0 }, { 1, 1, 1 } }) == NULL);
+    KLY_EXPECT(kly_physics_shape_heightfield(p, &(KlyHeightfieldDesc){ heights, 3, { 0 }, { 1, 1, 1 } }) == NULL);
     kly_log_set_level(KLY_LOG_WARN);
+    /* Any count from 4 works (terrain tiles use 2^n + 1). */
+    KlyShape *odd = kly_physics_shape_heightfield(p, &(KlyHeightfieldDesc){ heights, 15, { 0 }, { 1, 1, 1 } });
+    KLY_EXPECT(odd != NULL);
+    kly_physics_shape_release(odd);
 
     KlyShape *all[] = { sphere, box, cap, cyl, hull, mesh, hf, comp };
     for (size_t i = 0; i < KLY_ARRAY_COUNT(all); ++i) kly_physics_shape_release(all[i]);

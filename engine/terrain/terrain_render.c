@@ -507,6 +507,7 @@ void kly_terrain_render_add(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain
             }
     }
     kly_terrain_lods_free(&lods);
+    if (!kly_terrain_tile_count(t) && !fs->zones.len) return; /* nothing to draw: no passes */
     /* foliage, per zone and type */
     float fdist = v->foliage_distance > 0 ? v->foliage_distance : 400.0f;
     float zone_reach = fdist + 1.5f * KLY_MAX(tsize.x, tsize.y);
