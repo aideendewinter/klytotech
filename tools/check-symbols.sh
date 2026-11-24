@@ -13,3 +13,12 @@ if [[ -n "$dups" ]]; then
     echo "Symbols defined in more than one engine object:"; echo "$dups"; exit 1
 fi
 echo "symbol check: ok"
+
+# Every public header must be listed in tests/test_headers.c, which compiles
+# them all together to catch clashing names.
+missing=""
+for h in "$root"/include/kly/*.h; do
+    grep -q "\"kly/$(basename "$h")\"" "$root/tests/test_headers.c" || missing+=" $(basename "$h")"
+done
+if [[ -n "$missing" ]]; then echo "headers missing from tests/test_headers.c:$missing"; exit 1; fi
+echo "header list: ok"

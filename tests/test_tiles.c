@@ -16,7 +16,7 @@ KLY_TEST(tiles_xform_group_laws) {
         KLY_EXPECT_EQ_INT(kly_xform_compose(kly_xform_inverse(a), a), 0);
         for (uint8_t b = 0; b < 8; ++b) {
             uint8_t ab = kly_xform_compose(a, b);
-            for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f)
+            for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f)
                 KLY_EXPECT_EQ_INT(kly_xform_face(f, ab), kly_xform_face(kly_xform_face(f, b), a));
             for (uint32_t m = 0; m < 256; m += 7)
                 KLY_EXPECT_EQ_INT(kly_xform_corners((uint8_t)m, ab),
@@ -36,11 +36,11 @@ KLY_TEST(tiles_xform_directions) {
     KLY_EXPECT_EQ_INT(kly_xform_face(KLY_FACE_PX, KLY_XFORM_MIRROR), KLY_FACE_NX);
     KLY_EXPECT_EQ_INT(kly_xform_face(KLY_FACE_PZ, KLY_XFORM_MIRROR), KLY_FACE_PZ);
     /* corners and connections follow the faces */
-    static const uint8_t face_corners[KLY_FACE_COUNT] = { 0xaa, 0x55, 0xf0, 0x0f, 0xcc, 0x33 };
-    static const uint8_t face_connect[KLY_FACE_COUNT] = { KLY_CONNECT_PX, KLY_CONNECT_NX, 0, 0, KLY_CONNECT_PZ,
+    static const uint8_t face_corners[KLY_TILE_FACE_COUNT] = { 0xaa, 0x55, 0xf0, 0x0f, 0xcc, 0x33 };
+    static const uint8_t face_connect[KLY_TILE_FACE_COUNT] = { KLY_CONNECT_PX, KLY_CONNECT_NX, 0, 0, KLY_CONNECT_PZ,
                                                           KLY_CONNECT_NZ };
     for (uint8_t x = 0; x < 8; ++x)
-        for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f) {
+        for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f) {
             KLY_EXPECT_EQ_INT(kly_xform_corners(face_corners[f], x), face_corners[kly_xform_face(f, x)]);
             KLY_EXPECT_EQ_INT(kly_xform_connects(face_connect[f], x), face_connect[kly_xform_face(f, x)]);
         }
@@ -117,7 +117,7 @@ KLY_TEST(tiles_socket_semantics) {
     uint32_t n = kly_tileset_variant_count(&ts, L);
     for (uint32_t a = 0; a < n; ++a)
         for (uint32_t b = 0; b < n; ++b)
-            for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f)
+            for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f)
                 KLY_EXPECT_EQ_INT(kly_tileset_compatible(&ts, L, a, f, b),
                                   kly_tileset_compatible(&ts, L, b, kly_face_opposite(f), a));
     kly_tileset_free(&ts);
@@ -281,13 +281,13 @@ KLY_TEST(tiles_variant_limit) {
         KlyTileDef *t = kly_tileset_add_tile(&ts, name, 0);
         t->rotations = 4;
         t->mirror = true;
-        for (int f = 0; f < KLY_FACE_COUNT; ++f) t->faces[f].socket = (uint16_t)(kly_face_is_vertical((uint32_t)f) ? v : s);
+        for (int f = 0; f < KLY_TILE_FACE_COUNT; ++f) t->faces[f].socket = (uint16_t)(kly_face_is_vertical((uint32_t)f) ? v : s);
     }
     KlyTilesetError err;
     KLY_EXPECT(kly_tileset_compile(&ts, &err)); /* exactly 256 */
     KLY_EXPECT_EQ_INT(kly_tileset_variant_count(&ts, 0), 256);
     KlyTileDef *t = kly_tileset_add_tile(&ts, "one_more", 0);
-    for (int f = 0; f < KLY_FACE_COUNT; ++f) t->faces[f].socket = (uint16_t)(kly_face_is_vertical((uint32_t)f) ? v : s);
+    for (int f = 0; f < KLY_TILE_FACE_COUNT; ++f) t->faces[f].socket = (uint16_t)(kly_face_is_vertical((uint32_t)f) ? v : s);
     KLY_EXPECT(!kly_tileset_compile(&ts, &err));
     KLY_EXPECT(strstr(err.msg, "257") != NULL);
     /* another layer has its own budget */

@@ -4,7 +4,7 @@
 
 #include <stdlib.h>
 
-static const char *face_names[KLY_FACE_COUNT] = { "px", "nx", "py", "ny", "pz", "nz" };
+static const char *face_names[KLY_TILE_FACE_COUNT] = { "px", "nx", "py", "ny", "pz", "nz" };
 static const char *connect_names[8] = { "px", "pxnz", "nz", "nxnz", "nx", "nxpz", "pz", "pxpz" };
 static const char *sym_names[] = { "symmetric", "asymmetric", "all", "rot2", "mirror", "axis", "none" };
 
@@ -134,7 +134,7 @@ static bool parse_face_set(Parse *p, const KlyKdlNode *n, const char *s, uint8_t
         const char *e = q;
         while (*e && *e != ' ') e++;
         bool found = false;
-        for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f)
+        for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f)
             if ((size_t)(e - q) == 2 && strncmp(q, face_names[f], 2) == 0) { m |= (uint8_t)(1u << f); found = true; }
         if (!found) {
             tiles_error(p->err, n->line, "bad face list \"%s\"", s);
@@ -214,7 +214,7 @@ static bool parse_tile_body(Parse *p, const KlyKdlNode *tn, KlyTileDef *t) {
                 if (!parse_socket_ref(p, c, sides, false, &s)) return false;
                 t->faces[KLY_FACE_PX] = t->faces[KLY_FACE_NX] = t->faces[KLY_FACE_PZ] = t->faces[KLY_FACE_NZ] = s;
             }
-            for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f) {
+            for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f) {
                 const char *v = prop_str(p, c, face_names[f], &bad);
                 if (!v && f == KLY_FACE_PY) v = prop_str(p, c, "top", &bad);
                 if (!v && f == KLY_FACE_NY) v = prop_str(p, c, "bottom", &bad);
@@ -316,7 +316,7 @@ static bool parse_tile_body(Parse *p, const KlyKdlNode *tn, KlyTileDef *t) {
         tiles_error(p->err, tn->line, "tile \"%s\" has no faces", t->name);
         return false;
     }
-    for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f) {
+    for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f) {
         if (t->faces[f].socket == 0xFFFF) {
             tiles_error(p->err, tn->line, "tile \"%s\": face %s has no socket", t->name, face_names[f]);
             return false;
@@ -493,7 +493,7 @@ static void write_face_set(char *buf, size_t cap, uint8_t m) {
     if (m == 0x33) { snprintf(buf, cap, "horizontal"); return; }
     if (m == 0x0c) { snprintf(buf, cap, "vertical"); return; }
     buf[0] = 0;
-    for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f) {
+    for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f) {
         if (!(m & (1u << f))) continue;
         size_t l = strlen(buf);
         snprintf(buf + l, cap - l, "%s%s", l ? " " : "", face_names[f]);
@@ -537,7 +537,7 @@ void kly_tileset_write(const KlyTileset *ts, KlyStrBuf *out) {
         if (t->rotations != 1) kly_kdl_prop(&doc, n, "rotations", kly_kdl_int(t->rotations));
         if (t->mirror) kly_kdl_prop(&doc, n, "mirror", kly_kdl_bool(true));
         KlyKdlNode *f = kly_kdl_add(&doc, n, "faces");
-        for (uint32_t i = 0; i < KLY_FACE_COUNT; ++i) {
+        for (uint32_t i = 0; i < KLY_TILE_FACE_COUNT; ++i) {
             if (t->faces[i].socket >= ts->sockets.len) continue;
             socket_ref_text(ts, t->faces[i], kly_face_is_vertical(i), buf, sizeof buf);
             kly_kdl_prop(&doc, f, face_names[i], kly_kdl_str(&doc, buf));

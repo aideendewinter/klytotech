@@ -9,27 +9,27 @@
 void vk_access_to_vk(uint32_t a, VkPipelineStageFlags2 *stages, VkAccessFlags2 *flags) {
     VkPipelineStageFlags2 s = 0;
     VkAccessFlags2 f = 0;
-    if (a & KLY_ACCESS_INDIRECT) { s |= VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT; f |= VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT; }
-    if (a & KLY_ACCESS_INDEX) { s |= VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT; f |= VK_ACCESS_2_INDEX_READ_BIT; }
-    if (a & KLY_ACCESS_VERTEX) { s |= VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT; f |= VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT; }
-    if (a & KLY_ACCESS_UNIFORM) { s |= GFX_SHADER_STAGES | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT; f |= VK_ACCESS_2_UNIFORM_READ_BIT; }
-    if (a & KLY_ACCESS_SHADER_READ) { s |= GFX_SHADER_STAGES; f |= VK_ACCESS_2_SHADER_READ_BIT; }
-    if (a & KLY_ACCESS_SHADER_WRITE) { s |= GFX_SHADER_STAGES; f |= VK_ACCESS_2_SHADER_WRITE_BIT; }
-    if (a & KLY_ACCESS_COMPUTE_READ) { s |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT; f |= VK_ACCESS_2_SHADER_READ_BIT; }
-    if (a & KLY_ACCESS_COMPUTE_WRITE) { s |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT; f |= VK_ACCESS_2_SHADER_WRITE_BIT; }
-    if (a & KLY_ACCESS_COLOR_TARGET) {
+    if (a & KLY_RHI_ACCESS_INDIRECT) { s |= VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT; f |= VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT; }
+    if (a & KLY_RHI_ACCESS_INDEX) { s |= VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT; f |= VK_ACCESS_2_INDEX_READ_BIT; }
+    if (a & KLY_RHI_ACCESS_VERTEX) { s |= VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT; f |= VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT; }
+    if (a & KLY_RHI_ACCESS_UNIFORM) { s |= GFX_SHADER_STAGES | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT; f |= VK_ACCESS_2_UNIFORM_READ_BIT; }
+    if (a & KLY_RHI_ACCESS_SHADER_READ) { s |= GFX_SHADER_STAGES; f |= VK_ACCESS_2_SHADER_READ_BIT; }
+    if (a & KLY_RHI_ACCESS_SHADER_WRITE) { s |= GFX_SHADER_STAGES; f |= VK_ACCESS_2_SHADER_WRITE_BIT; }
+    if (a & KLY_RHI_ACCESS_COMPUTE_READ) { s |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT; f |= VK_ACCESS_2_SHADER_READ_BIT; }
+    if (a & KLY_RHI_ACCESS_COMPUTE_WRITE) { s |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT; f |= VK_ACCESS_2_SHADER_WRITE_BIT; }
+    if (a & KLY_RHI_ACCESS_COLOR_TARGET) {
         s |= VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
         f |= VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
     }
-    if (a & KLY_ACCESS_DEPTH_WRITE) {
+    if (a & KLY_RHI_ACCESS_DEPTH_WRITE) {
         s |= DEPTH_STAGES;
         f |= VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     }
-    if (a & KLY_ACCESS_DEPTH_READ) { s |= DEPTH_STAGES; f |= VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT; }
-    if (a & KLY_ACCESS_TRANSFER_READ) { s |= VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT; f |= VK_ACCESS_2_TRANSFER_READ_BIT; }
-    if (a & KLY_ACCESS_TRANSFER_WRITE) { s |= VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT; f |= VK_ACCESS_2_TRANSFER_WRITE_BIT; }
-    if (a & KLY_ACCESS_HOST_READ) { s |= VK_PIPELINE_STAGE_2_HOST_BIT; f |= VK_ACCESS_2_HOST_READ_BIT; }
-    if (a & KLY_ACCESS_HOST_WRITE) { s |= VK_PIPELINE_STAGE_2_HOST_BIT; f |= VK_ACCESS_2_HOST_WRITE_BIT; }
+    if (a & KLY_RHI_ACCESS_DEPTH_READ) { s |= DEPTH_STAGES; f |= VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT; }
+    if (a & KLY_RHI_ACCESS_TRANSFER_READ) { s |= VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT; f |= VK_ACCESS_2_TRANSFER_READ_BIT; }
+    if (a & KLY_RHI_ACCESS_TRANSFER_WRITE) { s |= VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT; f |= VK_ACCESS_2_TRANSFER_WRITE_BIT; }
+    if (a & KLY_RHI_ACCESS_HOST_READ) { s |= VK_PIPELINE_STAGE_2_HOST_BIT; f |= VK_ACCESS_2_HOST_READ_BIT; }
+    if (a & KLY_RHI_ACCESS_HOST_WRITE) { s |= VK_PIPELINE_STAGE_2_HOST_BIT; f |= VK_ACCESS_2_HOST_WRITE_BIT; }
     /* PRESENT: the presentation engine synchronises through semaphores. */
     *stages = s;
     *flags = f;
@@ -218,7 +218,7 @@ void vk_cmd_barriers_layouts(KlyCmd *cmd, const KlyBarrier *bs, const KlyLayout 
         VkAccessFlags2 sa, da;
         vk_access_to_vk(b->before, &ss, &sa);
         vk_access_to_vk(b->after, &ds, &da);
-        if (b->discard && b->before == KLY_ACCESS_NONE) {
+        if (b->discard && b->before == KLY_RHI_ACCESS_NONE) {
             /* Unknown previous user (memory reused from an earlier frame or
              * another resource): wait for all earlier work on this queue. */
             ss = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -509,8 +509,8 @@ bool kly_cmd_upload_texture(KlyCmd *cmd, KlyTexture dst, uint32_t mip, uint32_t 
 static KlyCmd *now_begin(KlyRhi *rhi) {
     KlyCmd *cmd = kly_rhi_cmd_begin(rhi, KLY_QUEUE_GRAPHICS);
     /* Order after everything previously submitted to the graphics queue. */
-    KlyBarrier all = { .before = KLY_ACCESS_WRITE_MASK | KLY_ACCESS_READ_MASK, .after = KLY_ACCESS_TRANSFER_READ | KLY_ACCESS_TRANSFER_WRITE };
-    all.before &= ~(uint32_t)KLY_ACCESS_PRESENT;
+    KlyBarrier all = { .before = KLY_RHI_ACCESS_WRITE_MASK | KLY_RHI_ACCESS_READ_MASK, .after = KLY_RHI_ACCESS_TRANSFER_READ | KLY_RHI_ACCESS_TRANSFER_WRITE };
+    all.before &= ~(uint32_t)KLY_RHI_ACCESS_PRESENT;
     kly_cmd_barriers(cmd, &all, 1);
     return cmd;
 }
@@ -519,8 +519,8 @@ static void now_end(KlyRhi *rhi, KlyCmd *cmd) {
     /* Make the copy visible to the host and to everything submitted later on
      * this queue (a barrier's second scope extends to later submissions; a
      * host wait alone gives no device-side visibility). */
-    KlyBarrier after = { .before = KLY_ACCESS_TRANSFER_WRITE,
-                         .after = (KLY_ACCESS_READ_MASK | KLY_ACCESS_WRITE_MASK) & ~(uint32_t)KLY_ACCESS_PRESENT };
+    KlyBarrier after = { .before = KLY_RHI_ACCESS_TRANSFER_WRITE,
+                         .after = (KLY_RHI_ACCESS_READ_MASK | KLY_RHI_ACCESS_WRITE_MASK) & ~(uint32_t)KLY_RHI_ACCESS_PRESENT };
     kly_cmd_barriers(cmd, &after, 1);
     KlySyncPoint p = kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1 });
     kly_rhi_sync_wait(rhi, p);
@@ -554,10 +554,10 @@ bool kly_rhi_upload_texture_now(KlyRhi *rhi, KlyTexture dst, uint32_t mip, uint3
     if (!tmp.id) return false;
     memcpy(kly_rhi_buffer_map(rhi, tmp), data, need);
     KlyCmd *cmd = now_begin(rhi);
-    KlyBarrier b = { .texture = dst, .after = KLY_ACCESS_TRANSFER_WRITE, .discard = true };
+    KlyBarrier b = { .texture = dst, .after = KLY_RHI_ACCESS_TRANSFER_WRITE, .discard = true };
     kly_cmd_barriers(cmd, &b, 1);
     kly_cmd_copy_buffer_to_texture(cmd, tmp, 0, dst, mip, layer);
-    b = (KlyBarrier){ .texture = dst, .before = KLY_ACCESS_TRANSFER_WRITE, .after = final_access };
+    b = (KlyBarrier){ .texture = dst, .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = final_access };
     kly_cmd_barriers(cmd, &b, 1);
     now_end(rhi, cmd);
     kly_rhi_buffer_destroy(rhi, tmp);
@@ -586,11 +586,11 @@ bool kly_rhi_readback_texture_now(KlyRhi *rhi, KlyTexture src, uint32_t mip, uin
     KlyBuffer tmp = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = need, .memory = KLY_MEMORY_READBACK, .name = "readback" });
     if (!tmp.id) return false;
     KlyCmd *cmd = now_begin(rhi);
-    KlyBarrier b = { .texture = src, .before = access, .after = KLY_ACCESS_TRANSFER_READ };
+    KlyBarrier b = { .texture = src, .before = access, .after = KLY_RHI_ACCESS_TRANSFER_READ };
     kly_cmd_barriers(cmd, &b, 1);
     kly_cmd_copy_texture_to_buffer(cmd, src, mip, layer, tmp, 0);
-    b = (KlyBarrier){ .texture = src, .before = KLY_ACCESS_TRANSFER_READ, .after = access };
-    if (access != KLY_ACCESS_NONE) kly_cmd_barriers(cmd, &b, 1);
+    b = (KlyBarrier){ .texture = src, .before = KLY_RHI_ACCESS_TRANSFER_READ, .after = access };
+    if (access != KLY_RHI_ACCESS_NONE) kly_cmd_barriers(cmd, &b, 1);
     now_end(rhi, cmd);
     memcpy(out, kly_rhi_buffer_map(rhi, tmp), need);
     kly_rhi_buffer_destroy(rhi, tmp);

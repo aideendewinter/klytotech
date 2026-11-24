@@ -120,7 +120,7 @@ bool kly_rg_compile(KlyRenderGraph *g, const KlyRgCompileDesc *desc);
 typedef struct KlyRgBarrier {
     bool is_texture;
     uint32_t resource; /* KlyRgTexture.id or KlyRgBuffer.id */
-    uint32_t before, after; /* KlyAccess; before is limited to what this queue can wait on */
+    uint32_t before, after; /* KlyRhiAccess; before is limited to what this queue can wait on */
     KlyLayout old_layout, new_layout;
     bool discard; /* contents undefined: first use of a transient or of aliased memory */
 } KlyRgBarrier;

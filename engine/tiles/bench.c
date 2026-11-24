@@ -12,7 +12,7 @@ void kly_tileset_unmatched_sockets(const KlyTileset *ts, KlyTileIndexList *out) 
     for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
         const LayerTables *L = tiles_layer(ts, l);
         for (uint32_t v = 0; v < L->count; ++v)
-            for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f) {
+            for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f) {
                 uint32_t s = L->variants[v].faces[f].socket;
                 used[s] = 1;
                 if (tmask_any(&L->prop[f][v])) matched[s] = 1;
@@ -92,7 +92,7 @@ bool kly_tileset_learn(KlyTileset *out, const KlyTileset *kit, const KlyTileGrid
                        uint32_t layer, KlyTilesetError *err) {
     KLY_CHECK(kit->compiled && layer < KLY_TILE_LAYER_COUNT);
     kly_tileset_copy(out, kit);
-    uint32_t nfaces = kit->tiles.len * KLY_FACE_COUNT;
+    uint32_t nfaces = kit->tiles.len * KLY_TILE_FACE_COUNT;
     KlyMap pairs = { 0 };
     /* Observed touching faces, in authored (tile, face) terms. */
     for (int32_t y = box.min[1]; y < box.max[1]; ++y)
@@ -100,14 +100,14 @@ bool kly_tileset_learn(KlyTileset *out, const KlyTileset *kit, const KlyTileGrid
             for (int32_t x = box.min[0]; x < box.max[0]; ++x) {
                 KlyTileCell a = kly_tile_grid_get(sample, x, y, z, layer);
                 if (a.tile >= kit->tiles.len) continue;
-                for (uint32_t f = 0; f < KLY_FACE_COUNT; f += 2) {
+                for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; f += 2) {
                     int32_t nx = x + kly_face_dx(f), ny = y + kly_face_dy(f), nz = z + kly_face_dz(f);
                     if (!kly_cell_box_contains(box, nx, ny, nz)) continue;
                     KlyTileCell b = kly_tile_grid_get(sample, nx, ny, nz, layer);
                     if (b.tile >= kit->tiles.len) continue;
                     uint32_t fa = kly_xform_face(f, kly_xform_inverse(a.xform & KLY_XFORM_MASK));
                     uint32_t fb = kly_xform_face(f + 1, kly_xform_inverse(b.xform & KLY_XFORM_MASK));
-                    uint32_t ia = a.tile * KLY_FACE_COUNT + fa, ib = b.tile * KLY_FACE_COUNT + fb;
+                    uint32_t ia = a.tile * KLY_TILE_FACE_COUNT + fa, ib = b.tile * KLY_TILE_FACE_COUNT + fb;
                     kly_map_set(&pairs, ((uint64_t)ia << 32) | ib, 1);
                     kly_map_set(&pairs, ((uint64_t)ib << 32) | ia, 1);
                 }
@@ -129,8 +129,8 @@ bool kly_tileset_learn(KlyTileset *out, const KlyTileset *kit, const KlyTileGrid
     bool ok = true;
     for (uint32_t t = 0; t < kit->tiles.len && ok; ++t) {
         if (kit->tiles.data[t].layer != layer) continue;
-        for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f) {
-            uint32_t id = t * KLY_FACE_COUNT + f;
+        for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f) {
+            uint32_t id = t * KLY_TILE_FACE_COUNT + f;
             bool vertical = kly_face_is_vertical(f);
             group[id] = -1;
             if (!partners[id].len) {
@@ -146,7 +146,7 @@ bool kly_tileset_learn(KlyTileset *out, const KlyTileset *kit, const KlyTileGrid
             int32_t g = -1;
             for (uint32_t r = 0; r < reps.len && g < 0; ++r) {
                 const U32Vec *o = &partners[reps.data[r]];
-                if (kly_face_is_vertical(reps.data[r] % KLY_FACE_COUNT) != vertical) continue;
+                if (kly_face_is_vertical(reps.data[r] % KLY_TILE_FACE_COUNT) != vertical) continue;
                 if (o->len == partners[id].len && memcmp(o->data, partners[id].data, o->len * sizeof(uint32_t)) == 0)
                     g = (int32_t)r;
             }
@@ -172,16 +172,16 @@ bool kly_tileset_learn(KlyTileset *out, const KlyTileset *kit, const KlyTileGrid
         /* Socket index of each group. */
         for (uint32_t t = 0; t < kit->tiles.len; ++t) {
             if (kit->tiles.data[t].layer != layer) continue;
-            for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f) {
-                uint32_t id = t * KLY_FACE_COUNT + f;
+            for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f) {
+                uint32_t id = t * KLY_TILE_FACE_COUNT + f;
                 if (group[id] < 0) continue;
                 out->tiles.data[t].faces[f] = (KlySocketRef){ (uint16_t)gsock.data[group[id]], 0 };
             }
         }
         for (uint32_t i = 0; i < pairs.count; ++i) {
             uint32_t a = (uint32_t)(pairs.keys[i] >> 32), b = (uint32_t)pairs.keys[i];
-            uint16_t sa = out->tiles.data[a / KLY_FACE_COUNT].faces[a % KLY_FACE_COUNT].socket;
-            uint16_t sb = out->tiles.data[b / KLY_FACE_COUNT].faces[b % KLY_FACE_COUNT].socket;
+            uint16_t sa = out->tiles.data[a / KLY_TILE_FACE_COUNT].faces[a % KLY_TILE_FACE_COUNT].socket;
+            uint16_t sb = out->tiles.data[b / KLY_TILE_FACE_COUNT].faces[b % KLY_TILE_FACE_COUNT].socket;
             if (sa == sb) out->sockets.data[sa].self = true;
             else kly_tileset_add_compat(out, sa, sb);
         }
