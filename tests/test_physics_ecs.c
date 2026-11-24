@@ -1,0 +1,289 @@
+#include "kly_test.h"
+#include "kly/ecs.h"
+#include "kly/job.h"
+#include "kly/physics.h"
+
+/* The world module will own the real Transform; any component with a
+ * KlyVec3 pos and a KlyQuat rot works. */
+#define TRANSFORM_FIELDS(F) F(KlyVec3, pos, KLY_NONE) F(KlyQuat, rot, KLY_NONE) F(KlyVec3, scale, KLY_NONE)
+KLY_COMPONENT(Transform, TRANSFORM_FIELDS)
+KLY_COMPONENT_IMPL(Transform, TRANSFORM_FIELDS)
+
+#define DT (1.0f / 60.0f)
+
+typedef struct Rig {
+    KlyJobSystem *jobs;
+    KlyEcs *ecs;
+    KlyPhysics *phys;
+    KlyPhysicsWorld *world;
+    KlyPhysicsEcs *bind;
+} Rig;
+
+static Rig rig_make(uint32_t workers) {
+    Rig r = { 0 };
+    r.jobs = workers ? kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = workers }) : NULL;
+    r.ecs = kly_ecs_create(&(KlyEcsDesc){ .jobs = r.jobs });
+    kly_register(r.ecs, Transform);
+    r.phys = kly_physics_create(&(KlyPhysicsDesc){ .jobs = r.jobs });
+    r.world = kly_physics_world_create(r.phys, NULL);
+    r.bind = kly_physics_ecs_bind(r.ecs, &(KlyPhysicsEcsDesc){ .world = r.world, .transform = KLY_ID(Transform), .module = 7 });
+    return r;
+}
+
+static void rig_free(Rig *r) {
+    kly_physics_ecs_unbind(r->bind);
+    kly_physics_world_destroy(r->world);
+    kly_ecs_destroy(r->ecs);
+    kly_physics_destroy(r->phys);
+    if (r->jobs) kly_jobs_destroy(r->jobs);
+}
+
+static KlyEntity spawn(KlyEcs *ecs, KlyVec3 pos, KlyMotionType motion, KlyShapeType shape, KlyVec3 size) {
+    KlyEntity e = kly_entity_new(ecs);
+    kly_set(ecs, e, Transform, { pos, kly_quat_identity(), kly_v3(1, 1, 1) });
+    KlyRigidBody rb = kly_rigid_body_default(motion);
+    kly_set_id(ecs, e, KLY_ID(KlyRigidBody), &rb);
+    kly_set(ecs, e, KlyCollider, { .type = (uint32_t)shape, .half_extents = size, .radius = size.x, .half_height = size.y });
+    return e;
+}
+
+static KlyEntity spawn_ground(KlyEcs *ecs) {
+    return spawn(ecs, kly_v3(0, -1, 0), KLY_MOTION_STATIC, KLY_SHAPE_BOX, kly_v3(50, 1, 50));
+}
+
+static const Transform *tr(KlyEcs *ecs, KlyEntity e) { return kly_get(ecs, e, Transform); }
+
+KLY_TEST(physics_ecs_handle_is_transient) {
+    const KlyTypeDesc *t = KlyPhysicsHandle__kly_desc();
+    KLY_REQUIRE(t->field_count >= 2);
+    for (uint32_t i = 0; i < t->field_count; ++i) KLY_EXPECT(t->fields[i].transient);
+    const KlyTypeDesc *rb = KlyRigidBody__kly_desc();
+    for (uint32_t i = 0; i < rb->field_count; ++i) KLY_EXPECT(!rb->fields[i].transient);
+    const KlyTypeDesc *col = KlyCollider__kly_desc();
+    bool asset_ref = false;
+    for (uint32_t i = 0; i < col->field_count; ++i) asset_ref |= col->fields[i].asset_ref;
+    KLY_EXPECT(asset_ref);
+}
+
+KLY_TEST(physics_ecs_bodies_created_and_pulled) {
+    Rig r = rig_make(0);
+    KlyEntity ground = spawn_ground(r.ecs);
+    KlyEntity box = spawn(r.ecs, kly_v3(0, 4, 0), KLY_MOTION_DYNAMIC, KLY_SHAPE_BOX, kly_v3(0.5f, 0.5f, 0.5f));
+    KlyEntity ball = spawn(r.ecs, kly_v3(3, 2, 0), KLY_MOTION_DYNAMIC, KLY_SHAPE_SPHERE, kly_v3(0.5f, 0, 0));
+    KlyEntity cap = spawn(r.ecs, kly_v3(-3, 2, 0), KLY_MOTION_DYNAMIC, KLY_SHAPE_CAPSULE, kly_v3(0.25f, 0.5f, 0));
+    KlyEntity cyl = spawn(r.ecs, kly_v3(-6, 2, 0), KLY_MOTION_DYNAMIC, KLY_SHAPE_CYLINDER, kly_v3(0.5f, 0.5f, 0));
+    kly_ecs_progress(r.ecs, DT);
+    KLY_EXPECT_EQ_INT(kly_physics_world_body_count(r.world), 5);
+    const KlyPhysicsHandle *h = kly_get(r.ecs, box, KlyPhysicsHandle);
+    KLY_REQUIRE(h && h->body);
+    KLY_EXPECT_EQ_U64(kly_physics_body_user_data(r.world, h->body), box);
+    KLY_EXPECT(kly_has(r.ecs, ground, KlyPhysicsHandle));
+    for (int i = 0; i < 180; ++i) kly_ecs_progress(r.ecs, DT);
+    KLY_EXPECT_NEAR(tr(r.ecs, box)->pos.y, 0.5, 0.03);
+    KLY_EXPECT_NEAR(tr(r.ecs, ball)->pos.y, 0.5, 0.03);
+    KLY_EXPECT(tr(r.ecs, cap)->pos.y < 1.0f);
+    KLY_EXPECT(tr(r.ecs, cyl)->pos.y < 1.0f);
+    KLY_EXPECT_NEAR(tr(r.ecs, ground)->pos.y, -1.0, 0); /* statics never pulled */
+    /* The ECS transform is exactly the body transform (zero offset). */
+    KlyVec3 bp = kly_physics_body_position(r.world, kly_get(r.ecs, box, KlyPhysicsHandle)->body);
+    KLY_EXPECT(memcmp(&bp, &tr(r.ecs, box)->pos, sizeof bp) == 0);
+    rig_free(&r);
+}
+
+KLY_TEST(physics_ecs_creation_order_follows_guids) {
+    Rig r = rig_make(0);
+    enum { N = 6 };
+    KlyEntity es[N];
+    for (int i = 0; i < N; ++i) {
+        es[i] = spawn(r.ecs, kly_v3((float)i * 2, 1, 0), KLY_MOTION_DYNAMIC, KLY_SHAPE_SPHERE, kly_v3(0.5f, 0, 0));
+        /* GUIDs run opposite to entity creation order. */
+        kly_entity_set_guid(r.ecs, es[i], 1000 - (uint64_t)i * 10);
+    }
+    kly_ecs_progress(r.ecs, DT);
+    for (int i = 1; i < N; ++i) {
+        KlyBodyId prev = kly_get(r.ecs, es[i - 1], KlyPhysicsHandle)->body;
+        KlyBodyId cur = kly_get(r.ecs, es[i], KlyPhysicsHandle)->body;
+        KLY_EXPECT(cur < prev);
+    }
+    rig_free(&r);
+}
+
+KLY_TEST(physics_ecs_kinematic_push_and_teleport) {
+    Rig r = rig_make(0);
+    spawn_ground(r.ecs);
+    KlyEntity plat = spawn(r.ecs, kly_v3(0, 2, 0), KLY_MOTION_KINEMATIC, KLY_SHAPE_BOX, kly_v3(1, 0.1f, 1));
+    KlyEntity box = spawn(r.ecs, kly_v3(10, 0.5f, 0), KLY_MOTION_DYNAMIC, KLY_SHAPE_BOX, kly_v3(0.5f, 0.5f, 0.5f));
+    kly_ecs_progress(r.ecs, DT);
+    KlyBodyId pb = kly_get(r.ecs, plat, KlyPhysicsHandle)->body;
+    for (int i = 1; i <= 30; ++i) {
+        kly_get_mut(r.ecs, plat, Transform)->pos.x = (float)i * 0.1f;
+        kly_ecs_progress(r.ecs, DT);
+        if (i == 15) KLY_EXPECT_NEAR(kly_physics_body_linear_velocity(r.world, pb).x, 6.0, 1e-3);
+    }
+    KLY_EXPECT_NEAR(kly_physics_body_position(r.world, pb).x, 3.0, 1e-5);
+    KLY_EXPECT_NEAR(tr(r.ecs, plat)->pos.x, 3.0, 1e-5);
+
+    /* Teleport a dynamic body by writing its transform. */
+    for (int i = 0; i < 30; ++i) kly_ecs_progress(r.ecs, DT);
+    kly_get_mut(r.ecs, box, Transform)->pos = kly_v3(-10, 5, 0);
+    kly_ecs_progress(r.ecs, DT);
+    KlyBodyId bb = kly_get(r.ecs, box, KlyPhysicsHandle)->body;
+    KLY_EXPECT_NEAR(kly_physics_body_position(r.world, bb).x, -10.0, 1e-4);
+    KLY_EXPECT(kly_physics_body_position(r.world, bb).y < 5.0f); /* and it fell one step */
+    KLY_EXPECT(kly_physics_body_active(r.world, bb));
+    rig_free(&r);
+}
+
+KLY_TEST(physics_ecs_zone_offsets) {
+    Rig r = rig_make(0);
+    KlyEntity zone_a = kly_entity_new(r.ecs), zone_b = kly_entity_new(r.ecs);
+    /* Physics origin at zone A's anchor; zone B is the cell 128 m east. */
+    kly_physics_ecs_set_zone_offset(r.bind, zone_a, kly_dv3(0, 0, 0));
+    kly_physics_ecs_set_zone_offset(r.bind, zone_b, kly_dv3(128, 0, 0));
+    KlyEntity ga = spawn_ground(r.ecs);
+    kly_add_id(r.ecs, ga, kly_pair(KLY_ID(InZone), zone_a));
+    KlyEntity gb = spawn_ground(r.ecs);
+    kly_add_id(r.ecs, gb, kly_pair(KLY_ID(InZone), zone_b));
+    KlyEntity box = spawn(r.ecs, kly_v3(5, 3, 0), KLY_MOTION_DYNAMIC, KLY_SHAPE_BOX, kly_v3(0.5f, 0.5f, 0.5f));
+    kly_add_id(r.ecs, box, kly_pair(KLY_ID(InZone), zone_b));
+    kly_ecs_progress(r.ecs, DT);
+    KlyBodyId bb = kly_get(r.ecs, box, KlyPhysicsHandle)->body;
+    KlyBodyId gbb = kly_get(r.ecs, gb, KlyPhysicsHandle)->body;
+    KLY_EXPECT_NEAR(kly_physics_body_position(r.world, gbb).x, 128.0, 0);
+    KLY_EXPECT_NEAR(kly_physics_body_position(r.world, bb).x, 133.0, 1e-4);
+    for (int i = 0; i < 120; ++i) kly_ecs_progress(r.ecs, DT);
+    /* Pulled back zone-local. */
+    KLY_EXPECT_NEAR(tr(r.ecs, box)->pos.x, 5.0, 1e-3);
+    KLY_EXPECT_NEAR(tr(r.ecs, box)->pos.y, 0.5, 0.03);
+
+    /* Active zone becomes B: the world module rebases by old - new anchor
+     * and updates the offsets. Zone-local transforms are unaffected. */
+    kly_physics_rebase(r.world, kly_dv3(-128, 0, 0));
+    kly_physics_ecs_set_zone_offset(r.bind, zone_a, kly_dv3(-128, 0, 0));
+    kly_physics_ecs_set_zone_offset(r.bind, zone_b, kly_dv3(0, 0, 0));
+    KlyVec3 before = tr(r.ecs, box)->pos;
+    kly_get_mut(r.ecs, box, Transform); /* untouched by the caller */
+    kly_physics_body_wake(r.world, bb);
+    kly_ecs_progress(r.ecs, DT);
+    KLY_EXPECT_NEAR(kly_physics_body_position(r.world, bb).x, 5.0, 1e-3);
+    KLY_EXPECT_NEAR(kly_physics_body_position(r.world, gbb).x, 0.0, 0);
+    KLY_EXPECT_NEAR(tr(r.ecs, box)->pos.x, before.x, 1e-3);
+    KLY_EXPECT_NEAR(tr(r.ecs, box)->pos.y, before.y, 1e-2);
+    rig_free(&r);
+}
+
+KLY_TEST(physics_ecs_removal_destroys_bodies) {
+    Rig r = rig_make(0);
+    KlyEntity a = spawn(r.ecs, kly_v3(0, 1, 0), KLY_MOTION_DYNAMIC, KLY_SHAPE_SPHERE, kly_v3(0.5f, 0, 0));
+    KlyEntity b = spawn(r.ecs, kly_v3(3, 1, 0), KLY_MOTION_DYNAMIC, KLY_SHAPE_SPHERE, kly_v3(0.5f, 0, 0));
+    kly_ecs_progress(r.ecs, DT);
+    KLY_EXPECT_EQ_INT(kly_physics_world_body_count(r.world), 2);
+    KlyBodyId ab = kly_get(r.ecs, a, KlyPhysicsHandle)->body;
+    kly_entity_delete(r.ecs, a);
+    KLY_EXPECT_EQ_INT(kly_physics_world_body_count(r.world), 1);
+    KLY_EXPECT(!kly_physics_body_valid(r.world, ab));
+    kly_remove(r.ecs, b, KlyRigidBody);
+    kly_ecs_progress(r.ecs, DT);
+    KLY_EXPECT(!kly_has(r.ecs, b, KlyPhysicsHandle));
+    KLY_EXPECT_EQ_INT(kly_physics_world_body_count(r.world), 0);
+    rig_free(&r);
+}
+
+static KlyShape *g_asset_shape;
+static KlyShape *resolve(void *user, uint64_t asset) {
+    KLY_UNUSED(user);
+    return asset == 0x5eed ? g_asset_shape : NULL;
+}
+
+KLY_TEST(physics_ecs_asset_colliders_and_world_filter) {
+    KlyEcs *ecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    kly_register(ecs, Transform);
+    KlyPhysics *phys = kly_physics_create(NULL);
+    KlyPhysicsWorld *w1 = kly_physics_world_create(phys, NULL);
+    KlyPhysicsWorld *w2 = kly_physics_world_create(phys, NULL);
+    KlyEntity we1 = kly_entity_new(ecs), we2 = kly_entity_new(ecs);
+    KlyPhysicsEcs *b1 = kly_physics_ecs_bind(ecs, &(KlyPhysicsEcsDesc){
+        .world = w1, .world_entity = we1, .transform = KLY_ID(Transform), .resolve_shape = resolve, .module = 1 });
+    KlyPhysicsEcs *b2 = kly_physics_ecs_bind(ecs, &(KlyPhysicsEcsDesc){
+        .world = w2, .world_entity = we2, .transform = KLY_ID(Transform), .resolve_shape = resolve, .module = 2 });
+    KlyVec3 pts[4] = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+    g_asset_shape = kly_physics_shape_convex_hull(phys, pts, 4);
+    KlyEntity e1 = spawn(ecs, kly_v3(0, 0, 0), KLY_MOTION_DYNAMIC, KLY_SHAPE_CONVEX_HULL, kly_v3(0, 0, 0));
+    kly_get_mut(ecs, e1, KlyCollider)->asset = 0x5eed;
+    kly_add_id(ecs, e1, kly_pair(KLY_ID(InWorld), we1));
+    KlyEntity e2 = spawn(ecs, kly_v3(0, 0, 0), KLY_MOTION_DYNAMIC, KLY_SHAPE_SPHERE, kly_v3(1, 0, 0));
+    kly_add_id(ecs, e2, kly_pair(KLY_ID(InWorld), we2));
+    KlyEntity e3 = spawn(ecs, kly_v3(5, 0, 0), KLY_MOTION_DYNAMIC, KLY_SHAPE_SPHERE, kly_v3(1, 0, 0));
+    kly_add_id(ecs, e3, kly_pair(KLY_ID(InWorld), we2));
+    kly_ecs_progress(ecs, DT);
+    KLY_EXPECT_EQ_INT(kly_physics_world_body_count(w1), 1);
+    KLY_EXPECT_EQ_INT(kly_physics_world_body_count(w2), 2);
+    KlyBodyId hb = kly_get(ecs, e1, KlyPhysicsHandle)->body;
+    KLY_EXPECT(kly_physics_body_shape(w1, hb) == g_asset_shape);
+    KLY_EXPECT(kly_physics_ecs_world(b2) == w2);
+
+    /* Portal crossing: body moves to w1, handle follows, transform is pulled. */
+    KLY_EXPECT(kly_physics_ecs_transfer(ecs, e3, w1, (KlyRigidTransform){ { 0, 0, 0, 1 }, { 50, 0, 0 } }));
+    kly_remove_id(ecs, e3, kly_pair(KLY_ID(InWorld), we2));
+    kly_add_id(ecs, e3, kly_pair(KLY_ID(InWorld), we1));
+    KLY_EXPECT_EQ_INT(kly_physics_world_body_count(w1), 2);
+    KLY_EXPECT_EQ_INT(kly_physics_world_body_count(w2), 1);
+    kly_ecs_progress(ecs, DT);
+    KLY_EXPECT_NEAR(tr(ecs, e3)->pos.x, 55.0, 1e-4);
+    KLY_EXPECT(tr(ecs, e3)->pos.y < 0.0f);
+
+    kly_physics_shape_release(g_asset_shape);
+    kly_physics_ecs_unbind(b1);
+    kly_physics_ecs_unbind(b2);
+    kly_physics_world_destroy(w1);
+    kly_physics_world_destroy(w2);
+    kly_ecs_destroy(ecs); /* handles were forgotten by unbind: no dangling worlds */
+    kly_physics_destroy(phys);
+}
+
+/* ---- determinism through the ECS ---- */
+
+static uint64_t ecs_run(uint32_t workers) {
+    Rig r = rig_make(workers);
+    spawn_ground(r.ecs);
+    for (int t = 0; t < 12; ++t)
+        for (int i = 0; i < 6; ++i) {
+            KlyEntity e = spawn(r.ecs, kly_v3((float)(t % 4) * 3.0f + (float)(i % 2) * 0.125f, 0.5f + (float)i,
+                                              (float)(t / 4) * 3.0f),
+                                KLY_MOTION_DYNAMIC, i % 3 ? KLY_SHAPE_BOX : KLY_SHAPE_SPHERE, kly_v3(0.5f, 0.5f, 0.5f));
+            kly_entity_set_guid(r.ecs, e, kly_hash_u64((uint64_t)(t * 16 + i) + 1));
+        }
+    uint64_t h = 0;
+    for (int i = 0; i < 150; ++i) {
+        kly_ecs_progress(r.ecs, DT);
+        h = kly_hash_combine(h, kly_ecs_state_hash(r.ecs));
+    }
+    h = kly_hash_combine(h, kly_physics_world_state_hash(r.world));
+    rig_free(&r);
+    return h;
+}
+
+KLY_TEST(physics_ecs_determinism_across_thread_counts) {
+    uint64_t base = ecs_run(0);
+    KLY_EXPECT_EQ_U64(ecs_run(0), base);
+    KLY_EXPECT_EQ_U64(ecs_run(1), base);
+    KLY_EXPECT_EQ_U64(ecs_run(3), base);
+}
+
+KLY_TEST(physics_ecs_state_hash_ignores_handles) {
+    /* Same authored data, bodies created vs not: the ECS state hash only
+     * differs through the (non-transient) Transform values, never through
+     * the transient handle. */
+    Rig r = rig_make(0);
+    KlyEntity e = spawn(r.ecs, kly_v3(0, 0, 0), KLY_MOTION_STATIC, KLY_SHAPE_BOX, kly_v3(1, 1, 1));
+    kly_ecs_progress(r.ecs, DT);
+    uint64_t h1 = kly_ecs_state_hash(r.ecs);
+    KlyPhysicsHandle *h = kly_get_mut(r.ecs, e, KlyPhysicsHandle);
+    KLY_REQUIRE(h);
+    KlyPhysicsHandle saved = *h;
+    h->synced_pos = kly_v3(9, 9, 9);
+    h->world = 12345;
+    KLY_EXPECT_EQ_U64(kly_ecs_state_hash(r.ecs), h1);
+    *h = saved;
+    rig_free(&r);
+}

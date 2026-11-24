@@ -9,10 +9,12 @@
 //! Each engine module lists its sources and test suites in
 //! engine/<module>/module.zig and is added to `modules` below.
 const std = @import("std");
+const jolt_build = @import("third_party/jolt/build_jolt.zig");
 
 const modules = .{
     @import("engine/core/module.zig"),
     @import("engine/ecs/module.zig"),
+    @import("engine/physics/module.zig"),
 };
 
 const c_flags_common = [_][]const u8{
@@ -38,6 +40,9 @@ pub fn build(b: *std.Build) void {
     const werror = b.option(bool, "werror", "Treat warnings as errors (default: true)") orelse true;
     const filter = b.option([]const u8, "filter", "Only run test suites whose name contains this");
     const test_filter = b.option([]const u8, "test-filter", "Only run test cases whose name contains this");
+    // Jolt at -O0 makes even small test scenes slow; it is third-party code
+    // built with fixed determinism flags, so default it to ReleaseFast.
+    const jolt_optimize = b.option(std.builtin.OptimizeMode, "jolt-optimize", "Optimisation mode for Jolt (default: fast)") orelse .fast;
 
     var flags: std.ArrayList([]const u8) = .empty;
     flags.appendSlice(b.allocator, &c_flags_common) catch @panic("OOM");
@@ -49,6 +54,17 @@ pub fn build(b: *std.Build) void {
     engine_mod.addIncludePath(b.path("include"));
     engine_mod.addIncludePath(b.path("engine"));
     inline for (modules) |m| engine_mod.addCSourceFiles(.{ .files = &m.files, .flags = cflags });
+
+    // ---- Jolt and the C++ backend files that include it ----
+    const jolt = jolt_build.build(b, target, jolt_optimize);
+    engine_mod.addIncludePath(jolt.include);
+    engine_mod.link_libcpp = true;
+    var cxx: std.ArrayList([]const u8) = .empty;
+    cxx.appendSlice(b.allocator, &jolt_build.cxx_flags) catch @panic("OOM");
+    cxx.appendSlice(b.allocator, &.{ "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers" }) catch @panic("OOM");
+    if (werror) cxx.append(b.allocator, "-Werror") catch @panic("OOM");
+    inline for (modules) |m| if (@hasDecl(m, "jolt_files")) engine_mod.addCSourceFiles(.{ .files = &m.jolt_files, .flags = cxx.items });
+    engine_mod.linkLibrary(jolt.lib);
     if (target.result.os.tag == .windows) {
         engine_mod.linkSystemLibrary("bcrypt", .{});
     } else {
