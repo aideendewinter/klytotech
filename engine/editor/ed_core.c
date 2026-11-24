@@ -192,6 +192,7 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_register_panel(ed, "Zone Map", KUI_ICON_MAP, ed_zonemap_panel, NULL, 0);
     ed_register_panel(ed, "Zone Settings", KUI_ICON_TAG, ed_zone_settings_panel, NULL, 0);
     ed_register_panel(ed, "Build", KUI_ICON_HAMMER, ed_build_panel, NULL, 0);
+    ed_register_panel(ed, "Terrain", KUI_ICON_GLOBE, ed_terrain_panel, NULL, 0);
     ed_register_panel(ed, "Console", KUI_ICON_TERMINAL, ed_console_panel, NULL, 0);
     ed_register_panel(ed, "Play", KUI_ICON_PLAY, ed_play_panel, NULL, 0);
     ed_register_panel(ed, "Extensions", KUI_ICON_PLUG, ed_extensions_panel, NULL, 0);
