@@ -8,12 +8,12 @@
 //!
 //! Each engine module lists its sources and test suites in
 //! engine/<module>/module.zig and is added to `modules` below. Optional
-//! module declarations: `cxx_files` (C++ sources) and `uses` (third-party
-//! libraries and generated sources, see build_deps.zig).
+//! module declarations: `cxx_files` (C++ sources), `uses` (third-party
+//! libraries and generated sources, see build_deps.zig) and `test_uses`
+//! (extra inputs of the module's test suites, also in build_deps.zig).
 //!
 //! The editor is a separate library (`editor_module`) on top of the engine,
-//! so game binaries never link editor-only code. Executables live in
-//! apps/<name>/ (see `apps` below).
+//! so game binaries never link editor-only code (see `editor_apps`).
 const std = @import("std");
 const jolt_build = @import("third_party/jolt/build_jolt.zig");
 const deps = @import("build_deps.zig");
@@ -30,6 +30,7 @@ const modules = .{
     @import("engine/module/module.zig"),
     @import("engine/graph/module.zig"),
     @import("engine/ui/module.zig"),
+    @import("engine/text/module.zig"),
     @import("engine/tiles/module.zig"),
     @import("engine/physics/module.zig"),
     @import("engine/rhi/module.zig"),
@@ -39,15 +40,21 @@ const modules = .{
     @import("engine/audio/module.zig"),
     @import("engine/portal/module.zig"),
     @import("engine/shift/module.zig"),
+    @import("engine/runtime/module.zig"),
+};
+
+/// Executables: name and sources (main first), linked with the engine and installed.
+const apps = .{
+    .{ "klyto-player", .{"apps/player/main.c"} },
+    .{ "klyto-example-jac", .{ "apps/example-jac/main.c", "examples/jac/gen_jac.c" } },
 };
 
 /// Editor-only systems and Dear ImGui panels: library klytotech_editor.
 const editor_module = @import("engine/editor/module.zig");
 
-/// Executables: apps/<dir>/main.c. `editor` links the editor library.
-const App = struct { name: []const u8, dir: []const u8, editor: bool };
-const apps = [_]App{
-    .{ .name = "klyto-editor", .dir = "apps/editor", .editor = true },
+/// Executables that link the editor library as well.
+const editor_apps = .{
+    .{ "klyto-editor", .{"apps/editor/main.c"} },
 };
 
 const c_flags_common = [_][]const u8{
@@ -149,16 +156,15 @@ pub fn build(b: *std.Build) void {
         ext_installs.append(b.allocator, &inst.step) catch @panic("OOM");
     }
 
-    // ---- apps ----
-    for (apps) |app| {
+    // ---- editor apps ----
+    inline for (editor_apps) |app| {
         const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
         mod.addIncludePath(b.path("include"));
-        mod.addCSourceFiles(.{ .files = &.{b.fmt("{s}/main.c", .{app.dir})}, .flags = cflags });
-        if (app.editor) mod.linkLibrary(editor);
+        mod.addCSourceFiles(.{ .files = &app[1], .flags = cflags });
+        mod.linkLibrary(editor);
         mod.linkLibrary(engine);
         media.use(mod);
-        const exe = b.addExecutable(.{ .name = app.name, .root_module = mod });
-        b.installArtifact(exe);
+        b.installArtifact(b.addExecutable(.{ .name = app[0], .root_module = mod }));
     }
 
     // ---- benchmarks: bench/bench_<name>.c ----
@@ -171,6 +177,16 @@ pub fn build(b: *std.Build) void {
         media.use(mod);
         const exe = b.addExecutable(.{ .name = "bench_" ++ name, .root_module = mod });
         bench_step.dependOn(&b.addRunArtifact(exe).step);
+    }
+
+    // ---- apps: apps/<name>/main.c ----
+    inline for (apps) |app| {
+        const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+        mod.addIncludePath(b.path("include"));
+        mod.addCSourceFiles(.{ .files = &app[1], .flags = cflags });
+        mod.linkLibrary(engine);
+        media.use(mod);
+        b.installArtifact(b.addExecutable(.{ .name = app[0], .root_module = mod }));
     }
 
     // ---- tests: tests/test_<suite>.c, one executable per suite ----
@@ -189,6 +205,7 @@ pub fn build(b: *std.Build) void {
                 .flags = cflags,
             });
             if (is_editor) mod.linkLibrary(editor);
+            if (@hasDecl(m, "test_uses")) for (m.test_uses) |dep| third_party.useTest(mod, dep);
             mod.linkLibrary(engine);
             media.use(mod);
             const exe = b.addExecutable(.{ .name = b.fmt("test_{s}", .{suite}), .root_module = mod });

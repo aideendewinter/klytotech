@@ -30,7 +30,7 @@ void ed_register_types(KlyEcs *ecs) {
                          .align = _Alignof(KlyCameraMode), .constants = modes, .constant_count = 3,
                          .underlying = KLY_TYPE_I32 };
     if (!kly_types_find(kly_ecs_types(ecs), "KlyCameraMode")) kly_types_register(kly_ecs_types(ecs), &mode);
-    kly_physics_ecs_register(ecs);
+    if (!kly_component_lookup(ecs, "KlyRigidBody")) kly_physics_ecs_register(ecs); /* the runtime has them already */
     kly_register(ecs, KlyPlayerStart);
     kly_register(ecs, KlyCameraRig);
     kly_register(ecs, KlyEditorProxy);

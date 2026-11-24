@@ -179,7 +179,11 @@ static void run_system(KlyEcs *ecs, System *s, float dt) {
         return;
     }
     if (s->desc.multi_threaded && ecs->jobs && s->bufs.len > 1) {
-        KlyVec(ChunkRef) chunks = { 0 };
+        /* Multi-threaded systems run one at a time on the calling thread
+         * (they fan out themselves), so one scratch list serves them all. */
+        KlyVec(ChunkRef) chunks;
+        memcpy(&chunks, &ecs->chunk_scratch, sizeof chunks);
+        kly_vec_clear(&chunks);
         const KlyQuery *q = s->query;
         for (uint32_t m = 0; m < q->matched.len; ++m) {
             const Table *t = &ecs->tables.data[q->matched.data[m].table];
@@ -190,7 +194,7 @@ static void run_system(KlyEcs *ecs, System *s, float dt) {
         uint32_t grain = chunks.len ? (chunks.len + batches - 1) / batches : 1;
         BatchCtx bc = { &rc, chunks.data };
         kly_job_parallel_for(ecs->jobs, chunks.len, grain, batch_run, &bc);
-        kly_vec_free(&chunks);
+        memcpy(&ecs->chunk_scratch, &chunks, sizeof chunks);
         return;
     }
     ecs_set_thread_buffer(ecs, s->bufs.data[0]);
@@ -224,7 +228,8 @@ void kly_ecs_run_phase(KlyEcs *ecs, KlyPhase phase, float dt) {
         sys_buf(ecs, s, want - 1);
     }
 
-    RunCtx *ctxs = kly_alloc(sizeof(RunCtx) * list->len);
+    kly_vec_grow_raw(&ecs->run_scratch, list->len, sizeof(RunCtx));
+    RunCtx *ctxs = ecs->run_scratch.data;
     for (uint32_t lvl = 0; lvl <= max_level; ++lvl) {
         KlyJobCounter counter = { 0 };
         for (uint32_t i = 0; i < list->len; ++i) {
@@ -242,7 +247,6 @@ void kly_ecs_run_phase(KlyEcs *ecs, KlyPhase phase, float dt) {
         }
         if (ecs->jobs) kly_job_wait(ecs->jobs, &counter);
     }
-    kly_free(ctxs);
 
     for (uint32_t i = 0; i < list->len; ++i) {
         System *s = &ecs->systems.data[list->data[i]];

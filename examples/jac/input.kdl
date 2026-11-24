@@ -1,0 +1,18 @@
+action "move_x" kind="axis" {
+    key "D"
+    key "A" scale=-1.0
+    gamepad-axis "left_x" deadzone=0.2
+}
+action "move_z" kind="axis" {
+    key "S"
+    key "W" scale=-1.0
+    gamepad-axis "left_y" deadzone=0.2
+}
+action "move_y" kind="axis" {
+    key "E"
+    key "Q" scale=-1.0
+}
+action "jump" kind="button" {
+    key "Space"
+    gamepad-button "south"
+}

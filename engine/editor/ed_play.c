@@ -154,6 +154,10 @@ bool kly_editor_play_start(KlyEditor *ed) {
     values_clear(p);
     p->frames_seen = p->last_seq = p->ticks = 0;
     p->prof_count = 0;
+    /* The child's runtime reads the project and world files from disk, so
+     * structural edits (new zones, edges, names) are saved first; zone
+     * content, saved or not, travels in the snapshot. */
+    kly_project_save(ed->project, ed->root);
     KlyStrBuf snap = { 0 };
     snapshot(ed, &snap);
     p->session++;

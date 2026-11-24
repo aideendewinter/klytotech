@@ -314,7 +314,7 @@ Structures are built on a 3D tile grid that a wave function collapse (WFC) solve
 
 **Authoring states.** Every placed tile is *auto* (owned by the solver), *pinned* (solver-chosen, then locked) or *manual* (placed or overridden by the designer). Locked tiles are hard constraints the solver never changes. A manual tile may break socket and constraint rules on purpose. The state is stored with the tile in zone files and undo records.
 
-**Solves are stored, not recomputed.** A zone's tiles section holds the final tiles and their states. Loading a zone never runs the solver; the solver runs only in response to an edit or an explicit Reroll.
+**Solves are stored, not recomputed.** A zone's tiles section holds the final tiles and their states, plus the intent that produced them (painted voxels, rooms, lines, manual intent, the build seed and any queued edits), so later edits and Rerolls build on it exactly as in the session that saved it. Loading a zone never runs the solver; the solver runs only in response to an edit or an explicit Reroll.
 
 **Edits re-solve only what they invalidate.** When a cell's intent changes, the cell is re-solved. When a tile changes (Place, Remove, a solve result, undo or redo), its dependents are checked: the six face neighbours on its layer and the higher layers of the same cell. Only *auto* dependents whose tile now breaks a rule are re-solved, together, with everything else fixed. If that hits a contradiction, the frontier grows a ring at a time around the failing cells (bounded, with the solver's backtracking and local restarts inside each attempt). Tiles a re-solve changes are checked the same way, so the change spreads only as far as the incompatibility does. Every other cell keeps its exact tile. Re-solves run on job threads and are applied in a fixed order, so the same edits give the same grid whatever the thread timing.
 
@@ -653,7 +653,7 @@ Game UI is a separate retained-mode framework, `kgui`, built for players rather 
 - **Two ways to build it.** Layouts are authored as `.kui` files (a small declarative text format) and edited in a WYSIWYG panel in the editor. They can also be built from C with an immediate-style builder that produces the same retained tree.
 - **Layout:** a flexbox subset (direction, wrap, grow and shrink, align, justify, gap), absolute anchoring, and safe-area insets. Layout reruns only on dirty subtrees.
 - **Styles:** a cascade of style sheets with states (hover, focus, pressed, disabled) and tweened transitions.
-- **Text:** FreeType + HarfBuzz shaping, multi-channel SDF glyph atlases, font fallback chains, right-to-left support, and IME input via SDL3.
+- **Text:** FreeType + HarfBuzz shaping, multi-channel SDF glyph atlases, font fallback chains, right-to-left support, and IME input via SDL3. The backend (`kly/text.h`) uses SheenBidi for the Unicode bidirectional algorithm and generates MSDFs with a C port of msdfgen's core; atlas pages only grow, so glyph UVs never move.
 - **Input:** mouse, touch, keyboard and gamepad. Focus navigation is spatial by default, and each node can override it explicitly.
 - **Data binding:** node properties can bind to reflected component fields (`player.Health.current`). Bindings update only when the value changes.
 - **World-space UI:** any panel can render into a texture shown on a mesh surface, the same mechanism as portal faces. Raycasts are routed back to it for in-world screens and terminals.

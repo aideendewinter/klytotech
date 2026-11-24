@@ -285,13 +285,6 @@ void ed_scene_gpu_destroy(EdSceneGpu *s);
 /* Adds the scene's passes; returns the colour graph texture id (0 = none). */
 uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene);
 
-/* Offscreen scene rendering with its own device (play-mode child): the
- * frame is read back to the CPU. */
-typedef struct EdOffscreen EdOffscreen;
-EdOffscreen *ed_offscreen_create(void);
-void ed_offscreen_destroy(EdOffscreen *o);
-bool ed_offscreen_render(EdOffscreen *o, const EdScene *scene, uint8_t *rgba);
-
 /* ---- UI test anchors (ed_kui.c) ---- */
 
 void ed_kui_begin_frame(KlyEditor *ed);

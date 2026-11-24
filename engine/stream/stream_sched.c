@@ -105,10 +105,16 @@ static void apply_node_completion(KlyStreamer *s, Request *r) {
 }
 
 void stream_drain_completions(KlyStreamer *s) {
-    RequestVec done = { 0 };
+    RequestVec done = s->scratch.done;
+    kly_vec_clear(&done);
     kly_mutex_lock(&s->lock);
-    done = s->done;
-    s->done = (RequestVec){ 0 };
+    if (!s->done.len) {
+        kly_mutex_unlock(&s->lock);
+        return;
+    }
+    s->scratch.done = s->done; /* swap buffers: neither side reallocates once grown */
+    s->done = done;
+    done = s->scratch.done;
     kly_mutex_unlock(&s->lock);
     /* Applied in key order, never in the order the jobs finished. */
     if (done.len > 1) qsort(done.data, done.len, sizeof(Request *), request_cmp);
@@ -119,7 +125,8 @@ void stream_drain_completions(KlyStreamer *s) {
         else apply_node_completion(s, r);
         kly_free(r);
     }
-    kly_vec_free(&done);
+    kly_vec_clear(&done);
+    s->scratch.done = done;
 }
 
 /* ---- residency ---- */
@@ -185,7 +192,10 @@ static void mark_ancestors(KlyMap *m, KlyHlodKey k, bool self) {
 }
 
 static void retire_init(KlyStreamer *s, Retire *rt) {
-    memset(rt, 0, sizeof *rt);
+    rt->unready = s->scratch.unready;
+    rt->unready_below = s->scratch.unready_below;
+    kly_map_clear(&rt->unready);
+    kly_map_clear(&rt->unready_below);
     if (!s->desc.presentation) return;
     kly_vec_foreach(ZoneRec *, zp, &s->wants) {
         const ZoneRec *z = *zp;
@@ -220,7 +230,8 @@ static int node_rec_cmp(const void *a, const void *b) {
 static void apply_nodes(KlyStreamer *s) {
     Retire rt;
     retire_init(s, &rt);
-    NodeRecVec sorted = { 0 };
+    NodeRecVec sorted = s->scratch.nodes;
+    kly_vec_clear(&sorted);
     kly_vec_foreach(NodeRec *, n, &s->nodes) kly_vec_push(&sorted, *n);
     if (sorted.len > 1) qsort(sorted.data, sorted.len, sizeof(NodeRec *), node_rec_cmp);
     kly_vec_clear(&s->nodes);
@@ -238,14 +249,14 @@ static void apply_nodes(KlyStreamer *s) {
         }
         kly_vec_push(&s->nodes, n);
     }
-    kly_vec_free(&sorted);
+    s->scratch.nodes = sorted;
     stream_sort_selected(s);
-    kly_map_free(&rt.unready);
-    kly_map_free(&rt.unready_below);
+    s->scratch.unready = rt.unready;
+    s->scratch.unready_below = rt.unready_below;
 }
 
 void stream_apply_residency(KlyStreamer *s) {
-    ZoneRecVec sorted = { 0 };
+    ZoneRecVec sorted = s->scratch.zones;
     stream_zones_sorted(s, &sorted);
     kly_vec_clear(&s->zones);
     kly_vec_foreach(ZoneRec *, zp, &sorted) {
@@ -258,20 +269,12 @@ void stream_apply_residency(KlyStreamer *s) {
         }
         kly_vec_push(&s->zones, z);
     }
-    kly_vec_free(&sorted);
+    s->scratch.zones = sorted;
     apply_nodes(s);
 }
 
 /* ---- scheduling ---- */
 
-typedef struct Want {
-    uint8_t kind, klass;
-    int64_t sub;
-    uint64_t id;
-    ZoneRec *zone;
-    NodeRec *node;
-} Want;
-typedef KlyVec(Want) WantVec;
 
 static int want_cmp(const void *a, const void *b) {
     const Want *x = a, *y = b;
@@ -345,7 +348,8 @@ static void submit_want(KlyStreamer *s, const Want *w) {
 }
 
 void stream_schedule(KlyStreamer *s) {
-    WantVec wants = { 0 };
+    WantVec wants = s->scratch.wants;
+    kly_vec_clear(&wants);
     collect_zone_requests(s, &wants);
     collect_node_requests(s, &wants);
     if (wants.len > 1) qsort(wants.data, wants.len, sizeof(Want), want_cmp);
@@ -353,7 +357,7 @@ void stream_schedule(KlyStreamer *s) {
         if (s->inflight >= s->desc.max_inflight) break;
         submit_want(s, w);
     }
-    kly_vec_free(&wants);
+    s->scratch.wants = wants;
 }
 
 /* ---- staleness ---- */

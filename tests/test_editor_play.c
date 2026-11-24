@@ -82,8 +82,8 @@ KLY_TEST(editor_play_runs_in_a_child_process) {
         edt_frames(&t, 3);
         KlyEditorRect r;
         KLY_EXPECT(kly_editor_ui_find(t.ed, "viewport.play", &r));
-        /* The child's sky colour shows inside the viewport. */
-        KLY_EXPECT(edt_count(&t, r.x, r.y, r.w, r.h, 0x2a3a52ff, 6) > 500);
+        /* The runtime's sky colour shows inside the viewport. */
+        KLY_EXPECT(edt_count(&t, r.x, r.y, r.w, r.h, 0x7299ccff, 8) > 500);
         edt_shot(&t, "play_mode");
     }
     kly_editor_play_pause(t.ed, true);

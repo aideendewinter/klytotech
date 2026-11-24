@@ -21,6 +21,9 @@ char *kly_strdup(const char *s);
 char *kly_strndup(const char *s, size_t n);
 /* Number of live allocations made through kly_alloc*; used by leak tests. */
 int64_t kly_mem_live_allocations(void);
+/* Allocations (and growing reallocations) made since startup, on every
+ * thread; tests use it to check that steady-state loops don't allocate. */
+uint64_t kly_mem_total_allocations(void);
 
 #define KLY_NEW(T) ((T *)kly_calloc(1, sizeof(T)))
 #define KLY_NEW_ARRAY(T, n) ((T *)kly_calloc((n), sizeof(T)))

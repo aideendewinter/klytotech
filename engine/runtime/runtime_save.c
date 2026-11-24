@@ -1,0 +1,176 @@
+/* Saves: everything goes through save.h (profiles, zone chunks, parked
+ * globals, the agents chunk, RNG streams, the GUID seed). The runtime adds
+ * one chunk of its own with the tick, the views and their active zones,
+ * and each world's physics origin; loading restores them and then settles
+ * streaming so the views' zones are instantiated again. */
+#include "runtime_internal.h"
+
+#define RT_CHUNK_VERSION 1u
+
+static void write_pos(KlyBinWriter *w, KlyGlobalPos p) {
+    kly_bin_vari(w, p.cell.x);
+    kly_bin_vari(w, p.cell.y);
+    kly_bin_vari(w, p.cell.z);
+    kly_bin_f32(w, p.local.x);
+    kly_bin_f32(w, p.local.y);
+    kly_bin_f32(w, p.local.z);
+}
+
+static KlyGlobalPos read_pos(KlyBinReader *r) {
+    KlyGlobalPos p;
+    p.cell.x = (int32_t)kly_bin_read_vari(r);
+    p.cell.y = (int32_t)kly_bin_read_vari(r);
+    p.cell.z = (int32_t)kly_bin_read_vari(r);
+    p.local.x = kly_bin_read_f32(r);
+    p.local.y = kly_bin_read_f32(r);
+    p.local.z = kly_bin_read_f32(r);
+    return p;
+}
+
+static void write_ivec(KlyBinWriter *w, KlyIVec3 v) {
+    kly_bin_vari(w, v.x);
+    kly_bin_vari(w, v.y);
+    kly_bin_vari(w, v.z);
+}
+
+static KlyIVec3 read_ivec(KlyBinReader *r) {
+    KlyIVec3 v;
+    v.x = (int32_t)kly_bin_read_vari(r);
+    v.y = (int32_t)kly_bin_read_vari(r);
+    v.z = (int32_t)kly_bin_read_vari(r);
+    return v;
+}
+
+static void chunk_write(void *user, KlyBinWriter *w) {
+    KlyRuntime *rt = user;
+    kly_bin_varu(w, RT_CHUNK_VERSION);
+    kly_bin_u64(w, rt->tick);
+    kly_bin_varu(w, KLY_RUNTIME_MAX_VIEWS);
+    for (uint32_t i = 0; i < KLY_RUNTIME_MAX_VIEWS; ++i) {
+        const RtView *v = &rt->views[i];
+        kly_bin_u8(w, v->used);
+        if (!v->used) continue;
+        kly_bin_u64(w, v->focus_guid);
+        kly_bin_str(w, v->camera_name ? v->camera_name : "");
+        kly_bin_u64(w, v->camera_guid);
+        bool active = v->has_tracker && v->tracker.has_active;
+        kly_bin_u8(w, active);
+        if (active) {
+            kly_bin_str(w, kly_world_key(v->tracker.world));
+            kly_bin_u64(w, v->tracker.active.key);
+            write_ivec(w, v->tracker.active.anchor);
+            kly_bin_u8(w, v->tracker.active.implicit);
+        }
+        kly_bin_u8(w, v->has_focus);
+        if (v->has_focus) {
+            write_pos(w, v->focus);
+            write_pos(w, v->prev_focus);
+        }
+    }
+    kly_bin_varu(w, rt->worlds.len);
+    kly_vec_foreach(RtWorld *, rw, &rt->worlds) {
+        kly_bin_str(w, kly_world_key((*rw)->world));
+        write_ivec(w, (*rw)->origin);
+    }
+}
+
+static bool chunk_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
+    KlyRuntime *rt = user;
+    uint64_t version = kly_bin_read_varu(r);
+    if (version != RT_CHUNK_VERSION) {
+        kly_sb_appendf(warnings, "runtime chunk version %llu is not supported\n", (unsigned long long)version);
+        return false;
+    }
+    rt->tick = kly_bin_read_u64(r);
+    rt->accumulator = 0;
+    uint64_t nviews = kly_bin_read_varu(r);
+    for (uint32_t i = 0; i < KLY_RUNTIME_MAX_VIEWS; ++i) kly_runtime_view_clear(rt, i);
+    for (uint64_t i = 0; i < nviews && !r->failed; ++i) {
+        if (!kly_bin_read_u8(r)) continue;
+        uint64_t focus = kly_bin_read_u64(r);
+        KlyStr cam = kly_bin_read_str(r);
+        uint64_t cam_guid = kly_bin_read_u64(r);
+        RtView tmp = { 0 };
+        RtView *v = i < KLY_RUNTIME_MAX_VIEWS ? &rt->views[i] : &tmp;
+        if (focus) kly_runtime_view_follow(rt, (uint32_t)i, focus);
+        else if (cam.len) {
+            char *name = kly_strndup(cam.ptr, cam.len);
+            kly_runtime_view_follow_camera(rt, (uint32_t)i, name);
+            kly_free(name);
+        }
+        v->camera_guid = cam_guid;
+        if (kly_bin_read_u8(r)) {
+            KlyStr wk = kly_bin_read_str(r);
+            char key[KLY_WORLD_KEY_MAX + 1] = { 0 };
+            memcpy(key, wk.ptr, KLY_MIN(wk.len, (size_t)KLY_WORLD_KEY_MAX));
+            KlyZoneRef a = { kly_project_world(rt->project, key), { 0, 0, 0 }, 0, false };
+            a.key = kly_bin_read_u64(r);
+            a.anchor = read_ivec(r);
+            a.implicit = kly_bin_read_u8(r) != 0;
+            if (a.world && v != &tmp) {
+                kly_zone_tracker_init(&v->tracker, a.world);
+                v->has_tracker = true;
+                v->tracker.active = a;
+                v->tracker.has_active = true;
+                v->active_key = a.key;
+                v->anchor = a.anchor;
+                v->has_anchor = true;
+                v->implicit_dirty = true;
+            }
+        }
+        if (kly_bin_read_u8(r)) {
+            v->focus = read_pos(r);
+            v->prev_focus = read_pos(r);
+            v->has_focus = v != &tmp;
+        }
+    }
+    uint64_t nworlds = kly_bin_read_varu(r);
+    for (uint64_t i = 0; i < nworlds && !r->failed; ++i) {
+        KlyStr wk = kly_bin_read_str(r);
+        KlyIVec3 origin = read_ivec(r);
+        char key[KLY_WORLD_KEY_MAX + 1] = { 0 };
+        memcpy(key, wk.ptr, KLY_MIN(wk.len, (size_t)KLY_WORLD_KEY_MAX));
+        RtWorld *rw = rt_world(rt, kly_project_world(rt->project, key));
+        if (!rw) continue;
+        if (rw->physics) {
+            /* Bodies of zones loaded now move with the origin; zones loaded
+             * after this get offsets for it directly. */
+            if (!kly_iv3_eq(origin, rw->origin))
+                kly_physics_rebase(rw->physics, kly_world_rebase_offset(rw->world, rw->origin, origin));
+            rw->origin = origin;
+            kly_vec_foreach(RtZoneOffset, z, &rw->zones)
+                kly_physics_ecs_set_zone_offset(rw->binding, z->zone, kly_world_rebase_offset(rw->world, z->anchor, origin));
+        } else {
+            rw->origin = origin;
+        }
+    }
+    if (r->failed) {
+        kly_sb_appendf(warnings, "runtime chunk is truncated\n");
+        return false;
+    }
+    return true;
+}
+
+void rt_save_init(KlyRuntime *rt) {
+    kly_save_register_chunk(rt->save, &(KlySaveChunkDesc){
+        .id = RT_CHUNK_RUNTIME, .name = "runtime", .write = chunk_write, .read = chunk_read, .user = rt });
+}
+
+void kly_runtime_save_mem(KlyRuntime *rt, KlyBinWriter *out) { kly_save_write_mem(rt->save, out); }
+
+bool kly_runtime_save(KlyRuntime *rt, const char *path) { return kly_save_write_file(rt->save, path); }
+
+static bool after_load(KlyRuntime *rt, bool ok) {
+    if (!ok) return false;
+    /* The save only knows zones by key; bring the views' zones back now,
+     * like a loading screen, so the next tick starts complete. */
+    return kly_runtime_settle(rt, 0);
+}
+
+bool kly_runtime_load_mem(KlyRuntime *rt, const void *data, size_t size, KlySaveReport *report) {
+    return after_load(rt, kly_save_read_mem(rt->save, data, size, report));
+}
+
+bool kly_runtime_load(KlyRuntime *rt, const char *path, KlySaveReport *report) {
+    return after_load(rt, kly_save_read_file(rt->save, path, report));
+}

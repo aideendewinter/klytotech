@@ -34,7 +34,8 @@ done
 
 # Third-party include paths and sources (build_deps.zig), and the generated
 # shader table.
-kly_dep_includes=(); kly_dep_defines=(); kly_dep_c=(); kly_dep_cxx=()
+kly_dep_includes=(); kly_dep_defines=(); kly_dep_c=(); kly_dep_cxx=(); kly_dep_libs=()
+kly_prep="$out/prep" # deps.sh names installed files relative to this
 if [[ $uses_deps == 1 ]]; then
     "${ZIG:-zig}" build sanitize-prep --prefix "$out/prep" \
         --cache-dir "${XDG_CACHE_HOME:-$HOME/.cache}/klytotech-zig" >/dev/null
@@ -62,7 +63,8 @@ tp="$out/third-party"
 flags+=(-I"$tp/include")
 mapfile -t tp_macros < <(grep -oE '\.\{ "MA_[A-Z_]+", "1" \}' "$root/third_party/deps.zig" | grep -oE 'MA_[A-Z_]+')
 for m in "${tp_macros[@]}"; do flags+=(-D"$m=1"); done
-tp_libs=("$tp/lib/libkly_third_party.a" "$tp/lib/libSDL3.a")
+# Prebuilt libraries from build_deps.zig (kly_dep_libs: the text stack) link the same way.
+tp_libs=("${kly_dep_libs[@]}" "$tp/lib/libkly_third_party.a" "$tp/lib/libSDL3.a")
 
 # Rebuild everything when any header changed since the last run (headers
 # are shared widely; per-file dependency tracking isn't worth it here).

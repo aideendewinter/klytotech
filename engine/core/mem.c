@@ -15,6 +15,7 @@
 /* ---- Heap ------------------------------------------------------------- */
 
 static _Atomic int64_t g_live_allocs;
+static _Atomic uint64_t g_total_allocs;
 
 static void *check_oom(void *p, size_t size) {
     if (KLY_UNLIKELY(!p && size)) kly_panic("out of memory (%zu bytes)", size);
@@ -24,17 +25,20 @@ static void *check_oom(void *p, size_t size) {
 void *kly_alloc(size_t size) {
     void *p = check_oom(malloc(size ? size : 1), size);
     g_live_allocs++;
+    g_total_allocs++;
     return p;
 }
 
 void *kly_calloc(size_t count, size_t size) {
     void *p = check_oom(calloc(count ? count : 1, size ? size : 1), count * size);
     g_live_allocs++;
+    g_total_allocs++;
     return p;
 }
 
 void *kly_realloc(void *ptr, size_t size) {
     if (!ptr) return kly_alloc(size);
+    g_total_allocs++;
     return check_oom(realloc(ptr, size ? size : 1), size);
 }
 
@@ -54,6 +58,7 @@ void *kly_alloc_aligned(size_t size, size_t align) {
 #endif
     check_oom(p, size);
     g_live_allocs++;
+    g_total_allocs++;
     return p;
 }
 
@@ -77,6 +82,7 @@ char *kly_strndup(const char *s, size_t n) {
 char *kly_strdup(const char *s) { return kly_strndup(s, strlen(s)); }
 
 int64_t kly_mem_live_allocations(void) { return g_live_allocs; }
+uint64_t kly_mem_total_allocations(void) { return g_total_allocs; }
 
 /* ---- Arena ------------------------------------------------------------ */
 
