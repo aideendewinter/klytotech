@@ -1121,6 +1121,9 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     kly_vec_free(&rt->s_tiers);
     kly_vec_free(&rt->s_draw);
     kly_vec_free(&rt->s_hlod);
+    kly_vec_free(&rt->hlod_drawn);
+    kly_vec_free(&rt->s_hlod_now);
+    kly_vec_free(&rt->s_fading);
     kly_vec_free(&rt->s_new_implicit);
     kly_vec_foreach(RtHlodMesh *, m, &rt->hlod_retired) rt_render_hlod_free(*m);
     kly_vec_free(&rt->hlod_retired);

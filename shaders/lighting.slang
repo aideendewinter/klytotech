@@ -1,0 +1,194 @@
+// Lighting shared by the FULL path: lights, PBR BRDF (GGX + Smith +
+// Schlick, Lambert diffuse), cascaded sun shadows and the point/spot shadow
+// atlas (PCF built from gathers, so no comparison samplers are needed),
+// and the procedural sky also used for the ambient term.
+//
+// Light units: colours are radiance scaled so that a white Lambertian
+// surface facing a light of colour c reflects c (the 1/pi of the BRDF is
+// folded into the light).
+module lighting;
+
+import bindless;
+import render_common;
+
+public static const float PI = 3.14159265;
+
+// RenderGpuLight (render_internal.h): 64 bytes.
+public struct Light {
+    public float3 pos;
+    public float range;
+    public float3 color;
+    public uint type; // 0 point, 1 spot
+    public float3 dir;
+    public float cos_outer;
+    public float cos_inner;
+    public int shadow_tile; // first tile in the local shadow atlas, -1 = none
+};
+
+public Light load_light(uint buffer, uint index) {
+    RWByteAddressBuffer b = buf(buffer);
+    uint at = index * 64;
+    float4 a = asfloat(b.Load4(at));
+    float4 c = asfloat(b.Load4(at + 16));
+    float4 d = asfloat(b.Load4(at + 32));
+    uint4 e = b.Load4(at + 48);
+    Light l;
+    l.pos = a.xyz;
+    l.range = a.w;
+    l.color = c.xyz;
+    l.type = asuint(c.w);
+    l.dir = d.xyz;
+    l.cos_outer = d.w;
+    l.cos_inner = asfloat(e.x);
+    l.shadow_tile = int(e.y);
+    return l;
+}
+
+// ---- BRDF ----
+
+public float d_ggx(float ndh, float a) {
+    float a2 = a * a;
+    float d = ndh * ndh * (a2 - 1.0) + 1.0;
+    return a2 / (PI * d * d);
+}
+
+public float v_smith(float ndv, float ndl, float a) {
+    float a2 = a * a;
+    float gv = ndl * sqrt(ndv * ndv * (1.0 - a2) + a2);
+    float gl = ndv * sqrt(ndl * ndl * (1.0 - a2) + a2);
+    return 0.5 / max(gv + gl, 1e-5);
+}
+
+public float3 f_schlick(float3 f0, float vdh) {
+    float f = pow(1.0 - vdh, 5.0);
+    return f0 + (1.0 - f0) * f;
+}
+
+public struct Surface {
+    public float3 albedo;  // diffuse colour
+    public float3 f0;      // specular reflectance at normal incidence
+    public float alpha;    // roughness^2
+    public float3 n;
+    public float3 v;
+};
+
+// Reflected radiance from a light with radiance `radiance` along l.
+public float3 shade(Surface s, float3 l, float3 radiance) {
+    float ndl = saturate(dot(s.n, l));
+    if (ndl <= 0.0) return float3(0);
+    float3 h = normalize(s.v + l);
+    float ndv = max(dot(s.n, s.v), 1e-4);
+    float ndh = saturate(dot(s.n, h));
+    float vdh = saturate(dot(s.v, h));
+    float3 f = f_schlick(s.f0, vdh);
+    float3 spec = f * (d_ggx(ndh, s.alpha) * v_smith(ndv, ndl, s.alpha) * PI);
+    float3 diff = (1.0 - f) * s.albedo;
+    return (diff + spec) * radiance * ndl;
+}
+
+// Karis' analytic approximation of the split-sum environment BRDF.
+public float3 env_brdf(float3 f0, float roughness, float ndv) {
+    float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
+    float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
+    float4 r = roughness * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * ndv)) * r.x + r.y;
+    float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + ab.y;
+}
+
+// ---- Sky ----
+
+// Zenith colour, horizon brightening, ground below, sun disk and glow.
+public float3 sky_radiance(float3 dir, float3 zenith, float3 ground, float3 sun_dir, float3 sun_color) {
+    float3 horizon = lerp(zenith, float3(1.0, 1.0, 1.0) * max(luminance(zenith), 0.05) * 1.6, 0.35);
+    float3 c;
+    if (dir.y >= 0.0) c = lerp(horizon, zenith, pow(saturate(dir.y), 0.35));
+    else c = lerp(horizon, ground, saturate(-dir.y * 6.0));
+    float cd = dot(dir, sun_dir);
+    c += sun_color * (pow(saturate(cd), 256.0) * 0.6 + pow(saturate(cd), 8.0) * 0.08);
+    if (cd > 0.99995) c += sun_color * 40.0;
+    return c;
+}
+
+// ---- Shadows ----
+
+// Shadow lookup with a bilinear-filtered comparison built from one gather:
+// 1 = lit. `uv` in atlas texture coordinates, `size` the atlas size.
+float pcf_gather(uint atlas, uint sampler, float2 uv, float2 size, float ref, float4 clamp_rect) {
+    float2 p = uv * size - 0.5;
+    float2 base = floor(p);
+    float2 f = p - base;
+    float2 at = clamp((base + 1.0) / size, clamp_rect.xy, clamp_rect.zw);
+    float4 g = tex(atlas).GatherRed(smp(sampler), at);
+    // gather order: (0,1), (1,1), (1,0), (0,0)
+    float4 lit = float4(ref <= g.x ? 1.0 : 0.0, ref <= g.y ? 1.0 : 0.0, ref <= g.z ? 1.0 : 0.0, ref <= g.w ? 1.0 : 0.0);
+    return lerp(lerp(lit.w, lit.z, f.x), lerp(lit.x, lit.y, f.x), f.y);
+}
+
+// Sun visibility from the cascade covering `view_depth`. World positions
+// are camera-relative; n is the geometric normal (normal offset).
+public float sun_shadow(uint view, float3 world, float3 n, float view_depth) {
+    RWByteAddressBuffer b = buf(view);
+    uint4 sh = b.Load4(VIEW_SHADOW);
+    uint count = sh.y;
+    if (count == 0) return 1.0;
+    float4 far = asfloat(b.Load4(VIEW_CASCADE_FAR));
+    uint c = 0;
+    while (c < count && view_depth > far[c]) c++;
+    if (c >= count) return 1.0;
+    float4 params = asfloat(b.Load4(VIEW_SHADOW_PARAMS));
+    float4 texel = asfloat(b.Load4(VIEW_LOCAL_PARAMS));
+    uint4 misc = b.Load4(VIEW_MISC);
+    float4x4 vp = load_mat(view, VIEW_CASCADE_VP + c * 64);
+    float4 clip = mat_point(vp, world + n * (texel[c] * 1.5));
+    float2 uv = clip.xy * 0.5 + 0.5;
+    if (any(uv < 0.0) || any(uv > 1.0) || clip.z > 1.0) return 1.0;
+    uint cols = count > 1 ? 2 : 1, rows = count > 2 ? 2 : 1;
+    float2 tile = float2(float(c % cols), float(c / cols));
+    float2 scale = float2(1.0 / float(cols), 1.0 / float(rows));
+    float2 size = float2(1.0 / params.x, 1.0 / params.y);
+    float2 half_texel = 0.5 * params.xy;
+    float4 rect = float4(tile * scale + half_texel, (tile + 1.0) * scale - half_texel);
+    float2 auv = (tile + uv) * scale;
+    float ref = clip.z - 0.0005;
+    int taps = int(params.w); // 1: one bilinear tap, 2: 2x2, 3: 3x3
+    if (taps <= 1) return pcf_gather(sh.x, misc.z, auv, size, ref, rect);
+    float sum = 0.0, n_taps = 0.0;
+    float lo = taps == 2 ? -0.5 : -1.0, hi = taps == 2 ? 0.5 : 1.0;
+    for (float y = lo; y <= hi + 0.01; y += 1.0) {
+        for (float x = lo; x <= hi + 0.01; x += 1.0) {
+            sum += pcf_gather(sh.x, misc.z, auv + float2(x, y) * params.xy, size, ref, rect);
+            n_taps += 1.0;
+        }
+    }
+    return sum / n_taps;
+}
+
+// Point/spot visibility from the local shadow atlas. Tiles (80 bytes):
+// float4x4 view-projection (camera-relative), float4 uv rect (x, y, w, h).
+public float local_shadow(uint view, Light l, float3 world, float3 n) {
+    if (l.shadow_tile < 0) return 1.0;
+    RWByteAddressBuffer b = buf(view);
+    uint4 sh = b.Load4(VIEW_SHADOW);
+    uint4 misc = b.Load4(VIEW_MISC);
+    float4 params = asfloat(b.Load4(VIEW_SHADOW_PARAMS));
+    uint tile = uint(l.shadow_tile);
+    float3 d = world - l.pos;
+    if (l.type == 0) { // point: cube face by the major axis (+X, -X, +Y, -Y, +Z, -Z)
+        float3 a = abs(d);
+        uint face = a.x >= a.y && a.x >= a.z ? (d.x >= 0.0 ? 0 : 1) : a.y >= a.z ? (d.y >= 0.0 ? 2 : 3) : (d.z >= 0.0 ? 4 : 5);
+        tile += face;
+    }
+    float dist = length(d);
+    float4x4 vp = load_mat(sh.w, tile * 80);
+    float4 rect = asfloat(buf(sh.w).Load4(tile * 80 + 64));
+    float4 clip = mat_point(vp, world + n * (0.02 + dist * 0.01));
+    if (clip.w <= 1e-4) return 1.0;
+    float3 p = clip.xyz / clip.w;
+    float2 uv = p.xy * 0.5 + 0.5;
+    if (any(uv < 0.0) || any(uv > 1.0) || p.z > 1.0) return 1.0;
+    float2 size = float2(1.0 / params.z, 1.0 / params.z);
+    float2 auv = rect.xy + uv * rect.zw;
+    float4 clamp_rect = float4(rect.xy + 0.5 * params.z, rect.xy + rect.zw - 0.5 * params.z);
+    return pcf_gather(sh.z, misc.z, auv, size, p.z - 0.0002, clamp_rect);
+}

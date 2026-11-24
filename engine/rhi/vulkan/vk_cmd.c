@@ -564,6 +564,33 @@ bool kly_rhi_upload_texture_now(KlyRhi *rhi, KlyTexture dst, uint32_t mip, uint3
     return true;
 }
 
+bool kly_rhi_upload_texture_mips_now(KlyRhi *rhi, KlyTexture dst, const void *const *data, const uint64_t *sizes,
+                                     uint32_t count, uint32_t final_access) {
+    VkTextureRes *t = vk_texture(rhi, dst);
+    if (!t || !count || count > (t->desc.mip_levels ? t->desc.mip_levels : 1u) || t->desc.type == KLY_TEXTURE_3D) return false;
+    uint64_t offsets[VK_MAX_MIPS], total = 0;
+    for (uint32_t m = 0; m < count; m++) {
+        uint64_t need = kly_format_mip_bytes(t->desc.format, t->desc.width, t->desc.height, m);
+        if (sizes[m] < need) return false;
+        offsets[m] = total;
+        total = KLY_ALIGN_UP(total + need, 16ull);
+    }
+    KlyBuffer tmp = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = total, .memory = KLY_MEMORY_UPLOAD, .name = "upload mips" });
+    if (!tmp.id) return false;
+    uint8_t *map = kly_rhi_buffer_map(rhi, tmp);
+    for (uint32_t m = 0; m < count; m++)
+        memcpy(map + offsets[m], data[m], kly_format_mip_bytes(t->desc.format, t->desc.width, t->desc.height, m));
+    KlyCmd *cmd = now_begin(rhi);
+    KlyBarrier b = { .texture = dst, .after = KLY_RHI_ACCESS_TRANSFER_WRITE, .discard = true };
+    kly_cmd_barriers(cmd, &b, 1);
+    for (uint32_t m = 0; m < count; m++) kly_cmd_copy_buffer_to_texture(cmd, tmp, offsets[m], dst, m, 0);
+    b = (KlyBarrier){ .texture = dst, .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = final_access };
+    kly_cmd_barriers(cmd, &b, 1);
+    now_end(rhi, cmd);
+    kly_rhi_buffer_destroy(rhi, tmp);
+    return true;
+}
+
 bool kly_rhi_readback_buffer_now(KlyRhi *rhi, KlyBuffer src, uint64_t offset, void *out, uint64_t size) {
     VkBufferRes *r = vk_buffer(rhi, src);
     if (!r || offset + size > r->size) return false;
@@ -675,6 +702,6 @@ void vk_frame_resolve_scopes(KlyRhi *rhi, VkFrame *f) {
 
 uint32_t kly_rhi_gpu_scopes(KlyRhi *rhi, KlyGpuScope *out, uint32_t max) {
     uint32_t n = KLY_MIN(max, rhi->scope_results.len);
-    if (out) memcpy(out, rhi->scope_results.data, n * sizeof *out);
+    if (out && n) memcpy(out, rhi->scope_results.data, n * sizeof *out);
     return out ? n : rhi->scope_results.len;
 }

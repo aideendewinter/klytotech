@@ -318,6 +318,10 @@ typedef struct SceneCtx {
     KlyVec3 origin; /* active origin (metres, global) */
 } SceneCtx;
 
+/* A solved tile: its kit mesh (placed like the runtime places it: on the
+ * cell's floor, centred in X and Z, rotated and mirrored by the cell's
+ * transform), with the old coloured box as the proxy when the mesh isn't
+ * cooked. */
 static void add_tile_box(void *user, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell c) {
     SceneCtx *sc = user;
     KlyVec3 u = unit3(sc->b);
@@ -335,8 +339,13 @@ static void add_tile_box(void *user, int32_t x, int32_t y, int32_t z, uint32_t l
     case KLY_TILE_STATE_MANUAL: col = 0xc678ddff; break;
     default: break;
     }
-    KlyMat4 m = kly_mat4_trs(p, kly_quat_axis_angle(kly_v3(0, 1, 0), (float)(c.xform & 3) * KLY_PI * 0.5f), s);
-    kly_vec_push(&sc->s->boxes, (EdSceneBox){ .model = m, .color = col, .zone = sc->s->zones.len });
+    KlyQuat rot = kly_quat_axis_angle(kly_v3(0, 1, 0), (float)(c.xform & KLY_XFORM_ROT_MASK) * KLY_PI * 0.5f);
+    KlyMat4 m = kly_mat4_trs(p, rot, s);
+    KlyVec3 floor = kly_v3(((float)x + 0.5f) * u.x - sc->origin.x, (float)y * u.y - sc->origin.y,
+                           ((float)z + 0.5f) * u.z - sc->origin.z);
+    KlyVec3 mirror = kly_v3((c.xform & KLY_XFORM_MIRROR) ? -1.0f : 1.0f, 1, 1);
+    kly_vec_push(&sc->s->meshes, ((EdSceneMesh){ .path = d->mesh, .transform = kly_mat4_trs(floor, rot, mirror), .proxy = m,
+                                                .proxy_color = col, .zone = sc->s->zones.len }));
 }
 
 void ed_build_scene(KlyEditor *ed, EdScene *scene) {
@@ -345,10 +354,12 @@ void ed_build_scene(KlyEditor *ed, EdScene *scene) {
     KlyDVec3 o = ed_active_origin(ed);
     SceneCtx sc = { b, scene, kly_v3((float)o.x, (float)o.y, (float)o.z) };
     KlyCellBox box = kly_cell_box_expand(zone_cells(b, ed->zones.active), 8);
-    EdSceneZone z = { .key = ed->zones.active ^ 0x7113ed17ull, .tier = KLY_EDITOR_TIER_ACTIVE, .first_box = scene->boxes.len };
+    EdSceneZone z = { .key = ed->zones.active ^ 0x7113ed17ull, .tier = KLY_EDITOR_TIER_ACTIVE, .first_box = scene->boxes.len,
+                      .first_mesh = scene->meshes.len };
     kly_tile_grid_visit(b->grid, box, add_tile_box, &sc);
     z.box_count = scene->boxes.len - z.first_box;
-    if (z.box_count) kly_vec_push(&scene->zones, z);
+    z.mesh_count = scene->meshes.len - z.first_mesh;
+    if (z.box_count || z.mesh_count) kly_vec_push(&scene->zones, z);
 }
 
 static KlyVec3 cell_local(EdBuild *b, KlyIVec3 c) {

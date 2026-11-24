@@ -313,6 +313,7 @@ static bool create_device(KlyRhi *rhi) {
     en.f.features.samplerAnisotropy = sup.f.features.samplerAnisotropy;
     en.f.features.fillModeNonSolid = sup.f.features.fillModeNonSolid;
     en.f.features.textureCompressionBC = sup.f.features.textureCompressionBC;
+    rhi->bc_enabled = sup.f.features.textureCompressionBC;
     en.f.features.shaderInt16 = sup.f.features.shaderInt16;
     en.f.features.shaderInt64 = sup.f.features.shaderInt64;
     en.f.features.depthClamp = sup.f.features.depthClamp;

@@ -1,8 +1,10 @@
-/* The renderer side of the runtime (see runtime_render.h): the model
- * library from cooked assets, zone batch cooking and HLOD baking (pure CPU,
- * any thread), GPU zones, offscreen frames with readback and swapchain
- * presentation. Presentation only: nothing here feeds back into the
- * simulation. */
+/* The renderer side of the runtime (see runtime_render.h): the asset
+ * library (cooked models and images, kly/render_assets.h), zone batch
+ * cooking and HLOD baking (pure CPU, any thread), GPU zones, offscreen
+ * frames with readback and swapchain presentation. Views use the FULL
+ * render path with the applied render.* settings, a view history for the
+ * main camera (TAA, two-phase occlusion culling) and HLOD cross-fades.
+ * Presentation only: nothing here feeds back into the simulation. */
 #include "kly/log.h"
 #include "kly/portal_render.h"
 #include "kly/render.h"
@@ -12,27 +14,26 @@
 
 #include "runtime_render.h"
 
+#include <math.h>
 #include <stdlib.h>
-
-typedef struct RtModel {
-    uint64_t guid;
-    KlyMappedFile file;
-    KlyModelView view;
-} RtModel;
 
 struct RtRender {
     KlyRhi *rhi;
     KlyRenderer *renderer;
     KlyRenderGraph *graph;
     KlyPortalRenderer *portals;
+    KlySceneAssets *scene;
     KlyTerrainRenderer *terrain;
     const RtFrame *frame;     /* while a frame is being built (portal scenes) */
-    KlyViewZone scene_zones[KLY_RENDER_MAX_VIEW_ZONES];
-    KlyVec(RtModel) models;
-    KlyMap model_index;       /* guid -> index + 1 */
+    KlyVec(KlyViewZone) scene_zones; /* reused per view: kly_render_add_view copies the list */
     uint32_t live_zones;
     KlyBuffer readback;
     uint64_t readback_size;
+    /* main camera history */
+    KlyViewHistory *history;
+    KlyDVec3 prev_camera;
+    KlyWorld *prev_world;
+    bool have_prev_camera;
     /* window */
     KlyWindow *window;
     KlySwapchain *swapchain;
@@ -40,37 +41,31 @@ struct RtRender {
     bool bgra;                /* the renderer draws in a B, G, R, A format */
 };
 
-struct RtBatch {
-    KlyZoneBatch batch;
-    KlyMaterialDesc *mats;
-    uint32_t mat_count;
-};
-
-struct RtHlodMesh {
-    KlyHlodMesh mesh;
-    KlyMaterialDesc *mats;
-    uint32_t mat_count;
-};
-
 /* ---- lifecycle ---- */
 
 static uint32_t scene_zones(RtRender *r, const RtFrame *f, KlyWorld *world, KlyIVec3 cell, KlyVec3 local) {
-    uint32_t n = 0;
-    for (uint32_t i = 0; i < f->zone_count && n < KLY_RENDER_MAX_VIEW_ZONES; ++i) {
-        if (!f->zones[i].zone || f->zones[i].world != world) continue;
-        r->scene_zones[n].zone = (KlyRenderZone *)f->zones[i].zone;
-        r->scene_zones[n].offset = kly_render_zone_offset(f->zones[i].origin_cell, cell, local, f->cell_size);
-        n++;
+    kly_vec_clear(&r->scene_zones);
+    for (uint32_t i = 0; i < f->zone_count; ++i) {
+        const RtDrawZone *dz = &f->zones[i];
+        if (!dz->zone || dz->world != world) continue;
+        kly_vec_push(&r->scene_zones, ((KlyViewZone){ (KlyRenderZone *)dz->zone,
+                                                      kly_render_zone_offset(dz->origin_cell, cell, local, f->cell_size),
+                                                      dz->fade, dz->fade_complement }));
     }
-    return n;
+    return r->scene_zones.len;
 }
 
+/* Sun, sky and ambient of every view (HDR radiance, see shaders/lighting.slang). */
 static void lighting(KlyRenderView *v, const RtFrame *f) {
     v->clear_color = f->clear_color;
     v->sun_direction = kly_v3_norm(kly_v3(0.35f, 1.0f, 0.55f));
-    v->sun_color = kly_v3(0.85f, 0.85f, 0.8f);
-    v->ambient = kly_v3(0.25f, 0.25f, 0.3f);
+    v->sun_color = kly_v3(1.9f, 1.8f, 1.65f);
+    v->ambient = kly_v3(0.55f, 0.58f, 0.65f);
+    v->ground_ambient = kly_v3(0.3f, 0.26f, 0.22f);
     v->cull_flags = KLY_CULL_FRUSTUM | KLY_CULL_CONE;
+    v->path = KLY_RENDER_PATH_FULL;
+    v->flags = KLY_VIEW_NO_SKY; /* the game's clear colour is its sky */
+    v->time_s = f->time_s;
 }
 
 /* A portal view's scene: the destination world's zones around the virtual
@@ -79,37 +74,38 @@ static bool portal_scene(void *user, const KlyPortalSceneRequest *req, KlyRender
     RtRender *r = user;
     if (!r->frame) return false;
     lighting(view, r->frame);
+    if (req->reduced) view->flags |= KLY_VIEW_REDUCED;
     view->zone_count = scene_zones(r, r->frame, req->world, req->camera_cell, req->camera_local);
-    view->zones = r->scene_zones;
+    view->zones = r->scene_zones.data;
     return true;
 }
 
-static void portals_create(RtRender *r, KlyFormat color_format) {
+/* Terrain draws into the FULL path's HDR image (KlyRenderView.draw_hook),
+ * before TAA, bloom and tonemapping. */
+static void portals_create(RtRender *r) {
     if (r->portals) kly_portal_renderer_destroy(r->portals);
     r->portals = r->renderer ? kly_portal_renderer_create(r->rhi, r->renderer, &(KlyPortalRendererDesc){
                                    .scene = portal_scene, .user = r }) : NULL;
     kly_terrain_renderer_destroy(r->terrain);
-    r->terrain = r->renderer ? kly_terrain_renderer_create(r->rhi, color_format, 0) : NULL;
+    r->terrain = r->renderer ? kly_terrain_renderer_create(r->rhi, KLY_RENDER_HDR_FORMAT, 0) : NULL;
+}
+
+typedef struct TerrainDraw {
+    RtRender *r;
+    const RtFrame *f;
+    const KlyRenderView *view;
+} TerrainDraw;
+
+static void draw_terrain(void *user, KlyRenderGraph *g, KlyRgTexture color, KlyRgTexture depth, KlyMat4 proj) {
+    const TerrainDraw *t = user;
+    KlyTerrainView tv = { .view = t->view->view, .proj = proj, .camera = t->f->camera_world,
+                          .sun_direction = t->view->sun_direction, .sun_color = t->view->sun_color,
+                          .ambient = t->view->ambient };
+    kly_terrain_render_add(g, t->r->terrain, t->f->terrain, &tv, color, depth, "terrain");
 }
 
 void rt_render_terrain_release(RtRender *r, const KlyTerrain *t) {
     if (r) kly_terrain_renderer_release(r->terrain, t);
-}
-
-static void map_models(RtRender *r, KlyAssetDb *db) {
-    if (!db) return;
-    for (uint32_t i = 0, n = kly_assets_count(db); i < n; ++i) {
-        KlyAssetInfo info;
-        if (!kly_assets_at(db, i, &info) || info.type != KLY_ASSET_MODEL) continue;
-        RtModel m = { .guid = info.ref };
-        if (!kly_assets_map(db, info.ref, &m.file)) continue;
-        if (!kly_cooked_model_view(m.file.data, m.file.size, &m.view)) {
-            kly_cooked_unmap(&m.file);
-            continue;
-        }
-        kly_vec_push(&r->models, m);
-        kly_map_set(&r->model_index, m.guid, r->models.len);
-    }
 }
 
 RtRender *rt_render_create(KlyAssetDb *assets, KlyWindow *window) {
@@ -128,8 +124,9 @@ RtRender *rt_render_create(KlyAssetDb *assets, KlyWindow *window) {
         rt_render_destroy(r);
         return NULL;
     }
-    map_models(r, assets);
-    portals_create(r, 0);
+    r->history = kly_view_history_create(r->renderer);
+    r->scene = kly_scene_assets_create(assets);
+    portals_create(r);
     if (window && nw.system && !rt_render_attach_window(r, window)) kly_log_warn("runtime: no swapchain for the window");
     return r;
 }
@@ -141,11 +138,11 @@ void rt_render_destroy(RtRender *r) {
     if (r->readback.id) kly_rhi_buffer_destroy(r->rhi, r->readback);
     kly_rg_destroy(r->graph);
     kly_portal_renderer_destroy(r->portals);
+    if (r->renderer) kly_view_history_destroy(r->renderer, r->history);
     kly_terrain_renderer_destroy(r->terrain);
     kly_renderer_destroy(r->renderer);
-    kly_vec_foreach(RtModel, m, &r->models) kly_cooked_unmap(&m->file);
-    kly_vec_free(&r->models);
-    kly_map_free(&r->model_index);
+    kly_scene_assets_destroy(r->scene);
+    kly_vec_free(&r->scene_zones);
     kly_rhi_wait_idle(r->rhi);
     kly_rhi_destroy(r->rhi);
     kly_free(r);
@@ -154,301 +151,45 @@ void rt_render_destroy(RtRender *r) {
 KlyRhi *rt_render_rhi(const RtRender *r) { return r->rhi; }
 KlyRenderer *rt_render_renderer(const RtRender *r) { return r->renderer; }
 
-static const RtModel *model(const RtRender *r, uint64_t guid) {
-    uint64_t i = kly_map_get_or(&r->model_index, guid, 0);
-    return i ? &r->models.data[i - 1] : NULL;
-}
+/* ---- any thread: cooking and baking (kly/render_assets.h) ---- */
 
-bool rt_render_has_model(const RtRender *r, uint64_t guid) { return model(r, guid) != NULL; }
-
-/* ---- meshes from cooked models ---- */
-
-typedef struct MatTable {
-    KlyVec(KlyMaterialDesc) mats;
-    KlyVec(uint64_t) keys;    /* (model guid, material index) hashed; parallel to mats */
-} MatTable;
-
-static uint32_t material(MatTable *t, const RtModel *m, int32_t index) {
-    uint64_t key = kly_hash_combine(m ? m->guid : 0, (uint64_t)(int64_t)index);
-    for (uint32_t i = 0; i < t->keys.len; ++i)
-        if (t->keys.data[i] == key) return i;
-    KlyMaterialDesc d = { .base_color = { 0.8f, 0.8f, 0.8f, 1.0f }, .roughness = 0.8f,
-                          .base_color_texture = KLY_BINDLESS_NONE };
-    if (m && index >= 0 && (uint32_t)index < m->view.material_count) {
-        const KlyCookedMaterial *cm = &m->view.materials[index];
-        d.base_color = kly_v4(cm->base_color[0], cm->base_color[1], cm->base_color[2], cm->base_color[3]);
-        d.roughness = cm->roughness;
-        d.metallic = cm->metallic;
-        /* Textures need an image upload path the runtime doesn't have yet. */
-        if (cm->flags & KLY_MATERIAL_DOUBLE_SIDED) d.flags |= KLY_RENDER_MATERIAL_DOUBLE_SIDED;
-    }
-    kly_vec_push(&t->mats, d);
-    kly_vec_push(&t->keys, key);
-    return t->mats.len - 1;
-}
-
-/* Owned arrays behind a KlyMeshData. */
-typedef struct MeshArrays {
-    KlyVec(KlyVec3) pos, nrm;
-    KlyVec(KlyVec2) uv;
-    KlyVec(KlyVec4) tan;
-    KlyVec(uint32_t) idx;
-    KlyVec(KlySubmesh) subs;
-} MeshArrays;
-
-static void arrays_free(MeshArrays *a) {
-    kly_vec_free(&a->pos);
-    kly_vec_free(&a->nrm);
-    kly_vec_free(&a->uv);
-    kly_vec_free(&a->tan);
-    kly_vec_free(&a->idx);
-    kly_vec_free(&a->subs);
-}
-
-static bool mesh_arrays(const RtModel *m, uint32_t mesh, MatTable *mt, MeshArrays *a) {
-    const KlyModelView *v = &m->view;
-    if (mesh >= v->mesh_count) return false;
-    const KlyCookedMesh *cm = &v->meshes[mesh];
-    for (uint32_t s = cm->first_submesh; s < cm->first_submesh + cm->submesh_count && s < v->submesh_count; ++s) {
-        const KlyCookedSubmesh *sm = &v->submeshes[s];
-        if (sm->flags & KLY_SUBMESH_PORTAL) continue; /* portal faces belong to the portal module */
-        uint32_t base = a->pos.len;
-        for (uint32_t i = 0; i < sm->vertex_count && sm->base_vertex + i < v->vertex_count; ++i) {
-            const KlyCookedVertex *cv = &v->vertices[sm->base_vertex + i];
-            kly_vec_push(&a->pos, kly_v3(cv->position[0], cv->position[1], cv->position[2]));
-            kly_vec_push(&a->nrm, kly_v3(cv->normal[0], cv->normal[1], cv->normal[2]));
-            kly_vec_push(&a->uv, kly_v2(cv->uv[0], cv->uv[1]));
-            kly_vec_push(&a->tan, kly_v4(cv->tangent[0], cv->tangent[1], cv->tangent[2], cv->tangent[3]));
-        }
-        uint32_t first = a->idx.len;
-        for (uint32_t i = 0; i < sm->index_count && sm->first_index + i < v->index_count; ++i)
-            kly_vec_push(&a->idx, v->indices[sm->first_index + i] + base);
-        kly_vec_push(&a->subs, (KlySubmesh){ first, a->idx.len - first, material(mt, m, sm->material) });
-    }
-    return a->idx.len > 0;
-}
-
-static KlyMeshData arrays_view(const MeshArrays *a) {
-    return (KlyMeshData){ .positions = a->pos.data, .normals = a->nrm.data, .uvs = a->uv.data, .tangents = a->tan.data,
-                          .vertex_count = a->pos.len, .indices = a->idx.data, .index_count = a->idx.len,
-                          .submeshes = a->subs.data, .submesh_count = a->subs.len };
-}
-
-/* Unique (model, mesh) pairs of an instance list, in first-use order. */
-typedef struct MeshSet {
-    KlyVec(MeshArrays) arrays;
-    KlyVec(uint64_t) keys;
-    KlyVec(uint32_t) of_instance; /* per instance: index into arrays, UINT32_MAX = skipped */
-    MatTable mt;
-} MeshSet;
-
-static void mesh_set_build(const RtRender *r, const RtStaticInstance *inst, uint32_t count, MeshSet *ms) {
-    memset(ms, 0, sizeof *ms);
-    for (uint32_t i = 0; i < count; ++i) {
-        uint64_t key = kly_hash_combine(inst[i].model, inst[i].mesh);
-        uint32_t found = UINT32_MAX;
-        for (uint32_t k = 0; k < ms->keys.len && found == UINT32_MAX; ++k)
-            if (ms->keys.data[k] == key) found = k;
-        if (found == UINT32_MAX) {
-            MeshArrays a = { 0 };
-            const RtModel *m = model(r, inst[i].model);
-            if (m && mesh_arrays(m, inst[i].mesh, &ms->mt, &a)) {
-                kly_vec_push(&ms->arrays, a);
-                kly_vec_push(&ms->keys, key);
-                found = ms->arrays.len - 1;
-            } else {
-                arrays_free(&a);
-            }
-        }
-        kly_vec_push(&ms->of_instance, found);
-    }
-}
-
-static void mesh_set_free(MeshSet *ms) {
-    kly_vec_foreach(MeshArrays, a, &ms->arrays) arrays_free(a);
-    kly_vec_free(&ms->arrays);
-    kly_vec_free(&ms->keys);
-    kly_vec_free(&ms->of_instance);
-    kly_vec_free(&ms->mt.keys);
-    /* mt.mats is handed over or freed by the caller */
-}
-
-static KlyMaterialDesc *take_mats(MatTable *mt, uint32_t *count) {
-    *count = mt->mats.len;
-    KlyMaterialDesc *m = mt->mats.data;
-    memset(&mt->mats, 0, sizeof mt->mats);
-    return m;
-}
+bool rt_render_has_model(const RtRender *r, uint64_t guid) { return kly_scene_assets_has_model(r->scene, guid); }
 
 RtBatch *rt_render_cook(const RtRender *r, const RtStaticInstance *inst, uint32_t count) {
-    MeshSet ms;
-    mesh_set_build(r, inst, count, &ms);
-    KlyVec(KlyCookMesh) meshes = { 0 };
-    KlyVec(KlyCookInstance) ci = { 0 };
-    for (uint32_t i = 0; i < ms.arrays.len; ++i)
-        kly_vec_push(&meshes, (KlyCookMesh){ ms.keys.data[i], arrays_view(&ms.arrays.data[i]) });
-    for (uint32_t i = 0; i < count; ++i)
-        if (ms.of_instance.data[i] != UINT32_MAX)
-            kly_vec_push(&ci, (KlyCookInstance){ ms.of_instance.data[i], inst[i].transform, inst[i].entity_guid });
-    RtBatch *b = NULL;
-    if (ci.len) {
-        b = KLY_NEW(RtBatch);
-        KlyZoneCookDesc d = { .meshes = meshes.data, .mesh_count = meshes.len, .instances = ci.data,
-                              .instance_count = ci.len, .materials = ms.mt.mats.data, .material_count = ms.mt.mats.len };
-        if (!kly_zone_cook(&d, &b->batch)) {
-            kly_free(b);
-            b = NULL;
-        } else {
-            b->mats = take_mats(&ms.mt, &b->mat_count);
-        }
-    }
-    kly_vec_free(&ms.mt.mats);
-    kly_vec_free(&meshes);
-    kly_vec_free(&ci);
-    mesh_set_free(&ms);
-    return b;
+    return kly_scene_cook(r->scene, inst, count);
 }
 
-size_t rt_render_batch_bytes(const RtBatch *b) { return b ? b->batch.blob_size : 0; }
-
-void rt_render_batch_free(RtBatch *b) {
-    if (!b) return;
-    kly_zone_batch_free(&b->batch);
-    kly_free(b->mats);
-    kly_free(b);
-}
-
-/* ---- HLOD ---- */
+size_t rt_render_batch_bytes(const RtBatch *b) { return kly_scene_batch_bytes(b); }
+void rt_render_batch_free(RtBatch *b) { kly_scene_batch_free(b); }
 
 RtHlodMesh *rt_render_hlod_bake(const RtRender *r, const RtStaticInstance *inst, uint32_t count) {
-    MeshSet ms;
-    mesh_set_build(r, inst, count, &ms);
-    KlyVec(KlyHlodSource) src = { 0 };
-    for (uint32_t i = 0; i < count; ++i)
-        if (ms.of_instance.data[i] != UINT32_MAX)
-            kly_vec_push(&src, (KlyHlodSource){ arrays_view(&ms.arrays.data[ms.of_instance.data[i]]), inst[i].transform });
-    RtHlodMesh *h = NULL;
-    if (src.len) {
-        h = KLY_NEW(RtHlodMesh);
-        if (!kly_hlod_bake(&(KlyHlodDesc){ .sources = src.data, .source_count = src.len }, &h->mesh)) {
-            kly_free(h);
-            h = NULL;
-        } else {
-            h->mats = take_mats(&ms.mt, &h->mat_count);
-        }
-    }
-    kly_vec_free(&ms.mt.mats);
-    kly_vec_free(&src);
-    mesh_set_free(&ms);
-    return h;
+    return kly_scene_hlod_bake(r->scene, inst, count);
 }
 
 RtHlodMesh *rt_render_hlod_bake_parts(const RtRender *r, const RtStaticInstance *inst, uint32_t count,
                                       const RtMeshPart *parts, uint32_t part_count) {
-    MeshSet ms;
-    mesh_set_build(r, inst, count, &ms);
-    KlyVec(KlyHlodSource) src = { 0 };
-    for (uint32_t i = 0; i < count; ++i)
-        if (ms.of_instance.data[i] != UINT32_MAX)
-            kly_vec_push(&src, (KlyHlodSource){ arrays_view(&ms.arrays.data[ms.of_instance.data[i]]), inst[i].transform });
-    KlySubmesh *subs = KLY_NEW_ARRAY(KlySubmesh, part_count ? part_count : 1);
-    for (uint32_t i = 0; i < part_count; ++i) {
-        const RtMeshPart *p = &parts[i];
-        if (!p->index_count) continue;
-        KlyMaterialDesc d = { .base_color = p->color, .roughness = 0.9f, .base_color_texture = KLY_BINDLESS_NONE };
-        kly_vec_push(&ms.mt.mats, d);
-        kly_vec_push(&ms.mt.keys, kly_hash_combine(0x7061727473ull, i)); /* "parts" */
-        subs[i] = (KlySubmesh){ 0, p->index_count, ms.mt.mats.len - 1 };
-        KlyMeshData md = { .positions = p->positions, .normals = p->normals, .uvs = p->uvs, .vertex_count = p->vertex_count,
-                           .indices = p->indices, .index_count = p->index_count, .submeshes = &subs[i], .submesh_count = 1 };
-        kly_vec_push(&src, (KlyHlodSource){ md, kly_mat4_identity() });
-    }
-    RtHlodMesh *h = NULL;
-    if (src.len) {
-        h = KLY_NEW(RtHlodMesh);
-        if (!kly_hlod_bake(&(KlyHlodDesc){ .sources = src.data, .source_count = src.len }, &h->mesh)) {
-            kly_free(h);
-            h = NULL;
-        } else {
-            h->mats = take_mats(&ms.mt, &h->mat_count);
-        }
-    }
-    kly_free(subs);
-    kly_vec_free(&ms.mt.mats);
-    kly_vec_free(&src);
-    mesh_set_free(&ms);
-    return h;
+    return kly_scene_hlod_bake_parts(r->scene, inst, count, parts, part_count);
 }
 
 RtHlodMesh *rt_render_hlod_bake_parent(const RtRender *r, RtHlodMesh *const *children, const KlyVec3 *offsets,
                                        uint32_t count) {
     KLY_UNUSED(r);
-    /* Children move into the parent's space and share one material table. */
-    KlyHlodMesh *moved = KLY_NEW_ARRAY(KlyHlodMesh, count ? count : 1);
-    KlyVec(KlyMaterialDesc) mats = { 0 };
-    float base_error = 0;
-    for (uint32_t c = 0; c < count; ++c) {
-        const KlyHlodMesh *src = &children[c]->mesh;
-        KlyHlodMesh *m = &moved[c];
-        *m = *src;
-        m->positions = KLY_NEW_ARRAY(KlyVec3, src->vertex_count ? src->vertex_count : 1);
-        for (uint32_t i = 0; i < src->vertex_count; ++i) m->positions[i] = kly_v3_add(src->positions[i], offsets[c]);
-        m->submeshes = KLY_NEW_ARRAY(KlySubmesh, src->submesh_count ? src->submesh_count : 1);
-        for (uint32_t s = 0; s < src->submesh_count; ++s) {
-            m->submeshes[s] = src->submeshes[s];
-            m->submeshes[s].material += mats.len;
-        }
-        for (uint32_t k = 0; k < children[c]->mat_count; ++k) kly_vec_push(&mats, children[c]->mats[k]);
-        base_error = KLY_MAX(base_error, src->error);
-    }
-    RtHlodMesh *h = KLY_NEW(RtHlodMesh);
-    bool ok = kly_hlod_bake_parent(moved, count, &(KlyHlodDesc){ .base_error = base_error }, &h->mesh);
-    for (uint32_t c = 0; c < count; ++c) {
-        kly_free(moved[c].positions);
-        kly_free(moved[c].submeshes);
-    }
-    kly_free(moved);
-    if (!ok) {
-        kly_vec_free(&mats);
-        kly_free(h);
-        return NULL;
-    }
-    h->mats = mats.data;
-    h->mat_count = mats.len;
-    return h;
+    return kly_scene_hlod_bake_parent(children, offsets, count);
 }
 
 RtBatch *rt_render_hlod_batch(const RtRender *r, const RtHlodMesh *m) {
     KLY_UNUSED(r);
-    if (!m || !m->mesh.index_count) return NULL;
-    KlyCookMesh cm = { kly_hlod_mesh_hash(&m->mesh), kly_hlod_mesh_view(&m->mesh) };
-    KlyCookInstance ci = { 0, kly_mat4_identity(), 0 };
-    RtBatch *b = KLY_NEW(RtBatch);
-    if (!kly_zone_cook(&(KlyZoneCookDesc){ .meshes = &cm, .mesh_count = 1, .instances = &ci, .instance_count = 1,
-                                           .materials = m->mats, .material_count = m->mat_count }, &b->batch)) {
-        kly_free(b);
-        return NULL;
-    }
-    b->mat_count = m->mat_count;
-    b->mats = KLY_NEW_ARRAY(KlyMaterialDesc, m->mat_count ? m->mat_count : 1);
-    if (m->mat_count) memcpy(b->mats, m->mats, m->mat_count * sizeof *b->mats);
-    return b;
+    return kly_scene_hlod_batch(m);
 }
 
-float rt_render_hlod_error(const RtHlodMesh *m) { return m ? m->mesh.error : 0; }
-
-void rt_render_hlod_free(RtHlodMesh *m) {
-    if (!m) return;
-    kly_hlod_mesh_free(&m->mesh);
-    kly_free(m->mats);
-    kly_free(m);
-}
+float rt_render_hlod_error(const RtHlodMesh *m) { return kly_scene_hlod_error(m); }
+void rt_render_hlod_free(RtHlodMesh *m) { kly_scene_hlod_free(m); }
 
 /* ---- GPU zones ---- */
 
 RtGpuZone *rt_render_upload(RtRender *r, const RtBatch *b) {
     if (!r || !b) return NULL;
-    KlyRenderZone *z = kly_renderer_zone_create(r->renderer, &b->batch, b->mats, b->mat_count);
+    KlyRenderZone *z = kly_scene_upload(r->scene, r->renderer, b);
     if (z) r->live_zones++;
     return (RtGpuZone *)z;
 }
@@ -480,24 +221,52 @@ static bool ensure_readback(RtRender *r, uint64_t size) {
     return r->readback.id != 0;
 }
 
+/* Camera motion since the previous frame for TAA reprojection; a jump
+ * (teleport, world change) resets the history instead. */
+static void camera_motion(RtRender *r, const RtFrame *f, KlyRenderView *view) {
+    KlyDVec3 pos = kly_dv3(f->camera_cell.x * f->cell_size.x + f->camera_local.x,
+                           f->camera_cell.y * f->cell_size.y + f->camera_local.y,
+                           f->camera_cell.z * f->cell_size.z + f->camera_local.z);
+    view->camera_position = pos;
+    if (r->have_prev_camera && r->prev_world == f->world) {
+        KlyVec3 m = kly_v3((float)(pos.x - r->prev_camera.x), (float)(pos.y - r->prev_camera.y),
+                           (float)(pos.z - r->prev_camera.z));
+        if (kly_v3_len(m) < 25.0f) view->camera_motion = m;
+        else kly_view_history_reset(r->history);
+    } else {
+        kly_view_history_reset(r->history);
+    }
+    r->prev_camera = pos;
+    r->prev_world = f->world;
+    r->have_prev_camera = true;
+}
+
 /* Builds the frame's graph: hook views, the main view, portal views and
  * their composite, the world-shift composite while one blends, and a copy
  * into the readback buffer. */
 static bool build_frame(RtRender *r, const RtFrame *f) {
     if (!f->width || !f->height || !ensure_readback(r, (uint64_t)f->width * f->height * 4)) return false;
     r->frame = f;
+    if (f->settings) {
+        KlyRenderSettings rs;
+        kly_render_settings_from(f->settings, &rs);
+        kly_renderer_set_settings(r->renderer, &rs);
+    }
     kly_rg_reset(r->graph);
     if (f->hook) f->hook(f->hook_user, r->graph);
     KlyRenderView view = { .view = f->view, .proj = f->proj, .width = f->width, .height = f->height };
     lighting(&view, f);
+    view.cull_flags |= KLY_CULL_HIZ; /* two-phase occlusion with the main view's history */
+    view.history = r->history;
+    camera_motion(r, f, &view);
     view.zone_count = scene_zones(r, f, f->world, f->camera_cell, f->camera_local);
-    view.zones = r->scene_zones;
-    KlyViewOutputs vo = kly_render_add_view(r->graph, r->renderer, &view, "main");
+    view.zones = r->scene_zones.data;
+    TerrainDraw td = { r, f, &view };
     if (f->terrain && r->terrain) {
-        KlyTerrainView tv = { .view = f->view, .proj = f->proj, .camera = f->camera_world, .sun_direction = view.sun_direction,
-                              .sun_color = view.sun_color, .ambient = view.ambient };
-        kly_terrain_render_add(r->graph, r->terrain, f->terrain, &tv, vo.color, vo.depth, "main/terrain");
+        view.draw_hook = draw_terrain;
+        view.draw_user = &td;
     }
+    KlyViewOutputs vo = kly_render_add_view(r->graph, r->renderer, &view, "main");
     KlyRgTexture color = vo.color;
     if (r->portals && f->portal_count) {
         if (f->settings) kly_portal_renderer_apply_settings(r->portals, f->settings);
@@ -505,9 +274,14 @@ static bool build_frame(RtRender *r, const RtFrame *f) {
         color = kly_portal_render(r->graph, r->portals, f->portals, f->portal_count, &cam, vo.color, vo.depth);
     }
     if (f->shifting) {
-        /* the same camera in the world being left */
-        view.zone_count = scene_zones(r, f, f->blend.from, f->camera_cell, f->camera_local);
-        KlyViewOutputs from = kly_render_add_view(r->graph, r->renderer, &view, "shift_from");
+        /* the same camera in the world being left (no history of its own) */
+        KlyRenderView from_view = view;
+        from_view.history = NULL;
+        from_view.draw_hook = NULL; /* the terrain belongs to the camera's world */
+        from_view.cull_flags &= ~(uint32_t)KLY_CULL_HIZ;
+        from_view.zone_count = scene_zones(r, f, f->blend.from, f->camera_cell, f->camera_local);
+        from_view.zones = r->scene_zones.data;
+        KlyViewOutputs from = kly_render_add_view(r->graph, r->renderer, &from_view, "shift_from");
         KlyViewOutputs to = vo;
         to.color = color;
         color = kly_shift_render(r->graph, r->renderer, &f->blend, from, to, kly_v2(0.5f, 0.5f), false);
@@ -552,10 +326,12 @@ bool rt_render_attach_window(RtRender *r, KlyWindow *window) {
      * the copy below needs no conversion (only before zones exist). */
     KlyFormat fmt = kly_rhi_swapchain_format(r->swapchain);
     if (fmt != KLY_FORMAT_RGBA8_UNORM && !r->live_zones) {
+        kly_view_history_destroy(r->renderer, r->history);
         kly_renderer_destroy(r->renderer);
         r->renderer = kly_renderer_create(r->rhi, &(KlyRendererDesc){ .color_format = fmt });
+        r->history = r->renderer ? kly_view_history_create(r->renderer) : NULL;
         r->bgra = fmt == KLY_FORMAT_BGRA8_UNORM || fmt == KLY_FORMAT_BGRA8_SRGB;
-        portals_create(r, fmt);
+        portals_create(r);
     }
     return r->renderer != NULL;
 }

@@ -47,33 +47,98 @@ static void views_hook(void *user, KlyRenderGraph *g) {
     h->rt->desc.hooks.render_views(h->rt->desc.hooks.user, h->rt, g, h->main);
 }
 
-static bool hlod_has_full_zone(const KlyRuntime *rt, KlyHlodKey k) {
-    if (k.level != 0) return false; /* the cut refines every node holding a Full zone */
-    KlyZoneKey z = kly_world_zone_at_cell(k.world, k.block);
-    if (!z) return false;
-    KlyZoneStreamState st = kly_stream_zone_state(rt->stream, z);
-    return st.instantiated && !st.fade.draw_lod;
+/* Whether two HLOD nodes cover overlapping cells (one contains the other). */
+static bool hlod_overlaps(KlyHlodKey a, KlyHlodKey b) {
+    if (a.world != b.world) return false;
+    while (a.level < b.level) a = kly_hlod_parent(a);
+    while (b.level < a.level) b = kly_hlod_parent(b);
+    return kly_iv3_eq(a.block, b.block);
 }
 
+static bool hlod_in(const KlyHlodKey *keys, uint32_t n, KlyHlodKey k) {
+    for (uint32_t i = 0; i < n; ++i)
+        if (keys[i].world == k.world && keys[i].level == k.level && kly_iv3_eq(keys[i].block, k.block)) return true;
+    return false;
+}
+
+static KlyIVec3 node_origin(KlyHlodKey k) {
+    return kly_iv3(k.block.x * (1 << k.level), k.block.y * (1 << k.level), k.block.z * (1 << k.level));
+}
+
+/* Coverage for a KlyViewZone: 0 means fully drawn, so an alpha of 0 (shown
+ * for its first frame, before the fade starts) becomes a sliver. */
+static float coverage(float alpha) { return alpha >= 1.0f ? 0.0f : KLY_MAX(alpha, 1e-4f); }
+
 /* Fills f's zone list (every resident world: portal views may look into
- * any), portal surfaces and the blending shift (main thread). */
+ * any), portal surfaces and the blending shift (main thread).
+ *
+ * Cross-fades (temporal dither, stream.h fade state): a Full zone fading in
+ * draws with its alpha and its level-0 HLOD with the complementary pattern
+ * (with no LOD drawn behind it, the zone shows fully);
+ * an HLOD node fading in draws with its alpha, and the nodes it replaces
+ * (drawn last frame, still resident, no longer selected) keep drawing with
+ * the complement until every overlapping replacement is fully in. */
 static void collect_zones(KlyRuntime *rt, const KlyRuntimeFrameView *cv, RtFrame *f) {
     kly_vec_clear(&rt->s_draw);
+    kly_vec_clear(&rt->s_fading);
+    kly_vec_clear(&rt->s_hlod_now);
     kly_vec_foreach(KlyZoneKey, k, &rt->instantiated) {
         KlyWorld *w;
         KlyZoneKey key = kly_project_zone_resolve(rt->project, *k, &w);
         RtGpuZone *gz = (RtGpuZone *)(uintptr_t)kly_map_get_or(&rt->render_zones, key, 0);
-        if (gz) kly_vec_push(&rt->s_draw, (RtDrawZone){ w, gz, kly_world_zone_anchor(w, key) });
+        if (!gz) continue;
+        KlyZoneStreamState st = kly_stream_zone_state(rt->stream, key);
+        KlyIVec3 anchor = kly_world_zone_anchor(w, key);
+        float alpha = st.fade.draw_full ? st.fade.full_alpha : 1.0f;
+        kly_vec_push(&rt->s_draw, ((RtDrawZone){ w, gz, anchor, coverage(alpha), false }));
+        if (alpha < 1.0f) kly_vec_push(&rt->s_fading, ((RtFading){ kly_hlod_key(w, anchor, 0), alpha, rt->s_draw.len - 1 }));
     }
     uint32_t n = kly_stream_hlod_selected(rt->stream, NULL, 0);
     kly_vec_resize(&rt->s_hlod, n);
     kly_stream_hlod_selected(rt->stream, rt->s_hlod.data, n);
     kly_vec_foreach(KlyHlodKey, k, &rt->s_hlod) {
-        if (!kly_stream_hlod_resident(rt->stream, *k) || hlod_has_full_zone(rt, *k)) continue;
+        if (!kly_stream_hlod_resident(rt->stream, *k)) continue;
+        float fade = 0.0f;
+        bool complement = false;
+        KlyZoneKey z = k->level == 0 ? kly_world_zone_at_cell(k->world, k->block) : 0;
+        KlyZoneStreamState st = z ? kly_stream_zone_state(rt->stream, z) : (KlyZoneStreamState){ 0 };
+        if (z && st.instantiated) {
+            /* the LOD side of a Full zone's fade */
+            if (!st.fade.draw_lod) continue;
+            fade = st.fade.draw_full ? 1.0f - st.fade.full_alpha : 0.0f;
+            complement = fade > 0.0f && fade < 1.0f;
+            if (fade >= 1.0f) fade = 0.0f;
+        } else {
+            float alpha = kly_stream_hlod_alpha(rt->stream, *k);
+            fade = coverage(alpha);
+            if (alpha < 1.0f) kly_vec_push(&rt->s_fading, ((RtFading){ *k, alpha, UINT32_MAX }));
+        }
         RtGpuZone *gz = rt_hlod_gpu(rt, *k);
-        KlyIVec3 origin = kly_iv3(k->block.x * (1 << k->level), k->block.y * (1 << k->level), k->block.z * (1 << k->level));
-        if (gz) kly_vec_push(&rt->s_draw, (RtDrawZone){ k->world, gz, origin });
+        if (!gz) continue;
+        kly_vec_push(&rt->s_draw, ((RtDrawZone){ k->world, gz, node_origin(*k), fade, complement }));
+        kly_vec_push(&rt->s_hlod_now, *k);
     }
+    /* nodes being replaced: fade out against the least faded-in replacement */
+    kly_vec_foreach(KlyHlodKey, k, &rt->hlod_drawn) {
+        if (hlod_in(rt->s_hlod.data, rt->s_hlod.len, *k) || !kly_stream_hlod_resident(rt->stream, *k)) continue;
+        float m = 1.0f;
+        kly_vec_foreach(RtFading, fd, &rt->s_fading) if (hlod_overlaps(fd->key, *k)) m = KLY_MIN(m, fd->alpha);
+        if (m >= 1.0f) continue;
+        RtGpuZone *gz = rt_hlod_gpu(rt, *k);
+        if (!gz) continue;
+        float fade = 1.0f - m;
+        kly_vec_push(&rt->s_draw, ((RtDrawZone){ k->world, gz, node_origin(*k), fade >= 1.0f ? 0.0f : fade, fade < 1.0f }));
+        kly_vec_push(&rt->s_hlod_now, *k);
+    }
+    /* A Full zone with no LOD drawn behind it shows fully: never a gap. */
+    kly_vec_foreach(RtFading, fd, &rt->s_fading) {
+        if (fd->draw == UINT32_MAX) continue;
+        bool behind = false;
+        kly_vec_foreach(KlyHlodKey, k, &rt->s_hlod_now) behind |= hlod_overlaps(fd->key, *k);
+        if (!behind) rt->s_draw.data[fd->draw].fade = 0.0f;
+    }
+    kly_vec_clear(&rt->hlod_drawn);
+    kly_vec_foreach(KlyHlodKey, k, &rt->s_hlod_now) kly_vec_push(&rt->hlod_drawn, *k);
     KlyIVec3 cs = kly_world_cell_size(cv->world);
     f->world = cv->world;
     f->rot = cv->rot;
@@ -92,6 +157,7 @@ static void collect_zones(KlyRuntime *rt, const KlyRuntimeFrameView *cv, RtFrame
     f->width = cv->width;
     f->height = cv->height;
     f->clear_color = kly_v4(0.45f, 0.6f, 0.8f, 1.0f);
+    f->time_s = (float)kly_runtime_time(rt);
     RtWorld *rw = rt_world(rt, cv->world);
     f->terrain = rw ? rw->terrain : NULL;
     f->camera_world = kly_world_pos_to_d(cv->world, cv->camera);

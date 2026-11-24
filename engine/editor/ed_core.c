@@ -252,6 +252,7 @@ void kly_editor_destroy(KlyEditor *ed) {
     kly_vec_free(&ed->vp.pick);
     kly_vec_free(&ed->scene.zones);
     kly_vec_free(&ed->scene.boxes);
+    kly_vec_free(&ed->scene.meshes);
     kly_sb_free(&ed->clipboard);
     if (ed_current == ed) ed_current = NULL;
     kly_free(ed);
@@ -668,7 +669,7 @@ bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height) 
     ed->frame_index++;
     ed->stats.build_ms = (double)(kly_time_ns() - t0) / 1e6; // determinism: presentation timing
     ed->stats.resident_zones = kly_editor_resident_count(ed);
-    ed->stats.scene_instances = ed->scene.boxes.len;
+    ed->stats.scene_instances = ed->scene.boxes.len + ed->scene.meshes.len;
     ed_current = NULL;
     return !ed->quit;
 }

@@ -3,12 +3,15 @@
  * The GPU side (runtime_render.c) stays apart from the simulation: it
  * never sees the ECS. Everything crosses this header as plain data: static
  * mesh instances in zone space, cooked batches and HLOD meshes (CPU, any
- * thread), GPU zones and frames (main thread). */
+ * thread), GPU zones and frames (main thread). Geometry, materials and
+ * textures come from the renderer's asset library (kly/render_assets.h),
+ * which the editor uses too. */
 #ifndef KLY_RUNTIME_RENDER_H
 #define KLY_RUNTIME_RENDER_H
 
 #include "kly/assets.h"
 #include "kly/math.h"
+#include "kly/render_assets.h"
 #include "kly/platform.h"
 #include "kly/portal_types.h"
 #include "kly/settings.h"
@@ -20,17 +23,12 @@ typedef struct KlyRenderGraph KlyRenderGraph;
 typedef struct KlyTerrain KlyTerrain;
 
 typedef struct RtRender RtRender;
-typedef struct RtBatch RtBatch;      /* cooked zone (or HLOD) geometry and materials */
-typedef struct RtHlodMesh RtHlodMesh; /* one baked HLOD level of a node */
-typedef struct RtGpuZone RtGpuZone;  /* an uploaded batch */
+typedef KlySceneBatch RtBatch;     /* cooked zone (or HLOD) geometry and materials */
+typedef KlySceneHlod RtHlodMesh;   /* one baked HLOD level of a node */
+typedef struct RtGpuZone RtGpuZone; /* an uploaded batch */
 
 /* Mesh `mesh` of the model asset `model`, placed in zone (or node) space. */
-typedef struct RtStaticInstance {
-    uint64_t model;
-    uint32_t mesh;
-    KlyMat4 transform;
-    uint64_t entity_guid;    /* 0 for tiles */
-} RtStaticInstance;
+typedef KlySceneInstance RtStaticInstance;
 typedef KlyVec(RtStaticInstance) RtInstanceVec;
 
 /* Cooked models are mapped from `assets` (may be NULL) at creation; with a
@@ -55,14 +53,7 @@ void rt_render_batch_free(RtBatch *b);
 RtHlodMesh *rt_render_hlod_bake(const RtRender *r, const RtStaticInstance *inst, uint32_t count);
 /* Raw geometry baked alongside the instances (terrain, foliage): node
  * space, one colour each. */
-typedef struct RtMeshPart {
-    const KlyVec3 *positions, *normals;
-    const KlyVec2 *uvs;
-    uint32_t vertex_count;
-    const uint32_t *indices;
-    uint32_t index_count;
-    KlyVec4 color;
-} RtMeshPart;
+typedef KlySceneMeshPart RtMeshPart;
 RtHlodMesh *rt_render_hlod_bake_parts(const RtRender *r, const RtStaticInstance *inst, uint32_t count,
                                       const RtMeshPart *parts, uint32_t part_count);
 RtHlodMesh *rt_render_hlod_bake_parent(const RtRender *r, RtHlodMesh *const *children, const KlyVec3 *offsets,
@@ -80,6 +71,10 @@ typedef struct RtDrawZone {
     KlyWorld *world;
     RtGpuZone *zone;
     KlyIVec3 origin_cell;    /* cell whose minimum corner is the batch's origin */
+    /* Cross-fade coverage (KlyViewZone.fade): 0 = fully drawn. The LOD side
+     * of a fade sets fade_complement. */
+    float fade;
+    bool fade_complement;
 } RtDrawZone;
 
 typedef void (*RtViewsHook)(void *user, KlyRenderGraph *g);
@@ -103,6 +98,7 @@ typedef struct RtFrame {
     const KlySettings *settings;     /* portal quality, recursion and budget */
     bool shifting;                   /* a world shift is blending: also draw blend.from */
     KlyShiftBlend blend;
+    float time_s;                    /* seconds of presentation, animates film grain */
     KlyTerrain *terrain;             /* the camera world's terrain (may be NULL) */
     KlyDVec3 camera_world;           /* camera position in that world, metres */
     /* The overlay hook (the game UI): the last pass of the frame. Called

@@ -244,26 +244,46 @@ void ed_viewport_ray(const KlyEditor *ed, float sx, float sy, KlyVec3 *origin, K
 KlyVec3 ed_place_entity(KlyEditor *ed, KlyEntity e, KlyVec3 want_pos, bool *blocked);
 KlyAabb ed_entity_box(KlyEditor *ed, KlyEntity e, const KlyTransform *t);
 
-/* Scene extraction for the GPU (ed_viewport.c fills, ed_scene_gpu.c draws). */
+/* Scene extraction for the GPU (ed_viewport.c fills, ed_scene_gpu.c draws).
+ * Meshes are drawn from the project's cooked assets through the renderer's
+ * asset library (kly/render_assets.h), like the runtime draws them; boxes
+ * are proxies for entities without a mesh (and meshes that can't be
+ * resolved). Transforms are zone-local; zones are offset from the active
+ * zone. */
 typedef struct EdSceneBox {
-    KlyMat4 model;         /* active-zone relative */
+    KlyMat4 model;         /* unit cube -> zone space */
     uint32_t color;        /* 0xRRGGBBAA */
     uint32_t zone;         /* index into EdScene.zones */
+    bool selected;
 } EdSceneBox;
+typedef struct EdSceneMesh {
+    uint64_t model;        /* model asset GUID, or 0: resolve `path` */
+    const char *path;      /* asset path (tile kit meshes); valid for the frame */
+    uint32_t mesh;
+    KlyMat4 transform;     /* mesh -> zone space */
+    KlyMat4 proxy;         /* unit cube -> zone space, drawn if the mesh is unknown */
+    uint32_t proxy_color;
+    uint32_t zone;
+    bool selected;
+} EdSceneMesh;
 typedef struct EdSceneZone {
     KlyZoneKey key;
     uint32_t revision;
     uint8_t tier;
     KlyVec3 offset;        /* origin relative to the active zone */
     uint32_t first_box, box_count;
+    uint32_t first_mesh, mesh_count;
 } EdSceneZone;
 typedef struct EdScene {
     KlyVec(EdSceneZone) zones;
     KlyVec(EdSceneBox) boxes;
+    KlyVec(EdSceneMesh) meshes;
     KlyMat4 view, proj;    /* active-zone relative camera */
     KlyVec3 cam_pos;
     uint32_t width, height;
     uint32_t clear;        /* 0xRRGGBBAA */
+    uint32_t accent;       /* selection outline, 0xRRGGBBAA */
+    const char *root;      /* project directory (assets), NULL = none */
     KlyTerrain *terrain;   /* the active world's terrain (may be NULL) */
     KlyDVec3 cam_world;    /* camera position in that world, metres */
 } EdScene;
@@ -291,6 +311,16 @@ EdSceneGpu *ed_scene_gpu_create(KlyRhi *rhi);
 void ed_scene_gpu_destroy(EdSceneGpu *s);
 /* Adds the scene's passes; returns the colour graph texture id (0 = none). */
 uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene);
+/* Local bounds of a model's mesh from the project's cooked assets (picking). */
+bool ed_scene_gpu_mesh_bounds(EdSceneGpu *s, uint64_t model, uint32_t mesh, KlyAabb *out);
+typedef struct EdSceneGpuStats {
+    uint32_t meshes, proxies; /* last frame: mesh instances drawn, boxes drawn */
+    uint32_t textures;        /* resident GPU textures */
+    uint32_t models;          /* cooked models known */
+} EdSceneGpuStats;
+EdSceneGpuStats ed_scene_gpu_stats(const EdSceneGpu *s);
+/* The viewport's scene renderer (NULL without a GPU). */
+EdSceneGpu *ed_gpu_scene(EdGpu *g);
 void ed_scene_gpu_release_terrain(EdSceneGpu *s, const KlyTerrain *t);
 
 /* ---- UI test anchors (ed_kui.c) ---- */

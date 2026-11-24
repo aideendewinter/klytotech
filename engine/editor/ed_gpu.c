@@ -115,6 +115,8 @@ EdGpu *ed_gpu_create(KlyRhi *rhi) {
     return g;
 }
 
+EdSceneGpu *ed_gpu_scene(EdGpu *g) { return g ? g->scene_gpu : NULL; }
+
 void ed_gpu_destroy(EdGpu *g) {
     if (!g) return;
     kly_rhi_wait_idle(g->rhi);

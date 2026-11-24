@@ -88,8 +88,10 @@ static bool hiz_visible(const KlyCullView *v, const KlyHizPyramid *hiz, KlyVec3 
     while (level + 1 < v->hiz_mips && ((x1 >> level) - (x0 >> level) > 1 || (y1 >> level) - (y0 >> level) > 1)) level++;
     int32_t lw = KLY_MAX(w >> level, 1), lh = KLY_MAX(h >> level, 1);
     float far = 0.0f;
-    for (int32_t y = y0 >> level; y <= KLY_MIN(y1 >> level, lh - 1); y++) {
-        for (int32_t x = x0 >> level; x <= KLY_MIN(x1 >> level, lw - 1); x++)
+    /* Odd sizes fold their last row/column into the previous texel of the
+     * next mip (see kly_hiz_build_cpu), so clamp both ends of the range. */
+    for (int32_t y = KLY_MIN(y0 >> level, lh - 1); y <= KLY_MIN(y1 >> level, lh - 1); y++) {
+        for (int32_t x = KLY_MIN(x0 >> level, lw - 1); x <= KLY_MIN(x1 >> level, lw - 1); x++)
             far = fmaxf(far, hiz->levels[level][y * lw + x]);
     }
     return minz <= far;

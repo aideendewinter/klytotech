@@ -147,6 +147,7 @@ struct KlyRhi {
     VkDevice device;
     VmaAllocator vma;
     bool debug_utils;
+    bool bc_enabled; /* textureCompressionBC */
     _Atomic uint32_t validation_errors;
 
     VkPhysQueue queues[VK_MAX_PHYS_QUEUES];

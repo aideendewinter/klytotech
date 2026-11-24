@@ -57,6 +57,11 @@ float render_max_scale(KlyMat4 m) {
     return s;
 }
 
+float render_det3(KlyMat4 m) {
+    KlyVec3 c0 = kly_v3(m.m[0], m.m[1], m.m[2]), c1 = kly_v3(m.m[4], m.m[5], m.m[6]), c2 = kly_v3(m.m[8], m.m[9], m.m[10]);
+    return kly_v3_dot(c0, kly_v3_cross(c1, c2));
+}
+
 static void instance_from(KlyMat4 m, uint32_t entity, KlyGpuInstance *out) {
     memset(out, 0, sizeof *out);
     for (int r = 0; r < 3; r++) {
@@ -95,11 +100,13 @@ static KlySubmesh submesh_at(const KlyMeshData *m, uint32_t i) {
 }
 
 static uint32_t pipeline_key(const Cook *c, uint32_t material) {
-    if (material < c->d->material_count) return c->d->materials[material].flags;
+    if (material < c->d->material_count) return c->d->materials[material].flags & KLY_RENDER_MATERIAL_PIPELINE_MASK;
     return 0;
 }
 
-static KlyGpuVertex encode_vertex(const KlyMeshData *m, uint32_t v, const KlyMat4 *xf, const float nm[3][3]) {
+/* A mirroring transform (negative determinant) flips the tangent frame's
+ * handedness; pre-transformed vertices carry that in tangent_sign. */
+static KlyGpuVertex encode_vertex(const KlyMeshData *m, uint32_t v, const KlyMat4 *xf, const float nm[3][3], bool mirror) {
     KlyVec3 p = m->positions[v];
     KlyVec3 n = m->normals ? m->normals[v] : kly_v3(0, 1, 0);
     KlyVec4 t4 = m->tangents ? m->tangents[v] : kly_v4(1, 0, 0, 1);
@@ -116,7 +123,7 @@ static KlyGpuVertex encode_vertex(const KlyMeshData *m, uint32_t v, const KlyMat
         .normal = render_oct_encode(kly_v3_norm(n)),
         .tangent = render_oct_encode(kly_v3_norm(t)),
         .u = uv.x, .v = uv.y,
-        .tangent_sign = t4.w < 0.0f ? 1u : 0u,
+        .tangent_sign = (t4.w < 0.0f) != mirror ? 1u : 0u,
     };
 }
 
@@ -203,15 +210,19 @@ static void cook_merged(Cook *c, const bool *instanced, uint32_t material, KlyDr
         const KlyMeshData *m = &d->meshes[in->mesh].data;
         float nm[3][3];
         render_normal_matrix(in->transform, nm);
+        /* Mirrored instances keep the front-face convention by reversing
+         * every triangle (merged geometry is pre-transformed). */
+        bool mirror = render_det3(in->transform) < 0.0f;
         for (uint32_t s = 0; s < submesh_count(m); s++) {
             KlySubmesh sm = submesh_at(m, s);
             if (sm.material != material || sm.index_count == 0) continue;
             uint32_t first = tv.len;
             for (uint32_t k = 0; k < sm.index_count; k++) {
-                uint32_t v = m->indices[sm.first_index + k];
+                uint32_t kk = mirror ? k - k % 3 + (2 - k % 3) : k;
+                uint32_t v = m->indices[sm.first_index + kk];
                 if (remap[v] == UINT32_MAX || remap[v] < first) {
                     remap[v] = tv.len;
-                    kly_vec_push(&tv, encode_vertex(m, v, &in->transform, nm));
+                    kly_vec_push(&tv, encode_vertex(m, v, &in->transform, nm, mirror));
                 }
                 kly_vec_push(&ti, remap[v]);
             }
@@ -265,8 +276,14 @@ bool kly_zone_cook(const KlyZoneCookDesc *d, KlyZoneBatch *out) {
     uint32_t threshold = d->instancing_threshold ? d->instancing_threshold : 2;
 
     uint32_t *uses = KLY_NEW_ARRAY(uint32_t, d->mesh_count ? d->mesh_count : 1);
+    uint32_t *mirrored = KLY_NEW_ARRAY(uint32_t, d->mesh_count ? d->mesh_count : 1);
     bool *instanced = KLY_NEW_ARRAY(bool, d->mesh_count ? d->mesh_count : 1);
-    for (uint32_t i = 0; i < d->instance_count; i++) uses[d->instances[i].mesh]++;
+    bool *inst_mirror = KLY_NEW_ARRAY(bool, d->instance_count ? d->instance_count : 1);
+    for (uint32_t i = 0; i < d->instance_count; i++) {
+        uses[d->instances[i].mesh]++;
+        inst_mirror[i] = render_det3(d->instances[i].transform) < 0.0f;
+        mirrored[d->instances[i].mesh] += inst_mirror[i];
+    }
     uint32_t max_vc = 1, merged = 0, inst_meshes = 0;
     for (uint32_t m = 0; m < d->mesh_count; m++) {
         instanced[m] = uses[m] >= threshold;
@@ -281,17 +298,23 @@ bool kly_zone_cook(const KlyZoneCookDesc *d, KlyZoneBatch *out) {
     for (uint32_t m = 0; m < d->mesh_count; m++) {
         if (!uses[m]) continue;
         const KlyMeshData *md = &d->meshes[m].data;
+        /* Instanced meshes drawn mirrored get their own (flipped) groups;
+         * merged geometry is un-mirrored at merge time. */
+        bool plain = !instanced[m] || mirrored[m] < uses[m], flip = instanced[m] && mirrored[m] > 0;
         for (uint32_t s = 0; s < submesh_count(md); s++) {
             uint32_t mat = submesh_at(md, s).material;
-            GroupKey k = { pipeline_key(&c, mat), mat };
-            bool found = false;
-            kly_vec_foreach(GroupKey, it, &keys) found |= it->material == k.material && it->pipeline_key == k.pipeline_key;
-            if (found) continue;
-            uint32_t at = 0;
-            while (at < keys.len && (keys.data[at].pipeline_key < k.pipeline_key ||
-                                     (keys.data[at].pipeline_key == k.pipeline_key && keys.data[at].material < k.material)))
-                at++;
-            kly_vec_insert_at(&keys, at, k);
+            for (int f = 0; f < 2; f++) {
+                if (!(f ? flip : plain)) continue;
+                GroupKey k = { pipeline_key(&c, mat) | (f ? KLY_RENDER_GROUP_FLIP_WINDING : 0u), mat };
+                bool found = false;
+                kly_vec_foreach(GroupKey, it, &keys) found |= it->material == k.material && it->pipeline_key == k.pipeline_key;
+                if (found) continue;
+                uint32_t at = 0;
+                while (at < keys.len && (keys.data[at].pipeline_key < k.pipeline_key ||
+                                         (keys.data[at].pipeline_key == k.pipeline_key && keys.data[at].material < k.material)))
+                    at++;
+                kly_vec_insert_at(&keys, at, k);
+            }
         }
     }
     uint32_t *remap = KLY_NEW_ARRAY(uint32_t, max_vc);
@@ -299,38 +322,58 @@ bool kly_zone_cook(const KlyZoneCookDesc *d, KlyZoneBatch *out) {
     uint32_t *mesh_vbase = KLY_NEW_ARRAY(uint32_t, d->mesh_count ? d->mesh_count : 1);
     uint32_t *mesh_ibase = KLY_NEW_ARRAY(uint32_t, d->mesh_count ? d->mesh_count : 1);
     for (uint32_t m = 0; m < d->mesh_count; m++) mesh_vbase[m] = mesh_ibase[m] = UINT32_MAX;
+    /* Clusters of an instanced submesh are shared by its plain and flipped
+     * groups: (first cluster, count, first index, index count) per submesh. */
+    uint32_t *sub_base = KLY_NEW_ARRAY(uint32_t, d->mesh_count + 1);
+    for (uint32_t m = 0; m < d->mesh_count; m++) sub_base[m + 1] = sub_base[m] + submesh_count(&d->meshes[m].data);
+    uint32_t (*sub_clusters)[4] = kly_alloc(sizeof(uint32_t[4]) * (sub_base[d->mesh_count] ? sub_base[d->mesh_count] : 1));
+    for (uint32_t k = 0; k < sub_base[d->mesh_count]; k++) sub_clusters[k][0] = UINT32_MAX;
 
     for (uint32_t gi = 0; gi < keys.len; gi++) {
         KlyDrawGroup g = { keys.data[gi].pipeline_key, keys.data[gi].material, c.items.len, 0, c.draws.len, 0 };
-        cook_merged(&c, instanced, g.material, &g, remap);
+        bool flip_group = (g.pipeline_key & KLY_RENDER_GROUP_FLIP_WINDING) != 0;
+        if (!flip_group) cook_merged(&c, instanced, g.material, &g, remap);
         /* Instanced meshes: mesh-space geometry once, instances once, then
          * clusters per submesh of this material. */
         for (uint32_t m = 0; m < d->mesh_count; m++) {
             if (!instanced[m] || !uses[m]) continue;
+            /* instances of the mesh: plain ones first, then mirrored */
+            uint32_t n_plain = uses[m] - mirrored[m];
+            uint32_t n = flip_group ? mirrored[m] : n_plain;
+            if (!n) continue;
             const KlyMeshData *md = &d->meshes[m].data;
             for (uint32_t s = 0; s < submesh_count(md); s++) {
                 KlySubmesh sm = submesh_at(md, s);
                 if (sm.material != g.material || sm.index_count == 0) continue;
                 if (mesh_vbase[m] == UINT32_MAX) {
                     mesh_vbase[m] = c.verts.len;
-                    for (uint32_t v = 0; v < md->vertex_count; v++) kly_vec_push(&c.verts, encode_vertex(md, v, NULL, NULL));
+                    for (uint32_t v = 0; v < md->vertex_count; v++) kly_vec_push(&c.verts, encode_vertex(md, v, NULL, NULL, false));
                     mesh_ibase[m] = c.instances.len;
-                    for (uint32_t i = 0; i < d->instance_count; i++) {
-                        if (d->instances[i].mesh != m) continue;
-                        KlyGpuInstance inst;
-                        instance_from(d->instances[i].transform, c.guids.len, &inst);
-                        kly_vec_push(&c.instances, inst);
-                        kly_vec_push(&c.guids, d->instances[i].entity_guid);
+                    for (int pass = 0; pass < 2; pass++) {
+                        for (uint32_t i = 0; i < d->instance_count; i++) {
+                            if (d->instances[i].mesh != m || inst_mirror[i] != (pass == 1)) continue;
+                            KlyGpuInstance inst;
+                            instance_from(d->instances[i].transform, c.guids.len, &inst);
+                            kly_vec_push(&c.instances, inst);
+                            kly_vec_push(&c.guids, d->instances[i].entity_guid);
+                        }
                     }
                 }
-                uint32_t first_index = c.indices.len, cf, cn;
-                build_clusters(&c, &md->positions[0].x, md->vertex_count, md->indices + sm.first_index, sm.index_count,
-                               mesh_vbase[m], &cf, &cn);
-                for (uint32_t i = 0; i < uses[m]; i++) {
-                    for (uint32_t k = 0; k < cn; k++) kly_vec_push(&c.items, ((KlyDrawItem){ cf + k, mesh_ibase[m] + i }));
+                uint32_t *sc = sub_clusters[sub_base[m] + s];
+                if (sc[0] == UINT32_MAX) {
+                    uint32_t first_index = c.indices.len, cf, cn;
+                    build_clusters(&c, &md->positions[0].x, md->vertex_count, md->indices + sm.first_index, sm.index_count,
+                                   mesh_vbase[m], &cf, &cn);
+                    sc[0] = cf;
+                    sc[1] = cn;
+                    sc[2] = first_index;
+                    sc[3] = c.indices.len - first_index;
                 }
-                kly_vec_push(&c.draws, ((KlyDrawIndexedIndirect){ c.indices.len - first_index, uses[m], first_index, 0,
-                                                                   mesh_ibase[m] }));
+                uint32_t ibase = mesh_ibase[m] + (flip_group ? n_plain : 0);
+                for (uint32_t i = 0; i < n; i++) {
+                    for (uint32_t k = 0; k < sc[1]; k++) kly_vec_push(&c.items, ((KlyDrawItem){ sc[0] + k, ibase + i }));
+                }
+                kly_vec_push(&c.draws, ((KlyDrawIndexedIndirect){ sc[3], n, sc[2], 0, ibase }));
                 g.draw_count++;
             }
         }
@@ -340,7 +383,11 @@ bool kly_zone_cook(const KlyZoneCookDesc *d, KlyZoneBatch *out) {
     kly_free(remap);
     kly_free(mesh_vbase);
     kly_free(mesh_ibase);
+    kly_free(sub_base);
+    kly_free(sub_clusters);
     kly_free(uses);
+    kly_free(mirrored);
+    kly_free(inst_mirror);
     kly_free(instanced);
     kly_vec_free(&keys);
     bool ok = pack(&c, merged, inst_meshes, out);

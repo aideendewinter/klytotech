@@ -35,6 +35,8 @@ static const KlyFormatInfo g_formats[KLY_FORMAT_COUNT] = {
     [KLY_FORMAT_BC5_UNORM] = { 16, 4, 4, false, false, false, true },
     [KLY_FORMAT_BC7_UNORM] = { 16, 4, 4, false, false, false, true },
     [KLY_FORMAT_BC7_SRGB] = { 16, 4, 4, false, false, true, true },
+    [KLY_FORMAT_BC4_UNORM] = { 8, 4, 4, false, false, false, true },
+    [KLY_FORMAT_BC6H_UFLOAT] = { 16, 4, 4, false, false, false, true },
 };
 
 KlyFormatInfo kly_format_info(KlyFormat format) {

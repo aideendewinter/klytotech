@@ -91,6 +91,8 @@ typedef enum KlyFormat {
     KLY_FORMAT_BC5_UNORM,
     KLY_FORMAT_BC7_UNORM,
     KLY_FORMAT_BC7_SRGB,
+    KLY_FORMAT_BC4_UNORM,
+    KLY_FORMAT_BC6H_UFLOAT,
     KLY_FORMAT_COUNT,
 } KlyFormat;
 
@@ -316,6 +318,9 @@ typedef struct KlyTextureDesc {
 } KlyTextureDesc;
 
 KlyTexture kly_rhi_texture_create(KlyRhi *rhi, const KlyTextureDesc *desc);
+/* Whether textures of this format support every KlyTextureUsage in `usage`
+ * (e.g. BCn formats need the device's block-compression feature). */
+bool kly_rhi_format_supported(KlyRhi *rhi, KlyFormat format, uint32_t usage);
 void kly_rhi_texture_destroy(KlyRhi *rhi, KlyTexture texture);
 /* The descriptor the texture was created with (name not kept). NULL if stale. */
 const KlyTextureDesc *kly_rhi_texture_desc(KlyRhi *rhi, KlyTexture texture);
@@ -540,6 +545,10 @@ bool kly_rhi_upload_buffer_now(KlyRhi *rhi, KlyBuffer dst, uint64_t offset, cons
 /* Leaves the texture in `final_access`. Previous contents are discarded. */
 bool kly_rhi_upload_texture_now(KlyRhi *rhi, KlyTexture dst, uint32_t mip, uint32_t layer,
                                 const void *data, uint64_t size, uint32_t final_access);
+/* Mips [0, count) of layer 0 in one submission (each one tightly packed),
+ * leaving the texture in `final_access`. Previous contents are discarded. */
+bool kly_rhi_upload_texture_mips_now(KlyRhi *rhi, KlyTexture dst, const void *const *data, const uint64_t *sizes,
+                                     uint32_t count, uint32_t final_access);
 bool kly_rhi_readback_buffer_now(KlyRhi *rhi, KlyBuffer src, uint64_t offset, void *out,
                                  uint64_t size);
 /* `access` is the texture's current access; it is restored afterwards. */

@@ -32,7 +32,7 @@ pub const files = [_][]const u8{
 };
 /// Third-party libraries and generated sources (build_deps.zig).
 pub const uses = [_][]const u8{ "imgui", "editor_shaders", "editor_fonts" };
-pub const tests = [_][]const u8{ "editor", "editor_undo", "editor_play", "editor_ext", "terrain_editor" };
+pub const tests = [_][]const u8{ "editor", "editor_undo", "editor_play", "editor_ext", "terrain_editor", "render_editor" };
 
 /// Editor extensions built as shared libraries next to the editor.
 pub const Extension = struct { name: []const u8, files: []const []const u8 };

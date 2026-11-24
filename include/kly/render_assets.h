@@ -1,0 +1,90 @@
+/* Klytotech — renderer data from cooked assets.
+ *
+ * KlySceneAssets maps every cooked model of an asset database by GUID and
+ * turns lists of mesh instances into what the renderer draws:
+ *
+ *   CPU, any thread   kly_scene_cook: zone batch (render.h) plus a material
+ *                     table whose textures are asset GUIDs; HLOD bakes from
+ *                     instances or from child bakes.
+ *   main thread       kly_scene_upload: the GPU zone. Textures are looked up
+ *                     by GUID (kly_renderer_texture_acquire), uploaded with
+ *                     all their mips on first use, and referenced by the
+ *                     zone, so they stay resident exactly while a resident
+ *                     zone uses them.
+ *
+ * The runtime and the editor both draw through it, so a zone looks the
+ * same in both. Colour textures (base colour, emissive) are sampled as
+ * sRGB and data textures (normal, metallic-roughness, occlusion) as linear,
+ * whatever the image was cooked as (the bytes are reinterpreted, not
+ * converted); the two uses are resident separately. */
+#ifndef KLY_RENDER_ASSETS_H
+#define KLY_RENDER_ASSETS_H
+
+#include "assets.h"
+#include "render.h"
+
+KLY_EXTERN_C_BEGIN
+
+typedef struct KlySceneAssets KlySceneAssets;
+typedef struct KlySceneBatch KlySceneBatch; /* geometry + materials, CPU */
+typedef struct KlySceneHlod KlySceneHlod;   /* one baked HLOD level */
+
+/* Mesh `mesh` of the model asset `model`, placed in zone (or node) space. */
+typedef struct KlySceneInstance {
+    uint64_t model;
+    uint32_t mesh;
+    KlyMat4 transform;
+    uint64_t entity_guid; /* 0 for tiles */
+} KlySceneInstance;
+
+/* Maps the cooked models of `db` (NULL: none). The database must outlive
+ * the library: images are mapped from it when first uploaded. */
+KlySceneAssets *kly_scene_assets_create(KlyAssetDb *db);
+void kly_scene_assets_destroy(KlySceneAssets *a);
+/* Maps models cooked since creation (main thread, no cooks in flight on
+ * other threads). Returns how many were added. */
+uint32_t kly_scene_assets_refresh(KlySceneAssets *a);
+bool kly_scene_assets_has_model(const KlySceneAssets *a, uint64_t model);
+uint32_t kly_scene_assets_model_count(const KlySceneAssets *a);
+/* Local bounds of a mesh of a model (false if unknown). */
+bool kly_scene_assets_mesh_bounds(const KlySceneAssets *a, uint64_t model, uint32_t mesh, KlyAabb *out);
+
+/* ---- any thread (the model table is only read) ---- */
+
+/* NULL when nothing in the list has geometry. */
+KlySceneBatch *kly_scene_cook(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count);
+const KlyZoneBatch *kly_scene_batch_geometry(const KlySceneBatch *b);
+uint32_t kly_scene_batch_texture_count(const KlySceneBatch *b); /* distinct texture uses */
+size_t kly_scene_batch_bytes(const KlySceneBatch *b);
+void kly_scene_batch_free(KlySceneBatch *b);
+
+/* Raw geometry baked alongside the instances (terrain, foliage): node
+ * space, one colour each. */
+typedef struct KlySceneMeshPart {
+    const KlyVec3 *positions, *normals;
+    const KlyVec2 *uvs;
+    uint32_t vertex_count;
+    const uint32_t *indices;
+    uint32_t index_count;
+    KlyVec4 color;
+} KlySceneMeshPart;
+
+/* Level 0 from instances (node space) and optional raw parts, or a parent
+ * from its children's meshes moved by offsets[i] into the parent's space.
+ * NULL = empty. */
+KlySceneHlod *kly_scene_hlod_bake(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count);
+KlySceneHlod *kly_scene_hlod_bake_parts(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count,
+                                        const KlySceneMeshPart *parts, uint32_t part_count);
+KlySceneHlod *kly_scene_hlod_bake_parent(KlySceneHlod *const *children, const KlyVec3 *offsets, uint32_t count);
+KlySceneBatch *kly_scene_hlod_batch(const KlySceneHlod *h);
+float kly_scene_hlod_error(const KlySceneHlod *h);
+void kly_scene_hlod_free(KlySceneHlod *h);
+
+/* ---- main thread ---- */
+
+/* Uploads geometry and materials and acquires the textures. */
+KlyRenderZone *kly_scene_upload(KlySceneAssets *a, KlyRenderer *r, const KlySceneBatch *b);
+
+KLY_EXTERN_C_END
+
+#endif
