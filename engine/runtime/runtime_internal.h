@@ -7,6 +7,7 @@
 #include "kly/log.h"
 #include "kly/runtime.h"
 #include "kly/serial.h"
+#include "kly/terrain.h"
 #include "kly/thread.h"
 #include "kly/tiles.h"
 #include "kly/wfc.h"
@@ -54,6 +55,7 @@ typedef struct RtWorld {
     KlyMap zone_slot;         /* zone entity index -> index into zones */
     uint32_t instantiated;    /* real zones */
     uint32_t implicit;        /* implicit zones loaded */
+    KlyTerrain *terrain;      /* tiles of columns with an instantiated zone (NULL if unusable) */
 } RtWorld;
 typedef KlyVec(RtWorld *) RtWorldVec;
 
@@ -101,6 +103,7 @@ typedef struct RtBlob {
     KlyVec(RtSpawn) spawns;
     KlyTileGrid *gen_tiles;
     RtBatch *batch;           /* cooked static geometry (with a renderer) */
+    KlyTerrainZoneBlob terrain; /* the zone's column tiles */
 } RtBlob;
 
 /* ---- record / replay ---- */
@@ -149,6 +152,7 @@ struct KlyRuntime {
 
     RtWorldVec worlds;
     RtTilesetVec tilesets;
+    KlyTerrainSectionHook terrain_section; /* "foliage" zone section -> the world's terrain */
     RtView views[KLY_RUNTIME_MAX_VIEWS];
     KlyZoneEventVec events;
 

@@ -110,6 +110,13 @@ KlyTileGrid *kly_runtime_tiles(const KlyRuntime *rt, const KlyWorld *w) {
     return rw ? rw->tiles : NULL;
 }
 
+KlyTerrain *kly_runtime_terrain(const KlyRuntime *rt, const KlyWorld *w) {
+    RtWorld *rw = rt_world(rt, w);
+    return rw ? rw->terrain : NULL;
+}
+
+static KlyTerrain *terrain_of_world(void *user, KlyWorld *w) { return kly_runtime_terrain(user, w); }
+
 uint32_t kly_runtime_load_module(KlyRuntime *rt, const char *name, const char *lib_path) {
     return kly_module_host_open(rt->modules, name, lib_path);
 }
@@ -207,10 +214,12 @@ void rt_physics_ensure(KlyRuntime *rt, RtWorld *rw, KlyIVec3 origin_hint) {
         .world = rw->physics, .world_entity = rw->entity, .transform = KLY_ID(KlyTransform),
         .resolve_shape = resolve_shape, .user = rt, .module = rw->physics_tag });
     physics_apply_offsets(rw);
+    if (rw->terrain) kly_terrain_attach_physics(rw->terrain, rw->physics, rw->origin);
 }
 
 static void physics_release(RtWorld *rw) {
     if (!rw->physics) return;
+    if (rw->terrain) kly_terrain_detach_physics(rw->terrain);
     kly_physics_ecs_unbind(rw->binding);
     kly_physics_world_destroy(rw->physics);
     rw->binding = NULL;
@@ -226,6 +235,8 @@ static void physics_rebase(RtWorld *rw, KlyIVec3 anchor) {
     if (rw->physics) kly_physics_rebase(rw->physics, kly_world_rebase_offset(rw->world, rw->origin, anchor));
     rw->origin = anchor;
     physics_apply_offsets(rw);
+    /* terrain bodies move with the rebase; new ones use the new origin */
+    if (rw->terrain && rw->physics) kly_terrain_attach_physics(rw->terrain, rw->physics, anchor);
 }
 
 /* ---- worlds for zone members ---- */
@@ -758,6 +769,7 @@ static void add_world(KlyRuntime *rt, KlyWorld *w) {
         rw->tileset = rt_tileset_find(rt, name);
         if (!rw->tileset) kly_log_warn("world %s: unknown tileset \"%s\"", kly_world_key(w), name ? name : "");
     }
+    rw->terrain = kly_terrain_create(&(KlyTerrainDesc){ .world = w, .root = rt->project_path });
     kly_vec_push(&rt->worlds, rw);
 }
 
@@ -892,6 +904,12 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     rt->portals = kly_portal_system_create(&(KlyPortalSystemDesc){
         .project = rt->project, .physics = portal_physics, .resolve_face = rt->assets ? portal_face : NULL, .user = rt });
     rt_tiles_register_section(rt);
+    /* Foliage is stored per zone; worlds with foliage rules need the section. */
+    rt->terrain_section = (KlyTerrainSectionHook){ terrain_of_world, rt };
+    kly_vec_foreach(RtWorld *, rw, &rt->worlds) if ((*rw)->terrain && kly_terrain_settings((*rw)->terrain)->foliage_count) {
+        kly_terrain_register_foliage_section(rt->project, &rt->terrain_section);
+        break;
+    }
     KlyStreamDesc sd = { .project = rt->project, .jobs = rt->io, .presentation = rt->render != NULL };
     rt_loader_init(rt, &sd.loader);
     rt->stream = kly_stream_create(&sd);
@@ -941,6 +959,8 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     kly_vec_foreach(RtWorld *, rwp, &rt->worlds) {
         RtWorld *rw = *rwp;
         physics_release(rw);
+        rt_render_terrain_release(rt->render, rw->terrain);
+        kly_terrain_destroy(rw->terrain);
         kly_vec_free(&rw->zones);
         kly_map_free(&rw->zone_slot);
         kly_tile_grid_destroy(rw->tiles);

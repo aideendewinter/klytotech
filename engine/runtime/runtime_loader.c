@@ -20,6 +20,7 @@ void rt_blob_free(RtBlob *b) {
     kly_vec_free(&b->spawns);
     if (b->gen_tiles) kly_tile_grid_destroy(b->gen_tiles);
     rt_render_batch_free(b->batch);
+    kly_terrain_zone_blob_free(&b->terrain);
     kly_free(b);
 }
 
@@ -235,7 +236,8 @@ static RtBatch *cook_blob(KlyRuntime *rt, const KlyZoneRef *z, const RtBlob *b) 
 }
 
 static size_t blob_size(const RtBlob *b) {
-    return b->text_len + b->spawns.len * sizeof(RtSpawn) + (b->batch ? rt_render_batch_bytes(b->batch) : 0);
+    return b->text_len + b->spawns.len * sizeof(RtSpawn) + (b->batch ? rt_render_batch_bytes(b->batch) : 0) +
+           kly_terrain_zone_blob_bytes(&b->terrain);
 }
 
 /* ---- loader callbacks ---- */
@@ -253,6 +255,9 @@ static bool ld_read(void *user, const KlyZoneRef *z, KlyZoneBlob *out) { /* [job
     b->text = zone_source(rt, z->world, z->key, z->anchor, &b->text_len);
     b->generated = kly_world_zone_generator(z->world, z->key).generated;
     if (!b->generated) b->batch = cook_blob(rt, z, b);
+    RtWorld *rw = rt_world(rt, z->world);
+    if (rw && rw->terrain) /* settings are immutable while the game runs */
+        kly_terrain_read_zone(z->world, kly_terrain_settings(rw->terrain), rt->project_path, z->key, &b->terrain);
     out->data = b;
     out->size = blob_size(b);
     return true;
@@ -365,6 +370,7 @@ static bool ld_instantiate(void *user, const KlyZoneRef *z, const KlyZoneBlob *b
         if (!ok) return false;
     }
     if (b && b->generated) spawn_generated(rt, rw, z, b, zone_e);
+    if (rw->terrain) kly_terrain_zone_loaded(rw->terrain, z->key, b ? &b->terrain : NULL);
     /* Authored state is the baseline; then the save's chunk and parked
      * globals, then agents that live here. */
     kly_save_zone_loaded(rt->save, z->key);
@@ -388,6 +394,7 @@ static void ld_uninstantiate(void *user, const KlyZoneRef *z) {
     kly_save_zone_unloading(rt->save, z->key);
     kly_zone_despawn(z->world, z->key);
     remove_zone_tiles(rt, rw, z->key);
+    if (rw->terrain) kly_terrain_zone_unloaded(rw->terrain, z->key);
     uint64_t gz;
     if (kly_map_get(&rt->render_zones, z->key, &gz)) {
         rt_render_gpu_free(rt->render, (RtGpuZone *)(uintptr_t)gz);
@@ -461,7 +468,27 @@ static bool ld_bake_hlod(void *user, KlyHlodKey node, uint64_t seed) { /* [job] 
             char *text = zone_source(rt, node.world, zk, node.block, &len);
             RtInstanceVec inst = { 0 };
             rt_zone_static_instances(rt, node.world, node.block, text, len, NULL, &inst);
-            if (inst.len) mesh = rt_render_hlod_bake(rt->render, inst.data, inst.len);
+            /* terrain this zone carries and its foliage, simplified */
+            RtWorld *rw = rt_world(rt, node.world);
+            KlyTerrainHlod th;
+            memset(&th, 0, sizeof th);
+            RtMeshPart parts[KLY_TERRAIN_MAX_LAYERS + KLY_TERRAIN_MAX_FOLIAGE];
+            uint32_t np = 0;
+            if (rw && rw->terrain &&
+                kly_terrain_hlod_zone(node.world, kly_terrain_settings(rw->terrain), rt->project_path, zk, text, len, &th)) {
+                for (uint32_t m = 0; m < th.material_count; ++m) {
+                    bool fol = m >= kly_terrain_settings(rw->terrain)->layer_count;
+                    const KlyTerrainMesh *tm = fol ? &th.foliage : &th.terrain;
+                    uint32_t k = fol ? m - kly_terrain_settings(rw->terrain)->layer_count : m;
+                    uint32_t first = fol ? th.foliage_ranges[k] : tm->first_index[k];
+                    uint32_t end = fol ? th.foliage_ranges[k + 1] : tm->first_index[k + 1];
+                    if (end > first)
+                        parts[np++] = (RtMeshPart){ tm->positions.data, tm->normals.data, tm->uvs.data, tm->positions.len,
+                                                    tm->indices.data + first, end - first, th.colors[m] };
+                }
+            }
+            if (inst.len || np) mesh = rt_render_hlod_bake_parts(rt->render, inst.data, inst.len, parts, np);
+            kly_terrain_hlod_free(&th);
             kly_vec_free(&inst);
             kly_free(text);
         }

@@ -11,4 +11,4 @@ pub const files = [_][]const u8{
     "engine/terrain/terrain_mesh.c",
     "engine/terrain/terrain_render.c",
 };
-pub const tests = [_][]const u8{ "terrain", "terrain_render" };
+pub const tests = [_][]const u8{ "terrain", "terrain_render", "terrain_runtime" };

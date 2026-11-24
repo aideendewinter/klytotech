@@ -47,11 +47,13 @@
  *   read      [I/O job] the zone file (or an in-memory override), plus the
  *             cooked render batch of its static meshes and tiles
  *   generate  [I/O job] zone generators (zonegen.h) for generated zones
+ *             and the terrain tiles of its columns (kly_terrain_read_zone)
  *   instantiate  kly_zone_read (entities with GUIDs and (InZone, zone)),
  *             tiles section into the world's tile grid, generated spawns,
- *             kly_save_zone_loaded, kly_agents_zone_full, GPU upload
+ *             terrain columns (kly_terrain_zone_loaded), kly_save_zone_loaded,
+ *             kly_agents_zone_full, GPU upload
  *   uninstantiate  kly_agents_zone_unfull, kly_save_zone_unloading,
- *             kly_zone_despawn
+ *             kly_zone_despawn, kly_terrain_zone_unloaded
  * Empty cells (implicit zones) within one cell of an active zone count as
  * Full for saves and agents; their entities are parked when they drop out.
  *
@@ -93,6 +95,7 @@ typedef struct KlyRuntime KlyRuntime;
 typedef struct KlyRhi KlyRhi;
 typedef struct KlyRenderer KlyRenderer;
 typedef struct KlyRenderGraph KlyRenderGraph;
+typedef struct KlyTerrain KlyTerrain;
 
 /* ---- components ------------------------------------------------------------ */
 
@@ -197,6 +200,10 @@ KlyShiftSystem *kly_runtime_shifts(const KlyRuntime *rt);
 const KlyTileset *kly_runtime_tileset(const KlyRuntime *rt, const char *name);
 /* The world's tile grid (tiles of its instantiated zones), or NULL. */
 KlyTileGrid *kly_runtime_tiles(const KlyRuntime *rt, const KlyWorld *w);
+/* The world's terrain (kly/terrain.h): tiles of every column holding an
+ * instantiated zone, with heightfield bodies in the world's physics; drawn
+ * in the main view. NULL if the world's terrain settings are invalid. */
+KlyTerrain *kly_runtime_terrain(const KlyRuntime *rt, const KlyWorld *w);
 
 /* Loads a game module library now (kly_module_host_open); 0 on failure. */
 uint32_t kly_runtime_load_module(KlyRuntime *rt, const char *name, const char *lib_path);
