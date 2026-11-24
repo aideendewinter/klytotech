@@ -1,0 +1,290 @@
+/* Klytotech assets — cooked file writer, readers and memory mapping.
+ *
+ * The writer produces identical bytes for identical calls: no timestamps,
+ * zeroed padding, sections in call order, STRS last. The engine only targets
+ * little-endian hosts, so structs are written as-is (static asserts pin
+ * their sizes). */
+#include "assets_internal.h"
+
+#include "kly/log.h"
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+_Static_assert(sizeof(KlyCookedHeader) == 48, "cooked header layout");
+_Static_assert(sizeof(KlyCookedSection) == 24, "cooked section layout");
+_Static_assert(sizeof(KlyCookedVertex) == 48, "vertex layout");
+_Static_assert(sizeof(KlyCookedSkin) == 24, "skin layout");
+_Static_assert(sizeof(KlyCookedSubmesh) == 48, "submesh layout");
+_Static_assert(sizeof(KlyCookedMesh) == 16, "mesh layout");
+_Static_assert(sizeof(KlyCookedTexRef) == 16, "texref layout");
+_Static_assert(sizeof(KlyCookedMaterial) == 136, "material layout");
+_Static_assert(sizeof(KlyCookedNode) == 80, "node layout");
+_Static_assert(sizeof(KlyCookedPortal) == 80, "portal layout");
+_Static_assert(sizeof(KlyCookedImageInfo) == 32, "image info layout");
+_Static_assert(sizeof(KlyCookedMip) == 24, "mip layout");
+_Static_assert(sizeof(KlyCookedAudioInfo) == 32, "audio info layout");
+
+#define STRS KLY_FOURCC('S', 'T', 'R', 'S')
+
+/* ---- writer ---- */
+
+void cw_init(CookWriter *w, uint32_t kind, uint64_t guid, uint64_t key) {
+    memset(w, 0, sizeof *w);
+    w->kind = kind;
+    w->guid = guid;
+    w->key = key;
+    kly_sb_append_char(&w->strings, 0); /* offset 0 = "" */
+}
+
+void cw_free(CookWriter *w) {
+    kly_vec_free(&w->sections);
+    kly_vec_free(&w->payload);
+    kly_sb_free(&w->strings);
+}
+
+static void pad16(CookWriter *w) {
+    while (w->payload.len & 15) kly_vec_push(&w->payload, 0);
+}
+
+void cw_section(CookWriter *w, uint32_t fourcc, uint32_t count, const void *data, size_t size) {
+    pad16(w);
+    KlyCookedSection s = { fourcc, count, w->payload.len, size };
+    kly_vec_push(&w->sections, s);
+    if (size) {
+        uint32_t at = w->payload.len;
+        kly_vec_resize(&w->payload, at + (uint32_t)size);
+        memcpy(w->payload.data + at, data, size);
+    }
+}
+
+uint32_t cw_str(CookWriter *w, const char *s) {
+    if (!s || !s[0]) return 0;
+    w->has_strings = true;
+    /* Linear dedup keeps output independent of hashing; string tables are
+     * small (names and extras). */
+    size_t n = strlen(s);
+    for (size_t i = 1; i + n < w->strings.len; ++i)
+        if (w->strings.data[i - 1] == 0 && memcmp(w->strings.data + i, s, n + 1) == 0) return (uint32_t)i;
+    uint32_t off = (uint32_t)w->strings.len;
+    kly_sb_append(&w->strings, (KlyStr){ s, n });
+    kly_sb_append_char(&w->strings, 0);
+    return off;
+}
+
+void cw_finish(CookWriter *w, CookOutput *out) {
+    cw_section(w, STRS, (uint32_t)w->strings.len, w->strings.data, w->strings.len);
+    uint32_t nsec = w->sections.len;
+    uint64_t base = KLY_ALIGN_UP(sizeof(KlyCookedHeader) + sizeof(KlyCookedSection) * nsec, 16);
+    uint64_t total = base + w->payload.len;
+    kly_vec_clear(&out->bytes);
+    kly_vec_resize(&out->bytes, (uint32_t)total); /* zero-filled */
+    KlyCookedHeader h = { KLY_COOKED_MAGIC, w->kind, KLY_COOKED_FORMAT_VERSION, nsec,
+                          w->guid, w->key, total, 0 };
+    memcpy(out->bytes.data, &h, sizeof h);
+    for (uint32_t i = 0; i < nsec; ++i) {
+        KlyCookedSection s = w->sections.data[i];
+        s.offset += base;
+        memcpy(out->bytes.data + sizeof h + sizeof s * i, &s, sizeof s);
+    }
+    if (w->payload.len) memcpy(out->bytes.data + base, w->payload.data, w->payload.len);
+}
+
+/* ---- readers ---- */
+
+static const KlyCookedSection *find_section(const uint8_t *data, const KlyCookedHeader *h, uint32_t fourcc) {
+    const KlyCookedSection *t = (const KlyCookedSection *)(data + sizeof *h);
+    for (uint32_t i = 0; i < h->section_count; ++i)
+        if (t[i].fourcc == fourcc) return &t[i];
+    return NULL;
+}
+
+static const KlyCookedHeader *check_header(const void *data, size_t size, uint32_t kind) {
+    if (!data || size < sizeof(KlyCookedHeader) || ((uintptr_t)data & 7)) return NULL;
+    const KlyCookedHeader *h = (const KlyCookedHeader *)data;
+    if (h->magic != KLY_COOKED_MAGIC || h->kind != kind || h->version != KLY_COOKED_FORMAT_VERSION ||
+        h->file_size != size || h->section_count > 64 ||
+        sizeof *h + (uint64_t)h->section_count * sizeof(KlyCookedSection) > size)
+        return NULL;
+    const KlyCookedSection *t = (const KlyCookedSection *)((const uint8_t *)data + sizeof *h);
+    for (uint32_t i = 0; i < h->section_count; ++i)
+        if (t[i].offset > size || t[i].size > size - t[i].offset || (t[i].offset & 15)) return NULL;
+    return h;
+}
+
+/* Section with exactly count * elem bytes (absent sections give count 0). */
+static bool get_array(const uint8_t *data, const KlyCookedHeader *h, uint32_t fourcc, size_t elem,
+                      const void **out, uint32_t *count) {
+    const KlyCookedSection *s = find_section(data, h, fourcc);
+    *out = NULL;
+    *count = 0;
+    if (!s) return true;
+    if ((uint64_t)s->count * elem != s->size) return false;
+    *out = data + s->offset;
+    *count = s->count;
+    return true;
+}
+
+bool kly_cooked_model_view(const void *data, size_t size, KlyModelView *v) {
+    memset(v, 0, sizeof *v);
+    const KlyCookedHeader *h = check_header(data, size, KLY_COOKED_MODEL);
+    if (!h) return false;
+    const uint8_t *d = (const uint8_t *)data;
+    uint32_t skin_count = 0;
+    bool ok = get_array(d, h, KLY_FOURCC('V', 'E', 'R', 'T'), sizeof(KlyCookedVertex),
+                        (const void **)&v->vertices, &v->vertex_count) &&
+              get_array(d, h, KLY_FOURCC('S', 'K', 'I', 'N'), sizeof(KlyCookedSkin),
+                        (const void **)&v->skin, &skin_count) &&
+              get_array(d, h, KLY_FOURCC('I', 'N', 'D', 'X'), sizeof(uint32_t),
+                        (const void **)&v->indices, &v->index_count) &&
+              get_array(d, h, KLY_FOURCC('S', 'U', 'B', 'M'), sizeof(KlyCookedSubmesh),
+                        (const void **)&v->submeshes, &v->submesh_count) &&
+              get_array(d, h, KLY_FOURCC('M', 'E', 'S', 'H'), sizeof(KlyCookedMesh),
+                        (const void **)&v->meshes, &v->mesh_count) &&
+              get_array(d, h, KLY_FOURCC('M', 'A', 'T', 'L'), sizeof(KlyCookedMaterial),
+                        (const void **)&v->materials, &v->material_count) &&
+              get_array(d, h, KLY_FOURCC('N', 'O', 'D', 'E'), sizeof(KlyCookedNode),
+                        (const void **)&v->nodes, &v->node_count) &&
+              get_array(d, h, KLY_FOURCC('P', 'R', 'T', 'L'), sizeof(KlyCookedPortal),
+                        (const void **)&v->portals, &v->portal_count) &&
+              get_array(d, h, STRS, 1, (const void **)&v->strings, &v->strings_size);
+    if (!ok || (v->skin && skin_count != v->vertex_count)) return false;
+    if (!v->strings_size || v->strings[v->strings_size - 1] != 0) return false;
+    /* Bounds of everything the renderer will index with. */
+    for (uint32_t i = 0; i < v->submesh_count; ++i) {
+        const KlyCookedSubmesh *s = &v->submeshes[i];
+        if ((uint64_t)s->first_index + s->index_count > v->index_count ||
+            (uint64_t)s->base_vertex + s->vertex_count > v->vertex_count ||
+            (s->material >= 0 && (uint32_t)s->material >= v->material_count))
+            return false;
+    }
+    for (uint32_t i = 0; i < v->mesh_count; ++i)
+        if ((uint64_t)v->meshes[i].first_submesh + v->meshes[i].submesh_count > v->submesh_count) return false;
+    for (uint32_t i = 0; i < v->node_count; ++i)
+        if (v->nodes[i].parent >= (int32_t)i || (v->nodes[i].mesh >= 0 && (uint32_t)v->nodes[i].mesh >= v->mesh_count))
+            return false;
+    v->header = h;
+    return true;
+}
+
+uint32_t kly_pixel_format_block_bytes(KlyPixelFormat f) {
+    switch (f) {
+    case KLY_PIXEL_RGBA8_UNORM:
+    case KLY_PIXEL_RGBA8_SRGB: return 4;
+    case KLY_PIXEL_RGBA16_FLOAT: return 8;
+    case KLY_PIXEL_RGBA32_FLOAT: return 16;
+    case KLY_PIXEL_BC1_UNORM:
+    case KLY_PIXEL_BC1_SRGB:
+    case KLY_PIXEL_BC4_UNORM: return 8;
+    case KLY_PIXEL_BC3_UNORM:
+    case KLY_PIXEL_BC3_SRGB:
+    case KLY_PIXEL_BC5_UNORM:
+    case KLY_PIXEL_BC6H_UFLOAT:
+    case KLY_PIXEL_BC7_UNORM:
+    case KLY_PIXEL_BC7_SRGB: return 16;
+    default: return 0;
+    }
+}
+
+bool kly_pixel_format_is_compressed(KlyPixelFormat f) { return f >= KLY_PIXEL_BC1_UNORM; }
+
+bool kly_cooked_image_view(const void *data, size_t size, KlyImageView *v) {
+    memset(v, 0, sizeof *v);
+    const KlyCookedHeader *h = check_header(data, size, KLY_COOKED_IMAGE);
+    if (!h) return false;
+    const uint8_t *d = (const uint8_t *)data;
+    uint32_t info_count = 0, mip_count = 0, pixel_bytes = 0;
+    if (!get_array(d, h, KLY_FOURCC('I', 'M', 'G', 'I'), sizeof(KlyCookedImageInfo),
+                   (const void **)&v->info, &info_count) ||
+        !get_array(d, h, KLY_FOURCC('M', 'I', 'P', 'S'), sizeof(KlyCookedMip),
+                   (const void **)&v->mips, &mip_count) ||
+        !get_array(d, h, KLY_FOURCC('P', 'I', 'X', 'L'), 1, (const void **)&v->pixels, &pixel_bytes))
+        return false;
+    if (info_count != 1 || mip_count != v->info->mip_count || !mip_count) return false;
+    v->pixels_size = pixel_bytes;
+    for (uint32_t i = 0; i < mip_count; ++i)
+        if (v->mips[i].offset > v->pixels_size || v->mips[i].size > v->pixels_size - v->mips[i].offset)
+            return false;
+    v->header = h;
+    return true;
+}
+
+bool kly_cooked_audio_view(const void *data, size_t size, KlyAudioView *v) {
+    memset(v, 0, sizeof *v);
+    const KlyCookedHeader *h = check_header(data, size, KLY_COOKED_AUDIO);
+    if (!h) return false;
+    const uint8_t *d = (const uint8_t *)data;
+    uint32_t info_count = 0;
+    if (!get_array(d, h, KLY_FOURCC('A', 'U', 'D', 'I'), sizeof(KlyCookedAudioInfo),
+                   (const void **)&v->info, &info_count) || info_count != 1)
+        return false;
+    const KlyCookedSection *s = find_section(d, h, KLY_FOURCC('D', 'A', 'T', 'A'));
+    if (!s || !v->info->channels || !v->info->sample_rate) return false;
+    if (v->info->encoding == KLY_AUDIO_PCM_S16 &&
+        s->size != v->info->frame_count * v->info->channels * sizeof(int16_t))
+        return false;
+    v->data = d + s->offset;
+    v->data_size = s->size;
+    v->header = h;
+    return true;
+}
+
+/* ---- memory mapping ---- */
+
+bool kly_cooked_map(const char *path, KlyMappedFile *out) {
+    memset(out, 0, sizeof *out);
+#if defined(_WIN32)
+    HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(f, &sz) || sz.QuadPart == 0) {
+        CloseHandle(f);
+        return false;
+    }
+    HANDLE m = CreateFileMappingA(f, NULL, PAGE_READONLY, 0, 0, NULL);
+    CloseHandle(f);
+    if (!m) return false;
+    void *p = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0);
+    if (!p) {
+        CloseHandle(m);
+        return false;
+    }
+    out->data = p;
+    out->size = (size_t)sz.QuadPart;
+    out->handle_ = m;
+#else
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return false;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size == 0) {
+        close(fd);
+        return false;
+    }
+    void *p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) return false;
+    out->data = p;
+    out->size = (size_t)st.st_size;
+    out->handle_ = p;
+#endif
+    return true;
+}
+
+void kly_cooked_unmap(KlyMappedFile *f) {
+    if (!f->data) return;
+#if defined(_WIN32)
+    UnmapViewOfFile(f->data);
+    CloseHandle((HANDLE)f->handle_);
+#else
+    munmap((void *)f->data, f->size);
+#endif
+    memset(f, 0, sizeof *f);
+}

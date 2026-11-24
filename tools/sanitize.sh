@@ -53,6 +53,17 @@ flags=(-std=c17 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined
 cxxflags=(-std=c++17 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
           -fno-exceptions -fno-rtti -ffp-contract=off -w -I"$root/include" -I"$root/engine" "${dep_flags[@]}")
 
+# SDL3 and the media libraries (cgltf, stb, miniaudio) are built once by zig
+# into static libraries and linked uninstrumented: we sanitize our code, not
+# theirs. Headers are installed next to the libraries.
+tp="$out/third-party"
+"${ZIG:-zig}" build third-party --build-file "$root/build.zig" -Doptimize=ReleaseFast --prefix "$tp" \
+    --cache-dir "${XDG_CACHE_HOME:-$HOME/.cache}/klytotech-zig" >/dev/null
+flags+=(-I"$tp/include")
+mapfile -t tp_macros < <(grep -oE '\.\{ "MA_[A-Z_]+", "1" \}' "$root/third_party/deps.zig" | grep -oE 'MA_[A-Z_]+')
+for m in "${tp_macros[@]}"; do flags+=(-D"$m=1"); done
+tp_libs=("$tp/lib/libkly_third_party.a" "$tp/lib/libSDL3.a")
+
 # Rebuild everything when any header changed since the last run (headers
 # are shared widely; per-file dependency tracking isn't worth it here).
 stamp="$out/.headers-stamp"
@@ -119,15 +130,14 @@ if [[ ${#jolt_srcs[@]} -gt 0 ]]; then
     done
 fi
 
-libs=(-lpthread -lm -ldl)
-[[ ${#kly_dep_cxx[@]} -gt 0 || ${#jolt_srcs[@]} -gt 0 || " ${srcs[*]} " == *".cpp "* ]] && libs+=(-lstdc++)
+libs=(-lpthread -lm -ldl -lstdc++)
 
 status=0
 for suite in "${suites[@]}"; do
     [[ -n "$filter" && "$suite" != *"$filter"* ]] && continue
     exe="$out/test_$suite"
     "$cc" "${flags[@]}" "$root/tests/test_$suite.c" "$root/tests/test_main.c" "${objs[@]}" \
-        -o "$exe" "${libs[@]}"
+        "${tp_libs[@]}" -o "$exe" "${libs[@]}"
     echo "== $suite"
     ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1 "$exe" || status=1
 done

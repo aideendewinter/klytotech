@@ -1,0 +1,504 @@
+/* Klytotech platform — SDL3 backend: init, windows, events, Vulkan hooks,
+ * gamepads and the audio device. The only file that includes SDL. */
+#include "platform_internal.h"
+
+#include "kly/log.h"
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
+
+#include <stdlib.h>
+
+/* Our enums are laid out like SDL's (USB HID scancodes, SDL gamepad order),
+ * so translation is a range-checked cast. Keep them in lockstep. */
+_Static_assert((int)KLY_KEY_A == (int)SDL_SCANCODE_A && (int)KLY_KEY_RGUI == (int)SDL_SCANCODE_RGUI &&
+                   (int)KLY_KEY_KP_PERIOD == (int)SDL_SCANCODE_KP_PERIOD &&
+                   (int)KLY_KEY_F12 == (int)SDL_SCANCODE_F12,
+               "KlyKey must match SDL scancodes");
+_Static_assert((int)KLY_PAD_MISC1 == (int)SDL_GAMEPAD_BUTTON_MISC1 &&
+                   (int)KLY_PAD_DPAD_RIGHT == (int)SDL_GAMEPAD_BUTTON_DPAD_RIGHT &&
+                   (int)KLY_PAD_LEFT_SHOULDER == (int)SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,
+               "KlyGamepadButton must match SDL");
+_Static_assert((int)KLY_PAD_RIGHT_TRIGGER == (int)SDL_GAMEPAD_AXIS_RIGHT_TRIGGER &&
+                   (int)KLY_PAD_LEFT_Y == (int)SDL_GAMEPAD_AXIS_LEFTY,
+               "KlyGamepadAxis must match SDL");
+
+typedef struct OpenPad {
+    SDL_JoystickID id;
+    SDL_Gamepad *pad;
+} OpenPad;
+
+struct KlyPlatform {
+    bool headless;
+    bool vulkan_loaded;
+    KlyVec(KlyEvent) queue;
+    uint32_t head;
+    KlyVec(OpenPad) pads;
+};
+
+struct KlyWindow {
+    KlyPlatform *platform;
+    SDL_Window *sdl;
+    KlyWindowMode mode;
+};
+
+struct KlyAudioDevice {
+    SDL_AudioStream *stream;
+    KlyAudioDeviceFn fn;
+    void *user;
+    uint32_t channels;
+    float *scratch;
+    uint32_t scratch_frames;
+};
+
+static bool g_platform_live;
+
+/* ---- platform ---- */
+
+KlyPlatform *kly_platform_create(const KlyPlatformDesc *desc) {
+    if (g_platform_live) {
+        kly_log_error("platform: already initialised");
+        return NULL;
+    }
+    KlyPlatformDesc d = desc ? *desc : (KlyPlatformDesc){ 0 };
+    const char *env = getenv("KLY_HEADLESS");
+    if (env && env[0] == '1') d.headless = true;
+
+    if (d.headless) {
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+        SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+        /* No device scanning in CI: virtual/injected gamepads only. */
+        SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+    }
+    SDL_SetAppMetadata(d.app_name ? d.app_name : "Klytotech", NULL, NULL);
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO)) {
+        kly_log_error("platform: SDL_Init failed: %s", SDL_GetError());
+        return NULL;
+    }
+    KlyPlatform *p = KLY_NEW(KlyPlatform);
+    p->headless = d.headless;
+    g_platform_live = true;
+    kly_log_info("platform: SDL %d.%d.%d, video driver %s", SDL_VERSIONNUM_MAJOR(SDL_GetVersion()),
+                 SDL_VERSIONNUM_MINOR(SDL_GetVersion()), SDL_VERSIONNUM_MICRO(SDL_GetVersion()),
+                 SDL_GetCurrentVideoDriver());
+    return p;
+}
+
+void kly_platform_destroy(KlyPlatform *p) {
+    if (!p) return;
+    kly_vec_foreach(OpenPad, op, &p->pads) SDL_CloseGamepad(op->pad);
+    kly_vec_free(&p->pads);
+    kly_vec_free(&p->queue);
+    if (p->vulkan_loaded) SDL_Vulkan_UnloadLibrary();
+    SDL_Quit();
+    kly_free(p);
+    g_platform_live = false;
+}
+
+bool kly_platform_headless(const KlyPlatform *p) { return p->headless; }
+
+const char *kly_platform_video_driver(const KlyPlatform *p) {
+    const char *d = SDL_GetCurrentVideoDriver();
+    return d ? d : "";
+}
+
+/* ---- events ---- */
+
+void kly_platform_push_event(KlyPlatform *p, const KlyEvent *ev) { kly_vec_push(&p->queue, *ev); }
+
+bool kly_platform_poll_event(KlyPlatform *p, KlyEvent *out) {
+    if (p->head >= p->queue.len) {
+        kly_vec_clear(&p->queue);
+        p->head = 0;
+        return false;
+    }
+    *out = p->queue.data[p->head++];
+    return true;
+}
+
+/* Splits UTF-8 text into chunks that fit KlyEvent.text without cutting a
+ * code point. */
+static void push_text(KlyPlatform *p, KlyEventType type, uint32_t window, const char *text,
+                      int32_t start, int32_t length) {
+    size_t len = text ? strlen(text) : 0, pos = 0;
+    do {
+        size_t n = len - pos;
+        if (n > KLY_EVENT_TEXT_CAP - 1) {
+            n = KLY_EVENT_TEXT_CAP - 1;
+            while (n > 0 && ((unsigned char)text[pos + n] & 0xC0) == 0x80) n--;
+        }
+        KlyEvent ev = { .type = type, .window_id = window };
+        if (n) memcpy(ev.text.text, text + pos, n);
+        ev.text.start = start;
+        ev.text.length = length;
+        kly_platform_push_event(p, &ev);
+        pos += n;
+    } while (pos < len);
+}
+
+static uint32_t translate_mods(SDL_Keymod m) {
+    uint32_t r = 0;
+    if (m & SDL_KMOD_SHIFT) r |= KLY_MOD_SHIFT;
+    if (m & SDL_KMOD_CTRL) r |= KLY_MOD_CTRL;
+    if (m & SDL_KMOD_ALT) r |= KLY_MOD_ALT;
+    if (m & SDL_KMOD_GUI) r |= KLY_MOD_GUI;
+    return r;
+}
+
+static float axis_value(Sint16 v) {
+    float f = (float)v / 32767.0f;
+    return f < -1.0f ? -1.0f : f;
+}
+
+static void open_pad(KlyPlatform *p, SDL_JoystickID id) {
+    kly_vec_foreach(OpenPad, op, &p->pads) if (op->id == id) return;
+    SDL_Gamepad *pad = SDL_OpenGamepad(id);
+    if (!pad) {
+        kly_log_warn("platform: can't open gamepad %u: %s", (unsigned)id, SDL_GetError());
+        return;
+    }
+    kly_vec_push(&p->pads, (OpenPad){ id, pad });
+}
+
+static void close_pad(KlyPlatform *p, SDL_JoystickID id) {
+    for (uint32_t i = 0; i < p->pads.len; ++i) {
+        if (p->pads.data[i].id != id) continue;
+        SDL_CloseGamepad(p->pads.data[i].pad);
+        kly_vec_remove_at(&p->pads, i);
+        return;
+    }
+}
+
+static void translate(KlyPlatform *p, const SDL_Event *e) {
+    KlyEvent ev = { 0 };
+    switch (e->type) {
+    case SDL_EVENT_QUIT: ev.type = KLY_EVENT_QUIT; break;
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED: ev.type = KLY_EVENT_WINDOW_CLOSE; break;
+    case SDL_EVENT_WINDOW_RESIZED: ev.type = KLY_EVENT_WINDOW_RESIZED; break;
+    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: ev.type = KLY_EVENT_WINDOW_PIXEL_RESIZED; break;
+    case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: ev.type = KLY_EVENT_WINDOW_SCALE_CHANGED; break;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED: ev.type = KLY_EVENT_WINDOW_FOCUS_GAINED; break;
+    case SDL_EVENT_WINDOW_FOCUS_LOST: ev.type = KLY_EVENT_WINDOW_FOCUS_LOST; break;
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP:
+        ev.type = e->type == SDL_EVENT_KEY_DOWN ? KLY_EVENT_KEY_DOWN : KLY_EVENT_KEY_UP;
+        ev.window_id = e->key.windowID;
+        ev.key.key = (int)e->key.scancode < (int)KLY_KEY_COUNT ? (KlyKey)e->key.scancode : KLY_KEY_UNKNOWN;
+        ev.key.mods = translate_mods(e->key.mod);
+        ev.key.repeat = e->key.repeat;
+        break;
+    case SDL_EVENT_TEXT_INPUT:
+        push_text(p, KLY_EVENT_TEXT_INPUT, e->text.windowID, e->text.text, 0, 0);
+        return;
+    case SDL_EVENT_TEXT_EDITING:
+        push_text(p, KLY_EVENT_TEXT_EDITING, e->edit.windowID, e->edit.text, e->edit.start,
+                  e->edit.length);
+        return;
+    case SDL_EVENT_MOUSE_MOTION:
+        ev.type = KLY_EVENT_MOUSE_MOTION;
+        ev.window_id = e->motion.windowID;
+        ev.motion.x = e->motion.x;
+        ev.motion.y = e->motion.y;
+        ev.motion.dx = e->motion.xrel;
+        ev.motion.dy = e->motion.yrel;
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        if (e->button.button < 1 || e->button.button > KLY_MOUSE_BUTTON_COUNT) return;
+        ev.type = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN ? KLY_EVENT_MOUSE_BUTTON_DOWN
+                                                          : KLY_EVENT_MOUSE_BUTTON_UP;
+        ev.window_id = e->button.windowID;
+        /* SDL numbers buttons left, middle, right, x1, x2 from 1. */
+        ev.button.button = (KlyMouseButton)(e->button.button - 1);
+        ev.button.x = e->button.x;
+        ev.button.y = e->button.y;
+        ev.button.clicks = e->button.clicks;
+        break;
+    case SDL_EVENT_MOUSE_WHEEL: {
+        float flip = e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f;
+        ev.type = KLY_EVENT_MOUSE_WHEEL;
+        ev.window_id = e->wheel.windowID;
+        ev.wheel.x = e->wheel.x * flip;
+        ev.wheel.y = e->wheel.y * flip;
+        break;
+    }
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_MOTION:
+        ev.type = e->type == SDL_EVENT_FINGER_DOWN ? KLY_EVENT_TOUCH_DOWN
+                  : e->type == SDL_EVENT_FINGER_UP ? KLY_EVENT_TOUCH_UP
+                                                   : KLY_EVENT_TOUCH_MOTION;
+        ev.window_id = e->tfinger.windowID;
+        ev.touch.finger = (uint64_t)e->tfinger.fingerID;
+        ev.touch.x = e->tfinger.x;
+        ev.touch.y = e->tfinger.y;
+        ev.touch.dx = e->tfinger.dx;
+        ev.touch.dy = e->tfinger.dy;
+        ev.touch.pressure = e->tfinger.pressure;
+        break;
+    case SDL_EVENT_GAMEPAD_ADDED:
+        open_pad(p, e->gdevice.which);
+        ev.type = KLY_EVENT_GAMEPAD_ADDED;
+        ev.gamepad.device = e->gdevice.which;
+        break;
+    case SDL_EVENT_GAMEPAD_REMOVED:
+        close_pad(p, e->gdevice.which);
+        ev.type = KLY_EVENT_GAMEPAD_REMOVED;
+        ev.gamepad.device = e->gdevice.which;
+        break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        if (e->gbutton.button >= KLY_PAD_BUTTON_COUNT) return;
+        ev.type = e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ? KLY_EVENT_GAMEPAD_BUTTON_DOWN
+                                                            : KLY_EVENT_GAMEPAD_BUTTON_UP;
+        ev.gamepad.device = e->gbutton.which;
+        ev.gamepad.button = e->gbutton.button;
+        ev.gamepad.value = e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ? 1.0f : 0.0f;
+        break;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        if (e->gaxis.axis >= KLY_PAD_AXIS_COUNT) return;
+        ev.type = KLY_EVENT_GAMEPAD_AXIS;
+        ev.gamepad.device = e->gaxis.which;
+        ev.gamepad.button = e->gaxis.axis;
+        ev.gamepad.value = axis_value(e->gaxis.value);
+        break;
+    default: return;
+    }
+    if (e->type >= SDL_EVENT_WINDOW_FIRST && e->type <= SDL_EVENT_WINDOW_LAST) {
+        ev.window_id = e->window.windowID;
+        SDL_Window *w = SDL_GetWindowFromID(e->window.windowID);
+        if (ev.type == KLY_EVENT_WINDOW_RESIZED || ev.type == KLY_EVENT_WINDOW_PIXEL_RESIZED) {
+            ev.window.w = e->window.data1;
+            ev.window.h = e->window.data2;
+        }
+        ev.window.scale = w ? SDL_GetWindowDisplayScale(w) : 1.0f;
+    }
+    kly_platform_push_event(p, &ev);
+}
+
+void kly_platform_pump(KlyPlatform *p) {
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) translate(p, &e);
+}
+
+/* ---- windows ---- */
+
+static bool apply_mode(KlyWindow *w, KlyWindowMode mode) {
+    bool ok = true;
+    if (mode == KLY_WINDOW_WINDOWED) {
+        ok = SDL_SetWindowFullscreen(w->sdl, false);
+    } else if (mode == KLY_WINDOW_FULLSCREEN_BORDERLESS) {
+        ok = SDL_SetWindowFullscreenMode(w->sdl, NULL) && SDL_SetWindowFullscreen(w->sdl, true);
+    } else {
+        SDL_DisplayMode dm;
+        int ww, wh;
+        SDL_GetWindowSize(w->sdl, &ww, &wh);
+        SDL_DisplayID display = SDL_GetDisplayForWindow(w->sdl);
+        if (display && SDL_GetClosestFullscreenDisplayMode(display, ww, wh, 0.0f, true, &dm))
+            ok = SDL_SetWindowFullscreenMode(w->sdl, &dm);
+        else
+            ok = SDL_SetWindowFullscreenMode(w->sdl, NULL); /* fall back to borderless */
+        ok = ok && SDL_SetWindowFullscreen(w->sdl, true);
+    }
+    if (!ok) {
+        kly_log_warn("platform: window mode change failed: %s", SDL_GetError());
+        return false;
+    }
+    SDL_SyncWindow(w->sdl);
+    w->mode = mode;
+    return true;
+}
+
+KlyWindow *kly_window_create(KlyPlatform *p, const KlyWindowDesc *desc) {
+    KlyWindowDesc d = desc ? *desc : (KlyWindowDesc){ 0 };
+    if (d.width <= 0) d.width = 1280;
+    if (d.height <= 0) d.height = 720;
+    SDL_WindowFlags flags = 0;
+    if (d.resizable) flags |= SDL_WINDOW_RESIZABLE;
+    if (d.high_dpi) flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (d.vulkan) flags |= SDL_WINDOW_VULKAN;
+    if (d.hidden) flags |= SDL_WINDOW_HIDDEN;
+    SDL_Window *sdl = SDL_CreateWindow(d.title ? d.title : "Klytotech", d.width, d.height, flags);
+    if (!sdl) {
+        kly_log_error("platform: SDL_CreateWindow failed: %s", SDL_GetError());
+        return NULL;
+    }
+    KlyWindow *w = KLY_NEW(KlyWindow);
+    w->platform = p;
+    w->sdl = sdl;
+    w->mode = KLY_WINDOW_WINDOWED;
+    if (d.mode != KLY_WINDOW_WINDOWED) apply_mode(w, d.mode);
+    return w;
+}
+
+void kly_window_destroy(KlyWindow *w) {
+    if (!w) return;
+    SDL_DestroyWindow(w->sdl);
+    kly_free(w);
+}
+
+uint32_t kly_window_id(const KlyWindow *w) { return SDL_GetWindowID(w->sdl); }
+void kly_window_set_title(KlyWindow *w, const char *title) { SDL_SetWindowTitle(w->sdl, title); }
+
+bool kly_window_set_size(KlyWindow *w, int32_t width, int32_t height) {
+    bool ok = SDL_SetWindowSize(w->sdl, width, height);
+    SDL_SyncWindow(w->sdl);
+    return ok;
+}
+
+void kly_window_size(const KlyWindow *w, int32_t *width, int32_t *height) {
+    int ww = 0, wh = 0;
+    SDL_GetWindowSize(w->sdl, &ww, &wh);
+    if (width) *width = ww;
+    if (height) *height = wh;
+}
+
+void kly_window_pixel_size(const KlyWindow *w, int32_t *width, int32_t *height) {
+    int ww = 0, wh = 0;
+    SDL_GetWindowSizeInPixels(w->sdl, &ww, &wh);
+    if (width) *width = ww;
+    if (height) *height = wh;
+}
+
+float kly_window_display_scale(const KlyWindow *w) {
+    float s = SDL_GetWindowDisplayScale(w->sdl);
+    return s > 0.0f ? s : 1.0f;
+}
+
+bool kly_window_set_mode(KlyWindow *w, KlyWindowMode mode) { return apply_mode(w, mode); }
+KlyWindowMode kly_window_mode(const KlyWindow *w) { return w->mode; }
+void kly_window_show(KlyWindow *w) { SDL_ShowWindow(w->sdl); }
+void kly_window_hide(KlyWindow *w) { SDL_HideWindow(w->sdl); }
+
+bool kly_window_set_relative_mouse(KlyWindow *w, bool enabled) {
+    return SDL_SetWindowRelativeMouseMode(w->sdl, enabled);
+}
+
+bool kly_window_start_text_input(KlyWindow *w) { return SDL_StartTextInput(w->sdl); }
+void kly_window_stop_text_input(KlyWindow *w) { SDL_StopTextInput(w->sdl); }
+
+void kly_window_set_text_input_area(KlyWindow *w, int32_t x, int32_t y, int32_t width,
+                                    int32_t height, int32_t cursor) {
+    SDL_Rect r = { x, y, width, height };
+    SDL_SetTextInputArea(w->sdl, &r, cursor);
+}
+
+/* ---- Vulkan ---- */
+
+bool kly_platform_vulkan_load(KlyPlatform *p, const char *library_path) {
+    if (p->vulkan_loaded) return true;
+    if (!SDL_Vulkan_LoadLibrary(library_path)) {
+        kly_log_warn("platform: Vulkan loader unavailable: %s", SDL_GetError());
+        return false;
+    }
+    p->vulkan_loaded = true;
+    return true;
+}
+
+void *kly_platform_vulkan_get_instance_proc_addr(KlyPlatform *p) {
+    if (!kly_platform_vulkan_load(p, NULL)) return NULL;
+    SDL_FunctionPointer fn = SDL_Vulkan_GetVkGetInstanceProcAddr();
+    void *out;
+    _Static_assert(sizeof out == sizeof fn, "function pointers must fit in void *");
+    memcpy(&out, &fn, sizeof out);
+    return out;
+}
+
+const char *const *kly_platform_vulkan_instance_extensions(KlyPlatform *p, uint32_t *count) {
+    Uint32 n = 0;
+    const char *const *ext = NULL;
+    if (kly_platform_vulkan_load(p, NULL)) ext = SDL_Vulkan_GetInstanceExtensions(&n);
+    if (count) *count = ext ? n : 0;
+    return ext;
+}
+
+bool kly_window_vulkan_create_surface(KlyWindow *w, void *vk_instance, const void *vk_allocator,
+                                      uint64_t *out_surface) {
+    VkSurfaceKHR surface;
+    if (!SDL_Vulkan_CreateSurface(w->sdl, (VkInstance)vk_instance,
+                                  (const struct VkAllocationCallbacks *)vk_allocator, &surface)) {
+        kly_log_error("platform: Vulkan surface creation failed: %s", SDL_GetError());
+        return false;
+    }
+    uint64_t handle = 0;
+    memcpy(&handle, &surface, sizeof surface);
+    *out_surface = handle;
+    return true;
+}
+
+void kly_window_vulkan_destroy_surface(KlyWindow *w, void *vk_instance, uint64_t surface,
+                                       const void *vk_allocator) {
+    (void)w;
+    VkSurfaceKHR s;
+    memcpy(&s, &surface, sizeof s);
+    SDL_Vulkan_DestroySurface((VkInstance)vk_instance, s,
+                              (const struct VkAllocationCallbacks *)vk_allocator);
+}
+
+/* ---- audio device ---- */
+
+static void SDLCALL audio_callback(void *user, SDL_AudioStream *stream, int additional, int total) {
+    (void)total;
+    KlyAudioDevice *dev = (KlyAudioDevice *)user;
+    uint32_t frame_bytes = (uint32_t)sizeof(float) * dev->channels;
+    while (additional > 0) {
+        uint32_t frames = (uint32_t)additional / frame_bytes;
+        if (frames == 0) frames = 1;
+        if (frames > dev->scratch_frames) frames = dev->scratch_frames;
+        dev->fn(dev->user, dev->scratch, frames, dev->channels);
+        SDL_PutAudioStreamData(stream, dev->scratch, (int)(frames * frame_bytes));
+        additional -= (int)(frames * frame_bytes);
+    }
+}
+
+KlyAudioDevice *kly_platform_audio_open(KlyPlatform *p, uint32_t sample_rate, uint32_t channels,
+                                        KlyAudioDeviceFn fn, void *user) {
+    (void)p;
+    KlyAudioDevice *dev = KLY_NEW(KlyAudioDevice);
+    dev->fn = fn;
+    dev->user = user;
+    dev->channels = channels ? channels : 2;
+    dev->scratch_frames = 1024;
+    dev->scratch = (float *)kly_alloc(sizeof(float) * dev->scratch_frames * dev->channels);
+    SDL_AudioSpec spec = { SDL_AUDIO_F32, (int)dev->channels, (int)(sample_rate ? sample_rate : 48000) };
+    dev->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, audio_callback, dev);
+    if (!dev->stream) {
+        kly_log_error("platform: can't open audio device: %s", SDL_GetError());
+        kly_free(dev->scratch);
+        kly_free(dev);
+        return NULL;
+    }
+    SDL_ResumeAudioStreamDevice(dev->stream);
+    return dev;
+}
+
+void kly_platform_audio_close(KlyAudioDevice *dev) {
+    if (!dev) return;
+    SDL_DestroyAudioStream(dev->stream); /* stops the callback before returning */
+    kly_free(dev->scratch);
+    kly_free(dev);
+}
+
+/* ---- gamepads ---- */
+
+uint32_t kly_platform_gamepad_count(const KlyPlatform *p) { return p->pads.len; }
+
+static SDL_Gamepad *find_pad(const KlyPlatform *p, uint32_t device) {
+    kly_vec_foreach(const OpenPad, op, &p->pads) if (op->id == device) return op->pad;
+    return NULL;
+}
+
+const char *kly_platform_gamepad_name(const KlyPlatform *p, uint32_t device) {
+    SDL_Gamepad *pad = find_pad(p, device);
+    const char *n = pad ? SDL_GetGamepadName(pad) : NULL;
+    return n ? n : "";
+}
+
+bool kly_platform_gamepad_rumble(KlyPlatform *p, uint32_t device, float low, float high,
+                                 uint32_t duration_ms) {
+    SDL_Gamepad *pad = find_pad(p, device);
+    if (!pad) return false;
+    Uint16 lo = (Uint16)(KLY_CLAMP(low, 0.0f, 1.0f) * 65535.0f);
+    Uint16 hi = (Uint16)(KLY_CLAMP(high, 0.0f, 1.0f) * 65535.0f);
+    return SDL_RumbleGamepad(pad, lo, hi, duration_ms);
+}

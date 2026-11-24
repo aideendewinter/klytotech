@@ -40,7 +40,7 @@ const meshopt_sources = [_][]const u8{
     "allocator.cpp",      "clusterizer.cpp",       "indexanalyzer.cpp", "indexcodec.cpp",
     "indexgenerator.cpp", "meshletcodec.cpp",      "meshletutils.cpp",  "opacitymap.cpp",
     "overdrawoptimizer.cpp", "partition.cpp",      "quantization.cpp",  "rasterizer.cpp",
-    "simplifier.cpp",     "spatialorder.cpp",      "stripifier.cpp",    "tangentspace.cpp",
+    "remesher.cpp",       "simplifier.cpp",     "spatialorder.cpp",      "stripifier.cpp",    "tangentspace.cpp",
     "vcacheoptimizer.cpp", "vertexcodec.cpp",      "vertexfilter.cpp",  "vfetchoptimizer.cpp",
 };
 

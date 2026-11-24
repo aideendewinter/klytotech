@@ -13,6 +13,7 @@
 const std = @import("std");
 const jolt_build = @import("third_party/jolt/build_jolt.zig");
 const deps = @import("build_deps.zig");
+const media_build = @import("third_party/deps.zig");
 
 const modules = .{
     @import("engine/core/module.zig"),
@@ -29,6 +30,9 @@ const modules = .{
     @import("engine/physics/module.zig"),
     @import("engine/rhi/module.zig"),
     @import("engine/render/module.zig"),
+    @import("engine/platform/module.zig"),
+    @import("engine/assets/module.zig"),
+    @import("engine/audio/module.zig"),
 };
 
 const c_flags_common = [_][]const u8{
@@ -63,6 +67,14 @@ pub fn build(b: *std.Build) void {
     if (werror) flags.append(b.allocator, "-Werror") catch @panic("OOM");
     const cflags = flags.items;
 
+    // ---- SDL3 and media libraries (third_party/deps.zig) ----
+    const media = media_build.add(b, target, optimize);
+    // Installs the prebuilt archives; tools/sanitize.sh links them into its
+    // system-compiler builds.
+    const tp_step = b.step("third-party", "Install SDL3 and media static libraries");
+    tp_step.dependOn(&b.addInstallArtifact(media.sdl, .{}).step);
+    tp_step.dependOn(&b.addInstallArtifact(media.third_party, .{}).step);
+
     // ---- engine library ----
     const engine_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
     engine_mod.addIncludePath(b.path("include"));
@@ -85,6 +97,9 @@ pub fn build(b: *std.Build) void {
     if (werror) cxx.append(b.allocator, "-Werror") catch @panic("OOM");
     inline for (modules) |m| if (@hasDecl(m, "jolt_files")) engine_mod.addCSourceFiles(.{ .files = &m.jolt_files, .flags = cxx.items });
     engine_mod.linkLibrary(jolt.lib);
+
+    // ---- SDL3 and media libraries (cgltf, stb, miniaudio) ----
+    media.use(engine_mod);
     if (target.result.os.tag == .windows) {
         engine_mod.linkSystemLibrary("bcrypt", .{});
     } else {
@@ -102,6 +117,7 @@ pub fn build(b: *std.Build) void {
         mod.addIncludePath(b.path("include"));
         mod.addCSourceFiles(.{ .files = &.{"bench/bench_" ++ name ++ ".c"}, .flags = cflags });
         mod.linkLibrary(engine);
+        media.use(mod);
         const exe = b.addExecutable(.{ .name = "bench_" ++ name, .root_module = mod });
         bench_step.dependOn(&b.addRunArtifact(exe).step);
     }
@@ -121,6 +137,7 @@ pub fn build(b: *std.Build) void {
                 .flags = cflags,
             });
             mod.linkLibrary(engine);
+            media.use(mod);
             const exe = b.addExecutable(.{ .name = b.fmt("test_{s}", .{suite}), .root_module = mod });
             const install = b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "tests" } } });
             test_bins_step.dependOn(&install.step);

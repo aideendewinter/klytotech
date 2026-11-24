@@ -1,0 +1,408 @@
+/* Klytotech — asset database, importers and cooked formats.
+ *
+ * Source assets live under <project>/assets/. Each source file gets a KDL
+ * sidecar, <file>.kmeta, holding a stable 64-bit GUID, importer settings and
+ * the source content hash:
+ *
+ *   kmeta version=1
+ *   guid 0x5c1e3a0f9b2d4e71
+ *   importer "gltf" version=1
+ *   hash 0x8f0d2c4b1a397e65
+ *   settings { optimize #true; portal_tolerance 0.001 }
+ *
+ * References between assets use GUIDs, so files can move: a sidecar moved
+ * with its file keeps the GUID, and a file that turns up without a sidecar
+ * adopts the GUID of a vanished asset with the same content hash.
+ *
+ * Importers turn sources into cooked binaries under <project>/.klyto/cooked/
+ * (see "Cooked formats" below). Cooking runs on a KlyJobSystem in the
+ * background; the main thread only schedules jobs and collects results in
+ * kly_assets_update, so no decoding happens on it. Cook output is a pure
+ * function of (source bytes, importer version, settings): identical inputs
+ * give identical bytes, and an asset whose inputs are unchanged is skipped.
+ *
+ * Hot reload is mtime polling driven by the caller (kly_assets_poll), so
+ * change detection happens at points the caller chooses and results are
+ * reported in path order. Database calls are main-thread only; the cooked
+ * format parsers and kly_cooked_map are thread-safe. */
+#ifndef KLY_ASSETS_H
+#define KLY_ASSETS_H
+
+#include "base.h"
+#include "job.h"
+#include "kdl.h"
+#include "math.h"
+#include "reflect.h"
+
+KLY_EXTERN_C_BEGIN
+
+typedef struct KlyAssetDb KlyAssetDb;
+
+/* Assets are referenced by KlyAssetRef (reflect.h): the asset's 64-bit
+ * GUID, 0 = none. Components store it in fields tagged KLY_ASSET_REF. */
+
+typedef enum KlyAssetType {
+    KLY_ASSET_UNKNOWN,  /* no importer: tracked (GUID, moves) but not cooked */
+    KLY_ASSET_MODEL,    /* .gltf, .glb: meshes, materials, nodes, portals */
+    KLY_ASSET_IMAGE,    /* .png, .jpg, .jpeg, .tga, .hdr, .ktx2 */
+    KLY_ASSET_AUDIO,    /* .wav, .ogg, .flac, .mp3 */
+} KlyAssetType;
+
+typedef enum KlyCookState {
+    KLY_COOK_NONE,      /* never cooked (or no importer) */
+    KLY_COOK_QUEUED,
+    KLY_COOK_READY,     /* cooked file is current */
+    KLY_COOK_FAILED,
+} KlyCookState;
+
+typedef struct KlyAssetDbDesc {
+    const char *project_dir;   /* holds assets/ and .klyto/ */
+    KlyJobSystem *jobs;        /* background cooking; NULL = cook on the calling thread */
+} KlyAssetDbDesc;
+
+/* Opens the database and runs an initial scan (creating missing sidecars). */
+KlyAssetDb *kly_assets_open(const KlyAssetDbDesc *desc);
+/* Waits for in-flight cooks, then frees everything. */
+void kly_assets_close(KlyAssetDb *db);
+
+/* The database kly_asset() resolves against (the last one opened). */
+void kly_assets_set_current(KlyAssetDb *db);
+KlyAssetDb *kly_assets_current(void);
+
+/* Path relative to assets/, with '/' separators: "props/chair.glb". */
+KlyAssetRef kly_assets_find(const KlyAssetDb *db, const char *path);
+static inline KlyAssetRef kly_asset(const char *path) {
+    KlyAssetDb *db = kly_assets_current();
+    return db ? kly_assets_find(db, path) : 0;
+}
+/* Returns guid if an asset with that GUID exists, else 0. */
+KlyAssetRef kly_assets_by_guid(const KlyAssetDb *db, uint64_t guid);
+
+typedef struct KlyAssetInfo {
+    KlyAssetRef ref;
+    KlyAssetType type;
+    const char *path;          /* relative to assets/; valid until the next scan */
+    uint64_t content_hash;
+    KlyCookState cook_state;
+    uint32_t warnings;         /* importer warnings from the last cook */
+} KlyAssetInfo;
+
+bool kly_assets_info(const KlyAssetDb *db, KlyAssetRef ref, KlyAssetInfo *out);
+uint32_t kly_assets_count(const KlyAssetDb *db);
+/* i-th asset in path order (0 <= i < count). */
+bool kly_assets_at(const KlyAssetDb *db, uint32_t i, KlyAssetInfo *out);
+
+/* Importer settings from the sidecar's `settings` block (NULL if none).
+ * Change them with kly_assets_set_setting; the sidecar is rewritten and
+ * the asset recooked on the next kly_assets_cook. */
+const KlyKdlNode *kly_assets_settings(const KlyAssetDb *db, KlyAssetRef ref);
+bool kly_assets_set_setting(KlyAssetDb *db, KlyAssetRef ref, const char *key, KlyKdlValue value);
+
+/* ---- scanning, cooking, events ---- */
+
+typedef enum KlyAssetEventType {
+    KLY_ASSET_ADDED,
+    KLY_ASSET_CHANGED,         /* source content changed */
+    KLY_ASSET_MOVED,           /* same GUID, new path */
+    KLY_ASSET_REMOVED,
+    KLY_ASSET_COOKED,          /* a fresh cooked file is ready (hot-reload hook) */
+    KLY_ASSET_COOK_FAILED,
+} KlyAssetEventType;
+
+typedef struct KlyAssetEvent {
+    KlyAssetEventType type;
+    KlyAssetRef ref;
+} KlyAssetEvent;
+
+/* Rescans assets/ (sorted, recursive): new files, moves, removals and, for
+ * files whose mtime changed, content changes. Queues events. Returns the
+ * number of events queued. */
+uint32_t kly_assets_scan(KlyAssetDb *db);
+/* Schedules background cooks for every asset whose cooked file is missing
+ * or stale. Returns the number of cooks scheduled. */
+uint32_t kly_assets_cook(KlyAssetDb *db);
+/* Collects finished cooks (in GUID order) and queues their events. */
+void kly_assets_update(KlyAssetDb *db);
+/* Blocks until no cooks are in flight, then runs kly_assets_update. */
+void kly_assets_wait(KlyAssetDb *db);
+/* Hot reload: scan + cook + update. Call at a fixed cadence (e.g. every
+ * 30 ticks in the editor); events arrive in a deterministic order. */
+uint32_t kly_assets_poll(KlyAssetDb *db);
+bool kly_assets_next_event(KlyAssetDb *db, KlyAssetEvent *out);
+
+/* Path of an asset's latest successfully cooked file (appended to sb),
+ * named <guid>-<cook key>.kc; false if it was never cooked. While a recook
+ * is queued or after it failed, this is still the last good file. A recook
+ * writes a new file, so existing mappings stay valid until unmapped. */
+bool kly_assets_cooked_path(const KlyAssetDb *db, KlyAssetRef ref, KlyStrBuf *sb);
+
+/* ======================================================================
+ * Cooked formats
+ * ======================================================================
+ * Every cooked file is little-endian and memory-mappable: a 48-byte header,
+ * a section table, then sections at 16-byte aligned offsets. All offsets
+ * are from the start of the file; strings are offsets into the STRS section
+ * (NUL-terminated UTF-8); padding is zero. Readers check magic, kind and
+ * version, and that every section lies inside the file.
+ *
+ *   KlyCookedHeader   magic "KLYC", kind fourcc, format version, section count,
+ *                     source GUID, cook key (hash of inputs)
+ *   KlyCookedSection  fourcc, item count, offset, size  (x section_count)
+ *
+ * Mesh files (kind 'MODL'):
+ *   VERT  KlyCookedVertex[vertex_count]      position, normal, tangent, uv0
+ *   SKIN  KlyCookedSkin[vertex_count]        optional: joints + weights
+ *   INDX  uint32_t[index_count]              triangle lists, relative to the
+ *                                            submesh's base vertex
+ *   SUBM  KlyCookedSubmesh[]                 one per glTF primitive
+ *   MESH  KlyCookedMesh[]                    one per glTF mesh: submesh range
+ *   MATL  KlyCookedMaterial[]
+ *   NODE  KlyCookedNode[]                    hierarchy in glTF order
+ *   PRTL  KlyCookedPortal[]                  portal faces
+ *   STRS  char[]                             string table; offset 0 is ""
+ * Image files (kind 'IMAG'):
+ *   IMGI  KlyCookedImageInfo[1]
+ *   MIPS  KlyCookedMip[mip_count]            largest first
+ *   PIXL  pixel data, tightly packed per mip (rows, or 4x4 block rows)
+ * Audio files (kind 'AUDI'):
+ *   AUDI  KlyCookedAudioInfo[1]
+ *   DATA  int16 interleaved PCM, or the encoded source file (streamed)
+ * ====================================================================== */
+
+#define KLY_FOURCC(a, b, c, d) \
+    ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
+#define KLY_COOKED_MAGIC KLY_FOURCC('K', 'L', 'Y', 'C')
+#define KLY_COOKED_MODEL KLY_FOURCC('M', 'O', 'D', 'L')
+#define KLY_COOKED_IMAGE KLY_FOURCC('I', 'M', 'A', 'G')
+#define KLY_COOKED_AUDIO KLY_FOURCC('A', 'U', 'D', 'I')
+#define KLY_COOKED_FORMAT_VERSION 1u
+
+typedef struct KlyCookedHeader {
+    uint32_t magic;
+    uint32_t kind;
+    uint32_t version;
+    uint32_t section_count;
+    uint64_t source_guid;
+    uint64_t cook_key;
+    uint64_t file_size;
+    uint64_t reserved;
+} KlyCookedHeader;
+
+typedef struct KlyCookedSection {
+    uint32_t fourcc;
+    uint32_t count;            /* number of items */
+    uint64_t offset;
+    uint64_t size;             /* bytes */
+} KlyCookedSection;
+
+/* ---- model ---- */
+
+typedef struct KlyCookedVertex {
+    float position[3];
+    float normal[3];
+    float tangent[4];          /* xyz + handedness in w */
+    float uv[2];
+} KlyCookedVertex;              /* 48 bytes */
+
+typedef struct KlyCookedSkin {
+    uint16_t joints[4];
+    float weights[4];
+} KlyCookedSkin;                /* 24 bytes */
+
+typedef struct KlyCookedSubmesh {
+    uint32_t first_index;
+    uint32_t index_count;
+    uint32_t base_vertex;
+    uint32_t vertex_count;
+    int32_t material;          /* -1 = default material */
+    uint32_t flags;            /* KLY_SUBMESH_* */
+    float aabb_min[3];
+    float aabb_max[3];
+} KlyCookedSubmesh;             /* 48 bytes */
+
+enum {
+    KLY_SUBMESH_HAS_UV = 1u << 0,
+    KLY_SUBMESH_HAS_TANGENTS = 1u << 1,  /* from the source, else generated */
+    KLY_SUBMESH_SKINNED = 1u << 2,
+    KLY_SUBMESH_PORTAL = 1u << 3,        /* this primitive is a portal face */
+};
+
+typedef struct KlyCookedMesh {
+    uint32_t name;             /* string offset */
+    uint32_t first_submesh;
+    uint32_t submesh_count;
+    uint32_t extras;           /* glTF extras as JSON text (string offset, 0 = none) */
+} KlyCookedMesh;
+
+typedef struct KlyCookedTexRef {
+    uint64_t image_guid;       /* GUID of the image asset, 0 = none */
+    uint32_t texcoord;
+    float scale;               /* normal scale / occlusion strength */
+} KlyCookedTexRef;
+
+enum { KLY_ALPHA_OPAQUE, KLY_ALPHA_MASK, KLY_ALPHA_BLEND };
+
+typedef struct KlyCookedMaterial {
+    uint32_t name;
+    uint32_t alpha_mode;       /* KLY_ALPHA_* */
+    float alpha_cutoff;
+    uint32_t flags;            /* KLY_MATERIAL_* */
+    float base_color[4];
+    float emissive[3];
+    float metallic;
+    float roughness;
+    uint32_t extras;
+    KlyCookedTexRef base_color_tex;
+    KlyCookedTexRef metallic_roughness_tex;
+    KlyCookedTexRef normal_tex;
+    KlyCookedTexRef occlusion_tex;
+    KlyCookedTexRef emissive_tex;
+} KlyCookedMaterial;            /* 136 bytes */
+
+enum {
+    KLY_MATERIAL_DOUBLE_SIDED = 1u << 0,
+    KLY_MATERIAL_PORTAL = 1u << 1,       /* named KLY_PORTAL or extras kly_portal */
+    KLY_MATERIAL_UNLIT = 1u << 2,
+};
+
+typedef struct KlyCookedNode {
+    uint32_t name;
+    int32_t parent;            /* -1 for roots */
+    int32_t mesh;              /* index into MESH, -1 = none */
+    uint32_t extras;
+    float local[16];           /* column-major local transform */
+} KlyCookedNode;                /* 80 bytes */
+
+/* A planar portal face, in mesh space. right x up = normal; `up` is the
+ * rectangle axis closest to +Y (or -Z for horizontal portals). */
+typedef struct KlyCookedPortal {
+    uint32_t mesh;
+    uint32_t submesh;          /* absolute index into SUBM */
+    uint32_t triangle_count;
+    float max_deviation;       /* largest distance of a vertex from the plane */
+    float plane[4];            /* normal xyz, d: dot(n, p) + d = 0 */
+    float center[3];           /* rectangle centre */
+    float right[3];
+    float up[3];
+    float half_extents[2];     /* along right, up */
+    uint32_t reserved;
+} KlyCookedPortal;              /* 80 bytes */
+
+typedef struct KlyModelView {
+    const KlyCookedHeader *header;
+    const KlyCookedVertex *vertices;
+    const KlyCookedSkin *skin;          /* NULL if no submesh is skinned */
+    const uint32_t *indices;
+    const KlyCookedSubmesh *submeshes;
+    const KlyCookedMesh *meshes;
+    const KlyCookedMaterial *materials;
+    const KlyCookedNode *nodes;
+    const KlyCookedPortal *portals;
+    const char *strings;
+    uint32_t vertex_count, index_count, submesh_count, mesh_count, material_count, node_count,
+        portal_count, strings_size;
+} KlyModelView;
+
+/* ---- image ---- */
+
+typedef enum KlyPixelFormat {
+    KLY_PIXEL_UNKNOWN,
+    KLY_PIXEL_RGBA8_UNORM,
+    KLY_PIXEL_RGBA8_SRGB,
+    KLY_PIXEL_RGBA16_FLOAT,
+    KLY_PIXEL_RGBA32_FLOAT,
+    KLY_PIXEL_BC1_UNORM,
+    KLY_PIXEL_BC1_SRGB,
+    KLY_PIXEL_BC3_UNORM,
+    KLY_PIXEL_BC3_SRGB,
+    KLY_PIXEL_BC4_UNORM,
+    KLY_PIXEL_BC5_UNORM,
+    KLY_PIXEL_BC6H_UFLOAT,
+    KLY_PIXEL_BC7_UNORM,
+    KLY_PIXEL_BC7_SRGB,
+} KlyPixelFormat;
+
+typedef struct KlyCookedImageInfo {
+    uint32_t width, height;
+    uint32_t mip_count;
+    uint32_t format;           /* KlyPixelFormat */
+    uint32_t flags;            /* KLY_IMAGE_* */
+    uint32_t reserved[3];
+} KlyCookedImageInfo;
+
+enum { KLY_IMAGE_HAS_ALPHA = 1u << 0, KLY_IMAGE_FROM_KTX2 = 1u << 1 };
+
+typedef struct KlyCookedMip {
+    uint32_t width, height;
+    uint64_t offset;           /* from the start of the PIXL section */
+    uint64_t size;
+} KlyCookedMip;
+
+typedef struct KlyImageView {
+    const KlyCookedHeader *header;
+    const KlyCookedImageInfo *info;
+    const KlyCookedMip *mips;
+    const uint8_t *pixels;     /* PIXL section; mips[i].offset is relative to it */
+    uint64_t pixels_size;
+} KlyImageView;
+
+/* Bytes per block (4x4) for BCn formats, per pixel otherwise. */
+uint32_t kly_pixel_format_block_bytes(KlyPixelFormat f);
+bool kly_pixel_format_is_compressed(KlyPixelFormat f);
+
+/* ---- audio ---- */
+
+typedef enum KlyAudioEncoding {
+    KLY_AUDIO_PCM_S16,         /* decoded at cook time (short sounds) */
+    KLY_AUDIO_ENCODED,         /* source file bytes, decoded while streaming (music) */
+} KlyAudioEncoding;
+
+typedef struct KlyCookedAudioInfo {
+    uint32_t sample_rate;
+    uint32_t channels;
+    uint64_t frame_count;
+    uint32_t encoding;         /* KlyAudioEncoding */
+    uint32_t reserved[3];
+} KlyCookedAudioInfo;
+
+typedef struct KlyAudioView {
+    const KlyCookedHeader *header;
+    const KlyCookedAudioInfo *info;
+    const void *data;
+    uint64_t data_size;
+} KlyAudioView;
+
+/* ---- parsing and mapping (any thread) ---- */
+
+bool kly_cooked_model_view(const void *data, size_t size, KlyModelView *out);
+bool kly_cooked_image_view(const void *data, size_t size, KlyImageView *out);
+bool kly_cooked_audio_view(const void *data, size_t size, KlyAudioView *out);
+static inline const char *kly_cooked_str(const KlyModelView *v, uint32_t offset) {
+    return offset < v->strings_size ? v->strings + offset : "";
+}
+
+/* A read-only memory map of a cooked file. */
+typedef struct KlyMappedFile {
+    const void *data;
+    size_t size;
+    void *handle_;
+} KlyMappedFile;
+
+bool kly_cooked_map(const char *path, KlyMappedFile *out);
+void kly_cooked_unmap(KlyMappedFile *f);
+/* Maps an asset's latest cooked file (see kly_assets_cooked_path). */
+bool kly_assets_map(const KlyAssetDb *db, KlyAssetRef ref, KlyMappedFile *out);
+
+/* ---- glTF extras as KDL ----
+ * Converts JSON (as stored in the `extras` strings) into KDL nodes under
+ * parent, for consumers such as tile kits: object members become child
+ * nodes, scalars become a single argument, arrays of scalars become several
+ * arguments and arrays of objects become repeated "-" children.
+ *
+ *   {"kly_socket": "wall", "layer": 1, "size": [2, 3]}
+ *   ->  kly_socket "wall"; layer 1; size 2 3                              */
+bool kly_assets_json_to_kdl(const char *json, KlyKdlDoc *doc, KlyKdlNode *parent);
+
+KLY_EXTERN_C_END
+
+#endif
