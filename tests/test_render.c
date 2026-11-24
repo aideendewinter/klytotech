@@ -131,7 +131,7 @@ static void scene_init(Scene *s) {
     s->mats[0] = (KlyMaterialDesc){ .base_color = { 1, 0, 0, 1 }, .base_color_texture = KLY_BINDLESS_NONE };
     s->mats[1] = (KlyMaterialDesc){ .base_color = { 0, 1, 0, 1 }, .base_color_texture = KLY_BINDLESS_NONE };
     s->mats[2] = (KlyMaterialDesc){ .base_color = { 0, 0, 1, 1 }, .base_color_texture = KLY_BINDLESS_NONE,
-                                    .flags = KLY_MATERIAL_DOUBLE_SIDED };
+                                    .flags = KLY_RENDER_MATERIAL_DOUBLE_SIDED };
     s->desc = (KlyZoneCookDesc){ .meshes = s->meshes, .mesh_count = 3, .instances = s->inst, .instance_count = 6,
                                  .materials = s->mats, .material_count = 3, .instancing_threshold = 3 };
 }
@@ -152,7 +152,7 @@ KLY_TEST(render_cook_instances_and_merges) {
     /* Groups sorted by (pipeline key, material): opaque 0, opaque 1, double-sided 2. */
     KLY_REQUIRE(b.group_count == 3);
     KLY_EXPECT(b.groups[0].material == 0 && b.groups[1].material == 1 && b.groups[2].material == 2);
-    KLY_EXPECT_EQ_U64(b.groups[2].pipeline_key, KLY_MATERIAL_DOUBLE_SIDED);
+    KLY_EXPECT_EQ_U64(b.groups[2].pipeline_key, KLY_RENDER_MATERIAL_DOUBLE_SIDED);
     /* Material 0: merged grid half + one instanced draw of 3 boxes. */
     KLY_EXPECT_EQ_INT(b.groups[0].draw_count, 2);
     const KlyDrawIndexedIndirect *box_draw = &b.draws[b.groups[0].first_draw + 1];
@@ -509,17 +509,17 @@ static void exec_copy_buf(KlyCmd *cmd, const KlyRgContext *ctx, const void *data
 /* Copies a graph texture / buffer into a host-visible buffer (the pass is
  * kept because it writes an import). */
 static void readback_tex(KlyRenderGraph *g, KlyRgTexture t, KlyBuffer dst) {
-    CopyTex d = { t, kly_rg_import_buffer(g, "readback", dst, 0, KLY_ACCESS_HOST_READ, KLY_ACCESS_HOST_READ) };
+    CopyTex d = { t, kly_rg_import_buffer(g, "readback", dst, 0, KLY_RHI_ACCESS_HOST_READ, KLY_RHI_ACCESS_HOST_READ) };
     KlyRgPass p = kly_rg_add_pass(g, "readback", KLY_QUEUE_GRAPHICS, exec_copy_tex, &d, sizeof d);
-    kly_rg_use_texture(g, p, t, KLY_ACCESS_TRANSFER_READ);
-    kly_rg_use_buffer(g, p, d.dst, KLY_ACCESS_TRANSFER_WRITE);
+    kly_rg_use_texture(g, p, t, KLY_RHI_ACCESS_TRANSFER_READ);
+    kly_rg_use_buffer(g, p, d.dst, KLY_RHI_ACCESS_TRANSFER_WRITE);
 }
 
 static void readback_buf(KlyRenderGraph *g, KlyRgBuffer b, KlyBuffer dst, uint64_t size) {
-    CopyBuf d = { b, kly_rg_import_buffer(g, "readback", dst, size, KLY_ACCESS_HOST_READ, KLY_ACCESS_HOST_READ), size };
+    CopyBuf d = { b, kly_rg_import_buffer(g, "readback", dst, size, KLY_RHI_ACCESS_HOST_READ, KLY_RHI_ACCESS_HOST_READ), size };
     KlyRgPass p = kly_rg_add_pass(g, "readback", KLY_QUEUE_GRAPHICS, exec_copy_buf, &d, sizeof d);
-    kly_rg_use_buffer(g, p, b, KLY_ACCESS_TRANSFER_READ);
-    kly_rg_use_buffer(g, p, d.dst, KLY_ACCESS_TRANSFER_WRITE);
+    kly_rg_use_buffer(g, p, b, KLY_RHI_ACCESS_TRANSFER_READ);
+    kly_rg_use_buffer(g, p, d.dst, KLY_RHI_ACCESS_TRANSFER_WRITE);
 }
 
 static KlyBuffer host_buffer(KlyRhi *rhi, uint64_t size) {
@@ -643,7 +643,7 @@ KLY_TEST(render_gpu_hiz_occlusion_matches_cpu) {
     }
     KlyTexture dtex = kly_rhi_texture_create(rhi, &(KlyTextureDesc){ .format = KLY_FORMAT_D32_FLOAT, .width = W, .height = H,
         .usage = KLY_TEXTURE_SAMPLED | KLY_TEXTURE_DEPTH_TARGET | KLY_TEXTURE_TRANSFER_DST, .name = "depth" });
-    KLY_REQUIRE(kly_rhi_upload_texture_now(rhi, dtex, 0, 0, depth, W * H * 4, KLY_ACCESS_SHADER_READ));
+    KLY_REQUIRE(kly_rhi_upload_texture_now(rhi, dtex, 0, 0, depth, W * H * 4, KLY_RHI_ACCESS_SHADER_READ));
     KlyHizPyramid cpu;
     kly_hiz_build_cpu(depth, W, H, &cpu);
 
@@ -665,7 +665,7 @@ KLY_TEST(render_gpu_hiz_occlusion_matches_cpu) {
     kly_rhi_frame_begin(rhi);
     KlyRenderGraph *g = kly_rg_create(rhi);
     KlyRgTexture d = kly_rg_import_texture(g, "depth", dtex, &(KlyRgTextureDesc){ .format = KLY_FORMAT_D32_FLOAT, .width = W, .height = H },
-                                           KLY_ACCESS_SHADER_READ, KLY_ACCESS_SHADER_READ);
+                                           KLY_RHI_ACCESS_SHADER_READ, KLY_RHI_ACCESS_SHADER_READ);
     KlyRgTexture hiz = kly_render_add_hiz(g, r, d);
     KlyCullOutputs co = kly_render_add_cull(g, r, z, &cv, hiz);
     readback_buf(g, co.commands, hc, kly_rhi_buffer_size(rhi, hc));

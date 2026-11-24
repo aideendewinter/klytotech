@@ -53,16 +53,16 @@ typedef struct KlyMeshData {
     uint32_t submesh_count;
 } KlyMeshData;
 
-typedef enum KlyMaterialFlags {
-    KLY_MATERIAL_DOUBLE_SIDED = 1u << 0,
-    KLY_MATERIAL_ALPHA_MASK = 1u << 1,
-} KlyMaterialFlags;
+typedef enum KlyRenderMaterialFlags {
+    KLY_RENDER_MATERIAL_DOUBLE_SIDED = 1u << 0,
+    KLY_RENDER_MATERIAL_ALPHA_MASK = 1u << 1,
+} KlyRenderMaterialFlags;
 
 typedef struct KlyMaterialDesc {
     KlyVec4 base_color;
     float roughness, metallic;
     uint32_t base_color_texture; /* bindless texture index or KLY_BINDLESS_NONE */
-    uint32_t flags;              /* KlyMaterialFlags: part of the pipeline state */
+    uint32_t flags;              /* KlyRenderMaterialFlags: part of the pipeline state */
 } KlyMaterialDesc;
 
 /* ---- GPU data layouts (shared with shaders/render_common.slang) ---------- */
@@ -108,7 +108,7 @@ typedef struct KlyDrawItem {
  * state and material. draws [first_draw, +draw_count) are the same geometry
  * as static (unculled) indirect commands. */
 typedef struct KlyDrawGroup {
-    uint32_t pipeline_key; /* KlyMaterialFlags */
+    uint32_t pipeline_key; /* KlyRenderMaterialFlags */
     uint32_t material;
     uint32_t first_item, item_count;
     uint32_t first_draw, draw_count;
@@ -327,6 +327,7 @@ typedef enum KlyShiftEffect {
     KLY_SHIFT_CROSSFADE,
     KLY_SHIFT_DISSOLVE,    /* hashed noise threshold */
     KLY_SHIFT_RADIAL_WIPE, /* from `center` (uv) outwards */
+    KLY_SHIFT_HEAT_HAZE,   /* both views rippled (strongest mid-blend), cross-faded */
 } KlyShiftEffect;
 
 typedef struct KlyShiftComposite {
@@ -335,6 +336,9 @@ typedef struct KlyShiftComposite {
     float t; /* 0 = from, 1 = to */
     KlyShiftEffect effect;
     KlyVec2 center;
+    /* Effect parameters (0 = default). Heat haze: x = amplitude in uv
+     * (0.02), y = ripple frequency (40). */
+    KlyVec4 params;
 } KlyShiftComposite;
 
 /* World-shift blend of two views of the same camera into a new texture. */

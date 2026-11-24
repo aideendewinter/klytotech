@@ -37,6 +37,8 @@ const modules = .{
     @import("engine/platform/module.zig"),
     @import("engine/assets/module.zig"),
     @import("engine/audio/module.zig"),
+    @import("engine/portal/module.zig"),
+    @import("engine/shift/module.zig"),
 };
 
 /// Editor-only systems and Dear ImGui panels: library klytotech_editor.

@@ -17,4 +17,8 @@ pub const entries = [_]Entry{
     .{ .file = "forward", .entry = "fs_main", .stage = .fragment },
     .{ .file = "shift", .entry = "vs_fullscreen", .stage = .vertex },
     .{ .file = "shift", .entry = "fs_composite", .stage = .fragment },
+    .{ .file = "portal", .entry = "vs_composite", .stage = .vertex },
+    .{ .file = "portal", .entry = "fs_composite", .stage = .fragment },
+    .{ .file = "portal", .entry = "vs_blit", .stage = .vertex },
+    .{ .file = "portal", .entry = "fs_blit", .stage = .fragment },
 };

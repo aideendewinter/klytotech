@@ -228,7 +228,7 @@ bool kly_tile_grid_check_cell(const KlyTileGrid *g, const KlyTileset *ts, int32_
         return (rules & KLY_RULE_VARIANT) ? violation(out, x, y, z, layer, c, self, layer, c, KLY_RULE_VARIANT, 0)
                                           : true; /* nothing else can be checked */
     if (rules & KLY_RULE_SOCKET) {
-        for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f) {
+        for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f) {
             KlyIVec3 o = kly_iv3(x + kly_face_dx(f), y + kly_face_dy(f), z + kly_face_dz(f));
             KlyTileCell n = kly_tile_grid_get(g, o.x, o.y, o.z, layer);
             if (n.tile == KLY_TILE_NONE) continue;
@@ -251,7 +251,7 @@ bool kly_tile_grid_check_cell(const KlyTileGrid *g, const KlyTileset *ts, int32_
         return violation(out, x, y, z, layer, c, self, layer, c, KLY_RULE_GROUNDED, 0);
     if ((rules & KLY_RULE_NEEDS) && L->has_need && tmask_test(&L->need_any, (uint32_t)va)) {
         bool ok = false;
-        for (uint32_t f = 0; f < KLY_FACE_COUNT && !ok; ++f) {
+        for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT && !ok; ++f) {
             if (!(L->need_faces[va] & (1u << f))) continue;
             KlyTileCell n = kly_tile_grid_get(g, x + kly_face_dx(f), y + kly_face_dy(f), z + kly_face_dz(f), layer);
             int32_t vb = n.tile == KLY_TILE_NONE ? -1 : tiles_variant_of(ts, n);

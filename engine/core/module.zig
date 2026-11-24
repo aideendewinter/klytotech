@@ -13,4 +13,4 @@ pub const files = [_][]const u8{
     "engine/core/kdl.c",
     "engine/core/serial.c",
 };
-pub const tests = [_][]const u8{ "core", "reflect", "serial" };
+pub const tests = [_][]const u8{ "core", "reflect", "serial", "headers" };

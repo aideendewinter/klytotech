@@ -62,7 +62,7 @@ typedef struct LayerTables {
     uint32_t count;
     KlyTileVariant *variants;
     uint32_t *weights;
-    TMask *prop[KLY_FACE_COUNT];   /* prop[f][v]: variants allowed across face f of v */
+    TMask *prop[KLY_TILE_FACE_COUNT];   /* prop[f][v]: variants allowed across face f of v */
     TMask all;
     uint32_t layer_tags;           /* union of tags used by this layer's tiles */
     TMask tag[KLY_TILE_MAX_TAGS];

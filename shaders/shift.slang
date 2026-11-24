@@ -9,6 +9,8 @@ struct ShiftPush {
     float t;
     float2 center;
     uint width, height;
+    uint pad0, pad1;
+    float4 params; // effect parameters, 0 = default
 };
 [[vk::push_constant]] ConstantBuffer<ShiftPush> pc;
 
@@ -45,6 +47,15 @@ float4 fs_composite(VsOut i) : SV_Target {
         float2 uv = (float2(px) + 0.5) / float2(pc.width, pc.height);
         float2 d = max(abs(float2(0, 0) - pc.center), abs(float2(1, 1) - pc.center));
         return distance(uv, pc.center) < t * length(d) ? b : a;
+    }
+    if (pc.effect == 3) { // heat haze: ripple both views, strongest mid-blend, cross-fade
+        float2 size = float2(pc.width, pc.height);
+        float2 uv = (float2(px) + 0.5) / size;
+        float amp = (pc.params.x > 0.0 ? pc.params.x : 0.02) * sin(t * 3.14159265);
+        float freq = pc.params.y > 0.0 ? pc.params.y : 40.0;
+        float2 off = float2(sin(uv.y * freq + t * 20.0), cos(uv.x * freq * 0.7 + t * 17.0)) * amp;
+        int2 q = clamp(int2((uv + off) * size), int2(0, 0), int2(pc.width - 1, pc.height - 1));
+        return lerp(tex(pc.from_color).Load(int3(q, 0)), tex(pc.to_color).Load(int3(q, 0)), t);
     }
     return lerp(a, b, t);
 }

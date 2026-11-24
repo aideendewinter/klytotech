@@ -871,7 +871,7 @@ static void consider(KlyTileBuild *b, KlyMap *solve, int32_t x, int32_t y, int32
  * undo may no longer fit) and what depends on it. */
 static void check_dependents(KlyTileBuild *b, KlyMap *solve, int32_t x, int32_t y, int32_t z, uint32_t layer) {
     consider(b, solve, x, y, z, layer);
-    for (uint32_t f = 0; f < KLY_FACE_COUNT; ++f)
+    for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f)
         consider(b, solve, x + kly_face_dx(f), y + kly_face_dy(f), z + kly_face_dz(f), layer);
     KlyTileCell host = kly_tile_grid_get(b->grid, x, y, z, layer);
     int32_t hv = host.tile == KLY_TILE_NONE ? -1 : tiles_variant_of(b->ts, host);
