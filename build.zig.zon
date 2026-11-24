@@ -3,7 +3,12 @@
     .version = "0.1.0",
     .fingerprint = 0xeaa26b9e544c3c9b,
     .minimum_zig_version = "0.17.1",
-    .dependencies = .{},
+    .dependencies = .{
+        .jolt = .{
+            .url = "https://github.com/jrouwe/JoltPhysics/archive/refs/tags/v5.7.0.tar.gz",
+            .hash = "N-V-__8AAJgyLAKn0VQnc3MlGUbJ7hXrEJNoZ4uxMLtBWrxJ",
+        },
+    },
     .paths = .{
         "build.zig",
         "build.zig.zon",
@@ -12,5 +17,6 @@
         "tests",
         "LICENSE",
         "LINKING-EXCEPTION",
+        "third_party",
     },
 }
