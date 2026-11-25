@@ -11,7 +11,7 @@ import render_common;
 
 [shader("vertex")]
 MeshVsOut vs_main(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
-    Vertex v = load_vertex(pc.vertices, vid);
+    Vertex v = morph_vertex(load_vertex(pc.vertices, vid), pc.morph, pc.morph_t, vid);
     Instance inst = load_instance(pc.instances, iid);
     ViewData view = load_view(pc.view);
     MeshVsOut o;
@@ -82,7 +82,7 @@ struct VelocityOut {
 
 [shader("vertex")]
 VelocityOut vs_velocity(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
-    Vertex v = load_vertex(pc.vertices, vid);
+    Vertex v = morph_vertex(load_vertex(pc.vertices, vid), pc.morph, pc.morph_t, vid);
     Instance inst = load_instance(pc.instances, iid);
     ViewData view = load_view(pc.view);
     float3 world = instance_point(inst, v.pos) + pc.zone_offset;

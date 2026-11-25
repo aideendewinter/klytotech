@@ -231,7 +231,7 @@ public Material load_material(uint buffer, uint index) {
 }
 
 // Per-draw push constants shared by every mesh pass (DrawPush in
-// render_internal.h): 64 bytes.
+// render_internal.h): 72 bytes.
 public struct DrawPush {
     public uint view;
     public uint vertices;
@@ -247,7 +247,18 @@ public struct DrawPush {
     public uint prev_positions; // velocity pass: last frame's vertex positions, float4 each (skinning; NONE = as now)
     public uint depth;          // velocity pass: the view's depth texture
     public uint textures;       // residency table of streamed textures (NONE without streaming)
+    public uint morph;          // KlyGpuMorph[] per vertex (world-shift geometry morphing; NONE = none)
+    public float morph_t;       // how far towards the morph target, 0..1
 };
+
+// World-shift geometry morphing: the vertex blended towards its target.
+public Vertex morph_vertex(Vertex v, uint morph, float t, uint vid) {
+    if (morph == 0xffffffffu || t <= 0.0) return v;
+    uint4 m = buf(morph).Load4(vid * 16);
+    v.pos = lerp(v.pos, asfloat(m.xyz), t);
+    v.normal = normalize(lerp(v.normal, oct_decode(m.w), t) + 1e-6);
+    return v;
+}
 
 // A material texture: a bindless index, or a streamed one (top bit set)
 // resolved through the residency table to the image holding its resident
