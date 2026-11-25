@@ -96,41 +96,47 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   the group's weighted centre (with a composer, or straight at it).
 
 **Character creator** (`engine/character/`, `engine/charui/`, `runtime_char.c`, `ed_char.c`)
-- The skeleton keeps identity rest orientations (a decision, see
-  `include/kly/char_anim.h`): clips authored for bone-aligned rests are
-  converted by `kly_char_retarget_clip`, but constraints that use a bone's
-  local axes (twist limits, track axes) see the character's axes (+X its
-  left, +Z its front: model axes turned by the Root's facing).
-- Retargeting covers names, rest-direction alignment and hip translation
-  scaled by hip height; no IK foot planting, limb-length correction or
-  finger curl mapping, and an unmapped source bone's own motion is lost.
-- A first-person view doesn't draw the body that carries its eye (by
-  design, see "Coordinate conventions" in `docs/conventions.md`): no
-  headless body or shadow-only pass for the own body yet.
+- Identity rests stay the default (the creator's pose clips key them);
+  bone-aligned rests are per character (`KlyCharacter.aligned_rest`).
+  Clips keyed for one rest play on the other only after
+  `kly_char_retarget_clip` (source = the other skeleton).
+- Retargeting: foot planting and limb-length correction cover the legs
+  only (hands are not planted or IK-corrected); the folded chain keeps the
+  target's bone lengths, so a bent unmapped chain puts the joint below it
+  on the source's chord but slightly further out (about 1 cm for a 20
+  degree bend of two 10 cm bones); finger curl uses fixed MCP : PIP : DIP
+  shares (1 : 1 : 0.67); contacts are judged from the source ankle alone
+  (no toe roll).
 - Live shape morphs keep garments outside their own skin point at full
   weight (a local push-out baked into the morph); creases between body
   parts (armpit, crotch) are only fully resolved by a re-bake.
 - The legs touch at the body's mid-plane (a smooth clamp in the fit and
-  the bake); in poses that cross the legs nothing stops them overlapping.
-- Expression and live-shape normal deltas are computed once on the
-  template, so shading of expressions on very different faces is
-  approximate.
-- Slider re-bake of non-live parameters (jaw width, hip width with
-  clothing and long hair) takes 10-19 ms at -O2 on a busy 4-core VM, over
-  the 8 ms goal: skeletal parameters move the whole body, so the garment
-  push-out runs everywhere. Live shape parameters only change weights
-  (under 0.1 ms), which is what the creator's preview uses while dragging.
-  Debug builds are ~10x slower. A first bake is 80-210 ms (-O2).
-- Without cooked base files the base is generated on first use (~0.4 s at
-  -O2, ~6 s in debug), blocking the tick that first needs it.
-- The in-game creator's preview zoom has no mouse-wheel binding (kgui
-  sends wheel input only to scroll views): buttons and
-  `kly_char_creator_orbit`. Presets are the .kchar files of one directory.
-- The editor viewport still draws entities with characters as boxes; the
-  Character panel shows a software-rendered front view.
+  the bake); in poses that cross the legs nothing stops them overlapping
+  (no runtime corrective yet).
+- Slider re-bake of skeletal parameters with clothing and long hair is
+  over the 8 ms goal: 16 ms (hip width) to 30 ms (leg length) at -O2 on a
+  busy 4-core VM, `character_bake_timings`; a non-live jaw-width edit is
+  16 ms. Skeletal parameters move most of the body, so the garment
+  push-out, morph transfer and the per-body normal deltas (2-3 ms of it)
+  run nearly everywhere; no regional rebuild of those yet. Live shape parameters
+  only change weights, which is what the creators' previews use while
+  dragging.
+- Without cooked base files the switch from the stand-in to the real
+  bake lands whenever the background generation finishes, so a session
+  started that way doesn't replay tick for tick until then (cooked
+  projects, and runtimes without a job system, are unaffected).
+- First person: the headless body drops triangles skinned at least half
+  to the head bone or below it (a fixed rule: very long hair hanging past
+  the shoulders, bound to the head, goes with it); the per-view body
+  setting is presentation and isn't saved.
+- The editor viewport draws characters at rest (or in the animation
+  preview's pose) with flat material colours: the baked skin and eye
+  textures aren't uploaded there. The Character panel keeps its
+  software-rendered front view.
 - Hair is shells and tube strands (no cards with alpha, no simulation);
   long hair is bound to the nearest body triangle, not to a strand rig.
-- Expression shapes are procedural approximations of the ARKit set.
+- Expression shapes are procedural approximations of the ARKit set (no
+  FACS-style region masks or per-shape authoring on the template yet).
 
 **Platforms**
 - macOS (MoltenVK) builds but is untested.
