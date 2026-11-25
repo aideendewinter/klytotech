@@ -73,6 +73,8 @@ struct Animator {
     uint32_t layer_count;
     char **state_names;      /* per layer: name of the current state (graph swaps) */
     uint32_t names_count;
+    char **graph_states;     /* the bound graph's state names (it may be freed before the rebind) */
+    uint32_t graph_state_count;
     KlyPose tmp, a, b, dst, layer, rest, add;
     bool poses_ready;
     KlyVec(Leaf) leaves;     /* scratch while collecting */
@@ -130,6 +132,8 @@ void animator_destroy(Animator *an) {
     unbind(an);
     for (uint32_t i = 0; i < an->names_count; i++) kly_free(an->state_names[i]);
     kly_free(an->state_names);
+    for (uint32_t i = 0; i < an->graph_state_count; i++) kly_free(an->graph_states[i]);
+    kly_free(an->graph_states);
     kly_vec_free(&an->leaves);
     kly_vec_free(&an->cnodes);
     kly_vec_free(&an->cleaves);
@@ -180,7 +184,8 @@ static void ensure_poses(Animator *an) {
 
 void animator_bind(Animator *an, const KlyAnimGraph *g, const KlyAnimLibrary *lib, KlyRig *rig, const KlySkeleton *skel,
                    int32_t root_bone, uint32_t root_flags) {
-    /* remember current state names so a swapped graph keeps them */
+    /* remember current state names so a swapped graph keeps them (from the
+     * copy: a replaced graph is already gone) */
     if (an->g && an->ls) {
         for (uint32_t i = 0; i < an->names_count; i++) kly_free(an->state_names[i]);
         kly_free(an->state_names);
@@ -188,9 +193,13 @@ void animator_bind(Animator *an, const KlyAnimGraph *g, const KlyAnimLibrary *li
         an->state_names = KLY_NEW_ARRAY(char *, an->names_count ? an->names_count : 1);
         for (uint32_t i = 0; i < an->layer_count; i++) {
             uint32_t s = an->ls[i].state;
-            an->state_names[i] = kly_strdup(s < an->g->states.len ? an->g->states.data[s].name : "");
+            an->state_names[i] = kly_strdup(s < an->graph_state_count ? an->graph_states[s] : "");
         }
     }
+    for (uint32_t i = 0; i < an->graph_state_count; i++) kly_free(an->graph_states[i]);
+    kly_free(an->graph_states);
+    an->graph_states = NULL;
+    an->graph_state_count = 0;
     unbind(an);
     an->rig = rig;
     an->skel = skel;
@@ -199,6 +208,9 @@ void animator_bind(Animator *an, const KlyAnimGraph *g, const KlyAnimLibrary *li
     if (!g || !g->finished) return;
     an->g = g;
     an->ghash = kly_anim_graph_hash(g);
+    an->graph_state_count = g->states.len;
+    an->graph_states = KLY_NEW_ARRAY(char *, g->states.len ? g->states.len : 1);
+    for (uint32_t i = 0; i < g->states.len; i++) an->graph_states[i] = kly_strdup(g->states.data[i].name);
     an->bind_count = g->clips.len;
     an->binds = KLY_NEW_ARRAY(ClipBind, an->bind_count ? an->bind_count : 1);
     KlyBindDesc bd = { root_flags ? root_bone : -1, root_flags };
