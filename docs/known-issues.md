@@ -86,15 +86,14 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 - The skeleton keeps identity rest orientations (a decision, see
   `include/kly/char_anim.h`): clips authored for bone-aligned rests are
   converted by `kly_char_retarget_clip`, but constraints that use a bone's
-  local axes (twist limits, track axes) see model axes on characters.
+  local axes (twist limits, track axes) see the character's axes (+X its
+  left, +Z its front: model axes turned by the Root's facing).
 - Retargeting covers names, rest-direction alignment and hip translation
   scaled by hip height; no IK foot planting, limb-length correction or
   finger curl mapping, and an unmapped source bone's own motion is lost.
-- Characters face +Z (glTF) while cameras and the player controller use -Z
-  as forward, so a controller that turns the entity to face its movement
-  (Jac's, with the third-person camera) shows the character walking
-  backwards until the game turns the character (or its rig) 180 degrees.
-  A first-person view doesn't draw the body that carries its eye.
+- A first-person view doesn't draw the body that carries its eye (by
+  design, see "Coordinate conventions" in `docs/conventions.md`): no
+  headless body or shadow-only pass for the own body yet.
 - Live shape morphs keep garments outside their own skin point at full
   weight (a local push-out baked into the morph); creases between body
   parts (armpit, crotch) are only fully resolved by a re-bake.

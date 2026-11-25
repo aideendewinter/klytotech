@@ -416,10 +416,10 @@ KLY_TEST(char_creator_drives_the_preview) {
     KLY_REQUIRE(pl != NULL);
     KLY_EXPECT_EQ_U64(pl->clip, kly_char_pose_clip_id(KLY_CHAR_POSE_IDLE));
     KLY_EXPECT(kly_anim_library_clip(lib, pl->clip) != NULL);
-    /* the camera looks at the character from the front (+Z), turned so it
-     * shows right of the panel */
+    /* the camera looks at the character from the front (it faces -Z),
+     * turned so it shows right of the panel */
     const KlyTransform *ct = kly_get(ecs, cam, KlyTransform);
-    KLY_EXPECT(ct->pos.z > 1.5f && ct->pos.y > 0.5f);
+    KLY_EXPECT(ct->pos.z < -1.5f && ct->pos.y > 0.5f);
     /* the character's middle projects into the preview area */
     KlyVec3 mid = kly_v3(0, 0.52f * kly_char_creator_character(cc)->shape.height, 0);
     KlyVec3 v = kly_quat_rotate(kly_quat_conj(ct->rot), kly_v3_sub(mid, ct->pos)); /* view space, -Z ahead */
@@ -429,10 +429,10 @@ KLY_TEST(char_creator_drives_the_preview) {
     KlyGuiRect area = kly_gui_rect(gui, kly_char_creator_node(cc, "cc-preview"));
     KLY_EXPECT(sx > area.x + area.w * 0.3f && sx < area.x + area.w * 0.7f);
     KLY_EXPECT(sy > area.y + area.h * 0.3f && sy < area.y + area.h * 0.7f);
-    /* orbiting moves the eye around it */
+    /* orbiting moves the eye around it, to its left (-X) */
     kly_char_creator_orbit(cc, 1.5707963f, 0, 0);
     kly_char_creator_update(cc, 0);
-    KLY_EXPECT(kly_get(ecs, cam, KlyTransform)->pos.x > 1.5f);
+    KLY_EXPECT(kly_get(ecs, cam, KlyTransform)->pos.x < -1.5f);
     /* a parameter change reaches the preview entity in the same frame */
     KlyCharacter c;
     kly_char_init(&c);

@@ -42,14 +42,23 @@ KLY_TEST(character_anim_bake_contract) {
     KlySkeleton *s = kly_char_bake_skeleton(b);
     KLY_REQUIRE(s != NULL);
     KLY_EXPECT_EQ_INT(kly_skeleton_bone_count(s), kly_char_joint_count());
-    /* rest model positions are the baked joint positions; rests are identity rotations */
+    /* rest model positions are the baked joint positions turned to face -Z;
+     * the root carries the turn, the other rests are identity rotations */
+    KlyQuat F = kly_char_facing();
+    KLY_EXPECT(kly_v3_near(kly_quat_rotate(F, kly_v3(0, 0, 1)), kly_v3(0, 0, -1), 1e-6f));
+    KLY_EXPECT(kly_v3_near(kly_quat_rotate(F, kly_v3(1, 0, 0)), kly_v3(-1, 0, 0), 1e-6f));
     for (uint32_t j = 0; j < kly_skeleton_bone_count(s); ++j) {
         const KlyBone *bone = kly_skeleton_bone(s, j);
         KLY_EXPECT_STR(bone->name, kly_char_joint_name(j));
         KlyVec3 p = { bone->rest_model.m[12], bone->rest_model.m[13], bone->rest_model.m[14] };
-        KLY_EXPECT(kly_v3_near(p, b->joints_desc[j].position, 1e-5f));
-        KLY_EXPECT_NEAR(bone->rest.rot.w, 1.0, 1e-6);
+        KLY_EXPECT(kly_v3_near(p, kly_quat_rotate(F, b->joints_desc[j].position), 1e-5f));
+        KLY_EXPECT(fabsf(kly_quat_dot(bone->rest.rot, bone->parent < 0 ? F : kly_quat_identity())) > 1.0f - 1e-6f);
     }
+    /* the face is in front of the head along -Z, the left arm at -X */
+    KlyVec3 head = kly_mat4_mul_point(kly_skeleton_bone(s, (uint32_t)kly_skeleton_find(s, "Head"))->rest_model, kly_v3(0, 0, 0));
+    KlyVec3 eye = kly_mat4_mul_point(kly_skeleton_bone(s, (uint32_t)kly_skeleton_find(s, "LeftEye"))->rest_model, kly_v3(0, 0, 0));
+    KlyVec3 larm = kly_mat4_mul_point(kly_skeleton_bone(s, (uint32_t)kly_skeleton_find(s, "LeftArm"))->rest_model, kly_v3(0, 0, 0));
+    KLY_EXPECT(eye.z < head.z - 0.03f && larm.x < -0.1f);
     KlyAnimMesh *m = kly_char_bake_anim_mesh(b, "c1", 0xc1);
     KLY_REQUIRE(m != NULL);
     KLY_EXPECT_EQ_INT(kly_anim_mesh_morph_count(m), b->morph_count);
@@ -59,18 +68,26 @@ KLY_TEST(character_anim_bake_contract) {
     KLY_EXPECT(live < 0 || kly_anim_mesh_morph(m, (uint32_t)live)->default_weight >= 0);
     uint32_t joint_bones[KLY_CHAR_JOINT_MAX];
     KLY_EXPECT_EQ_INT(kly_anim_mesh_bind_joints(m, s, joint_bones), 0);
-    /* at rest the skinned mesh with the live weights is the bake's own CPU result */
+    /* at rest the skinned mesh with the live weights is the bake's own CPU
+     * result (in the bake's +Z frame) turned by the facing */
     uint32_t nb = kly_skeleton_bone_count(s), nv = b->vertex_count;
     KlyMat4 *models = kly_alloc(sizeof(KlyMat4) * nb), *pal = kly_alloc(sizeof(KlyMat4) * nb);
-    for (uint32_t j = 0; j < nb; ++j) models[j] = kly_skeleton_bone(s, j)->rest_model;
-    kly_anim_palette(m, joint_bones, models, NULL, kly_mat4_identity(), pal);
+    KlyMat4 *inv = kly_alloc(sizeof(KlyMat4) * nb);
+    for (uint32_t j = 0; j < nb; ++j) {
+        models[j] = kly_skeleton_bone(s, j)->rest_model;
+        inv[j] = kly_skeleton_bone(s, j)->rest_model_inverse;
+    }
+    /* the mesh's own inverse binds win over a skeleton fallback (the editor
+     * viewport passes the rest inverses), so the turn survives there too */
+    kly_anim_palette(m, joint_bones, models, inv, kly_mat4_identity(), pal);
+    kly_free(inv);
     float *w = kly_alloc(sizeof(float) * b->morph_count);
     kly_char_bake_morph_weights(b, w);
     KlyVec3 *out = kly_alloc(sizeof(KlyVec3) * nv), *ref = kly_alloc(sizeof(KlyVec3) * nv);
     kly_anim_deform(m, w, pal, KLY_SKINNING_LINEAR, &(KlyDeformOut){ out, NULL, NULL });
     kly_char_bake_apply_morphs(b, NULL, ref);
     float worst = 0;
-    for (uint32_t v = 0; v < nv; ++v) worst = fmaxf(worst, kly_v3_dist(out[v], ref[v]));
+    for (uint32_t v = 0; v < nv; ++v) worst = fmaxf(worst, kly_v3_dist(out[v], kly_quat_rotate(F, ref[v])));
     KLY_EXPECT(worst < 1e-4f);
     kly_free(models);
     kly_free(pal);
@@ -355,6 +372,119 @@ KLY_TEST(character_anim_expression_channels) {
     kly_clip_free(&clip);
     kly_skeleton_destroy(s);
     kly_anim_mesh_destroy(m);
+    kly_char_baker_destroy(bk);
+    kly_char_fini(&c);
+}
+
+/* ---- facing: characters face -Z like cameras and controllers ---- */
+
+static void key_quat(KlyClip *c, const char *path, float t, KlyQuat q) {
+    float v[4] = { q.x, q.y, q.z, q.w };
+    for (uint32_t i = 0; i < 4; ++i)
+        kly_fcurve_insert(&kly_clip_channel(c, path, i)->curve, kly_keyframe_interp(t, v[i], KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+}
+
+static KlyVec3 joint_at(const KlySkeleton *s, const KlyMat4 *m, const char *name) {
+    return kly_mat4_mul_point(m[kly_skeleton_find(s, name)], kly_v3(0, 0, 0));
+}
+
+/* A clip of a +Z-facing (glTF) source: the hips walk forward, the spine
+ * leans forward, the left arm swings forward. On the character (which faces
+ * -Z) each of those goes along -Z, the left arm stays at -X, and root
+ * motion taken from the hips moves the entity along its forward (-Z). A
+ * character's own clip retargeted onto a character is unchanged. */
+KLY_TEST(character_anim_retarget_keeps_the_facing) {
+    KlyBoneDesc sb[5] = {
+        { "mixamorig:Hips", -1, { { 0, 1.0f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "mixamorig:Spine", 0, { { 0, 0.2f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "mixamorig:Head", 1, { { 0, 0.5f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "mixamorig:LeftArm", 1, { { 0.2f, 0.3f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "mixamorig:LeftForeArm", 3, { { 0.3f, 0, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+    };
+    KlySkeleton *src = kly_skeleton_create(sb, 5);
+    KlyCharacter c;
+    gallery_character(0, &c);
+    KlyCharBaker *bk = bake(&c);
+    KlySkeleton *cs = kly_char_bake_skeleton(kly_char_baker_result(bk));
+    KLY_REQUIRE(cs != NULL);
+    KlyClip clip;
+    kly_clip_init(&clip, "walk");
+    clip.guid = 0xfacc;
+    for (int k = 0; k <= 1; ++k) {
+        float t = (float)k;
+        kly_fcurve_insert(&kly_clip_channel(&clip, "bone:mixamorig:Hips.loc", 1)->curve,
+                          kly_keyframe_interp(t, 1.0f, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+        kly_fcurve_insert(&kly_clip_channel(&clip, "bone:mixamorig:Hips.loc", 2)->curve,
+                          kly_keyframe_interp(t, t, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+        key_quat(&clip, "bone:mixamorig:Spine.rot", t, kly_quat_axis_angle(kly_v3(1, 0, 0), 0.5f * t)); /* +Y towards +Z */
+        key_quat(&clip, "bone:mixamorig:LeftArm.rot", t, kly_quat_axis_angle(kly_v3(0, 1, 0), -1.2f * t)); /* +X towards +Z */
+    }
+    kly_clip_finish(&clip);
+    KlyClip r;
+    KLY_REQUIRE(kly_char_retarget_clip(&clip, &(KlyCharRetargetDesc){ .source = src, .target = cs }, &r, NULL));
+    KlyRig *rig = kly_rig_create(&(KlyRigDesc){ cs, NULL, 0 });
+    int32_t hips = kly_skeleton_find(cs, "Hips");
+    KlyClipBinding *bd = kly_clip_bind(&r, rig, &(KlyBindDesc){ -1, 0 });
+    KlyPose p;
+    kly_pose_init(&p, rig);
+    uint32_t nb = kly_skeleton_bone_count(cs);
+    KlyMat4 *m0 = kly_alloc(sizeof(KlyMat4) * nb), *m1 = kly_alloc(sizeof(KlyMat4) * nb);
+    kly_pose_reset(&p, rig);
+    kly_clip_sample(bd, 0, &p, NULL);
+    kly_pose_model(cs, &p, m0);
+    kly_pose_reset(&p, rig);
+    kly_clip_sample(bd, 1, &p, NULL);
+    kly_pose_model(cs, &p, m1);
+    KlyVec3 h0 = joint_at(cs, m0, "Hips"), h1 = joint_at(cs, m1, "Hips");
+    KLY_EXPECT(h1.z - h0.z < -0.5f && fabsf(h1.x - h0.x) < 1e-3f);
+    KlyVec3 lean0 = kly_v3_sub(joint_at(cs, m0, "Neck"), joint_at(cs, m0, "Spine1"));
+    KlyVec3 lean1 = kly_v3_sub(joint_at(cs, m1, "Neck"), joint_at(cs, m1, "Spine1"));
+    KLY_EXPECT(lean1.z < lean0.z - 0.05f);
+    KlyVec3 arm = joint_at(cs, m1, "LeftArm"), hand = joint_at(cs, m1, "LeftHand");
+    KLY_EXPECT(arm.x < -0.1f);
+    KLY_EXPECT(hand.z < arm.z - 0.2f);
+    /* root motion from the hips: forward is -Z of the entity */
+    KlyClipBinding *rm = kly_clip_bind(&r, rig, &(KlyBindDesc){ hips, KLY_ROOT_MOTION_XZ });
+    KlyTransform d = kly_clip_root_motion(rm, 0, 1, 0);
+    KLY_EXPECT(d.pos.z < -0.5f && fabsf(d.pos.x) < 1e-3f);
+    kly_clip_binding_destroy(rm);
+    kly_clip_binding_destroy(bd);
+
+    /* character to character: the clip stays as it was, Root's turn too */
+    KlyClip own, back;
+    kly_clip_init(&own, "own");
+    own.guid = 0x0e;
+    for (int k = 0; k <= 1; ++k) {
+        key_quat(&own, "bone:Root.rot", (float)k, kly_char_facing());
+        key_quat(&own, "bone:Spine1.rot", (float)k, kly_quat_axis_angle(kly_v3_norm(kly_v3(1, 0.2f, 0)), 0.3f * (float)k));
+    }
+    kly_clip_finish(&own);
+    KLY_REQUIRE(kly_char_retarget_clip(&own, &(KlyCharRetargetDesc){ .source = cs, .target = cs }, &back, NULL));
+    KlyClipBinding *b0 = kly_clip_bind(&own, rig, &(KlyBindDesc){ -1, 0 }), *b1 = kly_clip_bind(&back, rig, &(KlyBindDesc){ -1, 0 });
+    KlyPose q;
+    kly_pose_init(&q, rig);
+    for (int i = 0; i <= 2; ++i) {
+        kly_pose_reset(&p, rig);
+        kly_pose_reset(&q, rig);
+        kly_clip_sample(b0, 0.5f * (float)i, &p, NULL);
+        kly_clip_sample(b1, 0.5f * (float)i, &q, NULL);
+        for (uint32_t j = 0; j < nb; ++j)
+            KLY_EXPECT(fabsf(kly_quat_dot(kly_quat_norm(p.local[j].rot), kly_quat_norm(q.local[j].rot))) > 0.9999f);
+    }
+    kly_pose_free(&q);
+    kly_clip_binding_destroy(b0);
+    kly_clip_binding_destroy(b1);
+    kly_clip_free(&own);
+    kly_clip_free(&back);
+
+    kly_free(m0);
+    kly_free(m1);
+    kly_pose_free(&p);
+    kly_rig_destroy(rig);
+    kly_clip_free(&r);
+    kly_clip_free(&clip);
+    kly_skeleton_destroy(cs);
+    kly_skeleton_destroy(src);
     kly_char_baker_destroy(bk);
     kly_char_fini(&c);
 }
