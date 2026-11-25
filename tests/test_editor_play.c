@@ -337,3 +337,30 @@ KLY_TEST(editor_ipc_ring_survives_a_corrupt_header) {
     KLY_EXPECT(ed_ring_recv(r, &h, buf, sizeof buf) && h.type == 9);
     kly_free(r);
 }
+
+/* ED_MSG_VALUE comes from another process: payloads without both strings
+ * terminated inside the message are refused, never read past. */
+KLY_TEST(editor_ipc_value_message_is_validated) {
+    uint8_t m[64];
+    uint64_t guid = 0x1122334455667788ull, g = 0;
+    const char *comp = NULL, *text = NULL;
+    memcpy(m, &guid, 8);
+    memcpy(m + 8, "Health\0hp 3\0", 12);
+    KLY_EXPECT(ed_msg_value_parse(m, 20, &g, &comp, &text));
+    KLY_EXPECT_EQ_U64(g, guid);
+    KLY_EXPECT_STR(comp, "Health");
+    KLY_EXPECT_STR(text, "hp 3");
+    /* Truncated anywhere: no guid, no component terminator, no text. */
+    for (uint32_t size = 0; size < 20; size++) KLY_EXPECT(!ed_msg_value_parse(m, size, &g, &comp, &text));
+    /* Unterminated text right at the end of the message. */
+    uint8_t n[24];
+    memcpy(n, &guid, 8);
+    memcpy(n + 8, "Health\0abcdefghi", 16);
+    KLY_EXPECT(!ed_msg_value_parse(n, sizeof n, &g, &comp, &text));
+    /* An empty component name is not a component. */
+    memcpy(m + 8, "\0text\0", 6);
+    KLY_EXPECT(!ed_msg_value_parse(m, 14, &g, &comp, &text));
+    /* Empty text is fine. */
+    memcpy(m + 8, "Health\0\0", 8);
+    KLY_EXPECT(ed_msg_value_parse(m, 16, &g, &comp, &text) && text[0] == 0);
+}

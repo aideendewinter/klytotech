@@ -162,6 +162,11 @@ typedef struct Tok {
 
 #define MAX_TOKS 8
 
+static bool tok_sep(char c) { return c == ' ' || c == '\t' || c == ','; }
+
+/* Splits string values at spaces and commas. A part in single or double
+ * quotes is one token without its quotes ("'Noto Sans' 14"); an unclosed
+ * quote runs to the end of the value. */
 static uint32_t tokenize(const KlyKdlValue *values, uint32_t count, Tok *out) {
     uint32_t n = 0;
     for (uint32_t i = 0; i < count && n < MAX_TOKS; ++i) {
@@ -169,10 +174,18 @@ static uint32_t tokenize(const KlyKdlValue *values, uint32_t count, Tok *out) {
         if (v->type == KLY_KDL_STRING) {
             const char *p = v->s;
             while (*p && n < MAX_TOKS) {
-                while (*p == ' ' || *p == '\t' || *p == ',') p++;
+                while (tok_sep(*p)) p++;
+                if (!*p) break;
                 const char *s = p;
-                while (*p && *p != ' ' && *p != '\t' && *p != ',') p++;
-                if (p == s) break;
+                if (*p == '"' || *p == '\'') {
+                    char q = *p++;
+                    s = p;
+                    while (*p && *p != q) p++;
+                    out[n++] = (Tok){ false, 0, { s, (size_t)(p - s) }, v };
+                    if (*p) p++;
+                    continue;
+                }
+                while (*p && !tok_sep(*p)) p++;
                 out[n++] = (Tok){ false, 0, { s, (size_t)(p - s) }, v };
             }
         } else {
@@ -310,6 +323,24 @@ static bool parse_box(KlyGuiStyle *s, int first, const Tok *t, uint32_t n, char 
            parse_one(s, first + 2, right, err, cap) && parse_one(s, first + 3, bottom, err, cap);
 }
 
+/* Font names may contain spaces: a font property given one string takes it
+ * whole (trimmed, surrounding quotes removed), "Noto Sans" included. */
+static bool font_value(const char *name, const KlyKdlValue *values, uint32_t count, KlyStr *out) {
+    KlyGuiProp p;
+    if (count != 1 || values[0].type != KLY_KDL_STRING || !kly_gui_prop_from_name(name, &p) ||
+        g_props[p].kind != PK_FONT)
+        return false;
+    const char *s = values[0].s, *e = s + strlen(s);
+    while (s < e && tok_sep(*s)) s++;
+    while (e > s && tok_sep(e[-1])) e--;
+    if (e - s >= 2 && (*s == '"' || *s == '\'') && e[-1] == *s) {
+        s++;
+        e--;
+    }
+    *out = (KlyStr){ s, (size_t)(e - s) };
+    return true;
+}
+
 bool kly_gui_style_parse(KlyGuiStyle *style, const char *name, const KlyKdlValue *values, uint32_t count,
                          char *err, size_t err_cap) {
     char dummy[8];
@@ -318,7 +349,14 @@ bool kly_gui_style_parse(KlyGuiStyle *style, const char *name, const KlyKdlValue
         err_cap = sizeof dummy;
     }
     Tok t[MAX_TOKS];
-    uint32_t n = tokenize(values, count, t);
+    KlyStr font;
+    uint32_t n;
+    if (font_value(name, values, count, &font)) {
+        t[0] = (Tok){ false, 0, font, &values[0] };
+        n = font.len ? 1 : 0;
+    } else {
+        n = tokenize(values, count, t);
+    }
     if (n == 0) {
         snprintf(err, err_cap, "%s: missing value", name);
         return false;
@@ -369,16 +407,17 @@ bool kly_gui_style_parse(KlyGuiStyle *style, const char *name, const KlyKdlValue
     return parse_one(style, (int)p, &t[0], err, err_cap);
 }
 
-void gui_note_font(KlyGuiCtx *ctx, const char *name) {
-    if (!name || !name[0] || strcmp(name, "default") == 0) return;
-    uint64_t h = (uint32_t)kly_hash_cstr(name);
-    if (!kly_map_has(&ctx->font_names, h)) kly_map_set(&ctx->font_names, h, (uint64_t)(uintptr_t)gui_intern_c(ctx, name));
+void gui_note_font(KlyGuiCtx *ctx, KlyStr name) {
+    if (!name.len || kly_str_eq_c(name, "default")) return;
+    uint64_t h = (uint32_t)kly_hash_str(name);
+    if (!kly_map_has(&ctx->font_names, h)) kly_map_set(&ctx->font_names, h, (uint64_t)(uintptr_t)gui_intern(ctx, name));
 }
 
 bool gui_parse_prop(KlyGuiCtx *ctx, KlyGuiStyle *style, const char *name, const KlyKdlValue *values,
                     uint32_t count, char *err, size_t err_cap) {
     if (!kly_gui_style_parse(style, name, values, count, err, err_cap)) return false;
-    if (strcmp(name, "font") == 0 && count && values[0].type == KLY_KDL_STRING) gui_note_font(ctx, values[0].s);
+    KlyStr font;
+    if (font_value(name, values, count, &font)) gui_note_font(ctx, font);
     return true;
 }
 
@@ -830,18 +869,21 @@ static void compute_style(KlyGuiCtx *ctx, NodeRt *n, const NodeRt *parent) {
     }
 }
 
-static void style_rec(KlyGuiCtx *ctx, NodeRt *n, const NodeRt *parent) {
-    if (n->dirty & DIRTY_STYLE) {
-        compute_style(ctx, n, parent);
-        n->dirty &= (uint8_t)~DIRTY_STYLE;
-    }
-    if (n->dirty & DIRTY_STYLE_DESC) {
-        n->dirty &= (uint8_t)~DIRTY_STYLE_DESC;
-        for (NodeRt *c = gui_at(ctx, n->first); c; c = gui_at(ctx, c->next)) style_rec(ctx, c, n);
-    } else {
-        /* compute_style may have dirtied children directly. */
-        for (NodeRt *c = gui_at(ctx, n->first); c; c = gui_at(ctx, c->next))
-            if (c->dirty & (DIRTY_STYLE | DIRTY_STYLE_DESC)) style_rec(ctx, c, n);
+/* Preorder over the dirty part of each tree: a node is computed after its
+ * parent, and children are entered only when the node has dirty
+ * descendants (compute_style may dirty children directly). */
+static void style_tree(KlyGuiCtx *ctx, NodeRt *root) {
+    for (NodeRt *n = root; n;) {
+        bool descend = false;
+        if (n == root || (n->dirty & (DIRTY_STYLE | DIRTY_STYLE_DESC))) {
+            if (n->dirty & DIRTY_STYLE) {
+                compute_style(ctx, n, n == root ? NULL : gui_at(ctx, n->parent));
+                n->dirty &= (uint8_t)~DIRTY_STYLE;
+            }
+            descend = (n->dirty & DIRTY_STYLE_DESC) != 0;
+            n->dirty &= (uint8_t)~DIRTY_STYLE_DESC;
+        }
+        n = gui_walk_next(ctx, root, n, descend);
     }
 }
 
@@ -849,7 +891,7 @@ void gui_styles_update(KlyGuiCtx *ctx) {
     if (!ctx->index.valid) index_build(ctx);
     if (!ctx->any_style_dirty) return;
     ctx->any_style_dirty = false;
-    for (uint32_t i = 0; i < ctx->roots.len; ++i) style_rec(ctx, gui_rt(ctx, ctx->roots.data[i]), NULL);
+    for (uint32_t i = 0; i < ctx->roots.len; ++i) style_tree(ctx, gui_rt(ctx, ctx->roots.data[i]));
 }
 
 /* ---- transitions ---- */

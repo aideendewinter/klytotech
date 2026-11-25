@@ -9,4 +9,4 @@ pub const files = [_][]const u8{
 };
 pub const uses = [_][]const u8{"text"};
 pub const tests = [_][]const u8{"text"};
-pub const test_uses = [_][]const u8{"test_fonts"};
+pub const test_uses = [_][]const u8{ "test_fonts", "text_includes" };

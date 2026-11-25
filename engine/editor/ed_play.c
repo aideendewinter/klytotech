@@ -590,9 +590,11 @@ static void pump(EdPlay *p) {
             break;
         case ED_MSG_VALUE: {
             uint64_t guid;
-            memcpy(&guid, buf, 8);
-            const char *comp = (const char *)buf + 8;
-            const char *text = comp + strlen(comp) + 1;
+            const char *comp, *text;
+            if (!ed_msg_value_parse(buf, h.size, &guid, &comp, &text)) {
+                kly_log_warn("editor: malformed value message from the play process (%u bytes)", h.size);
+                break;
+            }
             FieldValue *slot = NULL;
             kly_vec_foreach(FieldValue, v, &p->values) if (v->guid == guid && strcmp(v->comp, comp) == 0) slot = v;
             if (!slot) {

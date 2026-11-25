@@ -69,7 +69,7 @@ static bool cook_ktx2(const CookInput *in, CookOutput *out, const uint8_t *data,
     Ktx2Image k;
     const char *err = NULL;
     if (!ktx2_parse(data, size, &k, &err)) {
-        kly_log_error("image %s: %s", in->source_path, err);
+        COOK_ERROR(out, "image %s: %s", in->source_path, err);
         return false;
     }
     KlyCookedImageInfo info = { k.width, k.height, k.levels, (uint32_t)k.format, KLY_IMAGE_FROM_KTX2, { 0 } };
@@ -91,7 +91,7 @@ bool cook_image(const CookInput *in, CookOutput *out) {
     size_t size;
     uint8_t *data = (uint8_t *)kly_fs_read(in->source_path, &size);
     if (!data) {
-        kly_log_error("image: can't read %s", in->source_path);
+        COOK_ERROR(out, "image: can't read %s", in->source_path);
         return false;
     }
     if (ext_is(in->source_path, "ktx2")) {
@@ -101,6 +101,7 @@ bool cook_image(const CookInput *in, CookOutput *out) {
     }
     if (size > INT32_MAX) {
         kly_free(data);
+        COOK_ERROR(out, "image %s: file too large", in->source_path);
         return false;
     }
     bool hdr = stbi_is_hdr_from_memory(data, (int)size) != 0;
@@ -109,7 +110,7 @@ bool cook_image(const CookInput *in, CookOutput *out) {
                     : (void *)stbi_load_from_memory(data, (int)size, &w, &h, &comp, 4);
     kly_free(data);
     if (!pix) {
-        kly_log_error("image %s: %s", in->source_path, stbi_failure_reason());
+        COOK_ERROR(out, "image %s: %s", in->source_path, stbi_failure_reason());
         return false;
     }
 

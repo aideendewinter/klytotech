@@ -35,6 +35,22 @@ jobs:
       - name: Duplicate symbols
         run: tools/check-symbols.sh
 
+  # Windowed swapchains: the other jobs have no display, so the RHI's
+  # window test skips there. Here it runs against Xvfb with lavapipe
+  # presenting through Xlib (create, present, resize, present).
+  windowed:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev xvfb
+      - name: Swapchain on Xvfb
+        env:
+          KLY_TEST_REQUIRE_WINDOW: 1 # a skip here would hide a broken swapchain
+        run: xvfb-run -a zig build test -Dfilter=rhi -Dtest-filter=windowed
+
   determinism-lint:
     runs-on: ubuntu-24.04
     steps:

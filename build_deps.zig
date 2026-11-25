@@ -33,6 +33,8 @@
 //! * test_fonts    OFL fonts fetched as lazy dependencies (Source Sans 3,
 //!                 Noto Sans Arabic, Noto Sans Hebrew), embedded into the test
 //!                 executable with .incbin so no font binaries are committed.
+//! * text_includes FreeType/HarfBuzz include paths, for tests of engine/text
+//!                 internals.
 //!
 //! `zig build sanitize-prep` writes the same lists as a shell file for
 //! tools/sanitize.sh, which rebuilds everything with the system compiler.
@@ -196,6 +198,8 @@ pub const ThirdParty = struct {
         if (std.mem.eql(u8, name, "test_fonts")) {
             const file = tp.testFonts() orelse return; // lazy fonts still being fetched
             mod.addCSourceFile(.{ .file = file, .flags = &.{"-std=c17"} });
+        } else if (std.mem.eql(u8, name, "text_includes")) {
+            tp.addTextIncludes(mod); // white-box tests of engine/text internals
         } else {
             std.debug.panic("unknown test dependency '{s}'", .{name});
         }

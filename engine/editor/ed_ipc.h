@@ -132,6 +132,11 @@ enum {
     ED_MSG_READY,
 };
 
+/* Splits an ED_MSG_VALUE payload. The child is another process that may be
+ * broken: false unless the guid, the component name and the text are all
+ * there, each string NUL-terminated inside `size` bytes. */
+bool ed_msg_value_parse(const void *buf, uint32_t size, uint64_t *guid, const char **comp, const char **text);
+
 typedef struct EdProfileSample {
     uint64_t tick;
     float tick_ms, frame_ms;

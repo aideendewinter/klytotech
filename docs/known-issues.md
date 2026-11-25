@@ -23,18 +23,8 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 - The built-in player moves on zone axes; camera-relative input is left to game
   modules.
 
-**Editor**
-- Cook errors are reported in the Console, not stored per asset.
-- Thumbnails are evicted by age, with no size cap.
-- Moving a `.gltf` in the Assets panel doesn't move its `.bin`.
-
-**Text**
-- Overlapping contours (variable-font style) have approximate MSDF distances
-  near the overlaps; caret placement ignores mixed-direction text.
-
 **Platforms**
-- macOS (MoltenVK) builds but is untested; windowed swapchains are untested on
-  headless CI machines.
+- macOS (MoltenVK) builds but is untested.
 - The animation runtime (skeletons, clips, blend trees, IK) is not designed yet
   (an open question in the design).
 
@@ -72,11 +62,3 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   thread may edit it.
 - The world-shift move isn't bit-exact (float round trip of the position).
 
-**UI and editor**
-- kgui layout, positioning and hit testing are recursive (very deep trees can
-  overflow the stack); style values can't contain spaces ("Noto Sans").
-- The editor extension host doesn't tag registered types with their extension,
-  an extension panel can replace a built-in one permanently, and an open undo
-  group isn't cleared of an unloaded extension's ops.
-- `KlyInput` sizes its state at creation, but the runtime hands out a mutable
-  input map; adding actions afterwards overflows (documented, not enforced).

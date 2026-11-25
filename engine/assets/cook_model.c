@@ -505,6 +505,47 @@ uint64_t model_dependency_hash(const char *path, const void *data, size_t size, 
     return h;
 }
 
+/* A URI that names a file next to the glTF (not data:, not a scheme or an
+ * absolute path). */
+static bool relative_uri(const char *uri) {
+    if (!uri || !uri[0] || uri[0] == '/' || uri[0] == '\\') return false;
+    for (const char *c = uri; *c && *c != '/'; ++c)
+        if (*c == ':') return false; /* data:, http:, file:, C: */
+    return true;
+}
+
+static void add_reference(KlyPathList *out, uint32_t first, const char *uri) {
+    if (!relative_uri(uri)) return;
+    char *dec = kly_strdup(uri);
+    cgltf_decode_uri(dec);
+    for (uint32_t i = first; i < out->len; ++i)
+        if (strcmp(out->data[i], dec) == 0) {
+            kly_free(dec);
+            return;
+        }
+    kly_vec_push(out, dec);
+}
+
+uint32_t kly_assets_model_references(const char *path, KlyPathList *out) {
+    KlyStr ext = kly_path_extension(kly_str(path));
+    if (!kly_str_eq_c(ext, "gltf")) return 0; /* a .glb carries its buffers */
+    size_t size;
+    char *data = kly_fs_read(path, &size);
+    if (!data) return 0;
+    cgltf_options opt = { 0 };
+    opt.memory.alloc_func = gl_alloc;
+    opt.memory.free_func = gl_free;
+    cgltf_data *d = NULL;
+    uint32_t first = out->len;
+    if (cgltf_parse(&opt, data, size, &d) == cgltf_result_success) {
+        for (cgltf_size i = 0; i < d->buffers_count; ++i) add_reference(out, first, d->buffers[i].uri);
+        for (cgltf_size i = 0; i < d->images_count; ++i) add_reference(out, first, d->images[i].uri);
+        cgltf_free(d);
+    }
+    kly_free(data);
+    return out->len - first;
+}
+
 /* ---- entry ---- */
 
 bool cook_model(const CookInput *in, CookOutput *out) {
@@ -521,7 +562,11 @@ bool cook_model(const CookInput *in, CookOutput *out) {
     if (r == cgltf_result_success) r = cgltf_load_buffers(&opt, b.data, in->source_path);
     if (r == cgltf_result_success) r = cgltf_validate(b.data);
     if (r != cgltf_result_success) {
-        kly_log_error("model %s: glTF load failed (cgltf error %d)", in->source_path, (int)r);
+        static const char *const why[] = { "ok", "data too short", "unknown format", "invalid JSON", "invalid glTF",
+                                           "invalid options", "file not found", "I/O error", "out of memory",
+                                           "legacy glTF" };
+        COOK_ERROR(out, "model %s: glTF load failed (%s)", in->source_path,
+                   (unsigned)r < KLY_ARRAY_COUNT(why) ? why[r] : "cgltf error");
         if (b.data) cgltf_free(b.data);
         return false;
     }

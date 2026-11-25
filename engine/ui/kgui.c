@@ -117,8 +117,10 @@ void gui_mark_style(KlyGuiCtx *ctx, NodeRt *n) {
 void gui_mark_style_subtree(KlyGuiCtx *ctx, NodeRt *n) {
     if (!n) return;
     gui_mark_style(ctx, n);
-    if (n->first) n->dirty |= DIRTY_STYLE_DESC;
-    for (NodeRt *c = gui_at(ctx, n->first); c; c = gui_at(ctx, c->next)) gui_mark_style_subtree(ctx, c);
+    for (NodeRt *c = n; c; c = gui_walk_next(ctx, n, c, true)) {
+        c->dirty |= DIRTY_STYLE;
+        if (c->first) c->dirty |= DIRTY_STYLE_DESC;
+    }
 }
 
 void gui_mark_layout(KlyGuiCtx *ctx, NodeRt *n) {
@@ -393,6 +395,10 @@ void kly_gui_destroy(KlyGuiCtx *ctx) {
     kly_vec_free(&ctx->scratch_glyphs);
     kly_vec_free(&ctx->scratch_rules);
     kly_vec_free(&ctx->flex_items);
+    kly_vec_free(&ctx->flex_starts);
+    kly_vec_free(&ctx->flex_line_cross);
+    kly_vec_free(&ctx->layout_frames);
+    kly_vec_free(&ctx->draw_ops);
     kly_vec_free(&ctx->scratch_lines);
     kly_map_free(&ctx->pool_map);
     kly_arena_free(&ctx->pool_arena);
@@ -600,12 +606,9 @@ const char *kly_gui_id(const KlyGuiCtx *ctx, KlyEntity node) {
     return n ? n->id : NULL;
 }
 
-static NodeRt *find_rec(const KlyGuiCtx *ctx, NodeRt *n, const char *iid) {
-    if (n->id == iid) return n;
-    for (NodeRt *c = gui_at(ctx, n->first); c; c = gui_at(ctx, c->next)) {
-        NodeRt *r = find_rec(ctx, c, iid);
-        if (r) return r;
-    }
+static NodeRt *find_in(const KlyGuiCtx *ctx, NodeRt *root, const char *iid) {
+    for (NodeRt *n = root; n; n = gui_walk_next(ctx, root, n, true))
+        if (n->id == iid) return n;
     return NULL;
 }
 
@@ -613,7 +616,7 @@ KlyEntity kly_gui_find(const KlyGuiCtx *ctx, KlyEntity root, const char *id) {
     NodeRt *n = gui_rt(ctx, root);
     if (!n || !id) return KLY_ENTITY_NULL;
     const char *iid = gui_intern_find(ctx, kly_str(id));
-    NodeRt *r = iid ? find_rec(ctx, n, iid) : NULL;
+    NodeRt *r = iid ? find_in(ctx, n, iid) : NULL;
     return r ? r->e : KLY_ENTITY_NULL;
 }
 
@@ -726,6 +729,7 @@ void kly_gui_set_text(KlyGuiCtx *ctx, KlyEntity node, const char *text) {
         if (str_same(ed->text, text)) return;
         replace_str(&ed->text, text);
         ed->cursor = ed->text ? (uint32_t)strlen(ed->text) : 0;
+        n->sel_active = false;
     } else {
         KlyGuiText *t = kly_ensure_id(ctx->ecs, node, KlyGuiText__kly_type);
         if (str_same(t->text, text)) return;
@@ -1038,7 +1042,7 @@ static const KlyTypeId *hashed_components(uint32_t *count) {
     return ids;
 }
 
-static uint64_t hash_rec(KlyGuiCtx *ctx, NodeRt *n, uint64_t h, KlyEntity root) {
+static uint64_t hash_node(KlyGuiCtx *ctx, NodeRt *n, uint64_t h, KlyEntity root) {
     uint32_t count;
     const KlyTypeId *ids = hashed_components(&count);
     for (uint32_t i = 0; i < count; ++i) {
@@ -1065,26 +1069,27 @@ static uint64_t hash_rec(KlyGuiCtx *ctx, NodeRt *n, uint64_t h, KlyEntity root) 
         h = kly_value_hash(ctx->types, ids[i], v, h);
     }
     h = gui_bindings_hash(ctx, n->e, h);
-    h = kly_hash_combine(h, n->child_count);
-    for (NodeRt *c = gui_at(ctx, n->first); c; c = gui_at(ctx, c->next)) h = hash_rec(ctx, c, h, root);
-    return h;
+    return kly_hash_combine(h, n->child_count);
 }
 
+/* Preorder, as the recursive version hashed. */
 uint64_t kly_gui_tree_hash(KlyGuiCtx *ctx, KlyEntity root) {
-    NodeRt *n = gui_rt(ctx, root);
-    return n ? hash_rec(ctx, n, 0x6b677569ull, root) : 0;
-}
-
-static uint64_t layout_hash_rec(const KlyGuiCtx *ctx, const NodeRt *n, uint64_t h) {
-    float r[4] = { n->ax, n->ay, n->w, n->h };
-    h = kly_hash_bytes(r, sizeof r, h);
-    for (NodeRt *c = gui_at(ctx, n->first); c; c = gui_at(ctx, c->next)) h = layout_hash_rec(ctx, c, h);
+    NodeRt *r = gui_rt(ctx, root);
+    if (!r) return 0;
+    uint64_t h = 0x6b677569ull;
+    for (NodeRt *n = r; n; n = gui_walk_next(ctx, r, n, true)) h = hash_node(ctx, n, h, root);
     return h;
 }
 
 uint64_t kly_gui_layout_hash(const KlyGuiCtx *ctx, KlyEntity root) {
-    NodeRt *n = gui_rt(ctx, root);
-    return n ? layout_hash_rec(ctx, n, 0x6c61796full) : 0;
+    NodeRt *r = gui_rt(ctx, root);
+    if (!r) return 0;
+    uint64_t h = 0x6c61796full;
+    for (NodeRt *n = r; n; n = gui_walk_next(ctx, r, n, true)) {
+        float v[4] = { n->ax, n->ay, n->w, n->h };
+        h = kly_hash_bytes(v, sizeof v, h);
+    }
+    return h;
 }
 
 /* ---- custom node types ---- */

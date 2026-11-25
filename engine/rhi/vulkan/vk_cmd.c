@@ -30,7 +30,12 @@ void vk_access_to_vk(uint32_t a, VkPipelineStageFlags2 *stages, VkAccessFlags2 *
     if (a & KLY_RHI_ACCESS_TRANSFER_WRITE) { s |= VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT; f |= VK_ACCESS_2_TRANSFER_WRITE_BIT; }
     if (a & KLY_RHI_ACCESS_HOST_READ) { s |= VK_PIPELINE_STAGE_2_HOST_BIT; f |= VK_ACCESS_2_HOST_READ_BIT; }
     if (a & KLY_RHI_ACCESS_HOST_WRITE) { s |= VK_PIPELINE_STAGE_2_HOST_BIT; f |= VK_ACCESS_2_HOST_WRITE_BIT; }
-    /* PRESENT: the presentation engine synchronises through semaphores. */
+    /* PRESENT: the presentation engine synchronises through the semaphore
+     * the submit signals at ALL_COMMANDS. The layout transition into
+     * PRESENT_SRC has to happen before that signal, so its second scope
+     * must reach the stage the signal waits on (with no access: there is no
+     * memory to make visible to the presentation engine). */
+    if (a & KLY_RHI_ACCESS_PRESENT) s |= VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     *stages = s;
     *flags = f;
 }

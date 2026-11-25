@@ -29,6 +29,7 @@
 #define KLY_ASSETS_H
 
 #include "base.h"
+#include "fs.h"
 #include "job.h"
 #include "kdl.h"
 #include "math.h"
@@ -88,6 +89,8 @@ typedef struct KlyAssetInfo {
     uint64_t cook_key;         /* key of the current cooked file (0 = never cooked); a
                                 * recook with new inputs changes it, so caches of cooked
                                 * data (GPU textures, thumbnails) can key on it */
+    const char *error;         /* why the last cook failed (KLY_COOK_FAILED), else NULL;
+                                * valid until the next kly_assets_update */
 } KlyAssetInfo;
 
 bool kly_assets_info(const KlyAssetDb *db, KlyAssetRef ref, KlyAssetInfo *out);
@@ -145,6 +148,13 @@ bool kly_assets_reimport(KlyAssetDb *db, KlyAssetRef ref);
  * is queued or after it failed, this is still the last good file. A recook
  * writes a new file, so existing mappings stay valid until unmapped. */
 bool kly_assets_cooked_path(const KlyAssetDb *db, KlyAssetRef ref, KlyStrBuf *sb);
+
+/* Files a .gltf source names by relative URI (external buffers and
+ * images), decoded and relative to the .gltf's folder, in file order
+ * without duplicates; data:, scheme and absolute URIs are left out.
+ * Appends to out (kly_fs_list_free). Returns how many were added: 0 for a
+ * .glb or a file that doesn't parse. Moving a model moves these too. */
+uint32_t kly_assets_model_references(const char *gltf_path, KlyPathList *out);
 
 /* ======================================================================
  * Cooked formats
