@@ -2,6 +2,7 @@
 #include "kly/fs.h"
 #include "tiles/tiles_internal.h"
 
+#include <math.h>
 #include <stdlib.h>
 
 static const char *face_names[KLY_TILE_FACE_COUNT] = { "px", "nx", "py", "ny", "pz", "nz" };
@@ -355,8 +356,14 @@ static bool parse_doc(Parse *p, const KlyKdlDoc *doc) {
             if (!check_props(p, n, NULL, 3)) return false;
             for (uint32_t i = 0; i < 3; ++i) {
                 const KlyKdlValue *v = kly_kdl_get_arg(n, i);
-                if (!v || !kly_kdl_is_number(v) || kly_kdl_as_float(v, 0) <= 0) {
+                if (!v || !kly_kdl_is_number(v) || !(kly_kdl_as_float(v, 0) > 0) || !isfinite(kly_kdl_as_float(v, 0))) {
                     tiles_error(p->err, n->line, "grid needs three positive numbers");
+                    return false;
+                }
+                if (kly_kdl_as_float(v, 0) < 1.0 / KLY_TILES_PER_CELL_MAX) {
+                    tiles_error(p->err, n->line,
+                                "grid unit %g is too small: a 1 m cell would hold more than %d tiles per axis",
+                                kly_kdl_as_float(v, 0), KLY_TILES_PER_CELL_MAX);
                     return false;
                 }
                 ts->grid[i] = kly_kdl_as_float(v, 1);

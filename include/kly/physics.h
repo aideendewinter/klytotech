@@ -436,7 +436,9 @@ KLY_COMPONENT(KlyRigidBody, KLY_RIGID_BODY_FIELDS)
 
 /* Authored collider. type is a KlyShapeType. Primitive shapes use the size
  * fields; CONVEX_HULL / MESH / HEIGHTFIELD / COMPOUND come from `asset`
- * through KlyPhysicsEcsDesc.resolve_shape. */
+ * through KlyPhysicsEcsDesc.resolve_shape (the runtime builds each from the
+ * cooked model's meshes: hull, triangles, top-surface heightfield, one hull
+ * per mesh node). */
 #define KLY_COLLIDER_FIELDS(F)                                      \
     F(uint32_t, type, KLY_NONE)                                     \
     F(KlyVec3, half_extents, KLY_UNITS("m"))                        \

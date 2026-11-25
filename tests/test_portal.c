@@ -588,7 +588,10 @@ KLY_TEST(portal_traversal_moves_physics_bodies_between_worlds) {
         steps++;
     }
     KLY_REQUIRE(n == 1);
-    KLY_EXPECT_EQ_INT(kly_physics_world_body_count(pw[0]), 0);
+    /* Just through, the ball still straddles: its ghost is back in Main. */
+    KlyWorld *gw = NULL;
+    KLY_EXPECT(kly_portal_ghost(s.sys, ball, &gw, NULL) && gw == s.main);
+    KLY_EXPECT_EQ_INT(kly_physics_world_body_count(pw[0]), 1);
     KLY_EXPECT_EQ_INT(kly_physics_world_body_count(pw[1]), 1);
     const KlyPhysicsHandle *h = kly_get(s.ecs, ball, KlyPhysicsHandle);
     KLY_REQUIRE(h && h->world == (uint64_t)(uintptr_t)pw[1]);
@@ -605,6 +608,102 @@ KLY_TEST(portal_traversal_moves_physics_bodies_between_worlds) {
     }
     KLY_EXPECT_NEAR(tr(&s, ball)->pos.x, before.x - 1.0, 2e-3);
     KLY_EXPECT_NEAR(tr(&s, ball)->pos.z, before.z, 1e-3);
+    KLY_EXPECT_EQ_INT(kly_portal_ghost_count(s.sys), 0); /* clear of the plane */
+    KLY_EXPECT_EQ_INT(kly_physics_world_body_count(pw[0]), 0);
+    kly_physics_ecs_unbind(s.phys[0]);
+    kly_physics_ecs_unbind(s.phys[1]);
+    kly_physics_world_destroy(pw[0]);
+    kly_physics_world_destroy(pw[1]);
+    scene_free(&s);
+    kly_physics_destroy(phys);
+}
+
+/* An object partly through a portal has a kinematic ghost on the far side
+ * at the link transform of its pose; it and the ghost pass the portal's
+ * frame (no collision between the passing and frame layers); the ghost
+ * changes sides when the centre crosses and goes once the object is clear,
+ * restoring its layer. */
+KLY_TEST(portal_ghost_body_while_straddling) {
+    Scene s;
+    scene_init(&s);
+    KlyPhysics *phys = kly_physics_create(NULL);
+    KlyPhysicsWorld *pw[2] = { kly_physics_world_create(phys, &(KlyPhysicsWorldDesc){ .has_gravity = true }),
+                               kly_physics_world_create(phys, &(KlyPhysicsWorldDesc){ .has_gravity = true }) };
+    KlyWorld *worlds[2] = { s.main, s.out };
+    for (int i = 0; i < 2; ++i)
+        s.phys[i] = kly_physics_ecs_bind(s.ecs, &(KlyPhysicsEcsDesc){ .world = pw[i], .world_entity = kly_world_entity(worlds[i]),
+                                                                      .transform = KLY_ID(KlyTransform), .module = 60 + (uint32_t)i });
+    kly_physics_ecs_set_zone_offset(s.phys[1], kly_world_zone_entity(s.out, s.field), kly_dv3(1000, 0, 0));
+    KlyEntity a, b;
+    link_hall_field(&s, &a, &b, 0);
+    /* A's frame: a static slab around the opening. */
+    KlyRigidBody fr = kly_rigid_body_default(KLY_MOTION_STATIC);
+    kly_set_id(s.ecs, a, KLY_ID(KlyRigidBody), &fr);
+    kly_set(s.ecs, a, KlyCollider, { .type = KLY_SHAPE_BOX, .half_extents = { 2.0f, 2.0f, 0.05f } });
+    KlyEntity ball = traveller(&s, 0x1, s.hall, kly_v3(64.2f, 1.0f, 64.8f), kly_v3(0, 0, 0));
+    KlyRigidBody rb = kly_rigid_body_default(KLY_MOTION_DYNAMIC);
+    rb.linear_velocity = kly_v3(0, 0, -1.2f);
+    rb.gravity_factor = 0;
+    rb.linear_damping = 0;
+    rb.allow_sleeping = false;
+    kly_set_id(s.ecs, ball, KLY_ID(KlyRigidBody), &rb);
+    kly_set(s.ecs, ball, KlyCollider, { .type = KLY_SHAPE_SPHERE, .radius = 0.2f });
+    kly_ecs_progress(s.ecs, DT);
+    kly_portal_step(s.sys);
+    const KlyPhysicsHandle *h = kly_get(s.ecs, ball, KlyPhysicsHandle);
+    KLY_REQUIRE(h);
+    uint32_t own_layer = kly_physics_body_layer(pw[0], h->body);
+    KLY_EXPECT_EQ_INT(kly_portal_ghost_count(s.sys), 0); /* 0.8 m away */
+    const KlyPhysicsHandle *fh = kly_get(s.ecs, a, KlyPhysicsHandle);
+    KLY_REQUIRE(fh);
+    KLY_EXPECT_EQ_INT(kly_physics_body_layer(pw[0], fh->body), KLY_LAYER_PORTAL_FRAME);
+    KLY_EXPECT(!kly_physics_world_layers_collide(pw[0], KLY_LAYER_PORTAL_PASSING, KLY_LAYER_PORTAL_FRAME));
+    /* Approach until the bounds reach the plane. */
+    int steps = 0;
+    while (!kly_portal_ghost_count(s.sys) && steps++ < 120) {
+        kly_ecs_progress(s.ecs, DT);
+        kly_portal_step(s.sys);
+    }
+    KLY_REQUIRE(kly_portal_ghost_count(s.sys) == 1);
+    KlyWorld *gw = NULL;
+    KlyBodyId gb = 0;
+    KLY_REQUIRE(kly_portal_ghost(s.sys, ball, &gw, &gb));
+    KLY_EXPECT(gw == s.out);
+    KLY_EXPECT(zone_of(&s, ball) == kly_world_zone_entity(s.main, s.hall)); /* not through yet */
+    KLY_EXPECT(tr(&s, ball)->pos.z > 64.0f && tr(&s, ball)->pos.z < 64.4f);
+    h = kly_get(s.ecs, ball, KlyPhysicsHandle);
+    KLY_EXPECT_EQ_INT(kly_physics_body_layer(pw[0], h->body), KLY_LAYER_PORTAL_PASSING);
+    KLY_EXPECT_EQ_INT(kly_physics_body_layer(pw[1], gb), KLY_LAYER_PORTAL_PASSING);
+    KLY_EXPECT_EQ_INT(kly_physics_body_motion(pw[1], gb), KLY_MOTION_KINEMATIC);
+    /* The ghost sits where the link puts the ball (Outdoors physics is +1000 m in x). */
+    const KlyPortalInfo *ia = kly_portal_find(s.sys, kly_portal_guid(s.ecs, a));
+    KLY_REQUIRE(ia);
+    KlyVec3 want = kly_portal_xf_point(ia->link, tr(&s, ball)->pos);
+    KlyVec3 got = kly_physics_body_position(pw[1], gb);
+    KLY_EXPECT(v3_near(got, kly_v3(want.x + 1000.0f, want.y, want.z), 0.05f));
+    /* Through the plane: the ball is in Outdoors, its ghost back in Main. */
+    steps = 0;
+    while (zone_of(&s, ball) != kly_world_zone_entity(s.out, s.field) && steps++ < 120) {
+        kly_ecs_progress(s.ecs, DT);
+        kly_portal_step(s.sys);
+    }
+    KLY_REQUIRE(zone_of(&s, ball) == kly_world_zone_entity(s.out, s.field));
+    KLY_EXPECT(kly_portal_ghost(s.sys, ball, &gw, &gb) && gw == s.main);
+    KLY_EXPECT_EQ_INT(kly_physics_body_layer(pw[0], gb), KLY_LAYER_PORTAL_PASSING);
+    /* Clear of the plane: no ghost, the body is back on its own layer. */
+    steps = 0;
+    while (kly_portal_ghost_count(s.sys) && steps++ < 120) {
+        kly_ecs_progress(s.ecs, DT);
+        kly_portal_step(s.sys);
+    }
+    KLY_EXPECT_EQ_INT(kly_portal_ghost_count(s.sys), 0);
+    h = kly_get(s.ecs, ball, KlyPhysicsHandle);
+    KLY_REQUIRE(h && h->world == (uint64_t)(uintptr_t)pw[1]);
+    KLY_EXPECT_EQ_INT(kly_physics_body_layer(pw[1], h->body), own_layer);
+    KLY_EXPECT_EQ_INT(kly_physics_world_body_count(pw[0]), 1); /* the frame only */
+    /* The ball moved at constant speed all along: the frame never stopped it. */
+    KLY_EXPECT(v3_near(kly_physics_body_linear_velocity(pw[1], h->body), kly_v3(-1.2f, 0, 0), 1e-3f));
+    kly_portal_ghosts_clear(s.sys);
     kly_physics_ecs_unbind(s.phys[0]);
     kly_physics_ecs_unbind(s.phys[1]);
     kly_physics_world_destroy(pw[0]);

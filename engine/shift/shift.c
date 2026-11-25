@@ -103,19 +103,22 @@ static ShiftRec *find(const KlyShiftSystem *sys, KlyShift s) {
     return NULL;
 }
 
-/* Where the entity would land now: destination zone and its local position. */
+/* Where the entity would land now: destination zone and its local position,
+ * in double. The cell lookup normalizes, but the position itself is never
+ * round-tripped through float: same-position shifts add the exact integer
+ * offset between the two zone anchors to the local position. */
 static bool destination(KlyShiftSystem *sys, const ShiftRec *r, KlyWorld *from, KlyZoneRef fz, KlyVec3 local,
-                        KlyZoneRef *dz, KlyVec3 *dlocal) {
+                        KlyZoneRef *dz, KlyDVec3 *dlocal) {
     KlyWorld *to = r->desc.to_world;
-    KlyGlobalPos target;
     if (r->desc.position.explicit_target) {
-        target = kly_world_pos_normalize(to, r->desc.position.target);
+        KlyGlobalPos t = r->desc.position.target;
+        *dz = kly_world_zone_ref_at_cell(to, kly_world_pos_normalize(to, t).cell);
+        *dlocal = kly_dv3_add(kly_world_rebase_offset(to, t.cell, dz->anchor), kly_v3_to_dv3(t.local));
     } else {
         /* Same cell size, same origin: the global position carries over. */
-        target = kly_world_zone_to_global(from, fz.anchor, local);
+        *dz = kly_world_zone_ref_at_cell(to, kly_world_zone_to_global(from, fz.anchor, local).cell);
+        *dlocal = kly_dv3_add(kly_world_rebase_offset(from, fz.anchor, dz->anchor), kly_v3_to_dv3(local));
     }
-    *dz = kly_world_zone_ref_at_cell(to, target.cell);
-    *dlocal = kly_world_global_to_zone(to, dz->anchor, target);
     (void)sys;
     return true;
 }
@@ -151,7 +154,7 @@ KlyShift kly_shift_begin(KlyShiftSystem *sys, KlyEntity e, const KlyShiftDesc *d
     resolve_effect(sys, desc->effect, &r.fx);
     r.duration_s = desc->duration_s > 0 ? desc->duration_s : r.fx.duration_s;
     KlyZoneRef dz;
-    KlyVec3 dl;
+    KlyDVec3 dl;
     destination(sys, &r, from, fz, t->pos, &dz, &dl);
     hint_destination(sys, &r, dz);
     kly_vec_push(&sys->shifts, r);
@@ -219,12 +222,19 @@ static bool start(KlyShiftSystem *sys, ShiftRec *r) {
     if (!kly_entity_alive(sys->ecs, r->entity) || !t || !kly_portal_entity_zone(sys->desc.portals, r->entity, &from, &fz))
         return false;
     KlyZoneRef dz;
-    KlyVec3 dl;
+    KlyDVec3 dl;
     destination(sys, r, from, fz, t->pos, &dz, &dl);
     r->from = from;
-    KlyPortalXf xf = { kly_quat_identity(), kly_v3_sub(dl, t->pos) };
+    /* The offset is exact for same-position shifts (whole cells), so the
+     * relocation's single float add rounds once, like the double result. */
+    KlyVec3 land = kly_dv3_to_v3(dl);
+    KlyPortalXf xf = { kly_quat_identity(), kly_dv3_to_v3(kly_dv3_sub(dl, kly_v3_to_dv3(t->pos))) };
     bool carry = (r->desc.flags & KLY_SHIFT_CARRY_ATTACHED) != 0;
-    return kly_portal_relocate(sys->desc.portals, r->entity, r->desc.to_world, dz, xf, carry);
+    if (!kly_portal_relocate(sys->desc.portals, r->entity, r->desc.to_world, dz, xf, carry)) return false;
+    /* An explicit target's offset may itself round: land exactly there. */
+    KlyTransform *mt = kly_get_mut(sys->ecs, r->entity, KlyTransform);
+    if (mt) mt->pos = land;
+    return true;
 }
 
 static void fire_cues(KlyShiftSystem *sys, ShiftRec *r, float u) {
@@ -244,7 +254,7 @@ void kly_shift_update(KlyShiftSystem *sys, double now) {
             const KlyTransform *t = kly_get(sys->ecs, r->entity, KlyTransform);
             if (!r->desc.position.explicit_target && t && kly_portal_entity_zone(sys->desc.portals, r->entity, &from, &fz)) {
                 KlyZoneRef dz;
-                KlyVec3 dl;
+                KlyDVec3 dl;
                 destination(sys, r, from, fz, t->pos, &dz, &dl);
                 hint_destination(sys, r, dz);
             }
@@ -312,6 +322,163 @@ KlyShift kly_shift_active(const KlyShiftSystem *sys) {
 bool kly_shift_render_only(const KlyShiftSystem *sys, const KlyWorld *w) {
     kly_vec_foreach(ShiftRec, r, &sys->shifts) if (r->state == KLY_SHIFT_BLENDING && r->from == w && r->desc.to_world != w) return true;
     return false;
+}
+
+/* ---- saves ------------------------------------------------------------------------------
+ *   u32 version, u32 next_id, varu count, per shift (request order):
+ *     u32 id, u64 entity guid, u8 state, str to_world, str from_world,
+ *     u8 explicit, vari cell xyz, f32 local xyz, u64 effect, f32 duration_s (as asked),
+ *     u8 on_ready, u32 flags, f64 start_s, f32 duration (resolved), f32 last_u, u32 next_cue */
+
+#define SHIFT_SAVE_VERSION 1u
+
+static void bin_str_c(KlyBinWriter *w, const char *s) { kly_bin_str(w, s ? s : ""); }
+
+void kly_shift_write(const KlyShiftSystem *sys, KlyBinWriter *w) {
+    kly_bin_u32(w, SHIFT_SAVE_VERSION);
+    kly_bin_u32(w, sys->next_id);
+    uint32_t n = 0;
+    kly_vec_foreach(const ShiftRec, r, &sys->shifts) n += kly_entity_guid(sys->ecs, r->entity) != 0;
+    kly_bin_varu(w, n);
+    kly_vec_foreach(const ShiftRec, r, &sys->shifts) {
+        uint64_t guid = kly_entity_guid(sys->ecs, r->entity);
+        if (!guid) continue; /* can't be found again: dropped (logged on write) */
+        kly_bin_u32(w, r->id);
+        kly_bin_u64(w, guid);
+        kly_bin_u8(w, (uint8_t)r->state);
+        bin_str_c(w, r->desc.to_world ? kly_world_key(r->desc.to_world) : NULL);
+        bin_str_c(w, r->from ? kly_world_key(r->from) : NULL);
+        kly_bin_u8(w, r->desc.position.explicit_target);
+        kly_bin_vari(w, r->desc.position.target.cell.x);
+        kly_bin_vari(w, r->desc.position.target.cell.y);
+        kly_bin_vari(w, r->desc.position.target.cell.z);
+        kly_bin_f32(w, r->desc.position.target.local.x);
+        kly_bin_f32(w, r->desc.position.target.local.y);
+        kly_bin_f32(w, r->desc.position.target.local.z);
+        kly_bin_u64(w, r->desc.effect);
+        kly_bin_f32(w, r->desc.duration_s);
+        kly_bin_u8(w, (uint8_t)r->desc.on_ready);
+        kly_bin_u32(w, r->desc.flags);
+        kly_bin_f64(w, r->start_s);
+        kly_bin_f32(w, r->duration_s);
+        kly_bin_f32(w, r->last_u);
+        kly_bin_u32(w, r->next_cue);
+    }
+}
+
+typedef KlyVec(ShiftRec) ShiftRecVec;
+
+static KlyWorld *read_world(KlyShiftSystem *sys, KlyBinReader *r) {
+    KlyStr k = kly_bin_read_str(r);
+    char key[KLY_WORLD_KEY_MAX + 1] = { 0 };
+    if (k.len > KLY_WORLD_KEY_MAX) {
+        r->failed = true;
+        return NULL;
+    }
+    memcpy(key, k.ptr, k.len);
+    return k.len ? kly_project_world(sys->project, key) : NULL;
+}
+
+/* Parses into out (records with resolved entities and worlds; effects not
+ * resolved yet). Unresolvable shifts are dropped with a warning. */
+static bool parse_shifts(KlyShiftSystem *sys, KlyBinReader *r, ShiftRecVec *out, KlyShift *next_id,
+                         KlyStrBuf *warnings) {
+    if (kly_bin_read_u32(r) != SHIFT_SAVE_VERSION) {
+        if (warnings) kly_sb_append_c(warnings, "shift table version is not supported");
+        return false;
+    }
+    *next_id = kly_bin_read_u32(r);
+    uint64_t n = kly_bin_read_varu(r);
+    if (r->failed || n > kly_bin_remaining(r)) return false;
+    KlyShift prev = 0;
+    for (uint64_t i = 0; i < n && !r->failed; ++i) {
+        ShiftRec rec = { 0 };
+        rec.id = kly_bin_read_u32(r);
+        uint64_t guid = kly_bin_read_u64(r);
+        uint8_t state = kly_bin_read_u8(r);
+        rec.desc.to_world = read_world(sys, r);
+        rec.from = read_world(sys, r);
+        rec.desc.position.explicit_target = kly_bin_read_u8(r) != 0;
+        rec.desc.position.target.cell.x = (int32_t)kly_bin_read_vari(r);
+        rec.desc.position.target.cell.y = (int32_t)kly_bin_read_vari(r);
+        rec.desc.position.target.cell.z = (int32_t)kly_bin_read_vari(r);
+        rec.desc.position.target.local.x = kly_bin_read_f32(r);
+        rec.desc.position.target.local.y = kly_bin_read_f32(r);
+        rec.desc.position.target.local.z = kly_bin_read_f32(r);
+        rec.desc.effect = kly_bin_read_u64(r);
+        rec.desc.duration_s = kly_bin_read_f32(r);
+        rec.desc.on_ready = (KlyShiftReady)kly_bin_read_u8(r);
+        rec.desc.flags = kly_bin_read_u32(r);
+        rec.start_s = kly_bin_read_f64(r);
+        rec.duration_s = kly_bin_read_f32(r);
+        rec.last_u = kly_bin_read_f32(r);
+        rec.next_cue = kly_bin_read_u32(r);
+        if (r->failed) break;
+        /* Handles grow in request order and stay below the counter. */
+        if (!rec.id || rec.id <= prev || rec.id >= *next_id ||
+            (state != KLY_SHIFT_PENDING && state != KLY_SHIFT_BLENDING) || rec.desc.on_ready > KLY_SHIFT_FORCE ||
+            !(rec.start_s == rec.start_s) || !(rec.duration_s >= 0)) {
+            r->failed = true;
+            break;
+        }
+        prev = rec.id;
+        rec.state = (KlyShiftState)state;
+        rec.entity = kly_entity_by_guid(sys->ecs, guid);
+        if (!rec.entity || !rec.desc.to_world || (rec.state == KLY_SHIFT_BLENDING && !rec.from)) {
+            if (warnings)
+                kly_sb_appendf(warnings, "shift %u of entity %016llx: entity or world is gone; dropped\n", rec.id,
+                               (unsigned long long)guid);
+            continue;
+        }
+        kly_vec_push(out, rec);
+    }
+    return !r->failed && r->p == r->end;
+}
+
+bool kly_shift_read(KlyShiftSystem *sys, KlyBinReader *r, KlyStrBuf *warnings) {
+    ShiftRecVec recs = { 0 };
+    KlyShift next_id = 1;
+    if (!parse_shifts(sys, r, &recs, &next_id, warnings)) {
+        if (warnings) kly_sb_append_c(warnings, "shift table is corrupt");
+        kly_vec_free(&recs);
+        return false;
+    }
+    kly_vec_foreach(ShiftRec, x, &sys->shifts) release_hint(sys, x);
+    kly_vec_clear(&sys->shifts);
+    kly_vec_clear(&sys->events);
+    kly_vec_foreach(ShiftRec, x, &recs) {
+        resolve_effect(sys, x->desc.effect, &x->fx);
+        if (x->next_cue > x->fx.cue_count) x->next_cue = x->fx.cue_count;
+        /* Pending shifts hint their destination again on the next update. */
+        kly_vec_push(&sys->shifts, *x);
+    }
+    sys->next_id = KLY_MAX(next_id, 1u);
+    kly_vec_free(&recs);
+    return true;
+}
+
+static void chunk_write(void *user, KlyBinWriter *w) { kly_shift_write(user, w); }
+static bool chunk_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) { return kly_shift_read(user, r, warnings); }
+static bool chunk_validate(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
+    ShiftRecVec recs = { 0 };
+    KlyShift next_id;
+    bool ok = parse_shifts(user, r, &recs, &next_id, NULL); /* entity warnings come from read */
+    if (!ok) kly_sb_append_c(warnings, "shift table is corrupt");
+    kly_vec_free(&recs);
+    return ok;
+}
+static void chunk_clear(void *user) {
+    KlyShiftSystem *sys = user;
+    kly_vec_foreach(ShiftRec, x, &sys->shifts) release_hint(sys, x);
+    kly_vec_clear(&sys->shifts);
+    kly_vec_clear(&sys->events);
+}
+
+bool kly_shift_attach_save(KlyShiftSystem *sys, KlySave *save) {
+    return kly_save_register_chunk(save, &(KlySaveChunkDesc){ .id = KLY_SAVE_CHUNK_SHIFTS, .name = "shifts",
+                                                               .write = chunk_write, .read = chunk_read,
+                                                               .clear = chunk_clear, .user = sys,
+                                                               .validate = chunk_validate });
 }
 
 uint32_t kly_shift_drain_events(KlyShiftSystem *sys, KlyShiftEvent *out, uint32_t cap) {

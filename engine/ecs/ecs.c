@@ -282,6 +282,20 @@ KlyEntity ecs_new_now(KlyEcs *ecs) {
 bool kly_entity_new_at(KlyEcs *ecs, KlyEntity e) {
     uint32_t idx = kly_entity_index(e);
     if (idx == 0 || idx >= KLY_WILDCARD_INDEX || (e & KLY_ENTITY_PROVISIONAL)) return false;
+    CmdBuf *b = ecs_current_buffer(ecs);
+    if (b) {
+        /* Growing the record table here would move records under callers
+         * (an observer runs inside an operation holding a Record*). */
+        if (idx < ecs->records.len && ecs->records.data[idx].alive) return false;
+        cmd_push(b, CMD_NEW_AT, e, 0, NULL);
+        return true;
+    }
+    return ecs_new_at_now(ecs, e);
+}
+
+bool ecs_new_at_now(KlyEcs *ecs, KlyEntity e) {
+    uint32_t idx = kly_entity_index(e);
+    if (idx == 0 || idx >= KLY_WILDCARD_INDEX || (e & KLY_ENTITY_PROVISIONAL)) return false;
     while (ecs->records.len <= idx) {
         uint32_t fresh = ecs->records.len;
         kly_vec_push(&ecs->records, (Record){ .generation = 1 });
@@ -451,6 +465,10 @@ void ecs_add_now(KlyEcs *ecs, KlyEntity e, KlyId id) {
         return;
     }
     if (kly_id_is_pair(id)) {
+        if (kly_pair_target_index(id) & KLY_PAIR_PROVISIONAL) {
+            kly_log_error("pair targets a provisional entity outside the deferred scope that created it; ignored");
+            return;
+        }
         if (!ecs_id_valid_target(ecs, id)) {
             kly_log_warn("add of pair with dead or wildcard target ignored");
             return;
@@ -863,6 +881,24 @@ static void migrate_component(KlyEcs *ecs, KlyId id, const KlyTypeDesc *new_type
     ecs_queries_rematch_all(ecs);
 }
 
+/* Moves live data of component id from old_type's layout to new_type's. */
+static void retype_component(KlyEcs *ecs, KlyId id, const KlyTypeDesc *old_type, const KlyTypeDesc *new_type) {
+    ComponentInfo *ci = ecs_component(ecs, id);
+    if (old_type->layout_hash != new_type->layout_hash) {
+        migrate_component(ecs, id, new_type);
+        return;
+    }
+    /* Same layout: just point columns at the new snapshot. */
+    for (uint32_t ti = 0; ti < ecs->tables.len; ++ti) {
+        Table *t = &ecs->tables.data[ti];
+        for (uint32_t c = 0; c < t->col_count; ++c) {
+            KlyId x = t->cols[c].id;
+            if (x == id || (kly_id_is_pair(x) && kly_pair_rel(x) == id)) t->cols[c].type = new_type;
+        }
+    }
+    if (ci->sparse) ci->sparse->type = new_type;
+}
+
 KlyId kly_component_register(KlyEcs *ecs, const KlyComponentDesc *desc) {
     KLY_CHECK(desc && desc->type);
     KlyTypeId existing = kly_types_find(ecs->types, desc->type->name);
@@ -886,19 +922,21 @@ KlyId kly_component_register(KlyEcs *ecs, const KlyComponentDesc *desc) {
         ci->sparse->type = new_type;
         kly_vec_push(&ecs->sparse_ids, id);
     }
-    if (was_component && old_type->layout_hash != new_type->layout_hash) migrate_component(ecs, id, new_type);
-    else if (was_component) {
-        /* Same layout: just point columns at the new snapshot. */
-        for (uint32_t ti = 0; ti < ecs->tables.len; ++ti) {
-            Table *t = &ecs->tables.data[ti];
-            for (uint32_t c = 0; c < t->col_count; ++c) {
-                KlyId x = t->cols[c].id;
-                if (x == id || (kly_id_is_pair(x) && kly_pair_rel(x) == id)) t->cols[c].type = new_type;
-            }
-        }
-        if (ci->sparse) ci->sparse->type = new_type;
-    }
+    if (was_component) retype_component(ecs, id, old_type, new_type);
     return id;
+}
+
+void kly_ecs_refresh_types(KlyEcs *ecs) {
+    if (!kly_types_refresh(ecs->types)) return;
+    for (uint32_t id = 0; id < ecs->components.len; ++id) {
+        ComponentInfo *ci = &ecs->components.data[id];
+        if (!ci->registered) continue;
+        const KlyTypeDesc *cur = kly_types_get(ecs->types, id);
+        if (ci->type == cur) continue;
+        const KlyTypeDesc *old = ci->type;
+        ci->type = cur;
+        retype_component(ecs, id, old, cur);
+    }
 }
 
 /* ---- lifecycle ---- */

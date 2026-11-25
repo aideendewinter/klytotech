@@ -3,9 +3,12 @@
  * and the node graph editor driven through the UI. */
 #include "test_editor_util.h"
 
+#include "editor/ed_internal.h"
 #include "kly/ecs.h"
 #include "kly/editor_ext.h"
+#include "kly/editor_undo.h"
 #include "kly/graph.h"
+#include "kly/reflect.h"
 
 #if defined(_WIN32)
 #define EXT_FILE "kly_ext_example.dll"
@@ -196,5 +199,126 @@ KLY_TEST(editor_ext_safe_mode_loads_nothing) {
     d.safe_mode = false;
     t.ed = kly_editor_create(&d);
     KLY_EXPECT_EQ_INT(kly_editor_ext_count(t.ed), 1);
+    edt_fini(&t);
+}
+
+/* ---- the host's bookkeeping, with an extension compiled into the test ---- */
+
+static int g_hook_calls, g_ext_panel_draws, g_ext_undo_freed;
+static KlyTypeId g_ext_type;
+
+static void st_ctor(void *ptr, uint32_t count, const KlyTypeDesc *type) {
+    (void)type;
+    g_hook_calls++;
+    memset(ptr, 0, (size_t)count * sizeof(float));
+}
+static void st_panel(KlyEditorExtCtx *ctx, void *user) {
+    (void)ctx, (void)user;
+    g_ext_panel_draws++;
+}
+static bool st_cmd(KlyEditorExtCtx *ctx, void *user) {
+    (void)ctx, (void)user;
+    return true;
+}
+static void st_undo_free(void *d) {
+    g_ext_undo_freed++;
+    kly_free(d);
+}
+static void st_noop(void *d) { (void)d; }
+
+static void st_load(KlyEditorExtCtx *ctx) {
+    const KlyEditorApi *api = ctx->api;
+    static const KlyFieldDesc fields[] = { { .name = "v", .type = KLY_TYPE_F32 } };
+    static const KlyTypeDesc td = { .name = "ExtStaticValue", .kind = KLY_KIND_STRUCT, .size = sizeof(float),
+                                    .align = _Alignof(float), .fields = fields, .field_count = 1,
+                                    .hooks = { .ctor = st_ctor } };
+    g_ext_type = api->register_type(ctx, &td);
+    api->register_panel(ctx, "Console", NULL, st_panel, NULL);          /* replaces a built-in */
+    api->register_command(ctx, "file.save", "Save (ext)", "File", 0, 0, st_cmd, NULL);
+    api->register_panel(ctx, "Ext Static", NULL, st_panel, NULL);
+}
+
+static void st_push(KlyEditorExtCtx *ctx) {
+    int *d = kly_alloc(sizeof(int));
+    ctx->api->push_undo(ctx, &(KlyUndoCommandDesc){ .label = "Ext op", .redo = st_noop, .undo = st_noop,
+                                                     .free = st_undo_free, .data = d });
+}
+
+static KlyEditorExtCtx *g_st_ctx;
+static void st_load_keep(KlyEditorExtCtx *ctx) {
+    st_load(ctx);
+    g_st_ctx = ctx;
+}
+
+KLY_TEST(editor_ext_unload_restores_and_cleans) {
+    EdT t;
+    edt_init(&t, "ext_static", 640, 480, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "ExtStatic", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEditor *ed = t.ed;
+    g_hook_calls = g_ext_panel_draws = g_ext_undo_freed = 0;
+    uint32_t id = ed_ext_load_static(ed, "static", st_load_keep, NULL);
+    KLY_REQUIRE(id != 0);
+    /* Types are tagged with the extension that registered them. */
+    KLY_REQUIRE(g_ext_type != 0);
+    KLY_EXPECT_EQ_INT(kly_editor_ext_type_owner(ed, g_ext_type), id);
+    KLY_EXPECT_EQ_INT(kly_editor_ext_type_owner(ed, KLY_TYPE_F32), 0);
+    /* The built-in Console is replaced while the extension is loaded. */
+    EdPanel *console = ed_find_panel(ed, "Console");
+    KLY_REQUIRE(console);
+    KLY_EXPECT_EQ_INT(console->owner, id);
+    KLY_EXPECT(console->draw != ed_console_panel);
+    /* An undo group is open when the extension goes away: its op leaves
+     * the group, the field edit before it stays. */
+    KlyEcs *ecs = kly_editor_ecs(ed);
+    KlyEntity e = kly_entity_new(ecs);
+    kly_entity_set_name(ecs, e, "Thing");
+    kly_ensure(ecs, e, KlyTransform)->pos.x = 1;
+    kly_undo_begin(ed->undo, "Mixed");
+    KlyVec3 p = { 5, 0, 0 };
+    KLY_EXPECT(kly_undo_set_field(ed->undo, e, KLY_ID(KlyTransform), "pos", &p));
+    st_push(g_st_ctx);
+    uint32_t depth = kly_undo_depth(ed->undo);
+    KLY_EXPECT(kly_editor_ext_unload_library(ed, id));
+    KLY_EXPECT_EQ_INT(g_ext_undo_freed, 1); /* freed while its code was still there */
+    kly_undo_end(ed->undo);
+    KLY_EXPECT_EQ_INT(kly_undo_depth(ed->undo), depth + 1);
+    KLY_EXPECT(kly_undo_undo(ed->undo));
+    KLY_EXPECT_NEAR(kly_get(ecs, e, KlyTransform)->pos.x, 1, 0);
+    /* Built-ins are back; the extension's own panel is gone. */
+    console = ed_find_panel(ed, "Console");
+    KLY_REQUIRE(console);
+    KLY_EXPECT_EQ_INT(console->owner, 0);
+    KLY_EXPECT(console->draw == ed_console_panel);
+    KLY_EXPECT(ed_find_panel(ed, "Ext Static") == NULL);
+    KLY_EXPECT(kly_editor_has_command(ed, "file.save"));
+    kly_vec_foreach(EdCommand, c, &ed->commands) if (strcmp(c->name, "file.save") == 0) KLY_EXPECT_EQ_INT(c->owner, 0);
+    /* The type stays registered, orphaned: no owner, no hooks into the
+     * extension's code. */
+    KLY_EXPECT_EQ_INT(kly_editor_ext_type_owner(ed, g_ext_type), 0);
+    const KlyTypeDesc *td = kly_types_get(ed->graph_types, g_ext_type);
+    KLY_REQUIRE(td);
+    KLY_EXPECT(td->hooks.ctor == NULL);
+    edt_frames(&t, 2);
+    KLY_EXPECT_EQ_INT(g_ext_panel_draws, 0);
+    edt_fini(&t);
+}
+
+/* Two extensions replacing the same built-in, unloaded in load order: the
+ * later one keeps it until it goes, then the built-in returns. */
+static void st_load_b(KlyEditorExtCtx *ctx) { ctx->api->register_panel(ctx, "Console", NULL, st_panel, NULL); }
+
+KLY_TEST(editor_ext_stacked_panel_replacements) {
+    EdT t;
+    edt_init(&t, "ext_stack", 640, 480, false);
+    KlyEditor *ed = t.ed;
+    uint32_t a = ed_ext_load_static(ed, "a", st_load, NULL);
+    uint32_t b = ed_ext_load_static(ed, "b", st_load_b, NULL);
+    KLY_REQUIRE(a && b);
+    KLY_EXPECT_EQ_INT(ed_find_panel(ed, "Console")->owner, b);
+    KLY_EXPECT(kly_editor_ext_unload_library(ed, a));
+    KLY_EXPECT_EQ_INT(ed_find_panel(ed, "Console")->owner, b);
+    KLY_EXPECT(kly_editor_ext_unload_library(ed, b));
+    KLY_EXPECT_EQ_INT(ed_find_panel(ed, "Console")->owner, 0);
+    KLY_EXPECT(ed_find_panel(ed, "Console")->draw == ed_console_panel);
     edt_fini(&t);
 }

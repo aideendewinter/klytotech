@@ -10,6 +10,9 @@
  *        u32 node, edge, u64 depart, arrive, varu route_len { u32 edge },
  *        u32 dest, u8 replan, u64 last_update, next_update, u8 flags, u64 updates
  *
+ * Agents are stored in strictly ascending GUID order; a table with repeated
+ * or unsorted GUIDs is rejected (GUIDs key the agent index).
+ *
  * Materialized agents are read back through their type's dematerialize
  * first, so the file always holds current state. After loading every agent
  * is abstract; those in zones that are currently Full materialize again. */
@@ -161,8 +164,15 @@ static bool parse(KlyAgents *a, KlyBinReader *r, Loaded *L, KlyStrBuf *warnings)
     KlySerialCtx ctx = kly_serial_ctx(a->types);
     ctx.warnings = warnings;
     uint32_t nodes = a->base_routes->nodes.len, edges = a->base_routes->edges.len;
+    uint64_t prev_guid = 0;
     for (uint64_t i = 0; i < n && !r->failed; ++i) {
         uint64_t guid = kly_bin_read_u64(r);
+        if (!r->failed && i > 0 && guid <= prev_guid) {
+            kly_sb_appendf(warnings, "agent %016llx is %s; ", (unsigned long long)guid,
+                           guid == prev_guid ? "listed twice" : "out of GUID order");
+            return false;
+        }
+        prev_guid = guid;
         KlyStr tname = kly_bin_read_str(r);
         uint32_t slen = kly_bin_read_u32(r);
         const void *sbytes = kly_bin_read_bytes(r, slen);
@@ -305,6 +315,21 @@ bool kly_agents_read(KlyAgents *a, KlyBinReader *r, KlyStrBuf *warnings) {
 }
 
 static void chunk_write(void *user, KlyBinWriter *w) { kly_agents_write(user, w); }
+static bool chunk_validate(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
+    KlyAgents *a = user;
+    Loaded L = { 0 };
+    KlyStrBuf local = { 0 };
+    kly_mutex_lock(&a->sim_lock);
+    bool ok = parse(a, r, &L, &local); /* migration notes are reported by read */
+    kly_mutex_unlock(&a->sim_lock);
+    if (!ok) {
+        kly_sb_append(warnings, kly_sb_str(&local));
+        kly_sb_append_c(warnings, "agent table is corrupt");
+    }
+    loaded_free(a, &L);
+    kly_sb_free(&local);
+    return ok;
+}
 static bool chunk_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) { return kly_agents_read(user, r, warnings); }
 static void chunk_clear(void *user) {
     KlyAgents *a = user;
@@ -320,7 +345,7 @@ bool kly_agents_attach_save(KlyAgents *a, KlySave *save) {
     if (a->save) kly_save_unregister_chunk(a->save, KLY_SAVE_CHUNK_AGENTS);
     a->save = NULL;
     bool ok = kly_save_register_chunk(save, &(KlySaveChunkDesc){ KLY_SAVE_CHUNK_AGENTS, "agents", chunk_write,
-                                                                  chunk_read, chunk_clear, a });
+                                                                  chunk_read, chunk_clear, a, chunk_validate });
     if (ok) a->save = save;
     return ok;
 }

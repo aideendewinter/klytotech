@@ -259,7 +259,19 @@ bool kly_tileset_check_grid(const KlyTileset *ts, const double cell[3], KlyTiles
             tiles_error(err, 0, "grid unit %g does not divide cell size %g on %c", u, cell[i], axis[i]);
             return false;
         }
+        if (r > KLY_TILES_PER_CELL_MAX) {
+            tiles_error(err, 0, "grid unit %g gives %.0f tiles per %g m cell on %c (at most %d)", u, r, cell[i],
+                        axis[i], KLY_TILES_PER_CELL_MAX);
+            return false;
+        }
     }
+    return true;
+}
+
+bool kly_tileset_tiles_per_cell(const KlyTileset *ts, const double cell[3], int32_t out[3], KlyTilesetError *err) {
+    KlyTilesetError local;
+    if (!kly_tileset_check_grid(ts, cell, err ? err : &local)) return false;
+    for (int i = 0; i < 3; ++i) out[i] = (int32_t)floor(cell[i] / ts->grid[i] + 0.5);
     return true;
 }
 

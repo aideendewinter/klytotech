@@ -31,6 +31,7 @@
 
 #include "ecs.h"
 #include "portal.h"
+#include "save.h"
 #include "shift_fx.h"
 #include "stream.h"
 #include "world.h"
@@ -136,6 +137,20 @@ typedef struct KlyShiftEvent {
 /* Events raised by kly_shift_update, in order. Copies up to cap, removes
  * them, returns the number copied. */
 uint32_t kly_shift_drain_events(KlyShiftSystem *sys, KlyShiftEvent *out, uint32_t cap);
+
+/* ---- saves ----
+ * Shifts in flight are saved and resumed: a blend continues where it was
+ * (same start time, cues already fired stay fired), a pending shift waits
+ * for its destination again. Entities are stored by GUID, worlds by key,
+ * effects by asset reference (resolved again on load), and the handle
+ * counter, so handles stay valid across a save and load. Undelivered
+ * events are not saved. Loading replaces every shift in flight; a shift
+ * whose entity or world is gone is dropped with a warning. */
+#define KLY_SAVE_CHUNK_SHIFTS KLY_SAVE_FOURCC('S', 'H', 'F', 'T')
+void kly_shift_write(const KlyShiftSystem *sys, KlyBinWriter *w);
+bool kly_shift_read(KlyShiftSystem *sys, KlyBinReader *r, KlyStrBuf *warnings);
+/* Registers the KLY_SAVE_CHUNK_SHIFTS chunk (a file without it clears). */
+bool kly_shift_attach_save(KlyShiftSystem *sys, KlySave *save);
 
 KLY_EXTERN_C_END
 

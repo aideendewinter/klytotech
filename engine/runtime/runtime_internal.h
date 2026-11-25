@@ -281,6 +281,8 @@ void rt_apply_residency(KlyRuntime *rt);
  * active zones stay what they were). */
 bool rt_settle_streaming(KlyRuntime *rt, uint32_t min_rounds);
 const RtTileset *rt_tileset_find(const KlyRuntime *rt, const char *name);
+/* Tiles per world cell (kly_tileset_tiles_per_cell with the world's cell size). */
+bool rt_tiles_per_cell(const KlyWorld *w, const KlyTileset *ts, int32_t out[3], KlyTilesetError *err);
 
 /* runtime_loader.c */
 void rt_loader_init(KlyRuntime *rt, KlyStreamLoader *out);

@@ -25,9 +25,19 @@ typedef uint64_t KlyId;
 #define KLY_WILDCARD_INDEX 0x7fffffffu
 #define kly_entity_index(e) ((uint32_t)(e))
 #define kly_entity_generation(e) ((uint32_t)((e) >> 32))
-/* Pairs keep only the target's index (generations are checked on delete). */
-#define kly_pair(rel, target) \
-    (KLY_ID_PAIR | ((uint64_t)(uint32_t)(rel) << 32) | (uint64_t)kly_entity_index(target))
+/* Set on handles created while deferred (see "deferred mode"). */
+#define KLY_ENTITY_PROVISIONAL (1ull << 62)
+/* Pairs keep only the target's index (generations are checked on delete).
+ * Real indices stay below KLY_WILDCARD_INDEX, so bit 31 of the target marks a
+ * provisional target: the command buffer that created it resolves the pair
+ * to the real entity on flush. */
+#define KLY_PAIR_PROVISIONAL 0x80000000u
+static inline KlyId kly_pair_make(KlyId rel, KlyEntity target) {
+    uint32_t t = kly_entity_index(target);
+    if (target & KLY_ENTITY_PROVISIONAL) t |= KLY_PAIR_PROVISIONAL;
+    return KLY_ID_PAIR | ((uint64_t)(uint32_t)rel << 32) | (uint64_t)t;
+}
+#define kly_pair(rel, target) kly_pair_make((KlyId)(rel), (KlyEntity)(target))
 #define kly_pair_wildcard(rel) (KLY_ID_PAIR | ((uint64_t)(uint32_t)(rel) << 32) | KLY_WILDCARD_INDEX)
 #define kly_id_is_pair(id) (((id) & KLY_ID_PAIR) != 0)
 #define kly_pair_rel(id) ((KlyId)(((id) >> 32) & 0x7fffffffu))
@@ -69,6 +79,13 @@ KlyId kly_component_register(KlyEcs *ecs, const KlyComponentDesc *desc);
          (ecs), &(KlyComponentDesc){ .type = T##__kly_desc(), .flags = (f) }))
 #define KLY_ID(T) ((KlyId)T##__kly_type)
 
+/* Refreshes nested type descriptors (kly_types_refresh) and points every
+ * component at its current descriptor, migrating live data where a nested
+ * layout changed. Call after re-registering a type that components contain
+ * without re-registering those components (the module host does, after
+ * orphaning a module's components, so no hook into an unloaded library
+ * stays reachable through a nested field). */
+void kly_ecs_refresh_types(KlyEcs *ecs);
 const KlyTypeDesc *kly_component_type(const KlyEcs *ecs, KlyId id);
 uint32_t kly_component_flags(const KlyEcs *ecs, KlyId id);
 KlyId kly_component_lookup(const KlyEcs *ecs, const char *name);
@@ -98,7 +115,10 @@ void kly_ecs_destroy(KlyEcs *ecs);
 
 KlyEntity kly_entity_new(KlyEcs *ecs);
 /* Creates an entity with a fixed index (used when loading saved data so that
- * entity references stay valid). Fails if the index is alive. */
+ * entity references stay valid). Fails if the index is alive. While deferred
+ * (systems, observers) the creation is queued like any structural change:
+ * the call returns whether the index is free now, and if another command
+ * takes the index first, the queued creation is dropped with an error. */
 bool kly_entity_new_at(KlyEcs *ecs, KlyEntity e);
 void kly_entity_delete(KlyEcs *ecs, KlyEntity e);
 bool kly_entity_alive(const KlyEcs *ecs, KlyEntity e);
@@ -155,13 +175,21 @@ void kly_entity_each_id(const KlyEcs *ecs, KlyEntity e, KlyIdVisitor fn, void *u
 
 /* ---- deferred mode ----
  * While deferred, structural changes and sets are recorded into a command
- * buffer and applied by kly_ecs_flush. Systems always run deferred. Entities
- * created while deferred get a provisional handle that is valid in later
- * commands of the same buffer and resolves to a real entity on flush. */
+ * buffer and applied on flush. Systems always run deferred. Entities created
+ * while deferred get a provisional handle that is valid in later commands of
+ * the same buffer, including as a pair target (kly_pair(R, provisional)), and
+ * resolves to a real entity on flush.
+ *
+ * Commands apply in the order they were recorded, buffer by buffer, so the
+ * structural result is the same as running the calls immediately: deleting
+ * a parent and then adding (ChildOf, parent) to another entity leaves that
+ * entity alive without the pair, while the reverse order cascades. (Reads
+ * made while deferred still see the state from before the scope.) A
+ * multi-threaded system's batches are contiguous slices of its chunks and
+ * flush in batch order, so the order matches a single-threaded run. */
 void kly_ecs_defer_begin(KlyEcs *ecs);
 void kly_ecs_defer_end(KlyEcs *ecs);  /* flushes when the outermost scope ends */
 bool kly_ecs_is_deferred(const KlyEcs *ecs);
-#define KLY_ENTITY_PROVISIONAL (1ull << 62)
 
 /* ---- queries ---- */
 
@@ -250,7 +278,7 @@ KlySystemId kly_system_register(KlyEcs *ecs, const KlySystemDesc *desc);
 void kly_system_set_enabled(KlyEcs *ecs, KlySystemId s, bool enabled);
 void kly_systems_remove_module(KlyEcs *ecs, uint32_t module);
 /* Runs one phase. Command buffers are flushed at the end, in system order,
- * each sorted by entity id, so results never depend on thread timing. */
+ * each in recorded order, so results never depend on thread timing. */
 void kly_ecs_run_phase(KlyEcs *ecs, KlyPhase phase, float dt);
 /* One simulation tick: every phase except EditorUpdate (unless editor). */
 void kly_ecs_progress(KlyEcs *ecs, float dt);

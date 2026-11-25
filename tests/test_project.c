@@ -425,6 +425,56 @@ KLY_TEST(zone_file_rejects_wrong_zone_and_bad_values) {
     fixture_fini(&f);
 }
 
+typedef struct KeepSection { int reads, discards; } KeepSection;
+static bool keep_read(void *user, KlyWorld *w, KlyZoneKey z, const KlyKdlNode *node, KlyStrBuf *err) {
+    ((KeepSection *)user)->reads++;
+    return true;
+}
+static void keep_discard(void *user, KlyWorld *w, KlyZoneKey z) { ((KeepSection *)user)->discards++; }
+static bool boom_read(void *user, KlyWorld *w, KlyZoneKey z, const KlyKdlNode *node, KlyStrBuf *err) {
+    kly_sb_append_c(err, "boom section is bad");
+    return false;
+}
+
+/* A failed read leaves no generator, unknown-section or entity state, and
+ * sections read before the failure are discarded. */
+KLY_TEST(zone_file_failed_read_leaves_no_state) {
+    ZoneFixture f;
+    fixture_init(&f);
+    KeepSection keep = { 0 };
+    kly_project_register_zone_section(f.p, &(KlyZoneSectionDesc){ .name = "keep", .read = keep_read, .user = &keep,
+                                                                  .discard = keep_discard });
+    kly_project_register_zone_section(f.p, &(KlyZoneSectionDesc){ .name = "boom", .read = boom_read });
+    const char *src =
+        "zone \"x+0000.y+0000.z+0000\" world=\"Main\"\n"
+        "generator seed=5 version=2\n"
+        "section \"keep\" {\n}\n"
+        "section \"mystery\" {\n    height 1 2 3\n}\n"
+        "section \"boom\" {\n}\n"
+        "entity 9 {\n    Health current=1.0 max=2.0\n}\n";
+    uint32_t count = kly_entity_count(f.ecs);
+    KlyStrBuf err = { 0 }, out = { 0 };
+    KLY_EXPECT(!kly_zone_read(f.w, f.zone, kly_str(src), "e.kzone", &err));
+    KLY_EXPECT(strstr(kly_sb_cstr(&err), "boom section is bad") != NULL);
+    KLY_EXPECT(!kly_world_zone_generator(f.w, f.zone).generated);
+    KLY_EXPECT_EQ_INT(keep.reads, 1);
+    KLY_EXPECT_EQ_INT(keep.discards, 1);
+    KLY_EXPECT_EQ_INT(kly_entity_count(f.ecs), count);
+    KLY_EXPECT(!kly_entity_by_guid(f.ecs, 9));
+    kly_zone_write(f.w, f.zone, &out);
+    KLY_EXPECT(strstr(kly_sb_cstr(&out), "height 1 2 3") == NULL);
+    KLY_EXPECT(strstr(kly_sb_cstr(&out), "generator") == NULL);
+    /* A bad entity fails before any registered section runs. */
+    kly_sb_clear(&err);
+    KLY_EXPECT(!kly_zone_read(f.w, f.zone,
+                              KLY_STR("zone \"x+0000.y+0000.z+0000\"\nsection \"keep\" {\n}\nentity {\n}\n"), "f.kzone",
+                              &err));
+    KLY_EXPECT_EQ_INT(keep.reads, 1);
+    kly_sb_free(&err);
+    kly_sb_free(&out);
+    fixture_fini(&f);
+}
+
 KLY_TEST(zone_file_sections_register_once) {
     ZoneFixture f;
     fixture_init(&f);

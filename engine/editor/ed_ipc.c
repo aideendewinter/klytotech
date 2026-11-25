@@ -76,6 +76,20 @@ bool ed_ring_recv(EdRing *r, EdMsgHeader *hdr, void *buf, uint32_t cap) {
     }
 }
 
+bool ed_msg_value_parse(const void *buf, uint32_t size, uint64_t *guid, const char **comp, const char **text) {
+    const char *b = buf;
+    if (size < 8 + 2) return false;
+    const char *c = b + 8, *end = b + size;
+    const char *c_end = memchr(c, 0, (size_t)(end - c));
+    if (!c_end || c_end == c) return false;
+    const char *t = c_end + 1;
+    if (t >= end || !memchr(t, 0, (size_t)(end - t))) return false;
+    memcpy(guid, b, 8);
+    *comp = c;
+    *text = t;
+    return true;
+}
+
 size_t ed_play_shared_size(size_t snapshot_bytes, size_t blob_bytes) {
     size_t s = KLY_ALIGN_UP(sizeof(EdPlayShared), (size_t)64) + KLY_ALIGN_UP(snapshot_bytes, (size_t)64) +
                KLY_ALIGN_UP(blob_bytes, (size_t)64);

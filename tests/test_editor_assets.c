@@ -101,6 +101,21 @@ KLY_TEST(editor_assets_panel_browse_place_rename_reimport) {
         KLY_REQUIRE(kly_editor_ui_find(t.ed, "asset.cube.gltf", &tile));
         KLY_EXPECT(dominant(&t, tile, 0) > 50); /* the cube, painted with it */
         edt_shot(&t, "assets_panel");
+        /* A byte budget: tiles on screen stay, the least recently used of
+         * the rest go as soon as the cache is over it. */
+        uint32_t made = ed_gpu_thumbnail_count(t.ed->gpu);
+        uint64_t one = ed_gpu_thumbnail_bytes(t.ed->gpu) / made;
+        ed_gpu_set_thumbnail_budget(t.ed->gpu, one);
+        edt_frames(&t, 2);
+        KLY_EXPECT_EQ_INT(ed_gpu_thumbnail_count(t.ed->gpu), made); /* all visible */
+        kly_editor_show_panel(t.ed, "Assets", false);
+        edt_frames(&t, 2);
+        KLY_EXPECT_EQ_INT(ed_gpu_thumbnail_count(t.ed->gpu), 1);
+        KLY_EXPECT(ed_gpu_thumbnail_bytes(t.ed->gpu) <= one);
+        ed_gpu_set_thumbnail_budget(t.ed->gpu, 0);
+        kly_editor_show_panel(t.ed, "Assets", true);
+        for (int i = 0; i < 8; i++) edt_frames(&t, 1);
+        KLY_EXPECT_EQ_INT(ed_gpu_thumbnail_count(t.ed->gpu), made); /* made again on demand */
     }
     /* Folders: double-click to enter, the breadcrumb's root to leave. */
     KLY_REQUIRE(edt_click(&t, "assets.folder.ui", true));
@@ -124,6 +139,10 @@ KLY_TEST(editor_assets_panel_browse_place_rename_reimport) {
     KLY_REQUIRE(edt_click(&t, "asset.broken.gltf", false));
     edt_frames(&t, 2);
     KLY_EXPECT(anchor(&t, "asset.cook_state"));
+    KLY_EXPECT(anchor(&t, "asset.cook_error")); /* the importer's reason, stored with the asset */
+    KlyAssetInfo bad_info;
+    KLY_REQUIRE(kly_assets_info(db, bad, &bad_info) && bad_info.error);
+    KLY_EXPECT(strstr(bad_info.error, "broken.gltf") != NULL);
     if (t.px) edt_shot(&t, "assets_failed_cook");
     write_cube(dir, "broken", white, NULL);
     KLY_EXPECT(kly_editor_asset_reimport(t.ed, bad));
@@ -316,5 +335,59 @@ KLY_TEST(editor_viewport_tiers_on_real_meshes) {
     edt_frames(&t, 3);
     KLY_EXPECT_EQ_U64(kly_editor_active_zone(t.ed), east);
     KLY_EXPECT_EQ_U64(kly_editor_selected(t.ed), east_block);
+    edt_fini(&t);
+}
+
+/* Moving a .gltf takes the buffer and images it names by relative URI, so
+ * the file itself never needs rewriting; when one can't follow (another
+ * model uses it), nothing moves. */
+KLY_TEST(editor_assets_move_gltf_with_its_files) {
+    EdT t;
+    edt_init(&t, "assets_move", 640, 480, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Mover", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char dir[700];
+    assets_dir(&t, dir, sizeof dir);
+    static const float white[4] = { 1, 1, 1, 1 };
+    write_png(dir, "models/tex.png", 0x30d040ff);
+    write_cube(dir, "models/cube", white, "tex.png");
+    kly_editor_assets_wait(t.ed);
+    KlyAssetDb *db = kly_editor_assets(t.ed);
+    KlyAssetRef cube = kly_assets_find(db, "models/cube.gltf"), bin = kly_assets_find(db, "models/cube.bin");
+    KlyAssetRef tex = kly_assets_find(db, "models/tex.png");
+    KLY_REQUIRE(cube && bin && tex);
+    KLY_EXPECT_EQ_INT(cook_state(db, cube), KLY_COOK_READY);
+    char p[800];
+    snprintf(p, sizeof p, "%s/models/cube.gltf", dir);
+    size_t n0;
+    char *before = kly_fs_read(p, &n0);
+    KLY_REQUIRE(before);
+
+    KLY_EXPECT(kly_editor_asset_move(t.ed, cube, "props/crate.gltf"));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "props/crate.gltf"), cube);
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "props/cube.bin"), bin); /* GUIDs kept: sidecars moved too */
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "props/tex.png"), tex);
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "models/cube.bin"), 0);
+    snprintf(p, sizeof p, "%s/props/crate.gltf", dir);
+    size_t n1;
+    char *after = kly_fs_read(p, &n1);
+    KLY_REQUIRE(after);
+    KLY_EXPECT(n0 == n1 && memcmp(before, after, n0) == 0); /* nothing rewritten */
+    kly_free(before);
+    kly_free(after);
+    kly_editor_assets_wait(t.ed);
+    KLY_EXPECT_EQ_INT(cook_state(db, cube), KLY_COOK_READY); /* still finds its buffer */
+
+    /* A second model shares the texture: the first can't take it away. */
+    write_cube(dir, "props/other", white, "tex.png");
+    kly_editor_assets_wait(t.ed);
+    KLY_REQUIRE(kly_assets_find(db, "props/other.gltf"));
+    KLY_EXPECT(!kly_editor_asset_move(t.ed, cube, "elsewhere/crate.gltf"));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "props/crate.gltf"), cube);
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "props/cube.bin"), bin);
+    snprintf(p, sizeof p, "%s/elsewhere/cube.bin", dir);
+    KLY_EXPECT(!kly_fs_exists(p));
+    /* Renaming within the folder carries nothing. */
+    KLY_EXPECT(kly_editor_asset_move(t.ed, cube, "props/crate2.gltf"));
+    KLY_EXPECT_EQ_U64(kly_assets_find(db, "props/cube.bin"), bin);
     edt_fini(&t);
 }

@@ -124,12 +124,18 @@ typedef struct KlyRuntimeFont {
 /* ---- components ------------------------------------------------------------ */
 
 /* Moves with the built-in controller from the actions move_x, move_y and
- * move_z (zone-local axes; -Z is forward), at `speed` m/s: kinematically
- * (flying, through everything), or with a KlyCharacterBody by setting its
- * desired velocity (move_x / move_z; the `jump` action jumps). */
+ * move_z, at `speed` m/s: kinematically (flying, through everything), or
+ * with a KlyCharacterBody by setting its desired velocity (move_x / move_z;
+ * the `jump` action jumps). Input is camera-relative when view 0 follows a
+ * camera entity (kly_runtime_view_follow_camera) and no view follows the
+ * player itself: move_z (-1 = forward) and move_x (+1 = right) turn by the
+ * camera's yaw, so pitch never tilts the motion; move_y stays vertical.
+ * Otherwise (a view on the player, whose eye turns with it) and with
+ * zone_axes, input moves on the zone's axes. */
 #define KLY_PLAYER_FIELDS(F)                                \
     F(float, speed, KLY_RANGE(0.0, 1000.0) KLY_UNITS("m/s")) \
-    F(bool, frozen, KLY_NONE)
+    F(bool, frozen, KLY_NONE)                               \
+    F(bool, zone_axes, KLY_NONE)
 KLY_COMPONENT(KlyPlayer, KLY_PLAYER_FIELDS)
 
 /* Entities whose (InZone, z) follows their position (with 2 m hysteresis). */

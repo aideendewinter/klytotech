@@ -10,28 +10,47 @@ static bool point_in(float x, float y, float rx, float ry, float rw, float rh) {
     return x >= rx && y >= ry && x < rx + rw && y < ry + rh;
 }
 
+static void edit_pointer(KlyGuiCtx *ctx, NodeRt *n, float x, bool extend);
+
 /* ---- hit testing ---- */
 
-static NodeRt *hit_rec(KlyGuiCtx *ctx, NodeRt *n, float x, float y) {
-    if (!n->visible) return NULL;
-    bool inside = point_in(x, y, n->ax, n->ay, n->w, n->h);
-    bool clip_ok = point_in(x, y, n->clip.x, n->clip.y, n->clip.w, n->clip.h);
-    /* Children paint on top: test them last to first. Clipping containers
-     * hide children outside themselves; non-clipping ones don't. */
-    if (inside || n->cs.overflow == KLY_GUI_VISIBLE)
-        for (NodeRt *c = gui_at(ctx, n->last); c; c = gui_at(ctx, c->prev)) {
-            NodeRt *h = hit_rec(ctx, c, x, y);
-            if (h) return h;
+/* Children paint on top, so they are tested first, last to first, before
+ * their parent: reverse postorder, walked over the links (no recursion).
+ * Clipping containers hide children outside themselves; non-clipping ones
+ * don't. An invisible node hides its whole subtree. */
+static bool hit_enters(const NodeRt *n, float x, float y) {
+    return n->visible && n->last &&
+           (point_in(x, y, n->ax, n->ay, n->w, n->h) || n->cs.overflow == KLY_GUI_VISIBLE);
+}
+
+static bool hit_self(const NodeRt *n, float x, float y) {
+    return n->visible && point_in(x, y, n->ax, n->ay, n->w, n->h) &&
+           point_in(x, y, n->clip.x, n->clip.y, n->clip.w, n->clip.h) && !(n->flags & KLY_GUI_NO_HIT);
+}
+
+static NodeRt *hit_tree(KlyGuiCtx *ctx, NodeRt *root, float x, float y) {
+    NodeRt *n = root;
+    for (;;) {
+        while (hit_enters(n, x, y)) n = gui_at(ctx, n->last);
+        /* n's children (if any were entered) are done: test n, then move to
+         * its previous sibling's subtree or finish the parent. */
+        for (;;) {
+            if (hit_self(n, x, y)) return n;
+            if (n == root) return NULL;
+            if (n->prev) {
+                n = gui_at(ctx, n->prev);
+                break;
+            }
+            n = gui_at(ctx, n->parent);
         }
-    if (inside && clip_ok && !(n->flags & KLY_GUI_NO_HIT)) return n;
-    return NULL;
+    }
 }
 
 static NodeRt *hit(KlyGuiCtx *ctx, uint32_t surface, float x, float y) {
     for (uint32_t i = ctx->roots.len; i-- > 0;) {
         NodeRt *r = gui_rt(ctx, ctx->roots.data[i]);
         if (r->surface != surface) continue;
-        NodeRt *h = hit_rec(ctx, r, x, y);
+        NodeRt *h = hit_tree(ctx, r, x, y);
         if (h) return h;
     }
     return NULL;
@@ -149,10 +168,11 @@ void gui_scroll_into_view(KlyGuiCtx *ctx, NodeRt *n) {
 /* Tree order over every root on a surface; used for Tab and tie-breaks. */
 typedef KlyVec(NodeRt *) NodeList;
 
-static void collect_focusable(KlyGuiCtx *ctx, NodeRt *n, uint32_t surface, NodeList *out) {
-    if (!n->visible) return;
-    if (n->surface == surface && gui_is_focusable(ctx, n)) kly_vec_push(out, n);
-    for (NodeRt *c = gui_at(ctx, n->first); c; c = gui_at(ctx, c->next)) collect_focusable(ctx, c, surface, out);
+static void collect_focusable(KlyGuiCtx *ctx, NodeRt *root, uint32_t surface, NodeList *out) {
+    for (NodeRt *n = root; n;) {
+        if (n->visible && n->surface == surface && gui_is_focusable(ctx, n)) kly_vec_push(out, n);
+        n = gui_walk_next(ctx, root, n, n->visible);
+    }
 }
 
 static void focusables(KlyGuiCtx *ctx, uint32_t surface, NodeList *out) {
@@ -357,15 +377,13 @@ static void pointer_event(KlyGuiCtx *ctx, const KlyGuiInput *in) {
         gui_set_state(ctx, t, KLY_GUI_STATE_PRESSED, true);
         if (gui_is_focusable(ctx, t)) set_focus(ctx, t);
         if (t->kind == KLY_GUI_SLIDER) slider_from_x(ctx, t, in->x);
-        if (t->kind == KLY_GUI_EDIT) {
-            KlyGuiEdit *ed = kly_get_mut_id(ctx->ecs, t->e, KlyGuiEdit__kly_type);
-            if (ed) ed->cursor = ed->text ? (uint32_t)strlen(ed->text) : 0;
-        }
+        if (t->kind == KLY_GUI_EDIT) edit_pointer(ctx, t, in->x, (in->mods & KLY_GUI_MOD_SHIFT) != 0);
         break;
     }
     case KLY_GUI_IN_POINTER_MOVE: {
         NodeRt *pr = gui_at(ctx, p->pressed);
         if (!p->down || !pr) break;
+        if (pr->kind == KLY_GUI_EDIT) edit_pointer(ctx, pr, in->x, true); /* drag-select */
         float dx = in->x - p->last_x, dy = in->y - p->last_y;
         if (!p->dragging && hypotf(in->x - p->down_x, in->y - p->down_y) >= DRAG_THRESHOLD) {
             p->dragging = true;
@@ -419,13 +437,78 @@ static void edit_changed(KlyGuiCtx *ctx, NodeRt *n) {
     gui_push_event(ctx, KLY_GUI_EV_TEXT_CHANGED, n->e, NULL, 0);
 }
 
+static const char *edit_str(const KlyGuiEdit *ed) { return ed && ed->text ? ed->text : ""; }
+
+/* The live selection as [*a, *b), or false. */
+static bool edit_sel(const NodeRt *n, const KlyGuiEdit *ed, uint32_t *a, uint32_t *b) {
+    if (!n->sel_active || !ed) return false;
+    uint32_t len = (uint32_t)strlen(edit_str(ed));
+    if (ed->cursor != n->sel_cursor || ed->cursor > len || n->sel_anchor > len || n->sel_anchor == ed->cursor)
+        return false;
+    *a = KLY_MIN(n->sel_anchor, ed->cursor);
+    *b = KLY_MAX(n->sel_anchor, ed->cursor);
+    return true;
+}
+
+/* Moves the cursor; extend keeps (or starts) a selection from the old one. */
+static void edit_set_cursor(NodeRt *n, KlyGuiEdit *ed, uint32_t cur, bool extend) {
+    uint32_t a, b;
+    uint32_t anchor = edit_sel(n, ed, &a, &b) ? n->sel_anchor : ed->cursor;
+    ed->cursor = cur;
+    n->sel_active = extend && anchor != cur;
+    n->sel_anchor = anchor;
+    n->sel_cursor = cur;
+}
+
+/* Shapes the edit's own text (draw shapes it with the IME pre-edit spliced
+ * in) so caret positions refer to it. */
+static TextLayout *edit_layout(KlyGuiCtx *ctx, NodeRt *n, const KlyGuiEdit *ed) {
+    gui_text_layout(ctx, n, edit_str(ed), NAN, true, NULL, NULL);
+    return n->text;
+}
+
+/* Left edge of the edit's first line in surface pixels. */
+static float edit_line_left(const NodeRt *n) {
+    const TextLayout *t = n->text;
+    float cw = n->w - n->cs.padding_left - n->cs.padding_right;
+    float lw = t && t->lines.len ? t->lines.data[0].width : 0;
+    return n->ax + n->cs.padding_left + gui_line_offset(n->cs.text_align, t && t->rtl, cw, lw);
+}
+
+static void edit_pointer(KlyGuiCtx *ctx, NodeRt *n, float x, bool extend) {
+    KlyGuiEdit *ed = kly_get_mut_id(ctx->ecs, n->e, KlyGuiEdit__kly_type);
+    if (!ed) return;
+    TextLayout *t = edit_layout(ctx, n, ed);
+    edit_set_cursor(n, ed, gui_caret_hit(t, x - edit_line_left(n)), extend);
+}
+
+/* Removes bytes [a, b); false if there was nothing to remove. */
+static bool edit_cut(NodeRt *n, KlyGuiEdit *ed, uint32_t a, uint32_t b) {
+    size_t len = strlen(edit_str(ed));
+    if (a >= b || b > len) return false;
+    memmove(ed->text + a, ed->text + b, len - b + 1);
+    ed->cursor = a;
+    n->sel_active = false;
+    return true;
+}
+
+static void edit_delete(KlyGuiCtx *ctx, NodeRt *n, KlyGuiEdit *ed, uint32_t a, uint32_t b) {
+    if (edit_cut(n, ed, a, b)) edit_changed(ctx, n);
+}
+
 static void edit_insert(KlyGuiCtx *ctx, NodeRt *n, KlyGuiEdit *ed, const char *text) {
+    uint32_t sa, sb;
+    bool cut = edit_sel(n, ed, &sa, &sb) && edit_cut(n, ed, sa, sb); /* typing replaces the selection */
+    n->sel_active = false;
     size_t len = ed->text ? strlen(ed->text) : 0, add = strlen(text);
     if (ed->max_len && len + add > ed->max_len) {
         add = ed->max_len > len ? ed->max_len - len : 0;
         while (add > 0 && ((unsigned char)text[add] & 0xC0) == 0x80) add--; /* whole codepoints only */
     }
-    if (!add) return;
+    if (!add) {
+        if (cut) edit_changed(ctx, n);
+        return;
+    }
     uint32_t cur = KLY_MIN(ed->cursor, (uint32_t)len);
     char *s = kly_alloc(len + add + 1);
     memcpy(s, ed->text ? ed->text : "", cur);
@@ -437,25 +520,42 @@ static void edit_insert(KlyGuiCtx *ctx, NodeRt *n, KlyGuiEdit *ed, const char *t
     edit_changed(ctx, n);
 }
 
-static bool edit_key(KlyGuiCtx *ctx, uint32_t key) {
+/* Arrows move visually (left is left, whatever the text's direction);
+ * Home/End go to the logical start/end; Shift extends the selection. */
+static bool edit_key(KlyGuiCtx *ctx, uint32_t key, uint32_t mods) {
     NodeRt *n;
     KlyGuiEdit *ed = focused_edit(ctx, &n);
     if (!ed) return false;
     size_t len = ed->text ? strlen(ed->text) : 0;
     uint32_t cur = KLY_MIN(ed->cursor, (uint32_t)len);
+    bool shift = (mods & KLY_GUI_MOD_SHIFT) != 0;
+    uint32_t sa, sb;
+    bool has_sel = edit_sel(n, ed, &sa, &sb);
     switch (key) {
-    case KLY_GUI_KEY_LEFT: ed->cursor = (uint32_t)gui_utf8_prev(ed->text ? ed->text : "", cur); return true;
-    case KLY_GUI_KEY_RIGHT: ed->cursor = (uint32_t)gui_utf8_next(ed->text ? ed->text : "", len, cur); return true;
-    case KLY_GUI_KEY_HOME: ed->cursor = 0; return true;
-    case KLY_GUI_KEY_END: ed->cursor = (uint32_t)len; return true;
+    case KLY_GUI_KEY_LEFT:
+    case KLY_GUI_KEY_RIGHT: {
+        int dir = key == KLY_GUI_KEY_RIGHT ? 1 : -1;
+        TextLayout *t = edit_layout(ctx, n, ed);
+        if (has_sel && !shift) {
+            /* Collapse to the selection's end on that side of the screen. */
+            float xa = gui_caret_x(t, sa), xb = gui_caret_x(t, sb);
+            edit_set_cursor(n, ed, (dir > 0) == (xb >= xa) ? sb : sa, false);
+            return true;
+        }
+        edit_set_cursor(n, ed, gui_caret_move(t, cur, dir), shift);
+        return true;
+    }
+    case KLY_GUI_KEY_HOME: edit_set_cursor(n, ed, 0, shift); return true;
+    case KLY_GUI_KEY_END: edit_set_cursor(n, ed, (uint32_t)len, shift); return true;
     case KLY_GUI_KEY_BACKSPACE:
     case KLY_GUI_KEY_DELETE: {
-        size_t a = key == KLY_GUI_KEY_BACKSPACE ? gui_utf8_prev(ed->text ? ed->text : "", cur) : cur;
-        size_t b = key == KLY_GUI_KEY_BACKSPACE ? cur : gui_utf8_next(ed->text ? ed->text : "", len, cur);
-        if (a == b) return true;
-        memmove(ed->text + a, ed->text + b, len - b + 1);
-        ed->cursor = (uint32_t)a;
-        edit_changed(ctx, n);
+        if (has_sel) {
+            edit_delete(ctx, n, ed, sa, sb);
+            return true;
+        }
+        size_t a = key == KLY_GUI_KEY_BACKSPACE ? gui_utf8_prev(edit_str(ed), cur) : cur;
+        size_t b = key == KLY_GUI_KEY_BACKSPACE ? cur : gui_utf8_next(edit_str(ed), len, cur);
+        edit_delete(ctx, n, ed, (uint32_t)a, (uint32_t)b);
         return true;
     }
     case KLY_GUI_KEY_ENTER: gui_push_event(ctx, KLY_GUI_EV_SUBMIT, n->e, NULL, 0); return true;
@@ -464,8 +564,39 @@ static bool edit_key(KlyGuiCtx *ctx, uint32_t key) {
     }
 }
 
+bool kly_gui_edit_selection(const KlyGuiCtx *ctx, KlyEntity edit, uint32_t *start, uint32_t *end) {
+    NodeRt *n = gui_rt(ctx, edit);
+    if (!n || n->kind != KLY_GUI_EDIT) return false;
+    uint32_t a, b;
+    if (!edit_sel(n, kly_get_id(ctx->ecs, edit, KlyGuiEdit__kly_type), &a, &b)) return false;
+    if (start) *start = a;
+    if (end) *end = b;
+    return true;
+}
+
+void kly_gui_edit_select(KlyGuiCtx *ctx, KlyEntity edit, uint32_t anchor, uint32_t cursor) {
+    NodeRt *n = gui_rt(ctx, edit);
+    KlyGuiEdit *ed = n && n->kind == KLY_GUI_EDIT ? kly_get_mut_id(ctx->ecs, edit, KlyGuiEdit__kly_type) : NULL;
+    if (!ed) return;
+    uint32_t len = (uint32_t)strlen(edit_str(ed));
+    anchor = KLY_MIN(anchor, len);
+    cursor = KLY_MIN(cursor, len);
+    ed->cursor = anchor;
+    n->sel_active = false;
+    edit_set_cursor(n, ed, cursor, true);
+}
+
+float kly_gui_edit_caret_x(KlyGuiCtx *ctx, KlyEntity edit, uint32_t byte) {
+    NodeRt *n = gui_rt(ctx, edit);
+    const KlyGuiEdit *ed = n && n->kind == KLY_GUI_EDIT ? kly_get_id(ctx->ecs, edit, KlyGuiEdit__kly_type) : NULL;
+    if (!ed) return 0;
+    gui_positions_update(ctx);
+    TextLayout *t = edit_layout(ctx, n, ed);
+    return edit_line_left(n) + gui_caret_x(t, byte);
+}
+
 static void key_event(KlyGuiCtx *ctx, const KlyGuiInput *in) {
-    if (edit_key(ctx, in->key)) return;
+    if (edit_key(ctx, in->key, in->mods)) return;
     NodeRt *f = gui_at(ctx, ctx->focus);
     switch (in->key) {
     case KLY_GUI_KEY_TAB: focus_step(ctx, (in->mods & KLY_GUI_MOD_SHIFT) ? -1 : 1); break;

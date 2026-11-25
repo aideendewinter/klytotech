@@ -6,10 +6,15 @@
  * coloured spans so each channel sees a sharp corner) and per-channel
  * nearest-edge distances. Two corrections make the result robust:
  *
+ *  - msdfgen's overlapping-contour combiner: each contour keeps its own
+ *    nearest edges, and a texel inside several contours takes its distance
+ *    from the contours that contain it, so the interior edges of
+ *    overlapping contours (variable-font outlines are not merged) leave no
+ *    seam or dip in the field.
  *  - Inside/outside comes from the nonzero winding rule on a scanline, not
- *    from edge orientation, and any texel whose MSDF median disagrees with
- *    it gets the true distance in all three channels (this also covers
- *    contours wound the "wrong" way and overlapping contours' signs).
+ *    from edge orientation, and any texel whose MSDF median still disagrees
+ *    with it gets the true distance in all three channels (contours wound
+ *    the "wrong" way).
  *  - msdfgen's legacy clash correction: texels whose channels would
  *    interpolate into a false edge against a neighbour are flattened to
  *    their median.
@@ -512,6 +517,115 @@ static double signed_area(const Shape *s) {
     return a / 2;
 }
 
+/* ---- overlapping-contour combiner (msdfgen OverlappingContourCombiner) ---- */
+
+/* Nearest edges of one contour (or a merge of several): per channel and
+ * overall, by true distance. */
+typedef struct Selector {
+    SDist best[3], all;
+    int32_t near[3];
+    double param[3];
+} Selector;
+
+/* Per-channel pseudo-distances, then the true distance (oriented). */
+typedef struct MultiDist {
+    double c[4];
+} MultiDist;
+
+static void sel_reset(Selector *sl) {
+    for (int ch = 0; ch < 3; ++ch) {
+        sl->best[ch] = (SDist){ -DBL_MAX, 1 };
+        sl->near[ch] = -1;
+        sl->param[ch] = 0;
+    }
+    sl->all = (SDist){ -DBL_MAX, 1 };
+}
+
+static void sel_merge(Selector *a, const Selector *b) {
+    for (int ch = 0; ch < 3; ++ch)
+        if (b->near[ch] >= 0 && sd_less(b->best[ch], a->best[ch])) {
+            a->best[ch] = b->best[ch];
+            a->near[ch] = b->near[ch];
+            a->param[ch] = b->param[ch];
+        }
+    if (sd_less(b->all, a->all)) a->all = b->all;
+}
+
+static MultiDist sel_distance(const Shape *s, const Selector *sl, V2 o, double orient) {
+    MultiDist d;
+    for (int ch = 0; ch < 3; ++ch)
+        d.c[ch] = sl->near[ch] >= 0
+                      ? pseudo_distance(&s->edges.data[sl->near[ch]], sl->best[ch], o, sl->param[ch]).dist * orient
+                      : -1e30;
+    d.c[3] = sl->all.dist == -DBL_MAX ? -1e30 : sl->all.dist * orient;
+    return d;
+}
+
+static double resolve(MultiDist d) { return fmax(fmin(d.c[0], d.c[1]), fmin(fmax(d.c[0], d.c[1]), d.c[2])); }
+
+/* msdfgen's rule: among contours wound like outer contours (+1) that
+ * contain the point, or holes (-1) that exclude it, the nearer group sets
+ * the distance (the farthest boundary within it, so an interior edge of an
+ * overlap is not taken for the outline), then contours of the other
+ * windings may only bring it closer without changing its sign. */
+static MultiDist combine(const Shape *s, const Selector *per, const MultiDist *dist, const int *winding, V2 o,
+                         double orient) {
+    uint32_t n = s->contours.len;
+    Selector shape_sel, inner_sel, outer_sel;
+    sel_reset(&shape_sel);
+    sel_reset(&inner_sel);
+    sel_reset(&outer_sel);
+    for (uint32_t i = 0; i < n; ++i) {
+        double r = resolve(dist[i]);
+        sel_merge(&shape_sel, &per[i]);
+        if (winding[i] > 0 && r >= 0) sel_merge(&inner_sel, &per[i]);
+        if (winding[i] < 0 && r <= 0) sel_merge(&outer_sel, &per[i]);
+    }
+    MultiDist shape_d = sel_distance(s, &shape_sel, o, orient);
+    MultiDist inner_d = sel_distance(s, &inner_sel, o, orient);
+    MultiDist outer_d = sel_distance(s, &outer_sel, o, orient);
+    double inner = resolve(inner_d), outer = resolve(outer_d);
+    MultiDist d;
+    int w;
+    if (inner >= 0 && fabs(inner) <= fabs(outer)) {
+        d = inner_d;
+        w = 1;
+        for (uint32_t i = 0; i < n; ++i)
+            if (winding[i] > 0) {
+                double r = resolve(dist[i]);
+                if (fabs(r) < fabs(outer) && r > resolve(d)) d = dist[i];
+            }
+    } else if (outer <= 0 && fabs(outer) < fabs(inner)) {
+        d = outer_d;
+        w = -1;
+        for (uint32_t i = 0; i < n; ++i)
+            if (winding[i] < 0) {
+                double r = resolve(dist[i]);
+                if (fabs(r) < fabs(inner) && r < resolve(d)) d = dist[i];
+            }
+    } else {
+        return shape_d;
+    }
+    for (uint32_t i = 0; i < n; ++i)
+        if (winding[i] != w) {
+            double r = resolve(dist[i]), cur = resolve(d);
+            if (r * cur >= 0 && fabs(r) < fabs(cur)) d = dist[i];
+        }
+    if (resolve(d) == resolve(shape_d)) d = shape_d;
+    return d;
+}
+
+/* +1 for contours wound like the outline's outer contours, -1 for holes. */
+static int contour_winding(const Shape *s, const Contour *c, double orient) {
+    double a = 0;
+    for (uint32_t k = c->first; k < c->first + c->count; ++k) {
+        const Edge *e = &s->edges.data[k];
+        for (int i = 0; i < e->order; ++i) a += vcross(e->p[i], e->p[i + 1]);
+    }
+    if (a == 0) return 0;
+    return (a > 0 ? -1 : 1) * (int)orient;
+}
+
 static inline uint8_t to_byte(float v) {
     v = KLY_CLAMP(v, 0.0f, 1.0f);
     return (uint8_t)lroundf(v * 255.0f);
@@ -533,6 +647,11 @@ void text_msdf_generate(const FT_Outline *outline, double scale, int32_t left, i
     /* Edge orientation decides the per-channel sign: outlines wound
      * counter-clockwise (y up) come out negative inside, so flip them. */
     double orient = signed_area(&s) > 0 ? -1.0 : 1.0;
+    uint32_t nc = s.contours.len;
+    Selector *per = (Selector *)kly_alloc(sizeof(Selector) * nc);
+    MultiDist *per_d = (MultiDist *)kly_alloc(sizeof(MultiDist) * nc);
+    int *winding_of = (int *)kly_alloc(sizeof(int) * nc);
+    for (uint32_t c = 0; c < nc; ++c) winding_of[c] = contour_winding(&s, &s.contours.data[c], orient);
     float *px = (float *)kly_alloc(sizeof(float) * 4 * (size_t)w * h);
     CrossingVec xs = { 0 };
     const double to_px = scale / range; /* font units -> normalised distance */
@@ -548,29 +667,28 @@ void text_msdf_generate(const FT_Outline *outline, double scale, int32_t left, i
             V2 o = v2(((double)left + (double)i + 0.5) / scale, y);
             while (xi < xs.len && xs.data[xi].x < o.x) winding += xs.data[xi++].dir;
             bool inside = winding != 0;
-            SDist best[3] = { { -DBL_MAX, 1 }, { -DBL_MAX, 1 }, { -DBL_MAX, 1 } };
-            SDist all = { -DBL_MAX, 1 };
-            int32_t near[3] = { -1, -1, -1 };
-            double param[3] = { 0, 0, 0 };
-            for (uint32_t k = 0; k < s.edges.len; ++k) {
-                const Edge *e = &s.edges.data[k];
-                double t;
-                SDist d = edge_distance(e, o, &t);
-                if (sd_less(d, all)) all = d;
-                for (int ch = 0; ch < 3; ++ch) {
-                    if (!(e->color & (1u << ch)) || !sd_less(d, best[ch])) continue;
-                    best[ch] = d;
-                    near[ch] = (int32_t)k;
-                    param[ch] = t;
+            for (uint32_t c = 0; c < nc; ++c) {
+                const Contour *ct = &s.contours.data[c];
+                Selector *sl = &per[c];
+                sel_reset(sl);
+                for (uint32_t k = ct->first; k < ct->first + ct->count; ++k) {
+                    const Edge *e = &s.edges.data[k];
+                    double t;
+                    SDist d = edge_distance(e, o, &t);
+                    if (sd_less(d, sl->all)) sl->all = d;
+                    for (int ch = 0; ch < 3; ++ch) {
+                        if (!(e->color & (1u << ch)) || !sd_less(d, sl->best[ch])) continue;
+                        sl->best[ch] = d;
+                        sl->near[ch] = (int32_t)k;
+                        sl->param[ch] = t;
+                    }
                 }
+                per_d[c] = sel_distance(&s, sl, o, orient);
             }
+            MultiDist md = combine(&s, per, per_d, winding_of, o, orient);
             float *out = px + 4 * ((size_t)j * w + i);
-            for (int ch = 0; ch < 3; ++ch) {
-                double dist = -1e30;
-                if (near[ch] >= 0) dist = pseudo_distance(&s.edges.data[near[ch]], best[ch], o, param[ch]).dist * orient;
-                out[ch] = (float)(dist * to_px + 0.5);
-            }
-            double sd = fabs(all.dist) * (inside ? 1.0 : -1.0);
+            for (int ch = 0; ch < 3; ++ch) out[ch] = (float)(md.c[ch] * to_px + 0.5);
+            double sd = fabs(md.c[3]) * (inside ? 1.0 : -1.0);
             out[3] = (float)(sd * to_px + 0.5);
             /* The median must agree with the winding rule; where it doesn't
              * (wrongly wound or overlapping contours), use the true distance. */
@@ -602,6 +720,9 @@ void text_msdf_generate(const FT_Outline *outline, double scale, int32_t left, i
         }
     kly_free(clash);
     kly_free(px);
+    kly_free(per);
+    kly_free(per_d);
+    kly_free(winding_of);
     kly_vec_free(&xs);
     kly_vec_free(&s.edges);
     kly_vec_free(&s.contours);

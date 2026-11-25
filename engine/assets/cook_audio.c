@@ -24,13 +24,13 @@ bool cook_audio(const CookInput *in, CookOutput *out) {
     size_t size;
     char *data = kly_fs_read(in->source_path, &size);
     if (!data) {
-        kly_log_error("audio: can't read %s", in->source_path);
+        COOK_ERROR(out, "audio: can't read %s", in->source_path);
         return false;
     }
     ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 0, 0);
     ma_decoder dec;
     if (ma_decoder_init_memory(data, size, &cfg, &dec) != MA_SUCCESS) {
-        kly_log_error("audio %s: unrecognised or corrupt file", in->source_path);
+        COOK_ERROR(out, "audio %s: unrecognised or corrupt file", in->source_path);
         kly_free(data);
         return false;
     }

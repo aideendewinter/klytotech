@@ -132,6 +132,12 @@ KlyTypeId kly_types_register(KlyTypeRegistry *reg, const KlyTypeDesc *desc);
 const KlyTypeDesc *kly_types_get(const KlyTypeRegistry *reg, KlyTypeId id);
 KlyTypeId kly_types_find(const KlyTypeRegistry *reg, const char *name);
 const KlyTypeDesc *kly_types_previous(const KlyTypeRegistry *reg, KlyTypeId id);
+/* Re-registers every type whose fields (or vector element) still point at an
+ * older descriptor of a nested type, until all point at current ones, so a
+ * nested type re-registered on its own (new hooks, hooks cleared when a
+ * module unloads, a new layout) is seen by the types that contain it.
+ * Returns how many types were re-registered. */
+uint32_t kly_types_refresh(KlyTypeRegistry *reg);
 uint32_t kly_types_count(const KlyTypeRegistry *reg);
 /* Hash over every registered type's layout; stored in save headers. */
 uint64_t kly_types_registry_hash(const KlyTypeRegistry *reg);

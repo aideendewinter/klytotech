@@ -74,7 +74,8 @@ the next, so replays stay deterministic regardless of I/O speed.
 
 - Fixed timestep; simulation never reads the wall clock (`tools/lint-determinism.sh`).
 - Containers iterate in insertion order; parallel work merges by index.
-- ECS command buffers flush in system order, sorted by entity.
+- ECS command buffers flush in system order, each in recorded order (batches of
+  a multi-threaded system in chunk order), matching immediate mode.
 - Jolt is built with cross-platform determinism; bodies are created in GUID order.
 - Randomness comes only from named, seeded `KlyRng` streams.
 - Floating point: no fast-math, no FMA contraction.

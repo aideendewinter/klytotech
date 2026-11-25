@@ -339,6 +339,72 @@ KLY_TEST(tiles_grid_sparse_storage) {
     kly_tile_grid_destroy(g);
 }
 
+/* Tile coordinates reach +-2^30 (2^20 cells at up to 1024 tiles per cell);
+ * chunks 2^25 tiles apart share a packed key but must not alias. */
+KLY_TEST(tiles_grid_far_coordinates_do_not_alias) {
+    KlyTileGrid *g = kly_tile_grid_create();
+    const int32_t far = 1 << 25, edge = (1 << 30) + 1000;
+    KLY_EXPECT(kly_tile_grid_set(g, 5, -3, 7, 0, kly_tile_cell(1, 0)));
+    KLY_EXPECT(kly_tile_grid_set(g, 5 + far, -3, 7, 0, kly_tile_cell(2, 0)));
+    KLY_EXPECT(kly_tile_grid_set(g, 5, -3 - far, 7 + far, 0, kly_tile_cell(3, 0)));
+    KLY_EXPECT(kly_tile_grid_set(g, -edge, edge, -edge, 1, kly_tile_cell(4, 1)));
+    KLY_EXPECT_EQ_U64(kly_tile_grid_count(g), 4);
+    KLY_EXPECT_EQ_INT(kly_tile_grid_get(g, 5, -3, 7, 0).tile, 1);
+    KLY_EXPECT_EQ_INT(kly_tile_grid_get(g, 5 + far, -3, 7, 0).tile, 2);
+    KLY_EXPECT_EQ_INT(kly_tile_grid_get(g, 5, -3 - far, 7 + far, 0).tile, 3);
+    KLY_EXPECT_EQ_INT(kly_tile_grid_get(g, -edge, edge, -edge, 1).tile, 4);
+    KLY_EXPECT_EQ_INT(kly_tile_grid_get(g, 5 - far, -3, 7, 0).tile, KLY_TILE_NONE);
+    KlyCellBox b;
+    KLY_REQUIRE(kly_tile_grid_bounds(g, &b));
+    KLY_EXPECT(b.min[0] == -edge && b.max[0] == 6 + far && b.max[1] == edge + 1);
+    uint32_t n = 0;
+    KlyTileGrid *copy = kly_tile_grid_create();
+    kly_tile_grid_copy_box(copy, g, kly_cell_box(5 + far, -3, 7, 6 + far, -2, 8));
+    n = (uint32_t)kly_tile_grid_count(copy);
+    KLY_EXPECT_EQ_INT(n, 1);
+    KLY_EXPECT_EQ_INT(kly_tile_grid_get(copy, 5 + far, -3, 7, 0).tile, 2);
+    /* The same tile near and far hashes differently. */
+    KlyTileGrid *near = kly_tile_grid_create(), *farg = kly_tile_grid_create();
+    kly_tile_grid_set(near, 5, 0, 0, 0, kly_tile_cell(1, 0));
+    kly_tile_grid_set(farg, 5 + (1 << 21), 0, 0, 0, kly_tile_cell(1, 0));
+    KlyCellBox all = kly_cell_box(-edge, -edge, -edge, edge, edge, edge);
+    KLY_EXPECT(kly_tile_grid_hash(near, all) != kly_tile_grid_hash(farg, all));
+    /* Removing the head of a shared slot keeps the rest reachable. */
+    KLY_EXPECT(kly_tile_grid_set(g, 5, -3, 7, 0, KLY_TILE_CELL_NONE));
+    KLY_EXPECT_EQ_INT(kly_tile_grid_get(g, 5 + far, -3, 7, 0).tile, 2);
+    KLY_EXPECT(kly_tile_grid_set(g, 5 + far, -3, 7, 0, KLY_TILE_CELL_NONE));
+    KLY_EXPECT_EQ_INT(kly_tile_grid_get(g, 5, -3 - far, 7 + far, 0).tile, 3);
+    KLY_EXPECT_EQ_U64(kly_tile_grid_count(g), 2);
+    kly_tile_grid_destroy(near);
+    kly_tile_grid_destroy(farg);
+    kly_tile_grid_destroy(copy);
+    kly_tile_grid_destroy(g);
+}
+
+/* A grid unit so small that cell * tiles-per-cell would overflow int32 is a
+ * clear error, both in the .ktiles file and against a world's cell size. */
+KLY_TEST(tiles_per_cell_overflow_is_rejected) {
+    KlyTileset ts;
+    KlyTilesetError err = { { 0 }, 0 };
+    KLY_EXPECT(!parse(&ts, "tileset \"t\" {\n  socket \"s\"\n  grid 1 0.00001 1\n}\n", &err));
+    KLY_EXPECT_EQ_INT(err.line, 3);
+    KLY_EXPECT(strstr(err.msg, "too small") != NULL);
+    kly_tileset_free(&ts);
+    KLY_REQUIRE(kly_tileset_load_example(&ts));
+    ts.grid[0] = 1.0 / 512; /* fine for a 1 m cell, too fine for 128 m */
+    double small[3] = { 2, 3, 2 }, big[3] = { 128, 96, 128 };
+    int32_t per[3];
+    KLY_EXPECT(kly_tileset_tiles_per_cell(&ts, small, per, &err));
+    KLY_EXPECT(per[0] == 1024 && per[1] == 1 && per[2] == 1);
+    KLY_EXPECT(!kly_tileset_tiles_per_cell(&ts, big, per, &err));
+    KLY_EXPECT(strstr(err.msg, "tiles per") != NULL);
+    KLY_EXPECT(strstr(err.msg, "1024") != NULL);
+    ts.grid[0] = 2;
+    KLY_EXPECT(kly_tileset_tiles_per_cell(&ts, big, per, &err));
+    KLY_EXPECT(per[0] == 64 && per[1] == 32 && per[2] == 64);
+    kly_tileset_free(&ts);
+}
+
 typedef struct VisitLog {
     int32_t last[4];
     uint32_t n;

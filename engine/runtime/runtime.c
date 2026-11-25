@@ -322,7 +322,10 @@ void rt_apply_residency(KlyRuntime *rt) {
         bool viewed = view_in_world(rt, rw->world, &anchor);
         bool resident = viewed || rw->instantiated || rw->implicit;
         if (resident && !rw->physics) rt_physics_ensure(rt, rw, anchor);
-        else if (!resident && rw->physics) physics_release(rt, rw);
+        else if (!resident && rw->physics) {
+            if (rt->portals) kly_portal_ghosts_clear(rt->portals); /* none may outlive the world (remade next step) */
+            physics_release(rt, rw);
+        }
     }
     rt_assign_worlds(rt);
 }
@@ -461,6 +464,35 @@ static void feed_stream_views(KlyRuntime *rt) {
 
 #define RT_JUMP_SPEED 5.0f
 
+/* Rotation of the camera entity of the view showing the player: view 0
+ * when it follows a camera by name. A view that follows the player itself
+ * has no camera of its own (its eye turns with the player, which games
+ * often turn towards its motion), so input stays on the zone's axes. */
+static bool player_camera_rot(const KlyRuntime *rt, uint64_t guid, KlyQuat *out) {
+    for (uint32_t i = 0; i < KLY_RUNTIME_MAX_VIEWS; ++i)
+        if (rt->views[i].used && guid && rt->views[i].focus_guid == guid) return false;
+    const RtView *v = &rt->views[0];
+    if (!v->used || v->focus_guid || !v->camera_guid) return false;
+    const KlyTransform *t = kly_get(rt->ecs, kly_entity_by_guid(rt->ecs, v->camera_guid), KlyTransform);
+    if (!t) return false;
+    *out = kly_quat_norm(t->rot);
+    return true;
+}
+
+/* Turns (x right, z back) input by the camera's yaw: its forward projected
+ * on the ground (its up when it looks straight down or up). */
+static KlyVec3 camera_relative(KlyQuat rot, KlyVec3 dir) {
+    KlyVec3 f = kly_quat_rotate(rot, kly_v3(0, 0, -1));
+    float len = sqrtf(f.x * f.x + f.z * f.z);
+    if (len < 1e-4f) {
+        f = kly_quat_rotate(rot, kly_v3(0, f.y > 0 ? -1.0f : 1.0f, 0));
+        len = sqrtf(f.x * f.x + f.z * f.z);
+        if (len < 1e-4f) return dir;
+    }
+    float fx = f.x / len, fz = f.z / len; /* forward on the ground; right = (-fz, fx) */
+    return kly_v3(-fz * dir.x - fx * dir.z, dir.y, fx * dir.x - fz * dir.z);
+}
+
 static void player_system(KlyIter *it) {
     KlyRuntime *rt = it->ctx;
     const KlyPlayer *pl = kly_field(it, KlyPlayer, 0);
@@ -475,15 +507,20 @@ static void player_system(KlyIter *it) {
     uint32_t jump = kly_input_map_find(rt->input_map, "jump");
     bool jumping = jump != KLY_ACTION_NONE && kly_input_pressed(rt->input, jump);
     for (uint32_t i = 0; i < it->count; ++i) {
+        KlyVec3 d = dir;
+        KlyQuat cam;
+        if (!pl[i].zone_axes && (d.x != 0.0f || d.z != 0.0f) &&
+            player_camera_rot(rt, kly_entity_guid(it->ecs, it->entities[i]), &cam))
+            d = camera_relative(cam, d);
         if (cb) {
             /* walks with physics: desired velocity, gravity does the rest */
             cb[i].move = pl[i].frozen ? kly_v3(0, 0, 0)
-                                      : kly_v3(dir.x * pl[i].speed, jumping ? RT_JUMP_SPEED : 0.0f, dir.z * pl[i].speed);
+                                      : kly_v3(d.x * pl[i].speed, jumping ? RT_JUMP_SPEED : 0.0f, d.z * pl[i].speed);
             continue;
         }
         if (pl[i].frozen) continue;
         float step = pl[i].speed * it->dt;
-        tr[i].pos = kly_v3_add(tr[i].pos, kly_v3_scale(dir, step));
+        tr[i].pos = kly_v3_add(tr[i].pos, kly_v3_scale(d, step));
     }
 }
 
@@ -823,6 +860,12 @@ static void load_tilesets(KlyRuntime *rt) {
     kly_sb_free(&dir);
 }
 
+bool rt_tiles_per_cell(const KlyWorld *w, const KlyTileset *ts, int32_t out[3], KlyTilesetError *err) {
+    KlyIVec3 cs = kly_world_cell_size(w);
+    double c[3] = { cs.x, cs.y, cs.z };
+    return kly_tileset_tiles_per_cell(ts, c, out, err);
+}
+
 /* Tile meshes are asset paths; resolve them to model GUIDs once. */
 static void resolve_tile_meshes(KlyRuntime *rt) {
     if (!rt->assets) return;
@@ -848,6 +891,14 @@ static void add_world(KlyRuntime *rt, KlyWorld *w) {
         rw->tileset = rt_tileset_find(rt, name);
         if (!rw->tileset) kly_log_warn("world %s: unknown tileset \"%s\"", kly_world_key(w), name ? name : "");
     }
+    /* A grid unit that doesn't fit the world's cells leaves the world's
+     * tiles unused; say so once, here, rather than per zone. */
+    const RtTileset *gt = rw->tileset ? rw->tileset : rt->tilesets.len ? rt->tilesets.data[0] : NULL;
+    KlyTilesetError te;
+    int32_t per[3];
+    if (gt && !rt_tiles_per_cell(w, &gt->ts, per, &te))
+        kly_log_error("world %s: tileset \"%s\" (.ktiles) does not fit its cells: %s; tiles are not loaded",
+                      kly_world_key(w), gt->name, te.msg);
     rw->terrain = kly_terrain_create(&(KlyTerrainDesc){ .world = w, .root = rt->project_path });
     kly_vec_push(&rt->worlds, rw);
 }
@@ -1016,6 +1067,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     rt->shifts = kly_shift_system_create(&(KlyShiftSystemDesc){ .portals = rt->portals, .streamer = rt->stream,
                                                                 .load_effect = shift_effect, .user = rt });
     kly_shift_set_current(rt->shifts);
+    kly_shift_attach_save(rt->shifts, rt->save); /* shifts in flight resume after a load */
 
     rt->q_dynamic = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = {
         { KLY_ID(KlyDynamic), KLY_ACCESS_NONE, KLY_OPER_AND }, { KLY_ID(KlyTransform), KLY_ACCESS_READ, KLY_OPER_AND } } });
@@ -1064,6 +1116,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     while (rt->implicit.len) rt_implicit_unload(rt, rt->implicit.len - 1);
     kly_vec_free(&rt->implicit);
     if (rt->ecs) rt_physics_content_fini(rt);
+    if (rt->portals) kly_portal_ghosts_clear(rt->portals); /* while the physics worlds live */
     kly_portal_system_destroy(rt->portals);
     rt_modules_fini(rt);
     kly_module_host_destroy(rt->modules);

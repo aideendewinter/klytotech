@@ -4,6 +4,7 @@
 
 #include "kly/log.h"
 #include "kly/serial.h"
+#include "kly/thread.h"
 #include "kly/world.h"
 
 #include <stdlib.h>
@@ -80,7 +81,18 @@ typedef struct PairRec {
     bool mirror_lod;
 } PairRec;
 
+/* Reader/writer lock over the project's zone data (kly_world_read_lock).
+ * Readers share it; a writer excludes them. The writing thread may nest
+ * writes and read under its own write. */
+typedef struct WorldLock {
+    KlyMutex m;
+    KlyCond c;
+    uint32_t readers;
+    bool writer;
+} WorldLock;
+
 struct KlyProject {
+    WorldLock lock;
     char *name;
     char *version;
     KlyEcs *ecs;
@@ -121,6 +133,8 @@ static inline int cell_cmp(KlyIVec3 a, KlyIVec3 b) {
     return 0;
 }
 int world_cell_qsort_cmp(const void *a, const void *b);
+void world_write_begin(KlyProject *p);
+void world_write_end(KlyProject *p);
 /* qsort that accepts empty (NULL) arrays. */
 static inline void world_sort(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *)) {
     if (n > 1) qsort(base, n, size, cmp);

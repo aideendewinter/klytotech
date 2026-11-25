@@ -34,17 +34,6 @@ static uint32_t with_alpha(uint32_t rgba, float opacity) {
     return (rgba & 0xFFFFFF00u) | (uint32_t)lroundf(a);
 }
 
-/* Horizontal start of a line inside a content box of width cw. */
-static float line_offset(uint8_t align, bool rtl, float cw, float lw) {
-    if (align == KLY_GUI_TEXT_START) align = rtl ? KLY_GUI_TEXT_RIGHT : KLY_GUI_TEXT_LEFT;
-    else if (align == KLY_GUI_TEXT_END) align = rtl ? KLY_GUI_TEXT_LEFT : KLY_GUI_TEXT_RIGHT;
-    switch (align) {
-    case KLY_GUI_TEXT_RIGHT: return cw - lw;
-    case KLY_GUI_TEXT_CENTER: return (cw - lw) / 2;
-    default: return 0;
-    }
-}
-
 static void draw_glyph(KlyGuiCtx *ctx, KlyGuiDrawList *dl, const TextLayout *t, const KlyGuiGlyph *g, float pen,
                        float base, uint32_t color) {
     KlyGuiGlyphImage im;
@@ -54,53 +43,21 @@ static void draw_glyph(KlyGuiCtx *ctx, KlyGuiDrawList *dl, const TextLayout *t, 
     kly_gui_draw_quad(dl, &q, im.texture);
 }
 
-static bool is_space_glyph(const TextLayout *t, const KlyGuiGlyph *g) {
-    char c = t->source[g->cluster];
-    return c == ' ' || c == '\t';
-}
-
 /* A line whose glyphs are not all at the paragraph level, in visual order
- * (UAX #9 L1 for trailing whitespace, then L2), drawn left to right from
- * left. Returns the left edge used. */
+ * (gui_line_visual), drawn left to right from left. Returns the left edge
+ * used. */
 static float draw_line_bidi(KlyGuiCtx *ctx, KlyGuiDrawList *dl, const TextLayout *t, const TextLine *ln, float left,
                             float base, uint32_t color) {
     uint32_t cnt = ln->count;
     const KlyGuiGlyph *gs = t->glyphs.data + ln->first;
-    uint32_t *ord = (uint32_t *)kly_alloc(sizeof(uint32_t) * cnt);
-    uint8_t *lv = (uint8_t *)kly_alloc(cnt);
-    uint8_t para = t->rtl ? 1 : 0, maxl = 0, minodd = UINT8_MAX;
-    for (uint32_t i = 0; i < cnt; ++i) lv[i] = gs[i].level;
-    float trailing = 0;
-    for (uint32_t i = cnt; i-- > 0 && is_space_glyph(t, &gs[i]);) {
-        lv[i] = para;
-        trailing += gs[i].advance;
-    }
-    for (uint32_t i = 0; i < cnt; ++i) {
-        ord[i] = i;
-        if (lv[i] > maxl) maxl = lv[i];
-        if ((lv[i] & 1) && lv[i] < minodd) minodd = lv[i];
-    }
-    for (uint32_t lev = maxl; lev >= minodd && lev > 0; --lev)
-        for (uint32_t k = 0; k < cnt;) {
-            if (lv[ord[k]] < lev) { k++; continue; }
-            uint32_t e = k;
-            while (e < cnt && lv[ord[e]] >= lev) e++;
-            for (uint32_t a = k, b = e - 1; a < b; ++a, --b) {
-                uint32_t tmp = ord[a];
-                ord[a] = ord[b];
-                ord[b] = tmp;
-            }
-            k = e;
-        }
-    /* Trailing spaces sit at the paragraph's end: on the left in RTL. */
-    float pen = t->rtl ? left - trailing : left;
+    uint32_t *ord = (uint32_t *)kly_alloc(sizeof(uint32_t) * (cnt ? cnt : 1));
+    float pen = left + gui_line_visual(t, ln, ord, NULL);
     float start = pen;
     for (uint32_t k = 0; k < cnt; ++k) {
         draw_glyph(ctx, dl, t, &gs[ord[k]], pen, base, color);
         pen += gs[ord[k]].advance;
     }
     kly_free(ord);
-    kly_free(lv);
     return start;
 }
 
@@ -117,7 +74,7 @@ static void draw_glyphs(KlyGuiCtx *ctx, KlyGuiDrawList *dl, NodeRt *n, const Tex
     for (uint32_t li = 0; li < t->lines.len; ++li) {
         const TextLine *ln = &t->lines.data[li];
         float base = y0 + (float)li * lh + (lh - (t->ascent + t->descent)) / 2 + t->ascent;
-        float off = line_offset(n->cs.text_align, t->rtl, cw, ln->width);
+        float off = gui_line_offset(n->cs.text_align, t->rtl, cw, ln->width);
         float pen = x0 + off + (t->rtl ? ln->width : 0);
         KlyGuiTextRun run = { .node = n->e, .font = t->font, .size = t->size, .x = pen, .y = base, .color = color,
                               .first_quad = dl->quads.len, .rtl = t->rtl };
@@ -142,14 +99,10 @@ static void draw_glyphs(KlyGuiCtx *ctx, KlyGuiDrawList *dl, NodeRt *n, const Tex
     }
 }
 
-/* x of a byte offset on the first line (edits are single-line). */
+/* x of a byte offset on the first line (edits are single-line), bidi-aware. */
 static float caret_x(const NodeRt *n, const TextLayout *t, float x0, float cw, uint32_t byte) {
-    const TextLine *ln = t->lines.len ? &t->lines.data[0] : NULL;
-    float lw = ln ? ln->width : 0, pen = 0;
-    for (uint32_t gi = 0; ln && gi < ln->count && t->glyphs.data[ln->first + gi].cluster < byte; ++gi)
-        pen += t->glyphs.data[ln->first + gi].advance;
-    float off = line_offset(n->cs.text_align, t->rtl, cw, lw);
-    return t->rtl ? x0 + off + lw - pen : x0 + off + pen;
+    float lw = t->lines.len ? t->lines.data[0].width : 0;
+    return x0 + gui_line_offset(n->cs.text_align, t->rtl, cw, lw) + gui_caret_x(t, byte);
 }
 
 static void draw_edit(KlyGuiCtx *ctx, KlyGuiDrawList *dl, NodeRt *n, float x0, float y0, float cw, float ch,
@@ -168,6 +121,21 @@ static void draw_edit(KlyGuiCtx *ctx, KlyGuiDrawList *dl, NodeRt *n, float x0, f
     gui_text_layout(ctx, n, kly_sb_cstr(&shown), NAN, true, NULL, NULL);
     kly_sb_free(&shown);
     uint32_t color = with_alpha(n->vis.color, op);
+    /* Selection behind the text: one quad per visually contiguous span (a
+     * logical range crossing direction runs can show as several). */
+    uint32_t sel0, sel1;
+    if (!comp_len && kly_gui_edit_selection(ctx, n->e, &sel0, &sel1)) {
+        float spans[2 * 8];
+        float lw = n->text->lines.len ? n->text->lines.data[0].width : 0;
+        float left = x0 + gui_line_offset(n->cs.text_align, n->text->rtl, cw, lw);
+        uint32_t k = gui_selection_spans(n->text, sel0, sel1, spans, 8);
+        uint32_t hl = with_alpha((n->vis.accent & 0xFFFFFF00u) | 0x60u, op);
+        for (uint32_t i = 0; i < k; ++i) {
+            KlyGuiQuad q = { left + spans[2 * i], y0, left + spans[2 * i + 1], y0 + ch, 0, 0, 0, 0, hl, 0, 0, 0,
+                             KLY_GUI_QUAD_SOLID };
+            kly_gui_draw_quad(dl, &q, 0);
+        }
+    }
     draw_glyphs(ctx, dl, n, n->text, x0, y0, cw, color);
     float cx = caret_x(n, n->text, x0, cw, cursor + comp_len);
     if (comp_len) {
@@ -197,10 +165,12 @@ static void draw_slider(KlyGuiCtx *ctx, KlyGuiDrawList *dl, NodeRt *n, float x0,
     kly_gui_draw_quad(dl, &q, 0);
 }
 
-static void draw_rec(KlyGuiCtx *ctx, KlyGuiDrawList *dl, NodeRt *n, float opacity) {
-    if (!n->visible) return;
+/* Draws n (opacity = its ancestors' product) and returns its own product
+ * for the children; 0 skips the subtree. */
+static float draw_node(KlyGuiCtx *ctx, KlyGuiDrawList *dl, NodeRt *n, float opacity) {
+    if (!n->visible) return 0;
     float op = opacity * n->vis.opacity;
-    if (op <= 0) return;
+    if (op <= 0) return 0;
     dl->cur_surface = n->surface;
     dl->cur_clip = n->clip;
     const Visual *v = &n->vis;
@@ -238,7 +208,32 @@ static void draw_rec(KlyGuiCtx *ctx, KlyGuiDrawList *dl, NodeRt *n, float opacit
     }
     default: break;
     }
-    for (NodeRt *c = gui_at(ctx, n->first); c; c = gui_at(ctx, c->next)) draw_rec(ctx, dl, c, op);
+    return op;
+}
+
+/* Preorder (children paint over their parent, later siblings over earlier
+ * ones). The opacity product is carried on a stack: one entry per open
+ * ancestor, popped as the walk climbs back out. */
+static void draw_tree(KlyGuiCtx *ctx, KlyGuiDrawList *dl, NodeRt *root) {
+    FloatVec *ops = &ctx->draw_ops;
+    ops->len = 0;
+    NodeRt *n = root;
+    float parent_op = 1.0f;
+    while (n) {
+        float op = draw_node(ctx, dl, n, parent_op);
+        if (op > 0 && n->first) {
+            kly_vec_push(ops, parent_op);
+            parent_op = op;
+            n = gui_at(ctx, n->first);
+            continue;
+        }
+        /* Climb to the next sibling, closing finished ancestors. */
+        while (n != root && !n->next) {
+            n = gui_at(ctx, n->parent);
+            parent_op = kly_vec_pop(ops);
+        }
+        n = n == root ? NULL : gui_at(ctx, n->next);
+    }
 }
 
 const KlyGuiDrawList *kly_gui_draw(KlyGuiCtx *ctx) {
@@ -252,7 +247,7 @@ const KlyGuiDrawList *kly_gui_draw(KlyGuiCtx *ctx) {
     for (int pass = 0; pass < 2; ++pass)
         for (uint32_t i = 0; i < ctx->roots.len; ++i) {
             NodeRt *r = gui_rt(ctx, ctx->roots.data[i]);
-            if ((r->surface == 0) == (pass == 0)) draw_rec(ctx, dl, r, 1.0f);
+            if ((r->surface == 0) == (pass == 0)) draw_tree(ctx, dl, r);
         }
     return dl;
 }

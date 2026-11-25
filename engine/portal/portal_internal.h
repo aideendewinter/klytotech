@@ -41,6 +41,27 @@ typedef struct Carried {
 } Carried;
 typedef KlyVec(Carried) CarriedVec;
 
+/* A ghost body on the far side of a portal the entity straddles. */
+typedef struct Ghost {
+    KlyEntity entity;
+    uint64_t portal;          /* entrance portal GUID */
+    KlyWorld *world;          /* exit world */
+    KlyPhysicsWorld *pw;      /* its physics world when the ghost was made */
+    KlyBodyId body;
+    uint32_t saved_layer;     /* the real body's layer before it started passing */
+} Ghost;
+typedef KlyVec(Ghost) GhostVec;
+
+typedef struct Straddle {
+    KlyEntity entity;
+    uint64_t guid;
+    uint32_t rec;
+    KlyPortalXf xf;           /* entity-zone-local -> exit-zone-local */
+    KlyVec3 pos;
+    KlyQuat rot;
+} Straddle;
+typedef KlyVec(Straddle) StraddleVec;
+
 typedef struct ZoneCache {
     uint32_t zone_index;      /* zone entity index */
     KlyWorld *world;
@@ -65,6 +86,9 @@ struct KlyPortalSystem {
     ZoneCacheVec zone_cache;
     KlyMap zone_slot;         /* zone entity index -> zone_cache slot */
     bool links_dirty;         /* link extras need rewriting */
+    GhostVec ghosts;          /* in creation (entity GUID) order */
+    StraddleVec straddles;    /* scratch */
+    KlyVec(KlyPhysicsWorld *) ghost_layered; /* worlds whose layer table we set (membership only) */
 };
 
 /* portal.c */
@@ -75,6 +99,9 @@ void portal_zone_cache_reset(KlyPortalSystem *sys);
  * (same world), rounded once to float. */
 KlyVec3 portal_rebase(KlyWorld *w, KlyIVec3 from_anchor, KlyIVec3 to_anchor);
 KlyPortalXf portal_xf_translate(KlyVec3 t);
+
+/* portal_ghost.c: ghosts of straddling travellers, after the crossings. */
+void portal_ghosts_update(KlyPortalSystem *sys);
 
 /* portal_traverse.c */
 bool portal_move(KlyPortalSystem *sys, KlyEntity e, KlyWorld *from_world, KlyZoneRef from_zone, KlyWorld *to_world,

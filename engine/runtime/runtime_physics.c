@@ -1,9 +1,13 @@
 /* Physics content the runtime builds itself:
  *
  *   asset colliders  KlyCollider.asset -> a convex hull (CONVEX_HULL, and
- *                    any moving body) or a triangle mesh (MESH) of every
- *                    non-portal submesh of the cooked model, placed by its
- *                    node hierarchy; cached by (GUID, cook key, type)
+ *                    any moving body but a compound) or a triangle mesh
+ *                    (MESH) of every non-portal submesh of the cooked model,
+ *                    placed by its node hierarchy; a heightfield (HEIGHTFIELD,
+ *                    static only) sampling the model's top surface on a
+ *                    square grid over its XZ bounds, holes where nothing is
+ *                    below; or a compound (COMPOUND) of one convex hull per
+ *                    mesh node. Cached by (GUID, cook key, type).
  *   tile colliders   one static triangle-mesh body per chunk of 8 x 8 tile
  *                    columns of an instantiated zone, from the stored solve
  *                    in the world's tile grid (tile meshes placed exactly
@@ -96,12 +100,88 @@ static void model_tris(const KlyModelView *v, KlyMat4 xf, bool flip, RtVec3Vec *
 
 /* ---- asset colliders ---- */
 
+#define HF_MAX_SAMPLES 256 /* heightfield samples per side */
+
+/* Highest surface of a triangle soup over each sample of a square grid that
+ * spans its XZ bounds; samples no triangle covers are holes. Triangles are
+ * rasterised onto the samples inside their XZ bounding box. */
+static KlyShape *heightfield_from_tris(KlyPhysics *phys, const RtVec3Vec *v, const RtU32Vec *idx) {
+    if (!v->len || idx->len < 3) return NULL;
+    KlyVec3 lo = v->data[0], hi = v->data[0];
+    for (uint32_t i = 1; i < v->len; ++i) {
+        lo = kly_v3_min(lo, v->data[i]);
+        hi = kly_v3_max(hi, v->data[i]);
+    }
+    double ex = (double)hi.x - lo.x, ez = (double)hi.z - lo.z;
+    if (!(ex > 0) || !(ez > 0)) return NULL;
+    /* About two samples per triangle, a power of two per side (Jolt pads
+     * other counts with holes, which would widen the shape). */
+    uint32_t n = 8;
+    while (n < HF_MAX_SAMPLES && (uint64_t)n * n < (uint64_t)idx->len / 3 * 2) n *= 2;
+    uint32_t cells = n - 1;
+    double sx = ex / cells, sz = ez / cells;
+    float *h = kly_alloc(sizeof(float) * n * n);
+    for (uint32_t i = 0; i < n * n; ++i) h[i] = KLY_HEIGHTFIELD_HOLE;
+    for (uint32_t t = 0; t + 2 < idx->len; t += 3) {
+        KlyVec3 a = v->data[idx->data[t]], b = v->data[idx->data[t + 1]], c = v->data[idx->data[t + 2]];
+        double d = ((double)b.z - c.z) * ((double)a.x - c.x) + ((double)c.x - b.x) * ((double)a.z - c.z);
+        if (fabs(d) < 1e-12) continue; /* vertical in XZ: no top surface */
+        double mnx = KLY_MIN(a.x, KLY_MIN(b.x, c.x)), mxx = KLY_MAX(a.x, KLY_MAX(b.x, c.x));
+        double mnz = KLY_MIN(a.z, KLY_MIN(b.z, c.z)), mxz = KLY_MAX(a.z, KLY_MAX(b.z, c.z));
+        int64_t i0 = (int64_t)ceil((mnx - lo.x) / sx - 1e-6), i1 = (int64_t)floor((mxx - lo.x) / sx + 1e-6);
+        int64_t k0 = (int64_t)ceil((mnz - lo.z) / sz - 1e-6), k1 = (int64_t)floor((mxz - lo.z) / sz + 1e-6);
+        i0 = KLY_MAX(i0, 0), k0 = KLY_MAX(k0, 0);
+        i1 = KLY_MIN(i1, (int64_t)cells), k1 = KLY_MIN(k1, (int64_t)cells);
+        for (int64_t k = k0; k <= k1; ++k)
+            for (int64_t i = i0; i <= i1; ++i) {
+                double px = lo.x + (double)i * sx, pz = lo.z + (double)k * sz;
+                double wa = (((double)b.z - c.z) * (px - c.x) + ((double)c.x - b.x) * (pz - c.z)) / d;
+                double wb = (((double)c.z - a.z) * (px - c.x) + ((double)a.x - c.x) * (pz - c.z)) / d;
+                double wc = 1.0 - wa - wb;
+                if (wa < -1e-6 || wb < -1e-6 || wc < -1e-6) continue;
+                float y = (float)(wa * a.y + wb * b.y + wc * c.y);
+                float *s = &h[k * n + i];
+                if (*s == KLY_HEIGHTFIELD_HOLE || y > *s) *s = y;
+            }
+    }
+    KlyShape *shape = kly_physics_shape_heightfield(phys, &(KlyHeightfieldDesc){
+        h, n, kly_v3(lo.x, 0, lo.z), kly_v3((float)sx, 1, (float)sz) });
+    kly_free(h);
+    return shape;
+}
+
+/* One convex hull per mesh node (per mesh without nodes), in model space. */
+static KlyShape *compound_from_model(KlyRuntime *rt, const KlyModelView *v) {
+    KlyVec(KlyCompoundChild) kids = { 0 };
+    uint32_t parts = v->node_count ? v->node_count : v->mesh_count;
+    for (uint32_t p = 0; p < parts; ++p) {
+        int32_t m = v->node_count ? v->nodes[p].mesh : (int32_t)p;
+        if (m < 0 || (uint32_t)m >= v->mesh_count) continue;
+        KlyMat4 xf = v->node_count ? node_world(v, (int32_t)p, 0) : kly_mat4_identity();
+        kly_vec_clear(&rt->s_tri_v);
+        kly_vec_clear(&rt->s_tri_i);
+        mesh_tris(v, (uint32_t)m, xf, false, &rt->s_tri_v, &rt->s_tri_i);
+        KlyShape *hull = NULL;
+        if (rt->s_tri_v.len >= 4)
+            hull = kly_physics_shape_convex_hull(rt->physics, rt->s_tri_v.data, rt->s_tri_v.len);
+        if (hull) kly_vec_push(&kids, ((KlyCompoundChild){ hull, kly_v3(0, 0, 0), kly_quat_identity() }));
+    }
+    KlyShape *shape = kids.len ? kly_physics_shape_compound(rt->physics, kids.data, kids.len) : NULL;
+    /* The compound holds its own references to the hulls. */
+    kly_vec_foreach(KlyCompoundChild, k, &kids) kly_physics_shape_release((KlyShape *)k->shape);
+    kly_vec_free(&kids);
+    return shape;
+}
+
 KlyShape *rt_resolve_collider(void *user, const KlyCollider *c, uint32_t motion) {
     KlyRuntime *rt = user;
     if (!rt->assets || !c->asset) return NULL;
     uint32_t type = c->type;
-    if (type != KLY_SHAPE_CONVEX_HULL && type != KLY_SHAPE_MESH) return NULL; /* heightfields: terrain */
-    if (motion != KLY_MOTION_STATIC) type = KLY_SHAPE_CONVEX_HULL; /* moving bodies must be convex */
+    if (type != KLY_SHAPE_CONVEX_HULL && type != KLY_SHAPE_MESH && type != KLY_SHAPE_HEIGHTFIELD &&
+        type != KLY_SHAPE_COMPOUND)
+        return NULL;
+    /* Moving bodies must be convex (a compound of hulls is). */
+    if (motion != KLY_MOTION_STATIC && type != KLY_SHAPE_COMPOUND) type = KLY_SHAPE_CONVEX_HULL;
     KlyMappedFile f;
     KlyModelView v;
     if (!kly_assets_map(rt->assets, c->asset, &f)) return NULL;
@@ -115,16 +195,24 @@ KlyShape *rt_resolve_collider(void *user, const KlyCollider *c, uint32_t motion)
         kly_cooked_unmap(&f);
         return (KlyShape *)(uintptr_t)cached;
     }
+    KlyShape *shape = NULL;
+    if (type == KLY_SHAPE_COMPOUND) {
+        shape = compound_from_model(rt, &v);
+        kly_cooked_unmap(&f);
+        goto done;
+    }
     kly_vec_clear(&rt->s_tri_v);
     kly_vec_clear(&rt->s_tri_i);
     model_tris(&v, kly_mat4_identity(), false, &rt->s_tri_v, &rt->s_tri_i);
     kly_cooked_unmap(&f);
-    KlyShape *shape = NULL;
-    if (type == KLY_SHAPE_MESH && rt->s_tri_i.len)
+    if (type == KLY_SHAPE_HEIGHTFIELD)
+        shape = heightfield_from_tris(rt->physics, &rt->s_tri_v, &rt->s_tri_i);
+    else if (type == KLY_SHAPE_MESH && rt->s_tri_i.len)
         shape = kly_physics_shape_mesh(rt->physics, &(KlyMeshShapeDesc){
             rt->s_tri_v.data, rt->s_tri_v.len, rt->s_tri_i.data, rt->s_tri_i.len / 3 });
     else if (type == KLY_SHAPE_CONVEX_HULL && rt->s_tri_v.len >= 4)
         shape = kly_physics_shape_convex_hull(rt->physics, rt->s_tri_v.data, rt->s_tri_v.len);
+done:
     if (!shape) {
         kly_log_warn("runtime: asset %016llx has no collision geometry", (unsigned long long)c->asset);
         return NULL;
@@ -136,14 +224,7 @@ KlyShape *rt_resolve_collider(void *user, const KlyCollider *c, uint32_t motion)
 /* ---- tile colliders ---- */
 
 static bool tile_per_cell(const KlyWorld *w, const KlyTileset *ts, int32_t out[3]) {
-    KlyIVec3 cs = kly_world_cell_size(w);
-    double c[3] = { cs.x, cs.y, cs.z };
-    for (int a = 0; a < 3; ++a) {
-        double n = c[a] / ts->grid[a];
-        if (n < 1 || n != floor(n)) return false;
-        out[a] = (int32_t)n;
-    }
-    return true;
+    return rt_tiles_per_cell(w, ts, out, NULL);
 }
 
 static const RtTileset *grid_tileset(const KlyRuntime *rt, const RtWorld *rw) {

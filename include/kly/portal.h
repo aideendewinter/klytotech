@@ -23,7 +23,18 @@
  *   link holds a LOD portal edge between the two portals' zones (source to
  *   destination only for one-way links), so the graph knows about it while
  *   the portals themselves are unloaded.
- * - Traversal (v1: centre crossing). Once per physics step an entity's
+ * - Ghost bodies. While a traveller with a physics body is partly through
+ *   a portal (its bounds straddle the plane inside the rectangle), a
+ *   kinematic ghost of its body follows it on the far side at the link
+ *   transform, so the part poking through collides there (one way: the
+ *   ghost pushes, nothing pushes back). Meanwhile body and ghost are on
+ *   KLY_LAYER_PORTAL_PASSING, which doesn't collide with
+ *   KLY_LAYER_PORTAL_FRAME, the layer the system puts portal entities'
+ *   own bodies (the wall around each portal) on, in every world it uses.
+ *   The ghost changes sides when the centre crosses and goes when the
+ *   object leaves the plane, restoring the body's layer. Ghosts are
+ *   updated in entity GUID order at the end of kly_portal_step.
+ * - Traversal (centre crossing). Once per physics step an entity's
  *   centre is swept from its previous to its current position and tested,
  *   in the portal's frame at the start and end of the step (so moving
  *   portals work), against the plane: crossing from front to back inside
@@ -56,6 +67,10 @@
 #include "world.h"
 
 KLY_EXTERN_C_BEGIN
+
+/* Physics layers the portal system uses (game user layers 14 and 15). */
+#define KLY_LAYER_PORTAL_FRAME (KLY_LAYER_USER + 8)
+#define KLY_LAYER_PORTAL_PASSING (KLY_LAYER_USER + 9)
 
 /* ---- components ------------------------------------------------------------ */
 
@@ -268,6 +283,15 @@ bool kly_portal_relocate(KlyPortalSystem *sys, KlyEntity e, KlyWorld *to_world, 
 
 /* Zone and world of an entity through (InZone, z): false if it has none. */
 bool kly_portal_entity_zone(const KlyPortalSystem *sys, KlyEntity e, KlyWorld **world, KlyZoneRef *zone);
+
+/* Ghost bodies of travellers partly through a portal (see the top). */
+uint32_t kly_portal_ghost_count(const KlyPortalSystem *sys);
+/* The ghost of e, if it has one: the world and body it lives in. */
+bool kly_portal_ghost(const KlyPortalSystem *sys, KlyEntity e, KlyWorld **world, KlyBodyId *body);
+/* Destroys every ghost and restores the bodies' layers. Call before the
+ * physics worlds go away (kly_portal_system_destroy leaves ghost bodies to
+ * their worlds). */
+void kly_portal_ghosts_clear(KlyPortalSystem *sys);
 
 KLY_EXTERN_C_END
 

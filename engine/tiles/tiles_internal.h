@@ -111,6 +111,9 @@ void tiles_tiledef_free(KlyTileDef *t);
 void tiles_tiledef_init(KlyTileDef *t, const char *name, uint32_t layer);
 
 /* Grid helpers. */
+/* Sets every tile of src in dst (whole-grid copy: no box, so tiles at
+ * INT32_MAX are included). */
+void tiles_grid_merge(KlyTileGrid *dst, const KlyTileGrid *src);
 static inline uint64_t tiles_pack_cell(int32_t x, int32_t y, int32_t z) {
     return ((uint64_t)((uint32_t)x & 0x1fffffu)) | ((uint64_t)((uint32_t)y & 0x1fffffu) << 21) |
            ((uint64_t)((uint32_t)z & 0x1fffffu) << 42);

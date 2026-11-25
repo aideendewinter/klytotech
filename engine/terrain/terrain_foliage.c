@@ -283,7 +283,15 @@ static bool section_read(void *user, KlyWorld *w, KlyZoneKey zone, const KlyKdlN
     return ok;
 }
 
+/* A zone read that failed after this section: the zone has no foliage. */
+static void section_discard(void *user, KlyWorld *w, KlyZoneKey zone) {
+    const KlyTerrainSectionHook *h = user;
+    KlyTerrain *t = h->lookup(h->user, w);
+    if (t) kly_terrain_set_foliage(t, zone, NULL, 0);
+}
+
 bool kly_terrain_register_foliage_section(KlyProject *p, const KlyTerrainSectionHook *hook) {
     return kly_project_register_zone_section(p, &(KlyZoneSectionDesc){
-        .name = "foliage", .write = section_write, .read = section_read, .user = (void *)hook });
+        .name = "foliage", .write = section_write, .read = section_read, .user = (void *)hook,
+        .discard = section_discard });
 }
