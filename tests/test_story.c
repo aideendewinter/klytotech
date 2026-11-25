@@ -21,6 +21,7 @@
  * the same source with zig cc through the project's module list. */
 #define KLY_MODULE_STATIC
 #include "runtime_fixtures.h"
+#include "kly/anim.h"
 
 #include "kly/timeline.h"
 
@@ -346,6 +347,14 @@ KLY_TEST(story_jac_first_session_end_to_end) {
     KLY_EXPECT(kly_get(ecs, player, KlyPortalTraveller) && kly_get(ecs, player, KlyPortalTraveller)->crossings >= 1);
     const KlyPhysicsHandle *h = kly_get(ecs, player, KlyPhysicsHandle);
     KLY_EXPECT(h && h->world == (uint64_t)(uintptr_t)kly_runtime_physics_world(rt, kly_runtime_world(rt, "Spirit")));
+    /* Jac is the character made in the creator: from the .kchar asset,
+     * baked into the rig and skinned mesh the animation system drives */
+    const KlyCharacterAsset *look = kly_get(ecs, player, KlyCharacterAsset);
+    KLY_EXPECT(look && look->asset == kly_assets_find(kly_runtime_assets(rt), "characters/jac.kchar"));
+    const KlyCharacter *jac = kly_get(ecs, player, KlyCharacter);
+    KLY_EXPECT(jac && jac->hair.style == KLY_CHAR_HAIR_CURLY && jac->garments.len == 3);
+    KLY_EXPECT(kly_get(ecs, player, KlySkinnedMesh) && kly_get(ecs, player, KlyAnimRig));
+    KLY_EXPECT(kly_runtime_char_bake(rt, player) != NULL);
     if (kly_runtime_renderer(rt)) {
         KLY_EXPECT(rendered_portal && rendered_blend);
     } else {

@@ -25,6 +25,7 @@
  * opens it in that type's editor. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
+#include "kly/character.h"
 #include "kly/assets.h"
 #include "kly/ecs.h"
 #include "kly/editor_ext.h"
@@ -74,6 +75,7 @@ EdAssets *ed_asset_db_open(KlyEditor *ed) {
     EdAssets *a = KLY_NEW(EdAssets);
     a->jobs = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 2, .name = "editor-cook",
                                                     .thread_priority = KLY_THREAD_PRIORITY_LOW });
+    kly_char_register_importer(); /* .kchar files are character assets */
     a->db = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = ed->root, .jobs = a->jobs });
     if (a->db) {
         while (kly_assets_next_event(a->db, &(KlyAssetEvent){ 0 })) {

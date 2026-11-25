@@ -103,6 +103,11 @@ void kly_project_write_kproj(const KlyProject *p, KlyStrBuf *out) {
     char fq[KLY_ZONE_FQID_MAX];
     fqid_of(p, p->start_zone, fq, sizeof fq);
     if (fq[0]) kly_kdl_arg(&d, kly_kdl_add(&d, NULL, "start"), str_val(&d, fq));
+    if (p->content.nudity || p->content.young_ages) {
+        KlyKdlNode *cn = kly_kdl_add(&d, NULL, "content");
+        if (p->content.nudity) kly_kdl_prop(&d, cn, "nudity", kly_kdl_bool(true));
+        if (p->content.young_ages) kly_kdl_prop(&d, cn, "young-ages", kly_kdl_bool(true));
+    }
     finish_doc(&d, out);
 }
 
@@ -171,6 +176,9 @@ bool kly_project_read_kproj(KlyProject *p, KlyStr text, const char *file, KlyStr
                 kdl_err(err, file, n->line, "start needs a fully-qualified zone ID (w:<world>/x+0000.y+0000.z+0000)");
                 ok = false;
             } else p->start_zone = key;
+        } else if (strcmp(n->name, "content") == 0) {
+            p->content.nudity = kly_kdl_as_bool(kly_kdl_get_prop(n, "nudity"), false);
+            p->content.young_ages = kly_kdl_as_bool(kly_kdl_get_prop(n, "young-ages"), false);
         }
         /* Other nodes (platform settings) belong to other modules. */
     }

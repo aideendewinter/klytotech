@@ -257,6 +257,14 @@ bool kly_editor_asset_move(KlyEditor *ed, uint64_t guid, const char *new_path);
  * failed cook). */
 bool kly_editor_asset_reimport(KlyEditor *ed, uint64_t guid);
 
+/* ---- characters (Character panel) ------------------------------------------------------
+ * The panel edits the selected entity's KlyCharacter with the creator's
+ * controls (one undo step per gesture) and a baked preview. Scripted
+ * versions of its buttons: */
+bool kly_editor_character_randomize(KlyEditor *ed);   /* one undo step */
+/* Writes assets/characters/<name>.kchar (a character asset). */
+bool kly_editor_character_save_preset(KlyEditor *ed, const char *name);
+
 /* ---- commands --------------------------------------------------------------------- */
 
 /* Runs a registered command by name ("edit.undo", "file.save",

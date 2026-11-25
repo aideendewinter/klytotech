@@ -331,6 +331,18 @@ bool kly_cooked_audio_view(const void *data, size_t size, KlyAudioView *v) {
     return true;
 }
 
+bool kly_cooked_data_view(const void *data, size_t size, uint32_t kind, const void **payload, size_t *payload_size) {
+    *payload = NULL;
+    *payload_size = 0;
+    const KlyCookedHeader *h = check_header(data, size, kind);
+    if (!h) return false;
+    const KlyCookedSection *s = find_section((const uint8_t *)data, h, KLY_FOURCC('D', 'A', 'T', 'A'));
+    if (!s) return false;
+    *payload = (const uint8_t *)data + s->offset;
+    *payload_size = s->size;
+    return true;
+}
+
 /* ---- memory mapping ---- */
 
 bool kly_cooked_map(const char *path, KlyMappedFile *out) {

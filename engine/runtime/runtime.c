@@ -832,6 +832,9 @@ void kly_runtime_tick(KlyRuntime *rt) {
     /* 1. input; edited tiles get their colliders before physics runs */
     kly_input_tick(rt->input);
     rt_tiles_update(rt);
+    /* 1b. character bakes requested last tick land now (they wait for
+     * their jobs, so this tick is the same whatever the thread timing) */
+    rt_char_apply(rt);
     /* 2. ECS phases (PhysicsSync steps every resident world) */
     kly_ecs_progress(rt->ecs, rt->dt);
     /* 3. portal traversal, before membership sees the new positions */
@@ -847,6 +850,8 @@ void kly_runtime_tick(KlyRuntime *rt) {
     /* 9. agents */
     kly_agents_frame(rt->agents, rt->dt);
     rt_assign_worlds(rt);
+    /* characters that changed this tick start baking */
+    rt_char_schedule(rt);
     rt->tick++;
     /* 10. record / verify */
     if (rt->session) rt_session_tick(rt);
@@ -886,7 +891,35 @@ void kly_runtime_frame_boundary(KlyRuntime *rt) {
     if (rt->hot_reloads.len) kly_runtime_poll_modules(rt);
     else kly_module_host_apply_pending(rt->modules);
     if (rt->assets) kly_assets_update(rt->assets);
+    if (rt->assets && rt->desc.hot_reload && ++rt->asset_polls >= 30) kly_runtime_poll_assets(rt);
     if (rt->audio) kly_audio_update(rt->audio);
+}
+
+uint32_t kly_runtime_poll_assets(KlyRuntime *rt) {
+    if (!rt->assets) return 0;
+    rt->asset_polls = 0;
+    kly_assets_poll(rt->assets);
+    KlyAssetType chr = (KlyAssetType)kly_char_register_importer();
+    uint32_t n = 0;
+    KlyAssetEvent ev;
+    while (kly_assets_next_event(rt->assets, &ev)) {
+        n++;
+        KlyAssetInfo info;
+        if (ev.type == KLY_ASSET_COOKED && kly_assets_info(rt->assets, ev.ref, &info) && info.type == chr)
+            rt_char_asset_cooked(rt, ev.ref);
+    }
+    return n;
+}
+
+/* Whether the project has any character assets (then its cooked folder
+ * also gets the base files). */
+static bool has_character_assets(const KlyRuntime *rt) {
+    KlyAssetType chr = (KlyAssetType)kly_char_register_importer();
+    for (uint32_t i = 0, n = kly_assets_count(rt->assets); i < n; ++i) {
+        KlyAssetInfo info;
+        if (kly_assets_at(rt->assets, i, &info) && info.type == chr) return true;
+    }
+    return false;
 }
 
 uint32_t kly_runtime_frame(KlyRuntime *rt, double frame_dt) {
@@ -1070,6 +1103,8 @@ static bool load_input(KlyRuntime *rt) {
 static void load_settings(KlyRuntime *rt) {
     rt->settings = kly_settings_create();
     kly_settings_register_engine_defaults(rt->settings);
+    /* the player may opt into nudity only where the project allows it */
+    if (kly_project_content(rt->project).nudity) kly_char_register_settings(rt->settings);
     /* Capabilities the engine always has (before the user's file loads, so
      * a saved choice of them survives): the built-in FSR-style upscaler. */
     static const KlySettingCap caps[] = { { "gpu.upscaler", 1 }, { "gpu.upscaler.fsr", 1 } };
@@ -1180,6 +1215,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     }
     rt->zonegen = kly_zone_gen_registry_create();
     if (rt->project_path && (rt->desc.assets || rt->desc.renderer)) {
+        kly_char_register_importer(); /* .kchar files are assets */
         rt->assets = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = rt->project_path, .jobs = rt->io });
         if (rt->assets) {
             kly_assets_set_current(rt->assets);
@@ -1237,6 +1273,11 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     player.query.terms[2] = (KlyTerm){ KLY_ID(KlyCharacterBody), KLY_ACCESS_WRITE, KLY_OPER_OPTIONAL };
     kly_system_register(rt->ecs, &player);
 
+    /* Characters: KlyCharacter, KlyCharacterAsset and their bakes (after
+     * every engine component, so earlier ids stay what they were). */
+    rt->char_bakes = rt_char_create(rt);
+    if (rt->assets && rt->desc.cook_assets && has_character_assets(rt)) rt_char_cook_base(rt);
+
     /* Game modules register their components and systems before any zone
      * (whose files use them) loads. */
     if (rt->desc.build_modules || rt->desc.static_module_count) kly_runtime_load_project_modules(rt);
@@ -1293,6 +1334,8 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     kly_physics_destroy(rt->physics);
     kly_zone_gen_registry_destroy(rt->zonegen);
     kly_project_destroy(rt->project);
+    rt_char_destroy(rt, rt->char_bakes); /* waits for its bakes; before the anim library and the renderer */
+    rt->char_bakes = NULL;
     rt_anim_destroy(rt, rt->anim); /* before the ECS (queries) and the renderer (GPU instances) */
     rt->anim = NULL;
     kly_ecs_destroy(rt->ecs);

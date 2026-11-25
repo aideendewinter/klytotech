@@ -311,6 +311,39 @@ typedef struct KlyAnim KlyAnim;
 typedef struct KlyAnimLibrary KlyAnimLibrary;
 KlyAnim *kly_runtime_anim(const KlyRuntime *rt);
 KlyAnimLibrary *kly_runtime_anim_library(const KlyRuntime *rt);
+
+/* Characters (kly/character.h, kly/char_anim.h). Entities with a
+ * KlyCharacter are baked on the job system when they change (requested at
+ * the end of a tick, applied at the start of the next, whatever the
+ * thread timing) and get a KlyAnimRig and KlySkinnedMesh with the baked
+ * skeleton and mesh (library ids derived from the entity's GUID), so clips
+ * and graphs animate them and the GPU skinning path draws them. Live
+ * shape weights update the mesh's morph weights without a new mesh.
+ * KlyCharacterAsset fills KlyCharacter from a .kchar asset. Gates: the
+ * project's `content` flags and the player's "content.nudity" setting.
+ * Saves store the parameters; characters re-bake after a load. The base
+ * files are read from the project's cooked folder (written there when the
+ * runtime cooks assets), else from $KLY_CHAR_BASE_DIR, else generated. */
+typedef struct KlyCharBase KlyCharBase;
+typedef struct KlyCharBake KlyCharBake;
+typedef struct KlyCharGates KlyCharGates;
+/* The base (loaded or generated on first use; NULL if that failed). */
+const KlyCharBase *kly_runtime_char_base(KlyRuntime *rt);
+bool kly_runtime_char_gates(const KlyRuntime *rt, KlyCharGates *out);
+/* The bake last applied to an entity's character, NULL if none yet. */
+const KlyCharBake *kly_runtime_char_bake(const KlyRuntime *rt, KlyEntity e);
+typedef struct KlyRuntimeCharStats {
+    uint32_t characters;      /* entities with a KlyCharacter */
+    uint32_t bakes;           /* bakes applied so far */
+    uint32_t texture_uploads;
+    bool base_loaded;
+} KlyRuntimeCharStats;
+KlyRuntimeCharStats kly_runtime_char_stats(const KlyRuntime *rt);
+/* Hot reload of assets: scan, cook and collect (the frame boundary does
+ * this every 30 frames with KlyRuntimeDesc.hot_reload); re-cooked
+ * character assets refresh the characters that use them. Returns the
+ * number of asset events handled. */
+uint32_t kly_runtime_poll_assets(KlyRuntime *rt);
 /* Timelines (kly/timeline.h): .ktimeline files under assets/ are loaded at
  * creation, KlyDirector components play them (Timeline.tick, PreUpdate);
  * their audio cues play through the runtime's audio after each tick.
@@ -685,6 +718,13 @@ bool kly_runtime_present(KlyRuntime *rt);
  *             only: it may vary between runs. */
 
 KlyGuiCtx *kly_runtime_gui(const KlyRuntime *rt);          /* NULL without ui */
+/* The game's handler of UI events (clicks, value changes, cancel) the
+ * runtime doesn't use itself, called during kly_runtime_ui_update in event
+ * order: how an embedded screen (the character creator,
+ * kly_char_creator_event) gets its input. */
+typedef struct KlyGuiEvent KlyGuiEvent;
+typedef void (*KlyRuntimeUiEventFn)(void *user, const KlyGuiEvent *ev);
+void kly_runtime_ui_set_event_handler(KlyRuntime *rt, KlyRuntimeUiEventFn fn, void *user);
 KlyText *kly_runtime_text(const KlyRuntime *rt);           /* NULL: built-in font */
 KlyEntity kly_runtime_ui_hud(const KlyRuntime *rt);        /* root of ui/hud.kui, if any */
 /* Opens (builds) or closes the options screen; false without ui. */

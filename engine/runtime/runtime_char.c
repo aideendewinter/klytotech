@@ -1,0 +1,428 @@
+/* Characters in the runtime (kly/character.h, kly/char_anim.h).
+ *
+ * Every entity with a KlyCharacter gets a baker. At the end of each tick
+ * the runtime compares each character (sanitised under the gates) with
+ * what was last baked; a change starts a bake on the job system (the
+ * baker is incremental, so a slider edit only redoes what it touched).
+ * At the start of the next tick, before the ECS runs, the runtime waits
+ * for those bakes and applies them: the skeleton and the deformable mesh
+ * go into the animation library under ids derived from the entity, and the
+ * entity gets (or keeps) its KlyAnimRig and KlySkinnedMesh, so it animates
+ * with clips and graphs and draws through the GPU skinning path. Results
+ * land exactly one tick after the change whatever the thread timing, so a
+ * session replays the same. A change of live shape weights only sets the
+ * mesh's morph weights (no new mesh).
+ *
+ * Gates: the project's content flags (project.kproj `content`) and the
+ * player's "content.nudity" setting (registered only when the project
+ * allows nudity) decide what bakes show; a change of either re-bakes.
+ *
+ * KlyCharacterAsset: an entity naming a .kchar asset gets its KlyCharacter
+ * from the cooked file when it has none, and again after a re-cook while
+ * its description is still the loaded one.
+ *
+ * Base: the generated base files are cooked into the project
+ * (.klyto/cooked/character/humanoid.kcbase and humanoid_anatomy.kcbase) so
+ * a shipped game reads them instead of generating; without them the base
+ * is generated (and written there when the runtime cooks assets). The
+ * anatomy file loads only once a character needs it.
+ *
+ * Saves store KlyCharacter (parameters), never meshes: after a load the
+ * characters bake again. */
+#include "kly/char_anim.h"
+#include "kly/fs.h"
+#include "kly/render.h"
+
+#include "runtime_internal.h"
+
+typedef struct RtCharSlot {
+    KlyEntity e;
+    uint64_t key;              /* GUID (or entity) the library ids derive from */
+    KlyCharBaker *baker;
+    KlyCharacter want;         /* the description the job bakes */
+    KlyCharBakeOptions opt;
+    uint64_t want_hash;        /* of want + options; 0 = never requested */
+    uint64_t applied_hash;
+    uint32_t dirty;            /* job output */
+    KlyAnimMesh *mesh;         /* job output (moved into the library when applied) */
+    KlySkeleton *skel;
+    bool busy, ready, seen;
+    uint64_t tex_guid[2];
+    uint32_t tex_count;
+} RtCharSlot;
+
+struct RtChar {
+    KlyRuntime *rt;
+    KlyCharBase *base;
+    bool base_failed, anatomy_tried;
+    KlyQuery *q_char, *q_asset;
+    KlyVec(RtCharSlot *) slots; /* sorted by entity */
+    KlyJobCounter counter;
+    uint32_t bakes, uploads;
+    KlyMap recooked;           /* character assets re-cooked since the last tick (hot reload) */
+};
+
+static uint64_t lib_id(const RtCharSlot *s, const char *what) { return kly_hash_combine(s->key, kly_hash_cstr(what)) | 1u; }
+
+/* ---- the base ---- */
+
+static void base_paths(const KlyRuntime *rt, KlyStrBuf *core, KlyStrBuf *anat) {
+    KlyStrBuf dir = { 0 };
+    kly_path_join(&dir, rt->project_path ? rt->project_path : ".", ".klyto/cooked/character");
+    kly_path_join(core, kly_sb_cstr(&dir), "humanoid.kcbase");
+    kly_path_join(anat, kly_sb_cstr(&dir), "humanoid_anatomy.kcbase");
+    kly_sb_free(&dir);
+}
+
+/* Writes the base files into the project's cooked folder (what games ship). */
+static bool cook_base(KlyRuntime *rt, const KlyCharBase *b) {
+    if (!rt->project_path) return false;
+    KlyStrBuf core = { 0 }, anat = { 0 };
+    base_paths(rt, &core, &anat);
+    KlyStr d = kly_path_dirname(kly_sb_str(&core));
+    char *ds = kly_strndup(d.ptr, d.len);
+    kly_fs_mkdirs(ds);
+    kly_free(ds);
+    bool ok = kly_char_base_write(b, kly_sb_cstr(&core), kly_sb_cstr(&anat));
+    kly_sb_free(&core);
+    kly_sb_free(&anat);
+    return ok;
+}
+
+static KlyCharBase *load_base(KlyRuntime *rt, RtChar *c) {
+    if (c->base || c->base_failed) return c->base;
+    KlyStrBuf core = { 0 }, anat = { 0 };
+    base_paths(rt, &core, &anat);
+    c->base = kly_fs_exists(kly_sb_cstr(&core)) ? kly_char_base_read(kly_sb_cstr(&core)) : NULL;
+    const char *env = getenv("KLY_CHAR_BASE_DIR");
+    if (!c->base && env && env[0]) {
+        KlyStrBuf p = { 0 };
+        kly_path_join(&p, env, "humanoid.kcbase");
+        c->base = kly_char_base_read(kly_sb_cstr(&p));
+        kly_sb_free(&p);
+    }
+    if (!c->base) {
+        /* nothing cooked: generate (deterministic, same bytes everywhere) */
+        c->base = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
+        if (c->base && rt->desc.cook_assets) cook_base(rt, c->base);
+    }
+    if (!c->base) {
+        c->base_failed = true;
+        kly_log_error("runtime: no character base");
+    }
+    kly_sb_free(&core);
+    kly_sb_free(&anat);
+    return c->base;
+}
+
+/* The anatomy targets, once a character needs them (chest form or
+ * detail). A generated base already has them. */
+static void need_anatomy(KlyRuntime *rt, RtChar *c) {
+    if (!c->base || kly_char_base_has_anatomy(c->base) || c->anatomy_tried) return;
+    c->anatomy_tried = true;
+    KlyStrBuf core = { 0 }, anat = { 0 };
+    base_paths(rt, &core, &anat);
+    const char *path = kly_sb_cstr(&anat);
+    KlyStrBuf envp = { 0 };
+    if (!kly_fs_exists(path) && getenv("KLY_CHAR_BASE_DIR")) {
+        kly_path_join(&envp, getenv("KLY_CHAR_BASE_DIR"), "humanoid_anatomy.kcbase");
+        path = kly_sb_cstr(&envp);
+    }
+    size_t n = 0;
+    char *data = kly_fs_read(path, &n);
+    if (!data || !kly_char_base_load_anatomy(c->base, data, n)) kly_log_warn("runtime: character anatomy file %s unavailable", path);
+    kly_free(data);
+    kly_sb_free(&core);
+    kly_sb_free(&anat);
+    kly_sb_free(&envp);
+}
+
+bool rt_char_cook_base(KlyRuntime *rt) {
+    RtChar *c = rt->char_bakes;
+    if (!c || !load_base(rt, c)) return false;
+    need_anatomy(rt, c);
+    return cook_base(rt, c->base);
+}
+
+/* ---- slots ---- */
+
+static RtCharSlot *slot_of(RtChar *c, KlyEntity e, bool create) {
+    uint32_t lo = 0, hi = c->slots.len;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        if (c->slots.data[mid]->e < e) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < c->slots.len && c->slots.data[lo]->e == e) return c->slots.data[lo];
+    if (!create) return NULL;
+    RtCharSlot *s = KLY_NEW(RtCharSlot);
+    s->e = e;
+    kly_char_init(&s->want);
+    kly_vec_push(&c->slots, s);
+    memmove(&c->slots.data[lo + 1], &c->slots.data[lo], sizeof(RtCharSlot *) * (c->slots.len - 1 - lo));
+    c->slots.data[lo] = s;
+    return s;
+}
+
+static void release_textures(KlyRuntime *rt, RtCharSlot *s) {
+    KlyRenderer *r = kly_runtime_renderer(rt);
+    for (uint32_t i = 0; i < s->tex_count; ++i)
+        if (r && s->tex_guid[i]) kly_renderer_texture_release(r, s->tex_guid[i]);
+    s->tex_count = 0;
+}
+
+static void slot_free(KlyRuntime *rt, RtCharSlot *s) {
+    release_textures(rt, s);
+    kly_char_baker_destroy(s->baker);
+    kly_char_fini(&s->want);
+    kly_anim_mesh_destroy(s->mesh);
+    kly_skeleton_destroy(s->skel);
+    kly_free(s);
+}
+
+/* ---- jobs ---- */
+
+static void bake_job(void *arg) {
+    RtCharSlot *s = arg;
+    s->dirty = kly_char_baker_update(s->baker, &s->want, &s->opt);
+    const KlyCharBake *b = kly_char_baker_result(s->baker);
+    if (b && (s->dirty & ~(uint32_t)(KLY_CHAR_DIRTY_MORPH_WEIGHTS))) {
+        if (s->dirty & (KLY_CHAR_DIRTY_POSITIONS | KLY_CHAR_DIRTY_TOPOLOGY | KLY_CHAR_DIRTY_SKELETON | KLY_CHAR_DIRTY_MORPHS |
+                        KLY_CHAR_DIRTY_MATERIALS | KLY_CHAR_DIRTY_TEXTURES))
+            s->mesh = kly_char_bake_anim_mesh(b, "character", lib_id(s, "char.mesh"));
+        if (s->dirty & KLY_CHAR_DIRTY_SKELETON) s->skel = kly_char_bake_skeleton(b);
+    }
+    s->ready = true;
+}
+
+/* ---- applying a bake (main thread, tick start) ---- */
+
+static uint32_t upload_texture(KlyRenderer *r, const KlyCharTexture *t, uint64_t guid) {
+    KlyTextureMip mips[16];
+    uint64_t off = 0;
+    uint32_t w = t->width, h = t->height;
+    for (uint32_t m = 0; m < t->mip_count && m < 16; ++m) {
+        uint64_t size = (uint64_t)w * h * 4;
+        mips[m] = (KlyTextureMip){ t->pixels + off, size };
+        off += size;
+        w = w > 1 ? w / 2 : 1;
+        h = h > 1 ? h / 2 : 1;
+    }
+    KlyRenderTextureDesc d = { KLY_FORMAT_RGBA8_SRGB, t->width, t->height, t->mip_count < 16 ? t->mip_count : 16, mips, t->name,
+                               NULL };
+    return kly_renderer_texture_acquire(r, guid, &d);
+}
+
+/* Materials with the bake's textures uploaded (presentation only). */
+static void apply_materials(KlyRuntime *rt, RtChar *c, RtCharSlot *s, const KlyCharBake *b) {
+    KlyRenderer *r = kly_runtime_renderer(rt);
+    KlyMaterialDesc mats[64];
+    uint32_t n = b->material_count < 64 ? b->material_count : 64;
+    uint32_t tex[2] = { KLY_BINDLESS_NONE, KLY_BINDLESS_NONE };
+    if (r) {
+        release_textures(rt, s);
+        for (uint32_t t = 0; t < b->texture_count && t < 2; ++t) {
+            uint64_t guid = kly_hash_combine(lib_id(s, b->textures[t].name), b->textures[t].hash) | 1u;
+            tex[t] = upload_texture(r, &b->textures[t], guid);
+            s->tex_guid[s->tex_count++] = guid;
+            c->uploads++;
+        }
+    }
+    for (uint32_t m = 0; m < n; ++m) {
+        mats[m] = b->materials[m].desc;
+        int32_t t = b->materials[m].texture;
+        if (t >= 0 && t < 2) mats[m].base_color_texture = tex[t];
+        if (mats[m].base_color_texture == KLY_BINDLESS_NONE && t >= 0) mats[m].base_color = kly_v4(0.75f, 0.6f, 0.5f, 1);
+    }
+    rt_anim_set_materials(rt, lib_id(s, "char.mesh"), mats, n, s->tex_guid, s->tex_count);
+}
+
+static void apply(KlyRuntime *rt, RtChar *c, RtCharSlot *s) {
+    s->ready = s->busy = false;
+    const KlyCharBake *b = kly_char_baker_result(s->baker);
+    if (!b || !kly_entity_alive(rt->ecs, s->e)) {
+        kly_anim_mesh_destroy(s->mesh);
+        kly_skeleton_destroy(s->skel);
+        s->mesh = NULL, s->skel = NULL;
+        return;
+    }
+    KlyAnimLibrary *lib = kly_runtime_anim_library(rt);
+    uint64_t skel_id = lib_id(s, "char.skeleton"), mesh_id = lib_id(s, "char.mesh");
+    if (s->skel) kly_anim_library_add_skeleton(lib, skel_id, s->skel);
+    if (s->mesh) {
+        if (s->dirty & (KLY_CHAR_DIRTY_MATERIALS | KLY_CHAR_DIRTY_TEXTURES) || !s->applied_hash) apply_materials(rt, c, s, b);
+        kly_anim_library_add_mesh(lib, mesh_id, s->mesh);
+    }
+    s->skel = NULL, s->mesh = NULL;
+    /* the entity animates with the character's skeleton and draws its mesh */
+    KlyAnimRig *rig = kly_get_mut(rt->ecs, s->e, KlyAnimRig);
+    if (!rig) kly_set(rt->ecs, s->e, KlyAnimRig, { skel_id, 0 });
+    else if (rig->skeleton != skel_id) rig->skeleton = skel_id;
+    KlySkinnedMesh *sm = kly_get_mut(rt->ecs, s->e, KlySkinnedMesh);
+    if (!sm) kly_set(rt->ecs, s->e, KlySkinnedMesh, { mesh_id, 0, false });
+    else if (sm->mesh != mesh_id) sm->mesh = mesh_id;
+    /* live shape weights: overrides on the rig (no new mesh) */
+    KlyAnim *anim = kly_runtime_anim(rt);
+    for (uint32_t i = 0; anim && i < b->morph_count; ++i)
+        if (b->morphs[i].kind == KLY_CHAR_MORPH_SHAPE) kly_anim_set_morph(anim, s->e, b->morphs[i].name, b->morphs[i].weight);
+    s->applied_hash = s->want_hash;
+    c->bakes++;
+}
+
+void rt_char_apply(KlyRuntime *rt) {
+    RtChar *c = rt->char_bakes;
+    if (!c) return;
+    bool any = false;
+    kly_vec_foreach(RtCharSlot *, sp, &c->slots) any = any || (*sp)->busy;
+    if (!any) return;
+    if (rt->jobs) kly_job_wait(rt->jobs, &c->counter);
+    kly_vec_foreach(RtCharSlot *, sp, &c->slots) if ((*sp)->busy && (*sp)->ready) apply(rt, c, *sp);
+}
+
+/* ---- scheduling (main thread, tick end) ---- */
+
+static void gates_of(const KlyRuntime *rt, KlyCharGates *g) {
+    KlyProjectContent pc = kly_project_content(rt->project);
+    *g = kly_char_gates_from_settings(rt->settings, pc.nudity, pc.young_ages);
+    /* the setting as applied at the last frame boundary, not a pending edit */
+    double v = 0;
+    g->player_nudity = pc.nudity && kly_setting_applied(rt->settings, "content.nudity", &v) && v >= 0.5;
+}
+
+/* KlyCharacterAsset -> KlyCharacter (first sight, and after a re-cook). */
+static void resolve_assets(KlyRuntime *rt, RtChar *c, const KlyCharGates *g) {
+    if (!rt->assets) return;
+    KlyIter it = kly_query_iter(rt->ecs, c->q_asset);
+    KlyVec(KlyEntity) todo = { 0 };
+    while (kly_query_next(&it))
+        for (uint32_t i = 0; i < it.count; ++i) kly_vec_push(&todo, it.entities[i]);
+    kly_vec_foreach(KlyEntity, ep, &todo) {
+        KlyEntity e = *ep;
+        KlyCharacterAsset *ca = kly_get_mut(rt->ecs, e, KlyCharacterAsset);
+        const KlyCharacter *cur = kly_get(rt->ecs, e, KlyCharacter);
+        if (!ca || !ca->asset) continue;
+        if (cur && !kly_map_has(&c->recooked, ca->asset)) continue;
+        if (cur && kly_char_hash(cur) != ca->loaded) continue; /* edited since: keep it */
+        KlyMappedFile f;
+        if (!kly_assets_map(rt->assets, ca->asset, &f)) continue;
+        KlyCharacter fresh;
+        kly_char_init(&fresh);
+        KlyStrBuf warn = { 0 };
+        bool ok = kly_char_read_cooked(&fresh, f.data, f.size, g, &warn);
+        kly_cooked_unmap(&f);
+        if (warn.len) kly_log_warn("runtime: character asset %016llx: %s", (unsigned long long)ca->asset, kly_sb_cstr(&warn));
+        kly_sb_free(&warn);
+        if (ok && (!cur || !kly_char_equal(cur, &fresh))) {
+            KlyCharacter *dst = kly_ensure(rt->ecs, e, KlyCharacter);
+            kly_char_copy(dst, &fresh);
+            ca = kly_get_mut(rt->ecs, e, KlyCharacterAsset);
+            if (ca) ca->loaded = kly_char_hash(dst);
+        }
+        kly_char_fini(&fresh);
+    }
+    kly_vec_free(&todo);
+    kly_map_clear(&c->recooked);
+}
+
+void rt_char_schedule(KlyRuntime *rt) {
+    RtChar *c = rt->char_bakes;
+    if (!c) return;
+    KlyCharGates g;
+    gates_of(rt, &g);
+    resolve_assets(rt, c, &g);
+    kly_vec_foreach(RtCharSlot *, sp, &c->slots) (*sp)->seen = false;
+    KlyIter it = kly_query_iter(rt->ecs, c->q_char);
+    while (kly_query_next(&it)) {
+        const KlyCharacter *ch = kly_field(&it, KlyCharacter, 0);
+        for (uint32_t i = 0; i < it.count; ++i) {
+            KlyEntity e = it.entities[i];
+            RtCharSlot *s = slot_of(c, e, true);
+            s->seen = true;
+            if (s->busy) continue;
+            KlyCharBakeOptions opt = { .gates = g, .texture_size = rt->render ? 512 : 64, .no_textures = !rt->render };
+            uint64_t h = kly_hash_combine(kly_char_hash(&ch[i]), kly_hash_bytes(&opt.gates, sizeof opt.gates, 0x9a7e));
+            h = kly_hash_combine(h, ((uint64_t)opt.texture_size << 1) | opt.no_textures);
+            if (h == s->want_hash) continue;
+            if (!load_base(rt, c)) continue;
+            /* anatomy targets once a body uses chest form or detail */
+            if (kly_char_is_adult(&ch[i]) && (ch[i].anatomy.chest_size > 0 || kly_char_nudity_allowed(&ch[i], &g))) need_anatomy(rt, c);
+            if (!s->baker) {
+                s->baker = kly_char_baker_create(c->base);
+                uint64_t guid = kly_entity_guid(rt->ecs, e);
+                s->key = guid ? guid : kly_hash_u64(e);
+            }
+            kly_char_copy(&s->want, &ch[i]);
+            s->opt = opt;
+            s->want_hash = h;
+            s->busy = true;
+            s->ready = false;
+            if (rt->jobs) kly_job_submit(rt->jobs, bake_job, s, KLY_JOB_NORMAL, &c->counter);
+            else bake_job(s);
+        }
+    }
+    /* characters that went away (their bakes finished first) */
+    bool busy = false;
+    kly_vec_foreach(RtCharSlot *, sp, &c->slots) busy = busy || (!(*sp)->seen && (*sp)->busy);
+    if (busy && rt->jobs) kly_job_wait(rt->jobs, &c->counter);
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < c->slots.len; ++i) {
+        RtCharSlot *s = c->slots.data[i];
+        if (s->seen) c->slots.data[n++] = s;
+        else {
+            rt_anim_set_materials(rt, lib_id(s, "char.mesh"), NULL, 0, NULL, 0);
+            slot_free(rt, s);
+        }
+    }
+    c->slots.len = n;
+}
+
+/* ---- lifetime ---- */
+
+RtChar *rt_char_create(KlyRuntime *rt) {
+    RtChar *c = KLY_NEW(RtChar);
+    c->rt = rt;
+    kly_char_register(rt->ecs);
+    c->q_char = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyCharacter), KLY_ACCESS_READ, KLY_OPER_AND } } });
+    c->q_asset = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyCharacterAsset), KLY_ACCESS_WRITE, KLY_OPER_AND } } });
+    return c;
+}
+
+void rt_char_destroy(KlyRuntime *rt, RtChar *c) {
+    if (!c) return;
+    if (rt->jobs) kly_job_wait(rt->jobs, &c->counter);
+    kly_vec_foreach(RtCharSlot *, sp, &c->slots) slot_free(rt, *sp);
+    kly_vec_free(&c->slots);
+    kly_query_free(rt->ecs, c->q_char);
+    kly_query_free(rt->ecs, c->q_asset);
+    kly_char_base_free(c->base);
+    kly_map_free(&c->recooked);
+    kly_free(c);
+}
+
+void rt_char_asset_cooked(KlyRuntime *rt, uint64_t guid) {
+    if (rt->char_bakes) kly_map_set(&rt->char_bakes->recooked, guid, 1);
+}
+
+/* ---- public ---- */
+
+const KlyCharBase *kly_runtime_char_base(KlyRuntime *rt) { return rt->char_bakes ? load_base(rt, rt->char_bakes) : NULL; }
+
+bool kly_runtime_char_gates(const KlyRuntime *rt, KlyCharGates *out) {
+    gates_of(rt, out);
+    return true;
+}
+
+const KlyCharBake *kly_runtime_char_bake(const KlyRuntime *rt, KlyEntity e) {
+    RtCharSlot *s = rt->char_bakes ? slot_of(rt->char_bakes, e, false) : NULL;
+    return s && s->applied_hash && s->baker && !s->busy ? kly_char_baker_result(s->baker) : NULL;
+}
+
+KlyRuntimeCharStats kly_runtime_char_stats(const KlyRuntime *rt) {
+    KlyRuntimeCharStats st = { 0 };
+    if (!rt->char_bakes) return st;
+    st.characters = rt->char_bakes->slots.len;
+    st.bakes = rt->char_bakes->bakes;
+    st.texture_uploads = rt->char_bakes->uploads;
+    st.base_loaded = rt->char_bakes->base != NULL;
+    return st;
+}

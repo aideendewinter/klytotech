@@ -132,6 +132,28 @@ transient memory. Zone geometry is cooked into instanced and merged draws
 split into clusters, culled on the GPU and drawn with multi-draw-indirect.
 Portal views and world-shift blends are subgraphs per view.
 
+## Characters
+
+`character` generates the base (template mesh, skeleton, shape and
+expression targets) and bakes descriptions (`KlyCharacter`, the content of
+a `.kchar`) into skinned meshes; `kly/char_anim.h` turns a bake into the
+animation contract (`KlySkeleton`, `KlyAnimMesh` with skin, inverse binds
+and morph targets) and retargets clips. In the runtime
+(`runtime_char.c`), every entity with a `KlyCharacter` has a baker: at the
+end of a tick changed characters start baking on the job system, and at
+the start of the next tick the runtime waits for them and puts the
+skeleton and mesh into the animation library, giving the entity a
+`KlyAnimRig` and `KlySkinnedMesh`; from there clips, graphs and GPU
+skinning treat it like any imported model. Bakes are incremental (a slider
+edit re-sums the vertices it touched and re-pushes only the clothing near
+them) and live shape weights skip the mesh entirely. `.kchar` files are
+assets cooked by an importer the character module registers with the
+asset database; the base files are cooked into the project so games ship
+them. Saves store parameters only. `charui` builds the creator screen in
+any kgui context from the parameter metadata and drives a preview entity
+and camera through the ECS; the editor's Character panel shows the same
+controls with ImGui and edits through the undo stack.
+
 ## Editor and play mode
 
 The editor is the runtime plus editor-only panels. Pressing Play starts a
