@@ -807,6 +807,22 @@ static bool cook_registered(const CookInput *in, CookOutput *out) {
     return true;
 }
 
+/* Stored cook errors name files relative to the project ("assets/a.png"),
+ * so they read the same on every machine and in shared projects: every
+ * occurrence of the project directory followed by a separator is cut. */
+static void project_relative(char *text, const char *project_dir) {
+    size_t n = strlen(project_dir);
+    while (n > 1 && (project_dir[n - 1] == '/' || project_dir[n - 1] == '\\')) n--;
+    if (!n) return;
+    for (char *p = text; (p = strstr(p, project_dir)) != NULL;) {
+        if (p[n] != '/' && p[n] != '\\') {
+            p += n;
+            continue;
+        }
+        memmove(p, p + n + 1, strlen(p + n + 1) + 1);
+    }
+}
+
 static void run_cook(void *arg) {
     CookJob *job = (CookJob *)arg;
     CookOutput out = { 0 };
@@ -822,7 +838,10 @@ static void run_cook(void *arg) {
         COOK_ERROR(&out, "can't write the cooked file %s", job->cooked_path);
     }
     CookResult r = { job->in.guid, job->in.key, out.warnings, ok, { 0 } };
-    if (!ok) snprintf(r.error, sizeof r.error, "%s", out.error[0] ? out.error : "the importer failed");
+    if (!ok) {
+        snprintf(r.error, sizeof r.error, "%s", out.error[0] ? out.error : "the importer failed");
+        project_relative(r.error, job->db->project_dir);
+    }
     kly_mutex_lock(&job->db->done_lock);
     kly_vec_push(&job->db->done, r);
     kly_mutex_unlock(&job->db->done_lock);
