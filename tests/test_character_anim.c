@@ -72,8 +72,15 @@ KLY_TEST(character_anim_bake_contract) {
      * result (in the bake's +Z frame) turned by the facing */
     uint32_t nb = kly_skeleton_bone_count(s), nv = b->vertex_count;
     KlyMat4 *models = kly_alloc(sizeof(KlyMat4) * nb), *pal = kly_alloc(sizeof(KlyMat4) * nb);
-    for (uint32_t j = 0; j < nb; ++j) models[j] = kly_skeleton_bone(s, j)->rest_model;
-    kly_anim_palette(m, joint_bones, models, NULL, kly_mat4_identity(), pal);
+    KlyMat4 *inv = kly_alloc(sizeof(KlyMat4) * nb);
+    for (uint32_t j = 0; j < nb; ++j) {
+        models[j] = kly_skeleton_bone(s, j)->rest_model;
+        inv[j] = kly_skeleton_bone(s, j)->rest_model_inverse;
+    }
+    /* the mesh's own inverse binds win over a skeleton fallback (the editor
+     * viewport passes the rest inverses), so the turn survives there too */
+    kly_anim_palette(m, joint_bones, models, inv, kly_mat4_identity(), pal);
+    kly_free(inv);
     float *w = kly_alloc(sizeof(float) * b->morph_count);
     kly_char_bake_morph_weights(b, w);
     KlyVec3 *out = kly_alloc(sizeof(KlyVec3) * nv), *ref = kly_alloc(sizeof(KlyVec3) * nv);
