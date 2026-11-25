@@ -12,7 +12,8 @@
  *                 parent and a tail (the bone's tip in its own space, used by
  *                 IK, stretch-to and damped-track). Immutable once created.
  *   KlyAnimMesh   one deformable mesh: rest geometry in mesh space (render.h
- *                 KlyMeshData), up to four joint influences per vertex, the
+ *                 KlyMeshData), up to eight joint influences per vertex (four,
+ *                 plus an optional second stream of four), the
  *                 joint table (bone names + inverse bind matrices) and morph
  *                 targets (shape keys). Immutable once created.
  *
@@ -26,7 +27,7 @@
  * - Joints bind to bones by name, so meshes skinned to the same skeleton
  *   (body, clothing, hair) share one pose. A joint naming a bone the
  *   skeleton lacks binds to the root and is reported.
- * - Skin weights are normalised at creation (sum 1; all-zero weights become
+ * - Skin weights (both streams together) are normalised at creation (sum 1; all-zero weights become
  *   joint 0 with weight 1). A mesh without skin is rigid: every vertex
  *   follows joint 0 (or the entity, with no joints).
  * - Morph targets store deltas from the basis (rest) geometry, sparse or
@@ -155,6 +156,8 @@ typedef struct KlyAnimMeshDesc {
     KlySkinDesc joints;
     const KlyMorphTargetDesc *morphs;
     uint32_t morph_count;
+    /* Influences five to eight (vertex_count entries, or NULL): needs skin. */
+    const KlyVertexSkin *skin2;
 } KlyAnimMeshDesc;
 
 #define KLY_ANIM_MAX_JOINTS 1024u
@@ -193,6 +196,7 @@ const char *kly_anim_mesh_name(const KlyAnimMesh *m);
  * +Y / +X / 0 when the descriptor had none). */
 KlyMeshData kly_anim_mesh_geometry(const KlyAnimMesh *m);
 const KlyVertexSkin *kly_anim_mesh_skin(const KlyAnimMesh *m); /* NULL if rigid */
+const KlyVertexSkin *kly_anim_mesh_skin2(const KlyAnimMesh *m); /* influences 5-8, NULL if none */
 uint32_t kly_anim_mesh_joint_count(const KlyAnimMesh *m);
 const char *kly_anim_mesh_joint_name(const KlyAnimMesh *m, uint32_t joint);
 const KlyMat4 *kly_anim_mesh_inverse_binds(const KlyAnimMesh *m); /* NULL = from the skeleton */
