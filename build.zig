@@ -32,6 +32,7 @@ const modules = .{
     @import("engine/graph/module.zig"),
     @import("engine/ui/module.zig"),
     @import("engine/text/module.zig"),
+    @import("engine/charui/module.zig"),
     @import("engine/tiles/module.zig"),
     @import("engine/physics/module.zig"),
     @import("engine/rhi/module.zig"),

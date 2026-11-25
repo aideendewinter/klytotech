@@ -18,6 +18,7 @@
 #include "kly/base.h"
 #include "kly/character.h"
 #include "kly/char_anim.h"
+#include "kly/char_creator.h"
 #include "kly/ecs.h"
 #include "kly/fs.h"
 #include "kly/graph.h"
