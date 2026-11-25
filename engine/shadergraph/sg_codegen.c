@@ -13,6 +13,7 @@
 #include "kly/render.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,6 +65,7 @@ typedef struct Gen {
     bool failed;
     bool uses_time;
     uint32_t folded;
+    uint32_t simplified;
     KlyMap emitted;       /* (sub, node) with code */
 } Gen;
 
@@ -435,6 +437,7 @@ static uint32_t variant(const SgNodeDef *d, const void *props) {
     if (sg_node_prop_index(d, "space") >= 0) return (uint32_t)sg_prop_int(d, props, "space", 0);
     if (sg_node_prop_index(d, "op") >= 0) return (uint32_t)sg_prop_int(d, props, "op", 0);
     if (sg_node_prop_index(d, "point") >= 0) return (uint32_t)sg_prop_int(d, props, "point", 0);
+    if (sg_node_prop_index(d, "set") >= 0) return (uint32_t)sg_prop_int(d, props, "set", 0); /* UV set */
     return 0;
 }
 
@@ -454,6 +457,143 @@ static char *expand_variant(Fn *fn, const char *tmpl, uint32_t which, const Tmpl
 static const float g_fallbacks[4][4] = { { 1, 1, 1, 1 }, { 0, 0, 0, 1 }, { 0.5f, 0.5f, 0.5f, 1 }, { 0.5f, 0.5f, 1, 1 } };
 
 static Val node_value(Fn *fn, const KlyGraphNode *n, const SgNodeDef *d, uint32_t k);
+
+/* ---- algebraic simplification ----
+ * Partially constant expressions are rewritten when a constant makes part
+ * of the operation an identity (x + 0, x * 1, lerp(a, b, 0), pow(x, 1),
+ * a branch on a constant condition, ...) or lets the constant part be
+ * computed once (a remap with constant ranges becomes one multiply-add
+ * with the scale and offset folded; a division by a power of two a
+ * multiplication). Constants are combined with single IEEE operations
+ * (correctly rounded everywhere), so the output still only depends on the
+ * graph. Rewrites can change rounding in the last place (remap), never
+ * the value of an exact expression. */
+
+static bool all_lanes(const Val *v, uint32_t dim, float x) {
+    if (!v->cst) return false;
+    uint32_t n = v->t == SG_T_BOOL ? 1 : dim;
+    for (uint32_t i = 0; i < n; i++)
+        if (v->c[i] != x) return false;
+    return true;
+}
+
+static bool power_of_two(float x) {
+    uint32_t bits;
+    memcpy(&bits, &x, sizeof bits);
+    uint32_t e = (bits >> 23) & 0xff;
+    return x != 0.0f && (bits & 0x7fffffu) == 0 && e > 1 && e < 253; /* normal, with a normal reciprocal */
+}
+
+static Val cst_lanes(uint32_t t, const float *c, uint32_t dim) {
+    Val v = cst_val(t, NULL);
+    for (uint32_t i = 0; i < 4; i++) v.c[i] = c[i < dim ? i : 0];
+    for (uint32_t i = dim; i < 4; i++) v.c[i] = t == SG_T_COLOR ? c[i] : 0.0f;
+    return v;
+}
+
+static bool simplify(Fn *fn, uint32_t op, const Val *in, uint32_t t, uint32_t dim, Val *out) {
+    Gen *g = fn->gen;
+    switch (op) {
+    case SG_OP_ADD:
+        if (all_lanes(&in[1], dim, 0.0f)) return *out = in[0], true;
+        if (all_lanes(&in[0], dim, 0.0f)) return *out = in[1], true;
+        return false;
+    case SG_OP_SUB:
+        if (all_lanes(&in[1], dim, 0.0f)) return *out = in[0], true;
+        if (all_lanes(&in[0], dim, 0.0f)) return *out = expr_val(t, afmt(g, "(-%s)", expr(g, &in[1]))), true;
+        return false;
+    case SG_OP_MUL:
+        for (int s = 0; s < 2; s++) {
+            if (all_lanes(&in[s], dim, 1.0f)) return *out = in[1 - s], true;
+            if (all_lanes(&in[s], dim, -1.0f)) return *out = expr_val(t, afmt(g, "(-%s)", expr(g, &in[1 - s]))), true;
+        }
+        return false;
+    case SG_OP_DIV: {
+        if (all_lanes(&in[1], dim, 1.0f)) return *out = in[0], true;
+        if (!in[1].cst) return false;
+        float r[4] = { 0, 0, 0, 0 };
+        for (uint32_t i = 0; i < dim; i++) {
+            if (!power_of_two(in[1].c[i])) return false;
+            r[i] = 1.0f / in[1].c[i]; /* exact: x / 2^k == x * 2^-k */
+        }
+        Val rv = cst_lanes(t, r, dim);
+        *out = expr_val(t, afmt(g, "(%s * %s)", expr(g, &in[0]), lit(g, &rv)));
+        return true;
+    }
+    case SG_OP_LERP:
+        if (all_lanes(&in[2], dim, 0.0f)) return *out = in[0], true;
+        if (all_lanes(&in[2], dim, 1.0f)) return *out = in[1], true;
+        if (in[0].cst && in[1].cst && memcmp(in[0].c, in[1].c, sizeof(float) * dim) == 0) return *out = in[0], true;
+        return false;
+    case SG_OP_CLAMP:
+        if (!in[0].cst && all_lanes(&in[1], dim, 0.0f) && all_lanes(&in[2], dim, 1.0f))
+            return *out = expr_val(t, afmt(g, "saturate(%s)", expr(g, &in[0]))), true;
+        return false;
+    case SG_OP_POW:
+        if (in[0].cst || !in[1].cst) return false;
+        if (all_lanes(&in[1], dim, 1.0f)) return *out = in[0], true;
+        if (all_lanes(&in[1], dim, 0.0f)) {
+            float one[4] = { 1, 1, 1, 1 };
+            return *out = cst_lanes(t, one, dim), true;
+        }
+        if (all_lanes(&in[1], dim, 2.0f)) {
+            const char *x = expr(g, &in[0]);
+            return *out = expr_val(t, afmt(g, "(%s * %s)", x, x)), true;
+        }
+        if (all_lanes(&in[1], dim, 0.5f)) return *out = expr_val(t, afmt(g, "sqrt(%s)", expr(g, &in[0]))), true;
+        return false;
+    case SG_OP_REMAP:
+    case SG_OP_INVLERP: {
+        /* remap: out_min + (x - in_min) * (out_max - out_min) / (in_max - in_min)
+         * inverse lerp: (x - a) / (b - a) */
+        bool remap = op == SG_OP_REMAP;
+        const Val *x = remap ? &in[0] : &in[2], *lo = remap ? &in[1] : &in[0], *hi = remap ? &in[2] : &in[1];
+        if (x->cst || !lo->cst || !hi->cst || (remap && (!in[3].cst || !in[4].cst))) return false;
+        float scale[4] = { 0, 0, 0, 0 }, off[4] = { 0, 0, 0, 0 }, den[4] = { 0, 0, 0, 0 };
+        bool unit = true, no_off = true, no_lo = true, pow2 = true;
+        for (uint32_t i = 0; i < dim; i++) {
+            den[i] = hi->c[i] - lo->c[i];
+            if (den[i] == 0.0f || !isfinite(den[i])) return false;
+            float num = remap ? in[4].c[i] - in[3].c[i] : 1.0f;
+            scale[i] = num / den[i];
+            if (!isfinite(scale[i])) return false;
+            off[i] = remap ? in[3].c[i] : 0.0f;
+            unit = unit && scale[i] == 1.0f;
+            no_off = no_off && off[i] == 0.0f;
+            no_lo = no_lo && lo->c[i] == 0.0f;
+            pow2 = pow2 && power_of_two(den[i]);
+        }
+        const char *e = expr(g, x);
+        if (!no_lo) e = afmt(g, "(%s - %s)", e, lit(g, lo));
+        if (!remap && !pow2) {
+            /* keep the division (1 / (b - a) would round) with b - a folded */
+            Val dv = cst_lanes(t, den, dim);
+            e = afmt(g, "(%s / %s)", e, lit(g, &dv));
+        } else if (!unit) {
+            Val sv = cst_lanes(t, scale, dim);
+            e = afmt(g, "(%s * %s)", e, lit(g, &sv));
+        }
+        if (!no_off) {
+            Val ov = cst_lanes(t, off, dim);
+            e = afmt(g, "(%s + %s)", e, lit(g, &ov));
+        }
+        *out = expr_val(t, e);
+        return true;
+    }
+    case SG_OP_BRANCH:
+        if (!in[0].cst) return false;
+        return *out = in[0].c[0] != 0 ? in[1] : in[2], true;
+    case SG_OP_AND:
+        if (in[0].cst) return *out = in[0].c[0] != 0 ? in[1] : in[0], true;
+        if (in[1].cst) return *out = in[1].c[0] != 0 ? in[0] : in[1], true;
+        return false;
+    case SG_OP_OR:
+        if (in[0].cst) return *out = in[0].c[0] != 0 ? in[0] : in[1], true;
+        if (in[1].cst) return *out = in[1].c[0] != 0 ? in[1] : in[0], true;
+        return false;
+    default: return false;
+    }
+}
 
 /* Values of every output of a generic node (k = the one asked for; the
  * others are computed when asked). */
@@ -487,15 +627,25 @@ static Val generic(Fn *fn, const KlyGraphNode *n, const SgNodeDef *d, uint32_t k
         all_cst = all_cst && ins[i].cst;
     }
     uint32_t out_t = d->out[k].type == SG_T_DYN ? dyn_t : d->out[k].type;
-    /* constant folding: exact ops on constants */
-    if (all_cst && sg_op_exact(d->op)) {
+    /* constant folding: exact ops on constants, and transcendental ones
+     * where their result is exact (sg_eval_exact_special) */
+    if (all_cst && d->op != SG_OP_NONE) {
         SgEvalIn ei = { .dim = dim };
         for (uint32_t i = 0; i < d->nin; i++) memcpy(ei.v[i], ins[i].c, sizeof ei.v[i]);
         ei.mode = sg_node_prop_index(d, "op") >= 0 ? sg_prop_int(d, n->props, "op", 0) : 0;
         float out[SG_MAX_OUT][4];
-        if (sg_eval_op(d->op, &ei, out)) {
+        if (sg_op_exact(d->op) ? sg_eval_op(d->op, &ei, out) : sg_eval_exact_special(d->op, &ei, out)) {
             g->folded++;
             return cst_val(out_t, out[k]);
+        }
+    }
+    /* partially constant expressions: algebraic simplification */
+    if (!all_cst && k == 0 && d->nout == 1) {
+        Val sv;
+        if (simplify(fn, d->op, ins, out_t, dim, &sv)) {
+            g->simplified++;
+            sv.frag = sv.frag || frag;
+            return sv.cst ? sv : temp(fn, n->id, k, sv);
         }
     }
     Tmpl t = { d, n, ins, dyn_t, NULL };
@@ -1080,6 +1230,7 @@ bool sg_generate(const KlyGraph *graph, KlyShaderGraphOutput *out, bool validate
         mp->order = i;
     }
     out->folded = g.folded;
+    out->simplified = g.simplified;
     out->emitted = g.emitted.count;
     kly_vec_foreach(Chunk, c, &g.chunks) chunk_free(c);
     kly_vec_free(&g.chunks);

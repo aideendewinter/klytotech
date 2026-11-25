@@ -15,6 +15,7 @@
 /* Presentation time and the wrapped absolute camera position (material shaders). */
 static void render_view_time(RenderGpuView *gv, const KlyRenderView *v, uint32_t frame) {
     gv->time[0] = v->time_s;
+    gv->time[1] = v->history && v->history->valid ? v->history->prev_time_s : v->time_s; /* animated vertex offsets */
     gv->time[2] = (float)frame;
     const double c[3] = { v->camera_position.x, v->camera_position.y, v->camera_position.z };
     for (int i = 0; i < 3; i++) gv->camera[i] = (float)(c[i] - floor(c[i] / RENDER_WORLD_WRAP) * RENDER_WORLD_WRAP);
@@ -28,6 +29,8 @@ typedef struct ZoneDraw {
     uint32_t draw_flags; /* DRAW_FADE_COMPLEMENT */
     uint32_t item_base, group_base;
     uint32_t passes;     /* KlyViewZone.flags (KLY_VIEW_ZONE_SHADOW_ONLY, _NO_SHADOW) */
+    bool animated_only;  /* velocity pass of a still zone: only groups with animated vertex offsets */
+    uint32_t placements, placement; /* KlyViewZone.placement (NONE = none) */
 } ZoneDraw;
 
 typedef struct SortedGroup {
@@ -230,6 +233,8 @@ static void exec_cull_pass(KlyCmd *cmd, const KlyRgContext *ctx, const void *dat
             .item_lods = z->item_lods.id ? kly_rhi_buffer_bindless(rhi, z->item_lods) : KLY_BINDLESS_NONE,
             .lod_groups = z->lod_groups.id ? kly_rhi_buffer_bindless(rhi, z->lod_groups) : KLY_BINDLESS_NONE,
             .lod_scale = d->lod_scale,
+            .placements = zd->placements,
+            .placement = zd->placement,
         };
         kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
         kly_cmd_dispatch(cmd, (z->item_count + 63) / 64, 1, 1);
@@ -333,6 +338,10 @@ static void draw_group(Binder *b, const ZoneDraw *zd, uint32_t gi, uint32_t view
         .textures = b->textures,
         .morph = z->morph.id && zd->morph > 0 ? kly_rhi_buffer_bindless(b->rhi, z->morph) : KLY_BINDLESS_NONE,
         .morph_t = zd->morph,
+        .attrs = z->attrs.id ? kly_rhi_buffer_bindless(b->rhi, z->attrs) : KLY_BINDLESS_NONE,
+        .layer = KLY_BINDLESS_NONE,
+        .placements = zd->placements,
+        .placement = zd->placement,
     };
     kly_cmd_push_constants(b->cmd, &pc, sizeof pc, 0);
     if (!phases) {
@@ -366,6 +375,7 @@ static void exec_mesh(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
             const ZoneDraw *zd = &d->zones[zi];
             for (uint32_t gi = 0; gi < zd->z->group_count; gi++) {
                 if (zd->z->cpu_groups[gi].pipeline_key & KLY_RENDER_MATERIAL_ALPHA_BLEND) continue;
+                if (zd->animated_only && !render_shader_animated(d->r, group_shader(zd->z, &zd->z->cpu_groups[gi]))) continue;
                 draw_group(&b, zd, gi, view, d->frame, cmds, counts, phases);
             }
         }
@@ -594,6 +604,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     KlyViewOutputs out = { 0 };
     kly_rg_push_scope(g, scope ? scope : "view");
     render_stream_update(r, g); /* streamed textures: once per frame, then every view waits for them */
+    render_zone_uploads_flush(r); /* async zone uploads staged since the last frame */
     const KlyRenderSettings *rs = &r->settings;
     bool full = v->path == KLY_RENDER_PATH_FULL;
     bool reduced = (v->flags & KLY_VIEW_REDUCED) != 0;
@@ -605,7 +616,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     uint32_t n = 0, total_items = 0, total_groups = 0;
     for (uint32_t i = 0; i < v->zone_count; i++) {
         const KlyViewZone *vz = &v->zones[i];
-        if (!vz->zone || !vz->zone->group_count) continue;
+        if (!vz->zone || !vz->zone->group_count || !render_zone_ready(r, vz->zone, g)) continue; /* not on the GPU yet */
         if (rs->view_distance > 0) { /* render.view_distance: the zone's nearest point (the camera is at the origin) */
             KlyAabb b = vz->zone->bounds;
             KlyVec3 lo = kly_v3_add(b.min, vz->offset), hi = kly_v3_add(b.max, vz->offset);
@@ -625,6 +636,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
                                .morph = KLY_CLAMP(vz->morph, 0.0f, 1.0f), .fade = fade,
                                .draw_flags = vz->fade_complement && fade < 1.0f ? DRAW_FADE_COMPLEMENT : 0,
                                .item_base = total_items, .group_base = total_groups, .passes = vz->flags };
+        zones[n].placement = render_placement_add(r, vz, &zones[n].placements);
         total_items += vz->zone->item_count;
         total_groups += vz->zone->group_count;
         n++;
@@ -632,6 +644,8 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
 
     /* ---- temporal state and matrices ---- */
     bool want_taa = full && h && rs->aa == KLY_AA_TAA && !(v->flags & KLY_VIEW_NO_AA);
+    /* temporal upscaling replaces TAA: jittered frames, accumulated at the output size */
+    bool temporal_up = full && h && !(v->flags & KLY_VIEW_NO_AA) && kly_render_temporal_upscaling(r);
     bool culled = v->cull_flags != 0 && n > 0;
     bool want_hiz = culled && (v->cull_flags & KLY_CULL_HIZ) && h;
     if (h && !history_textures(r, h, w, hh, want_taa, want_hiz)) {
@@ -640,9 +654,9 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     }
     uint32_t frame = h ? h->sequence : (uint32_t)r->frame;
     /* AO and fog noise rotates per frame only under TAA (which averages it); otherwise it holds still */
-    uint32_t noise_frame = want_taa ? frame : 0u;
+    uint32_t noise_frame = want_taa || temporal_up ? frame : 0u;
     r->frame++;
-    KlyVec2 jit_px = want_taa ? kly_render_jitter(frame) : kly_v2(0, 0);
+    KlyVec2 jit_px = want_taa || temporal_up ? kly_render_jitter(frame) : kly_v2(0, 0);
     KlyVec2 jit = kly_v2(jit_px.x * 2.0f / (float)w, jit_px.y * 2.0f / (float)hh);
     KlyMat4 proj_jit = render_jitter_proj(v->proj, jit.x, jit.y);
     KlyMat4 vp = kly_mat4_mul(proj_jit, v->view), vp_unjit = kly_mat4_mul(v->proj, v->view);
@@ -923,11 +937,25 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
 
     /* motion vectors of moving zones, where TAA or motion blur can use them */
     bool want_mb = full && rs->motion_blur && !reduced && have_prev;
-    if (full && have_prev && (want_taa || want_mb)) {
+    if (full && have_prev && (want_taa || want_mb || temporal_up)) {
         ZoneDraw *moving = KLY_NEW_ARRAY(ZoneDraw, n ? n : 1);
         uint32_t nm = 0;
-        for (uint32_t zi = 0; zi < n; zi++)
-            if (zones[zi].z->dynamic) moving[nm++] = zones[zi];
+        for (uint32_t zi = 0; zi < n; zi++) {
+            if (zones[zi].z->dynamic) {
+                moving[nm++] = zones[zi];
+                continue;
+            }
+            /* still zones whose materials animate their vertices (waves):
+             * just those groups, offset now against the offset last frame */
+            bool any = false;
+            for (uint32_t gi = 0; gi < zones[zi].z->group_count && !any; gi++)
+                any = !(zones[zi].z->cpu_groups[gi].pipeline_key & KLY_RENDER_MATERIAL_ALPHA_BLEND) &&
+                      render_shader_animated(r, group_shader(zones[zi].z, &zones[zi].z->cpu_groups[gi]));
+            if (any) {
+                moving[nm] = zones[zi];
+                moving[nm++].animated_only = true;
+            }
+        }
         if (nm) {
             out.velocity = kly_rg_texture(g, "velocity", &(KlyRgTextureDesc){ .format = RENDER_VELOCITY_FORMAT, .width = w,
                                                                               .height = hh });
@@ -1079,7 +1107,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         }
         RenderPostInput pin = {
             .hdr = out.hdr, .depth = out.depth, .view_buf = view_buf, .width = w, .height = hh,
-            .history = want_taa ? h : NULL, .taa = want_taa,
+            .history = want_taa && !temporal_up ? h : NULL, .taa = want_taa && !temporal_up,
             .bloom = rs->bloom && !reduced && !(v->flags & KLY_VIEW_NO_BLOOM),
             .fxaa = rs->aa == KLY_AA_FXAA && !(v->flags & KLY_VIEW_NO_AA),
             .motion_blur = want_mb, .velocity = out.velocity,
@@ -1097,11 +1125,17 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         h->prev_vp_jit = vp;
         h->prev_vp_unjit = vp_unjit;
         h->prev_jitter_ndc = jit;
+        h->prev_time_s = v->time_s;
         h->valid = true;
         h->frames++;
         h->sequence++;
         if (want_hiz) h->hiz_valid = true;
     }
+    out.view_constants = view_buf;
+    out.jitter_px = jit_px;
+    out.temporal = temporal_up;
+    out.view = v->view;
+    out.proj = v->proj;
     kly_free(sorted);
     kly_free(tile_masks);
     kly_free(setup);
@@ -1161,9 +1195,10 @@ void kly_render_add_outline(KlyRenderGraph *g, KlyRenderer *r, const KlyRenderVi
     ZoneDraw *zones = KLY_NEW_ARRAY(ZoneDraw, v->zone_count);
     uint32_t n = 0;
     for (uint32_t i = 0; i < v->zone_count; i++) {
-        if (!v->zones[i].zone || !v->zones[i].zone->group_count) continue;
+        if (!v->zones[i].zone || !v->zones[i].zone->group_count || !render_zone_ready(r, v->zones[i].zone, g)) continue;
         zones[n++] = (ZoneDraw){ .z = v->zones[i].zone,
                                  .offset = { v->zones[i].offset.x, v->zones[i].offset.y, v->zones[i].offset.z }, .fade = 1.0f };
+        zones[n - 1].placement = render_placement_add(r, &v->zones[i], &zones[n - 1].placements);
     }
     for (uint32_t zi = 0; zi < n; zi++)
         for (uint32_t gi = 0; gi < zones[zi].z->group_count; gi++)

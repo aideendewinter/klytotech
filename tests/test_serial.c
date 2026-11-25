@@ -66,6 +66,54 @@ KLY_TEST(kdl_errors_report_line) {
     }
 }
 
+/* The parser and writer walk nesting with explicit stacks: a 100k-deep
+ * document parses, writes and parses back (it used to stop at 128 levels,
+ * and the recursion would have overflowed the stack long before 100k). */
+KLY_TEST(kdl_deep_nesting_parses_and_writes_iteratively) {
+    enum { DEPTH = 100000 };
+    KlyStrBuf src = { 0 };
+    for (int i = 0; i < DEPTH; ++i) kly_sb_append_c(&src, i & 1 ? "b 1 {" : "a {");
+    kly_sb_append_c(&src, "/-gone { x { y; }; }\nleaf x=2");
+    for (int i = 0; i < DEPTH; ++i) kly_sb_append_c(&src, "}");
+    kly_sb_append_c(&src, "\nafter\n");
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    KLY_REQUIRE(kly_kdl_parse(&doc, kly_str(kly_sb_cstr(&src))));
+    KLY_EXPECT_EQ_INT(doc.root.child_count, 2);
+    const KlyKdlNode *n = doc.root.first_child;
+    uint32_t depth = 0;
+    while (n->first_child) {
+        KLY_REQUIRE(n->child_count == 1); /* the slashdashed node is gone */
+        n = n->first_child;
+        depth++;
+    }
+    KLY_EXPECT_EQ_INT(depth, DEPTH);
+    KLY_EXPECT_STR(n->name, "leaf");
+    KLY_EXPECT_EQ_INT(kly_kdl_as_int(kly_kdl_get_prop(n, "x"), 0), 2);
+    KLY_EXPECT_STR(doc.root.last_child->name, "after");
+    KlyStrBuf out = { 0 }, out2 = { 0 };
+    kly_kdl_write(&doc.root, &out);
+    KlyKdlDoc back;
+    kly_kdl_init(&back);
+    KLY_REQUIRE(kly_kdl_parse(&back, kly_str(kly_sb_cstr(&out))));
+    kly_kdl_write(&back.root, &out2);
+    KLY_EXPECT(out.len == out2.len && memcmp(out.data, out2.data, out.len) == 0);
+    KLY_EXPECT(out.len < (size_t)DEPTH * 300); /* indentation is capped: linear in the node count */
+    /* unbalanced: still an error, not a crash */
+    KlyKdlDoc bad;
+    kly_kdl_init(&bad);
+    src.len = 0;
+    for (int i = 0; i < DEPTH; ++i) kly_sb_append_c(&src, "a {");
+    KLY_EXPECT(!kly_kdl_parse(&bad, kly_str(kly_sb_cstr(&src))));
+    KLY_EXPECT(strstr(bad.error, "expected '}'") != NULL);
+    kly_kdl_free(&bad);
+    kly_kdl_free(&back);
+    kly_kdl_free(&doc);
+    kly_sb_free(&out);
+    kly_sb_free(&out2);
+    kly_sb_free(&src);
+}
+
 KLY_TEST(kdl_write_roundtrip_deterministic) {
     KlyKdlDoc doc;
     kly_kdl_init(&doc);

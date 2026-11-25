@@ -293,6 +293,60 @@ KLY_TEST(world_reader_lock_excludes_edits) {
     kly_project_destroy(p);
 }
 
+/* Edge edits and extras edits wait for readers too. */
+typedef struct ExtrasReader {
+    KlyWorld *w;
+    KlyZoneKey a, b;
+    _Atomic int stage;
+    uint32_t extras_before, extras_during;
+    KlyEdgeLevel edge_before, edge_during;
+} ExtrasReader;
+
+static void extras_reader_thread(void *arg) {
+    ExtrasReader *rc = arg;
+    KlyProject *p = kly_world_project(rc->w);
+    kly_world_read_lock(rc->w);
+    rc->extras_before = kly_world_extras(rc->w)->root.child_count;
+    rc->edge_before = kly_project_edge_level(p, rc->a, rc->b);
+    atomic_store(&rc->stage, 1);
+    kly_thread_sleep_ms(60);
+    rc->extras_during = kly_world_extras(rc->w)->root.child_count;
+    rc->edge_during = kly_project_edge_level(p, rc->a, rc->b);
+    kly_world_read_unlock(rc->w);
+    atomic_store(&rc->stage, 2);
+}
+
+KLY_TEST(world_reader_lock_covers_edges_and_extras) {
+    KlyProject *p = make_project(NULL);
+    KlyWorld *w = kly_project_world_create(p, &(KlyWorldDesc){ .key = "Main" });
+    KlyZoneKey a = make_zone(w, C(0, 0, 0)), b = make_zone(w, C(5, 0, 0));
+    for (int round = 0; round < 4; ++round) {
+        ExtrasReader rc = { .w = w, .a = a, .b = b };
+        KlyThread t;
+        KLY_REQUIRE(kly_thread_start(&t, "reader", extras_reader_thread, &rc, KLY_THREAD_PRIORITY_NORMAL));
+        while (atomic_load(&rc.stage) < 1) kly_thread_yield();
+        if (round == 0) {
+            KLY_EXPECT(kly_project_edge_set(p, a, b, KLY_EDGE_LOD)); /* waits for the reader */
+        } else if (round == 1) {
+            KLY_EXPECT(kly_project_edge_clear(p, a, b));
+        } else if (round == 2) {
+            KLY_EXPECT(kly_project_portal_edge_add(p, a, b, KLY_EDGE_FULL, true));
+        } else {
+            kly_project_write_lock(p); /* an extras edit */
+            KlyKdlDoc *x = kly_world_extras(w);
+            kly_kdl_add(x, &x->root, "environment");
+            kly_project_write_unlock(p);
+        }
+        KLY_EXPECT_EQ_INT(atomic_load(&rc.stage), 2);
+        kly_thread_join(&t);
+        KLY_EXPECT_EQ_INT(rc.extras_before, rc.extras_during);
+        KLY_EXPECT_EQ_INT(rc.edge_before, rc.edge_during);
+    }
+    KLY_EXPECT_EQ_INT(kly_world_extras(w)->root.child_count, 1);
+    KLY_EXPECT_EQ_INT(kly_project_edge_level(p, a, b), KLY_EDGE_FULL);
+    kly_project_destroy(p);
+}
+
 typedef struct MergeLog {
     int calls;
     KlyZoneKey survivor, absorbed;

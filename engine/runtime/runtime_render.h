@@ -44,6 +44,13 @@ KlyRenderer *rt_render_renderer(const RtRender *r);
  * pipelines of graphs whose code changed (hot reload). Material parameter
  * changes reach zones uploaded afterwards. */
 void rt_render_materials_reload(RtRender *r);
+/* The asset library (materials for skinned meshes and characters). */
+KlySceneAssets *rt_render_scene(const RtRender *r);
+/* Rebuilds an uploaded zone's shader-graph materials (parameter blocks)
+ * from the library, after rt_render_materials_reload. */
+void rt_render_zone_refresh(RtRender *r, RtGpuZone *z);
+/* Whether an uploaded zone's geometry is on the GPU yet (async uploads). */
+bool rt_render_zone_resident(const RtGpuZone *z);
 
 /* ---- any thread (the model library is immutable after creation) ---- */
 
@@ -81,6 +88,12 @@ typedef struct RtDrawZone {
      * of a fade sets fade_complement. */
     float fade;
     bool fade_complement;
+    /* portal ghosts: a rigid transform before the zone's placement at
+     * origin_cell (KlyViewZone.placement), and a clip plane local to that
+     * zone (kept where dot(xyz, p) + w >= 0) */
+    bool placed, clip;
+    KlyMat4 placement;
+    KlyVec4 plane;
     /* A first-person view's own body (runtime_anim.c): how the main view
      * and the portal views of the frame draw it (RT_OWN_*). */
     uint8_t own;
@@ -154,6 +167,8 @@ bool rt_render_offscreen(RtRender *r, const RtFrame *f, uint8_t *rgba);
 bool rt_render_to_texture(RtRender *r, const RtFrame *f, KlyTexture target, bool external, bool first_use);
 bool rt_render_attach_window(RtRender *r, KlyWindow *window);
 bool rt_render_present(RtRender *r, const RtFrame *f);
+/* Swapchain state for kly_runtime_render_stats (false without one). */
+bool rt_render_present_info(const RtRender *r, bool *vsync, uint32_t *width, uint32_t *height, uint32_t *presented);
 /* Drops the GPU copies of a terrain before it is destroyed. */
 void rt_render_terrain_release(RtRender *r, const KlyTerrain *t);
 /* Custom shift composites (render.h): the kly_shift module source, and

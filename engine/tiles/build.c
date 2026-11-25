@@ -8,13 +8,13 @@
 
 /* ---- change tracker ---- */
 
-void kly_tile_dirty_free(KlyTileDirty *d) { kly_map_free(&d->cells); }
+void kly_tile_dirty_free(KlyTileDirty *d) { kly_cell_map_free(&d->cells); }
 
 void kly_tile_dirty_add_flags(KlyTileDirty *d, int32_t x, int32_t y, int32_t z, uint32_t flags) {
-    uint64_t key = tiles_pack_cell(x, y, z);
-    uint64_t *v = kly_map_get_ptr(&d->cells, key);
+    KlyIVec3 key = kly_iv3(x, y, z);
+    uint64_t *v = kly_cell_map_get_ptr(&d->cells, key);
     if (v) *v |= flags;
-    else kly_map_set(&d->cells, key, flags);
+    else kly_cell_map_set(&d->cells, key, flags);
 }
 
 void kly_tile_dirty_add(KlyTileDirty *d, int32_t x, int32_t y, int32_t z) {
@@ -28,11 +28,11 @@ void kly_tile_dirty_add_box(KlyTileDirty *d, KlyCellBox b) {
 }
 
 bool kly_tile_dirty_has(const KlyTileDirty *d, int32_t x, int32_t y, int32_t z) {
-    return kly_map_has(&d->cells, tiles_pack_cell(x, y, z));
+    return kly_cell_map_has(&d->cells, kly_iv3(x, y, z));
 }
 
 uint32_t kly_tile_dirty_flags(const KlyTileDirty *d, int32_t x, int32_t y, int32_t z) {
-    return (uint32_t)kly_map_get_or(&d->cells, tiles_pack_cell(x, y, z), 0);
+    return (uint32_t)kly_cell_map_get_or(&d->cells, kly_iv3(x, y, z), 0);
 }
 
 static int box_cmp(const void *pa, const void *pb) {
@@ -96,22 +96,22 @@ static void merge_boxes(KlyCellBoxList *v, uint32_t *group) {
 
 /* Boxes of cells keyed by packed cell: one per 4^3 block, so merging works
  * on few boxes. block_of (optional) maps a block key to its box index. */
-static void block_boxes(const KlyMap *cells, KlyCellBoxList *v, KlyMap *block_of) {
-    KlyMap local = { 0 };
-    KlyMap *blocks = block_of ? block_of : &local;
+static void block_boxes(const KlyCellMap *cells, KlyCellBoxList *v, KlyCellMap *block_of) {
+    KlyCellMap local = { 0 };
+    KlyCellMap *blocks = block_of ? block_of : &local;
     for (uint32_t i = 0; i < cells->count; ++i) {
-        KlyIVec3 c = tiles_unpack_cell(cells->keys[i]);
-        uint64_t bk = tiles_pack_cell(c.x >> 2, c.y >> 2, c.z >> 2);
+        KlyIVec3 c = cells->keys[i];
+        KlyIVec3 bk = kly_iv3(c.x >> 2, c.y >> 2, c.z >> 2);
         KlyCellBox cb = kly_cell_box(c.x, c.y, c.z, c.x + 1, c.y + 1, c.z + 1);
         uint64_t idx;
-        if (kly_map_get(blocks, bk, &idx)) {
+        if (kly_cell_map_get(blocks, bk, &idx)) {
             v->data[idx] = kly_cell_box_union(v->data[idx], cb);
         } else {
-            kly_map_set(blocks, bk, v->len);
+            kly_cell_map_set(blocks, bk, v->len);
             kly_vec_push(v, cb);
         }
     }
-    kly_map_free(&local);
+    kly_cell_map_free(&local);
 }
 
 void kly_tile_dirty_regions(const KlyTileDirty *d, int32_t margin, KlyCellBoxList *out) {
@@ -164,7 +164,7 @@ typedef struct SolveJob {
     const struct KlyTileBuild *b;  /* read-only while jobs run */
     KlyCellBox seed_box;
     uint64_t seed;
-    KlyMap cells;             /* solve set of this cluster; grows on contradictions */
+    KlyCellMap cells;             /* solve set of this cluster; grows on contradictions */
     bool required;
     Attempt main;
     uint32_t attempts;
@@ -183,9 +183,9 @@ struct KlyTileBuild {
     const KlyTileset *ts;
     KlyTileGrid *grid;
     KlyTileBuildMode mode;
-    KlyMap voxels;                       /* packed voxel -> value */
-    KlyMap intents[KLY_INTENT_SRC_COUNT]; /* packed cell -> packed intent */
-    KlyMap room_intents;
+    KlyCellMap voxels;                       /* packed voxel -> value */
+    KlyCellMap intents[KLY_INTENT_SRC_COUNT]; /* packed cell -> packed intent */
+    KlyCellMap room_intents;
     KlyVec(Room) rooms;
     uint32_t next_room_id;
     KlyIVec3List doors;
@@ -197,8 +197,8 @@ struct KlyTileBuild {
     KlyVec(SolveJob *) jobs;
     KlyJobCounter counter;
     KlyVec(KlyTileChange) cleared;       /* tiles cleared when submitting, flushed by apply */
-    KlyMap touched;                      /* packed cell -> layer mask looked at by this solve */
-    KlyMap solved;                       /* packed cell -> layer mask solved by the last round */
+    KlyCellMap touched;                      /* packed cell -> layer mask looked at by this solve */
+    KlyCellMap solved;                       /* packed cell -> layer mask solved by the last round */
     uint64_t checked;
     /* results of the last applied solve */
     KlyWfcFailureList failures;
@@ -250,7 +250,7 @@ static void attempt_free(Attempt *a) {
 }
 
 static void job_free(SolveJob *j) {
-    kly_map_free(&j->cells);
+    kly_cell_map_free(&j->cells);
     attempt_free(&j->main);
     kly_free(j);
 }
@@ -260,16 +260,16 @@ void kly_tile_build_destroy(KlyTileBuild *b) {
     if (b->jobs.len && b->d.jobs) kly_job_wait(b->d.jobs, &b->counter);
     kly_vec_foreach(SolveJob *, j, &b->jobs) job_free(*j);
     kly_vec_free(&b->jobs);
-    kly_map_free(&b->voxels);
-    for (int s = 0; s < KLY_INTENT_SRC_COUNT; ++s) kly_map_free(&b->intents[s]);
-    kly_map_free(&b->room_intents);
+    kly_cell_map_free(&b->voxels);
+    for (int s = 0; s < KLY_INTENT_SRC_COUNT; ++s) kly_cell_map_free(&b->intents[s]);
+    kly_cell_map_free(&b->room_intents);
     kly_vec_free(&b->rooms);
     kly_vec_free(&b->doors);
     kly_tile_dirty_free(&b->dirty);
     kly_vec_free(&b->rerolls);
     kly_vec_free(&b->cleared);
-    kly_map_free(&b->touched);
-    kly_map_free(&b->solved);
+    kly_cell_map_free(&b->touched);
+    kly_cell_map_free(&b->solved);
     kly_vec_free(&b->failures);
     kly_vec_free(&b->conflicts);
     kly_free(b);
@@ -279,7 +279,7 @@ KlyTileGrid *kly_tile_build_grid(KlyTileBuild *b) { return b->grid; }
 const KlyTileDirty *kly_tile_build_dirty(const KlyTileBuild *b) { return &b->dirty; }
 
 uint8_t kly_tile_build_voxel(const KlyTileBuild *b, int32_t x, int32_t y, int32_t z) {
-    return (uint8_t)kly_map_get_or(&b->voxels, tiles_pack_cell(x, y, z), 0);
+    return (uint8_t)kly_cell_map_get_or(&b->voxels, kly_iv3(x, y, z), 0);
 }
 
 KlyTileIntent kly_tile_build_intent(const KlyTileBuild *b, int32_t x, int32_t y, int32_t z) {
@@ -288,7 +288,7 @@ KlyTileIntent kly_tile_build_intent(const KlyTileBuild *b, int32_t x, int32_t y,
     if (b->voxels.count) {
         for (uint32_t i = 0; i < 8; ++i) {
             int32_t dx = (int32_t)(i & 1u), dz = (int32_t)((i >> 1) & 1u), dy = (int32_t)(i >> 2);
-            if (kly_map_get_or(&b->voxels, tiles_pack_cell(x + dx, y + dy, z + dz), 0)) corners |= (uint8_t)(1u << i);
+            if (kly_cell_map_get_or(&b->voxels, kly_iv3(x + dx, y + dy, z + dz), 0)) corners |= (uint8_t)(1u << i);
         }
     }
     if (corners) {
@@ -297,15 +297,16 @@ KlyTileIntent kly_tile_build_intent(const KlyTileBuild *b, int32_t x, int32_t y,
         /* a shell cell with an empty corner touches the outside */
         if (corners != 0xff) out.flags |= KLY_INTENT_EXTERIOR;
     }
-    uint64_t key = tiles_pack_cell(x, y, z), v;
-    if (kly_map_get(&b->room_intents, key, &v)) {
+    KlyIVec3 key = kly_iv3(x, y, z);
+    uint64_t v;
+    if (kly_cell_map_get(&b->room_intents, key, &v)) {
         KlyTileIntent r = unpack_intent(v);
         out.tags |= r.tags;
         out.flags |= r.flags;
         if (r.flags & KLY_INTENT_HAS_CONNECTS) out.connects |= r.connects;
     }
     for (int s = 0; s < KLY_INTENT_SRC_COUNT; ++s) {
-        if (!kly_map_get(&b->intents[s], key, &v)) continue;
+        if (!kly_cell_map_get(&b->intents[s], key, &v)) continue;
         KlyTileIntent r = unpack_intent(v);
         out.tags |= r.tags;
         out.flags |= r.flags;
@@ -332,12 +333,13 @@ KlyTileBuildMode kly_tile_build_mode(const KlyTileBuild *b) { return b->mode; }
 
 static void set_source_intent(KlyTileBuild *b, uint32_t src, int32_t x, int32_t y, int32_t z, const KlyTileIntent *in,
                               KlyTileChanges *ch) {
-    uint64_t key = tiles_pack_cell(x, y, z), old = 0;
-    bool had = kly_map_get(&b->intents[src], key, &old);
+    KlyIVec3 key = kly_iv3(x, y, z);
+    uint64_t old = 0;
+    bool had = kly_cell_map_get(&b->intents[src], key, &old);
     uint64_t nw = in && in->flags ? pack_intent(*in) : 0;
     if ((had ? old : 0) == nw) return;
-    if (nw) kly_map_set(&b->intents[src], key, nw);
-    else kly_map_remove(&b->intents[src], key);
+    if (nw) kly_cell_map_set(&b->intents[src], key, nw);
+    else kly_cell_map_remove(&b->intents[src], key);
     kly_tile_dirty_add(&b->dirty, x, y, z);
     if (ch) {
         KlyIntentChange c = { kly_iv3(x, y, z), src, unpack_intent(had ? old : 0), unpack_intent(nw) };
@@ -359,9 +361,9 @@ void kly_tile_build_set_intent(KlyTileBuild *b, int32_t x, int32_t y, int32_t z,
 /* ---- Paint / Erase ---- */
 
 static void set_voxel(KlyTileBuild *b, int32_t x, int32_t y, int32_t z, uint8_t value, bool mark) {
-    uint64_t key = tiles_pack_cell(x, y, z);
-    if (value) kly_map_set(&b->voxels, key, value);
-    else kly_map_remove(&b->voxels, key);
+    KlyIVec3 key = kly_iv3(x, y, z);
+    if (value) kly_cell_map_set(&b->voxels, key, value);
+    else kly_cell_map_remove(&b->voxels, key);
     if (!mark) return;
     for (uint32_t i = 0; i < 8; ++i)
         kly_tile_dirty_add(&b->dirty, x - (int32_t)(i & 1u), y - (int32_t)(i >> 2), z - (int32_t)((i >> 1) & 1u));
@@ -415,7 +417,7 @@ static int cand_cmp(const void *pa, const void *pb) {
 /* Recomputes the room-derived intents from the room list. With mark, every
  * cell whose intent changed becomes dirty. */
 static void rooms_rebuild(KlyTileBuild *b, bool mark) {
-    KlyMap nw = { 0 };
+    KlyCellMap nw = { 0 };
     kly_vec_clear(&b->doors);
     b->unreachable = 0;
     uint32_t nr = b->rooms.len;
@@ -566,12 +568,12 @@ static void rooms_rebuild(KlyTileBuild *b, bool mark) {
                         in.flags |= KLY_INTENT_EXTERIOR;
                     }
                     in.flags |= KLY_INTENT_PRESENT;
-                    kly_map_set(&nw, tiles_pack_cell(x, y, z), pack_intent(in));
+                    kly_cell_map_set(&nw, kly_iv3(x, y, z), pack_intent(in));
                 }
         for (uint32_t c = 0; c < cands.len; ++c) {
             if (!is_door[c]) continue;
             KlyIVec3 p = cands.data[c].cell;
-            uint64_t *v = kly_map_get_ptr(&nw, tiles_pack_cell(p.x, p.y, p.z));
+            uint64_t *v = kly_cell_map_get_ptr(&nw, kly_iv3(p.x, p.y, p.z));
             KlyTileIntent in = unpack_intent(*v);
             in.tags = b->tag_doorway;
             *v = pack_intent(in);
@@ -587,21 +589,23 @@ static void rooms_rebuild(KlyTileBuild *b, bool mark) {
     }
     if (mark) {
         for (uint32_t i = 0; i < b->room_intents.count; ++i) {
-            uint64_t k = b->room_intents.keys[i], v;
-            if (!kly_map_get(&nw, k, &v) || v != b->room_intents.values[i]) {
-                KlyIVec3 c = tiles_unpack_cell(k);
+            KlyIVec3 k = b->room_intents.keys[i];
+            uint64_t v;
+            if (!kly_cell_map_get(&nw, k, &v) || v != b->room_intents.values[i]) {
+                KlyIVec3 c = k;
                 kly_tile_dirty_add(&b->dirty, c.x, c.y, c.z);
             }
         }
         for (uint32_t i = 0; i < nw.count; ++i) {
-            uint64_t k = nw.keys[i], v;
-            if (!kly_map_get(&b->room_intents, k, &v) || v != nw.values[i]) {
-                KlyIVec3 c = tiles_unpack_cell(k);
+            KlyIVec3 k = nw.keys[i];
+            uint64_t v;
+            if (!kly_cell_map_get(&b->room_intents, k, &v) || v != nw.values[i]) {
+                KlyIVec3 c = k;
                 kly_tile_dirty_add(&b->dirty, c.x, c.y, c.z);
             }
         }
     }
-    kly_map_free(&b->room_intents);
+    kly_cell_map_free(&b->room_intents);
     b->room_intents = nw;
 }
 
@@ -671,11 +675,11 @@ static void raster_segment(CellPath *path, int32_t x0, int32_t z0, int32_t x1, i
     }
 }
 
-static void line_masks(const CellPath *path, KlyMap *masks) {
+static void line_masks(const CellPath *path, KlyCellMap *masks) {
     for (uint32_t i = 0; i < path->len; ++i) {
         KlyIVec3 c = path->data[i];
-        uint64_t key = tiles_pack_cell(c.x, c.y, c.z);
-        uint64_t m = kly_map_get_or(masks, key, 0);
+        KlyIVec3 key = kly_iv3(c.x, c.y, c.z);
+        uint64_t m = kly_cell_map_get_or(masks, key, 0);
         if (i > 0) {
             int k = kly_connect_index(path->data[i - 1].x - c.x, path->data[i - 1].z - c.z);
             if (k >= 0) m |= 1u << k;
@@ -684,7 +688,7 @@ static void line_masks(const CellPath *path, KlyMap *masks) {
             int k = kly_connect_index(path->data[i + 1].x - c.x, path->data[i + 1].z - c.z);
             if (k >= 0) m |= 1u << k;
         }
-        kly_map_set(masks, key, m | 0x100u); /* bit 8: present */
+        kly_cell_map_set(masks, key, m | 0x100u); /* bit 8: present */
     }
 }
 
@@ -703,20 +707,20 @@ bool kly_tile_line(KlyTileBuild *b, const int32_t (*pts)[2], uint32_t count, int
     finish_pending(b, ch);
     if (!count) return false;
     bool ok = false;
-    KlyMap masks = { 0 };
+    KlyCellMap masks = { 0 };
     for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
         CellPath path = { 0 };
-        kly_map_clear(&masks);
+        kly_cell_map_clear(&masks);
         for (uint32_t i = 0; i + 1 < count; ++i)
             raster_segment(&path, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], y, attempt == 1);
         if (count == 1) kly_vec_push(&path, kly_iv3(pts[0][0], y, pts[0][1]));
         line_masks(&path, &masks);
         ok = true;
         for (uint32_t i = 0; i < masks.count; ++i) {
-            KlyIVec3 c = tiles_unpack_cell(masks.keys[i]);
+            KlyIVec3 c = masks.keys[i];
             uint64_t ev;
             uint8_t m = (uint8_t)masks.values[i];
-            if (kly_map_get(&b->intents[KLY_INTENT_SRC_LINE], masks.keys[i], &ev)) m |= unpack_intent(ev).connects;
+            if (kly_cell_map_get(&b->intents[KLY_INTENT_SRC_LINE], masks.keys[i], &ev)) m |= unpack_intent(ev).connects;
             (void)c;
             if (!line_mask_ok(b, m)) ok = false;
         }
@@ -724,16 +728,16 @@ bool kly_tile_line(KlyTileBuild *b, const int32_t (*pts)[2], uint32_t count, int
         if (!ok && attempt == 0) continue;
     }
     for (uint32_t i = 0; i < masks.count; ++i) {
-        KlyIVec3 c = tiles_unpack_cell(masks.keys[i]);
+        KlyIVec3 c = masks.keys[i];
         uint64_t ev;
         KlyTileIntent in = { 0 };
-        if (kly_map_get(&b->intents[KLY_INTENT_SRC_LINE], masks.keys[i], &ev)) in = unpack_intent(ev);
+        if (kly_cell_map_get(&b->intents[KLY_INTENT_SRC_LINE], masks.keys[i], &ev)) in = unpack_intent(ev);
         in.connects |= (uint8_t)masks.values[i];
         in.tags |= b->tag_line;
         in.flags |= KLY_INTENT_PRESENT | KLY_INTENT_HAS_CONNECTS | KLY_INTENT_EXTERIOR;
         set_source_intent(b, KLY_INTENT_SRC_LINE, c.x, c.y, c.z, &in, ch);
     }
-    kly_map_free(&masks);
+    kly_cell_map_free(&masks);
     return ok;
 }
 
@@ -841,24 +845,24 @@ void kly_tile_reroll(KlyTileBuild *b, KlyCellBox box, uint64_t seed, KlyTileChan
 
 /* ---- propagation ---- */
 
-static void solve_add(KlyMap *m, int32_t x, int32_t y, int32_t z, uint32_t layer, bool required) {
-    uint64_t key = tiles_pack_cell(x, y, z);
+static void solve_add(KlyCellMap *m, int32_t x, int32_t y, int32_t z, uint32_t layer, bool required) {
+    KlyIVec3 key = kly_iv3(x, y, z);
     uint64_t bits = SOLVE_LAYER(layer) | (required ? SOLVE_REQUIRED(layer) : 0u);
-    uint64_t *v = kly_map_get_ptr(m, key);
+    uint64_t *v = kly_cell_map_get_ptr(m, key);
     if (v) *v |= bits;
-    else kly_map_set(m, key, bits);
+    else kly_cell_map_set(m, key, bits);
 }
 
 static void touch(KlyTileBuild *b, int32_t x, int32_t y, int32_t z, uint32_t layer) {
-    uint64_t key = tiles_pack_cell(x, y, z);
-    uint64_t *v = kly_map_get_ptr(&b->touched, key);
+    KlyIVec3 key = kly_iv3(x, y, z);
+    uint64_t *v = kly_cell_map_get_ptr(&b->touched, key);
     if (v) *v |= 1u << layer;
-    else kly_map_set(&b->touched, key, 1u << layer);
+    else kly_cell_map_set(&b->touched, key, 1u << layer);
 }
 
 /* Queues an AUTO entry for repair when its current tile breaks a rule.
  * Locked entries are never re-solved (the final pass reports them). */
-static void consider(KlyTileBuild *b, KlyMap *solve, int32_t x, int32_t y, int32_t z, uint32_t layer) {
+static void consider(KlyTileBuild *b, KlyCellMap *solve, int32_t x, int32_t y, int32_t z, uint32_t layer) {
     b->checked++;
     touch(b, x, y, z, layer);
     KlyTileCell c = kly_tile_grid_get(b->grid, x, y, z, layer);
@@ -869,7 +873,7 @@ static void consider(KlyTileBuild *b, KlyMap *solve, int32_t x, int32_t y, int32
 
 /* The tile at (x, y, z, layer) changed: check it (an AUTO tile restored by
  * undo may no longer fit) and what depends on it. */
-static void check_dependents(KlyTileBuild *b, KlyMap *solve, int32_t x, int32_t y, int32_t z, uint32_t layer) {
+static void check_dependents(KlyTileBuild *b, KlyCellMap *solve, int32_t x, int32_t y, int32_t z, uint32_t layer) {
     consider(b, solve, x, y, z, layer);
     for (uint32_t f = 0; f < KLY_TILE_FACE_COUNT; ++f)
         consider(b, solve, x + kly_face_dx(f), y + kly_face_dy(f), z + kly_face_dz(f), layer);
@@ -888,7 +892,7 @@ static void check_dependents(KlyTileBuild *b, KlyMap *solve, int32_t x, int32_t 
          * take a door, a window can't), the cell is part of the build, and
          * the round that changed the host didn't just solve it too. */
         const TMask *allowed = hv < 0 ? &U->hosted_none[layer] : &U->hosted[layer][hv];
-        if (!tmask_any(allowed) || (kly_map_get_or(&b->solved, tiles_pack_cell(x, y, z), 0) & (1u << up))) continue;
+        if (!tmask_any(allowed) || (kly_cell_map_get_or(&b->solved, kly_iv3(x, y, z), 0) & (1u << up))) continue;
         b->checked++;
         touch(b, x, y, z, up);
         if (has_intent(b, x, y, z)) solve_add(solve, x, y, z, up, false);
@@ -897,17 +901,17 @@ static void check_dependents(KlyTileBuild *b, KlyMap *solve, int32_t x, int32_t 
 
 typedef struct RerollVisit {
     KlyTileBuild *b;
-    KlyMap *solve;
+    KlyCellMap *solve;
 } RerollVisit;
 
 /* Turns the queued changes into the first solve set. */
-static void gather(KlyTileBuild *b, KlyMap *solve) {
-    const KlyMap *d = &b->dirty.cells;
+static void gather(KlyTileBuild *b, KlyCellMap *solve) {
+    const KlyCellMap *d = &b->dirty.cells;
     TileEventList cleared = { 0 };
     /* 1. Intent changes: re-solve, or clear the AUTO tiles of cells that lost it. */
     for (uint32_t i = 0; i < d->count; ++i) {
         if (!(d->values[i] & KLY_DIRTY_INTENT)) continue;
-        KlyIVec3 c = tiles_unpack_cell(d->keys[i]);
+        KlyIVec3 c = d->keys[i];
         bool present = has_intent(b, c.x, c.y, c.z);
         for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
             KlyTileCell t = kly_tile_grid_get(b->grid, c.x, c.y, c.z, l);
@@ -934,7 +938,7 @@ static void gather(KlyTileBuild *b, KlyMap *solve) {
     }
     /* 3. Tile changes (after the clears above, so dependents see the new grid). */
     for (uint32_t i = 0; i < d->count; ++i) {
-        KlyIVec3 c = tiles_unpack_cell(d->keys[i]);
+        KlyIVec3 c = d->keys[i];
         for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
             if (d->values[i] & KLY_DIRTY_TILE(l)) check_dependents(b, solve, c.x, c.y, c.z, l);
             if (d->values[i] & KLY_DIRTY_CHECK(l)) consider(b, solve, c.x, c.y, c.z, l);
@@ -970,7 +974,7 @@ static void attempt_run(const SolveJob *j, KlyWfc *w, bool free_manual, Attempt 
     const KlyTileBuild *b = j->b;
     KlyCellBox box = { { 0, 0, 0 }, { 0, 0, 0 } };
     for (uint32_t i = 0; i < j->cells.count; ++i) {
-        KlyIVec3 c = tiles_unpack_cell(j->cells.keys[i]);
+        KlyIVec3 c = j->cells.keys[i];
         KlyCellBox cb = kly_cell_box(c.x, c.y, c.z, c.x + 1, c.y + 1, c.z + 1);
         box = i ? kly_cell_box_union(box, cb) : cb;
     }
@@ -984,7 +988,7 @@ static void attempt_run(const SolveJob *j, KlyWfc *w, bool free_manual, Attempt 
         for (int32_t z = box.min[2]; z < box.max[2]; ++z)
             for (int32_t x = box.min[0]; x < box.max[0]; ++x) {
                 uint32_t i = kly_wfc_cell_index(box, x, y, z);
-                uint64_t bits = kly_map_get_or(&j->cells, tiles_pack_cell(x, y, z), 0);
+                uint64_t bits = kly_cell_map_get_or(&j->cells, kly_iv3(x, y, z), 0);
                 intents[i] = kly_tile_build_intent(b, x, y, z);
                 for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
                     uint64_t k = (uint64_t)l * vol + i;
@@ -1022,13 +1026,13 @@ static bool job_grow(SolveJob *j, const KlyWfcFailureList *fails) {
             for (int32_t dz = -1; dz <= 1; ++dz)
                 for (int32_t dx = -1; dx <= 1; ++dx) {
                     int32_t x = f->cell.x + dx, y = f->cell.y + dy, z = f->cell.z + dz;
-                    uint64_t key = tiles_pack_cell(x, y, z);
-                    uint64_t bits = kly_map_get_or(&j->cells, key, 0);
+                    KlyIVec3 key = kly_iv3(x, y, z);
+                    uint64_t bits = kly_cell_map_get_or(&j->cells, key, 0);
                     if (bits & SOLVE_LAYER(f->layer)) continue;
                     KlyTileCell c = kly_tile_grid_get(b->grid, x, y, z, f->layer);
                     if (kly_tile_cell_locked(c)) continue;
                     if (c.tile == KLY_TILE_NONE && !has_intent(b, x, y, z)) continue;
-                    kly_map_set(&j->cells, key, bits | SOLVE_LAYER(f->layer));
+                    kly_cell_map_set(&j->cells, key, bits | SOLVE_LAYER(f->layer));
                     grew = true;
                 }
     }
@@ -1057,10 +1061,10 @@ static void job_run(void *arg) {
 
 /* Splits a solve set into clusters (touching cells share one, clusters are
  * at least one fixed cell apart) and creates their jobs in cluster order. */
-static void make_jobs(KlyTileBuild *b, const KlyMap *solve, bool rerolls) {
+static void make_jobs(KlyTileBuild *b, const KlyCellMap *solve, bool rerolls) {
     if (!solve->count) return;
     KlyCellBoxList boxes = { 0 };
-    KlyMap block_of = { 0 };
+    KlyCellMap block_of = { 0 };
     block_boxes(solve, &boxes, &block_of);
     uint32_t *group = KLY_NEW_ARRAY(uint32_t, boxes.len);
     merge_boxes(&boxes, group);
@@ -1076,14 +1080,14 @@ static void make_jobs(KlyTileBuild *b, const KlyMap *solve, bool rerolls) {
         kly_vec_push(&b->jobs, j);
     }
     for (uint32_t i = 0; i < solve->count; ++i) {
-        KlyIVec3 c = tiles_unpack_cell(solve->keys[i]);
-        uint64_t pre = kly_map_get_or(&block_of, tiles_pack_cell(c.x >> 2, c.y >> 2, c.z >> 2), 0);
+        KlyIVec3 c = solve->keys[i];
+        uint64_t pre = kly_cell_map_get_or(&block_of, kly_iv3(c.x >> 2, c.y >> 2, c.z >> 2), 0);
         SolveJob *j = b->jobs.data[first + group[pre]];
-        kly_map_set(&j->cells, solve->keys[i], solve->values[i]);
+        kly_cell_map_set(&j->cells, solve->keys[i], solve->values[i]);
         if (solve->values[i] & SOLVE_REQUIRED_ANY) j->required = true;
     }
     kly_free(group);
-    kly_map_free(&block_of);
+    kly_cell_map_free(&block_of);
     kly_vec_free(&boxes);
 }
 
@@ -1100,14 +1104,14 @@ static void run_jobs(KlyTileBuild *b, bool wait) {
 uint32_t kly_tile_build_solve_async(KlyTileBuild *b) {
     finish_pending(b, NULL);
     if (b->mode == KLY_TILE_MODE_MANUAL) return 0;
-    KlyMap solve = { 0 };
+    KlyCellMap solve = { 0 };
     b->checked = 0;
-    kly_map_clear(&b->touched);
+    kly_cell_map_clear(&b->touched);
     gather(b, &solve);
     kly_tile_dirty_clear(&b->dirty);
     make_jobs(b, &solve, true);
     kly_vec_clear(&b->rerolls);
-    kly_map_free(&solve);
+    kly_cell_map_free(&solve);
     b->submitted = true;
     /* Submit after every cluster is set up: results depend only on the grid. */
     run_jobs(b, false);
@@ -1144,8 +1148,8 @@ static void apply_job(KlyTileBuild *b, SolveJob *j, KlyTileChanges *ch, TileEven
                     uint64_t k = (uint64_t)l * vol + i;
                     if (!a->write[k]) continue;
                     touch(b, x, y, z, l);
-                    uint64_t key = tiles_pack_cell(x, y, z);
-                    kly_map_set(&b->solved, key, kly_map_get_or(&b->solved, key, 0) | (1u << l));
+                    KlyIVec3 key = kly_iv3(x, y, z);
+                    kly_cell_map_set(&b->solved, key, kly_cell_map_get_or(&b->solved, key, 0) | (1u << l));
                     KlyTileCell before = kly_tile_grid_get(b->grid, x, y, z, l);
                     if (!kly_tile_grid_set(b->grid, x, y, z, l, a->out[k])) continue;
                     record_tile(ch, x, y, z, l, before, kly_tile_grid_get(b->grid, x, y, z, l));
@@ -1172,26 +1176,26 @@ bool kly_tile_build_apply(KlyTileBuild *b, KlyTileChanges *ch) {
      * broke and solve that, until nothing more is incompatible. */
     for (uint32_t round = 1;; ++round) {
         TileEventList events = { 0 };
-        kly_map_clear(&b->solved);
+        kly_cell_map_clear(&b->solved);
         if (b->jobs.len) b->stats.rounds++;
         for (uint32_t ji = 0; ji < b->jobs.len; ++ji) {
             apply_job(b, b->jobs.data[ji], ch, &events);
             job_free(b->jobs.data[ji]);
         }
         kly_vec_clear(&b->jobs);
-        KlyMap solve = { 0 };
+        KlyCellMap solve = { 0 };
         kly_vec_foreach(TileEvent, e, &events) check_dependents(b, &solve, e->cell.x, e->cell.y, e->cell.z, e->layer);
         kly_vec_free(&events);
         if (solve.count && round < b->d.max_rounds) {
             make_jobs(b, &solve, false);
             run_jobs(b, true);
         }
-        kly_map_free(&solve);
+        kly_cell_map_free(&solve);
         if (!b->jobs.len) break;
     }
     /* Final pass: whatever this solve looked at and is still broken. */
     for (uint32_t i = 0; i < b->touched.count; ++i) {
-        KlyIVec3 c = tiles_unpack_cell(b->touched.keys[i]);
+        KlyIVec3 c = b->touched.keys[i];
         for (uint32_t l = 0; l < KLY_TILE_LAYER_COUNT; ++l) {
             if (!(b->touched.values[i] & (1u << l))) continue;
             KlyTileViolation v;
@@ -1201,8 +1205,8 @@ bool kly_tile_build_apply(KlyTileBuild *b, KlyTileChanges *ch) {
                           v.other_layer);
         }
     }
-    kly_map_clear(&b->touched);
-    kly_map_clear(&b->solved);
+    kly_cell_map_clear(&b->touched);
+    kly_cell_map_clear(&b->solved);
     b->stats.checked = b->checked;
     b->stats.failures = b->failures.len;
     b->stats.conflicts = b->conflicts.len;
@@ -1244,9 +1248,9 @@ static void apply_changes(KlyTileBuild *b, const KlyTileChanges *c, bool undo) {
     for (uint32_t k = 0; k < n; ++k) {
         const KlyIntentChange *v = &c->intents.data[undo ? n - 1 - k : k];
         KlyTileIntent in = undo ? v->before : v->after;
-        uint64_t key = tiles_pack_cell(v->cell.x, v->cell.y, v->cell.z);
-        if (in.flags) kly_map_set(&b->intents[v->source], key, pack_intent(in));
-        else kly_map_remove(&b->intents[v->source], key);
+        KlyIVec3 key = kly_iv3(v->cell.x, v->cell.y, v->cell.z);
+        if (in.flags) kly_cell_map_set(&b->intents[v->source], key, pack_intent(in));
+        else kly_cell_map_remove(&b->intents[v->source], key);
     }
     n = c->rooms.len;
     for (uint32_t k = 0; k < n; ++k) {
@@ -1320,9 +1324,9 @@ static bool section_owns(const KlyTileSection *s, int32_t x, int32_t y, int32_t 
 }
 
 /* Entries of a map the section owns; sorted by (y, z, x) unless keep_order. */
-static void owned_entries(const KlyMap *m, const KlyTileSection *s, bool keep_order, IntentEntryVec *out) {
+static void owned_entries(const KlyCellMap *m, const KlyTileSection *s, bool keep_order, IntentEntryVec *out) {
     for (uint32_t i = 0; i < m->count; ++i) {
-        KlyIVec3 c = tiles_unpack_cell(m->keys[i]);
+        KlyIVec3 c = m->keys[i];
         if (section_owns(s, c.x, c.y, c.z)) kly_vec_push(out, ((IntentEntry){ c.x, c.y, c.z, m->values[i] }));
     }
     if (!keep_order && out->len > 1) qsort(out->data, out->len, sizeof(IntentEntry), entry_yzx_cmp);
@@ -1360,7 +1364,7 @@ static void stage_commit(KlyTileBuild *b, const IntentStage *st) {
     kly_vec_foreach(const IntentEntry, e, &st->voxels) set_voxel(b, e->x, e->y, e->z, (uint8_t)e->v, false);
     for (int src = 0; src < KLY_INTENT_SRC_COUNT; ++src)
         kly_vec_foreach(const IntentEntry, e, &st->intents[src])
-            kly_map_set(&b->intents[src], tiles_pack_cell(e->x, e->y, e->z), e->v);
+            kly_cell_map_set(&b->intents[src], kly_iv3(e->x, e->y, e->z), e->v);
     kly_vec_foreach(const Room, r, &st->rooms) {
         int32_t at = room_find(b, r->id);
         if (at >= 0) {

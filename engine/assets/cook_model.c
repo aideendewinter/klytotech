@@ -17,6 +17,11 @@
  * kly_assets_json_to_kdl). Embedded images (GLB buffer views, data URIs)
  * are not extracted yet: their texture references stay 0 with a warning.
  *
+ * Second UV sets (TEXCOORD_1) and vertex colours (COLOR_0) are kept in
+ * the UVS1 / COLR sections (format version 3), and a material whose extras
+ * name a shader-graph material (`"kly_material": "water.kmat"`) records its
+ * GUID in MKMT.
+ *
  * Animation data (format version 2): skins (joint nodes in NODE order and
  * inverse bind matrices), per-node skin and default morph weights, morph
  * targets per mesh (sparse deltas of position / normal / tangent, remapped
@@ -43,11 +48,22 @@ typedef struct MorphD {
 
 typedef KlyVec(KlyCookedMorphDelta) DeltaVec;
 
+typedef struct UV1 {
+    float uv[2];
+} UV1;
+typedef struct Color4 {
+    float c[4];
+} Color4;
+
 typedef struct ModelBuild {
     const CookInput *in;
     cgltf_data *data;
     CookWriter w;
     VertexVec verts;
+    KlyVec(UV1) uv1;       /* parallel to verts once any primitive has TEXCOORD_1 */
+    KlyVec(Color4) colors; /* parallel to verts once any primitive has COLOR_0 */
+    KlyVec(uint64_t) kmat; /* per material: .kmat GUID from extras */
+    bool any_kmat;
     SkinVec skin;
     U32Vec indices;
     KlyVec(KlyCookedSubmesh) submeshes;
@@ -203,6 +219,23 @@ static bool is_portal_material(const cgltf_data *d, const cgltf_material *m) {
 
 /* ---- texture references ---- */
 
+/* The GUID of the asset a path names: relative to the glTF's directory,
+ * or (with a leading '/') to assets/; "." and ".." segments resolved. 0
+ * when the file is outside assets/ or has no sidecar. */
+static uint64_t asset_at(ModelBuild *b, const char *path) {
+    KlyStrBuf full = { 0 };
+    if (path[0] == '/') {
+        kly_sb_append_c(&full, b->in->assets_dir);
+    } else {
+        kly_sb_append(&full, kly_path_dirname(kly_str(b->in->source_path)));
+        kly_sb_append_char(&full, '/');
+    }
+    kly_sb_append_c(&full, path);
+    uint64_t guid = assets_path_guid(b->in->assets_dir, kly_sb_cstr(&full));
+    kly_sb_free(&full);
+    return guid;
+}
+
 /* Resolves a texture's image to the GUID of the image asset it names. */
 static KlyCookedTexRef tex_ref(ModelBuild *b, const cgltf_texture_view *tv, float scale) {
     KlyCookedTexRef r = { 0, (uint32_t)(tv->texcoord > 0 ? tv->texcoord : 0), scale };
@@ -214,21 +247,24 @@ static KlyCookedTexRef tex_ref(ModelBuild *b, const cgltf_texture_view *tv, floa
              img->name ? img->name : "");
         return r;
     }
-    /* Path of the image relative to assets/: the glTF's directory plus the
-     * URI, with "." and ".." segments resolved. */
-    KlyStrBuf full = { 0 };
     char *uri = kly_strdup(img->uri);
     cgltf_decode_uri(uri);
-    KlyStr dir = kly_path_dirname(kly_str(b->in->source_path));
-    kly_sb_append(&full, dir);
-    kly_sb_append_char(&full, '/');
-    kly_sb_append_c(&full, uri);
+    r.image_guid = asset_at(b, uri[0] == '/' ? uri + 1 : uri);
+    if (!r.image_guid)
+        WARN(b, "model %s: texture \"%s\" is not an asset under assets/", b->in->source_path, img->uri);
     kly_free(uri);
+    return r;
+}
 
-    size_t root_len = strlen(b->in->assets_dir);
+uint64_t assets_path_guid(const char *assets_dir, const char *abs_path) {
+    /* Path of the file relative to assets/, with "." and ".." resolved. */
+    KlyStrBuf full = { 0 };
+    kly_sb_append_c(&full, abs_path);
+
+    size_t root_len = strlen(assets_dir);
     const char *p = kly_sb_cstr(&full);
     KlyStrBuf rel = { 0 };
-    bool inside = strncmp(p, b->in->assets_dir, root_len) == 0 && p[root_len] == '/';
+    bool inside = strncmp(p, assets_dir, root_len) == 0 && p[root_len] == '/';
     if (inside) {
         const char *s = p + root_len + 1;
         KlyVec(KlyStr) segs = { 0 };
@@ -249,12 +285,10 @@ static KlyCookedTexRef tex_ref(ModelBuild *b, const cgltf_texture_view *tv, floa
         }
         kly_vec_free(&segs);
     }
-    if (inside) r.image_guid = assets_sidecar_guid(b->in->assets_dir, kly_sb_cstr(&rel));
-    if (!r.image_guid)
-        WARN(b, "model %s: texture \"%s\" is not an asset under assets/", b->in->source_path, img->uri);
+    uint64_t guid = inside ? assets_sidecar_guid(assets_dir, kly_sb_cstr(&rel)) : 0;
     kly_sb_free(&rel);
     kly_sb_free(&full);
-    return r;
+    return guid;
 }
 
 static void build_materials(ModelBuild *b) {
@@ -287,16 +321,29 @@ static void build_materials(ModelBuild *b) {
         cm.emissive_tex = tex_ref(b, &m->emissive_texture, 1.0f);
         cm.extras = extras_str(b, &m->extras);
         kly_vec_push(&b->materials, cm);
+        /* a shader-graph material named in the extras */
+        uint64_t kmat = 0;
+        char *path = extras_string(b->data, &m->extras, "kly_material");
+        if (path) {
+            kmat = asset_at(b, path);
+            if (!kmat)
+                WARN(b, "model %s: material \"%s\" names \"%s\", which is not an asset under assets/", b->in->source_path,
+                     m->name ? m->name : "", path);
+            kly_free(path);
+        }
+        b->any_kmat |= kmat != 0;
+        kly_vec_push(&b->kmat, kmat);
     }
 }
 
 /* ---- geometry ---- */
 
-static const cgltf_accessor *find_attr(const cgltf_primitive *p, cgltf_attribute_type type) {
+static const cgltf_accessor *find_attr_n(const cgltf_primitive *p, cgltf_attribute_type type, cgltf_int index) {
     for (cgltf_size i = 0; i < p->attributes_count; ++i)
-        if (p->attributes[i].type == type && p->attributes[i].index == 0) return p->attributes[i].data;
+        if (p->attributes[i].type == type && p->attributes[i].index == index) return p->attributes[i].data;
     return NULL;
 }
+static const cgltf_accessor *find_attr(const cgltf_primitive *p, cgltf_attribute_type type) { return find_attr_n(p, type, 0); }
 
 static KlyVec3 v3p(const float *f) { return kly_v3(f[0], f[1], f[2]); }
 
@@ -366,6 +413,10 @@ static void read_primitive(ModelBuild *b, uint32_t mesh_index, const cgltf_mesh 
     const cgltf_accessor *nrm = find_attr(p, cgltf_attribute_type_normal);
     const cgltf_accessor *tan = find_attr(p, cgltf_attribute_type_tangent);
     const cgltf_accessor *uv = find_attr(p, cgltf_attribute_type_texcoord);
+    const cgltf_accessor *uv1 = find_attr_n(p, cgltf_attribute_type_texcoord, 1);
+    const cgltf_accessor *col = find_attr(p, cgltf_attribute_type_color);
+    if (uv1 && uv1->count != pos->count) uv1 = NULL;
+    if (col && col->count != pos->count) col = NULL;
     const cgltf_accessor *jnt = find_attr(p, cgltf_attribute_type_joints);
     const cgltf_accessor *wgt = find_attr(p, cgltf_attribute_type_weights);
     bool skinned = jnt && wgt && jnt->count == pos->count && wgt->count == pos->count;
@@ -373,11 +424,20 @@ static void read_primitive(ModelBuild *b, uint32_t mesh_index, const cgltf_mesh 
 
     KlyCookedVertex *v = KLY_NEW_ARRAY(KlyCookedVertex, vc);
     KlyCookedSkin *sk = skinned ? KLY_NEW_ARRAY(KlyCookedSkin, vc) : NULL;
+    UV1 *u1 = uv1 ? KLY_NEW_ARRAY(UV1, vc) : NULL;
+    Color4 *cl = col ? KLY_NEW_ARRAY(Color4, vc) : NULL;
     for (uint32_t i = 0; i < vc; ++i) {
         cgltf_accessor_read_float(pos, i, v[i].position, 3);
         if (nrm && i < nrm->count) cgltf_accessor_read_float(nrm, i, v[i].normal, 3);
         if (tan && i < tan->count) cgltf_accessor_read_float(tan, i, v[i].tangent, 4);
         if (uv && i < uv->count) cgltf_accessor_read_float(uv, i, v[i].uv, 2);
+        if (u1) cgltf_accessor_read_float(uv1, i, u1[i].uv, 2);
+        if (cl) {
+            /* COLOR_0 is vec3 or vec4 (float or normalized integers); alpha defaults to 1 */
+            float c[4] = { 1, 1, 1, 1 };
+            cgltf_accessor_read_float(col, i, c, cgltf_num_components(col->type) >= 4 ? 4 : 3);
+            for (int k = 0; k < 4; k++) cl[i].c[k] = isfinite(c[k]) ? c[k] : 1.0f;
+        }
         if (sk) {
             cgltf_uint j[4] = { 0 };
             cgltf_accessor_read_uint(jnt, i, j, 4);
@@ -417,6 +477,8 @@ static void read_primitive(ModelBuild *b, uint32_t mesh_index, const cgltf_mesh 
         WARN(b, "model %s: mesh %u has invalid indices (skipped)", b->in->source_path, mesh_index);
         kly_free(v);
         kly_free(sk);
+        kly_free(u1);
+        kly_free(cl);
         kly_free(idx);
         kly_free(md);
         return;
@@ -433,6 +495,8 @@ static void read_primitive(ModelBuild *b, uint32_t mesh_index, const cgltf_mesh 
             v[i].tangent[0] = t.x, v[i].tangent[1] = t.y, v[i].tangent[2] = t.z, v[i].tangent[3] = 1.0f;
         }
     if (skinned) flags |= KLY_SUBMESH_SKINNED;
+    if (u1) flags |= KLY_SUBMESH_HAS_UV1;
+    if (cl) flags |= KLY_SUBMESH_HAS_COLOR;
 
     if (b->optimize) {
         meshopt_optimizeVertexCache(idx, idx, ic, vc);
@@ -441,6 +505,8 @@ static void read_primitive(ModelBuild *b, uint32_t mesh_index, const cgltf_mesh 
         meshopt_remapIndexBuffer(idx, idx, ic, remap);
         meshopt_remapVertexBuffer(v, v, vc, sizeof *v, remap);
         if (sk) meshopt_remapVertexBuffer(sk, sk, vc, sizeof *sk, remap);
+        if (u1) meshopt_remapVertexBuffer(u1, u1, vc, sizeof *u1, remap);
+        if (cl) meshopt_remapVertexBuffer(cl, cl, vc, sizeof *cl, remap);
         for (uint32_t t = 0; t < tc; t++)
             meshopt_remapVertexBuffer(md + (size_t)t * vc, md + (size_t)t * vc, vc, sizeof *md, remap);
         kly_free(remap);
@@ -482,7 +548,18 @@ static void read_primitive(ModelBuild *b, uint32_t mesh_index, const cgltf_mesh 
     }
 
     kly_vec_push(&b->submeshes, sm);
+    /* second UV set and colours: parallel to the vertices from the first
+     * primitive that has them (earlier ones backfilled with UV set 0 / white) */
+    uint32_t before = b->verts.len;
     for (uint32_t i = 0; i < vc; ++i) kly_vec_push(&b->verts, v[i]);
+    if (u1 && !b->uv1.len)
+        for (uint32_t i = 0; i < before; ++i) kly_vec_push(&b->uv1, ((UV1){ { b->verts.data[i].uv[0], b->verts.data[i].uv[1] } }));
+    if (cl && !b->colors.len)
+        for (uint32_t i = 0; i < before; ++i) kly_vec_push(&b->colors, ((Color4){ { 1, 1, 1, 1 } }));
+    if (b->uv1.len)
+        for (uint32_t i = 0; i < vc; ++i) kly_vec_push(&b->uv1, u1 ? u1[i] : (UV1){ { v[i].uv[0], v[i].uv[1] } });
+    if (b->colors.len)
+        for (uint32_t i = 0; i < vc; ++i) kly_vec_push(&b->colors, cl ? cl[i] : (Color4){ { 1, 1, 1, 1 } });
     if (sk && !b->any_skin) {
         /* First skinned primitive: backfill zero weights for earlier ones. */
         kly_vec_resize(&b->skin, b->verts.len - vc);
@@ -513,6 +590,8 @@ static void read_primitive(ModelBuild *b, uint32_t mesh_index, const cgltf_mesh 
     }
     kly_free(v);
     kly_free(sk);
+    kly_free(u1);
+    kly_free(cl);
     kly_free(idx);
     kly_free(md);
 }
@@ -810,12 +889,18 @@ bool cook_model(const CookInput *in, CookOutput *out) {
     OPT_SECTION('A', 'K', 'E', 'Y', b.akeys);
 #undef OPT_SECTION
     if (pairs) cw_section(&b.w, KLY_FOURCC('M', 'P', 'A', 'R'), b.meshes.len, pairs, sizeof(uint32_t) * b.meshes.len);
+    if (b.uv1.len) cw_section(&b.w, KLY_FOURCC('U', 'V', 'S', '1'), b.uv1.len, b.uv1.data, sizeof(UV1) * b.uv1.len);
+    if (b.colors.len) cw_section(&b.w, KLY_FOURCC('C', 'O', 'L', 'R'), b.colors.len, b.colors.data, sizeof(Color4) * b.colors.len);
+    if (b.any_kmat) cw_section(&b.w, KLY_FOURCC('M', 'K', 'M', 'T'), b.kmat.len, b.kmat.data, sizeof(uint64_t) * b.kmat.len);
     kly_free(pairs);
     cw_finish(&b.w, out);
     out->warnings = b.warnings;
 
     cw_free(&b.w);
     kly_vec_free(&b.verts);
+    kly_vec_free(&b.uv1);
+    kly_vec_free(&b.colors);
+    kly_vec_free(&b.kmat);
     kly_vec_free(&b.skin);
     kly_vec_free(&b.indices);
     kly_vec_free(&b.submeshes);

@@ -375,9 +375,12 @@ KlyShiftSystem *kly_runtime_shifts(const KlyRuntime *rt);
  * may be NULL), in the project's shaders/, assets/ or assets/shaders/,
  * compiled with slangc ($KLY_SLANGC, else slangc on PATH)
  * against the kly_shift module (render.h, "Custom shift composites") into
- * <project>/.klyto/shaders/, reused while unchanged. Effects compile when
- * they load, and at creation with cook_assets. False (logged) on failure:
- * the effect then draws as a crossfade. Tooling: not simulation state. */
+ * <project>/.klyto/shaders/ and the shipped cache <project>/shaders/compiled/
+ * (committed with the project: a game reads its SPIR-V and never needs
+ * slangc), reused while unchanged. Effects compile when they load, and at
+ * creation with cook_assets, where a composite that can't be compiled
+ * fails creation (logged). False (logged) on failure: the effect then
+ * draws as a crossfade. Tooling: not simulation state. */
 bool kly_runtime_compile_shift_shader(KlyRuntime *rt, const char *name, const char *kfx_path);
 /* Physics content the runtime builds itself: static colliders for solved
  * tiles (one triangle-mesh body per chunk of 8 x 8 tile columns of a zone,
@@ -717,6 +720,12 @@ typedef struct KlyRuntimeRenderStats {
      * (with the headless mesh's triangles) */
     uint32_t skinned;
     uint32_t own_shadow, own_headless, own_headless_triangles;
+    /* Presentation into KlyRuntimeDesc.window (all 0 without a swapchain):
+     * its size and whether it presents with vsync (FIFO). */
+    bool swapchain;
+    bool vsync;
+    uint32_t present_width, present_height;
+    uint32_t presented;         /* frames presented so far */
 } KlyRuntimeRenderStats;
 KlyRuntimeRenderStats kly_runtime_render_stats(const KlyRuntime *rt);
 

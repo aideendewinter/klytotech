@@ -201,6 +201,43 @@ KLY_TEST(build_paint_corner_rules_pick_shells) {
     kly_tileset_free(&ts);
 }
 
+/* Intent layers key cells by full 32-bit coordinates: cells 2^21 apart used
+ * to share a packed key (painting one painted the other), and builds far from
+ * the origin now solve like near ones. */
+KLY_TEST(build_intent_layers_cover_the_full_cell_range) {
+    KlyTileset ts;
+    load(&ts, shell_kit);
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 3 });
+    kly_tile_paint(b, kly_cell_box(0, 0, 0, 4, 1, 3), 1, NULL);
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    uint64_t near = kly_tile_grid_count(g);
+    KLY_EXPECT(near > 0);
+    const int32_t alias = 1 << 21;
+    KLY_EXPECT_EQ_INT(kly_tile_build_voxel(b, alias, 0, 0), 0);
+    KLY_EXPECT_EQ_INT(kly_tile_build_voxel(b, 0, alias, 0), 0);
+    KLY_EXPECT_EQ_INT(kly_tile_build_voxel(b, 0, 0, -alias * 8), 0);
+    KlyTileIntent in = { kly_tileset_tag_bit(&ts, "outside"), 0, 0, KLY_INTENT_EXTERIOR };
+    kly_tile_build_set_intent(b, alias + 40, 0, 0, &in, NULL);
+    KLY_EXPECT(kly_tile_build_intent(b, 40, 0, 0).flags == 0);
+    kly_tile_build_set_intent(b, alias + 40, 0, 0, NULL, NULL);
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    /* The same footprint far out, past every 21-bit boundary. */
+    const int32_t fx = 1500000000, fy = -1200000000, fz = -2000000000;
+    kly_tile_paint(b, kly_cell_box(fx, fy, fz, fx + 4, fy + 1, fz + 3), 1, NULL);
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    KLY_EXPECT(kly_tile_grid_count(g) > near);
+    check_corners(&ts, g, b, kly_cell_box(fx - 3, fy - 3, fz - 3, fx + 7, fy + 3, fz + 6));
+    check_corners(&ts, g, b, kly_cell_box(-3, -3, -3, 7, 3, 6));
+    KLY_EXPECT_EQ_INT(kly_tile_build_voxel(b, fx & (alias - 1), fy & (alias - 1), fz & (alias - 1)), 0);
+    kly_tile_paint(b, kly_cell_box(fx, fy, fz, fx + 4, fy + 1, fz + 3), 0, NULL);
+    KLY_EXPECT(kly_tile_build_solve(b, NULL));
+    KLY_EXPECT_EQ_U64(kly_tile_grid_count(g), near);
+    kly_tile_build_destroy(b);
+    kly_tile_grid_destroy(g);
+    kly_tileset_free(&ts);
+}
+
 KLY_TEST(build_paint_resolves_only_changed_cells) {
     KlyTileset ts;
     load(&ts, shell_kit);

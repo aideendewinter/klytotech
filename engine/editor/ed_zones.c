@@ -389,6 +389,7 @@ typedef struct SectionGlue {
     EdSectionWriteFn write;
     EdSectionReadFn read;
     void *user;
+    EdSectionDiscardFn discard;
 } SectionGlue;
 
 static void glue_write(void *user, KlyWorld *w, KlyZoneKey zone, KlyKdlDoc *doc, KlyKdlNode *node) {
@@ -402,10 +403,18 @@ static bool glue_read(void *user, KlyWorld *w, KlyZoneKey zone, const KlyKdlNode
     return g->read(g->user, zone, node, err);
 }
 
-void *ed_register_zone_section(KlyEditor *ed, const char *name, EdSectionWriteFn wfn, EdSectionReadFn rfn, void *user) {
+static void glue_discard(void *user, KlyWorld *w, KlyZoneKey zone) {
+    (void)w;
+    SectionGlue *g = user;
+    g->discard(g->user, zone);
+}
+
+void *ed_register_zone_section(KlyEditor *ed, const char *name, EdSectionWriteFn wfn, EdSectionReadFn rfn,
+                               EdSectionDiscardFn dfn, void *user) {
     /* The returned record must outlive the project (the caller frees it). */
     SectionGlue *g = KLY_NEW(SectionGlue);
-    *g = (SectionGlue){ wfn, rfn, user };
-    kly_project_register_zone_section(ed->project, &(KlyZoneSectionDesc){ .name = name, .write = glue_write, .read = glue_read, .user = g });
+    *g = (SectionGlue){ wfn, rfn, user, dfn };
+    kly_project_register_zone_section(ed->project, &(KlyZoneSectionDesc){ .name = name, .write = glue_write, .read = glue_read,
+                                                                          .user = g, .discard = dfn ? glue_discard : NULL });
     return g;
 }

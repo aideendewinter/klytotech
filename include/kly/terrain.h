@@ -90,6 +90,11 @@ typedef struct KlyTerrainLayer {
     char name[KLY_TERRAIN_NAME_MAX];
     KlyVec4 color;            /* linear albedo */
     float detail;             /* 0..1 strength of the procedural detail variation */
+    /* A shader-graph material (.kmat asset GUID, kly/material.h) the layer
+     * is drawn with in lit views, weighted by its splat weight; 0 = the
+     * colour and detail above (also the fallback until its shader is
+     * available). Settings text: `material=<guid>`. */
+    uint64_t material;
 } KlyTerrainLayer;
 
 typedef enum KlyFoliageShape {

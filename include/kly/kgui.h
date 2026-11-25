@@ -501,9 +501,8 @@ void kly_gui_unload_style(KlyGuiCtx *ctx, KlyGuiSheetId sheet);
  *
  * Containers (box, button, list, scroll) are opened and must be closed;
  * leaves (text, image, slider, edit, custom) are not. Property calls apply
- * to the most recently created node. */
-
-#define KLY_GUI_BUILD_DEPTH 64
+ * to the most recently created node. Nesting depth is not limited (the open
+ * containers are kept in a growing stack). */
 
 typedef struct KlyGuiPendingNav {
     KlyEntity node;
@@ -514,8 +513,8 @@ typedef struct KlyGuiPendingNav {
 typedef struct KlyGuiBuilder {
     KlyGuiCtx *ctx;
     KlyEntity parent;              /* attach point given to build_begin */
-    KlyEntity stack[KLY_GUI_BUILD_DEPTH];
-    uint32_t depth;
+    KlyVec(KlyEntity) stack;       /* open containers */
+    uint32_t depth;                /* stack.len */
     KlyEntity last;                /* node property calls apply to */
     KlyVec(KlyEntity) tops;        /* top-level nodes created */
     bool failed;

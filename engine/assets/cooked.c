@@ -118,7 +118,9 @@ static const KlyCookedHeader *check_header(const void *data, size_t size, uint32
     if (!data || size < sizeof(KlyCookedHeader) || ((uintptr_t)data & 7)) return NULL;
     const KlyCookedHeader *h = (const KlyCookedHeader *)data;
     uint32_t version = kind == KLY_COOKED_MODEL ? KLY_COOKED_MODEL_VERSION : KLY_COOKED_FORMAT_VERSION;
-    if (h->magic != KLY_COOKED_MAGIC || h->kind != kind || h->version != version ||
+    /* model files of version 2 lack only optional sections */
+    bool old_model = kind == KLY_COOKED_MODEL && h->version == 2u;
+    if (h->magic != KLY_COOKED_MAGIC || h->kind != kind || (h->version != version && !old_model) ||
         h->file_size != size || h->section_count > 64 ||
         sizeof *h + (uint64_t)h->section_count * sizeof(KlyCookedSection) > size)
         return NULL;
@@ -226,6 +228,14 @@ bool kly_cooked_model_view(const void *data, size_t size, KlyModelView *v) {
     ok = ok && get_array(d, h, KLY_FOURCC('M', 'P', 'A', 'R'), sizeof(uint32_t), (const void **)&v->morph_pairs, &pair_count);
     if (!ok || (v->skin && skin_count != v->vertex_count)) return false;
     if (v->morph_pairs && pair_count != v->mesh_count) return false;
+    /* second UV set, colours, shader-graph materials: exactly one entry per vertex / material */
+    uint32_t uv1_count = 0, color_count = 0, kmat_count = 0;
+    ok = get_array(d, h, KLY_FOURCC('U', 'V', 'S', '1'), sizeof(float) * 2, (const void **)&v->uv1, &uv1_count) &&
+         get_array(d, h, KLY_FOURCC('C', 'O', 'L', 'R'), sizeof(float) * 4, (const void **)&v->colors, &color_count) &&
+         get_array(d, h, KLY_FOURCC('M', 'K', 'M', 'T'), sizeof(uint64_t), (const void **)&v->material_kmat, &kmat_count);
+    if (!ok || (v->uv1 && uv1_count != v->vertex_count) || (v->colors && color_count != v->vertex_count) ||
+        (v->material_kmat && kmat_count != v->material_count))
+        return false;
     for (uint32_t i = 0; v->morph_pairs && i < pair_count; ++i)
         if (v->morph_pairs[i] != UINT32_MAX && (v->morph_pairs[i] >= v->mesh_count || v->morph_pairs[v->morph_pairs[i]] != i))
             return false;

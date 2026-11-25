@@ -724,6 +724,9 @@ static uint64_t walk_model(const KlyModelView *v) {
             for (uint32_t i = 0; i < sm->index_count; ++i) sum += v->indices[sm->first_index + i];
             for (uint32_t i = 0; i < sm->vertex_count; ++i) sum += fuzz_bits(v->vertices[sm->base_vertex + i].position[0]);
             if (sm->material >= 0) sum += fuzz_bits(v->materials[sm->material].roughness);
+            if (sm->material >= 0 && v->material_kmat) sum += v->material_kmat[sm->material];
+            for (uint32_t i = 0; v->uv1 && i < sm->vertex_count; ++i) sum += fuzz_bits(v->uv1[(sm->base_vertex + i) * 2 + 1]);
+            for (uint32_t i = 0; v->colors && i < sm->vertex_count; ++i) sum += fuzz_bits(v->colors[(sm->base_vertex + i) * 4 + 3]);
         }
     }
     for (uint32_t n = 0; n < v->node_count; ++n) {
@@ -745,7 +748,12 @@ KLY_TEST(import_cooked_readers_fuzz) {
         KlyCookedMaterial mat = { 0 };
         KlyCookedMesh mesh = { cw_str(&w, "mesh"), 0, 2, 0 };
         KlyCookedNode nodes[2] = { { cw_str(&w, "root"), -1, 0, 0, { 1 } }, { 0, 0, -1, 0, { 1 } } };
+        float uv1[8] = { 0 }, col[16] = { 0 };
+        uint64_t kmat = 77;
         cw_section(&w, KLY_FOURCC('V', 'E', 'R', 'T'), 4, vtx, sizeof vtx);
+        cw_section(&w, KLY_FOURCC('U', 'V', 'S', '1'), 4, uv1, sizeof uv1);
+        cw_section(&w, KLY_FOURCC('C', 'O', 'L', 'R'), 4, col, sizeof col);
+        cw_section(&w, KLY_FOURCC('M', 'K', 'M', 'T'), 1, &kmat, sizeof kmat);
         cw_section(&w, KLY_FOURCC('I', 'N', 'D', 'X'), 6, idx, sizeof idx);
         cw_section(&w, KLY_FOURCC('S', 'U', 'B', 'M'), 2, sm, sizeof sm);
         cw_section(&w, KLY_FOURCC('M', 'E', 'S', 'H'), 1, &mesh, sizeof mesh);
@@ -892,5 +900,84 @@ KLY_TEST(import_gltf_morph_pairs) {
     KLY_EXPECT_EQ_INT(v.morph_pairs[3], UINT32_MAX);
     KLY_EXPECT_EQ_INT(v.morph_pairs[4], UINT32_MAX);
     KLY_EXPECT(c.info.warnings >= 2);
+    cooked_done(&c);
+}
+
+/* A second UV set, vertex colours and a material naming a shader-graph
+ * material (format version 3): imported, kept through the optimiser's
+ * vertex remap, backfilled for primitives without them, and checked by
+ * the reader (section sizes must match the vertices / materials). */
+KLY_TEST(import_gltf_uv1_colors_and_material_kmat) {
+    new_project("uv1");
+    char p[1024];
+    snprintf(p, sizeof p, "%s/mats", assets_dir());
+    kly_fs_mkdirs(p);
+    snprintf(p, sizeof p, "%s/mats/water.kmat", assets_dir());
+    const char *kmat = "material version=1 shader=0 {\n}\n";
+    kly_fs_write(p, kmat, strlen(kmat));
+    static const float pos[12] = { 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0 };
+    static const float uv[8] = { 0, 0, 1, 0, 1, 1, 0, 1 };
+    static const float uv1[8] = { 0.5f, 0.25f, 0.75f, 0.25f, 0.75f, 0.5f, 0.5f, 0.5f };
+    static const uint8_t col[16] = { 255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0, 255, 255, 255, 255 };
+    static const uint32_t idx[6] = { 0, 1, 2, 0, 2, 3 };
+    static const float tri[9] = { 0, 0, 2, 1, 0, 2, 0, 1, 2 };
+    GPrim plain = { tri, NULL, NULL, 3, NULL, 0, 1, NULL, NULL, NULL };
+    GPrim quad = { pos, NULL, uv, 4, idx, 6, 0, NULL, NULL, NULL, uv1, col };
+    GPrim prims[2] = { plain, quad }; /* the plain one first: backfilled */
+    GMesh mesh = { "Pond", prims, 2, NULL };
+    GMat mats[2] = { { "Water", { 1, 1, 1, 1 }, 0, 0.1f, NULL, "{\"kly_material\": \"../mats/water.kmat\"}", 0 },
+                     { "Rock", { 1, 1, 1, 1 }, 0, 1, NULL, NULL, 0 } };
+    GModel m = { &mesh, 1, mats, 2, NULL, 0 };
+    snprintf(p, sizeof p, "%s/models", assets_dir());
+    kly_fs_mkdirs(p);
+    KLY_REQUIRE(fx_write_gltf(p, "pond", &m));
+    Cooked c;
+    KLY_REQUIRE(cook_one(&c, "models/pond.gltf"));
+    KlyModelView v;
+    KLY_REQUIRE(kly_cooked_model_view(c.file.data, c.file.size, &v));
+    KLY_EXPECT_EQ_INT(v.header->version, KLY_COOKED_MODEL_VERSION);
+    KLY_REQUIRE(v.uv1 != NULL && v.colors != NULL && v.material_kmat != NULL);
+    KLY_EXPECT_EQ_U64(v.material_kmat[0], kly_assets_find(c.db, "mats/water.kmat"));
+    KLY_EXPECT(v.material_kmat[0] != 0);
+    KLY_EXPECT_EQ_U64(v.material_kmat[1], 0);
+    KLY_REQUIRE(v.submesh_count == 2);
+    const KlyCookedSubmesh *sp = &v.submeshes[0], *sq = &v.submeshes[1];
+    KLY_EXPECT(!(sp->flags & KLY_SUBMESH_HAS_UV1) && !(sp->flags & KLY_SUBMESH_HAS_COLOR));
+    KLY_EXPECT((sq->flags & KLY_SUBMESH_HAS_UV1) && (sq->flags & KLY_SUBMESH_HAS_COLOR));
+    /* backfill: the plain triangle is white with its first UV set */
+    for (uint32_t i = 0; i < sp->vertex_count; i++) {
+        uint32_t vi = sp->base_vertex + i;
+        for (int k = 0; k < 4; k++) KLY_EXPECT_NEAR(v.colors[vi * 4 + k], 1, 0);
+        KLY_EXPECT_NEAR(v.uv1[vi * 2], v.vertices[vi].uv[0], 0);
+    }
+    /* the quad: each vertex keeps its own UV1 and colour after the remap
+     * (matched by position) */
+    uint32_t matched = 0;
+    for (uint32_t i = 0; i < sq->vertex_count; i++) {
+        uint32_t vi = sq->base_vertex + i;
+        for (uint32_t s = 0; s < 4; s++) {
+            if (v.vertices[vi].position[0] != pos[s * 3] || v.vertices[vi].position[1] != pos[s * 3 + 1]) continue;
+            KLY_EXPECT_NEAR(v.uv1[vi * 2], uv1[s * 2], 0);
+            KLY_EXPECT_NEAR(v.uv1[vi * 2 + 1], uv1[s * 2 + 1], 0);
+            for (int k = 0; k < 4; k++) KLY_EXPECT_NEAR(v.colors[vi * 4 + k], col[s * 4 + k] / 255.0f, 1e-6);
+            matched++;
+        }
+    }
+    KLY_EXPECT_EQ_INT(matched, 4);
+    /* the reader rejects a colour section one vertex short */
+    {
+        CookWriter w;
+        CookOutput o = { 0 };
+        cw_init(&w, KLY_COOKED_MODEL, 7, 9);
+        KlyCookedVertex vtx[3] = { 0 };
+        float c3[8] = { 0 };
+        cw_section(&w, KLY_FOURCC('V', 'E', 'R', 'T'), 3, vtx, sizeof vtx);
+        cw_section(&w, KLY_FOURCC('C', 'O', 'L', 'R'), 2, c3, sizeof c3);
+        cw_finish(&w, &o);
+        cw_free(&w);
+        KlyModelView bad;
+        KLY_EXPECT(!kly_cooked_model_view(o.bytes.data, o.bytes.len, &bad));
+        kly_vec_free(&o.bytes);
+    }
     cooked_done(&c);
 }

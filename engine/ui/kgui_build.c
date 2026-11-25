@@ -27,11 +27,7 @@ void kly_gui_build_begin(KlyGuiBuilder *b, KlyGuiCtx *ctx, KlyEntity parent) {
 
 static KlyEntity create(KlyGuiBuilder *b, KlyGuiKind kind, const char *id, bool open) {
     if (b->failed) return KLY_ENTITY_NULL;
-    KlyEntity parent = b->depth ? b->stack[b->depth - 1] : b->parent;
-    if (open && b->depth == KLY_GUI_BUILD_DEPTH) {
-        fail(b, "builder nesting deeper than %d", KLY_GUI_BUILD_DEPTH);
-        return KLY_ENTITY_NULL;
-    }
+    KlyEntity parent = b->depth ? b->stack.data[b->depth - 1] : b->parent;
     KlyEntity e = kly_gui_node_new(b->ctx, kind, parent);
     if (!e) {
         fail(b, "can't create node");
@@ -40,7 +36,10 @@ static KlyEntity create(KlyGuiBuilder *b, KlyGuiKind kind, const char *id, bool 
     if (!b->depth) kly_vec_push(&b->tops, e);
     if (id) kly_gui_set_id(b->ctx, e, id);
     b->last = e;
-    if (open) b->stack[b->depth++] = e;
+    if (open) {
+        kly_vec_push(&b->stack, e);
+        b->depth = b->stack.len;
+    }
     return e;
 }
 
@@ -58,7 +57,8 @@ void kly_gui_b_close(KlyGuiBuilder *b) {
         fail(b, "close without open");
         return;
     }
-    b->last = b->stack[--b->depth];
+    b->last = b->stack.data[--b->depth];
+    b->stack.len = b->depth;
 }
 
 KlyEntity kly_gui_b_leaf(KlyGuiBuilder *b, KlyGuiKind kind, const char *id) {
@@ -299,6 +299,8 @@ KlyEntity kly_gui_build_end(KlyGuiBuilder *b) {
         first = KLY_ENTITY_NULL;
     }
     kly_vec_free(&b->tops);
+    kly_vec_free(&b->stack);
+    b->depth = 0;
     return first;
 }
 
@@ -319,12 +321,14 @@ static void locate(KlyGuiBuilder *b, const char *file, uint32_t line) {
     memcpy(b->error, msg, sizeof msg);
 }
 
-static void load_node(KlyGuiBuilder *b, const KlyKdlNode *node, const char *file) {
-    if (b->failed) return;
+/* One node's own work: create it, its attributes and binding. True when
+ * its children should be walked (then a container is closed after them). */
+static bool node_begin(KlyGuiBuilder *b, const KlyKdlNode *node, const char *file, bool *container_out) {
+    if (b->failed) return false;
     KlyGuiKind kind;
     if (!kly_gui_kind_from_name(node->name, &kind)) {
         fail(b, "%s:%u: unknown node type '%s'", file, node->line, node->name);
-        return;
+        return false;
     }
     const char *arg = kly_kdl_as_str(kly_kdl_get_arg(node, 0), NULL);
     bool container = is_container_kind(kind);
@@ -336,7 +340,7 @@ static void load_node(KlyGuiBuilder *b, const KlyKdlNode *node, const char *file
         e = kly_gui_b_leaf(b, kind, NULL);
         if (e && arg && kind == KLY_GUI_EDIT) kly_gui_set_text(b->ctx, e, arg);
     }
-    if (!e) return;
+    if (!e) return false;
     const char *bind = NULL, *bind_prop = NULL, *format = NULL;
     for (const KlyKdlEntry *en = node->entries; en && !b->failed; en = en->next) {
         if (!en->key) continue;
@@ -356,10 +360,36 @@ static void load_node(KlyGuiBuilder *b, const KlyKdlNode *node, const char *file
     }
     if (node->first_child && !container) {
         fail(b, "%s:%u: %s can't have children", file, node->line, node->name);
-        return;
+        return false;
     }
-    kly_kdl_foreach_child(node, c) load_node(b, c, file);
-    if (container) kly_gui_b_close(b);
+    *container_out = container;
+    return true;
+}
+
+/* Depth-first over the document with an explicit stack, so any nesting
+ * depth loads without recursion. */
+typedef struct KuiFrame {
+    const KlyKdlNode *next;  /* next child to load */
+    bool container;
+} KuiFrame;
+
+static void load_nodes(KlyGuiBuilder *b, const KlyKdlNode *first, const char *file) {
+    KlyVec(KuiFrame) stack = { 0 };
+    kly_vec_push(&stack, ((KuiFrame){ first, false }));
+    while (stack.len) {
+        KuiFrame *f = &stack.data[stack.len - 1];
+        if (!f->next || b->failed) {
+            bool container = f->container;
+            stack.len--;
+            if (container && stack.len) kly_gui_b_close(b);
+            continue;
+        }
+        const KlyKdlNode *node = f->next;
+        f->next = node->next;
+        bool container = false;
+        if (node_begin(b, node, file, &container)) kly_vec_push(&stack, ((KuiFrame){ node->first_child, container }));
+    }
+    kly_vec_free(&stack);
 }
 
 static KlyEntity load_kui(KlyGuiCtx *ctx, KlyEntity parent, KlyStr text, const char *file) {
@@ -372,7 +402,7 @@ static KlyEntity load_kui(KlyGuiCtx *ctx, KlyEntity parent, KlyStr text, const c
     }
     KlyGuiBuilder b;
     kly_gui_build_begin(&b, ctx, parent);
-    kly_kdl_foreach_child(&doc.root, n) load_node(&b, n, file);
+    load_nodes(&b, doc.root.first_child, file);
     KlyEntity first = kly_gui_build_end(&b);
     kly_kdl_free(&doc);
     return first;

@@ -222,7 +222,7 @@ static void collect_zones(KlyRuntime *rt, const KlyRuntimeFrameView *cv, RtFrame
         KlyWorld *w;
         KlyZoneKey key = kly_project_zone_resolve(rt->project, *k, &w);
         RtGpuZone *gz = (RtGpuZone *)(uintptr_t)kly_map_get_or(&rt->render_zones, key, 0);
-        if (!gz) continue;
+        if (!gz || !rt_render_zone_resident(gz)) continue; /* its LOD stays until it is on the GPU */
         KlyZoneStreamState st = kly_stream_zone_state(rt->stream, key);
         KlyIVec3 anchor = kly_world_zone_anchor(w, key);
         float alpha = st.fade.draw_full ? st.fade.full_alpha : 1.0f;
@@ -238,7 +238,10 @@ static void collect_zones(KlyRuntime *rt, const KlyRuntimeFrameView *cv, RtFrame
         bool complement = false;
         KlyZoneKey z = k->level == 0 ? kly_world_zone_at_cell(k->world, k->block) : 0;
         KlyZoneStreamState st = z ? kly_stream_zone_state(rt->stream, z) : (KlyZoneStreamState){ 0 };
-        if (z && st.instantiated) {
+        RtGpuZone *full = z && st.instantiated ? (RtGpuZone *)(uintptr_t)kly_map_get_or(&rt->render_zones, z, 0) : NULL;
+        if (full && !rt_render_zone_resident(full)) {
+            /* the zone's geometry is still uploading: its LOD shows in full */
+        } else if (z && st.instantiated) {
             /* the LOD side of a Full zone's fade */
             if (!st.fade.draw_lod) continue;
             fade = st.fade.draw_full ? 1.0f - st.fade.full_alpha : 0.0f;
@@ -373,5 +376,6 @@ KlyRuntimeRenderStats kly_runtime_render_stats(const KlyRuntime *rt) {
     kly_mutex_unlock((KlyMutex *)&rt->hlod_lock);
     s.zones_uploaded = rt->zones_cooked;
     rt_anim_render_stats(rt, &s);
+    if (rt->render) s.swapchain = rt_render_present_info(rt->render, &s.vsync, &s.present_width, &s.present_height, &s.presented);
     return s;
 }

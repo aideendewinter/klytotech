@@ -3,6 +3,8 @@
  * hill and fall through a hole, across a physics rebase), the simulation
  * stays deterministic, and the main view draws the terrain. */
 #include "runtime_fixtures.h"
+#include "kly/platform.h"
+#include "kly/settings.h"
 #include "kly/terrain.h"
 
 #include <math.h>
@@ -245,4 +247,151 @@ KLY_TEST(terrain_runtime_jac_outdoors_has_terrain_under_every_zone) {
         kly_free(px);
     }
     kly_runtime_destroy(rt);
+}
+
+/* ---- windowed: display settings through a real swapchain ------------------------
+ * Needs a display (Xvfb in CI, a desktop on Windows); skips without one
+ * unless KLY_TEST_REQUIRE_WINDOW is set, which turns every skip into a
+ * failure so CI can't pass by not presenting. */
+
+static bool window_required(void) {
+    const char *req = getenv("KLY_TEST_REQUIRE_WINDOW");
+    return req && req[0] && strcmp(req, "0") != 0;
+}
+
+static bool window_skip(const char *file, int line, const char *why) {
+    if (window_required()) kly_test_fail(file, line, "%s", why);
+    else fprintf(stderr, "    skip: %s\n", why);
+    return false;
+}
+
+static bool have_display(void) {
+    const char *headless = getenv("KLY_HEADLESS");
+    if (headless && headless[0] && strcmp(headless, "0") != 0) return false;
+#if defined(_WIN32) || defined(__APPLE__)
+    return true;
+#else
+    const char *x = getenv("DISPLAY"), *wl = getenv("WAYLAND_DISPLAY");
+    return (x && x[0]) || (wl && wl[0]);
+#endif
+}
+
+static uint32_t present_frames(KlyPlatform *p, KlyRuntime *rt, int n) {
+    uint32_t shown = 0;
+    for (int i = 0; i < n; ++i) {
+        kly_platform_pump(p);
+        KlyEvent ev;
+        while (kly_platform_poll_event(p, &ev)) {
+        }
+        kly_runtime_frame_boundary(rt);
+        shown += kly_runtime_present(rt);
+    }
+    return shown;
+}
+
+static uint32_t pixels_differing(const uint8_t *a, const uint8_t *b, uint32_t n) {
+    uint32_t d = 0;
+    for (uint32_t i = 0; i < n; ++i)
+        d += abs(a[i * 4] - b[i * 4]) + abs(a[i * 4 + 1] - b[i * 4 + 1]) + abs(a[i * 4 + 2] - b[i * 4 + 2]) > 24;
+    return d;
+}
+
+/* display.window_mode switches the window (and the swapchain follows its
+ * size), display.vsync changes the swapchain's present mode, and
+ * render.foliage.density changes what a frame of the meadow shows. */
+KLY_TEST(terrain_runtime_windowed_display_settings) {
+    if (!have_display()) {
+        window_skip(__FILE__, __LINE__, "no display (run under xvfb-run)");
+        return;
+    }
+    KlyPlatform *p = kly_platform_create(&(KlyPlatformDesc){ .app_name = "kly-test-display" });
+    if (!p || kly_platform_headless(p)) {
+        window_skip(__FILE__, __LINE__, "no windowing backend");
+        kly_platform_destroy(p);
+        return;
+    }
+    KlyWindow *w = kly_window_create(p, &(KlyWindowDesc){ .title = "klytotech display settings", .width = 320, .height = 200,
+                                                           .vulkan = true, .resizable = true });
+    if (!w) {
+        window_skip(__FILE__, __LINE__, "no window");
+        kly_platform_destroy(p);
+        return;
+    }
+    char root[512];
+    jac_copy("windowed-display", root, sizeof root);
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .renderer = true, .window = w });
+    KLY_REQUIRE(rt != NULL);
+    if (!kly_runtime_renderer(rt) || !kly_runtime_render_stats(rt).swapchain) {
+        window_skip(__FILE__, __LINE__, "no Vulkan device that presents to the window");
+        kly_runtime_destroy(rt);
+        kly_window_destroy(w);
+        kly_platform_destroy(p);
+        return;
+    }
+    KlyWorld *ow = kly_runtime_world(rt, "Outdoors");
+    KlyZoneKey meadow = kly_world_zone_at_cell(ow, kly_iv3(0, 0, 0));
+    KLY_REQUIRE(kly_runtime_spawn_player(rt, &(KlyPlayerDesc){ .world = "Outdoors", .zone = meadow, .pos = { 32, 1.6f, 60 },
+                                                               .no_body = true }));
+    KLY_REQUIRE(kly_runtime_settle(rt, 0));
+    KlySettings *set = kly_runtime_settings(rt);
+
+    /* vsync: FIFO on, another present mode off (lavapipe offers IMMEDIATE) */
+    KLY_REQUIRE(kly_setting_set_bool(set, "display.vsync", true));
+    KLY_EXPECT(present_frames(p, rt, 3) >= 2);
+    KLY_EXPECT(kly_runtime_render_stats(rt).vsync);
+    KLY_REQUIRE(kly_setting_set_bool(set, "display.vsync", false));
+    KLY_EXPECT(present_frames(p, rt, 3) >= 2);
+    KLY_EXPECT(!kly_runtime_render_stats(rt).vsync);
+    KLY_REQUIRE(kly_setting_set_bool(set, "display.vsync", true));
+    present_frames(p, rt, 2);
+    KLY_EXPECT(kly_runtime_render_stats(rt).vsync);
+
+    /* window mode: borderless full screen covers the display, windowed
+     * comes back to the window's size; frames keep presenting */
+    KLY_REQUIRE(kly_setting_set_enum(set, "display.window_mode", "windowed")); /* the default is borderless */
+    KLY_EXPECT(present_frames(p, rt, 4) >= 2);
+    KLY_EXPECT_EQ_INT(kly_window_mode(w), KLY_WINDOW_WINDOWED);
+    KlyRuntimeRenderStats st = kly_runtime_render_stats(rt);
+    int32_t pw, ph;
+    kly_window_pixel_size(w, &pw, &ph);
+    KLY_EXPECT_EQ_INT(st.present_width, pw);
+    KLY_EXPECT_EQ_INT(st.present_height, ph);
+    KLY_REQUIRE(kly_setting_set_enum(set, "display.window_mode", "borderless"));
+    uint32_t shown = present_frames(p, rt, 6);
+    KLY_EXPECT_EQ_INT(kly_window_mode(w), KLY_WINDOW_FULLSCREEN_BORDERLESS);
+    st = kly_runtime_render_stats(rt);
+    KLY_EXPECT(shown >= 3);
+    /* the swapchain follows the window; whether full screen resizes it is
+     * the window system's call (Xvfb without a window manager doesn't) */
+    int32_t fw, fh;
+    kly_window_pixel_size(w, &fw, &fh);
+    KLY_EXPECT_EQ_INT(st.present_width, fw);
+    KLY_EXPECT_EQ_INT(st.present_height, fh);
+    if (fw == pw && fh == ph) fprintf(stderr, "    note: full screen kept the window size (no window manager?)\n");
+    KLY_REQUIRE(kly_setting_set_enum(set, "display.window_mode", "windowed"));
+    shown = present_frames(p, rt, 6);
+    KLY_EXPECT_EQ_INT(kly_window_mode(w), KLY_WINDOW_WINDOWED);
+    st = kly_runtime_render_stats(rt);
+    KLY_EXPECT(shown >= 3);
+    KLY_EXPECT_EQ_INT(st.present_width, pw);
+    KLY_EXPECT_EQ_INT(st.present_height, ph);
+
+    /* foliage density: none, half and all of the meadow's foliage */
+    enum { W = 160, H = 90 };
+    uint8_t *px[3];
+    const double density[3] = { 0, 0.5, 1 };
+    for (int i = 0; i < 3; ++i) {
+        px[i] = kly_alloc(W * H * 4);
+        KLY_REQUIRE(kly_setting_set_float(set, "render.foliage.density", density[i]));
+        kly_runtime_frame_boundary(rt);
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px[i]));
+    }
+    uint32_t half = pixels_differing(px[0], px[1], W * H), full = pixels_differing(px[0], px[2], W * H);
+    KLY_EXPECT(half > 20);
+    KLY_EXPECT(full > half);
+    for (int i = 0; i < 3; ++i) kly_free(px[i]);
+    kly_runtime_destroy(rt);
+    kly_window_destroy(w);
+    kly_platform_destroy(p);
 }

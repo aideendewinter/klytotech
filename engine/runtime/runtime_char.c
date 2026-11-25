@@ -58,6 +58,7 @@ typedef struct RtCharSlot {
     const KlyCharBake *proxy_bake; /* set while the stand-in is what is (to be) applied */
     uint64_t tex_guid[2];
     uint32_t tex_count;
+    uint64_t slots_hash;       /* KlyCharacterMaterials applied last */
 } RtCharSlot;
 
 struct RtChar {
@@ -271,6 +272,21 @@ static uint32_t upload_texture(KlyRenderer *r, const KlyCharTexture *t, uint64_t
     return kly_renderer_texture_acquire(r, guid, &d);
 }
 
+static uint64_t slots_hash(const KlyCharacterMaterials *cm) {
+    return cm ? kly_hash_bytes(cm, sizeof *cm, 0x736c6f7473ull) : 0;
+}
+
+/* Shader-graph material slots (KlyCharacterMaterials) onto the bake's
+ * materials; regions without one keep the character's own. */
+static void apply_slots(KlyRuntime *rt, RtCharSlot *s, const KlyCharBake *b) {
+    const KlyCharacterMaterials *cm = kly_get(rt->ecs, s->e, KlyCharacterMaterials);
+    uint64_t kmats[64] = { 0 };
+    uint32_t n = b->material_count < 64 ? b->material_count : 64;
+    for (uint32_t m = 0; m < n; ++m) kmats[m] = kly_char_material_slot(cm, b->materials[m].name);
+    s->slots_hash = slots_hash(cm);
+    rt_anim_set_material_slots(rt, lib_id(s, "char.mesh"), kmats, n);
+}
+
 /* Materials with the bake's textures uploaded (presentation only). */
 static void apply_materials(KlyRuntime *rt, RtChar *c, RtCharSlot *s, const KlyCharBake *b) {
     KlyRenderer *r = kly_runtime_renderer(rt);
@@ -293,6 +309,7 @@ static void apply_materials(KlyRuntime *rt, RtChar *c, RtCharSlot *s, const KlyC
         if (mats[m].base_color_texture == KLY_BINDLESS_NONE && t >= 0) mats[m].base_color = kly_v4(0.75f, 0.6f, 0.5f, 1);
     }
     rt_anim_set_materials(rt, lib_id(s, "char.mesh"), mats, n, s->tex_guid, s->tex_count);
+    apply_slots(rt, s, b);
 }
 
 static void apply(KlyRuntime *rt, RtChar *c, RtCharSlot *s) {
@@ -397,6 +414,11 @@ void rt_char_schedule(KlyRuntime *rt) {
             RtCharSlot *s = slot_of(c, e, true);
             s->seen = true;
             if (s->busy) continue;
+            /* material slots changed: no re-bake, just the materials */
+            if (s->applied_hash && s->baker && slots_hash(kly_get(rt->ecs, e, KlyCharacterMaterials)) != s->slots_hash) {
+                const KlyCharBake *b = kly_char_baker_result(s->baker);
+                if (b) apply_slots(rt, s, b);
+            }
             KlyCharBakeOptions opt = { .gates = g, .texture_size = rt->render ? 512 : 64, .no_textures = !rt->render };
             uint64_t h = kly_hash_combine(kly_char_hash(&ch[i]), kly_hash_bytes(&opt.gates, sizeof opt.gates, 0x9a7e));
             h = kly_hash_combine(h, ((uint64_t)opt.texture_size << 1) | opt.no_textures);
@@ -461,6 +483,7 @@ RtChar *rt_char_create(KlyRuntime *rt) {
     RtChar *c = KLY_NEW(RtChar);
     c->rt = rt;
     kly_char_register(rt->ecs);
+    kly_char_materials_register(rt->ecs);
     c->q_char = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyCharacter), KLY_ACCESS_READ, KLY_OPER_AND } } });
     c->q_asset = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyCharacterAsset), KLY_ACCESS_WRITE, KLY_OPER_AND } } });
     return c;

@@ -12,3 +12,16 @@ if [[ "${have%.*}" != "${want%.*}"* || "$lowest" != "$want" ]]; then
     exit 1
 fi
 export ZIG="$zig"
+
+# Runs a command inside a memory-capped systemd scope when one is available,
+# so a runaway test is killed on its own instead of pushing the whole machine
+# into swap. KLY_TEST_MEMORY_MAX (default 4G) sets the cap; 0 disables it.
+kly_capped() {
+    local max="${KLY_TEST_MEMORY_MAX:-4G}"
+    if [[ "$max" != 0 ]] && command -v systemd-run >/dev/null 2>&1 &&
+       systemd-run --user --scope -q -p MemoryMax=16M true >/dev/null 2>&1; then
+        systemd-run --user --scope -q -p MemoryMax="$max" -p MemorySwapMax=512M "$@"
+    else
+        "$@"
+    fi
+}

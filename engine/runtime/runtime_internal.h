@@ -35,6 +35,7 @@ typedef struct RtTileset {
     char *name;
     KlyTileset ts;
     uint64_t *mesh_models;    /* per tile: model GUID of its mesh (0 = none) */
+    uint64_t *mesh_materials; /* per tile: .kmat GUID drawn on it (0 = the mesh's own) */
 } RtTileset;
 typedef KlyVec(RtTileset *) RtTilesetVec;
 
@@ -307,6 +308,12 @@ void rt_anim_render_stats(const KlyRuntime *rt, KlyRuntimeRenderStats *out);
  * removes them); instances using the mesh are recreated. */
 void rt_anim_set_materials(KlyRuntime *rt, uint64_t mesh_id, const KlyMaterialDesc *mats, uint32_t count,
                            const uint64_t *textures, uint32_t texture_count);
+/* Shader-graph materials (.kmat GUIDs, 0 = none) per material of a mesh
+ * whose materials were set with rt_anim_set_materials (character slots);
+ * instances using the mesh are recreated when they change. */
+void rt_anim_set_material_slots(KlyRuntime *rt, uint64_t mesh_id, const uint64_t *kmats, uint32_t count);
+/* Rebuilds the shader-graph materials of the skinned instances (hot reload). */
+void rt_anim_refresh_materials(KlyRuntime *rt);
 
 /* ---- characters (runtime_char.c) ---- */
 typedef struct RtChar RtChar;
@@ -337,6 +344,8 @@ void rt_loader_init(KlyRuntime *rt, KlyStreamLoader *out);
 void rt_tiles_register_section(KlyRuntime *rt);
 void rt_blob_free(RtBlob *b);
 RtGpuZone *rt_hlod_gpu(KlyRuntime *rt, KlyHlodKey node);
+/* Rebuilds the shader-graph materials of every uploaded HLOD node (hot reload). */
+void rt_hlod_refresh_materials(KlyRuntime *rt);
 /* Static mesh instances in a zone's text and tiles (pure; any thread). */
 void rt_zone_static_instances(const KlyRuntime *rt, KlyWorld *w, KlyIVec3 anchor, const char *text, size_t len,
                               const KlyTileGrid *extra_tiles, RtInstanceVec *out);

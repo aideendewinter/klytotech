@@ -66,7 +66,7 @@ enum { F = SG_T_FLOAT, V2 = SG_T_VEC2, V3 = SG_T_VEC3, V4 = SG_T_VEC4, C = SG_T_
 
 static SgNodeDef g_nodes[] = {
     /* ---- inputs ---- */
-    { .name = "input.uv", .title = "UV", .category = "Input", .out = { OUT("uv", V2, "$c.uv") },
+    { .name = "input.uv", .title = "UV", .category = "Input", .out = { OUT("uv", V2, "$c.uv|$c.uv1") },
       .props = { PINT("set", 0, 0, 1) } },
     { .name = "input.position", .title = "Position", .category = "Input",
       .out = { OUT("position", V3, "$c.pos_os|$c.pos_ws|$c.pos_cs|sg_view_point($c.pos_cs, $m.view)") },
@@ -83,7 +83,7 @@ static SgNodeDef g_nodes[] = {
       .out = { OUT("dir", V3, "$c.view_dir|$c.view_dir|$c.view_dir|sg_view_dir($c.view_dir, $m.view)") },
       .props = { PENUM("space", "KlySgSpace", 1) } },
     { .name = "input.vertex_color", .title = "Vertex Color", .category = "Input",
-      .out = { OUT("color", C, "float4(1.0, 1.0, 1.0, 1.0)") } },
+      .out = { OUT("color", C, "$c.color") } },
     { .name = "input.time", .title = "Time", .category = "Input",
       .out = { OUT("time", F, "$m.time"), OUT("sin", F, "sin($m.time)"), OUT("cos", F, "cos($m.time)"),
                OUT("frame", F, "float($m.frame)") } },

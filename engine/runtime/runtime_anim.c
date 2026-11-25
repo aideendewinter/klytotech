@@ -6,6 +6,7 @@
  * The drawing side is presentation only. */
 #include "kly/anim_gpu.h"
 #include "kly/render.h"
+#include "kly/render_assets.h"
 #include "kly/timeline.h"
 
 #include "runtime_internal.h"
@@ -13,6 +14,7 @@
 typedef struct RtSkin {
     KlyEntity e;
     uint64_t mesh_id, mesh_hash, mat_rev;
+    uint64_t material; /* KlySkinnedMesh.material the instance was made with */
     const KlyAnimMesh *mesh;
     KlySkinInstance *inst;
     bool seen;
@@ -29,6 +31,7 @@ typedef struct RtMeshMats {
     uint32_t count;
     uint64_t textures[4];   /* renderer textures the materials sample (instances hold references) */
     uint32_t texture_count;
+    uint64_t *kmats;        /* per material: a shader-graph material drawn instead (0 = none); NULL = none */
 } RtMeshMats;
 
 struct RtAnim {
@@ -58,7 +61,11 @@ void rt_anim_set_materials(KlyRuntime *rt, uint64_t mesh_id, const KlyMaterialDe
     RtMeshMats *m = NULL;
     for (uint32_t i = 0; i < a->mesh_mats.len; ++i)
         if (a->mesh_mats.data[i].mesh_id == mesh_id) m = &a->mesh_mats.data[i];
-    if (m) kly_free(m->mats);
+    if (m) {
+        kly_free(m->mats);
+        kly_free(m->kmats);
+        m->kmats = NULL;
+    }
     if (!count) {
         if (m) {
             *m = kly_vec_last(&a->mesh_mats);
@@ -74,6 +81,27 @@ void rt_anim_set_materials(KlyRuntime *rt, uint64_t mesh_id, const KlyMaterialDe
     m->rev = ++a->mat_rev;
     m->texture_count = texture_count < 4 ? texture_count : 4;
     for (uint32_t t = 0; t < m->texture_count; ++t) m->textures[t] = textures[t];
+}
+
+void rt_anim_set_material_slots(KlyRuntime *rt, uint64_t mesh_id, const uint64_t *kmats, uint32_t count) {
+    RtAnim *a = rt->anim;
+    if (!a) return;
+    kly_vec_foreach(RtMeshMats, m, &a->mesh_mats) {
+        if (m->mesh_id != mesh_id) continue;
+        bool any = false;
+        for (uint32_t i = 0; i < count && i < m->count; i++) any |= kmats[i] != 0;
+        bool had = m->kmats != NULL;
+        if (!any && !had) return;
+        if (had && any && count >= m->count && memcmp(m->kmats, kmats, sizeof(uint64_t) * m->count) == 0) return;
+        kly_free(m->kmats);
+        m->kmats = NULL;
+        if (any) {
+            m->kmats = KLY_NEW_ARRAY(uint64_t, m->count);
+            for (uint32_t i = 0; i < m->count; i++) m->kmats[i] = i < count ? kmats[i] : 0;
+        }
+        m->rev = ++a->mat_rev; /* instances using the mesh are recreated */
+        return;
+    }
 }
 
 static const RtMeshMats *mesh_mats_of(const RtAnim *a, uint64_t mesh_id) {
@@ -141,7 +169,10 @@ void rt_anim_destroy(KlyRuntime *rt, RtAnim *a) {
     KlySkinGpu *g = rt->render ? rt_render_skin(rt->render) : NULL;
     kly_vec_foreach(RtSkin, s, &a->skins) skin_release(g, s, true);
     kly_vec_free(&a->skins);
-    kly_vec_foreach(RtMeshMats, m, &a->mesh_mats) kly_free(m->mats);
+    kly_vec_foreach(RtMeshMats, m, &a->mesh_mats) {
+        kly_free(m->mats);
+        kly_free(m->kmats);
+    }
     kly_vec_free(&a->mesh_mats);
     kly_query_free(rt->ecs, a->q_skinned);
     kly_timeline_destroy(a->timeline);
@@ -181,6 +212,46 @@ static uint32_t mesh_materials(KlyRuntime *rt, RtAnim *a, uint64_t mesh_id, KlyM
     if (!n) out[n++] = (KlyMaterialDesc){ .base_color = kly_v4(0.7f, 0.7f, 0.7f, 1), .roughness = 0.8f,
                                           .base_color_texture = KLY_BINDLESS_NONE };
     return n;
+}
+
+/* Shader-graph materials of a skinned mesh, per material: the entity's
+ * KlySkinnedMesh.material on all of them, else the given ones (character
+ * slots), else what the model's glTF materials name (MKMT). */
+static void mesh_kmats(KlyRuntime *rt, RtAnim *a, uint64_t mesh_id, uint64_t entity_material, uint64_t *out, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) out[i] = entity_material;
+    if (entity_material) return;
+    const RtMeshMats *given = mesh_mats_of(a, mesh_id);
+    if (given) {
+        for (uint32_t i = 0; i < n && given->kmats && i < given->count; i++) out[i] = given->kmats[i];
+        return;
+    }
+    uint64_t model;
+    KlyMappedFile f;
+    if (rt->assets && kly_map_get(&a->mesh_model, mesh_id, &model) && kly_assets_map(rt->assets, model, &f)) {
+        KlyModelView v;
+        if (kly_cooked_model_view(f.data, f.size, &v) && v.material_kmat)
+            for (uint32_t i = 0; i < n && i < v.material_count; i++) out[i] = v.material_kmat[i];
+        kly_cooked_unmap(&f);
+    }
+}
+
+/* Resolves shader-graph materials into the descriptors before the
+ * instance is created; params/refs are what its zone takes over after. */
+static void resolve_kmats(KlyRuntime *rt, const uint64_t *kmats, KlyMaterialDesc *mats, uint32_t n, KlyBuffer *params,
+                          KlySceneTextureRefs *refs) {
+    KlySceneAssets *lib = rt->render ? rt_render_scene(rt->render) : NULL;
+    KlyRenderer *rr = kly_runtime_renderer(rt);
+    for (uint32_t i = 0; i < n; i++) {
+        params[i] = (KlyBuffer){ 0 };
+        if (kmats[i] && lib && rr) kly_scene_material_upload(lib, rr, kmats[i], &mats[i], &params[i], refs);
+    }
+}
+
+void rt_anim_refresh_materials(KlyRuntime *rt) {
+    RtAnim *a = rt->anim;
+    if (!a || !rt->render) return;
+    kly_vec_foreach(RtSkin, s, &a->skins)
+        if (s->inst) rt_render_zone_refresh(rt->render, (RtGpuZone *)kly_skin_instance_zone(s->inst));
 }
 
 static RtSkin *skin_of(RtAnim *a, KlyEntity e) {
@@ -283,6 +354,40 @@ static KlyAnimMesh *headless_mesh(const KlyAnimMesh *m, const KlySkeleton *s) {
     return out;
 }
 
+/* A skin instance of `mesh` (the entity's, or its headless copy) with the
+ * materials the entity's mesh id draws with. */
+static KlySkinInstance *make_instance(KlyRuntime *rt, RtAnim *a, KlySkinGpu *g, const KlyAnimMesh *mesh, const KlySkinnedMesh *smi,
+                                      const RtMeshMats *given) {
+    KlyMaterialDesc mats[16];
+    uint32_t mc = mesh_materials(rt, a, (*smi).mesh, mats, 16);
+    /* shader-graph materials: the entity's, the character's slots or the glTF's */
+    uint64_t kmats[16];
+    KlyBuffer params[16];
+    KlySceneTextureRefs mrefs = { 0 };
+    mesh_kmats(rt, a, (*smi).mesh, (*smi).material, kmats, mc);
+    resolve_kmats(rt, kmats, mats, mc, params, &mrefs);
+    KlySkinInstance *inst = kly_skin_instance_create(g, mesh, mats, mc,
+        (*smi).dual_quaternion ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR);
+    KlyRenderZone *iz = inst ? kly_skin_instance_zone(inst) : NULL;
+    for (uint32_t k = 0; k < mc; ++k) {
+        if (iz) kly_renderer_zone_adopt_material_params(iz, k, params[k]);
+        else if (params[k].id && kly_runtime_renderer(rt)) kly_rhi_buffer_destroy(kly_renderer_rhi(kly_runtime_renderer(rt)), params[k]);
+    }
+    if (iz) {
+        kly_renderer_zone_set_material_keys(iz, kmats, mc);
+        kly_renderer_zone_adopt_textures(iz, mrefs.keys, mrefs.count);
+    } else {
+        for (uint32_t k = 0; k < mrefs.count; ++k) kly_renderer_texture_release(kly_runtime_renderer(rt), mrefs.keys[k]);
+    }
+    kly_free(mrefs.keys);
+    KlyRenderer *rr = kly_runtime_renderer(rt);
+    if (inst && given && rr && given->texture_count) {
+        for (uint32_t k = 0; k < given->texture_count; ++k) kly_renderer_texture_acquire(rr, given->textures[k], NULL);
+        kly_renderer_zone_adopt_textures(kly_skin_instance_zone(inst), given->textures, given->texture_count);
+    }
+    return inst;
+}
+
 void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
     RtAnim *a = rt->anim;
     if (!a || !rt->render) return;
@@ -310,24 +415,16 @@ void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
             const RtMeshMats *given = mesh_mats_of(a, sm[i].mesh);
             uint64_t rev = given ? given->rev : 0;
             /* a new mesh under the id (re-import, re-bake) or new materials */
-            if (s && (s->mesh_id != sm[i].mesh || s->mesh != mesh || s->mesh_hash != kly_anim_mesh_hash(mesh) || s->mat_rev != rev))
+            if (s && (s->mesh_id != sm[i].mesh || s->mesh != mesh || s->mesh_hash != kly_anim_mesh_hash(mesh) || s->mat_rev != rev ||
+                      s->material != sm[i].material))
                 skin_release(g, s, true);
             if (!s) {
-                kly_vec_push(&a->skins, ((RtSkin){ e, 0, 0, 0, NULL, NULL, false, NULL, NULL }));
+                kly_vec_push(&a->skins, ((RtSkin){ .e = e }));
                 s = &kly_vec_last(&a->skins);
             }
             if (!s->inst) {
-                KlyMaterialDesc mats[16];
-                uint32_t mc = mesh_materials(rt, a, sm[i].mesh, mats, 16);
-                s->inst = kly_skin_instance_create(g, mesh, mats, mc,
-                                                   sm[i].dual_quaternion ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR);
-                /* the instance's zone holds its own references to the textures,
-                 * so texture streaming sees what it draws */
-                KlyRenderer *rr = kly_runtime_renderer(rt);
-                if (s->inst && given && rr && given->texture_count) {
-                    for (uint32_t k = 0; k < given->texture_count; ++k) kly_renderer_texture_acquire(rr, given->textures[k], NULL);
-                    kly_renderer_zone_adopt_textures(kly_skin_instance_zone(s->inst), given->textures, given->texture_count);
-                }
+                s->inst = make_instance(rt, a, g, mesh, &sm[i], given);
+                s->material = sm[i].material;
                 s->mesh_id = sm[i].mesh;
                 s->mesh = mesh;
                 s->mesh_hash = kly_anim_mesh_hash(mesh);
@@ -356,24 +453,15 @@ void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
                 const KlyAnimRig *rc = kly_get(rt->ecs, sm[i].rig ? (KlyEntity)sm[i].rig : e, KlyAnimRig);
                 const KlySkeleton *sk = rc ? kly_anim_library_skeleton(a->lib, rc->skeleton) : NULL;
                 if (!s->headless) s->headless = headless_mesh(mesh, sk);
-                if (s->headless) {
-                    KlyMaterialDesc mats[16];
-                    uint32_t mc2 = mesh_materials(rt, a, sm[i].mesh, mats, 16);
-                    s->headless_inst = kly_skin_instance_create(g, s->headless, mats, mc2,
-                                                                sm[i].dual_quaternion ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR);
-                    KlyRenderer *rr = kly_runtime_renderer(rt);
-                    if (s->headless_inst && given && rr && given->texture_count) {
-                        for (uint32_t k = 0; k < given->texture_count; ++k) kly_renderer_texture_acquire(rr, given->textures[k], NULL);
-                        kly_renderer_zone_adopt_textures(kly_skin_instance_zone(s->headless_inst), given->textures, given->texture_count);
-                    }
-                }
+                if (s->headless) s->headless_inst = make_instance(rt, a, g, s->headless, &sm[i], given);
             } else if (!headless && s->headless_inst) {
                 skin_release(g, s, false);
             }
             if (headless && s->headless_inst) {
                 kly_skin_instance_update(s->headless_inst, zp, w);
-                kly_vec_push(out, ((RtDrawZone){ rw->world, (RtGpuZone *)kly_skin_instance_zone(s->headless_inst), ref.anchor, 0.0f,
-                                                 false, (body & KLY_VIEW_BODY_SHADOW) ? RT_OWN_HEADLESS_LIT : RT_OWN_HEADLESS }));
+                kly_vec_push(out, ((RtDrawZone){ .world = rw->world, .zone = (RtGpuZone *)kly_skin_instance_zone(s->headless_inst),
+                                                 .origin_cell = ref.anchor,
+                                                 .own = (body & KLY_VIEW_BODY_SHADOW) ? RT_OWN_HEADLESS_LIT : RT_OWN_HEADLESS }));
                 if (!(body & KLY_VIEW_BODY_SHADOW)) own = RT_OWN_PORTAL; /* the headless body casts its own */
                 a->n_own_headless++;
                 a->n_own_tris += kly_anim_mesh_geometry(s->headless).index_count / 3;
@@ -381,7 +469,22 @@ void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
             a->n_skinned++;
             a->n_own_shadow += own == RT_OWN_SHADOW;
             if (zp != local) kly_free(zp);
-            kly_vec_push(out, ((RtDrawZone){ rw->world, (RtGpuZone *)kly_skin_instance_zone(s->inst), ref.anchor, 0.0f, false, own }));
+            RtDrawZone dz = { rw->world, (RtGpuZone *)kly_skin_instance_zone(s->inst), ref.anchor, 0.0f, false };
+            dz.own = own;
+            /* partly through a portal: cut at the plane, the rest drawn on the far side */
+            KlyPortalGhostView gv;
+            if (rt->portals && kly_portal_ghost_view(rt->portals, e, &gv)) {
+                dz.clip = true;
+                dz.plane = gv.near_plane;
+                RtDrawZone ghost = { gv.world, dz.zone, gv.zone.anchor, 0.0f, false };
+                ghost.own = own;
+                ghost.placed = true;
+                ghost.placement = kly_mat4_mul(kly_mat4_translate(gv.xf.pos), kly_mat4_from_quat(gv.xf.rot));
+                ghost.clip = true;
+                ghost.plane = gv.far_plane;
+                kly_vec_push(out, ghost);
+            }
+            kly_vec_push(out, dz);
         }
     }
     /* drop instances of entities that went away */

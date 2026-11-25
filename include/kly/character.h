@@ -693,6 +693,30 @@ bool kly_char_read_cooked(KlyCharacter *c, const void *data, size_t size, const 
     F(uint64_t, loaded, KLY_READ_ONLY)
 KLY_COMPONENT(KlyCharacterAsset, KLY_CHARACTER_ASSET_FIELDS)
 
+/* Shader-graph materials (.kmat asset GUIDs, kly/material.h) per region of
+ * a character; 0 keeps the character's own stylized material for that
+ * region (the skin with its baked texture, wrap and toon bands). A region
+ * covers the baked materials kly_char_material_slot maps to it: skin,
+ * eyes, mouth (inner mouth), teeth, tongue, hair (head hair, brows, facial
+ * and body hair), garments (every garment layer) and accessories (the
+ * rest: glasses, jewellery). The runtime draws each covered material with
+ * the slot's graph and parameter block, and swaps them live when the
+ * component or the .kmat changes. */
+#define KLY_CHARACTER_MATERIALS_FIELDS(F)   \
+    F(uint64_t, skin, KLY_ASSET_REF)        \
+    F(uint64_t, eyes, KLY_ASSET_REF)        \
+    F(uint64_t, mouth, KLY_ASSET_REF)       \
+    F(uint64_t, teeth, KLY_ASSET_REF)       \
+    F(uint64_t, tongue, KLY_ASSET_REF)      \
+    F(uint64_t, hair, KLY_ASSET_REF)        \
+    F(uint64_t, garments, KLY_ASSET_REF)    \
+    F(uint64_t, accessories, KLY_ASSET_REF)
+KLY_COMPONENT(KlyCharacterMaterials, KLY_CHARACTER_MATERIALS_FIELDS)
+/* Registers KlyCharacterMaterials with an ECS (idempotent). */
+KlyId kly_char_materials_register(KlyEcs *ecs);
+/* The slot's material for a baked material (KlyCharMaterial.name); 0 = none. */
+uint64_t kly_char_material_slot(const KlyCharacterMaterials *m, const char *material);
+
 KLY_EXTERN_C_END
 
 #endif

@@ -16,7 +16,7 @@ float4 fs_pbr(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     if (dither_discard(pc, i.pos.xy)) discard;
     Material m = load_material(pc.materials, pc.material);
     SamplerState s = smp(pc.sampler);
-    float4 base = m.base_color;
+    float4 base = m.base_color * i.color;
     if (m.base_tex != 0xffffffffu) {
         float4 t = material_sample(pc.textures, m.base_tex, s, i.uv, float4(1, 1, 1, 1));
         base *= t;

@@ -591,7 +591,11 @@ KlyZoneKey ed_zone_at_point(KlyEditor *ed, KlyDVec3 world_pos); /* 0 = empty cel
 KlyAabb ed_zone_core_local(KlyEditor *ed, KlyZoneKey zone);  /* zone-local core bounds */
 typedef void (*EdSectionWriteFn)(void *user, KlyZoneKey zone, KlyKdlDoc *doc, KlyKdlNode *node);
 typedef bool (*EdSectionReadFn)(void *user, KlyZoneKey zone, const KlyKdlNode *node, KlyStrBuf *err);
-void *ed_register_zone_section(KlyEditor *ed, const char *name, EdSectionWriteFn w, EdSectionReadFn r, void *user);
+/* Undoes the last successful read of the zone (a later section of the same
+ * zone file failed: KlyZoneSectionDesc.discard). */
+typedef void (*EdSectionDiscardFn)(void *user, KlyZoneKey zone);
+void *ed_register_zone_section(KlyEditor *ed, const char *name, EdSectionWriteFn w, EdSectionReadFn r,
+                               EdSectionDiscardFn discard, void *user);
 
 /* Build panel (ed_build.c). */
 EdBuild *ed_build_create(KlyEditor *ed);
