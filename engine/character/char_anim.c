@@ -1080,7 +1080,6 @@ bool kly_char_retarget_clip(const KlyClip *src, const KlyCharRetargetDesc *desc_
         rep.bones_mapped++;
         int32_t sb = desc.source ? kly_skeleton_find(desc.source, bname) : -1;
         int32_t tb = desc.target ? kly_skeleton_find(desc.target, dst) : -1;
-        int32_t sp = sb >= 0 ? kly_skeleton_bone(desc.source, (uint32_t)sb)->parent : -1;
         KlyQuat A, B;
         sandwich_of(&desc, K, src_of, sb, tb, &A, &B);
         char path[128];
