@@ -287,8 +287,8 @@ static void shape_keys(KlyEditor *ed, EdAnim *a, EdAnimPreview *p) {
         return;
     }
     if (!kui_props_begin("shapekeys")) return;
-    const KlyClip *c = ed_anim_current_clip(a);
     for (uint32_t m = 0; m < n; m++) {
+        const KlyClip *c = ed_anim_current_clip(a); /* keying replaces it */
         const char *name = kly_rig_morph_name(p->rig, m);
         char path[ED_ANIM_PATH_MAX], an[ED_ANIM_PATH_MAX + 32];
         snprintf(path, sizeof path, "morph:%s", name);

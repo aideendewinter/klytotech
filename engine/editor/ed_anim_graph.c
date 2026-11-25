@@ -423,14 +423,17 @@ static void toolbar(KlyEditor *ed, EdAnim *a, const KlyClip *c) {
     }
     ed_kui_anchor("graph.handle");
     /* extrapolation of the active channel (Blender: Channel > Extrapolation Mode) */
-    const KlyChannel *ach = ed_anim_find_channel(c, a->sel.active_channel);
+    /* (re-read: the buttons above may have replaced the clip) */
+    (void)c;
+    const KlyChannel *ach = ed_anim_find_channel(ed_anim_current_clip(a), a->sel.active_channel);
+    int cur = ach ? ach->curve.extrapolation : -1;
     igSameLine(0, 4);
     igSetNextItemWidth(130);
     char ex[64];
-    snprintf(ex, sizeof ex, "%s", ach ? kly_extrapolation_name((KlyExtrapolation)ach->curve.extrapolation) : "Extrapolation");
+    snprintf(ex, sizeof ex, "%s", cur >= 0 ? kly_extrapolation_name((KlyExtrapolation)cur) : "Extrapolation");
     if (igBeginCombo("##extrap", ex, 0)) {
         for (int x = 0; x < KLY_EXTRAP_COUNT; x++) {
-            if (igSelectable_Bool(kly_extrapolation_name((KlyExtrapolation)x), ach && x == ach->curve.extrapolation, 0, ed_v2(0, 0)))
+            if (igSelectable_Bool(kly_extrapolation_name((KlyExtrapolation)x), x == cur, 0, ed_v2(0, 0)))
                 ed_anim_set_extrapolation(a, a->sel.active_channel, (KlyExtrapolation)x);
             char an[64];
             snprintf(an, sizeof an, "graph.extrap.%s", kly_extrapolation_name((KlyExtrapolation)x));
@@ -458,8 +461,8 @@ void ed_anim_graph_panel(KlyEditor *ed, void *user) {
     EdAnim *a = ed_anim(ed);
     if (!a) return;
     ed_anim_preview(a);
-    const KlyClip *c = ed_anim_current_clip(a);
-    toolbar(ed, a, c);
+    toolbar(ed, a, ed_anim_current_clip(a));
+    const KlyClip *c = ed_anim_current_clip(a); /* after the toolbar: its edits replace the clip */
     if (!c) {
         kui_text_dim("Select an animated entity, or create a clip in the Animation panel.");
         return;
@@ -502,10 +505,9 @@ void ed_anim_graph_panel(KlyEditor *ed, void *user) {
             ed_kui_anchor(an);
             igSameLine(0, 4);
             ImVec4 col = ed_rgba_v4(chan_color(a, ch));
-            if (igColorEdit3("##col", &col.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel)) {
-                col.w = 1.0f;
-                pref(a, id, true)->color = ed_v4_rgba(col);
-            }
+            float rgb[3] = { col.x, col.y, col.z };
+            if (igColorEdit3("##col", rgb, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel))
+                pref(a, id, true)->color = ed_v4_rgba(ed_v4(rgb[0], rgb[1], rgb[2], 1.0f));
             igSameLine(0, 4);
             if (igSelectable_Bool(label, a->sel.active_channel == id, 0, ed_v2(0, 0))) a->sel.active_channel = id;
             snprintf(an, sizeof an, "graph.ch.%s[%u]", ch->path, ch->index);

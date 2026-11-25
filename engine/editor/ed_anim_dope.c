@@ -246,6 +246,7 @@ static void keyboard(KlyEditor *ed, EdAnim *a, const KlyClip *c, const DopeFrame
     if (!io->KeyCtrl && igIsKeyPressed_Bool(ImGuiKey_A, false)) {
         ed_anim_select_clear(a);
         kly_vec_foreach(uint32_t, ci, &f->chans) {
+            if (*ci >= c->channels.len) continue;
             const KlyChannel *ch = &c->channels.data[*ci];
             for (uint32_t k = 0; k < ch->curve.key_count; k++)
                 ed_anim_select_key(a, ed_anim_chan_id(ch->path, ch->index), ch->curve.keys[k].time, true, false);
@@ -494,7 +495,10 @@ void ed_anim_dope_panel(KlyEditor *ed, void *user) {
     if (hovered && io->MouseWheel != 0.0f && io->KeyCtrl) igSetScrollY_Float(igGetScrollY() - io->MouseWheel * ROW_H * 2);
     igSetCursorScreenPos(ed_v2(o.x, o.y + total_h));
     igDummy(ed_v2(1, 1));
-    keyboard(ed, a, c, &f);
+    /* drags above may have replaced the clip: re-read it (keyboard() skips
+     * channel indices of the old layout) */
+    c = ed_anim_current_clip(a);
+    if (c) keyboard(ed, a, c, &f);
     igEndChild();
     kly_vec_free(&f.rows);
     kly_vec_free(&f.chans);
