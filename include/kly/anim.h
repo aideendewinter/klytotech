@@ -183,6 +183,7 @@ typedef struct KlyAnimEvent {
     const char *name;            /* valid until the next tick */
     const char *payload;
     float value, time;
+    float weight;                /* the clip's weight in the pose (1 for players) */
 } KlyAnimEvent;
 
 /* Events fired in the last tick: entity order, then playback order. */
@@ -203,6 +204,32 @@ void kly_anim_set_driven(KlyAnim *a, KlyEntity e, bool driven);
 bool kly_anim_set_morph(KlyAnim *a, KlyEntity e, const char *name, float weight);
 /* External constraint targets of a rig setup (by index), rig model space. */
 bool kly_anim_set_target(KlyAnim *a, KlyEntity e, uint32_t index, KlyMat4 m);
+
+/* Overlays: clips blended over a rig's own pose (its player or animator)
+ * for the next tick only, used by timeline animation and property tracks.
+ * An overlay mixes its clips by their weights (normalised when they sum
+ * past 1, otherwise the rest of the weight stays with the pose below),
+ * then blends that over the pose with `weight` (override), or adds it
+ * relative to each clip's first frame (additive). Overlays apply in slot
+ * order after the pose is sampled and before drivers and constraints;
+ * their clips fire no events. An entity with overlays but no rig gets a
+ * property-only rig (reflected fields, transforms, visibility). Set them
+ * every tick, before kly_anim_tick (the timeline runs first in PreUpdate).
+ * Clip times are clamped to each clip's range. */
+typedef struct KlyAnimOverlayClip {
+    uint64_t clip;
+    float time;
+    float weight;
+} KlyAnimOverlayClip;
+#define KLY_ANIM_MAX_OVERLAY_CLIPS 8u
+bool kly_anim_set_overlay(KlyAnim *a, KlyEntity e, uint32_t slot, float weight, bool additive,
+                          const KlyAnimOverlayClip *clips, uint32_t count);
+/* Drops the pending overlays of every entity. */
+void kly_anim_clear_overlays(KlyAnim *a);
+
+/* Registers Anim.tick now (with KlyAnimDesc.no_system, to place it after
+ * systems registered first in PreUpdate: the runtime's timeline). */
+void kly_anim_register_system(KlyAnim *a);
 
 /* Presentation: interpolate every rig between the previous and current
  * tick (alpha in [0, 1], kly_runtime_alpha) and build skinning palettes. */
