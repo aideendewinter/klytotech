@@ -189,7 +189,7 @@ KLY_TEST(anim_ecs_presentation_and_palette) {
     static const char *jn[2] = { "b1", "b2" };
     KlyAnimMeshDesc md = { 0 };
     md.id = 0x3e5;
-    md.geometry = (KlyMeshData){ pos, NULL, NULL, NULL, 3, idx, 3, NULL, 0 };
+    md.geometry = (KlyMeshData){ .positions = pos, .normals = NULL, .uvs = NULL, .tangents = NULL, .vertex_count = 3, .indices = idx, .index_count = 3, .submeshes = NULL, .submesh_count = 0 };
     md.skin = sk;
     md.joints = (KlySkinDesc){ 2, jn, NULL };
     kly_anim_library_add_mesh(w.lib, md.id, kly_anim_mesh_create(&md));

@@ -523,8 +523,8 @@ KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc) {
 uint64_t kly_anim_mesh_key(const KlyAnimMesh *m) { return m->id; }
 const char *kly_anim_mesh_name(const KlyAnimMesh *m) { return m->name; }
 KlyMeshData kly_anim_mesh_geometry(const KlyAnimMesh *m) {
-    return (KlyMeshData){ m->positions, m->normals, m->uvs,  m->tangents,     m->vertex_count,
-                          m->indices,   m->index_count, m->submeshes, m->submesh_count };
+    return (KlyMeshData){ .positions = m->positions, .normals = m->normals, .uvs = m->uvs, .tangents = m->tangents,
+                          .vertex_count = m->vertex_count, .indices = m->indices, .index_count = m->index_count, .submeshes = m->submeshes, .submesh_count = m->submesh_count };
 }
 const KlyVertexSkin *kly_anim_mesh_skin(const KlyAnimMesh *m) { return m->skin; }
 uint32_t kly_anim_mesh_joint_count(const KlyAnimMesh *m) { return m->joint_count; }

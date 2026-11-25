@@ -327,7 +327,6 @@ KlyRenderZone *kly_renderer_zone_create(KlyRenderer *r, const KlyZoneBatch *b, c
     z->group_count = b->group_count;
     z->vertex_count = b->vertex_count;
     z->cluster_count = b->cluster_count;
-    z->instance_count = b->instance_count;
     z->bounds = b->bounds;
     z->vertices = upload(r, b->vertices, (uint64_t)b->vertex_count * sizeof(KlyGpuVertex), 0, "zone vertices");
     z->indices = upload(r, b->indices, (uint64_t)b->index_count * 4, KLY_BUFFER_INDEX, "zone indices");

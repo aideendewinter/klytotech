@@ -66,7 +66,7 @@ static KlyAnimMesh *tube_mesh(Tube *t) {
     KlyAnimMeshDesc d = { 0 };
     d.name = "tube";
     d.id = 42;
-    d.geometry = (KlyMeshData){ t->pos, NULL, NULL, NULL, t->vc, t->idx, t->ic, NULL, 0 };
+    d.geometry = (KlyMeshData){ .positions = t->pos, .normals = NULL, .uvs = NULL, .tangents = NULL, .vertex_count = t->vc, .indices = t->idx, .index_count = t->ic, .submeshes = NULL, .submesh_count = 0 };
     d.skin = t->skin;
     d.joints = (KlySkinDesc){ 2, joints, NULL };
     d.morphs = morphs;

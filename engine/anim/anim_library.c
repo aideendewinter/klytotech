@@ -265,7 +265,8 @@ static void import_mesh(KlyAnimLibrary *lib, const KlyModelView *v, uint64_t gui
     KlyAnimMeshDesc d = { 0 };
     d.name = kly_cooked_str(v, cm->name);
     d.id = kly_anim_mesh_id(guid, mi);
-    d.geometry = (KlyMeshData){ pos, nrm, uv, tan, vc, idx, icount, subs, cm->submesh_count };
+    d.geometry = (KlyMeshData){ .positions = pos, .normals = nrm, .uvs = uv, .tangents = tan,
+                          .vertex_count = vc, .indices = idx, .index_count = icount, .submeshes = subs, .submesh_count = cm->submesh_count };
     int32_t skin = node >= 0 && v->node_anim ? v->node_anim[node].skin : -1;
     KlyVertexSkin *sk = NULL;
     const char **jn = NULL;

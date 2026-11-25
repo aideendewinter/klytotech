@@ -87,7 +87,7 @@ static KlyAnimMesh *arm_mesh(void) {
     KlyAnimMeshDesc d = { 0 };
     d.name = "arm";
     d.id = 7;
-    d.geometry = (KlyMeshData){ pos, NULL, NULL, NULL, 6, idx, 12, NULL, 0 };
+    d.geometry = (KlyMeshData){ .positions = pos, .normals = NULL, .uvs = NULL, .tangents = NULL, .vertex_count = 6, .indices = idx, .index_count = 12, .submeshes = NULL, .submesh_count = 0 };
     d.skin = skin;
     d.joints = (KlySkinDesc){ 2, joints, NULL };
     d.morphs = morphs;
@@ -164,7 +164,7 @@ KLY_TEST(anim_mesh_rejects_bad_input) {
     static const KlyVec3 pos[3] = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 } };
     static const uint32_t idx[3] = { 0, 1, 3 };
     KlyAnimMeshDesc d = { 0 };
-    d.geometry = (KlyMeshData){ pos, NULL, NULL, NULL, 3, idx, 3, NULL, 0 };
+    d.geometry = (KlyMeshData){ .positions = pos, .normals = NULL, .uvs = NULL, .tangents = NULL, .vertex_count = 3, .indices = idx, .index_count = 3, .submeshes = NULL, .submesh_count = 0 };
     KLY_EXPECT(kly_anim_mesh_create(&d) == NULL);
     static const uint32_t idx2[3] = { 0, 1, 2 };
     d.geometry.indices = idx2;
