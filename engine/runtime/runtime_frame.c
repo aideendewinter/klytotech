@@ -382,6 +382,7 @@ KlyRuntimeRenderStats kly_runtime_render_stats(const KlyRuntime *rt) {
     kly_mutex_unlock((KlyMutex *)&rt->hlod_lock);
     s.zones_uploaded = rt->zones_cooked;
     rt_anim_render_stats(rt, &s);
+    rt_movers_render_stats(rt, &s);
     if (rt->render) s.swapchain = rt_render_present_info(rt->render, &s.vsync, &s.present_width, &s.present_height, &s.presented);
     return s;
 }

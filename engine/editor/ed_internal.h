@@ -376,6 +376,9 @@ bool ed_scene_gpu_mesh_bounds(EdSceneGpu *s, uint64_t model, uint32_t mesh, KlyA
 void ed_scene_gpu_set_assets(EdSceneGpu *s, KlyAssetDb *db, uint64_t generation);
 /* Ages released zones and textures (end of every frame). */
 void ed_scene_gpu_frame_end(EdSceneGpu *s);
+/* Blocks until every upload so far is resident; the next frame also waits
+ * for the zones it cooks (kly_editor_wait_resident). */
+void ed_scene_gpu_wait_resident(EdSceneGpu *s);
 /* A thumbnail's source: a graph texture (models, rendered size x size) or a
  * bindless texture (images). */
 typedef struct EdThumbSource {

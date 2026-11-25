@@ -330,7 +330,10 @@ void rt_anim_refresh_materials(KlyRuntime *rt);
 /* Draws KlyDynamic entities with a KlyStaticMesh (and their portal ghosts). */
 void rt_movers_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out);
 void rt_movers_refresh_materials(KlyRuntime *rt);
-uint32_t rt_movers_count(const KlyRuntime *rt);
+void rt_movers_render_stats(const KlyRuntime *rt, KlyRuntimeRenderStats *out);
+/* Whether an entity is drawn as a moving static mesh (KlyDynamic, or a
+ * rigid body that isn't static); zone batches leave such entities out. */
+bool rt_entity_moves(const KlyRuntime *rt, KlyEntity e);
 void rt_movers_destroy(KlyRuntime *rt);
 /* Gives placed draws last frame's placement of the same zone (time: the
  * frame's presentation time). */

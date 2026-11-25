@@ -59,6 +59,7 @@ static inline void edt_init(EdT *t, const char *name, uint32_t w, uint32_t h, bo
 /* Builds n frames; renders the last one when a GPU exists. */
 static inline void edt_frames(EdT *t, int n) {
     for (int i = 0; i < n; i++) kly_editor_frame(t->ed, 1.0f / 60.0f, t->w, t->h);
+    if (t->rhi) kly_editor_wait_resident(t->ed); /* the capture shows the scene as built */
     if (t->rhi) KLY_EXPECT(kly_editor_render_offscreen(t->ed, t->px));
 }
 

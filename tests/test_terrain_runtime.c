@@ -122,6 +122,7 @@ KLY_TEST(terrain_runtime_draws_terrain_in_the_main_view) {
     kly_runtime_run_ticks(rt, 2);
     enum { W = 128, H = 72 };
     uint8_t *px = kly_alloc(W * H * 4);
+    kly_runtime_wait_resident(rt); /* captures show what is loaded */
     KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
     /* looking down -Z over the hill: the lower half is terrain, not sky */
     uint32_t ground = 0, n = 0;
@@ -226,6 +227,7 @@ KLY_TEST(terrain_runtime_jac_outdoors_has_terrain_under_every_zone) {
         /* looking north over the meadow: terrain below the horizon, foliage on it */
         enum { W = 160, H = 90 };
         uint8_t *px = kly_alloc(W * H * 4);
+        kly_runtime_wait_resident(rt); /* captures show what is loaded */
         KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
         uint32_t ground = 0, sky = 0;
         for (int y = 0; y < H; ++y)
@@ -385,6 +387,7 @@ KLY_TEST(terrain_runtime_windowed_display_settings) {
         px[i] = kly_alloc(W * H * 4);
         KLY_REQUIRE(kly_setting_set_float(set, "render.foliage.density", density[i]));
         kly_runtime_frame_boundary(rt);
+        kly_runtime_wait_resident(rt); /* captures show what is loaded */
         KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px[i]));
     }
     uint32_t half = pixels_differing(px[0], px[1], W * H), full = pixels_differing(px[0], px[2], W * H);

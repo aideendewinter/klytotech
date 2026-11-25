@@ -169,7 +169,10 @@ KLY_TAG(KlyDynamic)
 KLY_COMPONENT(KlyCharacterBody, KLY_CHARACTER_BODY_FIELDS)
 
 /* Static mesh: mesh `mesh` of a model asset, drawn at the entity's transform.
- * Cooked into the zone's batch at load; never moves. `material` (a .kmat
+ * Cooked into the zone's batch at load, unless the entity moves (KlyDynamic,
+ * or a KlyRigidBody that isn't static): then it is drawn on its own at its
+ * transform every frame (with motion vectors, honouring KlyVisibility, and
+ * as a portal ghost while it straddles a portal). `material` (a .kmat
  * asset, kly/material.h) draws every submesh with that shader-graph
  * material instead of the model's own materials; 0 keeps them. */
 #define KLY_STATIC_MESH_FIELDS(F)         \
@@ -729,6 +732,10 @@ typedef struct KlyRuntimeRenderStats {
      * (with the headless mesh's triangles) */
     uint32_t skinned;
     uint32_t own_shadow, own_headless, own_headless_triangles;
+    /* static meshes that move (KlyDynamic, or a rigid body that isn't
+     * static: drawn on their own, not in their zone's batch), and the
+     * portal ghosts drawn for them (the part through a portal) */
+    uint32_t moving_meshes, mover_ghosts;
     /* Presentation into KlyRuntimeDesc.window (all 0 without a swapchain):
      * its size and whether it presents with vsync (FIFO). */
     bool swapchain;

@@ -57,10 +57,14 @@
 #include <math.h>
 #include <stdio.h>
 
+/* A zone's upload: the geometry drawn, and the one replacing it, which
+ * uploads asynchronously and takes over once it is on the GPU (an edit
+ * never blanks the zone for a frame). */
 typedef struct CachedZone {
     KlyZoneKey key;
     uint64_t hash;
-    KlyRenderZone *boxes, *meshes;
+    KlyRenderZone *boxes, *meshes;     /* the latest cook */
+    KlyRenderZone *old_boxes, *old_meshes; /* drawn until the latest is resident */
     bool used;
 } CachedZone;
 
@@ -115,6 +119,7 @@ struct EdSceneGpu {
     uint64_t preview_key;
     KlyBuffer preview_params;
     float preview_time;
+    bool wait_next; /* ed_scene_gpu_wait_resident: the next frame waits for its uploads */
     /* unit cube centred on the origin */
     KlyVec3 pos[24], nrm[24];
     KlyVec2 uv[24];
@@ -146,15 +151,19 @@ EdSceneGpu *ed_scene_gpu_create(KlyRhi *rhi) {
     s->renderer = kly_renderer_create(rhi, NULL);
     if (!s->renderer) kly_log_warn("editor: renderer unavailable, the viewport stays empty");
     else s->history = kly_view_history_create(s->renderer);
+    /* viewport zones and skinned meshes upload on their own submission
+     * (drawn once resident); kly_editor_wait_resident for captures */
+    if (s->renderer) kly_renderer_set_async_uploads(s->renderer, true);
     if (s->renderer) s->terrain = kly_terrain_renderer_create(rhi, KLY_RENDER_HDR_FORMAT, 0);
     make_cube(s);
     return s;
 }
 
 static void zone_free(EdSceneGpu *s, CachedZone *z) {
-    if (z->boxes) kly_renderer_zone_destroy(s->renderer, z->boxes);
-    if (z->meshes) kly_renderer_zone_destroy(s->renderer, z->meshes);
-    z->boxes = z->meshes = NULL;
+    KlyRenderZone *all[4] = { z->boxes, z->meshes, z->old_boxes, z->old_meshes };
+    for (int i = 0; i < 4; i++)
+        if (all[i]) kly_renderer_zone_destroy(s->renderer, all[i]);
+    z->boxes = z->meshes = z->old_boxes = z->old_meshes = NULL;
 }
 
 static void selection_free(EdSceneGpu *s) {
@@ -180,6 +189,22 @@ static void retired_flush(EdSceneGpu *s, bool all) {
 
 static void retire(EdSceneGpu *s, KlyRenderZone *z, uint64_t texture_key) {
     kly_vec_push(&s->retired, ((Retired){ z, texture_key, KLY_MAX_FRAMES_IN_FLIGHT + 1 }));
+}
+
+/* Thumbnails and previews are drawn in the frame that makes them: their
+ * zones upload blocking. */
+static KlyRenderZone *zone_now(EdSceneGpu *s, const KlyZoneBatch *b, const KlyMaterialDesc *mats, uint32_t n) {
+    bool async = kly_renderer_async_uploads(s->renderer);
+    kly_renderer_set_async_uploads(s->renderer, false);
+    KlyRenderZone *z = kly_renderer_zone_create(s->renderer, b, mats, n);
+    kly_renderer_set_async_uploads(s->renderer, async);
+    return z;
+}
+
+void ed_scene_gpu_wait_resident(EdSceneGpu *s) {
+    if (!s || !s->renderer) return;
+    kly_renderer_wait_resident(s->renderer);
+    s->wait_next = true;
 }
 
 void ed_scene_gpu_frame_end(EdSceneGpu *s) {
@@ -593,6 +618,7 @@ static void add_skins(EdSceneGpu *s, const EdScene *scene, ViewZoneVec *vz, View
             if (sk->selected) kly_vec_push(sel, z);
             s->stats.skinned++;
         }
+        if (s->wait_next) kly_renderer_wait_resident(s->renderer); /* a capture: new instances skin and draw now */
         kly_skin_gpu_execute(s->skin);
     }
     for (uint32_t i = 0; i < s->skins.len;) {
@@ -626,17 +652,38 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
         kly_vec_clear(&boxes);
         zone_lists(s, scene, z, &inst, &boxes);
         if (c->hash != h) {
-            zone_free(s, c);
+            /* the drawn cook stays until its replacement is resident */
+            bool shown = (!c->meshes || kly_renderer_zone_resident(c->meshes)) && (!c->boxes || kly_renderer_zone_resident(c->boxes));
+            KlyRenderZone *keep[2] = { shown ? c->meshes : c->old_meshes, shown ? c->boxes : c->old_boxes };
+            KlyRenderZone *drop[2] = { shown ? c->old_meshes : c->meshes, shown ? c->old_boxes : c->boxes };
+            for (int k = 0; k < 2; k++)
+                if (drop[k]) retire(s, drop[k], 0);
+            c->old_meshes = keep[0];
+            c->old_boxes = keep[1];
             c->meshes = cook_meshes(s, inst.data, inst.len);
             c->boxes = cook_boxes(s, boxes.data, boxes.len);
             c->hash = h;
         }
         c->used = true;
-        KlyVec3 offset = kly_v3_sub(z->offset, scene->cam_pos);
-        if (c->meshes) kly_vec_push(&vz, ((KlyViewZone){ c->meshes, offset }));
-        if (c->boxes) kly_vec_push(&vz, ((KlyViewZone){ c->boxes, offset }));
         s->stats.meshes += c->meshes ? inst.len : 0;
         s->stats.proxies += boxes.len;
+    }
+    if (s->wait_next) kly_renderer_wait_resident(s->renderer); /* a capture: this frame's cooks draw in it */
+    for (uint32_t i = 0; i < scene->zones.len; i++) {
+        const EdSceneZone *z = &scene->zones.data[i];
+        CachedZone *c = NULL;
+        kly_vec_foreach(CachedZone, it, &s->zones) if (it->key == z->key) c = it;
+        if (!c) continue;
+        bool ready = (!c->meshes || kly_renderer_zone_resident(c->meshes)) && (!c->boxes || kly_renderer_zone_resident(c->boxes));
+        if (ready && (c->old_meshes || c->old_boxes)) {
+            if (c->old_meshes) retire(s, c->old_meshes, 0);
+            if (c->old_boxes) retire(s, c->old_boxes, 0);
+            c->old_meshes = c->old_boxes = NULL;
+        }
+        KlyRenderZone *dm = ready ? c->meshes : c->old_meshes, *db = ready ? c->boxes : c->old_boxes;
+        KlyVec3 offset = kly_v3_sub(z->offset, scene->cam_pos);
+        if (dm) kly_vec_push(&vz, ((KlyViewZone){ dm, offset }));
+        if (db) kly_vec_push(&vz, ((KlyViewZone){ db, offset }));
     }
     kly_vec_free(&inst);
     kly_vec_free(&boxes);
@@ -680,6 +727,8 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
     kly_vec_free(&vz);
     KlyRgTexture color = add_tiers(s, g, scene, view, vo.color, vo.depth);
     update_selection(s, scene);
+    if (s->wait_next) kly_renderer_wait_resident(s->renderer);
+    s->wait_next = false;
     KlyViewZone sel[2];
     uint32_t nsel = 0;
     KlyVec3 sel_offset = kly_v3_scale(scene->cam_pos, -1.0f);
@@ -786,7 +835,10 @@ static bool model_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uin
         kly_aabb_expand(&bounds, wb.min);
         kly_aabb_expand(&bounds, wb.max);
     }
+    bool async = kly_renderer_async_uploads(s->renderer); /* drawn in this frame: blocking */
+    kly_renderer_set_async_uploads(s->renderer, false);
     KlyRenderZone *z = bounds.min.x <= bounds.max.x ? cook_meshes(s, inst.data, inst.len) : NULL;
+    kly_renderer_set_async_uploads(s->renderer, async);
     kly_vec_free(&inst);
     if (!z) return false;
     retire(s, z, 0);
@@ -949,7 +1001,7 @@ static KlyRenderZone *preview_zone(EdSceneGpu *s, uint32_t shape, const KlyMater
     if (kly_zone_cook(&(KlyZoneCookDesc){ .meshes = &mesh, .mesh_count = 1, .instances = &inst, .instance_count = 1,
                                           .materials = mat, .material_count = 1, .instancing_threshold = 1 },
                       &b)) {
-        z = kly_renderer_zone_create(s->renderer, &b, mat, 1);
+        z = zone_now(s, &b, mat, 1);
         kly_zone_batch_free(&b);
     }
     kly_vec_free(&pos);

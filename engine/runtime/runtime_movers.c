@@ -1,6 +1,7 @@
-/* Moving static meshes: entities with KlyStaticMesh that are KlyDynamic
- * (a crate on a physics body, a spawned prop) are not cooked into their
- * zone's batch (runtime_loader.c skips them); each is drawn as a zone of
+/* Moving static meshes: entities with KlyStaticMesh that move (KlyDynamic,
+ * or a rigid body that isn't static: a crate to push, a spawned prop) are
+ * not cooked into their zone's batch (runtime_loader.c skips them, with
+ * the same rule); each is drawn as a zone of
  * its own, cooked once from its model at the identity and moved every
  * frame to the entity's transform (kly_renderer_zone_set_transforms, so
  * it gets motion vectors). Like skinned meshes, one partly through a
@@ -18,12 +19,13 @@ typedef struct RtMover {
     uint64_t model, material;
     uint32_t mesh;
     RtGpuZone *zone;
-    bool seen;
+    bool seen, drawn;
 } RtMover;
 
 struct RtMovers {
     KlyVec(RtMover) list;
     KlyQuery *q;
+    uint32_t ghosts; /* placed copies drawn last frame */
 };
 
 static void mover_release(KlyRuntime *rt, RtMover *m) {
@@ -35,10 +37,15 @@ static RtMovers *movers(KlyRuntime *rt) {
     if (!rt->movers) {
         rt->movers = KLY_NEW(RtMovers);
         rt->movers->q = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = {
-            { KLY_ID(KlyStaticMesh), KLY_ACCESS_READ, KLY_OPER_AND }, { KLY_ID(KlyTransform), KLY_ACCESS_READ, KLY_OPER_AND },
-            { KLY_ID(KlyDynamic), KLY_ACCESS_NONE, KLY_OPER_AND } } });
+            { KLY_ID(KlyStaticMesh), KLY_ACCESS_READ, KLY_OPER_AND }, { KLY_ID(KlyTransform), KLY_ACCESS_READ, KLY_OPER_AND } } });
     }
     return rt->movers;
+}
+
+bool rt_entity_moves(const KlyRuntime *rt, KlyEntity e) {
+    if (kly_has(rt->ecs, e, KlyDynamic)) return true;
+    const KlyRigidBody *rb = kly_get(rt->ecs, e, KlyRigidBody);
+    return rb && rb->motion != KLY_MOTION_STATIC;
 }
 
 static RtMover *mover_of(RtMovers *mv, KlyEntity e) {
@@ -50,6 +57,7 @@ void rt_movers_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
     if (!rt->render) return;
     RtMovers *mv = movers(rt);
     kly_vec_foreach(RtMover, m, &mv->list) m->seen = false;
+    mv->ghosts = 0;
     KlyIter it = kly_query_iter(rt->ecs, mv->q);
     while (kly_query_next(&it)) {
         const KlyStaticMesh *sm = kly_field(&it, KlyStaticMesh, 0);
@@ -57,7 +65,7 @@ void rt_movers_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
         for (uint32_t i = 0; i < it.count; ++i) {
             KlyEntity e = it.entities[i];
             /* skinned and animated entities are drawn by runtime_anim.c */
-            if (kly_has(rt->ecs, e, KlySkinnedMesh)) continue;
+            if (kly_has(rt->ecs, e, KlySkinnedMesh) || kly_has(rt->ecs, e, KlyAnimPlayer) || !rt_entity_moves(rt, e)) continue;
             RtWorld *rw;
             KlyZoneRef ref;
             if (!rt_zone_of_entity(rt, kly_target(rt->ecs, e, KLY_ID(InZone), 0), &rw, &ref)) continue;
@@ -69,6 +77,7 @@ void rt_movers_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
                 m = &kly_vec_last(&mv->list);
             }
             m->seen = true;
+            m->drawn = false;
             if (!m->zone) {
                 m->model = sm[i].asset, m->mesh = sm[i].mesh, m->material = sm[i].material;
                 RtStaticInstance inst = { sm[i].asset, sm[i].mesh, kly_mat4_identity(), kly_entity_guid(rt->ecs, e), sm[i].material };
@@ -80,6 +89,7 @@ void rt_movers_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
             const KlyVisibility *vis = kly_get(rt->ecs, e, KlyVisibility);
             if (vis && !vis->visible) continue;
             rt_render_zone_move(m->zone, kly_transform_matrix(t[i]));
+            m->drawn = true;
             RtDrawZone dz = { rw->world, m->zone, ref.anchor, 0.0f, false };
             /* partly through a portal: cut at the plane, the rest drawn on the far side */
             KlyPortalGhostView gv;
@@ -92,6 +102,7 @@ void rt_movers_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
                 ghost.clip = true;
                 ghost.plane = gv.far_plane;
                 kly_vec_push(out, ghost);
+                mv->ghosts++;
             }
             kly_vec_push(out, dz);
         }
@@ -109,10 +120,10 @@ void rt_movers_refresh_materials(KlyRuntime *rt) {
     kly_vec_foreach(RtMover, m, &rt->movers->list) if (m->zone) rt_render_zone_refresh(rt->render, m->zone);
 }
 
-uint32_t rt_movers_count(const KlyRuntime *rt) {
-    uint32_t n = 0;
-    if (rt->movers) kly_vec_foreach(RtMover, m, &rt->movers->list) n += m->zone != NULL;
-    return n;
+void rt_movers_render_stats(const KlyRuntime *rt, KlyRuntimeRenderStats *out) {
+    if (!rt->movers) return;
+    kly_vec_foreach(RtMover, m, &rt->movers->list) out->moving_meshes += m->drawn;
+    out->mover_ghosts = rt->movers->ghosts;
 }
 
 void rt_movers_destroy(KlyRuntime *rt) {
