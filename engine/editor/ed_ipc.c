@@ -18,6 +18,9 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #if defined(__GLIBC__) || defined(__APPLE__)
 #include <execinfo.h>
 #define ED_HAVE_BACKTRACE 1
@@ -246,6 +249,15 @@ bool ed_proc_wait(EdProc *p, uint32_t timeout_ms, int *exit_code) {
 
 bool ed_proc_poll(EdProc *p, int *exit_code) { return ed_proc_wait(p, 0, exit_code); }
 
+bool ed_proc_take_handle(EdProc *p, int64_t child_handle, int64_t *out) {
+    HANDLE dup = NULL;
+    if (!p || p->done ||
+        !DuplicateHandle(p->pi.hProcess, (HANDLE)(intptr_t)child_handle, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        return false;
+    *out = (int64_t)(intptr_t)dup;
+    return true;
+}
+
 void ed_proc_kill(EdProc *p) {
     if (!p->done) TerminateProcess(p->pi.hProcess, 9);
 }
@@ -298,6 +310,29 @@ static bool reap(EdProc *p, int flags) {
     p->code = WIFEXITED(st) ? WEXITSTATUS(st) : WIFSIGNALED(st) ? -WTERMSIG(st) : -1;
     p->done = true;
     return true;
+}
+
+bool ed_proc_take_handle(EdProc *p, int64_t child_handle, int64_t *out) {
+#if defined(__linux__)
+#ifndef SYS_pidfd_open
+#define SYS_pidfd_open 434
+#endif
+#ifndef SYS_pidfd_getfd
+#define SYS_pidfd_getfd 438
+#endif
+    if (!p || p->done) return false;
+    long pidfd = syscall(SYS_pidfd_open, (long)p->pid, 0L);
+    if (pidfd < 0) return false;
+    /* a parent may take its child's descriptors (ptrace access mode) */
+    long fd = syscall(SYS_pidfd_getfd, pidfd, (long)child_handle, 0L);
+    close((int)pidfd);
+    if (fd < 0) return false;
+    *out = fd;
+    return true;
+#else
+    (void)p, (void)child_handle, (void)out;
+    return false;
+#endif
 }
 
 bool ed_proc_poll(EdProc *p, int *exit_code) {

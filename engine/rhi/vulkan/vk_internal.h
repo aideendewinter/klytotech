@@ -46,6 +46,7 @@ typedef struct VkTextureRes {
     KlyTextureDesc desc;
     uint32_t bindless;
     uint32_t storage_bindless[VK_MAX_MIPS];
+    bool written; /* a blocking upload reached it (later ones address single subresources) */
 } VkTextureRes;
 
 typedef struct VkSamplerRes {

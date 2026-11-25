@@ -393,6 +393,10 @@ typedef struct KlyModelView {
     const KlyCookedMaterial *materials;
     const KlyCookedNode *nodes;
     const KlyCookedPortal *portals;
+    /* Per mesh: the mesh it morphs into during a world shift (glTF extras
+     * "kly_morph_pair", verified at import), UINT32_MAX = none; NULL when no
+     * mesh of the model is paired. */
+    const uint32_t *morph_pairs;
     const char *strings;
     uint32_t vertex_count, index_count, submesh_count, mesh_count, material_count, node_count,
         portal_count, strings_size;

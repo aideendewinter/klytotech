@@ -88,6 +88,13 @@ KlySkinGpu *rt_render_skin(RtRender *r);
 
 typedef void (*RtViewsHook)(void *user, KlyRenderGraph *g);
 
+/* The lighting environment of a world this frame (world file + components). */
+typedef struct RtEnvironment {
+    KlyWorld *world;
+    KlyRenderFog fog;
+    float exposure;          /* exposure compensation; 0 = 1 */
+} RtEnvironment;
+
 typedef struct RtFrame {
     KlyWorld *world;         /* the camera's world; zones of other worlds are for portal views */
     KlyQuat rot;             /* camera orientation */
@@ -116,13 +123,28 @@ typedef struct RtFrame {
      * the frame's draw data (valid until the frame is built). False: no UI. */
     bool (*ui)(void *user, KlyUiRenderer *u, KlyUiDraw *out);
     void *ui_user;
+    /* Fog and exposure of every world drawn (the camera's, portal and shift
+     * destinations); a world without one has no fog. */
+    const RtEnvironment *environments;
+    uint32_t environment_count;
+    KlyRenderFocus focus;            /* the camera's depth of field (distance 0 = none) */
+    float foliage_density;           /* render.foliage.density: fraction of foliage drawn */
+    bool shift_simplified;           /* render.shift.quality = simplified */
 } RtFrame;
 
 /* Renders into an offscreen RGBA8 target and copies the pixels to rgba. */
 bool rt_render_offscreen(RtRender *r, const RtFrame *f, uint8_t *rgba);
+/* Renders into `target` (the renderer's colour format, sized like the
+ * frame; see kly_runtime_render_to_texture). Blocks until the GPU is done. */
+bool rt_render_to_texture(RtRender *r, const RtFrame *f, KlyTexture target, bool external, bool first_use);
 bool rt_render_attach_window(RtRender *r, KlyWindow *window);
 bool rt_render_present(RtRender *r, const RtFrame *f);
 /* Drops the GPU copies of a terrain before it is destroyed. */
 void rt_render_terrain_release(RtRender *r, const KlyTerrain *t);
+/* Custom shift composites (render.h): the kly_shift module source, and
+ * registering compiled SPIR-V under a name. */
+const char *rt_render_shift_module(void);
+bool rt_render_shift_shader(RtRender *r, const char *name, const void *spirv, size_t size);
+bool rt_render_has_shift_shader(const RtRender *r, const char *name);
 
 #endif

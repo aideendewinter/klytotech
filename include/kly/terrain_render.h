@@ -59,17 +59,23 @@ typedef struct KlyTerrainView {
     KlyVec3 sun_color, ambient;
     KlyTerrainLodParams lod;
     float foliage_distance;   /* foliage beyond this isn't drawn; 0 = 400 m */
+    /* Fraction of foliage instances not drawn (1 - render.foliage.density):
+     * the same instances every frame, spread evenly; 0 = all. */
+    float foliage_skip;
     /* Non-NULL: shade with the renderer's lighting (colour target in the
      * renderer's HDR format); NULL: the plain sun and ambient above. */
     const KlyTerrainLighting *lighting;
 } KlyTerrainView;
 
-/* Sun cascades to cast into (kly/render.h KlyRenderHookShadow). */
+#define KLY_TERRAIN_SHADOW_VIEWS 16u
+
+/* Shadow views to cast into: the sun cascades or the point/spot tiles of
+ * the local shadow atlas (kly/render.h KlyRenderHookShadow). */
 typedef struct KlyTerrainShadowView {
     KlyRgTexture atlas;       /* depth, loaded and written */
-    uint32_t cascade_count;   /* at most 4 */
-    KlyMat4 view_proj[4];     /* camera-relative (the KlyTerrainView's camera) -> cascade clip */
-    KlyRect rect[4];          /* atlas viewport of each cascade */
+    uint32_t cascade_count;   /* views, at most KLY_TERRAIN_SHADOW_VIEWS */
+    KlyMat4 view_proj[KLY_TERRAIN_SHADOW_VIEWS]; /* camera-relative (the KlyTerrainView's camera) -> clip */
+    KlyRect rect[KLY_TERRAIN_SHADOW_VIEWS];      /* atlas viewport of each view */
     float depth_bias, depth_bias_slope;
 } KlyTerrainShadowView;
 
@@ -82,8 +88,9 @@ void kly_terrain_render_add(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain
  * colour pass after it must use the same view and projection. */
 void kly_terrain_render_add_depth(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrainView *v,
                                   KlyRgTexture depth, const char *scope);
-/* Terrain and foliage depth into shadow cascades, each culled by its own
- * frustum (LODs as the camera selects them). */
+/* Terrain and foliage depth into shadow views (sun cascades, point/spot
+ * atlas tiles), each culled by its own frustum (LODs as the camera selects
+ * them). */
 void kly_terrain_render_add_shadows(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrainView *v,
                                     const KlyTerrainShadowView *s, const char *scope);
 

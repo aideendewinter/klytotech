@@ -1,6 +1,7 @@
 // World-shift composite: blends two views of the same camera (source and
-// destination world). Built-in effects; authored .kfx composite shaders will
-// receive the same inputs (both colours and depths, t).
+// destination world). Built-in effects; custom .kfx composites get the same
+// inputs through the kly_shift module (kly_render_shift_shader_module) and
+// use vs_fullscreen below.
 import bindless;
 
 struct ShiftPush {
@@ -9,7 +10,7 @@ struct ShiftPush {
     float t;
     float2 center;
     uint width, height;
-    uint pad0, pad1;
+    uint sampler, pad1; // linear clamp sampler (custom composites, kly_render_shift_shader_module)
     float4 params; // effect parameters, 0 = default
 };
 [[vk::push_constant]] ConstantBuffer<ShiftPush> pc;

@@ -427,7 +427,7 @@ The built-in effects are crossfade, noise dissolve, radial wipe from the player,
 
 During the blend, the renderer draws the source and destination views of the same camera, and the composite shader merges them. Gameplay runs in the destination world from the first frame of the blend; the source world only renders.
 
-**Geometry morphing (v2).** Soul Reaver's signature effect morphs geometry between realms. Klytotech can support this for meshes authored as matched pairs (same vertex count and order) by blending positions in the vertex shader during a shift. This is planned for after v1, and needs a tool to verify the pairs at import.
+**Geometry morphing.** Soul Reaver's signature effect morphs geometry between realms. Meshes authored as matched pairs (same vertex count and order) name each other in glTF extras (`"kly_morph_pair": "<mesh>"`); the importer verifies the pair (submeshes, vertex counts and index order must match, else it warns and drops the pair). During a shift the vertex shader blends positions and normals by the shift's `t`: the source world's meshes towards their pair, the destination's from their pair's shape, so both views show the same geometry while the composite runs.
 
 ## Saving and save profiles
 
@@ -670,6 +670,19 @@ the same topology and skeleton conventions.
 
 Characters are reflected components, so their parameters can be animated (shape
 keys), saved in save games and edited in the inspector.
+
+**Implementation (v1).** `include/kly/character.h`, `engine/character/`. The
+base is a two-level Catmull-Clark subdivision of a ring cage swept along the
+skeleton, fitted to a smooth-union field of round cones, ellipsoids and
+rounded boxes; every parameter's range ends are refitted on the same topology
+into sparse morph targets (with joint and landmark deltas), plus the 52
+ARKit-named expressions. `klyto-charbase` (`zig build charbase`) writes the
+core and the separate anatomy file. A `KlyCharBaker` turns a `KlyCharacter`
+into vertex arrays with JOINTS_0/WEIGHTS_0, inverse binds, sparse morph
+targets, materials and RGBA8 textures; edits re-sum only the touched
+vertices and report what changed. Skin uses two material parameters
+(`KlyMaterialDesc.wrap`, `.toon`). Gates: anatomy only on adult bodies, and
+anatomical detail only with project, player and character all allowing it.
 
 ## Editor
 

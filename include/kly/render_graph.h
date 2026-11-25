@@ -61,6 +61,10 @@ typedef void (*KlyRgExecFn)(KlyCmd *cmd, const KlyRgContext *ctx, const void *da
 KlyRenderGraph *kly_rg_create(KlyRhi *rhi);
 void kly_rg_destroy(KlyRenderGraph *g);
 void kly_rg_reset(KlyRenderGraph *g);
+/* Work outside the graph that its passes read (texture uploads on the
+ * transfer queue): every submission of the graph waits for it. Cleared by
+ * kly_rg_reset. */
+void kly_rg_wait(KlyRenderGraph *g, KlySyncPoint point);
 
 /* ---- Build -------------------------------------------------------------- */
 

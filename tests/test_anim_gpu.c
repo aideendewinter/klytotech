@@ -99,7 +99,8 @@ KLY_TEST(anim_gpu_skinning_matches_cpu) {
     KLY_REQUIRE(inst);
     KLY_EXPECT_EQ_INT(kly_skin_instance_vertex_count(inst), 72);
     KlyGpuVertex *gv = KLY_NEW_ARRAY(KlyGpuVertex, 72);
-    KlyVec3 cpu[72], prev[72], first[72];
+    KlyVec3 cpu[72], first[72];
+    KlyVec4 prev[72];
     for (int mode = 0; mode < 2; mode++) {
         kly_skin_instance_set_mode(inst, mode ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR);
         for (int frame = 0; frame < 3; frame++) {
@@ -113,7 +114,7 @@ KLY_TEST(anim_gpu_skinning_matches_cpu) {
             kly_rhi_frame_end(rhi);
             kly_rhi_wait_idle(rhi);
             readback(rhi, kly_skin_instance_vertices(inst), sizeof(KlyGpuVertex) * 72, gv);
-            readback(rhi, kly_skin_instance_prev_positions(inst), sizeof(KlyVec3) * 72, prev);
+            readback(rhi, kly_skin_instance_prev_positions(inst), sizeof(KlyVec4) * 72, prev);
             kly_anim_deform(mesh, w, pal, mode ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR,
                             &(KlyDeformOut){ cpu, NULL, NULL });
             KlyAabb bb = kly_skin_instance_bounds(inst);
@@ -124,10 +125,10 @@ KLY_TEST(anim_gpu_skinning_matches_cpu) {
                 KLY_EXPECT(kly_aabb_contains(bb, pt));
                 /* previous positions: last frame's output (the first frame: itself) */
                 if (mode == 0 && frame == 0) {
-                    KLY_EXPECT(kly_v3_near(prev[v], g, 1e-6f));
+                    KLY_EXPECT(kly_v3_near(kly_v3(prev[v].x, prev[v].y, prev[v].z), g, 1e-6f));
                     first[v] = g;
                 } else if (mode == 0 && frame == 1) {
-                    KLY_EXPECT(kly_v3_near(prev[v], first[v], 1e-6f));
+                    KLY_EXPECT(kly_v3_near(kly_v3(prev[v].x, prev[v].y, prev[v].z), first[v], 1e-6f));
                 }
             }
         }

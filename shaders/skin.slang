@@ -14,7 +14,7 @@ struct SkinPush {
     uint weights;     // float per morph target
     uint palette;     // LBS: float4x4 column-major (64 B); DQ: real, dual (32 B)
     uint output;      // KlyGpuVertex, 32 B
-    uint prev;        // float3 per vertex
+    uint prev;        // float4 per vertex (kly_renderer_zone_prev_positions)
     uint vertex_count;
     uint mode;        // 0 linear, 1 dual quaternion
     uint first;       // 1: no previous output yet
@@ -123,7 +123,7 @@ void cs_skin(uint3 id: SV_DispatchThreadID) {
     RWByteAddressBuffer o = buf(pc.output);
     RWByteAddressBuffer pr = buf(pc.prev);
     float3 old = pc.first != 0 ? p : asfloat(o.Load3(v * 32));
-    pr.Store3(v * 12, asuint(old));
+    pr.Store4(v * 16, uint4(asuint(old), asuint(1.0f)));
     o.Store4(v * 32, uint4(asuint(p), oct_encode(n)));
     o.Store4(v * 32 + 16, uint4(oct_encode(t), asuint(uv), t4.w < 0.0 ? 1u : 0u));
 }

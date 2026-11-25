@@ -204,6 +204,8 @@ public struct Material {
     public uint base_tex, normal_tex, mr_tex, emissive_tex;
     public uint occlusion_tex;
     public float occlusion_strength;
+    public float wrap; // soft diffuse wrap with a warm tint (skin), 0 = off
+    public float toon; // diffuse bands (>= 2), 0 = off
 };
 
 public Material load_material(uint buffer, uint index) {
@@ -224,14 +226,16 @@ public Material load_material(uint buffer, uint index) {
     m.normal_tex = t.y;
     m.mr_tex = t.z;
     m.emissive_tex = t.w;
-    uint2 o = b.Load2(at + 64);
+    uint4 o = b.Load4(at + 64);
     m.occlusion_tex = o.x;
     m.occlusion_strength = asfloat(o.y);
+    m.wrap = asfloat(o.z);
+    m.toon = asfloat(o.w);
     return m;
 }
 
 // Per-draw push constants shared by every mesh pass (DrawPush in
-// render_internal.h): 48 bytes.
+// render_internal.h): 72 bytes.
 public struct DrawPush {
     public uint view;
     public uint vertices;
@@ -243,7 +247,35 @@ public struct DrawPush {
     public uint draw_flags; // DRAW_*
     public float3 zone_offset;
     public uint frame;
+    public uint prev_instances; // velocity pass: last frame's KlyGpuInstance[] (NONE = as now)
+    public uint prev_positions; // velocity pass: last frame's vertex positions, float4 each (skinning; NONE = as now)
+    public uint depth;          // velocity pass: the view's depth texture
+    public uint textures;       // residency table of streamed textures (NONE without streaming)
+    public uint morph;          // KlyGpuMorph[] per vertex (world-shift geometry morphing; NONE = none)
+    public float morph_t;       // how far towards the morph target, 0..1
 };
+
+// World-shift geometry morphing: the vertex blended towards its target.
+public Vertex morph_vertex(Vertex v, uint morph, float t, uint vid) {
+    if (morph == 0xffffffffu || t <= 0.0) return v;
+    uint4 m = buf(morph).Load4(vid * 16);
+    v.pos = lerp(v.pos, asfloat(m.xyz), t);
+    v.normal = normalize(lerp(v.normal, oct_decode(m.w), t) + 1e-6);
+    return v;
+}
+
+// A material texture: a bindless index, or a streamed one (top bit set)
+// resolved through the residency table to the image holding its resident
+// mips; `fallback` until the first upload is done. `t` is not NONE.
+public static const uint TEXTURE_STREAMED = 0x80000000u;
+public float4 material_sample(uint table, uint t, SamplerState s, float2 uv, float4 fallback) {
+    if ((t & TEXTURE_STREAMED) != 0) {
+        if (table == 0xffffffffu) return fallback;
+        t = buf(table).Load((t & ~TEXTURE_STREAMED) * 4);
+        if (t == 0xffffffffu) return fallback;
+    }
+    return tex(t).Sample(s, uv);
+}
 public static const uint DRAW_FADE_COMPLEMENT = 1;
 public static const uint DRAW_FLIP = 2;
 

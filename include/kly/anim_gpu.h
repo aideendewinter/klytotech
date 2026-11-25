@@ -58,9 +58,10 @@ void kly_skin_instance_update(KlySkinInstance *inst, const KlyMat4 *palette, con
 void kly_skin_instance_set_mode(KlySkinInstance *inst, KlySkinningMode mode);
 KlyRenderZone *kly_skin_instance_zone(const KlySkinInstance *inst);
 /* Output vertices (KlyGpuVertex, vertex_count) and previous positions
- * (float3 per vertex, the output space of the previous execute; equal to
- * the current ones after the first). For the rendering engineer's
- * motion-vector hook and for tests (readback). */
+ * (float4 per vertex, xyz in the output space of the previous execute;
+ * equal to the current ones after the first). They are the zone's own
+ * buffers (kly_renderer_zone_vertices / kly_renderer_zone_prev_positions),
+ * so the renderer's velocity pass draws the deformation's motion. */
 KlyBuffer kly_skin_instance_vertices(const KlySkinInstance *inst);
 KlyBuffer kly_skin_instance_prev_positions(const KlySkinInstance *inst);
 uint32_t kly_skin_instance_vertex_count(const KlySkinInstance *inst);

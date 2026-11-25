@@ -755,7 +755,7 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
                           .sun_color = th->view->sun_color, .ambient = th->view->ambient };
     if (c->stage == KLY_RENDER_HOOK_DEPTH) {
         kly_terrain_render_add_depth(g, th->tr, th->t, &tv, c->depth, "terrain depth");
-    } else if (c->stage == KLY_RENDER_HOOK_SHADOW) {
+    } else if (c->stage == KLY_RENDER_HOOK_SHADOW || c->stage == KLY_RENDER_HOOK_LOCAL_SHADOW) {
         if (!th->cast) return;
         KlyTerrainShadowView sv = { .atlas = c->shadow->atlas, .cascade_count = c->shadow->cascade_count,
                                     .depth_bias = c->shadow->depth_bias, .depth_bias_slope = c->shadow->depth_bias_slope };
@@ -838,6 +838,68 @@ KLY_TEST(render_effects_terrain_receives_and_casts_sun_shadows) {
     render(rhi, r, g, &v, nocast);
     float crate = lum_at(img, W, H, cx, cy, 1), crate_lit = lum_at(nocast, W, H, cx, cy, 1);
     fprintf(stderr, "    terrain: crate in the ridge's shadow %.1f, without terrain casting %.1f\n", crate, crate_lit);
+    KLY_EXPECT(crate < crate_lit * 0.6f);
+    kly_free(img);
+    kly_free(nocast);
+    kly_rg_destroy(g);
+    scene_destroy(r, sc);
+    kly_terrain_renderer_release(tr, t);
+    kly_terrain_renderer_destroy(tr);
+    kly_terrain_destroy(t);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
+/* The terrain casts into the point/spot shadow atlas: a lamp west of the
+ * ridge leaves the crate east of it dark, lit when the terrain doesn't cast. */
+KLY_TEST(render_effects_terrain_casts_into_point_light_shadows) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 160, H = 120 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    apply(r, set);
+    KlyTerrainSettings ts = kly_terrain_settings_default();
+    ts.resolution = 129;
+    ts.layer_count = 1;
+    ts.layers[0].color = kly_v4(0.45f, 0.6f, 0.35f, 1);
+    ts.layers[0].detail = 0;
+    KlyTerrain *t = kly_terrain_create(&(KlyTerrainDesc){ .settings = &ts });
+    kly_terrain_tile_create(t, kly_terrain_column(0, 0), 0.0);
+    for (int z = 30; z <= 98; z += 4)
+        for (int i = 0; i < 40; i++)
+            kly_terrain_apply(t, &(KlyTerrainBrush){ .tool = KLY_TERRAIN_RAISE, .falloff = KLY_FALLOFF_SMOOTH, .radius = 9, .strength = 1 },
+                              40, z, NULL);
+    KlyTerrainRenderer *tr = kly_terrain_renderer_create(rhi, KLY_RENDER_HDR_FORMAT, 0);
+    KLY_REQUIRE(tr != NULL);
+    KlyMaterialDesc mats[1] = { mat(0.75f, 0.72f, 0.7f, 0.8f) };
+    BoxDesc boxes[1] = { { { 52, 1.5f, 64 }, { 1.5f, 1.5f, 1.5f }, 0, 0 } };
+    Scene *sc = scene_create(r, boxes, 1, mats, 1);
+    Cam cam = cam_make(kly_v3(75, 30, 95), kly_v3(52, 0, 64), W, H, 60);
+    KlyViewZone vz;
+    KlyRenderView v = cam_view(&cam, &vz, sc);
+    v.sun_color = kly_v3(0, 0, 0); /* night: only the lamp */
+    v.ambient = v.ground_ambient = kly_v3(0.02f, 0.02f, 0.02f);
+    KlyRenderLight lamp = { .type = KLY_LIGHT_POINT, .position = kly_v3_sub(kly_v3(25, 6, 64), cam.eye),
+                            .color = kly_v3(1, 0.95f, 0.9f), .intensity = 400, .range = 60, .shadows = true };
+    v.lights = &lamp;
+    v.light_count = 1;
+    TerrainHook th = { tr, t, kly_dv3(cam.eye.x, cam.eye.y, cam.eye.z), &v, true, 0 };
+    v.hook = terrain_hook;
+    v.hook_user = &th;
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    Rgba8 *img = kly_alloc(W * H * 4), *nocast = kly_alloc(W * H * 4);
+    render(rhi, r, g, &v, img);
+    shot("effects_terrain_local_shadows", img, W, H);
+    KLY_EXPECT(th.stages & (1u << KLY_RENDER_HOOK_LOCAL_SHADOW));
+    int cx, cy;
+    cam_pixel(&cam, kly_v3(52, 3, 64), &cx, &cy);
+    th.cast = false;
+    render(rhi, r, g, &v, nocast);
+    float crate = lum_at(img, W, H, cx, cy, 1), crate_lit = lum_at(nocast, W, H, cx, cy, 1);
+    fprintf(stderr, "    terrain: crate behind the ridge from a lamp %.1f, without terrain casting %.1f\n", crate, crate_lit);
     KLY_EXPECT(crate < crate_lit * 0.6f);
     kly_free(img);
     kly_free(nocast);
@@ -947,5 +1009,158 @@ KLY_TEST(render_effects_view_distance_drops_far_zones) {
     scene_destroy(r, far);
     kly_renderer_destroy(r);
     kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
+/* ---- Motion vectors and upscaling ------------------------------------------------------- */
+
+static float half_to_float(uint16_t h) {
+    uint32_t s = (uint32_t)(h >> 15) << 31, e = (h >> 10) & 31, m = h & 1023, f;
+    if (e == 0) f = s | (m ? 0 : 0); /* zero (denormals flushed: not needed here) */
+    else if (e == 31) f = s | 0x7f800000u | (m << 13);
+    else f = s | ((e + 112) << 23) | (m << 13);
+    float out;
+    memcpy(&out, &f, 4);
+    return out;
+}
+
+/* A moving zone gets per-pixel motion vectors (previous - current NDC)
+ * where it is the visible surface; the static floor has none. */
+KLY_TEST(render_effects_motion_vectors_of_moving_zones) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 96, H = 64 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    kly_setting_set_enum(set, "render.aa.mode", "taa");
+    kly_setting_set_bool(set, "render.post.motion_blur", true);
+    apply(r, set);
+    KlyMaterialDesc mats[1] = { mat(0.7f, 0.7f, 0.7f, 0.9f) };
+    BoxDesc floor_box = { { 0, -0.5f, 0 }, { 20, 0.5f, 20 }, 0, 0 }, mover = { { 0, 1, 0 }, { 1, 1, 1 }, 0, 0 };
+    Scene *floor = scene_create(r, &floor_box, 1, mats, 1), *moving = scene_create(r, &mover, 1, mats, 1);
+    Cam cam = cam_make(kly_v3(0, 3, 8), kly_v3(0, 1, 0), W, H, 60);
+    KlyViewZone vz[2] = { { floor->zone, kly_v3_neg(cam.eye) }, { moving->zone, kly_v3_neg(cam.eye) } };
+    KlyRenderView v = cam_view(&cam, vz, floor);
+    v.zones = vz;
+    v.zone_count = 2;
+    KlyViewHistory *h = kly_view_history_create(r);
+    v.history = h;
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    KlyBuffer vel = cached_host(rhi, 0, W * H * 4), col = cached_host(rhi, 1, W * H * 4);
+    const float step = 0.25f; /* metres per frame along +x */
+    for (int f = 0; f < 4; f++) {
+        KlyMat4 m = kly_mat4_translate(kly_v3(step * (float)f, 0, 0));
+        KLY_REQUIRE(kly_renderer_zone_set_transforms(moving->zone, 0, 1, &m));
+        v.time_s = (float)f / 60.0f;
+        kly_rhi_frame_begin(rhi);
+        kly_rg_reset(g);
+        KlyViewOutputs vo = kly_render_add_view(g, r, &v, "main");
+        readback_tex(g, vo.color, col);
+        if (vo.velocity.id) readback_tex(g, vo.velocity, vel);
+        run_graph(rhi, g);
+        if (f == 0) KLY_EXPECT(vo.velocity.id == 0); /* no previous frame yet */
+        if (f > 0) KLY_EXPECT(vo.velocity.id != 0);
+    }
+    const uint16_t *mv = kly_rhi_buffer_map(rhi, vel);
+    /* the box centre (where it is now) and a floor pixel in front of it */
+    int bx, by, fx, fy;
+    cam_pixel(&cam, kly_v3(step * 3, 1, 1), &bx, &by);
+    cam_pixel(&cam, kly_v3(-4, 0, 3), &fx, &fy);
+    float box_dx = half_to_float(mv[(by * W + bx) * 2]), box_dy = half_to_float(mv[(by * W + bx) * 2 + 1]);
+    float floor_dx = half_to_float(mv[(fy * W + fx) * 2]);
+    /* expected: the box moved `step` to +x, so its previous NDC is to the left */
+    KlyMat4 vp = kly_mat4_mul(cam.proj, cam.view);
+    KlyVec4 now = kly_mat4_mul_v4(vp, kly_v4(step * 3 - cam.eye.x, 1 - cam.eye.y, 1 - cam.eye.z, 1));
+    KlyVec4 before = kly_mat4_mul_v4(vp, kly_v4(step * 2 - cam.eye.x, 1 - cam.eye.y, 1 - cam.eye.z, 1));
+    float want = before.x / before.w - now.x / now.w;
+    fprintf(stderr, "    motion: box %.4f,%.4f (expected %.4f), floor %.0f\n", (double)box_dx, (double)box_dy, (double)want,
+            (double)floor_dx);
+    KLY_EXPECT(box_dx < 0 && fabsf(box_dx - want) < fabsf(want) * 0.2f + 1e-3f);
+    KLY_EXPECT(fabsf(box_dy) < fabsf(want) * 0.2f + 1e-3f);
+    KLY_EXPECT(floor_dx > 30000.0f); /* not a moving zone: camera motion from depth */
+    /* a zone left alone holds still: no object motion next frame */
+    kly_rhi_frame_begin(rhi);
+    kly_rg_reset(g);
+    KlyViewOutputs vo = kly_render_add_view(g, r, &v, "main");
+    readback_tex(g, vo.velocity, vel);
+    run_graph(rhi, g);
+    mv = kly_rhi_buffer_map(rhi, vel);
+    KLY_EXPECT(fabsf(half_to_float(mv[(by * W + bx) * 2])) < 1e-4f);
+    kly_rg_destroy(g);
+    kly_view_history_destroy(r, h);
+    scene_destroy(r, floor);
+    scene_destroy(r, moving);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
+/* FSR-style upscaling: the output size, values within the input's range
+ * around a hard edge (no ringing), and a sharper edge than bilinear. */
+KLY_TEST(render_effects_spatial_upscaler) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { IW = 32, IH = 32, OW = 48, OH = 48 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    /* a diagonal edge: dark below, bright above */
+    Rgba8 in[IW * IH];
+    for (int y = 0; y < IH; y++)
+        for (int x = 0; x < IW; x++) {
+            uint8_t v = x + y * 0.5f > 24 ? 220 : 30;
+            in[y * IW + x] = (Rgba8){ v, v, v, 255 };
+        }
+    KlyTexture src = kly_rhi_texture_create(rhi, &(KlyTextureDesc){ .format = KLY_FORMAT_RGBA8_UNORM, .width = IW, .height = IH,
+                                                                   .usage = KLY_TEXTURE_SAMPLED | KLY_TEXTURE_TRANSFER_DST, .name = "in" });
+    KLY_REQUIRE(kly_rhi_upload_texture_now(rhi, src, 0, 0, in, sizeof in, KLY_RHI_ACCESS_SHADER_READ));
+    Rgba8 out[2][OW * OH];
+    for (int pass = 0; pass < 2; pass++) {
+        KlyRenderSettings rs = *kly_renderer_settings(r);
+        rs.upscaler = pass == 0 ? KLY_UPSCALER_FSR : KLY_UPSCALER_OFF;
+        rs.sharpening = 0.5f;
+        kly_renderer_set_settings(r, &rs);
+        KlyBuffer px = cached_host(rhi, pass, OW * OH * 4);
+        KlyRenderGraph *g = kly_rg_create(rhi);
+        kly_rhi_frame_begin(rhi);
+        KlyRgTexture t = kly_rg_import_texture(g, "in", src, &(KlyRgTextureDesc){ .format = KLY_FORMAT_RGBA8_UNORM, .width = IW, .height = IH },
+                                               KLY_RHI_ACCESS_SHADER_READ, KLY_RHI_ACCESS_SHADER_READ);
+        KlyRgTexture up = kly_render_add_upscale(g, r, t, OW, OH);
+        KLY_EXPECT(up.id != t.id);
+        const KlyRgTextureDesc *ud = kly_rg_texture_desc(g, up);
+        KLY_EXPECT(ud && ud->width == OW && ud->height == OH);
+        readback_tex(g, up, px);
+        run_graph(rhi, g);
+        memcpy(out[pass], kly_rhi_buffer_map(rhi, px), sizeof out[pass]);
+        kly_rg_destroy(g);
+    }
+    /* range: the edge-adaptive pass is clamped to the nearest input texels;
+     * sharpening may overshoot a little, never to black or white */
+    int lo = 255, hi = 0;
+    for (int i = 0; i < OW * OH; i++) lo = KLY_MIN(lo, out[0][i].r), hi = KLY_MAX(hi, out[0][i].r);
+    fprintf(stderr, "    upscale: FSR range %d..%d\n", lo, hi);
+    KLY_EXPECT(lo >= 15 && hi <= 235);
+    /* sharper: fewer in-between values along the edge than bilinear */
+    int mid_fsr = 0, mid_bil = 0;
+    for (int i = 0; i < OW * OH; i++) {
+        mid_fsr += out[0][i].r > 60 && out[0][i].r < 190;
+        mid_bil += out[1][i].r > 60 && out[1][i].r < 190;
+    }
+    fprintf(stderr, "    upscale: in-between pixels FSR %d, bilinear %d\n", mid_fsr, mid_bil);
+    KLY_EXPECT(mid_fsr < mid_bil);
+    /* same size: nothing to do */
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    KlyRgTexture t = kly_rg_import_texture(g, "in", src, &(KlyRgTextureDesc){ .format = KLY_FORMAT_RGBA8_UNORM, .width = IW, .height = IH },
+                                           KLY_RHI_ACCESS_SHADER_READ, KLY_RHI_ACCESS_SHADER_READ);
+    KLY_EXPECT(kly_render_add_upscale(g, r, t, IW, IH).id == t.id);
+    kly_rg_destroy(g);
+    uint32_t iw, ih;
+    KlyRenderSettings rs = *kly_renderer_settings(r);
+    rs.render_scale = 0.5f;
+    kly_renderer_set_settings(r, &rs);
+    kly_render_internal_size(r, 1920, 1080, &iw, &ih);
+    KLY_EXPECT(iw == 960 && ih == 540);
+    kly_rhi_texture_destroy(rhi, src);
+    kly_renderer_destroy(r);
     gpu_done(rhi);
 }

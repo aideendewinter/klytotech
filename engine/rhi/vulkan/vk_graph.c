@@ -23,6 +23,7 @@ typedef struct RgSlotHeap {
     VmaAllocation mem;
     uint64_t size;
     uint32_t type_bits;
+    uint64_t alignment; /* alignment the allocation was made with */
     uint64_t generation;
 } RgSlotHeap;
 
@@ -88,6 +89,15 @@ static KlyRgMemoryReq memory_query(void *user, const KlyRgTextureDesc *tex, cons
     return (KlyRgMemoryReq){ req.size, req.alignment, req.memoryTypeBits };
 }
 
+/* A cached heap is reused only when it is big enough, its memory type
+ * suits the new heap and its allocation is at least as aligned (placements
+ * are computed from the new heap's alignment). */
+static bool heap_fits(const RgSlotHeap *have, const RgHeap *need) {
+    if (!have->mem || have->size < need->size || (have->type_bits & need->type_bits) != have->type_bits) return false;
+    uint64_t a = need->alignment ? need->alignment : 1;
+    return have->alignment >= a && have->alignment % a == 0;
+}
+
 /* Makes sure the slot's heaps can hold this graph's heaps; a heap that has
  * to grow invalidates every cached resource in the slot. */
 static bool ensure_heaps(KlyRenderGraph *g, RgBackend *b, RgSlot *s) {
@@ -100,15 +110,14 @@ static bool ensure_heaps(KlyRenderGraph *g, RgBackend *b, RgSlot *s) {
     for (uint32_t h = 0; h < g->heaps.len; h++) {
         const RgHeap *need = &g->heaps.data[h];
         RgSlotHeap *have = &s->heaps[h];
-        if (!have->mem || have->size < need->size || (have->type_bits & need->type_bits) != have->type_bits)
-            rebuild = true;
+        if (!heap_fits(have, need)) rebuild = true;
     }
     if (!rebuild) return true;
     slot_clear(rhi, s);
     for (uint32_t h = 0; h < g->heaps.len; h++) {
         const RgHeap *need = &g->heaps.data[h];
         RgSlotHeap *have = &s->heaps[h];
-        if (have->mem && have->size >= need->size && (have->type_bits & need->type_bits) == have->type_bits) continue;
+        if (heap_fits(have, need)) continue;
         vk_memory_free_deferred(rhi, have->mem);
         /* Grow with headroom so small changes don't reallocate every frame. */
         uint64_t size = need->size + need->size / 4;
@@ -116,6 +125,7 @@ static bool ensure_heaps(KlyRenderGraph *g, RgBackend *b, RgSlot *s) {
         have->mem = vk_memory_alloc(rhi, &req);
         have->size = have->mem ? size : 0;
         have->type_bits = need->type_bits;
+        have->alignment = need->alignment;
         have->generation = ++b->heap_generation;
         if (!have->mem) {
             kly_log_error("rg: transient heap of %llu bytes failed", (unsigned long long)size);
@@ -262,7 +272,10 @@ KlySyncPoint kly_rg_execute(KlyRenderGraph *g) {
     KlyCmd *cmd = NULL;
     KlyQueue cur = KLY_QUEUE_GRAPHICS;
     uint32_t batch_first = 0;
-    KlySyncPoint waits[16];
+    /* A batch waits for the latest pass it depends on per queue (timeline
+     * values only grow), so the list never exceeds KLY_QUEUE_COUNT + the
+     * graph's external waits, however many dependencies the passes have. */
+    KlySyncPoint waits[KLY_QUEUE_COUNT * 2];
     uint32_t nwaits = 0;
 
     for (uint32_t ci = 0; ci <= np; ci++) {
@@ -280,8 +293,16 @@ KlySyncPoint kly_rg_execute(KlyRenderGraph *g) {
             cmd = kly_rhi_cmd_begin(rhi, cur);
             batch_first = ci;
             nwaits = 0;
-            for (uint32_t w = 0; w < cp->pub.wait_count && nwaits < KLY_ARRAY_COUNT(waits); w++)
-                waits[nwaits++] = pass_sync[cp->pub.waits[w]];
+            KlySyncPoint best[KLY_QUEUE_COUNT] = { { 0, 0 }, { 1, 0 }, { 2, 0 } };
+            for (uint32_t w = 0; w < cp->pub.wait_count; w++) {
+                KlySyncPoint sp = pass_sync[cp->pub.waits[w]];
+                if (sp.queue < KLY_QUEUE_COUNT && sp.value > best[sp.queue].value) best[sp.queue] = sp;
+            }
+            /* external work the graph reads (texture streaming uploads) */
+            for (uint32_t q = 0; q < KLY_QUEUE_COUNT; q++)
+                if (g->external_waits[q].value > best[q].value) best[q] = g->external_waits[q];
+            for (uint32_t q = 0; q < KLY_QUEUE_COUNT; q++)
+                if (best[q].value) waits[nwaits++] = best[q];
         }
         const RgPass *p = &g->passes.data[cp->pub.pass.id - 1];
         kly_cmd_profile_begin(cmd, p->name);
@@ -298,11 +319,13 @@ KlySyncPoint kly_rg_execute(KlyRenderGraph *g) {
     uint32_t nfin = 0;
     const KlyRgBarrier *fb = kly_rg_final_barriers(g, &nfin);
     record_barriers(fin, &ctx, fb, nfin);
-    KlySyncPoint fw[KLY_QUEUE_COUNT];
+    KlySyncPoint fw[KLY_QUEUE_COUNT * 2];
     uint32_t nfw = 0;
     for (uint32_t q = 1; q < KLY_QUEUE_COUNT; q++) {
         if (last[q].value) fw[nfw++] = last[q];
     }
+    for (uint32_t q = 0; q < KLY_QUEUE_COUNT; q++)
+        if (g->external_waits[q].value) fw[nfw++] = g->external_waits[q];
     KlySyncPoint out = kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &fin, .cmd_count = 1, .waits = fw, .wait_count = nfw });
     kly_free(pass_sync);
     kly_free(ctx.tex);

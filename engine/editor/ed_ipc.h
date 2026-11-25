@@ -42,7 +42,7 @@ bool ed_ring_recv(EdRing *r, EdMsgHeader *hdr, void *buf, uint32_t cap);
 /* ---- the shared block ---- */
 
 #define ED_PLAY_MAGIC 0x6b6c7970u /* "klyp" */
-#define ED_PLAY_VERSION 2u
+#define ED_PLAY_VERSION 3u /* 3: zero-copy frames */
 #define ED_PLAY_MAX_W 1920u
 #define ED_PLAY_MAX_H 1200u
 #define ED_CRASH_TEXT 8192u
@@ -82,9 +82,34 @@ typedef struct EdPlayShared {
     uint64_t snapshot_offset, snapshot_size;
     uint64_t blob_offset, blob_size; /* binary snapshot data (terrain tiles) */
     uint64_t frames_offset;          /* two RGBA8 buffers of MAX_W * MAX_H */
+    /* Zero-copy frames: the child renders into two textures exported with
+     * Vulkan external memory (kly_rhi_texture_create_exportable) that the
+     * editor imports, instead of reading pixels back. The editor offers it
+     * (ext_editor, with its device and driver UUIDs, which the child's must
+     * match); the child publishes each buffer's handle (a file descriptor
+     * or HANDLE of the child, taken with pidfd_getfd / DuplicateHandle) and
+     * marks frames from them (frame_ext). The editor sets ext_reading to
+     * the buffer + 1 it is copying (the child never renders into that one)
+     * and ext_failed if importing fails, which sends the child back to
+     * pixels in shared memory. */
+    _Atomic uint32_t ext_editor;
+    uint8_t ext_device_uuid[16], ext_driver_uuid[16];
+    _Atomic uint32_t ext_failed;
+    _Atomic uint32_t ext_reading;
+    _Atomic uint32_t frame_ext;      /* the latest frame is in ext[frame_front] */
+    uint32_t child_pid;
+    struct {
+        int64_t handle;              /* in the child's process */
+        uint64_t size;
+        uint32_t memory_type, width, height;
+        _Atomic uint32_t generation; /* bumped when the buffer is recreated */
+    } ext[2];
 } EdPlayShared;
 
 size_t ed_play_shared_size(size_t snapshot_bytes, size_t blob_bytes);
+/* How both sides describe a zero-copy frame buffer (they must agree). */
+#define ED_PLAY_EXT_FORMAT KLY_FORMAT_RGBA8_UNORM
+#define ED_PLAY_EXT_USAGE (KLY_TEXTURE_SAMPLED | KLY_TEXTURE_COLOR_TARGET | KLY_TEXTURE_TRANSFER_DST | KLY_TEXTURE_TRANSFER_SRC)
 static inline uint8_t *ed_play_frame(EdPlayShared *s, uint32_t i) {
     return (uint8_t *)s + s->frames_offset + (size_t)i * ED_PLAY_MAX_W * ED_PLAY_MAX_H * 4;
 }
@@ -125,6 +150,10 @@ typedef struct EdProc EdProc;
 /* Starts exe with argv (argv[0] included, NULL-terminated) and one extra
  * environment variable. */
 EdProc *ed_proc_spawn(const char *exe, const char *const *argv, const char *env_name, const char *env_value);
+/* A duplicate, in this process, of a handle the child owns (a file
+ * descriptor through pidfd_getfd on Linux, DuplicateHandle on Windows):
+ * external-memory frames. False when the system doesn't allow it. */
+bool ed_proc_take_handle(EdProc *p, int64_t child_handle, int64_t *out);
 /* Non-blocking: true once the process ended (exit code, or -signal). */
 bool ed_proc_poll(EdProc *p, int *exit_code);
 /* Waits up to timeout_ms; true if it ended. */

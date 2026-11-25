@@ -26,6 +26,7 @@
  *    recook has a new key, so a new thumbnail. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
+#include "ed_ipc.h"
 #include "kly/log.h"
 #include "kly/render_graph.h"
 #include "kly/rhi.h"
@@ -85,6 +86,7 @@ struct EdGpu {
     KlyVec(uint8_t) vtx_scratch;
     KlyVec(uint8_t) idx_scratch;
     struct { KlyTexture tex; uint32_t w, h; uint64_t gen; } cpu[ED_CPU_SLOTS];
+    struct { KlyTexture tex; uint32_t gen; } ext[2]; /* imported play-mode frame buffers */
     uint32_t live_textures;
     KlyVec(Thumb) thumbs;
     uint64_t thumb_bytes, thumb_budget; /* textures held by thumbs; cap */
@@ -164,6 +166,7 @@ void ed_gpu_destroy(EdGpu *g) {
     }
     for (uint32_t i = 0; i < ED_CPU_SLOTS; i++)
         if (g->cpu[i].tex.id) kly_rhi_texture_destroy(g->rhi, g->cpu[i].tex);
+    for (uint32_t i = 0; i < 2; i++) kly_rhi_texture_destroy(g->rhi, g->ext[i].tex);
     if (g->ui.id) kly_rhi_texture_destroy(g->rhi, g->ui);
     ed_scene_gpu_destroy(g->scene_gpu);
     kly_rg_destroy(g->graph);
@@ -380,6 +383,54 @@ uint64_t ed_gpu_cpu_texture(EdGpu *g, uint32_t slot, const uint8_t *rgba, uint32
         g->cpu[slot].h = h;
         g->cpu[slot].gen = gen;
     }
+    return g->cpu[slot].tex.id;
+}
+
+bool ed_gpu_external_ok(const EdGpu *g, uint8_t device_uuid[16], uint8_t driver_uuid[16]) {
+    if (!g) return false;
+    const KlyRhiInfo *info = kly_rhi_info(g->rhi);
+    memcpy(device_uuid, info->device_uuid, 16);
+    memcpy(driver_uuid, info->driver_uuid, 16);
+    return info->external_memory;
+}
+
+uint64_t ed_gpu_external_frame(EdGpu *g, uint32_t slot, uint32_t b, KlyExternalMemory *mem, uint32_t w, uint32_t h,
+                               uint32_t generation, bool *failed) {
+    *failed = false;
+    if (!g || slot >= ED_CPU_SLOTS || b > 1 || !w || !h) return 0;
+    KlyTextureDesc desc = { .format = ED_PLAY_EXT_FORMAT, .width = w, .height = h, .usage = ED_PLAY_EXT_USAGE,
+                            .name = "editor.play_frame" };
+    if (!g->ext[b].tex.id || g->ext[b].gen != generation) {
+        kly_rhi_texture_destroy(g->rhi, g->ext[b].tex);
+        g->ext[b].tex = mem ? kly_rhi_texture_import(g->rhi, &desc, mem) : (KlyTexture){ 0 };
+        g->ext[b].gen = generation;
+        if (!g->ext[b].tex.id) {
+            *failed = true;
+            return 0;
+        }
+    }
+    if (!g->cpu[slot].tex.id || g->cpu[slot].w != w || g->cpu[slot].h != h) {
+        if (g->cpu[slot].tex.id) kly_rhi_texture_destroy(g->rhi, g->cpu[slot].tex);
+        g->cpu[slot].tex = kly_rhi_texture_create(g->rhi, &(KlyTextureDesc){ .format = ED_PLAY_EXT_FORMAT, .width = w, .height = h,
+                                                                              .usage = KLY_TEXTURE_SAMPLED | KLY_TEXTURE_TRANSFER_DST,
+                                                                              .name = "editor.cpu_image" });
+        if (!g->cpu[slot].tex.id) return 0;
+        g->cpu[slot].w = w;
+        g->cpu[slot].h = h;
+    }
+    g->cpu[slot].gen = UINT64_MAX; /* a CPU frame after this one uploads again */
+    /* GPU to GPU (no pixels through the CPU): take the frame from the
+     * child, copy it, hand it back; blocking, so the child may reuse it */
+    KlyCmd *cmd = kly_rhi_cmd_begin(g->rhi, KLY_QUEUE_GRAPHICS);
+    kly_cmd_external_acquire(cmd, g->ext[b].tex, KLY_RHI_ACCESS_TRANSFER_READ);
+    KlyBarrier to_dst = { .texture = g->cpu[slot].tex, .before = KLY_RHI_ACCESS_SHADER_READ, .after = KLY_RHI_ACCESS_TRANSFER_WRITE,
+                          .discard = true };
+    kly_cmd_barriers(cmd, &to_dst, 1);
+    kly_cmd_copy_texture(cmd, g->ext[b].tex, g->cpu[slot].tex);
+    kly_cmd_external_release(cmd, g->ext[b].tex, KLY_RHI_ACCESS_TRANSFER_READ);
+    KlyBarrier to_read = { .texture = g->cpu[slot].tex, .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_SHADER_READ };
+    kly_cmd_barriers(cmd, &to_read, 1);
+    kly_rhi_sync_wait(g->rhi, kly_rhi_submit(g->rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1 }));
     return g->cpu[slot].tex.id;
 }
 

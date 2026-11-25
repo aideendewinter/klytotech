@@ -88,6 +88,11 @@ KlySkinInstance *kly_skin_instance_create(KlySkinGpu *g, const KlyAnimMesh *mesh
     in->joint_count = KLY_MAX(kly_anim_mesh_joint_count(mesh), 1u);
     in->morph_count = kly_anim_mesh_morph_count(mesh);
     in->zone = kly_renderer_zone_create(g->r, &batch, materials, material_count);
+    if (!in->zone) {
+        kly_zone_batch_free(&batch);
+        kly_free(in);
+        return NULL;
+    }
     in->zb = kly_renderer_zone_buffers(in->zone);
     in->cluster_count = batch.cluster_count;
     in->clusters = KLY_NEW_ARRAY(KlyGpuCluster, batch.cluster_count ? batch.cluster_count : 1);
@@ -112,7 +117,8 @@ KlySkinInstance *kly_skin_instance_create(KlySkinGpu *g, const KlyAnimMesh *mesh
                           "skin morph entries");
     in->weights = storage(g->rhi, NULL, sizeof(float) * (in->morph_count ? in->morph_count : 1), "skin morph weights");
     in->palette = storage(g->rhi, NULL, sizeof(KlyMat4) * in->joint_count, "skin palette");
-    in->prev = storage(g->rhi, NULL, (uint64_t)12 * in->vertex_count, "skin previous positions");
+    /* the renderer's motion-vector hook: float4 per vertex, read by the velocity pass */
+    in->prev = kly_renderer_zone_prev_positions(in->zone);
     in->pal = KLY_NEW_ARRAY(KlyMat4, in->joint_count);
     for (uint32_t j = 0; j < in->joint_count; j++) in->pal[j] = kly_mat4_identity();
     in->w = KLY_NEW_ARRAY(float, in->morph_count ? in->morph_count : 1);
@@ -131,7 +137,7 @@ void kly_skin_instance_destroy(KlySkinGpu *g, KlySkinInstance *in) {
             kly_vec_remove_at(&g->instances, i);
             break;
         }
-    KlyBuffer bufs[] = { in->rest, in->skin, in->offsets, in->entries, in->weights, in->palette, in->prev };
+    KlyBuffer bufs[] = { in->rest, in->skin, in->offsets, in->entries, in->weights, in->palette }; /* prev: the zone's */
     for (size_t i = 0; i < KLY_ARRAY_COUNT(bufs); i++)
         if (bufs[i].id) kly_rhi_buffer_destroy(g->rhi, bufs[i]);
     kly_renderer_zone_destroy(g->r, in->zone);

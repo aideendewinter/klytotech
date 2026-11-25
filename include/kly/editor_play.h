@@ -26,13 +26,15 @@
  *     the editor ends it and fails the start, naming the stage it was
  *     stuck in.
  *  3. The child renders into an image the editor shows in its viewport, and
- *     the editor forwards input to it. The image crosses as pixels in shared
- *     memory (a CPU readback in the child, an upload in the editor). The
- *     RHI can share a texture's memory between processes
- *     (kly_rhi_texture_create_exportable / kly_rhi_texture_import over
- *     VK_KHR_external_memory_fd / _win32), which is the zero-copy path this
- *     moves to once the runtime can render a frame into a caller's texture
- *     (today kly_runtime_render_offscreen only reads pixels back).
+ *     the editor forwards input to it. When both processes are on the same
+ *     device with external memory (VK_KHR_external_memory_fd / _win32), the
+ *     child renders straight into two textures it exports
+ *     (kly_runtime_render_to_texture into kly_rhi_texture_create_exportable
+ *     images), the editor takes their handles (pidfd_getfd / DuplicateHandle),
+ *     imports them and copies each new frame on the GPU: no pixels pass
+ *     through the CPU. Otherwise (or if importing fails, or with
+ *     KlyEditorDesc.play_no_zero_copy) the image crosses as pixels in shared
+ *     memory (a CPU readback in the child, an upload in the editor).
  *  4. Two ring buffers carry commands (pause, step, stop, input, field reads
  *     and writes by reflected field) and messages (log lines, profiler
  *     samples, field values, hot-reload reports).
@@ -66,6 +68,9 @@ KlyPlayState kly_editor_play_state(const KlyEditor *ed);
 uint64_t kly_editor_play_ticks(const KlyEditor *ed);
 /* Frames received from the child (pixels shown in the viewport). */
 uint64_t kly_editor_play_frames(const KlyEditor *ed);
+/* Of those, frames that came through shared textures (Vulkan external
+ * memory, no CPU readback); 0 when the devices can't share them. */
+uint64_t kly_editor_play_zero_copy_frames(const KlyEditor *ed);
 /* After a crash: the reason, stack trace and the last log lines. */
 const char *kly_editor_play_crash_report(const KlyEditor *ed);
 /* Why the last start failed (KLY_PLAY_FAILED), "" otherwise. */

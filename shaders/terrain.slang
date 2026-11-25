@@ -88,6 +88,8 @@ float3 lit_full(uint lv, float3 albedo, float3 n, float3 world, float2 frag, flo
     s.alpha = roughness * roughness;
     s.n = n;
     s.v = normalize(asfloat(vb.Load3(VIEW_EYE)) - world);
+    s.wrap = 0.0;
+    s.toon = 0.0;
     float view_depth = -mat_point(load_mat(lv, VIEW_VIEW), world).z;
     float3 c = direct_lighting(lv, s, world, n, frag, view_depth);
     float4 ground = asfloat(vb.Load4(VIEW_GROUND));
@@ -171,11 +173,21 @@ struct FoliagePush {
     uint materials;
     uint type;
     uint light_view;    // the renderer's view constants (lit pipeline)
-    uint pad1, pad2;
+    float skip;         // fraction of instances not drawn (render.foliage.density)
+    uint pad2;
     float3 offset;      // zone origin relative to the camera
     float pad3;
 };
 [[vk::push_constant]] ConstantBuffer<FoliagePush> fp;
+
+// A stable per-instance threshold in [0, 1): thinning by density drops the
+// same instances every frame, evenly over the area.
+float instance_hash(uint i) {
+    uint h = i * 0x9e3779b1u;
+    h = (h ^ (h >> 16)) * 0x85ebca6bu;
+    h ^= h >> 13;
+    return float(h >> 8) / 16777216.0;
+}
 
 struct FsIn {
     float4 pos : SV_Position;
@@ -201,6 +213,7 @@ FsIn vs_foliage(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
     View v = load_tview(fp.view);
     FsIn o;
     o.pos = v.c0 * rel.x + v.c1 * rel.y + v.c2 * rel.z + v.c3;
+    if (fp.skip > 0.0 && instance_hash(iid) < fp.skip) o.pos = float4(2.0, 2.0, 2.0, 1.0); // outside the clip volume
     o.normal = rn;
     o.shade = 0.75 + 0.25 * p.y; // darker at the base
     o.world = rel;

@@ -48,18 +48,22 @@ struct RtRender {
     KlySwapchain *swapchain;
     uint32_t sc_width, sc_height;
     bool bgra;                /* the renderer draws in a B, G, R, A format */
+    KlyFormat renderer_format;
 };
 
 /* ---- lifecycle ---- */
 
-static uint32_t scene_zones(RtRender *r, const RtFrame *f, KlyWorld *world, KlyIVec3 cell, KlyVec3 local) {
+/* `morph`: how far paired meshes have turned into their pair's shape (world
+ * shifts: the source world's towards the destination's by t, the
+ * destination's from the source's shape, 1 - t). */
+static uint32_t scene_zones(RtRender *r, const RtFrame *f, KlyWorld *world, KlyIVec3 cell, KlyVec3 local, float morph) {
     kly_vec_clear(&r->scene_zones);
     for (uint32_t i = 0; i < f->zone_count; ++i) {
         const RtDrawZone *dz = &f->zones[i];
         if (!dz->zone || dz->world != world) continue;
         kly_vec_push(&r->scene_zones, ((KlyViewZone){ (KlyRenderZone *)dz->zone,
                                                       kly_render_zone_offset(dz->origin_cell, cell, local, f->cell_size),
-                                                      dz->fade, dz->fade_complement }));
+                                                      dz->fade, dz->fade_complement, morph }));
     }
     return r->scene_zones.len;
 }
@@ -77,6 +81,19 @@ static void lighting(KlyRenderView *v, const RtFrame *f) {
     v->time_s = f->time_s;
 }
 
+/* Fog, exposure and the settings' view flags (auto exposure) of a view
+ * into world `w`. */
+static void environment(const RtRender *r, KlyRenderView *v, const RtFrame *f, const KlyWorld *w) {
+    v->fog = (KlyRenderFog){ 0 };
+    v->exposure = 0;
+    for (uint32_t i = 0; i < f->environment_count; ++i) {
+        if (f->environments[i].world != w) continue;
+        v->fog = f->environments[i].fog;
+        v->exposure = f->environments[i].exposure;
+    }
+    v->flags |= kly_render_view_flags(r->renderer);
+}
+
 /* A portal view's scene: the destination world's zones around the virtual
  * camera, lit like the main view. The portal renderer adds the view. */
 static bool portal_scene(void *user, const KlyPortalSceneRequest *req, KlyRenderView *view) {
@@ -84,6 +101,7 @@ static bool portal_scene(void *user, const KlyPortalSceneRequest *req, KlyRender
     if (!r->frame) return false;
     const RtFrame *f = r->frame;
     lighting(view, f);
+    environment(r, view, f, req->world);
     view->camera_position = kly_dv3(req->camera_cell.x * f->cell_size.x + req->camera_local.x,
                                     req->camera_cell.y * f->cell_size.y + req->camera_local.y,
                                     req->camera_cell.z * f->cell_size.z + req->camera_local.z);
@@ -92,7 +110,7 @@ static bool portal_scene(void *user, const KlyPortalSceneRequest *req, KlyRender
         /* the same sun over the same world: sample the main view's cascades */
         if (req->world == f->world && r->main_shadows.atlas.id) view->shared_shadows = &r->main_shadows;
     }
-    view->zone_count = scene_zones(r, r->frame, req->world, req->camera_cell, req->camera_local);
+    view->zone_count = scene_zones(r, r->frame, req->world, req->camera_cell, req->camera_local, 0.0f);
     view->zones = r->scene_zones.data;
     return true;
 }
@@ -118,19 +136,21 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
     const TerrainDraw *t = user;
     KlyTerrainView tv = { .view = t->view->view, .proj = c->proj, .camera = t->f->camera_world,
                           .sun_direction = t->view->sun_direction, .sun_color = t->view->sun_color,
-                          .ambient = t->view->ambient };
+                          .ambient = t->view->ambient, .foliage_skip = 1.0f - KLY_CLAMP(t->f->foliage_density, 0.0f, 1.0f) };
     switch (c->stage) {
     case KLY_RENDER_HOOK_DEPTH:
         kly_terrain_render_add_depth(g, t->r->terrain, t->f->terrain, &tv, c->depth, "terrain depth");
         break;
-    case KLY_RENDER_HOOK_SHADOW: {
+    case KLY_RENDER_HOOK_SHADOW:
+    case KLY_RENDER_HOOK_LOCAL_SHADOW: {
         KlyTerrainShadowView sv = { .atlas = c->shadow->atlas, .cascade_count = c->shadow->cascade_count,
                                     .depth_bias = c->shadow->depth_bias, .depth_bias_slope = c->shadow->depth_bias_slope };
-        for (uint32_t i = 0; i < sv.cascade_count && i < 4; ++i) {
+        for (uint32_t i = 0; i < sv.cascade_count && i < KLY_TERRAIN_SHADOW_VIEWS; ++i) {
             sv.view_proj[i] = c->shadow->view_proj[i];
             sv.rect[i] = c->shadow->rect[i];
         }
-        kly_terrain_render_add_shadows(g, t->r->terrain, t->f->terrain, &tv, &sv, "terrain shadows");
+        kly_terrain_render_add_shadows(g, t->r->terrain, t->f->terrain, &tv, &sv,
+                                       c->stage == KLY_RENDER_HOOK_SHADOW ? "terrain shadows" : "terrain local shadows");
         break;
     }
     case KLY_RENDER_HOOK_OPAQUE: {
@@ -147,6 +167,22 @@ void rt_render_terrain_release(RtRender *r, const KlyTerrain *t) {
     if (r) kly_terrain_renderer_release(r->terrain, t);
 }
 
+const char *rt_render_shift_module(void) { return kly_render_shift_shader_module(); }
+
+bool rt_render_shift_shader(RtRender *r, const char *name, const void *spirv, size_t size) {
+    if (!r || !r->renderer || (size & 3)) return false;
+    /* copied: SPIR-V words must be aligned */
+    uint32_t *words = kly_alloc(size ? size : 4);
+    memcpy(words, spirv, size);
+    bool ok = kly_renderer_shift_shader(r->renderer, name, words, size);
+    kly_free(words);
+    return ok;
+}
+
+bool rt_render_has_shift_shader(const RtRender *r, const char *name) {
+    return r && r->renderer && kly_renderer_has_shift_shader(r->renderer, name);
+}
+
 RtRender *rt_render_create(KlyAssetDb *assets, KlyWindow *window) {
     KlyWindowNative nw = { 0 };
     if (window && !kly_window_native(window, &nw)) kly_log_warn("runtime: the window has no native handles");
@@ -157,7 +193,8 @@ RtRender *rt_render_create(KlyAssetDb *assets, KlyWindow *window) {
     }
     RtRender *r = KLY_NEW(RtRender);
     r->rhi = rhi;
-    r->renderer = kly_renderer_create(rhi, NULL);
+    r->renderer = kly_renderer_create(rhi, &(KlyRendererDesc){ .texture_streaming = true });
+    r->renderer_format = KLY_FORMAT_RGBA8_UNORM;
     r->graph = kly_rg_create(rhi);
     if (!r->renderer) {
         rt_render_destroy(r);
@@ -249,11 +286,13 @@ void rt_render_gpu_free(RtRender *r, RtGpuZone *z) {
 typedef struct CopyTex {
     KlyRgTexture src;
     KlyRgBuffer dst;
+    KlyRgTexture dst_tex; /* render to texture */
 } CopyTex;
 
 static void exec_copy(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
     const CopyTex *d = data;
-    kly_cmd_copy_texture_to_buffer(cmd, kly_rg_get_texture(ctx, d->src), 0, 0, kly_rg_get_buffer(ctx, d->dst), 0);
+    if (d->dst_tex.id) kly_cmd_copy_texture(cmd, kly_rg_get_texture(ctx, d->src), kly_rg_get_texture(ctx, d->dst_tex));
+    else kly_cmd_copy_texture_to_buffer(cmd, kly_rg_get_texture(ctx, d->src), 0, 0, kly_rg_get_buffer(ctx, d->dst), 0);
 }
 
 static bool ensure_readback(RtRender *r, uint64_t size) {
@@ -287,9 +326,10 @@ static void camera_motion(RtRender *r, const RtFrame *f, KlyRenderView *view) {
 
 /* Builds the frame's graph: hook views, the main view, portal views and
  * their composite, the world-shift composite while one blends, the game
- * UI, and a copy into the readback buffer. */
-static bool build_frame(RtRender *r, const RtFrame *f) {
-    if (!f->width || !f->height || !ensure_readback(r, (uint64_t)f->width * f->height * 4)) return false;
+ * UI, and a copy into the readback buffer (or into `target`, a texture in
+ * TRANSFER_WRITE that stays there). */
+static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
+    if (!f->width || !f->height || (!target.id && !ensure_readback(r, (uint64_t)f->width * f->height * 4))) return false;
     r->frame = f;
     if (f->settings) {
         KlyRenderSettings rs;
@@ -300,12 +340,19 @@ static bool build_frame(RtRender *r, const RtFrame *f) {
     if (r->skin) kly_skin_gpu_execute(r->skin);
     kly_rg_reset(r->graph);
     if (f->hook) f->hook(f->hook_user, r->graph);
-    KlyRenderView view = { .view = f->view, .proj = f->proj, .width = f->width, .height = f->height };
+    /* the 3D views render at display.render_scale; kly_render_add_upscale
+     * brings the composited image to the output size before the UI */
+    uint32_t iw, ih;
+    kly_render_internal_size(r->renderer, f->width, f->height, &iw, &ih);
+    KlyRenderView view = { .view = f->view, .proj = f->proj, .width = iw, .height = ih };
     lighting(&view, f);
+    environment(r, &view, f, f->world);
+    view.focus = f->focus;
     view.cull_flags |= KLY_CULL_HIZ; /* two-phase occlusion with the main view's history */
     view.history = r->history;
     camera_motion(r, f, &view);
-    view.zone_count = scene_zones(r, f, f->world, f->camera_cell, f->camera_local);
+    float morph_t = f->shifting ? KLY_CLAMP(f->blend.t, 0.0f, 1.0f) : 0.0f;
+    view.zone_count = scene_zones(r, f, f->world, f->camera_cell, f->camera_local, f->shifting ? 1.0f - morph_t : 0.0f);
     view.zones = r->scene_zones.data;
     TerrainDraw td = { r, f, &view };
     if (f->terrain && r->terrain) {
@@ -317,7 +364,7 @@ static bool build_frame(RtRender *r, const RtFrame *f) {
     KlyRgTexture color = vo.color;
     if (r->portals && f->portal_count) {
         if (f->settings) kly_portal_renderer_apply_settings(r->portals, f->settings);
-        KlyPortalCamera cam = { f->world, f->camera_cell, f->camera_local, f->rot, f->proj, f->near_m, f->width, f->height };
+        KlyPortalCamera cam = { f->world, f->camera_cell, f->camera_local, f->rot, f->proj, f->near_m, iw, ih };
         color = kly_portal_render(r->graph, r->portals, f->portals, f->portal_count, &cam, vo.color, vo.depth);
     }
     if (f->shifting) {
@@ -326,27 +373,75 @@ static bool build_frame(RtRender *r, const RtFrame *f) {
         from_view.history = NULL;
         from_view.hook = NULL; /* the terrain belongs to the camera's world */
         from_view.cull_flags &= ~(uint32_t)KLY_CULL_HIZ;
-        from_view.zone_count = scene_zones(r, f, f->blend.from, f->camera_cell, f->camera_local);
+        from_view.zone_count = scene_zones(r, f, f->blend.from, f->camera_cell, f->camera_local, morph_t);
         from_view.zones = r->scene_zones.data;
+        from_view.flags = KLY_VIEW_NO_SKY;
+        environment(r, &from_view, f, f->blend.from);
         KlyViewOutputs from = kly_render_add_view(r->graph, r->renderer, &from_view, "shift_from");
         KlyViewOutputs to = vo;
         to.color = color;
-        color = kly_shift_render(r->graph, r->renderer, &f->blend, from, to, kly_v2(0.5f, 0.5f), false);
+        color = kly_shift_render(r->graph, r->renderer, &f->blend, from, to, kly_v2(0.5f, 0.5f), f->shift_simplified);
     }
+    color = kly_render_add_upscale(r->graph, r->renderer, color, f->width, f->height);
     KlyUiDraw ui = { 0 };
     if (f->ui && r->ui && f->ui(f->ui_user, r->ui, &ui)) kly_render_add_ui(r->graph, r->ui, &ui, 0, color, false);
     r->main_shadows = (KlyRenderSharedShadows){ 0 };
+    if (target.id) {
+        const KlyTextureDesc *tgt = kly_rhi_texture_desc(r->rhi, target);
+        KlyRgTextureDesc rd = { .format = tgt->format, .width = tgt->width, .height = tgt->height };
+        CopyTex d = { color, { 0 }, kly_rg_import_texture(r->graph, "target", target, &rd, KLY_RHI_ACCESS_TRANSFER_WRITE,
+                                                          KLY_RHI_ACCESS_TRANSFER_WRITE) };
+        KlyRgPass p = kly_rg_add_pass(r->graph, "to target", KLY_QUEUE_GRAPHICS, exec_copy, &d, sizeof d);
+        kly_rg_use_texture(r->graph, p, color, KLY_RHI_ACCESS_TRANSFER_READ);
+        kly_rg_use_texture(r->graph, p, d.dst_tex, KLY_RHI_ACCESS_TRANSFER_WRITE);
+        return true;
+    }
     CopyTex d = { color, kly_rg_import_buffer(r->graph, "readback", r->readback, (uint64_t)f->width * f->height * 4,
-                                              KLY_RHI_ACCESS_HOST_READ, KLY_RHI_ACCESS_HOST_READ) };
+                                              KLY_RHI_ACCESS_HOST_READ, KLY_RHI_ACCESS_HOST_READ), { 0 } };
     KlyRgPass p = kly_rg_add_pass(r->graph, "readback", KLY_QUEUE_GRAPHICS, exec_copy, &d, sizeof d);
     kly_rg_use_texture(r->graph, p, color, KLY_RHI_ACCESS_TRANSFER_READ);
     kly_rg_use_buffer(r->graph, p, d.dst, KLY_RHI_ACCESS_TRANSFER_WRITE);
     return true;
 }
 
+bool rt_render_to_texture(RtRender *r, const RtFrame *f, KlyTexture target, bool external, bool first_use) {
+    const KlyTextureDesc *td = kly_rhi_texture_desc(r->rhi, target);
+    if (!td || td->format != r->renderer_format) return false;
+    kly_rhi_frame_begin(r->rhi);
+    /* into TRANSFER_WRITE: taken back from the other process, or (first use) from nothing */
+    KlyCmd *pre = kly_rhi_cmd_begin(r->rhi, KLY_QUEUE_GRAPHICS);
+    if (external && !first_use) {
+        kly_cmd_external_acquire(pre, target, KLY_RHI_ACCESS_TRANSFER_WRITE);
+    } else {
+        KlyBarrier b = { .texture = target, .after = KLY_RHI_ACCESS_TRANSFER_WRITE, .discard = true };
+        kly_cmd_barriers(pre, &b, 1);
+    }
+    kly_rhi_submit(r->rhi, &(KlySubmitDesc){ .cmds = &pre, .cmd_count = 1 });
+    if (!build_frame(r, f, target)) {
+        /* still leave it where the caller expects it */
+        KlyCmd *c = kly_rhi_cmd_begin(r->rhi, KLY_QUEUE_GRAPHICS);
+        if (external) kly_cmd_external_release(c, target, KLY_RHI_ACCESS_TRANSFER_WRITE);
+        kly_rhi_sync_wait(r->rhi, kly_rhi_submit(r->rhi, &(KlySubmitDesc){ .cmds = &c, .cmd_count = 1 }));
+        kly_rhi_frame_end(r->rhi);
+        return false;
+    }
+    kly_rg_execute(r->graph);
+    KlyCmd *post = kly_rhi_cmd_begin(r->rhi, KLY_QUEUE_GRAPHICS);
+    if (external) {
+        kly_cmd_external_release(post, target, KLY_RHI_ACCESS_TRANSFER_WRITE);
+    } else {
+        KlyBarrier b = { .texture = target, .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_SHADER_READ };
+        kly_cmd_barriers(post, &b, 1);
+    }
+    KlySyncPoint sp = kly_rhi_submit(r->rhi, &(KlySubmitDesc){ .cmds = &post, .cmd_count = 1 });
+    kly_rhi_frame_end(r->rhi);
+    kly_rhi_sync_wait(r->rhi, sp); /* the other side reads it as soon as we return */
+    return true;
+}
+
 bool rt_render_offscreen(RtRender *r, const RtFrame *f, uint8_t *rgba) {
     kly_rhi_frame_begin(r->rhi);
-    if (!build_frame(r, f)) {
+    if (!build_frame(r, f, (KlyTexture){ 0 })) {
         kly_rhi_frame_end(r->rhi);
         return false;
     }
@@ -375,7 +470,8 @@ bool rt_render_attach_window(RtRender *r, KlyWindow *window) {
     if (fmt != KLY_FORMAT_RGBA8_UNORM && !r->live_zones) {
         kly_view_history_destroy(r->renderer, r->history);
         kly_renderer_destroy(r->renderer);
-        r->renderer = kly_renderer_create(r->rhi, &(KlyRendererDesc){ .color_format = fmt });
+        r->renderer = kly_renderer_create(r->rhi, &(KlyRendererDesc){ .color_format = fmt, .texture_streaming = true });
+        r->renderer_format = fmt;
         r->history = r->renderer ? kly_view_history_create(r->renderer) : NULL;
         r->bgra = fmt == KLY_FORMAT_BGRA8_UNORM || fmt == KLY_FORMAT_BGRA8_SRGB;
         portals_create(r);
@@ -392,12 +488,15 @@ bool rt_render_present(RtRender *r, const RtFrame *frame) {
         r->sc_width = (uint32_t)w;
         r->sc_height = (uint32_t)h;
     }
+    double vsync = 1;
+    if (frame->settings) kly_setting_applied(frame->settings, "display.vsync", &vsync);
+    kly_rhi_swapchain_set_vsync(r->rhi, r->swapchain, vsync != 0); /* rebuilds only on a change */
     RtFrame f = *frame;
     f.width = r->sc_width;
     f.height = r->sc_height;
     kly_rhi_frame_begin(r->rhi);
     KlyTexture img = kly_rhi_swapchain_acquire(r->rhi, r->swapchain);
-    if (!img.id || !build_frame(r, &f)) {
+    if (!img.id || !build_frame(r, &f, (KlyTexture){ 0 })) {
         kly_rhi_frame_end(r->rhi);
         return false;
     }
