@@ -4,8 +4,25 @@
 #include "kly/anim.h"
 
 #include <math.h>
+#include <string.h>
 
 #define PI 3.14159265358979f
+
+KLY_TEST(anim_bone_name_flip) {
+    static const char *const cases[][2] = {
+        { "Arm.L", "Arm.R" },         { "arm_r", "arm_l" },        { "L.Hand", "R.Hand" },       { "r-foot", "l-foot" },
+        { "Arm.L.001", "Arm.R.001" }, { "LeftHand", "RightHand" }, { "hand_left", "hand_right" }, { "RIGHT_EYE", "LEFT_EYE" },
+        { "Spine", "Spine" },         { "Spine.001", "Spine.001" }, { "L", "L" },
+    };
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(cases); i++) {
+        char out[64], back[64];
+        bool f = kly_bone_name_flip(cases[i][0], out, sizeof out);
+        KLY_EXPECT_STR(out, cases[i][1]);
+        KLY_EXPECT_EQ_INT(f, strcmp(cases[i][0], cases[i][1]) != 0);
+        kly_bone_name_flip(out, back, sizeof back);
+        KLY_EXPECT_STR(back, cases[i][0]);
+    }
+}
 
 static bool v3_near(KlyVec3 a, KlyVec3 b, float eps) { return kly_v3_near(a, b, eps); }
 

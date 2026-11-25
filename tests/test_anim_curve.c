@@ -444,3 +444,29 @@ KLY_TEST(anim_curve_names) {
     KlyExtrapolation x;
     KLY_EXPECT(!kly_extrapolation_parse("bogus", &x));
 }
+
+/* Blender: dragging a vector handle turns it free (the other side keeps
+ * its type); dragging an auto one makes the pair aligned. */
+KLY_TEST(anim_curve_dragged_handle_types) {
+    KlyFCurve c;
+    kly_fcurve_init(&c);
+    kly_fcurve_push(&c, kly_keyframe(0, 0));
+    kly_fcurve_push(&c, kly_keyframe(3, 3));
+    kly_fcurve_push(&c, kly_keyframe(6, 0));
+    c.keys[1].left_type = c.keys[1].right_type = KLY_HANDLE_VECTOR;
+    kly_fcurve_finish(&c);
+    kly_fcurve_set_handle(&c, 1, 1, KLY_HANDLE_VECTOR, 4.0f, 5.0f);
+    KLY_EXPECT_EQ_INT(c.keys[1].right_type, KLY_HANDLE_FREE);
+    KLY_EXPECT_EQ_INT(c.keys[1].left_type, KLY_HANDLE_VECTOR);
+    KLY_EXPECT_NEAR(c.keys[1].right_value, 5.0, 1e-6);
+    KLY_EXPECT_NEAR(c.keys[1].left_time, 2.0, 1e-6); /* still a third of the way */
+    /* a type change alone (no position) is kept as asked */
+    kly_fcurve_set_handle(&c, 1, 1, KLY_HANDLE_VECTOR, NAN, NAN);
+    KLY_EXPECT_EQ_INT(c.keys[1].right_type, KLY_HANDLE_VECTOR);
+    kly_fcurve_set_handle(&c, 1, 0, KLY_HANDLE_AUTO_CLAMPED, NAN, NAN);
+    kly_fcurve_set_handle(&c, 1, 1, KLY_HANDLE_AUTO_CLAMPED, NAN, NAN);
+    kly_fcurve_set_handle(&c, 1, 0, KLY_HANDLE_AUTO_CLAMPED, 2.0f, 2.0f);
+    KLY_EXPECT_EQ_INT(c.keys[1].left_type, KLY_HANDLE_ALIGNED);
+    KLY_EXPECT_EQ_INT(c.keys[1].right_type, KLY_HANDLE_ALIGNED);
+    kly_fcurve_free(&c);
+}
