@@ -243,7 +243,12 @@ void kly_fcurve_range(const KlyFCurve *c, float *start, float *end);
 float kly_ease(KlyInterp interp, KlyEasing easing, float t, float begin, float change, float duration, float back,
                float amplitude, float period);
 /* Blender's turbulence-style noise used by the noise modifier, in [0, 1]:
- * deterministic hash-based gradient noise (not Blender's lookup table). */
+ * deterministic hash-based gradient noise. A design decision: the structure
+ * (octaves, scale, phase, range) follows Blender's documented behaviour,
+ * but the values are the engine's own, not Blender's noise tables, which
+ * are GPL-2 code that games built under the engine's linking exception
+ * (LINKING-EXCEPTION) couldn't take. A curve with a noise modifier imported
+ * from Blender wiggles the same way but not through the same values. */
 float kly_fcurve_noise(float scale, float x, float y, float z, uint32_t depth);
 
 const char *kly_interp_name(KlyInterp i);
