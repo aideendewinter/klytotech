@@ -6,6 +6,7 @@
  * The drawing side is presentation only. */
 #include "kly/anim_gpu.h"
 #include "kly/render.h"
+#include "kly/timeline.h"
 
 #include "runtime_internal.h"
 
@@ -19,6 +20,7 @@ typedef struct RtSkin {
 struct RtAnim {
     KlyAnimLibrary *lib;
     KlyAnim *anim;
+    KlyTimelineSystem *timeline;
     KlyMap mesh_model;       /* anim mesh id -> model GUID (materials) */
     KlyVec(RtSkin) skins;    /* sorted by entity */
     KlyQuery *q_skinned;
@@ -42,16 +44,27 @@ static void import_assets(KlyRuntime *rt, RtAnim *a) {
         }
         kly_cooked_unmap(&f);
     }
+}
+
+/* Text assets under assets/ (no cooking needed): .kanim clips and rig
+ * setups, .kgraph animation graphs, .ktimeline timelines. */
+void rt_anim_load_files(KlyRuntime *rt, RtAnim *a) {
+    if (!rt->project_path || !a) return;
     KlyStrBuf dir = { 0 };
     kly_path_join(&dir, rt->project_path, "assets");
     kly_anim_library_load_dir(a->lib, kly_sb_cstr(&dir));
+    kly_timeline_load_dir(a->timeline, kly_sb_cstr(&dir));
     kly_sb_free(&dir);
 }
 
 RtAnim *rt_anim_create(KlyRuntime *rt) {
     RtAnim *a = KLY_NEW(RtAnim);
     a->lib = kly_anim_library_create();
-    a->anim = kly_anim_create(&(KlyAnimDesc){ .ecs = rt->ecs, .jobs = rt->jobs, .library = a->lib });
+    /* Timeline.tick, then Anim.tick (PreUpdate, in registration order): the
+     * directors' overlays are this tick's */
+    a->anim = kly_anim_create(&(KlyAnimDesc){ .ecs = rt->ecs, .jobs = rt->jobs, .library = a->lib, .no_system = true });
+    a->timeline = kly_timeline_create(&(KlyTimelineDesc){ .ecs = rt->ecs, .anim = a->anim });
+    kly_anim_register_system(a->anim);
     a->q_skinned = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = {
         { KLY_ID(KlySkinnedMesh), KLY_ACCESS_READ, KLY_OPER_AND }, { KLY_ID(KlyTransform), KLY_ACCESS_READ, KLY_OPER_AND } } });
     return a;
@@ -65,6 +78,7 @@ void rt_anim_destroy(KlyRuntime *rt, RtAnim *a) {
     kly_vec_foreach(RtSkin, s, &a->skins) if (g) kly_skin_instance_destroy(g, s->inst);
     kly_vec_free(&a->skins);
     kly_query_free(rt->ecs, a->q_skinned);
+    kly_timeline_destroy(a->timeline);
     kly_anim_destroy(a->anim);
     kly_anim_library_destroy(a->lib);
     kly_map_free(&a->mesh_model);
@@ -73,6 +87,7 @@ void rt_anim_destroy(KlyRuntime *rt, RtAnim *a) {
 
 KlyAnim *kly_runtime_anim(const KlyRuntime *rt) { return rt->anim ? rt->anim->anim : NULL; }
 KlyAnimLibrary *kly_runtime_anim_library(const KlyRuntime *rt) { return rt->anim ? rt->anim->lib : NULL; }
+KlyTimelineSystem *kly_runtime_timeline(const KlyRuntime *rt) { return rt->anim ? rt->anim->timeline : NULL; }
 
 /* Material factors of the model the mesh came from (no textures yet). */
 static uint32_t mesh_materials(KlyRuntime *rt, RtAnim *a, uint64_t mesh_id, KlyMaterialDesc *out, uint32_t cap) {
@@ -121,6 +136,8 @@ void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
             if (!rt_zone_of_entity(rt, kly_target(rt->ecs, e, KLY_ID(InZone), 0), &rw, &ref)) continue;
             const KlyAnimMesh *mesh = kly_anim_library_mesh(a->lib, sm[i].mesh);
             if (!mesh) continue;
+            const KlyVisibility *vis = kly_get(rt->ecs, e, KlyVisibility);
+            if (vis && !vis->visible) continue; /* hidden (timeline activation tracks) */
             RtSkin *s = skin_of(a, e);
             if (s && (s->mesh_id != sm[i].mesh || s->lib_gen != gen)) {
                 kly_skin_instance_destroy(g, s->inst);

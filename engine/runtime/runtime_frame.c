@@ -8,8 +8,8 @@
 
 #define RT_EYE_HEIGHT 1.6f
 
-bool kly_runtime_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uint32_t height,
-                        KlyRuntimeFrameView *out) {
+bool rt_view_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uint32_t height, bool present,
+                    KlyRuntimeFrameView *out) {
     if (view >= KLY_RUNTIME_MAX_VIEWS || !rt->views[view].used) return false;
     const RtView *v = &rt->views[view];
     KlyEntity e = v->focus_guid ? kly_entity_by_guid(rt->ecs, v->focus_guid)
@@ -19,22 +19,39 @@ bool kly_runtime_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uin
     if (!e || !kly_runtime_entity_global(rt, e, &w, &g)) return false;
     const KlyTransform *t = kly_get(rt->ecs, e, KlyTransform);
     const KlyCamera *cam = kly_get(rt->ecs, e, KlyCamera);
-    /* A camera entity is the eye; a focus entity (the player) carries it at
-     * eye height. */
-    if (!cam) g.local.y += RT_EYE_HEIGHT;
+    KlyQuat rot = kly_quat_norm(t->rot);
     double fov_deg = cam && cam->fov_deg > 0 ? cam->fov_deg : kly_setting_get_float(rt->settings, "display.fov");
-    if (!(fov_deg > 0)) fov_deg = 70;
     float znear = cam && cam->near_m > 0 ? cam->near_m : 0.1f, zfar = cam && cam->far_m > 0 ? cam->far_m : 4000.0f;
+    KlyCameraState cs;
+    bool brain = rt->cams && kly_has(rt->ecs, e, KlyCameraBrain) &&
+                 (present ? kly_camera_brain_present(rt->cams, e, kly_runtime_alpha(rt), &cs) : kly_camera_state(rt->cams, e, &cs));
+    if (brain) {
+        /* the brain's output (its lens wins over KlyCamera's) */
+        g.local = kly_v3_add(g.local, kly_v3_sub(cs.pos, t->pos));
+        rot = kly_quat_norm(cs.rot);
+        if (cs.fov_deg > 0) fov_deg = cs.fov_deg;
+        if (cs.near_m > 0) znear = cs.near_m;
+        if (cs.far_m > 0) zfar = cs.far_m;
+    } else if (!cam) {
+        /* a focus entity (the player) carries the eye at eye height */
+        g.local.y += RT_EYE_HEIGHT;
+    }
+    if (!(fov_deg > 0)) fov_deg = 70;
     out->world = w;
     out->camera = kly_world_pos_normalize(w, g);
-    out->rot = kly_quat_norm(t->rot);
+    out->rot = rot;
     out->fov_y_rad = (float)(fov_deg * KLY_DEG2RAD);
     out->width = width;
     out->height = height;
     /* Camera-relative: the view only rotates. */
-    out->view = kly_mat4_from_quat(kly_quat_conj(kly_quat_norm(t->rot)));
+    out->view = kly_mat4_from_quat(kly_quat_conj(rot));
     out->proj = kly_mat4_perspective(out->fov_y_rad, height ? (float)width / (float)height : 1.0f, znear, zfar);
     return true;
+}
+
+bool kly_runtime_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uint32_t height,
+                        KlyRuntimeFrameView *out) {
+    return rt_view_camera(rt, view, width, height, true, out);
 }
 
 /* ---- environment and focus (presentation only) ---- */

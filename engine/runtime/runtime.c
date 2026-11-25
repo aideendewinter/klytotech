@@ -158,6 +158,8 @@ static KlyPhysicsEcs *portal_physics(void *user, KlyWorld *w) {
     return rw ? rw->binding : NULL;
 }
 
+static void portal_crossed(void *user, const KlyPortalCrossing *c) { rt_cine_crossed(user, c); }
+
 static bool portal_face(void *user, KlyAssetRef mesh, uint32_t face, KlyPortalFace *out) {
     KlyRuntime *rt = user;
     return kly_portal_resolve_face_assets(rt->assets, mesh, face, out);
@@ -790,7 +792,7 @@ static void feed_portals(KlyRuntime *rt) {
         KlyZoneRef a = v->tracker.active;
         foci[n] = (KlyPortalFocus){ .world = w, .zone = a, .focus = kly_world_global_to_zone(w, a.anchor, v->focus) };
         KlyRuntimeFrameView cam;
-        if (kly_runtime_camera(rt, i, 1920, 1080, &cam) && cam.world == w) {
+        if (rt_view_camera(rt, i, 1920, 1080, false, &cam) && cam.world == w) {
             foci[n].has_camera = true;
             foci[n].camera = kly_world_global_to_zone(w, a.anchor, cam.camera);
             foci[n].camera_rot = cam.rot;
@@ -838,6 +840,8 @@ void kly_runtime_tick(KlyRuntime *rt) {
     rt->tick++;
     /* 10. record / verify */
     if (rt->session) rt_session_tick(rt);
+    /* the tick's timeline audio cues (presentation) */
+    rt_cine_audio(rt);
 }
 
 void kly_runtime_run_ticks(KlyRuntime *rt, uint64_t count) {
@@ -1177,6 +1181,8 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
             rt_anim_load_assets(rt, rt->anim);
         }
     }
+    rt_anim_load_files(rt, rt->anim);
+    rt_cine_create(rt); /* Camera.tick: PreRender, after the character controllers' pull */
     if (rt->desc.renderer) rt->render = rt_render_create(rt->assets, rt->desc.window);
     if (rt->desc.cook_assets) compile_shift_shaders(rt);
     if (rt->desc.audio) rt->audio = kly_audio_create(&(KlyAudioDesc){ 0 });
@@ -1185,7 +1191,8 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
                                                                .user = &rt->game_api });
 
     rt->portals = kly_portal_system_create(&(KlyPortalSystemDesc){
-        .project = rt->project, .physics = portal_physics, .resolve_face = rt->assets ? portal_face : NULL, .user = rt });
+        .project = rt->project, .physics = portal_physics, .resolve_face = rt->assets ? portal_face : NULL,
+        .on_cross = portal_crossed, .user = rt });
     rt_tiles_register_section(rt);
     /* Foliage is stored per zone; worlds with foliage rules need the section. */
     rt->terrain_section = (KlyTerrainSectionHook){ terrain_of_world, rt };
@@ -1272,6 +1279,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     if (rt->q_agents) kly_query_free(rt->ecs, rt->q_agents);
     if (rt->q_needs_world) kly_query_free(rt->ecs, rt->q_needs_world);
     if (rt->q_env) kly_query_free(rt->ecs, rt->q_env);
+    rt_cine_destroy(rt); /* sphere shapes (physics), voices (audio), queries (ECS) */
     kly_physics_destroy(rt->physics);
     kly_zone_gen_registry_destroy(rt->zonegen);
     kly_project_destroy(rt->project);

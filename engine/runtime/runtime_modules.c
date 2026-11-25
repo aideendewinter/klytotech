@@ -2,6 +2,8 @@
  * with zig cc (or opened from KlyRuntimeDesc.static_modules), loaded into
  * the runtime's ECS and hot-reloaded at frame boundaries; the KlyGameApi
  * table they reach the runtime through. */
+#include "kly/timeline.h"
+
 #include "runtime_internal.h"
 
 #include <stdlib.h>
@@ -62,6 +64,37 @@ static uint64_t api_asset(const KlyRuntime *rt, const char *path) {
     return rt->assets && path ? kly_assets_find(rt->assets, path) : 0;
 }
 
+static bool api_animator_set(KlyRuntime *rt, KlyEntity e, const char *param, float value) {
+    if (!kly_animator_set(rt->ecs, e, param, value)) {
+        /* parameters fill in at the animator's first tick: initialise now */
+        KlyAnim *a = kly_runtime_anim(rt);
+        if (!a || !kly_animator_init(a, e)) return false;
+        return kly_animator_set(rt->ecs, e, param, value);
+    }
+    return true;
+}
+static bool api_animator_get(const KlyRuntime *rt, KlyEntity e, const char *param, float *out) {
+    return kly_animator_get(rt->ecs, e, param, out);
+}
+static void api_view_follow_camera(KlyRuntime *rt, uint32_t view, const char *name) {
+    kly_runtime_view_follow_camera(rt, view, name);
+}
+static bool api_director_play(KlyRuntime *rt, KlyEntity e) {
+    return kly_runtime_timeline(rt) && kly_director_play(kly_runtime_timeline(rt), e);
+}
+static bool api_director_skip(KlyRuntime *rt, KlyEntity e) {
+    return kly_runtime_timeline(rt) && kly_director_skip(kly_runtime_timeline(rt), e);
+}
+static bool api_timeline_signal(const KlyRuntime *rt, uint32_t i, const char **name, KlyEntity *director) {
+    KlyTimelineSystem *tl = kly_runtime_timeline(rt);
+    uint32_t n = 0;
+    const KlyTimelineEvent *ev = tl ? kly_timeline_events(tl, &n) : NULL;
+    if (i >= n) return false;
+    if (name) *name = ev[i].name;
+    if (director) *director = ev[i].director;
+    return true;
+}
+
 void rt_game_api_init(KlyRuntime *rt) {
     rt->game_api = (KlyGameApi){
         .size = sizeof(KlyGameApi), .version = KLY_GAME_API_VERSION, .rt = rt,
@@ -70,6 +103,8 @@ void rt_game_api_init(KlyRuntime *rt) {
         .entity_by_guid = api_entity_by_guid, .entity_guid = api_entity_guid, .entity_world_pos = api_entity_world_pos,
         .world = api_world, .world_key = api_world_key, .zone_point = api_zone_point,
         .world_shift = api_world_shift, .shift_state = api_shift_state, .asset = api_asset,
+        .animator_set = api_animator_set, .animator_get = api_animator_get, .view_follow_camera = api_view_follow_camera,
+        .director_play = api_director_play, .director_skip = api_director_skip, .timeline_signal = api_timeline_signal,
     };
 }
 
