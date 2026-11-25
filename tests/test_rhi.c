@@ -694,8 +694,9 @@ KLY_TEST(rhi_external_memory_shares_a_texture) {
 
 /* ---- Windowed swapchain ---------------------------------------------------------
  * Needs a display: a desktop session, or Xvfb in CI (the "windowed" job runs
- * this suite under xvfb-run). Skips cleanly without one, with KLY_HEADLESS
- * set, or when the device can't present to the window. */
+ * this suite under xvfb-run; the Windows job on a desktop session with
+ * lavapipe). Skips cleanly without one, with KLY_HEADLESS set, or when the
+ * device can't present to the window. */
 
 static bool display_available(void) {
     const char *headless = getenv("KLY_HEADLESS");
@@ -722,14 +723,22 @@ static void clear_and_present(KlyRhi *rhi, KlySwapchain *sc, KlyTexture img, flo
     kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1, .swapchain = sc });
 }
 
+/* KLY_TEST_REQUIRE_WINDOW turns every skip below into a failure (CI's
+ * windowed jobs), so a broken display setup can't pass by skipping. */
+static void window_skip(int line, const char *why) {
+    const char *req = getenv("KLY_TEST_REQUIRE_WINDOW");
+    if (req && req[0] && strcmp(req, "0") != 0) kly_test_fail(__FILE__, line, "%s", why);
+    else fprintf(stderr, "    skip: %s\n", why);
+}
+
 KLY_TEST(rhi_windowed_swapchain_presents) {
     if (!display_available()) {
-        fprintf(stderr, "    skip: no display (run under xvfb-run for the windowed swapchain test)\n");
+        window_skip(__LINE__, "no display (run under xvfb-run for the windowed swapchain test)");
         return;
     }
     KlyPlatform *p = kly_platform_create(&(KlyPlatformDesc){ .app_name = "kly-test-swapchain" });
     if (!p || kly_platform_headless(p)) {
-        fprintf(stderr, "    skip: no windowing backend\n");
+        window_skip(__LINE__, "no windowing backend");
         kly_platform_destroy(p);
         return;
     }
@@ -737,7 +746,7 @@ KLY_TEST(rhi_windowed_swapchain_presents) {
                                                            .resizable = true });
     KlyWindowNative wn = { 0 };
     if (!w || !kly_window_native(w, &wn) || !wn.system) {
-        fprintf(stderr, "    skip: no native window handles\n");
+        window_skip(__LINE__, "no native window handles");
         kly_window_destroy(w);
         kly_platform_destroy(p);
         return;
@@ -745,9 +754,7 @@ KLY_TEST(rhi_windowed_swapchain_presents) {
     KlyRhi *rhi = kly_rhi_create(&(KlyRhiDesc){ .app_name = "test_rhi_window", .validation = KLY_RHI_VALIDATION_ON,
                                                 .window_system = (KlyWindowSystem)wn.system });
     if (!rhi) {
-        const char *req = getenv("KLY_TEST_REQUIRE_WINDOW");
-        if (req && req[0] && strcmp(req, "0") != 0) kly_test_fail(__FILE__, __LINE__, "no Vulkan device for the window");
-        fprintf(stderr, "    skip: no Vulkan device with surface support\n");
+        window_skip(__LINE__, "no Vulkan device with surface support");
         kly_window_destroy(w);
         kly_platform_destroy(p);
         return;
@@ -761,9 +768,8 @@ KLY_TEST(rhi_windowed_swapchain_presents) {
         /* Some devices can't present to this window (a headless adapter).
          * CI's windowed job sets KLY_TEST_REQUIRE_WINDOW so this can't pass
          * there by skipping. */
-        const char *req = getenv("KLY_TEST_REQUIRE_WINDOW");
-        if (req && req[0] && strcmp(req, "0") != 0) kly_test_fail(__FILE__, __LINE__, "no swapchain for the window");
-        else fprintf(stderr, "    skip: the device can't present to this window\n");
+        window_skip(__LINE__, "the device can't present to this window (on Windows: a process in session 0, "
+                              "e.g. started through WSL interop from a service, has no visible desktop)");
         kly_rhi_destroy(rhi);
         kly_window_destroy(w);
         kly_platform_destroy(p);

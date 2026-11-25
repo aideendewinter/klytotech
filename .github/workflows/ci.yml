@@ -35,9 +35,11 @@ jobs:
       - name: Duplicate symbols
         run: tools/check-symbols.sh
 
-  # Windowed swapchains: the other jobs have no display, so the RHI's
-  # window test skips there. Here it runs against Xvfb with lavapipe
-  # presenting through Xlib (create, present, resize, present).
+  # Windowed presentation: the other jobs have no display, so the window
+  # tests skip there. Here they run against Xvfb with lavapipe presenting
+  # through Xlib: the RHI's swapchain (create, present, resize, present) and
+  # the runtime's display settings (window mode switches, vsync as the
+  # swapchain's present mode, foliage density measured in a render).
   windowed:
     runs-on: ubuntu-24.04
     steps:
@@ -49,7 +51,46 @@ jobs:
       - name: Swapchain on Xvfb
         env:
           KLY_TEST_REQUIRE_WINDOW: 1 # a skip here would hide a broken swapchain
-        run: xvfb-run -a zig build test -Dfilter=rhi -Dtest-filter=windowed
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" zig build test -Dfilter=rhi -Dtest-filter=windowed
+      - name: Display settings on Xvfb
+        env:
+          KLY_TEST_REQUIRE_WINDOW: 1
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" zig build test -Dfilter=terrain_runtime -Dtest-filter=windowed
+
+  # The same windowed tests on Windows: the hosted runner has a desktop
+  # session but no GPU, so Mesa's lavapipe (software Vulkan with Win32
+  # presentation) is installed along with the Vulkan loader. Skipping is
+  # not allowed here either.
+  windowed-windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Vulkan loader and lavapipe
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: 1.3.296.0
+          install_runtime: true
+          install_lavapipe: true
+          cache: true
+      - name: Loader on PATH, lavapipe as the only driver
+        shell: pwsh
+        run: |
+          $loader = Get-ChildItem -Path C:\VulkanSDK -Recurse -Filter vulkan-1.dll | Select-Object -First 1
+          if (-not $loader) { throw "vulkan-1.dll not found" }
+          Add-Content $env:GITHUB_PATH $loader.DirectoryName
+          $icd = Get-ChildItem -Path C:\lavapipe -Recurse -Filter lvp_icd.x86_64.json | Select-Object -First 1
+          if (-not $icd) { throw "lavapipe ICD not found" }
+          Add-Content $env:GITHUB_ENV "VK_DRIVER_FILES=$($icd.FullName)"
+          Add-Content $env:GITHUB_ENV "VK_ICD_FILENAMES=$($icd.FullName)"
+      - name: Swapchain and display settings (Win32)
+        env:
+          KLY_TEST_REQUIRE_WINDOW: 1
+        run: |
+          zig build test -Dfilter=rhi -Dtest-filter=windowed
+          zig build test -Dfilter=terrain_runtime -Dtest-filter=windowed
 
   determinism-lint:
     runs-on: ubuntu-24.04

@@ -143,6 +143,8 @@ bool rt_render_offscreen(RtRender *r, const RtFrame *f, uint8_t *rgba);
 bool rt_render_to_texture(RtRender *r, const RtFrame *f, KlyTexture target, bool external, bool first_use);
 bool rt_render_attach_window(RtRender *r, KlyWindow *window);
 bool rt_render_present(RtRender *r, const RtFrame *f);
+/* Swapchain state for kly_runtime_render_stats (false without one). */
+bool rt_render_present_info(const RtRender *r, bool *vsync, uint32_t *width, uint32_t *height, uint32_t *presented);
 /* Drops the GPU copies of a terrain before it is destroyed. */
 void rt_render_terrain_release(RtRender *r, const KlyTerrain *t);
 /* Custom shift composites (render.h): the kly_shift module source, and

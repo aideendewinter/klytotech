@@ -187,8 +187,13 @@ static bool build(KlySwapchain *sc, uint32_t width, uint32_t height) {
      * it was (images, format, size; a retired old swapchain only reports
      * out of date on acquire, and the next resize tries again). */
     VkSwapchainKHR fresh = VK_NULL_HANDLE;
-    if (vkCreateSwapchainKHR(rhi->device, &ci, NULL, &fresh) != VK_SUCCESS) {
-        kly_log_warn("rhi: swapchain rebuild (%ux%u) failed; keeping the previous one", ext.width, ext.height);
+    VkResult cr = vkCreateSwapchainKHR(rhi->device, &ci, NULL, &fresh);
+    if (cr != VK_SUCCESS) {
+        kly_log_warn("rhi: swapchain rebuild (%ux%u, format %d, %u images, mode %d) failed (VkResult %d; surface "
+                     "usage 0x%x, alpha 0x%x, images %u..%u); keeping the previous one",
+                     ext.width, ext.height, (int)chosen.format, count, (int)mode, (int)cr,
+                     (unsigned)caps.supportedUsageFlags, (unsigned)caps.supportedCompositeAlpha, caps.minImageCount,
+                     caps.maxImageCount);
         return false;
     }
     uint32_t image_count = 0;
