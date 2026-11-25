@@ -561,7 +561,16 @@ array index, exactly like Blender's data path + index.
   elastic, each in/out/in-out), with handle types (free, aligned, vector, auto,
   auto-clamped).
 - Extrapolation: constant, linear, cyclic, cyclic with offset. Curve modifiers:
-  noise, cycles, generator, stepped, limits.
+  noise, cycles, generator, stepped, limits. The noise modifier keeps
+  Blender's structure (scale, strength, phase, offset, depth, blend) over
+  the engine's own deterministic gradient noise rather than Blender's noise
+  tables: those are GPL-2 code, which the engine's linking exception for
+  games rules out, so imported noise matches in character, not in values.
+- Bone channels are absolute parent-relative transforms (glTF's);
+  importers of Blender's rest-relative pose channels convert them
+  (`kly_clip_convert_rest`). Constraints work in world, pose, local,
+  rest-local or custom space, and limit distance / stretch-to capture their
+  length on the first evaluation like Blender (kept on the rig, saved).
 - Covered animation kinds: object transforms; armatures (bones, poses, bone
   constraints including IK, copy/limit location/rotation/scale, damped track,
   track to, stretch to, child of, follow path); shape keys (blend shapes) with
@@ -584,21 +593,41 @@ parameters, exit times, interruption rules), sub-state machines, layers
 (override/additive with masks and weights), and blend trees (1D, 2D simple
 directional, 2D freeform, direct). Parameters (float, int, bool, trigger) are
 set by gameplay. Events fire from clips. Authored with the node graph
-framework (`.kgraph` with the `animation` graph type), compiled to runtime data.
+framework (`.kgraph` with the `animation` graph type), cooked by the asset
+database to the compact binary form the runtime loads. Interrupted
+transitions keep a bounded chain of frozen snapshots; additive layers can
+use the clip's first frame as reference; any layer may contribute root
+motion; exit times are crossed playing backwards too; leaving a sub-state
+machine takes its node's transitions (Unity); synced layers can mix their
+timing into the source layer's.
 
 **Timeline.** `.ktimeline` assets with tracks: animation (on a rig, blending
 with or overriding its animation graph), activation, property, audio, camera,
 signal (events into gameplay), and nested timelines. Clips have ease-in/out and
 blend overlaps. A director component plays, pauses, scrubs and loops a
-timeline; cutscenes are timelines.
+timeline; cutscenes are timelines. Audio resumes mid-clip after scrubs and
+loads (sample-accurate start offsets in the mixer); nested timelines loop
+inside their clips, signals included; property curves may be keyed in
+clip-local time.
 
 **Cameras.** Virtual cameras are entities with a priority; a camera brain on
 each view picks the live one and blends between them with authored blend
 curves. Each virtual camera combines a body (fixed, follow/transposer, orbital,
 third person with physics collision avoidance, dolly along a spline track,
 framing), an aim (look at, composer with dead/soft zones, group framing), noise
-profiles, impulses, and confiners. State-driven cameras switch with animation
-graph states; timeline camera tracks override the brain during cutscenes.
+profiles, impulses, confiners, and a deoccluder keeping the look-at target in
+sight (sphere casts; pull in, or go around at the same height or distance).
+Blends can orbit the look-at target (spherical or cylindrical hints).
+State-driven cameras switch with animation graph states, with per-state
+blends; timeline camera tracks override the brain during cutscenes. Cameras
+attached to an entity turn with it through portals; across paired worlds a
+world shift carries cameras over without a cut.
+
+Rig setups (constraints, drivers, follow-path splines) live in .kanim
+files by bone name and resolve against their skeleton when the library has
+it. Drivers read pose channels and entity properties (descendants or any
+entity by GUID); entity inputs are read in entity order at the start of
+the animation tick, so results never depend on the thread count.
 
 **Determinism.** Animation that affects simulation (root motion, events,
 curves that drive gameplay, camera logic read by gameplay) is evaluated in

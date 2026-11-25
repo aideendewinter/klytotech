@@ -109,7 +109,7 @@ uint32_t kly_anim_graph_add_layer(KlyAnimGraph *g, const char *name, KlyAnimLaye
     uint32_t li = g->layers.len;
     l.machine = g->machines.len;
     kly_vec_push(&g->layers, l);
-    kly_vec_push(&g->machines, ((KlyAnimMachine){ kly_strdup(name ? name : ""), KLY_ANIM_NONE, KLY_ANIM_NONE, li, 0 }));
+    kly_vec_push(&g->machines, ((KlyAnimMachine){ kly_strdup(name ? name : ""), KLY_ANIM_NONE, KLY_ANIM_NONE, li, 0, false }));
     g->finished = false;
     return li;
 }
@@ -137,6 +137,25 @@ bool kly_anim_graph_sync_motion(KlyAnimGraph *g, uint32_t layer, uint32_t state,
     return true;
 }
 
+bool kly_anim_graph_set_layer_options(KlyAnimGraph *g, uint32_t layer, const KlyAnimLayerOptions *opt) {
+    if (layer >= g->layers.len || !opt || (uint32_t)opt->additive_ref > KLY_ADDITIVE_FIRST_FRAME ||
+        (uint32_t)opt->root_motion > KLY_LAYER_ROOT_OFF)
+        return false;
+    KlyAnimLayerDef *l = &g->layers.data[layer];
+    l->additive_ref = (uint32_t)opt->additive_ref;
+    l->root_motion = (uint32_t)opt->root_motion;
+    l->sync_timing = opt->sync_timing;
+    g->finished = false;
+    return true;
+}
+
+bool kly_anim_graph_set_machine_exit_only(KlyAnimGraph *g, uint32_t machine, bool exit_only) {
+    if (machine >= g->machines.len) return false;
+    g->machines.data[machine].exit_only = exit_only;
+    g->finished = false;
+    return true;
+}
+
 uint32_t kly_anim_graph_layer_machine(const KlyAnimGraph *g, uint32_t layer) {
     return layer < g->layers.len ? g->layers.data[layer].machine : KLY_ANIM_NONE;
 }
@@ -144,7 +163,7 @@ uint32_t kly_anim_graph_layer_machine(const KlyAnimGraph *g, uint32_t layer) {
 uint32_t kly_anim_graph_add_machine(KlyAnimGraph *g, uint32_t parent, const char *name) {
     if (parent >= g->machines.len) return KLY_ANIM_NONE;
     uint32_t layer = g->machines.data[parent].layer;
-    kly_vec_push(&g->machines, ((KlyAnimMachine){ kly_strdup(name ? name : ""), parent, KLY_ANIM_NONE, layer, 0 }));
+    kly_vec_push(&g->machines, ((KlyAnimMachine){ kly_strdup(name ? name : ""), parent, KLY_ANIM_NONE, layer, 0, false }));
     g->finished = false;
     return g->machines.len - 1;
 }
@@ -321,6 +340,8 @@ bool kly_anim_graph_finish(KlyAnimGraph *g, KlyStrBuf *err) {
         if (i == 0) l->weight = 1.0f, l->blend = KLY_LAYER_OVERRIDE, l->sync = KLY_ANIM_NONE;
         if (l->machine >= g->machines.len) FAIL("layer %s: no machine", l->name);
         if (l->blend > KLY_LAYER_ADDITIVE) FAIL("layer %s: bad blend", l->name);
+        if (l->additive_ref > KLY_ADDITIVE_FIRST_FRAME || l->root_motion > KLY_LAYER_ROOT_OFF)
+            FAIL("layer %s: bad additive reference or root motion", l->name);
         if (l->sync != KLY_ANIM_NONE) {
             if (l->sync >= g->layers.len || g->layers.data[l->sync].sync != KLY_ANIM_NONE)
                 FAIL("layer %s: bad sync source", l->name);
@@ -571,7 +592,7 @@ void kly_anim_blend_weights(const KlyAnimGraph *g, uint32_t motion, const float 
 
 /* ---- binary form ---- */
 
-#define GRAPH_VERSION 1u
+#define GRAPH_VERSION 2u /* 2: layer options, exit-only machines */
 
 static void w_str(KlyBinWriter *w, const char *s) { kly_bin_str(w, s ? s : ""); }
 
@@ -618,6 +639,9 @@ void kly_anim_graph_write(const KlyAnimGraph *g, KlyBinWriter *w) {
         w_str(w, l->mask);
         kly_bin_u8(w, l->mask_children);
         kly_bin_varu(w, l->node);
+        kly_bin_varu(w, l->additive_ref);
+        kly_bin_varu(w, l->root_motion);
+        kly_bin_u8(w, l->sync_timing);
     }
     kly_bin_varu(w, g->machines.len);
     kly_vec_foreach(const KlyAnimMachine, m, &g->machines) {
@@ -626,6 +650,7 @@ void kly_anim_graph_write(const KlyAnimGraph *g, KlyBinWriter *w) {
         w_idx(w, m->default_state);
         kly_bin_varu(w, m->layer);
         kly_bin_varu(w, m->node);
+        kly_bin_u8(w, m->exit_only);
     }
     kly_bin_varu(w, g->states.len);
     kly_vec_foreach(const KlyAnimState, s, &g->states) {
@@ -702,7 +727,9 @@ static uint32_t r_count(KlyBinReader *r) {
 
 KlyAnimGraph *kly_anim_graph_read(const void *data, size_t size, KlyStrBuf *err) {
     KlyBinReader r = kly_bin_reader(data, size);
-    if (kly_bin_read_u32(&r) != KLY_ANIM_GRAPH_MAGIC || kly_bin_read_varu(&r) != GRAPH_VERSION || r.failed) {
+    uint32_t magic = kly_bin_read_u32(&r);
+    uint64_t version = kly_bin_read_varu(&r);
+    if (magic != KLY_ANIM_GRAPH_MAGIC || version < 1 || version > GRAPH_VERSION || r.failed) {
         if (err) kly_sb_append_c(err, "not an animation graph (bad magic or version)\n");
         return NULL;
     }
@@ -752,6 +779,11 @@ KlyAnimGraph *kly_anim_graph_read(const void *data, size_t size, KlyStrBuf *err)
         l.mask = r_str(&r);
         l.mask_children = kly_bin_read_u8(&r) != 0;
         l.node = r_u32v(&r);
+        if (version >= 2) {
+            l.additive_ref = r_u32v(&r);
+            l.root_motion = r_u32v(&r);
+            l.sync_timing = kly_bin_read_u8(&r) != 0;
+        }
         kly_vec_push(&g->layers, l);
     }
     n = r_count(&r);
@@ -762,6 +794,7 @@ KlyAnimGraph *kly_anim_graph_read(const void *data, size_t size, KlyStrBuf *err)
         m.default_state = r_idx(&r);
         m.layer = r_u32v(&r);
         m.node = r_u32v(&r);
+        if (version >= 2) m.exit_only = kly_bin_read_u8(&r) != 0;
         kly_vec_push(&g->machines, m);
     }
     n = r_count(&r);

@@ -286,3 +286,34 @@ KLY_TEST(audio_through_platform_dummy_device) {
     kly_platform_destroy(p);
     kly_vec_free(&pcm);
 }
+
+/* A voice started mid-clip plays exactly what a clip starting at that
+ * frame plays from its beginning (the mixer's start-up included). */
+KLY_TEST(audio_start_offset_is_sample_accurate) {
+    enum { FRAMES = 4800, START = 480 };
+    int16_t *pcm = (int16_t *)kly_alloc(sizeof(int16_t) * FRAMES * 2);
+    for (uint32_t i = 0; i < FRAMES; ++i) pcm[i * 2] = pcm[i * 2 + 1] = (int16_t)((i * 7) % 30000 - 15000);
+    float *ref = (float *)kly_alloc(sizeof(float) * 1000 * 2), *got = (float *)kly_alloc(sizeof(float) * 1000 * 2);
+    KlyAudio *a = make_audio(4), *b = make_audio(4);
+    KLY_REQUIRE(a && b);
+    /* a: the tail of the clip as its own clip; b: the whole clip from START */
+    KlyAudioClip ca = kly_audio_clip_from_pcm(a, pcm + START * 2, FRAMES - START, 2, RATE);
+    KlyAudioClip cb = kly_audio_clip_from_pcm(b, pcm, FRAMES, 2, RATE);
+    KLY_REQUIRE(kly_audio_play(a, &(KlyAudioPlayDesc){ .clip = ca }));
+    KLY_REQUIRE(kly_audio_play(b, &(KlyAudioPlayDesc){ .clip = cb, .start_seconds = (double)START / RATE }));
+    kly_audio_render(a, ref, 1000);
+    kly_audio_render(b, got, 1000);
+    double worst = 0;
+    for (uint32_t k = 0; k < 1000 * 2; ++k) worst = fmax(worst, fabs((double)got[k] - ref[k]));
+    KLY_EXPECT_NEAR(worst, 0.0, 1e-6);
+    /* the mixer delays every voice by one frame: output frame 100 is clip frame START + 99 */
+    KLY_EXPECT_NEAR(got[200], pcm[(START + 99) * 2] / 32768.0, 1e-6);
+    /* past the end: a one-shot doesn't start, a loop wraps */
+    KLY_EXPECT(kly_audio_play(b, &(KlyAudioPlayDesc){ .clip = cb, .start_seconds = 1.0 }) == 0);
+    KLY_EXPECT(kly_audio_play(b, &(KlyAudioPlayDesc){ .clip = cb, .start_seconds = 1.0, .loop = true }) != 0);
+    kly_audio_destroy(a);
+    kly_audio_destroy(b);
+    kly_free(ref);
+    kly_free(got);
+    kly_free(pcm);
+}

@@ -31,6 +31,7 @@ KlyConstraint kly_constraint(KlyConstraintType type, uint32_t owner) {
     c.flags = KLY_CON_USE_XYZ;
     c.target = (KlyConTarget){ -1, -1, 0.0f, { 0, 0, 0 }, false };
     c.pole = (KlyConTarget){ -1, -1, 0.0f, { 0, 0, 0 }, false };
+    c.space_target = (KlyConTarget){ -1, -1, 0.0f, { 0, 0, 0 }, false };
     switch (type) {
     case KLY_CON_IK:
         c.ik.chain_length = 2;
@@ -129,6 +130,51 @@ static void set_model(const KlySkeleton *s, KlyPose *p, KlyMat4 *model, uint32_t
     kly_pose_set_model(s, p, model, bone, m);
     model[bone] = m;
 }
+
+/* ---- spaces ---- */
+
+static bool local_space(uint32_t space) { return space == KLY_SPACE_LOCAL || space == KLY_SPACE_REST_LOCAL; }
+
+/* The frame of a model-based space (model = frame * value). */
+static bool space_frame(const KlySkeleton *s, const KlyConstraint *c, const KlyConstraintEnv *env, const KlyMat4 *model,
+                        KlyMat4 *out) {
+    switch (c->space) {
+    case KLY_SPACE_WORLD: *out = env && env->world ? kly_mat4_inverse(*env->world) : kly_mat4_identity(); return true;
+    case KLY_SPACE_CUSTOM: return target_matrix(s, env, model, &c->space_target, out);
+    default: *out = kly_mat4_identity(); return true;
+    }
+}
+
+/* A bone's local in a local space (parent-relative, or relative to its rest). */
+static KlyTransform to_local_space(const KlySkeleton *s, uint32_t space, uint32_t bone, KlyTransform local) {
+    return space == KLY_SPACE_REST_LOCAL ? kly_bone_local_to_channel(s, bone, local) : local;
+}
+static KlyTransform from_local_space(const KlySkeleton *s, uint32_t space, uint32_t bone, KlyTransform v) {
+    return space == KLY_SPACE_REST_LOCAL ? kly_bone_channel_to_local(s, bone, v) : v;
+}
+
+/* Writes a constraint result given in its space back into the pose. */
+static void write_space(const KlySkeleton *s, const KlyConstraint *c, KlyPose *p, KlyMat4 *model, KlyMat4 frame,
+                        KlyTransform base, KlyTransform r) {
+    uint32_t o = c->owner;
+    KlyTransform v = blend_tr(base, r, c->influence);
+    if (local_space(c->space)) {
+        p->local[o] = from_local_space(s, c->space, o, v);
+        p->written[o] = 1;
+        kly_pose_model(s, p, model); /* cheap enough; keeps inherit flags right */
+        return;
+    }
+    set_model(s, p, model, o, kly_mat4_mul(frame, kly_transform_matrix(v)));
+    kly_pose_model_children(s, p, o, model);
+}
+
+/* Blender's first-evaluation capture (Limit Distance, Stretch To). */
+static float captured_length(const KlyConstraintEnv *env, uint32_t index, float now, float fallback) {
+    if (!env || !env->captured || index >= env->captured_count) return fallback;
+    if (isnan(env->captured[index])) env->captured[index] = now;
+    return env->captured[index];
+}
+
 
 /* Rotates bone's model about its head by q (model space). */
 static KlyMat4 rotate_about_head(KlyMat4 m, KlyQuat q) {
@@ -317,7 +363,8 @@ static uint32_t subtree_top(const KlySkeleton *s, const KlyConstraint *c) {
     return top;
 }
 
-static void eval_one(const KlySkeleton *s, const KlyConstraint *c, const KlyConstraintEnv *env, KlyPose *p, KlyMat4 *model) {
+static void eval_one(const KlySkeleton *s, const KlyConstraint *c, uint32_t index, const KlyConstraintEnv *env, KlyPose *p,
+                     KlyMat4 *model) {
     uint32_t o = c->owner;
     const KlyBone *ob = kly_skeleton_bone(s, o);
     KlyMat4 m = model[o];
@@ -330,15 +377,18 @@ static void eval_one(const KlySkeleton *s, const KlyConstraint *c, const KlyCons
     case KLY_CON_COPY_ROTATION:
     case KLY_CON_COPY_SCALE: {
         KlyTransform tt;
-        if (c->space == KLY_SPACE_LOCAL) {
+        KlyMat4 frame = kly_mat4_identity();
+        if (local_space(c->space)) {
             if (c->target.bone < 0 || (uint32_t)c->target.bone >= p->bone_count) return;
-            tt = p->local[c->target.bone];
+            tt = to_local_space(s, c->space, (uint32_t)c->target.bone, p->local[c->target.bone]);
         } else {
             KlyMat4 tm;
-            if (!target_matrix(s, env, model, &c->target, &tm)) return;
-            tt = kly_transform_from_mat4(tm);
+            if (!space_frame(s, c, env, model, &frame) || !target_matrix(s, env, model, &c->target, &tm)) return;
+            tt = kly_transform_from_mat4(kly_mat4_mul(kly_mat4_inverse(frame), tm));
         }
-        KlyTransform base = c->space == KLY_SPACE_LOCAL ? lt : mt, r = base;
+        KlyTransform base = local_space(c->space) ? to_local_space(s, c->space, o, lt)
+                                                  : kly_transform_from_mat4(kly_mat4_mul(kly_mat4_inverse(frame), m));
+        KlyTransform r = base;
         if (c->type == KLY_CON_COPY_LOCATION) {
             for (int i = 0; i < 3; i++) {
                 if (!(f & (KLY_CON_USE_X << i))) continue;
@@ -364,20 +414,17 @@ static void eval_one(const KlySkeleton *s, const KlyConstraint *c, const KlyCons
                 r.rot = kly_quat_from_euler(be, KLY_ROT_XYZ);
             }
         }
-        if (c->space == KLY_SPACE_LOCAL) {
-            p->local[o] = blend_tr(lt, r, c->influence);
-            p->written[o] = 1;
-            model[o] = kly_mat4_identity();
-            kly_pose_model(s, p, model); /* cheap enough; keeps inherit flags right */
-            return;
-        }
-        set_model(s, p, model, o, kly_transform_matrix(blend_tr(mt, r, c->influence)));
-        break;
+        write_space(s, c, p, model, frame, base, r);
+        return;
     }
     case KLY_CON_LIMIT_LOCATION:
     case KLY_CON_LIMIT_SCALE:
     case KLY_CON_LIMIT_ROTATION: {
-        KlyTransform base = c->space == KLY_SPACE_LOCAL ? lt : mt, r = base;
+        KlyMat4 frame = kly_mat4_identity();
+        if (!local_space(c->space) && !space_frame(s, c, env, model, &frame)) return;
+        KlyTransform base = local_space(c->space) ? to_local_space(s, c->space, o, lt)
+                                                  : kly_transform_from_mat4(kly_mat4_mul(kly_mat4_inverse(frame), m));
+        KlyTransform r = base;
         if (c->type == KLY_CON_LIMIT_ROTATION) {
             KlyVec3 e = kly_quat_to_euler(base.rot, KLY_ROT_XYZ);
             for (int i = 0; i < 3; i++) {
@@ -393,28 +440,21 @@ static void eval_one(const KlySkeleton *s, const KlyConstraint *c, const KlyCons
                 if ((f & (KLY_CON_USE_MAX_X << i)) && comp(*v, i) > comp(c->limit.max, i)) set_c(v, i, comp(c->limit.max, i));
             }
         }
-        if (c->space == KLY_SPACE_LOCAL) {
-            p->local[o] = blend_tr(lt, r, c->influence);
-            p->written[o] = 1;
-            const KlyBone *b = ob;
-            model[o] = b->parent >= 0 ? kly_mat4_mul(model[b->parent], kly_transform_matrix(p->local[o]))
-                                      : kly_transform_matrix(p->local[o]);
-            break;
-        }
-        set_model(s, p, model, o, kly_transform_matrix(blend_tr(mt, r, c->influence)));
-        break;
+        write_space(s, c, p, model, frame, base, r);
+        return;
     }
     case KLY_CON_LIMIT_DISTANCE: {
         KlyVec3 tp;
         if (!target_pos(s, env, model, &c->target, &tp)) return;
         float limit = c->distance.distance;
-        if (limit <= 0.0f) {
-            /* Blender records the distance on first evaluation; we use the rest pose's */
-            KlyVec3 rest_t = c->target.bone >= 0 ? mpos(kly_skeleton_bone(s, (uint32_t)c->target.bone)->rest_model) : tp;
-            limit = kly_v3_dist(mpos(ob->rest_model), rest_t);
-        }
         KlyVec3 d = kly_v3_sub(mt.pos, tp);
         float dist = kly_v3_len(d);
+        if (limit <= 0.0f) {
+            /* Blender records the distance on the first evaluation; without a
+             * place to keep it, the rest pose's */
+            KlyVec3 rest_t = c->target.bone >= 0 ? mpos(kly_skeleton_bone(s, (uint32_t)c->target.bone)->rest_model) : tp;
+            limit = captured_length(env, index, dist, kly_v3_dist(mpos(ob->rest_model), rest_t));
+        }
         bool clamp = c->distance.mode == KLY_DIST_INSIDE ? dist > limit
                      : c->distance.mode == KLY_DIST_OUTSIDE ? dist < limit
                                                             : true;
@@ -439,7 +479,7 @@ static void eval_one(const KlySkeleton *s, const KlyConstraint *c, const KlyCons
             float rest_len = c->stretch.rest_length;
             if (rest_len <= 0.0f) {
                 KlyVec3 rt = c->target.bone >= 0 ? mpos(kly_skeleton_bone(s, (uint32_t)c->target.bone)->rest_model) : tp;
-                rest_len = kly_v3_dist(mpos(ob->rest_model), rt);
+                rest_len = captured_length(env, index, kly_v3_len(want), kly_v3_dist(mpos(ob->rest_model), rt));
             }
             float sc = rest_len > 0 ? kly_v3_len(want) / rest_len : 1.0f;
             sc = 1.0f + (sc - 1.0f) * c->influence;
@@ -492,6 +532,13 @@ static void eval_one(const KlySkeleton *s, const KlyConstraint *c, const KlyCons
         if (!env || c->path.spline >= env->spline_count || !env->splines[c->path.spline]) return;
         KlyVec3 pos, tan, up;
         kly_spline_eval(env->splines[c->path.spline], c->path.offset, &pos, &tan, &up);
+        if ((f & KLY_CON_PATH_ZONE) && env->world) {
+            /* a zone-frame spline into the rig's model space */
+            KlyMat4 inv = kly_mat4_inverse(*env->world);
+            pos = kly_mat4_mul_point(inv, pos);
+            tan = kly_v3_norm(kly_mat4_mul_dir(inv, tan));
+            up = kly_v3_norm(kly_mat4_mul_dir(inv, up));
+        }
         KlyTransform r = mt;
         r.pos = pos;
         if (f & KLY_CON_PATH_FOLLOW) {
@@ -518,7 +565,7 @@ void kly_constraints_eval(const KlySkeleton *s, const KlyConstraint *cons, uint3
         const KlyConstraint *c = &cons[i];
         if (c->owner >= nb || c->influence <= 0.0f || c->type >= KLY_CON_COUNT) continue;
         if (c->type != KLY_CON_IK) {
-            eval_one(s, c, env, pose, model);
+            eval_one(s, c, i, env, pose, model);
             continue;
         }
         /* IK: blend the whole chain by influence */
@@ -528,8 +575,9 @@ void kly_constraints_eval(const KlySkeleton *s, const KlyConstraint *cons, uint3
             saved[n] = pose->local[b];
             chain[n++] = (uint32_t)b;
         }
-        eval_one(s, c, env, pose, model);
+        eval_one(s, c, i, env, pose, model);
         if (c->influence < 1.0f) {
+
             for (uint32_t k = 0; k < n; k++) pose->local[chain[k]] = blend_tr(saved[k], pose->local[chain[k]], c->influence);
             uint32_t top = subtree_top(s, c);
             const KlyBone *tb = kly_skeleton_bone(s, top);

@@ -311,3 +311,85 @@ KLY_TEST(anim_ecs_benchmark_sampling) {
     kly_anim_library_destroy(lib);
     kly_jobs_destroy(jobs);
 }
+
+/* ---- rig setups: from .kanim, follow-path splines, entity driver inputs, captures ---- */
+
+#include "kly/fs.h"
+
+KLY_TEST(anim_ecs_rig_setup_from_kanim_resolves_skeleton) {
+    char dir[512], path[600];
+    snprintf(dir, sizeof dir, "%s/anim_rig_setup", kly_test_tmpdir());
+    kly_fs_mkdirs(dir);
+    snprintf(path, sizeof path, "%s/arm.kanim", dir);
+    const char *text = "rig id=0x5e7 skeleton=0x777 {\n"
+                       "    constraint \"limit_location\" owner=\"b1\" use_max=\"y\" { max 0.0 0.1 0.0; }\n"
+                       "}\n";
+    KLY_REQUIRE(kly_fs_write(path, text, strlen(text)));
+    KlyAnimLibrary *lib = kly_anim_library_create();
+    KLY_EXPECT_EQ_INT(kly_anim_library_load_dir(lib, dir), 1);
+    KLY_EXPECT(kly_anim_library_setup(lib, 0x5e7) == NULL); /* waits for its skeleton */
+    kly_anim_library_add_skeleton(lib, 0x777, chain_skeleton(3));
+    const KlyRigSetup *st = kly_anim_library_setup(lib, 0x5e7);
+    KLY_REQUIRE(st != NULL);
+    KLY_EXPECT_EQ_INT(st->constraints.len, 1);
+    KLY_EXPECT_EQ_INT(st->constraints.data[0].owner, 1);
+    /* a re-imported skeleton (bones in another order) re-resolves the names */
+    KlyBoneDesc b[3] = { { "b0", -1, { { 0, 0, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+                         { "extra", 0, { { 0, 0.2f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+                         { "b1", 0, { { 0, 0.2f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 } };
+    kly_anim_library_add_skeleton(lib, 0x777, kly_skeleton_create(b, 3));
+    st = kly_anim_library_setup(lib, 0x5e7);
+    KLY_REQUIRE(st != NULL);
+    KLY_EXPECT_EQ_INT(st->constraints.data[0].owner, 2);
+    kly_anim_library_destroy(lib);
+}
+
+KLY_TEST(anim_ecs_follow_path_constraint_and_entity_drivers) {
+    World w;
+    world_init(&w, 0);
+    /* a zone-frame spline along +Z; b1 follows it halfway */
+    KlyVec3 pts[2] = { { 0, 0, 0 }, { 0, 0, 10 } };
+    kly_anim_library_add_spline(w.lib, 0x51, kly_spline_create(&(KlySplineDesc){ .type = KLY_SPLINE_POLYLINE, .points = pts,
+                                                                                 .point_count = 2 }));
+    KlyRigSetup st;
+    kly_rig_setup_init(&st);
+    kly_vec_push(&st.splines, 0x51ull);
+    KlyConstraint fp = kly_constraint(KLY_CON_FOLLOW_PATH, 1);
+    fp.path.spline = 0, fp.path.offset = 0.5f;
+    fp.flags |= KLY_CON_PATH_ZONE;
+    kly_vec_push(&st.constraints, fp);
+    /* b2's x from this entity's lamp intensity and another entity's (by GUID) */
+    KlyDriver d;
+    kly_driver_init(&d, "bone:b2.loc", 0, "mine * 2 + other");
+    kly_driver_add_var(&d, "mine", KLY_DVAR_SINGLE, "TestLamp.intensity", NULL, 0, 0);
+    kly_driver_add_var(&d, "other", KLY_DVAR_SINGLE, "@0x2000:TestLamp.intensity", NULL, 0, 0);
+    KLY_REQUIRE(kly_driver_compile(&d, NULL));
+    kly_vec_push(&st.drivers, d);
+    /* a limit distance without a length captures it */
+    KlyConstraint ld = kly_constraint(KLY_CON_LIMIT_DISTANCE, 3);
+    ld.target = (KlyConTarget){ -1, -1, 0, { 0, 5, 0 }, true };
+    kly_vec_push(&st.constraints, ld);
+    kly_anim_library_add_setup(w.lib, 0x5e7, &st);
+    KlyEntity e = spawn(&w, 0, false);
+    kly_set(w.ecs, e, KlyTransform, { { 2, 0, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } });
+    kly_get_mut(w.ecs, e, KlyAnimRig)->setup = 0x5e7;
+    KlyEntity other = kly_entity_new(w.ecs);
+    kly_entity_set_guid(w.ecs, other, 0x2000);
+    kly_set(w.ecs, other, TestLamp, { { 0, 0, 0 }, 0.5f, 0 });
+    kly_anim_tick(w.anim, 1.0f / 60.0f);
+    KlyMat4 m;
+    KLY_REQUIRE(kly_anim_bone_model(w.anim, e, 1, &m));
+    /* the spline's midpoint (0, 0, 5) in the rig's model space (entity at x = 2) */
+    KLY_EXPECT(kly_v3_near(kly_v3(m.m[12], m.m[13], m.m[14]), kly_v3(-2, 0, 5), 1e-4f));
+    KLY_EXPECT_NEAR(kly_anim_pose(w.anim, e)->local[2].pos.x, 3.0f * 2 + 0.5f, 1e-5);
+    const KlyAnimRig *rc = kly_get(w.ecs, e, KlyAnimRig);
+    KLY_REQUIRE(rc->captured.len == 2);
+    KLY_EXPECT(isnan(rc->captured.data[0]) && !isnan(rc->captured.data[1]));
+    float cap = rc->captured.data[1];
+    /* the driver follows the other entity's value; the capture stays */
+    kly_get_mut(w.ecs, other, TestLamp)->intensity = 1.5f;
+    kly_anim_tick(w.anim, 1.0f / 60.0f);
+    KLY_EXPECT_NEAR(kly_anim_pose(w.anim, e)->local[2].pos.x, 7.5f, 1e-5);
+    KLY_EXPECT_NEAR(kly_get(w.ecs, e, KlyAnimRig)->captured.data[1], cap, 0);
+    world_free(&w);
+}

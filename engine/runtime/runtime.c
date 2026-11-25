@@ -958,6 +958,7 @@ uint32_t kly_runtime_poll_assets(KlyRuntime *rt) {
             rt_char_asset_cooked(rt, ev.ref);
         if (ev.type == KLY_ASSET_COOKED && kly_assets_info(rt->assets, ev.ref, &info) && (info.type == graph || info.type == kmat))
             graphs = true;
+        if (ev.type == KLY_ASSET_COOKED) rt_anim_asset_cooked(rt, ev.ref); /* animated models, animation graphs */
     }
     /* recooked shader graphs and materials: pipelines swap and the loaded
      * zones' parameter blocks are rebuilt (zones and HLODs alike) */

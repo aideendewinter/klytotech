@@ -17,6 +17,8 @@
 
 #include <miniaudio.h>
 
+#include <math.h>
+
 typedef struct Clip {
     uint16_t gen;
     bool used;
@@ -282,6 +284,16 @@ static Voice *alloc_voice(KlyAudio *a, int32_t priority) {
 KlyVoice kly_audio_play(KlyAudio *a, const KlyAudioPlayDesc *d) {
     const Clip *c = clip_get(a, d->clip);
     if (!c) return 0;
+    /* the start frame, in the clip's own rate */
+    uint64_t start = 0;
+    if (d->start_seconds > 0 && isfinite(d->start_seconds)) {
+        double f = d->start_seconds * (double)c->sample_rate + 0.5;
+        if (c->frames && f >= (double)c->frames) {
+            if (!d->loop) return 0;
+            f = fmod(floor(f), (double)c->frames);
+        }
+        start = (uint64_t)f;
+    }
     if (d->bus >= a->buses.len) return 0;
     Voice *v = alloc_voice(a, d->priority);
     if (!v) return 0;
@@ -321,6 +333,7 @@ KlyVoice kly_audio_play(KlyAudio *a, const KlyAudioPlayDesc *d) {
         ma_sound_set_max_distance(&v->sound, d->max_distance > 0.0f ? d->max_distance : 100.0f);
         apply_position(a, v);
     }
+    if (start) ma_sound_seek_to_pcm_frame(&v->sound, start);
     ma_sound_start(&v->sound);
     return ((uint64_t)v->gen << 32) | (uint64_t)(v - a->voices + 1);
 }

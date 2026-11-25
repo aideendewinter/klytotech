@@ -2,6 +2,7 @@
 #include "kly/camera.h"
 
 #include "kly/log.h"
+#include "kly/portal.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -51,6 +52,8 @@ CTOR(KlyCamImpulseSource, { c->velocity = kly_v3(0, 0.3f, 0); c->frequency = 8; 
                             c->decay = 0.3f; c->radius = 10; c->dissipation = 20; c->channel = 1; })
 CTOR(KlyCamImpulseListener, { c->channel = 1; c->gain = 1; })
 CTOR(KlyStateDrivenCamera, { c->blend_style = KLY_CAM_BLEND_EASE_IN_OUT; c->blend_time = 0.5f; })
+CTOR(KlyCamDeoccluder, { c->radius = 0.2f; c->min_distance = 0.3f; c->attempts = 6; c->angle_step = 15; c->damping_out = 0.5f;
+                         c->turn = kly_quat_identity(); })
 CTOR(KlyCameraBrain, { c->channel = 1; c->default_style = KLY_CAM_BLEND_EASE_IN_OUT; c->default_time = 2;
                        c->snap_rot = kly_quat_identity(); })
 
@@ -67,6 +70,7 @@ DESC_WITH_CTOR(KlyCamImpulseSource, KLY_CAM_IMPULSE_SOURCE_FIELDS, KlyCamImpulse
 DESC_WITH_CTOR(KlyCamImpulseListener, KLY_CAM_IMPULSE_LISTENER_FIELDS, KlyCamImpulseListener_ctor)
 DESC_WITH_CTOR(KlyStateDrivenCamera, KLY_STATE_DRIVEN_CAMERA_FIELDS, KlyStateDrivenCamera_ctor)
 DESC_WITH_CTOR(KlyCameraBrain, KLY_CAMERA_BRAIN_FIELDS, KlyCameraBrain_ctor)
+DESC_WITH_CTOR(KlyCamDeoccluder, KLY_CAM_DEOCCLUDER_FIELDS, KlyCamDeoccluder_ctor)
 KLY_COMPONENT_IMPL(KlyCamConfiner, KLY_CAM_CONFINER_FIELDS)
 KLY_COMPONENT_IMPL(KlyCamGroupMember, KLY_CAM_GROUP_MEMBER_FIELDS)
 KLY_COMPONENT_IMPL(KlyCamTargetGroup, KLY_CAM_TARGET_GROUP_FIELDS)
@@ -103,6 +107,7 @@ void kly_camera_register_components(KlyEcs *ecs) {
     REGISTER(ecs, KlyCamTargetGroup);
     REGISTER(ecs, KlyCamNoise);
     REGISTER(ecs, KlyCamConfiner);
+    REGISTER(ecs, KlyCamDeoccluder);
     REGISTER(ecs, KlyCamImpulseSource);
     REGISTER(ecs, KlyCamImpulseListener);
     REGISTER(ecs, KlyStateDrivenCamera);
@@ -117,14 +122,16 @@ typedef struct CamOut {
     bool valid;
 } CamOut;
 
-typedef struct BrainPresent {
+typedef struct BrainPresent BrainPresent;
+struct BrainPresent {
     KlyEntity e;
     KlyCameraState prev, cur;
     uint64_t prev_key, cur_key; /* zone + cuts: interpolate only when equal */
     bool has_prev;
-} BrainPresent;
+};
 
 typedef struct SphereShape {
+    const KlyPhysics *ctx;
     float radius;
     KlyShape *shape;
 } SphereShape;
@@ -376,11 +383,14 @@ static void collect_sorted(KlyCameraSystem *s, KlyQuery *q, void *vec) {
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 
-static KlyShape *sphere(KlyCameraSystem *s, float r) {
-    kly_vec_foreach(SphereShape, sp, &s->spheres) if (sp->radius == r) return sp->shape;
-    if (!s->physics || s->spheres.len > 16) return NULL;
-    KlyShape *sh = kly_physics_shape_sphere(s->physics, r);
-    if (sh) kly_vec_push(&s->spheres, ((SphereShape){ r, sh }));
+/* A sphere shape of the system's physics context, else the world's own. */
+static KlyShape *sphere(KlyCameraSystem *s, const KlyPhysicsWorld *w, float r) {
+    KlyPhysics *ctx = s->physics ? s->physics : kly_physics_world_context(w);
+    if (!ctx) return NULL;
+    kly_vec_foreach(SphereShape, sp, &s->spheres) if (sp->radius == r && sp->ctx == ctx) return sp->shape;
+    if (s->spheres.len > 32) return NULL;
+    KlyShape *sh = kly_physics_shape_sphere(ctx, r);
+    if (sh) kly_vec_push(&s->spheres, ((SphereShape){ ctx, r, sh }));
     return sh;
 }
 
@@ -398,7 +408,7 @@ static float cast(KlyCameraSystem *s, KlyEntity cam, KlyEntity ignore, KlyVec3 a
                                                     KLY_LAYER_BIT(KLY_LAYER_KINEMATIC) };
     if (s->env.body && ignore) f.ignore_body = s->env.body(s->env.user, ignore);
     KlyVec3 pa = kly_v3_add(a, off);
-    KlyShape *sh = r > 0 ? sphere(s, r) : NULL;
+    KlyShape *sh = r > 0 ? sphere(s, w, r) : NULL;
     if (sh) {
         /* hits overlapping at the start (the floor under the target's feet,
          * the character's own geometry) don't block */
@@ -426,6 +436,11 @@ typedef struct Ctx {
     bool body_rot;               /* the body set the rotation */
     float fov;
 } Ctx;
+
+static void relocate_state(KlyCameraSystem *s, KlyEntity e, KlyPortalXf xf);
+static const KlyCamBlendRule *find_rule(const void *rules, uint64_t from, uint64_t to);
+static uint64_t zone_key(const KlyCameraSystem *s, KlyEntity e);
+static BrainPresent *present_of(KlyCameraSystem *s, KlyEntity e, bool create);
 
 static float input(const KlyCameraSystem *s, const char *action) {
     return action && *action && s->env.input ? s->env.input(s->env.user, action) : 0.0f;
@@ -590,7 +605,8 @@ static void aim_composer(KlyCameraSystem *s, Ctx *c, const KlyCamComposer *k, Kl
     c->rot = kly_quat_norm(kly_quat_mul(kly_quat_mul(qy, c->rot), qp));
 }
 
-static bool group_sphere(const KlyCameraSystem *s, KlyEntity cam, KlyEntity group, KlyVec3 *centre, float *radius) {
+static bool group_sphere(const KlyCameraSystem *s, KlyEntity cam, KlyEntity group, KlyVec3 *centre, float *radius,
+                         KlyVec3 *bmin, KlyVec3 *bmax) {
     const KlyCamTargetGroup *g = kly_get(s->ecs, group, KlyCamTargetGroup);
     if (!g || !g->members.len) return false;
     KlyVec3 sum = kly_v3(0, 0, 0);
@@ -615,9 +631,30 @@ static bool group_sphere(const KlyCameraSystem *s, KlyEntity cam, KlyEntity grou
     }
     *centre = kly_v3_scale(sum, 1.0f / ws);
     float r = 0;
-    for (uint32_t i = 0; i < n; i++) r = KLY_MAX(r, kly_v3_dist(pts[i], *centre) + rad[i]);
+    *bmin = kly_v3(1e30f, 1e30f, 1e30f), *bmax = kly_v3(-1e30f, -1e30f, -1e30f);
+    for (uint32_t i = 0; i < n; i++) {
+        r = KLY_MAX(r, kly_v3_dist(pts[i], *centre) + rad[i]);
+        KlyVec3 e = kly_v3(rad[i], rad[i], rad[i]);
+        *bmin = kly_v3_min(*bmin, kly_v3_sub(pts[i], e));
+        *bmax = kly_v3_max(*bmax, kly_v3_add(pts[i], e));
+    }
     *radius = r;
     return true;
+}
+
+/* The framing transposer's rotation option (before it places the camera). */
+static void framing_rotation(Ctx *c, const KlyCamFraming *f) {
+    if (f->rotation == KLY_CAM_FRAMING_KEEP || (f->rotation == KLY_CAM_FRAMING_TARGET_YAW && !c->has_follow)) return;
+    float yaw = f->yaw * DEG;
+    if (f->rotation == KLY_CAM_FRAMING_TARGET_YAW) yaw += yaw_of(c->ft.rot);
+    KlyQuat want = kly_quat_norm(kly_quat_mul(yaw_quat(yaw), kly_quat_axis_angle(kly_v3(1, 0, 0), clampf(f->pitch, -89, 89) * DEG)));
+    if (c->snap || !(f->rotation_damping > 1e-4f)) {
+        c->rot = want;
+    } else {
+        float k = 1.0f - expf(LOG_RESIDUAL * c->dt / f->rotation_damping);
+        c->rot = kly_quat_norm(kly_quat_slerp(c->rot, want, k));
+    }
+    c->body_rot = true;
 }
 
 static float noise_axis(const KlyCamNoise *n, uint32_t axis, float amp, float freq) {
@@ -667,6 +704,66 @@ static KlyVec3 impulse_at(const KlyCameraSystem *s, KlyEntity cam, KlyVec3 pos, 
     return sum;
 }
 
+/* ---- deoccluder ---- */
+
+/* A sphere from the target to p is clear (fraction 1)? */
+static float clear_to(KlyCameraSystem *s, const Ctx *c, KlyEntity ignore, KlyVec3 tgt, KlyVec3 p, const KlyCamDeoccluder *d) {
+    return cast(s, c->e, ignore, tgt, p, d->radius, d->layers);
+}
+
+static void deocclude(KlyCameraSystem *s, Ctx *c, KlyCamDeoccluder *d) {
+    bool look = c->has_look;
+    if (!look && !c->has_follow) return;
+    KlyEntity te = look ? c->look : c->follow;
+    KlyVec3 tgt = look ? c->lt.pos : c->ft.pos;
+    KlyVec3 cam = c->pos, off = kly_v3_sub(cam, tgt);
+    float dist = kly_v3_len(off);
+    KlyVec3 want = cam;
+    d->occluded = false;
+    if (dist > 1e-4f) {
+        float f = clear_to(s, c, te, tgt, cam, d);
+        if (f < 1.0f) {
+            d->occluded = true;
+            float mind = KLY_MIN(KLY_MAX(d->min_distance, 0.0f), dist);
+            want = kly_v3_add(tgt, kly_v3_scale(off, KLY_MAX(f * dist, mind) / dist));
+            if (d->strategy != KLY_CAM_DEOCCLUDE_PULL_FORWARD) {
+                /* around the obstacle: yaw steps each way (then pitch up), nearest first */
+                bool found = false;
+                uint32_t n = KLY_MIN(d->attempts, 32u);
+                float step = (d->angle_step > 0 ? d->angle_step : 15.0f) * DEG;
+                for (uint32_t k = 1; k <= n && !found; k++)
+                    for (int side = 0; side < 2 && !found; side++) {
+                        KlyQuat q = kly_quat_axis_angle(kly_v3(0, 1, 0), (side ? -1.0f : 1.0f) * step * (float)k);
+                        KlyVec3 p = kly_v3_add(tgt, kly_quat_rotate(q, off));
+                        if (clear_to(s, c, te, tgt, p, d) >= 1.0f) want = p, found = true;
+                    }
+                if (!found && d->strategy == KLY_CAM_DEOCCLUDE_PRESERVE_DISTANCE) {
+                    KlyVec3 h = kly_v3(off.x, 0, off.z);
+                    KlyVec3 right = kly_v3_len2(h) > 1e-8f ? kly_v3_norm(kly_v3_cross(kly_v3(0, 1, 0), h)) : kly_v3(1, 0, 0);
+                    for (uint32_t k = 1; k <= n && !found; k++) {
+                        KlyQuat q = kly_quat_axis_angle(right, -step * (float)k);
+                        KlyVec3 p = kly_v3_add(tgt, kly_quat_rotate(q, off));
+                        if (p.y >= cam.y && clear_to(s, c, te, tgt, p, d) >= 1.0f) want = p, found = true;
+                    }
+                }
+            }
+        }
+    }
+    /* the correction eases in and out, kept out of the damped state */
+    KlyVec3 need = kly_v3_sub(want, cam), now = c->snap ? need : d->correction;
+    KlyVec3 delta = kly_v3_sub(need, now);
+    float t = kly_v3_len2(need) > kly_v3_len2(now) ? d->damping_into : d->damping_out;
+    now = kly_v3_add(now, kly_v3(damp(c, delta.x, t), damp(c, delta.y, t), damp(c, delta.z, t)));
+    d->correction = now;
+    KlyVec3 np = kly_v3_add(cam, now);
+    /* turn so the target stays where it was on screen */
+    KlyVec3 a = kly_v3_sub(tgt, cam), b = kly_v3_sub(tgt, np);
+    d->turn = kly_v3_len2(now) > 1e-12f && kly_v3_len2(a) > 1e-10f && kly_v3_len2(b) > 1e-10f ? kly_quat_from_to(a, b)
+                                                                                              : kly_quat_identity();
+    c->pos = np;
+    c->rot = kly_quat_norm(kly_quat_mul(d->turn, c->rot));
+}
+
 static void confine(KlyCameraSystem *s, Ctx *c, const KlyCamConfiner *k) {
     KlyVec3 p = c->pos, q;
     if (k->shape == KLY_CAM_CONFINE_VOLUME) {
@@ -692,10 +789,15 @@ static void update_vcam(KlyCameraSystem *s, KlyEntity e, float dt) {
     Ctx c = { .e = e, .dt = dt, .snap = !vc->warm, .fov = vc->fov_deg > 0 ? vc->fov_deg : 60.0f };
     /* raw = the transform without last tick's shake */
     KlyQuat rot = kly_quat_norm(tr->rot);
+    KlyCamDeoccluder *deo = kly_get_mut(ecs, e, KlyCamDeoccluder);
     if (vc->warm) {
         KlyQuat sr = kly_quat_norm(vc->shake_rot);
         c.rot = kly_quat_norm(kly_quat_mul(rot, kly_quat_conj(sr)));
         c.pos = kly_v3_sub(tr->pos, kly_quat_rotate(c.rot, vc->shake_pos));
+        if (deo) { /* last tick's deocclusion isn't part of the raw state either */
+            c.pos = kly_v3_sub(c.pos, deo->correction);
+            c.rot = kly_quat_norm(kly_quat_mul(kly_quat_conj(kly_quat_norm(deo->turn)), c.rot));
+        }
     } else {
         c.rot = rot;
         c.pos = tr->pos;
@@ -703,6 +805,21 @@ static void update_vcam(KlyCameraSystem *s, KlyEntity e, float dt) {
     c.follow = by_guid(s, vc->follow);
     if (c.follow && kly_get(ecs, c.follow, KlyTransform)) {
         c.has_follow = locate(s, c.follow, e, &c.ft);
+        KlyPortalXf pxf;
+        if (!c.has_follow && vc->relocate_blend && s->env.relocate && s->env.pair_xf &&
+            s->env.pair_xf(s->env.user, e, c.follow, &pxf)) {
+            /* paired worlds: the same place in the target's world, no cut */
+            KlyTransform local = { kly_portal_xf_point(pxf, tr->pos), kly_quat_norm(kly_quat_mul(pxf.rot, tr->rot)), tr->scale };
+            if (s->env.relocate(s->env.user, e, c.follow, local)) {
+                relocate_state(s, e, pxf);
+                tr = kly_get_mut(ecs, e, KlyTransform);
+                vc = kly_get_mut(ecs, e, KlyVirtualCamera);
+                deo = kly_get_mut(ecs, e, KlyCamDeoccluder);
+                c.pos = kly_portal_xf_point(pxf, c.pos);
+                c.rot = kly_quat_norm(kly_quat_mul(pxf.rot, c.rot));
+                c.has_follow = locate(s, c.follow, e, &c.ft);
+            }
+        }
         if (!c.has_follow && s->env.relocate) {
             /* unrelated frames (a world shift): a cut next to the target */
             KlyTransform local = *kly_get(ecs, c.follow, KlyTransform);
@@ -712,6 +829,7 @@ static void update_vcam(KlyCameraSystem *s, KlyEntity e, float dt) {
             if (s->env.relocate(s->env.user, e, c.follow, local)) {
                 tr = kly_get_mut(ecs, e, KlyTransform);
                 vc = kly_get_mut(ecs, e, KlyVirtualCamera);
+                deo = kly_get_mut(ecs, e, KlyCamDeoccluder);
                 c.pos = tr->pos, c.rot = kly_quat_norm(tr->rot);
                 c.snap = true;
                 c.has_follow = locate(s, c.follow, e, &c.ft);
@@ -730,20 +848,40 @@ static void update_vcam(KlyCameraSystem *s, KlyEntity e, float dt) {
     if (dolly) body_dolly(s, &c, dolly);
     else if (tp) body_third_person(s, &c, tp);
     else if (orb) body_orbital(s, &c, orb);
-    else if (fr) body_framing(s, &c, fr, aspect);
+    else if (fr) {
+        framing_rotation(&c, fr);
+        body_framing(s, &c, fr, aspect);
+    }
     else if (fo) body_follow(s, &c, fo);
     const KlyCamConfiner *conf = kly_get(ecs, e, KlyCamConfiner);
     if (conf) confine(s, &c, conf);
     /* aim */
     KlyCamGroupFraming *gf = kly_get_mut(ecs, e, KlyCamGroupFraming);
     const KlyCamComposer *comp = kly_get(ecs, e, KlyCamComposer);
-    KlyVec3 centre;
+    KlyVec3 centre, bmin, bmax;
     float radius;
-    if (gf && c.look && group_sphere(s, e, c.look, &centre, &radius)) {
+    if (gf && c.look && group_sphere(s, e, c.look, &centre, &radius, &bmin, &bmax)) {
+        bool box = gf->fit == KLY_CAM_FIT_BOX;
+        if (box) centre = kly_v3_scale(kly_v3_add(bmin, bmax), 0.5f);
         if (comp) aim_composer(s, &c, comp, centre, aspect);
         else c.rot = look_at(c.pos, centre, c.rot);
         float dist = kly_v3_dist(centre, c.pos);
         float size = clampf(gf->size, 0.01f, 1.0f);
+        if (box) {
+            /* the box's corners in view space (centred on the view axis): the
+             * distance (dolly) or tangent (zoom) that fits both screen axes */
+            float th = tanf(c.fov * 0.5f * DEG), need_d = 0.0f, need_t = 0.0f;
+            for (int k = 0; k < 8; k++) {
+                KlyVec3 p = kly_v3((k & 1) ? bmax.x : bmin.x, (k & 2) ? bmax.y : bmin.y, (k & 4) ? bmax.z : bmin.z);
+                KlyVec3 v = kly_quat_rotate(kly_quat_conj(c.rot), kly_v3_sub(p, centre)); /* relative to the centre */
+                float depth = dist - v.z;                                           /* in front of the camera */
+                float ex = fabsf(v.x) / aspect, ey = fabsf(v.y);
+                need_d = KLY_MAX(need_d, v.z + KLY_MAX(ex, ey) / (size * th));
+                if (depth > 1e-4f) need_t = KLY_MAX(need_t, KLY_MAX(ex, ey) / (depth * size));
+            }
+            if (gf->mode == KLY_CAM_GROUP_DOLLY) radius = need_d * size * th;
+            else radius = need_t * dist * size;
+        }
         if (gf->mode == KLY_CAM_GROUP_DOLLY) {
             float want = radius / (size * tanf(c.fov * 0.5f * DEG));
             want = clampf(want, gf->min_distance, gf->max_distance > 0 ? gf->max_distance : 1e6f);
@@ -764,6 +902,7 @@ static void update_vcam(KlyCameraSystem *s, KlyEntity e, float dt) {
     } else if (!c.body_rot && c.has_look) {
         c.rot = look_at(c.pos, c.lt.pos, c.rot);
     }
+    if (deo) deocclude(s, &c, deo);
     KlyQuat raw_rot = c.rot;
     /* shake: noise and impulses, in camera-local axes */
     KlyVec3 sp = kly_v3(0, 0, 0);
@@ -807,6 +946,37 @@ static void update_vcam(KlyCameraSystem *s, KlyEntity e, float dt) {
     o->valid = true;
 }
 
+/* Rotates a camera entity's angle state (yaw, heading, offsets, snapshots)
+ * after it was moved by xf. */
+static void relocate_state(KlyCameraSystem *s, KlyEntity e, KlyPortalXf xf) {
+    KlyEcs *ecs = s->ecs;
+    float yaw = yaw_of(xf.rot) / DEG;
+    KlyCamThirdPerson *tp = kly_get_mut(ecs, e, KlyCamThirdPerson);
+    if (tp) {
+        tp->yaw = fmodf(tp->yaw + yaw, 360.0f);
+        tp->root = kly_quat_rotate(xf.rot, tp->root);
+    }
+    KlyCamOrbital *orb = kly_get_mut(ecs, e, KlyCamOrbital);
+    if (orb) orb->heading = fmodf(orb->heading + yaw, 360.0f);
+    KlyCamFraming *fr = kly_get_mut(ecs, e, KlyCamFraming);
+    if (fr && fr->rotation == KLY_CAM_FRAMING_FIXED) fr->yaw = fmodf(fr->yaw + yaw, 360.0f);
+    KlyCamDeoccluder *deo = kly_get_mut(ecs, e, KlyCamDeoccluder);
+    if (deo) {
+        deo->correction = kly_quat_rotate(xf.rot, deo->correction);
+        deo->turn = kly_quat_norm(kly_quat_mul(kly_quat_mul(xf.rot, deo->turn), kly_quat_conj(xf.rot)));
+    }
+    KlyVirtualCamera *vc = kly_get_mut(ecs, e, KlyVirtualCamera);
+    if (vc) vc->target_offset = kly_quat_rotate(xf.rot, vc->target_offset);
+    KlyCameraBrain *b = kly_get_mut(ecs, e, KlyCameraBrain);
+    if (b && b->from_snapshot) {
+        b->snap_pos = kly_portal_xf_point(xf, b->snap_pos);
+        b->snap_rot = kly_quat_norm(kly_quat_mul(xf.rot, b->snap_rot));
+        b->snap_zone = zone_key(s, e);
+    }
+    BrainPresent *p = present_of(s, e, false);
+    if (p) p->has_prev = false;
+}
+
 /* ---- state-driven cameras ---- */
 
 static uint64_t sdc_pick(const KlyCameraSystem *s, const KlyStateDrivenCamera *sd) {
@@ -829,20 +999,25 @@ static void update_sdc(KlyCameraSystem *s, KlyEntity e, float dt) {
     KlyTransform *tr = kly_ensure(s->ecs, e, KlyTransform);
     uint64_t want = sdc_pick(s, sd);
     if (want != sd->live) {
-        sd->from = sd->live && sd->blend_time > 0 && sd->blend_style != KLY_CAM_BLEND_CUT ? sd->live : 0;
+        /* this pair's blend rule, else the camera's own blend */
+        const KlyCamBlendRule *r = sd->live ? find_rule(&sd->blends, sd->live, want) : NULL;
+        sd->style_now = r ? r->style : sd->blend_style;
+        sd->duration_now = r ? r->time : sd->blend_time;
+        sd->curve_now = r ? r->curve : 0;
+        sd->from = sd->live && sd->duration_now > 0 && sd->style_now != KLY_CAM_BLEND_CUT ? sd->live : 0;
         sd->live = want;
         sd->elapsed = 0;
     } else if (sd->from) {
         sd->elapsed += dt;
-        if (sd->elapsed >= sd->blend_time) sd->from = 0;
+        if (sd->elapsed >= sd->duration_now) sd->from = 0;
     }
     KlyCameraState live, from;
     KlyEntity le = by_guid(s, sd->live), fe = by_guid(s, sd->from);
     if (!le || !state_in(s, le, e, &live)) return;
     KlyCameraState outp = live;
     if (fe && state_in(s, fe, e, &from)) {
-        float t = sd->blend_time > 0 ? sd->elapsed / sd->blend_time : 1.0f;
-        outp = blend_state(from, live, kly_camera_blend_curve((KlyCamBlendStyle)sd->blend_style, t));
+        float t = sd->duration_now > 0 ? sd->elapsed / sd->duration_now : 1.0f;
+        outp = blend_state(from, live, blend_value(s, sd->style_now, sd->curve_now, t));
     }
     tr->pos = outp.pos;
     tr->rot = outp.rot;
@@ -856,9 +1031,54 @@ static void update_sdc(KlyCameraSystem *s, KlyEntity e, float dt) {
 
 /* ---- brains ---- */
 
-static const KlyCamBlendRule *find_rule(const KlyCameraBrain *b, uint64_t from, uint64_t to) {
+/* Look-at pivots of a brain's blend: the outgoing camera's target (the
+ * incoming one's for snapshots and cameras without one) and the incoming's. */
+static bool blend_pivots(const KlyCameraSystem *s, KlyEntity brain, const KlyCameraBrain *b, KlyEntity live, KlyVec3 *pa,
+                         KlyVec3 *pb) {
+    const KlyVirtualCamera *lv = kly_get(s->ecs, live, KlyVirtualCamera);
+    KlyEntity lt = lv ? by_guid(s, lv->look_at) : KLY_ENTITY_NULL;
+    KlyTransform t;
+    if (!lt || !locate(s, lt, brain, &t)) return false;
+    *pb = *pa = t.pos;
+    KlyEntity fe = b->from_snapshot ? KLY_ENTITY_NULL : by_guid(s, b->from);
+    const KlyVirtualCamera *fv = fe ? kly_get(s->ecs, fe, KlyVirtualCamera) : NULL;
+    KlyEntity ft = fv ? by_guid(s, fv->look_at) : KLY_ENTITY_NULL;
+    if (ft && locate(s, ft, brain, &t)) *pa = t.pos;
+    return true;
+}
+
+/* A blend whose position orbits the pivots (spherical, or cylindrical about
+ * +Y) while the targets keep their screen positions. */
+static KlyCameraState blend_around(KlyCameraState a, KlyCameraState b, float t, KlyVec3 pa, KlyVec3 pb, bool cylindrical) {
+    KlyCameraState r = blend_state(a, b, t);
+    KlyVec3 pivot = kly_v3_lerp(pa, pb, t);
+    KlyVec3 da = kly_v3_sub(a.pos, pa), db = kly_v3_sub(b.pos, pb);
+    if (cylindrical) {
+        float ya = da.y, yb = db.y;
+        da.y = db.y = 0;
+        float ra = kly_v3_len(da), rb = kly_v3_len(db);
+        if (ra < 1e-5f || rb < 1e-5f) return r;
+        KlyVec3 dir = kly_quat_rotate(kly_quat_slerp(kly_quat_identity(), kly_quat_from_to(da, db), t), kly_v3_scale(da, 1.0f / ra));
+        r.pos = kly_v3_add(pivot, kly_v3_add(kly_v3_scale(dir, ra + (rb - ra) * t), kly_v3(0, ya + (yb - ya) * t, 0)));
+    } else {
+        float ra = kly_v3_len(da), rb = kly_v3_len(db);
+        if (ra < 1e-5f || rb < 1e-5f) return r;
+        KlyVec3 dir = kly_quat_rotate(kly_quat_slerp(kly_quat_identity(), kly_quat_from_to(da, db), t), kly_v3_scale(da, 1.0f / ra));
+        r.pos = kly_v3_add(pivot, kly_v3_scale(dir, ra + (rb - ra) * t));
+    }
+    /* the pivot where the blended screen direction says */
+    KlyVec3 la = kly_v3_norm(kly_quat_rotate(kly_quat_conj(a.rot), kly_v3_sub(pa, a.pos)));
+    KlyVec3 lb = kly_v3_norm(kly_quat_rotate(kly_quat_conj(b.rot), kly_v3_sub(pb, b.pos)));
+    KlyVec3 l = kly_v3_lerp(la, lb, t), want = kly_v3_sub(pivot, r.pos);
+    if (kly_v3_len2(l) > 1e-10f && kly_v3_len2(want) > 1e-10f)
+        r.rot = kly_quat_norm(kly_quat_mul(kly_quat_from_to(kly_quat_rotate(r.rot, l), want), r.rot));
+    return r;
+}
+
+static const KlyCamBlendRule *find_rule(const void *rules, uint64_t from, uint64_t to) {
+    const KlyVec(KlyCamBlendRule) *rv = rules;
     const KlyCamBlendRule *pass[4] = { NULL, NULL, NULL, NULL };
-    kly_vec_foreach(const KlyCamBlendRule, r, &b->blends) {
+    kly_vec_foreach(const KlyCamBlendRule, r, rv) {
         int k = r->from == from && r->to == to ? 0 : r->from == 0 && r->to == to ? 1 : r->from == from && r->to == 0 ? 2
               : r->from == 0 && r->to == 0                                                                         ? 3
                                                                                                                     : -1;
@@ -906,7 +1126,8 @@ static void update_brain(KlyCameraSystem *s, KlyEntity e, float dt) {
             b->from = 0, b->from_snapshot = false, b->elapsed = b->duration = 0;
             if (b->live || best) b->cuts++;
         } else {
-            const KlyCamBlendRule *r = find_rule(b, b->live, best_guid);
+            const KlyCamBlendRule *r = find_rule(&b->blends, b->live, best_guid);
+            b->hint = r ? r->hint : b->default_hint;
             uint32_t style = r ? r->style : b->default_style;
             float time = r ? r->time : b->default_time;
             uint64_t curve = r ? r->curve : b->default_curve;
@@ -943,6 +1164,25 @@ static void update_brain(KlyCameraSystem *s, KlyEntity e, float dt) {
     bool have = false;
     if (best) {
         have = state_in(s, best, e, &live);
+        KlyPortalXf pxf;
+        if (!have && b->relocate_blend && s->env.relocate && s->env.pair_xf && s->env.pair_xf(s->env.user, e, best, &pxf)) {
+            /* paired worlds: carry the brain (and a blend, as a snapshot) across without a cut */
+            if (b->from && b->elapsed < b->duration) {
+                b->from_snapshot = true, b->from = 0;
+                b->snap_pos = tr->pos, b->snap_rot = tr->rot, b->snap_zone = zk;
+                const CamOut *o = out_of_c(s, e);
+                b->snap_fov = o && o->valid ? o->state.fov_deg : 60.0f;
+            }
+            KlyTransform local = { kly_portal_xf_point(pxf, tr->pos), kly_quat_norm(kly_quat_mul(pxf.rot, tr->rot)), tr->scale };
+            if (s->env.relocate(s->env.user, e, best, local)) {
+                relocate_state(s, e, pxf);
+                b = kly_get_mut(ecs, e, KlyCameraBrain);
+                tr = kly_get_mut(ecs, e, KlyTransform);
+                zk = zone_key(s, e);
+                b->snap_zone = zk;
+                have = state_in(s, best, e, &live);
+            }
+        }
         if (!have && s->env.relocate) {
             const CamOut *o = out_of_c(s, best);
             if (o && o->valid &&
@@ -966,7 +1206,11 @@ static void update_brain(KlyCameraSystem *s, KlyEntity e, float dt) {
             KlyEntity fe = by_guid(s, b->from);
             ok = fe && state_in(s, fe, e, &from);
         }
-        if (ok) outp = blend_state(from, live, blend_value(s, b->style, b->curve, b->duration > 0 ? b->elapsed / b->duration : 1));
+        float bt = blend_value(s, b->style, b->curve, b->duration > 0 ? b->elapsed / b->duration : 1);
+        KlyVec3 pa, pb;
+        if (ok && b->hint != KLY_CAM_HINT_LINEAR && blend_pivots(s, e, b, best, &pa, &pb))
+            outp = blend_around(from, live, bt, pa, pb, b->hint == KLY_CAM_HINT_CYLINDRICAL);
+        else if (ok) outp = blend_state(from, live, bt);
         else b->from = 0, b->from_snapshot = false;
     }
     /* the timeline's camera track, for this tick */
@@ -1082,24 +1326,29 @@ bool kly_camera_impulse(KlyEcs *ecs, KlyEntity source) {
     return true;
 }
 
+/* Whether cam is attached (directly or through a chain) to e. */
+static bool attached_to(KlyEcs *ecs, KlyId rel, KlyEntity cam, KlyEntity e) {
+    KlyEntity p = cam;
+    for (uint32_t d = 0; d < KLY_PORTAL_MAX_ATTACH_DEPTH; d++) {
+        p = kly_target(ecs, p, rel, 0);
+        if (!p) return false;
+        if (p == e) return true;
+    }
+    return false;
+}
+
 void kly_camera_on_relocate(KlyCameraSystem *s, KlyEntity e, KlyPortalXf xf) {
     KlyEcs *ecs = s->ecs;
-    float yaw = yaw_of(xf.rot) / DEG;
-    KlyCamThirdPerson *tp = kly_get_mut(ecs, e, KlyCamThirdPerson);
-    if (tp) {
-        tp->yaw = fmodf(tp->yaw + yaw, 360.0f);
-        tp->root = kly_quat_rotate(xf.rot, tp->root);
-    }
-    KlyCamOrbital *orb = kly_get_mut(ecs, e, KlyCamOrbital);
-    if (orb) orb->heading = fmodf(orb->heading + yaw, 360.0f);
-    KlyVirtualCamera *vc = kly_get_mut(ecs, e, KlyVirtualCamera);
-    if (vc) vc->target_offset = kly_quat_rotate(xf.rot, vc->target_offset);
-    KlyCameraBrain *b = kly_get_mut(ecs, e, KlyCameraBrain);
-    if (b && b->from_snapshot) {
-        b->snap_pos = kly_portal_xf_point(xf, b->snap_pos);
-        b->snap_rot = kly_quat_norm(kly_quat_mul(xf.rot, b->snap_rot));
-        b->snap_zone = zone_key(s, e);
-    }
-    BrainPresent *p = present_of(s, e, false);
-    if (p) p->has_prev = false;
+    relocate_state(s, e, xf);
+    /* cameras the move carried along (attached to e) turn with it too, in GUID order */
+    KlyId rel = kly_component_lookup(ecs, "KlyAttachedTo");
+    if (!rel) return;
+    KlyVec(KlyEntity) cams = { 0 };
+    collect_sorted(s, s->q_vcam, &cams);
+    kly_vec_foreach(KlyEntity, cp, &cams) if (*cp != e && attached_to(ecs, rel, *cp, e)) relocate_state(s, *cp, xf);
+    collect_sorted(s, s->q_brain, &cams);
+    kly_vec_foreach(KlyEntity, cp, &cams) if (*cp != e && !kly_has(ecs, *cp, KlyVirtualCamera) && attached_to(ecs, rel, *cp, e))
+        relocate_state(s, *cp, xf);
+    kly_vec_free(&cams);
 }
+

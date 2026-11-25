@@ -336,7 +336,7 @@ struct KlyAnimMesh {
     KlyVec4 *colors;  /* optional: vertex colours */
     uint32_t *indices;
     KlySubmesh *submeshes;
-    KlyVertexSkin *skin;
+    KlyVertexSkin *skin, *skin2; /* skin2: influences 5-8, NULL when four are enough */
     uint32_t joint_count;
     const char **joint_names;  /* interned */
     KlyMat4 *inverse_binds;    /* NULL = from the skeleton */
@@ -389,6 +389,7 @@ void kly_anim_mesh_destroy(KlyAnimMesh *m) {
     kly_free(m->indices);
     kly_free(m->submeshes);
     kly_free(m->skin);
+    kly_free(m->skin2);
     kly_free(m->joint_names);
     kly_free(m->inverse_binds);
     kly_free(m->joint_bounds);
@@ -427,12 +428,13 @@ KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc) {
         kly_log_error("anim: mesh %s: too many joints or morphs", desc->name ? desc->name : "");
         return NULL;
     }
-    if (desc->skin) {
-        for (uint32_t v = 0; v < vc; v++)
+    for (int stream = 0; stream < 2; stream++) {
+        const KlyVertexSkin *sd = stream ? (desc->skin ? desc->skin2 : NULL) : desc->skin;
+        for (uint32_t v = 0; sd && v < vc; v++)
             for (int k = 0; k < 4; k++)
-                if (desc->skin[v].weights[k] != 0.0f && desc->skin[v].joints[k] >= KLY_MAX(sk->joint_count, 1u)) {
+                if (sd[v].weights[k] != 0.0f && sd[v].joints[k] >= KLY_MAX(sk->joint_count, 1u)) {
                     kly_log_error("anim: mesh %s: vertex %u uses joint %u of %u", desc->name ? desc->name : "", v,
-                                  desc->skin[v].joints[k], sk->joint_count);
+                                  sd[v].joints[k], sk->joint_count);
                     return NULL;
                 }
     }
@@ -488,19 +490,23 @@ KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc) {
     }
     if (desc->skin) {
         m->skin = KLY_NEW_ARRAY(KlyVertexSkin, vc);
+        if (desc->skin2) m->skin2 = KLY_NEW_ARRAY(KlyVertexSkin, vc);
         for (uint32_t v = 0; v < vc; v++) {
-            KlyVertexSkin s = desc->skin[v];
+            KlyVertexSkin s = desc->skin[v], s2 = desc->skin2 ? desc->skin2[v] : (KlyVertexSkin){ { 0, 0, 0, 0 }, { 0, 0, 0, 0 } };
             float sum = 0;
             for (int k = 0; k < 4; k++) {
                 if (!(s.weights[k] > 0.0f)) s.weights[k] = 0.0f, s.joints[k] = 0;
-                sum += s.weights[k];
+                if (!(s2.weights[k] > 0.0f)) s2.weights[k] = 0.0f, s2.joints[k] = 0;
+                sum += s.weights[k] + s2.weights[k];
             }
             if (sum <= 0.0f) {
                 s = (KlyVertexSkin){ { 0, 0, 0, 0 }, { 1, 0, 0, 0 } };
+                s2 = (KlyVertexSkin){ { 0, 0, 0, 0 }, { 0, 0, 0, 0 } };
             } else {
-                for (int k = 0; k < 4; k++) s.weights[k] /= sum;
+                for (int k = 0; k < 4; k++) s.weights[k] /= sum, s2.weights[k] /= sum;
             }
             m->skin[v] = s;
+            if (m->skin2) m->skin2[v] = s2;
         }
     }
     /* bounds */
@@ -514,8 +520,10 @@ KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc) {
             kly_aabb_expand(&m->joint_bounds[0], m->positions[v]);
             continue;
         }
-        for (int k = 0; k < 4; k++)
+        for (int k = 0; k < 4; k++) {
             if (m->skin[v].weights[k] > 0.0f) kly_aabb_expand(&m->joint_bounds[m->skin[v].joints[k]], m->positions[v]);
+            if (m->skin2 && m->skin2[v].weights[k] > 0.0f) kly_aabb_expand(&m->joint_bounds[m->skin2[v].joints[k]], m->positions[v]);
+        }
     }
     /* morphs: effective deltas (relative keys resolved), sparse, sorted */
     m->morph_count = desc->morph_count;
@@ -536,6 +544,12 @@ KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc) {
                 dt[v] = kly_v3_sub(dt[v], rt[v]);
             }
         }
+        /* Blender's shape-key vertex group: the (relative) delta scaled per vertex */
+        if (d->vertex_weights)
+            for (uint32_t v = 0; v < vc; v++) {
+                float w = isfinite(d->vertex_weights[v]) ? d->vertex_weights[v] : 0.0f;
+                dp[v] = kly_v3_scale(dp[v], w), dn[v] = kly_v3_scale(dn[v], w), dt[v] = kly_v3_scale(dt[v], w);
+            }
         bool has_n = d->normals || (d->relative_to >= 0 && desc->morphs[d->relative_to].normals);
         bool has_t = d->tangents || (d->relative_to >= 0 && desc->morphs[d->relative_to].tangents);
         uint32_t n = 0;
@@ -594,6 +608,7 @@ KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc) {
     uint64_t h = kly_hash_bytes(m->positions, sizeof(KlyVec3) * vc, m->id);
     h = kly_hash_bytes(m->indices, sizeof(uint32_t) * m->index_count, h);
     if (m->skin) h = kly_hash_bytes(m->skin, sizeof(KlyVertexSkin) * vc, h);
+    if (m->skin2) h = kly_hash_bytes(m->skin2, sizeof(KlyVertexSkin) * vc, h);
     if (total) h = kly_hash_bytes(m->morph_entries, sizeof(KlyMorphEntry) * total, h);
     for (uint32_t j = 0; j < m->joint_count; j++) h = kly_hash_combine(h, kly_hash_cstr(m->joint_names[j]));
     m->hash = h;
@@ -607,6 +622,16 @@ KlyMeshData kly_anim_mesh_geometry(const KlyAnimMesh *m) {
                           .uvs1 = m->uvs1, .colors = m->colors, .vertex_count = m->vertex_count, .indices = m->indices, .index_count = m->index_count, .submeshes = m->submeshes, .submesh_count = m->submesh_count };
 }
 const KlyVertexSkin *kly_anim_mesh_skin(const KlyAnimMesh *m) { return m->skin; }
+const KlyVertexSkin *kly_anim_mesh_skin2(const KlyAnimMesh *m) { return m->skin2; }
+
+/* Influence k (0..7) of vertex v: joint and weight (rigid meshes: joint 0). */
+static inline float influence(const KlyAnimMesh *m, uint32_t v, int k, uint32_t *joint) {
+    if (!m->skin) return *joint = 0, k == 0 ? 1.0f : 0.0f;
+    const KlyVertexSkin *s = k < 4 ? &m->skin[v] : m->skin2 ? &m->skin2[v] : NULL;
+    if (!s) return *joint = 0, 0.0f;
+    *joint = s->joints[k & 3];
+    return s->weights[k & 3];
+}
 uint32_t kly_anim_mesh_joint_count(const KlyAnimMesh *m) { return m->joint_count; }
 const char *kly_anim_mesh_joint_name(const KlyAnimMesh *m, uint32_t j) {
     return j < m->joint_count ? m->joint_names[j] : "";
@@ -708,10 +733,11 @@ void kly_anim_deform(const KlyAnimMesh *m, const float *weights, const KlyMat4 *
             if (dqs) {
                 KlyDualQuat b = { { 0, 0, 0, 0 }, { 0, 0, 0, 0 } };
                 KlyQuat pivot = dqs[m->skin ? m->skin[v].joints[0] : 0].real;
-                for (int k = 0; k < 4; k++) {
-                    float wk = m->skin ? m->skin[v].weights[k] : (k == 0 ? 1.0f : 0.0f);
+                for (int k = 0; k < 8; k++) {
+                    uint32_t jk;
+                    float wk = influence(m, v, k, &jk);
                     if (wk == 0.0f) continue;
-                    KlyDualQuat d = dqs[m->skin ? m->skin[v].joints[k] : 0];
+                    KlyDualQuat d = dqs[jk];
                     if (kly_quat_dot(d.real, pivot) < 0.0f) wk = -wk;
                     b.real.x += d.real.x * wk, b.real.y += d.real.y * wk, b.real.z += d.real.z * wk, b.real.w += d.real.w * wk;
                     b.dual.x += d.dual.x * wk, b.dual.y += d.dual.y * wk, b.dual.z += d.dual.z * wk, b.dual.w += d.dual.w * wk;
@@ -725,10 +751,11 @@ void kly_anim_deform(const KlyAnimMesh *m, const float *weights, const KlyMat4 *
                 t = kly_quat_rotate(b.real, t);
             } else {
                 KlyMat4 s = { { 0 } };
-                for (int k = 0; k < 4; k++) {
-                    float wk = m->skin ? m->skin[v].weights[k] : (k == 0 ? 1.0f : 0.0f);
+                for (int k = 0; k < 8; k++) {
+                    uint32_t jk;
+                    float wk = influence(m, v, k, &jk);
                     if (wk == 0.0f) continue;
-                    const KlyMat4 *pm = &palette[m->skin ? m->skin[v].joints[k] : 0];
+                    const KlyMat4 *pm = &palette[jk];
                     for (int i = 0; i < 16; i++) s.m[i] += pm->m[i] * wk;
                 }
                 p = kly_mat4_mul_point(s, p);

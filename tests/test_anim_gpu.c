@@ -34,11 +34,15 @@ static void gpu_done(KlyRhi *rhi) {
 typedef struct Tube {
     KlyVec3 pos[9 * 8];
     uint32_t idx[8 * 8 * 6];
-    KlyVertexSkin skin[9 * 8];
+    KlyVertexSkin skin[9 * 8], skin2[9 * 8];
     uint32_t vc, ic;
 } Tube;
 
-static KlyAnimMesh *tube_mesh(Tube *t) {
+static KlyAnimMesh *tube_mesh_ex(Tube *t, bool eight);
+static KlyAnimMesh *tube_mesh(Tube *t) { return tube_mesh_ex(t, false); }
+
+/* eight: the same weights split over both streams, in other orders */
+static KlyAnimMesh *tube_mesh_ex(Tube *t, bool eight) {
     memset(t, 0, sizeof *t);
     for (uint32_t r = 0; r < 9; r++)
         for (uint32_t s = 0; s < 8; s++) {
@@ -47,6 +51,10 @@ static KlyAnimMesh *tube_mesh(Tube *t) {
             t->pos[v] = kly_v3(0.2f * cosf(a), (float)r * 0.25f, 0.2f * sinf(a));
             float w1 = r <= 3 ? 0.0f : r >= 5 ? 1.0f : (float)(r - 3) / 2.0f;
             t->skin[v] = (KlyVertexSkin){ { 0, 1, 0, 0 }, { 1.0f - w1, w1, 0, 0 } };
+            if (eight) {
+                t->skin[v] = (KlyVertexSkin){ { 0, 1, 0, 0 }, { 0.5f * (1.0f - w1), 0.25f * w1, 0, 0 } };
+                t->skin2[v] = (KlyVertexSkin){ { 1, 0, 1, 0 }, { 0.5f * w1, 0.5f * (1.0f - w1), 0.25f * w1, 0 } };
+            }
         }
     t->vc = 72;
     for (uint32_t r = 0; r < 8; r++)
@@ -68,6 +76,7 @@ static KlyAnimMesh *tube_mesh(Tube *t) {
     d.id = 42;
     d.geometry = (KlyMeshData){ .positions = t->pos, .normals = NULL, .uvs = NULL, .tangents = NULL, .vertex_count = t->vc, .indices = t->idx, .index_count = t->ic, .submeshes = NULL, .submesh_count = 0 };
     d.skin = t->skin;
+    d.skin2 = eight ? t->skin2 : NULL;
     d.joints = (KlySkinDesc){ 2, joints, NULL };
     d.morphs = morphs;
     d.morph_count = 2;
@@ -140,6 +149,51 @@ KLY_TEST(anim_gpu_skinning_matches_cpu) {
     kly_anim_mesh_destroy(mesh);
     kly_renderer_destroy(r);
     gpu_done(rhi);
+}
+
+/* Eight influences (a second stream): GPU and CPU agree, and match four. */
+KLY_TEST(anim_gpu_eight_influences_match_cpu) {
+    Tube t4, t8;
+    KlyAnimMesh *m4 = tube_mesh_ex(&t4, false), *m8 = tube_mesh_ex(&t8, true);
+    KLY_REQUIRE(m4 && m8 && kly_anim_mesh_skin2(m8) && !kly_anim_mesh_skin2(m4));
+    KlyMat4 pal[2];
+    palette_for(0.7f, pal);
+    KlyVec3 c4[72], c8[72];
+    for (int mode = 0; mode < 2; mode++) {
+        KlySkinningMode sm = mode ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR;
+        kly_anim_deform(m4, NULL, pal, sm, &(KlyDeformOut){ c4, NULL, NULL });
+        kly_anim_deform(m8, NULL, pal, sm, &(KlyDeformOut){ c8, NULL, NULL });
+        for (uint32_t v = 0; v < 72; v++) KLY_EXPECT(kly_v3_near(c4[v], c8[v], 1e-5f));
+    }
+    KlyRhi *rhi = gpu();
+    if (rhi) {
+        KlyRenderer *r = kly_renderer_create(rhi, NULL);
+        KlySkinGpu *sg = kly_skin_gpu_create(r);
+        KLY_REQUIRE(sg);
+        KlyMaterialDesc mat = { .base_color = { 1, 1, 1, 1 }, .roughness = 0.5f, .base_color_texture = KLY_BINDLESS_NONE };
+        KlySkinInstance *inst = kly_skin_instance_create(sg, m8, &mat, 1, KLY_SKINNING_LINEAR);
+        KLY_REQUIRE(inst);
+        KlyGpuVertex gv[72];
+        for (int mode = 0; mode < 2; mode++) {
+            KlySkinningMode sm = mode ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR;
+            kly_skin_instance_set_mode(inst, sm);
+            float w0[2] = { 0, 0 };
+            kly_skin_instance_update(inst, pal, w0);
+            kly_rhi_frame_begin(rhi);
+            kly_skin_gpu_execute(sg);
+            kly_rhi_frame_end(rhi);
+            kly_rhi_wait_idle(rhi);
+            readback(rhi, kly_skin_instance_vertices(inst), sizeof gv, gv);
+            kly_anim_deform(m8, NULL, pal, sm, &(KlyDeformOut){ c8, NULL, NULL });
+            for (uint32_t v = 0; v < 72; v++) KLY_EXPECT(kly_v3_near(kly_v3(gv[v].px, gv[v].py, gv[v].pz), c8[v], 2e-5f));
+        }
+        kly_skin_instance_destroy(sg, inst);
+        kly_skin_gpu_destroy(sg);
+        kly_renderer_destroy(r);
+        gpu_done(rhi);
+    }
+    kly_anim_mesh_destroy(m4);
+    kly_anim_mesh_destroy(m8);
 }
 
 typedef struct CopyTex { KlyRgTexture src; KlyRgBuffer dst; } CopyTex;

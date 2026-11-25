@@ -301,6 +301,9 @@ void rt_anim_load_assets(KlyRuntime *rt, RtAnim *a);
  * asset database). */
 void rt_anim_load_files(KlyRuntime *rt, RtAnim *a);
 void rt_anim_destroy(KlyRuntime *rt, RtAnim *a);
+/* Hot reload: a recooked animated model is re-imported, an animation graph
+ * reloaded (from its cooked binary form). */
+void rt_anim_asset_cooked(KlyRuntime *rt, uint64_t ref);
 /* Presentation: interpolated poses -> skinning instances, appended as draw zones. */
 void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out);
 void rt_anim_render_stats(const KlyRuntime *rt, KlyRuntimeRenderStats *out);

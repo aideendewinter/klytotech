@@ -86,7 +86,11 @@ chunks. Rendering interpolates poses (`kly_anim_present`) and brain views
 Cameras relate their targets through the runtime's frames: zone anchors
 within a world, the portal link of the last crossing across worlds (a
 camera keeps following its target through a portal until it crosses
-itself), and a relocation cut when nothing relates them (a world shift).
+itself), the same place in a paired world when a world shift moves between
+paired worlds (cameras that opt in keep going without a cut), and a
+relocation cut when nothing relates them. Animation graphs are cooked by
+the asset database (the `.kgraph` importer) to their binary form, which the
+runtime loads and reloads when a graph or an animated model recooks.
 
 ## Streaming a zone
 

@@ -27,7 +27,8 @@
  *
  * ECS layer (KlyAnim). Components:
  *   KlyAnimRig      the entity owns a pose: skeleton id (0 = no bones),
- *                   rig setup id (constraints, drivers)
+ *                   rig setup id (constraints, drivers); the setup's
+ *                   first-evaluation captures (saved with it)
  *   KlyAnimPlayer   plays one clip on the rig: time, speed, loop, playing;
  *                   root-motion flags; loop count and finished (read-only)
  *   KlyAnimator     (anim_graph.h) evaluates an animation graph instead of
@@ -43,8 +44,14 @@
  *      collect the events they cross, in playback order;
  *   2. per entity, in parallel over the job system: reset the pose, sample
  *      the clip (or evaluate the animator), the overlays set for this tick
- *      (timeline tracks), root motion, pose-only drivers, constraints,
- *      model-space matrices. Each entity writes only its own slot;
+ *      (timeline tracks), root motion, drivers, constraints (world space =
+ *      the rig entity's KlyTransform, follow-path splines from the setup),
+ *      model-space matrices. Each entity writes only its own slot. Driver
+ *      variables that read entities (their reflected properties and
+ *      transforms, by descendant path or "@<guid>") are read on the main
+ *      thread before this step, in entity order, from the values at the
+ *      start of the tick (a property the rig animates this tick reads its
+ *      new value), so results never depend on the thread count;
  *   3. merged on the main thread in entity order: player state, root motion
  *      (applied to KlyTransform), property / transform / visibility /
  *      flipbook channels written to the ECS, events appended.
@@ -88,6 +95,13 @@ void kly_anim_library_add_skeleton(KlyAnimLibrary *lib, uint64_t id, KlySkeleton
 void kly_anim_library_add_mesh(KlyAnimLibrary *lib, uint64_t id, KlyAnimMesh *m);
 void kly_anim_library_add_spline(KlyAnimLibrary *lib, uint64_t id, KlySpline *s);
 void kly_anim_library_add_setup(KlyAnimLibrary *lib, uint64_t id, KlyRigSetup *setup); /* moved in */
+/* A rig setup as text (a `rig` node, bone names unresolved) for a library
+ * skeleton: resolved now if the skeleton is there, else when it is added,
+ * and again whenever it is replaced (re-imports). False (message in err)
+ * if it resolves now and is invalid. An explicit add_setup of the id drops
+ * the text. */
+bool kly_anim_library_add_setup_kdl(KlyAnimLibrary *lib, uint64_t id, uint64_t skeleton, const KlyKdlNode *rig,
+                                    KlyStrBuf *err);
 /* Copies the clip. A clip with `source` is a layer: the effective clip of
  * its source is rebuilt. */
 void kly_anim_library_add_clip(KlyAnimLibrary *lib, const KlyClip *clip);
@@ -95,8 +109,17 @@ bool kly_anim_library_remove_clip(KlyAnimLibrary *lib, uint64_t id);
 /* Loads every .kanim (clips, rig setups), .kgraph (animation graphs,
  * anim_graph.h) and .kspline under dir (recursive, sorted by path).
  * Returns the count. Graph ids are their asset GUIDs (.kmeta), else
- * kly_anim_asset_id of the path under dir. */
+ * kly_anim_asset_id of the path under dir. Rig setups are `rig` nodes at
+ * the top of a .kanim or inside its `kanim`: `rig id=0x.. skeleton=0x..
+ * { ... }` (kly_rig_setup_read_kdl's content); without an id the first one
+ * takes the file's id and later ones that id hashed with their index;
+ * they resolve against their skeleton when it is in the library
+ * (kly_anim_library_add_setup_kdl). */
 uint32_t kly_anim_library_load_dir(KlyAnimLibrary *lib, const char *dir);
+/* load_dir without some kinds: KLY_ANIM_LOAD_* bits to skip (the runtime
+ * loads cooked animation graphs from the asset database instead). */
+enum { KLY_ANIM_LOAD_SKIP_GRAPHS = 1u << 0 };
+uint32_t kly_anim_library_load_dir_ex(KlyAnimLibrary *lib, const char *dir, uint32_t skip);
 
 /* Splines as files (.kspline):
  *   kspline version=1 guid=0x51 type="catmull_rom" closed=#false {
@@ -128,10 +151,16 @@ uint32_t kly_anim_library_import_model(KlyAnimLibrary *lib, const KlyModelView *
 
 /* ---- components ------------------------------------------------------------- */
 
+/* captured: per constraint of the setup, the length limit distance and
+ * stretch-to recorded on their first evaluation (NaN = none yet);
+ * captured_setup: the setup they belong to (a new setup starts over). */
 #define KLY_ANIM_RIG_FIELDS(F)              \
     F(uint64_t, skeleton, KLY_ASSET_REF)    \
-    F(uint64_t, setup, KLY_ASSET_REF)
+    F(uint64_t, setup, KLY_ASSET_REF)       \
+    F(KlyVec(float), captured, KLY_READ_ONLY) \
+    F(uint64_t, captured_setup, KLY_HIDDEN)
 KLY_COMPONENT(KlyAnimRig, KLY_ANIM_RIG_FIELDS)
+
 
 #define KLY_ANIM_PLAYER_FIELDS(F)                                \
     F(uint64_t, clip, KLY_ASSET_REF)                             \
