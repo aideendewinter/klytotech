@@ -470,6 +470,9 @@ KLY_TEST(assets_cook_failure_is_reported_once) {
     /* The reason is kept with the asset, not only logged. */
     KLY_REQUIRE(info.error != NULL);
     KLY_EXPECT(strstr(info.error, "broken.png") != NULL);
+    /* ... with the path relative to the project, not this machine's absolute one */
+    KLY_EXPECT(strstr(info.error, proj) == NULL);
+    KLY_EXPECT(strstr(info.error, "assets/broken.png") != NULL);
     KLY_EXPECT_EQ_INT(kly_assets_cook(db), 0); /* same inputs: not retried */
     KlyMappedFile f;
     KLY_EXPECT(!kly_assets_map(db, info.ref, &f));

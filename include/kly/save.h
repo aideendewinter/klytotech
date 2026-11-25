@@ -97,10 +97,13 @@ void kly_save_untrack_rng(KlySave *save, const char *name);
  *
  * Loads are atomic: `validate` runs on the payload with every other chunk's
  * validation, before any state changes, and a false return fails the load
- * untouched. `read` must then succeed on that payload. A chunk without
- * `validate` can only fail after the commit, leaving the load partly
- * applied (reported as an error), so every chunk whose payload can be
- * malformed should provide one. */
+ * untouched. A `read` that fails anyway (a chunk without `validate`, or one
+ * that disagrees with it) fails the load after the commit; the save then
+ * loads back a snapshot it took of the state before the commit, so the
+ * saved state (and every chunk, read again from its snapshot payload) is
+ * as it was. Entities restored that way may be new entities with the same
+ * GUIDs, so `validate` is still the cheaper path for payloads that can be
+ * malformed. */
 #define KLY_SAVE_FOURCC(a, b, c, d) \
     ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
 #define KLY_SAVE_CHUNK_STATE KLY_SAVE_FOURCC('S', 'T', 'A', 'T')  /* reserved */

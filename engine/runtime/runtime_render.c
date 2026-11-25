@@ -48,6 +48,7 @@ struct RtRender {
     KlyWindow *window;
     KlySwapchain *swapchain;
     uint32_t sc_width, sc_height;
+    uint32_t presented;
     bool bgra;                /* the renderer draws in a B, G, R, A format */
     KlyFormat renderer_format;
 };
@@ -539,5 +540,16 @@ bool rt_render_present(RtRender *r, const RtFrame *frame) {
     kly_cmd_barriers(cmd, &to_present, 1);
     kly_rhi_submit(r->rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1, .swapchain = r->swapchain });
     kly_rhi_frame_end(r->rhi);
-    return kly_rhi_swapchain_present(r->rhi, r->swapchain);
+    bool shown = kly_rhi_swapchain_present(r->rhi, r->swapchain);
+    r->presented += shown;
+    return shown;
+}
+
+bool rt_render_present_info(const RtRender *r, bool *vsync, uint32_t *width, uint32_t *height, uint32_t *presented) {
+    if (!r || !r->swapchain) return false;
+    *vsync = kly_rhi_swapchain_vsync(r->swapchain);
+    *width = r->sc_width;
+    *height = r->sc_height;
+    *presented = r->presented;
+    return true;
 }

@@ -293,11 +293,12 @@ static void emit_payload(KlyBinWriter *w, U64Vec *tombs, StagedVec *recs, const 
 
 /* ---- zone snapshots ---- */
 
-/* Two saved zone-local entities of one zone share a GUID (a copy that kept
- * its source's GUID): a chunk can hold one record per GUID, so the one the
- * save placed or saw under that GUID keeps it (else the one the GUID index
- * names, else the first seen) and the other is given a fresh deterministic
- * GUID, which makes it a runtime spawn. Returns the entity now holding g. */
+/* Two saved zone-local entities of one zone, or two global entities, share a
+ * GUID (a copy that kept its source's GUID): a chunk can hold one record per
+ * GUID, so the one the save placed or saw under that GUID keeps it (else the
+ * one the GUID index names, else the first seen) and the other is given a
+ * fresh deterministic GUID, which makes it a runtime spawn (or a new global).
+ * z is NULL for globals. Returns the entity now holding g. */
 static KlyEntity split_duplicate_guid(KlySave *s, SaveZone *z, uint64_t g, KlyEntity first, KlyEntity second) {
     uint64_t live = kly_map_get_or(&s->live_guid, g, 0);
     KlyEntity indexed = kly_entity_by_guid(s->ecs, g);
@@ -306,9 +307,12 @@ static KlyEntity split_duplicate_guid(KlySave *s, SaveZone *z, uint64_t g, KlyEn
                                                              : first;
     KlyEntity moved = keep == first ? second : first;
     uint64_t ng = kly_guid_next(s->ecs);
-    kly_log_error("save: entities %u and %u in zone %016llx share GUID %016llx; entity %u now has GUID %016llx",
-                  kly_entity_index(first), kly_entity_index(second), (unsigned long long)z->key,
-                  (unsigned long long)g, kly_entity_index(moved), (unsigned long long)ng);
+    char where[40];
+    if (z) snprintf(where, sizeof where, "in zone %016llx", (unsigned long long)z->key);
+    else snprintf(where, sizeof where, "(global)");
+    kly_log_error("save: entities %u and %u %s share GUID %016llx; entity %u now has GUID %016llx",
+                  kly_entity_index(first), kly_entity_index(second), where, (unsigned long long)g,
+                  kly_entity_index(moved), (unsigned long long)ng);
     kly_entity_set_guid(s->ecs, moved, ng);
     kly_entity_set_guid(s->ecs, keep, g); /* re-index: moving the other dropped g from the index */
     if (live == moved) kly_map_set(&s->live_guid, g, keep);
@@ -407,13 +411,27 @@ void save_globals_snapshot(KlySave *s, KlyBinWriter *w) {
     EntityVec ents = { 0 };
     save_gather_profiled(s, &ents);
     KlyMap live = { 0 };
+    /* Duplicate GUIDs are split first (in entity order, so deterministic),
+     * then every global is written under its own GUID. */
+    for (uint32_t i = 0; i < ents.len; ++i) {
+        KlyEntity e = ents.data[i];
+        if (!save_is_global(s, e)) continue;
+        uint64_t g = save_ensure_guid(s, e), other;
+        if (kly_map_get(&live, g, &other) && other != e) {
+            KlyEntity keep = split_duplicate_guid(s, NULL, g, (KlyEntity)other, e);
+            KlyEntity moved = keep == e ? (KlyEntity)other : e;
+            kly_map_set(&live, g, keep);
+            kly_map_set(&live, kly_entity_guid(s->ecs, moved), moved);
+            continue;
+        }
+        kly_map_set(&live, g, e);
+    }
     KlyBinWriter rw = { 0 };
     StagedVec recs = { 0 };
     for (uint32_t i = 0; i < ents.len; ++i) {
         KlyEntity e = ents.data[i];
         if (!save_is_global(s, e)) continue;
-        uint64_t g = save_ensure_guid(s, e);
-        if (!kly_map_set(&live, g, e)) continue;
+        uint64_t g = kly_entity_guid(s->ecs, e);
         Staged st = { .guid = g, .zone = save_zone_of(s, e), .off = rw.bytes.len };
         save_write_full(s, e, &rw);
         st.len = rw.bytes.len - st.off;

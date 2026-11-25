@@ -691,6 +691,12 @@ typedef struct KlyRuntimeRenderStats {
     uint32_t hlod_loaded;       /* HLOD nodes loaded (CPU) */
     uint32_t zones_uploaded;    /* zone batches uploaded so far */
     uint32_t hlod_baked;        /* HLOD bakes run so far */
+    /* Presentation into KlyRuntimeDesc.window (all 0 without a swapchain):
+     * its size and whether it presents with vsync (FIFO). */
+    bool swapchain;
+    bool vsync;
+    uint32_t present_width, present_height;
+    uint32_t presented;         /* frames presented so far */
 } KlyRuntimeRenderStats;
 KlyRuntimeRenderStats kly_runtime_render_stats(const KlyRuntime *rt);
 

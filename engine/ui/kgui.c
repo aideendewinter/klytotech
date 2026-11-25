@@ -237,6 +237,7 @@ static NodeRt *rt_create(KlyGuiCtx *ctx, KlyEntity e, KlyGuiKind kind) {
 
 static void rt_release(KlyGuiCtx *ctx, NodeRt *n) {
     kly_free((void *)n->classes);
+    kly_free(n->anc);
     if (n->text) {
         gui_text_free(n->text);
         kly_free(n->text);

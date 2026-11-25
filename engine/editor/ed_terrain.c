@@ -55,6 +55,10 @@ struct EdTerrain {
     uint64_t area_stamp;
     void *section_glue;
     bool section;
+    /* The last foliage section read and what it replaced, for discard. */
+    KlyZoneKey read_zone;
+    KlyTerrain *read_terrain;
+    KlyFoliageVec read_before;
     char status[160];
 };
 
@@ -104,9 +108,26 @@ static bool section_read(void *user, KlyZoneKey zone, const KlyKdlNode *node, Kl
     if (!t) return true;
     KlyFoliageVec v = { 0 };
     bool ok = kly_terrain_foliage_read(node, kly_terrain_settings(t), &v, err);
-    if (ok) kly_terrain_set_foliage(t, zone, v.data, v.len);
+    if (ok) {
+        uint32_t n;
+        const KlyFoliageInstance *old = kly_terrain_foliage(t, zone, &n);
+        kly_vec_clear(&et->read_before);
+        for (uint32_t i = 0; i < n; ++i) kly_vec_push(&et->read_before, old[i]);
+        et->read_zone = zone;
+        et->read_terrain = t;
+        kly_terrain_set_foliage(t, zone, v.data, v.len);
+    }
     kly_vec_free(&v);
     return ok;
+}
+
+static void section_discard(void *user, KlyZoneKey zone) {
+    EdTerrain *et = user;
+    if (zone != et->read_zone || !et->read_terrain) return;
+    kly_terrain_set_foliage(et->read_terrain, zone, et->read_before.data, et->read_before.len);
+    kly_vec_clear(&et->read_before);
+    et->read_zone = 0;
+    et->read_terrain = NULL;
 }
 
 EdTerrain *ed_terrain_create(KlyEditor *ed) {
@@ -120,7 +141,7 @@ EdTerrain *ed_terrain_create(KlyEditor *ed) {
     for (uint32_t i = 0; i < kly_project_world_count(ed->project) && !et->section; ++i) {
         KlyTerrainSettings s;
         if (kly_terrain_settings_from_world(kly_project_world_at(ed->project, i), &s) && s.foliage_count) {
-            et->section_glue = ed_register_zone_section(ed, "foliage", section_write, section_read, et);
+            et->section_glue = ed_register_zone_section(ed, "foliage", section_write, section_read, section_discard, et);
             et->section = true;
         }
     }
@@ -136,6 +157,7 @@ void ed_terrain_destroy(EdTerrain *et) {
     }
     kly_vec_free(&et->worlds);
     kly_free(et->section_glue);
+    kly_vec_free(&et->read_before);
     kly_free(et);
 }
 

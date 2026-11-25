@@ -110,6 +110,11 @@ typedef struct NodeRt {
     uint32_t sel_anchor, sel_cursor;
     bool sel_active;
     bool has_action;
+    /* Descendant selectors: bit (rule prefix_base + j) is set when parts
+     * 0..j of that rule match this node or its ancestors, in order (from
+     * the parent's bits at style time), so matching never walks up. */
+    uint64_t *anc;
+    uint32_t anc_words;
 } NodeRt;
 
 /* ---- style sheets ---- */
@@ -127,6 +132,7 @@ typedef struct Rule {
     uint32_t part_count;
     uint32_t specificity;
     uint32_t seq;          /* global order key: sheet position, then rule index */
+    uint32_t prefix_base;  /* first ancestor-state bit (rules with > 1 part) */
     KlyGuiStyle style;
 } Rule;
 
@@ -144,6 +150,8 @@ typedef struct RuleIndex {
     KlyMap bucket_of;             /* key hash -> index into buckets */
     KlyVec(U32List) buckets;      /* lists of indices into rules */
     U32List universal;
+    KlyVec(const Rule *) desc_rules; /* rules with more than one compound */
+    uint32_t prefix_bits;         /* ancestor-state bits per node (NodeRt.anc) */
     bool descendant;              /* some rule has more than one compound */
     bool valid;
 } RuleIndex;
