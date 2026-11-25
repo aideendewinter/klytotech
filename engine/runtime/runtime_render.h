@@ -49,6 +49,8 @@ KlySceneAssets *rt_render_scene(const RtRender *r);
 /* Rebuilds an uploaded zone's shader-graph materials (parameter blocks)
  * from the library, after rt_render_materials_reload. */
 void rt_render_zone_refresh(RtRender *r, RtGpuZone *z);
+/* Whether an uploaded zone's geometry is on the GPU yet (async uploads). */
+bool rt_render_zone_resident(const RtGpuZone *z);
 
 /* ---- any thread (the model library is immutable after creation) ---- */
 

@@ -496,10 +496,18 @@ typedef struct KlyRenderSettings {
 } KlyRenderSettings;
 
 enum { KLY_AO_OFF, KLY_AO_SSAO, KLY_AO_GTAO };
-/* render.aa.upscaler options; FSR is the engine's own edge-adaptive spatial
- * upscaler with contrast-adaptive sharpening (FSR 1 style), the others are
- * vendor SDKs that are not integrated and upscale like OFF (bilinear). */
-enum { KLY_UPSCALER_OFF, KLY_UPSCALER_FSR, KLY_UPSCALER_DLSS, KLY_UPSCALER_XESS };
+/* render.aa.upscaler options, all the engine's own code (vendor SDKs such
+ * as DLSS or XeSS can't ship in this GPL engine; a game can supply one as a
+ * plugin):
+ *   FSR       edge-adaptive spatial upscaling with contrast-adaptive
+ *             sharpening (FSR 1 style), after post-processing;
+ *   TEMPORAL  FSR 2 style temporal upscaling: jittered internal frames
+ *             accumulated into a full-resolution history (reprojected by
+ *             motion vectors and depth, clipped to the current
+ *             neighbourhood), replacing TAA, then sharpened;
+ *   PLUGIN    the upscaler a game registered with
+ *             kly_renderer_set_upscaler_plugin, TEMPORAL without one. */
+enum { KLY_UPSCALER_OFF, KLY_UPSCALER_FSR, KLY_UPSCALER_TEMPORAL, KLY_UPSCALER_PLUGIN };
 
 /* The defaults of the settings table (the High preset). */
 void kly_render_settings_default(KlyRenderSettings *out);
@@ -519,6 +527,53 @@ uint32_t kly_render_view_flags(const KlyRenderer *r);
  * render.aa.sharpening); otherwise bilinear. Returns src when the sizes
  * already match. Draw the UI after this so it stays sharp. */
 KlyRgTexture kly_render_add_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture src, uint32_t width, uint32_t height);
+
+/* A view's upscaling with the applied upscaler (what games call): src is
+ * the view's final image (after portals and shift composites) at the
+ * internal size, vo the view's outputs (depth, motion vectors, constants,
+ * jitter) and history the view's (TEMPORAL keeps its full-resolution
+ * accumulation there). TEMPORAL and PLUGIN need the view to have been
+ * added with that history (the renderer then jitters it and skips TAA);
+ * without one they upscale like FSR. Returns src when the sizes match. */
+typedef struct KlyViewOutputs KlyViewOutputs;
+KlyRgTexture kly_render_add_view_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture src, const KlyViewOutputs *vo,
+                                         KlyViewHistory *history, uint32_t width, uint32_t height);
+/* Whether views with a history are rendered for temporal upscaling now
+ * (render.aa.upscaler TEMPORAL or PLUGIN with render.render_scale < 1). */
+bool kly_render_temporal_upscaling(const KlyRenderer *r);
+
+/* ---- Upscaler plugins ---------------------------------------------------------------
+ * A game (or a module) can supply its own upscaler, for example one built
+ * on a vendor SDK it ships itself under that SDK's terms, as
+ * render.aa.upscaler = plugin. Each frame the renderer calls `upscale`
+ * while building the graph, with the view's jittered colour (display
+ * values), depth, motion vectors and constants; the plugin adds passes
+ * (kly_rg_* with its own pipelines, or raw RHI work in pass callbacks)
+ * and returns a texture of the output size in the colour's format. A
+ * plugin that returns 0 falls back to the built-in TEMPORAL path for that
+ * frame. Jitter follows kly_render_jitter (Halton 2, 3); `reset` is set
+ * after a history reset (camera cut). Registering NULL removes it; the
+ * plugin's user data must outlive the renderer or the registration. */
+typedef struct KlyUpscalerInputs {
+    KlyRgTexture color;          /* internal size, the renderer's colour format */
+    KlyRgTexture depth;          /* internal size, D32 (0 near .. 1 far) */
+    KlyRgTexture velocity;       /* RG16F NDC previous - current (0 = no moving zones); unwritten = camera motion */
+    KlyRgBuffer view_constants;  /* shaders/render_common.slang VIEW_* */
+    uint32_t in_width, in_height, out_width, out_height;
+    KlyVec2 jitter_px;           /* this frame's sub-pixel jitter, internal pixels */
+    KlyMat4 view, proj;          /* unjittered */
+    bool reset;
+    float sharpness;             /* render.aa.sharpening, 0..1 */
+} KlyUpscalerInputs;
+
+typedef struct KlyUpscalerPlugin {
+    const char *name;
+    KlyRgTexture (*upscale)(void *user, KlyRenderGraph *g, KlyRenderer *r, const KlyUpscalerInputs *in);
+    void *user;
+} KlyUpscalerPlugin;
+
+void kly_renderer_set_upscaler_plugin(KlyRenderer *r, const KlyUpscalerPlugin *plugin);
+bool kly_renderer_has_upscaler_plugin(const KlyRenderer *r);
 
 /* ---- Textures ---------------------------------------------------------------------
  * Keyed by asset GUID and reference counted: each zone that draws with a
@@ -684,9 +739,19 @@ uint32_t kly_renderer_residency_table(const KlyRenderer *r);
 
 /* ---- Zones ------------------------------------------------------------------------- */
 
-/* Uploads a batch (blocking) with its material table. */
+/* Uploads a batch with its material table: blocking, or with async
+ * uploads (kly_renderer_set_async_uploads) staged in a host buffer and
+ * copied by its own submission (ahead of the frame's graph, not waited
+ * for) when the next frame's first view is added.
+ * Views skip a zone until its copies have finished (residency), so nothing
+ * draws before it is on the GPU; the first frame that draws it waits for
+ * the transfer on every queue it uses. */
 KlyRenderZone *kly_renderer_zone_create(KlyRenderer *r, const KlyZoneBatch *batch,
                                         const KlyMaterialDesc *materials, uint32_t material_count);
+void kly_renderer_set_async_uploads(KlyRenderer *r, bool on);
+bool kly_renderer_async_uploads(const KlyRenderer *r);
+/* Whether a zone's geometry is on the GPU (always, for blocking uploads). */
+bool kly_renderer_zone_resident(const KlyRenderZone *z);
 /* The zone takes over references the caller acquired (one per entry) and
  * releases them when it is destroyed. */
 void kly_renderer_zone_adopt_textures(KlyRenderZone *z, const uint64_t *guids, uint32_t count);
@@ -951,6 +1016,10 @@ typedef struct KlyViewOutputs {
     KlyRgTexture ao;           /* ambient occlusion (half resolution, R = visibility), when computed */
     KlyRgBuffer exposure;      /* auto exposure: float exposure, float average luminance */
     KlyRgTexture velocity;     /* moving zones' screen motion (RG16F, NDC: previous - current; 0 = none drawn) */
+    KlyRgBuffer view_constants; /* the view's constants (VIEW_*), for passes after it (temporal upscaling) */
+    KlyVec2 jitter_px;          /* the sub-pixel jitter it was drawn with */
+    bool temporal;              /* drawn for temporal upscaling (jittered, no TAA) */
+    KlyMat4 view, proj;         /* unjittered */
     KlyRenderSharedShadows sun_shadows; /* for kly_render_add_view of reduced views */
 } KlyViewOutputs;
 

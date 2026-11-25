@@ -1220,7 +1220,7 @@ KLY_TEST(render_texture_streaming_by_screen_need) {
     Rgba8 first = { 0 }, last = { 0 };
     uint32_t resident_near = 99, resident_far = 99, resident_tight = 99;
     for (int f = 0; f < 18; f++) {
-        float dist = f < 8 ? 4.0f : 400.0f;
+        float dist = f < 6 ? 4.0f : 400.0f; /* mips are read on the loader thread, copied the frame after */
         if (f == 12) kly_renderer_set_texture_budget(r, 1); /* nothing fits: the tail only */
         KlyVec3 eye = kly_v3(2, dist, 2.5f);
         KlyViewZone vz = { z, kly_v3_neg(eye) };
@@ -1235,9 +1235,9 @@ KLY_TEST(render_texture_streaming_by_screen_need) {
         run_graph(rhi, g);
         const Rgba8 *img = kly_rhi_buffer_map(rhi, px);
         if (f == 0) first = img[(H / 2) * W + W / 2];
-        if (f == 7) last = img[(H / 2) * W + W / 2];
+        if (f == 5) last = img[(H / 2) * W + W / 2];
         KLY_REQUIRE(kly_renderer_texture_residency(r, guid, &res));
-        if (f == 7) resident_near = res.resident_mip;
+        if (f == 5) resident_near = res.resident_mip;
         if (f == 11) resident_far = res.resident_mip;
         if (f == 17) resident_tight = res.resident_mip;
     }

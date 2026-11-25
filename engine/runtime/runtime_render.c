@@ -269,6 +269,10 @@ RtRender *rt_render_create(KlyAssetDb *assets, KlyWindow *window) {
         rt_render_destroy(r);
         return NULL;
     }
+    /* presenting games upload zone geometry on the transfer queue (zones
+     * draw once resident); offscreen frames (tools, captures) keep blocking
+     * uploads so a frame shows what was loaded before it */
+    kly_renderer_set_async_uploads(r->renderer, window != NULL);
     r->history = kly_view_history_create(r->renderer);
     r->skin = kly_skin_gpu_create(r->renderer);
     r->scene = kly_scene_assets_create(assets);
@@ -316,6 +320,8 @@ void rt_render_materials_reload(RtRender *r) {
 }
 
 KlySceneAssets *rt_render_scene(const RtRender *r) { return r ? r->scene : NULL; }
+
+bool rt_render_zone_resident(const RtGpuZone *z) { return kly_renderer_zone_resident((const KlyRenderZone *)z); }
 
 void rt_render_zone_refresh(RtRender *r, RtGpuZone *z) {
     if (r && z) kly_scene_zone_refresh_materials(r->scene, r->renderer, (KlyRenderZone *)z);
@@ -471,7 +477,7 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
         to.color = color;
         color = kly_shift_render(r->graph, r->renderer, &f->blend, from, to, kly_v2(0.5f, 0.5f), f->shift_simplified);
     }
-    color = kly_render_add_upscale(r->graph, r->renderer, color, f->width, f->height);
+    color = kly_render_add_view_upscale(r->graph, r->renderer, color, &vo, r->history, f->width, f->height);
     KlyUiDraw ui = { 0 };
     if (f->ui && r->ui && f->ui(f->ui_user, r->ui, &ui)) kly_render_add_ui(r->graph, r->ui, &ui, 0, color, false);
     r->main_shadows = (KlyRenderSharedShadows){ 0 };
@@ -560,6 +566,7 @@ bool rt_render_attach_window(RtRender *r, KlyWindow *window) {
         kly_view_history_destroy(r->renderer, r->history);
         kly_renderer_destroy(r->renderer);
         r->renderer = kly_renderer_create(r->rhi, &(KlyRendererDesc){ .color_format = fmt, .texture_streaming = true });
+        if (r->renderer) kly_renderer_set_async_uploads(r->renderer, true);
         r->renderer_format = fmt;
         r->history = r->renderer ? kly_view_history_create(r->renderer) : NULL;
         r->bgra = fmt == KLY_FORMAT_BGRA8_UNORM || fmt == KLY_FORMAT_BGRA8_SRGB;

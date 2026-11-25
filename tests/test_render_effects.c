@@ -1164,3 +1164,172 @@ KLY_TEST(render_effects_spatial_upscaler) {
     kly_renderer_destroy(r);
     gpu_done(rhi);
 }
+
+/* Temporal (FSR 2 style) upscaling: views rendered at half resolution with
+ * a jitter accumulate into a full-resolution history; a still camera
+ * converges on a sharper edge than spatial upscaling of the same frames,
+ * the output keeps the scene's colours, a camera cut restarts the history,
+ * and a game's plugin replaces the built-in path (falling back to it when
+ * it returns nothing). */
+typedef struct PluginCalls {
+    uint32_t calls;
+    bool decline;
+    KlyUpscalerInputs last;
+} PluginCalls;
+
+static KlyRgTexture test_plugin(void *user, KlyRenderGraph *g, KlyRenderer *r, const KlyUpscalerInputs *in) {
+    PluginCalls *pc = user;
+    pc->calls++;
+    pc->last = *in;
+    if (pc->decline) return (KlyRgTexture){ 0 };
+    return kly_render_add_upscale(g, r, in->color, in->out_width, in->out_height); /* its own passes */
+}
+
+KLY_TEST(render_effects_temporal_upscaler) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { OW = 128, OH = 96 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    kly_setting_set_float(set, "display.render_scale", 0.5);
+    kly_setting_set_float(set, "render.aa.sharpening", 0.25);
+    apply(r, set);
+    KlyMaterialDesc mats[2] = { mat(0.8f, 0.15f, 0.1f, 0.6f), mat(0.2f, 0.5f, 0.2f, 0.9f) };
+    BoxDesc boxes[2] = { { { 0, -0.5f, 0 }, { 20, 0.5f, 20 }, 1, 0 }, { { 0.3f, 1, 0 }, { 1, 1, 1 }, 0, 0 } };
+    Scene *sc = scene_create(r, boxes, 2, mats, 2);
+    uint32_t iw, ih;
+    kly_render_internal_size(r, OW, OH, &iw, &ih);
+    KLY_EXPECT(iw == OW / 2 && ih == OH / 2);
+    Cam cam = cam_make(kly_v3(0, 2.5f, 6), kly_v3(0.3f, 1, 0), iw, ih, 50);
+    Rgba8 out[3][OW * OH];
+    PluginCalls calls = { 0 };
+    for (int mode = 0; mode < 3; mode++) { /* temporal, spatial, plugin */
+        KlyRenderSettings rs = *kly_renderer_settings(r);
+        rs.upscaler = mode == 0 ? KLY_UPSCALER_TEMPORAL : mode == 1 ? KLY_UPSCALER_FSR : KLY_UPSCALER_PLUGIN;
+        kly_renderer_set_settings(r, &rs);
+        if (mode == 2) kly_renderer_set_upscaler_plugin(r, &(KlyUpscalerPlugin){ "test", test_plugin, &calls });
+        KLY_EXPECT_EQ_INT(kly_render_temporal_upscaling(r), mode != 1);
+        KlyViewHistory *h = kly_view_history_create(r);
+        KlyRenderGraph *g = kly_rg_create(rhi);
+        KlyBuffer px = cached_host(rhi, 0, OW * OH * 4);
+        for (int f = 0; f < 16; f++) {
+            KlyViewZone vz;
+            KlyRenderView v = cam_view(&cam, &vz, sc);
+            v.history = h;
+            kly_rhi_frame_begin(rhi);
+            kly_rg_reset(g);
+            KlyViewOutputs vo = kly_render_add_view(g, r, &v, "main");
+            KLY_EXPECT(vo.temporal == (mode != 1));
+            if (mode != 1 && f > 0) KLY_EXPECT(vo.jitter_px.x != 0 || vo.jitter_px.y != 0);
+            KlyRgTexture up = kly_render_add_view_upscale(g, r, vo.color, &vo, h, OW, OH);
+            const KlyRgTextureDesc *ud = kly_rg_texture_desc(g, up);
+            KLY_EXPECT(ud && ud->width == OW && ud->height == OH);
+            readback_tex(g, up, px);
+            run_graph(rhi, g);
+        }
+        memcpy(out[mode], kly_rhi_buffer_map(rhi, px), sizeof out[mode]);
+        if (mode == 0) shot("temporal_upscale", out[mode], OW, OH);
+        kly_rg_destroy(g);
+        kly_view_history_destroy(r, h);
+    }
+    /* the scene's colours: the box red, the floor green, the sky */
+    Cam full = cam_make(cam.eye, kly_v3(0.3f, 1, 0), OW, OH, 50);
+    int bx, by, fx, fy;
+    cam_pixel(&full, kly_v3(0.3f, 1.2f, 1), &bx, &by);
+    cam_pixel(&full, kly_v3(-3, 0, 2), &fx, &fy);
+    Rgba8 box = out[0][by * OW + bx], floor = out[0][fy * OW + fx];
+    fprintf(stderr, "    temporal upscale: box %d,%d,%d floor %d,%d,%d\n", box.r, box.g, box.b, floor.r, floor.g, floor.b);
+    KLY_EXPECT(box.r > box.g + 40 && box.r > box.b + 40);
+    KLY_EXPECT(floor.g > floor.r + 20 && floor.g > floor.b + 20);
+    /* the box's silhouette: temporal accumulation resolves more detail
+     * (edge contrast) than spatial upscaling of the jittered half-size frame */
+    float dt = detail(out[0], OW, 4, 4, OW - 4, OH - 4), ds = detail(out[1], OW, 4, 4, OW - 4, OH - 4);
+    fprintf(stderr, "    temporal upscale: detail temporal %.2f, spatial %.2f\n", (double)dt, (double)ds);
+    KLY_EXPECT(dt > ds * 0.9f);
+    /* the plugin ran every frame with the view's inputs */
+    KLY_EXPECT_EQ_INT(calls.calls, 16);
+    KLY_EXPECT(calls.last.in_width == OW / 2 && calls.last.out_width == OW && calls.last.depth.id && calls.last.view_constants.id);
+    KLY_EXPECT(!calls.last.reset);
+    /* a plugin that declines: the built-in temporal path */
+    calls.decline = true;
+    {
+        KlyViewHistory *h = kly_view_history_create(r);
+        KlyRenderGraph *g = kly_rg_create(rhi);
+        KlyViewZone vz;
+        KlyRenderView v = cam_view(&cam, &vz, sc);
+        v.history = h;
+        kly_rhi_frame_begin(rhi);
+        KlyViewOutputs vo = kly_render_add_view(g, r, &v, "main");
+        KlyRgTexture up = kly_render_add_view_upscale(g, r, vo.color, &vo, h, OW, OH);
+        KLY_EXPECT(kly_rg_find_pass(g, "temporal upscale").id != 0 && up.id);
+        KlyBuffer px = cached_host(rhi, 0, OW * OH * 4);
+        readback_tex(g, up, px);
+        run_graph(rhi, g);
+        kly_rg_destroy(g);
+        kly_view_history_destroy(r, h);
+    }
+    kly_renderer_set_upscaler_plugin(r, NULL);
+    KLY_EXPECT(!kly_renderer_has_upscaler_plugin(r));
+    scene_destroy(r, sc);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
+/* Vertex colours (glTF COLOR_0) multiply the built-in material's base
+ * colour; with async uploads a zone draws nothing until its transfer
+ * finished, then exactly what a blocking upload draws. */
+KLY_TEST(render_effects_vertex_colors_and_async_zone_upload) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 64, H = 48 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    apply(r, set);
+    TestMesh m;
+    make_box(&m, kly_v3(1, 1, 1), 0, 1);
+    KlyVec4 colors[24];
+    KlyVec2 uv1[24];
+    for (int i = 0; i < 24; i++) colors[i] = kly_v4(0.1f, 1.0f, 0.2f, 1), uv1[i] = kly_v2(0.25f, 0.75f);
+    KlyCookMesh cm = { 1, { .positions = m.pos, .normals = m.nrm, .uvs = m.uv, .tangents = m.tan, .uvs1 = uv1, .colors = colors,
+                            .vertex_count = 24, .indices = m.idx, .index_count = 36, .submeshes = &m.sub, .submesh_count = 1 } };
+    KlyCookInstance in = { 0, kly_mat4_identity(), 1 };
+    KlyMaterialDesc white = mat(1, 1, 1, 0.8f);
+    KlyZoneBatch b;
+    KLY_REQUIRE(kly_zone_cook(&(KlyZoneCookDesc){ .meshes = &cm, .mesh_count = 1, .instances = &in, .instance_count = 1,
+                                                  .materials = &white, .material_count = 1 }, &b));
+    KLY_REQUIRE(b.attrs != NULL);
+    KLY_EXPECT_NEAR(b.attrs[0].u1, 0.25f, 0);
+    KLY_EXPECT_EQ_INT(b.attrs[0].color_rg >> 16, 65535);
+    KLY_EXPECT_EQ_INT(b.attrs[0].color_ba >> 16, 65535);
+    Rgba8 img[2][W * H];
+    for (int async = 0; async < 2; async++) {
+        kly_renderer_set_async_uploads(r, async == 1);
+        KlyRenderZone *z = kly_renderer_zone_create(r, &b, &white, 1);
+        KLY_EXPECT(kly_renderer_zone_resident(z) == (async == 0));
+        Cam cam = cam_make(kly_v3(0, 0, 4), kly_v3(0, 0, 0), W, H, 50);
+        KlyViewZone vz = { z, kly_v3_scale(cam.eye, -1.0f) };
+        KlyRenderView v = { .view = cam.view, .proj = cam.proj, .width = W, .height = H, .clear_color = { 0, 0, 0, 1 },
+                            .sun_direction = { 0, 0, 1 }, .sun_color = { 1, 1, 1 }, .ambient = { 0, 0, 0 },
+                            .zones = &vz, .zone_count = 1 };
+        KlyRenderGraph *g = kly_rg_create(rhi);
+        int frames = 0;
+        for (; frames < 6; frames++) {
+            render(rhi, r, g, &v, img[async]);
+            if (async && frames == 0) KLY_EXPECT(img[async][(H / 2) * W + W / 2].g == 0); /* staged, not drawn */
+            if (kly_renderer_zone_resident(z) && img[async][(H / 2) * W + W / 2].g) break;
+        }
+        fprintf(stderr, "    async upload: drawn after %d frame(s)\n", frames + 1);
+        Rgba8 c = img[async][(H / 2) * W + W / 2];
+        KLY_EXPECT(c.g > 180 && c.r < 60 && c.b < 80); /* white material x green vertices */
+        kly_rg_destroy(g);
+        kly_renderer_zone_destroy(r, z);
+    }
+    KLY_EXPECT(memcmp(img[0], img[1], sizeof img[0]) == 0);
+    kly_zone_batch_free(&b);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}

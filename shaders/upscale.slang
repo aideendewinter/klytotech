@@ -132,3 +132,118 @@ float4 fs_rcas(FullscreenOut i) : SV_Target {
 float4 fs_bilinear(FullscreenOut i) : SV_Target {
     return float4(tex(pc.src).SampleLevel(smp(pc.sampler), i.uv, 0).rgb, 1.0);
 }
+
+// ---- temporal upscaling ------------------------------------------------------------------
+// render.aa.upscaler = temporal: the engine's own FSR 2 style upscaler. The
+// view renders at the internal resolution with a sub-pixel jitter and no
+// TAA; every frame each output pixel reprojects its accumulated history
+// (motion vectors where moving zones wrote them, camera motion from depth
+// elsewhere, both taken at the nearest depth of the 3x3 input
+// neighbourhood so thin edges carry their motion), clips it to the current
+// input neighbourhood (YCoCg variance box) and accumulates the jittered
+// input samples weighted by their distance to the pixel centre (a Lanczos-2
+// kernel in input pixels), so over the jitter sequence the history converges
+// on a full-resolution image. The history's alpha is the accumulated sample
+// weight (capped), reset by disocclusion (out of the screen, or a depth
+// that moved more than the reprojection allows). Output: RGBA16F history;
+// fs_rcas sharpens it into the output format.
+//
+// Push: src = jittered input (display values), aux = previous history (NONE
+// on reset), aux2 = input depth, aux3 = velocity (NONE = camera motion only),
+// view = the view's constants (VIEW_INV_UNJIT_VP, VIEW_PREV_VP, VIEW_JITTER),
+// src_texel = 1 / input size, dst_texel = 1 / output size, p0 = the most
+// frames of weight kept (16), flags = 1 with a valid history.
+
+float3 t_ycocg(float3 c) { return float3(dot(c, float3(0.25, 0.5, 0.25)), dot(c, float3(0.5, 0.0, -0.5)), dot(c, float3(-0.25, 0.5, -0.25))); }
+float3 t_rgb(float3 c) { return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
+
+float3 t_clip(float3 lo, float3 hi, float3 h) {
+    float3 center = 0.5 * (hi + lo), ext = 0.5 * (hi - lo) + 1e-5;
+    float3 d = h - center;
+    float3 u = abs(d / ext);
+    float m = max(u.x, max(u.y, u.z));
+    return m > 1.0 ? center + d / m : h;
+}
+
+// Catmull-Rom history sample (sharper than bilinear over many frames).
+float4 t_history(uint t, float2 uv, float2 size) {
+    float2 pos = uv * size - 0.5, f = frac(pos), p0 = floor(pos);
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+    float4 acc = float4(0, 0, 0, 0);
+    float wsum = 0;
+    for (int y = -1; y <= 2; y++) {
+        float wy = y == -1 ? w0.y : y == 0 ? w1.y : y == 1 ? w2.y : w3.y;
+        for (int x = -1; x <= 2; x++) {
+            float wx = x == -1 ? w0.x : x == 0 ? w1.x : x == 1 ? w2.x : w3.x;
+            int2 q = clamp(int2(p0) + int2(x, y), int2(0, 0), int2(size) - 1);
+            acc += tex(t).Load(int3(q, 0)) * (wx * wy);
+            wsum += wx * wy;
+        }
+    }
+    return max(acc / max(wsum, 1e-4), 0.0);
+}
+
+[shader("fragment")]
+float4 fs_temporal(FullscreenOut i) : SV_Target {
+    float2 out_size = 1.0 / pc.dst_texel, in_size = 1.0 / pc.src_texel;
+    int2 isz = int2(in_size + 0.5);
+    float2 uv = i.uv;
+    float2 jit = asfloat(buf(pc.view).Load2(VIEW_JITTER)); // NDC
+    // the input texel under this pixel; sample k sits at (k + 0.5) / size - jitter / 2 in uv
+    float2 ipos = uv * in_size - 0.5 + jit * 0.5 * in_size;
+    int2 ic = int2(floor(ipos + 0.5));
+    float3 cur = float3(0, 0, 0), lo = float3(1e30), hi = float3(-1e30), m1 = float3(0), m2 = float3(0);
+    float wcur = 0.0, nearest = 1.0;
+    int2 near_px = ic;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            int2 q = clamp(ic + int2(x, y), int2(0, 0), isz - 1);
+            float3 c = tex(pc.src).Load(int3(q, 0)).rgb;
+            float2 d = float2(q) - ipos;
+            float w = lanczos2(length(d));
+            cur += c * w;
+            wcur += w;
+            float3 yc = t_ycocg(c);
+            lo = min(lo, yc);
+            hi = max(hi, yc);
+            m1 += yc;
+            m2 += yc * yc;
+            float z = tex(pc.aux2).Load(int3(q, 0)).r;
+            if (z < nearest) {
+                nearest = z;
+                near_px = q;
+            }
+        }
+    }
+    float3 c0 = tex(pc.src).Load(int3(clamp(ic, int2(0, 0), isz - 1), 0)).rgb;
+    cur = wcur > 1e-3 ? max(cur / wcur, 0.0) : c0;
+    float3 mu = m1 / 9.0, sigma = sqrt(max(m2 / 9.0 - mu * mu, 0.0));
+    lo = max(lo, mu - 1.25 * sigma);
+    hi = min(hi, mu + 1.25 * sigma);
+    // how much this frame's samples count at this pixel (closest sample's distance)
+    float2 dc = float2(clamp(ic, int2(0, 0), isz - 1)) - ipos;
+    float sample_w = lanczos2(length(dc) * max(in_size.x * pc.dst_texel.x, 0.5) * 2.0) * 0.5 + 0.05;
+    if (pc.flags == 0) return float4(cur, sample_w);
+    // reprojection at the nearest depth of the neighbourhood
+    float2 ndc = uv * 2.0 - 1.0;
+    float2 mv = pc.aux3 != 0xffffffffu ? tex(pc.aux3).Load(int3(near_px, 0)).rg : float2(1e5, 1e5);
+    float2 prev_uv;
+    if (mv.x < 30000.0) {
+        prev_uv = (ndc + mv) * 0.5 + 0.5;
+    } else {
+        float4 w = mat_point(load_mat(pc.view, VIEW_INV_UNJIT_VP), float3(ndc, nearest));
+        float4 prev = mat_point(load_mat(pc.view, VIEW_PREV_VP), w.xyz / w.w);
+        if (prev.w <= 1e-6) return float4(cur, sample_w);
+        prev_uv = prev.xy / prev.w * 0.5 + 0.5;
+    }
+    if (any(prev_uv < 0.0) || any(prev_uv > 1.0)) return float4(cur, sample_w); // disoccluded: restart
+    float4 hist = t_history(pc.aux, prev_uv, out_size);
+    float3 hc = t_rgb(t_clip(lo, hi, t_ycocg(hist.rgb)));
+    // a history the clip moved a lot is less trustworthy
+    float moved = length(hc - hist.rgb) / (luminance(hist.rgb) + 0.05);
+    float hw = min(hist.a, pc.p0) * saturate(1.0 - moved * 0.5);
+    float wsum = hw + sample_w;
+    float3 col = (hc * hw + cur * sample_w) / max(wsum, 1e-4);
+    return float4(max(col, 0.0), min(wsum, pc.p0));
+}

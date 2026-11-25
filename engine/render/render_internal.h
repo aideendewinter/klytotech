@@ -18,6 +18,7 @@
 #include "kly/log.h"
 #include "kly/mem.h"
 #include "kly/render.h"
+#include "kly/thread.h"
 
 #include <stddef.h>
 
@@ -179,6 +180,23 @@ uint32_t render_pipe_key(uint32_t group_key, bool dither);
 /* Velocity texels no moving zone wrote (camera motion from depth applies). */
 #define RENDER_VELOCITY_NONE 60000.0f
 
+/* A streamed texture's mips being copied (and BC-decoded when the device
+ * can't sample the format) into a host staging buffer by the renderer's
+ * loader thread, so the main thread never touches mip data. */
+typedef struct StreamLoad {
+    KlyTextureSource source;     /* read only on the loader (thread-safe sources) */
+    const uint8_t *owned;
+    uint64_t owned_off[16], owned_size[16];
+    KlyFormat format, src_format;
+    bool decode;
+    uint32_t width, height, skip, first, count;
+    uint8_t *dst;                /* the mapped staging buffer */
+    uint64_t dst_off[16], dst_size[16];
+    _Atomic uint32_t state;      /* LOAD_* */
+    struct StreamLoad *next;
+} StreamLoad;
+enum { LOAD_QUEUED, LOAD_RUNNING, LOAD_DONE, LOAD_FAILED };
+
 typedef struct RenderTexture {
     uint64_t guid;
     KlyTexture tex;
@@ -197,6 +215,9 @@ typedef struct RenderTexture {
     KlyTexture pending;
     uint32_t pending_mip;
     KlySyncPoint pending_sync;
+    KlyBuffer pending_staging;     /* the copy's source, freed when it is published */
+    StreamLoad *load;              /* mips being read on the loader thread */
+    KlyBuffer load_buf;
     float need, need_next;         /* on-screen size (px): last frame's, this frame's so far */
 } RenderTexture;
 
@@ -229,6 +250,8 @@ struct KlyRenderer {
     KlyPipeline exposure_histogram, exposure_adapt;
     KlyPipeline dof_prepare, dof_blur, dof_composite, motion_blur;
     KlyPipeline easu, rcas, bilinear; /* upscaling (render_post.c) */
+    KlyPipeline temporal;             /* temporal upscaling: accumulation into the RGBA16F history (fs_rcas outputs it) */
+    KlyUpscalerPlugin plugin;
     KlyVec(struct RenderShiftShader) shift_shaders; /* custom composites by name */
     KlyVec(RenderMatShader) mat_shaders; /* shader-graph materials by handle - 1 */
     KlySampler mat_samplers[KLY_MATERIAL_SAMPLER_COUNT]; /* [0] unused: linear repeat is `linear` */
@@ -253,8 +276,29 @@ struct KlyRenderer {
     KlyVec(uint32_t) table;     /* residency table: slot -> image index (NONE = not resident) */
     KlyBuffer table_bufs[KLY_MAX_FRAMES_IN_FLIGHT];
     uint32_t table_cap;
+    /* the loader thread (streaming): reads mips off the main thread */
+    KlyThread loader;
+    bool loader_started, loader_quit;
+    KlyMutex load_lock;
+    KlyCond load_cond;
+    StreamLoad *load_head, *load_tail;
     uint64_t frame; /* views built (dither and grain when there is no history) */
+    /* async zone uploads (kly_renderer_set_async_uploads) */
+    bool async_uploads;
+    struct ZoneStaging *collect;          /* while a zone is created: where upload() stages */
+    KlyVec(KlyRenderZone *) pending_zones; /* staged, copies not submitted yet */
+    uint64_t upload_frame;                /* RHI frame index + 1 of the last flush */
 };
+
+/* A zone's staged uploads: one host buffer, copied by a submission of their own. */
+typedef struct ZoneCopy {
+    KlyBuffer dst;
+    uint64_t src_offset, size;
+} ZoneCopy;
+typedef struct ZoneStaging {
+    KlyVec(uint8_t) bytes;
+    KlyVec(ZoneCopy) copies;
+} ZoneStaging;
 
 struct KlyRenderZone {
     KlyRenderer *r;
@@ -292,7 +336,19 @@ struct KlyRenderZone {
     KlyBuffer dyn_instances[KLY_MAX_FRAMES_IN_FLIGHT], dyn_prev[KLY_MAX_FRAMES_IN_FLIGHT];
     uint64_t dyn_written[KLY_MAX_FRAMES_IN_FLIGHT]; /* frame index + 1 each slot holds */
     KlyBuffer prev_positions; /* skinning hook: last frame's vertex positions (float4 per vertex) */
+    /* async uploads: staged copies wait for the next frame's flush; the
+     * zone draws once its transfer finished (residency) */
+    ZoneStaging *staged;
+    KlyBuffer staging;         /* the host buffer of a submitted upload, freed once it finished */
+    KlySyncPoint upload_sync;  /* 0 = uploaded at creation */
 };
+
+/* Async zone uploads, once per RHI frame (first view): submits the staged
+ * copies (one submission, not waited for). */
+void render_zone_uploads_flush(KlyRenderer *r);
+/* Whether a zone's geometry is on the GPU; a zone that just became so
+ * makes `g` wait for its transfer (cross-queue visibility). */
+bool render_zone_ready(KlyRenderer *r, KlyRenderZone *z, KlyRenderGraph *g);
 
 /* The instance buffer of a zone this frame (its slot buffer when dynamic). */
 KlyBuffer render_zone_instances(const KlyRenderZone *z, KlyRhi *rhi);
@@ -316,6 +372,9 @@ struct KlyViewHistory {
     KlyTexture hiz;
     uint32_t hiz_w, hiz_h, hiz_mips;
     bool hiz_valid;
+    KlyTexture up[2];   /* temporal upscaling: full-resolution history (RGBA16F, alpha = accumulated weight) */
+    uint32_t up_cur, up_w, up_h;
+    bool up_valid;
     KlyBuffer exposure; /* auto exposure state (RenderExposure) */
     bool exposure_valid;
     float exposure_time; /* time_s of the last adaptation */
@@ -349,6 +408,8 @@ void render_stream_need(KlyRenderer *r, const KlyRenderZone *z, float px);
 /* This frame's residency table (NONE without streaming). */
 uint32_t render_stream_table(const KlyRenderer *r);
 void render_stream_destroy(KlyRenderer *r);
+/* Stops the loader thread (after its queued loads). */
+void render_stream_loader_stop(KlyRenderer *r);
 /* Shadow resolution and filtering per quality level. */
 uint32_t render_shadow_resolution(uint32_t quality);
 uint32_t render_shadow_taps(uint32_t quality);

@@ -58,6 +58,7 @@ pub const entries = [_]Entry{
     .{ .file = "upscale", .entry = "fs_easu", .stage = .fragment },
     .{ .file = "upscale", .entry = "fs_rcas", .stage = .fragment },
     .{ .file = "upscale", .entry = "fs_bilinear", .stage = .fragment },
+    .{ .file = "upscale", .entry = "fs_temporal", .stage = .fragment },
     .{ .file = "ui", .entry = "vs_ui", .stage = .vertex },
     .{ .file = "ui", .entry = "fs_ui", .stage = .fragment },
     .{ .file = "shift", .entry = "vs_fullscreen", .stage = .vertex },
