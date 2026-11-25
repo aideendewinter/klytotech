@@ -97,11 +97,33 @@ static bool hiz_visible(const KlyCullView *v, const KlyHizPyramid *hiz, KlyVec3 
     return minz <= far;
 }
 
+float kly_render_lod_scale(KlyMat4 proj, uint32_t height, float bias) {
+    return fabsf(proj.m[5]) * (float)height * 0.5f * exp2f(-bias);
+}
+
+uint32_t kly_render_lod_select(const KlyZoneBatch *b, const KlyCullView *v, uint32_t item) {
+    uint32_t lodw = b->item_lods ? b->item_lods[item] : KLY_ITEM_NO_LOD;
+    if (lodw == KLY_ITEM_NO_LOD) return 0;
+    const KlyGpuLodGroup *g = &b->lod_groups[lodw >> 2];
+    const KlyGpuInstance *in = &b->instances[b->items[item].instance];
+    KlyVec3 c = kly_v3_add(xform(in, kly_v3(g->center[0], g->center[1], g->center[2])), v->zone_offset);
+    float dist = kly_v3_len(c) - g->radius * in->max_scale;
+    uint32_t sel = 0;
+    if (v->lod_scale > 0 && dist > 0)
+        for (uint32_t l = 1; l < g->levels; l++)
+            if (g->error[l - 1] * in->max_scale * v->lod_scale <= dist) sel = l;
+    return sel;
+}
+
 bool kly_cull_item_cpu(const KlyZoneBatch *b, const KlyCullView *v, const KlyHizPyramid *hiz, uint32_t item,
                        float *margin) {
     const KlyDrawItem *it = &b->items[item];
     const KlyGpuCluster *c = &b->clusters[it->cluster];
     const KlyGpuInstance *in = &b->instances[it->instance];
+    if (b->item_lods && b->item_lods[item] != KLY_ITEM_NO_LOD && kly_render_lod_select(b, v, item) != (b->item_lods[item] & 3u)) {
+        if (margin) *margin = INFINITY;
+        return false; /* another level of the mesh is drawn */
+    }
     KlyVec3 center = kly_v3_add(xform(in, kly_v3(c->center[0], c->center[1], c->center[2])), v->zone_offset);
     float radius = c->radius * in->max_scale;
     float m = INFINITY;

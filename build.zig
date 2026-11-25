@@ -218,6 +218,9 @@ pub fn build(b: *std.Build) void {
             const run = b.addRunArtifact(exe);
             run.step.dependOn(&install.step);
             if (test_filter) |tf| run.addArg(tf);
+            // Suites that compile project shaders at runtime (custom shift
+            // composites) get the build's slangc (tests/test_main.c sets KLY_SLANGC).
+            if (deps.slangc(b)) |sc| run.addPrefixedFileArg("--slangc=", sc);
             // Editor suites load the example extension from <prefix>/extensions.
             if (is_editor) for (ext_installs.items) |s| {
                 run.step.dependOn(s);

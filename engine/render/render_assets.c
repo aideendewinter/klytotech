@@ -15,6 +15,11 @@ struct KlySceneAssets {
     KlyAssetDb *db;
     KlyVec(SceneModel) models;
     KlyMap index; /* guid -> index + 1 */
+    /* cooked image paths by GUID, refreshed on the main thread with the
+     * models, so HLOD atlas bakes (job threads) map images without
+     * touching the database */
+    KlyVec(char *) image_paths;
+    KlyMap image_index; /* guid -> index + 1 */
 };
 
 enum { TEX_BASE, TEX_NORMAL, TEX_MR, TEX_EMISSIVE, TEX_OCCLUSION, TEX_COUNT };
@@ -25,29 +30,59 @@ typedef struct SceneMaterial {
     uint64_t tex[TEX_COUNT];
 } SceneMaterial;
 
+/* A baked material atlas and the texture keys its material refers to
+ * (base colour, normal, ORM): images that live in memory, not in the
+ * asset database. */
+typedef struct SceneAtlas {
+    KlyHlodAtlas atlas;
+    uint64_t keys[3];
+} SceneAtlas;
+
 struct KlySceneBatch {
     KlyZoneBatch batch;
     SceneMaterial *mats;
     uint32_t mat_count;
+    SceneAtlas atlas; /* HLOD batches with a baked atlas (size 0 = none) */
 };
 
 struct KlySceneHlod {
     KlyHlodMesh mesh;
     SceneMaterial *mats;
     uint32_t mat_count;
+    SceneAtlas atlas;
 };
+
+#define HLOD_ATLAS_SIZE 512u
+#define ATLAS_SOURCE_PX 256u /* source textures are sampled at about this size */
 
 /* ---- library ---- */
 
 /* Maps models cooked since the last call and remaps recooked ones (their
  * cook key changed): the hot-reload hook. Zones already uploaded keep their
  * own GPU copy, so dropping an old mapping never affects what is drawn. */
+static void note_image(KlySceneAssets *a, const KlyAssetInfo *info) {
+    KlyStrBuf sb = { 0 };
+    if (kly_assets_cooked_path(a->db, info->ref, &sb)) {
+        uint64_t at = kly_map_get_or(&a->image_index, info->ref, 0);
+        if (at && strcmp(a->image_paths.data[at - 1], kly_sb_cstr(&sb)) != 0) {
+            kly_free(a->image_paths.data[at - 1]);
+            a->image_paths.data[at - 1] = kly_strdup(kly_sb_cstr(&sb));
+        } else if (!at) {
+            kly_vec_push(&a->image_paths, kly_strdup(kly_sb_cstr(&sb)));
+            kly_map_set(&a->image_index, info->ref, a->image_paths.len);
+        }
+    }
+    kly_sb_free(&sb);
+}
+
 static uint32_t map_new_models(KlySceneAssets *a) {
     if (!a->db) return 0;
     uint32_t changed = 0;
     for (uint32_t i = 0, n = kly_assets_count(a->db); i < n; ++i) {
         KlyAssetInfo info;
-        if (!kly_assets_at(a->db, i, &info) || info.type != KLY_ASSET_MODEL) continue;
+        if (!kly_assets_at(a->db, i, &info)) continue;
+        if (info.type == KLY_ASSET_IMAGE) note_image(a, &info);
+        if (info.type != KLY_ASSET_MODEL) continue;
         uint64_t have = kly_map_get_or(&a->index, info.ref, 0);
         if (have && a->models.data[have - 1].view.header->cook_key == info.cook_key) continue;
         SceneModel m = { .guid = info.ref };
@@ -80,6 +115,9 @@ void kly_scene_assets_destroy(KlySceneAssets *a) {
     kly_vec_foreach(SceneModel, m, &a->models) kly_cooked_unmap(&m->file);
     kly_vec_free(&a->models);
     kly_map_free(&a->index);
+    kly_vec_foreach(char *, p, &a->image_paths) kly_free(*p);
+    kly_vec_free(&a->image_paths);
+    kly_map_free(&a->image_index);
     kly_free(a);
 }
 
@@ -161,6 +199,7 @@ static uint32_t material(MatTable *t, const SceneModel *m, int32_t index) {
 /* Owned arrays behind a KlyMeshData. */
 typedef struct MeshArrays {
     KlyVec(KlyVec3) pos, nrm;
+    KlyVec(KlyVec3) mpos, mnrm; /* the morph pair's shape (world shifts), parallel to pos */
     KlyVec(KlyVec2) uv;
     KlyVec(KlyVec4) tan;
     KlyVec(uint32_t) idx;
@@ -170,6 +209,8 @@ typedef struct MeshArrays {
 static void arrays_free(MeshArrays *a) {
     kly_vec_free(&a->pos);
     kly_vec_free(&a->nrm);
+    kly_vec_free(&a->mpos);
+    kly_vec_free(&a->mnrm);
     kly_vec_free(&a->uv);
     kly_vec_free(&a->tan);
     kly_vec_free(&a->idx);
@@ -199,11 +240,31 @@ static bool mesh_arrays(const SceneModel *m, uint32_t mesh, MatTable *mt, MeshAr
         }
         kly_vec_push(&a->subs, (KlySubmesh){ first, a->idx.len - first, material(mt, m, sm->material) });
     }
+    /* the morph pair (verified at import: same submeshes, vertex counts and order) */
+    uint32_t pair = v->morph_pairs ? v->morph_pairs[mesh] : UINT32_MAX;
+    if (pair != UINT32_MAX && pair < v->mesh_count) {
+        const KlyCookedMesh *pm = &v->meshes[pair];
+        for (uint32_t s = pm->first_submesh; s < pm->first_submesh + pm->submesh_count && s < v->submesh_count; ++s) {
+            const KlyCookedSubmesh *sm = &v->submeshes[s];
+            if (sm->flags & KLY_SUBMESH_PORTAL) continue;
+            for (uint32_t i = 0; i < sm->vertex_count && sm->base_vertex + i < v->vertex_count; ++i) {
+                const KlyCookedVertex *cv = &v->vertices[sm->base_vertex + i];
+                kly_vec_push(&a->mpos, kly_v3(cv->position[0], cv->position[1], cv->position[2]));
+                kly_vec_push(&a->mnrm, kly_v3(cv->normal[0], cv->normal[1], cv->normal[2]));
+            }
+        }
+        if (a->mpos.len != a->pos.len) { /* not parallel after all: no morphing */
+            kly_vec_clear(&a->mpos);
+            kly_vec_clear(&a->mnrm);
+        }
+    }
     return a->idx.len > 0;
 }
 
 static KlyMeshData arrays_view(const MeshArrays *a) {
+    bool morph = a->mpos.len && a->mpos.len == a->pos.len;
     return (KlyMeshData){ .positions = a->pos.data, .normals = a->nrm.data, .uvs = a->uv.data, .tangents = a->tan.data,
+                          .morph_positions = morph ? a->mpos.data : NULL, .morph_normals = morph ? a->mnrm.data : NULL,
                           .vertex_count = a->pos.len, .indices = a->idx.data, .index_count = a->idx.len,
                           .submeshes = a->subs.data, .submesh_count = a->subs.len };
 }
@@ -276,8 +337,10 @@ KlySceneBatch *kly_scene_cook(const KlySceneAssets *a, const KlySceneInstance *i
     if (ci.len) {
         b = KLY_NEW(KlySceneBatch);
         KlyMaterialDesc *descs = plain_descs(ms.mt.mats.data, ms.mt.mats.len);
+        /* kit pieces drawn instanced get mesh LODs (render.mesh_lod_bias) */
         KlyZoneCookDesc d = { .meshes = meshes.data, .mesh_count = meshes.len, .instances = ci.data,
-                              .instance_count = ci.len, .materials = descs, .material_count = ms.mt.mats.len };
+                              .instance_count = ci.len, .materials = descs, .material_count = ms.mt.mats.len,
+                              .lod_levels = KLY_MAX_MESH_LODS };
         if (!kly_zone_cook(&d, &b->batch)) {
             kly_free(b);
             b = NULL;
@@ -301,13 +364,134 @@ uint32_t kly_scene_batch_texture_count(const KlySceneBatch *b) {
     return n;
 }
 
-size_t kly_scene_batch_bytes(const KlySceneBatch *b) { return b ? b->batch.blob_size + sizeof(SceneMaterial) * b->mat_count : 0; }
+size_t kly_scene_batch_bytes(const KlySceneBatch *b) {
+    if (!b) return 0;
+    size_t atlas = b->atlas.atlas.size ? (size_t)(b->atlas.atlas.mip_offset[b->atlas.atlas.mip_count - 1] + 4) * 3 : 0;
+    return b->batch.blob_size + sizeof(SceneMaterial) * b->mat_count + atlas;
+}
 
 void kly_scene_batch_free(KlySceneBatch *b) {
     if (!b) return;
+    kly_hlod_atlas_free(&b->atlas.atlas);
     kly_zone_batch_free(&b->batch);
     kly_free(b->mats);
     kly_free(b);
+}
+
+/* ---- HLOD material atlases ---- */
+
+static KlyFormat texture_format(uint32_t pf, bool linear);
+
+/* A texture as CPU pixels for baking: a cooked image (a mip of at most
+ * ATLAS_SOURCE_PX, BC1-5 decoded) or a child node's atlas. */
+typedef struct CpuImage {
+    uint8_t *rgba;
+    KlyAtlasImage view;
+} CpuImage;
+
+static bool atlas_image(const SceneAtlas *at, uint64_t key, CpuImage *out) {
+    for (int k = 0; k < 3 && at->atlas.size; k++) {
+        if (at->keys[k] != key) continue;
+        uint32_t m = 0;
+        while (m + 1 < at->atlas.mip_count && (at->atlas.size >> m) > ATLAS_SOURCE_PX) m++;
+        const uint8_t *px = (k == 0 ? at->atlas.base : k == 1 ? at->atlas.normal : at->atlas.orm) + at->atlas.mip_offset[m];
+        uint32_t s = KLY_MAX(at->atlas.size >> m, 1u);
+        out->rgba = NULL;
+        out->view = (KlyAtlasImage){ s, s, px };
+        return true;
+    }
+    return false;
+}
+
+static bool load_cpu_image(const KlySceneAssets *a, uint64_t guid, KlySceneHlod *const *children, uint32_t nchildren,
+                           CpuImage *out) {
+    memset(out, 0, sizeof *out);
+    if (!guid) return false;
+    for (uint32_t c = 0; c < nchildren; c++)
+        if (atlas_image(&children[c]->atlas, guid, out)) return true;
+    uint64_t at = a ? kly_map_get_or(&a->image_index, guid, 0) : 0;
+    KlyMappedFile f;
+    if (!at || !kly_cooked_map(a->image_paths.data[at - 1], &f)) return false;
+    KlyImageView iv;
+    bool ok = false;
+    if (kly_cooked_image_view(f.data, f.size, &iv) && iv.info->mip_count) {
+        uint32_t m = 0;
+        while (m + 1 < iv.info->mip_count && KLY_MAX(iv.mips[m].width, iv.mips[m].height) > ATLAS_SOURCE_PX) m++;
+        uint32_t w = iv.mips[m].width, h = iv.mips[m].height;
+        const uint8_t *src = iv.pixels + iv.mips[m].offset;
+        KlyFormat fmt = texture_format(iv.info->format, true);
+        out->rgba = kly_alloc((size_t)w * h * 4);
+        if (fmt == KLY_FORMAT_RGBA8_UNORM && iv.mips[m].size >= (uint64_t)w * h * 4) {
+            memcpy(out->rgba, src, (size_t)w * h * 4);
+            ok = true;
+        } else {
+            ok = kly_bc_decode_rgba8(fmt, src, w, h, out->rgba); /* BC1-5; float and BC6H/7 sources bake as factors */
+        }
+        if (ok) out->view = (KlyAtlasImage){ w, h, out->rgba };
+        else kly_free(out->rgba), out->rgba = NULL;
+    }
+    kly_cooked_unmap(&f);
+    return ok;
+}
+
+/* Bakes an atlas for a freshly simplified node: h->mats become the atlas
+ * material plus the kept (transparent) source materials. */
+static void hlod_atlas(const KlySceneAssets *a, KlySceneHlod *h, KlySceneHlod *const *children, uint32_t nchildren) {
+    if (!h->mesh.index_count || !h->mat_count) return;
+    uint32_t nsrc = h->mat_count;
+    KlyHlodAtlasMaterial *am = KLY_NEW_ARRAY(KlyHlodAtlasMaterial, h->mat_count);
+    CpuImage *imgs = KLY_NEW_ARRAY(CpuImage, (size_t)h->mat_count * 4);
+    bool double_sided = false;
+    for (uint32_t m = 0; m < h->mat_count; m++) {
+        const SceneMaterial *sm = &h->mats[m];
+        am[m].desc = sm->desc;
+        double_sided |= (sm->desc.flags & KLY_RENDER_MATERIAL_DOUBLE_SIDED) != 0;
+        static const int slots[4] = { TEX_BASE, TEX_NORMAL, TEX_MR, TEX_OCCLUSION };
+        KlyAtlasImage *views[4] = { &am[m].base, &am[m].normal, &am[m].metal_rough, &am[m].occlusion };
+        for (int k = 0; k < 4; k++)
+            if (load_cpu_image(a, sm->tex[slots[k]], children, nchildren, &imgs[m * 4 + k])) *views[k] = imgs[m * 4 + k].view;
+    }
+    KlyHlodAtlas atlas;
+    if (kly_hlod_bake_atlas(&h->mesh, am, h->mat_count, HLOD_ATLAS_SIZE, &atlas)) {
+        uint64_t mh = kly_hlod_mesh_hash(&h->mesh);
+        SceneAtlas sa = { atlas, { kly_hash_combine(mh, 0x61746c6173ull), kly_hash_combine(mh, 0x61746c6e6dull),
+                                   kly_hash_combine(mh, 0x61746f726dull) } };
+        /* material 0: the atlas; then every source material (only the
+         * transparent ones are still referenced, as material + 1) */
+        SceneMaterial *mats = KLY_NEW_ARRAY(SceneMaterial, h->mat_count + 1);
+        SceneMaterial *am0 = &mats[0];
+        *am0 = (SceneMaterial){ .desc = { .base_color = { 1, 1, 1, 1 }, .roughness = 1, .metallic = 1, .normal_scale = 1,
+                                          .occlusion_strength = 1, .base_color_texture = KLY_BINDLESS_NONE } };
+        if (atlas.alpha_mask) {
+            am0->desc.flags |= KLY_RENDER_MATERIAL_ALPHA_MASK;
+            am0->desc.alpha_cutoff = atlas.alpha_cutoff;
+        }
+        if (double_sided) am0->desc.flags |= KLY_RENDER_MATERIAL_DOUBLE_SIDED;
+        am0->tex[TEX_BASE] = sa.keys[0];
+        am0->tex[TEX_NORMAL] = sa.keys[1];
+        am0->tex[TEX_MR] = sa.keys[2];
+        am0->tex[TEX_OCCLUSION] = sa.keys[2]; /* R of the ORM image */
+        memcpy(mats + 1, h->mats, sizeof(SceneMaterial) * h->mat_count);
+        kly_free(h->mats);
+        h->mats = mats;
+        h->mat_count++;
+        h->atlas = sa;
+    }
+    for (uint32_t i = 0; i < nsrc * 4; i++) kly_free(imgs[i].rgba);
+    kly_free(imgs);
+    kly_free(am);
+}
+
+static void scene_atlas_copy(SceneAtlas *dst, const SceneAtlas *src) {
+    *dst = *src;
+    if (!src->atlas.size) return;
+    uint64_t bytes = src->atlas.mip_offset[src->atlas.mip_count - 1] + 4; /* last mip is 1x1 */
+    dst->atlas.base = kly_alloc((size_t)bytes);
+    dst->atlas.normal = kly_alloc((size_t)bytes);
+    dst->atlas.orm = kly_alloc((size_t)bytes);
+    memcpy(dst->atlas.base, src->atlas.base, (size_t)bytes);
+    memcpy(dst->atlas.normal, src->atlas.normal, (size_t)bytes);
+    memcpy(dst->atlas.orm, src->atlas.orm, (size_t)bytes);
 }
 
 /* ---- HLOD ---- */
@@ -345,6 +529,7 @@ KlySceneHlod *kly_scene_hlod_bake_parts(const KlySceneAssets *a, const KlySceneI
             h = NULL;
         } else {
             h->mats = take_mats(&ms.mt, &h->mat_count);
+            hlod_atlas(a, h, NULL, 0);
         }
     }
     kly_free(subs);
@@ -386,6 +571,7 @@ KlySceneHlod *kly_scene_hlod_bake_parent(KlySceneHlod *const *children, const Kl
     }
     h->mats = mats.data;
     h->mat_count = mats.len;
+    hlod_atlas(NULL, h, children, count); /* sources: the children's atlases (and kept materials) */
     return h;
 }
 
@@ -405,6 +591,7 @@ KlySceneBatch *kly_scene_hlod_batch(const KlySceneHlod *m) {
     b->mat_count = m->mat_count;
     b->mats = KLY_NEW_ARRAY(SceneMaterial, m->mat_count ? m->mat_count : 1);
     if (m->mat_count) memcpy(b->mats, m->mats, m->mat_count * sizeof *b->mats);
+    scene_atlas_copy(&b->atlas, &m->atlas);
     return b;
 }
 
@@ -412,6 +599,7 @@ float kly_scene_hlod_error(const KlySceneHlod *m) { return m ? m->mesh.error : 0
 
 void kly_scene_hlod_free(KlySceneHlod *m) {
     if (!m) return;
+    kly_hlod_atlas_free(&m->atlas.atlas);
     kly_hlod_mesh_free(&m->mesh);
     kly_free(m->mats);
     kly_free(m);
@@ -438,12 +626,61 @@ static KlyFormat texture_format(uint32_t pf, bool linear) {
     }
 }
 
+/* A cooked image kept mapped as a streamed texture's source. */
+typedef struct ImageSource {
+    KlyMappedFile file;
+    KlyImageView view;
+} ImageSource;
+
+static bool image_mip(void *user, uint32_t mip, KlyTextureMip *out) {
+    const ImageSource *s = user;
+    if (mip >= s->view.info->mip_count) return false;
+    *out = (KlyTextureMip){ s->view.pixels + s->view.mips[mip].offset, s->view.mips[mip].size };
+    return true;
+}
+
+static void image_release(void *user) {
+    ImageSource *s = user;
+    kly_cooked_unmap(&s->file);
+    kly_free(s);
+}
+
 /* One reference to the texture of image `guid` used as colour or data;
  * the key is recorded in refs for the zone to release. */
 typedef KlyVec(uint64_t) U64Vec;
 
-static uint32_t texture_ref(KlySceneAssets *a, KlyRenderer *r, uint64_t guid, bool linear, U64Vec *refs) {
+/* An atlas image of the batch as a texture (key = the atlas key). */
+static uint32_t atlas_ref(KlyRenderer *r, const SceneAtlas *at, uint64_t key, bool linear, U64Vec *refs) {
+    int kind = -1;
+    for (int k = 0; k < 3; k++)
+        if (at->keys[k] == key) kind = k;
+    if (kind < 0) return KLY_BINDLESS_NONE;
+    uint64_t tkey = kly_hash_combine(key, linear ? 0x6c696e656172ull : 0x73726762ull);
+    uint32_t idx;
+    if (kly_renderer_texture_find(r, tkey) != KLY_BINDLESS_NONE) {
+        idx = kly_renderer_texture_acquire(r, tkey, NULL);
+    } else {
+        const uint8_t *px = kind == 0 ? at->atlas.base : kind == 1 ? at->atlas.normal : at->atlas.orm;
+        KlyTextureMip mips[16];
+        for (uint32_t m = 0; m < at->atlas.mip_count; m++) {
+            uint32_t s = KLY_MAX(at->atlas.size >> m, 1u);
+            mips[m] = (KlyTextureMip){ px + at->atlas.mip_offset[m], (uint64_t)s * s * 4 };
+        }
+        KlyRenderTextureDesc d = { .format = linear ? KLY_FORMAT_RGBA8_UNORM : KLY_FORMAT_RGBA8_SRGB, .width = at->atlas.size,
+                                   .height = at->atlas.size, .mip_count = at->atlas.mip_count, .mips = mips,
+                                   .name = "hlod atlas" };
+        idx = kly_renderer_texture_acquire(r, tkey, &d);
+    }
+    if (idx != KLY_BINDLESS_NONE) kly_vec_push(refs, tkey);
+    return idx;
+}
+
+static uint32_t texture_ref(KlySceneAssets *a, KlyRenderer *r, const SceneAtlas *atlas, uint64_t guid, bool linear, U64Vec *refs) {
     if (!guid) return KLY_BINDLESS_NONE;
+    if (atlas->atlas.size) {
+        for (int k = 0; k < 3; k++)
+            if (atlas->keys[k] == guid) return atlas_ref(r, atlas, guid, linear, refs);
+    }
     /* Keyed by the cook too: a recooked image is a new texture, while zones
      * cooked before keep (and eventually release) the old one. */
     KlyAssetInfo info;
@@ -453,18 +690,27 @@ static uint32_t texture_ref(KlySceneAssets *a, KlyRenderer *r, uint64_t guid, bo
     if (kly_renderer_texture_find(r, key) != KLY_BINDLESS_NONE) {
         idx = kly_renderer_texture_acquire(r, key, NULL);
     } else if (a->db) {
-        KlyMappedFile f;
-        if (!kly_assets_map(a->db, guid, &f)) return KLY_BINDLESS_NONE;
-        KlyImageView iv;
-        if (kly_cooked_image_view(f.data, f.size, &iv)) {
-            KlyTextureMip mips[16];
-            uint32_t n = KLY_MIN(iv.info->mip_count, 16u);
-            for (uint32_t m = 0; m < n; m++) mips[m] = (KlyTextureMip){ iv.pixels + iv.mips[m].offset, iv.mips[m].size };
-            KlyRenderTextureDesc d = { .format = texture_format(iv.info->format, linear), .width = iv.info->width,
-                                       .height = iv.info->height, .mip_count = n, .mips = mips, .name = "material texture" };
-            if (d.format != KLY_FORMAT_UNDEFINED) idx = kly_renderer_texture_acquire(r, key, &d);
+        /* The mapping stays open as the texture's source: a streaming
+         * renderer reads further mips from it later (the OS pages them in). */
+        ImageSource *src = KLY_NEW(ImageSource);
+        if (!kly_assets_map(a->db, guid, &src->file)) {
+            kly_free(src);
+            return KLY_BINDLESS_NONE;
         }
-        kly_cooked_unmap(&f);
+        if (kly_cooked_image_view(src->file.data, src->file.size, &src->view)) {
+            KlyTextureMip mips[16];
+            uint32_t n = KLY_MIN(src->view.info->mip_count, 16u);
+            for (uint32_t m = 0; m < n; m++) image_mip(src, m, &mips[m]);
+            KlyTextureSource ts = { src, image_mip, image_release };
+            KlyRenderTextureDesc d = { .format = texture_format(src->view.info->format, linear), .width = src->view.info->width,
+                                       .height = src->view.info->height, .mip_count = n, .mips = mips, .name = "material texture",
+                                       .source = &ts };
+            if (d.format != KLY_FORMAT_UNDEFINED) {
+                idx = kly_renderer_texture_acquire(r, key, &d); /* takes over the source */
+                src = NULL;
+            }
+        }
+        if (src) image_release(src);
     }
     if (idx != KLY_BINDLESS_NONE) kly_vec_push(refs, key);
     return idx;
@@ -478,13 +724,13 @@ KlyRenderZone *kly_scene_upload(KlySceneAssets *a, KlyRenderer *r, const KlyScen
         const SceneMaterial *sm = &b->mats[i];
         KlyMaterialDesc *d = &descs[i];
         *d = sm->desc;
-        d->base_color_texture = texture_ref(a, r, sm->tex[TEX_BASE], false, &refs);
+        d->base_color_texture = texture_ref(a, r, &b->atlas, sm->tex[TEX_BASE], false, &refs);
         static const uint32_t bits[TEX_COUNT] = { 0, KLY_MATERIAL_TEX_NORMAL, KLY_MATERIAL_TEX_METAL_ROUGH,
                                                   KLY_MATERIAL_TEX_EMISSIVE, KLY_MATERIAL_TEX_OCCLUSION };
         uint32_t *slots[TEX_COUNT] = { NULL, &d->normal_texture, &d->metal_rough_texture, &d->emissive_texture,
                                        &d->occlusion_texture };
         for (int t = TEX_NORMAL; t < TEX_COUNT; t++) {
-            uint32_t idx = texture_ref(a, r, sm->tex[t], t != TEX_EMISSIVE, &refs);
+            uint32_t idx = texture_ref(a, r, &b->atlas, sm->tex[t], t != TEX_EMISSIVE, &refs);
             if (idx == KLY_BINDLESS_NONE) continue;
             *slots[t] = idx;
             d->texture_mask |= bits[t];

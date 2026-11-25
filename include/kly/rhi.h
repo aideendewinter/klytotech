@@ -25,7 +25,9 @@
  * - Resources are shared between queue families (concurrent sharing), so
  *   crossing queues needs a semaphore wait (KlySyncPoint) but no ownership
  *   transfer.
- * - Texture state is tracked per texture, not per mip or layer. */
+ * - The render graph tracks texture state per texture; explicit barriers
+ *   (KlyBarrier) can address a range of mips and layers, so one mip or
+ *   layer can be uploaded while the others keep their contents. */
 #ifndef KLY_RHI_H
 #define KLY_RHI_H
 
@@ -487,6 +489,12 @@ typedef struct KlyBarrier {
      * NONE the barrier still waits for all earlier work on the queue, so
      * reused memory is safe. */
     bool discard;
+    /* Textures: mips [base_mip, +mip_count) of layers [base_layer,
+     * +layer_count); a count of 0 means "to the last one", so a zeroed
+     * range is the whole texture. The other subresources keep their
+     * contents and layouts. */
+    uint32_t base_mip, mip_count;
+    uint32_t base_layer, layer_count;
 } KlyBarrier;
 
 typedef enum KlyLoadOp { KLY_LOAD_CLEAR, KLY_LOAD_LOAD, KLY_LOAD_DONT_CARE } KlyLoadOp;
@@ -549,6 +557,9 @@ void kly_cmd_copy_buffer(KlyCmd *cmd, KlyBuffer src, uint64_t src_offset, KlyBuf
 /* Whole mip level of one layer; tightly packed. Texture must be in TRANSFER_WRITE. */
 void kly_cmd_copy_buffer_to_texture(KlyCmd *cmd, KlyBuffer src, uint64_t src_offset,
                                     KlyTexture dst, uint32_t mip, uint32_t layer);
+/* Mip 0 of layer 0 into another texture of the same size and format
+ * (src in TRANSFER_READ, dst in TRANSFER_WRITE). */
+void kly_cmd_copy_texture(KlyCmd *cmd, KlyTexture src, KlyTexture dst);
 /* Texture must be in TRANSFER_READ. */
 void kly_cmd_copy_texture_to_buffer(KlyCmd *cmd, KlyTexture src, uint32_t mip, uint32_t layer,
                                     KlyBuffer dst, uint64_t dst_offset);
@@ -585,11 +596,14 @@ typedef struct KlyDispatchIndirect { uint32_t x, y, z; } KlyDispatchIndirect;
 
 bool kly_rhi_upload_buffer_now(KlyRhi *rhi, KlyBuffer dst, uint64_t offset, const void *data,
                                uint64_t size);
-/* Leaves the texture in `final_access`. Previous contents are discarded. */
+/* Replaces one subresource (mip, layer) and leaves it in `final_access`;
+ * the other mips and layers keep their contents and layouts. The first
+ * upload into a texture brings all of it into `final_access`. */
 bool kly_rhi_upload_texture_now(KlyRhi *rhi, KlyTexture dst, uint32_t mip, uint32_t layer,
                                 const void *data, uint64_t size, uint32_t final_access);
 /* Mips [0, count) of layer 0 in one submission (each one tightly packed),
- * leaving the texture in `final_access`. Previous contents are discarded. */
+ * leaving them in `final_access` (like kly_rhi_upload_texture_now: other
+ * subresources keep theirs, except on the first upload). */
 bool kly_rhi_upload_texture_mips_now(KlyRhi *rhi, KlyTexture dst, const void *const *data, const uint64_t *sizes,
                                      uint32_t count, uint32_t final_access);
 /* A rectangle of one mip level (uncompressed formats; rows `row_bytes`
@@ -642,7 +656,14 @@ typedef struct KlySwapchainDesc {
 
 KlySwapchain *kly_rhi_swapchain_create(KlyRhi *rhi, const KlySwapchainDesc *desc);
 void kly_rhi_swapchain_destroy(KlyRhi *rhi, KlySwapchain *sc);
+/* Rebuilds the swapchain at a new size. On failure the previous swapchain,
+ * its images, format and size stay as they were (try again later). */
 bool kly_rhi_swapchain_resize(KlyRhi *rhi, KlySwapchain *sc, uint32_t width, uint32_t height);
+/* Present mode: vsync = FIFO; otherwise MAILBOX, else IMMEDIATE when the
+ * surface has them. Rebuilds the swapchain when it changes (state kept on
+ * failure, like a resize). kly_rhi_swapchain_vsync reports the mode in use. */
+bool kly_rhi_swapchain_set_vsync(KlyRhi *rhi, KlySwapchain *sc, bool vsync);
+bool kly_rhi_swapchain_vsync(const KlySwapchain *sc);
 KlyFormat kly_rhi_swapchain_format(const KlySwapchain *sc);
 /* The image to render this frame, in access NONE (contents undefined); null
  * when the swapchain is out of date (resize and retry). */

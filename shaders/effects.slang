@@ -247,39 +247,18 @@ void cs_fog_integrate(uint3 id: SV_DispatchThreadID) {
     }
 }
 
-float4 fog_load(uint b, uint4 dims, int2 xy, int z) {
-    if (z < 0) return float4(0, 0, 0, 1);
-    xy = clamp(xy, int2(0, 0), int2(dims.xy) - 1);
-    uint at = ((uint(z) * dims.y + uint(xy.y)) * dims.x + uint(xy.x)) * 16;
-    return asfloat(buf(b).Load4(at));
-}
-
 // Output: rgb = in-scattered light, a = 1 - transmittance, blended with
-// ONE / ONE_MINUS_SRC_ALPHA over the HDR image.
+// ONE / ONE_MINUS_SRC_ALPHA over the HDR image (lighting.slang froxel_fog;
+// transparent surfaces apply the same lookup themselves).
 [shader("fragment")]
 float4 fs_fog_apply(FullscreenOut i) : SV_Target {
     RWByteAddressBuffer vb = buf(pc.view);
-    uint4 dims = vb.Load4(VIEW_FOG_DIMS);
     float4 fz = asfloat(vb.Load4(VIEW_FOG_Z));
     float4 screen = asfloat(vb.Load4(VIEW_SCREEN));
     int2 px = int2(i.pos.xy);
     float depth = tex(pc.aux).Load(int3(px, 0)).r;
     float d = depth >= 1.0 ? fz.y : -view_position(load_mat(pc.view, VIEW_INV_PROJ), (float2(px) + 0.5) * screen.zw, depth).z;
-    // stored slice z holds the integral up to its far boundary
-    float sz = clamp(log(max(d, 1e-4)) * fz.z - fz.w, 0.0, float(dims.z)) - 1.0;
-    int z0 = int(floor(sz));
-    float fzw = sz - float(z0);
-    float2 f = i.pos.xy / float(dims.w) - 0.5;
-    int2 b = int2(floor(f));
-    float2 w = f - float2(b);
-    float4 r = float4(0, 0, 0, 0);
-    for (int k = 0; k < 4; k++) {
-        int2 o = int2(k & 1, k >> 1);
-        float wx = (o.x != 0 ? w.x : 1.0 - w.x) * (o.y != 0 ? w.y : 1.0 - w.y);
-        float4 a = fog_load(pc.src, dims, b + o, min(z0, int(dims.z) - 1));
-        float4 c = fog_load(pc.src, dims, b + o, min(z0 + 1, int(dims.z) - 1));
-        r += lerp(a, c, fzw) * wx;
-    }
+    float4 r = froxel_fog(pc.view, i.pos.xy, d);
     return float4(r.rgb, 1.0 - r.a);
 }
 
@@ -413,9 +392,9 @@ float4 fs_dof_composite(FullscreenOut i) : SV_Target {
 }
 
 // ---- motion blur ----------------------------------------------------------------------------
-// Per-pixel motion from reprojecting the depth with the previous frame's
-// view-projection (camera motion, which moves static and dynamic geometry
-// alike), scaled by the shutter (p0, fraction of a frame) and capped at p1
+// Per-pixel motion: moving zones' motion vectors where there are any (the
+// velocity target), elsewhere reprojecting the depth with the previous
+// frame's view-projection (camera motion), scaled by the shutter (p0, fraction of a frame) and capped at p1
 // pixels; 12 taps centred on the pixel, skipping taps much closer to the
 // camera than it (no foreground smeared over the background).
 
@@ -427,10 +406,17 @@ float4 fs_motion_blur(FullscreenOut i) : SV_Target {
     float4x4 inv_vp = load_mat(pc.view, VIEW_INV_UNJIT_VP);
     float2 ndc = (float2(px) + 0.5) * pc.dst_texel * 2.0 - 1.0;
     // background pixels move like a point far away
-    float4 w = mat_point(inv_vp, float3(ndc, min(depth, 0.99999)));
-    float4 prev = mat_point(load_mat(pc.view, VIEW_PREV_VP), w.xyz / w.w);
-    if (prev.w <= 1e-6) return float4(c, 1.0);
-    float2 vel = (ndc - prev.xy / prev.w) * 0.5 / pc.dst_texel; // pixels this frame
+    float2 vel;
+    // out_buf (PostPush.aux3): the moving zones' motion vectors
+    float2 mv = pc.out_buf != 0xffffffffu ? tex(pc.out_buf).Load(int3(px, 0)).rg : float2(1e5, 1e5);
+    if (mv.x < 30000.0) {
+        vel = -mv * 0.5 / pc.dst_texel; // previous - current NDC -> pixels moved this frame
+    } else {
+        float4 w = mat_point(inv_vp, float3(ndc, min(depth, 0.99999)));
+        float4 prev = mat_point(load_mat(pc.view, VIEW_PREV_VP), w.xyz / w.w);
+        if (prev.w <= 1e-6) return float4(c, 1.0);
+        vel = (ndc - prev.xy / prev.w) * 0.5 / pc.dst_texel; // pixels this frame
+    }
     vel *= pc.p0;
     float len = length(vel);
     if (len < 0.5) return float4(c, 1.0);

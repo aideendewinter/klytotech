@@ -2,6 +2,7 @@
  *
  *   render_cook.c      zone batching (CPU)
  *   render_hlod.c      HLOD baking (CPU)
+ *   render_atlas.c     HLOD material atlases: charts, packing, baking (CPU)
  *   render_cull.c      CPU culling references, HiZ pyramid
  *   render_renderer.c  renderer, pipelines, settings, zones, view history
  *   render_texture.c   GUID-keyed texture residency, BCn decode
@@ -25,6 +26,7 @@ _Static_assert(sizeof(KlyGpuCluster) == 64, "KlyGpuCluster layout is shared with
 _Static_assert(sizeof(KlyGpuInstance) == 96, "KlyGpuInstance layout is shared with shaders");
 _Static_assert(sizeof(KlyDrawItem) == 8, "KlyDrawItem layout is shared with shaders");
 _Static_assert(sizeof(KlyDrawGroup) == 24, "KlyDrawGroup layout is shared with shaders");
+_Static_assert(sizeof(KlyGpuMorph) == 16, "KlyGpuMorph layout is shared with shaders");
 
 /* Octahedral encoding of a unit vector as snorm16x2. */
 uint32_t render_oct_encode(KlyVec3 n);
@@ -117,8 +119,14 @@ typedef struct DrawPush {
     uint32_t draw_flags; /* DRAW_* */
     float zone_offset[3];
     uint32_t frame;
+    /* motion (velocity pass): last frame's instances and vertex positions, NONE = as now */
+    uint32_t prev_instances, prev_positions;
+    uint32_t depth;    /* velocity pass: the view's depth (visibility test) */
+    uint32_t textures; /* residency table of streamed textures (NONE without streaming) */
+    uint32_t morph;    /* the zone's KlyGpuMorph buffer (NONE without) */
+    float morph_t;     /* KlyViewZone.morph */
 } DrawPush;
-_Static_assert(sizeof(DrawPush) == 48, "layout shared with shaders/render_common.slang");
+_Static_assert(sizeof(DrawPush) == 72, "layout shared with shaders/render_common.slang");
 enum { DRAW_FADE_COMPLEMENT = 1, DRAW_FLIP = 2 };
 
 typedef struct CullPush {
@@ -127,22 +135,25 @@ typedef struct CullPush {
     float zone_offset[3];
     uint32_t hiz_width, hiz_height;
     uint32_t item_base, group_base, late, phase, hiz_view;
+    uint32_t item_lods, lod_groups; /* mesh LODs (NONE = none) */
+    float lod_scale;                /* KlyCullView.lod_scale */
 } CullPush;
-_Static_assert(sizeof(CullPush) == 88, "layout shared with shaders/cull.slang");
+_Static_assert(sizeof(CullPush) == 100, "layout shared with shaders/cull.slang");
 
 typedef struct PostPush {
     uint32_t src, aux, aux2, sampler, view, flags;
     float p0, p1;
     float src_texel[2], dst_texel[2];
     float p2, p3;
-    uint32_t frame, pad;
+    uint32_t frame;
+    uint32_t aux3; /* TAA, motion blur: the velocity texture (KLY_BINDLESS_NONE without one) */
 } PostPush;
 _Static_assert(sizeof(PostPush) == 64, "layout shared with shaders/post.slang");
 
 /* ---- Pipelines ---- */
 
 /* Mesh pass kinds; variants by a 5-bit key. */
-enum { RP_DEPTH, RP_BASIC, RP_PBR, RP_SHADOW, RP_MASK, RP_COUNT };
+enum { RP_DEPTH, RP_BASIC, RP_PBR, RP_SHADOW, RP_MASK, RP_VELOCITY, RP_COUNT };
 enum {
     PK_DOUBLE_SIDED = 1u << 0,
     PK_ALPHA_MASK = 1u << 1,
@@ -154,13 +165,35 @@ enum {
 uint32_t render_pipe_key(uint32_t group_key, bool dither);
 
 #define RENDER_HDR_FORMAT KLY_RENDER_HDR_FORMAT
+#define RENDER_VELOCITY_FORMAT KLY_FORMAT_RG16_FLOAT
+/* Velocity texels no moving zone wrote (camera motion from depth applies). */
+#define RENDER_VELOCITY_NONE 60000.0f
 
 typedef struct RenderTexture {
     uint64_t guid;
     KlyTexture tex;
-    uint32_t bindless;
+    uint32_t bindless; /* what materials hold: the image's index, or KLY_TEXTURE_STREAMED | slot */
     uint32_t refs;
+    /* streaming (render_texture.c): the image holds mips [resident, mips) */
+    bool streamed;
+    KlyFormat format, src_format;  /* uploaded / source format (BCn decoded on the CPU when not native) */
+    bool decode;
+    uint32_t width, height, mips;  /* mip 0 = source mip `skip` (texture quality) */
+    uint32_t skip;
+    KlyTextureSource source;       /* or owned copies */
+    uint8_t *owned;
+    uint64_t owned_off[16], owned_size[16];
+    uint32_t resident, wanted;
+    KlyTexture pending;
+    uint32_t pending_mip;
+    KlySyncPoint pending_sync;
+    float need, need_next;         /* on-screen size (px): last frame's, this frame's so far */
 } RenderTexture;
+
+typedef struct RenderShiftShader {
+    uint64_t name_hash;
+    KlyPipeline pipeline;
+} RenderShiftShader;
 
 struct KlyRenderer {
     KlyRhi *rhi;
@@ -171,6 +204,9 @@ struct KlyRenderer {
     KlyPipeline ao[2], ao_blur, fog_inject, fog_integrate, fog_apply;
     KlyPipeline exposure_histogram, exposure_adapt;
     KlyPipeline dof_prepare, dof_blur, dof_composite, motion_blur;
+    KlyPipeline easu, rcas, bilinear; /* upscaling (render_post.c) */
+    KlyVec(struct RenderShiftShader) shift_shaders; /* custom composites by name */
+    bool warned_shift;
     KlySampler linear;       /* materials: repeat, anisotropic */
     KlySampler linear_clamp; /* post */
     KlySampler point_clamp;  /* shadow gathers */
@@ -182,12 +218,22 @@ struct KlyRenderer {
     uint32_t texture_live;
     bool warned_bc;
     bool bc_native;
+    /* streaming */
+    bool streaming;
+    uint64_t texture_budget, upload_budget;
+    uint64_t stream_frame;      /* RHI frame index + 1 of the last update */
+    KlySyncPoint stream_wait;   /* uploads published so far (graphs wait for them) */
+    KlyVec(uint32_t) table;     /* residency table: slot -> image index (NONE = not resident) */
+    KlyBuffer table_bufs[KLY_MAX_FRAMES_IN_FLIGHT];
+    uint32_t table_cap;
     uint64_t frame; /* views built (dither and grain when there is no history) */
 };
 
 struct KlyRenderZone {
     KlyRenderer *r;
     KlyBuffer vertices, indices, clusters, instances, items, item_groups, groups, draws, materials;
+    KlyBuffer item_lods, lod_groups; /* mesh LODs; 0 without */
+    KlyBuffer morph; /* world-shift morph targets (KlyGpuMorph per vertex); 0 without */
     /* draw_count per group: static draws also go through draw-indirect-count,
      * since some drivers (lavapipe) keep the count buffer of an earlier
      * indirect-count draw for a later plain indirect draw */
@@ -198,7 +244,28 @@ struct KlyRenderZone {
     uint32_t *material_flags; /* per material, CPU copy */
     KlyAabb bounds;
     KlyVec(uint64_t) textures; /* adopted references */
+    /* Motion (kly_renderer_zone_set_transforms, _prev_positions): a zone
+     * whose instances move keeps CPU copies of this frame's and last
+     * frame's instances and writes them into per-frame-slot host buffers
+     * (in-flight frames keep reading their own). */
+    uint32_t instance_count;
+    KlyAabb *instance_bounds; /* per instance, instance space */
+    bool dynamic;
+    KlyGpuInstance *cur, *prev;
+    uint64_t cur_frame;       /* RHI frame of the last transform change */
+    bool moved;               /* prev differs from cur */
+    KlyBuffer dyn_instances[KLY_MAX_FRAMES_IN_FLIGHT], dyn_prev[KLY_MAX_FRAMES_IN_FLIGHT];
+    uint64_t dyn_written[KLY_MAX_FRAMES_IN_FLIGHT]; /* frame index + 1 each slot holds */
+    KlyBuffer prev_positions; /* skinning hook: last frame's vertex positions (float4 per vertex) */
 };
+
+/* The instance buffer of a zone this frame (its slot buffer when dynamic). */
+KlyBuffer render_zone_instances(const KlyRenderZone *z, KlyRhi *rhi);
+/* Before a dynamic zone is drawn in a frame: holds still when nothing moved
+ * it this frame and fills this slot's buffers. */
+void render_zone_motion_sync(KlyRenderZone *z);
+/* Last frame's instances (NONE when the zone never moved). */
+uint32_t render_zone_prev_instances(const KlyRenderZone *z, KlyRhi *rhi);
 
 struct KlyViewHistory {
     uint32_t frames;   /* since reset */
@@ -225,6 +292,18 @@ typedef struct RenderExposure {
 #define RENDER_EXPOSURE_BINS 64u
 
 KlyPipeline render_mesh_pipeline(KlyRenderer *r, uint32_t kind, uint32_t key);
+
+/* ---- Texture streaming (render_texture.c) ---- */
+
+/* Once per RHI frame (first view): publishes finished uploads, picks
+ * residency from last frame's needs and the budget, starts uploads, fills
+ * this frame slot's residency table, and makes `g` wait for the uploads. */
+void render_stream_update(KlyRenderer *r, KlyRenderGraph *g);
+/* A zone was drawn `px` pixels across: its textures need that much. */
+void render_stream_need(KlyRenderer *r, const KlyRenderZone *z, float px);
+/* This frame's residency table (NONE without streaming). */
+uint32_t render_stream_table(const KlyRenderer *r);
+void render_stream_destroy(KlyRenderer *r);
 /* Shadow resolution and filtering per quality level. */
 uint32_t render_shadow_resolution(uint32_t quality);
 uint32_t render_shadow_taps(uint32_t quality);
@@ -254,6 +333,7 @@ typedef struct RenderPostInput {
     uint32_t frame;
     float time_s;
     KlyRenderFocus focus;  /* depth of field when distance > 0 */
+    KlyRgTexture velocity; /* moving zones' motion vectors (0 = camera motion only) */
     KlyRgBuffer exposure_buf; /* auto exposure state (0 = fixed exposure) */
     float adapt_dt;        /* seconds to adapt over; < 0 = snap to the target */
 } RenderPostInput;

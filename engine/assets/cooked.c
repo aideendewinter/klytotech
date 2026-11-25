@@ -155,7 +155,13 @@ bool kly_cooked_model_view(const void *data, size_t size, KlyModelView *v) {
               get_array(d, h, KLY_FOURCC('P', 'R', 'T', 'L'), sizeof(KlyCookedPortal),
                         (const void **)&v->portals, &v->portal_count) &&
               get_array(d, h, STRS, 1, (const void **)&v->strings, &v->strings_size);
+    uint32_t pair_count = 0;
+    ok = ok && get_array(d, h, KLY_FOURCC('M', 'P', 'A', 'R'), sizeof(uint32_t), (const void **)&v->morph_pairs, &pair_count);
     if (!ok || (v->skin && skin_count != v->vertex_count)) return false;
+    if (v->morph_pairs && pair_count != v->mesh_count) return false;
+    for (uint32_t i = 0; v->morph_pairs && i < pair_count; ++i)
+        if (v->morph_pairs[i] != UINT32_MAX && (v->morph_pairs[i] >= v->mesh_count || v->morph_pairs[v->morph_pairs[i]] != i))
+            return false;
     if (!v->strings_size || v->strings[v->strings_size - 1] != 0) return false;
     /* Bounds of everything the renderer will index with. */
     for (uint32_t i = 0; i < v->submesh_count; ++i) {

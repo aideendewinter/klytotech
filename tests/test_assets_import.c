@@ -859,3 +859,38 @@ KLY_TEST(import_gltf_buffer_edit_triggers_recook) {
     kly_cooked_unmap(&f);
     kly_assets_close(db);
 }
+
+/* World-shift morph pairs: "Ruin" and "Ruin_spirit" match vertex for
+ * vertex and pair both ways; "Bad" names a mesh of another shape and
+ * "Lost" a mesh that doesn't exist, and both are dropped with warnings. */
+KLY_TEST(import_gltf_morph_pairs) {
+    new_project("morph");
+    static const float tri_a[9] = { 0, 0, 0, 1, 0, 0, 0, 1, 0 };
+    static const float tri_b[9] = { 0, 0, 1, 2, 0, 1, 0, 3, 1 };
+    static const float quad[12] = { 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0 };
+    static const uint32_t qidx[6] = { 0, 1, 2, 0, 2, 3 };
+    GPrim pa = { tri_a, NULL, NULL, 3, NULL, 0, -1, NULL, NULL, NULL };
+    GPrim pb = { tri_b, NULL, NULL, 3, NULL, 0, -1, NULL, NULL, NULL };
+    GPrim pq = { quad, NULL, NULL, 4, qidx, 6, -1, NULL, NULL, NULL };
+    GMesh meshes[5] = {
+        { "Ruin", &pa, 1, "{\"kly_morph_pair\": \"Ruin_spirit\"}" },
+        { "Ruin_spirit", &pb, 1, NULL },
+        { "Bad", &pa, 1, "{\"kly_morph_pair\": \"Quad\"}" },
+        { "Quad", &pq, 1, NULL },
+        { "Lost", &pa, 1, "{\"kly_morph_pair\": \"Nowhere\"}" },
+    };
+    GModel m = { meshes, 5, NULL, 0, NULL, 0 };
+    KLY_REQUIRE(fx_write_gltf(assets_dir(), "ruins", &m));
+    Cooked c;
+    KLY_REQUIRE(cook_one(&c, "ruins.gltf"));
+    KlyModelView v;
+    KLY_REQUIRE(kly_cooked_model_view(c.file.data, c.file.size, &v));
+    KLY_REQUIRE(v.morph_pairs != NULL);
+    KLY_EXPECT_EQ_INT(v.morph_pairs[0], 1);
+    KLY_EXPECT_EQ_INT(v.morph_pairs[1], 0);
+    KLY_EXPECT_EQ_INT(v.morph_pairs[2], UINT32_MAX);
+    KLY_EXPECT_EQ_INT(v.morph_pairs[3], UINT32_MAX);
+    KLY_EXPECT_EQ_INT(v.morph_pairs[4], UINT32_MAX);
+    KLY_EXPECT(c.info.warnings >= 2);
+    cooked_done(&c);
+}

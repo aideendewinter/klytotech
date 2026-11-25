@@ -83,6 +83,7 @@ struct KlyRenderGraph {
     KlyVec(KlyRgBarrier) final_barriers;
     KlyVec(RgHeap) heaps;
     uint64_t unaliased;
+    KlySyncPoint external_waits[KLY_QUEUE_COUNT]; /* kly_rg_wait, per queue */
     RgBackend *backend;
 };
 

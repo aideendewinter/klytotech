@@ -46,6 +46,13 @@ void kly_rg_reset(KlyRenderGraph *g) {
     kly_arena_reset(&g->arena);
     g->scope_depth = 0;
     g->compiled = false;
+    memset(g->external_waits, 0, sizeof g->external_waits);
+}
+
+void kly_rg_wait(KlyRenderGraph *g, KlySyncPoint point) {
+    if (!point.value || point.queue >= KLY_QUEUE_COUNT) return;
+    KlySyncPoint *w = &g->external_waits[point.queue];
+    if (point.value > w->value) *w = point;
 }
 
 /* ---- Names ------------------------------------------------------------------ */

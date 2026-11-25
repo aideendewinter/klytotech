@@ -84,7 +84,9 @@ typedef struct TerrainPush {
 _Static_assert(sizeof(TerrainPush) == 80, "layout shared with shaders/terrain.slang");
 
 typedef struct FoliagePush {
-    uint32_t view, vertices, instances, materials, type, light_view, pad1, pad2;
+    uint32_t view, vertices, instances, materials, type, light_view;
+    float skip; /* fraction of instances not drawn */
+    uint32_t pad2;
     float offset[3], pad3;
 } FoliagePush;
 _Static_assert(sizeof(FoliagePush) == 48, "layout shared with shaders/terrain.slang");
@@ -400,9 +402,9 @@ enum { MODE_PLAIN, MODE_LIT, MODE_DEPTH, MODE_SHADOW };
 
 typedef struct SetupData {
     uint32_t view_count;
-    ViewData views[4];
+    ViewData views[KLY_TERRAIN_SHADOW_VIEWS];
     Materials mats;
-    KlyRgBuffer view_bufs[4], mat_buf;
+    KlyRgBuffer view_bufs[KLY_TERRAIN_SHADOW_VIEWS], mat_buf;
 } SetupData;
 
 static void exec_setup(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
@@ -415,9 +417,9 @@ static void exec_setup(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
 typedef struct DrawData {
     KlyTerrainRenderer *r;
     uint32_t mode, view_count;
-    const DrawVec *lists[4];
-    KlyRgBuffer view_bufs[4], mat_buf, light_view;
-    KlyRect rects[4]; /* shadow cascades */
+    const DrawVec *lists[KLY_TERRAIN_SHADOW_VIEWS];
+    KlyRgBuffer view_bufs[KLY_TERRAIN_SHADOW_VIEWS], mat_buf, light_view;
+    KlyRect rects[KLY_TERRAIN_SHADOW_VIEWS]; /* shadow cascades / atlas tiles */
 } DrawData;
 
 static void pipelines(const KlyTerrainRenderer *r, uint32_t mode, KlyPipeline out[2]) {
@@ -587,12 +589,12 @@ static DrawVec *build_list(KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrai
             if (!n) continue;
             uint32_t shape = s->foliage[f].shape < KLY_FOLIAGE_SHAPE_COUNT ? s->foliage[f].shape : 0;
             FoliagePush fp = { .vertices = kly_rhi_buffer_bindless(rhi, r->shape_vb), .instances = kly_rhi_buffer_bindless(rhi, z->inst),
-                               .type = f, .offset = { off.x, off.y, off.z } };
+                               .type = f, .skip = KLY_CLAMP(v->foliage_skip, 0.0f, 1.0f), .offset = { off.x, off.y, off.z } };
             DrawCmd c = { .foliage = true, .ib = r->shape_ib, .first_index = r->shape_first[shape], .index_count = r->shape_count[shape],
                           .vertex_offset = r->shape_base[shape], .first_instance = z->ranges[f], .instance_count = n };
             memcpy(c.push, &fp, sizeof fp);
             kly_vec_push(list, c);
-            if (stats) r->stats.foliage_instances += n;
+            if (stats) r->stats.foliage_instances += n - (uint32_t)((float)n * fp.skip);
         }
     }
     return list;
@@ -693,7 +695,7 @@ void kly_terrain_render_add_shadows(KlyRenderGraph *g, KlyTerrainRenderer *r, Kl
     if (!r || !t || !s || !s->atlas.id || !s->cascade_count) return;
     FoliageSet *fs;
     if (!sync(r, t, &fs) || !shadow_pipelines(r, s->depth_bias, s->depth_bias_slope)) return;
-    uint32_t n = KLY_MIN(s->cascade_count, 4u);
+    uint32_t n = KLY_MIN(s->cascade_count, KLY_TERRAIN_SHADOW_VIEWS);
     DrawData dd = { r, MODE_SHADOW, n, { NULL }, { { 0 } }, { 0 }, { 0 }, { { 0 } } };
     for (uint32_t i = 0; i < n; ++i) {
         dd.lists[i] = build_list(r, t, v, fs, s->view_proj[i], false);

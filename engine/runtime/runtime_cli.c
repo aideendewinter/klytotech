@@ -145,6 +145,10 @@ static int run(const PlayerArgs *a) {
             uint64_t now = kly_time_ns(); // determinism: frame pacing only
             ticks += kly_runtime_frame(rt, (double)(now - last) * 1e-9);
             last = now;
+            /* display.frame_cap: sleep out the rest of the frame */
+            uint64_t min_ns = kly_runtime_frame_min_ns(rt);
+            uint64_t spent = kly_time_ns() - now; // determinism: frame pacing only
+            if (min_ns > spent + 500000) kly_thread_sleep_ms((uint32_t)((min_ns - spent) / 1000000));
         }
     }
     uint64_t t1 = kly_time_ns(); // determinism: reporting only (--bench)

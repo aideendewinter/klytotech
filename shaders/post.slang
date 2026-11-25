@@ -19,7 +19,7 @@ struct PostPush {
     float2 dst_texel; // 1 / target size
     float p2, p3;
     uint frame;
-    uint pad;
+    uint aux3;       // TAA, motion blur: velocity texture (NONE = camera motion only)
 };
 [[vk::push_constant]] ConstantBuffer<PostPush> pc;
 
@@ -49,7 +49,8 @@ float4 fs_sky(FullscreenOut i) : SV_Target {
 }
 
 // ---- TAA ----
-// Reprojects with the depth buffer (static geometry: camera motion only),
+// Reprojects with the moving zones' motion vectors where they have them and
+// with the depth buffer elsewhere (camera motion),
 // clips the history to the current 3x3 neighbourhood in YCoCg and blends
 // in tonemapped space so bright pixels don't dominate.
 
@@ -91,12 +92,20 @@ float4 fs_taa(FullscreenOut i) : SV_Target {
     float depth = tex(pc.aux2).Load(int3(px, 0)).r;
     float4x4 inv_vp = load_mat(pc.view, VIEW_INV_UNJIT_VP);
     float2 ndc = (float2(px) + 0.5) * pc.dst_texel * 2.0 - 1.0;
-    float4 w = mat_point(inv_vp, float3(ndc, depth));
-    float4x4 prev_vp = load_mat(pc.view, VIEW_PREV_VP);
-    float4 prev = mat_point(prev_vp, w.xyz / w.w);
-    float2 prev_ndc = prev.xy / max(prev.w, 1e-6);
-    float2 prev_uv = prev_ndc * 0.5 + 0.5;
-    if (prev.w <= 1e-6 || any(prev_uv < 0.0) || any(prev_uv > 1.0)) return float4(cur, 1.0);
+    float2 prev_uv;
+    // moving objects carry their own motion (velocity target); the rest
+    // moved with the camera
+    float2 mv = pc.aux3 != 0xffffffffu ? tex(pc.aux3).Load(int3(px, 0)).rg : float2(1e5, 1e5);
+    if (mv.x < 30000.0) {
+        prev_uv = (ndc + mv) * 0.5 + 0.5;
+    } else {
+        float4 w = mat_point(inv_vp, float3(ndc, depth));
+        float4x4 prev_vp = load_mat(pc.view, VIEW_PREV_VP);
+        float4 prev = mat_point(prev_vp, w.xyz / w.w);
+        if (prev.w <= 1e-6) return float4(cur, 1.0);
+        prev_uv = prev.xy / prev.w * 0.5 + 0.5;
+    }
+    if (any(prev_uv < 0.0) || any(prev_uv > 1.0)) return float4(cur, 1.0);
     float3 hist = tex(pc.aux).SampleLevel(smp(pc.sampler), prev_uv, 0).rgb;
     hist = ycocg_to_rgb(clip_aabb(lo, hi, rgb_to_ycocg(hist)));
     float a = pc.p0; // current frame weight

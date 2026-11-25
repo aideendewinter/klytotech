@@ -36,6 +36,9 @@ struct CullPush {
     uint late;       // uint per item: failed only HiZ in phase 1 (NONE = no flags)
     uint phase;      // 0 = single pass, 1 = phase 1, 2 = phase 2 (flagged items only)
     uint hiz_view;   // its first 64 bytes: the matrix the HiZ test projects with
+    uint item_lods;  // uint per item: (lod group << 2) | level, 0xffffffff = no LOD (NONE = no LODs at all)
+    uint lod_groups; // KlyGpuLodGroup[]: center, radius, error[3], levels
+    float lod_scale; // level l is drawn while error[l] * scale * lod_scale <= distance; 0 = level 0 only
 };
 [[vk::push_constant]] ConstantBuffer<CullPush> pc;
 
@@ -85,11 +88,28 @@ void cs_cull(uint3 id: SV_DispatchThreadID) {
     uint2 item = buf(pc.items).Load2(i * 8);
     Cluster c = load_cluster(pc.clusters, item.x);
     Instance inst = load_instance(pc.instances, item.y);
+    // (phase 2 only re-tests items phase 1 flagged, which passed the LOD test)
     ViewData v = load_view(pc.view);
     float3 center = instance_point(inst, c.center) + pc.zone_offset;
     float radius = c.radius * inst.max_scale;
     if (pc.phase != 2) {
         if (late_flags) buf(pc.late).Store((pc.item_base + i) * 4, 0);
+        // mesh LODs: only the instance's selected level is drawn
+        uint lodw = pc.item_lods != 0xffffffffu ? buf(pc.item_lods).Load(i * 4) : 0xffffffffu;
+        if (lodw != 0xffffffffu) {
+            RWByteAddressBuffer lg = buf(pc.lod_groups);
+            uint at = (lodw >> 2) * 32;
+            float4 sphere = asfloat(lg.Load4(at));
+            float3 err = asfloat(lg.Load3(at + 16));
+            uint levels = lg.Load(at + 28);
+            float dist = length(instance_point(inst, sphere.xyz) + pc.zone_offset) - sphere.w * inst.max_scale;
+            uint sel = 0;
+            if (pc.lod_scale > 0.0 && dist > 0.0) {
+                for (uint l = 1; l < levels; l++)
+                    if (err[l - 1] * inst.max_scale * pc.lod_scale <= dist) sel = l;
+            }
+            if (sel != (lodw & 3u)) return;
+        }
         if ((pc.flags & CULL_FRUSTUM) != 0) {
             for (uint p = 0; p < 6; p++) {
                 if (dot(v.planes[p].xyz, center) + v.planes[p].w + radius < 0.0) return;

@@ -11,6 +11,7 @@
 #include "editor/ed_ipc.h"
 #include "kly/ecs.h"
 #include "kly/editor_play.h"
+#include "kly/rhi.h"
 #include "kly/terrain.h"
 
 #include <stdlib.h>
@@ -154,6 +155,13 @@ KLY_TEST(editor_play_runs_in_a_child_process) {
         /* The runtime's sky colour shows inside the viewport. */
         KLY_EXPECT(edt_count(&t, r.x, r.y, r.w, r.h, 0x7299ccff, 8) > 500);
         edt_shot(&t, "play_mode");
+        /* with external memory (lavapipe has it) the frames came through
+         * shared textures, not pixels in shared memory */
+        if (kly_rhi_info(t.rhi)->external_memory) {
+            fprintf(stderr, "    play: %llu of %llu frames zero-copy\n", (unsigned long long)kly_editor_play_zero_copy_frames(t.ed),
+                    (unsigned long long)kly_editor_play_frames(t.ed));
+            KLY_EXPECT(kly_editor_play_zero_copy_frames(t.ed) > 0);
+        }
     }
     kly_editor_play_pause(t.ed, true);
     KLY_EXPECT(kly_editor_play_wait(t.ed, is_paused, 60000));

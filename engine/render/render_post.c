@@ -9,7 +9,7 @@
 typedef struct PostData {
     KlyPipeline pipeline;
     PostPush push;
-    KlyRgTexture src, aux, aux2;
+    KlyRgTexture src, aux, aux2, aux3;
     KlyRgBuffer view_buf;
 } PostData;
 
@@ -20,29 +20,37 @@ static void exec_post(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
     pc.src = kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->src));
     pc.aux = d->aux.id ? kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->aux)) : KLY_BINDLESS_NONE;
     pc.aux2 = d->aux2.id ? kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->aux2)) : KLY_BINDLESS_NONE;
+    pc.aux3 = d->aux3.id ? kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->aux3)) : KLY_BINDLESS_NONE;
     pc.view = d->view_buf.id ? kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->view_buf)) : KLY_BINDLESS_NONE;
     kly_cmd_bind_pipeline(cmd, d->pipeline);
     kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
     kly_cmd_draw(cmd, 3, 1, 0, 0);
 }
 
-static KlyRgPass post_pass(KlyRenderGraph *g, KlyRenderer *r, const char *name, KlyPipeline pipe, KlyRgTexture src,
-                           KlyRgTexture aux, KlyRgTexture aux2, KlyRgBuffer view_buf, KlyRgTexture dst, KlyLoadOp load,
-                           PostPush push) {
+static KlyRgPass post_pass4(KlyRenderGraph *g, KlyRenderer *r, const char *name, KlyPipeline pipe, KlyRgTexture src,
+                            KlyRgTexture aux, KlyRgTexture aux2, KlyRgTexture aux3, KlyRgBuffer view_buf, KlyRgTexture dst,
+                            KlyLoadOp load, PostPush push) {
     const KlyRgTextureDesc *sd = kly_rg_texture_desc(g, src), *dd = kly_rg_texture_desc(g, dst);
     push.sampler = kly_rhi_sampler_bindless(r->rhi, r->linear_clamp);
     push.src_texel[0] = 1.0f / (float)sd->width;
     push.src_texel[1] = 1.0f / (float)sd->height;
     push.dst_texel[0] = 1.0f / (float)dd->width;
     push.dst_texel[1] = 1.0f / (float)dd->height;
-    PostData d = { pipe, push, src, aux, aux2, view_buf };
+    PostData d = { pipe, push, src, aux, aux2, aux3, view_buf };
     KlyRgPass p = kly_rg_add_pass(g, name, KLY_QUEUE_GRAPHICS, exec_post, &d, sizeof d);
     kly_rg_use_texture(g, p, src, KLY_RHI_ACCESS_SHADER_READ);
     if (aux.id) kly_rg_use_texture(g, p, aux, KLY_RHI_ACCESS_SHADER_READ);
     if (aux2.id) kly_rg_use_texture(g, p, aux2, KLY_RHI_ACCESS_SHADER_READ);
+    if (aux3.id) kly_rg_use_texture(g, p, aux3, KLY_RHI_ACCESS_SHADER_READ);
     if (view_buf.id) kly_rg_use_buffer(g, p, view_buf, KLY_RHI_ACCESS_SHADER_READ);
     kly_rg_color(g, p, 0, dst, load, NULL);
     return p;
+}
+
+static KlyRgPass post_pass(KlyRenderGraph *g, KlyRenderer *r, const char *name, KlyPipeline pipe, KlyRgTexture src,
+                           KlyRgTexture aux, KlyRgTexture aux2, KlyRgBuffer view_buf, KlyRgTexture dst, KlyLoadOp load,
+                           PostPush push) {
+    return post_pass4(g, r, name, pipe, src, aux, aux2, (KlyRgTexture){ 0 }, view_buf, dst, load, push);
 }
 
 #define BLOOM_LEVELS 5u
@@ -63,7 +71,7 @@ KlyRgTexture render_add_post(KlyRenderGraph *g, KlyRenderer *r, const RenderPost
         /* fully overwritten: previous contents not needed */
         KlyRgTexture next = kly_rg_import_texture(g, "taa history", hist->taa[wi], &td, KLY_RHI_ACCESS_NONE, KLY_RHI_ACCESS_SHADER_READ);
         PostPush pc = { .flags = prev.id ? 1u : 0u, .p0 = 0.1f, .frame = in->frame };
-        post_pass(g, r, "taa", r->taa, color, prev, in->depth, in->view_buf, next, KLY_LOAD_DONT_CARE, pc);
+        post_pass4(g, r, "taa", r->taa, color, prev, in->depth, in->velocity, in->view_buf, next, KLY_LOAD_DONT_CARE, pc);
         hist->taa_valid = true;
         hist->taa_cur = ri;
         color = next;
@@ -90,7 +98,8 @@ KlyRgTexture render_add_post(KlyRenderGraph *g, KlyRenderer *r, const RenderPost
     if (in->motion_blur) {
         KlyRgTexture mb = kly_rg_texture(g, "motion blur", &(KlyRgTextureDesc){ .format = RENDER_HDR_FORMAT, .width = w, .height = h });
         PostPush mp = { .p0 = 0.5f, .p1 = KLY_MAX(32.0f * (float)h / 1080.0f, 4.0f), .frame = in->taa ? in->frame : 0u };
-        post_pass(g, r, "motion blur", r->motion_blur, color, in->depth, none, in->view_buf, mb, KLY_LOAD_DONT_CARE, mp);
+        post_pass4(g, r, "motion blur", r->motion_blur, color, in->depth, none, in->velocity, in->view_buf, mb,
+                   KLY_LOAD_DONT_CARE, mp);
         color = mb;
     }
 
@@ -141,4 +150,27 @@ KlyRgTexture render_add_post(KlyRenderGraph *g, KlyRenderer *r, const RenderPost
         ldr = aa;
     }
     return ldr;
+}
+
+/* ---- Upscaling ---------------------------------------------------------------------------- */
+
+KlyRgTexture kly_render_add_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture src, uint32_t width, uint32_t height) {
+    const KlyRgTextureDesc *sd = kly_rg_texture_desc(g, src);
+    if (!sd || !width || !height || (sd->width == width && sd->height == height)) return src;
+    KlyFormat fmt = sd->format; /* copied: adding resources below moves the descriptor */
+    sd = NULL;
+    KlyRgTexture none = { 0 };
+    KlyRgBuffer no_buf = { 0 };
+    KlyRgTextureDesc od = { .format = fmt, .width = width, .height = height };
+    KlyRgTexture up = kly_rg_texture(g, "upscaled", &od);
+    if (r->settings.upscaler != KLY_UPSCALER_FSR) {
+        post_pass(g, r, "upscale", r->bilinear, src, none, none, no_buf, up, KLY_LOAD_DONT_CARE, (PostPush){ 0 });
+        return up;
+    }
+    post_pass(g, r, "easu", r->easu, src, none, none, no_buf, up, KLY_LOAD_DONT_CARE, (PostPush){ 0 });
+    /* sharpening 1 = 0 stops (strongest), 0 = 2 stops */
+    float stops = 2.0f * (1.0f - KLY_CLAMP(r->settings.sharpening, 0.0f, 1.0f));
+    KlyRgTexture sharp = kly_rg_texture(g, "rcas", &od);
+    post_pass(g, r, "rcas", r->rcas, up, none, none, no_buf, sharp, KLY_LOAD_DONT_CARE, (PostPush){ .p0 = stops });
+    return sharp;
 }

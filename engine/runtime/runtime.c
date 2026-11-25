@@ -5,11 +5,14 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 KLY_COMPONENT_IMPL(KlyPlayer, KLY_PLAYER_FIELDS)
 KLY_TAG_IMPL(KlyDynamic)
 KLY_COMPONENT_IMPL(KlyStaticMesh, KLY_STATIC_MESH_FIELDS)
 KLY_COMPONENT_IMPL(KlyCamera, KLY_CAMERA_FIELDS)
+KLY_COMPONENT_IMPL(KlyCameraFocus, KLY_CAMERA_FOCUS_FIELDS)
+KLY_COMPONENT_IMPL(KlyEnvironment, KLY_ENVIRONMENT_FIELDS)
 
 /* Used when the project has no input.kdl. */
 static const char default_input[] =
@@ -160,6 +163,89 @@ static bool portal_face(void *user, KlyAssetRef mesh, uint32_t face, KlyPortalFa
     return kly_portal_resolve_face_assets(rt->assets, mesh, face, out);
 }
 
+/* ---- custom shift composites ----
+ * A .kfx naming its own composite (`composite "ripple"`) uses ripple.slang
+ * from the .kfx's directory, the project's shaders/, assets/ or
+ * assets/shaders/ (the name may carry the extension or a relative path).
+ * It is compiled with slangc ($KLY_SLANGC, else slangc on PATH) against the renderer's kly_shift module into
+ * <project>/.klyto/shaders/<hash>.spv, reused while the source and the
+ * module are unchanged, and registered with the renderer under its name.
+ * Effects are compiled when they load (the first shift that uses them)
+ * and, with KlyRuntimeDesc.cook_assets, at startup. */
+
+static const char *slangc_path(void) {
+    const char *e = getenv("KLY_SLANGC");
+    return e && *e ? e : "slangc";
+}
+
+static bool find_composite(const KlyRuntime *rt, const char *name, const char *kfx_dir, KlyStrBuf *out) {
+    const char *dirs[4] = { kfx_dir, "shaders", "assets", "assets/shaders" };
+    bool has_ext = kly_str_eq(kly_path_extension(kly_str(name)), kly_str("slang"));
+    for (int i = 0; i < 4; i++) {
+        if (!dirs[i]) continue;
+        kly_sb_clear(out);
+        if (i == 0) kly_sb_append_c(out, dirs[i]);
+        else kly_path_join(out, rt->project_path, dirs[i]);
+        kly_sb_appendf(out, "/%s%s", name, has_ext ? "" : ".slang");
+        if (kly_fs_exists(kly_sb_cstr(out))) return true;
+    }
+    return false;
+}
+
+bool kly_runtime_compile_shift_shader(KlyRuntime *rt, const char *name, const char *kfx_path) {
+    if (!rt->project_path || !name || !name[0]) return false;
+    if (rt->render && rt_render_has_shift_shader(rt->render, name)) return true;
+    KlyStrBuf src = { 0 }, dir = { 0 }, spv = { 0 }, mod = { 0 }, log = { 0 };
+    bool ok = false;
+    if (kfx_path) kly_sb_append(&dir, kly_path_dirname(kly_str(kfx_path)));
+    if (!find_composite(rt, name, kfx_path ? kly_sb_cstr(&dir) : NULL, &src)) {
+        kly_log_warn("runtime: shift composite \"%s\": no %s.slang next to the effect or in shaders/ or assets/", name, name);
+        goto done;
+    }
+    size_t size = 0;
+    char *text = kly_fs_read(kly_sb_cstr(&src), &size);
+    if (!text) goto done;
+    const char *module = rt_render_shift_module();
+    uint64_t h = kly_hash_combine(kly_hash_bytes(text, size, 0x6b6678ull), kly_hash_str(kly_str(module)));
+    kly_free(text);
+    kly_sb_clear(&dir);
+    kly_path_join(&dir, rt->project_path, ".klyto/shaders");
+    kly_fs_mkdirs(kly_sb_cstr(&dir));
+    kly_sb_appendf(&spv, "%s/%016llx.spv", kly_sb_cstr(&dir), (unsigned long long)h);
+    if (!kly_fs_exists(kly_sb_cstr(&spv))) {
+        kly_sb_appendf(&mod, "%s/kly_shift.slang", kly_sb_cstr(&dir));
+        if (!kly_fs_write(kly_sb_cstr(&mod), module, strlen(module))) goto done;
+        KlyStrBuf inc = { 0 }, out = { 0 };
+        kly_sb_appendf(&inc, "-I%s", kly_sb_cstr(&dir));
+        kly_sb_appendf(&out, "%s.tmp", kly_sb_cstr(&spv));
+        const char *argv[] = { slangc_path(), kly_sb_cstr(&src), "-target", "spirv", "-entry", "fs_composite", "-stage",
+                               "fragment", "-O2", "-matrix-layout-column-major", kly_sb_cstr(&inc), "-o", kly_sb_cstr(&out), NULL };
+        int code = -1;
+        bool ran = kly_module_run_process(argv, &log, &code); // determinism: tooling, outside the simulation
+        ok = ran && code == 0 && kly_fs_rename(kly_sb_cstr(&out), kly_sb_cstr(&spv));
+        if (!ok)
+            kly_log_error("runtime: shift composite \"%s\" (%s): %s%s", name, kly_sb_cstr(&src),
+                          ran ? "slangc failed: " : "cannot run slangc (set KLY_SLANGC)", ran ? kly_sb_cstr(&log) : "");
+        kly_sb_free(&inc);
+        kly_sb_free(&out);
+        if (!ok) goto done;
+    }
+    ok = true;
+    if (rt->render) {
+        size_t n = 0;
+        char *code = kly_fs_read(kly_sb_cstr(&spv), &n);
+        ok = code && rt_render_shift_shader(rt->render, name, code, n);
+        kly_free(code);
+    }
+done:
+    kly_sb_free(&src);
+    kly_sb_free(&dir);
+    kly_sb_free(&spv);
+    kly_sb_free(&mod);
+    kly_sb_free(&log);
+    return ok;
+}
+
 /* Shift effects (.kfx) are assets: the GUID's file under assets/. */
 static bool shift_effect(void *user, KlyAssetRef effect, KlyShiftFx *out) {
     KlyRuntime *rt = user;
@@ -169,9 +255,27 @@ static bool shift_effect(void *user, KlyAssetRef effect, KlyShiftFx *out) {
     kly_sb_appendf(&path, "%s/assets/%s", rt->project_path, info.path);
     bool ok = kly_shift_fx_load(kly_sb_cstr(&path), out, &err);
     if (!ok) kly_log_warn("runtime: shift effect %s: %s", info.path, kly_sb_cstr(&err));
+    /* presentation only: a composite that fails to compile draws as a crossfade */
+    if (ok && out->builtin == KLY_FX_CUSTOM) kly_runtime_compile_shift_shader(rt, out->composite, kly_sb_cstr(&path));
     kly_sb_free(&path);
     kly_sb_free(&err);
     return ok;
+}
+
+/* cook_assets: the custom composites of every .kfx in the project. */
+static void compile_shift_shaders(KlyRuntime *rt) {
+    if (!rt->assets || !rt->project_path) return;
+    for (uint32_t i = 0, n = kly_assets_count(rt->assets); i < n; ++i) {
+        KlyAssetInfo info;
+        if (!kly_assets_at(rt->assets, i, &info) || !kly_str_eq(kly_path_extension(kly_str(info.path)), kly_str("kfx"))) continue;
+        KlyStrBuf path = { 0 }, err = { 0 };
+        kly_sb_appendf(&path, "%s/assets/%s", rt->project_path, info.path);
+        KlyShiftFx fx;
+        if (kly_shift_fx_load(kly_sb_cstr(&path), &fx, &err) && fx.builtin == KLY_FX_CUSTOM)
+            kly_runtime_compile_shift_shader(rt, fx.composite, kly_sb_cstr(&path));
+        kly_sb_free(&path);
+        kly_sb_free(&err);
+    }
 }
 
 KlyPortalSystem *kly_runtime_portals(const KlyRuntime *rt) { return rt->portals; }
@@ -740,9 +844,31 @@ void kly_runtime_run_ticks(KlyRuntime *rt, uint64_t count) {
     for (uint64_t i = 0; i < count; ++i) kly_runtime_tick(rt);
 }
 
+/* Settings the runtime applies itself at a frame boundary (presentation:
+ * none of them touches the simulation). */
+static void apply_display_settings(KlyRuntime *rt) {
+    double v;
+    if (rt->desc.window && kly_setting_applied(rt->settings, "display.window_mode", &v)) {
+        KlyWindowMode mode = (KlyWindowMode)(uint32_t)KLY_CLAMP(v, 0.0, 2.0);
+        if (kly_window_mode(rt->desc.window) != mode) kly_window_set_mode(rt->desc.window, mode);
+    }
+    /* render.hlod.distance multiplies the distance before coarser HLODs:
+     * the screen-space error threshold shrinks by the same factor */
+    double base = rt->hlod_sse_base > 0 ? rt->hlod_sse_base : 2.0;
+    double mult = kly_setting_applied(rt->settings, "render.hlod.distance", &v) && v > 0 ? v : 1.0;
+    if (rt->stream) kly_stream_set_sse_threshold(rt->stream, (float)(base / mult));
+}
+
+uint64_t kly_runtime_frame_min_ns(const KlyRuntime *rt) {
+    double cap;
+    if (!kly_setting_applied(rt->settings, "display.frame_cap", &cap) || cap < 1) return 0;
+    return (uint64_t)(1e9 / cap);
+}
+
 void kly_runtime_frame_boundary(KlyRuntime *rt) {
     if (rt->ui) rt_ui_apply_settings(rt->ui); /* what the player changed in the options screen */
     kly_settings_apply_pending(rt->settings, KLY_APPLY_NEXT_FRAME);
+    apply_display_settings(rt);
     if (rt->hot_reloads.len) kly_runtime_poll_modules(rt);
     else kly_module_host_apply_pending(rt->modules);
     if (rt->assets) kly_assets_update(rt->assets);
@@ -930,6 +1056,10 @@ static bool load_input(KlyRuntime *rt) {
 static void load_settings(KlyRuntime *rt) {
     rt->settings = kly_settings_create();
     kly_settings_register_engine_defaults(rt->settings);
+    /* Capabilities the engine always has (before the user's file loads, so
+     * a saved choice of them survives): the built-in FSR-style upscaler. */
+    static const KlySettingCap caps[] = { { "gpu.upscaler", 1 }, { "gpu.upscaler.fsr", 1 } };
+    kly_settings_set_caps(rt->settings, caps, KLY_ARRAY_COUNT(caps));
     const char *p = rt->desc.settings_path;
     KlyStrBuf path = { 0 };
     if (!p && rt->project_path) {
@@ -989,6 +1119,8 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     kly_register(rt->ecs, KlyDynamic);
     kly_register(rt->ecs, KlyStaticMesh);
     kly_register(rt->ecs, KlyCamera);
+    kly_register(rt->ecs, KlyCameraFocus);
+    kly_register(rt->ecs, KlyEnvironment);
     rt_physics_content_init(rt);
 
     if (rt->project_path) {
@@ -1044,6 +1176,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
         }
     }
     if (rt->desc.renderer) rt->render = rt_render_create(rt->assets, rt->desc.window);
+    if (rt->desc.cook_assets) compile_shift_shaders(rt);
     if (rt->desc.audio) rt->audio = kly_audio_create(&(KlyAudioDesc){ 0 });
     rt_game_api_init(rt);
     rt->modules = kly_module_host_create(&(KlyModuleHostDesc){ .ecs = rt->ecs, .first_module_id = RT_GAME_MODULE_BASE,
@@ -1072,6 +1205,8 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     rt->q_agents = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = {
         { KLY_ID(KlyAgent), KLY_ACCESS_NONE, KLY_OPER_AND }, { KLY_ID(KlyTransform), KLY_ACCESS_READ, KLY_OPER_AND },
         { KLY_ID(KlyDynamic), KLY_ACCESS_NONE, KLY_OPER_NOT } } });
+    rt->q_env = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = {
+        { KLY_ID(KlyEnvironment), KLY_ACCESS_READ, KLY_OPER_AND } } });
     rt->q_needs_world = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = {
         { kly_pair_wildcard(KLY_ID(InZone)), KLY_ACCESS_NONE, KLY_OPER_AND },
         { kly_pair_wildcard(KLY_ID(InWorld)), KLY_ACCESS_NONE, KLY_OPER_NOT } } });
@@ -1134,6 +1269,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     if (rt->q_dynamic) kly_query_free(rt->ecs, rt->q_dynamic);
     if (rt->q_agents) kly_query_free(rt->ecs, rt->q_agents);
     if (rt->q_needs_world) kly_query_free(rt->ecs, rt->q_needs_world);
+    if (rt->q_env) kly_query_free(rt->ecs, rt->q_env);
     kly_physics_destroy(rt->physics);
     kly_zone_gen_registry_destroy(rt->zonegen);
     kly_project_destroy(rt->project);
@@ -1173,6 +1309,8 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     kly_vec_free(&rt->s_keys);
     kly_vec_free(&rt->s_tiers);
     kly_vec_free(&rt->s_draw);
+    kly_vec_free(&rt->s_envs);
+    kly_map_free(&rt->render_targets);
     kly_vec_free(&rt->s_hlod);
     kly_vec_free(&rt->hlod_drawn);
     kly_vec_free(&rt->s_hlod_now);

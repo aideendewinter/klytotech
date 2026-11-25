@@ -45,7 +45,19 @@ const char *kly_test_tmpdir(void) {
 }
 
 int main(int argc, char **argv) {
-    const char *filter = argc > 1 ? argv[1] : NULL;
+    const char *filter = NULL;
+    for (int i = 1; i < argc; i++) {
+        /* the build's slangc, for suites that compile shaders at runtime */
+        if (strncmp(argv[i], "--slangc=", 9) == 0) {
+#if defined(_WIN32)
+            _putenv_s("KLY_SLANGC", argv[i] + 9);
+#else
+            setenv("KLY_SLANGC", argv[i] + 9, 1);
+#endif
+        } else if (!filter) {
+            filter = argv[i];
+        }
+    }
     int run = 0, failed = 0;
     kly_log_set_level(KLY_LOG_WARN);
     /* Warm process-lifetime caches so they don't show up as leaks. */

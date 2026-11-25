@@ -5,7 +5,8 @@
  * KlyRuntime on the project, installs the snapshot's zone texts as
  * in-memory overrides (so unsaved edits play), starts a new game and then
  * ticks the runtime at its fixed step, rendering each frame offscreen into
- * the shared frame buffers. Unsaved terrain tiles from the snapshot are
+ * shared textures (zero-copy, Vulkan external memory) or the shared frame
+ * buffers. Unsaved terrain tiles from the snapshot are
  * adopted (and pinned) before the game starts, so the zones that stream in
  * find them resident instead of reading the files. The child reports its
  * startup stage in shared memory, so a slow start can be named. Forwarded input goes through the runtime's
@@ -23,6 +24,7 @@
 #include "kly/fs.h"
 #include "kly/log.h"
 #include "kly/module.h"
+#include "kly/rhi.h"
 #include "kly/runtime.h"
 #include "kly/serial.h"
 #include "kly/terrain.h"
@@ -40,7 +42,55 @@ typedef struct Child {
     bool paused, stop;
     uint32_t steps;
     char root[512];
+    /* zero-copy frames (ed_ipc.h): exported textures the editor imports */
+    bool zero_copy;
+    KlyTexture ext[2];
+    KlyExternalMemory ext_mem[2];
+    uint32_t ext_w[2], ext_h[2];
 } Child;
+
+/* Zero-copy when the editor offers it on the same device and driver. */
+static bool zero_copy_possible(Child *c) {
+    KlyRhi *rhi = kly_runtime_rhi(c->rt);
+    if (!rhi || !atomic_load(&c->sh->ext_editor)) return false;
+    const KlyRhiInfo *info = kly_rhi_info(rhi);
+    return info->external_memory && memcmp(info->device_uuid, c->sh->ext_device_uuid, 16) == 0 &&
+           memcmp(info->driver_uuid, c->sh->ext_driver_uuid, 16) == 0;
+}
+
+static void ext_release(Child *c, uint32_t b) {
+    KlyRhi *rhi = kly_runtime_rhi(c->rt);
+    if (c->ext[b].id) {
+        kly_runtime_forget_render_target(c->rt, c->ext[b]);
+        kly_rhi_texture_destroy(rhi, c->ext[b]);
+    }
+    kly_rhi_external_close(&c->ext_mem[b]);
+    c->ext[b] = (KlyTexture){ 0 };
+}
+
+/* A frame into exported buffer b (recreated at a new size); false: fall
+ * back to pixels this time. */
+static bool ext_frame(Child *c, uint32_t b, uint32_t w, uint32_t h) {
+    EdPlayShared *sh = c->sh;
+    KlyRhi *rhi = kly_runtime_rhi(c->rt);
+    if (!c->ext[b].id || c->ext_w[b] != w || c->ext_h[b] != h) {
+        ext_release(c, b);
+        c->ext[b] = kly_rhi_texture_create_exportable(rhi, &(KlyTextureDesc){ .format = ED_PLAY_EXT_FORMAT, .width = w, .height = h,
+                                                                                 .usage = ED_PLAY_EXT_USAGE, .name = "play frame" },
+                                                      &c->ext_mem[b]);
+        if (!c->ext[b].id) return false;
+        c->ext_w[b] = w;
+        c->ext_h[b] = h;
+        /* the handle stays open here: the editor duplicates it */
+        sh->ext[b].handle = c->ext_mem[b].handle;
+        sh->ext[b].size = c->ext_mem[b].size;
+        sh->ext[b].memory_type = c->ext_mem[b].memory_type;
+        sh->ext[b].width = w;
+        sh->ext[b].height = h;
+        atomic_fetch_add(&sh->ext[b].generation, 1);
+    }
+    return kly_runtime_render_to_texture(c->rt, c->ext[b], true);
+}
 
 static EdPlayShared *g_sh;
 
@@ -273,7 +323,7 @@ int kly_editor_play_child_main(const char *shm_name) {
     ed_crash_handlers_install(sh->crash, ED_CRASH_TEXT, &sh->state);
     kly_log_set_stderr(false);
     int sink = kly_log_add_sink(log_sink, NULL);
-    Child c = { .sh = sh };
+    Child c = { .sh = sh, .ext_mem = { { -1, 0, 0 }, { -1, 0, 0 } } };
     KlyStr snap = { (const char *)sh + sh->snapshot_offset, (size_t)sh->snapshot_size };
     if (!start_runtime(&c, snap)) {
         atomic_store(&sh->state, ED_CHILD_EXITED);
@@ -282,6 +332,9 @@ int kly_editor_play_child_main(const char *shm_name) {
         ed_shm_close(shm);
         return 1;
     }
+    c.zero_copy = zero_copy_possible(&c);
+    sh->child_pid = ed_self_pid();
+    if (c.zero_copy) kly_log_info("play: frames through shared textures (zero-copy)");
     ed_ring_send(&sh->to_editor, ED_MSG_READY, NULL, 0);
     atomic_store(&sh->stage, ED_STAGE_RUNNING);
     atomic_store(&sh->state, ED_CHILD_RUNNING);
@@ -304,11 +357,23 @@ int kly_editor_play_child_main(const char *shm_name) {
         }
         uint32_t w = KLY_CLAMP(atomic_load(&sh->want_w), 16u, ED_PLAY_MAX_W);
         uint32_t h = KLY_CLAMP(atomic_load(&sh->want_h), 16u, ED_PLAY_MAX_H);
-        /* CPU readback into shared memory (no Vulkan external memory in the
-         * RHI yet). */
-        if (kly_runtime_render_offscreen(c.rt, w, h, ed_play_frame(sh, back))) {
+        /* Zero-copy into an exported texture the editor imports, else a CPU
+         * readback into shared memory. Never into the buffer the editor is
+         * copying (ext_reading). */
+        bool shared = c.zero_copy && !atomic_load(&sh->ext_failed);
+        if (shared && atomic_load(&sh->ext_reading) == back + 1) {
+            /* the editor holds it: next time */
+        } else if (shared && ext_frame(&c, back, w, h)) {
             sh->frame_w[back] = w;
             sh->frame_h[back] = h;
+            atomic_store(&sh->frame_ext, 1);
+            atomic_store(&sh->frame_front, back);
+            atomic_fetch_add(&sh->frame_seq, 1);
+            back ^= 1;
+        } else if (kly_runtime_render_offscreen(c.rt, w, h, ed_play_frame(sh, back))) {
+            sh->frame_w[back] = w;
+            sh->frame_h[back] = h;
+            atomic_store(&sh->frame_ext, 0);
             atomic_store(&sh->frame_front, back);
             atomic_fetch_add(&sh->frame_seq, 1);
             back ^= 1;
@@ -324,6 +389,8 @@ int kly_editor_play_child_main(const char *shm_name) {
         if (frame_ms < budget) kly_thread_sleep_ms((uint32_t)(budget - frame_ms));
     }
     kly_log_info("play: stopping after %llu ticks", (unsigned long long)kly_runtime_tick_index(c.rt));
+    if (kly_runtime_rhi(c.rt)) kly_rhi_wait_idle(kly_runtime_rhi(c.rt));
+    for (uint32_t b = 0; b < 2; b++) ext_release(&c, b);
     kly_runtime_destroy(c.rt);
     atomic_store(&sh->state, ED_CHILD_EXITED);
     kly_log_remove_sink(sink);

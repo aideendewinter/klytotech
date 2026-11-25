@@ -3,8 +3,9 @@
  * During a shift the caller renders the source and destination worlds from
  * the same camera (kly_render_add_view twice) and merges them here with
  * the effect's composite at the blend's t (kly_shift_blend). Built-in
- * composites map onto the renderer's shift composite pass; custom composite
- * shaders are not supported yet and draw as a crossfade. With
+ * composites map onto the renderer's shift composite pass; a custom
+ * composite draws with the shader registered under its name
+ * (kly_renderer_shift_shader; a crossfade until it is). With
  * render.shift.quality = simplified every effect draws as a crossfade.
  * Presentation only. Separate from shift.h because ecs.h cannot be mixed
  * with the renderer headers. */

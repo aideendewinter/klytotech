@@ -168,6 +168,8 @@ void kly_stream_clear_view(KlyStreamer *s, uint32_t index) {
     if (index < s->views.len) s->views.data[index].used = false;
 }
 
+void kly_stream_set_sse_threshold(KlyStreamer *s, float px) { s->desc.sse_threshold_px = px > 0 ? px : 2.0f; }
+
 void kly_stream_set_portal_zones(KlyStreamer *s, const KlyZoneKey *zones, uint32_t count) {
     kly_vec_clear(&s->portal_zones);
     for (uint32_t i = 0; i < count; ++i) kly_vec_push(&s->portal_zones, zones[i]);

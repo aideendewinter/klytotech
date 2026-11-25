@@ -6,6 +6,7 @@ pub const files = [_][]const u8{
     "engine/render/render_view.c",
     "engine/render/render_cook.c",
     "engine/render/render_hlod.c",
+    "engine/render/render_atlas.c",
     "engine/render/render_cull.c",
     "engine/render/render_renderer.c",
     "engine/render/render_texture.c",
