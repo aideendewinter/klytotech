@@ -502,7 +502,7 @@ static const char *notes_of(KlyWorld *w, const char *id) {
     return "";
 }
 
-static void set_notes(KlyWorld *w, const char *id, const char *text) {
+static void set_notes_locked(KlyWorld *w, const char *id, const char *text) {
     KlyKdlDoc *x = kly_world_extras(w);
     KlyKdlNode *found = NULL;
     for (KlyKdlNode *n = x->root.first_child; n; n = n->next)
@@ -519,6 +519,12 @@ static void set_notes(KlyWorld *w, const char *id, const char *text) {
     if (e) e = e->next;
     while (e && e->key) e = e->next;
     if (e) e->value = kly_kdl_str(x, text);
+}
+
+static void set_notes(KlyWorld *w, const char *id, const char *text) {
+    kly_project_write_lock(kly_world_project(w)); /* loader jobs read the extras */
+    set_notes_locked(w, id, text);
+    kly_project_write_unlock(kly_world_project(w));
 }
 
 void ed_zone_settings_panel(KlyEditor *ed, void *user) {

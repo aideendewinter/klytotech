@@ -116,6 +116,9 @@ void world_write_end(KlyProject *p) {
     kly_mutex_unlock(&p->lock.m);
 }
 
+void kly_project_write_lock(KlyProject *p) { world_write_begin(p); }
+void kly_project_write_unlock(KlyProject *p) { world_write_end(p); }
+
 void kly_world_read_lock(KlyWorld *w) {
     KlyProject *p = w->project;
     if (tls_writing == p) {

@@ -330,6 +330,7 @@ static void write_link(KlyPortalSystem *sys, KlyKdlDoc *doc, const KlyPortalLink
  * deterministic. */
 void portal_links_write(KlyPortalSystem *sys) {
     KlyProject *p = sys->project;
+    kly_project_write_lock(p); /* loader jobs read the extras under the reader lock */
     for (uint32_t i = 0, n = kly_project_world_count(p); i < n; ++i) strip_doc(sys, kly_world_extras(kly_project_world_at(p, i)));
     strip_doc(sys, kly_project_link_extras(p));
     kly_vec_foreach(KlyPortalLink, l, &sys->links) {
@@ -339,6 +340,7 @@ void portal_links_write(KlyPortalSystem *sys) {
         if (!wa || !wb) continue;
         write_link(sys, wa == wb ? kly_world_extras(wa) : kly_project_link_extras(p), l);
     }
+    kly_project_write_unlock(p);
     sys->links_dirty = false;
 }
 
