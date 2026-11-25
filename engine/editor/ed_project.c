@@ -9,6 +9,7 @@
 #include "kly/timeline.h"
 #include "ed_imgui.h"
 #include "ed_internal.h"
+#include "kly/character.h"
 #include "ed_types.h"
 #include "kly/ecs.h"
 #include "kly/editor_undo.h"
@@ -49,6 +50,7 @@ void ed_register_types(KlyEcs *ecs) {
         kly_timeline_register_components(ecs); /* directors and bindings */
         kly_camera_register_components(ecs);   /* virtual cameras, brains, bodies and aims */
     }
+    kly_char_register(ecs); /* KlyCharacter, KlyCharacterAsset */
     kly_register(ecs, KlyPlayerStart);
     kly_register(ecs, KlyCameraRig);
     kly_register(ecs, KlyEditorProxy);
@@ -389,6 +391,7 @@ void kly_editor_close_project(KlyEditor *ed) {
     ed->anim = NULL;
     ed_terrain_destroy(ed->terrain);
     ed->terrain = NULL;
+    ed_char_free(ed);
     ed_gpu_set_assets(ed->gpu, NULL, 0); /* the renderer's zones go before the database */
     ed_asset_db_close(ed->assets);
     ed->assets = NULL;

@@ -7,6 +7,9 @@
  *                  walking speed, and freezes it while it is dead or the
  *                  intro cutscene plays; on first sight view 0 switches to
  *                  the main camera (a camera brain, when the zone has one)
+ *                  and Jac gets the look made in the character creator,
+ *                  assets/characters/jac.kchar (KlyCharacterAsset: the
+ *                  runtime bakes it into a skinned, animatable mesh)
  *   JacVitals      on the player (added on first sight): health, deaths,
  *                  the world shift in flight; the HUD binds to it
  *   JacGreeter     a greeter's animator learns how far Jac is: `near` while
@@ -25,6 +28,7 @@
  * components, so a reload keeps it. Systems have no query (they are
  * exclusive and run on the main thread) because they look at the player
  * from other entities' systems. */
+#include "kly/character.h"
 #include "kly/runtime.h"
 #include "kly/timeline.h"
 
@@ -37,6 +41,7 @@ KLY_MODULE_USES(KlyTransform)
 KLY_MODULE_USES(KlyPlayer)
 KLY_MODULE_USES(KlyCharacterBody)
 KLY_MODULE_USES(KlyPortalTraveller)
+KLY_MODULE_USES(KlyCharacterAsset)
 KLY_MODULE_USES(KlyDirector)
 
 #define JAC_CONTROLLER_FIELDS(F)                                  \
@@ -121,6 +126,10 @@ static void controller_system(KlyIter *it) {
                                 &(KlyCharacterBody){ .radius = 0.4f, .height = 1.8f, .step_height = 0.4f });
                 if (!api->has_id(ecs, e, KLY_ID(KlyPortalTraveller))) /* Jac goes through portals */
                     api->set_id(ecs, e, KLY_ID(KlyPortalTraveller), &(KlyPortalTraveller){ 0 });
+                /* Jac's look: the character made in the creator */
+                uint64_t look = j->g->asset(rt, "characters/jac.kchar");
+                if (look && !api->has_id(ecs, e, KLY_ID(KlyCharacterAsset)))
+                    api->set_id(ecs, e, KLY_ID(KlyCharacterAsset), &(KlyCharacterAsset){ .asset = look });
                 /* the third-person camera rig: view 0 renders the main camera's brain */
                 if (api->entity_lookup(j->ctx, "main_camera")) j->g->view_follow_camera(rt, 0, "main_camera");
             }
@@ -264,6 +273,7 @@ KLY_EXPORT void kly_module_load(KlyModuleCtx *ctx) {
     KLY_MOD_LOOKUP(ctx, KlyPlayer);
     KLY_MOD_LOOKUP(ctx, KlyCharacterBody);
     KLY_MOD_LOOKUP(ctx, KlyPortalTraveller);
+    KLY_MOD_LOOKUP(ctx, KlyCharacterAsset);
     KLY_MODULE_REGISTER(ctx, JacController);
     KLY_MODULE_REGISTER(ctx, JacVitals);
     KLY_MODULE_REGISTER(ctx, JacDoor);

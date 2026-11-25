@@ -28,6 +28,9 @@
  *                        tile of the solve) and the death trigger by the
  *                        Meadow's pond, which shifts Jac to the Spirit world
  *   ui/hud.kui           the HUD, bound to the player's JacVitals
+ *   assets/characters/jac.kchar  Jac, made in the character creator; the
+ *                        game module gives the player this look
+ *                        (KlyCharacterAsset), the runtime bakes it
  *
  * Animation:
  *   assets/kit/greeter   a skinned figure (joints Hips > Shoulder > Forearm)
@@ -59,6 +62,7 @@
 #include "kly/anim.h"
 #include "kly/anim_graph.h"
 #include "kly/assets.h"
+#include "kly/character.h"
 #include "kly/timeline.h"
 #include "kly/fs.h"
 #include "kly/kdl.h"
@@ -1249,13 +1253,45 @@ static const char hud_kui[] =
     "    text id=\"deaths\" bind=\"player.JacVitals.deaths\" format=\"Deaths {0}\"\n"
     "}\n";
 
+/* Jac as the creator saves them: a .kchar of parameters (no meshes). */
+static void jac_character(KlyStrBuf *out) {
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.seed = 0x4a4143;
+    c.shape.height = 1.70f;
+    c.shape.muscle = 0.4f;
+    c.shape.shoulder_width = 0.1f;
+    c.shape.nose_bridge = 0.2f;
+    c.skin.tone = 0.62f;
+    c.skin.undertone = KLY_CHAR_UNDERTONE_WARM;
+    c.skin.freckles = 0.25f;
+    c.hair.style = KLY_CHAR_HAIR_CURLY;
+    c.hair.length = 0.35f;
+    c.hair.melanin = 0.85f;
+    c.hair.redness = 0.3f;
+    c.eyes.iris = kly_v3(0.36f, 0.24f, 0.12f);
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.22f, 0.45f, 0.62f));
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.25f, 0.22f, 0.20f));
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_SHOES, kly_v3(0.85f, 0.82f, 0.75f));
+    kly_char_write_kdl(&c, out);
+    kly_char_fini(&c);
+}
+
 static bool story_files(const char *root, KlyProject *p) {
     link_portals(p);
     kly_project_add_module(p, "jac_game");
     char meta[160];
     snprintf(meta, sizeof meta, "asset version=1 guid=%llu type=\"unknown\" hash=0\n",
              (unsigned long long)asset_guid("fx/shift_death.kfx"));
-    return cine_assets(root) && put(root, "assets/fx/shift_death.kfx", shift_death_kfx, strlen(shift_death_kfx)) &&
+    KlyStrBuf jac = { 0 };
+    jac_character(&jac);
+    char jmeta[160];
+    snprintf(jmeta, sizeof jmeta, "asset version=1 guid=%llu type=\"character\" hash=0\n",
+             (unsigned long long)asset_guid("characters/jac.kchar"));
+    bool ok = put_sb(root, "assets/characters/jac.kchar", &jac) &&
+              put(root, "assets/characters/jac.kchar.kmeta", jmeta, strlen(jmeta));
+    kly_sb_free(&jac);
+    return ok && cine_assets(root) && put(root, "assets/fx/shift_death.kfx", shift_death_kfx, strlen(shift_death_kfx)) &&
            put(root, "assets/fx/shift_death.kfx.kmeta", meta, strlen(meta)) &&
            put(root, "ui/hud.kui", hud_kui, strlen(hud_kui));
 }
@@ -1279,6 +1315,7 @@ bool kly_example_jac_generate(const char *root) {
     kly_project_destroy(p);
     /* Let the asset database settle the sidecars (content hashes); it keeps
      * the GUIDs written above. */
+    kly_char_register_importer();
     KlyAssetDb *db = ok ? kly_assets_open(&(KlyAssetDbDesc){ .project_dir = root }) : NULL;
     if (db) kly_assets_close(db);
     KlyStrBuf cache = { 0 };

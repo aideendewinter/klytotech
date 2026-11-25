@@ -684,6 +684,18 @@ vertices and report what changed. Skin uses two material parameters
 (`KlyMaterialDesc.wrap`, `.toon`). Gates: anatomy only on adult bodies, and
 anatomical detail only with project, player and character all allowing it.
 
+Bakes become animation data through `kly/char_anim.h` (skeleton with
+identity rest orientations, skinned mesh with the expression morphs and live
+shape morphs) and play clips and graphs like imported models; clips from
+other rigs are retargeted by name and rest-pose alignment. The runtime bakes
+`KlyCharacter` components on the job system and applies results at tick
+boundaries; `.kchar` files are assets and the base files are cooked with the
+project. Gates come from the project (`content nudity=#true` in
+`project.kproj`) and the player (`content.nudity`). The embeddable creator
+(`kly/char_creator.h`) is generated from the parameter metadata for any
+kgui context and drives a live preview through the ECS; the editor's
+Character panel offers the same controls with undo and presets.
+
 ## Editor
 
 The editor is the game runtime plus editor-only systems and Dear ImGui panels, in one executable. You open a world, pick an active zone, and the editor loads that zone and its Full neighbours; everything else shows as LOD.

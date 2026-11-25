@@ -5,9 +5,12 @@
  * warning), then sanitises: values clamped, choices validated, the age
  * gated and anatomy dropped from bodies below the adult age. */
 #include "character_internal.h"
+#include "kly/assets.h"
 #include "kly/fs.h"
 #include "kly/log.h"
 #include "kly/serial.h"
+
+#include <stdio.h>
 
 void kly_char_write_kdl(const KlyCharacter *c, KlyStrBuf *out) {
     KlyTypeRegistry *types = kly_types_create();
@@ -84,4 +87,40 @@ bool kly_char_load(KlyCharacter *c, const char *path, const KlyCharGates *g, Kly
     bool ok = kly_char_read_kdl(c, (KlyStr){ text, size }, g, warnings);
     kly_free(text);
     return ok;
+}
+
+/* ---- the .kchar asset importer ---- */
+
+/* Cooks a .kchar into its canonical text: parsed, sanitised (keeping every
+ * age: the project's gates apply when a game loads it) and rewritten, so
+ * a cooked character always reads back cleanly and byte-identical inputs
+ * give byte-identical output. */
+static bool cook_kchar(const void *src, size_t size, const KlyKdlNode *settings, KlyStrBuf *payload, char *err, size_t cap) {
+    KLY_UNUSED(settings);
+    KlyCharacter c;
+    kly_char_init(&c);
+    KlyStrBuf warn = { 0 };
+    KlyCharGates g = kly_char_gates_default();
+    g.young_ages = true;
+    bool ok = kly_char_read_kdl(&c, (KlyStr){ (const char *)src, size }, &g, &warn);
+    if (ok) kly_char_write_kdl(&c, payload);
+    else snprintf(err, cap, "%s", warn.len ? kly_sb_cstr(&warn) : "not a .kchar file");
+    kly_sb_free(&warn);
+    kly_char_fini(&c);
+    return ok;
+}
+
+int kly_char_register_importer(void) {
+    return (int)kly_assets_register_importer(&(KlyAssetImporter){ .extension = "kchar", .type_name = "character", .version = 1,
+                                                                  .kind = KLY_COOKED_CHARACTER, .cook = cook_kchar });
+}
+
+bool kly_char_read_cooked(KlyCharacter *c, const void *data, size_t size, const KlyCharGates *g, KlyStrBuf *warnings) {
+    const void *payload;
+    size_t n;
+    if (!kly_cooked_data_view(data, size, KLY_COOKED_CHARACTER, &payload, &n)) {
+        if (warnings) kly_sb_append_c(warnings, "kchar: not a cooked character\n");
+        return false;
+    }
+    return kly_char_read_kdl(c, (KlyStr){ (const char *)payload, n }, g, warnings);
 }

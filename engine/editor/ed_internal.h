@@ -58,6 +58,7 @@ typedef struct KlyTerrain KlyTerrain;
 typedef struct EdGraphView EdGraphView;
 typedef struct EdAssets EdAssets;
 typedef struct EdAnim EdAnim;
+typedef struct EdChar EdChar;
 typedef struct KlyAssetDb KlyAssetDb;
 
 /* ---- theme ---- */
@@ -386,6 +387,11 @@ EdSceneGpuStats ed_scene_gpu_stats(const EdSceneGpu *s);
 EdSceneGpu *ed_gpu_scene(EdGpu *g);
 void ed_scene_gpu_release_terrain(EdSceneGpu *s, const KlyTerrain *t);
 
+/* ---- Character panel (ed_char.c) ---- */
+
+void ed_char_panel(KlyEditor *ed, void *user);
+void ed_char_free(KlyEditor *ed);
+
 /* ---- UI test anchors (ed_kui.c) ---- */
 
 void ed_kui_begin_frame(KlyEditor *ed);
@@ -467,6 +473,7 @@ struct KlyEditor {
     EdExtHost *ext;
     EdAssets *assets;
     EdAnim *anim;                   /* animation tools (ed_anim.h) */
+    EdChar *chr;                    /* Character panel (ed_char.c) */
     KlyGraphRegistry *graphs;
     struct KlyTypeRegistry *graph_types;  /* props types of graph node sets */
     EdGraphView *graph_view;

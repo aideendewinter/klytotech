@@ -1,0 +1,462 @@
+/* Characters in the runtime: bakes requested at the end of a tick land at
+ * the start of the next (whatever the thread count), the entity gets a rig
+ * and a skinned mesh from the library, live shape weights skip the mesh,
+ * gates from the project and the player's setting, save games keep the
+ * parameters, and .kchar assets (cooked, hot reloaded) with the base files
+ * cooked into the project.
+ *
+ * The base is generated once per process and copied into each project's
+ * cooked folder, as a game reads a shipped base. */
+#include "kly_test.h"
+#include "runtime_fixtures.h"
+#include "character_gallery.h"
+#include "kly/anim.h"
+#include "kly/char_anim.h"
+#include "kly/character.h"
+#include "kly/save.h"
+
+#include <stdlib.h>
+
+static char g_base_dir[512];
+
+static void shared_base(void) {
+    kly_test_allow_leaks();
+    if (g_base_dir[0]) return;
+    snprintf(g_base_dir, sizeof g_base_dir, "%s/char_base", kly_test_tmpdir());
+    kly_fs_mkdirs(g_base_dir);
+    char core[600], anat[600];
+    snprintf(core, sizeof core, "%s/humanoid.kcbase", g_base_dir);
+    snprintf(anat, sizeof anat, "%s/humanoid_anatomy.kcbase", g_base_dir);
+    KlyCharBase *b = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
+    KLY_CHECK(b && kly_char_base_write(b, core, anat));
+    kly_char_base_free(b);
+}
+
+/* The shared base as the project's cooked base files (what a shipped game reads). */
+static void install_base(const char *root) {
+    shared_base();
+    static const char *const names[2] = { "humanoid.kcbase", "humanoid_anatomy.kcbase" };
+    for (int i = 0; i < 2; ++i) {
+        char src[700], dst[900];
+        snprintf(src, sizeof src, "%s/%s", g_base_dir, names[i]);
+        snprintf(dst, sizeof dst, "%s/.klyto/cooked/character", root);
+        kly_fs_mkdirs(dst);
+        snprintf(dst, sizeof dst, "%s/.klyto/cooked/character/%s", root, names[i]);
+        size_t n = 0;
+        char *d = kly_fs_read(src, &n);
+        KLY_CHECK(d && kly_fs_write(dst, d, n));
+        kly_free(d);
+    }
+}
+
+static KlyRuntime *runtime_at(const char *root, uint32_t workers, bool assets) {
+    if (!assets) install_base(root); /* with assets the runtime cooks its own (tested below) */
+    return kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = workers, .settings_path = "",
+                                                 .assets = assets, .cook_assets = assets, .agents_synchronous = true });
+}
+
+static KlyEntity start(KlyRuntime *rt) {
+    KlyEntity p = kly_runtime_new_game(rt);
+    KLY_CHECK(p != 0);
+    return p;
+}
+
+static void set_character(KlyRuntime *rt, KlyEntity e, const KlyCharacter *c) {
+    KlyCharacter *dst = kly_ensure(kly_runtime_ecs(rt), e, KlyCharacter);
+    kly_char_copy(dst, c);
+}
+
+KLY_TEST(runtime_char_bakes_land_one_tick_later) {
+    char root[512];
+    rf_line_project(rf_dir("char_bake", root, sizeof root));
+    uint64_t hashes[2] = { 0, 0 };
+    uint32_t workers[2] = { KLY_RUNTIME_NO_THREADS, 3 };
+    for (int run = 0; run < 2; ++run) {
+        KlyRuntime *rt = runtime_at(root, workers[run], false);
+        KLY_REQUIRE(rt != NULL);
+        KlyEcs *ecs = kly_runtime_ecs(rt);
+        KlyEntity p = start(rt);
+        KlyCharacter c;
+        gallery_character(1, &c);
+        set_character(rt, p, &c);
+        KLY_EXPECT(kly_get(ecs, p, KlySkinnedMesh) == NULL);
+        kly_runtime_tick(rt); /* requested at its end */
+        KLY_EXPECT(kly_get(ecs, p, KlySkinnedMesh) == NULL);
+        kly_runtime_tick(rt); /* applied at its start */
+        const KlySkinnedMesh *sm = kly_get(ecs, p, KlySkinnedMesh);
+        const KlyAnimRig *rig = kly_get(ecs, p, KlyAnimRig);
+        KLY_REQUIRE(sm && rig);
+        KlyAnimLibrary *lib = kly_runtime_anim_library(rt);
+        const KlyAnimMesh *mesh = kly_anim_library_mesh(lib, sm->mesh);
+        const KlySkeleton *skel = kly_anim_library_skeleton(lib, rig->skeleton);
+        KLY_REQUIRE(mesh && skel);
+        KLY_EXPECT_EQ_INT(kly_skeleton_bone_count(skel), kly_char_joint_count());
+        KLY_EXPECT(kly_anim_mesh_find_morph(mesh, "jawOpen") >= 0);
+        /* the same bake a baker gives directly */
+        const KlyCharBake *rb = kly_runtime_char_bake(rt, p);
+        KLY_REQUIRE(rb != NULL);
+        KlyCharBaker *bk = kly_char_baker_create(kly_runtime_char_base(rt));
+        KlyCharBakeOptions o = { .texture_size = 64, .no_textures = true };
+        KLY_EXPECT(kly_runtime_char_gates(rt, &o.gates));
+        kly_char_baker_update(bk, &c, &o);
+        KLY_EXPECT(kly_char_bake_hash(kly_char_baker_result(bk)) == kly_char_bake_hash(rb));
+        kly_char_baker_destroy(bk);
+        /* a slider edit in tick N shows in tick N+1 */
+        uint32_t bakes = kly_runtime_char_stats(rt).bakes;
+        kly_get_mut(ecs, p, KlyCharacter)->shape.jaw_width = 0.6f;
+        kly_runtime_tick(rt);
+        KLY_EXPECT_EQ_INT(kly_runtime_char_stats(rt).bakes, bakes);
+        kly_runtime_tick(rt);
+        KLY_EXPECT_EQ_INT(kly_runtime_char_stats(rt).bakes, bakes + 1);
+        KLY_EXPECT(kly_anim_library_mesh(lib, sm->mesh) != mesh);
+        for (int i = 0; i < 5; ++i) kly_runtime_tick(rt);
+        KlyStateDigest d = { 0 };
+        kly_runtime_digest(rt, 0, &d);
+        hashes[run] = kly_hash_combine(d.hash, kly_anim_state_hash(kly_runtime_anim(rt)));
+        kly_digest_free(&d);
+        kly_char_fini(&c);
+        kly_runtime_destroy(rt);
+    }
+    KLY_EXPECT(hashes[0] == hashes[1]);
+}
+
+KLY_TEST(runtime_char_live_weights_keep_the_mesh) {
+    char root[512];
+    rf_line_project(rf_dir("char_live", root, sizeof root));
+    KlyRuntime *rt = runtime_at(root, 2, false);
+    KLY_REQUIRE(rt != NULL);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity p = start(rt);
+    KlyCharacter c;
+    gallery_character(3, &c);
+    c.live_morphs = true;
+    set_character(rt, p, &c);
+    kly_runtime_run_ticks(rt, 3);
+    const KlySkinnedMesh *sm = kly_get(ecs, p, KlySkinnedMesh);
+    KLY_REQUIRE(sm != NULL);
+    const KlyAnimMesh *mesh = kly_anim_library_mesh(kly_runtime_anim_library(rt), sm->mesh);
+    KLY_REQUIRE(kly_anim_mesh_find_morph(mesh, "fat+") >= 0);
+    kly_get_mut(ecs, p, KlyCharacter)->shape.fat = 0.9f;
+    kly_runtime_run_ticks(rt, 2);
+    /* the same mesh, the weight on the rig */
+    KLY_EXPECT(kly_anim_library_mesh(kly_runtime_anim_library(rt), sm->mesh) == mesh);
+    const KlyRig *rig = kly_anim_rig(kly_runtime_anim(rt), p);
+    KLY_REQUIRE(rig != NULL);
+    int32_t m = kly_rig_find_morph(rig, "fat+");
+    KLY_REQUIRE(m >= 0);
+    float want = (0.9f - 0.25f) / (1.0f - 0.25f);
+    KLY_EXPECT_NEAR(kly_anim_pose(kly_runtime_anim(rt), p)->morphs[m], want, 0.02);
+    kly_char_fini(&c);
+    kly_runtime_destroy(rt);
+}
+
+KLY_TEST(runtime_char_gates_and_saves) {
+    char root[512];
+    rf_line_project(rf_dir("char_gates", root, sizeof root));
+    for (int allow = 0; allow < 2; ++allow) {
+        /* the project's content flags */
+        KlyProject *proj = kly_project_create(&(KlyProjectDesc){ .name = "Line" });
+        KlyStrBuf text = { 0 };
+        char path[700];
+        snprintf(path, sizeof path, "%s/project.kproj", root);
+        size_t n;
+        char *src = kly_fs_read(path, &n);
+        KLY_REQUIRE(src && kly_project_read_kproj(proj, (KlyStr){ src, n }, "project.kproj", NULL));
+        kly_free(src);
+        kly_project_set_content(proj, (KlyProjectContent){ .nudity = allow != 0 });
+        kly_project_write_kproj(proj, &text);
+        kly_fs_write(path, text.data, text.len);
+        kly_sb_free(&text);
+        kly_project_destroy(proj);
+
+        KlyRuntime *rt = runtime_at(root, 2, false);
+        KLY_REQUIRE(rt != NULL);
+        KlyEcs *ecs = kly_runtime_ecs(rt);
+        KlyEntity p = start(rt);
+        KlyCharacter c;
+        gallery_character(1, &c);
+        c.nudity = true;
+        c.anatomy.genitals = KLY_CHAR_GENITALS_VULVA;
+        set_character(rt, p, &c);
+        /* the player's setting exists only where the project allows nudity */
+        KlySettings *st = kly_runtime_settings(rt);
+        KLY_EXPECT((kly_settings_find(st, "content.nudity") >= 0) == (allow != 0));
+        kly_runtime_run_ticks(rt, 2);
+        const KlyCharBake *b = kly_runtime_char_bake(rt, p);
+        KLY_REQUIRE(b != NULL);
+        KLY_EXPECT(!b->anatomy); /* the player hasn't opted in */
+        if (allow) {
+            KLY_EXPECT(kly_setting_set_bool(st, "content.nudity", true));
+            kly_settings_apply_pending(st, KLY_APPLY_NEXT_FRAME);
+            kly_settings_apply_pending(st, KLY_APPLY_IMMEDIATE);
+            kly_runtime_run_ticks(rt, 2);
+            b = kly_runtime_char_bake(rt, p);
+            KLY_REQUIRE(b != NULL);
+            KLY_EXPECT(b->anatomy);
+        }
+        /* saves keep the parameters, not meshes; a load re-bakes */
+        char save[700];
+        snprintf(save, sizeof save, "%s/game.ksav", root);
+        KLY_REQUIRE(kly_runtime_save(rt, save));
+        kly_get_mut(ecs, p, KlyCharacter)->shape.height = 2.0f;
+        kly_runtime_run_ticks(rt, 2);
+        KLY_REQUIRE(kly_runtime_load(rt, save, NULL));
+        KlyEntity q = kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID);
+        KLY_REQUIRE(q != 0 && kly_get(ecs, q, KlyCharacter));
+        KLY_EXPECT_NEAR(kly_get(ecs, q, KlyCharacter)->shape.height, c.shape.height, 1e-6);
+        KLY_EXPECT_EQ_INT(kly_get(ecs, q, KlyCharacter)->garments.len, c.garments.len);
+        kly_runtime_run_ticks(rt, 2);
+        b = kly_runtime_char_bake(rt, q);
+        KLY_REQUIRE(b != NULL);
+        KLY_EXPECT_NEAR(b->bounds.max.y, c.shape.height, 0.06);
+        kly_char_fini(&c);
+        kly_runtime_destroy(rt);
+    }
+}
+
+KLY_TEST(runtime_char_assets_cook_and_hot_reload) {
+    char root[512];
+    rf_line_project(rf_dir("char_assets", root, sizeof root));
+    KlyCharacter c;
+    gallery_character(2, &c);
+    KlyStrBuf sb = { 0 };
+    kly_char_write_kdl(&c, &sb);
+    rf_write_n(root, "assets/characters/elder.kchar", sb.data, sb.len);
+    kly_sb_free(&sb);
+    KlyRuntime *rt = runtime_at(root, 2, true);
+    KLY_REQUIRE(rt != NULL);
+    KlyAssetDb *db = kly_runtime_assets(rt);
+    KLY_REQUIRE(db != NULL);
+    uint64_t guid = kly_assets_find(db, "characters/elder.kchar");
+    KlyAssetInfo info;
+    KLY_REQUIRE(guid && kly_assets_info(db, guid, &info));
+    KLY_EXPECT_STR(kly_asset_type_name(info.type), "character");
+    KLY_EXPECT_EQ_INT(info.cook_state, KLY_COOK_READY);
+    /* the base files are cooked next to the project's other cooked data */
+    char p[700];
+    snprintf(p, sizeof p, "%s/.klyto/cooked/character/humanoid.kcbase", root);
+    KLY_EXPECT(kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/.klyto/cooked/character/humanoid_anatomy.kcbase", root);
+    KLY_EXPECT(kly_fs_exists(p));
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity e = start(rt);
+    kly_set(ecs, e, KlyCharacterAsset, { guid, 0 });
+    kly_runtime_run_ticks(rt, 2);
+    const KlyCharacter *got = kly_get(ecs, e, KlyCharacter);
+    KLY_REQUIRE(got != NULL);
+    KLY_EXPECT(kly_char_equal(got, &c));
+    KLY_EXPECT(kly_get(ecs, e, KlySkinnedMesh) != NULL);
+    /* edit the file: the hot-reload poll re-cooks it and the character follows */
+    c.hair.style = KLY_CHAR_HAIR_BUN;
+    sb = (KlyStrBuf){ 0 };
+    kly_char_write_kdl(&c, &sb);
+    rf_write_n(root, "assets/characters/elder.kchar", sb.data, sb.len);
+    kly_sb_free(&sb);
+    kly_assets_reimport(db, guid);
+    for (int i = 0; i < 20 && kly_get(ecs, e, KlyCharacter)->hair.style != KLY_CHAR_HAIR_BUN; ++i) {
+        kly_runtime_poll_assets(rt);
+        kly_assets_wait(db);
+        kly_runtime_poll_assets(rt);
+        kly_runtime_tick(rt);
+    }
+    KLY_EXPECT_EQ_INT(kly_get(ecs, e, KlyCharacter)->hair.style, KLY_CHAR_HAIR_BUN);
+    /* a character edited in game keeps its edits through a re-cook */
+    kly_get_mut(ecs, e, KlyCharacter)->skin.tone = 0.9f;
+    c.hair.style = KLY_CHAR_HAIR_SHORT;
+    sb = (KlyStrBuf){ 0 };
+    kly_char_write_kdl(&c, &sb);
+    rf_write_n(root, "assets/characters/elder.kchar", sb.data, sb.len);
+    kly_sb_free(&sb);
+    kly_assets_reimport(db, guid);
+    for (int i = 0; i < 5; ++i) {
+        kly_runtime_poll_assets(rt);
+        kly_assets_wait(db);
+        kly_runtime_poll_assets(rt);
+        kly_runtime_tick(rt);
+    }
+    KLY_EXPECT_EQ_INT(kly_get(ecs, e, KlyCharacter)->hair.style, KLY_CHAR_HAIR_BUN);
+    KLY_EXPECT_NEAR(kly_get(ecs, e, KlyCharacter)->skin.tone, 0.9, 1e-6);
+    kly_char_fini(&c);
+    kly_runtime_destroy(rt);
+}
+
+/* ---- on the GPU (lavapipe; skipped without a Vulkan device) ----
+ * KLY_TEST_SHOTS=<dir> keeps the frames as PNG. */
+
+#include "kly/char_creator.h"
+#include "kly/kgui.h"
+
+#include <stb_image_write.h>
+
+extern const unsigned char kly_test_font_latin[], kly_test_font_latin_end[];
+
+static void png_cb(void *ctx, void *data, int size) { fwrite(data, 1, (size_t)size, (FILE *)ctx); }
+
+static void shot(const char *name, const uint8_t *px, uint32_t w, uint32_t h) {
+    const char *dir = getenv("KLY_TEST_SHOTS");
+    if (!dir || !dir[0]) return;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s.png", dir, name);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    stbi_write_png_to_func(png_cb, f, (int)w, (int)h, 4, px, (int)w * 4);
+    fclose(f);
+}
+
+/* A character entity standing in the player's zone. */
+static KlyEntity place(KlyRuntime *rt, KlyEntity player, KlyVec3 pos, float yaw, const KlyCharacter *c) {
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity e = kly_entity_new(ecs);
+    kly_add_id(ecs, e, kly_pair(KLY_ID(InZone), kly_target(ecs, player, KLY_ID(InZone), 0)));
+    kly_set(ecs, e, KlyTransform, { pos, kly_quat_axis_angle(kly_v3(0, 1, 0), yaw), { 1, 1, 1 } });
+    if (c) set_character(rt, e, c);
+    return e;
+}
+
+static KlyEntity camera(KlyRuntime *rt, KlyEntity player, const char *name, KlyVec3 pos, KlyQuat rot) {
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity e = place(rt, player, pos, 0, NULL);
+    kly_get_mut(ecs, e, KlyTransform)->rot = rot;
+    kly_entity_set_name(ecs, e, name);
+    kly_set(ecs, e, KlyCamera, { 50.0f, 0.05f, 500.0f });
+    kly_runtime_view_follow_camera(rt, 0, name);
+    return e;
+}
+
+static uint32_t differing(const uint8_t *px, uint32_t w, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, const uint8_t *ref) {
+    uint32_t n = 0;
+    for (uint32_t y = y0; y < y1; ++y)
+        for (uint32_t x = x0; x < x1; ++x) {
+            const uint8_t *p = &px[((size_t)y * w + x) * 4];
+            n += abs(p[0] - ref[0]) + abs(p[1] - ref[1]) + abs(p[2] - ref[2]) > 60;
+        }
+    return n;
+}
+
+/* Five characters (presentation, age, tone, build, limb differences and
+ * prostheses, accessories) animated mid-clip: the pose clips the creator
+ * previews with, on the runtime's GPU skinning path. */
+KLY_TEST(runtime_char_lineup_animated_on_the_gpu) {
+    char root[512];
+    rf_line_project(rf_dir("char_lineup", root, sizeof root));
+    install_base(root);
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "", .renderer = true });
+    KLY_REQUIRE(rt != NULL);
+    if (!kly_runtime_renderer(rt)) {
+        fprintf(stderr, "    note: no Vulkan device, GPU test skipped\n");
+        kly_runtime_destroy(rt);
+        return;
+    }
+    KlyEntity p = start(rt);
+    KlyVec3 o = kly_get(kly_runtime_ecs(rt), p, KlyTransform)->pos;
+    KlyAnimLibrary *lib = kly_runtime_anim_library(rt);
+    for (int k = 0; k < KLY_CHAR_POSE_COUNT; ++k) {
+        KlyClip clip;
+        kly_char_pose_clip((KlyCharPose)k, &clip);
+        kly_anim_library_add_clip(lib, &clip);
+        kly_clip_free(&clip);
+    }
+    KlyEntity ents[GALLERY_COUNT];
+    for (int i = 0; i < GALLERY_COUNT; ++i) {
+        KlyCharacter c;
+        gallery_character(i, &c);
+        ents[i] = place(rt, p, kly_v3(o.x + ((float)i - 2.0f) * 0.85f, o.y, o.z - 4.0f), 0, &c);
+        KlyAnimPlayer *pl = kly_ensure(kly_runtime_ecs(rt), ents[i], KlyAnimPlayer);
+        pl->clip = kly_char_pose_clip_id(i % 2 ? KLY_CHAR_POSE_WAVE : KLY_CHAR_POSE_IDLE);
+        pl->speed = 1, pl->playing = true, pl->loop = true, pl->root_bone = -1;
+        pl->time = 0.1f * (float)i;
+        kly_char_fini(&c);
+    }
+    camera(rt, p, "lineup_cam", kly_v3(o.x, o.y + 1.0f, o.z + 0.8f), kly_quat_axis_angle(kly_v3(1, 0, 0), -0.04f));
+    kly_runtime_run_ticks(rt, 36); /* bakes land at tick 2; 0.6 s into the clips */
+    enum { W = 960, H = 540 };
+    uint8_t *px = kly_alloc(W * H * 4);
+    for (int f = 0; f < 4; ++f) { /* streamed textures become resident */
+        kly_runtime_tick(rt);
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+    }
+    KLY_EXPECT_EQ_INT(kly_runtime_char_stats(rt).characters, GALLERY_COUNT);
+    for (int i = 0; i < GALLERY_COUNT; ++i) KLY_EXPECT(kly_runtime_char_bake(rt, ents[i]) != NULL);
+    /* mid-clip: the wavers' left hands are above their shoulders */
+    uint32_t nb;
+    const KlyMat4 *m = kly_anim_bone_models(kly_runtime_anim(rt), ents[1], &nb);
+    KLY_REQUIRE(m && nb == kly_char_joint_count());
+    KLY_EXPECT(m[kly_char_joint_find("LeftHand")].m[13] > m[kly_char_joint_find("LeftArm")].m[13]);
+    shot("character_lineup_animated", px, W, H);
+    uint8_t corner[4] = { px[0], px[1], px[2], 255 };
+    uint32_t fg = differing(px, W, 0, H / 8, W, H * 7 / 8, corner);
+    fprintf(stderr, "    note: lineup %ux%u, %.1f%% of the frame differs from the sky\n", W, H, 100.0 * fg / (W * H));
+    KLY_EXPECT(fg > W * H / 30);
+    kly_free(px);
+    kly_runtime_destroy(rt);
+}
+
+static void creator_events(void *user, const KlyGuiEvent *ev) { kly_char_creator_event((KlyCharCreator *)user, ev); }
+
+/* The in-game creator embedded in the runtime's game UI: the panel over
+ * the world, the preview character baked and posed by the runtime, the
+ * camera aimed by the creator. */
+KLY_TEST(runtime_char_creator_ui_on_the_gpu) {
+    char root[512];
+    rf_line_project(rf_dir("char_creator_ui", root, sizeof root));
+    install_base(root);
+    KlyRuntimeFont font = { kly_test_font_latin, (size_t)(kly_test_font_latin_end - kly_test_font_latin), "SourceSans3" };
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "", .ui = true,
+                                                           .fonts = &font, .font_count = 1, .renderer = true });
+    KLY_REQUIRE(rt != NULL);
+    if (!kly_runtime_renderer(rt)) {
+        fprintf(stderr, "    note: no Vulkan device, GPU test skipped\n");
+        kly_runtime_destroy(rt);
+        return;
+    }
+    KlyEntity p = start(rt);
+    KlyVec3 o = kly_get(kly_runtime_ecs(rt), p, KlyTransform)->pos;
+    KlyCharacter c;
+    gallery_character(3, &c);
+    KlyEntity man = place(rt, p, kly_v3(o.x, o.y, o.z - 3.0f), 0, NULL);
+    KlyEntity cam = camera(rt, p, "creator_cam", kly_v3(o.x, o.y + 1.2f, o.z), kly_quat_identity());
+    KlyCharGates g;
+    kly_runtime_char_gates(rt, &g);
+    KlyCharCreator *cc = kly_char_creator_open(&(KlyCharCreatorDesc){
+        .gui = kly_runtime_gui(rt), .initial = &c, .gates = g, .preview_ecs = kly_runtime_ecs(rt), .preview_entity = man,
+        .camera_entity = cam, .anim = kly_runtime_anim(rt), .fov_y_deg = 50.0f });
+    KLY_REQUIRE(cc != NULL);
+    kly_runtime_ui_set_event_handler(rt, creator_events, cc);
+    enum { W = 1280, H = 720 };
+    uint8_t *px = kly_alloc(W * H * 4);
+    for (int f = 0; f < 30; ++f) {
+        kly_runtime_tick(rt);
+        kly_runtime_ui_update(rt, 1.0f / 60, W, H);
+        kly_char_creator_update(cc, 1.0f / 60);
+    }
+    KLY_EXPECT(kly_runtime_char_bake(rt, man) != NULL);
+    /* a few frames: streamed textures become resident */
+    for (int f = 0; f < 4; ++f) KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+    shot("character_creator_ui", px, W, H);
+    /* the panel is dark on the left; the character shows in the preview area */
+    const uint8_t *panel = &px[((size_t)(H / 2) * W + 20) * 4];
+    KLY_EXPECT(panel[0] < 90 && panel[1] < 90 && panel[2] < 100);
+    KlyGuiRect pr = kly_gui_rect(kly_runtime_gui(rt), kly_char_creator_node(cc, "cc-preview"));
+    const uint8_t *s0 = &px[((size_t)(pr.y + 4) * W + (size_t)(pr.x + 4)) * 4];
+    uint8_t sky[4] = { s0[0], s0[1], s0[2], 255 };
+    uint32_t fig = differing(px, W, (uint32_t)pr.x, (uint32_t)pr.y, (uint32_t)(pr.x + pr.w), (uint32_t)(pr.y + pr.h), sky);
+    fprintf(stderr, "    note: creator %ux%u, %u preview pixels show the character\n", W, H, fig);
+    KLY_EXPECT(fig > (uint32_t)(pr.w * pr.h / 40));
+    /* the face tab with a smile, closer */
+    kly_char_creator_select_tab(cc, 1);
+    kly_char_creator_set_expression(cc, KLY_CHAR_EXPR_SMILE);
+    kly_char_creator_set_pose(cc, KLY_CHAR_POSE_REST);
+    kly_char_creator_orbit(cc, 0.35f, 0.0f, -0.7f);
+    for (int f = 0; f < 10; ++f) {
+        kly_runtime_tick(rt);
+        kly_runtime_ui_update(rt, 1.0f / 60, W, H);
+        kly_char_creator_update(cc, 1.0f / 60);
+    }
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+    shot("character_creator_ui_face", px, W, H);
+    kly_runtime_ui_set_event_handler(rt, NULL, NULL);
+    kly_char_creator_close(cc);
+    kly_char_fini(&c);
+    kly_free(px);
+    kly_runtime_destroy(rt);
+}

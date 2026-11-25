@@ -213,6 +213,8 @@ const char *kly_project_module(const KlyProject *p, uint32_t i) {
 }
 
 void kly_project_set_start_zone(KlyProject *p, KlyZoneKey zone) { p->start_zone = zone; }
+void kly_project_set_content(KlyProject *p, KlyProjectContent c) { p->content = c; }
+KlyProjectContent kly_project_content(const KlyProject *p) { return p->content; }
 KlyZoneKey kly_project_start_zone(const KlyProject *p) { return p->start_zone; }
 
 void kly_project_set_merge_hook(KlyProject *p, KlyZoneMergeFn fn, void *user) {

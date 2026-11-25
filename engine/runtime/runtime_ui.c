@@ -42,6 +42,8 @@ struct RtUi {
     KlyVec(KlyGuiSettingDesc) descs;
     KlyVec(const char *) enum_names;
     const KlyGuiDrawList *dl; /* of the last update */
+    KlyRuntimeUiEventFn on_event;  /* the game's handler of the events the runtime leaves */
+    void *on_event_user;
     uint64_t updates;
     /* GPU draw data of the last rt_ui_draw */
     KlyVec(KlyUiQuad) gpu_quads;
@@ -340,6 +342,8 @@ void kly_runtime_ui_update(KlyRuntime *rt, float dt, uint32_t width, uint32_t he
             kly_vec_push(&ui->pending, ((RtSettingChange){ kly_strdup(e.action), e.value }));
         else if (e.type == KLY_GUI_EV_CANCEL && ui->options)
             kly_runtime_ui_options(rt, false);
+        else if (ui->on_event)
+            ui->on_event(ui->on_event_user, &e);
     }
     ui->dl = kly_gui_draw(ui->gui);
     ui->updates++;
@@ -353,6 +357,12 @@ void rt_ui_apply_settings(RtUi *ui) {
         kly_free(c->key);
     }
     kly_vec_clear(&ui->pending);
+}
+
+void kly_runtime_ui_set_event_handler(KlyRuntime *rt, KlyRuntimeUiEventFn fn, void *user) {
+    if (!rt->ui) return;
+    rt->ui->on_event = fn;
+    rt->ui->on_event_user = user;
 }
 
 KlyGuiCtx *kly_runtime_gui(const KlyRuntime *rt) { return rt->ui ? rt->ui->gui : NULL; }

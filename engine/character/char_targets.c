@@ -12,6 +12,7 @@
  * a separate set, saved in the separate anatomy file. */
 #include "character_internal.h"
 
+#include <math.h>
 #include <stdio.h>
 
 CharTarget *base_add_target(CharBase *b, const char *name, int param, int side, int kind, float at, const KlyVec3 *delta,
@@ -57,14 +58,31 @@ static void symmetrize_delta(const CharBase *b, KlyVec3 *d) {
     }
 }
 
-static void fit_target(CharBase *b, const float *sp, const KlyVec3 *ref, const KlyVec3 *ref_of, const CharBody *body_of,
-                       const char *name, int param, int side, int kind, float at, KlyVec3 *tmp, KlyVec3 *delta) {
+/* The chest landmarks of a body, for char_smooth_near. */
+static void chest_centres(const CharBody *bd, KlyVec3 *c) {
+    c[0] = bd->land[L_NIPPLE_L];
+    c[1] = bd->land[L_NIPPLE_R];
+}
+
+static void fit_target_ex(CharBase *b, const float *sp, const KlyVec3 *ref, const KlyVec3 *ref_of, const CharBody *body_of,
+                          const char *name, int param, int side, int kind, float at, KlyVec3 *tmp, KlyVec3 *delta,
+                          bool smooth_chest) {
     CharBody to;
     body_eval(sp, &to);
     base_fit_ex(b, &to, ref, tmp);
+    if (smooth_chest) {
+        KlyVec3 c[2];
+        chest_centres(&to, c);
+        char_smooth_near(b, tmp, c, 2, 0.09f, 10, 0, -0.2f);
+    }
     for (uint32_t v = 0; v < b->nv; ++v) delta[v] = kly_v3_sub(tmp[v], ref_of[v]);
     symmetrize_delta(b, delta);
     base_add_target(b, name, param, side, kind, at, delta, body_of, &to);
+}
+
+static void fit_target(CharBase *b, const float *sp, const KlyVec3 *ref, const KlyVec3 *ref_of, const CharBody *body_of,
+                       const char *name, int param, int side, int kind, float at, KlyVec3 *tmp, KlyVec3 *delta) {
+    fit_target_ex(b, sp, ref, ref_of, body_of, name, param, side, kind, at, tmp, delta, false);
 }
 
 void base_build_targets(CharBase *b) {
@@ -127,13 +145,16 @@ void base_build_anatomy_targets(CharBase *b) {
         body_eval(sp, &full);
         KlyVec3 *full_v = kly_alloc(sizeof(KlyVec3) * b->nv);
         base_fit_ex(b, &full, ref, full_v);
+        KlyVec3 centres[2];
+        chest_centres(&full, centres);
+        char_smooth_near(b, full_v, centres, 2, 0.09f, 10, 0, -0.2f);
         for (uint32_t v = 0; v < b->nv; ++v) delta[v] = kly_v3_sub(full_v[v], ref[v]);
         symmetrize_delta(b, delta);
         base_add_target(b, "chest_size+", SP_chest_size, 1, TK_ANATOMY_CHEST, 1, delta, &b->body0, &full);
         sp[SP_chest_shape] = 1;
-        fit_target(b, sp, ref, full_v, &full, "chest_shape+", SP_chest_shape, 1, TK_ANATOMY_SHAPE, 1, tmp, delta);
+        fit_target_ex(b, sp, ref, full_v, &full, "chest_shape+", SP_chest_shape, 1, TK_ANATOMY_SHAPE, 1, tmp, delta, true);
         sp[SP_chest_shape] = -1;
-        fit_target(b, sp, ref, full_v, &full, "chest_shape-", SP_chest_shape, -1, TK_ANATOMY_SHAPE, -1, tmp, delta);
+        fit_target_ex(b, sp, ref, full_v, &full, "chest_shape-", SP_chest_shape, -1, TK_ANATOMY_SHAPE, -1, tmp, delta, true);
         kly_free(full_v);
         /* stylized surface detail: small soft forms, no explicit modelling */
         for (int kind = TK_ANATOMY_DETAIL; kind <= TK_ANATOMY_VULVA; ++kind) {
