@@ -19,6 +19,9 @@
  *    viewport with gizmos, snapping and placement clamped to the active
  *    zone's placement limit, tilemap Build panel, crash-isolated play mode
  *    (kly/editor_play.h) and extensions (kly/editor_ext.h).
+ *  - Animation tools (kly/editor_anim.h): Animation panel, Dope Sheet,
+ *    Graph Editor, Shape Keys, pose mode and onion skins in the viewport,
+ *    key-this-field in the inspector.
  *
  * Headless use. Nothing here needs a window: events are plain KlyEvents
  * (from the platform layer or injected by tests), a frame is built with

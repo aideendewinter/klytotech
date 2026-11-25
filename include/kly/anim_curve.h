@@ -85,6 +85,18 @@ typedef enum KlyAutoSmoothing {
     KLY_SMOOTH_CONT_ACCEL,    /* Blender "Continuous Acceleration" (default for new curves) */
 } KlyAutoSmoothing;
 
+/* Blender's keyframe types: a label for animators (the dope sheet colours
+ * keys by it); evaluation ignores it. */
+typedef enum KlyKeyType {
+    KLY_KEY_KEYFRAME,
+    KLY_KEY_BREAKDOWN,
+    KLY_KEY_MOVING_HOLD,
+    KLY_KEY_EXTREME,
+    KLY_KEY_JITTER,
+    KLY_KEY_GENERATED,
+    KLY_KEY_TYPE_COUNT,
+} KlyKeyType;
+
 typedef struct KlyKeyframe {
     float time, value;
     float left_time, left_value;   /* left handle, absolute */
@@ -94,7 +106,9 @@ typedef struct KlyKeyframe {
     uint8_t left_type, right_type; /* KlyHandleType */
     float back;                    /* back overshoot (Blender default 1.70158) */
     float amplitude, period;       /* elastic; 0 = Blender's defaults */
-} KlyKeyframe;                          /* 40 bytes */
+    uint8_t type;                  /* KlyKeyType */
+    uint8_t reserved[3];           /* zero (keys are hashed bytewise) */
+} KlyKeyframe;                          /* 44 bytes */
 
 /* A key with Blender's defaults for new keyframes: bezier, auto-clamped
  * handles (placed by the next handle recalculation), back 1.70158. */
@@ -201,8 +215,8 @@ bool kly_fcurve_remove(KlyFCurve *c, uint32_t index);
 uint32_t kly_fcurve_move(KlyFCurve *c, uint32_t index, float time, float value);
 void kly_fcurve_set_interp(KlyFCurve *c, uint32_t index, KlyInterp interp, KlyEasing easing);
 /* Sets a handle (side 0 = left, 1 = right) position and/or type. Setting a
- * position on an auto handle turns it into an aligned one (as Blender does
- * when a handle is dragged). */
+ * position on an auto handle turns it into an aligned one and on a vector
+ * handle into a free one (as Blender does when a handle is dragged). */
 void kly_fcurve_set_handle(KlyFCurve *c, uint32_t index, int side, KlyHandleType type, float time, float value);
 /* Index of the key at time (within eps), or -1. */
 int32_t kly_fcurve_find(const KlyFCurve *c, float time, float eps);
@@ -236,6 +250,8 @@ const char *kly_interp_name(KlyInterp i);
 bool kly_interp_parse(const char *s, KlyInterp *out);
 const char *kly_easing_name(KlyEasing e);
 bool kly_easing_parse(const char *s, KlyEasing *out);
+const char *kly_key_type_name(KlyKeyType t);
+bool kly_key_type_parse(const char *s, KlyKeyType *out);
 const char *kly_handle_name(KlyHandleType h);
 bool kly_handle_parse(const char *s, KlyHandleType *out);
 const char *kly_extrapolation_name(KlyExtrapolation e);

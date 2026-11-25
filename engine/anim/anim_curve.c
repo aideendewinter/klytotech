@@ -18,6 +18,8 @@ static const char *const easing_names[KLY_EASE_COUNT] = { "auto", "in", "out", "
 static const char *const handle_names[KLY_HANDLE_COUNT] = { "free", "aligned", "vector", "auto", "auto-clamped" };
 static const char *const extrap_names[KLY_EXTRAP_COUNT] = { "constant", "linear", "cyclic", "cyclic-offset" };
 static const char *const mod_names[KLY_FMOD_COUNT] = { "generator", "noise", "cycles", "stepped", "limits" };
+static const char *const key_type_names[KLY_KEY_TYPE_COUNT] = { "keyframe", "breakdown", "moving-hold",
+                                                                "extreme",  "jitter",    "generated" };
 
 static bool parse_name(const char *s, const char *const *names, uint32_t n, uint32_t *out) {
     if (!s) return false;
@@ -35,6 +37,7 @@ const char *kly_handle_name(KlyHandleType h) { return (unsigned)h < KLY_HANDLE_C
 const char *kly_extrapolation_name(KlyExtrapolation e) {
     return (unsigned)e < KLY_EXTRAP_COUNT ? extrap_names[e] : "constant";
 }
+const char *kly_key_type_name(KlyKeyType t) { return (unsigned)t < KLY_KEY_TYPE_COUNT ? key_type_names[t] : "keyframe"; }
 const char *kly_fcurve_mod_name(KlyFCurveModType t) { return (unsigned)t < KLY_FMOD_COUNT ? mod_names[t] : "generator"; }
 
 #define PARSE_FN(fn, T, names, n)                                \
@@ -49,6 +52,7 @@ PARSE_FN(kly_easing_parse, KlyEasing, easing_names, KLY_EASE_COUNT)
 PARSE_FN(kly_handle_parse, KlyHandleType, handle_names, KLY_HANDLE_COUNT)
 PARSE_FN(kly_extrapolation_parse, KlyExtrapolation, extrap_names, KLY_EXTRAP_COUNT)
 PARSE_FN(kly_fcurve_mod_parse, KlyFCurveModType, mod_names, KLY_FMOD_COUNT)
+PARSE_FN(kly_key_type_parse, KlyKeyType, key_type_names, KLY_KEY_TYPE_COUNT)
 
 /* ---- keys ---- */
 
@@ -266,6 +270,7 @@ void kly_fcurve_set_handle(KlyFCurve *c, uint32_t index, int side, KlyHandleType
     KlyKeyframe *k = &c->keys[index];
     bool moved = !isnan(time) && !isnan(value);
     if (moved && (type == KLY_HANDLE_AUTO || type == KLY_HANDLE_AUTO_CLAMPED)) type = KLY_HANDLE_ALIGNED;
+    if (moved && type == KLY_HANDLE_VECTOR) type = KLY_HANDLE_FREE;
     if (side == 0) {
         k->left_type = (uint8_t)type;
         if (moved) k->left_time = time, k->left_value = value;

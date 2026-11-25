@@ -13,6 +13,7 @@
 #include <stdio.h>
 
 KlyEditor *ed_current;
+EdKuiKeySlot ed_kui_key;
 
 static bool g_started, g_finished;
 
@@ -216,6 +217,28 @@ void kui_prop_label(const char *label, const char *tooltip) {
     igTextUnformatted(label, end);
     igPopStyleColor(1);
     if (tooltip) kui_tooltip(tooltip);
+    if (ed_kui_key.armed) {
+        /* the inspector's "key this field": a key icon at the end of the label column */
+        ed_kui_key.armed = false;
+        float w = igGetColumnWidth(0), h = igGetFrameHeight();
+        igSameLine(0, 0);
+        ImVec2 cur = igGetCursorScreenPos();
+        float x = igGetWindowPos().x + igGetColumnOffset(0) + w - h - 2.0f - igGetScrollX();
+        if (x > cur.x) igSetCursorScreenPos(ed_v2(x, cur.y));
+        static const uint32_t cols[3] = { 0x8a8a8aff, 0x6cc24aff, 0xe8c040ff };
+        igPushStyleColor_U32(ImGuiCol_Button, 0);
+        igPushStyleColor_U32(ImGuiCol_Text, ed_rgba(cols[ed_kui_key.state < 0 || ed_kui_key.state > 2 ? 0 : ed_kui_key.state]));
+        igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding, ed_v2(2, 1));
+        char id[200];
+        snprintf(id, sizeof id, "\xef\x82\x84##%s", ed_kui_key.anchor); /* key */
+        ed_kui_key.clicked = igSmallButton(id);
+        igPopStyleVar(1);
+        igPopStyleColor(2);
+        ed_kui_anchor(ed_kui_key.anchor);
+        if (igIsItemHovered(0))
+            kui_tooltip(ed_kui_key.state == 2 ? "Keyed at this frame: click to update the key"
+                                               : "Insert a keyframe for this field at the time cursor");
+    }
     igTableSetColumnIndex(1);
     igSetNextItemWidth(-FLT_MIN);
     reset_track();

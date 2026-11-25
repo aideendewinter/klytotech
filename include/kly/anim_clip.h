@@ -198,6 +198,9 @@ bool kly_clip_edit_set_handle(KlyClipEdit *e, const char *path, uint32_t index, 
                               KlyHandleType type, float handle_time, float handle_value);
 bool kly_clip_edit_set_extrapolation(KlyClipEdit *e, const char *path, uint32_t index, KlyExtrapolation x);
 bool kly_clip_edit_offset(KlyClipEdit *e, const char *path, uint32_t index, float value_offset);
+/* Replaces the channel's modifier stack (layers: recorded as the merge
+ * op's modifiers, so they replace the source's). */
+bool kly_clip_edit_set_mods(KlyClipEdit *e, const char *path, uint32_t index, const KlyFCurveMod *mods, uint32_t count);
 bool kly_clip_edit_remove_channel(KlyClipEdit *e, const char *path, uint32_t index);
 void kly_clip_edit_add_event(KlyClipEdit *e, float time, const char *name, const char *payload, float value);
 

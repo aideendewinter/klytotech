@@ -23,8 +23,10 @@ bool ed_graph_undo(KlyEditor *ed, bool redo);
 /* While the Graph panel has focus, undo goes to the graph's own stack. */
 static bool cmd_undo(KlyEditor *ed, void *u) { (void)u; return ed_graph_undo(ed, false) || kly_editor_undo(ed); }
 static bool cmd_redo(KlyEditor *ed, void *u) { (void)u; return ed_graph_undo(ed, true) || kly_editor_redo(ed); }
+bool ed_anim_delete_focused(KlyEditor *ed);
 static bool cmd_delete(KlyEditor *ed, void *u) {
     (void)u;
+    if (ed_anim_delete_focused(ed)) return true; /* keys in the dope sheet / graph editor */
     if (!ed->selected || !ed->undo) return false;
     KlyZoneKey z = ed_entity_zone(ed, ed->selected);
     if (z != ed->zones.active) return false; /* other zones are locked */
@@ -102,6 +104,7 @@ static void reg(KlyEditor *ed, const char *name, const char *label, const char *
 
 /* Play-mode commands live in ed_play.c. */
 void ed_play_commands(KlyEditor *ed);
+void ed_anim_commands(KlyEditor *ed);
 
 void ed_builtin_commands(KlyEditor *ed) {
     reg(ed, "file.save", KUI_ICON_SAVE "  Save", "File", "Ctrl+S", cmd_save, NULL, KLY_KEY_S, ImGuiMod_Ctrl);
@@ -126,4 +129,5 @@ void ed_builtin_commands(KlyEditor *ed) {
     for (uint32_t i = 0; i < KLY_ARRAY_COUNT(panels); i++)
         reg(ed, panels[i][0], panels[i][1], NULL, NULL, cmd_panel, (void *)panels[i][1], 0, 0);
     ed_play_commands(ed);
+    ed_anim_commands(ed);
 }
