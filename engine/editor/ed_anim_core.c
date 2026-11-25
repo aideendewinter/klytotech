@@ -18,6 +18,7 @@
  * command finds its document by id however the history is replayed. */
 #include "ed_anim.h"
 #include "ed_imgui.h"
+#include "kly/anim_graph.h"
 #include "kly/assets.h"
 #include "kly/ecs.h"
 #include "kly/editor_undo.h"
@@ -173,6 +174,7 @@ EdAnim *ed_anim_create(KlyEditor *ed) {
     import_models(a);
     KlyStrBuf dir = { 0 };
     path_join(ed, "assets", &dir);
+    kly_anim_library_load_dir(a->lib, kly_sb_cstr(&dir)); /* graphs, splines, rig setups */
     load_docs(a, kly_sb_cstr(&dir), 0);
     kly_sb_free(&dir);
     return a;
@@ -1015,6 +1017,9 @@ static uint64_t fresh_guid(EdAnim *a, const char *path) {
  * missing), through the ECS undo path. */
 static void assign_player(EdAnim *a, KlyEntity e, uint64_t clip) {
     KlyEditor *ed = a->ed;
+    /* an animation graph drives this rig: the clip is wired in the graph,
+     * not played by a player that would fight it */
+    if (kly_has(ed->ecs, e, KlyAnimator) && !kly_has(ed->ecs, e, KlyAnimPlayer)) return;
     if (!kly_has(ed->ecs, e, KlyAnimRig)) {
         KlyAnimRig r = { 0, 0 };
         kly_undo_add_component(ed->undo, e, KLY_ID(KlyAnimRig), &r);

@@ -417,7 +417,8 @@ KLY_TEST(editor_anim_pose_mode_ik_drag_auto_key) {
     open_panels(&t, "Animation", NULL);
     KLY_REQUIRE(click(&t, "anim.new_clip"));
     uint64_t clip = kly_editor_anim_current_clip(t.ed);
-    KLY_REQUIRE(clip && kly_get(kly_editor_ecs(t.ed), g, KlyAnimPlayer)->clip == clip);
+    /* the greeter runs an animation graph: the clip is opened for editing, no player is added */
+    KLY_REQUIRE(clip && kly_get(kly_editor_ecs(t.ed), g, KlyAnimPlayer) == NULL);
     KLY_REQUIRE(click(&t, "anim.pose_mode"));
     KLY_REQUIRE(click(&t, "anim.auto_key"));
     KLY_EXPECT(kly_editor_anim_pose_mode(t.ed));
@@ -568,7 +569,7 @@ KLY_TEST(editor_anim_imported_clip_override_layer) {
     KLY_REQUIRE(c);
     KLY_EXPECT(key_index(c, "bone:Shoulder.rot", 2, 1.2f) >= 0);
     KLY_EXPECT(kly_editor_anim_key_in_layer(t.ed, "bone:Shoulder.rot", 2, 1.2f));
-    /* make editable: an independent project clip, the player follows */
+    /* make editable: an independent project clip (the greeter's graph would play it) */
     open_panels(&t, "Animation", NULL);
     KLY_REQUIRE(click(&t, "anim.make_editable"));
     uint64_t baked = kly_editor_anim_current_clip(t.ed);
@@ -579,7 +580,7 @@ KLY_TEST(editor_anim_imported_clip_override_layer) {
     KLY_EXPECT(c->source == 0);
     KLY_EXPECT(key_index(c, "bone:Shoulder.rot", 2, 1.2f) >= 0);
     KLY_EXPECT(kly_editor_anim_layer(t.ed) == NULL);
-    KLY_EXPECT(kly_get(kly_editor_ecs(t.ed), g, KlyAnimPlayer)->clip == baked);
+    KLY_EXPECT(kly_get(kly_editor_ecs(t.ed), g, KlyAnimPlayer) == NULL); /* its graph drives it */
     /* edits now change the baked clip only */
     kly_editor_anim_set_frame(t.ed, 45);
     KLY_EXPECT(kly_editor_anim_insert_key(t.ed, "bone:Shoulder.rot", 2, 0.3f));
@@ -587,12 +588,12 @@ KLY_TEST(editor_anim_imported_clip_override_layer) {
     KLY_REQUIRE(kly_editor_undo(t.ed));
     KLY_REQUIRE(kly_editor_undo(t.ed));
     edt_frames(&t, 2);
-    KLY_EXPECT(kly_get(kly_editor_ecs(t.ed), g, KlyAnimPlayer)->clip == wave);
+    KLY_EXPECT(kly_anim_library_clip_source(kly_editor_anim_library(t.ed), wave) != NULL);
     KLY_EXPECT(kly_editor_anim_current_clip(t.ed) == wave);
     KLY_EXPECT(kly_anim_library_clip_source(kly_editor_anim_library(t.ed), baked) == NULL);
     KLY_REQUIRE(kly_editor_redo(t.ed));
     edt_frames(&t, 2);
-    KLY_EXPECT(kly_get(kly_editor_ecs(t.ed), g, KlyAnimPlayer)->clip == baked);
+    KLY_EXPECT(kly_get(kly_editor_ecs(t.ed), g, KlyAnimPlayer) == NULL); /* its graph drives it */
     KLY_EXPECT(kly_editor_save(t.ed));
     char p[800];
     snprintf(p, sizeof p, "%s/assets/anim/wave.kanim", root);

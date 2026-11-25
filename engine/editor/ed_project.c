@@ -5,6 +5,8 @@
  * <project>/.klyto/editor_layout.kdl: ImGui's ini text and which panels are
  * open, so every project reopens the way it was left. */
 #include "kly/anim.h"
+#include "kly/camera.h"
+#include "kly/timeline.h"
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "ed_types.h"
@@ -44,6 +46,8 @@ void ed_register_types(KlyEcs *ecs) {
         kly_register(ecs, KlyStaticMesh);
         kly_register(ecs, KlyCamera);
         kly_anim_register_components(ecs);
+        kly_timeline_register_components(ecs); /* directors and bindings */
+        kly_camera_register_components(ecs);   /* virtual cameras, brains, bodies and aims */
     }
     kly_register(ecs, KlyPlayerStart);
     kly_register(ecs, KlyCameraRig);
