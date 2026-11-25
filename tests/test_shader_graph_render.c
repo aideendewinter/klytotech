@@ -1,0 +1,659 @@
+/* Shader-graph materials on a headless Vulkan device (lavapipe; skipped
+ * without one, graph compiles skipped without slangc): the built-in
+ * contract material and graph-built PBR / toon materials against the
+ * built-in shader with the same inputs (pixel tolerance), vertex offsets in
+ * colour, depth and shadow passes, alpha clipping in shadows, a custom
+ * Slang node, hot swapping a shader under live materials, the fallback,
+ * and every other pass (BASIC path, outlines, motion vectors) with
+ * validation (including synchronization) clean.
+ *
+ * Set KLY_TEST_SHOTS=<dir> to write the images (PPM). */
+#include "kly_test.h"
+#include "shader_graph_fixtures.h"
+
+#include "kly/fs.h"
+#include "kly/log.h"
+#include "kly/material.h"
+#include "kly/render.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+enum { W = 96, H = 72 };
+
+typedef struct Rgba8 { uint8_t r, g, b, a; } Rgba8;
+
+static KlyRhi *gpu(void) {
+    static bool noted;
+    KlyRhi *rhi = kly_rhi_create(&(KlyRhiDesc){ .app_name = "test_shader_graph_render", .validation = KLY_RHI_VALIDATION_ON });
+    if (!noted) {
+        fprintf(stderr, "    note: %s\n", rhi ? "shader graph GPU tests on a Vulkan device" : "no Vulkan device, GPU tests skipped");
+        noted = true;
+    }
+    return rhi;
+}
+
+static void gpu_done(KlyRhi *rhi) {
+    kly_rhi_wait_idle(rhi);
+    uint32_t live[4];
+    kly_rhi_live_counts(rhi, live);
+    KLY_EXPECT_EQ_INT(live[0] + live[1] + live[2] + live[3], 0);
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(rhi), 0);
+    kly_rhi_destroy(rhi);
+}
+
+static bool have_slangc(void) {
+    const char *s = getenv("KLY_SLANGC");
+    if (!s || !kly_fs_exists(s)) {
+        static bool noted;
+        if (!noted) fprintf(stderr, "    note: no slangc (KLY_SLANGC), graph materials skipped\n");
+        noted = true;
+        return false;
+    }
+    return true;
+}
+
+static void shot(const char *name, const Rgba8 *px) {
+    const char *dir = getenv("KLY_TEST_SHOTS");
+    if (!dir) return;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s.ppm", dir, name);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "P6 %d %d 255\n", W, H);
+    for (int i = 0; i < W * H; i++) fwrite(&px[i], 1, 3, f);
+    fclose(f);
+}
+
+/* ---- geometry: a box, a UV sphere ---- */
+
+typedef struct Mesh {
+    KlyVec3 *pos, *nrm;
+    KlyVec2 *uv;
+    KlyVec4 *tan;
+    uint32_t *idx;
+    uint32_t nv, ni;
+    KlySubmesh sub;
+} Mesh;
+
+static void mesh_free(Mesh *m) {
+    kly_free(m->pos);
+    kly_free(m->nrm);
+    kly_free(m->uv);
+    kly_free(m->tan);
+    kly_free(m->idx);
+}
+
+static KlyMeshData view_of(const Mesh *m) {
+    return (KlyMeshData){ .positions = m->pos, .normals = m->nrm, .uvs = m->uv, .tangents = m->tan, .vertex_count = m->nv,
+                          .indices = m->idx, .index_count = m->ni, .submeshes = &m->sub, .submesh_count = 1 };
+}
+
+static Mesh make_box(KlyVec3 half, uint32_t mat) {
+    Mesh m = { 0 };
+    m.nv = 24;
+    m.ni = 36;
+    m.pos = KLY_NEW_ARRAY(KlyVec3, 24);
+    m.nrm = KLY_NEW_ARRAY(KlyVec3, 24);
+    m.uv = KLY_NEW_ARRAY(KlyVec2, 24);
+    m.tan = KLY_NEW_ARRAY(KlyVec4, 24);
+    m.idx = KLY_NEW_ARRAY(uint32_t, 36);
+    static const float faces[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    for (int f = 0; f < 6; f++) {
+        KlyVec3 n = kly_v3(faces[f][0], faces[f][1], faces[f][2]);
+        KlyVec3 u = fabsf(n.y) > 0.5f ? kly_v3(1, 0, 0) : kly_v3(0, 1, 0);
+        KlyVec3 v = kly_v3_cross(n, u);
+        for (int k = 0; k < 4; k++) {
+            float su = (k == 1 || k == 2) ? 1.0f : -1.0f, sv = (k >= 2) ? 1.0f : -1.0f;
+            KlyVec3 p = kly_v3_add(n, kly_v3_add(kly_v3_scale(u, su), kly_v3_scale(v, sv)));
+            m.pos[f * 4 + k] = kly_v3_mul(p, half);
+            m.nrm[f * 4 + k] = n;
+            m.uv[f * 4 + k] = kly_v2(su * 0.5f + 0.5f, sv * 0.5f + 0.5f);
+            m.tan[f * 4 + k] = kly_v4(u.x, u.y, u.z, 1.0f);
+        }
+        uint32_t b = (uint32_t)f * 4;
+        uint32_t tri[6] = { b, b + 1, b + 2, b, b + 2, b + 3 };
+        memcpy(&m.idx[f * 6], tri, sizeof tri);
+    }
+    m.sub = (KlySubmesh){ 0, 36, mat };
+    return m;
+}
+
+/* An upward-facing square (one face), uv 0..1. */
+static Mesh make_quad(float half, uint32_t mat) {
+    Mesh m = make_box(kly_v3(half, 0, half), mat);
+    /* the box's +Y face is vertices 8..11, indices 12..17 */
+    memmove(m.pos, m.pos + 8, sizeof(KlyVec3) * 4);
+    memmove(m.nrm, m.nrm + 8, sizeof(KlyVec3) * 4);
+    memmove(m.uv, m.uv + 8, sizeof(KlyVec2) * 4);
+    memmove(m.tan, m.tan + 8, sizeof(KlyVec4) * 4);
+    uint32_t tri[6] = { 0, 1, 2, 0, 2, 3 };
+    memcpy(m.idx, tri, sizeof tri);
+    m.nv = 4;
+    m.ni = 6;
+    m.sub = (KlySubmesh){ 0, 6, mat };
+    return m;
+}
+
+static Mesh make_sphere(float r, uint32_t mat) {
+    enum { SEG = 24, RING = 16 };
+    Mesh m = { 0 };
+    m.nv = (SEG + 1) * (RING + 1);
+    m.ni = SEG * RING * 6;
+    m.pos = KLY_NEW_ARRAY(KlyVec3, m.nv);
+    m.nrm = KLY_NEW_ARRAY(KlyVec3, m.nv);
+    m.uv = KLY_NEW_ARRAY(KlyVec2, m.nv);
+    m.tan = KLY_NEW_ARRAY(KlyVec4, m.nv);
+    m.idx = KLY_NEW_ARRAY(uint32_t, m.ni);
+    uint32_t v = 0, i = 0;
+    for (int y = 0; y <= RING; y++)
+        for (int x = 0; x <= SEG; x++) {
+            float th = (float)y / RING * 3.14159265f, ph = (float)x / SEG * 6.2831853f;
+            KlyVec3 n = kly_v3(sinf(th) * cosf(ph), cosf(th), sinf(th) * sinf(ph));
+            m.nrm[v] = n;
+            m.pos[v] = kly_v3_scale(n, r);
+            m.uv[v] = kly_v2((float)x / SEG, (float)y / RING);
+            m.tan[v] = kly_v4(-sinf(ph), 0, cosf(ph), 1);
+            v++;
+        }
+    for (int y = 0; y < RING; y++)
+        for (int x = 0; x < SEG; x++) {
+            uint32_t a = (uint32_t)(y * (SEG + 1) + x), b = a + SEG + 1;
+            uint32_t t[6] = { a, a + 1, b, a + 1, b + 1, b };
+            memcpy(&m.idx[i], t, sizeof t);
+            i += 6;
+        }
+    m.sub = (KlySubmesh){ 0, m.ni, mat };
+    return m;
+}
+
+/* A floor (material 0) and an object (material 1). */
+typedef struct Scene {
+    Mesh floor, obj;
+    KlyCookMesh meshes[2];
+    KlyCookInstance inst[2];
+} Scene;
+
+static void scene_init(Scene *s, bool sphere, KlyMat4 at) {
+    memset(s, 0, sizeof *s);
+    s->floor = make_box(kly_v3(8, 0.25f, 8), 0);
+    s->obj = sphere ? make_sphere(1.2f, 1) : make_box(kly_v3(1, 1, 1), 1);
+    s->meshes[0] = (KlyCookMesh){ 1, view_of(&s->floor) };
+    s->meshes[1] = (KlyCookMesh){ 2, view_of(&s->obj) };
+    s->inst[0] = (KlyCookInstance){ 0, kly_mat4_translate(kly_v3(0, -0.25f, 0)), 1 };
+    s->inst[1] = (KlyCookInstance){ 1, at, 2 };
+}
+
+static void scene_free(Scene *s) {
+    mesh_free(&s->floor);
+    mesh_free(&s->obj);
+}
+
+static KlyRenderZone *scene_zone(KlyRenderer *r, Scene *s, const KlyMaterialDesc mats[2]) {
+    KlyZoneBatch b;
+    if (!kly_zone_cook(&(KlyZoneCookDesc){ .meshes = s->meshes, .mesh_count = 2, .instances = s->inst, .instance_count = 2,
+                                           .materials = mats, .material_count = 2 }, &b))
+        return NULL;
+    KlyRenderZone *z = kly_renderer_zone_create(r, &b, mats, 2);
+    kly_zone_batch_free(&b);
+    return z;
+}
+
+typedef struct CopyTex { KlyRgTexture src; KlyRgBuffer dst; } CopyTex;
+static void exec_copy_tex(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
+    const CopyTex *d = data;
+    kly_cmd_copy_texture_to_buffer(cmd, kly_rg_get_texture(ctx, d->src), 0, 0, kly_rg_get_buffer(ctx, d->dst), 0);
+}
+
+typedef struct RenderOpts {
+    KlyRenderPath path;
+    float time;
+    bool outline;
+    KlyViewHistory *history;
+    KlyVec3 eye;
+} RenderOpts;
+
+/* One frame of the zone; pixels copied into out. */
+static void render(KlyRhi *rhi, KlyRenderer *r, KlyRenderZone *z, const RenderOpts *o, Rgba8 *out) {
+    KlyBuffer px = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = W * H * 4, .memory = KLY_MEMORY_READBACK, .name = "px" });
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    kly_rhi_frame_begin(rhi);
+    KlyVec3 eye = o->eye.x || o->eye.y || o->eye.z ? o->eye : kly_v3(0, 3.5f, 7);
+    KlyViewZone vz = { z, kly_v3_scale(eye, -1.0f) };
+    KlyRenderView v = {
+        .view = kly_mat4_look_at(kly_v3(0, 0, 0), kly_v3_sub(kly_v3(0, 0.6f, 0), eye), kly_v3(0, 1, 0)),
+        .proj = kly_mat4_perspective(50 * KLY_DEG2RAD, (float)W / H, 0.1f, 100.0f),
+        .width = W, .height = H, .clear_color = { 0.4f, 0.55f, 0.75f, 1 },
+        .sun_direction = kly_v3_norm(kly_v3(-0.5f, 1.0f, 0.4f)), .sun_color = { 2.0f, 1.9f, 1.8f },
+        .ambient = { 0.3f, 0.32f, 0.4f }, .zones = &vz, .zone_count = 1,
+        .cull_flags = KLY_CULL_FRUSTUM, .path = o->path ? o->path : KLY_RENDER_PATH_FULL,
+        .camera_position = { eye.x, eye.y, eye.z }, .time_s = o->time, .history = o->history,
+        .flags = KLY_VIEW_NO_BLOOM,
+    };
+    KlyViewOutputs vo = kly_render_add_view(g, r, &v, "main");
+    KlyRgTexture color = vo.color;
+    if (o->outline) kly_render_add_outline(g, r, &v, color, vo.depth, kly_v4(1, 0.6f, 0, 1));
+    CopyTex d = { color, kly_rg_import_buffer(g, "readback", px, 0, KLY_RHI_ACCESS_HOST_READ, KLY_RHI_ACCESS_HOST_READ) };
+    KlyRgPass p = kly_rg_add_pass(g, "readback", KLY_QUEUE_GRAPHICS, exec_copy_tex, &d, sizeof d);
+    kly_rg_use_texture(g, p, color, KLY_RHI_ACCESS_TRANSFER_READ);
+    kly_rg_use_buffer(g, p, d.dst, KLY_RHI_ACCESS_TRANSFER_WRITE);
+    KlySyncPoint sp = kly_rg_execute(g);
+    kly_rhi_frame_end(rhi);
+    kly_rhi_sync_wait(rhi, sp);
+    memcpy(out, kly_rhi_buffer_map(rhi, px), W * H * 4);
+    kly_rg_destroy(g);
+    kly_rhi_buffer_destroy(rhi, px);
+}
+
+static float lum(Rgba8 p) { return 0.2126f * p.r + 0.7152f * p.g + 0.0722f * p.b; }
+
+/* Largest and mean per-channel difference. */
+static void diff(const Rgba8 *a, const Rgba8 *b, int *max, float *mean) {
+    *max = 0;
+    double sum = 0;
+    for (int i = 0; i < W * H; i++) {
+        int d[3] = { abs(a[i].r - b[i].r), abs(a[i].g - b[i].g), abs(a[i].b - b[i].b) };
+        for (int k = 0; k < 3; k++) {
+            *max = KLY_MAX(*max, d[k]);
+            sum += d[k];
+        }
+    }
+    *mean = (float)(sum / (W * H * 3));
+}
+
+/* ---- compiling graphs ---- */
+
+typedef struct Compiled {
+    KlyShaderGraphOutput out;
+    uint32_t handle;
+    KlyBuffer params;
+} Compiled;
+
+static bool compile_graph(KlyRenderer *r, KlyGraph *g, uint64_t key, Compiled *c) {
+    memset(c, 0, sizeof *c);
+    char cache[1024];
+    snprintf(cache, sizeof cache, "%s/sg_render_cache", kly_test_tmpdir());
+    if (!kly_shader_graph_build(g, &(KlyShaderCompileDesc){ .cache_dir = cache }, &c->out)) {
+        kly_vec_foreach(KlyGraphDiag, d, &c->out.diags) fprintf(stderr, "    diag node %u: %s\n", d->node, d->msg);
+        return false;
+    }
+    c->handle = kly_renderer_material_shader_set(r, key, &(KlyMaterialShaderDesc){ c->out.data.spirv, c->out.data.spirv_size,
+                                                                                   kly_material_shader_tag(&c->out.data), "test" });
+    if (c->out.data.param_words) {
+        uint32_t *w = KLY_NEW_ARRAY(uint32_t, c->out.data.param_words);
+        kly_material_params_pack(&c->out.data, NULL, NULL, NULL, w);
+        c->params = kly_renderer_material_params_create(r, w, c->out.data.param_words);
+        kly_free(w);
+    }
+    return kly_renderer_material_shader_ready(r, c->handle);
+}
+
+static KlyMaterialDesc graph_desc(const KlyRhi *rhi, const Compiled *c) {
+    KlyMaterialDesc d = { .base_color = c->out.data.fallback_color, .roughness = c->out.data.fallback_roughness,
+                          .metallic = c->out.data.fallback_metallic, .base_color_texture = KLY_BINDLESS_NONE,
+                          .flags = c->out.data.flags & (KLY_RENDER_MATERIAL_PIPELINE_MASK | KLY_RENDER_MATERIAL_UNLIT),
+                          .alpha_cutoff = c->out.data.alpha_cutoff, .shader = c->handle,
+                          .params = c->params.id ? kly_rhi_buffer_bindless((KlyRhi *)rhi, c->params) : KLY_BINDLESS_NONE };
+    return d;
+}
+
+static void compiled_free(KlyRhi *rhi, Compiled *c) {
+    kly_rhi_buffer_destroy(rhi, c->params);
+    kly_shader_graph_output_free(&c->out);
+}
+
+static const KlyMaterialDesc g_floor = { .base_color = { 0.6f, 0.6f, 0.6f, 1 }, .roughness = 0.9f, .base_color_texture = KLY_BINDLESS_NONE };
+
+/* ---- tests ---- */
+
+/* Without slangc nothing compiles graphs, but materials can still name
+ * shaders: unknown or unavailable ones draw with their own factors through
+ * the built-in shader, pixel for pixel. */
+KLY_TEST(shader_graph_unavailable_shader_falls_back) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r);
+    /* the contract is checked at build time (material_default.slang) */
+    size_t n = 0;
+    KLY_EXPECT(kly_rhi_embedded_shader("material_default.fs_lit", &n) && n);
+    Scene s;
+    scene_init(&s, true, kly_mat4_translate(kly_v3(0, 1.3f, 0)));
+    KlyMaterialDesc mats[2] = { g_floor, { .base_color = { 0.8f, 0.3f, 0.2f, 1 }, .roughness = 0.4f, .metallic = 0.0f,
+                                           .base_color_texture = KLY_BINDLESS_NONE } };
+    KlyRenderZone *z = scene_zone(r, &s, mats);
+    Rgba8 *a = KLY_NEW_ARRAY(Rgba8, W * H), *b = KLY_NEW_ARRAY(Rgba8, W * H);
+    render(rhi, r, z, &(RenderOpts){ 0 }, a);
+    kly_renderer_zone_destroy(r, z);
+    /* a material naming an unknown shader handle falls back to its factors */
+    mats[1].shader = 7;
+    mats[1].params = KLY_BINDLESS_NONE;
+    z = scene_zone(r, &s, mats);
+    render(rhi, r, z, &(RenderOpts){ 0 }, b);
+    int mx;
+    float mean;
+    diff(a, b, &mx, &mean);
+    KLY_EXPECT_EQ_INT(mx, 0);
+    KLY_EXPECT(!kly_renderer_material_shader_ready(r, 7));
+    KLY_EXPECT_EQ_INT(kly_renderer_material_shader_find(r, 42), 0);
+    kly_renderer_zone_destroy(r, z);
+    kly_free(a);
+    kly_free(b);
+    scene_free(&s);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}
+
+/* A graph with constant base colour, metallic and roughness through the PBR
+ * output renders like the built-in shader with the same factors. */
+KLY_TEST(shader_graph_pbr_matches_builtin_pbr) {
+    if (!have_slangc()) return;
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    SgEnv e = sg_env();
+    const float base[4] = { 0.8f, 0.3f, 0.2f, 1 };
+    KlyGraph *g = sg_graph_pbr_constant(&e, base, 0.25f, 0.4f);
+    Compiled c;
+    KLY_REQUIRE(compile_graph(r, g, 101, &c));
+    Scene s;
+    scene_init(&s, true, kly_mat4_translate(kly_v3(0, 1.3f, 0)));
+    KlyMaterialDesc builtin[2] = { g_floor, { .base_color = { base[0], base[1], base[2], 1 }, .roughness = 0.4f, .metallic = 0.25f,
+                                              .base_color_texture = KLY_BINDLESS_NONE } };
+    KlyMaterialDesc graph[2] = { g_floor, graph_desc(rhi, &c) };
+    KlyRenderZone *za = scene_zone(r, &s, builtin), *zb = scene_zone(r, &s, graph);
+    Rgba8 *a = KLY_NEW_ARRAY(Rgba8, W * H), *b = KLY_NEW_ARRAY(Rgba8, W * H);
+    render(rhi, r, za, &(RenderOpts){ 0 }, a);
+    render(rhi, r, zb, &(RenderOpts){ 0 }, b);
+    shot("sg_pbr_builtin", a);
+    shot("sg_pbr_graph", b);
+    int mx;
+    float mean;
+    diff(a, b, &mx, &mean);
+    if (mx > 2 || mean > 0.2f) fprintf(stderr, "    graph vs built-in PBR: max %d, mean %.3f\n", mx, (double)mean);
+    KLY_EXPECT(mx <= 2);
+    KLY_EXPECT(mean <= 0.2f);
+    /* the object is actually lit (not the sky) */
+    KLY_EXPECT(lum(a[(H / 2) * W + W / 2]) > 30);
+    kly_renderer_zone_destroy(r, za);
+    kly_renderer_zone_destroy(r, zb);
+    kly_free(a);
+    kly_free(b);
+    scene_free(&s);
+    compiled_free(rhi, &c);
+    kly_graph_destroy(g);
+    sg_env_free(&e);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}
+
+/* The toon output with constant wrap and bands matches the built-in
+ * stylized terms (KlyMaterialDesc.wrap / .toon). */
+KLY_TEST(shader_graph_toon_matches_builtin_stylized) {
+    if (!have_slangc()) return;
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    SgEnv e = sg_env();
+    KlyGraph *g = kly_graph_create(e.type);
+    KlyGraphId out = sg_add(g, "output.toon", 0, 0);
+    sg_set4(&e, g, out, "base_color", 0.9f, 0.6f, 0.4f, 1);
+    sg_setf(&e, g, out, "roughness", 0.7f);
+    sg_setf(&e, g, out, "wrap", 0.4f);
+    sg_setf(&e, g, out, "bands", 3);
+    Compiled c;
+    KLY_REQUIRE(compile_graph(r, g, 102, &c));
+    Scene s;
+    scene_init(&s, true, kly_mat4_translate(kly_v3(0, 1.3f, 0)));
+    KlyMaterialDesc builtin[2] = { g_floor, { .base_color = { 0.9f, 0.6f, 0.4f, 1 }, .roughness = 0.7f, .wrap = 0.4f, .toon = 3,
+                                              .base_color_texture = KLY_BINDLESS_NONE } };
+    KlyMaterialDesc plain[2] = { g_floor, { .base_color = { 0.9f, 0.6f, 0.4f, 1 }, .roughness = 0.7f,
+                                            .base_color_texture = KLY_BINDLESS_NONE } };
+    KlyMaterialDesc graph[2] = { g_floor, graph_desc(rhi, &c) };
+    KlyRenderZone *za = scene_zone(r, &s, builtin), *zb = scene_zone(r, &s, graph), *zc = scene_zone(r, &s, plain);
+    Rgba8 *a = KLY_NEW_ARRAY(Rgba8, W * H), *b = KLY_NEW_ARRAY(Rgba8, W * H), *p = KLY_NEW_ARRAY(Rgba8, W * H);
+    render(rhi, r, za, &(RenderOpts){ 0 }, a);
+    render(rhi, r, zb, &(RenderOpts){ 0 }, b);
+    render(rhi, r, zc, &(RenderOpts){ 0 }, p);
+    shot("sg_toon_graph", b);
+    int mx;
+    float mean;
+    diff(a, b, &mx, &mean);
+    if (mx > 2) fprintf(stderr, "    toon graph vs built-in stylized: max %d, mean %.3f\n", mx, (double)mean);
+    KLY_EXPECT(mx <= 2);
+    /* and it is not plain PBR */
+    diff(p, b, &mx, &mean);
+    KLY_EXPECT(mx > 10);
+    kly_renderer_zone_destroy(r, za);
+    kly_renderer_zone_destroy(r, zb);
+    kly_renderer_zone_destroy(r, zc);
+    kly_free(a);
+    kly_free(b);
+    kly_free(p);
+    scene_free(&s);
+    compiled_free(rhi, &c);
+    kly_graph_destroy(g);
+    sg_env_free(&e);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}
+
+/* A constant object-space vertex offset draws (colour, depth and shadow)
+ * exactly like the geometry moved there. */
+KLY_TEST(shader_graph_vertex_offset_moves_geometry_and_shadows) {
+    if (!have_slangc()) return;
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    SgEnv e = sg_env();
+    const float base[4] = { 0.3f, 0.6f, 0.9f, 1 };
+    KlyGraph *g = sg_graph_pbr_constant(&e, base, 0.0f, 0.6f);
+    KlyGraphId out = kly_graph_node_at(g, 0).id;
+    sg_set3(&e, g, out, "vertex_offset", 0, 1.0f, 0);
+    Compiled c;
+    KLY_REQUIRE(compile_graph(r, g, 103, &c));
+    KLY_EXPECT(c.out.data.flags & KLY_MATERIAL_SHADER_VERTEX_OFFSET);
+    Scene moved, offset;
+    scene_init(&moved, false, kly_mat4_translate(kly_v3(0, 2.0f, 0)));
+    scene_init(&offset, false, kly_mat4_translate(kly_v3(0, 1.0f, 0)));
+    KlyMaterialDesc builtin[2] = { g_floor, { .base_color = { base[0], base[1], base[2], 1 }, .roughness = 0.6f,
+                                              .base_color_texture = KLY_BINDLESS_NONE } };
+    KlyMaterialDesc graph[2] = { g_floor, graph_desc(rhi, &c) };
+    KlyRenderZone *za = scene_zone(r, &moved, builtin), *zb = scene_zone(r, &offset, graph);
+    Rgba8 *a = KLY_NEW_ARRAY(Rgba8, W * H), *b = KLY_NEW_ARRAY(Rgba8, W * H);
+    render(rhi, r, za, &(RenderOpts){ 0 }, a);
+    render(rhi, r, zb, &(RenderOpts){ 0 }, b);
+    shot("sg_offset_builtin", a);
+    shot("sg_offset_graph", b);
+    int mx;
+    float mean;
+    diff(a, b, &mx, &mean);
+    if (mx > 3) fprintf(stderr, "    vertex offset vs moved: max %d, mean %.3f\n", mx, (double)mean);
+    KLY_EXPECT(mx <= 3);
+    KLY_EXPECT(mean <= 0.3f);
+    kly_renderer_zone_destroy(r, za);
+    kly_renderer_zone_destroy(r, zb);
+    kly_free(a);
+    kly_free(b);
+    scene_free(&moved);
+    scene_free(&offset);
+    compiled_free(rhi, &c);
+    kly_graph_destroy(g);
+    sg_env_free(&e);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}
+
+/* A slab with checkerboard alpha (masked) casts a checkered shadow; the
+ * same slab opaque casts a solid one. */
+KLY_TEST(shader_graph_alpha_clip_holds_in_shadows) {
+    if (!have_slangc()) return;
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    SgEnv e = sg_env();
+    KlyGraph *g = kly_graph_create(e.type);
+    KlyGraphId out = sg_add(g, "output.pbr", 0, 0);
+    sg_setf(&e, g, out, "blend", 1);
+    sg_set4(&e, g, out, "base_color", 0.9f, 0.9f, 0.9f, 1);
+    KlyGraphId chk = sg_add(g, "pattern.checker", -200, 0);
+    sg_set4(&e, g, chk, "color_a", 0, 0, 0, 0);
+    sg_set4(&e, g, chk, "color_b", 1, 1, 1, 1);
+    sg_set(&e, g, chk, "frequency", (float[]){ 4, 4 }, 2, NULL);
+    KlyGraphId a = sg_add(g, "math.swizzle", -100, 0);
+    sg_sets(&e, g, a, "mask", "a");
+    sg_link(g, chk, "out", a, "in");
+    sg_link(g, a, "out", out, "alpha");
+    Compiled c;
+    KLY_REQUIRE(compile_graph(r, g, 104, &c));
+    KLY_EXPECT(c.out.data.flags & KLY_RENDER_MATERIAL_ALPHA_MASK);
+    /* a thin slab high above the floor; the camera looks down at the floor */
+    Scene s;
+    memset(&s, 0, sizeof s);
+    s.floor = make_box(kly_v3(8, 0.25f, 8), 0);
+    s.obj = make_quad(2, 1);
+    s.meshes[0] = (KlyCookMesh){ 1, view_of(&s.floor) };
+    s.meshes[1] = (KlyCookMesh){ 2, view_of(&s.obj) };
+    s.inst[0] = (KlyCookInstance){ 0, kly_mat4_translate(kly_v3(0, -0.25f, 0)), 1 };
+    s.inst[1] = (KlyCookInstance){ 1, kly_mat4_translate(kly_v3(2.5f, 3.0f, -2.0f)), 2 };
+    KlyMaterialDesc masked[2] = { g_floor, graph_desc(rhi, &c) };
+    KlyMaterialDesc opaque[2] = { g_floor, { .base_color = { 0.9f, 0.9f, 0.9f, 1 }, .roughness = 0.5f,
+                                             .base_color_texture = KLY_BINDLESS_NONE } };
+    KlyRenderZone *zm = scene_zone(r, &s, masked), *zo = scene_zone(r, &s, opaque);
+    Rgba8 *im = KLY_NEW_ARRAY(Rgba8, W * H), *io = KLY_NEW_ARRAY(Rgba8, W * H);
+    RenderOpts ro = { .eye = { -3, 6, 6 } };
+    render(rhi, r, zm, &ro, im);
+    render(rhi, r, zo, &ro, io);
+    shot("sg_clip_shadow_masked", im);
+    shot("sg_clip_shadow_opaque", io);
+    /* floor pixels in the opaque slab's shadow (darker than the lit floor,
+     * brighter than the background); in the masked image a good part of
+     * them are lit through the holes */
+    uint32_t shadow = 0, lit_through = 0;
+    for (int i = 0; i < W * H; i++) {
+        float lo = lum(io[i]), lm = lum(im[i]);
+        if (lo < 80 || lo > 150) continue;
+        shadow++;
+        if (lm > lo + 40) lit_through++;
+    }
+    if (!(shadow > 40 && lit_through > shadow / 6)) fprintf(stderr, "    shadow %u, lit through holes %u\n", shadow, lit_through);
+    KLY_EXPECT(shadow > 40);
+    KLY_EXPECT(lit_through > shadow / 6);
+    kly_renderer_zone_destroy(r, zm);
+    kly_renderer_zone_destroy(r, zo);
+    kly_free(im);
+    kly_free(io);
+    scene_free(&s);
+    compiled_free(rhi, &c);
+    kly_graph_destroy(g);
+    sg_env_free(&e);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}
+
+/* Custom Slang code: red on one half of the UVs, green on the other. */
+static KlyGraph *custom_graph(const SgEnv *e, const char *code) {
+    KlyGraph *g = kly_graph_create(e->type);
+    KlyGraphId out = sg_add(g, "output.unlit", 400, 0);
+    KlyGraphId cu = sg_add(g, "custom.slang", 0, 0);
+    sg_sets(e, g, cu, "inputs", "float2 uv");
+    sg_sets(e, g, cu, "outputs", "color c");
+    sg_sets(e, g, cu, "code", code);
+    KlyGraphId uv = sg_add(g, "input.uv", -200, 0);
+    sg_link(g, uv, "uv", cu, "uv");
+    sg_link(g, cu, "c", out, "color");
+    return g;
+}
+
+KLY_TEST(shader_graph_custom_node_and_hot_swap) {
+    if (!have_slangc()) return;
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    SgEnv e = sg_env();
+    KlyGraph *g1 = custom_graph(&e, "c = uv.x < 0.5 ? float4(1, 0, 0, 1) : float4(0, 1, 0, 1);");
+    KlyGraph *g2 = custom_graph(&e, "c = float4(0, 0, 1, 1);");
+    Compiled c1, c2;
+    KLY_REQUIRE(compile_graph(r, g1, 105, &c1));
+    Scene s;
+    scene_init(&s, false, kly_mat4_translate(kly_v3(0, 1.2f, 0)));
+    KlyMaterialDesc mats[2] = { g_floor, graph_desc(rhi, &c1) };
+    mats[1].base_color = kly_v4(1, 1, 0, 1); /* fallback: yellow */
+    KlyRenderZone *z = scene_zone(r, &s, mats);
+    Rgba8 *a = KLY_NEW_ARRAY(Rgba8, W * H);
+    render(rhi, r, z, &(RenderOpts){ 0 }, a);
+    shot("sg_custom", a);
+    uint32_t red = 0, green = 0, blue = 0, yellow = 0;
+    for (int i = 0; i < W * H; i++) {
+        red += a[i].r > 150 && a[i].g < 60 && a[i].b < 60;
+        green += a[i].g > 150 && a[i].r < 60 && a[i].b < 60;
+    }
+    KLY_EXPECT(red > 50);
+    KLY_EXPECT(green > 50);
+    /* hot swap: the same key, new code; the zone is not rebuilt */
+    KLY_REQUIRE(compile_graph(r, g2, 105, &c2));
+    KLY_EXPECT_EQ_INT(c2.handle, c1.handle);
+    KLY_EXPECT_EQ_INT(kly_renderer_material_shader_revision(r, c1.handle), 2);
+    render(rhi, r, z, &(RenderOpts){ 0 }, a);
+    for (int i = 0; i < W * H; i++) blue += a[i].b > 150 && a[i].r < 60 && a[i].g < 60;
+    KLY_EXPECT(blue > 100);
+    /* cleared (a failed compile): the material's own factors */
+    kly_renderer_material_shader_clear(r, 105);
+    KLY_EXPECT(!kly_renderer_material_shader_ready(r, c1.handle));
+    render(rhi, r, z, &(RenderOpts){ 0 }, a);
+    for (int i = 0; i < W * H; i++) yellow += a[i].r > 100 && a[i].g > 100 && a[i].b < 60;
+    KLY_EXPECT(yellow > 100);
+    kly_renderer_zone_destroy(r, z);
+    kly_free(a);
+    scene_free(&s);
+    compiled_free(rhi, &c1);
+    compiled_free(rhi, &c2);
+    kly_graph_destroy(g1);
+    kly_graph_destroy(g2);
+    sg_env_free(&e);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}
+
+/* Every pass with graph materials: BASIC path, selection outline, TAA with
+ * motion vectors of a moving zone, transparent graphs; validation clean. */
+KLY_TEST(shader_graph_every_pass_is_valid) {
+    if (!have_slangc()) return;
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    SgEnv e = sg_env();
+    KlyGraph *pond = sg_graph_pond(&e), *portal = sg_graph_portal(&e);
+    Compiled cp, cq;
+    KLY_REQUIRE(compile_graph(r, pond, 106, &cp));
+    KLY_REQUIRE(compile_graph(r, portal, 107, &cq));
+    Scene s;
+    scene_init(&s, true, kly_mat4_translate(kly_v3(0, 1.3f, 0)));
+    KlyMaterialDesc mats[2] = { graph_desc(rhi, &cq), graph_desc(rhi, &cp) };
+    mats[1].flags |= KLY_RENDER_MATERIAL_ALPHA_BLEND;
+    KlyRenderZone *z = scene_zone(r, &s, mats);
+    Rgba8 *a = KLY_NEW_ARRAY(Rgba8, W * H), *b = KLY_NEW_ARRAY(Rgba8, W * H);
+    render(rhi, r, z, &(RenderOpts){ .path = KLY_RENDER_PATH_BASIC, .outline = true }, a);
+    KlyViewHistory *h = kly_view_history_create(r);
+    for (int f = 0; f < 3; f++) {
+        KlyMat4 m = kly_mat4_translate(kly_v3(0.1f * (float)f, 1.3f, 0));
+        kly_renderer_zone_set_transforms(z, 1, 1, &m);
+        render(rhi, r, z, &(RenderOpts){ .history = h, .time = 0.5f * (float)f, .outline = true }, b);
+    }
+    shot("sg_every_pass", b);
+    KLY_EXPECT(lum(b[(H / 2) * W + W / 2]) > 5);
+    kly_view_history_destroy(r, h);
+    kly_renderer_zone_destroy(r, z);
+    kly_free(a);
+    kly_free(b);
+    scene_free(&s);
+    compiled_free(rhi, &cp);
+    compiled_free(rhi, &cq);
+    kly_graph_destroy(pond);
+    kly_graph_destroy(portal);
+    sg_env_free(&e);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}
+
