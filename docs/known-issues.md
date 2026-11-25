@@ -5,6 +5,15 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 
 ## Not implemented yet
 
+**Editor**
+- No visual shader editor. The design's built-in *shader graph* type (node
+  graph → Slang module, hot-reloaded in the editor) isn't implemented: needs
+  the graph type and node library (math, textures, UV/position/normal inputs,
+  noise, PBR and stylized/toon outputs, custom Slang nodes), compilation to a
+  Slang material module plugged into the renderer's material path, live
+  preview in the Graph panel and viewport, and `.kgraph` assets referenced by
+  materials.
+
 **Rendering**
 - Mesh LODs cover instanced meshes; merged (single-use) geometry relies on HLODs.
 - HLOD atlases don't bake emission; alpha-blended sources keep their own materials.
