@@ -54,22 +54,46 @@
  * transitions are checked first and interrupt anything but a transition
  * whose source is NONE. An interruption freezes the current blend (source
  * and destination times and the weight) as the new source, Unity-style; a
- * frozen source that is interrupted again collapses to its heavier half.
+ * frozen source interrupted again keeps a chain of snapshots (each blended
+ * over the ones before it), up to KLY_ANIM_MAX_FROZEN_LINKS links beyond
+ * the first pair, after which the oldest pair collapses to its heavier
+ * half. Exit times are crossed in either direction: with a negative speed
+ * an exit time fires when the time falls through it (exit_time < 1: each
+ * loop).
  * Sub-state machines are flattened: entering one enters its default state,
- * `exit` targets go to the enclosing machine's default state, and a
- * machine's own transitions apply to every state inside it.
+ * and a machine's own transitions apply to every state inside it (unless
+ * the machine is `exit_only`). Leaving one through `exit` is Unity's: the
+ * transitions from the machine node (KLY_ANIM_FROM_MACHINE | m, not those
+ * to exit themselves) are evaluated in priority order on their conditions
+ * alone, and the first that holds gives the destination (its triggers are
+ * consumed); otherwise the enclosing machine's default state. The exit
+ * transition's own timing is used.
  *
  * Layers combine in order: layer 0 is the base, each later layer blends over
  * the result with its weight (runtime-settable) under its bone mask
  * (override: lerp/nlerp; additive: the layer's pose relative to the rest
- * pose, added). A synced layer runs no machine of its own: it follows
- * another layer's states and times with its own motions per state (states
- * without an override keep the source layer's motion).
+ * pose, or with KLY_ADDITIVE_FIRST_FRAME relative to the same motions
+ * sampled at their clips' first frames, added). A synced layer runs no
+ * machine of its own: it follows another layer's states and times with its
+ * own motions per state (states without an override keep the source
+ * layer's motion). Without sync_timing the synced layer follows the source
+ * layer's normalised times (its clips stretch to the source's lengths);
+ * with sync_timing (Unity's "Timing") the state lengths of the source
+ * layer are the mixture of its own and the synced layer's, weighted by the
+ * synced layer's weight, so both play at a shared speed.
  *
- * Root motion comes from layer 0: each leaf's root delta, blended by its
- * weight (transitions included). Events fire from every leaf clip with a
- * weight > 0 whose playback crosses them (KlyAnimEvent.weight says how
- * much the clip contributed); frozen sources fire none.
+ * Root motion comes from layer 0 by default (KLY_LAYER_ROOT_AUTO); a layer
+ * set to KLY_LAYER_ROOT_ON contributes too and KLY_LAYER_ROOT_OFF never
+ * does. Inside a layer each leaf's root delta is blended by its weight
+ * (transitions included); layers combine in order like their poses
+ * (override: lerp / nlerp by the layer weight times its mask at the root
+ * bone; additive: added with that weight). Events fire from every leaf
+ * clip with a weight > 0 whose playback crosses them (KlyAnimEvent.weight
+ * says how much the clip contributed); frozen sources fire none.
+ *
+ * Evaluation collects each live state's blend-tree leaves once per tick
+ * (cached per state: rates, transitions, sampling, events and root motion
+ * reuse them).
  *
  * KlyAnimator component: graph id (library), speed, root motion, the
  * parameter values by name and the per-layer runtime state. Everything is
@@ -140,6 +164,7 @@ typedef struct KlyAnimMachine {
     uint32_t default_state;  /* global state index entered when entering the machine */
     uint32_t layer;
     uint32_t node;
+    bool exit_only;          /* its transitions are taken only on exit (Unity), not from inside */
 } KlyAnimMachine;
 
 typedef struct KlyAnimState {
@@ -208,6 +233,19 @@ typedef enum KlyAnimLayerBlend {
     KLY_LAYER_ADDITIVE,
 } KlyAnimLayerBlend;
 
+/* Reference pose of an additive layer. */
+typedef enum KlyAnimAdditiveRef {
+    KLY_ADDITIVE_REST,       /* the rig's rest pose */
+    KLY_ADDITIVE_FIRST_FRAME, /* the layer's motions at their clips' first frames */
+} KlyAnimAdditiveRef;
+
+/* Root motion of a layer. */
+typedef enum KlyAnimLayerRoot {
+    KLY_LAYER_ROOT_AUTO,     /* layer 0 only */
+    KLY_LAYER_ROOT_ON,
+    KLY_LAYER_ROOT_OFF,
+} KlyAnimLayerRoot;
+
 typedef struct KlyAnimLayerDef {
     char *name;
     uint32_t blend;          /* KlyAnimLayerBlend */
@@ -217,6 +255,9 @@ typedef struct KlyAnimLayerDef {
     char *mask;              /* bone names, comma separated ("" = no mask) */
     bool mask_children;      /* the named bones and their descendants */
     uint32_t node;
+    uint32_t additive_ref;   /* KlyAnimAdditiveRef (additive layers) */
+    uint32_t root_motion;    /* KlyAnimLayerRoot */
+    bool sync_timing;        /* synced layers: lengths mix with the source's (Unity's Timing) */
 } KlyAnimLayerDef;
 
 /* Motion override of a synced layer: state of the source layer -> motion. */
@@ -260,6 +301,15 @@ bool kly_anim_graph_set_layer_mask(KlyAnimGraph *g, uint32_t layer, const char *
 /* Makes `layer` follow `source`'s states (its own machine stays empty). */
 bool kly_anim_graph_set_layer_sync(KlyAnimGraph *g, uint32_t layer, uint32_t source);
 bool kly_anim_graph_sync_motion(KlyAnimGraph *g, uint32_t layer, uint32_t state, uint32_t motion);
+/* Additive reference, root motion and sync timing of a layer. */
+typedef struct KlyAnimLayerOptions {
+    KlyAnimAdditiveRef additive_ref;
+    KlyAnimLayerRoot root_motion;
+    bool sync_timing;
+} KlyAnimLayerOptions;
+bool kly_anim_graph_set_layer_options(KlyAnimGraph *g, uint32_t layer, const KlyAnimLayerOptions *opt);
+/* Machine transitions taken only when one of its states exits (Unity). */
+bool kly_anim_graph_set_machine_exit_only(KlyAnimGraph *g, uint32_t machine, bool exit_only);
 uint32_t kly_anim_graph_layer_machine(const KlyAnimGraph *g, uint32_t layer);
 uint32_t kly_anim_graph_add_machine(KlyAnimGraph *g, uint32_t parent, const char *name);
 /* The first state added to a machine is its default until set. */
@@ -311,10 +361,13 @@ KlyAnimGraph *kly_anim_graph_read(const void *data, size_t size, KlyStrBuf *err)
  *   anim.parameter   name, type (float/int/bool/trigger), value
  *   anim.layer       name, blend (override/additive), weight, mask
  *                    (comma-separated bones), mask_children, sync (name of
- *                    the source layer), order; out `states` (machine)
- *   anim.machine     a sub-state machine: name, default_state; in `parent`
- *                    (machine), out `states` (machine); in `enter` (flow),
- *                    out `exit` (flow: its transitions apply to its states)
+ *                    the source layer), order, additive_reference (rest /
+ *                    first_frame), root_motion (auto / on / off),
+ *                    sync_timing; out `states` (machine)
+ *   anim.machine     a sub-state machine: name, default_state, exit_only;
+ *                    in `parent` (machine), out `states` (machine); in
+ *                    `enter` (flow), out `exit` (flow: its transitions apply
+ *                    to its states, or only on exit with exit_only)
  *   anim.state       name, speed, speed_param, cycle_offset, is_default;
  *                    in `parent` (machine), in `motion`, in `enter` (flow,
  *                    multi), out `exit` (flow)
@@ -353,11 +406,15 @@ KLY_COMPONENT(KlyAnimNodeParameter, KLY_ANIM_NODE_PARAMETER_FIELDS)
     F(KlyString, mask, KLY_NONE)                                 \
     F(bool, mask_children, KLY_NONE)                             \
     F(KlyString, sync, KLY_NONE)                                 \
-    F(int32_t, order, KLY_NONE)
+    F(int32_t, order, KLY_NONE)                                  \
+    F(KlyString, additive_reference, KLY_NONE) /* rest (default) first_frame */ \
+    F(KlyString, root_motion, KLY_NONE) /* auto (default) on off */ \
+    F(bool, sync_timing, KLY_NONE)
 KLY_COMPONENT(KlyAnimNodeLayer, KLY_ANIM_NODE_LAYER_FIELDS)
 #define KLY_ANIM_NODE_MACHINE_FIELDS(F)                          \
     F(KlyString, name, KLY_NONE)                                 \
-    F(KlyString, default_state, KLY_NONE)
+    F(KlyString, default_state, KLY_NONE)                        \
+    F(bool, exit_only, KLY_NONE)
 KLY_COMPONENT(KlyAnimNodeMachine, KLY_ANIM_NODE_MACHINE_FIELDS)
 #define KLY_ANIM_NODE_STATE_FIELDS(F)                            \
     F(KlyString, name, KLY_NONE)                                 \
@@ -400,6 +457,15 @@ KLY_COMPONENT(KlyAnimNodeSyncMotion, KLY_ANIM_NODE_SYNC_MOTION_FIELDS)
 /* Compiles a .kgraph of the animation type straight to a graph (NULL with
  * diagnostics on errors). */
 KlyAnimGraph *kly_anim_graph_compile(const KlyGraph *g, KlyGraphDiagList *diags);
+/* Compiles .kgraph source text of the animation type (NULL, logged with
+ * `path`, otherwise); the graph is named after the path's base name. */
+KlyAnimGraph *kly_anim_graph_compile_text(KlyStr text, const char *path);
+/* The cook of an animation .kgraph (the asset database's .kgraph importer
+ * calls it for graphs of this type): source text -> kly_anim_graph_write
+ * bytes appended to payload. False with the first error in err. */
+bool kly_anim_graph_cook(KlyStr source, KlyStrBuf *payload, char *err, size_t cap);
+/* A cooked payload holds an animation graph (starts with the magic). */
+bool kly_anim_graph_is_cooked(const void *data, size_t size);
 
 /* ---- library ---- */
 
@@ -417,6 +483,17 @@ uint64_t kly_anim_asset_id(const char *rel_path);
     F(KlyString, name, KLY_NONE)                                 \
     F(float, value, KLY_NONE)
 KLY_COMPONENT(KlyAnimParamValue, KLY_ANIM_PARAM_VALUE_FIELDS)
+
+/* A link of a layer's frozen-source chain (read-only): the snapshot of a
+ * state at a normalised time, blended over the links before it (and the
+ * layer's frozen pair) with `weight`. */
+#define KLY_ANIM_MAX_FROZEN_LINKS 4u
+#define KLY_ANIM_FROZEN_LINK_FIELDS(F)                           \
+    F(uint32_t, layer, KLY_NONE)                                 \
+    F(uint32_t, state, KLY_NONE)                                 \
+    F(float, time, KLY_NONE)                                     \
+    F(float, weight, KLY_NONE)
+KLY_COMPONENT(KlyAnimFrozenLink, KLY_ANIM_FROZEN_LINK_FIELDS)
 
 /* Runtime state of one layer (read-only: written by the animator). */
 #define KLY_ANIM_LAYER_STATE_FIELDS(F)                           \
@@ -447,10 +524,11 @@ KLY_COMPONENT(KlyAnimLayerState, KLY_ANIM_LAYER_STATE_FIELDS)
     F(int32_t, root_bone, KLY_NONE)                              \
     F(KlyVec(KlyAnimParamValue), params, KLY_NONE)               \
     F(KlyVec(KlyAnimLayerState), layers, KLY_READ_ONLY)          \
-    F(uint64_t, ready, KLY_HIDDEN)
+    F(uint64_t, ready, KLY_HIDDEN)                               \
+    F(KlyVec(KlyAnimFrozenLink), frozen_links, KLY_READ_ONLY)
 KLY_COMPONENT(KlyAnimator, KLY_ANIMATOR_FIELDS)
 
-/* Registers KlyAnimParamValue, KlyAnimLayerState and KlyAnimator (idempotent;
+/* Registers KlyAnimParamValue, KlyAnimLayerState, KlyAnimFrozenLink and KlyAnimator (idempotent;
  * kly_anim_register_components calls it). */
 void kly_animator_register(KlyEcs *ecs);
 
@@ -480,6 +558,7 @@ typedef struct KlyAnimLayerInfo {
     float progress;              /* transition progress 0..1 (0 outside transitions) */
     int32_t transition;          /* graph transition index, -1 */
     bool frozen;                 /* the source is a frozen (interrupted) blend */
+    uint32_t frozen_links;       /* further snapshots chained onto it */
 } KlyAnimLayerInfo;
 
 /* Fills up to cap layers; returns the layer count (0 without an animator

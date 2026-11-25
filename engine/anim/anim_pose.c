@@ -3,6 +3,7 @@
 #include "anim_internal.h"
 
 #include <math.h>
+#include <stdlib.h>
 
 /* ---- data paths ---- */
 
@@ -703,7 +704,29 @@ static bool locate(KlyRig *rig, const KlyPose *p, const char *path, uint32_t ind
     return true;
 }
 
+bool anim_pose_read_written(const KlyRig *r, const KlyPose *p, const char *path, uint32_t index, float *out) {
+    KlyPathInfo pi;
+    if (!kly_anim_path_parse(path, &pi) || pi.kind == KLY_PATH_BONE || pi.kind == KLY_PATH_MORPH) return false;
+    uint32_t kind = pi.kind == KLY_PATH_TRANSFORM ? KLY_SLOT_TRANSFORM
+                    : pi.kind == KLY_PATH_EULER    ? KLY_SLOT_EULER
+                    : pi.kind == KLY_PATH_VISIBLE  ? KLY_SLOT_VISIBLE
+                    : pi.kind == KLY_PATH_FLIPBOOK ? KLY_SLOT_FLIPBOOK
+                                                   : KLY_SLOT_PROPERTY;
+    uint64_t key = kly_hash_combine(kly_hash_str(pi.entity), kind);
+    if (kind == KLY_SLOT_PROPERTY) key = kly_hash_combine(kly_hash_combine(key, kly_hash_str(pi.name)), index);
+    uint64_t v;
+    if (!kly_map_get(&r->slot_by_key, key, &v)) return false;
+    const KlySlot *s = &r->slots.data[v - 1];
+    uint32_t off = s->kind == KLY_SLOT_TRANSFORM ? (pi.bone_prop == 0 ? 0 : pi.bone_prop == 1 ? 3 : 7) + index
+                   : s->kind == KLY_SLOT_PROPERTY ? 0
+                                                  : index;
+    if (s->first + off >= p->prop_count || !p->written[p->bone_count + p->morph_count + s->first + off]) return false;
+    *out = p->props[s->first + off];
+    return true;
+}
+
 bool kly_pose_write_channel(KlyRig *rig, KlyPose *pose, const char *path, uint32_t index, float value) {
+
     float *ptr;
     uint32_t flag;
     if (!locate(rig, pose, path, index, &ptr, &flag)) return false;
@@ -732,4 +755,257 @@ bool kly_pose_read_channel(KlyRig *rig, const KlyPose *pose, const char *path, u
     if (!locate(rig, pose, path, index, &ptr, &flag)) return false;
     *out = *ptr;
     return true;
+}
+
+/* ---- rest-relative pose channels <-> absolute locals ---- */
+
+KlyTransform kly_bone_channel_to_local(const KlySkeleton *s, uint32_t bone, KlyTransform channel) {
+    if (bone >= kly_skeleton_bone_count(s)) return channel;
+    return kly_transform_mul(kly_skeleton_bone(s, bone)->rest, channel);
+}
+
+KlyTransform kly_bone_local_to_channel(const KlySkeleton *s, uint32_t bone, KlyTransform local) {
+    if (bone >= kly_skeleton_bone_count(s)) return local;
+    return kly_transform_mul(kly_transform_inverse(kly_skeleton_bone(s, bone)->rest), local);
+}
+
+typedef struct ConvGroup {
+    char *path;              /* the first channel's path (all components are written there) */
+    char name[256];
+    uint32_t prop;           /* KlyBoneProp */
+    uint32_t rotation_mode;
+    int32_t chan[4];         /* channel index per component, -1 = none */
+} ConvGroup;
+
+static int cmp_float(const void *a, const void *b) {
+    float x = *(const float *)a, y = *(const float *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* Interpolation of the segment of c holding t (the key at or before t). */
+static uint8_t segment_interp(const KlyFCurve *c, float t) {
+    if (!c->key_count) return KLY_INTERP_CONSTANT;
+    uint32_t lo = 0, hi = c->key_count;
+    while (lo + 1 < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        if (c->keys[mid].time <= t + 1e-6f) lo = mid;
+        else hi = mid;
+    }
+    return c->keys[lo].interp;
+}
+
+/* An absolute-convention value of the group's components at rest. */
+static void rest_values(const KlyBone *b, uint32_t prop, uint32_t mode, float *v) {
+    switch (prop) {
+    case KLY_BONE_LOC: memcpy(v, &b->rest.pos, 12); break;
+    case KLY_BONE_SCALE: memcpy(v, &b->rest.scale, 12); break;
+    case KLY_BONE_ROT: memcpy(v, &b->rest.rot, 16); break;
+    case KLY_BONE_EULER: {
+        KlyVec3 e = kly_quat_to_euler(b->rest.rot, (KlyRotationMode)mode);
+        memcpy(v, &e, 12);
+        break;
+    }
+    default: { /* axis-angle */
+        KlyQuat q = kly_quat_norm(b->rest.rot);
+        float sw = sqrtf(fmaxf(0.0f, 1.0f - q.w * q.w));
+        v[0] = 2.0f * acosf(fminf(fmaxf(q.w, -1.0f), 1.0f));
+        if (sw > 1e-6f) v[1] = q.x / sw, v[2] = q.y / sw, v[3] = q.z / sw;
+        else v[1] = 0, v[2] = 1, v[3] = 0;
+        break;
+    }
+    }
+}
+
+static void identity_values(uint32_t prop, float *v) {
+    static const float loc[3] = { 0, 0, 0 }, scale[3] = { 1, 1, 1 }, rot[4] = { 0, 0, 0, 1 }, aa[4] = { 0, 0, 1, 0 };
+    switch (prop) {
+    case KLY_BONE_LOC:
+    case KLY_BONE_EULER: memcpy(v, loc, 12); break;
+    case KLY_BONE_SCALE: memcpy(v, scale, 12); break;
+    case KLY_BONE_ROT: memcpy(v, rot, 16); break;
+    default: memcpy(v, aa, 16); break;
+    }
+}
+
+static KlyQuat group_quat(uint32_t prop, uint32_t mode, const float *v) {
+    if (prop == KLY_BONE_EULER) return kly_quat_from_euler(kly_v3(v[0], v[1], v[2]), (KlyRotationMode)mode);
+    KlyVec3 ax = kly_v3(v[1], v[2], v[3]);
+    return kly_v3_len2(ax) > 1e-12f ? kly_quat_axis_angle(kly_v3_norm(ax), v[0]) : kly_quat_identity();
+}
+
+/* Converts one sample of a group; prev (the last output) keeps rotations continuous. */
+static void convert_values(const KlyTransform *rest, uint32_t prop, uint32_t mode, bool to_local, const float *in,
+                           float *out, const float *prev) {
+    switch (prop) {
+    case KLY_BONE_LOC: {
+        KlyVec3 v = kly_v3(in[0], in[1], in[2]), r;
+        if (to_local) {
+            r = kly_v3_add(rest->pos, kly_quat_rotate(rest->rot, kly_v3_mul(rest->scale, v)));
+        } else {
+            KlyVec3 d = kly_quat_rotate(kly_quat_conj(rest->rot), kly_v3_sub(v, rest->pos));
+            r = kly_v3(rest->scale.x != 0 ? d.x / rest->scale.x : 0, rest->scale.y != 0 ? d.y / rest->scale.y : 0,
+                       rest->scale.z != 0 ? d.z / rest->scale.z : 0);
+        }
+        memcpy(out, &r, 12);
+        break;
+    }
+    case KLY_BONE_SCALE:
+        for (int c = 0; c < 3; c++) {
+            float rs = (&rest->scale.x)[c];
+            out[c] = to_local ? rs * in[c] : rs != 0 ? in[c] / rs : 0;
+        }
+        break;
+    case KLY_BONE_ROT: {
+        /* a linear map of the raw components (no normalisation: linear keys stay exact) */
+        KlyQuat q = { in[0], in[1], in[2], in[3] };
+        KlyQuat r = to_local ? kly_quat_mul(rest->rot, q) : kly_quat_mul(kly_quat_conj(rest->rot), q);
+        memcpy(out, &r, 16);
+        break;
+    }
+    case KLY_BONE_EULER: {
+        KlyQuat q = group_quat(prop, mode, in);
+        q = to_local ? kly_quat_mul(rest->rot, q) : kly_quat_mul(kly_quat_conj(rest->rot), q);
+        KlyVec3 e = kly_quat_to_euler(kly_quat_norm(q), (KlyRotationMode)mode);
+        memcpy(out, &e, 12);
+        for (int c = 0; prev && c < 3; c++) {
+            while (out[c] - prev[c] > KLY_PI) out[c] -= 2.0f * KLY_PI;
+            while (out[c] - prev[c] < -KLY_PI) out[c] += 2.0f * KLY_PI;
+        }
+        break;
+    }
+    default: { /* axis-angle */
+        KlyQuat q = group_quat(prop, mode, in);
+        q = kly_quat_norm(to_local ? kly_quat_mul(rest->rot, q) : kly_quat_mul(kly_quat_conj(rest->rot), q));
+        float sw = sqrtf(fmaxf(0.0f, 1.0f - q.w * q.w));
+        out[0] = 2.0f * acosf(fminf(fmaxf(q.w, -1.0f), 1.0f));
+        if (sw > 1e-6f) out[1] = q.x / sw, out[2] = q.y / sw, out[3] = q.z / sw;
+        else if (prev) out[1] = prev[1], out[2] = prev[2], out[3] = prev[3];
+        else out[1] = 0, out[2] = 1, out[3] = 0;
+        /* the same rotation about the flipped axis keeps the axis continuous */
+        if (prev && out[1] * prev[1] + out[2] * prev[2] + out[3] * prev[3] < 0.0f) {
+            out[0] = 2.0f * KLY_PI - out[0];
+            out[1] = -out[1], out[2] = -out[2], out[3] = -out[3];
+        }
+        break;
+    }
+    }
+}
+
+uint32_t kly_clip_convert_rest(KlyClip *clip, const KlySkeleton *s, bool to_local, float samples_per_second,
+                               uint32_t *skipped) {
+    if (skipped) *skipped = 0;
+    if (!clip || !s) return 0;
+    KlyVec(ConvGroup) groups = { 0 };
+    for (uint32_t i = 0; i < clip->channels.len; i++) {
+        const KlyChannel *ch = &clip->channels.data[i];
+        KlyPathInfo pi;
+        if (!kly_anim_path_parse(ch->path, &pi) || pi.kind != KLY_PATH_BONE || pi.name.len >= 256) continue;
+        ConvGroup *g = NULL;
+        kly_vec_foreach(ConvGroup, it, &groups) if (it->prop == pi.bone_prop && strlen(it->name) == pi.name.len &&
+                                                    memcmp(it->name, pi.name.ptr, pi.name.len) == 0) g = it;
+        if (!g) {
+            g = kly_vec_push_zero(&groups);
+            memcpy(g->name, pi.name.ptr, pi.name.len);
+            g->name[pi.name.len] = 0;
+            g->prop = pi.bone_prop;
+            g->path = kly_strdup(ch->path);
+            g->rotation_mode = ch->rotation_mode;
+            for (int c = 0; c < 4; c++) g->chan[c] = -1;
+        }
+        uint32_t comps = g->prop == KLY_BONE_ROT || g->prop == KLY_BONE_AXIS_ANGLE ? 4 : 3;
+        if (ch->index < comps) g->chan[ch->index] = (int32_t)i;
+    }
+    uint32_t converted = 0;
+    KlyVec(float) times = { 0 };
+    KlyVec(float) values = { 0 };
+    kly_vec_foreach(ConvGroup, g, &groups) {
+        int32_t bone = kly_skeleton_find(s, g->name);
+        if (bone < 0) {
+            if (skipped) (*skipped)++;
+            continue;
+        }
+        const KlyBone *b = kly_skeleton_bone(s, (uint32_t)bone);
+        uint32_t mode = g->rotation_mode && g->rotation_mode != KLY_ROT_AXIS_ANGLE && g->rotation_mode != KLY_ROT_QUAT
+                            ? g->rotation_mode
+                        : b->rotation_mode && b->rotation_mode != KLY_ROT_AXIS_ANGLE ? b->rotation_mode
+                                                                                     : KLY_ROT_XYZ;
+        uint32_t comps = g->prop == KLY_BONE_ROT || g->prop == KLY_BONE_AXIS_ANGLE ? 4 : 3;
+        /* the source curves (copied: the group's channels are rewritten below) */
+        KlyFCurve src[4];
+        bool has[4] = { false, false, false, false };
+        uint8_t extrap = KLY_EXTRAP_CONSTANT;
+        bool first = true;
+        kly_vec_clear(&times);
+        for (uint32_t c = 0; c < comps; c++) {
+            if (g->chan[c] < 0) continue;
+            kly_fcurve_copy(&src[c], &clip->channels.data[g->chan[c]].curve);
+            has[c] = true;
+            if (first) extrap = src[c].extrapolation, first = false;
+            for (uint32_t k = 0; k < src[c].key_count; k++) kly_vec_push(&times, src[c].keys[k].time);
+        }
+        if (times.len > 1) qsort(times.data, times.len, sizeof(float), cmp_float);
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < times.len; i++)
+            if (!n || times.data[i] - times.data[n - 1] > 1e-6f) times.data[n++] = times.data[i];
+        times.len = n;
+        if (samples_per_second > 0 && n > 1) {
+            float step = 1.0f / samples_per_second;
+            for (uint32_t i = 0; i + 1 < n; i++) {
+                float a = times.data[i], e = times.data[i + 1];
+                uint32_t k = (uint32_t)fminf(ceilf((e - a) / step), 100000.0f);
+                for (uint32_t j = 1; j < k; j++) kly_vec_push(&times, a + (e - a) * (float)j / (float)k);
+            }
+            qsort(times.data, times.len, sizeof(float), cmp_float);
+        }
+        if (!times.len) {
+            for (uint32_t c = 0; c < comps; c++)
+                if (has[c]) kly_fcurve_free(&src[c]);
+            continue;
+        }
+        /* convert every sample */
+        float defaults[4];
+        if (to_local) identity_values(g->prop, defaults);
+        else rest_values(b, g->prop, mode, defaults);
+        kly_vec_resize(&values, times.len * 4);
+        for (uint32_t i = 0; i < times.len; i++) {
+            float in[4], out[4];
+            for (uint32_t c = 0; c < comps; c++) in[c] = has[c] ? kly_fcurve_eval(&src[c], times.data[i]) : defaults[c];
+            convert_values(&b->rest, g->prop, mode, to_local, in, out, i ? &values.data[(i - 1) * 4] : NULL);
+            memcpy(&values.data[i * 4], out, sizeof(float) * comps);
+        }
+        /* rewrite the group: every component keyed at every sample */
+        for (uint32_t c = 0; c < comps; c++) {
+            KlyFCurve nc;
+            kly_fcurve_init(&nc);
+            nc.extrapolation = extrap;
+            for (uint32_t i = 0; i < times.len; i++) {
+                float t = times.data[i];
+                bool all_const = true, all_linear = true;
+                for (uint32_t k = 0; k < comps; k++) {
+                    if (!has[k]) continue;
+                    uint8_t ip = segment_interp(&src[k], t);
+                    all_const &= ip == KLY_INTERP_CONSTANT;
+                    all_linear &= ip == KLY_INTERP_LINEAR;
+                }
+                KlyKeyframe key = all_const    ? kly_keyframe_interp(t, values.data[i * 4 + c], KLY_INTERP_CONSTANT, KLY_EASE_AUTO)
+                                  : all_linear ? kly_keyframe_interp(t, values.data[i * 4 + c], KLY_INTERP_LINEAR, KLY_EASE_AUTO)
+                                               : kly_keyframe(t, values.data[i * 4 + c]);
+                kly_fcurve_push(&nc, key);
+            }
+            kly_fcurve_finish(&nc);
+            KlyChannel *ch = kly_clip_channel(clip, g->path, c);
+            kly_fcurve_free(&ch->curve);
+            ch->curve = nc;
+            if (g->prop == KLY_BONE_EULER || g->prop == KLY_BONE_AXIS_ANGLE)
+                ch->rotation_mode = g->prop == KLY_BONE_EULER ? mode : KLY_ROT_AXIS_ANGLE;
+        }
+        for (uint32_t c = 0; c < comps; c++)
+            if (has[c]) kly_fcurve_free(&src[c]);
+        converted++;
+    }
+    kly_vec_foreach(ConvGroup, g, &groups) kly_free(g->path);
+    kly_vec_free(&groups);
+    kly_vec_free(&times);
+    kly_vec_free(&values);
+    return converted;
 }

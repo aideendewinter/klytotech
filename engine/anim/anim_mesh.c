@@ -530,6 +530,12 @@ KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc) {
                 dt[v] = kly_v3_sub(dt[v], rt[v]);
             }
         }
+        /* Blender's shape-key vertex group: the (relative) delta scaled per vertex */
+        if (d->vertex_weights)
+            for (uint32_t v = 0; v < vc; v++) {
+                float w = isfinite(d->vertex_weights[v]) ? d->vertex_weights[v] : 0.0f;
+                dp[v] = kly_v3_scale(dp[v], w), dn[v] = kly_v3_scale(dn[v], w), dt[v] = kly_v3_scale(dt[v], w);
+            }
         bool has_n = d->normals || (d->relative_to >= 0 && desc->morphs[d->relative_to].normals);
         bool has_t = d->tangents || (d->relative_to >= 0 && desc->morphs[d->relative_to].tangents);
         uint32_t n = 0;

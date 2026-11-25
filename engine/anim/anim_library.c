@@ -8,6 +8,12 @@
 #include <math.h>
 #include <stdio.h>
 
+/* A rig setup kept as text until (and whenever) its skeleton is added. */
+typedef struct SetupSource {
+    uint64_t id, skeleton;
+    char *text;              /* the rig node's children */
+} SetupSource;
+
 typedef struct ClipEntry {
     uint64_t id;
     KlyClip source, layer, effective;
@@ -19,6 +25,7 @@ struct KlyAnimLibrary {
     KlyMap clip_index;                         /* id -> entry index + 1 */
     KlyVec(ClipEntry *) clips;                 /* insertion order */
     KlyMap graphs;                             /* id -> KlyAnimGraph * */
+    KlyVec(SetupSource) setup_sources;
     uint64_t generation;
 };
 
@@ -44,6 +51,8 @@ void kly_anim_library_destroy(KlyAnimLibrary *lib) {
     kly_vec_foreach(ClipEntry *, e, &lib->clips) clip_entry_free(*e);
     for (uint32_t i = 0; i < lib->graphs.count; i++) kly_anim_graph_destroy((KlyAnimGraph *)(uintptr_t)lib->graphs.values[i]);
     kly_map_free(&lib->graphs);
+    kly_vec_foreach(SetupSource, ss, &lib->setup_sources) kly_free(ss->text);
+    kly_vec_free(&lib->setup_sources);
     kly_vec_free(&lib->clips);
     kly_map_free(&lib->skeletons);
     kly_map_free(&lib->meshes);
@@ -60,11 +69,39 @@ static void *get_ptr(const KlyMap *m, uint64_t id) {
     return kly_map_get(m, id, &v) ? (void *)(uintptr_t)v : NULL;
 }
 
+static void put_setup(KlyAnimLibrary *lib, uint64_t id, KlyRigSetup *setup);
+
+/* Resolves a setup source against its skeleton (false if it has none yet
+ * or the text is invalid; err gets the reason). */
+static bool resolve_source(KlyAnimLibrary *lib, const SetupSource *src, KlyStrBuf *err) {
+    const KlySkeleton *skel = get_ptr(&lib->skeletons, src->skeleton);
+    if (!skel) return false;
+    KlyKdlDoc d;
+    kly_kdl_init(&d);
+    bool ok = kly_kdl_parse(&d, kly_str(src->text));
+    if (ok) {
+        KlyRigSetup setup;
+        ok = kly_rig_setup_read_kdl(&d.root, skel, &setup, err);
+        if (ok) put_setup(lib, src->id, &setup);
+    } else if (err) {
+        kly_sb_appendf(err, "line %u: %s", d.error_line, d.error);
+    }
+    kly_kdl_free(&d);
+    return ok;
+}
+
 void kly_anim_library_add_skeleton(KlyAnimLibrary *lib, uint64_t id, KlySkeleton *s) {
     KlySkeleton *old = get_ptr(&lib->skeletons, id);
     if (old && old != s) kly_skeleton_destroy(old);
     kly_map_set(&lib->skeletons, id, (uint64_t)(uintptr_t)s);
     lib->generation++;
+    /* setups written by bone name follow their skeleton (re-imports too) */
+    kly_vec_foreach(SetupSource, ss, &lib->setup_sources) if (ss->skeleton == id) {
+        KlyStrBuf err = { 0 };
+        if (!resolve_source(lib, ss, &err) && err.len)
+            kly_log_warn("anim: rig setup %016llx: %s", (unsigned long long)ss->id, kly_sb_cstr(&err));
+        kly_sb_free(&err);
+    }
 }
 
 void kly_anim_library_add_mesh(KlyAnimLibrary *lib, uint64_t id, KlyAnimMesh *m) {
@@ -81,7 +118,34 @@ void kly_anim_library_add_spline(KlyAnimLibrary *lib, uint64_t id, KlySpline *s)
     lib->generation++;
 }
 
+bool kly_anim_library_add_setup_kdl(KlyAnimLibrary *lib, uint64_t id, uint64_t skeleton, const KlyKdlNode *rig,
+                                    KlyStrBuf *err) {
+    if (!rig) return false;
+    KlyStrBuf text = { 0 };
+    kly_kdl_write(rig, &text);
+    SetupSource *src = NULL;
+    kly_vec_foreach(SetupSource, ss, &lib->setup_sources) if (ss->id == id) src = ss;
+    if (src) kly_free(src->text);
+    else src = kly_vec_push_zero(&lib->setup_sources);
+    src->id = id;
+    src->skeleton = skeleton;
+    src->text = kly_strdup(kly_sb_cstr(&text));
+    kly_sb_free(&text);
+    if (!get_ptr(&lib->skeletons, skeleton)) return true; /* resolved when the skeleton arrives */
+    return resolve_source(lib, src, err);
+}
+
 void kly_anim_library_add_setup(KlyAnimLibrary *lib, uint64_t id, KlyRigSetup *setup) {
+    for (uint32_t i = 0; i < lib->setup_sources.len; i++)
+        if (lib->setup_sources.data[i].id == id) {
+            kly_free(lib->setup_sources.data[i].text);
+            kly_vec_remove_at(&lib->setup_sources, i);
+            break;
+        }
+    put_setup(lib, id, setup);
+}
+
+static void put_setup(KlyAnimLibrary *lib, uint64_t id, KlyRigSetup *setup) {
     KlyRigSetup *old = get_ptr(&lib->setups, id);
     if (old) {
         kly_rig_setup_free(old);
@@ -261,7 +325,58 @@ KlySpline *kly_spline_read_kdl(const KlyKdlNode *n, uint64_t *guid, KlyStrBuf *e
     return sp;
 }
 
-static uint32_t load_dir(KlyAnimLibrary *lib, const char *dir, const char *rel, uint32_t depth) {
+/* A .kanim: its clip (if any) and its rig setups (top level or inside kanim). */
+static uint32_t load_kanim(KlyAnimLibrary *lib, const char *path, const char *rel) {
+    KlyKdlDoc d;
+    kly_kdl_init(&d);
+    uint32_t n = 0;
+    if (!kly_kdl_parse_file(&d, path)) {
+        kly_log_error("anim: %s: line %u: %s", path, d.error_line, d.error);
+        kly_kdl_free(&d);
+        return 0;
+    }
+    const KlyKdlNode *kanim = kly_kdl_child(&d.root, "kanim");
+    if (kanim) {
+        KlyClip c;
+        KlyStrBuf err = { 0 };
+        if (kly_clip_read_kdl(kanim, &c, &err)) {
+            kly_anim_library_add_clip(lib, &c);
+            n++;
+        } else {
+            kly_log_error("anim: %s: %s", path, kly_sb_cstr(&err));
+        }
+        kly_clip_free(&c);
+        kly_sb_free(&err);
+    }
+    uint64_t file_id = 0;
+    uint32_t k = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        const KlyKdlNode *parent = pass == 0 ? &d.root : kanim;
+        if (!parent) continue;
+        kly_kdl_foreach_child(parent, rn) {
+            if (strcmp(rn->name, "rig") != 0) continue;
+            uint64_t skel = kly_kdl_as_uint(kly_kdl_get_prop(rn, "skeleton"), 0);
+            uint64_t id = kly_kdl_as_uint(kly_kdl_get_prop(rn, "id"), 0);
+            if (!id) {
+                if (!file_id) file_id = asset_id_of(path, rel);
+                id = k ? kly_hash_combine(file_id, k) | 1u : file_id;
+            }
+            k++;
+            if (!skel) {
+                kly_log_warn("anim: %s: line %u: a rig setup needs skeleton=<id>", path, rn->line);
+                continue;
+            }
+            KlyStrBuf err = { 0 };
+            if (kly_anim_library_add_setup_kdl(lib, id, skel, rn, &err)) n++;
+            else kly_log_warn("anim: %s: %s", path, kly_sb_cstr(&err));
+            kly_sb_free(&err);
+        }
+    }
+    kly_kdl_free(&d);
+    return n;
+}
+
+static uint32_t load_dir(KlyAnimLibrary *lib, const char *dir, const char *rel, uint32_t depth, uint32_t skip) {
     KlyPathList names = { 0 };
     if (depth > 32 || !kly_fs_list(dir, &names)) return 0;
     uint32_t n = 0;
@@ -271,7 +386,7 @@ static uint32_t load_dir(KlyAnimLibrary *lib, const char *dir, const char *rel, 
         if (*rel) kly_sb_appendf(&r, "%s/%s", rel, names.data[i]);
         else kly_sb_append_c(&r, names.data[i]);
         if (kly_fs_is_dir(kly_sb_cstr(&p))) {
-            n += load_dir(lib, kly_sb_cstr(&p), kly_sb_cstr(&r), depth + 1);
+            n += load_dir(lib, kly_sb_cstr(&p), kly_sb_cstr(&r), depth + 1, skip);
         } else if (str_ends(names.data[i], ".kspline")) {
             KlyKdlDoc d;
             kly_kdl_init(&d);
@@ -287,7 +402,7 @@ static uint32_t load_dir(KlyAnimLibrary *lib, const char *dir, const char *rel, 
             }
             kly_sb_free(&err);
             kly_kdl_free(&d);
-        } else if (str_ends(names.data[i], ".kgraph")) {
+        } else if (str_ends(names.data[i], ".kgraph") && !(skip & KLY_ANIM_LOAD_SKIP_GRAPHS)) {
             size_t len = 0;
             char *text = kly_fs_read(kly_sb_cstr(&p), &len);
             KlyAnimGraph *g = text ? anim_library_compile_kgraph((KlyStr){ text, len }, kly_sb_cstr(&p)) : NULL;
@@ -297,12 +412,7 @@ static uint32_t load_dir(KlyAnimLibrary *lib, const char *dir, const char *rel, 
             }
             kly_free(text);
         } else if (str_ends_kanim(names.data[i])) {
-            KlyClip c;
-            if (kly_clip_load(kly_sb_cstr(&p), &c)) {
-                kly_anim_library_add_clip(lib, &c);
-                n++;
-            }
-            kly_clip_free(&c);
+            n += load_kanim(lib, kly_sb_cstr(&p), kly_sb_cstr(&r));
         }
         kly_sb_free(&p);
         kly_sb_free(&r);
@@ -311,7 +421,11 @@ static uint32_t load_dir(KlyAnimLibrary *lib, const char *dir, const char *rel, 
     return n;
 }
 
-uint32_t kly_anim_library_load_dir(KlyAnimLibrary *lib, const char *dir) { return load_dir(lib, dir, "", 0); }
+uint32_t kly_anim_library_load_dir(KlyAnimLibrary *lib, const char *dir) { return load_dir(lib, dir, "", 0, 0); }
+uint32_t kly_anim_library_load_dir_ex(KlyAnimLibrary *lib, const char *dir, uint32_t skip) {
+    return load_dir(lib, dir, "", 0, skip);
+}
+
 
 /* ---- import of cooked models ---- */
 

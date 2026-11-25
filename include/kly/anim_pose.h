@@ -15,9 +15,15 @@
  *                 masks (per bone / morph / property).
  *   constraints   KlyConstraint list evaluated in order on model-space bone
  *                 transforms (IK, copy/limit, track, stretch, child-of,
- *                 follow-path), each with an influence.
- *   drivers       small deterministic expressions over other properties,
- *                 writing into pose slots or entity properties.
+ *                 follow-path), each with an influence, in world, pose,
+ *                 local, rest-local or custom space.
+ *   drivers       small deterministic expressions over other properties
+ *                 (pose channels, or entity properties the ECS layer reads
+ *                 for them), writing into pose slots or entity properties.
+ *
+ * Bone channels are absolute parent-relative transforms (glTF's); Blender's
+ * pose channels are relative to each bone's rest. kly_bone_channel_to_local
+ * and kly_clip_convert_rest convert between the two (importers).
  *
  * Everything here is pure data + functions: no ECS, no globals, no
  * allocation while sampling (bindings and poses are allocated up front),
@@ -168,6 +174,13 @@ void kly_pose_make_additive(KlyPose *delta, const KlyPose *pose, const KlyPose *
 /* out = base + delta * weight * mask (rotation: base * slerp(identity, d)). */
 void kly_pose_add(KlyPose *out, const KlyPose *base, const KlyPose *delta, float weight, const KlyPoseMask *mask);
 
+/* Blender-style rest-relative pose channels <-> absolute parent-relative
+ * locals: local = rest * channel (the channel's location is in the bone's
+ * rest frame, its rotation applies after the rest rotation, scales
+ * multiply), channel = inverse(rest) * local. */
+KlyTransform kly_bone_channel_to_local(const KlySkeleton *s, uint32_t bone, KlyTransform channel);
+KlyTransform kly_bone_local_to_channel(const KlySkeleton *s, uint32_t bone, KlyTransform local);
+
 /* Model-space bone matrices (parent-first; inherit flags honoured). */
 void kly_pose_model(const KlySkeleton *s, const KlyPose *p, KlyMat4 *model);
 /* Recomputes model[] of `bone`'s descendants from their locals. */
@@ -213,6 +226,23 @@ void kly_clip_sample(const KlyClipBinding *b, float t, KlyPose *pose, uint32_t *
  * each full cycle adds the clip's whole start-to-end motion. */
 KlyTransform kly_clip_root_motion(const KlyClipBinding *b, float t0, float t1, int32_t wraps);
 
+/* Converts every bone channel group of a clip (bone:<name>.loc, .rot, .euler,
+ * .axis_angle, .scale) between rest-relative pose channels (Blender) and
+ * absolute parent-relative transforms: to_local true turns rest-relative
+ * channels into this engine's convention, false the reverse. A group is
+ * rewritten as a whole (all its components keyed: missing rest-relative
+ * components are the identity channel, missing absolute ones the rest
+ * value) at the union of its curves' key times, plus samples every
+ * 1 / samples_per_second between them when > 0. The conversions are affine
+ * per group (euler and axis-angle go through quaternions, unwrapped to stay
+ * continuous), so keys are exact and linear or constant segments stay exact;
+ * bezier segments get auto-clamped handles (resample to bound their error).
+ * Curve modifiers are evaluated into the keys. Returns the number of groups
+ * converted; channels of bones the skeleton lacks are left alone (counted
+ * in *skipped, optional). */
+uint32_t kly_clip_convert_rest(KlyClip *clip, const KlySkeleton *s, bool to_local, float samples_per_second,
+                               uint32_t *skipped);
+
 /* ---- splines (path animation, follow path, camera tracks) -------------------------------- */
 
 typedef enum KlySplineType {
@@ -257,9 +287,16 @@ typedef enum KlyConstraintType {
     KLY_CON_COUNT,
 } KlyConstraintType;
 
+/* Spaces of copy / limit constraints (owner and target alike) and driver
+ * transform variables. */
 typedef enum KlyConSpace {
-    KLY_SPACE_WORLD,     /* the rig's model space */
-    KLY_SPACE_LOCAL,     /* the bone's parent-relative local transform */
+    KLY_SPACE_WORLD,     /* world: KlyConstraintEnv.world (the rig entity's zone frame) when given, else
+                          * the rig's model space */
+    KLY_SPACE_LOCAL,     /* the bone's parent-relative local transform (Blender: Local With Parent) */
+    KLY_SPACE_POSE,      /* the rig's model (armature) space (Blender: Pose Space) */
+    KLY_SPACE_CUSTOM,    /* relative to KlyConstraint.space_target's matrix (Blender: Custom Space) */
+    KLY_SPACE_REST_LOCAL, /* the bone's rest-relative pose channel, inverse(rest) * local (Blender: Local Space) */
+    KLY_SPACE_COUNT,
 } KlyConSpace;
 
 typedef enum KlyAxis {
@@ -299,6 +336,8 @@ enum {
     KLY_CON_IK_ROTATION = 1u << 18, /* also match the target's rotation at the tip */
     KLY_CON_CHILD_LOC = 1u << 20, KLY_CON_CHILD_ROT = 1u << 21, KLY_CON_CHILD_SCALE = 1u << 22,
     KLY_CON_PATH_FOLLOW = 1u << 24, /* orient along the path */
+    KLY_CON_PATH_ZONE = 1u << 25,   /* the spline is in the rig entity's zone frame (like KlyFollowPath),
+                                     * brought into model space through KlyConstraintEnv.world */
 };
 #define KLY_CON_USE_XYZ (KLY_CON_USE_X | KLY_CON_USE_Y | KLY_CON_USE_Z)
 
@@ -319,6 +358,7 @@ typedef struct KlyConstraint {
         struct { KlyMat4 inverse; } child_of;     /* set_inverse: inverse of the target at setup */
         struct { uint32_t spline; float offset; uint32_t forward_axis, up_axis; } path;
     };
+    KlyConTarget space_target; /* KLY_SPACE_CUSTOM: the space's frame (its matrix) */
 } KlyConstraint;
 
 /* Defaults for a type (influence 1, all axes, 10 IK iterations, ...). */
@@ -327,14 +367,25 @@ KlyConstraint kly_constraint(KlyConstraintType type, uint32_t owner);
 typedef struct KlyConstraintEnv {
     const KlyMat4 *targets;           /* external targets (rig model space) */
     uint32_t target_count;
-    const KlySpline *const *splines;  /* follow path (rig model space) */
+    const KlySpline *const *splines;  /* follow path (rig model space, or zone with KLY_CON_PATH_ZONE) */
     uint32_t spline_count;
+    const KlyMat4 *world;             /* rig model -> world (zone frame); NULL = identity */
+    /* Blender's first-evaluation capture: one float per constraint, NaN
+     * until captured. Limit distance and stretch-to without a set length
+     * record the current distance on their first evaluation here and keep
+     * it (the caller keeps the array: KlyAnimRig.captured in the ECS
+     * layer); NULL = the rest pose's distance. */
+    float *captured;
+    uint32_t captured_count;
 } KlyConstraintEnv;
 
 /* Evaluates constraints in order: each reads current model-space matrices,
  * blends its result with the owner's by influence, writes the owner (and
  * for IK the chain) back to local, and updates descendants. model must hold
- * kly_pose_model(pose) on entry and stays consistent with pose. */
+ * kly_pose_model(pose) on entry and stays consistent with pose. Copy and
+ * limit constraints work in their `space` (targets are read in the same
+ * space: a bone's local, rest-local or model transform, external targets
+ * and points as model-space matrices). */
 void kly_constraints_eval(const KlySkeleton *s, const KlyConstraint *cons, uint32_t count, const KlyConstraintEnv *env,
                           KlyPose *pose, KlyMat4 *model);
 /* Two-bone IK on three joints (root, mid, tip positions, any space): new
@@ -388,7 +439,8 @@ typedef enum KlyTransformChannel {
 typedef struct KlyDriverVar {
     char *name;
     uint32_t type;           /* KlyDriverVarType */
-    char *path[2];           /* SINGLE: property path; others: "bone:<name>" or entity path ("" = self) */
+    char *path[2];           /* SINGLE: property path; others: "bone:<name>" or entity path ("" = self);
+                              * entity paths are descendants ("Arm/Hand") or "@<guid>" for any entity */
     uint32_t index;          /* SINGLE */
     uint32_t channel;        /* TRANSFORM: KlyTransformChannel */
     uint32_t space;          /* KlyConSpace (TRANSFORM) */
@@ -410,13 +462,16 @@ bool kly_driver_compile(KlyDriver *d, KlyStrBuf *err);
 void kly_driver_free(KlyDriver *d);
 
 /* Rig setup: constraints and drivers of a rig, stored in a .kanim
- * (`rig { constraint ...; driver ... }`) next to its clips. Constraint
- * targets and owners are by bone name in the file. */
+ * (`rig id=0x.. skeleton=0x.. { target ..; spline ..; constraint ..; driver .. }`)
+ * next to its clips. Constraint targets and owners are by bone name in the
+ * file, so reading needs the skeleton (the library resolves it, anim.h). */
 typedef struct KlyRigSetup {
     KlyVec(KlyConstraint) constraints;
     KlyVec(KlyDriver) drivers;
     /* names for external constraint targets (entity paths), by index */
     KlyVec(char *) targets;
+    /* library spline ids of follow-path constraints (KlyConstraint.path.spline indexes these) */
+    KlyVec(uint64_t) splines;
 } KlyRigSetup;
 
 void kly_rig_setup_init(KlyRigSetup *s);
@@ -428,6 +483,21 @@ void kly_rig_setup_write_kdl(const KlyRigSetup *s, const KlySkeleton *skel, KlyK
  * morph / prop slots of the same rig; entity variables need the ECS layer).
  * Returns false if a variable doesn't resolve. */
 bool kly_driver_eval_pose(const KlyDriver *d, KlyRig *rig, const KlyPose *pose, const KlyMat4 *model, double *out);
+
+/* What a variable reads outside the pose (the ECS layer fills these from
+ * entities before sampling): the value of a property or of an entity's
+ * transform channel, and the transforms of entity endpoints of distance /
+ * rotation-difference variables in the rig's model space. */
+typedef struct KlyDriverInput {
+    double value;
+    KlyMat4 xf[2];
+    bool has_value, has_xf[2];
+} KlyDriverInput;
+/* kly_driver_eval_pose with inputs (one per variable, or NULL) for what the
+ * pose lacks: a pose slot of the path wins over an input value. */
+bool kly_driver_eval(const KlyDriver *d, KlyRig *rig, const KlyPose *pose, const KlyMat4 *model,
+                     const KlyDriverInput *inputs, double *out);
+
 /* Writes a value into the pose channel a driver drives (bone component,
  * morph or slot). */
 bool kly_pose_write_channel(KlyRig *rig, KlyPose *pose, const char *path, uint32_t index, float value);

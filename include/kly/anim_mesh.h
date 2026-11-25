@@ -32,8 +32,9 @@
  * - Morph targets store deltas from the basis (rest) geometry, sparse or
  *   dense. Blender's relative keys: a target relative_to another one is the
  *   difference between the two; final = basis + sum(w_i * (D_i - D_ref(i))).
- *   Weights are clamped to [slider_min, slider_max] (default [0, 1]). Morphs
- *   apply before skinning, in mesh space.
+ *   Weights are clamped to [slider_min, slider_max] (default [0, 1]). A
+ *   target's vertex group (vertex_weights) masks it per vertex, baked into
+ *   its deltas at creation. Morphs apply before skinning, in mesh space.
  * - Everything is copied at creation; descriptors may be freed afterwards. */
 #ifndef KLY_ANIM_MESH_H
 #define KLY_ANIM_MESH_H
@@ -141,6 +142,9 @@ typedef struct KlyMorphTargetDesc {
     float slider_min, slider_max;   /* both 0 = [0, 1] */
     int32_t relative_to;            /* -1 = basis, else an earlier or later target index */
     float default_weight;
+    /* Blender's shape-key vertex group: per vertex (vertex_count entries) a
+     * weight its delta (after relative keys) is scaled by; NULL = 1. */
+    const float *vertex_weights;
 } KlyMorphTargetDesc;
 
 typedef struct KlyAnimMeshDesc {
