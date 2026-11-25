@@ -42,8 +42,8 @@
  * clip on it (KlyAnimPlayer: rest, idle, wave) and sets expression
  * weights (kly_anim_set_morph), and places camera_entity (KlyTransform,
  * looking down its -Z) on an orbit around it so the character shows in the
- * preview area: drag there to orbit, wheel to zoom, or use the orbit
- * buttons (gamepad). The result keeps the character's own live_morphs.
+ * preview area: drag there to orbit, wheel to zoom (the preview takes the
+ * wheel, KLY_GUI_WHEEL), or use the orbit buttons (gamepad). The result keeps the character's own live_morphs.
  *
  * Theme. The look is a kgui style sheet (kly_char_creator_default_style)
  * over stable ids and classes: #cc-root, #cc-panel, #cc-tabs, .cc-tab,
@@ -83,6 +83,13 @@ typedef enum KlyCharExpression {
     KLY_CHAR_EXPR_COUNT,
 } KlyCharExpression;
 
+/* A directory of .kchar presets with the label shown above them. */
+typedef struct KlyCharPresetDir {
+    const char *path;
+    const char *label;   /* "Game", "Project", "Yours"... (NULL = "Presets") */
+    bool writable;       /* "Save preset" writes into the first writable one */
+} KlyCharPresetDir;
+
 typedef struct KlyCharCreatorDesc {
     KlyGuiCtx *gui;              /* required */
     KlyEntity parent;            /* KLY_ENTITY_NULL = a new root filling the viewport */
@@ -94,7 +101,11 @@ typedef struct KlyCharCreatorDesc {
     KlyEntity camera_entity;
     KlyAnim *anim;               /* poses and expressions; its library gets the pose clips */
     float fov_y_deg;             /* of the view showing camera_entity; 0 = 70 */
-    const char *preset_dir;      /* .kchar presets listed and saved here; NULL = none */
+    /* Presets: the .kchar files of preset_dirs in order (game-provided,
+     * project, user...), then of preset_dir (labelled "Saved", writable). */
+    const KlyCharPresetDir *preset_dirs;
+    uint32_t preset_dir_count;
+    const char *preset_dir;      /* NULL = none */
     const char *style;           /* .kstyle text loaded after the default look */
     uint64_t seed;               /* randomize stream */
     const char *title;           /* NULL = "Create your character" */
@@ -122,10 +133,14 @@ bool kly_char_creator_undo(KlyCharCreator *cc);
 bool kly_char_creator_redo(KlyCharCreator *cc);
 bool kly_char_creator_can_undo(const KlyCharCreator *cc);
 bool kly_char_creator_can_redo(const KlyCharCreator *cc);
-/* Presets are the .kchar files in preset_dir (sorted by name). Names are
- * file stems: letters, digits, spaces, '-' and '_'. */
+/* Presets are the .kchar files of the preset directories, directory by
+ * directory in order, sorted by name within each (the list shows each
+ * directory's label above its presets). Names are file stems: letters,
+ * digits, spaces, '-' and '_'. Saving writes into the first writable
+ * directory and lists them again. */
 uint32_t kly_char_creator_preset_count(const KlyCharCreator *cc);
 const char *kly_char_creator_preset_name(const KlyCharCreator *cc, uint32_t i);
+const char *kly_char_creator_preset_label(const KlyCharCreator *cc, uint32_t i);
 bool kly_char_creator_load_preset(KlyCharCreator *cc, uint32_t i);
 bool kly_char_creator_save_preset(KlyCharCreator *cc, const char *name);
 void kly_char_creator_select_tab(KlyCharCreator *cc, uint32_t tab);
