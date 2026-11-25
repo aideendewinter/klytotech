@@ -276,8 +276,10 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_register_panel(ed, "Extensions", KUI_ICON_PLUG, ed_extensions_panel, NULL, 0);
     ed_register_panel(ed, "Graph", KUI_ICON_GRAPH, ed_graph_panel, NULL, 0);
     ed_register_panel(ed, "Assets", KUI_ICON_FOLDER_OPEN, ed_asset_browser_panel, NULL, 0);
+    ed_register_panel(ed, "Character", KUI_ICON_HAND, ed_char_panel, NULL, 0);
     ed_find_panel(ed, "Viewport")->no_padding = true;
     ed_find_panel(ed, "Graph")->open = false;
+    ed_find_panel(ed, "Character")->open = false; /* opened from the View menu or kly_editor_show_panel */
     ed_builtin_commands(ed);
 
     ed->graph_types = kly_types_create();
@@ -591,6 +593,7 @@ static void build_default_layout(KlyEditor *ed, ImGuiID dock, float w, float h) 
     igDockBuilderDockWindow("Zone Settings", left_bottom);
     igDockBuilderDockWindow("Zone Map", left_bottom);
     igDockBuilderDockWindow("Inspector", right);
+    igDockBuilderDockWindow("Character", right);
     igDockBuilderDockWindow("Console", bottom);
     igDockBuilderDockWindow("Play", bottom);
     igDockBuilderDockWindow("Extensions", bottom);

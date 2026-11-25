@@ -1,0 +1,471 @@
+/* Klytotech editor — the Character panel: the character creator for a
+ * selected entity's KlyCharacter.
+ *
+ * The same metadata the in-game creator reads (kly/character.h) generates
+ * the panel: a collapsible section per group, sliders labelled by the
+ * geometry they change with both end labels, choices, toggles and colours,
+ * gated exactly like the game's (anatomy only on adult bodies; nudity
+ * controls only where the project allows nudity: the editor acts as a
+ * player who opted in). Edits go through the undo stack as one step per
+ * gesture, like the inspector's. Randomize (kly_char_randomize) is one
+ * step; "Save as preset" writes the description as a .kchar asset under
+ * assets/characters/, and the presets there load back (one step).
+ *
+ * Preview: the panel bakes the character on the CPU (the project's cooked
+ * base, else $KLY_CHAR_BASE_DIR, else generated) and draws a small
+ * front view in software (z-buffered, lit), re-baked when the description
+ * changes; the viewport shows entities as boxes for now. */
+#include "ed_imgui.h"
+#include "ed_internal.h"
+#include "kly/character.h"
+#include "kly/ecs.h"
+#include "kly/editor_undo.h"
+#include "kly/fs.h"
+#include "kly/world.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define PREVIEW_W 220
+#define PREVIEW_H 360
+
+struct EdChar {
+    KlyCharBase *base;
+    bool base_failed;
+    KlyCharBaker *baker;
+    uint64_t baked_hash;
+    uint8_t *px;
+    uint64_t gen;
+    char preset_name[64];
+    char status[160];
+    uint64_t rand_count;
+    bool started, finished, changed;
+};
+
+void ed_char_free(KlyEditor *ed) {
+    EdChar *c = ed->chr;
+    if (!c) return;
+    kly_char_baker_destroy(c->baker);
+    kly_char_base_free(c->base);
+    kly_free(c->px);
+    kly_free(c);
+    ed->chr = NULL;
+}
+
+static EdChar *state_of(KlyEditor *ed) {
+    if (!ed->chr) ed->chr = KLY_NEW(EdChar);
+    return ed->chr;
+}
+
+static KlyCharGates gates_of(const KlyEditor *ed) {
+    KlyCharGates g = kly_char_gates_default();
+    KlyProjectContent pc = ed->project ? kly_project_content(ed->project) : (KlyProjectContent){ 0 };
+    g.project_nudity = pc.nudity;
+    g.player_nudity = pc.nudity; /* the designer sees what an opted-in player would */
+    g.young_ages = pc.young_ages;
+    return g;
+}
+
+/* ---- the base and the preview ---- */
+
+static KlyCharBase *load_base(KlyEditor *ed, EdChar *c) {
+    if (c->base || c->base_failed) return c->base;
+    char core[700], anat[700];
+    snprintf(core, sizeof core, "%s/.klyto/cooked/character/humanoid.kcbase", ed->root);
+    snprintf(anat, sizeof anat, "%s/.klyto/cooked/character/humanoid_anatomy.kcbase", ed->root);
+    const char *env = getenv("KLY_CHAR_BASE_DIR");
+    if (!kly_fs_exists(core) && env && env[0]) {
+        snprintf(core, sizeof core, "%s/humanoid.kcbase", env);
+        snprintf(anat, sizeof anat, "%s/humanoid_anatomy.kcbase", env);
+    }
+    c->base = kly_fs_exists(core) ? kly_char_base_read(core) : NULL;
+    if (c->base) {
+        size_t n = 0;
+        char *d = kly_fs_read(anat, &n);
+        if (d) kly_char_base_load_anatomy(c->base, d, n);
+        kly_free(d);
+    } else {
+        c->base = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
+    }
+    c->base_failed = c->base == NULL;
+    return c->base;
+}
+
+static uint8_t to8(float v) { return (uint8_t)lroundf(fminf(fmaxf(v, 0.0f), 1.0f) * 255.0f); }
+static float srgb_of(float l) { return l <= 0.0031308f ? l * 12.92f : 1.055f * powf(l, 1.0f / 2.4f) - 0.055f; }
+
+/* A front view of the bake: orthographic, z-buffered, lit from the front
+ * left; colours from the materials (and textures at the vertices). */
+static void raster(EdChar *c, const KlyCharBake *b) {
+    if (!c->px) c->px = kly_alloc(PREVIEW_W * PREVIEW_H * 4);
+    float *zb = kly_alloc(sizeof(float) * PREVIEW_W * PREVIEW_H);
+    for (uint32_t i = 0; i < PREVIEW_W * PREVIEW_H; ++i) {
+        zb[i] = -1e30f;
+        uint32_t y = i / PREVIEW_W;
+        float t = (float)y / PREVIEW_H;
+        c->px[i * 4 + 0] = (uint8_t)(34 + 14 * t), c->px[i * 4 + 1] = (uint8_t)(38 + 14 * t), c->px[i * 4 + 2] = (uint8_t)(48 + 16 * t);
+        c->px[i * 4 + 3] = 255;
+    }
+    uint32_t nv = b->vertex_count;
+    KlyVec3 *p = kly_alloc(sizeof(KlyVec3) * nv), *col = kly_alloc(sizeof(KlyVec3) * nv);
+    kly_char_bake_apply_morphs(b, NULL, p);
+    for (uint32_t s = 0; s < b->submesh_count; ++s) {
+        const KlyCharMaterial *m = &b->materials[b->submeshes[s].material];
+        for (uint32_t k = b->submeshes[s].first_index; k < b->submeshes[s].first_index + b->submeshes[s].index_count; ++k) {
+            uint32_t v = b->indices[k];
+            KlyVec3 cc = kly_v3(srgb_of(m->desc.base_color.x), srgb_of(m->desc.base_color.y), srgb_of(m->desc.base_color.z));
+            if (m->texture >= 0 && (uint32_t)m->texture < b->texture_count) {
+                const KlyCharTexture *t = &b->textures[m->texture];
+                uint32_t x = (uint32_t)fminf(fmaxf(b->uvs[v].x, 0) * (float)t->width, (float)t->width - 1);
+                uint32_t y = (uint32_t)fminf(fmaxf(b->uvs[v].y, 0) * (float)t->height, (float)t->height - 1);
+                const uint8_t *px = &t->pixels[((size_t)y * t->width + x) * 4];
+                cc = kly_v3(px[0] / 255.0f, px[1] / 255.0f, px[2] / 255.0f);
+            }
+            col[v] = cc;
+        }
+    }
+    float h = b->bounds.max.y - b->bounds.min.y, w = b->bounds.max.x - b->bounds.min.x;
+    float scale = fminf((PREVIEW_H - 16) / fmaxf(h, 0.1f), (PREVIEW_W - 16) / fmaxf(w, 0.1f));
+    float cx = 0.5f * (b->bounds.min.x + b->bounds.max.x);
+    KlyVec3 light = kly_v3_norm(kly_v3(-0.4f, 0.5f, 0.75f));
+    for (uint32_t i = 0; i + 2 < b->index_count; i += 3) {
+        uint32_t ia = b->indices[i], ib = b->indices[i + 1], ic = b->indices[i + 2];
+        KlyVec3 A = p[ia], B = p[ib], C = p[ic];
+        KlyVec3 n = kly_v3_cross(kly_v3_sub(B, A), kly_v3_sub(C, A));
+        if (n.z <= 0) continue; /* back-facing (the view looks down -Z at the front) */
+        n = kly_v3_norm(n);
+        float lit = 0.35f + 0.65f * fmaxf(kly_v3_dot(n, light), 0.0f);
+        float sx[3], sy[3];
+        KlyVec3 v3[3] = { A, B, C };
+        for (int k = 0; k < 3; ++k) {
+            sx[k] = PREVIEW_W * 0.5f + (v3[k].x - cx) * scale;
+            sy[k] = PREVIEW_H - 8 - (v3[k].y - b->bounds.min.y) * scale;
+        }
+        float area = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (sy[1] - sy[0]);
+        if (fabsf(area) < 1e-8f) continue;
+        int x0 = (int)fmaxf(floorf(fminf(sx[0], fminf(sx[1], sx[2]))), 0), x1 = (int)fminf(ceilf(fmaxf(sx[0], fmaxf(sx[1], sx[2]))), PREVIEW_W - 1);
+        int y0 = (int)fmaxf(floorf(fminf(sy[0], fminf(sy[1], sy[2]))), 0), y1 = (int)fminf(ceilf(fmaxf(sy[0], fmaxf(sy[1], sy[2]))), PREVIEW_H - 1);
+        KlyVec3 ca = col[ia], cb = col[ib], cc2 = col[ic];
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x) {
+                float px = (float)x + 0.5f, py = (float)y + 0.5f;
+                float w0 = ((sx[1] - px) * (sy[2] - py) - (sx[2] - px) * (sy[1] - py)) / area;
+                float w1 = ((sx[2] - px) * (sy[0] - py) - (sx[0] - px) * (sy[2] - py)) / area;
+                float w2 = 1.0f - w0 - w1;
+                if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+                float z = w0 * A.z + w1 * B.z + w2 * C.z;
+                uint32_t at = (uint32_t)y * PREVIEW_W + (uint32_t)x;
+                if (z <= zb[at]) continue;
+                zb[at] = z;
+                uint8_t *o = &c->px[at * 4];
+                o[0] = to8((w0 * ca.x + w1 * cb.x + w2 * cc2.x) * lit);
+                o[1] = to8((w0 * ca.y + w1 * cb.y + w2 * cc2.y) * lit);
+                o[2] = to8((w0 * ca.z + w1 * cb.z + w2 * cc2.z) * lit);
+            }
+    }
+    kly_free(p);
+    kly_free(col);
+    kly_free(zb);
+    c->gen++;
+}
+
+static void update_preview(KlyEditor *ed, EdChar *c, const KlyCharacter *ch) {
+    KlyCharGates g = gates_of(ed);
+    uint64_t h = kly_hash_combine(kly_char_hash(ch), kly_hash_bytes(&g, sizeof g, 1));
+    if (h == c->baked_hash) return;
+    if (!load_base(ed, c)) return;
+    if (!c->baker) c->baker = kly_char_baker_create(c->base);
+    KlyCharacter tmp;
+    kly_char_init(&tmp);
+    kly_char_copy(&tmp, ch);
+    tmp.live_morphs = true; /* slider drags only move weights */
+    KlyCharBakeOptions o = { .gates = g, .texture_size = 256 };
+    kly_char_baker_update(c->baker, &tmp, &o);
+    kly_char_fini(&tmp);
+    const KlyCharBake *b = kly_char_baker_result(c->baker);
+    if (b) raster(c, b);
+    c->baked_hash = h;
+}
+
+/* ---- widgets ---- */
+
+static void track(EdChar *c) {
+    c->started |= kui_edit_started();
+    c->finished |= kui_edit_finished();
+}
+
+static void format_value(const KlyCharParamInfo *in, char *fmt, size_t cap) {
+    if (in->flags & KLY_CHAR_PARAM_AGE) snprintf(fmt, cap, "%%.0f years");
+    else if (!strcmp(in->id, "height")) snprintf(fmt, cap, "%%.2f m");
+    else snprintf(fmt, cap, "%%.2f");
+}
+
+static bool draw_param(EdChar *c, KlyCharacter *ch, uint32_t i, const KlyCharGates *g) {
+    const KlyCharParamInfo *in = kly_char_param_info(i);
+    float lo, hi, v = kly_char_get(ch, i);
+    kly_char_param_range(i, g, &lo, &hi);
+    char tip[160], fmt[32], id[64];
+    snprintf(tip, sizeof tip, "%s  <  %s  >  %s", in->label_min, in->label, in->label_max);
+    kui_prop_label(in->label, tip);
+    format_value(in, fmt, sizeof fmt);
+    snprintf(id, sizeof id, "##%s", in->id);
+    bool changed = igSliderFloat(id, &v, lo, hi, fmt, ImGuiSliderFlags_AlwaysClamp);
+    c->started |= igIsItemActivated();
+    c->finished |= igIsItemDeactivatedAfterEdit();
+    ed_kui_anchor(in->label);
+    /* the ends, small, under the slider */
+    igPushStyleVar_Float(ImGuiStyleVar_Alpha, 0.65f);
+    igTextUnformatted(in->label_min, NULL);
+    igSameLine(fmaxf(igGetContentRegionAvail().x - igCalcTextSize(in->label_max, NULL, false, -1).x, 60.0f), 0);
+    igTextUnformatted(in->label_max, NULL);
+    igPopStyleVar(1);
+    if (changed) kly_char_set(ch, i, v, g);
+    return changed;
+}
+
+static bool draw_choice(EdChar *c, KlyCharacter *ch, uint32_t i, const KlyCharGates *g) {
+    const KlyCharChoiceInfo *in = kly_char_choice_info(i);
+    const char *names[16];
+    int64_t vals[16];
+    uint32_t n = in->option_count < 16 ? in->option_count : 16;
+    for (uint32_t k = 0; k < n; ++k) names[k] = in->options[k].label, vals[k] = (int64_t)k;
+    int64_t v = kly_char_get_choice(ch, i);
+    bool changed = kui_prop_enum(in->label, &v, names, vals, n);
+    track(c);
+    if (changed) kly_char_set_choice(ch, i, (int32_t)v, g);
+    return changed;
+}
+
+static bool toggle_shown(const KlyCharacter *ch, const KlyCharToggleInfo *in, const KlyCharGates *g) {
+    if (!strcmp(in->id, "nudity")) return kly_char_is_adult(ch) && g->project_nudity && g->player_nudity;
+    if (!strcmp(in->id, "live_morphs")) return true;
+    return true;
+}
+
+static bool draw_toggle(EdChar *c, KlyCharacter *ch, uint32_t i, const KlyCharGates *g) {
+    const KlyCharToggleInfo *in = kly_char_toggle_info(i);
+    bool v = kly_char_get_toggle(ch, i);
+    bool changed = kui_prop_bool(in->label, &v);
+    track(c);
+    if (changed) kly_char_set_toggle(ch, i, v, g);
+    return changed;
+}
+
+static bool draw_color(EdChar *c, KlyCharacter *ch, uint32_t i) {
+    const KlyCharColorInfo *in = kly_char_color_info(i);
+    KlyVec3 *v = (KlyVec3 *)(void *)((char *)ch + in->offset);
+    float rgba[4] = { v->x, v->y, v->z, 1 };
+    bool changed = kui_prop_color(in->label, rgba, false);
+    track(c);
+    if (changed) *v = kly_v3(rgba[0], rgba[1], rgba[2]);
+    return changed;
+}
+
+static bool draw_garments(EdChar *c, KlyCharacter *ch) {
+    bool changed = false;
+    for (int k = 0; k < KLY_CHAR_GARMENT_COUNT; ++k) {
+        if (kly_char_garment_layer((KlyCharGarmentKind)k) == 0) continue;
+        int32_t at = -1;
+        for (uint32_t i = 0; i < ch->garments.len; ++i)
+            if (ch->garments.data[i].kind == k) at = (int32_t)i;
+        bool on = at >= 0;
+        igPushID_Int(k);
+        if (kui_prop_bool(kly_char_garment_label((KlyCharGarmentKind)k), &on)) {
+            changed = true;
+            if (on) kly_char_add_garment(ch, (KlyCharGarmentKind)k, kly_v3(0.4f, 0.45f, 0.55f));
+            else {
+                memmove(&ch->garments.data[at], &ch->garments.data[at + 1], sizeof(KlyCharGarment) * (ch->garments.len - (uint32_t)at - 1));
+                ch->garments.len--;
+                at = -1;
+            }
+        }
+        track(c);
+        if (at >= 0 && at < (int32_t)ch->garments.len) {
+            char label[64];
+            snprintf(label, sizeof label, "%s colour", kly_char_garment_label((KlyCharGarmentKind)k));
+            KlyVec3 *v = &ch->garments.data[at].color;
+            float rgba[4] = { v->x, v->y, v->z, 1 };
+            if (kui_prop_color(label, rgba, false)) {
+                *v = kly_v3(rgba[0], rgba[1], rgba[2]);
+                changed = true;
+            }
+            track(c);
+        }
+        igPopID();
+    }
+    return changed;
+}
+
+/* ---- presets ---- */
+
+static void preset_dir(KlyEditor *ed, char *buf, size_t cap) { snprintf(buf, cap, "%s/assets/characters", ed->root); }
+
+static bool valid_name(const char *s) {
+    if (!s || !s[0] || strlen(s) > 60) return false;
+    for (; *s; ++s)
+        if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || (*s >= '0' && *s <= '9') || *s == ' ' || *s == '-' || *s == '_'))
+            return false;
+    return true;
+}
+
+bool kly_editor_character_save_preset(KlyEditor *ed, const char *name) {
+    KlyEntity e = ed->selected;
+    const KlyCharacter *ch = e && ed->ecs ? kly_get(ed->ecs, e, KlyCharacter) : NULL;
+    EdChar *c = state_of(ed);
+    if (!ch || !valid_name(name)) {
+        snprintf(c->status, sizeof c->status, "Preset names use letters, digits, spaces, - and _");
+        return false;
+    }
+    char dir[600], path[700];
+    preset_dir(ed, dir, sizeof dir);
+    kly_fs_mkdirs(dir);
+    snprintf(path, sizeof path, "%s/%s.kchar", dir, name);
+    bool ok = kly_char_save(ch, path);
+    snprintf(c->status, sizeof c->status, ok ? "Saved assets/characters/%s.kchar" : "Could not write %s.kchar", name);
+    if (ok) kly_editor_assets_poll(ed);
+    return ok;
+}
+
+static bool load_preset(KlyEditor *ed, KlyEntity e, const char *file) {
+    char dir[600], path[1200];
+    preset_dir(ed, dir, sizeof dir);
+    snprintf(path, sizeof path, "%s/%s", dir, file);
+    KlyCharacter tmp;
+    kly_char_init(&tmp);
+    KlyCharGates g = gates_of(ed);
+    bool ok = kly_char_load(&tmp, path, &g, NULL);
+    if (ok) {
+        kly_undo_capture(ed->undo, e, KLY_ID(KlyCharacter));
+        kly_char_copy(kly_get_mut(ed->ecs, e, KlyCharacter), &tmp);
+        kly_undo_commit(ed->undo, e, KLY_ID(KlyCharacter), "Load character preset");
+        ed_zones_mark_dirty(ed, ed_entity_zone(ed, e));
+    }
+    kly_char_fini(&tmp);
+    return ok;
+}
+
+bool kly_editor_character_randomize(KlyEditor *ed) {
+    KlyEntity e = ed->selected;
+    KlyCharacter *ch = e && ed->ecs ? kly_get_mut(ed->ecs, e, KlyCharacter) : NULL;
+    if (!ch) return false;
+    EdChar *c = state_of(ed);
+    KlyCharGates g = gates_of(ed);
+    kly_undo_capture(ed->undo, e, KLY_ID(KlyCharacter));
+    kly_char_randomize(ch, &g, kly_hash_combine(kly_entity_guid(ed->ecs, e), ++c->rand_count), KLY_CHAR_RANDOM_ALL);
+    kly_undo_commit(ed->undo, e, KLY_ID(KlyCharacter), "Randomize character");
+    ed_zones_mark_dirty(ed, ed_entity_zone(ed, e));
+    return true;
+}
+
+/* ---- the panel ---- */
+
+void ed_char_panel(KlyEditor *ed, void *user) {
+    KLY_UNUSED(user);
+    EdChar *c = state_of(ed);
+    KlyEntity e = ed->selected;
+    if (!ed->ecs || !e || !kly_entity_alive(ed->ecs, e)) {
+        kui_text_dim("Select an entity to edit its character.");
+        return;
+    }
+    KlyCharacter *ch = kly_get_mut(ed->ecs, e, KlyCharacter);
+    if (!ch) {
+        kui_text_dim("The selected entity has no character.");
+        if (kui_button_primary("Add character")) {
+            KlyCharacter def;
+            kly_char_init(&def); /* the constant defaults */
+            kly_undo_add_component(ed->undo, e, KLY_ID(KlyCharacter), &def);
+            kly_char_fini(&def);
+            ed_zones_mark_dirty(ed, ed_entity_zone(ed, e));
+        }
+        ed_kui_anchor("Add character");
+        return;
+    }
+    KlyCharGates g = gates_of(ed);
+    /* toolbar */
+    if (kui_button(KUI_ICON_DICE " Randomize")) kly_editor_character_randomize(ed);
+    ed_kui_anchor("Randomize");
+    ch = kly_get_mut(ed->ecs, e, KlyCharacter);
+    kui_same_line();
+    igSetNextItemWidth(160);
+    igInputTextWithHint("##preset", "preset name", c->preset_name, sizeof c->preset_name, 0, NULL, NULL);
+    kui_same_line();
+    if (kui_button(KUI_ICON_SAVE " Save as preset")) kly_editor_character_save_preset(ed, c->preset_name);
+    ed_kui_anchor("Save as preset");
+    if (c->status[0]) kui_text_dim("%s", c->status);
+    /* presets in assets/characters */
+    char dir[600];
+    preset_dir(ed, dir, sizeof dir);
+    KlyPathList files = { 0 };
+    if (kly_fs_is_dir(dir)) kly_fs_list(dir, &files);
+    bool any = false;
+    for (uint32_t i = 0; i < files.len; ++i) {
+        size_t n = strlen(files.data[i]);
+        if (n <= 6 || strcmp(files.data[i] + n - 6, ".kchar") != 0) continue;
+        if (!any) kui_text_dim("Presets:");
+        any = true;
+        char label[96];
+        snprintf(label, sizeof label, "%.*s", (int)(n - 6), files.data[i]);
+        kui_same_line();
+        if (kui_button(label)) load_preset(ed, e, files.data[i]);
+        ed_kui_anchor(label);
+    }
+    kly_fs_list_free(&files);
+    ch = kly_get_mut(ed->ecs, e, KlyCharacter);
+    kui_separator();
+    /* preview */
+    update_preview(ed, c, ch);
+    uint64_t tex = c->px ? ed_gpu_cpu_texture(ed->gpu, 3, c->px, PREVIEW_W, PREVIEW_H, c->gen) : 0;
+    if (tex) {
+        ImTextureRef_c ref = { NULL, tex };
+        igImage(ref, ed_v2(PREVIEW_W, PREVIEW_H), ed_v2(0, 0), ed_v2(1, 1));
+        ed_kui_anchor("Character preview");
+    } else if (c->px) {
+        igDummy(ed_v2(PREVIEW_W, PREVIEW_H));
+        ed_kui_anchor("Character preview");
+    }
+    /* the controls, a section per group; undo as the inspector does it */
+    KlyCharacter before;
+    kly_char_init(&before);
+    kly_char_copy(&before, ch);
+    c->started = c->finished = c->changed = false;
+    for (uint32_t grp = 0; grp < KLY_CHAR_GROUP_COUNT; ++grp) {
+        bool shown = false;
+        for (uint32_t i = 0; i < kly_char_param_count() && !shown; ++i)
+            shown = kly_char_param_info(i)->group == grp && kly_char_param_available(ch, i, &g);
+        for (uint32_t i = 0; i < kly_char_choice_count() && !shown; ++i)
+            shown = kly_char_choice_info(i)->group == grp && kly_char_choice_available(ch, i, &g);
+        for (uint32_t i = 0; i < kly_char_toggle_count() && !shown; ++i)
+            shown = kly_char_toggle_info(i)->group == grp && toggle_shown(ch, kly_char_toggle_info(i), &g);
+        for (uint32_t i = 0; i < kly_char_color_count() && !shown; ++i) shown = kly_char_color_info(i)->group == grp;
+        shown = shown || grp == KLY_CHAR_GROUP_CLOTHING;
+        if (!shown) continue;
+        igPushID_Int((int)grp);
+        if (kui_component_header(kly_char_group_label((KlyCharGroup)grp), NULL, NULL)) {
+            if (kui_props_begin("rows")) {
+                for (uint32_t i = 0; i < kly_char_param_count(); ++i)
+                    if (kly_char_param_info(i)->group == grp && kly_char_param_available(ch, i, &g)) c->changed |= draw_param(c, ch, i, &g);
+                for (uint32_t i = 0; i < kly_char_choice_count(); ++i)
+                    if (kly_char_choice_info(i)->group == grp && kly_char_choice_available(ch, i, &g))
+                        c->changed |= draw_choice(c, ch, i, &g);
+                for (uint32_t i = 0; i < kly_char_toggle_count(); ++i)
+                    if (kly_char_toggle_info(i)->group == grp && toggle_shown(ch, kly_char_toggle_info(i), &g))
+                        c->changed |= draw_toggle(c, ch, i, &g);
+                for (uint32_t i = 0; i < kly_char_color_count(); ++i)
+                    if (kly_char_color_info(i)->group == grp) c->changed |= draw_color(c, ch, i);
+                if (grp == KLY_CHAR_GROUP_CLOTHING) c->changed |= draw_garments(c, ch);
+                kui_props_end();
+            }
+        }
+        igPopID();
+    }
+    bool capturing = kly_undo_capturing(ed->undo, e, KLY_ID(KlyCharacter));
+    if (!capturing && (c->started || c->changed || c->finished)) {
+        kly_undo_capture_value(ed->undo, e, KLY_ID(KlyCharacter), &before);
+        capturing = true;
+    }
+    if (capturing && (c->finished || (c->changed && !igIsAnyItemActive()))) {
+        if (kly_undo_commit(ed->undo, e, KLY_ID(KlyCharacter), "Edit character")) ed_zones_mark_dirty(ed, ed_entity_zone(ed, e));
+    }
+    kly_char_fini(&before);
+}
