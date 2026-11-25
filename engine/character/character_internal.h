@@ -280,6 +280,26 @@ void char_shape_param_range(int sp, float *lo, float *hi);
 /* Primitive groups each template vertex is fitted against (kly_free). */
 uint32_t *vertex_masks(const CharBase *b);
 
+/* Self-contact between the legs: each leg is fitted against its own
+ * primitives, so full thighs would cross the body's mid-plane into each
+ * other. Leg vertices keep at least LEG_CONTACT_GAP from it (a smooth
+ * maximum, so the inner thigh flattens where they touch). side: +1 the
+ * left leg (+X), -1 the right, 0 not a leg vertex. */
+#define LEG_CONTACT_GAP 0.0025f
+#define LEG_CONTACT_SOFT 0.012f
+static inline float leg_contact_x(float x, int side, float scale) {
+    if (!side) return x;
+    float g = LEG_CONTACT_GAP * scale, k = LEG_CONTACT_SOFT * scale, s = (float)side * x;
+    float h = (k - (s - g > 0 ? s - g : g - s)) / k;
+    float m = (s > g ? s : g) + (h > 0 ? h * h * k * 0.25f : 0.0f);
+    return (float)side * m;
+}
+/* Taubin smoothing of P near centres (full weight within 30% of radius),
+ * optionally only vertices of the primitive groups in mask (0 = all). */
+void char_smooth_near(const CharBase *b, KlyVec3 *P, const KlyVec3 *centers, int nc, float radius, int iters, uint32_t mask);
+/* Per welded vertex: +1 / -1 for vertices only on the left / right leg. */
+int8_t *leg_sides(const CharBase *b);
+
 /* Geometry helpers. */
 void char_vertex_normals(uint32_t nv, const KlyVec3 *p, uint32_t nf, const uint32_t *quads, KlyVec3 *out);
 

@@ -47,6 +47,7 @@ struct KlyCharBaker {
     float scale;
     uint32_t *gr_start, *gr_list; /* welded -> render vertices */
     uint8_t *face_removed;
+    int8_t *leg_side;  /* leg contact: +1 / -1 for leg-only vertices */
     /* caches */
     CharAttach hair;
     uint64_t hair_key;
@@ -227,6 +228,7 @@ KlyCharBaker *kly_char_baker_create(const KlyCharBase *kb) {
     bk->pw = kly_alloc(sizeof(KlyVec3) * b->nv);
     bk->nw = kly_alloc(sizeof(KlyVec3) * b->nv);
     bk->face_removed = kly_calloc(b->nf, 1);
+    bk->leg_side = leg_sides(b);
     bk->gr_start = kly_calloc(b->nv + 1, sizeof(uint32_t));
     for (uint32_t r = 0; r < b->nr; ++r) bk->gr_start[b->r_geo[r] + 1]++;
     for (uint32_t v = 0; v < b->nv; ++v) bk->gr_start[v + 1] += bk->gr_start[v];
@@ -254,6 +256,7 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     kly_free(bk->gr_start);
     kly_free(bk->gr_list);
     kly_free(bk->face_removed);
+    kly_free(bk->leg_side);
     attach_free(&bk->hair);
     attach_free(&bk->facial);
     for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) attach_free(&bk->garment[g]);
@@ -892,7 +895,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         uint64_t h3 = bk->h3_arrays;
         for (uint32_t i = 0; i < bk->o_morph.len; ++i) h3 = hash_bytes(h3, &bk->o_morph.data[i].weight, sizeof(float));
         bk->h[3] = h3;
-        return KLY_CHAR_DIRTY_MORPHS;
+        return KLY_CHAR_DIRTY_MORPH_WEIGHTS;
     }
     bk->opt_prev = opt;
     bk->tex_prev = tex_size;
@@ -903,7 +906,12 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     float stature = bk->lu[L_HEAD_TOP].y;
     bk->scale = (c.shape.height * body_age_scale(c.shape.age)) / (stature > 0.5f ? stature : 1.72f);
     float S = bk->scale;
-    for (uint32_t v = 0; v < b->nv; ++v) bk->pw[v] = kly_v3_scale(bk->pu[v], S);
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        bk->pw[v] = kly_v3_scale(bk->pu[v], S);
+        /* summed targets (full thighs and heavy body fat together) can still
+         * cross the mid-plane: the legs touch instead */
+        if (bk->leg_side[v]) bk->pw[v].x = leg_contact_x(bk->pw[v].x, bk->leg_side[v], S);
+    }
     for (int j = 0; j < J_COUNT; ++j) bk->jw[j] = kly_v3_scale(bk->ju[j], S);
     for (int l = 0; l < L_COUNT; ++l) bk->lw[l] = kly_v3_scale(bk->lu[l], S);
     char_vertex_normals(b->nv, bk->pw, b->nf, b->quads, bk->nw);
@@ -1191,6 +1199,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     h[3] = hash_bytes(hash_bytes(bk->o_morph.len, bk->o_midx.data, sizeof(uint32_t) * bk->o_midx.len), bk->o_mpos.data,
                       sizeof(KlyVec3) * bk->o_mpos.len);
     h[3] = hash_bytes(h[3], bk->o_mnrm.data, sizeof(KlyVec3) * bk->o_mnrm.len);
+    uint64_t h3_arrays_prev = bk->h3_arrays;
     bk->h3_arrays = h[3];
     for (uint32_t i = 0; i < bk->o_morph.len; ++i) h[3] = hash_bytes(h[3], &bk->o_morph.data[i].weight, sizeof(float));
     h[4] = nmat;
@@ -1209,6 +1218,9 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
                                           KLY_CHAR_DIRTY_MORPHS, KLY_CHAR_DIRTY_MATERIALS, KLY_CHAR_DIRTY_TEXTURES };
         for (int i = 0; i < 6; ++i)
             if (h[i] != bk->h[i]) dirty |= bits[i];
+        /* the targets are the same: only weights moved */
+        if ((dirty & KLY_CHAR_DIRTY_MORPHS) && bk->h3_arrays == h3_arrays_prev)
+            dirty = (dirty & ~(uint32_t)KLY_CHAR_DIRTY_MORPHS) | KLY_CHAR_DIRTY_MORPH_WEIGHTS;
     }
     memcpy(bk->h, h, sizeof h);
     kly_char_copy(&bk->desc, &c);

@@ -62,6 +62,17 @@ static uint32_t part_mask(int part) {
     }
 }
 
+int8_t *leg_sides(const CharBase *b) {
+    uint32_t *mk = vertex_masks(b);
+    int8_t *s = kly_calloc(b->nv, 1);
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        bool l = (mk[v] & GB(G_LEG_L)) != 0, r = (mk[v] & GB(G_LEG_R)) != 0;
+        s[v] = (int8_t)(l && !r ? 1 : r && !l ? -1 : 0);
+    }
+    kly_free(mk);
+    return s;
+}
+
 uint32_t *vertex_masks(const CharBase *b) {
     uint32_t *mk = kly_calloc(b->nv, sizeof(uint32_t));
     for (uint32_t f = 0; f < b->nf; ++f) {
@@ -233,6 +244,8 @@ static bool bone_same(const CharBody *a, const CharBody *b, int j) {
     return !memcmp(&a->joint[j], &b->joint[j], sizeof(KlyVec3)) && !memcmp(&a->tail[j], &b->tail[j], sizeof(KlyVec3));
 }
 
+static void smooth_toes(const CharBase *b, const CharBody *bd, KlyVec3 *P);
+
 void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyVec3 *out) {
     BoneXf x[J_COUNT];
     bone_xforms(&b->body0, to, x);
@@ -276,12 +289,70 @@ void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyV
         cands_for(to, p, mk[v], 0.05f, &c);
         KlyVec3 q;
         out[v] = project(to, &c, p, n, &q) ? q : p;
+        /* the legs touch at the mid-plane rather than pass through each other */
+        bool l = (mk[v] & GB(G_LEG_L)) != 0, r = (mk[v] & GB(G_LEG_R)) != 0;
+        if (l != r) out[v].x = leg_contact_x(out[v].x, l ? 1 : -1, 1.0f);
     }
     kly_free(mk);
     kly_free(n0v);
+    smooth_toes(b, to, out);
 }
 
 void base_fit(const CharBase *b, const CharBody *to, KlyVec3 *out) { base_fit_ex(b, to, NULL, out); }
+
+/* Taubin smoothing of P near the given centres (full weight inside 30% of
+ * the radius, none beyond it). A large convex form grown from the
+ * template (the chest form) leaves an apex where the template's grid
+ * converges; smoothing removes it, so the clothed form and the garments
+ * fitted over it stay round. Fixed (analytic) vertices don't move. */
+void char_smooth_near(const CharBase *b, KlyVec3 *P, const KlyVec3 *centers, int nc, float radius, int iters, uint32_t mask) {
+    float *w = kly_calloc(b->nv, sizeof(float));
+    uint32_t *mk = mask ? vertex_masks(b) : NULL;
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        if (b->vfixed[v] || (mk && !(mk[v] & mask))) continue;
+        float d = 1e9f;
+        for (int c = 0; c < nc; ++c) d = fminf(d, kly_v3_dist(P[v], centers[c]));
+        w[v] = cm_smoothstep(radius, radius * 0.3f, d);
+    }
+    /* neighbours: the other corners of each quad edge */
+    uint32_t *start = kly_calloc(b->nv + 1, sizeof(uint32_t));
+    for (uint32_t f = 0; f < b->nf; ++f)
+        for (int k = 0; k < 4; ++k) start[b->quads[4 * f + k] + 1] += 2;
+    for (uint32_t v = 0; v < b->nv; ++v) start[v + 1] += start[v];
+    uint32_t *nb = kly_alloc(sizeof(uint32_t) * (start[b->nv] + 1)), *fill = kly_calloc(b->nv, sizeof(uint32_t));
+    for (uint32_t f = 0; f < b->nf; ++f)
+        for (int k = 0; k < 4; ++k) {
+            uint32_t v = b->quads[4 * f + k];
+            nb[start[v] + fill[v]++] = b->quads[4 * f + (k + 1) % 4];
+            nb[start[v] + fill[v]++] = b->quads[4 * f + (k + 3) % 4];
+        }
+    KlyVec3 *q = kly_alloc(sizeof(KlyVec3) * b->nv);
+    for (int it = 0; it < 2 * iters; ++it) {
+        float lam = (it & 1) ? -0.53f : 0.5f;
+        memcpy(q, P, sizeof(KlyVec3) * b->nv);
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            if (w[v] <= 0 || start[v + 1] == start[v]) continue;
+            KlyVec3 avg = kly_v3(0, 0, 0);
+            for (uint32_t i = start[v]; i < start[v + 1]; ++i) avg = kly_v3_add(avg, q[nb[i]]);
+            avg = kly_v3_scale(avg, 1.0f / (float)(start[v + 1] - start[v]));
+            P[v] = kly_v3_add(q[v], kly_v3_scale(kly_v3_sub(avg, q[v]), lam * w[v]));
+        }
+    }
+    kly_free(q);
+    kly_free(fill);
+    kly_free(nb);
+    kly_free(start);
+    kly_free(w);
+    kly_free(mk);
+}
+
+/* The toes: where the toe primitives meet the foot the field has creases
+ * that leave small folds in the fitted surface; smoothing the front of the
+ * feet removes them (a template-wide rule, so every target agrees). */
+static void smooth_toes(const CharBase *b, const CharBody *bd, KlyVec3 *P) {
+    KlyVec3 c[2] = { bd->land[L_TOETIP_L], bd->land[L_TOETIP_R] };
+    char_smooth_near(b, P, c, 2, 0.065f, 4, GB(G_FOOT_L) | GB(G_FOOT_R));
+}
 
 /* ---- symmetry ---- */
 
@@ -844,6 +915,7 @@ void base_build_template(CharBase *b, const KlyCharBaseDesc *desc) {
     }
     symmetrize_positions(b, b->v0);
     relax(b, mk, 4);
+    smooth_toes(b, &b->body0, b->v0);
     kly_free(n);
     kly_free(mk);
     build_mirror(b); /* positions moved: refresh the pairing */

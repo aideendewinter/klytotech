@@ -180,6 +180,17 @@ static KlyVec3 skin_texel(const SkinCtx *s, const CharTexel *t) {
         float dy = p.y - m.y, ry = dy > 0 ? 0.0088f : 0.0098f;
         float e = (p.x / hw) * (p.x / hw) + (dy / ry) * (dy / ry);
         if (p.z > m.z - 0.012f && e < 1.3f) col = mixc(col, s->lip, cm_smoothstep(1.3f, 0.85f, e));
+        /* readability at a distance: a soft lash line along the upper lid
+         * margin and a darker line between the lips */
+        if (t->flags & FL_LID_UPPER)
+            for (int sd = 0; sd < 2; ++sd) {
+                KlyVec3 ec = bd->joint[sd ? J_EYE_R : J_EYE_L];
+                float d = kly_v3_dist(p, ec) / bd->eye_radius;
+                if (d < 1.45f && p.y > ec.y - 0.3f * bd->eye_radius)
+                    col = mixc(col, kly_v3_scale(s->hair, 0.35f), 0.75f * cm_smoothstep(1.45f, 1.08f, d));
+            }
+        if (p.z > m.z - 0.012f && fabsf(dy) < 0.0016f && e < 0.9f)
+            col = mixc(col, kly_v3_scale(s->lip, 0.45f), 0.6f * cm_smoothstep(0.0016f, 0.0004f, fabsf(dy)) * cm_smoothstep(0.9f, 0.5f, e));
         /* blush on the cheeks */
         if (c->skin.blush > 0) {
             KlyVec3 ck = kly_v3_add(bd->joint[J_EYE_L], kly_v3(0.010f, -0.030f, -0.004f));
@@ -300,7 +311,7 @@ void skin_texture(const CharBase *b, const CharTexel *g, uint32_t size, const Kl
     KlyVec3 lab = kly_char_skin_lab(c->skin.tone, (KlyCharUndertone)c->skin.undertone, c->skin.undertone_strength);
     float L = lab.x, deep = cm_saturate((70.0f - L) / 46.0f);
     s.base = lab_lin(lab);
-    s.lip = lab_lin(kly_v3(L - 7.0f + 2.0f * deep, lab.y + 9.0f - 3.0f * deep, lab.z + 1.0f));
+    s.lip = lab_lin(kly_v3(L - 10.0f + 3.0f * deep, lab.y + 12.0f - 4.0f * deep, lab.z + 1.0f));
     s.palm = lab_lin(kly_v3(L + 4.0f + 16.0f * deep, lab.y + 1.0f, lab.z - 2.0f * deep));
     s.nail = lab_lin(kly_v3(L + 6.0f + 12.0f * deep, lab.y + 3.0f, lab.z - 3.0f));
     s.blush = lab_lin(kly_v3(L - 3.0f, lab.y + 12.0f, lab.z + 2.0f));
@@ -397,7 +408,7 @@ void eye_texture(const KlyCharEyes *e, KlyCharBytes *pixels, uint32_t *w, uint32
     const uint32_t W = 256, H = 128;
     *w = W, *h = H;
     kly_vec_resize(pixels, W * H * 4);
-    KlyVec3 sclera = kly_v3(0.80f, 0.77f, 0.72f);
+    KlyVec3 sclera = kly_v3(0.70f, 0.67f, 0.62f); /* not paper-white: the eyes read as eyes, not stares */
     for (uint32_t y = 0; y < H; ++y)
         for (uint32_t x = 0; x < W; ++x) {
             int side = x >= H;
@@ -407,7 +418,7 @@ void eye_texture(const KlyCharEyes *e, KlyCharBytes *pixels, uint32_t *w, uint32
             float rr = sqrtf(dx * dx + dy * dy), th = rr * KLY_PI;
             float ang = cm_atan2(dy, dx);
             KlyVec3 col;
-            const float pupil = 0.24f, iris_r = 0.60f;
+            const float pupil = 0.26f, iris_r = 0.70f; /* a large iris reads at game distances */
             if (th < pupil) col = kly_v3(0.008f, 0.008f, 0.01f);
             else if (th < iris_r) {
                 float t = (th - pupil) / (iris_r - pupil);
