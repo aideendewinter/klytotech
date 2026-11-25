@@ -20,7 +20,7 @@ SgSub1Out sg_sub1_p(SgPixel p, float a_t, float a_rate) {
     SgSub1Out o;
     float n4 = (a_t * a_rate);
     float n7 = sin(n4);
-    float n9 = (0.0 + (n7 - (-1.0)) * (1.0 - 0.0) / (1.0 - (-1.0)));
+    float n9 = ((n7 - (-1.0)) * 0.5);
     o.value = n9;
     return o;
 }
