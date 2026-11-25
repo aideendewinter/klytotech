@@ -61,7 +61,7 @@ KLY_EXTERN_C_BEGIN
 #define KLY_CHAR_MIN_AGE 6.0f   /* lowest age when KlyCharGates.young_ages is set */
 #define KLY_CHAR_MAX_AGE 90.0f
 #define KLY_CHAR_FILE_VERSION 1
-#define KLY_CHAR_BASE_VERSION 1 /* generator version: bump on any output change */
+#define KLY_CHAR_BASE_VERSION 2 /* generator version: bump on any output change */
 
 /* ---- parameters ------------------------------------------------------------
  * Continuous parameters, one float field each. The X-macro lists are the
@@ -333,7 +333,7 @@ extern KlyTypeId KlyCharacter__kly_type;
 
 /* Registers KlyCharacter and its nested types in a registry (idempotent). */
 KlyTypeId kly_char_register_types(KlyTypeRegistry *types);
-/* Registers the component with an ECS (idempotent). */
+/* Registers KlyCharacter and KlyCharacterAsset with an ECS (idempotent). */
 KlyId kly_char_register(KlyEcs *ecs);
 
 /* Defaults (constants; nothing derived from presentation). Frees nothing:
@@ -445,6 +445,16 @@ const char *kly_char_garment_id(KlyCharGarmentKind k);
 const char *kly_char_garment_label(KlyCharGarmentKind k);
 uint32_t kly_char_garment_layer(KlyCharGarmentKind k);
 void kly_char_add_garment(KlyCharacter *c, KlyCharGarmentKind k, KlyVec3 color);
+
+/* A random character (creators' "randomize"): every value is drawn from
+ * its own stream (seed + the value's id), independently of every other;
+ * nothing is conditioned on presentation. `groups` is a bit set of
+ * (1u << KlyCharGroup) to redraw (0 = all); the rest is kept. Gated
+ * values are drawn only where available, ages stay in the gated range
+ * (mostly adult), and the character's nudity permission and limb
+ * differences are never changed. Deterministic. */
+#define KLY_CHAR_RANDOM_ALL 0xFFFFFFFFu
+void kly_char_randomize(KlyCharacter *c, const KlyCharGates *g, uint64_t seed, uint32_t groups);
 
 /* ARKit-style expression blend shapes, always live morph targets. */
 #define KLY_CHAR_EXPRESSION_COUNT 52
@@ -600,6 +610,9 @@ typedef enum KlyCharDirty {
     KLY_CHAR_DIRTY_MORPHS = 1u << 3,
     KLY_CHAR_DIRTY_MATERIALS = 1u << 4,
     KLY_CHAR_DIRTY_TEXTURES = 1u << 5,
+    /* Only the weights of live shape morphs changed (targets unchanged):
+     * set them on the existing mesh instead of re-uploading it. */
+    KLY_CHAR_DIRTY_MORPH_WEIGHTS = 1u << 6,
 } KlyCharDirty;
 
 typedef struct KlyCharBaker KlyCharBaker;
@@ -640,6 +653,25 @@ void kly_char_write_kdl(const KlyCharacter *c, KlyStrBuf *out);
 bool kly_char_read_kdl(KlyCharacter *c, KlyStr text, const KlyCharGates *g, KlyStrBuf *warnings);
 bool kly_char_save(const KlyCharacter *c, const char *path);
 bool kly_char_load(KlyCharacter *c, const char *path, const KlyCharGates *g, KlyStrBuf *warnings);
+
+/* ---- .kchar as an asset ----
+ * kly_char_register_importer adds the "character" asset type (.kchar) to
+ * the asset database (call before opening one; the runtime, the editor and
+ * the example generator do) and returns it (a KlyAssetType). Cooked files
+ * (kind KLY_COOKED_CHARACTER) hold the canonical text. */
+#define KLY_COOKED_CHARACTER 0x52414843u /* 'CHAR' */
+int kly_char_register_importer(void);
+bool kly_char_read_cooked(KlyCharacter *c, const void *data, size_t size, const KlyCharGates *g, KlyStrBuf *warnings);
+
+/* An entity whose KlyCharacter comes from a .kchar asset: the runtime
+ * fills KlyCharacter from it when the entity has none, and again when the
+ * asset is re-cooked (hot reload) while the entity's character is still
+ * the one it loaded (`loaded` = kly_char_hash of that description; edits
+ * made in game since, such as a player's changes, are kept). */
+#define KLY_CHARACTER_ASSET_FIELDS(F)       \
+    F(uint64_t, asset, KLY_ASSET_REF)       \
+    F(uint64_t, loaded, KLY_READ_ONLY)
+KLY_COMPONENT(KlyCharacterAsset, KLY_CHARACTER_ASSET_FIELDS)
 
 KLY_EXTERN_C_END
 

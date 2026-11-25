@@ -586,7 +586,12 @@ KlyTypeId kly_char_register_types(KlyTypeRegistry *t) {
     return kly_types_register(t, &g_char_desc);
 }
 
+KLY_COMPONENT_IMPL(KlyCharacterAsset, KLY_CHARACTER_ASSET_FIELDS)
+
 KlyId kly_char_register(KlyEcs *ecs) {
+    KlyId asset = kly_component_lookup(ecs, "KlyCharacterAsset");
+    if (asset) KlyCharacterAsset__kly_type = (KlyTypeId)asset;
+    else kly_register(ecs, KlyCharacterAsset);
     KlyId existing = kly_component_lookup(ecs, "KlyCharacter");
     if (existing) {
         KlyCharacter__kly_type = (KlyTypeId)existing;
