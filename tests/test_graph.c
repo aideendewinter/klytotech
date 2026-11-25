@@ -709,6 +709,85 @@ KLY_TEST(graph_recursive_subgraph_rejected) {
     env_free(&e);
 }
 
+/* Subgraph i instantiates subgraph i+1 `fanout` times. */
+static void add_subgraph_chain(KlyGraph *g, KlyGraphId *sids, uint32_t n, uint32_t fanout) {
+    for (uint32_t i = 0; i < n; ++i) sids[i] = kly_graph_add_subgraph(g, "Level");
+    for (uint32_t i = 0; i + 1 < n; ++i) {
+        KlyGraph *s = kly_graph_subgraph(g, sids[i]);
+        for (uint32_t k = 0; k < fanout; ++k) {
+            KlyGraphId inst = kly_graph_add_node(s, KLY_GRAPH_NODE_SUBGRAPH, kly_v2(0, 0));
+            kly_graph_set_props(s, inst, &(KlyGraphSubgraphRef){ sids[i + 1] });
+        }
+    }
+    KlyGraphId top = kly_graph_add_node(g, KLY_GRAPH_NODE_SUBGRAPH, kly_v2(0, 0));
+    kly_graph_set_props(g, top, &(KlyGraphSubgraphRef){ sids[0] });
+    kly_graph_add_node(g, "math.output", kly_v2(0, 0)); /* the math type wants one */
+}
+
+/* Deep nesting is not recursion, and a subgraph referenced many times is
+ * checked once (the old walk was exponential in the nesting depth). */
+KLY_TEST(graph_subgraph_recursion_check_is_linear) {
+    Env e = env_make();
+    KlyGraph *g = kly_graph_create(e.math);
+    KlyGraphId deep[80];
+    add_subgraph_chain(g, deep, 80, 1);
+    KlyGraphDiagList d = { 0 };
+    KLY_EXPECT_EQ_INT(kly_graph_validate(g, &d), 0);
+    KlyGraph *flat = kly_graph_flatten(g, NULL);
+    KLY_EXPECT(flat != NULL);
+    if (flat) kly_graph_destroy(flat);
+    kly_vec_free(&d);
+    kly_graph_destroy(g);
+
+    /* 48 levels with two instances each: 2^48 paths. */
+    g = kly_graph_create(e.math);
+    KlyGraphId wide[48];
+    add_subgraph_chain(g, wide, 48, 2);
+    KLY_EXPECT_EQ_INT(kly_graph_validate(g, &d), 0);
+    kly_vec_free(&d);
+    /* Close a cycle 47 -> 40: the instances of 40..47 and the two in 39
+     * (which reference a recursive subgraph) are reported. */
+    KlyGraph *last = kly_graph_subgraph(g, wide[47]);
+    KlyGraphId back = kly_graph_add_node(last, KLY_GRAPH_NODE_SUBGRAPH, kly_v2(0, 0));
+    kly_graph_set_props(last, back, &(KlyGraphSubgraphRef){ wide[40] });
+    KLY_EXPECT_EQ_INT(kly_graph_validate(g, &d), 2 * 8 + 1);
+    KLY_EXPECT_EQ_INT(kly_graph_diag_count(&d, wide[47], back, KLY_GRAPH_ERROR), 1);
+    KLY_EXPECT(kly_graph_flatten(g, NULL) == NULL);
+    kly_vec_free(&d);
+    kly_graph_destroy(g);
+    env_free(&e);
+}
+
+/* Ids are unique across the root, its subgraphs and the subgraph ids. */
+KLY_TEST(graph_load_rejects_ids_repeated_across_subgraphs) {
+    Env e = env_make();
+    const char *text = "graph type=\"math\" version=1 next-id=10 {\n"
+                       "    node 1 \"math.const\" x=0.0 y=0.0\n"
+                       "    node 2 \"math.const\" x=0.0 y=0.0\n"
+                       "    subgraph 2 \"Clash\" {\n"
+                       "    }\n"
+                       "    subgraph 3 \"Inner\" {\n"
+                       "        node 1 \"math.const\" x=0.0 y=0.0\n"
+                       "        node 4 \"math.const\" x=0.0 y=0.0\n"
+                       "        node 3 \"math.const\" x=0.0 y=0.0\n"
+                       "    }\n"
+                       "}\n";
+    KlyStrBuf errors = { 0 };
+    KlyGraph *g = kly_graph_load(e.reg, kly_str(text), &errors);
+    KLY_REQUIRE(g);
+    KLY_EXPECT(strstr(kly_sb_cstr(&errors), "duplicate subgraph id 2") != NULL);
+    KLY_EXPECT(strstr(kly_sb_cstr(&errors), "duplicate id 1 dropped") != NULL);
+    KLY_EXPECT(strstr(kly_sb_cstr(&errors), "duplicate id 3 dropped") != NULL);
+    KLY_EXPECT_EQ_INT(kly_graph_node_count(g), 2);
+    KLY_REQUIRE(kly_graph_subgraph_count(g) == 1);
+    KlyGraph *inner = kly_graph_subgraph(g, 3);
+    KLY_REQUIRE(inner);
+    KLY_EXPECT_EQ_INT(kly_graph_node_count(inner), 1);
+    kly_sb_free(&errors);
+    kly_graph_destroy(g);
+    env_free(&e);
+}
+
 KLY_TEST(graph_cycles_allowed_when_type_says_so) {
     Env e = env_make();
     KlyGraphType *fsm = kly_graph_type_register(e.reg, &(KlyGraphTypeDesc){ .name = "fsm", .allow_cycles = true });

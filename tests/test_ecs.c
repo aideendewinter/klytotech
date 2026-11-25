@@ -242,6 +242,114 @@ KLY_TEST(ecs_deferred_mode_and_provisional_entities) {
     kly_ecs_destroy(ecs);
 }
 
+/* A pair whose target was created in the same deferred scope resolves to the
+ * created entity, whether the holder is real or provisional too. */
+KLY_TEST(ecs_deferred_provisional_pair_targets) {
+    KlyEcs *ecs = make_ecs(NULL);
+    for (int i = 0; i < 5; ++i) kly_entity_new(ecs); /* real indices well above slot 0 */
+    KlyEntity holder = kly_entity_new(ecs);
+    kly_ecs_defer_begin(ecs);
+    KlyEntity parent = kly_entity_new(ecs);
+    kly_set(ecs, parent, Label, { .text = "parent" });
+    KlyEntity kid = kly_entity_new(ecs);
+    kly_add_id(ecs, kid, kly_pair(KLY_ID(ChildOf), parent));
+    kly_add_id(ecs, holder, kly_pair(KLY_ID(InZone), parent));
+    KLY_EXPECT(!kly_has_id(ecs, holder, kly_pair_wildcard(KLY_ID(InZone))));
+    kly_ecs_defer_end(ecs);
+    KlyEntity zone = kly_target(ecs, holder, KLY_ID(InZone), 0);
+    KLY_REQUIRE(kly_entity_alive(ecs, zone));
+    KLY_REQUIRE(kly_get(ecs, zone, Label));
+    KLY_EXPECT_STR(kly_get(ecs, zone, Label)->text, "parent");
+    KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { kly_pair(KLY_ID(ChildOf), zone), KLY_ACCESS_NONE } } });
+    KlyIter it = kly_query_iter(ecs, q);
+    KLY_REQUIRE(kly_query_next(&it));
+    KLY_EXPECT_EQ_INT(it.count, 1);
+    KlyEntity real_kid = it.entities[0];
+    kly_query_free(ecs, q);
+    /* The pairs are real: deleting the target cascades / clears. */
+    kly_entity_delete(ecs, zone);
+    KLY_EXPECT(!kly_entity_alive(ecs, real_kid));
+    KLY_EXPECT(!kly_has_id(ecs, holder, kly_pair_wildcard(KLY_ID(InZone))));
+
+    /* A provisional target deleted before the pair applies: the add is dropped. */
+    kly_ecs_defer_begin(ecs);
+    KlyEntity gone = kly_entity_new(ecs);
+    kly_entity_delete(ecs, gone);
+    KlyEntity reuse = kly_entity_new(ecs); /* likely takes gone's index */
+    kly_set(ecs, reuse, Pos, { 1, 1 });
+    kly_add_id(ecs, holder, kly_pair(KLY_ID(InZone), gone));
+    kly_ecs_defer_end(ecs);
+    KLY_EXPECT(!kly_has_id(ecs, holder, kly_pair_wildcard(KLY_ID(InZone))));
+    kly_ecs_destroy(ecs);
+}
+
+/* Deferred commands apply in recorded order, so effects across entities
+ * match running the same calls immediately. */
+static void parent_then_child_scope(KlyEcs *ecs, bool deferred, bool delete_first, bool *child_alive, bool *child_paired) {
+    KlyEntity child = kly_entity_new(ecs); /* lower index than the parent */
+    KlyEntity parent = kly_entity_new(ecs);
+    if (deferred) kly_ecs_defer_begin(ecs);
+    if (delete_first) {
+        kly_entity_delete(ecs, parent);
+        kly_add_id(ecs, child, kly_pair(KLY_ID(ChildOf), parent));
+    } else {
+        kly_add_id(ecs, child, kly_pair(KLY_ID(ChildOf), parent));
+        kly_entity_delete(ecs, parent);
+    }
+    if (deferred) kly_ecs_defer_end(ecs);
+    *child_alive = kly_entity_alive(ecs, child);
+    *child_paired = kly_has_id(ecs, child, kly_pair_wildcard(KLY_ID(ChildOf)));
+}
+
+KLY_TEST(ecs_deferred_order_matches_immediate) {
+    for (int delete_first = 0; delete_first < 2; ++delete_first) {
+        bool alive[2], paired[2];
+        for (int deferred = 0; deferred < 2; ++deferred) {
+            KlyEcs *ecs = make_ecs(NULL);
+            parent_then_child_scope(ecs, deferred, delete_first, &alive[deferred], &paired[deferred]);
+            kly_ecs_destroy(ecs);
+        }
+        KLY_EXPECT_EQ_INT(alive[0], alive[1]);
+        KLY_EXPECT_EQ_INT(paired[0], paired[1]);
+        /* delete then pair: the pair is ignored; pair then delete: cascade. */
+        KLY_EXPECT_EQ_INT(alive[1], delete_first ? 1 : 0);
+        KLY_EXPECT(!paired[1]);
+    }
+}
+
+/* kly_entity_new_at queues while deferred (an observer or system must not grow
+ * the record table under its caller). */
+static KlyEntity g_new_at_target;
+static bool g_new_at_ok, g_new_at_alive_inside;
+static void on_add_pos_new_at(KlyEcs *ecs, KlyEntity e, KlyId id, void *data, void *user) {
+    g_new_at_ok = kly_entity_new_at(ecs, g_new_at_target);
+    g_new_at_alive_inside = kly_entity_alive(ecs, g_new_at_target);
+}
+
+KLY_TEST(ecs_entity_new_at_respects_deferral) {
+    KlyEcs *ecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    kly_component_register(ecs, &(KlyComponentDesc){ .type = Pos__kly_desc(), .on_add = on_add_pos_new_at });
+    g_new_at_target = ((uint64_t)3 << 32) | 4000;
+    KlyEntity e = kly_entity_new(ecs);
+    kly_set(ecs, e, Pos, { 1, 2 }); /* observer calls new_at mid-operation */
+    KLY_EXPECT(g_new_at_ok);
+    KLY_EXPECT(!g_new_at_alive_inside);
+    KLY_EXPECT(kly_entity_alive(ecs, g_new_at_target));
+    KLY_EXPECT_NEAR(kly_get(ecs, e, Pos)->y, 2, 0);
+
+    /* Two queued creations of one index: the second is dropped. */
+    KlyEntity fixed = ((uint64_t)2 << 32) | 4100;
+    kly_ecs_defer_begin(ecs);
+    KLY_EXPECT(kly_entity_new_at(ecs, fixed));
+    KLY_EXPECT(!kly_entity_alive(ecs, fixed));
+    KLY_EXPECT(!kly_entity_new_at(ecs, g_new_at_target)); /* alive now: fails at once */
+    KLY_EXPECT(kly_entity_new_at(ecs, fixed));
+    kly_ecs_defer_end(ecs);
+    KLY_EXPECT(kly_entity_alive(ecs, fixed));
+    KLY_EXPECT_EQ_INT(kly_entity_count(ecs), 3);
+    kly_ecs_destroy(ecs);
+}
+
 /* ---- systems ---- */
 
 static void sys_integrate(KlyIter *it) {

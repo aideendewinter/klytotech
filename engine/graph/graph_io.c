@@ -246,16 +246,18 @@ static void parse_body(const KlyGraph *g, const KlyKdlNode *body, ItemVec *out, 
     }
 }
 
-/* Inserts parsed items as they are (loading: ids kept, nothing recorded). */
-static void insert_items(KlyGraph *g, ItemVec *items, KlyStrBuf *errors) {
+/* Inserts parsed items as they are (loading: ids kept, nothing recorded).
+ * Ids are unique across the root, every subgraph and the subgraphs' own ids
+ * (diagnostics, debug reports and flattened origins name items by id), so
+ * `used` spans the whole file; a repeated id is dropped with an error. */
+static void insert_items(KlyGraph *g, ItemVec *items, KlyMap *used, KlyStrBuf *errors) {
     kly_vec_foreach(Item, it, items) {
         KlyGraphId id = it->node.id; /* every item starts with its id */
-        bool dup = graph_node_ptr(g, id) || graph_link_ptr(g, id) || graph_group_ptr(g, id);
-        for (uint32_t i = 0; i < g->comments.len && !dup; ++i) dup = g->comments.data[i].id == id;
-        if (dup) {
+        if (kly_map_has(used, id)) {
             errf(errors, "duplicate id %u dropped", id);
             continue;
         }
+        kly_map_set(used, id, 1);
         graph_set_item(g, it->kind, id, it);
         graph_bump_id(g, id);
     }
@@ -289,15 +291,17 @@ KlyGraph *kly_graph_load(const KlyGraphRegistry *reg, KlyStr text, KlyStrBuf *er
     g = graph_new(t, NULL, false);
     KdlNodeVec subs = { 0 };
     ItemVec items = { 0 };
+    KlyMap used = { 0 };
     parse_body(g, k, &items, errors, &subs);
-    insert_items(g, &items, errors);
+    insert_items(g, &items, &used, errors);
     items_free(g, &items);
     kly_vec_foreach(const KlyKdlNode *, sk, &subs) {
         KlyGraphId sid = get_id(*sk);
-        if (!sid || graph_sub_ptr(g, sid)) {
-            errf(errors, "line %u: bad or duplicate subgraph id", (*sk)->line);
+        if (!sid || kly_map_has(&used, sid)) {
+            errf(errors, "line %u: bad or duplicate subgraph id %u", (*sk)->line, sid);
             continue;
         }
+        kly_map_set(&used, sid, 1);
         KlyGraph *s = graph_new(t, g, false);
         s->sub_id = sid;
         s->name = kly_strdup(kly_kdl_as_str(kly_kdl_get_arg(*sk, 1), ""));
@@ -306,10 +310,11 @@ KlyGraph *kly_graph_load(const KlyGraphRegistry *reg, KlyStr text, KlyStrBuf *er
         graph_set_item(g, ITEM_SUBGRAPH, sid, &it);
         graph_bump_id(g, sid);
         parse_body(s, *sk, &items, errors, NULL);
-        insert_items(s, &items, errors);
+        insert_items(s, &items, &used, errors);
         items_free(s, &items);
     }
     kly_vec_free(&subs);
+    kly_map_free(&used);
     /* Never go below the saved counter, so deleted ids are not reused. */
     uint64_t next = kly_kdl_as_uint(kly_kdl_get_prop(k, "next-id"), 0);
     if (next > g->next_id && next <= UINT32_MAX) g->next_id = (KlyGraphId)next;

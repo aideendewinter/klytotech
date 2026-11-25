@@ -424,6 +424,133 @@ KLY_TEST(shift_carries_attached_camera_and_items) {
     rig_free(&r);
 }
 
+/* The move is bit-exact: the landing position is the double sum of the
+ * local position and the whole-cell offset between the zone anchors, rounded
+ * once (and an explicit target lands exactly on its float position). */
+KLY_TEST(shift_move_is_bit_exact) {
+    Rig r;
+    rig_init(&r, false);
+    KlyWorld *echo = kly_project_world_create(r.project, &(KlyWorldDesc){ .key = "Echo" });
+    KlyIVec3 cells[] = { { -1, 0, 0 }, { 0, 0, 0 } };
+    KlyZoneKey ez;
+    KLY_REQUIRE(kly_world_zone_create(echo, cells, 2, "Echo Hall", &ez)); /* anchored one cell west */
+    enum { N = 64 };
+    KlyEntity ents[N];
+    KlyVec3 start[N];
+    for (int i = 0; i < N; ++i) {
+        start[i] = kly_v3(0.1f + 1.937f * (float)i, 1.3f + 0.011f * (float)i, 37.77f + 0.5f * (float)i);
+        ents[i] = spawn(&r, r.main, r.hall, start[i]);
+        KLY_REQUIRE(kly_shift_begin(r.sys, ents[i], &(KlyShiftDesc){ .to_world = echo, .duration_s = 1 }));
+    }
+    rig_tick(&r);
+    int exact = 0;
+    for (int i = 0; i < N; ++i) {
+        const KlyTransform *t = kly_get(r.ecs, ents[i], KlyTransform);
+        KLY_REQUIRE(t);
+        float want = (float)((double)start[i].x + 128.0);
+        exact += t->pos.x == want && t->pos.y == start[i].y && t->pos.z == start[i].z;
+    }
+    KLY_EXPECT_EQ_INT(exact, N);
+    KLY_EXPECT(zone_of(&r, ents[0]) == kly_world_zone_entity(echo, ez));
+    /* Explicit target: exactly the target's float position in the zone. */
+    KlyEntity e = spawn(&r, r.main, r.hall, kly_v3(3.3f, 1, 1));
+    KlyGlobalPos target = { { 0, 0, 0 }, { 17.123457f, 0.7f, 99.98765f } };
+    KLY_REQUIRE(kly_shift_begin(r.sys, e, &(KlyShiftDesc){ .to_world = echo, .position = { .explicit_target = true,
+                                                                                     .target = target } }));
+    rig_tick(&r);
+    const KlyTransform *t = kly_get(r.ecs, e, KlyTransform);
+    KLY_REQUIRE(t);
+    KLY_EXPECT(t->pos.x == (float)(128.0 + (double)target.local.x));
+    KLY_EXPECT(t->pos.y == target.local.y && t->pos.z == target.local.z);
+    rig_free(&r);
+}
+
+/* A shift saved mid-blend resumes where it was: same start time and blend,
+ * cues already fired stay fired, the handle stays valid. */
+static uint32_t drain_types(KlyShiftSystem *sys, uint32_t *cues, uint32_t *done, uint32_t *started) {
+    KlyShiftEvent ev[16];
+    uint32_t n = kly_shift_drain_events(sys, ev, 16);
+    for (uint32_t i = 0; i < n; ++i) {
+        if (ev[i].type == KLY_SHIFT_EVENT_CUE) (*cues)++;
+        if (ev[i].type == KLY_SHIFT_EVENT_DONE) (*done)++;
+        if (ev[i].type == KLY_SHIFT_EVENT_BLEND_STARTED) (*started)++;
+    }
+    return n;
+}
+
+KLY_TEST(shift_saved_mid_blend_resumes) {
+    Rig r;
+    rig_init(&r, false);
+    KlySave *save = kly_save_create(r.ecs);
+    KLY_REQUIRE(kly_shift_attach_save(r.sys, save));
+    KlyShiftFx fx;
+    KLY_REQUIRE(kly_shift_fx_parse(KLY_STR(k_fx), "death.kfx", &fx, NULL));
+    kly_shift_register_effect(r.sys, 0xdea7, &fx);
+    KlyEntity p = spawn(&r, r.main, r.hall, kly_v3(10, 1, 20));
+    kly_entity_set_guid(r.ecs, p, 0x51f7);
+    KlyShift s = kly_shift_begin(r.sys, p, &(KlyShiftDesc){ .to_world = r.spirit, .effect = 0xdea7, .duration_s = 1 });
+    KLY_REQUIRE(s);
+    for (int i = 0; i < 30; ++i) rig_tick(&r);
+    KLY_EXPECT_EQ_INT(kly_shift_state(r.sys, s), KLY_SHIFT_BLENDING);
+    uint32_t cues = 0, done = 0, started = 0;
+    drain_types(r.sys, &cues, &done, &started);
+    KLY_EXPECT_EQ_INT(cues, 1); /* the whoosh at 0 */
+    KlyShiftBlend at_save;
+    KLY_REQUIRE(kly_shift_blend(r.sys, s, r.now, &at_save));
+    double t_save = r.now;
+    KlyBinWriter w = { 0 };
+    kly_save_write_mem(save, &w);
+    /* Run it out, then go back to the save. */
+    for (int i = 0; i < 40; ++i) rig_tick(&r);
+    KLY_EXPECT_EQ_INT(kly_shift_state(r.sys, s), KLY_SHIFT_DONE);
+    KlySaveReport rep = { 0 };
+    KLY_REQUIRE(kly_save_read_mem(save, w.bytes.data, w.bytes.len, &rep));
+    KLY_EXPECT_EQ_INT(rep.warning_count, 0);
+    r.now = t_save;
+    KLY_EXPECT_EQ_INT(kly_shift_state(r.sys, s), KLY_SHIFT_BLENDING);
+    KlyShiftBlend b;
+    KLY_REQUIRE(kly_shift_blend(r.sys, s, t_save, &b));
+    KLY_EXPECT(memcmp(&b.t, &at_save.t, sizeof b.t) == 0);
+    KLY_EXPECT(b.from == r.main && b.to == r.spirit && b.composite == at_save.composite);
+    KLY_EXPECT(kly_shift_render_only(r.sys, r.main));
+    cues = done = started = 0;
+    for (int i = 0; i < 40; ++i) rig_tick(&r);
+    drain_types(r.sys, &cues, &done, &started);
+    KLY_EXPECT_EQ_INT(cues, 1); /* only the end cue: the whoosh had fired */
+    KLY_EXPECT_EQ_INT(done, 1);
+    KLY_EXPECT_EQ_INT(started, 0);
+    KLY_EXPECT_EQ_INT(kly_shift_state(r.sys, s), KLY_SHIFT_DONE);
+    /* Handles keep counting from the saved counter. */
+    KlyShift s2 = kly_shift_begin(r.sys, p, &(KlyShiftDesc){ .to_world = r.main });
+    KLY_EXPECT(s2 > s);
+    /* A file without the chunk clears shifts in flight. */
+    KlyBinWriter none = { 0 };
+    kly_save_unregister_chunk(save, KLY_SAVE_CHUNK_SHIFTS);
+    kly_save_write_mem(save, &none);
+    KLY_REQUIRE(kly_shift_attach_save(r.sys, save));
+    KLY_REQUIRE(kly_save_read_mem(save, none.bytes.data, none.bytes.len, NULL));
+    KLY_EXPECT_EQ_INT(kly_shift_state(r.sys, s2), KLY_SHIFT_DONE);
+    /* A corrupt table is rejected without touching the shifts. */
+    KlyShift s3 = kly_shift_begin(r.sys, p, &(KlyShiftDesc){ .to_world = r.main });
+    KLY_REQUIRE(s3);
+    KlyBinWriter bad = { 0 };
+    kly_bin_u32(&bad, 1);
+    kly_bin_u32(&bad, 2);
+    kly_bin_varu(&bad, 1);
+    kly_bin_u32(&bad, 7); /* id beyond the counter */
+    KlyBinReader br = kly_bin_reader(bad.bytes.data, bad.bytes.len);
+    KlyStrBuf warn = { 0 };
+    KLY_EXPECT(!kly_shift_read(r.sys, &br, &warn));
+    KLY_EXPECT_EQ_INT(kly_shift_state(r.sys, s3), KLY_SHIFT_PENDING);
+    kly_sb_free(&warn);
+    kly_bin_free(&bad);
+    kly_bin_free(&none);
+    kly_save_report_free(&rep);
+    kly_bin_free(&w);
+    kly_save_destroy(save);
+    rig_free(&r);
+}
+
 KLY_TEST(shift_simulation_continues_only_in_destination) {
     Rig r;
     rig_init(&r, false);

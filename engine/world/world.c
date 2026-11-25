@@ -86,10 +86,66 @@ Zone *project_zone(const KlyProject *p, KlyZoneKey key, KlyWorld **out_world) {
     return NULL;
 }
 
+/* ---- the reader lock ---- */
+
+/* Per thread: the project this thread is writing (and how deep), and how
+ * many read locks it skipped because it holds the write. */
+static _Thread_local const KlyProject *tls_writing;
+static _Thread_local uint32_t tls_write_depth, tls_read_skips;
+
+void world_write_begin(KlyProject *p) {
+    if (tls_writing == p) {
+        tls_write_depth++;
+        return;
+    }
+    kly_mutex_lock(&p->lock.m);
+    while (p->lock.writer || p->lock.readers) kly_cond_wait(&p->lock.c, &p->lock.m);
+    p->lock.writer = true;
+    kly_mutex_unlock(&p->lock.m);
+    tls_writing = p;
+    tls_write_depth = 1;
+}
+
+void world_write_end(KlyProject *p) {
+    KLY_CHECK(tls_writing == p && tls_write_depth);
+    if (--tls_write_depth) return;
+    tls_writing = NULL;
+    kly_mutex_lock(&p->lock.m);
+    p->lock.writer = false;
+    kly_cond_broadcast(&p->lock.c);
+    kly_mutex_unlock(&p->lock.m);
+}
+
+void kly_world_read_lock(KlyWorld *w) {
+    KlyProject *p = w->project;
+    if (tls_writing == p) {
+        tls_read_skips++;
+        return;
+    }
+    kly_mutex_lock(&p->lock.m);
+    while (p->lock.writer) kly_cond_wait(&p->lock.c, &p->lock.m);
+    p->lock.readers++;
+    kly_mutex_unlock(&p->lock.m);
+}
+
+void kly_world_read_unlock(KlyWorld *w) {
+    KlyProject *p = w->project;
+    if (tls_writing == p && tls_read_skips) {
+        tls_read_skips--;
+        return;
+    }
+    kly_mutex_lock(&p->lock.m);
+    KLY_CHECK(p->lock.readers);
+    if (--p->lock.readers == 0) kly_cond_broadcast(&p->lock.c);
+    kly_mutex_unlock(&p->lock.m);
+}
+
 /* ---- project ---- */
 
 KlyProject *kly_project_create(const KlyProjectDesc *desc) {
     KlyProject *p = KLY_NEW(KlyProject);
+    kly_mutex_init(&p->lock.m);
+    kly_cond_init(&p->lock.c);
     p->name = kly_strdup(desc && desc->name ? desc->name : "Untitled");
     p->version = kly_strdup(desc && desc->version ? desc->version : "0.1.0");
     p->ecs = desc ? desc->ecs : NULL;
@@ -132,6 +188,8 @@ void kly_project_destroy(KlyProject *p) {
     kly_vec_free(&p->pairs);
     kly_vec_free(&p->sections);
     kly_kdl_free(&p->link_extras);
+    kly_cond_destroy(&p->lock.c);
+    kly_mutex_destroy(&p->lock.m);
     kly_free(p->name);
     kly_free(p->version);
     kly_free(p);
@@ -341,8 +399,8 @@ Zone *world_zone_new(KlyWorld *w, KlyIVec3 anchor, const KlyIVec3 *cells, uint32
     return z;
 }
 
-bool kly_world_zone_create(KlyWorld *w, const KlyIVec3 *cells, uint32_t count, const char *name,
-                           KlyZoneKey *out_key) {
+static bool zone_create_unlocked(KlyWorld *w, const KlyIVec3 *cells, uint32_t count, const char *name,
+                                 KlyZoneKey *out_key) {
     if (count == 0) {
         kly_log_error("world %s: a zone needs at least one cell", w->key);
         return false;
@@ -369,6 +427,14 @@ bool kly_world_zone_create(KlyWorld *w, const KlyIVec3 *cells, uint32_t count, c
     return true;
 }
 
+bool kly_world_zone_create(KlyWorld *w, const KlyIVec3 *cells, uint32_t count, const char *name,
+                           KlyZoneKey *out_key) {
+    world_write_begin(w->project);
+    bool r = zone_create_unlocked(w, cells, count, name, out_key);
+    world_write_end(w->project);
+    return r;
+}
+
 static void zone_unlink(KlyWorld *w, Zone *z) {
     kly_vec_foreach(KlyIVec3, c, &z->cells) kly_map_remove(&w->cells, cell_pack(*c));
     kly_vec_foreach(KlyIVec3, a, &z->aliases) kly_map_remove(&w->by_alias, kly_zone_key(w->key, *a));
@@ -381,7 +447,7 @@ static void zone_unlink(KlyWorld *w, Zone *z) {
     w->topo_gen++;
 }
 
-bool kly_world_zone_destroy(KlyWorld *w, KlyZoneKey key) {
+static bool zone_destroy_unlocked(KlyWorld *w, KlyZoneKey key) {
     Zone *z = world_zone(w, key);
     if (!z) return false;
     zone_unlink(w, z);
@@ -390,7 +456,14 @@ bool kly_world_zone_destroy(KlyWorld *w, KlyZoneKey key) {
     return true;
 }
 
-bool kly_world_zone_add_cells(KlyWorld *w, KlyZoneKey key, const KlyIVec3 *cells, uint32_t count) {
+bool kly_world_zone_destroy(KlyWorld *w, KlyZoneKey key) {
+    world_write_begin(w->project);
+    bool r = zone_destroy_unlocked(w, key);
+    world_write_end(w->project);
+    return r;
+}
+
+static bool zone_add_cells_unlocked(KlyWorld *w, KlyZoneKey key, const KlyIVec3 *cells, uint32_t count) {
     Zone *z = world_zone(w, key);
     if (!z) return false;
     KlyMap set = { 0 };
@@ -412,7 +485,14 @@ bool kly_world_zone_add_cells(KlyWorld *w, KlyZoneKey key, const KlyIVec3 *cells
     return true;
 }
 
-bool kly_world_zone_remove_cells(KlyWorld *w, KlyZoneKey key, const KlyIVec3 *cells, uint32_t count) {
+bool kly_world_zone_add_cells(KlyWorld *w, KlyZoneKey key, const KlyIVec3 *cells, uint32_t count) {
+    world_write_begin(w->project);
+    bool r = zone_add_cells_unlocked(w, key, cells, count);
+    world_write_end(w->project);
+    return r;
+}
+
+static bool zone_remove_cells_unlocked(KlyWorld *w, KlyZoneKey key, const KlyIVec3 *cells, uint32_t count) {
     Zone *z = world_zone(w, key);
     if (!z) return false;
     KlyMap set = { 0 };
@@ -447,6 +527,13 @@ bool kly_world_zone_remove_cells(KlyWorld *w, KlyZoneKey key, const KlyIVec3 *ce
     return true;
 }
 
+bool kly_world_zone_remove_cells(KlyWorld *w, KlyZoneKey key, const KlyIVec3 *cells, uint32_t count) {
+    world_write_begin(w->project);
+    bool r = zone_remove_cells_unlocked(w, key, cells, count);
+    world_write_end(w->project);
+    return r;
+}
+
 static bool zones_share_face(const KlyWorld *w, const Zone *a, const Zone *b) {
     kly_vec_foreach(KlyIVec3, c, &a->cells) {
         for (int f = 0; f < 6; ++f)
@@ -468,7 +555,7 @@ static void merge_members(KlyEcs *ecs, KlyEntity from, KlyEntity to) {
     kly_vec_free(&members);
 }
 
-bool kly_world_zone_merge(KlyWorld *w, KlyZoneKey survivor_key, KlyZoneKey absorbed_key) {
+static bool zone_merge_unlocked(KlyWorld *w, KlyZoneKey survivor_key, KlyZoneKey absorbed_key) {
     Zone *s = world_zone(w, survivor_key), *a = world_zone(w, absorbed_key);
     if (!s || !a || s == a) {
         kly_log_error("world %s: merge needs two different zones of this world", w->key);
@@ -508,11 +595,23 @@ bool kly_world_zone_merge(KlyWorld *w, KlyZoneKey survivor_key, KlyZoneKey absor
     return true;
 }
 
+bool kly_world_zone_merge(KlyWorld *w, KlyZoneKey survivor_key, KlyZoneKey absorbed_key) {
+    world_write_begin(w->project);
+    bool r = zone_merge_unlocked(w, survivor_key, absorbed_key);
+    world_write_end(w->project);
+    return r;
+}
+
 uint32_t kly_world_zone_count(const KlyWorld *w) { return w->zones.len; }
 KlyZoneKey kly_world_zone_at(const KlyWorld *w, uint32_t i) {
     return i < w->zones.len ? w->zones.data[i]->key : 0;
 }
 bool kly_world_zone_exists(const KlyWorld *w, KlyZoneKey key) { return world_zone(w, key) != NULL; }
+KlyZoneKey kly_world_zone_at_anchor(const KlyWorld *w, KlyIVec3 anchor) {
+    Zone *z = world_zone(w, kly_zone_key(w->key, anchor));
+    return z && kly_iv3_eq(z->anchor, anchor) ? z->key : 0;
+}
+
 KlyZoneKey kly_world_zone_resolve(const KlyWorld *w, KlyZoneKey key) {
     Zone *z = world_zone(w, key);
     return z ? z->key : 0;
@@ -542,7 +641,7 @@ const char *kly_world_zone_display_name(const KlyWorld *w, KlyZoneKey key) {
     Zone *z = world_zone(w, key);
     return z ? z->display_name : NULL;
 }
-bool kly_world_zone_set_display_name(KlyWorld *w, KlyZoneKey key, const char *name) {
+static bool zone_set_display_name_unlocked(KlyWorld *w, KlyZoneKey key, const char *name) {
     Zone *z = world_zone(w, key);
     if (!z) return false;
     char id[KLY_ZONE_ID_MAX];
@@ -550,6 +649,13 @@ bool kly_world_zone_set_display_name(KlyWorld *w, KlyZoneKey key, const char *na
     kly_free(z->display_name);
     z->display_name = kly_strdup(name && name[0] ? name : id);
     return true;
+}
+
+bool kly_world_zone_set_display_name(KlyWorld *w, KlyZoneKey key, const char *name) {
+    world_write_begin(w->project);
+    bool r = zone_set_display_name_unlocked(w, key, name);
+    world_write_end(w->project);
+    return r;
 }
 const KlyIVec3 *kly_world_zone_cells(const KlyWorld *w, KlyZoneKey key, uint32_t *count) {
     Zone *z = world_zone(w, key);
@@ -579,7 +685,7 @@ float kly_world_zone_overlap(const KlyWorld *w, KlyZoneKey key, KlyFace face) {
     if (!z || (unsigned)face >= KLY_FACE_COUNT) return w->overlap;
     return (z->overlap_set & KLY_FACE_BIT(face)) ? z->overlap[face] : w->overlap;
 }
-bool kly_world_zone_set_overlap(KlyWorld *w, KlyZoneKey key, KlyFace face, float ov) {
+static bool zone_set_overlap_unlocked(KlyWorld *w, KlyZoneKey key, KlyFace face, float ov) {
     Zone *z = world_zone(w, key);
     if (!z || (unsigned)face >= KLY_FACE_COUNT) return false;
     if (ov < 0.0f) {
@@ -596,13 +702,26 @@ bool kly_world_zone_set_overlap(KlyWorld *w, KlyZoneKey key, KlyFace face, float
     return true;
 }
 
+bool kly_world_zone_set_overlap(KlyWorld *w, KlyZoneKey key, KlyFace face, float ov) {
+    world_write_begin(w->project);
+    bool r = zone_set_overlap_unlocked(w, key, face, ov);
+    world_write_end(w->project);
+    return r;
+}
+
 KlyZoneGenerator kly_world_zone_generator(const KlyWorld *w, KlyZoneKey key) {
     Zone *z = world_zone(w, key);
     return z ? z->generator : (KlyZoneGenerator){ 0 };
 }
-void kly_world_zone_set_generator(KlyWorld *w, KlyZoneKey key, KlyZoneGenerator gen) {
+static void zone_set_generator_unlocked(KlyWorld *w, KlyZoneKey key, KlyZoneGenerator gen) {
     Zone *z = world_zone(w, key);
     if (z) z->generator = gen;
+}
+
+void kly_world_zone_set_generator(KlyWorld *w, KlyZoneKey key, KlyZoneGenerator gen) {
+    world_write_begin(w->project);
+    zone_set_generator_unlocked(w, key, gen);
+    world_write_end(w->project);
 }
 uint64_t kly_world_zone_seed(const KlyWorld *w, KlyZoneKey key) {
     Zone *z = world_zone(w, key);
@@ -629,7 +748,13 @@ KlyEntity kly_world_zone_ensure_entity(KlyWorld *w, KlyZoneRef ref) {
     /* An implicit zone may have become real since the ref was taken. */
     Zone *z = world_zone(w, ref.key);
     if (z) return z->entity;
-    kly_map_set(&w->implicit, ref.key, cell_pack(ref.anchor));
+    /* Only recording a new implicit zone writes the tables (the main thread
+     * reads them without the lock), so gameplay rarely waits on readers. */
+    if (!kly_map_has(&w->implicit, ref.key)) {
+        world_write_begin(w->project);
+        kly_map_set(&w->implicit, ref.key, cell_pack(ref.anchor));
+        world_write_end(w->project);
+    }
     return world_make_zone_entity(w, ref.key);
 }
 

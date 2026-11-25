@@ -380,7 +380,7 @@ A portal is a mesh with one face marked as the portal surface. Linking two porta
 - On crossing within the portal rectangle, the link transform is applied to position, rotation, linear and angular velocity.
 - If the destination is in another world, the entity's `(InWorld, w)` and `(InZone, z)` relationships are updated and its physics body moves to that world's Jolt system.
 - Cameras attached to the entity are transformed in the same step, so the view does not jump.
-- **Objects partly through a portal** (v2): a ghost body is created on the far side while an object straddles the plane, and collision with the wall around each portal is disabled for it. v1 ships with centre-crossing only, which suits characters and small props.
+- **Objects partly through a portal**: a ghost body is created on the far side while an object straddles the plane, and collision with the wall around each portal is disabled for it. The object still moves through when its centre crosses.
 
 **Streaming.** Each portal link becomes a pair of graph edges between the zones that contain the portals. The destination zone is promoted to Full when the source portal is within 32 m of the focus or visible above a screen-size threshold, and kept at LOD otherwise. A portal into another world therefore streams in that world's zones without the rest of it.
 

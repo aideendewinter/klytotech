@@ -272,21 +272,27 @@ static void read_entity_components(LoadCtx *lc, KlyEntity e, const KlyKdlNode *n
     }
 }
 
-static void keep_unknown_section(Zone *z, const char *name, const KlyKdlNode *n) {
+/* Takes ownership of text: replaces the zone's section of that name or adds it. */
+static void keep_unknown_section(Zone *z, char *name, char *text) {
+    kly_vec_foreach(SectionText, st, &z->unknown_sections) if (strcmp(st->name, name) == 0) {
+        kly_free(st->text);
+        st->text = text;
+        kly_free(name);
+        return;
+    }
+    kly_vec_push(&z->unknown_sections, (SectionText){ name, text });
+}
+
+static char *section_text(const KlyKdlNode *n) {
     KlyKdlDoc tmp;
     kly_kdl_init(&tmp);
     kdl_copy_node(&tmp, NULL, n);
     KlyStrBuf sb = { 0 };
     kly_kdl_write(&tmp.root, &sb);
     kly_kdl_free(&tmp);
-    kly_vec_foreach(SectionText, st, &z->unknown_sections) if (strcmp(st->name, name) == 0) {
-        kly_free(st->text);
-        st->text = kly_strdup(kly_sb_cstr(&sb));
-        kly_sb_free(&sb);
-        return;
-    }
-    kly_vec_push(&z->unknown_sections, (SectionText){ kly_strdup(name), kly_strdup(kly_sb_cstr(&sb)) });
+    char *text = kly_strdup(kly_sb_cstr(&sb));
     kly_sb_free(&sb);
+    return text;
 }
 
 static void read_header(LoadCtx *lc, KlyWorld *w, Zone *z, const KlyKdlDoc *d) {
@@ -334,8 +340,10 @@ bool kly_zone_read(KlyWorld *w, KlyZoneKey key, KlyStr text, const char *file, K
         kly_map_set(&lc.local, guid, e);
         kly_vec_push(&created, e);
     }
-    /* Pass 2: components, generator, sections. */
+    /* Pass 2: components; the generator and unknown sections are staged. */
     uint32_t idx = 0;
+    KlyZoneGenerator gen = z->generator;
+    SectionTextVec unknown = { 0 };
     kly_kdl_foreach_child(&d.root, n) {
         if (!lc.ok) break;
         if (strcmp(n->name, "entity") == 0) {
@@ -343,9 +351,9 @@ bool kly_zone_read(KlyWorld *w, KlyZoneKey key, KlyStr text, const char *file, K
             read_entity_components(&lc, e, n);
             kly_add_id(ecs, e, kly_pair(KLY_ID(InZone), z->entity));
         } else if (strcmp(n->name, "generator") == 0) {
-            z->generator.generated = true;
-            z->generator.seed = kly_kdl_as_uint(kly_kdl_get_prop(n, "seed"), 0);
-            z->generator.version = (uint32_t)kly_kdl_as_int(kly_kdl_get_prop(n, "version"), 0);
+            gen.generated = true;
+            gen.seed = kly_kdl_as_uint(kly_kdl_get_prop(n, "seed"), 0);
+            gen.version = (uint32_t)kly_kdl_as_int(kly_kdl_get_prop(n, "version"), 0);
         } else if (strcmp(n->name, "section") == 0) {
             const char *name;
             if (!kdl_str_arg(n, 0, &name)) {
@@ -353,13 +361,37 @@ bool kly_zone_read(KlyWorld *w, KlyZoneKey key, KlyStr text, const char *file, K
                 lc.ok = false;
                 break;
             }
-            const KlyZoneSectionDesc *s = find_section(w->project, name);
-            if (!s) keep_unknown_section(z, name, n);
-            else if (s->read && !s->read(s->user, w, z->key, n, err)) lc.ok = false;
+            if (!find_section(w->project, name))
+                kly_vec_push(&unknown, ((SectionText){ kly_strdup(name), section_text(n) }));
         }
     }
-    if (!lc.ok) /* leave nothing half-loaded */
+    /* Pass 3: registered sections, last, so they only run on an otherwise
+     * good file; a failing one discards those read before it. */
+    KlyVec(const KlyZoneSectionDesc *) done = { 0 };
+    kly_kdl_foreach_child(&d.root, n) {
+        if (!lc.ok) break;
+        const char *name;
+        if (strcmp(n->name, "section") != 0 || !kdl_str_arg(n, 0, &name)) continue;
+        const KlyZoneSectionDesc *s = find_section(w->project, name);
+        if (!s || !s->read) continue;
+        if (s->read(s->user, w, z->key, n, err)) kly_vec_push(&done, s);
+        else lc.ok = false;
+    }
+    if (lc.ok) {
+        z->generator = gen;
+        kly_vec_foreach(SectionText, st, &unknown) keep_unknown_section(z, st->name, st->text);
+    } else {
+        /* leave nothing half-loaded */
+        for (uint32_t i = done.len; i-- > 0;)
+            if (done.data[i]->discard) done.data[i]->discard(done.data[i]->user, w, z->key);
+        kly_vec_foreach(SectionText, st, &unknown) {
+            kly_free(st->name);
+            kly_free(st->text);
+        }
         kly_vec_foreach(KlyEntity, e, &created) if (kly_entity_alive(ecs, *e)) kly_entity_delete(ecs, *e);
+    }
+    kly_vec_free(&done);
+    kly_vec_free(&unknown);
     kly_vec_free(&created);
     kly_map_free(&lc.local);
     kly_kdl_free(&d);

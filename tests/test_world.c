@@ -1,5 +1,6 @@
 #include "kly_test.h"
 #include "kly/log.h"
+#include "kly/thread.h"
 #include "kly/world.h"
 
 #include <stdio.h>
@@ -228,6 +229,67 @@ KLY_TEST(world_zone_add_remove_cells_keeps_id) {
     KLY_EXPECT(kly_world_zone_destroy(w, k2));
     KLY_EXPECT_EQ_U64(kly_world_zone_at_cell(w, anchor), 0);
     KLY_EXPECT(!kly_world_zone_exists(w, k2));
+    kly_project_destroy(p);
+}
+
+/* Level-0 HLOD nodes are keyed by anchor: the lookup by anchor finds a zone
+ * whose anchor cell went to another zone. */
+KLY_TEST(world_zone_at_anchor_survives_anchor_cell_removal) {
+    KlyProject *p = make_project(NULL);
+    KlyWorld *w = kly_project_world_create(p, &(KlyWorldDesc){ .key = "Main" });
+    KlyIVec3 cells[] = { C(0, 0, 0), C(1, 0, 0) };
+    KlyZoneKey k;
+    KLY_REQUIRE(kly_world_zone_create(w, cells, 2, NULL, &k));
+    KLY_EXPECT_EQ_U64(kly_world_zone_at_anchor(w, C(0, 0, 0)), k);
+    KLY_EXPECT_EQ_U64(kly_world_zone_at_anchor(w, C(1, 0, 0)), 0); /* a cell, not an anchor */
+    KlyIVec3 anchor = C(0, 0, 0);
+    KLY_REQUIRE(kly_world_zone_remove_cells(w, k, &anchor, 1));
+    KlyIVec3 other[] = { C(0, -1, 0), C(0, 0, 0) };
+    KlyZoneKey k2;
+    KLY_REQUIRE(kly_world_zone_create(w, other, 2, NULL, &k2));
+    KLY_EXPECT_EQ_U64(kly_world_zone_at_cell(w, anchor), k2);
+    KLY_EXPECT_EQ_U64(kly_world_zone_at_anchor(w, anchor), k);
+    KLY_EXPECT_EQ_U64(kly_world_zone_at_anchor(w, C(0, -1, 0)), k2);
+    /* An absorbed zone's anchor is an alias, not an anchor. */
+    KLY_REQUIRE(kly_world_zone_merge(w, k2, k));
+    KLY_EXPECT_EQ_U64(kly_world_zone_at_anchor(w, anchor), 0);
+    kly_project_destroy(p);
+}
+
+/* A job thread holding the reader lock sees no edit until it lets go. */
+typedef struct ReaderCtx {
+    KlyWorld *w;
+    _Atomic int stage; /* 1 = holding, 2 = done */
+    uint32_t before, during;
+} ReaderCtx;
+
+static void reader_thread(void *arg) {
+    ReaderCtx *rc = arg;
+    kly_world_read_lock(rc->w);
+    kly_world_read_lock(rc->w); /* readers nest */
+    rc->before = kly_world_zone_count(rc->w);
+    atomic_store(&rc->stage, 1);
+    kly_thread_sleep_ms(60);
+    rc->during = kly_world_zone_count(rc->w);
+    kly_world_read_unlock(rc->w);
+    kly_world_read_unlock(rc->w);
+    atomic_store(&rc->stage, 2);
+}
+
+KLY_TEST(world_reader_lock_excludes_edits) {
+    KlyProject *p = make_project(NULL);
+    KlyWorld *w = kly_project_world_create(p, &(KlyWorldDesc){ .key = "Main" });
+    make_zone(w, C(0, 0, 0));
+    ReaderCtx rc = { .w = w };
+    KlyThread t;
+    KLY_REQUIRE(kly_thread_start(&t, "reader", reader_thread, &rc, KLY_THREAD_PRIORITY_NORMAL));
+    while (atomic_load(&rc.stage) < 1) kly_thread_yield();
+    make_zone(w, C(5, 0, 0)); /* waits for the reader */
+    KLY_EXPECT_EQ_INT(atomic_load(&rc.stage), 2);
+    kly_thread_join(&t);
+    KLY_EXPECT_EQ_INT(rc.before, 1);
+    KLY_EXPECT_EQ_INT(rc.during, 1);
+    KLY_EXPECT_EQ_INT(kly_world_zone_count(w), 2);
     kly_project_destroy(p);
 }
 

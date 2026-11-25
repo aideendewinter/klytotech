@@ -1670,6 +1670,8 @@ bool kly_tile_build_section_read_kdl(KlyTileBuild *b, const KlyKdlNode *node, Kl
     IntentStage st;
     memset(&st, 0, sizeof st);
     const KlyKdlNode *in = node && strcmp(node->name, "tiles") == 0 ? kly_kdl_child(node, "intent") : NULL;
+    /* Intent is staged and the tile reader is atomic, so a failure anywhere
+     * leaves the build and its grid untouched. */
     bool ok = !in || stage_read_kdl(b, in, &st, err);
     if (ok) ok = kly_tile_section_read_kdl(b->grid, b->ts, node, err);
     if (ok) stage_commit(b, &st);
@@ -1888,8 +1890,7 @@ bool kly_tile_build_section_read_bin(KlyTileBuild *b, KlyBinReader *r, KlyTilese
     memset(&st, 0, sizeof st);
     bool ok = tiles_section_read_bin_ex(tmp, b->ts, r, err, &ir) && stage_read_bin(b, &ir, &st, err);
     if (ok) {
-        KlyCellBox all;
-        if (kly_tile_grid_bounds(tmp, &all)) kly_tile_grid_copy_box(b->grid, tmp, all);
+        tiles_grid_merge(b->grid, tmp);
         stage_commit(b, &st);
     }
     stage_free(&st);

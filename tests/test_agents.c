@@ -486,6 +486,70 @@ KLY_TEST(agents_table_save_and_load) {
     sim_free(&s);
 }
 
+/* Offset of the n-th occurrence of an 8-byte little-endian value. */
+static int64_t find_u64(const KlyBinWriter *w, uint64_t v, int nth) {
+    for (uint32_t i = 0; i + 8 <= w->bytes.len; ++i) {
+        uint64_t x = 0;
+        for (int k = 0; k < 8; ++k) x |= (uint64_t)w->bytes.data[i + k] << (8 * k);
+        if (x == v && nth-- == 0) return i;
+    }
+    return -1;
+}
+static void put_u64(KlyBinWriter *w, int64_t at, uint64_t v) {
+    for (int k = 0; k < 8; ++k) w->bytes.data[at + k] = (uint8_t)(v >> (8 * k));
+}
+
+/* The table is keyed by GUID: repeated or unsorted GUIDs are rejected, and
+ * through the save, before anything is replaced. */
+KLY_TEST(agents_rejects_duplicate_and_unsorted_guids) {
+    Sim s = sim_make((KlyAgentsDesc){ .synchronous = true }, true);
+    KlySave *save = s.save = kly_save_create(s.ecs);
+    KLY_REQUIRE(kly_agents_attach_save(s.agents, save));
+    const uint64_t g1 = 0x5a5a5a5a00000001ull, g2 = 0x5a5a5a5a00000002ull;
+    VillagerMind m = { 0 };
+    KLY_REQUIRE(kly_agents_add(s.agents, s.villager, g1, &m, N_HOME));
+    KLY_REQUIRE(kly_agents_add(s.agents, s.villager, g2, &m, N_MARKET));
+    kly_agents_frame(s.agents, 1.0f);
+    KlyBinWriter table = { 0 };
+    kly_agents_write(s.agents, &table);
+    int64_t a1 = find_u64(&table, g1, 0), a2 = find_u64(&table, g2, 0);
+    KLY_REQUIRE(a1 >= 0 && a2 > a1);
+    uint64_t h = kly_agents_state_hash(s.agents);
+    for (int variant = 0; variant < 2; ++variant) {
+        KlyBinWriter bad = { 0 };
+        kly_bin_bytes(&bad, table.bytes.data, table.bytes.len);
+        if (variant == 0) put_u64(&bad, a2, g1); /* listed twice */
+        else put_u64(&bad, a1, g2 + 1);          /* out of order */
+        KlyBinReader r = kly_bin_reader(bad.bytes.data, bad.bytes.len);
+        KlyStrBuf warn = { 0 };
+        KLY_EXPECT(!kly_agents_read(s.agents, &r, &warn));
+        KLY_EXPECT(strstr(kly_sb_cstr(&warn), variant == 0 ? "listed twice" : "out of GUID order") != NULL);
+        KLY_EXPECT_EQ_U64(kly_agents_state_hash(s.agents), h);
+        kly_sb_free(&warn);
+        kly_bin_free(&bad);
+    }
+    /* Inside a save file the bad table fails the load without changes. */
+    KlyBinWriter file = { 0 };
+    kly_save_write_mem(save, &file);
+    int64_t f2 = find_u64(&file, g2, 0);
+    KLY_REQUIRE(f2 >= 0);
+    put_u64(&file, f2, g1);
+    uint64_t sum = kly_hash_bytes(file.bytes.data, file.bytes.len - 8, 0x6b736176652d6331ull); /* KSAVE_CHECK_SEED */
+    put_u64(&file, (int64_t)file.bytes.len - 8, sum);
+    KlyEntity marker = kly_entity_new(s.ecs);
+    kly_entity_set_guid(s.ecs, marker, 0x77);
+    kly_save_set_profile(s.ecs, marker, KLY_SAVE_GLOBAL); /* a commit would delete it */
+    KlySaveReport rep = { 0 };
+    KLY_EXPECT(!kly_save_read_mem(save, file.bytes.data, file.bytes.len, &rep));
+    KLY_EXPECT(strstr(rep.error, "listed twice") != NULL);
+    KLY_EXPECT(kly_entity_alive(s.ecs, marker));
+    KLY_EXPECT_EQ_U64(kly_agents_state_hash(s.agents), h);
+    kly_save_report_free(&rep);
+    kly_bin_free(&file);
+    kly_bin_free(&table);
+    sim_free(&s);
+}
+
 KLY_TEST(agents_rejects_bad_input) {
     Sim s = sim_make((KlyAgentsDesc){ .synchronous = true }, false);
     kly_log_set_stderr(false);

@@ -93,7 +93,14 @@ void kly_save_untrack_rng(KlySave *save, const char *name);
  * Modules add their own chunks (the agent table, quest logs) by id. `write`
  * appends the payload; `read` gets exactly that payload back on load, after
  * the save's own chunks are applied. `clear` (optional) runs instead of
- * `read` when a loaded file has no such chunk. */
+ * `read` when a loaded file has no such chunk.
+ *
+ * Loads are atomic: `validate` runs on the payload with every other chunk's
+ * validation, before any state changes, and a false return fails the load
+ * untouched. `read` must then succeed on that payload. A chunk without
+ * `validate` can only fail after the commit, leaving the load partly
+ * applied (reported as an error), so every chunk whose payload can be
+ * malformed should provide one. */
 #define KLY_SAVE_FOURCC(a, b, c, d) \
     ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
 #define KLY_SAVE_CHUNK_STATE KLY_SAVE_FOURCC('S', 'T', 'A', 'T')  /* reserved */
@@ -109,6 +116,8 @@ typedef struct KlySaveChunkDesc {
     bool (*read)(void *user, KlyBinReader *r, KlyStrBuf *warnings);
     void (*clear)(void *user);
     void *user;
+    /* Checks the payload without touching any state (optional, see above). */
+    bool (*validate)(void *user, KlyBinReader *r, KlyStrBuf *warnings);
 } KlySaveChunkDesc;
 
 bool kly_save_register_chunk(KlySave *save, const KlySaveChunkDesc *desc);

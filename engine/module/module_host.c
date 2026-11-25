@@ -253,6 +253,9 @@ static void run_load(Module *m, KlyModuleEntryFn load_fn, KlyModuleReport *r) {
         orphan_component(m->ctx.ecs, m->components.data[i]);
         r->components_orphaned++;
     }
+    /* Types that nest an orphaned (or re-registered) type still point at its
+     * old descriptor, hooks and all: bring them up to date. */
+    kly_ecs_refresh_types(m->ctx.ecs);
     ModIdVec tmp = m->components;
     m->components = m->loading_components;
     m->loading_components = tmp;
@@ -334,6 +337,7 @@ bool kly_module_host_close(KlyModuleHost *h, uint32_t id) {
     capture_begin(&c, &r);
     run_unload(m, &r);
     for (uint32_t i = 0; i < m->components.len; ++i) orphan_component(h->ecs, m->components.data[i]);
+    kly_ecs_refresh_types(h->ecs);
     r.components_orphaned = m->components.len;
     kly_vec_clear(&m->components);
     capture_end(&c);

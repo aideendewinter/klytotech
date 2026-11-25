@@ -169,6 +169,66 @@ KLY_TEST(module_static_open_runs_and_closes) {
     kly_ecs_destroy(ecs);
 }
 
+/* A module type with hooks, nested in other components (a vector of it in
+ * the module's own Bag, a plain field in a host component). After close, no
+ * path may still reach the module's hooks. */
+#define HOOK_ITEM_FIELDS(F) F(int32_t, v, KLY_NONE)
+KLY_COMPONENT(HookItem, HOOK_ITEM_FIELDS)
+KLY_COMPONENT_IMPL(HookItem, HOOK_ITEM_FIELDS)
+#define HOOK_BAG_FIELDS(F) F(KlyVec(HookItem), items, KLY_NONE)
+KLY_COMPONENT(HookBag, HOOK_BAG_FIELDS)
+KLY_COMPONENT_IMPL(HookBag, HOOK_BAG_FIELDS)
+#define HOOK_HOLDER_FIELDS(F) F(HookItem, item, KLY_NONE) F(int32_t, tag, KLY_NONE)
+KLY_COMPONENT(HookHolder, HOOK_HOLDER_FIELDS)
+KLY_COMPONENT_IMPL(HookHolder, HOOK_HOLDER_FIELDS)
+
+static int g_hook_item_dtors;
+static void hook_item_dtor(void *ptr, uint32_t count, const KlyTypeDesc *type) {
+    KLY_UNUSED(ptr);
+    KLY_UNUSED(type);
+    g_hook_item_dtors += (int)count;
+}
+
+static void hooked_load(KlyModuleCtx *ctx) {
+    static KlyTypeDesc item;
+    item = *HookItem__kly_desc();
+    item.hooks.dtor = hook_item_dtor;
+    HookItem__kly_type = (KlyTypeId)ctx->api->component_register(ctx, &(KlyComponentDesc){ .type = &item });
+    KLY_MODULE_REGISTER(ctx, HookBag);
+}
+
+KLY_TEST(module_close_orphans_nested_hooked_types) {
+    KlyEcs *ecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    KlyModuleHost *h = kly_module_host_create(&(KlyModuleHostDesc){ .ecs = ecs });
+    uint32_t id = kly_module_host_open_static(h, "hooked", hooked_load, NULL);
+    KLY_REQUIRE(id);
+    kly_register(ecs, HookHolder); /* host component nesting the module's type */
+    g_hook_item_dtors = 0;
+    KlyEntity bag = kly_entity_new(ecs), holder = kly_entity_new(ecs);
+    HookBag *b = kly_ensure(ecs, bag, HookBag);
+    KLY_REQUIRE(b);
+    kly_vec_push(&b->items, (HookItem){ 7 });
+    kly_vec_push(&b->items, (HookItem){ 8 });
+    kly_set(ecs, holder, HookHolder, { .item = { 3 }, .tag = 9 });
+    KLY_EXPECT_EQ_INT(g_hook_item_dtors, 0);
+    KLY_EXPECT(kly_module_host_close(h, id));
+    /* Data survives, laid out as before. */
+    KLY_REQUIRE(kly_get(ecs, bag, HookBag));
+    KLY_EXPECT_EQ_INT(kly_get(ecs, bag, HookBag)->items.len, 2);
+    KLY_EXPECT_EQ_INT(kly_get(ecs, bag, HookBag)->items.data[1].v, 8);
+    KLY_EXPECT_EQ_INT(kly_get(ecs, holder, HookHolder)->item.v, 3);
+    KLY_EXPECT_EQ_INT(kly_get(ecs, holder, HookHolder)->tag, 9);
+    /* Destroying the values runs no hook of the closed module. */
+    kly_entity_delete(ecs, bag);
+    kly_entity_delete(ecs, holder);
+    KLY_EXPECT_EQ_INT(g_hook_item_dtors, 0);
+    const KlyTypeDesc *vec = kly_types_get(kly_ecs_types(ecs), kly_types_find(kly_ecs_types(ecs), "KlyVec(HookItem)"));
+    KLY_REQUIRE(vec && vec->elem_desc);
+    KLY_EXPECT(vec->elem_desc->hooks.dtor == NULL);
+    kly_module_host_destroy(h);
+    kly_ecs_destroy(ecs);
+}
+
 KLY_TEST(module_watcher_debounce_and_sorted_changes) {
     FakeFs fs = { { "src/zeta.c", "src/alpha.c", "src/mid.h", NULL }, { 10, 10, 10, 0 } };
     KlyFileWatcher w;
