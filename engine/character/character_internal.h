@@ -369,8 +369,21 @@ bool attach_facial_hair(const CharBase *b, int facial, CharAttach *out);
 bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, CharAttach *out);
 /* Evaluates an attachment on a posed body into a bound part. */
 void attach_eval(const CharAttach *a, const CharPose *ps, CharPart *out);
-/* Pushes bound part vertices out of the body (min_gap). */
-void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed);
+/* Previous push-out results, so an edit only redoes the region it moved. */
+typedef struct PushCacheEntry {
+    uint64_t key;
+    KlyVec(KlyVec3) in, out;
+} PushCacheEntry;
+typedef struct PushCache {
+    KlyVec3 *prev_p, *prev_n;
+    uint8_t *prev_removed;
+    uint32_t nv;
+    float prev_scale;
+    struct { PushCacheEntry *data; uint32_t len, cap; } parts;
+} PushCache;
+void push_cache_free(PushCache *c);
+/* Pushes bound part vertices out of the body (min_gap); cache may be NULL. */
+void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed, PushCache *cache);
 
 /* Parts made at bake time from the pose. */
 void parts_eyes(const CharPose *ps, CharPartVec *out);
