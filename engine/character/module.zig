@@ -20,6 +20,7 @@ pub const files = [_][]const u8{
     "engine/character/char_file.c",
     "engine/character/char_anim.c",
     "engine/character/char_random.c",
+    "engine/character/char_proxy.c",
     "engine/character/char_materials.c",
 };
 pub const tests = [_][]const u8{ "character", "character_render", "character_anim" };

@@ -326,20 +326,27 @@ KlyAnimLibrary *kly_runtime_anim_library(const KlyRuntime *rt);
  * project's `content` flags and the player's "content.nudity" setting.
  * Saves store the parameters; characters re-bake after a load. The base
  * files are read from the project's cooked folder (written there when the
- * runtime cooks assets), else from $KLY_CHAR_BASE_DIR, else generated. */
+ * runtime cooks assets), else from $KLY_CHAR_BASE_DIR, else generated on
+ * a background job (never blocking a tick) while characters show a
+ * stand-in mannequin with their proportions (kly_char_proxy_update), which
+ * the real bake replaces once the base is ready. */
 typedef struct KlyCharBase KlyCharBase;
 typedef struct KlyCharBake KlyCharBake;
 typedef struct KlyCharGates KlyCharGates;
-/* The base (loaded or generated on first use; NULL if that failed). */
+/* The base (loaded or generated on first use, waiting for a background
+ * generation; NULL if that failed). */
 const KlyCharBase *kly_runtime_char_base(KlyRuntime *rt);
 bool kly_runtime_char_gates(const KlyRuntime *rt, KlyCharGates *out);
-/* The bake last applied to an entity's character, NULL if none yet. */
+/* The bake last applied to an entity's character (the stand-in while the
+ * base generates), NULL if none yet. */
 const KlyCharBake *kly_runtime_char_bake(const KlyRuntime *rt, KlyEntity e);
 typedef struct KlyRuntimeCharStats {
     uint32_t characters;      /* entities with a KlyCharacter */
     uint32_t bakes;           /* bakes applied so far */
     uint32_t texture_uploads;
     bool base_loaded;
+    bool base_generating;     /* the base is being generated in the background */
+    uint32_t stand_ins;       /* characters showing a stand-in until it is ready */
 } KlyRuntimeCharStats;
 KlyRuntimeCharStats kly_runtime_char_stats(const KlyRuntime *rt);
 /* Hot reload of assets: scan, cook and collect (the frame boundary does
@@ -531,6 +538,21 @@ bool kly_runtime_settled(const KlyRuntime *rt);
 void kly_runtime_view_follow(KlyRuntime *rt, uint32_t view, uint64_t focus_guid);
 void kly_runtime_view_follow_camera(KlyRuntime *rt, uint32_t view, const char *camera_name);
 void kly_runtime_view_clear(KlyRuntime *rt, uint32_t view);
+
+/* What a first-person view (one whose focus entity carries the eye: no
+ * KlyCamera) draws of that entity's own skinned body. 0 (the default):
+ * nothing, so the eye never looks out from inside the head.
+ * KLY_VIEW_BODY_HEADLESS draws the body without the head and what rides
+ * on it (hair, eyes, teeth, glasses, hearing aids: every triangle skinned
+ * mostly to the bone named "Head" or below it); KLY_VIEW_BODY_SHADOW makes
+ * the whole body cast its shadow without being seen. Both: the headless
+ * body is seen and the whole body's shadow (head included) is cast.
+ * Portal views of the same frame still see the whole body when either is
+ * set. Presentation only (not saved). The setting survives
+ * kly_runtime_view_clear. */
+enum { KLY_VIEW_BODY_HEADLESS = 1u << 0, KLY_VIEW_BODY_SHADOW = 1u << 1 };
+void kly_runtime_view_set_body(KlyRuntime *rt, uint32_t view, uint32_t flags);
+uint32_t kly_runtime_view_body(const KlyRuntime *rt, uint32_t view);
 bool kly_runtime_view_active(const KlyRuntime *rt, uint32_t view, KlyZoneRef *out);
 /* Focus position of the view at the last tick. */
 bool kly_runtime_view_focus(const KlyRuntime *rt, uint32_t view, KlyGlobalPos *out);
@@ -694,6 +716,11 @@ typedef struct KlyRuntimeRenderStats {
     uint32_t hlod_loaded;       /* HLOD nodes loaded (CPU) */
     uint32_t zones_uploaded;    /* zone batches uploaded so far */
     uint32_t hlod_baked;        /* HLOD bakes run so far */
+    /* skinned meshes in the last frame: drawn, and a first-person view's
+     * own body (KLY_VIEW_BODY_*) cast as a shadow only or drawn headless
+     * (with the headless mesh's triangles) */
+    uint32_t skinned;
+    uint32_t own_shadow, own_headless, own_headless_triangles;
     /* Presentation into KlyRuntimeDesc.window (all 0 without a swapchain):
      * its size and whether it presents with vsync (FIFO). */
     bool swapchain;

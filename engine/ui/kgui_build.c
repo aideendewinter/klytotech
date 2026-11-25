@@ -190,6 +190,7 @@ static void builder_attr(KlyGuiBuilder *b, const char *name, const KlyKdlValue *
     static const struct { const char *name; uint32_t flag; } flags[] = {
         { "disabled", KLY_GUI_DISABLED }, { "hidden", KLY_GUI_HIDDEN },   { "focusable", KLY_GUI_FOCUSABLE },
         { "toggle", KLY_GUI_TOGGLE },     { "checked", KLY_GUI_CHECKED }, { "no-hit", KLY_GUI_NO_HIT },
+        { "wheel", KLY_GUI_WHEEL },
     };
     for (uint32_t i = 0; i < KLY_ARRAY_COUNT(flags); ++i)
         if (strcmp(name, flags[i].name) == 0) {

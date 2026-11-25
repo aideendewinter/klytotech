@@ -577,8 +577,9 @@ static void add_skins(EdSceneGpu *s, const EdScene *scene, ViewZoneVec *vz, View
                 k = &kly_vec_last(&s->skins);
             }
             if (!k->inst) {
-                KlyMaterialDesc mats[16];
-                uint32_t mc = skin_materials(s, sk->model, mats, 16);
+                KlyMaterialDesc mats[32];
+                uint32_t mc = sk->mat_count ? (sk->mat_count < 32 ? sk->mat_count : 32) : skin_materials(s, sk->model, mats, 16);
+                if (sk->mat_count) memcpy(mats, sk->mats, sizeof(KlyMaterialDesc) * mc);
                 k->inst = kly_skin_instance_create(s->skin, sk->mesh, mats, mc, KLY_SKINNING_LINEAR);
                 k->mesh_gen = sk->mesh_gen;
             }

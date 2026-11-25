@@ -7,6 +7,7 @@
 #include "kly/anim.h"
 #include "kly/assets.h"
 #include "kly/char_anim.h"
+#include "kly/char_creator.h"
 #include "kly/character.h"
 #include "kly/fs.h"
 #include "kly/mem.h"
@@ -487,4 +488,355 @@ KLY_TEST(character_anim_retarget_keeps_the_facing) {
     kly_skeleton_destroy(src);
     kly_char_baker_destroy(bk);
     kly_char_fini(&c);
+}
+
+/* ---- rest orientations ---- */
+
+/* Samples clip c (bound to skeleton s) at t into model matrices. */
+static void sample_models(const KlyClip *c, const KlySkeleton *s, float t, KlyMat4 *out) {
+    KlyRig *rig = kly_rig_create(&(KlyRigDesc){ s, NULL, 0 });
+    KlyClipBinding *bd = kly_clip_bind(c, rig, &(KlyBindDesc){ -1, 0 });
+    KlyPose p;
+    kly_pose_init(&p, rig);
+    kly_clip_sample(bd, t, &p, NULL);
+    kly_pose_model(s, &p, out);
+    kly_pose_free(&p);
+    kly_clip_binding_destroy(bd);
+    kly_rig_destroy(rig);
+}
+
+static KlyVec3 col(KlyMat4 m, int c) { return kly_v3(m.m[c * 4], m.m[c * 4 + 1], m.m[c * 4 + 2]); }
+static KlyVec3 p_of(KlyMat4 m) { return kly_v3(m.m[12], m.m[13], m.m[14]); }
+
+/* Bone-aligned rests: +Y along every bone, mirrored rolls left and right,
+ * the same joints and the same skinned mesh at rest, a twist about the
+ * forearm's own +Y leaves the wrist in place, and the creator's (identity
+ * rest) poses retargeted onto it put every joint where they do. */
+KLY_TEST(character_anim_bone_aligned_rest) {
+    KlyCharacter c;
+    gallery_character(2, &c);
+    KlyCharBaker *bk = bake(&c);
+    const KlyCharBake *b = kly_char_baker_result(bk);
+    KlySkeleton *si = kly_char_bake_skeleton(b), *sa = kly_char_bake_skeleton_ex(b, KLY_CHAR_REST_BONE_ALIGNED);
+    KLY_REQUIRE(si && sa);
+    uint32_t nb = kly_skeleton_bone_count(sa);
+    for (uint32_t j = 0; j < nb; ++j) {
+        const KlyBone *bi = kly_skeleton_bone(si, j), *ba = kly_skeleton_bone(sa, j);
+        KLY_EXPECT(kly_v3_near(p_of(bi->rest_model), p_of(ba->rest_model), 1e-5f));
+        /* the tail is the same point */
+        KLY_EXPECT(kly_v3_near(kly_mat4_mul_point(bi->rest_model, bi->tail), kly_mat4_mul_point(ba->rest_model, ba->tail), 1e-5f));
+        const char *n = ba->name;
+        if (ba->parent < 0 || !strcmp(n, "LeftHand") || !strcmp(n, "RightHand") || !strcmp(n, "Head")) continue;
+        /* +Y runs along the bone towards its tail */
+        KlyVec3 along = kly_v3_sub(kly_mat4_mul_point(ba->rest_model, ba->tail), p_of(ba->rest_model));
+        KLY_EXPECT(kly_v3_dot(kly_v3_norm(col(ba->rest_model, 1)), kly_v3_norm(along)) > 0.9999f);
+    }
+    /* mirrored rolls: the same local bend moves both arms mirror-wise */
+    KlyVec3 xl = col(kly_skeleton_bone(sa, (uint32_t)kly_skeleton_find(sa, "LeftForeArm"))->rest_model, 0);
+    KlyVec3 xr = col(kly_skeleton_bone(sa, (uint32_t)kly_skeleton_find(sa, "RightForeArm"))->rest_model, 0);
+    KLY_EXPECT(kly_v3_near(xr, kly_v3(xl.x, -xl.y, -xl.z), 1e-4f));
+    /* the same skinned mesh at rest */
+    KlyAnimMesh *mi = kly_char_bake_anim_mesh(b, "i", 1), *ma = kly_char_bake_anim_mesh_ex(b, "a", 2, KLY_CHAR_REST_BONE_ALIGNED);
+    uint32_t jb[KLY_CHAR_JOINT_MAX], nv = b->vertex_count;
+    KlyMat4 *rest = kly_alloc(sizeof(KlyMat4) * nb), *pal = kly_alloc(sizeof(KlyMat4) * nb);
+    KlyVec3 *vi = kly_alloc(sizeof(KlyVec3) * nv), *va = kly_alloc(sizeof(KlyVec3) * nv);
+    for (int k = 0; k < 2; ++k) {
+        const KlySkeleton *s = k ? sa : si;
+        KlyAnimMesh *m = k ? ma : mi;
+        for (uint32_t j = 0; j < nb; ++j) rest[j] = kly_skeleton_bone(s, j)->rest_model;
+        KLY_EXPECT_EQ_INT(kly_anim_mesh_bind_joints(m, s, jb), 0);
+        kly_anim_palette(m, jb, rest, NULL, kly_mat4_identity(), pal);
+        kly_anim_deform(m, NULL, pal, KLY_SKINNING_LINEAR, &(KlyDeformOut){ k ? va : vi, NULL, NULL });
+    }
+    float worst = 0;
+    for (uint32_t v = 0; v < nv; ++v) worst = fmaxf(worst, kly_v3_dist(vi[v], va[v]));
+    KLY_EXPECT(worst < 1e-5f);
+    /* a twist about the forearm's own +Y keeps the wrist (identity rests: it swings) */
+    for (int k = 0; k < 2; ++k) {
+        const KlySkeleton *s = k ? sa : si;
+        int32_t fa = kly_skeleton_find(s, "LeftForeArm");
+        KlyClip tw;
+        kly_clip_init(&tw, "twist");
+        key_quat(&tw, "bone:LeftForeArm.rot", 0,
+                 kly_quat_mul(kly_skeleton_bone(s, (uint32_t)fa)->rest.rot, kly_quat_axis_angle(kly_v3(0, 1, 0), 1.0f)));
+        kly_clip_finish(&tw);
+        KlyMat4 *m = kly_alloc(sizeof(KlyMat4) * nb);
+        sample_models(&tw, s, 0, m);
+        KlyVec3 wrist = p_of(kly_skeleton_bone(s, (uint32_t)kly_skeleton_find(s, "LeftHand"))->rest_model);
+        float moved = kly_v3_dist(joint_at(s, m, "LeftHand"), wrist);
+        if (k) KLY_EXPECT(moved < 1e-4f);
+        else KLY_EXPECT(moved > 0.01f);
+        kly_free(m);
+        kly_clip_free(&tw);
+    }
+    /* the creator's poses, converted: every joint where the identity rig puts it */
+    for (int pose = 0; pose < KLY_CHAR_POSE_COUNT; ++pose) {
+        KlyClip pc, r;
+        kly_char_pose_clip((KlyCharPose)pose, &pc);
+        KlyCharRetargetReport rep;
+        KLY_REQUIRE(kly_char_retarget_clip(&pc, &(KlyCharRetargetDesc){ .source = si, .target = sa }, &r, &rep));
+        KLY_EXPECT_EQ_INT(rep.bones_dropped, 0);
+        KlyMat4 *m0 = kly_alloc(sizeof(KlyMat4) * nb), *m1 = kly_alloc(sizeof(KlyMat4) * nb);
+        float err = 0;
+        for (int i = 0; i <= 4; ++i) {
+            float t = pc.start + (pc.end - pc.start) * 0.25f * (float)i;
+            sample_models(&pc, si, t, m0);
+            sample_models(&r, sa, t, m1);
+            for (uint32_t j = 0; j < nb; ++j) err = fmaxf(err, kly_v3_dist(p_of(m0[j]), p_of(m1[j])));
+        }
+        KLY_EXPECT(err < 1e-4f);
+        kly_free(m0);
+        kly_free(m1);
+        kly_clip_free(&pc);
+        kly_clip_free(&r);
+    }
+    kly_free(rest);
+    kly_free(pal);
+    kly_free(vi);
+    kly_free(va);
+    kly_anim_mesh_destroy(mi);
+    kly_anim_mesh_destroy(ma);
+    kly_skeleton_destroy(si);
+    kly_skeleton_destroy(sa);
+    kly_char_baker_destroy(bk);
+    kly_char_fini(&c);
+}
+
+/* ---- retargeting: folding, finger curl, legs ---- */
+
+static KlyQuat model_rot(const KlyMat4 *m, const KlySkeleton *s, const char *name) {
+    return kly_quat_norm(kly_quat_from_mat4(m[kly_skeleton_find(s, name)]));
+}
+
+/* An unmapped animated bone between Spine2 and Neck ("UpperBack") folds
+ * into Spine2: the head and neck keep the source's orientation and the
+ * neck stays close to where the source puts it. */
+KLY_TEST(character_anim_retarget_folds_unmapped_bones) {
+    KlyBoneDesc sb[6] = {
+        { "Hips", -1, { { 0, 1.0f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "Spine", 0, { { 0, 0.1f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "Spine2", 1, { { 0, 0.15f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "UpperBack", 2, { { 0, 0.1f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "Neck", 3, { { 0, 0.1f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "Head", 4, { { 0, 0.1f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+    };
+    KlyBoneDesc tb[5] = {
+        { "Hips", -1, { { 0, 1.0f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "Spine", 0, { { 0, 0.1f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "Spine2", 1, { { 0, 0.15f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "Neck", 2, { { 0, 0.2f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "Head", 3, { { 0, 0.1f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+    };
+    KlySkeleton *src = kly_skeleton_create(sb, 6), *dst = kly_skeleton_create(tb, 5);
+    KlyClip c;
+    kly_clip_init(&c, "bend");
+    c.guid = 0xf01d;
+    c.fps = 30;
+    for (int k = 0; k <= 2; ++k) {
+        float t = 0.5f * (float)k;
+        key_quat(&c, "bone:Spine.rot", t, kly_quat_axis_angle(kly_v3(1, 0, 0), 0.2f * (float)k));
+        key_quat(&c, "bone:UpperBack.rot", t, kly_quat_axis_angle(kly_v3_norm(kly_v3(1, 0, 0.5f)), 0.35f * (float)k));
+        key_quat(&c, "bone:Neck.rot", t, kly_quat_axis_angle(kly_v3(0, 1, 0), -0.3f * (float)k));
+    }
+    kly_clip_finish(&c);
+    KlyClip r, r2;
+    KlyCharRetargetReport rep;
+    KLY_REQUIRE(kly_char_retarget_clip(&c, &(KlyCharRetargetDesc){ .source = src, .target = dst }, &r, &rep));
+    KLY_EXPECT_EQ_INT(rep.bones_folded, 1);
+    KLY_EXPECT_EQ_INT(rep.bones_dropped, 1);
+    KlyMat4 ms[6], mt[5];
+    for (int i = 0; i <= 4; ++i) {
+        float t = 0.25f * (float)i;
+        sample_models(&c, src, t, ms);
+        sample_models(&r, dst, t, mt);
+        KLY_EXPECT(fabsf(kly_quat_dot(model_rot(ms, src, "Head"), model_rot(mt, dst, "Head"))) > 0.9999f);
+        KLY_EXPECT(fabsf(kly_quat_dot(model_rot(ms, src, "Neck"), model_rot(mt, dst, "Neck"))) > 0.9999f);
+        /* the neck on the source's chord from Spine2 (the folded chain is a little shorter bent) */
+        KlyVec3 sd = kly_v3_sub(joint_at(src, ms, "Neck"), joint_at(src, ms, "Spine2")), td = kly_v3_sub(joint_at(dst, mt, "Neck"), joint_at(dst, mt, "Spine2"));
+        KLY_EXPECT(kly_v3_dot(kly_v3_norm(sd), kly_v3_norm(td)) > 0.99999f);
+        KLY_EXPECT(kly_v3_dist(joint_at(src, ms, "Neck"), joint_at(dst, mt, "Neck")) < 0.015f);
+    }
+    /* deterministic */
+    KLY_REQUIRE(kly_char_retarget_clip(&c, &(KlyCharRetargetDesc){ .source = src, .target = dst }, &r2, NULL));
+    KLY_EXPECT(kly_clip_hash(&r) == kly_clip_hash(&r2));
+    kly_clip_free(&r);
+    kly_clip_free(&r2);
+    kly_clip_free(&c);
+    kly_skeleton_destroy(src);
+    kly_skeleton_destroy(dst);
+}
+
+/* The sampled conversion gives what the exact key transform gives. */
+KLY_TEST(character_anim_retarget_sampled_matches_exact) {
+    KlyCharacter ch;
+    gallery_character(0, &ch);
+    KlyCharBaker *bk = bake(&ch);
+    KlySkeleton *cs = kly_char_bake_skeleton(kly_char_baker_result(bk));
+    KlyBoneDesc sb[4] = {
+        { "mixamorig:Hips", -1, { { 0, 0.9f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "mixamorig:Spine", 0, { { 0, 0.2f, 0 }, kly_quat_axis_angle(kly_v3(0, 0, 1), 0.1f), { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "mixamorig:LeftArm", 1, { { 0.2f, 0.3f, 0 }, kly_quat_axis_angle(kly_v3(0, 0, 1), -1.5f), { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "mixamorig:LeftForeArm", 2, { { 0, 0.3f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+    };
+    KlySkeleton *src = kly_skeleton_create(sb, 4);
+    KlyClip c;
+    kly_clip_init(&c, "c");
+    c.fps = 30;
+    for (int k = 0; k <= 2; ++k) {
+        float t = 0.5f * (float)k;
+        key_quat(&c, "bone:mixamorig:Spine.rot", t, kly_quat_mul(sb[1].rest.rot, kly_quat_axis_angle(kly_v3(1, 0, 0), 0.3f * (float)k)));
+        key_quat(&c, "bone:mixamorig:LeftArm.rot", t, kly_quat_mul(sb[2].rest.rot, kly_quat_axis_angle(kly_v3(0, 0, 1), 0.4f * (float)k)));
+        key_quat(&c, "bone:mixamorig:LeftForeArm.rot", t, kly_quat_axis_angle(kly_v3(1, 0, 0), 0.6f * (float)k));
+        kly_fcurve_insert(&kly_clip_channel(&c, "bone:mixamorig:Hips.loc", 2)->curve,
+                          kly_keyframe_interp(t, 0.4f * t, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    }
+    kly_clip_finish(&c);
+    KlyClip ex, sa;
+    KLY_REQUIRE(kly_char_retarget_clip(&c, &(KlyCharRetargetDesc){ .source = src, .target = cs }, &ex, NULL));
+    KLY_REQUIRE(kly_char_retarget_clip(&c, &(KlyCharRetargetDesc){ .source = src, .target = cs, .bake = true }, &sa, NULL));
+    uint32_t nb = kly_skeleton_bone_count(cs);
+    KlyMat4 *m0 = kly_alloc(sizeof(KlyMat4) * nb), *m1 = kly_alloc(sizeof(KlyMat4) * nb);
+    float err = 0;
+    for (int i = 0; i <= 6; ++i) {
+        float t = (float)i / 6.0f;
+        sample_models(&ex, cs, t, m0);
+        sample_models(&sa, cs, t, m1);
+        for (uint32_t j = 0; j < nb; ++j) err = fmaxf(err, kly_v3_dist(p_of(m0[j]), p_of(m1[j])));
+    }
+    fprintf(stderr, "    note: sampled vs exact: %.2f mm\n", (double)err * 1000.0);
+    KLY_EXPECT(err < 2e-3f); /* linear keys at 30 fps vs the exact curve */
+    kly_free(m0);
+    kly_free(m1);
+    kly_clip_free(&ex);
+    kly_clip_free(&sa);
+    kly_clip_free(&c);
+    kly_skeleton_destroy(src);
+    kly_skeleton_destroy(cs);
+    kly_char_baker_destroy(bk);
+    kly_char_fini(&ch);
+}
+
+/* A source with one bone per finger: the character's middle and distal
+ * segments curl with it (the distal one at two thirds). */
+KLY_TEST(character_anim_retarget_finger_curl) {
+    KlyCharacter ch;
+    gallery_character(0, &ch);
+    KlyCharBaker *bk = bake(&ch);
+    KlySkeleton *cs = kly_char_bake_skeleton(kly_char_baker_result(bk));
+    /* the character's own index finger, as a one-bone source */
+    const KlyBone *ci = kly_skeleton_bone(cs, (uint32_t)kly_skeleton_find(cs, "LeftHandIndex1"));
+    KlyBoneDesc sb[3] = {
+        { "Hips", -1, { { 0, 1, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "LeftHand", 0, { { 0.6f, 0.3f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "LeftHandIndex1", 1, { ci->rest.pos, { 0, 0, 0, 1 }, { 1, 1, 1 } }, ci->tail, 0, 0 },
+    };
+    KlySkeleton *src = kly_skeleton_create(sb, 3);
+    KlyVec3 axis = kly_v3_norm(kly_v3_cross(kly_v3_norm(ci->tail), kly_v3(0, 0, 1))); /* a bend across the finger */
+    KlyClip c;
+    kly_clip_init(&c, "curl");
+    c.fps = 30;
+    for (int k = 0; k <= 1; ++k) key_quat(&c, "bone:LeftHandIndex1.rot", (float)k, kly_quat_axis_angle(axis, 0.9f * (float)k));
+    kly_clip_finish(&c);
+    KlyClip r;
+    KlyCharRetargetReport rep;
+    KLY_REQUIRE(kly_char_retarget_clip(&c, &(KlyCharRetargetDesc){ .source = src, .target = cs, .no_direction_match = true }, &r, &rep));
+    KLY_EXPECT_EQ_INT(rep.fingers_curled, 2);
+    KlyRig *rig = kly_rig_create(&(KlyRigDesc){ cs, NULL, 0 });
+    KlyClipBinding *bd = kly_clip_bind(&r, rig, &(KlyBindDesc){ -1, 0 });
+    KlyPose p;
+    kly_pose_init(&p, rig);
+    kly_clip_sample(bd, 1.0f, &p, NULL);
+    float a[3];
+    for (int k = 0; k < 3; ++k) {
+        char nm[32];
+        snprintf(nm, sizeof nm, "LeftHandIndex%d", k + 1);
+        KlyQuat q = kly_quat_norm(p.local[kly_skeleton_find(cs, nm)].rot);
+        a[k] = 2.0f * acosf(fminf(fabsf(q.w), 1.0f));
+        KLY_EXPECT(fabsf(kly_v3_dot(kly_v3_norm(kly_v3(q.x, q.y, q.z)), axis)) > 0.999f);
+    }
+    KLY_EXPECT_NEAR(a[0], 0.9f, 1e-3);
+    KLY_EXPECT_NEAR(a[1], 0.9f, 1e-3);
+    KLY_EXPECT_NEAR(a[2], 0.9f * 0.67f, 1e-3);
+    kly_pose_free(&p);
+    kly_clip_binding_destroy(bd);
+    kly_rig_destroy(rig);
+    /* turned off: the missing segments stay at rest */
+    KlyClip r2;
+    KLY_REQUIRE(kly_char_retarget_clip(&c, &(KlyCharRetargetDesc){ .source = src, .target = cs, .no_finger_curl = true }, &r2, &rep));
+    KLY_EXPECT(kly_clip_find_channel(&r2, "bone:LeftHandIndex2.rot", 0) < 0);
+    kly_clip_free(&r2);
+    kly_clip_free(&r);
+    kly_clip_free(&c);
+    kly_skeleton_destroy(src);
+    kly_skeleton_destroy(cs);
+    kly_char_baker_destroy(bk);
+    kly_char_fini(&ch);
+}
+
+/* A squat whose foot slides 2 cm on the source, onto legs with another
+ * thigh / shin split: with limb-length correction the ankle follows the
+ * source's, with foot planting it holds still through the contact. */
+KLY_TEST(character_anim_retarget_legs) {
+    KlyBoneDesc sb[4] = {
+        { "Hips", -1, { { 0, 0.9f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "LeftUpLeg", 0, { { 0.1f, -0.05f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "LeftLeg", 1, { { 0, -0.42f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "LeftFoot", 2, { { 0, -0.38f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0, -0.03f, 0.1f }, 0, 0 },
+    };
+    KlyBoneDesc tb[4] = {
+        { "Hips", -1, { { 0, 0.9f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "LeftUpLeg", 0, { { 0.1f, -0.05f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "LeftLeg", 1, { { 0, -0.48f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "LeftFoot", 2, { { 0, -0.32f, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0, -0.03f, 0.1f }, 0, 0 },
+    };
+    KlySkeleton *src = kly_skeleton_create(sb, 4), *dst = kly_skeleton_create(tb, 4);
+    KlyClip c;
+    kly_clip_init(&c, "squat");
+    c.fps = 30;
+    for (int k = 0; k <= 10; ++k) {
+        float t = 0.1f * (float)k, a = 0.6f * sinf(3.14159265f * t);
+        key_quat(&c, "bone:LeftUpLeg.rot", t, kly_quat_axis_angle(kly_v3(1, 0, 0), a));
+        key_quat(&c, "bone:LeftLeg.rot", t, kly_quat_axis_angle(kly_v3(1, 0, 0), -2.0f * a));
+        key_quat(&c, "bone:LeftFoot.rot", t, kly_quat_axis_angle(kly_v3(1, 0, 0), a));
+        kly_fcurve_insert(&kly_clip_channel(&c, "bone:Hips.loc", 1)->curve,
+                          kly_keyframe_interp(t, 0.1f + 0.8f * cosf(a), KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    }
+    kly_clip_finish(&c);
+    KlyClip fk, lim, plant;
+    KlyCharRetargetReport rep;
+    KLY_REQUIRE(kly_char_retarget_clip(&c, &(KlyCharRetargetDesc){ .source = src, .target = dst }, &fk, NULL));
+    KLY_REQUIRE(kly_char_retarget_clip(&c, &(KlyCharRetargetDesc){ .source = src, .target = dst, .limb_length = true }, &lim, NULL));
+    KLY_REQUIRE(kly_char_retarget_clip(&c, &(KlyCharRetargetDesc){ .source = src, .target = dst, .foot_ik = true }, &plant, &rep));
+    KLY_EXPECT(rep.contact_samples > 20);
+    KlyMat4 ms[4], m0[4], m1[4], m2[4];
+    float fk_err = 0, lim_err = 0, src_slide = 0, plant_slide = 0, lim_hold = 0;
+    KlyVec3 first_s = { 0 }, first_p = { 0 };
+    for (int i = 0; i <= 10; ++i) { /* at the keys: between them the source hips and legs interpolate apart */
+        float t = 0.1f * (float)i;
+        sample_models(&c, src, t, ms);
+        sample_models(&fk, dst, t, m0);
+        sample_models(&lim, dst, t, m1);
+        sample_models(&plant, dst, t, m2);
+        KlyVec3 s = joint_at(src, ms, "LeftFoot"), p = joint_at(dst, m2, "LeftFoot");
+        if (!i) first_s = s, first_p = p;
+        fk_err = fmaxf(fk_err, kly_v3_dist(s, joint_at(dst, m0, "LeftFoot")));
+        lim_err = fmaxf(lim_err, kly_v3_dist(s, joint_at(dst, m1, "LeftFoot")));
+        src_slide = fmaxf(src_slide, kly_v3_dist(s, first_s));
+        plant_slide = fmaxf(plant_slide, kly_v3_dist(p, first_p));
+        /* the foot keeps the source's orientation */
+        lim_hold = fmaxf(lim_hold, 1.0f - fabsf(kly_quat_dot(model_rot(ms, src, "LeftFoot"), model_rot(m1, dst, "LeftFoot"))));
+    }
+    fprintf(stderr, "    note: ankle vs source: FK %.1f mm, limb length %.2f mm; slide: source %.1f mm, planted %.2f mm\n",
+            (double)fk_err * 1e3, (double)lim_err * 1e3, (double)src_slide * 1e3, (double)plant_slide * 1e3);
+    KLY_EXPECT(fk_err > 0.02f);
+    KLY_EXPECT(lim_err < 1e-3f);
+    KLY_EXPECT(lim_hold < 1e-5f);
+    KLY_EXPECT(src_slide > 0.01f);
+    KLY_EXPECT(plant_slide < 2e-3f); /* the straight leg can't reach a mean ankle a mm below its rest */
+    kly_clip_free(&fk);
+    kly_clip_free(&lim);
+    kly_clip_free(&plant);
+    kly_clip_free(&c);
+    kly_skeleton_destroy(src);
+    kly_skeleton_destroy(dst);
 }

@@ -59,8 +59,14 @@ Module dependency order (a module may only include headers of modules to its lef
   the character's own frame (+X its left, +Z its front), and
   `kly_char_retarget_clip` maps clips of +Z-facing sources into it.
 - A first-person view (a view whose focus entity carries the eye) does not
-  draw that entity's skinned body, so the camera never looks out from
-  inside the head (`runtime_anim.c`, `carries_eye`).
+  draw that entity's skinned body by default, so the camera never looks
+  out from inside the head (`runtime_anim.c`, `carries_eye`).
+  `kly_runtime_view_set_body` selects, per view, a headless body (the head
+  and what rides on it removed) and/or a shadow-only whole body.
+- Character skeletons keep identity rest orientations below Root unless a
+  character asks for bone-aligned rests (`KlyCharacter.aligned_rest`,
+  `KLY_CHAR_REST_BONE_ALIGNED`: +Y along the bone, +Z its front, mirrored
+  rolls); the -Z facing through Root is the same in both.
 
 ## Determinism (non-negotiable for simulation code)
 

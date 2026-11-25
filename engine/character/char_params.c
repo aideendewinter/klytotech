@@ -229,6 +229,7 @@ static const KlyCharToggleInfo g_toggles[] = {
     { "prosthetic_leg_right", "Right leg prosthesis", "limbs[3].prosthetic", KLY_CHAR_GROUP_LIMBS, 0, false,
       T_LIMB_OFF_(3) },
     { "live_morphs", "Live shape morphs", "live_morphs", KLY_CHAR_GROUP_RENDERING, 0, false, C_OFF_(live_morphs) },
+    { "aligned_rest", "Bone-aligned rest", "aligned_rest", KLY_CHAR_GROUP_RENDERING, 0, false, C_OFF_(aligned_rest) },
 };
 #define TOGGLE_COUNT ((uint32_t)KLY_ARRAY_COUNT(g_toggles))
 
@@ -496,6 +497,7 @@ static const KlyFieldDesc char_f[] = {
     { .name = "nudity", .type = KLY_TYPE_BOOL, .offset = offsetof(KlyCharacter, nudity) },
     { .name = "cover_top", .type = KLY_TYPE_BOOL, .offset = offsetof(KlyCharacter, cover_top) },
     { .name = "live_morphs", .type = KLY_TYPE_BOOL, .offset = offsetof(KlyCharacter, live_morphs) },
+    { .name = "aligned_rest", .type = KLY_TYPE_BOOL, .offset = offsetof(KlyCharacter, aligned_rest) },
 };
 
 static const KlyTypeDesc g_char_desc = {

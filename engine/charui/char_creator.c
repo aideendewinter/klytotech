@@ -84,6 +84,17 @@ typedef struct Row {
 
 typedef KlyVec(KlyCharacter) CharVec;
 
+/* Preset directories (KlyCharCreatorDesc.preset_dirs, then preset_dir). */
+#define CC_MAX_PRESET_DIRS 8
+typedef struct PresetDir {
+    char *path, *label;
+    bool writable;
+} PresetDir;
+typedef struct Preset {
+    char *name;   /* file stem */
+    uint32_t dir;
+} Preset;
+
 struct KlyCharCreator {
     KlyCharCreatorDesc desc;
     KlyGuiCtx *gui;
@@ -98,8 +109,10 @@ struct KlyCharCreator {
     CharVec undo, redo;
     KlyEntity gesture;         /* control whose changes form the current undo step */
     uint64_t rand_count;
-    KlyPathList presets;
-    char *preset_dir;
+    KlyVec(Preset) presets;
+    PresetDir dirs[CC_MAX_PRESET_DIRS];
+    uint32_t dir_count;
+    int32_t save_dir;          /* first writable directory, -1 = none */
     /* preview */
     bool preview_dirty;
     KlyCharPose pose;
@@ -322,6 +335,9 @@ static void build_color(KlyCharCreator *cc, KlyGuiBuilder *b, uint32_t i, uint32
     (void)row;
 }
 
+/* Toggles that are the game's rendering and rig choices, not part of a look. */
+static bool rig_toggle(const char *id) { return !strcmp(id, "live_morphs") || !strcmp(id, "aligned_rest"); }
+
 /* One tab page: sections per group, rows in metadata order. */
 static void build_page(KlyCharCreator *cc, KlyGuiBuilder *b, uint32_t tab) {
     for (uint32_t g = 0; g < KLY_CHAR_GROUP_COUNT; ++g) {
@@ -330,7 +346,7 @@ static void build_page(KlyCharCreator *cc, KlyGuiBuilder *b, uint32_t tab) {
         for (uint32_t i = 0; i < kly_char_param_count(); ++i) any = any || kly_char_param_info(i)->group == g;
         for (uint32_t i = 0; i < kly_char_choice_count(); ++i) any = any || kly_char_choice_info(i)->group == g;
         for (uint32_t i = 0; i < kly_char_toggle_count(); ++i)
-            any = any || (kly_char_toggle_info(i)->group == g && strcmp(kly_char_toggle_info(i)->id, "live_morphs") != 0);
+            any = any || (kly_char_toggle_info(i)->group == g && !rig_toggle(kly_char_toggle_info(i)->id));
         for (uint32_t i = 0; i < kly_char_color_count(); ++i) any = any || kly_char_color_info(i)->group == g;
         if (g == KLY_CHAR_GROUP_CLOTHING) any = true;
         if (!any) continue;
@@ -342,7 +358,7 @@ static void build_page(KlyCharCreator *cc, KlyGuiBuilder *b, uint32_t tab) {
         for (uint32_t i = 0; i < kly_char_choice_count(); ++i)
             if (kly_char_choice_info(i)->group == g) build_choice(cc, b, i, tab);
         for (uint32_t i = 0; i < kly_char_toggle_count(); ++i)
-            if (kly_char_toggle_info(i)->group == g && strcmp(kly_char_toggle_info(i)->id, "live_morphs") != 0)
+            if (kly_char_toggle_info(i)->group == g && !rig_toggle(kly_char_toggle_info(i)->id))
                 build_toggle(cc, b, i, tab);
         for (uint32_t i = 0; i < kly_char_color_count(); ++i)
             if (kly_char_color_info(i)->group == g) build_color(cc, b, i, tab);
@@ -399,13 +415,15 @@ static void build(KlyCharCreator *cc) {
     }
     kly_gui_b_close(&b);
     /* presets */
-    if (cc->preset_dir) {
+    if (cc->dir_count) {
         kly_gui_b_open(&b, KLY_GUI_BOX, "cc-presets");
         kly_gui_b_class(&b, "cc-actions");
-        cc->preset_name = kly_gui_b_leaf(&b, KLY_GUI_EDIT, "cc-preset-name");
-        kly_gui_b_prop(&b, "width", "180");
-        kly_gui_b_class(&b, "cc-button");
-        b_button(&b, "cc-preset-save", "Save preset", "cc-button");
+        if (cc->save_dir >= 0) {
+            cc->preset_name = kly_gui_b_leaf(&b, KLY_GUI_EDIT, "cc-preset-name");
+            kly_gui_b_prop(&b, "width", "180");
+            kly_gui_b_class(&b, "cc-button");
+            b_button(&b, "cc-preset-save", "Save preset", "cc-button");
+        }
         cc->preset_box = kly_gui_b_open(&b, KLY_GUI_BOX, "cc-preset-list");
         kly_gui_b_class(&b, "cc-actions");
         kly_gui_b_close(&b);
@@ -421,7 +439,8 @@ static void build(KlyCharCreator *cc) {
     kly_gui_b_close(&b);
     kly_gui_b_close(&b); /* panel */
     kly_gui_b_open(&b, KLY_GUI_BOX, "cc-side");
-    cc->preview = kly_gui_b_button(&b, "cc-preview", NULL); /* drag to orbit */
+    cc->preview = kly_gui_b_button(&b, "cc-preview", NULL); /* drag to orbit, wheel to zoom */
+    kly_gui_b_flags(&b, KLY_GUI_WHEEL);
     kly_gui_b_close(&b);
     kly_gui_b_open(&b, KLY_GUI_BOX, "cc-poses");
     kly_gui_b_class(&b, "cc-toolbar");
@@ -453,32 +472,50 @@ static void build(KlyCharCreator *cc) {
 
 /* ---- presets ---- */
 
+static void presets_free(KlyCharCreator *cc) {
+    kly_vec_foreach(Preset, p, &cc->presets) kly_free(p->name);
+    kly_vec_clear(&cc->presets);
+}
+
+static int cmp_name(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
+
+/* Every directory's .kchar files (directories in order, names sorted),
+ * and the list: each directory's label over its presets. */
 static void list_presets(KlyCharCreator *cc) {
-    kly_fs_list_free(&cc->presets);
-    cc->presets = (KlyPathList){ 0 };
-    if (!cc->preset_dir) return;
-    KlyPathList all = { 0 };
-    kly_fs_list(cc->preset_dir, &all);
-    for (uint32_t i = 0; i < all.len; ++i) {
-        size_t n = strlen(all.data[i]);
-        if (n > 6 && !strcmp(all.data[i] + n - 6, ".kchar")) kly_vec_push(&cc->presets, kly_strndup(all.data[i], n - 6));
+    presets_free(cc);
+    for (uint32_t d = 0; d < cc->dir_count; ++d) {
+        KlyPathList all = { 0 };
+        kly_fs_list(cc->dirs[d].path, &all);
+        if (all.len > 1) qsort(all.data, all.len, sizeof(char *), cmp_name);
+        for (uint32_t i = 0; i < all.len; ++i) {
+            size_t n = strlen(all.data[i]);
+            if (n > 6 && !strcmp(all.data[i] + n - 6, ".kchar")) kly_vec_push(&cc->presets, ((Preset){ kly_strndup(all.data[i], n - 6), d }));
+        }
+        kly_fs_list_free(&all);
     }
-    kly_fs_list_free(&all);
     if (!cc->preset_box) return;
     while (kly_gui_child_count(cc->gui, cc->preset_box)) kly_gui_node_destroy(cc->gui, kly_gui_child(cc->gui, cc->preset_box, 0));
     KlyGuiBuilder b;
     kly_gui_build_begin(&b, cc->gui, cc->preset_box);
     for (uint32_t i = 0; i < cc->presets.len; ++i) {
+        uint32_t d = cc->presets.data[i].dir;
         char id[32];
+        if (!i || cc->presets.data[i - 1].dir != d) {
+            snprintf(id, sizeof id, "cc-preset-dir-%u", d);
+            b_text(&b, cc->dirs[d].label, "cc-label", id);
+        }
         snprintf(id, sizeof id, "cc-preset-%u", i);
-        b_button(&b, id, cc->presets.data[i], "cc-option");
+        b_button(&b, id, cc->presets.data[i].name, "cc-option");
     }
     kly_gui_build_end(&b);
 }
 
 uint32_t kly_char_creator_preset_count(const KlyCharCreator *cc) { return cc->presets.len; }
 const char *kly_char_creator_preset_name(const KlyCharCreator *cc, uint32_t i) {
-    return i < cc->presets.len ? cc->presets.data[i] : NULL;
+    return i < cc->presets.len ? cc->presets.data[i].name : NULL;
+}
+const char *kly_char_creator_preset_label(const KlyCharCreator *cc, uint32_t i) {
+    return i < cc->presets.len ? cc->dirs[cc->presets.data[i].dir].label : NULL;
 }
 
 /* ---- syncing the controls ---- */
@@ -689,14 +726,15 @@ void kly_char_creator_randomize(KlyCharCreator *cc) {
 }
 
 bool kly_char_creator_load_preset(KlyCharCreator *cc, uint32_t i) {
-    if (i >= cc->presets.len || !cc->preset_dir) return false;
+    if (i >= cc->presets.len) return false;
     char path[1024];
-    snprintf(path, sizeof path, "%s/%s.kchar", cc->preset_dir, cc->presets.data[i]);
+    snprintf(path, sizeof path, "%s/%s.kchar", cc->dirs[cc->presets.data[i].dir].path, cc->presets.data[i].name);
     KlyCharacter c;
     kly_char_init(&c);
     bool ok = kly_char_load(&c, path, &cc->gates, NULL);
     if (ok) {
-        c.live_morphs = cc->c.live_morphs; /* a rendering choice of the game, not part of a look */
+        c.live_morphs = cc->c.live_morphs; /* rendering and rig choices of the game, not part of a look */
+        c.aligned_rest = cc->c.aligned_rest;
         kly_char_creator_set_character(cc, &c);
     }
     kly_char_fini(&c);
@@ -704,13 +742,14 @@ bool kly_char_creator_load_preset(KlyCharCreator *cc, uint32_t i) {
 }
 
 bool kly_char_creator_save_preset(KlyCharCreator *cc, const char *name) {
-    if (!cc->preset_dir || !name || !name[0] || strlen(name) > 64) return false;
+    if (cc->save_dir < 0 || !name || !name[0] || strlen(name) > 64) return false;
     for (const char *p = name; *p; ++p)
         if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == ' ' || *p == '-' || *p == '_'))
             return false;
-    kly_fs_mkdirs(cc->preset_dir);
+    const char *dir = cc->dirs[cc->save_dir].path;
+    kly_fs_mkdirs(dir);
     char path[1024];
-    snprintf(path, sizeof path, "%s/%s.kchar", cc->preset_dir, name);
+    snprintf(path, sizeof path, "%s/%s.kchar", dir, name);
     bool ok = kly_char_save(&cc->c, path);
     if (ok) list_presets(cc);
     return ok;
@@ -997,6 +1036,8 @@ bool kly_char_creator_event(KlyCharCreator *cc, const KlyGuiEvent *ev) {
     }
     if (ev->node == cc->preview) {
         if (ev->type == KLY_GUI_EV_DRAG) kly_char_creator_orbit(cc, -ev->dx * 0.01f, ev->dy * 0.005f, 0);
+        /* wheel away from the user: closer, by a tenth of the distance per step */
+        if (ev->type == KLY_GUI_EV_WHEEL) kly_char_creator_orbit(cc, 0, 0, -0.1f * ev->dy * cc->dist);
         return true;
     }
     const char *id = ev->node ? kly_gui_id(cc->gui, ev->node) : NULL;
@@ -1036,8 +1077,21 @@ KlyCharCreator *kly_char_creator_open(const KlyCharCreatorDesc *desc) {
     cc->gates = desc->gates;
     snprintf(cc->title, sizeof cc->title, "%s", desc->title ? desc->title : "Create your character");
     cc->desc.title = cc->title;
-    cc->preset_dir = desc->preset_dir ? kly_strdup(desc->preset_dir) : NULL;
-    cc->desc.preset_dir = cc->preset_dir;
+    cc->save_dir = -1;
+    for (uint32_t i = 0; i <= desc->preset_dir_count && cc->dir_count < CC_MAX_PRESET_DIRS; ++i) {
+        KlyCharPresetDir d = i < desc->preset_dir_count && desc->preset_dirs ? desc->preset_dirs[i]
+                                                                               : (KlyCharPresetDir){ desc->preset_dir, "Saved", true };
+        if (!d.path || !d.path[0]) continue;
+        PresetDir *pd = &cc->dirs[cc->dir_count];
+        pd->path = kly_strdup(d.path);
+        pd->label = kly_strdup(d.label && d.label[0] ? d.label : "Presets");
+        pd->writable = d.writable;
+        if (d.writable && cc->save_dir < 0) cc->save_dir = (int32_t)cc->dir_count;
+        cc->dir_count++;
+    }
+    cc->desc.preset_dir = NULL;
+    cc->desc.preset_dirs = NULL;
+    cc->desc.preset_dir_count = 0;
     cc->desc.style = NULL;
     kly_char_init(&cc->c);
     if (desc->initial) kly_char_copy(&cc->c, desc->initial);
@@ -1075,8 +1129,12 @@ void kly_char_creator_close(KlyCharCreator *cc) {
     clear_stack(&cc->redo);
     kly_vec_free(&cc->undo);
     kly_vec_free(&cc->redo);
-    kly_fs_list_free(&cc->presets);
-    kly_free(cc->preset_dir);
+    presets_free(cc);
+    kly_vec_free(&cc->presets);
+    for (uint32_t d = 0; d < cc->dir_count; ++d) {
+        kly_free(cc->dirs[d].path);
+        kly_free(cc->dirs[d].label);
+    }
     kly_char_fini(&cc->c);
     kly_free(cc);
 }

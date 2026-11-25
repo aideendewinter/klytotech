@@ -1093,6 +1093,88 @@ KLY_TEST(character_live_shape_morphs) {
     kly_char_baker_destroy(b);
 }
 
+
+/* Normals of the skin, welded by position, from the bake's triangles. */
+static void welded_skin_normals(const KlyCharBake *r, const KlyVec3 *p, KlyVec3 *out) {
+    int32_t skin = kly_char_bake_find_material(r, "skin");
+    memset(out, 0, sizeof(KlyVec3) * r->vertex_count);
+    for (uint32_t s = 0; s < r->submesh_count; ++s) {
+        if ((int32_t)r->submeshes[s].material != skin) continue;
+        for (uint32_t i = r->submeshes[s].first_index; i + 2 < r->submeshes[s].first_index + r->submeshes[s].index_count; i += 3) {
+            const uint32_t *t = &r->indices[i];
+            KlyVec3 n = kly_v3_cross(kly_v3_sub(p[t[1]], p[t[0]]), kly_v3_sub(p[t[2]], p[t[0]]));
+            for (int k = 0; k < 3; ++k) out[t[k]] = kly_v3_add(out[t[k]], n);
+        }
+    }
+    /* weld seam copies (same rest position) */
+    KlyMap seen = { 0 };
+    for (uint32_t v = 0; v < r->vertex_count; ++v) {
+        uint64_t key = kly_hash_bytes(&r->positions[v], sizeof(KlyVec3), 5), first;
+        if (kly_map_get(&seen, key, &first)) {
+            out[first] = kly_v3_add(out[first], out[v]);
+            out[v] = kly_v3(0, 0, 0);
+        } else {
+            kly_map_set(&seen, key, v);
+        }
+    }
+    for (uint32_t v = 0; v < r->vertex_count; ++v) {
+        uint64_t key = kly_hash_bytes(&r->positions[v], sizeof(KlyVec3), 5), first = v;
+        kly_map_get(&seen, key, &first);
+        out[v] = kly_v3_norm(out[first]);
+    }
+    kly_map_free(&seen);
+}
+
+/* Expression normal deltas are those of each body's own surface: on two
+ * very different faces the morphed normals follow the morphed shape (the
+ * change of the reference normal, against the bake's delta). */
+KLY_TEST(character_expression_normals_follow_each_face) {
+    float worst_mean = 0;
+    for (int k = 0; k < 2; ++k) {
+        KlyCharacter c;
+        kly_char_init(&c);
+        c.hair.style = KLY_CHAR_HAIR_BALD;
+        c.shape.face_width = k ? 1.0f : -1.0f;
+        c.shape.jaw_width = k ? 1.0f : -1.0f;
+        c.shape.fat_face = k ? 1.0f : -1.0f;
+        c.shape.face_length = k ? -1.0f : 1.0f;
+        KlyCharBaker *bk = kly_char_baker_create(shared_base());
+        KlyCharBakeOptions o = bake_opts(false);
+        kly_char_baker_update(bk, &c, &o);
+        const KlyCharBake *r = kly_char_baker_result(bk);
+        int32_t m = kly_char_bake_find_morph(r, "jawOpen");
+        KLY_REQUIRE(m >= 0);
+        uint32_t nv = r->vertex_count;
+        KlyVec3 *p = kly_alloc(sizeof(KlyVec3) * nv), *n0 = kly_alloc(sizeof(KlyVec3) * nv), *n1 = kly_alloc(sizeof(KlyVec3) * nv);
+        float *w = kly_calloc(r->morph_count, sizeof(float));
+        w[m] = 1.0f;
+        kly_char_bake_apply_morphs(r, w, p);
+        welded_skin_normals(r, r->positions, n0);
+        welded_skin_normals(r, p, n1);
+        const KlyCharMorph *mo = &r->morphs[m];
+        double err = 0, base = 0;
+        uint32_t cnt = 0;
+        for (uint32_t i = 0; i < mo->count; ++i) {
+            uint32_t v = mo->indices[i];
+            KlyVec3 want = kly_v3_sub(n1[v], n0[v]);
+            if (kly_v3_len(want) < 0.05f || kly_v3_len(n0[v]) == 0) continue; /* where the shading really changes */
+            err += kly_v3_len(kly_v3_sub(mo->normals[i], want));
+            base += kly_v3_len(want);
+            cnt++;
+        }
+        float mean = cnt ? (float)(err / base) : 0;
+        fprintf(stderr, "    note: face %d: jawOpen normal delta error %.1f%% of the change over %u vertices\n", k, 100.0 * mean, cnt);
+        KLY_EXPECT(cnt > 50);
+        worst_mean = fmaxf(worst_mean, mean);
+        kly_free(p);
+        kly_free(n0);
+        kly_free(n1);
+        kly_free(w);
+        kly_char_baker_destroy(bk);
+        kly_char_fini(&c);
+    }
+    KLY_EXPECT(worst_mean < 0.35f);
+}
 /* ---- performance ---- */
 
 KLY_TEST(character_bake_timings) {
@@ -1113,11 +1195,38 @@ KLY_TEST(character_bake_timings) {
         kly_char_baker_update(bk, &c, &o);
         slider += (double)(kly_time_ns() - a);
     }
+    /* skeletal sliders (the whole body moves) with clothing and long hair */
+    KlyCharacter d;
+    kly_char_init(&d);
+    d.hair.style = KLY_CHAR_HAIR_LONG;
+    d.hair.length = 1.0f;
+    kly_char_add_garment(&d, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.3f, 0.4f, 0.6f));
+    kly_char_add_garment(&d, KLY_CHAR_GARMENT_PANTS, kly_v3(0.2f, 0.2f, 0.25f));
+    kly_char_add_garment(&d, KLY_CHAR_GARMENT_SHOES, kly_v3(0.1f, 0.1f, 0.1f));
+    KlyCharBaker *bk2 = kly_char_baker_create(base);
+    kly_char_baker_update(bk2, &d, &o);
+    static const char *const skeletal[] = { "hip_width", "shoulder_width", "leg_length" };
+    double sk[3] = { 0 }, sk_max = 0;
+    for (int s = 0; s < 3; ++s) {
+        int32_t q = kly_char_param_find(skeletal[s]);
+        for (int i = 0; i < 6; ++i) {
+            kly_char_set(&d, (uint32_t)q, -0.3f + 0.12f * (float)i, &o.gates);
+            uint64_t a = kly_time_ns();
+            kly_char_baker_update(bk2, &d, &o);
+            double ms = (double)(kly_time_ns() - a) / 1e6;
+            sk[s] += ms / 6;
+            sk_max = ms > sk_max ? ms : sk_max;
+        }
+    }
+    kly_char_baker_destroy(bk2);
+    kly_char_fini(&d);
     uint64_t g0 = kly_time_ns();
     KlyCharBase *fresh = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
     uint64_t g1 = kly_time_ns();
     fprintf(stderr, "    note: full bake %.1f ms (512^2 textures), slider re-bake %.2f ms, base generation %.0f ms\n",
             (double)(t1 - t0) / 1e6, slider / 10 / 1e6, (double)(g1 - g0) / 1e6);
+    fprintf(stderr, "    note: skeletal re-bake (clothing, long hair): hip width %.2f ms, shoulder width %.2f ms, leg length %.2f ms, worst %.2f ms\n",
+            sk[0], sk[1], sk[2], sk_max);
     kly_char_base_free(fresh);
     kly_char_fini(&c);
     kly_char_baker_destroy(bk);

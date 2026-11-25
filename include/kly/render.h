@@ -851,7 +851,16 @@ typedef struct KlyViewZone {
     bool placed, clip;
     KlyMat4 placement;
     KlyVec4 clip_plane;
+    uint32_t flags; /* KlyViewZoneFlags */
 } KlyViewZone;
+
+typedef enum KlyViewZoneFlags {
+    /* Drawn only into shadow maps (the view's sun cascades and local
+     * shadows): it casts but is not seen, nor depth-tested against. */
+    KLY_VIEW_ZONE_SHADOW_ONLY = 1u << 0,
+    /* Never drawn into shadow maps: seen, casts nothing. */
+    KLY_VIEW_ZONE_NO_SHADOW = 1u << 1,
+} KlyViewZoneFlags;
 
 typedef enum KlyLightType { KLY_LIGHT_POINT, KLY_LIGHT_SPOT } KlyLightType;
 

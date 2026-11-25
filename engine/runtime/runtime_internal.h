@@ -80,6 +80,7 @@ typedef struct RtView {
     KlyIVec3 anchor;
     KlyZoneKey active_key;
     bool implicit_dirty;      /* the set of implicit zones near the active zone changed */
+    uint32_t body;            /* KLY_VIEW_BODY_*: the first-person body */
 } RtView;
 
 /* An implicit zone (empty cell) treated as Full: near an active zone. */
@@ -302,6 +303,7 @@ void rt_anim_load_files(KlyRuntime *rt, RtAnim *a);
 void rt_anim_destroy(KlyRuntime *rt, RtAnim *a);
 /* Presentation: interpolated poses -> skinning instances, appended as draw zones. */
 void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out);
+void rt_anim_render_stats(const KlyRuntime *rt, KlyRuntimeRenderStats *out);
 /* Materials of a library mesh instead of its cooked model's (count 0
  * removes them); instances using the mesh are recreated. */
 void rt_anim_set_materials(KlyRuntime *rt, uint64_t mesh_id, const KlyMaterialDesc *mats, uint32_t count,

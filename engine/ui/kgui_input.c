@@ -415,8 +415,22 @@ static void pointer_event(KlyGuiCtx *ctx, const KlyGuiInput *in) {
     }
 }
 
+static bool takes_wheel(const NodeRt *n) { return n && (n->flags & KLY_GUI_WHEEL) && !(n->flags & (KLY_GUI_DISABLED | KLY_GUI_HIDDEN)); }
+
+/* The wheel goes to the hovered KLY_GUI_WHEEL node (or its nearest such
+ * ancestor), else, with nothing under the pointer, to a focused one, else
+ * to the scroll view under the pointer. */
 static void wheel_event(KlyGuiCtx *ctx, const KlyGuiInput *in) {
-    NodeRt *sv = scroll_ancestor(ctx, hit(ctx, in->surface, in->x, in->y));
+    NodeRt *h = hit(ctx, in->surface, in->x, in->y), *to = NULL;
+    for (NodeRt *n = h; n && !to; n = gui_at(ctx, n->parent))
+        if (takes_wheel(n)) to = n;
+    if (!h && takes_wheel(gui_at(ctx, ctx->focus))) to = gui_at(ctx, ctx->focus);
+    if (to) {
+        KlyGuiEvent ev = { .type = KLY_GUI_EV_WHEEL, .node = to->e, .x = in->x, .y = in->y, .dx = in->wheel_x, .dy = in->wheel_y };
+        kly_vec_push(&ctx->events, ev);
+        return;
+    }
+    NodeRt *sv = scroll_ancestor(ctx, h);
     if (!sv) return;
     KlyVec2 o = kly_gui_scroll(ctx, sv->e);
     if (sv->cs.overflow == KLY_GUI_SCROLL_Y) o.y -= in->wheel_y * WHEEL_STEP;

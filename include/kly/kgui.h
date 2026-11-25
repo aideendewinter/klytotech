@@ -77,6 +77,10 @@ typedef enum KlyGuiNodeFlags {
     KLY_GUI_CHECKED = 1 << 4,    /* :checked (toggles) */
     KLY_GUI_SELECTED = 1 << 5,   /* :selected (list items) */
     KLY_GUI_TOGGLE = 1 << 6,     /* a click flips CHECKED */
+    /* Takes the mouse wheel (KLY_GUI_EV_WHEEL) while hovered (it or a
+     * descendant) or focused, before scroll views do: zoomable previews,
+     * maps, custom nodes. */
+    KLY_GUI_WHEEL = 1 << 7,
 } KlyGuiNodeFlags;
 
 /* Pseudo-class states matched by selectors. */
@@ -697,6 +701,7 @@ typedef enum KlyGuiEventType {
     KLY_GUI_EV_DRAG_END,
     KLY_GUI_EV_TEXT_CHANGED, /* edit content */
     KLY_GUI_EV_SETTING,      /* a generated options control changed: key + value */
+    KLY_GUI_EV_WHEEL,        /* a KLY_GUI_WHEEL node: dx, dy = wheel steps (+y away from the user) */
 } KlyGuiEventType;
 
 typedef struct KlyGuiEvent {

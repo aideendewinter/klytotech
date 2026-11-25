@@ -375,6 +375,69 @@ KLY_TEST(char_creator_presets_and_sliders) {
     fx_close(&f);
 }
 
+/* Presets from several directories (game-provided, project, the
+ * player's), each listed under its label; saving goes to the writable one. */
+KLY_TEST(char_creator_preset_directories) {
+    char game[512], proj[512], user[512], p[700];
+    snprintf(game, sizeof game, "%s/cc_game", kly_test_tmpdir());
+    snprintf(proj, sizeof proj, "%s/cc_project", kly_test_tmpdir());
+    snprintf(user, sizeof user, "%s/cc_user", kly_test_tmpdir());
+    kly_fs_remove_tree(game);
+    kly_fs_remove_tree(proj);
+    kly_fs_remove_tree(user);
+    kly_fs_mkdirs(game);
+    kly_fs_mkdirs(proj);
+    KlyCharacter a, b;
+    gallery_character(1, &a);
+    gallery_character(2, &b);
+    snprintf(p, sizeof p, "%s/Ranger.kchar", game);
+    KLY_REQUIRE(kly_char_save(&a, p));
+    snprintf(p, sizeof p, "%s/Archivist.kchar", game);
+    KLY_REQUIRE(kly_char_save(&b, p));
+    snprintf(p, sizeof p, "%s/Townsfolk.kchar", proj);
+    KLY_REQUIRE(kly_char_save(&a, p));
+    const KlyCharPresetDir dirs[3] = { { game, "Game", false }, { proj, "Project", false }, { user, "Yours", true } };
+    Fx f = { 0 };
+    f.ecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    f.gui = kly_gui_create(&(KlyGuiDesc){ .ecs = f.ecs });
+    kly_gui_set_viewport(f.gui, 1600, 900, (KlyGuiInsets){ 0 });
+    f.cc = kly_char_creator_open(&(KlyCharCreatorDesc){ .gui = f.gui, .gates = kly_char_gates_default(), .preset_dirs = dirs,
+                                                        .preset_dir_count = 3, .seed = 7 });
+    kly_gui_update(f.gui, 0);
+    KLY_REQUIRE(kly_char_creator_preset_count(f.cc) == 3);
+    KLY_EXPECT_STR(kly_char_creator_preset_name(f.cc, 0), "Archivist");
+    KLY_EXPECT_STR(kly_char_creator_preset_label(f.cc, 0), "Game");
+    KLY_EXPECT_STR(kly_char_creator_preset_name(f.cc, 1), "Ranger");
+    KLY_EXPECT_STR(kly_char_creator_preset_label(f.cc, 2), "Project");
+    KLY_EXPECT_STR(kly_gui_text(f.gui, node(&f, "cc-preset-dir-0")), "Game");
+    KLY_EXPECT_STR(kly_gui_text(f.gui, node(&f, "cc-preset-dir-1")), "Project");
+    KLY_EXPECT(!node(&f, "cc-preset-dir-2")); /* nothing saved yet */
+    click(&f, node(&f, "cc-preset-1"));
+    KLY_EXPECT(kly_char_equal(&a, kly_char_creator_character(f.cc)));
+    /* saving: into the player's directory, listed under its label */
+    KLY_EXPECT(kly_char_creator_save_preset(f.cc, "Mine"));
+    KLY_REQUIRE(kly_char_creator_preset_count(f.cc) == 4);
+    KLY_EXPECT_STR(kly_char_creator_preset_name(f.cc, 3), "Mine");
+    KLY_EXPECT_STR(kly_char_creator_preset_label(f.cc, 3), "Yours");
+    snprintf(p, sizeof p, "%s/Mine.kchar", user);
+    KLY_EXPECT(kly_fs_exists(p));
+    snprintf(p, sizeof p, "%s/Mine.kchar", game);
+    KLY_EXPECT(!kly_fs_exists(p));
+    kly_gui_update(f.gui, 0);
+    KLY_EXPECT_STR(kly_gui_text(f.gui, node(&f, "cc-preset-dir-2")), "Yours");
+    fx_close(&f);
+    /* read-only directories alone: no save controls */
+    f.ecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    f.gui = kly_gui_create(&(KlyGuiDesc){ .ecs = f.ecs });
+    f.cc = kly_char_creator_open(&(KlyCharCreatorDesc){ .gui = f.gui, .gates = kly_char_gates_default(), .preset_dirs = dirs,
+                                                        .preset_dir_count = 2 });
+    KLY_EXPECT(!node(&f, "cc-preset-save") && !kly_char_creator_save_preset(f.cc, "Nope"));
+    KLY_EXPECT_EQ_INT(kly_char_creator_preset_count(f.cc), 3);
+    fx_close(&f);
+    kly_char_fini(&a);
+    kly_char_fini(&b);
+}
+
 KLY_TEST(char_creator_restyle) {
     Fx f = { 0 };
     f.ecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
@@ -429,6 +492,29 @@ KLY_TEST(char_creator_drives_the_preview) {
     KlyGuiRect area = kly_gui_rect(gui, kly_char_creator_node(cc, "cc-preview"));
     KLY_EXPECT(sx > area.x + area.w * 0.3f && sx < area.x + area.w * 0.7f);
     KLY_EXPECT(sy > area.y + area.h * 0.3f && sy < area.y + area.h * 0.7f);
+    /* the mouse wheel over the preview zooms in (away from the user) and out */
+    float d0 = kly_v3_len(kly_v3_sub(ct->pos, mid));
+    KlyGuiEvent ev;
+    kly_gui_input(gui, &(KlyGuiInput){ .type = KLY_GUI_IN_WHEEL, .x = area.x + area.w * 0.5f, .y = area.y + area.h * 0.5f,
+                                       .wheel_y = 3 });
+    uint32_t took = 0;
+    while (kly_gui_poll(gui, &ev)) took += ev.type == KLY_GUI_EV_WHEEL && kly_char_creator_event(cc, &ev);
+    kly_char_creator_update(cc, 0);
+    float d1 = kly_v3_len(kly_v3_sub(kly_get(ecs, cam, KlyTransform)->pos, mid));
+    KLY_EXPECT_EQ_INT(took, 1);
+    KLY_EXPECT(d1 < d0 * 0.8f);
+    kly_gui_input(gui, &(KlyGuiInput){ .type = KLY_GUI_IN_WHEEL, .x = area.x + area.w * 0.5f, .y = area.y + area.h * 0.5f,
+                                       .wheel_y = -3 });
+    while (kly_gui_poll(gui, &ev)) kly_char_creator_event(cc, &ev);
+    kly_char_creator_update(cc, 0);
+    KLY_EXPECT(kly_v3_len(kly_v3_sub(kly_get(ecs, cam, KlyTransform)->pos, mid)) > d1);
+    /* the wheel over the panel still scrolls it, never zooms */
+    KlyGuiRect panel = kly_gui_rect(gui, kly_char_creator_node(cc, "cc-panel"));
+    kly_gui_input(gui, &(KlyGuiInput){ .type = KLY_GUI_IN_WHEEL, .x = panel.x + 20, .y = panel.y + panel.h * 0.5f, .wheel_y = 3 });
+    took = 0;
+    while (kly_gui_poll(gui, &ev)) took += ev.type == KLY_GUI_EV_WHEEL;
+    KLY_EXPECT_EQ_INT(took, 0);
+    kly_char_creator_orbit(cc, 0, 0, 1.0f); /* back to the whole body */
     /* orbiting moves the eye around it, to its left (-X) */
     kly_char_creator_orbit(cc, 1.5707963f, 0, 0);
     kly_char_creator_update(cc, 0);

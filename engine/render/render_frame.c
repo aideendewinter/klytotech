@@ -28,6 +28,7 @@ typedef struct ZoneDraw {
     float fade;          /* 1 = fully drawn */
     uint32_t draw_flags; /* DRAW_FADE_COMPLEMENT */
     uint32_t item_base, group_base;
+    uint32_t passes;     /* KlyViewZone.flags (KLY_VIEW_ZONE_SHADOW_ONLY, _NO_SHADOW) */
     bool animated_only;  /* velocity pass of a still zone: only groups with animated vertex offsets */
     uint32_t placements, placement; /* KlyViewZone.placement (NONE = none) */
 } ZoneDraw;
@@ -306,6 +307,9 @@ static void draw_group(Binder *b, const ZoneDraw *zd, uint32_t gi, uint32_t view
     const KlyRenderZone *z = zd->z;
     const KlyDrawGroup *g = &z->cpu_groups[gi];
     if (!g->item_count && !g->draw_count) return;
+    /* shadow-only zones cast but aren't seen; others can opt out of casting */
+    if ((zd->passes & KLY_VIEW_ZONE_SHADOW_ONLY) && b->kind != RP_SHADOW) return;
+    if ((zd->passes & KLY_VIEW_ZONE_NO_SHADOW) && b->kind == RP_SHADOW) return;
     if (b->bound_zone != z) {
         kly_cmd_bind_index_buffer(b->cmd, z->indices, 0, false);
         b->bound_zone = z;
@@ -631,7 +635,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         zones[n] = (ZoneDraw){ .z = vz->zone, .offset = { vz->offset.x, vz->offset.y, vz->offset.z },
                                .morph = KLY_CLAMP(vz->morph, 0.0f, 1.0f), .fade = fade,
                                .draw_flags = vz->fade_complement && fade < 1.0f ? DRAW_FADE_COMPLEMENT : 0,
-                               .item_base = total_items, .group_base = total_groups };
+                               .item_base = total_items, .group_base = total_groups, .passes = vz->flags };
         zones[n].placement = render_placement_add(r, vz, &zones[n].placements);
         total_items += vz->zone->item_count;
         total_groups += vz->zone->group_count;

@@ -290,6 +290,7 @@ typedef struct EdSceneMesh {
  * in its animation preview, others at rest). The palette maps mesh space
  * to zone space; the GPU skins it like the runtime does (kly/anim_gpu.h). */
 typedef struct KlyAnimMesh KlyAnimMesh;
+typedef struct KlyMaterialDesc KlyMaterialDesc;
 typedef struct EdSceneSkin {
     uint64_t key;          /* instance cache key (the entity) */
     const KlyAnimMesh *mesh; /* the editor's animation library: valid for the frame */
@@ -299,6 +300,9 @@ typedef struct EdSceneSkin {
     uint32_t first_weight, morph_count; /* EdScene.skin_weights (0: the mesh's defaults) */
     uint32_t zone;         /* index into EdScene.zones */
     bool selected;
+    /* materials (characters: the bake's), valid for the frame; NULL = the model's */
+    const KlyMaterialDesc *mats;
+    uint32_t mat_count;
 } EdSceneSkin;
 typedef struct EdSceneZone {
     KlyZoneKey key;
@@ -409,6 +413,13 @@ void ed_scene_gpu_release_terrain(EdSceneGpu *s, const KlyTerrain *t);
 
 void ed_char_panel(KlyEditor *ed, void *user);
 void ed_char_free(KlyEditor *ed);
+/* Characters in the viewport (ed_char.c): an entity with a KlyCharacter
+ * (and no KlySkinnedMesh of its own) is baked through the runtime's path
+ * (KlyCharBaker -> kly_char_bake_anim_mesh_ex / _skeleton_ex, live shape
+ * morphs so slider drags only move weights) and added to the scene as a
+ * skinned mesh at rest. Begin drops the bakes of entities no longer seen. */
+void ed_char_scene_begin(KlyEditor *ed);
+bool ed_char_scene_skin(KlyEditor *ed, KlyEntity e, KlyMat4 object, uint32_t zone, bool selected, KlyAabb *bounds);
 
 /* ---- Shader Graph panel (ed_shader.c) ---- */
 

@@ -14,6 +14,7 @@
 #include "kly/char_anim.h"
 #include "kly/character.h"
 #include "kly/save.h"
+#include "kly/thread.h"
 
 #include <stdlib.h>
 
@@ -280,6 +281,62 @@ KLY_TEST(runtime_char_assets_cook_and_hot_reload) {
     kly_runtime_destroy(rt);
 }
 
+
+/* Without cooked base files the base is generated on a job: the ticks
+ * that need it don't wait, the character shows a stand-in on the same
+ * skeleton meanwhile, and the real bake replaces it once the base is in. */
+KLY_TEST(runtime_char_base_generates_in_the_background) {
+    char root[512];
+    rf_line_project(rf_dir("char_async_base", root, sizeof root));
+#ifdef _WIN32
+    _putenv_s("KLY_CHAR_BASE_DIR", "");
+#else
+    unsetenv("KLY_CHAR_BASE_DIR");
+#endif
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "",
+                                                          .agents_synchronous = true });
+    KLY_REQUIRE(rt != NULL);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity p = start(rt);
+    KlyCharacter c;
+    gallery_character(1, &c);
+    set_character(rt, p, &c);
+    uint64_t t0 = kly_time_ns();
+    kly_runtime_tick(rt); /* asks for the base: generation starts, a stand-in is made */
+    kly_runtime_tick(rt); /* the stand-in is applied */
+    double ms = (double)(kly_time_ns() - t0) / 1e6; // determinism: test timing only
+    KlyRuntimeCharStats st = kly_runtime_char_stats(rt);
+    fprintf(stderr, "    note: two ticks while the base generates: %.1f ms\n", ms);
+    KLY_EXPECT(st.base_generating && !st.base_loaded);
+    KLY_EXPECT_EQ_INT(st.stand_ins, 1);
+    KLY_EXPECT_EQ_INT(st.bakes, 0);
+    const KlySkinnedMesh *sm = kly_get(ecs, p, KlySkinnedMesh);
+    const KlyAnimRig *rig = kly_get(ecs, p, KlyAnimRig);
+    KLY_REQUIRE(sm && rig);
+    KlyAnimLibrary *lib = kly_runtime_anim_library(rt);
+    const KlySkeleton *skel = kly_anim_library_skeleton(lib, rig->skeleton);
+    KLY_REQUIRE(skel && kly_anim_library_mesh(lib, sm->mesh));
+    KLY_EXPECT_EQ_INT(kly_skeleton_bone_count(skel), kly_char_joint_count());
+    /* the stand-in has the character's stature */
+    const KlyCharBake *sb = kly_runtime_char_bake(rt, p);
+    KLY_REQUIRE(sb != NULL);
+    KLY_EXPECT_NEAR(sb->bounds.max.y, c.shape.height, 0.08);
+    /* the base arrives without any tick waiting for it */
+    double worst = 0;
+    for (int i = 0; i < 6000 && kly_runtime_char_stats(rt).bakes == 0; ++i) {
+        uint64_t a = kly_time_ns(); // determinism: test timing only
+        kly_runtime_tick(rt);
+        double d = (double)(kly_time_ns() - a) / 1e6; // determinism: test timing only
+        if (kly_runtime_char_stats(rt).base_generating) worst = d > worst ? d : worst;
+        kly_thread_sleep_ms(10);
+    }
+    st = kly_runtime_char_stats(rt);
+    fprintf(stderr, "    note: longest tick while generating %.1f ms\n", worst);
+    KLY_EXPECT(st.base_loaded && st.bakes == 1 && st.stand_ins == 0);
+    KLY_EXPECT(kly_anim_mesh_find_morph(kly_anim_library_mesh(lib, kly_get(ecs, p, KlySkinnedMesh)->mesh), "jawOpen") >= 0);
+    kly_char_fini(&c);
+    kly_runtime_destroy(rt);
+}
 /* ---- on the GPU (lavapipe; skipped without a Vulkan device) ----
  * KLY_TEST_SHOTS=<dir> keeps the frames as PNG. */
 
@@ -458,5 +515,53 @@ KLY_TEST(runtime_char_creator_ui_on_the_gpu) {
     kly_char_creator_close(cc);
     kly_char_fini(&c);
     kly_free(px);
+    kly_runtime_destroy(rt);
+}
+
+/* A first-person view's own body: hidden by default, its shadow only,
+ * headless (fewer triangles, the head and what rides on it gone), or both. */
+KLY_TEST(runtime_char_first_person_body_on_the_gpu) {
+    char root[512];
+    rf_line_project(rf_dir("char_fp", root, sizeof root));
+    install_base(root);
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "", .renderer = true });
+    KLY_REQUIRE(rt != NULL);
+    if (!kly_runtime_renderer(rt)) {
+        fprintf(stderr, "    note: no Vulkan device, GPU test skipped\n");
+        kly_runtime_destroy(rt);
+        return;
+    }
+    KlyEntity p = start(rt); /* view 0 follows the player: the eye is in it */
+    KlyCharacter c;
+    gallery_character(0, &c);
+    c.accessories.glasses = KLY_CHAR_GLASSES_ROUND;
+    set_character(rt, p, &c);
+    kly_runtime_run_ticks(rt, 3);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    const KlySkinnedMesh *sm = kly_get(ecs, p, KlySkinnedMesh);
+    KLY_REQUIRE(sm != NULL);
+    uint32_t full = kly_anim_mesh_geometry(kly_anim_library_mesh(kly_runtime_anim_library(rt), sm->mesh)).index_count / 3;
+    enum { W = 320, H = 180 };
+    uint8_t *px = kly_alloc(W * H * 4);
+    static const uint32_t modes[4] = { 0, KLY_VIEW_BODY_SHADOW, KLY_VIEW_BODY_HEADLESS, KLY_VIEW_BODY_HEADLESS | KLY_VIEW_BODY_SHADOW };
+    KlyRuntimeRenderStats st[4];
+    for (int m = 0; m < 4; ++m) {
+        kly_runtime_view_set_body(rt, 0, modes[m]);
+        KLY_EXPECT_EQ_INT(kly_runtime_view_body(rt, 0), modes[m]);
+        kly_runtime_tick(rt);
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+        st[m] = kly_runtime_render_stats(rt);
+    }
+    KLY_EXPECT(st[0].skinned == 0 && st[0].own_shadow == 0 && st[0].own_headless == 0);
+    KLY_EXPECT(st[1].skinned == 1 && st[1].own_shadow == 1 && st[1].own_headless == 0);
+    KLY_EXPECT(st[2].skinned == 1 && st[2].own_shadow == 0 && st[2].own_headless == 1);
+    KLY_EXPECT(st[3].skinned == 1 && st[3].own_shadow == 1 && st[3].own_headless == 1);
+    fprintf(stderr, "    note: own body %u triangles, headless %u\n", full, st[2].own_headless_triangles);
+    KLY_EXPECT(st[2].own_headless_triangles < full * 9 / 10 && st[2].own_headless_triangles > full / 2);
+    /* the setting survives clearing the view */
+    kly_runtime_view_clear(rt, 0);
+    KLY_EXPECT_EQ_INT(kly_runtime_view_body(rt, 0), modes[3]);
+    kly_free(px);
+    kly_char_fini(&c);
     kly_runtime_destroy(rt);
 }

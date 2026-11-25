@@ -21,6 +21,7 @@
  * local is F_s L', a target root's F_t L'). */
 #include "character_internal.h"
 #include "kly/char_anim.h"
+#include "kly/anim_pose.h"
 #include "kly/log.h"
 
 #include <ctype.h>
@@ -32,29 +33,76 @@
 
 KlyQuat kly_char_facing(void) { return (KlyQuat){ 0, 1, 0, 0 }; }
 
-uint32_t kly_char_bake_bones(const KlyCharBake *b, KlyBoneDesc *out, uint32_t cap) {
+/* Direction a joint's bone-aligned +Y follows (bake frame): towards its
+ * first child, the hand towards the middle finger's base, the head up. */
+static KlyVec3 aligned_dir(const KlyCharBake *b, uint32_t j) {
+    const KlyCharJoint *cj = &b->joints_desc[j];
+    const char *n = cj->name;
+    int32_t to = -1;
+    if (!strcmp(n, "LeftHand")) to = kly_char_joint_find("LeftHandMiddle1");
+    else if (!strcmp(n, "RightHand")) to = kly_char_joint_find("RightHandMiddle1");
+    if (to >= 0 && (uint32_t)to < b->joint_count) return kly_v3_sub(b->joints_desc[to].position, cj->position);
+    if (!strcmp(n, "Head")) return kly_v3(0, 1, 0);
+    return cj->tail; /* identity rests: the tail is in model axes */
+}
+
+KlyQuat kly_char_rest_rotation(const KlyCharBake *b, uint32_t j, KlyCharRest rest) {
+    if (!b || j >= b->joint_count || rest != KLY_CHAR_REST_BONE_ALIGNED || b->joints_desc[j].parent < 0)
+        return kly_quat_identity();
+    KlyVec3 y = aligned_dir(b, j);
+    if (kly_v3_len(y) < 1e-6f) return kly_quat_identity();
+    y = kly_v3_norm(y);
+    KlyVec3 front = kly_v3(0, 0, 1), up = kly_v3(0, 1, 0);
+    KlyVec3 z = kly_v3_sub(front, kly_v3_scale(y, kly_v3_dot(front, y)));
+    if (kly_v3_len(z) < 0.35f) z = kly_v3_sub(up, kly_v3_scale(y, kly_v3_dot(up, y))); /* points forward */
+    z = kly_v3_norm(z);
+    KlyVec3 x = kly_v3_norm(kly_v3_cross(y, z));
+    z = kly_v3_cross(x, y);
+    KlyMat4 m = kly_mat4_identity();
+    m.m[0] = x.x, m.m[1] = x.y, m.m[2] = x.z;
+    m.m[4] = y.x, m.m[5] = y.y, m.m[6] = y.z;
+    m.m[8] = z.x, m.m[9] = z.y, m.m[10] = z.z;
+    return kly_quat_norm(kly_quat_from_mat4(m));
+}
+
+uint32_t kly_char_bake_bones_ex(const KlyCharBake *b, KlyCharRest rest, KlyBoneDesc *out, uint32_t cap) {
     if (!b || !out) return 0;
     uint32_t n = b->joint_count < cap ? b->joint_count : cap;
     for (uint32_t j = 0; j < n; ++j) {
         const KlyCharJoint *cj = &b->joints_desc[j];
-        KlyTransform rest = cj->local;
+        KlyTransform local = cj->local;
+        KlyVec3 tail = cj->tail;
+        if (rest == KLY_CHAR_REST_BONE_ALIGNED) {
+            KlyQuat r = kly_char_rest_rotation(b, j, rest);
+            KlyQuat rp = cj->parent >= 0 ? kly_char_rest_rotation(b, (uint32_t)cj->parent, rest) : kly_quat_identity();
+            if (cj->parent >= 0)
+                local.pos = kly_quat_rotate(kly_quat_conj(rp), kly_v3_sub(cj->position, b->joints_desc[cj->parent].position));
+            local.rot = kly_quat_norm(kly_quat_mul(kly_quat_conj(rp), r));
+            tail = kly_quat_rotate(kly_quat_conj(r), cj->tail);
+        }
         if (cj->parent < 0) {
             /* the root turns the +Z bind pose to face -Z; the inverse binds
              * stay the bind pose's, so skinning applies the turn */
-            rest.pos = kly_quat_rotate(kly_char_facing(), rest.pos);
-            rest.rot = kly_quat_mul(kly_char_facing(), rest.rot);
+            local.pos = kly_quat_rotate(kly_char_facing(), local.pos);
+            local.rot = kly_quat_mul(kly_char_facing(), local.rot);
         }
-        out[j] = (KlyBoneDesc){ .name = cj->name, .parent = cj->parent, .rest = rest, .tail = cj->tail,
+        out[j] = (KlyBoneDesc){ .name = cj->name, .parent = cj->parent, .rest = local, .tail = tail,
                                 .rotation_mode = KLY_ROT_QUAT, .flags = 0 };
     }
     return n;
 }
 
-KlySkeleton *kly_char_bake_skeleton(const KlyCharBake *b) {
+uint32_t kly_char_bake_bones(const KlyCharBake *b, KlyBoneDesc *out, uint32_t cap) {
+    return kly_char_bake_bones_ex(b, KLY_CHAR_REST_IDENTITY, out, cap);
+}
+
+KlySkeleton *kly_char_bake_skeleton_ex(const KlyCharBake *b, KlyCharRest rest) {
     KlyBoneDesc bones[KLY_CHAR_JOINT_MAX];
-    uint32_t n = kly_char_bake_bones(b, bones, KLY_CHAR_JOINT_MAX);
+    uint32_t n = kly_char_bake_bones_ex(b, rest, bones, KLY_CHAR_JOINT_MAX);
     return n ? kly_skeleton_create(bones, n) : NULL;
 }
+
+KlySkeleton *kly_char_bake_skeleton(const KlyCharBake *b) { return kly_char_bake_skeleton_ex(b, KLY_CHAR_REST_IDENTITY); }
 
 void kly_char_bake_morph_weights(const KlyCharBake *b, float *out) {
     for (uint32_t i = 0; b && i < b->morph_count; ++i)
@@ -62,6 +110,10 @@ void kly_char_bake_morph_weights(const KlyCharBake *b, float *out) {
 }
 
 KlyAnimMesh *kly_char_bake_anim_mesh(const KlyCharBake *b, const char *name, uint64_t id) {
+    return kly_char_bake_anim_mesh_ex(b, name, id, KLY_CHAR_REST_IDENTITY);
+}
+
+KlyAnimMesh *kly_char_bake_anim_mesh_ex(const KlyCharBake *b, const char *name, uint64_t id, KlyCharRest rest) {
     if (!b || !b->vertex_count) return NULL;
     KlyVertexSkin *skin = kly_alloc(sizeof(KlyVertexSkin) * b->vertex_count);
     for (uint32_t v = 0; v < b->vertex_count; ++v)
@@ -75,6 +127,8 @@ KlyAnimMesh *kly_char_bake_anim_mesh(const KlyCharBake *b, const char *name, uin
     for (uint32_t j = 0; j < jc; ++j) {
         jn[j] = b->joints_desc[j].name;
         ib[j] = b->joints_desc[j].inverse_bind;
+        if (rest == KLY_CHAR_REST_BONE_ALIGNED) /* (T(p) R)^-1, bake frame */
+            ib[j] = kly_mat4_inverse(kly_mat4_trs(b->joints_desc[j].position, kly_char_rest_rotation(b, j, rest), kly_v3(1, 1, 1)));
     }
     KlyMorphTargetDesc *md = kly_calloc(b->morph_count ? b->morph_count : 1, sizeof(KlyMorphTargetDesc));
     for (uint32_t i = 0; i < b->morph_count; ++i) {
@@ -453,6 +507,460 @@ static void copy_channel_as(KlyClip *out, const KlyChannel *ch, const char *path
     }
 }
 
+/* ---- the sampled conversion ----
+ *
+ * Every target rotation is computed from the source's model-space pose at
+ * each sample (frame grid plus the clip's own key times):
+ *     M_t(b) = M_s(e) * Q_s(e)^-1 * C(b) * Q_t(b)
+ * where e is the last bone of the unmapped chain below b's source s that
+ * the fold follows (s itself without one), so an unmapped bone's motion
+ * moves the mapped bone above it (fold into the nearest mapped ancestor)
+ * and the child keeps its model-space orientation. Unmapped target bones
+ * keep their rest relative to their (posed) parent, or curl like the
+ * nearest mapped segment of their finger. Then, optionally, the legs are
+ * solved with two-bone IK so the ankles reach the source's ankle positions
+ * scaled by the hip-height ratio (limb-length correction), held still
+ * through detected contacts (foot planting). Keys are linear. */
+
+typedef struct BakeCtx {
+    const KlySkeleton *s, *t;
+    uint32_t ns, nt;
+    const int32_t *src_of;   /* target -> source bone */
+    int32_t *fold_end;       /* target -> source bone whose model rotation it follows */
+    KlyQuat *C;              /* target: rest direction turn (facing frames) */
+    KlyQuat Fs, Ft;
+    float ratio;
+} BakeCtx;
+
+static KlyQuat q_of(KlyMat4 m) { return kly_quat_norm(kly_quat_from_mat4(m)); }
+static KlyVec3 p_of(KlyMat4 m) { return kly_v3(m.m[12], m.m[13], m.m[14]); }
+
+/* Whether any source bone in (from, to] (to below from) has rotation keys. */
+static bool chain_animated(const KlySkeleton *s, const uint8_t *animated, int32_t from, int32_t to) {
+    for (int32_t b = to; b >= 0 && b != from; b = kly_skeleton_bone(s, (uint32_t)b)->parent)
+        if (animated[b]) return true;
+    return false;
+}
+
+/* Source bone with a mapped bone below it (inclusive). */
+static bool subtree_mapped(const KlySkeleton *s, const uint8_t *mapped, uint32_t b) {
+    if (mapped[b]) return true;
+    const KlyBone *bone = kly_skeleton_bone(s, b);
+    const uint32_t *ch = kly_skeleton_children(s);
+    for (uint32_t i = 0; i < bone->child_count; ++i)
+        if (subtree_mapped(s, mapped, ch[bone->first_child + i])) return true;
+    return false;
+}
+
+/* The fold: from a mapped source bone with no mapped child, down through
+ * the single unmapped child whose subtree holds mapped bones. */
+static int32_t fold_end(const KlySkeleton *s, const uint8_t *mapped, int32_t b) {
+    const uint32_t *ch = kly_skeleton_children(s);
+    for (int guard = 0; guard < 64; ++guard) {
+        const KlyBone *bone = kly_skeleton_bone(s, (uint32_t)b);
+        int32_t next = -1, count = 0;
+        bool mapped_child = false;
+        for (uint32_t i = 0; i < bone->child_count; ++i) {
+            uint32_t c = ch[bone->first_child + i];
+            if (mapped[c]) mapped_child = true;
+            else if (subtree_mapped(s, mapped, c)) next = (int32_t)c, count++;
+        }
+        if (mapped_child || count != 1) return b;
+        b = next;
+    }
+    return b;
+}
+
+static const char *const g_fingers[5] = { "Thumb", "Index", "Middle", "Ring", "Pinky" };
+static const float g_curl_share[3] = { 1.0f, 1.0f, 0.67f }; /* MCP : PIP : DIP */
+
+/* Swing of rotation q away from unit direction d: axis and angle. */
+static float swing_of(KlyQuat q, KlyVec3 d, KlyVec3 *axis) {
+    q = kly_quat_norm(q);
+    if (q.w < 0) q = (KlyQuat){ -q.x, -q.y, -q.z, -q.w };
+    KlyVec3 v = kly_v3(q.x, q.y, q.z), tw = kly_v3_scale(d, kly_v3_dot(v, d));
+    KlyQuat twist = kly_quat_norm((KlyQuat){ tw.x, tw.y, tw.z, q.w });
+    KlyQuat sw = kly_quat_mul(q, kly_quat_conj(twist));
+    if (sw.w < 0) sw = (KlyQuat){ -sw.x, -sw.y, -sw.z, -sw.w };
+    KlyVec3 a = kly_v3(sw.x, sw.y, sw.z);
+    float s = kly_v3_len(a);
+    if (s < 1e-7f) {
+        *axis = cm_perp(d);
+        return 0.0f;
+    }
+    *axis = kly_v3_scale(a, 1.0f / s);
+    return 2.0f * cm_atan2(s, sw.w);
+}
+
+typedef struct FootTrack {
+    int32_t up, mid, tip;   /* target UpLeg, Leg, Foot */
+    int32_t src;            /* source bone mapped to Foot */
+    KlyVec3 *want;          /* per sample, target model space */
+    float *lock;            /* per sample, 0..1 */
+    uint32_t planted;       /* samples in contact */
+} FootTrack;
+
+static void push_linear(KlyClip *out, const char *path, uint32_t index, const float *t, const float *v, uint32_t n) {
+    KlyChannel *ch = kly_clip_channel(out, path, index);
+    kly_fcurve_free(&ch->curve);
+    kly_fcurve_init(&ch->curve);
+    for (uint32_t i = 0; i < n; ++i) kly_fcurve_push(&ch->curve, kly_keyframe_interp(t[i], v[i], KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_finish(&ch->curve);
+}
+
+/* Removes the channels the sampled conversion rewrites. */
+static void drop_bone_channels(KlyClip *out, const char *bone, bool loc) {
+    char p[128];
+    static const char *const props[] = { "rot", "euler", "axis_angle", "loc" };
+    for (size_t k = 0; k < KLY_ARRAY_COUNT(props) - (loc ? 0 : 1); ++k) {
+        snprintf(p, sizeof p, "bone:%s.%s", bone, props[k]);
+        for (uint32_t i = 0; i < 4; ++i) {
+            int32_t c = kly_clip_find_channel(out, p, i);
+            if (c >= 0) kly_clip_remove_channel(out, (uint32_t)c);
+        }
+    }
+}
+
+static void retarget_sampled(const KlyClip *src, const KlyCharRetargetDesc *d, const BakeCtx *bc, const uint8_t *src_loc,
+                             KlyClip *out, KlyCharRetargetReport *rep) {
+    const KlySkeleton *S = bc->s, *T = bc->t;
+    uint32_t ns = bc->ns, nt = bc->nt;
+    /* sample times: the frame grid and every bone key */
+    float t0 = src->start, t1 = src->end;
+    for (uint32_t c = 0; c < src->channels.len; ++c) {
+        float a, b;
+        kly_fcurve_range(&src->channels.data[c].curve, &a, &b);
+        if (src->channels.data[c].curve.key_count) t0 = fminf(t0, a), t1 = fmaxf(t1, b);
+    }
+    if (!(t1 > t0)) t1 = t0;
+    float fps = src->fps > 0 ? src->fps : 30.0f, step = 1.0f / fps;
+    uint32_t cap = 8192, n = 0;
+    float *times = kly_alloc(sizeof(float) * cap);
+    for (uint32_t i = 0; n < cap - 1; ++i) {
+        float t = t0 + (float)i * step;
+        if (t > t1 - 1e-4f) break;
+        times[n++] = t;
+    }
+    times[n++] = t1;
+    for (uint32_t c = 0; c < src->channels.len && n < cap; ++c) {
+        if (strncmp(src->channels.data[c].path, "bone:", 5)) continue;
+        const KlyFCurve *cv = &src->channels.data[c].curve;
+        for (uint32_t k = 0; k < cv->key_count && n < cap; ++k) {
+            float x = cv->keys[k].time;
+            bool have = false;
+            for (uint32_t i = 0; i < n && !have; ++i) have = fabsf(times[i] - x) < 1e-4f;
+            if (!have) times[n++] = x;
+        }
+    }
+    qsort(times, n, sizeof(float), cmp_float);
+
+    KlyRig *rs = kly_rig_create(&(KlyRigDesc){ S, NULL, 0 }), *rt = kly_rig_create(&(KlyRigDesc){ T, NULL, 0 });
+    KlyClipBinding *bs = kly_clip_bind(src, rs, &(KlyBindDesc){ -1, 0 });
+    uint32_t *cur = kly_calloc(kly_clip_binding_channel_count(bs) + 1, sizeof(uint32_t));
+    KlyPose ps, pt;
+    kly_pose_init(&ps, rs);
+    kly_pose_init(&pt, rt);
+    KlyMat4 *ms = kly_alloc(sizeof(KlyMat4) * ns), *mt = kly_alloc(sizeof(KlyMat4) * nt);
+    KlyQuat *rot = kly_alloc(sizeof(KlyQuat) * nt * n);
+    KlyVec3 *hips = kly_alloc(sizeof(KlyVec3) * n);
+    KlyVec3 *loc = kly_alloc(sizeof(KlyVec3) * nt * n);
+    KlyQuat Fsi = kly_quat_conj(bc->Fs);
+    int32_t th = kly_skeleton_find(T, "Hips");
+    int32_t sh = th >= 0 ? bc->src_of[th] : -1;
+    KlyVec3 sh_rest = sh >= 0 ? kly_quat_rotate(Fsi, p_of(kly_skeleton_bone(S, (uint32_t)sh)->rest_model)) : kly_v3(0, 0, 0);
+    KlyVec3 th_rest = th >= 0 ? kly_quat_rotate(kly_quat_conj(bc->Ft), p_of(kly_skeleton_bone(T, (uint32_t)th)->rest_model))
+                              : kly_v3(0, 0, 0);
+
+    /* feet */
+    FootTrack feet[2] = { { -1, -1, -1, -1, NULL, NULL, 0 }, { -1, -1, -1, -1, NULL, NULL, 0 } };
+    bool legs = d->foot_ik || d->limb_length;
+    for (int f = 0; f < 2 && legs; ++f) {
+        const char *side = f ? "Right" : "Left";
+        char nm[3][32];
+        snprintf(nm[0], 32, "%sUpLeg", side);
+        snprintf(nm[1], 32, "%sLeg", side);
+        snprintf(nm[2], 32, "%sFoot", side);
+        FootTrack *ft = &feet[f];
+        ft->up = kly_skeleton_find(T, nm[0]), ft->mid = kly_skeleton_find(T, nm[1]), ft->tip = kly_skeleton_find(T, nm[2]);
+        if (ft->up < 0 || ft->mid < 0 || ft->tip < 0 || bc->src_of[ft->tip] < 0) {
+            ft->tip = -1;
+            continue;
+        }
+        ft->src = bc->src_of[ft->tip];
+        ft->want = kly_alloc(sizeof(KlyVec3) * n);
+        ft->lock = kly_calloc(n, sizeof(float));
+    }
+
+    for (uint32_t i = 0; i < n; ++i) {
+        kly_pose_reset(&ps, rs);
+        kly_clip_sample(bs, times[i], &ps, cur);
+        kly_pose_model(S, &ps, ms);
+        /* target rotations in the target's facing frame (mt holds rotations only here) */
+        KlyQuat *R = &rot[(size_t)i * nt];
+        for (uint32_t b = 0; b < nt; ++b) {
+            const KlyBone *tb = kly_skeleton_bone(T, b);
+            int32_t s = bc->src_of[b];
+            KlyQuat Qt = kly_quat_mul(kly_quat_conj(bc->Ft), q_of(tb->rest_model));
+            KlyQuat Mp = tb->parent >= 0 ? R[tb->parent] : kly_quat_identity();
+            KlyQuat Mb;
+            if (s >= 0) {
+                int32_t e = bc->fold_end[b];
+                KlyQuat Me = kly_quat_mul(Fsi, q_of(ms[e]));
+                KlyQuat Qe = kly_quat_mul(Fsi, q_of(kly_skeleton_bone(S, (uint32_t)e)->rest_model));
+                Mb = kly_quat_mul(kly_quat_mul(kly_quat_mul(Me, kly_quat_conj(Qe)), bc->C[b]), Qt);
+                /* folded: then swung onto the source's chord to the mapped
+                 * bone below the chain, so that joint lands where it does */
+                int32_t tc = tb->child_count ? (int32_t)kly_skeleton_children(T)[tb->first_child] : -1;
+                int32_t sc = tc >= 0 ? bc->src_of[tc] : -1;
+                if (e != s && sc >= 0 && kly_skeleton_is_descendant(S, (uint32_t)sc, (uint32_t)e) && kly_v3_len(tb->tail) > 1e-6f) {
+                    KlyVec3 chord = kly_v3_sub(kly_quat_rotate(Fsi, p_of(ms[sc])), kly_quat_rotate(Fsi, p_of(ms[s])));
+                    KlyVec3 now = kly_quat_rotate(Mb, kly_skeleton_bone(T, (uint32_t)tc)->rest.pos);
+                    if (kly_v3_len(chord) > 1e-6f && kly_v3_len(now) > 1e-6f) Mb = kly_quat_mul(kly_quat_from_to(now, chord), Mb);
+                }
+            } else {
+                Mb = kly_quat_mul(Mp, tb->rest.rot);
+                if (tb->parent < 0) Mb = kly_quat_mul(kly_quat_conj(bc->Ft), tb->rest.rot);
+            }
+            R[b] = kly_quat_norm(Mb);
+        }
+        /* finger curl for segments without a source */
+        for (int side = 0; side < 2 && !d->no_finger_curl; ++side)
+            for (int f = 0; f < 5; ++f) {
+                int32_t seg[3];
+                for (int k = 0; k < 3; ++k) {
+                    char nm[48];
+                    snprintf(nm, sizeof nm, "%sHand%s%d", side ? "Right" : "Left", g_fingers[f], k + 1);
+                    seg[k] = kly_skeleton_find(T, nm);
+                }
+                int32_t from = -1;
+                for (int k = 0; k < 3 && from < 0; ++k)
+                    if (seg[k] >= 0 && bc->src_of[seg[k]] >= 0) from = k;
+                if (from < 0) continue;
+                /* the mapped segment's swing in its rest frame, in rest model axes */
+                const KlyBone *fb = kly_skeleton_bone(T, (uint32_t)seg[from]);
+                KlyQuat Qf = kly_quat_mul(kly_quat_conj(bc->Ft), q_of(fb->rest_model));
+                KlyQuat Mpf = fb->parent >= 0 ? R[fb->parent] : kly_quat_identity();
+                KlyQuat delta = kly_quat_mul(kly_quat_conj(kly_quat_mul(Mpf, fb->rest.rot)), R[seg[from]]); /* own frame */
+                KlyVec3 dir = kly_v3_len(fb->tail) > 1e-6f ? kly_v3_norm(fb->tail) : kly_v3(0, 1, 0);
+                KlyVec3 axis;
+                float ang = swing_of(delta, dir, &axis);
+                KlyVec3 model_axis = kly_quat_rotate(Qf, axis);
+                for (int k = 0; k < 3; ++k) {
+                    if (seg[k] < 0 || bc->src_of[seg[k]] >= 0) continue;
+                    const KlyBone *kb = kly_skeleton_bone(T, (uint32_t)seg[k]);
+                    KlyQuat Qk = kly_quat_mul(kly_quat_conj(bc->Ft), q_of(kb->rest_model));
+                    KlyVec3 a = kly_v3_norm(kly_quat_rotate(kly_quat_conj(Qk), model_axis));
+                    KlyQuat dk = kly_quat_axis_angle(a, ang * g_curl_share[k] / g_curl_share[from]);
+                    KlyQuat Mpk = kb->parent >= 0 ? R[kb->parent] : kly_quat_identity();
+                    R[seg[k]] = kly_quat_norm(kly_quat_mul(kly_quat_mul(Mpk, kb->rest.rot), dk));
+                    if (i == 0) rep->fingers_curled++;
+                    /* children of a curled segment follow it */
+                    for (int k2 = k + 1; k2 < 3; ++k2)
+                        if (seg[k2] >= 0 && bc->src_of[seg[k2]] < 0) {
+                            const KlyBone *cb = kly_skeleton_bone(T, (uint32_t)seg[k2]);
+                            R[seg[k2]] = kly_quat_norm(kly_quat_mul(R[cb->parent], cb->rest.rot));
+                        }
+                }
+            }
+        /* hips: rest + ratio * the source's offset from its rest (facing frames) */
+        if (sh >= 0) {
+            KlyVec3 p = kly_quat_rotate(Fsi, p_of(ms[sh]));
+            hips[i] = kly_v3_add(th_rest, kly_v3_scale(kly_v3_sub(p, sh_rest), bc->ratio));
+        }
+        /* kept translations: the source's local offset turned into the target parent's frame */
+        for (uint32_t b = 0; b < nt && d->keep_translations; ++b) {
+            int32_t s = bc->src_of[b];
+            const KlyBone *tb = kly_skeleton_bone(T, b);
+            loc[(size_t)i * nt + b] = tb->rest.pos;
+            if (s < 0 || !src_loc[s] || (int32_t)b == th) continue;
+            const KlyBone *sb = kly_skeleton_bone(S, (uint32_t)s);
+            KlyQuat Msp = sb->parent >= 0 ? kly_quat_mul(Fsi, q_of(ms[sb->parent])) : Fsi;
+            KlyVec3 dm = kly_quat_rotate(Msp, kly_v3_sub(ps.local[s].pos, sb->rest.pos));
+            KlyQuat Mtp = tb->parent >= 0 ? R[tb->parent] : kly_quat_conj(bc->Ft);
+            loc[(size_t)i * nt + b] = kly_v3_add(tb->rest.pos, kly_v3_scale(kly_quat_rotate(kly_quat_conj(Mtp), dm), bc->ratio));
+        }
+        /* where the feet should be: the source's ankles, scaled, in target model space */
+        for (int f = 0; f < 2; ++f) {
+            if (feet[f].tip < 0) continue;
+            KlyVec3 p = kly_v3_scale(kly_quat_rotate(Fsi, p_of(ms[feet[f].src])), bc->ratio);
+            feet[f].want[i] = kly_quat_rotate(bc->Ft, p);
+        }
+    }
+
+    /* contacts: low and slow on the source (deterministic, from the samples) */
+    float hs = sh >= 0 ? kly_skeleton_bone(S, (uint32_t)sh)->rest_model.m[13] : 1.0f;
+    float h_thr = d->contact_height > 0 ? d->contact_height * bc->ratio : 0.05f * hs * bc->ratio;
+    float v_thr = d->contact_speed > 0 ? d->contact_speed * bc->ratio : 0.25f * hs * bc->ratio;
+    for (int f = 0; f < 2 && d->foot_ik; ++f) {
+        FootTrack *ft = &feet[f];
+        if (ft->tip < 0 || n < 2) continue;
+        float rest_y = ft->want[0].y;
+        for (uint32_t i = 0; i < n; ++i) rest_y = fminf(rest_y, ft->want[i].y);
+        uint8_t *in = kly_calloc(n, 1);
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t a = i ? i - 1 : 0, b = i + 1 < n ? i + 1 : i;
+            float dt = times[b] - times[a];
+            KlyVec3 dv = kly_v3_sub(ft->want[b], ft->want[a]);
+            float sp = dt > 0 ? sqrtf(dv.x * dv.x + dv.z * dv.z) / dt : 0.0f;
+            in[i] = ft->want[i].y < rest_y + h_thr && sp < v_thr;
+        }
+        /* each contact is held at its mean position, eased in and out */
+        float blend = 0.08f;
+        for (uint32_t i = 0; i < n;) {
+            if (!in[i]) {
+                i++;
+                continue;
+            }
+            uint32_t j = i;
+            while (j < n && in[j]) j++;
+            KlyVec3 mean = kly_v3(0, 0, 0);
+            for (uint32_t k = i; k < j; ++k) mean = kly_v3_add(mean, ft->want[k]);
+            mean = kly_v3_scale(mean, 1.0f / (float)(j - i));
+            for (uint32_t k = 0; k < n; ++k) {
+                float w = 0;
+                if (k >= i && k < j) w = 1;
+                else if (k < i) w = 1.0f - cm_saturate((times[i] - times[k]) / blend);
+                else w = 1.0f - cm_saturate((times[k] - times[j - 1]) / blend);
+                w = w * w * (3.0f - 2.0f * w);
+                if (w > ft->lock[k]) {
+                    ft->lock[k] = w;
+                    ft->want[k] = kly_v3_add(ft->want[k], kly_v3_scale(kly_v3_sub(mean, ft->want[k]), w));
+                }
+            }
+            ft->planted += j - i;
+            i = j;
+        }
+        rep->contact_samples += ft->planted;
+        kly_free(in);
+    }
+
+    /* locals, IK, keys */
+    float *kv[4];
+    for (int c = 0; c < 4; ++c) kv[c] = kly_alloc(sizeof(float) * n);
+    KlyQuat *L = kly_alloc(sizeof(KlyQuat) * nt * n);
+    KlyVec3 *hl = kly_alloc(sizeof(KlyVec3) * n);
+    for (uint32_t i = 0; i < n; ++i) {
+        const KlyQuat *R = &rot[(size_t)i * nt];
+        kly_pose_reset(&pt, rt);
+        for (uint32_t b = 0; b < nt; ++b) {
+            const KlyBone *tb = kly_skeleton_bone(T, b);
+            KlyQuat lq = tb->parent >= 0 ? kly_quat_mul(kly_quat_conj(R[tb->parent]), R[b]) : kly_quat_mul(bc->Ft, R[b]);
+            pt.local[b].rot = kly_quat_norm(lq);
+            if (d->keep_translations) pt.local[b].pos = loc[(size_t)i * nt + b];
+        }
+        if (th >= 0 && sh >= 0) {
+            /* the hips' model position, back into their parent's frame */
+            const KlyBone *hb = kly_skeleton_bone(T, (uint32_t)th);
+            KlyVec3 want = kly_quat_rotate(bc->Ft, hips[i]);
+            if (hb->parent >= 0) {
+                kly_pose_model(T, &pt, mt);
+                KlyMat4 inv = kly_mat4_inverse(mt[hb->parent]);
+                want = kly_mat4_mul_point(inv, want);
+            }
+            pt.local[th].pos = want;
+        }
+        if (legs) {
+            kly_pose_model(T, &pt, mt);
+            for (int f = 0; f < 2; ++f) {
+                const FootTrack *ft = &feet[f];
+                if (ft->tip < 0) continue;
+                KlyVec3 root = p_of(mt[ft->up]), mid0 = p_of(mt[ft->mid]), tip0 = p_of(mt[ft->tip]);
+                KlyVec3 mid = mid0, tip = tip0;
+                kly_ik_two_bone(root, &mid, &tip, ft->want[i], NULL, 1.0f);
+                KlyQuat q1 = kly_quat_from_to(kly_v3_sub(mid0, root), kly_v3_sub(mid, root));
+                KlyMat4 up = kly_mat4_trs(root, kly_quat_mul(q1, q_of(mt[ft->up])), kly_v3(1, 1, 1));
+                KlyVec3 tip_r = kly_v3_add(root, kly_quat_rotate(q1, kly_v3_sub(tip0, root)));
+                KlyQuat q2 = kly_quat_from_to(kly_v3_sub(tip_r, mid), kly_v3_sub(tip, mid));
+                KlyMat4 lg = kly_mat4_trs(mid, kly_quat_mul(q2, kly_quat_mul(q1, q_of(mt[ft->mid]))), kly_v3(1, 1, 1));
+                KlyMat4 fo = kly_mat4_trs(tip, q_of(mt[ft->tip]), kly_v3(1, 1, 1));
+                kly_pose_set_model(T, &pt, mt, (uint32_t)ft->up, up);
+                mt[ft->up] = up;
+                kly_pose_set_model(T, &pt, mt, (uint32_t)ft->mid, lg);
+                mt[ft->mid] = lg;
+                kly_pose_set_model(T, &pt, mt, (uint32_t)ft->tip, fo);
+                mt[ft->tip] = fo;
+                kly_pose_model_children(T, &pt, (uint32_t)ft->tip, mt);
+            }
+        }
+        for (uint32_t b = 0; b < nt; ++b) {
+            KlyQuat q = kly_quat_norm(pt.local[b].rot);
+            if (i && kly_quat_dot(q, L[(size_t)(i - 1) * nt + b]) < 0) q = (KlyQuat){ -q.x, -q.y, -q.z, -q.w };
+            L[(size_t)i * nt + b] = q;
+            if (d->keep_translations) loc[(size_t)i * nt + b] = pt.local[b].pos;
+        }
+        if (th >= 0) hl[i] = pt.local[th].pos;
+    }
+    for (uint32_t b = 0; b < nt; ++b) {
+        const KlyBone *tb = kly_skeleton_bone(T, b);
+        /* bones that never leave their rest get no channel */
+        bool moves = bc->src_of[b] >= 0;
+        for (uint32_t i = 0; i < n && !moves; ++i) moves = fabsf(kly_quat_dot(L[(size_t)i * nt + b], tb->rest.rot)) < 1.0f - 1e-7f;
+        drop_bone_channels(out, tb->name, (int32_t)b == th || d->keep_translations);
+        char path[128];
+        if (moves) {
+            for (uint32_t i = 0; i < n; ++i) {
+                KlyQuat q = L[(size_t)i * nt + b];
+                kv[0][i] = q.x, kv[1][i] = q.y, kv[2][i] = q.z, kv[3][i] = q.w;
+            }
+            snprintf(path, sizeof path, "bone:%s.rot", tb->name);
+            for (uint32_t c = 0; c < 4; ++c) push_linear(out, path, c, times, kv[c], n);
+            rep->channels_resampled++;
+        }
+        bool has_loc = (int32_t)b == th ? (sh >= 0 && src_loc[sh]) : (d->keep_translations && bc->src_of[b] >= 0 && src_loc[bc->src_of[b]]);
+        if (has_loc) {
+            for (uint32_t i = 0; i < n; ++i) {
+                KlyVec3 p = (int32_t)b == th ? hl[i] : loc[(size_t)i * nt + b];
+                kv[0][i] = p.x, kv[1][i] = p.y, kv[2][i] = p.z;
+            }
+            snprintf(path, sizeof path, "bone:%s.loc", tb->name);
+            for (uint32_t c = 0; c < 3; ++c) push_linear(out, path, c, times, kv[c], n);
+        }
+    }
+    for (int c = 0; c < 4; ++c) kly_free(kv[c]);
+    for (int f = 0; f < 2; ++f) {
+        kly_free(feet[f].want);
+        kly_free(feet[f].lock);
+    }
+    kly_free(L);
+    kly_free(hl);
+    kly_free(rot);
+    kly_free(hips);
+    kly_free(loc);
+    kly_free(ms);
+    kly_free(mt);
+    kly_free(cur);
+    kly_free(times);
+    kly_pose_free(&ps);
+    kly_pose_free(&pt);
+    kly_clip_binding_destroy(bs);
+    kly_rig_destroy(rs);
+    kly_rig_destroy(rt);
+}
+
+/* L_t = A L_s B for source bone sb onto target bone tb. With the target
+ * parent's nearest mapped ancestor ta (the bones between keep their
+ * rests) and the source bones between sb and src(ta) at rest:
+ *     A = Q_t(tp)^-1 Q_t(ta) K(ta)^-1 Q_s(src(ta))^-1 Q_s(sp),  B = K(tb)
+ * else A = Q_t(tp)^-1 Q_s(sp); facings convert parentless bones. */
+static void sandwich_of(const KlyCharRetargetDesc *d, const KlyQuat *K, const int32_t *src_of, int32_t sb, int32_t tb,
+                        KlyQuat *A, KlyQuat *B) {
+    int32_t sp = sb >= 0 ? kly_skeleton_bone(d->source, (uint32_t)sb)->parent : -1;
+    int32_t tp = tb >= 0 && d->target ? kly_skeleton_bone(d->target, (uint32_t)tb)->parent : -1;
+    int32_t ta = tp;
+    while (ta >= 0 && src_of[ta] < 0) ta = kly_skeleton_bone(d->target, (uint32_t)ta)->parent;
+    *B = tb >= 0 ? K[tb] : kly_quat_conj(rest_model_rot(d->source, sb));
+    if (ta >= 0)
+        *A = kly_quat_mul(kly_quat_mul(kly_quat_mul(kly_quat_mul(kly_quat_conj(rest_model_rot(d->target, tp)), rest_model_rot(d->target, ta)),
+                                                    kly_quat_conj(K[ta])),
+                                       kly_quat_conj(rest_model_rot(d->source, src_of[ta]))),
+                          rest_model_rot(d->source, sp));
+    else
+        *A = kly_quat_mul(kly_quat_conj(rest_model_rot(d->target, tp)), rest_model_rot(d->source, sp));
+    if (tb >= 0 && src_of[tb] < 0) *B = kly_quat_mul(kly_quat_conj(rest_model_rot(d->source, sb)), rest_model_rot(d->target, tb));
+    if (sp < 0) *A = kly_quat_mul(*A, kly_quat_conj(skel_facing(d->source)));
+    if (tp < 0 && tb >= 0) *A = kly_quat_mul(skel_facing(d->target), *A);
+}
+
 bool kly_char_retarget_clip(const KlyClip *src, const KlyCharRetargetDesc *desc_in, KlyClip *out,
                             KlyCharRetargetReport *report) {
     KlyCharRetargetReport rep = { 0 };
@@ -512,7 +1020,7 @@ bool kly_char_retarget_clip(const KlyClip *src, const KlyCharRetargetDesc *desc_
         K[b] = kly_quat_mul(kly_quat_mul(kly_quat_conj(rest_model_rot(desc.source, src_of[b])), C), rest_model_rot(desc.target, (int32_t)b));
     }
 
-    uint8_t *done = kly_calloc(src->channels.len + 1, 1);
+    uint8_t *done = kly_calloc(src->channels.len + 1, 1), *keyed = kly_calloc(tn + 1, 1);
     for (uint32_t ci = 0; ci < src->channels.len; ++ci) {
         if (done[ci]) continue;
         const KlyChannel *ch = &src->channels.data[ci];
@@ -544,6 +1052,12 @@ bool kly_char_retarget_clip(const KlyClip *src, const KlyCharRetargetDesc *desc_
             continue;
         }
         const char *dst = map_bone_name(&desc, bname);
+        if (dst && desc.source && desc.target) {
+            /* a second source bone for the same target (Spine3 after Spine2)
+             * is unmapped: the sampled conversion folds its motion */
+            int32_t s0 = kly_skeleton_find(desc.source, bname), t0 = kly_skeleton_find(desc.target, dst);
+            if (s0 >= 0 && t0 >= 0 && (uint32_t)t0 < tn && src_of[t0] != s0) dst = NULL;
+        }
         /* every channel of this bone */
         const KlyChannel *rot[4] = { 0 }, *loc[3] = { 0 };
         for (uint32_t cj = ci; cj < src->channels.len; ++cj) {
@@ -566,21 +1080,10 @@ bool kly_char_retarget_clip(const KlyClip *src, const KlyCharRetargetDesc *desc_
         rep.bones_mapped++;
         int32_t sb = desc.source ? kly_skeleton_find(desc.source, bname) : -1;
         int32_t tb = desc.target ? kly_skeleton_find(desc.target, dst) : -1;
-        int32_t sp = sb >= 0 ? kly_skeleton_bone(desc.source, (uint32_t)sb)->parent : -1;
-        int32_t tp = tb >= 0 ? kly_skeleton_bone(desc.target, (uint32_t)tb)->parent : -1;
-        /* A = K(tp)^-1 Q_s(src(tp))^-1 Q_s(sp) when the target parent has a
-         * source counterpart, else Q_t(tp)^-1 Q_s(sp); B = K(tb) */
-        KlyQuat A, B = tb >= 0 ? K[tb] : kly_quat_mul(kly_quat_conj(rest_model_rot(desc.source, sb)), kly_quat_identity());
-        if (tp >= 0 && src_of[tp] >= 0)
-            A = kly_quat_mul(kly_quat_mul(kly_quat_conj(K[tp]), kly_quat_conj(rest_model_rot(desc.source, src_of[tp]))),
-                             rest_model_rot(desc.source, sp));
-        else
-            A = kly_quat_mul(kly_quat_conj(rest_model_rot(desc.target, tp)), rest_model_rot(desc.source, sp));
-        if (tb >= 0 && src_of[tb] < 0) B = kly_quat_mul(kly_quat_conj(rest_model_rot(desc.source, sb)), rest_model_rot(desc.target, tb));
-        /* parentless bones: from the source's facing, into the target's */
-        if (sp < 0) A = kly_quat_mul(A, kly_quat_conj(skel_facing(desc.source)));
-        if (tp < 0 && tb >= 0) A = kly_quat_mul(skel_facing(desc.target), A);
+        KlyQuat A, B;
+        sandwich_of(&desc, K, src_of, sb, tb, &A, &B);
         char path[128];
+        if (tb >= 0 && (uint32_t)tb < tn && (rot[0] || rot[1] || rot[2] || rot[3])) keyed[tb] = 1;
         if (rot[0] || rot[1] || rot[2] || rot[3]) {
             float m[4][4], off[4] = { 0 };
             quat_sandwich_matrix(A, B, m);
@@ -622,6 +1125,73 @@ bool kly_char_retarget_clip(const KlyClip *src, const KlyCharRetargetDesc *desc_
         }
     }
     kly_free(done);
+    /* mapped bones the clip doesn't rotate still take their rest-direction
+     * turn (the bones below them assume it): a constant key */
+    for (uint32_t b = 0; b < tn && desc.source; ++b) {
+        if (keyed[b] || src_of[b] < 0) continue;
+        KlyQuat A, B;
+        sandwich_of(&desc, K, src_of, src_of[b], (int32_t)b, &A, &B);
+        KlyQuat l = kly_quat_norm(kly_quat_mul(kly_quat_mul(A, rest_local_rot(desc.source, src_of[b])), B));
+        const KlyBone *tbone = kly_skeleton_bone(desc.target, b);
+        if (fabsf(kly_quat_dot(l, kly_quat_norm(tbone->rest.rot))) > 1.0f - 1e-7f) continue;
+        char path[128];
+        snprintf(path, sizeof path, "bone:%s.rot", tbone->name);
+        float v[4] = { l.x, l.y, l.z, l.w };
+        for (uint32_t c = 0; c < 4; ++c) push_linear(out, path, c, &out->start, &v[c], 1);
+    }
+    kly_free(keyed);
+
+    /* the sampled conversion, where the key transform can't express it */
+    if (desc.source && desc.target && tn) {
+        uint32_t ns = kly_skeleton_bone_count(desc.source);
+        uint8_t *mapped = kly_calloc(ns + 1, 1), *animated = kly_calloc(ns + 1, 1), *has_loc = kly_calloc(ns + 1, 1);
+        for (uint32_t b = 0; b < tn; ++b)
+            if (src_of[b] >= 0) mapped[src_of[b]] = 1;
+        for (uint32_t ci = 0; ci < src->channels.len; ++ci) {
+            char bn[96];
+            const char *prop;
+            if (!split_bone_path(src->channels.data[ci].path, bn, sizeof bn, &prop)) continue;
+            int32_t sb = kly_skeleton_find(desc.source, bn);
+            if (sb < 0) continue;
+            if (!strcmp(prop, "loc")) has_loc[sb] = 1;
+            else if (strcmp(prop, "scale")) animated[sb] = 1;
+        }
+        int32_t *fold = kly_alloc(sizeof(int32_t) * tn);
+        KlyQuat *Cq = kly_alloc(sizeof(KlyQuat) * tn);
+        bool sampled = desc.bake || desc.foot_ik || desc.limb_length;
+        for (uint32_t b = 0; b < tn; ++b) {
+            fold[b] = src_of[b] >= 0 ? fold_end(desc.source, mapped, src_of[b]) : -1;
+            if (src_of[b] >= 0 && fold[b] != src_of[b] && chain_animated(desc.source, animated, src_of[b], fold[b])) {
+                sampled = true;
+                rep.bones_folded++;
+            }
+            Cq[b] = kly_quat_mul(kly_quat_mul(rest_model_rot(desc.source, src_of[b]), K[b]),
+                                 kly_quat_conj(rest_model_rot(desc.target, (int32_t)b)));
+        }
+        /* fingers with segments the source lacks (a mapped segment that moves) */
+        for (int side = 0; side < 2 && !desc.no_finger_curl && !sampled; ++side)
+            for (int f = 0; f < 5 && !sampled; ++f) {
+                bool any_mapped = false, any_missing = false;
+                for (int k = 0; k < 3; ++k) {
+                    char nm[48];
+                    snprintf(nm, sizeof nm, "%sHand%s%d", side ? "Right" : "Left", g_fingers[f], k + 1);
+                    int32_t t = kly_skeleton_find(desc.target, nm);
+                    if (t < 0 || (uint32_t)t >= tn) continue;
+                    if (src_of[t] >= 0 && animated[src_of[t]]) any_mapped = true;
+                    else if (src_of[t] < 0) any_missing = true;
+                }
+                sampled = any_mapped && any_missing;
+            }
+        if (sampled) {
+            BakeCtx bc = { desc.source, desc.target, ns, tn, src_of, fold, Cq, skel_facing(desc.source), skel_facing(desc.target), ratio };
+            retarget_sampled(src, &desc, &bc, has_loc, out, &rep);
+        }
+        kly_free(fold);
+        kly_free(Cq);
+        kly_free(mapped);
+        kly_free(animated);
+        kly_free(has_loc);
+    }
     kly_clip_finish(out);
     if (report) *report = rep;
     return true;

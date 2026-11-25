@@ -94,7 +94,18 @@ typedef struct RtDrawZone {
     bool placed, clip;
     KlyMat4 placement;
     KlyVec4 plane;
+    /* A first-person view's own body (runtime_anim.c): how the main view
+     * and the portal views of the frame draw it (RT_OWN_*). */
+    uint8_t own;
 } RtDrawZone;
+
+enum {
+    RT_OWN_NONE,
+    RT_OWN_SHADOW,   /* the whole body: the main view only casts it, portals see it */
+    RT_OWN_PORTAL,   /* the whole body: portal views only */
+    RT_OWN_HEADLESS, /* the headless body: the main view only */
+    RT_OWN_HEADLESS_LIT, /* the headless body, casting nothing (the whole body casts) */
+};
 
 typedef KlyVec(RtDrawZone) RtDrawZoneVec;
 
