@@ -607,3 +607,43 @@ KLY_TEST(shader_graph_importers_cook_graphs_and_materials) {
     kly_graph_destroy(g);
     sg_env_free(&e);
 }
+
+/* The shipped shader cache: compiles also land in a directory committed
+ * with the project; a copy without .klyto (a fresh cache) gets its SPIR-V
+ * from there without running slangc, and a different contract or module
+ * misses (the key covers both). */
+KLY_TEST(shader_graph_shipped_cache_needs_no_slangc) {
+    if (!have_slangc()) return;
+    SgEnv e = sg_env();
+    KlyGraph *g = sg_graph_toon(&e);
+    char dev[1024], fresh[1024], ship[1024];
+    snprintf(dev, sizeof dev, "%s/sg_ship/dev/.klyto/shaders", kly_test_tmpdir());
+    snprintf(fresh, sizeof fresh, "%s/sg_ship/fresh/.klyto/shaders", kly_test_tmpdir());
+    snprintf(ship, sizeof ship, "%s/sg_ship/shaders/compiled", kly_test_tmpdir());
+    kly_shader_graph_set_shipped_dir(ship);
+    KLY_EXPECT_STR(kly_shader_graph_shipped_dir(), ship);
+    KlyShaderGraphOutput o;
+    KLY_REQUIRE(kly_shader_graph_build(g, &(KlyShaderCompileDesc){ .cache_dir = dev }, &o));
+    char spv[1200];
+    snprintf(spv, sizeof spv, "%s/%016llx.spv", ship, (unsigned long long)kly_shader_graph_cache_key(o.source));
+    KLY_EXPECT(kly_fs_exists(spv)); /* written into the shipped cache too */
+    size_t n1 = o.data.spirv_size;
+    kly_shader_graph_output_free(&o);
+    /* a fresh copy, and no slangc at all: still compiled, from the shipped cache */
+    KLY_REQUIRE(kly_shader_graph_generate(g, &o));
+    KLY_EXPECT(kly_shader_graph_cached(o.source, &(KlyShaderCompileDesc){ .cache_dir = fresh }));
+    KLY_REQUIRE(kly_shader_graph_compile_spirv(&o, &(KlyShaderCompileDesc){ .slangc = "/nonexistent/slangc", .cache_dir = fresh }, NULL));
+    KLY_EXPECT_EQ_INT(o.data.spirv_size, n1);
+    kly_shader_graph_output_free(&o);
+    /* another module misses (and without slangc fails) */
+    KlyGraph *h = sg_graph_pbr_constant(&e, (float[4]){ 0.2f, 0.4f, 0.6f, 1 }, 0, 0.5f);
+    KLY_REQUIRE(kly_shader_graph_generate(h, &o));
+    KLY_EXPECT(!kly_shader_graph_cached(o.source, &(KlyShaderCompileDesc){ .cache_dir = fresh }));
+    KLY_EXPECT(!kly_shader_graph_compile_spirv(&o, &(KlyShaderCompileDesc){ .slangc = "/nonexistent/slangc", .cache_dir = fresh }, NULL));
+    kly_shader_graph_output_free(&o);
+    kly_shader_graph_set_shipped_dir(NULL);
+    KLY_EXPECT(kly_shader_graph_shipped_dir() == NULL);
+    kly_graph_destroy(h);
+    kly_graph_destroy(g);
+    sg_env_free(&e);
+}

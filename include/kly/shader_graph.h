@@ -142,6 +142,19 @@ void kly_shader_graph_map_errors(const KlyGraph *g, KlyShaderGraphOutput *out, c
 bool kly_shader_graph_build(const KlyGraph *g, const KlyShaderCompileDesc *desc, KlyShaderGraphOutput *out);
 /* The hash naming a module's SPIR-V in the cache (source, contract, flags). */
 uint64_t kly_shader_graph_cache_key(const char *source);
+/* The shipped shader cache: a directory committed with the project
+ * (<project>/shaders/compiled, set by the runtime and the editor) that
+ * compiles also write into and that is read before slangc runs. Its files
+ * are named by kly_shader_graph_cache_key, which covers the generated
+ * module, the material contract's sources (the contract version) and the
+ * compiler flags, so a stale entry is never used: a contract change just
+ * misses. A project copied without .klyto (a fresh checkout, a shipped
+ * game) cooks every graph from it without running slangc; with neither an
+ * entry nor slangc the cook keeps the fallback factors. NULL = none. */
+void kly_shader_graph_set_shipped_dir(const char *dir);
+const char *kly_shader_graph_shipped_dir(void);
+/* Whether a module's SPIR-V is in the cache or the shipped cache. */
+bool kly_shader_graph_cached(const char *source, const KlyShaderCompileDesc *desc);
 
 /* ---- assets ---- */
 

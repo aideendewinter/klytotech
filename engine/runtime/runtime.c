@@ -170,10 +170,14 @@ static bool portal_face(void *user, KlyAssetRef mesh, uint32_t face, KlyPortalFa
  * from the .kfx's directory, the project's shaders/, assets/ or
  * assets/shaders/ (the name may carry the extension or a relative path).
  * It is compiled with slangc ($KLY_SLANGC, else slangc on PATH) against the renderer's kly_shift module into
- * <project>/.klyto/shaders/<hash>.spv, reused while the source and the
- * module are unchanged, and registered with the renderer under its name.
- * Effects are compiled when they load (the first shift that uses them)
- * and, with KlyRuntimeDesc.cook_assets, at startup. */
+ * <project>/.klyto/shaders/<hash>.spv and the project's shipped cache
+ * <project>/shaders/compiled/<hash>.spv (committed with the project, so
+ * players never need slangc), reused while the source and the module are
+ * unchanged, and registered with the renderer under its name. Effects are
+ * compiled when they load (the first shift that uses them) and, with
+ * KlyRuntimeDesc.cook_assets, at startup, where a composite that can't be
+ * compiled (no slangc and no shipped SPIR-V, or a Slang error) fails the
+ * cook. */
 
 static const char *slangc_path(void) {
     const char *e = getenv("KLY_SLANGC");
@@ -214,6 +218,16 @@ bool kly_runtime_compile_shift_shader(KlyRuntime *rt, const char *name, const ch
     kly_path_join(&dir, rt->project_path, ".klyto/shaders");
     kly_fs_mkdirs(kly_sb_cstr(&dir));
     kly_sb_appendf(&spv, "%s/%016llx.spv", kly_sb_cstr(&dir), (unsigned long long)h);
+    KlyStrBuf shipped = { 0 };
+    kly_path_join(&shipped, rt->project_path, "shaders/compiled");
+    kly_sb_appendf(&shipped, "/%016llx.spv", (unsigned long long)h);
+    if (!kly_fs_exists(kly_sb_cstr(&spv)) && kly_fs_exists(kly_sb_cstr(&shipped))) {
+        /* the shipped cache: no slangc needed */
+        size_t n = 0;
+        char *bytes = kly_fs_read(kly_sb_cstr(&shipped), &n);
+        if (bytes) kly_fs_write(kly_sb_cstr(&spv), bytes, n);
+        kly_free(bytes);
+    }
     if (!kly_fs_exists(kly_sb_cstr(&spv))) {
         kly_sb_appendf(&mod, "%s/kly_shift.slang", kly_sb_cstr(&dir));
         if (!kly_fs_write(kly_sb_cstr(&mod), module, strlen(module))) goto done;
@@ -230,8 +244,21 @@ bool kly_runtime_compile_shift_shader(KlyRuntime *rt, const char *name, const ch
                           ran ? "slangc failed: " : "cannot run slangc (set KLY_SLANGC)", ran ? kly_sb_cstr(&log) : "");
         kly_sb_free(&inc);
         kly_sb_free(&out);
-        if (!ok) goto done;
+        if (!ok) {
+            kly_sb_free(&shipped);
+            goto done;
+        }
+        /* and into the shipped cache, which travels with the project */
+        KlyStr sdir = kly_path_dirname(kly_sb_str(&shipped));
+        KlyStrBuf sd = { 0 };
+        kly_sb_append(&sd, sdir);
+        size_t n = 0;
+        char *bytes = kly_fs_mkdirs(kly_sb_cstr(&sd)) ? kly_fs_read(kly_sb_cstr(&spv), &n) : NULL;
+        if (bytes) kly_fs_write(kly_sb_cstr(&shipped), bytes, n);
+        kly_free(bytes);
+        kly_sb_free(&sd);
     }
+    kly_sb_free(&shipped);
     ok = true;
     if (rt->render) {
         size_t n = 0;
@@ -264,20 +291,28 @@ static bool shift_effect(void *user, KlyAssetRef effect, KlyShiftFx *out) {
     return ok;
 }
 
-/* cook_assets: the custom composites of every .kfx in the project. */
-static void compile_shift_shaders(KlyRuntime *rt) {
-    if (!rt->assets || !rt->project_path) return;
+/* cook_assets: the custom composites of every .kfx in the project; false
+ * when one can't be compiled (the cook fails). */
+static bool compile_shift_shaders(KlyRuntime *rt) {
+    if (!rt->assets || !rt->project_path) return true;
+    bool all = true;
     for (uint32_t i = 0, n = kly_assets_count(rt->assets); i < n; ++i) {
         KlyAssetInfo info;
         if (!kly_assets_at(rt->assets, i, &info) || !kly_str_eq(kly_path_extension(kly_str(info.path)), kly_str("kfx"))) continue;
         KlyStrBuf path = { 0 }, err = { 0 };
         kly_sb_appendf(&path, "%s/assets/%s", rt->project_path, info.path);
         KlyShiftFx fx;
-        if (kly_shift_fx_load(kly_sb_cstr(&path), &fx, &err) && fx.builtin == KLY_FX_CUSTOM)
-            kly_runtime_compile_shift_shader(rt, fx.composite, kly_sb_cstr(&path));
+        if (kly_shift_fx_load(kly_sb_cstr(&path), &fx, &err) && fx.builtin == KLY_FX_CUSTOM &&
+            !kly_runtime_compile_shift_shader(rt, fx.composite, kly_sb_cstr(&path))) {
+            kly_log_error("runtime: cook failed: %s uses the custom composite \"%s\", which has no compiled SPIR-V in "
+                          "shaders/compiled and could not be compiled (slangc from $KLY_SLANGC or PATH)",
+                          info.path, fx.composite);
+            all = false;
+        }
         kly_sb_free(&path);
         kly_sb_free(&err);
     }
+    return all;
 }
 
 KlyPortalSystem *kly_runtime_portals(const KlyRuntime *rt) { return rt->portals; }
@@ -1124,7 +1159,8 @@ static void load_settings(KlyRuntime *rt) {
     if (kly_project_content(rt->project).nudity) kly_char_register_settings(rt->settings);
     /* Capabilities the engine always has (before the user's file loads, so
      * a saved choice of them survives): the built-in FSR-style upscaler. */
-    static const KlySettingCap caps[] = { { "gpu.upscaler", 1 }, { "gpu.upscaler.fsr", 1 } };
+    static const KlySettingCap caps[] = { { "gpu.upscaler", 1 }, { "gpu.upscaler.fsr", 1 }, { "gpu.upscaler.temporal", 1 },
+                                          { "gpu.upscaler.plugin", 1 } };
     kly_settings_set_caps(rt->settings, caps, KLY_ARRAY_COUNT(caps));
     const char *p = rt->desc.settings_path;
     KlyStrBuf path = { 0 };
@@ -1237,6 +1273,9 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
         KlyStrBuf shaders = { 0 };
         kly_path_join(&shaders, rt->project_path, ".klyto/shaders");
         kly_shader_graph_set_cache_dir(kly_sb_cstr(&shaders)); /* graph cooks compile with slangc into it */
+        kly_sb_clear(&shaders);
+        kly_path_join(&shaders, rt->project_path, "shaders/compiled");
+        kly_shader_graph_set_shipped_dir(kly_sb_cstr(&shaders)); /* committed SPIR-V: no slangc on a fresh copy */
         kly_sb_free(&shaders);
         rt->assets = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = rt->project_path, .jobs = rt->io });
         if (rt->assets) {
@@ -1252,7 +1291,10 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     rt_anim_load_files(rt, rt->anim);
     rt_cine_create(rt); /* Camera.tick: PreRender, after the character controllers' pull */
     if (rt->desc.renderer) rt->render = rt_render_create(rt->assets, rt->desc.window);
-    if (rt->desc.cook_assets) compile_shift_shaders(rt);
+    if (rt->desc.cook_assets && !compile_shift_shaders(rt)) {
+        kly_runtime_destroy(rt);
+        return NULL;
+    }
     if (rt->desc.audio) rt->audio = kly_audio_create(&(KlyAudioDesc){ 0 });
     rt_game_api_init(rt);
     rt->modules = kly_module_host_create(&(KlyModuleHostDesc){ .ecs = rt->ecs, .first_module_id = RT_GAME_MODULE_BASE,
