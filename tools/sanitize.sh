@@ -142,6 +142,6 @@ for suite in "${suites[@]}"; do
     "$cc" "${flags[@]}" "$root/tests/test_$suite.c" "$root/tests/test_main.c" "${objs[@]}" \
         "${tp_libs[@]}" -o "$exe" "${libs[@]}"
     echo "== $suite"
-    ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1 "$exe" || status=1
+    ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1 kly_capped "$exe" || status=1
 done
 exit $status
