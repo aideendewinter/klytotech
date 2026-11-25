@@ -94,7 +94,7 @@ typedef struct SceneMaterial {
  * asset database. */
 typedef struct SceneAtlas {
     KlyHlodAtlas atlas;
-    uint64_t keys[3];
+    uint64_t keys[4]; /* base, normal, ORM, emission (0 = none) */
 } SceneAtlas;
 
 struct KlySceneBatch {
@@ -652,7 +652,9 @@ uint32_t kly_scene_batch_texture_count(const KlySceneBatch *b) {
 
 size_t kly_scene_batch_bytes(const KlySceneBatch *b) {
     if (!b) return 0;
-    size_t atlas = b->atlas.atlas.size ? (size_t)(b->atlas.atlas.mip_offset[b->atlas.atlas.mip_count - 1] + 4) * 3 : 0;
+    size_t atlas = b->atlas.atlas.size ? (size_t)(b->atlas.atlas.mip_offset[b->atlas.atlas.mip_count - 1] + 4) *
+                                             (b->atlas.atlas.emissive ? 4 : 3)
+                                       : 0;
     return b->batch.blob_size + sizeof(SceneMaterial) * b->mat_count + atlas;
 }
 
@@ -676,11 +678,13 @@ typedef struct CpuImage {
 } CpuImage;
 
 static bool atlas_image(const SceneAtlas *at, uint64_t key, CpuImage *out) {
-    for (int k = 0; k < 3 && at->atlas.size; k++) {
-        if (at->keys[k] != key) continue;
+    for (int k = 0; k < 4 && at->atlas.size; k++) {
+        if (!key || at->keys[k] != key) continue;
         uint32_t m = 0;
         while (m + 1 < at->atlas.mip_count && (at->atlas.size >> m) > ATLAS_SOURCE_PX) m++;
-        const uint8_t *px = (k == 0 ? at->atlas.base : k == 1 ? at->atlas.normal : at->atlas.orm) + at->atlas.mip_offset[m];
+        const uint8_t *img = k == 0 ? at->atlas.base : k == 1 ? at->atlas.normal : k == 2 ? at->atlas.orm : at->atlas.emissive;
+        if (!img) return false;
+        const uint8_t *px = img + at->atlas.mip_offset[m];
         uint32_t s = KLY_MAX(at->atlas.size >> m, 1u);
         out->rgba = NULL;
         out->view = (KlyAtlasImage){ s, s, px };
@@ -721,30 +725,31 @@ static bool load_cpu_image(const KlySceneAssets *a, uint64_t guid, KlySceneHlod 
 }
 
 /* Bakes an atlas for a freshly simplified node: h->mats become the atlas
- * material plus the kept (transparent) source materials. */
+ * material (0), the atlas drawn alpha-blended (1, the baked transparent
+ * sources), then the source materials (still referenced, as material + 2,
+ * only by triangles the bake couldn't place). */
 static void hlod_atlas(const KlySceneAssets *a, KlySceneHlod *h, KlySceneHlod *const *children, uint32_t nchildren) {
     if (!h->mesh.index_count || !h->mat_count) return;
     uint32_t nsrc = h->mat_count;
     KlyHlodAtlasMaterial *am = KLY_NEW_ARRAY(KlyHlodAtlasMaterial, h->mat_count);
-    CpuImage *imgs = KLY_NEW_ARRAY(CpuImage, (size_t)h->mat_count * 4);
+    CpuImage *imgs = KLY_NEW_ARRAY(CpuImage, (size_t)h->mat_count * 5);
     bool double_sided = false;
     for (uint32_t m = 0; m < h->mat_count; m++) {
         const SceneMaterial *sm = &h->mats[m];
         am[m].desc = sm->desc;
         double_sided |= (sm->desc.flags & KLY_RENDER_MATERIAL_DOUBLE_SIDED) != 0;
-        static const int slots[4] = { TEX_BASE, TEX_NORMAL, TEX_MR, TEX_OCCLUSION };
-        KlyAtlasImage *views[4] = { &am[m].base, &am[m].normal, &am[m].metal_rough, &am[m].occlusion };
-        for (int k = 0; k < 4; k++)
-            if (load_cpu_image(a, sm->tex[slots[k]], children, nchildren, &imgs[m * 4 + k])) *views[k] = imgs[m * 4 + k].view;
+        static const int slots[5] = { TEX_BASE, TEX_NORMAL, TEX_MR, TEX_OCCLUSION, TEX_EMISSIVE };
+        KlyAtlasImage *views[5] = { &am[m].base, &am[m].normal, &am[m].metal_rough, &am[m].occlusion, &am[m].emissive };
+        for (int k = 0; k < 5; k++)
+            if (load_cpu_image(a, sm->tex[slots[k]], children, nchildren, &imgs[m * 5 + k])) *views[k] = imgs[m * 5 + k].view;
     }
     KlyHlodAtlas atlas;
     if (kly_hlod_bake_atlas(&h->mesh, am, h->mat_count, HLOD_ATLAS_SIZE, &atlas)) {
         uint64_t mh = kly_hlod_mesh_hash(&h->mesh);
         SceneAtlas sa = { atlas, { kly_hash_combine(mh, 0x61746c6173ull), kly_hash_combine(mh, 0x61746c6e6dull),
-                                   kly_hash_combine(mh, 0x61746f726dull) } };
-        /* material 0: the atlas; then every source material (only the
-         * transparent ones are still referenced, as material + 1) */
-        SceneMaterial *mats = KLY_NEW_ARRAY(SceneMaterial, h->mat_count + 1);
+                                   kly_hash_combine(mh, 0x61746f726dull),
+                                   atlas.emissive ? kly_hash_combine(mh, 0x6174656d6973ull) : 0 } };
+        SceneMaterial *mats = KLY_NEW_ARRAY(SceneMaterial, h->mat_count + 2);
         SceneMaterial *am0 = &mats[0];
         *am0 = (SceneMaterial){ .desc = { .base_color = { 1, 1, 1, 1 }, .roughness = 1, .metallic = 1, .normal_scale = 1,
                                           .occlusion_strength = 1, .base_color_texture = KLY_BINDLESS_NONE } };
@@ -757,13 +762,20 @@ static void hlod_atlas(const KlySceneAssets *a, KlySceneHlod *h, KlySceneHlod *c
         am0->tex[TEX_NORMAL] = sa.keys[1];
         am0->tex[TEX_MR] = sa.keys[2];
         am0->tex[TEX_OCCLUSION] = sa.keys[2]; /* R of the ORM image */
-        memcpy(mats + 1, h->mats, sizeof(SceneMaterial) * h->mat_count);
+        if (atlas.emissive) {
+            am0->tex[TEX_EMISSIVE] = sa.keys[3];
+            am0->desc.emissive = kly_v3(atlas.emissive_scale, atlas.emissive_scale, atlas.emissive_scale);
+        }
+        /* material 1: the baked transparent sources, blended (base alpha = opacity) */
+        mats[1] = *am0;
+        mats[1].desc.flags = (am0->desc.flags & ~(uint32_t)KLY_RENDER_MATERIAL_ALPHA_MASK) | KLY_RENDER_MATERIAL_ALPHA_BLEND;
+        memcpy(mats + 2, h->mats, sizeof(SceneMaterial) * h->mat_count);
         kly_free(h->mats);
         h->mats = mats;
-        h->mat_count++;
+        h->mat_count += 2;
         h->atlas = sa;
     }
-    for (uint32_t i = 0; i < nsrc * 4; i++) kly_free(imgs[i].rgba);
+    for (uint32_t i = 0; i < nsrc * 5; i++) kly_free(imgs[i].rgba);
     kly_free(imgs);
     kly_free(am);
 }
@@ -778,6 +790,10 @@ static void scene_atlas_copy(SceneAtlas *dst, const SceneAtlas *src) {
     memcpy(dst->atlas.base, src->atlas.base, (size_t)bytes);
     memcpy(dst->atlas.normal, src->atlas.normal, (size_t)bytes);
     memcpy(dst->atlas.orm, src->atlas.orm, (size_t)bytes);
+    if (src->atlas.emissive) {
+        dst->atlas.emissive = kly_alloc((size_t)bytes);
+        memcpy(dst->atlas.emissive, src->atlas.emissive, (size_t)bytes);
+    }
 }
 
 /* ---- HLOD ---- */
@@ -949,15 +965,16 @@ typedef KlyVec(uint64_t) U64Vec;
 /* An atlas image of the batch as a texture (key = the atlas key). */
 static uint32_t atlas_ref(KlyRenderer *r, const SceneAtlas *at, uint64_t key, bool linear, U64Vec *refs) {
     int kind = -1;
-    for (int k = 0; k < 3; k++)
-        if (at->keys[k] == key) kind = k;
-    if (kind < 0) return KLY_BINDLESS_NONE;
+    for (int k = 0; k < 4; k++)
+        if (key && at->keys[k] == key) kind = k;
+    if (kind < 0 || (kind == 3 && !at->atlas.emissive)) return KLY_BINDLESS_NONE;
+    if (kind == 3) linear = true; /* emission is stored linear (times the material's emissive scale) */
     uint64_t tkey = kly_hash_combine(key, linear ? 0x6c696e656172ull : 0x73726762ull);
     uint32_t idx;
     if (kly_renderer_texture_find(r, tkey) != KLY_BINDLESS_NONE) {
         idx = kly_renderer_texture_acquire(r, tkey, NULL);
     } else {
-        const uint8_t *px = kind == 0 ? at->atlas.base : kind == 1 ? at->atlas.normal : at->atlas.orm;
+        const uint8_t *px = kind == 0 ? at->atlas.base : kind == 1 ? at->atlas.normal : kind == 2 ? at->atlas.orm : at->atlas.emissive;
         KlyTextureMip mips[16];
         for (uint32_t m = 0; m < at->atlas.mip_count; m++) {
             uint32_t s = KLY_MAX(at->atlas.size >> m, 1u);
@@ -975,7 +992,7 @@ static uint32_t atlas_ref(KlyRenderer *r, const SceneAtlas *at, uint64_t key, bo
 static uint32_t texture_ref(KlySceneAssets *a, KlyRenderer *r, const SceneAtlas *atlas, uint64_t guid, bool linear, U64Vec *refs) {
     if (!guid) return KLY_BINDLESS_NONE;
     if (atlas->atlas.size) {
-        for (int k = 0; k < 3; k++)
+        for (int k = 0; k < 4; k++)
             if (atlas->keys[k] == guid) return atlas_ref(r, atlas, guid, linear, refs);
     }
     /* Keyed by the cook too: a recooked image is a new texture, while zones

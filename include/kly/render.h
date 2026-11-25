@@ -352,12 +352,16 @@ uint64_t kly_hlod_mesh_hash(const KlyHlodMesh *m);
  * by dominant axis and connectivity, projected flat, shelf-packed at the
  * largest texel density that fits) and bakes its source materials into it
  * on the CPU: base colour (alpha of masked materials), tangent-space
- * normal (the source normal maps moved into the charts' frames) and ORM
- * (R occlusion, G roughness, B metallic: factors times textures). The mesh
- * is replaced: submesh 0 uses material 0 (the atlas); triangles of
- * alpha-blended materials are kept as further submeshes with material
- * (source + 1) and their own UVs. Deterministic. False (mesh untouched)
- * when nothing can be baked or the charts don't fit. Emission is not baked. */
+ * normal (the source normal maps moved into the charts' frames), ORM
+ * (R occlusion, G roughness, B metallic: factors times textures) and
+ * emission (factor times texture, linear, stored divided by
+ * emissive_scale, the largest emitted value, so HDR emission survives
+ * RGBA8). The mesh is replaced: submesh 0 uses material 0 (the opaque or
+ * masked atlas); triangles of alpha-blended materials are baked into the
+ * same atlas in charts of their own (base alpha = their opacity) and
+ * become submesh 1 with material 1 (the atlas drawn alpha-blended).
+ * Deterministic. False (mesh untouched) when nothing can be baked or the
+ * charts don't fit. */
 
 typedef struct KlyAtlasImage {
     uint32_t width, height; /* 0 = none */
@@ -366,16 +370,19 @@ typedef struct KlyAtlasImage {
 
 typedef struct KlyHlodAtlasMaterial {
     KlyMaterialDesc desc; /* factors and flags (its texture indices are ignored) */
-    KlyAtlasImage base, normal, metal_rough, occlusion;
+    KlyAtlasImage base, normal, metal_rough, occlusion, emissive;
 } KlyHlodAtlasMaterial;
 
 typedef struct KlyHlodAtlas {
     uint32_t size, mip_count;
     uint8_t *base, *normal, *orm; /* RGBA8, mips concatenated, largest first */
+    uint8_t *emissive;            /* RGBA8 (linear, times emissive_scale), NULL when nothing emits */
+    float emissive_scale;
     uint64_t mip_offset[16];
     bool alpha_mask;              /* a source was alpha-masked: base alpha is coverage */
     float alpha_cutoff;
-    uint32_t kept;                /* transparent submeshes kept */
+    uint32_t kept;                /* source submeshes kept as they were (0: alpha-blended ones are baked too) */
+    uint32_t blended;             /* triangles in the alpha-blended submesh (1) */
     float density;                /* texels per metre */
 } KlyHlodAtlas;
 

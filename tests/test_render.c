@@ -340,7 +340,7 @@ KLY_TEST(render_hlod_atlas_bakes_materials) {
     box.nsub = 1;
     KlyHlodSource src[2] = { { mesh_view(&g), at(0, 0, 0) }, { mesh_view(&box), at(8, 3, 8) } };
     KlyHlodDesc d = { .sources = src, .source_count = 2, .target_ratio = 0.3f };
-    /* material 0: a red/green checker texture; 1: plain blue; 2: transparent */
+    /* material 0: a red/green checker texture; 1: plain blue, glowing (HDR); 2: transparent */
     uint8_t checker[4 * 4 * 4];
     for (int i = 0; i < 16; i++) {
         bool odd = ((i % 4) + (i / 4)) & 1;
@@ -349,7 +349,7 @@ KLY_TEST(render_hlod_atlas_bakes_materials) {
     }
     KlyHlodAtlasMaterial mats[3] = {
         { .desc = { .base_color = { 1, 1, 1, 1 }, .roughness = 0.5f, .metallic = 0 }, .base = { 4, 4, checker } },
-        { .desc = { .base_color = { 0, 0, 1, 1 }, .roughness = 0.8f, .metallic = 1 } },
+        { .desc = { .base_color = { 0, 0, 1, 1 }, .roughness = 0.8f, .metallic = 1, .emissive = { 0, 3, 6 } } },
         { .desc = { .base_color = { 1, 1, 1, 0.5f }, .flags = KLY_RENDER_MATERIAL_ALPHA_BLEND } },
     };
     KlyHlodMesh a, b;
@@ -363,9 +363,20 @@ KLY_TEST(render_hlod_atlas_bakes_materials) {
     KLY_EXPECT_EQ_INT(aa.size, 256);
     KLY_EXPECT_EQ_INT(aa.mip_count, 9);
     KLY_REQUIRE(a.tangents != NULL);
-    KLY_REQUIRE(a.submesh_count == 2); /* the atlas, and the transparent box kept */
-    KLY_EXPECT(a.submeshes[0].material == 0 && a.submeshes[1].material == 3);
-    KLY_EXPECT_EQ_INT(aa.kept, 1);
+    KLY_REQUIRE(a.submesh_count == 2); /* the atlas, and the transparent box baked into it, drawn blended */
+    KLY_EXPECT(a.submeshes[0].material == 0 && a.submeshes[1].material == 1);
+    KLY_EXPECT_EQ_INT(aa.kept, 0);
+    KLY_EXPECT(aa.blended > 0 && aa.blended * 3 == a.submeshes[1].index_count);
+    /* the transparent box's texels keep its opacity; its UVs are in the atlas */
+    {
+        const uint32_t *ix = &a.indices[a.submeshes[1].first_index];
+        KlyVec2 uv = kly_v2((a.uvs[ix[0]].x + a.uvs[ix[1]].x + a.uvs[ix[2]].x) / 3, (a.uvs[ix[0]].y + a.uvs[ix[1]].y + a.uvs[ix[2]].y) / 3);
+        const uint8_t *px = &aa.base[((int)(uv.y * 256) * 256 + (int)(uv.x * 256)) * 4];
+        KLY_EXPECT(px[3] > 110 && px[3] < 145);
+    }
+    /* emission baked, normalised by its largest value (6) */
+    KLY_REQUIRE(aa.emissive != NULL);
+    KLY_EXPECT_NEAR(aa.emissive_scale, 6, 1e-4);
     fprintf(stderr, "    atlas: %u triangles, %.1f texels/m\n", a.index_count / 3, (double)aa.density);
     /* every atlas triangle's centre texel shows its source material */
     uint32_t checked = 0, wrong = 0;
@@ -386,6 +397,9 @@ KLY_TEST(render_hlod_atlas_bakes_materials) {
         /* the checker, bilinear: red and green in some mix, no blue */
         if (left && !(px[2] < 40 && px[0] + px[1] > 200 && orm[1] > 110 && orm[1] < 145)) wrong++;
         if (right && !(px[2] > 200 && px[0] < 40 && px[1] < 40 && orm[2] > 240)) wrong++;
+        const uint8_t *em = &aa.emissive[(y * 256 + x) * 4];
+        if (left && (em[0] > 5 || em[1] > 5 || em[2] > 5)) wrong++;
+        if (right && !(em[0] < 5 && abs((int)em[1] - 128) < 8 && em[2] > 245)) wrong++;
     }
     fprintf(stderr, "    atlas: %u triangle centres checked, %u wrong\n", checked, wrong);
     KLY_EXPECT(checked > 20);
@@ -809,6 +823,8 @@ KLY_TEST(render_mesh_lods_selected_by_screen_error) {
  * selects exactly what the CPU reference does. */
 KLY_TEST(render_mesh_lods_cover_merged_geometry) {
     TestMesh grid = make_grid(24, 8, 0.8f), small = make_grid(4, 2, 0.1f);
+    grid.subs[0] = (KlySubmesh){ 0, grid.ni, 0 }; /* one material: one source per instance */
+    grid.nsub = 1;
     enum { N = 6 };
     KlyCookMesh meshes[N + 1];
     KlyCookInstance inst[N + 1];
