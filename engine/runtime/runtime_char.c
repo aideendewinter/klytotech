@@ -24,7 +24,11 @@
  * Base: the generated base files are cooked into the project
  * (.klyto/cooked/character/humanoid.kcbase and humanoid_anatomy.kcbase) so
  * a shipped game reads them instead of generating; without them the base
- * is generated (and written there when the runtime cooks assets). The
+ * is generated on a background job (written there when the runtime cooks
+ * assets) and no tick waits for it: until it is ready each character shows
+ * a stand-in (kly_char_proxy_update: the body model's primitives on the
+ * same skeleton, so it animates), replaced by the real bake once the base
+ * arrives. Without a job system the base is generated in place. The
  * anatomy file loads only once a character needs it.
  *
  * Saves store KlyCharacter (parameters), never meshes: after a load the
@@ -34,6 +38,8 @@
 #include "kly/render.h"
 
 #include "runtime_internal.h"
+
+#include <stdatomic.h>
 
 typedef struct RtCharSlot {
     KlyEntity e;
@@ -47,6 +53,9 @@ typedef struct RtCharSlot {
     KlyAnimMesh *mesh;         /* job output (moved into the library when applied) */
     KlySkeleton *skel;
     bool busy, ready, seen;
+    uint8_t rest;              /* KlyCharRest of the skeleton and mesh last built */
+    KlyCharProxy *proxy;       /* the stand-in while the base is generated */
+    const KlyCharBake *proxy_bake; /* set while the stand-in is what is (to be) applied */
     uint64_t tex_guid[2];
     uint32_t tex_count;
 } RtCharSlot;
@@ -55,6 +64,10 @@ struct RtChar {
     KlyRuntime *rt;
     KlyCharBase *base;
     bool base_failed, anatomy_tried;
+    /* background generation of a base nobody cooked */
+    bool generating;
+    KlyCharBase *generated;
+    KlyJobCounter gen_counter;
     KlyQuery *q_char, *q_asset;
     KlyVec(RtCharSlot *) slots; /* sorted by entity */
     KlyJobCounter counter;
@@ -89,7 +102,37 @@ static bool cook_base(KlyRuntime *rt, const KlyCharBase *b) {
     return ok;
 }
 
-static KlyCharBase *load_base(KlyRuntime *rt, RtChar *c) {
+static void generate_job(void *arg) {
+    RtChar *c = arg;
+    c->generated = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
+}
+
+/* The base once it is there: loaded from the cooked files (or
+ * $KLY_CHAR_BASE_DIR) at once, else generated on a job (NULL meanwhile:
+ * `pending` says it is coming), else in place without a job system or
+ * when `wait` is set. */
+static KlyCharBase *load_base_ex(KlyRuntime *rt, RtChar *c, bool wait, bool *pending);
+
+static KlyCharBase *load_base(KlyRuntime *rt, RtChar *c) { return load_base_ex(rt, c, true, NULL); }
+
+static KlyCharBase *load_base_ex(KlyRuntime *rt, RtChar *c, bool wait, bool *pending) {
+    if (pending) *pending = false;
+    if (c->generating) {
+        if (!wait && atomic_load(&c->gen_counter.pending) > 0) {
+            if (pending) *pending = true;
+            return NULL;
+        }
+        kly_job_wait(rt->jobs, &c->gen_counter);
+        c->generating = false;
+        c->base = c->generated;
+        c->generated = NULL;
+        if (c->base && rt->desc.cook_assets) cook_base(rt, c->base);
+        if (!c->base) {
+            c->base_failed = true;
+            kly_log_error("runtime: no character base");
+        }
+        return c->base;
+    }
     if (c->base || c->base_failed) return c->base;
     KlyStrBuf core = { 0 }, anat = { 0 };
     base_paths(rt, &core, &anat);
@@ -100,6 +143,17 @@ static KlyCharBase *load_base(KlyRuntime *rt, RtChar *c) {
         kly_path_join(&p, env, "humanoid.kcbase");
         c->base = kly_char_base_read(kly_sb_cstr(&p));
         kly_sb_free(&p);
+    }
+    if (!c->base && !wait && rt->jobs) {
+        /* nothing cooked: generate in the background (deterministic, same
+         * bytes everywhere); stand-ins show meanwhile */
+        c->generating = true;
+        kly_job_submit(rt->jobs, generate_job, c, KLY_JOB_LOW, &c->gen_counter);
+        kly_log_info("runtime: no cooked character base; generating it in the background");
+        kly_sb_free(&core);
+        kly_sb_free(&anat);
+        if (pending) *pending = true;
+        return NULL;
     }
     if (!c->base) {
         /* nothing cooked: generate (deterministic, same bytes everywhere) */
@@ -174,6 +228,7 @@ static void release_textures(KlyRuntime *rt, RtCharSlot *s) {
 static void slot_free(KlyRuntime *rt, RtCharSlot *s) {
     release_textures(rt, s);
     kly_char_baker_destroy(s->baker);
+    kly_char_proxy_destroy(s->proxy);
     kly_char_fini(&s->want);
     kly_anim_mesh_destroy(s->mesh);
     kly_skeleton_destroy(s->skel);
@@ -186,11 +241,14 @@ static void bake_job(void *arg) {
     RtCharSlot *s = arg;
     s->dirty = kly_char_baker_update(s->baker, &s->want, &s->opt);
     const KlyCharBake *b = kly_char_baker_result(s->baker);
-    if (b && (s->dirty & ~(uint32_t)(KLY_CHAR_DIRTY_MORPH_WEIGHTS))) {
-        if (s->dirty & (KLY_CHAR_DIRTY_POSITIONS | KLY_CHAR_DIRTY_TOPOLOGY | KLY_CHAR_DIRTY_SKELETON | KLY_CHAR_DIRTY_MORPHS |
-                        KLY_CHAR_DIRTY_MATERIALS | KLY_CHAR_DIRTY_TEXTURES))
-            s->mesh = kly_char_bake_anim_mesh(b, "character", lib_id(s, "char.mesh"));
-        if (s->dirty & KLY_CHAR_DIRTY_SKELETON) s->skel = kly_char_bake_skeleton(b);
+    KlyCharRest rest = s->want.aligned_rest ? KLY_CHAR_REST_BONE_ALIGNED : KLY_CHAR_REST_IDENTITY;
+    bool rest_changed = b && rest != (KlyCharRest)s->rest;
+    if (b && ((s->dirty & ~(uint32_t)(KLY_CHAR_DIRTY_MORPH_WEIGHTS)) || rest_changed)) {
+        if (rest_changed || (s->dirty & (KLY_CHAR_DIRTY_POSITIONS | KLY_CHAR_DIRTY_TOPOLOGY | KLY_CHAR_DIRTY_SKELETON |
+                                         KLY_CHAR_DIRTY_MORPHS | KLY_CHAR_DIRTY_MATERIALS | KLY_CHAR_DIRTY_TEXTURES)))
+            s->mesh = kly_char_bake_anim_mesh_ex(b, "character", lib_id(s, "char.mesh"), rest);
+        if (rest_changed || (s->dirty & KLY_CHAR_DIRTY_SKELETON)) s->skel = kly_char_bake_skeleton_ex(b, rest);
+        s->rest = (uint8_t)rest;
     }
     s->ready = true;
 }
@@ -239,7 +297,7 @@ static void apply_materials(KlyRuntime *rt, RtChar *c, RtCharSlot *s, const KlyC
 
 static void apply(KlyRuntime *rt, RtChar *c, RtCharSlot *s) {
     s->ready = s->busy = false;
-    const KlyCharBake *b = kly_char_baker_result(s->baker);
+    const KlyCharBake *b = s->proxy_bake ? s->proxy_bake : kly_char_baker_result(s->baker);
     if (!b || !kly_entity_alive(rt->ecs, s->e)) {
         kly_anim_mesh_destroy(s->mesh);
         kly_skeleton_destroy(s->skel);
@@ -266,7 +324,7 @@ static void apply(KlyRuntime *rt, RtChar *c, RtCharSlot *s) {
     for (uint32_t i = 0; anim && i < b->morph_count; ++i)
         if (b->morphs[i].kind == KLY_CHAR_MORPH_SHAPE) kly_anim_set_morph(anim, s->e, b->morphs[i].name, b->morphs[i].weight);
     s->applied_hash = s->want_hash;
-    c->bakes++;
+    if (!s->proxy_bake) c->bakes++;
 }
 
 void rt_char_apply(KlyRuntime *rt) {
@@ -343,13 +401,34 @@ void rt_char_schedule(KlyRuntime *rt) {
             uint64_t h = kly_hash_combine(kly_char_hash(&ch[i]), kly_hash_bytes(&opt.gates, sizeof opt.gates, 0x9a7e));
             h = kly_hash_combine(h, ((uint64_t)opt.texture_size << 1) | opt.no_textures);
             if (h == s->want_hash) continue;
-            if (!load_base(rt, c)) continue;
+            bool pending;
+            if (!load_base_ex(rt, c, false, &pending)) {
+                /* the base is being generated: a stand-in, applied next tick
+                 * like a bake (want_hash marks it, so the real bake follows) */
+                uint64_t ph = h ^ 0x5052u;
+                if (!pending || ph == s->want_hash) continue;
+                if (!s->proxy) s->proxy = kly_char_proxy_create();
+                if (!s->key) {
+                    uint64_t guid = kly_entity_guid(rt->ecs, e);
+                    s->key = guid ? guid : kly_hash_u64(e);
+                }
+                s->proxy_bake = kly_char_proxy_update(s->proxy, &ch[i], &g);
+                s->mesh = kly_char_bake_anim_mesh(s->proxy_bake, "character", lib_id(s, "char.mesh"));
+                s->skel = kly_char_bake_skeleton(s->proxy_bake);
+                s->dirty = KLY_CHAR_DIRTY_MATERIALS;
+                s->rest = KLY_CHAR_REST_IDENTITY;
+                s->want_hash = ph;
+                s->busy = s->ready = true;
+                continue;
+            }
+            s->proxy_bake = NULL;
             /* anatomy targets once a body uses chest form or detail */
             if (kly_char_is_adult(&ch[i]) && (ch[i].anatomy.chest_size > 0 || kly_char_nudity_allowed(&ch[i], &g))) need_anatomy(rt, c);
             if (!s->baker) {
                 s->baker = kly_char_baker_create(c->base);
                 uint64_t guid = kly_entity_guid(rt->ecs, e);
                 s->key = guid ? guid : kly_hash_u64(e);
+                s->rest = 0xff; /* after a stand-in: build the skeleton and mesh */
             }
             kly_char_copy(&s->want, &ch[i]);
             s->opt = opt;
@@ -390,6 +469,8 @@ RtChar *rt_char_create(KlyRuntime *rt) {
 void rt_char_destroy(KlyRuntime *rt, RtChar *c) {
     if (!c) return;
     if (rt->jobs) kly_job_wait(rt->jobs, &c->counter);
+    if (c->generating) kly_job_wait(rt->jobs, &c->gen_counter);
+    kly_char_base_free(c->generated);
     kly_vec_foreach(RtCharSlot *, sp, &c->slots) slot_free(rt, *sp);
     kly_vec_free(&c->slots);
     kly_query_free(rt->ecs, c->q_char);
@@ -424,5 +505,7 @@ KlyRuntimeCharStats kly_runtime_char_stats(const KlyRuntime *rt) {
     st.bakes = rt->char_bakes->bakes;
     st.texture_uploads = rt->char_bakes->uploads;
     st.base_loaded = rt->char_bakes->base != NULL;
+    st.base_generating = rt->char_bakes->generating;
+    kly_vec_foreach(RtCharSlot *, sp, &rt->char_bakes->slots) st.stand_ins += (*sp)->proxy_bake != NULL;
     return st;
 }
