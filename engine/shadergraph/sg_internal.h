@@ -180,6 +180,10 @@ typedef struct SgEvalIn {
 /* out[k] receives output k. False when the op can't be evaluated. */
 bool sg_eval_op(uint32_t op, const SgEvalIn *in, float out[SG_MAX_OUT][4]);
 static inline bool sg_op_exact(uint32_t op) { return op > SG_OP_NONE && op < SG_OP_EXACT_END; }
+/* Transcendental ops (exp, exp2, log, log2, sin, cos, tan, asin, acos,
+ * atan, rsqrt, round, pow) at points where the result is exact and every
+ * implementation agrees (sg_eval.c); false otherwise. */
+bool sg_eval_exact_special(uint32_t op, const SgEvalIn *in, float out[SG_MAX_OUT][4]);
 
 /* ---- numbers ---- */
 

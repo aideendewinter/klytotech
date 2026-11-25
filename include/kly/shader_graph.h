@@ -24,8 +24,19 @@
  * dependency order, with temporaries named after node ids and numbers
  * printed shortest-round-trip, so the same graph gives the same bytes.
  * Exactly representable operations on constants (arithmetic, min/max,
- * clamps, lerps, swizzles, vector building, sqrt) are folded; others are
- * left to slangc so results never depend on the host's libm. Subgraphs
+ * clamps, lerps, swizzles, vector building, sqrt) are folded, and so are
+ * transcendental ones (exp, log, trig, pow, rsqrt, round) at points where
+ * their result is exact for every implementation (exp(0), exp2 of an
+ * integer, log2 of a power of two, pow of a power of two by an integer,
+ * ...); other transcendental values are left to slangc, because neither
+ * the host's libm nor GPU instructions are correctly rounded, so a folded
+ * value would differ by host and from what the GPU computes unfolded.
+ * Partially constant expressions are simplified algebraically: identities
+ * (x + 0, x * 1, x / 1, lerp at t = 0 or 1, pow(x, 1), clamp(x, 0, 1) as
+ * saturate, branches on constant conditions, and/or with a constant) and
+ * constant parts computed once (a remap or inverse lerp with constant
+ * ranges becomes a multiply-add with folded scale and offset, a division by
+ * a power of two a multiplication). Subgraphs
  * become Slang functions (one per stage that uses them), custom Slang nodes
  * functions with their declared pins and the code inlined under a #line
  * directive naming the node, so slangc errors map back to nodes (and lines
@@ -94,6 +105,7 @@ typedef struct KlyShaderGraphOutput {
     KlyGraphDiagList diags;
     KlyShaderGraphLineList lines; /* generated line -> node, for lines that belong to a node */
     uint32_t folded;              /* constant-folded node outputs */
+    uint32_t simplified;          /* partially constant outputs simplified */
     uint32_t emitted;             /* nodes that produced code */
 } KlyShaderGraphOutput;
 
