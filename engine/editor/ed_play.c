@@ -351,14 +351,15 @@ bool kly_editor_play_start(KlyEditor *ed) {
     p->prof_count = 0;
     p->modules_ok = p->modules_failed = 0;
     /* The child's runtime reads the project and world files from disk, so
-     * structural edits (new zones, edges, names, terrain settings) are saved
-     * first; zone content and terrain tiles, saved or not, travel in the
-     * snapshot. */
+     * structural edits (new zones, edges, names, terrain settings) and the
+     * animation clips are saved first; zone content and terrain tiles, saved
+     * or not, travel in the snapshot. */
     engine_include(p->include, sizeof p->include);
     kly_sb_clear(&p->snap);
     kly_sb_clear(&p->blob);
     snapshot(ed, p->include, &p->snap, &p->blob);
     kly_project_save(ed->project, ed->root);
+    ed_anim_save(ed); /* edited clips and layers: the child's runtime loads .kanim files */
     /* Cooks: whatever changed since the last poll is scheduled now. */
     kly_editor_assets_poll(ed);
     /* Game modules: built on a worker thread with the runtime's build. */

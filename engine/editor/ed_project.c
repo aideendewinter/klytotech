@@ -258,6 +258,7 @@ static void begin_project(KlyEditor *ed, const char *root) {
     ed->build = ed_build_create(ed);
     ed->terrain = ed_terrain_create(ed);
     ed->assets = ed_asset_db_open(ed);
+    ed->anim = ed_anim_create(ed);
     layout_load(ed);
     ed_recents_touch(ed, kly_project_name(ed->project), root);
     KlyZoneKey start = kly_project_start_zone(ed->project);
@@ -364,6 +365,7 @@ bool kly_editor_save(KlyEditor *ed) {
     if (!ed->project) return false;
     bool ok = ed_terrain_save(ed); /* settings go into the world files */
     ok &= ed_zones_save_all(ed);
+    ok &= ed_anim_save(ed);
     ok &= kly_project_save(ed->project, ed->root);
     ed_layout_save(ed);
     if (ok) ed_toast(ed, "Saved %s", kly_project_name(ed->project));
@@ -379,6 +381,8 @@ void kly_editor_close_project(KlyEditor *ed) {
     ed_zones_fini(ed);
     kly_undo_destroy(ed->undo);
     ed->undo = NULL;
+    ed_anim_destroy(ed->anim); /* after the undo history (its commands point at it) */
+    ed->anim = NULL;
     ed_terrain_destroy(ed->terrain);
     ed->terrain = NULL;
     ed_gpu_set_assets(ed->gpu, NULL, 0); /* the renderer's zones go before the database */

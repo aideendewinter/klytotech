@@ -21,6 +21,7 @@
  * All positions are in the active zone's local space; other zones are
  * offset by the exact difference of their origins. The camera never picks
  * the active zone: only explicit choices do. */
+#include "ed_anim.h"
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "ed_types.h"
@@ -129,6 +130,10 @@ static void line3(KlyEditor *ed, ImDrawList *dl, KlyVec3 a, KlyVec3 b, ImU32 col
     }
 }
 
+void ed_viewport_line(KlyEditor *ed, void *draw_list, KlyVec3 a, KlyVec3 b, uint32_t col, float thick) {
+    line3(ed, draw_list, a, b, col, thick, 0);
+}
+
 static void box3(KlyEditor *ed, ImDrawList *dl, KlyAabb b, ImU32 col, float thick, float dash) {
     KlyVec3 c[8];
     for (int i = 0; i < 8; i++)
@@ -206,6 +211,9 @@ static void extract(KlyEditor *ed) {
     kly_vec_clear(&s->boxes);
     kly_vec_clear(&g_pick);
     kly_vec_clear(&s->meshes);
+    kly_vec_clear(&s->skins);
+    kly_vec_clear(&s->skin_matrices);
+    kly_vec_clear(&s->skin_weights);
     s->view = ed_viewport_view(ed);
     s->proj = ed_viewport_proj(ed);
     s->cam_pos = ed->vp.cam.pos;
@@ -236,7 +244,10 @@ static void extract(KlyEditor *ed) {
                     /* Children are placed relative to their parent: meshes
                      * with the full parent transform, proxy boxes without
                      * inheriting the parent's box size. */
-                    KlyMat4 m = kly_transform_matrix(t[i]), full = m;
+                    /* the animation preview's transform (never written to the ECS) */
+                    KlyTransform own = t[i];
+                    ed_anim_preview_transform(ed, e, &own);
+                    KlyMat4 m = kly_transform_matrix(own), full = m;
                     KlyEntity parent = kly_target(ed->ecs, e, KLY_ID(ChildOf), 0);
                     for (int d = 0; parent && d < 16; d++) {
                         const KlyTransform *pt = kly_get(ed->ecs, parent, KlyTransform);
@@ -254,7 +265,12 @@ static void extract(KlyEditor *ed) {
                     if (selected) c = mix_rgba(c, accent, 0.55f);
                     KlyMat4 pick = m;
                     const KlyStaticMesh *sm = kly_get(ed->ecs, e, KlyStaticMesh);
-                    if (sm && sm->asset) {
+                    KlyAabb skb;
+                    if (ed_anim_scene_skin(ed, e, full, s->zones.len, selected, &skb)) {
+                        /* animated: skinned on the GPU with the preview's pose */
+                        pick = kly_mat4_mul(full, kly_mat4_trs(kly_aabb_center(skb), kly_quat_identity(),
+                                                               kly_v3_max(kly_v3_sub(skb.max, skb.min), kly_v3(0.01f, 0.01f, 0.01f))));
+                    } else if (sm && sm->asset) {
                         /* the real mesh (its proxy box if the asset isn't cooked) */
                         kly_vec_push(&s->meshes, ((EdSceneMesh){ .model = sm->asset, .mesh = sm->mesh, .transform = full,
                                                                  .proxy = m, .proxy_color = c, .zone = s->zones.len,
@@ -563,9 +579,11 @@ static void overlays(KlyEditor *ed, ImDrawList *dl) {
             if (p->e != ed->selected) continue;
             KlyAabb b = kly_aabb_transform((KlyAabb){ kly_v3(-0.5f, -0.5f, -0.5f), kly_v3(0.5f, 0.5f, 0.5f) }, p->model);
             box3(ed, dl, b, tc(ed, ED_COL_ACCENT_HOVER), 1.5f, 0);
-            if (p->zone == ed->zones.active) gizmo_draw(ed, dl, kly_v3(p->model.m[12], p->model.m[13], p->model.m[14]));
+            if (p->zone == ed->zones.active && !ed_anim_pose_active(ed))
+                gizmo_draw(ed, dl, kly_v3(p->model.m[12], p->model.m[13], p->model.m[14]));
         }
     }
+    ed_anim_viewport_overlay(ed, dl);
     ed_build_overlay(ed, dl);
     ed_terrain_overlay(ed, dl);
 }
@@ -632,7 +650,9 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     ed_ext_viewport_tools(ed);
 
     /* Input. */
-    if ((!vp->hovered && !vp->dragging) || vp->drag_scripted) return;
+    EdAnim *anim = ed_anim(ed);
+    bool posing = anim && (anim->pose_dragging || anim->ik_dragging);
+    if ((!vp->hovered && !vp->dragging && !posing) || vp->drag_scripted) return;
     ImGuiIO *io = igGetIO_Nil();
     camera_input(ed, io->DeltaTime);
     ImVec2 mouse = igGetMousePos();
@@ -647,6 +667,7 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
         ed_terrain_viewport_input(ed, ro, rd, igIsMouseClicked_Bool(0, false), igIsMouseDown_Nil(0), igIsMouseReleased_Nil(0));
         return;
     }
+    if (!vp->dragging && ed_anim_viewport_input(ed, ro, rd, mouse.x, mouse.y)) return; /* pose mode */
     if (vp->dragging) {
         if (igIsMouseDown_Nil(0)) {
             drag_update(ed, ro, rd, io->MouseDelta);
