@@ -27,11 +27,17 @@
  * zone is recooked, which uploads recooked images as new textures (the
  * renderer keys them by GUID and cook key).
  *
+ * Skinned meshes (animated entities) are skinned on the GPU like the
+ * runtime does (kly/anim_gpu.h): one instance per entity, its palette and
+ * morph weights updated every frame from the animation preview, drawn as
+ * its own zone (and outlined when selected).
+ *
  * Thumbnails (Assets panel): a model is rendered on its own through the
  * same FULL path into a small view; an image is uploaded through the
  * renderer's texture cache. ed_gpu.c copies either into the tile. Their
  * temporary zones and textures are released a few frames later. */
 #include "ed_internal.h"
+#include "kly/anim_gpu.h"
 #include "kly/assets.h"
 #include "kly/log.h"
 #include "kly/render.h"
@@ -54,6 +60,12 @@ typedef struct Retired {
     uint64_t texture_key; /* renderer texture reference, 0 = none */
     uint32_t frames;      /* frames left */
 } Retired;
+
+typedef struct SkinInst {
+    uint64_t key, mesh_gen;
+    KlySkinInstance *inst;
+    bool used;
+} SkinInst;
 
 typedef struct TierPipe {
     KlyFormat format;
@@ -81,6 +93,10 @@ struct EdSceneGpu {
     KlyVec(Retired) retired;
     TierPipe tier_pipes[2];
     uint32_t tier_pipe_count;
+    /* skinned meshes */
+    KlySkinGpu *skin;
+    bool skin_failed;
+    KlyVec(SkinInst) skins;
     /* unit cube centred on the origin */
     KlyVec3 pos[24], nrm[24];
     KlyVec2 uv[24];
@@ -152,8 +168,14 @@ void ed_scene_gpu_frame_end(EdSceneGpu *s) {
     if (s) retired_flush(s, false);
 }
 
+static void skins_free(EdSceneGpu *s) {
+    kly_vec_foreach(SkinInst, k, &s->skins) kly_skin_instance_destroy(s->skin, k->inst);
+    kly_vec_clear(&s->skins);
+}
+
 /* Zones hold texture references from the library: drop them before it. */
 static void assets_close(EdSceneGpu *s) {
+    skins_free(s);
     kly_vec_foreach(CachedZone, z, &s->zones) zone_free(s, z);
     kly_vec_clear(&s->zones);
     selection_free(s);
@@ -190,6 +212,9 @@ void ed_scene_gpu_destroy(EdSceneGpu *s) {
     kly_vec_free(&s->zones);
     kly_map_free(&s->path_models);
     kly_terrain_renderer_destroy(s->terrain);
+    skins_free(s);
+    kly_vec_free(&s->skins);
+    kly_skin_gpu_destroy(s->skin);
     if (s->renderer) {
         kly_view_history_destroy(s->renderer, s->history);
         kly_renderer_destroy(s->renderer);
@@ -480,12 +505,85 @@ static KlyRgTexture add_tiers(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *s
     return out;
 }
 
+/* Material factors of the model a skinned mesh came from (as the runtime). */
+static uint32_t skin_materials(EdSceneGpu *s, uint64_t model, KlyMaterialDesc *out, uint32_t cap) {
+    uint32_t n = 0;
+    KlyMappedFile f;
+    if (s->db && model && kly_assets_map(s->db, model, &f)) {
+        KlyModelView v;
+        if (kly_cooked_model_view(f.data, f.size, &v))
+            for (; n < v.material_count && n < cap; ++n) {
+                const KlyCookedMaterial *m = &v.materials[n];
+                out[n] = (KlyMaterialDesc){ .base_color = kly_v4(m->base_color[0], m->base_color[1], m->base_color[2], m->base_color[3]),
+                                            .roughness = m->roughness, .metallic = m->metallic,
+                                            .base_color_texture = KLY_BINDLESS_NONE,
+                                            .flags = (m->flags & KLY_MATERIAL_DOUBLE_SIDED) ? KLY_RENDER_MATERIAL_DOUBLE_SIDED : 0,
+                                            .emissive = kly_v3(m->emissive[0], m->emissive[1], m->emissive[2]) };
+            }
+        kly_cooked_unmap(&f);
+    }
+    if (!n) out[n++] = (KlyMaterialDesc){ .base_color = kly_v4(0.7f, 0.7f, 0.7f, 1), .roughness = 0.8f,
+                                          .base_color_texture = KLY_BINDLESS_NONE };
+    return n;
+}
+
+typedef KlyVec(KlyViewZone) ViewZoneVec;
+
+/* Skins the scene's animated meshes (one submission, before the view runs)
+ * and adds their zones; selected ones also go to `sel` for the outline. */
+static void add_skins(EdSceneGpu *s, const EdScene *scene, ViewZoneVec *vz, ViewZoneVec *sel) {
+    s->stats.skinned = 0;
+    kly_vec_foreach(SkinInst, k, &s->skins) k->used = false;
+    if (scene->skins.len && !s->skin && !s->skin_failed) {
+        s->skin = kly_skin_gpu_create(s->renderer);
+        s->skin_failed = s->skin == NULL;
+    }
+    if (s->skin) {
+        kly_vec_foreach(EdSceneSkin, sk, &scene->skins) {
+            SkinInst *k = NULL;
+            kly_vec_foreach(SkinInst, it, &s->skins) if (it->key == sk->key) k = it;
+            if (k && k->mesh_gen != sk->mesh_gen) {
+                kly_skin_instance_destroy(s->skin, k->inst);
+                k->inst = NULL;
+            }
+            if (!k) {
+                kly_vec_push(&s->skins, ((SkinInst){ .key = sk->key }));
+                k = &kly_vec_last(&s->skins);
+            }
+            if (!k->inst) {
+                KlyMaterialDesc mats[16];
+                uint32_t mc = skin_materials(s, sk->model, mats, 16);
+                k->inst = kly_skin_instance_create(s->skin, sk->mesh, mats, mc, KLY_SKINNING_LINEAR);
+                k->mesh_gen = sk->mesh_gen;
+            }
+            k->used = true;
+            if (!k->inst) continue;
+            kly_skin_instance_update(k->inst, &scene->skin_matrices.data[sk->first_matrix],
+                                     sk->morph_count ? &scene->skin_weights.data[sk->first_weight] : NULL);
+            KlyVec3 off = kly_v3_sub(scene->zones.data[sk->zone].offset, scene->cam_pos);
+            KlyViewZone z = { kly_skin_instance_zone(k->inst), off };
+            kly_vec_push(vz, z);
+            if (sk->selected) kly_vec_push(sel, z);
+            s->stats.skinned++;
+        }
+        kly_skin_gpu_execute(s->skin);
+    }
+    for (uint32_t i = 0; i < s->skins.len;) {
+        if (!s->skins.data[i].used) {
+            kly_skin_instance_destroy(s->skin, s->skins.data[i].inst);
+            kly_vec_swap_remove(&s->skins, i);
+        } else {
+            i++;
+        }
+    }
+}
+
 uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene) {
     if (!s || !s->renderer || !scene->width || !scene->height) return 0;
     s->stats.tinted_zones = 0;
     s->stats.meshes = s->stats.proxies = 0;
     kly_vec_foreach(CachedZone, c, &s->zones) c->used = false;
-    KlyVec(KlyViewZone) vz = { 0 };
+    ViewZoneVec vz = { 0 };
     InstVec inst = { 0 };
     ProxyVec boxes = { 0 };
     for (uint32_t i = 0; i < scene->zones.len; i++) {
@@ -515,6 +613,8 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
     }
     kly_vec_free(&inst);
     kly_vec_free(&boxes);
+    ViewZoneVec sel_skins = { 0 };
+    add_skins(s, scene, &vz, &sel_skins);
     /* Drop zones no longer resident. */
     for (uint32_t i = 0; i < s->zones.len;) {
         if (!s->zones.data[i].used) {
@@ -564,6 +664,13 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
         ov.zone_count = nsel;
         kly_render_add_outline(g, s->renderer, &ov, color, vo.depth, rgba_v4(scene->accent));
     }
+    if (sel_skins.len) {
+        KlyRenderView ov = rv;
+        ov.zones = sel_skins.data;
+        ov.zone_count = sel_skins.len;
+        kly_render_add_outline(g, s->renderer, &ov, color, vo.depth, rgba_v4(scene->accent));
+    }
+    kly_vec_free(&sel_skins);
     return color.id;
 }
 

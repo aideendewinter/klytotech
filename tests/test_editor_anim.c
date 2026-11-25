@@ -1,0 +1,972 @@
+/* The editor's animation tools, driven headlessly through UI anchors:
+ * the dope sheet (insert, move, scale, box select, delete, copy and
+ * mirrored paste), the graph editor (handle drags with Blender's handle
+ * rules, interpolation, extrapolation, modifiers), pose mode on the jac
+ * example's greeter (bone picking, IK drag with auto-key, gizmo rotate),
+ * editing its imported wave clip through an override layer that survives a
+ * re-import and a reopen, Make editable, the inspector's key-this-field,
+ * shape keys and onion skins. Every edit is undone and redone. */
+#include "editor/ed_anim.h"
+#include "kly/assets.h"
+#include "kly/ecs.h"
+#include "kly/anim_graph.h"
+#include "kly/editor_ext.h"
+#include "kly/editor_undo.h"
+#include "kly/graph.h"
+#include "kly/timeline.h"
+#include "kly/world.h"
+#include "test_editor_util.h"
+
+#include <math.h>
+
+#define GREETER_GUID 0x4a41430000000500ull
+
+/* ---- helpers ---- */
+
+static bool find(EdT *t, const char *name, KlyEditorRect *r) {
+    if (kly_editor_ui_find(t->ed, name, r)) return true;
+    fprintf(stderr, "    (no UI anchor '%s')\n", name);
+    return false;
+}
+
+static void center(KlyEditorRect r, float *x, float *y) {
+    *x = r.x + r.w * 0.5f;
+    *y = r.y + r.h * 0.5f;
+}
+
+/* Clicks an anchor and lets the UI settle (an action taken on the
+ * release frame changes the layout below it on the next one). */
+static bool click(EdT *t, const char *name) {
+    bool ok = edt_click(t, name, false);
+    edt_frames(t, 3);
+    return ok;
+}
+
+/* Opens a combo (by its anchor) and picks an item (by its anchor). */
+static bool pick(EdT *t, const char *combo, const char *item) {
+    if (!click(t, combo)) return false;
+    edt_frames(t, 2); /* past the popup's hidden first frame (auto-fit) */
+    return click(t, item);
+}
+
+static void key_down(EdT *t, KlyKey k, bool down) {
+    KlyEvent e = { .type = down ? KLY_EVENT_KEY_DOWN : KLY_EVENT_KEY_UP };
+    e.key.key = k;
+    e.key.mods = down && k == KLY_KEY_LCTRL ? KLY_MOD_CTRL : 0;
+    kly_editor_feed(t->ed, &e);
+}
+
+static int32_t key_index(const KlyClip *c, const char *path, uint32_t index, float time) {
+    int32_t ci = c ? kly_clip_find_channel(c, path, index) : -1;
+    return ci < 0 ? -1 : kly_fcurve_find(&c->channels.data[ci].curve, time, 1e-3f);
+}
+
+static const KlyKeyframe *key_at(const KlyClip *c, const char *path, uint32_t index, float time) {
+    int32_t k = key_index(c, path, index, time);
+    return k < 0 ? NULL : &c->channels.data[kly_clip_find_channel(c, path, index)].curve.keys[k];
+}
+
+static uint32_t key_count(const KlyClip *c, const char *path, uint32_t index) {
+    int32_t ci = c ? kly_clip_find_channel(c, path, index) : -1;
+    return ci < 0 ? 0 : c->channels.data[ci].curve.key_count;
+}
+
+static float px_per_frame(EdT *t, bool graph) {
+    EdAnim *a = ed_anim(t->ed);
+    return (graph ? a->graph.view.tv.px_per_s : a->dope.tv.px_per_s) / a->t.fps;
+}
+
+static void open_panels(EdT *t, const char *a, const char *b) {
+    if (a) kly_editor_show_panel(t->ed, a, true);
+    edt_frames(t, 4);
+    if (b) kly_editor_show_panel(t->ed, b, true);
+    edt_frames(t, 4);
+}
+
+/* A fresh project with one entity in the origin zone, selected. */
+static KlyEntity simple_project(EdT *t, const char *name) {
+    KLY_CHECK(kly_editor_new_project(t->ed, name, t->dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEntity e = kly_editor_create_entity(t->ed, "Mover", kly_v3(8, 1, 8));
+    kly_editor_select(t->ed, e);
+    edt_frames(t, 2);
+    return e;
+}
+
+/* ---- the jac example ---- */
+
+static void copy_tree(const char *src, const char *dst) {
+    kly_fs_mkdirs(dst);
+    KlyPathList names = { 0 };
+    if (!kly_fs_list(src, &names)) return;
+    kly_vec_foreach(char *, n, &names) {
+        if (strcmp(*n, ".klyto") == 0) continue;
+        KlyStrBuf s = { 0 }, d = { 0 };
+        kly_path_join(&s, src, *n);
+        kly_path_join(&d, dst, *n);
+        if (kly_fs_is_dir(kly_sb_cstr(&s))) {
+            copy_tree(kly_sb_cstr(&s), kly_sb_cstr(&d));
+        } else {
+            size_t size;
+            char *data = kly_fs_read(kly_sb_cstr(&s), &size);
+            if (data) kly_fs_write(kly_sb_cstr(&d), data, size);
+            kly_free(data);
+        }
+        kly_sb_free(&s);
+        kly_sb_free(&d);
+    }
+    kly_fs_list_free(&names);
+}
+
+static void jac_root(EdT *t, char *root, size_t cap) {
+    KlyStr tests = kly_path_dirname(kly_str(__FILE__));
+    KlyStr repo = kly_path_dirname(tests);
+    char src[512];
+    snprintf(src, sizeof src, "%.*s%sexamples/jac", (int)repo.len, repo.ptr, repo.len ? "/" : "");
+    snprintf(root, cap, "%s/jac", t->dir);
+    copy_tree(src, root);
+}
+
+/* Opens the example in the hall, the greeter selected and in view. */
+static KlyEntity open_jac(EdT *t, const char *root) {
+    KLY_CHECK(kly_editor_open_project(t->ed, root));
+    kly_editor_assets_wait(t->ed);
+    KLY_CHECK(kly_editor_set_active_zone(t->ed, "Main", kly_iv3(0, 0, 0)));
+    edt_frames(t, 2);
+    KlyEntity g = kly_entity_by_guid(kly_editor_ecs(t->ed), GREETER_GUID);
+    kly_editor_select(t->ed, g);
+    t->ed->vp.cam.pos = kly_v3(14.4f, 1.3f, 16.6f);
+    t->ed->vp.cam.yaw = 0.0f;
+    t->ed->vp.cam.pitch = 0.0f;
+    edt_frames(t, 3);
+    return g;
+}
+
+static uint64_t greeter_model(void) { return kly_hash_cstr("kit/greeter.gltf") | 1u; }
+
+/* ---- tests ---- */
+
+KLY_TEST(editor_anim_dope_sheet_keys_via_ui) {
+    EdT t;
+    edt_init(&t, "anim_dope", 1600, 1400, true);
+    KlyEntity e = simple_project(&t, "Dope");
+    open_panels(&t, "Animation", NULL);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    /* New clip from the Animation panel: assigned to a new player */
+    KLY_REQUIRE(click(&t, "anim.new_clip"));
+    uint64_t clip = kly_editor_anim_current_clip(t.ed);
+    KLY_REQUIRE(clip != 0);
+    KLY_REQUIRE(kly_get(ecs, e, KlyAnimPlayer) != NULL);
+    KLY_EXPECT(kly_get(ecs, e, KlyAnimPlayer)->clip == clip);
+    /* key the position from the inspector at frames 0 and 10 */
+    open_panels(&t, "Inspector", NULL);
+    KLY_REQUIRE(click(&t, "inspector.key.KlyTransform.pos"));
+    KLY_EXPECT_EQ_INT(ed_anim_field_state(t.ed, e, "KlyTransform", "pos"), 2);
+    kly_editor_anim_set_frame(t.ed, 10);
+    kly_get_mut(ecs, e, KlyTransform)->pos.x = 12.0f;
+    edt_frames(&t, 2);
+    KLY_EXPECT_EQ_INT(ed_anim_field_state(t.ed, e, "KlyTransform", "pos"), 1);
+    KLY_REQUIRE(click(&t, "inspector.key.KlyTransform.pos"));
+    const KlyClip *c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT_EQ_INT(key_count(c, "loc", 0), 2);
+    KLY_EXPECT_NEAR(key_at(c, "loc", 0, 10.0f / 30.0f)->value, 12.0, 1e-5);
+    /* the preview moves the entity's drawing, never its ECS transform */
+    kly_get_mut(ecs, e, KlyTransform)->pos.x = 8.0f;
+    kly_editor_anim_set_frame(t.ed, 5);
+    edt_frames(&t, 2);
+    KlyTransform pv = *kly_get(ecs, e, KlyTransform);
+    KLY_EXPECT(ed_anim_preview_transform(t.ed, e, &pv));
+    KLY_EXPECT(pv.pos.x > 8.5f && pv.pos.x < 11.5f);
+    KLY_EXPECT_NEAR(kly_get(ecs, e, KlyTransform)->pos.x, 8.0, 0);
+    open_panels(&t, "Dope Sheet", NULL); /* shares the bottom dock with the Animation panel */
+    KlyEditorRect k10;
+    KLY_REQUIRE(find(&t, "dope.key.loc[0]@10", &k10));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "dope.key.loc[0]@0", NULL));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "dope.skey@10", NULL));
+    edt_shot(&t, "anim_dope_sheet");
+    /* select the key at 10 and drag it to 20: snapped to the frame */
+    float x, y;
+    center(k10, &x, &y);
+    edt_drag_xy(&t, x, y, x + 10.3f * px_per_frame(&t, false), y);
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT(key_index(c, "loc", 0, 20.0f / 30.0f) >= 0);
+    KLY_EXPECT(key_index(c, "loc", 0, 10.0f / 30.0f) < 0);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "dope.key.loc[0]@20", NULL));
+    KLY_EXPECT(kly_editor_anim_selected_keys(t.ed, NULL, 0) == 1);
+    /* one undo step for the whole drag */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    edt_frames(&t, 2);
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT(key_index(c, "loc", 0, 10.0f / 30.0f) >= 0);
+    KLY_EXPECT(key_index(c, "loc", 0, 20.0f / 30.0f) < 0);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    edt_frames(&t, 2);
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT(key_index(c, "loc", 0, 20.0f / 30.0f) >= 0);
+    /* delete the selected key with the toolbar */
+    KLY_REQUIRE(click(&t, "dope.key.loc[0]@20"));
+    KLY_REQUIRE(click(&t, "dope.delete"));
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT_EQ_INT(key_count(c, "loc", 0), 1);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT_EQ_INT(key_count(c, "loc", 0), 2);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    edt_frames(&t, 2);
+    /* insert at frame 30 on every channel (nothing selected: all of them) */
+    kly_editor_anim_select_none(t.ed);
+    kly_vec_clear(&ed_anim(t.ed)->sel.channels);
+    kly_editor_anim_set_frame(t.ed, 30);
+    edt_frames(&t, 2);
+    KLY_REQUIRE(click(&t, "dope.insert"));
+    c = kly_editor_anim_clip(t.ed);
+    for (uint32_t i = 0; i < 3; i++) KLY_EXPECT(key_index(c, "loc", i, 1.0f) >= 0);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT(key_index(kly_editor_anim_clip(t.ed), "loc", 1, 1.0f) < 0);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    edt_frames(&t, 2);
+    /* box select the whole loc[0] row (from empty space before frame 0) */
+    KlyEditorRect k0, k30;
+    KLY_REQUIRE(find(&t, "dope.key.loc[0]@0", &k0) && find(&t, "dope.key.loc[0]@30", &k30));
+    edt_drag_xy(&t, k0.x - 12, k0.y - 3, k30.x + k30.w + 8, k0.y + k0.h + 3);
+    KLY_EXPECT_EQ_INT(kly_editor_anim_selected_keys(t.ed, NULL, 0), 3);
+    /* scale the selection's times x2 around the cursor at 0 (scale mode) */
+    kly_editor_anim_set_frame(t.ed, 0);
+    KLY_REQUIRE(click(&t, "dope.scale_mode"));
+    KLY_REQUIRE(find(&t, "dope.key.loc[0]@20", &k10));
+    center(k10, &x, &y);
+    edt_drag_xy(&t, x, y, x + 20.0f * px_per_frame(&t, false), y);
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT(key_index(c, "loc", 0, 40.0f / 30.0f) >= 0);
+    KLY_EXPECT(key_index(c, "loc", 0, 60.0f / 30.0f) >= 0);
+    KLY_EXPECT(key_index(c, "loc", 0, 0.0f) >= 0);
+    KLY_EXPECT(key_index(c, "loc", 1, 1.0f) >= 0); /* not selected: unchanged */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT(key_index(kly_editor_anim_clip(t.ed), "loc", 0, 20.0f / 30.0f) >= 0);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_REQUIRE(click(&t, "dope.scale_mode"));
+    /* keyframe types colour the diamonds */
+    kly_editor_anim_select_key(t.ed, "loc", 0, 0.0f, false);
+    KLY_EXPECT(kly_editor_anim_set_key_type(t.ed, KLY_KEY_BREAKDOWN));
+    KLY_EXPECT_EQ_INT(key_at(kly_editor_anim_clip(t.ed), "loc", 0, 0.0f)->type, KLY_KEY_BREAKDOWN);
+    edt_frames(&t, 2);
+    edt_shot(&t, "anim_dope_sheet_types");
+    /* everything undoes back to no clip and no player */
+    for (int i = 0; i < 40 && kly_editor_undo(t.ed); i++) {
+    }
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_get(ecs, e, KlyAnimPlayer) == NULL);
+    KLY_EXPECT(kly_editor_anim_current_clip(t.ed) == 0);
+    for (int i = 0; i < 40 && kly_editor_redo(t.ed); i++) {
+    }
+    edt_frames(&t, 2);
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT(c && key_at(c, "loc", 0, 0.0f) && key_at(c, "loc", 0, 0.0f)->type == KLY_KEY_BREAKDOWN);
+    /* save writes the clip */
+    KLY_EXPECT(kly_editor_save(t.ed));
+    char p[700];
+    snprintf(p, sizeof p, "%s/assets/anim/clip.kanim", kly_editor_project_root(t.ed));
+    KLY_EXPECT(kly_fs_exists(p));
+    edt_fini(&t);
+}
+
+KLY_TEST(editor_anim_graph_editor_handles_and_modifiers) {
+    EdT t;
+    edt_init(&t, "anim_graph", 1600, 1400, true);
+    simple_project(&t, "Graph");
+    KLY_REQUIRE(kly_editor_anim_new_clip(t.ed, "bounce"));
+    kly_editor_anim_set_frame(t.ed, 0);
+    KLY_REQUIRE(kly_editor_anim_insert_key(t.ed, "loc", 1, 0.0f));
+    kly_editor_anim_set_frame(t.ed, 15);
+    KLY_REQUIRE(kly_editor_anim_insert_key(t.ed, "loc", 1, 2.0f));
+    kly_editor_anim_set_frame(t.ed, 30);
+    KLY_REQUIRE(kly_editor_anim_insert_key(t.ed, "loc", 1, 0.0f));
+    open_panels(&t, "Graph Editor", NULL);
+    KLY_REQUIRE(click(&t, "graph.view_all"));
+    float mid = 0.5f;
+    /* select the middle key: its handles appear */
+    KLY_REQUIRE(click(&t, "graph.key.loc[1]@15"));
+    edt_frames(&t, 2);
+    KlyEditorRect hr;
+    KLY_REQUIRE(find(&t, "graph.hr.loc[1]@15", &hr));
+    const KlyKeyframe *k = key_at(kly_editor_anim_clip(t.ed), "loc", 1, mid);
+    KLY_REQUIRE(k);
+    KLY_EXPECT_EQ_INT(k->right_type, KLY_HANDLE_AUTO_CLAMPED);
+    edt_shot(&t, "anim_graph_editor");
+    /* auto-clamped: dragging one handle makes both aligned, colinear */
+    float x, y;
+    center(hr, &x, &y);
+    edt_drag_xy(&t, x, y, x + 10, y - 30);
+    k = key_at(kly_editor_anim_clip(t.ed), "loc", 1, mid);
+    KLY_EXPECT_EQ_INT(k->right_type, KLY_HANDLE_ALIGNED);
+    KLY_EXPECT_EQ_INT(k->left_type, KLY_HANDLE_ALIGNED);
+    KLY_EXPECT(k->right_value > 2.0f + 1e-3f);
+    float rx = k->right_time - k->time, ry = k->right_value - k->value;
+    float lx = k->left_time - k->time, ly = k->left_value - k->value;
+    KLY_EXPECT_NEAR(rx * ly - ry * lx, 0.0, 1e-4); /* opposite directions on one line */
+    KLY_EXPECT(lx < 0 && ly < 0);
+    edt_shot(&t, "anim_graph_aligned");
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    k = key_at(kly_editor_anim_clip(t.ed), "loc", 1, mid);
+    KLY_EXPECT_EQ_INT(k->right_type, KLY_HANDLE_AUTO_CLAMPED);
+    KLY_EXPECT_NEAR(k->right_value, 2.0, 1e-4); /* auto-clamped at a peak: flat */
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    /* vector: the dragged side becomes free, the other stays vector */
+    KLY_REQUIRE(pick(&t, "graph.handle", "graph.handle.vector"));
+    k = key_at(kly_editor_anim_clip(t.ed), "loc", 1, mid);
+    KLY_EXPECT_EQ_INT(k->left_type, KLY_HANDLE_VECTOR);
+    KLY_EXPECT_EQ_INT(k->right_type, KLY_HANDLE_VECTOR);
+    float vl_t = k->left_time, vl_v = k->left_value;
+    KLY_REQUIRE(find(&t, "graph.hr.loc[1]@15", &hr));
+    center(hr, &x, &y);
+    edt_drag_xy(&t, x, y, x + 6, y - 25);
+    k = key_at(kly_editor_anim_clip(t.ed), "loc", 1, mid);
+    KLY_EXPECT_EQ_INT(k->right_type, KLY_HANDLE_FREE);
+    KLY_EXPECT_EQ_INT(k->left_type, KLY_HANDLE_VECTOR);
+    KLY_EXPECT_NEAR(k->left_time, vl_t, 1e-5);
+    KLY_EXPECT_NEAR(k->left_value, vl_v, 1e-5);
+    /* free: only the dragged handle moves */
+    float fr_t = k->right_time, fr_v = k->right_value;
+    KLY_REQUIRE(pick(&t, "graph.handle", "graph.handle.free"));
+    k = key_at(kly_editor_anim_clip(t.ed), "loc", 1, mid);
+    float fl_t = k->left_time, fl_v = k->left_value;
+    KlyEditorRect hl;
+    KLY_REQUIRE(find(&t, "graph.hl.loc[1]@15", &hl));
+    center(hl, &x, &y);
+    edt_drag_xy(&t, x, y, x - 8, y + 20);
+    k = key_at(kly_editor_anim_clip(t.ed), "loc", 1, mid);
+    KLY_EXPECT_EQ_INT(k->left_type, KLY_HANDLE_FREE);
+    KLY_EXPECT(fabsf(k->left_value - fl_v) > 1e-3f || fabsf(k->left_time - fl_t) > 1e-3f);
+    KLY_EXPECT_NEAR(k->right_time, fr_t, 1e-5);
+    KLY_EXPECT_NEAR(k->right_value, fr_v, 1e-5);
+    /* undo all three handle drags and both type changes */
+    for (int i = 0; i < 5; i++) KLY_EXPECT(kly_editor_undo(t.ed));
+    k = key_at(kly_editor_anim_clip(t.ed), "loc", 1, mid);
+    KLY_EXPECT_EQ_INT(k->left_type, KLY_HANDLE_AUTO_CLAMPED);
+    KLY_EXPECT_EQ_INT(k->right_type, KLY_HANDLE_AUTO_CLAMPED);
+    /* interpolation and easing on the selected key */
+    KLY_REQUIRE(pick(&t, "graph.interp", "graph.interp.linear"));
+    KLY_EXPECT_EQ_INT(key_at(kly_editor_anim_clip(t.ed), "loc", 1, mid)->interp, KLY_INTERP_LINEAR);
+    const KlyClip *c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT_NEAR(kly_fcurve_eval(&c->channels.data[kly_clip_find_channel(c, "loc", 1)].curve, 0.75f), 1.0, 1e-4);
+    KLY_REQUIRE(pick(&t, "graph.interp", "graph.interp.back"));
+    KLY_REQUIRE(pick(&t, "graph.easing", "graph.easing.out"));
+    k = key_at(kly_editor_anim_clip(t.ed), "loc", 1, mid);
+    KLY_EXPECT_EQ_INT(k->interp, KLY_INTERP_BACK);
+    KLY_EXPECT_EQ_INT(k->easing, KLY_EASE_OUT);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(key_at(kly_editor_anim_clip(t.ed), "loc", 1, mid)->easing, KLY_EASE_AUTO);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(key_at(kly_editor_anim_clip(t.ed), "loc", 1, mid)->interp, KLY_INTERP_LINEAR);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    /* drag the key itself in time and value */
+    KlyEditorRect kr;
+    KLY_REQUIRE(find(&t, "graph.key.loc[1]@15", &kr));
+    center(kr, &x, &y);
+    edt_drag_xy(&t, x, y, x + 3.0f * px_per_frame(&t, true), y + 20);
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT(key_index(c, "loc", 1, 18.0f / 30.0f) >= 0);
+    KLY_EXPECT(key_at(c, "loc", 1, 18.0f / 30.0f)->value < 2.0f);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT(key_index(kly_editor_anim_clip(t.ed), "loc", 1, mid) >= 0);
+    /* extrapolation and modifiers on the active channel */
+    KLY_REQUIRE(pick(&t, "graph.extrapolation", "graph.extrap.cyclic"));
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT_EQ_INT(c->channels.data[kly_clip_find_channel(c, "loc", 1)].curve.extrapolation, KLY_EXTRAP_CYCLIC);
+    KLY_REQUIRE(click(&t, "graph.tab.modifiers"));
+    edt_shot(&t, "debug_mods");
+    KLY_REQUIRE(pick(&t, "graph.add_mod", "graph.add_mod.noise"));
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT_EQ_INT(c->channels.data[kly_clip_find_channel(c, "loc", 1)].curve.mod_count, 1);
+    KLY_EXPECT_EQ_INT(c->channels.data[kly_clip_find_channel(c, "loc", 1)].curve.mods[0].type, KLY_FMOD_NOISE);
+    edt_frames(&t, 2);
+    edt_shot(&t, "anim_graph_modifier");
+    /* a parameter drag in the modifier panel is one undo step */
+    KlyEditorRect st;
+    KLY_REQUIRE(find(&t, "Strength", &st));
+    center(st, &x, &y);
+    edt_drag_xy(&t, x, y, x + 40, y);
+    c = kly_editor_anim_clip(t.ed);
+    float strength = c->channels.data[kly_clip_find_channel(c, "loc", 1)].curve.mods[0].noise.strength;
+    KLY_EXPECT(strength > 1.0f + 1e-3f);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT_NEAR(c->channels.data[kly_clip_find_channel(c, "loc", 1)].curve.mods[0].noise.strength, 1.0, 1e-5);
+    KLY_REQUIRE(click(&t, "graph.mod.0.remove"));
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT_EQ_INT(c->channels.data[kly_clip_find_channel(c, "loc", 1)].curve.mod_count, 0);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT_EQ_INT(c->channels.data[kly_clip_find_channel(c, "loc", 1)].curve.extrapolation, KLY_EXTRAP_CONSTANT);
+    KLY_EXPECT_EQ_INT(c->channels.data[kly_clip_find_channel(c, "loc", 1)].curve.mod_count, 0);
+    /* box select every key */
+    kly_editor_anim_select_none(t.ed);
+    KlyEditorRect area;
+    KLY_REQUIRE(find(&t, "graph.area", &area));
+    edt_drag_xy(&t, area.x + 4, area.y + 4, area.x + area.w - 4, area.y + area.h - 4);
+    KLY_EXPECT_EQ_INT(kly_editor_anim_selected_keys(t.ed, NULL, 0), 3);
+    edt_fini(&t);
+}
+
+KLY_TEST(editor_anim_pose_mode_ik_drag_auto_key) {
+    EdT t;
+    edt_init(&t, "anim_pose", 1600, 1400, true);
+    char root[700];
+    jac_root(&t, root, sizeof root);
+    KlyEntity g = open_jac(&t, root);
+    KLY_REQUIRE(g);
+    open_panels(&t, "Animation", NULL);
+    KLY_REQUIRE(click(&t, "anim.new_clip"));
+    uint64_t clip = kly_editor_anim_current_clip(t.ed);
+    /* the greeter runs an animation graph: the clip is opened for editing, no player is added */
+    KLY_REQUIRE(clip && kly_get(kly_editor_ecs(t.ed), g, KlyAnimPlayer) == NULL);
+    KLY_REQUIRE(click(&t, "anim.pose_mode"));
+    KLY_REQUIRE(click(&t, "anim.auto_key"));
+    KLY_EXPECT(kly_editor_anim_pose_mode(t.ed));
+    edt_frames(&t, 2);
+    /* click the forearm in the viewport */
+    KLY_REQUIRE(click(&t, "pose.bone.Forearm"));
+    KLY_REQUIRE(kly_editor_anim_active_bone(t.ed) != NULL);
+    KLY_EXPECT_STR(kly_editor_anim_active_bone(t.ed), "Forearm");
+    edt_frames(&t, 2);
+    edt_shot(&t, "anim_pose_selected");
+    KlyMat4 fore0;
+    KLY_REQUIRE(kly_editor_anim_bone_model(t.ed, "Forearm", &fore0));
+    /* drag the IK handle (the forearm's tip) up: shoulder and forearm bend */
+    KlyEditorRect h;
+    KLY_REQUIRE(find(&t, "pose.ik_handle", &h));
+    float x, y;
+    center(h, &x, &y);
+    edt_drag_xy(&t, x, y, x - 40, y - 110);
+    edt_frames(&t, 2);
+    const KlyClip *c = kly_editor_anim_clip(t.ed);
+    KLY_REQUIRE(c);
+    KLY_EXPECT_EQ_INT(key_count(c, "bone:Forearm.rot", 3), 1);
+    KLY_EXPECT_EQ_INT(key_count(c, "bone:Shoulder.rot", 3), 1);
+    KLY_EXPECT_EQ_INT(key_count(c, "bone:Hips.rot", 0), 0); /* chain of two */
+    KlyMat4 fore1;
+    KLY_REQUIRE(kly_editor_anim_bone_model(t.ed, "Forearm", &fore1));
+    KLY_EXPECT(fore1.m[13] > fore0.m[13] + 0.05f); /* the elbow went up */
+    const KlyKeyframe *sk = key_at(c, "bone:Shoulder.rot", 2, 0.0f);
+    KLY_EXPECT(sk && fabsf(sk->value) > 0.05f);
+    edt_shot(&t, "anim_pose_ik");
+    /* one undo step: no keys, rest pose */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    edt_frames(&t, 2);
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT_EQ_INT(key_count(c, "bone:Forearm.rot", 3), 0);
+    KLY_REQUIRE(kly_editor_anim_bone_model(t.ed, "Forearm", &fore1));
+    KLY_EXPECT_NEAR(fore1.m[13], fore0.m[13], 1e-4);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    edt_frames(&t, 2);
+    KLY_EXPECT_EQ_INT(key_count(kly_editor_anim_clip(t.ed), "bone:Forearm.rot", 3), 1);
+    /* rotate gizmo at frame 10: one rotation key on the forearm */
+    kly_editor_anim_set_frame(t.ed, 10);
+    KLY_REQUIRE(kly_editor_run_command(t.ed, "tools.rotate"));
+    edt_frames(&t, 2);
+    KlyEditorRect gz;
+    KLY_REQUIRE(find(&t, "pose.gizmo.z", &gz));
+    center(gz, &x, &y);
+    edt_drag_xy(&t, x, y, x + 60, y);
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT_EQ_INT(key_count(c, "bone:Forearm.rot", 3), 2);
+    KLY_EXPECT_EQ_INT(key_count(c, "bone:Shoulder.rot", 3), 1);
+    KLY_EXPECT_EQ_INT(key_count(c, "bone:Forearm.loc", 0), 0); /* only what was transformed */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(key_count(kly_editor_anim_clip(t.ed), "bone:Forearm.rot", 3), 1);
+    /* insert keys for the selected bones from the panel */
+    KLY_REQUIRE(click(&t, "anim.key_loc"));
+    KLY_EXPECT_EQ_INT(key_count(kly_editor_anim_clip(t.ed), "bone:Forearm.loc", 0), 1);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(key_count(kly_editor_anim_clip(t.ed), "bone:Forearm.loc", 0), 0);
+    /* the stick display */
+    KLY_REQUIRE(click(&t, "Stick"));
+    edt_frames(&t, 2);
+    edt_shot(&t, "anim_pose_sticks");
+    edt_fini(&t);
+}
+
+/* Replaces the forearm sampler's interpolation in the example's glTF. */
+static bool edit_greeter(const char *root) {
+    char p[800];
+    snprintf(p, sizeof p, "%s/assets/kit/greeter.gltf", root);
+    size_t n;
+    char *text = kly_fs_read(p, &n);
+    if (!text) return false;
+    KlyStrBuf out = { 0 };
+    const char *at = strstr(text, "\"interpolation\": \"LINEAR\"");
+    bool ok = at != NULL;
+    if (ok) {
+        kly_sb_append(&out, (KlyStr){ text, (size_t)(at - text) });
+        kly_sb_append_c(&out, "\"interpolation\": \"STEP\"");
+        kly_sb_append_c(&out, at + strlen("\"interpolation\": \"LINEAR\""));
+        ok = kly_fs_write(p, out.data, out.len);
+    }
+    kly_sb_free(&out);
+    kly_free(text);
+    return ok;
+}
+
+KLY_TEST(editor_anim_imported_clip_override_layer) {
+    EdT t;
+    edt_init(&t, "anim_layer", 1600, 1400, true);
+    char root[700];
+    jac_root(&t, root, sizeof root);
+    KlyEntity g = open_jac(&t, root);
+    KLY_REQUIRE(g);
+    open_panels(&t, "Animation", "Dope Sheet");
+    uint64_t wave = kly_anim_model_clip_id(greeter_model(), 0);
+    KLY_REQUIRE(kly_editor_anim_current_clip(t.ed) == wave); /* the player's clip */
+    KlyAnimLibrary *lib = kly_editor_anim_library(t.ed);
+    KLY_REQUIRE(kly_anim_library_clip_source(lib, wave) != NULL);
+    KLY_EXPECT(kly_anim_library_clip_source(lib, wave)->flags & KLY_CLIP_READ_ONLY);
+    KLY_EXPECT(kly_editor_anim_layer(t.ed) == NULL);
+    KLY_EXPECT(!kly_editor_anim_key_in_layer(t.ed, "bone:Shoulder.rot", 2, 1.0f));
+    /* drag the shoulder's peak (1 s = frame 30) to frame 36 */
+    KlyEditorRect k;
+    KLY_REQUIRE(find(&t, "dope.key.bone:Shoulder.rot[2]@30", &k));
+    float x, y;
+    center(k, &x, &y);
+    edt_drag_xy(&t, x, y, x + 6.0f * px_per_frame(&t, false), y);
+    const KlyClip *c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT(key_index(c, "bone:Shoulder.rot", 2, 1.2f) >= 0);
+    KLY_EXPECT(key_index(c, "bone:Shoulder.rot", 2, 1.0f) < 0);
+    /* the source is untouched; the layer holds the move */
+    const KlyClip *src = kly_anim_library_clip_source(lib, wave);
+    KLY_EXPECT(key_index(src, "bone:Shoulder.rot", 2, 1.0f) >= 0);
+    const KlyClip *layer = kly_editor_anim_layer(t.ed);
+    KLY_REQUIRE(layer != NULL);
+    KLY_EXPECT(layer->source == wave);
+    KLY_EXPECT(kly_editor_anim_key_in_layer(t.ed, "bone:Shoulder.rot", 2, 1.2f));
+    KLY_EXPECT(!kly_editor_anim_key_in_layer(t.ed, "bone:Shoulder.rot", 2, 0.0f));
+    edt_frames(&t, 2);
+    edt_shot(&t, "anim_layer_keys");
+    /* undo and redo through the layer */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT(key_index(c, "bone:Shoulder.rot", 2, 1.0f) >= 0);
+    KLY_EXPECT(key_index(c, "bone:Shoulder.rot", 2, 1.2f) < 0);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    /* the layer is written beside the project's clips */
+    KLY_REQUIRE(kly_editor_save(t.ed));
+    EdAnimDoc *doc = ed_anim_doc(ed_anim(t.ed), wave);
+    KLY_REQUIRE(doc && doc->layer);
+    KLY_EXPECT(kly_fs_exists(doc->path));
+    KLY_EXPECT(strstr(doc->path, "assets/anim/overrides/") != NULL);
+    /* re-import a changed source: the forearm becomes stepped, the edit stays */
+    KLY_REQUIRE(edit_greeter(root));
+    KLY_REQUIRE(kly_editor_asset_reimport(t.ed, greeter_model()));
+    kly_editor_assets_wait(t.ed);
+    edt_frames(&t, 3);
+    c = kly_editor_anim_clip(t.ed);
+    KLY_REQUIRE(c);
+    KLY_EXPECT_EQ_INT(c->channels.data[kly_clip_find_channel(c, "bone:Forearm.rot", 2)].curve.keys[0].interp, KLY_INTERP_CONSTANT);
+    KLY_EXPECT(key_index(c, "bone:Shoulder.rot", 2, 1.2f) >= 0);
+    KLY_EXPECT(key_index(c, "bone:Shoulder.rot", 2, 1.0f) < 0);
+    /* and a reopened project loads the layer from disk */
+    kly_editor_close_project(t.ed);
+    g = open_jac(&t, root);
+    c = kly_editor_anim_clip(t.ed);
+    KLY_REQUIRE(c);
+    KLY_EXPECT(key_index(c, "bone:Shoulder.rot", 2, 1.2f) >= 0);
+    KLY_EXPECT(kly_editor_anim_key_in_layer(t.ed, "bone:Shoulder.rot", 2, 1.2f));
+    /* make editable: an independent project clip (the greeter's graph would play it) */
+    open_panels(&t, "Animation", NULL);
+    KLY_REQUIRE(click(&t, "anim.make_editable"));
+    uint64_t baked = kly_editor_anim_current_clip(t.ed);
+    KLY_EXPECT(baked != 0 && baked != wave);
+    c = kly_editor_anim_clip(t.ed);
+    KLY_REQUIRE(c);
+    KLY_EXPECT(!(c->flags & KLY_CLIP_READ_ONLY));
+    KLY_EXPECT(c->source == 0);
+    KLY_EXPECT(key_index(c, "bone:Shoulder.rot", 2, 1.2f) >= 0);
+    KLY_EXPECT(kly_editor_anim_layer(t.ed) == NULL);
+    KLY_EXPECT(kly_get(kly_editor_ecs(t.ed), g, KlyAnimPlayer) == NULL); /* its graph drives it */
+    /* edits now change the baked clip only */
+    kly_editor_anim_set_frame(t.ed, 45);
+    KLY_EXPECT(kly_editor_anim_insert_key(t.ed, "bone:Shoulder.rot", 2, 0.3f));
+    KLY_EXPECT(key_index(kly_anim_library_clip(lib = kly_editor_anim_library(t.ed), wave), "bone:Shoulder.rot", 2, 1.5f) < 0);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_anim_library_clip_source(kly_editor_anim_library(t.ed), wave) != NULL);
+    KLY_EXPECT(kly_editor_anim_current_clip(t.ed) == wave);
+    KLY_EXPECT(kly_anim_library_clip_source(kly_editor_anim_library(t.ed), baked) == NULL);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_get(kly_editor_ecs(t.ed), g, KlyAnimPlayer) == NULL); /* its graph drives it */
+    KLY_EXPECT(kly_editor_save(t.ed));
+    char p[800];
+    snprintf(p, sizeof p, "%s/assets/anim/wave.kanim", root);
+    KLY_EXPECT(kly_fs_exists(p));
+    edt_fini(&t);
+}
+
+KLY_TEST(editor_anim_key_any_field_from_the_inspector) {
+    EdT t;
+    edt_init(&t, "anim_field", 1600, 1400, true);
+    KlyEntity e = simple_project(&t, "Fields");
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KLY_REQUIRE(kly_undo_add_component(kly_editor_undo_stack(t.ed), e, kly_component_lookup(ecs, "KlyEditorProxy"), NULL));
+    open_panels(&t, "Inspector", "Dope Sheet");
+    KLY_EXPECT(kly_editor_anim_current_clip(t.ed) == 0);
+    /* keying a field of an entity with no clip makes one */
+    KLY_REQUIRE(click(&t, "inspector.key.KlyEditorProxy.color"));
+    uint64_t clip = kly_editor_anim_current_clip(t.ed);
+    KLY_REQUIRE(clip != 0);
+    const KlyClip *c = kly_editor_anim_clip(t.ed);
+    for (uint32_t i = 0; i < 3; i++) KLY_EXPECT(key_index(c, "KlyEditorProxy.color", i, 0.0f) >= 0);
+    KLY_EXPECT(kly_get(ecs, e, KlyAnimPlayer) && kly_get(ecs, e, KlyAnimPlayer)->clip == clip);
+    KLY_EXPECT_EQ_INT(ed_anim_field_state(t.ed, e, "KlyEditorProxy", "color"), 2);
+    edt_frames(&t, 2);
+    edt_shot(&t, "anim_inspector_key");
+    /* a bool keys as a stepped, discrete channel */
+    kly_editor_anim_set_frame(t.ed, 12);
+    edt_frames(&t, 2);
+    KLY_REQUIRE(click(&t, "inspector.key.KlyEditorProxy.hidden"));
+    c = kly_editor_anim_clip(t.ed);
+    int32_t ci = kly_clip_find_channel(c, "KlyEditorProxy.hidden", 0);
+    KLY_REQUIRE(ci >= 0);
+    KLY_EXPECT(c->channels.data[ci].curve.flags & KLY_FCURVE_DISCRETE);
+    KLY_EXPECT_EQ_INT(c->channels.data[ci].curve.keys[0].interp, KLY_INTERP_CONSTANT);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "dope.key.KlyEditorProxy.hidden[0]@12", NULL));
+    /* the anim player's own speed is a reflected field too */
+    KLY_REQUIRE(click(&t, "inspector.key.KlyAnimPlayer.speed"));
+    KLY_EXPECT(key_index(kly_editor_anim_clip(t.ed), "KlyAnimPlayer.speed", 0, 12.0f / 30.0f) >= 0);
+    /* undo: the speed key, the bool, then the clip and its player */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_clip_find_channel(kly_editor_anim_clip(t.ed), "KlyAnimPlayer.speed", 0) < 0);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT(kly_clip_find_channel(kly_editor_anim_clip(t.ed), "KlyEditorProxy.hidden", 0) < 0);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_get(ecs, e, KlyAnimPlayer) == NULL);
+    KLY_EXPECT(kly_editor_anim_current_clip(t.ed) == 0);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    edt_frames(&t, 2);
+    KLY_EXPECT(key_index(kly_editor_anim_clip(t.ed), "KlyEditorProxy.color", 1, 0.0f) >= 0);
+    edt_fini(&t);
+}
+
+/* Bone channels on a symmetric rig: copy the left arm's keys, paste them
+ * flipped onto the right arm. */
+KLY_TEST(editor_anim_mirrored_paste) {
+    EdT t;
+    edt_init(&t, "anim_mirror", 1600, 1400, true);
+    KlyEntity e = simple_project(&t, "Mirror");
+    KlyBoneDesc bones[3] = {
+        { .name = "Root", .parent = -1, .rest = kly_transform_identity() },
+        { .name = "Arm.L", .parent = 0, .rest = kly_transform_identity() },
+        { .name = "Arm.R", .parent = 0, .rest = kly_transform_identity() },
+    };
+    bones[1].rest.pos = kly_v3(0.3f, 1.4f, 0);
+    bones[2].rest.pos = kly_v3(-0.3f, 1.4f, 0);
+    uint64_t skel = 0x5e1e7011u;
+    kly_anim_library_add_skeleton(kly_editor_anim_library(t.ed), skel, kly_skeleton_create(bones, 3));
+    KlyAnimRig rig = { skel, 0 };
+    KLY_REQUIRE(kly_undo_add_component(kly_editor_undo_stack(t.ed), e, KLY_ID(KlyAnimRig), &rig));
+    KLY_REQUIRE(kly_editor_anim_new_clip(t.ed, "arms"));
+    KlyQuat q = kly_quat_axis_angle(kly_v3(0, 0, 1), 0.5f);
+    const float qv[4] = { q.x, q.y, q.z, q.w };
+    for (uint32_t i = 0; i < 4; i++) KLY_REQUIRE(kly_editor_anim_insert_key(t.ed, "bone:Arm.L.rot", i, qv[i]));
+    KLY_REQUIRE(kly_editor_anim_insert_key(t.ed, "bone:Arm.L.loc", 0, 0.2f));
+    open_panels(&t, "Dope Sheet", NULL);
+    /* the group's diamond selects every key of the bone at that time */
+    KLY_REQUIRE(click(&t, "dope.gkey.Arm.L@0"));
+    KLY_EXPECT_EQ_INT(kly_editor_anim_selected_keys(t.ed, NULL, 0), 5);
+    KLY_REQUIRE(click(&t, "dope.copy"));
+    kly_editor_anim_set_frame(t.ed, 10);
+    edt_frames(&t, 2);
+    KLY_REQUIRE(click(&t, "dope.paste_flipped"));
+    const KlyClip *c = kly_editor_anim_clip(t.ed);
+    float t10 = 10.0f / 30.0f;
+    KLY_REQUIRE(key_at(c, "bone:Arm.R.rot", 2, t10));
+    KLY_EXPECT_NEAR(key_at(c, "bone:Arm.R.rot", 0, t10)->value, q.x, 1e-6);
+    KLY_EXPECT_NEAR(key_at(c, "bone:Arm.R.rot", 1, t10)->value, -q.y, 1e-6);
+    KLY_EXPECT_NEAR(key_at(c, "bone:Arm.R.rot", 2, t10)->value, -q.z, 1e-6);
+    KLY_EXPECT_NEAR(key_at(c, "bone:Arm.R.rot", 3, t10)->value, q.w, 1e-6);
+    KLY_EXPECT_NEAR(key_at(c, "bone:Arm.R.loc", 0, t10)->value, -0.2, 1e-6);
+    KLY_EXPECT(key_index(c, "bone:Arm.L.rot", 2, t10) < 0);
+    /* plain paste keeps the side */
+    kly_editor_anim_set_frame(t.ed, 20);
+    edt_frames(&t, 2);
+    KLY_REQUIRE(click(&t, "dope.paste"));
+    KLY_EXPECT_NEAR(key_at(kly_editor_anim_clip(t.ed), "bone:Arm.L.rot", 2, 20.0f / 30.0f)->value, q.z, 1e-6);
+    edt_shot(&t, "anim_mirror_paste");
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    c = kly_editor_anim_clip(t.ed);
+    KLY_EXPECT(kly_clip_find_channel(c, "bone:Arm.R.rot", 2) < 0);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_EXPECT(key_at(kly_editor_anim_clip(t.ed), "bone:Arm.R.rot", 2, t10) != NULL);
+    /* lasso (Ctrl + drag) around the right arm group's diamond at frame 10 */
+    kly_editor_anim_select_none(t.ed);
+    edt_frames(&t, 2);
+    KlyEditorRect s10;
+    KLY_REQUIRE(find(&t, "dope.gkey.Arm.R@10", &s10));
+    float cx, cy;
+    center(s10, &cx, &cy);
+    key_down(&t, KLY_KEY_LCTRL, true);
+    KlyEvent mv = { .type = KLY_EVENT_MOUSE_MOTION };
+    mv.motion.x = cx - 12, mv.motion.y = cy - 12;
+    kly_editor_feed(t.ed, &mv);
+    edt_frames(&t, 1);
+    KlyEvent dn = { .type = KLY_EVENT_MOUSE_BUTTON_DOWN };
+    dn.button.button = KLY_MOUSE_LEFT, dn.button.x = cx - 12, dn.button.y = cy - 12, dn.button.clicks = 1;
+    kly_editor_feed(t.ed, &dn);
+    edt_frames(&t, 1);
+    const float pts[][2] = { { 12, -12 }, { 12, 12 }, { -12, 12 }, { -12, -11 } };
+    for (int i = 0; i < 4; i++) {
+        mv.motion.x = cx + pts[i][0], mv.motion.y = cy + pts[i][1];
+        kly_editor_feed(t.ed, &mv);
+        edt_frames(&t, 1);
+    }
+    dn.type = KLY_EVENT_MOUSE_BUTTON_UP;
+    kly_editor_feed(t.ed, &dn);
+    edt_frames(&t, 1);
+    key_down(&t, KLY_KEY_LCTRL, false);
+    edt_frames(&t, 1);
+    KLY_EXPECT_EQ_INT(kly_editor_anim_selected_keys(t.ed, NULL, 0), 5); /* Arm.R's pasted keys */
+    edt_fini(&t);
+}
+
+KLY_TEST(editor_anim_onion_skins_and_shape_keys) {
+    EdT t;
+    edt_init(&t, "anim_onion", 1600, 1400, true);
+    char root[700];
+    jac_root(&t, root, sizeof root);
+    KlyEntity g = open_jac(&t, root);
+    KLY_REQUIRE(g);
+    open_panels(&t, "Animation", NULL);
+    KlyEditorRect vp;
+    KLY_REQUIRE(find(&t, "viewport.image", &vp));
+    kly_editor_anim_set_frame(t.ed, 20); /* the wave is symmetric about frame 30 */
+    kly_editor_anim_set_pose_mode(t.ed, true);
+    edt_frames(&t, 3);
+    uint32_t warm0 = edt_count(&t, vp.x, vp.y, vp.w, vp.h, 0x40e070ff, 40);
+    uint32_t cool0 = edt_count(&t, vp.x, vp.y, vp.w, vp.h, 0x4090ffff, 40);
+    KLY_REQUIRE(click(&t, "anim.onion"));
+    kly_editor_anim_set_onion(t.ed, true, 2, 2, 5);
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(ed_anim(t.ed)->onion_drawn, 4);
+    uint32_t warm1 = edt_count(&t, vp.x, vp.y, vp.w, vp.h, 0x40e070ff, 40);
+    uint32_t cool1 = edt_count(&t, vp.x, vp.y, vp.w, vp.h, 0x4090ffff, 40);
+    if (t.px) {
+        fprintf(stderr, "    note: onion pixels: before %u -> %u, after %u -> %u\n", warm0, warm1, cool0, cool1);
+        KLY_EXPECT(warm1 > warm0 + 20);
+        KLY_EXPECT(cool1 > cool0 + 20);
+    }
+    edt_shot(&t, "anim_onion_skin");
+    kly_editor_anim_set_onion(t.ed, false, 2, 2, 5);
+    edt_frames(&t, 2);
+    KLY_EXPECT_EQ_INT(ed_anim(t.ed)->onion_drawn, 0);
+    /* shape keys: the greeter's smile slider and key button (wave: its layer) */
+    open_panels(&t, "Shape Keys", NULL);
+    kly_editor_anim_set_frame(t.ed, 5); /* the clip's smile is 0 here */
+    edt_frames(&t, 2);
+    KlyEditorRect sl;
+    KLY_REQUIRE(find(&t, "anim.morph.smile", &sl));
+    float x0 = sl.x + 2, y0 = sl.y + sl.h * 0.5f;
+    edt_drag_xy(&t, x0, y0, sl.x + sl.w * 0.75f, y0);
+    float w = kly_editor_anim_morph(t.ed, "smile");
+    KLY_EXPECT(w > 0.5f && w < 0.95f);
+    KLY_REQUIRE(click(&t, "anim.morph_key.smile"));
+    const KlyClip *c = kly_editor_anim_clip(t.ed);
+    const KlyKeyframe *k = key_at(c, "morph:smile", 0, 5.0f / 30.0f);
+    KLY_REQUIRE(k != NULL);
+    KLY_EXPECT_NEAR(k->value, w, 1e-4);
+    KLY_EXPECT(kly_editor_anim_key_in_layer(t.ed, "morph:smile", 0, 5.0f / 30.0f));
+    open_panels(&t, "Dope Sheet", NULL);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "dope.key.morph:smile[0]@5", NULL));
+    edt_shot(&t, "anim_shape_keys");
+    /* undo the key, then the slider */
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT(key_index(kly_editor_anim_clip(t.ed), "morph:smile", 0, 5.0f / 30.0f) < 0);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_editor_anim_morph(t.ed, "smile") < 0.5f);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_EXPECT(key_index(kly_editor_anim_clip(t.ed), "morph:smile", 0, 5.0f / 30.0f) >= 0);
+    /* playback advances the shared cursor and loops */
+    kly_editor_anim_set_frame(t.ed, 55);
+    kly_editor_anim_play(t.ed, true);
+    edt_frames(&t, 20);
+    KLY_EXPECT(kly_editor_anim_frame(t.ed) < 55); /* wrapped (the clip ends at 2 s) */
+    kly_editor_anim_play(t.ed, false);
+    edt_fini(&t);
+}
+
+/* ---- timelines, animation graphs, cameras (the jac example's intro) ---- */
+
+#define INTRO_DIRECTOR 5350631499571922435ull
+#define INTRO_TIMELINE 17318042719113953329ull
+
+static float tl_px_per_frame(EdT *t) { return ed_anim(t->ed)->tl.tv.px_per_s / ed_anim(t->ed)->t.fps; }
+
+static const KlyTimelineClip *tl_clip(EdT *t, uint32_t track, uint32_t clip) {
+    const KlyTimeline *tl = kly_editor_timeline(t->ed);
+    if (!tl || track >= tl->tracks.len || clip >= tl->tracks.data[track].clips.len) return NULL;
+    return &tl->tracks.data[track].clips.data[clip];
+}
+
+KLY_TEST(editor_anim_timeline_editor) {
+    EdT t;
+    edt_init(&t, "anim_timeline", 1600, 1400, true);
+    char root[700];
+    jac_root(&t, root, sizeof root);
+    open_jac(&t, root);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity dir = kly_entity_by_guid(ecs, INTRO_DIRECTOR);
+    KLY_REQUIRE(dir && kly_has(ecs, dir, KlyDirector)); /* the editor keeps directors */
+    kly_editor_select(t.ed, dir);
+    open_panels(&t, "Timeline", NULL);
+    const KlyTimeline *tl = kly_editor_timeline(t.ed);
+    KLY_REQUIRE(tl && tl->guid == INTRO_TIMELINE);
+    KLY_EXPECT_EQ_INT(tl->tracks.len, 4);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "tl.signal.3.0", NULL));
+    edt_shot(&t, "anim_timeline");
+    /* move the greeter's wave clip 15 frames later */
+    KlyEditorRect r;
+    float x, y;
+    KLY_REQUIRE(find(&t, "tl.clip.2.0", &r));
+    center(r, &x, &y);
+    edt_drag_xy(&t, x, y, x + 15.0f * tl_px_per_frame(&t), y);
+    KLY_REQUIRE(tl_clip(&t, 2, 0));
+    KLY_EXPECT_NEAR(tl_clip(&t, 2, 0)->start, 1.0, 1e-4);
+    KLY_EXPECT_NEAR(tl_clip(&t, 2, 0)->duration, 3.0, 1e-4);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_NEAR(tl_clip(&t, 2, 0)->start, 0.5, 1e-4);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    edt_frames(&t, 2);
+    /* trim its end by a second */
+    KLY_REQUIRE(find(&t, "tl.clip_end.2.0", &r));
+    center(r, &x, &y);
+    edt_drag_xy(&t, x, y, x - 30.0f * tl_px_per_frame(&t), y);
+    KLY_EXPECT_NEAR(tl_clip(&t, 2, 0)->start, 1.0, 1e-4);
+    KLY_EXPECT_NEAR(tl_clip(&t, 2, 0)->duration, 2.0, 1e-3);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_NEAR(tl_clip(&t, 2, 0)->duration, 3.0, 1e-4);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    /* a new signal track with a signal at the cursor, then delete it */
+    kly_editor_anim_set_frame(t.ed, 45);
+    KLY_REQUIRE(pick(&t, "tl.add_track", "tl.add_track.signal"));
+    tl = kly_editor_timeline(t.ed);
+    KLY_REQUIRE(tl->tracks.len == 5);
+    KLY_REQUIRE(click(&t, "tl.add_signal"));
+    tl = kly_editor_timeline(t.ed);
+    KLY_REQUIRE(tl->tracks.data[4].signals.len == 1);
+    KLY_EXPECT_NEAR(tl->tracks.data[4].signals.data[0].time, 1.5, 1e-4);
+    KLY_REQUIRE(click(&t, "tl.track.4"));
+    KLY_REQUIRE(click(&t, "tl.delete"));
+    KLY_EXPECT_EQ_INT(kly_editor_timeline(t.ed)->tracks.len, 4);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_editor_timeline(t.ed)->tracks.len, 5);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_editor_timeline(t.ed)->tracks.len, 4);
+    /* the camera track at the cursor drives the viewport */
+    kly_editor_anim_set_frame(t.ed, 60);
+    KLY_REQUIRE(click(&t, "tl.preview_cameras"));
+    edt_frames(&t, 2);
+    KlyVec3 cam = t.ed->vp.cam.pos;
+    /* the dolly at 2 s of a 0..4 s property track: halfway along the spline */
+    KLY_EXPECT(cam.x < 20.5f && cam.x > 17.0f);
+    KLY_EXPECT(cam.z < 21.5f && cam.z > 17.5f);
+    edt_shot(&t, "anim_timeline_camera");
+    KLY_REQUIRE(click(&t, "tl.preview_cameras"));
+    edt_frames(&t, 2);
+    KLY_EXPECT_NEAR(t.ed->vp.cam.pos.z, 16.6, 1e-4); /* back to the free camera */
+    /* double-clicking the wave opens it on the greeter at the clip's time */
+    KLY_REQUIRE(find(&t, "tl.clip.2.0", &r));
+    kly_editor_ui_click(t.ed, r.x + r.w * 0.5f, r.y + r.h * 0.5f, true);
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_selected(t.ed) == kly_entity_by_guid(ecs, GREETER_GUID));
+    KLY_EXPECT(kly_editor_anim_current_clip(t.ed) == kly_anim_model_clip_id(greeter_model(), 0));
+    KLY_EXPECT_NEAR(kly_editor_anim_time(t.ed), 1.0, 1e-3); /* 2 s - start 1 s */
+    /* saving writes the timeline */
+    KLY_REQUIRE(kly_editor_save(t.ed));
+    char p[800];
+    snprintf(p, sizeof p, "%s/assets/cutscenes/intro.ktimeline", root);
+    KlyTimeline back;
+    KLY_REQUIRE(kly_timeline_load(p, &back));
+    KLY_EXPECT_NEAR(back.tracks.data[2].clips.data[0].start, 1.0, 1e-4);
+    kly_timeline_free(&back);
+    edt_fini(&t);
+}
+
+KLY_TEST(editor_anim_graph_editor_and_preview) {
+    EdT t;
+    edt_init(&t, "anim_agraph", 1600, 1400, true);
+    char root[700];
+    jac_root(&t, root, sizeof root);
+    KlyEntity g = open_jac(&t, root);
+    KLY_REQUIRE(g);
+    open_panels(&t, "Anim Graphs", NULL);
+    KLY_REQUIRE(click(&t, "agraph.edit.anim/greeter.kgraph"));
+    KlyGraph *kg = kly_editor_open_graph(t.ed);
+    KLY_REQUIRE(kg != NULL);
+    KLY_EXPECT_STR(kly_graph_type_name(kly_graph_get_type(kg)), "animation");
+    open_panels(&t, "Anim Graphs", NULL);
+    KLY_REQUIRE(click(&t, "agraph.compile"));
+    /* preview the graph on the greeter: the idle state, live in the Graph panel */
+    KLY_REQUIRE(click(&t, "agraph.preview"));
+    KLY_REQUIRE(kly_editor_anim_graph_state(t.ed, 0) != NULL);
+    KLY_EXPECT_STR(kly_editor_anim_graph_state(t.ed, 0), "idle");
+    kly_editor_show_panel(t.ed, "Graph", true);
+    edt_frames(&t, 4);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "graph.active.4", NULL));  /* idle */
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "graph.active.5", NULL)); /* wave */
+    edt_shot(&t, "anim_graph_live_debug");
+    /* near = true: the transition fires while the transport plays */
+    KLY_REQUIRE(kly_editor_anim_graph_param(t.ed, "near", 1.0f));
+    kly_editor_anim_play(t.ed, true);
+    edt_frames(&t, 40);
+    kly_editor_anim_play(t.ed, false);
+    KLY_EXPECT_STR(kly_editor_anim_graph_state(t.ed, 0), "wave");
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "graph.active.5", NULL));
+    KlyMat4 fore;
+    KLY_REQUIRE(kly_editor_anim_bone_model(t.ed, "Forearm", &fore));
+    edt_shot(&t, "anim_graph_preview_wave");
+    /* jump back to idle: the viewport preview follows the graph */
+    KLY_REQUIRE(kly_editor_anim_graph_param(t.ed, "near", 0.0f));
+    KLY_REQUIRE(kly_editor_anim_graph_play(t.ed, 0, "idle", 0.0f));
+    edt_frames(&t, 2);
+    KLY_EXPECT_STR(kly_editor_anim_graph_state(t.ed, 0), "idle");
+    KlyMat4 fore2;
+    KLY_REQUIRE(kly_editor_anim_bone_model(t.ed, "Forearm", &fore2));
+    KLY_EXPECT(fabsf(fore2.m[13] - fore.m[13]) > 1e-3f || fabsf(fore2.m[12] - fore.m[12]) > 1e-3f);
+    /* the editor's ECS is untouched by the preview */
+    KLY_EXPECT(kly_get(kly_editor_ecs(t.ed), g, KlyAnimator)->layers.len == 0);
+    edt_fini(&t);
+}
+
+KLY_TEST(editor_anim_camera_gizmos_and_look_through) {
+    EdT t;
+    edt_init(&t, "anim_cams", 1600, 1400, true);
+    char root[700];
+    jac_root(&t, root, sizeof root);
+    open_jac(&t, root);
+    t.ed->vp.cam.pos = kly_v3(14.0f, 6.0f, 30.0f);
+    t.ed->vp.cam.pitch = -0.35f;
+    open_panels(&t, "Cameras", NULL);
+    edt_frames(&t, 2);
+    KLY_EXPECT(ed_anim(t.ed)->cam.drawn >= 2); /* the player camera and the intro dolly */
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "cam.gizmo.intro_camera", NULL));
+    edt_shot(&t, "anim_camera_gizmos");
+    KlyVec3 free_pos = t.ed->vp.cam.pos;
+    KLY_REQUIRE(click(&t, "cam.look.intro_camera"));
+    /* the dolly's position 0: the spline's first point */
+    KLY_EXPECT_NEAR(t.ed->vp.cam.pos.x, 21.0, 0.05);
+    KLY_EXPECT_NEAR(t.ed->vp.cam.pos.z, 22.0, 0.05);
+    KLY_EXPECT_NEAR(t.ed->vp.cam.fov_y, 50.0f * KLY_DEG2RAD, 1e-4);
+    edt_shot(&t, "anim_camera_look_through");
+    KLY_REQUIRE(click(&t, "cam.release"));
+    KLY_EXPECT_NEAR(t.ed->vp.cam.pos.z, free_pos.z, 1e-4);
+    KLY_EXPECT(!kly_editor_anim_look_through(t.ed, 12345));
+    edt_fini(&t);
+}

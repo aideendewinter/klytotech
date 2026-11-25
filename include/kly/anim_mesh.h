@@ -108,6 +108,12 @@ int32_t kly_skeleton_find(const KlySkeleton *s, const char *name); /* -1 if abse
 uint64_t kly_skeleton_hash(const KlySkeleton *s);
 /* True if `bone` is `ancestor` or below it. */
 bool kly_skeleton_is_descendant(const KlySkeleton *s, uint32_t bone, uint32_t ancestor);
+/* The opposite side's name, Blender's rules (mirrored pose paste, symmetric
+ * rigs): a one-letter side after or before a separator (Arm.L / Arm_R /
+ * L.Arm / r-arm), or Left / Right (any case style) at the start or end;
+ * a numeric suffix (".001") is kept. False when the name has no side
+ * (out = name). */
+bool kly_bone_name_flip(const char *name, char *out, size_t cap);
 
 /* ---- skins and morph targets ----------------------------------------------- */
 

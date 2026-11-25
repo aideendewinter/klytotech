@@ -19,9 +19,23 @@
  * pin's value while unconnected (read-only while a link drives it),
  * out_<pin> fields are runtime data and hidden. Edits go through the
  * graph's own undo stack (kly_graph_set_props inside kly_graph_begin/end),
- * so a drag is one graph undo step. */
+ * so a drag is one graph undo step.
+ *
+ * Key this field. Every keyable field (numbers, booleans, enums, vectors,
+ * quaternions) of an entity's component has a key icon in its label
+ * column: clicking it inserts a keyframe for that field at the animation
+ * time cursor on the entity's current clip (a new clip is made and
+ * assigned to its player when it has none), through the animation tools'
+ * undo (kly/editor_anim.h). The icon is grey when the field isn't
+ * animated, green when the clip animates it and yellow when it has a key at
+ * the cursor. Keying runs after the components are drawn (it may add the
+ * player component, which moves the entity's storage). */
 #include "ed_imgui.h"
 #include "ed_internal.h"
+
+int ed_anim_field_state(KlyEditor *ed, KlyEntity e, const char *comp, const char *field);
+bool ed_anim_ref_source(KlyEditor *ed, const char *comp, const char *field, KuiPickSource *out);
+bool ed_anim_key_field(KlyEditor *ed, KlyEntity e, const char *comp, const char *field);
 #include "kly/assets.h"
 #include "kly/ecs.h"
 #include "kly/editor_undo.h"
@@ -126,7 +140,30 @@ typedef struct DrawCtx {
     /* graph node props: pin fields follow the in_ / out_ convention */
     const KlyGraph *graph;
     KlyGraphId node;
+    /* entity components: the field path so far ("a.b.") for key icons */
+    KlyEntity entity;
+    char prefix[128];
 } DrawCtx;
+
+/* The field the user asked to key this frame (applied after drawing). */
+static struct {
+    bool pending;
+    KlyEntity e;
+    char comp[64], field[160];
+} g_key_req;
+
+static bool keyable(const KlyTypeRegistry *reg, const KlyFieldDesc *f) {
+    if (!f || f->asset_ref || f->entity_ref || f->count > 1 || f->read_only) return false;
+    switch (f->type) {
+    case KLY_TYPE_BOOL: case KLY_TYPE_I8: case KLY_TYPE_U8: case KLY_TYPE_I16: case KLY_TYPE_U16:
+    case KLY_TYPE_I32: case KLY_TYPE_U32: case KLY_TYPE_F32: case KLY_TYPE_F64:
+    case KLY_TYPE_VEC2: case KLY_TYPE_VEC3: case KLY_TYPE_VEC4: case KLY_TYPE_QUAT: return true;
+    default: {
+        const KlyTypeDesc *t = kly_types_get(reg, f->type);
+        return t && t->kind == KLY_KIND_ENUM;
+    }
+    }
+}
 
 static void gather(DrawCtx *c) {
     c->started |= kui_edit_started();
@@ -168,11 +205,30 @@ static bool draw_struct_fields(DrawCtx *c, const KlyTypeDesc *t, void *base) {
             continue;
         }
         if (f->read_only) igBeginDisabled(true);
+        size_t plen = strlen(c->prefix);
         for (uint32_t k = 0; k < n; k++) {
             char label[96];
             if (n > 1) snprintf(label, sizeof label, "%s[%u]", shown, k);
             else snprintf(label, sizeof label, "%s", shown);
+            char path[160];
+            snprintf(path, sizeof path, "%s%s", c->prefix, f->name);
+            bool key = c->entity && !c->graph && keyable(c->reg, f);
+            if (key) {
+                ed_kui_key.armed = true;
+                ed_kui_key.clicked = false;
+                ed_kui_key.state = ed_anim_field_state(c->ed, c->entity, c->comp_name, path);
+                snprintf(ed_kui_key.anchor, sizeof ed_kui_key.anchor, "inspector.key.%s.%s", c->comp_name, path);
+            }
+            if (fd && fd->kind == KLY_KIND_STRUCT && n == 1) snprintf(c->prefix + plen, sizeof c->prefix - plen, "%s.", f->name);
             changed |= draw_value(c, label, f, ft, (uint8_t *)fp + (size_t)stride * k);
+            c->prefix[plen] = 0;
+            if (key && ed_kui_key.clicked) {
+                g_key_req.pending = true;
+                g_key_req.e = c->entity;
+                snprintf(g_key_req.comp, sizeof g_key_req.comp, "%s", c->comp_name);
+                snprintf(g_key_req.field, sizeof g_key_req.field, "%s", path);
+            }
+            ed_kui_key.armed = false;
         }
         if (f->read_only) igEndDisabled();
     }
@@ -192,8 +248,8 @@ static bool draw_value(DrawCtx *c, const char *label, const KlyFieldDesc *f, Kly
         if (f && f->entity_ref && kly_prim_size(type) == 8) {
             ch = kui_prop_entity(label, p, NULL);
         } else if (f && f->asset_ref && kly_prim_size(type) == 8) {
-            ed_assets_scan(c->ed);
             KuiPickSource src = { asset_count, asset_name, asset_id, c->ed };
+            if (!ed_anim_ref_source(c->ed, c->comp_name, f->name, &src)) ed_assets_scan(c->ed); /* clips, skeletons, meshes */
             ch = kui_prop_asset(label, p, &src);
         } else {
             int64_t v = kly_prim_get_i64(type, p);
@@ -381,7 +437,7 @@ static void draw_component(KlyEditor *ed, KlyEntity e, KlyId id, bool locked) {
         void *before = kly_alloc(KLY_MAX(t->size, 16u));
         kly_value_init(reg, t->id, before, 1);
         kly_value_copy(reg, t->id, before, v, 1);
-        DrawCtx c = { ed, reg, t->name, false, false, false };
+        DrawCtx c = { ed, reg, t->name, false, false, false, .entity = locked ? 0 : e };
         if (locked) igBeginDisabled(true);
         bool custom = ed_ext_draw_inspector(ed, t->name, e, v);
         if (custom) {
@@ -524,12 +580,17 @@ void ed_inspector_panel(KlyEditor *ed, void *user) {
     }
     IdList ids = { 0 };
     kly_entity_each_id(ed->ecs, e, push_id, &ids);
+    g_key_req.pending = false;
     kly_vec_foreach(KlyId, id, &ids.ids) {
         if (kly_id_is_pair(*id) || *id == KLY_ID(KlyGuid) || *id == KLY_ID(KlyName)) continue;
         if (!kly_entity_alive(ed->ecs, e)) break;
         if (kly_has_id(ed->ecs, e, *id)) draw_component(ed, e, *id, locked);
     }
     kly_vec_free(&ids.ids);
+    if (g_key_req.pending && kly_entity_alive(ed->ecs, g_key_req.e)) {
+        g_key_req.pending = false;
+        ed_anim_key_field(ed, g_key_req.e, g_key_req.comp, g_key_req.field);
+    }
     igSpacing();
     if (!locked && kly_entity_alive(ed->ecs, e)) add_component_menu(ed, e);
 }

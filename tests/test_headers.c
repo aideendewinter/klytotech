@@ -11,6 +11,7 @@
 #include "kly/assets.h"
 #include "kly/audio.h"
 #include "kly/editor.h"
+#include "kly/editor_anim.h"
 #include "kly/editor_ext.h"
 #include "kly/editor_kui.h"
 #include "kly/editor_play.h"

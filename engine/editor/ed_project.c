@@ -5,6 +5,8 @@
  * <project>/.klyto/editor_layout.kdl: ImGui's ini text and which panels are
  * open, so every project reopens the way it was left. */
 #include "kly/anim.h"
+#include "kly/camera.h"
+#include "kly/timeline.h"
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/character.h"
@@ -45,6 +47,8 @@ void ed_register_types(KlyEcs *ecs) {
         kly_register(ecs, KlyStaticMesh);
         kly_register(ecs, KlyCamera);
         kly_anim_register_components(ecs);
+        kly_timeline_register_components(ecs); /* directors and bindings */
+        kly_camera_register_components(ecs);   /* virtual cameras, brains, bodies and aims */
     }
     kly_char_register(ecs); /* KlyCharacter, KlyCharacterAsset */
     kly_register(ecs, KlyPlayerStart);
@@ -260,6 +264,7 @@ static void begin_project(KlyEditor *ed, const char *root) {
     ed->build = ed_build_create(ed);
     ed->terrain = ed_terrain_create(ed);
     ed->assets = ed_asset_db_open(ed);
+    ed->anim = ed_anim_create(ed);
     layout_load(ed);
     ed_recents_touch(ed, kly_project_name(ed->project), root);
     KlyZoneKey start = kly_project_start_zone(ed->project);
@@ -366,6 +371,7 @@ bool kly_editor_save(KlyEditor *ed) {
     if (!ed->project) return false;
     bool ok = ed_terrain_save(ed); /* settings go into the world files */
     ok &= ed_zones_save_all(ed);
+    ok &= ed_anim_save(ed);
     ok &= kly_project_save(ed->project, ed->root);
     ed_layout_save(ed);
     if (ok) ed_toast(ed, "Saved %s", kly_project_name(ed->project));
@@ -381,6 +387,8 @@ void kly_editor_close_project(KlyEditor *ed) {
     ed_zones_fini(ed);
     kly_undo_destroy(ed->undo);
     ed->undo = NULL;
+    ed_anim_destroy(ed->anim); /* after the undo history (its commands point at it) */
+    ed->anim = NULL;
     ed_terrain_destroy(ed->terrain);
     ed->terrain = NULL;
     ed_char_free(ed);

@@ -280,6 +280,7 @@ static void write_key(KlyKdlDoc *d, KlyKdlNode *parent, const KlyKeyframe *k, bo
     if (k->back != 1.70158f) put_f(d, n, "back", k->back);
     if (k->amplitude != 0.8f) put_f(d, n, "amplitude", k->amplitude);
     if (k->period != ANIM_DEFAULT_PERIOD) put_f(d, n, "period", k->period);
+    if (k->type != KLY_KEY_KEYFRAME) put_s(d, n, "type", kly_key_type_name((KlyKeyType)k->type));
 }
 
 static void write_mod(KlyKdlDoc *d, KlyKdlNode *parent, const KlyFCurveMod *m) {
@@ -489,6 +490,11 @@ static bool read_key(const KlyKdlNode *n, KlyKeyframe *k, KlyStrBuf *err) {
     k->back = prop_f(n, "back", k->back);
     k->amplitude = prop_f(n, "amplitude", k->amplitude);
     k->period = prop_f(n, "period", k->period);
+    if ((s = kly_kdl_as_str(kly_kdl_get_prop(n, "type"), NULL))) {
+        KlyKeyType kt;
+        if (!kly_key_type_parse(s, &kt)) RFAIL("line %u: unknown keyframe type \"%s\"", n->line, s);
+        k->type = (uint8_t)kt;
+    }
     return true;
 }
 
@@ -1073,6 +1079,22 @@ bool kly_clip_edit_offset(KlyClipEdit *e, const char *path, uint32_t index, floa
     ch->value_offset += value_offset;
     /* keys already set in the layer are absolute: move them too */
     curve_shift(&ch->curve, 0.0f, value_offset);
+    edit_rederive(e);
+    return true;
+}
+
+bool kly_clip_edit_set_mods(KlyClipEdit *e, const char *path, uint32_t index, const KlyFCurveMod *mods, uint32_t count) {
+    if (!editable(e) || locked(e, path, index) || !result_channel(e, path, index)) return false;
+    KlyChannel *ch;
+    if (!e->source) {
+        ch = &e->clip->channels.data[kly_clip_find_channel(e->clip, path, index)];
+    } else {
+        ch = layer_channel(e, path, index);
+        ch->has_mods = true;
+    }
+    while (ch->curve.mod_count) kly_fcurve_remove_mod(&ch->curve, ch->curve.mod_count - 1);
+    for (uint32_t i = 0; i < count; i++) kly_fcurve_add_mod(&ch->curve, &mods[i]);
+    kly_fcurve_recalc_handles(&ch->curve); /* a Cycles modifier makes auto handles cycle-aware */
     edit_rederive(e);
     return true;
 }

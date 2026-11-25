@@ -278,3 +278,83 @@ KLY_TEST(anim_clip_save_load_file) {
     kly_clip_free(&r);
     kly_clip_free(&c);
 }
+
+/* Keyframe types (dope sheet labels) round-trip; modifier stacks edited
+ * through a layer replace the source's and survive a reimport. */
+KLY_TEST(anim_clip_key_types_and_layer_mods) {
+    KlyClip c;
+    kly_clip_init(&c, "types");
+    c.guid = 0x77;
+    KlyChannel *ch = kly_clip_channel(&c, "loc", 0);
+    KlyKeyframe k = kly_keyframe(0, 0);
+    k.type = KLY_KEY_BREAKDOWN;
+    kly_fcurve_insert(&ch->curve, k);
+    k = kly_keyframe(1, 1);
+    k.type = KLY_KEY_EXTREME;
+    kly_fcurve_insert(&ch->curve, k);
+    kly_fcurve_insert(&ch->curve, kly_keyframe(2, 0));
+    KlyStrBuf text = { 0 };
+    kly_clip_to_text(&c, &text);
+    KLY_EXPECT(strstr(kly_sb_cstr(&text), "type=\"breakdown\"") != NULL);
+    KlyClip back;
+    KlyStrBuf err = { 0 };
+    KLY_REQUIRE(kly_clip_from_text(kly_sb_str(&text), &back, &err));
+    KLY_EXPECT_EQ_INT(back.channels.data[0].curve.keys[0].type, KLY_KEY_BREAKDOWN);
+    KLY_EXPECT_EQ_INT(back.channels.data[0].curve.keys[1].type, KLY_KEY_EXTREME);
+    KLY_EXPECT_EQ_INT(back.channels.data[0].curve.keys[2].type, KLY_KEY_KEYFRAME);
+    KLY_EXPECT(kly_clip_equal(&c, &back));
+    KlyClip bad;
+    KLY_EXPECT(!kly_clip_from_text(kly_str("kanim version=1 { channel \"loc\" index=0 { key 0 0 type=\"bogus\" } }"), &bad, &err));
+    kly_clip_free(&bad); /* failed reads leave an empty clip */
+    for (int i = 0; i < KLY_KEY_TYPE_COUNT; i++) {
+        KlyKeyType t;
+        KLY_EXPECT(kly_key_type_parse(kly_key_type_name((KlyKeyType)i), &t) && t == (KlyKeyType)i);
+    }
+    kly_clip_free(&back);
+    kly_sb_free(&text);
+
+    /* modifiers through a layer */
+    KlyClip src, layer;
+    import_source(&src, 1.0f);
+    kly_clip_layer_init(&layer, &src);
+    KlyClipEdit *e = kly_clip_edit_layer(&src, &layer);
+    KlyFCurveMod mods[2] = { kly_fcurve_mod(KLY_FMOD_GENERATOR), kly_fcurve_mod(KLY_FMOD_LIMITS) };
+    mods[0].generator.order = 1;
+    mods[0].generator.coeffs[0] = 0.5f, mods[0].generator.coeffs[1] = 0.0f;
+    mods[0].flags |= KLY_FMOD_ADDITIVE;
+    mods[1].flags |= KLY_FMOD_LIMIT_VMAX;
+    mods[1].limits.vmax = 1.25f;
+    KLY_EXPECT(kly_clip_edit_set_mods(e, "bone:Arm.rot", 0, mods, 2));
+    KLY_EXPECT(!kly_clip_edit_set_mods(e, "bone:Nope.rot", 0, mods, 1));
+    const KlyClip *r = kly_clip_edit_result(e);
+    KLY_EXPECT_NEAR(eval(r, "bone:Arm.rot", 0, 1.0f), 1.25, 1e-5); /* 1 + 0.5 limited to 1.25 */
+    KLY_EXPECT_NEAR(eval(r, "bone:Arm.rot", 0, 0.5f), 1.0, 1e-5);
+    kly_clip_edit_end(e);
+    KLY_EXPECT(src.channels.data[0].curve.mod_count == 0); /* the source is untouched */
+    /* the layer's text keeps them; a reimported source gets them again */
+    kly_sb_free(&text);
+    kly_clip_to_text(&layer, &text);
+    KlyClip layer2, src2, eff;
+    KLY_REQUIRE(kly_clip_from_text(kly_sb_str(&text), &layer2, &err));
+    import_source(&src2, 0.5f);
+    KLY_REQUIRE(kly_clip_apply_layer(&src2, &layer2, &eff));
+    KLY_EXPECT_NEAR(eval(&eff, "bone:Arm.rot", 0, 1.0f), 1.0, 1e-5); /* 0.5 + 0.5 */
+    /* an empty stack clears the source's modifiers */
+    e = kly_clip_edit_layer(&src2, &layer2);
+    KLY_EXPECT(kly_clip_edit_set_mods(e, "bone:Arm.rot", 0, NULL, 0));
+    KLY_EXPECT_NEAR(eval(kly_clip_edit_result(e), "bone:Arm.rot", 0, 1.0f), 0.5, 1e-5);
+    kly_clip_edit_end(e);
+    /* direct edits of an editable clip */
+    e = kly_clip_edit_clip(&c);
+    KLY_EXPECT(kly_clip_edit_set_mods(e, "loc", 0, &mods[1], 1));
+    KLY_EXPECT_EQ_INT(c.channels.data[0].curve.mod_count, 1);
+    kly_clip_edit_end(e);
+    kly_clip_free(&eff);
+    kly_clip_free(&src2);
+    kly_clip_free(&layer2);
+    kly_clip_free(&layer);
+    kly_clip_free(&src);
+    kly_clip_free(&c);
+    kly_sb_free(&text);
+    kly_sb_free(&err);
+}

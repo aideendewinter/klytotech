@@ -28,7 +28,9 @@
  *   ed_ipc.c        shared memory, rings, processes, crash capture
  *   ed_ext.c        extensions; ed_graph.c node graph editor widget
  *   ed_assets.c     asset database, hot reload, Assets panel
- *   ed_console.c    console and log sink */
+ *   ed_console.c    console and log sink
+ *   ed_anim_*.c     animation tools: Animation panel, Dope Sheet, Graph
+ *                   Editor, pose mode (internals in ed_anim.h) */
 #ifndef KLY_ED_INTERNAL_H
 #define KLY_ED_INTERNAL_H
 
@@ -55,6 +57,7 @@ typedef struct EdTerrain EdTerrain;
 typedef struct KlyTerrain KlyTerrain;
 typedef struct EdGraphView EdGraphView;
 typedef struct EdAssets EdAssets;
+typedef struct EdAnim EdAnim;
 typedef struct EdChar EdChar;
 typedef struct KlyAssetDb KlyAssetDb;
 
@@ -252,6 +255,9 @@ void ed_viewport_ray(const KlyEditor *ed, float sx, float sy, KlyVec3 *origin, K
  * limit; records blocked faces for the overlay. Returns the applied pos. */
 KlyVec3 ed_place_entity(KlyEditor *ed, KlyEntity e, KlyVec3 want_pos, bool *blocked);
 KlyAabb ed_entity_box(KlyEditor *ed, KlyEntity e, const KlyTransform *t);
+/* A 3D segment in active-zone space onto an ImDrawList (clipped to the
+ * near plane); colour is ImGui's packed ABGR. */
+void ed_viewport_line(KlyEditor *ed, void *draw_list, KlyVec3 a, KlyVec3 b, uint32_t col, float thick);
 
 /* Scene extraction for the GPU (ed_viewport.c fills, ed_scene_gpu.c draws).
  * Meshes are drawn from the project's cooked assets through the renderer's
@@ -275,6 +281,20 @@ typedef struct EdSceneMesh {
     uint32_t zone;
     bool selected;
 } EdSceneMesh;
+/* A skinned mesh posed for the frame (animated entities: the selected one
+ * in its animation preview, others at rest). The palette maps mesh space
+ * to zone space; the GPU skins it like the runtime does (kly/anim_gpu.h). */
+typedef struct KlyAnimMesh KlyAnimMesh;
+typedef struct EdSceneSkin {
+    uint64_t key;          /* instance cache key (the entity) */
+    const KlyAnimMesh *mesh; /* the editor's animation library: valid for the frame */
+    uint64_t mesh_gen;     /* changes when the library replaced the mesh */
+    uint64_t model;        /* model GUID for materials, 0 = default */
+    uint32_t first_matrix, joint_count; /* EdScene.skin_matrices */
+    uint32_t first_weight, morph_count; /* EdScene.skin_weights (0: the mesh's defaults) */
+    uint32_t zone;         /* index into EdScene.zones */
+    bool selected;
+} EdSceneSkin;
 typedef struct EdSceneZone {
     KlyZoneKey key;
     uint32_t revision;
@@ -288,6 +308,9 @@ typedef struct EdScene {
     KlyVec(EdSceneZone) zones;
     KlyVec(EdSceneBox) boxes;
     KlyVec(EdSceneMesh) meshes;
+    KlyVec(EdSceneSkin) skins;
+    KlyVec(KlyMat4) skin_matrices;
+    KlyVec(float) skin_weights;
     KlyMat4 view, proj;    /* active-zone relative camera */
     KlyVec3 cam_pos;
     uint32_t width, height;
@@ -354,6 +377,7 @@ bool ed_scene_gpu_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uin
                             EdThumbSource *out);
 typedef struct EdSceneGpuStats {
     uint32_t meshes, proxies; /* last frame: mesh instances drawn, boxes drawn */
+    uint32_t skinned;         /* skinned meshes drawn */
     uint32_t tinted_zones;    /* Full / LOD zones the tier pass covered */
     uint32_t textures;        /* resident GPU textures */
     uint32_t models;          /* cooked models known */
@@ -373,6 +397,15 @@ void ed_char_free(KlyEditor *ed);
 void ed_kui_begin_frame(KlyEditor *ed);
 void ed_kui_anchor(const char *label);  /* records the last item's rect */
 void ed_kui_anchor_rect(const char *label, float x, float y, float w, float h);
+/* A key icon drawn by the next kui_prop_label in its label column (the
+ * inspector's "key this field"); state 0 not animated, 1 animated, 2 keyed
+ * at the cursor. kui_prop_label disarms it and sets `clicked`. */
+typedef struct EdKuiKeySlot {
+    bool armed, clicked;
+    int state;
+    char anchor[160];
+} EdKuiKeySlot;
+extern EdKuiKeySlot ed_kui_key;
 
 /* ---- console ---- */
 
@@ -439,6 +472,7 @@ struct KlyEditor {
     EdPlay *play;
     EdExtHost *ext;
     EdAssets *assets;
+    EdAnim *anim;                   /* animation tools (ed_anim.h) */
     EdChar *chr;                    /* Character panel (ed_char.c) */
     KlyGraphRegistry *graphs;
     struct KlyTypeRegistry *graph_types;  /* props types of graph node sets */
@@ -506,6 +540,18 @@ void ed_build_panel(KlyEditor *ed, void *user);
 void ed_play_panel(KlyEditor *ed, void *user);
 void ed_extensions_panel(KlyEditor *ed, void *user);
 void ed_graph_panel(KlyEditor *ed, void *user);
+/* Animation tools (ed_anim_*.c; internals in ed_anim.h). */
+void ed_anim_panel(KlyEditor *ed, void *user);
+void ed_anim_dope_panel(KlyEditor *ed, void *user);
+void ed_anim_graph_panel(KlyEditor *ed, void *user);
+void ed_anim_shapes_panel(KlyEditor *ed, void *user);
+void ed_anim_timeline_panel(KlyEditor *ed, void *user);
+void ed_anim_graphs_panel(KlyEditor *ed, void *user);
+void ed_anim_cameras_panel(KlyEditor *ed, void *user);
+EdAnim *ed_anim_create(KlyEditor *ed);
+void ed_anim_destroy(EdAnim *a);
+void ed_anim_update(KlyEditor *ed, float dt);
+bool ed_anim_save(KlyEditor *ed);
 
 /* World queries for files that can't include kly/world.h (ed_zones.c). */
 KlyDVec3 ed_zone_origin(KlyEditor *ed, KlyZoneKey zone);   /* anchor cell's min corner, metres */

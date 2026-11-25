@@ -2,6 +2,8 @@
  * the small rotation math the animation modules share (see anim_mesh.h). */
 #include "anim_internal.h"
 
+#include <stdio.h>
+
 #include <math.h>
 
 /* ---- rotation math ---- */
@@ -247,6 +249,78 @@ bool kly_skeleton_is_descendant(const KlySkeleton *s, uint32_t bone, uint32_t an
     for (int32_t b = (int32_t)bone; b >= 0; b = s->bones[b].parent)
         if ((uint32_t)b == ancestor) return true;
     return false;
+}
+
+static bool is_sep(char c) { return c == '.' || c == '_' || c == '-' || c == ' '; }
+
+/* "Left" -> "Right" keeping the case style of the original word. */
+static void side_word(const char *word, size_t n, bool to_right, char *out) {
+    const char *w = to_right ? "right" : "left";
+    size_t len = strlen(w);
+    bool upper_all = n > 1 && word[0] >= 'A' && word[0] <= 'Z' && word[1] >= 'A' && word[1] <= 'Z';
+    bool upper_first = word[0] >= 'A' && word[0] <= 'Z';
+    for (size_t i = 0; i < len; i++) {
+        char c = w[i];
+        if (upper_all || (i == 0 && upper_first)) c = (char)(c - 'a' + 'A');
+        out[i] = c;
+    }
+    out[len] = 0;
+}
+
+static bool word_at(const char *s, size_t n, size_t at, const char *w) {
+    size_t len = strlen(w);
+    if (at + len > n) return false;
+    for (size_t i = 0; i < len; i++) {
+        char c = s[at + i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != w[i]) return false;
+    }
+    return true;
+}
+
+bool kly_bone_name_flip(const char *name, char *out, size_t cap) {
+    if (!out || !cap) return false;
+    out[0] = 0;
+    if (!name) return false;
+    size_t n = strlen(name);
+    /* numeric suffix (".001") */
+    size_t base = n;
+    while (base > 0 && name[base - 1] >= '0' && name[base - 1] <= '9') base--;
+    if (base == n || base == 0 || name[base - 1] != '.') base = n;
+    else base--;
+    char buf[256];
+    if (base >= sizeof buf - 8) {
+        snprintf(out, cap, "%s", name);
+        return false;
+    }
+    memcpy(buf, name, base);
+    buf[base] = 0;
+    bool flipped = false;
+    static const char lr[] = "LlRr";
+    static const char rl[] = "RrLl";
+    if (base >= 2 && is_sep(buf[base - 2]) && strchr(lr, buf[base - 1])) {
+        buf[base - 1] = rl[strchr(lr, buf[base - 1]) - lr];
+        flipped = true;
+    } else if (base >= 2 && is_sep(buf[1]) && strchr(lr, buf[0])) {
+        buf[0] = rl[strchr(lr, buf[0]) - lr];
+        flipped = true;
+    } else {
+        char tmp[256], word[8];
+        size_t wl = 0, at = 0;
+        bool right = false;
+        if (word_at(buf, base, 0, "right")) wl = 5, at = 0, right = true;
+        else if (word_at(buf, base, 0, "left")) wl = 4, at = 0;
+        else if (base >= 5 && word_at(buf, base, base - 5, "right")) wl = 5, at = base - 5, right = true;
+        else if (base >= 4 && word_at(buf, base, base - 4, "left")) wl = 4, at = base - 4;
+        if (wl) {
+            side_word(buf + at, wl, !right, word);
+            snprintf(tmp, sizeof tmp, "%.*s%s%s", (int)at, buf, word, buf + at + wl);
+            snprintf(buf, sizeof buf, "%s", tmp);
+            flipped = true;
+        }
+    }
+    snprintf(out, cap, "%s%s", buf, name + base);
+    return flipped;
 }
 
 /* ---- meshes ---- */
