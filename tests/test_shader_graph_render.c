@@ -801,7 +801,8 @@ KLY_TEST(shader_graph_animated_offset_motion_vectors) {
 
 /* A loaded zone's material swaps its parameter block live (what the
  * runtime does when a .kmat is recooked): the next frame draws the new
- * value, the pipeline flags stay. */
+ * value; a blend-mode change re-keys the material's draw groups, so the
+ * same zone draws it transparent at once (no re-cook). */
 KLY_TEST(shader_graph_zone_parameter_blocks_update_live) {
     if (!have_slangc()) return;
     KlyRhi *rhi = gpu();
@@ -813,6 +814,7 @@ KLY_TEST(shader_graph_zone_parameter_blocks_update_live) {
     sg_sets(&e, g, pc, "name", "tint");
     sg_set4(&e, g, pc, "value", 1, 0, 0, 1);
     sg_link(g, pc, "out", out, "color");
+    sg_setf(&e, g, out, "alpha", 0.5f); /* drawn once the material blends */
     Compiled c;
     KLY_REQUIRE(compile_graph(r, g, 960, &c));
     Scene sc;
@@ -834,7 +836,6 @@ KLY_TEST(shader_graph_zone_parameter_blocks_update_live) {
     KlyMaterialDesc d;
     KLY_REQUIRE(kly_renderer_zone_material(z, 1, &d));
     d.params = kly_rhi_buffer_bindless(rhi, nb);
-    d.flags |= KLY_RENDER_MATERIAL_ALPHA_BLEND; /* ignored: groups keep the cooked flags */
     kly_renderer_zone_adopt_material_params(z, 1, nb);
     KlyMaterialDesc all[2];
     kly_renderer_zone_material(z, 0, &all[0]);
@@ -845,9 +846,22 @@ KLY_TEST(shader_graph_zone_parameter_blocks_update_live) {
     fprintf(stderr, "    live params: %d,%d,%d -> %d,%d,%d\n", before.r, before.g, before.b, after.r, after.g, after.b);
     KLY_EXPECT(before.r > 200 && before.b < 30);
     KLY_EXPECT(after.b > 200 && after.r < 30);
+    /* blend mode: the groups move to the transparent pass, alpha 0.5 over the background */
+    all[1].flags |= KLY_RENDER_MATERIAL_ALPHA_BLEND;
+    KLY_REQUIRE(kly_renderer_zone_update_materials(z, all, 2));
     KlyMaterialDesc now;
     kly_renderer_zone_material(z, 1, &now);
-    KLY_EXPECT(!(now.flags & KLY_RENDER_MATERIAL_ALPHA_BLEND));
+    KLY_EXPECT(now.flags & KLY_RENDER_MATERIAL_ALPHA_BLEND);
+    render(rhi, r, z, &(RenderOpts){ 0 }, px);
+    Rgba8 blended = px[(H / 2 - 4) * W + W / 2];
+    fprintf(stderr, "    live blend: %d,%d,%d\n", blended.r, blended.g, blended.b);
+    KLY_EXPECT(blended.r > after.r + 40 && blended.g > after.g + 40); /* what is behind shows through */
+    /* and back to opaque */
+    all[1].flags &= ~(uint32_t)KLY_RENDER_MATERIAL_ALPHA_BLEND;
+    KLY_REQUIRE(kly_renderer_zone_update_materials(z, all, 2));
+    render(rhi, r, z, &(RenderOpts){ 0 }, px);
+    Rgba8 opaque = px[(H / 2 - 4) * W + W / 2];
+    KLY_EXPECT(abs((int)opaque.b - (int)after.b) <= 1 && abs((int)opaque.r - (int)after.r) <= 1);
     kly_material_file_free(&mf);
     kly_free(px);
     kly_renderer_zone_destroy(r, z);

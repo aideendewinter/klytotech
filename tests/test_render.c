@@ -519,7 +519,15 @@ KLY_TEST(render_cull_cpu_frustum_and_cone) {
     v.flags = KLY_CULL_FRUSTUM;
     KLY_EXPECT(kly_cull_item_cpu(&b, &v, NULL, 0, NULL));
     kly_zone_batch_free(&b);
+    /* A double-sided material shows its back faces: no cone test. */
+    KlyMaterialDesc two = { .base_color = { 1, 1, 1, 1 }, .flags = KLY_RENDER_MATERIAL_DOUBLE_SIDED };
+    KLY_REQUIRE(kly_zone_cook(&(KlyZoneCookDesc){ .meshes = &quad, .mesh_count = 1, .instances = &qin, .instance_count = 1,
+                                                  .materials = &two, .material_count = 1 }, &b));
+    v.flags = KLY_CULL_FRUSTUM | KLY_CULL_CONE;
+    KLY_EXPECT(kly_cull_item_cpu(&b, &v, NULL, 0, NULL));
+    kly_zone_batch_free(&b);
 }
+
 
 KLY_TEST(render_hiz_cpu_pyramid_and_occlusion) {
     enum { W = 37, H = 20 };
@@ -714,6 +722,86 @@ KLY_TEST(render_gpu_cull_matches_cpu_reference) {
     kly_renderer_zone_destroy(r, z);
     kly_renderer_destroy(r);
     field_free(&f);
+    gpu_done(rhi);
+}
+
+/* Back-face cone culling on the GPU follows the group's double-sided bit,
+ * also after a live material change re-keyed the zone's groups. */
+KLY_TEST(render_gpu_cone_cull_respects_double_sided_live) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyVec3 qp[4] = { { -1, -1, 0 }, { 1, -1, 0 }, { 1, 1, 0 }, { -1, 1, 0 } };
+    KlyVec3 qn[4] = { { 0, 0, -1 }, { 0, 0, -1 }, { 0, 0, -1 }, { 0, 0, -1 } };
+    uint32_t qi[6] = { 0, 2, 1, 0, 3, 2 };
+    KlyCookMesh quad = { 2, { .positions = qp, .normals = qn, .vertex_count = 4, .indices = qi, .index_count = 6 } };
+    KlyCookInstance qin = { 0, at(0, 0, -5), 7 };
+    KlyMaterialDesc mat = { .base_color = { 1, 1, 1, 1 }, .base_color_texture = KLY_BINDLESS_NONE };
+    KlyZoneBatch b;
+    KLY_REQUIRE(kly_zone_cook(&(KlyZoneCookDesc){ .meshes = &quad, .mesh_count = 1, .instances = &qin, .instance_count = 1,
+                                                  .materials = &mat, .material_count = 1 }, &b));
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KlyRenderZone *z = kly_renderer_zone_create(r, &b, &mat, 1);
+    KlyBuffer hn = host_buffer(rhi, 16);
+    KlyCullView cv = { .view_proj = kly_mat4_perspective(60 * KLY_DEG2RAD, 1, 0.1f, 100), .flags = KLY_CULL_FRUSTUM | KLY_CULL_CONE };
+    uint32_t drawn[2];
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass == 1) {
+            mat.flags = KLY_RENDER_MATERIAL_DOUBLE_SIDED;
+            KLY_REQUIRE(kly_renderer_zone_update_materials(z, &mat, 1));
+        }
+        kly_rhi_frame_begin(rhi);
+        KlyRenderGraph *g = kly_rg_create(rhi);
+        KlyCullOutputs co = kly_render_add_cull(g, r, z, &cv, (KlyRgTexture){ 0 });
+        readback_buf(g, co.counts, hn, 4);
+        run_graph(rhi, g);
+        kly_rg_destroy(g);
+        drawn[pass] = *(const uint32_t *)kly_rhi_buffer_map(rhi, hn);
+    }
+    KLY_EXPECT_EQ_INT(drawn[0], 0); /* single-sided, seen from behind: culled */
+    KLY_EXPECT_EQ_INT(drawn[1], 1); /* double-sided now: drawn */
+    kly_rhi_buffer_destroy(rhi, hn);
+    kly_renderer_zone_destroy(r, z);
+    kly_renderer_destroy(r);
+    kly_zone_batch_free(&b);
+    gpu_done(rhi);
+}
+
+/* A material's parameter block holds texture references; replacing the
+ * block releases those it held (once nothing else uses them). */
+KLY_TEST(render_zone_material_textures_released_with_block) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    uint8_t px[4 * 4 * 4];
+    memset(px, 200, sizeof px);
+    KlyTextureMip mip = { px, sizeof px };
+    KlyRenderTextureDesc td = { .format = KLY_FORMAT_RGBA8_UNORM, .width = 4, .height = 4, .mip_count = 1, .mips = &mip };
+    TestMesh grid = make_grid(2, 1, 0);
+    KlyCookMesh cm = { 1, mesh_view(&grid) };
+    KlyCookInstance in = { 0, kly_mat4_identity(), 1 };
+    KlyMaterialDesc mats[2] = { { .base_color = { 1, 1, 1, 1 } }, { .base_color = { 1, 1, 1, 1 } } };
+    KlyZoneBatch b;
+    KLY_REQUIRE(kly_zone_cook(&(KlyZoneCookDesc){ .meshes = &cm, .mesh_count = 1, .instances = &in, .instance_count = 1,
+                                                  .materials = mats, .material_count = 2 }, &b));
+    KlyRenderZone *z = kly_renderer_zone_create(r, &b, mats, 2);
+    const uint64_t a = 0xa, c = 0xc, shared = 0x5;
+    kly_renderer_texture_acquire(r, a, &td);
+    kly_renderer_texture_acquire(r, shared, &td);
+    kly_renderer_zone_adopt_material_textures(z, 1, (uint64_t[]){ a, shared }, 2);
+    KLY_EXPECT_EQ_INT(kly_renderer_texture_count(r), 2);
+    /* the new block samples c and the shared one */
+    kly_renderer_texture_acquire(r, c, &td);
+    kly_renderer_texture_acquire(r, shared, NULL);
+    kly_renderer_zone_adopt_material_textures(z, 1, (uint64_t[]){ c, shared }, 2);
+    KLY_EXPECT(kly_renderer_texture_find(r, a) == KLY_BINDLESS_NONE); /* released with its block */
+    KLY_EXPECT(kly_renderer_texture_find(r, shared) != KLY_BINDLESS_NONE);
+    KLY_EXPECT(kly_renderer_texture_find(r, c) != KLY_BINDLESS_NONE);
+    KLY_EXPECT_EQ_INT(kly_renderer_texture_count(r), 2);
+    kly_renderer_zone_destroy(r, z);
+    KLY_EXPECT_EQ_INT(kly_renderer_texture_count(r), 0);
+    kly_renderer_destroy(r);
+    kly_zone_batch_free(&b);
+    mesh_free(&grid);
     gpu_done(rhi);
 }
 
@@ -1258,6 +1346,96 @@ KLY_TEST(render_texture_streaming_by_screen_need) {
     kly_renderer_destroy(r);
     kly_zone_batch_free(&b);
     mesh_free(&grid);
+    gpu_done(rhi);
+}
+
+/* Several loader threads read mips concurrently; every load fills its own
+ * staging buffer and finished loads are published in texture order, so
+ * the frames are the same for one loader and for four. */
+static bool streamed_frames(KlyRhi *rhi, uint32_t loaders, uint8_t *out, uint32_t w, uint32_t h) {
+    enum { TS = 128, MIPS = 8, NT = 8 };
+    KlyRenderer *r = kly_renderer_create(rhi, &(KlyRendererDesc){ .texture_streaming = true, .texture_loaders = loaders });
+    if (!r) return false;
+    KlyMaterialDesc mats[NT];
+    uint64_t guids[NT];
+    for (uint32_t t = 0; t < NT; t++) {
+        uint8_t *data[MIPS];
+        KlyTextureMip mips[MIPS];
+        for (uint32_t m = 0; m < MIPS; m++) {
+            uint32_t s = TS >> m;
+            data[m] = kly_alloc((size_t)s * s * 4);
+            for (uint32_t i = 0; i < s * s; i++) {
+                uint8_t *p = &data[m][i * 4];
+                p[0] = (uint8_t)(t * 30 + (i % s) * 2), p[1] = (uint8_t)(255 - t * 25 - m * 9), p[2] = (uint8_t)((i / s) * 3 + m), p[3] = 255;
+            }
+            mips[m] = (KlyTextureMip){ data[m], (uint64_t)s * s * 4 };
+        }
+        guids[t] = 0x10ad0 + t;
+        uint32_t idx = kly_renderer_texture_acquire(r, guids[t], &(KlyRenderTextureDesc){ .format = KLY_FORMAT_RGBA8_UNORM, .width = TS,
+                                                                                         .height = TS, .mip_count = MIPS, .mips = mips });
+        for (uint32_t m = 0; m < MIPS; m++) kly_free(data[m]);
+        mats[t] = (KlyMaterialDesc){ .base_color = { 1, 1, 1, 1 }, .base_color_texture = idx };
+    }
+    TestMesh grids[NT / 2];
+    KlyCookMesh cm[NT / 2];
+    KlyCookInstance in[NT / 2];
+    for (uint32_t i = 0; i < NT / 2; i++) {
+        grids[i] = make_grid(4, 2, 0);
+        for (uint32_t k = 0; k < grids[i].nsub; k++) grids[i].subs[k].material = i * 2 + k;
+        cm[i] = (KlyCookMesh){ 100 + i, mesh_view(&grids[i]) };
+        in[i] = (KlyCookInstance){ i, kly_mat4_translate(kly_v3(-4.0f + 2.0f * (float)i, 0, -1)), 1 + i };
+    }
+    KlyZoneBatch b;
+    bool ok = kly_zone_cook(&(KlyZoneCookDesc){ .meshes = cm, .mesh_count = NT / 2, .instances = in, .instance_count = NT / 2,
+                                                .materials = mats, .material_count = NT }, &b);
+    KlyRenderZone *z = ok ? kly_renderer_zone_create(r, &b, mats, NT) : NULL;
+    if (z) kly_renderer_zone_adopt_textures(z, guids, NT);
+    KlyBuffer px = host_buffer(rhi, (uint64_t)w * h * 4);
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    KlyVec3 eye = kly_v3(0, 6, 1);
+    for (int f = 0; z && f < 40; f++) {
+        KlyViewZone vz = { z, kly_v3_neg(eye) };
+        KlyRenderView v = { .view = kly_mat4_look_at(kly_v3(0, 0, 0), kly_v3(0, -1, -0.01f), kly_v3(0, 0, -1)),
+                            .proj = kly_mat4_perspective(70 * KLY_DEG2RAD, (float)w / (float)h, 0.1f, 100.0f), .width = w,
+                            .height = h, .clear_color = { 0, 0, 0, 1 }, .sun_direction = { 0, 1, 0 },
+                            .sun_color = { 0.8f, 0.8f, 0.8f }, .ambient = { 0.2f, 0.2f, 0.2f }, .zones = &vz, .zone_count = 1 };
+        kly_rhi_frame_begin(rhi);
+        kly_rg_reset(g);
+        readback_tex(g, kly_render_add_view(g, r, &v, "main").color, px);
+        run_graph(rhi, g);
+        uint64_t resident, uploading;
+        kly_renderer_texture_memory(r, &resident, &uploading);
+        bool settled = uploading == 0;
+        for (uint32_t t = 0; t < NT && settled; t++) {
+            KlyTextureResidency res;
+            settled = kly_renderer_texture_residency(r, guids[t], &res) && res.resident_mip == res.wanted_mip && !res.uploading;
+        }
+        if (settled && f > 4) break;
+    }
+    memcpy(out, kly_rhi_buffer_map(rhi, px), (size_t)w * h * 4);
+    kly_rg_destroy(g);
+    kly_rhi_buffer_destroy(rhi, px);
+    kly_renderer_zone_destroy(r, z);
+    kly_renderer_destroy(r);
+    if (ok) kly_zone_batch_free(&b);
+    for (uint32_t i = 0; i < NT / 2; i++) mesh_free(&grids[i]);
+    return z != NULL;
+}
+
+KLY_TEST(render_texture_loader_threads_deterministic) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 96, H = 48 };
+    uint8_t *one = kly_alloc(W * H * 4), *four = kly_alloc(W * H * 4);
+    KLY_REQUIRE(streamed_frames(rhi, 1, one, W, H));
+    KLY_REQUIRE(streamed_frames(rhi, 4, four, W, H));
+    uint32_t lit = 0;
+    for (int i = 0; i < W * H; i++) lit += one[i * 4 + 1] > 40;
+    fprintf(stderr, "    loader threads: %u textured pixels, frames %s\n", lit, memcmp(one, four, W * H * 4) ? "differ" : "equal");
+    KLY_EXPECT(lit > W * H / 16); /* the four grids */
+    KLY_EXPECT(memcmp(one, four, W * H * 4) == 0);
+    kly_free(one);
+    kly_free(four);
     gpu_done(rhi);
 }
 

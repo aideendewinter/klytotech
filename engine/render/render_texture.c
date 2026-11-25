@@ -246,7 +246,10 @@ static bool stream_create(KlyRenderer *r, RenderTexture *t, const KlyRenderTextu
     return true;
 }
 
-/* ---- the loader thread ---- */
+/* ---- the loader threads ----
+ * Every thread takes the oldest queued load; a load only touches its own
+ * staging buffer, and the main thread publishes finished loads in texture
+ * order, so the thread count never changes what is loaded. */
 
 static void load_run(StreamLoad *l) {
     bool ok = true;
@@ -293,7 +296,13 @@ static void loader_submit(KlyRenderer *r, StreamLoad *l) {
     if (!r->loader_started) {
         kly_mutex_init(&r->load_lock);
         kly_cond_init(&r->load_cond);
-        r->loader_started = kly_thread_start(&r->loader, "kly-texture-loader", loader_main, r, KLY_THREAD_PRIORITY_LOW);
+        r->loader_count = 0;
+        for (uint32_t i = 0; i < KLY_MAX(r->loaders_wanted, 1u); i++) {
+            if (!kly_thread_start(&r->loaders[r->loader_count], "kly-texture-loader", loader_main, r, KLY_THREAD_PRIORITY_LOW))
+                break;
+            r->loader_count++;
+        }
+        r->loader_started = r->loader_count > 0;
         if (!r->loader_started) { /* no thread: load here */
             kly_cond_destroy(&r->load_cond);
             kly_mutex_destroy(&r->load_lock);
@@ -333,7 +342,8 @@ void render_stream_loader_stop(KlyRenderer *r) {
     r->loader_quit = true;
     kly_cond_broadcast(&r->load_cond);
     kly_mutex_unlock(&r->load_lock);
-    kly_thread_join(&r->loader);
+    for (uint32_t i = 0; i < r->loader_count; i++) kly_thread_join(&r->loaders[i]);
+    r->loader_count = 0;
     kly_cond_destroy(&r->load_cond);
     kly_mutex_destroy(&r->load_lock);
     r->loader_started = false;

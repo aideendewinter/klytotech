@@ -1169,6 +1169,7 @@ static bool graph_material_upload(KlySceneAssets *a, KlyRenderer *r, uint64_t km
 KlyRenderZone *kly_scene_upload(KlySceneAssets *a, KlyRenderer *r, const KlySceneBatch *b) {
     if (!a || !r || !b) return NULL;
     U64Vec refs = { 0 };
+    U64Vec *block_refs = KLY_NEW_ARRAY(U64Vec, b->mat_count ? b->mat_count : 1); /* per material: its parameter block's */
     KlyBuffer *params = KLY_NEW_ARRAY(KlyBuffer, b->mat_count ? b->mat_count : 1);
     uint64_t *keys = KLY_NEW_ARRAY(uint64_t, b->mat_count ? b->mat_count : 1);
     KlyMaterialDesc *descs = KLY_NEW_ARRAY(KlyMaterialDesc, b->mat_count ? b->mat_count : 1);
@@ -1189,17 +1190,25 @@ KlyRenderZone *kly_scene_upload(KlySceneAssets *a, KlyRenderer *r, const KlyScen
         }
         /* shader-graph material: its graph's shader and a parameter block */
         keys[i] = sm->material;
-        graph_material_upload(a, r, sm->material, &b->atlas, d, &refs, &params[i]);
+        graph_material_upload(a, r, sm->material, &b->atlas, d, &block_refs[i], &params[i]);
     }
     KlyRenderZone *z = kly_renderer_zone_create(r, &b->batch, descs, b->mat_count);
     if (z) {
         kly_renderer_zone_adopt_textures(z, refs.data, refs.len);
-        for (uint32_t i = 0; i < b->mat_count; i++) kly_renderer_zone_adopt_material_params(z, i, params[i]);
+        for (uint32_t i = 0; i < b->mat_count; i++) {
+            kly_renderer_zone_adopt_material_params(z, i, params[i]);
+            kly_renderer_zone_adopt_material_textures(z, i, block_refs[i].data, block_refs[i].len);
+        }
         kly_renderer_zone_set_material_keys(z, keys, b->mat_count);
     } else {
         kly_vec_foreach(uint64_t, k, &refs) kly_renderer_texture_release(r, *k);
-        for (uint32_t i = 0; i < b->mat_count; i++) kly_rhi_buffer_destroy(kly_renderer_rhi(r), params[i]);
+        for (uint32_t i = 0; i < b->mat_count; i++) {
+            kly_rhi_buffer_destroy(kly_renderer_rhi(r), params[i]);
+            kly_vec_foreach(uint64_t, k, &block_refs[i]) kly_renderer_texture_release(r, *k);
+        }
     }
+    for (uint32_t i = 0; i < b->mat_count; i++) kly_vec_free(&block_refs[i]);
+    kly_free(block_refs);
     kly_free(params);
     kly_free(keys);
     kly_vec_free(&refs);
@@ -1248,13 +1257,17 @@ uint32_t kly_scene_zone_refresh_materials(KlySceneAssets *a, KlyRenderer *r, Kly
         SceneMaterial gm = graph_material(a, kmat);
         KlyMaterialDesc d = gm.desc;
         KlyBuffer pb;
-        if (!graph_material_upload(a, r, kmat, &none, &d, &refs, &pb)) continue;
+        kly_vec_clear(&refs);
+        if (!graph_material_upload(a, r, kmat, &none, &d, &refs, &pb)) {
+            kly_vec_foreach(uint64_t, k, &refs) kly_renderer_texture_release(r, *k);
+            continue;
+        }
         descs[i] = d;
         kly_renderer_zone_adopt_material_params(z, i, pb);
+        kly_renderer_zone_adopt_material_textures(z, i, refs.data, refs.len); /* releases the old block's */
         changed++;
     }
     if (changed) kly_renderer_zone_update_materials(z, descs, n);
-    kly_renderer_zone_adopt_textures(z, refs.data, refs.len);
     kly_vec_free(&refs);
     kly_free(descs);
     return changed;

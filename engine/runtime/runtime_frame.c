@@ -292,6 +292,8 @@ static void collect_zones(KlyRuntime *rt, const KlyRuntimeFrameView *cv, RtFrame
     f->camera_local = cv->camera.local;
     f->cell_size = kly_dv3(cs.x, cs.y, cs.z);
     rt_anim_draw_zones(rt, &rt->s_draw);
+    rt_movers_draw_zones(rt, &rt->s_draw);
+    rt_placements_prev(rt, rt->s_draw.data, rt->s_draw.len, kly_runtime_time(rt));
     f->zones = rt->s_draw.data;
     f->zone_count = rt->s_draw.len;
     f->width = cv->width;
@@ -324,6 +326,10 @@ static bool frame_for(KlyRuntime *rt, uint32_t width, uint32_t height, KlyRuntim
         f->hook_user = hc;
     }
     return true;
+}
+
+void kly_runtime_wait_resident(KlyRuntime *rt) {
+    if (rt && rt->render) rt_render_wait_resident(rt->render);
 }
 
 bool kly_runtime_render_offscreen(KlyRuntime *rt, uint32_t width, uint32_t height, uint8_t *rgba) {

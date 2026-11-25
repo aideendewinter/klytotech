@@ -51,6 +51,8 @@ KlySceneAssets *rt_render_scene(const RtRender *r);
 void rt_render_zone_refresh(RtRender *r, RtGpuZone *z);
 /* Whether an uploaded zone's geometry is on the GPU yet (async uploads). */
 bool rt_render_zone_resident(const RtGpuZone *z);
+/* Blocks until every zone uploaded so far is on the GPU. */
+void rt_render_wait_resident(RtRender *r);
 
 /* ---- any thread (the model library is immutable after creation) ---- */
 
@@ -78,6 +80,9 @@ void rt_render_hlod_free(RtHlodMesh *m);
 /* ---- main thread ---- */
 
 RtGpuZone *rt_render_upload(RtRender *r, const RtBatch *b);
+/* Moves every instance of an uploaded zone to `xf` (zone space) for this
+ * frame (a zone cooked from one instance at the identity). */
+void rt_render_zone_move(RtGpuZone *z, KlyMat4 xf);
 void rt_render_gpu_free(RtRender *r, RtGpuZone *z);
 
 typedef struct RtDrawZone {
@@ -94,6 +99,8 @@ typedef struct RtDrawZone {
     bool placed, clip;
     KlyMat4 placement;
     KlyVec4 plane;
+    bool has_prev;           /* prev_placement: last frame's placement (motion vectors) */
+    KlyMat4 prev_placement;
     /* A first-person view's own body (runtime_anim.c): how the main view
      * and the portal views of the frame draw it (RT_OWN_*). */
     uint8_t own;

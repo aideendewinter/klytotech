@@ -967,6 +967,7 @@ uint32_t kly_runtime_poll_assets(KlyRuntime *rt) {
             rt_render_zone_refresh(rt->render, (RtGpuZone *)(uintptr_t)rt->render_zones.values[i]);
         rt_hlod_refresh_materials(rt);
         rt_anim_refresh_materials(rt);
+        rt_movers_refresh_materials(rt);
     }
     return n;
 }
@@ -1411,6 +1412,8 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     kly_project_destroy(rt->project);
     rt_char_destroy(rt, rt->char_bakes); /* waits for its bakes; before the anim library and the renderer */
     rt->char_bakes = NULL;
+    rt_movers_destroy(rt); /* before the ECS (its query) and the renderer (its zones) */
+    rt_placements_free(rt);
     rt_anim_destroy(rt, rt->anim); /* before the ECS (queries) and the renderer (GPU instances) */
     rt->anim = NULL;
     kly_ecs_destroy(rt->ecs);

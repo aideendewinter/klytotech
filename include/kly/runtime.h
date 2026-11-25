@@ -694,6 +694,14 @@ bool kly_runtime_environment(KlyRuntime *rt, uint32_t view, KlyRuntimeEnvironmen
  * (presentation). */
 bool kly_runtime_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uint32_t height,
                         KlyRuntimeFrameView *out);
+/* Zone geometry, HLODs and skinned meshes upload asynchronously (their own
+ * submission, drawn once resident: a zone's LOD stays until then), for
+ * offscreen frames as for presenting ones. Wait until resident: blocks
+ * until everything uploaded so far is on the GPU, so the next frame draws
+ * it, including what that frame itself uploads (skinned meshes made while
+ * collecting it); tests and captures call it before a frame that must show
+ * what was loaded before it (deterministic captures). */
+void kly_runtime_wait_resident(KlyRuntime *rt);
 /* Renders view 0 into an offscreen RGBA8 target and reads it back into
  * rgba (width * height * 4 bytes). False without a renderer. */
 bool kly_runtime_render_offscreen(KlyRuntime *rt, uint32_t width, uint32_t height, uint8_t *rgba);

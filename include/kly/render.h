@@ -458,6 +458,10 @@ typedef struct KlyRendererDesc {
     bool texture_streaming;
     uint64_t texture_budget; /* streaming: bytes of resident texture memory; 0 = 512 MiB */
     uint64_t upload_budget;  /* streaming: bytes started per frame; 0 = 8 MiB */
+    /* streaming: loader threads reading (and decoding) mips, 1..8; 0 = half
+     * the CPUs, 1..4. Each load fills its own staging buffer, so results
+     * don't depend on the count or on which thread ran a load. */
+    uint32_t texture_loaders;
 } KlyRendererDesc;
 
 KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc);
@@ -600,7 +604,7 @@ bool kly_renderer_has_upscaler_plugin(const KlyRenderer *r);
  *    give up their largest mips first;
  *  - changes are loaded into a new image with just the wanted mips,
  *    starting at most upload_budget bytes per frame (downgrades first,
- *    then by need): the renderer's loader thread copies the mips (and
+ *    then by need): the renderer's loader threads copy the mips (and
  *    decodes BCn the device can't sample) from the source into a host
  *    staging buffer, so mapped files page in off the main thread, and the
  *    first frame after it finished copies the staging buffer into the
@@ -754,6 +758,14 @@ KlyRenderZone *kly_renderer_zone_create(KlyRenderer *r, const KlyZoneBatch *batc
                                         const KlyMaterialDesc *materials, uint32_t material_count);
 void kly_renderer_set_async_uploads(KlyRenderer *r, bool on);
 bool kly_renderer_async_uploads(const KlyRenderer *r);
+/* Wait until resident: submits the staged uploads at once (not at the next
+ * frame) and blocks until every zone uploaded so far is on the GPU, so the
+ * next frame draws all of them. Tests and captures call it where a frame
+ * must show what was loaded before it (async uploads stay deterministic). */
+void kly_renderer_wait_resident(KlyRenderer *r);
+/* A hidden zone is skipped by every view (a skinned mesh until its first
+ * skinning has written its vertices). */
+void kly_renderer_zone_set_hidden(KlyRenderZone *z, bool hidden);
 /* Whether a zone's geometry is on the GPU (always, for blocking uploads). */
 bool kly_renderer_zone_resident(const KlyRenderZone *z);
 /* The zone takes over references the caller acquired (one per entry) and
@@ -767,17 +779,22 @@ KlyAabb kly_renderer_zone_bounds(const KlyRenderZone *z);
 
 /* Live material edits of an uploaded zone (hot reload of .kmat files):
  * kly_renderer_zone_update_materials replaces the zone's material table
- * (count must match): factors, textures, shader-graph shaders and
- * parameter block indices. Pipeline flags (double-sided, alpha mask or
- * blend) stay those the zone was cooked with, since its draw groups are
- * keyed by them; frames in flight keep drawing the old table. A zone owns
+ * (count must match): factors, textures, shader-graph shaders, parameter
+ * block indices and pipeline flags (double-sided, alpha mask or blend: the
+ * draw groups of a changed material are re-keyed, so it moves between the
+ * opaque and transparent passes at once); frames in flight keep drawing
+ * the old table. A zone owns
  * one parameter block per material (adopt_material_params destroys the
- * one it replaces, after in-flight frames), and holds a caller key per
- * material (the material asset it came from) for finding what to update. */
+ * one it replaces, after in-flight frames) and the texture references the
+ * block holds (adopt_material_textures releases those of the block it
+ * replaces, so a texture stays resident only while some block or material
+ * uses it), and holds a caller key per material (the material asset it
+ * came from) for finding what to update. */
 uint32_t kly_renderer_zone_material_count(const KlyRenderZone *z);
 bool kly_renderer_zone_material(const KlyRenderZone *z, uint32_t index, KlyMaterialDesc *out);
 bool kly_renderer_zone_update_materials(KlyRenderZone *z, const KlyMaterialDesc *materials, uint32_t count);
 void kly_renderer_zone_adopt_material_params(KlyRenderZone *z, uint32_t index, KlyBuffer buffer);
+void kly_renderer_zone_adopt_material_textures(KlyRenderZone *z, uint32_t index, const uint64_t *guids, uint32_t count);
 void kly_renderer_zone_set_material_keys(KlyRenderZone *z, const uint64_t *keys, uint32_t count);
 uint64_t kly_renderer_zone_material_key(const KlyRenderZone *z, uint32_t index);
 
@@ -852,6 +869,13 @@ typedef struct KlyViewZone {
     KlyMat4 placement;
     KlyVec4 clip_plane;
     uint32_t flags; /* KlyViewZoneFlags */
+    /* Last frame's placement of a placed zone (a moving portal): the
+     * velocity pass moves the previous position with it, so a placed copy
+     * gets the motion of its placement too. Without it the previous
+     * position uses `placement` (a still placement). Transparent groups of
+     * a placed zone are sorted by their placed bounds. */
+    bool has_prev_placement;
+    KlyMat4 prev_placement;
 } KlyViewZone;
 
 typedef enum KlyViewZoneFlags {

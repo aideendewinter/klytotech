@@ -203,8 +203,9 @@ void rt_zone_static_instances(const KlyRuntime *rt, KlyWorld *w, KlyIVec3 anchor
     kly_kdl_foreach_child(&doc.root, n) {
         if (strcmp(n->name, "entity") == 0) {
             const KlyKdlNode *sm = kly_kdl_child(n, "KlyStaticMesh");
-            /* animated entities are drawn on their own, never batched */
-            if (!sm || kly_kdl_child(n, "KlyAnimPlayer") || kly_kdl_child(n, "KlySkinnedMesh")) continue;
+            /* animated and moving entities are drawn on their own, never batched */
+            if (!sm || kly_kdl_child(n, "KlyAnimPlayer") || kly_kdl_child(n, "KlySkinnedMesh") || kly_kdl_child(n, "KlyDynamic"))
+                continue;
             uint64_t model = kly_kdl_as_uint(kly_kdl_get_prop(sm, "asset"), 0);
             if (!model || !rt->render || !rt_render_has_model(rt->render, model)) continue;
             KlyTransform t = kly_transform_identity();

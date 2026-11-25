@@ -234,7 +234,7 @@ SgVelOut vs_velocity(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID)
     Vertex pv = morph_vertex(load_vertex(pc.vertices, vid), pc.morph, pc.morph_t, vid);
     if (pc.prev_positions != 0xffffffffu) pv.pos = asfloat(buf(pc.prev_positions).Load3(vid * 16));
     Instance pi = pc.prev_instances != 0xffffffffu ? load_instance(pc.prev_instances, iid) : inst;
-    Placement pl = load_placement(pc.placements, pc.placement);
+    Placement pl = load_prev_placement(pc.placements, pc.placement);
     float3 prev_world = place_point(pl, instance_point(pi, pv.pos)) + pc.zone_offset;
     float3 poff_os, poff_ws;
     sg_offset(pv, load_vertex_attr(pc.attrs, vid, pv.uv), pi, prev_world, asfloat(buf(pc.view).Load(VIEW_TIME + 4)), poff_os,

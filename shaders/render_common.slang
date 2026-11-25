@@ -269,7 +269,8 @@ public struct DrawPush {
 // A zone drawn somewhere else (portal ghosts, KlyViewZone.placement): a
 // rigid transform applied to its zone-space geometry before zone_offset,
 // and a clip plane in camera-relative space (hardware clip distance in
-// every mesh pass). RenderGpuPlacement in render_internal.h: 112 bytes.
+// every mesh pass). RenderGpuPlacement in render_internal.h: 160 bytes
+// (last frame's transform after the plane, for motion vectors).
 public struct Placement {
     public float4 r0, r1, r2;   // rows of the 3x4 transform
     public float3 n0, n1, n2;   // rows of its normal matrix
@@ -291,7 +292,7 @@ public Placement load_placement(uint buffer, uint index) {
         return p;
     }
     RWByteAddressBuffer b = buf(buffer);
-    uint at = index * 112;
+    uint at = index * 160;
     p.r0 = asfloat(b.Load4(at));
     p.r1 = asfloat(b.Load4(at + 16));
     p.r2 = asfloat(b.Load4(at + 32));
@@ -299,6 +300,18 @@ public Placement load_placement(uint buffer, uint index) {
     p.n1 = asfloat(b.Load3(at + 64));
     p.n2 = asfloat(b.Load3(at + 80));
     p.plane = asfloat(b.Load4(at + 96));
+    return p;
+}
+
+// Last frame's placement (only the transform: place_point / place_dir).
+public Placement load_prev_placement(uint buffer, uint index) {
+    Placement p = load_placement(buffer, index);
+    if (!p.on) return p;
+    RWByteAddressBuffer b = buf(buffer);
+    uint at = index * 160 + 112;
+    p.r0 = asfloat(b.Load4(at));
+    p.r1 = asfloat(b.Load4(at + 16));
+    p.r2 = asfloat(b.Load4(at + 32));
     return p;
 }
 

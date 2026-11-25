@@ -182,6 +182,14 @@ typedef struct RtFading {
     uint32_t draw; /* a Full zone's index in s_draw, UINT32_MAX for nodes */
 } RtFading;
 
+/* A placed draw of a frame (runtime_movers.c: previous placements). */
+typedef struct RtPlaced {
+    const RtGpuZone *zone;
+    const KlyWorld *world;
+    KlyMat4 placement;
+} RtPlaced;
+typedef struct RtMovers RtMovers;
+
 struct KlyRuntime {
     KlyRuntimeDesc desc;
     char *project_path;
@@ -205,6 +213,9 @@ struct KlyRuntime {
     RtRender *render;
     struct RtAnim *anim;     /* animation library + Anim.tick (runtime_anim.c) */
     struct RtChar *char_bakes; /* character bakes (runtime_char.c) */
+    RtMovers *movers;        /* moving static meshes (runtime_movers.c), made on first draw */
+    KlyVec(RtPlaced) placed_prev, placed_cur; /* placed draws of the last and this frame */
+    double placed_time;      /* presentation time placed_cur belongs to */
     uint32_t asset_polls;    /* frame boundaries since the last hot-reload poll */
     KlyPortalSystem *portals;
     KlyShiftSystem *shifts;
@@ -314,6 +325,17 @@ void rt_anim_set_materials(KlyRuntime *rt, uint64_t mesh_id, const KlyMaterialDe
 void rt_anim_set_material_slots(KlyRuntime *rt, uint64_t mesh_id, const uint64_t *kmats, uint32_t count);
 /* Rebuilds the shader-graph materials of the skinned instances (hot reload). */
 void rt_anim_refresh_materials(KlyRuntime *rt);
+
+/* ---- moving static meshes (runtime_movers.c) ---- */
+/* Draws KlyDynamic entities with a KlyStaticMesh (and their portal ghosts). */
+void rt_movers_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out);
+void rt_movers_refresh_materials(KlyRuntime *rt);
+uint32_t rt_movers_count(const KlyRuntime *rt);
+void rt_movers_destroy(KlyRuntime *rt);
+/* Gives placed draws last frame's placement of the same zone (time: the
+ * frame's presentation time). */
+void rt_placements_prev(KlyRuntime *rt, RtDrawZone *zones, uint32_t count, double time);
+void rt_placements_free(KlyRuntime *rt);
 
 /* ---- characters (runtime_char.c) ---- */
 typedef struct RtChar RtChar;

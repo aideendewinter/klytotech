@@ -62,6 +62,7 @@ struct RtRender {
     uint32_t presented;
     bool bgra;                /* the renderer draws in a B, G, R, A format */
     KlyFormat renderer_format;
+    bool wait_next;           /* rt_render_wait_resident: the next frame waits for its own uploads */
 };
 
 /* ---- lifecycle ---- */
@@ -89,6 +90,8 @@ static uint32_t scene_zones(RtRender *r, const RtFrame *f, KlyWorld *world, KlyI
         vz.flags = flags;
         vz.placed = dz->placed;
         vz.placement = dz->placement;
+        vz.has_prev_placement = dz->has_prev;
+        vz.prev_placement = dz->prev_placement;
         if (dz->clip) { /* zone-local plane -> camera-relative (p = local + offset) */
             vz.clip = true;
             vz.clip_plane = kly_v4(dz->plane.x, dz->plane.y, dz->plane.z,
@@ -288,10 +291,10 @@ RtRender *rt_render_create(KlyAssetDb *assets, KlyWindow *window) {
         rt_render_destroy(r);
         return NULL;
     }
-    /* presenting games upload zone geometry on the transfer queue (zones
-     * draw once resident); offscreen frames (tools, captures) keep blocking
-     * uploads so a frame shows what was loaded before it */
-    kly_renderer_set_async_uploads(r->renderer, window != NULL);
+    /* zone geometry (and skinned meshes) uploads on its own submission and
+     * draws once resident, offscreen or presenting; captures that must show
+     * what was loaded before them wait for it (kly_runtime_wait_resident) */
+    kly_renderer_set_async_uploads(r->renderer, true);
     r->history = kly_view_history_create(r->renderer);
     r->skin = kly_skin_gpu_create(r->renderer);
     r->scene = kly_scene_assets_create(assets);
@@ -342,6 +345,12 @@ KlySceneAssets *rt_render_scene(const RtRender *r) { return r ? r->scene : NULL;
 
 bool rt_render_zone_resident(const RtGpuZone *z) { return kly_renderer_zone_resident((const KlyRenderZone *)z); }
 
+void rt_render_wait_resident(RtRender *r) {
+    if (!r) return;
+    kly_renderer_wait_resident(r->renderer);
+    r->wait_next = true; /* and what the next frame's collection uploads (skinned meshes) */
+}
+
 void rt_render_zone_refresh(RtRender *r, RtGpuZone *z) {
     if (r && z) kly_scene_zone_refresh_materials(r->scene, r->renderer, (KlyRenderZone *)z);
 }
@@ -387,6 +396,12 @@ RtGpuZone *rt_render_upload(RtRender *r, const RtBatch *b) {
     KlyRenderZone *z = kly_scene_upload(r->scene, r->renderer, b);
     if (z) r->live_zones++;
     return (RtGpuZone *)z;
+}
+
+void rt_render_zone_move(RtGpuZone *z, KlyMat4 xf) {
+    KlyRenderZone *rz = (KlyRenderZone *)z;
+    KlyRenderZoneBuffers b = kly_renderer_zone_buffers(rz);
+    for (uint32_t i = 0; i < b.instance_count; i++) kly_renderer_zone_set_transforms(rz, i, 1, &xf);
 }
 
 void rt_render_gpu_free(RtRender *r, RtGpuZone *z) {
@@ -449,6 +464,10 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
         KlyRenderSettings rs;
         kly_render_settings_from(f->settings, &rs);
         kly_renderer_set_settings(r->renderer, &rs);
+    }
+    if (r->wait_next) { /* a capture: instances made for this frame draw in it */
+        kly_renderer_wait_resident(r->renderer);
+        r->wait_next = false;
     }
     /* skinned vertices first: every view of the frame draws them */
     if (r->skin) kly_skin_gpu_execute(r->skin);
