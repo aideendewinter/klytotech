@@ -5,6 +5,10 @@
  * the GPU skinning pass and drawn as zones at their entity's zone origin.
  * The drawing side is presentation only. */
 #include "kly/anim_gpu.h"
+#include "kly/anim_graph.h"
+#include "kly/fs.h"
+#include "kly/material.h"
+#include "kly/shader_graph.h"
 #include "kly/render.h"
 #include "kly/timeline.h"
 
@@ -89,16 +93,79 @@ static void import_assets(KlyRuntime *rt, RtAnim *a) {
     }
 }
 
+/* An animation graph asset: its cooked binary form, else (not cooked yet,
+ * or cooked before graphs had one) compiled from the source. False if it
+ * isn't an animation graph. */
+static bool load_graph(KlyRuntime *rt, RtAnim *a, const KlyAssetInfo *info) {
+    KlyAnimGraph *g = NULL;
+    KlyMappedFile f;
+    if (info->cook_state == KLY_COOK_READY && kly_assets_map(rt->assets, info->ref, &f)) {
+        const void *payload;
+        size_t size;
+        if (kly_cooked_data_view(f.data, f.size, KLY_COOKED_SHADER_KIND, &payload, &size) && kly_anim_graph_is_cooked(payload, size))
+            g = kly_anim_graph_read(payload, size, NULL);
+        kly_cooked_unmap(&f);
+    }
+    if (!g) {
+        KlyStrBuf p = { 0 };
+        kly_sb_appendf(&p, "%s/assets/%s", rt->project_path, info->path);
+        size_t len = 0;
+        char *text = kly_fs_read(kly_sb_cstr(&p), &len);
+        char type[32];
+        if (text && kly_shader_graph_file_type((KlyStr){ text, len }, type, sizeof type) && strcmp(type, KLY_ANIM_GRAPH_TYPE) == 0)
+            g = kly_anim_graph_compile_text((KlyStr){ text, len }, kly_sb_cstr(&p));
+        kly_free(text);
+        kly_sb_free(&p);
+    }
+    if (!g) return false;
+    KlyStr stem = kly_path_stem(kly_path_filename(kly_str(info->path)));
+    kly_free(g->name);
+    g->name = kly_strndup(stem.ptr, stem.len);
+    kly_anim_library_add_graph(a->lib, info->ref, g);
+    return true;
+}
+
 /* Text assets under assets/ (no cooking needed): .kanim clips and rig
- * setups, .kgraph animation graphs, .ktimeline timelines. */
+ * setups, .kgraph animation graphs (cooked to their binary form with an
+ * asset database), .ktimeline timelines. */
 void rt_anim_load_files(KlyRuntime *rt, RtAnim *a) {
     if (!rt->project_path || !a) return;
     KlyStrBuf dir = { 0 };
     kly_path_join(&dir, rt->project_path, "assets");
-    kly_anim_library_load_dir(a->lib, kly_sb_cstr(&dir));
+    if (rt->assets) {
+        kly_anim_library_load_dir_ex(a->lib, kly_sb_cstr(&dir), KLY_ANIM_LOAD_SKIP_GRAPHS);
+        KlyAssetType graph = kly_assets_registered_type("kgraph");
+        for (uint32_t i = 0, n = kly_assets_count(rt->assets); i < n; ++i) {
+            KlyAssetInfo info;
+            if (kly_assets_at(rt->assets, i, &info) && info.type == graph) load_graph(rt, a, &info);
+        }
+    } else {
+        kly_anim_library_load_dir(a->lib, kly_sb_cstr(&dir));
+    }
     kly_timeline_load_dir(a->timeline, kly_sb_cstr(&dir));
     kly_sb_free(&dir);
 }
+
+void rt_anim_asset_cooked(KlyRuntime *rt, uint64_t ref) {
+    RtAnim *a = rt->anim;
+    KlyAssetInfo info;
+    if (!a || !rt->assets || !kly_assets_info(rt->assets, ref, &info)) return;
+    if (info.type == KLY_ASSET_MODEL) {
+        /* re-import: skeletons, meshes and clips replaced under their ids;
+         * rigs rebind at the next tick, skin instances rebuild */
+        KlyMappedFile f;
+        if (!kly_assets_map(rt->assets, ref, &f)) return;
+        KlyModelView v;
+        if (kly_cooked_model_view(f.data, f.size, &v) && model_has_animation(&v)) {
+            kly_anim_library_import_model(a->lib, &v, ref);
+            for (uint32_t m = 0; m < v.mesh_count; ++m) kly_map_set(&a->mesh_model, kly_anim_mesh_id(ref, m), ref);
+        }
+        kly_cooked_unmap(&f);
+    } else if (info.type == kly_assets_registered_type("kgraph")) {
+        load_graph(rt, a, &info);
+    }
+}
+
 
 RtAnim *rt_anim_create(KlyRuntime *rt) {
     RtAnim *a = KLY_NEW(RtAnim);
@@ -134,8 +201,20 @@ KlyAnim *kly_runtime_anim(const KlyRuntime *rt) { return rt->anim ? rt->anim->an
 KlyAnimLibrary *kly_runtime_anim_library(const KlyRuntime *rt) { return rt->anim ? rt->anim->lib : NULL; }
 KlyTimelineSystem *kly_runtime_timeline(const KlyRuntime *rt) { return rt->anim ? rt->anim->timeline : NULL; }
 
-/* Material factors of the model the mesh came from (no textures yet). */
-static uint32_t mesh_materials(KlyRuntime *rt, RtAnim *a, uint64_t mesh_id, KlyMaterialDesc *out, uint32_t cap) {
+/* A model material's texture through the renderer's texture path (the
+ * reference goes to `keys` for the instance's zone to adopt). */
+static uint32_t material_texture(KlyRuntime *rt, uint64_t image, bool linear, uint64_t *keys, uint32_t *key_count) {
+    KlyRenderer *rr = kly_runtime_renderer(rt);
+    if (!image || !rr || !rt->render || *key_count >= 64) return KLY_BINDLESS_NONE;
+    uint64_t key = 0;
+    uint32_t idx = kly_scene_assets_texture(rt_render_scene(rt->render), rr, image, linear, &key);
+    if (key) keys[(*key_count)++] = key;
+    return idx;
+}
+
+/* Materials of the model the mesh came from: factors and textures. */
+static uint32_t mesh_materials(KlyRuntime *rt, RtAnim *a, uint64_t mesh_id, KlyMaterialDesc *out, uint32_t cap,
+                               uint64_t *keys, uint32_t *key_count) {
     uint64_t model;
     uint32_t n = 0;
     const RtMeshMats *given = mesh_mats_of(a, mesh_id);
@@ -153,7 +232,22 @@ static uint32_t mesh_materials(KlyRuntime *rt, RtAnim *a, uint64_t mesh_id, KlyM
                                             .roughness = m->roughness, .metallic = m->metallic,
                                             .base_color_texture = KLY_BINDLESS_NONE,
                                             .flags = (m->flags & KLY_MATERIAL_DOUBLE_SIDED) ? KLY_RENDER_MATERIAL_DOUBLE_SIDED : 0,
-                                            .emissive = kly_v3(m->emissive[0], m->emissive[1], m->emissive[2]) };
+                                            .emissive = kly_v3(m->emissive[0], m->emissive[1], m->emissive[2]),
+                                            .normal_scale = m->normal_tex.scale, .occlusion_strength = m->occlusion_tex.scale,
+                                            .alpha_cutoff = m->alpha_cutoff };
+                out[n].base_color_texture = material_texture(rt, m->base_color_tex.image_guid, false, keys, key_count);
+                struct { uint64_t image; bool linear; uint32_t bit; uint32_t *slot; } tex[4] = {
+                    { m->normal_tex.image_guid, true, KLY_MATERIAL_TEX_NORMAL, &out[n].normal_texture },
+                    { m->metallic_roughness_tex.image_guid, true, KLY_MATERIAL_TEX_METAL_ROUGH, &out[n].metal_rough_texture },
+                    { m->emissive_tex.image_guid, false, KLY_MATERIAL_TEX_EMISSIVE, &out[n].emissive_texture },
+                    { m->occlusion_tex.image_guid, true, KLY_MATERIAL_TEX_OCCLUSION, &out[n].occlusion_texture },
+                };
+                for (int t = 0; t < 4; t++) {
+                    uint32_t idx = material_texture(rt, tex[t].image, tex[t].linear, keys, key_count);
+                    if (idx == KLY_BINDLESS_NONE) continue;
+                    *tex[t].slot = idx;
+                    out[n].texture_mask |= tex[t].bit;
+                }
             }
         kly_cooked_unmap(&f);
     }
@@ -213,12 +307,19 @@ void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
             }
             if (!s->inst) {
                 KlyMaterialDesc mats[16];
-                uint32_t mc = mesh_materials(rt, a, sm[i].mesh, mats, 16);
+                uint64_t keys[64];
+                uint32_t key_count = 0;
+                uint32_t mc = mesh_materials(rt, a, sm[i].mesh, mats, 16, keys, &key_count);
                 s->inst = kly_skin_instance_create(g, mesh, mats, mc,
                                                    sm[i].dual_quaternion ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR);
                 /* the instance's zone holds its own references to the textures,
                  * so texture streaming sees what it draws */
                 KlyRenderer *rr = kly_runtime_renderer(rt);
+                if (key_count) {
+                    if (s->inst) kly_renderer_zone_adopt_textures(kly_skin_instance_zone(s->inst), keys, key_count);
+                    else if (rr)
+                        for (uint32_t k = 0; k < key_count; ++k) kly_renderer_texture_release(rr, keys[k]);
+                }
                 if (s->inst && given && rr && given->texture_count) {
                     for (uint32_t k = 0; k < given->texture_count; ++k) kly_renderer_texture_acquire(rr, given->textures[k], NULL);
                     kly_renderer_zone_adopt_textures(kly_skin_instance_zone(s->inst), given->textures, given->texture_count);

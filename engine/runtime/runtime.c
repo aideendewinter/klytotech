@@ -910,6 +910,7 @@ uint32_t kly_runtime_poll_assets(KlyRuntime *rt) {
         if (ev.type == KLY_ASSET_COOKED && kly_assets_info(rt->assets, ev.ref, &info) && info.type == chr)
             rt_char_asset_cooked(rt, ev.ref);
         if (ev.type == KLY_ASSET_COOKED && kly_assets_info(rt->assets, ev.ref, &info) && info.type == graph) graphs = true;
+        if (ev.type == KLY_ASSET_COOKED) rt_anim_asset_cooked(rt, ev.ref); /* animated models, animation graphs */
     }
     /* recooked shader graphs: their pipelines swap under the loaded zones */
     if (graphs && rt->render) rt_render_materials_reload(rt->render);

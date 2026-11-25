@@ -1015,6 +1015,16 @@ static uint32_t texture_ref(KlySceneAssets *a, KlyRenderer *r, const SceneAtlas 
     return idx;
 }
 
+uint32_t kly_scene_assets_texture(KlySceneAssets *a, KlyRenderer *r, uint64_t image, bool linear, uint64_t *key) {
+    SceneAtlas none;
+    memset(&none, 0, sizeof none);
+    U64Vec refs = { 0 };
+    uint32_t idx = a && r ? texture_ref(a, r, &none, image, linear, &refs) : KLY_BINDLESS_NONE;
+    if (key) *key = refs.len ? refs.data[0] : 0;
+    kly_vec_free(&refs);
+    return idx;
+}
+
 typedef struct ParamTex {
     KlySceneAssets *a;
     KlyRenderer *r;

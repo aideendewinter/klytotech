@@ -89,6 +89,7 @@ typedef KlyVec(RtDrawZone) RtDrawZoneVec;
  * is collected; their skinning runs at the start of the frame's GPU work. */
 typedef struct KlySkinGpu KlySkinGpu;
 KlySkinGpu *rt_render_skin(RtRender *r);
+KlySceneAssets *rt_render_scene(RtRender *r);
 
 typedef void (*RtViewsHook)(void *user, KlyRenderGraph *g);
 

@@ -123,6 +123,12 @@ void kly_scene_hlod_free(KlySceneHlod *h);
 
 /* Uploads geometry and materials and acquires the textures. */
 KlyRenderZone *kly_scene_upload(KlySceneAssets *a, KlyRenderer *r, const KlySceneBatch *b);
+/* One reference to the texture of a cooked image, through the same path
+ * zones use (keyed by GUID and cook, streamed from the mapped file):
+ * returns the bindless index (KLY_BINDLESS_NONE if it can't be loaded) and
+ * the renderer key to release or hand to kly_renderer_zone_adopt_textures
+ * (0 when none was taken). Main thread. */
+uint32_t kly_scene_assets_texture(KlySceneAssets *a, KlyRenderer *r, uint64_t image, bool linear, uint64_t *key);
 
 KLY_EXTERN_C_END
 
