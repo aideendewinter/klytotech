@@ -294,9 +294,12 @@ static inline float leg_contact_x(float x, int side, float scale) {
     float m = (s > g ? s : g) + (h > 0 ? h * h * k * 0.25f : 0.0f);
     return (float)side * m;
 }
-/* Taubin smoothing of P near centres (full weight within 30% of radius),
- * optionally only vertices of the primitive groups in mask (0 = all). */
-void char_smooth_near(const CharBase *b, KlyVec3 *P, const KlyVec3 *centers, int nc, float radius, int iters, uint32_t mask);
+/* Smoothing of P near centres (full weight within 30% of radius),
+ * optionally only vertices of the primitive groups in mask (0 = all):
+ * alternating steps of 0.5 and mu (Taubin keeps volume at mu = -0.53;
+ * a smaller |mu| also rounds off apexes). */
+void char_smooth_near(const CharBase *b, KlyVec3 *P, const KlyVec3 *centers, int nc, float radius, int iters, uint32_t mask,
+                      float mu);
 /* Per welded vertex: +1 / -1 for vertices only on the left / right leg. */
 int8_t *leg_sides(const CharBase *b);
 

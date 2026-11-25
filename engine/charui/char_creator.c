@@ -748,7 +748,7 @@ void kly_char_creator_set_expression(KlyCharCreator *cc, KlyCharExpression e) {
 void kly_char_creator_orbit(KlyCharCreator *cc, float yaw, float pitch, float zoom) {
     cc->yaw += yaw;
     cc->pitch = fminf(fmaxf(cc->pitch + pitch, -0.6f), 0.9f);
-    cc->dist = fminf(fmaxf(cc->dist + zoom, 0.6f), 6.0f);
+    cc->dist = fminf(fmaxf(cc->dist + zoom, 0.2f), 2.5f);
 }
 
 /* ---- pose clips ---- */
@@ -852,17 +852,22 @@ static void place_camera(KlyCharCreator *cc) {
     const KlyTransform *pt = kly_get(ecs, cc->desc.preview_entity, KlyTransform);
     KlyTransform *ct = kly_get_mut(ecs, cc->desc.camera_entity, KlyTransform);
     if (!pt || !ct) return;
-    float h = cc->c.shape.height;
-    KlyVec3 target = kly_v3_add(pt->pos, kly_quat_rotate(pt->rot, kly_v3(0, h * (cc->dist < 1.5f ? 0.85f : 0.52f), 0)));
+    float h = cc->c.shape.height * (cc->c.shape.age < KLY_CHAR_ADULT_AGE ? 0.8f : 1.0f);
+    KlyGuiRect root = kly_gui_rect(cc->gui, cc->root), area = kly_gui_rect(cc->gui, cc->preview);
+    float fov = (cc->desc.fov_y_deg > 0 ? cc->desc.fov_y_deg : 70.0f) * (float)KLY_DEG2RAD;
+    /* the distance that fits the whole body in the preview area, times the zoom */
+    float fill = root.h > 0 && area.h > 0 ? fminf(area.h / root.h, 1.0f) : 1.0f;
+    float fit = 1.15f * h / (2.0f * tanf(fov * 0.5f) * fill);
+    float dist = fit * cc->dist;
+    bool face = cc->dist < 0.55f; /* close up: the head */
+    KlyVec3 target = kly_v3_add(pt->pos, kly_quat_rotate(pt->rot, kly_v3(0, h * (face ? 0.9f : 0.52f), 0)));
     float yaw = cc->yaw, pitch = cc->pitch;
     KlyVec3 fwd_char = kly_quat_rotate(pt->rot, kly_v3(0, 0, 1)); /* the character looks down +Z */
     float base = atan2f(fwd_char.x, fwd_char.z);
     KlyVec3 off = kly_v3(sinf(base + yaw) * cosf(pitch), sinf(pitch), cosf(base + yaw) * cosf(pitch));
-    KlyVec3 eye = kly_v3_add(target, kly_v3_scale(off, cc->dist));
+    KlyVec3 eye = kly_v3_add(target, kly_v3_scale(off, dist));
     KlyVec3 dir = kly_v3_norm(kly_v3_sub(target, eye));
-    /* the preview area's centre as a fraction of the viewport width */
-    KlyGuiRect root = kly_gui_rect(cc->gui, cc->root), area = kly_gui_rect(cc->gui, cc->preview);
-    float fov = (cc->desc.fov_y_deg > 0 ? cc->desc.fov_y_deg : 70.0f) * (float)KLY_DEG2RAD;
+    /* the preview area's centre as a fraction of the viewport */
     if (root.w > 0 && root.h > 0 && area.w > 0 && area.h > 0) {
         float fx = (area.x + area.w * 0.5f - root.x) / root.w, fy = (area.y + area.h * 0.5f - root.y) / root.h;
         float tan_v = tanf(fov * 0.5f), tan_h = tan_v * root.w / root.h;
@@ -1006,8 +1011,8 @@ bool kly_char_creator_event(KlyCharCreator *cc, const KlyGuiEvent *ev) {
     else if (!strcmp(id, "cc-redo")) kly_char_creator_redo(cc);
     else if (!strcmp(id, "cc-orbit-left")) kly_char_creator_orbit(cc, 0.4f, 0, 0);
     else if (!strcmp(id, "cc-orbit-right")) kly_char_creator_orbit(cc, -0.4f, 0, 0);
-    else if (!strcmp(id, "cc-zoom-in")) kly_char_creator_orbit(cc, 0, 0, -0.5f);
-    else if (!strcmp(id, "cc-zoom-out")) kly_char_creator_orbit(cc, 0, 0, 0.5f);
+    else if (!strcmp(id, "cc-zoom-in")) kly_char_creator_orbit(cc, 0, 0, -0.25f);
+    else if (!strcmp(id, "cc-zoom-out")) kly_char_creator_orbit(cc, 0, 0, 0.25f);
     else if (!strcmp(id, "cc-preset-save")) {
         const char *name = cc->preset_name ? kly_gui_text(cc->gui, cc->preset_name) : NULL;
         kly_char_creator_save_preset(cc, name);
@@ -1037,7 +1042,7 @@ KlyCharCreator *kly_char_creator_open(const KlyCharCreatorDesc *desc) {
     kly_char_init(&cc->c);
     if (desc->initial) kly_char_copy(&cc->c, desc->initial);
     kly_char_sanitize(&cc->c, &cc->gates);
-    cc->dist = 2.6f;
+    cc->dist = 1.0f; /* the whole body fits the preview area */
     cc->pitch = 0.08f;
     cc->pose = KLY_CHAR_POSE_IDLE;
     cc->pose_dirty = cc->expr_dirty = true;

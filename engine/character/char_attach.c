@@ -380,7 +380,7 @@ static uint64_t part_key(const CharPart *p, uint32_t nth) {
  * cached push: a part vertex whose input and previous output are both
  * outside them sees exactly the body it saw last time. */
 #define PUSH_CELL 0.08f
-#define PUSH_GRID_CELL 0.008f /* nearest-triangle grid of the push (speed only: results are exact) */
+#define PUSH_GRID_CELL 0.025f /* nearest-triangle grid of the push (speed only: results are exact) */
 /* A bit grid over a box: cells outside it count as dirty. */
 typedef struct DirtyGrid {
     KlyVec3 lo;

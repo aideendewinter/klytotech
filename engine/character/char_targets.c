@@ -73,7 +73,7 @@ static void fit_target_ex(CharBase *b, const float *sp, const KlyVec3 *ref, cons
     if (smooth_chest) {
         KlyVec3 c[2];
         chest_centres(&to, c);
-        char_smooth_near(b, tmp, c, 2, 0.075f, 6, 0);
+        char_smooth_near(b, tmp, c, 2, 0.09f, 10, 0, -0.2f);
     }
     for (uint32_t v = 0; v < b->nv; ++v) delta[v] = kly_v3_sub(tmp[v], ref_of[v]);
     symmetrize_delta(b, delta);
@@ -147,7 +147,7 @@ void base_build_anatomy_targets(CharBase *b) {
         base_fit_ex(b, &full, ref, full_v);
         KlyVec3 centres[2];
         chest_centres(&full, centres);
-        char_smooth_near(b, full_v, centres, 2, 0.075f, 6, 0);
+        char_smooth_near(b, full_v, centres, 2, 0.09f, 10, 0, -0.2f);
         for (uint32_t v = 0; v < b->nv; ++v) delta[v] = kly_v3_sub(full_v[v], ref[v]);
         symmetrize_delta(b, delta);
         base_add_target(b, "chest_size+", SP_chest_size, 1, TK_ANATOMY_CHEST, 1, delta, &b->body0, &full);

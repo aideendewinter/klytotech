@@ -136,7 +136,9 @@ const char *kly_char_creator_tab_label(uint32_t tab);
 bool kly_char_creator_tab_visible(const KlyCharCreator *cc, uint32_t tab);
 void kly_char_creator_set_pose(KlyCharCreator *cc, KlyCharPose pose);
 void kly_char_creator_set_expression(KlyCharCreator *cc, KlyCharExpression e);
-/* Orbit the preview camera (radians, metres; games map a stick to it). */
+/* Orbit the preview camera: yaw and pitch in radians, zoom as a change of
+ * the distance relative to the one that fits the whole body (1; 0.2 is a
+ * close-up of the face). Games map a stick to it. */
 void kly_char_creator_orbit(KlyCharCreator *cc, float yaw, float pitch, float zoom);
 
 /* Nodes, for games that add their own controls and for tests: the root,

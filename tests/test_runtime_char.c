@@ -368,7 +368,13 @@ KLY_TEST(runtime_char_lineup_animated_on_the_gpu) {
         kly_char_fini(&c);
     }
     camera(rt, p, "lineup_cam", kly_v3(o.x, o.y + 1.0f, o.z + 0.8f), kly_quat_axis_angle(kly_v3(1, 0, 0), -0.04f));
-    kly_runtime_run_ticks(rt, 40); /* bakes land at tick 2; 0.6 s into the clips */
+    kly_runtime_run_ticks(rt, 36); /* bakes land at tick 2; 0.6 s into the clips */
+    enum { W = 960, H = 540 };
+    uint8_t *px = kly_alloc(W * H * 4);
+    for (int f = 0; f < 4; ++f) { /* streamed textures become resident */
+        kly_runtime_tick(rt);
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+    }
     KLY_EXPECT_EQ_INT(kly_runtime_char_stats(rt).characters, GALLERY_COUNT);
     for (int i = 0; i < GALLERY_COUNT; ++i) KLY_EXPECT(kly_runtime_char_bake(rt, ents[i]) != NULL);
     /* mid-clip: the wavers' left hands are above their shoulders */
@@ -376,9 +382,6 @@ KLY_TEST(runtime_char_lineup_animated_on_the_gpu) {
     const KlyMat4 *m = kly_anim_bone_models(kly_runtime_anim(rt), ents[1], &nb);
     KLY_REQUIRE(m && nb == kly_char_joint_count());
     KLY_EXPECT(m[kly_char_joint_find("LeftHand")].m[13] > m[kly_char_joint_find("LeftArm")].m[13]);
-    enum { W = 960, H = 540 };
-    uint8_t *px = kly_alloc(W * H * 4);
-    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
     shot("character_lineup_animated", px, W, H);
     uint8_t corner[4] = { px[0], px[1], px[2], 255 };
     uint32_t fg = differing(px, W, 0, H / 8, W, H * 7 / 8, corner);
@@ -427,7 +430,8 @@ KLY_TEST(runtime_char_creator_ui_on_the_gpu) {
         kly_char_creator_update(cc, 1.0f / 60);
     }
     KLY_EXPECT(kly_runtime_char_bake(rt, man) != NULL);
-    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+    /* a few frames: streamed textures become resident */
+    for (int f = 0; f < 4; ++f) KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
     shot("character_creator_ui", px, W, H);
     /* the panel is dark on the left; the character shows in the preview area */
     const uint8_t *panel = &px[((size_t)(H / 2) * W + 20) * 4];
@@ -442,7 +446,7 @@ KLY_TEST(runtime_char_creator_ui_on_the_gpu) {
     kly_char_creator_select_tab(cc, 1);
     kly_char_creator_set_expression(cc, KLY_CHAR_EXPR_SMILE);
     kly_char_creator_set_pose(cc, KLY_CHAR_POSE_REST);
-    kly_char_creator_orbit(cc, 0.35f, 0.0f, -1.6f);
+    kly_char_creator_orbit(cc, 0.35f, 0.0f, -0.7f);
     for (int f = 0; f < 10; ++f) {
         kly_runtime_tick(rt);
         kly_runtime_ui_update(rt, 1.0f / 60, W, H);

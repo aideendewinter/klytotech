@@ -305,7 +305,8 @@ void base_fit(const CharBase *b, const CharBody *to, KlyVec3 *out) { base_fit_ex
  * template (the chest form) leaves an apex where the template's grid
  * converges; smoothing removes it, so the clothed form and the garments
  * fitted over it stay round. Fixed (analytic) vertices don't move. */
-void char_smooth_near(const CharBase *b, KlyVec3 *P, const KlyVec3 *centers, int nc, float radius, int iters, uint32_t mask) {
+void char_smooth_near(const CharBase *b, KlyVec3 *P, const KlyVec3 *centers, int nc, float radius, int iters, uint32_t mask,
+                      float mu) {
     float *w = kly_calloc(b->nv, sizeof(float));
     uint32_t *mk = mask ? vertex_masks(b) : NULL;
     for (uint32_t v = 0; v < b->nv; ++v) {
@@ -328,7 +329,7 @@ void char_smooth_near(const CharBase *b, KlyVec3 *P, const KlyVec3 *centers, int
         }
     KlyVec3 *q = kly_alloc(sizeof(KlyVec3) * b->nv);
     for (int it = 0; it < 2 * iters; ++it) {
-        float lam = (it & 1) ? -0.53f : 0.5f;
+        float lam = (it & 1) ? mu : 0.5f;
         memcpy(q, P, sizeof(KlyVec3) * b->nv);
         for (uint32_t v = 0; v < b->nv; ++v) {
             if (w[v] <= 0 || start[v + 1] == start[v]) continue;
@@ -351,7 +352,7 @@ void char_smooth_near(const CharBase *b, KlyVec3 *P, const KlyVec3 *centers, int
  * feet removes them (a template-wide rule, so every target agrees). */
 static void smooth_toes(const CharBase *b, const CharBody *bd, KlyVec3 *P) {
     KlyVec3 c[2] = { bd->land[L_TOETIP_L], bd->land[L_TOETIP_R] };
-    char_smooth_near(b, P, c, 2, 0.065f, 4, GB(G_FOOT_L) | GB(G_FOOT_R));
+    char_smooth_near(b, P, c, 2, 0.065f, 4, GB(G_FOOT_L) | GB(G_FOOT_R), -0.53f);
 }
 
 /* ---- symmetry ---- */
