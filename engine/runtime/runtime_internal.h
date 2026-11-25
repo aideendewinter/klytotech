@@ -5,6 +5,7 @@
 
 #include "kly/anim.h"
 #include "kly/character.h"
+#include "kly/camera.h"
 #include "kly/fs.h"
 #include "kly/log.h"
 #include "kly/runtime.h"
@@ -154,6 +155,20 @@ typedef struct RtEntGuid {
     KlyEntity e;
 } RtEntGuid;
 
+/* ---- cinematics (runtime_cine.c) ---- */
+
+typedef struct RtSound {
+    uint64_t asset;
+    KlyAudioClip clip;
+    KlyMappedFile file;
+    bool mapped;
+} RtSound;
+
+typedef struct RtVoice {
+    uint64_t key;             /* KlyTimelineAudioCue.key */
+    KlyVoice voice;
+} RtVoice;
+
 /* ---- the runtime ---- */
 
 /* Something fading in this frame (an HLOD node or a Full zone's level-0
@@ -190,6 +205,9 @@ struct KlyRuntime {
     uint32_t asset_polls;    /* frame boundaries since the last hot-reload poll */
     KlyPortalSystem *portals;
     KlyShiftSystem *shifts;
+    KlyCameraSystem *cams;    /* virtual cameras and brains, Camera.tick (runtime_cine.c) */
+    KlyVec(RtSound) tl_sounds;  /* timeline audio: sounds by asset */
+    KlyVec(RtVoice) tl_voices;  /* and the voices playing */
     char *settings_path;
 
     RtWorldVec worlds;
@@ -274,8 +292,11 @@ bool rt_zone_of_entity(const KlyRuntime *rt, KlyEntity zone_entity, RtWorld **rw
 /* ---- animation (runtime_anim.c) ---- */
 typedef struct RtAnim RtAnim;
 RtAnim *rt_anim_create(KlyRuntime *rt);
-/* Imports the project's animated cooked models and .kanim files. */
+/* Imports the project's animated cooked models. */
 void rt_anim_load_assets(KlyRuntime *rt, RtAnim *a);
+/* Loads assets/ .kanim, .kgraph and .ktimeline files (with or without the
+ * asset database). */
+void rt_anim_load_files(KlyRuntime *rt, RtAnim *a);
 void rt_anim_destroy(KlyRuntime *rt, RtAnim *a);
 /* Presentation: interpolated poses -> skinning instances, appended as draw zones. */
 void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out);
@@ -319,6 +340,21 @@ void rt_zone_static_instances(const KlyRuntime *rt, KlyWorld *w, KlyIVec3 anchor
 void rt_implicit_load(KlyRuntime *rt, RtWorld *rw, KlyZoneRef ref);
 void rt_implicit_unload(KlyRuntime *rt, uint32_t index);
 uint32_t rt_despawn_members(KlyRuntime *rt, KlyEntity zone_entity);
+
+/* runtime_cine.c */
+void rt_cine_create(KlyRuntime *rt);
+void rt_cine_destroy(KlyRuntime *rt);
+void rt_cine_crossed(KlyRuntime *rt, const KlyPortalCrossing *c);
+/* Rigid transform from `from`'s zone frame into `to`'s (KlyCameraEnv.frame_xf; user = the runtime). */
+bool rt_cine_frame_xf(void *user, KlyEntity from, KlyEntity to, KlyPortalXf *out);
+/* After a tick: plays / stops that tick's timeline audio cues (presentation). */
+void rt_cine_audio(KlyRuntime *rt);
+
+/* runtime_frame.c: a view's camera; with `present`, a camera brain's output
+ * is interpolated between ticks (rendering), else it is this tick's
+ * (simulation: portal streaming). */
+bool rt_view_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uint32_t height, bool present,
+                    KlyRuntimeFrameView *out);
 
 /* runtime_physics.c */
 void rt_physics_content_init(KlyRuntime *rt);

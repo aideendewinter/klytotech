@@ -13,11 +13,17 @@
  *
  *   1. input      kly_input_tick: sample (or replay) actions, record them;
  *                 tile collider chunks edited since the last tick are rebuilt
- *   2. ECS        PreUpdate, Update (game modules, the built-in player),
- *                 PostUpdate (character controllers take their desired
- *                 velocity and teleports), PhysicsSync (the physics binding:
- *                 push, step, pull; characters move inside the step),
- *                 PreRender (character positions back into the ECS)
+ *   2. ECS        PreUpdate (Timeline.tick: directors set this tick's
+ *                 animation overlays and camera overrides; then Anim.tick:
+ *                 animators and players pose rigs, constraints, root motion
+ *                 into KlyTransform), Update (game modules, the built-in
+ *                 player), PostUpdate (character controllers take their
+ *                 desired velocity and teleports), PhysicsSync (the physics
+ *                 binding: push, step, pull; characters move inside the
+ *                 step), PreRender (character positions back into the ECS,
+ *                 then Camera.tick: virtual cameras follow this tick's
+ *                 movement, brains pick and blend; a camera that crossed a
+ *                 portal plane moves worlds in step 3)
  *   3. portals    kly_portal_step: swept traversal, cross-world transfers
  *   4. membership (InZone, z) of dynamic entities (KlyDynamic, materialized
  *                 agents), with positions rebased into their new zone. Only
@@ -338,6 +344,19 @@ KlyRuntimeCharStats kly_runtime_char_stats(const KlyRuntime *rt);
  * character assets refresh the characters that use them. Returns the
  * number of asset events handled. */
 uint32_t kly_runtime_poll_assets(KlyRuntime *rt);
+/* Timelines (kly/timeline.h): .ktimeline files under assets/ are loaded at
+ * creation, KlyDirector components play them (Timeline.tick, PreUpdate);
+ * their audio cues play through the runtime's audio after each tick.
+ * Cameras (kly/camera.h): virtual cameras and brains (Camera.tick,
+ * PreRender). A view following a camera entity that has a KlyCameraBrain
+ * renders the brain's output interpolated between ticks; target frames
+ * are related through zone anchors and portal links, a camera that can't
+ * be related to its target (a world shift) is relocated next to it, and
+ * cameras turn with the entities whose portal crossings move them. */
+typedef struct KlyTimelineSystem KlyTimelineSystem;
+typedef struct KlyCameraSystem KlyCameraSystem;
+KlyTimelineSystem *kly_runtime_timeline(const KlyRuntime *rt);
+KlyCameraSystem *kly_runtime_cameras(const KlyRuntime *rt);
 /* Portals (links in the project and world files) and world shifts; the
  * shift system is also kly_shift_current() while the runtime lives. */
 KlyPortalSystem *kly_runtime_portals(const KlyRuntime *rt);
@@ -428,6 +447,18 @@ typedef struct KlyGameApi {
     KlyShiftState (*shift_state)(const KlyRuntime *rt, KlyShift s);
     /* assets: GUID of a path under assets/ (0 without the asset database) */
     uint64_t (*asset)(const KlyRuntime *rt, const char *path);
+    /* animation graphs (anim_graph.h): an animator parameter by name */
+    bool (*animator_set)(KlyRuntime *rt, KlyEntity e, const char *param, float value);
+    bool (*animator_get)(const KlyRuntime *rt, KlyEntity e, const char *param, float *out);
+    /* views: follow a camera entity by name (a camera brain, usually) */
+    void (*view_follow_camera)(KlyRuntime *rt, uint32_t view, const char *camera_name);
+    /* timelines (timeline.h): control a director; the i-th signal fired
+     * in this tick (false past the last), with its director */
+    bool (*director_play)(KlyRuntime *rt, KlyEntity director);
+    bool (*director_skip)(KlyRuntime *rt, KlyEntity director);
+    bool (*timeline_signal)(const KlyRuntime *rt, uint32_t i, const char **name, KlyEntity *director);
+    /* camera-relative input: kly_runtime_view_camera_rot */
+    bool (*view_camera_rot)(const KlyRuntime *rt, KlyEntity e, KlyQuat *out);
 } KlyGameApi;
 
 const KlyGameApi *kly_runtime_game_api(const KlyRuntime *rt);
@@ -521,6 +552,12 @@ KlyEntity kly_runtime_spawn_player(KlyRuntime *rt, const KlyPlayerDesc *desc);
 /* A new game: spawns the player in the start zone (at an entity named
  * "player_start" if a loaded zone has one) and settles streaming. */
 KlyEntity kly_runtime_new_game(KlyRuntime *rt);
+
+/* The rotation camera-relative input uses for entity e: view 0's camera
+ * entity's (when it follows a camera by name), brought into e's frame
+ * (through a portal while the camera still looks through one). False
+ * when view 0 follows a focus entity. */
+bool kly_runtime_view_camera_rot(const KlyRuntime *rt, KlyEntity e, KlyQuat *out);
 
 /* Global position of an entity from its (InZone, z) and KlyTransform. */
 bool kly_runtime_entity_global(const KlyRuntime *rt, KlyEntity e, KlyWorld **world, KlyGlobalPos *out);
@@ -624,7 +661,9 @@ typedef struct KlyRuntimeEnvironment {
 } KlyRuntimeEnvironment;
 bool kly_runtime_environment(KlyRuntime *rt, uint32_t view, KlyRuntimeEnvironment *out);
 
-/* Camera of a view this tick (from its camera entity, else the focus). */
+/* Camera of a view (from its camera entity, else the focus): this tick's,
+ * or for a camera brain its output interpolated by kly_runtime_alpha
+ * (presentation). */
 bool kly_runtime_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uint32_t height,
                         KlyRuntimeFrameView *out);
 /* Renders view 0 into an offscreen RGBA8 target and reads it back into

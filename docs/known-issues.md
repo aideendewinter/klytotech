@@ -17,9 +17,11 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   shipped games need them compiled in advance (`cook_assets`).
 
 **Animation** (`engine/anim/`, `include/kly/anim*.h`)
-- Animation graphs, the timeline, cameras and the editor tools (dope sheet,
-  graph editor, pose mode) are not built yet; the API they build on is
-  (clip editing and override layers, bindings, pose blending and masks).
+- The editor tools (dope sheet, graph editor, pose mode, timeline and
+  animation graph editors, camera gizmos) are not built yet; the APIs they
+  build on are (clip editing and override layers, graph.h with the
+  `animation` type, kly_timeline_* edits, animator inspection and preview,
+  live-debug reports, camera state and screen-space helpers).
 - Curve noise uses its own hash-based gradient noise, not Blender's table:
   same structure and range, different values.
 - Bone channels are absolute parent-relative transforms (glTF style), not
@@ -36,6 +38,41 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   textures; the runtime doesn't re-import animated models on hot reload.
 - Shape keys have no vertex-group masks; skinning is four influences.
 
+**Animation graphs** (`include/kly/anim_graph.h`, `engine/anim/anim_animator.c`)
+- A frozen (interrupted) transition source that is interrupted again
+  collapses to its heavier half instead of keeping a chain of snapshots.
+- Additive layers are relative to the rest pose, not the clip's first frame;
+  root motion comes from layer 0 only; exit times are only crossed playing
+  forwards (negative speeds never reach them).
+- A sub-state machine's `exit` goes straight to the enclosing machine's
+  default state (Unity evaluates the parent's transitions from the machine).
+- Synced layers follow the source layer's normalised times (no per-layer
+  timing option); graphs are compiled from .kgraph at load (no cooked form).
+- 1000 animators (4 bones, 4 states, parameters changing every tick) take
+  about 12 ms per tick inline and 6 ms on 4 workers in debug builds; the
+  state machine re-collects blend-tree leaves several times per state.
+
+**Timelines** (`include/kly/timeline.h`, `engine/timeline/`)
+- Audio cues start their sounds from the beginning: the mixer has no start
+  offset, so resuming mid-clip (after a scrub or a load) restarts the sound.
+- Activation tracks set `KlyVisibility`, which only skinned meshes honour
+  (static meshes are in their zone's batch).
+- Nested timelines play once inside their clip (no looping of the nested
+  signal ranges); a property track's curves are keyed in timeline seconds.
+
+**Cameras** (`include/kly/camera.h`, `engine/camera/camera.c`)
+- Collision pulls the third-person camera in along its rig only; there is no
+  deoccluder for the look-at target, and other bodies use a ray when no
+  physics context is given (spheres need KlyCameraDesc.physics).
+- Brain blends interpolate position linearly and rotation spherically (no
+  blending around the look-at target); state-driven cameras use one blend
+  for every state change.
+- Portal crossings turn the crossing entity's camera state; cameras merely
+  attached to it (KlyAttachedTo) are carried but not notified. A camera
+  that can't relate to its target (a world shift) relocates with a cut.
+- The framing transposer keeps the camera's rotation; group framing aims at
+  the group's weighted centre (with a composer, or straight at it).
+
 **Character creator** (`engine/character/`, `engine/charui/`, `runtime_char.c`, `ed_char.c`)
 - The skeleton keeps identity rest orientations (a decision, see
   `include/kly/char_anim.h`): clips authored for bone-aligned rests are
@@ -45,9 +82,10 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   scaled by hip height; no IK foot planting, limb-length correction or
   finger curl mapping, and an unmapped source bone's own motion is lost.
 - Characters face +Z (glTF) while cameras and the player controller use -Z
-  as forward. A first-person view doesn't draw the body that carries its
-  eye; a third-person game turning the entity to face movement sees the
-  character's back until it turns the character (or its rig) 180 degrees.
+  as forward, so a controller that turns the entity to face its movement
+  (Jac's, with the third-person camera) shows the character walking
+  backwards until the game turns the character (or its rig) 180 degrees.
+  A first-person view doesn't draw the body that carries its eye.
 - Live shape morphs keep garments outside their own skin point at full
   weight (a local push-out baked into the morph); creases between body
   parts (armpit, crotch) are only fully resolved by a re-bake.

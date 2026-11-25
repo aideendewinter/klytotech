@@ -2,7 +2,9 @@
  * example project (examples/jac) with its game module, driven headlessly by
  * scripted input:
  *
- *   open the project -> enter the Entrance Hall -> walk through the door into
+ *   open the project -> the intro cutscene (a dolly shot, the greeter waves)
+ *   -> view 0 on the main camera (the third-person camera behind Jac) ->
+ *   enter the Entrance Hall -> walk through the door into
  *   the Gallery (zones stream, an agent materializes in the Library next
  *   door) -> back through the door to the hall's portal and through it into
  *   Outdoors (body transferred, view carried, the Meadow streamed through
@@ -21,7 +23,15 @@
 #include "runtime_fixtures.h"
 #include "kly/anim.h"
 
+#include "kly/timeline.h"
+
 #include "../examples/jac/src/jac_game/jac_game.c"
+
+#define MAIN_CAMERA_GUID 0x4a41430000000600ull
+#define PLAYER_CAMERA_GUID 0x4a41430000000601ull
+#define INTRO_CAMERA_GUID 0x4a41430000000602ull
+#define INTRO_DIRECTOR_GUID 0x4a41430000000603ull
+#define GREETER_GUID 0x4a41430000000500ull
 
 #include <math.h>
 #include <stdlib.h>
@@ -59,7 +69,8 @@ typedef struct Pilot {
     float door_z;              /* the hall / gallery door (world z, metres) */
     /* what happened, for the checks */
     bool saw_gallery, saw_agent, saw_outdoors, saw_meadow_full, saw_blend, saw_spirit;
-    uint64_t crossed_tick, died_tick, shifted_tick;
+    bool saw_intro_shot, saw_greet, saw_camera_behind, saw_camera_through_portal, saw_camera_in_spirit;
+    uint64_t crossed_tick, died_tick, shifted_tick, camera_crossed_tick;
 } Pilot;
 
 static const KlyKey pilot_keys[4] = { KLY_KEY_D, KLY_KEY_A, KLY_KEY_S, KLY_KEY_W };
@@ -89,7 +100,9 @@ static const char *player_world(KlyRuntime *rt) {
 }
 
 /* Keys towards (tx, tz) of the given world (zone axes are world axes);
- * true once within eps on both axes (keys released). */
+ * true once within eps on both axes (keys released). Input is camera-
+ * relative (view 0 renders the main camera), so the world offset is turned
+ * into the camera's axes: right and back on the ground. */
 static bool steer(KlyRuntime *rt, Pilot *p, const char *world, double tx, double tz, double eps) {
     KlyWorld *w;
     KlyDVec3 pos;
@@ -98,6 +111,16 @@ static bool steer(KlyRuntime *rt, Pilot *p, const char *world, double tx, double
         return false;
     }
     double dx = tx - pos.x, dz = tz - pos.z;
+    KlyQuat cam;
+    KlyEntity pl = kly_entity_by_guid(kly_runtime_ecs(rt), KLY_RUNTIME_PLAYER_GUID);
+    if (kly_runtime_view_camera_rot(rt, pl, &cam)) {
+        KlyVec3 f = kly_quat_rotate(cam, kly_v3(0, 0, -1));
+        double len = sqrt((double)f.x * f.x + (double)f.z * f.z);
+        if (len > 1e-4) {
+            double fx = f.x / len, fz = f.z / len, ix = -fz * dx + fx * dz, iz = -fx * dx - fz * dz;
+            dx = ix, dz = iz;
+        }
+    }
     bool want[4] = { dx > eps, dx < -eps, dz > eps, dz < -eps };
     pilot_press(rt, p, want);
     return !want[0] && !want[1] && !want[2] && !want[3];
@@ -179,6 +202,43 @@ static void pilot_step(KlyRuntime *rt, Pilot *p) {
         p->saw_meadow_full = true;
     if (kly_shift_active(kly_runtime_shifts(rt))) p->saw_blend = true;
     if (active && a.world == kly_runtime_world(rt, "Spirit")) p->saw_spirit = true;
+    /* cinematics: the intro's dolly shot and its signal, then the
+     * third-person camera behind Jac, following it through the portal */
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity brain = kly_entity_by_guid(ecs, MAIN_CAMERA_GUID), pcam = kly_entity_by_guid(ecs, PLAYER_CAMERA_GUID);
+    const KlyDirector *intro = kly_get(ecs, kly_entity_by_guid(ecs, INTRO_DIRECTOR_GUID), KlyDirector);
+    if (intro && intro->playing && intro->time > 1.0f && intro->time < 3.0f && brain) {
+        KlyEntity ic = kly_entity_by_guid(ecs, INTRO_CAMERA_GUID);
+        if (ic && kly_v3_dist(kly_get(ecs, brain, KlyTransform)->pos, kly_get(ecs, ic, KlyTransform)->pos) < 1e-3f)
+            p->saw_intro_shot = true;
+    }
+    uint32_t ns;
+    const KlyTimelineEvent *ev = kly_timeline_events(kly_runtime_timeline(rt), &ns);
+    for (uint32_t i = 0; i < ns; ++i) p->saw_greet |= strcmp(ev[i].name, "greet") == 0;
+    if (pcam && p->phase == PH_TO_DOOR && intro && !intro->playing) {
+        const KlyCamThirdPerson *tp = kly_get(ecs, pcam, KlyCamThirdPerson);
+        KlyWorld *cw, *jw;
+        KlyGlobalPos cg, jg;
+        KlyEntity jac = kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID);
+        if (tp && kly_runtime_entity_global(rt, pcam, &cw, &cg) && kly_runtime_entity_global(rt, jac, &jw, &jg) && cw == jw) {
+            KlyDVec3 c = kly_world_pos_to_d(cw, cg), j = kly_world_pos_to_d(jw, jg);
+            double dz = c.z - j.z, dy = c.y - j.y;
+            if (dz > 2.0 && dz < 4.5 && dy > 1.0) p->saw_camera_behind = true; /* behind (+Z) and above */
+        }
+    }
+    const KlyPortalTraveller *ct = pcam ? kly_get(ecs, pcam, KlyPortalTraveller) : NULL;
+    if (ct && ct->crossings >= 1 && !p->camera_crossed_tick) {
+        p->camera_crossed_tick = kly_runtime_tick_index(rt);
+        KlyWorld *cw;
+        KlyGlobalPos cg;
+        p->saw_camera_through_portal = kly_runtime_entity_global(rt, pcam, &cw, &cg) && strcmp(kly_world_key(cw), "Outdoors") == 0;
+    }
+    if (p->phase >= PH_IN_SPIRIT && brain) {
+        KlyWorld *bw;
+        KlyGlobalPos bg;
+        if (kly_runtime_entity_global(rt, brain, &bw, &bg) && strcmp(kly_world_key(bw), "Spirit") == 0)
+            p->saw_camera_in_spirit = true;
+    }
 }
 
 /* The hall / gallery door: a door tile on the hall's east wall (x = 14). */
@@ -275,6 +335,12 @@ KLY_TEST(story_jac_first_session_end_to_end) {
     KLY_EXPECT(p.saw_outdoors);
     KLY_EXPECT(p.saw_blend);
     KLY_EXPECT(p.saw_spirit);
+    KLY_EXPECT(p.saw_intro_shot);
+    KLY_EXPECT(p.saw_greet);
+    KLY_EXPECT(p.saw_camera_behind);
+    KLY_EXPECT(p.saw_camera_through_portal);
+    KLY_EXPECT(p.camera_crossed_tick > p.crossed_tick); /* Jac first, then the camera following it */
+    KLY_EXPECT(p.saw_camera_in_spirit);
     KlyEntity player = kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID);
     KLY_REQUIRE(player != 0);
     KLY_EXPECT_EQ_INT(kly_get(ecs, player, JacVitals)->deaths, 1);
@@ -354,6 +420,73 @@ KLY_TEST(story_jac_first_session_end_to_end) {
     }
 }
 
+/* ---- cinematics: the intro, the greeter's animator, the player's camera ---- */
+
+static KlyVec3 entity_pos(KlyRuntime *rt, uint64_t guid) {
+    KlyEntity e = kly_entity_by_guid(kly_runtime_ecs(rt), guid);
+    const KlyTransform *t = e ? kly_get(kly_runtime_ecs(rt), e, KlyTransform) : NULL;
+    return t ? t->pos : kly_v3(0, 0, 0);
+}
+
+KLY_TEST(story_intro_greeter_and_third_person_camera) {
+    char root[512];
+    rf_copy_example(rf_dir("story-cine", root, sizeof root));
+    KlyRuntime *rt = story_runtime(root, 2, false);
+    KLY_REQUIRE(rt != NULL);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KLY_REQUIRE(kly_runtime_new_game(rt));
+    KlyEntity jac = kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID);
+    KlyEntity brain = kly_entity_by_guid(ecs, MAIN_CAMERA_GUID), greeter = kly_entity_by_guid(ecs, GREETER_GUID);
+    KLY_REQUIRE(jac && brain && greeter);
+    /* the intro: the dolly camera has the view, Jac is held */
+    kly_runtime_run_ticks(rt, 120);
+    KlyVec3 j0 = entity_pos(rt, KLY_RUNTIME_PLAYER_GUID);
+    KLY_EXPECT(kly_v3_dist(entity_pos(rt, MAIN_CAMERA_GUID), entity_pos(rt, INTRO_CAMERA_GUID)) < 1e-3f);
+    rf_key(rt, KLY_KEY_D, true);
+    kly_runtime_run_ticks(rt, 30);
+    rf_key(rt, KLY_KEY_D, false);
+    KLY_EXPECT(kly_get(ecs, jac, KlyPlayer)->frozen);
+    KlyVec3 j1 = entity_pos(rt, KLY_RUNTIME_PLAYER_GUID);
+    KLY_EXPECT(fabsf(j1.x - j0.x) < 0.05f);
+    /* the intro is over after 5 s: view 0 renders the player's camera, behind Jac */
+    kly_runtime_run_ticks(rt, 200);
+    const KlyDirector *intro = kly_get(ecs, kly_entity_by_guid(ecs, INTRO_DIRECTOR_GUID), KlyDirector);
+    KLY_EXPECT(intro && !intro->playing && intro->finished);
+    KLY_EXPECT(!kly_get(ecs, jac, KlyPlayer)->frozen);
+    float blend;
+    KLY_EXPECT(kly_camera_brain_live(kly_runtime_cameras(rt), brain, &blend) == kly_entity_by_guid(ecs, PLAYER_CAMERA_GUID));
+    KlyVec3 jp = entity_pos(rt, KLY_RUNTIME_PLAYER_GUID), cp = entity_pos(rt, MAIN_CAMERA_GUID);
+    fprintf(stderr, "    jac %.2f %.2f %.2f, camera %.2f %.2f %.2f\n", jp.x, jp.y, jp.z, cp.x, cp.y, cp.z);
+    KLY_EXPECT(cp.z - jp.z > 2.0f && cp.z - jp.z < 4.5f);
+    KLY_EXPECT(cp.y - jp.y > 1.0f);
+    /* camera-relative walking: D moves Jac to the camera's right (+X) */
+    rf_key(rt, KLY_KEY_D, true);
+    kly_runtime_run_ticks(rt, 30);
+    rf_key(rt, KLY_KEY_D, false);
+    KlyVec3 jq = entity_pos(rt, KLY_RUNTIME_PLAYER_GUID);
+    KLY_EXPECT(jq.x - jp.x > 1.0f && fabsf(jq.z - jp.z) < 0.3f);
+    /* walking up to the greeter: its animator waves (near), from the full
+     * wave's side of the 1D tree */
+    KlyAnimLayerInfo li;
+    KLY_REQUIRE(kly_animator_inspect(kly_runtime_anim(rt), greeter, &li, 1) == 1);
+    KLY_EXPECT_STR(li.state_name, "idle");
+    kly_get_mut(ecs, jac, KlyTransform)->pos = kly_v3(15.5f, 0.2f, 15.5f);
+    kly_portal_traveller_reset(ecs, jac);
+    kly_runtime_run_ticks(rt, 40);
+    KLY_REQUIRE(kly_animator_inspect(kly_runtime_anim(rt), greeter, &li, 1) == 1);
+    KLY_EXPECT_STR(li.state_name, "wave");
+    float near = 0, dist = 99;
+    KLY_EXPECT(kly_animator_get(ecs, greeter, "near", &near) && near == 1.0f);
+    KLY_EXPECT(kly_animator_get(ecs, greeter, "distance", &dist) && dist < 3.0f);
+    /* and back to idle when Jac leaves (after its wave's exit time) */
+    kly_get_mut(ecs, jac, KlyTransform)->pos = kly_v3(24.0f, 0.2f, 17.0f);
+    kly_portal_traveller_reset(ecs, jac);
+    kly_runtime_run_ticks(rt, 180);
+    KLY_REQUIRE(kly_animator_inspect(kly_runtime_anim(rt), greeter, &li, 1) == 1);
+    KLY_EXPECT_STR(li.state_name, "idle");
+    kly_runtime_destroy(rt);
+}
+
 /* ---- the game module, built from the project with zig cc ---- */
 
 static const char *repo_include(char *buf, size_t cap) {
@@ -385,7 +518,7 @@ KLY_TEST(story_module_builds_loads_and_hot_reloads_from_the_project) {
     uint32_t id = kly_runtime_module(rt, "jac_game");
     KLY_REQUIRE(id != 0);
     KlyModuleHost *host = kly_runtime_modules(rt);
-    KLY_EXPECT_EQ_INT(kly_module_host_system_count(host, id), 3);
+    KLY_EXPECT_EQ_INT(kly_module_host_system_count(host, id), 4);
     KLY_EXPECT(kly_module_host_ctx(host, id)->host_user == kly_runtime_game_api(rt));
     KlyEntity p = kly_runtime_new_game(rt);
     KLY_REQUIRE(p);

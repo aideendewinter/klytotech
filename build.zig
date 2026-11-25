@@ -38,6 +38,8 @@ const modules = .{
     @import("engine/rhi/module.zig"),
     @import("engine/render/module.zig"),
     @import("engine/anim/module.zig"),
+    @import("engine/camera/module.zig"),
+    @import("engine/timeline/module.zig"),
     @import("engine/platform/module.zig"),
     @import("engine/assets/module.zig"),
     @import("engine/audio/module.zig"),
