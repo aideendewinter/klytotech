@@ -46,6 +46,7 @@ typedef struct ShaderJob {
     bool ok;
     char cache[1024];
     uint64_t hash;
+    bool threaded; /* false: ran inline (no thread to join) */
 } ShaderJob;
 
 typedef struct NodePreview {
@@ -95,7 +96,8 @@ static bool is_shader_graph(const KlyGraph *g) {
 }
 
 static void job_finish(ShaderJob *j) {
-    kly_thread_join(&j->thread);
+    if (j->threaded) kly_thread_join(&j->thread);
+    j->threaded = false;
     kly_shader_graph_output_free(&j->out);
     kly_sb_free(&j->log);
     kly_free(j);
@@ -160,10 +162,8 @@ static void start_job(KlyEditor *ed) {
     cache_dir(ed, j->cache, sizeof j->cache);
     j->hash = s->hash;
     s->job_t0 = kly_time_ns(); // determinism: editor tooling timing
-    if (!kly_thread_start(&j->thread, "shader compile", compile_thread, j, KLY_THREAD_PRIORITY_LOW)) {
-        compile_thread(j); /* no threads: inline */
-        kly_thread_join(&j->thread);
-    }
+    j->threaded = kly_thread_start(&j->thread, "shader compile", compile_thread, j, KLY_THREAD_PRIORITY_LOW);
+    if (!j->threaded) compile_thread(j); /* no threads: inline */
     s->job = j;
     snprintf(s->status, sizeof s->status, "Compiling...");
 }
@@ -181,7 +181,8 @@ static void collect_job(KlyEditor *ed, bool wait) {
     ShaderJob *j = s->job;
     if (!j) return;
     if (!wait && !atomic_load(&j->done)) return;
-    kly_thread_join(&j->thread);
+    if (j->threaded) kly_thread_join(&j->thread);
+    j->threaded = false;
     s->job = NULL;
     s->compile_ms = (double)(kly_time_ns() - s->job_t0) / 1e6; // determinism: editor tooling timing
     KlyGraph *g = kly_editor_open_graph(ed);
@@ -197,11 +198,9 @@ static void collect_job(KlyEditor *ed, bool wait) {
         if (current) s->compiled = true;
         snprintf(s->status, sizeof s->status, "Compiled in %.0f ms: %u parameter(s)", s->compile_ms, s->live.param_count);
     } else if (current && g) {
-        KlyShaderGraphOutput tmp = { 0 };
-        kly_shader_graph_map_errors(g, &tmp, kly_sb_cstr(&j->log));
+        /* the job's line table belongs to the source it compiled */
+        kly_shader_graph_map_errors(g, &j->out, kly_sb_cstr(&j->log));
         kly_vec_foreach(KlyGraphDiag, d, &j->out.diags) kly_vec_push(&s->diags, *d);
-        kly_vec_foreach(KlyGraphDiag, d, &tmp.diags) kly_vec_push(&s->diags, *d);
-        kly_shader_graph_output_free(&tmp);
         snprintf(s->status, sizeof s->status, "Slang errors: the last good shader stays live");
     }
     job_finish(j);

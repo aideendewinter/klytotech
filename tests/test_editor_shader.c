@@ -218,6 +218,8 @@ KLY_TEST(editor_shader_graph_end_to_end) {
     }
     kly_free(good);
     /* the inspector offers materials for KlyStaticMesh.material */
+    kly_editor_show_panel(t.ed, "Shader Graph", false);
+    kly_editor_show_panel(t.ed, "Viewport", true);
     kly_editor_show_panel(t.ed, "Inspector", true);
     kly_editor_select(t.ed, e);
     edt_frames(&t, 6);

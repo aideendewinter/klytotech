@@ -240,6 +240,31 @@ KLY_TEST(example_draws_shader_graph_materials) {
     }
     if (compiled && glow < 20) fprintf(stderr, "    glow pixels: %u\n", glow);
     if (compiled) KLY_EXPECT(glow >= 20);
+    /* hot reload: an edited graph recooks and its pipelines swap under the
+     * loaded hall (same handle, a new revision) */
+    if (compiled) {
+        KlyAssetDb *db = kly_assets_current();
+        KlyAssetRef gref = asset_guid("materials/portal_glow.kgraph");
+        char path[700];
+        snprintf(path, sizeof path, "%s/assets/materials/portal_glow.kgraph", root);
+        size_t n = 0;
+        char *text = kly_fs_read(path, &n);
+        KLY_REQUIRE(text);
+        char *at = strstr(text, "value 0.5 0.9 3.0 1.0");
+        KLY_REQUIRE(at);
+        memcpy(at, "value 0.9 0.5 3.0 1.0", strlen("value 0.9 0.5 3.0 1.0"));
+        KLY_REQUIRE(kly_fs_write(path, text, n));
+        kly_free(text);
+        uint32_t rev = kly_renderer_material_shader_revision(r, h);
+        kly_assets_reimport(db, gref);
+        kly_runtime_poll_assets(rt);
+        kly_assets_wait(db);
+        kly_runtime_poll_assets(rt);
+        KLY_EXPECT_EQ_INT(kly_renderer_material_shader_find(r, gref), h);
+        KLY_EXPECT_EQ_INT(kly_renderer_material_shader_revision(r, h), rev + 1);
+        KLY_EXPECT(kly_renderer_material_shader_ready(r, h));
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+    }
     kly_free(px);
     kly_runtime_destroy(rt);
 }
