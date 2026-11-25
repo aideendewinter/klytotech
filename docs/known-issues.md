@@ -94,10 +94,12 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 - Expression and live-shape normal deltas are computed once on the
   template, so shading of expressions on very different faces is
   approximate.
-- Slider re-bake (non-live parameters, e.g. jaw width with clothing and
-  hair) is about 10 ms at -O2 on a loaded 4-core VM, over the 8 ms goal;
-  live shape parameters only change weights (well under 1 ms). Debug builds
-  are ~10x slower. The first bake of a body is ~80 ms (-O2).
+- Slider re-bake of non-live parameters (jaw width, hip width with
+  clothing and long hair) takes 10-19 ms at -O2 on a busy 4-core VM, over
+  the 8 ms goal: skeletal parameters move the whole body, so the garment
+  push-out runs everywhere. Live shape parameters only change weights
+  (under 0.1 ms), which is what the creator's preview uses while dragging.
+  Debug builds are ~10x slower. A first bake is 80-210 ms (-O2).
 - Without cooked base files the base is generated on first use (~0.4 s at
   -O2, ~6 s in debug), blocking the tick that first needs it.
 - The in-game creator's preview zoom has no mouse-wheel binding (kgui
