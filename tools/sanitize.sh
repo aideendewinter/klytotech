@@ -12,6 +12,7 @@
 # here with the system compilers too (C++ with $CXX).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
+source "$root/tools/zig-env.sh"
 cc="${CC:-cc}"
 cxx="${CXX:-c++}"
 # Object cache, unique per checkout so separate worktrees never share objects.
@@ -37,7 +38,7 @@ done
 kly_dep_includes=(); kly_dep_defines=(); kly_dep_c=(); kly_dep_cxx=(); kly_dep_libs=()
 kly_prep="$out/prep" # deps.sh names installed files relative to this
 if [[ $uses_deps == 1 ]]; then
-    "${ZIG:-zig}" build sanitize-prep --prefix "$out/prep" \
+    "$ZIG" build sanitize-prep --prefix "$out/prep" \
         --cache-dir "${XDG_CACHE_HOME:-$HOME/.cache}/klytotech-zig" >/dev/null
     # shellcheck source=/dev/null
     kly_prep="$out/prep" source "$out/prep/deps.sh"
@@ -58,7 +59,7 @@ cxxflags=(-std=c++17 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined
 # into static libraries and linked uninstrumented: we sanitize our code, not
 # theirs. Headers are installed next to the libraries.
 tp="$out/third-party"
-"${ZIG:-zig}" build third-party --build-file "$root/build.zig" -Doptimize=ReleaseFast --prefix "$tp" \
+"$ZIG" build third-party --build-file "$root/build.zig" -Doptimize=ReleaseFast --prefix "$tp" \
     --cache-dir "${XDG_CACHE_HOME:-$HOME/.cache}/klytotech-zig" >/dev/null
 flags+=(-I"$tp/include")
 mapfile -t tp_macros < <(grep -oE '\.\{ "MA_[A-Z_]+", "1" \}' "$root/third_party/deps.zig" | grep -oE 'MA_[A-Z_]+')

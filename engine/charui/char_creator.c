@@ -862,7 +862,7 @@ static void place_camera(KlyCharCreator *cc) {
     bool face = cc->dist < 0.55f; /* close up: the head */
     KlyVec3 target = kly_v3_add(pt->pos, kly_quat_rotate(pt->rot, kly_v3(0, h * (face ? 0.9f : 0.52f), 0)));
     float yaw = cc->yaw, pitch = cc->pitch;
-    KlyVec3 fwd_char = kly_quat_rotate(pt->rot, kly_v3(0, 0, 1)); /* the character looks down +Z */
+    KlyVec3 fwd_char = kly_quat_rotate(pt->rot, kly_v3(0, 0, -1)); /* the character looks down -Z (kly_char_facing) */
     float base = atan2f(fwd_char.x, fwd_char.z);
     KlyVec3 off = kly_v3(sinf(base + yaw) * cosf(pitch), sinf(pitch), cosf(base + yaw) * cosf(pitch));
     KlyVec3 eye = kly_v3_add(target, kly_v3_scale(off, dist));

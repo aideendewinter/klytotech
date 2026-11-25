@@ -41,6 +41,27 @@ Module dependency order (a module may only include headers of modules to its lef
 - Comments explain *why*. Every public header starts with a short block on what
   the module is for and its key rules.
 
+## Coordinate conventions
+
+- Right-handed, metres, +Y up, -Z forward, +X right. An entity's forward is
+  its -Z axis: `kly_quat_look_rotation` builds rotations whose -Z points
+  along forward, and cameras, the player controller and game code turning
+  an entity to face its movement all use it.
+- glTF assets face +Z and are imported as authored (no rotation is
+  applied); place or turn such entities in the scene (a model at identity
+  rotation faces +Z of the world).
+- Characters from the creator are generated and baked in glTF's frame
+  (facing +Z, their left +X), and turned once when they enter the
+  animation system: the skeleton's Root joint carries a 180-degree yaw
+  (`kly_char_facing`, `include/kly/char_anim.h`) while the inverse binds
+  stay those of the +Z bind pose, so the skinned body, clothing, hair,
+  accessories and morphs face -Z of their entity. Bones below Root work in
+  the character's own frame (+X its left, +Z its front), and
+  `kly_char_retarget_clip` maps clips of +Z-facing sources into it.
+- A first-person view (a view whose focus entity carries the eye) does not
+  draw that entity's skinned body, so the camera never looks out from
+  inside the head (`runtime_anim.c`, `carries_eye`).
+
 ## Determinism (non-negotiable for simulation code)
 
 - Never read the wall clock (`kly_time_ns`) to make a simulation decision.
