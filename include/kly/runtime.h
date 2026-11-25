@@ -386,6 +386,15 @@ KlyShiftSystem *kly_runtime_shifts(const KlyRuntime *rt);
  * fails creation (logged). False (logged) on failure: the effect then
  * draws as a crossfade. Tooling: not simulation state. */
 bool kly_runtime_compile_shift_shader(KlyRuntime *rt, const char *name, const char *kfx_path);
+/* Shader graphs whose module is in neither the project's cache nor its
+ * shipped cache (shaders/compiled) cook without SPIR-V and compile in the
+ * background (slangc on threads of their own; kly/shader_graph.h): their
+ * materials draw with the fallback factors meanwhile, and the finished
+ * graph is recooked and swapped in at a later frame boundary, like a hot
+ * reload. Nothing waits for them unless asked: this blocks until every
+ * pending compile is done and applied (tools, tests, a build step), and
+ * returns how many compiled. */
+uint32_t kly_runtime_wait_shaders(KlyRuntime *rt);
 /* Physics content the runtime builds itself: static colliders for solved
  * tiles (one triangle-mesh body per chunk of 8 x 8 tile columns of a zone,
  * Opening-layer tiles excluded: doors and windows are gameplay's), shapes
@@ -736,6 +745,7 @@ typedef struct KlyRuntimeRenderStats {
      * static: drawn on their own, not in their zone's batch), and the
      * portal ghosts drawn for them (the part through a portal) */
     uint32_t moving_meshes, mover_ghosts;
+    uint32_t shaders_compiling; /* shader graphs compiling in the background */
     /* Presentation into KlyRuntimeDesc.window (all 0 without a swapchain):
      * its size and whether it presents with vsync (FIFO). */
     bool swapchain;

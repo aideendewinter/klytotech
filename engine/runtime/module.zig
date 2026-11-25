@@ -15,6 +15,7 @@ pub const files = [_][]const u8{
     "engine/runtime/runtime_render.c",
     "engine/runtime/runtime_anim.c",
     "engine/runtime/runtime_movers.c",
+    "engine/runtime/runtime_shaders.c",
     "engine/runtime/runtime_char.c",
     "engine/runtime/runtime_cine.c",
     "engine/runtime/runtime_cli.c",

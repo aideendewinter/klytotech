@@ -189,6 +189,7 @@ typedef struct RtPlaced {
     KlyMat4 placement;
 } RtPlaced;
 typedef struct RtMovers RtMovers;
+typedef struct RtShaders RtShaders;
 
 struct KlyRuntime {
     KlyRuntimeDesc desc;
@@ -214,6 +215,7 @@ struct KlyRuntime {
     struct RtAnim *anim;     /* animation library + Anim.tick (runtime_anim.c) */
     struct RtChar *char_bakes; /* character bakes (runtime_char.c) */
     RtMovers *movers;        /* moving static meshes (runtime_movers.c), made on first draw */
+    RtShaders *shaders;      /* background shader-graph compiles (runtime_shaders.c) */
     KlyVec(RtPlaced) placed_prev, placed_cur; /* placed draws of the last and this frame */
     double placed_time;      /* presentation time placed_cur belongs to */
     uint32_t asset_polls;    /* frame boundaries since the last hot-reload poll */
@@ -339,6 +341,12 @@ void rt_movers_destroy(KlyRuntime *rt);
  * frame's presentation time). */
 void rt_placements_prev(KlyRuntime *rt, RtDrawZone *zones, uint32_t count, double time);
 void rt_placements_free(KlyRuntime *rt);
+
+/* ---- background shader compiles (runtime_shaders.c) ---- */
+/* Frame boundary: collects finished compiles (recooks) and starts new ones. */
+void rt_shaders_poll(KlyRuntime *rt);
+uint32_t rt_shaders_compiling(const KlyRuntime *rt);
+void rt_shaders_destroy(KlyRuntime *rt);
 
 /* ---- characters (runtime_char.c) ---- */
 typedef struct RtChar RtChar;

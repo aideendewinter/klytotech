@@ -156,6 +156,24 @@ const char *kly_shader_graph_shipped_dir(void);
 /* Whether a module's SPIR-V is in the cache or the shipped cache. */
 bool kly_shader_graph_cached(const char *source, const KlyShaderCompileDesc *desc);
 
+/* Background compiles. Cooks of a graph whose module is in neither cache
+ * run slangc in the cook job while cook compiles are on (the default:
+ * tools, the editor); a runtime turns them off, so such a graph cooks at
+ * once without SPIR-V (its materials draw with the fallback factors) and
+ * the runtime compiles its module in the background, then swaps the
+ * shader in (kly_runtime_wait_shaders waits for that when asked to).
+ * Process-wide. */
+void kly_shader_graph_set_cook_compiles(bool on);
+bool kly_shader_graph_cook_compiles(void);
+/* One module compiled on a thread of its own into the cache (and the
+ * shipped cache); desc is copied (NULL: the process-wide settings now). */
+typedef struct KlyShaderCompileJob KlyShaderCompileJob;
+KlyShaderCompileJob *kly_shader_graph_compile_start(const char *source, const KlyShaderCompileDesc *desc);
+bool kly_shader_graph_compile_done(const KlyShaderCompileJob *j);
+/* Waits for it and frees it: whether it compiled, the SPIR-V (optional,
+ * the caller's to kly_free) and slangc's output appended to log (optional). */
+bool kly_shader_graph_compile_finish(KlyShaderCompileJob *j, uint32_t **spirv, size_t *spirv_size, KlyStrBuf *log);
+
 /* ---- assets ---- */
 
 /* Registers the "graph" (.kgraph) and "material" (.kmat) importers

@@ -889,7 +889,18 @@ static bool zone_make_dynamic(KlyRenderZone *z) {
     uint32_t n = KLY_MAX(z->instance_count, 1u);
     z->cur = KLY_NEW_ARRAY(KlyGpuInstance, n);
     z->prev = KLY_NEW_ARRAY(KlyGpuInstance, n);
-    if (z->instance_count &&
+    /* this frame's instances: still in the staging bytes of an async
+     * upload not submitted yet, else on the GPU once its copy finished */
+    bool staged = false;
+    if (z->staged && z->instance_count) {
+        kly_vec_foreach(ZoneCopy, c, &z->staged->copies) {
+            if (c->dst.id != z->instances.id) continue;
+            memcpy(z->cur, z->staged->bytes.data + c->src_offset, KLY_MIN((size_t)c->size, sizeof(KlyGpuInstance) * z->instance_count));
+            staged = true;
+        }
+    }
+    if (!staged && z->upload_sync.value) kly_rhi_sync_wait(rhi, z->upload_sync);
+    if (!staged && z->instance_count &&
         !kly_rhi_readback_buffer_now(rhi, z->instances, 0, z->cur, sizeof(KlyGpuInstance) * z->instance_count))
         return false;
     memcpy(z->prev, z->cur, sizeof(KlyGpuInstance) * n);

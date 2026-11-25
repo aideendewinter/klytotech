@@ -78,6 +78,7 @@ EdAssets *ed_asset_db_open(KlyEditor *ed) {
                                                     .thread_priority = KLY_THREAD_PRIORITY_LOW });
     kly_char_register_importer(); /* .kchar files are character assets */
     kly_shader_graph_register_importers(); /* .kgraph and .kmat */
+    kly_shader_graph_set_cook_compiles(true); /* the editor's cooks compile (on cook jobs, never waited for) */
     KlyStrBuf shaders = { 0 };
     kly_path_join(&shaders, ed->root, ".klyto/shaders");
     kly_shader_graph_set_cache_dir(kly_sb_cstr(&shaders)); /* graph cooks run slangc into it */

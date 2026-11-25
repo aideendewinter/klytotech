@@ -938,6 +938,7 @@ void kly_runtime_frame_boundary(KlyRuntime *rt) {
     else kly_module_host_apply_pending(rt->modules);
     if (rt->assets) kly_assets_update(rt->assets);
     if (rt->assets && rt->desc.hot_reload && ++rt->asset_polls >= 30) kly_runtime_poll_assets(rt);
+    rt_shaders_poll(rt);
     if (rt->audio) kly_audio_update(rt->audio);
 }
 
@@ -1282,6 +1283,9 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     if (rt->project_path && (rt->desc.assets || rt->desc.renderer)) {
         kly_char_register_importer(); /* .kchar files are assets */
         kly_shader_graph_register_importers(); /* .kgraph and .kmat */
+        /* graphs in neither cache cook without SPIR-V and compile in the
+         * background (runtime_shaders.c): startup never waits for slangc */
+        kly_shader_graph_set_cook_compiles(false);
         KlyStrBuf shaders = { 0 };
         kly_path_join(&shaders, rt->project_path, ".klyto/shaders");
         kly_shader_graph_set_cache_dir(kly_sb_cstr(&shaders)); /* graph cooks compile with slangc into it */
@@ -1422,6 +1426,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     kly_map_free(&rt->hlod_baked);
     kly_map_free(&rt->hlod_handles);
     kly_map_free(&rt->render_zones);
+    rt_shaders_destroy(rt); /* joins its compiles */
     rt_render_destroy(rt->render);
     if (rt->assets) {
         if (kly_assets_current() == rt->assets) kly_assets_set_current(NULL);

@@ -224,7 +224,8 @@ KLY_TEST(example_draws_shader_graph_materials) {
     KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
     uint32_t h = kly_renderer_material_shader_find(r, asset_guid("materials/portal_glow.kgraph"));
     KLY_EXPECT(h != 0); /* the hall's zone registered the graph's shader */
-    KLY_EXPECT_EQ_INT(kly_renderer_material_shader_ready(r, h), compiled);
+    /* the shipped cache (shaders/compiled) has it: drawn from the first frame, with or without slangc */
+    KLY_EXPECT(kly_renderer_material_shader_ready(r, h));
     /* the frame's glow: bands of pale blue light, brighter than the sky beyond the portal */
     uint32_t glow = 0;
     for (uint32_t i = 0; i < W * H; ++i) {
@@ -264,8 +265,10 @@ KLY_TEST(example_draws_shader_graph_materials) {
         kly_runtime_poll_assets(rt);
         kly_assets_wait(db);
         kly_runtime_poll_assets(rt);
+        /* the edited module is in neither cache: it compiles in the background */
+        KLY_EXPECT(kly_runtime_wait_shaders(rt) >= 1);
         KLY_EXPECT_EQ_INT(kly_renderer_material_shader_find(r, gref), h);
-        KLY_EXPECT_EQ_INT(kly_renderer_material_shader_revision(r, h), rev + 1);
+        KLY_EXPECT(kly_renderer_material_shader_revision(r, h) > rev);
         KLY_EXPECT(kly_renderer_material_shader_ready(r, h));
         kly_runtime_wait_resident(rt); /* captures show what is loaded */
         KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
@@ -331,6 +334,58 @@ KLY_TEST(example_draws_moving_meshes_and_their_portal_ghosts) {
         kly_runtime_tick(rt);
         kly_runtime_wait_resident(rt);
         KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+    }
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(kly_runtime_rhi(rt)), 0);
+    kly_free(px);
+    kly_runtime_destroy(rt);
+}
+
+/* A graph in neither cache (here: the example without its shipped cache)
+ * cooks without SPIR-V and compiles in the background: startup doesn't
+ * wait for slangc, the material draws with its fallback meanwhile, and the
+ * compiled shader is swapped in later (kly_runtime_wait_shaders waits). */
+KLY_TEST(example_compiles_uncached_graphs_in_the_background) {
+    char root[512];
+    rf_copy_example(rf_dir("jac-bgcompile", root, sizeof root));
+    KlyStrBuf shipped = { 0 };
+    kly_path_join(&shipped, root, "shaders/compiled");
+    kly_fs_remove_tree(kly_sb_cstr(&shipped));
+    kly_sb_free(&shipped);
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .renderer = true, .cook_assets = true });
+    KLY_REQUIRE(rt != NULL);
+    KlyRenderer *r = kly_runtime_renderer(rt);
+    if (!r) {
+        fprintf(stderr, "    note: no Vulkan device, background compile test skipped\n");
+        kly_runtime_destroy(rt);
+        return;
+    }
+    const char *slangc = getenv("KLY_SLANGC");
+    bool compiled = slangc && kly_fs_exists(slangc);
+    KLY_REQUIRE(kly_runtime_new_game(rt));
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyTransform *pt = kly_get_mut(ecs, kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID), KlyTransform);
+    pt->pos = kly_v3(10, 0.2f, 25);
+    pt->rot = kly_quat_identity();
+    kly_runtime_run_ticks(rt, 5);
+    enum { W = 64, H = 36 };
+    uint8_t *px = kly_alloc(W * H * 4);
+    kly_runtime_wait_resident(rt);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px)); /* the fallback draws */
+    uint32_t h = kly_renderer_material_shader_find(r, asset_guid("materials/portal_glow.kgraph"));
+    KLY_EXPECT(h != 0);
+    KLY_EXPECT(!kly_renderer_material_shader_ready(r, h)); /* no SPIR-V at startup: nothing waited for slangc */
+    uint32_t n = kly_runtime_wait_shaders(rt);
+    fprintf(stderr, "    background compiles: %u\n", n);
+    if (compiled) {
+        KLY_EXPECT(n >= 2); /* the glow and the water */
+        KLY_EXPECT_EQ_INT(kly_renderer_material_shader_find(r, asset_guid("materials/portal_glow.kgraph")), h);
+        KLY_EXPECT(kly_renderer_material_shader_ready(r, h));
+        KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).shaders_compiling, 0);
+        kly_runtime_wait_resident(rt);
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+    } else {
+        KLY_EXPECT_EQ_INT(n, 0);
     }
     KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(kly_runtime_rhi(rt)), 0);
     kly_free(px);
