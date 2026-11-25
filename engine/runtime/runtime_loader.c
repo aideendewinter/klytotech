@@ -215,8 +215,9 @@ void rt_zone_static_instances(const KlyRuntime *rt, KlyWorld *w, KlyIVec3 anchor
                 if ((c = kly_kdl_child(tn, "scale"))) read_floats(c, &t.scale.x, 3);
             }
             uint32_t mesh = (uint32_t)kly_kdl_as_int(kly_kdl_get_prop(sm, "mesh"), 0);
+            uint64_t material = kly_kdl_as_uint(kly_kdl_get_prop(sm, "material"), 0);
             kly_vec_push(out, (RtStaticInstance){ model, mesh, kly_transform_matrix(t),
-                                                  kly_kdl_as_uint(kly_kdl_get_arg(n, 0), 0) });
+                                                  kly_kdl_as_uint(kly_kdl_get_arg(n, 0), 0), material });
         } else if (strcmp(n->name, "section") == 0 && rw) {
             const char *sname = kly_kdl_as_str(kly_kdl_get_arg(n, 0), "");
             const KlyKdlNode *tn = kly_kdl_child(n, "tiles");

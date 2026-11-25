@@ -308,8 +308,9 @@ static bool draw_value(DrawCtx *c, const char *label, const KlyFieldDesc *f, Kly
     }
     case KLY_TYPE_ENTITY: ch = kui_prop_entity(label, p, NULL); break;
     case KLY_TYPE_ASSET: {
-        ed_assets_scan(c->ed);
         KuiPickSource src = { asset_count, asset_name, asset_id, c->ed };
+        /* materials pick from the project's .kmat files */
+        if (!f || !ed_shader_ref_source(c->ed, c->comp_name, f->name, &src)) ed_assets_scan(c->ed);
         ch = kui_prop_asset(label, p, &src);
         break;
     }

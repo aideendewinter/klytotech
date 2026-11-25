@@ -32,6 +32,15 @@
  * morph weights updated every frame from the animation preview, drawn as
  * its own zone (and outlined when selected).
  *
+ * Shader-graph materials. Meshes with KlyStaticMesh.material are cooked
+ * with that material (kly/render_assets.h). The Shader Graph panel pushes
+ * live compiles here: the scene library's data for the graph is replaced
+ * and the renderer's shader under the graph's key swapped, so drawn
+ * zones pick the new code at once; when the parameter layout or pipeline
+ * flags change, every zone is recooked (zone_hash includes mat_gen). The
+ * panel's preview renders a sphere, plane or cube with the graph's shader
+ * and default parameters through the same FULL path.
+ *
  * Thumbnails (Assets panel): a model is rendered on its own through the
  * same FULL path into a small view; an image is uploaded through the
  * renderer's texture cache. ed_gpu.c copies either into the tile. Their
@@ -40,6 +49,7 @@
 #include "kly/anim_gpu.h"
 #include "kly/assets.h"
 #include "kly/log.h"
+#include "kly/material.h"
 #include "kly/render.h"
 #include "kly/render_assets.h"
 #include "kly/terrain_render.h"
@@ -97,6 +107,14 @@ struct EdSceneGpu {
     KlySkinGpu *skin;
     bool skin_failed;
     KlyVec(SkinInst) skins;
+    /* shader-graph materials (live edits) */
+    uint64_t mat_gen;
+    KlyVec(uint64_t) mat_layouts; /* (key, layout hash) pairs: a change recooks zones */
+    /* material preview */
+    KlyRenderZone *preview;
+    uint64_t preview_key;
+    KlyBuffer preview_params;
+    float preview_time;
     /* unit cube centred on the origin */
     KlyVec3 pos[24], nrm[24];
     KlyVec2 uv[24];
@@ -207,6 +225,11 @@ void ed_scene_gpu_set_assets(EdSceneGpu *s, KlyAssetDb *db, uint64_t generation)
 void ed_scene_gpu_destroy(EdSceneGpu *s) {
     if (!s) return;
     assets_close(s);
+    if (s->renderer) {
+        kly_renderer_zone_destroy(s->renderer, s->preview);
+        kly_rhi_buffer_destroy(s->rhi, s->preview_params);
+    }
+    kly_vec_free(&s->mat_layouts);
     kly_vec_free(&s->retired);
     for (uint32_t i = 0; i < s->tier_pipe_count; i++) kly_rhi_pipeline_destroy(s->rhi, s->tier_pipes[i].pipe);
     kly_vec_free(&s->zones);
@@ -317,7 +340,7 @@ static void zone_lists(EdSceneGpu *s, const EdScene *scene, const EdSceneZone *z
     for (uint32_t i = 0; i < z->mesh_count; i++) {
         const EdSceneMesh *m = &scene->meshes.data[z->first_mesh + i];
         uint64_t guid = mesh_model(s, m);
-        if (guid) kly_vec_push(inst, ((KlySceneInstance){ guid, m->mesh, m->transform, i + 1 }));
+        if (guid) kly_vec_push(inst, ((KlySceneInstance){ guid, m->mesh, m->transform, i + 1, m->material }));
         else kly_vec_push(boxes, ((ProxyBox){ m->proxy, m->proxy_color }));
     }
     for (uint32_t i = 0; i < z->box_count; i++) {
@@ -329,6 +352,7 @@ static void zone_lists(EdSceneGpu *s, const EdScene *scene, const EdSceneZone *z
 static uint64_t zone_hash(EdSceneGpu *s, const EdScene *scene, const EdSceneZone *z) {
     uint64_t h = kly_hash_u64(z->key ^ ((uint64_t)z->revision << 32));
     h = kly_hash_combine(h, s->asset_gen);
+    h = kly_hash_combine(h, s->mat_gen);
     for (uint32_t i = 0; i < z->box_count; i++) { /* fields, not bytes: structs have padding */
         const EdSceneBox *b = &scene->boxes.data[z->first_box + i];
         h = kly_hash_bytes(&b->model, sizeof b->model, kly_hash_combine(h, b->color));
@@ -339,6 +363,7 @@ static uint64_t zone_hash(EdSceneGpu *s, const EdScene *scene, const EdSceneZone
         h = kly_hash_combine(h, guid);
         h = kly_hash_bytes(guid ? &m->transform : &m->proxy, sizeof(KlyMat4), h);
         h = kly_hash_combine(h, guid ? m->mesh : m->proxy_color);
+        h = kly_hash_combine(h, m->material);
     }
     return h;
 }
@@ -353,7 +378,7 @@ static void update_selection(EdSceneGpu *s, const EdScene *scene) {
         if (!m->selected) continue;
         KlyMat4 to_active = kly_mat4_translate(scene->zones.data[m->zone].offset);
         uint64_t guid = mesh_model(s, m);
-        if (guid) kly_vec_push(&inst, ((KlySceneInstance){ guid, m->mesh, kly_mat4_mul(to_active, m->transform), 1 }));
+        if (guid) kly_vec_push(&inst, ((KlySceneInstance){ guid, m->mesh, kly_mat4_mul(to_active, m->transform), 1, m->material }));
         else kly_vec_push(&boxes, ((ProxyBox){ kly_mat4_mul(to_active, m->proxy), 0xffffffffu }));
     }
     for (uint32_t i = 0; i < scene->boxes.len; i++) {
@@ -362,7 +387,8 @@ static void update_selection(EdSceneGpu *s, const EdScene *scene) {
             kly_vec_push(&boxes, ((ProxyBox){ kly_mat4_mul(kly_mat4_translate(scene->zones.data[b->zone].offset), b->model),
                                               0xffffffffu }));
     }
-    kly_vec_foreach(KlySceneInstance, it, &inst) h = kly_hash_bytes(&it->transform, sizeof it->transform, kly_hash_combine(h, it->model ^ it->mesh));
+    kly_vec_foreach(KlySceneInstance, it, &inst) h = kly_hash_bytes(&it->transform, sizeof it->transform, kly_hash_combine(h, it->model ^ it->mesh ^ it->material));
+    h = kly_hash_combine(h, s->mat_gen);
     kly_vec_foreach(ProxyBox, it, &boxes) h = kly_hash_bytes(&it->model, sizeof it->model, h);
     if (h != s->sel_hash) {
         selection_free(s);
@@ -813,4 +839,167 @@ void ed_hlod_bake_boxes(const KlyMat4 *boxes, uint32_t count, uint32_t *out_tria
         kly_hlod_mesh_free(&m);
     }
     kly_free(src);
+}
+
+/* ---- shader-graph materials (live) ---- */
+
+static uint64_t layout_hash(const KlyMaterialShaderData *d) {
+    uint64_t h = kly_hash_combine(d->flags, d->param_words);
+    for (uint32_t i = 0; i < d->param_count; i++) {
+        h = kly_hash_combine(h, kly_hash_cstr(d->params[i].name));
+        h = kly_hash_bytes(&d->params[i].value, sizeof d->params[i].value, kly_hash_combine(h, d->params[i].offset));
+    }
+    return h;
+}
+
+void ed_scene_gpu_material_shader(EdSceneGpu *s, uint64_t key, const KlyMaterialShaderData *d) {
+    if (!s || !s->renderer || !d) return;
+    if (s->lib) kly_scene_assets_set_shader(s->lib, key, d);
+    uint64_t tag = kly_material_shader_tag(d);
+    uint32_t h = kly_renderer_material_shader_find(s->renderer, key);
+    if (tag && (!h || kly_renderer_material_shader_tag(s->renderer, h) != tag))
+        kly_renderer_material_shader_set(s->renderer, key, &(KlyMaterialShaderDesc){ d->spirv, d->spirv_size, tag, "editor" });
+    /* a new layout or new pipeline flags: zones rebuild their material tables */
+    uint64_t lh = layout_hash(d);
+    bool found = false;
+    for (uint32_t i = 0; i + 1 < s->mat_layouts.len; i += 2) {
+        if (s->mat_layouts.data[i] != key) continue;
+        found = true;
+        if (s->mat_layouts.data[i + 1] != lh) {
+            s->mat_layouts.data[i + 1] = lh;
+            s->mat_gen++;
+        }
+    }
+    if (!found) {
+        kly_vec_push(&s->mat_layouts, key);
+        kly_vec_push(&s->mat_layouts, lh);
+        s->mat_gen++;
+    }
+}
+
+void ed_scene_gpu_material_file(EdSceneGpu *s, uint64_t material, const KlyMaterialFile *m) {
+    if (!s || !s->lib) return;
+    kly_scene_assets_set_material(s->lib, material, m);
+    s->mat_gen++;
+}
+
+typedef KlyVec(KlyVec3) V3List;
+typedef KlyVec(KlyVec2) V2List;
+typedef KlyVec(KlyVec4) V4List;
+typedef KlyVec(uint32_t) U32List;
+
+/* Preview meshes: a UV sphere, a plane (facing up, seen from above) and a
+ * cube, radius about 1. */
+static void preview_mesh(uint32_t shape, V3List *pos, V3List *nrm, V2List *uv, V4List *tan, U32List *idx) {
+    if (shape == 0) {
+        enum { SEG = 48, RING = 32 };
+        for (int y = 0; y <= RING; y++)
+            for (int x = 0; x <= SEG; x++) {
+                float th = (float)y / RING * 3.14159265f, ph = (float)x / SEG * 6.2831853f;
+                KlyVec3 n = kly_v3(sinf(th) * cosf(ph), cosf(th), sinf(th) * sinf(ph));
+                kly_vec_push(pos, n);
+                kly_vec_push(nrm, n);
+                kly_vec_push(uv, kly_v2((float)x / SEG, (float)y / RING));
+                kly_vec_push(tan, kly_v4(-sinf(ph), 0, cosf(ph), 1));
+            }
+        for (uint32_t y = 0; y < RING; y++)
+            for (uint32_t x = 0; x < SEG; x++) {
+                uint32_t a = y * (SEG + 1) + x, b = a + SEG + 1;
+                uint32_t t[6] = { a, a + 1, b, a + 1, b + 1, b };
+                for (int k = 0; k < 6; k++) kly_vec_push(idx, t[k]);
+            }
+        return;
+    }
+    static const float faces[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    for (int f = 0; f < 6; f++) {
+        if (shape == 1 && f != 2) continue; /* plane: the top face */
+        KlyVec3 n = kly_v3(faces[f][0], faces[f][1], faces[f][2]);
+        KlyVec3 u = fabsf(n.y) > 0.5f ? kly_v3(1, 0, 0) : kly_v3(0, 1, 0);
+        KlyVec3 v = kly_v3_cross(n, u);
+        uint32_t b = pos->len;
+        float half = shape == 1 ? 1.3f : 0.72f;
+        for (int k = 0; k < 4; k++) {
+            float su = (k == 1 || k == 2) ? 1.0f : -1.0f, sv = (k >= 2) ? 1.0f : -1.0f;
+            KlyVec3 p = kly_v3_add(n, kly_v3_add(kly_v3_scale(u, su), kly_v3_scale(v, sv)));
+            if (shape == 1) p.y = 0;
+            kly_vec_push(pos, kly_v3_scale(p, half));
+            kly_vec_push(nrm, n);
+            kly_vec_push(uv, kly_v2(su * 0.5f + 0.5f, sv * 0.5f + 0.5f));
+            kly_vec_push(tan, kly_v4(u.x, u.y, u.z, 1.0f));
+        }
+        uint32_t t[6] = { b, b + 1, b + 2, b, b + 2, b + 3 };
+        for (int k = 0; k < 6; k++) kly_vec_push(idx, t[k]);
+    }
+}
+
+static KlyRenderZone *preview_zone(EdSceneGpu *s, uint32_t shape, const KlyMaterialDesc *mat) {
+    V3List pos = { 0 }, nrm = { 0 };
+    V2List uv = { 0 };
+    V4List tan = { 0 };
+    U32List idx = { 0 };
+    preview_mesh(shape, &pos, &nrm, &uv, &tan, &idx);
+    KlySubmesh sub = { 0, idx.len, 0 };
+    KlyCookMesh mesh = { 0x5052455649455700ull + shape, { .positions = pos.data, .normals = nrm.data, .uvs = uv.data,
+                                                         .tangents = tan.data, .vertex_count = pos.len, .indices = idx.data,
+                                                         .index_count = idx.len, .submeshes = &sub, .submesh_count = 1 } };
+    KlyCookInstance inst = { 0, kly_mat4_identity(), 1 };
+    KlyZoneBatch b;
+    KlyRenderZone *z = NULL;
+    if (kly_zone_cook(&(KlyZoneCookDesc){ .meshes = &mesh, .mesh_count = 1, .instances = &inst, .instance_count = 1,
+                                          .materials = mat, .material_count = 1, .instancing_threshold = 1 },
+                      &b)) {
+        z = kly_renderer_zone_create(s->renderer, &b, mat, 1);
+        kly_zone_batch_free(&b);
+    }
+    kly_vec_free(&pos);
+    kly_vec_free(&nrm);
+    kly_vec_free(&uv);
+    kly_vec_free(&tan);
+    kly_vec_free(&idx);
+    return z;
+}
+
+bool ed_scene_gpu_material_preview(EdSceneGpu *s, KlyRenderGraph *g, uint64_t key, const KlyMaterialShaderData *d,
+                                   uint32_t shape, float yaw, uint32_t size, uint32_t clear, EdThumbSource *out) {
+    *out = (EdThumbSource){ .bindless = KLY_BINDLESS_NONE };
+    if (!s || !s->renderer || !d) return false;
+    uint32_t handle = kly_renderer_material_shader_find(s->renderer, key);
+    uint64_t pk = kly_hash_combine(kly_hash_combine(layout_hash(d), shape), kly_hash_combine(key, handle));
+    if (!s->preview || pk != s->preview_key) {
+        if (s->preview) retire(s, s->preview, 0);
+        s->preview = NULL;
+        if (s->preview_params.id) kly_rhi_buffer_destroy(s->rhi, s->preview_params); /* deferred by the RHI */
+        s->preview_params = (KlyBuffer){ 0 };
+        KlyMaterialDesc m = { .base_color = d->fallback_color, .roughness = d->fallback_roughness, .metallic = d->fallback_metallic,
+                              .emissive = d->fallback_emissive, .base_color_texture = KLY_BINDLESS_NONE,
+                              .flags = d->flags & (KLY_RENDER_MATERIAL_PIPELINE_MASK | KLY_RENDER_MATERIAL_UNLIT),
+                              .alpha_cutoff = d->alpha_cutoff, .shader = handle, .params = KLY_BINDLESS_NONE };
+        if (shape == 1) m.flags |= KLY_RENDER_MATERIAL_DOUBLE_SIDED;
+        if (d->param_words) {
+            uint32_t *w = KLY_NEW_ARRAY(uint32_t, d->param_words);
+            kly_material_params_pack(d, NULL, NULL, NULL, w);
+            s->preview_params = kly_renderer_material_params_create(s->renderer, w, d->param_words);
+            kly_free(w);
+            m.params = kly_rhi_buffer_bindless(s->rhi, s->preview_params);
+        }
+        s->preview = preview_zone(s, shape, &m);
+        s->preview_key = pk;
+    }
+    if (!s->preview) return false;
+    s->preview_time += 1.0f / 60.0f;
+    float dist = 3.4f;
+    KlyVec3 eye = kly_v3(sinf(yaw) * dist, shape == 1 ? 2.2f : 0.9f, cosf(yaw) * dist);
+    KlyMat4 view = kly_mat4_look_at(kly_v3(0, 0, 0), kly_v3_scale(eye, -1.0f), kly_v3(0, 1, 0));
+    KlyViewZone vz = { s->preview, kly_v3_scale(eye, -1.0f), 0, false };
+    KlyRenderView rv = {
+        .view = view, .proj = kly_mat4_perspective(36.0f * KLY_DEG2RAD, 1.0f, 0.1f, 20.0f),
+        .width = size, .height = size, .clear_color = rgba_v4(clear),
+        .sun_direction = kly_v3_norm(kly_v3(0.5f, 0.9f, 0.6f)), .sun_color = kly_v3(2.0f, 1.9f, 1.8f),
+        .ambient = kly_v3(0.5f, 0.55f, 0.65f), .ground_ambient = kly_v3(0.25f, 0.22f, 0.2f),
+        .zones = &vz, .zone_count = 1, .path = KLY_RENDER_PATH_FULL, .time_s = s->preview_time,
+        .camera_position = { eye.x, eye.y, eye.z }, .flags = KLY_VIEW_NO_SKY | KLY_VIEW_NO_BLOOM,
+    };
+    KlyViewOutputs vo = kly_render_add_view(g, s->renderer, &rv, "editor/material preview");
+    out->color = vo.color.id;
+    return vo.color.id != 0;
 }

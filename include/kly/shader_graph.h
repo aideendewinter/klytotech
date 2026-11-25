@@ -122,6 +122,10 @@ const char *kly_shader_graph_cache_dir(void);
  * slangc errors become diagnostics on the nodes they come from; the raw
  * compiler output is appended to log (optional). */
 bool kly_shader_graph_compile_spirv(KlyShaderGraphOutput *out, const KlyShaderCompileDesc *desc, KlyStrBuf *log);
+/* Maps a slangc log (machine-readable diagnostics, as compile_spirv's
+ * log) onto the graph's nodes, into out->diags (compiles that run on
+ * another thread map here, on the graph's thread). */
+void kly_shader_graph_map_errors(const KlyGraph *g, KlyShaderGraphOutput *out, const char *log);
 /* generate + compile. */
 bool kly_shader_graph_build(const KlyGraph *g, const KlyShaderCompileDesc *desc, KlyShaderGraphOutput *out);
 /* The hash naming a module's SPIR-V in the cache (source, contract, flags). */

@@ -15,6 +15,7 @@
 #include "kly/anim_graph.h"
 #include "kly/graph.h"
 #include "kly/log.h"
+#include "kly/shader_graph.h"
 #include "kly/thread.h"
 #include "kly/world.h"
 
@@ -285,15 +286,19 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_register_panel(ed, "Dope Sheet", "\xef\x88\x99", ed_anim_dope_panel, NULL, 0);    /* diamond */
     ed_register_panel(ed, "Graph Editor", KUI_ICON_CHART, ed_anim_graph_panel, NULL, 0);
     ed_register_panel(ed, "Character", KUI_ICON_HAND, ed_char_panel, NULL, 0);
+    ed_register_panel(ed, "Shader Graph", KUI_ICON_BRUSH, ed_shader_panel, NULL, 0);
     ed_find_panel(ed, "Viewport")->no_padding = true;
     ed_find_panel(ed, "Graph")->open = false;
     ed_find_panel(ed, "Character")->open = false; /* opened from the View menu or kly_editor_show_panel */
+    ed_find_panel(ed, "Shader Graph")->open = false;
     ed_builtin_commands(ed);
 
     ed->graph_types = kly_types_create();
     ed->graphs = kly_graph_registry_create(ed->graph_types);
     kly_anim_graph_type_register(ed->graphs); /* .kgraph state machines and blend trees */
+    kly_shader_graph_register(ed->graphs);    /* .kgraph materials (ed_shader.c) */
     ed->graph_view = ed_graph_view_create(ed);
+    ed_shader_init(ed);
     ed->play = ed_play_create(ed);
     ed->ext = ed_ext_create(ed);
     return ed;
@@ -308,6 +313,7 @@ void kly_editor_destroy(KlyEditor *ed) {
     kly_editor_close_project(ed);
     ed_ext_destroy(ed->ext);
     ed->ext = NULL;
+    ed_shader_free(ed);
     ed_graph_view_destroy(ed->graph_view);
     kly_graph_registry_destroy(ed->graphs);
     kly_types_destroy(ed->graph_types);
@@ -618,6 +624,7 @@ static void build_default_layout(KlyEditor *ed, ImGuiID dock, float w, float h) 
     igDockBuilderDockWindow("Shape Keys", bottom);
     igDockBuilderDockWindow("Timeline", bottom);
     igDockBuilderDockWindow("Anim Graphs", bottom);
+    igDockBuilderDockWindow("Shader Graph", right);
     igDockBuilderDockWindow("Cameras", bottom);
     kly_vec_foreach(EdPanel, p, &ed->panels) if (p->owner) igDockBuilderDockWindow(p->name, bottom);
     igDockBuilderFinish(dock);
@@ -755,6 +762,7 @@ bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height) 
     if (ed->project) ed_zones_update(ed);
     if (ed->project) ed_asset_db_update(ed);
     if (ed->project) ed_anim_update(ed, io->DeltaTime);
+    ed_shader_update(ed);
 
     igNewFrame();
     ed_kui_begin_frame(ed);

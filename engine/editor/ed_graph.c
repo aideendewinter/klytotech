@@ -7,7 +7,9 @@
  * point, Delete removes the selection, Ctrl+C / Ctrl+V copy and paste
  * through the graph text format, Ctrl+Z / Ctrl+Y use the graph's own undo
  * stack while the panel has focus, a minimap shows the whole graph, and
- * nodes with validation errors carry a live badge. A graph opened from a
+ * nodes with validation errors carry a live badge (a graph type's own
+ * diagnostics too, ed_graph_view_set_extra_diags), a node hook may draw
+ * under each node (shader graph previews). A graph opened from a
  * file remembers its path (ed_graph_view_set); a live-debug state
  * (ed_graph_view_set_debug, e.g. the animation-graph preview) highlights
  * active nodes and shows their reported values. */
@@ -37,7 +39,20 @@ struct EdGraphView {
     ImVec2 origin;
     char path[512];            /* file the graph came from ("" = none) */
     const KlyGraphDebug *debug; /* live-debug state to draw (not owned) */
+    const KlyGraphDiagList *extra; /* more diagnostics to badge (not owned) */
+    EdGraphNodeHook hook;
+    void *hook_user;
 };
+
+void ed_graph_view_set_extra_diags(KlyEditor *ed, const KlyGraphDiagList *diags) {
+    if (ed->graph_view) ed->graph_view->extra = diags;
+}
+
+void ed_graph_view_set_node_hook(KlyEditor *ed, EdGraphNodeHook fn, void *user) {
+    if (!ed->graph_view) return;
+    ed->graph_view->hook = fn;
+    ed->graph_view->hook_user = user;
+}
 
 EdGraphView *ed_graph_view_create(KlyEditor *ed) {
     (void)ed;
@@ -52,6 +67,7 @@ static void close_graph(EdGraphView *v) {
     v->g = NULL;
     v->path[0] = 0;
     v->debug = NULL;
+    v->extra = NULL;
     kly_vec_clear(&v->sel);
     kly_vec_clear(&v->diags);
 }
@@ -270,6 +286,12 @@ void ed_graph_panel(KlyEditor *ed, void *user) {
     igSameLine(0, 12);
     kly_vec_clear(&v->diags);
     uint32_t errors = kly_graph_validate(v->g, &v->diags);
+    if (v->extra) /* the graph type's compiler: what validation alone can't see */
+        kly_vec_foreach(const KlyGraphDiag, d, v->extra) {
+            if (d->severity != KLY_GRAPH_ERROR || kly_graph_diag_count(&v->diags, d->subgraph, d->node, KLY_GRAPH_ERROR)) continue;
+            kly_vec_push(&v->diags, *d);
+            errors++;
+        }
     if (errors) kui_text_error(KUI_ICON_ERROR " %u error(s)", errors);
     else kui_text_dim("valid");
     ed_kui_anchor("graph.status");
@@ -381,6 +403,7 @@ void ed_graph_panel(KlyEditor *ed, void *user) {
         snprintf(an, sizeof an, "graph.node.%u", n.id);
         ed_kui_anchor_rect(an, a.x, a.y, b.x - a.x, hb.y - a.y);
         /* Live error badge. */
+        if (v->hook) v->hook(ed, v->g, n.id, dl, a, b, v->zoom, v->hook_user);
         uint32_t ne = kly_graph_diag_count(&v->diags, kly_graph_subgraph_id(v->g), n.id, KLY_GRAPH_ERROR);
         if (ne) {
             ImVec2 bc = ed_v2(b.x - 4, a.y + 4);

@@ -24,6 +24,14 @@
 #endif
 
 #include "kly/base.h"
+#include "kly/graph.h"
+
+/* Drawn after each node of the Graph panel (node previews): a is the
+ * node's top-left, b its bottom-right corner on screen. */
+typedef struct KlyEditor KlyEditor;
+typedef void (*EdGraphNodeHook)(KlyEditor *ed, const KlyGraph *g, KlyGraphId node, ImDrawList *dl, ImVec2 a, ImVec2 b,
+                                float zoom, void *user);
+void ed_graph_view_set_node_hook(KlyEditor *ed, EdGraphNodeHook fn, void *user);
 
 static inline ImVec2 ed_v2(float x, float y) {
     ImVec2 v = { x, y };

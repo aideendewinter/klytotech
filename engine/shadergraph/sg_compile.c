@@ -293,3 +293,7 @@ bool kly_shader_graph_build(const KlyGraph *g, const KlyShaderCompileDesc *desc,
     kly_sb_free(&log);
     return ok;
 }
+
+void kly_shader_graph_map_errors(const KlyGraph *g, KlyShaderGraphOutput *out, const char *log) {
+    sg_map_diagnostics(g, &out->lines, log, &out->diags);
+}

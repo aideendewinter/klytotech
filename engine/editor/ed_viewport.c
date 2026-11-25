@@ -274,7 +274,7 @@ static void extract(KlyEditor *ed) {
                         /* the real mesh (its proxy box if the asset isn't cooked) */
                         kly_vec_push(&s->meshes, ((EdSceneMesh){ .model = sm->asset, .mesh = sm->mesh, .transform = full,
                                                                  .proxy = m, .proxy_color = c, .zone = s->zones.len,
-                                                                 .selected = selected }));
+                                                                 .selected = selected, .material = sm->material }));
                         KlyAabb mb;
                         if (ed_scene_gpu_mesh_bounds(sg, sm->asset, sm->mesh, &mb))
                             pick = kly_mat4_mul(full, kly_mat4_trs(kly_aabb_center(mb), kly_quat_identity(),
