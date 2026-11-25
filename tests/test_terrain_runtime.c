@@ -265,7 +265,16 @@ static bool window_skip(const char *file, int line, const char *why) {
     return false;
 }
 
+/* Windowed tests open real windows, so they only run when asked for:
+ * KLY_TEST_WINDOWED=1 (xvfb-run locally) or KLY_TEST_REQUIRE_WINDOW (CI). A
+ * plain test run on a desktop never pops up windows. */
+static bool windowed_requested(void) {
+    const char *w = getenv("KLY_TEST_WINDOWED"), *r = getenv("KLY_TEST_REQUIRE_WINDOW");
+    return (w && w[0] && strcmp(w, "0") != 0) || (r && r[0] && strcmp(r, "0") != 0);
+}
+
 static bool have_display(void) {
+    if (!windowed_requested()) return false;
     const char *headless = getenv("KLY_HEADLESS");
     if (headless && headless[0] && strcmp(headless, "0") != 0) return false;
 #if defined(_WIN32) || defined(__APPLE__)

@@ -119,6 +119,10 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 
 **Platforms**
 - macOS (MoltenVK) builds but is untested.
+- Under WSLg's X server (`DISPLAY=:0` on WSL2), switching a window to full
+  screen drops the X connection and Xlib exits the process; Xvfb and real
+  desktops are unaffected as far as tested. Not investigated further (SDL3 /
+  Xwayland interaction).
 - The Windows windowed CI job (lavapipe through jakoch/install-vulkan-sdk-action)
   has not had a run yet; locally, Windows test executables started through WSL
   interop run in session 0 (no visible desktop), where the NVIDIA driver fails
