@@ -29,6 +29,7 @@ typedef struct ZoneDraw {
     uint32_t draw_flags; /* DRAW_FADE_COMPLEMENT */
     uint32_t item_base, group_base;
     bool animated_only;  /* velocity pass of a still zone: only groups with animated vertex offsets */
+    uint32_t placements, placement; /* KlyViewZone.placement (NONE = none) */
 } ZoneDraw;
 
 typedef struct SortedGroup {
@@ -231,6 +232,8 @@ static void exec_cull_pass(KlyCmd *cmd, const KlyRgContext *ctx, const void *dat
             .item_lods = z->item_lods.id ? kly_rhi_buffer_bindless(rhi, z->item_lods) : KLY_BINDLESS_NONE,
             .lod_groups = z->lod_groups.id ? kly_rhi_buffer_bindless(rhi, z->lod_groups) : KLY_BINDLESS_NONE,
             .lod_scale = d->lod_scale,
+            .placements = zd->placements,
+            .placement = zd->placement,
         };
         kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
         kly_cmd_dispatch(cmd, (z->item_count + 63) / 64, 1, 1);
@@ -333,6 +336,8 @@ static void draw_group(Binder *b, const ZoneDraw *zd, uint32_t gi, uint32_t view
         .morph_t = zd->morph,
         .attrs = z->attrs.id ? kly_rhi_buffer_bindless(b->rhi, z->attrs) : KLY_BINDLESS_NONE,
         .layer = KLY_BINDLESS_NONE,
+        .placements = zd->placements,
+        .placement = zd->placement,
     };
     kly_cmd_push_constants(b->cmd, &pc, sizeof pc, 0);
     if (!phases) {
@@ -627,6 +632,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
                                .morph = KLY_CLAMP(vz->morph, 0.0f, 1.0f), .fade = fade,
                                .draw_flags = vz->fade_complement && fade < 1.0f ? DRAW_FADE_COMPLEMENT : 0,
                                .item_base = total_items, .group_base = total_groups };
+        zones[n].placement = render_placement_add(r, vz, &zones[n].placements);
         total_items += vz->zone->item_count;
         total_groups += vz->zone->group_count;
         n++;
@@ -1188,6 +1194,7 @@ void kly_render_add_outline(KlyRenderGraph *g, KlyRenderer *r, const KlyRenderVi
         if (!v->zones[i].zone || !v->zones[i].zone->group_count || !render_zone_ready(r, v->zones[i].zone, g)) continue;
         zones[n++] = (ZoneDraw){ .z = v->zones[i].zone,
                                  .offset = { v->zones[i].offset.x, v->zones[i].offset.y, v->zones[i].offset.z }, .fade = 1.0f };
+        zones[n - 1].placement = render_placement_add(r, &v->zones[i], &zones[n - 1].placements);
     }
     for (uint32_t zi = 0; zi < n; zi++)
         for (uint32_t gi = 0; gi < zones[zi].z->group_count; gi++)

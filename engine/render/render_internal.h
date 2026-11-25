@@ -136,8 +136,20 @@ typedef struct DrawPush {
     float morph_t;     /* KlyViewZone.morph */
     uint32_t attrs;    /* the zone's KlyGpuVertexAttr buffer (NONE: UV set 1 = set 0, white) */
     uint32_t layer;    /* terrain-layer draws: the tile's layer constants (kly/terrain_render.h); NONE otherwise */
+    uint32_t placements, placement; /* KlyViewZone.placement: the frame's RenderGpuPlacement[] and this zone's entry (NONE = none) */
 } DrawPush;
-_Static_assert(sizeof(DrawPush) == 80, "layout shared with shaders/render_common.slang and engine/terrain/terrain_render.c");
+_Static_assert(sizeof(DrawPush) == 88, "layout shared with shaders/render_common.slang and engine/terrain/terrain_render.c");
+
+/* A placed zone (KlyViewZone.placement), shaders/render_common.slang
+ * Placement: rows of the 3x4 transform, rows of its normal matrix (xyz,
+ * padded), the clip plane. */
+typedef struct RenderGpuPlacement {
+    float rows[3][4];
+    float normal[3][4];
+    float plane[4];
+} RenderGpuPlacement;
+_Static_assert(sizeof(RenderGpuPlacement) == 112, "layout shared with shaders/render_common.slang");
+#define RENDER_MAX_PLACEMENTS 1024u
 enum { DRAW_FADE_COMPLEMENT = 1, DRAW_FLIP = 2 };
 
 typedef struct CullPush {
@@ -148,8 +160,9 @@ typedef struct CullPush {
     uint32_t item_base, group_base, late, phase, hiz_view;
     uint32_t item_lods, lod_groups; /* mesh LODs (NONE = none) */
     float lod_scale;                /* KlyCullView.lod_scale */
+    uint32_t placements, placement; /* KlyViewZone.placement (NONE = none) */
 } CullPush;
-_Static_assert(sizeof(CullPush) == 100, "layout shared with shaders/cull.slang");
+_Static_assert(sizeof(CullPush) == 108, "layout shared with shaders/cull.slang");
 
 typedef struct PostPush {
     uint32_t src, aux, aux2, sampler, view, flags;
@@ -288,7 +301,15 @@ struct KlyRenderer {
     struct ZoneStaging *collect;          /* while a zone is created: where upload() stages */
     KlyVec(KlyRenderZone *) pending_zones; /* staged, copies not submitted yet */
     uint64_t upload_frame;                /* RHI frame index + 1 of the last flush */
+    /* placed zones (KlyViewZone.placement): a host buffer per frame slot */
+    KlyBuffer placement_bufs[KLY_MAX_FRAMES_IN_FLIGHT];
+    uint64_t placement_frame;             /* RHI frame index + 1 the slot's entries belong to */
+    uint32_t placement_used;
 };
+
+/* Writes a placement into this frame's buffer: its index (NONE when the
+ * frame's buffer is full), and the buffer's bindless index in *buffer. */
+uint32_t render_placement_add(KlyRenderer *r, const KlyViewZone *vz, uint32_t *buffer);
 
 /* A zone's staged uploads: one host buffer, copied by a submission of their own. */
 typedef struct ZoneCopy {

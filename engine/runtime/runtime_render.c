@@ -74,9 +74,16 @@ static uint32_t scene_zones(RtRender *r, const RtFrame *f, KlyWorld *world, KlyI
     for (uint32_t i = 0; i < f->zone_count; ++i) {
         const RtDrawZone *dz = &f->zones[i];
         if (!dz->zone || dz->world != world) continue;
-        kly_vec_push(&r->scene_zones, ((KlyViewZone){ (KlyRenderZone *)dz->zone,
-                                                      kly_render_zone_offset(dz->origin_cell, cell, local, f->cell_size),
-                                                      dz->fade, dz->fade_complement, morph }));
+        KlyViewZone vz = { (KlyRenderZone *)dz->zone, kly_render_zone_offset(dz->origin_cell, cell, local, f->cell_size),
+                           dz->fade, dz->fade_complement, morph };
+        vz.placed = dz->placed;
+        vz.placement = dz->placement;
+        if (dz->clip) { /* zone-local plane -> camera-relative (p = local + offset) */
+            vz.clip = true;
+            vz.clip_plane = kly_v4(dz->plane.x, dz->plane.y, dz->plane.z,
+                                   dz->plane.w - (dz->plane.x * vz.offset.x + dz->plane.y * vz.offset.y + dz->plane.z * vz.offset.z));
+        }
+        kly_vec_push(&r->scene_zones, vz);
     }
     return r->scene_zones.len;
 }

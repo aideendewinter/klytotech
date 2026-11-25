@@ -681,6 +681,24 @@ KLY_TEST(portal_ghost_body_while_straddling) {
     KlyVec3 want = kly_portal_xf_point(ia->link, tr(&s, ball)->pos);
     KlyVec3 got = kly_physics_body_position(pw[1], gb);
     KLY_EXPECT(v3_near(got, kly_v3(want.x + 1000.0f, want.y, want.z), 0.05f));
+    /* Drawing the ghost: the ball's centre is on the near side of the near
+     * plane (not through yet), its image through the link on the far
+     * plane's clipped side, and the portal centre on both planes. */
+    {
+        KlyPortalGhostView gv;
+        KLY_REQUIRE(kly_portal_ghost_view(s.sys, ball, &gv));
+        KLY_EXPECT(gv.world == s.out);
+        KlyVec3 c = tr(&s, ball)->pos, gc = kly_portal_xf_point(gv.xf, c);
+        float near_c = gv.near_plane.x * c.x + gv.near_plane.y * c.y + gv.near_plane.z * c.z + gv.near_plane.w;
+        float far_c = gv.far_plane.x * gc.x + gv.far_plane.y * gc.y + gv.far_plane.z * gc.z + gv.far_plane.w;
+        KLY_EXPECT(near_c > 0 && near_c < 1.0f); /* within the straddle reach */
+        KLY_EXPECT_NEAR(far_c, -near_c, 1e-4);            /* the same point, cut on the other side */
+        KlyVec3 nrm = kly_v3(gv.near_plane.x, gv.near_plane.y, gv.near_plane.z);
+        KlyVec3 behind = kly_v3_sub(c, kly_v3_scale(nrm, 2 * near_c)); /* mirrored through the plane */
+        KlyVec3 gb2 = kly_portal_xf_point(gv.xf, behind);
+        KLY_EXPECT(gv.far_plane.x * gb2.x + gv.far_plane.y * gb2.y + gv.far_plane.z * gb2.z + gv.far_plane.w > 0);
+        KLY_EXPECT(!kly_portal_ghost_view(s.sys, a, &gv));
+    }
     /* Through the plane: the ball is in Outdoors, its ghost back in Main. */
     steps = 0;
     while (zone_of(&s, ball) != kly_world_zone_entity(s.out, s.field) && steps++ < 120) {

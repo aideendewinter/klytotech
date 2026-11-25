@@ -156,6 +156,7 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   table per link behind after it is deleted.
 
 **UI and editor**
-- Portal ghost bodies are physics-only (not rendered): drawing the far-side
-  copy needs per-draw transforms with rotation and a clip plane in every mesh
-  pass, which the renderer's zones (offset-only placement) don't have yet.
+- Portal ghosts are drawn for skinned meshes (characters) only, not yet
+  for static-mesh travellers; a placed copy's motion vectors use this
+  frame's placement for both ends, and transparent groups of placed zones
+  sort by their unplaced bounds.

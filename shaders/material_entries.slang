@@ -25,6 +25,7 @@ struct SgVsOut {
     float4 color;
     float3 pos_os;
     float3 normal_os;
+    float clip : SV_ClipDistance; // placement clip plane (portal ghosts)
 };
 
 struct SgVelOut {
@@ -40,6 +41,7 @@ struct SgVelOut {
     float3 normal_os;
     float4 cur;
     float4 prev;
+    float clip : SV_ClipDistance;
 };
 
 SgMaterial sg_draw_material() {
@@ -95,18 +97,20 @@ SgVsOut sg_vertex(uint vid, uint iid, Instance inst, out float3 off_os, out floa
     Vertex v = morph_vertex(load_vertex(pc.vertices, vid), pc.morph, pc.morph_t, vid);
     VertexAttr va = load_vertex_attr(pc.attrs, vid, v.uv);
     ViewData view = load_view(pc.view);
+    Placement pl = load_placement(pc.placements, pc.placement);
     float3 pos = v.pos;
-    float3 world = instance_point(inst, v.pos) + pc.zone_offset;
-    float3 normal = instance_normal(inst, v.normal);
-    float3 tangent = normalize(instance_dir(inst, v.tangent));
+    float3 world = place_point(pl, instance_point(inst, v.pos)) + pc.zone_offset;
+    float3 normal = place_normal(pl, instance_normal(inst, v.normal));
+    float3 tangent = normalize(place_dir(pl, instance_dir(inst, v.tangent)));
     // A mirroring instance flips the handedness of the tangent frame.
     float det = dot(inst.r0.xyz, cross(inst.r1.xyz, inst.r2.xyz));
     float tsign = det < 0.0 ? -v.tangent_sign : v.tangent_sign;
     sg_offset(v, va, inst, world, asfloat(buf(pc.view).Load(VIEW_TIME)), off_os, off_ws);
-    world += off_ws + instance_dir(inst, off_os);
+    world += off_ws + place_dir(pl, instance_dir(inst, off_os));
     pos += off_os;
     SgVsOut o;
     o.pos = view_project(view, world);
+    o.clip = place_clip(pl, world);
     o.world = world;
     o.normal = normal;
     o.tangent = tangent;
@@ -230,12 +234,14 @@ SgVelOut vs_velocity(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID)
     Vertex pv = morph_vertex(load_vertex(pc.vertices, vid), pc.morph, pc.morph_t, vid);
     if (pc.prev_positions != 0xffffffffu) pv.pos = asfloat(buf(pc.prev_positions).Load3(vid * 16));
     Instance pi = pc.prev_instances != 0xffffffffu ? load_instance(pc.prev_instances, iid) : inst;
-    float3 prev_world = instance_point(pi, pv.pos) + pc.zone_offset;
+    Placement pl = load_placement(pc.placements, pc.placement);
+    float3 prev_world = place_point(pl, instance_point(pi, pv.pos)) + pc.zone_offset;
     float3 poff_os, poff_ws;
     sg_offset(pv, load_vertex_attr(pc.attrs, vid, pv.uv), pi, prev_world, asfloat(buf(pc.view).Load(VIEW_TIME + 4)), poff_os,
               poff_ws);
-    prev_world += poff_ws + instance_dir(pi, poff_os);
+    prev_world += poff_ws + place_dir(pl, instance_dir(pi, poff_os));
     SgVelOut o;
+    o.clip = c.clip;
     o.pos = c.pos;
     o.world = c.world;
     o.normal = c.normal;
@@ -267,6 +273,7 @@ float2 fs_velocity(SgVelOut i, bool front: SV_IsFrontFace) : SV_Target {
         v.color = i.color;
         v.pos_os = i.pos_os;
         v.normal_os = i.normal_os;
+        v.clip = 1.0;
         SgSurface s = sg_surface(sg_pixel(v, front, sg_draw_material()));
         if (s.alpha < s.alpha_cutoff) discard;
     }
@@ -344,6 +351,7 @@ float4 fs_terrain_layer(SgTerrainOut i, bool front: SV_IsFrontFace) : SV_Target 
     v.color = float4(1, 1, 1, 1);
     v.pos_os = i.pos_os;
     v.normal_os = i.normal;
+    v.clip = 1.0;
     SgMaterial m = sg_draw_material();
     SgPixel p = sg_pixel(v, front, m);
     SgSurface su = sg_surface(p);

@@ -1335,3 +1335,61 @@ KLY_TEST(render_effects_vertex_colors_and_async_zone_upload) {
     kly_settings_destroy(set);
     gpu_done(rhi);
 }
+
+/* Placed and clipped zones (portal ghosts): one box drawn cut at a plane,
+ * and the same zone placed elsewhere (turned and moved) cut at the
+ * opposite plane, through culling, depth, shadows and the lit pass. */
+KLY_TEST(render_effects_placed_and_clipped_zones) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 128, H = 64 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    kly_setting_set_enum(set, "render.shadows.quality", "high");
+    apply(r, set);
+    KlyMaterialDesc mats[2] = { mat(0.8f, 0.2f, 0.1f, 0.7f), mat(0.3f, 0.3f, 0.3f, 0.9f) };
+    BoxDesc floor_box[1] = { { { 0, -0.5f, 0 }, { 30, 0.5f, 30 }, 1, 0 } };
+    BoxDesc obj[1] = { { { 0, 1, 0 }, { 1, 1, 1 }, 0, 0 } };
+    Scene *fl = scene_create(r, floor_box, 1, mats, 2), *ob = scene_create(r, obj, 1, mats, 2);
+    Cam cam = cam_make(kly_v3(2, 3, 9), kly_v3(2, 1, 0), W, H, 60);
+    int lx, ly, rx, ry, gx, gy;
+    cam_pixel(&cam, kly_v3(-0.6f, 1.2f, 1), &lx, &ly); /* the box's left half (cut away) */
+    cam_pixel(&cam, kly_v3(0.6f, 1.2f, 1), &rx, &ry);  /* its right half (kept) */
+    cam_pixel(&cam, kly_v3(5.4f, 1.2f, 1), &gx, &gy);  /* where the placed copy's kept half lands */
+    Rgba8 img[2][W * H];
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    for (int pass = 0; pass < 2; pass++) {
+        KlyViewZone vz[3];
+        KlyRenderView v = cam_view(&cam, &vz[0], fl);
+        vz[1] = (KlyViewZone){ ob->zone, kly_v3_scale(cam.eye, -1.0f) };
+        vz[2] = vz[1];
+        if (pass == 1) {
+            /* the original keeps x >= 0 (camera-relative: x + eye.x >= 0) */
+            vz[1].clip = true;
+            vz[1].clip_plane = kly_v4(1, 0, 0, cam.eye.x);
+            /* the copy: turned half a turn about +Y and moved 5 m, keeping what was x < 0 (now x > 5 after the turn) */
+            vz[2].placed = true;
+            vz[2].placement = kly_mat4_mul(kly_mat4_translate(kly_v3(5, 0, 0)), kly_mat4_from_quat(kly_quat_axis_angle(kly_v3(0, 1, 0), KLY_PI)));
+            vz[2].clip = true;
+            vz[2].clip_plane = kly_v4(1, 0, 0, cam.eye.x - 5.0f);
+        }
+        v.zones = vz;
+        v.zone_count = pass == 1 ? 3 : 2;
+        render(rhi, r, g, &v, img[pass]);
+    }
+    kly_rg_destroy(g);
+    shot("placed_clipped", img[1], W, H);
+    Rgba8 l0 = img[0][ly * W + lx], l1 = img[1][ly * W + lx], r1 = img[1][ry * W + rx], g1 = img[1][gy * W + gx], g0 = img[0][gy * W + gx];
+    fprintf(stderr, "    placed: left %d,%d,%d -> %d,%d,%d; right %d,%d,%d; copy %d,%d,%d (was %d,%d,%d)\n", l0.r, l0.g, l0.b, l1.r, l1.g,
+            l1.b, r1.r, r1.g, r1.b, g1.r, g1.g, g1.b, g0.r, g0.g, g0.b);
+    KLY_EXPECT(l0.r > l0.g + 40);              /* the box, uncut */
+    KLY_EXPECT(!(l1.r > l1.g + 40));           /* cut away */
+    KLY_EXPECT(r1.r > r1.g + 40);              /* kept */
+    KLY_EXPECT(g1.r > g1.g + 40 && !(g0.r > g0.g + 40)); /* the placed copy */
+    scene_destroy(r, fl);
+    scene_destroy(r, ob);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}

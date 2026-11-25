@@ -48,8 +48,9 @@ typedef struct MaterialPush {
     uint32_t prev_instances, prev_positions, depth, textures, morph;
     float morph_t;
     uint32_t attrs, layer;
+    uint32_t placements, placement;
 } MaterialPush;
-_Static_assert(sizeof(MaterialPush) == 80, "layout shared with shaders/render_common.slang DrawPush");
+_Static_assert(sizeof(MaterialPush) == 88, "layout shared with shaders/render_common.slang DrawPush");
 
 typedef struct IndexSet {
     uint32_t cq, lods;
@@ -528,7 +529,8 @@ static void exec_draw(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
                                     .draw_flags = lm->layer << 8, .zone_offset = { tp->offset[0], tp->offset[1], tp->offset[2] },
                                     .frame = d->frame, .prev_instances = KLY_BINDLESS_NONE, .prev_positions = KLY_BINDLESS_NONE,
                                     .depth = KLY_BINDLESS_NONE, .textures = lm->textures, .morph = KLY_BINDLESS_NONE,
-                                    .attrs = KLY_BINDLESS_NONE, .layer = c->layer_consts };
+                                    .attrs = KLY_BINDLESS_NONE, .layer = c->layer_consts, .placements = KLY_BINDLESS_NONE,
+                                    .placement = KLY_BINDLESS_NONE };
                 kly_cmd_push_constants(cmd, &mp, sizeof mp, 0);
                 kly_cmd_draw_indexed(cmd, c->index_count, 1, c->first_index, c->vertex_offset, 0);
             }

@@ -400,6 +400,7 @@ void kly_renderer_destroy(KlyRenderer *r) {
     }
     render_stream_destroy(r);
     kly_vec_free(&r->pending_zones);
+    for (uint32_t i = 0; i < KLY_MAX_FRAMES_IN_FLIGHT; i++) kly_rhi_buffer_destroy(rhi, r->placement_bufs[i]);
     kly_vec_free(&r->textures);
     kly_vec_free(&r->free_textures);
     kly_map_free(&r->texture_index);
@@ -507,6 +508,40 @@ void kly_renderer_set_upscaler_plugin(KlyRenderer *r, const KlyUpscalerPlugin *p
     r->plugin = plugin && plugin->upscale ? *plugin : (KlyUpscalerPlugin){ 0 };
 }
 bool kly_renderer_has_upscaler_plugin(const KlyRenderer *r) { return r->plugin.upscale != NULL; }
+
+uint32_t render_placement_add(KlyRenderer *r, const KlyViewZone *vz, uint32_t *buffer) {
+    *buffer = KLY_BINDLESS_NONE;
+    if (!vz->placed && !vz->clip) return KLY_BINDLESS_NONE;
+    KlyRhi *rhi = r->rhi;
+    uint32_t slot = kly_rhi_frame_slot(rhi);
+    uint64_t frame = kly_rhi_frame_index(rhi) + 1;
+    if (!r->placement_bufs[slot].id) {
+        r->placement_bufs[slot] = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = sizeof(RenderGpuPlacement) * RENDER_MAX_PLACEMENTS,
+                                                                              .usage = KLY_BUFFER_STORAGE, .memory = KLY_MEMORY_UPLOAD,
+                                                                              .name = "zone placements" });
+        if (!r->placement_bufs[slot].id) return KLY_BINDLESS_NONE;
+    }
+    if (r->placement_frame != frame) { /* the slot's previous frame has finished */
+        r->placement_frame = frame;
+        r->placement_used = 0;
+    }
+    if (r->placement_used == RENDER_MAX_PLACEMENTS) return KLY_BINDLESS_NONE;
+    RenderGpuPlacement gp;
+    memset(&gp, 0, sizeof gp);
+    const KlyMat4 m = vz->placed ? vz->placement : kly_mat4_identity();
+    for (int row = 0; row < 3; row++)
+        for (int c = 0; c < 4; c++) gp.rows[row][c] = m.m[c * 4 + row];
+    float nm[3][3];
+    render_normal_matrix(m, nm);
+    for (int row = 0; row < 3; row++)
+        for (int c = 0; c < 3; c++) gp.normal[row][c] = nm[row][c];
+    KlyVec4 pl = vz->clip ? vz->clip_plane : kly_v4(0, 0, 0, 1);
+    memcpy(gp.plane, &pl, sizeof gp.plane);
+    RenderGpuPlacement *dst = kly_rhi_buffer_map(rhi, r->placement_bufs[slot]);
+    dst[r->placement_used] = gp;
+    *buffer = kly_rhi_buffer_bindless(rhi, r->placement_bufs[slot]);
+    return r->placement_used++;
+}
 
 bool kly_render_temporal_upscaling(const KlyRenderer *r) {
     uint32_t u = r->settings.upscaler;
@@ -970,6 +1005,8 @@ static void exec_cull(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
         .item_lods = z->item_lods.id ? kly_rhi_buffer_bindless(rhi, z->item_lods) : KLY_BINDLESS_NONE,
         .lod_groups = z->lod_groups.id ? kly_rhi_buffer_bindless(rhi, z->lod_groups) : KLY_BINDLESS_NONE,
         .lod_scale = d->cv.lod_scale,
+        .placements = KLY_BINDLESS_NONE,
+        .placement = KLY_BINDLESS_NONE,
     };
     if (!d->hiz.id) pc.flags &= ~(uint32_t)KLY_CULL_HIZ;
     kly_cmd_bind_pipeline(cmd, d->r->cull);

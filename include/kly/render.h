@@ -841,6 +841,16 @@ typedef struct KlyViewZone {
     /* World-shift geometry morphing: how far the zone's paired meshes have
      * turned into their pair's shape, 0..1 (0 = as authored). */
     float morph;
+    /* Placement (portal ghosts: an object straddling a portal drawn again
+     * at the link transform): with `placed`, `placement` (a rigid
+     * transform) moves the zone's geometry before `offset`, in every pass
+     * (culling, depth, shadows, lit, velocity, outlines); with `clip`,
+     * only the part where dot(clip_plane.xyz, p) + clip_plane.w >= 0 (p
+     * camera-relative, after offset) is drawn (hardware clip distance). An
+     * unplaced zone can be clipped too (the original, cut at the portal). */
+    bool placed, clip;
+    KlyMat4 placement;
+    KlyVec4 clip_plane;
 } KlyViewZone;
 
 typedef enum KlyLightType { KLY_LIGHT_POINT, KLY_LIGHT_SPOT } KlyLightType;

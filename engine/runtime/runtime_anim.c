@@ -335,7 +335,20 @@ void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
             }
             kly_skin_instance_update(s->inst, zp, w);
             if (zp != local) kly_free(zp);
-            kly_vec_push(out, ((RtDrawZone){ rw->world, (RtGpuZone *)kly_skin_instance_zone(s->inst), ref.anchor, 0.0f, false }));
+            RtDrawZone dz = { rw->world, (RtGpuZone *)kly_skin_instance_zone(s->inst), ref.anchor, 0.0f, false };
+            /* partly through a portal: cut at the plane, the rest drawn on the far side */
+            KlyPortalGhostView gv;
+            if (rt->portals && kly_portal_ghost_view(rt->portals, e, &gv)) {
+                dz.clip = true;
+                dz.plane = gv.near_plane;
+                RtDrawZone ghost = { gv.world, dz.zone, gv.zone.anchor, 0.0f, false };
+                ghost.placed = true;
+                ghost.placement = kly_mat4_mul(kly_mat4_translate(gv.xf.pos), kly_mat4_from_quat(gv.xf.rot));
+                ghost.clip = true;
+                ghost.plane = gv.far_plane;
+                kly_vec_push(out, ghost);
+            }
+            kly_vec_push(out, dz);
         }
     }
     /* drop instances of entities that went away */

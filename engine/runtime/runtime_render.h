@@ -88,6 +88,12 @@ typedef struct RtDrawZone {
      * of a fade sets fade_complement. */
     float fade;
     bool fade_complement;
+    /* portal ghosts: a rigid transform before the zone's placement at
+     * origin_cell (KlyViewZone.placement), and a clip plane local to that
+     * zone (kept where dot(xyz, p) + w >= 0) */
+    bool placed, clip;
+    KlyMat4 placement;
+    KlyVec4 plane;
 } RtDrawZone;
 
 typedef KlyVec(RtDrawZone) RtDrawZoneVec;

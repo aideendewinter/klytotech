@@ -242,7 +242,7 @@ public Material load_material(uint buffer, uint index) {
 }
 
 // Per-draw push constants shared by every mesh pass (DrawPush in
-// render_internal.h): 80 bytes.
+// render_internal.h): 88 bytes.
 public struct DrawPush {
     public uint view;
     public uint vertices;
@@ -262,7 +262,60 @@ public struct DrawPush {
     public float morph_t;       // how far towards the morph target, 0..1
     public uint attrs;          // KlyGpuVertexAttr[] per vertex (UV set 1, colour; NONE = set 0 and white)
     public uint layer;          // terrain-layer draws: the tile's layer constants (material_entries.slang); NONE otherwise
+    public uint placements;     // RenderGpuPlacement[] of the frame (NONE = none)
+    public uint placement;      // this zone's entry (NONE = placed by zone_offset only)
 };
+
+// A zone drawn somewhere else (portal ghosts, KlyViewZone.placement): a
+// rigid transform applied to its zone-space geometry before zone_offset,
+// and a clip plane in camera-relative space (hardware clip distance in
+// every mesh pass). RenderGpuPlacement in render_internal.h: 112 bytes.
+public struct Placement {
+    public float4 r0, r1, r2;   // rows of the 3x4 transform
+    public float3 n0, n1, n2;   // rows of its normal matrix
+    public float4 plane;        // kept where dot(xyz, p) + w >= 0
+    public bool on;
+};
+
+public Placement load_placement(uint buffer, uint index) {
+    Placement p;
+    p.on = buffer != 0xffffffffu && index != 0xffffffffu;
+    if (!p.on) {
+        p.r0 = float4(1, 0, 0, 0);
+        p.r1 = float4(0, 1, 0, 0);
+        p.r2 = float4(0, 0, 1, 0);
+        p.n0 = float3(1, 0, 0);
+        p.n1 = float3(0, 1, 0);
+        p.n2 = float3(0, 0, 1);
+        p.plane = float4(0, 0, 0, 1);
+        return p;
+    }
+    RWByteAddressBuffer b = buf(buffer);
+    uint at = index * 112;
+    p.r0 = asfloat(b.Load4(at));
+    p.r1 = asfloat(b.Load4(at + 16));
+    p.r2 = asfloat(b.Load4(at + 32));
+    p.n0 = asfloat(b.Load3(at + 48));
+    p.n1 = asfloat(b.Load3(at + 64));
+    p.n2 = asfloat(b.Load3(at + 80));
+    p.plane = asfloat(b.Load4(at + 96));
+    return p;
+}
+
+public float3 place_point(Placement p, float3 v) {
+    if (!p.on) return v;
+    return float3(dot(p.r0.xyz, v) + p.r0.w, dot(p.r1.xyz, v) + p.r1.w, dot(p.r2.xyz, v) + p.r2.w);
+}
+public float3 place_dir(Placement p, float3 v) {
+    if (!p.on) return v;
+    return float3(dot(p.r0.xyz, v), dot(p.r1.xyz, v), dot(p.r2.xyz, v));
+}
+public float3 place_normal(Placement p, float3 n) {
+    if (!p.on) return n;
+    return normalize(float3(dot(p.n0, n), dot(p.n1, n), dot(p.n2, n)));
+}
+// camera-relative world position -> clip distance (1 without a plane)
+public float place_clip(Placement p, float3 world) { return dot(p.plane.xyz, world) + p.plane.w; }
 
 // KlyGpuVertexAttr: 16 bytes (UV set 1, colour as unorm16x4).
 public struct VertexAttr {
@@ -334,6 +387,7 @@ public struct MeshVsOut {
     public float tangent_sign;
     public float2 uv;
     public float4 color;   // vertex colour (white without)
+    public float clip : SV_ClipDistance; // placement clip plane (portal ghosts)
 };
 
 // Fullscreen triangle (post passes, sky).

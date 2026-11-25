@@ -14,12 +14,14 @@ import render_common;
 MeshVsOut vs_main(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
     Vertex v = morph_vertex(load_vertex(pc.vertices, vid), pc.morph, pc.morph_t, vid);
     Instance inst = load_instance(pc.instances, iid);
+    Placement pl = load_placement(pc.placements, pc.placement);
     ViewData view = load_view(pc.view);
     MeshVsOut o;
-    o.world = instance_point(inst, v.pos) + pc.zone_offset;
+    o.world = place_point(pl, instance_point(inst, v.pos)) + pc.zone_offset;
     o.pos = view_project(view, o.world);
-    o.normal = instance_normal(inst, v.normal);
-    o.tangent = normalize(instance_dir(inst, v.tangent));
+    o.clip = place_clip(pl, o.world);
+    o.normal = place_normal(pl, instance_normal(inst, v.normal));
+    o.tangent = normalize(place_dir(pl, instance_dir(inst, v.tangent)));
     // A mirroring instance flips the handedness of the tangent frame.
     float det = dot(inst.r0.xyz, cross(inst.r1.xyz, inst.r2.xyz));
     o.tangent_sign = det < 0.0 ? -v.tangent_sign : v.tangent_sign;
@@ -81,19 +83,22 @@ struct VelocityOut {
     float4 prev;
     float2 uv;
     float alpha; // vertex colour alpha (alpha mask)
+    float clip : SV_ClipDistance;
 };
 
 [shader("vertex")]
 VelocityOut vs_velocity(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
     Vertex v = morph_vertex(load_vertex(pc.vertices, vid), pc.morph, pc.morph_t, vid);
     Instance inst = load_instance(pc.instances, iid);
+    Placement pl = load_placement(pc.placements, pc.placement);
     ViewData view = load_view(pc.view);
-    float3 world = instance_point(inst, v.pos) + pc.zone_offset;
+    float3 world = place_point(pl, instance_point(inst, v.pos)) + pc.zone_offset;
     float3 pp = pc.prev_positions != 0xffffffffu ? asfloat(buf(pc.prev_positions).Load3(vid * 16)) : v.pos;
     Instance pi = pc.prev_instances != 0xffffffffu ? load_instance(pc.prev_instances, iid) : inst;
-    float3 prev_world = instance_point(pi, pp) + pc.zone_offset;
+    float3 prev_world = place_point(pl, instance_point(pi, pp)) + pc.zone_offset;
     VelocityOut o;
     o.pos = view_project(view, world);
+    o.clip = place_clip(pl, world);
     o.cur = mat_point(load_mat(pc.view, VIEW_UNJIT_VP), world);
     o.prev = mat_point(load_mat(pc.view, VIEW_PREV_VP), prev_world);
     o.uv = v.uv;
