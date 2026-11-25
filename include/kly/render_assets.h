@@ -84,7 +84,11 @@ uint64_t kly_scene_assets_material_generation(const KlySceneAssets *a);
 /* Local bounds of a mesh of a model (false if unknown). */
 bool kly_scene_assets_mesh_bounds(const KlySceneAssets *a, uint64_t model, uint32_t mesh, KlyAabb *out);
 
-/* ---- any thread (the model table is only read) ---- */
+/* ---- any thread ----
+ * Cooks and bakes read an immutable snapshot of the mapped models and
+ * cooked images, taken when they start: a refresh (or a recook) while they
+ * run publishes a new snapshot and leaves theirs mapped until they finish.
+ * Shader-graph material files are still read from the live tables. */
 
 /* NULL when nothing in the list has geometry. */
 KlySceneBatch *kly_scene_cook(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count);
