@@ -11,10 +11,21 @@
 
 typedef struct RtSkin {
     KlyEntity e;
-    uint64_t mesh_id, lib_gen;
+    uint64_t mesh_id, mesh_hash, mat_rev;
+    const KlyAnimMesh *mesh;
     KlySkinInstance *inst;
     bool seen;
 } RtSkin;
+
+/* Materials given for a library mesh (characters: baked materials with
+ * their uploaded textures), instead of the cooked model's. */
+typedef struct RtMeshMats {
+    uint64_t mesh_id, rev;
+    KlyMaterialDesc *mats;
+    uint32_t count;
+    uint64_t textures[4];   /* renderer textures the materials sample (instances hold references) */
+    uint32_t texture_count;
+} RtMeshMats;
 
 struct RtAnim {
     KlyAnimLibrary *lib;
@@ -22,7 +33,39 @@ struct RtAnim {
     KlyMap mesh_model;       /* anim mesh id -> model GUID (materials) */
     KlyVec(RtSkin) skins;    /* sorted by entity */
     KlyQuery *q_skinned;
+    KlyVec(RtMeshMats) mesh_mats;
+    uint64_t mat_rev;
 };
+
+void rt_anim_set_materials(KlyRuntime *rt, uint64_t mesh_id, const KlyMaterialDesc *mats, uint32_t count,
+                           const uint64_t *textures, uint32_t texture_count) {
+    RtAnim *a = rt->anim;
+    if (!a) return;
+    RtMeshMats *m = NULL;
+    for (uint32_t i = 0; i < a->mesh_mats.len; ++i)
+        if (a->mesh_mats.data[i].mesh_id == mesh_id) m = &a->mesh_mats.data[i];
+    if (m) kly_free(m->mats);
+    if (!count) {
+        if (m) {
+            *m = kly_vec_last(&a->mesh_mats);
+            a->mesh_mats.len--;
+        }
+        return;
+    }
+    if (!m) m = kly_vec_push_zero(&a->mesh_mats);
+    m->mesh_id = mesh_id;
+    m->mats = kly_alloc(sizeof(KlyMaterialDesc) * count);
+    memcpy(m->mats, mats, sizeof(KlyMaterialDesc) * count);
+    m->count = count;
+    m->rev = ++a->mat_rev;
+    m->texture_count = texture_count < 4 ? texture_count : 4;
+    for (uint32_t t = 0; t < m->texture_count; ++t) m->textures[t] = textures[t];
+}
+
+static const RtMeshMats *mesh_mats_of(const RtAnim *a, uint64_t mesh_id) {
+    kly_vec_foreach(const RtMeshMats, m, &a->mesh_mats) if (m->mesh_id == mesh_id) return m;
+    return NULL;
+}
 
 static bool model_has_animation(const KlyModelView *v) {
     return v->skin_count || v->anim_count || v->morph_count;
@@ -64,6 +107,8 @@ void rt_anim_destroy(KlyRuntime *rt, RtAnim *a) {
     KlySkinGpu *g = rt->render ? rt_render_skin(rt->render) : NULL;
     kly_vec_foreach(RtSkin, s, &a->skins) if (g) kly_skin_instance_destroy(g, s->inst);
     kly_vec_free(&a->skins);
+    kly_vec_foreach(RtMeshMats, m, &a->mesh_mats) kly_free(m->mats);
+    kly_vec_free(&a->mesh_mats);
     kly_query_free(rt->ecs, a->q_skinned);
     kly_anim_destroy(a->anim);
     kly_anim_library_destroy(a->lib);
@@ -78,6 +123,11 @@ KlyAnimLibrary *kly_runtime_anim_library(const KlyRuntime *rt) { return rt->anim
 static uint32_t mesh_materials(KlyRuntime *rt, RtAnim *a, uint64_t mesh_id, KlyMaterialDesc *out, uint32_t cap) {
     uint64_t model;
     uint32_t n = 0;
+    const RtMeshMats *given = mesh_mats_of(a, mesh_id);
+    if (given) {
+        for (; n < given->count && n < cap; ++n) out[n] = given->mats[n];
+        return n;
+    }
     KlyMappedFile f;
     if (rt->assets && kly_map_get(&a->mesh_model, mesh_id, &model) && kly_assets_map(rt->assets, model, &f)) {
         KlyModelView v;
@@ -102,13 +152,23 @@ static RtSkin *skin_of(RtAnim *a, KlyEntity e) {
     return NULL;
 }
 
+/* A view's first-person eye sits in its focus entity (one without a
+ * KlyCamera): that entity's own body is not drawn, or the eye would look
+ * out from inside its head. */
+static bool carries_eye(const KlyRuntime *rt, KlyEntity e) {
+    uint64_t guid = kly_entity_guid(rt->ecs, e);
+    if (!guid) return false;
+    for (uint32_t v = 0; v < KLY_RUNTIME_MAX_VIEWS; ++v)
+        if (rt->views[v].used && rt->views[v].focus_guid == guid && !kly_get(rt->ecs, e, KlyCamera)) return true;
+    return false;
+}
+
 void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
     RtAnim *a = rt->anim;
     if (!a || !rt->render) return;
     KlySkinGpu *g = rt_render_skin(rt->render);
     if (!g) return;
     kly_anim_present(a->anim, kly_runtime_alpha(rt));
-    uint64_t gen = kly_anim_library_generation(a->lib);
     kly_vec_foreach(RtSkin, s, &a->skins) s->seen = false;
     KlyIter it = kly_query_iter(rt->ecs, a->q_skinned);
     while (kly_query_next(&it)) {
@@ -116,18 +176,22 @@ void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
         const KlyTransform *t = kly_field(&it, KlyTransform, 1);
         for (uint32_t i = 0; i < it.count; ++i) {
             KlyEntity e = it.entities[i];
+            if (carries_eye(rt, e)) continue;
             RtWorld *rw;
             KlyZoneRef ref;
             if (!rt_zone_of_entity(rt, kly_target(rt->ecs, e, KLY_ID(InZone), 0), &rw, &ref)) continue;
             const KlyAnimMesh *mesh = kly_anim_library_mesh(a->lib, sm[i].mesh);
             if (!mesh) continue;
             RtSkin *s = skin_of(a, e);
-            if (s && (s->mesh_id != sm[i].mesh || s->lib_gen != gen)) {
+            const RtMeshMats *given = mesh_mats_of(a, sm[i].mesh);
+            uint64_t rev = given ? given->rev : 0;
+            /* a new mesh under the id (re-import, re-bake) or new materials */
+            if (s && (s->mesh_id != sm[i].mesh || s->mesh != mesh || s->mesh_hash != kly_anim_mesh_hash(mesh) || s->mat_rev != rev)) {
                 kly_skin_instance_destroy(g, s->inst);
                 s->inst = NULL;
             }
             if (!s) {
-                kly_vec_push(&a->skins, ((RtSkin){ e, 0, 0, NULL, false }));
+                kly_vec_push(&a->skins, ((RtSkin){ e, 0, 0, 0, NULL, NULL, false }));
                 s = &kly_vec_last(&a->skins);
             }
             if (!s->inst) {
@@ -135,8 +199,17 @@ void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
                 uint32_t mc = mesh_materials(rt, a, sm[i].mesh, mats, 16);
                 s->inst = kly_skin_instance_create(g, mesh, mats, mc,
                                                    sm[i].dual_quaternion ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR);
+                /* the instance's zone holds its own references to the textures,
+                 * so texture streaming sees what it draws */
+                KlyRenderer *rr = kly_runtime_renderer(rt);
+                if (s->inst && given && rr && given->texture_count) {
+                    for (uint32_t k = 0; k < given->texture_count; ++k) kly_renderer_texture_acquire(rr, given->textures[k], NULL);
+                    kly_renderer_zone_adopt_textures(kly_skin_instance_zone(s->inst), given->textures, given->texture_count);
+                }
                 s->mesh_id = sm[i].mesh;
-                s->lib_gen = gen;
+                s->mesh = mesh;
+                s->mesh_hash = kly_anim_mesh_hash(mesh);
+                s->mat_rev = rev;
                 if (!s->inst) continue;
             }
             s->seen = true;

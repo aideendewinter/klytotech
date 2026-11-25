@@ -4,6 +4,7 @@
 #define KLY_RUNTIME_INTERNAL_H
 
 #include "kly/anim.h"
+#include "kly/character.h"
 #include "kly/fs.h"
 #include "kly/log.h"
 #include "kly/runtime.h"
@@ -185,6 +186,8 @@ struct KlyRuntime {
     KlyZoneGenRegistry *zonegen;
     RtRender *render;
     struct RtAnim *anim;     /* animation library + Anim.tick (runtime_anim.c) */
+    struct RtChar *char_bakes; /* character bakes (runtime_char.c) */
+    uint32_t asset_polls;    /* frame boundaries since the last hot-reload poll */
     KlyPortalSystem *portals;
     KlyShiftSystem *shifts;
     char *settings_path;
@@ -276,6 +279,23 @@ void rt_anim_load_assets(KlyRuntime *rt, RtAnim *a);
 void rt_anim_destroy(KlyRuntime *rt, RtAnim *a);
 /* Presentation: interpolated poses -> skinning instances, appended as draw zones. */
 void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out);
+/* Materials of a library mesh instead of its cooked model's (count 0
+ * removes them); instances using the mesh are recreated. */
+void rt_anim_set_materials(KlyRuntime *rt, uint64_t mesh_id, const KlyMaterialDesc *mats, uint32_t count,
+                           const uint64_t *textures, uint32_t texture_count);
+
+/* ---- characters (runtime_char.c) ---- */
+typedef struct RtChar RtChar;
+RtChar *rt_char_create(KlyRuntime *rt);
+void rt_char_destroy(KlyRuntime *rt, RtChar *c);
+/* Tick start: waits for the bakes requested last tick and applies them. */
+void rt_char_apply(KlyRuntime *rt);
+/* Tick end: characters that changed start baking. */
+void rt_char_schedule(KlyRuntime *rt);
+/* Writes the base files into the project's cooked folder. */
+bool rt_char_cook_base(KlyRuntime *rt);
+/* A character asset was re-cooked (hot reload). */
+void rt_char_asset_cooked(KlyRuntime *rt, uint64_t guid);
 void rt_physics_ensure(KlyRuntime *rt, RtWorld *rw, KlyIVec3 origin_hint);
 void rt_physics_register_zone(KlyRuntime *rt, RtWorld *rw, KlyEntity zone_entity, KlyIVec3 anchor);
 void rt_assign_worlds(KlyRuntime *rt);
