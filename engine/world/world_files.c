@@ -407,7 +407,7 @@ static void read_edge(KlyProject *p, KlyWorld *w, const KlyKdlNode *n, ReadCtx *
     kly_project_edge_set(p, ka, kb, (KlyEdgeLevel)level);
 }
 
-bool kly_world_read_kworld(KlyWorld *w, KlyStr text, const char *file, KlyStrBuf *err) {
+static bool read_kworld(KlyWorld *w, KlyStr text, const char *file, KlyStrBuf *err) {
     if (w->zones.len) {
         kdl_err(err, file, 0, "world %s already has zones", w->key);
         return false;
@@ -438,6 +438,15 @@ bool kly_world_read_kworld(KlyWorld *w, KlyStr text, const char *file, KlyStrBuf
     }
     kly_kdl_free(&d);
     return rc.ok;
+}
+
+/* Under the write lock: the zone edits take it anyway, and the extras doc
+ * is filled in too. */
+bool kly_world_read_kworld(KlyWorld *w, KlyStr text, const char *file, KlyStrBuf *err) {
+    world_write_begin(w->project);
+    bool ok = read_kworld(w, text, file, err);
+    world_write_end(w->project);
+    return ok;
 }
 
 /* ---- links.klinks ---- */
@@ -484,10 +493,12 @@ bool kly_project_read_links(KlyProject *p, KlyStr text, const char *file, KlyStr
     KlyKdlDoc d;
     if (!parse_text(&d, text, file, err)) return false;
     ReadCtx rc = { file, err, true };
+    world_write_begin(p);
     kly_kdl_foreach_child(&d.root, n) {
         if (!strcmp(n->name, "edge")) read_edge(p, NULL, n, &rc);
         else kdl_copy_node(&p->link_extras, NULL, n);
     }
+    world_write_end(p);
     kly_kdl_free(&d);
     return rc.ok;
 }

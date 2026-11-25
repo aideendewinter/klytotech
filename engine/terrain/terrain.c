@@ -244,6 +244,7 @@ bool kly_terrain_settings_from_world(KlyWorld *w, KlyTerrainSettings *out) {
 }
 
 void kly_terrain_settings_to_world(KlyWorld *w, const KlyTerrainSettings *s) {
+    kly_project_write_lock(kly_world_project(w)); /* job threads may read the extras */
     KlyKdlDoc *doc = kly_world_extras(w);
     KlyKdlNode *root = &doc->root;
     /* Unlink any previous `terrain` node (arena memory stays with the doc). */
@@ -261,6 +262,7 @@ void kly_terrain_settings_to_world(KlyWorld *w, const KlyTerrainSettings *s) {
         c = next;
     }
     kly_terrain_settings_write(s, doc, root);
+    kly_project_write_unlock(kly_world_project(w));
 }
 
 uint16_t kly_terrain_quantize(const KlyTerrainSettings *s, double h) {

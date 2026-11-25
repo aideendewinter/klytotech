@@ -759,6 +759,51 @@ KLY_TEST(save_registered_chunk_validated_before_commit) {
     kly_ecs_destroy(ecs);
 }
 
+/* Without a validate hook, a read that fails after the commit rolls the load
+ * back: the state from before it is loaded back from a snapshot. */
+KLY_TEST(save_failed_read_after_commit_rolls_back) {
+    KlyEcs *ecs = make_ecs();
+    KlySave *s = make_save(ecs);
+    Quest q = { 500, 0 };
+    KlySaveChunkDesc qd = { KLY_SAVE_FOURCC('Q', 'U', 'S', 'T'), "quests", quest_write, quest_read_strict,
+                            quest_clear, &q, NULL };
+    KLY_REQUIRE(kly_save_register_chunk(s, &qd));
+    KlyRng loot = kly_rng_stream("loot.chest");
+    kly_save_track_rng(s, "loot.chest", &loot);
+    play(ecs, s, &loot);
+    KlyBinWriter w = { 0 };
+    kly_save_write_mem(s, &w);
+    crate(ecs, crate_guid(ZA, 3))->hp = 2;
+    KlyEntity extra = authored(ecs, by_guid(ecs, ZA), kly_guid_next(ecs), KLY_SAVE_ZONE_LOCAL);
+    kly_set(ecs, extra, Crate, { .hp = 4, .label = "extra" });
+    kly_rng_u32(&loot);
+    q.stage = 9;
+    uint64_t h = kly_save_state_hash(s);
+    uint32_t count = kly_entity_count(ecs);
+    uint64_t extra_guid = kly_entity_guid(ecs, extra);
+    KlySaveReport rep = { 0 };
+    KLY_EXPECT(!kly_save_read_mem(s, w.bytes.data, w.bytes.len, &rep));
+    KLY_EXPECT(strstr(rep.error, "quests") != NULL);
+    KLY_EXPECT(strstr(rep.error, "out of range") != NULL);
+    KLY_EXPECT_EQ_U64(kly_save_state_hash(s), h);
+    KLY_EXPECT_EQ_INT(kly_entity_count(ecs), count);
+    KLY_EXPECT(by_guid(ecs, extra_guid) != 0);
+    KLY_EXPECT_NEAR(crate(ecs, crate_guid(ZA, 3))->hp, 2.0f, 0.0f);
+    KLY_EXPECT_EQ_INT(q.stage, 9); /* read back from the snapshot */
+    /* A good file still loads over the restored state. */
+    q.stage = 3;
+    KlyBinWriter good = { 0 };
+    kly_save_write_mem(s, &good);
+    q.stage = 0;
+    KLY_EXPECT(kly_save_read_mem(s, good.bytes.data, good.bytes.len, &rep));
+    KLY_EXPECT_EQ_INT(q.stage, 3);
+    kly_save_report_free(&rep);
+    kly_bin_free(&good);
+    kly_bin_free(&w);
+    kly_save_destroy(s);
+    kly_ecs_destroy(ecs);
+}
+
 /* Two zone-local entities sharing a GUID (a copy that kept it) used to write
  * a chunk the reader rejects; the copy now gets its own GUID. */
 KLY_TEST(save_duplicate_guid_in_zone_is_split) {
@@ -793,6 +838,50 @@ KLY_TEST(save_duplicate_guid_in_zone_is_split) {
     KLY_EXPECT_NEAR(crate(ecs2, moved)->hp, 7, 0);
     KLY_EXPECT_STR(crate(ecs2, moved)->label, "copy");
     kly_save_report_free(&rep);
+    kly_bin_free(&w);
+    kly_save_destroy(s2);
+    kly_ecs_destroy(ecs2);
+    kly_save_destroy(s);
+    kly_ecs_destroy(ecs);
+}
+
+/* Two global entities sharing a GUID used to be deduplicated silently (the
+ * second was dropped from the save); now the copy gets its own GUID and
+ * both are saved, the same way zone-local duplicates are split. */
+KLY_TEST(save_duplicate_global_guid_is_split) {
+    KlyEcs *ecs = make_ecs();
+    KlySave *s = make_save(ecs);
+    KlyEntity za = load_zone(ecs, s, ZA);
+    KlyEntity player = make_player(ecs, za);
+    KlyEntity twin = make_player(ecs, za); /* the index now names the twin */
+    kly_get_mut(ecs, twin, Health)->current = 7;
+    KlyBinWriter w = { 0 };
+    kly_save_write_mem(s, &w);
+    uint64_t pg = kly_entity_guid(ecs, player), tg = kly_entity_guid(ecs, twin);
+    KLY_EXPECT(pg != tg && pg && tg);
+    KLY_EXPECT(pg == PLAYER_GUID || tg == PLAYER_GUID);
+    KLY_EXPECT(by_guid(ecs, pg) == player && by_guid(ecs, tg) == twin);
+    /* Deterministic: the same session splits the same way. */
+    KlyEcs *ecs3 = make_ecs();
+    KlySave *s3 = make_save(ecs3);
+    KlyEntity za3 = load_zone(ecs3, s3, ZA);
+    make_player(ecs3, za3);
+    kly_get_mut(ecs3, make_player(ecs3, za3), Health)->current = 7;
+    KlyBinWriter w3 = { 0 };
+    kly_save_write_mem(s3, &w3);
+    KLY_EXPECT(w3.bytes.len == w.bytes.len && memcmp(w3.bytes.data, w.bytes.data, w.bytes.len) == 0);
+    /* Both load back. */
+    KlyEcs *ecs2 = make_ecs();
+    KlySave *s2 = make_save(ecs2);
+    KLY_REQUIRE(kly_save_read_mem(s2, w.bytes.data, w.bytes.len, NULL));
+    load_zone(ecs2, s2, ZA);
+    KlyEntity p2 = by_guid(ecs2, pg), t2 = by_guid(ecs2, tg);
+    KLY_REQUIRE(p2 && t2 && p2 != t2);
+    KLY_EXPECT_NEAR(kly_get(ecs2, p2, Health)->current, 80, 0);
+    KLY_EXPECT_NEAR(kly_get(ecs2, t2, Health)->current, 7, 0);
+    kly_bin_free(&w3);
+    kly_save_destroy(s3);
+    kly_ecs_destroy(ecs3);
     kly_bin_free(&w);
     kly_save_destroy(s2);
     kly_ecs_destroy(ecs2);

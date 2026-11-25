@@ -134,28 +134,28 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 
 **Platforms**
 - macOS (MoltenVK) builds but is untested.
-- Window mode, vsync and foliage density settings aren't exercised by CI
-  tests; windowed presentation is tested on Linux (Xvfb) but not on Windows.
+- The Windows windowed CI job (lavapipe through jakoch/install-vulkan-sdk-action)
+  has not had a run yet; locally, Windows test executables started through WSL
+  interop run in session 0 (no visible desktop), where the NVIDIA driver fails
+  `vkCreateSwapchainKHR` with `VK_ERROR_OUT_OF_DEVICE_MEMORY`, so the windowed
+  tests skip there (run them from a desktop terminal).
+- Under Xvfb without a window manager, full-screen modes don't resize the
+  window: CI checks the mode switch, continued presentation and the swapchain
+  following the window, not a full-screen size.
 
 ## Design concerns (not bugs today)
 
 **Core, saves, world**
-- ECS cascade deletion of very long `ChildOf` chains is recursive.
-- Save chunks registered without a `validate` hook can still fail after the
-  commit (logged); global entities sharing a GUID are deduplicated silently.
-- Tile-build intent layers keep a 21-bit cell range (the tile grid itself no
-  longer aliases).
-- World extras and the edge-editing APIs aren't covered by the world reader
-  lock (loader jobs don't read them).
-- The editor's own tiles/foliage zone sections don't implement the `discard`
-  hook used to roll back a failed zone read.
-- HLOD atlas bakes on job threads read the scene library's snapshot of cooked
-  image paths.
+- A save load that fails in a registered chunk's `read` is rolled back by
+  loading a snapshot of the state before it: the saved state is restored, but
+  entities the load touched may come back as new entities with the same GUIDs.
+- Cooks and HLOD bakes read models and cooked images from an immutable
+  snapshot, but shader-graph material files (`.kmat` overrides) still come from
+  the scene library's live tables.
+- ECS tables are never freed: a long `ChildOf` chain leaves one (small) empty
+  table per link behind after it is deleted.
 
 **UI and editor**
-- The `.kui` loader and the KDL parser may recurse on deeply nested files
-  (built trees are walked iteratively); descendant style selectors are slow on
-  very deep trees.
-- Stored cook error text includes the absolute source path.
-- Portal ghost bodies are physics-only (not rendered).
-
+- Portal ghost bodies are physics-only (not rendered): drawing the far-side
+  copy needs per-draw transforms with rotation and a clip plane in every mesh
+  pass, which the renderer's zones (offset-only placement) don't have yet.

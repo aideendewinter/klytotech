@@ -657,6 +657,53 @@ KLY_TEST(kgui_very_deep_tree_does_not_recurse) {
     fx_free(&f);
 }
 
+/* A 100k-deep .kui loads (the loader and the KDL parser walk it with
+ * explicit stacks, and the builder's open-container stack grows), and
+ * descendant selectors on that chain resolve from per-node ancestor states
+ * instead of walking up from every node (which was quadratic). */
+KLY_TEST(kgui_kui_deep_nesting_and_descendant_selectors) {
+    enum { DEPTH = 100000 };
+    Fixture f = fx_make();
+    KlyStrBuf src = { 0 };
+    kly_sb_append_c(&src, "box id=\"top\" {");
+    for (int i = 1; i < DEPTH - 1; ++i) kly_sb_append_c(&src, i == DEPTH / 2 ? "list {" : "box {");
+    kly_sb_append_c(&src, "text \"deep\" id=\"leaf\"");
+    for (int i = 1; i < DEPTH; ++i) kly_sb_append_c(&src, "}");
+    KlyEntity root = kly_gui_load_kui(f.ui, KLY_ENTITY_NULL, kly_str(kly_sb_cstr(&src)));
+    KLY_REQUIRE(root);
+    KlyEntity leaf = kly_gui_find(f.ui, root, "leaf");
+    KLY_REQUIRE(leaf);
+    KlyEntity mid = leaf;
+    for (int i = 0; i < DEPTH / 2 - 1; ++i) mid = kly_gui_parent(f.ui, mid);
+    KlyGuiSheetId sheet = kly_gui_load_style(f.ui, kly_str("style \"#top list box text\" color=\"#ff0000\"\n"
+                                                          "style \"scroll text\" color=\"#0000ff\"\n"
+                                                          "style \"#top box box\" opacity=0.5\n"
+                                                          "style \"list list\" opacity=0.25\n"),
+                                             "deep");
+    KLY_REQUIRE(sheet != 0);
+    uint64_t t0 = kly_time_ns();
+    kly_gui_update(f.ui, 0);
+    double s1 = (double)(kly_time_ns() - t0) * 1e-9;
+    KLY_EXPECT_EQ_U64(kly_gui_computed(f.ui, leaf)->color, 0xff0000ffu);  /* #top .. list .. box .. text */
+    KLY_EXPECT_NEAR(kly_gui_computed(f.ui, leaf)->opacity, 1.0, 1e-6);    /* a text, not a box */
+    KLY_EXPECT_NEAR(kly_gui_computed(f.ui, kly_gui_parent(f.ui, leaf))->opacity, 0.5, 1e-6);
+    KLY_EXPECT_NEAR(kly_gui_computed(f.ui, root)->opacity, 1.0, 1e-6);    /* no box above it */
+    KLY_EXPECT_NEAR(kly_gui_computed(f.ui, mid)->opacity, 1.0, 1e-6);     /* the only list */
+    /* Ancestor changes reach the bottom: drop #top, then rename the list. */
+    kly_gui_set_id(f.ui, root, "other");
+    kly_gui_update(f.ui, 0);
+    KLY_EXPECT(kly_gui_computed(f.ui, leaf)->color != 0xff0000ffu);
+    KLY_EXPECT_NEAR(kly_gui_computed(f.ui, kly_gui_parent(f.ui, leaf))->opacity, 1.0, 1e-6);
+    kly_gui_set_id(f.ui, root, "top");
+    kly_gui_update(f.ui, 0);
+    KLY_EXPECT_EQ_U64(kly_gui_computed(f.ui, leaf)->color, 0xff0000ffu);
+    /* Walking up from 100k nodes for each of four rules was ~10^10 steps;
+     * the bound only catches that (it is minutes, not seconds). */
+    KLY_EXPECT(s1 < 30.0);
+    kly_sb_free(&src);
+    fx_free(&f);
+}
+
 static char g_font_seen[4][64];
 static uint32_t g_font_seen_count;
 static uint32_t record_find(void *user, const char *name) {

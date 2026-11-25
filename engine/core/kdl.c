@@ -455,31 +455,34 @@ static bool parse_value(Parser *ps, KlyKdlValue *out) {
     return ok;
 }
 
-static bool parse_nodes(Parser *ps, KlyKdlNode *parent, bool nested, int depth);
-
 static bool at_node_end(const Parser *ps) {
     char c = peek(ps);
     return at_end(ps) || is_newline(c) || c == ';' || c == '}' || (c == '/' && peek2(ps) == '/');
 }
 
-static bool parse_node(Parser *ps, KlyKdlNode *parent, int depth) {
-    uint32_t line = ps->line;
-    const char *annot = parse_annotation(ps);
-    if (ps->failed) return false;
-    if (starts_number(ps) || (peek(ps) == '#' && peek2(ps) != '"' && peek2(ps) != '#'))
-        return fail(ps, "node name must be a string");
-    const char *name = parse_string_token(ps);
-    if (!name) return false;
-    KlyKdlNode *n = kly_kdl_add(ps->doc, parent, "");
-    n->name = name;
-    n->annotation = annot;
-    n->line = line;
-    bool had_children = false;
+/* Nesting is walked with an explicit stack (any depth, no recursion): a
+ * node's entries are parsed until the node ends or a children block opens,
+ * which pushes a frame; the block's '}' pops it and the owner's entries
+ * continue. Slashdashed nodes and blocks go into a scratch parent that is
+ * never linked into the document. */
+typedef enum EntriesEnd { ENTRIES_DONE, ENTRIES_BLOCK, ENTRIES_FAIL } EntriesEnd;
+
+typedef struct NodeFrame {
+    KlyKdlNode *node;     /* owner of the block (NULL: the document) */
+    KlyKdlNode *children; /* where the block's nodes go */
+    bool had_children;    /* the owner's state before the block */
+    bool slashdash;       /* the block is discarded */
+} NodeFrame;
+typedef KlyVec(NodeFrame) NodeFrameVec;
+
+/* Parses entries of n until the node ends or a block opens ('{' consumed;
+ * *slashdash_block says whether it is discarded). */
+static EntriesEnd parse_entries(Parser *ps, KlyKdlNode *n, bool had_children, bool *slashdash_block) {
     for (;;) {
         bool had_space = is_space(peek(ps)) || (peek(ps) == '/' && peek2(ps) == '*') || peek(ps) == '\\';
         skip_inline(ps);
-        if (ps->failed) return false;
-        if (at_node_end(ps)) break;
+        if (ps->failed) return ENTRIES_FAIL;
+        if (at_node_end(ps)) return ENTRIES_DONE;
         bool slashdash = false;
         if (peek(ps) == '/' && peek2(ps) == '-') {
             slashdash = true;
@@ -488,22 +491,24 @@ static bool parse_node(Parser *ps, KlyKdlNode *parent, int depth) {
         }
         if (peek(ps) == '{') {
             ps->p++;
-            KlyKdlNode scratch = { 0 };
-            if (!parse_nodes(ps, slashdash ? &scratch : n, true, depth + 1)) return false;
-            if (peek(ps) != '}') return fail(ps, "expected '}'");
-            ps->p++;
-            if (!slashdash) had_children = true;
-            continue;
+            *slashdash_block = slashdash;
+            return ENTRIES_BLOCK;
         }
-        if (had_children) return fail(ps, "entries after children block");
-        if (!had_space && !slashdash) return fail(ps, "expected whitespace between entries");
+        if (had_children) {
+            fail(ps, "entries after children block");
+            return ENTRIES_FAIL;
+        }
+        if (!had_space && !slashdash) {
+            fail(ps, "expected whitespace between entries");
+            return ENTRIES_FAIL;
+        }
         /* key=value or value */
         const char *save_p = ps->p;
         uint32_t save_line = ps->line;
         const char *key = NULL;
         if (!starts_number(ps) && peek(ps) != '(' && !(peek(ps) == '#' && peek2(ps) != '"' && peek2(ps) != '#')) {
             key = parse_string_token(ps);
-            if (!key) return false;
+            if (!key) return ENTRIES_FAIL;
             if (peek(ps) != '=') {
                 key = NULL;
                 ps->p = save_p;
@@ -513,36 +518,82 @@ static bool parse_node(Parser *ps, KlyKdlNode *parent, int depth) {
             }
         }
         KlyKdlValue v;
-        if (!parse_value(ps, &v)) return false;
+        if (!parse_value(ps, &v)) return ENTRIES_FAIL;
         if (slashdash) continue;
         if (key) kly_kdl_prop(ps->doc, n, key, v);
         else kly_kdl_arg(ps->doc, n, v);
     }
-    return true;
 }
 
-static bool parse_nodes(Parser *ps, KlyKdlNode *parent, bool nested, int depth) {
-    if (depth > 128) return fail(ps, "nesting too deep");
-    for (;;) {
-        skip_between_nodes(ps);
-        if (ps->failed) return false;
-        if (at_end(ps)) return nested ? fail(ps, "unexpected end of input, expected '}'") : true;
-        if (peek(ps) == '}') return nested ? true : fail(ps, "unexpected '}'");
-        if (peek(ps) == '/' && peek2(ps) == '-') {
-            ps->p += 2;
-            skip_inline(ps);
-            KlyKdlNode scratch = { 0 };
-            if (!parse_node(ps, &scratch, depth)) return false;
-            continue;
-        }
-        if (!parse_node(ps, parent, depth)) return false;
+/* Entries of n; a block opening pushes its frame. */
+static bool node_entries(Parser *ps, NodeFrameVec *stack, KlyKdlNode *scratch, KlyKdlNode *n, bool had_children) {
+    bool slashdash = false;
+    switch (parse_entries(ps, n, had_children, &slashdash)) {
+    case ENTRIES_DONE: return true;
+    case ENTRIES_FAIL: return false;
+    case ENTRIES_BLOCK: break;
     }
+    kly_vec_push(stack, ((NodeFrame){ n, slashdash ? scratch : n, had_children, slashdash }));
+    return true;
 }
 
 bool kly_kdl_parse(KlyKdlDoc *doc, KlyStr text) {
     Parser ps = { text.ptr, text.ptr + text.len, 1, doc, false };
     doc->error[0] = 0;
-    return parse_nodes(&ps, &doc->root, false, 0);
+    KlyKdlNode scratch = { 0 };
+    NodeFrameVec stack = { 0 };
+    kly_vec_push(&stack, ((NodeFrame){ NULL, &doc->root, false, false }));
+    bool ok = true;
+    while (ok) {
+        bool nested = stack.len > 1;
+        skip_between_nodes(&ps);
+        if (ps.failed) {
+            ok = false;
+            break;
+        }
+        if (at_end(&ps)) {
+            if (nested) ok = fail(&ps, "unexpected end of input, expected '}'");
+            break;
+        }
+        if (peek(&ps) == '}') {
+            if (!nested) {
+                ok = fail(&ps, "unexpected '}'");
+                break;
+            }
+            ps.p++;
+            NodeFrame done = stack.data[--stack.len];
+            ok = node_entries(&ps, &stack, &scratch, done.node, done.slashdash ? done.had_children : true);
+            continue;
+        }
+        KlyKdlNode *parent = stack.data[stack.len - 1].children;
+        if (peek(&ps) == '/' && peek2(&ps) == '-') {
+            ps.p += 2;
+            skip_inline(&ps);
+            parent = &scratch;
+        }
+        uint32_t line = ps.line;
+        const char *annot = parse_annotation(&ps);
+        if (ps.failed) {
+            ok = false;
+            break;
+        }
+        if (starts_number(&ps) || (peek(&ps) == '#' && peek2(&ps) != '"' && peek2(&ps) != '#')) {
+            ok = fail(&ps, "node name must be a string");
+            break;
+        }
+        const char *name = parse_string_token(&ps);
+        if (!name) {
+            ok = false;
+            break;
+        }
+        KlyKdlNode *n = kly_kdl_add(doc, parent, "");
+        n->name = name;
+        n->annotation = annot;
+        n->line = line;
+        ok = node_entries(&ps, &stack, &scratch, n, false);
+    }
+    kly_vec_free(&stack);
+    return ok && !ps.failed;
 }
 
 bool kly_kdl_parse_file(KlyKdlDoc *doc, const char *path) {
@@ -612,36 +663,57 @@ static void write_value(KlyStrBuf *out, const KlyKdlValue *v) {
     }
 }
 
-static void write_nodes(const KlyKdlNode *parent, KlyStrBuf *out, int indent) {
-    for (const KlyKdlNode *n = parent->first_child; n; n = n->next) {
-        for (int i = 0; i < indent; ++i) kly_sb_append_c(out, "    ");
-        if (n->annotation) {
-            kly_sb_append_char(out, '(');
-            write_name(out, n->annotation);
-            kly_sb_append_char(out, ')');
+/* Indentation stops growing past this depth (it is not significant in KDL),
+ * so output stays linear in the node count however deep the tree is. */
+#define KDL_MAX_INDENT 32u
+
+static void write_indent(KlyStrBuf *out, size_t depth) {
+    for (size_t i = 0; i < KLY_MIN(depth, (size_t)KDL_MAX_INDENT); ++i) kly_sb_append_c(out, "    ");
+}
+
+static void write_header(const KlyKdlNode *n, KlyStrBuf *out, size_t indent) {
+    write_indent(out, indent);
+    if (n->annotation) {
+        kly_sb_append_char(out, '(');
+        write_name(out, n->annotation);
+        kly_sb_append_char(out, ')');
+    }
+    write_name(out, n->name);
+    for (const KlyKdlEntry *e = n->entries; e; e = e->next) {
+        kly_sb_append_char(out, ' ');
+        if (e->key) {
+            write_name(out, e->key);
+            kly_sb_append_char(out, '=');
         }
-        write_name(out, n->name);
-        for (const KlyKdlEntry *e = n->entries; e; e = e->next) {
-            kly_sb_append_char(out, ' ');
-            if (e->key) {
-                write_name(out, e->key);
-                kly_sb_append_char(out, '=');
-            }
-            write_value(out, &e->value);
-        }
-        if (n->first_child) {
-            kly_sb_append_c(out, " {\n");
-            write_nodes(n, out, indent + 1);
-            for (int i = 0; i < indent; ++i) kly_sb_append_c(out, "    ");
-            kly_sb_append_char(out, '}');
-        }
-        kly_sb_append_char(out, '\n');
+        write_value(out, &e->value);
     }
 }
 
+/* Iterative: the stack holds the node being written at each depth. */
 void kly_kdl_write(const KlyKdlNode *root, KlyStrBuf *out) {
     kly_sb_append(out, KLY_STR(""));
-    write_nodes(root, out, 0);
+    KlyVec(const KlyKdlNode *) stack = { 0 };
+    kly_vec_push(&stack, root->first_child);
+    while (stack.len) {
+        const KlyKdlNode *n = stack.data[stack.len - 1];
+        if (!n) {
+            stack.len--;
+            if (!stack.len) break;
+            write_indent(out, stack.len - 1);
+            kly_sb_append_c(out, "}\n");
+            stack.data[stack.len - 1] = stack.data[stack.len - 1]->next;
+            continue;
+        }
+        write_header(n, out, stack.len - 1);
+        if (n->first_child) {
+            kly_sb_append_c(out, " {\n");
+            kly_vec_push(&stack, n->first_child);
+        } else {
+            kly_sb_append_char(out, '\n');
+            stack.data[stack.len - 1] = n->next;
+        }
+    }
+    kly_vec_free(&stack);
 }
 
 bool kly_kdl_write_file(const KlyKdlDoc *doc, const char *path) {

@@ -607,6 +607,30 @@ KLY_TEST(ecs_cascade_delete_terminates_on_cycles) {
     kly_ecs_destroy(ecs);
 }
 
+/* Cascades are walked with an explicit stack and pair targets are indexed:
+ * a 100k-link ChildOf chain (one table per link) deletes without deep
+ * recursion or a scan of every table per link. */
+KLY_TEST(ecs_cascade_delete_long_chain) {
+    KlyEcs *ecs = make_ecs(NULL);
+    enum { N = 100000 };
+    KlyEntity *chain = kly_alloc(sizeof(KlyEntity) * N);
+    chain[0] = kly_entity_new(ecs);
+    for (uint32_t i = 1; i < N; ++i) {
+        chain[i] = kly_entity_new(ecs);
+        kly_add_id(ecs, chain[i], kly_pair(KLY_ID(ChildOf), chain[i - 1]));
+    }
+    KlyEntity bystander = kly_entity_new(ecs);
+    kly_entity_delete(ecs, chain[1]);
+    KLY_EXPECT(kly_entity_alive(ecs, chain[0]));
+    bool any = false;
+    for (uint32_t i = 1; i < N; ++i) any |= kly_entity_alive(ecs, chain[i]);
+    KLY_EXPECT(!any);
+    KLY_EXPECT(kly_entity_alive(ecs, bystander));
+    KLY_EXPECT_EQ_INT(kly_entity_count(ecs), 2);
+    kly_free(chain);
+    kly_ecs_destroy(ecs);
+}
+
 #define MARKED_FIELDS(F) F(uint64_t, tick, KLY_NONE) F(uint64_t, check, KLY_NONE)
 KLY_COMPONENT(Marked, MARKED_FIELDS)
 KLY_COMPONENT_IMPL(Marked, MARKED_FIELDS)

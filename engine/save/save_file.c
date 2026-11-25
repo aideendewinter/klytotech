@@ -190,6 +190,7 @@ typedef struct Loader {
     KlySaveReport *rep;
     KlyMap seen_lines;
     KlyStrBuf scratch;
+    bool rolling_back; /* loading the pre-load snapshot: no snapshot of its own */
 } Loader;
 
 /* Appends each distinct line of `text` to the report once. */
@@ -330,6 +331,16 @@ static bool load(Loader *L, const uint8_t *data, size_t size) {
         return false;
     }
 
+    /* Registered chunks are read after the commit, and a read can still fail
+     * (no validate hook, or one that disagrees with read). A snapshot of the
+     * current state, taken first, is loaded back in that case, so a failed
+     * load never leaves the save partly applied. */
+    KlyBinWriter undo = { 0 };
+    bool has_undo = false;
+    for (uint32_t k = 0; k < s->chunks.len && !L->rolling_back && !has_undo; ++k)
+        for (uint32_t i = 0; i < chunks.len && !has_undo; ++i) has_undo = chunks.data[i].id == s->chunks.data[k].id;
+    if (has_undo) kly_save_write_mem(s, &undo);
+
     /* ---- commit ---- */
     SavePayload gl = { 0 };
     if (global) save_payload_parse_global(global->p, global->n, &gl);
@@ -416,11 +427,10 @@ static bool load(Loader *L, const uint8_t *data, size_t size) {
         KlyBinReader cr = kly_bin_reader(found->p, found->n);
         kly_sb_clear(&L->scratch);
         if (!d->read(d->user, &cr, &L->scratch)) {
-            /* Past the commit: only chunks without a validate hook (or with
-             * one that disagrees with read) get here. */
-            snprintf(L->rep->error, sizeof L->rep->error, "chunk '%s' failed to load after the commit: %s",
-                     d->name, kly_sb_cstr(&L->scratch));
-            kly_log_error("save: %s", L->rep->error);
+            /* Only chunks without a validate hook (or with one that
+             * disagrees with read) get here: rolled back below. */
+            snprintf(L->rep->error, sizeof L->rep->error, "chunk '%s' failed to load: %s", d->name,
+                     kly_sb_cstr(&L->scratch));
             ok = false;
         } else {
             report_lines(L, kly_sb_cstr(&L->scratch), L->scratch.len);
@@ -430,6 +440,16 @@ static bool load(Loader *L, const uint8_t *data, size_t size) {
     save_payload_free(&gl);
     kly_map_free(&zone_keys);
     kly_vec_free(&chunks);
+    if (!ok && has_undo) {
+        KlySaveReport back_rep = { 0 };
+        Loader back = { .s = s, .rep = &back_rep, .rolling_back = true };
+        if (!load(&back, undo.bytes.data, undo.bytes.len))
+            kly_log_error("save: restoring the state before a failed load failed too: %s", back_rep.error);
+        kly_map_free(&back.seen_lines);
+        kly_sb_free(&back.scratch);
+        kly_save_report_free(&back_rep);
+    }
+    kly_bin_free(&undo);
     return ok;
 }
 

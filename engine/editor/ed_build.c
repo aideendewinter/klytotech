@@ -48,6 +48,9 @@ struct EdBuild {
     bool hover_valid;
     void *section_glue;
     KlyVec(KlyCellBox) dirty_boxes;
+    /* The last zone section read: what it overwrote, for discard. */
+    KlyZoneKey read_zone;
+    KlyVec(KlyTileChange) read_undo;
 };
 
 const char *kly_editor_build_tool_name(KlyEditorBuildTool t) {
@@ -92,17 +95,44 @@ static void section_write(void *user, KlyZoneKey zone, KlyKdlDoc *doc, KlyKdlNod
     kly_tile_section_write_kdl(b->grid, &b->ts, &s, doc, node);
 }
 
+static void merge_read_tile(void *user, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell c) {
+    EdBuild *b = user;
+    KlyTileCell before = kly_tile_grid_get(b->grid, x, y, z, layer);
+    kly_vec_push(&b->read_undo, ((KlyTileChange){ kly_iv3(x, y, z), layer, before, c }));
+    kly_tile_grid_set(b->grid, x, y, z, layer, c);
+}
+
+/* Reads into a scratch grid, then merges it, remembering what each tile
+ * replaced so a discard can put it back. */
 static bool section_read(void *user, KlyZoneKey zone, const KlyKdlNode *node, KlyStrBuf *err) {
     EdBuild *b = user;
-    (void)zone;
+    kly_vec_clear(&b->read_undo);
+    b->read_zone = 0;
     const KlyKdlNode *t = kly_kdl_child(node, "tiles");
     if (!t) return true;
     KlyTilesetError e = { 0 };
-    if (!kly_tile_section_read_kdl(b->grid, &b->ts, t, &e)) {
+    KlyTileGrid *tmp = kly_tile_grid_create();
+    if (!kly_tile_section_read_kdl(tmp, &b->ts, t, &e)) {
         if (err) kly_sb_appendf(err, "tiles: %s", e.msg);
+        kly_tile_grid_destroy(tmp);
         return false;
     }
+    KlyCellBox box;
+    if (kly_tile_grid_bounds(tmp, &box)) kly_tile_grid_visit(tmp, box, merge_read_tile, b);
+    kly_tile_grid_destroy(tmp);
+    b->read_zone = zone;
     return true;
+}
+
+static void section_discard(void *user, KlyZoneKey zone) {
+    EdBuild *b = user;
+    if (zone != b->read_zone) return;
+    for (uint32_t i = b->read_undo.len; i-- > 0;) {
+        const KlyTileChange *c = &b->read_undo.data[i];
+        kly_tile_grid_set(b->grid, c->cell.x, c->cell.y, c->cell.z, c->layer, c->before);
+    }
+    kly_vec_clear(&b->read_undo);
+    b->read_zone = 0;
 }
 
 /* ---- lifetime ---- */
@@ -137,7 +167,7 @@ EdBuild *ed_build_create(KlyEditor *ed) {
     b->grid = kly_tile_grid_create();
     b->build = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &b->ts, .grid = b->grid, .seed = b->seed });
     b->tile = 0;
-    b->section_glue = ed_register_zone_section(ed, "tiles", section_write, section_read, b);
+    b->section_glue = ed_register_zone_section(ed, "tiles", section_write, section_read, section_discard, b);
     return b;
 }
 
@@ -148,6 +178,7 @@ void ed_build_destroy(EdBuild *b) {
     kly_tileset_free(&b->ts);
     kly_free(b->section_glue);
     kly_vec_free(&b->dirty_boxes);
+    kly_vec_free(&b->read_undo);
     kly_free(b);
 }
 

@@ -65,9 +65,18 @@ typedef uint64_t KlyZoneKey;
  * readers to leave and readers wait for an edit in progress. Hold it only
  * around the reads, never across long work, and copy out what is needed
  * (kly_world_zone_cells returns internal storage, valid only while held).
- * The main thread needs no lock to read; readers may nest. */
+ * The main thread needs no lock to read; readers may nest.
+ *
+ * Authored and portal edges are covered the same way (their mutators take
+ * the lock). World extras and the project's link extras are edited
+ * directly by their owners: an edit of them brackets itself with
+ * kly_project_write_lock / unlock (exclusive; nests, and the writing thread
+ * may read under it), so job threads (zone generators read their
+ * parameters there) never see a half-edited document. */
 void kly_world_read_lock(KlyWorld *w);
 void kly_world_read_unlock(KlyWorld *w);
+void kly_project_write_lock(KlyProject *p);
+void kly_project_write_unlock(KlyProject *p);
 
 /* ---- location IDs ------------------------------------------------------ */
 
@@ -156,7 +165,8 @@ bool kly_world_cell_size_valid(KlyIVec3 size);
 /* Free-form top-level nodes written verbatim into the .kworld file, in
  * insertion order: generator regions ("generator"), the environment
  * ("environment"), in-world portal links ("portal"), and any node the world
- * module does not understand when reading. Owners edit this doc directly. */
+ * module does not understand when reading. Owners edit this doc directly,
+ * under kly_project_write_lock; job threads read it under the reader lock. */
 KlyKdlDoc *kly_world_extras(KlyWorld *w);
 
 /* Worlds paired for shifts (same cell size). mirror = tier the partner's

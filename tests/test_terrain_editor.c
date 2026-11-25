@@ -139,6 +139,68 @@ KLY_TEST(terrain_editor_scatters_foliage_into_zones) {
     edt_fini(&t);
 }
 
+/* A zone read that fails after the editor's tiles and foliage sections were
+ * read takes both back out (their discard hooks), leaving the editor as it
+ * was before the read. */
+static bool failing_section_read(void *user, KlyWorld *w, KlyZoneKey zone, const KlyKdlNode *node, KlyStrBuf *err) {
+    (void)user, (void)w, (void)zone, (void)node;
+    kly_sb_append_c(err, "always fails");
+    return false;
+}
+
+KLY_TEST(terrain_editor_failed_zone_read_discards_tiles_and_foliage) {
+    EdT t;
+    edt_init(&t, "terrain-discard", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Meadow", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyWorld *w = kly_editor_world(t.ed);
+    KlyTerrainSettings s = kly_terrain_settings_default();
+    s.foliage_count = 1;
+    s.foliage[0] = (KlyFoliageType){ .name = "tuft", .layer = 0, .density = 0.05f, .max_slope_deg = 60, .min_height = -100,
+                                     .max_height = 100, .min_scale = 1, .max_scale = 1, .size = 0.5f, .shape = KLY_FOLIAGE_GRASS,
+                                     .color = { 0.3f, 0.6f, 0.2f, 1 } };
+    kly_terrain_settings_to_world(w, &s);
+    KLY_EXPECT(kly_editor_save(t.ed));
+    char root[600];
+    snprintf(root, sizeof root, "%s", kly_editor_project_root(t.ed));
+    kly_editor_close_project(t.ed);
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    w = kly_editor_world(t.ed);
+    KlyZoneKey zone = kly_editor_active_zone(t.ed);
+    /* state A: a room and scattered foliage, written to text */
+    KlyVec2 p[1] = { { 64, 64 } };
+    KlyTerrainBrush flat = tbrush(KLY_TERRAIN_RAISE, 4, 0.1f);
+    kly_editor_terrain_stroke(t.ed, &flat, p, 1, NULL);
+    KLY_REQUIRE(kly_editor_build_apply(t.ed, KLY_BUILD_ROOM, kly_iv3(2, 0, 2), kly_iv3(6, 0, 6)));
+    uint32_t n = kly_editor_terrain_scatter(t.ed);
+    KLY_REQUIRE(n > 0);
+    KLY_REQUIRE(kly_editor_build_status(t.ed).tiles > 0);
+    KlyStrBuf text = { 0 };
+    KLY_REQUIRE(kly_zone_write(w, zone, &text));
+    KLY_REQUIRE(strstr(kly_sb_cstr(&text), "section \"tiles\"") && strstr(kly_sb_cstr(&text), "section \"foliage\""));
+    /* state B: neither */
+    KLY_EXPECT(kly_editor_undo(t.ed)); /* scatter */
+    KLY_EXPECT(kly_editor_undo(t.ed)); /* room */
+    uint32_t stored;
+    kly_terrain_foliage(kly_editor_terrain(t.ed), zone, &stored);
+    KLY_REQUIRE(stored == 0 && kly_editor_build_status(t.ed).tiles == 0);
+    /* reading A plus a section that fails leaves B */
+    KLY_REQUIRE(kly_project_register_zone_section(kly_editor_project(t.ed),
+                                                  &(KlyZoneSectionDesc){ .name = "zz-fails", .read = failing_section_read }));
+    kly_sb_append_c(&text, "section \"zz-fails\"\n");
+    KlyStrBuf err = { 0 };
+    KlyLogLevel level = kly_log_get_level();
+    kly_log_set_level((KlyLogLevel)(KLY_LOG_ERROR + 1));
+    KLY_EXPECT(!kly_zone_read(w, zone, kly_str(kly_sb_cstr(&text)), "test.kzone", &err));
+    kly_log_set_level(level);
+    KLY_EXPECT(strstr(kly_sb_cstr(&err), "always fails") != NULL);
+    kly_terrain_foliage(kly_editor_terrain(t.ed), zone, &stored);
+    KLY_EXPECT_EQ_INT(stored, 0);
+    KLY_EXPECT_EQ_U64(kly_editor_build_status(t.ed).tiles, 0);
+    kly_sb_free(&err);
+    kly_sb_free(&text);
+    edt_fini(&t);
+}
+
 KLY_TEST(terrain_editor_panel_and_viewport_render) {
     EdT t;
     edt_init(&t, "terrain-shot", 1280, 800, true);

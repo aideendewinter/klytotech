@@ -184,7 +184,7 @@ static bool resolve_pair(KlyProject *p, KlyZoneKey from, KlyZoneKey to, KlyWorld
     return true;
 }
 
-bool kly_project_edge_set(KlyProject *p, KlyZoneKey from, KlyZoneKey to, KlyEdgeLevel level) {
+static bool edge_set(KlyProject *p, KlyZoneKey from, KlyZoneKey to, KlyEdgeLevel level) {
     KlyWorld *wf, *wt;
     Zone *zf, *zt;
     if ((unsigned)level > KLY_EDGE_FULL || !resolve_pair(p, from, to, &wf, &zf, &wt, &zt)) return false;
@@ -200,18 +200,32 @@ bool kly_project_edge_set(KlyProject *p, KlyZoneKey from, KlyZoneKey to, KlyEdge
     return true;
 }
 
+/* The edge mutators take the reader lock exclusively, like the zone edits,
+ * so job threads reading edges under kly_world_read_lock see none half
+ * done. */
+bool kly_project_edge_set(KlyProject *p, KlyZoneKey from, KlyZoneKey to, KlyEdgeLevel level) {
+    world_write_begin(p);
+    bool ok = edge_set(p, from, to, level);
+    world_write_end(p);
+    return ok;
+}
+
 bool kly_project_edge_set_symmetric(KlyProject *p, KlyZoneKey a, KlyZoneKey b, KlyEdgeLevel level) {
-    return kly_project_edge_set(p, a, b, level) && kly_project_edge_set(p, b, a, level);
+    world_write_begin(p);
+    bool ok = edge_set(p, a, b, level) && edge_set(p, b, a, level);
+    world_write_end(p);
+    return ok;
 }
 
 bool kly_project_edge_clear(KlyProject *p, KlyZoneKey from, KlyZoneKey to) {
     KlyWorld *wf, *wt;
     Zone *zf, *zt;
-    if (!resolve_pair(p, from, to, &wf, &zf, &wt, &zt)) return false;
-    int32_t i = authored_find(zf, p, zt->key);
-    if (i < 0) return false;
-    kly_vec_remove_at(&zf->edges, (uint32_t)i);
-    return true;
+    world_write_begin(p);
+    bool ok = resolve_pair(p, from, to, &wf, &zf, &wt, &zt);
+    int32_t i = ok ? authored_find(zf, p, zt->key) : -1;
+    if (i >= 0) kly_vec_remove_at(&zf->edges, (uint32_t)i);
+    world_write_end(p);
+    return i >= 0;
 }
 
 /* ---- portal edges ---- */
@@ -255,19 +269,23 @@ static bool portal_remove_one(KlyProject *p, KlyZoneKey from, KlyZoneKey to, Kly
 bool kly_project_portal_edge_add(KlyProject *p, KlyZoneKey from, KlyZoneKey to, KlyEdgeLevel level,
                                  bool bidirectional) {
     if ((unsigned)level > KLY_EDGE_FULL) return false;
-    if (!portal_add_one(p, from, to, level)) return false;
-    if (bidirectional && !portal_add_one(p, to, from, level)) {
+    world_write_begin(p);
+    bool ok = portal_add_one(p, from, to, level);
+    if (ok && bidirectional && !portal_add_one(p, to, from, level)) {
         portal_remove_one(p, from, to, level);
-        return false;
+        ok = false;
     }
-    return true;
+    world_write_end(p);
+    return ok;
 }
 
 bool kly_project_portal_edge_remove(KlyProject *p, KlyZoneKey from, KlyZoneKey to, KlyEdgeLevel level,
                                     bool bidirectional) {
     if ((unsigned)level > KLY_EDGE_FULL) return false;
+    world_write_begin(p);
     bool ok = portal_remove_one(p, from, to, level);
     if (bidirectional) ok = portal_remove_one(p, to, from, level) && ok;
+    world_write_end(p);
     return ok;
 }
 

@@ -77,9 +77,15 @@ Module dependency order (a module may only include headers of modules to its lef
 - Every module ships with a suite. Test pure logic exhaustively; GPU code runs
   headless on lavapipe (`VK_ICD_FILENAMES` / Mesa's llvmpipe) when available
   and skips cleanly otherwise.
-- Windowed swapchain tests need a display and skip without one (or with
-  `KLY_HEADLESS=1`). CI runs them on Xvfb; locally:
-  `xvfb-run -a tools/test.sh -Dfilter=rhi -Dtest-filter=windowed`.
+- Windowed tests (names containing `windowed`: the RHI swapchain, the
+  runtime's window mode / vsync / foliage density) need a display and skip
+  without one (or with `KLY_HEADLESS=1`); `KLY_TEST_REQUIRE_WINDOW=1` turns
+  those skips into failures. CI runs them on Xvfb and on a Windows runner with
+  lavapipe; locally:
+  `xvfb-run -a tools/test.sh -Dfilter=rhi -Dtest-filter=windowed` (and
+  `-Dfilter=terrain_runtime`). On Windows run the test executables from a
+  desktop session: processes started through WSL interop may land in session
+  0, which has no visible desktop to present to.
 - `tools/test.sh` (zig build test) and `tools/sanitize.sh` (ASan + UBSan, system
   compiler) must both pass before committing.
 - Determinism tests compare `kly_ecs_state_hash` or module-specific hashes across

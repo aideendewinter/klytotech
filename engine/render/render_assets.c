@@ -4,9 +4,9 @@
 #include "kly/render_assets.h"
 
 #include "render_internal.h"
-
 #include "kly/thread.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 
 /* A shader graph's compiled data and a material file, by asset GUID. */
@@ -22,21 +22,40 @@ typedef struct SceneMatFile {
     bool overridden;
 } SceneMatFile;
 
+/* A mapped cooked file shared by the snapshots that list it. */
+typedef struct SceneFile {
+    _Atomic uint32_t refs;
+    KlyMappedFile file;
+} SceneFile;
+
 typedef struct SceneModel {
     uint64_t guid;
-    KlyMappedFile file;
+    SceneFile *file;
     KlyModelView view;
 } SceneModel;
 
+typedef struct SceneImage {
+    uint64_t guid, cook_key;
+    SceneFile *file;
+} SceneImage;
+
+/* What cooks and bakes read on job threads: the mapped models and cooked
+ * images. Immutable once published; a refresh that changes anything
+ * publishes a new set, and a job keeps the set it started with (and the
+ * mappings in it) alive until it is done, so a recook or a refresh during
+ * a bake never pulls data from under it. */
+typedef struct SceneSet {
+    _Atomic uint32_t refs;
+    KlyVec(SceneModel) models;
+    KlyMap index;       /* guid -> index + 1 */
+    KlyVec(SceneImage) images;
+    KlyMap image_index; /* guid -> index + 1 */
+} SceneSet;
+
 struct KlySceneAssets {
     KlyAssetDb *db;
-    KlyVec(SceneModel) models;
-    KlyMap index; /* guid -> index + 1 */
-    /* cooked image paths by GUID, refreshed on the main thread with the
-     * models, so HLOD atlas bakes (job threads) map images without
-     * touching the database */
-    KlyVec(char *) image_paths;
-    KlyMap image_index; /* guid -> index + 1 */
+    SceneSet *set;      /* current; replaced by refresh (main thread) */
+    KlyMutex set_lock;  /* guards the pointer swap against job acquires */
     KlyVec(SceneShader) shaders;
     KlyVec(SceneMatFile) matfiles;
     uint64_t mat_gen;
@@ -119,19 +138,85 @@ struct KlySceneHlod {
 /* Maps models cooked since the last call and remaps recooked ones (their
  * cook key changed): the hot-reload hook. Zones already uploaded keep their
  * own GPU copy, so dropping an old mapping never affects what is drawn. */
-static void note_image(KlySceneAssets *a, const KlyAssetInfo *info) {
-    KlyStrBuf sb = { 0 };
-    if (kly_assets_cooked_path(a->db, info->ref, &sb)) {
-        uint64_t at = kly_map_get_or(&a->image_index, info->ref, 0);
-        if (at && strcmp(a->image_paths.data[at - 1], kly_sb_cstr(&sb)) != 0) {
-            kly_free(a->image_paths.data[at - 1]);
-            a->image_paths.data[at - 1] = kly_strdup(kly_sb_cstr(&sb));
-        } else if (!at) {
-            kly_vec_push(&a->image_paths, kly_strdup(kly_sb_cstr(&sb)));
-            kly_map_set(&a->image_index, info->ref, a->image_paths.len);
-        }
+static SceneFile *file_ref(SceneFile *f) {
+    atomic_fetch_add(&f->refs, 1);
+    return f;
+}
+
+static void file_release(SceneFile *f) {
+    if (!f || atomic_fetch_sub(&f->refs, 1) != 1) return;
+    kly_cooked_unmap(&f->file);
+    kly_free(f);
+}
+
+static SceneSet *set_new(const SceneSet *from) {
+    SceneSet *s = KLY_NEW(SceneSet);
+    atomic_init(&s->refs, 1);
+    if (!from) return s;
+    kly_vec_foreach(const SceneModel, m, &from->models) {
+        SceneModel c = *m;
+        file_ref(c.file);
+        kly_vec_push(&s->models, c);
+        kly_map_set(&s->index, c.guid, s->models.len);
     }
-    kly_sb_free(&sb);
+    kly_vec_foreach(const SceneImage, im, &from->images) {
+        SceneImage c = *im;
+        file_ref(c.file);
+        kly_vec_push(&s->images, c);
+        kly_map_set(&s->image_index, c.guid, s->images.len);
+    }
+    return s;
+}
+
+static void set_release(const SceneSet *cs) {
+    SceneSet *s = (SceneSet *)cs;
+    if (!s || atomic_fetch_sub(&s->refs, 1) != 1) return;
+    kly_vec_foreach(SceneModel, m, &s->models) file_release(m->file);
+    kly_vec_foreach(SceneImage, im, &s->images) file_release(im->file);
+    kly_vec_free(&s->models);
+    kly_map_free(&s->index);
+    kly_vec_free(&s->images);
+    kly_map_free(&s->image_index);
+    kly_free(s);
+}
+
+/* The current set, kept alive for the caller (any thread). */
+static const SceneSet *set_acquire(const KlySceneAssets *a) {
+    if (!a) return NULL;
+    KlySceneAssets *m = (KlySceneAssets *)a;
+    kly_mutex_lock(&m->set_lock);
+    SceneSet *s = m->set;
+    if (s) atomic_fetch_add(&s->refs, 1);
+    kly_mutex_unlock(&m->set_lock);
+    return s;
+}
+
+static SceneFile *map_file(KlyAssetDb *db, uint64_t ref) {
+    SceneFile *f = KLY_NEW(SceneFile);
+    if (!kly_assets_map(db, ref, &f->file)) {
+        kly_free(f);
+        return NULL;
+    }
+    atomic_init(&f->refs, 1);
+    return f;
+}
+
+/* Maps a cooked image whose cook changed into the set being built. */
+static bool note_image(KlySceneAssets *a, SceneSet *s, const KlyAssetInfo *info) {
+    if (info->cook_state != KLY_COOK_READY || !info->cook_key) return false;
+    uint64_t at = kly_map_get_or(&s->image_index, info->ref, 0);
+    if (at && s->images.data[at - 1].cook_key == info->cook_key) return false;
+    SceneFile *f = map_file(a->db, info->ref);
+    if (!f) return false;
+    if (at) {
+        file_release(s->images.data[at - 1].file);
+        s->images.data[at - 1].file = f;
+        s->images.data[at - 1].cook_key = info->cook_key;
+    } else {
+        kly_vec_push(&s->images, ((SceneImage){ info->ref, info->cook_key, f }));
+        kly_map_set(&s->image_index, info->ref, s->images.len);
+    }
+    return true;
 }
 
 static SceneShader *find_shader(const KlySceneAssets *a, uint64_t guid) {
@@ -199,31 +284,42 @@ static bool map_material_asset(KlySceneAssets *a, const KlyAssetInfo *info, bool
 
 static uint32_t map_new_models(KlySceneAssets *a, bool models) {
     if (!a->db) return 0;
-    uint32_t changed = 0;
+    uint32_t changed = 0, set_changed = 0;
+    SceneSet *s = set_new(a->set); /* published only when something changed */
     KlyAssetType graph_type = kly_assets_registered_type("kgraph"), mat_type = kly_assets_registered_type("kmat");
     for (uint32_t i = 0, n = kly_assets_count(a->db); i < n; ++i) {
         KlyAssetInfo info;
         if (!kly_assets_at(a->db, i, &info)) continue;
-        if (info.type == KLY_ASSET_IMAGE) note_image(a, &info);
+        if (info.type == KLY_ASSET_IMAGE) set_changed += note_image(a, s, &info);
         if (graph_type != KLY_ASSET_UNKNOWN && info.type == graph_type) changed += map_material_asset(a, &info, true);
         if (mat_type != KLY_ASSET_UNKNOWN && info.type == mat_type) changed += map_material_asset(a, &info, false);
         if (info.type != KLY_ASSET_MODEL || !models) continue;
-        uint64_t have = kly_map_get_or(&a->index, info.ref, 0);
-        if (have && a->models.data[have - 1].view.header->cook_key == info.cook_key) continue;
-        SceneModel m = { .guid = info.ref };
-        if (!kly_assets_map(a->db, info.ref, &m.file)) continue;
-        if (!kly_cooked_model_view(m.file.data, m.file.size, &m.view)) {
-            kly_cooked_unmap(&m.file);
+        uint64_t have = kly_map_get_or(&s->index, info.ref, 0);
+        if (have && s->models.data[have - 1].view.header->cook_key == info.cook_key) continue;
+        SceneModel m = { .guid = info.ref, .file = map_file(a->db, info.ref) };
+        if (!m.file) continue;
+        if (!kly_cooked_model_view(m.file->file.data, m.file->file.size, &m.view)) {
+            file_release(m.file);
             continue;
         }
         if (have) {
-            kly_cooked_unmap(&a->models.data[have - 1].file);
-            a->models.data[have - 1] = m;
+            file_release(s->models.data[have - 1].file);
+            s->models.data[have - 1] = m;
         } else {
-            kly_vec_push(&a->models, m);
-            kly_map_set(&a->index, m.guid, a->models.len);
+            kly_vec_push(&s->models, m);
+            kly_map_set(&s->index, m.guid, s->models.len);
         }
         changed++;
+        set_changed++;
+    }
+    if (set_changed || !a->set) {
+        kly_mutex_lock(&a->set_lock);
+        SceneSet *old = a->set;
+        a->set = s;
+        kly_mutex_unlock(&a->set_lock);
+        set_release(old);
+    } else {
+        set_release(s);
     }
     return changed;
 }
@@ -231,20 +327,18 @@ static uint32_t map_new_models(KlySceneAssets *a, bool models) {
 KlySceneAssets *kly_scene_assets_create(KlyAssetDb *db) {
     KlySceneAssets *a = KLY_NEW(KlySceneAssets);
     a->db = db;
+    kly_mutex_init(&a->set_lock);
     kly_mutex_init(&a->lock);
     kly_cond_init(&a->cond);
+    a->set = set_new(NULL);
     map_new_models(a, true);
     return a;
 }
 
 void kly_scene_assets_destroy(KlySceneAssets *a) {
     if (!a) return;
-    kly_vec_foreach(SceneModel, m, &a->models) kly_cooked_unmap(&m->file);
-    kly_vec_free(&a->models);
-    kly_map_free(&a->index);
-    kly_vec_foreach(char *, p, &a->image_paths) kly_free(*p);
-    kly_vec_free(&a->image_paths);
-    kly_map_free(&a->image_index);
+    set_release(a->set);
+    kly_mutex_destroy(&a->set_lock);
     kly_vec_foreach(SceneShader, s, &a->shaders) kly_material_shader_free(&s->data);
     kly_vec_free(&a->shaders);
     kly_vec_foreach(SceneMatFile, m, &a->matfiles) kly_material_file_free(&m->file);
@@ -270,10 +364,13 @@ uint32_t kly_scene_assets_refresh_materials(KlySceneAssets *a) {
     return n;
 }
 
-static const SceneModel *model(const KlySceneAssets *a, uint64_t guid) {
-    uint64_t i = kly_map_get_or(&a->index, guid, 0);
-    return i ? &a->models.data[i - 1] : NULL;
+static const SceneModel *set_model(const SceneSet *s, uint64_t guid) {
+    uint64_t i = s ? kly_map_get_or(&s->index, guid, 0) : 0;
+    return i ? &s->models.data[i - 1] : NULL;
 }
+
+/* Main thread: the current set needs no reference. */
+static const SceneModel *model(const KlySceneAssets *a, uint64_t guid) { return set_model(a->set, guid); }
 
 bool kly_scene_assets_has_model(const KlySceneAssets *a, uint64_t guid) { return a && model(a, guid) != NULL; }
 
@@ -354,7 +451,7 @@ uint32_t kly_scene_assets_apply_shader(KlySceneAssets *a, KlyRenderer *r, uint64
     return kly_renderer_material_shader_set(r, graph,
                                             &(KlyMaterialShaderDesc){ s->data.spirv, s->data.spirv_size, tag, name, s->data.flags });
 }
-uint32_t kly_scene_assets_model_count(const KlySceneAssets *a) { return a ? a->models.len : 0; }
+uint32_t kly_scene_assets_model_count(const KlySceneAssets *a) { return a && a->set ? a->set->models.len : 0; }
 
 bool kly_scene_assets_mesh_bounds(const KlySceneAssets *a, uint64_t guid, uint32_t mesh, KlyAabb *out) {
     const SceneModel *m = a ? model(a, guid) : NULL;
@@ -551,7 +648,8 @@ typedef struct MeshSet {
     MatTable mt;
 } MeshSet;
 
-static void mesh_set_build(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count, MeshSet *ms) {
+static void mesh_set_build(const KlySceneAssets *a, const SceneSet *set, const KlySceneInstance *inst, uint32_t count,
+                           MeshSet *ms) {
     memset(ms, 0, sizeof *ms);
     for (uint32_t i = 0; i < count; ++i) {
         uint64_t key = kly_hash_combine(inst[i].model, inst[i].mesh);
@@ -562,7 +660,7 @@ static void mesh_set_build(const KlySceneAssets *a, const KlySceneInstance *inst
             if (ms->keys.data[k] == key) found = k;
         if (found == UINT32_MAX) {
             MeshArrays ar = { 0 };
-            const SceneModel *m = a ? model(a, inst[i].model) : NULL;
+            const SceneModel *m = set_model(set, inst[i].model);
             uint32_t om = over ? override_material(&ms->mt, a, inst[i].material) : UINT32_MAX;
             if (m && mesh_arrays(a, m, inst[i].mesh, &ms->mt, &ar, om)) {
                 kly_vec_push(&ms->arrays, ar);
@@ -611,7 +709,9 @@ KlySceneBatch *kly_scene_cook(const KlySceneAssets *a, const KlySceneInstance *i
 
 static KlySceneBatch *scene_cook(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count) {
     MeshSet ms;
-    mesh_set_build(a, inst, count, &ms);
+    const SceneSet *set = set_acquire(a);
+    mesh_set_build(a, set, inst, count, &ms);
+    set_release(set); /* the arrays are copies */
     KlyVec(KlyCookMesh) meshes = { 0 };
     KlyVec(KlyCookInstance) ci = { 0 };
     for (uint32_t i = 0; i < ms.arrays.len; ++i)
@@ -693,15 +793,15 @@ static bool atlas_image(const SceneAtlas *at, uint64_t key, CpuImage *out) {
     return false;
 }
 
-static bool load_cpu_image(const KlySceneAssets *a, uint64_t guid, KlySceneHlod *const *children, uint32_t nchildren,
+static bool load_cpu_image(const SceneSet *set, uint64_t guid, KlySceneHlod *const *children, uint32_t nchildren,
                            CpuImage *out) {
     memset(out, 0, sizeof *out);
     if (!guid) return false;
     for (uint32_t c = 0; c < nchildren; c++)
         if (atlas_image(&children[c]->atlas, guid, out)) return true;
-    uint64_t at = a ? kly_map_get_or(&a->image_index, guid, 0) : 0;
-    KlyMappedFile f;
-    if (!at || !kly_cooked_map(a->image_paths.data[at - 1], &f)) return false;
+    uint64_t at = set ? kly_map_get_or(&set->image_index, guid, 0) : 0;
+    if (!at) return false;
+    const KlyMappedFile f = set->images.data[at - 1].file->file; /* the set keeps it mapped */
     KlyImageView iv;
     bool ok = false;
     if (kly_cooked_image_view(f.data, f.size, &iv) && iv.info->mip_count) {
@@ -720,7 +820,6 @@ static bool load_cpu_image(const KlySceneAssets *a, uint64_t guid, KlySceneHlod 
         if (ok) out->view = (KlyAtlasImage){ w, h, out->rgba };
         else kly_free(out->rgba), out->rgba = NULL;
     }
-    kly_cooked_unmap(&f);
     return ok;
 }
 
@@ -728,7 +827,7 @@ static bool load_cpu_image(const KlySceneAssets *a, uint64_t guid, KlySceneHlod 
  * material (0), the atlas drawn alpha-blended (1, the baked transparent
  * sources), then the source materials (still referenced, as material + 2,
  * only by triangles the bake couldn't place). */
-static void hlod_atlas(const KlySceneAssets *a, KlySceneHlod *h, KlySceneHlod *const *children, uint32_t nchildren) {
+static void hlod_atlas(const SceneSet *set, KlySceneHlod *h, KlySceneHlod *const *children, uint32_t nchildren) {
     if (!h->mesh.index_count || !h->mat_count) return;
     uint32_t nsrc = h->mat_count;
     KlyHlodAtlasMaterial *am = KLY_NEW_ARRAY(KlyHlodAtlasMaterial, h->mat_count);
@@ -741,7 +840,7 @@ static void hlod_atlas(const KlySceneAssets *a, KlySceneHlod *h, KlySceneHlod *c
         static const int slots[5] = { TEX_BASE, TEX_NORMAL, TEX_MR, TEX_OCCLUSION, TEX_EMISSIVE };
         KlyAtlasImage *views[5] = { &am[m].base, &am[m].normal, &am[m].metal_rough, &am[m].occlusion, &am[m].emissive };
         for (int k = 0; k < 5; k++)
-            if (load_cpu_image(a, sm->tex[slots[k]], children, nchildren, &imgs[m * 5 + k])) *views[k] = imgs[m * 5 + k].view;
+            if (load_cpu_image(set, sm->tex[slots[k]], children, nchildren, &imgs[m * 5 + k])) *views[k] = imgs[m * 5 + k].view;
     }
     KlyHlodAtlas atlas;
     if (kly_hlod_bake_atlas(&h->mesh, am, h->mat_count, HLOD_ATLAS_SIZE, &atlas)) {
@@ -816,7 +915,8 @@ KlySceneHlod *kly_scene_hlod_bake_parts(const KlySceneAssets *a, const KlySceneI
 static KlySceneHlod *hlod_bake_parts(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count,
                                      const KlySceneMeshPart *parts, uint32_t part_count) {
     MeshSet ms;
-    mesh_set_build(a, inst, count, &ms);
+    const SceneSet *set = set_acquire(a); /* one snapshot for the geometry and the atlas */
+    mesh_set_build(a, set, inst, count, &ms);
     KlyVec(KlyHlodSource) src = { 0 };
     for (uint32_t i = 0; i < count; ++i)
         if (ms.of_instance.data[i] != UINT32_MAX)
@@ -842,9 +942,10 @@ static KlySceneHlod *hlod_bake_parts(const KlySceneAssets *a, const KlySceneInst
             h = NULL;
         } else {
             h->mats = take_mats(&ms.mt, &h->mat_count);
-            hlod_atlas(a, h, NULL, 0);
+            hlod_atlas(set, h, NULL, 0);
         }
     }
+    set_release(set);
     kly_free(subs);
     kly_vec_free(&src);
     mesh_set_free(&ms);

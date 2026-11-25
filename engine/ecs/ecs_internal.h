@@ -101,6 +101,13 @@ typedef struct System {
     KlyVec(CmdBuf *) bufs;  /* one per batch while running */
 } System;
 
+/* A table holding a pair with some target (a node of KlyEcs.target_tables). */
+typedef struct TargetTable {
+    uint32_t table;
+    uint32_t next;  /* next node + 1, 0 = end */
+    KlyId pair;
+} TargetTable;
+
 struct KlyEcs {
     KlyTypeRegistry *types;
     KlyJobSystem *jobs;
@@ -109,6 +116,11 @@ struct KlyEcs {
     U32Vec sparse_ids;      /* components stored in sparse sets, registration order */
     KlyVec(Table) tables;
     KlyMap table_by_hash;   /* hash -> first table index */
+    /* Pair target index -> first node in target_uses + 1: the tables holding
+     * a pair with that target, so deleting a target doesn't scan every table
+     * (a long ChildOf chain makes one table per link). */
+    KlyMap target_tables;
+    KlyVec(TargetTable) target_uses;
     KlyVec(Record) records; /* indexed by entity index; [0] unused */
     U32Vec free_list;
     uint32_t alive_count;
