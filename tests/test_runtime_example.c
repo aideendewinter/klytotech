@@ -3,6 +3,8 @@
  * one (lavapipe in CI). */
 #include "runtime_fixtures.h"
 
+#include "kly/timeline.h"
+
 #include <stdlib.h>
 
 #include "../examples/jac/gen_jac.c"
@@ -152,12 +154,27 @@ KLY_TEST(example_animates_the_greeter_and_the_door) {
     /* face the greeter (south-west of the start) */
     KlyTransform *pt = kly_get_mut(ecs, kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID), KlyTransform);
     pt->rot = kly_quat_axis_angle(kly_v3(0, 1, 0), KLY_PI * 0.25f);
-    kly_runtime_run_ticks(rt, 60);
+    kly_runtime_run_ticks(rt, 90);
     KlyEntity g = kly_entity_by_guid(ecs, GREETER_GUID), d = kly_entity_by_guid(ecs, SWING_DOOR_GUID);
     KLY_REQUIRE(g && d);
-    /* a second of simulation: the wave at 1 s, the half-speed door at 0.5 s */
-    KLY_EXPECT_NEAR(kly_get(ecs, g, KlyAnimPlayer)->time, 1.0, 1e-4);
-    KLY_EXPECT_NEAR(kly_get(ecs, d, KlyAnimPlayer)->time, 0.5, 1e-4);
+    /* 1.5 s of simulation: the half-speed door at 0.75 s; the greeter's
+     * animator idles (nobody near: no game module here) while the intro
+     * cutscene's animation track waves over it (wave clip at 1 s: the
+     * shoulder at its highest) */
+    KLY_EXPECT_NEAR(kly_get(ecs, d, KlyAnimPlayer)->time, 0.75, 1e-4);
+    KlyAnimLayerInfo li;
+    KLY_REQUIRE(kly_animator_inspect(kly_runtime_anim(rt), g, &li, 1) == 1);
+    KLY_EXPECT_STR(li.state_name, "idle");
+    KlyEntity intro = kly_entity_by_guid(ecs, INTRO_DIRECTOR_GUID);
+    KLY_REQUIRE(intro != 0);
+    KLY_EXPECT_NEAR(kly_get(ecs, intro, KlyDirector)->time, 1.5, 1e-4);
+    KLY_EXPECT(kly_anim_library_graph(lib, asset_guid("anim/greeter.kgraph")) != NULL);
+    KLY_EXPECT(kly_anim_library_spline(lib, asset_guid("anim/intro_dolly.kspline")) != NULL);
+    /* the dolly camera travels its track (the property track: 0 -> 1 over 4 s) */
+    KlyEntity ic = kly_entity_by_guid(ecs, INTRO_CAMERA_GUID);
+    KLY_REQUIRE(ic != 0);
+    float dp = kly_get(ecs, ic, KlyCamDolly)->position; /* eased (bezier keys): behind linear at 1.5 s */
+    KLY_EXPECT(dp > 0.25f && dp < 1.5f / 4.0f);
     /* the shoulder is raised: the forearm's head is above the shoulder */
     KlyMat4 fore;
     const KlySkeleton *s = kly_anim_library_skeleton(lib, kly_anim_model_skeleton_id(greeter));

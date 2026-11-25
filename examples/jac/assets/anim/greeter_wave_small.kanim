@@ -1,0 +1,15 @@
+kanim version=1 name="greeter_wave_small" guid=15586576082864695711 fps=30.0 start=0.0 end=2.0 loop=#true {
+    channel "bone:Shoulder.euler" index=2 {
+        key 0.0 0.0
+        key 1.0 0.6000000238418579
+        key 2.0 0.0
+    }
+    channel "bone:Forearm.euler" index=2 {
+        key 0.0 0.0
+        key 0.5 0.30000001192092896
+        key 1.0 -0.20000000298023224
+        key 1.5 0.30000001192092896
+        key 2.0 0.0
+    }
+    event 1.0 "wave_peak" value=0.5
+}

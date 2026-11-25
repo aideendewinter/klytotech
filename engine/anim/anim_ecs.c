@@ -34,6 +34,42 @@ const KlyTypeDesc *KlyAnimPlayer__kly_desc(void) {
     return &desc;
 }
 
+/* ---- animator component ---- */
+
+KLY_COMPONENT_IMPL(KlyAnimParamValue, KLY_ANIM_PARAM_VALUE_FIELDS)
+KLY_COMPONENT_IMPL(KlyAnimLayerState, KLY_ANIM_LAYER_STATE_FIELDS)
+
+/* Animators start playing at speed 1, without root motion. */
+KlyTypeId KlyAnimator__kly_type;
+static void animator_ctor(void *ptr, uint32_t count, const KlyTypeDesc *type) {
+    KLY_UNUSED(type);
+    KlyAnimator *p = ptr;
+    for (uint32_t i = 0; i < count; i++) {
+        memset(&p[i], 0, sizeof p[i]);
+        p[i].speed = 1.0f;
+        p[i].playing = true;
+        p[i].root_bone = -1;
+    }
+}
+const KlyTypeDesc *KlyAnimator__kly_desc(void) {
+    typedef KlyAnimator KLY_CUR_TYPE_;
+    static const KlyFieldDesc fields[] = { KLY_ANIMATOR_FIELDS(KLY_DESC_FIELD_) };
+    static const KlyTypeDesc desc = { .name = "KlyAnimator", .kind = KLY_KIND_STRUCT, .size = sizeof(KlyAnimator),
+                                      .align = _Alignof(KlyAnimator), .fields = fields,
+                                      .field_count = KLY_ARRAY_COUNT(fields), .hooks = { .ctor = animator_ctor } };
+    return &desc;
+}
+
+void kly_animator_register(KlyEcs *ecs) {
+    KlyTypeRegistry *types = kly_ecs_types(ecs);
+    KlyTypeId t = kly_types_find(types, "KlyAnimParamValue");
+    KlyAnimParamValue__kly_type = t ? t : kly_types_register(types, KlyAnimParamValue__kly_desc());
+    t = kly_types_find(types, "KlyAnimLayerState");
+    KlyAnimLayerState__kly_type = t ? t : kly_types_register(types, KlyAnimLayerState__kly_desc());
+    if (!kly_component_lookup(ecs, "KlyAnimator")) kly_register(ecs, KlyAnimator);
+    else KlyAnimator__kly_type = (KlyTypeId)kly_component_lookup(ecs, "KlyAnimator");
+}
+
 void kly_anim_register_components(KlyEcs *ecs) {
     if (!kly_component_lookup(ecs, "KlyAnimRig")) kly_register(ecs, KlyAnimRig);
     else KlyAnimRig__kly_type = (KlyTypeId)kly_component_lookup(ecs, "KlyAnimRig");
@@ -47,6 +83,7 @@ void kly_anim_register_components(KlyEcs *ecs) {
     else KlyFlipbook__kly_type = (KlyTypeId)kly_component_lookup(ecs, "KlyFlipbook");
     if (!kly_component_lookup(ecs, "KlyFollowPath")) kly_register(ecs, KlyFollowPath);
     else KlyFollowPath__kly_type = (KlyTypeId)kly_component_lookup(ecs, "KlyFollowPath");
+    kly_animator_register(ecs);
 }
 
 /* ---- per-entity state ---- */
@@ -64,6 +101,24 @@ typedef struct SlotTarget {
 typedef struct AnimEventTmp {
     uint32_t event;          /* index into clip->events */
 } AnimEventTmp;
+
+/* One overlay for the coming tick (kly_anim_set_overlay). */
+typedef struct Overlay {
+    KlyEntity e;
+    uint32_t slot;
+    float weight;
+    bool additive;
+    KlyAnimOverlayClip clips[KLY_ANIM_MAX_OVERLAY_CLIPS];
+    uint32_t count;
+} Overlay;
+
+/* A clip an overlay played on this rig, bound once. */
+typedef struct OverlayBind {
+    uint64_t clip_id;
+    const KlyClip *clip;
+    KlyClipBinding *b;
+    uint32_t *cursors;
+} OverlayBind;
 
 typedef struct RigState {
     KlyEntity e;
@@ -86,6 +141,16 @@ typedef struct RigState {
     SlotTarget *slots;
     uint32_t slot_cap;
     bool driven, fresh, seen;
+    /* animator (KlyAnimator), replacing the player's clip */
+    Animator *animator;
+    uint64_t graph_id;
+    const KlyAnimGraph *graph;
+    /* overlays of this tick (sorted by slot) and their clip bindings */
+    KlyVec(Overlay) overlays;
+    KlyVec(OverlayBind) obinds;
+    KlyPose omix, otmp, oref;
+    bool opose_ready;
+    bool has_root;
     /* tick inputs / outputs */
     float time, speed;
     bool playing, loop;
@@ -114,7 +179,8 @@ struct KlyAnim {
     KlyJobSystem *jobs;
     KlyAnimLibrary *lib;
     uint32_t grain;
-    KlyQuery *q_rig, *q_player, *q_mesh, *q_named, *q_path;
+    KlyQuery *q_rig, *q_player, *q_mesh, *q_named, *q_path, *q_animator;
+    KlyVec(Overlay) pending;       /* overlays for the next tick */
     KlyMap by_entity;              /* entity -> state + 1 */
     KlyVec(RigState *) states;     /* sorted by entity */
     KlyMap mesh_by_entity;
@@ -130,10 +196,23 @@ static void state_free_binding(RigState *s) {
     s->binding = NULL;
     kly_free(s->cursors);
     s->cursors = NULL;
+    kly_vec_foreach(OverlayBind, ob, &s->obinds) {
+        kly_clip_binding_destroy(ob->b);
+        kly_free(ob->cursors);
+    }
+    kly_vec_clear(&s->obinds);
 }
 
 static void state_free(RigState *s) {
     state_free_binding(s);
+    animator_destroy(s->animator);
+    kly_vec_free(&s->overlays);
+    kly_vec_free(&s->obinds);
+    if (s->opose_ready) {
+        kly_pose_free(&s->omix);
+        kly_pose_free(&s->otmp);
+        kly_pose_free(&s->oref);
+    }
     kly_rig_destroy(s->rig);
     kly_pose_free(&s->pose);
     kly_pose_free(&s->prev);
@@ -254,9 +333,9 @@ static void ensure_slots(RigState *s) {
 
 /* Rest values of property slots from the entity's current values, so
  * unanimated components keep them. */
-static void capture_rest(KlyAnim *a, RigState *s) {
+static void capture_rest(KlyAnim *a, RigState *s, uint32_t from) {
     ensure_slots(s);
-    for (uint32_t i = 0; i < kly_rig_slot_count(s->rig); i++) {
+    for (uint32_t i = from; i < kly_rig_slot_count(s->rig); i++) {
         const KlySlot *sl = kly_rig_slot(s->rig, i);
         SlotTarget *st = &s->slots[i];
         st->entity = resolve_entity(a, s->e, sl->entity_path);
@@ -336,6 +415,20 @@ static void rebind(KlyAnim *a, RigState *s, const KlyAnimRig *rc, const KlyAnimP
     s->root_flags = pc ? pc->root_motion : 0;
     s->clip = s->clip_id ? kly_anim_library_clip(a->lib, s->clip_id) : NULL;
     s->lib_gen = kly_anim_library_generation(a->lib);
+    const KlyAnimator *ac = kly_get(a->ecs, s->e, KlyAnimator);
+    s->graph_id = ac ? ac->graph : 0;
+    s->graph = s->graph_id ? kly_anim_library_graph(a->lib, s->graph_id) : NULL;
+    if (ac) {
+        /* the animator replaces the player's clip */
+        if (!s->animator) s->animator = animator_create();
+        s->root_bone = ac->root_bone;
+        s->root_flags = ac->root_motion;
+        animator_bind(s->animator, s->graph, a->lib, s->rig, s->skel, ac->root_bone, ac->root_motion);
+        s->clip = NULL;
+    } else if (s->animator) {
+        animator_destroy(s->animator);
+        s->animator = NULL;
+    }
     if (s->clip) {
         KlyBindDesc bd = { s->root_flags ? s->root_bone : -1, s->root_flags };
         s->binding = kly_clip_bind(s->clip, s->rig, &bd);
@@ -363,7 +456,8 @@ static void rebind(KlyAnim *a, RigState *s, const KlyAnimRig *rc, const KlyAnimP
         for (uint32_t i = s->target_count; i < tc; i++) s->targets[i] = kly_mat4_identity();
         s->target_count = tc;
     }
-    capture_rest(a, s);
+    capture_rest(a, s, 0);
+    s->has_root = s->animator ? animator_has_root_motion(s->animator) : s->root_flags && s->binding;
     kly_pose_resize(&s->pose, s->rig);
     kly_pose_resize(&s->prev, s->rig);
     kly_pose_resize(&s->present, s->rig);
@@ -402,7 +496,16 @@ KlyAnim *kly_anim_create(const KlyAnimDesc *desc) {
     q.terms[0] = (KlyTerm){ KLY_ID(KlyFollowPath), KLY_ACCESS_READ, KLY_OPER_AND };
     q.terms[1] = (KlyTerm){ (KlyId)KlyTransform__kly_type, KLY_ACCESS_WRITE, KLY_OPER_AND };
     a->q_path = kly_query_new(a->ecs, &q);
-    if (!desc->no_system) {
+    memset(&q, 0, sizeof q);
+    q.terms[0] = (KlyTerm){ KLY_ID(KlyAnimator), KLY_ACCESS_WRITE, KLY_OPER_AND };
+    a->q_animator = kly_query_new(a->ecs, &q);
+    if (!desc->no_system) kly_anim_register_system(a);
+    return a;
+}
+
+void kly_anim_register_system(KlyAnim *a) {
+    if (a->system) return;
+    {
         KlySystemDesc sd = { 0 };
         sd.name = "Anim.tick";
         sd.phase = KLY_PHASE_PRE_UPDATE;
@@ -416,9 +519,9 @@ KlyAnim *kly_anim_create(const KlyAnimDesc *desc) {
         sd.extra_writes[2] = KLY_ID(KlyVisibility);
         sd.extra_writes[3] = KLY_ID(KlyFlipbook);
         sd.extra_writes[4] = KLY_ID(KlyFollowPath);
-        a->system = kly_system_register(a->ecs, &sd);
+        sd.extra_writes[5] = KLY_ID(KlyAnimator);
+        a->system = kly_system_register(a->ecs, &sd) + 1;
     }
-    return a;
 }
 
 void kly_anim_destroy(KlyAnim *a) {
@@ -436,6 +539,8 @@ void kly_anim_destroy(KlyAnim *a) {
     kly_query_free(a->ecs, a->q_mesh);
     kly_query_free(a->ecs, a->q_named);
     kly_query_free(a->ecs, a->q_path);
+    kly_query_free(a->ecs, a->q_animator);
+    kly_vec_free(&a->pending);
     kly_free(a);
 }
 
@@ -461,12 +566,14 @@ static int cmp_mesh(const void *x, const void *y) {
 /* Entities with a rig or a player: their states, sorted by entity. */
 static void sync_states(KlyAnim *a) {
     kly_vec_clear(&a->scratch);
-    KlyQuery *qs[2] = { a->q_rig, a->q_player };
-    for (int qi = 0; qi < 2; qi++) {
+    KlyQuery *qs[3] = { a->q_rig, a->q_player, a->q_animator };
+    for (int qi = 0; qi < 3; qi++) {
         KlyIter it = kly_query_iter(a->ecs, qs[qi]);
         while (kly_query_next(&it))
             for (uint32_t i = 0; i < it.count; i++) kly_vec_push(&a->scratch, it.entities[i]);
     }
+    /* overlay targets without a rig get a property-only one */
+    kly_vec_foreach(Overlay, ov, &a->pending) if (kly_entity_alive(a->ecs, ov->e)) kly_vec_push(&a->scratch, ov->e);
     if (a->scratch.len > 1) qsort(a->scratch.data, a->scratch.len, sizeof(KlyEntity), cmp_entity);
     kly_vec_foreach(RigState *, s, &a->states)(*s)->seen = false;
     for (uint32_t i = 0; i < a->scratch.len; i++) {
@@ -521,6 +628,123 @@ static void collect_events(RigState *s, float t0, float t1, int32_t wraps, bool 
     }
 }
 
+/* ---- overlays ---- */
+
+static void grow_poses(RigState *s) {
+    kly_pose_resize(&s->pose, s->rig);
+    kly_pose_resize(&s->prev, s->rig);
+    kly_pose_resize(&s->present, s->rig);
+    if (!s->opose_ready) {
+        kly_pose_init(&s->omix, s->rig);
+        kly_pose_init(&s->otmp, s->rig);
+        kly_pose_init(&s->oref, s->rig);
+        s->opose_ready = true;
+    } else {
+        kly_pose_resize(&s->omix, s->rig);
+        kly_pose_resize(&s->otmp, s->rig);
+        kly_pose_resize(&s->oref, s->rig);
+    }
+    uint32_t mc = kly_rig_morph_count(s->rig);
+    if (mc > s->morph_override_count) {
+        s->morph_override = (float *)kly_realloc(s->morph_override, sizeof(float) * mc);
+        for (uint32_t i = s->morph_override_count; i < mc; i++) s->morph_override[i] = NAN;
+        s->morph_override_count = mc;
+    }
+}
+
+static const OverlayBind *overlay_bind(const RigState *s, uint64_t clip) {
+    kly_vec_foreach(const OverlayBind, ob, &s->obinds) if (ob->clip_id == clip) return ob;
+    return NULL;
+}
+
+/* Main thread: hands this tick's overlays to their states, binding new
+ * clips (which may add slots to the rig). */
+static void distribute_overlays(KlyAnim *a) {
+    kly_vec_foreach(RigState *, sp, &a->states) kly_vec_clear(&(*sp)->overlays);
+    kly_vec_foreach(Overlay, ov, &a->pending) {
+        RigState *s = state_of(a, ov->e);
+        if (!s || !s->rig) continue;
+        uint32_t slots0 = kly_rig_slot_count(s->rig);
+        bool grew = false;
+        for (uint32_t i = 0; i < ov->count; i++) {
+            if (overlay_bind(s, ov->clips[i].clip)) continue;
+            const KlyClip *clip = kly_anim_library_clip(a->lib, ov->clips[i].clip);
+            if (!clip) continue;
+            OverlayBind ob = { ov->clips[i].clip, clip, NULL, NULL };
+            ob.b = kly_clip_bind(clip, s->rig, &(KlyBindDesc){ -1, 0 });
+            ob.cursors = KLY_NEW_ARRAY(uint32_t, kly_clip_binding_channel_count(ob.b) + 1);
+            kly_vec_push(&s->obinds, ob);
+            grew = true;
+        }
+        if (grew || !s->opose_ready) {
+            if (kly_rig_slot_count(s->rig) > slots0) capture_rest(a, s, slots0);
+            grow_poses(s);
+        }
+        /* one overlay per slot, sorted by slot */
+        uint32_t at = 0;
+        while (at < s->overlays.len && s->overlays.data[at].slot < ov->slot) at++;
+        if (at < s->overlays.len && s->overlays.data[at].slot == ov->slot) s->overlays.data[at] = *ov;
+        else kly_vec_insert_at(&s->overlays, at, *ov);
+    }
+    kly_vec_clear(&a->pending);
+}
+
+static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+/* Job: blends this tick's overlays over the sampled pose. */
+static void apply_overlays(RigState *s) {
+    kly_vec_foreach(const Overlay, ov, &s->overlays) {
+        if (!(ov->weight > 0.0f)) continue;
+        float total = 0.0f;
+        bool any = false;
+        for (uint32_t i = 0; i < ov->count; i++) {
+            const OverlayBind *ob = overlay_bind(s, ov->clips[i].clip);
+            float w = ov->clips[i].weight;
+            if (!ob || !(w > 0.0f)) continue;
+            float t = clampf(ov->clips[i].time, ob->clip->start, ob->clip->end);
+            if (ov->additive) {
+                kly_pose_reset(&s->otmp, s->rig);
+                kly_clip_sample(ob->b, t, &s->otmp, ob->cursors);
+                kly_pose_reset(&s->oref, s->rig);
+                kly_clip_sample(ob->b, ob->clip->start, &s->oref, ob->cursors);
+                kly_pose_make_additive(&s->omix, &s->otmp, &s->oref);
+                kly_pose_add(&s->pose, &s->pose, &s->omix, ov->weight * w, NULL);
+                continue;
+            }
+            if (!any) {
+                kly_pose_reset(&s->omix, s->rig);
+                kly_clip_sample(ob->b, t, &s->omix, ob->cursors);
+            } else {
+                kly_pose_reset(&s->otmp, s->rig);
+                kly_clip_sample(ob->b, t, &s->otmp, ob->cursors);
+                kly_pose_blend(&s->omix, &s->omix, &s->otmp, w / (total + w), NULL);
+            }
+            any = true;
+            total += w;
+        }
+        if (any) kly_pose_blend(&s->pose, &s->pose, &s->omix, ov->weight * (total < 1.0f ? total : 1.0f), NULL);
+    }
+}
+
+bool kly_anim_set_overlay(KlyAnim *a, KlyEntity e, uint32_t slot, float weight, bool additive,
+                          const KlyAnimOverlayClip *clips, uint32_t count) {
+    if (!e || count > KLY_ANIM_MAX_OVERLAY_CLIPS || (count && !clips) || !isfinite(weight)) return false;
+    Overlay ov = { e, slot, weight, additive, { { 0 } }, count };
+    for (uint32_t i = 0; i < count; i++) {
+        ov.clips[i] = clips[i];
+        if (!isfinite(ov.clips[i].time)) ov.clips[i].time = 0.0f;
+        if (!isfinite(ov.clips[i].weight)) ov.clips[i].weight = 0.0f;
+    }
+    kly_vec_foreach(Overlay, p, &a->pending) if (p->e == e && p->slot == slot) {
+        *p = ov;
+        return true;
+    }
+    kly_vec_push(&a->pending, ov);
+    return true;
+}
+
+void kly_anim_clear_overlays(KlyAnim *a) { kly_vec_clear(&a->pending); }
+
 /* Job: advance, sample, constraints (writes only into its own state). */
 static void sample_state(KlyAnim *a, RigState *s) {
     float dt = a->dt;
@@ -529,7 +753,9 @@ static void sample_state(KlyAnim *a, RigState *s) {
     s->root_delta = kly_transform_identity();
     float t = s->time, nt = t;
     const KlyClip *c = s->clip;
-    if (c && s->playing) {
+    if (s->animator) {
+        kly_vec_clear(&s->events);
+    } else if (c && s->playing) {
         float dur = c->end - c->start;
         nt = t + dt * s->speed;
         if (s->loop && dur > 0.0f) {
@@ -555,7 +781,9 @@ static void sample_state(KlyAnim *a, RigState *s) {
     kly_pose_copy(&s->prev, &s->pose);
     if (s->driven) return;
     kly_pose_reset(&s->pose, s->rig);
-    if (s->binding) kly_clip_sample(s->binding, nt, &s->pose, s->cursors);
+    if (s->animator) animator_eval(s->animator, dt, &s->pose, &s->root_delta);
+    else if (s->binding) kly_clip_sample(s->binding, nt, &s->pose, s->cursors);
+    if (s->overlays.len) apply_overlays(s);
     for (uint32_t i = 0; i < s->morph_override_count && i < s->pose.morph_count; i++)
         if (!isnan(s->morph_override[i])) s->pose.morphs[i] = s->morph_override[i], s->pose.written[s->pose.bone_count + i] = 1;
     if (s->skel) kly_pose_model(s->skel, &s->pose, s->model);
@@ -583,14 +811,16 @@ static void sample_range(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk
 
 /* Main thread: ECS writes in entity order. */
 static void apply_state(KlyAnim *a, RigState *s) {
-    KlyAnimPlayer *pc = kly_get_mut(a->ecs, s->e, KlyAnimPlayer);
+    KlyAnimator *ac = s->animator ? kly_get_mut(a->ecs, s->e, KlyAnimator) : NULL;
+    if (ac) animator_push(s->animator, ac);
+    KlyAnimPlayer *pc = s->animator ? NULL : kly_get_mut(a->ecs, s->e, KlyAnimPlayer);
     if (pc && s->clip) {
         pc->time = s->new_time;
         pc->loops += s->wraps;
         if (s->finished) pc->finished = true;
         else if (s->playing && s->wraps) pc->finished = false;
     }
-    if (s->root_flags && s->binding) {
+    if (s->has_root) {
         KlyTransform *t = kly_get_mut(a->ecs, s->e, KlyTransform);
         if (t) {
             t->pos = kly_v3_add(t->pos, kly_quat_rotate(t->rot, kly_v3_mul(t->scale, s->root_delta.pos)));
@@ -662,7 +892,18 @@ static void apply_state(KlyAnim *a, RigState *s) {
     }
     for (uint32_t i = 0; i < s->events.len && s->clip; i++) {
         const KlyClipEvent *ev = &s->clip->events.data[s->events.data[i].event];
-        kly_vec_push(&a->events, ((KlyAnimEvent){ s->e, s->clip_id, ev->name, ev->payload, ev->value, ev->time }));
+        kly_vec_push(&a->events, ((KlyAnimEvent){ s->e, s->clip_id, ev->name, ev->payload, ev->value, ev->time, 1.0f }));
+    }
+    if (s->animator) {
+        uint32_t n;
+        const AnimatorEvent *evs = animator_events(s->animator, &n);
+        for (uint32_t i = 0; i < n; i++) {
+            const KlyClip *clip = kly_anim_library_clip(a->lib, evs[i].clip);
+            if (!clip || evs[i].event >= clip->events.len) continue;
+            const KlyClipEvent *ev = &clip->events.data[evs[i].event];
+            kly_vec_push(&a->events, ((KlyAnimEvent){ s->e, evs[i].clip, ev->name, ev->payload, ev->value, ev->time,
+                                                      evs[i].weight }));
+        }
     }
     s->fresh = false;
 }
@@ -700,17 +941,26 @@ void kly_anim_tick(KlyAnim *a, float dt) {
         RigState *s = a->states.data[i];
         const KlyAnimRig *rc = kly_get(a->ecs, s->e, KlyAnimRig);
         const KlyAnimPlayer *pc = kly_get(a->ecs, s->e, KlyAnimPlayer);
+        const KlyAnimator *ac = kly_get(a->ecs, s->e, KlyAnimator);
         uint64_t skel = rc ? rc->skeleton : 0, setup = rc ? rc->setup : 0, clip = pc ? pc->clip : 0;
-        int32_t rb = pc ? pc->root_bone : -1;
-        uint32_t rf = pc ? pc->root_motion : 0;
+        int32_t rb = ac ? ac->root_bone : pc ? pc->root_bone : -1;
+        uint32_t rf = ac ? ac->root_motion : pc ? pc->root_motion : 0;
+        uint64_t graph = ac ? ac->graph : 0;
         if (!s->rig || s->lib_gen != gen || s->skeleton_id != skel || s->setup_id != setup || s->clip_id != clip ||
-            s->root_bone != rb || s->root_flags != rf)
+            s->root_bone != rb || s->root_flags != rf || s->graph_id != graph || (ac != NULL) != (s->animator != NULL))
             rebind(a, s, rc, pc);
         s->time = pc ? pc->time : 0.0f;
         s->speed = pc ? pc->speed : 0.0f;
         s->playing = pc && pc->playing && !pc->finished;
         s->loop = pc && pc->loop;
         if (pc && pc->finished && pc->loop) s->playing = pc->playing;
+    }
+    distribute_overlays(a);
+    for (uint32_t i = 0; i < a->states.len; i++) {
+        RigState *s = a->states.data[i];
+        if (!s->animator) continue;
+        KlyAnimator *ac = kly_get_mut(a->ecs, s->e, KlyAnimator);
+        if (ac) animator_pull(s->animator, ac);
     }
     if (a->jobs && a->states.len > a->grain) kly_job_parallel_for(a->jobs, a->states.len, a->grain, sample_range, a);
     else sample_range(a, 0, a->states.len, 0);
@@ -943,4 +1193,161 @@ const float *kly_anim_morphs_of(const KlyAnim *a, KlyEntity e, uint32_t *count) 
     const MeshState *m = a->meshes.data[v - 1];
     *count = m->mesh ? m->morph_count : 0;
     return m->mesh ? m->weights : NULL;
+}
+
+/* ---- animators: parameters, inspection, preview, live debugging ---- */
+
+static KlyAnimParamValue *find_param(KlyAnimator *c, const char *name) {
+    kly_vec_foreach(KlyAnimParamValue, p, &c->params) if (p->name && strcmp(p->name, name) == 0) return p;
+    return NULL;
+}
+
+bool kly_animator_set(KlyEcs *ecs, KlyEntity e, const char *param, float value) {
+    KlyAnimator *c = kly_get_mut(ecs, e, KlyAnimator);
+    KlyAnimParamValue *p = c && param ? find_param(c, param) : NULL;
+    if (!p || !isfinite(value)) return false;
+    p->value = value;
+    return true;
+}
+
+bool kly_animator_get(const KlyEcs *ecs, KlyEntity e, const char *param, float *out) {
+    const KlyAnimator *c = kly_get(ecs, e, KlyAnimator);
+    if (!c || !param) return false;
+    kly_vec_foreach(const KlyAnimParamValue, p, &c->params) if (p->name && strcmp(p->name, param) == 0) {
+        *out = p->value;
+        return true;
+    }
+    return false;
+}
+
+/* The component, with its params and layers initialised for its graph. */
+static KlyAnimator *ready_animator(KlyAnim *a, KlyEntity e, const KlyAnimGraph **out_g) {
+    KlyAnimator *c = kly_get_mut(a->ecs, e, KlyAnimator);
+    const KlyAnimGraph *g = c ? kly_anim_library_graph(a->lib, c->graph) : NULL;
+    if (!g) return NULL;
+    if (c->layers.len != g->layers.len || c->params.len != g->params.len || c->ready != kly_anim_graph_hash(g))
+        animator_init_component(c, g);
+    if (out_g) *out_g = g;
+    return c;
+}
+
+bool kly_animator_init(KlyAnim *a, KlyEntity e) { return ready_animator(a, e, NULL) != NULL; }
+
+uint32_t kly_animator_inspect(const KlyAnim *a, KlyEntity e, KlyAnimLayerInfo *out, uint32_t cap) {
+    const KlyAnimator *c = kly_get(a->ecs, e, KlyAnimator);
+    const KlyAnimGraph *g = c ? kly_anim_library_graph(a->lib, c->graph) : NULL;
+    if (!g || c->layers.len != g->layers.len) return 0;
+    for (uint32_t i = 0; i < c->layers.len && i < cap; i++) {
+        const KlyAnimLayerState *ls = &c->layers.data[i];
+        KlyAnimLayerInfo *o = &out[i];
+        memset(o, 0, sizeof *o);
+        o->name = g->layers.data[i].name;
+        o->weight = i == 0 ? 1.0f : ls->weight;
+        o->state = ls->state;
+        o->state_name = ls->state < g->states.len ? g->states.data[ls->state].name : "";
+        o->time = ls->time;
+        o->transition = ls->transition;
+        o->frozen = ls->frozen;
+        bool in = ls->transition >= 0;
+        o->next_state = in ? ls->next_state : KLY_ANIM_NONE;
+        o->next_state_name = in && ls->next_state < g->states.len ? g->states.data[ls->next_state].name : NULL;
+        o->next_time = in ? ls->next_time : 0.0f;
+        o->progress = in ? (ls->duration > 0.0f ? KLY_MIN(ls->elapsed / ls->duration, 1.0f) : 1.0f) : 0.0f;
+    }
+    return c->layers.len;
+}
+
+bool kly_animator_play(KlyAnim *a, KlyEntity e, uint32_t layer, const char *state, float time) {
+    const KlyAnimGraph *g;
+    KlyAnimator *c = ready_animator(a, e, &g);
+    if (!c || layer >= g->layers.len || !isfinite(time)) return false;
+    uint32_t src = g->layers.data[layer].sync != KLY_ANIM_NONE ? g->layers.data[layer].sync : layer;
+    uint32_t s = kly_anim_graph_find_state(g, src, state);
+    if (s == KLY_ANIM_NONE) return false;
+    KlyAnimLayerState *ls = &c->layers.data[src];
+    float w = ls->weight;
+    memset(ls, 0, sizeof *ls);
+    ls->state = s;
+    ls->time = time;
+    ls->transition = -1;
+    ls->next_state = ls->frozen_state = ls->frozen_next = KLY_ANIM_NONE;
+    ls->weight = w;
+    return true;
+}
+
+bool kly_animator_cross_fade(KlyAnim *a, KlyEntity e, uint32_t layer, const char *state, float duration_s, float offset) {
+    const KlyAnimGraph *g;
+    KlyAnimator *c = ready_animator(a, e, &g);
+    if (!c || layer >= g->layers.len || !(duration_s >= 0.0f) || !isfinite(offset)) return false;
+    uint32_t src = g->layers.data[layer].sync != KLY_ANIM_NONE ? g->layers.data[layer].sync : layer;
+    uint32_t s = kly_anim_graph_find_state(g, src, state);
+    if (s == KLY_ANIM_NONE) return false;
+    KlyAnimLayerState *ls = &c->layers.data[src];
+    if (ls->transition >= 0) { /* fading from a blend freezes it, as an interruption does */
+        float w = ls->duration > 0.0f ? KLY_MIN(ls->elapsed / ls->duration, 1.0f) : 1.0f;
+        ls->frozen = true;
+        ls->frozen_state = ls->state, ls->frozen_time = ls->time;
+        ls->frozen_next = ls->next_state, ls->frozen_next_time = ls->next_time;
+        ls->frozen_weight = w;
+    }
+    ls->transition = KLY_ANIM_CROSS_FADE;
+    ls->next_state = s;
+    ls->next_time = offset;
+    ls->elapsed = 0.0f;
+    ls->duration = duration_s;
+    return true;
+}
+
+uint32_t kly_animator_motion_weights(const KlyAnim *a, KlyEntity e, float *out, uint32_t cap) {
+    const RigState *s = state_of(a, e);
+    if (!s || !s->animator) return 0;
+    uint32_t n;
+    const float *w = animator_motion_weights(s->animator, &n);
+    for (uint32_t i = 0; i < n && i < cap; i++) out[i] = w[i];
+    return n;
+}
+
+uint32_t kly_animator_debug(const KlyAnim *a, KlyEntity e, uint64_t frame, KlyGraphDebugReport *out, uint32_t cap) {
+    const KlyAnimator *c = kly_get(a->ecs, e, KlyAnimator);
+    const KlyAnimGraph *g = c ? kly_anim_library_graph(a->lib, c->graph) : NULL;
+    if (!g || c->layers.len != g->layers.len) return 0;
+    uint32_t n = 0;
+#define REPORT(node_, pin_, kind_, i_, f_)                                                                  \
+    do {                                                                                                    \
+        if ((node_) && n < cap)                                                                             \
+            out[n++] = (KlyGraphDebugReport){ frame, (node_), (pin_), { (kind_), (i_), { (f_), 0, 0, 0 } } }; \
+    } while (0)
+    for (uint32_t i = 0; i < c->layers.len; i++) {
+        const KlyAnimLayerState *ls = &c->layers.data[i];
+        if (i == 0 || ls->weight > 0.0f) REPORT(g->layers.data[i].node, NULL, KLY_GRAPH_VALUE_NONE, 0, 0.0f);
+        if (ls->state < g->states.len) REPORT(g->states.data[ls->state].node, NULL, KLY_GRAPH_VALUE_NONE, 0, 0.0f);
+        if (ls->transition >= 0 && (uint32_t)ls->transition < g->transitions.len) {
+            float p = ls->duration > 0.0f ? KLY_MIN(ls->elapsed / ls->duration, 1.0f) : 1.0f;
+            uint32_t tn = g->transitions.data[ls->transition].node;
+            REPORT(tn, NULL, KLY_GRAPH_VALUE_NONE, 0, 0.0f);
+            REPORT(tn, "progress", KLY_GRAPH_VALUE_FLOAT, 0, p);
+        }
+        if (ls->transition >= 0 && ls->next_state < g->states.len)
+            REPORT(g->states.data[ls->next_state].node, NULL, KLY_GRAPH_VALUE_NONE, 0, 0.0f);
+    }
+    for (uint32_t i = 0; i < g->params.len && i < c->params.len; i++) {
+        const KlyAnimParamDef *d = &g->params.data[i];
+        float v = c->params.data[i].value;
+        if (d->type == KLY_ANIM_PARAM_FLOAT) REPORT(d->node, "value", KLY_GRAPH_VALUE_FLOAT, 0, v);
+        else if (d->type == KLY_ANIM_PARAM_INT)
+            REPORT(d->node, "value", KLY_GRAPH_VALUE_INT, (int64_t)floor(KLY_CLAMP((double)v, -1e15, 1e15) + 0.5), 0.0f);
+        else REPORT(d->node, "value", KLY_GRAPH_VALUE_BOOL, v != 0.0f, 0.0f);
+    }
+    const RigState *s = state_of(a, e);
+    if (s && s->animator) {
+        uint32_t mc;
+        const float *w = animator_motion_weights(s->animator, &mc);
+        for (uint32_t i = 0; i < mc && i < g->motions.len; i++)
+            if (w[i] > 0.0f) {
+                REPORT(g->motions.data[i].node, NULL, KLY_GRAPH_VALUE_NONE, 0, 0.0f);
+                REPORT(g->motions.data[i].node, "weight", KLY_GRAPH_VALUE_FLOAT, 0, w[i]);
+            }
+    }
+#undef REPORT
+    return n;
 }

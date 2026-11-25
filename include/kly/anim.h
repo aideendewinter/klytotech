@@ -10,6 +10,8 @@
  *   anim_pose.h   rigs, poses, binding and sampling, blending, masks, root
  *                 motion, constraints and IK, drivers, splines
  *   anim_gpu.h    compute skinning and morphs feeding the renderer
+ *   anim_graph.h  animation graphs (state machines, blend trees, layers),
+ *                 the `animation` .kgraph type, the KlyAnimator component
  *   anim.h        this file: KlyAnimLibrary and the ECS components/systems
  *
  * KlyAnimLibrary holds skeletons, deformable meshes, clips (sources and
@@ -28,6 +30,8 @@
  *                   rig setup id (constraints, drivers)
  *   KlyAnimPlayer   plays one clip on the rig: time, speed, loop, playing;
  *                   root-motion flags; loop count and finished (read-only)
+ *   KlyAnimator     (anim_graph.h) evaluates an animation graph instead of
+ *                   a player's clip: parameters, per-layer state
  *   KlySkinnedMesh  a deformable mesh drawn with a rig's pose
  *   KlyVisibility   animated visibility
  *   KlyFlipbook     the current flipbook frame (mesh / material / image)
@@ -38,8 +42,9 @@
  *   1. players advance on simulation time (dt * speed), loop or clamp, and
  *      collect the events they cross, in playback order;
  *   2. per entity, in parallel over the job system: reset the pose, sample
- *      the clip, root motion, pose-only drivers, constraints, model-space
- *      matrices. Each entity writes only its own slot;
+ *      the clip (or evaluate the animator), the overlays set for this tick
+ *      (timeline tracks), root motion, pose-only drivers, constraints,
+ *      model-space matrices. Each entity writes only its own slot;
  *   3. merged on the main thread in entity order: player state, root motion
  *      (applied to KlyTransform), property / transform / visibility /
  *      flipbook channels written to the ECS, events appended.
@@ -87,8 +92,20 @@ void kly_anim_library_add_setup(KlyAnimLibrary *lib, uint64_t id, KlyRigSetup *s
  * its source is rebuilt. */
 void kly_anim_library_add_clip(KlyAnimLibrary *lib, const KlyClip *clip);
 bool kly_anim_library_remove_clip(KlyAnimLibrary *lib, uint64_t id);
-/* Loads every .kanim under dir (recursive, sorted by path). Returns count. */
+/* Loads every .kanim (clips, rig setups), .kgraph (animation graphs,
+ * anim_graph.h) and .kspline under dir (recursive, sorted by path).
+ * Returns the count. Graph ids are their asset GUIDs (.kmeta), else
+ * kly_anim_asset_id of the path under dir. */
 uint32_t kly_anim_library_load_dir(KlyAnimLibrary *lib, const char *dir);
+
+/* Splines as files (.kspline):
+ *   kspline version=1 guid=0x51 type="catmull_rom" closed=#false {
+ *       point 0.0 1.5 4.0
+ *       point 2.0 1.5 2.0 tilt=0.1
+ *   }
+ * type: polyline, catmull_rom, bezier (anchors and handles as points).
+ * NULL (message in err) on bad input. */
+KlySpline *kly_spline_read_kdl(const KlyKdlNode *n, uint64_t *guid, KlyStrBuf *err);
 
 const KlySkeleton *kly_anim_library_skeleton(const KlyAnimLibrary *lib, uint64_t id);
 const KlyAnimMesh *kly_anim_library_mesh(const KlyAnimLibrary *lib, uint64_t id);
@@ -183,6 +200,7 @@ typedef struct KlyAnimEvent {
     const char *name;            /* valid until the next tick */
     const char *payload;
     float value, time;
+    float weight;                /* the clip's weight in the pose (1 for players) */
 } KlyAnimEvent;
 
 /* Events fired in the last tick: entity order, then playback order. */
@@ -203,6 +221,32 @@ void kly_anim_set_driven(KlyAnim *a, KlyEntity e, bool driven);
 bool kly_anim_set_morph(KlyAnim *a, KlyEntity e, const char *name, float weight);
 /* External constraint targets of a rig setup (by index), rig model space. */
 bool kly_anim_set_target(KlyAnim *a, KlyEntity e, uint32_t index, KlyMat4 m);
+
+/* Overlays: clips blended over a rig's own pose (its player or animator)
+ * for the next tick only, used by timeline animation and property tracks.
+ * An overlay mixes its clips by their weights (normalised when they sum
+ * past 1, otherwise the rest of the weight stays with the pose below),
+ * then blends that over the pose with `weight` (override), or adds it
+ * relative to each clip's first frame (additive). Overlays apply in slot
+ * order after the pose is sampled and before drivers and constraints;
+ * their clips fire no events. An entity with overlays but no rig gets a
+ * property-only rig (reflected fields, transforms, visibility). Set them
+ * every tick, before kly_anim_tick (the timeline runs first in PreUpdate).
+ * Clip times are clamped to each clip's range. */
+typedef struct KlyAnimOverlayClip {
+    uint64_t clip;
+    float time;
+    float weight;
+} KlyAnimOverlayClip;
+#define KLY_ANIM_MAX_OVERLAY_CLIPS 8u
+bool kly_anim_set_overlay(KlyAnim *a, KlyEntity e, uint32_t slot, float weight, bool additive,
+                          const KlyAnimOverlayClip *clips, uint32_t count);
+/* Drops the pending overlays of every entity. */
+void kly_anim_clear_overlays(KlyAnim *a);
+
+/* Registers Anim.tick now (with KlyAnimDesc.no_system, to place it after
+ * systems registered first in PreUpdate: the runtime's timeline). */
+void kly_anim_register_system(KlyAnim *a);
 
 /* Presentation: interpolate every rig between the previous and current
  * tick (alpha in [0, 1], kly_runtime_alpha) and build skinning palettes. */

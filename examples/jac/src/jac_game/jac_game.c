@@ -3,10 +3,14 @@
  *
  *   JacController  on the player: walks with a character controller and
  *                  goes through portals (both added on first sight), faces
- *                  the way it walks, sets its walking speed, and freezes it
- *                  while it is dead
+ *                  the way it walks (relative to the camera), sets its
+ *                  walking speed, and freezes it while it is dead or the
+ *                  intro cutscene plays; on first sight view 0 switches to
+ *                  the main camera (a camera brain, when the zone has one)
  *   JacVitals      on the player (added on first sight): health, deaths,
  *                  the world shift in flight; the HUD binds to it
+ *   JacGreeter     a greeter's animator learns how far Jac is: `near` while
+ *                  within `radius`, `distance` (its blend tree) always
  *   JacDoor        a door that slides up while the player is within
  *                  `radius` (its kinematic collider moves with it) and closes
  *                  again when the player walks away
@@ -22,6 +26,7 @@
  * exclusive and run on the main thread) because they look at the player
  * from other entities' systems. */
 #include "kly/runtime.h"
+#include "kly/timeline.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -32,6 +37,7 @@ KLY_MODULE_USES(KlyTransform)
 KLY_MODULE_USES(KlyPlayer)
 KLY_MODULE_USES(KlyCharacterBody)
 KLY_MODULE_USES(KlyPortalTraveller)
+KLY_MODULE_USES(KlyDirector)
 
 #define JAC_CONTROLLER_FIELDS(F)                                  \
     F(float, walk_speed, KLY_RANGE(0.0, 100.0) KLY_UNITS("m/s"))  \
@@ -47,6 +53,12 @@ KLY_COMPONENT_IMPL(JacController, JAC_CONTROLLER_FIELDS)
     F(uint32_t, shift, KLY_TRANSIENT KLY_HIDDEN)
 KLY_COMPONENT(JacVitals, JAC_VITALS_FIELDS)
 KLY_COMPONENT_IMPL(JacVitals, JAC_VITALS_FIELDS)
+
+#define JAC_GREETER_FIELDS(F)                                     \
+    F(float, radius, KLY_RANGE(0.0, 100.0) KLY_UNITS("m"))        \
+    F(bool, near, KLY_READ_ONLY)
+KLY_COMPONENT(JacGreeter, JAC_GREETER_FIELDS)
+KLY_COMPONENT_IMPL(JacGreeter, JAC_GREETER_FIELDS)
 
 #define JAC_DOOR_FIELDS(F)                                        \
     F(float, radius, KLY_RANGE(0.0, 100.0) KLY_UNITS("m"))        \
@@ -71,12 +83,19 @@ KLY_COMPONENT_IMPL(JacDeathZone, JAC_DEATH_ZONE_FIELDS)
 typedef struct Jac {
     KlyModuleCtx *ctx;
     const KlyGameApi *g;
-    KlyQuery *players, *doors, *zones;
+    KlyQuery *players, *doors, *zones, *greeters;
 } Jac;
 
 static Jac *jac_of(KlyIter *it) { return it->ctx; }
 
 static KlyEntity the_player(Jac *j) { return j->g->entity_by_guid(j->g->rt, KLY_RUNTIME_PLAYER_GUID); }
+
+/* The intro cutscene is running (its director, if the zone has one). */
+static bool in_cutscene(Jac *j) {
+    KlyEntity d = j->ctx->api->entity_lookup(j->ctx, "intro");
+    const KlyDirector *dc = d ? j->ctx->api->get_id(j->ctx->ecs, d, KLY_ID(KlyDirector)) : NULL;
+    return dc && dc->playing;
+}
 
 /* ---- the player ---- */
 
@@ -86,6 +105,7 @@ static void controller_system(KlyIter *it) {
     KlyEcs *ecs = j->ctx->ecs;
     KlyRuntime *rt = j->g->rt;
     float mx = j->g->action_value(rt, "move_x"), mz = j->g->action_value(rt, "move_z");
+    bool cutscene = in_cutscene(j);
     for (KlyIter q = api->query_iter(ecs, j->players); api->query_next(&q);) {
         KlyPlayer *pl = kly_field(&q, KlyPlayer, 0);
         KlyTransform *tr = kly_field(&q, KlyTransform, 1);
@@ -101,11 +121,53 @@ static void controller_system(KlyIter *it) {
                                 &(KlyCharacterBody){ .radius = 0.4f, .height = 1.8f, .step_height = 0.4f });
                 if (!api->has_id(ecs, e, KLY_ID(KlyPortalTraveller))) /* Jac goes through portals */
                     api->set_id(ecs, e, KLY_ID(KlyPortalTraveller), &(KlyPortalTraveller){ 0 });
+                /* the third-person camera rig: view 0 renders the main camera's brain */
+                if (api->entity_lookup(j->ctx, "main_camera")) j->g->view_follow_camera(rt, 0, "main_camera");
             }
-            pl[i].frozen = v && v->dead;
+            pl[i].frozen = (v && v->dead) || cutscene;
             if (c && c->walk_speed > 0) pl[i].speed = c->walk_speed;
-            if (c && c->face_movement && !pl[i].frozen && mx * mx + mz * mz > 0.01f)
-                tr[i].rot = kly_quat_axis_angle(kly_v3(0, 1, 0), atan2f(-mx, -mz)); /* -Z is forward */
+            if (c && c->face_movement && !pl[i].frozen && mx * mx + mz * mz > 0.01f) {
+                /* input turns with the camera (as the runtime moves Jac): x right, z back */
+                float wx = mx, wz = mz;
+                KlyQuat cam;
+                if (j->g->view_camera_rot(rt, e, &cam)) {
+                    float fx = -2.0f * (cam.x * cam.z + cam.w * cam.y), fz = -(1.0f - 2.0f * (cam.x * cam.x + cam.y * cam.y));
+                    float len = sqrtf(fx * fx + fz * fz);
+                    if (len > 1e-4f) {
+                        fx /= len, fz /= len;
+                        wx = -fz * mx - fx * mz, wz = fx * mx - fz * mz;
+                    }
+                }
+                tr[i].rot = kly_quat_axis_angle(kly_v3(0, 1, 0), atan2f(-wx, -wz)); /* -Z is forward */
+            }
+        }
+    }
+}
+
+/* ---- greeters ---- */
+
+static void greeter_system(KlyIter *it) {
+    Jac *j = jac_of(it);
+    const KlyModuleApi *api = j->ctx->api;
+    KlyEcs *ecs = j->ctx->ecs;
+    KlyRuntime *rt = j->g->rt;
+    KlyWorld *pw = NULL;
+    KlyDVec3 pp = { 0, 0, 0 };
+    KlyEntity player = the_player(j);
+    bool has_player = player && j->g->entity_world_pos(rt, player, &pw, &pp);
+    for (KlyIter q = api->query_iter(ecs, j->greeters); api->query_next(&q);) {
+        JacGreeter *gr = kly_field(&q, JacGreeter, 0);
+        for (uint32_t i = 0; i < q.count; ++i) {
+            KlyWorld *gw;
+            KlyDVec3 gp;
+            float d = 1000.0f;
+            if (has_player && j->g->entity_world_pos(rt, q.entities[i], &gw, &gp) && gw == pw) {
+                double dx = pp.x - gp.x, dz = pp.z - gp.z;
+                d = (float)sqrt(dx * dx + dz * dz);
+            }
+            gr[i].near = d <= gr[i].radius;
+            j->g->animator_set(rt, q.entities[i], "near", gr[i].near ? 1.0f : 0.0f);
+            j->g->animator_set(rt, q.entities[i], "distance", d);
         }
     }
 }
@@ -205,6 +267,8 @@ KLY_EXPORT void kly_module_load(KlyModuleCtx *ctx) {
     KLY_MODULE_REGISTER(ctx, JacController);
     KLY_MODULE_REGISTER(ctx, JacVitals);
     KLY_MODULE_REGISTER(ctx, JacDoor);
+    KLY_MODULE_REGISTER(ctx, JacGreeter);
+    KLY_MOD_LOOKUP(ctx, KlyDirector);
     KLY_MODULE_REGISTER(ctx, JacDeathZone);
 
     Jac *j = calloc(1, sizeof(Jac)); /* module-side memory: the engine allocator is not linked */
@@ -217,11 +281,14 @@ KLY_EXPORT void kly_module_load(KlyModuleCtx *ctx) {
         { KLY_ID(JacDoor), KLY_ACCESS_WRITE, KLY_OPER_AND }, { KLY_ID(KlyTransform), KLY_ACCESS_WRITE, KLY_OPER_AND } } });
     j->zones = api->query_new(ctx->ecs, &(KlyQueryDesc){ .terms = {
         { KLY_ID(JacDeathZone), KLY_ACCESS_READ, KLY_OPER_AND }, { KLY_ID(KlyTransform), KLY_ACCESS_READ, KLY_OPER_AND } } });
+    j->greeters = api->query_new(ctx->ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(JacGreeter), KLY_ACCESS_WRITE, KLY_OPER_AND } } });
     ctx->module_user = j;
     /* No query: exclusive, main thread, in registration order. */
     api->system_register(ctx, &(KlySystemDesc){ .name = "jac.controller", .phase = KLY_PHASE_UPDATE,
                                                 .fn = controller_system, .ctx = j, .main_thread = true });
     api->system_register(ctx, &(KlySystemDesc){ .name = "jac.doors", .phase = KLY_PHASE_UPDATE, .fn = door_system,
+                                                .ctx = j, .main_thread = true });
+    api->system_register(ctx, &(KlySystemDesc){ .name = "jac.greeters", .phase = KLY_PHASE_UPDATE, .fn = greeter_system,
                                                 .ctx = j, .main_thread = true });
     api->system_register(ctx, &(KlySystemDesc){ .name = "jac.death", .phase = KLY_PHASE_POST_UPDATE,
                                                 .fn = death_system, .ctx = j, .main_thread = true });
@@ -234,5 +301,6 @@ KLY_EXPORT void kly_module_unload(KlyModuleCtx *ctx) {
     ctx->api->query_free(ctx->ecs, j->players);
     ctx->api->query_free(ctx->ecs, j->doors);
     ctx->api->query_free(ctx->ecs, j->zones);
+    ctx->api->query_free(ctx->ecs, j->greeters);
     free(j);
 }

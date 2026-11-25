@@ -1,0 +1,7 @@
+kanim version=1 name="greeter_idle" guid=15572367557287368251 fps=30.0 start=0.0 end=2.0 loop=#true {
+    channel "bone:Shoulder.euler" index=2 {
+        key 0.0 0.0
+        key 1.0 0.07999999821186066
+        key 2.0 0.0
+    }
+}

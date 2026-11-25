@@ -36,10 +36,30 @@
  *                        out), linear forearm sway, stepped smile weight
  *   assets/kit/swing_door  a frame with a rigid door node and an "open"
  *                        animation (cubic-spline swing about the hinge)
- *   The greeter stands in the Entrance Hall with a KlyAnimPlayer looping its
- *   wave; animated entities aren't part of the zone's static batch. */
+ *   The greeter stands in the Entrance Hall; animated entities aren't part
+ *   of the zone's static batch.
+ *
+ * Animation graphs, timelines and cameras:
+ *   assets/anim/greeter.kgraph  the greeter's animator (animation graph type):
+ *                        idle <-> wave on the `near` parameter (the game
+ *                        module sets it when Jac comes within 4 m), the wave
+ *                        a 1D blend tree on `distance` between the full wave
+ *                        and a small one (greeter_idle / greeter_wave_small
+ *                        .kanim clips next to it)
+ *   assets/anim/intro_dolly.kspline  the intro camera's dolly track
+ *   assets/cutscenes/intro.ktimeline  the intro cutscene (5 s): a dolly
+ *                        shot overriding the main camera and easing back to
+ *                        the player's, the greeter's wave over its animator,
+ *                        the dolly's path position on a property track, and
+ *                        "greet" / "intro_done" signals
+ *   In the Entrance Hall: the main camera (a camera brain view 0 follows,
+ *   once the game module takes over), the player's third-person camera
+ *   (collision with the walls, follows Jac through the portal), the intro's
+ *   dolly camera and the director that plays the intro at the start. */
 #include "kly/anim.h"
+#include "kly/anim_graph.h"
 #include "kly/assets.h"
+#include "kly/timeline.h"
 #include "kly/fs.h"
 #include "kly/kdl.h"
 #include "kly/log.h"
@@ -540,6 +560,221 @@ static uint64_t owner(void *user, int32_t x, int32_t y, int32_t z) {
 #define SPIRIT_GUID_BASE 0x4a41430000000400ull
 #define GREETER_GUID 0x4a41430000000500ull
 #define SWING_DOOR_GUID 0x4a41430000000510ull
+#define MAIN_CAMERA_GUID 0x4a41430000000600ull
+#define PLAYER_CAMERA_GUID 0x4a41430000000601ull
+#define INTRO_CAMERA_GUID 0x4a41430000000602ull
+#define INTRO_DIRECTOR_GUID 0x4a41430000000603ull
+#define JAC_GUID 0x706c617965720001ull /* KLY_RUNTIME_PLAYER_GUID */
+
+/* ---- animation graphs, timelines, cameras ---- */
+
+static bool put_meta(const char *root, const char *rel) {
+    char meta[160], path[160];
+    snprintf(meta, sizeof meta, "asset version=1 guid=%llu type=\"unknown\" hash=0\n", (unsigned long long)asset_guid(rel));
+    snprintf(path, sizeof path, "assets/%s.kmeta", rel);
+    return put(root, path, meta, strlen(meta));
+}
+
+/* A text asset under assets/ and its sidecar (a fixed GUID). */
+static bool put_asset(const char *root, const char *rel, const KlyStrBuf *sb) {
+    char path[160];
+    snprintf(path, sizeof path, "assets/%s", rel);
+    return put_sb(root, path, sb) && put_meta(root, rel);
+}
+
+static void keys(KlyClip *c, const char *path, uint32_t index, const float *tv, uint32_t n) {
+    KlyFCurve *f = &kly_clip_channel(c, path, index)->curve;
+    for (uint32_t i = 0; i < n; ++i) kly_fcurve_insert(f, kly_keyframe(tv[2 * i], tv[2 * i + 1]));
+}
+
+/* greeter_idle: 2 s of breathing (the shoulder sways a little);
+ * greeter_wave_small: a wave at half height, with an event at its peak. */
+static void greeter_clips(KlyClip *idle, KlyClip *small) {
+    kly_clip_init(idle, "greeter_idle");
+    idle->guid = asset_guid("anim/greeter_idle.kanim");
+    idle->start = 0, idle->end = 2, idle->flags = KLY_CLIP_LOOP;
+    static const float sway[] = { 0, 0, 1, 0.08f, 2, 0 };
+    keys(idle, "bone:Shoulder.euler", 2, sway, 3);
+    kly_clip_finish(idle);
+    kly_clip_init(small, "greeter_wave_small");
+    small->guid = asset_guid("anim/greeter_wave_small.kanim");
+    small->start = 0, small->end = 2, small->flags = KLY_CLIP_LOOP;
+    static const float sh[] = { 0, 0, 1, 0.6f, 2, 0 };
+    static const float fa[] = { 0, 0, 0.5f, 0.3f, 1, -0.2f, 1.5f, 0.3f, 2, 0 };
+    keys(small, "bone:Shoulder.euler", 2, sh, 3);
+    keys(small, "bone:Forearm.euler", 2, fa, 5);
+    kly_clip_add_event(small, 1.0f, "wave_peak", NULL, 0.5f);
+    kly_clip_finish(small);
+}
+
+static KlyGraphId gnode(KlyGraph *g, const char *type, float x, float y, const void *props) {
+    KlyGraphId id = kly_graph_add_node(g, type, kly_v2(x, y));
+    if (props) kly_graph_set_props(g, id, props);
+    return id;
+}
+
+/* The greeter's animator: idle <-> wave on `near`; the wave a 1D tree on
+ * `distance` (2 m: the full wave, 6 m: the small one). */
+static bool greeter_graph(KlyStrBuf *out) {
+    KlyTypeRegistry *types = kly_types_create();
+    KlyGraphRegistry *reg = kly_graph_registry_create(types);
+    const KlyGraphType *t = kly_anim_graph_type_register(reg);
+    if (!t) return false;
+    KlyGraph *g = kly_graph_create(t);
+    uint64_t wave_clip = kly_anim_model_clip_id(asset_guid("kit/greeter.gltf"), 0);
+    gnode(g, "anim.parameter", -400, -200, &(KlyAnimNodeParameter){ .name = "near", .type = "bool" });
+    gnode(g, "anim.parameter", -400, -120, &(KlyAnimNodeParameter){ .name = "distance", .value = 10 });
+    KlyGraphId layer = gnode(g, "anim.layer", -400, 0, &(KlyAnimNodeLayer){ .name = "Base", .weight = 1 });
+    KlyGraphId idle = gnode(g, "anim.state", 0, -80, &(KlyAnimNodeState){ .name = "idle", .speed = 1, .is_default = true });
+    KlyGraphId wave = gnode(g, "anim.state", 0, 120, &(KlyAnimNodeState){ .name = "wave", .speed = 1 });
+    KlyGraphId c_idle = gnode(g, "anim.clip", -200, -80,
+                              &(KlyAnimNodeClip){ .clip = asset_guid("anim/greeter_idle.kanim"), .loop = true, .speed = 1 });
+    float th[2] = { 2.0f, 6.0f };
+    KlyAnimNodeBlend1D tree = { .param = "distance" };
+    tree.thresholds.data = th, tree.thresholds.len = tree.thresholds.cap = 2;
+    KlyGraphId bt = gnode(g, "anim.blend1d", -200, 120, &tree);
+    KlyGraphId c_wave = gnode(g, "anim.clip", -400, 100, &(KlyAnimNodeClip){ .clip = wave_clip, .loop = true, .speed = 1 });
+    KlyGraphId c_small = gnode(g, "anim.clip", -400, 180,
+                               &(KlyAnimNodeClip){ .clip = asset_guid("anim/greeter_wave_small.kanim"), .loop = true,
+                                                   .speed = 1 });
+    KlyGraphId t_in = gnode(g, "anim.transition", 200, 0,
+                            &(KlyAnimNodeTransition){ .duration = 0.3f, .fixed_duration = true, .exit_time = 0.75f,
+                                                      .conditions = "near" });
+    KlyGraphId t_out = gnode(g, "anim.transition", 200, 60,
+                             &(KlyAnimNodeTransition){ .duration = 0.4f, .fixed_duration = true, .has_exit_time = true,
+                                                       .exit_time = 0.9f, .conditions = "!near" });
+    bool ok = kly_graph_connect(g, layer, "states", idle, "parent", NULL) == KLY_GRAPH_CONNECTED &&
+              kly_graph_connect(g, layer, "states", wave, "parent", NULL) == KLY_GRAPH_CONNECTED &&
+              kly_graph_connect(g, c_idle, "motion", idle, "motion", NULL) == KLY_GRAPH_CONNECTED &&
+              kly_graph_connect(g, bt, "motion", wave, "motion", NULL) == KLY_GRAPH_CONNECTED &&
+              kly_graph_connect(g, c_wave, "motion", bt, "child0", NULL) == KLY_GRAPH_CONNECTED &&
+              kly_graph_connect(g, c_small, "motion", bt, "child1", NULL) == KLY_GRAPH_CONNECTED &&
+              kly_graph_connect(g, idle, "exit", t_in, "from", NULL) == KLY_GRAPH_CONNECTED &&
+              kly_graph_connect(g, t_in, "to", wave, "enter", NULL) == KLY_GRAPH_CONNECTED &&
+              kly_graph_connect(g, wave, "exit", t_out, "from", NULL) == KLY_GRAPH_CONNECTED &&
+              kly_graph_connect(g, t_out, "to", idle, "enter", NULL) == KLY_GRAPH_CONNECTED;
+    if (ok) kly_graph_save(g, out);
+    else kly_log_error("example: the greeter's graph didn't connect");
+    kly_graph_destroy(g);
+    kly_graph_registry_destroy(reg);
+    kly_types_destroy(types);
+    return ok;
+}
+
+/* The intro (5 s): the dolly shot overrides the main camera and eases back
+ * to the player's over its last 1.5 s; the dolly's path position runs
+ * 0 -> 1 on a property track; the greeter waves over its animator. */
+static void intro_timeline(KlyStrBuf *out) {
+    KlyTimeline t;
+    kly_timeline_init(&t, "intro");
+    t.guid = asset_guid("cutscenes/intro.ktimeline");
+    uint32_t cam = kly_timeline_add_track(&t, KLY_TRACK_CAMERA, "Shots");
+    t.tracks.data[cam].role = kly_strdup("brain");
+    kly_timeline_add_clip(&t, cam, &(KlyTimelineClip){ .name = "dolly", .start = 0, .duration = 5, .speed = 1,
+                                                        .camera = INTRO_CAMERA_GUID, .ease_out = 1.5f,
+                                                        .ease_out_curve = KLY_TL_EASE_SMOOTH });
+    uint32_t dolly = kly_timeline_add_track(&t, KLY_TRACK_PROPERTY, "Dolly");
+    t.tracks.data[dolly].guid = INTRO_CAMERA_GUID;
+    KlyFCurve *pc = &kly_clip_channel(&t.tracks.data[dolly].curves, "KlyCamDolly.position", 0)->curve;
+    kly_fcurve_insert(pc, kly_keyframe(0, 0));
+    kly_fcurve_insert(pc, kly_keyframe(4, 1));
+    kly_clip_finish(&t.tracks.data[dolly].curves);
+    uint32_t an = kly_timeline_add_track(&t, KLY_TRACK_ANIMATION, "Greeter");
+    t.tracks.data[an].role = kly_strdup("greeter");
+    kly_timeline_add_clip(&t, an, &(KlyTimelineClip){ .name = "wave", .start = 0.5f, .duration = 3, .speed = 1,
+                                                       .asset = kly_anim_model_clip_id(asset_guid("kit/greeter.gltf"), 0),
+                                                       .ease_in = 0.3f, .ease_out = 0.3f, .ease_in_curve = KLY_TL_EASE_SMOOTH,
+                                                       .ease_out_curve = KLY_TL_EASE_SMOOTH, .loop = true });
+    uint32_t sg = kly_timeline_add_track(&t, KLY_TRACK_SIGNAL, "Story");
+    kly_timeline_add_signal(&t, sg, 1.0f, "greet", "Welcome, Jac", 0, false);
+    kly_timeline_add_signal(&t, sg, 5.0f, "intro_done", NULL, 0, true);
+    t.duration = 5;
+    kly_timeline_to_text(&t, out);
+    kly_timeline_free(&t);
+}
+
+static const char intro_dolly_text[] =
+    "kspline version=1 guid=%llu type=\"catmull_rom\" closed=#false {\n"
+    "    point 21.0 2.6 22.0\n"
+    "    point 19.0 2.2 19.5\n"
+    "    point 16.8 1.9 17.2\n"
+    "}\n";
+
+static bool cine_assets(const char *root) {
+    KlyClip idle, small;
+    greeter_clips(&idle, &small);
+    KlyStrBuf sb = { 0 };
+    kly_clip_to_text(&idle, &sb);
+    bool ok = put_asset(root, "anim/greeter_idle.kanim", &sb);
+    kly_sb_clear(&sb);
+    kly_clip_to_text(&small, &sb);
+    ok = ok && put_asset(root, "anim/greeter_wave_small.kanim", &sb);
+    kly_clip_free(&idle);
+    kly_clip_free(&small);
+    kly_sb_clear(&sb);
+    ok = ok && greeter_graph(&sb) && put_asset(root, "anim/greeter.kgraph", &sb);
+    kly_sb_clear(&sb);
+    kly_sb_appendf(&sb, intro_dolly_text, (unsigned long long)asset_guid("anim/intro_dolly.kspline"));
+    ok = ok && put_asset(root, "anim/intro_dolly.kspline", &sb);
+    kly_sb_clear(&sb);
+    intro_timeline(&sb);
+    ok = ok && put_asset(root, "cutscenes/intro.ktimeline", &sb);
+    kly_sb_free(&sb);
+    return ok;
+}
+
+/* The cameras and the intro's director, in the Entrance Hall. The main
+ * camera and the player's camera are global (they leave the hall with Jac:
+ * through the portal, after a world shift); the intro's are the hall's. */
+static void cine_entities(KlyStrBuf *sb) {
+    kly_sb_appendf(sb,
+                   "entity %llu {\n"
+                   "    KlyName name=\"main_camera\"\n"
+                   "    KlyTransform { pos 17.4 1.95 21.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
+                   "    KlyCamera fov_deg=60.0 near_m=0.1 far_m=4000.0\n"
+                   "    KlyCameraBrain default_style=2 default_time=1.0\n"
+                   "    KlyDynamic\n"
+                   "    KlyPortalTraveller\n"
+                   "    SaveProfile kind=\"Global\"\n"
+                   "}\n",
+                   (unsigned long long)MAIN_CAMERA_GUID);
+    kly_sb_appendf(sb,
+                   "entity %llu {\n"
+                   "    KlyName name=\"player_camera\"\n"
+                   "    KlyTransform { pos 17.4 1.95 21.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
+                   "    KlyVirtualCamera priority=10 follow=%llu fov_deg=60.0\n"
+                   "    KlyCamThirdPerson arm=0.25 distance=4.0 collide=#true radius=0.25 damping_out=0.6 input_x=\"look_x\" "
+                   "speed_x=120.0 {\n"
+                   "        shoulder 0.4 1.5 0.0\n"
+                   "        damping 0.1 0.25 0.1\n"
+                   "    }\n"
+                   "    KlyDynamic\n"
+                   "    KlyPortalTraveller\n"
+                   "    SaveProfile kind=\"Global\"\n"
+                   "}\n",
+                   (unsigned long long)PLAYER_CAMERA_GUID, (unsigned long long)JAC_GUID);
+    kly_sb_appendf(sb,
+                   "entity %llu {\n"
+                   "    KlyName name=\"intro_camera\"\n"
+                   "    KlyTransform { pos 21.0 2.6 22.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
+                   "    KlyVirtualCamera enabled=#false look_at=%llu fov_deg=50.0\n"
+                   "    KlyCamDolly path=%llu\n"
+                   "    KlyCamHardLookAt\n"
+                   "}\n",
+                   (unsigned long long)INTRO_CAMERA_GUID, (unsigned long long)GREETER_GUID,
+                   (unsigned long long)asset_guid("anim/intro_dolly.kspline"));
+    kly_sb_appendf(sb,
+                   "entity %llu {\n"
+                   "    KlyName name=\"intro\"\n"
+                   "    KlyDirector timeline=%llu playing=#true wrap=0 {\n"
+                   "        bindings { - role=\"greeter\" guid=%llu; - role=\"brain\" guid=%llu; }\n"
+                   "    }\n"
+                   "    SaveProfile kind=\"ZoneLocal\"\n"
+                   "}\n",
+                   (unsigned long long)INTRO_DIRECTOR_GUID, (unsigned long long)asset_guid("cutscenes/intro.ktimeline"),
+                   (unsigned long long)GREETER_GUID, (unsigned long long)MAIN_CAMERA_GUID);
+}
+
 
 /* Entities of the story that belong to a zone of Main or Outdoors (the
  * portals and the death trigger), appended to the zone's file. */
@@ -665,7 +900,8 @@ static void ground_entity(KlyStrBuf *sb, uint64_t guid, float hx, float y, float
                    (unsigned long long)guid, (double)hx, (double)(y - 0.5f), (double)hz, (double)hx, (double)hz);
 }
 
-/* The greeter waving by the hall's west wall, and an animated door (its
+/* The greeter by the hall's west wall (its animator waves when Jac comes
+ * near), and an animated door (its
  * frame is a static mesh, batched; the swinging panel is skinned rigidly to
  * its node). Ids of imported skeletons, meshes and clips derive from the
  * model's GUID (kly/anim.h). */
@@ -676,11 +912,12 @@ static void animated_entities(KlyStrBuf *sb) {
                    "    KlyName name=\"greeter\"\n"
                    "    KlyTransform { pos 14.0 0.2 14.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
                    "    KlyAnimRig skeleton=%llu setup=0\n"
-                   "    KlyAnimPlayer clip=%llu time=0.0 speed=1.0 playing=#true loop=#true\n"
+                   "    KlyAnimator graph=%llu speed=1.0 playing=#true\n"
                    "    KlySkinnedMesh mesh=%llu rig=0 dual_quaternion=#false\n"
+                   "    JacGreeter radius=4.0\n"
                    "}\n",
                    (unsigned long long)GREETER_GUID, (unsigned long long)kly_anim_model_skeleton_id(greeter),
-                   (unsigned long long)kly_anim_model_clip_id(greeter, 0), (unsigned long long)kly_anim_mesh_id(greeter, 0));
+                   (unsigned long long)asset_guid("anim/greeter.kgraph"), (unsigned long long)kly_anim_mesh_id(greeter, 0));
     kly_sb_appendf(sb,
                    "entity %llu {\n"
                    "    KlyName name=\"swing_door\"\n"
@@ -753,7 +990,7 @@ static bool interior(const char *root, KlyProject *p) {
                            "}\n",
                            (unsigned long long)asset_guid("kit/crate.gltf"));
         }
-        if (i == 0) animated_entities(&e);
+        if (i == 0) animated_entities(&e), cine_entities(&e);
         door_entities(g, &ts, w, keys[i], per, &doors, &e);
         ok = write_zone(root, w, keys[i], kly_sb_cstr(&e), g, &ts, per);
         kly_sb_free(&e);
@@ -1018,7 +1255,7 @@ static bool story_files(const char *root, KlyProject *p) {
     char meta[160];
     snprintf(meta, sizeof meta, "asset version=1 guid=%llu type=\"unknown\" hash=0\n",
              (unsigned long long)asset_guid("fx/shift_death.kfx"));
-    return put(root, "assets/fx/shift_death.kfx", shift_death_kfx, strlen(shift_death_kfx)) &&
+    return cine_assets(root) && put(root, "assets/fx/shift_death.kfx", shift_death_kfx, strlen(shift_death_kfx)) &&
            put(root, "assets/fx/shift_death.kfx.kmeta", meta, strlen(meta)) &&
            put(root, "ui/hud.kui", hud_kui, strlen(hud_kui));
 }
@@ -1029,7 +1266,8 @@ static const char input_text[] =
     "action \"move_z\" kind=\"axis\" {\n"
     "    key \"S\"\n    key \"W\" scale=-1.0\n    gamepad-axis \"left_y\" deadzone=0.2\n}\n"
     "action \"move_y\" kind=\"axis\" {\n    key \"E\"\n    key \"Q\" scale=-1.0\n}\n"
-    "action \"jump\" kind=\"button\" {\n    key \"Space\"\n    gamepad-button \"south\"\n}\n";
+    "action \"jump\" kind=\"button\" {\n    key \"Space\"\n    gamepad-button \"south\"\n}\n"
+    "action \"look_x\" kind=\"axis\" clamp=#false {\n    mouse-axis \"x\" scale=0.1\n    gamepad-axis \"right_x\" deadzone=0.2\n}\n";
 
 bool kly_example_jac_generate(const char *root) {
     kly_fs_mkdirs(root);
