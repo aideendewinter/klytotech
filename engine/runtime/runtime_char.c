@@ -518,7 +518,8 @@ bool kly_runtime_char_gates(const KlyRuntime *rt, KlyCharGates *out) {
 
 const KlyCharBake *kly_runtime_char_bake(const KlyRuntime *rt, KlyEntity e) {
     RtCharSlot *s = rt->char_bakes ? slot_of(rt->char_bakes, e, false) : NULL;
-    return s && s->applied_hash && s->baker && !s->busy ? kly_char_baker_result(s->baker) : NULL;
+    if (!s || !s->applied_hash || s->busy) return NULL;
+    return s->proxy_bake ? s->proxy_bake : s->baker ? kly_char_baker_result(s->baker) : NULL; /* a stand-in until the base is in */
 }
 
 KlyRuntimeCharStats kly_runtime_char_stats(const KlyRuntime *rt) {

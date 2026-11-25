@@ -337,7 +337,8 @@ typedef struct KlyCharGates KlyCharGates;
  * generation; NULL if that failed). */
 const KlyCharBase *kly_runtime_char_base(KlyRuntime *rt);
 bool kly_runtime_char_gates(const KlyRuntime *rt, KlyCharGates *out);
-/* The bake last applied to an entity's character, NULL if none yet. */
+/* The bake last applied to an entity's character (the stand-in while the
+ * base generates), NULL if none yet. */
 const KlyCharBake *kly_runtime_char_bake(const KlyRuntime *rt, KlyEntity e);
 typedef struct KlyRuntimeCharStats {
     uint32_t characters;      /* entities with a KlyCharacter */
