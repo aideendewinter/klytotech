@@ -803,6 +803,109 @@ KLY_TEST(render_mesh_lods_selected_by_screen_error) {
     mesh_free(&grid);
 }
 
+/* Mesh LODs of merged (single-use) geometry: each merged source large
+ * enough gets a chain of its own in zone space; one level per source is
+ * drawn (finer near, coarser far), static draws stay level 0, and the GPU
+ * selects exactly what the CPU reference does. */
+KLY_TEST(render_mesh_lods_cover_merged_geometry) {
+    TestMesh grid = make_grid(24, 8, 0.8f), small = make_grid(4, 2, 0.1f);
+    enum { N = 6 };
+    KlyCookMesh meshes[N + 1];
+    KlyCookInstance inst[N + 1];
+    for (int i = 0; i < N; i++) {
+        meshes[i] = (KlyCookMesh){ 100 + (uint64_t)i, mesh_view(&grid) }; /* distinct ids: each used once, merged */
+        inst[i] = (KlyCookInstance){ (uint32_t)i, at(-4, -1, -10.0f - (float)i * (float)(i + 1) * 14.0f), 70 + (uint64_t)i };
+    }
+    meshes[N] = (KlyCookMesh){ 200, mesh_view(&small) }; /* below lod_min_triangles: no chain */
+    inst[N] = (KlyCookInstance){ N, at(0, -1, -5), 99 };
+    KlyMaterialDesc mats[2] = { { .base_color = { 1, 1, 1, 1 }, .base_color_texture = KLY_BINDLESS_NONE },
+                                { .base_color = { 1, 1, 1, 1 }, .base_color_texture = KLY_BINDLESS_NONE } };
+    KlyZoneCookDesc desc = { .meshes = meshes, .mesh_count = N + 1, .instances = inst, .instance_count = N + 1,
+                             .materials = mats, .material_count = 2, .lod_levels = 4 };
+    KlyZoneBatch b, b2, plain;
+    KLY_REQUIRE(kly_zone_cook(&desc, &b));
+    KLY_REQUIRE(kly_zone_cook(&desc, &b2));
+    KLY_EXPECT_EQ_U64(kly_zone_batch_hash(&b), kly_zone_batch_hash(&b2)); /* deterministic */
+    desc.lod_levels = 0;
+    KLY_REQUIRE(kly_zone_cook(&desc, &plain));
+    KLY_EXPECT_EQ_INT(b.merged_mesh_count, N + 1);
+    KLY_EXPECT_EQ_INT(b.instanced_mesh_count, 0);
+    KLY_REQUIRE(b.item_lods != NULL);
+    KLY_EXPECT_EQ_INT(b.lod_group_count, N);
+    for (uint32_t gi = 0; gi < b.lod_group_count; gi++) KLY_EXPECT(b.lod_groups[gi].levels >= 3);
+    KLY_EXPECT(plain.item_lods == NULL && b.item_count > plain.item_count);
+    /* the static draws are level 0: as many indices as without LODs */
+    uint32_t drawn_b = 0, drawn_p = 0;
+    for (uint32_t i = 0; i < b.draw_count; i++) drawn_b += b.draws[i].index_count;
+    for (uint32_t i = 0; i < plain.draw_count; i++) drawn_p += plain.draws[i].index_count;
+    KLY_EXPECT_EQ_INT(b.draw_count, plain.draw_count);
+    KLY_EXPECT_EQ_INT(drawn_b, drawn_p);
+    KlyMat4 proj = kly_mat4_perspective(60 * KLY_DEG2RAD, 16.0f / 9.0f, 0.1f, 2000.0f);
+    KlyCullView cv = { .view_proj = proj, .flags = KLY_CULL_FRUSTUM, .lod_scale = kly_render_lod_scale(proj, 720, 0) };
+    /* level per source (lod group), from the items culling keeps */
+    uint32_t level_of[N];
+    for (int i = 0; i < N; i++) level_of[i] = UINT32_MAX;
+    uint32_t tris_lod = 0, tris_plain = 0;
+    for (uint32_t i = 0; i < b.item_count; i++) {
+        if (!kly_cull_item_cpu(&b, &cv, NULL, i, NULL)) continue;
+        tris_lod += b.clusters[b.items[i].cluster].index_count / 3;
+        uint32_t w = b.item_lods[i];
+        if (w == KLY_ITEM_NO_LOD) continue;
+        uint32_t grp = w >> 2;
+        KLY_EXPECT(level_of[grp] == UINT32_MAX || level_of[grp] == (w & 3));
+        level_of[grp] = w & 3;
+    }
+    for (uint32_t i = 0; i < plain.item_count; i++)
+        if (kly_cull_item_cpu(&plain, &cv, NULL, i, NULL)) tris_plain += plain.clusters[plain.items[i].cluster].index_count / 3;
+    fprintf(stderr, "    merged lods: levels by distance");
+    for (int i = 0; i < N; i++) fprintf(stderr, " %u", level_of[i]);
+    fprintf(stderr, ", %u of %u triangles drawn\n", tris_lod, tris_plain);
+    KLY_EXPECT_EQ_INT(level_of[0], 0);
+    KLY_EXPECT(level_of[N - 1] > 0 && level_of[N - 1] != UINT32_MAX);
+    for (int i = 1; i < N; i++) KLY_EXPECT(level_of[i] >= level_of[i - 1]);
+    KLY_EXPECT(tris_lod < tris_plain);
+    /* entity picking still maps merged vertices back */
+    KLY_EXPECT_EQ_U64(kly_zone_batch_pick(&b, b.items[0].instance, b.entity_ranges[0].first_vertex), b.entity_ranges[0].guid);
+
+    KlyRhi *rhi = gpu();
+    if (rhi) {
+        KlyRenderer *r = kly_renderer_create(rhi, NULL);
+        KLY_REQUIRE(r != NULL);
+        KlyRenderZone *z = kly_renderer_zone_create(r, &b, mats, 2);
+        KlyBuffer hc = host_buffer(rhi, (uint64_t)b.item_count * sizeof(KlyDrawIndexedIndirect));
+        KlyBuffer hn = host_buffer(rhi, (uint64_t)b.group_count * 4);
+        kly_rhi_frame_begin(rhi);
+        KlyRenderGraph *g = kly_rg_create(rhi);
+        KlyCullOutputs co = kly_render_add_cull(g, r, z, &cv, (KlyRgTexture){ 0 });
+        readback_buf(g, co.commands, hc, kly_rhi_buffer_size(rhi, hc));
+        readback_buf(g, co.counts, hn, kly_rhi_buffer_size(rhi, hn));
+        run_graph(rhi, g);
+        kly_rg_destroy(g);
+        const KlyDrawIndexedIndirect *cmds = kly_rhi_buffer_map(rhi, hc);
+        const uint32_t *counts = kly_rhi_buffer_map(rhi, hn);
+        uint32_t mismatches = 0;
+        for (uint32_t gi = 0; gi < b.group_count; gi++) {
+            const KlyDrawGroup *grp = &b.groups[gi];
+            for (uint32_t i = grp->first_item; i < grp->first_item + grp->item_count; i++) {
+                const KlyGpuCluster *cl = &b.clusters[b.items[i].cluster];
+                bool cpu = kly_cull_item_cpu(&b, &cv, NULL, i, NULL);
+                if (cpu != gpu_has(cmds, counts, grp, gi, cl->first_index, b.items[i].instance)) mismatches++;
+            }
+        }
+        KLY_EXPECT_EQ_INT(mismatches, 0);
+        kly_rhi_buffer_destroy(rhi, hc);
+        kly_rhi_buffer_destroy(rhi, hn);
+        kly_renderer_zone_destroy(r, z);
+        kly_renderer_destroy(r);
+        gpu_done(rhi);
+    }
+    kly_zone_batch_free(&plain);
+    kly_zone_batch_free(&b2);
+    kly_zone_batch_free(&b);
+    mesh_free(&small);
+    mesh_free(&grid);
+}
+
 KLY_TEST(render_gpu_hiz_occlusion_matches_cpu) {
     KlyRhi *rhi = gpu();
     if (!rhi) return;
