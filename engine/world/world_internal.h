@@ -98,6 +98,7 @@ struct KlyProject {
     KlyEcs *ecs;
     WorldVec worlds;
     StrVec modules;
+    KlyProjectContent content;
     KlyVec(PairRec) pairs;
     KlyZoneKey start_zone;
     KlyZoneMergeFn merge_fn;

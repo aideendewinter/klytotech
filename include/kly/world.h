@@ -109,6 +109,18 @@ void kly_project_add_module(KlyProject *p, const char *name);
 uint32_t kly_project_module_count(const KlyProject *p);
 const char *kly_project_module(const KlyProject *p, uint32_t i);
 
+/* Project-level content permissions (`content nudity=#true young-ages=#true`
+ * in project.kproj, written only when one is set). Both default to off:
+ * nudity is never available unless the project allows it, and character
+ * ages below the adult range exist only when the project enables them
+ * (kly/character.h, KlyCharGates). */
+typedef struct KlyProjectContent {
+    bool nudity;
+    bool young_ages;
+} KlyProjectContent;
+void kly_project_set_content(KlyProject *p, KlyProjectContent c);
+KlyProjectContent kly_project_content(const KlyProject *p);
+
 /* Start zone (the editor's initial active zone). 0 = none. */
 void kly_project_set_start_zone(KlyProject *p, KlyZoneKey zone);
 KlyZoneKey kly_project_start_zone(const KlyProject *p);

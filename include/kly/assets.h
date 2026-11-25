@@ -47,7 +47,32 @@ typedef enum KlyAssetType {
     KLY_ASSET_MODEL,    /* .gltf, .glb: meshes, materials, nodes, portals */
     KLY_ASSET_IMAGE,    /* .png, .jpg, .jpeg, .tga, .hdr, .ktx2 */
     KLY_ASSET_AUDIO,    /* .wav, .ogg, .flac, .mp3 */
+    KLY_ASSET_REGISTERED = 16, /* first type of kly_assets_register_importer */
 } KlyAssetType;
+
+/* ---- registered importers ----
+ * Modules that sit above the asset database (the character creator's
+ * .kchar files, say) add importers for their own text formats. A cook
+ * turns the source bytes into a payload, deterministically and on any
+ * thread; the database writes it as a cooked file of the importer's kind
+ * with one section 'DATA' (read back with kly_cooked_data_view). Register
+ * before opening a database (process-wide, main thread); registering the
+ * same extension again returns the existing type. Bump `version` whenever
+ * the payload for the same input changes. */
+typedef bool (*KlyAssetCookFn)(const void *source, size_t size, const KlyKdlNode *settings, KlyStrBuf *payload,
+                               char *error, size_t error_cap);
+typedef struct KlyAssetImporter {
+    const char *extension;   /* without the dot, lowercase: "kchar" */
+    const char *type_name;   /* in sidecars: "character" */
+    uint32_t version;
+    uint32_t kind;           /* cooked header kind (KLY_FOURCC) */
+    KlyAssetCookFn cook;
+} KlyAssetImporter;
+#define KLY_ASSET_MAX_IMPORTERS 16u
+KlyAssetType kly_assets_register_importer(const KlyAssetImporter *imp);
+/* The registered type of an extension or type name, KLY_ASSET_UNKNOWN if none. */
+KlyAssetType kly_assets_registered_type(const char *extension);
+const char *kly_asset_type_name(KlyAssetType t);
 
 typedef enum KlyCookState {
     KLY_COOK_NONE,      /* never cooked (or no importer) */
@@ -488,6 +513,8 @@ typedef struct KlyAudioView {
 bool kly_cooked_model_view(const void *data, size_t size, KlyModelView *out);
 bool kly_cooked_image_view(const void *data, size_t size, KlyImageView *out);
 bool kly_cooked_audio_view(const void *data, size_t size, KlyAudioView *out);
+/* The DATA payload of a registered importer's cooked file of `kind`. */
+bool kly_cooked_data_view(const void *data, size_t size, uint32_t kind, const void **payload, size_t *payload_size);
 static inline const char *kly_cooked_str(const KlyModelView *v, uint32_t offset) {
     return offset < v->strings_size ? v->strings + offset : "";
 }

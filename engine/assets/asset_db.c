@@ -64,8 +64,42 @@ static bool ext_eq(KlyStr e, const char *ext) {
     return true;
 }
 
+/* ---- registered importers ---- */
+
+static KlyAssetImporter g_importers[KLY_ASSET_MAX_IMPORTERS];
+static char g_importer_ext[KLY_ASSET_MAX_IMPORTERS][16], g_importer_name[KLY_ASSET_MAX_IMPORTERS][32];
+static uint32_t g_importer_count;
+
+KlyAssetType kly_assets_register_importer(const KlyAssetImporter *imp) {
+    if (!imp || !imp->extension || !imp->cook || strlen(imp->extension) >= 16) return KLY_ASSET_UNKNOWN;
+    for (uint32_t i = 0; i < g_importer_count; ++i)
+        if (strcmp(g_importer_ext[i], imp->extension) == 0) return (KlyAssetType)(KLY_ASSET_REGISTERED + i);
+    if (g_importer_count >= KLY_ASSET_MAX_IMPORTERS) return KLY_ASSET_UNKNOWN;
+    uint32_t i = g_importer_count++;
+    g_importers[i] = *imp;
+    snprintf(g_importer_ext[i], sizeof g_importer_ext[i], "%s", imp->extension);
+    snprintf(g_importer_name[i], sizeof g_importer_name[i], "%s", imp->type_name ? imp->type_name : imp->extension);
+    g_importers[i].extension = g_importer_ext[i];
+    g_importers[i].type_name = g_importer_name[i];
+    return (KlyAssetType)(KLY_ASSET_REGISTERED + i);
+}
+
+static const KlyAssetImporter *importer_of(KlyAssetType t) {
+    uint32_t i = (uint32_t)t - KLY_ASSET_REGISTERED;
+    return t >= KLY_ASSET_REGISTERED && i < g_importer_count ? &g_importers[i] : NULL;
+}
+
+KlyAssetType kly_assets_registered_type(const char *ext) {
+    for (uint32_t i = 0; ext && i < g_importer_count; ++i)
+        if (strcmp(g_importer_ext[i], ext) == 0 || strcmp(g_importer_name[i], ext) == 0)
+            return (KlyAssetType)(KLY_ASSET_REGISTERED + i);
+    return KLY_ASSET_UNKNOWN;
+}
+
 static KlyAssetType type_for(const char *path) {
     KlyStr e = kly_path_extension(kly_str(path));
+    for (uint32_t i = 0; i < g_importer_count; ++i)
+        if (ext_eq(e, g_importer_ext[i])) return (KlyAssetType)(KLY_ASSET_REGISTERED + i);
     if (ext_eq(e, "gltf") || ext_eq(e, "glb")) return KLY_ASSET_MODEL;
     if (ext_eq(e, "png") || ext_eq(e, "jpg") || ext_eq(e, "jpeg") || ext_eq(e, "tga") ||
         ext_eq(e, "hdr") || ext_eq(e, "ktx2"))
@@ -79,16 +113,18 @@ static const char *type_name(KlyAssetType t) {
     case KLY_ASSET_MODEL: return "model";
     case KLY_ASSET_IMAGE: return "image";
     case KLY_ASSET_AUDIO: return "audio";
-    default: return "unknown";
+    default: return importer_of(t) ? importer_of(t)->type_name : "unknown";
     }
 }
+
+const char *kly_asset_type_name(KlyAssetType t) { return type_name(t); }
 
 static uint32_t importer_version(KlyAssetType t) {
     switch (t) {
     case KLY_ASSET_MODEL: return IMPORTER_GLTF_VERSION;
     case KLY_ASSET_IMAGE: return IMPORTER_IMAGE_VERSION;
     case KLY_ASSET_AUDIO: return IMPORTER_AUDIO_VERSION;
-    default: return 0;
+    default: return importer_of(t) ? importer_of(t)->version : 0;
     }
 }
 
@@ -743,6 +779,34 @@ typedef struct CookJob {
     KlyKdlDoc settings_doc;
 } CookJob;
 
+/* A registered importer: source bytes -> payload -> one DATA section. */
+static bool cook_registered(const CookInput *in, CookOutput *out) {
+    const KlyAssetImporter *imp = importer_of(in->type);
+    if (!imp) return false;
+    size_t size;
+    char *src = kly_fs_read(in->source_path, &size);
+    if (!src) {
+        COOK_ERROR(out, "can't read %s", in->source_path);
+        return false;
+    }
+    KlyStrBuf payload = { 0 };
+    char err[200] = { 0 };
+    bool ok = imp->cook(src, size, in->settings, &payload, err, sizeof err);
+    kly_free(src);
+    if (!ok) {
+        COOK_ERROR(out, "%s: %s", in->source_path, err[0] ? err : "the importer failed");
+        kly_sb_free(&payload);
+        return false;
+    }
+    CookWriter w;
+    cw_init(&w, imp->kind, in->guid, in->key);
+    cw_section(&w, KLY_FOURCC('D', 'A', 'T', 'A'), (uint32_t)payload.len, payload.data, payload.len);
+    cw_finish(&w, out);
+    cw_free(&w);
+    kly_sb_free(&payload);
+    return true;
+}
+
 static void run_cook(void *arg) {
     CookJob *job = (CookJob *)arg;
     CookOutput out = { 0 };
@@ -751,7 +815,7 @@ static void run_cook(void *arg) {
     case KLY_ASSET_MODEL: ok = cook_model(&job->in, &out); break;
     case KLY_ASSET_IMAGE: ok = cook_image(&job->in, &out); break;
     case KLY_ASSET_AUDIO: ok = cook_audio(&job->in, &out); break;
-    default: ok = false; break;
+    default: ok = cook_registered(&job->in, &out); break;
     }
     if (ok && !kly_fs_write(job->cooked_path, out.bytes.data, out.bytes.len)) {
         ok = false;
