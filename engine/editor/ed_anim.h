@@ -41,6 +41,7 @@
 #include "ed_internal.h"
 #include "kly/anim.h"
 #include "kly/editor_anim.h"
+#include "kly/timeline.h"
 
 #define ED_ANIM_PATH_MAX 192
 
@@ -229,6 +230,46 @@ typedef struct EdIkTarget {
     KlyVec3 point;         /* rig model space */
 } EdIkTarget;
 
+/* ---- timelines (ed_anim_timeline.c) ---- */
+
+typedef struct EdTimelineDoc {
+    uint64_t guid;
+    KlyTimeline tl;
+    char *path;            /* .ktimeline file (absolute) */
+    bool dirty;
+} EdTimelineDoc;
+
+typedef enum EdTlDrag { ED_TL_NONE, ED_TL_MOVE, ED_TL_TRIM_START, ED_TL_TRIM_END, ED_TL_SIGNAL } EdTlDrag;
+
+typedef struct EdTimelineState {
+    KlyVec(EdTimelineDoc) docs;
+    uint64_t open;         /* the timeline being edited (guid), 0 = none */
+    EdTimeView tv;
+    int32_t sel_track, sel_clip, sel_signal;
+    /* drags restore the snapshot and re-apply their total delta */
+    uint32_t drag;         /* EdTlDrag */
+    float grab_t, orig_start, orig_end;
+    int32_t drag_track, drag_item;
+    bool has_before;
+    KlyTimeline before;
+    char before_label[48];
+    bool snap;
+    bool fit_pending;
+    bool preview_cameras;  /* the viewport looks through the camera track's camera */
+    int add_type;          /* KlyTrackType for "Add track" */
+} EdTimelineState;
+
+/* ---- cameras (ed_anim_camera.c) ---- */
+
+typedef struct EdCameraState {
+    KlyEntity look_through; /* the viewport shows this virtual camera's view, 0 = free */
+    bool show_gizmos;
+    uint32_t drawn;        /* camera gizmos drawn last frame (tests) */
+    KlyVec3 saved_pos;     /* the free camera to return to */
+    float saved_yaw, saved_pitch, saved_fov;
+    bool saved;
+} EdCameraState;
+
 /* ---- the animation editor state ---- */
 
 typedef struct EdAnim {
@@ -277,6 +318,9 @@ typedef struct EdAnim {
     /* inspector pickers for animation references (rebuilt on demand) */
     KlyVec(char *) ref_names;
     KlyVec(uint64_t) ref_ids;
+    EdTimelineState tl;
+    EdCameraState cam;
+    struct EdGraphPreview *gp; /* animation-graph preview world (ed_anim_graphed.c) */
 } EdAnim;
 
 /* ---- lifetime (ed_anim_core.c) ---- */
@@ -412,6 +456,31 @@ bool ed_anim_pose_active(const KlyEditor *ed);
  * preview pose for the edited entity, the rest pose otherwise); false if it
  * has none the library knows. *bounds: its rest bounds, mesh space. */
 bool ed_anim_scene_skin(KlyEditor *ed, KlyEntity e, KlyMat4 object, uint32_t zone, bool selected, KlyAabb *bounds);
+/* Timelines (ed_anim_timeline.c). */
+void ed_anim_timeline_load(EdAnim *a);
+void ed_anim_timeline_free(EdAnim *a);
+bool ed_anim_timeline_save(EdAnim *a);
+void ed_anim_timeline_panel(KlyEditor *ed, void *user);
+EdTimelineDoc *ed_anim_timeline_doc(EdAnim *a, uint64_t guid);
+/* The camera track's camera at the cursor (entity GUID, 0 = none) in the
+ * open timeline, resolved through the selected director's bindings. */
+uint64_t ed_anim_timeline_camera(EdAnim *a);
+
+/* Cameras (ed_anim_camera.c): gizmos for virtual cameras, look-through. */
+void ed_anim_camera_overlay(KlyEditor *ed, void *draw_list);
+void ed_anim_camera_update(KlyEditor *ed);
+void ed_anim_cameras_panel(KlyEditor *ed, void *user);
+
+/* Animation graphs (ed_anim_graphed.c): .kgraph editing in the Graph panel,
+ * compile and diagnostics, a private preview world for live debugging. */
+void ed_anim_graph_preview_free(EdAnim *a);
+void ed_anim_graph_preview_update(KlyEditor *ed, float dt);
+/* The preview world's pose for the edited entity (bones and morphs by
+ * name) into base; false when no graph preview runs. */
+bool ed_anim_graph_preview_pose(EdAnim *a, KlyPose *base, KlyRig *rig);
+void ed_anim_graphs_panel(KlyEditor *ed, void *user);
+bool ed_anim_graphs_save(KlyEditor *ed);
+
 /* Delete while a key editor has focus deletes keys, not the entity. */
 bool ed_anim_delete_focused(KlyEditor *ed);
 

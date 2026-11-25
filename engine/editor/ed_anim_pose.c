@@ -298,6 +298,7 @@ static void draw_onion(KlyEditor *ed, EdAnim *a, EdAnimPreview *p, ImDrawList *d
 
 void ed_anim_viewport_overlay(KlyEditor *ed, void *draw_list) {
     EdAnim *a = ed_anim(ed);
+    ed_anim_camera_overlay(ed, draw_list);
     if (!a || !a->entity || (!a->pose_mode && !a->onion)) return;
     EdAnimPreview *p = ed_anim_preview(a);
     if (!p) return;

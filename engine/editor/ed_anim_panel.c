@@ -104,6 +104,9 @@ void ed_anim_commands(KlyEditor *ed) {
     reg(ed, "view.dope_sheet", "Dope Sheet", NULL, NULL, cmd_panel, (void *)"Dope Sheet", 0, 0);
     reg(ed, "view.graph_editor", "Graph Editor", NULL, NULL, cmd_panel, (void *)"Graph Editor", 0, 0);
     reg(ed, "view.shape_keys", "Shape Keys", NULL, NULL, cmd_panel, (void *)"Shape Keys", 0, 0);
+    reg(ed, "view.timeline", "Timeline", NULL, NULL, cmd_panel, (void *)"Timeline", 0, 0);
+    reg(ed, "view.anim_graphs", "Anim Graphs", NULL, NULL, cmd_panel, (void *)"Anim Graphs", 0, 0);
+    reg(ed, "view.cameras", "Cameras", NULL, NULL, cmd_panel, (void *)"Cameras", 0, 0);
 }
 
 /* ---- panel ---- */

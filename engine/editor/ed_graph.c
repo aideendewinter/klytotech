@@ -7,7 +7,10 @@
  * point, Delete removes the selection, Ctrl+C / Ctrl+V copy and paste
  * through the graph text format, Ctrl+Z / Ctrl+Y use the graph's own undo
  * stack while the panel has focus, a minimap shows the whole graph, and
- * nodes with validation errors carry a live badge. */
+ * nodes with validation errors carry a live badge. A graph opened from a
+ * file remembers its path (ed_graph_view_set); a live-debug state
+ * (ed_graph_view_set_debug, e.g. the animation-graph preview) highlights
+ * active nodes and shows their reported values. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/graph.h"
@@ -32,6 +35,8 @@ struct EdGraphView {
     KlyGraphDiagList diags;
     bool focused;
     ImVec2 origin;
+    char path[512];            /* file the graph came from ("" = none) */
+    const KlyGraphDebug *debug; /* live-debug state to draw (not owned) */
 };
 
 EdGraphView *ed_graph_view_create(KlyEditor *ed) {
@@ -45,6 +50,8 @@ static void close_graph(EdGraphView *v) {
     if (ed_current) ed_current->graph_props_gesture = false; /* its graph goes */
     if (v->g) kly_graph_destroy(v->g);
     v->g = NULL;
+    v->path[0] = 0;
+    v->debug = NULL;
     kly_vec_clear(&v->sel);
     kly_vec_clear(&v->diags);
 }
@@ -65,6 +72,32 @@ void ed_graph_view_drop_owner(KlyEditor *ed, uint32_t owner) {
 }
 
 KlyGraph *kly_editor_open_graph(const KlyEditor *ed) { return ed->graph_view ? ed->graph_view->g : NULL; }
+
+void ed_graph_view_set(KlyEditor *ed, KlyGraph *g, const char *type, const char *path);
+void ed_graph_view_set(KlyEditor *ed, KlyGraph *g, const char *type, const char *path) {
+    EdGraphView *v = ed->graph_view;
+    if (!v) {
+        kly_graph_destroy(g);
+        return;
+    }
+    close_graph(v);
+    v->g = g;
+    snprintf(v->type, sizeof v->type, "%s", type);
+    snprintf(v->path, sizeof v->path, "%s", path ? path : "");
+    v->pan = kly_v2(40, 40);
+    v->zoom = 0.8f;
+    EdPanel *p = ed_find_panel(ed, "Graph");
+    if (p) {
+        p->open = true;
+        p->focus = 3;
+    }
+}
+const char *ed_graph_view_path(const KlyEditor *ed);
+const char *ed_graph_view_path(const KlyEditor *ed) { return ed->graph_view && ed->graph_view->g ? ed->graph_view->path : NULL; }
+void ed_graph_view_set_debug(KlyEditor *ed, const KlyGraphDebug *d);
+void ed_graph_view_set_debug(KlyEditor *ed, const KlyGraphDebug *d) {
+    if (ed->graph_view) ed->graph_view->debug = d;
+}
 
 uint32_t ed_graph_selected_node(KlyEditor *ed, KlyGraph **graph) {
     EdGraphView *v = ed->graph_view;
@@ -322,6 +355,23 @@ void ed_graph_panel(KlyEditor *ed, void *user) {
                                  ImDrawFlags_RoundCornersTop);
         ImDrawList_AddRect(dl, a, b, ed_rgba(sel ? th->colors[ED_COL_ACCENT] : th->colors[ED_COL_BORDER]), 6 * v->zoom,
                            sel ? 2.0f : 1.0f, 0);
+        if (v->debug) { /* live debug: active nodes glow, reported values show */
+            if (kly_graph_debug_active(v->debug, n.id, 1)) {
+                ImDrawList_AddRect(dl, ed_v2(a.x - 3, a.y - 3), ed_v2(b.x + 3, b.y + 3), ed_rgba(th->colors[ED_COL_SUCCESS]),
+                                   8 * v->zoom, 3.0f, 0);
+                char an[64];
+                snprintf(an, sizeof an, "graph.active.%u", n.id);
+                ed_kui_anchor_rect(an, a.x, a.y, b.x - a.x, b.y - a.y);
+            }
+            static const char *const vpins[] = { "value", "weight" };
+            for (int k = 0; k < 2; k++) {
+                KlyGraphValue gv;
+                if (!kly_graph_debug_pin(v->debug, n.id, vpins[k], &gv)) continue;
+                char txt[48];
+                snprintf(txt, sizeof txt, "%s %.3f", vpins[k], gv.kind == KLY_GRAPH_VALUE_FLOAT ? (double)gv.f[0] : (double)gv.i);
+                ImDrawList_AddText_Vec2(dl, ed_v2(a.x + 8, b.y + 2), ed_rgba(th->colors[ED_COL_SUCCESS]), txt, NULL);
+            }
+        }
         KlyGraphNodeInfo info = { 0 };
         const char *title = n.type;
         for (uint32_t k = 0; k < kly_graph_type_node_count(gt); k++)

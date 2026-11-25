@@ -12,6 +12,7 @@
 #include "kly/editor_play.h"
 #include "kly/editor_undo.h"
 #include "kly/fs.h"
+#include "kly/anim_graph.h"
 #include "kly/graph.h"
 #include "kly/log.h"
 #include "kly/thread.h"
@@ -278,6 +279,9 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_register_panel(ed, "Assets", KUI_ICON_FOLDER_OPEN, ed_asset_browser_panel, NULL, 0);
     ed_register_panel(ed, "Animation", "\xef\x95\x94", ed_anim_panel, NULL, 0);          /* person-walking */
     ed_register_panel(ed, "Shape Keys", "\xef\x87\x9e", ed_anim_shapes_panel, NULL, 0);    /* sliders */
+    ed_register_panel(ed, "Timeline", "\xef\x80\x88", ed_anim_timeline_panel, NULL, 0);    /* film */
+    ed_register_panel(ed, "Anim Graphs", KUI_ICON_GRAPH, ed_anim_graphs_panel, NULL, 0);
+    ed_register_panel(ed, "Cameras", "\xef\x80\xb0", ed_anim_cameras_panel, NULL, 0);       /* camera */
     ed_register_panel(ed, "Dope Sheet", "\xef\x88\x99", ed_anim_dope_panel, NULL, 0);    /* diamond */
     ed_register_panel(ed, "Graph Editor", KUI_ICON_CHART, ed_anim_graph_panel, NULL, 0);
     ed_find_panel(ed, "Viewport")->no_padding = true;
@@ -286,6 +290,7 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
 
     ed->graph_types = kly_types_create();
     ed->graphs = kly_graph_registry_create(ed->graph_types);
+    kly_anim_graph_type_register(ed->graphs); /* .kgraph state machines and blend trees */
     ed->graph_view = ed_graph_view_create(ed);
     ed->play = ed_play_create(ed);
     ed->ext = ed_ext_create(ed);
@@ -608,6 +613,9 @@ static void build_default_layout(KlyEditor *ed, ImGuiID dock, float w, float h) 
     igDockBuilderDockWindow("Graph Editor", bottom);
     igDockBuilderDockWindow("Animation", bottom);
     igDockBuilderDockWindow("Shape Keys", bottom);
+    igDockBuilderDockWindow("Timeline", bottom);
+    igDockBuilderDockWindow("Anim Graphs", bottom);
+    igDockBuilderDockWindow("Cameras", bottom);
     kly_vec_foreach(EdPanel, p, &ed->panels) if (p->owner) igDockBuilderDockWindow(p->name, bottom);
     igDockBuilderFinish(dock);
     /* the tab shown first in each node (later panels would otherwise win) */

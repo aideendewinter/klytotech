@@ -177,6 +177,8 @@ EdAnim *ed_anim_create(KlyEditor *ed) {
     kly_anim_library_load_dir(a->lib, kly_sb_cstr(&dir)); /* graphs, splines, rig setups */
     load_docs(a, kly_sb_cstr(&dir), 0);
     kly_sb_free(&dir);
+    ed_anim_timeline_load(a);
+    a->cam.show_gizmos = true;
     return a;
 }
 
@@ -236,6 +238,8 @@ static void preview_free(EdAnimPreview *p) {
 
 void ed_anim_destroy(EdAnim *a) {
     if (!a) return;
+    ed_anim_graph_preview_free(a);
+    ed_anim_timeline_free(a);
     preview_free(&a->pv);
     overrides_free(&a->ovr);
     overrides_free(&a->g.pose);
@@ -294,6 +298,8 @@ bool ed_anim_save(KlyEditor *ed) {
         }
         d->dirty = false;
     }
+    ok &= ed_anim_timeline_save(a);
+    ok &= ed_anim_graphs_save(a->ed);
     settings_save(a);
     return ok;
 }
@@ -1142,6 +1148,8 @@ void ed_anim_update(KlyEditor *ed, float dt) {
         }
         ed_anim_set_time(a, t);
     }
+    ed_anim_graph_preview_update(ed, dt);
+    ed_anim_camera_update(ed);
 }
 
 /* ---- reflected fields ---- */
@@ -1445,7 +1453,9 @@ static void preview_build(EdAnim *a, KlyEntity e, const KlyClip *clip) {
 static void sample_into(EdAnim *a, EdAnimPreview *p, float t, KlyPose *base, KlyMat4 *base_models, KlyPose *pose,
                         KlyMat4 *models, bool overrides) {
     kly_pose_reset(base, p->rig);
-    if (p->bind) kly_clip_sample(p->bind, t, base, NULL);
+    /* the animation-graph preview drives the pose when it runs (not ghosts) */
+    if (!overrides || !ed_anim_graph_preview_pose(a, base, p->rig))
+        if (p->bind) kly_clip_sample(p->bind, t, base, NULL);
     if (overrides && a->ovr.entity == p->entity) {
         for (uint32_t b = 0; b < a->ovr.bone_count && b < base->bone_count; b++)
             if (a->ovr.bone_set[b]) base->local[b] = a->ovr.local[b], base->written[b] = 1;

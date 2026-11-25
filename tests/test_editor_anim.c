@@ -9,7 +9,11 @@
 #include "editor/ed_anim.h"
 #include "kly/assets.h"
 #include "kly/ecs.h"
+#include "kly/anim_graph.h"
+#include "kly/editor_ext.h"
 #include "kly/editor_undo.h"
+#include "kly/graph.h"
+#include "kly/timeline.h"
 #include "kly/world.h"
 #include "test_editor_util.h"
 
@@ -793,5 +797,176 @@ KLY_TEST(editor_anim_onion_skins_and_shape_keys) {
     edt_frames(&t, 20);
     KLY_EXPECT(kly_editor_anim_frame(t.ed) < 55); /* wrapped (the clip ends at 2 s) */
     kly_editor_anim_play(t.ed, false);
+    edt_fini(&t);
+}
+
+/* ---- timelines, animation graphs, cameras (the jac example's intro) ---- */
+
+#define INTRO_DIRECTOR 5350631499571922435ull
+#define INTRO_TIMELINE 17318042719113953329ull
+
+static float tl_px_per_frame(EdT *t) { return ed_anim(t->ed)->tl.tv.px_per_s / ed_anim(t->ed)->t.fps; }
+
+static const KlyTimelineClip *tl_clip(EdT *t, uint32_t track, uint32_t clip) {
+    const KlyTimeline *tl = kly_editor_timeline(t->ed);
+    if (!tl || track >= tl->tracks.len || clip >= tl->tracks.data[track].clips.len) return NULL;
+    return &tl->tracks.data[track].clips.data[clip];
+}
+
+KLY_TEST(editor_anim_timeline_editor) {
+    EdT t;
+    edt_init(&t, "anim_timeline", 1600, 1400, true);
+    char root[700];
+    jac_root(&t, root, sizeof root);
+    open_jac(&t, root);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity dir = kly_entity_by_guid(ecs, INTRO_DIRECTOR);
+    KLY_REQUIRE(dir && kly_has(ecs, dir, KlyDirector)); /* the editor keeps directors */
+    kly_editor_select(t.ed, dir);
+    open_panels(&t, "Timeline", NULL);
+    const KlyTimeline *tl = kly_editor_timeline(t.ed);
+    KLY_REQUIRE(tl && tl->guid == INTRO_TIMELINE);
+    KLY_EXPECT_EQ_INT(tl->tracks.len, 4);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "tl.signal.3.0", NULL));
+    edt_shot(&t, "anim_timeline");
+    /* move the greeter's wave clip 15 frames later */
+    KlyEditorRect r;
+    float x, y;
+    KLY_REQUIRE(find(&t, "tl.clip.2.0", &r));
+    center(r, &x, &y);
+    edt_drag_xy(&t, x, y, x + 15.0f * tl_px_per_frame(&t), y);
+    KLY_REQUIRE(tl_clip(&t, 2, 0));
+    KLY_EXPECT_NEAR(tl_clip(&t, 2, 0)->start, 1.0, 1e-4);
+    KLY_EXPECT_NEAR(tl_clip(&t, 2, 0)->duration, 3.0, 1e-4);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_NEAR(tl_clip(&t, 2, 0)->start, 0.5, 1e-4);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    edt_frames(&t, 2);
+    /* trim its end by a second */
+    KLY_REQUIRE(find(&t, "tl.clip_end.2.0", &r));
+    center(r, &x, &y);
+    edt_drag_xy(&t, x, y, x - 30.0f * tl_px_per_frame(&t), y);
+    KLY_EXPECT_NEAR(tl_clip(&t, 2, 0)->start, 1.0, 1e-4);
+    KLY_EXPECT_NEAR(tl_clip(&t, 2, 0)->duration, 2.0, 1e-3);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_NEAR(tl_clip(&t, 2, 0)->duration, 3.0, 1e-4);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    /* a new signal track with a signal at the cursor, then delete it */
+    kly_editor_anim_set_frame(t.ed, 45);
+    KLY_REQUIRE(pick(&t, "tl.add_track", "tl.add_track.signal"));
+    tl = kly_editor_timeline(t.ed);
+    KLY_REQUIRE(tl->tracks.len == 5);
+    KLY_REQUIRE(click(&t, "tl.add_signal"));
+    tl = kly_editor_timeline(t.ed);
+    KLY_REQUIRE(tl->tracks.data[4].signals.len == 1);
+    KLY_EXPECT_NEAR(tl->tracks.data[4].signals.data[0].time, 1.5, 1e-4);
+    KLY_REQUIRE(click(&t, "tl.track.4"));
+    KLY_REQUIRE(click(&t, "tl.delete"));
+    KLY_EXPECT_EQ_INT(kly_editor_timeline(t.ed)->tracks.len, 4);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_editor_timeline(t.ed)->tracks.len, 5);
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_editor_timeline(t.ed)->tracks.len, 4);
+    /* the camera track at the cursor drives the viewport */
+    kly_editor_anim_set_frame(t.ed, 60);
+    KLY_REQUIRE(click(&t, "tl.preview_cameras"));
+    edt_frames(&t, 2);
+    KlyVec3 cam = t.ed->vp.cam.pos;
+    /* the dolly at 2 s of a 0..4 s property track: halfway along the spline */
+    KLY_EXPECT(cam.x < 20.5f && cam.x > 17.0f);
+    KLY_EXPECT(cam.z < 21.5f && cam.z > 17.5f);
+    edt_shot(&t, "anim_timeline_camera");
+    KLY_REQUIRE(click(&t, "tl.preview_cameras"));
+    edt_frames(&t, 2);
+    KLY_EXPECT_NEAR(t.ed->vp.cam.pos.z, 16.6, 1e-4); /* back to the free camera */
+    /* double-clicking the wave opens it on the greeter at the clip's time */
+    KLY_REQUIRE(find(&t, "tl.clip.2.0", &r));
+    kly_editor_ui_click(t.ed, r.x + r.w * 0.5f, r.y + r.h * 0.5f, true);
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_selected(t.ed) == kly_entity_by_guid(ecs, GREETER_GUID));
+    KLY_EXPECT(kly_editor_anim_current_clip(t.ed) == kly_anim_model_clip_id(greeter_model(), 0));
+    KLY_EXPECT_NEAR(kly_editor_anim_time(t.ed), 1.0, 1e-3); /* 2 s - start 1 s */
+    /* saving writes the timeline */
+    KLY_REQUIRE(kly_editor_save(t.ed));
+    char p[800];
+    snprintf(p, sizeof p, "%s/assets/cutscenes/intro.ktimeline", root);
+    KlyTimeline back;
+    KLY_REQUIRE(kly_timeline_load(p, &back));
+    KLY_EXPECT_NEAR(back.tracks.data[2].clips.data[0].start, 1.0, 1e-4);
+    kly_timeline_free(&back);
+    edt_fini(&t);
+}
+
+KLY_TEST(editor_anim_graph_editor_and_preview) {
+    EdT t;
+    edt_init(&t, "anim_agraph", 1600, 1400, true);
+    char root[700];
+    jac_root(&t, root, sizeof root);
+    KlyEntity g = open_jac(&t, root);
+    KLY_REQUIRE(g);
+    open_panels(&t, "Anim Graphs", NULL);
+    KLY_REQUIRE(click(&t, "agraph.edit.anim/greeter.kgraph"));
+    KlyGraph *kg = kly_editor_open_graph(t.ed);
+    KLY_REQUIRE(kg != NULL);
+    KLY_EXPECT_STR(kly_graph_type_name(kly_graph_get_type(kg)), "animation");
+    open_panels(&t, "Anim Graphs", NULL);
+    KLY_REQUIRE(click(&t, "agraph.compile"));
+    /* preview the graph on the greeter: the idle state, live in the Graph panel */
+    KLY_REQUIRE(click(&t, "agraph.preview"));
+    KLY_REQUIRE(kly_editor_anim_graph_state(t.ed, 0) != NULL);
+    KLY_EXPECT_STR(kly_editor_anim_graph_state(t.ed, 0), "idle");
+    kly_editor_show_panel(t.ed, "Graph", true);
+    edt_frames(&t, 4);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "graph.active.4", NULL));  /* idle */
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "graph.active.5", NULL)); /* wave */
+    edt_shot(&t, "anim_graph_live_debug");
+    /* near = true: the transition fires while the transport plays */
+    KLY_REQUIRE(kly_editor_anim_graph_param(t.ed, "near", 1.0f));
+    kly_editor_anim_play(t.ed, true);
+    edt_frames(&t, 40);
+    kly_editor_anim_play(t.ed, false);
+    KLY_EXPECT_STR(kly_editor_anim_graph_state(t.ed, 0), "wave");
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "graph.active.5", NULL));
+    KlyMat4 fore;
+    KLY_REQUIRE(kly_editor_anim_bone_model(t.ed, "Forearm", &fore));
+    edt_shot(&t, "anim_graph_preview_wave");
+    /* jump back to idle: the viewport preview follows the graph */
+    KLY_REQUIRE(kly_editor_anim_graph_param(t.ed, "near", 0.0f));
+    KLY_REQUIRE(kly_editor_anim_graph_play(t.ed, 0, "idle", 0.0f));
+    edt_frames(&t, 2);
+    KLY_EXPECT_STR(kly_editor_anim_graph_state(t.ed, 0), "idle");
+    KlyMat4 fore2;
+    KLY_REQUIRE(kly_editor_anim_bone_model(t.ed, "Forearm", &fore2));
+    KLY_EXPECT(fabsf(fore2.m[13] - fore.m[13]) > 1e-3f || fabsf(fore2.m[12] - fore.m[12]) > 1e-3f);
+    /* the editor's ECS is untouched by the preview */
+    KLY_EXPECT(kly_get(kly_editor_ecs(t.ed), g, KlyAnimator)->layers.len == 0);
+    edt_fini(&t);
+}
+
+KLY_TEST(editor_anim_camera_gizmos_and_look_through) {
+    EdT t;
+    edt_init(&t, "anim_cams", 1600, 1400, true);
+    char root[700];
+    jac_root(&t, root, sizeof root);
+    open_jac(&t, root);
+    t.ed->vp.cam.pos = kly_v3(14.0f, 6.0f, 30.0f);
+    t.ed->vp.cam.pitch = -0.35f;
+    open_panels(&t, "Cameras", NULL);
+    edt_frames(&t, 2);
+    KLY_EXPECT(ed_anim(t.ed)->cam.drawn >= 2); /* the player camera and the intro dolly */
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "cam.gizmo.intro_camera", NULL));
+    edt_shot(&t, "anim_camera_gizmos");
+    KlyVec3 free_pos = t.ed->vp.cam.pos;
+    KLY_REQUIRE(click(&t, "cam.look.intro_camera"));
+    /* the dolly's position 0: the spline's first point */
+    KLY_EXPECT_NEAR(t.ed->vp.cam.pos.x, 21.0, 0.05);
+    KLY_EXPECT_NEAR(t.ed->vp.cam.pos.z, 22.0, 0.05);
+    KLY_EXPECT_NEAR(t.ed->vp.cam.fov_y, 50.0f * KLY_DEG2RAD, 1e-4);
+    edt_shot(&t, "anim_camera_look_through");
+    KLY_REQUIRE(click(&t, "cam.release"));
+    KLY_EXPECT_NEAR(t.ed->vp.cam.pos.z, free_pos.z, 1e-4);
+    KLY_EXPECT(!kly_editor_anim_look_through(t.ed, 12345));
     edt_fini(&t);
 }

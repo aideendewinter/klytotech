@@ -17,6 +17,16 @@
  *                 frame snapping; insert, delete, copy, paste and mirrored
  *                 paste (bone names Left / Right flipped, values mirrored
  *                 across X); filters (search, selected bones only, kinds).
+ *   Timeline      .ktimeline tracks (animation, activation, property,
+ *                 audio, camera, signal, nested) on the shared cursor:
+ *                 move / trim clips, signals, add / remove / mute tracks;
+ *                 double-click an animation clip to edit it in context.
+ *   Anim Graphs   .kgraph state machines and blend trees in the Graph
+ *                 panel (the `animation` graph type), compile with
+ *                 diagnostics, a private preview world whose animator
+ *                 drives the viewport preview and the graph's live debug.
+ *   Cameras       virtual-camera gizmos (frustum, targets, dolly track),
+ *                 look through a camera, follow the timeline's camera track.
  *   Graph Editor  f-curves with handles, per-channel visibility and
  *                 colours, view all / selected, normalize, key and handle
  *                 drags with Blender's handle-type rules, interpolation /
@@ -153,6 +163,34 @@ void kly_editor_anim_set_onion(KlyEditor *ed, bool on, uint32_t before, uint32_t
  * recorded as a key with auto-key). */
 float kly_editor_anim_morph(const KlyEditor *ed, const char *name);
 bool kly_editor_anim_set_morph(KlyEditor *ed, const char *name, float weight);
+
+/* ---- timelines ---------------------------------------------------------------------- */
+
+typedef struct KlyTimeline KlyTimeline;
+/* Opens a project timeline (.ktimeline guid) in the Timeline editor. */
+bool kly_editor_timeline_open(KlyEditor *ed, uint64_t guid);
+const KlyTimeline *kly_editor_timeline(const KlyEditor *ed);
+/* An edit of the open timeline through kly/timeline.h calls, as one undo
+ * step (fn returns whether it changed something). */
+bool kly_editor_timeline_edit(KlyEditor *ed, const char *label, bool (*fn)(KlyTimeline *t, void *user), void *user);
+
+/* ---- animation graphs ------------------------------------------------------------------ */
+
+/* Opens assets/<rel_path> (.kgraph) in the Graph panel. */
+bool kly_editor_anim_graph_open(KlyEditor *ed, const char *rel_path);
+/* Compiles the open animation graph into the editor's library. */
+bool kly_editor_anim_graph_compile(KlyEditor *ed);
+/* The selected entity's animator previewed in a private world. */
+void kly_editor_anim_graph_preview(KlyEditor *ed, bool on);
+bool kly_editor_anim_graph_param(KlyEditor *ed, const char *name, float value);
+/* Jumps (fade_s 0) or cross-fades a layer to a state in the preview. */
+bool kly_editor_anim_graph_play(KlyEditor *ed, uint32_t layer, const char *state, float fade_s);
+const char *kly_editor_anim_graph_state(const KlyEditor *ed, uint32_t layer);
+
+/* ---- cameras ------------------------------------------------------------------------------ */
+
+/* The viewport looks through a virtual camera (entity GUID; 0 = free). */
+bool kly_editor_anim_look_through(KlyEditor *ed, uint64_t camera_guid);
 
 KLY_EXTERN_C_END
 
