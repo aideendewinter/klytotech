@@ -330,6 +330,10 @@ typedef struct KlyCharacter {
     /* Bake shape parameters that can be live morphs as morph targets
      * (weights in KlyCharMorph.weight) instead of into the rest mesh. */
     bool live_morphs;
+    /* Animate on a skeleton with bone-aligned rest orientations
+     * (KLY_CHAR_REST_BONE_ALIGNED, kly/char_anim.h) instead of identity
+     * rests. A rig choice of the game: the body is the same. */
+    bool aligned_rest;
 } KlyCharacter;
 
 /* Reflected component id (set by kly_char_register). */
@@ -638,6 +642,18 @@ int32_t kly_char_bake_find_material(const KlyCharBake *b, const char *name);
 /* Applies morph weights (count = morph_count) to the positions on the CPU,
  * for tests and tools; out holds vertex_count positions. */
 void kly_char_bake_apply_morphs(const KlyCharBake *b, const float *weights, KlyVec3 *out);
+
+/* ---- stand-ins ----
+ * A proxy bake for when no base is available yet (a runtime generating it
+ * in the background): the parametric body model's primitives, coarsely
+ * tessellated and each skinned rigidly to its bone, on the standard
+ * skeleton with this character's proportions, one flat skin material, no
+ * morphs or textures. Needs no base; well under a millisecond. The result
+ * stays valid until the next update or destroy. */
+typedef struct KlyCharProxy KlyCharProxy;
+KlyCharProxy *kly_char_proxy_create(void);
+void kly_char_proxy_destroy(KlyCharProxy *p);
+const KlyCharBake *kly_char_proxy_update(KlyCharProxy *p, const KlyCharacter *c, const KlyCharGates *g);
 
 /* ---- .kchar files ----
  *
