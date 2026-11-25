@@ -13,7 +13,10 @@
  *               stops: keep the last state, set inactive or active
  *   property    curves on the bound entity's reflected fields and
  *               transforms: an embedded clip (KlyClip channels, any anim
- *               data path) keyed in timeline seconds, played as an overlay
+ *               data path) keyed in timeline seconds, played as an overlay;
+ *               with `local` the curves are keyed in clip-local time
+ *               instead: they play inside the track's clips (clip_in,
+ *               speed, loop, eases and cross-fades like animation clips)
  *   audio       sound assets started (with the right offset) and stopped as
  *               playback enters and leaves their clips (presentation:
  *               KlyTimelineAudioCue, the host plays them)
@@ -24,7 +27,9 @@
  *   signal      named markers that fire gameplay events when playback
  *               crosses them (KlyTimelineEvent; `retroactive` ones also
  *               fire when skipped over)
- *   nested      other timelines (clip asset), with the same bindings
+ *   nested      other timelines (clip asset), with the same bindings; a
+ *               looping clip repeats the nested timeline, its signals once
+ *               per pass
  *
  * Clips: start, duration, clip_in (offset into the source), speed, ease-in
  * and ease-out (seconds, with a curve: linear, smooth, in, out). Where two
@@ -56,7 +61,8 @@
  * are this tick's), for directors in GUID order; signals of the tick come
  * out in that order, then by track, then by time. Director state is a
  * reflected component (saved and digested), so a save mid-timeline resumes
- * exactly; audio cues are re-issued with offsets after a load. */
+ * exactly; audio cues are re-issued with offsets after a load or a scrub
+ * (the mixer starts them mid-clip, KlyAudioPlayDesc.start_seconds). */
 #ifndef KLY_TIMELINE_H
 #define KLY_TIMELINE_H
 
@@ -124,6 +130,7 @@ typedef struct KlyTimelineTrack {
     float weight;            /* animation / property: overlay weight (0..1) */
     bool additive;           /* animation */
     bool muted;
+    bool curves_local;       /* property: curves keyed in clip-local time, played inside the clips */
     uint32_t post;           /* activation: KlyActivationPost */
     KlyVec(KlyTimelineClip) clips;     /* sorted by start */
     KlyVec(KlyTimelineSignal) signals; /* signal tracks, sorted by time */

@@ -96,6 +96,11 @@ typedef struct KlyAudioPlayDesc {
     float min_distance;        /* 0 = 1 m: full volume inside */
     float max_distance;        /* 0 = 100 m: attenuation stops here */
     int32_t priority;          /* higher survives voice stealing */
+    /* Where playback starts, seconds into the clip (sample-accurate: the
+     * clip frame round(start * rate)); looping voices wrap it into the
+     * clip, one-shots past the end don't start. Resuming a sound mid-clip
+     * (timeline scrubs and loads). */
+    double start_seconds;
 } KlyAudioPlayDesc;
 
 /* Starts a voice. When all voices are busy, the lowest-priority (then
