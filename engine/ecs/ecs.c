@@ -83,6 +83,10 @@ static void table_layout(Table *t) {
         if (t->cols[i].type->align > max_align) max_align = t->cols[i].type->align;
     }
     uint32_t cap = KLY_CHUNK_BYTES / (row_bytes + max_align);
+    /* Tables without columns (tags and pairs only) hold just entity ids;
+     * small chunks keep many one-row tables (a ChildOf chain makes one per
+     * link) from costing 8 KiB each. */
+    if (!t->col_count) cap = 128;
     if (cap < 1) cap = 1;
     for (;;) {
         uint32_t off = sizeof(KlyEntity) * cap;
@@ -109,8 +113,18 @@ static uint32_t table_create(KlyEcs *ecs, const KlyId *ids, uint32_t n, uint64_t
     t.col_of = kly_alloc(sizeof(int32_t) * (n ? n : 1));
     if (n) memcpy(t.ids, ids, sizeof(KlyId) * n);
     t.cols = kly_alloc(sizeof(Column) * (n ? n : 1));
+    uint32_t idx = ecs->tables.len;
     for (uint32_t i = 0; i < n; ++i) {
-        if (kly_id_is_pair(ids[i])) t.has_pairs = true;
+        if (kly_id_is_pair(ids[i])) {
+            t.has_pairs = true;
+            uint32_t target = kly_pair_target_index(ids[i]);
+            if (target != KLY_WILDCARD_INDEX) {
+                uint64_t head = 0;
+                kly_map_get(&ecs->target_tables, target, &head);
+                kly_vec_push(&ecs->target_uses, ((TargetTable){ idx, (uint32_t)head, ids[i] }));
+                kly_map_set(&ecs->target_tables, target, ecs->target_uses.len);
+            }
+        }
         const KlyTypeDesc *type = ecs_id_type(ecs, ids[i]);
         if (type) {
             t.col_of[i] = (int32_t)t.col_count;
@@ -120,7 +134,6 @@ static uint32_t table_create(KlyEcs *ecs, const KlyId *ids, uint32_t n, uint64_t
         }
     }
     table_layout(&t);
-    uint32_t idx = ecs->tables.len;
     kly_vec_push(&ecs->tables, t);
     uint64_t first;
     if (kly_map_get(&ecs->table_by_hash, hash, &first)) {
@@ -531,14 +544,12 @@ typedef struct TargetUse {
 typedef KlyVec(TargetUse) TargetUseVec;
 
 static void collect_target_uses(KlyEcs *ecs, uint32_t target, TargetUseVec *out) {
-    for (uint32_t ti = 0; ti < ecs->tables.len; ++ti) {
-        Table *t = &ecs->tables.data[ti];
-        if (!t->has_pairs || !t->count) continue;
-        for (uint32_t i = 0; i < t->id_count; ++i) {
-            KlyId id = t->ids[i];
-            if (!kly_id_is_pair(id) || kly_pair_target_index(id) != target) continue;
-            for (uint32_t row = 0; row < t->count; ++row) kly_vec_push(out, (TargetUse){ *table_entity_ptr(t, row), id });
-        }
+    uint64_t node = 0;
+    kly_map_get(&ecs->target_tables, target, &node);
+    for (; node; node = ecs->target_uses.data[node - 1].next) {
+        const TargetTable *tt = &ecs->target_uses.data[node - 1];
+        Table *t = &ecs->tables.data[tt->table];
+        for (uint32_t row = 0; row < t->count; ++row) kly_vec_push(out, (TargetUse){ *table_entity_ptr(t, row), tt->pair });
     }
 }
 
@@ -549,33 +560,39 @@ static int cmp_target_use(const void *a, const void *b) {
     return x->pair < y->pair ? -1 : x->pair > y->pair;
 }
 
-void ecs_delete_now(KlyEcs *ecs, KlyEntity e) {
+/* One entity of a cascade: the pairs that name it, and how many of them
+ * were handled. */
+typedef struct DeleteFrame {
+    KlyEntity e;
+    TargetUseVec uses;
+    uint32_t next;
+} DeleteFrame;
+
+static bool delete_begin(KlyEcs *ecs, KlyEntity e, DeleteFrame *f) {
     Record *r = ecs_record(ecs, e);
     /* A cascade that comes back to an entity being deleted (a ChildOf cycle)
-     * stops there: the outer call finishes the job. */
-    if (!r || r->deleting) return;
+     * stops there: the outer frame finishes the job. */
+    if (!r || r->deleting) return false;
     r->deleting = true;
-    uint32_t idx = kly_entity_index(e);
+    *f = (DeleteFrame){ .e = e };
     if (r->is_target) {
-        TargetUseVec uses = { 0 };
-        collect_target_uses(ecs, idx, &uses);
-        if (uses.len > 1) qsort(uses.data, uses.len, sizeof(TargetUse), cmp_target_use);
-        for (uint32_t i = 0; i < uses.len; ++i) {
-            const ComponentInfo *ci = ecs_component(ecs, uses.data[i].pair);
-            if (ci && (ci->flags & KLY_COMPONENT_CASCADE_DELETE)) ecs_delete_now(ecs, uses.data[i].holder);
-            else ecs_remove_now(ecs, uses.data[i].holder, uses.data[i].pair);
-        }
-        kly_vec_free(&uses);
-        r = &ecs->records.data[idx];
+        collect_target_uses(ecs, kly_entity_index(e), &f->uses);
+        if (f->uses.len > 1) qsort(f->uses.data, f->uses.len, sizeof(TargetUse), cmp_target_use);
     }
+    return true;
+}
+
+static void delete_finish(KlyEcs *ecs, KlyEntity e) {
+    uint32_t idx = kly_entity_index(e);
     for (uint32_t i = 0; i < ecs->sparse_ids.len; ++i) {
         uint32_t c = ecs->sparse_ids.data[i];
         if (sparse_get(ecs->components.data[c].sparse, e)) ecs_remove_now(ecs, e, c);
     }
-    r = &ecs->records.data[idx];
+    Record *r = &ecs->records.data[idx];
     Table *t = &ecs->tables.data[r->table];
     for (uint32_t i = 0; i < t->id_count; ++i)
         notify_remove(ecs, e, t->ids[i], t->col_of[i] >= 0 ? table_cell(t, (uint32_t)t->col_of[i], r->row) : NULL);
+    r = &ecs->records.data[idx];
     t = &ecs->tables.data[r->table];
     for (uint32_t c = 0; c < t->col_count; ++c) fini_value(ecs, t->cols[c].type, table_cell(t, c, r->row));
     table_remove_row(ecs, t, r->row);
@@ -586,6 +603,34 @@ void ecs_delete_now(KlyEcs *ecs, KlyEntity e) {
     if (r->generation == 0) r->generation = 1;
     ecs->alive_count--;
     kly_vec_push(&ecs->free_list, idx);
+}
+
+/* Depth-first like a recursive walk (holders before their targets, in
+ * holder order), but with an explicit stack: a ChildOf chain can be as long
+ * as the entity count. */
+void ecs_delete_now(KlyEcs *ecs, KlyEntity e) {
+    KlyVec(DeleteFrame) stack = { 0 };
+    DeleteFrame f;
+    if (!delete_begin(ecs, e, &f)) return;
+    kly_vec_push(&stack, f);
+    while (stack.len) {
+        DeleteFrame *top = &stack.data[stack.len - 1];
+        if (top->next == top->uses.len) {
+            KlyEntity done = top->e;
+            kly_vec_free(&top->uses);
+            stack.len--;
+            delete_finish(ecs, done);
+            continue;
+        }
+        TargetUse u = top->uses.data[top->next++];
+        const ComponentInfo *ci = ecs_component(ecs, u.pair);
+        if (ci && (ci->flags & KLY_COMPONENT_CASCADE_DELETE)) {
+            if (delete_begin(ecs, u.holder, &f)) kly_vec_push(&stack, f);
+        } else {
+            ecs_remove_now(ecs, u.holder, u.pair);
+        }
+    }
+    kly_vec_free(&stack);
 }
 
 /* ---- public entity API (defers when needed) ---- */
@@ -1022,6 +1067,8 @@ void kly_ecs_destroy(KlyEcs *ecs) {
     kly_vec_free_raw(&ecs->run_scratch);
     kly_vec_free_raw(&ecs->chunk_scratch);
     kly_map_free(&ecs->table_by_hash);
+    kly_map_free(&ecs->target_tables);
+    kly_vec_free(&ecs->target_uses);
     kly_map_free(&ecs->guid_index);
     kly_vec_free(&ecs->records);
     kly_vec_free(&ecs->free_list);
