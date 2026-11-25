@@ -692,8 +692,8 @@ static void leaf_effects(Animator *an, uint32_t layer, const Contrib *c, float l
         }
         if (root && an->root_flags && an->root_bone >= 0) {
             float t0 = leaf_time(cb, loop, c->p0), t1 = leaf_time(cb, loop, c->p1);
-            int32_t wraps = loop ? (int32_t)(floorf(c->p1) - floorf(c->p0)) : 0;
-            if (wraps > 1000 || wraps < -1000) wraps = wraps > 0 ? 1000 : -1000;
+            float wf = loop ? floorf(c->p1) - floorf(c->p0) : 0.0f;
+            int32_t wraps = !(wf > -1000.0f) ? -1000 : !(wf < 1000.0f) ? 1000 : (int32_t)wf;
             KlyTransform d = kly_clip_root_motion(cb->b, t0, t1, wraps);
             float lw = l->weight;
             *rpos = kly_v3_add(*rpos, kly_v3_scale(d.pos, lw));

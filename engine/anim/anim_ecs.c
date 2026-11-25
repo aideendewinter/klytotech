@@ -1334,7 +1334,8 @@ uint32_t kly_animator_debug(const KlyAnim *a, KlyEntity e, uint64_t frame, KlyGr
         const KlyAnimParamDef *d = &g->params.data[i];
         float v = c->params.data[i].value;
         if (d->type == KLY_ANIM_PARAM_FLOAT) REPORT(d->node, "value", KLY_GRAPH_VALUE_FLOAT, 0, v);
-        else if (d->type == KLY_ANIM_PARAM_INT) REPORT(d->node, "value", KLY_GRAPH_VALUE_INT, (int64_t)floorf(v + 0.5f), 0.0f);
+        else if (d->type == KLY_ANIM_PARAM_INT)
+            REPORT(d->node, "value", KLY_GRAPH_VALUE_INT, (int64_t)floor(KLY_CLAMP((double)v, -1e15, 1e15) + 0.5), 0.0f);
         else REPORT(d->node, "value", KLY_GRAPH_VALUE_BOOL, v != 0.0f, 0.0f);
     }
     const RigState *s = state_of(a, e);

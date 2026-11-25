@@ -10,6 +10,8 @@
  *   anim_pose.h   rigs, poses, binding and sampling, blending, masks, root
  *                 motion, constraints and IK, drivers, splines
  *   anim_gpu.h    compute skinning and morphs feeding the renderer
+ *   anim_graph.h  animation graphs (state machines, blend trees, layers),
+ *                 the `animation` .kgraph type, the KlyAnimator component
  *   anim.h        this file: KlyAnimLibrary and the ECS components/systems
  *
  * KlyAnimLibrary holds skeletons, deformable meshes, clips (sources and
@@ -28,6 +30,8 @@
  *                   rig setup id (constraints, drivers)
  *   KlyAnimPlayer   plays one clip on the rig: time, speed, loop, playing;
  *                   root-motion flags; loop count and finished (read-only)
+ *   KlyAnimator     (anim_graph.h) evaluates an animation graph instead of
+ *                   a player's clip: parameters, per-layer state
  *   KlySkinnedMesh  a deformable mesh drawn with a rig's pose
  *   KlyVisibility   animated visibility
  *   KlyFlipbook     the current flipbook frame (mesh / material / image)
@@ -38,8 +42,9 @@
  *   1. players advance on simulation time (dt * speed), loop or clamp, and
  *      collect the events they cross, in playback order;
  *   2. per entity, in parallel over the job system: reset the pose, sample
- *      the clip, root motion, pose-only drivers, constraints, model-space
- *      matrices. Each entity writes only its own slot;
+ *      the clip (or evaluate the animator), the overlays set for this tick
+ *      (timeline tracks), root motion, pose-only drivers, constraints,
+ *      model-space matrices. Each entity writes only its own slot;
  *   3. merged on the main thread in entity order: player state, root motion
  *      (applied to KlyTransform), property / transform / visibility /
  *      flipbook channels written to the ECS, events appended.

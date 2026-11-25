@@ -230,6 +230,7 @@ static float blend_value(const KlyCameraSystem *s, uint32_t style, uint64_t curv
 
 float kly_camera_noise(uint32_t seed, uint32_t axis, float t) {
     if (!isfinite(t)) return 0.0f;
+    if (fabsf(t) >= 1048576.0f) t = fmodf(t, 1048576.0f); /* keeps the lattice index in range */
     float fl = floorf(t);
     int64_t i0 = (int64_t)fl;
     float f = t - fl;
