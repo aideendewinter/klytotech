@@ -598,9 +598,13 @@ bool kly_renderer_has_upscaler_plugin(const KlyRenderer *r);
  *    so zones far away or out of view keep only small mips;
  *  - when the wanted mips exceed texture_budget, the least needed textures
  *    give up their largest mips first;
- *  - changes are uploaded into a new image with just the wanted mips, on
- *    the transfer queue through the frame's staging ring, starting at most
- *    upload_budget bytes per frame (downgrades first, then by need).
+ *  - changes are loaded into a new image with just the wanted mips,
+ *    starting at most upload_budget bytes per frame (downgrades first,
+ *    then by need): the renderer's loader thread copies the mips (and
+ *    decodes BCn the device can't sample) from the source into a host
+ *    staging buffer, so mapped files page in off the main thread, and the
+ *    first frame after it finished copies the staging buffer into the
+ *    image on the transfer queue. Releasing a texture waits for its load.
  * Until its first upload finishes a texture samples as its material's
  * constant (white base colour, flat normal, no emission). Mip data comes
  * from KlyRenderTextureDesc.source when given (kept until the texture is
