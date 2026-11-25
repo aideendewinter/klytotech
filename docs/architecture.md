@@ -154,6 +154,25 @@ any kgui context from the parameter metadata and drives a preview entity
 and camera through the ECS; the editor's Character panel shows the same
 controls with ImGui and edits through the undo stack.
 
+## Shader-graph materials
+
+A shader graph (`graph`, the `shader` type registered by `shadergraph`)
+generates a Slang module against the material contract
+(`shaders/kly_material.slang`); slangc turns it into one SPIR-V module
+with the entry points of every mesh pass. The asset database cooks
+`.kgraph` files to that compiled data and `.kmat` files (a graph's GUID
+plus parameter overrides) to canonical text. The scene library
+(`render_assets`) maps both with the models; a mesh instance with a
+material (`KlyStaticMesh.material`) cooks into its zone batch with the
+graph's pipeline flags and fallback factors, and at upload the graph's
+SPIR-V is registered with the renderer under the graph's GUID and the
+material's parameter block becomes a buffer the zone owns. The renderer
+builds pipeline variants per pass, key and shader, and swaps them when a
+key is set again: the editor does this after each live compile (the
+Shader Graph panel compiles on a background thread), the runtime when a
+graph recooks. Materials whose shader is missing draw with the built-in
+PBR shader.
+
 ## Editor and play mode
 
 The editor is the runtime plus editor-only panels. Pressing Play starts a

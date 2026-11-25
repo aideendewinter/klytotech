@@ -797,6 +797,20 @@ Extensions use the `kui_` widget layer, so they match the Klytotech style. They 
 | Animation blend tree | Engine | Runtime blend tree data |
 | Behavior tree, dialogue, quests | Designer extensions | Whatever the extension's compiler emits, read by game modules |
 
+**Shader graphs**
+
+The built-in `shader` graph type (`include/kly/shader_graph.h`, `engine/shadergraph/`) describes a material and compiles to one Slang module.
+
+- **Pins:** float, vec2, vec3, vec4, colour (RGBA), bool, mat3, mat4, texture2D, sampler, and a dynamic *vector* that takes the widest of its connected inputs, so one Add node serves every width. Connecting two fixed types inserts a hidden conversion node (float splats, wider vectors truncate, narrower ones pad with 0 and alpha 1; colour and vec4 share data). Each type has its own pin colour.
+- **Node library** (117 nodes, a table in `sg_nodes.c`): inputs (UV, position, normal, tangent and bitangent in object, world, camera-relative or view space, view direction, vertex colour, presentation time, screen position, camera, front face); constants; parameters (float, vector, colour, bool, texture, each with a name, group, default and slider range; nodes sharing a name share the parameter); math (arithmetic, lerp, inverse lerp, clamp, saturate, step, smoothstep, pow, exp/log, trig, remap, dot, cross, normalize, length, distance, reflect, refract, swizzle, split, combine, derivatives); matrices (multiply, transpose, build, axis rotation, world/view transforms); textures (sample, sample at a level, sampler state, triplanar, normal unpack and blend, parallax offset); procedural (value, gradient and 3D noise, Voronoi, fractal noise, checker, four-stop gradient ramp); utility (fresnel, rim, hue/saturation/value, contrast, ten blend modes, posterize, ordered dither, luminance, HSV conversions, branch, compare, logic); outputs (*PBR* metallic-roughness: base colour, metallic, roughness, normal, emissive, occlusion, alpha and cutoff, vertex offset; *Toon*: the stylized wrap and band terms of the character skin plus a ramp texture; *Unlit*), each with blend mode (opaque, masked, transparent), double-sidedness, normal space (tangent or world) and vertex-offset space (object or world); subgraphs; and a *custom Slang* node with declared input and output pins (`float3 a, float b`) and inline code.
+- **Validation** reports per node: missing, extra or misplaced outputs, mistyped links, bad swizzle masks and custom declarations, nameless or conflicting parameters, fragment-only inputs (screen position, derivatives, parallax) feeding the vertex stage, cycles (refused at connect).
+- **Code generation** is a pure function of graph content. Code is produced on demand from the output node, so nodes that don't reach it produce nothing; temporaries are named after node ids and numbers printed shortest-round-trip, so the same graph gives the same bytes (golden files in `tests/fixtures/shadergraph`). Exactly representable operations on constants are folded on the CPU (arithmetic, min/max, clamps, lerps, smoothstep, swizzles, vector building, sqrt); transcendental ones are left to slangc, so folded constants never depend on the host's libm. Subgraphs become Slang functions per stage; custom nodes become functions with their code under a `#line` directive naming the node.
+- **The material contract** (`shaders/kly_material.slang`, `shaders/material_entries.slang`): the generated module defines `SG_*` constants, `sg_vertex_offset(SgVertex)` and `sg_surface(SgPixel)`, then includes the entry points every mesh pass binds: `vs_main` (vertex offset applied in the depth pre-pass, shadows and lit passes alike), `fs_lit` (lighting.slang's `lit_color`, the same function the built-in PBR shader ends in), `fs_basic`, `fs_depth` (alpha clipping in depth and shadow passes), `fs_mask` (selection outlines), `vs_velocity` and `fs_velocity` (motion vectors). The contract module provides parameter reads, texture sampling with streamed-texture residency and fallbacks, the material sampler table, space conversions and the procedural and colour functions. "World" positions are absolute, wrapped every 4096 m so they stay precise as floats.
+- **Compilation:** slangc (`$KLY_SLANGC`, else `slangc` on PATH) compiles all seven entry points into one SPIR-V module, with the contract's sources (embedded in the engine) written next to the generated file, cached by a hash of the module, the contract and the flags in `.klyto/shaders/<hash>.spv`. Its machine-readable diagnostics map back to nodes: through the `#line` file name for custom code (with the line of the node's code), through the generated line table elsewhere.
+- **Renderer:** shaders are registered under the graph's GUID; materials (`KlyMaterialDesc.shader`, `.params`) name the shader and a parameter block (a storage buffer at the compiled layout: 4-word values first, by name). Pipeline variants are created per pass, pipeline key and shader; draw groups already split by material. Setting the same key again swaps the pipelines under every material using it (hot reload); a material whose shader is unset, cleared or fails to build draws with the built-in PBR shader from its fallback factors (the output node's constant inputs or parameter defaults).
+- **Assets:** a shader graph is a `.kgraph` asset; the `graph` importer cooks it to its compiled data (layout, flags, fallback, SPIR-V when slangc runs, the generated source). Materials are `.kmat` files (KDL: the graph's GUID and parameter overrides by name, `include/kly/material.h`), cooked to canonical text. Meshes opt in per entity: `KlyStaticMesh.material` draws every submesh with a material instead of the model's own; glTF materials are unchanged. Games read cooked SPIR-V and never run slangc.
+- **Editor:** the Shader Graph panel (`kly/editor_shader.h`) works with the Graph panel: CPU-evaluated swatches under previewable nodes, live compilation on a background thread after every edit pushed into the viewport (no save needed), a material preview (sphere, plane or cube) rendered through the renderer, the exposed parameters edited through the graph's undo, Slang errors badged on their nodes, and the graph's materials. Materials are assigned in the Inspector or by dragging them onto a mesh in the viewport.
+
 ## Game UI framework
 
 Game UI is a separate retained-mode framework, `kgui`, built for players rather than developers. It has flex layout, styles, gamepad navigation and world-space panels, and Dear ImGui stays in the editor only.
@@ -858,7 +872,7 @@ MyGame/
     Spirit/ ...
   ui/                        .kui layouts, .kstyle sheets
   fx/                        .kfx shift effects
-  shaders/                   .slang
+  shaders/                   .slang (custom shift composites)
   src/                       game module C sources, including zone generators
   .klyto/                    cooked data, HLODs, shader and pipeline caches (not committed)
 ```
@@ -873,6 +887,8 @@ MyGame/
 | `.kanim` | Text | Animation clip: f-curves per channel, keyframes, modifiers; or an override layer on an imported clip |
 | `.ktimeline` | Text | Timeline: tracks, clips, bindings |
 | `.kchar` | Text | Character: creator parameters, parts, materials |
+| `.kgraph` | Text | Node graph of any graph type (`type="shader"`: a material's shader graph) |
+| `.kmat` | Text | Material: a shader graph's GUID and parameter overrides |
 | `.klinks` | Text | Portal pairs and explicit edges between worlds |
 | `.ksave` | Binary | Header with type-registry hashes, global chunk, per-zone delta chunks, agent table |
 | `settings.user` | Text | Graphics and input settings chosen by the player |
