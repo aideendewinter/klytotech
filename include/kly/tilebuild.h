@@ -72,9 +72,10 @@
  * check, so the next solve repairs only what the restore made incompatible
  * (usually nothing).
  *
- * Intent layers and the change tracker pack cell coordinates into 21 signed
- * bits per axis, so builds cover cells in [-2^20, 2^20) (the tile grid itself
- * is not limited this way). */
+ * Intent layers and the change tracker key cells by their full 32-bit
+ * coordinates (KlyCellMap), like the tile grid. Voxel corners and boxes
+ * reach one cell past a cell, so the last cell of an axis (INT32_MAX) is
+ * not usable. */
 #ifndef KLY_TILEBUILD_H
 #define KLY_TILEBUILD_H
 
@@ -91,8 +92,33 @@ typedef KlyVec(KlyCellBox) KlyCellBoxList;
 #define KLY_DIRTY_TILE(layer) (0x02u << (layer))   /* tile changed: check its dependents */
 #define KLY_DIRTY_CHECK(layer) (0x20u << (layer))  /* check this entry itself */
 
+/* Cell -> u64 map over the full 32-bit cell range, with KlyMap's dense
+ * arrays and iteration order (insertion order; removal swaps the last entry
+ * into the hole). */
+typedef struct KlyCellMap {
+    KlyIVec3 *keys;
+    uint64_t *values;
+    uint32_t *index;     /* slot -> dense index + 1, 0 = empty, UINT32_MAX = tombstone */
+    uint32_t count;
+    uint32_t dense_cap;
+    uint32_t index_cap;  /* power of two */
+    uint32_t tombstones;
+} KlyCellMap;
+
+void kly_cell_map_free(KlyCellMap *m);
+void kly_cell_map_clear(KlyCellMap *m);
+bool kly_cell_map_set(KlyCellMap *m, KlyIVec3 key, uint64_t value); /* true if newly inserted */
+bool kly_cell_map_get(const KlyCellMap *m, KlyIVec3 key, uint64_t *out_value);
+uint64_t *kly_cell_map_get_ptr(const KlyCellMap *m, KlyIVec3 key);
+bool kly_cell_map_has(const KlyCellMap *m, KlyIVec3 key);
+bool kly_cell_map_remove(KlyCellMap *m, KlyIVec3 key);
+static inline uint64_t kly_cell_map_get_or(const KlyCellMap *m, KlyIVec3 key, uint64_t dflt) {
+    uint64_t v;
+    return kly_cell_map_get(m, key, &v) ? v : dflt;
+}
+
 typedef struct KlyTileDirty {
-    KlyMap cells;          /* packed cell -> KLY_DIRTY_* flags, insertion ordered */
+    KlyCellMap cells;      /* cell -> KLY_DIRTY_* flags, insertion ordered */
 } KlyTileDirty;
 
 void kly_tile_dirty_free(KlyTileDirty *d);
@@ -102,7 +128,7 @@ void kly_tile_dirty_add_flags(KlyTileDirty *d, int32_t x, int32_t y, int32_t z, 
 uint32_t kly_tile_dirty_flags(const KlyTileDirty *d, int32_t x, int32_t y, int32_t z);
 bool kly_tile_dirty_has(const KlyTileDirty *d, int32_t x, int32_t y, int32_t z);
 static inline bool kly_tile_dirty_empty(const KlyTileDirty *d) { return d->cells.count == 0; }
-static inline void kly_tile_dirty_clear(KlyTileDirty *d) { kly_map_clear(&d->cells); }
+static inline void kly_tile_dirty_clear(KlyTileDirty *d) { kly_cell_map_clear(&d->cells); }
 /* Bounding boxes of the queued cells grown by margin, merged until no two
  * are within one cell of each other, sorted by min corner (for overlays and
  * solve status; solving does not use a margin). Does not clear. */
