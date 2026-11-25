@@ -72,6 +72,8 @@ public struct Surface {
     public float3 v;
     public float wrap;     // 0..1: diffuse wraps past the terminator, warm-tinted (skin)
     public float toon;     // >= 2: diffuse quantised into soft bands; 0 = off
+    public uint ramp;      // diffuse ramp texture (x = diffuse response), 0xffffffff = none
+    public uint ramp_sampler;
 };
 
 // Diffuse response of a stylized surface for n.l (wrap and toon bands);
@@ -104,7 +106,10 @@ public float3 shade(Surface s, float3 l, float3 radiance) {
     // scattered under skin would; it scales with the albedo, so it reads
     // the same at every skin tone
     float3 diff = (1.0 - f) * s.albedo * lerp(float3(1.0, 1.0, 1.0), float3(1.0, 0.55, 0.42), saturate(scatter * 2.5));
-    return (diff * ndl_d + spec * ndl) * radiance;
+    // a ramp texture maps the (wrapped, banded) response to a colour
+    float3 resp = float3(ndl_d, ndl_d, ndl_d);
+    if (s.ramp != 0xffffffffu) resp = tex(s.ramp).SampleLevel(smp(s.ramp_sampler), float2(saturate(ndl_d), 0.5), 0).rgb;
+    return (diff * resp + spec * ndl) * radiance;
 }
 
 // Karis' analytic approximation of the split-sum environment BRDF.
@@ -329,4 +334,101 @@ public float4 froxel_fog(uint view, float2 frag, float d) {
         r += lerp(a, c, fzw) * wx;
     }
     return r;
+}
+
+// ---- a lit surface ---------------------------------------------------------------------
+// Everything the FULL path's lit pass does once a surface is known: the
+// built-in material (pbr.slang) and shader-graph materials (kly_material.slang)
+// both end here, so the same inputs shade identically.
+
+public struct LitSurface {
+    public float3 base;      // base colour
+    public float metallic;
+    public float roughness;  // perceptual, clamped to [0.045, 1]
+    public float3 n;         // shading normal (camera-relative world space)
+    public float3 ng;        // geometric normal, facing the viewer
+    public float occlusion;  // material ambient occlusion (1 = open)
+    public float3 emissive;
+    public float wrap;       // stylized diffuse (Surface.wrap / toon / ramp)
+    public float toon;
+    public uint ramp;
+    public uint ramp_sampler;
+    public bool blend;       // alpha blended: no screen-space AO, fog in front
+    public bool unlit;       // base colour + emissive only
+};
+
+public LitSurface lit_surface_default() {
+    LitSurface s;
+    s.base = float3(1, 1, 1);
+    s.metallic = 0.0;
+    s.roughness = 1.0;
+    s.n = float3(0, 1, 0);
+    s.ng = float3(0, 1, 0);
+    s.occlusion = 1.0;
+    s.emissive = float3(0, 0, 0);
+    s.wrap = 0.0;
+    s.toon = 0.0;
+    s.ramp = 0xffffffffu;
+    s.ramp_sampler = 0;
+    s.blend = false;
+    s.unlit = false;
+    return s;
+}
+
+// Linear HDR radiance of a surface at `world` (camera-relative), seen from
+// the view's eye, for the fragment at `frag`.
+public float3 lit_color(uint view, LitSurface m, float3 world, float2 frag) {
+    if (m.unlit) {
+        float3 c = m.base + m.emissive;
+        if (m.blend) {
+            float4x4 uvm = load_mat(view, VIEW_VIEW);
+            float4 fog = froxel_fog(view, frag, -mat_point(uvm, world).z);
+            c = fog.rgb + fog.a * c;
+        }
+        return c;
+    }
+    float roughness = clamp(m.roughness, 0.045, 1.0);
+    float metallic = saturate(m.metallic);
+    float ao = m.occlusion;
+    float3 n = m.n;
+    RWByteAddressBuffer vb = buf(view);
+    ViewData v = load_view(view);
+    float3 eye = asfloat(vb.Load3(VIEW_EYE));
+    Surface surf;
+    surf.albedo = m.base * (1.0 - metallic);
+    surf.f0 = lerp(float3(0.04, 0.04, 0.04), m.base, metallic);
+    surf.alpha = roughness * roughness;
+    surf.n = n;
+    surf.v = normalize(eye - world);
+    surf.wrap = m.wrap;
+    surf.toon = m.toon;
+    surf.ramp = m.ramp;
+    surf.ramp_sampler = m.ramp_sampler;
+
+    float4x4 vm = load_mat(view, VIEW_VIEW);
+    float view_depth = -mat_point(vm, world).z;
+
+    float3 color = direct_lighting(view, surf, world, m.ng, frag, view_depth);
+    float3 l = v.sun_dir.xyz;
+    // screen-space AO describes the opaque surface (transparent ones are not in the depth buffer)
+    if (!m.blend) ao *= screen_ao(view, frag);
+
+    // ambient: hemisphere irradiance for diffuse, the sky along the
+    // reflection for specular
+    float4 ground = asfloat(vb.Load4(VIEW_GROUND));
+    float4 sky = asfloat(vb.Load4(VIEW_SKY));
+    float3 hemi = lerp(ground.rgb, v.ambient.rgb, n.y * 0.5 + 0.5);
+    float ndv = max(dot(n, surf.v), 1e-4);
+    float3 r = reflect(-surf.v, n);
+    float3 env = lerp(hemi, sky_radiance(r, sky.rgb, ground.rgb, l, float3(0, 0, 0)), 1.0 - roughness);
+    color += (surf.albedo * hemi + env_brdf(surf.f0, roughness, ndv) * env) * ao;
+    color += m.emissive;
+    // Transparent surfaces are drawn over the fogged opaque image, so they
+    // take the fog between the eye and themselves here: with alpha
+    // blending, (S + T c) a + dst (1 - a) is exactly the fogged result.
+    if (m.blend) {
+        float4 fog = froxel_fog(view, frag, view_depth);
+        color = fog.rgb + fog.a * color;
+    }
+    return color;
 }

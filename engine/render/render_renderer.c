@@ -52,32 +52,35 @@ void render_shadow_bias(uint32_t quality, float *constant, float *slope) {
     *slope = s[KLY_MIN(quality, 4u)];
 }
 
-KlyPipeline render_mesh_pipeline(KlyRenderer *r, uint32_t kind, uint32_t key) {
-    KLY_ASSERT(kind < RP_COUNT && key < PK_COUNT);
-    if (r->mesh[kind][key].id) return r->mesh[kind][key];
+/* A mesh pass pipeline from the built-in shaders (sh NULL) or a
+ * shader-graph material's module (its contract entry points). */
+static KlyPipeline build_mesh_pipeline(KlyRenderer *r, uint32_t kind, uint32_t key, const RenderMatShader *sh) {
     bool ds = key & PK_DOUBLE_SIDED, mask = key & PK_ALPHA_MASK, blend = key & PK_BLEND, dither = key & PK_DITHER;
+    KlyShaderDesc mod = { 0 };
+    if (sh) mod = (KlyShaderDesc){ sh->spirv, sh->size, "vs_main" };
+#define STAGE(builtin, entry) (sh ? (KlyShaderDesc){ mod.code, mod.size, entry } : kly_shader_embedded(builtin))
     KlyGraphicsPipelineDesc d = {
-        .vs = kly_shader_embedded("forward.vs_main"),
+        .vs = STAGE("forward.vs_main", "vs_main"),
         .cull = ds ? KLY_CULL_NONE : KLY_CULL_BACK,
         .front_face = (key & PK_FLIP) ? KLY_FRONT_CW : KLY_FRONT_CCW,
         .depth_format = r->depth_format,
     };
-    char name[64];
+    char name[128];
     static const char *kinds[RP_COUNT] = { "depth", "basic", "pbr", "shadow", "mask", "velocity" };
-    snprintf(name, sizeof name, "%s/%s%s%s%s%s", kinds[kind], ds ? "ds" : "", mask ? "+mask" : "", blend ? "+blend" : "",
-             (key & PK_FLIP) ? "+flip" : "", dither ? "+dither" : "");
+    snprintf(name, sizeof name, "%s%s%s/%s%s%s%s%s", sh ? sh->name : "", sh ? ":" : "", kinds[kind], ds ? "ds" : "",
+             mask ? "+mask" : "", blend ? "+blend" : "", (key & PK_FLIP) ? "+flip" : "", dither ? "+dither" : "");
     d.name = name;
     switch (kind) {
     case RP_MASK: /* selection mask: every face, no depth attachment */
-        d.fs = kly_shader_embedded("forward.fs_mask");
+        d.fs = STAGE("forward.fs_mask", "fs_mask");
         d.cull = KLY_CULL_NONE;
         d.depth_format = KLY_FORMAT_UNDEFINED;
         d.color_count = 1;
         d.color_formats[0] = KLY_FORMAT_RGBA8_UNORM;
         break;
     case RP_VELOCITY: /* moving zones' motion vectors; visibility is tested against the depth in the shader */
-        d.vs = kly_shader_embedded("forward.vs_velocity");
-        d.fs = kly_shader_embedded("forward.fs_velocity");
+        d.vs = STAGE("forward.vs_velocity", "vs_velocity");
+        d.fs = STAGE("forward.fs_velocity", "fs_velocity");
         d.depth_format = KLY_FORMAT_UNDEFINED;
         d.color_count = 1;
         d.color_formats[0] = RENDER_VELOCITY_FORMAT;
@@ -86,23 +89,166 @@ KlyPipeline render_mesh_pipeline(KlyRenderer *r, uint32_t kind, uint32_t key) {
     case RP_SHADOW:
         d.depth_compare = KLY_COMPARE_LESS;
         d.depth_write = true;
-        if (mask || dither) d.fs = kly_shader_embedded("forward.fs_depth");
+        if (mask || dither) d.fs = STAGE("forward.fs_depth", "fs_depth");
         if (kind == RP_SHADOW) {
             d.cull = KLY_CULL_NONE; /* both faces cast */
             render_shadow_bias(KLY_MAX(r->settings.shadow_quality, 1u), &d.depth_bias, &d.depth_bias_slope);
         }
         break;
     default:
-        d.fs = kly_shader_embedded(kind == RP_BASIC ? "forward.fs_main" : "pbr.fs_pbr");
+        d.fs = kind == RP_BASIC ? STAGE("forward.fs_main", "fs_basic") : STAGE("pbr.fs_pbr", "fs_lit");
         d.depth_compare = KLY_COMPARE_LESS_EQUAL; /* same vertex shader as the pre-pass */
         d.color_count = 1;
         d.color_formats[0] = kind == RP_BASIC ? r->color_format : RENDER_HDR_FORMAT;
         d.blend[0] = blend ? KLY_BLEND_ALPHA : KLY_BLEND_OPAQUE;
         break;
     }
-    r->mesh[kind][key] = kly_rhi_graphics_pipeline_create(r->rhi, &d);
-    if (!r->mesh[kind][key].id) kly_log_error("render: pipeline %s failed", name);
+#undef STAGE
+    KlyPipeline p = kly_rhi_graphics_pipeline_create(r->rhi, &d);
+    if (!p.id) kly_log_error("render: pipeline %s failed", name);
+    return p;
+}
+
+KlyPipeline render_mesh_pipeline(KlyRenderer *r, uint32_t kind, uint32_t key) {
+    KLY_ASSERT(kind < RP_COUNT && key < PK_COUNT);
+    if (!r->mesh[kind][key].id) r->mesh[kind][key] = build_mesh_pipeline(r, kind, key, NULL);
     return r->mesh[kind][key];
+}
+
+KlyPipeline render_draw_pipeline(KlyRenderer *r, uint32_t kind, uint32_t key, uint32_t shader) {
+    KLY_ASSERT(kind < RP_COUNT && key < PK_COUNT);
+    if (shader && shader <= r->mat_shaders.len) {
+        RenderMatShader *s = &r->mat_shaders.data[shader - 1];
+        if (s->spirv && !s->failed) {
+            if (!s->pipes[kind][key].id) {
+                s->pipes[kind][key] = build_mesh_pipeline(r, kind, key, s);
+                /* one failed variant sends every pass of the shader back to the
+                 * built-in one, so depth and colour passes always agree */
+                if (!s->pipes[kind][key].id) s->failed = true;
+            }
+            if (!s->failed) return s->pipes[kind][key];
+        }
+    }
+    return render_mesh_pipeline(r, kind, key);
+}
+
+static void mat_shader_drop_pipelines(KlyRenderer *r, RenderMatShader *s) {
+    for (uint32_t k = 0; k < RP_COUNT; k++)
+        for (uint32_t v = 0; v < PK_COUNT; v++) {
+            kly_rhi_pipeline_destroy(r->rhi, s->pipes[k][v]); /* deferred: frames in flight keep them */
+            s->pipes[k][v] = (KlyPipeline){ 0 };
+        }
+}
+
+void render_material_shaders_reset_kind(KlyRenderer *r, uint32_t kind) {
+    kly_vec_foreach(RenderMatShader, s, &r->mat_shaders) {
+        for (uint32_t v = 0; v < PK_COUNT; v++) {
+            kly_rhi_pipeline_destroy(r->rhi, s->pipes[kind][v]);
+            s->pipes[kind][v] = (KlyPipeline){ 0 };
+        }
+    }
+}
+
+void render_material_shaders_destroy(KlyRenderer *r) {
+    kly_vec_foreach(RenderMatShader, s, &r->mat_shaders) {
+        mat_shader_drop_pipelines(r, s);
+        kly_free(s->spirv);
+    }
+    kly_vec_free(&r->mat_shaders);
+}
+
+uint32_t kly_renderer_material_shader_find(const KlyRenderer *r, uint64_t key) {
+    for (uint32_t i = 0; i < r->mat_shaders.len; i++)
+        if (r->mat_shaders.data[i].key == key) return i + 1;
+    return 0;
+}
+
+uint32_t kly_renderer_material_shader_set(KlyRenderer *r, uint64_t key, const KlyMaterialShaderDesc *desc) {
+    uint32_t h = kly_renderer_material_shader_find(r, key);
+    if (!h) {
+        kly_vec_push(&r->mat_shaders, ((RenderMatShader){ .key = key }));
+        h = r->mat_shaders.len;
+    }
+    RenderMatShader *s = &r->mat_shaders.data[h - 1];
+    mat_shader_drop_pipelines(r, s);
+    kly_free(s->spirv);
+    s->spirv = NULL;
+    s->size = 0;
+    s->tag = 0;
+    s->failed = false;
+    s->revision++;
+    snprintf(s->name, sizeof s->name, "%s", desc && desc->name ? desc->name : "material");
+    if (!desc || !desc->spirv || desc->size < 20 || desc->size % 4) return h;
+    s->spirv = kly_alloc(desc->size);
+    memcpy(s->spirv, desc->spirv, desc->size);
+    s->size = desc->size;
+    s->tag = desc->tag ? desc->tag : kly_hash_bytes(desc->spirv, desc->size, 0x6d6174ull);
+    /* the common variant now, so a broken module is caught here */
+    if (!render_draw_pipeline(r, RP_PBR, 0, h).id || s->failed)
+        kly_log_error("render: material shader \"%s\" does not build; its materials use the built-in shader", s->name);
+    return h;
+}
+
+void kly_renderer_material_shader_clear(KlyRenderer *r, uint64_t key) {
+    uint32_t h = kly_renderer_material_shader_find(r, key);
+    if (!h) return;
+    RenderMatShader *s = &r->mat_shaders.data[h - 1];
+    mat_shader_drop_pipelines(r, s);
+    kly_free(s->spirv);
+    s->spirv = NULL;
+    s->size = 0;
+    s->tag = 0;
+    s->failed = false;
+    s->revision++;
+}
+
+bool kly_renderer_material_shader_ready(const KlyRenderer *r, uint32_t handle) {
+    if (!handle || handle > r->mat_shaders.len) return false;
+    const RenderMatShader *s = &r->mat_shaders.data[handle - 1];
+    return s->spirv && !s->failed;
+}
+
+uint64_t kly_renderer_material_shader_tag(const KlyRenderer *r, uint32_t handle) {
+    return handle && handle <= r->mat_shaders.len ? r->mat_shaders.data[handle - 1].tag : 0;
+}
+
+uint32_t kly_renderer_material_shader_revision(const KlyRenderer *r, uint32_t handle) {
+    return handle && handle <= r->mat_shaders.len ? r->mat_shaders.data[handle - 1].revision : 0;
+}
+
+KlyBuffer kly_renderer_material_params_create(KlyRenderer *r, const uint32_t *words, uint32_t count) {
+    KlyBuffer b = kly_rhi_buffer_create(r->rhi, &(KlyBufferDesc){ .size = (uint64_t)KLY_MAX(count, 4u) * 4,
+                                                                  .usage = KLY_BUFFER_STORAGE, .name = "material params" });
+    if (b.id && words && count) kly_rhi_upload_buffer_now(r->rhi, b, 0, words, (uint64_t)count * 4);
+    return b;
+}
+
+uint32_t kly_renderer_material_sampler(const KlyRenderer *r, uint32_t which) {
+    if (which >= KLY_MATERIAL_SAMPLER_COUNT) return KLY_BINDLESS_NONE;
+    return kly_rhi_sampler_bindless(r->rhi, which == KLY_MATERIAL_SAMPLER_LINEAR_REPEAT ? r->linear : r->mat_samplers[which]);
+}
+
+/* Fixed samplers of the table (linear repeat is the material sampler,
+ * DrawPush.sampler, which follows render.anisotropy). */
+static bool material_samplers_create(KlyRenderer *r) {
+    static const struct { KlyFilter f; KlyAddress a; } kinds[KLY_MATERIAL_SAMPLER_COUNT] = {
+        { KLY_FILTER_LINEAR, KLY_ADDRESS_REPEAT }, { KLY_FILTER_LINEAR, KLY_ADDRESS_CLAMP },
+        { KLY_FILTER_LINEAR, KLY_ADDRESS_MIRROR }, { KLY_FILTER_NEAREST, KLY_ADDRESS_REPEAT },
+        { KLY_FILTER_NEAREST, KLY_ADDRESS_CLAMP }, { KLY_FILTER_NEAREST, KLY_ADDRESS_MIRROR },
+    };
+    uint32_t table[8] = { 0 };
+    for (uint32_t i = 1; i < KLY_MATERIAL_SAMPLER_COUNT; i++) {
+        r->mat_samplers[i] = kly_rhi_sampler_create(r->rhi, &(KlySamplerDesc){
+            .min_filter = kinds[i].f, .mag_filter = kinds[i].f, .mip_filter = kinds[i].f, .address_u = kinds[i].a,
+            .address_v = kinds[i].a, .address_w = kinds[i].a, .name = "material sampler" });
+        if (!r->mat_samplers[i].id) return false;
+        table[i] = kly_rhi_sampler_bindless(r->rhi, r->mat_samplers[i]);
+    }
+    r->sampler_table = kly_rhi_buffer_create(r->rhi, &(KlyBufferDesc){ .size = sizeof table, .usage = KLY_BUFFER_STORAGE,
+                                                                       .name = "material sampler table" });
+    if (!r->sampler_table.id) return false;
+    kly_rhi_upload_buffer_now(r->rhi, r->sampler_table, 0, table, sizeof table);
+    return true;
 }
 
 static KlyPipeline fullscreen(KlyRenderer *r, const char *vs, const char *fs, KlyFormat fmt, KlyBlend blend, bool depth,
@@ -167,6 +313,7 @@ KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc) {
               r->bloom_up.id && r->tonemap.id && r->fxaa.id && r->outline.id && r->linear.id && r->linear_clamp.id && r->point_clamp.id &&
               r->easu.id && r->rcas.id && r->bilinear.id;
     ok = render_effects_create(r) && ok;
+    ok = material_samplers_create(r) && ok;
     /* The common variants up front, so a broken shader fails here. */
     ok = ok && render_mesh_pipeline(r, RP_DEPTH, 0).id && render_mesh_pipeline(r, RP_BASIC, 0).id &&
          render_mesh_pipeline(r, RP_PBR, 0).id;
@@ -185,6 +332,9 @@ void kly_renderer_destroy(KlyRenderer *r) {
                          r->outline, r->easu, r->rcas, r->bilinear };
     for (size_t i = 0; i < KLY_ARRAY_COUNT(ps); i++) kly_rhi_pipeline_destroy(rhi, ps[i]);
     render_effects_destroy(r);
+    render_material_shaders_destroy(r);
+    for (uint32_t i = 1; i < KLY_MATERIAL_SAMPLER_COUNT; i++) kly_rhi_sampler_destroy(rhi, r->mat_samplers[i]);
+    kly_rhi_buffer_destroy(rhi, r->sampler_table);
     for (uint32_t k = 0; k < RP_COUNT; k++)
         for (uint32_t v = 0; v < PK_COUNT; v++) kly_rhi_pipeline_destroy(rhi, r->mesh[k][v]);
     kly_vec_foreach(RenderShiftShader, s, &r->shift_shaders) kly_rhi_pipeline_destroy(rhi, s->pipeline);
@@ -270,6 +420,7 @@ bool kly_renderer_set_settings(KlyRenderer *r, const KlyRenderSettings *s) {
             kly_rhi_pipeline_destroy(r->rhi, r->mesh[RP_SHADOW][v]);
             r->mesh[RP_SHADOW][v] = (KlyPipeline){ 0 };
         }
+        render_material_shaders_reset_kind(r, RP_SHADOW);
         rebuilt = true;
     }
     if (r->settings.anisotropy != old.anisotropy) {
@@ -291,9 +442,11 @@ static KlyBuffer upload(KlyRenderer *r, const void *data, uint64_t size, uint32_
     return b;
 }
 
-static RenderGpuMaterial gpu_material(const KlyMaterialDesc *d) {
+static RenderGpuMaterial gpu_material(const KlyRenderer *r, const KlyMaterialDesc *d) {
     uint32_t mask = d->texture_mask;
     return (RenderGpuMaterial){
+        .params = d->shader ? d->params : KLY_BINDLESS_NONE,
+        .samplers = kly_rhi_buffer_bindless(r->rhi, r->sampler_table),
         .base_color = { d->base_color.x, d->base_color.y, d->base_color.z, d->base_color.w },
         .roughness = d->roughness,
         .metallic = d->metallic,
@@ -373,12 +526,14 @@ KlyRenderZone *kly_renderer_zone_create(KlyRenderer *r, const KlyZoneBatch *b, c
     uint32_t needed = material_count;
     for (uint32_t gi = 0; gi < b->group_count; gi++) needed = KLY_MAX(needed, b->groups[gi].material + 1);
     RenderGpuMaterial *mats = KLY_NEW_ARRAY(RenderGpuMaterial, needed ? needed : 1);
+    z->material_shaders = KLY_NEW_ARRAY(uint32_t, needed ? needed : 1);
     for (uint32_t m = 0; m < needed; m++) {
         if (m < material_count) {
-            mats[m] = gpu_material(&materials[m]);
+            mats[m] = gpu_material(r, &materials[m]);
+            z->material_shaders[m] = materials[m].shader;
         } else {
             KlyMaterialDesc magenta = { .base_color = { 1, 0, 1, 1 }, .roughness = 1, .base_color_texture = KLY_BINDLESS_NONE };
-            mats[m] = gpu_material(&magenta);
+            mats[m] = gpu_material(r, &magenta);
         }
     }
     z->material_count = needed;
@@ -393,6 +548,10 @@ void kly_renderer_zone_adopt_textures(KlyRenderZone *z, const uint64_t *guids, u
     for (uint32_t i = 0; i < count; i++) kly_vec_push(&z->textures, guids[i]);
 }
 
+void kly_renderer_zone_adopt_buffer(KlyRenderZone *z, KlyBuffer buffer) {
+    if (z && buffer.id) kly_vec_push(&z->owned_buffers, buffer);
+}
+
 void kly_renderer_zone_destroy(KlyRenderer *r, KlyRenderZone *z) {
     if (!z) return;
     KlyBuffer bufs[] = { z->vertices, z->indices, z->clusters, z->instances, z->items, z->item_groups, z->groups, z->draws, z->materials,
@@ -400,6 +559,9 @@ void kly_renderer_zone_destroy(KlyRenderer *r, KlyRenderZone *z) {
     for (size_t i = 0; i < KLY_ARRAY_COUNT(bufs); i++) kly_rhi_buffer_destroy(r->rhi, bufs[i]);
     kly_vec_foreach(uint64_t, g, &z->textures) kly_renderer_texture_release(r, *g);
     kly_vec_free(&z->textures);
+    kly_vec_foreach(KlyBuffer, b, &z->owned_buffers) kly_rhi_buffer_destroy(r->rhi, *b);
+    kly_vec_free(&z->owned_buffers);
+    kly_free(z->material_shaders);
     for (uint32_t i = 0; i < KLY_MAX_FRAMES_IN_FLIGHT; i++) {
         kly_rhi_buffer_destroy(r->rhi, z->dyn_instances[i]);
         kly_rhi_buffer_destroy(r->rhi, z->dyn_prev[i]);

@@ -412,6 +412,10 @@ typedef struct KlyShaderDesc {
 /* SPIR-V of an engine shader compiled from shaders/ at build time, by
  * "<file>.<entry>" (see shaders/shaders.zig). NULL if unknown. */
 const uint32_t *kly_rhi_embedded_shader(const char *name, size_t *out_size);
+/* Source text of a shared engine shader module ("render_common",
+ * "kly_material", ...: shaders.zig `sources`), for shaders compiled at
+ * runtime against them. Not NUL-terminated; NULL if unknown. */
+const char *kly_shader_source(const char *name, size_t *out_size);
 static inline KlyShaderDesc kly_shader_embedded(const char *name) {
     KlyShaderDesc d = { 0, 0, 0 };
     d.code = kly_rhi_embedded_shader(name, &d.size);

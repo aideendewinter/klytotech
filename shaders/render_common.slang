@@ -168,7 +168,9 @@ public static const uint VIEW_FOG_DIMS = 1056;    // froxels x, y, slices, tile 
 public static const uint VIEW_FOG_Z = 1072;       // near, far, scale, bias of the exponential slices
 public static const uint VIEW_AO = 1088;          // radius (m), power, AO texture w, h
 public static const uint VIEW_SHADOW_OFFSET = 1104;
-public static const uint VIEW_SIZE = 1120;
+public static const uint VIEW_TIME = 1120;        // presentation seconds, delta, frame, 0
+public static const uint VIEW_CAMERA = 1136;      // xyz: the camera's world position relative to the view's anchor (doubles folded)
+public static const uint VIEW_SIZE = 1152;
 
 public static const uint VIEW_FX_AO = 1;
 public static const uint VIEW_FX_FOG = 2;
@@ -189,8 +191,8 @@ public float3 view_to_world_dir(float4x4 view_cols, float3 v) {
 
 public static const uint CLUSTER_MAX_LIGHTS = 32;
 
-// KlyMaterialDesc on the GPU (RenderGpuMaterial): 80 bytes.
-public static const uint MAT_STRIDE = 80;
+// KlyMaterialDesc on the GPU (RenderGpuMaterial): 96 bytes.
+public static const uint MAT_STRIDE = 96;
 public static const uint MAT_DOUBLE_SIDED = 1;
 public static const uint MAT_ALPHA_MASK = 2;
 public static const uint MAT_ALPHA_BLEND = 4;
@@ -206,6 +208,8 @@ public struct Material {
     public float occlusion_strength;
     public float wrap; // soft diffuse wrap with a warm tint (skin), 0 = off
     public float toon; // diffuse bands (>= 2), 0 = off
+    public uint params;   // shader-graph materials: parameter block buffer (NONE = none)
+    public uint samplers; // the renderer's material sampler table (uint per KlyMaterialSampler)
 };
 
 public Material load_material(uint buffer, uint index) {
@@ -231,6 +235,9 @@ public Material load_material(uint buffer, uint index) {
     m.occlusion_strength = asfloat(o.y);
     m.wrap = asfloat(o.z);
     m.toon = asfloat(o.w);
+    uint4 q = b.Load4(at + 80);
+    m.params = q.x;
+    m.samplers = q.y;
     return m;
 }
 

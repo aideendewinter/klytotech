@@ -5,7 +5,11 @@ pub const Stage = enum { vertex, fragment, compute };
 pub const Entry = struct { file: []const u8, entry: []const u8, stage: Stage };
 
 /// Shared modules imported by the shaders below (rebuild triggers).
-pub const modules = [_][]const u8{ "bindless", "render_common", "lighting" };
+pub const modules = [_][]const u8{ "bindless", "render_common", "lighting", "kly_material", "material_entries" };
+
+/// Sources embedded as text (kly_shader_source), for the shader-graph
+/// materials compiled at runtime against the material contract.
+pub const sources = [_][]const u8{ "bindless", "render_common", "lighting", "kly_material", "material_entries" };
 
 pub const entries = [_]Entry{
     .{ .file = "rhi_test", .entry = "cs_fill", .stage = .compute },
@@ -21,6 +25,13 @@ pub const entries = [_]Entry{
     .{ .file = "forward", .entry = "vs_velocity", .stage = .vertex },
     .{ .file = "forward", .entry = "fs_velocity", .stage = .fragment },
     .{ .file = "pbr", .entry = "fs_pbr", .stage = .fragment },
+    .{ .file = "material_default", .entry = "vs_main", .stage = .vertex },
+    .{ .file = "material_default", .entry = "fs_lit", .stage = .fragment },
+    .{ .file = "material_default", .entry = "fs_basic", .stage = .fragment },
+    .{ .file = "material_default", .entry = "fs_depth", .stage = .fragment },
+    .{ .file = "material_default", .entry = "fs_mask", .stage = .fragment },
+    .{ .file = "material_default", .entry = "vs_velocity", .stage = .vertex },
+    .{ .file = "material_default", .entry = "fs_velocity", .stage = .fragment },
     .{ .file = "clusters", .entry = "cs_clusters", .stage = .compute },
     .{ .file = "post", .entry = "vs_fullscreen", .stage = .vertex },
     .{ .file = "post", .entry = "vs_far", .stage = .vertex },

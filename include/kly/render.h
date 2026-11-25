@@ -130,6 +130,15 @@ typedef struct KlyMaterialDesc {
      * soft bands. */
     float wrap;
     float toon;
+    /* Shader-graph material (see "Shader-graph materials" below): a handle
+     * from kly_renderer_material_shader_set, 0 = the built-in PBR shader.
+     * `params` is the bindless index of its parameter block (a storage
+     * buffer laid out by the compiled graph, kly/material.h), or
+     * KLY_BINDLESS_NONE for the graph's defaults; it is only read when
+     * `shader` is set. The factors above are the fallback the built-in
+     * shader draws with while the material's shader is unavailable. */
+    uint32_t shader;
+    uint32_t params;
 } KlyMaterialDesc;
 
 /* ---- GPU data layouts (shared with shaders/render_common.slang) ---------- */
@@ -568,6 +577,66 @@ uint32_t kly_renderer_texture_count(const KlyRenderer *r);
  * False for other formats. */
 bool kly_bc_decode_rgba8(KlyFormat format, const void *blocks, uint32_t width, uint32_t height, uint8_t *out);
 
+/* ---- Shader-graph materials -----------------------------------------------------------
+ * A material can draw with a shader compiled from a shader graph
+ * (kly/shader_graph.h) instead of the built-in PBR shader: one SPIR-V
+ * module implementing the material contract (shaders/kly_material.slang)
+ * with the entry points vs_main, fs_lit, fs_basic, fs_depth, fs_mask,
+ * vs_velocity and fs_velocity, used by every mesh pass (depth pre-pass,
+ * shadows, lit FULL and BASIC passes, transparency, selection outlines,
+ * motion vectors), so vertex offsets and alpha clipping hold in shadows
+ * and depth too. Pipeline variants are created on first use per (pass,
+ * pipeline key, shader); draw groups already split by material, so each
+ * group binds its own shader's pipeline.
+ *
+ * Shaders are registered under a stable key (the graph's asset GUID); the
+ * handle stays the same when the key is set again, so hot reload swaps the
+ * pipelines under every material that uses it (frames in flight keep the
+ * old ones). Materials whose shader is unset, cleared (a failed compile) or
+ * whose pipeline fails to build draw with the built-in PBR shader from
+ * their own factors.
+ *
+ * Material samplers: shaders pick one of KLY_MATERIAL_SAMPLER_* from the
+ * renderer's sampler table (filter x address; linear repeat follows
+ * render.anisotropy). Views carry presentation time (KlyRenderView.time_s)
+ * and the camera's absolute position (wrapped every 4096 m) for them. */
+
+enum {
+    KLY_MATERIAL_SAMPLER_LINEAR_REPEAT,
+    KLY_MATERIAL_SAMPLER_LINEAR_CLAMP,
+    KLY_MATERIAL_SAMPLER_LINEAR_MIRROR,
+    KLY_MATERIAL_SAMPLER_POINT_REPEAT,
+    KLY_MATERIAL_SAMPLER_POINT_CLAMP,
+    KLY_MATERIAL_SAMPLER_POINT_MIRROR,
+    KLY_MATERIAL_SAMPLER_COUNT,
+};
+
+typedef struct KlyMaterialShaderDesc {
+    const uint32_t *spirv; /* one module with every contract entry point */
+    size_t size;           /* bytes */
+    uint64_t tag;          /* identifies the code (kly_material_shader_tag); 0 = hash of the SPIR-V */
+    const char *name;      /* debug name */
+} KlyMaterialShaderDesc;
+
+/* Creates or replaces the shader of `key`; returns its handle (never 0).
+ * The SPIR-V is copied; the lit pipeline is built at once, and a failure
+ * leaves the shader unavailable (its materials fall back). */
+uint32_t kly_renderer_material_shader_set(KlyRenderer *r, uint64_t key, const KlyMaterialShaderDesc *desc);
+/* Handle of a key (0 = never set). */
+uint32_t kly_renderer_material_shader_find(const KlyRenderer *r, uint64_t key);
+/* Drops the shader's code: its materials fall back until it is set again. */
+void kly_renderer_material_shader_clear(KlyRenderer *r, uint64_t key);
+/* True when the handle's shader draws (code set and its pipelines build). */
+bool kly_renderer_material_shader_ready(const KlyRenderer *r, uint32_t handle);
+/* The tag of the code set last (0 = none), and how many times it was set. */
+uint64_t kly_renderer_material_shader_tag(const KlyRenderer *r, uint32_t handle);
+uint32_t kly_renderer_material_shader_revision(const KlyRenderer *r, uint32_t handle);
+/* A parameter block: a storage buffer holding `words` (caller owns it; a
+ * zone can own it with kly_renderer_zone_adopt_buffer). */
+KlyBuffer kly_renderer_material_params_create(KlyRenderer *r, const uint32_t *words, uint32_t count);
+/* Bindless index of a material sampler (KLY_MATERIAL_SAMPLER_*). */
+uint32_t kly_renderer_material_sampler(const KlyRenderer *r, uint32_t which);
+
 /* ---- Zones ------------------------------------------------------------------------- */
 
 /* Uploads a batch (blocking) with its material table. */
@@ -576,6 +645,9 @@ KlyRenderZone *kly_renderer_zone_create(KlyRenderer *r, const KlyZoneBatch *batc
 /* The zone takes over references the caller acquired (one per entry) and
  * releases them when it is destroyed. */
 void kly_renderer_zone_adopt_textures(KlyRenderZone *z, const uint64_t *guids, uint32_t count);
+/* The zone takes over a buffer (a material parameter block) and destroys it
+ * with itself. */
+void kly_renderer_zone_adopt_buffer(KlyRenderZone *z, KlyBuffer buffer);
 void kly_renderer_zone_destroy(KlyRenderer *r, KlyRenderZone *z);
 KlyAabb kly_renderer_zone_bounds(const KlyRenderZone *z);
 

@@ -17,11 +17,23 @@
  * same in both. Colour textures (base colour, emissive) are sampled as
  * sRGB and data textures (normal, metallic-roughness, occlusion) as linear,
  * whatever the image was cooked as (the bytes are reinterpreted, not
- * converted); the two uses are resident separately. */
+ * converted); the two uses are resident separately.
+ *
+ * Shader-graph materials (kly/material.h): an instance may name a material
+ * asset (.kmat) drawn on all of its submeshes instead of the model's own
+ * materials. The library maps every cooked .kmat and shader graph with the
+ * models (refresh); kly_scene_upload registers each graph's compiled shader
+ * with the renderer under the graph's GUID (replacing it when its code
+ * changed, so recooked graphs hot-swap) and builds one parameter block per
+ * material, owned by the zone. A graph without compiled code (no slangc,
+ * a failed compile) draws with its fallback factors through the built-in
+ * shader. The editor can override a graph's compiled data and a material's
+ * values before they are saved (live editing). */
 #ifndef KLY_RENDER_ASSETS_H
 #define KLY_RENDER_ASSETS_H
 
 #include "assets.h"
+#include "material.h"
 #include "render.h"
 
 KLY_EXTERN_C_BEGIN
@@ -36,6 +48,7 @@ typedef struct KlySceneInstance {
     uint32_t mesh;
     KlyMat4 transform;
     uint64_t entity_guid; /* 0 for tiles */
+    uint64_t material;    /* .kmat asset drawn on every submesh; 0 = the model's materials */
 } KlySceneInstance;
 
 /* Maps the cooked models of `db` (NULL: none). The database must outlive
@@ -50,6 +63,24 @@ void kly_scene_assets_destroy(KlySceneAssets *a);
 uint32_t kly_scene_assets_refresh(KlySceneAssets *a);
 bool kly_scene_assets_has_model(const KlySceneAssets *a, uint64_t model);
 uint32_t kly_scene_assets_model_count(const KlySceneAssets *a);
+/* Shader-graph materials known to the library (cooked, or overridden). */
+bool kly_scene_assets_has_material(const KlySceneAssets *a, uint64_t material);
+const KlyMaterialFile *kly_scene_assets_material(const KlySceneAssets *a, uint64_t material);
+const KlyMaterialShaderData *kly_scene_assets_shader(const KlySceneAssets *a, uint64_t graph);
+/* Live editing (main thread): replace a graph's compiled data or a
+ * material's file until the next recook of that asset (NULL drops the
+ * override). Zones pick the changes up when they are uploaded again;
+ * shader code alone swaps at the next kly_scene_upload or with
+ * kly_scene_assets_apply_shader. */
+void kly_scene_assets_set_shader(KlySceneAssets *a, uint64_t graph, const KlyMaterialShaderData *d);
+void kly_scene_assets_set_material(KlySceneAssets *a, uint64_t material, const KlyMaterialFile *m);
+/* Registers (or swaps) a graph's shader with the renderer; returns its
+ * handle, 0 when the graph is unknown. Without compiled code the shader is
+ * cleared (its materials fall back). */
+uint32_t kly_scene_assets_apply_shader(KlySceneAssets *a, KlyRenderer *r, uint64_t graph);
+/* Bumped whenever material or shader data changes (refresh or overrides). */
+uint64_t kly_scene_assets_material_generation(const KlySceneAssets *a);
+
 /* Local bounds of a mesh of a model (false if unknown). */
 bool kly_scene_assets_mesh_bounds(const KlySceneAssets *a, uint64_t model, uint32_t mesh, KlyAabb *out);
 

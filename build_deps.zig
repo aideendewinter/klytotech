@@ -50,6 +50,7 @@ const ShaderSet = struct {
     prefix: []const u8, // symbol prefix of the SPIR-V arrays
     table: []const u8, // generated C file name
     lookup: []const u8, // lookup function name
+    sources: []const []const u8 = &.{}, // modules also embedded as text (kly_shader_source)
 };
 
 const engine_shader_set = ShaderSet{
@@ -59,6 +60,7 @@ const engine_shader_set = ShaderSet{
     .prefix = "kly_spv",
     .table = "kly_shaders.c",
     .lookup = "kly_rhi_embedded_shader",
+    .sources = &shaders.sources,
 };
 const editor_shader_set = ShaderSet{
     .dir = "engine/editor/shaders",
@@ -567,6 +569,42 @@ fn compileShaders(b: *std.Build, set: ShaderSet) ?std.Build.LazyPath {
         \\}
         \\
     ) catch @panic("OOM");
+    if (set.sources.len > 0) {
+        // Module sources as text, for shaders compiled at runtime against
+        // them (shader-graph materials): bin2c arrays plus a lookup by name.
+        const mod = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseFast, .link_libc = true });
+        mod.addCSourceFile(.{ .file = b.path("third_party/editor/bin2c.c"), .flags = &.{"-std=c11"} });
+        const bin2c = b.addExecutable(.{ .name = "kly_bin2c_shaders", .root_module = mod });
+        const run = b.addRunArtifact(bin2c);
+        const inc = run.addOutputFileArg("kly_shader_sources.inc");
+        for (set.sources) |src| {
+            run.addArg(b.fmt("kly_slang_src_{s}", .{src}));
+            run.addFileArg(b.path(b.fmt("{s}/{s}.slang", .{ set.dir, src })));
+        }
+        _ = wf.addCopyFile(inc, "kly_shader_sources.inc");
+        table.appendSlice(a,
+            \\
+            \\#include "kly_shader_sources.inc"
+            \\typedef struct KlyShaderSourceEntry { const char *name; const unsigned char *text; const size_t *size; } KlyShaderSourceEntry;
+            \\static const KlyShaderSourceEntry g_sources[] = {
+            \\
+        ) catch @panic("OOM");
+        for (set.sources) |src| appendf(&table, a, "    {{ \"{s}\", kly_slang_src_{s}, &kly_slang_src_{s}_size }},\n", .{ src, src, src });
+        table.appendSlice(a,
+            \\};
+            \\const char *kly_shader_source(const char *name, size_t *out_size) {
+            \\    for (size_t i = 0; i < sizeof(g_sources) / sizeof(g_sources[0]); i++) {
+            \\        if (strcmp(g_sources[i].name, name) == 0) {
+            \\            if (out_size) *out_size = *g_sources[i].size;
+            \\            return (const char *)g_sources[i].text;
+            \\        }
+            \\    }
+            \\    if (out_size) *out_size = 0;
+            \\    return NULL;
+            \\}
+            \\
+        ) catch @panic("OOM");
+    }
     _ = wf.add(set.table, table.items);
     return wf.getDirectory();
 }
