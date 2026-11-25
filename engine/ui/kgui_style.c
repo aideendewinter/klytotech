@@ -672,6 +672,7 @@ void gui_rule_index_free(RuleIndex *ri) {
     for (uint32_t i = 0; i < ri->buckets.len; ++i) kly_vec_free(&ri->buckets.data[i]);
     kly_vec_free(&ri->buckets);
     kly_vec_free(&ri->universal);
+    kly_vec_free(&ri->desc_rules);
     memset(ri, 0, sizeof *ri);
 }
 
@@ -701,7 +702,12 @@ static void index_build(KlyGuiCtx *ctx) {
             rule->seq = seq++;
             uint32_t ri_idx = ri->rules.len;
             kly_vec_push(&ri->rules, (const Rule *)rule);
-            if (rule->part_count > 1) ri->descendant = true;
+            if (rule->part_count > 1) {
+                ri->descendant = true;
+                rule->prefix_base = ri->prefix_bits;
+                ri->prefix_bits += rule->part_count - 1;
+                kly_vec_push(&ri->desc_rules, (const Rule *)rule);
+            }
             const Compound *c = &rule->parts[rule->part_count - 1];
             if (c->id) bucket_add(ri, key_id(c->id), ri_idx);
             else if (c->class_count) bucket_add(ri, key_class(c->classes[0]), ri_idx);
@@ -724,17 +730,41 @@ static bool compound_matches(const Compound *c, const NodeRt *n) {
     return true;
 }
 
+static inline bool anc_bit(const NodeRt *n, uint32_t bit) {
+    return n && bit / 64 < n->anc_words && (n->anc[bit / 64] >> (bit % 64)) & 1u;
+}
+
+/* The ancestor states of n from its parent's (styles are computed parents
+ * first, and a change an ancestor's match depends on restyles its whole
+ * subtree when descendant rules exist). Every combinator is "descendant",
+ * so "some ordered chain of ancestors matches parts 0..j" is exactly what
+ * the old right-to-left greedy walk decided, in O(prefixes) per node
+ * instead of O(depth) per rule. */
+static void compute_ancestor_states(const KlyGuiCtx *ctx, NodeRt *n, const NodeRt *parent) {
+    const RuleIndex *ri = &ctx->index;
+    uint32_t words = (ri->prefix_bits + 63) / 64;
+    if (n->anc_words != words) {
+        kly_free(n->anc);
+        n->anc = words ? kly_alloc(sizeof(uint64_t) * words) : NULL;
+        n->anc_words = words;
+    }
+    if (!words) return;
+    for (uint32_t w = 0; w < words; ++w) n->anc[w] = parent && w < parent->anc_words ? parent->anc[w] : 0;
+    for (uint32_t i = 0; i < ri->desc_rules.len; ++i) {
+        const Rule *r = ri->desc_rules.data[i];
+        for (uint32_t j = 0; j + 1 < r->part_count; ++j) {
+            uint32_t bit = r->prefix_base + j;
+            if (anc_bit(n, bit)) continue;
+            if ((j == 0 || anc_bit(parent, bit - 1)) && compound_matches(&r->parts[j], n))
+                n->anc[bit / 64] |= 1ull << (bit % 64);
+        }
+    }
+}
+
 static bool rule_matches(const KlyGuiCtx *ctx, const Rule *r, const NodeRt *n) {
     if (!compound_matches(&r->parts[r->part_count - 1], n)) return false;
-    /* Descendant combinators, right to left, nearest matching ancestor first
-     * (greedy is exact when every combinator is "descendant"). */
-    const NodeRt *a = gui_at(ctx, n->parent);
-    for (int32_t i = (int32_t)r->part_count - 2; i >= 0; --i) {
-        while (a && !compound_matches(&r->parts[i], a)) a = gui_at(ctx, a->parent);
-        if (!a) return false;
-        a = gui_at(ctx, a->parent);
-    }
-    return true;
+    if (r->part_count == 1) return true;
+    return anc_bit(gui_at(ctx, n->parent), r->prefix_base + r->part_count - 2);
 }
 
 static void collect_bucket(KlyGuiCtx *ctx, const U32List *b, const NodeRt *n) {
@@ -817,6 +847,7 @@ static void compute_style(KlyGuiCtx *ctx, NodeRt *n, const NodeRt *parent) {
         s.text_wrap = parent->cs.text_wrap;
     }
     kind_defaults(&s, (KlyGuiKind)n->kind);
+    compute_ancestor_states(ctx, n, parent);
     RuleIndex *ri = &ctx->index;
     kly_vec_clear(&ctx->scratch_rules);
     collect_bucket(ctx, &ri->universal, n);
