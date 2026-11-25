@@ -1,0 +1,47 @@
+graph type="animation" version=1 next-id=22 {
+    node 1 "anim.parameter" x=-400 y=-200 {
+        props name="near" type="bool"
+    }
+    node 2 "anim.parameter" x=-400 y=-120 {
+        props name="distance" value=10.0
+    }
+    node 3 "anim.layer" x=-400 y=0 {
+        props name="Base"
+    }
+    node 4 "anim.state" x=0 y=-80 {
+        props name="idle" is_default=#true
+    }
+    node 5 "anim.state" x=0 y=120 {
+        props name="wave"
+    }
+    node 6 "anim.clip" x=-200 y=-80 {
+        props clip=15572367557287368251
+    }
+    node 7 "anim.blend1d" x=-200 y=120 {
+        props param="distance" {
+            thresholds 2.0 6.0
+        }
+    }
+    node 8 "anim.clip" x=-400 y=100 {
+        props clip=10762529022638561871
+    }
+    node 9 "anim.clip" x=-400 y=180 {
+        props clip=15586576082864695711
+    }
+    node 10 "anim.transition" x=200 y=0 {
+        props duration=0.3 fixed_duration=#true conditions="near"
+    }
+    node 11 "anim.transition" x=200 y=60 {
+        props duration=0.4 fixed_duration=#true has_exit_time=#true exit_time=0.9 conditions="!near"
+    }
+    link 12 from=3 out="states" to=4 in="parent"
+    link 13 from=3 out="states" to=5 in="parent"
+    link 14 from=6 out="motion" to=4 in="motion"
+    link 15 from=7 out="motion" to=5 in="motion"
+    link 16 from=8 out="motion" to=7 in="child0"
+    link 17 from=9 out="motion" to=7 in="child1"
+    link 18 from=4 out="exit" to=10 in="from"
+    link 19 from=10 out="to" to=5 in="enter"
+    link 20 from=5 out="exit" to=11 in="from"
+    link 21 from=11 out="to" to=4 in="enter"
+}

@@ -12,7 +12,7 @@ runtime         the fixed-tick loop that drives every system below
 editor          ImGui panels, undo, play-mode host, extensions (never in games)
 -------------------------------------------------------------------------
 gameplay        world · stream · tiles · terrain · save · agents · portal · shift · anim
-                physics · settings · ui (kgui) · text · graph · module
+                camera · timeline · physics · settings · ui (kgui) · text · graph · module
 presentation    rhi (Vulkan) · render · audio
 input/assets    platform (SDL3, input actions) · assets (import, cook)
 -------------------------------------------------------------------------
@@ -43,7 +43,8 @@ ID (`w:Main/x+0003.y-0001.z+0000`).
 `kly_runtime_tick` advances the simulation by one fixed step (60 Hz default):
 
 1. Sample input actions (or replay them).
-2. ECS phases: PreUpdate, Update, PostUpdate, PhysicsSync (Jolt step), PreRender.
+2. ECS phases: PreUpdate (Timeline.tick, then Anim.tick), Update, PostUpdate,
+   PhysicsSync (Jolt step), PreRender (character positions, then Camera.tick).
 3. Portal traversal (`kly_portal_step`).
 4. Zone membership for dynamic entities (2 m hysteresis).
 5. Active zone per view; on change, exact physics rebase for that world.
@@ -54,6 +55,38 @@ ID (`w:Main/x+0003.y-0001.z+0000`).
 9. State digest when recording or verifying.
 
 Rendering, settings application and module reloads happen between ticks.
+
+## Animation, timelines and cameras
+
+Everything that animates is driven in the tick, in this order:
+
+1. **Timeline.tick** (PreUpdate): directors (`KlyDirector`) advance their
+   timelines and apply their tracks for this tick: animation and property
+   tracks become anim overlays on the bound rigs, camera tracks override a
+   camera brain, activation tracks set visibility, signals fire.
+2. **Anim.tick** (PreUpdate): each rig's pose comes from its animator
+   (`KlyAnimator`: the animation graph's state machines, blend trees and
+   layers) or its player clip, then the timeline's overlays, drivers and
+   constraints (IK); root motion moves `KlyTransform`. Sampling runs on the
+   job system, results merge in entity order. Gameplay sets animator
+   parameters in Update; they take effect at the next tick.
+3. Physics steps with the new transforms (PhysicsSync).
+4. **Camera.tick** (PreRender, after the character controllers' pull):
+   virtual cameras follow this tick's movement (bodies, aims, collision
+   casts, noise, impulses, confiners), state-driven cameras pick their
+   children, then each camera brain picks its live camera and blends.
+5. Portal traversal moves cameras that crossed a portal plane (they are
+   travellers like any entity) and turns their angle state with them.
+
+All of it is reflected component state (animator layers, director time,
+camera angles and blends), so saves and digests carry it with no extra
+chunks. Rendering interpolates poses (`kly_anim_present`) and brain views
+(`kly_camera_brain_present`) between the last two ticks.
+
+Cameras relate their targets through the runtime's frames: zone anchors
+within a world, the portal link of the last crossing across worlds (a
+camera keeps following its target through a portal until it crosses
+itself), and a relocation cut when nothing relates them (a world shift).
 
 ## Streaming a zone
 
