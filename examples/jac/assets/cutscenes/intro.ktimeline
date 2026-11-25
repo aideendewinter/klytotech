@@ -1,0 +1,20 @@
+ktimeline version=1 name="intro" guid=17318042719113953329 duration=5.0 fps=30.0 {
+    track "Shots" type="camera" role="brain" {
+        clip "dolly" start=0.0 duration=5.0 camera=5350631499571922434 ease-out=1.5 ease-out-curve="smooth"
+    }
+    track "Dolly" type="property" guid=5350631499571922434 {
+        kanim version=1 name="Dolly" guid=0 fps=30.0 start=0.0 end=0.0 {
+            channel "KlyCamDolly.position" index=0 {
+                key 0.0 0.0
+                key 4.0 1.0
+            }
+        }
+    }
+    track "Greeter" type="animation" role="greeter" {
+        clip "wave" start=0.5 duration=3.0 asset=10762529022638561871 ease-in=0.3 ease-out=0.3 ease-in-curve="smooth" ease-out-curve="smooth" loop=#true
+    }
+    track "Story" type="signal" {
+        signal 1.0 "greet" payload="Welcome, Jac"
+        signal 5.0 "intro_done" retroactive=#true
+    }
+}

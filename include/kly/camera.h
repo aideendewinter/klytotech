@@ -146,8 +146,10 @@ KLY_COMPONENT(KlyCamOrbital, KLY_CAM_ORBITAL_FIELDS)
  * mirrored by side: 0 left, 1 right; yaw axes) -> hand (vertical arm, yaw
  * and pitch axes) -> camera `distance` behind the hand. yaw/pitch (state,
  * degrees) follow input, or the target's heading with follow_heading.
- * Collision: a sphere of `radius` cast from the target root through the
- * rig on `layers` (0 = static, dynamic and kinematic); the camera is
+ * Collision: a sphere of `radius` cast up the rig from the target's spine
+ * (its root raised by shoulder.y) through the shoulder and hand to the
+ * camera on `layers` (0 = static, dynamic and kinematic; hits that overlap
+ * at the start of a cast don't block); the camera is
  * pulled in in front of what it hits, moving in with damping_into and back
  * out with damping_out; `distance_now` is the current (read-only) camera
  * distance. */

@@ -399,8 +399,12 @@ static float cast(KlyCameraSystem *s, KlyEntity cam, KlyEntity ignore, KlyVec3 a
     KlyVec3 pa = kly_v3_add(a, off);
     KlyShape *sh = r > 0 ? sphere(s, r) : NULL;
     if (sh) {
-        KlyShapeCastHit hit;
-        if (kly_physics_shape_cast(w, sh, pa, kly_quat_identity(), dir, &f, &hit, 1)) return clampf(hit.fraction, 0, 1);
+        /* hits overlapping at the start (the floor under the target's feet,
+         * the character's own geometry) don't block */
+        KlyShapeCastHit hits[8];
+        uint32_t n = kly_physics_shape_cast(w, sh, pa, kly_quat_identity(), dir, &f, hits, 8);
+        for (uint32_t i = 0; i < n && i < 8; i++)
+            if (!(hits[i].fraction <= 0.0f && hits[i].penetration > 0.0f)) return clampf(hits[i].fraction, 0, 1);
         return 1.0f;
     }
     KlyRayHit hit;
@@ -485,16 +489,18 @@ static void body_third_person(KlyCameraSystem *s, Ctx *c, KlyCamThirdPerson *tp)
     KlyQuat rf = kly_quat_mul(ry, kly_quat_axis_angle(kly_v3(1, 0, 0), tp->pitch * DEG));
     KlyVec3 sh = kly_v3(tp->shoulder.x * (2.0f * clampf(tp->side, 0, 1) - 1.0f), tp->shoulder.y, tp->shoulder.z);
     KlyVec3 shoulder = kly_v3_add(root, kly_quat_rotate(ry, sh));
+    /* collision checks start up the target's spine (its root is at its feet) */
+    KlyVec3 spine = kly_v3_add(root, kly_v3(0, tp->shoulder.y, 0));
     KlyVec3 hand = kly_v3_add(shoulder, kly_quat_rotate(rf, kly_v3(0, tp->arm, 0)));
     KlyVec3 back = kly_quat_rotate(rf, kly_v3(0, 0, 1));
     float want = tp->distance;
     if (tp->collide) {
         /* the shoulder and the arm: anything in the way pulls the camera to the hand side of it */
-        float f1 = cast(s, c->e, c->follow, root, shoulder, tp->radius, tp->layers);
+        float f1 = cast(s, c->e, c->follow, spine, shoulder, tp->radius, tp->layers);
         float f2 = f1 < 1.0f ? 0.0f : cast(s, c->e, c->follow, shoulder, hand, tp->radius, tp->layers);
         if (f1 < 1.0f || f2 < 1.0f) {
             want = 0.0f;
-            hand = f1 < 1.0f ? kly_v3_lerp(root, shoulder, f1) : kly_v3_lerp(shoulder, hand, f2);
+            hand = f1 < 1.0f ? kly_v3_lerp(spine, shoulder, f1) : kly_v3_lerp(shoulder, hand, f2);
         } else {
             float f3 = cast(s, c->e, c->follow, hand, kly_v3_add(hand, kly_v3_scale(back, tp->distance)), tp->radius,
                             tp->layers);

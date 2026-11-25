@@ -325,6 +325,8 @@ uint32_t rt_despawn_members(KlyRuntime *rt, KlyEntity zone_entity);
 void rt_cine_create(KlyRuntime *rt);
 void rt_cine_destroy(KlyRuntime *rt);
 void rt_cine_crossed(KlyRuntime *rt, const KlyPortalCrossing *c);
+/* Rigid transform from `from`'s zone frame into `to`'s (KlyCameraEnv.frame_xf; user = the runtime). */
+bool rt_cine_frame_xf(void *user, KlyEntity from, KlyEntity to, KlyPortalXf *out);
 /* After a tick: plays / stops that tick's timeline audio cues (presentation). */
 void rt_cine_audio(KlyRuntime *rt);
 

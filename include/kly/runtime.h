@@ -424,6 +424,8 @@ typedef struct KlyGameApi {
     bool (*director_play)(KlyRuntime *rt, KlyEntity director);
     bool (*director_skip)(KlyRuntime *rt, KlyEntity director);
     bool (*timeline_signal)(const KlyRuntime *rt, uint32_t i, const char **name, KlyEntity *director);
+    /* camera-relative input: kly_runtime_view_camera_rot */
+    bool (*view_camera_rot)(const KlyRuntime *rt, KlyEntity e, KlyQuat *out);
 } KlyGameApi;
 
 const KlyGameApi *kly_runtime_game_api(const KlyRuntime *rt);
@@ -517,6 +519,12 @@ KlyEntity kly_runtime_spawn_player(KlyRuntime *rt, const KlyPlayerDesc *desc);
 /* A new game: spawns the player in the start zone (at an entity named
  * "player_start" if a loaded zone has one) and settles streaming. */
 KlyEntity kly_runtime_new_game(KlyRuntime *rt);
+
+/* The rotation camera-relative input uses for entity e: view 0's camera
+ * entity's (when it follows a camera by name), brought into e's frame
+ * (through a portal while the camera still looks through one). False
+ * when view 0 follows a focus entity. */
+bool kly_runtime_view_camera_rot(const KlyRuntime *rt, KlyEntity e, KlyQuat *out);
 
 /* Global position of an entity from its (InZone, z) and KlyTransform. */
 bool kly_runtime_entity_global(const KlyRuntime *rt, KlyEntity e, KlyWorld **world, KlyGlobalPos *out);

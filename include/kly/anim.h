@@ -87,8 +87,20 @@ void kly_anim_library_add_setup(KlyAnimLibrary *lib, uint64_t id, KlyRigSetup *s
  * its source is rebuilt. */
 void kly_anim_library_add_clip(KlyAnimLibrary *lib, const KlyClip *clip);
 bool kly_anim_library_remove_clip(KlyAnimLibrary *lib, uint64_t id);
-/* Loads every .kanim under dir (recursive, sorted by path). Returns count. */
+/* Loads every .kanim (clips, rig setups), .kgraph (animation graphs,
+ * anim_graph.h) and .kspline under dir (recursive, sorted by path).
+ * Returns the count. Graph ids are their asset GUIDs (.kmeta), else
+ * kly_anim_asset_id of the path under dir. */
 uint32_t kly_anim_library_load_dir(KlyAnimLibrary *lib, const char *dir);
+
+/* Splines as files (.kspline):
+ *   kspline version=1 guid=0x51 type="catmull_rom" closed=#false {
+ *       point 0.0 1.5 4.0
+ *       point 2.0 1.5 2.0 tilt=0.1
+ *   }
+ * type: polyline, catmull_rom, bezier (anchors and handles as points).
+ * NULL (message in err) on bad input. */
+KlySpline *kly_spline_read_kdl(const KlyKdlNode *n, uint64_t *guid, KlyStrBuf *err);
 
 const KlySkeleton *kly_anim_library_skeleton(const KlyAnimLibrary *lib, uint64_t id);
 const KlyAnimMesh *kly_anim_library_mesh(const KlyAnimLibrary *lib, uint64_t id);

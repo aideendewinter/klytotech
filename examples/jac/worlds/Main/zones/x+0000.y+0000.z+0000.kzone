@@ -19,8 +19,9 @@ entity 5350631499571922176 {
     KlyName name="greeter"
     KlyTransform { pos 14.0 0.2 14.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
     KlyAnimRig skeleton=5156137469729568487 setup=0
-    KlyAnimPlayer clip=10762529022638561871 time=0.0 speed=1.0 playing=#true loop=#true
+    KlyAnimator graph=13765087628987763161 speed=1.0 playing=#true
     KlySkinnedMesh mesh=6527534042745938575 rig=0 dual_quaternion=#false
+    JacGreeter radius=4.0
 }
 entity 5350631499571922192 {
     KlyName name="swing_door"
@@ -33,6 +34,41 @@ entity 5350631499571922193 {
     KlyName name="swing_door_frame"
     KlyTransform { pos 6.0 0.2 14.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
     KlyStaticMesh asset=11413751185195028507 mesh=0
+}
+entity 5350631499571922432 {
+    KlyName name="main_camera"
+    KlyTransform { pos 17.4 1.95 21.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyCamera fov_deg=60.0 near_m=0.1 far_m=4000.0
+    KlyCameraBrain default_style=2 default_time=1.0
+    KlyDynamic
+    KlyPortalTraveller
+    SaveProfile kind="Global"
+}
+entity 5350631499571922433 {
+    KlyName name="player_camera"
+    KlyTransform { pos 17.4 1.95 21.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyVirtualCamera priority=10 follow=8100957003753586689 fov_deg=60.0
+    KlyCamThirdPerson arm=0.25 distance=4.0 collide=#true radius=0.25 damping_out=0.6 input_x="look_x" speed_x=120.0 {
+        shoulder 0.4 1.5 0.0
+        damping 0.1 0.25 0.1
+    }
+    KlyDynamic
+    KlyPortalTraveller
+    SaveProfile kind="Global"
+}
+entity 5350631499571922434 {
+    KlyName name="intro_camera"
+    KlyTransform { pos 21.0 2.6 22.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyVirtualCamera enabled=#false look_at=5350631499571922176 fov_deg=50.0
+    KlyCamDolly path=669051733437656633
+    KlyCamHardLookAt
+}
+entity 5350631499571922435 {
+    KlyName name="intro"
+    KlyDirector timeline=17318042719113953329 playing=#true wrap=0 {
+        bindings { - role="greeter" guid=5350631499571922176; - role="brain" guid=5350631499571922432; }
+    }
+    SaveProfile kind="ZoneLocal"
 }
 entity 5350631499571921680 {
     KlyName name="door"

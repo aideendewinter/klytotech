@@ -19,7 +19,7 @@ static KlyPortalXf zone_shift(KlyWorld *w, KlyIVec3 from, KlyIVec3 to) {
     return (KlyPortalXf){ kly_quat_identity(), t };
 }
 
-static bool cine_frame_xf(void *user, KlyEntity from, KlyEntity to, KlyPortalXf *out) {
+bool rt_cine_frame_xf(void *user, KlyEntity from, KlyEntity to, KlyPortalXf *out) {
     KlyRuntime *rt = user;
     KlyWorld *wa, *wb;
     KlyZoneRef za, zb;
@@ -93,7 +93,7 @@ static float cine_input(void *user, const char *action) {
 void rt_cine_create(KlyRuntime *rt) {
     rt->cams = kly_camera_create(&(KlyCameraDesc){
         .ecs = rt->ecs, .library = kly_runtime_anim_library(rt), .physics = rt->physics,
-        .env = { .frame_xf = cine_frame_xf, .relocate = cine_relocate, .physics = cine_physics, .body = cine_body,
+        .env = { .frame_xf = rt_cine_frame_xf, .relocate = cine_relocate, .physics = cine_physics, .body = cine_body,
                  .input = cine_input, .user = rt } });
 }
 

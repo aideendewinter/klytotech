@@ -16,3 +16,7 @@ action "jump" kind="button" {
     key "Space"
     gamepad-button "south"
 }
+action "look_x" kind="axis" clamp=#false {
+    mouse-axis "x" scale=0.1
+    gamepad-axis "right_x" deadzone=0.2
+}

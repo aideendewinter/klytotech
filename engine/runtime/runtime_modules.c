@@ -105,6 +105,7 @@ void rt_game_api_init(KlyRuntime *rt) {
         .world_shift = api_world_shift, .shift_state = api_shift_state, .asset = api_asset,
         .animator_set = api_animator_set, .animator_get = api_animator_get, .view_follow_camera = api_view_follow_camera,
         .director_play = api_director_play, .director_skip = api_director_skip, .timeline_signal = api_timeline_signal,
+        .view_camera_rot = kly_runtime_view_camera_rot,
     };
 }
 

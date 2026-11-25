@@ -577,11 +577,21 @@ static void feed_stream_views(KlyRuntime *rt) {
 static bool player_camera_rot(const KlyRuntime *rt, uint64_t guid, KlyQuat *out) {
     for (uint32_t i = 0; i < KLY_RUNTIME_MAX_VIEWS; ++i)
         if (rt->views[i].used && guid && rt->views[i].focus_guid == guid) return false;
+    return kly_runtime_view_camera_rot(rt, kly_entity_by_guid(rt->ecs, guid), out);
+}
+
+bool kly_runtime_view_camera_rot(const KlyRuntime *rt, KlyEntity e, KlyQuat *out) {
     const RtView *v = &rt->views[0];
     if (!v->used || v->focus_guid || !v->camera_guid) return false;
-    const KlyTransform *t = kly_get(rt->ecs, kly_entity_by_guid(rt->ecs, v->camera_guid), KlyTransform);
+    KlyEntity cam = kly_entity_by_guid(rt->ecs, v->camera_guid);
+    const KlyTransform *t = kly_get(rt->ecs, cam, KlyTransform);
     if (!t) return false;
-    *out = kly_quat_norm(t->rot);
+    KlyQuat r = kly_quat_norm(t->rot);
+    /* in e's frame: a camera looking through a portal at e steers e the way
+     * the screen shows it */
+    KlyPortalXf xf;
+    if (e && e != cam && rt_cine_frame_xf((void *)rt, cam, e, &xf)) r = kly_quat_norm(kly_quat_mul(xf.rot, r));
+    *out = r;
     return true;
 }
 

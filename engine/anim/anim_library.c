@@ -215,6 +215,52 @@ static uint64_t asset_id_of(const char *path, const char *rel) {
     return id ? id : kly_anim_asset_id(rel);
 }
 
+KlySpline *kly_spline_read_kdl(const KlyKdlNode *n, uint64_t *guid, KlyStrBuf *err) {
+    if (!n->name || strcmp(n->name, "kspline") != 0 || kly_kdl_as_int(kly_kdl_get_prop(n, "version"), 1) != 1) {
+        if (err) kly_sb_appendf(err, "line %u: expected a kspline version=1 node\n", n->line);
+        return NULL;
+    }
+    const char *type = kly_kdl_as_str(kly_kdl_get_prop(n, "type"), "catmull_rom");
+    uint32_t t = strcmp(type, "polyline") == 0 ? KLY_SPLINE_POLYLINE : strcmp(type, "bezier") == 0 ? KLY_SPLINE_BEZIER
+                                                                                                  : KLY_SPLINE_CATMULL_ROM;
+    if (strcmp(type, "polyline") && strcmp(type, "bezier") && strcmp(type, "catmull_rom")) {
+        if (err) kly_sb_appendf(err, "line %u: unknown spline type %s\n", n->line, type);
+        return NULL;
+    }
+    KlyVec(KlyVec3) pts = { 0 };
+    KlyVec(float) tilt = { 0 };
+    bool ok = true;
+    kly_kdl_foreach_child(n, c) {
+        if (strcmp(c->name, "point") != 0 || c->arg_count != 3 || pts.len >= 65536) {
+            ok = false;
+            break;
+        }
+        float v[3];
+        for (uint32_t i = 0; i < 3; i++) {
+            const KlyKdlValue *a = kly_kdl_get_arg(c, i);
+            double d = kly_kdl_as_float(a, NAN);
+            if (!kly_kdl_is_number(a) || !isfinite(d) || fabs(d) > 1e9) ok = false;
+            v[i] = (float)d;
+        }
+        double tl = kly_kdl_as_float(kly_kdl_get_prop(c, "tilt"), 0);
+        if (!isfinite(tl)) ok = false;
+        kly_vec_push(&pts, kly_v3(v[0], v[1], v[2]));
+        kly_vec_push(&tilt, (float)tl);
+    }
+    KlySpline *sp = NULL;
+    if (!ok || pts.len < 2 || (t == KLY_SPLINE_BEZIER && pts.len % 3 != 1)) {
+        if (err) kly_sb_appendf(err, "line %u: a spline needs 2+ finite points (bezier: 3n + 1)\n", n->line);
+    } else {
+        sp = kly_spline_create(&(KlySplineDesc){ .type = t, .points = pts.data, .point_count = pts.len,
+                                                 .closed = kly_kdl_as_bool(kly_kdl_get_prop(n, "closed"), false),
+                                                 .tilt = tilt.data });
+        if (guid) *guid = kly_kdl_as_uint(kly_kdl_get_prop(n, "guid"), 0);
+    }
+    kly_vec_free(&pts);
+    kly_vec_free(&tilt);
+    return sp;
+}
+
 static uint32_t load_dir(KlyAnimLibrary *lib, const char *dir, const char *rel, uint32_t depth) {
     KlyPathList names = { 0 };
     if (depth > 32 || !kly_fs_list(dir, &names)) return 0;
@@ -226,6 +272,21 @@ static uint32_t load_dir(KlyAnimLibrary *lib, const char *dir, const char *rel, 
         else kly_sb_append_c(&r, names.data[i]);
         if (kly_fs_is_dir(kly_sb_cstr(&p))) {
             n += load_dir(lib, kly_sb_cstr(&p), kly_sb_cstr(&r), depth + 1);
+        } else if (str_ends(names.data[i], ".kspline")) {
+            KlyKdlDoc d;
+            kly_kdl_init(&d);
+            uint64_t id = 0;
+            KlyStrBuf err = { 0 };
+            const KlyKdlNode *sn = kly_kdl_parse_file(&d, kly_sb_cstr(&p)) ? kly_kdl_child(&d.root, "kspline") : NULL;
+            KlySpline *sp = sn ? kly_spline_read_kdl(sn, &id, &err) : NULL;
+            if (sp) {
+                kly_anim_library_add_spline(lib, id ? id : asset_id_of(kly_sb_cstr(&p), kly_sb_cstr(&r)), sp);
+                n++;
+            } else {
+                kly_log_warn("anim: %s: %s", kly_sb_cstr(&p), err.len ? kly_sb_cstr(&err) : "not a spline");
+            }
+            kly_sb_free(&err);
+            kly_kdl_free(&d);
         } else if (str_ends(names.data[i], ".kgraph")) {
             size_t len = 0;
             char *text = kly_fs_read(kly_sb_cstr(&p), &len);
