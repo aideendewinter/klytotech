@@ -57,14 +57,24 @@ struct RtRender {
 /* `morph`: how far paired meshes have turned into their pair's shape (world
  * shifts: the source world's towards the destination's by t, the
  * destination's from the source's shape, 1 - t). */
-static uint32_t scene_zones(RtRender *r, const RtFrame *f, KlyWorld *world, KlyIVec3 cell, KlyVec3 local, float morph) {
+static uint32_t scene_zones(RtRender *r, const RtFrame *f, KlyWorld *world, KlyIVec3 cell, KlyVec3 local, float morph,
+                            bool portal) {
     kly_vec_clear(&r->scene_zones);
     for (uint32_t i = 0; i < f->zone_count; ++i) {
         const RtDrawZone *dz = &f->zones[i];
         if (!dz->zone || dz->world != world) continue;
+        /* a first-person body: what this view sees of it */
+        uint32_t flags = 0;
+        switch (dz->own) {
+        case RT_OWN_SHADOW: flags = portal ? 0 : KLY_VIEW_ZONE_SHADOW_ONLY; break;
+        case RT_OWN_PORTAL: if (!portal) continue; break;
+        case RT_OWN_HEADLESS: if (portal) continue; break;
+        case RT_OWN_HEADLESS_LIT: if (portal) continue; flags = KLY_VIEW_ZONE_NO_SHADOW; break;
+        default: break;
+        }
         kly_vec_push(&r->scene_zones, ((KlyViewZone){ (KlyRenderZone *)dz->zone,
                                                       kly_render_zone_offset(dz->origin_cell, cell, local, f->cell_size),
-                                                      dz->fade, dz->fade_complement, morph }));
+                                                      dz->fade, dz->fade_complement, morph, flags }));
     }
     return r->scene_zones.len;
 }
@@ -111,7 +121,7 @@ static bool portal_scene(void *user, const KlyPortalSceneRequest *req, KlyRender
         /* the same sun over the same world: sample the main view's cascades */
         if (req->world == f->world && r->main_shadows.atlas.id) view->shared_shadows = &r->main_shadows;
     }
-    view->zone_count = scene_zones(r, r->frame, req->world, req->camera_cell, req->camera_local, 0.0f);
+    view->zone_count = scene_zones(r, r->frame, req->world, req->camera_cell, req->camera_local, 0.0f, true);
     view->zones = r->scene_zones.data;
     return true;
 }
@@ -379,7 +389,7 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
     view.history = r->history;
     camera_motion(r, f, &view);
     float morph_t = f->shifting ? KLY_CLAMP(f->blend.t, 0.0f, 1.0f) : 0.0f;
-    view.zone_count = scene_zones(r, f, f->world, f->camera_cell, f->camera_local, f->shifting ? 1.0f - morph_t : 0.0f);
+    view.zone_count = scene_zones(r, f, f->world, f->camera_cell, f->camera_local, f->shifting ? 1.0f - morph_t : 0.0f, false);
     view.zones = r->scene_zones.data;
     TerrainDraw td = { r, f, &view };
     if (f->terrain && r->terrain) {
@@ -400,7 +410,7 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
         from_view.history = NULL;
         from_view.hook = NULL; /* the terrain belongs to the camera's world */
         from_view.cull_flags &= ~(uint32_t)KLY_CULL_HIZ;
-        from_view.zone_count = scene_zones(r, f, f->blend.from, f->camera_cell, f->camera_local, morph_t);
+        from_view.zone_count = scene_zones(r, f, f->blend.from, f->camera_cell, f->camera_local, morph_t, false);
         from_view.zones = r->scene_zones.data;
         from_view.flags = KLY_VIEW_NO_SKY;
         environment(r, &from_view, f, f->blend.from);

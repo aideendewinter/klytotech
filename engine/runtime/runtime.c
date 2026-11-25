@@ -525,12 +525,23 @@ void kly_runtime_view_follow_camera(KlyRuntime *rt, uint32_t view, const char *n
     v->used = true;
 }
 
+void kly_runtime_view_set_body(KlyRuntime *rt, uint32_t view, uint32_t flags) {
+    RtView *v = view_at(rt, view);
+    if (v) v->body = flags & (KLY_VIEW_BODY_HEADLESS | KLY_VIEW_BODY_SHADOW);
+}
+
+uint32_t kly_runtime_view_body(const KlyRuntime *rt, uint32_t view) {
+    return view < KLY_RUNTIME_MAX_VIEWS ? rt->views[view].body : 0;
+}
+
 void kly_runtime_view_clear(KlyRuntime *rt, uint32_t view) {
     RtView *v = view_at(rt, view);
     if (!v) return;
     if (v->has_tracker) kly_zone_tracker_fini(&v->tracker);
     kly_free(v->camera_name);
+    uint32_t body = v->body;
     memset(v, 0, sizeof *v);
+    v->body = body;
     v->implicit_dirty = true;
     if (rt->stream) kly_stream_clear_view(rt->stream, view);
 }
