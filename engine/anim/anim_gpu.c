@@ -87,7 +87,11 @@ KlySkinInstance *kly_skin_instance_create(KlySkinGpu *g, const KlyAnimMesh *mesh
     in->vertex_count = geo.vertex_count;
     in->joint_count = KLY_MAX(kly_anim_mesh_joint_count(mesh), 1u);
     in->morph_count = kly_anim_mesh_morph_count(mesh);
+    /* blocking: the skinning pass writes the zone's vertices from the first frame */
+    bool async = kly_renderer_async_uploads(g->r);
+    kly_renderer_set_async_uploads(g->r, false);
     in->zone = kly_renderer_zone_create(g->r, &batch, materials, material_count);
+    kly_renderer_set_async_uploads(g->r, async);
     if (!in->zone) {
         kly_zone_batch_free(&batch);
         kly_free(in);

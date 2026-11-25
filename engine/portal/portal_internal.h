@@ -49,6 +49,10 @@ typedef struct Ghost {
     KlyPhysicsWorld *pw;      /* its physics world when the ghost was made */
     KlyBodyId body;
     uint32_t saved_layer;     /* the real body's layer before it started passing */
+    /* drawing the far-side copy (kly_portal_ghost_view) */
+    KlyZoneRef exit_zone;
+    KlyPortalXf xf;           /* entity-zone-local -> exit-zone-local */
+    KlyVec4 plane;            /* entity-zone-local: the near part is where dot(xyz, p) + w >= 0 */
 } Ghost;
 typedef KlyVec(Ghost) GhostVec;
 

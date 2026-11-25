@@ -251,6 +251,7 @@ typedef KlyVec(uint32_t) KlyTileIndexList;
 typedef struct KlyTileDef {
     char *name;
     char *mesh;            /* asset reference, or NULL for an empty tile */
+    char *material;        /* shader-graph material (.kmat asset reference) drawn on the whole mesh; NULL = the mesh's own */
     uint32_t weight;       /* per variant; 0 = never chosen unless forced */
     uint8_t layer;         /* KlyTileLayer */
     uint8_t rotations;     /* 1, 2 or 4 */
@@ -370,6 +371,7 @@ bool kly_tileset_compatible(const KlyTileset *ts, uint32_t layer, uint32_t a, ui
  *       socket "v" vertical=#true               // symmetry="all" by default
  *       compat "S" "F"
  *       tile "wall" layer="structure" mesh="kit/wall.glb" weight=10 rotations=2 {
+ *                                               // material="kit/brick.kmat" draws the mesh with a .kmat
  *           faces px="W" nx="W" pz="S" nz="S" top="v" bottom="v"
  *           tags "wall"
  *           corners "1111/0000"                 // bottom 4 then top 4, bit order

@@ -15,6 +15,7 @@
  * edit cells inside the active zone. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
+#include "kly/assets.h"
 #include "kly/editor_undo.h"
 #include "kly/fs.h"
 #include "kly/log.h"
@@ -376,7 +377,8 @@ static void add_tile_box(void *user, int32_t x, int32_t y, int32_t z, uint32_t l
                            ((float)z + 0.5f) * u.z - sc->origin.z);
     KlyVec3 mirror = kly_v3((c.xform & KLY_XFORM_MIRROR) ? -1.0f : 1.0f, 1, 1);
     kly_vec_push(&sc->s->meshes, ((EdSceneMesh){ .path = d->mesh, .transform = kly_mat4_trs(floor, rot, mirror), .proxy = m,
-                                                .proxy_color = col, .zone = sc->s->zones.len }));
+                                                .proxy_color = col, .zone = sc->s->zones.len,
+                                                .material = d->material ? kly_asset(d->material) : 0 }));
 }
 
 void ed_build_scene(KlyEditor *ed, EdScene *scene) {

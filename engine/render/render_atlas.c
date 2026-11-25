@@ -125,7 +125,7 @@ static bool pack(Chart *charts, uint32_t n, float density, uint32_t size, ChartO
 /* ---- baking ----------------------------------------------------------------------------- */
 
 typedef struct Texel {
-    float base[4], orm[4], normal[4];
+    float base[4], orm[4], normal[4], emissive[4];
     bool set;
 } Texel;
 
@@ -153,7 +153,12 @@ static void bake_texel(Texel *tx, const KlyHlodAtlasMaterial *m, KlyVec2 uv, Kly
                        KlyVec3 sn) {
     const KlyMaterialDesc *d = &m->desc;
     KlyVec4 base = sample(&m->base, uv, kly_v4(1, 1, 1, 1));
-    float alpha = (d->flags & KLY_RENDER_MATERIAL_ALPHA_MASK) ? base.w * d->base_color.w : 1.0f;
+    float alpha = (d->flags & (KLY_RENDER_MATERIAL_ALPHA_MASK | KLY_RENDER_MATERIAL_ALPHA_BLEND)) ? base.w * d->base_color.w : 1.0f;
+    KlyVec4 em = sample(&m->emissive, uv, kly_v4(1, 1, 1, 1));
+    tx->emissive[0] = fmaxf(d->emissive.x * em.x, 0.0f);
+    tx->emissive[1] = fmaxf(d->emissive.y * em.y, 0.0f);
+    tx->emissive[2] = fmaxf(d->emissive.z * em.z, 0.0f);
+    tx->emissive[3] = 1.0f;
     tx->base[0] = base.x * d->base_color.x;
     tx->base[1] = base.y * d->base_color.y;
     tx->base[2] = base.z * d->base_color.z;
@@ -197,7 +202,7 @@ static void dilate(Texel *t, uint32_t size) {
             for (uint32_t x = 0; x < size; x++) {
                 Texel *c = &t[(size_t)y * size + x];
                 if (c->set) continue;
-                float acc[12] = { 0 };
+                float acc[16] = { 0 };
                 uint32_t n = 0;
                 for (int dy = -1; dy <= 1; dy++)
                     for (int dx = -1; dx <= 1; dx++) {
@@ -205,11 +210,13 @@ static void dilate(Texel *t, uint32_t size) {
                         if ((dx == 0 && dy == 0) || nx < 0 || ny < 0 || nx >= (int)size || ny >= (int)size) continue;
                         const Texel *o = &t[(size_t)ny * size + (size_t)nx];
                         if (!o->set) continue;
-                        for (int k = 0; k < 4; k++) acc[k] += o->base[k], acc[4 + k] += o->orm[k], acc[8 + k] += o->normal[k];
+                        for (int k = 0; k < 4; k++)
+                            acc[k] += o->base[k], acc[4 + k] += o->orm[k], acc[8 + k] += o->normal[k], acc[12 + k] += o->emissive[k];
                         n++;
                     }
                 if (!n) continue;
-                for (int k = 0; k < 4; k++) c->base[k] = acc[k] / n, c->orm[k] = acc[4 + k] / n, c->normal[k] = acc[8 + k] / n;
+                for (int k = 0; k < 4; k++)
+                    c->base[k] = acc[k] / n, c->orm[k] = acc[4 + k] / n, c->normal[k] = acc[8 + k] / n, c->emissive[k] = acc[12 + k] / n;
                 next[(size_t)y * size + x] = true;
             }
         }
@@ -252,19 +259,22 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
     /* triangles that go into the atlas (not alpha-blended), with their material */
     uint32_t *tri_mat = KLY_NEW_ARRAY(uint32_t, tris ? tris : 1);
     bool *baked = KLY_NEW_ARRAY(bool, tris ? tris : 1);
+    bool *blend_tri = KLY_NEW_ARRAY(bool, tris ? tris : 1);
     uint32_t nbake = 0;
     for (uint32_t s = 0; s < mesh->submesh_count; s++) {
         const KlySubmesh *sm = &mesh->submeshes[s];
         bool blend = sm->material < mat_count && (mats[sm->material].desc.flags & KLY_RENDER_MATERIAL_ALPHA_BLEND);
         for (uint32_t t = sm->first_index / 3; t < (sm->first_index + sm->index_count) / 3 && t < tris; t++) {
             tri_mat[t] = sm->material;
-            baked[t] = !blend && sm->material < mat_count;
+            baked[t] = sm->material < mat_count;
+            blend_tri[t] = blend;
             nbake += baked[t];
         }
     }
     if (!nbake) {
         kly_free(tri_mat);
         kly_free(baked);
+        kly_free(blend_tri);
         return false;
     }
     const KlyVec3 *P = mesh->positions;
@@ -319,7 +329,7 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
             }
             for (int e = 0; e < 3; e++) {
                 uint32_t o = nbr[t * 3 + e];
-                if (o == UINT32_MAX || chart_of[o] != UINT32_MAX || axis[o] != c.axis) continue;
+                if (o == UINT32_MAX || chart_of[o] != UINT32_MAX || axis[o] != c.axis || blend_tri[o] != blend_tri[seed]) continue;
                 chart_of[o] = ci;
                 kly_vec_push(&stack, o);
             }
@@ -342,6 +352,7 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
     if (!packed) { /* too many charts for the atlas: keep the source materials */
         kly_free(tri_mat);
         kly_free(baked);
+        kly_free(blend_tri);
         kly_free(axis);
         kly_free(nbr);
         kly_free(chart_of);
@@ -354,7 +365,7 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
     KlyVec(KlyVec3) np = { 0 }, nn = { 0 };
     KlyVec(KlyVec2) nuv = { 0 };
     KlyVec(KlyVec4) ntan = { 0 };
-    U32Vec nidx = { 0 };
+    U32Vec nidx = { 0 }, bidx = { 0 }; /* opaque / alpha-blended triangles */
     KlyMap vmap = { 0 };
     float inv = 1.0f / (float)size;
     Texel *tex = KLY_NEW_ARRAY(Texel, (size_t)size * size);
@@ -386,7 +397,7 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
                     at = np.len;
                     kly_map_set(&vmap, key, at);
                 }
-                kly_vec_push(&nidx, (uint32_t)(at - 1));
+                kly_vec_push(blend_tri[t] ? &bidx : &nidx, (uint32_t)(at - 1));
             }
             /* rasterize the triangle over texel centres (half a texel of slack) */
             KlyVec3 fn = kly_v3_cross(kly_v3_sub(sp[1], sp[0]), kly_v3_sub(sp[2], sp[0]));
@@ -427,15 +438,22 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
         }
     }
     kly_map_free(&vmap);
-    /* kept (transparent) triangles: their own vertices, material + 1 */
+    /* the alpha-blended triangles after the opaque ones: submesh 1, material 1 */
     KlyVec(KlySubmesh) subs = { 0 };
     kly_vec_push(&subs, ((KlySubmesh){ 0, nidx.len, 0 }));
+    if (bidx.len) {
+        kly_vec_push(&subs, ((KlySubmesh){ nidx.len, bidx.len, 1 }));
+        out->blended = bidx.len / 3;
+        for (uint32_t k = 0; k < bidx.len; k++) kly_vec_push(&nidx, bidx.data[k]);
+    }
+    kly_vec_free(&bidx);
+    /* source triangles not baked (no material): their own vertices, material + 2 */
     uint32_t kept_mat = UINT32_MAX;
     KlyMap kmap = { 0 };
     for (uint32_t t = 0; t < tris; t++) {
         if (baked[t]) continue;
         if (tri_mat[t] != kept_mat) {
-            kly_vec_push(&subs, ((KlySubmesh){ nidx.len, 0, tri_mat[t] + 1 }));
+            kly_vec_push(&subs, ((KlySubmesh){ nidx.len, 0, tri_mat[t] + 2 }));
             kept_mat = tri_mat[t];
             out->kept++;
         }
@@ -464,8 +482,14 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
             out->alpha_mask = true;
             if (mats[m].desc.alpha_cutoff > 0) out->alpha_cutoff = fminf(out->alpha_cutoff, mats[m].desc.alpha_cutoff);
         }
-    uint8_t *top[3];
-    for (int k = 0; k < 3; k++) top[k] = kly_alloc((size_t)size * size * 4);
+    /* emission: normalised by its largest value (RGBA8 keeps the hue, the scale the brightness) */
+    float emax = 0;
+    for (uint32_t i = 0; i < size * size; i++)
+        if (tex[i].set)
+            for (int k = 0; k < 3; k++) emax = fmaxf(emax, tex[i].emissive[k]);
+    out->emissive_scale = emax > 1e-6f ? emax : 0.0f;
+    uint8_t *top[4];
+    for (int k = 0; k < 4; k++) top[k] = kly_alloc((size_t)size * size * 4);
     for (uint32_t i = 0; i < size * size; i++) {
         const Texel *t = &tex[i];
         for (int k = 0; k < 4; k++) {
@@ -473,6 +497,7 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
             top[0][i * 4 + k] = to_u8(t->set ? t->base[k] : (k == 3 ? 1.0f : 0.5f));
             top[1][i * 4 + k] = to_u8(t->set ? t->normal[k] : (k == 2 || k == 3 ? 1.0f : 0.5f));
             top[2][i * 4 + k] = to_u8(t->set ? t->orm[k] : (k == 0 || k == 3 ? 1.0f : k == 1 ? 1.0f : 0.0f));
+            top[3][i * 4 + k] = to_u8(k == 3 ? 1.0f : t->set && emax > 1e-6f ? t->emissive[k] / emax : 0.0f);
         }
     }
     out->size = size;
@@ -481,7 +506,8 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
     out->base = build_mips(top[0], size, out->mip_count, out->mip_offset);
     out->normal = build_mips(top[1], size, out->mip_count, out->mip_offset);
     out->orm = build_mips(top[2], size, out->mip_count, out->mip_offset);
-    for (int k = 0; k < 3; k++) kly_free(top[k]);
+    if (out->emissive_scale > 0) out->emissive = build_mips(top[3], size, out->mip_count, out->mip_offset);
+    for (int k = 0; k < 4; k++) kly_free(top[k]);
     out->density = density;
     /* the mesh, replaced */
     kly_free(mesh->positions);
@@ -502,6 +528,7 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
     kly_free(tex);
     kly_free(tri_mat);
     kly_free(baked);
+    kly_free(blend_tri);
     kly_free(axis);
     kly_free(nbr);
     kly_free(chart_of);
@@ -514,5 +541,6 @@ void kly_hlod_atlas_free(KlyHlodAtlas *a) {
     kly_free(a->base);
     kly_free(a->normal);
     kly_free(a->orm);
+    kly_free(a->emissive);
     memset(a, 0, sizeof *a);
 }

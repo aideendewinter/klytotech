@@ -41,7 +41,7 @@ SgSurface sg_surface(SgPixel p) {
     float n14 = (p.m.time * n13);
     float2 n18 = (p.uv + float2(n14));
     float n21 = sg_gradient_noise(n18 * 6.0);
-    float n23 = ((-0.25) + (n21 - 0.0) * (0.25 - (-0.25)) / (1.0 - 0.0));
+    float n23 = ((n21 * 0.5) + (-0.25));
     float3 n25_1 = float3(n23, n23, 1.0);
     s.normal = n25_1;
     s.emissive = float3(0.0);

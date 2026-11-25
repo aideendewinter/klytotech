@@ -44,6 +44,13 @@ KlyRenderer *rt_render_renderer(const RtRender *r);
  * pipelines of graphs whose code changed (hot reload). Material parameter
  * changes reach zones uploaded afterwards. */
 void rt_render_materials_reload(RtRender *r);
+/* The asset library (materials for skinned meshes and characters). */
+KlySceneAssets *rt_render_scene(const RtRender *r);
+/* Rebuilds an uploaded zone's shader-graph materials (parameter blocks)
+ * from the library, after rt_render_materials_reload. */
+void rt_render_zone_refresh(RtRender *r, RtGpuZone *z);
+/* Whether an uploaded zone's geometry is on the GPU yet (async uploads). */
+bool rt_render_zone_resident(const RtGpuZone *z);
 
 /* ---- any thread (the model library is immutable after creation) ---- */
 
@@ -81,6 +88,12 @@ typedef struct RtDrawZone {
      * of a fade sets fade_complement. */
     float fade;
     bool fade_complement;
+    /* portal ghosts: a rigid transform before the zone's placement at
+     * origin_cell (KlyViewZone.placement), and a clip plane local to that
+     * zone (kept where dot(xyz, p) + w >= 0) */
+    bool placed, clip;
+    KlyMat4 placement;
+    KlyVec4 plane;
 } RtDrawZone;
 
 typedef KlyVec(RtDrawZone) RtDrawZoneVec;

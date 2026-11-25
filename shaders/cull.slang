@@ -39,6 +39,8 @@ struct CullPush {
     uint item_lods;  // uint per item: (lod group << 2) | level, 0xffffffff = no LOD (NONE = no LODs at all)
     uint lod_groups; // KlyGpuLodGroup[]: center, radius, error[3], levels
     float lod_scale; // level l is drawn while error[l] * scale * lod_scale <= distance; 0 = level 0 only
+    uint placements; // RenderGpuPlacement[] (NONE = none)
+    uint placement;  // this zone's (NONE = zone_offset only): a rigid transform before the offset
 };
 [[vk::push_constant]] ConstantBuffer<CullPush> pc;
 
@@ -88,9 +90,10 @@ void cs_cull(uint3 id: SV_DispatchThreadID) {
     uint2 item = buf(pc.items).Load2(i * 8);
     Cluster c = load_cluster(pc.clusters, item.x);
     Instance inst = load_instance(pc.instances, item.y);
+    Placement pl = load_placement(pc.placements, pc.placement);
     // (phase 2 only re-tests items phase 1 flagged, which passed the LOD test)
     ViewData v = load_view(pc.view);
-    float3 center = instance_point(inst, c.center) + pc.zone_offset;
+    float3 center = place_point(pl, instance_point(inst, c.center)) + pc.zone_offset;
     float radius = c.radius * inst.max_scale;
     if (pc.phase != 2) {
         if (late_flags) buf(pc.late).Store((pc.item_base + i) * 4, 0);
@@ -102,7 +105,7 @@ void cs_cull(uint3 id: SV_DispatchThreadID) {
             float4 sphere = asfloat(lg.Load4(at));
             float3 err = asfloat(lg.Load3(at + 16));
             uint levels = lg.Load(at + 28);
-            float dist = length(instance_point(inst, sphere.xyz) + pc.zone_offset) - sphere.w * inst.max_scale;
+            float dist = length(place_point(pl, instance_point(inst, sphere.xyz)) + pc.zone_offset) - sphere.w * inst.max_scale;
             uint sel = 0;
             if (pc.lod_scale > 0.0 && dist > 0.0) {
                 for (uint l = 1; l < levels; l++)
@@ -116,7 +119,7 @@ void cs_cull(uint3 id: SV_DispatchThreadID) {
             }
         }
         if ((pc.flags & CULL_CONE) != 0 && c.cone_cutoff < 1.0) {
-            float3 axis = normalize(instance_dir(inst, c.cone_axis));
+            float3 axis = normalize(place_dir(pl, instance_dir(inst, c.cone_axis)));
             if (dot(center, axis) >= c.cone_cutoff * length(center) + radius) return;
         }
     }
@@ -125,7 +128,7 @@ void cs_cull(uint3 id: SV_DispatchThreadID) {
         for (uint k = 0; k < 8; k++) {
             float3 p = float3((k & 1) != 0 ? c.aabb_max.x : c.aabb_min.x, (k & 2) != 0 ? c.aabb_max.y : c.aabb_min.y,
                               (k & 4) != 0 ? c.aabb_max.z : c.aabb_min.z);
-            p = instance_point(inst, p) + pc.zone_offset;
+            p = place_point(pl, instance_point(inst, p)) + pc.zone_offset;
             lo = min(lo, p);
             hi = max(hi, p);
         }

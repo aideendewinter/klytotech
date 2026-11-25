@@ -21,7 +21,9 @@
  *
  * Shader-graph materials (kly/material.h): an instance may name a material
  * asset (.kmat) drawn on all of its submeshes instead of the model's own
- * materials. The library maps every cooked .kmat and shader graph with the
+ * materials, and a glTF material may name one in its extras
+ * (`"kly_material": "water.kmat"`, resolved at import, assets.h MKMT),
+ * drawn on the primitives that use it. The library maps every cooked .kmat and shader graph with the
  * models (refresh); kly_scene_upload registers each graph's compiled shader
  * with the renderer under the graph's GUID (replacing it when its code
  * changed, so recooked graphs hot-swap) and builds one parameter block per
@@ -61,12 +63,19 @@ void kly_scene_assets_destroy(KlySceneAssets *a);
  * remapped. Textures are keyed by image GUID and cook key, so a recooked
  * image uploads as a new texture on the next kly_scene_upload. */
 uint32_t kly_scene_assets_refresh(KlySceneAssets *a);
+/* Re-reads only recooked shader graphs, material files and image paths
+ * (runtime hot reload). Both refreshes are safe while cooks and bakes run
+ * on job threads: they wait until no cook reads the library. */
+uint32_t kly_scene_assets_refresh_materials(KlySceneAssets *a);
 bool kly_scene_assets_has_model(const KlySceneAssets *a, uint64_t model);
 uint32_t kly_scene_assets_model_count(const KlySceneAssets *a);
 /* Shader-graph materials known to the library (cooked, or overridden). */
 bool kly_scene_assets_has_material(const KlySceneAssets *a, uint64_t material);
 const KlyMaterialFile *kly_scene_assets_material(const KlySceneAssets *a, uint64_t material);
 const KlyMaterialShaderData *kly_scene_assets_shader(const KlySceneAssets *a, uint64_t graph);
+/* Shader graphs known to the library, in the order they were first mapped. */
+uint32_t kly_scene_assets_shader_count(const KlySceneAssets *a);
+uint64_t kly_scene_assets_shader_at(const KlySceneAssets *a, uint32_t i);
 /* Live editing (main thread): replace a graph's compiled data or a
  * material's file until the next recook of that asset (NULL drops the
  * override). Zones pick the changes up when they are uploaded again;
@@ -121,8 +130,31 @@ void kly_scene_hlod_free(KlySceneHlod *h);
 
 /* ---- main thread ---- */
 
-/* Uploads geometry and materials and acquires the textures. */
+/* Uploads geometry and materials and acquires the textures. Materials
+ * keep their .kmat GUID as the zone's material key. */
 KlyRenderZone *kly_scene_upload(KlySceneAssets *a, KlyRenderer *r, const KlySceneBatch *b);
+/* Rebuilds the shader-graph materials of an uploaded zone from the
+ * library's current data (after kly_scene_assets_refresh_materials or an
+ * editor override): shader handles and parameter blocks, so .kmat edits
+ * reach zones that are already loaded. Pipeline flags (blend mode, double
+ * sidedness) keep what the zone was cooked with until it is cooked again.
+ * Returns how many materials were rebuilt. */
+uint32_t kly_scene_zone_refresh_materials(KlySceneAssets *a, KlyRenderer *r, KlyRenderZone *z);
+
+/* Texture references taken for a material (keys for kly_renderer_zone_adopt_textures). */
+typedef struct KlySceneTextureRefs {
+    uint64_t *keys; /* kly_free */
+    uint32_t count, cap;
+} KlySceneTextureRefs;
+
+/* A shader-graph material for geometry uploaded elsewhere (skinned meshes,
+ * characters; main thread): d becomes the graph's fallback factors and
+ * pipeline flags with its shader handle and parameter block index; the
+ * caller's zone takes over *params (kly_renderer_zone_adopt_material_params)
+ * and the texture references appended to refs (kly_renderer_zone_adopt_textures;
+ * NULL releases them). False (d untouched) when the material is unknown. */
+bool kly_scene_material_upload(KlySceneAssets *a, KlyRenderer *r, uint64_t kmat, KlyMaterialDesc *d, KlyBuffer *params,
+                               KlySceneTextureRefs *refs);
 
 KLY_EXTERN_C_END
 
