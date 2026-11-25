@@ -3,6 +3,8 @@
  * built from the table at registration, conversions and registration. */
 #include "sg_internal.h"
 
+#include "kly/thread.h"
+
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -361,10 +363,22 @@ static char g_conv_names[CONV_N * CONV_N][32];
 static uint32_t g_conv_count;
 
 static SgLayout g_layouts[NODE_COUNT + CONV_N * CONV_N];
-static bool g_built;
+static atomic_int g_built; /* 0 = not yet, 1 = building, 2 = done (cooks register on job threads) */
+
+static void build_tables_once(void);
 
 static void build_tables(void) {
-    if (g_built) return;
+    if (atomic_load_explicit(&g_built, memory_order_acquire) == 2) return;
+    int expected = 0;
+    if (atomic_compare_exchange_strong(&g_built, &expected, 1)) {
+        build_tables_once();
+        atomic_store_explicit(&g_built, 2, memory_order_release);
+        return;
+    }
+    while (atomic_load_explicit(&g_built, memory_order_acquire) != 2) kly_thread_yield();
+}
+
+static void build_tables_once(void) {
     for (uint32_t a = 0; a < CONV_N; a++)
         for (uint32_t b = 0; b < CONV_N; b++) {
             if (a == b) continue;
@@ -417,7 +431,6 @@ static void build_tables(void) {
         }
         l->size = (off + 7) & ~7u;
     }
-    g_built = true;
 }
 
 uint32_t sg_node_count(void) {

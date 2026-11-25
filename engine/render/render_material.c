@@ -209,6 +209,17 @@ const KlyMaterialValue *kly_material_file_get(const KlyMaterialFile *m, const ch
     return m && name ? find_value((KlyMaterialFile *)m, name) : NULL;
 }
 
+/* The shortest decimal that reads back as the same float, as a double, so
+ * files say 0.025 rather than 0.02500000037252903. */
+static double tidy(float f) {
+    char buf[48];
+    for (int prec = 1; prec <= 9; prec++) {
+        snprintf(buf, sizeof buf, "%.*g", prec, (double)f);
+        if (strtof(buf, NULL) == f) break;
+    }
+    return strtod(buf, NULL);
+}
+
 void kly_material_file_write(const KlyMaterialFile *m, KlyStrBuf *out) {
     KlyKdlDoc doc;
     kly_kdl_init(&doc);
@@ -221,7 +232,7 @@ void kly_material_file_write(const KlyMaterialFile *m, KlyStrBuf *out) {
         if (v->is_texture) {
             kly_kdl_arg(&doc, n, kly_kdl_uint(v->texture));
         } else {
-            for (uint32_t i = 0; i < v->count; i++) kly_kdl_arg(&doc, n, kly_kdl_float(v->value[i]));
+            for (uint32_t i = 0; i < v->count; i++) kly_kdl_arg(&doc, n, kly_kdl_float(tidy(v->value[i])));
         }
     }
     kly_kdl_write(&doc.root, out);
