@@ -848,6 +848,321 @@ KLY_TEST(anim_graph_save_load_mid_transition_continues_identically) {
     world_free(&b);
 }
 
+/* ---- chained snapshots, additive references, layer root motion, reverse
+ * exit times, Unity-style exits, sync timing, cooked graphs ---- */
+
+#define CLIP_CONST(i) (0xc0de00ull + (uint64_t)(i))
+
+/* Clips holding b1 at x = value (constant over 1 s). */
+static void add_const_clip(KlyAnimLibrary *lib, uint32_t i, float value) {
+    KlyClip c;
+    kly_clip_init(&c, "const");
+    c.guid = CLIP_CONST(i), c.start = 0, c.end = 1;
+    linear(&kly_clip_channel(&c, "bone:b1.loc", 0)->curve, 0, value, 1, value);
+    kly_anim_library_add_clip(lib, &c);
+    kly_clip_free(&c);
+}
+
+/* States S0..S7 (b1 x = 1..8); Si -> Si+1 when go == i + 1, interrupted by
+ * the destination's transitions: every step interrupts the running one. */
+static KlyAnimGraph *chain_graph(void) {
+    KlyAnimGraph *g = kly_anim_graph_create("chain");
+    uint32_t go = kly_anim_graph_add_param(g, "go", KLY_ANIM_PARAM_INT, 0);
+    uint32_t l = kly_anim_graph_add_layer(g, "Base", KLY_LAYER_OVERRIDE, 1);
+    uint32_t m = kly_anim_graph_layer_machine(g, l);
+    uint32_t st[8];
+    for (uint32_t i = 0; i < 8; i++) {
+        char name[8];
+        snprintf(name, sizeof name, "S%u", i);
+        st[i] = kly_anim_graph_add_state(g, m, name, kly_anim_graph_add_clip(g, CLIP_CONST(i), true, 1));
+    }
+    KlyAnimTransitionDesc d = { .duration = 1.0f, .fixed_duration = true, .interruption = KLY_INTERRUPT_DESTINATION };
+    for (uint32_t i = 0; i + 1 < 8; i++) {
+        uint32_t t = kly_anim_graph_add_transition(g, l, st[i], st[i + 1], &d);
+        kly_anim_graph_add_condition(g, t, go, KLY_COND_EQUALS, (float)(i + 1));
+    }
+    KLY_CHECK(kly_anim_graph_finish(g, NULL));
+    return g;
+}
+
+KLY_TEST(anim_graph_repeated_interruptions_chain_snapshots) {
+    World w;
+    world_init(&w, 0);
+    for (uint32_t i = 0; i < 8; i++) add_const_clip(w.lib, i, (float)(i + 1));
+    kly_anim_library_add_graph(w.lib, GRAPH, chain_graph());
+    KlyEntity e = spawn(&w, GRAPH, 0);
+    kly_animator_init(w.anim, e);
+    /* a model of the chain: base pair (a, b, wb) and links (value, weight) */
+    float a = 1, b = 0, wb = 0, lv[KLY_ANIM_MAX_FROZEN_LINKS], lw[KLY_ANIM_MAX_FROZEN_LINKS];
+    uint32_t links = 0;
+    bool frozen = false;
+    for (uint32_t step = 1; step <= 7; step++) {
+        kly_animator_set(w.ecs, e, "go", (float)step);
+        tick(&w, 6);
+        /* this step's transition started 6 ticks ago (the first tick of the step) */
+        float wt = 6 * DT;
+        float dest = (float)(step + 1);
+        if (step >= 2) {
+            /* the step interrupted the running transition at its weight 6 dt */
+            if (!frozen) {
+                frozen = true;
+                b = (float)step, wb = 6 * DT;
+                /* a stays the value before */
+            } else {
+                if (links == KLY_ANIM_MAX_FROZEN_LINKS) {
+                    if (wb >= 0.5f) a = b;
+                    b = lv[0], wb = lw[0];
+                    for (uint32_t k = 1; k < links; k++) lv[k - 1] = lv[k], lw[k - 1] = lw[k];
+                    links--;
+                }
+                lv[links] = (float)step, lw[links] = 6 * DT;
+                links++;
+            }
+        }
+        float src = frozen ? a + (b - a) * wb : (float)step;
+        for (uint32_t k = 0; frozen && k < links; k++) src += (lv[k] - src) * lw[k];
+        float expect = src + (dest - src) * wt;
+        KLY_EXPECT_NEAR(bone_x(&w, e, 1), expect, 1e-4);
+        KlyAnimLayerInfo info;
+        KLY_REQUIRE(kly_animator_inspect(w.anim, e, &info, 1) == 1);
+        KLY_EXPECT_EQ_INT(info.frozen, frozen);
+        KLY_EXPECT_EQ_INT(info.frozen_links, links);
+    }
+    KLY_EXPECT_EQ_INT(links, KLY_ANIM_MAX_FROZEN_LINKS); /* the chain stayed bounded */
+    /* save / load mid-chain continues identically */
+    World b2;
+    world_init(&b2, 0);
+    for (uint32_t i = 0; i < 8; i++) add_const_clip(b2.lib, i, (float)(i + 1));
+    kly_anim_library_add_graph(b2.lib, GRAPH, chain_graph());
+    KlySerialCtx sc = kly_serial_ctx(kly_ecs_types(w.ecs));
+    KlyBinWriter wr = { 0 };
+    kly_serial_write_bin(&sc, (KlyTypeId)KLY_ID(KlyAnimator), kly_get(w.ecs, e, KlyAnimator), NULL, &wr);
+    KlyEntity eb = spawn(&b2, GRAPH, 0);
+    KlySerialCtx sb = kly_serial_ctx(kly_ecs_types(b2.ecs));
+    KlyBinReader rd = kly_bin_reader(wr.bytes.data, wr.bytes.len);
+    KLY_REQUIRE(kly_serial_read_bin(&sb, (KlyTypeId)KLY_ID(KlyAnimator), kly_get_mut(b2.ecs, eb, KlyAnimator), &rd));
+    KLY_EXPECT_EQ_INT(kly_get(b2.ecs, eb, KlyAnimator)->frozen_links.len, KLY_ANIM_MAX_FROZEN_LINKS);
+    for (int i = 0; i < 30; i++) {
+        tick(&w, 1);
+        tick(&b2, 1);
+        KLY_EXPECT_EQ_U64(kly_pose_hash(kly_anim_pose(w.anim, e), 0), kly_pose_hash(kly_anim_pose(b2.anim, eb), 0));
+    }
+    /* the transition completes: the chain is gone */
+    tick(&w, 60);
+    KLY_EXPECT_EQ_INT(layer_of(&w, e, 0)->frozen, false);
+    KLY_EXPECT_EQ_INT(kly_get(w.ecs, e, KlyAnimator)->frozen_links.len, 0);
+    KLY_EXPECT_NEAR(bone_x(&w, e, 1), 8.0f, 1e-5);
+    kly_bin_free(&wr);
+    world_free(&b2);
+    world_free(&w);
+}
+
+/* b1 x = 0.5 + t over 1 s (its first frame isn't the rest pose) */
+#define CLIP_OFFSET 0x0ff5e7ull
+
+KLY_TEST(anim_graph_additive_reference_first_frame) {
+    for (int ref = 0; ref < 2; ref++) {
+        World w;
+        world_init(&w, 0);
+        KlyClip c;
+        kly_clip_init(&c, "offset");
+        c.guid = CLIP_OFFSET, c.start = 0, c.end = 1;
+        linear(&kly_clip_channel(&c, "bone:b1.loc", 0)->curve, 0, 0.5f, 1, 1.5f);
+        kly_anim_library_add_clip(w.lib, &c);
+        kly_clip_free(&c);
+        KlyAnimGraph *g = kly_anim_graph_create("add");
+        uint32_t base = kly_anim_graph_add_layer(g, "Base", KLY_LAYER_OVERRIDE, 1);
+        kly_anim_graph_add_state(g, kly_anim_graph_layer_machine(g, base), "idle", kly_anim_graph_add_clip(g, CLIP_IDLE, true, 1));
+        uint32_t add = kly_anim_graph_add_layer(g, "Add", KLY_LAYER_ADDITIVE, 0.5f);
+        kly_anim_graph_add_state(g, kly_anim_graph_layer_machine(g, add), "off", kly_anim_graph_add_clip(g, CLIP_OFFSET, true, 1));
+        KLY_REQUIRE(kly_anim_graph_set_layer_options(
+            g, add, &(KlyAnimLayerOptions){ ref ? KLY_ADDITIVE_FIRST_FRAME : KLY_ADDITIVE_REST, KLY_LAYER_ROOT_AUTO, false }));
+        KLY_REQUIRE(kly_anim_graph_finish(g, NULL));
+        /* the option survives the binary form */
+        KlyAnimGraph *back = kly_anim_graph_clone(g);
+        KLY_EXPECT_EQ_INT(back->layers.data[1].additive_ref, ref ? KLY_ADDITIVE_FIRST_FRAME : KLY_ADDITIVE_REST);
+        kly_anim_graph_destroy(back);
+        kly_anim_library_add_graph(w.lib, GRAPH, g);
+        KlyEntity e = spawn(&w, GRAPH, 0);
+        tick(&w, 15);
+        float t = 15 * DT;
+        /* rest reference: 0.5 * (0.5 + t); first frame: 0.5 * t */
+        KLY_EXPECT_NEAR(bone_x(&w, e, 1), ref ? 0.5f * t : 0.5f * (0.5f + t), 1e-4);
+        world_free(&w);
+    }
+}
+
+/* Base idle (no root motion) and walk on layer 1 (override or additive) at
+ * half weight with root motion on: the root moves by that share. */
+static float layer_root_distance(KlyAnimLayerBlend blend, KlyAnimLayerRoot root0, KlyAnimLayerRoot root1, float weight) {
+    World w;
+    world_init(&w, 0);
+    KlyAnimGraph *g = kly_anim_graph_create("roots");
+    uint32_t base = kly_anim_graph_add_layer(g, "Base", KLY_LAYER_OVERRIDE, 1);
+    kly_anim_graph_add_state(g, kly_anim_graph_layer_machine(g, base), "walk0", kly_anim_graph_add_clip(g, CLIP_WALK, true, 1));
+    uint32_t l1 = kly_anim_graph_add_layer(g, "Upper", blend, weight);
+    kly_anim_graph_add_state(g, kly_anim_graph_layer_machine(g, l1), "run1", kly_anim_graph_add_clip(g, CLIP_RUN, true, 1));
+    kly_anim_graph_set_layer_options(g, base, &(KlyAnimLayerOptions){ KLY_ADDITIVE_REST, root0, false });
+    kly_anim_graph_set_layer_options(g, l1, &(KlyAnimLayerOptions){ KLY_ADDITIVE_REST, root1, false });
+    KLY_CHECK(kly_anim_graph_finish(g, NULL));
+    kly_anim_library_add_graph(w.lib, GRAPH, g);
+    KlyEntity e = spawn(&w, GRAPH, 0);
+    KlyAnimator *an = kly_get_mut(w.ecs, e, KlyAnimator);
+    an->root_motion = KLY_ROOT_MOTION_XZ, an->root_bone = 0;
+    tick(&w, 30);
+    float z = kly_get(w.ecs, e, KlyTransform)->pos.z;
+    world_free(&w);
+    return z;
+}
+
+KLY_TEST(anim_graph_root_motion_from_any_layer) {
+    float t = 30 * DT; /* walk: 1 m/s, run: 2 m/s */
+    KLY_EXPECT_NEAR(layer_root_distance(KLY_LAYER_OVERRIDE, KLY_LAYER_ROOT_AUTO, KLY_LAYER_ROOT_AUTO, 0.5f), t, 2e-3);
+    /* override layer with root motion: lerp(walk, run, 0.5) */
+    KLY_EXPECT_NEAR(layer_root_distance(KLY_LAYER_OVERRIDE, KLY_LAYER_ROOT_AUTO, KLY_LAYER_ROOT_ON, 0.5f), 1.5f * t, 2e-3);
+    /* additive: walk + 0.5 run */
+    KLY_EXPECT_NEAR(layer_root_distance(KLY_LAYER_ADDITIVE, KLY_LAYER_ROOT_AUTO, KLY_LAYER_ROOT_ON, 0.5f), 2.0f * t, 2e-3);
+    /* only the upper layer: half its motion (blended over no motion) */
+    KLY_EXPECT_NEAR(layer_root_distance(KLY_LAYER_OVERRIDE, KLY_LAYER_ROOT_OFF, KLY_LAYER_ROOT_ON, 0.5f), t, 2e-3);
+    KLY_EXPECT_NEAR(layer_root_distance(KLY_LAYER_OVERRIDE, KLY_LAYER_ROOT_OFF, KLY_LAYER_ROOT_AUTO, 0.5f), 0.0f, 1e-6);
+}
+
+/* walk (looping) -> idle at exit time `et`, played backwards from `start`:
+ * ticks until the transition starts. */
+static int reverse_exit_ticks(float et, float start, float cross) {
+    World w;
+    world_init(&w, 0);
+    KlyAnimGraph *g = kly_anim_graph_create("rev");
+    uint32_t l = kly_anim_graph_add_layer(g, "Base", KLY_LAYER_OVERRIDE, 1);
+    uint32_t m = kly_anim_graph_layer_machine(g, l);
+    uint32_t sw = kly_anim_graph_add_state(g, m, "walk", kly_anim_graph_add_clip(g, CLIP_WALK, true, 1));
+    uint32_t si = kly_anim_graph_add_state(g, m, "idle", kly_anim_graph_add_clip(g, CLIP_IDLE, true, 1));
+    kly_anim_graph_add_transition(g, l, sw, si, &(KlyAnimTransitionDesc){ .duration = 0.1f, .fixed_duration = true,
+                                                                           .has_exit_time = true, .exit_time = et });
+    KLY_CHECK(kly_anim_graph_finish(g, NULL));
+    kly_anim_library_add_graph(w.lib, GRAPH, g);
+    KlyEntity e = spawn(&w, GRAPH, 0);
+    kly_animator_init(w.anim, e);
+    kly_animator_play(w.anim, e, 0, "walk", start);
+    kly_get_mut(w.ecs, e, KlyAnimator)->speed = -1.0f;
+    int n = 0;
+    while (layer_of(&w, e, 0)->transition < 0 && n < 400) tick(&w, 1), n++;
+    /* exact timing: the part of the tick after the crossing already counts */
+    KLY_EXPECT_NEAR(layer_of(&w, e, 0)->elapsed, n * DT - cross, 1e-4);
+    world_free(&w);
+    return n;
+}
+
+KLY_TEST(anim_graph_exit_times_crossed_backwards) {
+    /* from 0.81 down through 0.5: 0.31 s */
+    KLY_EXPECT_EQ_INT(reverse_exit_ticks(0.5f, 0.81f, 0.31f), 19);
+    /* exit time < 1 fires every loop: from 1.31 the next crossing down is 0.5 */
+    KLY_EXPECT_EQ_INT(reverse_exit_ticks(0.5f, 1.31f, 0.81f), 49);
+    /* exit time >= 1 fires once, when the time falls through it */
+    KLY_EXPECT_EQ_INT(reverse_exit_ticks(1.5f, 2.01f, 0.51f), 31);
+}
+
+KLY_TEST(anim_graph_sub_state_machine_exit_evaluates_machine_transitions) {
+    KlyAnimGraph *g = kly_anim_graph_create("exit");
+    uint32_t go = kly_anim_graph_add_param(g, "go", KLY_ANIM_PARAM_BOOL, 0);
+    uint32_t crouch = kly_anim_graph_add_param(g, "crouch", KLY_ANIM_PARAM_TRIGGER, 0);
+    uint32_t l = kly_anim_graph_add_layer(g, "Base", KLY_LAYER_OVERRIDE, 1);
+    uint32_t root = kly_anim_graph_layer_machine(g, l);
+    uint32_t idle = kly_anim_graph_add_state(g, root, "idle", kly_anim_graph_add_clip(g, CLIP_IDLE, true, 1));
+    uint32_t low = kly_anim_graph_add_state(g, root, "crouch", kly_anim_graph_add_clip(g, CLIP_RUN, true, 1));
+    uint32_t sub = kly_anim_graph_add_machine(g, root, "Moving");
+    uint32_t walk = kly_anim_graph_add_state(g, sub, "walk", kly_anim_graph_add_clip(g, CLIP_WALK, true, 1));
+    KLY_REQUIRE(kly_anim_graph_set_machine_exit_only(g, sub, true));
+    KlyAnimTransitionDesc d = { .duration = 0, .fixed_duration = true };
+    uint32_t t = kly_anim_graph_add_transition(g, l, idle, KLY_ANIM_FROM_MACHINE | sub, &d);
+    kly_anim_graph_add_condition(g, t, go, KLY_COND_IF, 0);
+    t = kly_anim_graph_add_transition(g, l, walk, KLY_ANIM_TO_EXIT, &d); /* the state's exit */
+    kly_anim_graph_add_condition(g, t, go, KLY_COND_IF_NOT, 0);
+    t = kly_anim_graph_add_transition(g, l, KLY_ANIM_FROM_MACHINE | sub, low, &d); /* the machine node's transition */
+    kly_anim_graph_add_condition(g, t, crouch, KLY_COND_IF, 0);
+    KLY_REQUIRE(kly_anim_graph_finish(g, NULL));
+    KlyAnimGraph *back = kly_anim_graph_clone(g);
+    KLY_EXPECT(back->machines.data[sub].exit_only);
+    kly_anim_graph_destroy(back);
+    World w;
+    world_init(&w, 0);
+    kly_anim_library_add_graph(w.lib, GRAPH, g);
+    KlyEntity e = spawn(&w, GRAPH, 0);
+    kly_animator_init(w.anim, e);
+    kly_animator_set_bool(w.ecs, e, "go", true);
+    tick(&w, 1);
+    KLY_EXPECT_EQ_INT(layer_of(&w, e, 0)->state, walk);
+    /* exit-only: the machine's transition doesn't apply from inside */
+    kly_animator_trigger(w.ecs, e, "crouch");
+    tick(&w, 2);
+    KLY_EXPECT_EQ_INT(layer_of(&w, e, 0)->state, walk);
+    /* leaving through exit takes it (and consumes the trigger) */
+    kly_animator_set_bool(w.ecs, e, "go", false);
+    tick(&w, 1);
+    KLY_EXPECT_EQ_INT(layer_of(&w, e, 0)->state, low);
+    float v = 1;
+    KLY_EXPECT(kly_animator_get(w.ecs, e, "crouch", &v) && v == 0.0f);
+    /* without it the exit goes to the enclosing machine's default */
+    kly_animator_play(w.anim, e, 0, "walk", 0);
+    tick(&w, 1);
+    KLY_EXPECT_EQ_INT(layer_of(&w, e, 0)->state, idle);
+    world_free(&w);
+}
+
+KLY_TEST(anim_graph_synced_layer_timing) {
+    for (int timing = 0; timing < 2; timing++) {
+        KlyAnimGraph *g = kly_anim_graph_create("timing");
+        uint32_t base = kly_anim_graph_add_layer(g, "Base", KLY_LAYER_OVERRIDE, 1);
+        uint32_t sw = kly_anim_graph_add_state(g, kly_anim_graph_layer_machine(g, base), "walk",
+                                               kly_anim_graph_add_clip(g, CLIP_WALK, true, 1));
+        uint32_t syn = kly_anim_graph_add_layer(g, "Sync", KLY_LAYER_OVERRIDE, 0.5f);
+        kly_anim_graph_set_layer_sync(g, syn, base);
+        kly_anim_graph_sync_motion(g, syn, sw, kly_anim_graph_add_clip(g, CLIP_RUN, true, 1));
+        kly_anim_graph_set_layer_options(g, syn, &(KlyAnimLayerOptions){ KLY_ADDITIVE_REST, KLY_LAYER_ROOT_AUTO, timing != 0 });
+        KLY_REQUIRE(kly_anim_graph_finish(g, NULL));
+        World w;
+        world_init(&w, 0);
+        kly_anim_library_add_graph(w.lib, GRAPH, g);
+        KlyEntity e = spawn(&w, GRAPH, 0);
+        tick(&w, 30);
+        /* walk 1 s, run 0.5 s: without timing the base's 1 s; with it 0.75 s */
+        float len = timing ? 0.75f : 1.0f;
+        KLY_EXPECT_NEAR(layer_of(&w, e, 0)->time, 30 * DT / len, 1e-4);
+        KLY_EXPECT_NEAR(layer_of(&w, e, 1)->time, 30 * DT / len, 1e-4);
+        world_free(&w);
+    }
+}
+
+KLY_TEST(anim_graph_cooks_to_the_binary_form) {
+    GEnv e = genv();
+    KlyGraphId ids[11];
+    KlyGraph *g = kgraph_locomotion(&e, ids);
+    KlyStrBuf text = { 0 };
+    kly_graph_save(g, &text);
+    KlyAnimGraph *direct = kly_anim_graph_compile(g, NULL);
+    KLY_REQUIRE(direct != NULL);
+    KlyStrBuf payload = { 0 };
+    char err[256];
+    KLY_REQUIRE(kly_anim_graph_cook(kly_sb_str(&text), &payload, err, sizeof err));
+    KLY_EXPECT(kly_anim_graph_is_cooked(payload.data, payload.len));
+    KlyAnimGraph *cooked = kly_anim_graph_read(payload.data, payload.len, NULL);
+    KLY_REQUIRE(cooked != NULL);
+    KLY_EXPECT_EQ_U64(kly_anim_graph_hash(cooked), kly_anim_graph_hash(direct));
+    /* a broken graph fails with its first error */
+    KlyStrBuf bad = { 0 };
+    KLY_EXPECT(!kly_anim_graph_cook(kly_str("graph type=\"animation\" version=1 { node 1 type=\"anim.state\" }"), &bad,
+                                    err, sizeof err));
+    KLY_EXPECT(err[0] != 0);
+    KLY_EXPECT(!kly_anim_graph_is_cooked("graph shader", 12));
+    kly_sb_free(&bad);
+    kly_anim_graph_destroy(cooked);
+    kly_anim_graph_destroy(direct);
+    kly_sb_free(&payload);
+    kly_sb_free(&text);
+    kly_graph_destroy(g);
+    genv_free(&e);
+}
+
 static uint64_t crowd_hash(uint32_t workers, uint32_t count, uint32_t ticks, double *ms_per_tick) {
     World w;
     world_init(&w, workers);
