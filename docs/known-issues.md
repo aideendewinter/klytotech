@@ -20,10 +20,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   zones, skinned meshes and HLODs, but blend mode and double-sidedness
   changes wait for the zone's next cook (draw groups are keyed by them);
   textures a replaced block referenced stay resident until the zone unloads.
-- Transcendental functions fold only at points where every implementation
-  is exact (exp(0), exp2 of an integer, log2 of a power of two, ...): host
-  libm and GPU instructions aren't correctly rounded, so other folded
-  values would differ by host and from the unfolded GPU result.
 - A graph missing from the shipped cache (`shaders/compiled`) and from
   `.klyto` still compiles with slangc in the cook jobs (a runtime created
   with `cook_assets` waits for them); the example project doesn't carry a
