@@ -13,7 +13,7 @@ static KlySettings *engine_settings(void) {
 
 static const KlySettingCap g_full_caps[] = {
     { "display.hdr", 1 }, { "gpu.max_anisotropy", 16 }, { "gpu.upscaler", 1 }, { "gpu.upscaler.fsr", 1 },
-    { "gpu.upscaler.dlss", 1 }, { "gpu.upscaler.xess", 1 }, { "display.max_width", 7680 },
+    { "gpu.upscaler.temporal", 1 }, { "gpu.upscaler.plugin", 1 }, { "display.max_width", 7680 },
     { "display.max_height", 4320 },
 };
 
@@ -153,7 +153,7 @@ KLY_TEST(settings_capabilities_hide_and_clamp) {
     }
     KLY_EXPECT_EQ_INT(visible, 2);
     KLY_EXPECT(kly_setting_set_enum(s, "render.aa.upscaler", "fsr"));
-    KLY_EXPECT(!kly_setting_set_enum(s, "render.aa.upscaler", "dlss"));
+    KLY_EXPECT(!kly_setting_set_enum(s, "render.aa.upscaler", "temporal"));
     /* Losing the capability falls back to a supported value. */
     kly_settings_set_caps(s, caps, 1);
     KLY_EXPECT_STR(kly_setting_get_enum(s, "render.aa.upscaler"), "off");
@@ -242,7 +242,7 @@ KLY_TEST(settings_user_file_roundtrip) {
     kly_setting_set_float(s, "display.fov", 105);
     kly_setting_set_bool(s, "display.hdr", true);
     kly_setting_set_float(s, "display.brightness", 1.37);
-    kly_setting_set_enum(s, "render.aa.upscaler", "dlss");
+    kly_setting_set_enum(s, "render.aa.upscaler", "temporal");
     KlyStrBuf a = { 0 }, b = { 0 };
     kly_settings_write_kdl(s, &a);
     kly_settings_write_kdl(s, &b);
@@ -251,7 +251,7 @@ KLY_TEST(settings_user_file_roundtrip) {
     KLY_EXPECT(strstr(text, "preset=\"medium\"") != NULL);
     KLY_EXPECT(strstr(text, "display.fov 105.0") != NULL);
     KLY_EXPECT(strstr(text, "display.brightness 1.37\n") != NULL);
-    KLY_EXPECT(strstr(text, "render.aa.upscaler \"dlss\"") != NULL);
+    KLY_EXPECT(strstr(text, "render.aa.upscaler \"temporal\"") != NULL);
     KLY_EXPECT(strstr(text, "render.shadows.quality") == NULL); /* follows the preset: not stored */
     /* Sorted by key. */
     KLY_EXPECT(strstr(text, "display.brightness") < strstr(text, "display.fov"));

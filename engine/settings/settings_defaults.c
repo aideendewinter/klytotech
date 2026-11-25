@@ -5,7 +5,7 @@
  *   display.max_width / display.max_height   largest mode of the display
  *   display.hdr                              HDR output available
  *   gpu.max_anisotropy                       sampler limit
- *   gpu.upscaler, gpu.upscaler.fsr/.dlss/.xess  upscalers available */
+ *   gpu.upscaler, gpu.upscaler.fsr/.temporal/.plugin  upscalers available */
 #include "settings_internal.h"
 
 #define PRESETS(l, m, h, u) .has_presets = true, .presets = { (l), (m), (h), (u) }
@@ -14,9 +14,9 @@ static const KlySettingOption window_modes[] = {
     { "windowed", "Windowed", NULL }, { "borderless", "Borderless", NULL }, { "fullscreen", "Fullscreen", NULL } };
 static const KlySettingOption aa_modes[] = { { "off", "Off", NULL }, { "fxaa", "FXAA", NULL }, { "taa", "TAA", NULL } };
 static const KlySettingOption upscalers[] = { { "off", "Off", NULL },
-                                              { "fsr", "AMD FSR", "gpu.upscaler.fsr" },
-                                              { "dlss", "NVIDIA DLSS", "gpu.upscaler.dlss" },
-                                              { "xess", "Intel XeSS", "gpu.upscaler.xess" } };
+                                              { "fsr", "Spatial (FSR 1 style)", "gpu.upscaler.fsr" },
+                                              { "temporal", "Temporal (FSR 2 style)", "gpu.upscaler.temporal" },
+                                              { "plugin", "Game upscaler", "gpu.upscaler.plugin" } };
 static const KlySettingOption quality4[] = {
     { "low", "Low", NULL }, { "medium", "Medium", NULL }, { "high", "High", NULL }, { "ultra", "Ultra", NULL } };
 static const KlySettingOption shadow_q[] = { { "off", "Off", NULL },       { "low", "Low", NULL },

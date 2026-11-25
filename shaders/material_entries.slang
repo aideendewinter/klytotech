@@ -8,8 +8,9 @@
 //   fs_basic     BASIC path (Lambert)
 //   fs_depth     depth / shadow passes of alpha-clipped or cross-fading draws
 //   fs_mask      selection mask (kly_render_add_outline)
-//   vs_velocity  motion vectors of moving zones
-//   fs_velocity  (the vertex offset moves both ends alike)
+//   vs_velocity  motion vectors of moving zones and of animated vertex
+//   fs_velocity  offsets: the previous end evaluates the offset on last
+//                frame's vertex and instance at last frame's time
 
 [[vk::push_constant]] ConstantBuffer<DrawPush> pc;
 
@@ -20,8 +21,11 @@ struct SgVsOut {
     float3 tangent;
     float tangent_sign;
     float2 uv;
+    float2 uv1;
+    float4 color;
     float3 pos_os;
     float3 normal_os;
+    float clip : SV_ClipDistance; // placement clip plane (portal ghosts)
 };
 
 struct SgVelOut {
@@ -31,10 +35,13 @@ struct SgVelOut {
     float3 tangent;
     float tangent_sign;
     float2 uv;
+    float2 uv1;
+    float4 color;
     float3 pos_os;
     float3 normal_os;
     float4 cur;
     float4 prev;
+    float clip : SV_ClipDistance;
 };
 
 SgMaterial sg_draw_material() {
@@ -52,51 +59,65 @@ SgMaterial sg_draw_material() {
 
 float3 sg_camera_ws() { return asfloat(buf(pc.view).Load3(VIEW_CAMERA)); }
 
-// Object-space vertex -> camera-relative world, with the graph's offset.
-SgVsOut sg_vertex(uint vid, uint iid, Instance inst, out float3 off_os, out float3 off_ws) {
+// The graph's vertex offset of an object-space vertex on an instance at a
+// given time; `world` is its camera-relative position without the offset.
+// Returns the offset in object space (os) or world space (ws).
+void sg_offset(Vertex v, VertexAttr va, Instance inst, float3 world, float time, out float3 off_os, out float3 off_ws) {
     off_os = float3(0, 0, 0);
     off_ws = float3(0, 0, 0);
-    Vertex v = morph_vertex(load_vertex(pc.vertices, vid), pc.morph, pc.morph_t, vid);
-    ViewData view = load_view(pc.view);
-    float3 pos = v.pos;
-    float3 world = instance_point(inst, v.pos) + pc.zone_offset;
+    if (!SG_VERTEX_OFFSET) return;
     float3 normal = instance_normal(inst, v.normal);
     float3 tangent = normalize(instance_dir(inst, v.tangent));
+    float det = dot(inst.r0.xyz, cross(inst.r1.xyz, inst.r2.xyz));
+    float tsign = det < 0.0 ? -v.tangent_sign : v.tangent_sign;
+    SgVertex sv;
+    sv.m = sg_draw_material();
+    sv.m.time = time;
+    sv.pos_os = v.pos;
+    sv.normal_os = v.normal;
+    sv.tangent_os = v.tangent;
+    sv.tangent_sign = tsign;
+    sv.uv = v.uv;
+    sv.uv1 = va.uv1;
+    sv.color = va.color;
+    sv.pos_cs = world;
+    sv.camera_ws = sg_camera_ws();
+    sv.pos_ws = world + sv.camera_ws;
+    sv.view_dir = normalize(asfloat(buf(pc.view).Load3(VIEW_EYE)) - world);
+    sv.normal_ws = normal;
+    sv.tangent_ws = tangent;
+    sv.bitangent_ws = cross(normal, tangent) * tsign;
+    float3 off = sg_vertex_offset(sv);
+    if (SG_OFFSET_WORLD) off_ws = off;
+    else off_os = off;
+}
+
+// Object-space vertex -> camera-relative world, with the graph's offset.
+SgVsOut sg_vertex(uint vid, uint iid, Instance inst, out float3 off_os, out float3 off_ws) {
+    Vertex v = morph_vertex(load_vertex(pc.vertices, vid), pc.morph, pc.morph_t, vid);
+    VertexAttr va = load_vertex_attr(pc.attrs, vid, v.uv);
+    ViewData view = load_view(pc.view);
+    Placement pl = load_placement(pc.placements, pc.placement);
+    float3 pos = v.pos;
+    float3 world = place_point(pl, instance_point(inst, v.pos)) + pc.zone_offset;
+    float3 normal = place_normal(pl, instance_normal(inst, v.normal));
+    float3 tangent = normalize(place_dir(pl, instance_dir(inst, v.tangent)));
     // A mirroring instance flips the handedness of the tangent frame.
     float det = dot(inst.r0.xyz, cross(inst.r1.xyz, inst.r2.xyz));
     float tsign = det < 0.0 ? -v.tangent_sign : v.tangent_sign;
-    if (SG_VERTEX_OFFSET) {
-        SgVertex sv;
-        sv.m = sg_draw_material();
-        sv.pos_os = v.pos;
-        sv.normal_os = v.normal;
-        sv.tangent_os = v.tangent;
-        sv.tangent_sign = tsign;
-        sv.uv = v.uv;
-        sv.pos_cs = world;
-        sv.camera_ws = sg_camera_ws();
-        sv.pos_ws = world + sv.camera_ws;
-        sv.view_dir = normalize(asfloat(buf(pc.view).Load3(VIEW_EYE)) - world);
-        sv.normal_ws = normal;
-        sv.tangent_ws = tangent;
-        sv.bitangent_ws = cross(normal, tangent) * tsign;
-        float3 off = sg_vertex_offset(sv);
-        if (SG_OFFSET_WORLD) {
-            world += off;
-            off_ws = off;
-        } else {
-            world += instance_dir(inst, off);
-            pos += off;
-            off_os = off;
-        }
-    }
+    sg_offset(v, va, inst, world, asfloat(buf(pc.view).Load(VIEW_TIME)), off_os, off_ws);
+    world += off_ws + place_dir(pl, instance_dir(inst, off_os));
+    pos += off_os;
     SgVsOut o;
     o.pos = view_project(view, world);
+    o.clip = place_clip(pl, world);
     o.world = world;
     o.normal = normal;
     o.tangent = tangent;
     o.tangent_sign = tsign;
     o.uv = v.uv;
+    o.uv1 = va.uv1;
+    o.color = va.color;
     o.pos_os = pos;
     o.normal_os = v.normal;
     return o;
@@ -109,6 +130,8 @@ SgPixel sg_pixel(SgVsOut i, bool front, SgMaterial m) {
     p.pos_os = i.pos_os;
     p.normal_os = i.normal_os;
     p.uv = i.uv;
+    p.uv1 = i.uv1;
+    p.color = i.color;
     p.pos_cs = i.world;
     p.camera_ws = sg_camera_ws();
     p.pos_ws = i.world + p.camera_ws;
@@ -207,18 +230,26 @@ SgVelOut vs_velocity(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID)
     Instance inst = load_instance(pc.instances, iid);
     float3 off_os, off_ws;
     SgVsOut c = sg_vertex(vid, iid, inst, off_os, off_ws);
-    // last frame: the same offset on last frame's instance and vertex
-    float3 pp = pc.prev_positions != 0xffffffffu ? asfloat(buf(pc.prev_positions).Load3(vid * 16))
-                                                 : morph_vertex(load_vertex(pc.vertices, vid), pc.morph, pc.morph_t, vid).pos;
+    // last frame: its vertex (skinning) on its instance, offset at its time
+    Vertex pv = morph_vertex(load_vertex(pc.vertices, vid), pc.morph, pc.morph_t, vid);
+    if (pc.prev_positions != 0xffffffffu) pv.pos = asfloat(buf(pc.prev_positions).Load3(vid * 16));
     Instance pi = pc.prev_instances != 0xffffffffu ? load_instance(pc.prev_instances, iid) : inst;
-    float3 prev_world = instance_point(pi, pp + off_os) + pc.zone_offset + off_ws;
+    Placement pl = load_placement(pc.placements, pc.placement);
+    float3 prev_world = place_point(pl, instance_point(pi, pv.pos)) + pc.zone_offset;
+    float3 poff_os, poff_ws;
+    sg_offset(pv, load_vertex_attr(pc.attrs, vid, pv.uv), pi, prev_world, asfloat(buf(pc.view).Load(VIEW_TIME + 4)), poff_os,
+              poff_ws);
+    prev_world += poff_ws + place_dir(pl, instance_dir(pi, poff_os));
     SgVelOut o;
+    o.clip = c.clip;
     o.pos = c.pos;
     o.world = c.world;
     o.normal = c.normal;
     o.tangent = c.tangent;
     o.tangent_sign = c.tangent_sign;
     o.uv = c.uv;
+    o.uv1 = c.uv1;
+    o.color = c.color;
     o.pos_os = c.pos_os;
     o.normal_os = c.normal_os;
     o.cur = mat_point(load_mat(pc.view, VIEW_UNJIT_VP), c.world);
@@ -238,11 +269,107 @@ float2 fs_velocity(SgVelOut i, bool front: SV_IsFrontFace) : SV_Target {
         v.tangent = i.tangent;
         v.tangent_sign = i.tangent_sign;
         v.uv = i.uv;
+        v.uv1 = i.uv1;
+        v.color = i.color;
         v.pos_os = i.pos_os;
         v.normal_os = i.normal_os;
+        v.clip = 1.0;
         SgSurface s = sg_surface(sg_pixel(v, front, sg_draw_material()));
         if (s.alpha < s.alpha_cutoff) discard;
     }
     float2 cur = i.cur.xy / max(i.cur.w, 1e-6), prev = i.prev.xy / max(i.prev.w, 1e-6);
     return prev - cur;
+}
+
+// ---- terrain layers -------------------------------------------------------------------
+// A splat layer of the terrain drawn with this material (kly/terrain_render.h):
+// the tile's chunk vertices (16 bytes: position, octahedral normal; zone_offset
+// = the tile's camera-relative origin), shaded like a mesh and weighted by the
+// layer's share of the splat weights, added over the terrain's own layers.
+// UV sets 0 and 1 run 0..1 across the tile; "object" space is the tile's.
+// Holes are discarded by the terrain's rule (a triangle with a hole sample
+// isn't there). pc.layer holds the tile's constants (TerrainLayerGpu in
+// engine/terrain/terrain_render.c): splat0, splat1 (NONE), holes, sampler,
+// resolution, layer count, tile size x, z; the layer is draw_flags >> 8.
+// Vertex offsets don't apply to terrain.
+
+struct SgTerrainOut {
+    float4 pos : SV_Position;
+    float3 world;
+    float3 normal;
+    float2 local;   // tile-local x, z (metres)
+    float3 pos_os;
+};
+
+[shader("vertex")]
+SgTerrainOut vs_terrain_layer(uint vid: SV_VulkanVertexID) {
+    uint4 a = buf(pc.vertices).Load4(vid * 16);
+    float3 p = asfloat(a.xyz);
+    SgTerrainOut o;
+    o.world = p + pc.zone_offset;
+    o.pos = view_project(load_view(pc.view), o.world);
+    o.normal = oct_decode(a.w);
+    o.local = p.xz;
+    o.pos_os = p;
+    return o;
+}
+
+[shader("fragment")]
+float4 fs_terrain_layer(SgTerrainOut i, bool front: SV_IsFrontFace) : SV_Target {
+    RWByteAddressBuffer tb = buf(pc.layer);
+    uint4 ta = tb.Load4(0);
+    uint2 tr = tb.Load2(16);
+    float2 tile = asfloat(tb.Load2(24));
+    uint res = tr.x, layers = tr.y, layer = pc.draw_flags >> 8;
+    // holes: the terrain's rule
+    float q = float(res - 1);
+    float2 s = i.local / tile * q;
+    int2 c = clamp(int2(floor(s)), int2(0, 0), int2(int(res) - 2, int(res) - 2));
+    float2 f = s - float2(c);
+    Texture2D ht = tex(ta.z);
+    float h00 = ht.Load(int3(c, 0)).r, h11 = ht.Load(int3(c + int2(1, 1), 0)).r;
+    float hc = f.y > f.x ? ht.Load(int3(c + int2(0, 1), 0)).r : ht.Load(int3(c + int2(1, 0), 0)).r;
+    if (h00 + h11 + hc > 0.5) discard;
+    // the layer's share of the splat weights
+    float2 uv = (s + 0.5) / float(res);
+    float4 w0 = tex(ta.x).SampleLevel(smp(ta.w), uv, 0);
+    float4 w1 = ta.y != 0xffffffffu ? tex(ta.y).SampleLevel(smp(ta.w), uv, 0) : float4(0, 0, 0, 0);
+    float w[8] = { w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w };
+    float total = 0;
+    for (uint l = 0; l < layers && l < 8; l++) total += w[l];
+    float weight = layer < 8 ? w[layer] / max(total, 1e-4) : 0.0;
+    if (weight <= 0.0) discard;
+    SgVsOut v;
+    v.pos = i.pos;
+    v.world = i.world;
+    v.normal = i.normal;
+    float3 n = normalize(i.normal);
+    v.tangent = normalize(float3(1, 0, 0) - n * n.x + float3(0, 0, 1e-6));
+    v.tangent_sign = 1.0;
+    v.uv = i.local / tile;
+    v.uv1 = v.uv;
+    v.color = float4(1, 1, 1, 1);
+    v.pos_os = i.pos_os;
+    v.normal_os = i.normal;
+    v.clip = 1.0;
+    SgMaterial m = sg_draw_material();
+    SgPixel p = sg_pixel(v, front, m);
+    SgSurface su = sg_surface(p);
+    if (SG_ALPHA_CLIP && su.alpha < su.alpha_cutoff) discard;
+    LitSurface ls = lit_surface_default();
+    ls.base = su.base_color;
+    ls.emissive = su.emissive;
+    ls.unlit = SG_MODEL == SG_MODEL_UNLIT;
+    ls.metallic = su.metallic;
+    ls.roughness = su.roughness;
+    ls.occlusion = su.occlusion;
+    ls.ng = p.normal_ws;
+    ls.n = sg_shading_normal(p, su);
+    if (SG_MODEL == SG_MODEL_TOON) {
+        ls.wrap = saturate(su.wrap);
+        ls.toon = su.toon >= 2.0 ? su.toon : 0.0;
+        ls.ramp = su.ramp;
+        ls.ramp_sampler = sg_sampler_index(m, su.ramp_sampler);
+    }
+    return float4(lit_color(pc.view, ls, i.world, i.pos.xy) * weight, weight);
 }

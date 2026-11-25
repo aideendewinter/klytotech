@@ -268,7 +268,7 @@ KLY_TEST(shader_graph_constant_folding_and_dead_nodes) {
     KLY_EXPECT(strstr(o.source, "sg_custom_") != NULL);
     KLY_EXPECT(strstr(o.source, "#line 1 \"sgnode-0-") != NULL);
     kly_shader_graph_output_free(&o);
-    /* transcendental functions are left to slangc (host libm never decides) */
+    /* transcendental functions are left to slangc where the result isn't exact (host libm never decides) */
     KlyGraph *h = sg_graph_pbr_constant(&e, (float[4]){ 1, 0, 0, 1 }, 0, 0.5f);
     KlyGraphId out = kly_graph_node_at(h, 0).id;
     KlyGraphId c = sg_add(h, "const.float", 0, 300), s = sg_add(h, "math.sin", 100, 300);
@@ -283,6 +283,107 @@ KLY_TEST(shader_graph_constant_folding_and_dead_nodes) {
     kly_shader_graph_output_free(&o);
     kly_graph_destroy(h);
     kly_graph_destroy(g);
+    sg_env_free(&e);
+}
+
+/* A float output of `type` fed into the roughness of a constant PBR graph. */
+static KlyShaderGraphOutput sg_roughness_of(SgEnv *e, KlyGraph *h, KlyGraphId node) {
+    KlyGraphId out = kly_graph_node_at(h, 0).id;
+    sg_link(h, node, "out", out, "roughness");
+    KlyShaderGraphOutput o;
+    memset(&o, 0, sizeof o);
+    if (!kly_shader_graph_generate(h, &o)) dump_diags(&o.diags);
+    (void)e;
+    return o;
+}
+
+KLY_TEST(shader_graph_partial_folding_and_exact_transcendentals) {
+    SgEnv e = sg_env();
+    float base[4] = { 1, 1, 1, 1 };
+    /* exp2(-1) = 0.5 exactly: folded; exp2(0.3) stays */
+    for (int k = 0; k < 2; k++) {
+        KlyGraph *h = sg_graph_pbr_constant(&e, base, 0, 0.5f);
+        KlyGraphId c = sg_add(h, "const.float", 0, 300), x = sg_add(h, "math.exp2", 100, 300);
+        sg_setf(&e, h, c, "value", k ? 0.3f : -1.0f);
+        sg_link(h, c, "out", x, "in");
+        KlyShaderGraphOutput o = sg_roughness_of(&e, h, x);
+        KLY_REQUIRE(o.source != NULL);
+        KLY_EXPECT((strstr(o.source, "s.roughness = 0.5;") != NULL) == (k == 0));
+        KLY_EXPECT((strstr(o.source, "exp2(") != NULL) == (k == 1));
+        kly_shader_graph_output_free(&o);
+        kly_graph_destroy(h);
+    }
+    /* pow(4, 3) = 64 and log2(8) = 3 fold; pow(3, 2) does not (GPUs compute exp2(2 log2 3)) */
+    struct { const char *node; float a, b; const char *want; } pts[] = {
+        { "math.pow", 4, 3, "s.roughness = 64.0;" }, { "math.log2", 8, 0, "s.roughness = 3.0;" },
+        { "math.pow", 3, 2, "pow(3.0, 2.0)" }, { "math.cos", 0, 0, "s.roughness = 1.0;" },
+    };
+    for (uint32_t i = 0; i < KLY_ARRAY_COUNT(pts); i++) {
+        KlyGraph *h = sg_graph_pbr_constant(&e, base, 0, 0.5f);
+        KlyGraphId x = sg_add(h, pts[i].node, 100, 300);
+        bool bin = strcmp(pts[i].node, "math.pow") == 0;
+        KlyGraphId a = sg_add(h, "const.float", 0, 300);
+        sg_setf(&e, h, a, "value", pts[i].a);
+        sg_link(h, a, "out", x, bin ? "a" : "in");
+        if (bin) {
+            KlyGraphId b = sg_add(h, "const.float", 0, 400);
+            sg_setf(&e, h, b, "value", pts[i].b);
+            sg_link(h, b, "out", x, "b");
+        }
+        KlyShaderGraphOutput o = sg_roughness_of(&e, h, x);
+        KLY_REQUIRE(o.source != NULL);
+        if (!strstr(o.source, pts[i].want)) fprintf(stderr, "    %s: wanted %s in\n%s\n", pts[i].node, pts[i].want, o.source);
+        KLY_EXPECT(strstr(o.source, pts[i].want) != NULL);
+        kly_shader_graph_output_free(&o);
+        kly_graph_destroy(h);
+    }
+    /* remap of time with constant ranges: one multiply-add, scale and offset folded */
+    {
+        KlyGraph *h = sg_graph_pbr_constant(&e, base, 0, 0.5f);
+        KlyGraphId t = sg_add(h, "input.time", 0, 300), r = sg_add(h, "math.remap", 100, 300);
+        KlyGraphId lo = sg_add(h, "const.float", 0, 400), hi = sg_add(h, "const.float", 0, 450);
+        KlyGraphId olo = sg_add(h, "const.float", 0, 500), ohi = sg_add(h, "const.float", 0, 550);
+        sg_setf(&e, h, lo, "value", 1);
+        sg_setf(&e, h, hi, "value", 3);
+        sg_setf(&e, h, olo, "value", 0.25f);
+        sg_setf(&e, h, ohi, "value", 10.25f);
+        sg_link(h, t, "time", r, "in");
+        sg_link(h, lo, "out", r, "in_min");
+        sg_link(h, hi, "out", r, "in_max");
+        sg_link(h, olo, "out", r, "out_min");
+        sg_link(h, ohi, "out", r, "out_max");
+        KlyShaderGraphOutput o = sg_roughness_of(&e, h, r);
+        KLY_REQUIRE(o.source != NULL);
+        KLY_EXPECT(strstr(o.source, "- 1.0) * 5.0) + 0.25)") != NULL);
+        KLY_EXPECT(strstr(o.source, "/ (3.0 - 1.0)") == NULL && strstr(o.source, "(10.25 - 0.25)") == NULL);
+        KLY_EXPECT(o.simplified >= 1);
+        kly_shader_graph_output_free(&o);
+        kly_graph_destroy(h);
+    }
+    /* identities: time * 1 + 0, divided by 4 (a multiply), lerp at t = 0, a constant branch */
+    {
+        KlyGraph *h = sg_graph_pbr_constant(&e, base, 0, 0.5f);
+        KlyGraphId t = sg_add(h, "input.time", 0, 300), m = sg_add(h, "math.multiply", 100, 300);
+        KlyGraphId ad = sg_add(h, "math.add", 200, 300), dv = sg_add(h, "math.divide", 300, 300);
+        KlyGraphId lp = sg_add(h, "math.lerp", 400, 300), br = sg_add(h, "util.branch", 500, 300);
+        sg_link(h, t, "time", m, "a");    /* b defaults to 1 */
+        sg_link(h, m, "out", ad, "a");    /* b defaults to 0 */
+        sg_link(h, ad, "out", dv, "a");
+        sg_set4(&e, h, dv, "b", 4, 4, 4, 4);
+        sg_link(h, dv, "out", lp, "a");
+        sg_link(h, t, "sin", lp, "b");
+        sg_set4(&e, h, lp, "t", 0, 0, 0, 0);
+        sg_setf(&e, h, br, "condition", 1);
+        sg_link(h, lp, "out", br, "true");
+        KlyShaderGraphOutput o = sg_roughness_of(&e, h, br);
+        KLY_REQUIRE(o.source != NULL);
+        KLY_EXPECT(strstr(o.source, "* 0.25)") != NULL);
+        KLY_EXPECT(strstr(o.source, "* 1.0") == NULL && strstr(o.source, "+ 0.0") == NULL);
+        KLY_EXPECT(strstr(o.source, "lerp(") == NULL && strstr(o.source, " ? ") == NULL);
+        KLY_EXPECT(o.simplified >= 5);
+        kly_shader_graph_output_free(&o);
+        kly_graph_destroy(h);
+    }
     sg_env_free(&e);
 }
 
@@ -503,6 +604,46 @@ KLY_TEST(shader_graph_importers_cook_graphs_and_materials) {
     kly_shader_graph_set_cache_dir(NULL);
     kly_material_file_free(&m);
     kly_sb_free(&text);
+    kly_graph_destroy(g);
+    sg_env_free(&e);
+}
+
+/* The shipped shader cache: compiles also land in a directory committed
+ * with the project; a copy without .klyto (a fresh cache) gets its SPIR-V
+ * from there without running slangc, and a different contract or module
+ * misses (the key covers both). */
+KLY_TEST(shader_graph_shipped_cache_needs_no_slangc) {
+    if (!have_slangc()) return;
+    SgEnv e = sg_env();
+    KlyGraph *g = sg_graph_toon(&e);
+    char dev[1024], fresh[1024], ship[1024];
+    snprintf(dev, sizeof dev, "%s/sg_ship/dev/.klyto/shaders", kly_test_tmpdir());
+    snprintf(fresh, sizeof fresh, "%s/sg_ship/fresh/.klyto/shaders", kly_test_tmpdir());
+    snprintf(ship, sizeof ship, "%s/sg_ship/shaders/compiled", kly_test_tmpdir());
+    kly_shader_graph_set_shipped_dir(ship);
+    KLY_EXPECT_STR(kly_shader_graph_shipped_dir(), ship);
+    KlyShaderGraphOutput o;
+    KLY_REQUIRE(kly_shader_graph_build(g, &(KlyShaderCompileDesc){ .cache_dir = dev }, &o));
+    char spv[1200];
+    snprintf(spv, sizeof spv, "%s/%016llx.spv", ship, (unsigned long long)kly_shader_graph_cache_key(o.source));
+    KLY_EXPECT(kly_fs_exists(spv)); /* written into the shipped cache too */
+    size_t n1 = o.data.spirv_size;
+    kly_shader_graph_output_free(&o);
+    /* a fresh copy, and no slangc at all: still compiled, from the shipped cache */
+    KLY_REQUIRE(kly_shader_graph_generate(g, &o));
+    KLY_EXPECT(kly_shader_graph_cached(o.source, &(KlyShaderCompileDesc){ .cache_dir = fresh }));
+    KLY_REQUIRE(kly_shader_graph_compile_spirv(&o, &(KlyShaderCompileDesc){ .slangc = "/nonexistent/slangc", .cache_dir = fresh }, NULL));
+    KLY_EXPECT_EQ_INT(o.data.spirv_size, n1);
+    kly_shader_graph_output_free(&o);
+    /* another module misses (and without slangc fails) */
+    KlyGraph *h = sg_graph_pbr_constant(&e, (float[4]){ 0.2f, 0.4f, 0.6f, 1 }, 0, 0.5f);
+    KLY_REQUIRE(kly_shader_graph_generate(h, &o));
+    KLY_EXPECT(!kly_shader_graph_cached(o.source, &(KlyShaderCompileDesc){ .cache_dir = fresh }));
+    KLY_EXPECT(!kly_shader_graph_compile_spirv(&o, &(KlyShaderCompileDesc){ .slangc = "/nonexistent/slangc", .cache_dir = fresh }, NULL));
+    kly_shader_graph_output_free(&o);
+    kly_shader_graph_set_shipped_dir(NULL);
+    KLY_EXPECT(kly_shader_graph_shipped_dir() == NULL);
+    kly_graph_destroy(h);
     kly_graph_destroy(g);
     sg_env_free(&e);
 }

@@ -17,6 +17,7 @@ static const char *const g_contract[] = { "bindless", "render_common", "lighting
 static const char *const g_entries[][2] = {
     { "vs_main", "vertex" },   { "fs_lit", "fragment" },      { "fs_basic", "fragment" },   { "fs_depth", "fragment" },
     { "fs_mask", "fragment" }, { "vs_velocity", "vertex" },   { "fs_velocity", "fragment" },
+    { "vs_terrain_layer", "vertex" }, { "fs_terrain_layer", "fragment" },
 };
 #define SLANGC_FLAGS "-target spirv -fvk-use-entrypoint-name -O2 -matrix-layout-column-major"
 
@@ -78,6 +79,45 @@ const char *kly_shader_graph_cache_dir(void) {
     unlock();
     if (!dir[0]) default_cache_dir(dir, sizeof dir);
     return dir;
+}
+
+/* The project's shipped shader cache (committed with the project). */
+static char g_ship_dir[1024];
+
+void kly_shader_graph_set_shipped_dir(const char *dir) {
+    lock();
+    snprintf(g_ship_dir, sizeof g_ship_dir, "%s", dir ? dir : "");
+    unlock();
+}
+
+const char *kly_shader_graph_shipped_dir(void) { return g_ship_dir[0] ? g_ship_dir : NULL; }
+
+static bool copy_file(const char *from, const char *to) {
+    size_t n = 0;
+    char *bytes = kly_fs_read(from, &n);
+    if (!bytes) return false;
+    char tmp[1240];
+    snprintf(tmp, sizeof tmp, "%s.%u.tmp", to, atomic_fetch_add(&g_tmp_counter, 1));
+    bool ok = kly_fs_write(tmp, bytes, n) && kly_fs_rename(tmp, to);
+    if (!ok) kly_fs_remove(tmp);
+    kly_free(bytes);
+    return ok;
+}
+
+bool kly_shader_graph_cached(const char *source, const KlyShaderCompileDesc *desc) {
+    if (!source) return false;
+    uint64_t key = kly_shader_graph_cache_key(source);
+    char path[1200];
+    snprintf(path, sizeof path, "%s/%016llx.spv", desc && desc->cache_dir ? desc->cache_dir : kly_shader_graph_cache_dir(),
+             (unsigned long long)key);
+    if (kly_fs_exists(path)) return true;
+    char ship[1024];
+    lock();
+    snprintf(ship, sizeof ship, "%s", g_ship_dir);
+    unlock();
+    if (!ship[0]) return false;
+    snprintf(path, sizeof path, "%s/%016llx.spv", ship, (unsigned long long)key);
+    return kly_fs_exists(path);
 }
 
 uint64_t sg_contract_hash(void) {
@@ -223,6 +263,16 @@ bool kly_shader_graph_compile_spirv(KlyShaderGraphOutput *out, const KlyShaderCo
     char spv[1200], src[1200], inc[1200], tmp[1240], sgdir[1100];
     snprintf(sgdir, sizeof sgdir, "%s/sg", dir);
     snprintf(spv, sizeof spv, "%s/%016llx.spv", dir, (unsigned long long)key);
+    char ship[1024], shipped[1200];
+    lock();
+    snprintf(ship, sizeof ship, "%s", g_ship_dir);
+    unlock();
+    shipped[0] = 0;
+    if (ship[0]) snprintf(shipped, sizeof shipped, "%s/%016llx.spv", ship, (unsigned long long)key);
+    /* the shipped cache first: a project copied without .klyto never runs slangc */
+    if (!kly_fs_exists(spv) && shipped[0] && kly_fs_exists(shipped)) {
+        if (!kly_fs_mkdirs(dir) || !copy_file(shipped, spv)) snprintf(spv, sizeof spv, "%s", shipped);
+    }
     if (!kly_fs_exists(spv)) {
         if (!sg_write_contract(sgdir)) {
             KlyGraphDiag d = { .severity = KLY_GRAPH_ERROR };
@@ -234,7 +284,7 @@ bool kly_shader_graph_compile_spirv(KlyShaderGraphOutput *out, const KlyShaderCo
         snprintf(inc, sizeof inc, "-I%s", sgdir);
         snprintf(tmp, sizeof tmp, "%s.%u.tmp", spv, atomic_fetch_add(&g_tmp_counter, 1));
         if (!kly_fs_write(src, out->source, strlen(out->source))) return false;
-        const char *argv[48];
+        const char *argv[64];
         uint32_t n = 0;
         argv[n++] = slangc;
         argv[n++] = src;
@@ -268,6 +318,8 @@ bool kly_shader_graph_compile_spirv(KlyShaderGraphOutput *out, const KlyShaderCo
         }
         kly_sb_free(&output);
         if (!ok) return false;
+        /* and into the shipped cache, so the project carries it */
+        if (shipped[0] && !kly_fs_exists(shipped) && kly_fs_mkdirs(ship)) copy_file(spv, shipped);
     }
     size_t size = 0;
     char *code = kly_fs_read(spv, &size);

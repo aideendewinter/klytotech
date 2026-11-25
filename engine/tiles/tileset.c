@@ -139,6 +139,7 @@ void tiles_tiledef_init(KlyTileDef *t, const char *name, uint32_t layer) {
 void tiles_tiledef_free(KlyTileDef *t) {
     kly_free(t->name);
     kly_free(t->mesh);
+    kly_free(t->material);
     kly_vec_free(&t->needs);
     kly_vec_free(&t->host);
     kly_vec_free(&t->not_host);
@@ -186,6 +187,7 @@ void kly_tileset_copy(KlyTileset *dst, const KlyTileset *src) {
         KlyTileDef t = *s;
         t.name = kly_strdup(s->name);
         t.mesh = s->mesh ? kly_strdup(s->mesh) : NULL;
+        t.material = s->material ? kly_strdup(s->material) : NULL;
         copy_list(&t.needs, &s->needs);
         copy_list(&t.host, &s->host);
         copy_list(&t.not_host, &s->not_host);

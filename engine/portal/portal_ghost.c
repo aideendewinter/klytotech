@@ -195,6 +195,19 @@ void portal_ghosts_update(KlyPortalSystem *sys) {
         } else {
             kly_physics_body_move_kinematic(dst, g->body, pos, rot);
         }
+        /* what drawing needs: the link and the entrance plane in the
+         * entity's zone */
+        KlyWorld *ew;
+        KlyZoneRef ez;
+        kly_portal_entity_zone(sys, s->entity, &ew, &ez);
+        KlyVec3 roff = portal_rebase(rec->info.world, ez.anchor, rec->info.zone.anchor);
+        KlyVec3 n = kly_quat_rotate(rec->info.frame.pose.rot, kly_v3(0, 0, 1));
+        g->plane = kly_v4(n.x, n.y, n.z, kly_v3_dot(n, kly_v3_sub(roff, rec->info.frame.pose.pos)));
+        /* the near part is the side its centre is on (the ghost changes
+         * sides when the centre crosses) */
+        if (kly_v3_dot(n, s->pos) + g->plane.w < 0) g->plane = kly_v4(-n.x, -n.y, -n.z, -g->plane.w);
+        g->xf = s->xf;
+        g->exit_zone = exit->zone;
     }
 }
 
@@ -205,6 +218,20 @@ void kly_portal_ghosts_clear(KlyPortalSystem *sys) {
 }
 
 uint32_t kly_portal_ghost_count(const KlyPortalSystem *sys) { return sys->ghosts.len; }
+
+bool kly_portal_ghost_view(const KlyPortalSystem *sys, KlyEntity e, KlyPortalGhostView *out) {
+    kly_vec_foreach(const Ghost, g, &sys->ghosts) if (g->entity == e && g->body) {
+        out->world = g->world;
+        out->zone = g->exit_zone;
+        out->xf = g->xf;
+        out->near_plane = g->plane;
+        /* the far part (dot < 0 before the link) carried through it */
+        KlyVec3 n = kly_v3(g->plane.x, g->plane.y, g->plane.z), rn = kly_quat_rotate(g->xf.rot, n);
+        out->far_plane = kly_v4(-rn.x, -rn.y, -rn.z, kly_v3_dot(rn, g->xf.pos) - g->plane.w);
+        return true;
+    }
+    return false;
+}
 
 bool kly_portal_ghost(const KlyPortalSystem *sys, KlyEntity e, KlyWorld **world, KlyBodyId *body) {
     kly_vec_foreach(const Ghost, g, &sys->ghosts) if (g->entity == e && g->body) {

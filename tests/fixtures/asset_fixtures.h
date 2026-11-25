@@ -25,6 +25,8 @@ typedef struct GPrim {
     const char *extras;        /* JSON object text or NULL */
     const uint16_t *joints;    /* optional JOINTS_0 (4 per vertex) */
     const float *weights;      /* optional WEIGHTS_0 (4 per vertex) */
+    const float *uv1;          /* optional TEXCOORD_1 */
+    const uint8_t *color;      /* optional COLOR_0 (RGBA8, normalized) */
 } GPrim;
 
 typedef struct GMesh {
@@ -107,6 +109,19 @@ static inline bool fx_write_gltf(const char *dir, const char *stem, const GModel
                 FX_VIEW(p->uv, sizeof(float) * 2 * p->vcount, 34962);
                 kly_sb_appendf(&accs, ",{\"bufferView\":%u,\"componentType\":5126,\"count\":%u,\"type\":\"VEC2\"}", a, p->vcount);
                 kly_sb_appendf(&meshes, ",\"TEXCOORD_0\":%u", a);
+            }
+            if (p->uv1) {
+                uint32_t a = nviews;
+                FX_VIEW(p->uv1, sizeof(float) * 2 * p->vcount, 34962);
+                kly_sb_appendf(&accs, ",{\"bufferView\":%u,\"componentType\":5126,\"count\":%u,\"type\":\"VEC2\"}", a, p->vcount);
+                kly_sb_appendf(&meshes, ",\"TEXCOORD_1\":%u", a);
+            }
+            if (p->color) {
+                uint32_t a = nviews;
+                FX_VIEW(p->color, 4u * p->vcount, 34962);
+                kly_sb_appendf(&accs, ",{\"bufferView\":%u,\"componentType\":5121,\"normalized\":true,\"count\":%u,\"type\":\"VEC4\"}",
+                               a, p->vcount);
+                kly_sb_appendf(&meshes, ",\"COLOR_0\":%u", a);
             }
             if (p->joints && p->weights) {
                 uint32_t j = nviews;

@@ -195,7 +195,7 @@ static bool device_suitable(VkPhysicalDevice pd, const VkPhysicalDevicePropertie
               v12->shaderSampledImageArrayNonUniformIndexing &&
               v12->shaderStorageBufferArrayNonUniformIndexing && v12->drawIndirectCount &&
               v12->hostQueryReset && df.f.features.multiDrawIndirect &&
-              df.f.features.drawIndirectFirstInstance;
+              df.f.features.drawIndirectFirstInstance && df.f.features.shaderClipDistance;
     if (!ok) return false;
     if (want_swapchain) {
         uint32_t n = 0;
@@ -310,6 +310,7 @@ static bool create_device(KlyRhi *rhi) {
     features_chain(&en);
     en.f.features.multiDrawIndirect = VK_TRUE;
     en.f.features.drawIndirectFirstInstance = VK_TRUE;
+    en.f.features.shaderClipDistance = VK_TRUE; /* placed zones' clip planes (portal ghosts) */
     en.f.features.samplerAnisotropy = sup.f.features.samplerAnisotropy;
     en.f.features.fillModeNonSolid = sup.f.features.fillModeNonSolid;
     en.f.features.textureCompressionBC = sup.f.features.textureCompressionBC;

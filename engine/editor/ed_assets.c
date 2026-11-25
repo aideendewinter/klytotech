@@ -81,6 +81,9 @@ EdAssets *ed_asset_db_open(KlyEditor *ed) {
     KlyStrBuf shaders = { 0 };
     kly_path_join(&shaders, ed->root, ".klyto/shaders");
     kly_shader_graph_set_cache_dir(kly_sb_cstr(&shaders)); /* graph cooks run slangc into it */
+    kly_sb_clear(&shaders);
+    kly_path_join(&shaders, ed->root, "shaders/compiled");
+    kly_shader_graph_set_shipped_dir(kly_sb_cstr(&shaders)); /* committed with the project */
     kly_sb_free(&shaders);
     a->db = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = ed->root, .jobs = a->jobs });
     if (a->db) {

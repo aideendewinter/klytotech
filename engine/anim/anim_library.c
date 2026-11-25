@@ -480,6 +480,14 @@ static void import_mesh(KlyAnimLibrary *lib, const KlyModelView *v, uint64_t gui
         tan[i] = kly_v4(cv->tangent[0], cv->tangent[1], cv->tangent[2], cv->tangent[3]);
         uv[i] = kly_v2(cv->uv[0], cv->uv[1]);
     }
+    /* second UV set and vertex colours (shader-graph materials read them) */
+    KlyVec2 *uv1 = v->uv1 ? KLY_NEW_ARRAY(KlyVec2, vc) : NULL;
+    KlyVec4 *col = v->colors ? KLY_NEW_ARRAY(KlyVec4, vc) : NULL;
+    for (uint32_t i = 0; i < vc; i++) {
+        const uint32_t vi = vbase + i;
+        if (uv1) uv1[i] = kly_v2(v->uv1[vi * 2], v->uv1[vi * 2 + 1]);
+        if (col) col[i] = kly_v4(v->colors[vi * 4], v->colors[vi * 4 + 1], v->colors[vi * 4 + 2], v->colors[vi * 4 + 3]);
+    }
     uint32_t *idx = KLY_NEW_ARRAY(uint32_t, icount);
     KlySubmesh *subs = KLY_NEW_ARRAY(KlySubmesh, cm->submesh_count);
     uint32_t ic = 0;
@@ -494,7 +502,7 @@ static void import_mesh(KlyAnimLibrary *lib, const KlyModelView *v, uint64_t gui
     KlyAnimMeshDesc d = { 0 };
     d.name = kly_cooked_str(v, cm->name);
     d.id = kly_anim_mesh_id(guid, mi);
-    d.geometry = (KlyMeshData){ .positions = pos, .normals = nrm, .uvs = uv, .tangents = tan,
+    d.geometry = (KlyMeshData){ .positions = pos, .normals = nrm, .uvs = uv, .tangents = tan, .uvs1 = uv1, .colors = col,
                           .vertex_count = vc, .indices = idx, .index_count = icount, .submeshes = subs, .submesh_count = cm->submesh_count };
     int32_t skin = node >= 0 && v->node_anim ? v->node_anim[node].skin : -1;
     KlyVertexSkin *sk = NULL;
@@ -587,6 +595,8 @@ static void import_mesh(KlyAnimLibrary *lib, const KlyModelView *v, uint64_t gui
     kly_free(nrm);
     kly_free(tan);
     kly_free(uv);
+    kly_free(uv1);
+    kly_free(col);
     kly_free(idx);
     kly_free(subs);
     kly_free(sk);

@@ -858,7 +858,7 @@ void ed_scene_gpu_material_shader(EdSceneGpu *s, uint64_t key, const KlyMaterial
     uint64_t tag = kly_material_shader_tag(d);
     uint32_t h = kly_renderer_material_shader_find(s->renderer, key);
     if (tag && (!h || kly_renderer_material_shader_tag(s->renderer, h) != tag))
-        kly_renderer_material_shader_set(s->renderer, key, &(KlyMaterialShaderDesc){ d->spirv, d->spirv_size, tag, "editor" });
+        kly_renderer_material_shader_set(s->renderer, key, &(KlyMaterialShaderDesc){ d->spirv, d->spirv_size, tag, "editor", d->flags });
     /* a new layout or new pipeline flags: zones rebuild their material tables */
     uint64_t lh = layout_hash(d);
     bool found = false;

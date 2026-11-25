@@ -6,6 +6,7 @@
  * to RGBA8; BC6H/BC7 become a placeholder. */
 #include "render_internal.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 
 /* ---- BCn decode --------------------------------------------------------------------- */
@@ -188,15 +189,6 @@ static uint32_t need_mip(const RenderTexture *t, float need) {
     return m;
 }
 
-/* Source mip (after texture quality) of a streamed texture. */
-static bool src_mip(const RenderTexture *t, uint32_t mip, KlyTextureMip *out) {
-    if (t->owned) {
-        *out = (KlyTextureMip){ t->owned + t->owned_off[mip], t->owned_size[mip] };
-        return true;
-    }
-    return t->source.mip && t->source.mip(t->source.user, t->skip + mip, out) && out->data;
-}
-
 static void release_source(RenderTexture *t) {
     if (t->source.release) t->source.release(t->source.user);
     t->source = (KlyTextureSource){ 0 };
@@ -254,40 +246,154 @@ static bool stream_create(KlyRenderer *r, RenderTexture *t, const KlyRenderTextu
     return true;
 }
 
-/* Records the upload of mips [first, mips) into a new image. */
-static bool stream_record(KlyRenderer *r, KlyCmd *cmd, RenderTexture *t, uint32_t first) {
-    uint32_t n = t->mips - first;
-    KlyTexture nt = kly_rhi_texture_create(r->rhi, &(KlyTextureDesc){ .format = t->format, .width = KLY_MAX(t->width >> first, 1u),
-                                                                        .height = KLY_MAX(t->height >> first, 1u), .mip_levels = n,
+/* ---- the loader thread ---- */
+
+static void load_run(StreamLoad *l) {
+    bool ok = true;
+    for (uint32_t m = 0; m < l->count && ok; m++) {
+        uint32_t mip = l->first + m;
+        KlyTextureMip src;
+        if (l->owned) {
+            src = (KlyTextureMip){ l->owned + l->owned_off[mip], l->owned_size[mip] };
+        } else {
+            ok = l->source.mip && l->source.mip(l->source.user, l->skip + mip, &src) && src.data;
+            if (!ok) break;
+        }
+        if (l->decode) {
+            uint32_t mw = KLY_MAX(l->width >> mip, 1u), mh = KLY_MAX(l->height >> mip, 1u);
+            ok = src.size >= kly_format_mip_bytes(l->src_format, l->width, l->height, mip) &&
+                 kly_bc_decode_rgba8(l->src_format, src.data, mw, mh, l->dst + l->dst_off[m]);
+        } else {
+            ok = src.size >= l->dst_size[m];
+            if (ok) memcpy(l->dst + l->dst_off[m], src.data, (size_t)l->dst_size[m]); /* page faults land here, not on the main thread */
+        }
+    }
+    atomic_store(&l->state, ok ? LOAD_DONE : LOAD_FAILED);
+}
+
+static void loader_main(void *arg) {
+    KlyRenderer *r = arg;
+    kly_mutex_lock(&r->load_lock);
+    for (;;) {
+        while (!r->load_head && !r->loader_quit) kly_cond_wait(&r->load_cond, &r->load_lock);
+        if (!r->load_head) break;
+        StreamLoad *l = r->load_head;
+        r->load_head = l->next;
+        if (!r->load_head) r->load_tail = NULL;
+        atomic_store(&l->state, LOAD_RUNNING);
+        kly_mutex_unlock(&r->load_lock);
+        load_run(l);
+        kly_mutex_lock(&r->load_lock);
+        kly_cond_broadcast(&r->load_cond);
+    }
+    kly_mutex_unlock(&r->load_lock);
+}
+
+static void loader_submit(KlyRenderer *r, StreamLoad *l) {
+    if (!r->loader_started) {
+        kly_mutex_init(&r->load_lock);
+        kly_cond_init(&r->load_cond);
+        r->loader_started = kly_thread_start(&r->loader, "kly-texture-loader", loader_main, r, KLY_THREAD_PRIORITY_LOW);
+        if (!r->loader_started) { /* no thread: load here */
+            kly_cond_destroy(&r->load_cond);
+            kly_mutex_destroy(&r->load_lock);
+            load_run(l);
+            return;
+        }
+    }
+    kly_mutex_lock(&r->load_lock);
+    l->next = NULL;
+    if (r->load_tail) r->load_tail->next = l;
+    else r->load_head = l;
+    r->load_tail = l;
+    kly_cond_broadcast(&r->load_cond);
+    kly_mutex_unlock(&r->load_lock);
+}
+
+/* Waits until the loader is done with l (texture release: its source goes). */
+static void load_wait(KlyRenderer *r, StreamLoad *l) {
+    if (!r->loader_started) return;
+    kly_mutex_lock(&r->load_lock);
+    while (atomic_load(&l->state) < LOAD_DONE) kly_cond_wait(&r->load_cond, &r->load_lock);
+    kly_mutex_unlock(&r->load_lock);
+}
+
+static void load_drop(KlyRenderer *r, RenderTexture *t) {
+    if (!t->load) return;
+    load_wait(r, t->load);
+    kly_free(t->load);
+    t->load = NULL;
+    kly_rhi_buffer_destroy(r->rhi, t->load_buf);
+    t->load_buf = (KlyBuffer){ 0 };
+}
+
+void render_stream_loader_stop(KlyRenderer *r) {
+    if (!r->loader_started) return;
+    kly_mutex_lock(&r->load_lock);
+    r->loader_quit = true;
+    kly_cond_broadcast(&r->load_cond);
+    kly_mutex_unlock(&r->load_lock);
+    kly_thread_join(&r->loader);
+    kly_cond_destroy(&r->load_cond);
+    kly_mutex_destroy(&r->load_lock);
+    r->loader_started = false;
+}
+
+/* Starts reading mips [first, mips) into a staging buffer on the loader. */
+static bool stream_start_load(KlyRenderer *r, RenderTexture *t, uint32_t first) {
+    StreamLoad *l = KLY_NEW(StreamLoad);
+    l->source = t->source;
+    l->owned = t->owned;
+    memcpy(l->owned_off, t->owned_off, sizeof l->owned_off);
+    memcpy(l->owned_size, t->owned_size, sizeof l->owned_size);
+    l->format = t->format;
+    l->src_format = t->src_format;
+    l->decode = t->decode;
+    l->width = t->width;
+    l->height = t->height;
+    l->skip = t->skip;
+    l->first = first;
+    l->count = t->mips - first;
+    uint64_t total = 0;
+    for (uint32_t m = 0; m < l->count; m++) {
+        l->dst_off[m] = total;
+        l->dst_size[m] = kly_format_mip_bytes(t->format, t->width, t->height, first + m);
+        total = KLY_ALIGN_UP(total + l->dst_size[m], 16ull);
+    }
+    t->load_buf = kly_rhi_buffer_create(r->rhi, &(KlyBufferDesc){ .size = KLY_MAX(total, 16ull), .memory = KLY_MEMORY_UPLOAD,
+                                                                   .name = "texture staging" });
+    l->dst = t->load_buf.id ? kly_rhi_buffer_map(r->rhi, t->load_buf) : NULL;
+    if (!l->dst) {
+        kly_rhi_buffer_destroy(r->rhi, t->load_buf);
+        t->load_buf = (KlyBuffer){ 0 };
+        kly_free(l);
+        return false;
+    }
+    t->load = l;
+    loader_submit(r, l);
+    return true;
+}
+
+/* Records the copy of a finished load into a new image (transfer queue). */
+static bool stream_record_load(KlyRenderer *r, KlyCmd *cmd, RenderTexture *t) {
+    StreamLoad *l = t->load;
+    KlyTexture nt = kly_rhi_texture_create(r->rhi, &(KlyTextureDesc){ .format = t->format, .width = KLY_MAX(t->width >> l->first, 1u),
+                                                                        .height = KLY_MAX(t->height >> l->first, 1u),
+                                                                        .mip_levels = l->count,
                                                                         .usage = KLY_TEXTURE_SAMPLED | KLY_TEXTURE_TRANSFER_DST,
                                                                         .name = "streamed texture" });
     if (!nt.id) return false;
     KlyBarrier b = { .texture = nt, .after = KLY_RHI_ACCESS_TRANSFER_WRITE, .discard = true };
     kly_cmd_barriers(cmd, &b, 1);
-    bool ok = true;
-    for (uint32_t m = 0; m < n && ok; m++) {
-        KlyTextureMip src;
-        ok = src_mip(t, first + m, &src);
-        if (!ok) break;
-        if (t->decode) {
-            uint32_t mw = KLY_MAX(t->width >> (first + m), 1u), mh = KLY_MAX(t->height >> (first + m), 1u);
-            uint8_t *px = kly_alloc((size_t)mw * mh * 4);
-            ok = src.size >= kly_format_mip_bytes(t->src_format, t->width, t->height, first + m) &&
-                 kly_bc_decode_rgba8(t->src_format, src.data, mw, mh, px) &&
-                 kly_cmd_upload_texture(cmd, nt, m, 0, px, (uint64_t)mw * mh * 4);
-            kly_free(px);
-        } else {
-            ok = kly_cmd_upload_texture(cmd, nt, m, 0, src.data, src.size);
-        }
-    }
+    for (uint32_t m = 0; m < l->count; m++) kly_cmd_copy_buffer_to_texture(cmd, t->load_buf, l->dst_off[m], nt, m, 0);
     b = (KlyBarrier){ .texture = nt, .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_SHADER_READ };
     kly_cmd_barriers(cmd, &b, 1);
-    if (!ok) {
-        kly_rhi_texture_destroy(r->rhi, nt);
-        return false;
-    }
     t->pending = nt;
-    t->pending_mip = first;
+    t->pending_mip = l->first;
+    t->pending_staging = t->load_buf;
+    t->load_buf = (KlyBuffer){ 0 };
+    kly_free(l);
+    t->load = NULL;
     return true;
 }
 
@@ -341,6 +447,8 @@ void render_stream_update(KlyRenderer *r, KlyRenderGraph *g) {
         t->tex = t->pending;
         t->resident = t->pending_mip;
         t->pending = (KlyTexture){ 0 };
+        kly_rhi_buffer_destroy(rhi, t->pending_staging);
+        t->pending_staging = (KlyBuffer){ 0 };
         r->table.data[i] = kly_rhi_texture_bindless(rhi, t->tex);
         if (t->pending_sync.value > r->stream_wait.value) r->stream_wait = t->pending_sync;
     }
@@ -366,23 +474,37 @@ void render_stream_update(KlyRenderer *r, KlyRenderGraph *g) {
             changed = true;
         }
     }
-    /* uploads: downgrades (they free memory) first, then by need, most first */
+    /* finished loads (read on the loader thread): copied on the transfer queue */
     KlyCmd *cmd = NULL;
-    uint64_t started = 0;
-    uint32_t *started_slots = KLY_NEW_ARRAY(uint32_t, n ? n : 1);
+    uint32_t *started_slots = KLY_NEW_ARRAY(uint32_t, r->textures.len ? r->textures.len : 1);
     uint32_t ns = 0;
+    for (uint32_t i = 0; i < r->textures.len; i++) {
+        RenderTexture *t = &r->textures.data[i];
+        if (!t->load) continue;
+        uint32_t st = atomic_load(&t->load->state);
+        if (st == LOAD_FAILED) {
+            load_drop(r, t);
+            continue;
+        }
+        if (st != LOAD_DONE) continue;
+        if (!cmd) cmd = kly_rhi_cmd_begin(rhi, KLY_QUEUE_TRANSFER);
+        if (stream_record_load(r, cmd, t)) started_slots[ns++] = i;
+        else load_drop(r, t);
+    }
+    /* new loads: downgrades (they free memory) first, then by need, most first */
+    uint64_t started = 0;
+    uint32_t nl = 0;
     for (int pass = 0; pass < 2; pass++) {
         for (uint32_t k = n; k-- > 0;) {
             RenderTexture *t = &r->textures.data[order[k].slot];
-            if (t->pending.id || t->wanted == t->resident) continue;
+            if (t->pending.id || t->load || t->wanted == t->resident) continue;
             bool down = t->resident < t->mips && t->wanted > t->resident;
             if (down != (pass == 0)) continue;
             uint64_t bytes = level_bytes(t, t->wanted);
-            if (ns && started + bytes > r->upload_budget) continue;
-            if (!cmd) cmd = kly_rhi_cmd_begin(rhi, KLY_QUEUE_TRANSFER);
-            if (!stream_record(r, cmd, t, t->wanted)) continue;
+            if (nl && started + bytes > r->upload_budget) continue;
+            if (!stream_start_load(r, t, t->wanted)) continue;
             started += bytes;
-            started_slots[ns++] = order[k].slot;
+            nl++;
         }
     }
     if (cmd) {
@@ -422,7 +544,7 @@ bool kly_renderer_texture_residency(const KlyRenderer *r, uint64_t guid, KlyText
     if (!at) return false;
     const RenderTexture *t = &r->textures.data[at - 1];
     *out = (KlyTextureResidency){ .streamed = t->streamed, .mip_count = t->mips, .resident_mip = t->streamed ? t->resident : 0,
-                                  .wanted_mip = t->wanted, .uploading = t->pending.id != 0, .need_px = t->need,
+                                  .wanted_mip = t->wanted, .uploading = t->pending.id != 0 || t->load != NULL, .need_px = t->need,
                                   .bytes = t->streamed && t->resident < t->mips ? level_bytes(t, t->resident) : 0 };
     return true;
 }
@@ -487,6 +609,8 @@ void kly_renderer_texture_release(KlyRenderer *r, uint64_t guid) {
     RenderTexture *t = &r->textures.data[at - 1];
     if (--t->refs) return;
     /* Last user gone: the GPU copies go once in-flight frames are done. */
+    load_drop(r, t); /* the loader is done with its source first */
+    kly_rhi_buffer_destroy(r->rhi, t->pending_staging);
     kly_rhi_texture_destroy(r->rhi, t->tex);
     kly_rhi_texture_destroy(r->rhi, t->pending);
     release_source(t);

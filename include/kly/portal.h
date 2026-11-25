@@ -32,7 +32,9 @@
  *   KLY_LAYER_PORTAL_FRAME, the layer the system puts portal entities'
  *   own bodies (the wall around each portal) on, in every world it uses.
  *   The ghost changes sides when the centre crosses and goes when the
- *   object leaves the plane, restoring the body's layer. Ghosts are
+ *   object leaves the plane, restoring the body's layer. The runtime also
+ *   draws it (kly_portal_ghost_view): the object cut at the plane, and the
+ *   part through drawn at the link transform on the far side. Ghosts are
  *   updated in entity GUID order at the end of kly_portal_step.
  * - Traversal (centre crossing). Once per physics step an entity's
  *   centre is swept from its previous to its current position and tested,
@@ -288,6 +290,19 @@ bool kly_portal_entity_zone(const KlyPortalSystem *sys, KlyEntity e, KlyWorld **
 uint32_t kly_portal_ghost_count(const KlyPortalSystem *sys);
 /* The ghost of e, if it has one: the world and body it lives in. */
 bool kly_portal_ghost(const KlyPortalSystem *sys, KlyEntity e, KlyWorld **world, KlyBodyId *body);
+/* Drawing a ghost (the part of a traveller poking through, shown on the
+ * far side): its exit world and zone, the link from the entity's zone to
+ * the exit zone, and the clip planes (zone-local, kept where
+ * dot(xyz, p) + w >= 0) of the original (near_plane, in the entity's zone:
+ * the part still on the entrance's front) and of the copy (far_plane, in
+ * the exit zone: the part already through). False when e has no ghost. */
+typedef struct KlyPortalGhostView {
+    KlyWorld *world;
+    KlyZoneRef zone;
+    KlyPortalXf xf;
+    KlyVec4 near_plane, far_plane;
+} KlyPortalGhostView;
+bool kly_portal_ghost_view(const KlyPortalSystem *sys, KlyEntity e, KlyPortalGhostView *out);
 /* Destroys every ghost and restores the bodies' layers. Call before the
  * physics worlds go away (kly_portal_system_destroy leaves ghost bodies to
  * their worlds). */

@@ -151,6 +151,85 @@ static float blend1(float a, float b, int mode) {
     }
 }
 
+/* ---- exact points of transcendental functions ----
+ * Host libm results are not correctly rounded (and differ between
+ * platforms), and GPU transcendentals are approximations, so these ops are
+ * only folded where every implementation must agree: the result is exactly
+ * representable and mathematically exact (exp(0) = 1, exp2 of an integer,
+ * log2 of a power of two, sin(0) = 0, pow with an exact small integer
+ * power, ...). Everything else is left to slangc and the GPU. No libm call
+ * decides a folded value. */
+
+static bool is_int(float x) { return x == floorf(x) && fabsf(x) < 16777216.0f; }
+
+/* 2^e for an integer e in the normal range, built from bits (no libm). */
+static bool pow2f(int e, float *out) {
+    if (e < -126 || e > 127) return false;
+    uint32_t bits = (uint32_t)(e + 127) << 23;
+    memcpy(out, &bits, sizeof *out);
+    return true;
+}
+
+/* k when x == 2^k exactly (normal numbers). */
+static bool log2_exact(float x, float *out) {
+    uint32_t bits;
+    memcpy(&bits, &x, sizeof bits);
+    if (x <= 0.0f || (bits & 0x7fffffu) || (bits >> 23) == 0 || (bits >> 23) >= 255) return false;
+    *out = (float)((int)(bits >> 23) - 127);
+    return true;
+}
+
+static bool special1(uint32_t op, float x, float *o) {
+    switch (op) {
+    case SG_OP_EXP: if (x == 0.0f) return *o = 1.0f, true; return false;
+    case SG_OP_EXP2: return is_int(x) && pow2f((int)x, o);
+    case SG_OP_LOG: if (x == 1.0f) return *o = 0.0f, true; return false;
+    case SG_OP_LOG2: return log2_exact(x, o);
+    case SG_OP_SIN:
+    case SG_OP_TAN:
+    case SG_OP_ASIN:
+    case SG_OP_ATAN: if (x == 0.0f) return *o = x, true; return false; /* keeps the sign of zero */
+    case SG_OP_COS: if (x == 0.0f) return *o = 1.0f, true; return false;
+    case SG_OP_ACOS: if (x == 1.0f) return *o = 0.0f, true; return false;
+    case SG_OP_RSQRT: {
+        /* 1/sqrt(4^k) = 2^-k */
+        float k;
+        if (!log2_exact(x, &k) || ((int)k & 1)) return false;
+        return pow2f(-(int)k / 2, o);
+    }
+    case SG_OP_ROUND: {
+        /* halfway cases round differently on some GPUs (SPIR-V Round) */
+        float f = floorf(x), r = x - f;
+        if (r == 0.5f) return false;
+        *o = r < 0.5f ? f : f + 1.0f;
+        return true;
+    }
+    default: return false;
+    }
+}
+
+/* pow(a, b) for a > 0 and an integer 0 <= b <= 16: b = 0 or 1, or a base
+ * that is a power of two (GPUs evaluate pow as exp2(b * log2(a)), which is
+ * exact at exactly these points). */
+static bool special_pow(float a, float b, float *o) {
+    if (!(a > 0.0f) || !is_int(b) || b < 0.0f || b > 16.0f) return false;
+    if (b == 0.0f) return *o = 1.0f, true;
+    if (b == 1.0f) return *o = a, true;
+    float k;
+    if (!log2_exact(a, &k)) return false;
+    return pow2f((int)k * (int)b, o);
+}
+
+bool sg_eval_exact_special(uint32_t op, const SgEvalIn *in, float out[SG_MAX_OUT][4]) {
+    uint32_t d = in->dim ? in->dim : 1;
+    memset(out, 0, sizeof(float) * SG_MAX_OUT * 4);
+    for (uint32_t i = 0; i < d; i++) {
+        bool ok = op == SG_OP_POW ? special_pow(in->v[0][i], in->v[1][i], &out[0][i]) : special1(op, in->v[0][i], &out[0][i]);
+        if (!ok) return false;
+    }
+    return true;
+}
+
 /* ---- ops ---- */
 
 bool sg_eval_op(uint32_t op, const SgEvalIn *in, float out[SG_MAX_OUT][4]) {

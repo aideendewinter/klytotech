@@ -175,11 +175,15 @@ KLY_COMPONENT(KlyAnimRig, KLY_ANIM_RIG_FIELDS)
 KLY_COMPONENT(KlyAnimPlayer, KLY_ANIM_PLAYER_FIELDS)
 
 /* mesh: a library mesh id (kly_anim_mesh_id(model, index) for imported
- * ones); rig: the entity whose KlyAnimRig poses it (0 = this entity). */
+ * ones); rig: the entity whose KlyAnimRig poses it (0 = this entity);
+ * material: a shader-graph material (.kmat) drawn on every submesh instead
+ * of the mesh's own (0 = the model's materials, or those its glTF
+ * materials name in their extras). */
 #define KLY_SKINNED_MESH_FIELDS(F)          \
     F(uint64_t, mesh, KLY_ASSET_REF)        \
     F(uint64_t, rig, KLY_ENTITY_REF)        \
-    F(bool, dual_quaternion, KLY_NONE)
+    F(bool, dual_quaternion, KLY_NONE)      \
+    F(uint64_t, material, KLY_ASSET_REF)
 KLY_COMPONENT(KlySkinnedMesh, KLY_SKINNED_MESH_FIELDS)
 
 #define KLY_VISIBILITY_FIELDS(F) F(bool, visible, KLY_NONE)

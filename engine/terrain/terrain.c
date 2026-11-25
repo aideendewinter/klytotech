@@ -146,6 +146,7 @@ void kly_terrain_settings_write(const KlyTerrainSettings *s, KlyKdlDoc *doc, Kly
         KlyKdlNode *l = kly_kdl_add(doc, n, "layer");
         kly_kdl_arg(doc, l, kly_kdl_str(doc, s->layers[i].name));
         kly_kdl_prop(doc, l, "detail", fval(s->layers[i].detail));
+        if (s->layers[i].material) kly_kdl_prop(doc, l, "material", kly_kdl_uint(s->layers[i].material));
         color_node(doc, l, s->layers[i].color);
     }
     for (uint32_t i = 0; i < s->foliage_count; ++i) {
@@ -194,6 +195,7 @@ bool kly_terrain_settings_read(KlyTerrainSettings *out, const KlyKdlNode *node, 
             memset(l, 0, sizeof *l);
             snprintf(l->name, sizeof l->name, "%s", kly_kdl_as_str(kly_kdl_get_arg(c, 0), ""));
             l->detail = prop_f(c, "detail", 0.3f);
+            l->material = kly_kdl_as_uint(kly_kdl_get_prop(c, "material"), 0);
             l->color = read_color(c, kly_v4(0.5f, 0.5f, 0.5f, 1.0f));
         } else if (strcmp(c->name, "foliage") == 0) {
             if (foliage == KLY_TERRAIN_MAX_FOLIAGE) {

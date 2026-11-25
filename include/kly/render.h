@@ -83,6 +83,12 @@ typedef struct KlyMeshData {
      * Drawn with KlyViewZone.morph, positions and normals blend towards it. */
     const KlyVec3 *morph_positions;
     const KlyVec3 *morph_normals;
+    /* Second UV set and vertex colours (linear RGBA), both optional: shader
+     * graphs read them (UV set 1, Vertex Color), the built-in shader
+     * multiplies base colour by the vertex colour (glTF COLOR_0). Without
+     * them a vertex has UV set 1 = its first set and white. */
+    const KlyVec2 *uvs1;
+    const KlyVec4 *colors;
     uint32_t vertex_count;
     const uint32_t *indices;
     uint32_t index_count;
@@ -151,6 +157,14 @@ typedef struct KlyGpuVertex {
     float u, v;
     uint32_t tangent_sign; /* 0 or 1: bitangent = cross(n, t) * (sign ? -1 : 1) */
 } KlyGpuVertex;
+
+/* 16 bytes. Per-vertex attributes beyond KlyGpuVertex (KlyMeshData.uvs1,
+ * .colors), a parallel stream that only zones with such meshes have:
+ * second UV set and the colour as unorm16x4 (r | g << 16, b | a << 16). */
+typedef struct KlyGpuVertexAttr {
+    float u1, v1;
+    uint32_t color_rg, color_ba;
+} KlyGpuVertexAttr;
 
 /* 64 bytes. Bounds in the space of the cluster's vertices (zone space for
  * merged geometry, mesh space for instanced meshes). */
@@ -240,8 +254,13 @@ typedef struct KlyZoneCookDesc {
     /* Mesh LODs: instanced meshes of at least lod_min_triangles (0 = 256)
      * get up to lod_levels - 1 simplified levels (meshoptimizer, about half
      * the triangles each, submesh borders kept so submeshes stay sealed).
-     * Every level is clusters and items of its own; culling draws, per
-     * instance, the coarsest level whose error projects within a pixel
+     * Merged (single-use) geometry gets the same per merged source (one
+     * submesh of one instance, simplified from its pre-transformed zone
+     * space vertices, with a LOD group of its own), so a large unique
+     * mesh coarsens with distance like a kit piece; morphing zones (world
+     * shifts) keep their merged geometry at level 0. Every level is
+     * clusters and items of its own; culling draws, per instance (merged:
+     * per source), the coarsest level whose error projects within a pixel
      * (KlyCullView.lod_scale, render.mesh_lod_bias). Static (unculled)
      * draws are level 0. 0 or 1 = no LODs. */
     uint32_t lod_levels;
@@ -271,6 +290,7 @@ typedef struct KlyZoneBatch {
     uint32_t entity_range_count;
     const uint32_t *item_lods;      /* per item (KLY_ITEM_NO_LOD: always drawn), NULL without LODs */
     const KlyGpuMorph *morph;       /* per vertex, NULL when no mesh morphs (vertices without a target: themselves) */
+    const KlyGpuVertexAttr *attrs;  /* per vertex, NULL when no mesh has a second UV set or colours */
     const KlyGpuLodGroup *lod_groups;
     uint32_t lod_group_count;
     uint32_t merged_mesh_count, instanced_mesh_count;
@@ -332,12 +352,16 @@ uint64_t kly_hlod_mesh_hash(const KlyHlodMesh *m);
  * by dominant axis and connectivity, projected flat, shelf-packed at the
  * largest texel density that fits) and bakes its source materials into it
  * on the CPU: base colour (alpha of masked materials), tangent-space
- * normal (the source normal maps moved into the charts' frames) and ORM
- * (R occlusion, G roughness, B metallic: factors times textures). The mesh
- * is replaced: submesh 0 uses material 0 (the atlas); triangles of
- * alpha-blended materials are kept as further submeshes with material
- * (source + 1) and their own UVs. Deterministic. False (mesh untouched)
- * when nothing can be baked or the charts don't fit. Emission is not baked. */
+ * normal (the source normal maps moved into the charts' frames), ORM
+ * (R occlusion, G roughness, B metallic: factors times textures) and
+ * emission (factor times texture, linear, stored divided by
+ * emissive_scale, the largest emitted value, so HDR emission survives
+ * RGBA8). The mesh is replaced: submesh 0 uses material 0 (the opaque or
+ * masked atlas); triangles of alpha-blended materials are baked into the
+ * same atlas in charts of their own (base alpha = their opacity) and
+ * become submesh 1 with material 1 (the atlas drawn alpha-blended).
+ * Deterministic. False (mesh untouched) when nothing can be baked or the
+ * charts don't fit. */
 
 typedef struct KlyAtlasImage {
     uint32_t width, height; /* 0 = none */
@@ -346,16 +370,19 @@ typedef struct KlyAtlasImage {
 
 typedef struct KlyHlodAtlasMaterial {
     KlyMaterialDesc desc; /* factors and flags (its texture indices are ignored) */
-    KlyAtlasImage base, normal, metal_rough, occlusion;
+    KlyAtlasImage base, normal, metal_rough, occlusion, emissive;
 } KlyHlodAtlasMaterial;
 
 typedef struct KlyHlodAtlas {
     uint32_t size, mip_count;
     uint8_t *base, *normal, *orm; /* RGBA8, mips concatenated, largest first */
+    uint8_t *emissive;            /* RGBA8 (linear, times emissive_scale), NULL when nothing emits */
+    float emissive_scale;
     uint64_t mip_offset[16];
     bool alpha_mask;              /* a source was alpha-masked: base alpha is coverage */
     float alpha_cutoff;
-    uint32_t kept;                /* transparent submeshes kept */
+    uint32_t kept;                /* source submeshes kept as they were (0: alpha-blended ones are baked too) */
+    uint32_t blended;             /* triangles in the alpha-blended submesh (1) */
     float density;                /* texels per metre */
 } KlyHlodAtlas;
 
@@ -469,10 +496,18 @@ typedef struct KlyRenderSettings {
 } KlyRenderSettings;
 
 enum { KLY_AO_OFF, KLY_AO_SSAO, KLY_AO_GTAO };
-/* render.aa.upscaler options; FSR is the engine's own edge-adaptive spatial
- * upscaler with contrast-adaptive sharpening (FSR 1 style), the others are
- * vendor SDKs that are not integrated and upscale like OFF (bilinear). */
-enum { KLY_UPSCALER_OFF, KLY_UPSCALER_FSR, KLY_UPSCALER_DLSS, KLY_UPSCALER_XESS };
+/* render.aa.upscaler options, all the engine's own code (vendor SDKs such
+ * as DLSS or XeSS can't ship in this GPL engine; a game can supply one as a
+ * plugin):
+ *   FSR       edge-adaptive spatial upscaling with contrast-adaptive
+ *             sharpening (FSR 1 style), after post-processing;
+ *   TEMPORAL  FSR 2 style temporal upscaling: jittered internal frames
+ *             accumulated into a full-resolution history (reprojected by
+ *             motion vectors and depth, clipped to the current
+ *             neighbourhood), replacing TAA, then sharpened;
+ *   PLUGIN    the upscaler a game registered with
+ *             kly_renderer_set_upscaler_plugin, TEMPORAL without one. */
+enum { KLY_UPSCALER_OFF, KLY_UPSCALER_FSR, KLY_UPSCALER_TEMPORAL, KLY_UPSCALER_PLUGIN };
 
 /* The defaults of the settings table (the High preset). */
 void kly_render_settings_default(KlyRenderSettings *out);
@@ -492,6 +527,53 @@ uint32_t kly_render_view_flags(const KlyRenderer *r);
  * render.aa.sharpening); otherwise bilinear. Returns src when the sizes
  * already match. Draw the UI after this so it stays sharp. */
 KlyRgTexture kly_render_add_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture src, uint32_t width, uint32_t height);
+
+/* A view's upscaling with the applied upscaler (what games call): src is
+ * the view's final image (after portals and shift composites) at the
+ * internal size, vo the view's outputs (depth, motion vectors, constants,
+ * jitter) and history the view's (TEMPORAL keeps its full-resolution
+ * accumulation there). TEMPORAL and PLUGIN need the view to have been
+ * added with that history (the renderer then jitters it and skips TAA);
+ * without one they upscale like FSR. Returns src when the sizes match. */
+typedef struct KlyViewOutputs KlyViewOutputs;
+KlyRgTexture kly_render_add_view_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture src, const KlyViewOutputs *vo,
+                                         KlyViewHistory *history, uint32_t width, uint32_t height);
+/* Whether views with a history are rendered for temporal upscaling now
+ * (render.aa.upscaler TEMPORAL or PLUGIN with render.render_scale < 1). */
+bool kly_render_temporal_upscaling(const KlyRenderer *r);
+
+/* ---- Upscaler plugins ---------------------------------------------------------------
+ * A game (or a module) can supply its own upscaler, for example one built
+ * on a vendor SDK it ships itself under that SDK's terms, as
+ * render.aa.upscaler = plugin. Each frame the renderer calls `upscale`
+ * while building the graph, with the view's jittered colour (display
+ * values), depth, motion vectors and constants; the plugin adds passes
+ * (kly_rg_* with its own pipelines, or raw RHI work in pass callbacks)
+ * and returns a texture of the output size in the colour's format. A
+ * plugin that returns 0 falls back to the built-in TEMPORAL path for that
+ * frame. Jitter follows kly_render_jitter (Halton 2, 3); `reset` is set
+ * after a history reset (camera cut). Registering NULL removes it; the
+ * plugin's user data must outlive the renderer or the registration. */
+typedef struct KlyUpscalerInputs {
+    KlyRgTexture color;          /* internal size, the renderer's colour format */
+    KlyRgTexture depth;          /* internal size, D32 (0 near .. 1 far) */
+    KlyRgTexture velocity;       /* RG16F NDC previous - current (0 = no moving zones); unwritten = camera motion */
+    KlyRgBuffer view_constants;  /* shaders/render_common.slang VIEW_* */
+    uint32_t in_width, in_height, out_width, out_height;
+    KlyVec2 jitter_px;           /* this frame's sub-pixel jitter, internal pixels */
+    KlyMat4 view, proj;          /* unjittered */
+    bool reset;
+    float sharpness;             /* render.aa.sharpening, 0..1 */
+} KlyUpscalerInputs;
+
+typedef struct KlyUpscalerPlugin {
+    const char *name;
+    KlyRgTexture (*upscale)(void *user, KlyRenderGraph *g, KlyRenderer *r, const KlyUpscalerInputs *in);
+    void *user;
+} KlyUpscalerPlugin;
+
+void kly_renderer_set_upscaler_plugin(KlyRenderer *r, const KlyUpscalerPlugin *plugin);
+bool kly_renderer_has_upscaler_plugin(const KlyRenderer *r);
 
 /* ---- Textures ---------------------------------------------------------------------
  * Keyed by asset GUID and reference counted: each zone that draws with a
@@ -516,9 +598,13 @@ KlyRgTexture kly_render_add_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgText
  *    so zones far away or out of view keep only small mips;
  *  - when the wanted mips exceed texture_budget, the least needed textures
  *    give up their largest mips first;
- *  - changes are uploaded into a new image with just the wanted mips, on
- *    the transfer queue through the frame's staging ring, starting at most
- *    upload_budget bytes per frame (downgrades first, then by need).
+ *  - changes are loaded into a new image with just the wanted mips,
+ *    starting at most upload_budget bytes per frame (downgrades first,
+ *    then by need): the renderer's loader thread copies the mips (and
+ *    decodes BCn the device can't sample) from the source into a host
+ *    staging buffer, so mapped files page in off the main thread, and the
+ *    first frame after it finished copies the staging buffer into the
+ *    image on the transfer queue. Releasing a texture waits for its load.
  * Until its first upload finishes a texture samples as its material's
  * constant (white base colour, flat normal, no emission). Mip data comes
  * from KlyRenderTextureDesc.source when given (kept until the texture is
@@ -616,6 +702,10 @@ typedef struct KlyMaterialShaderDesc {
     size_t size;           /* bytes */
     uint64_t tag;          /* identifies the code (kly_material_shader_tag); 0 = hash of the SPIR-V */
     const char *name;      /* debug name */
+    /* KLY_MATERIAL_SHADER_* (kly/material.h): a vertex offset that uses
+     * time is animated, so the velocity pass draws its materials in every
+     * zone (motion vectors from the previous frame's offset) */
+    uint32_t flags;
 } KlyMaterialShaderDesc;
 
 /* Creates or replaces the shader of `key`; returns its handle (never 0).
@@ -637,11 +727,35 @@ KlyBuffer kly_renderer_material_params_create(KlyRenderer *r, const uint32_t *wo
 /* Bindless index of a material sampler (KLY_MATERIAL_SAMPLER_*). */
 uint32_t kly_renderer_material_sampler(const KlyRenderer *r, uint32_t which);
 
+/* Materials over geometry another system draws (terrain layers,
+ * kly/terrain_render.h): the shader's terrain-layer pipeline (entry points
+ * vs_terrain_layer / fs_terrain_layer of the material contract: terrain
+ * chunk vertices, the material's surface lit like a mesh and weighted by a
+ * splat layer, added into the HDR target, depth LESS_EQUAL without
+ * writing), 0 while the shader isn't available; a material table in the
+ * GPU layout the contract reads (caller owns the buffer); the draw sampler
+ * (linear repeat, render.anisotropy) and this frame's streamed-texture
+ * residency table (NONE without streaming) to pass along. */
+KlyPipeline kly_renderer_terrain_layer_pipeline(KlyRenderer *r, uint32_t shader);
+KlyBuffer kly_renderer_material_table(KlyRenderer *r, const KlyMaterialDesc *materials, uint32_t count);
+uint32_t kly_renderer_draw_sampler(const KlyRenderer *r);
+uint32_t kly_renderer_residency_table(const KlyRenderer *r);
+
 /* ---- Zones ------------------------------------------------------------------------- */
 
-/* Uploads a batch (blocking) with its material table. */
+/* Uploads a batch with its material table: blocking, or with async
+ * uploads (kly_renderer_set_async_uploads) staged in a host buffer and
+ * copied by its own submission (ahead of the frame's graph, not waited
+ * for) when the next frame's first view is added.
+ * Views skip a zone until its copies have finished (residency), so nothing
+ * draws before it is on the GPU; the first frame that draws it waits for
+ * the transfer on every queue it uses. */
 KlyRenderZone *kly_renderer_zone_create(KlyRenderer *r, const KlyZoneBatch *batch,
                                         const KlyMaterialDesc *materials, uint32_t material_count);
+void kly_renderer_set_async_uploads(KlyRenderer *r, bool on);
+bool kly_renderer_async_uploads(const KlyRenderer *r);
+/* Whether a zone's geometry is on the GPU (always, for blocking uploads). */
+bool kly_renderer_zone_resident(const KlyRenderZone *z);
 /* The zone takes over references the caller acquired (one per entry) and
  * releases them when it is destroyed. */
 void kly_renderer_zone_adopt_textures(KlyRenderZone *z, const uint64_t *guids, uint32_t count);
@@ -650,6 +764,22 @@ void kly_renderer_zone_adopt_textures(KlyRenderZone *z, const uint64_t *guids, u
 void kly_renderer_zone_adopt_buffer(KlyRenderZone *z, KlyBuffer buffer);
 void kly_renderer_zone_destroy(KlyRenderer *r, KlyRenderZone *z);
 KlyAabb kly_renderer_zone_bounds(const KlyRenderZone *z);
+
+/* Live material edits of an uploaded zone (hot reload of .kmat files):
+ * kly_renderer_zone_update_materials replaces the zone's material table
+ * (count must match): factors, textures, shader-graph shaders and
+ * parameter block indices. Pipeline flags (double-sided, alpha mask or
+ * blend) stay those the zone was cooked with, since its draw groups are
+ * keyed by them; frames in flight keep drawing the old table. A zone owns
+ * one parameter block per material (adopt_material_params destroys the
+ * one it replaces, after in-flight frames), and holds a caller key per
+ * material (the material asset it came from) for finding what to update. */
+uint32_t kly_renderer_zone_material_count(const KlyRenderZone *z);
+bool kly_renderer_zone_material(const KlyRenderZone *z, uint32_t index, KlyMaterialDesc *out);
+bool kly_renderer_zone_update_materials(KlyRenderZone *z, const KlyMaterialDesc *materials, uint32_t count);
+void kly_renderer_zone_adopt_material_params(KlyRenderZone *z, uint32_t index, KlyBuffer buffer);
+void kly_renderer_zone_set_material_keys(KlyRenderZone *z, const uint64_t *keys, uint32_t count);
+uint64_t kly_renderer_zone_material_key(const KlyRenderZone *z, uint32_t index);
 
 /* GPU buffers of an uploaded zone, for systems that rewrite its geometry
  * on the GPU (skinning, anim_gpu.h). The zone keeps ownership. Vertices
@@ -711,6 +841,16 @@ typedef struct KlyViewZone {
     /* World-shift geometry morphing: how far the zone's paired meshes have
      * turned into their pair's shape, 0..1 (0 = as authored). */
     float morph;
+    /* Placement (portal ghosts: an object straddling a portal drawn again
+     * at the link transform): with `placed`, `placement` (a rigid
+     * transform) moves the zone's geometry before `offset`, in every pass
+     * (culling, depth, shadows, lit, velocity, outlines); with `clip`,
+     * only the part where dot(clip_plane.xyz, p) + clip_plane.w >= 0 (p
+     * camera-relative, after offset) is drawn (hardware clip distance). An
+     * unplaced zone can be clipped too (the original, cut at the portal). */
+    bool placed, clip;
+    KlyMat4 placement;
+    KlyVec4 clip_plane;
 } KlyViewZone;
 
 typedef enum KlyLightType { KLY_LIGHT_POINT, KLY_LIGHT_SPOT } KlyLightType;
@@ -890,6 +1030,10 @@ typedef struct KlyViewOutputs {
     KlyRgTexture ao;           /* ambient occlusion (half resolution, R = visibility), when computed */
     KlyRgBuffer exposure;      /* auto exposure: float exposure, float average luminance */
     KlyRgTexture velocity;     /* moving zones' screen motion (RG16F, NDC: previous - current; 0 = none drawn) */
+    KlyRgBuffer view_constants; /* the view's constants (VIEW_*), for passes after it (temporal upscaling) */
+    KlyVec2 jitter_px;          /* the sub-pixel jitter it was drawn with */
+    bool temporal;              /* drawn for temporal upscaling (jittered, no TAA) */
+    KlyMat4 view, proj;         /* unjittered */
     KlyRenderSharedShadows sun_shadows; /* for kly_render_add_view of reduced views */
 } KlyViewOutputs;
 

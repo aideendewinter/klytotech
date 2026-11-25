@@ -154,6 +154,64 @@ KlyRgTexture render_add_post(KlyRenderGraph *g, KlyRenderer *r, const RenderPost
 
 /* ---- Upscaling ---------------------------------------------------------------------------- */
 
+/* The built-in temporal upscaler (shaders/upscale.slang fs_temporal):
+ * accumulation into the history at the output size, then RCAS into the
+ * colour format. */
+static KlyRgTexture temporal_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture src, KlyFormat fmt, const KlyViewOutputs *vo,
+                                     KlyViewHistory *h, uint32_t width, uint32_t height) {
+    if (h->up_w != width || h->up_h != height || !h->up[0].id) {
+        for (int i = 0; i < 2; i++) {
+            kly_rhi_texture_destroy(r->rhi, h->up[i]);
+            h->up[i] = kly_rhi_texture_create(r->rhi, &(KlyTextureDesc){ .format = RENDER_HDR_FORMAT, .width = width, .height = height,
+                                                                         .usage = KLY_TEXTURE_SAMPLED | KLY_TEXTURE_COLOR_TARGET,
+                                                                         .name = "upscale history" });
+        }
+        h->up_w = width;
+        h->up_h = height;
+        h->up_valid = false;
+        if (!h->up[0].id || !h->up[1].id) return (KlyRgTexture){ 0 };
+    }
+    uint32_t wi = h->up_cur, ri = wi ^ 1u;
+    KlyRgTextureDesc td = { .format = RENDER_HDR_FORMAT, .width = width, .height = height };
+    bool valid = h->up_valid && h->frames > 1; /* the view's own history is continuous */
+    KlyRgTexture prev = valid ? kly_rg_import_texture(g, "upscale previous", h->up[ri], &td, KLY_RHI_ACCESS_SHADER_READ,
+                                                      KLY_RHI_ACCESS_SHADER_READ)
+                              : (KlyRgTexture){ 0 };
+    KlyRgTexture next = kly_rg_import_texture(g, "upscale history", h->up[wi], &td, KLY_RHI_ACCESS_NONE, KLY_RHI_ACCESS_SHADER_READ);
+    PostPush pc = { .flags = prev.id ? 1u : 0u, .p0 = 16.0f };
+    post_pass4(g, r, "temporal upscale", r->temporal, src, prev, vo->depth, vo->velocity, vo->view_constants, next,
+               KLY_LOAD_DONT_CARE, pc);
+    h->up_valid = true;
+    h->up_cur = ri;
+    /* sharpening 1 = 0 stops (strongest), 0 = 2 stops */
+    float stops = 2.0f * (1.0f - KLY_CLAMP(r->settings.sharpening, 0.0f, 1.0f));
+    KlyRgTexture out = kly_rg_texture(g, "upscaled", &(KlyRgTextureDesc){ .format = fmt, .width = width, .height = height });
+    post_pass(g, r, "rcas", r->rcas, next, (KlyRgTexture){ 0 }, (KlyRgTexture){ 0 }, (KlyRgBuffer){ 0 }, out, KLY_LOAD_DONT_CARE,
+              (PostPush){ .p0 = stops });
+    return out;
+}
+
+KlyRgTexture kly_render_add_view_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture src, const KlyViewOutputs *vo,
+                                         KlyViewHistory *history, uint32_t width, uint32_t height) {
+    const KlyRgTextureDesc *sd = kly_rg_texture_desc(g, src);
+    if (!sd || !width || !height || (sd->width == width && sd->height == height)) return src;
+    uint32_t in_w = sd->width, in_h = sd->height;
+    KlyFormat fmt = sd->format;
+    sd = NULL;
+    if (!vo || !history || !vo->temporal || !vo->depth.id || !vo->view_constants.id)
+        return kly_render_add_upscale(g, r, src, width, height);
+    if (r->settings.upscaler == KLY_UPSCALER_PLUGIN && r->plugin.upscale) {
+        KlyUpscalerInputs in = { .color = src, .depth = vo->depth, .velocity = vo->velocity, .view_constants = vo->view_constants,
+                                 .in_width = in_w, .in_height = in_h, .out_width = width, .out_height = height,
+                                 .jitter_px = vo->jitter_px, .view = vo->view, .proj = vo->proj, .reset = history->frames <= 1,
+                                 .sharpness = r->settings.sharpening };
+        KlyRgTexture t = r->plugin.upscale(r->plugin.user, g, r, &in);
+        if (t.id) return t;
+    }
+    KlyRgTexture t = temporal_upscale(g, r, src, fmt, vo, history, width, height);
+    return t.id ? t : kly_render_add_upscale(g, r, src, width, height);
+}
+
 KlyRgTexture kly_render_add_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgTexture src, uint32_t width, uint32_t height) {
     const KlyRgTextureDesc *sd = kly_rg_texture_desc(g, src);
     if (!sd || !width || !height || (sd->width == width && sd->height == height)) return src;
@@ -163,7 +221,8 @@ KlyRgTexture kly_render_add_upscale(KlyRenderGraph *g, KlyRenderer *r, KlyRgText
     KlyRgBuffer no_buf = { 0 };
     KlyRgTextureDesc od = { .format = fmt, .width = width, .height = height };
     KlyRgTexture up = kly_rg_texture(g, "upscaled", &od);
-    if (r->settings.upscaler != KLY_UPSCALER_FSR) {
+    /* the temporal paths without a view: spatial FSR */
+    if (r->settings.upscaler == KLY_UPSCALER_OFF) {
         post_pass(g, r, "upscale", r->bilinear, src, none, none, no_buf, up, KLY_LOAD_DONT_CARE, (PostPush){ 0 });
         return up;
     }

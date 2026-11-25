@@ -332,6 +332,8 @@ struct KlyAnimMesh {
     KlyVec3 *positions, *normals;
     KlyVec4 *tangents;
     KlyVec2 *uvs;
+    KlyVec2 *uvs1;    /* optional: second UV set */
+    KlyVec4 *colors;  /* optional: vertex colours */
     uint32_t *indices;
     KlySubmesh *submeshes;
     KlyVertexSkin *skin, *skin2; /* skin2: influences 5-8, NULL when four are enough */
@@ -382,6 +384,8 @@ void kly_anim_mesh_destroy(KlyAnimMesh *m) {
     kly_free(m->normals);
     kly_free(m->tangents);
     kly_free(m->uvs);
+    kly_free(m->uvs1);
+    kly_free(m->colors);
     kly_free(m->indices);
     kly_free(m->submeshes);
     kly_free(m->skin);
@@ -467,6 +471,8 @@ KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc) {
         m->tangents[v] = g->tangents ? g->tangents[v] : kly_v4(1, 0, 0, 1);
         m->uvs[v] = g->uvs ? g->uvs[v] : kly_v2(0, 0);
     }
+    m->uvs1 = dup_array(g->uvs1, vc, sizeof(KlyVec2));
+    m->colors = dup_array(g->colors, vc, sizeof(KlyVec4));
     m->indices = dup_array(g->indices, g->index_count, sizeof(uint32_t));
     if (g->submeshes && g->submesh_count) {
         m->submesh_count = g->submesh_count;
@@ -613,7 +619,7 @@ uint64_t kly_anim_mesh_key(const KlyAnimMesh *m) { return m->id; }
 const char *kly_anim_mesh_name(const KlyAnimMesh *m) { return m->name; }
 KlyMeshData kly_anim_mesh_geometry(const KlyAnimMesh *m) {
     return (KlyMeshData){ .positions = m->positions, .normals = m->normals, .uvs = m->uvs, .tangents = m->tangents,
-                          .vertex_count = m->vertex_count, .indices = m->indices, .index_count = m->index_count, .submeshes = m->submeshes, .submesh_count = m->submesh_count };
+                          .uvs1 = m->uvs1, .colors = m->colors, .vertex_count = m->vertex_count, .indices = m->indices, .index_count = m->index_count, .submeshes = m->submeshes, .submesh_count = m->submesh_count };
 }
 const KlyVertexSkin *kly_anim_mesh_skin(const KlyAnimMesh *m) { return m->skin; }
 const KlyVertexSkin *kly_anim_mesh_skin2(const KlyAnimMesh *m) { return m->skin2; }
