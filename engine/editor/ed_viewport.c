@@ -223,6 +223,7 @@ static void extract(KlyEditor *ed) {
     EdSceneGpu *sg = ed_gpu_scene(ed->gpu);
     KlyWorld *w = ed->zones.world;
     if (!w || !ed->ecs) return;
+    ed_char_scene_begin(ed);
     uint32_t accent = th(ed)->colors[ED_COL_ACCENT];
     kly_vec_foreach(EdResident, r, &ed->zones.resident) {
         KlyWorld *rw = NULL;
@@ -266,7 +267,8 @@ static void extract(KlyEditor *ed) {
                     KlyMat4 pick = m;
                     const KlyStaticMesh *sm = kly_get(ed->ecs, e, KlyStaticMesh);
                     KlyAabb skb;
-                    if (ed_anim_scene_skin(ed, e, full, s->zones.len, selected, &skb)) {
+                    if (ed_anim_scene_skin(ed, e, full, s->zones.len, selected, &skb) ||
+                        (!kly_has(ed->ecs, e, KlySkinnedMesh) && ed_char_scene_skin(ed, e, full, s->zones.len, selected, &skb))) {
                         /* animated: skinned on the GPU with the preview's pose */
                         pick = kly_mat4_mul(full, kly_mat4_trs(kly_aabb_center(skb), kly_quat_identity(),
                                                                kly_v3_max(kly_v3_sub(skb.max, skb.min), kly_v3(0.01f, 0.01f, 0.01f))));

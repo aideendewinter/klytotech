@@ -3,6 +3,8 @@
  * randomize, presets saved as .kchar assets, and the baked preview.
  * Screenshots (KLY_EDITOR_SCREENSHOTS) of the panel. */
 #include "test_editor_util.h"
+#include "editor/ed_internal.h"
+#include "kly/anim.h"
 #include "kly/assets.h"
 #include "kly/character.h"
 #include "kly/editor_undo.h"
@@ -120,5 +122,64 @@ KLY_TEST(editor_char_panel_edits_with_undo) {
     KLY_EXPECT(!kly_editor_ui_find(t.ed, "May appear unclothed", NULL));
     kly_char_fini(&def);
     kly_char_fini(&rnd);
+    edt_fini(&t);
+}
+
+/* The viewport draws a character entity as its skinned mesh (no proxy
+ * box): baked through the runtime's path, re-baked by a skeletal edit,
+ * only re-weighted by a live shape edit made in the panel. */
+KLY_TEST(editor_char_viewport_draws_the_mesh) {
+    EdT t;
+    edt_init(&t, "char_viewport", 1400, 900, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Chars", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    install_base(kly_editor_project_root(t.ed));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity e = kly_editor_create_entity(t.ed, "Villager", kly_v3(4, 0, 4));
+    KLY_REQUIRE(e);
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.hair.style = KLY_CHAR_HAIR_LONG;
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.25f, 0.45f, 0.7f));
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.2f, 0.2f, 0.25f));
+    kly_char_copy(kly_ensure(ecs, e, KlyCharacter), &c);
+    kly_editor_select(t.ed, e);
+    KLY_REQUIRE(kly_editor_show_panel(t.ed, "Character", true));
+    KlyEditor *ed = t.ed;
+    ed->vp.cam.pos = kly_v3(4, 1.0f, 7.2f);
+    ed->vp.cam.yaw = 0;
+    ed->vp.cam.pitch = 0;
+    edt_frames(&t, 3);
+    const EdSceneSkin *sk = NULL;
+    kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) if (s->mat_count) sk = s;
+    KLY_REQUIRE(sk != NULL);
+    KLY_EXPECT(kly_anim_mesh_morph_count(sk->mesh) > 52); /* the expressions and the live shape targets */
+    uint64_t gen = sk->mesh_gen;
+    bool boxed = false;
+    kly_vec_foreach(EdSceneBox, b, &ed->scene.boxes) boxed = boxed || b->selected;
+    KLY_EXPECT(!boxed);
+    if (ed->gpu && ed_gpu_scene(ed->gpu)) KLY_EXPECT(ed_scene_gpu_stats(ed_gpu_scene(ed->gpu)).skinned >= 1);
+    if (t.px) edt_shot(&t, "character_viewport");
+    /* a live shape edit: the same mesh, new weights */
+    kly_get_mut(ecs, e, KlyCharacter)->shape.fat = 0.8f;
+    edt_frames(&t, 2);
+    sk = NULL;
+    kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) if (s->mat_count) sk = s;
+    KLY_REQUIRE(sk != NULL);
+    KLY_EXPECT(sk->mesh_gen == gen);
+    /* a skeletal edit: a new mesh */
+    kly_get_mut(ecs, e, KlyCharacter)->shape.hip_width = 0.8f;
+    edt_frames(&t, 2);
+    sk = NULL;
+    kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) if (s->mat_count) sk = s;
+    KLY_REQUIRE(sk != NULL);
+    KLY_EXPECT(sk->mesh_gen != gen);
+    if (t.px) edt_shot(&t, "character_viewport_edited");
+    /* without the character: back to a box */
+    kly_remove(ecs, e, KlyCharacter);
+    edt_frames(&t, 2);
+    uint32_t chars = 0;
+    kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) chars += s->mat_count != 0;
+    KLY_EXPECT_EQ_INT(chars, 0);
+    kly_char_fini(&c);
     edt_fini(&t);
 }
