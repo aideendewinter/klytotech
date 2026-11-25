@@ -4,6 +4,7 @@
  * render_frame.c, post-processing in render_post.c. */
 #include "render_internal.h"
 
+#include "kly/material.h"
 #include "kly/settings.h"
 
 #include <math.h>
@@ -133,6 +134,8 @@ KlyPipeline render_draw_pipeline(KlyRenderer *r, uint32_t kind, uint32_t key, ui
 }
 
 static void mat_shader_drop_pipelines(KlyRenderer *r, RenderMatShader *s) {
+    kly_rhi_pipeline_destroy(r->rhi, s->terrain_layer);
+    s->terrain_layer = (KlyPipeline){ 0 };
     for (uint32_t k = 0; k < RP_COUNT; k++)
         for (uint32_t v = 0; v < PK_COUNT; v++) {
             kly_rhi_pipeline_destroy(r->rhi, s->pipes[k][v]); /* deferred: frames in flight keep them */
@@ -178,6 +181,7 @@ uint32_t kly_renderer_material_shader_set(KlyRenderer *r, uint64_t key, const Kl
     s->failed = false;
     s->revision++;
     snprintf(s->name, sizeof s->name, "%s", desc && desc->name ? desc->name : "material");
+    s->flags = desc ? desc->flags : 0;
     if (!desc || !desc->spirv || desc->size < 20 || desc->size % 4) return h;
     s->spirv = kly_alloc(desc->size);
     memcpy(s->spirv, desc->spirv, desc->size);
@@ -200,6 +204,46 @@ void kly_renderer_material_shader_clear(KlyRenderer *r, uint64_t key) {
     s->tag = 0;
     s->failed = false;
     s->revision++;
+}
+
+static RenderGpuMaterial gpu_material(const KlyRenderer *r, const KlyMaterialDesc *d);
+
+KlyPipeline kly_renderer_terrain_layer_pipeline(KlyRenderer *r, uint32_t handle) {
+    if (!r || !handle || handle > r->mat_shaders.len) return (KlyPipeline){ 0 };
+    RenderMatShader *s = &r->mat_shaders.data[handle - 1];
+    if (!s->spirv || s->failed) return (KlyPipeline){ 0 };
+    if (!s->terrain_layer.id) {
+        char name[96];
+        snprintf(name, sizeof name, "%s:terrain layer", s->name);
+        /* weighted by the layer's splat weight, added over the terrain's own
+         * layers; depth from the terrain's pre-pass (same positions) */
+        s->terrain_layer = kly_rhi_graphics_pipeline_create(r->rhi, &(KlyGraphicsPipelineDesc){
+            .vs = { s->spirv, s->size, "vs_terrain_layer" }, .fs = { s->spirv, s->size, "fs_terrain_layer" },
+            .cull = KLY_CULL_BACK, .depth_compare = KLY_COMPARE_LESS_EQUAL, .depth_write = false, .color_count = 1,
+            .color_formats = { RENDER_HDR_FORMAT }, .blend = { KLY_BLEND_ADDITIVE }, .depth_format = r->depth_format,
+            .name = name });
+        if (!s->terrain_layer.id) kly_log_error("render: terrain-layer pipeline of \"%s\" failed", s->name);
+    }
+    return s->terrain_layer;
+}
+
+KlyBuffer kly_renderer_material_table(KlyRenderer *r, const KlyMaterialDesc *materials, uint32_t count) {
+    RenderGpuMaterial *mats = KLY_NEW_ARRAY(RenderGpuMaterial, count ? count : 1);
+    for (uint32_t m = 0; m < count; m++) mats[m] = gpu_material(r, &materials[m]);
+    KlyBuffer b = kly_rhi_buffer_create(r->rhi, &(KlyBufferDesc){ .size = sizeof(RenderGpuMaterial) * (count ? count : 1),
+                                                                  .usage = KLY_BUFFER_STORAGE, .name = "material table" });
+    if (b.id) kly_rhi_upload_buffer_now(r->rhi, b, 0, mats, sizeof(RenderGpuMaterial) * (count ? count : 1));
+    kly_free(mats);
+    return b;
+}
+
+uint32_t kly_renderer_draw_sampler(const KlyRenderer *r) { return kly_rhi_sampler_bindless(r->rhi, r->linear); }
+uint32_t kly_renderer_residency_table(const KlyRenderer *r) { return render_stream_table(r); }
+
+bool render_shader_animated(const KlyRenderer *r, uint32_t handle) {
+    if (!handle || handle > r->mat_shaders.len) return false;
+    const RenderMatShader *s = &r->mat_shaders.data[handle - 1];
+    return s->spirv && !s->failed && (s->flags & KLY_MATERIAL_SHADER_VERTEX_OFFSET) && (s->flags & KLY_MATERIAL_SHADER_USES_TIME);
 }
 
 bool kly_renderer_material_shader_ready(const KlyRenderer *r, uint32_t handle) {
@@ -489,6 +533,7 @@ KlyRenderZone *kly_renderer_zone_create(KlyRenderer *r, const KlyZoneBatch *b, c
     z->groups = upload(r, b->groups, (uint64_t)b->group_count * sizeof(KlyDrawGroup), 0, "zone groups");
     z->draws = upload(r, b->draws, (uint64_t)b->draw_count * sizeof(KlyDrawIndexedIndirect), KLY_BUFFER_INDIRECT, "zone draws");
     if (b->morph) z->morph = upload(r, b->morph, (uint64_t)b->vertex_count * sizeof(KlyGpuMorph), 0, "zone morph targets");
+    if (b->attrs) z->attrs = upload(r, b->attrs, (uint64_t)b->vertex_count * sizeof(KlyGpuVertexAttr), 0, "zone vertex attributes");
     if (b->item_lods) {
         z->item_lods = upload(r, b->item_lods, (uint64_t)b->item_count * 4, 0, "zone item lods");
         z->lod_groups = upload(r, b->lod_groups, (uint64_t)b->lod_group_count * sizeof(KlyGpuLodGroup), 0, "zone lod groups");
@@ -527,10 +572,15 @@ KlyRenderZone *kly_renderer_zone_create(KlyRenderer *r, const KlyZoneBatch *b, c
     for (uint32_t gi = 0; gi < b->group_count; gi++) needed = KLY_MAX(needed, b->groups[gi].material + 1);
     RenderGpuMaterial *mats = KLY_NEW_ARRAY(RenderGpuMaterial, needed ? needed : 1);
     z->material_shaders = KLY_NEW_ARRAY(uint32_t, needed ? needed : 1);
+    z->material_pipeline = KLY_NEW_ARRAY(uint32_t, needed ? needed : 1);
+    z->material_params = KLY_NEW_ARRAY(KlyBuffer, needed ? needed : 1);
+    z->material_descs = KLY_NEW_ARRAY(KlyMaterialDesc, needed ? needed : 1);
     for (uint32_t m = 0; m < needed; m++) {
+        if (m < material_count) z->material_descs[m] = materials[m];
         if (m < material_count) {
             mats[m] = gpu_material(r, &materials[m]);
             z->material_shaders[m] = materials[m].shader;
+            z->material_pipeline[m] = materials[m].flags & KLY_RENDER_MATERIAL_PIPELINE_MASK;
         } else {
             KlyMaterialDesc magenta = { .base_color = { 1, 0, 1, 1 }, .roughness = 1, .base_color_texture = KLY_BINDLESS_NONE };
             mats[m] = gpu_material(r, &magenta);
@@ -552,16 +602,69 @@ void kly_renderer_zone_adopt_buffer(KlyRenderZone *z, KlyBuffer buffer) {
     if (z && buffer.id) kly_vec_push(&z->owned_buffers, buffer);
 }
 
+uint32_t kly_renderer_zone_material_count(const KlyRenderZone *z) { return z ? z->material_count : 0; }
+
+void kly_renderer_zone_set_material_keys(KlyRenderZone *z, const uint64_t *keys, uint32_t count) {
+    if (!z) return;
+    if (!z->material_keys) z->material_keys = KLY_NEW_ARRAY(uint64_t, z->material_count ? z->material_count : 1);
+    for (uint32_t i = 0; i < z->material_count; i++) z->material_keys[i] = i < count && keys ? keys[i] : 0;
+}
+
+bool kly_renderer_zone_material(const KlyRenderZone *z, uint32_t index, KlyMaterialDesc *out) {
+    if (!z || index >= z->material_count) return false;
+    *out = z->material_descs[index];
+    return true;
+}
+
+uint64_t kly_renderer_zone_material_key(const KlyRenderZone *z, uint32_t index) {
+    return z && z->material_keys && index < z->material_count ? z->material_keys[index] : 0;
+}
+
+void kly_renderer_zone_adopt_material_params(KlyRenderZone *z, uint32_t index, KlyBuffer buffer) {
+    if (!z || index >= z->material_count) {
+        if (z && buffer.id) kly_rhi_buffer_destroy(z->r->rhi, buffer);
+        return;
+    }
+    if (z->material_params[index].id) kly_rhi_buffer_destroy(z->r->rhi, z->material_params[index]); /* deferred past in-flight frames */
+    z->material_params[index] = buffer;
+}
+
+bool kly_renderer_zone_update_materials(KlyRenderZone *z, const KlyMaterialDesc *materials, uint32_t count) {
+    if (!z || !materials || count != z->material_count) return false;
+    KlyRenderer *r = z->r;
+    RenderGpuMaterial *mats = KLY_NEW_ARRAY(RenderGpuMaterial, count ? count : 1);
+    for (uint32_t m = 0; m < count; m++) {
+        KlyMaterialDesc d = materials[m];
+        /* draw groups are keyed by the flags the zone was cooked with */
+        d.flags = (d.flags & ~(uint32_t)KLY_RENDER_MATERIAL_PIPELINE_MASK) | z->material_pipeline[m];
+        mats[m] = gpu_material(r, &d);
+        z->material_shaders[m] = d.shader;
+        z->material_descs[m] = d;
+    }
+    /* a new table: frames in flight keep reading the old one, destroyed after them */
+    KlyBuffer nb = upload(r, mats, sizeof(RenderGpuMaterial) * (count ? count : 1), 0, "zone materials");
+    kly_free(mats);
+    if (!nb.id) return false;
+    kly_rhi_buffer_destroy(r->rhi, z->materials);
+    z->materials = nb;
+    return true;
+}
+
 void kly_renderer_zone_destroy(KlyRenderer *r, KlyRenderZone *z) {
     if (!z) return;
     KlyBuffer bufs[] = { z->vertices, z->indices, z->clusters, z->instances, z->items, z->item_groups, z->groups, z->draws, z->materials,
-                         z->draw_counts, z->item_lods, z->lod_groups, z->morph };
+                         z->draw_counts, z->item_lods, z->lod_groups, z->morph, z->attrs };
     for (size_t i = 0; i < KLY_ARRAY_COUNT(bufs); i++) kly_rhi_buffer_destroy(r->rhi, bufs[i]);
     kly_vec_foreach(uint64_t, g, &z->textures) kly_renderer_texture_release(r, *g);
     kly_vec_free(&z->textures);
     kly_vec_foreach(KlyBuffer, b, &z->owned_buffers) kly_rhi_buffer_destroy(r->rhi, *b);
     kly_vec_free(&z->owned_buffers);
     kly_free(z->material_shaders);
+    for (uint32_t m = 0; m < z->material_count; m++) kly_rhi_buffer_destroy(r->rhi, z->material_params[m]);
+    kly_free(z->material_params);
+    kly_free(z->material_pipeline);
+    kly_free(z->material_keys);
+    kly_free(z->material_descs);
     for (uint32_t i = 0; i < KLY_MAX_FRAMES_IN_FLIGHT; i++) {
         kly_rhi_buffer_destroy(r->rhi, z->dyn_instances[i]);
         kly_rhi_buffer_destroy(r->rhi, z->dyn_prev[i]);

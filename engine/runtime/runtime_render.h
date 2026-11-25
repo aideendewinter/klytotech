@@ -44,6 +44,11 @@ KlyRenderer *rt_render_renderer(const RtRender *r);
  * pipelines of graphs whose code changed (hot reload). Material parameter
  * changes reach zones uploaded afterwards. */
 void rt_render_materials_reload(RtRender *r);
+/* The asset library (materials for skinned meshes and characters). */
+KlySceneAssets *rt_render_scene(const RtRender *r);
+/* Rebuilds an uploaded zone's shader-graph materials (parameter blocks)
+ * from the library, after rt_render_materials_reload. */
+void rt_render_zone_refresh(RtRender *r, RtGpuZone *z);
 
 /* ---- any thread (the model library is immutable after creation) ---- */
 

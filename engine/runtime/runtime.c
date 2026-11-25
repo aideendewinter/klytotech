@@ -901,6 +901,7 @@ uint32_t kly_runtime_poll_assets(KlyRuntime *rt) {
     kly_assets_poll(rt->assets);
     KlyAssetType chr = (KlyAssetType)kly_char_register_importer();
     KlyAssetType graph = (KlyAssetType)kly_shader_graph_register_importers();
+    KlyAssetType kmat = (KlyAssetType)kly_shader_graph_material_type();
     uint32_t n = 0;
     bool graphs = false;
     KlyAssetEvent ev;
@@ -909,10 +910,18 @@ uint32_t kly_runtime_poll_assets(KlyRuntime *rt) {
         KlyAssetInfo info;
         if (ev.type == KLY_ASSET_COOKED && kly_assets_info(rt->assets, ev.ref, &info) && info.type == chr)
             rt_char_asset_cooked(rt, ev.ref);
-        if (ev.type == KLY_ASSET_COOKED && kly_assets_info(rt->assets, ev.ref, &info) && info.type == graph) graphs = true;
+        if (ev.type == KLY_ASSET_COOKED && kly_assets_info(rt->assets, ev.ref, &info) && (info.type == graph || info.type == kmat))
+            graphs = true;
     }
-    /* recooked shader graphs: their pipelines swap under the loaded zones */
-    if (graphs && rt->render) rt_render_materials_reload(rt->render);
+    /* recooked shader graphs and materials: pipelines swap and the loaded
+     * zones' parameter blocks are rebuilt (zones and HLODs alike) */
+    if (graphs && rt->render) {
+        rt_render_materials_reload(rt->render);
+        for (uint32_t i = 0; i < rt->render_zones.count; i++)
+            rt_render_zone_refresh(rt->render, (RtGpuZone *)(uintptr_t)rt->render_zones.values[i]);
+        rt_hlod_refresh_materials(rt);
+        rt_anim_refresh_materials(rt);
+    }
     return n;
 }
 
@@ -1029,6 +1038,7 @@ static void load_tilesets(KlyRuntime *rt) {
             } else {
                 t->name = kly_strdup(t->ts.name);
                 t->mesh_models = KLY_NEW_ARRAY(uint64_t, t->ts.tiles.len ? t->ts.tiles.len : 1);
+                t->mesh_materials = KLY_NEW_ARRAY(uint64_t, t->ts.tiles.len ? t->ts.tiles.len : 1);
                 kly_vec_push(&rt->tilesets, t);
             }
             kly_sb_free(&path);
@@ -1052,6 +1062,8 @@ static void resolve_tile_meshes(KlyRuntime *rt) {
         for (uint32_t i = 0; i < t->ts.tiles.len; ++i) {
             const char *mesh = t->ts.tiles.data[i].mesh;
             t->mesh_models[i] = mesh ? kly_assets_find(rt->assets, mesh) : 0;
+            const char *mat = t->ts.tiles.data[i].material;
+            t->mesh_materials[i] = mat ? kly_assets_find(rt->assets, mat) : 0;
         }
     }
 }
@@ -1367,6 +1379,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
         kly_tileset_free(&(*tp)->ts);
         kly_free((*tp)->name);
         kly_free((*tp)->mesh_models);
+        kly_free((*tp)->mesh_materials);
         kly_free(*tp);
     }
     kly_vec_free(&rt->tilesets);

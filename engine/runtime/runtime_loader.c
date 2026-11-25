@@ -177,7 +177,8 @@ static void tile_instance(void *user, int32_t x, int32_t y, int32_t z, uint32_t 
     uint8_t xf = c.xform & KLY_XFORM_MASK;
     KlyQuat rot = kly_quat_axis_angle(kly_v3(0, 1, 0), (float)(xf & KLY_XFORM_ROT_MASK) * (KLY_PI * 0.5f));
     KlyVec3 scale = kly_v3((xf & KLY_XFORM_MIRROR) ? -1.0f : 1.0f, 1, 1);
-    kly_vec_push(tc->out, (RtStaticInstance){ tc->t->mesh_models[c.tile], 0, kly_mat4_trs(pos, rot, scale), 0 });
+    kly_vec_push(tc->out, (RtStaticInstance){ tc->t->mesh_models[c.tile], 0, kly_mat4_trs(pos, rot, scale), 0,
+                                              tc->t->mesh_materials ? tc->t->mesh_materials[c.tile] : 0 });
 }
 
 static void grid_instances(const RtTileset *t, const KlyTileGrid *g, KlyDVec3 origin, RtInstanceVec *out) {
@@ -614,6 +615,15 @@ RtGpuZone *rt_hlod_gpu(KlyRuntime *rt, KlyHlodKey node) {
     if (!h || !h->batch) return NULL;
     if (!h->gpu) h->gpu = rt_render_upload(rt->render, h->batch);
     return h->gpu;
+}
+
+void rt_hlod_refresh_materials(KlyRuntime *rt) {
+    kly_mutex_lock(&rt->hlod_lock);
+    for (uint32_t i = 0; i < rt->hlod_handles.count; i++) {
+        RtHlodHandle *h = (RtHlodHandle *)(uintptr_t)rt->hlod_handles.values[i];
+        if (h && h->gpu) rt_render_zone_refresh(rt->render, h->gpu);
+    }
+    kly_mutex_unlock(&rt->hlod_lock);
 }
 
 /* ---- implicit zones ---- */

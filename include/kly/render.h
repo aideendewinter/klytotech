@@ -83,6 +83,12 @@ typedef struct KlyMeshData {
      * Drawn with KlyViewZone.morph, positions and normals blend towards it. */
     const KlyVec3 *morph_positions;
     const KlyVec3 *morph_normals;
+    /* Second UV set and vertex colours (linear RGBA), both optional: shader
+     * graphs read them (UV set 1, Vertex Color), the built-in shader
+     * multiplies base colour by the vertex colour (glTF COLOR_0). Without
+     * them a vertex has UV set 1 = its first set and white. */
+    const KlyVec2 *uvs1;
+    const KlyVec4 *colors;
     uint32_t vertex_count;
     const uint32_t *indices;
     uint32_t index_count;
@@ -151,6 +157,14 @@ typedef struct KlyGpuVertex {
     float u, v;
     uint32_t tangent_sign; /* 0 or 1: bitangent = cross(n, t) * (sign ? -1 : 1) */
 } KlyGpuVertex;
+
+/* 16 bytes. Per-vertex attributes beyond KlyGpuVertex (KlyMeshData.uvs1,
+ * .colors), a parallel stream that only zones with such meshes have:
+ * second UV set and the colour as unorm16x4 (r | g << 16, b | a << 16). */
+typedef struct KlyGpuVertexAttr {
+    float u1, v1;
+    uint32_t color_rg, color_ba;
+} KlyGpuVertexAttr;
 
 /* 64 bytes. Bounds in the space of the cluster's vertices (zone space for
  * merged geometry, mesh space for instanced meshes). */
@@ -240,8 +254,13 @@ typedef struct KlyZoneCookDesc {
     /* Mesh LODs: instanced meshes of at least lod_min_triangles (0 = 256)
      * get up to lod_levels - 1 simplified levels (meshoptimizer, about half
      * the triangles each, submesh borders kept so submeshes stay sealed).
-     * Every level is clusters and items of its own; culling draws, per
-     * instance, the coarsest level whose error projects within a pixel
+     * Merged (single-use) geometry gets the same per merged source (one
+     * submesh of one instance, simplified from its pre-transformed zone
+     * space vertices, with a LOD group of its own), so a large unique
+     * mesh coarsens with distance like a kit piece; morphing zones (world
+     * shifts) keep their merged geometry at level 0. Every level is
+     * clusters and items of its own; culling draws, per instance (merged:
+     * per source), the coarsest level whose error projects within a pixel
      * (KlyCullView.lod_scale, render.mesh_lod_bias). Static (unculled)
      * draws are level 0. 0 or 1 = no LODs. */
     uint32_t lod_levels;
@@ -271,6 +290,7 @@ typedef struct KlyZoneBatch {
     uint32_t entity_range_count;
     const uint32_t *item_lods;      /* per item (KLY_ITEM_NO_LOD: always drawn), NULL without LODs */
     const KlyGpuMorph *morph;       /* per vertex, NULL when no mesh morphs (vertices without a target: themselves) */
+    const KlyGpuVertexAttr *attrs;  /* per vertex, NULL when no mesh has a second UV set or colours */
     const KlyGpuLodGroup *lod_groups;
     uint32_t lod_group_count;
     uint32_t merged_mesh_count, instanced_mesh_count;
@@ -616,6 +636,10 @@ typedef struct KlyMaterialShaderDesc {
     size_t size;           /* bytes */
     uint64_t tag;          /* identifies the code (kly_material_shader_tag); 0 = hash of the SPIR-V */
     const char *name;      /* debug name */
+    /* KLY_MATERIAL_SHADER_* (kly/material.h): a vertex offset that uses
+     * time is animated, so the velocity pass draws its materials in every
+     * zone (motion vectors from the previous frame's offset) */
+    uint32_t flags;
 } KlyMaterialShaderDesc;
 
 /* Creates or replaces the shader of `key`; returns its handle (never 0).
@@ -637,6 +661,20 @@ KlyBuffer kly_renderer_material_params_create(KlyRenderer *r, const uint32_t *wo
 /* Bindless index of a material sampler (KLY_MATERIAL_SAMPLER_*). */
 uint32_t kly_renderer_material_sampler(const KlyRenderer *r, uint32_t which);
 
+/* Materials over geometry another system draws (terrain layers,
+ * kly/terrain_render.h): the shader's terrain-layer pipeline (entry points
+ * vs_terrain_layer / fs_terrain_layer of the material contract: terrain
+ * chunk vertices, the material's surface lit like a mesh and weighted by a
+ * splat layer, added into the HDR target, depth LESS_EQUAL without
+ * writing), 0 while the shader isn't available; a material table in the
+ * GPU layout the contract reads (caller owns the buffer); the draw sampler
+ * (linear repeat, render.anisotropy) and this frame's streamed-texture
+ * residency table (NONE without streaming) to pass along. */
+KlyPipeline kly_renderer_terrain_layer_pipeline(KlyRenderer *r, uint32_t shader);
+KlyBuffer kly_renderer_material_table(KlyRenderer *r, const KlyMaterialDesc *materials, uint32_t count);
+uint32_t kly_renderer_draw_sampler(const KlyRenderer *r);
+uint32_t kly_renderer_residency_table(const KlyRenderer *r);
+
 /* ---- Zones ------------------------------------------------------------------------- */
 
 /* Uploads a batch (blocking) with its material table. */
@@ -650,6 +688,22 @@ void kly_renderer_zone_adopt_textures(KlyRenderZone *z, const uint64_t *guids, u
 void kly_renderer_zone_adopt_buffer(KlyRenderZone *z, KlyBuffer buffer);
 void kly_renderer_zone_destroy(KlyRenderer *r, KlyRenderZone *z);
 KlyAabb kly_renderer_zone_bounds(const KlyRenderZone *z);
+
+/* Live material edits of an uploaded zone (hot reload of .kmat files):
+ * kly_renderer_zone_update_materials replaces the zone's material table
+ * (count must match): factors, textures, shader-graph shaders and
+ * parameter block indices. Pipeline flags (double-sided, alpha mask or
+ * blend) stay those the zone was cooked with, since its draw groups are
+ * keyed by them; frames in flight keep drawing the old table. A zone owns
+ * one parameter block per material (adopt_material_params destroys the
+ * one it replaces, after in-flight frames), and holds a caller key per
+ * material (the material asset it came from) for finding what to update. */
+uint32_t kly_renderer_zone_material_count(const KlyRenderZone *z);
+bool kly_renderer_zone_material(const KlyRenderZone *z, uint32_t index, KlyMaterialDesc *out);
+bool kly_renderer_zone_update_materials(KlyRenderZone *z, const KlyMaterialDesc *materials, uint32_t count);
+void kly_renderer_zone_adopt_material_params(KlyRenderZone *z, uint32_t index, KlyBuffer buffer);
+void kly_renderer_zone_set_material_keys(KlyRenderZone *z, const uint64_t *keys, uint32_t count);
+uint64_t kly_renderer_zone_material_key(const KlyRenderZone *z, uint32_t index);
 
 /* GPU buffers of an uploaded zone, for systems that rewrite its geometry
  * on the GPU (skinning, anim_gpu.h). The zone keeps ownership. Vertices

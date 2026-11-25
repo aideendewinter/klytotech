@@ -12,7 +12,7 @@
 
 /* Bump an importer's version whenever its output for the same input
  * changes; that invalidates every asset it cooked. */
-#define IMPORTER_GLTF_VERSION 3u /* 2: skins, morphs, animations; 3: morph pairs (MPAR) too */
+#define IMPORTER_GLTF_VERSION 4u /* 2: skins, morphs, animations; 3: morph pairs (MPAR) too; 4: UVS1, COLR, MKMT */
 #define IMPORTER_IMAGE_VERSION 1u
 #define IMPORTER_AUDIO_VERSION 1u
 #define KMETA_VERSION 1
@@ -97,6 +97,9 @@ bool cook_audio(const CookInput *in, CookOutput *out);
 bool setting_bool(const KlyKdlNode *settings, const char *key, bool dflt);
 double setting_float(const KlyKdlNode *settings, const char *key, double dflt);
 
+/* The GUID of the asset at an absolute path under assets_dir ("." and ".."
+ * segments resolved), 0 when outside it or without a sidecar. */
+uint64_t assets_path_guid(const char *assets_dir, const char *abs_path);
 /* Reads the GUID from <assets_dir>/<rel>.kmeta, 0 if missing. */
 uint64_t assets_sidecar_guid(const char *assets_dir, const char *rel_path);
 

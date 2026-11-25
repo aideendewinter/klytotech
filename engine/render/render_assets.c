@@ -5,6 +5,8 @@
 
 #include "render_internal.h"
 
+#include "kly/thread.h"
+
 #include <stdio.h>
 
 /* A shader graph's compiled data and a material file, by asset GUID. */
@@ -38,7 +40,45 @@ struct KlySceneAssets {
     KlyVec(SceneShader) shaders;
     KlyVec(SceneMatFile) matfiles;
     uint64_t mat_gen;
+    /* Cooks and bakes read the tables on job threads; refreshes (main
+     * thread) wait until none is reading and keep new ones out meanwhile. */
+    KlyMutex lock;
+    KlyCond cond;
+    uint32_t readers;
+    bool writing;
 };
+
+static void lib_read_begin(const KlySceneAssets *ca) {
+    KlySceneAssets *a = (KlySceneAssets *)ca;
+    if (!a) return;
+    kly_mutex_lock(&a->lock);
+    while (a->writing) kly_cond_wait(&a->cond, &a->lock);
+    a->readers++;
+    kly_mutex_unlock(&a->lock);
+}
+
+static void lib_read_end(const KlySceneAssets *ca) {
+    KlySceneAssets *a = (KlySceneAssets *)ca;
+    if (!a) return;
+    kly_mutex_lock(&a->lock);
+    if (--a->readers == 0) kly_cond_broadcast(&a->cond);
+    kly_mutex_unlock(&a->lock);
+}
+
+static void lib_write_begin(KlySceneAssets *a) {
+    kly_mutex_lock(&a->lock);
+    while (a->writing) kly_cond_wait(&a->cond, &a->lock);
+    a->writing = true;
+    while (a->readers) kly_cond_wait(&a->cond, &a->lock);
+    kly_mutex_unlock(&a->lock);
+}
+
+static void lib_write_end(KlySceneAssets *a) {
+    kly_mutex_lock(&a->lock);
+    a->writing = false;
+    kly_cond_broadcast(&a->cond);
+    kly_mutex_unlock(&a->lock);
+}
 
 enum { TEX_BASE, TEX_NORMAL, TEX_MR, TEX_EMISSIVE, TEX_OCCLUSION, TEX_COUNT };
 
@@ -157,7 +197,7 @@ static bool map_material_asset(KlySceneAssets *a, const KlyAssetInfo *info, bool
     return ok;
 }
 
-static uint32_t map_new_models(KlySceneAssets *a) {
+static uint32_t map_new_models(KlySceneAssets *a, bool models) {
     if (!a->db) return 0;
     uint32_t changed = 0;
     KlyAssetType graph_type = kly_assets_registered_type("kgraph"), mat_type = kly_assets_registered_type("kmat");
@@ -167,7 +207,7 @@ static uint32_t map_new_models(KlySceneAssets *a) {
         if (info.type == KLY_ASSET_IMAGE) note_image(a, &info);
         if (graph_type != KLY_ASSET_UNKNOWN && info.type == graph_type) changed += map_material_asset(a, &info, true);
         if (mat_type != KLY_ASSET_UNKNOWN && info.type == mat_type) changed += map_material_asset(a, &info, false);
-        if (info.type != KLY_ASSET_MODEL) continue;
+        if (info.type != KLY_ASSET_MODEL || !models) continue;
         uint64_t have = kly_map_get_or(&a->index, info.ref, 0);
         if (have && a->models.data[have - 1].view.header->cook_key == info.cook_key) continue;
         SceneModel m = { .guid = info.ref };
@@ -191,7 +231,9 @@ static uint32_t map_new_models(KlySceneAssets *a) {
 KlySceneAssets *kly_scene_assets_create(KlyAssetDb *db) {
     KlySceneAssets *a = KLY_NEW(KlySceneAssets);
     a->db = db;
-    map_new_models(a);
+    kly_mutex_init(&a->lock);
+    kly_cond_init(&a->cond);
+    map_new_models(a, true);
     return a;
 }
 
@@ -207,10 +249,26 @@ void kly_scene_assets_destroy(KlySceneAssets *a) {
     kly_vec_free(&a->shaders);
     kly_vec_foreach(SceneMatFile, m, &a->matfiles) kly_material_file_free(&m->file);
     kly_vec_free(&a->matfiles);
+    kly_cond_destroy(&a->cond);
+    kly_mutex_destroy(&a->lock);
     kly_free(a);
 }
 
-uint32_t kly_scene_assets_refresh(KlySceneAssets *a) { return map_new_models(a); }
+uint32_t kly_scene_assets_refresh(KlySceneAssets *a) {
+    if (!a) return 0;
+    lib_write_begin(a);
+    uint32_t n = map_new_models(a, true);
+    lib_write_end(a);
+    return n;
+}
+
+uint32_t kly_scene_assets_refresh_materials(KlySceneAssets *a) {
+    if (!a) return 0;
+    lib_write_begin(a);
+    uint32_t n = map_new_models(a, false);
+    lib_write_end(a);
+    return n;
+}
 
 static const SceneModel *model(const KlySceneAssets *a, uint64_t guid) {
     uint64_t i = kly_map_get_or(&a->index, guid, 0);
@@ -227,6 +285,9 @@ const KlyMaterialFile *kly_scene_assets_material(const KlySceneAssets *a, uint64
     SceneMatFile *m = a ? find_matfile(a, material) : NULL;
     return m ? &m->file : NULL;
 }
+
+uint32_t kly_scene_assets_shader_count(const KlySceneAssets *a) { return a ? a->shaders.len : 0; }
+uint64_t kly_scene_assets_shader_at(const KlySceneAssets *a, uint32_t i) { return a && i < a->shaders.len ? a->shaders.data[i].guid : 0; }
 
 const KlyMaterialShaderData *kly_scene_assets_shader(const KlySceneAssets *a, uint64_t graph) {
     SceneShader *s = a ? find_shader(a, graph) : NULL;
@@ -290,7 +351,8 @@ uint32_t kly_scene_assets_apply_shader(KlySceneAssets *a, KlyRenderer *r, uint64
     if (h && kly_renderer_material_shader_tag(r, h) == tag) return h;
     char name[48];
     snprintf(name, sizeof name, "graph %016llx", (unsigned long long)graph);
-    return kly_renderer_material_shader_set(r, graph, &(KlyMaterialShaderDesc){ s->data.spirv, s->data.spirv_size, tag, name });
+    return kly_renderer_material_shader_set(r, graph,
+                                            &(KlyMaterialShaderDesc){ s->data.spirv, s->data.spirv_size, tag, name, s->data.flags });
 }
 uint32_t kly_scene_assets_model_count(const KlySceneAssets *a) { return a ? a->models.len : 0; }
 
@@ -394,6 +456,8 @@ typedef struct MeshArrays {
     KlyVec(KlyVec3) mpos, mnrm; /* the morph pair's shape (world shifts), parallel to pos */
     KlyVec(KlyVec2) uv;
     KlyVec(KlyVec4) tan;
+    KlyVec(KlyVec2) uv1;   /* parallel to pos when the model has a second UV set */
+    KlyVec(KlyVec4) col;   /* parallel to pos when the model has vertex colours */
     KlyVec(uint32_t) idx;
     KlyVec(KlySubmesh) subs;
 } MeshArrays;
@@ -405,11 +469,23 @@ static void arrays_free(MeshArrays *a) {
     kly_vec_free(&a->mnrm);
     kly_vec_free(&a->uv);
     kly_vec_free(&a->tan);
+    kly_vec_free(&a->uv1);
+    kly_vec_free(&a->col);
     kly_vec_free(&a->idx);
     kly_vec_free(&a->subs);
 }
 
-static bool mesh_arrays(const SceneModel *m, uint32_t mesh, MatTable *mt, MeshArrays *a, uint32_t override_mat) {
+/* The material of a model's submesh: a shader-graph material its glTF
+ * material names (MKMT) when the library has it, else its own. */
+static uint32_t submesh_material(MatTable *mt, const KlySceneAssets *lib, const SceneModel *m, int32_t index) {
+    const KlyModelView *v = &m->view;
+    uint64_t kmat = v->material_kmat && index >= 0 && (uint32_t)index < v->material_count ? v->material_kmat[index] : 0;
+    if (kmat && kly_scene_assets_has_material(lib, kmat)) return override_material(mt, lib, kmat);
+    return material(mt, m, index);
+}
+
+static bool mesh_arrays(const KlySceneAssets *lib, const SceneModel *m, uint32_t mesh, MatTable *mt, MeshArrays *a,
+                        uint32_t override_mat) {
     const KlyModelView *v = &m->view;
     if (mesh >= v->mesh_count) return false;
     const KlyCookedMesh *cm = &v->meshes[mesh];
@@ -423,6 +499,9 @@ static bool mesh_arrays(const SceneModel *m, uint32_t mesh, MatTable *mt, MeshAr
             kly_vec_push(&a->nrm, kly_v3(cv->normal[0], cv->normal[1], cv->normal[2]));
             kly_vec_push(&a->uv, kly_v2(cv->uv[0], cv->uv[1]));
             kly_vec_push(&a->tan, kly_v4(cv->tangent[0], cv->tangent[1], cv->tangent[2], cv->tangent[3]));
+            uint32_t vi = sm->base_vertex + i;
+            if (v->uv1) kly_vec_push(&a->uv1, kly_v2(v->uv1[vi * 2], v->uv1[vi * 2 + 1]));
+            if (v->colors) kly_vec_push(&a->col, kly_v4(v->colors[vi * 4], v->colors[vi * 4 + 1], v->colors[vi * 4 + 2], v->colors[vi * 4 + 3]));
         }
         uint32_t first = a->idx.len;
         for (uint32_t i = 0; i < sm->index_count && sm->first_index + i < v->index_count; ++i) {
@@ -430,7 +509,7 @@ static bool mesh_arrays(const SceneModel *m, uint32_t mesh, MatTable *mt, MeshAr
             if (ix >= sm->vertex_count) ix = 0; /* malformed: keep the cook's range checks happy */
             kly_vec_push(&a->idx, ix + base);
         }
-        uint32_t mat = override_mat != UINT32_MAX ? override_mat : material(mt, m, sm->material);
+        uint32_t mat = override_mat != UINT32_MAX ? override_mat : submesh_material(mt, lib, m, sm->material);
         kly_vec_push(&a->subs, (KlySubmesh){ first, a->idx.len - first, mat });
     }
     /* the morph pair (verified at import: same submeshes, vertex counts and order) */
@@ -458,6 +537,8 @@ static KlyMeshData arrays_view(const MeshArrays *a) {
     bool morph = a->mpos.len && a->mpos.len == a->pos.len;
     return (KlyMeshData){ .positions = a->pos.data, .normals = a->nrm.data, .uvs = a->uv.data, .tangents = a->tan.data,
                           .morph_positions = morph ? a->mpos.data : NULL, .morph_normals = morph ? a->mnrm.data : NULL,
+                          .uvs1 = a->uv1.len == a->pos.len && a->uv1.len ? a->uv1.data : NULL,
+                          .colors = a->col.len == a->pos.len && a->col.len ? a->col.data : NULL,
                           .vertex_count = a->pos.len, .indices = a->idx.data, .index_count = a->idx.len,
                           .submeshes = a->subs.data, .submesh_count = a->subs.len };
 }
@@ -483,7 +564,7 @@ static void mesh_set_build(const KlySceneAssets *a, const KlySceneInstance *inst
             MeshArrays ar = { 0 };
             const SceneModel *m = a ? model(a, inst[i].model) : NULL;
             uint32_t om = over ? override_material(&ms->mt, a, inst[i].material) : UINT32_MAX;
-            if (m && mesh_arrays(m, inst[i].mesh, &ms->mt, &ar, om)) {
+            if (m && mesh_arrays(a, m, inst[i].mesh, &ms->mt, &ar, om)) {
                 kly_vec_push(&ms->arrays, ar);
                 kly_vec_push(&ms->keys, key);
                 found = ms->arrays.len - 1;
@@ -519,7 +600,16 @@ static KlyMaterialDesc *plain_descs(const SceneMaterial *m, uint32_t n) {
 
 /* ---- batches ---- */
 
+static KlySceneBatch *scene_cook(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count);
+
 KlySceneBatch *kly_scene_cook(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count) {
+    lib_read_begin(a);
+    KlySceneBatch *b = scene_cook(a, inst, count);
+    lib_read_end(a);
+    return b;
+}
+
+static KlySceneBatch *scene_cook(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count) {
     MeshSet ms;
     mesh_set_build(a, inst, count, &ms);
     KlyVec(KlyCookMesh) meshes = { 0 };
@@ -696,8 +786,19 @@ KlySceneHlod *kly_scene_hlod_bake(const KlySceneAssets *a, const KlySceneInstanc
     return kly_scene_hlod_bake_parts(a, inst, count, NULL, 0);
 }
 
+static KlySceneHlod *hlod_bake_parts(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count,
+                                     const KlySceneMeshPart *parts, uint32_t part_count);
+
 KlySceneHlod *kly_scene_hlod_bake_parts(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count,
                                         const KlySceneMeshPart *parts, uint32_t part_count) {
+    lib_read_begin(a);
+    KlySceneHlod *h = hlod_bake_parts(a, inst, count, parts, part_count);
+    lib_read_end(a);
+    return h;
+}
+
+static KlySceneHlod *hlod_bake_parts(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count,
+                                     const KlySceneMeshPart *parts, uint32_t part_count) {
     MeshSet ms;
     mesh_set_build(a, inst, count, &ms);
     KlyVec(KlyHlodSource) src = { 0 };
@@ -924,10 +1025,34 @@ static uint32_t param_texture(void *user, uint64_t image, bool linear) {
     return texture_ref(p->a, p->r, p->atlas, image, linear, p->refs);
 }
 
+/* A shader-graph material's shader and parameter block (main thread):
+ * d gets the shader handle and the block's bindless index; *pb the block
+ * (0 = defaults, none needed). False when the material or its graph is
+ * unknown (d untouched). */
+static bool graph_material_upload(KlySceneAssets *a, KlyRenderer *r, uint64_t kmat, const SceneAtlas *atlas,
+                                  KlyMaterialDesc *d, U64Vec *refs, KlyBuffer *pb) {
+    *pb = (KlyBuffer){ 0 };
+    const KlyMaterialFile *mf = kmat ? kly_scene_assets_material(a, kmat) : NULL;
+    const KlyMaterialShaderData *sh = mf ? kly_scene_assets_shader(a, mf->shader) : NULL;
+    if (!sh) return false;
+    d->shader = kly_scene_assets_apply_shader(a, r, mf->shader);
+    d->params = KLY_BINDLESS_NONE;
+    if (sh->param_words) {
+        uint32_t *words = KLY_NEW_ARRAY(uint32_t, sh->param_words);
+        ParamTex pt = { a, r, atlas, refs };
+        kly_material_params_pack(sh, mf, param_texture, &pt, words);
+        *pb = kly_renderer_material_params_create(r, words, sh->param_words);
+        kly_free(words);
+        if (pb->id) d->params = kly_rhi_buffer_bindless(kly_renderer_rhi(r), *pb);
+    }
+    return true;
+}
+
 KlyRenderZone *kly_scene_upload(KlySceneAssets *a, KlyRenderer *r, const KlySceneBatch *b) {
     if (!a || !r || !b) return NULL;
     U64Vec refs = { 0 };
-    KlyVec(KlyBuffer) params = { 0 };
+    KlyBuffer *params = KLY_NEW_ARRAY(KlyBuffer, b->mat_count ? b->mat_count : 1);
+    uint64_t *keys = KLY_NEW_ARRAY(uint64_t, b->mat_count ? b->mat_count : 1);
     KlyMaterialDesc *descs = KLY_NEW_ARRAY(KlyMaterialDesc, b->mat_count ? b->mat_count : 1);
     for (uint32_t i = 0; i < b->mat_count; i++) {
         const SceneMaterial *sm = &b->mats[i];
@@ -945,34 +1070,74 @@ KlyRenderZone *kly_scene_upload(KlySceneAssets *a, KlyRenderer *r, const KlyScen
             d->texture_mask |= bits[t];
         }
         /* shader-graph material: its graph's shader and a parameter block */
-        const KlyMaterialFile *mf = sm->material ? kly_scene_assets_material(a, sm->material) : NULL;
-        const KlyMaterialShaderData *sh = mf ? kly_scene_assets_shader(a, mf->shader) : NULL;
-        if (sh) {
-            d->shader = kly_scene_assets_apply_shader(a, r, mf->shader);
-            d->params = KLY_BINDLESS_NONE;
-            if (sh->param_words) {
-                uint32_t *words = KLY_NEW_ARRAY(uint32_t, sh->param_words);
-                ParamTex pt = { a, r, &b->atlas, &refs };
-                kly_material_params_pack(sh, mf, param_texture, &pt, words);
-                KlyBuffer pb = kly_renderer_material_params_create(r, words, sh->param_words);
-                kly_free(words);
-                if (pb.id) {
-                    kly_vec_push(&params, pb);
-                    d->params = kly_rhi_buffer_bindless(kly_renderer_rhi(r), pb);
-                }
-            }
-        }
+        keys[i] = sm->material;
+        graph_material_upload(a, r, sm->material, &b->atlas, d, &refs, &params[i]);
     }
     KlyRenderZone *z = kly_renderer_zone_create(r, &b->batch, descs, b->mat_count);
     if (z) {
         kly_renderer_zone_adopt_textures(z, refs.data, refs.len);
-        kly_vec_foreach(KlyBuffer, pb, &params) kly_renderer_zone_adopt_buffer(z, *pb);
+        for (uint32_t i = 0; i < b->mat_count; i++) kly_renderer_zone_adopt_material_params(z, i, params[i]);
+        kly_renderer_zone_set_material_keys(z, keys, b->mat_count);
     } else {
         kly_vec_foreach(uint64_t, k, &refs) kly_renderer_texture_release(r, *k);
-        kly_vec_foreach(KlyBuffer, pb, &params) kly_rhi_buffer_destroy(kly_renderer_rhi(r), *pb);
+        for (uint32_t i = 0; i < b->mat_count; i++) kly_rhi_buffer_destroy(kly_renderer_rhi(r), params[i]);
     }
-    kly_vec_free(&params);
+    kly_free(params);
+    kly_free(keys);
     kly_vec_free(&refs);
     kly_free(descs);
     return z;
+}
+
+bool kly_scene_material_upload(KlySceneAssets *a, KlyRenderer *r, uint64_t kmat, KlyMaterialDesc *d, KlyBuffer *params,
+                               KlySceneTextureRefs *refs) {
+    *params = (KlyBuffer){ 0 };
+    if (!a || !r || !kmat || !kly_scene_assets_has_material(a, kmat)) return false;
+    U64Vec rv = { 0 };
+    SceneAtlas none = { 0 };
+    KlyMaterialDesc gd = graph_material(a, kmat).desc;
+    bool ok = graph_material_upload(a, r, kmat, &none, &gd, &rv, params);
+    if (ok) *d = gd;
+    if (refs) {
+        for (uint32_t i = 0; i < rv.len; i++) {
+            if (refs->count == refs->cap) {
+                refs->cap = refs->cap ? refs->cap * 2 : 8;
+                uint64_t *k = KLY_NEW_ARRAY(uint64_t, refs->cap);
+                if (refs->count) memcpy(k, refs->keys, sizeof(uint64_t) * refs->count);
+                kly_free(refs->keys);
+                refs->keys = k;
+            }
+            refs->keys[refs->count++] = rv.data[i];
+        }
+    } else {
+        kly_vec_foreach(uint64_t, k, &rv) kly_renderer_texture_release(r, *k);
+    }
+    kly_vec_free(&rv);
+    return ok;
+}
+
+uint32_t kly_scene_zone_refresh_materials(KlySceneAssets *a, KlyRenderer *r, KlyRenderZone *z) {
+    if (!a || !r || !z) return 0;
+    uint32_t n = kly_renderer_zone_material_count(z), changed = 0;
+    KlyMaterialDesc *descs = KLY_NEW_ARRAY(KlyMaterialDesc, n ? n : 1);
+    U64Vec refs = { 0 };
+    SceneAtlas none = { 0 };
+    for (uint32_t i = 0; i < n; i++) {
+        kly_renderer_zone_material(z, i, &descs[i]);
+        uint64_t kmat = kly_renderer_zone_material_key(z, i);
+        if (!kmat) continue;
+        /* the material's current graph: its fallback factors, shader and block */
+        SceneMaterial gm = graph_material(a, kmat);
+        KlyMaterialDesc d = gm.desc;
+        KlyBuffer pb;
+        if (!graph_material_upload(a, r, kmat, &none, &d, &refs, &pb)) continue;
+        descs[i] = d;
+        kly_renderer_zone_adopt_material_params(z, i, pb);
+        changed++;
+    }
+    if (changed) kly_renderer_zone_update_materials(z, descs, n);
+    kly_renderer_zone_adopt_textures(z, refs.data, refs.len);
+    kly_vec_free(&refs);
+    kly_free(descs);
+    return changed;
 }

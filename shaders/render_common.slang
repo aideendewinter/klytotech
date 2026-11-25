@@ -168,7 +168,7 @@ public static const uint VIEW_FOG_DIMS = 1056;    // froxels x, y, slices, tile 
 public static const uint VIEW_FOG_Z = 1072;       // near, far, scale, bias of the exponential slices
 public static const uint VIEW_AO = 1088;          // radius (m), power, AO texture w, h
 public static const uint VIEW_SHADOW_OFFSET = 1104;
-public static const uint VIEW_TIME = 1120;        // presentation seconds, delta, frame, 0
+public static const uint VIEW_TIME = 1120;        // presentation seconds, the previous frame's (= now without history), frame, 0
 public static const uint VIEW_CAMERA = 1136;      // xyz: the camera's world position relative to the view's anchor (doubles folded)
 public static const uint VIEW_SIZE = 1152;
 
@@ -242,7 +242,7 @@ public Material load_material(uint buffer, uint index) {
 }
 
 // Per-draw push constants shared by every mesh pass (DrawPush in
-// render_internal.h): 72 bytes.
+// render_internal.h): 80 bytes.
 public struct DrawPush {
     public uint view;
     public uint vertices;
@@ -260,7 +260,28 @@ public struct DrawPush {
     public uint textures;       // residency table of streamed textures (NONE without streaming)
     public uint morph;          // KlyGpuMorph[] per vertex (world-shift geometry morphing; NONE = none)
     public float morph_t;       // how far towards the morph target, 0..1
+    public uint attrs;          // KlyGpuVertexAttr[] per vertex (UV set 1, colour; NONE = set 0 and white)
+    public uint layer;          // terrain-layer draws: the tile's layer constants (material_entries.slang); NONE otherwise
 };
+
+// KlyGpuVertexAttr: 16 bytes (UV set 1, colour as unorm16x4).
+public struct VertexAttr {
+    public float2 uv1;
+    public float4 color;
+};
+
+public VertexAttr load_vertex_attr(uint buffer, uint index, float2 uv0) {
+    VertexAttr a;
+    if (buffer == 0xffffffffu) {
+        a.uv1 = uv0;
+        a.color = float4(1, 1, 1, 1);
+        return a;
+    }
+    uint4 w = buf(buffer).Load4(index * 16);
+    a.uv1 = asfloat(w.xy);
+    a.color = float4(float(w.z & 0xffffu), float(w.z >> 16), float(w.w & 0xffffu), float(w.w >> 16)) / 65535.0;
+    return a;
+}
 
 // World-shift geometry morphing: the vertex blended towards its target.
 public Vertex morph_vertex(Vertex v, uint morph, float t, uint vid) {
@@ -312,6 +333,7 @@ public struct MeshVsOut {
     public float3 tangent;
     public float tangent_sign;
     public float2 uv;
+    public float4 color;   // vertex colour (white without)
 };
 
 // Fullscreen triangle (post passes, sky).

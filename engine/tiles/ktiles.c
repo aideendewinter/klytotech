@@ -184,12 +184,15 @@ static bool tile_list(Parse *p, const KlyKdlNode *n, uint32_t first, KlyTileInde
 }
 
 static bool parse_tile_body(Parse *p, const KlyKdlNode *tn, KlyTileDef *t) {
-    static const char *const tile_props[] = { "layer", "mesh", "weight", "rotations", "mirror", NULL };
+    static const char *const tile_props[] = { "layer", "mesh", "material", "weight", "rotations", "mirror", NULL };
     if (!check_props(p, tn, tile_props, 1)) return false;
     bool bad = false;
     const char *mesh = prop_str(p, tn, "mesh", &bad);
     if (bad) return false;
     if (mesh && *mesh) t->mesh = kly_strdup(mesh);
+    const char *material = prop_str(p, tn, "material", &bad);
+    if (bad) return false;
+    if (material && *material) t->material = kly_strdup(material);
     int64_t w = t->weight, r = t->rotations;
     if (!prop_int(p, tn, "weight", 0, 1000000000, &w)) return false;
     if (!prop_int(p, tn, "rotations", 1, 4, &r)) return false;
@@ -540,6 +543,7 @@ void kly_tileset_write(const KlyTileset *ts, KlyStrBuf *out) {
         add_str_arg(&doc, n, t->name);
         kly_kdl_prop(&doc, n, "layer", kly_kdl_str(&doc, kly_tile_layer_name(t->layer)));
         if (t->mesh) kly_kdl_prop(&doc, n, "mesh", kly_kdl_str(&doc, t->mesh));
+        if (t->material) kly_kdl_prop(&doc, n, "material", kly_kdl_str(&doc, t->material));
         kly_kdl_prop(&doc, n, "weight", kly_kdl_int(t->weight));
         if (t->rotations != 1) kly_kdl_prop(&doc, n, "rotations", kly_kdl_int(t->rotations));
         if (t->mirror) kly_kdl_prop(&doc, n, "mirror", kly_kdl_bool(true));

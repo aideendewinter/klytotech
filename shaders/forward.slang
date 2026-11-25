@@ -1,7 +1,8 @@
 // Mesh passes: vertex pulling from the zone's storage buffers, one shared
 // vertex shader for the depth pre-pass, shadow maps and the lit passes
 // (identical positions, so lit passes test depth with LESS_EQUAL and don't
-// write it). fs_main is the BASIC path (Lambert); fs_depth only discards
+// write it). Vertex colours (glTF COLOR_0) multiply the base colour.
+// fs_main is the BASIC path (Lambert); fs_depth only discards
 // (alpha mask, cross-fade dither) for depth and shadow passes. The FULL
 // path's lit shader is in pbr.slang.
 import bindless;
@@ -23,6 +24,7 @@ MeshVsOut vs_main(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
     float det = dot(inst.r0.xyz, cross(inst.r1.xyz, inst.r2.xyz));
     o.tangent_sign = det < 0.0 ? -v.tangent_sign : v.tangent_sign;
     o.uv = v.uv;
+    o.color = load_vertex_attr(pc.attrs, vid, v.uv).color;
     return o;
 }
 
@@ -30,7 +32,7 @@ MeshVsOut vs_main(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
 float4 fs_main(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     if (dither_discard(pc, i.pos.xy)) discard;
     Material m = load_material(pc.materials, pc.material);
-    float4 base = m.base_color;
+    float4 base = m.base_color * i.color;
     if (m.base_tex != 0xffffffffu) base *= material_sample(pc.textures, m.base_tex, smp(pc.sampler), i.uv, float4(1, 1, 1, 1));
     if ((m.flags & MAT_ALPHA_MASK) != 0 && base.a < m.alpha_cutoff) discard;
     ViewData view = load_view(pc.view);
@@ -57,7 +59,7 @@ void fs_depth(MeshVsOut i) {
     if (dither_discard(pc, i.pos.xy)) discard;
     Material m = load_material(pc.materials, pc.material);
     if ((m.flags & MAT_ALPHA_MASK) != 0) {
-        float a = m.base_color.a;
+        float a = m.base_color.a * i.color.a;
         if (m.base_tex != 0xffffffffu) a *= material_sample(pc.textures, m.base_tex, smp(pc.sampler), i.uv, float4(1, 1, 1, 1)).a;
         if (a < m.alpha_cutoff) discard;
     }
@@ -78,6 +80,7 @@ struct VelocityOut {
     float4 cur;
     float4 prev;
     float2 uv;
+    float alpha; // vertex colour alpha (alpha mask)
 };
 
 [shader("vertex")]
@@ -94,6 +97,7 @@ VelocityOut vs_velocity(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstance
     o.cur = mat_point(load_mat(pc.view, VIEW_UNJIT_VP), world);
     o.prev = mat_point(load_mat(pc.view, VIEW_PREV_VP), prev_world);
     o.uv = v.uv;
+    o.alpha = load_vertex_attr(pc.attrs, vid, v.uv).color.a;
     return o;
 }
 
@@ -103,7 +107,7 @@ float2 fs_velocity(VelocityOut i) : SV_Target {
     if (i.pos.z > scene + 2.0 * fwidth(i.pos.z) + 1e-6) discard; // behind the visible surface
     Material m = load_material(pc.materials, pc.material);
     if ((m.flags & MAT_ALPHA_MASK) != 0) {
-        float a = m.base_color.a;
+        float a = m.base_color.a * i.alpha;
         if (m.base_tex != 0xffffffffu) a *= material_sample(pc.textures, m.base_tex, smp(pc.sampler), i.uv, float4(1, 1, 1, 1)).a;
         if (a < m.alpha_cutoff) discard;
     }

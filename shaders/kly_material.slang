@@ -57,6 +57,8 @@ public struct SgVertex {
     public float3 pos_os, normal_os, tangent_os;
     public float tangent_sign;
     public float2 uv;
+    public float2 uv1;        // second UV set (the first without one)
+    public float4 color;      // vertex colour (white without)
     public float3 pos_cs;     // camera-relative world position
     public float3 pos_ws;     // absolute world position (wrapped)
     public float3 normal_ws, tangent_ws, bitangent_ws;
@@ -68,6 +70,8 @@ public struct SgPixel {
     public SgMaterial m;
     public float3 pos_os, normal_os;
     public float2 uv;
+    public float2 uv1;
+    public float4 color;
     public float3 pos_cs, pos_ws;
     public float3 normal_ws;  // interpolated, facing the viewer
     public float3 tangent_ws, bitangent_ws;

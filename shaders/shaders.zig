@@ -32,6 +32,8 @@ pub const entries = [_]Entry{
     .{ .file = "material_default", .entry = "fs_mask", .stage = .fragment },
     .{ .file = "material_default", .entry = "vs_velocity", .stage = .vertex },
     .{ .file = "material_default", .entry = "fs_velocity", .stage = .fragment },
+    .{ .file = "material_default", .entry = "vs_terrain_layer", .stage = .vertex },
+    .{ .file = "material_default", .entry = "fs_terrain_layer", .stage = .fragment },
     .{ .file = "clusters", .entry = "cs_clusters", .stage = .compute },
     .{ .file = "post", .entry = "vs_fullscreen", .stage = .vertex },
     .{ .file = "post", .entry = "vs_far", .stage = .vertex },

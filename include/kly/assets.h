@@ -213,10 +213,24 @@ uint32_t kly_assets_model_references(const char *gltf_path, KlyPathList *out);
  *   ANIM  KlyCookedAnim[]                    optional: glTF animations
  *   ACHN  KlyCookedAnimChannel[]             optional: sampler channels
  *   AKEY  float[]                            optional: key times and values pool
+ *   UVS1  float[2][vertex_count]             optional: second UV set (TEXCOORD_1)
+ *   COLR  float[4][vertex_count]             optional: vertex colours (COLOR_0, linear RGBA)
+ *   MKMT  uint64_t[material_count]           optional: per material, the .kmat asset its
+ *                                            extras name ("kly_material"), 0 = none
  *   STRS  char[]                             string table; offset 0 is ""
- * Model files are format version 2 (KLY_COOKED_MODEL_VERSION; version 1
- * had no skin, morph or animation sections). The reader rejects any index
- * or range outside its section, so consumers index without checks.
+ * Model files are format version 3 (KLY_COOKED_MODEL_VERSION; version 2
+ * had no UVS1, COLR or MKMT sections and is still read, version 1 had no
+ * skin, morph or animation sections). Vertices of submeshes without a
+ * second UV set or colours hold their first UV set and white when another
+ * submesh has them (KLY_SUBMESH_HAS_UV1 / _HAS_COLOR say which). The
+ * reader rejects any index or range outside its section, so consumers
+ * index without checks.
+ *
+ * glTF materials can draw with a shader-graph material: extras
+ * `"kly_material": "<path>.kmat"` (relative to the .gltf's folder, or to
+ * assets/ with a leading '/') resolve to the material asset's GUID at
+ * import (MKMT); the renderer draws that material's shader on the
+ * primitives using it (render_assets.h).
  * Image files (kind 'IMAG'):
  *   IMGI  KlyCookedImageInfo[1]
  *   MIPS  KlyCookedMip[mip_count]            largest first
@@ -233,7 +247,7 @@ uint32_t kly_assets_model_references(const char *gltf_path, KlyPathList *out);
 #define KLY_COOKED_IMAGE KLY_FOURCC('I', 'M', 'A', 'G')
 #define KLY_COOKED_AUDIO KLY_FOURCC('A', 'U', 'D', 'I')
 #define KLY_COOKED_FORMAT_VERSION 1u /* image and audio files */
-#define KLY_COOKED_MODEL_VERSION 2u
+#define KLY_COOKED_MODEL_VERSION 3u
 
 typedef struct KlyCookedHeader {
     uint32_t magic;
@@ -283,6 +297,8 @@ enum {
     KLY_SUBMESH_HAS_TANGENTS = 1u << 1,  /* from the source, else generated */
     KLY_SUBMESH_SKINNED = 1u << 2,
     KLY_SUBMESH_PORTAL = 1u << 3,        /* this primitive is a portal face */
+    KLY_SUBMESH_HAS_UV1 = 1u << 4,       /* TEXCOORD_1 (UVS1) */
+    KLY_SUBMESH_HAS_COLOR = 1u << 5,     /* COLOR_0 (COLR) */
 };
 
 typedef struct KlyCookedMesh {
@@ -437,6 +453,12 @@ typedef struct KlyModelView {
     const float *anim_floats;
     uint32_t skin_count, joint_count, morph_count, morph_delta_count, morph_weight_count, anim_count,
         anim_channel_count, anim_float_count;
+    /* second UV set (2 floats per vertex) and vertex colours (4 floats per
+     * vertex, linear); NULL when no submesh has them */
+    const float *uv1;
+    const float *colors;
+    /* per material: the shader-graph material (.kmat GUID) its extras name, 0 = none; NULL when none does */
+    const uint64_t *material_kmat;
 } KlyModelView;
 
 /* ---- image ---- */

@@ -24,6 +24,16 @@
 #include <math.h>
 #include <stdlib.h>
 
+/* A terrain layer's shader-graph material, resolved for drawing. */
+typedef struct RtTerrainMat {
+    const KlyTerrain *terrain;
+    uint32_t layer;
+    uint64_t kmat, gen;       /* material and library generation it was built from */
+    KlyMaterialDesc desc;
+    KlyBuffer table, params;
+    KlySceneTextureRefs refs;
+} RtTerrainMat;
+
 struct RtRender {
     KlyRhi *rhi;
     KlyRenderer *renderer;
@@ -36,6 +46,7 @@ struct RtRender {
     const RtFrame *frame;     /* while a frame is being built (portal scenes) */
     KlyRenderSharedShadows main_shadows; /* the main view's cascades, this frame */
     KlyVec(KlyViewZone) scene_zones; /* reused per view: kly_render_add_view copies the list */
+    KlyVec(RtTerrainMat) terrain_mats;
     uint32_t live_zones;
     KlyBuffer readback;
     uint64_t readback_size;
@@ -130,6 +141,51 @@ typedef struct TerrainDraw {
     const KlyRenderView *view;
 } TerrainDraw;
 
+static void terrain_mat_free(RtRender *r, RtTerrainMat *m) {
+    kly_rhi_buffer_destroy(r->rhi, m->table);
+    kly_rhi_buffer_destroy(r->rhi, m->params);
+    for (uint32_t i = 0; i < m->refs.count; ++i) kly_renderer_texture_release(r->renderer, m->refs.keys[i]);
+    kly_free(m->refs.keys);
+    memset(m, 0, sizeof *m);
+}
+
+/* The terrain's layers with shader-graph materials, (re)built when the
+ * material or the library changed (main thread). */
+static uint32_t terrain_layer_materials(RtRender *r, const KlyTerrain *t, KlyTerrainLayerMaterial *out) {
+    const KlyTerrainSettings *s = kly_terrain_settings(t);
+    uint64_t gen = kly_scene_assets_material_generation(r->scene);
+    uint32_t n = 0;
+    for (uint32_t l = 0; l < s->layer_count && l < KLY_TERRAIN_MAX_LAYERS; ++l) {
+        uint64_t kmat = s->layers[l].material;
+        RtTerrainMat *m = NULL;
+        kly_vec_foreach(RtTerrainMat, it, &r->terrain_mats) if (it->terrain == t && it->layer == l) m = it;
+        if (!kmat) {
+            if (m) terrain_mat_free(r, m); /* stays in the list, empty */
+            continue;
+        }
+        if (!m) {
+            m = kly_vec_push_zero(&r->terrain_mats);
+            m->terrain = t;
+            m->layer = l;
+        }
+        if (m->kmat != kmat || m->gen != gen || !m->table.id) {
+            terrain_mat_free(r, m);
+            m->terrain = t;
+            m->layer = l;
+            m->kmat = kmat;
+            m->gen = gen;
+            m->desc = (KlyMaterialDesc){ .base_color = s->layers[l].color, .roughness = 0.9f, .base_color_texture = KLY_BINDLESS_NONE };
+            if (kly_scene_material_upload(r->scene, r->renderer, kmat, &m->desc, &m->params, &m->refs))
+                m->table = kly_renderer_material_table(r->renderer, &m->desc, 1);
+        }
+        if (!m->table.id || !m->desc.shader) continue;
+        out[n++] = (KlyTerrainLayerMaterial){ l, kly_renderer_terrain_layer_pipeline(r->renderer, m->desc.shader),
+                                              kly_rhi_buffer_bindless(r->rhi, m->table), 0, kly_renderer_draw_sampler(r->renderer),
+                                              kly_renderer_residency_table(r->renderer) };
+    }
+    return n;
+}
+
 /* The main view's hook: the terrain writes the depth pre-pass, casts into
  * the sun cascades and is shaded with the view's lights, shadows and AO in
  * the HDR image (before fog, TAA, bloom and tonemapping). */
@@ -158,6 +214,9 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
         KlyTerrainLighting l = { c->view_constants, c->lights, c->cluster_counts, c->cluster_indices, c->shadow_tiles,
                                  c->sun_shadows, c->local_shadows, c->ao };
         tv.lighting = c->view_constants.id ? &l : NULL;
+        KlyTerrainLayerMaterial lm[KLY_TERRAIN_MAX_LAYERS];
+        tv.layer_material_count = tv.lighting ? terrain_layer_materials(t->r, t->f->terrain, lm) : 0;
+        tv.layer_materials = lm;
         kly_terrain_render_add(g, t->r->terrain, t->f->terrain, &tv, c->color, c->depth, "terrain");
         break;
     }
@@ -165,7 +224,16 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
 }
 
 void rt_render_terrain_release(RtRender *r, const KlyTerrain *t) {
-    if (r) kly_terrain_renderer_release(r->terrain, t);
+    if (!r) return;
+    kly_terrain_renderer_release(r->terrain, t);
+    for (uint32_t i = 0; i < r->terrain_mats.len;) {
+        if (r->terrain_mats.data[i].terrain == t) {
+            terrain_mat_free(r, &r->terrain_mats.data[i]);
+            kly_vec_swap_remove(&r->terrain_mats, i);
+        } else {
+            i++;
+        }
+    }
 }
 
 const char *rt_render_shift_module(void) { return kly_render_shift_shader_module(); }
@@ -218,6 +286,8 @@ void rt_render_destroy(RtRender *r) {
     kly_rg_destroy(r->graph);
     kly_portal_renderer_destroy(r->portals);
     if (r->renderer) kly_view_history_destroy(r->renderer, r->history);
+    kly_vec_foreach(RtTerrainMat, m, &r->terrain_mats) terrain_mat_free(r, m);
+    kly_vec_free(&r->terrain_mats);
     kly_terrain_renderer_destroy(r->terrain);
     kly_ui_renderer_destroy(r->ui);
     kly_skin_gpu_destroy(r->skin);
@@ -234,29 +304,21 @@ KlySkinGpu *rt_render_skin(RtRender *r) { return r->skin; }
 KlyRenderer *rt_render_renderer(const RtRender *r) { return r->renderer; }
 
 void rt_render_materials_reload(RtRender *r) {
-    KlyAssetDb *db = kly_assets_current();
-    if (!r || !db) return;
-    /* Only the renderer's shaders change: the scene library stays as it
-     * was mapped, since zone cooks read it on job threads. */
-    for (uint32_t i = 0, n = kly_assets_count(db); i < n; i++) {
-        KlyAssetInfo info;
-        if (!kly_assets_at(db, i, &info) || info.cook_state != KLY_COOK_READY) continue;
-        uint32_t h = kly_renderer_material_shader_find(r->renderer, info.ref);
-        KlyMappedFile f;
-        if (!h || !kly_assets_map(db, info.ref, &f)) continue;
-        const void *payload;
-        size_t size;
-        KlyMaterialShaderData d;
-        if (kly_cooked_data_view(f.data, f.size, KLY_COOKED_SHADER_KIND, &payload, &size) &&
-            kly_material_shader_read(payload, size, &d)) {
-            uint64_t tag = kly_material_shader_tag(&d);
-            if (tag && tag != kly_renderer_material_shader_tag(r->renderer, h))
-                kly_renderer_material_shader_set(r->renderer, info.ref,
-                                                 &(KlyMaterialShaderDesc){ d.spirv, d.spirv_size, tag, info.path });
-            kly_material_shader_free(&d);
-        }
-        kly_cooked_unmap(&f);
+    if (!r || !r->scene) return;
+    /* recooked graphs and .kmat files into the library (it waits for cooks
+     * reading it on job threads), then every graph shader the renderer
+     * knows swaps to its new code */
+    kly_scene_assets_refresh_materials(r->scene);
+    for (uint32_t i = 0, n = kly_scene_assets_shader_count(r->scene); i < n; i++) {
+        uint64_t graph = kly_scene_assets_shader_at(r->scene, i);
+        if (kly_renderer_material_shader_find(r->renderer, graph)) kly_scene_assets_apply_shader(r->scene, r->renderer, graph);
     }
+}
+
+KlySceneAssets *rt_render_scene(const RtRender *r) { return r ? r->scene : NULL; }
+
+void rt_render_zone_refresh(RtRender *r, RtGpuZone *z) {
+    if (r && z) kly_scene_zone_refresh_materials(r->scene, r->renderer, (KlyRenderZone *)z);
 }
 
 /* ---- any thread: cooking and baking (kly/render_assets.h) ---- */

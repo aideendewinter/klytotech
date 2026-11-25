@@ -27,6 +27,7 @@ _Static_assert(sizeof(KlyGpuInstance) == 96, "KlyGpuInstance layout is shared wi
 _Static_assert(sizeof(KlyDrawItem) == 8, "KlyDrawItem layout is shared with shaders");
 _Static_assert(sizeof(KlyDrawGroup) == 24, "KlyDrawGroup layout is shared with shaders");
 _Static_assert(sizeof(KlyGpuMorph) == 16, "KlyGpuMorph layout is shared with shaders");
+_Static_assert(sizeof(KlyGpuVertexAttr) == 16, "KlyGpuVertexAttr layout is shared with shaders");
 
 /* Octahedral encoding of a unit vector as snorm16x2. */
 uint32_t render_oct_encode(KlyVec3 n);
@@ -87,7 +88,7 @@ typedef struct RenderGpuView {
     float fog_z[4];         /* near, far, slices / log(far / near), log(near) * that */
     float ao_params[4];     /* radius (m), power, AO texture w, h */
     float shadow_offset[4]; /* xyz: this view's camera in the shared cascades' space */
-    float time[4];          /* presentation seconds, 0, frame (as float), 0 */
+    float time[4];          /* presentation seconds, the previous frame's (= now without history), frame (as float), 0 */
     float camera[4];        /* the camera's absolute position, wrapped every RENDER_WORLD_WRAP m */
 } RenderGpuView;
 #define RENDER_WORLD_WRAP 4096.0
@@ -132,8 +133,10 @@ typedef struct DrawPush {
     uint32_t textures; /* residency table of streamed textures (NONE without streaming) */
     uint32_t morph;    /* the zone's KlyGpuMorph buffer (NONE without) */
     float morph_t;     /* KlyViewZone.morph */
+    uint32_t attrs;    /* the zone's KlyGpuVertexAttr buffer (NONE: UV set 1 = set 0, white) */
+    uint32_t layer;    /* terrain-layer draws: the tile's layer constants (kly/terrain_render.h); NONE otherwise */
 } DrawPush;
-_Static_assert(sizeof(DrawPush) == 72, "layout shared with shaders/render_common.slang");
+_Static_assert(sizeof(DrawPush) == 80, "layout shared with shaders/render_common.slang and engine/terrain/terrain_render.c");
 enum { DRAW_FADE_COMPLEMENT = 1, DRAW_FLIP = 2 };
 
 typedef struct CullPush {
@@ -210,8 +213,10 @@ typedef struct RenderMatShader {
     uint64_t tag;
     uint32_t revision;
     bool failed;     /* a pipeline failed to build: the materials fall back */
+    uint32_t flags;  /* KLY_MATERIAL_SHADER_* of the code (animated vertex offsets get motion vectors) */
     char name[64];
     KlyPipeline pipes[RP_COUNT][PK_COUNT];
+    KlyPipeline terrain_layer; /* kly_renderer_terrain_layer_pipeline */
 } RenderMatShader;
 
 struct KlyRenderer {
@@ -256,6 +261,7 @@ struct KlyRenderZone {
     KlyBuffer vertices, indices, clusters, instances, items, item_groups, groups, draws, materials;
     KlyBuffer item_lods, lod_groups; /* mesh LODs; 0 without */
     KlyBuffer morph; /* world-shift morph targets (KlyGpuMorph per vertex); 0 without */
+    KlyBuffer attrs; /* second UV set and colours (KlyGpuVertexAttr per vertex); 0 without */
     /* draw_count per group: static draws also go through draw-indirect-count,
      * since some drivers (lavapipe) keep the count buffer of an earlier
      * indirect-count draw for a later plain indirect draw */
@@ -266,6 +272,10 @@ struct KlyRenderZone {
     KlyAabb *group_bounds; /* zone space, per group (transparency sorting) */
     uint32_t *material_flags; /* per material, CPU copy */
     uint32_t *material_shaders; /* per material: shader-graph shader handle (0 = built-in) */
+    uint32_t *material_pipeline; /* per material: the pipeline flags it was cooked with */
+    uint64_t *material_keys;     /* per material: caller's key (kly_renderer_zone_set_material_keys), NULL = none */
+    KlyMaterialDesc *material_descs; /* per material: what it was created or last updated with */
+    KlyBuffer *material_params;  /* per material: an owned parameter block (0 = none) */
     KlyVec(KlyBuffer) owned_buffers; /* kly_renderer_zone_adopt_buffer */
     KlyAabb bounds;
     KlyVec(uint64_t) textures; /* adopted references */
@@ -299,6 +309,7 @@ struct KlyViewHistory {
     uint32_t width, height;
     KlyMat4 prev_vp_jit, prev_vp_unjit;
     KlyVec2 prev_jitter_ndc;
+    float prev_time_s; /* presentation time of the previous frame (animated vertex offsets) */
     KlyTexture taa[2];
     uint32_t taa_cur;
     bool taa_valid;
@@ -321,6 +332,9 @@ KlyPipeline render_mesh_pipeline(KlyRenderer *r, uint32_t kind, uint32_t key);
  * that is available, else the built-in one. */
 KlyPipeline render_draw_pipeline(KlyRenderer *r, uint32_t kind, uint32_t key, uint32_t shader);
 void render_material_shaders_destroy(KlyRenderer *r);
+/* A shader-graph shader whose vertex offset moves with time (drawn into
+ * the velocity pass wherever it is used). */
+bool render_shader_animated(const KlyRenderer *r, uint32_t handle);
 /* Rebuilds shadow variants (depth bias is pipeline state). */
 void render_material_shaders_reset_kind(KlyRenderer *r, uint32_t kind);
 
