@@ -124,6 +124,12 @@ typedef struct KlyMaterialDesc {
     float normal_scale;          /* 0 = 1 */
     float alpha_cutoff;          /* 0 = 0.5 */
     float occlusion_strength;    /* 0 = 1 */
+    /* Stylized skin shading (FULL path), both 0 = plain PBR. wrap (0..1)
+     * lets diffuse light wrap past the terminator with a warm tint, a soft
+     * subsurface look; toon (>= 2) quantises diffuse light into that many
+     * soft bands. */
+    float wrap;
+    float toon;
 } KlyMaterialDesc;
 
 /* ---- GPU data layouts (shared with shaders/render_common.slang) ---------- */

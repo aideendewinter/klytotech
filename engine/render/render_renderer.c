@@ -307,6 +307,8 @@ static RenderGpuMaterial gpu_material(const KlyMaterialDesc *d) {
         .emissive_tex = (mask & KLY_MATERIAL_TEX_EMISSIVE) ? d->emissive_texture : KLY_BINDLESS_NONE,
         .occlusion_tex = (mask & KLY_MATERIAL_TEX_OCCLUSION) ? d->occlusion_texture : KLY_BINDLESS_NONE,
         .occlusion_strength = d->occlusion_strength > 0 ? d->occlusion_strength : 1.0f,
+        .wrap = d->wrap > 0 ? (d->wrap < 1 ? d->wrap : 1.0f) : 0.0f,
+        .toon = d->toon >= 2 ? d->toon : 0.0f,
     };
 }
 

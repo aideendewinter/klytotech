@@ -69,6 +69,8 @@ float4 fs_pbr(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     surf.alpha = roughness * roughness;
     surf.n = n;
     surf.v = normalize(eye - i.world);
+    surf.wrap = m.wrap;
+    surf.toon = m.toon;
 
     float4x4 vm = load_mat(pc.view, VIEW_VIEW);
     float view_depth = -mat_point(vm, i.world).z;

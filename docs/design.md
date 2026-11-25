@@ -671,6 +671,19 @@ the same topology and skeleton conventions.
 Characters are reflected components, so their parameters can be animated (shape
 keys), saved in save games and edited in the inspector.
 
+**Implementation (v1).** `include/kly/character.h`, `engine/character/`. The
+base is a two-level Catmull-Clark subdivision of a ring cage swept along the
+skeleton, fitted to a smooth-union field of round cones, ellipsoids and
+rounded boxes; every parameter's range ends are refitted on the same topology
+into sparse morph targets (with joint and landmark deltas), plus the 52
+ARKit-named expressions. `klyto-charbase` (`zig build charbase`) writes the
+core and the separate anatomy file. A `KlyCharBaker` turns a `KlyCharacter`
+into vertex arrays with JOINTS_0/WEIGHTS_0, inverse binds, sparse morph
+targets, materials and RGBA8 textures; edits re-sum only the touched
+vertices and report what changed. Skin uses two material parameters
+(`KlyMaterialDesc.wrap`, `.toon`). Gates: anatomy only on adult bodies, and
+anatomical detail only with project, player and character all allowing it.
+
 ## Editor
 
 The editor is the game runtime plus editor-only systems and Dear ImGui panels, in one executable. You open a world, pick an active zone, and the editor loads that zone and its Full neighbours; everything else shows as LOD.

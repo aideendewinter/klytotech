@@ -5,6 +5,7 @@
 //!   zig build test -Dfilter=ecs        suites whose name contains "ecs"
 //!   zig build test -Dtest-filter=map   test cases whose name contains "map"
 //!   zig build -Doptimize=ReleaseFast   optimised build
+//!   zig build charbase                 generate the character base files
 //!
 //! Each engine module lists its sources and test suites in
 //! engine/<module>/module.zig and is added to `modules` below. Optional
@@ -41,6 +42,7 @@ const modules = .{
     @import("engine/portal/module.zig"),
     @import("engine/shift/module.zig"),
     @import("engine/terrain/module.zig"),
+    @import("engine/character/module.zig"),
     @import("engine/runtime/module.zig"),
 };
 
@@ -191,6 +193,22 @@ pub fn build(b: *std.Build) void {
         mod.linkLibrary(engine);
         media.use(mod);
         b.installArtifact(b.addExecutable(.{ .name = app[0], .root_module = mod }));
+    }
+
+    // ---- generated character base: files written at build time, never committed ----
+    const charbase_step = b.step("charbase", "Generate the character base files into <prefix>/share/klytotech/character");
+    {
+        const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+        mod.addIncludePath(b.path("include"));
+        mod.addCSourceFiles(.{ .files = &.{"apps/charbase/main.c"}, .flags = cflags });
+        mod.linkLibrary(engine);
+        media.use(mod);
+        const exe = b.addExecutable(.{ .name = "klyto-charbase", .root_module = mod });
+        b.installArtifact(exe);
+        const run = b.addRunArtifact(exe);
+        const dir = run.addOutputDirectoryArg("character");
+        const inst = b.addInstallDirectory(.{ .source_dir = dir, .install_dir = .prefix, .install_subdir = "share/klytotech/character" });
+        charbase_step.dependOn(&inst.step);
     }
 
     // ---- tests: tests/test_<suite>.c, one executable per suite ----

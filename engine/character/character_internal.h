@@ -1,0 +1,397 @@
+/* Character module internals: deterministic math, the parametric body
+ * model, the template mesh and the base. Shared by engine/character/ only. */
+#ifndef KLY_CHARACTER_INTERNAL_H
+#define KLY_CHARACTER_INTERNAL_H
+
+#include "kly/character.h"
+#include "kly/mem.h"
+
+/* ---- deterministic math ----------------------------------------------------
+ * libm transcendentals differ between C libraries, so everything that feeds
+ * a bake uses these (only +, -, *, / and sqrt, which IEEE fixes exactly). */
+
+float cm_sin(float x);
+float cm_cos(float x);
+float cm_atan2(float y, float x);
+float cm_acos(float x);
+float cm_exp(float x);
+float cm_log(float x);
+float cm_pow(float x, float y);
+float cm_cbrt(float x);
+static inline float cm_clamp(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
+static inline float cm_lerp(float a, float b, float t) { return a + (b - a) * t; }
+static inline float cm_saturate(float x) { return cm_clamp(x, 0.0f, 1.0f); }
+static inline float cm_smoothstep(float e0, float e1, float x) {
+    float t = cm_saturate((x - e0) / (e1 - e0));
+    return t * t * (3.0f - 2.0f * t);
+}
+static inline float cm_pos(float x) { return x > 0 ? x : 0; }
+static inline float cm_neg(float x) { return x < 0 ? -x : 0; }
+/* Rotation of v about a unit axis through the origin. */
+KlyVec3 cm_rotate(KlyVec3 v, KlyVec3 axis, float angle);
+/* Quaternion rotating unit a onto unit b (shortest arc). */
+KlyQuat cm_quat_between(KlyVec3 a, KlyVec3 b);
+KlyQuat cm_quat_axis_angle(KlyVec3 axis, float angle);
+/* Any unit vector perpendicular to n. */
+KlyVec3 cm_perp(KlyVec3 n);
+
+/* Hash-based gradient noise in [-1, 1] and fractal sums. */
+uint32_t cm_hash_u32(uint32_t x);
+uint32_t cm_hash3(int32_t x, int32_t y, int32_t z, uint32_t seed);
+float cm_hash_f(uint32_t h); /* [0, 1) */
+float cm_noise3(KlyVec3 p, uint32_t seed);
+float cm_fbm3(KlyVec3 p, uint32_t seed, int octaves);
+/* Cellular noise: distance to the nearest jittered feature point (cell
+ * size 1) and that point's hash. */
+float cm_cells3(KlyVec3 p, uint32_t seed, uint32_t *out_hash);
+
+/* ---- skeleton --------------------------------------------------------------- */
+
+enum {
+    J_ROOT, J_HIPS, J_SPINE, J_SPINE1, J_SPINE2, J_NECK, J_HEAD, J_JAW, J_EYE_L, J_EYE_R,
+    J_SHOULDER_L, J_ARM_L, J_FOREARM_L, J_HAND_L,
+    J_THUMB1_L, J_THUMB2_L, J_THUMB3_L, J_INDEX1_L, J_INDEX2_L, J_INDEX3_L, J_MIDDLE1_L, J_MIDDLE2_L,
+    J_MIDDLE3_L, J_RING1_L, J_RING2_L, J_RING3_L, J_PINKY1_L, J_PINKY2_L, J_PINKY3_L,
+    J_SHOULDER_R, J_ARM_R, J_FOREARM_R, J_HAND_R,
+    J_THUMB1_R, J_THUMB2_R, J_THUMB3_R, J_INDEX1_R, J_INDEX2_R, J_INDEX3_R, J_MIDDLE1_R, J_MIDDLE2_R,
+    J_MIDDLE3_R, J_RING1_R, J_RING2_R, J_RING3_R, J_PINKY1_R, J_PINKY2_R, J_PINKY3_R,
+    J_UPLEG_L, J_LEG_L, J_FOOT_L, J_TOE_L,
+    J_UPLEG_R, J_LEG_R, J_FOOT_R, J_TOE_R,
+    J_COUNT
+};
+#define J_SIDE_OFFSET (J_SHOULDER_R - J_SHOULDER_L) /* left arm joint + this = right */
+#define J_LEG_OFFSET (J_UPLEG_R - J_UPLEG_L)
+extern const int8_t char_joint_parent[J_COUNT];
+extern const char *const char_joint_names[J_COUNT];
+int32_t char_joint_mirror(int32_t j);
+
+/* Facial and body landmarks carried through every morph target (glasses,
+ * hair and part placement read them at bake time). */
+enum {
+    L_HEAD_TOP, L_HEAD_CENTER, L_HEAD_BACK, L_CHIN, L_MOUTH, L_MOUTH_L, L_MOUTH_R, L_NOSE_TIP, L_NOSE_BRIDGE,
+    L_EAR_L, L_EAR_R, L_BROW, L_PUBIS, L_NIPPLE_L, L_NIPPLE_R, L_HEEL_L, L_HEEL_R, L_TOETIP_L, L_TOETIP_R,
+    L_FINGERTIP_L, L_FINGERTIP_R, L_JAW_L, L_JAW_R,
+    L_COUNT
+};
+
+/* ---- the parametric body model ------------------------------------------- */
+
+/* Shape parameter vector: every KLY_CHAR_SHAPE_PARAMS field, then the
+ * anatomy floats, in declaration order. */
+enum {
+#define CHAR_SP_ENUM_(f, ...) SP_##f,
+    KLY_CHAR_SHAPE_PARAMS(CHAR_SP_ENUM_) KLY_CHAR_ANATOMY_PARAMS(CHAR_SP_ENUM_)
+#undef CHAR_SP_ENUM_
+    SP_COUNT
+};
+#define SP_SHAPE_COUNT SP_chest_size
+
+/* Body part groups (primitive masks and cage face parts). */
+enum {
+    G_TORSO, G_NECK, G_HEAD, G_NOSE, G_EAR_L, G_EAR_R,
+    G_ARM_L, G_HAND_L, G_THUMB_L, G_INDEX_L, G_MIDDLE_L, G_RING_L, G_PINKY_L,
+    G_ARM_R, G_HAND_R, G_THUMB_R, G_INDEX_R, G_MIDDLE_R, G_RING_R, G_PINKY_R,
+    G_LEG_L, G_FOOT_L, G_LEG_R, G_FOOT_R, G_CHEST, G_MOUTH, G_EYE,
+    G_COUNT
+};
+#define GB(g) (1u << (g))
+
+typedef enum PrimKind { PRIM_CONE, PRIM_ELLIPSOID, PRIM_BOX } PrimKind;
+
+/* A shape primitive: round cone (a, b, ra, rb), ellipsoid (centre a, axes
+ * rotation, radii r) or rounded box (centre a, axes, half extents r,
+ * rounding ra). Combined with a polynomial smooth union of radius k. */
+typedef struct Prim {
+    uint8_t kind, group;
+    int8_t bone;
+    uint8_t op; /* 0 smooth union, 1 smooth subtraction */
+    float k;
+    KlyVec3 a, b;
+    float ra, rb;
+    KlyVec3 r;
+    KlyVec3 ax, ay, az; /* ellipsoid/box frame */
+    /* derived */
+    KlyVec3 bc;
+    float br; /* bounding sphere */
+} Prim;
+
+#define BODY_MAX_PRIMS 160
+
+typedef struct CharBody {
+    KlyVec3 joint[J_COUNT];
+    KlyVec3 tail[J_COUNT]; /* bone end points (direction and length) */
+    KlyVec3 land[L_COUNT];
+    float eye_radius;
+    Prim prims[BODY_MAX_PRIMS];
+    uint32_t prim_count;
+} CharBody;
+
+void body_eval(const float *sp, CharBody *out);
+void body_default_params(float *sp);
+float body_sdf(const CharBody *b, KlyVec3 p, uint32_t mask);
+float char_prim_sdf(const Prim *pr, KlyVec3 p);
+bool char_prim_equal(const Prim *a, const Prim *b);
+KlyVec3 body_sdf_grad(const CharBody *b, KlyVec3 p, uint32_t mask);
+/* First crossing from inside to outside along a ray (t in [0, tmax]); false
+ * if none (out = origin + dir * tmax). */
+bool body_ray(const CharBody *b, KlyVec3 o, KlyVec3 d, uint32_t mask, float tmax, KlyVec3 *out);
+/* Stature scale of an age (1 for adults). */
+float body_age_scale(float age);
+
+/* ---- polygon meshes (cage) and Catmull-Clark -------------------------------- */
+
+/* Face tags: part (G_*), band along a limb and labels. */
+enum {
+    FL_EYE_SOCKET = 1u << 0, FL_MOUTH_IN = 1u << 1, FL_LID_UPPER = 1u << 2, FL_LID_LOWER = 1u << 3,
+    FL_LIP_UPPER = 1u << 4, FL_LIP_LOWER = 1u << 5, FL_SIDE_R = 1u << 6, FL_SOLE = 1u << 7, FL_PALM = 1u << 8,
+    FL_SCALP = 1u << 9, FL_EYE_RIM = 1u << 10, FL_LIP_INNER = 1u << 11,
+};
+/* Faces whose vertices are placed analytically (never projected). */
+enum {
+    FL_ANALYTIC = FL_EYE_SOCKET | FL_MOUTH_IN | FL_LIP_INNER,
+};
+
+typedef struct FaceTag {
+    uint8_t part, band;
+    uint16_t flags;
+} FaceTag;
+
+typedef struct PolyMesh {
+    KlyVec(KlyVec3) pos;
+    KlyVec(uint32_t) fstart; /* face f: indices [fstart[f], fstart[f+1]) */
+    KlyVec(uint32_t) fidx;
+    KlyVec(FaceTag) ftag;
+    KlyVec(uint8_t) vfixed; /* vertices placed analytically (not projected) */
+} PolyMesh;
+
+void poly_init(PolyMesh *m);
+void poly_free(PolyMesh *m);
+uint32_t poly_vertex(PolyMesh *m, KlyVec3 p, bool fixed);
+uint32_t poly_face(PolyMesh *m, const uint32_t *idx, uint32_t n, FaceTag tag);
+static inline uint32_t poly_face_count(const PolyMesh *m) { return m->fstart.len ? m->fstart.len - 1 : 0; }
+/* Every edge is shared by exactly two faces with opposite directions. */
+bool poly_is_closed_manifold(const PolyMesh *m, uint32_t *bad_edges);
+
+/* An ordered vertex loop (limb cut rings). */
+typedef KlyVec(uint32_t) U32Vec;
+
+/* One Catmull-Clark level; loops are refined in place (each edge gains its
+ * edge point). */
+void poly_subdivide(const PolyMesh *in, PolyMesh *out, U32Vec *loops, uint32_t loop_count);
+
+/* ---- cage construction ------------------------------------------------------ */
+
+typedef enum CutLoop {
+    CUT_ARM_L_ROOT, CUT_ARM_L_MID, CUT_ARM_L_DIST, CUT_ARM_R_ROOT, CUT_ARM_R_MID, CUT_ARM_R_DIST,
+    CUT_LEG_L_ROOT, CUT_LEG_L_MID, CUT_LEG_L_DIST, CUT_LEG_R_ROOT, CUT_LEG_R_MID, CUT_LEG_R_DIST,
+    CUT_COUNT
+} CutLoop;
+
+typedef struct CageOut {
+    PolyMesh mesh;
+    U32Vec loops[CUT_COUNT];
+    uint8_t cut_band[CUT_COUNT]; /* faces of the limb with band >= this are distal */
+} CageOut;
+
+void cage_build(const CharBody *b, CageOut *out);
+void cage_free(CageOut *c);
+
+/* ---- the base ----------------------------------------------------------------- */
+
+typedef struct CharTarget {
+    char name[40];
+    int16_t param;    /* SP_* or -1 */
+    int8_t side;      /* +1 above the default, -1 below, 0 expression/fixed */
+    uint8_t kind;     /* TK_* */
+    float at;         /* parameter value the target was generated at */
+    uint32_t first, count; /* range in CharBase.t_idx / t_d */
+    KlyVec3 dj[J_COUNT];
+    KlyVec3 dl[L_COUNT];
+    float deye;       /* eyeball radius delta */
+} CharTarget;
+
+enum { TK_SHAPE, TK_AGE_CHILD, TK_EXPRESSION, TK_ANATOMY_CHEST, TK_ANATOMY_SHAPE, TK_ANATOMY_DETAIL, TK_ANATOMY_VULVA };
+
+/* UV charts. */
+enum {
+    CH_TORSO, CH_HEAD, CH_INNER, CH_ARM_L, CH_ARM_R, CH_LEG_L, CH_LEG_R, CH_HAND_L_TOP, CH_HAND_L_BOT,
+    CH_HAND_R_TOP, CH_HAND_R_BOT, CH_FOOT_L_TOP, CH_FOOT_L_BOT, CH_FOOT_R_TOP, CH_FOOT_R_BOT, CH_CAPS,
+    CH_COUNT
+};
+typedef struct ChartRect { float u0, v0, u1, v1; } ChartRect;
+extern const ChartRect char_chart_rects[CH_COUNT];
+
+typedef struct CharBase {
+    uint64_t seed;
+    float variation;
+    /* welded template */
+    uint32_t nv, nf;            /* vertices, quads */
+    KlyVec3 *v0;                /* rest positions */
+    uint32_t *quads;            /* 4 per face, counter-clockwise from outside */
+    FaceTag *ftag;
+    uint16_t (*sj)[4];          /* skin joints */
+    float (*sw)[4];             /* skin weights */
+    uint32_t *mirror;           /* mirrored vertex */
+    uint8_t *vfixed;            /* analytic (socket, mouth interior) */
+    /* render vertices: corners of faces split at UV seams */
+    uint32_t nr;
+    uint32_t *r_geo;            /* render vertex -> welded vertex */
+    KlyVec2 *r_uv;
+    uint32_t *corner_r;         /* 4 per face: render vertex of each corner */
+    uint8_t *f_chart;
+    /* skeleton */
+    KlyVec3 j0[J_COUNT], jt0[J_COUNT], l0[L_COUNT];
+    float eye_r0;
+    /* limb cut loops on the welded mesh */
+    U32Vec loops[CUT_COUNT];
+    uint8_t cut_band[CUT_COUNT];
+    /* morph targets: core then anatomy */
+    uint32_t nt, nt_anatomy;
+    CharTarget *targets;        /* nt + nt_anatomy */
+    KlyVec(uint32_t) t_idx;
+    KlyVec(KlyVec3) t_d;
+    bool has_anatomy;
+    /* derived at load */
+    uint32_t *vf_start, *vf_list; /* vertex -> faces */
+    uint64_t hash;
+    CharBody body0;             /* body model at the defaults */
+} CharBase;
+
+/* Builds derived data (adjacency, hash, default body) after generate/load. */
+void base_finish(CharBase *b);
+/* Generation steps (char_template.c, char_targets.c). */
+void base_build_template(CharBase *b, const KlyCharBaseDesc *desc);
+void base_build_targets(CharBase *b);          /* shape targets (core) */
+void base_build_anatomy_targets(CharBase *b); /* after the expressions */
+void base_build_expressions(CharBase *b);
+/* Fits the template, deformed to body `to`, onto that body's surface. */
+void base_fit(const CharBase *b, const CharBody *to, KlyVec3 *out);
+/* Same, but vertices that `to` cannot affect (no moved bone, no changed
+ * primitive nearby) copy ref, which must be base_fit(b, body0). */
+void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyVec3 *out);
+void base_apply_variation(CharBase *b);
+/* Adds a sparse target (deltas below 1e-6 m are dropped). */
+CharTarget *base_add_target(CharBase *b, const char *name, int param, int side, int kind, float at,
+                            const KlyVec3 *delta, const CharBody *from, const CharBody *to);
+const char *char_shape_param_id(int sp);
+float char_shape_param_default(int sp);
+void char_shape_param_range(int sp, float *lo, float *hi);
+
+/* Primitive groups each template vertex is fitted against (kly_free). */
+uint32_t *vertex_masks(const CharBase *b);
+
+/* Geometry helpers. */
+void char_vertex_normals(uint32_t nv, const KlyVec3 *p, uint32_t nf, const uint32_t *quads, KlyVec3 *out);
+
+/* Expression table helpers (char_expr.c). */
+extern const char *const char_expression_names[KLY_CHAR_EXPRESSION_COUNT];
+enum { EXPR_JAW_FORWARD = 14, EXPR_JAW_LEFT = 15, EXPR_JAW_RIGHT = 16, EXPR_JAW_OPEN = 17, EXPR_TONGUE_OUT = 51 };
+
+/* ---- bake parts --------------------------------------------------------------- */
+
+/* Material slots; the bake emits the used ones in this order. */
+enum {
+    MAT_SKIN, MAT_INNER, MAT_EYES, MAT_TEETH, MAT_TONGUE, MAT_HAIR, MAT_GLASSES_FRAME, MAT_GLASSES_LENS,
+    MAT_HEARING, MAT_PROSTHETIC, /* + limb (4) */
+    MAT_GARMENT = MAT_PROSTHETIC + KLY_CHAR_LIMB_COUNT, /* + garment kind */
+    MAT_COUNT = MAT_GARMENT + KLY_CHAR_GARMENT_COUNT
+};
+
+typedef struct CharSkinW {
+    uint16_t j[4];
+    float w[4];
+} CharSkinW;
+
+/* Binding of an attachment vertex to the body: to a welded vertex (kind 0,
+ * offset along its normal in off.x) or to a body triangle (kind 1,
+ * barycentrics u, v and an offset in the triangle's frame: normal, first
+ * edge, their cross product). Offsets are template metres. */
+typedef struct CharBind {
+    uint32_t kind;
+    uint32_t a, b, c;
+    float u, v;
+    KlyVec3 off;
+} CharBind;
+
+typedef enum PartKind { PART_RIGID, PART_BOUND, PART_JAW, PART_TONGUE } PartKind;
+
+typedef struct CharPart {
+    uint8_t material, kind;
+    float min_gap;     /* bound parts: kept at least this far outside the body */
+    KlyVec(KlyVec3) p; /* model space (evaluated) */
+    KlyVec(KlyVec3) n;
+    KlyVec(KlyVec2) uv;
+    KlyVec(CharSkinW) skin;
+    KlyVec(uint32_t) tri;
+    KlyVec(CharBind) bind; /* PART_BOUND: one per vertex */
+} CharPart;
+
+typedef KlyVec(CharPart) CharPartVec;
+
+void part_free(CharPart *p);
+void part_clear(CharPart *p);
+uint32_t part_vertex(CharPart *p, KlyVec3 pos, KlyVec2 uv, int bone);
+void part_tri(CharPart *p, uint32_t a, uint32_t b, uint32_t c);
+/* Smooth normals from the triangles. */
+void part_normals(CharPart *p);
+/* Generators (rigid, single bone). */
+void part_sphere(CharPart *p, KlyVec3 c, KlyVec3 ax, KlyVec3 ay, KlyVec3 az, KlyVec3 r, int rings, int segs, int bone,
+                 KlyVec2 uv0, KlyVec2 uv1);
+void part_tube(CharPart *p, const KlyVec3 *pts, const float *radius, uint32_t n, int sides, float flatten,
+               KlyVec3 flat_axis, bool caps, int bone, KlyVec2 uv0, KlyVec2 uv1);
+
+/* Evaluated body for parts and attachments. */
+typedef struct CharPose {
+    const CharBase *base;
+    const KlyVec3 *p, *n; /* welded positions and normals, model space */
+    const KlyVec3 *joint;  /* J_COUNT */
+    const KlyVec3 *land;   /* L_COUNT */
+    float eye_radius, scale;
+} CharPose;
+
+/* Template-space attachments (hair, beards, garments), generated once per
+ * key and evaluated against each bake's body. */
+typedef struct CharAttach {
+    uint8_t material;
+    float min_gap;
+    KlyVec(KlyVec3) p; /* template positions */
+    KlyVec(KlyVec2) uv;
+    KlyVec(uint32_t) tri;
+    KlyVec(CharBind) bind;
+} CharAttach;
+
+void attach_free(CharAttach *a);
+/* Binds every vertex of `a` to the template (vertex binding where the
+ * vertex came from one, else the nearest triangle among `part_mask`). */
+void attach_bind(const CharBase *b, CharAttach *a, uint32_t part_mask);
+bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out);
+bool attach_facial_hair(const CharBase *b, int facial, CharAttach *out);
+bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, CharAttach *out);
+/* Evaluates an attachment on a posed body into a bound part. */
+void attach_eval(const CharAttach *a, const CharPose *ps, CharPart *out);
+/* Pushes bound part vertices out of the body (min_gap). */
+void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed);
+
+/* Parts made at bake time from the pose. */
+void parts_eyes(const CharPose *ps, CharPartVec *out);
+void parts_mouth(const CharPose *ps, CharPartVec *out);
+void parts_glasses(const CharPose *ps, int style, CharPartVec *out);
+void parts_hearing_aids(const CharPose *ps, int which, CharPartVec *out);
+void parts_prosthesis(const CharPose *ps, int limb, int cut, CharPartVec *out);
+void parts_genital(const CharPose *ps, int variant, float size, CharPartVec *out);
+
+/* Textures (char_skin.c). */
+typedef struct CharTexel {
+    KlyVec3 p;       /* template position */
+    uint8_t part, chart, island;
+    uint16_t flags;
+    bool set;
+} CharTexel;
+CharTexel *skin_gbuffer(const CharBase *b, uint32_t size);
+void skin_texture(const CharBase *b, const CharTexel *g, uint32_t size, const KlyCharacter *c, bool nudity, bool chest,
+                  KlyCharBytes *pixels, uint32_t *mips);
+void eye_texture(const KlyCharEyes *e, KlyCharBytes *pixels, uint32_t *w, uint32_t *h, uint32_t *mips);
+KlyVec3 char_srgb_to_linear3(KlyVec3 s);
+KlyVec3 char_linear_to_srgb3(KlyVec3 c);
+
+#endif

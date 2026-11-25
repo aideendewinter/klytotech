@@ -47,7 +47,7 @@ typedef struct RenderGpuMaterial {
     uint32_t base_tex, normal_tex, mr_tex, emissive_tex;
     uint32_t occlusion_tex;
     float occlusion_strength;
-    uint32_t pad[2];
+    float wrap, toon; /* stylized skin shading (KlyMaterialDesc) */
 } RenderGpuMaterial;
 _Static_assert(sizeof(RenderGpuMaterial) == 80, "material layout is shared with shaders");
 
