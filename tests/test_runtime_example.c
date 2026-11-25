@@ -191,3 +191,55 @@ KLY_TEST(example_animates_the_greeter_and_the_door) {
     }
     kly_runtime_destroy(rt);
 }
+
+/* The portal frames draw with the portal_glow shader graph (cooked by the
+ * asset database: SPIR-V when slangc runs, else the built-in fallback). */
+KLY_TEST(example_draws_shader_graph_materials) {
+    char root[512];
+    rf_copy_example(rf_dir("jac-materials", root, sizeof root));
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .renderer = true, .cook_assets = true });
+    KLY_REQUIRE(rt != NULL);
+    KlyRenderer *r = kly_runtime_renderer(rt);
+    if (!r) {
+        fprintf(stderr, "    note: no Vulkan device, example material test skipped\n");
+        kly_runtime_destroy(rt);
+        return;
+    }
+    const char *slangc = getenv("KLY_SLANGC");
+    bool compiled = slangc && kly_fs_exists(slangc);
+    KLY_REQUIRE(kly_runtime_new_game(rt));
+    /* in front of the hall's portal (at 10, 0.2, 20, facing +Z), looking at it */
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyTransform *pt = kly_get_mut(ecs, kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID), KlyTransform);
+    pt->pos = kly_v3(10, 0.2f, 25);
+    pt->rot = kly_quat_identity();
+    kly_runtime_run_ticks(rt, 20);
+    enum { W = 192, H = 108 };
+    uint8_t *px = kly_alloc(W * H * 4);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+    uint32_t h = kly_renderer_material_shader_find(r, asset_guid("materials/portal_glow.kgraph"));
+    KLY_EXPECT(h != 0); /* the hall's zone registered the graph's shader */
+    KLY_EXPECT_EQ_INT(kly_renderer_material_shader_ready(r, h), compiled);
+    /* the frame's glow: bands of pale blue light, brighter than the sky beyond the portal */
+    uint32_t glow = 0;
+    for (uint32_t i = 0; i < W * H; ++i) {
+        const uint8_t *p = &px[i * 4];
+        glow += p[2] > 215 && p[1] > 165 && p[0] < p[2] - 40;
+    }
+    const char *shots = getenv("KLY_TEST_SHOTS");
+    if (shots) {
+        char path[700];
+        snprintf(path, sizeof path, "%s/example_portal_glow.ppm", shots);
+        FILE *f = fopen(path, "wb");
+        if (f) {
+            fprintf(f, "P6 %d %d 255\n", W, H);
+            for (uint32_t i = 0; i < W * H; i++) fwrite(&px[i * 4], 1, 3, f);
+            fclose(f);
+        }
+    }
+    if (compiled && glow < 20) fprintf(stderr, "    glow pixels: %u\n", glow);
+    if (compiled) KLY_EXPECT(glow >= 20);
+    kly_free(px);
+    kly_runtime_destroy(rt);
+}

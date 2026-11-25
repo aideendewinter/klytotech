@@ -1,0 +1,60 @@
+graph type="shader" version=1 next-id=31 {
+    node 13 "output.pbr" x=900 y=0 {
+        props roughness=0.8 {
+            base_color 0.16 0.15 0.2 1.0
+        }
+    }
+    node 14 "param.color" x=0 y=0 {
+        props name="glow" {
+            value 0.5 0.9 3.0 1.0
+        }
+    }
+    node 15 "param.float" x=0 y=300 {
+        props name="pulse_rate" value=2.0 max=10.0
+    }
+    node 16 "input.time" x=0 y=200
+    node 17 "graph.subgraph" x=200 y=220 {
+        props subgraph=1
+    }
+    node 20 "custom.slang" x=200 y=400 {
+        props inputs="float3 pos, float t" outputs="float bands" code="// bright bands climbing the frame (object-space height, metres)\nfloat f = frac(pos.y * 1.2 - t * 0.5);\nbands = smoothstep(0.0, 0.15, f) * (1.0 - smoothstep(0.4, 0.7, f));"
+    }
+    node 21 "input.position" x=0 y=420 {
+        props space="object"
+    }
+    node 24 "math.multiply" x=450 y=300
+    node 27 "math.multiply" x=650 y=100
+    link 18 from=16 out="time" to=17 in="t"
+    link 19 from=15 out="out" to=17 in="rate"
+    link 22 from=21 out="position" to=20 in="pos"
+    link 23 from=16 out="time" to=20 in="t"
+    link 25 from=17 out="value" to=24 in="a"
+    link 26 from=20 out="bands" to=24 in="b"
+    link 28 from=14 out="out" to=27 in="a"
+    link 29 from=24 out="out" to=27 in="b"
+    link 30 from=27 out="out" to=13 in="emissive"
+    subgraph 1 "pulse" {
+        node 2 "graph.input" x=0 y=0 {
+            props name="t" type="float"
+        }
+        node 3 "graph.input" x=0 y=100 {
+            props name="rate" type="float"
+        }
+        node 4 "math.multiply" x=200 y=0
+        node 5 "math.sin" x=320 y=0
+        node 6 "math.remap" x=440 y=0 {
+            props {
+                in_min -1.0 -1.0 -1.0 -1.0
+                out_min 0.4 0.4 0.4 0.4
+            }
+        }
+        node 11 "graph.output" x=600 y=0 {
+            props name="value" type="float"
+        }
+        link 7 from=2 out="value" to=4 in="a"
+        link 8 from=3 out="value" to=4 in="b"
+        link 9 from=4 out="out" to=5 in="in"
+        link 10 from=5 out="out" to=6 in="in"
+        link 12 from=6 out="out" to=11 in="value"
+    }
+}

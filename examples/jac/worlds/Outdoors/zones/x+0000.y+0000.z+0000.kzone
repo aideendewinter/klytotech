@@ -3,7 +3,7 @@ entity 5350631499571921665 {
     KlyName name="portal_to_hall"
     KlyTransform { pos 32.0 0.0 40.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
     KlyPortal mesh=8751538168900059013 face=0
-    KlyStaticMesh asset=8751538168900059013 mesh=0
+    KlyStaticMesh asset=8751538168900059013 mesh=0 material=1711240101113413769
     KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
     KlyCollider type=5 asset=8751538168900059013
 }
@@ -14,6 +14,11 @@ entity 5350631499571921666 {
         half_extents 3.0 2.0 3.0
         respawn_pos 17.0 0.2 17.0
     }
+}
+entity 5350631499571921667 {
+    KlyName name="pond_water"
+    KlyTransform { pos 32.0 0.06 52.0; rot 0.0 0.0 0.0 1.0; scale 1.5 0.1 1.5; }
+    KlyStaticMesh asset=6295463499912750307 mesh=0 material=16386356422501305671
 }
 section "foliage" {
     foliage version=1 {
