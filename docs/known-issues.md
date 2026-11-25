@@ -16,6 +16,26 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 - Custom `.kfx` composites compile with `slangc` from `$KLY_SLANGC` or PATH;
   shipped games need them compiled in advance (`cook_assets`).
 
+**Animation** (`engine/anim/`, `include/kly/anim*.h`)
+- Animation graphs, the timeline, cameras and the editor tools (dope sheet,
+  graph editor, pose mode) are not built yet; the API they build on is
+  (clip editing and override layers, bindings, pose blending and masks).
+- Curve noise uses its own hash-based gradient noise, not Blender's table:
+  same structure and range, different values.
+- Bone channels are absolute parent-relative transforms (glTF style), not
+  Blender's rest-relative pose channels; a Blender importer must convert.
+- Constraint spaces are world (rig model) and local (parent-relative) only;
+  no pose or custom spaces. Limit distance and stretch-to without a set
+  length use the rest pose instead of Blender's first-evaluation capture.
+- Follow-path constraints in the ECS layer get no splines (KlyFollowPath
+  components do); rig setups aren't loaded from .kanim files by the library
+  (kly_rig_setup_read_kdl needs the skeleton).
+- Driver variables read pose channels only; entity properties as driver
+  inputs are not resolved yet.
+- Skinned meshes in the runtime use their model's material factors, not its
+  textures; the runtime doesn't re-import animated models on hot reload.
+- Shape keys have no vertex-group masks; skinning is four influences.
+
 **Character creator** (`engine/character/`)
 - No creator UI yet (kgui in-game screen, editor panel); the metadata API
   (`kly_char_param_info`, choices, toggles, colours) is in place for it.

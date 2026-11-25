@@ -325,6 +325,8 @@ KlyRenderZone *kly_renderer_zone_create(KlyRenderer *r, const KlyZoneBatch *b, c
     z->r = r;
     z->item_count = b->item_count;
     z->group_count = b->group_count;
+    z->vertex_count = b->vertex_count;
+    z->cluster_count = b->cluster_count;
     z->bounds = b->bounds;
     z->vertices = upload(r, b->vertices, (uint64_t)b->vertex_count * sizeof(KlyGpuVertex), 0, "zone vertices");
     z->indices = upload(r, b->indices, (uint64_t)b->index_count * 4, KLY_BUFFER_INDEX, "zone indices");
@@ -521,6 +523,15 @@ void render_zone_motion_sync(KlyRenderZone *z) {
 }
 
 KlyAabb kly_renderer_zone_bounds(const KlyRenderZone *z) { return z->bounds; }
+
+KlyRenderZoneBuffers kly_renderer_zone_buffers(const KlyRenderZone *z) {
+    return (KlyRenderZoneBuffers){ z->vertices, z->clusters, z->instances, z->vertex_count, z->cluster_count, z->instance_count };
+}
+
+void kly_renderer_zone_set_bounds(KlyRenderZone *z, KlyAabb bounds) {
+    z->bounds = bounds;
+    for (uint32_t gi = 0; gi < z->group_count; gi++) z->group_bounds[gi] = bounds;
+}
 
 /* ---- View history ---------------------------------------------------------------------- */
 

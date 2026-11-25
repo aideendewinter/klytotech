@@ -1,0 +1,471 @@
+/* The animation library: skeletons, meshes, clips (with override layers),
+ * rig setups and splines by id, and the import of cooked glTF models
+ * (see anim.h). */
+#include "anim_internal.h"
+
+#include "kly/fs.h"
+
+#include <math.h>
+#include <stdio.h>
+
+typedef struct ClipEntry {
+    uint64_t id;
+    KlyClip source, layer, effective;
+    bool has_source, has_layer, has_effective;
+} ClipEntry;
+
+struct KlyAnimLibrary {
+    KlyMap skeletons, meshes, splines, setups; /* id -> pointer */
+    KlyMap clip_index;                         /* id -> entry index + 1 */
+    KlyVec(ClipEntry *) clips;                 /* insertion order */
+    uint64_t generation;
+};
+
+KlyAnimLibrary *kly_anim_library_create(void) { return KLY_NEW(KlyAnimLibrary); }
+
+static void clip_entry_free(ClipEntry *e) {
+    if (e->has_source) kly_clip_free(&e->source);
+    if (e->has_layer) kly_clip_free(&e->layer);
+    if (e->has_effective) kly_clip_free(&e->effective);
+    kly_free(e);
+}
+
+void kly_anim_library_destroy(KlyAnimLibrary *lib) {
+    if (!lib) return;
+    for (uint32_t i = 0; i < lib->skeletons.count; i++) kly_skeleton_destroy((KlySkeleton *)(uintptr_t)lib->skeletons.values[i]);
+    for (uint32_t i = 0; i < lib->meshes.count; i++) kly_anim_mesh_destroy((KlyAnimMesh *)(uintptr_t)lib->meshes.values[i]);
+    for (uint32_t i = 0; i < lib->splines.count; i++) kly_spline_destroy((KlySpline *)(uintptr_t)lib->splines.values[i]);
+    for (uint32_t i = 0; i < lib->setups.count; i++) {
+        KlyRigSetup *s = (KlyRigSetup *)(uintptr_t)lib->setups.values[i];
+        kly_rig_setup_free(s);
+        kly_free(s);
+    }
+    kly_vec_foreach(ClipEntry *, e, &lib->clips) clip_entry_free(*e);
+    kly_vec_free(&lib->clips);
+    kly_map_free(&lib->skeletons);
+    kly_map_free(&lib->meshes);
+    kly_map_free(&lib->splines);
+    kly_map_free(&lib->setups);
+    kly_map_free(&lib->clip_index);
+    kly_free(lib);
+}
+
+uint64_t kly_anim_library_generation(const KlyAnimLibrary *lib) { return lib->generation; }
+
+static void *get_ptr(const KlyMap *m, uint64_t id) {
+    uint64_t v;
+    return kly_map_get(m, id, &v) ? (void *)(uintptr_t)v : NULL;
+}
+
+void kly_anim_library_add_skeleton(KlyAnimLibrary *lib, uint64_t id, KlySkeleton *s) {
+    KlySkeleton *old = get_ptr(&lib->skeletons, id);
+    if (old && old != s) kly_skeleton_destroy(old);
+    kly_map_set(&lib->skeletons, id, (uint64_t)(uintptr_t)s);
+    lib->generation++;
+}
+
+void kly_anim_library_add_mesh(KlyAnimLibrary *lib, uint64_t id, KlyAnimMesh *m) {
+    KlyAnimMesh *old = get_ptr(&lib->meshes, id);
+    if (old && old != m) kly_anim_mesh_destroy(old);
+    kly_map_set(&lib->meshes, id, (uint64_t)(uintptr_t)m);
+    lib->generation++;
+}
+
+void kly_anim_library_add_spline(KlyAnimLibrary *lib, uint64_t id, KlySpline *s) {
+    KlySpline *old = get_ptr(&lib->splines, id);
+    if (old && old != s) kly_spline_destroy(old);
+    kly_map_set(&lib->splines, id, (uint64_t)(uintptr_t)s);
+    lib->generation++;
+}
+
+void kly_anim_library_add_setup(KlyAnimLibrary *lib, uint64_t id, KlyRigSetup *setup) {
+    KlyRigSetup *old = get_ptr(&lib->setups, id);
+    if (old) {
+        kly_rig_setup_free(old);
+        kly_free(old);
+    }
+    KlyRigSetup *s = KLY_NEW(KlyRigSetup);
+    *s = *setup;
+    memset(setup, 0, sizeof *setup);
+    kly_map_set(&lib->setups, id, (uint64_t)(uintptr_t)s);
+    lib->generation++;
+}
+
+const KlySkeleton *kly_anim_library_skeleton(const KlyAnimLibrary *lib, uint64_t id) { return get_ptr(&lib->skeletons, id); }
+const KlyAnimMesh *kly_anim_library_mesh(const KlyAnimLibrary *lib, uint64_t id) { return get_ptr(&lib->meshes, id); }
+const KlySpline *kly_anim_library_spline(const KlyAnimLibrary *lib, uint64_t id) { return get_ptr(&lib->splines, id); }
+const KlyRigSetup *kly_anim_library_setup(const KlyAnimLibrary *lib, uint64_t id) { return get_ptr(&lib->setups, id); }
+
+static ClipEntry *clip_entry(KlyAnimLibrary *lib, uint64_t id, bool create) {
+    uint64_t v;
+    if (kly_map_get(&lib->clip_index, id, &v)) return lib->clips.data[v - 1];
+    if (!create) return NULL;
+    ClipEntry *e = KLY_NEW(ClipEntry);
+    e->id = id;
+    kly_vec_push(&lib->clips, e);
+    kly_map_set(&lib->clip_index, id, lib->clips.len);
+    return e;
+}
+
+static const ClipEntry *clip_entry_c(const KlyAnimLibrary *lib, uint64_t id) {
+    uint64_t v;
+    return kly_map_get(&lib->clip_index, id, &v) ? lib->clips.data[v - 1] : NULL;
+}
+
+static void rebuild(ClipEntry *e) {
+    if (e->has_effective) kly_clip_free(&e->effective);
+    e->has_effective = false;
+    if (e->has_source && e->has_layer) {
+        if (!kly_clip_apply_layer(&e->source, &e->layer, &e->effective))
+            kly_log_warn("anim: layer of clip %016llx doesn't match its source", (unsigned long long)e->id);
+        e->has_effective = true;
+    }
+}
+
+void kly_anim_library_add_clip(KlyAnimLibrary *lib, const KlyClip *clip) {
+    bool layer = clip->source != 0;
+    ClipEntry *e = clip_entry(lib, layer ? clip->source : clip->guid, true);
+    KlyClip *dst = layer ? &e->layer : &e->source;
+    bool *has = layer ? &e->has_layer : &e->has_source;
+    if (*has) kly_clip_free(dst);
+    kly_clip_copy(dst, clip);
+    *has = true;
+    rebuild(e);
+    lib->generation++;
+}
+
+bool kly_anim_library_remove_clip(KlyAnimLibrary *lib, uint64_t id) {
+    uint64_t v;
+    if (!kly_map_get(&lib->clip_index, id, &v)) return false;
+    uint32_t at = (uint32_t)v - 1;
+    clip_entry_free(lib->clips.data[at]);
+    kly_vec_remove_at(&lib->clips, at);
+    kly_map_clear(&lib->clip_index);
+    for (uint32_t i = 0; i < lib->clips.len; i++) kly_map_set(&lib->clip_index, lib->clips.data[i]->id, i + 1);
+    lib->generation++;
+    return true;
+}
+
+const KlyClip *kly_anim_library_clip(const KlyAnimLibrary *lib, uint64_t id) {
+    const ClipEntry *e = clip_entry_c(lib, id);
+    if (!e) return NULL;
+    if (e->has_effective) return &e->effective;
+    return e->has_source ? &e->source : NULL;
+}
+
+const KlyClip *kly_anim_library_clip_source(const KlyAnimLibrary *lib, uint64_t id) {
+    const ClipEntry *e = clip_entry_c(lib, id);
+    return e && e->has_source ? &e->source : NULL;
+}
+
+const KlyClip *kly_anim_library_clip_layer(const KlyAnimLibrary *lib, uint64_t id) {
+    const ClipEntry *e = clip_entry_c(lib, id);
+    return e && e->has_layer ? &e->layer : NULL;
+}
+
+uint32_t kly_anim_library_clip_count(const KlyAnimLibrary *lib) { return lib->clips.len; }
+const KlyClip *kly_anim_library_clip_at(const KlyAnimLibrary *lib, uint32_t i) {
+    return i < lib->clips.len ? kly_anim_library_clip(lib, lib->clips.data[i]->id) : NULL;
+}
+
+static bool str_ends_kanim(const char *s) {
+    size_t n = strlen(s);
+    return n > 6 && strcmp(s + n - 6, ".kanim") == 0;
+}
+
+static uint32_t load_dir(KlyAnimLibrary *lib, const char *dir, uint32_t depth) {
+    KlyPathList names = { 0 };
+    if (depth > 32 || !kly_fs_list(dir, &names)) return 0;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < names.len; i++) {
+        KlyStrBuf p = { 0 };
+        kly_path_join(&p, dir, names.data[i]);
+        if (kly_fs_is_dir(kly_sb_cstr(&p))) {
+            n += load_dir(lib, kly_sb_cstr(&p), depth + 1);
+        } else if (str_ends_kanim(names.data[i])) {
+            KlyClip c;
+            if (kly_clip_load(kly_sb_cstr(&p), &c)) {
+                kly_anim_library_add_clip(lib, &c);
+                n++;
+            }
+            kly_clip_free(&c);
+        }
+        kly_sb_free(&p);
+    }
+    kly_fs_list_free(&names);
+    return n;
+}
+
+uint32_t kly_anim_library_load_dir(KlyAnimLibrary *lib, const char *dir) { return load_dir(lib, dir, 0); }
+
+/* ---- import of cooked models ---- */
+
+uint64_t kly_anim_model_skeleton_id(uint64_t model_guid) { return kly_hash_combine(model_guid, 0x736b656cull) | 1u; }
+uint64_t kly_anim_model_clip_id(uint64_t model_guid, uint32_t a) {
+    return kly_hash_combine(kly_hash_combine(model_guid, 0x636c6970ull), a) | 1u;
+}
+
+/* Bone names: node names, made unique ("node.<index>" for empty or repeated). */
+static const char *node_bone_name(const KlyModelView *v, uint32_t n, char *buf, size_t cap) {
+    const char *name = kly_cooked_str(v, v->nodes[n].name);
+    bool unique = name[0] != 0;
+    for (uint32_t i = 0; unique && i < n; i++)
+        if (strcmp(kly_cooked_str(v, v->nodes[i].name), name) == 0) unique = false;
+    if (unique) return name;
+    snprintf(buf, cap, "node.%u", n);
+    return buf;
+}
+
+static KlyTransform node_local(const KlyCookedNode *n) {
+    KlyMat4 m;
+    memcpy(m.m, n->local, sizeof m.m);
+    return kly_transform_from_mat4(m);
+}
+
+static void import_mesh(KlyAnimLibrary *lib, const KlyModelView *v, uint64_t guid, uint32_t mi, char (*names)[64],
+                        const char **bone_names) {
+    const KlyCookedMesh *cm = &v->meshes[mi];
+    if (!cm->submesh_count) return;
+    /* the first node using the mesh decides its skin and weights */
+    int32_t node = -1;
+    for (uint32_t n = 0; n < v->node_count && node < 0; n++)
+        if (v->nodes[n].mesh == (int32_t)mi) node = (int32_t)n;
+    const KlyCookedSubmesh *first = &v->submeshes[cm->first_submesh];
+    uint32_t vbase = first->base_vertex, vend = vbase;
+    uint32_t icount = 0;
+    for (uint32_t s = 0; s < cm->submesh_count; s++) {
+        const KlyCookedSubmesh *sm = &v->submeshes[cm->first_submesh + s];
+        if (sm->base_vertex < vbase) vbase = sm->base_vertex;
+        if (sm->base_vertex + sm->vertex_count > vend) vend = sm->base_vertex + sm->vertex_count;
+        icount += sm->index_count;
+    }
+    uint32_t vc = vend - vbase;
+    if (!vc || !icount) return;
+    KlyVec3 *pos = KLY_NEW_ARRAY(KlyVec3, vc), *nrm = KLY_NEW_ARRAY(KlyVec3, vc);
+    KlyVec4 *tan = KLY_NEW_ARRAY(KlyVec4, vc);
+    KlyVec2 *uv = KLY_NEW_ARRAY(KlyVec2, vc);
+    for (uint32_t i = 0; i < vc; i++) {
+        const KlyCookedVertex *cv = &v->vertices[vbase + i];
+        pos[i] = kly_v3(cv->position[0], cv->position[1], cv->position[2]);
+        nrm[i] = kly_v3(cv->normal[0], cv->normal[1], cv->normal[2]);
+        tan[i] = kly_v4(cv->tangent[0], cv->tangent[1], cv->tangent[2], cv->tangent[3]);
+        uv[i] = kly_v2(cv->uv[0], cv->uv[1]);
+    }
+    uint32_t *idx = KLY_NEW_ARRAY(uint32_t, icount);
+    KlySubmesh *subs = KLY_NEW_ARRAY(KlySubmesh, cm->submesh_count);
+    uint32_t ic = 0;
+    for (uint32_t s = 0; s < cm->submesh_count; s++) {
+        const KlyCookedSubmesh *sm = &v->submeshes[cm->first_submesh + s];
+        subs[s] = (KlySubmesh){ ic, sm->index_count, sm->material >= 0 ? (uint32_t)sm->material : 0 };
+        for (uint32_t k = 0; k < sm->index_count; k++) {
+            uint32_t ix = v->indices[sm->first_index + k] + sm->base_vertex - vbase;
+            idx[ic++] = ix < vc ? ix : 0;
+        }
+    }
+    KlyAnimMeshDesc d = { 0 };
+    d.name = kly_cooked_str(v, cm->name);
+    d.id = kly_anim_mesh_id(guid, mi);
+    d.geometry = (KlyMeshData){ .positions = pos, .normals = nrm, .uvs = uv, .tangents = tan,
+                          .vertex_count = vc, .indices = idx, .index_count = icount, .submeshes = subs, .submesh_count = cm->submesh_count };
+    int32_t skin = node >= 0 && v->node_anim ? v->node_anim[node].skin : -1;
+    KlyVertexSkin *sk = NULL;
+    const char **jn = NULL;
+    KlyMat4 *ibm = NULL;
+    if (skin >= 0 && v->skin) {
+        const KlyCookedSkinInfo *si = &v->skins[skin];
+        sk = KLY_NEW_ARRAY(KlyVertexSkin, vc);
+        for (uint32_t i = 0; i < vc; i++) {
+            const KlyCookedSkin *cs = &v->skin[vbase + i];
+            for (int k = 0; k < 4; k++) {
+                sk[i].joints[k] = cs->joints[k] < si->joint_count ? cs->joints[k] : 0;
+                sk[i].weights[k] = cs->joints[k] < si->joint_count && isfinite(cs->weights[k]) ? cs->weights[k] : 0.0f;
+            }
+        }
+        uint32_t jc = KLY_MIN(si->joint_count, KLY_ANIM_MAX_JOINTS);
+        jn = (const char **)kly_alloc(sizeof(char *) * (jc ? jc : 1));
+        ibm = KLY_NEW_ARRAY(KlyMat4, jc ? jc : 1);
+        for (uint32_t j = 0; j < jc; j++) {
+            const KlyCookedJoint *cj = &v->joints[si->first_joint + j];
+            jn[j] = bone_names[cj->node];
+            memcpy(ibm[j].m, cj->inverse_bind, sizeof ibm[j].m);
+        }
+        d.skin = sk;
+        d.joints = (KlySkinDesc){ jc, jn, ibm };
+    } else if (node >= 0) {
+        /* rigid: every vertex follows its node */
+        jn = (const char **)kly_alloc(sizeof(char *));
+        jn[0] = bone_names[node];
+        ibm = KLY_NEW(KlyMat4);
+        ibm[0] = kly_mat4_identity();
+        d.joints = (KlySkinDesc){ 1, jn, ibm };
+    }
+    /* morph targets of this mesh, in order */
+    uint32_t mc = 0;
+    for (uint32_t t = 0; t < v->morph_count; t++) mc += v->morphs[t].mesh == mi;
+    mc = KLY_MIN(mc, KLY_ANIM_MAX_MORPHS);
+    KlyMorphTargetDesc *md = mc ? KLY_NEW_ARRAY(KlyMorphTargetDesc, mc) : NULL;
+    uint32_t **mi_idx = mc ? KLY_NEW_ARRAY(uint32_t *, mc) : NULL;
+    KlyVec3 **mi_d = mc ? KLY_NEW_ARRAY(KlyVec3 *, mc * 3) : NULL;
+    uint32_t k = 0;
+    for (uint32_t t = 0; t < v->morph_count && k < mc; t++) {
+        const KlyCookedMorph *mo = &v->morphs[t];
+        if (mo->mesh != mi) continue;
+        uint32_t n = 0;
+        mi_idx[k] = KLY_NEW_ARRAY(uint32_t, mo->delta_count ? mo->delta_count : 1);
+        for (int c = 0; c < 3; c++) mi_d[k * 3 + c] = KLY_NEW_ARRAY(KlyVec3, mo->delta_count ? mo->delta_count : 1);
+        for (uint32_t i = 0; i < mo->delta_count; i++) {
+            const KlyCookedMorphDelta *dd = &v->morph_deltas[mo->first_delta + i];
+            if (dd->vertex < vbase || dd->vertex >= vend) continue;
+            /* repeated vertices would break the sparse contract: keep the first */
+            if (n && mi_idx[k][n - 1] >= dd->vertex - vbase) continue;
+            mi_idx[k][n] = dd->vertex - vbase;
+            mi_d[k * 3][n] = kly_v3(dd->position[0], dd->position[1], dd->position[2]);
+            mi_d[k * 3 + 1][n] = kly_v3(dd->normal[0], dd->normal[1], dd->normal[2]);
+            mi_d[k * 3 + 2][n] = kly_v3(dd->tangent[0], dd->tangent[1], dd->tangent[2]);
+            n++;
+        }
+        const char *nm = kly_cooked_str(v, mo->name);
+        if (!nm[0]) {
+            snprintf(names[k], 64, "morph.%u", k);
+            nm = names[k];
+        }
+        float w = mo->default_weight;
+        if (node >= 0 && v->node_anim && k < v->node_anim[node].weight_count)
+            w = v->morph_weights[v->node_anim[node].first_weight + k];
+        md[k] = (KlyMorphTargetDesc){ nm, n, mi_idx[k], mi_d[k * 3], (mo->flags & KLY_MORPH_HAS_NORMALS) ? mi_d[k * 3 + 1] : NULL,
+                                      (mo->flags & KLY_MORPH_HAS_TANGENTS) ? mi_d[k * 3 + 2] : NULL, 0, 0, -1, isfinite(w) ? w : 0 };
+        k++;
+    }
+    /* duplicate target names would be refused: make them unique */
+    for (uint32_t a = 0; a < k; a++)
+        for (uint32_t b2 = 0; b2 < a; b2++)
+            if (strcmp(md[a].name, md[b2].name) == 0) {
+                snprintf(names[a], 64, "morph.%u", a);
+                md[a].name = names[a];
+            }
+    d.morphs = md;
+    d.morph_count = k;
+    KlyAnimMesh *m = kly_anim_mesh_create(&d);
+    if (m) kly_anim_library_add_mesh(lib, d.id, m);
+    for (uint32_t t = 0; t < k; t++) {
+        kly_free(mi_idx[t]);
+        for (int c = 0; c < 3; c++) kly_free(mi_d[t * 3 + c]);
+    }
+    kly_free(mi_idx);
+    kly_free(mi_d);
+    kly_free(md);
+    kly_free(pos);
+    kly_free(nrm);
+    kly_free(tan);
+    kly_free(uv);
+    kly_free(idx);
+    kly_free(subs);
+    kly_free(sk);
+    kly_free(jn);
+    kly_free(ibm);
+}
+
+/* glTF sampler -> curve keys. Cubic splines become bezier keys with free
+ * handles a third of the way along each interval: exact for Hermite. */
+static void import_channel(KlyClip *clip, const KlyModelView *v, const KlyCookedAnimChannel *ch, const char *path,
+                           uint32_t comp, uint32_t stride) {
+    const float *times = v->anim_floats + ch->times;
+    const float *vals = v->anim_floats + ch->values;
+    bool cubic = ch->interp == KLY_ANIM_INTERP_CUBIC;
+    uint32_t per = ch->components * (cubic ? 3u : 1u);
+    KlyChannel *c = kly_clip_channel(clip, path, comp);
+    c->curve.smoothing = KLY_SMOOTH_NONE;
+    for (uint32_t k = 0; k < ch->key_count; k++) {
+        const float *kv = vals + (size_t)k * per;
+        float value = cubic ? kv[ch->components + stride] : kv[stride];
+        KlyInterp in = ch->interp == KLY_ANIM_INTERP_STEP ? KLY_INTERP_CONSTANT
+                       : cubic                           ? KLY_INTERP_BEZIER
+                                                         : KLY_INTERP_LINEAR;
+        KlyKeyframe key = kly_keyframe_interp(times[k], value, in, KLY_EASE_AUTO);
+        key.left_type = key.right_type = KLY_HANDLE_FREE;
+        if (cubic) {
+            float a = kv[stride], b = kv[2 * ch->components + stride]; /* in- and out-tangent */
+            float dl = k > 0 ? times[k] - times[k - 1] : 0.0f;
+            float dr = k + 1 < ch->key_count ? times[k + 1] - times[k] : 0.0f;
+            key.left_time = times[k] - dl / 3.0f, key.left_value = value - a * dl / 3.0f;
+            key.right_time = times[k] + dr / 3.0f, key.right_value = value + b * dr / 3.0f;
+        }
+        kly_fcurve_push(&c->curve, key);
+    }
+    /* keep the handles: free handles are left alone, sorting is a no-op */
+    kly_fcurve_finish(&c->curve);
+}
+
+uint32_t kly_anim_library_import_model(KlyAnimLibrary *lib, const KlyModelView *v, uint64_t guid) {
+    if (!v->node_count) return 0;
+    uint32_t nc = KLY_MIN(v->node_count, KLY_SKELETON_MAX_BONES);
+    char (*names)[64] = (char (*)[64])kly_calloc(KLY_MAX(nc, KLY_ANIM_MAX_MORPHS), 64);
+    const char **bone_names = (const char **)kly_alloc(sizeof(char *) * v->node_count);
+    KlyBoneDesc *bones = KLY_NEW_ARRAY(KlyBoneDesc, nc);
+    for (uint32_t n = 0; n < v->node_count; n++) {
+        const char *bn = node_bone_name(v, n, names[n % nc], 64);
+        bone_names[n] = kly_intern_c(bn);
+        if (n >= nc) continue;
+        bones[n].name = bone_names[n];
+        bones[n].parent = v->nodes[n].parent;
+        bones[n].rest = node_local(&v->nodes[n]);
+    }
+    KlySkeleton *s = kly_skeleton_create(bones, nc);
+    kly_free(bones);
+    if (s) kly_anim_library_add_skeleton(lib, kly_anim_model_skeleton_id(guid), s);
+    for (uint32_t mi = 0; mi < v->mesh_count; mi++) import_mesh(lib, v, guid, mi, names, bone_names);
+
+    uint32_t clips = 0;
+    for (uint32_t a = 0; a < v->anim_count; a++) {
+        const KlyCookedAnim *ca = &v->anims[a];
+        KlyClip clip;
+        const char *an = kly_cooked_str(v, ca->name);
+        char fallback[32];
+        if (!an[0]) snprintf(fallback, sizeof fallback, "animation.%u", a), an = fallback;
+        kly_clip_init(&clip, an);
+        clip.guid = kly_anim_model_clip_id(guid, a);
+        clip.flags = KLY_CLIP_READ_ONLY;
+        clip.start = 0.0f;
+        clip.end = ca->duration;
+        for (uint32_t c = 0; c < ca->channel_count; c++) {
+            const KlyCookedAnimChannel *ch = &v->anim_channels[ca->first_channel + c];
+            char path[320];
+            const char *bn = bone_names[ch->node];
+            if (ch->path == KLY_ANIM_PATH_WEIGHTS) {
+                /* morph names of the node's mesh */
+                int32_t mesh = v->nodes[ch->node].mesh;
+                const KlyAnimMesh *m = mesh >= 0 ? kly_anim_library_mesh(lib, kly_anim_mesh_id(guid, (uint32_t)mesh)) : NULL;
+                for (uint32_t k = 0; k < ch->components && k < KLY_ANIM_MAX_MORPHS; k++) {
+                    if (m && k < kly_anim_mesh_morph_count(m)) snprintf(path, sizeof path, "morph:%s", kly_anim_mesh_morph(m, k)->name);
+                    else snprintf(path, sizeof path, "morph:morph.%u", k);
+                    import_channel(&clip, v, ch, path, 0, k);
+                }
+                continue;
+            }
+            const char *prop = ch->path == KLY_ANIM_PATH_TRANSLATION ? "loc" : ch->path == KLY_ANIM_PATH_ROTATION ? "rot" : "scale";
+            snprintf(path, sizeof path, "bone:%s.%s", bn, prop);
+            for (uint32_t k = 0; k < ch->components; k++) import_channel(&clip, v, ch, path, k, k);
+            if (ch->path == KLY_ANIM_PATH_ROTATION) {
+                /* consecutive quaternions on the same hemisphere, so
+                 * component-wise interpolation takes the short way */
+                KlyChannel *q[4];
+                for (uint32_t k = 0; k < 4; k++) q[k] = kly_clip_channel(&clip, path, k);
+                for (uint32_t i = 1; i < q[0]->curve.key_count; i++) {
+                    float dot = 0;
+                    for (uint32_t k = 0; k < 4; k++) dot += q[k]->curve.keys[i].value * q[k]->curve.keys[i - 1].value;
+                    if (dot >= 0 || ch->interp == KLY_ANIM_INTERP_CUBIC) continue;
+                    for (uint32_t k = 0; k < 4; k++) {
+                        KlyKeyframe *key = &q[k]->curve.keys[i];
+                        key->value = -key->value, key->left_value = -key->left_value, key->right_value = -key->right_value;
+                    }
+                }
+            }
+        }
+        kly_anim_library_add_clip(lib, &clip);
+        kly_clip_free(&clip);
+        clips++;
+    }
+    kly_free(names);
+    kly_free(bone_names);
+    return clips;
+}

@@ -239,6 +239,7 @@ struct KlyRenderZone {
      * indirect-count draw for a later plain indirect draw */
     KlyBuffer draw_counts;
     uint32_t item_count, group_count, material_count;
+    uint32_t vertex_count, cluster_count;
     KlyDrawGroup *cpu_groups;
     KlyAabb *group_bounds; /* zone space, per group (transparency sorting) */
     uint32_t *material_flags; /* per material, CPU copy */

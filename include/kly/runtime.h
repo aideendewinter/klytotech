@@ -296,6 +296,15 @@ KlyRhi *kly_runtime_rhi(const KlyRuntime *rt);
 KlyModuleHost *kly_runtime_modules(const KlyRuntime *rt);
 KlyZoneGenRegistry *kly_runtime_zone_generators(const KlyRuntime *rt);
 KlyJobSystem *kly_runtime_jobs(const KlyRuntime *rt);          /* NULL with NO_THREADS */
+/* Animation (kly/anim.h): the library holds the project's animated cooked
+ * models (skeletons, meshes, clips) and .kanim files under assets/; KlyAnim
+ * samples rigs in PreUpdate. Entities with KlySkinnedMesh are skinned on
+ * the GPU and drawn in their zone; entities with KlyAnimPlayer or
+ * KlySkinnedMesh are left out of their zone's static batch. */
+typedef struct KlyAnim KlyAnim;
+typedef struct KlyAnimLibrary KlyAnimLibrary;
+KlyAnim *kly_runtime_anim(const KlyRuntime *rt);
+KlyAnimLibrary *kly_runtime_anim_library(const KlyRuntime *rt);
 /* Portals (links in the project and world files) and world shifts; the
  * shift system is also kly_shift_current() while the runtime lives. */
 KlyPortalSystem *kly_runtime_portals(const KlyRuntime *rt);
