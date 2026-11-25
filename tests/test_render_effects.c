@@ -1318,7 +1318,9 @@ KLY_TEST(render_effects_vertex_colors_and_async_zone_upload) {
         int frames = 0;
         for (; frames < 6; frames++) {
             render(rhi, r, g, &v, img[async]);
-            if (async && frames == 0) KLY_EXPECT(img[async][(H / 2) * W + W / 2].g == 0); /* staged, not drawn */
+            /* drawn only once its copies finished (the first frame submits them; a
+             * fast device may finish them before the view is built) */
+            if (img[async][(H / 2) * W + W / 2].g) KLY_EXPECT(kly_renderer_zone_resident(z));
             if (kly_renderer_zone_resident(z) && img[async][(H / 2) * W + W / 2].g) break;
         }
         fprintf(stderr, "    async upload: drawn after %d frame(s)\n", frames + 1);
