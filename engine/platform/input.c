@@ -238,6 +238,7 @@ struct KlyInput {
     float mouse_delta[2], wheel[2];
     Pad pads[INPUT_MAX_PADS];
     KlyActionState *states;
+    uint32_t state_cap;            /* entries in states and rec_last */
     uint64_t tick;
 
     KlyInputRecording *rec;
@@ -256,8 +257,28 @@ KlyInput *kly_input_create(const KlyInputMap *map) {
     uint32_t n = map->actions.len ? map->actions.len : 1;
     in->states = KLY_NEW_ARRAY(KlyActionState, n);
     in->rec_last = KLY_NEW_ARRAY(KlyActionState, n);
+    in->state_cap = n;
     return in;
 }
+
+/* The map may gain actions after the input was made (the runtime hands out
+ * a mutable map): grow the per-action state, new actions starting up. */
+static void ensure_states(KlyInput *in) {
+    uint32_t n = in->map->actions.len;
+    if (n <= in->state_cap) return;
+    uint32_t cap = KLY_MAX(n, in->state_cap * 2);
+    KlyActionState *s = KLY_NEW_ARRAY(KlyActionState, cap), *l = KLY_NEW_ARRAY(KlyActionState, cap);
+    memcpy(s, in->states, sizeof(KlyActionState) * in->state_cap);
+    memcpy(l, in->rec_last, sizeof(KlyActionState) * in->state_cap);
+    kly_free(in->states);
+    kly_free(in->rec_last);
+    in->states = s;
+    in->rec_last = l;
+    in->state_cap = cap;
+}
+
+/* Actions with state (the map may have grown since the last tick). */
+static uint32_t live_actions(const KlyInput *in) { return KLY_MIN(in->map->actions.len, in->state_cap); }
 
 static void stop_replay(KlyInput *in) {
     kly_free(in->replay_to_map);
@@ -447,7 +468,9 @@ static void rec_invalidate(KlyInputRecording *r) { r->cache_valid = false; }
 
 static void record_tick(KlyInput *in) {
     KlyInputRecording *r = in->rec;
-    uint32_t n = in->map->actions.len, changed = 0;
+    /* Only the actions named in the recording's header: ones added to the
+     * map after recording started would be indices a replay can't place. */
+    uint32_t n = KLY_MIN(live_actions(in), r->actions.len), changed = 0;
     for (uint32_t i = 0; i < n; ++i) {
         const KlyActionState *s = &in->states[i], *l = &in->rec_last[i];
         if (s->down != l->down || memcmp(&s->value, &l->value, sizeof(float)) != 0) changed++;
@@ -507,6 +530,7 @@ static void sample_replay(KlyInput *in) {
 }
 
 void kly_input_tick(KlyInput *in) {
+    ensure_states(in);
     uint32_t n = in->map->actions.len;
     bool prev_down[64];
     bool *prev = n <= 64 ? prev_down : (bool *)kly_alloc(n);
@@ -530,12 +554,12 @@ uint64_t kly_input_tick_index(const KlyInput *in) { return in->tick; }
 
 const KlyActionState *kly_input_action(const KlyInput *in, uint32_t action) {
     static const KlyActionState none = { 0 };
-    return action < in->map->actions.len ? &in->states[action] : &none;
+    return action < live_actions(in) ? &in->states[action] : &none;
 }
 
 uint64_t kly_input_state_hash(const KlyInput *in) {
     uint64_t h = kly_hash_u64(in->tick);
-    for (uint32_t i = 0; i < in->map->actions.len; ++i) {
+    for (uint32_t i = 0; i < live_actions(in); ++i) {
         const KlyActionState *s = &in->states[i];
         h = kly_hash_combine(h, ((uint64_t)s->down << 2) | ((uint64_t)s->pressed << 1) | s->released);
         h = hash_f32(h, s->value);
@@ -642,6 +666,7 @@ KlyInputRecording *kly_input_recording_load(const char *path) {
 void kly_input_record(KlyInput *in, KlyInputRecording *rec) {
     in->rec = rec;
     if (!rec) return;
+    ensure_states(in);
     kly_vec_clear(&rec->actions);
     kly_vec_clear(&rec->body.bytes);
     rec->ticks = 0;
@@ -655,6 +680,7 @@ void kly_input_record(KlyInput *in, KlyInputRecording *rec) {
 bool kly_input_replay(KlyInput *in, const KlyInputRecording *rec) {
     stop_replay(in);
     if (!rec) return true;
+    ensure_states(in);
     uint32_t n = rec->actions.len ? rec->actions.len : 1;
     in->replay_to_map = (uint32_t *)kly_alloc(sizeof(uint32_t) * n);
     in->replay_values = KLY_NEW_ARRAY(KlyActionState, n);

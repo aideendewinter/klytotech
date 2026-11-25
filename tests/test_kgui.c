@@ -618,3 +618,95 @@ KLY_TEST(kgui_inline_setters_and_dirtiness) {
     KLY_EXPECT(kly_gui_stats(f.ui).layout_computed > 0);
     fx_free(&f);
 }
+
+/* Every tree walk (style, layout, positions, drawing, hit testing, focus,
+ * find, hashing) is iterative: a chain far deeper than the C stack allows
+ * when recursing still updates, draws and answers queries. */
+KLY_TEST(kgui_very_deep_tree_does_not_recurse) {
+    enum { DEPTH = 100000 };
+    Fixture f = fx_make();
+    KlyEntity root = kly_gui_node_new(f.ui, KLY_GUI_BOX, KLY_ENTITY_NULL);
+    KlyEntity n = root;
+    for (int i = 1; i < DEPTH - 1; ++i) n = kly_gui_node_new(f.ui, KLY_GUI_BOX, n);
+    KlyEntity leaf = kly_gui_node_new(f.ui, KLY_GUI_BUTTON, n);
+    kly_gui_set_id(f.ui, leaf, "leaf");
+    kly_gui_set_len(f.ui, leaf, KLY_GUI_P_HEIGHT, kly_gui_px(40));
+    kly_gui_set_color(f.ui, leaf, KLY_GUI_P_BACKGROUND, 0xff0000ffu);
+    kly_gui_update(f.ui, 0);
+    EXPECT_RECT(kly_gui_rect(f.ui, root), 0, 0, 800, 600);
+    EXPECT_RECT(kly_gui_rect(f.ui, leaf), 0, 0, 800, 40);
+    KLY_EXPECT_EQ_U64(kly_gui_find(f.ui, root, "leaf"), leaf);
+    KLY_EXPECT_EQ_U64(kly_gui_hit_test(f.ui, 0, 10, 10), leaf);
+    KLY_EXPECT_EQ_U64(kly_gui_hit_test(f.ui, 0, 10, 100), root); /* the chain is 40 px tall */
+    kly_gui_input(f.ui, &(KlyGuiInput){ .type = KLY_GUI_IN_KEY_DOWN, .key = KLY_GUI_KEY_TAB });
+    KLY_EXPECT_EQ_U64(kly_gui_focused(f.ui), leaf);
+    const KlyGuiDrawList *dl = kly_gui_draw(f.ui);
+    KLY_EXPECT(dl->quads.len >= 1);
+    uint64_t h = kly_gui_tree_hash(f.ui, root), lh = kly_gui_layout_hash(f.ui, root);
+    KLY_EXPECT(h != 0 && lh != 0);
+    /* Inherited style down the whole chain, then a relayout from the top. */
+    kly_gui_set_color(f.ui, root, KLY_GUI_P_COLOR, 0x00ff00ffu);
+    kly_gui_set_float(f.ui, root, KLY_GUI_P_PADDING_TOP, 4);
+    kly_gui_update(f.ui, 0);
+    KLY_EXPECT_EQ_U64(kly_gui_computed(f.ui, leaf)->color, 0x00ff00ffu);
+    EXPECT_RECT(kly_gui_rect(f.ui, leaf), 0, 4, 800, 40);
+    KLY_EXPECT(kly_gui_layout_hash(f.ui, root) != lh);
+    kly_gui_sync_from_ecs(f.ui);
+    kly_gui_update(f.ui, 0);
+    EXPECT_RECT(kly_gui_rect(f.ui, leaf), 0, 4, 800, 40);
+    fx_free(&f);
+}
+
+static char g_font_seen[4][64];
+static uint32_t g_font_seen_count;
+static uint32_t record_find(void *user, const char *name) {
+    (void)user;
+    if (name && g_font_seen_count < 4) snprintf(g_font_seen[g_font_seen_count++], 64, "%s", name);
+    return name && strcmp(name, "Noto Sans") == 0 ? 7 : 0;
+}
+
+/* Font names with spaces: a quoted .kstyle value is one name, as is a
+ * quoted part inside a longer value. */
+KLY_TEST(kgui_style_values_with_spaces) {
+    KlyGuiStyle s = { 0 };
+    KlyKdlValue v = { .type = KLY_KDL_STRING };
+    char err[128];
+    v.s = "Noto Sans";
+    KLY_EXPECT(kly_gui_style_parse(&s, "font", &v, 1, err, sizeof err));
+    KLY_EXPECT_EQ_U64(s.font, (uint32_t)kly_hash_cstr("Noto Sans"));
+    v.s = " 'Noto Sans' ";
+    KlyGuiStyle s2 = { 0 };
+    KLY_EXPECT(kly_gui_style_parse(&s2, "font", &v, 1, err, sizeof err));
+    KLY_EXPECT_EQ_U64(s2.font, s.font);
+    /* Quotes group a token in multi-value properties too. */
+    v.s = "'background' \"color\" 0.5";
+    KLY_EXPECT(kly_gui_style_parse(&s, "transition", &v, 1, err, sizeof err));
+    KLY_EXPECT_EQ_U64(s.transition, KLY_GUI_BIT(KLY_GUI_P_BACKGROUND) | KLY_GUI_BIT(KLY_GUI_P_COLOR));
+    v.s = "'two words'";
+    KLY_EXPECT(!kly_gui_style_parse(&s, "direction", &v, 1, err, sizeof err));
+    KLY_EXPECT(strstr(err, "two words") != NULL);
+
+    /* Through a sheet, the backend is asked for the whole name. */
+    KlyGuiFontBackend fonts = *kly_gui_builtin_font();
+    fonts.find = record_find;
+    g_font_seen_count = 0;
+    KlyEcs *ecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    KlyGuiCtx *ui = kly_gui_create(&(KlyGuiDesc){ .ecs = ecs, .fonts = &fonts });
+    kly_gui_set_viewport(ui, 800, 600, (KlyGuiInsets){ 0 });
+    KlyGuiSheetId sheet = kly_gui_load_style(ui, kly_str("style \"text\" font=\"Noto Sans\"\n"), "fonts");
+    KLY_EXPECT(sheet != 0);
+    KlyEntity r = kly_gui_load_kui(ui, KLY_ENTITY_NULL, kly_str("box { text \"hello\" id=\"t\" }"));
+    KLY_REQUIRE(r);
+    kly_gui_update(ui, 0);
+    bool asked = false;
+    for (uint32_t i = 0; i < g_font_seen_count; ++i) asked |= strcmp(g_font_seen[i], "Noto Sans") == 0;
+    KLY_EXPECT(asked);
+    KlyEntity t = kly_gui_find(ui, r, "t");
+    KLY_EXPECT_EQ_U64(kly_gui_computed(ui, t)->font, (uint32_t)kly_hash_cstr("Noto Sans"));
+    kly_gui_unload_style(ui, sheet);
+    KLY_EXPECT(kly_gui_set_prop(ui, t, "font", "\"Noto Sans\""));
+    kly_gui_update(ui, 0);
+    KLY_EXPECT_EQ_U64(kly_gui_computed(ui, t)->font, (uint32_t)kly_hash_cstr("Noto Sans"));
+    kly_gui_destroy(ui);
+    kly_ecs_destroy(ecs);
+}

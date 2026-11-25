@@ -101,9 +101,14 @@ typedef struct NodeRt {
     float x, y, w, h;      /* border box relative to the parent's border box */
     float content_w, content_h; /* children extent incl. padding (scroll range) */
     float ax, ay;          /* absolute position on the surface */
+    float scroll_x, scroll_y; /* scroll offset applied to the children */
     KlyGuiRect clip;       /* clip applied to this node (from ancestors) */
     TextLayout *text;
     char *display;         /* resolved text for text/edit nodes (owned) */
+    /* Edit selection: live while KlyGuiEdit.cursor still equals sel_cursor
+     * (anything else that moves the cursor drops it). */
+    uint32_t sel_anchor, sel_cursor;
+    bool sel_active;
     bool has_action;
 } NodeRt;
 
@@ -190,6 +195,9 @@ typedef struct FlexItem {
     bool stretch, frozen;
 } FlexItem;
 
+typedef struct LayoutFrame LayoutFrame; /* kgui_layout.c */
+typedef KlyVec(float) FloatVec;
+
 typedef struct CustomEntry {
     const char *name;      /* interned */
     KlyGuiCustomType type;
@@ -234,6 +242,10 @@ struct KlyGuiCtx {
     KlyVec(KlyGuiGlyph) scratch_glyphs;
     KlyVec(const Rule *) scratch_rules;
     KlyVec(FlexItem) flex_items;
+    KlyVec(uint32_t) flex_starts;  /* line starts, a stack like flex_items */
+    KlyVec(float) flex_line_cross;
+    KlyVec(LayoutFrame) layout_frames; /* nodes being laid out (no recursion) */
+    FloatVec draw_ops;       /* opacity per open ancestor while drawing */
     KlyVec(TextLine) scratch_lines;
     uint32_t layout_surface;       /* surface of the root being laid out */
     /* String pool for ids, classes, selector names, actions: equal strings
@@ -250,6 +262,17 @@ static inline const char *gui_intern_c(KlyGuiCtx *ctx, const char *s) { return g
 NodeRt *gui_rt(const KlyGuiCtx *ctx, KlyEntity e);         /* NULL if not a live node */
 static inline NodeRt *gui_at(const KlyGuiCtx *ctx, uint32_t idx) {
     return idx && idx < ctx->nodes.len && ctx->nodes.data[idx].e ? &ctx->nodes.data[idx] : NULL;
+}
+/* Next node after n in preorder within root's subtree (NULL at the end);
+ * descend = false skips n's children. Tree walks use this, never recursion,
+ * so depth is not limited by the C stack. */
+static inline NodeRt *gui_walk_next(const KlyGuiCtx *ctx, const NodeRt *root, const NodeRt *n, bool descend) {
+    if (descend && n->first) return gui_at(ctx, n->first);
+    while (n && n != root) {
+        if (n->next) return gui_at(ctx, n->next);
+        n = gui_at(ctx, n->parent);
+    }
+    return NULL;
 }
 void gui_mark_style(KlyGuiCtx *ctx, NodeRt *n);
 void gui_mark_style_subtree(KlyGuiCtx *ctx, NodeRt *n);
@@ -271,7 +294,7 @@ void gui_rule_index_free(RuleIndex *ri);
 void gui_sheets_free(KlyGuiCtx *ctx);
 Visual gui_visual_of(const KlyGuiStyle *s);
 uint32_t gui_font_id(KlyGuiCtx *ctx, uint32_t name_hash);
-void gui_note_font(KlyGuiCtx *ctx, const char *name);
+void gui_note_font(KlyGuiCtx *ctx, KlyStr name);
 const char *gui_enum_name(KlyGuiProp p, int v);
 void gui_register_style_types(KlyTypeRegistry *types);
 const KlyTypeDesc *gui_style_desc(void);
@@ -286,6 +309,21 @@ size_t gui_utf8_next(const char *s, size_t len, size_t i);
 void gui_text_layout(KlyGuiCtx *ctx, NodeRt *n, const char *text, float wrap_width, bool commit,
                      float *out_w, uint32_t *out_lines);
 void gui_text_free(TextLayout *t);
+/* Start of a line of width lw in a content box of width cw. */
+float gui_line_offset(uint8_t align, bool rtl, float cw, float lw);
+/* Visual order of a line (UAX #9 L1-L2): ord[k] = index from ln->first of
+ * the glyph shown k-th from the left; x (optional) gets each glyph's left
+ * edge. Returns the pen start relative to the line start (an RTL
+ * paragraph's trailing spaces hang left of it). */
+float gui_line_visual(const TextLayout *t, const TextLine *ln, uint32_t *ord, float *x);
+/* Caret and selection on the first line, relative to its line start. A
+ * position at a direction change shows next to the less embedded run. */
+float gui_caret_x(const TextLayout *t, uint32_t byte);
+uint32_t gui_caret_hit(const TextLayout *t, float x);             /* nearest position */
+uint32_t gui_caret_move(const TextLayout *t, uint32_t byte, int dir); /* one step left (-1) or right */
+/* Visual spans [x0, x1) covering the logical byte range, merged; returns
+ * the count (at most cap; out holds 2 * cap floats). */
+uint32_t gui_selection_spans(const TextLayout *t, uint32_t from, uint32_t to, float *out, uint32_t cap);
 
 /* kgui_layout.c */
 void gui_layout_update(KlyGuiCtx *ctx);
