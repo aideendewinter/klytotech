@@ -36,6 +36,7 @@
 
 #include "kly/editor.h"
 #include "kly/editor_kui.h"
+#include "kly/graph.h"
 #include "kly/kdl.h"
 #include "kly/math.h"
 #include "kly/mem.h"
@@ -59,7 +60,10 @@ typedef struct EdGraphView EdGraphView;
 typedef struct EdAssets EdAssets;
 typedef struct EdAnim EdAnim;
 typedef struct EdChar EdChar;
+typedef struct EdShader EdShader;
 typedef struct KlyAssetDb KlyAssetDb;
+typedef struct KlyMaterialShaderData KlyMaterialShaderData;
+typedef struct KlyMaterialFile KlyMaterialFile;
 
 /* ---- theme ---- */
 
@@ -280,6 +284,7 @@ typedef struct EdSceneMesh {
     uint32_t proxy_color;
     uint32_t zone;
     bool selected;
+    uint64_t material;     /* KlyStaticMesh.material (.kmat GUID), 0 = the model's */
 } EdSceneMesh;
 /* A skinned mesh posed for the frame (animated entities: the selected one
  * in its animation preview, others at rest). The palette maps mesh space
@@ -385,12 +390,37 @@ typedef struct EdSceneGpuStats {
 EdSceneGpuStats ed_scene_gpu_stats(const EdSceneGpu *s);
 /* The viewport's scene renderer (NULL without a GPU). */
 EdSceneGpu *ed_gpu_scene(EdGpu *g);
+/* Shader-graph materials, live (ed_shader.c): a graph's compiled data
+ * replaces its cooked data in the scene library and the renderer swaps its
+ * pipelines; layout or flag changes recook the viewport's zones. A
+ * material file's values likewise. */
+void ed_scene_gpu_material_shader(EdSceneGpu *s, uint64_t key, const KlyMaterialShaderData *d);
+void ed_scene_gpu_material_file(EdSceneGpu *s, uint64_t material, const KlyMaterialFile *m);
+/* Renders a preview mesh (0 sphere, 1 plane, 2 cube) with a graph's shader
+ * (key) and default parameters (d) into size x size; out->color. */
+bool ed_scene_gpu_material_preview(EdSceneGpu *s, KlyRenderGraph *g, uint64_t key, const KlyMaterialShaderData *d,
+                                   uint32_t shape, float yaw, uint32_t size, uint32_t clear, EdThumbSource *out);
+/* ImTextureID of the Shader Graph panel's material preview, rendered in
+ * this frame's graph (0 until the first one is done). */
+uint64_t ed_gpu_material_preview(EdGpu *g, uint64_t key, const KlyMaterialShaderData *d, uint32_t shape, float yaw);
 void ed_scene_gpu_release_terrain(EdSceneGpu *s, const KlyTerrain *t);
 
 /* ---- Character panel (ed_char.c) ---- */
 
 void ed_char_panel(KlyEditor *ed, void *user);
 void ed_char_free(KlyEditor *ed);
+
+/* ---- Shader Graph panel (ed_shader.c) ---- */
+
+void ed_shader_init(KlyEditor *ed);
+void ed_shader_update(KlyEditor *ed);
+void ed_shader_panel(KlyEditor *ed, void *user);
+void ed_shader_free(KlyEditor *ed);
+/* Writes the open shader graph to its file (kly_editor_save); the asset
+ * database recooks it for the game. */
+bool ed_shader_save(KlyEditor *ed);
+/* Picker of material assets for KlyStaticMesh.material (Inspector). */
+bool ed_shader_ref_source(KlyEditor *ed, const char *comp, const char *field, KuiPickSource *out);
 
 /* ---- UI test anchors (ed_kui.c) ---- */
 
@@ -474,6 +504,7 @@ struct KlyEditor {
     EdAssets *assets;
     EdAnim *anim;                   /* animation tools (ed_anim.h) */
     EdChar *chr;                    /* Character panel (ed_char.c) */
+    EdShader *shader;               /* Shader Graph panel (ed_shader.c) */
     KlyGraphRegistry *graphs;
     struct KlyTypeRegistry *graph_types;  /* props types of graph node sets */
     EdGraphView *graph_view;
@@ -630,5 +661,8 @@ bool ed_terrain_ray(KlyEditor *ed, KlyVec3 origin, KlyVec3 dir, float *t);
 uint32_t ed_graph_selected_node(KlyEditor *ed, KlyGraph **graph);
 EdGraphView *ed_graph_view_create(KlyEditor *ed);
 void ed_graph_view_destroy(EdGraphView *v);
+/* Diagnostics beyond the graph's own validation (a graph type's compiler):
+ * badged on their nodes too. Not owned; NULL clears. */
+void ed_graph_view_set_extra_diags(KlyEditor *ed, const KlyGraphDiagList *diags);
 
 #endif

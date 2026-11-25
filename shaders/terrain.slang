@@ -90,6 +90,8 @@ float3 lit_full(uint lv, float3 albedo, float3 n, float3 world, float2 frag, flo
     s.v = normalize(asfloat(vb.Load3(VIEW_EYE)) - world);
     s.wrap = 0.0;
     s.toon = 0.0;
+    s.ramp = 0xffffffffu;
+    s.ramp_sampler = 0;
     float view_depth = -mat_point(load_mat(lv, VIEW_VIEW), world).z;
     float3 c = direct_lighting(lv, s, world, n, frag, view_depth);
     float4 ground = asfloat(vb.Load4(VIEW_GROUND));

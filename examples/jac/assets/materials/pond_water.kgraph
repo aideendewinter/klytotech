@@ -1,0 +1,97 @@
+graph type="shader" version=1 next-id=61 {
+    node 1 "output.pbr" x=1000 y=0 {
+        props roughness=0.06 blend="transparent" offset_space="world"
+    }
+    node 2 "param.color" x=0 y=0 {
+        props name="deep_color" group="Water" {
+            value 0.02 0.1 0.14 1.0
+        }
+    }
+    node 3 "param.color" x=0 y=120 {
+        props name="shallow_color" group="Water" {
+            value 0.12 0.42 0.46 1.0
+        }
+    }
+    node 4 "util.fresnel" x=200 y=60 {
+        props power=3.0
+    }
+    node 5 "math.lerp" x=400 y=40
+    node 10 "math.remap" x=400 y=160 {
+        props {
+            out_min 0.7 0.7 0.7 0.7
+            out_max 0.95 0.95 0.95 0.95
+        }
+    }
+    node 13 "input.time" x=0 y=300
+    node 14 "param.float" x=0 y=400 {
+        props name="wave_speed" group="Waves" value=0.4 max=4.0
+    }
+    node 15 "math.multiply" x=200 y=340
+    node 18 "input.position" x=0 y=520
+    node 19 "math.swizzle" x=200 y=520 {
+        props mask="xz"
+    }
+    node 20 "convert.vec3.vec4" x=100 y=520
+    node 23 "math.add" x=400 y=420
+    node 24 "math.subtract" x=400 y=520
+    node 29 "noise.gradient" x=600 y=420 {
+        props scale=1.3
+    }
+    node 30 "noise.gradient" x=600 y=520 {
+        props scale=2.1
+    }
+    node 33 "math.subtract" x=750 y=440
+    node 34 "math.subtract" x=750 y=520 {
+        props {
+            b 0.5 0.5 0.5 0.5
+        }
+    }
+    node 38 "math.combine" x=880 y=460 {
+        props z=1.5
+    }
+    node 42 "math.split" x=200 y=700
+    node 43 "convert.vec3.vec4" x=100 y=610
+    node 46 "math.add" x=400 y=700
+    node 49 "math.add" x=500 y=700
+    node 52 "math.sin" x=600 y=700
+    node 54 "param.float" x=600 y=800 {
+        props name="wave_height" group="Waves" value=0.02 max=0.2
+    }
+    node 55 "math.multiply" x=750 y=700
+    node 58 "math.combine" x=880 y=700 {
+        props w=0.0
+    }
+    link 6 from=2 out="out" to=5 in="a"
+    link 7 from=3 out="out" to=5 in="b"
+    link 8 from=4 out="out" to=5 in="t"
+    link 9 from=5 out="out" to=1 in="base_color"
+    link 11 from=4 out="out" to=10 in="in"
+    link 12 from=10 out="out" to=1 in="alpha"
+    link 16 from=13 out="time" to=15 in="a"
+    link 17 from=14 out="out" to=15 in="b"
+    link 21 from=18 out="position" to=20 in="in"
+    link 22 from=20 out="out" to=19 in="in"
+    link 25 from=19 out="out" to=23 in="a"
+    link 26 from=15 out="out" to=23 in="b"
+    link 27 from=19 out="out" to=24 in="a"
+    link 28 from=15 out="out" to=24 in="b"
+    link 31 from=23 out="out" to=29 in="uv"
+    link 32 from=24 out="out" to=30 in="uv"
+    link 35 from=29 out="out" to=33 in="a"
+    link 36 from=30 out="out" to=33 in="b"
+    link 37 from=30 out="out" to=34 in="a"
+    link 39 from=33 out="out" to=38 in="x"
+    link 40 from=34 out="out" to=38 in="y"
+    link 41 from=38 out="xyz" to=1 in="normal"
+    link 44 from=18 out="position" to=43 in="in"
+    link 45 from=43 out="out" to=42 in="in"
+    link 47 from=42 out="x" to=46 in="a"
+    link 48 from=42 out="z" to=46 in="b"
+    link 50 from=46 out="out" to=49 in="a"
+    link 51 from=13 out="time" to=49 in="b"
+    link 53 from=49 out="out" to=52 in="in"
+    link 56 from=52 out="out" to=55 in="a"
+    link 57 from=54 out="out" to=55 in="b"
+    link 59 from=55 out="out" to=58 in="y"
+    link 60 from=58 out="xyz" to=1 in="vertex_offset"
+}

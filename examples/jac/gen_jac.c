@@ -58,7 +58,18 @@
  *   In the Entrance Hall: the main camera (a camera brain view 0 follows,
  *   once the game module takes over), the player's third-person camera
  *   (collision with the walls, follows Jac through the portal), the intro's
- *   dolly camera and the director that plays the intro at the start. */
+ *   dolly camera and the director that plays the intro at the start.
+ *
+ * Shader-graph materials (assets/materials/, kly/shader_graph.h):
+ *   pond_water.kgraph    transparent water: deep and shallow colours mixed by
+ *                        a fresnel, two scrolling gradient noises bending the
+ *                        normal, world-space vertex waves from time
+ *   portal_glow.kgraph   the portal frames: stone with an emissive glow that
+ *                        pulses (a "pulse" subgraph) in scrolling bands (a
+ *                        custom Slang node)
+ *   pond_water.kmat / portal_glow.kmat  their materials (parameter
+ *                        overrides), on the Meadow's pond surface and on both
+ *                        portal frames (KlyStaticMesh.material) */
 #include "kly/anim.h"
 #include "kly/anim_graph.h"
 #include "kly/assets.h"
@@ -67,6 +78,8 @@
 #include "kly/fs.h"
 #include "kly/kdl.h"
 #include "kly/log.h"
+#include "kly/material.h"
+#include "kly/shader_graph.h"
 #include "kly/terrain.h"
 #include "kly/tilebuild.h"
 #include "kly/world.h"
@@ -560,6 +573,7 @@ static uint64_t owner(void *user, int32_t x, int32_t y, int32_t z) {
 #define PORTAL_HALL_GUID 0x4a41430000000300ull
 #define PORTAL_MEADOW_GUID 0x4a41430000000301ull
 #define DEATH_ZONE_GUID 0x4a41430000000302ull
+#define POND_WATER_GUID 0x4a41430000000303ull
 #define DOOR_GUID_BASE 0x4a41430000000310ull
 #define SPIRIT_GUID_BASE 0x4a41430000000400ull
 #define GREETER_GUID 0x4a41430000000500ull
@@ -574,7 +588,9 @@ static uint64_t owner(void *user, int32_t x, int32_t y, int32_t z) {
 
 static bool put_meta(const char *root, const char *rel) {
     char meta[160], path[160];
-    snprintf(meta, sizeof meta, "asset version=1 guid=%llu type=\"unknown\" hash=0\n", (unsigned long long)asset_guid(rel));
+    KlyStr ext = kly_path_extension(kly_str(rel));
+    const char *type = kly_str_eq(ext, kly_str("kgraph")) ? "graph" : kly_str_eq(ext, kly_str("kmat")) ? "material" : "unknown";
+    snprintf(meta, sizeof meta, "asset version=1 guid=%llu type=\"%s\" hash=0\n", (unsigned long long)asset_guid(rel), type);
     snprintf(path, sizeof path, "assets/%s.kmeta", rel);
     return put(root, path, meta, strlen(meta));
 }
@@ -727,6 +743,251 @@ static bool cine_assets(const char *root) {
     return ok;
 }
 
+/* ---- shader-graph materials ---- */
+
+typedef struct SgGen {
+    KlyTypeRegistry *types;
+    KlyGraphRegistry *reg;
+    const KlyGraphType *type;
+    bool ok;
+} SgGen;
+
+/* Sets one field of a node's props by name: numbers or a string. */
+static void sgp(SgGen *s, KlyGraph *g, KlyGraphId node, const char *field, const float *v, uint32_t n, const char *str) {
+    KlyGraphNode nd;
+    if (!kly_graph_node(g, node, &nd) || !nd.props_type) {
+        s->ok = false;
+        return;
+    }
+    const KlyTypeDesc *td = kly_types_get(s->types, nd.props_type);
+    const KlyFieldDesc *f = NULL;
+    for (uint32_t i = 0; i < td->field_count; i++)
+        if (strcmp(td->fields[i].name, field) == 0) f = &td->fields[i];
+    if (!f) {
+        kly_log_error("example: no field %s on %s", field, nd.type);
+        s->ok = false;
+        return;
+    }
+    uint8_t *buf = kly_alloc(td->size);
+    kly_value_init(s->types, nd.props_type, buf, 1);
+    kly_value_copy(s->types, nd.props_type, buf, nd.props, 1);
+    uint8_t *p = buf + f->offset;
+    const KlyTypeDesc *ft = kly_types_get(s->types, f->type);
+    if (f->type == KLY_TYPE_STRING) {
+        kly_free(*(char **)p);
+        *(char **)p = kly_strdup(str);
+    } else if (f->type == KLY_TYPE_BOOL) {
+        *(bool *)p = v[0] != 0;
+    } else if (f->type == KLY_TYPE_I32 || (ft && ft->kind == KLY_KIND_ENUM)) {
+        *(int32_t *)p = (int32_t)v[0];
+    } else {
+        memcpy(p, v, sizeof(float) * n);
+    }
+    s->ok = kly_graph_set_props(g, node, buf) && s->ok;
+    kly_value_fini(s->types, nd.props_type, buf, 1);
+    kly_free(buf);
+}
+
+static void sgf(SgGen *s, KlyGraph *g, KlyGraphId n, const char *field, float a) { sgp(s, g, n, field, &a, 1, NULL); }
+static void sgv(SgGen *s, KlyGraph *g, KlyGraphId n, const char *field, float a, float b, float c, float d) {
+    float v[4] = { a, b, c, d };
+    sgp(s, g, n, field, v, 4, NULL);
+}
+static void sgs(SgGen *s, KlyGraph *g, KlyGraphId n, const char *field, const char *str) { sgp(s, g, n, field, NULL, 0, str); }
+static KlyGraphId sgn(SgGen *s, KlyGraph *g, const char *type, float x, float y) {
+    KlyGraphId id = kly_graph_add_node(g, type, kly_v2(x, y));
+    s->ok = s->ok && id;
+    return id;
+}
+static void sgl(SgGen *s, KlyGraph *g, KlyGraphId a, const char *ap, KlyGraphId b, const char *bp) {
+    KlyGraphConnectResult r = kly_graph_connect(g, a, ap, b, bp, NULL);
+    if (r != KLY_GRAPH_CONNECTED && r != KLY_GRAPH_CONNECTED_CONVERTED) {
+        kly_log_error("example: shader graph link %s -> %s failed", ap, bp);
+        s->ok = false;
+    }
+}
+
+/* The Meadow's pond: transparent water. Deep and shallow colours mixed by
+ * a fresnel, two gradient noises scrolling in opposite directions bend the
+ * normal, and waves move the surface (world space, so the surface mesh's
+ * flat scale doesn't flatten them). */
+static void pond_graph(SgGen *s, KlyStrBuf *out) {
+    KlyGraph *g = kly_graph_create(s->type);
+    KlyGraphId o = sgn(s, g, "output.pbr", 1000, 0);
+    sgf(s, g, o, "blend", 2); /* transparent */
+    sgf(s, g, o, "offset_space", 1);
+    KlyGraphId deep = sgn(s, g, "param.color", 0, 0);
+    sgs(s, g, deep, "name", "deep_color");
+    sgs(s, g, deep, "group", "Water");
+    sgv(s, g, deep, "value", 0.02f, 0.10f, 0.14f, 1);
+    KlyGraphId shallow = sgn(s, g, "param.color", 0, 120);
+    sgs(s, g, shallow, "name", "shallow_color");
+    sgs(s, g, shallow, "group", "Water");
+    sgv(s, g, shallow, "value", 0.12f, 0.42f, 0.46f, 1);
+    KlyGraphId fres = sgn(s, g, "util.fresnel", 200, 60);
+    sgf(s, g, fres, "power", 3);
+    KlyGraphId mix = sgn(s, g, "math.lerp", 400, 40);
+    sgl(s, g, deep, "out", mix, "a");
+    sgl(s, g, shallow, "out", mix, "b");
+    sgl(s, g, fres, "out", mix, "t");
+    sgl(s, g, mix, "out", o, "base_color");
+    KlyGraphId alpha = sgn(s, g, "math.remap", 400, 160);
+    sgl(s, g, fres, "out", alpha, "in");
+    sgv(s, g, alpha, "out_min", 0.7f, 0.7f, 0.7f, 0.7f);
+    sgv(s, g, alpha, "out_max", 0.95f, 0.95f, 0.95f, 0.95f);
+    sgl(s, g, alpha, "out", o, "alpha");
+    sgf(s, g, o, "roughness", 0.06f);
+    /* ripples */
+    KlyGraphId time = sgn(s, g, "input.time", 0, 300);
+    KlyGraphId speed = sgn(s, g, "param.float", 0, 400);
+    sgs(s, g, speed, "name", "wave_speed");
+    sgs(s, g, speed, "group", "Waves");
+    sgf(s, g, speed, "value", 0.4f);
+    sgf(s, g, speed, "max", 4);
+    KlyGraphId t = sgn(s, g, "math.multiply", 200, 340);
+    sgl(s, g, time, "time", t, "a");
+    sgl(s, g, speed, "out", t, "b");
+    KlyGraphId pos = sgn(s, g, "input.position", 0, 520); /* world */
+    KlyGraphId xz = sgn(s, g, "math.swizzle", 200, 520);
+    sgs(s, g, xz, "mask", "xz");
+    sgl(s, g, pos, "position", xz, "in");
+    KlyGraphId a1 = sgn(s, g, "math.add", 400, 420), a2 = sgn(s, g, "math.subtract", 400, 520);
+    sgl(s, g, xz, "out", a1, "a");
+    sgl(s, g, t, "out", a1, "b");
+    sgl(s, g, xz, "out", a2, "a");
+    sgl(s, g, t, "out", a2, "b");
+    KlyGraphId n1 = sgn(s, g, "noise.gradient", 600, 420), n2 = sgn(s, g, "noise.gradient", 600, 520);
+    sgf(s, g, n1, "scale", 1.3f);
+    sgf(s, g, n2, "scale", 2.1f);
+    sgl(s, g, a1, "out", n1, "uv");
+    sgl(s, g, a2, "out", n2, "uv");
+    KlyGraphId nx = sgn(s, g, "math.subtract", 750, 440), ny = sgn(s, g, "math.subtract", 750, 520);
+    sgl(s, g, n1, "out", nx, "a");
+    sgl(s, g, n2, "out", nx, "b");
+    sgl(s, g, n2, "out", ny, "a");
+    sgv(s, g, ny, "b", 0.5f, 0.5f, 0.5f, 0.5f);
+    KlyGraphId nrm = sgn(s, g, "math.combine", 880, 460);
+    sgl(s, g, nx, "out", nrm, "x");
+    sgl(s, g, ny, "out", nrm, "y");
+    sgf(s, g, nrm, "z", 1.5f);
+    sgl(s, g, nrm, "xyz", o, "normal");
+    /* waves: up and down along x and z */
+    KlyGraphId sx = sgn(s, g, "math.split", 200, 700);
+    sgl(s, g, pos, "position", sx, "in");
+    KlyGraphId ph = sgn(s, g, "math.add", 400, 700);
+    sgl(s, g, sx, "x", ph, "a");
+    sgl(s, g, sx, "z", ph, "b");
+    KlyGraphId ph2 = sgn(s, g, "math.add", 500, 700);
+    sgl(s, g, ph, "out", ph2, "a");
+    sgl(s, g, time, "time", ph2, "b");
+    KlyGraphId wave = sgn(s, g, "math.sin", 600, 700);
+    sgl(s, g, ph2, "out", wave, "in");
+    KlyGraphId height = sgn(s, g, "param.float", 600, 800);
+    sgs(s, g, height, "name", "wave_height");
+    sgs(s, g, height, "group", "Waves");
+    sgf(s, g, height, "value", 0.02f);
+    sgf(s, g, height, "max", 0.2f);
+    KlyGraphId h = sgn(s, g, "math.multiply", 750, 700);
+    sgl(s, g, wave, "out", h, "a");
+    sgl(s, g, height, "out", h, "b");
+    KlyGraphId off = sgn(s, g, "math.combine", 880, 700);
+    sgl(s, g, h, "out", off, "y");
+    sgf(s, g, off, "w", 0);
+    sgl(s, g, off, "xyz", o, "vertex_offset");
+    if (s->ok) kly_graph_save(g, out);
+    kly_graph_destroy(g);
+}
+
+/* The portal frames: dark stone with a glow that pulses (the "pulse"
+ * subgraph: sin(t rate) remapped to 0.4 .. 1) in bands scrolling up the
+ * frame (a custom Slang node). */
+static void portal_graph(SgGen *s, KlyStrBuf *out) {
+    KlyGraph *g = kly_graph_create(s->type);
+    KlyGraphId sid = kly_graph_add_subgraph(g, "pulse");
+    KlyGraph *sg = kly_graph_subgraph(g, sid);
+    KlyGraphId in_t = sgn(s, sg, KLY_GRAPH_NODE_INPUT, 0, 0), in_r = sgn(s, sg, KLY_GRAPH_NODE_INPUT, 0, 100);
+    s->ok = s->ok && kly_graph_set_props(sg, in_t, &(KlyGraphPort){ "t", "float" }) &&
+            kly_graph_set_props(sg, in_r, &(KlyGraphPort){ "rate", "float" });
+    KlyGraphId mul = sgn(s, sg, "math.multiply", 200, 0), sn = sgn(s, sg, "math.sin", 320, 0), rm = sgn(s, sg, "math.remap", 440, 0);
+    sgl(s, sg, in_t, "value", mul, "a");
+    sgl(s, sg, in_r, "value", mul, "b");
+    sgl(s, sg, mul, "out", sn, "in");
+    sgl(s, sg, sn, "out", rm, "in");
+    sgv(s, sg, rm, "in_min", -1, -1, -1, -1);
+    sgv(s, sg, rm, "out_min", 0.4f, 0.4f, 0.4f, 0.4f);
+    KlyGraphId pout = sgn(s, sg, KLY_GRAPH_NODE_OUTPUT, 600, 0);
+    s->ok = s->ok && kly_graph_set_props(sg, pout, &(KlyGraphPort){ "value", "float" });
+    sgl(s, sg, rm, "out", pout, "value");
+    KlyGraphId o = sgn(s, g, "output.pbr", 900, 0);
+    sgv(s, g, o, "base_color", 0.16f, 0.15f, 0.2f, 1);
+    sgf(s, g, o, "roughness", 0.8f);
+    KlyGraphId glow = sgn(s, g, "param.color", 0, 0);
+    sgs(s, g, glow, "name", "glow");
+    sgv(s, g, glow, "value", 0.5f, 0.9f, 3.0f, 1);
+    KlyGraphId rate = sgn(s, g, "param.float", 0, 300);
+    sgs(s, g, rate, "name", "pulse_rate");
+    sgf(s, g, rate, "value", 2.0f);
+    sgf(s, g, rate, "max", 10);
+    KlyGraphId time = sgn(s, g, "input.time", 0, 200);
+    KlyGraphId inst = sgn(s, g, KLY_GRAPH_NODE_SUBGRAPH, 200, 220);
+    s->ok = s->ok && kly_graph_set_props(g, inst, &(KlyGraphSubgraphRef){ sid });
+    sgl(s, g, time, "time", inst, "t");
+    sgl(s, g, rate, "out", inst, "rate");
+    KlyGraphId bands = sgn(s, g, "custom.slang", 200, 400);
+    sgs(s, g, bands, "inputs", "float3 pos, float t");
+    sgs(s, g, bands, "outputs", "float bands");
+    sgs(s, g, bands, "code", "// bright bands climbing the frame (object-space height, metres)\n"
+                             "float f = frac(pos.y * 1.2 - t * 0.5);\n"
+                             "bands = smoothstep(0.0, 0.15, f) * (1.0 - smoothstep(0.4, 0.7, f));");
+    KlyGraphId pos = sgn(s, g, "input.position", 0, 420);
+    sgf(s, g, pos, "space", 0); /* object */
+    sgl(s, g, pos, "position", bands, "pos");
+    sgl(s, g, time, "time", bands, "t");
+    KlyGraphId k = sgn(s, g, "math.multiply", 450, 300);
+    sgl(s, g, inst, "value", k, "a");
+    sgl(s, g, bands, "bands", k, "b");
+    KlyGraphId e = sgn(s, g, "math.multiply", 650, 100);
+    sgl(s, g, glow, "out", e, "a");
+    sgl(s, g, k, "out", e, "b");
+    sgl(s, g, e, "out", o, "emissive");
+    if (s->ok) kly_graph_save(g, out);
+    kly_graph_destroy(g);
+}
+
+static bool put_material(const char *root, const char *rel, const char *graph, const char *name, const float *v, uint32_t n) {
+    KlyMaterialFile m;
+    kly_material_file_init(&m);
+    m.shader = asset_guid(graph);
+    kly_material_file_set(&m, name, v, n);
+    KlyStrBuf sb = { 0 };
+    kly_material_file_write(&m, &sb);
+    bool ok = put_asset(root, rel, &sb);
+    kly_sb_free(&sb);
+    kly_material_file_free(&m);
+    return ok;
+}
+
+static bool material_assets(const char *root) {
+    SgGen s = { .types = kly_types_create(), .ok = true };
+    s.reg = kly_graph_registry_create(s.types);
+    s.type = kly_shader_graph_register(s.reg);
+    s.ok = s.type != NULL;
+    KlyStrBuf sb = { 0 };
+    if (s.ok) pond_graph(&s, &sb);
+    bool ok = s.ok && put_asset(root, "materials/pond_water.kgraph", &sb);
+    kly_sb_clear(&sb);
+    if (ok) portal_graph(&s, &sb);
+    ok = ok && s.ok && put_asset(root, "materials/portal_glow.kgraph", &sb);
+    kly_sb_free(&sb);
+    kly_graph_registry_destroy(s.reg);
+    kly_types_destroy(s.types);
+    ok = ok && put_material(root, "materials/pond_water.kmat", "materials/pond_water.kgraph", "wave_height", (float[]){ 0.025f }, 1);
+    ok = ok && put_material(root, "materials/portal_glow.kmat", "materials/portal_glow.kgraph", "glow",
+                            (float[]){ 0.6f, 0.95f, 2.6f, 1.0f }, 4);
+    if (!ok) kly_log_error("example: shader-graph materials failed");
+    return ok;
+}
+
 /* The cameras and the intro's director, in the Entrance Hall. The main
  * camera and the player's camera are global (they leave the hall with Jac:
  * through the portal, after a world shift); the intro's are the hall's. */
@@ -796,13 +1057,14 @@ static void story_entities(KlyWorld *w, KlyZoneKey key, KlyStrBuf *sb) {
                        "    KlyName name=\"%s\"\n"
                        "    KlyTransform { pos %s; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
                        "    KlyPortal mesh=%llu face=0\n"
-                       "    KlyStaticMesh asset=%llu mesh=0\n"
+                       "    KlyStaticMesh asset=%llu mesh=0 material=%llu\n"
                        "    KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true\n"
                        "    KlyCollider type=5 asset=%llu\n"
                        "}\n",
                        (unsigned long long)(hall ? PORTAL_HALL_GUID : PORTAL_MEADOW_GUID),
                        hall ? "portal_to_meadow" : "portal_to_hall", hall ? "10.0 0.2 20.0" : "32.0 0.0 40.0",
-                       (unsigned long long)portal, (unsigned long long)portal, (unsigned long long)portal);
+                       (unsigned long long)portal, (unsigned long long)portal,
+                       (unsigned long long)asset_guid("materials/portal_glow.kmat"), (unsigned long long)portal);
     }
     if (strcmp(wk, "Outdoors") == 0) {
         /* The pond past the Meadow's portal: walking into it kills Jac, who
@@ -818,6 +1080,16 @@ static void story_entities(KlyWorld *w, KlyZoneKey key, KlyStrBuf *sb) {
                        "}\n",
                        (unsigned long long)DEATH_ZONE_GUID, (unsigned long long)kly_zone_key("Spirit", kly_iv3(0, 0, 0)),
                        (unsigned long long)asset_guid("fx/shift_death.kfx"));
+        /* its water: the pond kit piece flattened into a 6 x 6 m surface
+         * just above the ground, drawn with the pond_water material */
+        kly_sb_appendf(sb,
+                       "entity %llu {\n"
+                       "    KlyName name=\"pond_water\"\n"
+                       "    KlyTransform { pos 32.0 0.06 52.0; rot 0.0 0.0 0.0 1.0; scale 1.5 0.1 1.5; }\n"
+                       "    KlyStaticMesh asset=%llu mesh=0 material=%llu\n"
+                       "}\n",
+                       (unsigned long long)POND_WATER_GUID, (unsigned long long)asset_guid("kit/pond.gltf"),
+                       (unsigned long long)asset_guid("materials/pond_water.kmat"));
     }
 }
 
@@ -1291,7 +1563,7 @@ static bool story_files(const char *root, KlyProject *p) {
     bool ok = put_sb(root, "assets/characters/jac.kchar", &jac) &&
               put(root, "assets/characters/jac.kchar.kmeta", jmeta, strlen(jmeta));
     kly_sb_free(&jac);
-    return ok && cine_assets(root) && put(root, "assets/fx/shift_death.kfx", shift_death_kfx, strlen(shift_death_kfx)) &&
+    return ok && cine_assets(root) && material_assets(root) && put(root, "assets/fx/shift_death.kfx", shift_death_kfx, strlen(shift_death_kfx)) &&
            put(root, "assets/fx/shift_death.kfx.kmeta", meta, strlen(meta)) &&
            put(root, "ui/hud.kui", hud_kui, strlen(hud_kui));
 }
@@ -1316,6 +1588,7 @@ bool kly_example_jac_generate(const char *root) {
     /* Let the asset database settle the sidecars (content hashes); it keeps
      * the GUIDs written above. */
     kly_char_register_importer();
+    kly_shader_graph_register_importers();
     KlyAssetDb *db = ok ? kly_assets_open(&(KlyAssetDbDesc){ .project_dir = root }) : NULL;
     if (db) kly_assets_close(db);
     KlyStrBuf cache = { 0 };

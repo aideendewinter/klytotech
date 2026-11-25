@@ -47,6 +47,7 @@ const modules = .{
     @import("engine/shift/module.zig"),
     @import("engine/terrain/module.zig"),
     @import("engine/character/module.zig"),
+    @import("engine/shadergraph/module.zig"),
     @import("engine/runtime/module.zig"),
 };
 

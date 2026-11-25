@@ -12,6 +12,14 @@
 #include <math.h>
 #include <stdlib.h>
 
+/* Presentation time and the wrapped absolute camera position (material shaders). */
+static void render_view_time(RenderGpuView *gv, const KlyRenderView *v, uint32_t frame) {
+    gv->time[0] = v->time_s;
+    gv->time[2] = (float)frame;
+    const double c[3] = { v->camera_position.x, v->camera_position.y, v->camera_position.z };
+    for (int i = 0; i < 3; i++) gv->camera[i] = (float)(c[i] - floor(c[i] / RENDER_WORLD_WRAP) * RENDER_WORLD_WRAP);
+}
+
 typedef struct ZoneDraw {
     KlyRenderZone *z;
     float offset[3];
@@ -122,6 +130,11 @@ static uint32_t pass_key(uint32_t kind, const KlyDrawGroup *g, const ZoneDraw *z
     return key;
 }
 
+/* The shader-graph shader of a group's material (0 = built-in). */
+static uint32_t group_shader(const KlyRenderZone *z, const KlyDrawGroup *g) {
+    return z->material_shaders && g->material < z->material_count ? z->material_shaders[g->material] : 0;
+}
+
 static void ensure_pipelines(KlyRenderer *r, uint32_t kind, uint32_t which, const ZoneDraw *zones, uint32_t n) {
     for (uint32_t zi = 0; zi < n; zi++) {
         const KlyRenderZone *z = zones[zi].z;
@@ -129,7 +142,7 @@ static void ensure_pipelines(KlyRenderer *r, uint32_t kind, uint32_t which, cons
             const KlyDrawGroup *g = &z->cpu_groups[gi];
             bool blend = g->pipeline_key & KLY_RENDER_MATERIAL_ALPHA_BLEND;
             if (!(which & (blend ? MP_BLEND : MP_OPAQUE))) continue;
-            render_mesh_pipeline(r, kind, pass_key(kind, g, &zones[zi]));
+            render_draw_pipeline(r, kind, pass_key(kind, g, &zones[zi]), group_shader(z, g));
         }
     }
 }
@@ -156,14 +169,15 @@ static void exec_setup(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
         kly_cmd_upload_buffer(cmd, kly_rg_get_buffer(ctx, d->tiles), 0, d->tile_data, sizeof(RenderGpuShadowTile) * d->tile_count);
     }
     kly_cmd_upload_buffer(cmd, kly_rg_get_buffer(ctx, d->main_buf), 0, &v, sizeof v);
-    /* shadow-tile views: the vertex shader reads the ViewData prefix */
+    /* shadow-tile views: the main view with their own matrices (vertex
+     * shaders read the ViewData prefix, material shaders time and camera) */
     for (uint32_t i = 0; i < d->extra_count; i++) {
         RenderGpuView t = d->main;
         memcpy(t.vp, d->extra_vp[i], sizeof t.vp);
         KlyMat4 m;
         memcpy(m.m, d->extra_vp[i], sizeof m.m);
         fill_planes(m, t.planes);
-        kly_cmd_upload_buffer(cmd, kly_rg_get_buffer(ctx, d->extra_bufs[i]), 0, &t, 208);
+        kly_cmd_upload_buffer(cmd, kly_rg_get_buffer(ctx, d->extra_bufs[i]), 0, &t, sizeof t);
     }
 }
 
@@ -274,7 +288,7 @@ typedef struct Binder {
     KlyRhi *rhi;
     KlyRenderer *r;
     uint32_t kind;
-    int bound_key;
+    int64_t bound_key; /* (shader << 8) | pipeline key, -1 = none */
     const KlyRenderZone *bound_zone;
     uint32_t depth;    /* velocity pass: depth texture index */
     uint32_t textures; /* residency table */
@@ -291,10 +305,11 @@ static void draw_group(Binder *b, const ZoneDraw *zd, uint32_t gi, uint32_t view
         kly_cmd_bind_index_buffer(b->cmd, z->indices, 0, false);
         b->bound_zone = z;
     }
-    uint32_t key = pass_key(b->kind, g, zd);
-    if ((int)key != b->bound_key) {
-        kly_cmd_bind_pipeline(b->cmd, render_mesh_pipeline(b->r, b->kind, key));
-        b->bound_key = (int)key;
+    uint32_t key = pass_key(b->kind, g, zd), shader = group_shader(z, g);
+    int64_t bound = ((int64_t)shader << 8) | key;
+    if (bound != b->bound_key) {
+        kly_cmd_bind_pipeline(b->cmd, render_draw_pipeline(b->r, b->kind, key, shader));
+        b->bound_key = bound;
     }
     DrawPush pc = {
         .view = view,
@@ -669,6 +684,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     memcpy(gv->clear, &v->clear_color, sizeof gv->clear);
     KlyVec3 eye = kly_mat4_mul_point(kly_mat4_inverse(v->view), kly_v3(0, 0, 0));
     memcpy(gv->eye, &eye, sizeof eye);
+    render_view_time(gv, v, frame);
     gv->shadow[0] = gv->shadow[2] = gv->shadow[3] = KLY_BINDLESS_NONE;
     gv->lights[0] = gv->lights[2] = gv->lights[3] = KLY_BINDLESS_NONE;
     float znear, zfar;
@@ -840,11 +856,11 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     /* shadow-tile view buffers (cascades first, then local tiles) */
     for (uint32_t c = 0; c < cas.count; c++) {
         put_mat(setup->extra_vp[setup->extra_count], cas.view_proj[c]);
-        setup->extra_bufs[setup->extra_count++] = small_buffer(g, "cascade view", 208);
+        setup->extra_bufs[setup->extra_count++] = small_buffer(g, "cascade view", sizeof(RenderGpuView));
     }
     for (uint32_t t = 0; t < local_tiles; t++) {
         memcpy(setup->extra_vp[setup->extra_count], setup->tile_data[t].vp, sizeof(float) * 16);
-        setup->extra_bufs[setup->extra_count++] = small_buffer(g, "shadow tile view", 208);
+        setup->extra_bufs[setup->extra_count++] = small_buffer(g, "shadow tile view", sizeof(RenderGpuView));
     }
 
     setup->main_buf = small_buffer(g, "view constants", sizeof(RenderGpuView));
@@ -1145,11 +1161,14 @@ void kly_render_add_outline(KlyRenderGraph *g, KlyRenderer *r, const KlyRenderVi
         zones[n++] = (ZoneDraw){ .z = v->zones[i].zone,
                                  .offset = { v->zones[i].offset.x, v->zones[i].offset.y, v->zones[i].offset.z }, .fade = 1.0f };
     }
-    render_mesh_pipeline(r, RP_MASK, 0);
+    for (uint32_t zi = 0; zi < n; zi++)
+        for (uint32_t gi = 0; gi < zones[zi].z->group_count; gi++)
+            render_draw_pipeline(r, RP_MASK, 0, group_shader(zones[zi].z, &zones[zi].z->cpu_groups[gi]));
     OutlineSetup os = { .depth = depth };
     KlyMat4 vp = kly_mat4_mul(v->proj, v->view);
     put_mat(os.view.vp, vp);
     fill_planes(vp, os.view.planes);
+    render_view_time(&os.view, v, 0);
     os.view_buf = small_buffer(g, "outline view", sizeof(RenderGpuView));
     KlyRgPass sp = kly_rg_add_pass(g, "setup", KLY_QUEUE_GRAPHICS, exec_outline_setup, &os, sizeof os);
     kly_rg_use_buffer(g, sp, os.view_buf, KLY_RHI_ACCESS_TRANSFER_WRITE);

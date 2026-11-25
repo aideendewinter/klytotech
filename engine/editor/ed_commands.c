@@ -124,7 +124,7 @@ void ed_builtin_commands(KlyEditor *ed) {
         { "view.viewport", "Viewport" }, { "view.outliner", "Outliner" }, { "view.inspector", "Inspector" },
         { "view.zone_map", "Zone Map" }, { "view.zone_settings", "Zone Settings" }, { "view.build", "Build" },
         { "view.console", "Console" }, { "view.play", "Play" }, { "view.extensions", "Extensions" },
-        { "view.graph", "Graph" },
+        { "view.graph", "Graph" }, { "view.shader_graph", "Shader Graph" },
     };
     for (uint32_t i = 0; i < KLY_ARRAY_COUNT(panels); i++)
         reg(ed, panels[i][0], panels[i][1], NULL, NULL, cmd_panel, (void *)panels[i][1], 0, 0);

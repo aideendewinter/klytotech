@@ -23,7 +23,10 @@
  *    uploads the image, a fullscreen pass shrinks it into a 96 px tile) and
  *    cached until unused for a while, within a byte budget: past it the
  *    least recently used tiles go first (never one drawn this frame). A
- *    recook has a new key, so a new thumbnail. */
+ *    recook has a new key, so a new thumbnail.
+ *  - The Shader Graph panel's material preview: requested while the panel
+ *    is drawn, rendered in the same frame's graph (ed_scene_gpu.c) and
+ *    copied into one persistent texture with the thumbnail pass. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "ed_ipc.h"
@@ -92,7 +95,16 @@ struct EdGpu {
     uint64_t thumb_bytes, thumb_budget; /* textures held by thumbs; cap */
     uint64_t asset_gen;
     uint64_t frame;
+    /* material preview (Shader Graph panel) */
+    KlyTexture preview_tex;
+    bool preview_ready, preview_req;
+    uint64_t preview_key;
+    const KlyMaterialShaderData *preview_data; /* valid for the frame it was requested in */
+    uint32_t preview_shape;
+    float preview_yaw;
 };
+
+#define ED_PREVIEW_SIZE 192u
 
 static KlyShaderDesc shader(const char *name) {
     KlyShaderDesc d = { 0 };
@@ -160,6 +172,7 @@ void ed_gpu_destroy(EdGpu *g) {
     }
     kly_vec_foreach(Thumb, t, &g->thumbs) if (t->tex.id) kly_rhi_texture_destroy(g->rhi, t->tex);
     kly_vec_free(&g->thumbs);
+    kly_rhi_texture_destroy(g->rhi, g->preview_tex);
     for (uint32_t i = 0; i < KLY_MAX_FRAMES_IN_FLIGHT; i++) {
         if (g->frames[i].vb.id) kly_rhi_buffer_destroy(g->rhi, g->frames[i].vb);
         if (g->frames[i].ib.id) kly_rhi_buffer_destroy(g->rhi, g->frames[i].ib);
@@ -300,6 +313,43 @@ static void thumbnails(EdGpu *g, KlyRenderGraph *rg, PipeEntry *pipes) {
         }
     }
     thumbs_trim(g);
+}
+
+/* ---- material preview ------------------------------------------------------- */
+
+uint64_t ed_gpu_material_preview(EdGpu *g, uint64_t key, const KlyMaterialShaderData *d, uint32_t shape, float yaw) {
+    if (!g || !g->scene_gpu || !d) return 0;
+    g->preview_req = true;
+    g->preview_key = key;
+    g->preview_data = d;
+    g->preview_shape = shape;
+    g->preview_yaw = yaw;
+    return g->preview_ready ? g->preview_tex.id : 0;
+}
+
+static void material_preview(EdGpu *g, KlyRenderGraph *rg, PipeEntry *pipes) {
+    if (!g->preview_req) return;
+    g->preview_req = false;
+    if (!g->preview_tex.id) {
+        g->preview_tex = kly_rhi_texture_create(g->rhi, &(KlyTextureDesc){
+            .format = KLY_FORMAT_RGBA8_UNORM, .width = ED_PREVIEW_SIZE, .height = ED_PREVIEW_SIZE,
+            .usage = KLY_TEXTURE_COLOR_TARGET | KLY_TEXTURE_SAMPLED, .name = "editor.material_preview" });
+        if (!g->preview_tex.id) return;
+    }
+    EdThumbSource src;
+    if (!ed_scene_gpu_material_preview(g->scene_gpu, rg, g->preview_key, g->preview_data, g->preview_shape, g->preview_yaw,
+                                       ED_PREVIEW_SIZE, 0x2a2f38ff, &src))
+        return;
+    KlyRgTextureDesc td = { .format = KLY_FORMAT_RGBA8_UNORM, .width = ED_PREVIEW_SIZE, .height = ED_PREVIEW_SIZE };
+    KlyRgTexture dst = kly_rg_import_texture(rg, "editor/material_preview", g->preview_tex, &td,
+                                             g->preview_ready ? KLY_RHI_ACCESS_SHADER_READ : KLY_RHI_ACCESS_NONE,
+                                             KLY_RHI_ACCESS_SHADER_READ);
+    ThumbPass tp = { pipes->thumb, { src.color }, src.bindless, kly_rhi_sampler_bindless(g->rhi, g->sampler) };
+    KlyRgPass p = kly_rg_add_pass(rg, "editor/material preview", KLY_QUEUE_GRAPHICS, exec_thumb, &tp, sizeof tp);
+    kly_rg_use_texture(rg, p, (KlyRgTexture){ src.color }, KLY_RHI_ACCESS_SHADER_READ);
+    kly_rg_color(rg, p, 0, dst, KLY_LOAD_DONT_CARE, NULL);
+    kly_rg_side_effect(rg, p);
+    g->preview_ready = true;
 }
 
 /* ---- textures ------------------------------------------------------------- */
@@ -563,6 +613,7 @@ static KlySyncPoint draw_frame(EdGpu *g, ImDrawData *dd, uint32_t w, uint32_t h,
         KlyRgTexture scene = { 0 };
         if (g->scene && g->scene_gpu) scene.id = ed_scene_gpu_add(g->scene_gpu, rg, g->scene);
         if (g->scene_gpu) thumbnails(g, rg, pipes);
+        if (g->scene_gpu) material_preview(g, rg, pipes);
         KlyRgTextureDesc td = { .format = KLY_FORMAT_RGBA8_UNORM, .width = w, .height = h };
         KlyRgTexture ui = kly_rg_import_texture(rg, "editor/ui", g->ui, &td, g->ui_access, KLY_RHI_ACCESS_SHADER_READ);
         KlyRgBuffer vb = kly_rg_import_buffer(rg, "editor/vb", fb->vb, fb->vcap, fb->vb_access, KLY_RHI_ACCESS_SHADER_READ);

@@ -40,6 +40,10 @@ RtRender *rt_render_create(KlyAssetDb *assets, KlyWindow *window);
 void rt_render_destroy(RtRender *r);
 KlyRhi *rt_render_rhi(const RtRender *r);
 KlyRenderer *rt_render_renderer(const RtRender *r);
+/* Main thread: re-reads cooked shader graphs and materials and swaps the
+ * pipelines of graphs whose code changed (hot reload). Material parameter
+ * changes reach zones uploaded afterwards. */
+void rt_render_materials_reload(RtRender *r);
 
 /* ---- any thread (the model library is immutable after creation) ---- */
 

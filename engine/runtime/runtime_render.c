@@ -11,6 +11,7 @@
  * Presentation only: nothing here feeds back into the simulation. */
 #include "kly/anim_gpu.h"
 #include "kly/log.h"
+#include "kly/material.h"
 #include "kly/portal_render.h"
 #include "kly/render.h"
 #include "kly/render_ui.h"
@@ -231,6 +232,32 @@ void rt_render_destroy(RtRender *r) {
 KlyRhi *rt_render_rhi(const RtRender *r) { return r->rhi; }
 KlySkinGpu *rt_render_skin(RtRender *r) { return r->skin; }
 KlyRenderer *rt_render_renderer(const RtRender *r) { return r->renderer; }
+
+void rt_render_materials_reload(RtRender *r) {
+    KlyAssetDb *db = kly_assets_current();
+    if (!r || !db) return;
+    /* Only the renderer's shaders change: the scene library stays as it
+     * was mapped, since zone cooks read it on job threads. */
+    for (uint32_t i = 0, n = kly_assets_count(db); i < n; i++) {
+        KlyAssetInfo info;
+        if (!kly_assets_at(db, i, &info) || info.cook_state != KLY_COOK_READY) continue;
+        uint32_t h = kly_renderer_material_shader_find(r->renderer, info.ref);
+        KlyMappedFile f;
+        if (!h || !kly_assets_map(db, info.ref, &f)) continue;
+        const void *payload;
+        size_t size;
+        KlyMaterialShaderData d;
+        if (kly_cooked_data_view(f.data, f.size, KLY_COOKED_SHADER_KIND, &payload, &size) &&
+            kly_material_shader_read(payload, size, &d)) {
+            uint64_t tag = kly_material_shader_tag(&d);
+            if (tag && tag != kly_renderer_material_shader_tag(r->renderer, h))
+                kly_renderer_material_shader_set(r->renderer, info.ref,
+                                                 &(KlyMaterialShaderDesc){ d.spirv, d.spirv_size, tag, info.path });
+            kly_material_shader_free(&d);
+        }
+        kly_cooked_unmap(&f);
+    }
+}
 
 /* ---- any thread: cooking and baking (kly/render_assets.h) ---- */
 

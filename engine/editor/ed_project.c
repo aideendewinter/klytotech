@@ -372,6 +372,7 @@ bool kly_editor_save(KlyEditor *ed) {
     bool ok = ed_terrain_save(ed); /* settings go into the world files */
     ok &= ed_zones_save_all(ed);
     ok &= ed_anim_save(ed);
+    ok &= ed_shader_save(ed);
     ok &= kly_project_save(ed->project, ed->root);
     ed_layout_save(ed);
     if (ok) ed_toast(ed, "Saved %s", kly_project_name(ed->project));

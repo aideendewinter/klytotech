@@ -29,6 +29,7 @@
 #include "kly/assets.h"
 #include "kly/ecs.h"
 #include "kly/editor_ext.h"
+#include "kly/editor_shader.h"
 #include "kly/editor_tools.h"
 #include "kly/editor_undo.h"
 #include "kly/fs.h"
@@ -76,6 +77,11 @@ EdAssets *ed_asset_db_open(KlyEditor *ed) {
     a->jobs = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 2, .name = "editor-cook",
                                                     .thread_priority = KLY_THREAD_PRIORITY_LOW });
     kly_char_register_importer(); /* .kchar files are character assets */
+    kly_shader_graph_register_importers(); /* .kgraph and .kmat */
+    KlyStrBuf shaders = { 0 };
+    kly_path_join(&shaders, ed->root, ".klyto/shaders");
+    kly_shader_graph_set_cache_dir(kly_sb_cstr(&shaders)); /* graph cooks run slangc into it */
+    kly_sb_free(&shaders);
     a->db = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = ed->root, .jobs = a->jobs });
     if (a->db) {
         while (kly_assets_next_event(a->db, &(KlyAssetEvent){ 0 })) {
@@ -121,7 +127,10 @@ static uint32_t drain_events(KlyEditor *ed) {
         case KLY_ASSET_COOKED:
             a->cooked_events++;
             forget_failure(a, ev.ref);
-            if (known && (info.type == KLY_ASSET_MODEL || info.type == KLY_ASSET_IMAGE)) regen = true;
+            if (known && (info.type == KLY_ASSET_MODEL || info.type == KLY_ASSET_IMAGE ||
+                          (int)info.type == kly_shader_graph_material_type() ||
+                          (int)info.type == kly_shader_graph_register_importers()))
+                regen = true;
             break;
         case KLY_ASSET_COOK_FAILED:
             a->failed_events++;
@@ -477,9 +486,15 @@ void ed_asset_drop_target(KlyEditor *ed) {
         uint64_t guid;
         memcpy(&guid, pl->Data, sizeof guid);
         ImVec2 m = igGetMousePos();
-        KlyVec3 ro, rd;
-        ed_viewport_ray(ed, m.x, m.y, &ro, &rd);
-        kly_editor_place_asset(ed, guid, drop_point(ed, ro, rd));
+        KlyAssetInfo info;
+        if (ed->assets && ed->assets->db && kly_assets_info(ed->assets->db, guid, &info) &&
+            (int)info.type == kly_shader_graph_material_type()) {
+            if (!kly_editor_drop_material(ed, m.x, m.y, guid)) ed_toast(ed, "Drop materials on a mesh");
+        } else {
+            KlyVec3 ro, rd;
+            ed_viewport_ray(ed, m.x, m.y, &ro, &rd);
+            kly_editor_place_asset(ed, guid, drop_point(ed, ro, rd));
+        }
     }
     igEndDragDropTarget();
 }
@@ -544,10 +559,12 @@ static bool asset_tile(KlyEditor *ed, const KlyAssetInfo *info, float size, bool
     char an[300];
     snprintf(an, sizeof an, "asset.%s", info->path);
     ed_kui_anchor(an);
-    if (info->type == KLY_ASSET_MODEL && igBeginDragDropSource(0)) {
+    bool material = (int)info->type == kly_shader_graph_material_type();
+    if ((info->type == KLY_ASSET_MODEL || material) && igBeginDragDropSource(0)) {
         igSetDragDropPayload(ED_ASSET_PAYLOAD, &info->ref, sizeof info->ref, 0);
-        kui_text(KUI_ICON_CUBE " %s", base_name(info->path));
-        kui_text_dim("Drop on the viewport to place it in the active zone");
+        kui_text("%s %s", material ? KUI_ICON_BRUSH : KUI_ICON_CUBE, base_name(info->path));
+        kui_text_dim(material ? "Drop on a mesh in the viewport to give it this material"
+                              : "Drop on the viewport to place it in the active zone");
         igEndDragDropSource();
     }
     ImDrawList *dl = igGetWindowDrawList();

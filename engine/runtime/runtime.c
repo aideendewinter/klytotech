@@ -900,14 +900,19 @@ uint32_t kly_runtime_poll_assets(KlyRuntime *rt) {
     rt->asset_polls = 0;
     kly_assets_poll(rt->assets);
     KlyAssetType chr = (KlyAssetType)kly_char_register_importer();
+    KlyAssetType graph = (KlyAssetType)kly_shader_graph_register_importers();
     uint32_t n = 0;
+    bool graphs = false;
     KlyAssetEvent ev;
     while (kly_assets_next_event(rt->assets, &ev)) {
         n++;
         KlyAssetInfo info;
         if (ev.type == KLY_ASSET_COOKED && kly_assets_info(rt->assets, ev.ref, &info) && info.type == chr)
             rt_char_asset_cooked(rt, ev.ref);
+        if (ev.type == KLY_ASSET_COOKED && kly_assets_info(rt->assets, ev.ref, &info) && info.type == graph) graphs = true;
     }
+    /* recooked shader graphs: their pipelines swap under the loaded zones */
+    if (graphs && rt->render) rt_render_materials_reload(rt->render);
     return n;
 }
 
@@ -1216,6 +1221,11 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     rt->zonegen = kly_zone_gen_registry_create();
     if (rt->project_path && (rt->desc.assets || rt->desc.renderer)) {
         kly_char_register_importer(); /* .kchar files are assets */
+        kly_shader_graph_register_importers(); /* .kgraph and .kmat */
+        KlyStrBuf shaders = { 0 };
+        kly_path_join(&shaders, rt->project_path, ".klyto/shaders");
+        kly_shader_graph_set_cache_dir(kly_sb_cstr(&shaders)); /* graph cooks compile with slangc into it */
+        kly_sb_free(&shaders);
         rt->assets = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = rt->project_path, .jobs = rt->io });
         if (rt->assets) {
             kly_assets_set_current(rt->assets);

@@ -48,8 +48,11 @@ typedef struct RenderGpuMaterial {
     uint32_t occlusion_tex;
     float occlusion_strength;
     float wrap, toon; /* stylized skin shading (KlyMaterialDesc) */
+    uint32_t params;   /* shader-graph parameter block (NONE = defaults) */
+    uint32_t samplers; /* the renderer's material sampler table */
+    uint32_t pad[2];
 } RenderGpuMaterial;
-_Static_assert(sizeof(RenderGpuMaterial) == 80, "material layout is shared with shaders");
+_Static_assert(sizeof(RenderGpuMaterial) == 96, "material layout is shared with shaders");
 
 typedef struct RenderGpuView {
     float vp[16];           /* jittered view-projection (rasterisation, culling) */
@@ -84,7 +87,10 @@ typedef struct RenderGpuView {
     float fog_z[4];         /* near, far, slices / log(far / near), log(near) * that */
     float ao_params[4];     /* radius (m), power, AO texture w, h */
     float shadow_offset[4]; /* xyz: this view's camera in the shared cascades' space */
+    float time[4];          /* presentation seconds, 0, frame (as float), 0 */
+    float camera[4];        /* the camera's absolute position, wrapped every RENDER_WORLD_WRAP m */
 } RenderGpuView;
+#define RENDER_WORLD_WRAP 4096.0
 _Static_assert(offsetof(RenderGpuView, ground) == 208, "view layout is shared with shaders");
 _Static_assert(offsetof(RenderGpuView, screen) == 480, "view layout is shared with shaders");
 _Static_assert(offsetof(RenderGpuView, cascade_vp) == 592, "view layout is shared with shaders");
@@ -92,7 +98,8 @@ _Static_assert(offsetof(RenderGpuView, shadow_params) == 848, "view layout is sh
 _Static_assert(offsetof(RenderGpuView, eye) == 912, "view layout is shared with shaders");
 _Static_assert(offsetof(RenderGpuView, effects) == 1008, "view layout is shared with shaders");
 _Static_assert(offsetof(RenderGpuView, shadow_offset) == 1104, "view layout is shared with shaders");
-_Static_assert(sizeof(RenderGpuView) == 1120, "view layout is shared with shaders");
+_Static_assert(offsetof(RenderGpuView, time) == 1120, "view layout is shared with shaders");
+_Static_assert(sizeof(RenderGpuView) == 1152, "view layout is shared with shaders");
 enum { VIEW_FX_AO = 1, VIEW_FX_FOG = 2, VIEW_FX_SHARED_CASCADES = 4, VIEW_FX_AUTO_EXPOSURE = 8 };
 
 typedef struct RenderGpuLight {
@@ -195,6 +202,18 @@ typedef struct RenderShiftShader {
     KlyPipeline pipeline;
 } RenderShiftShader;
 
+/* A shader-graph material shader (render_renderer.c); handle = index + 1. */
+typedef struct RenderMatShader {
+    uint64_t key;
+    uint32_t *spirv; /* NULL = cleared */
+    size_t size;
+    uint64_t tag;
+    uint32_t revision;
+    bool failed;     /* a pipeline failed to build: the materials fall back */
+    char name[64];
+    KlyPipeline pipes[RP_COUNT][PK_COUNT];
+} RenderMatShader;
+
 struct KlyRenderer {
     KlyRhi *rhi;
     KlyFormat color_format, depth_format;
@@ -206,6 +225,9 @@ struct KlyRenderer {
     KlyPipeline dof_prepare, dof_blur, dof_composite, motion_blur;
     KlyPipeline easu, rcas, bilinear; /* upscaling (render_post.c) */
     KlyVec(struct RenderShiftShader) shift_shaders; /* custom composites by name */
+    KlyVec(RenderMatShader) mat_shaders; /* shader-graph materials by handle - 1 */
+    KlySampler mat_samplers[KLY_MATERIAL_SAMPLER_COUNT]; /* [0] unused: linear repeat is `linear` */
+    KlyBuffer sampler_table; /* bindless sampler index per KLY_MATERIAL_SAMPLER_* */
     bool warned_shift;
     KlySampler linear;       /* materials: repeat, anisotropic */
     KlySampler linear_clamp; /* post */
@@ -243,6 +265,8 @@ struct KlyRenderZone {
     KlyDrawGroup *cpu_groups;
     KlyAabb *group_bounds; /* zone space, per group (transparency sorting) */
     uint32_t *material_flags; /* per material, CPU copy */
+    uint32_t *material_shaders; /* per material: shader-graph shader handle (0 = built-in) */
+    KlyVec(KlyBuffer) owned_buffers; /* kly_renderer_zone_adopt_buffer */
     KlyAabb bounds;
     KlyVec(uint64_t) textures; /* adopted references */
     /* Motion (kly_renderer_zone_set_transforms, _prev_positions): a zone
@@ -293,6 +317,12 @@ typedef struct RenderExposure {
 #define RENDER_EXPOSURE_BINS 64u
 
 KlyPipeline render_mesh_pipeline(KlyRenderer *r, uint32_t kind, uint32_t key);
+/* The pipeline a draw group binds: its material's shader-graph shader when
+ * that is available, else the built-in one. */
+KlyPipeline render_draw_pipeline(KlyRenderer *r, uint32_t kind, uint32_t key, uint32_t shader);
+void render_material_shaders_destroy(KlyRenderer *r);
+/* Rebuilds shadow variants (depth bias is pipeline state). */
+void render_material_shaders_reset_kind(KlyRenderer *r, uint32_t kind);
 
 /* ---- Texture streaming (render_texture.c) ---- */
 

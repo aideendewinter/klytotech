@@ -1,0 +1,157 @@
+/* Klytotech — shader graphs: the built-in "shader" graph type.
+ *
+ * A shader graph (.kgraph, `graph type="shader"`) describes a material: an
+ * output node (PBR metallic-roughness, stylized toon or unlit) whose inputs
+ * are wired from inputs (UVs, positions, normals, view direction, time,
+ * screen position, camera), constants, exposed parameters, math, texture
+ * sampling, procedural noise and utility nodes, subgraphs (reusable
+ * functions) and custom Slang nodes. It compiles to one Slang module that
+ * implements the material contract (shaders/kly_material.slang; the renderer
+ * side is render.h "Shader-graph materials"), and through slangc to SPIR-V.
+ *
+ * Pin types: float, vec2, vec3, vec4, color (RGBA), bool, mat3, mat4,
+ * texture2D, sampler, and "vector": a dynamic vector that takes the widest
+ * of its connected inputs (float to vec4), so one Add node serves every
+ * width. Connecting two different fixed types inserts a conversion node
+ * (float splats, wider vectors truncate, narrower ones pad with 0 and an
+ * alpha of 1, colour <-> vec4 are the same data, bool <-> float are 0/1).
+ * Unconnected inputs use the node's property of the same name (shown in the
+ * inspector); some inputs default to the mesh instead (a texture sample's
+ * uv is the mesh UV, a fresnel's normal the surface normal).
+ *
+ * Code generation is a pure function of graph content: nodes are emitted
+ * on demand from the output node (dead nodes produce nothing), in
+ * dependency order, with temporaries named after node ids and numbers
+ * printed shortest-round-trip, so the same graph gives the same bytes.
+ * Exactly representable operations on constants (arithmetic, min/max,
+ * clamps, lerps, swizzles, vector building, sqrt) are folded; others are
+ * left to slangc so results never depend on the host's libm. Subgraphs
+ * become Slang functions (one per stage that uses them), custom Slang nodes
+ * functions with their declared pins and the code inlined under a #line
+ * directive naming the node, so slangc errors map back to nodes (and lines
+ * of the node's code); errors elsewhere map through the generated line
+ * table. Diagnostics carry (subgraph, node) like every graph diagnostic.
+ *
+ * Parameters (param.* nodes) are the material's exposed properties: name,
+ * group, default, slider range; texture parameters name a default image
+ * asset or a fallback (white, black, grey, flat normal) and whether they are
+ * data (linear). Nodes sharing a name share the parameter. The block layout
+ * is sorted by name, 4-word values first (see kly/material.h).
+ *
+ * Compiling to SPIR-V runs slangc ($KLY_SLANGC, else slangc on PATH) on
+ * the module plus the contract sources (embedded in the engine, written
+ * next to it), caching by hash in <cache>/<hash>.spv: the editor and cooks
+ * use <project>/.klyto/shaders, so an unchanged graph never recompiles.
+ * Games use the cooked SPIR-V and never run slangc.
+ *
+ * Assets: kly_shader_graph_register_importers adds the "graph" type
+ * (.kgraph: shader graphs cook to KLY_COOKED_SHADER_KIND; other graph
+ * types cook to an empty marker) and the "material" type (.kmat, see
+ * kly/material.h). */
+#ifndef KLY_SHADER_GRAPH_H
+#define KLY_SHADER_GRAPH_H
+
+#include "graph.h"
+#include "material.h"
+
+KLY_EXTERN_C_BEGIN
+
+#define KLY_SHADER_GRAPH_TYPE "shader"
+
+/* Pin type names. */
+#define KLY_SG_FLOAT "float"
+#define KLY_SG_VEC2 "vec2"
+#define KLY_SG_VEC3 "vec3"
+#define KLY_SG_VEC4 "vec4"
+#define KLY_SG_COLOR "color"
+#define KLY_SG_BOOL "bool"
+#define KLY_SG_MAT3 "mat3"
+#define KLY_SG_MAT4 "mat4"
+#define KLY_SG_TEXTURE "texture2D"
+#define KLY_SG_SAMPLER "sampler"
+#define KLY_SG_VECTOR "vector" /* dynamic: float .. vec4 */
+
+/* Registers the "shader" graph type (node library, pin types and colours,
+ * conversions, validation rules, compiler) in reg; returns the existing
+ * type when already registered. */
+KlyGraphType *kly_shader_graph_register(KlyGraphRegistry *reg);
+
+/* The node set: kly_graph_type_node_count / kly_graph_type_node_info on
+ * the registered type. Node props are reflected structs named
+ * "KlySg_<node name>" (dots as underscores), with one field per input
+ * default plus the node's own properties. */
+
+typedef struct KlyShaderGraphLine {
+    uint32_t line;          /* 1-based line of the generated source */
+    KlyGraphId subgraph;    /* 0 = root graph */
+    KlyGraphId node;
+} KlyShaderGraphLine;
+typedef KlyVec(KlyShaderGraphLine) KlyShaderGraphLineList;
+
+typedef struct KlyShaderGraphOutput {
+    char *source;                 /* the generated Slang module (NULL on errors) */
+    KlyMaterialShaderData data;   /* layout, flags, fallback; SPIR-V after compiling */
+    KlyGraphDiagList diags;
+    KlyShaderGraphLineList lines; /* generated line -> node, for lines that belong to a node */
+    uint32_t folded;              /* constant-folded node outputs */
+    uint32_t emitted;             /* nodes that produced code */
+} KlyShaderGraphOutput;
+
+/* Validates the graph and generates its module. False (with diagnostics)
+ * on errors. */
+bool kly_shader_graph_generate(const KlyGraph *g, KlyShaderGraphOutput *out);
+void kly_shader_graph_output_free(KlyShaderGraphOutput *o);
+
+/* ---- slangc ---- */
+
+typedef struct KlyShaderCompileDesc {
+    const char *slangc;     /* NULL = kly_shader_graph_slangc() */
+    const char *cache_dir;  /* NULL = kly_shader_graph_cache_dir() */
+} KlyShaderCompileDesc;
+
+/* slangc to run: $KLY_SLANGC when set, else "slangc" (PATH). */
+const char *kly_shader_graph_slangc(void);
+/* Whether that slangc runs (checked once per process and path). */
+bool kly_shader_graph_slangc_available(void);
+/* Process-wide cache directory for cooks and the editor (a project's
+ * .klyto/shaders); NULL resets to the system temp directory. */
+void kly_shader_graph_set_cache_dir(const char *dir);
+const char *kly_shader_graph_cache_dir(void);
+
+/* Compiles a generated module into out->data.spirv (cached by hash).
+ * slangc errors become diagnostics on the nodes they come from; the raw
+ * compiler output is appended to log (optional). */
+bool kly_shader_graph_compile_spirv(KlyShaderGraphOutput *out, const KlyShaderCompileDesc *desc, KlyStrBuf *log);
+/* Maps a slangc log (machine-readable diagnostics, as compile_spirv's
+ * log) onto the graph's nodes, into out->diags (compiles that run on
+ * another thread map here, on the graph's thread). */
+void kly_shader_graph_map_errors(const KlyGraph *g, KlyShaderGraphOutput *out, const char *log);
+/* generate + compile. */
+bool kly_shader_graph_build(const KlyGraph *g, const KlyShaderCompileDesc *desc, KlyShaderGraphOutput *out);
+/* The hash naming a module's SPIR-V in the cache (source, contract, flags). */
+uint64_t kly_shader_graph_cache_key(const char *source);
+
+/* ---- assets ---- */
+
+/* Registers the "graph" (.kgraph) and "material" (.kmat) importers
+ * (process-wide, idempotent); returns the graph asset type. */
+int kly_shader_graph_register_importers(void);
+/* Asset type of .kmat files (KLY_ASSET_UNKNOWN before registration). */
+int kly_shader_graph_material_type(void);
+
+/* Reads a .kgraph's graph type name from its text ("" if none). */
+bool kly_shader_graph_file_type(KlyStr text, char *type, size_t cap);
+
+/* ---- previews ----
+ * Small swatches of a node output's values over the unit square (uv),
+ * evaluated on the CPU for nodes that don't need the GPU (inputs, constants,
+ * parameters at their defaults, math, procedural noise, utility); texture
+ * samples, custom code and derivatives can't be previewed. Values are
+ * shown as colours (floats grey, vectors xyz as rgb, clamped). */
+bool kly_shader_graph_previewable(const KlyGraph *g, KlyGraphId node);
+bool kly_shader_graph_preview(const KlyGraph *g, KlyGraphId node, const char *pin, uint32_t size, float time,
+                              uint8_t *rgba);
+
+KLY_EXTERN_C_END
+
+#endif

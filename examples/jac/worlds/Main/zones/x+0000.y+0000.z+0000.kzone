@@ -82,7 +82,7 @@ entity 5350631499571921664 {
     KlyName name="portal_to_meadow"
     KlyTransform { pos 10.0 0.2 20.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
     KlyPortal mesh=8751538168900059013 face=0
-    KlyStaticMesh asset=8751538168900059013 mesh=0
+    KlyStaticMesh asset=8751538168900059013 mesh=0 material=1711240101113413769
     KlyRigidBody motion=0 friction=0.5 gravity_factor=1.0 allow_sleeping=#true
     KlyCollider type=5 asset=8751538168900059013
 }

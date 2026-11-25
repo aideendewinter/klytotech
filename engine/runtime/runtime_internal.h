@@ -10,6 +10,7 @@
 #include "kly/log.h"
 #include "kly/runtime.h"
 #include "kly/serial.h"
+#include "kly/shader_graph.h"
 #include "kly/terrain.h"
 #include "kly/thread.h"
 #include "kly/tiles.h"

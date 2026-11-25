@@ -1,0 +1,3 @@
+material version=1 shader=9060841232242582021 {
+    param "wave_height" 0.025
+}
