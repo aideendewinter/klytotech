@@ -5,6 +5,9 @@
  *                  goes through portals (both added on first sight), faces
  *                  the way it walks, sets its walking speed, and freezes it
  *                  while it is dead
+ *                  and gets its look from the creator-made character
+ *                  assets/characters/jac.kchar (KlyCharacterAsset: the
+ *                  runtime bakes it into a skinned, animatable mesh)
  *   JacVitals      on the player (added on first sight): health, deaths,
  *                  the world shift in flight; the HUD binds to it
  *   JacDoor        a door that slides up while the player is within
@@ -21,6 +24,7 @@
  * components, so a reload keeps it. Systems have no query (they are
  * exclusive and run on the main thread) because they look at the player
  * from other entities' systems. */
+#include "kly/character.h"
 #include "kly/runtime.h"
 
 #include <math.h>
@@ -32,6 +36,7 @@ KLY_MODULE_USES(KlyTransform)
 KLY_MODULE_USES(KlyPlayer)
 KLY_MODULE_USES(KlyCharacterBody)
 KLY_MODULE_USES(KlyPortalTraveller)
+KLY_MODULE_USES(KlyCharacterAsset)
 
 #define JAC_CONTROLLER_FIELDS(F)                                  \
     F(float, walk_speed, KLY_RANGE(0.0, 100.0) KLY_UNITS("m/s"))  \
@@ -101,6 +106,10 @@ static void controller_system(KlyIter *it) {
                                 &(KlyCharacterBody){ .radius = 0.4f, .height = 1.8f, .step_height = 0.4f });
                 if (!api->has_id(ecs, e, KLY_ID(KlyPortalTraveller))) /* Jac goes through portals */
                     api->set_id(ecs, e, KLY_ID(KlyPortalTraveller), &(KlyPortalTraveller){ 0 });
+                /* Jac's look: the character made in the creator */
+                uint64_t look = j->g->asset(rt, "characters/jac.kchar");
+                if (look && !api->has_id(ecs, e, KLY_ID(KlyCharacterAsset)))
+                    api->set_id(ecs, e, KLY_ID(KlyCharacterAsset), &(KlyCharacterAsset){ .asset = look });
             }
             pl[i].frozen = v && v->dead;
             if (c && c->walk_speed > 0) pl[i].speed = c->walk_speed;
@@ -202,6 +211,7 @@ KLY_EXPORT void kly_module_load(KlyModuleCtx *ctx) {
     KLY_MOD_LOOKUP(ctx, KlyPlayer);
     KLY_MOD_LOOKUP(ctx, KlyCharacterBody);
     KLY_MOD_LOOKUP(ctx, KlyPortalTraveller);
+    KLY_MOD_LOOKUP(ctx, KlyCharacterAsset);
     KLY_MODULE_REGISTER(ctx, JacController);
     KLY_MODULE_REGISTER(ctx, JacVitals);
     KLY_MODULE_REGISTER(ctx, JacDoor);
