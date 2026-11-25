@@ -313,7 +313,6 @@ void rt_render_destroy(RtRender *r) {
 
 KlyRhi *rt_render_rhi(const RtRender *r) { return r->rhi; }
 KlySkinGpu *rt_render_skin(RtRender *r) { return r->skin; }
-KlySceneAssets *rt_render_scene(RtRender *r) { return r->scene; }
 KlyRenderer *rt_render_renderer(const RtRender *r) { return r->renderer; }
 
 void rt_render_materials_reload(RtRender *r) {
