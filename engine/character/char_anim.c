@@ -11,7 +11,14 @@
  * which is linear in the four components of L_s. Keys and handle values of
  * the four component curves are transformed with that 4x4 matrix when the
  * curves share key times (glTF imports, Blender exports); otherwise the
- * rotation is resampled at the clip's frame rate (linear keys). */
+ * rotation is resampled at the clip's frame rate (linear keys).
+ *
+ * Facing. The bake faces +Z; the skeleton's Root rest rotation turns it to
+ * -Z (char_anim.h). Retargeting works in each skeleton's facing frame:
+ * rest model rotations and directions are taken relative to the facing
+ * (Q' = F^-1 Q), so a +Z-facing source maps onto the character's own
+ * front, and parentless bones convert between the facings (a source root's
+ * local is F_s L', a target root's F_t L'). */
 #include "character_internal.h"
 #include "kly/char_anim.h"
 #include "kly/log.h"
@@ -23,12 +30,21 @@
 
 /* ---- bakes -> anim contract ---- */
 
+KlyQuat kly_char_facing(void) { return (KlyQuat){ 0, 1, 0, 0 }; }
+
 uint32_t kly_char_bake_bones(const KlyCharBake *b, KlyBoneDesc *out, uint32_t cap) {
     if (!b || !out) return 0;
     uint32_t n = b->joint_count < cap ? b->joint_count : cap;
     for (uint32_t j = 0; j < n; ++j) {
         const KlyCharJoint *cj = &b->joints_desc[j];
-        out[j] = (KlyBoneDesc){ .name = cj->name, .parent = cj->parent, .rest = cj->local, .tail = cj->tail,
+        KlyTransform rest = cj->local;
+        if (cj->parent < 0) {
+            /* the root turns the +Z bind pose to face -Z; the inverse binds
+             * stay the bind pose's, so skinning applies the turn */
+            rest.pos = kly_quat_rotate(kly_char_facing(), rest.pos);
+            rest.rot = kly_quat_mul(kly_char_facing(), rest.rot);
+        }
+        out[j] = (KlyBoneDesc){ .name = cj->name, .parent = cj->parent, .rest = rest, .tail = cj->tail,
                                 .rotation_mode = KLY_ROT_QUAT, .flags = 0 };
     }
     return n;
@@ -252,9 +268,18 @@ static void quat_sandwich_matrix(KlyQuat a, KlyQuat b, float m[4][4]) {
     }
 }
 
+/* A skeleton's facing: the rest rotation of a parentless "Root" (the
+ * character's turn to -Z), else identity (+Z, glTF). */
+static KlyQuat skel_facing(const KlySkeleton *s) {
+    int32_t r = s ? kly_skeleton_find(s, "Root") : -1;
+    if (r < 0 || kly_skeleton_bone(s, (uint32_t)r)->parent >= 0) return kly_quat_identity();
+    return kly_quat_norm(kly_skeleton_bone(s, (uint32_t)r)->rest.rot);
+}
+
+/* Rest model rotation in the skeleton's facing frame. */
 static KlyQuat rest_model_rot(const KlySkeleton *s, int32_t bone) {
     if (!s || bone < 0) return kly_quat_identity();
-    return kly_quat_from_mat4(kly_skeleton_bone(s, (uint32_t)bone)->rest_model);
+    return kly_quat_mul(kly_quat_conj(skel_facing(s)), kly_quat_from_mat4(kly_skeleton_bone(s, (uint32_t)bone)->rest_model));
 }
 
 static KlyQuat rest_local_rot(const KlySkeleton *s, int32_t bone) {
@@ -268,7 +293,7 @@ static bool rest_dir(const KlySkeleton *s, int32_t b, KlyVec3 *out) {
     if (!s || b < 0) return false;
     const KlyBone *bone = kly_skeleton_bone(s, (uint32_t)b);
     if (!bone->child_count) return false;
-    KlyVec3 d = kly_quat_rotate(kly_quat_from_mat4(bone->rest_model), bone->tail);
+    KlyVec3 d = kly_quat_rotate(rest_model_rot(s, b), bone->tail);
     if (kly_v3_len(d) < 1e-6f) return false;
     *out = kly_v3_norm(d);
     return true;
@@ -552,6 +577,9 @@ bool kly_char_retarget_clip(const KlyClip *src, const KlyCharRetargetDesc *desc_
         else
             A = kly_quat_mul(kly_quat_conj(rest_model_rot(desc.target, tp)), rest_model_rot(desc.source, sp));
         if (tb >= 0 && src_of[tb] < 0) B = kly_quat_mul(kly_quat_conj(rest_model_rot(desc.source, sb)), rest_model_rot(desc.target, tb));
+        /* parentless bones: from the source's facing, into the target's */
+        if (sp < 0) A = kly_quat_mul(A, kly_quat_conj(skel_facing(desc.source)));
+        if (tp < 0 && tb >= 0) A = kly_quat_mul(skel_facing(desc.target), A);
         char path[128];
         if (rot[0] || rot[1] || rot[2] || rot[3]) {
             float m[4][4], off[4] = { 0 };

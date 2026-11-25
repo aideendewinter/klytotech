@@ -42,7 +42,11 @@
  *   project enables them (KlyCharGates.young_ages).
  *
  * Coordinates: metres, Y up, the character faces +Z, its left is +X, feet
- * on y = 0 (glTF conventions). The rest pose is an A-pose. */
+ * on y = 0 (glTF conventions). The rest pose is an A-pose. Everything a
+ * bake holds (positions, joints, morphs) is in this frame; the animation
+ * adapter (char_anim.h) turns the character to the engine's -Z forward
+ * through its root joint, so in the game a character faces -Z of its
+ * entity like cameras and controllers do (docs/conventions.md). */
 #ifndef KLY_CHARACTER_H
 #define KLY_CHARACTER_H
 

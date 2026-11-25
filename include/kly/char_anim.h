@@ -10,9 +10,23 @@
  * weights are the character's current values. Rigs then play clips and
  * graphs on characters like on any imported model, skinned on the GPU.
  *
- * Rest orientations. The character skeleton keeps identity rest
+ * Facing. Bakes are built facing +Z (glTF); the engine's forward is -Z
+ * (kly_quat_look_rotation, cameras, controllers). The skeleton's Root
+ * joint carries the turn: its rest rotation is kly_char_facing() (180
+ * degrees about +Y) while the inverse binds stay those of the +Z bind
+ * pose, so the skinned mesh (body, clothing, hair, accessories and every
+ * morph, which are deltas in bind space) faces -Z of its entity with no
+ * geometry rewritten. Below Root the bones work in the character's own
+ * frame (+X its left, +Y up, +Z its front): clips authored for the
+ * character (the creator's poses) key that frame, Hips translations and
+ * root motion taken from Hips move it forward along its front, and
+ * kly_char_retarget_clip maps clips of +Z-facing sources (glTF, Mixamo)
+ * into it. A clip that keys Root's rotation replaces the turn (keep
+ * kly_char_facing() in it, as the retargeter does).
+ *
+ * Rest orientations. Below Root the character skeleton keeps identity rest
  * orientations: every joint's local rest is a pure translation, so a
- * bone's local rotation is a rotation about the model axes (+X the
+ * bone's local rotation is a rotation about the character's axes (+X the
  * character's left, +Y up, +Z forward) applied at the joint. That is valid
  * glTF, makes procedural posing direct, and keeps local rest poses equal
  * across every body (only the joint offsets change), so one clip fits every
@@ -26,6 +40,11 @@
  * turn), so a clip authored on a T-pose plays as authored on the A-pose
  * character; KlyCharRetargetDesc.no_direction_match keeps the target's
  * own rest instead (rotations then apply as changes from its A-pose).
+ * Facings: the conversion runs in each skeleton's own facing frame, a
+ * source being taken to face +Z in its model space (glTF) unless it has a
+ * parentless bone named "Root" with a rest rotation (a character
+ * skeleton), whose rest rotation is then its facing; the output keys the
+ * target's Root with its facing included.
  *
  * Retargeting basics. kly_char_retarget_bone maps the bone names of common
  * humanoid conventions onto the character's joint names: Mixamo
@@ -50,7 +69,13 @@
 
 KLY_EXTERN_C_BEGIN
 
-/* Skeleton of a bake (the standard joints, rests from the baked body). */
+/* Rotation from a bake's frame (+Z forward) to the entity's (-Z forward):
+ * 180 degrees about +Y, the rest rotation of the skeleton's Root. Turns
+ * bake-space points (KlyCharJoint.position, bounds) into model space. */
+KlyQuat kly_char_facing(void);
+
+/* Skeleton of a bake (the standard joints, rests from the baked body;
+ * Root turned by kly_char_facing). */
 KlySkeleton *kly_char_bake_skeleton(const KlyCharBake *b);
 /* Bone descriptors of a bake (KLY_CHAR_JOINT_MAX entries max; names point
  * into static tables). Returns the count. */

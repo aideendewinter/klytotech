@@ -428,6 +428,27 @@ static KlyVec3 entity_pos(KlyRuntime *rt, uint64_t guid) {
     return t ? t->pos : kly_v3(0, 0, 0);
 }
 
+/* Where Jac's face points, on the ground (world axes): from the posed
+ * skeleton (between the eyes, from the head) turned by the entity. */
+static bool jac_facing(KlyRuntime *rt, KlyEntity jac, KlyVec3 *out) {
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    const KlyAnimRig *rig = kly_get(ecs, jac, KlyAnimRig);
+    const KlySkeleton *s = rig ? kly_anim_library_skeleton(kly_runtime_anim_library(rt), rig->skeleton) : NULL;
+    if (!s) return false;
+    kly_anim_present(kly_runtime_anim(rt), 1.0f);
+    uint32_t n;
+    const KlyMat4 *m = kly_anim_present_models(kly_runtime_anim(rt), jac, &n);
+    int32_t head = kly_skeleton_find(s, "Head"), le = kly_skeleton_find(s, "LeftEye"), re = kly_skeleton_find(s, "RightEye");
+    if (!m || head < 0 || le < 0 || re < 0 || n != kly_skeleton_bone_count(s)) return false;
+    KlyVec3 o = kly_v3(0, 0, 0);
+    KlyVec3 eyes = kly_v3_scale(kly_v3_add(kly_mat4_mul_point(m[le], o), kly_mat4_mul_point(m[re], o)), 0.5f);
+    KlyVec3 f = kly_quat_rotate(kly_get(ecs, jac, KlyTransform)->rot, kly_v3_sub(eyes, kly_mat4_mul_point(m[head], o)));
+    f.y = 0;
+    if (kly_v3_len(f) < 1e-4f) return false;
+    *out = kly_v3_norm(f);
+    return true;
+}
+
 KLY_TEST(story_intro_greeter_and_third_person_camera) {
     char root[512];
     rf_copy_example(rf_dir("story-cine", root, sizeof root));
@@ -465,6 +486,30 @@ KLY_TEST(story_intro_greeter_and_third_person_camera) {
     rf_key(rt, KLY_KEY_D, false);
     KlyVec3 jq = entity_pos(rt, KLY_RUNTIME_PLAYER_GUID);
     KLY_EXPECT(jq.x - jp.x > 1.0f && fabsf(jq.z - jp.z) < 0.3f);
+    /* Jac (the creator's character, baked and skinned) faces the way it
+     * walked, not backwards */
+    KLY_REQUIRE(kly_runtime_char_bake(rt, jac) != NULL);
+    KlyVec3 face;
+    KLY_REQUIRE(jac_facing(rt, jac, &face));
+    KlyVec3 moved = kly_v3_norm(kly_v3(jq.x - jp.x, 0, jq.z - jp.z));
+    fprintf(stderr, "    jac walked %.2f %.2f, faces %.2f %.2f\n", moved.x, moved.z, face.x, face.z);
+    KLY_EXPECT(kly_v3_dot(face, moved) > 0.95f);
+    /* walking ahead (W): away from the camera, along its forward */
+    KlyQuat cam;
+    KLY_REQUIRE(kly_runtime_view_camera_rot(rt, jac, &cam));
+    KlyVec3 cf = kly_quat_rotate(cam, kly_v3(0, 0, -1));
+    cf.y = 0;
+    cf = kly_v3_norm(cf);
+    rf_key(rt, KLY_KEY_W, true);
+    kly_runtime_run_ticks(rt, 30);
+    rf_key(rt, KLY_KEY_W, false);
+    KlyVec3 jw = entity_pos(rt, KLY_RUNTIME_PLAYER_GUID);
+    moved = kly_v3_norm(kly_v3(jw.x - jq.x, 0, jw.z - jq.z));
+    KLY_REQUIRE(jac_facing(rt, jac, &face));
+    fprintf(stderr, "    jac walked %.2f %.2f, faces %.2f %.2f, camera forward %.2f %.2f\n", moved.x, moved.z, face.x,
+            face.z, cf.x, cf.z);
+    KLY_EXPECT(kly_v3_dot(moved, cf) > 0.9f);
+    KLY_EXPECT(kly_v3_dot(face, moved) > 0.95f && kly_v3_dot(face, cf) > 0.9f);
     /* walking up to the greeter: its animator waves (near), from the full
      * wave's side of the 1D tree */
     KlyAnimLayerInfo li;
@@ -475,6 +520,13 @@ KLY_TEST(story_intro_greeter_and_third_person_camera) {
     kly_runtime_run_ticks(rt, 40);
     KLY_REQUIRE(kly_animator_inspect(kly_runtime_anim(rt), greeter, &li, 1) == 1);
     KLY_EXPECT_STR(li.state_name, "wave");
+    /* the greeter (a glTF model, facing +Z as authored) waves towards Jac */
+    {
+        KlyVec3 gp = entity_pos(rt, GREETER_GUID), to = kly_v3_sub(entity_pos(rt, KLY_RUNTIME_PLAYER_GUID), gp);
+        KlyVec3 gf = kly_quat_rotate(kly_get(ecs, greeter, KlyTransform)->rot, kly_v3(0, 0, 1));
+        to.y = 0;
+        KLY_EXPECT(kly_v3_dot(kly_v3_norm(to), gf) > 0.5f);
+    }
     float near = 0, dist = 99;
     KLY_EXPECT(kly_animator_get(ecs, greeter, "near", &near) && near == 1.0f);
     KLY_EXPECT(kly_animator_get(ecs, greeter, "distance", &dist) && dist < 3.0f);
