@@ -17,6 +17,7 @@
 #include "kly/editor_undo.h"
 #include "kly/base.h"
 #include "kly/character.h"
+#include "kly/char_anim.h"
 #include "kly/ecs.h"
 #include "kly/fs.h"
 #include "kly/graph.h"
