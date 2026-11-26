@@ -226,7 +226,9 @@ static KlyVec3 lid(const ExprCtx *x, uint32_t v, float up_ang, float lo_ang, flo
     if (!lid_weights(x, p, &w, &u, &l)) return kly_v3(0, 0, 0);
     KlyVec3 q = p;
     if (u > 0 && up_ang != 0) {
-        float a = up_ang * w * u;
+        /* the upper lid folds under the brow: its turn fades out faster than the
+         * lower lid's, so a closing lid doesn't drag the brow down */
+        float a = up_ang * cm_smoothstep(1.9f * r, 1.2f * r, kly_v3_dist(p, e)) * u;
         if (a > 0) {
             float dx = p.x - e.x;
             float lo_final = lid_bin_at(x->rim_lo, dx, r) - lo_ang * lid_bin_at(x->rim_lo_w, dx, r);
@@ -330,7 +332,7 @@ static KlyVec3 expr_left(const ExprCtx *x, int e, uint32_t v) {
     case E_MOUTH_LEFT: return kly_v3_scale(kly_v3(0.008f, 0, -0.0012f), AUS(x, v, AU_PERIORAL));
     case E_SMILE_L: { /* AU12, with AU6 lifting the cheek (below the eye) */
         float below = cm_smoothstep(eye.y - 1.2f * bd->eye_radius, eye.y - 2.0f * bd->eye_radius, p.y);
-        return kly_v3_add(kly_v3_scale(kly_v3(0.0042f, 0.0060f, -0.0038f), AUL(x, v, AU12)),
+        return kly_v3_add(kly_v3_scale(kly_v3(0.0050f, 0.0075f, -0.0044f), AUL(x, v, AU12)),
                           kly_v3_scale(kly_v3(0, 0.0026f, 0.0016f), AUL(x, v, AU6) * below));
     }
     case E_FROWN_L: return kly_v3_scale(kly_v3(0.0010f, -0.0058f, -0.0010f), AUL(x, v, AU15));
