@@ -688,6 +688,7 @@ KLY_TEST(portal_ghost_body_while_straddling) {
         KlyPortalGhostView gv;
         KLY_REQUIRE(kly_portal_ghost_view(s.sys, ball, &gv));
         KLY_EXPECT(gv.world == s.out);
+        KLY_EXPECT(gv.portal == 0xa000 || gv.portal == 0xb000); /* the entrance it pokes through */
         KlyVec3 c = tr(&s, ball)->pos, gc = kly_portal_xf_point(gv.xf, c);
         float near_c = gv.near_plane.x * c.x + gv.near_plane.y * c.y + gv.near_plane.z * c.z + gv.near_plane.w;
         float far_c = gv.far_plane.x * gc.x + gv.far_plane.y * gc.y + gv.far_plane.z * gc.z + gv.far_plane.w;

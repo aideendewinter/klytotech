@@ -295,8 +295,10 @@ bool kly_portal_ghost(const KlyPortalSystem *sys, KlyEntity e, KlyWorld **world,
  * the exit zone, and the clip planes (zone-local, kept where
  * dot(xyz, p) + w >= 0) of the original (near_plane, in the entity's zone:
  * the part still on the entrance's front) and of the copy (far_plane, in
- * the exit zone: the part already through). False when e has no ghost. */
+ * the exit zone: the part already through), and the portal it pokes
+ * through. False when e has no ghost. */
 typedef struct KlyPortalGhostView {
+    uint64_t portal; /* the entrance portal's GUID */
     KlyWorld *world;
     KlyZoneRef zone;
     KlyPortalXf xf;

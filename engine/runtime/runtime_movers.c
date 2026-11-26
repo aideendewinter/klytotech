@@ -98,6 +98,7 @@ void rt_movers_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
                 dz.plane = gv.near_plane;
                 RtDrawZone ghost = { gv.world, m->zone, gv.zone.anchor, 0.0f, false };
                 ghost.placed = true;
+                ghost.place_slot = gv.portal;
                 ghost.placement = kly_mat4_mul(kly_mat4_translate(gv.xf.pos), kly_mat4_from_quat(gv.xf.rot));
                 ghost.clip = true;
                 ghost.plane = gv.far_plane;
@@ -138,8 +139,10 @@ void rt_movers_destroy(KlyRuntime *rt) {
 /* ---- placed copies' previous placements ----
  * A placed copy's motion vectors need where its placement put it last
  * frame (a moving portal moves the copy). Placements of this frame are
- * remembered by (zone, world) and handed to the next frame's draws; a
- * frame is a presentation time, so several views of one frame share them. */
+ * remembered by (zone, world, slot: the portal the copy is seen through)
+ * and handed to the next frame's draws, so two placed copies of one zone
+ * in one world keep their own; a frame is a presentation time, so several
+ * views of one frame share them. */
 
 void rt_placements_prev(KlyRuntime *rt, RtDrawZone *zones, uint32_t count, double time) {
     if (time != rt->placed_time) {
@@ -149,12 +152,13 @@ void rt_placements_prev(KlyRuntime *rt, RtDrawZone *zones, uint32_t count, doubl
         rt->placed_time = time;
         for (uint32_t i = 0; i < count; i++)
             if (zones[i].placed)
-                kly_vec_push(&rt->placed_cur, ((RtPlaced){ zones[i].zone, zones[i].world, zones[i].placement }));
+                kly_vec_push(&rt->placed_cur, ((RtPlaced){ zones[i].zone, zones[i].world, zones[i].place_slot,
+                                                         zones[i].placement }));
     }
     for (uint32_t i = 0; i < count; i++) {
         if (!zones[i].placed) continue;
         kly_vec_foreach(RtPlaced, p, &rt->placed_prev) {
-            if (p->zone != zones[i].zone || p->world != zones[i].world) continue;
+            if (p->zone != zones[i].zone || p->world != zones[i].world || p->slot != zones[i].place_slot) continue;
             zones[i].has_prev = true;
             zones[i].prev_placement = p->placement;
             break;

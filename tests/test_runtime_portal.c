@@ -1,6 +1,7 @@
 /* Runtime: portals and world shifts inside the tick. */
 #include "runtime_fixtures.h"
 #include "kly/rhi.h"
+#include "runtime/runtime_internal.h"
 
 #include <math.h>
 
@@ -156,5 +157,40 @@ KLY_TEST(runtime_renders_portal_views_and_shift_blends) {
     KLY_EXPECT(kly_runtime_render_offscreen(rt, W, H, px));
     kly_free(px);
     KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(kly_runtime_rhi(rt)), 0);
+    kly_runtime_destroy(rt);
+}
+
+/* Previous placements of placed copies (motion vectors) are kept per
+ * (zone, world, slot): two copies of one zone in one world, seen through
+ * different portals, each get their own last-frame placement, and a frame
+ * drawn again at the same time (another view) reuses them. */
+KLY_TEST(runtime_placed_copies_keep_separate_previous_placements) {
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .settings_path = "" });
+    KLY_REQUIRE(rt != NULL);
+    static int zone_tag, world_tag;
+    RtGpuZone *zone = (RtGpuZone *)&zone_tag;
+    KlyWorld *world = (KlyWorld *)&world_tag;
+    RtDrawZone dz[3];
+    for (int f = 0; f < 3; ++f) {
+        memset(dz, 0, sizeof dz);
+        for (int i = 0; i < 2; ++i) {
+            dz[i].zone = zone;
+            dz[i].world = world;
+            dz[i].placed = true;
+            dz[i].place_slot = 0xa000 + (uint64_t)i;
+            dz[i].placement = kly_mat4_translate(kly_v3((float)(10 * i + f), 0, 0));
+        }
+        dz[2] = (RtDrawZone){ .zone = zone, .world = world }; /* not placed: never gets one */
+        for (int view = 0; view < 2; ++view) {
+            RtDrawZone v[3];
+            memcpy(v, dz, sizeof v);
+            rt_placements_prev(rt, v, 3, 1.0 + f); /* presentation times */
+            KLY_EXPECT(!v[2].has_prev);
+            for (int i = 0; i < 2; ++i) {
+                KLY_EXPECT(v[i].has_prev == (f > 0));
+                if (f > 0) KLY_EXPECT_NEAR(v[i].prev_placement.m[12], (float)(10 * i + f - 1), 0);
+            }
+        }
+    }
     kly_runtime_destroy(rt);
 }

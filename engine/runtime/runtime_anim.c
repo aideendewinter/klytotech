@@ -637,6 +637,7 @@ void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
                 RtDrawZone ghost = { gv.world, dz.zone, gv.zone.anchor, 0.0f, false };
                 ghost.own = own;
                 ghost.placed = true;
+                ghost.place_slot = gv.portal;
                 ghost.placement = kly_mat4_mul(kly_mat4_translate(gv.xf.pos), kly_mat4_from_quat(gv.xf.rot));
                 ghost.clip = true;
                 ghost.plane = gv.far_plane;
