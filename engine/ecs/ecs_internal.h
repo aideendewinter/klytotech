@@ -35,12 +35,17 @@ typedef struct Table {
     bool has_pairs;
     bool freed;              /* slot free for reuse (ecs_collect_tables) */
     uint64_t empty_since;    /* tick the table last became empty */
+    uint64_t seq;            /* archetype's first-creation sequence (KlyEcs.archetype_seq) */
 } Table;
 
 typedef struct Record {
     uint32_t table;
     uint32_t row;
     uint32_t generation;
+    /* Highest generation the index has handed out: a delete moves past it,
+     * so restoring an older handle (kly_entity_new_at) never makes a newer
+     * one that was handed out valid again. */
+    uint32_t gen_high;
     bool alive;
     bool is_target;          /* used as a pair target at some point */
     bool deleting;           /* ecs_delete_now in progress (cycle guard) */
@@ -117,7 +122,13 @@ struct KlyEcs {
     KlyVec(ComponentInfo) components; /* indexed by type id */
     U32Vec sparse_ids;      /* components stored in sparse sets, registration order */
     KlyVec(Table) tables;
-    U32Vec table_order;     /* live tables in creation order (queries match in it) */
+    U32Vec table_order;     /* live tables by Table.seq (queries match in it) */
+    /* Archetype hash -> creation sequence, kept when its table is freed: a
+     * recreated table takes its old place in table_order and in every
+     * query's match list, so iteration order is the one a run without
+     * table collection would have. One entry per archetype ever made. */
+    KlyMap archetype_seq;
+    uint64_t next_table_seq;
     U32Vec free_tables;     /* freed slots, reused by new tables */
     KlyMap table_by_hash;   /* hash -> first table index */
     /* Pair target index -> first node in target_uses + 1: the tables holding
