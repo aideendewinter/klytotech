@@ -1048,6 +1048,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
                 for (uint32_t c = 0; c < cas.count; c++) {
                     hs.view_proj[c] = cas.view_proj[c];
                     hs.rect[c] = tiles[c].rect;
+                    hs.view_constants[c] = tiles[c].view_buf;
                 }
                 render_shadow_bias(KLY_MAX(rs->shadow_quality, 1u), &hs.depth_bias, &hs.depth_bias_slope);
                 hook.stage = KLY_RENDER_HOOK_SHADOW;
@@ -1068,6 +1069,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
                 for (uint32_t t = 0; t < local_tiles; t++) {
                     memcpy(hs.view_proj[t].m, setup->tile_data[t].vp, sizeof hs.view_proj[t].m);
                     hs.rect[t] = tiles[t].rect;
+                    hs.view_constants[t] = tiles[t].view_buf;
                 }
                 render_shadow_bias(KLY_MAX(rs->shadow_quality, 1u), &hs.depth_bias, &hs.depth_bias_slope);
                 hook.stage = KLY_RENDER_HOOK_LOCAL_SHADOW;

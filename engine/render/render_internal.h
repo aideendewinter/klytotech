@@ -256,6 +256,7 @@ typedef struct RenderMatShader {
     KlyPipeline terrain_layer; /* kly_renderer_terrain_layer_pipeline */
     KlyPipeline terrain_offset; /* kly_renderer_terrain_offset_pipeline */
     KlyPipeline foliage;        /* kly_renderer_foliage_pipeline */
+    KlyPipeline foliage_depth[2]; /* kly_renderer_foliage_depth_pipeline: depth, shadow */
     KlyPipeline bake;           /* kly_hlod_atlas_bake_gpu */
 } RenderMatShader;
 
@@ -312,6 +313,17 @@ struct KlyRenderer {
      * on the GPU too); a standalone material table, a wait or the next
      * frame uploads what is left at once. */
     KlyVec(struct PendingParams { KlyBuffer buffer; uint32_t *words; uint32_t count; }) pending_params;
+    /* Standalone material tables made with async uploads: their bytes
+     * (and the parameter blocks waiting then) staged until the next
+     * submission of zone uploads (a frame's first view, a wait, a submit);
+     * one is drawn from the frame after its copy has finished. */
+    struct ZoneStaging *table_staged;
+    KlyVec(struct TableUpload {
+        KlyBuffer table;
+        KlySyncPoint sync;    /* value 0 = not submitted yet */
+        uint64_t done_frame;  /* RHI frame index + 1 its copy was seen finished (0 = not yet) */
+    }) table_uploads;
+    KlyVec(struct TableStaging { KlyBuffer buffer; KlySyncPoint sync; }) table_stagings; /* host buffers in flight */
     uint64_t upload_frame;                /* RHI frame index + 1 of the last flush */
     KlySyncPoint upload_last;             /* the last submitted upload (kly_renderer_wait_resident) */
     /* placed zones (KlyViewZone.placement): a host buffer per frame slot */

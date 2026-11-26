@@ -410,6 +410,66 @@ uint32_t kly_terrain_body_count(const KlyTerrain *t);
 /* Rebuilds bodies of tiles changed since they were built (editor play). */
 void kly_terrain_sync_physics(KlyTerrain *t);
 
+/* ---- static vertex offsets of layer materials --------------------------------------- */
+
+/* A layer material's vertex offset moves the drawn terrain on the GPU
+ * (kly/terrain_render.h), with every part of it. Its static part (no time
+ * or view input, kly/shader_graph.h) also moves what the simulation and
+ * bakes see: the physics heightfield, foliage placement heights and the
+ * terrain's HLOD meshes, through these offsets, evaluated on the CPU.
+ * Animated parts (time, camera, view) stay visual only: physics uses the
+ * static part alone.
+ *
+ * Per sample, the surface is the height plus the sum over layers (in layer
+ * order) of weight / 255 times the y of the layer's static offset; x and z
+ * are dropped (a heightfield can't move sideways). A tile's offsets are a
+ * pure function of its own samples and column: the points give the
+ * sample's tile-local position (y = its height), its absolute world
+ * position wrapped every 4096 m, uv = local xz over the tile size, and a
+ * normal from central differences inside the tile with no slope across
+ * the tile's border (so a sample shared by neighbouring tiles gets the
+ * same normal in each). Nothing depends on which neighbours are resident,
+ * on load order or on worker counts. */
+typedef struct KlyTerrainOffsetPoint {
+    KlyVec3 local;            /* tile-local; y = the sample's height */
+    KlyVec3 world;            /* absolute world, wrapped every 4096 m */
+    KlyVec3 normal;
+    KlyVec2 uv;
+} KlyTerrainOffsetPoint;
+/* Layer `layer`'s static offsets at count points (any thread, pure). False
+ * when the layer has none. */
+typedef bool (*KlyTerrainOffsetFn)(void *user, uint32_t layer, const KlyTerrainOffsetPoint *pts, uint32_t count,
+                                   KlyVec3 *out);
+typedef struct KlyTerrainOffsetsDesc {
+    KlyTerrainOffsetFn eval;
+    void *user;               /* immutable while referenced */
+    void (*free_user)(void *user); /* when the last reference goes (optional) */
+    uint32_t layers;          /* bit l: layer l has a static offset */
+    uint64_t key;             /* identifies the content (programs, parameters) */
+} KlyTerrainOffsetsDesc;
+/* Reference counted and immutable, so bakes on other threads can keep the
+ * offsets they started with. */
+typedef struct KlyTerrainOffsets KlyTerrainOffsets;
+KlyTerrainOffsets *kly_terrain_offsets_create(const KlyTerrainOffsetsDesc *d);
+KlyTerrainOffsets *kly_terrain_offsets_retain(KlyTerrainOffsets *o);
+void kly_terrain_offsets_release(KlyTerrainOffsets *o);
+uint64_t kly_terrain_offsets_key(const KlyTerrainOffsets *o);
+uint32_t kly_terrain_offsets_layers(const KlyTerrainOffsets *o); /* 0 for NULL */
+/* [main] The terrain's offsets (retained; NULL = none). Bodies built with
+ * other offsets are rebuilt at once, in column order; set them before
+ * attaching physics so bodies are built once. Foliage is not rescattered
+ * (kly_terrain_scatter_zone does that). */
+void kly_terrain_set_offsets(KlyTerrain *t, KlyTerrainOffsets *o);
+KlyTerrainOffsets *kly_terrain_offsets(const KlyTerrain *t);
+/* [any thread] Per-sample y offsets of a tile (res * res floats; zeros and
+ * false when there are none). spacing = sample spacing, origin = the
+ * column's world origin (kly_terrain_column_origin). */
+bool kly_terrain_offset_heights(const KlyTerrainOffsets *o, const KlyTerrainTileData *d, KlyVec2 spacing,
+                                KlyDVec3 origin, float *out);
+/* Height of the offset surface (what physics collides with and foliage
+ * stands on) at a world position; the triangles of kly_terrain_height_at. */
+bool kly_terrain_surface_height_at(const KlyTerrain *t, double x, double z, float *out);
+
 /* ---- foliage --------------------------------------------------------------------------- */
 
 typedef struct KlyFoliageInstance {
@@ -422,7 +482,8 @@ typedef KlyVec(KlyFoliageInstance) KlyFoliageVec;
 
 /* Scatters every rule over a column (resident tile required), seeded by
  * (world seed, column, rule). Positions are world metres in `out` (pos
- * relative to the column origin). Deterministic. */
+ * relative to the column origin), on the offset surface
+ * (kly_terrain_surface_height_at). Deterministic. */
 void kly_terrain_scatter_column(const KlyTerrain *t, KlyTerrainColumn c, KlyFoliageVec *out);
 /* Rescatters the zone's foliage from its columns: instances whose cell
  * belongs to the zone are kept (zone-local). Returns the count. */
@@ -518,8 +579,9 @@ KlyZoneKey kly_terrain_column_hlod_zone(KlyWorld *w, KlyTerrainColumn c, double 
 
 /* Terrain and foliage of a zone in zone space for its level-0 HLOD bake:
  * columns read from files (they may not be resident), the zone text's
- * foliage section. Materials: one per splat layer, then one per foliage
- * type. Returns false when there is nothing to add. */
+ * foliage section. Terrain heights include the static vertex offsets
+ * (offsets may be NULL). Materials: one per splat layer, then one per
+ * foliage type. Returns false when there is nothing to add. */
 typedef struct KlyTerrainHlod {
     KlyTerrainMesh terrain;                 /* materials 0..layer_count-1 */
     KlyTerrainMesh foliage;                 /* indices of type k: foliage_ranges[k]..[k+1] */
@@ -528,7 +590,8 @@ typedef struct KlyTerrainHlod {
     uint32_t material_count;
 } KlyTerrainHlod;
 bool kly_terrain_hlod_zone(KlyWorld *w, const KlyTerrainSettings *s, const char *root, KlyZoneKey zone,
-                           const char *zone_text, size_t zone_len, KlyTerrainHlod *out);
+                           const char *zone_text, size_t zone_len, const KlyTerrainOffsets *offsets,
+                           KlyTerrainHlod *out);
 void kly_terrain_hlod_free(KlyTerrainHlod *h);
 
 KLY_EXTERN_C_END

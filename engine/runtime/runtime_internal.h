@@ -362,6 +362,9 @@ void rt_placements_free(KlyRuntime *rt);
 /* ---- background shader compiles (runtime_shaders.c) ---- */
 /* Frame boundary: collects finished compiles (recooks) and starts new ones. */
 void rt_shaders_poll(KlyRuntime *rt);
+/* The world terrain's static vertex offsets from the cooked layer
+ * materials (once, before zones load; runtime_shaders.c). */
+void rt_terrain_offsets_setup(KlyRuntime *rt, RtWorld *rw);
 uint32_t rt_shaders_compiling(const KlyRuntime *rt);
 void rt_shaders_destroy(KlyRuntime *rt);
 

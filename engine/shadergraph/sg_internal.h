@@ -4,6 +4,7 @@
  *                 validation rules
  *   sg_codegen.c  graph -> Slang module (typing, folding, DCE, layout)
  *   sg_eval.c     CPU evaluation of node ops (constant folding, previews)
+ *   sg_offset.c   the vertex offset's static part as a CPU program
  *   sg_compile.c  slangc: contract sources, cache, error mapping
  *   sg_assets.c   .kgraph / .kmat importers */
 #ifndef KLY_SG_INTERNAL_H
@@ -200,6 +201,14 @@ typedef struct SgPreviewReq {
 } SgPreviewReq;
 bool sg_generate(const KlyGraph *g, KlyShaderGraphOutput *out, bool validated, const SgPreviewReq *preview);
 void sg_register_rules(KlyGraphType *t);
+
+/* ---- static offsets (sg_offset.c) ---- */
+
+/* Compiles the static part of the master's vertex offset into
+ * sd->offset_program (sd's params and flags are set); sets the
+ * STATIC / ANIMATED / GPU_OFFSET flags and warns in diags when the static
+ * part can't run on the CPU. */
+void sg_offset_compile(const KlyGraph *g, KlyGraphId master, KlyMaterialShaderData *sd, KlyGraphDiagList *diags);
 
 /* ---- compile (sg_compile.c) ---- */
 

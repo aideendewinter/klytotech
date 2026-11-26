@@ -67,8 +67,9 @@ typedef struct KlyTerrainLighting {
  * (offset_pipeline) moves the terrain's vertices by its offset weighted by
  * the layer's share at each vertex, in every pass (depth, shadows, lit)
  * of the frame, from the first call of the frame that lists it (the
- * runtime lists the materials in every hook stage). Foliage doesn't follow
- * the offsets. Toon and unlit materials blend as metallic-roughness
+ * runtime lists the materials in every hook stage). Foliage drawn here
+ * doesn't follow the GPU offsets; the static part of them (CPU, kly/terrain.h)
+ * is in the heights foliage is scattered at. Toon and unlit materials blend as metallic-roughness
  * (unlit: their colour as emission). */
 #define KLY_TERRAIN_SURFACE_FORMAT KLY_FORMAT_RGBA16_FLOAT
 typedef struct KlyTerrainLayerMaterial {
@@ -81,15 +82,19 @@ typedef struct KlyTerrainLayerMaterial {
     uint32_t textures;        /* streamed-texture residency table (NONE = none) */
 } KlyTerrainLayerMaterial;
 
-/* A foliage type drawn with a shader-graph material (lit views only; the
- * renderer's kly_renderer_foliage_pipeline): its instances are drawn with
- * the material instead of the type's colour. Depth and shadow passes keep
- * the plain shapes (same positions; a material's alpha clipping doesn't cut
- * them there). */
+/* A foliage type drawn with a shader-graph material (the renderer's
+ * kly_renderer_foliage_pipeline): its instances are drawn with the material
+ * instead of the type's colour in lit views. An alpha-clipped material also
+ * cuts them in depth and shadow passes (depth_pipeline / shadow_pipeline,
+ * kly_renderer_foliage_depth_pipeline; they read the renderer's view
+ * constants: KlyTerrainView.view_constants for depth, each shadow view's
+ * KlyTerrainShadowView.view_constants); otherwise, or without those
+ * constants, those passes draw the plain shapes (the same positions). */
 typedef struct KlyFoliageMaterial {
     uint32_t type;            /* foliage type, < KLY_TERRAIN_MAX_FOLIAGE */
     KlyPipeline pipeline;     /* 0 = the type's colour */
     uint32_t materials, material, sampler, textures; /* as KlyTerrainLayerMaterial */
+    KlyPipeline depth_pipeline, shadow_pipeline; /* 0 = the plain shapes */
 } KlyFoliageMaterial;
 
 typedef struct KlyTerrainView {
@@ -112,7 +117,9 @@ typedef struct KlyTerrainView {
     /* The renderer's view constants (time and camera of vertex offsets);
      * `lighting` has them too. 0 = none. */
     KlyRgBuffer view_constants;
-    /* Foliage types drawn with shader-graph materials (with `lighting` only). */
+    /* Foliage types drawn with shader-graph materials: lit with `lighting`;
+     * depth and shadow passes use their clipping pipelines (list them in
+     * every stage, like the layer materials). */
     const KlyFoliageMaterial *foliage_materials;
     uint32_t foliage_material_count;
     uint32_t frame;           /* frame number for the materials (dither, noise) */
@@ -128,6 +135,9 @@ typedef struct KlyTerrainShadowView {
     KlyMat4 view_proj[KLY_TERRAIN_SHADOW_VIEWS]; /* camera-relative (the KlyTerrainView's camera) -> clip */
     KlyRect rect[KLY_TERRAIN_SHADOW_VIEWS];      /* atlas viewport of each view */
     float depth_bias, depth_bias_slope;
+    /* The renderer's constants of each view (KlyRenderHookShadow.view_constants;
+     * 0 = none: clipped foliage materials cast their plain shapes there). */
+    KlyRgBuffer view_constants[KLY_TERRAIN_SHADOW_VIEWS];
 } KlyTerrainShadowView;
 
 /* Syncs the GPU copies (blocking uploads of what changed), then adds

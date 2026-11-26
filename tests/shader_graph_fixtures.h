@@ -276,4 +276,56 @@ static inline KlyGraph *sg_graph_toon(const SgEnv *e) {
     return g;
 }
 
+/* "Bump": a terrain layer lifted by 0.5 m plus value noise of the world
+ * position times the "amp" parameter (static: physics follows it), plus,
+ * when animated, a ripple of sin(time) * 0.25 (visual only); with
+ * `texture`, the noise is also scaled by a texture sample (GPU only). */
+static inline KlyGraph *sg_graph_bump(const SgEnv *e, bool animated, bool texture) {
+    KlyGraph *g = kly_graph_create(e->type);
+    KlyGraphId out = sg_add(g, "output.pbr", 900, 0);
+    sg_set4(e, g, out, "base_color", 0.3f, 0.5f, 0.2f, 1);
+    KlyGraphId pos = sg_add(g, "input.position", 0, 0);
+    KlyGraphId noise = sg_add(g, "noise.value3", 150, 0);
+    sg_setf(e, g, noise, "scale", 0.125f);
+    sg_link(g, pos, "position", noise, "position");
+    KlyGraphId amp = sg_add(g, "param.float", 150, 100);
+    sg_sets(e, g, amp, "name", "amp");
+    sg_setf(e, g, amp, "value", 1);
+    sg_setf(e, g, amp, "max", 8);
+    KlyGraphId mul = sg_add(g, "math.multiply", 300, 0);
+    sg_link(g, noise, "out", mul, "a");
+    sg_link(g, amp, "out", mul, "b");
+    KlyGraphId src = mul;
+    if (texture) {
+        KlyGraphId tp = sg_add(g, "param.texture", 150, 200);
+        sg_sets(e, g, tp, "name", "mask");
+        KlyGraphId smp = sg_add(g, "texture.sample", 300, 200);
+        sg_link(g, tp, "out", smp, "texture");
+        KlyGraphId m2 = sg_add(g, "math.multiply", 400, 100);
+        sg_link(g, mul, "out", m2, "a");
+        sg_link(g, smp, "r", m2, "b");
+        src = m2;
+    }
+    KlyGraphId lift = sg_add(g, "math.add", 500, 0);
+    sg_link(g, src, "out", lift, "a");
+    sg_set4(e, g, lift, "b", 0.5f, 0.5f, 0.5f, 0.5f);
+    KlyGraphId comb = sg_add(g, "math.combine", 600, 0);
+    sg_link(g, lift, "out", comb, "y");
+    if (!animated) {
+        sg_link(g, comb, "xyz", out, "vertex_offset");
+        return g;
+    }
+    KlyGraphId time = sg_add(g, "input.time", 300, 300);
+    KlyGraphId wave = sg_add(g, "math.multiply", 450, 300);
+    sg_link(g, time, "sin", wave, "a");
+    sg_set4(e, g, wave, "b", 0.25f, 0.25f, 0.25f, 0.25f);
+    KlyGraphId comb2 = sg_add(g, "math.combine", 600, 300);
+    sg_link(g, wave, "out", comb2, "y");
+    KlyGraphId sum = sg_add(g, "math.add", 750, 100);
+    sg_link(g, comb, "xyz", sum, "a");
+    sg_link(g, comb2, "xyz", sum, "b");
+    sg_link(g, sum, "out", out, "vertex_offset");
+    return g;
+}
+
 #endif

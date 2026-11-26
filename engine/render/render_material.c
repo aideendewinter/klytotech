@@ -10,7 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define SHADER_PAYLOAD_VERSION 1u
+#define SHADER_PAYLOAD_VERSION 2u /* 2: the static offset program */
 
 uint32_t kly_material_param_words(uint32_t type) {
     switch (type) {
@@ -61,6 +61,8 @@ void kly_material_shader_write(const KlyMaterialShaderData *d, KlyStrBuf *out) {
     size_t src = d->source ? strlen(d->source) : 0;
     kly_bin_u64(&w, src);
     if (src) kly_bin_bytes(&w, d->source, src);
+    kly_bin_u32(&w, d->offset_program ? d->offset_words : 0);
+    for (uint32_t i = 0; d->offset_program && i < d->offset_words; i++) kly_bin_u32(&w, d->offset_program[i]);
     kly_sb_append(out, (KlyStr){ (const char *)w.bytes.data, w.bytes.len });
     kly_bin_free(&w);
 }
@@ -116,6 +118,14 @@ bool kly_material_shader_read(const void *payload, size_t size, KlyMaterialShade
     } else if (src) {
         r.failed = true;
     }
+    uint32_t ow = kly_bin_read_u32(&r);
+    if (!r.failed && ow && (uint64_t)ow * 4 <= kly_bin_remaining(&r)) {
+        out->offset_program = KLY_NEW_ARRAY(uint32_t, ow);
+        for (uint32_t i = 0; i < ow; i++) out->offset_program[i] = kly_bin_read_u32(&r);
+        out->offset_words = ow;
+    } else if (ow) {
+        r.failed = true;
+    }
     if (r.failed) {
         kly_material_shader_free(out);
         return false;
@@ -132,6 +142,13 @@ void kly_material_shader_copy(KlyMaterialShaderData *out, const KlyMaterialShade
         memcpy(out->spirv, src->spirv, src->spirv_size);
     }
     out->source = src->source ? kly_strdup(src->source) : NULL;
+    out->offset_program = NULL;
+    out->offset_words = 0;
+    if (src->offset_program && src->offset_words) {
+        out->offset_program = KLY_NEW_ARRAY(uint32_t, src->offset_words);
+        memcpy(out->offset_program, src->offset_program, sizeof(uint32_t) * src->offset_words);
+        out->offset_words = src->offset_words;
+    }
 }
 
 void kly_material_shader_free(KlyMaterialShaderData *d) {
@@ -139,6 +156,7 @@ void kly_material_shader_free(KlyMaterialShaderData *d) {
     kly_free(d->params);
     kly_free(d->spirv);
     kly_free(d->source);
+    kly_free(d->offset_program);
     memset(d, 0, sizeof *d);
 }
 

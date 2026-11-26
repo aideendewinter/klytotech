@@ -6,6 +6,7 @@ pub const files = [_][]const u8{
     "engine/shadergraph/sg_nodes.c",
     "engine/shadergraph/sg_codegen.c",
     "engine/shadergraph/sg_eval.c",
+    "engine/shadergraph/sg_offset.c",
     "engine/shadergraph/sg_compile.c",
     "engine/shadergraph/sg_assets.c",
 };

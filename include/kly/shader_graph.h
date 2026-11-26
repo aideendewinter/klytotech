@@ -64,6 +64,7 @@
 
 #include "graph.h"
 #include "material.h"
+#include "terrain.h"
 
 KLY_EXTERN_C_BEGIN
 
@@ -189,6 +190,56 @@ int kly_shader_graph_material_type(void);
 
 /* Reads a .kgraph's graph type name from its text ("" if none). */
 bool kly_shader_graph_file_type(KlyStr text, char *type, size_t cap);
+
+/* ---- static vertex offsets on the CPU ----
+ * A graph's vertex offset is split into addends at Add and Subtract nodes
+ * (through reroutes and conversions). Addends reading time, the camera,
+ * the view direction or camera-relative / view-space inputs are animated:
+ * drawn only (KLY_MATERIAL_SHADER_ANIMATED_OFFSET). The others form the
+ * static part, compiled at generation (so at cook time) into a CPU program
+ * (KlyMaterialShaderData.offset_program, KLY_MATERIAL_SHADER_STATIC_OFFSET)
+ * that terrain physics, foliage placement and terrain HLODs use. Only
+ * these nodes run on the CPU: constants; float, vector, colour and bool
+ * parameters (from the material's block); position and normal in object
+ * or world space; UV sets; vertex colour; conversions, swizzles, split /
+ * combine; the exactly rounded math ops (arithmetic, min / max, clamps,
+ * lerps, steps, sqrt, dot, cross, normalize, length, distance, remap,
+ * posterize, luminance, branch, compare, logic, contrast) plus round,
+ * fmod, rsqrt and reflect; value noise (2D, 3D), gradient noise 3D,
+ * fractal noise 3D, Voronoi, checker, gradient ramp, blend modes, hue /
+ * saturation, HSV conversions and rim; transcendental functions only at
+ * exact points of constant inputs. Subgraphs are inlined. A static addend
+ * using anything else (textures, custom code, matrices, 2D gradient or
+ * fractal noise, libm functions, tangents) leaves the material without a
+ * program (KLY_MATERIAL_SHADER_GPU_OFFSET) and generation warns on it.
+ * Evaluation uses correctly rounded IEEE operations in a fixed order, so
+ * the same inputs give the same bits on every run, thread and host. */
+typedef struct KlyShaderOffsetPoint {
+    KlyVec3 pos_os;           /* object space */
+    KlyVec3 pos_ws;           /* absolute world, wrapped every 4096 m */
+    KlyVec3 normal_os, normal_ws;
+    KlyVec2 uv, uv1;
+    KlyVec4 color;
+} KlyShaderOffsetPoint;
+/* The static offsets (the output's space) at count points; params is the
+ * material's parameter block (kly_material_params_pack; NULL = defaults).
+ * False when the shader has no static offset program. Any thread. */
+bool kly_shader_graph_static_offset(const KlyMaterialShaderData *sh, const uint32_t *params, uint32_t param_words,
+                                    const KlyShaderOffsetPoint *pts, uint32_t count, KlyVec3 *out);
+
+/* Terrain layers (kly/terrain.h "static vertex offsets"): offsets of the
+ * layers whose material has a static offset program, NULL when none has.
+ * lookup resolves a .kmat GUID to its graph's compiled data and its file
+ * (false = unknown), valid until its next call; both are copied (the
+ * parameters packed), so the result is immutable and safe on any thread. */
+typedef bool (*KlyShaderGraphMaterialFn)(void *user, uint64_t kmat, const KlyMaterialShaderData **shader,
+                                         const KlyMaterialFile **material);
+KlyTerrainOffsets *kly_shader_graph_terrain_offsets(const KlyTerrainSettings *s, KlyShaderGraphMaterialFn lookup,
+                                                    void *user);
+/* The same from the cooked .kmat and .kgraph files of an asset database
+ * (a layer whose material isn't cooked is logged and has no offset). */
+typedef struct KlyAssetDb KlyAssetDb;
+KlyTerrainOffsets *kly_shader_graph_terrain_offsets_cooked(const KlyTerrainSettings *s, KlyAssetDb *db);
 
 /* ---- previews ----
  * Small swatches of a node output's values over the unit square (uv),

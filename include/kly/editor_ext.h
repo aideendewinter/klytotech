@@ -172,9 +172,17 @@ KlyEditorExtInfo kly_editor_ext_info(const KlyEditor *ed, uint32_t i);
 uint32_t kly_editor_ext_type_owner(const KlyEditor *ed, KlyTypeId type);
 /* The editor's graph registry (graph types from the engine and extensions). */
 KlyGraphRegistry *kly_editor_graphs(const KlyEditor *ed);
-/* The graph open in the Graph panel, or NULL. */
+/* The graph open in the Graph panel (the root graph), or NULL. */
 KlyGraph *kly_editor_open_graph(const KlyEditor *ed);
 bool kly_editor_new_graph(KlyEditor *ed, const char *type);
+/* Subgraphs in the Graph panel: one is opened on its own by double-clicking
+ * an instance of it (or "Open subgraph" in an instance's context menu) and
+ * edited there with its own undo stack; the breadcrumb above the canvas
+ * goes back. This opens one by id (0 = back to the root graph); false when
+ * the open graph has no such subgraph. */
+bool kly_editor_graph_open_subgraph(KlyEditor *ed, KlyGraphId subgraph);
+/* The graph the panel shows: the root, or the subgraph opened on its own. */
+KlyGraph *kly_editor_graph_shown(const KlyEditor *ed);
 /* Opens an asset file through its registered asset type (double-click). */
 bool kly_editor_open_asset(KlyEditor *ed, const char *path);
 

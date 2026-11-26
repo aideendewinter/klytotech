@@ -3,6 +3,9 @@
  * hill and fall through a hole, across a physics rebase), the simulation
  * stays deterministic, and the main view draws the terrain. */
 #include "runtime_fixtures.h"
+#include "shader_graph_fixtures.h"
+#include "kly/assets.h"
+#include "kly/material.h"
 #include "kly/platform.h"
 #include "kly/settings.h"
 #include "kly/terrain.h"
@@ -536,3 +539,122 @@ KLY_TEST(terrain_runtime_windowed_reconnects_after_a_lost_display) {
     KLY_EXPECT_EQ_INT(code, 0);
 }
 #endif
+
+/* ---- layer materials' static vertex offsets ---- */
+
+#define CRATE_BUMP 0x7e11a00000000003ull
+
+/* The terrain project with layer 0 drawn by the "bump" graph (0.5 m plus
+ * noise times amp = 2, and an animated ripple) from a cooked .kmat. */
+static void offset_project(const char *root) {
+    kly_shader_graph_register_importers();
+    SgEnv e = sg_env();
+    KlyGraph *g = sg_graph_bump(&e, true, false);
+    char path[1024];
+    snprintf(path, sizeof path, "%s/assets/materials", root);
+    KLY_CHECK(kly_fs_mkdirs(path));
+    snprintf(path, sizeof path, "%s/assets/materials/bump.kgraph", root);
+    KLY_CHECK(kly_graph_save_file(g, path));
+    kly_graph_destroy(g);
+    sg_env_free(&e);
+    KlyAssetDb *db = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = root });
+    KLY_CHECK(db);
+    KlyMaterialFile m;
+    kly_material_file_init(&m);
+    m.shader = kly_assets_find(db, "materials/bump.kgraph");
+    KLY_CHECK(m.shader);
+    kly_material_file_set(&m, "amp", (float[]){ 2 }, 1);
+    KlyStrBuf text = { 0 };
+    kly_material_file_write(&m, &text);
+    snprintf(path, sizeof path, "%s/assets/materials/bump.kmat", root);
+    KLY_CHECK(kly_fs_write(path, text.data, text.len));
+    kly_sb_free(&text);
+    kly_material_file_free(&m);
+    kly_assets_scan(db);
+    uint64_t kmat = kly_assets_find(db, "materials/bump.kmat");
+    KLY_CHECK(kmat);
+    kly_assets_close(db);
+    KlyProject *p = kly_project_create(&(KlyProjectDesc){ .name = "Bumps" });
+    KlyWorld *w = kly_project_world_create(p, &(KlyWorldDesc){ .key = "Outdoors", .cell_size = { 64, 32, 64 }, .seed = 8 });
+    KlyIVec3 c = kly_iv3(0, 0, 0);
+    KlyZoneKey k;
+    KLY_CHECK(kly_world_zone_create(w, &c, 1, NULL, &k));
+    kly_project_set_start_zone(p, k);
+    KlyTerrainSettings s = kly_terrain_settings_default();
+    s.resolution = 33;
+    s.height_min = -64;
+    s.height_max = 192;
+    s.layers[0].material = kmat;
+    kly_terrain_settings_to_world(w, &s);
+    KlyTerrain *t = kly_terrain_create(&(KlyTerrainDesc){ .world = w, .root = root });
+    kly_terrain_tile_create(t, kly_terrain_column(0, 0), 1.0);
+    KLY_CHECK(kly_terrain_save(t));
+    kly_terrain_destroy(t);
+    KLY_CHECK(kly_project_save(p, root));
+    kly_project_destroy(p);
+    const char *crate = "zone \"x+0000.y+0000.z+0000\" world=\"Outdoors\"\n"
+                        "entity %llu {\n"
+                        "    KlyTransform { pos 21.0 12.0 37.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0 }\n"
+                        "    KlyRigidBody motion=2 friction=0.8 linear_damping=0.05 angular_damping=0.05 gravity_factor=1.0 allow_sleeping=#true\n"
+                        "    KlyCollider type=1 { half_extents 0.5 0.5 0.5 }\n"
+                        "}\n";
+    char zt[1024];
+    snprintf(zt, sizeof zt, crate, (unsigned long long)CRATE_BUMP);
+    rf_write(root, "worlds/Outdoors/zones/x+0000.y+0000.z+0000.kzone", zt);
+}
+
+/* Physics collides with the static part of the layer material's offset
+ * (evaluated on the CPU from the cooked graph), not the animated ripple,
+ * identically on one and four workers. */
+KLY_TEST(terrain_runtime_physics_follows_static_vertex_offsets) {
+    char root[512];
+    offset_project(rf_dir("terrain-rt-offsets", root, sizeof root));
+    uint64_t digests[2], rays[2];
+    for (int run = 0; run < 2; ++run) {
+        KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = run ? 4 : KLY_RUNTIME_NO_THREADS,
+                                                               .settings_path = "", .cook_assets = true });
+        KLY_REQUIRE(rt != NULL);
+        KlyWorld *w = kly_runtime_world(rt, "Outdoors");
+        KlyTerrain *t = kly_runtime_terrain(rt, w);
+        KLY_REQUIRE(t != NULL);
+        KLY_EXPECT_EQ_INT(kly_terrain_offsets_layers(kly_terrain_offsets(t)), 1);
+        KLY_REQUIRE(kly_runtime_spawn_player(rt, &(KlyPlayerDesc){ .world = "Outdoors", .pos = { 10, 20, 10 }, .no_body = true }));
+        KLY_REQUIRE(kly_runtime_settle(rt, 0));
+        KLY_EXPECT_EQ_INT(kly_terrain_body_count(t), 1);
+        KlyPhysicsWorld *pw = kly_runtime_physics_world(rt, w);
+        KLY_REQUIRE(pw != NULL);
+        /* rays hit 0.5 .. 2.5 m above the sculpted ground, on the surface */
+        float ys[2][121];
+        for (int pass = 0; pass < 2; ++pass) {
+            uint32_t off_surface = 0, out_of_range = 0, i = 0;
+            for (int gz = 0; gz < 11; ++gz)
+                for (int gx = 0; gx < 11; ++gx, ++i) {
+                    float x = 1.1f + (float)gx * 6.1f, z = 0.9f + (float)gz * 6.2f, raw, surf;
+                    KLY_REQUIRE(kly_terrain_height_at(t, x, z, &raw) && kly_terrain_surface_height_at(t, x, z, &surf));
+                    KlyRayHit rh;
+                    KLY_REQUIRE(kly_physics_raycast(pw, kly_v3(x, 50, z), kly_v3(0, -100, 0), NULL, &rh));
+                    ys[pass][i] = rh.point.y;
+                    off_surface += fabsf(rh.point.y - surf) > 1e-2f; /* Jolt's 8-bit block samples */
+                    out_of_range += surf - raw < 0.5f - 1e-3f || surf - raw > 2.5f + 1e-3f;
+                }
+            KLY_EXPECT_EQ_INT(off_surface, 0);
+            KLY_EXPECT_EQ_INT(out_of_range, 0);
+            /* the animated ripple never reaches physics: the same surface later */
+            if (!pass) kly_runtime_run_ticks(rt, 240);
+        }
+        KLY_EXPECT(memcmp(ys[0], ys[1], sizeof ys[0]) == 0);
+        rays[run] = kly_hash_bytes(ys[0], sizeof ys[0], 0);
+        /* the crate came to rest on the offset surface */
+        float under;
+        float cy = crate_y(rt, CRATE_BUMP);
+        KLY_REQUIRE(kly_terrain_surface_height_at(t, 21, 37, &under));
+        KLY_EXPECT(cy > under && cy < under + 1.0f);
+        KlyStateDigest d = { 0 };
+        kly_runtime_digest(rt, KLY_DIGEST_ALL, &d);
+        digests[run] = d.hash;
+        kly_digest_free(&d);
+        kly_runtime_destroy(rt);
+    }
+    KLY_EXPECT_EQ_U64(rays[0], rays[1]);
+    KLY_EXPECT_EQ_U64(digests[0], digests[1]);
+}

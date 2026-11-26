@@ -113,6 +113,10 @@ static bool cook_kgraph(const void *src, size_t size, const KlyKdlNode *settings
             if (!ok) sg_map_diagnostics(g, &out.lines, kly_sb_cstr(&log), &out.diags);
             kly_sb_free(&log);
         }
+        /* the vertex offset's static part runs on the GPU only: say so */
+        kly_vec_foreach(KlyGraphDiag, d, &out.diags) if (ok && d->severity == KLY_GRAPH_WARNING &&
+                                                       strncmp(d->msg, "the vertex offset", 17) == 0)
+            kly_log_warn("shader graph: node %u: %s", d->node, d->msg);
         if (ok) {
             out.data.source = out.source;
             kly_material_shader_write(&out.data, payload);
@@ -148,7 +152,7 @@ static int g_graph_type, g_mat_type;
 
 int kly_shader_graph_register_importers(void) {
     g_graph_type = (int)kly_assets_register_importer(&(KlyAssetImporter){
-        .extension = "kgraph", .type_name = "graph", .version = 1, .kind = KLY_COOKED_SHADER_KIND, .cook = cook_kgraph,
+        .extension = "kgraph", .type_name = "graph", .version = 2, .kind = KLY_COOKED_SHADER_KIND, .cook = cook_kgraph,
         .salt = salt_kgraph });
     g_mat_type = (int)kly_assets_register_importer(&(KlyAssetImporter){
         .extension = "kmat", .type_name = "material", .version = 1, .kind = KLY_COOKED_MATERIAL_KIND, .cook = cook_kmat });

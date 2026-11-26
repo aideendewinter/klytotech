@@ -16,6 +16,7 @@
 #include "ed_internal.h"
 #include "kly/editor_undo.h"
 #include "kly/log.h"
+#include "kly/shader_graph.h"
 #include "kly/terrain.h"
 #include "kly/thread.h"
 #include "kly/world.h"
@@ -64,10 +65,20 @@ struct EdTerrain {
 
 /* ---- terrains per world ---- */
 
+/* The layer materials' static vertex offsets from their cooked data, so
+ * scattered foliage stands on the surface physics has in play mode. */
+static void terrain_offsets_refresh(EdTerrain *et, KlyTerrain *t) {
+    if (!t) return;
+    KlyTerrainOffsets *o = kly_shader_graph_terrain_offsets_cooked(kly_terrain_settings(t), kly_editor_assets(et->ed));
+    if (kly_terrain_offsets_key(o) != kly_terrain_offsets_key(kly_terrain_offsets(t))) kly_terrain_set_offsets(t, o);
+    kly_terrain_offsets_release(o);
+}
+
 static KlyTerrain *terrain_for(EdTerrain *et, KlyWorld *w) {
     if (!w) return NULL;
     kly_vec_foreach(EdTerrainWorld, tw, &et->worlds) if (tw->world == w) return tw->terrain;
     KlyTerrain *t = kly_terrain_create(&(KlyTerrainDesc){ .world = w, .root = et->ed->root });
+    terrain_offsets_refresh(et, t);
     kly_vec_push(&et->worlds, (EdTerrainWorld){ w, t });
     return t;
 }
@@ -348,6 +359,7 @@ uint32_t kly_editor_terrain_scatter(KlyEditor *ed) {
     KlyTerrain *t = ed_terrain_current(ed);
     if (!et || !t || !kly_terrain_settings(t)->foliage_count) return 0;
     ed_terrain_update(ed);
+    terrain_offsets_refresh(et, t);
     KlyWorld *w = ed->zones.world;
     uint32_t total = 0;
     kly_undo_begin(ed->undo, "Scatter foliage");
