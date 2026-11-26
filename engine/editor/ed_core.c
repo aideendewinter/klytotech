@@ -283,6 +283,7 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_register_panel(ed, "Timeline", "\xef\x80\x88", ed_anim_timeline_panel, NULL, 0);    /* film */
     ed_register_panel(ed, "Anim Graphs", KUI_ICON_GRAPH, ed_anim_graphs_panel, NULL, 0);
     ed_register_panel(ed, "Cameras", "\xef\x80\xb0", ed_anim_cameras_panel, NULL, 0);       /* camera */
+    ed_register_panel(ed, "Rig Setup", KUI_ICON_GEAR, ed_anim_rig_panel, NULL, 0);
     ed_register_panel(ed, "Dope Sheet", "\xef\x88\x99", ed_anim_dope_panel, NULL, 0);    /* diamond */
     ed_register_panel(ed, "Graph Editor", KUI_ICON_CHART, ed_anim_graph_panel, NULL, 0);
     ed_register_panel(ed, "Character", KUI_ICON_HAND, ed_char_panel, NULL, 0);
@@ -625,6 +626,7 @@ static void build_default_layout(KlyEditor *ed, ImGuiID dock, float w, float h) 
     igDockBuilderDockWindow("Timeline", bottom);
     igDockBuilderDockWindow("Anim Graphs", bottom);
     igDockBuilderDockWindow("Shader Graph", right);
+    igDockBuilderDockWindow("Rig Setup", right);
     igDockBuilderDockWindow("Cameras", bottom);
     kly_vec_foreach(EdPanel, p, &ed->panels) if (p->owner) igDockBuilderDockWindow(p->name, bottom);
     igDockBuilderFinish(dock);

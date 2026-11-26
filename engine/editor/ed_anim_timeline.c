@@ -450,11 +450,23 @@ void ed_anim_timeline_panel(KlyEditor *ed, void *user) {
             snprintf(an, sizeof an, "tl.signal.%u.%u", i, k);
             ed_kui_anchor_rect(an, x - 3, y + 3, 14, ROW_H - 6);
         }
-        if (tr->type == KLY_TRACK_PROPERTY)
+        if (tr->type == KLY_TRACK_PROPERTY) {
+            /* keys where they play: clip-local curves inside every clip (each loop pass) */
+            uint32_t drawn = 0;
             kly_vec_foreach(KlyChannel, ch, &tr->curves.channels) for (uint32_t k = 0; k < ch->curve.key_count; k++) {
-                float x = ed_tv_x(&s->tv, ch->curve.keys[k].time);
-                ed_anim_diamond(dl, x, y + ROW_H * 0.5f, 5.0f, col, 0xff000000u);
+                float at[64];
+                uint32_t nt = kly_timeline_key_times(tr, ch->curve.keys[k].time, at, 64);
+                for (uint32_t j = 0; j < nt && j < 64; j++) {
+                    float x = ed_tv_x(&s->tv, at[j]);
+                    ed_anim_diamond(dl, x, y + ROW_H * 0.5f, 5.0f, col, 0xff000000u);
+                    if (drawn < 64) {
+                        snprintf(an, sizeof an, "tl.key.%u.%u", i, drawn);
+                        ed_kui_anchor_rect(an, x - 5, y + ROW_H * 0.5f - 5, 10, 10);
+                    }
+                    drawn++;
+                }
             }
+        }
         ImDrawList_PopClipRect(dl);
     }
     ed_anim_cursor_line(a, &s->tv, dl, y0, h);
