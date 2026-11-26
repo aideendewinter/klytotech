@@ -202,7 +202,28 @@ KLY_TEST(editor_shader_graph_end_to_end) {
         /* fixed on disk again: compiles, and the database cooks SPIR-V */
         KLY_REQUIRE(kly_fs_write(path, good, n));
         KLY_REQUIRE(kly_editor_shader_graph_open(t.ed, "materials/glow.kgraph"));
+        /* Slang errors from the game's background compile (as the play
+         * process reports them) badge the open graph's node until it
+         * compiles here */
+        {
+            KlyEditorShaderStatus gs = kly_editor_shader_graph_status(t.ed);
+            KlyGraph *og = kly_editor_open_graph(t.ed);
+            KLY_REQUIRE(og && kly_graph_node_count(og));
+            KlyGraphDiag d = { .node = kly_graph_node_at(og, 0).id, .severity = KLY_GRAPH_ERROR };
+            snprintf(d.msg, sizeof d.msg, "from the game");
+            ed_shader_runtime_diags(t.ed, gs.graph, &d, 1);
+            edt_frames(&t, 4); /* regenerations keep it */
+            uint32_t found = 0;
+            kly_vec_foreach(const KlyGraphDiag, x, kly_editor_shader_graph_diags(t.ed)) found += strcmp(x->msg, "from the game") == 0;
+            KLY_EXPECT(found >= 1);
+        }
         KLY_EXPECT(kly_editor_shader_graph_compile(t.ed));
+        {
+            edt_frames(&t, 4);
+            uint32_t found = 0;
+            kly_vec_foreach(const KlyGraphDiag, x, kly_editor_shader_graph_diags(t.ed)) found += strcmp(x->msg, "from the game") == 0;
+            KLY_EXPECT_EQ_INT(found, 0); /* compiled here: obsolete */
+        }
         kly_editor_assets_poll(t.ed);
         kly_editor_assets_wait(t.ed);
         KlyAssetRef gref = kly_assets_find(db, "materials/glow.kgraph");

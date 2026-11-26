@@ -22,6 +22,58 @@ bool kly_shader_graph_file_type(KlyStr text, char *type, size_t cap) {
     return g != NULL;
 }
 
+bool kly_shader_graph_diagnose(KlyStr text, const char *log, KlyGraphDiagList *out) {
+    KlyTypeRegistry *types = kly_types_create();
+    KlyGraphRegistry *reg = kly_graph_registry_create(types);
+    kly_shader_graph_register(reg);
+    KlyStrBuf errors = { 0 };
+    KlyGraph *g = kly_graph_load(reg, text, &errors);
+    bool ok = false;
+    if (!g) {
+        KlyGraphDiag d = { .severity = KLY_GRAPH_ERROR };
+        snprintf(d.msg, sizeof d.msg, "%s", errors.len ? kly_sb_cstr(&errors) : "cannot load the graph");
+        kly_vec_push(out, d);
+    } else {
+        KlyShaderGraphOutput o;
+        ok = kly_shader_graph_generate(g, &o);
+        if (ok) sg_map_diagnostics(g, &o.lines, log ? log : "", &o.diags);
+        kly_vec_foreach(KlyGraphDiag, d, &o.diags) kly_vec_push(out, *d);
+        kly_shader_graph_output_free(&o);
+        kly_graph_destroy(g);
+    }
+    kly_sb_free(&errors);
+    kly_graph_registry_destroy(reg);
+    kly_types_destroy(types);
+    return ok;
+}
+
+/* A shader graph's cook depends on whether its module's SPIR-V is cached
+ * (a runtime cooks without compiling): when a background compile fills the
+ * cache and reimports the graph, its cook key changes and it cooks again,
+ * now with the SPIR-V, which later sessions find. */
+static uint64_t salt_kgraph(const void *src, size_t size) {
+    char type[64];
+    if (!kly_shader_graph_file_type((KlyStr){ (const char *)src, size }, type, sizeof type) ||
+        strcmp(type, KLY_SHADER_GRAPH_TYPE) != 0)
+        return 0;
+    KlyTypeRegistry *types = kly_types_create();
+    KlyGraphRegistry *reg = kly_graph_registry_create(types);
+    kly_shader_graph_register(reg);
+    KlyStrBuf errors = { 0 };
+    KlyGraph *g = kly_graph_load(reg, (KlyStr){ (const char *)src, size }, &errors);
+    kly_sb_free(&errors);
+    uint64_t salt = 0;
+    if (g) {
+        KlyShaderGraphOutput out;
+        if (kly_shader_graph_generate(g, &out) && kly_shader_graph_cached(out.source, NULL)) salt = 0x73706972766ull; /* "spirv" */
+        kly_shader_graph_output_free(&out);
+        kly_graph_destroy(g);
+    }
+    kly_graph_registry_destroy(reg);
+    kly_types_destroy(types);
+    return salt;
+}
+
 /* A shader graph cooks to its compiled data (KLY_COOKED_SHADER_KIND):
  * generated module, layout, flags and, when slangc runs, SPIR-V. Without
  * slangc the cook still succeeds (the material falls back to the built-in
@@ -96,7 +148,8 @@ static int g_graph_type, g_mat_type;
 
 int kly_shader_graph_register_importers(void) {
     g_graph_type = (int)kly_assets_register_importer(&(KlyAssetImporter){
-        .extension = "kgraph", .type_name = "graph", .version = 1, .kind = KLY_COOKED_SHADER_KIND, .cook = cook_kgraph });
+        .extension = "kgraph", .type_name = "graph", .version = 1, .kind = KLY_COOKED_SHADER_KIND, .cook = cook_kgraph,
+        .salt = salt_kgraph });
     g_mat_type = (int)kly_assets_register_importer(&(KlyAssetImporter){
         .extension = "kmat", .type_name = "material", .version = 1, .kind = KLY_COOKED_MATERIAL_KIND, .cook = cook_kmat });
     return g_graph_type;

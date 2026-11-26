@@ -470,6 +470,9 @@ bool ed_char_scene_skin(KlyEditor *ed, KlyEntity e, KlyMat4 object, uint32_t zon
 
 void ed_shader_init(KlyEditor *ed);
 void ed_shader_update(KlyEditor *ed);
+/* Slang errors of a graph from a runtime's background compile (the play
+ * process): badges on its nodes while it is open, until it compiles here. */
+void ed_shader_runtime_diags(KlyEditor *ed, uint64_t graph, const KlyGraphDiag *diags, uint32_t count);
 void ed_shader_panel(KlyEditor *ed, void *user);
 void ed_shader_free(KlyEditor *ed);
 /* Writes the open shader graph to its file (kly_editor_save); the asset

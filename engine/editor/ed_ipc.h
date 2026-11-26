@@ -130,6 +130,7 @@ enum {
     ED_MSG_VALUE,        /* u64 guid, component name (NUL), KDL text (NUL) */
     ED_MSG_RELOAD,       /* text: hot-reload report */
     ED_MSG_READY,
+    ED_MSG_SHADER_DIAGS, /* u64 graph, u32 count, count KlyGraphDiag: a background compile's Slang errors */
 };
 
 /* Splits an ED_MSG_VALUE payload. The child is another process that may be

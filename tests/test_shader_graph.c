@@ -542,6 +542,25 @@ KLY_TEST(shader_graph_slang_errors_map_to_nodes) {
     KLY_EXPECT(line2);
     if (!line2) dump_diags(&o.diags);
     kly_shader_graph_output_free(&o);
+    /* a compile that ran without the graph (a runtime's background compile
+     * of the cooked module): the graph's text and slangc's log put the
+     * same errors on the same node */
+    {
+        KlyShaderGraphOutput gen;
+        KLY_REQUIRE(kly_shader_graph_generate(g, &gen));
+        KlyShaderCompileJob *j = kly_shader_graph_compile_start(gen.source, &cd);
+        KlyStrBuf log = { 0 };
+        KLY_EXPECT(!kly_shader_graph_compile_finish(j, NULL, NULL, &log));
+        KlyStrBuf text = { 0 };
+        kly_graph_save(g, &text);
+        KlyGraphDiagList dl = { 0 };
+        KLY_EXPECT(kly_shader_graph_diagnose((KlyStr){ text.data, text.len }, kly_sb_cstr(&log), &dl));
+        KLY_EXPECT(errors_on(&dl, 0, cust) > 0);
+        kly_vec_free(&dl);
+        kly_sb_free(&text);
+        kly_sb_free(&log);
+        kly_shader_graph_output_free(&gen);
+    }
     /* an output type the custom code doesn't satisfy */
     sg_sets(&e, g, cust, "code", "bands = uv;");
     KLY_EXPECT(!kly_shader_graph_build(g, &cd, &o));

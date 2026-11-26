@@ -422,12 +422,29 @@ KLY_TEST(example_compiles_uncached_graphs_in_the_background) {
         KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).shaders_compiling, 0);
         kly_runtime_wait_resident(rt);
         KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+        KLY_EXPECT_EQ_INT(kly_runtime_shader_error_count(rt), 0);
     } else {
         KLY_EXPECT_EQ_INT(n, 0);
     }
     KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(kly_runtime_rhi(rt)), 0);
-    kly_free(px);
+    kly_assets_wait(kly_assets_current()); /* the write-back recooks */
     kly_runtime_destroy(rt);
+    if (compiled) {
+        /* a later session: the graphs' cooked data carries the SPIR-V the
+         * first one compiled, so nothing compiles and the glow draws at once */
+        rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                   .renderer = true, .cook_assets = true });
+        KLY_REQUIRE(rt != NULL);
+        KLY_REQUIRE(kly_runtime_new_game(rt));
+        kly_runtime_run_ticks(rt, 2);
+        r = kly_runtime_renderer(rt);
+        h = kly_renderer_material_shader_find(r, asset_guid("materials/portal_glow.kgraph"));
+        KLY_EXPECT(h != 0 && kly_renderer_material_shader_ready(r, h));
+        KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).shaders_compiling, 0);
+        KLY_EXPECT_EQ_INT(kly_runtime_wait_shaders(rt), 0);
+        kly_runtime_destroy(rt);
+    }
+    kly_free(px);
 }
 
 /* Timeline activation tracks on static meshes: KlyVisibility hides a mesh

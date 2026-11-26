@@ -207,6 +207,7 @@ static uint64_t cook_key(const Asset *a) {
     KlyStrBuf sb = { 0 };
     settings_text(a, &sb);
     uint64_t h = kly_hash_combine(a->content_hash, ((uint64_t)a->type << 32) | importer_version(a->type));
+    if (a->salt) h = kly_hash_combine(h, a->salt);
     h = kly_hash_combine(h, KLY_COOKED_FORMAT_VERSION);
     h = kly_hash_combine(h, kly_hash_str(kly_sb_str(&sb)));
     kly_sb_free(&sb);
@@ -858,6 +859,20 @@ uint32_t kly_assets_cook(KlyAssetDb *db) {
     kly_vec_foreach(Asset *, ap, &db->assets) {
         Asset *a = *ap;
         if (a->type == KLY_ASSET_UNKNOWN || a->cooking) continue;
+        if (!a->salt_known) {
+            a->salt_known = true;
+            a->salt = 0;
+            const KlyAssetImporter *imp = importer_of(a->type);
+            if (imp && imp->salt) {
+                KlyStrBuf p = { 0 };
+                kly_path_join(&p, db->assets_dir, a->path);
+                size_t n = 0;
+                char *src = kly_fs_read(kly_sb_cstr(&p), &n);
+                if (src) a->salt = imp->salt(src, n);
+                kly_free(src);
+                kly_sb_free(&p);
+            }
+        }
         uint64_t key = cook_key(a);
         if (a->state == KLY_COOK_READY && a->cooked_key == key) continue;
         if (a->state == KLY_COOK_FAILED && a->pending_key == key) continue; /* same inputs, same failure */
@@ -973,6 +988,7 @@ bool kly_assets_reimport(KlyAssetDb *db, KlyAssetRef ref) {
     a->mtime = 0; /* rehash on the next scan */
     a->size = UINT64_MAX;
     a->meta_mtime = 0; /* re-read the sidecar */
+    a->salt_known = false; /* and the importer's salt */
     if (a->state == KLY_COOK_FAILED) a->pending_key = 0;
     return true;
 }

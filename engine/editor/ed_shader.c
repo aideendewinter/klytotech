@@ -82,6 +82,9 @@ struct EdShader {
     KlyShaderGraphOutput gen; /* latest generation: source, layout, diagnostics */
     bool generated;
     KlyGraphDiagList diags;   /* generation + compile */
+    /* Slang errors reported by a runtime's background compiles (the play
+     * process), per graph: (graph, diag) until the graph compiles here */
+    KlyVec(struct RuntimeDiag { uint64_t graph; KlyGraphDiag d; }) runtime_diags;
     KlyMaterialShaderData live; /* latest good compile (with SPIR-V) */
     bool have_live, compiled;
     uint64_t live_hash;
@@ -159,6 +162,7 @@ void ed_shader_free(KlyEditor *ed) {
     kly_shader_graph_output_free(&s->gen);
     kly_material_shader_free(&s->live);
     kly_vec_free(&s->diags);
+    kly_vec_free(&s->runtime_diags);
     kly_vec_free(&s->previews);
     gpu_previews_free(s);
     kly_vec_free(&s->gpu_previews);
@@ -243,6 +247,11 @@ static void collect_job(KlyEditor *ed, bool wait) {
         s->compiles++;
         apply_live(ed);
         if (current) s->compiled = true;
+        /* the game's errors for this graph are obsolete now */
+        uint32_t keep = 0;
+        for (uint32_t i = 0; i < s->runtime_diags.len; i++)
+            if (s->runtime_diags.data[i].graph != s->key) s->runtime_diags.data[keep++] = s->runtime_diags.data[i];
+        s->runtime_diags.len = keep;
         snprintf(s->status, sizeof s->status, "Compiled in %.0f ms: %u parameter(s)", s->compile_ms, s->live.param_count);
     } else if (current && g) {
         /* the job's line table belongs to the source it compiled */
@@ -277,6 +286,8 @@ static void refresh(KlyEditor *ed, bool force) {
     s->compiled = false;
     kly_vec_clear(&s->diags);
     kly_vec_foreach(KlyGraphDiag, d, &s->gen.diags) kly_vec_push(&s->diags, *d);
+    for (uint32_t i = 0; i < s->runtime_diags.len; i++)
+        if (s->runtime_diags.data[i].graph == s->key) kly_vec_push(&s->diags, s->runtime_diags.data[i].d);
     if (new_graph) s->files_frame = 0;
     if (!s->generated) {
         snprintf(s->status, sizeof s->status, "%u diagnostic(s)", s->diags.len);
@@ -625,6 +636,23 @@ KlyEditorShaderStatus kly_editor_shader_graph_status(const KlyEditor *ed) {
     st.gpu_previews = s->gpu_drawn_last;
     kly_vec_foreach(const GpuPreview, p, &s->gpu_previews) st.gpu_previews_compiling += !p->ready && !p->failed && p->src_key;
     return st;
+}
+
+void ed_shader_runtime_diags(KlyEditor *ed, uint64_t graph, const KlyGraphDiag *diags, uint32_t count) {
+    EdShader *s = sh(ed);
+    uint32_t keep = 0;
+    for (uint32_t i = 0; i < s->runtime_diags.len; i++)
+        if (s->runtime_diags.data[i].graph != graph) s->runtime_diags.data[keep++] = s->runtime_diags.data[i];
+    s->runtime_diags.len = keep;
+    for (uint32_t i = 0; i < count; i++) {
+        kly_vec_push_zero(&s->runtime_diags);
+        kly_vec_last(&s->runtime_diags).graph = graph;
+        kly_vec_last(&s->runtime_diags).d = diags[i];
+    }
+    if (graph == s->key) {
+        for (uint32_t i = 0; i < count; i++) kly_vec_push(&s->diags, diags[i]); /* badged now, kept across regenerations */
+        snprintf(s->status, sizeof s->status, "Slang errors in the game's compile");
+    }
 }
 
 const KlyGraphDiagList *kly_editor_shader_graph_diags(const KlyEditor *ed) { return ed->shader ? &ed->shader->diags : NULL; }

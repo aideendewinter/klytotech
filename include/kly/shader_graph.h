@@ -138,6 +138,11 @@ bool kly_shader_graph_compile_spirv(KlyShaderGraphOutput *out, const KlyShaderCo
  * log) onto the graph's nodes, into out->diags (compiles that run on
  * another thread map here, on the graph's thread). */
 void kly_shader_graph_map_errors(const KlyGraph *g, KlyShaderGraphOutput *out, const char *log);
+/* For a compile that ran without the graph (a runtime's background
+ * compile of a cooked module): loads the .kgraph text, generates it and
+ * maps the slangc log onto its nodes, appending to out. False when the
+ * text doesn't load or generate (out then holds those diagnostics). */
+bool kly_shader_graph_diagnose(KlyStr kgraph_text, const char *log, KlyGraphDiagList *out);
 /* generate + compile. */
 bool kly_shader_graph_build(const KlyGraph *g, const KlyShaderCompileDesc *desc, KlyShaderGraphOutput *out);
 /* The hash naming a module's SPIR-V in the cache (source, contract, flags). */

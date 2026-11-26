@@ -95,6 +95,7 @@
 #include "assets.h"
 #include "audio.h"
 #include "ecs.h"
+#include "graph.h"
 #include "module.h"
 #include "physics.h"
 #include "platform.h"
@@ -395,6 +396,11 @@ bool kly_runtime_compile_shift_shader(KlyRuntime *rt, const char *name, const ch
  * pending compile is done and applied (tools, tests, a build step), and
  * returns how many compiled. */
 uint32_t kly_runtime_wait_shaders(KlyRuntime *rt);
+/* Background compiles that failed, in the order they finished: the graph
+ * asset and its Slang errors on the graph's nodes (as the editor badges
+ * them). NULL past the count. */
+uint32_t kly_runtime_shader_error_count(const KlyRuntime *rt);
+const KlyGraphDiagList *kly_runtime_shader_error(const KlyRuntime *rt, uint32_t index, uint64_t *graph);
 /* Physics content the runtime builds itself: static colliders for solved
  * tiles (one triangle-mesh body per chunk of 8 x 8 tile columns of a zone,
  * Opening-layer tiles excluded: doors and windows are gameplay's), shapes

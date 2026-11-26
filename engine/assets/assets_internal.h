@@ -36,6 +36,8 @@ typedef struct Asset {
     char *error;               /* why the last cook failed (owned), NULL after a success */
     bool cooking;
     bool seen;                 /* scan bookkeeping */
+    bool salt_known;           /* salt read this session (KlyAssetImporter.salt) */
+    uint64_t salt;
 } Asset;
 
 typedef struct CookResult {
