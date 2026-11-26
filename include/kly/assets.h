@@ -61,12 +61,19 @@ typedef enum KlyAssetType {
  * the payload for the same input changes. */
 typedef bool (*KlyAssetCookFn)(const void *source, size_t size, const KlyKdlNode *settings, KlyStrBuf *payload,
                                char *error, size_t error_cap);
+/* Optional: an input of the cook outside the source and its settings
+ * (shader graphs: whether their module's SPIR-V is in a cache), hashed
+ * into the cook key. Read once per session and asset, and again after
+ * kly_assets_reimport, so a reimport after that input changed cooks again
+ * (and later sessions find that cook). */
+typedef uint64_t (*KlyAssetSaltFn)(const void *source, size_t size);
 typedef struct KlyAssetImporter {
     const char *extension;   /* without the dot, lowercase: "kchar" */
     const char *type_name;   /* in sidecars: "character" */
     uint32_t version;
     uint32_t kind;           /* cooked header kind (KLY_FOURCC) */
     KlyAssetCookFn cook;
+    KlyAssetSaltFn salt;
 } KlyAssetImporter;
 #define KLY_ASSET_MAX_IMPORTERS 16u
 KlyAssetType kly_assets_register_importer(const KlyAssetImporter *imp);

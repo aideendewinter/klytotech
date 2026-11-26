@@ -129,8 +129,14 @@ static uint32_t table_create(KlyEcs *ecs, const KlyId *ids, uint32_t n, uint64_t
     if (n) memcpy(t.ids, ids, sizeof(KlyId) * n);
     t.cols = kly_alloc(sizeof(Column) * (n ? n : 1));
     /* A freed slot is reused (last freed first): queries match tables in
-     * creation order (table_order), not by index, so reuse never changes
-     * iteration order. */
+     * archetype sequence order (table_order), not by index, so neither slot
+     * reuse nor freeing and recreating a table changes iteration order. */
+    uint64_t seq;
+    if (!kly_map_get(&ecs->archetype_seq, hash, &seq)) {
+        seq = ecs->next_table_seq++;
+        kly_map_set(&ecs->archetype_seq, hash, seq);
+    }
+    t.seq = seq;
     uint32_t idx = ecs->free_tables.len ? kly_vec_pop(&ecs->free_tables) : ecs->tables.len;
     for (uint32_t i = 0; i < n; ++i) {
         if (kly_id_is_pair(ids[i])) t.has_pairs = true;
@@ -145,8 +151,18 @@ static uint32_t table_create(KlyEcs *ecs, const KlyId *ids, uint32_t n, uint64_t
     table_layout(&t);
     if (idx == ecs->tables.len) kly_vec_push(&ecs->tables, t);
     else ecs->tables.data[idx] = t;
-    kly_vec_push(&ecs->table_order, idx);
-    table_link_targets(ecs, idx);
+    uint32_t pos = ecs->table_order.len;
+    while (pos > 0 && ecs->tables.data[ecs->table_order.data[pos - 1]].seq > seq) pos--;
+    kly_vec_insert_at(&ecs->table_order, pos, idx);
+    if (pos + 1 == ecs->table_order.len) {
+        table_link_targets(ecs, idx);
+    } else {
+        /* A recreated table: the target lists go back to sequence order too
+         * (deletes cascade through them). */
+        kly_map_clear(&ecs->target_tables);
+        kly_vec_clear(&ecs->target_uses);
+        for (uint32_t k = 0; k < ecs->table_order.len; ++k) table_link_targets(ecs, ecs->table_order.data[k]);
+    }
     uint64_t first;
     if (kly_map_get(&ecs->table_by_hash, hash, &first)) {
         uint32_t cur = (uint32_t)first;
@@ -383,7 +399,7 @@ KlyEntity ecs_new_now(KlyEcs *ecs) {
     if (!idx) {
         idx = ecs->records.len;
         KLY_CHECK(idx < KLY_WILDCARD_INDEX);
-        kly_vec_push(&ecs->records, (Record){ .generation = 1 });
+        kly_vec_push(&ecs->records, (Record){ .generation = 1, .gen_high = 1 });
     }
     place_in_root(ecs, idx);
     return ((uint64_t)ecs->records.data[idx].generation << 32) | idx;
@@ -408,14 +424,67 @@ bool ecs_new_at_now(KlyEcs *ecs, KlyEntity e) {
     if (idx == 0 || idx >= KLY_WILDCARD_INDEX || (e & KLY_ENTITY_PROVISIONAL)) return false;
     while (ecs->records.len <= idx) {
         uint32_t fresh = ecs->records.len;
-        kly_vec_push(&ecs->records, (Record){ .generation = 1 });
+        kly_vec_push(&ecs->records, (Record){ .generation = 1, .gen_high = 1 });
         if (fresh != idx) kly_vec_push(&ecs->free_list, fresh);
     }
     Record *r = &ecs->records.data[idx];
     if (r->alive) return false;
     r->generation = kly_entity_generation(e) ? kly_entity_generation(e) : 1;
+    if (r->generation > r->gen_high) r->gen_high = r->generation;
     place_in_root(ecs, idx);
     return true;
+}
+
+static bool index_is_target(const KlyEcs *ecs, uint32_t idx) {
+    uint64_t node = 0;
+    kly_map_get(&ecs->target_tables, idx, &node);
+    for (; node; node = ecs->target_uses.data[node - 1].next)
+        if (ecs->tables.data[ecs->target_uses.data[node - 1].table].count) return true;
+    return false;
+}
+
+static void sparse_rekey(Sparse *s, KlyEntity from, KlyEntity to);
+
+KlyEntity kly_entity_relocate(KlyEcs *ecs, KlyEntity e) {
+    if (ecs_current_buffer(ecs) || ecs->flushing) return KLY_ENTITY_NULL;
+    Record *r = ecs_record(ecs, e);
+    if (!r || r->deleting) return KLY_ENTITY_NULL;
+    uint32_t old = kly_entity_index(e);
+    if (r->is_target && index_is_target(ecs, old)) return KLY_ENTITY_NULL;
+    uint32_t idx = 0;
+    while (ecs->free_list.len) {
+        uint32_t cand = kly_vec_pop(&ecs->free_list);
+        if (!ecs->records.data[cand].alive) {
+            idx = cand;
+            break;
+        }
+    }
+    if (!idx) {
+        idx = ecs->records.len;
+        KLY_CHECK(idx < KLY_WILDCARD_INDEX);
+        kly_vec_push(&ecs->records, (Record){ .generation = 1, .gen_high = 1 });
+    }
+    Record *from = &ecs->records.data[old], *to = &ecs->records.data[idx];
+    to->alive = true;
+    to->table = from->table;
+    to->row = from->row;
+    to->is_target = false;
+    to->deleting = false;
+    KlyEntity moved = ((uint64_t)to->generation << 32) | idx;
+    *table_entity_ptr(&ecs->tables.data[to->table], to->row) = moved;
+    for (uint32_t i = 0; i < ecs->sparse_ids.len; ++i)
+        sparse_rekey(ecs->components.data[ecs->sparse_ids.data[i]].sparse, e, moved);
+    const KlyGuid *g = kly_get_id(ecs, moved, KLY_ID(KlyGuid));
+    uint64_t cur;
+    if (g && g->value && kly_map_get(&ecs->guid_index, g->value, &cur) && cur == e)
+        kly_map_set(&ecs->guid_index, g->value, moved);
+    from->alive = false;
+    from->is_target = false;
+    from->generation = KLY_MAX(from->generation, from->gen_high) + 1;
+    if (from->generation == 0) from->generation = 1;
+    from->gen_high = from->generation;
+    kly_vec_push(&ecs->free_list, old);
+    return moved;
 }
 
 /* ---- sparse sets ---- */
@@ -443,6 +512,14 @@ static void *sparse_add(Sparse *s, KlyEntity e, bool *added) {
         s->data_cap = nc;
     }
     return s->data + (size_t)slot * s->type->size;
+}
+
+static void sparse_rekey(Sparse *s, KlyEntity from, KlyEntity to) {
+    uint64_t slot;
+    if (!kly_map_get(&s->index, kly_entity_index(from), &slot)) return;
+    kly_map_remove(&s->index, kly_entity_index(from));
+    kly_map_set(&s->index, kly_entity_index(to), slot);
+    s->entities.data[slot] = to;
 }
 
 /* Caller already destroyed the value. */
@@ -696,8 +773,9 @@ static void delete_finish(KlyEcs *ecs, KlyEntity e) {
     r->alive = false;
     r->is_target = false;
     r->deleting = false;
-    r->generation++;
+    r->generation = KLY_MAX(r->generation, r->gen_high) + 1;
     if (r->generation == 0) r->generation = 1;
+    r->gen_high = r->generation;
     ecs->alive_count--;
     kly_vec_push(&ecs->free_list, idx);
 }
@@ -1166,6 +1244,7 @@ void kly_ecs_destroy(KlyEcs *ecs) {
     kly_vec_free_raw(&ecs->run_scratch);
     kly_vec_free_raw(&ecs->chunk_scratch);
     kly_map_free(&ecs->table_by_hash);
+    kly_map_free(&ecs->archetype_seq);
     kly_map_free(&ecs->target_tables);
     kly_vec_free(&ecs->target_uses);
     kly_map_free(&ecs->guid_index);

@@ -75,6 +75,11 @@ RtHlodMesh *rt_render_hlod_bake_parent(const RtRender *r, RtHlodMesh *const *chi
                                        uint32_t count);
 RtBatch *rt_render_hlod_batch(const RtRender *r, const RtHlodMesh *m);
 float rt_render_hlod_error(const RtHlodMesh *m);
+/* Shader-graph triangles still to bake on the GPU (kly_scene_hlod_gpu_pending). */
+bool rt_render_hlod_gpu_pending(const RtHlodMesh *m);
+uint64_t rt_render_hlod_hash(const RtHlodMesh *m);
+/* [main thread] The baked copy (kly_scene_hlod_bake_gpu). */
+RtHlodMesh *rt_render_hlod_bake_gpu(RtRender *r, const RtHlodMesh *m);
 void rt_render_hlod_free(RtHlodMesh *m);
 
 /* ---- main thread ---- */
@@ -83,6 +88,11 @@ RtGpuZone *rt_render_upload(RtRender *r, const RtBatch *b);
 /* Moves every instance of an uploaded zone to `xf` (zone space) for this
  * frame (a zone cooked from one instance at the identity). */
 void rt_render_zone_move(RtGpuZone *z, KlyMat4 xf);
+/* One instance of an uploaded zone: its transform (zone space) for this
+ * frame and whether it is drawn. */
+void rt_render_zone_set_instance(RtGpuZone *z, uint32_t instance, KlyMat4 xf, bool hidden);
+/* The instances cooked with an entity's GUID (kly_renderer_zone_instances_of). */
+uint32_t rt_render_zone_instances_of(const RtGpuZone *z, uint64_t guid, uint32_t *out, uint32_t cap);
 void rt_render_gpu_free(RtRender *r, RtGpuZone *z);
 
 typedef struct RtDrawZone {
@@ -99,6 +109,9 @@ typedef struct RtDrawZone {
     bool placed, clip;
     KlyMat4 placement;
     KlyVec4 plane;
+    /* Which placed copy this is, for previous placements: the portal it is
+     * seen through (two copies of one zone in one world are told apart). */
+    uint64_t place_slot;
     bool has_prev;           /* prev_placement: last frame's placement (motion vectors) */
     KlyMat4 prev_placement;
     /* A first-person view's own body (runtime_anim.c): how the main view
@@ -173,6 +186,8 @@ bool rt_render_offscreen(RtRender *r, const RtFrame *f, uint8_t *rgba);
  * frame; see kly_runtime_render_to_texture). Blocks until the GPU is done. */
 bool rt_render_to_texture(RtRender *r, const RtFrame *f, KlyTexture target, bool external, bool first_use);
 bool rt_render_attach_window(RtRender *r, KlyWindow *window);
+/* Destroys the swapchain (waits for the GPU): the window can go after it. */
+void rt_render_detach_window(RtRender *r);
 bool rt_render_present(RtRender *r, const RtFrame *f);
 /* Swapchain state for kly_runtime_render_stats (false without one). */
 bool rt_render_present_info(const RtRender *r, bool *vsync, uint32_t *width, uint32_t *height, uint32_t *presented);

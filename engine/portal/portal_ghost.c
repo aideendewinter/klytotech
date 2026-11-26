@@ -221,6 +221,7 @@ uint32_t kly_portal_ghost_count(const KlyPortalSystem *sys) { return sys->ghosts
 
 bool kly_portal_ghost_view(const KlyPortalSystem *sys, KlyEntity e, KlyPortalGhostView *out) {
     kly_vec_foreach(const Ghost, g, &sys->ghosts) if (g->entity == e && g->body) {
+        out->portal = g->portal;
         out->world = g->world;
         out->zone = g->exit_zone;
         out->xf = g->xf;

@@ -176,17 +176,22 @@ float4 fs_terrain_lit_blend(VsOut i) : SV_Target {
     float4 s0 = tex(pc.surface.x).Load(px), s1 = tex(pc.surface.y).Load(px);
     float4 s2 = tex(pc.surface.z).Load(px), s3 = tex(pc.surface.w).Load(px);
     float own = saturate(1.0 - s0.a); // the terrain's own layers' share
+    float unlit = saturate(s3.a);    // unlit material layers' share
+    float lit = max(1.0 - unlit, 1e-3); // the lit layers' (own included), lit once
     float3 ng = normalize(i.normal);
     LitSurface ls = lit_surface_default();
-    ls.base = terrain_albedo(i.local) + s0.rgb;
-    ls.metallic = s2.x;
-    ls.roughness = own * 0.9 + s2.y;
+    ls.base = (terrain_albedo(i.local) + s0.rgb) / lit;
+    ls.metallic = s2.x / lit;
+    ls.roughness = (own * 0.9 + s2.y) / lit;
+    float bands = s2.z / lit; // the toon layers' bands, blended over the lit share
+    ls.toon = bands >= 2.0 ? round(bands) : 0.0;
+    ls.wrap = saturate(s2.w / lit);
     float3 n = own * ng + s1.xyz;
     ls.n = dot(n, n) > 1e-8 ? normalize(n) : ng;
     ls.ng = ng;
-    ls.occlusion = own + s1.w;
-    ls.emissive = s3.rgb;
-    return float4(lit_color(pc.light_view, ls, i.world, i.pos.xy), 1.0);
+    ls.occlusion = (own + s1.w) / max(own + s0.a, 1e-3);
+    ls.emissive = s3.rgb / lit; // scaled back below with the lit share
+    return float4(lit_color(pc.light_view, ls, i.world, i.pos.xy) * lit, 1.0);
 }
 
 [shader("fragment")]

@@ -340,8 +340,22 @@ int kly_editor_play_child_main(const char *shm_name) {
     atomic_store(&sh->state, ED_CHILD_RUNNING);
     uint32_t back = 1;
     uint64_t idle = 0;
+    uint32_t shader_errors = 0; /* background compile failures passed on */
     const float tick_s = kly_runtime_dt(c.rt);
     while (!c.stop) {
+        /* Slang errors of the child's background compiles: badges in the editor */
+        for (; shader_errors < kly_runtime_shader_error_count(c.rt); shader_errors++) {
+            uint64_t graph = 0;
+            const KlyGraphDiagList *dl = kly_runtime_shader_error(c.rt, shader_errors, &graph);
+            uint32_t n = dl ? KLY_MIN(dl->len, 256u) : 0;
+            size_t bytes = 12 + (size_t)n * sizeof(KlyGraphDiag);
+            uint8_t *msg = kly_alloc(bytes);
+            memcpy(msg, &graph, 8);
+            memcpy(msg + 8, &n, 4);
+            if (n) memcpy(msg + 12, dl->data, (size_t)n * sizeof(KlyGraphDiag));
+            ed_ring_send(&sh->to_editor, ED_MSG_SHADER_DIAGS, msg, (uint32_t)bytes);
+            kly_free(msg);
+        }
         uint64_t t0 = kly_time_ns(); // determinism: frame pacing and profiler only
         commands(&c);
         if (!atomic_load(&sh->editor_alive)) break;

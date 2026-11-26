@@ -143,24 +143,28 @@ KLY_TEST(platform_gamepads_and_vulkan_queries_are_safe) {
  * Only when asked for (KLY_TEST_WINDOWED / KLY_TEST_REQUIRE_WINDOW), like the
  * other windowed tests. The test starts a private Xvfb, opens a window on
  * it in a child process and kills the server: Xlib would exit(1) there; the
- * platform reports the display lost, queues a quit and tears down. */
+ * platform reports the display lost and queues a quit. Then it reconnects
+ * in the same process: no server answers at first, a new Xvfb on the same
+ * display does, and a new window works there. */
 #if defined(__linux__)
-#include <signal.h>
-#include <spawn.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include "xvfb_fixture.h"
 
-extern char **environ;
-
-static bool env_on(const char *name) {
-    const char *v = getenv(name);
-    return v && v[0] && strcmp(v, "0") != 0;
+/* Runs in a child of its own process group, which owns both servers (so a
+ * killed one is reaped before the next takes its display). */
+static void phase(const char *what) {
+    static uint64_t last;
+    uint64_t now = kly_time_ns();
+    if (last) fprintf(stderr, "    lost-display: %s after %.0f ms\n", what, (double)(now - last) / 1e6);
+    last = now;
 }
 
-static int lost_display_child(pid_t server, const char *display) {
+static int lost_display_child(void) {
+    setpgid(0, 0);
+    char display[32];
+    bool missing = false;
+    pid_t server = xvfb_start(NULL, display, sizeof display, &missing);
+    if (server < 0) return missing ? 100 : 101;
+    phase("start");
     setenv("DISPLAY", display, 1);
     unsetenv("WAYLAND_DISPLAY");
     KlyPlatform *p = kly_platform_create(&(KlyPlatformDesc){ .app_name = "kly-test-lost" });
@@ -169,8 +173,8 @@ static int lost_display_child(pid_t server, const char *display) {
     if (!w) return 4;
     for (int i = 0; i < 5; ++i) kly_platform_pump(p);
     if (kly_platform_display_lost(p)) return 5;
-    kill(server, SIGKILL);
-    waitpid(server, NULL, 0);
+    xvfb_kill(server);
+    phase("killed");
     bool quit = false;
     for (int i = 0; i < 200 && !quit; ++i) {
         kly_platform_pump(p);
@@ -181,63 +185,65 @@ static int lost_display_child(pid_t server, const char *display) {
         while (kly_platform_poll_event(p, &ev)) quit |= ev.type == KLY_EVENT_QUIT;
         if (!quit) usleep(10000);
     }
+    phase("lost");
     if (!kly_platform_display_lost(p) || !quit) return 6;
     if (kly_window_set_mode(w, KLY_WINDOW_FULLSCREEN_BORDERLESS)) return 7;
+    if (kly_window_create(p, &(KlyWindowDesc){ .title = "too early" })) return 8;
     kly_window_destroy(w);
+    /* nothing listens on the display: still lost, nothing pumped */
+    if (kly_platform_reconnect(p) || !kly_platform_display_lost(p)) return 9;
+    phase("no-server reconnect");
+    kly_platform_pump(p);
+    char again[32];
+    pid_t server2 = xvfb_start(display, again, sizeof again, NULL);
+    if (server2 < 0) return 10;
+    bool back = false;
+    for (int i = 0; i < 50 && !back; ++i) {
+        back = kly_platform_reconnect(p);
+        if (!back) usleep(20000);
+    }
+    phase("reconnected");
+    int rc = 0;
+    if (!back || kly_platform_display_lost(p)) rc = 11;
+    KlyWindow *w2 = rc ? NULL : kly_window_create(p, &(KlyWindowDesc){ .title = "reconnected", .width = 200, .height = 100 });
+    if (!rc && !w2) rc = 12;
+    for (int i = 0; i < 10 && !rc; ++i) {
+        kly_platform_pump(p);
+        KlyEvent ev;
+        while (kly_platform_poll_event(p, &ev))
+            if (ev.type == KLY_EVENT_QUIT) rc = 13;
+    }
+    int32_t ww = 0, wh = 0;
+    if (!rc) kly_window_size(w2, &ww, &wh);
+    if (!rc && (ww != 200 || wh != 100)) rc = 14;
+    if (!rc && kly_platform_display_lost(p)) rc = 15;
+    kly_window_destroy(w2);
     kly_platform_destroy(p);
-    return 0;
+    /* and a platform made after one that lost its display starts live */
+    if (!rc) {
+        p = kly_platform_create(&(KlyPlatformDesc){ .app_name = "kly-test-after" });
+        KlyWindow *w3 = p ? kly_window_create(p, &(KlyWindowDesc){ .title = "after", .width = 64, .height = 64 }) : NULL;
+        if (!w3 || kly_platform_display_lost(p)) rc = 16;
+        kly_window_destroy(w3);
+        kly_platform_destroy(p);
+    }
+    xvfb_kill(server2);
+    return rc;
 }
 
 KLY_TEST(platform_windowed_lost_x_server_is_survived) {
-    if (!env_on("KLY_TEST_WINDOWED") && !env_on("KLY_TEST_REQUIRE_WINDOW")) return;
-    /* -displayfd: Xvfb writes the display number once it is ready */
-    int fds[2];
-    KLY_REQUIRE(pipe(fds) == 0);
-    posix_spawn_file_actions_t fa;
-    posix_spawn_file_actions_init(&fa);
-    posix_spawn_file_actions_addclose(&fa, fds[0]); /* first: it may be fd 3 */
-    posix_spawn_file_actions_adddup2(&fa, fds[1], 3);
-    char want[16];
-    snprintf(want, sizeof want, ":%d", 100 + (int)(getpid() % 400)); /* -displayfd alone scans, and gives up
-                                                                        * nowhere when /tmp/.X11-unix is read-only */
-    char *argv[] = { "Xvfb", want, "-displayfd", "3", "-nolisten", "tcp", "-screen", "0", "640x480x24", NULL };
-    pid_t server;
-    int spawned = posix_spawnp(&server, "Xvfb", &fa, NULL, argv, environ);
-    posix_spawn_file_actions_destroy(&fa);
-    close(fds[1]);
-    if (spawned != 0) {
-        close(fds[0]);
-        if (env_on("KLY_TEST_REQUIRE_WINDOW")) kly_test_fail(__FILE__, __LINE__, "Xvfb not found");
-        else fprintf(stderr, "    skip: Xvfb not found\n");
-        return;
-    }
-    char num[16] = { 0 };
-    size_t got = 0;
-    while (got < sizeof num - 1) {
-        ssize_t r = read(fds[0], num + got, 1);
-        if (r <= 0 || num[got] == '\n') break;
-        got++;
-    }
-    close(fds[0]);
-    num[got] = 0;
-    if (!got) {
-        kill(server, SIGKILL);
-        waitpid(server, NULL, 0);
-        kly_test_fail(__FILE__, __LINE__, "Xvfb did not start");
-        return;
-    }
-    char display[32];
-    snprintf(display, sizeof display, ":%s", num);
+    if (!xvfb_env_on("KLY_TEST_WINDOWED") && !xvfb_env_on("KLY_TEST_REQUIRE_WINDOW")) return;
     pid_t child = fork();
     KLY_REQUIRE(child >= 0);
-    if (child == 0) _exit(lost_display_child(server, display));
+    if (child == 0) _exit(lost_display_child());
     int status = 0;
     waitpid(child, &status, 0);
-    if (kill(server, 0) == 0) {
-        kill(server, SIGKILL);
-        waitpid(server, NULL, 0);
+    kill(-child, SIGKILL); /* servers a failed run left behind */
+    int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    if (code == 100 && !xvfb_env_on("KLY_TEST_REQUIRE_WINDOW")) {
+        fprintf(stderr, "    skip: Xvfb not found\n");
+        return;
     }
-    KLY_EXPECT(WIFEXITED(status));
-    KLY_EXPECT_EQ_INT(WIFEXITED(status) ? WEXITSTATUS(status) : -1, 0);
+    KLY_EXPECT_EQ_INT(code, 0);
 }
 #endif

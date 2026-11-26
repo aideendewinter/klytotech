@@ -862,6 +862,121 @@ KLY_TEST(save_failed_read_keeps_entity_handles) {
     kly_ecs_destroy(ecs);
 }
 
+/* A chunk reader that makes entities of its own (not saved) and then fails,
+ * once: they take indices the failed load freed. */
+typedef struct Squatters {
+    KlyEcs *ecs;
+    KlyEntity made[16];
+    uint32_t n;
+    bool failed_once;
+} Squatters;
+static void squat_write(void *user, KlyBinWriter *w) {
+    KLY_UNUSED(user);
+    kly_bin_varu(w, 1);
+}
+static bool squat_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
+    Squatters *sq = user;
+    kly_bin_read_varu(r);
+    if (sq->failed_once) return true;
+    sq->failed_once = true;
+    for (sq->n = 0; sq->n < 16; ++sq->n) {
+        KlyEntity e = kly_entity_new(sq->ecs);
+        kly_set(sq->ecs, e, Crate, { .hp = 1, .label = "squat" });
+        sq->made[sq->n] = e;
+    }
+    kly_sb_append_c(warnings, "squatters made");
+    return false;
+}
+static void squat_clear(void *user) { KLY_UNUSED(user); }
+
+/* The rollback's guarantees hold against entities the failed load made
+ * that aren't saved: one sitting on a saved entity's index is moved off it
+ * (the saved entity gets its exact handle back, the mover keeps its
+ * components under a new handle), and handles the failed load handed out
+ * stay stale after their indices are reused (generations advance past
+ * them, not back to the restored ones). */
+KLY_TEST(save_failed_read_moves_squatters_and_advances_generations) {
+    KlyEcs *ecs = make_ecs();
+    KlySave *s = make_save(ecs);
+    Squatters sq = { .ecs = ecs };
+    KlySaveChunkDesc qd = { KLY_SAVE_FOURCC('S', 'Q', 'A', 'T'), "squatters", squat_write, squat_read,
+                            squat_clear, &sq, NULL };
+    KLY_REQUIRE(kly_save_register_chunk(s, &qd));
+    KlyRng loot = kly_rng_stream("loot.chest");
+    play(ecs, s, &loot);
+    KlyBinWriter w = { 0 };
+    kly_save_write_mem(s, &w);
+    /* Spawns the file doesn't have: the failed load deletes them, and the
+     * reader's entities take their indices. */
+    KlyEntity extra = authored(ecs, by_guid(ecs, ZA), kly_guid_next(ecs), KLY_SAVE_ZONE_LOCAL);
+    kly_set(ecs, extra, Crate, { .hp = 4, .label = "extra" });
+    KlyEntity child = authored(ecs, by_guid(ecs, ZA), kly_guid_next(ecs), KLY_SAVE_ZONE_LOCAL);
+    kly_add_id(ecs, child, kly_pair(KLY_ID(ChildOf), extra));
+    KlyQuery *saved = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { kly_component_lookup(ecs, "SaveProfile"),
+                                                                         KLY_ACCESS_NONE } } });
+    KlyVec(KlyEntity) before = { 0 };
+    KlyIter it = kly_query_iter(ecs, saved);
+    while (kly_query_next(&it))
+        for (uint32_t i = 0; i < it.count; ++i) kly_vec_push(&before, it.entities[i]);
+    uint64_t h = kly_save_state_hash(s);
+    uint32_t count = kly_entity_count(ecs);
+    KlySaveReport rep = { 0 };
+    KLY_EXPECT(!kly_save_read_mem(s, w.bytes.data, w.bytes.len, &rep));
+    KLY_EXPECT(strstr(rep.error, "squatters") != NULL);
+    KLY_REQUIRE(sq.n == 16);
+    KLY_EXPECT_EQ_U64(kly_save_state_hash(s), h);
+    for (uint32_t i = 0; i < before.len; ++i) {
+        KlyEntity e = before.data[i];
+        KLY_EXPECT(kly_entity_alive(ecs, e));
+        KLY_EXPECT(by_guid(ecs, kly_entity_guid(ecs, e)) == e);
+    }
+    KLY_EXPECT(kly_target(ecs, child, KLY_ID(ChildOf), 0) == extra);
+    /* every reader entity survives, the ones on saved indices moved */
+    KLY_EXPECT_EQ_INT(kly_entity_count(ecs), count + 16);
+    uint32_t squat_live = 0, moved = 0;
+    KlyQuery *crates = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(Crate), KLY_ACCESS_READ } } });
+    it = kly_query_iter(ecs, crates);
+    while (kly_query_next(&it)) {
+        const Crate *c = it.fields[0];
+        for (uint32_t i = 0; i < it.count; ++i) squat_live += c[i].label && strcmp(c[i].label, "squat") == 0;
+    }
+    KLY_EXPECT_EQ_INT(squat_live, 16);
+    for (uint32_t i = 0; i < sq.n; ++i) {
+        KlyEntity old = sq.made[i];
+        if (kly_entity_alive(ecs, old)) continue;
+        moved++;
+        /* its index holds a saved entity again */
+        KlyEntity holder = kly_entity_from_index(ecs, kly_entity_index(old));
+        KLY_EXPECT(holder != 0 && holder != old);
+        bool was_saved = false;
+        for (uint32_t k = 0; k < before.len; ++k) was_saved |= before.data[k] == holder;
+        KLY_EXPECT(was_saved);
+    }
+    KLY_EXPECT(moved >= 1);
+    /* Churn every index the reader's entities were handed: delete what is
+     * there and make entities until the index comes back; the handed-out
+     * handle never becomes valid again. */
+    for (uint32_t i = 0; i < sq.n; ++i) {
+        uint32_t idx = kly_entity_index(sq.made[i]);
+        if (kly_entity_alive(ecs, sq.made[i])) kly_entity_delete(ecs, sq.made[i]);
+        for (int round = 0; round < 3; ++round) {
+            KlyEntity at = kly_entity_from_index(ecs, idx);
+            if (at) kly_entity_delete(ecs, at);
+            KlyEntity got = kly_entity_new(ecs);
+            KLY_EXPECT_EQ_INT(kly_entity_index(got), idx); /* the free list hands it straight back */
+            KLY_EXPECT(got != sq.made[i]);
+            KLY_EXPECT(!kly_entity_alive(ecs, sq.made[i]));
+        }
+    }
+    kly_query_free(ecs, crates);
+    kly_vec_free(&before);
+    kly_query_free(ecs, saved);
+    kly_save_report_free(&rep);
+    kly_bin_free(&w);
+    kly_save_destroy(s);
+    kly_ecs_destroy(ecs);
+}
+
 /* Two zone-local entities sharing a GUID (a copy that kept it) used to write
  * a chunk the reader rejects; the copy now gets its own GUID. */
 KLY_TEST(save_duplicate_guid_in_zone_is_split) {

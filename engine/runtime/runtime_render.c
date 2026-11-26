@@ -48,6 +48,7 @@ struct RtRender {
     KlyVec(KlyViewZone) scene_zones; /* reused per view: kly_render_add_view copies the list */
     KlyVec(RtTerrainMat) terrain_mats;
     uint32_t live_zones;
+    bool attached; /* a window was attached once: the renderer's format stays */
     KlyBuffer readback;
     uint64_t readback_size;
     /* main camera history */
@@ -414,6 +415,11 @@ RtBatch *rt_render_hlod_batch(const RtRender *r, const RtHlodMesh *m) {
 }
 
 float rt_render_hlod_error(const RtHlodMesh *m) { return kly_scene_hlod_error(m); }
+bool rt_render_hlod_gpu_pending(const RtHlodMesh *m) { return kly_scene_hlod_gpu_pending(m); }
+uint64_t rt_render_hlod_hash(const RtHlodMesh *m) { return kly_scene_hlod_hash(m); }
+RtHlodMesh *rt_render_hlod_bake_gpu(RtRender *r, const RtHlodMesh *m) {
+    return r && r->renderer ? kly_scene_hlod_bake_gpu(r->scene, r->renderer, m) : NULL;
+}
 void rt_render_hlod_free(RtHlodMesh *m) { kly_scene_hlod_free(m); }
 
 /* ---- GPU zones ---- */
@@ -429,6 +435,16 @@ void rt_render_zone_move(RtGpuZone *z, KlyMat4 xf) {
     KlyRenderZone *rz = (KlyRenderZone *)z;
     KlyRenderZoneBuffers b = kly_renderer_zone_buffers(rz);
     for (uint32_t i = 0; i < b.instance_count; i++) kly_renderer_zone_set_transforms(rz, i, 1, &xf);
+}
+
+void rt_render_zone_set_instance(RtGpuZone *z, uint32_t instance, KlyMat4 xf, bool hidden) {
+    KlyRenderZone *rz = (KlyRenderZone *)z;
+    kly_renderer_zone_set_transforms(rz, instance, 1, &xf);
+    if (kly_renderer_zone_instance_hidden(rz, instance) != hidden) kly_renderer_zone_set_instance_hidden(rz, instance, hidden);
+}
+
+uint32_t rt_render_zone_instances_of(const RtGpuZone *z, uint64_t guid, uint32_t *out, uint32_t cap) {
+    return kly_renderer_zone_instances_of((const KlyRenderZone *)z, guid, out, cap);
 }
 
 void rt_render_gpu_free(RtRender *r, RtGpuZone *z) {
@@ -612,6 +628,17 @@ bool rt_render_offscreen(RtRender *r, const RtFrame *f, uint8_t *rgba) {
     return true;
 }
 
+void rt_render_detach_window(RtRender *r) {
+    if (!r) return;
+    if (r->swapchain) {
+        kly_rhi_wait_idle(r->rhi);
+        kly_rhi_swapchain_destroy(r->rhi, r->swapchain);
+    }
+    r->swapchain = NULL;
+    r->window = NULL;
+    r->sc_width = r->sc_height = 0;
+}
+
 bool rt_render_attach_window(RtRender *r, KlyWindow *window) {
     int32_t w, h;
     kly_window_pixel_size(window, &w, &h);
@@ -627,7 +654,15 @@ bool rt_render_attach_window(RtRender *r, KlyWindow *window) {
     /* Swapchain images are usually BGRA: render in the swapchain's format so
      * the copy below needs no conversion (only before zones exist). */
     KlyFormat fmt = kly_rhi_swapchain_format(r->swapchain);
-    if (fmt != KLY_FORMAT_RGBA8_UNORM && !r->live_zones) {
+    if (fmt != r->renderer_format && (r->live_zones || r->attached)) {
+        /* a later window (after a reconnect) in another format: frames are
+         * copied as they are, so it can't take them */
+        kly_log_error("runtime: the new window's swapchain format differs from the renderer's");
+        rt_render_detach_window(r);
+        return false;
+    }
+    r->attached = true;
+    if (fmt != r->renderer_format && !r->live_zones) {
         kly_view_history_destroy(r->renderer, r->history);
         kly_renderer_destroy(r->renderer);
         r->renderer = kly_renderer_create(r->rhi, &(KlyRendererDesc){ .color_format = fmt, .texture_streaming = true });

@@ -6,6 +6,7 @@
 #include "kly/anim_graph.h"
 #include "kly/material.h"
 
+#include "kly/stream.h"
 #include "kly/thread.h"
 #include "kly/timeline.h"
 
@@ -421,12 +422,29 @@ KLY_TEST(example_compiles_uncached_graphs_in_the_background) {
         KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).shaders_compiling, 0);
         kly_runtime_wait_resident(rt);
         KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+        KLY_EXPECT_EQ_INT(kly_runtime_shader_error_count(rt), 0);
     } else {
         KLY_EXPECT_EQ_INT(n, 0);
     }
     KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(kly_runtime_rhi(rt)), 0);
-    kly_free(px);
+    kly_assets_wait(kly_assets_current()); /* the write-back recooks */
     kly_runtime_destroy(rt);
+    if (compiled) {
+        /* a later session: the graphs' cooked data carries the SPIR-V the
+         * first one compiled, so nothing compiles and the glow draws at once */
+        rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                   .renderer = true, .cook_assets = true });
+        KLY_REQUIRE(rt != NULL);
+        KLY_REQUIRE(kly_runtime_new_game(rt));
+        kly_runtime_run_ticks(rt, 2);
+        r = kly_runtime_renderer(rt);
+        h = kly_renderer_material_shader_find(r, asset_guid("materials/portal_glow.kgraph"));
+        KLY_EXPECT(h != 0 && kly_renderer_material_shader_ready(r, h));
+        KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).shaders_compiling, 0);
+        KLY_EXPECT_EQ_INT(kly_runtime_wait_shaders(rt), 0);
+        kly_runtime_destroy(rt);
+    }
+    kly_free(px);
 }
 
 /* Timeline activation tracks on static meshes: KlyVisibility hides a mesh
@@ -571,3 +589,139 @@ KLY_TEST(example_hides_a_static_mesh_an_activation_track_targets) {
 }
 KLY_TEST(example_hides_a_merged_static_mesh_after_a_recook) { hide_batched_static_mesh(HIDE_RECOOK); }
 
+
+/* HLOD atlases bake shader-graph materials on the GPU before any parent
+ * bakes from them (parents wait for their children's GPU bakes), so every
+ * node's mesh and atlas are the same whether HLOD batches were uploaded
+ * (and drawn) while baking or never: the digests of two runs match, and
+ * nothing is left waiting for the GPU. */
+static uint64_t hlod_run(const char *name, bool draw, uint32_t *pending, uint32_t *bakes) {
+    char root[512];
+    rf_copy_example(rf_dir(name, root, sizeof root));
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .renderer = true, .cook_assets = true });
+    if (!rt) return 0;
+    if (!kly_runtime_renderer(rt) || !kly_runtime_new_game(rt)) {
+        kly_runtime_destroy(rt);
+        return 0;
+    }
+    kly_runtime_wait_shaders(rt);
+    enum { W = 64, H = 36 };
+    uint8_t *px = kly_alloc(W * H * 4);
+    KlyRuntimeRenderStats st = { 0 };
+    for (int i = 0; i < 2000; ++i) {
+        kly_runtime_run_ticks(rt, 1);
+        if (draw && i % 3 == 0) kly_runtime_render_offscreen(rt, W, H, px); /* uploads HLOD batches as they come */
+        st = kly_runtime_render_stats(rt);
+        if (i > 30 && st.hlod_baked && !st.hlod_gpu_pending && !kly_stream_stale_count(kly_runtime_streamer(rt))) break;
+        kly_thread_sleep_ms(2); /* bake jobs run on worker threads */
+    }
+    kly_free(px);
+    *pending = st.hlod_gpu_pending + kly_stream_stale_count(kly_runtime_streamer(rt));
+    *bakes = st.hlod_baked;
+    if (!st.hlod_gpu_baked) fprintf(stderr, "    note: no HLOD node had shader-graph triangles\n");
+    KLY_EXPECT(st.hlod_gpu_baked > 0); /* the example's graph materials reach its HLODs */
+    kly_runtime_destroy(rt);
+    return st.hlod_digest;
+}
+
+KLY_TEST(example_hlod_gpu_bakes_are_independent_of_upload_order) {
+    uint32_t pending[2], bakes[2];
+    uint64_t a = hlod_run("jac-hlod-draw", true, &pending[0], &bakes[0]);
+    if (!a) {
+        fprintf(stderr, "    note: no Vulkan device, example HLOD test skipped\n");
+        return;
+    }
+    uint64_t b = hlod_run("jac-hlod-ticks", false, &pending[1], &bakes[1]);
+    fprintf(stderr, "    hlod: %u / %u bakes, digests %016llx / %016llx\n", bakes[0], bakes[1], (unsigned long long)a,
+            (unsigned long long)b);
+    KLY_EXPECT_EQ_INT(pending[0], 0);
+    KLY_EXPECT_EQ_INT(pending[1], 0);
+    KLY_EXPECT(bakes[0] > 0);
+    KLY_EXPECT_EQ_U64(a, b);
+}
+
+/* Moving static meshes are instanced across entities: crates of one mesh
+ * in one zone are drawn by one zone with an instance each (recooked only
+ * when a crate joins or leaves, not as they move), each at its entity's
+ * transform; a hidden one draws nothing. */
+static uint32_t pixel_diff(const uint8_t *a, const uint8_t *b, uint32_t n) {
+    uint32_t d = 0;
+    for (uint32_t i = 0; i < n; ++i)
+        d += abs(a[i * 4] - b[i * 4]) + abs(a[i * 4 + 1] - b[i * 4 + 1]) + abs(a[i * 4 + 2] - b[i * 4 + 2]) > 30;
+    return d;
+}
+
+KLY_TEST(example_instances_moving_meshes_across_entities) {
+    char root[512];
+    rf_copy_example(rf_dir("jac-mover-instances", root, sizeof root));
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .renderer = true, .cook_assets = true });
+    KLY_REQUIRE(rt != NULL);
+    if (!kly_runtime_renderer(rt)) {
+        fprintf(stderr, "    note: no Vulkan device, mover instancing test skipped\n");
+        kly_runtime_destroy(rt);
+        return;
+    }
+    KLY_REQUIRE(kly_runtime_new_game(rt));
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyTransform *pt = kly_get_mut(ecs, kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID), KlyTransform);
+    pt->pos = kly_v3(10, 0.2f, 10);
+    pt->rot = kly_quat_identity(); /* looking along -Z */
+    kly_runtime_run_ticks(rt, 10);
+    KlyWorld *main_w = kly_runtime_world(rt, "Main");
+    KLY_REQUIRE(main_w);
+    KlyEntity zone = kly_world_zone_entity(main_w, kly_world_zone_at_cell(main_w, kly_iv3(0, 0, 0)));
+    enum { N = 6 };
+    KlyEntity crate[N];
+    for (int i = 0; i < N; i++) {
+        KlyEntity c = kly_entity_new(ecs);
+        kly_entity_set_guid(ecs, c, 0x696e7374ull + (uint64_t)i);
+        kly_add_id(ecs, c, kly_pair(KLY_ID(InZone), zone));
+        kly_add_id(ecs, c, kly_pair(KLY_ID(InWorld), kly_world_entity(main_w)));
+        kly_set(ecs, c, KlyTransform, { .pos = { 8.0f + 0.8f * (float)i, 1.0f, 6.0f }, .rot = { 0, 0, 0, 1 }, .scale = { 0.4f, 0.4f, 0.4f } });
+        kly_add(ecs, c, KlyDynamic);
+        kly_set(ecs, c, KlyStaticMesh, { .asset = asset_guid("kit/crate.gltf"), .mesh = 0 });
+        crate[i] = c;
+    }
+    enum { W = 96, H = 64 };
+    uint8_t *a = kly_alloc(W * H * 4), *b = kly_alloc(W * H * 4);
+    kly_runtime_tick(rt);
+    kly_runtime_wait_resident(rt);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, a));
+    kly_runtime_wait_resident(rt);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, a));
+    KlyRuntimeRenderStats st = kly_runtime_render_stats(rt);
+    fprintf(stderr, "    mover instancing: %u movers in %u zones (%u cooks)\n", st.moving_meshes, st.mover_groups, st.mover_cooks);
+    KLY_EXPECT(st.moving_meshes >= N + 1);         /* these and the hall's crate */
+    KLY_EXPECT(st.mover_groups <= st.moving_meshes - N + 1); /* the six share one zone */
+    uint32_t cooks = st.mover_cooks;
+    /* moving one crate redraws it elsewhere without a recook */
+    kly_get_mut(ecs, crate[2], KlyTransform)->pos.y = 2.2f;
+    kly_runtime_tick(rt);
+    kly_runtime_wait_resident(rt);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, b));
+    st = kly_runtime_render_stats(rt);
+    KLY_EXPECT_EQ_INT(st.mover_cooks, cooks);
+    uint32_t moved = pixel_diff(a, b, W * H);
+    fprintf(stderr, "    mover instancing: %u pixels changed by moving one\n", moved);
+    KLY_EXPECT(moved > 4);
+    /* hiding one: drawn by nobody, still no recook */
+    kly_set(ecs, crate[2], KlyVisibility, { .visible = false });
+    kly_runtime_tick(rt);
+    kly_runtime_wait_resident(rt);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, b));
+    st = kly_runtime_render_stats(rt);
+    KLY_EXPECT_EQ_INT(st.mover_cooks, cooks);
+    /* a crate leaving recooks the group once */
+    kly_entity_delete(ecs, crate[5]);
+    kly_runtime_tick(rt);
+    kly_runtime_wait_resident(rt);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, b));
+    st = kly_runtime_render_stats(rt);
+    KLY_EXPECT_EQ_INT(st.mover_cooks, cooks + 1);
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(kly_runtime_rhi(rt)), 0);
+    kly_free(a);
+    kly_free(b);
+    kly_runtime_destroy(rt);
+}

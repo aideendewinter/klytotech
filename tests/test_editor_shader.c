@@ -202,7 +202,28 @@ KLY_TEST(editor_shader_graph_end_to_end) {
         /* fixed on disk again: compiles, and the database cooks SPIR-V */
         KLY_REQUIRE(kly_fs_write(path, good, n));
         KLY_REQUIRE(kly_editor_shader_graph_open(t.ed, "materials/glow.kgraph"));
+        /* Slang errors from the game's background compile (as the play
+         * process reports them) badge the open graph's node until it
+         * compiles here */
+        {
+            KlyEditorShaderStatus gs = kly_editor_shader_graph_status(t.ed);
+            KlyGraph *og = kly_editor_open_graph(t.ed);
+            KLY_REQUIRE(og && kly_graph_node_count(og));
+            KlyGraphDiag d = { .node = kly_graph_node_at(og, 0).id, .severity = KLY_GRAPH_ERROR };
+            snprintf(d.msg, sizeof d.msg, "from the game");
+            ed_shader_runtime_diags(t.ed, gs.graph, &d, 1);
+            edt_frames(&t, 4); /* regenerations keep it */
+            uint32_t found = 0;
+            kly_vec_foreach(const KlyGraphDiag, x, kly_editor_shader_graph_diags(t.ed)) found += strcmp(x->msg, "from the game") == 0;
+            KLY_EXPECT(found >= 1);
+        }
         KLY_EXPECT(kly_editor_shader_graph_compile(t.ed));
+        {
+            edt_frames(&t, 4);
+            uint32_t found = 0;
+            kly_vec_foreach(const KlyGraphDiag, x, kly_editor_shader_graph_diags(t.ed)) found += strcmp(x->msg, "from the game") == 0;
+            KLY_EXPECT_EQ_INT(found, 0); /* compiled here: obsolete */
+        }
         kly_editor_assets_poll(t.ed);
         kly_editor_assets_wait(t.ed);
         KlyAssetRef gref = kly_assets_find(db, "materials/glow.kgraph");
@@ -264,13 +285,40 @@ KLY_TEST(editor_shader_graph_gpu_node_previews_and_model_preview) {
         return;
     }
     kly_editor_shader_graph_previews_wait(t.ed);
-    for (int f = 0; f < 3; f++) edt_frames(&t, 1); /* rendered (one a frame, when a frame renders) and drawn */
+    edt_frames(&t, 1);            /* their zones made (uploading) */
+    kly_editor_wait_resident(t.ed); /* deterministic: resident for the next frame */
+    for (int f = 0; f < 3; f++) edt_frames(&t, 1); /* rendered (a few a frame, when a frame renders) and drawn */
     KlyEditorShaderStatus st = kly_editor_shader_graph_status(t.ed);
     fprintf(stderr, "    gpu node previews: %u drawn, %u compiling\n", st.gpu_previews, st.gpu_previews_compiling);
     KLY_EXPECT(st.gpu_previews >= 1);
     char an[64];
     snprintf(an, sizeof an, "graph.preview.%u", dx);
     KLY_EXPECT(kly_editor_ui_find(t.ed, an, NULL));
+    /* more GPU-previewed nodes than the old 16 slots: each gets one (a few
+     * render a frame), and the option draws them on the preview's mesh */
+    enum { MORE = 20 };
+    KlyGraphId more[MORE];
+    for (int i = 0; i < MORE; i++) {
+        more[i] = kly_graph_add_node(g, i % 2 ? "math.ddx" : "math.ddy", kly_v2(420 + 150.0f * (float)(i % 5), 60 + 130.0f * (float)(i / 5)));
+        KLY_EXPECT_EQ_INT(kly_graph_connect(g, uv, "uv", more[i], "in", NULL), KLY_GRAPH_CONNECTED);
+    }
+    edt_frames(&t, 2);
+    kly_editor_shader_graph_previews_wait(t.ed);
+    edt_frames(&t, 1);
+    kly_editor_wait_resident(t.ed);
+    for (int f = 0; f < 8; f++) edt_frames(&t, 1);
+    st = kly_editor_shader_graph_status(t.ed);
+    fprintf(stderr, "    gpu node previews: %u drawn of %u\n", st.gpu_previews, MORE + 1);
+    KLY_EXPECT(st.gpu_previews > 16);
+    kly_editor_shader_graph_node_previews_on_mesh(t.ed, true);
+    edt_frames(&t, 1);
+    kly_editor_wait_resident(t.ed);
+    for (int f = 0; f < 8; f++) edt_frames(&t, 1);
+    KLY_EXPECT(kly_editor_shader_graph_status(t.ed).gpu_previews > 16);
+    edt_shot(&t, "shader_node_previews_on_mesh");
+    kly_editor_shader_graph_node_previews_on_mesh(t.ed, false);
+    for (int i = 0; i < MORE; i++) kly_graph_remove(g, more[i]);
+    edt_frames(&t, 2);
     /* an edit elsewhere (a node not upstream of the derivative) keeps its module */
     kly_graph_add_node(g, "const.float", kly_v2(0, 400));
     edt_frames(&t, 2);
@@ -280,7 +328,9 @@ KLY_TEST(editor_shader_graph_gpu_node_previews_and_model_preview) {
     kly_editor_show_panel(t.ed, "Shader Graph", true);
     KLY_EXPECT(kly_editor_shader_graph_compile(t.ed));
     kly_editor_shader_graph_wait(t.ed);
-    edt_frames(&t, 4);
+    edt_frames(&t, 1);
+    kly_editor_wait_resident(t.ed); /* the preview's new zone */
+    edt_frames(&t, 3);
     KlyEditorRect pr;
     KLY_REQUIRE(kly_editor_ui_find(t.ed, "shader.preview", &pr));
     uint32_t lit = 0;
@@ -302,6 +352,7 @@ KLY_TEST(editor_shader_graph_gpu_node_previews_and_model_preview) {
     for (int f = 0; f < 4 && !thumb; f++) {
         thumb = ed_gpu_thumbnail(t.ed->gpu, mat, mi.cook_key, 3);
         edt_frames(&t, 1);
+        kly_editor_wait_resident(t.ed); /* its zone uploads */
     }
     KLY_EXPECT(thumb != 0);
     KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(t.rhi), 0);

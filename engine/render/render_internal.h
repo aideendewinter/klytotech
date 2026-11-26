@@ -307,6 +307,11 @@ struct KlyRenderer {
     bool async_uploads;
     struct ZoneStaging *collect;          /* while a zone is created: where upload() stages */
     KlyVec(KlyRenderZone *) pending_zones; /* staged, copies not submitted yet */
+    /* Parameter blocks made with async uploads, not uploaded yet: the next
+     * zone made stages them with its own data (so it draws once they are
+     * on the GPU too); a standalone material table, a wait or the next
+     * frame uploads what is left at once. */
+    KlyVec(struct PendingParams { KlyBuffer buffer; uint32_t *words; uint32_t count; }) pending_params;
     uint64_t upload_frame;                /* RHI frame index + 1 of the last flush */
     KlySyncPoint upload_last;             /* the last submitted upload (kly_renderer_wait_resident) */
     /* placed zones (KlyViewZone.placement): a host buffer per frame slot */
@@ -434,6 +439,8 @@ void render_material_shaders_reset_kind(KlyRenderer *r, uint32_t kind);
 /* ---- HLOD atlases (render_atlas.c) ---- */
 
 /* Merges a GPU bake's float mip 0 into the atlas (kly_hlod_atlas_bake_gpu). */
+/* Uploads the parameter blocks no zone took yet (render_renderer.c). */
+void render_params_flush(KlyRenderer *r);
 void render_atlas_gpu_merge(KlyHlodAtlas *a, const float *base, const float *normal, const float *orm, const float *emissive);
 
 /* ---- Texture streaming (render_texture.c) ---- */
@@ -446,6 +453,18 @@ void render_stream_update(KlyRenderer *r, KlyRenderGraph *g);
 void render_stream_need(KlyRenderer *r, const KlyRenderZone *z, float px);
 /* This frame's residency table (NONE without streaming). */
 uint32_t render_stream_table(const KlyRenderer *r);
+/* For a blocking pass that must see whole textures whatever streaming has
+ * made resident (the HLOD atlas bake): a residency table of its own in
+ * which the streamed textures named by `keys` point at their whole mip
+ * chains, read and uploaded now into temporary images. Without streaming
+ * NONE (the textures are whole already). End with render_stream_bake_end
+ * once the pass has finished on the GPU. */
+typedef struct RenderBakeTextures {
+    KlyBuffer table;
+    KlyVec(KlyTexture) images;
+} RenderBakeTextures;
+uint32_t render_stream_bake_table(KlyRenderer *r, const uint64_t *keys, uint32_t count, RenderBakeTextures *out);
+void render_stream_bake_end(KlyRenderer *r, RenderBakeTextures *bt);
 void render_stream_destroy(KlyRenderer *r);
 /* Stops the loader thread (after its queued loads). */
 void render_stream_loader_stop(KlyRenderer *r);

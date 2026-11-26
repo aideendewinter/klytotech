@@ -616,6 +616,24 @@ static void pump(EdPlay *p) {
             break;
         }
         case ED_MSG_READY: ed_console_add(ed, KLY_LOG_INFO, "[play] child ready"); break;
+        case ED_MSG_SHADER_DIAGS: {
+            uint64_t graph;
+            uint32_t n;
+            if (h.size < 12) break;
+            memcpy(&graph, buf, 8);
+            memcpy(&n, buf + 8, 4);
+            if (n > 256 || h.size != 12 + n * (uint32_t)sizeof(KlyGraphDiag)) {
+                kly_log_warn("editor: malformed shader diagnostics from the play process (%u bytes)", h.size);
+                break;
+            }
+            KlyGraphDiag *d = kly_alloc(sizeof(KlyGraphDiag) * (n ? n : 1));
+            memcpy(d, buf + 12, sizeof(KlyGraphDiag) * n);
+            for (uint32_t i = 0; i < n; i++) d[i].msg[sizeof d[i].msg - 1] = 0; /* another process: terminate */
+            ed_shader_runtime_diags(ed, graph, d, n);
+            kly_free(d);
+            ed_console_add(ed, KLY_LOG_WARN, "[play] a shader graph failed to compile in the game; see its badges");
+            break;
+        }
         default: break;
         }
     }

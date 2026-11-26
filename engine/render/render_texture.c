@@ -544,6 +544,77 @@ uint32_t render_stream_table(const KlyRenderer *r) {
     return kly_rhi_buffer_bindless(r->rhi, r->table_bufs[kly_rhi_frame_slot(r->rhi)]);
 }
 
+uint32_t render_stream_bake_table(KlyRenderer *r, const uint64_t *keys, uint32_t count, RenderBakeTextures *out) {
+    memset(out, 0, sizeof *out);
+    if (!r->streaming) return KLY_BINDLESS_NONE;
+    KlyRhi *rhi = r->rhi;
+    while (r->table.len < r->textures.len) kly_vec_push(&r->table, KLY_BINDLESS_NONE);
+    uint32_t n = KLY_MAX(r->table.len, 1u);
+    out->table = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = 4ull * n, .usage = KLY_BUFFER_STORAGE,
+                                                               .memory = KLY_MEMORY_UPLOAD, .name = "bake residency" });
+    if (!out->table.id) return KLY_BINDLESS_NONE;
+    uint32_t *table = kly_rhi_buffer_map(rhi, out->table);
+    memset(table, 0xff, 4ull * n); /* KLY_BINDLESS_NONE */
+    if (r->table.len) memcpy(table, r->table.data, 4ull * r->table.len);
+    KlyCmd *cmd = NULL;
+    KlyVec(KlyBuffer) staging = { 0 };
+    for (uint32_t k = 0; k < count; k++) {
+        uint64_t at = kly_map_get_or(&r->texture_index, keys[k], 0);
+        if (!at) continue;
+        RenderTexture *t = &r->textures.data[at - 1];
+        if (!t->streamed || t->resident == 0) continue; /* whole already (or not streamed) */
+        bool listed = false;
+        for (uint32_t j = 0; j < k; j++) listed |= keys[j] == keys[k];
+        if (listed) continue;
+        /* the whole chain, read here like a loader would */
+        StreamLoad l = { .source = t->source, .owned = t->owned, .format = t->format, .src_format = t->src_format,
+                         .decode = t->decode, .width = t->width, .height = t->height, .skip = t->skip, .first = 0,
+                         .count = t->mips };
+        memcpy(l.owned_off, t->owned_off, sizeof l.owned_off);
+        memcpy(l.owned_size, t->owned_size, sizeof l.owned_size);
+        uint64_t total = 0;
+        for (uint32_t m = 0; m < l.count; m++) {
+            l.dst_off[m] = total;
+            l.dst_size[m] = kly_format_mip_bytes(t->format, t->width, t->height, m);
+            total = KLY_ALIGN_UP(total + l.dst_size[m], 16ull);
+        }
+        KlyBuffer buf = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = KLY_MAX(total, 16ull), .memory = KLY_MEMORY_UPLOAD,
+                                                                       .name = "bake texture staging" });
+        l.dst = buf.id ? kly_rhi_buffer_map(rhi, buf) : NULL;
+        if (l.dst) load_run(&l);
+        KlyTexture img = { 0 };
+        if (l.dst && atomic_load(&l.state) == LOAD_DONE)
+            img = kly_rhi_texture_create(rhi, &(KlyTextureDesc){ .format = t->format, .width = t->width, .height = t->height,
+                                                                  .mip_levels = t->mips,
+                                                                  .usage = KLY_TEXTURE_SAMPLED | KLY_TEXTURE_TRANSFER_DST,
+                                                                  .name = "bake texture" });
+        if (!img.id) {
+            kly_rhi_buffer_destroy(rhi, buf);
+            continue;
+        }
+        if (!cmd) cmd = kly_rhi_cmd_begin(rhi, KLY_QUEUE_GRAPHICS);
+        KlyBarrier b = { .texture = img, .after = KLY_RHI_ACCESS_TRANSFER_WRITE, .discard = true };
+        kly_cmd_barriers(cmd, &b, 1);
+        for (uint32_t m = 0; m < l.count; m++) kly_cmd_copy_buffer_to_texture(cmd, buf, l.dst_off[m], img, m, 0);
+        b = (KlyBarrier){ .texture = img, .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_SHADER_READ };
+        kly_cmd_barriers(cmd, &b, 1);
+        kly_vec_push(&out->images, img);
+        kly_vec_push(&staging, buf);
+        table[at - 1] = kly_rhi_texture_bindless(rhi, img);
+    }
+    if (cmd) kly_rhi_sync_wait(rhi, kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1 }));
+    kly_vec_foreach(KlyBuffer, b, &staging) kly_rhi_buffer_destroy(rhi, *b);
+    kly_vec_free(&staging);
+    return kly_rhi_buffer_bindless(rhi, out->table);
+}
+
+void render_stream_bake_end(KlyRenderer *r, RenderBakeTextures *bt) {
+    kly_vec_foreach(KlyTexture, t, &bt->images) kly_rhi_texture_destroy(r->rhi, *t);
+    kly_vec_free(&bt->images);
+    kly_rhi_buffer_destroy(r->rhi, bt->table);
+    memset(bt, 0, sizeof *bt);
+}
+
 void render_stream_destroy(KlyRenderer *r) {
     for (uint32_t i = 0; i < KLY_MAX_FRAMES_IN_FLIGHT; i++) kly_rhi_buffer_destroy(r->rhi, r->table_bufs[i]);
     kly_vec_free(&r->table);

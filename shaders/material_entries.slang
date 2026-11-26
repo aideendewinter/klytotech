@@ -364,10 +364,13 @@ SgTerrainOut vs_terrain_layer(uint vid: SV_VulkanVertexID) {
 // The weighted surface, added into the terrain's surface targets:
 //   0: base colour * w, w          (w: this layer's share at the pixel)
 //   1: shading normal * w, occlusion * w
-//   2: metallic * w, roughness * w, 0, 0
-//   3: emission * w, 0
-// Unlit materials add their colour as emission (black base); toon terms
-// don't blend (they shade as metallic-roughness on terrain).
+//   2: metallic * w, roughness * w, toon bands * w, wrap * w
+//   3: emission * w, unlit share (w for unlit materials)
+// Shading terms blend like the surface: fs_terrain_lit_blend lights the
+// lit layers' share (their surface divided by it) once with the blended
+// toon bands and wrap (toon where the bands' blend reaches 2) and adds the
+// unlit layers' colour unlit, so a pixel all one layer shades exactly as
+// that material does on a mesh.
 struct TerrainSurfaceOut {
     float4 base : SV_Target0;
     float4 normal : SV_Target1;
@@ -399,13 +402,16 @@ TerrainSurfaceOut fs_terrain_surface(SgTerrainOut i, bool front: SV_IsFrontFace)
     SgSurface su = sg_surface(p);
     if (SG_ALPHA_CLIP && su.alpha < su.alpha_cutoff) discard;
     bool unlit = SG_MODEL == SG_MODEL_UNLIT;
+    bool toon = SG_MODEL == SG_MODEL_TOON;
     float3 base = unlit ? float3(0, 0, 0) : su.base_color;
     float3 emissive = unlit ? su.base_color + su.emissive : su.emissive;
     TerrainSurfaceOut o;
     o.base = float4(base * weight, weight);
     o.normal = float4(sg_shading_normal(p, su) * weight, saturate(su.occlusion) * weight);
-    o.params = float4(saturate(su.metallic) * weight, saturate(su.roughness) * weight, 0, 0);
-    o.emissive = float4(emissive * weight, 0);
+    o.params = unlit ? float4(0, 0, 0, 0)
+                     : float4(saturate(su.metallic) * weight, saturate(su.roughness) * weight,
+                              toon && su.toon >= 2.0 ? su.toon * weight : 0.0, toon ? saturate(su.wrap) * weight : 0.0);
+    o.emissive = float4(emissive * weight, unlit ? weight : 0.0);
     return o;
 }
 

@@ -7,11 +7,16 @@
  * finished compile becomes the scene library's data for the graph (an
  * override until the graph recooks) and its shader is swapped in, so the
  * pipelines change under every material using it, like a hot reload. The
- * SPIR-V lands in the caches too, so the next cook of the graph carries
- * it. Nothing waits unless asked to
+ * SPIR-V lands in the caches too, and the graph is recooked (with
+ * cook_assets: a source project), so its cooked data carries the SPIR-V
+ * and later sessions draw it from the start. A failed compile's Slang
+ * errors are mapped onto the graph's nodes (kly_runtime_shader_error; the
+ * editor's play process passes them on as badges). Nothing waits unless asked to
  * (kly_runtime_wait_shaders). Presentation only: the simulation never
  * sees which shader draws. */
 #include "kly/assets.h"
+#include "kly/fs.h"
+#include "kly/graph.h"
 #include "kly/log.h"
 #include "kly/material.h"
 #include "kly/render_assets.h"
@@ -25,8 +30,14 @@ typedef struct RtShaderJob {
     KlyShaderCompileJob *job;
 } RtShaderJob;
 
+typedef struct RtShaderError {
+    uint64_t graph;
+    KlyGraphDiagList diags;
+} RtShaderError;
+
 struct RtShaders {
     KlyVec(RtShaderJob) jobs;
+    KlyVec(RtShaderError) errors; /* failed compiles, in the order they finished */
     KlyVec(uint64_t) tried; /* cache keys compiled (or failed) this session: never twice */
     uint32_t compiled, failed;
 };
@@ -88,10 +99,25 @@ static void collect(KlyRuntime *rt, RtShaders *s, bool wait) {
                 kly_scene_assets_apply_shader(lib, rt_render_renderer(rt->render), j->guid);
             }
             kly_free(spirv);
+            /* written back: the graph recooks from the cache with its SPIR-V */
+            if (rt->desc.cook_assets) kly_assets_reimport(rt->assets, (KlyAssetRef)j->guid);
         } else {
             s->failed++;
             kly_log_warn("runtime: shader graph %016llx failed to compile; its materials keep their fallback:\n%s",
                          (unsigned long long)j->guid, kly_sb_cstr(&log));
+            /* the errors on the graph's nodes, from its source */
+            RtShaderError e = { .graph = j->guid };
+            KlyAssetInfo info;
+            if (rt->project_path && kly_assets_info(rt->assets, (KlyAssetRef)j->guid, &info)) {
+                KlyStrBuf path = { 0 };
+                kly_sb_appendf(&path, "%s/assets/%s", rt->project_path, info.path);
+                size_t len = 0;
+                char *text = kly_fs_read(kly_sb_cstr(&path), &len);
+                if (text) kly_shader_graph_diagnose((KlyStr){ text, len }, kly_sb_cstr(&log), &e.diags);
+                kly_free(text);
+                kly_sb_free(&path);
+            }
+            kly_vec_push(&s->errors, e);
         }
         kly_sb_free(&log);
     }
@@ -116,11 +142,21 @@ uint32_t kly_runtime_wait_shaders(KlyRuntime *rt) {
 
 uint32_t rt_shaders_compiling(const KlyRuntime *rt) { return rt->shaders ? rt->shaders->jobs.len : 0; }
 
+uint32_t kly_runtime_shader_error_count(const KlyRuntime *rt) { return rt->shaders ? rt->shaders->errors.len : 0; }
+
+const KlyGraphDiagList *kly_runtime_shader_error(const KlyRuntime *rt, uint32_t index, uint64_t *graph) {
+    if (!rt->shaders || index >= rt->shaders->errors.len) return NULL;
+    if (graph) *graph = rt->shaders->errors.data[index].graph;
+    return &rt->shaders->errors.data[index].diags;
+}
+
 void rt_shaders_destroy(KlyRuntime *rt) {
     if (!rt->shaders) return;
     kly_vec_foreach(RtShaderJob, j, &rt->shaders->jobs) kly_shader_graph_compile_finish(j->job, NULL, NULL, NULL);
     kly_vec_free(&rt->shaders->jobs);
     kly_vec_free(&rt->shaders->tried);
+    kly_vec_foreach(RtShaderError, e, &rt->shaders->errors) kly_vec_free(&e->diags);
+    kly_vec_free(&rt->shaders->errors);
     kly_free(rt->shaders);
     rt->shaders = NULL;
 }
