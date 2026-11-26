@@ -519,12 +519,11 @@ static void hide_batched_static_mesh(int variant) {
     KlyTransform *pt = kly_get_mut(ecs, kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID), KlyTransform);
     pt->pos = kly_v3(6, 0.2f, 16.5f);
     pt->rot = kly_quat_identity();
-    /* no temporal effects: frames at one tick are then identical (render
-     * settings apply at a frame boundary) */
+    /* no temporal effects: frames at one tick are then identical (the
+     * capture applies the pending settings) */
     KlySettings *set = kly_runtime_settings(rt);
     KLY_REQUIRE(kly_setting_set_enum(set, "render.aa.mode", "fxaa"));
     KLY_REQUIRE(kly_setting_set_bool(set, "render.post.auto_exposure", false));
-    kly_runtime_frame_boundary(rt);
     kly_runtime_run_ticks(rt, 20);
     KlyEntity frame = kly_entity_by_guid(ecs, guid);
     KLY_REQUIRE(frame != 0);
@@ -589,6 +588,77 @@ KLY_TEST(example_hides_a_static_mesh_an_activation_track_targets) {
 }
 KLY_TEST(example_hides_a_merged_static_mesh_after_a_recook) { hide_batched_static_mesh(HIDE_RECOOK); }
 
+
+/* A capture applies pending settings itself, as a frame boundary would,
+ * without one: TAA off makes frames at one tick identical, a toggled effect
+ * changes the image, and the simulation state stays as it was. */
+static bool same_frames(KlyRuntime *rt, uint8_t *a, uint8_t *b, uint32_t w, uint32_t h) {
+    kly_runtime_wait_resident(rt);
+    bool ok = kly_runtime_render_offscreen(rt, w, h, a);
+    kly_runtime_wait_resident(rt);
+    ok = kly_runtime_render_offscreen(rt, w, h, b) && ok;
+    KLY_EXPECT(ok);
+    return ok && memcmp(a, b, (size_t)w * h * 4) == 0;
+}
+
+KLY_TEST(example_captures_apply_pending_settings) {
+    char root[512];
+    rf_copy_example(rf_dir("jac-capture-settings", root, sizeof root));
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .renderer = true, .cook_assets = true });
+    KLY_REQUIRE(rt != NULL);
+    if (!kly_runtime_renderer(rt)) {
+        fprintf(stderr, "    note: no Vulkan device, capture settings test skipped\n");
+        kly_runtime_destroy(rt);
+        return;
+    }
+    KLY_REQUIRE(kly_runtime_new_game(rt));
+    kly_runtime_wait_shaders(rt);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyTransform *pt = kly_get_mut(ecs, kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID), KlyTransform);
+    pt->rot = kly_quat_axis_angle(kly_v3(0, 1, 0), -KLY_PI * 0.4f);
+    kly_runtime_run_ticks(rt, 20);
+    enum { W = 128, H = 72 };
+    uint8_t *a = kly_alloc(W * H * 4), *b = kly_alloc(W * H * 4), *ao = kly_alloc(W * H * 4);
+    for (int warm = 0; warm < 3; ++warm) { /* texture streaming settles */
+        kly_runtime_wait_resident(rt);
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, a));
+    }
+    KLY_EXPECT(!same_frames(rt, a, b, W, H)); /* the defaults: TAA jitter moves the image */
+    KlyStateDigest d = { 0 };
+    kly_runtime_digest(rt, 0, &d);
+    uint64_t before = d.hash, tick = kly_runtime_tick_index(rt);
+    /* no temporal effects, set without a frame boundary */
+    KlySettings *s = kly_runtime_settings(rt);
+    KLY_REQUIRE(kly_setting_set_enum(s, "render.aa.mode", "fxaa"));
+    KLY_REQUIRE(kly_setting_set_bool(s, "render.post.auto_exposure", false));
+    KLY_EXPECT(kly_settings_pending_count(s, KLY_APPLY_NEXT_FRAME) == 2);
+    kly_runtime_wait_resident(rt);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, a)); /* applies them */
+    KLY_EXPECT_EQ_INT(kly_settings_pending_count(s, KLY_APPLY_NEXT_FRAME), 0);
+    double v = -1;
+    KLY_EXPECT(kly_setting_applied(s, "render.aa.mode", &v) && v == 1.0); /* fxaa */
+    KLY_EXPECT(same_frames(rt, a, ao, W, H));
+    /* a toggled effect shows in the next capture */
+    KLY_REQUIRE(kly_setting_set_enum(s, "render.ao", "off"));
+    bool same = same_frames(rt, a, b, W, H);
+    KLY_EXPECT(same);
+    KLY_EXPECT(memcmp(ao, b, W * H * 4) != 0);
+    /* a frame boundary after the capture finds nothing left: the next frame is the same */
+    kly_runtime_frame_boundary(rt);
+    kly_runtime_wait_resident(rt);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, a));
+    KLY_EXPECT(memcmp(a, b, W * H * 4) == 0);
+    /* settings are presentation: the state is the one before them */
+    kly_runtime_digest(rt, 0, &d);
+    KLY_EXPECT_EQ_U64(d.hash, before);
+    KLY_EXPECT_EQ_U64(kly_runtime_tick_index(rt), tick);
+    kly_digest_free(&d);
+    kly_free(a);
+    kly_free(b);
+    kly_free(ao);
+    kly_runtime_destroy(rt);
+}
 
 /* HLOD atlases bake shader-graph materials on the GPU before any parent
  * bakes from them (parents wait for their children's GPU bakes), so every

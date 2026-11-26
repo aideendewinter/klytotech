@@ -934,10 +934,21 @@ uint64_t kly_runtime_frame_min_ns(const KlyRuntime *rt) {
     return (uint64_t)(1e9 / cap);
 }
 
-void kly_runtime_frame_boundary(KlyRuntime *rt) {
-    if (rt->ui) rt_ui_apply_settings(rt->ui); /* what the player changed in the options screen */
+/* Pending presentation settings, in one order wherever they apply: what
+ * the player changed in the options screen, then the next-frame queue,
+ * then what the runtime derives from the applied values. Idempotent (a
+ * second call finds empty queues and sets the same values again), so the
+ * frame boundary and a capture before a frame (kly_runtime_render_
+ * offscreen, _render_to_texture) can both call it. Settings are not
+ * simulation state: applying them never changes a tick's digest. */
+void rt_apply_pending_settings(KlyRuntime *rt) {
+    if (rt->ui) rt_ui_apply_settings(rt->ui);
     kly_settings_apply_pending(rt->settings, KLY_APPLY_NEXT_FRAME);
     apply_display_settings(rt);
+}
+
+void kly_runtime_frame_boundary(KlyRuntime *rt) {
+    rt_apply_pending_settings(rt);
     if (rt->hot_reloads.len) kly_runtime_poll_modules(rt);
     else kly_module_host_apply_pending(rt->modules);
     if (rt->assets) kly_assets_update(rt->assets);
