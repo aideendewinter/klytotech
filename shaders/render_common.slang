@@ -45,7 +45,9 @@ public struct Instance {
     public float3 n0, n1, n2;
     public uint entity;
     public float max_scale;
+    public uint flags; // KLY_GPU_INSTANCE_*
 };
+public static const uint INSTANCE_HIDDEN = 1;
 
 public Instance load_instance(uint buffer, uint index) {
     uint base = index * 96;
@@ -59,6 +61,15 @@ public Instance load_instance(uint buffer, uint index) {
     i.n2 = asfloat(b.Load3(base + 72));
     i.entity = b.Load(base + 84);
     i.max_scale = asfloat(b.Load(base + 88));
+    i.flags = b.Load(base + 92);
+    if ((i.flags & INSTANCE_HIDDEN) != 0) {
+        // hidden: every vertex lands on one point, so passes that draw
+        // without culling (static draws) rasterize nothing either
+        i.r0 = float4(0);
+        i.r1 = float4(0);
+        i.r2 = float4(0);
+        i.max_scale = 0;
+    }
     return i;
 }
 

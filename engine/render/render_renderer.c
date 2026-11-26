@@ -675,6 +675,9 @@ KlyRenderZone *kly_renderer_zone_create(KlyRenderer *r, const KlyZoneBatch *b, c
         z->group_bounds[gi] = gb;
     }
     z->instance_count = b->instance_count;
+    z->instance_guids = KLY_NEW_ARRAY(uint64_t, b->instance_count ? b->instance_count : 1);
+    if (b->instance_guids && b->instance_count)
+        memcpy(z->instance_guids, b->instance_guids, sizeof(uint64_t) * b->instance_count);
     z->instance_bounds = KLY_NEW_ARRAY(KlyAabb, b->instance_count ? b->instance_count : 1);
     for (uint32_t i = 0; i < b->instance_count; i++) z->instance_bounds[i] = kly_aabb_empty();
     for (uint32_t it = 0; it < b->item_count; it++) {
@@ -808,6 +811,7 @@ void kly_renderer_zone_destroy(KlyRenderer *r, KlyRenderZone *z) {
     kly_free(z->cur);
     kly_free(z->prev);
     kly_free(z->instance_bounds);
+    kly_free(z->instance_guids);
     kly_free(z->cpu_groups);
     kly_free(z->group_bounds);
     kly_free(z);
@@ -861,9 +865,10 @@ bool kly_renderer_zone_set_transforms(KlyRenderZone *z, uint32_t first, uint32_t
     }
     for (uint32_t i = 0; i < count; i++) {
         KlyGpuInstance *in = &z->cur[first + i];
-        uint32_t entity = in->entity;
+        uint32_t entity = in->entity, flags = in->flags;
         KlyMat4 m = transforms[i];
         memset(in, 0, sizeof *in);
+        in->flags = flags;
         for (int row = 0; row < 3; row++)
             for (int c = 0; c < 4; c++) in->model[row][c] = m.m[c * 4 + row];
         render_normal_matrix(m, in->normal);
@@ -881,6 +886,40 @@ bool kly_renderer_zone_set_transforms(KlyRenderZone *z, uint32_t first, uint32_t
         kly_aabb_expand(&b, wb.max);
     }
     if (b.min.x <= b.max.x) z->bounds = b;
+    return true;
+}
+
+uint32_t kly_renderer_zone_instances_of(const KlyRenderZone *z, uint64_t guid, uint32_t *out, uint32_t cap) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; z && guid && i < z->instance_count; i++) {
+        if (z->instance_guids[i] != guid) continue;
+        if (n < cap) out[n] = i;
+        n++;
+    }
+    return n;
+}
+
+bool kly_renderer_zone_instance_hidden(const KlyRenderZone *z, uint32_t instance) {
+    return z && z->cur && instance < z->instance_count && (z->cur[instance].flags & KLY_GPU_INSTANCE_HIDDEN);
+}
+
+bool kly_renderer_zone_set_instance_hidden(KlyRenderZone *z, uint32_t instance, bool hidden) {
+    if (!z || instance >= z->instance_count) return false;
+    if (kly_renderer_zone_instance_hidden(z, instance) == hidden) return true;
+    if (!hidden && !z->dynamic) return true; /* static zones draw everything */
+    /* the dynamic path's per-frame host copies carry the flag; this
+     * frame's and last frame's instances both change, so the velocity pass
+     * sees no motion */
+    if (!zone_make_dynamic(z)) return false;
+    zone_advance(z, kly_rhi_frame_index(z->r->rhi));
+    if (hidden) {
+        z->cur[instance].flags |= KLY_GPU_INSTANCE_HIDDEN;
+        z->prev[instance].flags |= KLY_GPU_INSTANCE_HIDDEN;
+    } else {
+        z->cur[instance].flags &= ~KLY_GPU_INSTANCE_HIDDEN;
+        z->prev[instance].flags &= ~KLY_GPU_INSTANCE_HIDDEN;
+    }
+    for (uint32_t i = 0; i < KLY_MAX_FRAMES_IN_FLIGHT; i++) z->dyn_written[i] = 0;
     return true;
 }
 

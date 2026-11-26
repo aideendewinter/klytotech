@@ -60,9 +60,13 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   exit); the exit uses the exit transition's own timing.
 
 **Timelines** (`include/kly/timeline.h`, `engine/timeline/`)
-- Activation tracks set `KlyVisibility`, which only skinned meshes honour:
-  static meshes are in their zone's batch (merged or instanced) and the
-  renderer has no per-instance visibility yet.
+- Activation tracks hide batched static meshes through per-instance
+  visibility, but only meshes with an instance of their own: an entity with
+  an authored `KlyVisibility` in its zone file is cooked that way, and so
+  is any mesh used often enough to be instanced; a single-use mesh merged
+  into the zone's geometry can't be hidden (the runtime warns once). The
+  first hide in a zone moves it to the dynamic-instance path (per-frame
+  host copies of its instances).
 - The mixer delays every voice by one output frame (miniaudio's sound node),
   offset starts included.
 

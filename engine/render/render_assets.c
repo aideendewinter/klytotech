@@ -715,7 +715,8 @@ static KlySceneBatch *scene_cook(const KlySceneAssets *a, const KlySceneInstance
         kly_vec_push(&meshes, ((KlyCookMesh){ ms.keys.data[i], arrays_view(&ms.arrays.data[i]) }));
     for (uint32_t i = 0; i < count; ++i)
         if (ms.of_instance.data[i] != UINT32_MAX)
-            kly_vec_push(&ci, ((KlyCookInstance){ ms.of_instance.data[i], inst[i].transform, inst[i].entity_guid }));
+            kly_vec_push(&ci, ((KlyCookInstance){ ms.of_instance.data[i], inst[i].transform, inst[i].entity_guid,
+                                                   inst[i].own_instance }));
     KlySceneBatch *b = NULL;
     if (ci.len) {
         b = KLY_NEW(KlySceneBatch);

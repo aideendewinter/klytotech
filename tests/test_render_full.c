@@ -923,6 +923,100 @@ KLY_TEST(render_assets_cooks_read_materials_from_a_snapshot) {
     kly_assets_close(db);
 }
 
+/* Per-instance visibility in a batched zone (timeline activation tracks on
+ * static meshes): a hidden instance is culled on the CPU mirror and draws
+ * nothing on the GPU, in the default and the full path; showing it again
+ * brings it back. A single-use mesh cooked with own_instance is instanced
+ * (an instance with the entity's GUID) instead of merged. */
+static uint32_t lit_in(const Rgba8 *px, uint32_t w, uint32_t x0, uint32_t x1, uint32_t h) {
+    uint32_t n = 0;
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = x0; x < x1; x++) n += lum(px[y * w + x]) > 30.0f;
+    return n;
+}
+
+KLY_TEST(render_hidden_instances_are_not_drawn) {
+    TestMesh box = make_box(kly_v3(1, 1, 1), 0), other = make_box(kly_v3(0.5f, 0.5f, 0.5f), 0);
+    KlyCookMesh cm[2] = { { 1, mesh_view(&box) }, { 2, mesh_view(&other) } };
+    /* box twice (instanced), other once: merged unless it asks for its own instance */
+    KlyCookInstance ci[3] = { { 0, at(-2.5f, 0, -8), 11 }, { 0, at(2.5f, 0, -8), 12 }, { 1, at(0, 2.5f, -8), 13 } };
+    KlyMaterialDesc white = { .base_color = { 1, 1, 1, 1 }, .base_color_texture = KLY_BINDLESS_NONE };
+    KlyZoneCookDesc cd = { .meshes = cm, .mesh_count = 2, .instances = ci, .instance_count = 3, .materials = &white,
+                           .material_count = 1 };
+    KlyZoneBatch merged, own;
+    KLY_REQUIRE(kly_zone_cook(&cd, &merged));
+    KLY_EXPECT_EQ_INT(merged.merged_mesh_count, 1);
+    ci[2].own_instance = true;
+    KLY_REQUIRE(kly_zone_cook(&cd, &own));
+    KLY_EXPECT_EQ_INT(own.merged_mesh_count, 0);
+    KLY_EXPECT_EQ_INT(own.instanced_mesh_count, 2);
+    uint32_t with13 = 0, with11 = 0;
+    for (uint32_t i = 0; i < own.instance_count; i++) {
+        with13 += own.instance_guids[own.instances[i].entity] == 13;
+        with11 += own.instance_guids[own.instances[i].entity] == 11;
+    }
+    KLY_EXPECT_EQ_INT(with13, 1);
+    KLY_EXPECT_EQ_INT(with11, 1);
+    /* CPU mirror of the cull pass: a hidden instance's items are dropped */
+    KlyCullView cv = { .view_proj = kly_mat4_mul(kly_mat4_perspective(60 * KLY_DEG2RAD, 1, 0.1f, 200),
+                                                 kly_mat4_look_at(kly_v3(0, 0, 0), kly_v3(0, 0, -1), kly_v3(0, 1, 0))),
+                       .flags = KLY_CULL_FRUSTUM };
+    uint32_t vis_before = 0, vis_after = 0;
+    for (uint32_t i = 0; i < own.item_count; i++) vis_before += kly_cull_item_cpu(&own, &cv, NULL, i, NULL);
+    KlyGpuInstance *mut = (KlyGpuInstance *)own.instances;
+    for (uint32_t i = 0; i < own.instance_count; i++)
+        if (own.instance_guids[own.instances[i].entity] == 13) mut[i].flags |= KLY_GPU_INSTANCE_HIDDEN;
+    for (uint32_t i = 0; i < own.item_count; i++) vis_after += kly_cull_item_cpu(&own, &cv, NULL, i, NULL);
+    KLY_EXPECT(vis_before > vis_after && vis_after > 0);
+    for (uint32_t i = 0; i < own.instance_count; i++) mut[i].flags = 0;
+
+    KlyRhi *rhi = gpu();
+    if (rhi) {
+        enum { W = 96, H = 96 };
+        KlyRenderer *r = kly_renderer_create(rhi, NULL);
+        KlyRenderZone *z = kly_renderer_zone_create(r, &own, &white, 1);
+        KLY_REQUIRE(z != NULL);
+        uint32_t idx[4];
+        KLY_EXPECT_EQ_INT(kly_renderer_zone_instances_of(z, 11, idx, 4), 1);
+        uint32_t left = idx[0];
+        KLY_EXPECT_EQ_INT(kly_renderer_zone_instances_of(z, 99, idx, 4), 0);
+        KlyViewZone vz = { z, kly_v3(0, 0, 0) };
+        KlyBuffer out = host_buffer(rhi, W * H * 4);
+        KlyRenderGraph *g = kly_rg_create(rhi);
+        for (int path = 0; path < 2; path++) {
+            KlyRenderView v = basic_view(W, H, &vz, 1);
+            if (path) v.path = KLY_RENDER_PATH_FULL, v.flags = KLY_VIEW_NO_SKY;
+            uint32_t lit[3][2];
+            for (int step = 0; step < 3; step++) {
+                /* shown, hidden, shown again */
+                KLY_EXPECT(kly_renderer_zone_set_instance_hidden(z, left, step == 1));
+                KLY_EXPECT(kly_renderer_zone_instance_hidden(z, left) == (step == 1));
+                kly_rhi_frame_begin(rhi);
+                kly_rg_reset(g);
+                readback_tex(g, kly_render_add_view(g, r, &v, "main").color, out);
+                run_graph(rhi, g);
+                const Rgba8 *img = kly_rhi_buffer_map(rhi, out);
+                if (step == 1) shot(path ? "hidden_instance_full" : "hidden_instance", img, W, H);
+                lit[step][0] = lit_in(img, W, 0, W / 3, H);
+                lit[step][1] = lit_in(img, W, 2 * W / 3, W, H);
+            }
+            KLY_EXPECT(lit[0][0] > 50 && lit[0][1] > 50);
+            KLY_EXPECT_EQ_INT(lit[1][0], 0);            /* the left box is gone */
+            KLY_EXPECT_EQ_INT(lit[1][1], lit[0][1]);    /* the right one is untouched */
+            KLY_EXPECT_EQ_INT(lit[2][0], lit[0][0]);    /* and the left one is back */
+        }
+        kly_rg_destroy(g);
+        kly_rhi_buffer_destroy(rhi, out);
+        kly_renderer_zone_destroy(r, z);
+        kly_renderer_destroy(r);
+        gpu_done(rhi);
+    }
+    kly_zone_batch_free(&merged);
+    kly_zone_batch_free(&own);
+    mesh_free(&box);
+    mesh_free(&other);
+}
+
 /* The selection outline: an edge in the outline colour around the selected
  * zone's silhouette (dimmer where hidden), a faint tint inside. */
 KLY_TEST(render_outline_marks_the_selection) {

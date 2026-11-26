@@ -51,6 +51,7 @@ typedef struct KlySceneInstance {
     KlyMat4 transform;
     uint64_t entity_guid; /* 0 for tiles */
     uint64_t material;    /* .kmat asset drawn on every submesh; 0 = the model's materials */
+    bool own_instance;    /* never merged: hideable on its own (KlyCookInstance.own_instance) */
 } KlySceneInstance;
 
 /* Maps the cooked models of `db` (NULL: none). The database must outlive
