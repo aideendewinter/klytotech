@@ -81,6 +81,8 @@ typedef struct NodePreviewSlot {
     uint64_t stamp, want;              /* rendered / requested */
     uint64_t key;
     const KlyMaterialShaderData *data; /* valid for the frame it was requested in */
+    EdNodePreviewMesh mesh;
+    uint64_t asked;                    /* frame of the request (oldest first) */
 } NodePreviewSlot;
 
 struct EdGpu {
@@ -113,7 +115,7 @@ struct EdGpu {
     uint64_t preview_model; /* shape 3: a model asset */
     /* node previews (Shader Graph panel): one small target per slot, at
      * most one rendered per frame (the others keep their last image) */
-    NodePreviewSlot node_previews[ED_NODE_PREVIEW_SLOTS];
+    KlyVec(NodePreviewSlot) node_previews;
 };
 
 #define ED_PREVIEW_SIZE 192u
@@ -185,7 +187,8 @@ void ed_gpu_destroy(EdGpu *g) {
     kly_vec_foreach(Thumb, t, &g->thumbs) if (t->tex.id) kly_rhi_texture_destroy(g->rhi, t->tex);
     kly_vec_free(&g->thumbs);
     kly_rhi_texture_destroy(g->rhi, g->preview_tex);
-    for (uint32_t i = 0; i < ED_NODE_PREVIEW_SLOTS; i++) kly_rhi_texture_destroy(g->rhi, g->node_previews[i].tex);
+    kly_vec_foreach(NodePreviewSlot, np, &g->node_previews) kly_rhi_texture_destroy(g->rhi, np->tex);
+    kly_vec_free(&g->node_previews);
     for (uint32_t i = 0; i < KLY_MAX_FRAMES_IN_FLIGHT; i++) {
         if (g->frames[i].vb.id) kly_rhi_buffer_destroy(g->rhi, g->frames[i].vb);
         if (g->frames[i].ib.id) kly_rhi_buffer_destroy(g->rhi, g->frames[i].ib);
@@ -342,21 +345,37 @@ uint64_t ed_gpu_material_preview(EdGpu *g, uint64_t key, const KlyMaterialShader
     return g->preview_ready ? g->preview_tex.id : 0;
 }
 
-uint64_t ed_gpu_node_preview(EdGpu *g, uint32_t slot, uint64_t key, const KlyMaterialShaderData *d, uint64_t stamp) {
-    if (!g || !g->scene_gpu || !d || slot >= ED_NODE_PREVIEW_SLOTS) return 0;
-    if (g->node_previews[slot].stamp != stamp) {
-        g->node_previews[slot].want = stamp;
-        g->node_previews[slot].key = key;
-        g->node_previews[slot].data = d;
+uint64_t ed_gpu_node_preview(EdGpu *g, uint32_t slot, uint64_t key, const KlyMaterialShaderData *d,
+                             const EdNodePreviewMesh *mesh, uint64_t stamp) {
+    if (!g || !g->scene_gpu || !d || slot >= ED_NODE_PREVIEW_MAX) return 0;
+    while (g->node_previews.len <= slot) kly_vec_push(&g->node_previews, ((NodePreviewSlot){ 0 }));
+    NodePreviewSlot *np = &g->node_previews.data[slot];
+    EdNodePreviewMesh m = mesh ? *mesh : (EdNodePreviewMesh){ 0 };
+    if (np->stamp != stamp || memcmp(&np->mesh, &m, sizeof m) != 0) {
+        if (np->want != stamp || memcmp(&np->mesh, &m, sizeof m) != 0) np->asked = g->frame;
+        np->want = stamp;
+        np->key = key;
+        np->data = d;
+        np->mesh = m;
+        if (np->stamp == stamp) np->stamp = 0; /* the mesh changed: draw again */
     }
-    return g->node_previews[slot].stamp ? g->node_previews[slot].tex.id : 0; /* the latest image */
+    return np->tex.id && np->stamp ? np->tex.id : 0; /* the latest image */
 }
 
-/* The first requested node preview of the frame (throttle: one a frame). */
+/* The requested node previews of the frame, oldest request first, up to
+ * the frame's budget (ED_NODE_PREVIEWS_PER_FRAME). */
 static void node_preview(EdGpu *g, KlyRenderGraph *rg, PipeEntry *pipes) {
-    for (uint32_t i = 0; i < ED_NODE_PREVIEW_SLOTS; i++) {
-        NodePreviewSlot *np = &g->node_previews[i];
-        if (!np->want || np->want == np->stamp || !np->data) continue;
+    uint32_t budget = ED_NODE_PREVIEWS_PER_FRAME;
+    while (budget) {
+        uint32_t i = UINT32_MAX;
+        for (uint32_t k = 0; k < g->node_previews.len; k++) {
+            const NodePreviewSlot *c = &g->node_previews.data[k];
+            if (!c->want || c->want == c->stamp || !c->data) continue;
+            if (i == UINT32_MAX || c->asked < g->node_previews.data[i].asked) i = k;
+        }
+        if (i == UINT32_MAX) return;
+        budget--;
+        NodePreviewSlot *np = &g->node_previews.data[i];
         bool first = !np->tex.id;
         if (first) {
             np->tex = kly_rhi_texture_create(g->rhi, &(KlyTextureDesc){
@@ -365,9 +384,9 @@ static void node_preview(EdGpu *g, KlyRenderGraph *rg, PipeEntry *pipes) {
             if (!np->tex.id) return;
         }
         EdThumbSource src;
-        if (!ed_scene_gpu_node_preview(g->scene_gpu, rg, i, np->key, np->data, ED_NODE_PREVIEW_SIZE, &src)) {
+        if (!ed_scene_gpu_node_preview(g->scene_gpu, rg, i, np->key, np->data, &np->mesh, ED_NODE_PREVIEW_SIZE, &src)) {
             np->want = 0;
-            return;
+            continue;
         }
         KlyRgTextureDesc td = { .format = KLY_FORMAT_RGBA8_UNORM, .width = ED_NODE_PREVIEW_SIZE, .height = ED_NODE_PREVIEW_SIZE };
         KlyRgTexture dst = kly_rg_import_texture(rg, "editor/node_preview", np->tex, &td,
@@ -379,7 +398,6 @@ static void node_preview(EdGpu *g, KlyRenderGraph *rg, PipeEntry *pipes) {
         kly_rg_side_effect(rg, p);
         np->stamp = np->want;
         np->data = NULL;
-        return;
     }
 }
 

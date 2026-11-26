@@ -647,3 +647,56 @@ KLY_TEST(shader_graph_shipped_cache_needs_no_slangc) {
     kly_graph_destroy(g);
     sg_env_free(&e);
 }
+
+/* GPU previews of nodes inside a subgraph opened on its own: the subgraph's
+ * body with its inputs at zero, as an unlit module that compiles; its
+ * output ports aren't previewable (they have no outputs). */
+KLY_TEST(shader_graph_previews_nodes_inside_a_subgraph) {
+    SgEnv e = sg_env();
+    KlyGraph *g = kly_graph_create(e.type);
+    KlyGraphId out = sg_add(g, "output.pbr", 600, 0);
+    KlyGraphId sid = kly_graph_add_subgraph(g, "Edges");
+    KlyGraph *s = kly_graph_subgraph(g, sid);
+    char xn[] = "x", yn[] = "y", v2[] = KLY_SG_VEC2;
+    KlyGraphId in = kly_graph_add_node(s, KLY_GRAPH_NODE_INPUT, kly_v2(0, 0));
+    kly_graph_set_props(s, in, &(KlyGraphPort){ xn, v2 });
+    KlyGraphId uv = sg_add(s, "input.uv", 0, 100);
+    KlyGraphId add = sg_add(s, "math.add", 100, 0);
+    KlyGraphId dx = sg_add(s, "math.ddx", 200, 0);
+    KlyGraphId po = kly_graph_add_node(s, KLY_GRAPH_NODE_OUTPUT, kly_v2(300, 0));
+    kly_graph_set_props(s, po, &(KlyGraphPort){ yn, v2 });
+    KLY_REQUIRE(sg_link(s, in, "value", add, "a"));
+    KLY_REQUIRE(sg_link(s, uv, "uv", add, "b"));
+    KLY_REQUIRE(sg_link(s, add, "out", dx, "in"));
+    KLY_REQUIRE(sg_link(s, dx, "out", po, "value"));
+    KlyGraphId inst = kly_graph_add_node(g, KLY_GRAPH_NODE_SUBGRAPH, kly_v2(400, 0));
+    kly_graph_set_props(g, inst, &(KlyGraphSubgraphRef){ sid });
+    KLY_REQUIRE(sg_link(g, inst, "y", out, "occlusion"));
+    KlyShaderGraphOutput pv;
+    bool ok = kly_shader_graph_preview_generate(s, dx, NULL, &pv);
+    if (!ok) dump_diags(&pv.diags);
+    KLY_EXPECT(ok);
+    KLY_EXPECT(pv.source && strstr(pv.source, "ddx") && pv.data.model == KLY_MATERIAL_MODEL_UNLIT);
+    char *src = pv.source ? kly_strdup(pv.source) : NULL;
+    kly_shader_graph_output_free(&pv);
+    KLY_EXPECT(kly_shader_graph_preview_generate(s, add, NULL, &pv)); /* upstream of it, too */
+    kly_shader_graph_output_free(&pv);
+    KLY_EXPECT(!kly_shader_graph_preview_generate(s, po, NULL, &pv)); /* an output port */
+    kly_shader_graph_output_free(&pv);
+    if (src && have_slangc()) {
+        char cache[1024];
+        snprintf(cache, sizeof cache, "%s/sg_sub_cache", kly_test_tmpdir());
+        KlyShaderCompileJob *j = kly_shader_graph_compile_start(src, &(KlyShaderCompileDesc){ .cache_dir = cache });
+        uint32_t *spirv = NULL;
+        size_t size = 0;
+        KlyStrBuf log = { 0 };
+        bool built = kly_shader_graph_compile_finish(j, &spirv, &size, &log);
+        if (!built) fprintf(stderr, "%s\n", kly_sb_cstr(&log));
+        KLY_EXPECT(built && spirv && size > 100);
+        kly_free(spirv);
+        kly_sb_free(&log);
+    }
+    kly_free(src);
+    kly_graph_destroy(g);
+    sg_env_free(&e);
+}

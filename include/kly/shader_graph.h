@@ -197,8 +197,10 @@ bool kly_shader_graph_previewable(const KlyGraph *g, KlyGraphId node);
  * unlit surface is the node output's value as a colour (floats grey,
  * vectors xyz as rgb, clamped; the graph's own output node is left out),
  * to compile and draw over the unit square (the editor renders it into a
- * small target per node, kly/editor_shader.h). Nodes of the root graph
- * only; pin NULL = the first output. False (diagnostics in out) when the
+ * small target per node, kly/editor_shader.h). g may be a subgraph opened
+ * on its own (kly_graph_subgraph): its nodes are previewed with the
+ * subgraph's inputs at zero (no texture: a sample's default); pin NULL =
+ * the first output. False (diagnostics in out) when the
  * node can't be previewed or the graph doesn't generate. */
 bool kly_shader_graph_preview_generate(const KlyGraph *g, KlyGraphId node, const char *pin, KlyShaderGraphOutput *out);
 bool kly_shader_graph_preview(const KlyGraph *g, KlyGraphId node, const char *pin, uint32_t size, float time,

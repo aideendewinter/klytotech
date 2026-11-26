@@ -59,10 +59,11 @@ typedef struct NodePreview {
  * instances, derivatives), previewed on the GPU: its preview module
  * (kly_shader_graph_preview_generate) compiled in the background, one at a
  * time, cached by the module's hash (so only edits upstream of the node
- * recompile it), and drawn by ed_gpu into the node's slot, at most one a
- * frame. Root-graph nodes only, up to ED_NODE_PREVIEW_SLOTS. */
+ * recompile it), and drawn by ed_gpu into the node's slot, a few a frame
+ * (ED_NODE_PREVIEWS_PER_FRAME). Nodes of the root graph and of a subgraph
+ * opened on its own (keyed by both ids). */
 typedef struct GpuPreview {
-    KlyGraphId node;
+    KlyGraphId sub, node;
     uint64_t graph_hash;        /* graph content its module was generated from */
     uint64_t src_key;           /* the module's cache key (0 = not previewable) */
     char *source;               /* the module, until compiled */
@@ -104,6 +105,7 @@ struct EdShader {
     uint32_t gpu_drawn;           /* GPU node previews drawn this frame (status) */
     uint64_t stamps;              /* GPU preview images requested so far */
     uint32_t slots_used;          /* ed_gpu node preview targets handed out */
+    bool node_mesh;               /* node previews on the material preview's mesh */
     uint32_t gpu_drawn_last;
     float time;
     bool param_gesture;
@@ -361,13 +363,15 @@ static void start_preview(KlyEditor *ed, EdShader *s) {
 /* The GPU preview of a node (NULL: none possible), its module regenerated
  * when the graph changed. */
 static GpuPreview *gpu_preview_of(KlyEditor *ed, EdShader *s, const KlyGraph *g, KlyGraphId node, uint32_t *slot) {
-    if (kly_graph_subgraph_id(g) || !ed->gpu || !kly_shader_graph_slangc_available()) return NULL;
+    if (!ed->gpu || !kly_shader_graph_slangc_available()) return NULL;
+    KlyGraphId sub = kly_graph_subgraph_id(g);
     GpuPreview *p = NULL;
     for (uint32_t i = 0; i < s->gpu_previews.len && !p; i++)
-        if (s->gpu_previews.data[i].node == node) p = &s->gpu_previews.data[i];
+        if (s->gpu_previews.data[i].node == node && s->gpu_previews.data[i].sub == sub) p = &s->gpu_previews.data[i];
     if (!p) {
-        if (s->gpu_previews.len >= 4 * ED_NODE_PREVIEW_SLOTS) return NULL;
+        if (s->gpu_previews.len >= ED_NODE_PREVIEW_MAX) return NULL;
         p = kly_vec_push_zero(&s->gpu_previews);
+        p->sub = sub;
         p->node = node;
         p->slot = UINT32_MAX;
     }
@@ -389,7 +393,7 @@ static GpuPreview *gpu_preview_of(KlyEditor *ed, EdShader *s, const KlyGraph *g,
         }
         kly_shader_graph_output_free(&out);
     }
-    if (p->src_key && p->slot == UINT32_MAX && s->slots_used < ED_NODE_PREVIEW_SLOTS) p->slot = s->slots_used++;
+    if (p->src_key && p->slot == UINT32_MAX && s->slots_used < ED_NODE_PREVIEW_MAX) p->slot = s->slots_used++;
     *slot = p->slot;
     return p->src_key && p->slot != UINT32_MAX ? p : NULL;
 }
@@ -419,7 +423,9 @@ static void node_hook(KlyEditor *ed, const KlyGraph *g, KlyGraphId node, ImDrawL
         if (!gp->ready) return;
         if (animated && ed->frame_index % 15 == 0) gp->stamp = ++s->stamps;
         /* the latest image of the slot (a new one renders in a later frame) */
-        uint64_t tex = ed_gpu_node_preview(ed->gpu, slot, kly_hash_combine(kly_hash_cstr("node preview"), slot), &gp->data, gp->stamp);
+        EdNodePreviewMesh mesh = { s->node_mesh, s->shape, s->preview_model, 0.6f }; /* a fixed view: no redraw as the preview turns */
+        uint64_t tex = ed_gpu_node_preview(ed->gpu, slot, kly_hash_combine(kly_hash_cstr("node preview"), slot), &gp->data,
+                                           &mesh, gp->stamp);
         if (!tex) return;
         ImTextureRef_c ref = { NULL, tex };
         ImDrawList_AddImage(dl, ref, o, ed_v2(o.x + size, o.y + size), ed_v2(0, 0), ed_v2(1, 1), 0xffffffff);
@@ -632,6 +638,8 @@ void kly_editor_shader_graph_previews_wait(KlyEditor *ed) {
         if (!s->pv_job) break;
     }
 }
+
+void kly_editor_shader_graph_node_previews_on_mesh(KlyEditor *ed, bool on) { sh(ed)->node_mesh = on; }
 
 void kly_editor_shader_graph_preview_model(KlyEditor *ed, uint64_t model) {
     EdShader *s = sh(ed);
@@ -944,6 +952,8 @@ void ed_shader_panel(KlyEditor *ed, void *user) {
         ed_kui_anchor(an);
     }
     if (s->shape == 3) model_picker(ed, s);
+    kui_checkbox("Node previews on this mesh", &s->node_mesh);
+    ed_kui_anchor("shader.node_mesh");
     s->yaw += 0.01f;
     uint64_t tex = ed->gpu ? ed_gpu_material_preview(ed->gpu, s->key, s->have_live ? &s->live : &s->gen.data, s->shape, s->yaw,
                                                      s->shape == 3 ? s->preview_model : 0)

@@ -271,6 +271,27 @@ KLY_TEST(editor_shader_graph_gpu_node_previews_and_model_preview) {
     char an[64];
     snprintf(an, sizeof an, "graph.preview.%u", dx);
     KLY_EXPECT(kly_editor_ui_find(t.ed, an, NULL));
+    /* more GPU-previewed nodes than the old 16 slots: each gets one (a few
+     * render a frame), and the option draws them on the preview's mesh */
+    enum { MORE = 20 };
+    KlyGraphId more[MORE];
+    for (int i = 0; i < MORE; i++) {
+        more[i] = kly_graph_add_node(g, i % 2 ? "math.ddx" : "math.ddy", kly_v2(420 + 150.0f * (float)(i % 5), 60 + 130.0f * (float)(i / 5)));
+        KLY_EXPECT_EQ_INT(kly_graph_connect(g, uv, "uv", more[i], "in", NULL), KLY_GRAPH_CONNECTED);
+    }
+    edt_frames(&t, 2);
+    kly_editor_shader_graph_previews_wait(t.ed);
+    for (int f = 0; f < 8; f++) edt_frames(&t, 1);
+    st = kly_editor_shader_graph_status(t.ed);
+    fprintf(stderr, "    gpu node previews: %u drawn of %u\n", st.gpu_previews, MORE + 1);
+    KLY_EXPECT(st.gpu_previews > 16);
+    kly_editor_shader_graph_node_previews_on_mesh(t.ed, true);
+    for (int f = 0; f < 8; f++) edt_frames(&t, 1);
+    KLY_EXPECT(kly_editor_shader_graph_status(t.ed).gpu_previews > 16);
+    edt_shot(&t, "shader_node_previews_on_mesh");
+    kly_editor_shader_graph_node_previews_on_mesh(t.ed, false);
+    for (int i = 0; i < MORE; i++) kly_graph_remove(g, more[i]);
+    edt_frames(&t, 2);
     /* an edit elsewhere (a node not upstream of the derivative) keeps its module */
     kly_graph_add_node(g, "const.float", kly_v2(0, 400));
     edt_frames(&t, 2);

@@ -71,6 +71,10 @@ const KlyGraphDiagList *kly_editor_shader_graph_diags(const KlyEditor *ed);
  * name (one undo step). */
 bool kly_editor_shader_graph_set_param(KlyEditor *ed, const char *name, const float *v, uint32_t count);
 
+/* GPU node previews drawn on the material preview's mesh (its shape or
+ * model, seen like the material preview) instead of flat over the unit
+ * square. */
+void kly_editor_shader_graph_node_previews_on_mesh(KlyEditor *ed, bool on);
 /* Material preview shape: 0 sphere, 1 plane, 2 cube, 3 the preview model. */
 void kly_editor_shader_graph_preview_shape(KlyEditor *ed, uint32_t shape);
 /* A model asset as the material preview's mesh (shape 3: its meshes, every
