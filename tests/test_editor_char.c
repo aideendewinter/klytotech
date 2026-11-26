@@ -126,7 +126,7 @@ KLY_TEST(editor_char_panel_edits_with_undo) {
 }
 
 /* The viewport draws a character entity as its skinned mesh (no proxy
- * box): baked through the runtime's path, re-baked by a skeletal edit,
+ * box) with its baked textures: baked through the runtime's path, re-baked by a skeletal edit,
  * only re-weighted by a live shape edit made in the panel. */
 KLY_TEST(editor_char_viewport_draws_the_mesh) {
     EdT t;
@@ -153,6 +153,11 @@ KLY_TEST(editor_char_viewport_draws_the_mesh) {
     kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) if (s->mat_count) sk = s;
     KLY_REQUIRE(sk != NULL);
     KLY_EXPECT(kly_anim_mesh_morph_count(sk->mesh) > 52); /* the expressions and the live shape targets */
+    /* the baked textures go with the materials: skin, eyes and the hair cards' strands */
+    KLY_EXPECT(sk->texture_count == 3 && sk->mat_texture != NULL);
+    uint32_t textured = 0;
+    for (uint32_t m = 0; sk->mat_texture && m < sk->mat_count; ++m) textured += sk->mat_texture[m] >= 0;
+    KLY_EXPECT(textured >= 3);
     uint64_t gen = sk->mesh_gen;
     bool boxed = false;
     kly_vec_foreach(EdSceneBox, b, &ed->scene.boxes) boxed = boxed || b->selected;
