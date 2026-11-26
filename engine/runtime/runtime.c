@@ -878,6 +878,8 @@ void kly_runtime_tick(KlyRuntime *rt) {
     /* 1. input; edited tiles get their colliders before physics runs */
     kly_input_tick(rt->input);
     rt_tiles_update(rt);
+    /* 1a. HLOD atlases' shader-graph triangles (presentation; parents wait for them) */
+    rt_hlod_gpu_bakes(rt);
     /* 1b. character bakes requested last tick land now (they wait for
      * their jobs, so this tick is the same whatever the thread timing) */
     rt_char_apply(rt);

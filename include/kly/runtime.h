@@ -736,6 +736,12 @@ typedef struct KlyRuntimeRenderStats {
     uint32_t hlod_loaded;       /* HLOD nodes loaded (CPU) */
     uint32_t zones_uploaded;    /* zone batches uploaded so far */
     uint32_t hlod_baked;        /* HLOD bakes run so far */
+    /* Baked HLOD nodes whose shader-graph triangles still wait for their
+     * GPU bake, and a digest of every baked node's content (by node id):
+     * equal digests mean the same meshes and atlases. */
+    uint32_t hlod_gpu_pending;
+    uint32_t hlod_gpu_baked;    /* nodes whose shader-graph triangles were GPU-baked */
+    uint64_t hlod_digest;
     /* skinned meshes in the last frame: drawn, and a first-person view's
      * own body (KLY_VIEW_BODY_*) cast as a shadow only or drawn headless
      * (with the headless mesh's triangles) */
@@ -760,6 +766,14 @@ KlyRuntimeRenderStats kly_runtime_render_stats(const KlyRuntime *rt);
 /* Renders view 0 into KlyRuntimeDesc.window (kly_runtime_frame does this
  * after its ticks). False without a window or renderer. */
 bool kly_runtime_present(KlyRuntime *rt);
+/* Presents into another window from now on (NULL: none). The old window's
+ * swapchain goes first (the GPU waited for), so after a lost display
+ * (kly_platform_display_lost) the app can detach, destroy its window,
+ * kly_platform_reconnect, make a new window and attach it: the simulation,
+ * the GPU's zones and textures stay. The new window's swapchain must have
+ * the format of the first (the same kind of display). False when it can't
+ * present (the runtime then has no window). */
+bool kly_runtime_set_window(KlyRuntime *rt, KlyWindow *window);
 
 /* ---- game UI --------------------------------------------------------------------
  * With KlyRuntimeDesc.ui the runtime drives kgui (kgui.h) every frame:

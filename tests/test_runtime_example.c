@@ -6,6 +6,8 @@
 #include "kly/anim_graph.h"
 #include "kly/material.h"
 
+#include "kly/stream.h"
+#include "kly/thread.h"
 #include "kly/timeline.h"
 
 #include <stdlib.h>
@@ -510,3 +512,54 @@ KLY_TEST(example_hides_a_batched_static_mesh) {
     kly_runtime_destroy(rt);
 }
 
+
+/* HLOD atlases bake shader-graph materials on the GPU before any parent
+ * bakes from them (parents wait for their children's GPU bakes), so every
+ * node's mesh and atlas are the same whether HLOD batches were uploaded
+ * (and drawn) while baking or never: the digests of two runs match, and
+ * nothing is left waiting for the GPU. */
+static uint64_t hlod_run(const char *name, bool draw, uint32_t *pending, uint32_t *bakes) {
+    char root[512];
+    rf_copy_example(rf_dir(name, root, sizeof root));
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .renderer = true, .cook_assets = true });
+    if (!rt) return 0;
+    if (!kly_runtime_renderer(rt) || !kly_runtime_new_game(rt)) {
+        kly_runtime_destroy(rt);
+        return 0;
+    }
+    kly_runtime_wait_shaders(rt);
+    enum { W = 64, H = 36 };
+    uint8_t *px = kly_alloc(W * H * 4);
+    KlyRuntimeRenderStats st = { 0 };
+    for (int i = 0; i < 2000; ++i) {
+        kly_runtime_run_ticks(rt, 1);
+        if (draw && i % 3 == 0) kly_runtime_render_offscreen(rt, W, H, px); /* uploads HLOD batches as they come */
+        st = kly_runtime_render_stats(rt);
+        if (i > 30 && st.hlod_baked && !st.hlod_gpu_pending && !kly_stream_stale_count(kly_runtime_streamer(rt))) break;
+        kly_thread_sleep_ms(2); /* bake jobs run on worker threads */
+    }
+    kly_free(px);
+    *pending = st.hlod_gpu_pending + kly_stream_stale_count(kly_runtime_streamer(rt));
+    *bakes = st.hlod_baked;
+    if (!st.hlod_gpu_baked) fprintf(stderr, "    note: no HLOD node had shader-graph triangles\n");
+    KLY_EXPECT(st.hlod_gpu_baked > 0); /* the example's graph materials reach its HLODs */
+    kly_runtime_destroy(rt);
+    return st.hlod_digest;
+}
+
+KLY_TEST(example_hlod_gpu_bakes_are_independent_of_upload_order) {
+    uint32_t pending[2], bakes[2];
+    uint64_t a = hlod_run("jac-hlod-draw", true, &pending[0], &bakes[0]);
+    if (!a) {
+        fprintf(stderr, "    note: no Vulkan device, example HLOD test skipped\n");
+        return;
+    }
+    uint64_t b = hlod_run("jac-hlod-ticks", false, &pending[1], &bakes[1]);
+    fprintf(stderr, "    hlod: %u / %u bakes, digests %016llx / %016llx\n", bakes[0], bakes[1], (unsigned long long)a,
+            (unsigned long long)b);
+    KLY_EXPECT_EQ_INT(pending[0], 0);
+    KLY_EXPECT_EQ_INT(pending[1], 0);
+    KLY_EXPECT(bakes[0] > 0);
+    KLY_EXPECT_EQ_U64(a, b);
+}
