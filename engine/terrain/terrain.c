@@ -164,6 +164,7 @@ void kly_terrain_settings_write(const KlyTerrainSettings *s, KlyKdlDoc *doc, Kly
         kly_kdl_prop(doc, l, "max-scale", fval(f->max_scale));
         kly_kdl_prop(doc, l, "size", fval(f->size));
         kly_kdl_prop(doc, l, "hlod", kly_kdl_bool(f->hlod));
+        if (f->material) kly_kdl_prop(doc, l, "material", kly_kdl_uint(f->material));
         color_node(doc, l, f->color);
     }
 }
@@ -212,6 +213,7 @@ bool kly_terrain_settings_read(KlyTerrainSettings *out, const KlyKdlNode *node, 
             f->layer = (uint32_t)kly_kdl_as_int(kly_kdl_get_prop(c, "layer"), 0);
             f->density = prop_f(c, "density", 0.1f);
             f->min_slope_deg = prop_f(c, "min-slope", 0);
+            f->material = kly_kdl_as_uint(kly_kdl_get_prop(c, "material"), 0);
             f->max_slope_deg = prop_f(c, "max-slope", 90);
             f->min_height = prop_f(c, "min-height", -1e9f);
             f->max_height = prop_f(c, "max-height", 1e9f);

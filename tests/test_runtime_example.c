@@ -23,10 +23,13 @@ KLY_TEST(example_matches_its_generator) {
     RfNameList want = { 0 }, have = { 0 };
     rf_list_files(out, "", &want);
     rf_list_files(src, "", &have);
+    /* the shipped shader cache is compiled with slangc: without one the
+     * generator leaves it out (and the committed one isn't checked) */
+    bool shaders = kly_shader_graph_slangc_available();
     uint32_t i = 0, j = 0, differ = 0;
     while (i < want.len || j < have.len) {
         /* the game module's sources (src/) are written by hand, not generated */
-        if (j < have.len && strncmp(have.data[j], "src/", 4) == 0) {
+        if (j < have.len && (strncmp(have.data[j], "src/", 4) == 0 || (!shaders && strncmp(have.data[j], "shaders/compiled/", 17) == 0))) {
             j++;
             continue;
         }
@@ -35,7 +38,8 @@ KLY_TEST(example_matches_its_generator) {
             size_t a, b;
             char *x = rf_read_rel(out, want.data[i], &a), *y = rf_read_rel(src, have.data[j], &b);
             if (!x || !y || a != b || memcmp(x, y, a) != 0) {
-                fprintf(stderr, "    %s differs: run klyto-example-jac examples/jac\n", want.data[i]);
+                fprintf(stderr, "    %s differs: run klyto-example-jac examples/jac%s\n", want.data[i],
+                        strncmp(want.data[i], "shaders/", 8) == 0 ? " (the material contract changed?)" : "");
                 differ++;
             }
             kly_free(x);
@@ -122,6 +126,7 @@ KLY_TEST(example_renders_offscreen) {
     KLY_EXPECT(st.gpu_zones >= 2); /* hall and gallery cooked and uploaded */
     enum { W = 160, H = 90 };
     uint8_t *px = kly_alloc(W * H * 4);
+    kly_runtime_wait_resident(rt); /* captures show what is loaded */
     KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
     /* Walls fill the view (the clear colour is sky blue). */
     uint32_t sky = 0;
@@ -187,8 +192,10 @@ KLY_TEST(example_animates_the_greeter_and_the_door) {
     if (kly_runtime_renderer(rt)) {
         enum { W = 96, H = 64 };
         uint8_t *px = kly_alloc(W * H * 4);
+        kly_runtime_wait_resident(rt); /* captures show what is loaded */
         KLY_EXPECT(kly_runtime_render_offscreen(rt, W, H, px));
         kly_runtime_run_ticks(rt, 2);
+        kly_runtime_wait_resident(rt); /* captures show what is loaded */
         KLY_EXPECT(kly_runtime_render_offscreen(rt, W, H, px));
         kly_free(px);
     }
@@ -249,10 +256,12 @@ KLY_TEST(example_draws_shader_graph_materials) {
     kly_runtime_run_ticks(rt, 20);
     enum { W = 192, H = 108 };
     uint8_t *px = kly_alloc(W * H * 4);
+    kly_runtime_wait_resident(rt); /* captures show what is loaded */
     KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
     uint32_t h = kly_renderer_material_shader_find(r, asset_guid("materials/portal_glow.kgraph"));
     KLY_EXPECT(h != 0); /* the hall's zone registered the graph's shader */
-    KLY_EXPECT_EQ_INT(kly_renderer_material_shader_ready(r, h), compiled);
+    /* the shipped cache (shaders/compiled) has it: drawn from the first frame, with or without slangc */
+    KLY_EXPECT(kly_renderer_material_shader_ready(r, h));
     /* the frame's glow: bands of pale blue light, brighter than the sky beyond the portal */
     uint32_t glow = 0;
     for (uint32_t i = 0; i < W * H; ++i) {
@@ -292,14 +301,133 @@ KLY_TEST(example_draws_shader_graph_materials) {
         kly_runtime_poll_assets(rt);
         kly_assets_wait(db);
         kly_runtime_poll_assets(rt);
+        /* the edited module is in neither cache: it compiles in the background */
+        KLY_EXPECT(kly_runtime_wait_shaders(rt) >= 1);
         KLY_EXPECT_EQ_INT(kly_renderer_material_shader_find(r, gref), h);
-        KLY_EXPECT_EQ_INT(kly_renderer_material_shader_revision(r, h), rev + 1);
+        KLY_EXPECT(kly_renderer_material_shader_revision(r, h) > rev);
         KLY_EXPECT(kly_renderer_material_shader_ready(r, h));
+        kly_runtime_wait_resident(rt); /* captures show what is loaded */
         KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
     }
     kly_free(px);
     kly_runtime_destroy(rt);
 }
+
+/* Static meshes that move (the hall's crate, a dynamic body) are drawn on
+ * their own at their transform, not baked into the zone's batch; one
+ * straddling the hall's portal is drawn cut at the plane and again on the
+ * Meadow side (its ghost), like a skinned traveller. */
+KLY_TEST(example_draws_moving_meshes_and_their_portal_ghosts) {
+    char root[512];
+    rf_copy_example(rf_dir("jac-movers", root, sizeof root));
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .renderer = true, .cook_assets = true });
+    KLY_REQUIRE(rt != NULL);
+    if (!kly_runtime_renderer(rt)) {
+        fprintf(stderr, "    note: no Vulkan device, example mover test skipped\n");
+        kly_runtime_destroy(rt);
+        return;
+    }
+    KLY_REQUIRE(kly_runtime_new_game(rt));
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyTransform *pt = kly_get_mut(ecs, kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID), KlyTransform);
+    pt->pos = kly_v3(10, 0.2f, 25); /* in front of the hall's portal (10, 0.2, 20, facing +Z) */
+    pt->rot = kly_quat_identity();
+    kly_runtime_run_ticks(rt, 10);
+    /* a small crate gliding into the portal (no gravity) */
+    KlyWorld *main_w = kly_runtime_world(rt, "Main");
+    KLY_REQUIRE(main_w);
+    KlyEntity c = kly_entity_new(ecs);
+    kly_entity_set_guid(ecs, c, 0x6d6f766572ull);
+    kly_add_id(ecs, c, kly_pair(KLY_ID(InZone), kly_world_zone_entity(main_w, kly_world_zone_at_cell(main_w, kly_iv3(0, 0, 0)))));
+    kly_add_id(ecs, c, kly_pair(KLY_ID(InWorld), kly_world_entity(main_w)));
+    kly_set(ecs, c, KlyTransform, { .pos = { 10.0f, 1.2f, 20.8f }, .rot = { 0, 0, 0, 1 }, .scale = { 0.4f, 0.4f, 0.4f } });
+    KlyRigidBody rb = kly_rigid_body_default(KLY_MOTION_DYNAMIC);
+    rb.gravity_factor = 0.0f;
+    rb.linear_velocity = kly_v3(0, 0, -1.0f);
+    rb.allow_sleeping = false;
+    kly_set_id(ecs, c, KLY_ID(KlyRigidBody), &rb);
+    kly_set(ecs, c, KlyCollider, { .type = KLY_SHAPE_BOX, .half_extents = { 0.2f, 0.2f, 0.2f } });
+    kly_set(ecs, c, KlyStaticMesh, { .asset = asset_guid("kit/crate.gltf"), .mesh = 0 });
+    kly_set(ecs, c, KlyPortalTraveller, { .prev_world = 0 });
+    enum { W = 96, H = 64 };
+    uint8_t *px = kly_alloc(W * H * 4);
+    bool ghost = false;
+    KlyRuntimeRenderStats st = { 0 };
+    for (int t = 0; t < 90 && !ghost; t++) {
+        kly_runtime_tick(rt);
+        if (!kly_portal_ghost_count(kly_runtime_portals(rt))) continue;
+        kly_runtime_wait_resident(rt);
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+        st = kly_runtime_render_stats(rt);
+        ghost = st.mover_ghosts > 0;
+    }
+    fprintf(stderr, "    movers: %u moving meshes, %u ghosts\n", st.moving_meshes, st.mover_ghosts);
+    KLY_EXPECT(ghost);
+    KLY_EXPECT(st.moving_meshes >= 2); /* the hall's crate and this one */
+    /* and the next frames (motion vectors of the copy: its last placement) */
+    for (int t = 0; t < 3; t++) {
+        kly_runtime_tick(rt);
+        kly_runtime_wait_resident(rt);
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+    }
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(kly_runtime_rhi(rt)), 0);
+    kly_free(px);
+    kly_runtime_destroy(rt);
+}
+
+/* A graph in neither cache (here: the example without its shipped cache)
+ * cooks without SPIR-V and compiles in the background: startup doesn't
+ * wait for slangc, the material draws with its fallback meanwhile, and the
+ * compiled shader is swapped in later (kly_runtime_wait_shaders waits). */
+KLY_TEST(example_compiles_uncached_graphs_in_the_background) {
+    char root[512];
+    rf_copy_example(rf_dir("jac-bgcompile", root, sizeof root));
+    KlyStrBuf shipped = { 0 };
+    kly_path_join(&shipped, root, "shaders/compiled");
+    kly_fs_remove_tree(kly_sb_cstr(&shipped));
+    kly_sb_free(&shipped);
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .renderer = true, .cook_assets = true });
+    KLY_REQUIRE(rt != NULL);
+    KlyRenderer *r = kly_runtime_renderer(rt);
+    if (!r) {
+        fprintf(stderr, "    note: no Vulkan device, background compile test skipped\n");
+        kly_runtime_destroy(rt);
+        return;
+    }
+    const char *slangc = getenv("KLY_SLANGC");
+    bool compiled = slangc && kly_fs_exists(slangc);
+    KLY_REQUIRE(kly_runtime_new_game(rt));
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyTransform *pt = kly_get_mut(ecs, kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID), KlyTransform);
+    pt->pos = kly_v3(10, 0.2f, 25);
+    pt->rot = kly_quat_identity();
+    kly_runtime_run_ticks(rt, 5);
+    enum { W = 64, H = 36 };
+    uint8_t *px = kly_alloc(W * H * 4);
+    kly_runtime_wait_resident(rt);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px)); /* the fallback draws */
+    uint32_t h = kly_renderer_material_shader_find(r, asset_guid("materials/portal_glow.kgraph"));
+    KLY_EXPECT(h != 0);
+    KLY_EXPECT(!kly_renderer_material_shader_ready(r, h)); /* no SPIR-V at startup: nothing waited for slangc */
+    uint32_t n = kly_runtime_wait_shaders(rt);
+    fprintf(stderr, "    background compiles: %u\n", n);
+    if (compiled) {
+        KLY_EXPECT(n >= 2); /* the glow and the water */
+        KLY_EXPECT_EQ_INT(kly_renderer_material_shader_find(r, asset_guid("materials/portal_glow.kgraph")), h);
+        KLY_EXPECT(kly_renderer_material_shader_ready(r, h));
+        KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).shaders_compiling, 0);
+        kly_runtime_wait_resident(rt);
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+    } else {
+        KLY_EXPECT_EQ_INT(n, 0);
+    }
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(kly_runtime_rhi(rt)), 0);
+    kly_free(px);
+    kly_runtime_destroy(rt);
+}
+
 /* Timeline activation tracks on static meshes: KlyVisibility hides a mesh
  * batched into its zone (an authored KlyVisibility gives it an instance of
  * its own), and showing it again draws the same frame as before. */
@@ -361,12 +489,14 @@ KLY_TEST(example_hides_a_batched_static_mesh) {
     uint8_t *px[3];
     for (int warm = 0; warm < 3; ++warm) { /* texture streaming and history settle */
         uint8_t *tmp = kly_alloc(W * H * 4);
+        kly_runtime_wait_resident(rt); /* captures show what is loaded */
         KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, tmp));
         kly_free(tmp);
     }
     for (int step = 0; step < 3; ++step) {
         kly_get_mut(ecs, frame, KlyVisibility)->visible = step != 1;
         px[step] = kly_alloc(W * H * 4);
+        kly_runtime_wait_resident(rt); /* captures show what is loaded */
         KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px[step]));
         KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).static_hidden, step == 1 ? 1 : 0);
     }

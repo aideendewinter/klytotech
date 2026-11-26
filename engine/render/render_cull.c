@@ -115,6 +115,16 @@ uint32_t kly_render_lod_select(const KlyZoneBatch *b, const KlyCullView *v, uint
     return sel;
 }
 
+/* The draw group of an item draws with a double-sided material. */
+static bool item_double_sided(const KlyZoneBatch *b, uint32_t item) {
+    for (uint32_t gi = 0; gi < b->group_count; gi++) {
+        const KlyDrawGroup *g = &b->groups[gi];
+        if (item >= g->first_item && item < g->first_item + g->item_count)
+            return (g->pipeline_key & KLY_RENDER_MATERIAL_DOUBLE_SIDED) != 0;
+    }
+    return false;
+}
+
 bool kly_cull_item_cpu(const KlyZoneBatch *b, const KlyCullView *v, const KlyHizPyramid *hiz, uint32_t item,
                        float *margin) {
     const KlyDrawItem *it = &b->items[item];
@@ -140,8 +150,9 @@ bool kly_cull_item_cpu(const KlyZoneBatch *b, const KlyCullView *v, const KlyHiz
             if (d < 0.0f) visible = false;
         }
     }
-    if (visible && (v->flags & KLY_CULL_CONE) && c->cone_cutoff < 1.0f) {
-        /* meshoptimizer's cone test with the camera at the origin. */
+    if (visible && (v->flags & KLY_CULL_CONE) && c->cone_cutoff < 1.0f && !item_double_sided(b, item)) {
+        /* meshoptimizer's cone test with the camera at the origin (back
+         * faces of double-sided materials are seen: no cone test). */
         KlyVec3 axis = kly_v3_norm(xform_dir(in, kly_v3(c->cone_axis[0], c->cone_axis[1], c->cone_axis[2])));
         if (kly_v3_dot(center, axis) >= c->cone_cutoff * kly_v3_len(center) + radius) visible = false;
     }

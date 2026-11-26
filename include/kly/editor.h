@@ -103,6 +103,11 @@ bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height);
 /* Renders the last built frame into an offscreen RGBA8 image and reads it
  * back (width * height * 4 bytes). False without a GPU. */
 bool kly_editor_render_offscreen(KlyEditor *ed, uint8_t *rgba_out);
+/* The viewport's zones and skinned meshes upload asynchronously (drawn once
+ * on the GPU; an edited zone keeps its previous upload until then). Wait
+ * until resident: blocks for what is uploading and makes the next frame
+ * wait for the zones it cooks, so a capture shows the scene as built. */
+void kly_editor_wait_resident(KlyEditor *ed);
 /* Renders the last built frame into a swapchain image and presents it.
  * False when the swapchain is out of date (resize it and retry). */
 bool kly_editor_present(KlyEditor *ed, KlySwapchain *sc);

@@ -337,6 +337,10 @@ typedef struct KlyHlodMesh {
     KlyVec3 *normals;
     KlyVec2 *uvs;
     KlyVec4 *tangents; /* NULL unless an atlas was baked */
+    /* second UV set and vertex colours, when a source had them (NULL =
+     * none: set 1 = set 0, white); an atlas bake consumes them */
+    KlyVec2 *uvs1;
+    KlyVec4 *colors;
     uint32_t vertex_count;
     uint32_t *indices;
     uint32_t index_count;
@@ -372,12 +376,43 @@ uint64_t kly_hlod_mesh_hash(const KlyHlodMesh *m);
 typedef struct KlyAtlasImage {
     uint32_t width, height; /* 0 = none */
     const uint8_t *rgba;    /* RGBA8, sampled bilinear with repeat */
+    uint32_t uv_set;        /* the mesh UV set it maps with (glTF texCoord: 0 or 1) */
 } KlyAtlasImage;
 
+/* Base colour is multiplied by the vertex colour (glTF COLOR_0, like the
+ * built-in shader). A `gpu` material (a shader-graph material) is baked
+ * from its factors on the CPU and its triangles are recorded in
+ * KlyHlodAtlas.gpu, so kly_hlod_atlas_bake_gpu can bake its shader over
+ * them on the main thread. */
 typedef struct KlyHlodAtlasMaterial {
     KlyMaterialDesc desc; /* factors and flags (its texture indices are ignored) */
     KlyAtlasImage base, normal, metal_rough, occlusion, emissive;
+    bool gpu;
 } KlyHlodAtlasMaterial;
+
+/* 80 bytes: a vertex of the GPU bake (the material contract's vs_bake):
+ * atlas position (0..1), the source's position, normal, the chart's
+ * tangent (w = 1), UV sets 0 and 1 and colour. */
+typedef struct KlyAtlasBakeVertex {
+    float atlas[2];
+    float pos[3], normal[3];
+    float tangent[4];
+    float uv[2], uv1[2];
+    float color[4];
+} KlyAtlasBakeVertex;
+
+/* What a GPU bake draws: the triangles of `gpu` materials, by material
+ * (KlySubmesh.material = the source material index), and which texels the
+ * CPU bake covered (bit 0) and which belong to `gpu` triangles (bit 1). */
+typedef struct KlyHlodAtlasGpuBake {
+    KlyAtlasBakeVertex *vertices;
+    uint32_t vertex_count;
+    uint32_t *indices;
+    uint32_t index_count;
+    KlySubmesh *ranges;
+    uint32_t range_count;
+    uint8_t *texels; /* size * size */
+} KlyHlodAtlasGpuBake;
 
 typedef struct KlyHlodAtlas {
     uint32_t size, mip_count;
@@ -390,11 +425,15 @@ typedef struct KlyHlodAtlas {
     uint32_t kept;                /* source submeshes kept as they were (0: alpha-blended ones are baked too) */
     uint32_t blended;             /* triangles in the alpha-blended submesh (1) */
     float density;                /* texels per metre */
+    KlyHlodAtlasGpuBake *gpu;     /* triangles of `gpu` materials (NULL = none, or baked) */
+    bool gpu_baked;               /* kly_hlod_atlas_bake_gpu replaced their texels */
 } KlyHlodAtlas;
 
 bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, uint32_t mat_count, uint32_t size,
                          KlyHlodAtlas *out);
 void kly_hlod_atlas_free(KlyHlodAtlas *a);
+/* A deep copy (the GPU bake record included). */
+void kly_hlod_atlas_copy(KlyHlodAtlas *dst, const KlyHlodAtlas *src);
 
 /* Projected size in pixels of a world-space error at a distance. */
 float kly_hlod_projected_error(float error, float distance, float fov_y, float viewport_height);
@@ -453,6 +492,19 @@ bool kly_cull_item_cpu(const KlyZoneBatch *batch, const KlyCullView *view, const
 typedef struct KlyRenderer KlyRenderer;
 typedef struct KlyRenderZone KlyRenderZone;
 typedef struct KlyViewHistory KlyViewHistory;
+
+/* HLOD atlases (see "HLOD material atlases" above). */
+/* GPU bake (main thread, blocking): draws the recorded triangles of `gpu`
+ * materials with their shaders (materials[i] for source material i: its
+ * shader and parameter block; KlyMaterialDesc.shader 0 = keep the CPU
+ * bake) into float targets through the material contract's vs_bake /
+ * fs_bake (the material's surface at the source's position, normal, UVs
+ * and colour: base, normal in the chart's frame, ORM, emission), reads
+ * them back and replaces those texels; then dilates and rebuilds the mips
+ * like the CPU bake. Frees the record. False (atlas unchanged) without
+ * anything to bake or a shader. */
+bool kly_hlod_atlas_bake_gpu(KlyRenderer *r, KlyHlodAtlas *a, const KlyMaterialDesc *materials, uint32_t count);
+
 typedef struct KlySettings KlySettings;
 
 typedef struct KlyRendererDesc {
@@ -464,6 +516,10 @@ typedef struct KlyRendererDesc {
     bool texture_streaming;
     uint64_t texture_budget; /* streaming: bytes of resident texture memory; 0 = 512 MiB */
     uint64_t upload_budget;  /* streaming: bytes started per frame; 0 = 8 MiB */
+    /* streaming: loader threads reading (and decoding) mips, 1..8; 0 = half
+     * the CPUs, 1..4. Each load fills its own staging buffer, so results
+     * don't depend on the count or on which thread ran a load. */
+    uint32_t texture_loaders;
 } KlyRendererDesc;
 
 KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc);
@@ -606,7 +662,7 @@ bool kly_renderer_has_upscaler_plugin(const KlyRenderer *r);
  *    give up their largest mips first;
  *  - changes are loaded into a new image with just the wanted mips,
  *    starting at most upload_budget bytes per frame (downgrades first,
- *    then by need): the renderer's loader thread copies the mips (and
+ *    then by need): the renderer's loader threads copy the mips (and
  *    decodes BCn the device can't sample) from the source into a host
  *    staging buffer, so mapped files page in off the main thread, and the
  *    first frame after it finished copies the staging buffer into the
@@ -735,14 +791,23 @@ uint32_t kly_renderer_material_sampler(const KlyRenderer *r, uint32_t which);
 
 /* Materials over geometry another system draws (terrain layers,
  * kly/terrain_render.h): the shader's terrain-layer pipeline (entry points
- * vs_terrain_layer / fs_terrain_layer of the material contract: terrain
- * chunk vertices, the material's surface lit like a mesh and weighted by a
- * splat layer, added into the HDR target, depth LESS_EQUAL without
- * writing), 0 while the shader isn't available; a material table in the
+ * vs_terrain_layer / fs_terrain_surface of the material contract: terrain
+ * chunk vertices, the material's surface weighted by a splat layer's share
+ * and added into the terrain's four surface targets, KLY_TERRAIN_SURFACE_
+ * FORMAT, depth LESS_EQUAL without writing; the terrain lights the blended
+ * surface once), 0 while the shader isn't available; its terrain-offset
+ * compute pipeline (cs_terrain_offset: the material's vertex offset
+ * weighted by the layer's share, added per tile vertex), 0 unless the
+ * shader has a vertex offset; a material table in the
  * GPU layout the contract reads (caller owns the buffer); the draw sampler
  * (linear repeat, render.anisotropy) and this frame's streamed-texture
  * residency table (NONE without streaming) to pass along. */
 KlyPipeline kly_renderer_terrain_layer_pipeline(KlyRenderer *r, uint32_t shader);
+KlyPipeline kly_renderer_terrain_offset_pipeline(KlyRenderer *r, uint32_t shader);
+/* Terrain foliage drawn with the material (vs_foliage + fs_lit: the shapes
+ * placed on foliage instances, lit like a mesh, both faces, into the HDR
+ * target, depth LESS_EQUAL written); 0 while the shader isn't available. */
+KlyPipeline kly_renderer_foliage_pipeline(KlyRenderer *r, uint32_t shader);
 KlyBuffer kly_renderer_material_table(KlyRenderer *r, const KlyMaterialDesc *materials, uint32_t count);
 uint32_t kly_renderer_draw_sampler(const KlyRenderer *r);
 uint32_t kly_renderer_residency_table(const KlyRenderer *r);
@@ -760,6 +825,14 @@ KlyRenderZone *kly_renderer_zone_create(KlyRenderer *r, const KlyZoneBatch *batc
                                         const KlyMaterialDesc *materials, uint32_t material_count);
 void kly_renderer_set_async_uploads(KlyRenderer *r, bool on);
 bool kly_renderer_async_uploads(const KlyRenderer *r);
+/* Wait until resident: submits the staged uploads at once (not at the next
+ * frame) and blocks until every zone uploaded so far is on the GPU, so the
+ * next frame draws all of them. Tests and captures call it where a frame
+ * must show what was loaded before it (async uploads stay deterministic). */
+void kly_renderer_wait_resident(KlyRenderer *r);
+/* A hidden zone is skipped by every view (a skinned mesh until its first
+ * skinning has written its vertices). */
+void kly_renderer_zone_set_hidden(KlyRenderZone *z, bool hidden);
 /* Whether a zone's geometry is on the GPU (always, for blocking uploads). */
 bool kly_renderer_zone_resident(const KlyRenderZone *z);
 /* The zone takes over references the caller acquired (one per entry) and
@@ -773,17 +846,22 @@ KlyAabb kly_renderer_zone_bounds(const KlyRenderZone *z);
 
 /* Live material edits of an uploaded zone (hot reload of .kmat files):
  * kly_renderer_zone_update_materials replaces the zone's material table
- * (count must match): factors, textures, shader-graph shaders and
- * parameter block indices. Pipeline flags (double-sided, alpha mask or
- * blend) stay those the zone was cooked with, since its draw groups are
- * keyed by them; frames in flight keep drawing the old table. A zone owns
+ * (count must match): factors, textures, shader-graph shaders, parameter
+ * block indices and pipeline flags (double-sided, alpha mask or blend: the
+ * draw groups of a changed material are re-keyed, so it moves between the
+ * opaque and transparent passes at once); frames in flight keep drawing
+ * the old table. A zone owns
  * one parameter block per material (adopt_material_params destroys the
- * one it replaces, after in-flight frames), and holds a caller key per
- * material (the material asset it came from) for finding what to update. */
+ * one it replaces, after in-flight frames) and the texture references the
+ * block holds (adopt_material_textures releases those of the block it
+ * replaces, so a texture stays resident only while some block or material
+ * uses it), and holds a caller key per material (the material asset it
+ * came from) for finding what to update. */
 uint32_t kly_renderer_zone_material_count(const KlyRenderZone *z);
 bool kly_renderer_zone_material(const KlyRenderZone *z, uint32_t index, KlyMaterialDesc *out);
 bool kly_renderer_zone_update_materials(KlyRenderZone *z, const KlyMaterialDesc *materials, uint32_t count);
 void kly_renderer_zone_adopt_material_params(KlyRenderZone *z, uint32_t index, KlyBuffer buffer);
+void kly_renderer_zone_adopt_material_textures(KlyRenderZone *z, uint32_t index, const uint64_t *guids, uint32_t count);
 void kly_renderer_zone_set_material_keys(KlyRenderZone *z, const uint64_t *keys, uint32_t count);
 uint64_t kly_renderer_zone_material_key(const KlyRenderZone *z, uint32_t index);
 
@@ -867,6 +945,13 @@ typedef struct KlyViewZone {
     KlyMat4 placement;
     KlyVec4 clip_plane;
     uint32_t flags; /* KlyViewZoneFlags */
+    /* Last frame's placement of a placed zone (a moving portal): the
+     * velocity pass moves the previous position with it, so a placed copy
+     * gets the motion of its placement too. Without it the previous
+     * position uses `placement` (a still placement). Transparent groups of
+     * a placed zone are sorted by their placed bounds. */
+    bool has_prev_placement;
+    KlyMat4 prev_placement;
 } KlyViewZone;
 
 typedef enum KlyViewZoneFlags {
@@ -945,7 +1030,8 @@ typedef struct KlyRenderHookContext {
     KlyMat4 view, proj;
     uint32_t width, height;
     const KlyRenderHookShadow *shadow; /* SHADOW only */
-    /* OPAQUE: lighting resources (0 when absent) */
+    /* OPAQUE: lighting resources (0 when absent); DEPTH: view_constants
+     * too (presentation time and camera, e.g. for vertex offsets) */
     KlyRgBuffer view_constants;
     KlyRgBuffer lights, cluster_counts, cluster_indices, shadow_tiles;
     KlyRgTexture sun_shadows, local_shadows, ao;

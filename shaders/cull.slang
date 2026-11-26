@@ -119,7 +119,9 @@ void cs_cull(uint3 id: SV_DispatchThreadID) {
                 if (dot(v.planes[p].xyz, center) + v.planes[p].w + radius < 0.0) return;
             }
         }
-        if ((pc.flags & CULL_CONE) != 0 && c.cone_cutoff < 1.0) {
+        // back faces of double-sided materials are seen: no cone test
+        bool two_sided = (buf(pc.groups).Load(buf(pc.item_groups).Load(i * 4) * 24) & 1u) != 0;
+        if ((pc.flags & CULL_CONE) != 0 && c.cone_cutoff < 1.0 && !two_sided) {
             float3 axis = normalize(place_dir(pl, instance_dir(inst, c.cone_axis)));
             if (dot(center, axis) >= c.cone_cutoff * length(center) + radius) return;
         }

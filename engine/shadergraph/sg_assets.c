@@ -51,8 +51,11 @@ static bool cook_kgraph(const void *src, size_t size, const KlyKdlNode *settings
     } else {
         KlyShaderGraphOutput out;
         ok = kly_shader_graph_generate(g, &out);
-        /* SPIR-V from the caches (shipped with the project, or .klyto), else slangc when there is one */
-        if (ok && (kly_shader_graph_cached(out.source, NULL) || kly_shader_graph_slangc_available())) {
+        /* SPIR-V from the caches (shipped with the project, or .klyto), else
+         * slangc when there is one and cooks compile (a runtime compiles in
+         * the background instead, kly_shader_graph_set_cook_compiles) */
+        if (ok && (kly_shader_graph_cached(out.source, NULL) ||
+                   (kly_shader_graph_cook_compiles() && kly_shader_graph_slangc_available()))) {
             KlyStrBuf log = { 0 };
             ok = kly_shader_graph_compile_spirv(&out, NULL, &log);
             if (!ok) sg_map_diagnostics(g, &out.lines, kly_sb_cstr(&log), &out.diags);

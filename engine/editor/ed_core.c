@@ -792,6 +792,10 @@ bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height) 
     return !ed->quit;
 }
 
+void kly_editor_wait_resident(KlyEditor *ed) {
+    if (ed && ed->gpu) ed_scene_gpu_wait_resident(ed_gpu_scene(ed->gpu));
+}
+
 bool kly_editor_render_offscreen(KlyEditor *ed, uint8_t *rgba_out) {
     if (!ed->gpu || !ed->draw_data) return false;
     igSetCurrentContext(ed->imgui);

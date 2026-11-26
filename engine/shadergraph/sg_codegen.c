@@ -1074,14 +1074,21 @@ static void fallback_of(const Val *v, float *out, uint32_t n) {
     else if (v->from_param) memcpy(out, v->pdef, sizeof(float) * n);
 }
 
-bool sg_generate(const KlyGraph *graph, KlyShaderGraphOutput *out, bool validated) {
+bool sg_generate(const KlyGraph *graph, KlyShaderGraphOutput *out, bool validated, const SgPreviewReq *pv) {
     memset(out, 0, sizeof *out);
     if (!validated && kly_graph_validate(graph, &out->diags)) return false;
     Gen g = { .root = graph, .diags = &out->diags };
     kly_arena_init(&g.arena, 16384);
     collect_params(&g);
     Master m;
-    if (!find_master(&g, &m)) {
+    memset(&m, 0, sizeof m);
+    if (pv) {
+        /* a node preview: an unlit surface showing the node's value, the
+         * graph's own output (if any) left out */
+        m.d = sg_node_find("output.unlit");
+        m.n.id = pv->node;
+        m.n.props = NULL;
+    } else if (!find_master(&g, &m)) {
         if (!kly_graph_diag_count(&out->diags, 0, 0, KLY_GRAPH_ERROR))
             kly_graph_report(&out->diags, graph, 0, KLY_GRAPH_ERROR, "the graph needs exactly one output node (PBR, Toon or Unlit)");
         g.failed = true;
@@ -1093,14 +1100,14 @@ bool sg_generate(const KlyGraph *graph, KlyShaderGraphOutput *out, bool validate
     if (!g.failed) {
         model = m.d->master == SG_M_TOON ? KLY_MATERIAL_MODEL_TOON : m.d->master == SG_M_UNLIT ? KLY_MATERIAL_MODEL_UNLIT
                                                                                              : KLY_MATERIAL_MODEL_PBR;
-        int64_t blend = sg_prop_int(m.d, m.n.props, "blend", 0);
-        bool ds = sg_prop_int(m.d, m.n.props, "double_sided", 0) != 0;
-        bool nworld = sg_prop_int(m.d, m.n.props, "normal_space", 0) == 1;
-        bool oworld = sg_prop_int(m.d, m.n.props, "offset_space", 0) == 1;
+        int64_t blend = pv ? 0 : sg_prop_int(m.d, m.n.props, "blend", 0);
+        bool ds = !pv && sg_prop_int(m.d, m.n.props, "double_sided", 0) != 0;
+        bool nworld = !pv && sg_prop_int(m.d, m.n.props, "normal_space", 0) == 1;
+        bool oworld = !pv && sg_prop_int(m.d, m.n.props, "offset_space", 0) == 1;
         /* vertex stage */
         Fn vf = { .gen = &g, .g = graph, .stage = SG_VERTEX, .ctx = "v", .out = &vbody };
         chunk_line(&vbody, 0, 0, "float3 sg_vertex_offset(SgVertex v) {");
-        Val off = master_in(&vf, &m, "vertex_offset", NULL);
+        Val off = pv ? cst_val(SG_T_VEC3, NULL) : master_in(&vf, &m, "vertex_offset", NULL);
         vertex_offset = !(off.cst && off.c[0] == 0 && off.c[1] == 0 && off.c[2] == 0);
         chunk_line(&vbody, 0, vertex_offset ? m.n.id : 0, "    return %s;", expr(&g, &off));
         chunk_line(&vbody, 0, 0, "}");
@@ -1108,11 +1115,23 @@ bool sg_generate(const KlyGraph *graph, KlyShaderGraphOutput *out, bool validate
         Fn sf = { .gen = &g, .g = graph, .stage = SG_FRAGMENT, .ctx = "p", .out = &sbody };
         chunk_line(&sbody, 0, 0, "SgSurface sg_surface(SgPixel p) {");
         chunk_line(&sbody, 0, 0, "    SgSurface s = sg_surface_default();");
-        Val base = master_in(&sf, &m, model == KLY_MATERIAL_MODEL_UNLIT ? "color" : "base_color", NULL);
+        Val base;
+        if (pv) { /* the value as a colour: floats grey, vectors xyz as rgb, clamped */
+            Val v = eval(&sf, pv->node, pv->pin);
+            if (v.t == SG_T_BOOL) v = cast(&g, v, SG_T_FLOAT);
+            if (!castable(v.t, SG_T_VEC3) && v.t != SG_T_VEC3) {
+                ERR(&sf, pv->node, "a %s output can't be previewed", sg_type_pin_name(v.t));
+                v = cst_val(SG_T_VEC3, NULL);
+            }
+            v = cast(&g, v, SG_T_VEC3);
+            base = expr_val(SG_T_COLOR, afmt(&g, "float4(saturate(%s), 1.0)", expr(&g, &v)));
+        } else {
+            base = master_in(&sf, &m, model == KLY_MATERIAL_MODEL_UNLIT ? "color" : "base_color", NULL);
+        }
         chunk_line(&sbody, 0, m.n.id, "    s.base_color = %s;", rgb(&g, &base));
-        Val alpha = master_in(&sf, &m, "alpha", NULL);
+        Val alpha = pv ? cst_val(SG_T_FLOAT, (float[4]){ 1 }) : master_in(&sf, &m, "alpha", NULL);
         chunk_line(&sbody, 0, m.n.id, "    s.alpha = %s;", expr(&g, &alpha));
-        Val cutoff = master_in(&sf, &m, "alpha_cutoff", NULL);
+        Val cutoff = pv ? cst_val(SG_T_FLOAT, (float[4]){ 0.5f }) : master_in(&sf, &m, "alpha_cutoff", NULL);
         chunk_line(&sbody, 0, m.n.id, "    s.alpha_cutoff = %s;", expr(&g, &cutoff));
         Val metallic = cst_val(SG_T_FLOAT, NULL), roughness = cst_val(SG_T_FLOAT, (float[4]){ 0.5f }),
             emissive = cst_val(SG_T_COLOR, NULL);
@@ -1254,7 +1273,25 @@ bool kly_shader_graph_generate(const KlyGraph *g, KlyShaderGraphOutput *out) {
         if (g) kly_graph_report(&out->diags, g, 0, KLY_GRAPH_ERROR, "not a shader graph");
         return false;
     }
-    return sg_generate(g, out, false);
+    return sg_generate(g, out, false, NULL);
+}
+
+bool kly_shader_graph_preview_generate(const KlyGraph *g, KlyGraphId node, const char *pin, KlyShaderGraphOutput *out) {
+    memset(out, 0, sizeof *out);
+    if (!g || strcmp(kly_graph_type_name(kly_graph_get_type(g)), KLY_SHADER_GRAPH_TYPE) != 0 || kly_graph_subgraph_id(g)) return false;
+    KlyGraphNode n;
+    if (!kly_graph_node(g, node, &n)) return false;
+    const SgNodeDef *d = node_def(&n);
+    if (d && (d->kind == SG_K_MASTER || !d->nout)) return false;
+    if (!pin) { /* the first output */
+        const KlyGraphPin *pins;
+        uint32_t np = kly_graph_node_pins(g, node, &pins);
+        for (uint32_t i = 0; i < np && !pin; i++)
+            if (pins[i].dir == KLY_GRAPH_PIN_OUT) pin = pins[i].name;
+        if (!pin) return false;
+    }
+    SgPreviewReq pv = { node, pin };
+    return sg_generate(g, out, false, &pv);
 }
 
 void kly_shader_graph_output_free(KlyShaderGraphOutput *o) {

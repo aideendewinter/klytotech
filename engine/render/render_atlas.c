@@ -16,9 +16,13 @@
  *   seams    empty texels take their neighbours' values (dilation) so
  *            filtering and mips don't bleed background in
  *
- * Transparent (alpha-blended) materials are not baked: their triangles
- * keep their own material and UVs. Pure CPU and deterministic: every loop
- * runs in input order. */
+ * Textures map with the UV set they name (glTF texCoord 0 or 1) and base
+ * colour is multiplied by the vertex colour. Shader-graph materials
+ * (KlyHlodAtlasMaterial.gpu) bake their fallback factors here and their
+ * triangles are recorded for kly_hlod_atlas_bake_gpu, which draws them
+ * with their shaders on the main thread (render_renderer.c) and merges the
+ * result back here (atlas_gpu_merge). Pure CPU and deterministic: every
+ * loop runs in input order. */
 #include "render_internal.h"
 
 #include <math.h>
@@ -149,12 +153,17 @@ static void source_frame(const KlyVec3 p[3], const KlyVec2 uv[3], KlyVec3 n, Kly
     *b = kly_v3_dot(bo, bb) < 0 ? kly_v3_neg(bo) : bo;
 }
 
-static void bake_texel(Texel *tx, const KlyHlodAtlasMaterial *m, KlyVec2 uv, KlyVec3 ng, KlyVec3 tc, KlyVec3 st, KlyVec3 sb,
-                       KlyVec3 sn) {
+/* A texture's UV: its set (glTF texCoord). */
+static KlyVec2 set_uv(const KlyAtlasImage *im, KlyVec2 uv0, KlyVec2 uv1) { return im->uv_set == 1 ? uv1 : uv0; }
+
+static void bake_texel(Texel *tx, const KlyHlodAtlasMaterial *m, KlyVec2 uv0, KlyVec2 uv1, KlyVec4 vc, KlyVec3 ng, KlyVec3 tc,
+                       KlyVec3 st, KlyVec3 sb, KlyVec3 sn) {
     const KlyMaterialDesc *d = &m->desc;
-    KlyVec4 base = sample(&m->base, uv, kly_v4(1, 1, 1, 1));
+#define UV(im) set_uv(&(im), uv0, uv1)
+    KlyVec4 base = sample(&m->base, UV(m->base), kly_v4(1, 1, 1, 1));
+    base = kly_v4(base.x * vc.x, base.y * vc.y, base.z * vc.z, base.w * vc.w); /* COLOR_0, like the built-in shader */
     float alpha = (d->flags & (KLY_RENDER_MATERIAL_ALPHA_MASK | KLY_RENDER_MATERIAL_ALPHA_BLEND)) ? base.w * d->base_color.w : 1.0f;
-    KlyVec4 em = sample(&m->emissive, uv, kly_v4(1, 1, 1, 1));
+    KlyVec4 em = sample(&m->emissive, UV(m->emissive), kly_v4(1, 1, 1, 1));
     tx->emissive[0] = fmaxf(d->emissive.x * em.x, 0.0f);
     tx->emissive[1] = fmaxf(d->emissive.y * em.y, 0.0f);
     tx->emissive[2] = fmaxf(d->emissive.z * em.z, 0.0f);
@@ -163,11 +172,11 @@ static void bake_texel(Texel *tx, const KlyHlodAtlasMaterial *m, KlyVec2 uv, Kly
     tx->base[1] = base.y * d->base_color.y;
     tx->base[2] = base.z * d->base_color.z;
     tx->base[3] = alpha;
-    KlyVec4 mr = sample(&m->metal_rough, uv, kly_v4(1, 1, 1, 1));
+    KlyVec4 mr = sample(&m->metal_rough, UV(m->metal_rough), kly_v4(1, 1, 1, 1));
     float occ = 1.0f;
     if (m->occlusion.width) {
         float s = d->occlusion_strength > 0 ? d->occlusion_strength : 1.0f;
-        occ = 1.0f + (sample(&m->occlusion, uv, kly_v4(1, 1, 1, 1)).x - 1.0f) * s;
+        occ = 1.0f + (sample(&m->occlusion, UV(m->occlusion), kly_v4(1, 1, 1, 1)).x - 1.0f) * s;
     }
     tx->orm[0] = occ;
     tx->orm[1] = KLY_CLAMP(d->roughness * mr.y, 0.0f, 1.0f);
@@ -176,7 +185,7 @@ static void bake_texel(Texel *tx, const KlyHlodAtlasMaterial *m, KlyVec2 uv, Kly
     /* the surface normal in world space, then in the chart's tangent frame */
     KlyVec3 w = sn;
     if (m->normal.width) {
-        KlyVec4 nm = sample(&m->normal, uv, kly_v4(0.5f, 0.5f, 1, 1));
+        KlyVec4 nm = sample(&m->normal, UV(m->normal), kly_v4(0.5f, 0.5f, 1, 1));
         float sc = d->normal_scale != 0 ? d->normal_scale : 1.0f;
         float x = (nm.x * 2.0f - 1.0f) * sc, y = (nm.y * 2.0f - 1.0f) * sc;
         float z = sqrtf(KLY_MAX(1.0f - x * x - y * y, 0.0f));
@@ -191,6 +200,7 @@ static void bake_texel(Texel *tx, const KlyHlodAtlasMaterial *m, KlyVec2 uv, Kly
     tx->normal[2] = KLY_MAX(kly_v3_dot(w, ng), 0.0f);
     tx->normal[3] = 1.0f;
     tx->set = true;
+#undef UV
 }
 
 /* Empty texels take the average of their set neighbours, a few rings deep. */
@@ -369,6 +379,14 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
     KlyMap vmap = { 0 };
     float inv = 1.0f / (float)size;
     Texel *tex = KLY_NEW_ARRAY(Texel, (size_t)size * size);
+    /* the GPU bake's record: triangles of gpu materials, per material */
+    bool any_gpu = false;
+    for (uint32_t m = 0; m < mat_count; m++) any_gpu |= mats[m].gpu;
+    KlyVec(KlyAtlasBakeVertex) gpu_verts = { 0 };
+    U32Vec *gpu_tris = KLY_NEW_ARRAY(U32Vec, mat_count ? mat_count : 1);
+    uint8_t *gpu_texel = any_gpu ? KLY_NEW_ARRAY(uint8_t, (size_t)size * size) : NULL;
+    uint8_t gpu_dummy = 0;
+    if (!gpu_texel) gpu_texel = &gpu_dummy; /* written only for gpu materials */
     for (uint32_t ci = 0; ci < charts.len; ci++) {
         const Chart *c = &charts.data[ci];
         KlyVec3 tb, bb;
@@ -377,7 +395,8 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
             uint32_t t = order.data[c->first_tri + k];
             KlyVec2 apx[3]; /* atlas texel coordinates */
             KlyVec3 sp[3], sn[3];
-            KlyVec2 suv[3];
+            KlyVec2 suv[3], suv1[3];
+            KlyVec4 scol[3];
             for (int j = 0; j < 3; j++) {
                 uint32_t v = mesh->indices[t * 3 + j];
                 KlyVec3 p = P[v];
@@ -387,6 +406,8 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
                 sp[j] = p;
                 sn[j] = mesh->normals ? mesh->normals[v] : g_axes[c->axis];
                 suv[j] = mesh->uvs ? mesh->uvs[v] : kly_v2(0, 0);
+                suv1[j] = mesh->uvs1 ? mesh->uvs1[v] : suv[j];
+                scol[j] = mesh->colors ? mesh->colors[v] : kly_v4(1, 1, 1, 1);
                 uint64_t key = ((uint64_t)ci << 32) | v;
                 uint64_t at = kly_map_get_or(&vmap, key, 0);
                 if (!at) {
@@ -405,6 +426,15 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
             KlyVec3 st, sb;
             source_frame(sp, suv, fn, &st, &sb);
             const KlyHlodAtlasMaterial *m = &mats[tri_mat[t]];
+            if (m->gpu) { /* recorded for the GPU bake (its shader over the factors baked below) */
+                for (int j = 0; j < 3; j++) {
+                    KlyAtlasBakeVertex bv = { { apx[j].x * inv, apx[j].y * inv }, { sp[j].x, sp[j].y, sp[j].z },
+                                              { sn[j].x, sn[j].y, sn[j].z }, { tb.x, tb.y, tb.z, 1.0f }, { suv[j].x, suv[j].y },
+                                              { suv1[j].x, suv1[j].y }, { scol[j].x, scol[j].y, scol[j].z, scol[j].w } };
+                    kly_vec_push(&gpu_verts, bv);
+                    kly_vec_push(&gpu_tris[tri_mat[t]], gpu_verts.len - 1);
+                }
+            }
             float x0 = fminf(apx[0].x, fminf(apx[1].x, apx[2].x)), x1 = fmaxf(apx[0].x, fmaxf(apx[1].x, apx[2].x));
             float y0 = fminf(apx[0].y, fminf(apx[1].y, apx[2].y)), y1 = fmaxf(apx[0].y, fmaxf(apx[1].y, apx[2].y));
             float area2 = (apx[1].x - apx[0].x) * (apx[2].y - apx[0].y) - (apx[2].x - apx[0].x) * (apx[1].y - apx[0].y);
@@ -430,9 +460,13 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
                     float cs = c0 + c1 + c2;
                     c0 /= cs, c1 /= cs, c2 /= cs;
                     KlyVec2 uv = kly_v2(suv[0].x * c0 + suv[1].x * c1 + suv[2].x * c2, suv[0].y * c0 + suv[1].y * c1 + suv[2].y * c2);
+                    KlyVec2 uv1 = kly_v2(suv1[0].x * c0 + suv1[1].x * c1 + suv1[2].x * c2, suv1[0].y * c0 + suv1[1].y * c1 + suv1[2].y * c2);
+                    KlyVec4 vc = kly_v4(scol[0].x * c0 + scol[1].x * c1 + scol[2].x * c2, scol[0].y * c0 + scol[1].y * c1 + scol[2].y * c2,
+                                        scol[0].z * c0 + scol[1].z * c1 + scol[2].z * c2, scol[0].w * c0 + scol[1].w * c1 + scol[2].w * c2);
                     KlyVec3 ng = kly_v3_norm(kly_v3_add(kly_v3_add(kly_v3_scale(sn[0], c0), kly_v3_scale(sn[1], c1)), kly_v3_scale(sn[2], c2)));
                     if (!(kly_v3_len2(ng) > 0.5f)) ng = fn;
-                    bake_texel(tx, m, uv, ng, tb, st, sb, ng);
+                    bake_texel(tx, m, uv, uv1, vc, ng, tb, st, sb, ng);
+                    if (m->gpu) gpu_texel[(size_t)py * size + (size_t)px] |= 2;
                 }
             }
         }
@@ -474,6 +508,35 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
     }
     kly_map_free(&kmap);
     /* images */
+    if (any_gpu) {
+        for (size_t i = 0; i < (size_t)size * size; i++) gpu_texel[i] |= tex[i].set ? 1 : 0;
+        KlyHlodAtlasGpuBake *gb = KLY_NEW(KlyHlodAtlasGpuBake);
+        KlyVec(uint32_t) gi = { 0 };
+        KlyVec(KlySubmesh) gr = { 0 };
+        for (uint32_t m = 0; m < mat_count; m++) {
+            if (!gpu_tris[m].len) continue;
+            kly_vec_push(&gr, ((KlySubmesh){ gi.len, gpu_tris[m].len, m }));
+            kly_vec_foreach(uint32_t, k, &gpu_tris[m]) kly_vec_push(&gi, *k);
+        }
+        gb->vertices = gpu_verts.data;
+        gb->vertex_count = gpu_verts.len;
+        gb->indices = gi.data;
+        gb->index_count = gi.len;
+        gb->ranges = gr.data;
+        gb->range_count = gr.len;
+        gb->texels = gpu_texel;
+        memset(&gpu_verts, 0, sizeof gpu_verts); /* handed over */
+        if (gb->index_count) {
+            out->gpu = gb;
+        } else {
+            kly_free(gb->vertices), kly_free(gb->indices), kly_free(gb->ranges), kly_free(gb->texels), kly_free(gb);
+        }
+        gpu_texel = NULL;
+    }
+    kly_vec_free(&gpu_verts);
+    for (uint32_t m = 0; m < mat_count; m++) kly_vec_free(&gpu_tris[m]);
+    kly_free(gpu_tris);
+    if (gpu_texel != &gpu_dummy) kly_free(gpu_texel);
     dilate(tex, size);
     out->alpha_mask = false;
     out->alpha_cutoff = 0.5f;
@@ -513,9 +576,13 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
     kly_free(mesh->positions);
     kly_free(mesh->normals);
     kly_free(mesh->uvs);
+    kly_free(mesh->uvs1);
+    kly_free(mesh->colors);
     kly_free(mesh->tangents);
     kly_free(mesh->indices);
     kly_free(mesh->submeshes);
+    mesh->uvs1 = NULL; /* baked into the atlas */
+    mesh->colors = NULL;
     mesh->vertex_count = np.len;
     mesh->positions = np.data;
     mesh->normals = nn.data;
@@ -537,10 +604,108 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
     return true;
 }
 
+static void gpu_bake_free(KlyHlodAtlasGpuBake *b) {
+    if (!b) return;
+    kly_free(b->vertices);
+    kly_free(b->indices);
+    kly_free(b->ranges);
+    kly_free(b->texels);
+    kly_free(b);
+}
+
 void kly_hlod_atlas_free(KlyHlodAtlas *a) {
     kly_free(a->base);
     kly_free(a->normal);
     kly_free(a->orm);
     kly_free(a->emissive);
+    gpu_bake_free(a->gpu);
     memset(a, 0, sizeof *a);
+}
+
+static void *dup(const void *p, size_t n) {
+    if (!p || !n) return NULL;
+    void *d = kly_alloc(n);
+    memcpy(d, p, n);
+    return d;
+}
+
+void kly_hlod_atlas_copy(KlyHlodAtlas *dst, const KlyHlodAtlas *src) {
+    *dst = *src;
+    if (!src->size) return;
+    size_t bytes = (size_t)src->mip_offset[src->mip_count - 1] + 4; /* the last mip is 1x1 */
+    dst->base = dup(src->base, bytes);
+    dst->normal = dup(src->normal, bytes);
+    dst->orm = dup(src->orm, bytes);
+    dst->emissive = dup(src->emissive, bytes);
+    if (src->gpu) {
+        const KlyHlodAtlasGpuBake *g = src->gpu;
+        KlyHlodAtlasGpuBake *c = KLY_NEW(KlyHlodAtlasGpuBake);
+        *c = *g;
+        c->vertices = dup(g->vertices, sizeof *g->vertices * g->vertex_count);
+        c->indices = dup(g->indices, sizeof *g->indices * g->index_count);
+        c->ranges = dup(g->ranges, sizeof *g->ranges * g->range_count);
+        c->texels = dup(g->texels, (size_t)src->size * src->size);
+        dst->gpu = c;
+    }
+}
+
+/* Merges a GPU bake's mip 0 (float RGBA per texel: base, normal, ORM,
+ * emission with coverage in alpha) into the atlas: the covered texels of
+ * gpu triangles take it, then empty texels are dilated and the mips
+ * rebuilt as the CPU bake does. Called by kly_hlod_atlas_bake_gpu. */
+void render_atlas_gpu_merge(KlyHlodAtlas *a, const float *base, const float *normal, const float *orm, const float *emissive) {
+    uint32_t size = a->size;
+    size_t n = (size_t)size * size;
+    Texel *tex = KLY_NEW_ARRAY(Texel, n);
+    const uint8_t *gt = a->gpu->texels;
+    float old_scale = a->emissive_scale;
+    for (size_t i = 0; i < n; i++) {
+        Texel *t = &tex[i];
+        bool gpu = (gt[i] & 2) && emissive[i * 4 + 3] > 0.5f; /* drawn by a gpu triangle */
+        t->set = (gt[i] & 1) || gpu;
+        if (!t->set) continue;
+        for (int k = 0; k < 4; k++) {
+            if (gpu) {
+                t->base[k] = base[i * 4 + k];
+                t->normal[k] = normal[i * 4 + k];
+                t->orm[k] = orm[i * 4 + k];
+                t->emissive[k] = k == 3 ? 1.0f : fmaxf(emissive[i * 4 + k], 0.0f);
+            } else { /* the CPU bake's values */
+                t->base[k] = (float)a->base[i * 4 + k] / 255.0f;
+                t->normal[k] = (float)a->normal[i * 4 + k] / 255.0f;
+                t->orm[k] = (float)a->orm[i * 4 + k] / 255.0f;
+                t->emissive[k] = k == 3 ? 1.0f : a->emissive ? (float)a->emissive[i * 4 + k] / 255.0f * old_scale : 0.0f;
+            }
+        }
+    }
+    dilate(tex, size);
+    float emax = 0;
+    for (size_t i = 0; i < n; i++)
+        if (tex[i].set)
+            for (int k = 0; k < 3; k++) emax = fmaxf(emax, tex[i].emissive[k]);
+    uint8_t *top[4];
+    for (int k = 0; k < 4; k++) top[k] = kly_alloc(n * 4);
+    for (size_t i = 0; i < n; i++) {
+        const Texel *t = &tex[i];
+        for (int k = 0; k < 4; k++) {
+            top[0][i * 4 + k] = to_u8(t->set ? t->base[k] : (k == 3 ? 1.0f : 0.5f));
+            top[1][i * 4 + k] = to_u8(t->set ? t->normal[k] : (k == 2 || k == 3 ? 1.0f : 0.5f));
+            top[2][i * 4 + k] = to_u8(t->set ? t->orm[k] : (k == 0 || k == 3 ? 1.0f : k == 1 ? 1.0f : 0.0f));
+            top[3][i * 4 + k] = to_u8(k == 3 ? 1.0f : t->set && emax > 1e-6f ? t->emissive[k] / emax : 0.0f);
+        }
+    }
+    kly_free(a->base);
+    kly_free(a->normal);
+    kly_free(a->orm);
+    kly_free(a->emissive);
+    a->emissive_scale = emax > 1e-6f ? emax : 0.0f;
+    a->base = build_mips(top[0], size, a->mip_count, a->mip_offset);
+    a->normal = build_mips(top[1], size, a->mip_count, a->mip_offset);
+    a->orm = build_mips(top[2], size, a->mip_count, a->mip_offset);
+    a->emissive = a->emissive_scale > 0 ? build_mips(top[3], size, a->mip_count, a->mip_offset) : NULL;
+    for (int k = 0; k < 4; k++) kly_free(top[k]);
+    kly_free(tex);
+    gpu_bake_free(a->gpu);
+    a->gpu = NULL;
+    a->gpu_baked = true;
 }

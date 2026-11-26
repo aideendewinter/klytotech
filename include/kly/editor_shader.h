@@ -6,17 +6,21 @@
  *   - the project's shader graphs (.kgraph files of type "shader") with
  *     New / Edit; Edit opens the graph in the Graph panel, where nodes
  *     are added by search (grouped by category), typed pins are coloured,
- *     previewable nodes carry a small swatch of their output (evaluated on
- *     the CPU, animated with time), and generation and Slang errors badge
- *     the nodes they belong to;
+ *     nodes carry a small swatch of their output (evaluated on the CPU
+ *     where it can, else rendered on the GPU from a preview module per
+ *     node: texture samples, custom code, subgraph instances, derivatives;
+ *     compiled in the background one at a time, cached by the module's
+ *     hash, at most one new image a frame; animated with time), and
+ *     generation and Slang errors badge the nodes they belong to;
  *   - live compilation: every edit regenerates the module at once and
  *     compiles it with slangc on a background thread (cached by hash in
  *     <project>/.klyto/shaders); the result is pushed into the viewport's
  *     scene library and renderer under the graph's GUID, so every mesh
  *     using a material of the graph updates without saving (saving writes
  *     the .kgraph, which the asset database recooks for the game);
- *   - a material preview (sphere, plane or cube, lit like the viewport,
- *     rendered through the real renderer with the compiled shader);
+ *   - a material preview (sphere, plane, cube or any model asset, lit like
+ *     the viewport, rendered through the real renderer with the compiled
+ *     shader);
  *   - the exposed parameters, grouped, with their defaults, ranges and
  *     groups editable (each edit is one step of the graph's undo);
  *   - the graph's materials (.kmat files naming it): New material, and
@@ -56,6 +60,8 @@ typedef struct KlyEditorShaderStatus {
     uint64_t graph;           /* shader key: the graph's asset GUID (or a hash of its path) */
     uint32_t compiles;        /* compiles applied since the editor started */
     const char *source;       /* generated module (valid until the next edit) */
+    uint32_t gpu_previews;    /* node previews drawn from the GPU in the last frame */
+    uint32_t gpu_previews_compiling;
 } KlyEditorShaderStatus;
 KlyEditorShaderStatus kly_editor_shader_graph_status(const KlyEditor *ed);
 /* Diagnostics of the latest generation and compile (badges on nodes). */
@@ -65,8 +71,15 @@ const KlyGraphDiagList *kly_editor_shader_graph_diags(const KlyEditor *ed);
  * name (one undo step). */
 bool kly_editor_shader_graph_set_param(KlyEditor *ed, const char *name, const float *v, uint32_t count);
 
-/* Material preview shape: 0 sphere, 1 plane, 2 cube. */
+/* Material preview shape: 0 sphere, 1 plane, 2 cube, 3 the preview model. */
 void kly_editor_shader_graph_preview_shape(KlyEditor *ed, uint32_t shape);
+/* A model asset as the material preview's mesh (shape 3: its meshes, every
+ * material drawn with the graph's shader); 0 goes back to the sphere. */
+void kly_editor_shader_graph_preview_model(KlyEditor *ed, uint64_t model);
+/* Waits for the node previews compiling on the GPU path (texture samples,
+ * custom code, subgraph instances, derivatives) to finish; they are drawn
+ * by the following frames (one new image a frame). */
+void kly_editor_shader_graph_previews_wait(KlyEditor *ed);
 
 /* Creates assets/<rel_path> (.kmat) for the open graph; returns its GUID
  * once the database knows it (0 on failure). */

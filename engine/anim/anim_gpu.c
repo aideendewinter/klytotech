@@ -28,6 +28,7 @@ struct KlySkinInstance {
     float *w;                  /* latest weights */
     KlyAabb bounds;
     bool dirty, first;
+    bool due;                  /* skinned by this kly_skin_gpu_execute */
 };
 
 struct KlySkinGpu {
@@ -88,16 +89,16 @@ KlySkinInstance *kly_skin_instance_create(KlySkinGpu *g, const KlyAnimMesh *mesh
     in->vertex_count = geo.vertex_count;
     in->joint_count = KLY_MAX(kly_anim_mesh_joint_count(mesh), 1u);
     in->morph_count = kly_anim_mesh_morph_count(mesh);
-    /* blocking: the skinning pass writes the zone's vertices from the first frame */
-    bool async = kly_renderer_async_uploads(g->r);
-    kly_renderer_set_async_uploads(g->r, false);
+    /* uploaded like any zone (async when the renderer is); the skinning
+     * pass waits until it is resident, and views skip it until it has been
+     * skinned once (hidden), so the rest pose never shows */
     in->zone = kly_renderer_zone_create(g->r, &batch, materials, material_count);
-    kly_renderer_set_async_uploads(g->r, async);
     if (!in->zone) {
         kly_zone_batch_free(&batch);
         kly_free(in);
         return NULL;
     }
+    kly_renderer_zone_set_hidden(in->zone, true);
     in->zb = kly_renderer_zone_buffers(in->zone);
     in->cluster_count = batch.cluster_count;
     in->clusters = KLY_NEW_ARRAY(KlyGpuCluster, batch.cluster_count ? batch.cluster_count : 1);
@@ -205,9 +206,17 @@ static void cluster_bounds(KlySkinInstance *in) {
 
 #define READS (KLY_RHI_ACCESS_SHADER_READ | KLY_RHI_ACCESS_COMPUTE_READ)
 
+/* Instances skinned this time: changed and their zone on the GPU (an
+ * async upload still copying would race the skinning writes). */
+static bool skin_due(const KlySkinInstance *in) { return in->dirty && kly_renderer_zone_resident(in->zone); }
+
 uint32_t kly_skin_gpu_execute(KlySkinGpu *g) {
     uint32_t n = 0;
-    for (uint32_t i = 0; i < g->instances.len; i++) n += g->instances.data[i]->dirty;
+    for (uint32_t i = 0; i < g->instances.len; i++) {
+        KlySkinInstance *in = g->instances.data[i];
+        in->due = skin_due(in);
+        n += in->due;
+    }
     if (!n) return 0;
     KlyCmd *cmd = kly_rhi_cmd_begin(g->rhi, KLY_QUEUE_GRAPHICS);
     kly_cmd_begin_label(cmd, "skinning");
@@ -215,16 +224,17 @@ uint32_t kly_skin_gpu_execute(KlySkinGpu *g) {
     /* 1. uploads: palette, weights, cluster bounds */
     for (uint32_t i = 0; i < g->instances.len; i++) {
         KlySkinInstance *in = g->instances.data[i];
-        if (!in->dirty) continue;
+        if (!in->due) continue;
         kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->palette, READS, KLY_RHI_ACCESS_TRANSFER_WRITE, true }));
         kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->weights, READS, KLY_RHI_ACCESS_TRANSFER_WRITE, true }));
-        kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->zb.clusters, READS, KLY_RHI_ACCESS_TRANSFER_WRITE, true }));
+        kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->zb.clusters, READS | (in->first ? KLY_RHI_ACCESS_TRANSFER_WRITE : 0u),
+                                          KLY_RHI_ACCESS_TRANSFER_WRITE, true }));
     }
     kly_cmd_barriers(cmd, bar.data, bar.len);
     kly_vec_clear(&bar);
     for (uint32_t i = 0; i < g->instances.len; i++) {
         KlySkinInstance *in = g->instances.data[i];
-        if (!in->dirty) continue;
+        if (!in->due) continue;
         if (in->mode == KLY_SKINNING_DUAL_QUATERNION) {
             KlyDualQuat *dq = (KlyDualQuat *)kly_alloc(sizeof(KlyDualQuat) * in->joint_count);
             for (uint32_t j = 0; j < in->joint_count; j++) dq[j] = kly_dual_quat_from_mat4(in->pal[j]);
@@ -242,10 +252,11 @@ uint32_t kly_skin_gpu_execute(KlySkinGpu *g) {
     /* 2. skinning */
     for (uint32_t i = 0; i < g->instances.len; i++) {
         KlySkinInstance *in = g->instances.data[i];
-        if (!in->dirty) continue;
+        if (!in->due) continue;
         kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->palette, KLY_RHI_ACCESS_TRANSFER_WRITE, KLY_RHI_ACCESS_COMPUTE_READ, false }));
         kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->weights, KLY_RHI_ACCESS_TRANSFER_WRITE, KLY_RHI_ACCESS_COMPUTE_READ, false }));
-        kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->zb.vertices, READS,
+        /* (the first time also after the zone's upload copy) */
+        kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->zb.vertices, READS | (in->first ? KLY_RHI_ACCESS_TRANSFER_WRITE : 0u),
                                           KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE, false }));
         kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->prev, READS, KLY_RHI_ACCESS_COMPUTE_WRITE, true }));
     }
@@ -254,7 +265,7 @@ uint32_t kly_skin_gpu_execute(KlySkinGpu *g) {
     kly_cmd_bind_pipeline(cmd, g->pipeline);
     for (uint32_t i = 0; i < g->instances.len; i++) {
         KlySkinInstance *in = g->instances.data[i];
-        if (!in->dirty) continue;
+        if (!in->due) continue;
         SkinPush pc = {
             .rest = kly_rhi_buffer_bindless(g->rhi, in->rest),
             .skin = in->skin.id ? kly_rhi_buffer_bindless(g->rhi, in->skin) : KLY_BINDLESS_NONE,
@@ -272,8 +283,10 @@ uint32_t kly_skin_gpu_execute(KlySkinGpu *g) {
         };
         kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
         kly_cmd_dispatch(cmd, (in->vertex_count + 63) / 64, 1, 1);
+        if (in->first) kly_renderer_zone_set_hidden(in->zone, false); /* skinned: views may draw it */
         in->first = false;
         in->dirty = false;
+        in->due = false;
         kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->zb.vertices, KLY_RHI_ACCESS_COMPUTE_WRITE, READS, false }));
         kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->prev, KLY_RHI_ACCESS_COMPUTE_WRITE, READS, false }));
         kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->zb.clusters, KLY_RHI_ACCESS_TRANSFER_WRITE, READS, false }));

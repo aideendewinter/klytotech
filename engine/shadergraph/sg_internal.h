@@ -192,7 +192,13 @@ void sg_format_float(float v, char *buf, size_t cap);
 
 /* ---- codegen (sg_codegen.c) ---- */
 
-bool sg_generate(const KlyGraph *g, KlyShaderGraphOutput *out, bool validated);
+/* A node preview's module: that node output's value as an unlit colour
+ * (sg_generate with a preview, kly_shader_graph_preview_generate). */
+typedef struct SgPreviewReq {
+    KlyGraphId node;
+    const char *pin;
+} SgPreviewReq;
+bool sg_generate(const KlyGraph *g, KlyShaderGraphOutput *out, bool validated, const SgPreviewReq *preview);
 void sg_register_rules(KlyGraphType *t);
 
 /* ---- compile (sg_compile.c) ---- */
