@@ -119,10 +119,18 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 
 **Platforms**
 - macOS (MoltenVK) builds but is untested.
-- Under WSLg's X server (`DISPLAY=:0` on WSL2), switching a window to full
-  screen drops the X connection and Xlib exits the process; Xvfb and real
-  desktops are unaffected as far as tested. Not investigated further (SDL3 /
-  Xwayland interaction).
+- WSLg (WSL2's Weston + Xwayland): a real X11 full-screen switch makes
+  Weston's RDP rail shell crash (`/mnt/wslg/stderr.log`: weston "terminated
+  with signal 11"), which drops every X client. The platform emulates full
+  screen there with a borderless window over the display
+  (`KLY_NATIVE_FULLSCREEN=1` asks for the real one); a window destroyed while
+  WSLg still has an update pending for it has been seen to crash Weston the
+  same way. SDL's Wayland backend on WSLg hangs presenting, so it isn't used.
+- A display server that drops the connection no longer ends the process
+  (Xlib's IO error and exit handlers are replaced): `kly_platform_display_lost`
+  and a `KLY_EVENT_QUIT` report it, but the windows and SDL's video state are
+  abandoned (Xlib can't take more requests), so a new platform in the same
+  process starts out lost too, and the runtime doesn't reconnect.
 - The Windows windowed CI job (lavapipe through jakoch/install-vulkan-sdk-action)
   has not had a run yet; locally, Windows test executables started through WSL
   interop run in session 0 (no visible desktop), where the NVIDIA driver fails
