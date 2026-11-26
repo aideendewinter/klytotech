@@ -743,8 +743,10 @@ into vertex arrays with JOINTS_0/WEIGHTS_0, inverse binds, sparse morph
 targets, materials and RGBA8 textures; edits re-sum only the touched
 vertices and report what changed. Given a job system, a bake pushes
 garments out, builds morph targets and hashes its output on the workers
-(the same bytes as on one thread). Skin uses two material parameters
-(`KlyMaterialDesc.wrap`, `.toon`). Long hair, locs, braids and ponytails
+(the same bytes as on one thread); interactive bakes (a slider being
+dragged) leave the live shapes' garment push-out in creases to a
+refinement that runs in the background and lands the full bake's bytes.
+Skin uses two material parameters (`KlyMaterialDesc.wrap`, `.toon`). Long hair, locs, braids and ponytails
 are guide strands with a strand rig (bone chains under Head) and the
 geometry that follows them: alpha-tested cards with a procedural strand
 texture (coverage-preserving mips; dithered under temporal AA) for loose hair, tubes for braids and
