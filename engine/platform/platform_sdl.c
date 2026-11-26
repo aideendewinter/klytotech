@@ -150,8 +150,10 @@ static bool fullscreen_emulated(void) {
     if (!drv || strcmp(drv, "x11") != 0) return false;
     const char *native = getenv("KLY_NATIVE_FULLSCREEN");
     if (native && native[0] && strcmp(native, "0") != 0) return false;
-    const char *wsl = getenv("WSL_DISTRO_NAME"), *wl = getenv("WAYLAND_DISPLAY");
-    return wsl && wsl[0] && wl && wl[0] && access("/mnt/wslg", F_OK) == 0;
+    /* WSLg's Xwayland is display :0 (an Xvfb started under WSL is another) */
+    const char *wsl = getenv("WSL_DISTRO_NAME"), *wl = getenv("WAYLAND_DISPLAY"), *x = getenv("DISPLAY");
+    bool wslg_x = x && (strcmp(x, ":0") == 0 || strcmp(x, ":0.0") == 0);
+    return wslg_x && wsl && wsl[0] && wl && wl[0] && access("/mnt/wslg", F_OK) == 0;
 }
 #else
 static void guard_x11(SDL_Window *sdl) { (void)sdl; }
