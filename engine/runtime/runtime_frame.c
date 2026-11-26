@@ -337,6 +337,7 @@ bool kly_runtime_render_offscreen(KlyRuntime *rt, uint32_t width, uint32_t heigh
     KlyRuntimeFrameView cv;
     RtFrame f;
     HookCtx hc;
+    if (rt->render) rt_apply_pending_settings(rt); /* a capture shows the settings as they are now */
     if (!frame_for(rt, width, height, &cv, &f, &hc)) return false;
     bool ok = rt_render_offscreen(rt->render, &f, rgba);
     if (ok) kly_stream_present(rt->stream, rt->dt);
@@ -350,6 +351,7 @@ bool kly_runtime_render_to_texture(KlyRuntime *rt, KlyTexture target, bool exter
     KlyRuntimeFrameView cv;
     RtFrame f;
     HookCtx hc;
+    rt_apply_pending_settings(rt); /* a capture shows the settings as they are now */
     if (!frame_for(rt, td->width, td->height, &cv, &f, &hc)) return false;
     /* the first frame into a texture finds it in no layout yet */
     bool first = !kly_map_has(&rt->render_targets, target.id);

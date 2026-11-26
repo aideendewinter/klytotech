@@ -525,7 +525,10 @@ void kly_runtime_run_ticks(KlyRuntime *rt, uint64_t count);
 uint32_t kly_runtime_frame(KlyRuntime *rt, double frame_dt_s);
 /* Frame boundary work alone: pending settings (including display.window_mode
  * for KlyRuntimeDesc.window, and the stream's HLOD threshold from
- * render.hlod.distance), module reloads, audio. */
+ * render.hlod.distance), module reloads, audio. Captures
+ * (kly_runtime_render_offscreen, _render_to_texture) apply the pending
+ * settings themselves, the same way, so they need no boundary for that;
+ * kly_runtime_present does not (kly_runtime_frame runs the boundary). */
 void kly_runtime_frame_boundary(KlyRuntime *rt);
 /* Shortest frame display.frame_cap allows, in nanoseconds (0 = no cap):
  * frame loops sleep out the rest (presentation only). */
@@ -724,12 +727,19 @@ bool kly_runtime_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uin
  * what was loaded before it (deterministic captures). */
 void kly_runtime_wait_resident(KlyRuntime *rt);
 /* Renders view 0 into an offscreen RGBA8 target and reads it back into
- * rgba (width * height * 4 bytes). False without a renderer. */
+ * rgba (width * height * 4 bytes). False without a renderer. Settings
+ * still pending (options-screen changes, next-frame settings such as
+ * render.aa.mode or display.render_scale, and what derives from them)
+ * apply first, exactly as at a frame boundary: a capture shows the
+ * settings as they are now. Nothing else of the boundary runs (module
+ * reloads, asset and shader-graph swaps: kly_runtime_wait_shaders), and
+ * the simulation is untouched (settings are presentation). */
 bool kly_runtime_render_offscreen(KlyRuntime *rt, uint32_t width, uint32_t height, uint8_t *rgba);
 /* Renders view 0 into `target`, a texture of the runtime's RHI
  * (kly_runtime_rhi) in the renderer's colour format (RGBA8 without a
  * window) with COLOR_TARGET or TRANSFER_DST usage, at its size: the frame
- * is copied into it on the GPU, without a CPU readback. With `external`
+ * is copied into it on the GPU, without a CPU readback. Pending settings
+ * apply first, as for kly_runtime_render_offscreen. With `external`
  * the texture is shared with another process (kly_rhi_texture_create_
  * exportable): it is taken back from it before the frame and handed to
  * it afterwards (kly_cmd_external_acquire / _release, GENERAL layout);

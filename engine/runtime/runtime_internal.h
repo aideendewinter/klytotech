@@ -420,6 +420,9 @@ void rt_zone_static_instances(const KlyRuntime *rt, KlyWorld *w, KlyIVec3 anchor
  * for the jobs and drops what is pending. */
 bool rt_zone_recook(KlyRuntime *rt, uint64_t zone_key);
 void rt_zone_recook_poll(KlyRuntime *rt);
+/* Pending settings (options screen, next-frame queue, display settings):
+ * the frame boundary and captures (runtime.c). */
+void rt_apply_pending_settings(KlyRuntime *rt);
 void rt_zone_recook_stats(const KlyRuntime *rt, uint32_t *done, uint32_t *pending);
 void rt_zone_recook_shutdown(KlyRuntime *rt);
 void rt_implicit_load(KlyRuntime *rt, RtWorld *rw, KlyZoneRef ref);

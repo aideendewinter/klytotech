@@ -57,6 +57,10 @@ ID (`w:Main/x+0003.y-0001.z+0000`).
 9. State digest when recording or verifying.
 
 Rendering, settings application and module reloads happen between ticks.
+Pending settings apply at the frame boundary and, the same way, before a
+capture (`kly_runtime_render_offscreen`, `kly_runtime_render_to_texture`),
+so a capture always shows the settings as they are; settings are
+presentation and never part of the state digest.
 
 ## Animation, timelines and cameras
 

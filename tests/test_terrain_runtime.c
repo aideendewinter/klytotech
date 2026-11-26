@@ -419,7 +419,6 @@ KLY_TEST(terrain_runtime_windowed_display_settings) {
     for (int i = 0; i < 3; ++i) {
         px[i] = kly_alloc(W * H * 4);
         KLY_REQUIRE(kly_setting_set_float(set, "render.foliage.density", density[i]));
-        kly_runtime_frame_boundary(rt);
         kly_runtime_wait_resident(rt); /* captures show what is loaded */
         KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px[i]));
     }
