@@ -519,10 +519,12 @@ static void hide_batched_static_mesh(int variant) {
     KlyTransform *pt = kly_get_mut(ecs, kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID), KlyTransform);
     pt->pos = kly_v3(6, 0.2f, 16.5f);
     pt->rot = kly_quat_identity();
-    /* no temporal effects: frames at one tick are then identical */
+    /* no temporal effects: frames at one tick are then identical (render
+     * settings apply at a frame boundary) */
     KlySettings *set = kly_runtime_settings(rt);
     KLY_REQUIRE(kly_setting_set_enum(set, "render.aa.mode", "fxaa"));
     KLY_REQUIRE(kly_setting_set_bool(set, "render.post.auto_exposure", false));
+    kly_runtime_frame_boundary(rt);
     kly_runtime_run_ticks(rt, 20);
     KlyEntity frame = kly_entity_by_guid(ecs, guid);
     KLY_REQUIRE(frame != 0);
@@ -569,15 +571,13 @@ static void hide_batched_static_mesh(int variant) {
     /* cooked hideable from the start: no recook */
     KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).static_recooks, variant == HIDE_RECOOK ? 1 : 0);
     KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).static_recooks_pending, 0);
+    /* frames of one tick are identical: shown again is the first frame,
+     * byte for byte (after a recook too), and hiding changes the frame */
     uint32_t hidden = frame_diff(px[0], px[1], W * H), back = frame_diff(px[0], px[2], W * H);
-    /* frames of one tick still differ in a few pixels (about 50 here), so
-     * the hidden frame has to stand out against that; after a recook the
-     * frames are noisier (a few hundred pixels, the swapped batch's
-     * textures streaming), so there the counters above are what holds */
-    bool noisy = variant == HIDE_RECOOK;
-    if (hidden < 150 || (!noisy && back * 3 >= hidden)) fprintf(stderr, "    hidden: %u pixels changed, shown again: %u\n", hidden, back);
-    KLY_EXPECT(hidden >= 150);
-    if (!noisy) KLY_EXPECT(back * 3 < hidden);
+    bool same = memcmp(px[0], px[2], W * H * 4) == 0;
+    if (hidden < 80 || !same) fprintf(stderr, "    hidden: %u pixels changed, shown again: %u (%s)\n", hidden, back, same ? "identical" : "differs");
+    KLY_EXPECT(hidden >= 80);
+    KLY_EXPECT(same);
     for (int i = 0; i < 3; ++i) kly_free(px[i]);
     kly_runtime_destroy(rt);
 }
@@ -724,4 +724,118 @@ KLY_TEST(example_instances_moving_meshes_across_entities) {
     kly_free(a);
     kly_free(b);
     kly_runtime_destroy(rt);
+}
+
+/* Rendering is a function of the scene and the frame sequence: two runtimes
+ * playing the same ticks and drawing the same frames (resident textures and
+ * uploads waited for) give the same bytes, with the default settings'
+ * temporal effects (TAA jitter and history, auto exposure, AO and fog
+ * noise) included. The simulation state is the same in both, and the same
+ * after drawing as before. */
+static uint64_t render_run(const char *name, uint8_t **frames, int count, uint32_t w, uint32_t h, uint64_t *state) {
+    char root[512];
+    rf_copy_example(rf_dir(name, root, sizeof root));
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .renderer = true, .cook_assets = true });
+    if (!rt) return 0;
+    if (!kly_runtime_renderer(rt) || !kly_runtime_new_game(rt)) {
+        kly_runtime_destroy(rt);
+        return 0;
+    }
+    kly_runtime_wait_shaders(rt);
+    /* the hall towards the gallery door: the greeter, the swing door, the crate */
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyTransform *pt = kly_get_mut(ecs, kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID), KlyTransform);
+    pt->rot = kly_quat_axis_angle(kly_v3(0, 1, 0), -KLY_PI * 0.4f);
+    kly_runtime_run_ticks(rt, 20);
+    KlyStateDigest d = { 0 };
+    kly_runtime_digest(rt, 0, &d);
+    uint64_t before = d.hash;
+    uint64_t sum = 0;
+    for (int f = 0; f < count; ++f) {
+        if (f % 2) kly_runtime_tick(rt); /* some frames at one tick, some a tick apart */
+        kly_runtime_wait_resident(rt);
+        KLY_EXPECT(kly_runtime_render_offscreen(rt, w, h, frames[f]));
+        sum = kly_hash_combine(sum, kly_hash_bytes(frames[f], (size_t)w * h * 4, 0));
+    }
+    /* the same ticks without drawing: the state the frames left */
+    kly_runtime_digest(rt, 0, &d);
+    *state = kly_hash_combine(before, d.hash);
+    kly_digest_free(&d);
+    kly_runtime_destroy(rt);
+    return sum;
+}
+
+KLY_TEST(example_renders_the_same_bytes_in_two_runtimes) {
+    enum { W = 128, H = 72, F = 8 };
+    uint8_t *a[F], *b[F];
+    for (int f = 0; f < F; ++f) a[f] = kly_alloc(W * H * 4), b[f] = kly_alloc(W * H * 4);
+    uint64_t sa, sb;
+    uint64_t ha = render_run("jac-same-a", a, F, W, H, &sa);
+    if (!ha) {
+        fprintf(stderr, "    note: no Vulkan device, render determinism test skipped\n");
+    } else {
+        uint64_t hb = render_run("jac-same-b", b, F, W, H, &sb);
+        uint32_t differ = 0, changed = 0;
+        for (int f = 0; f < F; ++f) {
+            uint32_t px = 0;
+            for (uint32_t i = 0; i < W * H * 4; ++i) px += a[f][i] != b[f][i];
+            if (px) fprintf(stderr, "    frame %d: %u bytes differ\n", f, px);
+            differ += px != 0;
+            if (f) changed += memcmp(a[f], a[f - 1], W * H * 4) != 0;
+        }
+        fprintf(stderr, "    note: %d frames %016llx / %016llx (%u differ from the frame before)\n", F, (unsigned long long)ha,
+                (unsigned long long)hb, changed);
+        KLY_EXPECT_EQ_INT(differ, 0);
+        KLY_EXPECT_EQ_U64(ha, hb);
+        KLY_EXPECT_EQ_U64(sa, sb);
+        KLY_EXPECT(changed > 0); /* TAA: the jitter sequence moves the image */
+    }
+    for (int f = 0; f < F; ++f) kly_free(a[f]), kly_free(b[f]);
+}
+
+/* Drawing never changes the simulation: the per-tick state digests of a
+ * walk from the hall into the gallery (zones streaming in and out, HLOD
+ * fades) are the same without a renderer, drawing every other tick, and
+ * drawing twice every third tick, on 0, 1 and 4 workers. */
+static void walk_digests(const char *name, uint32_t workers, bool renderer, int every, int frames, uint64_t *out, int ticks) {
+    char root[512];
+    rf_copy_example(rf_dir(name, root, sizeof root));
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = workers, .settings_path = "",
+                                                           .renderer = renderer, .cook_assets = true });
+    KLY_REQUIRE(rt != NULL);
+    KLY_REQUIRE(kly_runtime_new_game(rt));
+    bool draw = renderer && kly_runtime_renderer(rt);
+    enum { W = 64, H = 36 };
+    uint8_t *px = kly_alloc(W * H * 4);
+    KlyStateDigest d = { 0 };
+    rf_key(rt, KLY_KEY_D, true);
+    for (int t = 0; t < ticks; ++t) {
+        kly_runtime_tick(rt);
+        for (int f = 0; draw && t % every == 0 && f < frames; ++f) KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+        kly_runtime_digest(rt, 0, &d);
+        out[t] = d.hash;
+    }
+    kly_digest_free(&d);
+    kly_free(px);
+    kly_runtime_destroy(rt);
+}
+
+KLY_TEST(example_rendering_leaves_the_simulation_alone) {
+    enum { T = 240 };
+    uint64_t *a = kly_alloc(sizeof(uint64_t) * T), *b = kly_alloc(sizeof(uint64_t) * T), *c = kly_alloc(sizeof(uint64_t) * T);
+    walk_digests("jac-sim-none", KLY_RUNTIME_NO_THREADS, false, 1, 0, a, T);
+    walk_digests("jac-sim-one", 1, true, 2, 1, b, T);
+    walk_digests("jac-sim-two", 4, true, 3, 2, c, T);
+    int first_b = -1, first_c = -1;
+    for (int t = 0; t < T; ++t) {
+        if (first_b < 0 && a[t] != b[t]) first_b = t;
+        if (first_c < 0 && a[t] != c[t]) first_c = t;
+    }
+    if (first_b >= 0 || first_c >= 0) fprintf(stderr, "    digests differ from tick %d (every other tick) / %d (twice every third)\n", first_b, first_c);
+    KLY_EXPECT_EQ_INT(first_b, -1);
+    KLY_EXPECT_EQ_INT(first_c, -1);
+    kly_free(a);
+    kly_free(b);
+    kly_free(c);
 }
