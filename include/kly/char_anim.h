@@ -75,7 +75,8 @@
  * since other bones' offsets are the body's proportions. A second source
  * bone for the same target ("Spine3" after "Spine2") is unmapped, and its
  * motion folded (KlyCharRetargetDesc.bake). Limb-length correction and
- * foot planting are options (KlyCharRetargetDesc.limb_length, .foot_ik). */
+ * foot and hand planting are options (KlyCharRetargetDesc.limb_length,
+ * .foot_ik, .hand_ik). */
 #ifndef KLY_CHAR_ANIM_H
 #define KLY_CHAR_ANIM_H
 
@@ -119,17 +120,24 @@ void kly_char_bake_morph_weights(const KlyCharBake *b, float *out);
  *
  * Runs on a posed skeleton, after animation, in simulation ticks (the
  * runtime does it for every character entity; KlyRuntime docs):
- * - Legs: thighs and shins are round cones with the inner radii the bake
- *   measured (KlyCharCollider kind LEG; the legs just touch at rest). When
- *   a pose crosses the legs, each overlapping pair is pushed apart by
- *   turning the legs about the hip (thigh) or knee (shin), half each, the
- *   bones below following. Deterministic, a pure function of the pose.
+ * - Legs: thighs and shins are round cones fitted to the inner side of
+ *   the skin, the feet two cones each (KlyCharCollider kind LEG; the legs
+ *   just touch at rest). When a pose crosses or presses the legs, each
+ *   overlapping pair is pushed apart by turning the legs about the hip
+ *   (thigh) or knee (shin, foot), half each, the bones below following; a
+ *   planted foot (its ankle near its rest height) is brought back by
+ *   two-bone IK after each pass (crossed ankles that can't clear give way
+ *   at the end). How hard they pressed drives the "legsPress" pose
+ *   corrective (kly_char_secondary_legs_press). Deterministic, a pure
+ *   function of the pose.
  * - Hair: each strand (KlyCharStrand) is a verlet chain (kly/anim_chain.h)
  *   in world space, hanging from the head with gravity, damping and a pull
  *   back to its styled shape, kept out of the body's hair capsules (head,
- *   neck, shoulders, upper back, moved by their bones); its bones are then
- *   turned onto the simulated points. The state lives in the
- *   KlyCharSecondary (not in saves: hair starts at rest after a load).
+ *   neck, shoulders, upper back, arms and hands, moved by their bones);
+ *   its bones are then turned onto the simulated points. The state lives
+ *   in the KlyCharSecondary: it is simulation state, so the runtime puts it
+ *   in save games (kly_char_secondary_save / _load) and carries it over to
+ *   the next bake's (kly_char_secondary_take_state) instead of resetting.
  * `models` are the skeleton's bone model matrices (kly_char_bake_skeleton
  * order: bone = joint index), changed in place; `world` the entity's
  * transform. Bakes without strands or leg colliders skip those parts. */
@@ -147,10 +155,29 @@ void kly_char_secondary_destroy(KlyCharSecondary *s);
 /* The next step puts the hair at rest on the current pose. */
 void kly_char_secondary_reset(KlyCharSecondary *s);
 uint32_t kly_char_secondary_strands(const KlyCharSecondary *s);
+/* Takes the hair's state from another secondary (the previous bake's):
+ * strands that match (same strand count and joints per strand) keep their
+ * points and velocities, re-seated on this bake's segment lengths (each
+ * segment keeps its direction), so a re-bake moves the hair smoothly from
+ * where it was. Returns false (nothing taken, the next step starts at
+ * rest) when the strands don't match or `from` hasn't started. */
+bool kly_char_secondary_take_state(KlyCharSecondary *s, const KlyCharSecondary *from);
+/* The simulation state (whether it started; every strand's points and
+ * previous points, bit exact) for save games. Loading checks the strand
+ * layout and leaves the state alone (returning false) when it differs. */
+struct KlyBinWriter;
+struct KlyBinReader;
+void kly_char_secondary_save(const KlyCharSecondary *s, struct KlyBinWriter *w);
+bool kly_char_secondary_load(KlyCharSecondary *s, struct KlyBinReader *r);
 /* One tick (dt seconds). Returns KLY_CHAR_SECONDARY_* for what it moved. */
 uint32_t kly_char_secondary_step(KlyCharSecondary *s, KlyMat4 *models, uint32_t bone_count, KlyMat4 world, float dt);
 /* Deepest overlap of the two legs' cones in a pose (metres, 0 = apart). */
 float kly_char_leg_overlap(const KlyCharSecondary *s, const KlyMat4 *models, uint32_t bone_count);
+/* How hard the legs pressed together in the last step's pose (0..1, the
+ * overlap the separation resolved over 12 mm): the weight of the bake's
+ * "legsPress" pose corrective (the inner thighs and knees flattened where
+ * they meet), which the runtime sets every tick. */
+float kly_char_secondary_legs_press(const KlyCharSecondary *s);
 
 /* ---- retargeting ---- */
 
@@ -183,22 +210,39 @@ typedef struct KlyCharRetargetDesc {
      * between mapped ones (its motion folded into the nearest mapped
      * ancestor, so the bones below keep their orientation and the joints
      * their place), finger segments the source lacks (they curl with the
-     * finger's mapped segment, distal joints at two thirds), and the leg
-     * options below. Set to force it. */
+     * finger's mapped segments: with two of them, in the ratio of their
+     * angles in each sample; with one, distal joints at two thirds), and
+     * the limb options below. A bent folded chain (say a source spine with
+     * a bone more than the target's) turns the folded bone's parent too, so
+     * the joint below the chain lands exactly on the source's chord point
+     * (scaled by the two chains' rest lengths). Set to force it. */
     bool bake;
-    /* Limb-length correction: the legs are solved with two-bone IK
-     * (keeping the knee's bend plane and the foot's orientation) so each
-     * ankle reaches the source's ankle position scaled by the hip-height
-     * ratio, whatever the two skeletons' leg proportions. */
+    /* Limb-length correction: the legs and arms are solved with two-bone
+     * IK (keeping the knee's or elbow's bend plane and the foot's or hand's
+     * orientation) so each ankle and wrist reaches the source's position
+     * scaled by the hip-height ratio, whatever the two skeletons' limb
+     * proportions. */
     bool limb_length;
-    /* Foot planting (implies limb_length): a source foot low (within
+    /* Foot planting (implies limb_length): a source ankle low (within
      * contact_height of its lowest point) and slow (horizontal speed under
      * contact_speed) is in contact; through each contact the target ankle
-     * holds the contact's mean position, eased in and out over 80 ms.
-     * Deterministic: decided from the samples alone. */
+     * holds the contact's mean position, eased in and out over 80 ms. The
+     * toes (ToeBase) get contacts of their own the same way: while a toe is
+     * held and its ankle isn't (the heel lifting), the ankle swings about
+     * the held toe and the foot rolls onto it (heel-to-toe roll), the toe
+     * keeping its orientation. Deterministic: decided from the samples
+     * alone. A source channel "contact:<joint>" (index 0; LeftFoot,
+     * RightToeBase, LeftHand, ...) replaces the detection for that joint:
+     * contact where its value is above 0.5. */
     bool foot_ik;
+    /* Hand planting (implies limb_length), the same machinery: a source
+     * wrist slow (3D speed under contact_speed; 0 = 10% of the hip height
+     * per second) for at least contact_time (0 = 150 ms) is in contact (a
+     * hand on a prop or surface) and the target wrist holds still there. */
+    bool hand_ik;
     float contact_height;  /* source metres; 0 = 5% of the source's hip height */
-    float contact_speed;   /* source m/s; 0 = 25% of the hip height per second */
+    float contact_speed;   /* source m/s; 0 = 25% of the hip height per second (hands 10%) */
+    float contact_time;    /* hands: shortest contact, seconds; 0 = 0.15 */
     bool no_finger_curl;   /* leave unmapped finger segments at rest */
 } KlyCharRetargetDesc;
 
@@ -209,6 +253,9 @@ typedef struct KlyCharRetargetReport {
     uint32_t bones_folded;       /* mapped bones that took an unmapped chain's motion */
     uint32_t fingers_curled;     /* finger segments driven by another segment's curl */
     uint32_t contact_samples;    /* samples with a planted foot (both feet summed) */
+    uint32_t toe_contact_samples;  /* samples with a planted toe */
+    uint32_t hand_contact_samples; /* samples with a planted hand */
+    uint32_t finger_shares_observed; /* curled segments whose share came from the source's own segments */
 } KlyCharRetargetReport;
 
 /* out (uninitialised) = src with bone and morph channels renamed and

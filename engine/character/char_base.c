@@ -60,6 +60,15 @@ static void put_target(KlyBinWriter *w, const CharBase *b, const CharTarget *t) 
     kly_bin_u8(w, t->kind);
     kly_bin_f32(w, t->at);
     kly_bin_f32(w, t->deye);
+    if (t->kind == TK_CORRECTIVE) {
+        kly_bin_u8(w, t->drv_n);
+        for (uint32_t k = 0; k < t->drv_n; ++k) {
+            kly_bin_u8(w, (uint8_t)t->drv[k]);
+            kly_bin_f32(w, t->drv_lo[k]);
+            kly_bin_f32(w, t->drv_peak[k]);
+            kly_bin_f32(w, t->drv_hi[k]);
+        }
+    }
     put_v3s(w, t->dj, J_COUNT);
     put_v3s(w, t->dl, L_COUNT);
     kly_bin_u32(w, t->count);
@@ -213,9 +222,22 @@ static bool get_target(KlyBinReader *r, CharBase *b, bool anatomy) {
     t.kind = kly_bin_read_u8(r);
     t.at = kly_bin_read_f32(r);
     t.deye = kly_bin_read_f32(r);
-    if (r->failed || param < -1 || param >= SP_COUNT || t.kind > TK_ANATOMY_VULVA || !isfinite(t.at) || !isfinite(t.deye))
+    if (r->failed || param < -1 || param >= SP_COUNT || t.kind > TK_CORRECTIVE || !isfinite(t.at) || !isfinite(t.deye))
         return false;
-    if ((t.kind >= TK_ANATOMY_CHEST) != anatomy) return false;
+    if (TK_IS_ANATOMY(t.kind) != anatomy) return false;
+    if (t.kind == TK_CORRECTIVE) {
+        t.drv_n = kly_bin_read_u8(r);
+        if (r->failed || t.drv_n < 1 || t.drv_n > 2) return false;
+        for (uint32_t k = 0; k < t.drv_n; ++k) {
+            uint8_t e = kly_bin_read_u8(r);
+            t.drv[k] = (int8_t)e;
+            t.drv_lo[k] = kly_bin_read_f32(r);
+            t.drv_peak[k] = kly_bin_read_f32(r);
+            t.drv_hi[k] = kly_bin_read_f32(r);
+            if (r->failed || e >= KLY_CHAR_EXPRESSION_COUNT || !isfinite(t.drv_lo[k]) || !isfinite(t.drv_peak[k]) || !isfinite(t.drv_hi[k]))
+                return false;
+        }
+    }
     if (t.side < -1 || t.side > 1) return false;
     t.param = (int16_t)param;
     if (!get_v3s(r, t.dj, J_COUNT) || !get_v3s(r, t.dl, L_COUNT)) return false;

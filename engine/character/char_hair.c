@@ -11,7 +11,10 @@
  * than cards. Strip vertices are skinned to their guides' bones, never to
  * the body; on a body the guides start at their roots (bound to the scalp
  * like any attachment) and are pushed out of the body's capsules at rest.
- * Short, curly and coily styles stay shells (char_attach.c).
+ * Short, curly and coily styles are shells (char_attach.c) on short
+ * guides: the cap's outer layer is skinned to them by its depth, so it
+ * springs as the guides lag (a spring shell); a bun is a knot on a guide
+ * of its own, swinging about its root. Those guides are stiffer.
  *
  * Colliders: capsules (round cones) measured from the baked body around
  * the head, neck, shoulders and upper back (hair), and the thighs and
@@ -107,6 +110,7 @@ static void add_strip(HairRig *r, int kind, uint32_t g0, uint32_t g1, float wg, 
 /* Guides and strips of a hair style; false when the style has none. */
 bool hair_rig_build(const CharBase *b, const KlyCharHair *h, HairRig *out) {
     memset(out, 0, sizeof *out);
+    out->bun = -1;
     const CharBody *bd = &b->body0;
     KlyVec3 hc = bd->land[L_HEAD_CENTER];
     float length = cm_saturate(h->length), volume = cm_saturate(h->volume);
@@ -210,10 +214,90 @@ bool hair_rig_build(const CharBase *b, const KlyCharHair *h, HairRig *out) {
         out->radius = 0.012f;
         break;
     }
+    case KLY_CHAR_HAIR_SHORT:
+    case KLY_CHAR_HAIR_CURLY:
+    case KLY_CHAR_HAIR_COILY: {
+        /* short guides straight out of the scalp, on the crown and around
+         * the back and sides (not over the face) */
+        float depth = h->style == KLY_CHAR_HAIR_SHORT ? 0.005f + 0.014f * volume
+                      : h->style == KLY_CHAR_HAIR_CURLY ? 0.012f + 0.028f * volume : 0.030f + 0.050f * volume;
+        static const float dirs[][2] = { { 0.0f, 1.45f }, { -0.55f, 0.85f }, { 0.55f, 0.85f }, { 1.0f, 0.75f }, { -1.0f, 0.4f },
+                                         { 1.0f, 0.4f }, { -0.5f, 0.25f }, { 0.5f, 0.25f }, { 0.0f, 0.95f } };
+        for (size_t k = 0; k < KLY_ARRAY_COUNT(dirs); ++k) {
+            float a = dirs[k][0] * KLY_PI, e = dirs[k][1];
+            KlyVec3 dir = kly_v3_norm(kly_v3(cm_sin(a) * cm_cos(e), cm_sin(e), -cm_cos(a) * cm_cos(e))), root;
+            if (!body_ray(bd, kly_v3(hc.x, hc.y, hc.z - 0.01f), dir, GB(G_HEAD), 0.2f, &root)) continue;
+            float len = fmaxf(1.4f * depth, 0.03f);
+            for (int i = 0; i < HAIR_PTS; ++i) pts[i] = kly_v3_add(root, kly_v3_scale(dir, len * (float)i / (float)(HAIR_PTS - 1)));
+            add_guide(b, out, pts);
+        }
+        out->shell = out->guides.len > 0;
+        out->shell_depth = depth;
+        out->bun = -1;
+        out->radius = 0.004f;
+        out->stiffness = 0.35f;
+        break;
+    }
+    case KLY_CHAR_HAIR_BUN: {
+        KlyVec3 o = kly_v3(hc.x, hc.y + 0.04f, hc.z), dir = kly_v3_norm(kly_v3(0, 0.5f, -1)), root;
+        if (!body_ray(bd, o, dir, GB(G_HEAD), 0.2f, &root)) break;
+        /* the knot attach_hair puts there, on one guide through it */
+        float r = 0.030f + 0.014f * volume;
+        out->bun_c = kly_v3_add(root, kly_v3_scale(dir, r * 0.7f));
+        out->bun_r = r;
+        for (int i = 0; i < HAIR_PTS; ++i) pts[i] = kly_v3_add(root, kly_v3_scale(dir, 2.0f * r * (float)i / (float)(HAIR_PTS - 1)));
+        out->bun = (int32_t)add_guide(b, out, pts);
+        out->shell = false;
+        out->radius = 0.004f;
+        out->stiffness = 0.5f;
+        break;
+    }
     default: break;
     }
     KLY_UNUSED(head_out);
-    return out->guides.len > 0 && out->strips.len > 0;
+    return out->guides.len > 0 && (out->strips.len > 0 || out->shell || out->bun >= 0);
+}
+
+void hair_shell_skin(const HairRig *rig, const KlyVec3 *tp, const CharBind *bind, uint32_t first_joint, CharPart *part) {
+    if (!rig->shell && rig->bun < 0) return;
+    for (uint32_t i = 0; i < part->p.len; ++i) {
+        KlyVec3 q = tp[i];
+        int32_t g = -1, pt = 0;
+        float w = 0;
+        if (rig->bun >= 0) {
+            /* the knot: all on the bun's first bone */
+            if (kly_v3_dist(q, rig->bun_c) > 1.35f * rig->bun_r) continue;
+            g = rig->bun, pt = 0, w = 1.0f;
+        } else {
+            /* the nearest guide point; the outer layer moves with it */
+            float best = 1e9f;
+            for (uint32_t k = 0; k < rig->guides.len; ++k)
+                for (int j = 0; j < HAIR_PTS; ++j) {
+                    float d = kly_v3_len2(kly_v3_sub(q, rig->guides.data[k].p[j]));
+                    if (d < best) best = d, g = (int32_t)k, pt = j;
+                }
+            float h = bind && bind[i].kind == 0 ? bind[i].off.x : 0.0f;
+            /* far from every guide (the face's edge): stays on the head */
+            w = 0.85f * cm_saturate(h / fmaxf(rig->shell_depth, 1e-3f)) * cm_smoothstep(0.09f, 0.05f, sqrtf(best));
+        }
+        if (g < 0 || w <= 0) continue;
+        uint32_t bone = first_joint + (uint32_t)g * HAIR_BONES + (uint32_t)KLY_MIN(pt / HAIR_STEP, HAIR_BONES - 1);
+        CharSkinW *s = &part->skin.data[i];
+        int slot = 0;
+        for (int k = 1; k < 4; ++k)
+            if (s->w[k] < s->w[slot]) slot = k;
+        float rest = 0;
+        for (int k = 0; k < 4; ++k) {
+            if (k == slot) continue;
+            s->w[k] *= 1.0f - w;
+            rest += s->w[k];
+        }
+        s->j[slot] = (uint16_t)bone;
+        s->w[slot] = w;
+        float sum = rest + w;
+        if (sum > 0)
+            for (int k = 0; k < 4; ++k) s->w[k] /= sum;
+    }
 }
 
 /* ---- the body's colliders ---- */
@@ -227,16 +311,24 @@ static float seg_t(KlyVec3 p, KlyVec3 a, KlyVec3 b) {
 typedef struct Measure {
     double sum[2];
     uint32_t n[2];
+    float max[2];
 } Measure;
 
-/* Mean distance of selected body vertices to segment ab, near each end
- * (t < 0.5 and t >= 0.5). */
+/* Mean (and largest) distance of selected body vertices to segment ab,
+ * near each end (t < 0.5 and t >= 0.5). */
 static void measure_add(Measure *m, KlyVec3 p, KlyVec3 a, KlyVec3 b) {
     float t = seg_t(p, a, b);
     float d = kly_v3_dist(p, kly_v3_lerp(a, b, t));
     int k = t < 0.5f ? 0 : 1;
     m->sum[k] += d;
     m->n[k]++;
+    m->max[k] = fmaxf(m->max[k], d);
+}
+
+static float measure_max(const Measure *m, int k, float fallback) {
+    if (m->n[k]) return m->max[k];
+    if (m->n[1 - k]) return m->max[1 - k];
+    return fallback;
 }
 
 static float measure_get(const Measure *m, int k, float fallback) {
@@ -304,8 +396,22 @@ uint32_t body_colliders(const CharBase *b, const CharPose *ps, const uint8_t *vp
         }
         ADD_(KLY_CHAR_COLLIDER_HAIR, J_SPINE1, a, c, measure_get(&m, 0, 0.10f * S), measure_get(&m, 1, 0.08f * S));
     }
-    /* legs: thighs and shins by their inner side, so the two legs just touch
-     * at rest */
+    /* arms: upper arm, forearm and hand (to the middle knuckle), by the
+     * mean skin distance (hair slides off them) */
+    for (int s = 0; s < 2; ++s) {
+        int o = s ? J_SIDE_OFFSET : 0, arm_part = s ? G_ARM_R : G_ARM_L, hand_part = s ? G_HAND_R : G_HAND_L;
+        int segs[3][2] = { { J_ARM_L + o, J_FOREARM_L + o }, { J_FOREARM_L + o, J_HAND_L + o }, { J_HAND_L + o, J_MIDDLE1_L + o } };
+        for (int g = 0; g < 3; ++g) {
+            KlyVec3 a = J[segs[g][0]], c = J[segs[g][1]];
+            Measure m = { { 0 } };
+            for (uint32_t v = 0; v < b->nv; ++v)
+                if (vpart[v] == (g < 2 ? arm_part : hand_part) && weight_of(b, v, segs[g][0]) >= 0.5f) measure_add(&m, ps->p[v], a, c);
+            ADD_(KLY_CHAR_COLLIDER_ARM, segs[g][0], a, c, measure_get(&m, 0, 0.04f * S), measure_get(&m, 1, 0.035f * S));
+        }
+    }
+    /* legs: thighs and shins fitted to the skin of their inner side (the
+     * farthest inner vertex), so the cones hold the skin and the two legs
+     * just touch at rest */
     float r_leg[2][2][2]; /* side, segment (thigh, shin), end */
     for (int s = 0; s < 2; ++s) {
         int o = s ? J_LEG_OFFSET : 0, part = s ? G_LEG_R : G_LEG_L;
@@ -321,8 +427,8 @@ uint32_t body_colliders(const CharBase *b, const CharPose *ps, const uint8_t *vp
                 if ((s ? -1.0f : 1.0f) * (p.x - q.x) > -0.3f * kly_v3_dist(p, q)) continue; /* the inner third */
                 measure_add(&m, p, a, c);
             }
-            r_leg[s][g][0] = measure_get(&m, 0, 0.06f * S);
-            r_leg[s][g][1] = measure_get(&m, 1, 0.05f * S);
+            r_leg[s][g][0] = measure_max(&m, 0, 0.06f * S);
+            r_leg[s][g][1] = measure_max(&m, 1, 0.05f * S);
         }
     }
     /* at rest the legs touch: no end may reach past the mid-plane */
@@ -336,6 +442,23 @@ uint32_t body_colliders(const CharBase *b, const CharPose *ps, const uint8_t *vp
             }
         ADD_(KLY_CHAR_COLLIDER_LEG, J_UPLEG_L + o, J[ends[0]], J[ends[1]], r_leg[s][0][0], r_leg[s][0][1]);
         ADD_(KLY_CHAR_COLLIDER_LEG, J_LEG_L + o, J[ends[1]], J[ends[2]], r_leg[s][1][0], r_leg[s][1][1]);
+    }
+    /* feet: the foot from the ankle to the toe joint and the toes past it
+     * (as long as a third of the foot), by the mean skin distance (crossed
+     * ankles, foot on foot) */
+    for (int s = 0; s < 2; ++s) {
+        int o = s ? J_LEG_OFFSET : 0, part = s ? G_FOOT_R : G_FOOT_L;
+        KlyVec3 ankle = J[J_FOOT_L + o], toe = J[J_TOE_L + o];
+        KlyVec3 tip = kly_v3_add(toe, kly_v3_scale(kly_v3_sub(toe, ankle), 0.33f));
+        tip.y = toe.y;
+        KlyVec3 ends[3] = { ankle, toe, tip };
+        for (int g = 0; g < 2; ++g) {
+            Measure m = { { 0 } };
+            for (uint32_t v = 0; v < b->nv; ++v)
+                if (vpart[v] == part && weight_of(b, v, g ? J_TOE_L + o : J_FOOT_L + o) >= 0.5f) measure_add(&m, ps->p[v], ends[g], ends[g + 1]);
+            ADD_(KLY_CHAR_COLLIDER_LEG, g ? J_TOE_L + o : J_FOOT_L + o, ends[g], ends[g + 1], measure_get(&m, 0, 0.035f * S),
+                 measure_get(&m, 1, 0.03f * S));
+        }
     }
 #undef ADD_
     return n;

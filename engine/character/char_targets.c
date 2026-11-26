@@ -39,7 +39,7 @@ CharTarget *base_add_target(CharBase *b, const char *name, int param, int side, 
         for (int l = 0; l < L_COUNT; ++l) t->dl[l] = kly_v3_sub(to->land[l], from->land[l]);
         t->deye = to->eye_radius - from->eye_radius;
     }
-    bool anatomy = kind >= TK_ANATOMY_CHEST;
+    bool anatomy = TK_IS_ANATOMY(kind);
     if (anatomy) b->nt_anatomy++;
     else {
         KLY_CHECK(b->nt_anatomy == 0); /* core targets first */

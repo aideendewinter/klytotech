@@ -65,7 +65,7 @@ KLY_EXTERN_C_BEGIN
 #define KLY_CHAR_MIN_AGE 6.0f   /* lowest age when KlyCharGates.young_ages is set */
 #define KLY_CHAR_MAX_AGE 90.0f
 #define KLY_CHAR_FILE_VERSION 1
-#define KLY_CHAR_BASE_VERSION 3 /* generator version: bump on any output change */
+#define KLY_CHAR_BASE_VERSION 4 /* generator version: bump on any output change */
 
 /* ---- parameters ------------------------------------------------------------
  * Continuous parameters, one float field each. The X-macro lists are the
@@ -556,6 +556,8 @@ typedef struct KlyCharJoint {
 typedef enum KlyCharMorphKind {
     KLY_CHAR_MORPH_EXPRESSION, /* ARKit set, weight 0 at rest */
     KLY_CHAR_MORPH_SHAPE,      /* a live body/face parameter target */
+    KLY_CHAR_MORPH_CORRECTIVE, /* driven by other morphs (drivers): in-betweens, combinations */
+    KLY_CHAR_MORPH_POSE,       /* driven by the pose (the runtime's secondary motion): "legsPress" */
 } KlyCharMorphKind;
 
 /* Sparse morph target (maps to a glTF sparse accessor): deltas for the
@@ -569,6 +571,14 @@ typedef struct KlyCharMorph {
     const uint32_t *indices;
     const KlyVec3 *positions;  /* deltas */
     const KlyVec3 *normals;    /* deltas */
+    /* KLY_CHAR_MORPH_CORRECTIVE: its weight is the product over its
+     * drivers (indices of plain morphs of the same bake) of each driver's
+     * weight (clamped to 0..1) through a hat: 0 at and below lo, 1 at
+     * peak, 0 at and above hi (hi 0 = 1); peak 0 passes the weight. The
+     * same as kly/anim_mesh.h's driven targets, which bakes map to. */
+    uint32_t driver_count;
+    int32_t drivers[2];
+    float driver_lo[2], driver_peak[2], driver_hi[2];
 } KlyCharMorph;
 
 typedef struct KlyCharTexture {
@@ -594,11 +604,13 @@ typedef struct KlyCharMaterial {
 typedef struct KlyCharStrand {
     uint32_t first_joint, joint_count;
     float radius;              /* the strand's thickness against colliders */
+    float stiffness;           /* pull to the styled shape per step; 0 = the simulation's (short guides, a bun: stiffer) */
 } KlyCharStrand;
 
 typedef enum KlyCharColliderKind {
     KLY_CHAR_COLLIDER_HAIR, /* head, neck, shoulders, upper back: what hair rests on */
-    KLY_CHAR_COLLIDER_LEG,  /* thigh or shin, inner radius (leg contact) */
+    KLY_CHAR_COLLIDER_LEG,  /* thigh, shin, foot or toes, fitted to the skin (leg contact) */
+    KLY_CHAR_COLLIDER_ARM,  /* upper arm, forearm or hand (hair rests on and slides off them) */
 } KlyCharColliderKind;
 
 /* A round cone of the body measured on the bake, moving with `joint`:
@@ -670,6 +682,9 @@ int32_t kly_char_bake_find_material(const KlyCharBake *b, const char *name);
 /* Applies morph weights (count = morph_count) to the positions on the CPU,
  * for tests and tools; out holds vertex_count positions. */
 void kly_char_bake_apply_morphs(const KlyCharBake *b, const float *weights, KlyVec3 *out);
+/* Effective weight of morph i for weights (morph_count entries, NULL =
+ * each morph's own weight): corrective morphs from their drivers. */
+float kly_char_bake_morph_weight(const KlyCharBake *b, const float *weights, uint32_t i);
 
 /* ---- stand-ins ----
  * A proxy bake for when no base is available yet (a runtime generating it
