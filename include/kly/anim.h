@@ -49,12 +49,22 @@
  *      model-space matrices. Each entity writes only its own slot. Driver
  *      variables that read entities (their reflected properties and
  *      transforms, by descendant path or "@<guid>") are read on the main
- *      thread before this step, in entity order, from the values at the
- *      start of the tick (a property the rig animates this tick reads its
- *      new value), so results never depend on the thread count;
+ *      thread before this step (a property the rig animates itself reads
+ *      its new value from the pose);
  *   3. merged on the main thread in entity order: player state, root motion
  *      (applied to KlyTransform), property / transform / visibility /
  *      flipbook channels written to the ECS, events appended.
+ * Driver chains: a rig whose driver variables (or world matrix) read a
+ * component another rig writes this tick (a channel's slot, root motion,
+ * its player or animator) runs steps 2-3 after that rig has merged, so a
+ * chain of drivers across entities settles within one tick. Rigs run in
+ * dependency levels (a topological order of that graph, ties in entity
+ * order); each level samples in parallel and merges in entity order, then
+ * the next level reads its inputs (follow-path entities are placed between
+ * levels). Without chains everything is level 0, the plain entity order;
+ * events always come out in entity order. A cycle is broken at its lowest
+ * remaining rig in entity order, which then reads its cycle partners'
+ * values from the start of the tick (kly_anim_driver_cycles, logged once).
  * Everything in 1-3 is simulation state: deterministic for any number of
  * threads (kly_anim_state_hash), saved through the reflected components
  * (player time, loops); poses are derived from them.
@@ -290,6 +300,13 @@ const KlyMat4 *kly_anim_present_models(const KlyAnim *a, KlyEntity e, uint32_t *
  * the rig entity's local space) and its morph weights, after present. */
 const KlyMat4 *kly_anim_palette_of(const KlyAnim *a, KlyEntity mesh_entity, uint32_t *count);
 const float *kly_anim_morphs_of(const KlyAnim *a, KlyEntity mesh_entity, uint32_t *count);
+
+/* Driver chains (see the tick placement above): rigs whose driver inputs
+ * were cut to break a dependency cycle in the last tick (in the order the
+ * cycles were broken; each is also logged once), and how many dependency
+ * levels the last tick evaluated (1 without chains). */
+const KlyEntity *kly_anim_driver_cycles(const KlyAnim *a, uint32_t *count);
+uint32_t kly_anim_driver_levels(const KlyAnim *a);
 
 /* Hash of every rig's simulation pose, player state and events (entity
  * order): equal across runs and thread counts. */
