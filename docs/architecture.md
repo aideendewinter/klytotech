@@ -68,7 +68,9 @@ Everything that animates is driven in the tick, in this order:
    (`KlyAnimator`: the animation graph's state machines, blend trees and
    layers) or its player clip, then the timeline's overlays, drivers and
    constraints (IK); root motion moves `KlyTransform`. Sampling runs on the
-   job system, results merge in entity order. Gameplay sets animator
+   job system, results merge in entity order; rigs whose drivers read what
+   other rigs write run in later dependency levels, so driver chains
+   across entities settle within the tick. Gameplay sets animator
    parameters in Update; they take effect at the next tick.
 3. Physics steps with the new transforms (PhysicsSync).
 4. **Camera.tick** (PreRender, after the character controllers' pull):

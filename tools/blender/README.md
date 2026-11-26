@@ -82,7 +82,7 @@ false, ...)` turns such a clip back into rest-relative channels.
 - `klytotech_kanim/__init__.py`: the add-on (operator and menu entry; only
   registered when bpy is present).
 - `tests/test_convert.py`: `python3 -m unittest discover -s tools/blender/tests`
-  runs without Blender. Its sample action's output is the engine fixture
+  runs without Blender (`tools/test.sh` runs it when python3 is there). Its sample action's output is the engine fixture
   `tests/fixtures/blender/wave_kanim.h` (`KLY_REGEN_FIXTURE=1` rewrites it),
   which `tests/test_anim_clip.c` (`anim_clip_blender_addon_output`) reads,
   checks against the engine's conventions and round-trips.
