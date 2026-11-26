@@ -505,7 +505,7 @@ static void import_mesh(KlyAnimLibrary *lib, const KlyModelView *v, uint64_t gui
     d.geometry = (KlyMeshData){ .positions = pos, .normals = nrm, .uvs = uv, .tangents = tan, .uvs1 = uv1, .colors = col,
                           .vertex_count = vc, .indices = idx, .index_count = icount, .submeshes = subs, .submesh_count = cm->submesh_count };
     int32_t skin = node >= 0 && v->node_anim ? v->node_anim[node].skin : -1;
-    KlyVertexSkin *sk = NULL;
+    KlyVertexSkin *sk = NULL, *sk2 = NULL;
     const char **jn = NULL;
     KlyMat4 *ibm = NULL;
     if (skin >= 0 && v->skin) {
@@ -527,6 +527,18 @@ static void import_mesh(KlyAnimLibrary *lib, const KlyModelView *v, uint64_t gui
             memcpy(ibm[j].m, cj->inverse_bind, sizeof ibm[j].m);
         }
         d.skin = sk;
+        if (v->skin2) {
+            /* influences 5-8 (glTF JOINTS_1 / WEIGHTS_1) */
+            sk2 = KLY_NEW_ARRAY(KlyVertexSkin, vc);
+            for (uint32_t i = 0; i < vc; i++) {
+                const KlyCookedSkin *cs = &v->skin2[vbase + i];
+                for (int k = 0; k < 4; k++) {
+                    sk2[i].joints[k] = cs->joints[k] < si->joint_count ? cs->joints[k] : 0;
+                    sk2[i].weights[k] = cs->joints[k] < si->joint_count && isfinite(cs->weights[k]) ? cs->weights[k] : 0.0f;
+                }
+            }
+            d.skin2 = sk2;
+        }
         d.joints = (KlySkinDesc){ jc, jn, ibm };
     } else if (node >= 0) {
         /* rigid: every vertex follows its node */
@@ -600,6 +612,7 @@ static void import_mesh(KlyAnimLibrary *lib, const KlyModelView *v, uint64_t gui
     kly_free(idx);
     kly_free(subs);
     kly_free(sk);
+    kly_free(sk2);
     kly_free(jn);
     kly_free(ibm);
 }

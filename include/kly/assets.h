@@ -213,14 +213,17 @@ uint32_t kly_assets_model_references(const char *gltf_path, KlyPathList *out);
  *   ANIM  KlyCookedAnim[]                    optional: glTF animations
  *   ACHN  KlyCookedAnimChannel[]             optional: sampler channels
  *   AKEY  float[]                            optional: key times and values pool
+ *   SKN2  KlyCookedSkin[vertex_count]        optional: influences 5-8 (JOINTS_1 / WEIGHTS_1),
+ *                                            parallel to SKIN (zero weights where a
+ *                                            primitive has four or fewer)
  *   UVS1  float[2][vertex_count]             optional: second UV set (TEXCOORD_1)
  *   COLR  float[4][vertex_count]             optional: vertex colours (COLOR_0, linear RGBA)
  *   MKMT  uint64_t[material_count]           optional: per material, the .kmat asset its
  *                                            extras name ("kly_material"), 0 = none
  *   STRS  char[]                             string table; offset 0 is ""
- * Model files are format version 3 (KLY_COOKED_MODEL_VERSION; version 2
- * had no UVS1, COLR or MKMT sections and is still read, version 1 had no
- * skin, morph or animation sections). Vertices of submeshes without a
+ * Model files are format version 4 (KLY_COOKED_MODEL_VERSION; version 3
+ * had no SKN2 section and version 2 no UVS1, COLR or MKMT sections, both
+ * still read; version 1 had no skin, morph or animation sections). Vertices of submeshes without a
  * second UV set or colours hold their first UV set and white when another
  * submesh has them (KLY_SUBMESH_HAS_UV1 / _HAS_COLOR say which). The
  * reader rejects any index or range outside its section, so consumers
@@ -247,7 +250,7 @@ uint32_t kly_assets_model_references(const char *gltf_path, KlyPathList *out);
 #define KLY_COOKED_IMAGE KLY_FOURCC('I', 'M', 'A', 'G')
 #define KLY_COOKED_AUDIO KLY_FOURCC('A', 'U', 'D', 'I')
 #define KLY_COOKED_FORMAT_VERSION 1u /* image and audio files */
-#define KLY_COOKED_MODEL_VERSION 3u
+#define KLY_COOKED_MODEL_VERSION 4u
 
 typedef struct KlyCookedHeader {
     uint32_t magic;
@@ -428,6 +431,7 @@ typedef struct KlyModelView {
     const KlyCookedHeader *header;
     const KlyCookedVertex *vertices;
     const KlyCookedSkin *skin;          /* NULL if no submesh is skinned */
+    const KlyCookedSkin *skin2;         /* influences 5-8 (SKN2), parallel to skin; NULL if none */
     const uint32_t *indices;
     const KlyCookedSubmesh *submeshes;
     const KlyCookedMesh *meshes;

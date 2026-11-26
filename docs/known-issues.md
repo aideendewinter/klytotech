@@ -42,8 +42,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 - There is no Blender importer: `kly_clip_convert_rest` converts
   rest-relative pose channels, but nothing reads .blend files or Blender's
   quaternion order (w, x, y, z) for an exporter yet.
-- glTF JOINTS_1 / WEIGHTS_1 aren't cooked, so imported models still skin
-  with four influences (`KlyAnimMeshDesc.skin2` takes eight from code).
 - Driver variables that read entities see their values at the start of
   Anim.tick, so a chain of drivers across entities settles one tick per
   link.
