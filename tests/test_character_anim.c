@@ -1417,3 +1417,143 @@ KLY_TEST(character_hair_state_carries_over_and_saves) {
     kly_char_baker_destroy(bk2);
     kly_char_fini(&c);
 }
+
+/* Live shape morphs and the hair: sliders that only change live weights
+ * (a fuller body, thicker neck and arms, wider ribcage) move the strand
+ * rig's rest, the strands' cards and the colliders with them, so hair
+ * settled on the live body stays outside it and lands where a re-bake at
+ * the same values puts it. The same secondary with its live weights at 0
+ * (the colliders and styled shape of the bake alone, how live shapes used
+ * to leave the hair) is measured for comparison. */
+typedef struct HairRest {
+    KlyVec3 p[KLY_CHAR_JOINT_MAX]; /* strand joints after settling, model space */
+    float inside;                  /* deepest strand joint inside the re-bake's colliders */
+} HairRest;
+
+static void hair_settle(const KlyCharBake *b, const KlyCharBake *ref, bool unweighted, HairRest *out) {
+    KlySkeleton *s = kly_char_bake_skeleton(b);
+    uint32_t nb = kly_skeleton_bone_count(s);
+    KlyMat4 *rest = kly_alloc(sizeof(KlyMat4) * nb), *mm = kly_alloc(sizeof(KlyMat4) * nb);
+    posed_models(s, NULL, 0, rest);
+    KlyCharSecondary *sec = kly_char_secondary_create(b, KLY_CHAR_REST_IDENTITY, &(KlyCharSecondaryDesc){ .no_legs = true });
+    if (unweighted) {
+        float *w = kly_calloc(b->morph_count + 1, sizeof(float));
+        kly_char_secondary_set_morph_weights(sec, w, b->morph_count);
+        kly_free(w);
+    }
+    for (int t = 0; t < 240; ++t) {
+        memcpy(mm, rest, sizeof(KlyMat4) * nb);
+        kly_char_secondary_step(sec, mm, nb, kly_mat4_identity(), 1.0f / 60.0f);
+    }
+    out->inside = 0;
+    for (uint32_t j = 0; j < nb && j < KLY_CHAR_JOINT_MAX; ++j) out->p[j] = p_of(mm[j]);
+    /* against the re-bake's body: its colliders at rest */
+    KlySkeleton *rs = kly_char_bake_skeleton(ref);
+    KlyMat4 *rr = kly_alloc(sizeof(KlyMat4) * kly_skeleton_bone_count(rs));
+    posed_models(rs, NULL, 0, rr);
+    for (uint32_t ss = 0; ss < b->strand_count; ++ss)
+        for (uint32_t k = 1; k < b->strands[ss].joint_count; ++k) {
+            KlyVec3 p = out->p[b->strands[ss].first_joint + k];
+            for (uint32_t ci = 0; ci < ref->collider_count; ++ci) {
+                const KlyCharCollider *cc = &ref->colliders[ci];
+                if (cc->kind != KLY_CHAR_COLLIDER_HAIR && cc->kind != KLY_CHAR_COLLIDER_ARM) continue;
+                KlyMat4 bind = kly_mat4_mul(rr[cc->joint], ref->joints_desc[cc->joint].inverse_bind);
+                KlyChainCollider kc = { kly_mat4_mul_point(bind, cc->a), kly_mat4_mul_point(bind, cc->b), cc->ra, cc->rb };
+                out->inside = fmaxf(out->inside, -kly_chain_collider_distance(&kc, p, NULL));
+            }
+        }
+    kly_char_secondary_destroy(sec);
+    kly_skeleton_destroy(s);
+    kly_skeleton_destroy(rs);
+    kly_free(rest);
+    kly_free(mm);
+    kly_free(rr);
+}
+
+/* Largest distance between the hair cards of a live bake (shape morphs at
+ * their weights, or none) and of a re-bake, at rest. */
+static float cards_off(const KlyCharBake *live, const KlyCharBake *ref, bool morphs) {
+    if (live->vertex_count != ref->vertex_count) return 1e9f;
+    KlyVec3 *p = kly_alloc(sizeof(KlyVec3) * live->vertex_count);
+    memcpy(p, live->positions, sizeof(KlyVec3) * live->vertex_count);
+    for (uint32_t m = 0; morphs && m < live->morph_count; ++m) {
+        const KlyCharMorph *mo = &live->morphs[m];
+        if (mo->kind != KLY_CHAR_MORPH_SHAPE || mo->weight == 0) continue;
+        for (uint32_t i = 0; i < mo->count; ++i)
+            p[mo->indices[i]] = kly_v3_add(p[mo->indices[i]], kly_v3_scale(mo->positions[i], mo->weight));
+    }
+    float worst = 0;
+    for (uint32_t s = 0; s < live->submesh_count; ++s) {
+        if (strcmp(live->materials[live->submeshes[s].material].name, "hair.cards") != 0) continue;
+        const KlySubmesh *sm = &live->submeshes[s];
+        for (uint32_t i = 0; i < sm->index_count; ++i) {
+            uint32_t v = live->indices[sm->first_index + i];
+            worst = fmaxf(worst, kly_v3_dist(p[v], ref->positions[v]));
+        }
+    }
+    kly_free(p);
+    return worst;
+}
+
+static float strands_off(const KlyCharBake *b, const HairRest *x, const HairRest *y) {
+    float off = 0;
+    for (uint32_t ss = 0; ss < b->strand_count; ++ss)
+        for (uint32_t k = 0; k < b->strands[ss].joint_count; ++k) {
+            uint32_t j = b->strands[ss].first_joint + k;
+            off = fmaxf(off, kly_v3_dist(x->p[j], y->p[j]));
+        }
+    return off;
+}
+
+KLY_TEST(character_hair_follows_live_shapes) {
+    /* long hair with the sliders at full; shorter hair with partial ones */
+    static const float length[2] = { 1.0f, 0.7f };
+    static const float slider[2][5] = { { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f }, { 0.7f, 0.8f, 0.6f, -0.5f, 0.9f } };
+    for (int k = 0; k < 2; ++k) {
+        KlyCharacter c;
+        kly_char_init(&c);
+        c.hair.style = KLY_CHAR_HAIR_LONG;
+        c.hair.length = length[k];
+        c.live_morphs = true;
+        KlyCharBaker *bk = bake(&c);
+        /* the sliders, live: only weights change */
+        c.shape.fat = slider[k][0];
+        c.shape.muscle = slider[k][1];
+        c.shape.neck_width = slider[k][2];
+        c.shape.chest_width = slider[k][3];
+        c.shape.fat_arms = slider[k][4];
+        KlyCharBakeOptions o = { .gates = kly_char_gates_default(), .no_textures = true };
+        o.gates.young_ages = true;
+        KLY_EXPECT_EQ_INT(kly_char_baker_update(bk, &c, &o), KLY_CHAR_DIRTY_MORPH_WEIGHTS);
+        const KlyCharBake *b = kly_char_baker_result(bk);
+        KLY_REQUIRE(b->strand_count > 0);
+        uint32_t moving = 0;
+        for (uint32_t m = 0; m < b->morph_count; ++m) moving += b->morphs[m].joint_deltas || b->morphs[m].collider_deltas;
+        KLY_EXPECT(moving > 0);
+        /* the same values re-baked */
+        c.live_morphs = false;
+        KlyCharBaker *rk = bake(&c);
+        const KlyCharBake *r = kly_char_baker_result(rk);
+        KLY_REQUIRE(r->strand_count == b->strand_count && r->joint_count == b->joint_count);
+        HairRest *live = kly_alloc(sizeof(HairRest)), *still = kly_alloc(sizeof(HairRest)), *re = kly_alloc(sizeof(HairRest));
+        hair_settle(b, r, false, live);
+        hair_settle(b, r, true, still);
+        hair_settle(r, r, false, re);
+        float off = strands_off(b, live, re), off0 = strands_off(b, still, re);
+        float cards = cards_off(b, r, true);
+        fprintf(stderr,
+                "    note: live shapes (hair %.1f): settled hair %.2f mm into the re-bake's body, %.2f mm from the re-bake's hair, "
+                "cards at rest %.2f mm off (%u shapes move it; with their rig deltas at 0: %.1f mm in, %.1f mm off)\n",
+                length[k], live->inside * 1e3, off * 1e3, cards * 1e3, moving, still->inside * 1e3, off0 * 1e3);
+        KLY_EXPECT(re->inside < 1e-4f);
+        KLY_EXPECT(live->inside < 0.5e-3f);
+        KLY_EXPECT(off < 1e-3f);
+        KLY_EXPECT(cards < 1e-3f);
+        kly_free(live);
+        kly_free(still);
+        kly_free(re);
+        kly_char_baker_destroy(bk);
+        kly_char_baker_destroy(rk);
+        kly_char_fini(&c);
+    }
+}

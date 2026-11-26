@@ -579,6 +579,16 @@ typedef struct KlyCharMorph {
     uint32_t driver_count;
     int32_t drivers[2];
     float driver_lo[2], driver_peak[2], driver_hi[2];
+    /* KLY_CHAR_MORPH_SHAPE: what the target does at full weight to the rest
+     * of the hair rig (joint_deltas and tail_deltas: joint_count entries,
+     * bake space, zero for the standard skeleton) and to the colliders
+     * (collider_deltas: collider_count entries, a, b, ra and rb as deltas):
+     * the change a re-bake at full weight measures on the displaced body.
+     * The secondary motion blends them with the live weights (linearly, as
+     * the mesh blends the morphs), so strands, strand joints and colliders
+     * follow live shapes. NULL when the target moves none of them. */
+    const KlyVec3 *joint_deltas, *tail_deltas;
+    const struct KlyCharCollider *collider_deltas;
 } KlyCharMorph;
 
 typedef struct KlyCharTexture {

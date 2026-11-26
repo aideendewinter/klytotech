@@ -725,6 +725,78 @@ KLY_TEST(render_gpu_cull_matches_cpu_reference) {
     gpu_done(rhi);
 }
 
+/* Culled commands come in item order within each group, the same bytes on
+ * every run: an append in thread completion order would change the draw
+ * order from frame to frame (depth ties, blending). */
+KLY_TEST(render_gpu_cull_commands_in_item_order) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    Field f;
+    field_init(&f);
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlyRenderZone *z = kly_renderer_zone_create(r, &f.batch, f.mats, 2);
+    const KlyZoneBatch *b = &f.batch;
+    uint64_t csize = (uint64_t)b->item_count * sizeof(KlyDrawIndexedIndirect), nsize = (uint64_t)b->group_count * 4;
+    KlyBuffer hc = host_buffer(rhi, csize), hn = host_buffer(rhi, nsize);
+    KlyDrawIndexedIndirect *first = kly_alloc(csize);
+    uint32_t *first_n = kly_alloc(nsize);
+    KlyMat4 proj = kly_mat4_perspective(70 * KLY_DEG2RAD, 16.0f / 9.0f, 0.1f, 200.0f);
+    KlyMat4 view = kly_mat4_look_at(kly_v3(0, 0, 0), kly_v3(10, -3, -20), kly_v3(0, 1, 0));
+    KlyCullView cv = { .view_proj = kly_mat4_mul(proj, view), .zone_offset = kly_v3(0, -3, 0),
+                       .flags = KLY_CULL_FRUSTUM | KLY_CULL_CONE };
+    uint32_t differ = 0, out_of_order = 0, drawn = 0;
+    for (int run = 0; run < 12; run++) {
+        kly_rhi_frame_begin(rhi);
+        KlyRenderGraph *g = kly_rg_create(rhi);
+        KlyCullOutputs co = kly_render_add_cull(g, r, z, &cv, (KlyRgTexture){ 0 });
+        readback_buf(g, co.commands, hc, csize);
+        readback_buf(g, co.counts, hn, nsize);
+        run_graph(rhi, g);
+        kly_rg_destroy(g);
+        const KlyDrawIndexedIndirect *cmds = kly_rhi_buffer_map(rhi, hc);
+        const uint32_t *counts = kly_rhi_buffer_map(rhi, hn);
+        if (!run) {
+            memcpy(first, cmds, csize);
+            memcpy(first_n, counts, nsize);
+            for (uint32_t gi = 0; gi < b->group_count; gi++) {
+                const KlyDrawGroup *grp = &b->groups[gi];
+                drawn += counts[gi];
+                int64_t last = -1;
+                for (uint32_t k = 0; k < counts[gi]; k++) {
+                    const KlyDrawIndexedIndirect *c = &cmds[grp->first_item + k];
+                    int64_t at = -1;
+                    for (uint32_t i = grp->first_item; i < grp->first_item + grp->item_count && at < 0; i++)
+                        if (b->clusters[b->items[i].cluster].first_index == c->first_index && b->items[i].instance == c->first_instance)
+                            at = i;
+                    out_of_order += at <= last;
+                    last = at;
+                }
+            }
+            continue;
+        }
+        differ += memcmp(first_n, counts, nsize) != 0;
+        for (uint32_t gi = 0; gi < b->group_count; gi++) {
+            const KlyDrawGroup *grp = &b->groups[gi];
+            if (first_n[gi] == counts[gi] &&
+                memcmp(&first[grp->first_item], &cmds[grp->first_item], counts[gi] * sizeof(KlyDrawIndexedIndirect)) != 0)
+                differ++;
+        }
+    }
+    if (differ || out_of_order) fprintf(stderr, "    %u of %u commands out of item order, %u runs differ\n", out_of_order, drawn, differ);
+    KLY_EXPECT(drawn > 20);
+    KLY_EXPECT_EQ_INT(out_of_order, 0);
+    KLY_EXPECT_EQ_INT(differ, 0);
+    kly_free(first);
+    kly_free(first_n);
+    kly_rhi_buffer_destroy(rhi, hc);
+    kly_rhi_buffer_destroy(rhi, hn);
+    kly_renderer_zone_destroy(r, z);
+    kly_renderer_destroy(r);
+    field_free(&f);
+    gpu_done(rhi);
+}
+
 /* Back-face cone culling on the GPU follows the group's double-sided bit,
  * also after a live material change re-keyed the zone's groups. */
 KLY_TEST(render_gpu_cone_cull_respects_double_sided_live) {

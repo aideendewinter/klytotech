@@ -389,6 +389,12 @@ static const KlyMat4 *view_pose(KlyEditor *ed, EdCharView *v, KlyMat4 object) {
         kly_char_secondary_destroy(old);
         v->sec_gen = v->gen;
     }
+    if (v->sec && b && b->morph_count) { /* live shapes move the hair's rest and the colliders */
+        float *w = kly_alloc(sizeof(float) * b->morph_count);
+        kly_char_bake_morph_weights(b, w);
+        kly_char_secondary_set_morph_weights(v->sec, w, b->morph_count);
+        kly_free(w);
+    }
     if (v->sec) kly_char_secondary_step(v->sec, v->models, bc, object, 1.0f / 60.0f);
     v->sim_frame = ed->frame_index + 1;
     return v->models;

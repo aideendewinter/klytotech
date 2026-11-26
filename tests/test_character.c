@@ -1853,19 +1853,23 @@ KLY_TEST(character_bake_timings) {
      * outfits, on the calling thread alone and on four workers: each
      * slider's mean and worst, and the incremental result byte for byte a
      * fresh single-threaded bake's (and the same on both) */
-    static const int outfits[3][4] = { { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SHOES, -1 },
+    static const int outfits[4][4] = { { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SHOES, -1 },
                                        { KLY_CHAR_GARMENT_LONGSLEEVE, KLY_CHAR_GARMENT_COAT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SHOES },
-                                       { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SKIRT, KLY_CHAR_GARMENT_SHOES } };
-    static const char *const outfit_names[3] = { "t-shirt and pants", "coat", "skirt over pants" };
+                                       { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SKIRT, KLY_CHAR_GARMENT_SHOES },
+                                       { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SHOES, -1 } };
+    /* the last with live shape morphs (the editor's bakes): their targets,
+     * garment correctives and hair rig and collider deltas on top */
+    static const char *const outfit_names[4] = { "t-shirt and pants", "coat", "skirt over pants", "t-shirt and pants, live shapes" };
     static const char *const skeletal[] = { "hip_width", "shoulder_width", "leg_length" };
     KlyJobSystem *js = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 4, .name = "char-bake-test" });
-    for (int f = 0; f < 3; ++f) {
+    for (int f = 0; f < 4; ++f) {
         uint64_t hashes[2][3] = { { 0 } };
         for (int w = 0; w < 2; ++w) {
             KlyCharacter hv;
             kly_char_init(&hv);
             hv.hair.style = KLY_CHAR_HAIR_LONG;
             hv.hair.length = 1.0f;
+            hv.live_morphs = f == 3;
             for (int g = 0; g < 4; ++g)
                 if (outfits[f][g] >= 0) kly_char_add_garment(&hv, (KlyCharGarmentKind)outfits[f][g], kly_v3(0.3f, 0.3f, 0.35f));
             KlyCharBaker *bh = kly_char_baker_create(base);
@@ -1873,14 +1877,16 @@ KLY_TEST(character_bake_timings) {
             kly_char_baker_update(bh, &hv, &o);
             double mean[3] = { 0 }, worst[3] = { 0 };
             bool same = true;
+            /* (two edits per slider with live shapes: they take far longer) */
+            int edits = f == 3 ? 2 : 6;
             for (int sl = 0; sl < 3; ++sl) {
                 int32_t q = kly_char_param_find(skeletal[sl]);
-                for (int i = 0; i < 6; ++i) {
+                for (int i = 0; i < edits; ++i) {
                     kly_char_set(&hv, (uint32_t)q, -0.3f + 0.12f * (float)i, &o.gates);
                     uint64_t a = kly_time_ns(); // determinism: test timing only
                     kly_char_baker_update(bh, &hv, &o);
                     double ms = (double)(kly_time_ns() - a) / 1e6; // determinism: test timing only
-                    mean[sl] += ms / 6;
+                    mean[sl] += ms / edits;
                     worst[sl] = ms > worst[sl] ? ms : worst[sl];
                 }
                 KlyCharBaker *fresh_h = kly_char_baker_create(base);
