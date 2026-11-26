@@ -9,8 +9,9 @@
  *                     pipeline flags, the exposed parameters with their
  *                     defaults, ranges and groups, the parameter block
  *                     layout, fallback factors for the built-in PBR shader,
- *                     and the SPIR-V of the material contract's entry points
- *                     (absent when slangc was unavailable or failed).
+ *                     the SPIR-V of the material contract's entry points
+ *                     (absent when slangc was unavailable or failed), and
+ *                     the vertex offset's static part as a CPU program.
  *   material file     a .kmat (KDL text, cooked kind KLY_COOKED_MATERIAL as
  *                     canonical text): the shader graph's GUID plus parameter
  *                     overrides by name. glTF materials don't use either;
@@ -52,6 +53,14 @@ typedef enum KlyMaterialModel {
 enum {
     KLY_MATERIAL_SHADER_VERTEX_OFFSET = 1u << 16,
     KLY_MATERIAL_SHADER_USES_TIME = 1u << 17,
+    /* The vertex offset's static part (no time or view input) runs on the
+     * CPU too: offset_program holds it (kly_shader_graph_static_offset). */
+    KLY_MATERIAL_SHADER_STATIC_OFFSET = 1u << 18,
+    /* Part of the vertex offset reads time or the view: drawn only. */
+    KLY_MATERIAL_SHADER_ANIMATED_OFFSET = 1u << 19,
+    /* The static part needs the GPU (textures, custom code, libm
+     * functions): no offset_program; the cook warns. */
+    KLY_MATERIAL_SHADER_GPU_OFFSET = 1u << 20,
 };
 
 typedef enum KlyMaterialParamType {
@@ -100,6 +109,10 @@ typedef struct KlyMaterialShaderData {
     size_t spirv_size;     /* bytes */
     char *source;          /* the generated Slang module (NULL = not kept) */
     uint64_t source_hash;  /* kly_hash_bytes of the generated source */
+    /* The vertex offset's static part as a CPU program (shader_graph.h,
+     * kly_shader_graph_static_offset); NULL = none. */
+    uint32_t *offset_program;
+    uint32_t offset_words;
 } KlyMaterialShaderData;
 
 /* Payload bytes of a cooked compiled shader (little-endian, versioned). */
