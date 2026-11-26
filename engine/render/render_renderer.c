@@ -1391,7 +1391,8 @@ static KlyPipeline bake_pipeline(KlyRenderer *r, uint32_t handle) {
     return s->bake;
 }
 
-bool kly_hlod_atlas_bake_gpu(KlyRenderer *r, KlyHlodAtlas *a, const KlyMaterialDesc *materials, uint32_t count) {
+bool kly_hlod_atlas_bake_gpu(KlyRenderer *r, KlyHlodAtlas *a, const KlyMaterialDesc *materials, uint32_t count,
+                             const uint64_t *textures, uint32_t texture_count) {
     if (!r || !a || !a->gpu || !a->size || !a->gpu->index_count) return false;
     const KlyHlodAtlasGpuBake *gb = a->gpu;
     bool any = false;
@@ -1422,6 +1423,9 @@ bool kly_hlod_atlas_bake_gpu(KlyRenderer *r, KlyHlodAtlas *a, const KlyMaterialD
         rb[k] = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = bytes, .memory = KLY_MEMORY_READBACK, .name = "atlas bake readback" });
         ok = ok && tex[k].id && rb[k].id;
     }
+    RenderBakeTextures bt;
+    uint32_t tex_table = ok ? render_stream_bake_table(r, textures, texture_count, &bt) : KLY_BINDLESS_NONE;
+    if (!ok) memset(&bt, 0, sizeof bt);
     if (ok) {
         kly_rhi_upload_buffer_now(rhi, vb, 0, gb->vertices, sizeof(KlyAtlasBakeVertex) * gb->vertex_count);
         kly_rhi_upload_buffer_now(rhi, ib, 0, gb->indices, 4ull * gb->index_count);
@@ -1434,8 +1438,10 @@ bool kly_hlod_atlas_bake_gpu(KlyRenderer *r, KlyHlodAtlas *a, const KlyMaterialD
         for (int k = 0; k < 4; k++) rd.colors[k] = (KlyColorAttachment){ tex[k], KLY_LOAD_CLEAR, KLY_STORE_STORE, { 0, 0, 0, 0 } };
         kly_cmd_begin_rendering(cmd, &rd);
         kly_cmd_bind_index_buffer(cmd, ib, 0, false);
-        for (uint32_t i = 0; i < gb->range_count; i++) {
-            const KlySubmesh *rg = &gb->ranges[i];
+        /* the slack ranges first, the exact triangles over them */
+        uint32_t nr = gb->range_count + gb->slack_range_count;
+        for (uint32_t k = 0; k < nr; k++) {
+            const KlySubmesh *rg = &gb->ranges[k < gb->slack_range_count ? gb->range_count + k : k - gb->slack_range_count];
             if (rg->material >= count || !materials[rg->material].shader) continue; /* keeps the CPU bake */
             KlyPipeline p = bake_pipeline(r, materials[rg->material].shader);
             if (!p.id) continue;
@@ -1444,7 +1450,7 @@ bool kly_hlod_atlas_bake_gpu(KlyRenderer *r, KlyHlodAtlas *a, const KlyMaterialD
                             .instances = KLY_BINDLESS_NONE, .materials = kly_rhi_buffer_bindless(rhi, table),
                             .material = rg->material, .sampler = kly_rhi_sampler_bindless(rhi, r->linear), .fade = 1.0f,
                             .prev_instances = KLY_BINDLESS_NONE, .prev_positions = KLY_BINDLESS_NONE, .depth = KLY_BINDLESS_NONE,
-                            .textures = render_stream_table(r), .morph = KLY_BINDLESS_NONE, .attrs = KLY_BINDLESS_NONE,
+                            .textures = tex_table, .morph = KLY_BINDLESS_NONE, .attrs = KLY_BINDLESS_NONE,
                             .layer = KLY_BINDLESS_NONE, .placements = KLY_BINDLESS_NONE, .placement = KLY_BINDLESS_NONE };
             kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
             kly_cmd_draw_indexed(cmd, rg->index_count, 1, rg->first_index, 0, 0);
@@ -1461,6 +1467,7 @@ bool kly_hlod_atlas_bake_gpu(KlyRenderer *r, KlyHlodAtlas *a, const KlyMaterialD
         render_atlas_gpu_merge(a, kly_rhi_buffer_map(rhi, rb[0]), kly_rhi_buffer_map(rhi, rb[1]), kly_rhi_buffer_map(rhi, rb[2]),
                                kly_rhi_buffer_map(rhi, rb[3]));
     }
+    render_stream_bake_end(r, &bt);
     for (int k = 0; k < 4; k++) {
         if (tex[k].id) kly_rhi_texture_destroy(rhi, tex[k]);
         kly_rhi_buffer_destroy(rhi, rb[k]);

@@ -384,6 +384,7 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
     for (uint32_t m = 0; m < mat_count; m++) any_gpu |= mats[m].gpu;
     KlyVec(KlyAtlasBakeVertex) gpu_verts = { 0 };
     U32Vec *gpu_tris = KLY_NEW_ARRAY(U32Vec, mat_count ? mat_count : 1);
+    U32Vec *gpu_slack = KLY_NEW_ARRAY(U32Vec, mat_count ? mat_count : 1);
     uint8_t *gpu_texel = any_gpu ? KLY_NEW_ARRAY(uint8_t, (size_t)size * size) : NULL;
     uint8_t gpu_dummy = 0;
     if (!gpu_texel) gpu_texel = &gpu_dummy; /* written only for gpu materials */
@@ -426,18 +427,39 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
             KlyVec3 st, sb;
             source_frame(sp, suv, fn, &st, &sb);
             const KlyHlodAtlasMaterial *m = &mats[tri_mat[t]];
+            float area2 = (apx[1].x - apx[0].x) * (apx[2].y - apx[0].y) - (apx[2].x - apx[0].x) * (apx[1].y - apx[0].y);
+            /* the CPU's slack in barycentric units: texels with every weight >= -slack */
+            float slack = 0.75f / KLY_MAX(sqrtf(fabsf(area2)), 1.0f);
             if (m->gpu) { /* recorded for the GPU bake (its shader over the factors baked below) */
+                KlyAtlasBakeVertex bv[3];
                 for (int j = 0; j < 3; j++) {
-                    KlyAtlasBakeVertex bv = { { apx[j].x * inv, apx[j].y * inv }, { sp[j].x, sp[j].y, sp[j].z },
-                                              { sn[j].x, sn[j].y, sn[j].z }, { tb.x, tb.y, tb.z, 1.0f }, { suv[j].x, suv[j].y },
-                                              { suv1[j].x, suv1[j].y }, { scol[j].x, scol[j].y, scol[j].z, scol[j].w } };
-                    kly_vec_push(&gpu_verts, bv);
+                    bv[j] = (KlyAtlasBakeVertex){ { apx[j].x * inv, apx[j].y * inv }, { sp[j].x, sp[j].y, sp[j].z },
+                                                  { sn[j].x, sn[j].y, sn[j].z }, { tb.x, tb.y, tb.z, 1.0f }, { suv[j].x, suv[j].y },
+                                                  { suv1[j].x, suv1[j].y }, { scol[j].x, scol[j].y, scol[j].z, scol[j].w } };
+                    kly_vec_push(&gpu_verts, bv[j]);
                     kly_vec_push(&gpu_tris[tri_mat[t]], gpu_verts.len - 1);
+                }
+                /* The slack as geometry: the triangle whose corners sit at
+                 * weights (1 + 2s, -s, -s), so the rasterizer covers exactly
+                 * the texel centres the CPU's slack does (thin triangles
+                 * included), attributes extrapolated linearly. Drawn before
+                 * every exact triangle, so slack never overwrites them. */
+                if (fabsf(area2) >= 1e-9f) {
+                    for (int j = 0; j < 3; j++) {
+                        const float *fa = (const float *)&bv[j], *fb = (const float *)&bv[(j + 1) % 3],
+                                    *fc = (const float *)&bv[(j + 2) % 3];
+                        KlyAtlasBakeVertex sv;
+                        float *o = (float *)&sv;
+                        for (size_t f = 0; f < sizeof sv / sizeof(float); f++)
+                            o[f] = (1.0f + 2.0f * slack) * fa[f] - slack * (fb[f] + fc[f]);
+                        sv.tangent[3] = 1.0f;
+                        kly_vec_push(&gpu_verts, sv);
+                        kly_vec_push(&gpu_slack[tri_mat[t]], gpu_verts.len - 1);
+                    }
                 }
             }
             float x0 = fminf(apx[0].x, fminf(apx[1].x, apx[2].x)), x1 = fmaxf(apx[0].x, fmaxf(apx[1].x, apx[2].x));
             float y0 = fminf(apx[0].y, fminf(apx[1].y, apx[2].y)), y1 = fmaxf(apx[0].y, fmaxf(apx[1].y, apx[2].y));
-            float area2 = (apx[1].x - apx[0].x) * (apx[2].y - apx[0].y) - (apx[2].x - apx[0].x) * (apx[1].y - apx[0].y);
             for (int py = (int)floorf(y0 - 0.5f); py <= (int)ceilf(y1 + 0.5f); py++) {
                 for (int px = (int)floorf(x0 - 0.5f); px <= (int)ceilf(x1 + 0.5f); px++) {
                     if (px < 0 || py < 0 || px >= (int)size || py >= (int)size) continue;
@@ -451,7 +473,6 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
                         w0 = 1 - w1 - w2;
                     }
                     /* inside, or within the slack of an edge (conservative: no cracks) */
-                    float slack = 0.75f / KLY_MAX(sqrtf(fabsf(area2)), 1.0f);
                     if (w0 < -slack || w1 < -slack || w2 < -slack) continue;
                     Texel *tx = &tex[(size_t)py * size + (size_t)px];
                     bool inside = w0 >= 0 && w1 >= 0 && w2 >= 0;
@@ -518,12 +539,23 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
             kly_vec_push(&gr, ((KlySubmesh){ gi.len, gpu_tris[m].len, m }));
             kly_vec_foreach(uint32_t, k, &gpu_tris[m]) kly_vec_push(&gi, *k);
         }
+        /* slack ranges after them, triangles in reverse (the rasterizer's
+         * last write wins, so the first triangle's slack does, like the
+         * CPU's) */
+        uint32_t exact_ranges = gr.len;
+        for (uint32_t m = mat_count; m-- > 0;) {
+            if (!gpu_slack[m].len) continue;
+            kly_vec_push(&gr, ((KlySubmesh){ gi.len, gpu_slack[m].len, m }));
+            for (uint32_t k = gpu_slack[m].len / 3; k-- > 0;)
+                for (int j = 0; j < 3; j++) kly_vec_push(&gi, gpu_slack[m].data[k * 3 + (uint32_t)j]);
+        }
         gb->vertices = gpu_verts.data;
         gb->vertex_count = gpu_verts.len;
         gb->indices = gi.data;
         gb->index_count = gi.len;
         gb->ranges = gr.data;
-        gb->range_count = gr.len;
+        gb->range_count = exact_ranges;
+        gb->slack_range_count = gr.len - exact_ranges;
         gb->texels = gpu_texel;
         memset(&gpu_verts, 0, sizeof gpu_verts); /* handed over */
         if (gb->index_count) {
@@ -534,8 +566,9 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
         gpu_texel = NULL;
     }
     kly_vec_free(&gpu_verts);
-    for (uint32_t m = 0; m < mat_count; m++) kly_vec_free(&gpu_tris[m]);
+    for (uint32_t m = 0; m < mat_count; m++) kly_vec_free(&gpu_tris[m]), kly_vec_free(&gpu_slack[m]);
     kly_free(gpu_tris);
+    kly_free(gpu_slack);
     if (gpu_texel != &gpu_dummy) kly_free(gpu_texel);
     dilate(tex, size);
     out->alpha_mask = false;
@@ -613,6 +646,11 @@ static void gpu_bake_free(KlyHlodAtlasGpuBake *b) {
     kly_free(b);
 }
 
+void kly_hlod_atlas_free_gpu_record(KlyHlodAtlas *a) {
+    gpu_bake_free(a->gpu);
+    a->gpu = NULL;
+}
+
 void kly_hlod_atlas_free(KlyHlodAtlas *a) {
     kly_free(a->base);
     kly_free(a->normal);
@@ -643,7 +681,7 @@ void kly_hlod_atlas_copy(KlyHlodAtlas *dst, const KlyHlodAtlas *src) {
         *c = *g;
         c->vertices = dup(g->vertices, sizeof *g->vertices * g->vertex_count);
         c->indices = dup(g->indices, sizeof *g->indices * g->index_count);
-        c->ranges = dup(g->ranges, sizeof *g->ranges * g->range_count);
+        c->ranges = dup(g->ranges, sizeof *g->ranges * (g->range_count + g->slack_range_count));
         c->texels = dup(g->texels, (size_t)src->size * src->size);
         dst->gpu = c;
     }

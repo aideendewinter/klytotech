@@ -403,7 +403,11 @@ typedef struct KlyAtlasBakeVertex {
 
 /* What a GPU bake draws: the triangles of `gpu` materials, by material
  * (KlySubmesh.material = the source material index), and which texels the
- * CPU bake covered (bit 0) and which belong to `gpu` triangles (bit 1). */
+ * CPU bake covered (bit 0) and which belong to `gpu` triangles (bit 1).
+ * After the range_count ranges come slack_range_count more: each triangle
+ * grown by the CPU bake's conservative slack (corners at barycentric
+ * weights (1 + 2s, -s, -s), attributes extrapolated), drawn first so thin
+ * triangles still cover the texels the CPU marked. */
 typedef struct KlyHlodAtlasGpuBake {
     KlyAtlasBakeVertex *vertices;
     uint32_t vertex_count;
@@ -411,6 +415,7 @@ typedef struct KlyHlodAtlasGpuBake {
     uint32_t index_count;
     KlySubmesh *ranges;
     uint32_t range_count;
+    uint32_t slack_range_count;
     uint8_t *texels; /* size * size */
 } KlyHlodAtlasGpuBake;
 
@@ -432,6 +437,9 @@ typedef struct KlyHlodAtlas {
 bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, uint32_t mat_count, uint32_t size,
                          KlyHlodAtlas *out);
 void kly_hlod_atlas_free(KlyHlodAtlas *a);
+/* Drops the GPU bake record, keeping the CPU bake's fallback factors as
+ * final (a bake whose shaders can't run). */
+void kly_hlod_atlas_free_gpu_record(KlyHlodAtlas *a);
 /* A deep copy (the GPU bake record included). */
 void kly_hlod_atlas_copy(KlyHlodAtlas *dst, const KlyHlodAtlas *src);
 
@@ -502,8 +510,12 @@ typedef struct KlyViewHistory KlyViewHistory;
  * and colour: base, normal in the chart's frame, ORM, emission), reads
  * them back and replaces those texels; then dilates and rebuilds the mips
  * like the CPU bake. Frees the record. False (atlas unchanged) without
- * anything to bake or a shader. */
-bool kly_hlod_atlas_bake_gpu(KlyRenderer *r, KlyHlodAtlas *a, const KlyMaterialDesc *materials, uint32_t count);
+ * anything to bake or a shader. `textures` are the keys of the textures
+ * the materials' parameter blocks use (kly_renderer_texture_acquire): with
+ * texture streaming they are read whole for the bake, whatever is resident
+ * (so a bake never samples a texture's fallback or a low mip). */
+bool kly_hlod_atlas_bake_gpu(KlyRenderer *r, KlyHlodAtlas *a, const KlyMaterialDesc *materials, uint32_t count,
+                             const uint64_t *textures, uint32_t texture_count);
 
 typedef struct KlySettings KlySettings;
 

@@ -383,6 +383,7 @@ KLY_TEST(shader_graph_pbr_matches_builtin_pbr) {
     kly_free(a);
     kly_free(b);
     scene_free(&s);
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(rhi), 0);
     compiled_free(rhi, &c);
     kly_graph_destroy(g);
     sg_env_free(&e);
@@ -1152,18 +1153,70 @@ KLY_TEST(shader_graph_hlod_atlas_bakes_vertex_colours_uv1_and_shaders) {
     KlyHlodMesh mesh;
     KlyHlodAtlas atlas;
     KLY_REQUIRE(quad_atlas(&gm, &mesh, &atlas));
-    KLY_REQUIRE(atlas.gpu != NULL && atlas.gpu->index_count == 6);
+    KLY_REQUIRE(atlas.gpu != NULL && atlas.gpu->range_count == 1 && atlas.gpu->ranges[0].index_count == 6);
+    KLY_EXPECT_EQ_INT(atlas.gpu->slack_range_count, 1); /* the grown copies */
     const uint8_t *a0 = atlas_at(&mesh, &atlas, 0.2f, 0.5f), *a1 = atlas_at(&mesh, &atlas, 0.8f, 0.5f);
     KLY_REQUIRE(a0 && a1);
     int cpu0 = a0[0], cpu1 = a1[0];
     KlyMaterialDesc d = graph_desc(rhi, &c);
-    KLY_EXPECT(kly_hlod_atlas_bake_gpu(r, &atlas, &d, 1));
+    KLY_EXPECT(kly_hlod_atlas_bake_gpu(r, &atlas, &d, 1, NULL, 0));
     KLY_EXPECT(atlas.gpu == NULL && atlas.gpu_baked);
     a0 = atlas_at(&mesh, &atlas, 0.2f, 0.5f), a1 = atlas_at(&mesh, &atlas, 0.8f, 0.5f);
     fprintf(stderr, "    atlas gpu bake: red at u 0.2 / 0.8: cpu %d / %d, gpu %d / %d\n", cpu0, cpu1, a0[0], a1[0]);
     KLY_EXPECT(abs(cpu0 - cpu1) < 4);               /* the fallback: one colour */
     KLY_EXPECT(a0[0] > 30 && a0[0] < 80);           /* 0.2 */
     KLY_EXPECT(a1[0] > 180 && a1[0] < 225);         /* 0.8 */
+    /* Thin chart triangles (slivers far thinner than a texel, each a chart
+     * of its own): the CPU's slack covers texels no texel centre of the
+     * exact triangle hits; the GPU bake's grown copies cover the same ones,
+     * so every texel the CPU gave a sliver gets the shader's value (u =
+     * 0.9 there), none keeps the fallback. */
+    {
+        enum { N = 6 };
+        KlyHlodMesh th = { 0 };
+        th.vertex_count = 3 * N;
+        th.positions = KLY_NEW_ARRAY(KlyVec3, 3 * N);
+        th.normals = KLY_NEW_ARRAY(KlyVec3, 3 * N);
+        th.uvs = KLY_NEW_ARRAY(KlyVec2, 3 * N);
+        th.index_count = 3 * N;
+        th.indices = KLY_NEW_ARRAY(uint32_t, 3 * N);
+        for (uint32_t i = 0; i < N; i++) {
+            float x = (float)i * 0.5f, w = 0.0015f * (float)(i + 1); /* 1.5 to 9 mm wide, 1 m long */
+            th.positions[i * 3 + 0] = kly_v3(x, 0, 0);
+            th.positions[i * 3 + 1] = kly_v3(x + w, 0, 1);
+            th.positions[i * 3 + 2] = kly_v3(x + w * 0.5f + 0.0004f, 0, 0.0f + 0.3f * (float)(i % 2));
+            for (int j = 0; j < 3; j++) {
+                th.normals[i * 3 + (uint32_t)j] = kly_v3(0, 1, 0);
+                th.uvs[i * 3 + (uint32_t)j] = kly_v2(0.9f, 0.5f);
+                th.indices[i * 3 + (uint32_t)j] = i * 3 + (uint32_t)(2 - j); /* facing up */
+            }
+        }
+        th.submesh_count = 1;
+        th.submeshes = KLY_NEW_ARRAY(KlySubmesh, 1);
+        th.submeshes[0] = (KlySubmesh){ 0, 3 * N, 0 };
+        KlyHlodAtlas ta;
+        KLY_REQUIRE(kly_hlod_bake_atlas(&th, &gm, 1, 64, &ta));
+        KLY_REQUIRE(ta.gpu != NULL);
+        size_t n = (size_t)ta.size * ta.size;
+        uint8_t *bits = kly_alloc(n);
+        memcpy(bits, ta.gpu->texels, n);
+        uint8_t fallback = ta.base[0];
+        for (size_t i = 0; i < n; i++)
+            if (bits[i] & 2) fallback = ta.base[i * 4];
+        KLY_EXPECT(kly_hlod_atlas_bake_gpu(r, &ta, &d, 1, NULL, 0));
+        uint32_t marked = 0, shaded = 0;
+        for (size_t i = 0; i < n; i++) {
+            if (!(bits[i] & 2)) continue;
+            marked++;
+            shaded += ta.base[i * 4] > 215 && ta.base[i * 4] < 245;
+        }
+        fprintf(stderr, "    thin charts: %u texels marked, %u shaded on the GPU (fallback red %d)\n", marked, shaded, fallback);
+        KLY_EXPECT(marked >= N * 4);
+        KLY_EXPECT_EQ_INT(shaded, marked);
+        kly_free(bits);
+        kly_hlod_atlas_free(&ta);
+        kly_hlod_mesh_free(&th);
+    }
     KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(rhi), 0);
     kly_hlod_atlas_free(&atlas);
     kly_hlod_mesh_free(&mesh);

@@ -446,6 +446,18 @@ void render_stream_update(KlyRenderer *r, KlyRenderGraph *g);
 void render_stream_need(KlyRenderer *r, const KlyRenderZone *z, float px);
 /* This frame's residency table (NONE without streaming). */
 uint32_t render_stream_table(const KlyRenderer *r);
+/* For a blocking pass that must see whole textures whatever streaming has
+ * made resident (the HLOD atlas bake): a residency table of its own in
+ * which the streamed textures named by `keys` point at their whole mip
+ * chains, read and uploaded now into temporary images. Without streaming
+ * NONE (the textures are whole already). End with render_stream_bake_end
+ * once the pass has finished on the GPU. */
+typedef struct RenderBakeTextures {
+    KlyBuffer table;
+    KlyVec(KlyTexture) images;
+} RenderBakeTextures;
+uint32_t render_stream_bake_table(KlyRenderer *r, const uint64_t *keys, uint32_t count, RenderBakeTextures *out);
+void render_stream_bake_end(KlyRenderer *r, RenderBakeTextures *bt);
 void render_stream_destroy(KlyRenderer *r);
 /* Stops the loader thread (after its queued loads). */
 void render_stream_loader_stop(KlyRenderer *r);
