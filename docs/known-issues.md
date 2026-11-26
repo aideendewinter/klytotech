@@ -112,11 +112,16 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   resolved, not placed at the actual contact. A foot counts as planted
   when its ankle is within 3% of the body's height of its rest height;
   crossed ankles (feet that must move to clear) still slide.
-- Re-bake speed: see `character_bake_timings` (per slider and outfit);
-  the garment push-out still recomputes every garment vertex when a
-  skeletal slider moves most of the body (results are byte-identical to a
-  fresh bake, `KLY_EXPECT(same)` there), so heavier outfits stay above the
-  8 ms goal.
+- Skeletal slider re-bakes with long hair miss the 8 ms goal
+  (`character_bake_timings`, ReleaseFast on a busy 4-core VM, mean per
+  slider): t-shirt and pants 6.9 / 8.4 / 8.2 ms (hip width / shoulder
+  width / leg length), coat over a long-sleeved top 8.6 / 9.3 / 9.9 ms,
+  skirt over pants 8.6 / 7.7 / 8.4 ms. The garment push-out now reuses
+  every garment vertex whose surroundings didn't move (any number of moved
+  body vertices, per region; byte-identical to a fresh bake, checked), but
+  a slider that changes the stature (leg length) or a wide region moves
+  every vertex it reads, and the bake now also builds the expression
+  correctives, the legs' press shape and more colliders each time.
 - Hair: spring shells take each cap vertex's nearest short guide (no
   per-curl strands); live shape morphs move strands with their roots, but
   the simulation's colliders and strand joints stay those of the bake (a
