@@ -86,56 +86,66 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   bone-aligned rests are per character (`KlyCharacter.aligned_rest`).
   Clips keyed for one rest play on the other only after
   `kly_char_retarget_clip` (source = the other skeleton).
-- Retargeting: foot planting and limb-length correction cover the legs
-  only (hands are not planted or IK-corrected); the folded chain keeps the
-  target's bone lengths, so a bent unmapped chain puts the joint below it
-  on the source's chord but slightly further out (about 1 cm for a 20
-  degree bend of two 10 cm bones); finger curl uses fixed MCP : PIP : DIP
-  shares (1 : 1 : 0.67); contacts are judged from the source ankle alone
-  (no toe roll).
-- Live shape morphs carry the bake's corrections into their targets (the
-  legs' mid-plane contact, each clothing binding's frame turn, the push-out
-  against the displaced body for clothing in creases or pushed at rest),
-  but each target is corrected on its own and targets sum linearly: several
-  live shapes growing into the same crease at once can still leave a
-  millimetre or two of difference from a re-bake there.
-- Leg contact is a pose corrective on round cones (thighs, shins; inner
-  radii measured on the bake): feet and toes have none (crossed ankles can
-  still overlap foot on foot), a crossed pose is resolved by turning the
-  legs apart at the hip or knee (a planted foot of a crossed pose may slide
-  a little), and where the cones are thinner than the skin a few
-  millimetres of overlap can remain; there are no flattening shapes where
-  the legs press together.
-- Skeletal slider re-bakes with clothing and long hair are just under the
-  8 ms goal (about 6 ms hip width to 7.5 ms leg length at -O2 on a busy
-  4-core VM, `character_bake_timings`); the garment push-out (about half
-  of it) still runs over every clothing vertex when most of the body
-  moves, so heavier outfits (coat, skirt over pants) go over.
-- Hair: only long hair, locs, braids and ponytails have strands (short,
-  curly and coily styles are shells, a bun is rigid on the scalp); the
-  strands collide with the head, neck, shoulders and upper back only (arms
-  and hands pass through hair); cards are alpha tested, not alpha to
-  coverage; the simulation state isn't saved (hair starts at rest after a
-  load, and again whenever the bake changes, as while dragging a slider);
-  the editor's viewport and Character panel draw hair in its styled shape
-  (no simulation there); live shape morphs move strands only with their
-  roots.
-- Expressions are linear blend shapes: lids that turn far (a blink) pass
-  inside the eyeball's radius at partial weights (about 0.9 r at half a
-  blink) and sums of eye shapes can cross (blink with squint); there are
-  no combination correctives. The action-unit masks are procedural
-  ellipsoids on the template, not painted.
-- Without cooked base files the switch from the stand-in to the real
-  bake lands whenever the background generation finishes, so a session
-  started that way doesn't replay tick for tick until then (cooked
-  projects, and runtimes without a job system, are unaffected).
-- First person: the headless body drops triangles skinned at least half
-  to the head bone or below it (a fixed rule: long hair, on the strand rig
-  under Head, goes with it even where it hangs past the shoulders); the per-view body
-  setting is presentation and isn't saved.
-- The editor viewport draws characters at rest (or in the animation
-  preview's pose); the Character panel keeps its software-rendered front
-  view.
+- Retargeting: hand contacts are detected from the source wrist's speed
+  alone (or authored as `contact:<joint>` channels): there is no prop or
+  surface geometry, so a slow gesture held for 150 ms can plant a hand that
+  isn't touching anything (hand planting is opt-in, `hand_ik`). Limb IK and
+  contacts are solved at the samples (the clip's frame rate) and keyed
+  linearly, so between samples a planted wrist or toe can drift a little
+  in fast motion. The exact folded chain turns the folded bone's parent too,
+  whose orientation then departs from the source's. Finger shares come
+  from the source's segment angles only where it has two segments of a
+  finger (a one-bone finger still uses 1 : 1 : 0.67).
+- Live shape morphs: the garment corrective that makes clothing the
+  re-bake's (0.05 mm in creases, `character_live_morph_creases_combined`)
+  is exact at the weights of the last full bake and is driven by the two
+  shapes that move it most; while sliders drag away from those weights it
+  fades out (a hat per driver) towards the per-target result, which can be
+  more than a centimetre off a re-bake in the crotch (15 mm for full
+  thighs; a drag from 1 to 0.7 leaves 12 mm). Weight
+  edits don't recompute it (that would change the mesh); the next full bake
+  does.
+- Leg contact: the "legsPress" flattening is one shape per leg on the
+  inner thigh and knee, weighted by the deepest overlap the separation
+  resolved, not placed at the actual contact. A foot counts as planted
+  when its ankle is within 3% of the body's height of its rest height;
+  crossed ankles (feet that must move to clear) still slide.
+- Skeletal slider re-bakes with long hair miss the 8 ms goal
+  (`character_bake_timings`, ReleaseFast on a busy 4-core VM, mean per
+  slider): t-shirt and pants 6.9 / 8.4 / 8.2 ms (hip width / shoulder
+  width / leg length), coat over a long-sleeved top 8.6 / 9.3 / 9.9 ms,
+  skirt over pants 8.6 / 7.7 / 8.4 ms. The garment push-out now reuses
+  every garment vertex whose surroundings didn't move (any number of moved
+  body vertices, per region; byte-identical to a fresh bake, checked), but
+  a slider that changes the stature (leg length) or a wide region moves
+  every vertex it reads, and the bake now also builds the expression
+  correctives, the legs' press shape and more colliders each time.
+- Hair: spring shells take each cap vertex's nearest short guide (no
+  per-curl strands); live shape morphs move strands with their roots, but
+  the simulation's colliders and strand joints stay those of the bake (a
+  live shape that grows the head or shoulders much lets hair rest inside
+  the growth until a re-bake). Hair cards dither their alpha under temporal
+  AA (the renderer has no MSAA, so no alpha to coverage); shader-graph
+  materials keep the plain alpha test. The editor steps the hair preview
+  by a fixed 1/60 s per editor frame.
+- Expressions: correctives cover the blink (in-betweens at 0.25, 0.5,
+  0.75; between them a lid comes within 1.05 r of the eyeball's centre, its
+  rest is 1.07 r), the jaw (0.5), the blink with squint, wide, look up and
+  look down, jawOpen with mouthClose and mouthFunnel, and the smile with
+  cheekSquint; other pairs sum linearly, and pairs at partial weights
+  interpolate bilinearly (product weights). The action-unit masks are
+  procedural ellipsoids on the template, not painted.
+- The stand-in switch is deterministic for recorded sessions (the switch
+  tick is in the digest stream, version 3); streams recorded before that
+  replay as before.
+- First person: the headless rule judges each bone of the head's subtree
+  by its rest segment against the neck joint's height, so hair that
+  hangs past the shoulders only once simulated (blown up, then falling)
+  still goes with the head where its rest segment is above the neck.
+- The editor's Character panel draws through a second scene renderer of
+  its own (more GPU memory while the panel is open); the animation
+  preview's pose shows on a character only when its skeleton has the
+  bake's bone count.
 
 **Platforms**
 - macOS (MoltenVK) builds but is untested.

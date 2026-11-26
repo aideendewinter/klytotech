@@ -41,6 +41,7 @@ const uint32_t *kly_editor_embedded_shader(const char *name, size_t *out_size);
 
 /* ImTextureID values below this are special. */
 #define ED_TEX_SCENE 1u
+#define ED_TEX_PANEL_SCENE 2u /* a panel's own scene (the Character panel's preview) */
 #define ED_CPU_SLOTS 4
 
 typedef struct ImguiPush {
@@ -95,6 +96,8 @@ struct EdGpu {
     KlyRenderGraph *graph;
     EdSceneGpu *scene_gpu;
     const EdScene *scene;        /* requested this frame (or NULL) */
+    EdSceneGpu *panel_gpu;       /* a second scene renderer for a panel's preview (made on first use) */
+    const EdScene *panel_scene;  /* requested this frame (or NULL) */
     KlyTexture ui;
     uint32_t ui_w, ui_h, ui_access;
     KlyVec(uint8_t) vtx_scratch;
@@ -199,6 +202,7 @@ void ed_gpu_destroy(EdGpu *g) {
     for (uint32_t i = 0; i < 2; i++) kly_rhi_texture_destroy(g->rhi, g->ext[i].tex);
     if (g->ui.id) kly_rhi_texture_destroy(g->rhi, g->ui);
     ed_scene_gpu_destroy(g->scene_gpu);
+    ed_scene_gpu_destroy(g->panel_gpu);
     kly_rg_destroy(g->graph);
     kly_rhi_sampler_destroy(g->rhi, g->sampler);
     kly_vec_free(&g->vtx_scratch);
@@ -508,6 +512,14 @@ uint64_t ed_gpu_scene_texture(EdGpu *g, const EdScene *scene) {
     return ED_TEX_SCENE;
 }
 
+uint64_t ed_gpu_panel_scene_texture(EdGpu *g, const EdScene *scene) {
+    if (!g || !scene || !scene->width || !scene->height) return 0;
+    if (!g->panel_gpu) g->panel_gpu = ed_scene_gpu_create(g->rhi);
+    if (!g->panel_gpu) return 0;
+    g->panel_scene = scene;
+    return ED_TEX_PANEL_SCENE;
+}
+
 uint64_t ed_gpu_cpu_texture(EdGpu *g, uint32_t slot, const uint8_t *rgba, uint32_t w, uint32_t h, uint64_t gen) {
     if (!g || slot >= ED_CPU_SLOTS || !rgba || !w || !h) return 0;
     if (!g->cpu[slot].tex.id || g->cpu[slot].w != w || g->cpu[slot].h != h || g->cpu[slot].gen != gen) {
@@ -584,7 +596,7 @@ typedef struct UiPass {
     EdGpu *gpu;
     ImDrawData *dd;
     KlyRgBuffer vb, ib;
-    KlyRgTexture scene;
+    KlyRgTexture scene, panel;
     KlyPipeline pipe;
     uint32_t width, height;
 } UiPass;
@@ -613,6 +625,8 @@ static void exec_ui(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
     pc.sampler = kly_rhi_sampler_bindless(g->rhi, g->sampler);
     uint32_t scene_bindless = p->scene.id ? kly_rhi_texture_bindless(g->rhi, kly_rg_get_texture(ctx, p->scene))
                                           : KLY_BINDLESS_NONE;
+    uint32_t panel_bindless = p->panel.id ? kly_rhi_texture_bindless(g->rhi, kly_rg_get_texture(ctx, p->panel))
+                                          : KLY_BINDLESS_NONE;
     uint32_t last_tex = UINT32_MAX;
     uint32_t vtx_base = 0, idx_base = 0;
     ImVec2 off = dd->DisplayPos;
@@ -627,6 +641,7 @@ static void exec_ui(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
             if (x1 <= x0 || y1 <= y0 || !dc->ElemCount) continue;
             ImTextureID id = ImDrawCmd_GetTexID(dc);
             uint32_t bindless = id == ED_TEX_SCENE ? scene_bindless
+                                : id == ED_TEX_PANEL_SCENE ? panel_bindless
                                                    : kly_rhi_texture_bindless(g->rhi, (KlyTexture){ (uint32_t)id });
             if (bindless == KLY_BINDLESS_NONE) continue;
             if (bindless != last_tex) {
@@ -700,6 +715,8 @@ static KlySyncPoint draw_frame(EdGpu *g, ImDrawData *dd, uint32_t w, uint32_t h,
         kly_rg_reset(rg);
         KlyRgTexture scene = { 0 };
         if (g->scene && g->scene_gpu) scene.id = ed_scene_gpu_add(g->scene_gpu, rg, g->scene);
+        KlyRgTexture panel = { 0 };
+        if (g->panel_scene && g->panel_gpu) panel.id = ed_scene_gpu_add(g->panel_gpu, rg, g->panel_scene);
         if (g->scene_gpu) thumbnails(g, rg, pipes);
         if (g->scene_gpu) material_preview(g, rg, pipes);
         if (g->scene_gpu) node_preview(g, rg, pipes);
@@ -711,13 +728,14 @@ static KlySyncPoint draw_frame(EdGpu *g, ImDrawData *dd, uint32_t w, uint32_t h,
         KlyRgPass pu = kly_rg_add_pass(rg, "editor/upload", KLY_QUEUE_GRAPHICS, exec_upload, &up, sizeof up);
         kly_rg_use_buffer(rg, pu, vb, KLY_RHI_ACCESS_TRANSFER_WRITE);
         kly_rg_use_buffer(rg, pu, ib, KLY_RHI_ACCESS_TRANSFER_WRITE);
-        UiPass upass = { g, dd, vb, ib, scene, pipes->ui, w, h };
+        UiPass upass = { g, dd, vb, ib, scene, panel, pipes->ui, w, h };
         KlyRgPass pd = kly_rg_add_pass(rg, "editor/ui", KLY_QUEUE_GRAPHICS, exec_ui, &upass, sizeof upass);
         const float clear[4] = { 0, 0, 0, 1 };
         kly_rg_color(rg, pd, 0, ui, KLY_LOAD_CLEAR, clear);
         kly_rg_use_buffer(rg, pd, vb, KLY_RHI_ACCESS_SHADER_READ);
         kly_rg_use_buffer(rg, pd, ib, KLY_RHI_ACCESS_INDEX);
         if (scene.id) kly_rg_use_texture(rg, pd, scene, KLY_RHI_ACCESS_SHADER_READ);
+        if (panel.id) kly_rg_use_texture(rg, pd, panel, KLY_RHI_ACCESS_SHADER_READ);
         kly_rg_side_effect(rg, pd);
         sp = kly_rg_execute(rg);
         g->ui_access = KLY_RHI_ACCESS_SHADER_READ;
@@ -725,8 +743,10 @@ static KlySyncPoint draw_frame(EdGpu *g, ImDrawData *dd, uint32_t w, uint32_t h,
         fb->ib_access = KLY_RHI_ACCESS_INDEX;
     }
     g->scene = NULL;
+    g->panel_scene = NULL;
     g->frame++;
     ed_scene_gpu_frame_end(g->scene_gpu);
+    if (g->panel_gpu) ed_scene_gpu_frame_end(g->panel_gpu);
     if (st) {
         st->vertices = dd ? (uint32_t)dd->TotalVtxCount : 0;
         st->indices = dd ? (uint32_t)dd->TotalIdxCount : 0;

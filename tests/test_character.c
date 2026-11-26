@@ -1025,17 +1025,39 @@ KLY_TEST(character_limb_differences_stay_watertight) {
 /* ---- FACS expressions on the template ---- */
 
 /* Dense deltas of a sum of expression targets (weights by name). */
-static void expr_deltas(const CharBase *b, const char *const *names, const float *w, int n, KlyVec3 *out) {
+/* Expression deltas of the base for named shapes at weights, with the
+ * expression correctives they drive (in-betweens, combinations) unless
+ * `linear`. */
+static void expr_deltas_ex(const CharBase *b, const char *const *names, const float *w, int n, KlyVec3 *out, bool linear) {
     memset(out, 0, sizeof(KlyVec3) * b->nv);
-    for (int k = 0; k < n; ++k)
-        for (uint32_t t = 0; t < b->nt; ++t) {
-            const CharTarget *tg = &b->targets[t];
-            if (tg->kind != TK_EXPRESSION || strcmp(tg->name, names[k])) continue;
-            for (uint32_t i = 0; i < tg->count; ++i) {
-                uint32_t v = b->t_idx.data[tg->first + i];
-                out[v] = kly_v3_add(out[v], kly_v3_scale(b->t_d.data[tg->first + i], w[k]));
+    for (uint32_t t = 0; t < b->nt; ++t) {
+        const CharTarget *tg = &b->targets[t];
+        float wt = 0;
+        if (tg->kind == TK_EXPRESSION) {
+            for (int k = 0; k < n; ++k)
+                if (!strcmp(tg->name, names[k])) wt += w[k];
+        } else if (tg->kind == TK_CORRECTIVE && !linear) {
+            wt = 1;
+            for (uint32_t k = 0; k < tg->drv_n; ++k) {
+                float x = 0;
+                for (int q = 0; q < n; ++q)
+                    if (!strcmp(kly_char_expression_name((uint32_t)tg->drv[k]), names[q])) x += w[q];
+                x = x < 0 ? 0 : x > 1 ? 1 : x;
+                float lo = tg->drv_lo[k], pk = tg->drv_peak[k], hi = tg->drv_hi[k] > 0 ? tg->drv_hi[k] : 1.0f;
+                if (pk != 0) x = x <= lo || x >= hi ? 0 : x < pk ? (x - lo) / (pk - lo) : (hi - x) / (hi - pk);
+                wt *= x;
             }
         }
+        if (wt == 0) continue;
+        for (uint32_t i = 0; i < tg->count; ++i) {
+            uint32_t v = b->t_idx.data[tg->first + i];
+            out[v] = kly_v3_add(out[v], kly_v3_scale(b->t_d.data[tg->first + i], wt));
+        }
+    }
+}
+
+static void expr_deltas(const CharBase *b, const char *const *names, const float *w, int n, KlyVec3 *out) {
+    expr_deltas_ex(b, names, w, n, out, false);
 }
 
 static const CharTarget *expr_target(const CharBase *b, const char *name) {
@@ -1221,6 +1243,9 @@ KLY_TEST(character_expressions_facs) {
         { { "eyeWideLeft", NULL }, { 1, 0 } },
         { { "eyeLookUpLeft", NULL }, { 1, 0 } },
         { { "eyeBlinkLeft", "eyeLookUpLeft" }, { 1, 1 } },
+        { { "eyeBlinkLeft", "eyeSquintLeft" }, { 1, 1 } },
+        { { "eyeBlinkLeft", "eyeSquintLeft" }, { 0.5f, 1 } },
+        { { "eyeBlinkLeft", "eyeSquintLeft" }, { 0.5f, 0.5f } },
     };
     float worst_lid = -1, closest = 1e9f, c, rest_closest;
     memset(d, 0, sizeof(KlyVec3) * b->nv);
@@ -1231,13 +1256,55 @@ KLY_TEST(character_expressions_facs) {
         if (o > 0.0002f)
             fprintf(stderr, "    lids cross under %s %s by %.2f mm\n", lids[i].n[0], lids[i].n[1] ? lids[i].n[1] : "", o * 1000);
         worst_lid = fmaxf(worst_lid, o);
-        /* single shapes are turns about the eyeball: never into it (sums of
-         * big turns cut the chord, like any blend shapes) */
-        if (!lids[i].n[1]) {
-            if (c < rest_closest - 0.01f) fprintf(stderr, "    lids into the eye under %s: %.3f r\n", lids[i].n[0], c);
-            closest = fminf(closest, c);
+        /* turns about the eyeball (the combination correctives compose a
+         * blink and another lid shape into one turn): never into it */
+        if (c < 1.0f) fprintf(stderr, "    lids into the eye under %s %s: %.3f r\n", lids[i].n[0], lids[i].n[1] ? lids[i].n[1] : "", c);
+        closest = fminf(closest, c);
+    }
+    /* partial blinks: the in-betweens keep the lid on its arc */
+    float partial = 1e9f, partial_linear = 1e9f;
+    const char *bl = "eyeBlinkLeft";
+    for (int k = 1; k < 20; ++k) {
+        float wk = 0.05f * (float)k;
+        expr_deltas(b, &bl, &wk, 1, d);
+        lid_overlap(b, fl, d, &c);
+        partial = fminf(partial, c);
+        expr_deltas_ex(b, &bl, &wk, 1, d, true);
+        lid_overlap(b, fl, d, &c);
+        partial_linear = fminf(partial_linear, c);
+    }
+    fprintf(stderr, "    note: partial blinks: lids within %.3f r of the eye's centre (%.3f r without the in-betweens)\n", partial,
+            partial_linear);
+    KLY_EXPECT(partial > 1.0f); /* outside the eyeball (between the in-betweens a few hundredths of r closer than at rest) */
+    /* correctives are exact mirrors left to right, and symmetric ones symmetric */
+    float casym = 0;
+    for (uint32_t t = 0; t < b->nt; ++t) {
+        const CharTarget *tg = &b->targets[t];
+        if (tg->kind != TK_CORRECTIVE) continue;
+        char other[64];
+        const char *l = strstr(tg->name, "Left");
+        bool sym = !l && !strstr(tg->name, "Right");
+        if (!l && !sym) continue;
+        snprintf(other, sizeof other, "%s", tg->name);
+        for (char *q = strstr(other, "Left"); q; q = strstr(q, "Left")) {
+            memmove(q + 5, q + 4, strlen(q + 4) + 1);
+            memcpy(q, "Right", 5);
+            q += 5;
+        }
+        const CharTarget *rt = NULL;
+        for (uint32_t u = 0; u < b->nt && !rt; ++u)
+            if (b->targets[u].kind == TK_CORRECTIVE && !strcmp(b->targets[u].name, other)) rt = &b->targets[u];
+        KLY_REQUIRE(rt != NULL);
+        memset(d, 0, sizeof(KlyVec3) * b->nv);
+        memset(d2, 0, sizeof(KlyVec3) * b->nv);
+        for (uint32_t i = 0; i < tg->count; ++i) d[b->t_idx.data[tg->first + i]] = b->t_d.data[tg->first + i];
+        for (uint32_t i = 0; i < rt->count; ++i) d2[b->t_idx.data[rt->first + i]] = b->t_d.data[rt->first + i];
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            KlyVec3 m = d[b->mirror[v]];
+            casym = fmaxf(casym, kly_v3_dist(d2[v], kly_v3(-m.x, m.y, m.z)));
         }
     }
+    KLY_EXPECT(casym <= 1e-6f);
     /* a blink closes the eye: the lids come within a millimetre */
     const char *blink_name = "eyeBlinkLeft";
     expr_deltas(b, &blink_name, &one, 1, d);
@@ -1253,7 +1320,7 @@ KLY_TEST(character_expressions_facs) {
     KLY_EXPECT(worst_lip <= 0.0002f);
     KLY_EXPECT(worst_lid <= 0.0002f);
     KLY_EXPECT(blink > -0.0012f);
-    KLY_EXPECT(closest >= rest_closest - 0.01f);
+    KLY_EXPECT(closest > 1.0f);
     kly_free(fl);
     kly_free(d);
     kly_free(d2);
@@ -1487,14 +1554,16 @@ KLY_TEST(character_hair_cards_and_strand_rig) {
         }
     }
     KLY_EXPECT(card_verts > 500 && off_rig == 0);
-    /* colliders: head, neck, shoulders, back and the four leg segments */
-    uint32_t hair_c = 0, leg_c = 0;
+    /* colliders: head, neck, shoulders, back; the arms and hands; thighs,
+     * shins, feet and toes */
+    uint32_t hair_c = 0, leg_c = 0, arm_c = 0;
     for (uint32_t ci = 0; ci < r->collider_count; ++ci) {
         hair_c += r->colliders[ci].kind == KLY_CHAR_COLLIDER_HAIR;
         leg_c += r->colliders[ci].kind == KLY_CHAR_COLLIDER_LEG;
-        KLY_EXPECT(r->colliders[ci].ra > 0.01f && r->colliders[ci].rb > 0.01f && r->colliders[ci].ra < 0.2f);
+        arm_c += r->colliders[ci].kind == KLY_CHAR_COLLIDER_ARM;
+        KLY_EXPECT(r->colliders[ci].ra > 0.005f && r->colliders[ci].rb > 0.005f && r->colliders[ci].ra < 0.2f);
     }
-    KLY_EXPECT(hair_c >= 4 && leg_c == 4);
+    KLY_EXPECT(hair_c >= 4 && leg_c == 8 && arm_c == 6);
     /* the same bytes as a fresh bake */
     kly_char_baker_update(fresh, &c, &o);
     KLY_EXPECT_EQ_U64(kly_char_bake_hash(r), kly_char_bake_hash(kly_char_baker_result(fresh)));
@@ -1512,12 +1581,33 @@ KLY_TEST(character_hair_cards_and_strand_rig) {
     check_bake(r);
     KLY_EXPECT_EQ_INT(r->strand_count, 1);
     KLY_EXPECT(kly_char_bake_find_material(r, "hair.cards") >= 0);
-    c.hair.style = KLY_CHAR_HAIR_SHORT;
-    kly_char_baker_update(bk, &c, &o);
-    r = kly_char_baker_result(bk);
-    KLY_EXPECT_EQ_INT(r->strand_count, 0);
-    KLY_EXPECT_EQ_INT(r->joint_count, J_COUNT);
-    KLY_EXPECT(kly_char_bake_find_material(r, "hair.cards") < 0 && r->texture_count == 2);
+    /* shell styles: short guides with the cap's outer layer on them (a
+     * spring shell); a bun on a guide of its own */
+    static const int shells[4] = { KLY_CHAR_HAIR_SHORT, KLY_CHAR_HAIR_CURLY, KLY_CHAR_HAIR_COILY, KLY_CHAR_HAIR_BUN };
+    static const char *const shell_names[4] = { "short", "curly", "coily", "bun" };
+    for (int k = 0; k < 4; ++k) {
+        c.hair.style = shells[k];
+        kly_char_baker_update(bk, &c, &o);
+        r = kly_char_baker_result(bk);
+        check_bake(r);
+        int32_t hm = kly_char_bake_find_material(r, "hair");
+        uint32_t on_rig = 0, cap = 0;
+        for (uint32_t sm = 0; sm < r->submesh_count; ++sm) {
+            if ((int32_t)r->submeshes[sm].material != hm) continue;
+            for (uint32_t i = r->submeshes[sm].first_index; i < r->submeshes[sm].first_index + r->submeshes[sm].index_count; ++i) {
+                uint32_t v = r->indices[i];
+                bool rig = false;
+                for (int q = 0; q < 4; ++q) rig = rig || (r->weights[v][q] > 0 && r->joints[v][q] >= J_COUNT);
+                on_rig += rig;
+                cap++;
+            }
+        }
+        fprintf(stderr, "    note: %s hair: %u strands, %.0f%% of the cap's corners on them\n", shell_names[k], r->strand_count,
+                cap ? 100.0 * on_rig / cap : 0.0);
+        KLY_EXPECT(r->strand_count == (shells[k] == KLY_CHAR_HAIR_BUN ? 1u : 9u));
+        KLY_EXPECT(on_rig > 0 && on_rig < cap);
+        KLY_EXPECT(kly_char_bake_find_material(r, "hair.cards") < 0 && r->texture_count == 2);
+    }
     /* every gallery body with a strand style gets its strands (a child too) */
     static const int with_strands[3] = { 1, 3, 4 };
     KlyCharBakeOptions oy = o;
@@ -1609,6 +1699,87 @@ KLY_TEST(character_live_morph_creases) {
     KLY_EXPECT(checked > 500);
 }
 
+/* Several live shapes growing into the same crease at once (garments in
+ * the crotch and under the arms): the morphed mesh matches a re-bake of
+ * the same body there (the combination correctives the bake adds for
+ * pairs of live shapes that meet in a crease). */
+static uint32_t g_crease_over;
+static float crease_diff(const KlyCharBake *a, const KlyVec3 *pa, const KlyVec3 *pb, uint32_t *checked) {
+    KlyVec3 hips = a->joints_desc[J_HIPS].position, knee = a->joints_desc[J_LEG_L].position, arm = a->joints_desc[J_ARM_L].position;
+    float worst = 0;
+    for (uint32_t s = 0; s < a->submesh_count; ++s) {
+        if (strncmp(a->materials[a->submeshes[s].material].name, "garment.", 8)) continue;
+        for (uint32_t i = a->submeshes[s].first_index; i < a->submeshes[s].first_index + a->submeshes[s].index_count; ++i) {
+            uint32_t v = a->indices[i];
+            KlyVec3 q = pa[v];
+            bool crotch = fabsf(q.x) < 0.06f && q.y < hips.y && q.y > knee.y;
+            bool pit = fabsf(fabsf(q.x) - fabsf(arm.x)) < 0.07f && q.y < arm.y + 0.02f && q.y > arm.y - 0.14f;
+            if (!crotch && !pit) continue;
+            float dd = kly_v3_dist(pa[v], pb[v]);
+            worst = fmaxf(worst, dd);
+            g_crease_over += dd > 0.0005f;
+            (*checked)++;
+        }
+    }
+    return worst;
+}
+
+KLY_TEST(character_live_morph_creases_combined) {
+    KlyCharBakeOptions o = bake_opts(false);
+    float worst = 0, worst_single = 0;
+    uint32_t checked = 0, correctives = 0;
+    for (int k = 0; k < 5; ++k) {
+        KlyCharacter c;
+        kly_char_init(&c);
+        c.hair.style = KLY_CHAR_HAIR_BALD;
+        kly_char_add_garment(&c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.4f, 0.5f, 0.6f));
+        kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.2f, 0.2f, 0.3f));
+        switch (k) {
+        case 0: c.shape.fat_thighs = 1.0f; c.shape.fat_hips = 1.0f; break;
+        case 1: c.shape.fat = 1.0f; c.shape.muscle = 1.0f; break;
+        case 2: c.shape.fat_arms = 1.0f; c.shape.chest_width = 1.0f; c.shape.muscle = 0.6f; break;
+        case 3: c.shape.fat = 0.8f; c.shape.fat_thighs = 0.7f; c.shape.fat_hips = 0.9f; break;
+        default: c.shape.fat_thighs = 1.0f; break; /* one shape: the reference */
+        }
+        KlyCharBaker *ra = kly_char_baker_create(shared_base()), *rb = kly_char_baker_create(shared_base());
+        kly_char_baker_update(ra, &c, &o);
+        c.live_morphs = true;
+        kly_char_baker_update(rb, &c, &o);
+        const KlyCharBake *a = kly_char_baker_result(ra), *b = kly_char_baker_result(rb);
+        KLY_REQUIRE(a->vertex_count == b->vertex_count);
+        for (uint32_t m = 0; m < b->morph_count; ++m) correctives += b->morphs[m].kind == KLY_CHAR_MORPH_CORRECTIVE && b->morphs[m].driver_count == 2 &&
+                                                                    b->morphs[m].drivers[0] >= 0 && b->morphs[b->morphs[m].drivers[0]].kind == KLY_CHAR_MORPH_SHAPE;
+        KlyVec3 *p = kly_alloc(sizeof(KlyVec3) * b->vertex_count);
+        kly_char_bake_apply_morphs(b, NULL, p);
+        float d = crease_diff(a, a->positions, p, &checked);
+        fprintf(stderr, "    note: live shapes case %d: garments in creases %.2f mm from a re-bake (%u vertices over 0.5 mm)\n", k,
+                (double)d * 1e3, g_crease_over);
+        g_crease_over = 0;
+        if (k < 4) worst = fmaxf(worst, d);
+        else worst_single = d;
+        if (k == 0) {
+            /* a slider drag away from the baked weights (weights only): the
+             * corrective fades, so the result drifts towards the per-target one */
+            c.shape.fat_thighs = 0.7f;
+            KLY_EXPECT_EQ_INT(kly_char_baker_update(rb, &c, &o), KLY_CHAR_DIRTY_MORPH_WEIGHTS);
+            c.live_morphs = false;
+            kly_char_baker_update(ra, &c, &o);
+            c.live_morphs = true;
+            kly_char_bake_apply_morphs(b, NULL, p);
+            uint32_t ck = 0;
+            float dd = crease_diff(a, a->positions, p, &ck);
+            fprintf(stderr, "    note: after a drag (full thighs 1 -> 0.7, weights only): %.2f mm from a re-bake\n", (double)dd * 1e3);
+        }
+        kly_free(p);
+        kly_char_baker_destroy(ra);
+        kly_char_baker_destroy(rb);
+        kly_char_fini(&c);
+    }
+    fprintf(stderr, "    note: combined live shapes in creases (%u checks, %u pair correctives): %.2f mm from a re-bake (one shape %.2f mm)\n",
+            checked, correctives, (double)worst * 1e3, (double)worst_single * 1e3);
+    KLY_EXPECT(worst < 0.0005f);
+}
+
 /* ---- performance ---- */
 
 KLY_TEST(character_bake_timings) {
@@ -1654,6 +1825,47 @@ KLY_TEST(character_bake_timings) {
     }
     kly_char_baker_destroy(bk2);
     kly_char_fini(&d);
+    /* heavier outfits: a coat over a long-sleeved top, a skirt over pants;
+     * each slider's mean and worst, and the incremental result byte for
+     * byte a fresh bake's */
+    static const int outfits[2][4] = { { KLY_CHAR_GARMENT_LONGSLEEVE, KLY_CHAR_GARMENT_COAT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SHOES },
+                                       { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SKIRT, KLY_CHAR_GARMENT_SHOES } };
+    static const char *const outfit_names[2] = { "coat", "skirt over pants" };
+    double heavy_max = 0;
+    for (int f = 0; f < 2; ++f) {
+        KlyCharacter hv;
+        kly_char_init(&hv);
+        hv.hair.style = KLY_CHAR_HAIR_LONG;
+        hv.hair.length = 1.0f;
+        for (int g = 0; g < 4; ++g) kly_char_add_garment(&hv, (KlyCharGarmentKind)outfits[f][g], kly_v3(0.3f, 0.3f, 0.35f));
+        KlyCharBaker *bh = kly_char_baker_create(base), *fresh_h = kly_char_baker_create(base);
+        kly_char_baker_update(bh, &hv, &o);
+        double mean[3] = { 0 }, worst[3] = { 0 };
+        bool same = true;
+        for (int sl = 0; sl < 3; ++sl) {
+            int32_t q = kly_char_param_find(skeletal[sl]);
+            for (int i = 0; i < 6; ++i) {
+                kly_char_set(&hv, (uint32_t)q, -0.3f + 0.12f * (float)i, &o.gates);
+                uint64_t a = kly_time_ns(); // determinism: test timing only
+                kly_char_baker_update(bh, &hv, &o);
+                double ms = (double)(kly_time_ns() - a) / 1e6; // determinism: test timing only
+                mean[sl] += ms / 6;
+                worst[sl] = ms > worst[sl] ? ms : worst[sl];
+            }
+            kly_char_baker_update(fresh_h, &hv, &o);
+            same = same && kly_char_bake_hash(kly_char_baker_result(bh)) == kly_char_bake_hash(kly_char_baker_result(fresh_h));
+            kly_char_baker_destroy(fresh_h);
+            fresh_h = kly_char_baker_create(base);
+            heavy_max = fmax(heavy_max, worst[sl]);
+        }
+        fprintf(stderr, "    note: skeletal re-bake (%s, long hair): hip width %.2f ms (worst %.2f), shoulder width %.2f (%.2f), leg length %.2f (%.2f)%s\n",
+                outfit_names[f], mean[0], worst[0], mean[1], worst[1], mean[2], worst[2], same ? "" : " NOT the fresh bake's bytes");
+        KLY_EXPECT(same);
+        kly_char_baker_destroy(bh);
+        kly_char_baker_destroy(fresh_h);
+        kly_char_fini(&hv);
+    }
+    KLY_UNUSED(heavy_max);
     uint64_t g0 = kly_time_ns();
     KlyCharBase *fresh = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
     uint64_t g1 = kly_time_ns();

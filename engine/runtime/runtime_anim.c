@@ -454,8 +454,11 @@ static bool is_head_bone(const char *name) {
 }
 
 /* The mesh without its head: triangles whose three vertices are skinned
- * mostly (>= half) to the head bone or bones below it. NULL if the
- * skeleton has no head. Same vertices, skin and morphs. */
+ * mostly (>= half) to the head bone or bones below it, except bones below
+ * it that hang lower than the neck (the head's parent joint) at rest:
+ * strand segments of long hair past the shoulders stay, by segment, while
+ * the segments around the head go. NULL if the skeleton has no head. Same
+ * vertices, skin and morphs. */
 static KlyAnimMesh *headless_mesh(const KlyAnimMesh *m, const KlySkeleton *s) {
     int32_t head = -1;
     for (uint32_t b = 0; s && b < kly_skeleton_bone_count(s) && head < 0; ++b)
@@ -466,7 +469,17 @@ static KlyAnimMesh *headless_mesh(const KlyAnimMesh *m, const KlySkeleton *s) {
     uint32_t *jb = kly_alloc(sizeof(uint32_t) * jc);
     kly_anim_mesh_bind_joints(m, s, jb);
     uint8_t *in_head = kly_calloc(jc, 1);
-    for (uint32_t j = 0; j < jc; ++j) in_head[j] = kly_skeleton_is_descendant(s, jb[j], (uint32_t)head);
+    const KlyBone *hb = kly_skeleton_bone(s, (uint32_t)head);
+    float neck_y = hb->parent >= 0 ? kly_skeleton_bone(s, (uint32_t)hb->parent)->rest_model.m[13] : -1e30f;
+    for (uint32_t j = 0; j < jc; ++j) {
+        in_head[j] = kly_skeleton_is_descendant(s, jb[j], (uint32_t)head);
+        if (in_head[j] && jb[j] != (uint32_t)head) {
+            /* a segment: its joint and its tip (the joint of its first child, else its tail) */
+            const KlyBone *bb = kly_skeleton_bone(s, jb[j]);
+            KlyVec3 tip = kly_mat4_mul_point(bb->rest_model, bb->tail);
+            if (bb->rest_model.m[13] < neck_y && tip.y < neck_y) in_head[j] = 0;
+        }
+    }
     KlyMeshData g = kly_anim_mesh_geometry(m);
     uint8_t *hv = kly_alloc(g.vertex_count ? g.vertex_count : 1);
     for (uint32_t v = 0; v < g.vertex_count; ++v) {
@@ -502,7 +515,9 @@ static KlyAnimMesh *headless_mesh(const KlyAnimMesh *m, const KlySkeleton *s) {
         const KlyMorphTarget *t = kly_anim_mesh_morph(m, i);
         md[i] = (KlyMorphTargetDesc){ .name = t->name, .count = t->count, .indices = t->indices, .positions = t->positions,
                                       .normals = t->normals, .tangents = t->tangents, .slider_min = t->slider_min,
-                                      .slider_max = t->slider_max, .relative_to = -1, .default_weight = t->default_weight };
+                                      .slider_max = t->slider_max, .relative_to = -1, .default_weight = t->default_weight,
+                                      .driver_count = t->driver_count };
+        for (uint32_t k = 0; k < t->driver_count && k < KLY_MORPH_MAX_DRIVERS; ++k) md[i].drivers[k] = t->drivers[k];
     }
     g.indices = idx;
     g.index_count = ni;

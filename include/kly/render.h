@@ -101,6 +101,12 @@ typedef enum KlyRenderMaterialFlags {
     KLY_RENDER_MATERIAL_ALPHA_MASK = 1u << 1,  /* discard below alpha_cutoff */
     KLY_RENDER_MATERIAL_ALPHA_BLEND = 1u << 2, /* transparent pass, sorted, no depth write */
     KLY_RENDER_MATERIAL_UNLIT = 1u << 3,       /* base colour + emissive only (not pipeline state) */
+    /* With ALPHA_MASK, under temporal AA (TAA, temporal upscaling): the
+     * cutoff is dithered per pixel and frame (+-0.25 around alpha_cutoff),
+     * so TAA averages masked edges into soft coverage (what alpha to
+     * coverage does with MSAA, which the renderer doesn't use); without
+     * temporal AA the plain alpha test. Not pipeline state. */
+    KLY_RENDER_MATERIAL_ALPHA_DITHER = 1u << 4,
 } KlyRenderMaterialFlags;
 /* Material flags that select a pipeline variant. */
 #define KLY_RENDER_MATERIAL_PIPELINE_MASK                                                          \

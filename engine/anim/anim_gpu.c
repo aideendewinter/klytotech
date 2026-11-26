@@ -157,11 +157,7 @@ void kly_skin_instance_destroy(KlySkinGpu *g, KlySkinInstance *in) {
 
 void kly_skin_instance_update(KlySkinInstance *in, const KlyMat4 *palette, const float *weights) {
     if (palette) memcpy(in->pal, palette, sizeof(KlyMat4) * in->joint_count);
-    for (uint32_t t = 0; t < in->morph_count; t++) {
-        const KlyMorphTarget *mt = kly_anim_mesh_morph(in->mesh, t);
-        float w = weights ? weights[t] : mt->default_weight;
-        in->w[t] = w < mt->slider_min ? mt->slider_min : w > mt->slider_max ? mt->slider_max : w;
-    }
+    kly_anim_mesh_resolve_weights(in->mesh, weights, in->w); /* clamped; driven (corrective) targets from their drivers */
     in->bounds = kly_anim_deformed_bounds(in->mesh, in->w, in->pal);
     /* the GPU rounds differently from the CPU at the extremes */
     float slack = 1e-4f * kly_v3_len(kly_v3_sub(in->bounds.max, in->bounds.min)) + 1e-5f;

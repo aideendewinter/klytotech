@@ -29,13 +29,24 @@
  * a stand-in (kly_char_proxy_update: the body model's primitives on the
  * same skeleton, so it animates), replaced by the real bake once the base
  * arrives. Without a job system the base is generated in place. The
- * anatomy file loads only once a character needs it.
+ * anatomy file loads only once a character needs it. The switch is part of
+ * the simulation (bakes move bones): a session being recorded notes the
+ * tick the base became visible, and a replay keeps the stand-ins until
+ * exactly that tick (waiting for its own generation then, or generating
+ * in place), so sessions without cooked bases replay tick for tick.
  *
  * Saves store KlyCharacter (parameters), never meshes: after a load the
- * characters bake again. */
+ * characters bake again (at once, like a loading screen). The hair's
+ * simulation state is simulation state: the "CHRS" chunk keeps it per
+ * character (by GUID, with the bake it ran on), and a load puts it back
+ * on the re-baked character. A new bake of a character (a slider, a live
+ * shape weight) takes the hair's state over from the previous one,
+ * re-seated on the new strand lengths, rather than resetting it. */
 #include "kly/char_anim.h"
 #include "kly/fs.h"
 #include "kly/render.h"
+#include "kly/save.h"
+#include "kly/serial.h"
 
 #include "runtime_internal.h"
 
@@ -60,8 +71,14 @@ typedef struct RtCharSlot {
     uint32_t tex_count;
     uint64_t slots_hash;       /* KlyCharacterMaterials applied last */
     KlyCharSecondary *sec;     /* legs and hair on the applied bake */
+    float press;               /* the legsPress weight last set */
     uint64_t sec_hash;         /* applied_hash it was built for */
 } RtCharSlot;
+
+typedef struct RtCharState {
+    uint64_t guid, bake_hash;
+    KlyVec(uint8_t) bytes;
+} RtCharState;
 
 struct RtChar {
     KlyRuntime *rt;
@@ -76,6 +93,8 @@ struct RtChar {
     KlyJobCounter counter;
     uint32_t bakes, uploads;
     KlyMap recooked;           /* character assets re-cooked since the last tick (hot reload) */
+    /* hair state from a loaded save, until its character's secondary exists */
+    KlyVec(RtCharState) loaded;
 };
 
 static uint64_t lib_id(const RtCharSlot *s, const char *what) { return kly_hash_combine(s->key, kly_hash_cstr(what)) | 1u; }
@@ -125,7 +144,7 @@ static KlyCharBase *load_base_ex(KlyRuntime *rt, RtChar *c, bool wait, bool *pen
             if (pending) *pending = true;
             return NULL;
         }
-        kly_job_wait(rt->jobs, &c->gen_counter);
+        if (rt->jobs) kly_job_wait(rt->jobs, &c->gen_counter);
         c->generating = false;
         c->base = c->generated;
         c->generated = NULL;
@@ -357,6 +376,87 @@ void rt_char_apply(KlyRuntime *rt) {
     kly_vec_foreach(RtCharSlot *, sp, &c->slots) if ((*sp)->busy && (*sp)->ready) apply(rt, c, *sp);
 }
 
+/* ---- simulation state in saves ---- */
+
+/* A loaded save's hair state for this character, if it ran on this bake. */
+static void take_loaded(RtChar *c, RtCharSlot *s) {
+    if (!c->loaded.len || !s->sec) return;
+    for (uint32_t i = 0; i < c->loaded.len; ++i) {
+        RtCharState *st = &c->loaded.data[i];
+        if (st->guid != s->key || st->bake_hash != s->sec_hash) continue;
+        KlyBinReader r = kly_bin_reader(st->bytes.data, st->bytes.len);
+        if (!kly_char_secondary_load(s->sec, &r)) kly_log_warn("runtime: saved hair state of %016llx doesn't fit its bake", (unsigned long long)st->guid);
+        kly_vec_free(&st->bytes);
+        c->loaded.data[i] = c->loaded.data[--c->loaded.len];
+        return;
+    }
+}
+
+static void loaded_clear(RtChar *c) {
+    kly_vec_foreach(RtCharState, st, &c->loaded) kly_vec_free(&st->bytes);
+    kly_vec_clear(&c->loaded);
+}
+
+#define RT_CHARS_VERSION 1u
+
+static void chars_write(void *user, KlyBinWriter *w) {
+    RtChar *c = user;
+    kly_bin_varu(w, RT_CHARS_VERSION);
+    uint32_t n = 0;
+    kly_vec_foreach(RtCharSlot *, sp, &c->slots) n += (*sp)->sec && kly_entity_guid(c->rt->ecs, (*sp)->e) != 0;
+    kly_bin_varu(w, n);
+    kly_vec_foreach(RtCharSlot *, sp, &c->slots) {
+        RtCharSlot *s = *sp;
+        if (!s->sec || !kly_entity_guid(c->rt->ecs, s->e)) continue;
+        kly_bin_u64(w, s->key);
+        kly_bin_u64(w, s->sec_hash);
+        KlyBinWriter one = { 0 };
+        kly_char_secondary_save(s->sec, &one);
+        kly_bin_varu(w, one.bytes.len);
+        kly_bin_bytes(w, one.bytes.data, one.bytes.len);
+        kly_bin_free(&one);
+    }
+}
+
+static bool chars_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
+    RtChar *c = user;
+    loaded_clear(c);
+    uint64_t version = kly_bin_read_varu(r);
+    if (version != RT_CHARS_VERSION) {
+        kly_sb_appendf(warnings, "characters chunk version %llu is not supported\n", (unsigned long long)version);
+        return true; /* the hair starts at rest */
+    }
+    uint64_t n = kly_bin_read_varu(r);
+    for (uint64_t i = 0; i < n && !r->failed; ++i) {
+        RtCharState st = { 0 };
+        st.guid = kly_bin_read_u64(r);
+        st.bake_hash = kly_bin_read_u64(r);
+        uint64_t len = kly_bin_read_varu(r);
+        if (r->failed || len > kly_bin_remaining(r)) break;
+        const void *src = kly_bin_read_bytes(r, (size_t)len);
+        if (!src) break;
+        kly_vec_resize(&st.bytes, (uint32_t)len);
+        if (len) memcpy(st.bytes.data, src, (size_t)len);
+        kly_vec_push(&c->loaded, st);
+    }
+    if (r->failed) kly_sb_appendf(warnings, "characters chunk is truncated\n");
+    /* characters whose bake is already the saved one take theirs now */
+    kly_vec_foreach(RtCharSlot *, sp, &c->slots) if ((*sp)->sec && !(*sp)->busy && (*sp)->sec_hash == (*sp)->applied_hash) take_loaded(c, *sp);
+    return true;
+}
+
+static void chars_clear(void *user) { loaded_clear(user); }
+
+void rt_char_after_load(KlyRuntime *rt) {
+    RtChar *c = rt->char_bakes;
+    if (!c) return;
+    rt_char_schedule(rt);
+    kly_vec_foreach(RtCharSlot *, sp, &c->slots) if ((*sp)->busy) {
+        rt_char_apply(rt);
+        break;
+    }
+}
+
 /* ---- secondary motion (main thread, after the ECS phases) ---- */
 
 void rt_char_secondary(KlyRuntime *rt) {
@@ -371,9 +471,13 @@ void rt_char_secondary(KlyRuntime *rt) {
          * that owns the baker) the rig still plays this one */
         if (!s->busy && s->sec_hash != s->applied_hash) {
             const KlyCharBake *b = kly_char_baker_result(s->baker);
-            kly_char_secondary_destroy(s->sec);
+            KlyCharSecondary *old = s->sec;
             s->sec = b ? kly_char_secondary_create(b, (KlyCharRest)s->rest, NULL) : NULL;
+            /* the hair goes on from where it was (a re-bake re-seats it) */
+            if (s->sec && old) kly_char_secondary_take_state(s->sec, old);
+            kly_char_secondary_destroy(old);
             s->sec_hash = s->applied_hash;
+            take_loaded(c, s);
         }
         if (!s->sec) continue;
         uint32_t n;
@@ -383,7 +487,14 @@ void rt_char_secondary(KlyRuntime *rt) {
         memcpy(orig, m, sizeof(KlyMat4) * n);
         const KlyTransform *t = kly_get(rt->ecs, s->e, KlyTransform);
         KlyMat4 world = t ? kly_transform_matrix(*t) : kly_mat4_identity();
-        if (!kly_char_secondary_step(s->sec, local, n, world, rt->dt)) continue;
+        uint32_t moved = kly_char_secondary_step(s->sec, local, n, world, rt->dt);
+        /* the legs pressed together: their flattening corrective */
+        float press = kly_char_secondary_legs_press(s->sec);
+        if (press != s->press) {
+            kly_anim_set_morph(anim, s->e, "legsPress", press);
+            s->press = press;
+        }
+        if (!moved) continue;
         /* parents first: each set recomputes the bones below, then they get theirs */
         for (uint32_t j = 0; j < n; ++j)
             if (memcmp(&local[j], &orig[j], sizeof(KlyMat4)) != 0) kly_anim_set_bone_model(anim, s->e, j, local[j]);
@@ -438,6 +549,10 @@ static void resolve_assets(KlyRuntime *rt, RtChar *c, const KlyCharGates *g) {
 void rt_char_schedule(KlyRuntime *rt) {
     RtChar *c = rt->char_bakes;
     if (!c) return;
+    /* replaying: the base becomes visible at the recorded tick, not when
+     * this run's generation happens to finish */
+    uint64_t base_at = 0;
+    bool replay = rt_session_char_base_tick(rt, &base_at), hold = replay && rt->tick < base_at;
     KlyCharGates g;
     gates_of(rt, &g);
     resolve_assets(rt, c, &g);
@@ -460,7 +575,9 @@ void rt_char_schedule(KlyRuntime *rt) {
             h = kly_hash_combine(h, ((uint64_t)opt.texture_size << 1) | opt.no_textures);
             if (h == s->want_hash) continue;
             bool pending;
-            if (!load_base_ex(rt, c, false, &pending)) {
+            KlyCharBase *base = load_base_ex(rt, c, replay && !hold, &pending);
+            if (hold) pending = true; /* (started generating, or loaded: not visible yet) */
+            if (!base || hold) {
                 /* the base is being generated: a stand-in, applied next tick
                  * like a bake (want_hash marks it, so the real bake follows) */
                 uint64_t ph = h ^ 0x5052u;
@@ -480,6 +597,7 @@ void rt_char_schedule(KlyRuntime *rt) {
                 continue;
             }
             s->proxy_bake = NULL;
+            rt_session_mark_char_base(rt);
             /* anatomy targets once a body uses chest form or detail */
             if (kly_char_is_adult(&ch[i]) && (ch[i].anatomy.chest_size > 0 || kly_char_nudity_allowed(&ch[i], &g))) need_anatomy(rt, c);
             if (!s->baker) {
@@ -522,6 +640,9 @@ RtChar *rt_char_create(KlyRuntime *rt) {
     kly_char_materials_register(rt->ecs);
     c->q_char = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyCharacter), KLY_ACCESS_READ, KLY_OPER_AND } } });
     c->q_asset = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyCharacterAsset), KLY_ACCESS_WRITE, KLY_OPER_AND } } });
+    if (rt->save)
+        kly_save_register_chunk(rt->save, &(KlySaveChunkDesc){ .id = RT_CHUNK_CHARACTERS, .name = "characters", .write = chars_write,
+                                                               .read = chars_read, .clear = chars_clear, .user = c });
     return c;
 }
 
@@ -536,6 +657,8 @@ void rt_char_destroy(KlyRuntime *rt, RtChar *c) {
     kly_query_free(rt->ecs, c->q_asset);
     kly_char_base_free(c->base);
     kly_map_free(&c->recooked);
+    loaded_clear(c);
+    kly_vec_free(&c->loaded);
     kly_free(c);
 }
 

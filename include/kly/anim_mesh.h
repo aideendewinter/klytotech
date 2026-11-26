@@ -131,6 +131,16 @@ typedef struct KlySkinDesc {
     const KlyMat4 *inverse_bind;    /* joint_count entries, or NULL (see above) */
 } KlySkinDesc;
 
+/* A driver of a driven morph target: the weight of target `target` passes
+ * through as is (peak 0), or through a hat that is 0 at and below lo, 1 at
+ * peak and 0 again at and above hi (hi 0 = 1), linear between: hats over
+ * neighbouring knots ([0, .25, .5], [.25, .5, .75], [.5, .75, 1]) are
+ * in-between correctives that interpolate the shape piecewise. */
+typedef struct KlyMorphDriver {
+    int32_t target;
+    float lo, peak, hi;
+} KlyMorphDriver;
+
 typedef struct KlyMorphTargetDesc {
     const char *name;               /* unique within the mesh ("smile", "brow_up.L") */
     /* Sparse: `count` entries for vertices `indices` (any order, no repeats).
@@ -146,7 +156,18 @@ typedef struct KlyMorphTargetDesc {
     /* Blender's shape-key vertex group: per vertex (vertex_count entries) a
      * weight its delta (after relative keys) is scaled by; NULL = 1. */
     const float *vertex_weights;
+    /* A driven (corrective) target: with driver_count > 0 (up to
+     * KLY_MORPH_MAX_DRIVERS) its weight is not its own (channels, defaults
+     * and the weights passed in are ignored for it) but the product over
+     * its drivers of each driver target's weight (clamped to its slider
+     * range) through the driver's curve (KlyMorphDriver). Two linear
+     * drivers make a combination shape (Maya's, ARKit rigs' combination
+     * correctives); one hat driver an in-between corrective. Drivers are
+     * plain (undriven) targets. */
+    uint32_t driver_count;
+    KlyMorphDriver drivers[4];
 } KlyMorphTargetDesc;
+#define KLY_MORPH_MAX_DRIVERS 4u
 
 typedef struct KlyAnimMeshDesc {
     const char *name;
@@ -173,6 +194,8 @@ typedef struct KlyMorphTarget {
     const uint32_t *indices;
     const KlyVec3 *positions, *normals, *tangents; /* normals/tangents NULL if absent */
     float max_offset;               /* largest |position delta| (bounds) */
+    uint32_t driver_count;          /* driven target (KlyMorphTargetDesc.drivers) */
+    KlyMorphDriver drivers[4];
 } KlyMorphTarget;
 
 /* Vertex-major view of every morph (for the GPU and the CPU deformer):
@@ -240,6 +263,11 @@ typedef struct KlyDeformOut {
  * tangents are transformed by the blended 3x3 and renormalised. */
 void kly_anim_deform(const KlyAnimMesh *m, const float *weights, const KlyMat4 *palette, KlySkinningMode mode,
                      const KlyDeformOut *out);
+/* Effective weights: each plain target's weight (weights[t], or its
+ * default with weights NULL) clamped to its slider range, each driven
+ * target's from its drivers. kly_anim_deform, kly_anim_deformed_bounds and
+ * the GPU skinning instances resolve their weights this way. */
+void kly_anim_mesh_resolve_weights(const KlyAnimMesh *m, const float *weights, float *out);
 /* Conservative bounds of the deformed mesh for a palette and weights. */
 KlyAabb kly_anim_deformed_bounds(const KlyAnimMesh *m, const float *weights, const KlyMat4 *palette);
 

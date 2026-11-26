@@ -3,12 +3,17 @@
  * kept apart where a pose crosses them.
  *
  * Legs. Each thigh and shin is a round cone between its joints with the
- * radii the bake measured on the inner side of the leg (KlyCharCollider,
- * kind LEG; they just touch at rest). After the pose is evaluated, the
- * deepest overlapping pair (thigh or shin of one leg against thigh or shin
- * of the other) is resolved by turning each leg half the depth apart about
- * its hip (a thigh) or knee (a shin), everything below it following; a few
- * passes settle several contacts. Bone rotations, not vertex pushes: the
+ * radii the bake fitted to the inner side of the leg's skin, each foot two
+ * (ankle to toe joint, the toes) with the foot's (KlyCharCollider, kind
+ * LEG; the legs just touch at rest). After the pose is evaluated, the
+ * deepest overlapping pair (any segment of one leg against any of the
+ * other) is resolved by turning each leg half the depth apart about its
+ * hip (a thigh) or knee (a shin or foot), everything below it following; a
+ * few passes settle several contacts. A foot planted where the pose put it
+ * (an ankle near its rest height) stays there: after separating, two-bone
+ * IK brings it back with the knee where the separation moved it, and the
+ * two alternate (feet that must move apart to clear, crossed ankles, give
+ * way on the last pass). Bone rotations, not vertex pushes: the
  * GPU skins the corrected pose like any other, and the result is a pure
  * function of the pose.
  *
@@ -22,7 +27,11 @@
  * sin/cos. */
 #include "character_internal.h"
 #include "kly/anim_chain.h"
+#include "kly/anim_pose.h"
 #include "kly/char_anim.h"
+#include "kly/serial.h"
+
+#include <string.h>
 
 #include <math.h>
 
@@ -31,7 +40,7 @@
 
 typedef struct SecStrand {
     uint32_t first, count; /* bones */
-    float radius;
+    float radius, stiffness;
     float len[HAIR_BONES];
     KlyVec3 tail_bake;     /* the last bone's tip, bake space */
     KlyVec3 p[HAIR_BONES + 1], prev[HAIR_BONES + 1];
@@ -46,8 +55,12 @@ struct KlyCharSecondary {
     uint32_t strand_count;
     KlyCharCollider colliders[SEC_MAX_COLLIDERS];
     uint32_t collider_count;
-    float leg_r[2][2][2];  /* side, thigh/shin, end */
-    bool legs, started;
+    float leg_r[2][4][2];  /* side, thigh/shin/foot/toes, end */
+    KlyVec3 toe_tip[2];    /* bake space: the toes' far end */
+    float ankle_rest_y, scale;
+    float press;           /* last step: how hard the legs pressed (0..1) */
+    bool reseat;           /* the hair was taken from another bake: move it onto this one's roots */
+    bool legs, feet, started;
 };
 
 KlyCharSecondary *kly_char_secondary_create(const KlyCharBake *b, KlyCharRest rest, const KlyCharSecondaryDesc *desc) {
@@ -68,7 +81,7 @@ KlyCharSecondary *kly_char_secondary_create(const KlyCharBake *b, KlyCharRest re
         const KlyCharStrand *st = &b->strands[i];
         if (st->joint_count < 1 || st->joint_count > HAIR_BONES || st->first_joint + st->joint_count > b->joint_count) continue;
         SecStrand *ss = &s->strands[s->strand_count++];
-        ss->first = st->first_joint, ss->count = st->joint_count, ss->radius = st->radius;
+        ss->first = st->first_joint, ss->count = st->joint_count, ss->radius = st->radius, ss->stiffness = st->stiffness;
         for (uint32_t k = 0; k < st->joint_count; ++k) {
             const KlyCharJoint *cj = &b->joints_desc[st->first_joint + k];
             ss->len[k] = kly_v3_len(cj->tail);
@@ -76,24 +89,25 @@ KlyCharSecondary *kly_char_secondary_create(const KlyCharBake *b, KlyCharRest re
         const KlyCharJoint *last = &b->joints_desc[st->first_joint + st->joint_count - 1];
         ss->tail_bake = kly_v3_add(last->position, last->tail);
     }
-    bool have[2][2] = { { false, false }, { false, false } };
+    bool have[2][4] = { { false } };
     for (uint32_t i = 0; i < b->collider_count; ++i) {
         const KlyCharCollider *c = &b->colliders[i];
-        if (c->kind == KLY_CHAR_COLLIDER_HAIR && s->collider_count < SEC_MAX_COLLIDERS && c->joint >= 0 &&
-            (uint32_t)c->joint < b->joint_count)
+        if ((c->kind == KLY_CHAR_COLLIDER_HAIR || c->kind == KLY_CHAR_COLLIDER_ARM) && s->collider_count < SEC_MAX_COLLIDERS &&
+            c->joint >= 0 && (uint32_t)c->joint < b->joint_count)
             s->colliders[s->collider_count++] = *c;
         if (c->kind == KLY_CHAR_COLLIDER_LEG) {
-            int side = -1, seg = -1;
-            if (c->joint == J_UPLEG_L) side = 0, seg = 0;
-            else if (c->joint == J_LEG_L) side = 0, seg = 1;
-            else if (c->joint == J_UPLEG_R) side = 1, seg = 0;
-            else if (c->joint == J_LEG_R) side = 1, seg = 1;
+            int side = c->joint >= J_UPLEG_R && c->joint <= J_TOE_R ? 1 : c->joint >= J_UPLEG_L && c->joint <= J_TOE_L ? 0 : -1;
             if (side < 0) continue;
+            int seg = c->joint - (side ? J_UPLEG_R : J_UPLEG_L);
             s->leg_r[side][seg][0] = c->ra, s->leg_r[side][seg][1] = c->rb;
+            if (seg == 3) s->toe_tip[side] = c->b;
             have[side][seg] = true;
         }
     }
     s->legs = have[0][0] && have[0][1] && have[1][0] && have[1][1];
+    s->feet = s->legs && have[0][2] && have[0][3] && have[1][2] && have[1][3];
+    s->ankle_rest_y = b->joints_desc[J_FOOT_L].position.y;
+    s->scale = kly_v3_len(kly_v3_sub(b->joints_desc[J_HEAD].position, b->joints_desc[J_FOOT_L].position));
     return s;
 }
 
@@ -104,15 +118,96 @@ void kly_char_secondary_destroy(KlyCharSecondary *s) {
     kly_free(s);
 }
 
+float kly_char_secondary_legs_press(const KlyCharSecondary *s) { return s ? s->press : 0.0f; }
+
 void kly_char_secondary_reset(KlyCharSecondary *s) {
     if (s) s->started = false;
 }
 
 uint32_t kly_char_secondary_strands(const KlyCharSecondary *s) { return s ? s->strand_count : 0; }
 
+static bool same_strands(const KlyCharSecondary *a, const KlyCharSecondary *b) {
+    if (a->strand_count != b->strand_count) return false;
+    for (uint32_t i = 0; i < a->strand_count; ++i)
+        if (a->strands[i].count != b->strands[i].count || a->strands[i].first != b->strands[i].first) return false;
+    return true;
+}
+
+static void reseat(KlyVec3 *p, const KlyVec3 *src, const float *len, const float *len0, uint32_t np, float wscale) {
+    p[0] = src[0];
+    for (uint32_t k = 1; k < np; ++k) {
+        KlyVec3 d = kly_v3_sub(src[k], src[k - 1]);
+        float l = kly_v3_len(d);
+        float want = len0[k - 1] > 0 ? l * len[k - 1] / len0[k - 1] : l;
+        KLY_UNUSED(wscale);
+        p[k] = kly_v3_add(p[k - 1], l > 1e-9f ? kly_v3_scale(d, want / l) : d);
+    }
+}
+
+bool kly_char_secondary_take_state(KlyCharSecondary *s, const KlyCharSecondary *from) {
+    if (!s || !from || !from->started || !same_strands(s, from)) return false;
+    for (uint32_t i = 0; i < s->strand_count; ++i) {
+        SecStrand *st = &s->strands[i];
+        const SecStrand *fs = &from->strands[i];
+        uint32_t np = st->count + 1;
+        reseat(st->p, fs->p, st->len, fs->len, np, 1.0f);
+        reseat(st->prev, fs->prev, st->len, fs->len, np, 1.0f);
+    }
+    s->started = true;
+    s->reseat = true;
+    return true;
+}
+
+#define SEC_STATE_VERSION 1u
+
+void kly_char_secondary_save(const KlyCharSecondary *s, KlyBinWriter *w) {
+    kly_bin_varu(w, SEC_STATE_VERSION);
+    kly_bin_u8(w, s && s->started);
+    uint32_t n = s ? s->strand_count : 0;
+    kly_bin_varu(w, n);
+    for (uint32_t i = 0; i < n; ++i) {
+        const SecStrand *st = &s->strands[i];
+        kly_bin_varu(w, st->first);
+        kly_bin_varu(w, st->count);
+        for (uint32_t k = 0; k <= st->count; ++k) {
+            const float v[6] = { st->p[k].x, st->p[k].y, st->p[k].z, st->prev[k].x, st->prev[k].y, st->prev[k].z };
+            for (int c = 0; c < 6; ++c) kly_bin_f32(w, v[c]);
+        }
+    }
+}
+
+bool kly_char_secondary_load(KlyCharSecondary *s, KlyBinReader *r) {
+    if (kly_bin_read_varu(r) != SEC_STATE_VERSION) return false;
+    bool started = kly_bin_read_u8(r) != 0;
+    uint64_t n = kly_bin_read_varu(r);
+    if (r->failed || n > SEC_MAX_STRANDS) return false;
+    SecStrand tmp[SEC_MAX_STRANDS];
+    for (uint64_t i = 0; i < n; ++i) {
+        tmp[i].first = (uint32_t)kly_bin_read_varu(r);
+        tmp[i].count = (uint32_t)kly_bin_read_varu(r);
+        if (r->failed || tmp[i].count < 1 || tmp[i].count > HAIR_BONES) return false;
+        for (uint32_t k = 0; k <= tmp[i].count; ++k) {
+            float v[6];
+            for (int c = 0; c < 6; ++c) v[c] = kly_bin_read_f32(r);
+            tmp[i].p[k] = kly_v3(v[0], v[1], v[2]);
+            tmp[i].prev[k] = kly_v3(v[3], v[4], v[5]);
+        }
+    }
+    if (r->failed || !s || n != s->strand_count) return false;
+    for (uint32_t i = 0; i < s->strand_count; ++i)
+        if (tmp[i].first != s->strands[i].first || tmp[i].count != s->strands[i].count) return false;
+    for (uint32_t i = 0; i < s->strand_count; ++i) {
+        memcpy(s->strands[i].p, tmp[i].p, sizeof tmp[i].p);
+        memcpy(s->strands[i].prev, tmp[i].prev, sizeof tmp[i].prev);
+    }
+    s->started = started;
+    return true;
+}
+
 /* ---- helpers ---- */
 
 static KlyVec3 mat_pos(KlyMat4 m) { return kly_v3(m.m[12], m.m[13], m.m[14]); }
+static KlyVec3 xform_pt(KlyMat4 m, KlyVec3 p) { return kly_mat4_mul_point(m, p); }
 
 /* Rotation of q about a pivot as a matrix applied on the left. */
 static KlyMat4 about(KlyVec3 pivot, KlyQuat q) {
@@ -165,23 +260,31 @@ typedef struct LegSeg {
     uint32_t bone; /* the bone that turns it: UpLeg (thigh) or Leg (shin) */
 } LegSeg;
 
-static void leg_segs(const KlyCharSecondary *s, const KlyMat4 *models, int side, LegSeg out[2]) {
+/* The leg's segments (thigh, shin, and with feet the foot and toes);
+ * returns the count. */
+static int leg_segs(const KlyCharSecondary *s, const KlyMat4 *models, int side, LegSeg out[4]) {
     int o = side ? J_LEG_OFFSET : 0;
     KlyVec3 hip = mat_pos(models[J_UPLEG_L + o]), knee = mat_pos(models[J_LEG_L + o]), ankle = mat_pos(models[J_FOOT_L + o]);
     out[0] = (LegSeg){ hip, knee, s->leg_r[side][0][0], s->leg_r[side][0][1], (uint32_t)(J_UPLEG_L + o) };
     out[1] = (LegSeg){ knee, ankle, s->leg_r[side][1][0], s->leg_r[side][1][1], (uint32_t)(J_LEG_L + o) };
+    if (!s->feet) return 2;
+    uint32_t toe_j = (uint32_t)(J_TOE_L + o);
+    KlyVec3 toe = mat_pos(models[toe_j]), tip = xform_pt(kly_mat4_mul(models[toe_j], s->ib[toe_j]), s->toe_tip[side]);
+    out[2] = (LegSeg){ ankle, toe, s->leg_r[side][2][0], s->leg_r[side][2][1], (uint32_t)(J_LEG_L + o) };
+    out[3] = (LegSeg){ toe, tip, s->leg_r[side][3][0], s->leg_r[side][3][1], (uint32_t)(J_LEG_L + o) };
+    return 4;
 }
 
 /* Deepest overlap of the two legs' segments (> 0 = overlapping by that
  * much beyond `allow`), with its points and pair. */
 static float leg_contact(const KlyCharSecondary *s, const KlyMat4 *models, float allow, int *pair_l, int *pair_r, KlyVec3 *pl,
                          KlyVec3 *pr) {
-    LegSeg L[2], R[2];
-    leg_segs(s, models, 0, L);
+    LegSeg L[4], R[4];
+    int nl = leg_segs(s, models, 0, L);
     leg_segs(s, models, 1, R);
     float worst = -1e9f;
-    for (int i = 0; i < 2; ++i)
-        for (int k = 0; k < 2; ++k) {
+    for (int i = 0; i < nl; ++i)
+        for (int k = 0; k < nl; ++k) {
             /* thigh against thigh starts at the hips, which touch at rest:
              * skip the top of the thighs (the crotch) */
             float sp, tp;
@@ -226,7 +329,7 @@ static bool separate_legs(const KlyCharSecondary *s, KlyMat4 *models, uint32_t n
         /* coincident axes: apart along the hips' left-right axis */
         KlyVec3 nrm = dl > 1e-6f ? kly_v3_scale(d, 1.0f / dl)
                                  : kly_v3_norm(kly_v3_sub(mat_pos(models[J_UPLEG_L]), mat_pos(models[J_UPLEG_R])));
-        LegSeg L[2], R[2];
+        LegSeg L[4], R[4];
         leg_segs(s, models, 0, L);
         leg_segs(s, models, 1, R);
         /* a little more than half each, so passes converge */
@@ -238,6 +341,51 @@ static bool separate_legs(const KlyCharSecondary *s, KlyMat4 *models, uint32_t n
     return moved;
 }
 
+/* Puts a planted ankle back where the pose had it (two-bone IK from the
+ * hip, the knee's bend plane the separated one), the foot keeping its
+ * orientation. */
+static void replant(const KlyCharSecondary *s, KlyMat4 *models, uint32_t n, int side, KlyVec3 want, KlyQuat foot_rot) {
+    int o = side ? J_LEG_OFFSET : 0;
+    uint32_t up = (uint32_t)(J_UPLEG_L + o), mid = (uint32_t)(J_LEG_L + o), tip = (uint32_t)(J_FOOT_L + o);
+    KlyVec3 root = mat_pos(models[up]), m0 = mat_pos(models[mid]), t0 = mat_pos(models[tip]);
+    KlyVec3 m1 = m0, t1 = t0;
+    kly_ik_two_bone(root, &m1, &t1, want, NULL, 1.0f);
+    turn_subtree(s, models, n, up, about(root, cm_quat_between(kly_v3_norm(kly_v3_sub(m0, root)), kly_v3_norm(kly_v3_sub(m1, root)))));
+    KlyVec3 tr = mat_pos(models[tip]);
+    turn_subtree(s, models, n, mid, about(m1, cm_quat_between(kly_v3_norm(kly_v3_sub(tr, m1)), kly_v3_norm(kly_v3_sub(t1, m1)))));
+    KlyQuat now = kly_quat_norm(kly_quat_from_mat4(models[tip]));
+    turn_subtree(s, models, n, tip, about(mat_pos(models[tip]), kly_quat_norm(kly_quat_mul(foot_rot, kly_quat_conj(now)))));
+}
+
+static bool separate_planted(KlyCharSecondary *s, KlyMat4 *models, uint32_t n, float allow) {
+    KlyVec3 ankle[2];
+    KlyQuat foot[2];
+    bool planted[2];
+    for (int side = 0; side < 2; ++side) {
+        uint32_t f = (uint32_t)(J_FOOT_L + (side ? J_LEG_OFFSET : 0));
+        ankle[side] = mat_pos(models[f]);
+        foot[side] = kly_quat_norm(kly_quat_from_mat4(models[f]));
+        /* near its rest height in the model: on the ground */
+        planted[side] = ankle[side].y < s->ankle_rest_y + 0.03f * s->scale;
+    }
+    bool moved = false;
+    for (int round = 0; round < 5; ++round) {
+        if (!separate_legs(s, models, n, allow)) break;
+        moved = true;
+        bool back = false;
+        for (int side = 0; side < 2; ++side) {
+            uint32_t f = (uint32_t)(J_FOOT_L + (side ? J_LEG_OFFSET : 0));
+            if (!planted[side] || kly_v3_dist(mat_pos(models[f]), ankle[side]) < 1e-5f) continue;
+            replant(s, models, n, side, ankle[side], foot[side]);
+            back = true;
+        }
+        if (!back) break;
+    }
+    /* feet that must move to clear (crossed ankles) give way at last */
+    if (moved) separate_legs(s, models, n, allow);
+    return moved;
+}
+
 /* ---- hair ---- */
 
 static KlyVec3 xform(KlyMat4 m, KlyVec3 p) { return kly_mat4_mul_point(m, p); }
@@ -246,7 +394,12 @@ uint32_t kly_char_secondary_step(KlyCharSecondary *s, KlyMat4 *models, uint32_t 
     if (!s || !models || bone_count < s->joint_count) return 0;
     uint32_t n = s->joint_count, changed = 0;
     float allow = s->desc.leg_allow > 0 ? s->desc.leg_allow : 0.002f;
-    if (s->legs && !s->desc.no_legs && separate_legs(s, models, n, allow)) changed |= KLY_CHAR_SECONDARY_LEGS;
+    s->press = 0;
+    if (s->legs && !s->desc.no_legs) {
+        float before = leg_contact(s, models, 0, NULL, NULL, NULL, NULL);
+        s->press = cm_saturate(before / 0.012f);
+        if (separate_planted(s, models, n, allow)) changed |= KLY_CHAR_SECONDARY_LEGS;
+    }
     if (s->desc.no_hair || !s->strand_count) return changed;
     /* colliders in world space, moved by their bones */
     float wscale = kly_v3_len(kly_v3(world.m[0], world.m[1], world.m[2]));
@@ -274,6 +427,12 @@ uint32_t kly_char_secondary_step(KlyCharSecondary *s, KlyMat4 *models, uint32_t 
         uint32_t last = st->first + st->count - 1;
         tgt[st->count] = xform(kly_mat4_mul(world, kly_mat4_mul(models[last], s->ib[last])), st->tail_bake);
         prm.radius = st->radius * wscale;
+        prm.stiffness = st->stiffness > 0 ? st->stiffness : s->desc.stiffness > 0 ? s->desc.stiffness : 0.06f;
+        if (s->started && s->reseat) {
+            /* taken from another bake: the same shape and motion, from this bake's root */
+            KlyVec3 dv = kly_v3_sub(tgt[0], st->p[0]);
+            for (uint32_t k = 0; k < np; ++k) st->p[k] = kly_v3_add(st->p[k], dv), st->prev[k] = kly_v3_add(st->prev[k], dv);
+        }
         if (!s->started) kly_chain_reset(st->p, st->prev, len, np, tgt, &prm, cc, s->collider_count);
         else kly_chain_step(st->p, st->prev, len, np, tgt[0], tgt, grav, &prm, cc, s->collider_count);
         /* bones onto the points, root first (children follow their parent) */
@@ -291,5 +450,6 @@ uint32_t kly_char_secondary_step(KlyCharSecondary *s, KlyMat4 *models, uint32_t 
         }
     }
     s->started = true;
+    s->reseat = false;
     return changed;
 }

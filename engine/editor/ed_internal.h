@@ -351,6 +351,14 @@ void ed_gpu_textures(EdGpu *g, ImDrawData *dd);
 /* ImTextureID of the viewport scene image for this frame (drawn into the
  * same render graph); 0 without a GPU. */
 uint64_t ed_gpu_scene_texture(EdGpu *g, const EdScene *scene);
+/* The same for a panel's own scene (one per frame, its own renderer and
+ * caches: the Character panel's preview); 0 without a GPU. */
+uint64_t ed_gpu_panel_scene_texture(EdGpu *g, const EdScene *scene);
+/* The Character panel's front view scene (NULL until the panel drew with a
+ * GPU), and a character entity's viewport pose (posed, hair and legs
+ * simulated; bone models, NULL if not drawn). */
+const EdScene *ed_char_panel_scene(const KlyEditor *ed);
+const KlyMat4 *ed_char_view_models(const KlyEditor *ed, KlyEntity e, uint32_t *count);
 /* ImTextureID of a CPU image (play-mode frames), re-uploaded when its
  * generation changes. */
 uint64_t ed_gpu_cpu_texture(EdGpu *g, uint32_t slot, const uint8_t *rgba, uint32_t w, uint32_t h, uint64_t gen);

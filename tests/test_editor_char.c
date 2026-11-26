@@ -69,6 +69,11 @@ KLY_TEST(editor_char_panel_edits_with_undo) {
     KLY_EXPECT(kly_editor_ui_find(t.ed, "Skin tone", NULL));
     KLY_EXPECT(kly_editor_ui_find(t.ed, "Hair style", NULL));
     KLY_EXPECT(kly_editor_ui_find(t.ed, "Character preview", NULL));
+    /* with a device the preview is the engine renderer's (its own scene) */
+    if (t.ed->gpu) {
+        const EdScene *ps = ed_char_panel_scene(t.ed);
+        KLY_EXPECT(ps != NULL && ps->skins.len == 1);
+    }
     /* the project allows no nudity: no such controls */
     KLY_EXPECT(!kly_editor_ui_find(t.ed, "May appear unclothed", NULL));
     KLY_EXPECT(!kly_editor_ui_find(t.ed, "Genitals", NULL));
@@ -164,6 +169,23 @@ KLY_TEST(editor_char_viewport_draws_the_mesh) {
     KLY_EXPECT(!boxed);
     if (ed->gpu && ed_gpu_scene(ed->gpu)) KLY_EXPECT(ed_scene_gpu_stats(ed_gpu_scene(ed->gpu)).skinned >= 1);
     if (t.px) edt_shot(&t, "character_viewport");
+    /* the hair is simulated in the viewport: moving the entity, the strand
+     * tips trail the head */
+    {
+        uint32_t n = 0, head = (uint32_t)kly_char_joint_find("Head"), tip = kly_char_joint_count() + 3;
+        const KlyMat4 *m = ed_char_view_models(ed, e, &n);
+        KLY_REQUIRE(m && n > tip);
+        KlyMat4 rel0 = kly_mat4_mul(kly_mat4_inverse(m[head]), m[tip]);
+        for (int f = 0; f < 4; ++f) {
+            kly_get_mut(ecs, e, KlyTransform)->pos.x += 0.08f;
+            edt_frames(&t, 1);
+        }
+        m = ed_char_view_models(ed, e, &n);
+        KlyMat4 rel1 = kly_mat4_mul(kly_mat4_inverse(m[head]), m[tip]);
+        float lag = kly_v3_dist(kly_v3(rel0.m[12], rel0.m[13], rel0.m[14]), kly_v3(rel1.m[12], rel1.m[13], rel1.m[14]));
+        fprintf(stderr, "    note: viewport hair preview: strand tip %.1f mm off its rest while moving\n", lag * 1e3);
+        KLY_EXPECT(lag > 0.002f);
+    }
     /* a live shape edit: the same mesh, new weights */
     kly_get_mut(ecs, e, KlyCharacter)->shape.fat = 0.8f;
     edt_frames(&t, 2);

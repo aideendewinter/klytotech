@@ -36,7 +36,7 @@ float4 fs_main(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     Material m = load_material(pc.materials, pc.material);
     float4 base = m.base_color * i.color;
     if (m.base_tex != 0xffffffffu) base *= material_sample(pc.textures, m.base_tex, smp(pc.sampler), i.uv, float4(1, 1, 1, 1));
-    if ((m.flags & MAT_ALPHA_MASK) != 0 && base.a < m.alpha_cutoff) discard;
+    if (alpha_rejected(m.flags, base.a, m.alpha_cutoff, pc.view, i.pos.xy, pc.frame)) discard;
     ViewData view = load_view(pc.view);
     float3 n = normalize(i.normal) * (front ? 1.0 : -1.0);
     float ndl = max(dot(n, view.sun_dir.xyz), 0.0);
@@ -63,7 +63,7 @@ void fs_depth(MeshVsOut i) {
     if ((m.flags & MAT_ALPHA_MASK) != 0) {
         float a = m.base_color.a * i.color.a;
         if (m.base_tex != 0xffffffffu) a *= material_sample(pc.textures, m.base_tex, smp(pc.sampler), i.uv, float4(1, 1, 1, 1)).a;
-        if (a < m.alpha_cutoff) discard;
+        if (alpha_rejected(m.flags, a, m.alpha_cutoff, pc.view, i.pos.xy, pc.frame)) discard;
     }
 }
 
@@ -114,7 +114,7 @@ float2 fs_velocity(VelocityOut i) : SV_Target {
     if ((m.flags & MAT_ALPHA_MASK) != 0) {
         float a = m.base_color.a * i.alpha;
         if (m.base_tex != 0xffffffffu) a *= material_sample(pc.textures, m.base_tex, smp(pc.sampler), i.uv, float4(1, 1, 1, 1)).a;
-        if (a < m.alpha_cutoff) discard;
+        if (alpha_rejected(m.flags, a, m.alpha_cutoff, pc.view, i.pos.xy, pc.frame)) discard;
     }
     float2 cur = i.cur.xy / max(i.cur.w, 1e-6), prev = i.prev.xy / max(i.prev.w, 1e-6);
     return prev - cur;

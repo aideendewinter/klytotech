@@ -15,7 +15,7 @@
  * at the same tick boundary. Save between ticks, never from inside one. */
 #include "runtime_internal.h"
 
-#define RT_CHUNK_VERSION 1u
+#define RT_CHUNK_VERSION 2u /* 2: each view's first-person body setting */
 
 static void write_pos(KlyBinWriter *w, KlyGlobalPos p) {
     kly_bin_vari(w, p.cell.x);
@@ -76,6 +76,7 @@ static void chunk_write(void *user, KlyBinWriter *w) {
             write_pos(w, v->focus);
             write_pos(w, v->prev_focus);
         }
+        kly_bin_varu(w, v->body);
     }
     kly_bin_varu(w, rt->worlds.len);
     kly_vec_foreach(RtWorld *, rw, &rt->worlds) {
@@ -87,7 +88,7 @@ static void chunk_write(void *user, KlyBinWriter *w) {
 static bool chunk_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
     KlyRuntime *rt = user;
     uint64_t version = kly_bin_read_varu(r);
-    if (version != RT_CHUNK_VERSION) {
+    if (version < 1 || version > RT_CHUNK_VERSION) {
         kly_sb_appendf(warnings, "runtime chunk version %llu is not supported\n", (unsigned long long)version);
         return false;
     }
@@ -137,6 +138,10 @@ static bool chunk_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
                 KlyDVec3 d = kly_dv3_sub(kly_world_pos_to_d(w, v->focus), kly_world_pos_to_d(w, v->prev_focus));
                 v->velocity = kly_v3((float)(d.x * rt->hz), (float)(d.y * rt->hz), (float)(d.z * rt->hz));
             }
+        }
+        if (version >= 2) {
+            uint32_t body = (uint32_t)kly_bin_read_varu(r);
+            if (v != &tmp) kly_runtime_view_set_body(rt, (uint32_t)i, body);
         }
     }
     uint64_t nworlds = kly_bin_read_varu(r);
@@ -191,7 +196,9 @@ static bool after_load(KlyRuntime *rt, bool ok) {
     if (!ok) return false;
     /* The save only knows zones by key; bring the views' zones back now,
      * like a loading screen, so the next tick starts complete. */
-    return rt_settle_streaming(rt, 2);
+    bool settled = rt_settle_streaming(rt, 2);
+    rt_char_after_load(rt);
+    return settled;
 }
 
 bool kly_runtime_load_mem(KlyRuntime *rt, const void *data, size_t size, KlySaveReport *report) {

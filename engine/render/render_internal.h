@@ -89,7 +89,7 @@ typedef struct RenderGpuView {
     float fog_z[4];         /* near, far, slices / log(far / near), log(near) * that */
     float ao_params[4];     /* radius (m), power, AO texture w, h */
     float shadow_offset[4]; /* xyz: this view's camera in the shared cascades' space */
-    float time[4];          /* presentation seconds, the previous frame's (= now without history), frame (as float), 0 */
+    float time[4];          /* presentation seconds, the previous frame's (= now without history), frame (as float), temporal AA (1/0) */
     float camera[4];        /* the camera's absolute position, wrapped every RENDER_WORLD_WRAP m */
 } RenderGpuView;
 #define RENDER_WORLD_WRAP 4096.0
