@@ -45,6 +45,8 @@ ID (`w:Main/x+0003.y-0001.z+0000`).
 1. Sample input actions (or replay them).
 2. ECS phases: PreUpdate (Timeline.tick, then Anim.tick), Update, PostUpdate,
    PhysicsSync (Jolt step), PreRender (character positions, then Camera.tick).
+   Then character secondary motion on the posed rigs (`rt_char_secondary`:
+   crossed legs turned apart, hair strands simulated).
 3. Portal traversal (`kly_portal_step`).
 4. Zone membership for dynamic entities (2 m hysteresis).
 5. Active zone per view; on change, exact physics rebase for that world.
@@ -150,7 +152,12 @@ skeleton and mesh into the animation library, giving the entity a
 `KlyAnimRig` and `KlySkinnedMesh`; from there clips, graphs and GPU
 skinning treat it like any imported model. Bakes are incremental (a slider
 edit re-sums the vertices it touched and re-pushes only the clothing near
-them) and live shape weights skip the mesh entirely. `.kchar` files are
+them) and live shape weights skip the mesh entirely. After the ECS
+phases of each tick the runtime runs the characters' secondary motion on
+their posed rigs (`kly_char_secondary_step`): legs that a pose crosses are
+turned apart at the hip or knee, and long hair's strand rig (bones under
+Head) is simulated as verlet chains (`kly/anim_chain.h`) against the
+body's capsules, so it is part of the tick and of the state hash. `.kchar` files are
 assets cooked by an importer the character module registers with the
 asset database; the base files are cooked into the project so games ship
 them. Saves store parameters only. `charui` builds the creator screen in

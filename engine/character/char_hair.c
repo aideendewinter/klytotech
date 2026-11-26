@@ -1,0 +1,603 @@
+/* Hair cards and the strand rig, and the body's collision capsules.
+ *
+ * Long styles are guide strands plus the geometry that follows them. A
+ * guide is a chain of HAIR_PTS points grown down from a root on the scalp
+ * (on the template, kept outside the body); every HAIR_STEP points it gets
+ * a bone, parented to Head, so the bake's skeleton carries a strand rig
+ * the runtime simulates (kly/char_anim.h, kly/anim_chain.h). Strips follow
+ * a blend of two neighbouring guides with their own offset: alpha-tested
+ * cards (a ribbon with the procedural strand texture) for loose long hair
+ * and ponytails, tubes for braids and locs, whose solid shape reads better
+ * than cards. Strip vertices are skinned to their guides' bones, never to
+ * the body; on a body the guides start at their roots (bound to the scalp
+ * like any attachment) and are pushed out of the body's capsules at rest.
+ * Short, curly and coily styles stay shells (char_attach.c).
+ *
+ * Colliders: capsules (round cones) measured from the baked body around
+ * the head, neck, shoulders and upper back (hair), and the thighs and
+ * shins on their inner side (leg contact, char_correct.c). */
+#include "character_internal.h"
+#include "kly/anim_chain.h"
+
+#include <math.h>
+
+void hair_rig_free(HairRig *r) {
+    kly_vec_free(&r->guides);
+    kly_vec_free(&r->strips);
+    memset(r, 0, sizeof *r);
+}
+
+/* ---- template-time generation ---- */
+
+static KlyVec3 head_out(const CharBody *bd, KlyVec3 p) {
+    KlyVec3 hc = bd->land[L_HEAD_CENTER];
+    return kly_v3_norm(kly_v3_sub(p, kly_v3(hc.x, hc.y - 0.02f, hc.z - 0.01f)));
+}
+
+/* A strand grown down from a root, kept outside the body (template). */
+static bool grow_strand(const CharBody *bd, KlyVec3 root, KlyVec3 dir, float len, float clear, KlyVec3 *pts) {
+    uint32_t mask = GB(G_HEAD) | GB(G_NECK) | GB(G_TORSO) | GB(G_ARM_L) | GB(G_ARM_R) | GB(G_EAR_L) | GB(G_EAR_R);
+    float step = len / (float)(HAIR_PTS - 1);
+    KlyVec3 p = root;
+    pts[0] = p;
+    for (uint32_t n = 1; n < HAIR_PTS; ++n) {
+        dir = kly_v3_norm(kly_v3_add(dir, kly_v3(0, -0.55f, 0)));
+        KlyVec3 q = kly_v3_add(p, kly_v3_scale(dir, step));
+        for (int it = 0; it < 4; ++it) {
+            float d = body_sdf(bd, q, mask);
+            if (d >= clear) break;
+            KlyVec3 g = body_sdf_grad(bd, q, mask);
+            q = kly_v3_add(q, kly_v3_scale(g, clear - d));
+        }
+        /* keep the step length (the rig's bones are rigid) */
+        KlyVec3 dq = kly_v3_sub(q, p);
+        float l = kly_v3_len(dq);
+        if (l < 1e-6f) return false;
+        q = kly_v3_add(p, kly_v3_scale(dq, step / l));
+        dir = kly_v3_scale(dq, 1.0f / l);
+        if (q.y < 0.05f) return false;
+        pts[n] = p = q;
+    }
+    return true;
+}
+
+/* The root's binding: the nearest head triangle (CharBind kind 1). */
+static void bind_root(const CharBase *b, KlyVec3 p, CharBind *out) {
+    CharAttach a = { 0 };
+    kly_vec_push(&a.p, p);
+    kly_vec_push(&a.uv, kly_v2(0, 0));
+    CharBind bd = { 0 };
+    bd.kind = 1;
+    kly_vec_push(&a.bind, bd);
+    attach_bind(b, &a, GB(G_HEAD));
+    *out = a.bind.data[0];
+    attach_free(&a);
+}
+
+static uint32_t add_guide(const CharBase *b, HairRig *r, const KlyVec3 *pts) {
+    HairGuide g;
+    memset(&g, 0, sizeof g);
+    memcpy(g.p, pts, sizeof g.p);
+    bind_root(b, pts[0], &g.root);
+    kly_vec_push(&r->guides, g);
+    return r->guides.len - 1;
+}
+
+/* A strip following guides g0 and g1 (share wg of g1): offsets from the
+ * blended guide. */
+static void add_strip(HairRig *r, int kind, uint32_t g0, uint32_t g1, float wg, const KlyVec3 *pts, const float *width) {
+    HairStrip s;
+    memset(&s, 0, sizeof s);
+    s.kind = (uint8_t)kind;
+    s.g0 = (uint8_t)g0, s.g1 = (uint8_t)g1;
+    s.wg = wg;
+    const HairGuide *a = &r->guides.data[g0], *c = &r->guides.data[g1];
+    for (int i = 0; i < HAIR_PTS; ++i) {
+        KlyVec3 gp = kly_v3_lerp(a->p[i], c->p[i], wg);
+        s.off[i] = kly_v3_sub(pts[i], gp);
+        s.width[i] = width[i];
+    }
+    s.sides = 6;
+    s.flatten = 1.0f;
+    s.flat = kly_v3(1, 0, 0);
+    s.u0 = 0, s.u1 = 1;
+    kly_vec_push(&r->strips, s);
+}
+
+/* Guides and strips of a hair style; false when the style has none. */
+bool hair_rig_build(const CharBase *b, const KlyCharHair *h, HairRig *out) {
+    memset(out, 0, sizeof *out);
+    const CharBody *bd = &b->body0;
+    KlyVec3 hc = bd->land[L_HEAD_CENTER];
+    float length = cm_saturate(h->length), volume = cm_saturate(h->volume);
+    float L = 0.12f + 0.42f * length;
+    KlyVec3 pts[HAIR_PTS];
+    float width[HAIR_PTS];
+    out->radius = 0.006f;
+    switch (h->style) {
+    case KLY_CHAR_HAIR_LONG:
+    case KLY_CHAR_HAIR_LOCS: {
+        bool locs = h->style == KLY_CHAR_HAIR_LOCS;
+        /* guides on a band around the back and sides of the head */
+        enum { NG = 7 };
+        float ga[NG];
+        uint32_t gi[NG];
+        uint32_t ng = 0;
+        for (int g = 0; g < NG; ++g) {
+            float a = (-0.62f + 1.24f * (float)g / (float)(NG - 1)) * KLY_PI;
+            KlyVec3 dir = kly_v3(cm_sin(a), 0, -cm_cos(a)), root;
+            if (!body_ray(bd, kly_v3(hc.x, hc.y + 0.0f, hc.z - 0.01f), dir, GB(G_HEAD), 0.2f, &root)) continue;
+            root = kly_v3_add(root, kly_v3_scale(dir, 0.004f + 0.006f * volume));
+            if (!grow_strand(bd, root, kly_v3_add(dir, kly_v3(0, 0.3f, 0)), L, 0.010f + 0.012f * volume, pts)) continue;
+            ga[ng] = a;
+            gi[ng++] = add_guide(b, out, pts);
+        }
+        if (ng < 2) break;
+        /* strips: three rows of roots across the same band */
+        int rows = 3, cols = locs ? 14 : 17;
+        for (int r = 0; r < rows; ++r)
+            for (int c = 0; c < cols; ++c) {
+                float a = (-0.62f + 1.24f * (float)c / (float)(cols - 1)) * KLY_PI + (r & 1 ? 0.04f : 0.0f);
+                float y = hc.y + 0.035f - 0.035f * (float)r;
+                KlyVec3 dir = kly_v3(cm_sin(a), 0, -cm_cos(a)), root;
+                if (!body_ray(bd, kly_v3(hc.x, y, hc.z - 0.01f), dir, GB(G_HEAD), 0.2f, &root)) continue;
+                root = kly_v3_add(root, kly_v3_scale(dir, 0.004f + 0.006f * volume + 0.003f * (float)(2 - r)));
+                float len = L * (locs ? 1.0f : (0.85f + 0.15f * (float)((c * 7 + r * 3) % 5) / 4.0f));
+                if (!grow_strand(bd, root, kly_v3_add(dir, kly_v3(0, 0.3f, 0)), len, 0.008f + 0.012f * volume + 0.004f * (float)(2 - r),
+                                 pts))
+                    continue;
+                /* the two guides around this angle */
+                uint32_t k = 0;
+                while (k + 2 < ng && ga[k + 1] < a) k++;
+                float wg = cm_saturate((a - ga[k]) / (ga[k + 1] - ga[k]));
+                for (int i = 0; i < HAIR_PTS; ++i) {
+                    float t = (float)i / (float)(HAIR_PTS - 1);
+                    width[i] = locs ? 0.0055f * (1.0f - 0.2f * t) : (0.030f + 0.014f * volume) * (1.0f - 0.45f * t * t);
+                }
+                add_strip(out, locs ? HAIR_TUBE : HAIR_CARD, gi[k], gi[k + 1], wg, pts, width);
+                HairStrip *s = &kly_vec_last(&out->strips);
+                s->u0 = 0.25f * (float)((c + r) % 4);
+                s->u1 = s->u0 + 0.25f;
+                if (locs) {
+                    s->sides = 6;
+                    s->flatten = 1.0f;
+                }
+            }
+        out->radius = locs ? 0.006f : 0.004f + 0.004f * volume;
+        break;
+    }
+    case KLY_CHAR_HAIR_PONYTAIL: {
+        KlyVec3 root;
+        if (!body_ray(bd, kly_v3(hc.x, hc.y + 0.02f, hc.z), kly_v3_norm(kly_v3(0, 0.25f, -1)), GB(G_HEAD), 0.2f, &root)) break;
+        root = kly_v3_add(root, kly_v3(0, 0, -0.012f));
+        if (!grow_strand(bd, root, kly_v3(0, 0.2f, -1), 0.6f * L + 0.06f, 0.012f, pts)) break;
+        uint32_t g = add_guide(b, out, pts);
+        /* a star of crossed cards around the tail */
+        for (int k = 0; k < 4; ++k) {
+            for (int i = 0; i < HAIR_PTS; ++i) {
+                float t = (float)i / (float)(HAIR_PTS - 1);
+                width[i] = (0.022f + 0.012f * volume) * (0.55f + 0.45f * cm_sin(KLY_PI * (0.15f + 0.85f * (1.0f - t)) * 0.6f + 0.6f)) *
+                           (1.0f - 0.5f * t);
+            }
+            add_strip(out, HAIR_CARD, g, g, 0, pts, width);
+            HairStrip *s = &kly_vec_last(&out->strips);
+            s->twist = (float)k * 0.25f * KLY_PI;
+            s->u0 = 0.25f * (float)k;
+            s->u1 = s->u0 + 0.25f;
+        }
+        out->radius = 0.012f;
+        break;
+    }
+    case KLY_CHAR_HAIR_BRAIDS: {
+        for (int side = 0; side < 2; ++side) {
+            KlyVec3 ear = bd->land[side ? L_EAR_R : L_EAR_L];
+            KlyVec3 root = kly_v3_add(ear, kly_v3((side ? 0.006f : -0.006f), -0.004f, -0.034f));
+            KlyVec3 dir = kly_v3((side ? -0.2f : 0.2f), 0.0f, -0.6f);
+            if (!grow_strand(bd, root, dir, 0.7f * L + 0.05f, 0.014f, pts)) continue;
+            uint32_t g = add_guide(b, out, pts);
+            /* lumpy, slightly zig-zag plait */
+            KlyVec3 lumpy[HAIR_PTS];
+            for (int i = 0; i < HAIR_PTS; ++i) {
+                float t = (float)i / (float)(HAIR_PTS - 1), ph = (float)i * 2.1f;
+                lumpy[i] = kly_v3_add(pts[i], kly_v3(0.003f * cm_sin(ph), 0, 0.003f * cm_cos(ph)));
+                width[i] = (0.011f + 0.004f * volume) * (0.8f + 0.25f * fabsf(cm_sin(ph))) * (1.0f - 0.35f * t);
+            }
+            add_strip(out, HAIR_TUBE, g, g, 0, lumpy, width);
+            HairStrip *s = &kly_vec_last(&out->strips);
+            s->sides = 7;
+            s->flatten = 0.9f;
+        }
+        out->radius = 0.012f;
+        break;
+    }
+    default: break;
+    }
+    KLY_UNUSED(head_out);
+    return out->guides.len > 0 && out->strips.len > 0;
+}
+
+/* ---- the body's colliders ---- */
+
+static float seg_t(KlyVec3 p, KlyVec3 a, KlyVec3 b) {
+    KlyVec3 ab = kly_v3_sub(b, a);
+    float l2 = kly_v3_len2(ab);
+    return l2 > 0 ? cm_saturate(kly_v3_dot(kly_v3_sub(p, a), ab) / l2) : 0;
+}
+
+typedef struct Measure {
+    double sum[2];
+    uint32_t n[2];
+} Measure;
+
+/* Mean distance of selected body vertices to segment ab, near each end
+ * (t < 0.5 and t >= 0.5). */
+static void measure_add(Measure *m, KlyVec3 p, KlyVec3 a, KlyVec3 b) {
+    float t = seg_t(p, a, b);
+    float d = kly_v3_dist(p, kly_v3_lerp(a, b, t));
+    int k = t < 0.5f ? 0 : 1;
+    m->sum[k] += d;
+    m->n[k]++;
+}
+
+static float measure_get(const Measure *m, int k, float fallback) {
+    if (m->n[k]) return (float)(m->sum[k] / m->n[k]);
+    if (m->n[1 - k]) return (float)(m->sum[1 - k] / m->n[1 - k]);
+    return fallback;
+}
+
+static float weight_of(const CharBase *b, uint32_t v, int joint) {
+    float w = 0;
+    for (int k = 0; k < 4; ++k)
+        if (b->sj[v][k] == joint) w += b->sw[v][k];
+    return w;
+}
+
+uint32_t body_colliders(const CharBase *b, const CharPose *ps, const uint8_t *vpart, KlyCharCollider *out, uint32_t cap) {
+    const KlyVec3 *J = ps->joint, *Lm = ps->land;
+    float S = ps->scale;
+    uint32_t n = 0;
+#define ADD_(kind_, joint_, a_, b_, ra_, rb_)                                                                    \
+    do {                                                                                                          \
+        if (n < cap) out[n++] = (KlyCharCollider){ (kind_), (joint_), (a_), (b_), (ra_), (rb_) };                 \
+    } while (0)
+    /* head: a sphere through the skull (back and top, above the ears) */
+    {
+        KlyVec3 hc = Lm[L_HEAD_CENTER];
+        double sum = 0;
+        uint32_t cnt = 0;
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            if (vpart[v] != G_HEAD || ps->p[v].y < Lm[L_EAR_L].y || ps->p[v].z > Lm[L_BROW].z - 0.03f * S) continue;
+            sum += kly_v3_dist(ps->p[v], hc);
+            cnt++;
+        }
+        float r = cnt ? (float)(sum / cnt) : 0.09f * S;
+        ADD_(KLY_CHAR_COLLIDER_HAIR, J_HEAD, hc, hc, r, r);
+    }
+    /* neck */
+    {
+        Measure m = { { 0 } };
+        for (uint32_t v = 0; v < b->nv; ++v)
+            if (vpart[v] == G_NECK) measure_add(&m, ps->p[v], J[J_NECK], J[J_HEAD]);
+        ADD_(KLY_CHAR_COLLIDER_HAIR, J_NECK, J[J_NECK], J[J_HEAD], measure_get(&m, 0, 0.05f * S), measure_get(&m, 1, 0.05f * S));
+    }
+    /* shoulders: from the base of the neck out to each shoulder joint, by
+     * the skin above them */
+    for (int s = 0; s < 2; ++s) {
+        int arm = s ? J_ARM_R : J_ARM_L;
+        KlyVec3 a = kly_v3(0, J[arm].y, J[arm].z), c = J[arm];
+        Measure m = { { 0 } };
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            KlyVec3 p = ps->p[v];
+            if (vpart[v] != G_TORSO || p.y < c.y || (s ? p.x > 0 : p.x < 0) || fabsf(p.x) > fabsf(c.x)) continue;
+            measure_add(&m, p, a, c);
+        }
+        ADD_(KLY_CHAR_COLLIDER_HAIR, J_SPINE2, a, c, measure_get(&m, 0, 0.06f * S), measure_get(&m, 1, 0.05f * S));
+    }
+    /* upper back: the spine from Spine1 to the neck, by the skin behind it */
+    {
+        KlyVec3 a = J[J_SPINE1], c = J[J_NECK];
+        Measure m = { { 0 } };
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            KlyVec3 p = ps->p[v];
+            if (vpart[v] != G_TORSO || p.z > a.z || fabsf(p.x) > 0.06f * S || p.y < a.y || p.y > c.y) continue;
+            measure_add(&m, p, a, c);
+        }
+        ADD_(KLY_CHAR_COLLIDER_HAIR, J_SPINE1, a, c, measure_get(&m, 0, 0.10f * S), measure_get(&m, 1, 0.08f * S));
+    }
+    /* legs: thighs and shins by their inner side, so the two legs just touch
+     * at rest */
+    float r_leg[2][2][2]; /* side, segment (thigh, shin), end */
+    for (int s = 0; s < 2; ++s) {
+        int o = s ? J_LEG_OFFSET : 0, part = s ? G_LEG_R : G_LEG_L;
+        int segs[2][2] = { { J_UPLEG_L + o, J_LEG_L + o }, { J_LEG_L + o, J_FOOT_L + o } };
+        for (int g = 0; g < 2; ++g) {
+            KlyVec3 a = J[segs[g][0]], c = J[segs[g][1]];
+            Measure m = { { 0 } };
+            for (uint32_t v = 0; v < b->nv; ++v) {
+                if (vpart[v] != part || weight_of(b, v, segs[g][0]) < 0.5f) continue;
+                KlyVec3 p = ps->p[v];
+                float t = seg_t(p, a, c);
+                KlyVec3 q = kly_v3_lerp(a, c, t);
+                if ((s ? -1.0f : 1.0f) * (p.x - q.x) > -0.3f * kly_v3_dist(p, q)) continue; /* the inner third */
+                measure_add(&m, p, a, c);
+            }
+            r_leg[s][g][0] = measure_get(&m, 0, 0.06f * S);
+            r_leg[s][g][1] = measure_get(&m, 1, 0.05f * S);
+        }
+    }
+    /* at rest the legs touch: no end may reach past the mid-plane */
+    for (int s = 0; s < 2; ++s) {
+        int o = s ? J_LEG_OFFSET : 0;
+        int ends[3] = { J_UPLEG_L + o, J_LEG_L + o, J_FOOT_L + o };
+        for (int g = 0; g < 2; ++g)
+            for (int e = 0; e < 2; ++e) {
+                float half = fabsf(J[ends[g + e]].x);
+                if (r_leg[s][g][e] > half) r_leg[s][g][e] = half;
+            }
+        ADD_(KLY_CHAR_COLLIDER_LEG, J_UPLEG_L + o, J[ends[0]], J[ends[1]], r_leg[s][0][0], r_leg[s][0][1]);
+        ADD_(KLY_CHAR_COLLIDER_LEG, J_LEG_L + o, J[ends[1]], J[ends[2]], r_leg[s][1][0], r_leg[s][1][1]);
+    }
+#undef ADD_
+    return n;
+}
+
+/* ---- bake-time evaluation ---- */
+
+static KlyVec3 bind_point(const CharPose *ps, const CharBind *bd) {
+    KlyVec3 pa = ps->p[bd->a], pb = ps->p[bd->b], pc = ps->p[bd->c];
+    KlyVec3 q = kly_v3_add(kly_v3_add(kly_v3_scale(pa, 1.0f - bd->u - bd->v), kly_v3_scale(pb, bd->u)), kly_v3_scale(pc, bd->v));
+    KlyVec3 n = kly_v3_norm(kly_v3_cross(kly_v3_sub(pb, pa), kly_v3_sub(pc, pa)));
+    KlyVec3 t1 = kly_v3_norm(kly_v3_sub(pb, pa)), t2 = kly_v3_cross(n, t1);
+    KlyVec3 o = kly_v3_add(kly_v3_add(kly_v3_scale(n, bd->off.x), kly_v3_scale(t1, bd->off.y)), kly_v3_scale(t2, bd->off.z));
+    return kly_v3_add(q, kly_v3_scale(o, ps->scale));
+}
+
+static void to_chain_colliders(const KlyCharCollider *c, uint32_t n, KlyChainCollider *out, uint32_t *count) {
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < n; ++i)
+        if (c[i].kind == KLY_CHAR_COLLIDER_HAIR) out[k++] = (KlyChainCollider){ c[i].a, c[i].b, c[i].ra, c[i].rb };
+    *count = k;
+}
+
+typedef struct JointW {
+    uint16_t j;
+    float w;
+} JointW;
+
+/* Skin of a strip point: two guides, two bones each (up to 4 weights). */
+static CharSkinW strip_skin(const HairStrip *s, uint32_t first_joint, int i) {
+    float f = (float)i / (float)HAIR_STEP;
+    int k = (int)f;
+    if (k > HAIR_BONES - 1) k = HAIR_BONES - 1;
+    float t = f - (float)k;
+    if (k + 1 >= HAIR_BONES) t = 0; /* the tail end: the last bone alone */
+    CharSkinW w;
+    memset(&w, 0, sizeof w);
+    JointW in[4] = {
+        { (uint16_t)(first_joint + s->g0 * HAIR_BONES + (uint32_t)k), (1.0f - s->wg) * (1.0f - t) },
+        { (uint16_t)(first_joint + s->g0 * HAIR_BONES + (uint32_t)KLY_MIN(k + 1, HAIR_BONES - 1)), (1.0f - s->wg) * t },
+        { (uint16_t)(first_joint + s->g1 * HAIR_BONES + (uint32_t)k), s->wg * (1.0f - t) },
+        { (uint16_t)(first_joint + s->g1 * HAIR_BONES + (uint32_t)KLY_MIN(k + 1, HAIR_BONES - 1)), s->wg * t },
+    };
+    /* merge equal joints, then keep the order by weight (ties: joint) */
+    int m = 0;
+    JointW u[4];
+    for (int a = 0; a < 4; ++a) {
+        if (in[a].w <= 0) continue;
+        int at = -1;
+        for (int q = 0; q < m; ++q)
+            if (u[q].j == in[a].j) at = q;
+        if (at < 0) u[m] = in[a], m++;
+        else u[at].w += in[a].w;
+    }
+    for (int a = 0; a < m; ++a)
+        for (int q = a + 1; q < m; ++q)
+            if (u[q].w > u[a].w || (u[q].w == u[a].w && u[q].j < u[a].j)) {
+                JointW x = u[a];
+                u[a] = u[q], u[q] = x;
+            }
+    float total = 0;
+    for (int a = 0; a < m; ++a) total += u[a].w;
+    for (int a = 0; a < m; ++a) w.j[a] = u[a].j, w.w[a] = u[a].w / total;
+    if (!m) w.j[0] = (uint16_t)first_joint, w.w[0] = 1;
+    return w;
+}
+
+void hair_rig_eval(const HairRig *rig, const CharPose *ps, const KlyCharCollider *cols, uint32_t ncols, uint32_t first_joint,
+                   HairJoint *joints, CharPartVec *parts) {
+    float S = ps->scale;
+    KlyChainCollider cc[16];
+    uint32_t ncc = 0;
+    to_chain_colliders(cols, ncols < 16 ? ncols : 16, cc, &ncc);
+    KlyChainParams prm = { .radius = rig->radius * S, .iterations = 6 };
+    uint32_t ng = rig->guides.len;
+    KlyVec3 *gp = kly_alloc(sizeof(KlyVec3) * HAIR_PTS * (ng ? ng : 1));
+    /* guides: from the root on this body, the template shape scaled, at
+     * rest outside the colliders */
+    for (uint32_t g = 0; g < ng; ++g) {
+        const HairGuide *hg = &rig->guides.data[g];
+        KlyVec3 root = bind_point(ps, &hg->root), tgt[HAIR_PTS], prev[HAIR_PTS];
+        float len[HAIR_PTS - 1];
+        for (int i = 0; i < HAIR_PTS; ++i) tgt[i] = kly_v3_add(root, kly_v3_scale(kly_v3_sub(hg->p[i], hg->p[0]), S));
+        for (int i = 0; i + 1 < HAIR_PTS; ++i) len[i] = kly_v3_dist(tgt[i], tgt[i + 1]);
+        kly_chain_reset(&gp[g * HAIR_PTS], prev, len, HAIR_PTS, tgt, &prm, cc, ncc);
+        for (int k = 0; k < HAIR_BONES; ++k) {
+            HairJoint *j = &joints[g * HAIR_BONES + (uint32_t)k];
+            j->pos = gp[g * HAIR_PTS + (uint32_t)(k * HAIR_STEP)];
+            j->tail = kly_v3_sub(gp[g * HAIR_PTS + (uint32_t)KLY_MIN((k + 1) * HAIR_STEP, HAIR_PTS - 1)], j->pos);
+            j->parent = k ? (int32_t)(first_joint + g * HAIR_BONES + (uint32_t)k - 1) : J_HEAD;
+        }
+    }
+    /* strips */
+    CharPart *cards = NULL, *tubes = NULL;
+    for (uint32_t si = 0; si < rig->strips.len; ++si) {
+        const HairStrip *s = &rig->strips.data[si];
+        CharPart **pp = s->kind == HAIR_CARD ? &cards : &tubes;
+        if (!*pp) {
+            *pp = kly_vec_push_zero(parts);
+            (*pp)->material = s->kind == HAIR_CARD ? MAT_HAIR_CARDS : MAT_HAIR;
+            (*pp)->kind = PART_STRAND;
+        }
+        CharPart *p = *pp;
+        KlyVec3 P[HAIR_PTS];
+        for (int i = 0; i < HAIR_PTS; ++i) {
+            KlyVec3 a = gp[s->g0 * HAIR_PTS + (uint32_t)i], c = gp[s->g1 * HAIR_PTS + (uint32_t)i];
+            P[i] = kly_v3_add(kly_v3_lerp(a, c, s->wg), kly_v3_scale(s->off[i], S));
+            if (i) for (uint32_t k = 0; k < ncc; ++k) {
+                    KlyVec3 nrm;
+                    float d = kly_chain_collider_distance(&cc[k], P[i], &nrm) - prm.radius;
+                    if (d < 0) P[i] = kly_v3_sub(P[i], kly_v3_scale(nrm, d));
+                }
+        }
+        const CharBind *root = &rig->guides.data[s->wg < 0.5f ? s->g0 : s->g1].root;
+        uint32_t first = p->p.len;
+        KlyVec3 hc = ps->land[L_HEAD_CENTER];
+        if (s->kind == HAIR_CARD) {
+            KlyVec3 prev_side = kly_v3(0, 0, 0);
+            for (int i = 0; i < HAIR_PTS; ++i) {
+                KlyVec3 t = kly_v3_norm(kly_v3_sub(P[i + 1 < HAIR_PTS ? i + 1 : i], P[i ? i - 1 : 0]));
+                KlyVec3 o = kly_v3_sub(P[i], kly_v3(hc.x, hc.y - 0.02f * S, hc.z - 0.01f * S));
+                o = kly_v3_sub(o, kly_v3_scale(t, kly_v3_dot(o, t)));
+                if (kly_v3_len2(o) < 1e-12f) o = cm_perp(t);
+                o = kly_v3_norm(o);
+                KlyVec3 side = kly_v3_norm(kly_v3_cross(t, o));
+                if (s->twist != 0) {
+                    float cs = cm_cos(s->twist), sn = cm_sin(s->twist);
+                    KlyVec3 o2 = kly_v3_add(kly_v3_scale(o, cs), kly_v3_scale(side, -sn));
+                    side = kly_v3_add(kly_v3_scale(side, cs), kly_v3_scale(o, sn));
+                    o = o2;
+                }
+                if (i && kly_v3_dot(side, prev_side) < 0) side = kly_v3_neg(side);
+                prev_side = side;
+                float v = (float)i / (float)(HAIR_PTS - 1), w = s->width[i] * S;
+                CharSkinW sk = strip_skin(s, first_joint, i);
+                for (int e = 0; e < 2; ++e) {
+                    uint32_t id = part_vertex(p, kly_v3_add(P[i], kly_v3_scale(side, e ? w : -w)), kly_v2(e ? s->u1 : s->u0, v), 0);
+                    p->skin.data[id] = sk;
+                    p->n.data[id] = o;
+                    kly_vec_push(&p->bind, *root);
+                }
+            }
+            for (int i = 0; i + 1 < HAIR_PTS; ++i) {
+                uint32_t a = first + (uint32_t)(2 * i), b = a + 1, c = a + 2, d = a + 3;
+                part_tri(p, a, c, d);
+                part_tri(p, a, d, b);
+            }
+        } else {
+            float rad[HAIR_PTS];
+            for (int i = 0; i < HAIR_PTS; ++i) rad[i] = s->width[i] * S;
+            part_tube(p, P, rad, HAIR_PTS, s->sides, s->flatten, s->flat, true, 0, kly_v2(0, 0), kly_v2(1, 1));
+            /* skin: ring i belongs to point i; the caps to the ends */
+            uint32_t ring = (uint32_t)s->sides;
+            for (uint32_t k = first; k < p->p.len; ++k) {
+                uint32_t rel = k - first;
+                int i = rel < HAIR_PTS * ring ? (int)(rel / ring) : (rel == HAIR_PTS * ring ? 0 : HAIR_PTS - 1);
+                p->skin.data[k] = strip_skin(s, first_joint, i);
+                kly_vec_push(&p->bind, *root);
+            }
+        }
+    }
+    /* tubes get smooth normals; cards keep theirs (facing out from the head) */
+    if (tubes) part_normals(tubes);
+    kly_free(gp);
+}
+
+/* ---- the strand texture ---- */
+
+/* Alpha-tested strands: four clumps side by side (u quarters), each a few
+ * dozen strands running from the root (v = 0) to tapered tips at uneven
+ * lengths, lighter and darker strands for depth. Grey (the material colour
+ * tints it); alpha covers the strands. Mips keep the alpha coverage of the
+ * top level at the 0.5 cut-off, so cards don't thin out with distance. */
+void hair_texture(KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips) {
+    const uint32_t W = 256, H = 512;
+    *w = W, *h = H;
+    kly_vec_resize(px, W * H * 4);
+    float *val = kly_calloc((size_t)W * H, sizeof(float)), *alpha = kly_calloc((size_t)W * H, sizeof(float));
+    for (int clump = 0; clump < 4; ++clump) {
+        uint32_t x0 = (uint32_t)clump * (W / 4), cw = W / 4;
+        int strands = 26 + 4 * clump;
+        for (int s = 0; s < strands; ++s) {
+            uint32_t hs = cm_hash_u32((uint32_t)(clump * 977 + s * 131 + 7));
+            float cx = 3.0f + (float)(cw - 6) * cm_hash_f(hs);
+            float width = 1.3f + 1.9f * cm_hash_f(cm_hash_u32(hs + 1));
+            float end = 0.72f + 0.28f * cm_hash_f(cm_hash_u32(hs + 2));
+            float tone = 0.62f + 0.38f * cm_hash_f(cm_hash_u32(hs + 3));
+            float wave = 1.5f * cm_hash_f(cm_hash_u32(hs + 4)), ph = 6.28f * cm_hash_f(cm_hash_u32(hs + 5));
+            for (uint32_t y = 0; y < H; ++y) {
+                float v = ((float)y + 0.5f) / (float)H;
+                if (v > end) break;
+                float taper = 1.0f - cm_smoothstep(end - 0.25f, end, v);
+                float x = cx + wave * cm_sin(v * 9.0f + ph);
+                /* the clump narrows towards its tips */
+                x = (float)cw * 0.5f + (x - (float)cw * 0.5f) * (1.0f - 0.35f * v);
+                float hw = 0.5f * width * (0.35f + 0.65f * taper);
+                int xa = (int)floorf(x - hw - 1.0f), xb = (int)ceilf(x + hw + 1.0f);
+                for (int xi = xa; xi <= xb; ++xi) {
+                    if (xi < 0 || xi >= (int)cw) continue;
+                    float d = fabsf(((float)xi + 0.5f) - x);
+                    float a = cm_saturate(hw + 0.5f - d) * (0.6f + 0.4f * taper);
+                    size_t at = (size_t)y * W + x0 + (uint32_t)xi;
+                    if (a > alpha[at]) {
+                        alpha[at] = a;
+                        val[at] = tone * (0.55f + 0.45f * cm_smoothstep(0.0f, 0.3f, v)) * (1.0f - 0.25f * cm_saturate(d / (hw + 0.5f)));
+                    }
+                }
+            }
+        }
+    }
+    for (uint32_t i = 0; i < W * H; ++i) {
+        float s = char_linear_to_srgb3(kly_v3(val[i], 0, 0)).x;
+        uint8_t g = (uint8_t)(cm_saturate(s) * 255.0f + 0.5f);
+        px->data[4 * i] = px->data[4 * i + 1] = px->data[4 * i + 2] = g;
+        px->data[4 * i + 3] = (uint8_t)(cm_saturate(alpha[i]) * 255.0f + 0.5f);
+    }
+    kly_free(val);
+    kly_free(alpha);
+    /* mips: colour averaged where there is coverage, alpha rescaled to the
+     * top level's coverage */
+    uint32_t total0 = 0;
+    for (uint32_t i = 0; i < W * H; ++i) total0 += px->data[4 * i + 3] >= 128;
+    float cov0 = (float)total0 / (float)(W * H);
+    uint32_t levels = 1, cw = W, ch = H;
+    size_t off = 0;
+    float *a = kly_alloc(sizeof(float) * (W / 2) * (H / 2));
+    while (cw > 1 || ch > 1) {
+        uint32_t nw = cw > 1 ? cw / 2 : 1, nh = ch > 1 ? ch / 2 : 1;
+        size_t at = px->len;
+        kly_vec_resize(px, (uint32_t)(at + (size_t)nw * nh * 4));
+        const uint8_t *src = px->data + off;
+        uint8_t *dst = px->data + at;
+        for (uint32_t y = 0; y < nh; ++y)
+            for (uint32_t x = 0; x < nw; ++x) {
+                float cs = 0, as = 0;
+                for (int k = 0; k < 4; ++k) {
+                    uint32_t sx = KLY_MIN(2 * x + (uint32_t)(k & 1), cw - 1), sy = KLY_MIN(2 * y + (uint32_t)(k >> 1), ch - 1);
+                    const uint8_t *s = &src[((size_t)sy * cw + sx) * 4];
+                    float al = (float)s[3] / 255.0f;
+                    cs += (float)s[0] * al;
+                    as += al;
+                }
+                uint8_t g = as > 0 ? (uint8_t)(cs / as + 0.5f) : src[((size_t)KLY_MIN(2 * y, ch - 1) * cw + KLY_MIN(2 * x, cw - 1)) * 4];
+                uint8_t *d = &dst[((size_t)y * nw + x) * 4];
+                d[0] = d[1] = d[2] = g;
+                a[(size_t)y * nw + x] = as * 0.25f;
+            }
+        /* the scale that gives the top level's coverage (bisection) */
+        float lo = 0.25f, hi = 8.0f;
+        for (int it = 0; it < 20; ++it) {
+            float mid = 0.5f * (lo + hi);
+            uint32_t c = 0;
+            for (uint32_t i = 0; i < nw * nh; ++i) c += a[i] * mid >= 0.5f;
+            if ((float)c / (float)(nw * nh) < cov0) lo = mid;
+            else hi = mid;
+        }
+        float scale = 0.5f * (lo + hi);
+        for (uint32_t i = 0; i < nw * nh; ++i) dst[4 * i + 3] = (uint8_t)(cm_saturate(a[i] * scale) * 255.0f + 0.5f);
+        off = at;
+        cw = nw, ch = nh;
+        levels++;
+    }
+    kly_free(a);
+    *mips = levels;
+}

@@ -78,6 +78,8 @@ typedef struct Retired {
 typedef struct SkinInst {
     uint64_t key, mesh_gen;
     KlySkinInstance *inst;
+    uint64_t tex_keys[4];
+    uint32_t tex_count;
     bool used;
 } SkinInst;
 
@@ -230,8 +232,16 @@ void ed_scene_gpu_frame_end(EdSceneGpu *s) {
     if (s) retired_flush(s, false);
 }
 
+/* A skin instance goes away; its textures once the GPU is done with them. */
+static void skin_inst_free(EdSceneGpu *s, SkinInst *k) {
+    kly_skin_instance_destroy(s->skin, k->inst);
+    k->inst = NULL;
+    for (uint32_t t = 0; t < k->tex_count; ++t) retire(s, NULL, k->tex_keys[t]);
+    k->tex_count = 0;
+}
+
 static void skins_free(EdSceneGpu *s) {
-    kly_vec_foreach(SkinInst, k, &s->skins) kly_skin_instance_destroy(s->skin, k->inst);
+    kly_vec_foreach(SkinInst, k, &s->skins) skin_inst_free(s, k);
     kly_vec_clear(&s->skins);
 }
 
@@ -711,10 +721,7 @@ static void add_skins(EdSceneGpu *s, const EdScene *scene, ViewZoneVec *vz, View
         kly_vec_foreach(EdSceneSkin, sk, &scene->skins) {
             SkinInst *k = NULL;
             kly_vec_foreach(SkinInst, it, &s->skins) if (it->key == sk->key) k = it;
-            if (k && k->mesh_gen != sk->mesh_gen) {
-                kly_skin_instance_destroy(s->skin, k->inst);
-                k->inst = NULL;
-            }
+            if (k && k->mesh_gen != sk->mesh_gen) skin_inst_free(s, k);
             if (!k) {
                 kly_vec_push(&s->skins, ((SkinInst){ .key = sk->key }));
                 k = &kly_vec_last(&s->skins);
@@ -723,6 +730,29 @@ static void add_skins(EdSceneGpu *s, const EdScene *scene, ViewZoneVec *vz, View
                 KlyMaterialDesc mats[32];
                 uint32_t mc = sk->mat_count ? (sk->mat_count < 32 ? sk->mat_count : 32) : skin_materials(s, sk->model, mats, 16);
                 if (sk->mat_count) memcpy(mats, sk->mats, sizeof(KlyMaterialDesc) * mc);
+                /* the materials' textures (characters' baked ones) */
+                uint32_t bind[4] = { KLY_BINDLESS_NONE, KLY_BINDLESS_NONE, KLY_BINDLESS_NONE, KLY_BINDLESS_NONE };
+                for (uint32_t t = 0; t < sk->texture_count && t < 4; ++t) {
+                    const EdSceneSkinTexture *tx = &sk->textures[t];
+                    KlyTextureMip mips[16];
+                    uint64_t off = 0;
+                    uint32_t w = tx->width, h = tx->height, nm = tx->mip_count < 16 ? tx->mip_count : 16;
+                    for (uint32_t m = 0; m < nm; ++m) {
+                        uint64_t size = (uint64_t)w * h * 4;
+                        mips[m] = (KlyTextureMip){ tx->pixels + off, size };
+                        off += size;
+                        w = w > 1 ? w / 2 : 1;
+                        h = h > 1 ? h / 2 : 1;
+                    }
+                    KlyRenderTextureDesc d = { .format = KLY_FORMAT_RGBA8_SRGB, .width = tx->width, .height = tx->height,
+                                               .mip_count = nm, .mips = mips, .name = "editor.character" };
+                    bind[t] = kly_renderer_texture_acquire(s->renderer, tx->key, &d);
+                    if (bind[t] != KLY_BINDLESS_NONE) k->tex_keys[k->tex_count++] = tx->key;
+                }
+                for (uint32_t m = 0; sk->mat_texture && m < mc; ++m) {
+                    int t = sk->mat_texture[m];
+                    if (t >= 0 && t < 4) mats[m].base_color_texture = bind[t];
+                }
                 k->inst = kly_skin_instance_create(s->skin, sk->mesh, mats, mc, KLY_SKINNING_LINEAR);
                 k->mesh_gen = sk->mesh_gen;
             }
@@ -741,7 +771,7 @@ static void add_skins(EdSceneGpu *s, const EdScene *scene, ViewZoneVec *vz, View
     }
     for (uint32_t i = 0; i < s->skins.len;) {
         if (!s->skins.data[i].used) {
-            kly_skin_instance_destroy(s->skin, s->skins.data[i].inst);
+            skin_inst_free(s, &s->skins.data[i]);
             kly_vec_swap_remove(&s->skins, i);
         } else {
             i++;

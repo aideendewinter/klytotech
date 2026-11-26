@@ -25,16 +25,21 @@ void attach_free(CharAttach *a) {
 
 /* ---- triangle grid ---- */
 
-/* Dense uniform grid of triangles over the mesh bounds: each cell lists
- * the triangles whose bounds touch it (a linked list through `next`). */
+/* Dense uniform grid of the mesh's quads (each two triangles, 2q and
+ * 2q + 1) over its bounds: each cell lists the quads whose bounds touch it,
+ * in quad order (a flat table: cell c's entries are
+ * cell_tri[cell_start[c] .. cell_start[c + 1])). Quads are added, then
+ * grid_finish builds the table. */
 typedef struct TriGrid {
     float cell;
     KlyVec3 lo;
     int nx, ny, nz;
-    uint32_t *head; /* cell -> entry + 1 */
-    KlyVec(uint32_t) next; /* pairs: next entry + 1, triangle */
-    KlyVec(uint32_t) tri;  /* 3 indices per triangle */
-    KlyVec(KlyVec4) sphere; /* per triangle: bounding sphere (centroid, radius) */
+    uint32_t *cell_start, *cell_tri;
+    KlyVec(uint32_t) tri;   /* 3 indices per triangle */
+    KlyVec(KlyVec4) sphere; /* per quad: bounding sphere (centre, radius) */
+    KlyVec(int32_t) span;   /* per quad: cell range x0, y0, z0, x1, y1, z1 */
+    uint32_t *stamp;        /* per quad: last query that tested it */
+    uint32_t query;
     const KlyVec3 *p;
 } TriGrid;
 
@@ -49,29 +54,51 @@ static void grid_cell_of(const TriGrid *g, KlyVec3 p, int *x, int *y, int *z) {
     *z = (int)floorf((p.z - g->lo.z) / g->cell);
 }
 
-static void grid_add(TriGrid *g, uint32_t a, uint32_t b, uint32_t c) {
-    uint32_t t = g->tri.len / 3;
-    kly_vec_push(&g->tri, a);
-    kly_vec_push(&g->tri, b);
-    kly_vec_push(&g->tri, c);
+/* A quad abcd as triangles abc and acd. */
+static void grid_add(TriGrid *g, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    uint32_t ids[6] = { a, b, c, a, c, d };
+    for (int k = 0; k < 6; ++k) kly_vec_push(&g->tri, ids[k]);
+    KlyVec3 lo = kly_v3_min(kly_v3_min(g->p[a], g->p[b]), kly_v3_min(g->p[c], g->p[d]));
+    KlyVec3 hi = kly_v3_max(kly_v3_max(g->p[a], g->p[b]), kly_v3_max(g->p[c], g->p[d]));
     {
-        KlyVec3 m = kly_v3_scale(kly_v3_add(g->p[a], kly_v3_add(g->p[b], g->p[c])), 1.0f / 3.0f);
-        float rad = fmaxf(kly_v3_dist(m, g->p[a]), fmaxf(kly_v3_dist(m, g->p[b]), kly_v3_dist(m, g->p[c])));
-        kly_vec_push(&g->sphere, kly_v4(m.x, m.y, m.z, rad * 1.0001f + 1e-6f));
+        KlyVec3 m = kly_v3_scale(kly_v3_add(lo, hi), 0.5f);
+        float r2 = fmaxf(fmaxf(kly_v3_len2(kly_v3_sub(m, g->p[a])), kly_v3_len2(kly_v3_sub(m, g->p[b]))),
+                         fmaxf(kly_v3_len2(kly_v3_sub(m, g->p[c])), kly_v3_len2(kly_v3_sub(m, g->p[d]))));
+        kly_vec_push(&g->sphere, kly_v4(m.x, m.y, m.z, sqrtf(r2) * 1.0001f + 1e-6f));
     }
-    KlyVec3 lo = kly_v3_min(g->p[a], kly_v3_min(g->p[b], g->p[c])), hi = kly_v3_max(g->p[a], kly_v3_max(g->p[b], g->p[c]));
     int x0, y0, z0, x1, y1, z1;
     grid_cell_of(g, lo, &x0, &y0, &z0);
     grid_cell_of(g, hi, &x1, &y1, &z1);
-    for (int z = z0; z <= z1; ++z)
-        for (int y = y0; y <= y1; ++y)
-            for (int x = x0; x <= x1; ++x) {
-                int ci = cell_index(g, x, y, z);
-                if (ci < 0) continue;
-                kly_vec_push(&g->next, g->head[ci]);
-                kly_vec_push(&g->next, t);
-                g->head[ci] = g->next.len / 2;
-            }
+    x0 = KLY_MAX(x0, 0), y0 = KLY_MAX(y0, 0), z0 = KLY_MAX(z0, 0);
+    x1 = KLY_MIN(x1, g->nx - 1), y1 = KLY_MIN(y1, g->ny - 1), z1 = KLY_MIN(z1, g->nz - 1);
+    int32_t sp[6] = { x0, y0, z0, x1, y1, z1 };
+    for (int k = 0; k < 6; ++k) kly_vec_push(&g->span, sp[k]);
+}
+
+/* The cell table from the added quads (counting sort). */
+static void grid_finish(TriGrid *g) {
+    size_t cells = (size_t)g->nx * g->ny * g->nz;
+    uint32_t nt = g->tri.len / 6;
+    g->cell_start = kly_calloc(cells + 1, sizeof(uint32_t));
+    for (uint32_t t = 0; t < nt; ++t) {
+        const int32_t *sp = &g->span.data[6 * t];
+        for (int z = sp[2]; z <= sp[5]; ++z)
+            for (int y = sp[1]; y <= sp[4]; ++y)
+                for (int x = sp[0]; x <= sp[3]; ++x) g->cell_start[cell_index(g, x, y, z) + 1]++;
+    }
+    for (size_t c = 0; c < cells; ++c) g->cell_start[c + 1] += g->cell_start[c];
+    g->cell_tri = kly_alloc(sizeof(uint32_t) * (g->cell_start[cells] + 1));
+    uint32_t *fill = kly_alloc(sizeof(uint32_t) * (cells ? cells : 1));
+    memcpy(fill, g->cell_start, sizeof(uint32_t) * cells);
+    for (uint32_t t = 0; t < nt; ++t) {
+        const int32_t *sp = &g->span.data[6 * t];
+        for (int z = sp[2]; z <= sp[5]; ++z)
+            for (int y = sp[1]; y <= sp[4]; ++y)
+                for (int x = sp[0]; x <= sp[3]; ++x) g->cell_tri[fill[cell_index(g, x, y, z)]++] = t;
+    }
+    kly_free(fill);
+    g->stamp = kly_calloc(nt ? nt : 1, sizeof(uint32_t));
+    g->query = 0;
 }
 
 /* Allocates the grid over the bounds of the triangles that will be added. */
@@ -82,7 +109,6 @@ static void grid_init(TriGrid *g, const KlyVec3 *p, KlyAabb bounds, float cell) 
     g->lo = kly_v3_sub(bounds.min, kly_v3(cell, cell, cell));
     KlyVec3 ext = kly_v3_sub(kly_v3_add(bounds.max, kly_v3(cell, cell, cell)), g->lo);
     g->nx = (int)(ext.x / cell) + 1, g->ny = (int)(ext.y / cell) + 1, g->nz = (int)(ext.z / cell) + 1;
-    g->head = kly_calloc((size_t)g->nx * g->ny * g->nz, sizeof(uint32_t));
 }
 
 static void grid_build(TriGrid *g, const CharBase *b, const KlyVec3 *p, uint32_t part_mask, const uint8_t *removed, float cell) {
@@ -93,16 +119,18 @@ static void grid_build(TriGrid *g, const CharBase *b, const KlyVec3 *p, uint32_t
         if (removed && removed[f]) continue;
         if (!(part_mask & GB(b->ftag[f].part)) || (b->ftag[f].flags & FL_ANALYTIC)) continue;
         const uint32_t *q = &b->quads[4 * f];
-        grid_add(g, q[0], q[1], q[2]);
-        grid_add(g, q[0], q[2], q[3]);
+        grid_add(g, q[0], q[1], q[2], q[3]);
     }
+    grid_finish(g);
 }
 
 static void grid_free(TriGrid *g) {
-    kly_free(g->head);
-    kly_vec_free(&g->next);
+    kly_free(g->cell_start);
+    kly_free(g->cell_tri);
+    kly_free(g->stamp);
     kly_vec_free(&g->tri);
     kly_vec_free(&g->sphere);
+    kly_vec_free(&g->span);
 }
 
 /* Closest point on triangle abc to p (Ericson), with barycentrics of b, c. */
@@ -139,13 +167,25 @@ static KlyVec3 closest_on_tri(KlyVec3 p, KlyVec3 a, KlyVec3 b, KlyVec3 c, float 
     return kly_v3_add(a, kly_v3_add(kly_v3_scale(ab, v), kly_v3_scale(ac, w)));
 }
 
-/* Nearest triangle within reach; false if none. */
-/* Nearest triangle to p. With `within`, only triangles closer than reach
- * count (others are rejected by their bounding spheres first). */
-static bool grid_nearest_ex(const TriGrid *g, KlyVec3 p, float reach, bool within, uint32_t *tri, KlyVec3 *q, float *u, float *v) {
+/* Nearest triangle to p (ties: the lower triangle index). With `within`,
+ * only triangles closer than reach count (others are rejected by their
+ * bounding spheres first). Rings of cells grow around p's cell until the
+ * nearest found is closer than anything outside the searched cube can be;
+ * a triangle listed in several cells is tested once per query. */
+static bool grid_nearest_ex(TriGrid *g, KlyVec3 p, float reach, bool within, uint32_t *tri, KlyVec3 *q, float *u, float *v) {
     int r = (int)ceilf(reach / g->cell);
     int cx, cy, cz;
     grid_cell_of(g, p, &cx, &cy, &cz);
+    /* p's distance to its own cell's faces: what the cube of ring k adds to k cells */
+    float fx = p.x - (g->lo.x + (float)cx * g->cell), fy = p.y - (g->lo.y + (float)cy * g->cell);
+    float fz = p.z - (g->lo.z + (float)cz * g->cell);
+    float m0 = fminf(fminf(fminf(fx, g->cell - fx), fminf(fy, g->cell - fy)), fminf(fz, g->cell - fz)) - 1e-5f;
+    m0 = m0 > 0 ? m0 : 0;
+    if (++g->query == 0) {
+        memset(g->stamp, 0, sizeof(uint32_t) * (g->tri.len / 6));
+        g->query = 1;
+    }
+    uint32_t qid = g->query;
     float best = within ? reach * reach : 1e30f;
     bool found = false;
     for (int ring = 0; ring <= r; ++ring) {
@@ -155,30 +195,36 @@ static bool grid_nearest_ex(const TriGrid *g, KlyVec3 p, float reach, bool withi
                     if (ring && abs(x - cx) != ring && abs(y - cy) != ring && abs(z - cz) != ring) continue;
                     int ci = cell_index(g, x, y, z);
                     if (ci < 0) continue;
-                    for (uint32_t e = g->head[ci]; e; e = g->next.data[2 * (e - 1)]) {
-                        uint32_t t = g->next.data[2 * (e - 1) + 1];
-                        const uint32_t *ti = &g->tri.data[3 * t];
+                    for (uint32_t e = g->cell_start[ci]; e < g->cell_start[ci + 1]; ++e) {
+                        uint32_t qi = g->cell_tri[e];
+                        if (g->stamp[qi] == qid) continue;
+                        g->stamp[qi] = qid;
                         if (within) {
-                            const KlyVec4 *sp = &g->sphere.data[t];
+                            const KlyVec4 *sp = &g->sphere.data[qi];
                             float dx = p.x - sp->x, dy = p.y - sp->y, dz = p.z - sp->z, rr = sqrtf(best) + sp->w;
                             if (dx * dx + dy * dy + dz * dz > rr * rr) continue;
                         }
-                        float uu, vv;
-                        KlyVec3 c = closest_on_tri(p, g->p[ti[0]], g->p[ti[1]], g->p[ti[2]], &uu, &vv);
-                        float d = kly_v3_len2(kly_v3_sub(p, c));
-                        if (d < best || (d == best && t < *tri)) {
-                            best = d, *tri = t, *q = c, *u = uu, *v = vv;
-                            found = true;
+                        for (uint32_t t = 2 * qi; t < 2 * qi + 2; ++t) {
+                            const uint32_t *ti = &g->tri.data[3 * t];
+                            float uu, vv;
+                            KlyVec3 c = closest_on_tri(p, g->p[ti[0]], g->p[ti[1]], g->p[ti[2]], &uu, &vv);
+                            float d = kly_v3_len2(kly_v3_sub(p, c));
+                            if (d < best || (found && d == best && t < *tri)) {
+                                best = d, *tri = t, *q = c, *u = uu, *v = vv;
+                                found = true;
+                            }
                         }
                     }
                 }
-        /* anything further out than this ring cannot be closer */
-        if (found && sqrtf(best) <= (float)ring * g->cell) break;
+        /* anything outside the searched cube is at least this far */
+        float outside = (float)ring * g->cell + m0;
+        if (found && sqrtf(best) < outside) break;
+        if (within && !found && outside >= reach) break;
     }
     return found;
 }
 
-static bool grid_nearest(const TriGrid *g, KlyVec3 p, float reach, uint32_t *tri, KlyVec3 *q, float *u, float *v) {
+static bool grid_nearest(TriGrid *g, KlyVec3 p, float reach, uint32_t *tri, KlyVec3 *q, float *u, float *v) {
     return grid_nearest_ex(g, p, reach, false, tri, q, u, v);
 }
 
@@ -311,6 +357,24 @@ static float ring_clearance(const CharBase *b, const CharPose *ps, uint32_t a, K
     return sd;
 }
 
+/* ring_clearance(...) >= gap, decided cheaply where it can be: p at least
+ * gap above the plane of every triangle around a is at least that far from
+ * each of them, on their outside (the same decision, without the closest
+ * points). */
+static bool ring_clear(const CharBase *b, const CharPose *ps, uint32_t a, KlyVec3 p, float gap) {
+    bool planes = true;
+    for (uint32_t k = b->vf_start[a]; k < b->vf_start[a + 1] && planes; ++k) {
+        const uint32_t *q = &b->quads[4 * b->vf_list[k]];
+        for (int t = 0; t < 2 && planes; ++t) {
+            KlyVec3 x = ps->p[q[0]], y = ps->p[q[t + 1]], z = ps->p[q[t + 2]];
+            KlyVec3 fn = kly_v3_cross(kly_v3_sub(y, x), kly_v3_sub(z, x));
+            float sd = kly_v3_dot(kly_v3_sub(p, x), fn), n2 = kly_v3_len2(fn);
+            planes = n2 > 0 && sd > 0 && sd * sd >= gap * gap * n2;
+        }
+    }
+    return planes || ring_clearance(b, ps, a, p) >= gap;
+}
+
 /* The grids queries go to: a partial one (triangles near what moved) for
  * points inside `inner`, else the full body grid, built on first use. */
 typedef struct PushGrids {
@@ -330,15 +394,24 @@ static KlyVec3 push_vertex(const CharBase *b, const CharPose *ps, PushGrids *pg,
     float gap = gap0 * (bd && bd->kind == 0 && bd->off.y > 0 ? bd->off.y : 1.0f);
     if (gap < 1e-5f) return p;
     /* shell vertices away from creases sit at their own offset, which
-     * is at least their clearance: nothing else can reach them */
-    if (bd && bd->kind == 0 && bd->off.z == 0.0f && bd->off.x * ps->scale >= gap && ring_clearance(b, ps, bd->a, p) >= gap)
-        return p;
+     * is at least their clearance: nothing else can reach them; near a
+     * crease they stay too when no other surface comes within the
+     * clearance (a short search) */
+    if (bd && bd->kind == 0 && bd->off.x * ps->scale >= gap && ring_clear(b, ps, bd->a, p, gap)) {
+        if (bd->off.z == 0.0f) return p;
+        uint32_t t = 0;
+        KlyVec3 q;
+        float u, v;
+        const TriGrid *g;
+        if (!push_nearest(pg, p, gap, &t, &q, &u, &v, &g)) return p;
+    }
     for (int it = 0; it < 8; ++it) {
         uint32_t t = 0;
         KlyVec3 q;
         float u, v;
         const TriGrid *g;
-        if (!push_nearest(pg, p, gap + 0.03f, &t, &q, &u, &v, &g)) break;
+        /* after a push, only what is still within the clearance matters */
+        if (!push_nearest(pg, p, it ? gap + 1e-4f : gap + 0.03f, &t, &q, &u, &v, &g)) break;
         const uint32_t *ti = &g->tri.data[3 * t];
         /* a shell vertex whose nearest skin is some other surface
          * within its clearance sits in a crease (crotch, armpit,
@@ -456,9 +529,9 @@ static bool push_nearest(PushGrids *pg, KlyVec3 p, float reach, uint32_t *t, Kly
                 bool near = false;
                 for (int c = 0; c < 4 && !near; ++c) near = dirty_has(reg, pg->ps->p[qd[c]]);
                 if (!near) continue;
-                grid_add(&pg->part, qd[0], qd[1], qd[2]);
-                grid_add(&pg->part, qd[0], qd[2], qd[3]);
+                grid_add(&pg->part, qd[0], qd[1], qd[2], qd[3]);
             }
+            grid_finish(&pg->part);
             pg->have_part = true;
         }
         *used = &pg->part;
@@ -532,6 +605,7 @@ void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face
             memcpy(e.in.data, part->p.data, sizeof(KlyVec3) * part->p.len);
         }
         bool moved = false;
+        kly_vec_resize(&part->pushed, part->p.len);
         for (uint32_t i = 0; i < part->p.len; ++i) {
             KlyVec3 p = part->p.data[i], r;
             const CharBind *bd = i < part->bind.len ? &part->bind.data[i] : NULL;
@@ -541,7 +615,8 @@ void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face
             } else {
                 r = push_vertex(b, ps, &pg, bd, gap0, p);
             }
-            moved = moved || memcmp(&r, &p, sizeof p) != 0;
+            part->pushed.data[i] = memcmp(&r, &p, sizeof p) != 0;
+            moved = moved || part->pushed.data[i];
             part->p.data[i] = r;
         }
         if (cache) {
@@ -731,22 +806,6 @@ static void shell(const CharBase *b, CharAttach *a, VertField field, OffsetFn of
     kly_free(sel);
 }
 
-/* Appends a tube (strands, braids, skirts' rings use their own builder). */
-static void add_tube(CharAttach *a, const KlyVec3 *pts, const float *rad, uint32_t n, int sides, float flatten, KlyVec3 flat) {
-    CharPart tmp = { 0 };
-    part_tube(&tmp, pts, rad, n, sides, flatten, flat, true, 0, kly_v2(0, 0), kly_v2(1, 1));
-    uint32_t base = a->p.len;
-    for (uint32_t i = 0; i < tmp.p.len; ++i) {
-        kly_vec_push(&a->p, tmp.p.data[i]);
-        kly_vec_push(&a->uv, kly_v2(0, 0));
-        CharBind bd = { 0 };
-        bd.kind = 1; /* bound later to the nearest triangle */
-        kly_vec_push(&a->bind, bd);
-    }
-    for (uint32_t i = 0; i < tmp.tri.len; ++i) kly_vec_push(&a->tri, base + tmp.tri.data[i]);
-    part_free(&tmp);
-}
-
 /* ---- hair ---- */
 
 typedef struct HairCtx {
@@ -804,33 +863,6 @@ static float scalp_off(const CharBase *b, uint32_t v, KlyVec3 p, int depth, cons
     return 0.0012f + base * taper;
 }
 
-/* A strand grown down from a root, kept outside the body. */
-static uint32_t grow(const CharBody *bd, KlyVec3 root, KlyVec3 dir, float len, float clear, KlyVec3 *pts, uint32_t cap) {
-    uint32_t mask = GB(G_HEAD) | GB(G_NECK) | GB(G_TORSO) | GB(G_ARM_L) | GB(G_ARM_R) | GB(G_EAR_L) | GB(G_EAR_R);
-    uint32_t n = 0;
-    float step = len / (float)(cap - 1);
-    KlyVec3 p = root;
-    pts[n++] = p;
-    while (n < cap) {
-        dir = kly_v3_norm(kly_v3_add(dir, kly_v3(0, -0.55f, 0)));
-        p = kly_v3_add(p, kly_v3_scale(dir, step));
-        for (int it = 0; it < 4; ++it) {
-            float d = body_sdf(bd, p, mask);
-            if (d >= clear) break;
-            KlyVec3 g = body_sdf_grad(bd, p, mask);
-            p = kly_v3_add(p, kly_v3_scale(g, clear - d));
-        }
-        if (p.y < 0.05f) break;
-        pts[n++] = p;
-    }
-    return n;
-}
-
-static KlyVec3 outward(const CharBody *bd, KlyVec3 p) {
-    KlyVec3 hc = bd->land[L_HEAD_CENTER];
-    return kly_v3_norm(kly_v3_sub(p, kly_v3(hc.x, hc.y - 0.02f, hc.z - 0.01f)));
-}
-
 bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out) {
     memset(out, 0, sizeof *out);
     out->material = MAT_HAIR;
@@ -838,50 +870,11 @@ bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out) {
     if (h->style == KLY_CHAR_HAIR_BALD || h->style == KLY_CHAR_HAIR_BUZZ) return false;
     HairCtx ctx = { &b->body0, h->style, cm_saturate(h->length), cm_saturate(h->volume), 0x4a1du };
     shell(b, out, scalp_field, scalp_off, &ctx);
+    /* long hair, locs, braids and ponytails: the strand rig (char_hair.c)
+     * on top of the cap; a bun is a rigid knot on the scalp */
     const CharBody *bd = &b->body0;
     KlyVec3 hc = bd->land[L_HEAD_CENTER];
-    float L = 0.12f + 0.42f * ctx.length;
-    enum { NP = 14 };
-    KlyVec3 pts[NP];
-    float rad[NP];
     switch (h->style) {
-    case KLY_CHAR_HAIR_LONG:
-    case KLY_CHAR_HAIR_LOCS: {
-        bool locs = h->style == KLY_CHAR_HAIR_LOCS;
-        int rows = 3, cols = locs ? 14 : 17;
-        for (int r = 0; r < rows; ++r)
-            for (int c = 0; c < cols; ++c) {
-                /* roots on a band around the back and sides of the head */
-                float a = (-0.62f + 1.24f * (float)c / (float)(cols - 1)) * KLY_PI + (r & 1 ? 0.04f : 0.0f);
-                float y = hc.y + 0.035f - 0.035f * (float)r;
-                KlyVec3 dir = kly_v3(cm_sin(a), 0, -cm_cos(a));
-                KlyVec3 o = kly_v3(hc.x, y, hc.z - 0.01f), root;
-                if (!body_ray(bd, o, dir, GB(G_HEAD), 0.2f, &root)) continue;
-                root = kly_v3_add(root, kly_v3_scale(dir, 0.004f + 0.006f * ctx.volume));
-                float len = L * (locs ? 1.0f : (0.85f + 0.15f * (float)((c * 7 + r * 3) % 5) / 4.0f));
-                uint32_t n = grow(bd, root, kly_v3_add(dir, kly_v3(0, 0.3f, 0)), len, 0.008f + 0.012f * ctx.volume, pts, NP);
-                if (n < 3) continue;
-                for (uint32_t i = 0; i < n; ++i) {
-                    float t = (float)i / (float)(n - 1);
-                    rad[i] = locs ? 0.0055f * (1.0f - 0.2f * t) : (0.024f + 0.012f * ctx.volume) * (1.0f - 0.5f * t);
-                }
-                KlyVec3 flat = kly_v3_cross(kly_v3(0, 1, 0), outward(bd, root));
-                add_tube(out, pts, rad, n, locs ? 6 : 5, locs ? 1.0f : 0.3f, flat);
-            }
-        break;
-    }
-    case KLY_CHAR_HAIR_PONYTAIL: {
-        KlyVec3 o = kly_v3(hc.x, hc.y + 0.02f, hc.z), root;
-        if (body_ray(bd, o, kly_v3_norm(kly_v3(0, 0.25f, -1)), GB(G_HEAD), 0.2f, &root)) {
-            uint32_t n = grow(bd, kly_v3_add(root, kly_v3(0, 0, -0.012f)), kly_v3(0, 0.2f, -1), 0.6f * L + 0.06f, 0.01f, pts, NP);
-            for (uint32_t i = 0; i < n; ++i) {
-                float t = (float)i / (float)(n - 1);
-                rad[i] = (0.020f + 0.012f * ctx.volume) * (0.55f + 0.45f * cm_sin(KLY_PI * (0.15f + 0.85f * (1.0f - t)) * 0.6f + 0.6f) * (1.0f - 0.5f * t));
-            }
-            add_tube(out, pts, rad, n, 8, 0.8f, kly_v3(1, 0, 0));
-        }
-        break;
-    }
     case KLY_CHAR_HAIR_BUN: {
         KlyVec3 o = kly_v3(hc.x, hc.y + 0.04f, hc.z), root;
         if (body_ray(bd, o, kly_v3_norm(kly_v3(0, 0.5f, -1)), GB(G_HEAD), 0.2f, &root)) {
@@ -900,24 +893,6 @@ bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out) {
             }
             for (uint32_t i = 0; i < tmp.tri.len; ++i) kly_vec_push(&out->tri, base + tmp.tri.data[i]);
             part_free(&tmp);
-        }
-        break;
-    }
-    case KLY_CHAR_HAIR_BRAIDS: {
-        for (int s = 0; s < 2; ++s) {
-            KlyVec3 ear = bd->land[s ? L_EAR_R : L_EAR_L];
-            KlyVec3 root = kly_v3_add(ear, kly_v3((s ? 0.006f : -0.006f), -0.004f, -0.034f));
-            KlyVec3 dir = kly_v3((s ? -0.2f : 0.2f), 0.0f, -0.6f);
-            uint32_t n = grow(bd, root, dir, 0.7f * L + 0.05f, 0.012f, pts, NP);
-            /* lumpy, slightly zig-zag plait */
-            KlyVec3 lumpy[NP];
-            for (uint32_t i = 0; i < n; ++i) {
-                float t = (float)i / (float)(n > 1 ? n - 1 : 1);
-                float ph = (float)i * 2.1f;
-                lumpy[i] = kly_v3_add(pts[i], kly_v3(0.003f * cm_sin(ph), 0, 0.003f * cm_cos(ph)));
-                rad[i] = (0.011f + 0.004f * ctx.volume) * (0.8f + 0.25f * fabsf(cm_sin(ph))) * (1.0f - 0.35f * t);
-            }
-            add_tube(out, lumpy, rad, n, 7, 0.9f, kly_v3(1, 0, 0));
         }
         break;
     }
@@ -1107,4 +1082,82 @@ bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, C
         flare(bd, out, bd->joint[J_HIPS].y - 0.04f, bd->joint[J_UPLEG_L].y - 0.24f, off, 0.04f);
     attach_bind(b, out, GB(G_TORSO) | GB(G_LEG_L) | GB(G_LEG_R) | GB(G_ARM_L) | GB(G_ARM_R) | GB(G_FOOT_L) | GB(G_FOOT_R));
     return out->p.len > 0;
+}
+
+/* ---- the push-out on a displaced body (live morph correctives) ---- */
+
+struct CreaseGrid {
+    TriGrid g;
+};
+
+CreaseGrid *crease_grid_create(const CharBase *b, const KlyVec3 *p, const uint8_t *removed) {
+    CreaseGrid *c = KLY_NEW(CreaseGrid);
+    grid_build(&c->g, b, p, 0xffffffffu, removed, PUSH_GRID_CELL);
+    return c;
+}
+
+void crease_grid_free(CreaseGrid *c) {
+    if (!c) return;
+    grid_free(&c->g);
+    kly_free(c);
+}
+
+/* Displaced welded position and normal. */
+static KlyVec3 disp_p(const CharPose *ps, const MorphDisp *md, uint32_t v) {
+    return md->in_s && md->in_s[v] ? kly_v3_add(ps->p[v], md->dw[v]) : ps->p[v];
+}
+static KlyVec3 disp_n(const CharPose *ps, const MorphDisp *md, uint32_t v) {
+    return md->in_r && md->in_r[v] ? kly_v3_norm(kly_v3_add(ps->n[v], md->dn[v])) : ps->n[v];
+}
+
+/* push_vertex against the body displaced by a morph (the grid holds the
+ * undisplaced triangles; no triangle moves by more than md->reach, so a
+ * search that much wider finds every candidate). */
+KlyVec3 crease_push(const CreaseGrid *cg, const CharPose *ps, const MorphDisp *md, const CharBind *bd, float gap0, KlyVec3 p) {
+    const CharBase *b = ps->base;
+    const TriGrid *g = &cg->g;
+    float gap = gap0 * (bd && bd->kind == 0 && bd->off.y > 0 ? bd->off.y : 1.0f);
+    if (gap < 1e-5f) return p;
+    for (int it = 0; it < 4; ++it) {
+        float reach = gap + 0.03f + md->reach;
+        int r = (int)ceilf(reach / g->cell);
+        int cx, cy, cz;
+        grid_cell_of(g, p, &cx, &cy, &cz);
+        float best = (gap + 0.03f) * (gap + 0.03f);
+        bool found = false;
+        uint32_t bt = 0;
+        KlyVec3 bq = p;
+        float bu = 0, bv = 0;
+        for (int z = cz - r; z <= cz + r; ++z)
+            for (int y = cy - r; y <= cy + r; ++y)
+                for (int x = cx - r; x <= cx + r; ++x) {
+                    int ci = cell_index(g, x, y, z);
+                    if (ci < 0) continue;
+                    for (uint32_t e = g->cell_start[ci]; e < g->cell_start[ci + 1]; ++e) {
+                        uint32_t qi = g->cell_tri[e];
+                        const KlyVec4 *sp = &g->sphere.data[qi];
+                        float dx = p.x - sp->x, dy = p.y - sp->y, dz = p.z - sp->z, rr = sqrtf(best) + sp->w + md->reach;
+                        if (dx * dx + dy * dy + dz * dz > rr * rr) continue;
+                        for (uint32_t t = 2 * qi; t < 2 * qi + 2; ++t) {
+                            const uint32_t *ti = &g->tri.data[3 * t];
+                            float uu, vv;
+                            KlyVec3 c = closest_on_tri(p, disp_p(ps, md, ti[0]), disp_p(ps, md, ti[1]), disp_p(ps, md, ti[2]), &uu, &vv);
+                            float d = kly_v3_len2(kly_v3_sub(p, c));
+                            if (d < best || (d == best && found && t < bt)) best = d, bt = t, bq = c, bu = uu, bv = vv, found = true;
+                        }
+                    }
+                }
+        if (!found) break;
+        const uint32_t *ti = &g->tri.data[3 * bt];
+        if (bd && bd->kind == 0 && !near_vertex(b, bd->a, ti[0]) && !near_vertex(b, bd->a, ti[1]) && !near_vertex(b, bd->a, ti[2]) &&
+            sqrtf(best) < gap)
+            return kly_v3_add(disp_p(ps, md, bd->a), kly_v3_scale(disp_n(ps, md, bd->a), 0.0004f * ps->scale));
+        KlyVec3 n = kly_v3_norm(kly_v3_add(kly_v3_add(kly_v3_scale(disp_n(ps, md, ti[0]), 1.0f - bu - bv), kly_v3_scale(disp_n(ps, md, ti[1]), bu)),
+                                           kly_v3_scale(disp_n(ps, md, ti[2]), bv)));
+        float dist = sqrtf(best);
+        if (kly_v3_dot(kly_v3_sub(p, bq), n) < 0) dist = -dist;
+        if (dist >= gap - 1e-6f) break;
+        p = kly_v3_add(bq, kly_v3_scale(n, gap));
+    }
+    return p;
 }

@@ -357,6 +357,9 @@ RtChar *rt_char_create(KlyRuntime *rt);
 void rt_char_destroy(KlyRuntime *rt, RtChar *c);
 /* Tick start: waits for the bakes requested last tick and applies them. */
 void rt_char_apply(KlyRuntime *rt);
+/* After the ECS phases (animation has posed every rig): leg contact and
+ * the hair strands of each character (kly_char_secondary_step). */
+void rt_char_secondary(KlyRuntime *rt);
 /* Tick end: characters that changed start baking. */
 void rt_char_schedule(KlyRuntime *rt);
 /* Writes the base files into the project's cooked folder. */

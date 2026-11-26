@@ -16,6 +16,7 @@
 #include "kly/save.h"
 #include "kly/thread.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 
 static char g_base_dir[512];
@@ -91,11 +92,11 @@ KLY_TEST(runtime_char_bakes_land_one_tick_later) {
         const KlyAnimMesh *mesh = kly_anim_library_mesh(lib, sm->mesh);
         const KlySkeleton *skel = kly_anim_library_skeleton(lib, rig->skeleton);
         KLY_REQUIRE(mesh && skel);
-        KLY_EXPECT_EQ_INT(kly_skeleton_bone_count(skel), kly_char_joint_count());
         KLY_EXPECT(kly_anim_mesh_find_morph(mesh, "jawOpen") >= 0);
         /* the same bake a baker gives directly */
         const KlyCharBake *rb = kly_runtime_char_bake(rt, p);
         KLY_REQUIRE(rb != NULL);
+        KLY_EXPECT_EQ_INT(kly_skeleton_bone_count(skel), rb->joint_count); /* with the long hair's strand rig */
         KlyCharBaker *bk = kly_char_baker_create(kly_runtime_char_base(rt));
         KlyCharBakeOptions o = { .texture_size = 64, .no_textures = true };
         KLY_EXPECT(kly_runtime_char_gates(rt, &o.gates));
@@ -118,6 +119,59 @@ KLY_TEST(runtime_char_bakes_land_one_tick_later) {
         kly_char_fini(&c);
         kly_runtime_destroy(rt);
     }
+    KLY_EXPECT(hashes[0] == hashes[1]);
+}
+
+/* Secondary motion in simulation ticks: long hair trails a moving
+ * character and settles, the same bits whatever the thread count. */
+KLY_TEST(runtime_char_hair_follows_in_ticks) {
+    char root[512];
+    rf_line_project(rf_dir("char_hair", root, sizeof root));
+    uint64_t hashes[2] = { 0, 0 };
+    float lag[2] = { 0, 0 };
+    uint32_t workers[2] = { KLY_RUNTIME_NO_THREADS, 3 };
+    for (int run = 0; run < 2; ++run) {
+        KlyRuntime *rt = runtime_at(root, workers[run], false);
+        KLY_REQUIRE(rt != NULL);
+        KlyEcs *ecs = kly_runtime_ecs(rt);
+        KlyEntity p = start(rt);
+        KlyCharacter c;
+        kly_char_init(&c);
+        c.hair.style = KLY_CHAR_HAIR_LONG;
+        c.hair.length = 1.0f;
+        set_character(rt, p, &c);
+        kly_runtime_run_ticks(rt, 3);
+        const KlyCharBake *b = kly_runtime_char_bake(rt, p);
+        KLY_REQUIRE(b != NULL && b->strand_count > 0);
+        const KlyAnimRig *rig = kly_get(ecs, p, KlyAnimRig);
+        const KlySkeleton *skel = kly_anim_library_skeleton(kly_runtime_anim_library(rt), rig->skeleton);
+        KLY_REQUIRE(skel != NULL);
+        uint32_t head = (uint32_t)kly_skeleton_find(skel, "Head");
+        uint32_t tip = b->strands[b->strand_count / 2].first_joint + b->strands[b->strand_count / 2].joint_count - 1;
+        KlyMat4 rel = kly_mat4_mul(kly_skeleton_bone(skel, head)->rest_model_inverse, kly_skeleton_bone(skel, tip)->rest_model);
+        /* run sideways (the character's local -X is the world's... any
+         * direction: the hair trails it) */
+        for (int t = 0; t < 20; ++t) {
+            KlyTransform *tr = kly_get_mut(ecs, p, KlyTransform);
+            KLY_REQUIRE(tr != NULL);
+            tr->pos.x += 0.03f;
+            kly_runtime_tick(rt);
+        }
+        KlyMat4 hm, tm;
+        KLY_REQUIRE(kly_anim_bone_model(kly_runtime_anim(rt), p, head, &hm) && kly_anim_bone_model(kly_runtime_anim(rt), p, tip, &tm));
+        KlyMat4 rigid = kly_mat4_mul(hm, rel);
+        lag[run] = kly_v3_dist(kly_v3(tm.m[12], tm.m[13], tm.m[14]), kly_v3(rigid.m[12], rigid.m[13], rigid.m[14]));
+        kly_runtime_run_ticks(rt, 30);
+        KlyStateDigest d = { 0 };
+        kly_runtime_digest(rt, 0, &d);
+        hashes[run] = kly_hash_combine(d.hash, kly_anim_state_hash(kly_runtime_anim(rt)));
+        kly_digest_free(&d);
+        kly_char_fini(&c);
+        kly_runtime_destroy(rt);
+    }
+    fprintf(stderr, "    note: hair tip %.1f mm off its styled place while running\n", lag[0] * 1e3);
+    KLY_EXPECT(lag[0] > 0.01f);
+    KLY_EXPECT(lag[0] == lag[1]);
     KLY_EXPECT(hashes[0] == hashes[1]);
 }
 
@@ -438,7 +492,7 @@ KLY_TEST(runtime_char_lineup_animated_on_the_gpu) {
     /* mid-clip: the wavers' left hands are above their shoulders */
     uint32_t nb;
     const KlyMat4 *m = kly_anim_bone_models(kly_runtime_anim(rt), ents[1], &nb);
-    KLY_REQUIRE(m && nb == kly_char_joint_count());
+    KLY_REQUIRE(m && nb >= kly_char_joint_count()); /* and the long hair's strand rig */
     KLY_EXPECT(m[kly_char_joint_find("LeftHand")].m[13] > m[kly_char_joint_find("LeftArm")].m[13]);
     shot("character_lineup_animated", px, W, H);
     uint8_t corner[4] = { px[0], px[1], px[2], 255 };

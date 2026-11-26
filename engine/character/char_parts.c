@@ -14,6 +14,7 @@ void part_free(CharPart *p) {
     kly_vec_free(&p->skin);
     kly_vec_free(&p->tri);
     kly_vec_free(&p->bind);
+    kly_vec_free(&p->pushed);
 }
 
 void part_clear(CharPart *p) {
@@ -23,6 +24,7 @@ void part_clear(CharPart *p) {
     kly_vec_clear(&p->skin);
     kly_vec_clear(&p->tri);
     kly_vec_clear(&p->bind);
+    kly_vec_clear(&p->pushed);
 }
 
 uint32_t part_vertex(CharPart *p, KlyVec3 pos, KlyVec2 uv, int bone) {
