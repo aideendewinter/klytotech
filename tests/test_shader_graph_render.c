@@ -1077,3 +1077,99 @@ KLY_TEST(shader_graph_terrain_layers_blend_surfaces) {
     kly_renderer_destroy(r);
     gpu_done(rhi);
 }
+
+/* ---- HLOD atlases ---- */
+
+/* A one-quad HLOD (1 m, facing up, uv = xz, uv1 = (0.75, 0.5) everywhere,
+ * colour (1, 0.5, 0.25)) baked into a 64-texel atlas. */
+static bool quad_atlas(const KlyHlodAtlasMaterial *mat, KlyHlodMesh *mesh, KlyHlodAtlas *atlas) {
+    KlyVec3 p[4] = { { 0, 0, 0 }, { 1, 0, 0 }, { 1, 0, 1 }, { 0, 0, 1 } }, n[4] = { { 0, 1, 0 }, { 0, 1, 0 }, { 0, 1, 0 }, { 0, 1, 0 } };
+    KlyVec2 uv[4] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } }, uv1[4] = { { 0.75f, 0.5f }, { 0.75f, 0.5f }, { 0.75f, 0.5f }, { 0.75f, 0.5f } };
+    KlyVec4 col[4] = { { 1, 0.5f, 0.25f, 1 }, { 1, 0.5f, 0.25f, 1 }, { 1, 0.5f, 0.25f, 1 }, { 1, 0.5f, 0.25f, 1 } };
+    uint32_t idx[6] = { 0, 2, 1, 0, 3, 2 };
+    KlyHlodSource src = { { .positions = p, .normals = n, .uvs = uv, .uvs1 = uv1, .colors = col, .vertex_count = 4, .indices = idx,
+                            .index_count = 6 }, kly_mat4_identity() };
+    if (!kly_hlod_bake(&(KlyHlodDesc){ .sources = &src, .source_count = 1, .target_ratio = 1 }, mesh)) return false;
+    return kly_hlod_bake_atlas(mesh, mat, 1, 64, atlas);
+}
+
+/* The atlas base texel under a point of the quad (its atlas UV, by the
+ * vertices' barycentrics over the first triangle that holds it). */
+static const uint8_t *atlas_at(const KlyHlodMesh *m, const KlyHlodAtlas *a, float x, float z) {
+    for (uint32_t t = 0; t + 2 < m->index_count; t += 3) {
+        KlyVec3 p0 = m->positions[m->indices[t]], p1 = m->positions[m->indices[t + 1]], p2 = m->positions[m->indices[t + 2]];
+        float d = (p1.x - p0.x) * (p2.z - p0.z) - (p2.x - p0.x) * (p1.z - p0.z);
+        if (fabsf(d) < 1e-9f) continue;
+        float w1 = ((x - p0.x) * (p2.z - p0.z) - (p2.x - p0.x) * (z - p0.z)) / d;
+        float w2 = ((p1.x - p0.x) * (z - p0.z) - (x - p0.x) * (p1.z - p0.z)) / d, w0 = 1 - w1 - w2;
+        if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+        KlyVec2 a0 = m->uvs[m->indices[t]], a1 = m->uvs[m->indices[t + 1]], a2 = m->uvs[m->indices[t + 2]];
+        float u = a0.x * w0 + a1.x * w1 + a2.x * w2, v = a0.y * w0 + a1.y * w1 + a2.y * w2;
+        uint32_t px = KLY_MIN((uint32_t)(u * (float)a->size), a->size - 1), py = KLY_MIN((uint32_t)(v * (float)a->size), a->size - 1);
+        return &a->base[((size_t)py * a->size + px) * 4];
+    }
+    return NULL;
+}
+
+/* The CPU bake samples textures with the UV set they name and multiplies
+ * base colour by the vertex colour; shader-graph materials are baked with
+ * their shader on the GPU (here: base colour = the UV, which their
+ * fallback factors can't show). */
+KLY_TEST(shader_graph_hlod_atlas_bakes_vertex_colours_uv1_and_shaders) {
+    /* a 2x2 texture: white left half, black right half */
+    uint8_t px[16] = { 255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255 };
+    KlyHlodAtlasMaterial m = { .desc = { .base_color = { 1, 1, 1, 1 }, .roughness = 1 }, .base = { 2, 2, px, 0 } };
+    uint8_t got[2][3];
+    for (int set = 0; set < 2; set++) {
+        m.base.uv_set = (uint32_t)set;
+        KlyHlodMesh mesh;
+        KlyHlodAtlas atlas;
+        KLY_REQUIRE(quad_atlas(&m, &mesh, &atlas));
+        KLY_EXPECT(atlas.gpu == NULL); /* no shader-graph material */
+        const uint8_t *c = atlas_at(&mesh, &atlas, 0.2f, 0.5f);
+        KLY_REQUIRE(c);
+        memcpy(got[set], c, 3);
+        kly_hlod_atlas_free(&atlas);
+        kly_hlod_mesh_free(&mesh);
+    }
+    fprintf(stderr, "    atlas: uv set 0 %d,%d,%d; uv set 1 %d,%d,%d\n", got[0][0], got[0][1], got[0][2], got[1][0], got[1][1], got[1][2]);
+    /* set 0 at u = 0.2: the white half times the vertex colour; set 1 (0.75 everywhere): the black half */
+    KLY_EXPECT(got[0][0] > 200 && abs(2 * got[0][1] - got[0][0]) < 8 && abs(4 * got[0][2] - got[0][0]) < 16); /* white (bilinear, near the wrap) x (1, 0.5, 0.25) */
+    KLY_EXPECT(got[1][0] < 20 && got[1][1] < 20);
+    /* a shader-graph material: recorded, then baked with its shader */
+    if (!have_slangc()) return;
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    SgEnv e = sg_env();
+    KlyGraph *g = kly_graph_create(e.type);
+    KlyGraphId out = sg_add(g, "output.pbr", 400, 0), uvn = sg_add(g, "input.uv", 0, 0), cmb = sg_add(g, "math.combine", 200, 0);
+    sg_link(g, uvn, "uv", cmb, "x");
+    sg_link(g, cmb, "xyz", out, "base_color");
+    Compiled c;
+    KLY_REQUIRE(compile_graph(r, g, 980, &c));
+    KlyHlodAtlasMaterial gm = { .desc = { .base_color = c.out.data.fallback_color, .roughness = 1 }, .gpu = true };
+    KlyHlodMesh mesh;
+    KlyHlodAtlas atlas;
+    KLY_REQUIRE(quad_atlas(&gm, &mesh, &atlas));
+    KLY_REQUIRE(atlas.gpu != NULL && atlas.gpu->index_count == 6);
+    const uint8_t *a0 = atlas_at(&mesh, &atlas, 0.2f, 0.5f), *a1 = atlas_at(&mesh, &atlas, 0.8f, 0.5f);
+    KLY_REQUIRE(a0 && a1);
+    int cpu0 = a0[0], cpu1 = a1[0];
+    KlyMaterialDesc d = graph_desc(rhi, &c);
+    KLY_EXPECT(kly_hlod_atlas_bake_gpu(r, &atlas, &d, 1));
+    KLY_EXPECT(atlas.gpu == NULL && atlas.gpu_baked);
+    a0 = atlas_at(&mesh, &atlas, 0.2f, 0.5f), a1 = atlas_at(&mesh, &atlas, 0.8f, 0.5f);
+    fprintf(stderr, "    atlas gpu bake: red at u 0.2 / 0.8: cpu %d / %d, gpu %d / %d\n", cpu0, cpu1, a0[0], a1[0]);
+    KLY_EXPECT(abs(cpu0 - cpu1) < 4);               /* the fallback: one colour */
+    KLY_EXPECT(a0[0] > 30 && a0[0] < 80);           /* 0.2 */
+    KLY_EXPECT(a1[0] > 180 && a1[0] < 225);         /* 0.8 */
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(rhi), 0);
+    kly_hlod_atlas_free(&atlas);
+    kly_hlod_mesh_free(&mesh);
+    compiled_free(rhi, &c);
+    kly_graph_destroy(g);
+    sg_env_free(&e);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}

@@ -256,6 +256,7 @@ typedef struct RenderMatShader {
     KlyPipeline terrain_layer; /* kly_renderer_terrain_layer_pipeline */
     KlyPipeline terrain_offset; /* kly_renderer_terrain_offset_pipeline */
     KlyPipeline foliage;        /* kly_renderer_foliage_pipeline */
+    KlyPipeline bake;           /* kly_hlod_atlas_bake_gpu */
 } RenderMatShader;
 
 struct KlyRenderer {
@@ -428,6 +429,11 @@ void render_material_shaders_destroy(KlyRenderer *r);
 bool render_shader_animated(const KlyRenderer *r, uint32_t handle);
 /* Rebuilds shadow variants (depth bias is pipeline state). */
 void render_material_shaders_reset_kind(KlyRenderer *r, uint32_t kind);
+
+/* ---- HLOD atlases (render_atlas.c) ---- */
+
+/* Merges a GPU bake's float mip 0 into the atlas (kly_hlod_atlas_bake_gpu). */
+void render_atlas_gpu_merge(KlyHlodAtlas *a, const float *base, const float *normal, const float *orm, const float *emissive);
 
 /* ---- Texture streaming (render_texture.c) ---- */
 

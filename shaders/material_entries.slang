@@ -494,3 +494,78 @@ SgVsOut vs_foliage(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
     o.clip = 1.0;
     return o;
 }
+
+// ---- HLOD atlas bake -------------------------------------------------------------------
+// kly_hlod_atlas_bake_gpu (render.h) draws an HLOD's triangles of this
+// material in atlas space: pc.vertices holds KlyAtlasBakeVertex (80 bytes:
+// atlas position 0..1, the source's position, normal, the chart's tangent,
+// UV sets 0 and 1, colour). fs_bake writes the material's surface into four
+// float targets: base colour and alpha, the normal in the chart's frame
+// (x, y as * 0.5 + 0.5, z = facing), occlusion / roughness / metallic, and
+// emission with coverage (1) in alpha. "Object" and world space are the
+// HLOD's; the view constants are zero (time 0).
+
+struct SgBakeOut {
+    float4 pos : SV_Position;
+    float3 world;
+    float3 normal;
+    float3 tangent;
+    float2 uv;
+    float2 uv1;
+    float4 color;
+};
+
+[shader("vertex")]
+SgBakeOut vs_bake(uint vid: SV_VulkanVertexID) {
+    RWByteAddressBuffer b = buf(pc.vertices);
+    uint at = vid * 80;
+    float2 atlas = asfloat(b.Load2(at));
+    SgBakeOut o;
+    o.pos = float4(atlas * 2.0 - 1.0, 0.5, 1.0);
+    o.world = asfloat(b.Load3(at + 8));
+    o.normal = asfloat(b.Load3(at + 20));
+    o.tangent = asfloat(b.Load3(at + 32));
+    o.uv = asfloat(b.Load2(at + 48));
+    o.uv1 = asfloat(b.Load2(at + 56));
+    o.color = asfloat(b.Load4(at + 64));
+    return o;
+}
+
+struct SgBakeTargets {
+    float4 base : SV_Target0;
+    float4 normal : SV_Target1;
+    float4 orm : SV_Target2;
+    float4 emissive : SV_Target3;
+};
+
+[shader("fragment")]
+SgBakeTargets fs_bake(SgBakeOut i) {
+    float3 ng = normalize(i.normal);
+    float3 tc = i.tangent - ng * dot(ng, i.tangent);
+    float tl = length(tc);
+    float3 t = tl > 1e-6 ? tc / tl : float3(1, 0, 0);
+    float3 bt = cross(ng, t);
+    SgVsOut v;
+    v.pos = i.pos;
+    v.world = i.world;
+    v.normal = ng;
+    v.tangent = t;
+    v.tangent_sign = 1.0;
+    v.uv = i.uv;
+    v.uv1 = i.uv1;
+    v.color = i.color;
+    v.pos_os = i.world;
+    v.normal_os = ng;
+    v.clip = 1.0;
+    SgMaterial m = sg_draw_material();
+    SgPixel p = sg_pixel(v, true, m);
+    SgSurface s = sg_surface(p);
+    float3 w = sg_shading_normal(p, s);
+    bool unlit = SG_MODEL == SG_MODEL_UNLIT;
+    SgBakeTargets o;
+    o.base = float4(unlit ? float3(0, 0, 0) : s.base_color, saturate(s.alpha));
+    o.normal = float4(dot(w, t) * 0.5 + 0.5, dot(w, bt) * 0.5 + 0.5, max(dot(w, ng), 0.0), 1.0);
+    o.orm = float4(saturate(s.occlusion), saturate(s.roughness), saturate(s.metallic), 1.0);
+    o.emissive = float4(max(unlit ? s.base_color + s.emissive : s.emissive, float3(0, 0, 0)), 1.0);
+    return o;
+}

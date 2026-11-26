@@ -105,6 +105,7 @@ enum { TEX_BASE, TEX_NORMAL, TEX_MR, TEX_EMISSIVE, TEX_OCCLUSION, TEX_COUNT };
 typedef struct SceneMaterial {
     KlyMaterialDesc desc;
     uint64_t tex[TEX_COUNT];
+    uint8_t uv_set[TEX_COUNT]; /* the UV set each texture maps with (glTF texCoord) */
     uint64_t material; /* shader-graph material (.kmat GUID), 0 = desc as is */
 } SceneMaterial;
 
@@ -501,6 +502,11 @@ static SceneMaterial scene_material(const SceneModel *m, int32_t index) {
     s.tex[TEX_MR] = cm->metallic_roughness_tex.image_guid;
     s.tex[TEX_EMISSIVE] = cm->emissive_tex.image_guid;
     s.tex[TEX_OCCLUSION] = cm->occlusion_tex.image_guid;
+    s.uv_set[TEX_BASE] = cm->base_color_tex.texcoord == 1;
+    s.uv_set[TEX_NORMAL] = cm->normal_tex.texcoord == 1;
+    s.uv_set[TEX_MR] = cm->metallic_roughness_tex.texcoord == 1;
+    s.uv_set[TEX_EMISSIVE] = cm->emissive_tex.texcoord == 1;
+    s.uv_set[TEX_OCCLUSION] = cm->occlusion_tex.texcoord == 1;
     /* glTF: emissive textures multiply the factor; a texture with a zero
      * factor would stay black, which is never what was meant */
     if (s.tex[TEX_EMISSIVE] && kly_v3_len2(d->emissive) == 0) d->emissive = kly_v3(1, 1, 1);
@@ -840,7 +846,12 @@ static void hlod_atlas(const SceneSet *set, KlySceneHlod *h, KlySceneHlod *const
         static const int slots[5] = { TEX_BASE, TEX_NORMAL, TEX_MR, TEX_OCCLUSION, TEX_EMISSIVE };
         KlyAtlasImage *views[5] = { &am[m].base, &am[m].normal, &am[m].metal_rough, &am[m].occlusion, &am[m].emissive };
         for (int k = 0; k < 5; k++)
-            if (load_cpu_image(set, sm->tex[slots[k]], children, nchildren, &imgs[m * 5 + k])) *views[k] = imgs[m * 5 + k].view;
+            if (load_cpu_image(set, sm->tex[slots[k]], children, nchildren, &imgs[m * 5 + k])) {
+                *views[k] = imgs[m * 5 + k].view;
+                views[k]->uv_set = sm->uv_set[slots[k]];
+            }
+        /* a shader-graph material: its factors here, its shader on the GPU at upload */
+        am[m].gpu = sm->material != 0;
     }
     KlyHlodAtlas atlas;
     if (kly_hlod_bake_atlas(&h->mesh, am, h->mat_count, HLOD_ATLAS_SIZE, &atlas)) {
@@ -881,18 +892,7 @@ static void hlod_atlas(const SceneSet *set, KlySceneHlod *h, KlySceneHlod *const
 
 static void scene_atlas_copy(SceneAtlas *dst, const SceneAtlas *src) {
     *dst = *src;
-    if (!src->atlas.size) return;
-    uint64_t bytes = src->atlas.mip_offset[src->atlas.mip_count - 1] + 4; /* last mip is 1x1 */
-    dst->atlas.base = kly_alloc((size_t)bytes);
-    dst->atlas.normal = kly_alloc((size_t)bytes);
-    dst->atlas.orm = kly_alloc((size_t)bytes);
-    memcpy(dst->atlas.base, src->atlas.base, (size_t)bytes);
-    memcpy(dst->atlas.normal, src->atlas.normal, (size_t)bytes);
-    memcpy(dst->atlas.orm, src->atlas.orm, (size_t)bytes);
-    if (src->atlas.emissive) {
-        dst->atlas.emissive = kly_alloc((size_t)bytes);
-        memcpy(dst->atlas.emissive, src->atlas.emissive, (size_t)bytes);
-    }
+    kly_hlod_atlas_copy(&dst->atlas, &src->atlas);
 }
 
 /* ---- HLOD ---- */
@@ -1166,8 +1166,46 @@ static bool graph_material_upload(KlySceneAssets *a, KlyRenderer *r, uint64_t km
     return true;
 }
 
+/* An HLOD batch whose atlas has shader-graph triangles: their shaders
+ * baked over the CPU's factors (once per batch, before its textures are
+ * made); the textures get keys of their own. */
+static void atlas_gpu_bake(KlySceneAssets *a, KlyRenderer *r, KlySceneBatch *b) {
+    if (!b->atlas.atlas.gpu) return;
+    KlyMaterialDesc *descs = KLY_NEW_ARRAY(KlyMaterialDesc, b->mat_count ? b->mat_count : 1);
+    U64Vec refs = { 0 };
+    KlyBuffer *blocks = KLY_NEW_ARRAY(KlyBuffer, b->mat_count ? b->mat_count : 1);
+    SceneAtlas none = { 0 };
+    /* the atlas's source materials are the batch's materials 2.. (render_assets hlod_atlas) */
+    for (uint32_t i = 2; i < b->mat_count; i++) {
+        descs[i - 2] = b->mats[i].desc;
+        descs[i - 2].shader = 0;
+        if (b->mats[i].material) graph_material_upload(a, r, b->mats[i].material, &none, &descs[i - 2], &refs, &blocks[i - 2]);
+    }
+    if (kly_hlod_atlas_bake_gpu(r, &b->atlas.atlas, descs, b->mat_count > 2 ? b->mat_count - 2 : 0))
+        for (int k = 0; k < 4; k++)
+            if (b->atlas.keys[k]) b->atlas.keys[k] = kly_hash_combine(b->atlas.keys[k], 0x677075ull); /* the GPU-baked images */
+    for (uint32_t i = 0; i + 2 < b->mat_count; i++) kly_rhi_buffer_destroy(kly_renderer_rhi(r), blocks[i]);
+    kly_vec_foreach(uint64_t, k, &refs) kly_renderer_texture_release(r, *k);
+    kly_vec_free(&refs);
+    kly_free(blocks);
+    kly_free(descs);
+    /* the atlas material's texture GUIDs follow the new keys */
+    for (uint32_t m = 0; m < 2 && m < b->mat_count; m++) {
+        b->mats[m].tex[TEX_BASE] = b->atlas.keys[0];
+        b->mats[m].tex[TEX_NORMAL] = b->atlas.keys[1];
+        b->mats[m].tex[TEX_MR] = b->atlas.keys[2];
+        b->mats[m].tex[TEX_OCCLUSION] = b->atlas.keys[2];
+        if (b->mats[m].tex[TEX_EMISSIVE] || b->atlas.atlas.emissive) {
+            b->mats[m].tex[TEX_EMISSIVE] = b->atlas.atlas.emissive ? b->atlas.keys[3] : 0;
+            float es = b->atlas.atlas.emissive_scale;
+            b->mats[m].desc.emissive = kly_v3(es, es, es);
+        }
+    }
+}
+
 KlyRenderZone *kly_scene_upload(KlySceneAssets *a, KlyRenderer *r, const KlySceneBatch *b) {
     if (!a || !r || !b) return NULL;
+    atlas_gpu_bake(a, r, (KlySceneBatch *)b); /* the batch's own copy of the atlas: main thread */
     U64Vec refs = { 0 };
     U64Vec *block_refs = KLY_NEW_ARRAY(U64Vec, b->mat_count ? b->mat_count : 1); /* per material: its parameter block's */
     KlyBuffer *params = KLY_NEW_ARRAY(KlyBuffer, b->mat_count ? b->mat_count : 1);

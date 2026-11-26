@@ -331,6 +331,10 @@ typedef struct KlyHlodMesh {
     KlyVec3 *normals;
     KlyVec2 *uvs;
     KlyVec4 *tangents; /* NULL unless an atlas was baked */
+    /* second UV set and vertex colours, when a source had them (NULL =
+     * none: set 1 = set 0, white); an atlas bake consumes them */
+    KlyVec2 *uvs1;
+    KlyVec4 *colors;
     uint32_t vertex_count;
     uint32_t *indices;
     uint32_t index_count;
@@ -366,12 +370,43 @@ uint64_t kly_hlod_mesh_hash(const KlyHlodMesh *m);
 typedef struct KlyAtlasImage {
     uint32_t width, height; /* 0 = none */
     const uint8_t *rgba;    /* RGBA8, sampled bilinear with repeat */
+    uint32_t uv_set;        /* the mesh UV set it maps with (glTF texCoord: 0 or 1) */
 } KlyAtlasImage;
 
+/* Base colour is multiplied by the vertex colour (glTF COLOR_0, like the
+ * built-in shader). A `gpu` material (a shader-graph material) is baked
+ * from its factors on the CPU and its triangles are recorded in
+ * KlyHlodAtlas.gpu, so kly_hlod_atlas_bake_gpu can bake its shader over
+ * them on the main thread. */
 typedef struct KlyHlodAtlasMaterial {
     KlyMaterialDesc desc; /* factors and flags (its texture indices are ignored) */
     KlyAtlasImage base, normal, metal_rough, occlusion, emissive;
+    bool gpu;
 } KlyHlodAtlasMaterial;
+
+/* 80 bytes: a vertex of the GPU bake (the material contract's vs_bake):
+ * atlas position (0..1), the source's position, normal, the chart's
+ * tangent (w = 1), UV sets 0 and 1 and colour. */
+typedef struct KlyAtlasBakeVertex {
+    float atlas[2];
+    float pos[3], normal[3];
+    float tangent[4];
+    float uv[2], uv1[2];
+    float color[4];
+} KlyAtlasBakeVertex;
+
+/* What a GPU bake draws: the triangles of `gpu` materials, by material
+ * (KlySubmesh.material = the source material index), and which texels the
+ * CPU bake covered (bit 0) and which belong to `gpu` triangles (bit 1). */
+typedef struct KlyHlodAtlasGpuBake {
+    KlyAtlasBakeVertex *vertices;
+    uint32_t vertex_count;
+    uint32_t *indices;
+    uint32_t index_count;
+    KlySubmesh *ranges;
+    uint32_t range_count;
+    uint8_t *texels; /* size * size */
+} KlyHlodAtlasGpuBake;
 
 typedef struct KlyHlodAtlas {
     uint32_t size, mip_count;
@@ -384,11 +419,15 @@ typedef struct KlyHlodAtlas {
     uint32_t kept;                /* source submeshes kept as they were (0: alpha-blended ones are baked too) */
     uint32_t blended;             /* triangles in the alpha-blended submesh (1) */
     float density;                /* texels per metre */
+    KlyHlodAtlasGpuBake *gpu;     /* triangles of `gpu` materials (NULL = none, or baked) */
+    bool gpu_baked;               /* kly_hlod_atlas_bake_gpu replaced their texels */
 } KlyHlodAtlas;
 
 bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, uint32_t mat_count, uint32_t size,
                          KlyHlodAtlas *out);
 void kly_hlod_atlas_free(KlyHlodAtlas *a);
+/* A deep copy (the GPU bake record included). */
+void kly_hlod_atlas_copy(KlyHlodAtlas *dst, const KlyHlodAtlas *src);
 
 /* Projected size in pixels of a world-space error at a distance. */
 float kly_hlod_projected_error(float error, float distance, float fov_y, float viewport_height);
@@ -447,6 +486,19 @@ bool kly_cull_item_cpu(const KlyZoneBatch *batch, const KlyCullView *view, const
 typedef struct KlyRenderer KlyRenderer;
 typedef struct KlyRenderZone KlyRenderZone;
 typedef struct KlyViewHistory KlyViewHistory;
+
+/* HLOD atlases (see "HLOD material atlases" above). */
+/* GPU bake (main thread, blocking): draws the recorded triangles of `gpu`
+ * materials with their shaders (materials[i] for source material i: its
+ * shader and parameter block; KlyMaterialDesc.shader 0 = keep the CPU
+ * bake) into float targets through the material contract's vs_bake /
+ * fs_bake (the material's surface at the source's position, normal, UVs
+ * and colour: base, normal in the chart's frame, ORM, emission), reads
+ * them back and replaces those texels; then dilates and rebuilds the mips
+ * like the CPU bake. Frees the record. False (atlas unchanged) without
+ * anything to bake or a shader. */
+bool kly_hlod_atlas_bake_gpu(KlyRenderer *r, KlyHlodAtlas *a, const KlyMaterialDesc *materials, uint32_t count);
+
 typedef struct KlySettings KlySettings;
 
 typedef struct KlyRendererDesc {

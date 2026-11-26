@@ -995,10 +995,47 @@ static bool model_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uin
     return vo.color.id != 0;
 }
 
+static KlyRenderZone *preview_zone(EdSceneGpu *s, uint32_t shape, const KlyMaterialDesc *mat);
+
+/* A material (.kmat) on a sphere, drawn with its graph's shader and its
+ * parameters (the scene library's data: live edits included). */
+static bool material_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uint32_t size, uint32_t clear, EdThumbSource *out) {
+    if (!s->lib || !kly_scene_assets_has_material(s->lib, guid)) return false;
+    KlyMaterialDesc d = { .base_color = { 0.8f, 0.8f, 0.8f, 1 }, .roughness = 0.8f, .base_color_texture = KLY_BINDLESS_NONE };
+    KlyBuffer params;
+    KlySceneTextureRefs refs = { 0 };
+    if (!kly_scene_material_upload(s->lib, s->renderer, guid, &d, &params, &refs)) return false;
+    KlyRenderZone *z = preview_zone(s, 0, &d); /* blocking: drawn in this frame */
+    if (!z) {
+        kly_rhi_buffer_destroy(s->rhi, params);
+        for (uint32_t i = 0; i < refs.count; i++) kly_renderer_texture_release(s->renderer, refs.keys[i]);
+        kly_free(refs.keys);
+        return false;
+    }
+    kly_renderer_zone_adopt_buffer(z, params);
+    kly_renderer_zone_adopt_textures(z, refs.keys, refs.count);
+    kly_free(refs.keys);
+    retire(s, z, 0);
+    KlyVec3 eye = kly_v3(1.9f, 1.2f, 2.6f);
+    KlyMat4 view = kly_mat4_look_at(kly_v3(0, 0, 0), kly_v3_scale(eye, -1.0f), kly_v3(0, 1, 0));
+    KlyViewZone vz = { z, kly_v3_scale(eye, -1.0f), 0, false };
+    KlyRenderView rv = {
+        .view = view, .proj = kly_mat4_perspective(40.0f * KLY_DEG2RAD, 1.0f, 0.1f, 20.0f), .width = size, .height = size,
+        .clear_color = rgba_v4(clear), .sun_direction = kly_v3_norm(kly_v3(0.5f, 0.9f, 0.6f)), .sun_color = kly_v3(2.0f, 1.9f, 1.8f),
+        .ambient = kly_v3(0.5f, 0.55f, 0.65f), .ground_ambient = kly_v3(0.25f, 0.22f, 0.2f), .zones = &vz, .zone_count = 1,
+        .path = KLY_RENDER_PATH_FULL, .camera_position = { eye.x, eye.y, eye.z },
+        .flags = KLY_VIEW_NO_SKY | KLY_VIEW_NO_BLOOM | KLY_VIEW_NO_SHADOWS,
+    };
+    KlyViewOutputs vo = kly_render_add_view(g, s->renderer, &rv, "editor/material thumbnail");
+    out->color = vo.color.id;
+    return vo.color.id != 0;
+}
+
 bool ed_scene_gpu_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uint32_t kind, uint32_t size, uint32_t clear,
                             EdThumbSource *out) {
     *out = (EdThumbSource){ .bindless = KLY_BINDLESS_NONE };
     if (!s || !s->renderer || !s->db) return false;
+    if (kind == 3) return material_thumbnail(s, g, guid, size, clear, out);
     return kind == 1 ? model_thumbnail(s, g, guid, size, clear, out) : image_thumbnail(s, guid, out);
 }
 

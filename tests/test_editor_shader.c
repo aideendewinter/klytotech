@@ -292,6 +292,18 @@ KLY_TEST(editor_shader_graph_gpu_node_previews_and_model_preview) {
     fprintf(stderr, "    model preview: %u pixels of the model\n", lit);
     KLY_EXPECT(lit > 200);
     edt_shot(&t, "shader_model_preview");
+    /* a material asset's thumbnail: rendered with its graph's shader */
+    uint64_t mat = kly_editor_material_new(t.ed, "materials/pv.kmat");
+    KLY_REQUIRE(mat);
+    kly_editor_assets_wait(t.ed);
+    KlyAssetInfo mi;
+    KLY_REQUIRE(kly_assets_info(kly_editor_assets(t.ed), mat, &mi) && mi.cook_key);
+    uint64_t thumb = 0;
+    for (int f = 0; f < 4 && !thumb; f++) {
+        thumb = ed_gpu_thumbnail(t.ed->gpu, mat, mi.cook_key, 3);
+        edt_frames(&t, 1);
+    }
+    KLY_EXPECT(thumb != 0);
     KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(t.rhi), 0);
     edt_fini(&t);
 }
