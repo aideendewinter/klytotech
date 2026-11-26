@@ -18,6 +18,7 @@
 #include "kly/material.h"
 #include "kly/runtime.h"
 #include "kly/rhi.h"
+#include "shader_graph_fixtures.h"
 #include "test_editor_util.h"
 
 static bool have_slangc(void) {
@@ -356,5 +357,120 @@ KLY_TEST(editor_shader_graph_gpu_node_previews_and_model_preview) {
     }
     KLY_EXPECT(thumb != 0);
     KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(t.rhi), 0);
+    edt_fini(&t);
+}
+
+static void right_click(EdT *t, const char *label) {
+    KlyEditorRect r;
+    if (!kly_editor_ui_find(t->ed, label, &r)) {
+        fprintf(stderr, "    (no UI anchor '%s')\n", label);
+        return;
+    }
+    float x = r.x + r.w * 0.5f, y = r.y + r.h * 0.5f;
+    KlyEvent e = { .type = KLY_EVENT_MOUSE_MOTION };
+    e.motion.x = x;
+    e.motion.y = y;
+    kly_editor_feed(t->ed, &e);
+    KlyEvent d = { .type = KLY_EVENT_MOUSE_BUTTON_DOWN };
+    d.button.button = KLY_MOUSE_RIGHT;
+    d.button.x = x;
+    d.button.y = y;
+    d.button.clicks = 1;
+    kly_editor_feed(t->ed, &d);
+    d.type = KLY_EVENT_MOUSE_BUTTON_UP;
+    kly_editor_feed(t->ed, &d);
+}
+
+/* A subgraph opened on its own in the Graph panel: double-clicking an
+ * instance opens it, its nodes are edited there with the subgraph's own
+ * undo stack, previews and error badges show on its nodes, the breadcrumb
+ * goes back to the root graph and the instance's context menu opens it
+ * again. */
+KLY_TEST(editor_graph_panel_opens_subgraphs_on_their_own) {
+    EdT t;
+    edt_init(&t, "graph_subgraph", 1400, 860, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Subgraphs", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KLY_REQUIRE(kly_editor_shader_graph_new(t.ed, "materials/layered.kgraph"));
+    kly_editor_show_panel(t.ed, "Graph", true);
+    edt_frames(&t, 3);
+    KlyGraph *g = kly_editor_open_graph(t.ed);
+    KLY_REQUIRE(g);
+    /* "Speckle": noise over the UVs times the input, and a swizzle with a bad mask */
+    KlyGraphId sid = kly_graph_add_subgraph(g, "Speckle");
+    KlyGraph *s = kly_graph_subgraph(g, sid);
+    char xn[] = "x", yn[] = "y", fn[] = KLY_SG_FLOAT;
+    KlyGraphId in = kly_graph_add_node(s, KLY_GRAPH_NODE_INPUT, kly_v2(0, 0));
+    kly_graph_set_props(s, in, &(KlyGraphPort){ xn, fn });
+    KlyGraphId uv = kly_graph_add_node(s, "input.uv", kly_v2(0, 160));
+    KlyGraphId noise = kly_graph_add_node(s, "noise.value", kly_v2(220, 160));
+    KlyGraphId mul = kly_graph_add_node(s, "math.multiply", kly_v2(440, 0));
+    KlyGraphId out = kly_graph_add_node(s, KLY_GRAPH_NODE_OUTPUT, kly_v2(660, 0));
+    kly_graph_set_props(s, out, &(KlyGraphPort){ yn, fn });
+    KLY_EXPECT_EQ_INT(kly_graph_connect(s, uv, "uv", noise, "uv", NULL), KLY_GRAPH_CONNECTED);
+    KLY_EXPECT(kly_graph_connect(s, in, "value", mul, "a", NULL) <= KLY_GRAPH_CONNECTED_CONVERTED);
+    KLY_EXPECT(kly_graph_connect(s, noise, "out", mul, "b", NULL) <= KLY_GRAPH_CONNECTED_CONVERTED);
+    KLY_EXPECT(kly_graph_connect(s, mul, "out", out, "value", NULL) <= KLY_GRAPH_CONNECTED_CONVERTED);
+    KlyGraphId swz = kly_graph_add_node(s, "math.swizzle", kly_v2(440, 260));
+    KLY_EXPECT(kly_graph_connect(s, noise, "out", swz, "in", NULL) <= KLY_GRAPH_CONNECTED_CONVERTED);
+    SgEnv env = { kly_graph_registry_types(kly_editor_graphs(t.ed)), kly_editor_graphs(t.ed), kly_graph_get_type(g) };
+    KLY_REQUIRE(sg_sets(&env, s, swz, "mask", "qq")); /* not a swizzle mask: an error badge */
+    /* an instance in the root, feeding the roughness */
+    KlyGraphId inst = kly_graph_add_node(g, KLY_GRAPH_NODE_SUBGRAPH, kly_v2(200, 300));
+    kly_graph_set_props(g, inst, &(KlyGraphSubgraphRef){ sid });
+    KlyGraphId master = node_of(g, "output.pbr");
+    KLY_EXPECT(kly_graph_connect(g, inst, "y", master, "roughness", NULL) <= KLY_GRAPH_CONNECTED_CONVERTED);
+    edt_frames(&t, 4);
+    KLY_EXPECT(kly_editor_graph_shown(t.ed) == g);
+    /* double-click the instance: the subgraph on its own */
+    char an[64];
+    snprintf(an, sizeof an, "graph.node.%u", inst);
+    KLY_REQUIRE(edt_click(&t, an, true));
+    edt_frames(&t, 8); /* the clicks trickle in over frames */
+    KLY_EXPECT(kly_editor_graph_shown(t.ed) == s);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "graph.crumb.root", NULL));
+    snprintf(an, sizeof an, "graph.node.%u", noise);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, an, NULL));
+    snprintf(an, sizeof an, "graph.node.%u", inst);
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, an, NULL)); /* the root's nodes are not drawn */
+    /* previews and badges on the subgraph's nodes */
+    snprintf(an, sizeof an, "graph.preview.%u", noise);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, an, NULL));
+    snprintf(an, sizeof an, "graph.badge.%u", swz);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, an, NULL));
+    edt_frames(&t, 2);
+    edt_shot(&t, "graph_subgraph_open");
+    /* edits there use the subgraph's undo stack: delete the swizzle, undo */
+    uint32_t root_undo = kly_graph_can_undo(g) ? 1 : 0;
+    const char *root_label = kly_graph_undo_label(g);
+    char root_label_copy[64];
+    snprintf(root_label_copy, sizeof root_label_copy, "%s", root_label ? root_label : "");
+    snprintf(an, sizeof an, "graph.node.%u", swz);
+    KLY_REQUIRE(edt_click(&t, an, false));
+    edt_frames(&t, 4);
+    edt_key(&t, KLY_KEY_DELETE, 0);
+    edt_frames(&t, 4);
+    KlyGraphNode n;
+    KLY_EXPECT(!kly_graph_node(s, swz, &n));
+    KLY_EXPECT_STR(kly_graph_undo_label(s), "Delete");
+    edt_key(&t, KLY_KEY_Z, KLY_MOD_CTRL);
+    edt_frames(&t, 4);
+    KLY_EXPECT(kly_graph_node(s, swz, &n));
+    KLY_EXPECT_EQ_INT(kly_graph_can_undo(g) ? 1u : 0u, root_undo);
+    KLY_EXPECT_STR(kly_graph_undo_label(g) ? kly_graph_undo_label(g) : "", root_label_copy);
+    /* the breadcrumb goes back */
+    KLY_REQUIRE(edt_click(&t, "graph.crumb.root", false));
+    edt_frames(&t, 6);
+    KLY_EXPECT(kly_editor_graph_shown(t.ed) == g);
+    snprintf(an, sizeof an, "graph.node.%u", inst);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, an, NULL));
+    /* and the instance's context menu opens it again */
+    right_click(&t, an);
+    edt_frames(&t, 6);
+    KLY_REQUIRE(edt_click(&t, "graph.menu.open", false));
+    edt_frames(&t, 6);
+    KLY_EXPECT(kly_editor_graph_shown(t.ed) == s);
+    edt_shot(&t, "graph_subgraph_menu");
+    KLY_EXPECT(kly_editor_graph_open_subgraph(t.ed, 0));
+    KLY_EXPECT(!kly_editor_graph_open_subgraph(t.ed, 9999));
     edt_fini(&t);
 }
