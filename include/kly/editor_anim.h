@@ -25,8 +25,14 @@
  *                 panel (the `animation` graph type), compile with
  *                 diagnostics, a private preview world whose animator
  *                 drives the viewport preview and the graph's live debug.
- *   Cameras       virtual-camera gizmos (frustum, targets, dolly track),
+ *   Cameras       virtual-camera gizmos (frustum, targets, dolly track,
+ *                 deoccluder casts and probes, group-framing bounds),
  *                 look through a camera, follow the timeline's camera track.
+ *   Rig Setup     the selected rig's constraints (type, owner, influence,
+ *                 spaces, targets, per-type settings), drivers (channel,
+ *                 expression with live compile errors, variables and their
+ *                 bindings) and follow-path splines, with undo; saved into
+ *                 the .kanim the setup came from (or a new one).
  *   Graph Editor  f-curves with handles, per-channel visibility and
  *                 colours, view all / selected, normalize, key and handle
  *                 drags with Blender's handle-type rules, interpolation /
@@ -41,8 +47,13 @@
  * edit is recorded as keys at the cursor. Onion skinning draws ghost poses
  * (or ghost boxes for object animation) N frames either side, tinted.
  *
- * Previews sample the clip with the anim API into the editor's own pose;
- * the ECS (simulation state) is never written by scrubbing or posing.
+ * Previews sample the clip with the anim API into the editor's own pose,
+ * then evaluate the rig setup the way Anim.tick does (kly_rig_setup_eval
+ * with kly_rig_setup_inputs: drivers with their entity inputs, constraints
+ * with the entity's world matrix, follow-path splines and captures); the
+ * ECS (simulation state) is never written by scrubbing or posing. The
+ * Timeline editor draws a property track's keys where they play
+ * (kly_timeline_key_times: inside each clip for clip-local curves).
  *
  * Shared state for every animation editor (these panels, and the timeline,
  * animation-graph and camera editors that build on them): one time cursor,

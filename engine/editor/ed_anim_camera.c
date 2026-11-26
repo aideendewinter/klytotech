@@ -5,7 +5,10 @@
  * its look-at target and follow target, and for dolly cameras the dolly
  * track (the spline from the library) with the camera's place on it. The
  * timeline's live camera (the camera track's camera at the shared cursor)
- * is drawn in the accent colour, the selected one highlighted.
+ * is drawn in the accent colour, the selected one highlighted. A camera
+ * with a deoccluder shows its sphere cast from the target (the tested
+ * span, the radius, the minimum distance) and the probe positions of its
+ * strategy, labelled; a group-framing camera shows its group's bounds.
  *
  * Look through: the viewport camera takes a virtual camera's view (its
  * position, aim and field of view; for a dolly camera its point on the
@@ -98,10 +101,104 @@ static CamView cam_view(KlyEditor *ed, EdAnim *a, KlyEntity e) {
 
 static void line(KlyEditor *ed, ImDrawList *dl, KlyVec3 a, KlyVec3 b, ImU32 c, float w) { ed_viewport_line(ed, dl, a, b, c, w); }
 
+static void dot(KlyEditor *ed, ImDrawList *dl, KlyVec3 p, float r, ImU32 c) {
+    float sx, sy;
+    if (ed_viewport_project(ed, p, &sx, &sy)) ImDrawList_AddCircleFilled(dl, ed_v2(sx, sy), r, c, 8);
+}
+
+static const char *const strategy_names[3] = { "pull forward", "around, same height", "around, same distance" };
+
+/* The deoccluder (kly/camera.h) as the camera system would run it: the
+ * sphere cast from the target towards the camera over the part it tests
+ * (min_target_distance out to distance_limit), the camera radius, the
+ * minimum distance, and the probe positions its strategy tries (yaw steps
+ * each way around the target, then rising pitch steps for "same
+ * distance"). Returns the probes drawn. */
+static uint32_t deoccluder_gizmo(KlyEditor *ed, ImDrawList *dl, const KlyCamDeoccluder *d, KlyVec3 tgt, KlyVec3 cam) {
+    KlyVec3 off = kly_v3_sub(cam, tgt);
+    float dist = kly_v3_len(off);
+    if (dist < 1e-4f) return 0;
+    KlyVec3 dir = kly_v3_scale(off, 1.0f / dist);
+    ImU32 dc = ed_rgba(0xf0a040ff);
+    float s0 = KLY_CLAMP(d->min_target_distance, 0.0f, dist), s1 = d->distance_limit > 0 ? KLY_MIN(d->distance_limit, dist) : dist;
+    if (s0 > 0) line(ed, dl, tgt, kly_v3_add(tgt, kly_v3_scale(dir, s0)), ed_alpha(dc, 0.35f), 1.0f); /* ignored near the target */
+    if (s1 > s0) line(ed, dl, kly_v3_add(tgt, kly_v3_scale(dir, s0)), kly_v3_add(tgt, kly_v3_scale(dir, s1)), dc, 2.5f);
+    /* the cast sphere at the camera end, and the minimum distance */
+    KlyVec3 side = kly_v3_len2(kly_v3_cross(dir, kly_v3(0, 1, 0))) > 1e-6f ? kly_v3_norm(kly_v3_cross(dir, kly_v3(0, 1, 0))) : kly_v3(1, 0, 0);
+    KlyVec3 upv = kly_v3_cross(side, dir), end = kly_v3_add(tgt, kly_v3_scale(dir, s1)), prev = { 0 };
+    float r = d->radius > 0 ? d->radius : 0.05f;
+    for (int k = 0; k <= 16; k++) {
+        float an = (float)k / 16.0f * 2.0f * KLY_PI;
+        KlyVec3 p = kly_v3_add(end, kly_v3_add(kly_v3_scale(side, cosf(an) * r), kly_v3_scale(upv, sinf(an) * r)));
+        if (k) line(ed, dl, prev, p, dc, 1.5f);
+        prev = p;
+    }
+    if (d->min_distance > 0 && d->min_distance < dist) dot(ed, dl, kly_v3_add(tgt, kly_v3_scale(dir, d->min_distance)), 4.0f, dc);
+    uint32_t probes = 0;
+    if (d->strategy != KLY_CAM_DEOCCLUDE_PULL_FORWARD) {
+        uint32_t n = KLY_MIN(d->attempts, 32u);
+        float step = (d->angle_step > 0 ? d->angle_step : 15.0f) * KLY_DEG2RAD;
+        for (uint32_t k = 1; k <= n; k++)
+            for (int sgn = 0; sgn < 2; sgn++) {
+                KlyQuat q = kly_quat_axis_angle(kly_v3(0, 1, 0), (sgn ? -1.0f : 1.0f) * step * (float)k);
+                dot(ed, dl, kly_v3_add(tgt, kly_quat_rotate(q, off)), 3.0f, ed_alpha(dc, 0.8f));
+                probes++;
+            }
+        if (d->strategy == KLY_CAM_DEOCCLUDE_PRESERVE_DISTANCE) {
+            KlyVec3 h = kly_v3(off.x, 0, off.z);
+            KlyVec3 right = kly_v3_len2(h) > 1e-8f ? kly_v3_norm(kly_v3_cross(kly_v3(0, 1, 0), h)) : kly_v3(1, 0, 0);
+            for (uint32_t k = 1; k <= n; k++) {
+                KlyVec3 p = kly_v3_add(tgt, kly_quat_rotate(kly_quat_axis_angle(right, -step * (float)k), off));
+                if (p.y < cam.y) continue;
+                dot(ed, dl, p, 3.0f, ed_alpha(ed_rgba(0x60c0f0ff), 0.9f));
+                probes++;
+            }
+        }
+    }
+    float sx, sy;
+    if (ed_viewport_project(ed, cam, &sx, &sy)) {
+        char label[96];
+        int len = snprintf(label, sizeof label, "deocclude: %s", strategy_names[d->strategy < 3 ? d->strategy : 0]);
+        if (d->min_occlusion_time > 0 && len > 0 && (size_t)len < sizeof label)
+            snprintf(label + len, sizeof label - (size_t)len, ", after %.2f s", (double)d->min_occlusion_time);
+        ImDrawList_AddText_Vec2(dl, ed_v2(sx + 8, sy + 6), dc, label, NULL);
+    }
+    return probes;
+}
+
+/* Group framing: the bounds of the target group (members' positions grown
+ * by their radii, weight > 0) the camera frames, and their centre. */
+static bool group_gizmo(KlyEditor *ed, EdAnim *a, ImDrawList *dl, KlyEntity group, ImU32 col) {
+    const KlyCamTargetGroup *tg = kly_get(ed->ecs, group, KlyCamTargetGroup);
+    if (!tg) return false;
+    KlyAabb b = kly_aabb_empty();
+    kly_vec_foreach(const KlyCamGroupMember, m, &tg->members) {
+        KlyEntity me = m->guid ? kly_entity_by_guid(ed->ecs, m->guid) : 0;
+        if (!me || !(m->weight > 0)) continue;
+        KlyMat4 mm = world_of(ed, a, me);
+        KlyVec3 p = kly_v3(mm.m[12], mm.m[13], mm.m[14]), rr = kly_v3(m->radius, m->radius, m->radius);
+        kly_aabb_expand(&b, kly_v3_sub(p, rr));
+        kly_aabb_expand(&b, kly_v3_add(p, rr));
+    }
+    if (b.min.x > b.max.x) return false;
+    KlyVec3 c[8];
+    for (int k = 0; k < 8; k++) c[k] = kly_v3(k & 1 ? b.max.x : b.min.x, k & 2 ? b.max.y : b.min.y, k & 4 ? b.max.z : b.min.z);
+    static const int edges[12][2] = { { 0, 1 }, { 2, 3 }, { 4, 5 }, { 6, 7 }, { 0, 2 }, { 1, 3 },
+                                      { 4, 6 }, { 5, 7 }, { 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 } };
+    for (int k = 0; k < 12; k++) line(ed, dl, c[edges[k][0]], c[edges[k][1]], ed_alpha(col, 0.85f), 1.5f);
+    KlyVec3 mid = kly_v3_scale(kly_v3_add(b.min, b.max), 0.5f);
+    float s = 0.15f;
+    line(ed, dl, kly_v3_sub(mid, kly_v3(s, 0, 0)), kly_v3_add(mid, kly_v3(s, 0, 0)), col, 2.0f);
+    line(ed, dl, kly_v3_sub(mid, kly_v3(0, s, 0)), kly_v3_add(mid, kly_v3(0, s, 0)), col, 2.0f);
+    line(ed, dl, kly_v3_sub(mid, kly_v3(0, 0, s)), kly_v3_add(mid, kly_v3(0, 0, s)), col, 2.0f);
+    return true;
+}
+
 void ed_anim_camera_overlay(KlyEditor *ed, void *draw_list) {
     EdAnim *a = ed_anim(ed);
     if (!a || !ed->ecs) return;
     a->cam.drawn = 0;
+    a->cam.deo_probes = a->cam.deoccluders = a->cam.group_boxes = 0;
     if (!a->cam.show_gizmos) return;
     ImDrawList *dl = draw_list;
     uint64_t live = ed_anim_timeline_camera(a);
@@ -142,6 +239,17 @@ void ed_anim_camera_overlay(KlyEditor *ed, void *draw_list) {
                 KlyMat4 fm = world_of(ed, a, follow);
                 line(ed, dl, v.pos, kly_v3(fm.m[12], fm.m[13], fm.m[14]), ed_alpha(tc(ed, ED_COL_TEXT_DIM), 0.6f), 1.0f);
             }
+            /* deoccluder: what it casts and probes, around the look-at target (else the follow target) */
+            const KlyCamDeoccluder *deo = kly_get(ed->ecs, e, KlyCamDeoccluder);
+            KlyEntity dt = look ? look : follow;
+            if (deo && dt) {
+                KlyMat4 tm = world_of(ed, a, dt);
+                KlyVec3 tp = kly_v3(tm.m[12], tm.m[13] + (look ? 1.2f : 0.0f), tm.m[14]);
+                a->cam.deo_probes += deoccluder_gizmo(ed, dl, deo, tp, v.pos);
+                a->cam.deoccluders++;
+            }
+            /* group framing: the group's bounds */
+            if (look && kly_has(ed->ecs, e, KlyCamGroupFraming) && group_gizmo(ed, a, dl, look, col)) a->cam.group_boxes++;
             /* dolly track */
             const KlyCamDolly *dolly = kly_get(ed->ecs, e, KlyCamDolly);
             const KlySpline *sp = dolly ? kly_anim_library_spline(a->lib, dolly->path) : NULL;

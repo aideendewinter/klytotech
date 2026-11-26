@@ -60,9 +60,14 @@
  * half. Exit times are crossed in either direction: with a negative speed
  * an exit time fires when the time falls through it (exit_time < 1: each
  * loop).
- * Sub-state machines are flattened: entering one enters its default state,
- * and a machine's own transitions apply to every state inside it (unless
- * the machine is `exit_only`). Leaving one through `exit` is Unity's: the
+ * Sub-state machines are flattened: entering one enters its default state.
+ * A machine's own transitions (from its node) apply to every state inside
+ * it by default, checked after the state's own transitions, innermost
+ * machine first: a "leave the whole group when hurt" transition needs no
+ * exit wiring. A machine marked `exit_only` behaves exactly like a Unity
+ * sub-state machine instead: its node's transitions are taken only when
+ * one of its states goes to `exit` (import Unity controllers with every
+ * machine exit_only). Leaving one through `exit` is Unity's: the
  * transitions from the machine node (KLY_ANIM_FROM_MACHINE | m, not those
  * to exit themselves) are evaluated in priority order on their conditions
  * alone, and the first that holds gives the destination (its triggers are
@@ -308,7 +313,8 @@ typedef struct KlyAnimLayerOptions {
     bool sync_timing;
 } KlyAnimLayerOptions;
 bool kly_anim_graph_set_layer_options(KlyAnimGraph *g, uint32_t layer, const KlyAnimLayerOptions *opt);
-/* Machine transitions taken only when one of its states exits (Unity). */
+/* Machine transitions taken only when one of its states exits (Unity's
+ * sub-state machines); off by default (they also apply from inside). */
 bool kly_anim_graph_set_machine_exit_only(KlyAnimGraph *g, uint32_t machine, bool exit_only);
 uint32_t kly_anim_graph_layer_machine(const KlyAnimGraph *g, uint32_t layer);
 uint32_t kly_anim_graph_add_machine(KlyAnimGraph *g, uint32_t parent, const char *name);

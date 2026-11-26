@@ -189,6 +189,26 @@ static void grid_instances(const RtTileset *t, const KlyTileGrid *g, KlyDVec3 or
     kly_tile_grid_visit(g, box, tile_instance, &tc);
 }
 
+/* Entities of a zone that timeline activation tracks may hide, from its
+ * directors: the GUIDs they bind to roles their timelines' activation
+ * tracks use, and their own GUIDs when a track targets the director. */
+static void zone_activation_targets(const KlyRuntime *rt, const KlyKdlDoc *doc, KlyMap *out) {
+    kly_kdl_foreach_child(&doc->root, n) {
+        if (strcmp(n->name, "entity") != 0) continue;
+        const KlyKdlNode *d = kly_kdl_child(n, "KlyDirector");
+        if (!d) continue;
+        uint64_t tl = kly_kdl_as_uint(kly_kdl_get_prop(d, "timeline"), 0);
+        if (rt_anim_activation_role(rt, tl, NULL)) kly_map_set(out, kly_kdl_as_uint(kly_kdl_get_arg(n, 0), 0), 1);
+        const KlyKdlNode *bs = kly_kdl_child(d, "bindings");
+        if (!bs) continue;
+        kly_kdl_foreach_child(bs, b) {
+            const char *role = kly_kdl_as_str(kly_kdl_get_prop(b, "role"), NULL);
+            uint64_t guid = kly_kdl_as_uint(kly_kdl_get_prop(b, "guid"), 0);
+            if (role && role[0] && guid && rt_anim_activation_role(rt, tl, role)) kly_map_set(out, guid, 1);
+        }
+    }
+}
+
 void rt_zone_static_instances(const KlyRuntime *rt, KlyWorld *w, KlyIVec3 anchor, const char *text, size_t len,
                               const KlyTileGrid *extra_tiles, RtInstanceVec *out) {
     KlyDVec3 origin = kly_world_cell_origin(w, anchor);
@@ -201,6 +221,8 @@ void rt_zone_static_instances(const KlyRuntime *rt, KlyWorld *w, KlyIVec3 anchor
         kly_kdl_free(&doc);
         return;
     }
+    KlyMap targets = { 0 };
+    zone_activation_targets(rt, &doc, &targets);
     kly_kdl_foreach_child(&doc.root, n) {
         if (strcmp(n->name, "entity") == 0) {
             const KlyKdlNode *sm = kly_kdl_child(n, "KlyStaticMesh");
@@ -222,10 +244,13 @@ void rt_zone_static_instances(const KlyRuntime *rt, KlyWorld *w, KlyIVec3 anchor
             }
             uint32_t mesh = (uint32_t)kly_kdl_as_int(kly_kdl_get_prop(sm, "mesh"), 0);
             uint64_t material = kly_kdl_as_uint(kly_kdl_get_prop(sm, "material"), 0);
-            /* an authored KlyVisibility (activation tracks) keeps the mesh hideable on its own */
-            kly_vec_push(out, (RtStaticInstance){ model, mesh, kly_transform_matrix(t),
-                                                  kly_kdl_as_uint(kly_kdl_get_arg(n, 0), 0), material,
-                                                  kly_kdl_child(n, "KlyVisibility") != NULL });
+            uint64_t guid = kly_kdl_as_uint(kly_kdl_get_arg(n, 0), 0);
+            /* what activation tracks may hide keeps an instance of its own:
+             * an authored KlyVisibility, a track's GUID or a role a director
+             * here binds (runtime_anim.c) */
+            bool own = kly_kdl_child(n, "KlyVisibility") != NULL || kly_map_has(&targets, guid) ||
+                       rt_anim_activation_guid(rt, guid);
+            kly_vec_push(out, (RtStaticInstance){ model, mesh, kly_transform_matrix(t), guid, material, own });
         } else if (strcmp(n->name, "section") == 0 && rw) {
             const char *sname = kly_kdl_as_str(kly_kdl_get_arg(n, 0), "");
             const KlyKdlNode *tn = kly_kdl_child(n, "tiles");
@@ -238,7 +263,99 @@ void rt_zone_static_instances(const KlyRuntime *rt, KlyWorld *w, KlyIVec3 anchor
             kly_tile_grid_destroy(g);
         }
     }
+    kly_map_free(&targets);
     kly_kdl_free(&doc);
+}
+
+/* ---- background recooks (a merged mesh hidden at run time) ---- */
+
+typedef struct RtRecook {
+    KlyRuntime *rt;
+    KlyWorld *world;
+    KlyZoneKey key;
+    KlyIVec3 anchor;
+    RtBatch *batch;      /* the job's result */
+    RtGpuZone *gpu;      /* uploaded, waiting to be resident */
+    _Atomic bool done;
+} RtRecook;
+
+static void recook_job(void *arg) { /* [job] */
+    RtRecook *r = arg;
+    size_t len = 0;
+    char *text = zone_source(r->rt, r->world, r->key, r->anchor, &len);
+    RtInstanceVec inst = { 0 };
+    rt_zone_static_instances(r->rt, r->world, r->anchor, text, len, NULL, &inst); /* as ld_read's cook */
+    r->batch = inst.len ? rt_render_cook(r->rt->render, inst.data, inst.len) : NULL;
+    kly_vec_free(&inst);
+    kly_free(text);
+    atomic_store(&r->done, true);
+}
+
+bool rt_zone_recook(KlyRuntime *rt, uint64_t zone_key) {
+    if (!rt->render || !kly_map_has(&rt->render_zones, zone_key)) return false;
+    kly_vec_foreach(RtRecook *, rp, &rt->recooks) if ((*rp)->key == zone_key) return false;
+    KlyZoneRef ref = { 0 };
+    kly_vec_foreach(RtWorld *, wp, &rt->worlds) {
+        KlyZoneRef r = kly_world_zone_ref((*wp)->world, zone_key);
+        if (r.world) ref = r;
+    }
+    if (!ref.world || kly_world_zone_generator(ref.world, zone_key).generated) return false;
+    RtRecook *r = KLY_NEW(RtRecook);
+    r->rt = rt, r->world = ref.world, r->key = zone_key, r->anchor = ref.anchor;
+    atomic_store(&r->done, false);
+    kly_vec_push(&rt->recooks, r);
+    if (rt->io) kly_job_submit(rt->io, recook_job, r, KLY_JOB_LOW, &rt->recook_jobs);
+    else recook_job(r);
+    return true;
+}
+
+static void recook_free(KlyRuntime *rt, RtRecook *r) {
+    if (r->gpu) rt_render_gpu_free(rt->render, r->gpu);
+    rt_render_batch_free(r->batch);
+    kly_free(r);
+}
+
+void rt_zone_recook_poll(KlyRuntime *rt) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < rt->recooks.len; ++i) {
+        RtRecook *r = rt->recooks.data[i];
+        bool keep = true;
+        uint64_t old;
+        if (!atomic_load(&r->done)) {
+            /* still cooking */
+        } else if (!kly_map_get(&rt->render_zones, r->key, &old)) {
+            keep = false; /* unloaded meanwhile */
+        } else if (!r->gpu && r->batch) {
+            r->gpu = rt_render_upload(rt->render, r->batch);
+            rt_render_batch_free(r->batch);
+            r->batch = NULL;
+            keep = r->gpu != NULL;
+        } else if (!r->gpu) {
+            keep = false; /* nothing to draw any more */
+        } else if (rt_render_zone_resident(r->gpu)) {
+            /* the new batch is on the GPU: it replaces the old one (the
+             * frame's per-instance visibility is applied right after) */
+            rt_render_gpu_free(rt->render, (RtGpuZone *)(uintptr_t)old);
+            kly_map_set(&rt->render_zones, r->key, (uint64_t)(uintptr_t)r->gpu);
+            r->gpu = NULL;
+            rt->zones_recooked++;
+            keep = false;
+        }
+        if (keep) rt->recooks.data[n++] = r;
+        else recook_free(rt, r);
+    }
+    rt->recooks.len = n;
+}
+
+void rt_zone_recook_stats(const KlyRuntime *rt, uint32_t *done, uint32_t *pending) {
+    *done = rt->zones_recooked;
+    *pending = rt->recooks.len;
+}
+
+void rt_zone_recook_shutdown(KlyRuntime *rt) {
+    if (rt->io) kly_job_wait(rt->io, &rt->recook_jobs);
+    kly_vec_foreach(RtRecook *, rp, &rt->recooks) recook_free(rt, *rp);
+    kly_vec_free(&rt->recooks);
 }
 
 static RtBatch *cook_blob(KlyRuntime *rt, const KlyZoneRef *z, const RtBlob *b) {

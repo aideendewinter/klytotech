@@ -238,6 +238,9 @@ struct KlyRuntime {
     KlyMap overrides;         /* zone key -> char * (owned) */
     RtKeyVec instantiated;    /* sorted */
     KlyMap render_zones;      /* zone key -> RtGpuZone * */
+    KlyVec(struct RtRecook *) recooks; /* zone batches recooking (runtime_loader.c) */
+    KlyJobCounter recook_jobs;
+    uint32_t zones_recooked;
     RtImplicitVec implicit;
 
     /* HLOD bakes: node id -> RtHlodMesh * (guarded by hlod_lock) */
@@ -316,6 +319,14 @@ void rt_anim_load_assets(KlyRuntime *rt, RtAnim *a);
  * asset database). */
 void rt_anim_load_files(KlyRuntime *rt, RtAnim *a);
 void rt_anim_destroy(KlyRuntime *rt, RtAnim *a);
+/* Activation targets for zone cooks (any thread): a GUID an activation
+ * track binds (or one hidden while merged, see runtime_anim.c), and
+ * whether `timeline`'s activation tracks bind `role` (NULL / "": the
+ * director's own entity). rt_anim_index_activation rebuilds them from the
+ * timeline library. */
+void rt_anim_index_activation(RtAnim *a);
+bool rt_anim_activation_guid(const KlyRuntime *rt, uint64_t guid);
+bool rt_anim_activation_role(const KlyRuntime *rt, uint64_t timeline, const char *role);
 /* Hot reload: a recooked animated model is re-imported, an animation graph
  * reloaded (from its cooked binary form). */
 void rt_anim_asset_cooked(KlyRuntime *rt, uint64_t ref);
@@ -396,6 +407,14 @@ uint64_t rt_hlod_digest(const KlyRuntime *rt, uint32_t *pending);
 /* Static mesh instances in a zone's text and tiles (pure; any thread). */
 void rt_zone_static_instances(const KlyRuntime *rt, KlyWorld *w, KlyIVec3 anchor, const char *text, size_t len,
                               const KlyTileGrid *extra_tiles, RtInstanceVec *out);
+/* Background recooks of a loaded zone's batch (main thread): starts one
+ * (false if the zone isn't drawn, is generated or is already recooking);
+ * poll swaps finished batches in once they are on the GPU; shutdown waits
+ * for the jobs and drops what is pending. */
+bool rt_zone_recook(KlyRuntime *rt, uint64_t zone_key);
+void rt_zone_recook_poll(KlyRuntime *rt);
+void rt_zone_recook_stats(const KlyRuntime *rt, uint32_t *done, uint32_t *pending);
+void rt_zone_recook_shutdown(KlyRuntime *rt);
 void rt_implicit_load(KlyRuntime *rt, RtWorld *rw, KlyZoneRef ref);
 void rt_implicit_unload(KlyRuntime *rt, uint32_t index);
 uint32_t rt_despawn_members(KlyRuntime *rt, KlyEntity zone_entity);

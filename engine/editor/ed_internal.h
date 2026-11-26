@@ -643,6 +643,7 @@ void ed_anim_shapes_panel(KlyEditor *ed, void *user);
 void ed_anim_timeline_panel(KlyEditor *ed, void *user);
 void ed_anim_graphs_panel(KlyEditor *ed, void *user);
 void ed_anim_cameras_panel(KlyEditor *ed, void *user);
+void ed_anim_rig_panel(KlyEditor *ed, void *user);
 EdAnim *ed_anim_create(KlyEditor *ed);
 void ed_anim_destroy(EdAnim *a);
 void ed_anim_update(KlyEditor *ed, float dt);

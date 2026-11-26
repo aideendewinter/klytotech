@@ -65,7 +65,11 @@
  * to, then from -> any, then any -> any), else its default blend. A blend's
  * hint says how positions move: linear, or spherical / cylindrical around
  * the look-at targets (the blended pivot between the two cameras'
- * targets; the targets keep their screen positions on the way). A blend
+ * targets; the targets keep their screen positions on the way). A camera
+ * without a look-at target pivots by the brain's hint_pivot: on the other
+ * camera's target, else on the last target a live camera of the brain
+ * looked at (last_target), else on the point hint_distance (0 = 10 m)
+ * along its forward axis; or always on that forward point. A blend
  * interrupted by another change continues from a frozen snapshot of the
  * blended view. A timeline camera track overrides the brain
  * (kly_camera_brain_override, one tick at a time) with its own blend.
@@ -99,6 +103,14 @@ typedef enum KlyCamBlendHint {
     KLY_CAM_HINT_SPHERICAL,     /* orbits the look-at targets: direction slerped, distance lerped */
     KLY_CAM_HINT_CYLINDRICAL,   /* the same about the vertical axis, height lerped */
 } KlyCamBlendHint;
+
+/* What a spherical / cylindrical blend pivots on for a camera without a
+ * look-at target (KlyCameraBrain.hint_pivot). */
+typedef enum KlyCamHintPivot {
+    KLY_CAM_PIVOT_PREVIOUS_TARGET, /* the other camera's target, else the brain's last target
+                                    * (KlyCameraBrain.last_target), else the forward point */
+    KLY_CAM_PIVOT_FORWARD,         /* a point hint_distance along the camera's forward axis */
+} KlyCamHintPivot;
 
 #define KLY_CAM_BLEND_RULE_FIELDS(F)                                    \
     F(uint64_t, from, KLY_NONE)                                         \
@@ -370,7 +382,25 @@ typedef enum KlyCamDeoccludeStrategy {
  * min_distance), trying up to `attempts` steps of `angle_step` degrees each
  * way around the target, and turns it to keep the target where it was on
  * screen. The correction is kept out of the camera's damped state and
- * eases in with damping_into, out with damping_out (seconds). */
+ * eases in with damping_into, out with damping_out (seconds).
+ * Cinemachine's options:
+ *   min_occlusion_time  the line of sight must stay blocked this long
+ *                       (seconds, simulation time) before the camera reacts
+ *                       (`blocked` says it is blocked now, `occluded` that
+ *                       the camera reacts);
+ *   ignore_tag          hits on entities carrying the component of this name
+ *                       (a tag such as "Foliage") don't block; ignore_layers
+ *                       (KLY_LAYER_BIT mask) are never tested;
+ *   min_target_distance obstacles this close to the target (the wall it has
+ *                       its back to, the ledge it stands on) are ignored:
+ *                       the cast starts that far out from the target;
+ *   distance_limit      only obstacles within this distance of the target
+ *                       count (0 = up to the camera);
+ *   smoothing_time      once the camera has moved in, it holds the nearest
+ *                       position it took for at least this long before
+ *                       easing back out (an obstacle flickering in and out
+ *                       of the line of sight doesn't pump the camera);
+ *   detect_only         report occlusion without moving the camera. */
 #define KLY_CAM_DEOCCLUDER_FIELDS(F)                                    \
     F(uint32_t, strategy, KLY_NONE)                                     \
     F(float, radius, KLY_RANGE(0.0, 10.0) KLY_UNITS("m"))               \
@@ -382,7 +412,19 @@ typedef enum KlyCamDeoccludeStrategy {
     F(float, damping_out, KLY_UNITS("s"))                               \
     F(bool, occluded, KLY_READ_ONLY)                                    \
     F(KlyVec3, correction, KLY_HIDDEN)                                  \
-    F(KlyQuat, turn, KLY_HIDDEN)
+    F(KlyQuat, turn, KLY_HIDDEN)                                        \
+    F(float, min_occlusion_time, KLY_UNITS("s"))                        \
+    F(KlyString, ignore_tag, KLY_NONE)                                  \
+    F(uint32_t, ignore_layers, KLY_NONE)                                \
+    F(float, min_target_distance, KLY_UNITS("m"))                       \
+    F(float, distance_limit, KLY_UNITS("m"))                            \
+    F(float, smoothing_time, KLY_UNITS("s"))                            \
+    F(bool, detect_only, KLY_NONE)                                      \
+    F(bool, blocked, KLY_READ_ONLY)                                     \
+    F(float, blocked_time, KLY_HIDDEN)                                  \
+    F(float, hold_time, KLY_HIDDEN)                                     \
+    F(KlyVec3, held, KLY_HIDDEN)                                        \
+    F(bool, holding, KLY_HIDDEN)
 KLY_COMPONENT(KlyCamDeoccluder, KLY_CAM_DEOCCLUDER_FIELDS)
 
 #define KLY_CAM_STATE_CAM_FIELDS(F)                                     \
@@ -438,7 +480,10 @@ KLY_COMPONENT(KlyStateDrivenCamera, KLY_STATE_DRIVEN_CAMERA_FIELDS)
     F(float, override_weight, KLY_TRANSIENT)                            \
     F(uint32_t, default_hint, KLY_NONE)                                 \
     F(uint32_t, hint, KLY_READ_ONLY)                                    \
-    F(bool, relocate_blend, KLY_NONE)
+    F(bool, relocate_blend, KLY_NONE)                                   \
+    F(uint32_t, hint_pivot, KLY_NONE)                                   \
+    F(float, hint_distance, KLY_UNITS("m"))                             \
+    F(uint64_t, last_target, KLY_READ_ONLY)
 KLY_COMPONENT(KlyCameraBrain, KLY_CAMERA_BRAIN_FIELDS)
 
 /* ---- the system ------------------------------------------------------------------ */

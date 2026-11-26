@@ -309,6 +309,7 @@ static bool frame_for(KlyRuntime *rt, uint32_t width, uint32_t height, KlyRuntim
                       HookCtx *hc) {
     if (!rt->render || !kly_runtime_camera(rt, 0, width, height, cv)) return false;
     memset(f, 0, sizeof *f);
+    rt_zone_recook_poll(rt); /* recooked batches swap in before the frame collects its zones */
     collect_zones(rt, cv, f);
     collect_environments(rt, f);
     f->focus = camera_focus(rt, 0);

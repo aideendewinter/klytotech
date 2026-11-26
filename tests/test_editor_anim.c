@@ -10,6 +10,7 @@
 #include "kly/assets.h"
 #include "kly/ecs.h"
 #include "kly/anim_graph.h"
+#include "kly/camera.h"
 #include "kly/editor_ext.h"
 #include "kly/editor_undo.h"
 #include "kly/graph.h"
@@ -968,5 +969,244 @@ KLY_TEST(editor_anim_camera_gizmos_and_look_through) {
     KLY_REQUIRE(click(&t, "cam.release"));
     KLY_EXPECT_NEAR(t.ed->vp.cam.pos.z, free_pos.z, 1e-4);
     KLY_EXPECT(!kly_editor_anim_look_through(t.ed, 12345));
+    edt_fini(&t);
+}
+
+/* ---- rig setups, clip-local timeline keys, deoccluder and group gizmos ---- */
+
+#define DOOR_GUID 5350631499571921680ull
+#define DOLLY_SPLINE 669051733437656633ull
+
+static void type_text(EdT *t, const char *s) {
+    KlyEvent e = { .type = KLY_EVENT_TEXT_INPUT };
+    snprintf(e.text.text, sizeof e.text.text, "%s", s);
+    kly_editor_feed(t->ed, &e);
+    edt_frames(t, 2);
+}
+
+static const KlyRigSetup *greeter_setup(EdT *t) {
+    const KlyAnimRig *rc = kly_get(kly_editor_ecs(t->ed), kly_entity_by_guid(kly_editor_ecs(t->ed), GREETER_GUID), KlyAnimRig);
+    return rc && rc->setup ? kly_anim_library_setup(kly_editor_anim_library(t->ed), rc->setup) : NULL;
+}
+
+static bool set_spline_and_driver(KlyRigSetup *s, void *user) {
+    KLY_UNUSED(user);
+    if (!s->splines.len || !s->drivers.len) return false;
+    s->splines.data[0] = DOLLY_SPLINE;
+    KlyDriver *d = &s->drivers.data[0];
+    kly_free(d->path);
+    d->path = kly_strdup("bone:Shoulder.loc");
+    d->index = 1;
+    char src[64];
+    snprintf(src, sizeof src, "@%llu:KlyTransform.pos", (unsigned long long)DOOR_GUID);
+    kly_driver_add_var(d, "src", KLY_DVAR_SINGLE, src, NULL, 1, 0);
+    return true;
+}
+
+static int32_t bone_index(EdAnim *a, const char *name) {
+    EdAnimPreview *p = ed_anim_preview(a);
+    return p && p->skel ? kly_skeleton_find(p->skel, name) : -1;
+}
+
+/* The Rig Setup panel: a new setup for the greeter, a follow-path
+ * constraint in the zone frame and a driver reading another entity, built
+ * through the UI with undo; the viewport's preview evaluates them as
+ * Anim.tick would (the entity's world matrix, the setup's spline, the
+ * driver's entity input); the expression shows its compile error live;
+ * saving writes the .kanim. */
+KLY_TEST(editor_anim_rig_setup_panel) {
+    EdT t;
+    edt_init(&t, "anim_rig", 1600, 1400, true);
+    char root[700];
+    jac_root(&t, root, sizeof root);
+    KlyEntity g = open_jac(&t, root);
+    KLY_REQUIRE(g);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    EdAnim *a = ed_anim(t.ed);
+    open_panels(&t, "Rig Setup", NULL);
+    KLY_REQUIRE(click(&t, "rig.new"));
+    uint64_t setup = kly_get(ecs, g, KlyAnimRig)->setup;
+    KLY_REQUIRE(setup != 0 && greeter_setup(&t));
+    KLY_REQUIRE(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_get(ecs, g, KlyAnimRig)->setup, 0);
+    KLY_REQUIRE(kly_editor_redo(t.ed));
+    KLY_EXPECT_EQ_U64(kly_get(ecs, g, KlyAnimRig)->setup, setup);
+    edt_frames(&t, 2);
+    /* a follow-path constraint on the forearm, in the zone frame */
+    KLY_REQUIRE(pick(&t, "rig.add_con_type", "rig.add_con_type.12"));
+    KLY_REQUIRE(click(&t, "rig.add_con"));
+    KLY_REQUIRE(greeter_setup(&t)->constraints.len == 1);
+    KLY_EXPECT_EQ_INT(greeter_setup(&t)->constraints.data[0].type, KLY_CON_FOLLOW_PATH);
+    KLY_REQUIRE(pick(&t, "rig.con.0.owner", "rig.con.0.owner.Forearm"));
+    int32_t fore = bone_index(a, "Forearm"), shoulder = bone_index(a, "Shoulder");
+    KLY_REQUIRE(fore >= 0 && shoulder >= 0);
+    KLY_EXPECT_EQ_INT(greeter_setup(&t)->constraints.data[0].owner, fore);
+    KLY_REQUIRE(click(&t, "rig.con.0.zone"));
+    KLY_EXPECT(greeter_setup(&t)->constraints.data[0].flags & KLY_CON_PATH_ZONE);
+    KLY_REQUIRE(click(&t, "rig.add_spline"));
+    /* a driver, then its spline and variable bindings in one step */
+    KLY_REQUIRE(click(&t, "rig.add_drv"));
+    KLY_REQUIRE(greeter_setup(&t)->drivers.len == 1);
+    KLY_REQUIRE(ed_anim_rig_edit(t.ed, "Bind", set_spline_and_driver, NULL));
+    edt_frames(&t, 3);
+    /* the expression, typed: an incomplete one shows its error, then it compiles */
+    KLY_REQUIRE(click(&t, "rig.drv.0.expr"));
+    edt_key(&t, KLY_KEY_A, KLY_MOD_CTRL);
+    edt_frames(&t, 1);
+    type_text(&t, "src *");
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "rig.drv.0.error", NULL));
+    type_text(&t, " 1 + 0.5");
+    KLY_EXPECT(!kly_editor_ui_find(t.ed, "rig.drv.0.error", NULL));
+    edt_key(&t, KLY_KEY_RETURN, 0);
+    edt_frames(&t, 3);
+    KLY_REQUIRE(greeter_setup(&t)->drivers.len == 1);
+    KLY_EXPECT_STR(greeter_setup(&t)->drivers.data[0].expression, "src * 1 + 0.5");
+    KLY_EXPECT(greeter_setup(&t)->drivers.data[0].valid);
+    edt_shot(&t, "anim_rig_setup");
+    /* the preview: the forearm on the spline's start (zone frame, through the
+     * greeter's world matrix), the shoulder driven by the door's height */
+    EdAnimPreview *p = ed_anim_preview(a);
+    KLY_REQUIRE(p && p->setup);
+    const KlyTransform *gt = kly_get(ecs, g, KlyTransform);
+    KlyMat4 fm = p->models[fore];
+    KlyVec3 want = kly_mat4_mul_point(kly_mat4_inverse(kly_transform_matrix(*gt)), kly_v3(21.0f, 2.6f, 22.0f));
+    KLY_EXPECT(kly_v3_near(kly_v3(fm.m[12], fm.m[13], fm.m[14]), want, 1e-3f));
+    KlyEntity door = kly_entity_by_guid(ecs, DOOR_GUID);
+    KLY_REQUIRE(door);
+    float y0 = kly_get(ecs, door, KlyTransform)->pos.y;
+    KLY_EXPECT_NEAR(p->pose.local[shoulder].pos.y, y0 + 0.5f, 1e-4);
+    kly_get_mut(ecs, door, KlyTransform)->pos.y = y0 + 1.25f;
+    edt_frames(&t, 2);
+    p = ed_anim_preview(a);
+    KLY_EXPECT_NEAR(p->pose.local[shoulder].pos.y, y0 + 1.75f, 1e-4);
+    kly_get_mut(ecs, door, KlyTransform)->pos.y = y0;
+    /* undo the expression, the binding, the driver */
+    uint32_t steps = 0;
+    while (greeter_setup(&t) && greeter_setup(&t)->drivers.len && steps < 8) {
+        KLY_REQUIRE(kly_editor_undo(t.ed));
+        edt_frames(&t, 1);
+        steps++;
+    }
+    KLY_EXPECT(steps >= 3);
+    KLY_EXPECT_EQ_INT(greeter_setup(&t)->constraints.len, 1);
+    for (uint32_t i = 0; i < steps; i++) KLY_REQUIRE(kly_editor_redo(t.ed));
+    edt_frames(&t, 2);
+    KLY_REQUIRE(greeter_setup(&t)->drivers.len == 1);
+    KLY_EXPECT_STR(greeter_setup(&t)->drivers.data[0].expression, "src * 1 + 0.5");
+    /* saved into a .kanim of its own */
+    KLY_REQUIRE(kly_editor_save(t.ed));
+    char path[800];
+    snprintf(path, sizeof path, "%s/assets/anim/rigs/greeter.kanim", root);
+    KLY_REQUIRE(kly_fs_exists(path));
+    size_t n = 0;
+    char *text = kly_fs_read(path, &n);
+    KLY_REQUIRE(text);
+    KLY_EXPECT(strstr(text, "follow_path") != NULL);
+    KLY_EXPECT(strstr(text, "src * 1 + 0.5") != NULL);
+    KLY_EXPECT(strstr(text, "owner=\"Forearm\"") != NULL);
+    kly_free(text);
+    edt_fini(&t);
+}
+
+/* Clip-local property curves are drawn where they play: inside each of the
+ * track's clips (from clip_in, at the clip's speed, every loop pass). */
+static bool add_local_track(KlyTimeline *tl, void *user) {
+    KLY_UNUSED(user);
+    uint32_t k = kly_timeline_add_track(tl, KLY_TRACK_PROPERTY, "Local");
+    KlyTimelineTrack *tr = &tl->tracks.data[k];
+    tr->curves_local = true;
+    tr->guid = DOOR_GUID;
+    KlyChannel *ch = kly_clip_channel(&tr->curves, "KlyTransform.pos", 1);
+    kly_fcurve_insert(&ch->curve, kly_keyframe(0.0f, 0.0f));
+    kly_fcurve_insert(&ch->curve, kly_keyframe(0.5f, 1.0f));
+    KlyTimelineClip c = { .name = "a", .start = 1.0f, .duration = 1.0f, .loop = true };
+    kly_timeline_add_clip(tl, k, &c);
+    c.name = "b", c.start = 3.0f, c.duration = 0.5f, c.clip_in = 0.25f, c.loop = false;
+    kly_timeline_add_clip(tl, k, &c);
+    return true;
+}
+
+KLY_TEST(editor_anim_timeline_draws_clip_local_keys_where_they_play) {
+    EdT t;
+    edt_init(&t, "anim_tl_local", 1600, 1400, true);
+    char root[700];
+    jac_root(&t, root, sizeof root);
+    open_jac(&t, root);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    kly_editor_select(t.ed, kly_entity_by_guid(ecs, INTRO_DIRECTOR));
+    open_panels(&t, "Timeline", NULL);
+    KLY_REQUIRE(kly_editor_timeline_edit(t.ed, "Add local track", add_local_track, NULL));
+    edt_frames(&t, 3);
+    const KlyTimeline *tl = kly_editor_timeline(t.ed);
+    uint32_t tr = tl->tracks.len - 1;
+    float at[8];
+    /* clip a loops a 0.5 s curve over 1 s from t = 1: keys at 1, 1.5 and 2; clip b
+     * starts 0.25 s in: the key at 0.5 plays at 3.25 */
+    uint32_t n = kly_timeline_key_times(&tl->tracks.data[tr], 0.0f, at, 8);
+    KLY_REQUIRE(n == 3);
+    KLY_EXPECT_NEAR(at[0], 1.0, 1e-5);
+    KLY_EXPECT_NEAR(at[1], 1.5, 1e-5);
+    KLY_EXPECT_NEAR(at[2], 2.0, 1e-5);
+    n = kly_timeline_key_times(&tl->tracks.data[tr], 0.5f, at, 8);
+    KLY_REQUIRE(n == 4);
+    KLY_EXPECT_NEAR(at[3], 3.25, 1e-5);
+    /* drawn there: the diamond anchors sit on the lane at those times */
+    EdAnim *a = ed_anim(t.ed);
+    KlyEditorRect r;
+    uint32_t found = 0;
+    for (uint32_t k = 0; k < 16; k++) {
+        char an[64];
+        snprintf(an, sizeof an, "tl.key.%u.%u", tr, k);
+        if (!kly_editor_ui_find(t.ed, an, &r)) break;
+        float tt = ed_tv_t(&a->tl.tv, r.x + r.w * 0.5f);
+        bool known = fabsf(tt - 1.0f) < 0.02f || fabsf(tt - 1.5f) < 0.02f || fabsf(tt - 2.0f) < 0.02f || fabsf(tt - 3.25f) < 0.02f;
+        KLY_EXPECT(known);
+        found++;
+    }
+    KLY_EXPECT_EQ_INT(found, 7); /* key 0 three times in a; key 0.5 three times in a and once in b */
+    edt_shot(&t, "anim_timeline_local_keys");
+    edt_fini(&t);
+}
+
+/* Camera gizmos show a deoccluder's cast and its strategy's probes, and a
+ * group-framing camera's group bounds. */
+KLY_TEST(editor_anim_camera_gizmos_deoccluder_and_group) {
+    EdT t;
+    edt_init(&t, "anim_cam_deo", 1600, 1400, true);
+    char root[700];
+    jac_root(&t, root, sizeof root);
+    open_jac(&t, root);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    t.ed->vp.cam.pos = kly_v3(14.0f, 6.0f, 30.0f);
+    t.ed->vp.cam.pitch = -0.35f;
+    open_panels(&t, "Cameras", NULL);
+    /* a camera looking at the greeter with a deoccluder going around at the same distance */
+    KlyEntity cam = kly_editor_create_entity(t.ed, "deo_cam", kly_v3(14, 2, 20));
+    KlyVirtualCamera *vc = kly_ensure(ecs, cam, KlyVirtualCamera);
+    vc->look_at = GREETER_GUID;
+    KlyCamDeoccluder *d = kly_ensure(ecs, cam, KlyCamDeoccluder);
+    d->strategy = KLY_CAM_DEOCCLUDE_PRESERVE_DISTANCE;
+    d->attempts = 4;
+    d->min_target_distance = 0.5f;
+    /* a group camera framing the greeter and the door */
+    KlyEntity grp = kly_editor_create_entity(t.ed, "group", kly_v3(12, 1, 12));
+    KlyCamTargetGroup *tg = kly_ensure(ecs, grp, KlyCamTargetGroup);
+    kly_vec_push(&tg->members, ((KlyCamGroupMember){ GREETER_GUID, 1.0f, 0.5f }));
+    kly_vec_push(&tg->members, ((KlyCamGroupMember){ DOOR_GUID, 1.0f, 1.0f }));
+    uint64_t group_guid = kly_entity_guid(ecs, grp);
+    KlyEntity gcam = kly_editor_create_entity(t.ed, "group_cam", kly_v3(8, 3, 22));
+    kly_ensure(ecs, gcam, KlyVirtualCamera)->look_at = group_guid;
+    kly_ensure(ecs, gcam, KlyCamGroupFraming);
+    edt_frames(&t, 3);
+    EdAnim *a = ed_anim(t.ed);
+    KLY_EXPECT_EQ_INT(a->cam.deoccluders, 1);
+    /* 4 yaw steps each way, plus the rising pitch steps */
+    KLY_EXPECT(a->cam.deo_probes >= 8 && a->cam.deo_probes <= 12);
+    KLY_EXPECT_EQ_INT(a->cam.group_boxes, 1);
+    edt_shot(&t, "anim_camera_deoccluder_group");
+    /* pull forward probes nothing around */
+    kly_get_mut(ecs, cam, KlyCamDeoccluder)->strategy = KLY_CAM_DEOCCLUDE_PULL_FORWARD;
+    edt_frames(&t, 2);
+    KLY_EXPECT_EQ_INT(a->cam.deo_probes, 0);
     edt_fini(&t);
 }

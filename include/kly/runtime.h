@@ -761,8 +761,13 @@ typedef struct KlyRuntimeRenderStats {
      * how many times such a zone was cooked (members joining or leaving) */
     uint32_t mover_groups, mover_cooks;
     uint32_t shaders_compiling; /* shader graphs compiling in the background */
-    /* batched static meshes hidden by KlyVisibility in the last frame */
-    uint32_t static_hidden;
+    /* batched static meshes hidden by KlyVisibility in the last frame, and
+     * those of them actually skipped (an instance of their own was found;
+     * a merged one stays drawn until its zone's recook lands) */
+    uint32_t static_hidden, static_hidden_instanced;
+    /* zone batches recooked so far so a hidden single-use mesh gets an
+     * instance of its own (one wasn't cooked hideable), and those pending */
+    uint32_t static_recooks, static_recooks_pending;
     /* Presentation into KlyRuntimeDesc.window (all 0 without a swapchain):
      * its size and whether it presents with vsync (FIFO). */
     bool swapchain;
