@@ -1226,3 +1226,81 @@ KLY_TEST(shader_graph_hlod_atlas_bakes_vertex_colours_uv1_and_shaders) {
     kly_renderer_destroy(r);
     gpu_done(rhi);
 }
+
+/* Terrain layers keep their shading model: an unlit layer covering the
+ * terrain shows its colour as it is (no sun, no highlight), and a toon
+ * layer shades in bands like a toon mesh (its lit value differs from the
+ * same surface shaded PBR, which falls between two bands). */
+static float terrain_layer_lum(KlyRhi *rhi, KlyRenderer *r, const char *master, float bands, Rgba8 *img) {
+    SgEnv e = sg_env();
+    KlyGraph *g = kly_graph_create(e.type);
+    KlyGraphId out = sg_add(g, master, 400, 0);
+    bool unlit = strcmp(master, "output.unlit") == 0;
+    if (unlit) {
+        sg_set4(&e, g, out, "color", 0.1f, 0.6f, 0.3f, 1);
+    } else {
+        /* a normal leaning from the overhead sun: N.L = 0.7, between toon bands */
+        KlyGraphId pn = sg_add(g, "const.vec3", 0, 0);
+        sg_set3(&e, g, pn, "value", 0.7141428f, 0.7f, 0);
+        sg_link(g, pn, "out", out, "normal");
+        sg_setf(&e, g, out, "normal_space", 1);
+        sg_set4(&e, g, out, "base_color", 0.8f, 0.8f, 0.8f, 1);
+        sg_setf(&e, g, out, "roughness", 1.0f);
+        if (strcmp(master, "output.toon") == 0) {
+            sg_setf(&e, g, out, "bands", bands); /* below 2: smooth */
+            sg_setf(&e, g, out, "wrap", 0.0f);
+        }
+    }
+    Compiled c;
+    float l = -1;
+    if (compile_graph(r, g, 975 + (uint32_t)bands + (unlit ? 7u : 0u), &c)) {
+        KlyMaterialDesc d = graph_desc(rhi, &c);
+        KlyBuffer table = kly_renderer_material_table(r, &d, 1);
+        KlyTerrainSettings s = kly_terrain_settings_default();
+        s.resolution = 33;
+        s.layer_count = 1;
+        s.layers[0].color = kly_v4(0.8f, 0.8f, 0.8f, 1);
+        s.layers[0].detail = 0;
+        KlyTerrain *t = kly_terrain_create(&(KlyTerrainDesc){ .settings = &s });
+        kly_terrain_tile_create(t, kly_terrain_column(0, 0), 0.0);
+        KlyTerrainRenderer *tr = kly_terrain_renderer_create(rhi, KLY_RENDER_HDR_FORMAT, 0);
+        KlyTerrainLayerMaterial lm = { .layer = 0, .pipeline = kly_renderer_terrain_layer_pipeline(r, c.handle),
+                                       .materials = kly_rhi_buffer_bindless(rhi, table), .sampler = kly_renderer_draw_sampler(r),
+                                       .textures = KLY_BINDLESS_NONE };
+        TerrainHook h = { tr, t, kly_dv3(64, 60, 64), &lm, 1 };
+        render_terrain(rhi, r, &h, img);
+        Rgba8 px = img[(H / 2) * W + W / 2];
+        l = unlit ? (float)px.g : lum(px);
+        if (unlit) fprintf(stderr, "    unlit terrain layer: %d %d %d\n", px.r, px.g, px.b);
+        kly_terrain_renderer_release(tr, t);
+        kly_terrain_renderer_destroy(tr);
+        kly_terrain_destroy(t);
+        kly_rhi_buffer_destroy(rhi, table);
+        compiled_free(rhi, &c);
+    }
+    kly_graph_destroy(g);
+    sg_env_free(&e);
+    return l;
+}
+
+KLY_TEST(shader_graph_terrain_layers_keep_toon_and_unlit_shading) {
+    if (!have_slangc()) return;
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    Rgba8 *img = KLY_NEW_ARRAY(Rgba8, W * H);
+    float pbr = terrain_layer_lum(rhi, r, "output.toon", 1, img); /* smooth toon */
+    float toon2 = terrain_layer_lum(rhi, r, "output.toon", 2, img);
+    float green = terrain_layer_lum(rhi, r, "output.unlit", 0, img);
+    Rgba8 c = img[(H / 2) * W + W / 2];
+    fprintf(stderr, "    terrain shading: smooth %.0f, toon (2 bands) %.0f\n", (double)pbr, (double)toon2);
+    KLY_EXPECT(pbr > 0 && toon2 >= 0);
+    KLY_EXPECT(fabsf(toon2 - pbr) > 6); /* banded: not the smooth value */
+    /* unlit: the colour itself (0.1, 0.6, 0.3 linear, through the display transform), green over red and blue */
+    KLY_EXPECT(green > 60);
+    KLY_EXPECT(c.g > c.r + 40 && c.g > c.b + 20);
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(rhi), 0);
+    kly_free(img);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}
