@@ -23,6 +23,15 @@
  * rigid pose riding the head), against the hair capsules moved by their
  * bones; the bones are then turned onto the simulated points.
  *
+ * Live shapes. A live shape morph moves the mesh, never the bones, so the
+ * bake gives each live target the change it makes to the strand rig's rest
+ * and to every collider (KlyCharMorph.joint_deltas, collider_deltas); the
+ * styled shape, the segment lengths, the hair and arm capsules and the
+ * legs' cones are the bake's plus those deltas times the live weights
+ * (set_morph_weights), and each bone's rest segment includes them (the
+ * mesh's strand vertices carry the same deltas as morphs), so the hair
+ * follows a fuller body as a re-bake would.
+ *
  * Deterministic: fixed passes, only +, -, *, /, sqrt and the module's own
  * sin/cos. */
 #include "character_internal.h"
@@ -37,14 +46,25 @@
 
 #define SEC_MAX_STRANDS 32
 #define SEC_MAX_COLLIDERS 16
+#define SEC_MAX_BAKE_COLLIDERS 32
 
 typedef struct SecStrand {
     uint32_t first, count; /* bones */
     float radius, stiffness;
     float len[HAIR_BONES];
-    KlyVec3 tail_bake;     /* the last bone's tip, bake space */
+    /* the styled shape: bone heads and the last tip (q[count]), and the
+     * bones' tails, bake space; the bake's and blended with live shapes */
+    KlyVec3 q0[HAIR_BONES + 1], t0[HAIR_BONES], q[HAIR_BONES + 1], t[HAIR_BONES];
     KlyVec3 p[HAIR_BONES + 1], prev[HAIR_BONES + 1];
 } SecStrand;
+
+/* A live shape morph that moves the strand rig or the colliders. */
+typedef struct SecShape {
+    uint32_t morph; /* in the bake's morphs */
+    float w;
+    KlyVec3 *dq, *dt;   /* per strand: count + 1 head/tip deltas, count tail deltas (NULL: none) */
+    KlyCharCollider *dc; /* per bake collider (NULL: none) */
+} SecShape;
 
 struct KlyCharSecondary {
     KlyCharSecondaryDesc desc;
@@ -61,7 +81,70 @@ struct KlyCharSecondary {
     float press;           /* last step: how hard the legs pressed (0..1) */
     bool reseat;           /* the hair was taken from another bake: move it onto this one's roots */
     bool legs, feet, started;
+    /* the bake's colliders and the live shapes that move them or the rig */
+    KlyCharCollider col0[SEC_MAX_BAKE_COLLIDERS];
+    uint32_t col0_count;
+    SecShape *shapes;
+    uint32_t shape_count, morph_count;
 };
+
+/* Hair and arm colliders, and the legs' radii, from the colliders. */
+static void use_colliders(KlyCharSecondary *s, const KlyCharCollider *cols, uint32_t n) {
+    bool have[2][4] = { { false } };
+    s->collider_count = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const KlyCharCollider *c = &cols[i];
+        if ((c->kind == KLY_CHAR_COLLIDER_HAIR || c->kind == KLY_CHAR_COLLIDER_ARM) && s->collider_count < SEC_MAX_COLLIDERS &&
+            c->joint >= 0 && (uint32_t)c->joint < s->joint_count)
+            s->colliders[s->collider_count++] = *c;
+        if (c->kind == KLY_CHAR_COLLIDER_LEG) {
+            int side = c->joint >= J_UPLEG_R && c->joint <= J_TOE_R ? 1 : c->joint >= J_UPLEG_L && c->joint <= J_TOE_L ? 0 : -1;
+            if (side < 0) continue;
+            int seg = c->joint - (side ? J_UPLEG_R : J_UPLEG_L);
+            s->leg_r[side][seg][0] = c->ra, s->leg_r[side][seg][1] = c->rb;
+            if (seg == 3) s->toe_tip[side] = c->b;
+            have[side][seg] = true;
+        }
+    }
+    s->legs = have[0][0] && have[0][1] && have[1][0] && have[1][1];
+    s->feet = s->legs && have[0][2] && have[0][3] && have[1][2] && have[1][3];
+}
+
+/* The styled shape, segment lengths and colliders at the current live
+ * weights: the bake's plus each shape's deltas times its weight, summed in
+ * shape order (the bake's when every weight is 0). */
+static void blend(KlyCharSecondary *s) {
+    for (uint32_t i = 0; i < s->strand_count; ++i) {
+        SecStrand *st = &s->strands[i];
+        memcpy(st->q, st->q0, sizeof st->q);
+        memcpy(st->t, st->t0, sizeof st->t);
+    }
+    KlyCharCollider cols[SEC_MAX_BAKE_COLLIDERS];
+    memcpy(cols, s->col0, sizeof(KlyCharCollider) * s->col0_count);
+    for (uint32_t m = 0; m < s->shape_count; ++m) {
+        const SecShape *sh = &s->shapes[m];
+        if (sh->w == 0) continue;
+        uint32_t at = 0;
+        for (uint32_t i = 0; sh->dq && i < s->strand_count; ++i) {
+            SecStrand *st = &s->strands[i];
+            for (uint32_t k = 0; k <= st->count; ++k) st->q[k] = kly_v3_add(st->q[k], kly_v3_scale(sh->dq[at + k], sh->w));
+            for (uint32_t k = 0; k < st->count; ++k) st->t[k] = kly_v3_add(st->t[k], kly_v3_scale(sh->dt[at + k], sh->w));
+            at += st->count + 1;
+        }
+        for (uint32_t c = 0; sh->dc && c < s->col0_count; ++c) {
+            const KlyCharCollider *d = &sh->dc[c];
+            cols[c].a = kly_v3_add(cols[c].a, kly_v3_scale(d->a, sh->w));
+            cols[c].b = kly_v3_add(cols[c].b, kly_v3_scale(d->b, sh->w));
+            cols[c].ra += d->ra * sh->w;
+            cols[c].rb += d->rb * sh->w;
+        }
+    }
+    for (uint32_t i = 0; i < s->strand_count; ++i) {
+        SecStrand *st = &s->strands[i];
+        for (uint32_t k = 0; k < st->count; ++k) st->len[k] = kly_v3_len(st->t[k]);
+    }
+    use_colliders(s, cols, s->col0_count);
+}
 
 KlyCharSecondary *kly_char_secondary_create(const KlyCharBake *b, KlyCharRest rest, const KlyCharSecondaryDesc *desc) {
     if (!b || b->joint_count < J_COUNT) return NULL;
@@ -77,6 +160,7 @@ KlyCharSecondary *kly_char_secondary_create(const KlyCharBake *b, KlyCharRest re
                        ? kly_mat4_inverse(kly_mat4_trs(cj->position, kly_char_rest_rotation(b, j, rest), kly_v3(1, 1, 1)))
                        : cj->inverse_bind;
     }
+    uint32_t npts = 0;
     for (uint32_t i = 0; i < b->strand_count && s->strand_count < SEC_MAX_STRANDS; ++i) {
         const KlyCharStrand *st = &b->strands[i];
         if (st->joint_count < 1 || st->joint_count > HAIR_BONES || st->first_joint + st->joint_count > b->joint_count) continue;
@@ -84,35 +168,76 @@ KlyCharSecondary *kly_char_secondary_create(const KlyCharBake *b, KlyCharRest re
         ss->first = st->first_joint, ss->count = st->joint_count, ss->radius = st->radius, ss->stiffness = st->stiffness;
         for (uint32_t k = 0; k < st->joint_count; ++k) {
             const KlyCharJoint *cj = &b->joints_desc[st->first_joint + k];
-            ss->len[k] = kly_v3_len(cj->tail);
+            ss->q0[k] = cj->position;
+            ss->t0[k] = cj->tail;
         }
         const KlyCharJoint *last = &b->joints_desc[st->first_joint + st->joint_count - 1];
-        ss->tail_bake = kly_v3_add(last->position, last->tail);
+        ss->q0[st->joint_count] = kly_v3_add(last->position, last->tail);
+        npts += st->joint_count + 1;
     }
-    bool have[2][4] = { { false } };
-    for (uint32_t i = 0; i < b->collider_count; ++i) {
-        const KlyCharCollider *c = &b->colliders[i];
-        if ((c->kind == KLY_CHAR_COLLIDER_HAIR || c->kind == KLY_CHAR_COLLIDER_ARM) && s->collider_count < SEC_MAX_COLLIDERS &&
-            c->joint >= 0 && (uint32_t)c->joint < b->joint_count)
-            s->colliders[s->collider_count++] = *c;
-        if (c->kind == KLY_CHAR_COLLIDER_LEG) {
-            int side = c->joint >= J_UPLEG_R && c->joint <= J_TOE_R ? 1 : c->joint >= J_UPLEG_L && c->joint <= J_TOE_L ? 0 : -1;
-            if (side < 0) continue;
-            int seg = c->joint - (side ? J_UPLEG_R : J_UPLEG_L);
-            s->leg_r[side][seg][0] = c->ra, s->leg_r[side][seg][1] = c->rb;
-            if (seg == 3) s->toe_tip[side] = c->b;
-            have[side][seg] = true;
+    s->col0_count = b->collider_count < SEC_MAX_BAKE_COLLIDERS ? b->collider_count : SEC_MAX_BAKE_COLLIDERS;
+    memcpy(s->col0, b->colliders, sizeof(KlyCharCollider) * s->col0_count);
+    /* the live shapes that move the rig or the colliders, at the bake's weights */
+    s->morph_count = b->morph_count;
+    for (uint32_t m = 0; m < b->morph_count; ++m) s->shape_count += b->morphs[m].joint_deltas || b->morphs[m].collider_deltas;
+    if (s->shape_count) {
+        s->shapes = kly_alloc(sizeof(SecShape) * s->shape_count);
+        uint32_t n = 0;
+        for (uint32_t m = 0; m < b->morph_count; ++m) {
+            const KlyCharMorph *mo = &b->morphs[m];
+            if (!mo->joint_deltas && !mo->collider_deltas) continue;
+            SecShape *sh = &s->shapes[n++];
+            memset(sh, 0, sizeof *sh);
+            sh->morph = m;
+            sh->w = mo->weight;
+            if (mo->joint_deltas && npts) {
+                sh->dq = kly_alloc(sizeof(KlyVec3) * 2 * npts);
+                sh->dt = sh->dq + npts;
+                uint32_t at = 0;
+                for (uint32_t i = 0; i < s->strand_count; ++i) {
+                    const SecStrand *st = &s->strands[i];
+                    for (uint32_t k = 0; k < st->count; ++k) {
+                        sh->dq[at + k] = mo->joint_deltas[st->first + k];
+                        sh->dt[at + k] = mo->tail_deltas[st->first + k];
+                    }
+                    uint32_t last = st->first + st->count - 1;
+                    sh->dq[at + st->count] = kly_v3_add(mo->joint_deltas[last], mo->tail_deltas[last]);
+                    sh->dt[at + st->count] = kly_v3(0, 0, 0);
+                    at += st->count + 1;
+                }
+            }
+            if (mo->collider_deltas && s->col0_count) {
+                sh->dc = kly_alloc(sizeof(KlyCharCollider) * s->col0_count);
+                memcpy(sh->dc, mo->collider_deltas, sizeof(KlyCharCollider) * s->col0_count);
+            }
         }
     }
-    s->legs = have[0][0] && have[0][1] && have[1][0] && have[1][1];
-    s->feet = s->legs && have[0][2] && have[0][3] && have[1][2] && have[1][3];
+    blend(s);
     s->ankle_rest_y = b->joints_desc[J_FOOT_L].position.y;
     s->scale = kly_v3_len(kly_v3_sub(b->joints_desc[J_HEAD].position, b->joints_desc[J_FOOT_L].position));
     return s;
 }
 
+bool kly_char_secondary_set_morph_weights(KlyCharSecondary *s, const float *weights, uint32_t count) {
+    if (!s || !weights) return false;
+    bool changed = false;
+    for (uint32_t m = 0; m < s->shape_count; ++m) {
+        SecShape *sh = &s->shapes[m];
+        if (sh->morph >= count || sh->w == weights[sh->morph]) continue;
+        sh->w = weights[sh->morph];
+        changed = true;
+    }
+    if (changed) blend(s);
+    return changed;
+}
+
 void kly_char_secondary_destroy(KlyCharSecondary *s) {
     if (!s) return;
+    for (uint32_t m = 0; m < s->shape_count; ++m) {
+        kly_free(s->shapes[m].dq);
+        kly_free(s->shapes[m].dc);
+    }
+    kly_free(s->shapes);
     kly_free(s->ib);
     kly_free(s->parent);
     kly_free(s);
@@ -417,15 +542,20 @@ uint32_t kly_char_secondary_step(KlyCharSecondary *s, KlyMat4 *models, uint32_t 
     for (uint32_t i = 0; i < s->strand_count; ++i) {
         SecStrand *st = &s->strands[i];
         uint32_t np = st->count + 1;
-        /* the styled shape riding the head: bone heads and the last tip */
+        /* the styled shape riding the head: each bone's skinning matrix on
+         * its rest head (the last bone's on the tip), the rest blended with
+         * the live shapes like the mesh */
+        KlyMat4 skin[HAIR_BONES], orig[HAIR_BONES];
         KlyVec3 tgt[HAIR_BONES + 1];
         float len[HAIR_BONES];
         for (uint32_t k = 0; k < st->count; ++k) {
-            tgt[k] = xform(world, mat_pos(models[st->first + k]));
+            uint32_t j = st->first + k;
+            orig[k] = models[j];
+            skin[k] = kly_mat4_mul(models[j], s->ib[j]);
+            tgt[k] = xform(world, xform(skin[k], st->q[k]));
             len[k] = st->len[k] * wscale;
         }
-        uint32_t last = st->first + st->count - 1;
-        tgt[st->count] = xform(kly_mat4_mul(world, kly_mat4_mul(models[last], s->ib[last])), st->tail_bake);
+        tgt[st->count] = xform(world, xform(skin[st->count - 1], st->q[st->count]));
         prm.radius = st->radius * wscale;
         prm.stiffness = st->stiffness > 0 ? st->stiffness : s->desc.stiffness > 0 ? s->desc.stiffness : 0.06f;
         if (s->started && s->reseat) {
@@ -435,18 +565,22 @@ uint32_t kly_char_secondary_step(KlyCharSecondary *s, KlyMat4 *models, uint32_t 
         }
         if (!s->started) kly_chain_reset(st->p, st->prev, len, np, tgt, &prm, cc, s->collider_count);
         else kly_chain_step(st->p, st->prev, len, np, tgt[0], tgt, grav, &prm, cc, s->collider_count);
-        /* bones onto the points, root first (children follow their parent) */
+        /* bones onto the points, root first: each bone's rest segment (its
+         * head and the next one's, live shapes blended in, which the mesh's
+         * strand vertices are deformed with) turned onto the simulated
+         * segment, its head where the bone before puts it */
+        KlyVec3 head = xform(skin[0], st->q[0]);
         for (uint32_t k = 0; k < st->count; ++k) {
             uint32_t j = st->first + k;
-            KlyVec3 head = mat_pos(models[j]);
-            KlyVec3 tip = k + 1 < st->count ? mat_pos(models[j + 1]) : xform(kly_mat4_mul(models[j], s->ib[j]), st->tail_bake);
+            KlyVec3 h0 = xform(skin[k], st->q[k]), t0 = xform(skin[k], st->q[k + 1]);
             KlyVec3 want = kly_v3_sub(xform(inv_world, st->p[k + 1]), xform(inv_world, st->p[k]));
-            KlyVec3 have = kly_v3_sub(tip, head);
-            if (kly_v3_len2(want) < 1e-14f || kly_v3_len2(have) < 1e-14f) continue;
-            KlyQuat q = cm_quat_between(kly_v3_norm(have), kly_v3_norm(want));
-            if (q.x == 0 && q.y == 0 && q.z == 0) continue;
-            turn_subtree(s, models, n, j, about(head, q));
-            changed |= KLY_CHAR_SECONDARY_HAIR;
+            KlyVec3 have = kly_v3_sub(t0, h0);
+            KlyQuat q = kly_quat_identity();
+            if (kly_v3_len2(want) >= 1e-14f && kly_v3_len2(have) >= 1e-14f) q = cm_quat_between(kly_v3_norm(have), kly_v3_norm(want));
+            KlyMat4 m = kly_mat4_mul(kly_mat4_translate(head), kly_mat4_mul(kly_mat4_from_quat(q), kly_mat4_translate(kly_v3_neg(h0))));
+            models[j] = kly_mat4_mul(m, orig[k]);
+            head = xform(m, t0);
+            if (memcmp(&models[j], &orig[k], sizeof(KlyMat4)) != 0) changed |= KLY_CHAR_SECONDARY_HAIR;
         }
     }
     s->started = true;

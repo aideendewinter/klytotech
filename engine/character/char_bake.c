@@ -149,7 +149,17 @@ struct KlyCharBaker {
     KlyCharBakeOptions opt_prev;
     uint32_t tex_prev;
     KlyJobSystem *jobs; /* optional: stages run on its threads, same bytes */
+    /* live shapes and the hair rig (live_rigs) */
+    uint32_t strand_part_first, strand_part_count; /* the strand parts in parts */
+    uint32_t strand_v0, strand_vn;                 /* and their output vertices */
+    struct LiveRig *lrig;      /* per live target, in target order */
+    uint32_t lrig_count, lrig_cap;
+    int32_t *lrig_of;          /* target -> lrig index, -1 = not live */
+    struct LiveRigScratch *lrs; /* per chunk */
+    uint32_t lrs_count;
 };
+
+static void live_rig_free(KlyCharBaker *bk);
 
 typedef struct MorphCache {
     KlyVec(uint32_t) ring;
@@ -382,6 +392,7 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     kly_free(bk->leg_side);
     kly_free(bk->vpart);
     hair_rig_free(&bk->rig);
+    live_rig_free(bk);
     kly_vec_free(&bk->hair_px);
     attach_free(&bk->hair);
     attach_free(&bk->facial);
@@ -996,6 +1007,193 @@ static void live_garment_corrective(KlyCharBaker *bk, MorphScratch *ms, const ui
     kly_free(nw);
 }
 
+/* ---- live shapes and the hair rig ----
+ *
+ * A live shape morph moves the body's vertices on the GPU, never its
+ * bones, so the hair rig (guides pushed out of the body's colliders at
+ * rest) and the colliders the hair simulation runs against would stay
+ * those of the rest body. For each live target the bake measures them
+ * again on the body displaced by the target at full weight (as its morph
+ * moves the body, the legs' mid-plane contact included): the colliders
+ * (body_colliders) and the strand rig with its strips (hair_rig_eval), the
+ * functions a re-bake runs. The differences are the target's joint, tail
+ * and collider deltas (KlyCharMorph) and its strand vertices' morph
+ * deltas, so the cards' rest follows the guides the way a re-bake's do;
+ * the secondary motion blends the deltas with the live weights. Each
+ * target is measured on its own (any number of workers gives the same
+ * bytes). */
+typedef struct LiveRig {
+    KlyVec3 *joints;            /* joint_count position deltas, then joint_count tail deltas */
+    KlyCharCollider *colliders; /* ncol deltas */
+    KlyVec3 *strand_v;          /* the strand parts' vertices' deltas (when `strands`) */
+    uint32_t joint_cap, col_cap, strand_cap;
+    bool any_joint, any_col, strands;
+} LiveRig;
+
+typedef struct LiveRigScratch {
+    KlyVec3 *pos; /* the rest body, displaced by one target at a time */
+    uint32_t nv;
+    KlyCharCollider col[BAKE_COLLIDER_MAX];
+    HairJoint hj[BAKE_JOINT_MAX - J_COUNT];
+    CharPartVec parts;
+} LiveRigScratch;
+
+static void live_rig_free(KlyCharBaker *bk) {
+    for (uint32_t i = 0; i < bk->lrig_cap; ++i) {
+        kly_free(bk->lrig[i].joints);
+        kly_free(bk->lrig[i].colliders);
+        kly_free(bk->lrig[i].strand_v);
+    }
+    kly_free(bk->lrig);
+    kly_free(bk->lrig_of);
+    for (uint32_t c = 0; c < bk->lrs_count; ++c) {
+        LiveRigScratch *x = &bk->lrs[c];
+        kly_free(x->pos);
+        for (uint32_t i = 0; i < x->parts.len; ++i) part_free(&x->parts.data[i]);
+        kly_vec_free(&x->parts);
+    }
+    kly_free(bk->lrs);
+}
+
+static bool v3_zero(KlyVec3 v) { return v.x == 0 && v.y == 0 && v.z == 0; }
+
+/* One live target (b->targets[t]) into lr. */
+static void live_rig_target(KlyCharBaker *bk, LiveRigScratch *x, uint32_t t, LiveRig *lr, uint32_t strand_vn) {
+    const CharBase *b = bk->b;
+    const CharTarget *tg = &b->targets[t];
+    float S = bk->scale;
+    uint32_t nj = bk->joint_count, ncol = bk->ncol;
+    memset(lr->joints, 0, sizeof(KlyVec3) * 2 * nj);
+    memset(lr->colliders, 0, sizeof(KlyCharCollider) * ncol);
+    lr->any_joint = lr->any_col = lr->strands = false;
+    bool head = false;
+    for (uint32_t i = 0; i < tg->count; ++i) {
+        uint32_t v = b->t_idx.data[tg->first + i];
+        KlyVec3 d = kly_v3_scale(b->t_d.data[tg->first + i], S), p = kly_v3_add(bk->pw[v], d);
+        if (bk->leg_side[v]) p.x = leg_contact_x(bk->pu[v].x * S + d.x, bk->leg_side[v], S);
+        x->pos[v] = p;
+        head = head || bk->vpart[v] == G_HEAD;
+    }
+    KlyVec3 land[L_COUNT];
+    for (int l = 0; l < L_COUNT; ++l) land[l] = kly_v3_add(bk->lw[l], kly_v3_scale(tg->dl[l], S));
+    CharPose ps = { b, x->pos, bk->nw, bk->jw, land, bk->eu * S, S };
+    uint32_t n = body_colliders(b, &ps, bk->vpart, x->col, BAKE_COLLIDER_MAX);
+    bool hair_cols = false;
+    for (uint32_t c = 0; c < n && c < ncol; ++c) {
+        const KlyCharCollider *o = &bk->o_col[c], *m = &x->col[c];
+        KlyCharCollider d = { 0, 0, kly_v3_sub(m->a, o->a), kly_v3_sub(m->b, o->b), m->ra - o->ra, m->rb - o->rb };
+        if (v3_zero(d.a) && v3_zero(d.b) && d.ra == 0 && d.rb == 0) continue;
+        lr->colliders[c] = d;
+        lr->any_col = true;
+        hair_cols = hair_cols || o->kind == KLY_CHAR_COLLIDER_HAIR;
+    }
+    /* the strand rig: its roots sit on the head, it rests on the hair
+     * colliders and its cards face away from the head's centre; else
+     * nothing it reads moved, and the strand vertices keep following their
+     * roots (build_morph's bound path) */
+    lr->strands = bk->rig_ok && bk->strand_part_count && (head || hair_cols || !v3_zero(tg->dl[L_HEAD_CENTER]));
+    if (lr->strands) {
+        for (uint32_t i = 0; i < x->parts.len; ++i) part_free(&x->parts.data[i]);
+        kly_vec_clear(&x->parts);
+        hair_rig_eval(&bk->rig, &ps, x->col, n, J_COUNT, x->hj, &x->parts);
+        for (uint32_t h = 0; h + J_COUNT < nj; ++h) {
+            KlyVec3 dp = kly_v3_sub(x->hj[h].pos, bk->hj[h].pos), dt = kly_v3_sub(x->hj[h].tail, bk->hj[h].tail);
+            lr->joints[J_COUNT + h] = dp;
+            lr->joints[nj + J_COUNT + h] = dt;
+            lr->any_joint = lr->any_joint || !v3_zero(dp) || !v3_zero(dt);
+        }
+        if (lr->strand_cap < strand_vn || !lr->strand_v) {
+            kly_free(lr->strand_v);
+            lr->strand_cap = strand_vn ? strand_vn : 1;
+            lr->strand_v = kly_alloc(sizeof(KlyVec3) * lr->strand_cap);
+        }
+        uint32_t o = 0;
+        for (uint32_t k = 0; k < bk->strand_part_count && k < x->parts.len; ++k) {
+            const CharPart *was = &bk->parts.data[bk->strand_part_first + k], *now = &x->parts.data[k];
+            for (uint32_t i = 0; i < was->p.len && i < now->p.len && o < strand_vn; ++i, ++o)
+                lr->strand_v[o] = kly_v3_sub(now->p.data[i], was->p.data[i]);
+        }
+        for (; o < strand_vn; ++o) lr->strand_v[o] = kly_v3(0, 0, 0);
+    }
+    /* the scratch body back at rest for the next target */
+    for (uint32_t i = 0; i < tg->count; ++i) {
+        uint32_t v = b->t_idx.data[tg->first + i];
+        x->pos[v] = bk->pw[v];
+    }
+}
+
+typedef struct LiveRigJob {
+    KlyCharBaker *bk;
+    const uint32_t *targets;
+    uint32_t n, nchunks, strand_vn;
+} LiveRigJob;
+
+static void live_rig_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    LiveRigJob *j = ctx;
+    KLY_UNUSED(begin);
+    KLY_UNUSED(end);
+    for (uint32_t i = chunk; i < j->n; i += j->nchunks)
+        live_rig_target(j->bk, &j->bk->lrs[chunk], j->targets[i], &j->bk->lrig[i], j->strand_vn);
+}
+
+/* Every live target's deltas (bk->lrig in target order, bk->lrig_of), on
+ * the workers when there are some. strand_vn: the strand parts' vertices. */
+static void live_rigs(KlyCharBaker *bk, uint32_t strand_vn) {
+    const CharBase *b = bk->b;
+    kly_free(bk->lrig_of);
+    bk->lrig_of = kly_alloc(sizeof(int32_t) * (bk->ntt ? bk->ntt : 1));
+    KlyVec(uint32_t) targets = { 0 };
+    for (uint32_t t = 0; t < bk->ntt; ++t) {
+        bk->lrig_of[t] = bk->live[t] ? (int32_t)targets.len : -1;
+        if (bk->live[t]) kly_vec_push(&targets, t);
+    }
+    uint32_t n = targets.len;
+    bk->lrig_count = n;
+    if (!n) {
+        kly_vec_free(&targets);
+        return;
+    }
+    if (bk->lrig_cap < n) {
+        bk->lrig = kly_realloc(bk->lrig, sizeof(LiveRig) * n);
+        memset(bk->lrig + bk->lrig_cap, 0, sizeof(LiveRig) * (n - bk->lrig_cap));
+        bk->lrig_cap = n;
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        LiveRig *lr = &bk->lrig[i];
+        if (lr->joint_cap < bk->joint_count || !lr->joints) {
+            kly_free(lr->joints);
+            lr->joint_cap = bk->joint_count;
+            lr->joints = kly_alloc(sizeof(KlyVec3) * 2 * lr->joint_cap);
+        }
+        if (lr->col_cap < bk->ncol || !lr->colliders) {
+            kly_free(lr->colliders);
+            lr->col_cap = bk->ncol ? bk->ncol : 1;
+            lr->colliders = kly_alloc(sizeof(KlyCharCollider) * lr->col_cap);
+        }
+    }
+    uint32_t nchunks = bk->jobs ? kly_jobs_worker_count(bk->jobs) + 1 : 1;
+    if (nchunks > MORPH_CHUNKS) nchunks = MORPH_CHUNKS;
+    if (nchunks > n) nchunks = n;
+    if (bk->lrs_count < nchunks) {
+        bk->lrs = kly_realloc(bk->lrs, sizeof(LiveRigScratch) * nchunks);
+        memset(bk->lrs + bk->lrs_count, 0, sizeof(LiveRigScratch) * (nchunks - bk->lrs_count));
+        bk->lrs_count = nchunks;
+    }
+    for (uint32_t c = 0; c < nchunks; ++c) {
+        LiveRigScratch *x = &bk->lrs[c];
+        if (x->nv != b->nv || !x->pos) {
+            kly_free(x->pos);
+            x->nv = b->nv;
+            x->pos = kly_alloc(sizeof(KlyVec3) * (b->nv ? b->nv : 1));
+        }
+        memcpy(x->pos, bk->pw, sizeof(KlyVec3) * b->nv);
+    }
+    LiveRigJob j = { bk, targets.data, n, nchunks, strand_vn };
+    if (nchunks > 1) kly_job_parallel_for(bk->jobs, nchunks, 1, live_rig_chunk, &j);
+    else live_rig_chunk(&j, 0, 1, 0);
+    kly_vec_free(&targets);
+}
+
 /* One target: body (welded deltas -> render vertices with normal deltas),
  * bound parts by their bindings, jaw parts analytically. */
 static void build_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, int expr, uint32_t body_nr,
@@ -1071,9 +1269,16 @@ static void build_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t,
             kly_vec_push(&ms->touched, o);
         }
     }
+    /* a live shape that moves the strand rig moves its strips as measured
+     * (live_rigs), not only with their roots */
+    const LiveRig *lr = kind == KLY_CHAR_MORPH_SHAPE && bk->lrig_of && ms->tindex >= 0 && bk->lrig_of[ms->tindex] >= 0
+                            ? &bk->lrig[bk->lrig_of[ms->tindex]]
+                            : NULL;
+    bool strands = lr && lr->strands;
     for (uint32_t i = 0; i < ms->touched.len; ++i) {
         uint32_t o = ms->touched.data[i];
         ms->bmark[o] = 0;
+        if (strands && o - bk->strand_v0 < bk->strand_vn) continue;
         const CharPart *bp = &bk->parts.data[ms->part_of[o]];
         const CharBind *bd = &bp->bind.data[o - part_first[ms->part_of[o]]];
         KlyVec3 d = bound_delta(bk, ms, bd, bp->kind == PART_BOUND);
@@ -1083,6 +1288,14 @@ static void build_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t,
             ms->rm[o] = 1;
             ms->ro[o] = d;
         }
+    }
+    for (uint32_t i = 0; strands && i < bk->strand_vn; ++i) {
+        KlyVec3 d = lr->strand_v[i];
+        if (d.x == 0 && d.y == 0 && d.z == 0) continue;
+        uint32_t o = bk->strand_v0 + i;
+        if (!ms->rm[o]) kly_vec_push(&ms->marked, o);
+        ms->rm[o] = 1;
+        ms->ro[o] = d;
     }
     /* creases (crotch, armpits, under the chest): a garment vertex the
      * displaced body reaches gets the bake's push-out against that body
@@ -1418,6 +1631,17 @@ static void hash_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) 
     for (uint32_t i = begin; i < end; ++i) j->out[i] = kly_hash_bytes(j->in[i].p, j->in[i].n, 0);
 }
 
+/* A live shape's rig and collider deltas (KlyCharMorph), when it has them. */
+static uint64_t hash_rig_deltas(uint64_t h, const KlyCharMorph *m, uint32_t joints, uint32_t colliders) {
+    h = kly_hash_combine(h, (uint64_t)(m->joint_deltas != NULL) | (uint64_t)(m->collider_deltas != NULL) << 1);
+    if (m->joint_deltas) {
+        h = hash_bytes(h, m->joint_deltas, sizeof(KlyVec3) * joints);
+        h = hash_bytes(h, m->tail_deltas, sizeof(KlyVec3) * joints);
+    }
+    if (m->collider_deltas) h = hash_bytes(h, m->collider_deltas, sizeof(KlyCharCollider) * colliders);
+    return h;
+}
+
 uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const KlyCharBakeOptions *opt_in) {
     if (!bk || !c_in) return 0;
     const CharBase *b = bk->b;
@@ -1541,6 +1765,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     }
     bk->nstrand = 0;
     bk->joint_count = J_COUNT;
+    bk->strand_part_first = bk->parts.len;
     if (bk->rig_ok) {
         hair_rig_eval(&bk->rig, &ps, bk->o_col, bk->ncol, J_COUNT, bk->hj, &bk->parts);
         for (uint32_t g = 0; g < bk->rig.guides.len; ++g)
@@ -1550,6 +1775,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
             hair_shell_skin(&bk->rig, bk->hair.p.data, bk->hair.bind.data, J_COUNT, &bk->parts.data[hair_part]);
         bk->joint_count = J_COUNT + bk->rig.guides.len * HAIR_BONES;
     }
+    bk->strand_part_count = bk->parts.len - bk->strand_part_first;
     if (!bk->facial_valid || bk->facial_key != c.hair.facial) {
         attach_free(&bk->facial);
         bk->facial_ok = attach_facial_hair(b, c.hair.facial, &bk->facial);
@@ -1780,6 +2006,15 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
             kly_vec_push(&bk->morph_target, t);
             kly_vec_push(&tasks, (MorphTask){ t, -1, KLY_CHAR_MORPH_SHAPE, bk->wl[t], { -1, -1 } });
         }
+    /* the live shapes' strand rig and colliders, before their morphs (which
+     * carry the strand vertices' part) */
+    bk->strand_v0 = bk->strand_part_count ? part_first[bk->strand_part_first] : 0;
+    bk->strand_vn = 0;
+    for (uint32_t k = 0; k < bk->strand_part_count; ++k) bk->strand_vn += bk->parts.data[bk->strand_part_first + k].p.len;
+    kly_free(bk->lrig_of);
+    bk->lrig_of = NULL;
+    bk->lrig_count = 0;
+    if (any_live) live_rigs(bk, bk->strand_vn);
     build_morphs(bk, &ms, tasks.data, tasks.len, part_first, out_nv);
     kly_vec_free(&tasks);
     if (any_live) live_garment_corrective(bk, &ms, part_first, out_nv);
@@ -1790,6 +2025,13 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         m->indices = bk->o_midx.data + first;
         m->positions = bk->o_mpos.data + first;
         m->normals = bk->o_mnrm.data + first;
+        m->joint_deltas = m->tail_deltas = NULL;
+        m->collider_deltas = NULL;
+        int32_t li = m->kind == KLY_CHAR_MORPH_SHAPE && bk->lrig_of && i < bk->morph_target.len ? bk->lrig_of[bk->morph_target.data[i]] : -1;
+        if (li < 0) continue;
+        const LiveRig *lr = &bk->lrig[li];
+        if (lr->any_joint) m->joint_deltas = lr->joints, m->tail_deltas = lr->joints + bk->joint_count;
+        if (lr->any_col) m->collider_deltas = lr->colliders;
     }
     kly_free(ms.bind_start);
     kly_free(ms.bind_list);
@@ -1911,6 +2153,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     h[2] = hash_bytes(h[2], bk->o_col, sizeof(KlyCharCollider) * bk->ncol);
     h[2] = hash_bytes(h[2], bk->o_strand, sizeof(KlyCharStrand) * bk->nstrand);
     h[3] = kly_hash_combine(kly_hash_combine(kly_hash_combine(bk->o_morph.len, ah[7]), ah[8]), ah[9]);
+    for (uint32_t i = 0; i < bk->o_morph.len; ++i) h[3] = hash_rig_deltas(h[3], &bk->o_morph.data[i], bk->joint_count, bk->ncol);
     uint64_t h3_arrays_prev = bk->h3_arrays;
     bk->h3_arrays = h[3];
     for (uint32_t i = 0; i < bk->o_morph.len; ++i) h[3] = hash_bytes(h[3], &bk->o_morph.data[i].weight, sizeof(float));
@@ -1970,6 +2213,7 @@ uint64_t kly_char_bake_hash(const KlyCharBake *o) {
             h = hash_bytes(h, m->driver_peak, sizeof m->driver_peak);
             h = hash_bytes(h, m->driver_hi, sizeof m->driver_hi);
         }
+        h = hash_rig_deltas(h, m, o->joint_count, o->collider_count);
     }
     for (uint32_t i = 0; i < o->material_count; ++i) {
         h = hash_bytes(h, &o->materials[i].desc, sizeof(KlyMaterialDesc));

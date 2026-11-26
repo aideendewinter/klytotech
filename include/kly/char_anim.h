@@ -134,7 +134,10 @@ void kly_char_bake_morph_weights(const KlyCharBake *b, float *out);
  *   in world space, hanging from the head with gravity, damping and a pull
  *   back to its styled shape, kept out of the body's hair capsules (head,
  *   neck, shoulders, upper back, arms and hands, moved by their bones);
- *   its bones are then turned onto the simulated points. The state lives
+ *   its bones are then turned onto the simulated points (each bone's rest
+ *   segment onto its simulated one, the head where the bone before puts
+ *   it). Live shape weights move the styled shape, the segment lengths and
+ *   every collider (legs too) with the body (set_morph_weights). The state lives
  *   in the KlyCharSecondary: it is simulation state, so the runtime puts it
  *   in save games (kly_char_secondary_save / _load) and carries it over to
  *   the next bake's (kly_char_secondary_take_state) instead of resetting.
@@ -162,6 +165,14 @@ uint32_t kly_char_secondary_strands(const KlyCharSecondary *s);
  * where it was. Returns false (nothing taken, the next step starts at
  * rest) when the strands don't match or `from` hasn't started. */
 bool kly_char_secondary_take_state(KlyCharSecondary *s, const KlyCharSecondary *from);
+/* Live shape weights (`weights`: the bake's morph order, count entries, as
+ * kly_char_bake_morph_weights gives them; a new secondary starts at the
+ * bake's). The strands' styled shape and segment lengths and the
+ * colliders (hair, arms, legs) are the bake's plus each live shape's
+ * deltas (KlyCharMorph.joint_deltas, collider_deltas) times its weight, so
+ * they follow live shapes the way the skinned mesh does. Returns whether
+ * a weight that moves them changed. Deterministic: summed in morph order. */
+bool kly_char_secondary_set_morph_weights(KlyCharSecondary *s, const float *weights, uint32_t count);
 /* The simulation state (whether it started; every strand's points and
  * previous points, bit exact) for save games. Loading checks the strand
  * layout and leaves the state alone (returning false) when it differs. */
