@@ -1273,6 +1273,7 @@ bool sg_generate(const KlyGraph *graph, KlyShaderGraphOutput *out, bool validate
         mp->linear = p->linear;
         mp->order = i;
     }
+    if (!g.failed && !pv) sg_offset_compile(graph, m.n.id, sd, &out->diags);
     out->folded = g.folded;
     out->simplified = g.simplified;
     out->emitted = g.emitted.count;

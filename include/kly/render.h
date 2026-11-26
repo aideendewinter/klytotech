@@ -803,8 +803,8 @@ uint64_t kly_renderer_material_shader_tag(const KlyRenderer *r, uint32_t handle)
 uint32_t kly_renderer_material_shader_revision(const KlyRenderer *r, uint32_t handle);
 /* A parameter block: a storage buffer holding `words` (caller owns it; a
  * zone can own it with kly_renderer_zone_adopt_buffer). With async uploads
- * its copy goes with the next zone created (which draws once both are
- * resident), else at the next standalone material table, wait or frame. */
+ * its copy goes with the next zone or standalone material table created
+ * (which draws once both are resident), else at the next wait or frame. */
 KlyBuffer kly_renderer_material_params_create(KlyRenderer *r, const uint32_t *words, uint32_t count);
 /* Bindless index of a material sampler (KLY_MATERIAL_SAMPLER_*). */
 uint32_t kly_renderer_material_sampler(const KlyRenderer *r, uint32_t which);
@@ -828,7 +828,26 @@ KlyPipeline kly_renderer_terrain_offset_pipeline(KlyRenderer *r, uint32_t shader
  * placed on foliage instances, lit like a mesh, both faces, into the HDR
  * target, depth LESS_EQUAL written); 0 while the shader isn't available. */
 KlyPipeline kly_renderer_foliage_pipeline(KlyRenderer *r, uint32_t shader);
+/* Its depth-only variant for alpha-clipped materials (vs_foliage + fs_depth:
+ * the material's clipping cuts the shapes in depth pre-passes and, with
+ * `shadow`, in shadow views, with the renderer's caster bias); it reads the
+ * pass's view constants (KlyRenderHookContext.view_constants, or the
+ * shadow view's, KlyRenderHookShadow.view_constants). 0 for materials that
+ * don't clip (their plain shapes cast the same) or while unavailable. */
+KlyPipeline kly_renderer_foliage_depth_pipeline(KlyRenderer *r, uint32_t shader, bool shadow);
+/* With async uploads (kly_renderer_set_async_uploads) the table, and the
+ * parameter blocks still waiting for a zone, are staged and copied with
+ * the next zone uploads (the next frame's first view,
+ * kly_renderer_submit_uploads or kly_renderer_wait_resident); without, they
+ * upload at once. Draw a table only while kly_renderer_material_table_ready:
+ * true from the first frame after its copy finished (or right after
+ * kly_renderer_wait_resident, which tests use to stay deterministic), and
+ * for the whole of that frame; with a graph, it also orders the copy before
+ * the graph's reads. Destroy tables and their blocks with
+ * kly_renderer_material_buffer_destroy (staged copies to them are dropped). */
 KlyBuffer kly_renderer_material_table(KlyRenderer *r, const KlyMaterialDesc *materials, uint32_t count);
+bool kly_renderer_material_table_ready(KlyRenderer *r, KlyBuffer table, KlyRenderGraph *g);
+void kly_renderer_material_buffer_destroy(KlyRenderer *r, KlyBuffer b);
 uint32_t kly_renderer_draw_sampler(const KlyRenderer *r);
 uint32_t kly_renderer_residency_table(const KlyRenderer *r);
 
@@ -1044,6 +1063,11 @@ typedef struct KlyRenderHookShadow {
     uint32_t cascade_count; /* views */
     KlyMat4 view_proj[KLY_RENDER_MAX_SHADOW_VIEWS]; /* camera-relative -> clip */
     KlyRect rect[KLY_RENDER_MAX_SHADOW_VIEWS];      /* atlas pixels */
+    /* Each shadow view's constants in the material contract's layout: the
+     * main view's (time, camera, eye, screen) with the view's matrices,
+     * what the renderer's own shadow passes bind for shader-graph
+     * materials (alpha clipping, vertex offsets). */
+    KlyRgBuffer view_constants[KLY_RENDER_MAX_SHADOW_VIEWS];
     float depth_bias, depth_bias_slope;
 } KlyRenderHookShadow;
 

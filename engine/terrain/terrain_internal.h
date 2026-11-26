@@ -8,12 +8,14 @@
  *   terrain_physics.c  heightfield bodies
  *   terrain_foliage.c  scatter rules, per-zone instances, the zone section
  *   terrain_mesh.c     chunk LOD indices, vertices, LOD selection, HLOD meshes
+ *   terrain_offset.c   the layer materials' static vertex offsets (CPU)
  *   terrain_render.c   GPU tiles, the splat shader pass (no ECS headers) */
 #ifndef KLY_TERRAIN_INTERNAL_H
 #define KLY_TERRAIN_INTERNAL_H
 
 #include "kly/log.h"
 #include "kly/terrain.h"
+#include "kly/thread.h"
 
 #include <math.h>
 
@@ -29,6 +31,11 @@ struct KlyTerrainTile {
     bool pinned;                  /* loaded by the editor, not by zone references */
     TerrainBodyId body;           /* physics body, 0 = none */
     uint32_t body_rev;            /* revision the body was built from */
+    uint32_t body_gen;            /* offsets generation the body was built with */
+    /* static vertex offsets (y per sample), cached by revision and generation */
+    float *off_y;
+    uint32_t off_rev, off_gen;
+    bool off_any;
 };
 
 typedef struct TerrainFoliageZone {
@@ -58,6 +65,10 @@ struct KlyTerrain {
     KlyMap foliage_index;         /* zone key -> index into foliage */
     uint32_t foliage_rev;
     uint64_t next_uid;
+    /* static vertex offsets of the layer materials */
+    KlyTerrainOffsets *offsets;
+    uint32_t offsets_gen;
+    KlyMutex offsets_lock;        /* tiles' offset caches */
 };
 
 /* ---- terrain.c ---- */
@@ -97,6 +108,10 @@ static inline size_t terrain_hole_bytes(uint32_t res) { return ((size_t)res * re
 /* ---- terrain_physics.c ---- */
 void terrain_physics_add(KlyTerrain *t, KlyTerrainTile *tile);
 void terrain_physics_remove(KlyTerrain *t, KlyTerrainTile *tile);
+
+/* ---- terrain_offset.c ---- */
+/* The tile's per-sample static offsets (y), NULL when there are none. */
+const float *terrain_tile_offsets(const KlyTerrain *t, KlyTerrainTile *tile);
 
 /* ---- terrain_foliage.c ---- */
 void terrain_foliage_free(KlyTerrain *t);

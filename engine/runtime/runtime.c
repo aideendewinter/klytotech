@@ -1285,7 +1285,14 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
         return NULL;
     }
     rt->zonegen = kly_zone_gen_registry_create();
-    if (rt->project_path && (rt->desc.assets || rt->desc.renderer)) {
+    /* terrain layer materials' static vertex offsets shape the physics
+     * heightfields, so a world with them needs the assets even headless */
+    bool layer_materials = false;
+    kly_vec_foreach(RtWorld *, rw, &rt->worlds) {
+        const KlyTerrainSettings *ts = (*rw)->terrain ? kly_terrain_settings((*rw)->terrain) : NULL;
+        for (uint32_t l = 0; ts && l < ts->layer_count; ++l) layer_materials = layer_materials || ts->layers[l].material;
+    }
+    if (rt->project_path && (rt->desc.assets || rt->desc.renderer || layer_materials)) {
         kly_char_register_importer(); /* .kchar files are assets */
         kly_shader_graph_register_importers(); /* .kgraph and .kmat */
         /* graphs in neither cache cook without SPIR-V and compile in the
@@ -1307,6 +1314,8 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
             }
             resolve_tile_meshes(rt);
             rt_anim_load_assets(rt, rt->anim);
+            /* before any zone loads: heightfield bodies are built once, with them */
+            kly_vec_foreach(RtWorld *, rw, &rt->worlds) rt_terrain_offsets_setup(rt, *rw);
         }
     }
     rt_anim_load_files(rt, rt->anim);

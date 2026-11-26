@@ -231,14 +231,15 @@ static void flush_groups(KlyTerrainMesh *m, IndexVec *groups, uint32_t count, ui
     ranges[count] = m->indices.len;
 }
 
-static void mesh_grid(const KlyTerrainTileData *d, KlyVec2 spacing, uint32_t step_log2, KlyVec3 origin,
+/* off: per-sample static offsets added to the heights (NULL = none). */
+static void mesh_grid(const KlyTerrainTileData *d, const float *off, KlyVec2 spacing, uint32_t step_log2, KlyVec3 origin,
                       KlyTerrainMesh *m, IndexVec *layer_groups) {
     uint32_t res = d->resolution, q = res - 1, L = d->layer_count;
     uint32_t step = 1u << step_log2;
     if (step > q) step = q;
     uint32_t n = q / step, V = n + 1, base = m->positions.len;
     float hscale = (d->height_max - d->height_min) / 65535.0f;
-#define H(I, J) (d->height_min + (float)d->heights[(J) * res + (I)] * hscale)
+#define H(I, J) (d->height_min + (float)d->heights[(J) * res + (I)] * hscale + (off ? off[(J) * res + (I)] : 0.0f))
     for (uint32_t b = 0; b <= n; ++b)
         for (uint32_t a = 0; a <= n; ++a) {
             uint32_t i = a * step, j = b * step;
@@ -277,7 +278,7 @@ void kly_terrain_mesh_from_data(const KlyTerrainTileData *d, KlyVec2 spacing, ui
                                 KlyTerrainMesh *out) {
     memset(out, 0, sizeof *out);
     IndexVec groups[KLY_TERRAIN_MAX_LAYERS] = { { 0 } };
-    mesh_grid(d, spacing, step_log2, origin, out, groups);
+    mesh_grid(d, NULL, spacing, step_log2, origin, out, groups);
     flush_groups(out, groups, d->layer_count, out->first_index);
     for (uint32_t l = d->layer_count; l <= KLY_TERRAIN_MAX_LAYERS; ++l) out->first_index[l] = out->indices.len;
 }
@@ -387,7 +388,7 @@ void kly_terrain_hlod_free(KlyTerrainHlod *h) {
 }
 
 bool kly_terrain_hlod_zone(KlyWorld *w, const KlyTerrainSettings *s, const char *root, KlyZoneKey zone,
-                           const char *text, size_t len, KlyTerrainHlod *out) {
+                           const char *text, size_t len, const KlyTerrainOffsets *offsets, KlyTerrainHlod *out) {
     memset(out, 0, sizeof *out);
     zone = kly_world_zone_resolve(w, zone);
     if (!zone) return false;
@@ -416,7 +417,15 @@ bool kly_terrain_hlod_zone(KlyWorld *w, const KlyTerrainSettings *s, const char 
                     KlyVec3 origin = kly_v3((float)((int64_t)(cols[i].x - anchor.x) * cs.x), (float)(-(int64_t)anchor.y * cs.y),
                                             (float)((int64_t)(cols[i].z - anchor.z) * cs.z));
                     KlyVec2 spacing = kly_v2((float)cs.x / (float)q, (float)cs.z / (float)q);
-                    mesh_grid(&d, spacing, step_log2, origin, &out->terrain, groups);
+                    /* the layers' static vertex offsets, as physics has them */
+                    float *off = kly_terrain_offsets_layers(offsets) ? KLY_NEW_ARRAY(float, (size_t)d.resolution * d.resolution) : NULL;
+                    KlyDVec3 co = kly_dv3((double)cols[i].x * cs.x, 0.0, (double)cols[i].z * cs.z);
+                    if (off && !kly_terrain_offset_heights(offsets, &d, spacing, co, off)) {
+                        kly_free(off);
+                        off = NULL;
+                    }
+                    mesh_grid(&d, off, spacing, step_log2, origin, &out->terrain, groups);
+                    kly_free(off);
                 }
                 kly_terrain_tile_data_free(&d);
             }

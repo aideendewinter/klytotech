@@ -165,8 +165,8 @@ typedef struct TerrainDraw {
 } TerrainDraw;
 
 static void terrain_mat_free(RtRender *r, RtTerrainMat *m) {
-    kly_rhi_buffer_destroy(r->rhi, m->table);
-    kly_rhi_buffer_destroy(r->rhi, m->params);
+    kly_renderer_material_buffer_destroy(r->renderer, m->table);
+    kly_renderer_material_buffer_destroy(r->renderer, m->params);
     for (uint32_t i = 0; i < m->refs.count; ++i) kly_renderer_texture_release(r->renderer, m->refs.keys[i]);
     kly_free(m->refs.keys);
     memset(m, 0, sizeof *m);
@@ -174,7 +174,7 @@ static void terrain_mat_free(RtRender *r, RtTerrainMat *m) {
 
 /* The material of a terrain layer or foliage type (slot), (re)built when
  * the material or the library changed (main thread); NULL without one. */
-static RtTerrainMat *terrain_mat(RtRender *r, const KlyTerrain *t, uint32_t l, uint64_t kmat, KlyVec4 color) {
+static RtTerrainMat *terrain_mat(RtRender *r, KlyRenderGraph *g, const KlyTerrain *t, uint32_t l, uint64_t kmat, KlyVec4 color) {
     uint64_t gen = kly_scene_assets_material_generation(r->scene);
     RtTerrainMat *m = NULL;
     kly_vec_foreach(RtTerrainMat, it, &r->terrain_mats) if (it->terrain == t && it->layer == l) m = it;
@@ -197,15 +197,16 @@ static RtTerrainMat *terrain_mat(RtRender *r, const KlyTerrain *t, uint32_t l, u
         if (kly_scene_material_upload(r->scene, r->renderer, kmat, &m->desc, &m->params, &m->refs))
             m->table = kly_renderer_material_table(r->renderer, &m->desc, 1);
     }
-    return m->table.id && m->desc.shader ? m : NULL;
+    /* drawn once its table is on the GPU (async uploads) */
+    return m->table.id && m->desc.shader && kly_renderer_material_table_ready(r->renderer, m->table, g) ? m : NULL;
 }
 
 /* The terrain's layers with shader-graph materials. */
-static uint32_t terrain_layer_materials(RtRender *r, const KlyTerrain *t, KlyTerrainLayerMaterial *out) {
+static uint32_t terrain_layer_materials(RtRender *r, KlyRenderGraph *g, const KlyTerrain *t, KlyTerrainLayerMaterial *out) {
     const KlyTerrainSettings *s = kly_terrain_settings(t);
     uint32_t n = 0;
     for (uint32_t l = 0; l < s->layer_count && l < KLY_TERRAIN_MAX_LAYERS; ++l) {
-        RtTerrainMat *m = terrain_mat(r, t, l, s->layers[l].material, s->layers[l].color);
+        RtTerrainMat *m = terrain_mat(r, g, t, l, s->layers[l].material, s->layers[l].color);
         if (!m) continue;
         out[n++] = (KlyTerrainLayerMaterial){ .layer = l, .pipeline = kly_renderer_terrain_layer_pipeline(r->renderer, m->desc.shader),
                                               .offset_pipeline = kly_renderer_terrain_offset_pipeline(r->renderer, m->desc.shader),
@@ -217,16 +218,18 @@ static uint32_t terrain_layer_materials(RtRender *r, const KlyTerrain *t, KlyTer
 }
 
 /* Its foliage types with shader-graph materials. */
-static uint32_t terrain_foliage_materials(RtRender *r, const KlyTerrain *t, KlyFoliageMaterial *out) {
+static uint32_t terrain_foliage_materials(RtRender *r, KlyRenderGraph *g, const KlyTerrain *t, KlyFoliageMaterial *out) {
     const KlyTerrainSettings *s = kly_terrain_settings(t);
     uint32_t n = 0;
     for (uint32_t f = 0; f < s->foliage_count && f < KLY_TERRAIN_MAX_FOLIAGE; ++f) {
-        RtTerrainMat *m = terrain_mat(r, t, KLY_TERRAIN_MAX_LAYERS + f, s->foliage[f].material, s->foliage[f].color);
+        RtTerrainMat *m = terrain_mat(r, g, t, KLY_TERRAIN_MAX_LAYERS + f, s->foliage[f].material, s->foliage[f].color);
         if (!m) continue;
         out[n++] = (KlyFoliageMaterial){ .type = f, .pipeline = kly_renderer_foliage_pipeline(r->renderer, m->desc.shader),
                                          .materials = kly_rhi_buffer_bindless(r->rhi, m->table), .material = 0,
                                          .sampler = kly_renderer_draw_sampler(r->renderer),
-                                         .textures = kly_renderer_residency_table(r->renderer) };
+                                         .textures = kly_renderer_residency_table(r->renderer),
+                                         .depth_pipeline = kly_renderer_foliage_depth_pipeline(r->renderer, m->desc.shader, false),
+                                         .shadow_pipeline = kly_renderer_foliage_depth_pipeline(r->renderer, m->desc.shader, true) };
     }
     return n;
 }
@@ -241,9 +244,13 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
                           .ambient = t->view->ambient, .foliage_skip = 1.0f - KLY_CLAMP(t->f->foliage_density, 0.0f, 1.0f) };
     /* every stage lists the layer materials: vertex offsets move the terrain in all of them */
     KlyTerrainLayerMaterial lm[KLY_TERRAIN_MAX_LAYERS];
-    tv.layer_material_count = terrain_layer_materials(t->r, t->f->terrain, lm);
+    tv.layer_material_count = terrain_layer_materials(t->r, g, t->f->terrain, lm);
     tv.layer_materials = lm;
     tv.view_constants = c->view_constants;
+    /* and the foliage materials: alpha clipping cuts depth and shadows too */
+    KlyFoliageMaterial fm[KLY_TERRAIN_MAX_FOLIAGE];
+    tv.foliage_material_count = terrain_foliage_materials(t->r, g, t->f->terrain, fm);
+    tv.foliage_materials = fm;
     switch (c->stage) {
     case KLY_RENDER_HOOK_DEPTH:
         kly_terrain_render_add_depth(g, t->r->terrain, t->f->terrain, &tv, c->depth, "terrain depth");
@@ -255,6 +262,7 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
         for (uint32_t i = 0; i < sv.cascade_count && i < KLY_TERRAIN_SHADOW_VIEWS; ++i) {
             sv.view_proj[i] = c->shadow->view_proj[i];
             sv.rect[i] = c->shadow->rect[i];
+            sv.view_constants[i] = c->shadow->view_constants[i];
         }
         kly_terrain_render_add_shadows(g, t->r->terrain, t->f->terrain, &tv, &sv,
                                        c->stage == KLY_RENDER_HOOK_SHADOW ? "terrain shadows" : "terrain local shadows");
@@ -264,9 +272,6 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
         KlyTerrainLighting l = { c->view_constants, c->lights, c->cluster_counts, c->cluster_indices, c->shadow_tiles,
                                  c->sun_shadows, c->local_shadows, c->ao };
         tv.lighting = c->view_constants.id ? &l : NULL;
-        KlyFoliageMaterial fm[KLY_TERRAIN_MAX_FOLIAGE];
-        tv.foliage_material_count = terrain_foliage_materials(t->r, t->f->terrain, fm);
-        tv.foliage_materials = fm;
         kly_terrain_render_add(g, t->r->terrain, t->f->terrain, &tv, c->color, c->depth, "terrain");
         break;
     }

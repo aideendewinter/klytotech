@@ -115,6 +115,17 @@ static float splat_weight(const KlyTerrainTileData *d, uint32_t layer, double li
     return (ab + (ce - ab) * fz) / 255.0f;
 }
 
+/* The offset surface's normal from central differences. */
+static KlyVec3 surface_normal(const KlyTerrain *t, double x, double z, float hc) {
+    if (!kly_terrain_offsets_layers(t->offsets)) return kly_terrain_normal_at(t, x, z);
+    float hl, hr, hd, hu;
+    if (!kly_terrain_surface_height_at(t, x - t->sx, z, &hl)) hl = hc;
+    if (!kly_terrain_surface_height_at(t, x + t->sx, z, &hr)) hr = hc;
+    if (!kly_terrain_surface_height_at(t, x, z - t->sz, &hd)) hd = hc;
+    if (!kly_terrain_surface_height_at(t, x, z + t->sz, &hu)) hu = hc;
+    return kly_v3_norm(kly_v3((float)(-(hr - hl) / (2 * t->sx)), 1.0f, (float)(-(hu - hd) / (2 * t->sz))));
+}
+
 void kly_terrain_scatter_column(const KlyTerrain *t, KlyTerrainColumn c, KlyFoliageVec *out) {
     const KlyTerrainTile *tile = kly_terrain_tile(t, c);
     if (!tile) return;
@@ -137,10 +148,11 @@ void kly_terrain_scatter_column(const KlyTerrain *t, KlyTerrainColumn c, KlyFoli
                 if (px >= t->tile_x || pz >= t->tile_z) continue;
                 if (r2 >= splat_weight(d, ft->layer, px / t->sx, pz / t->sz)) continue;
                 double wx = o.x + px, wz = o.z + pz;
+                /* on the offset surface (the layers' static vertex offsets), like physics */
                 float h;
-                if (!kly_terrain_height_at(t, wx, wz, &h) || kly_terrain_hole_at(t, wx, wz)) continue;
+                if (!kly_terrain_surface_height_at(t, wx, wz, &h) || kly_terrain_hole_at(t, wx, wz)) continue;
                 if (h < ft->min_height || h > ft->max_height) continue;
-                KlyVec3 n = kly_terrain_normal_at(t, wx, wz);
+                KlyVec3 n = surface_normal(t, wx, wz, h);
                 if (n.y < cos_min - 1e-6f || n.y > cos_max + 1e-6f) continue;
                 KlyFoliageInstance fi = {
                     .pos = kly_v3((float)px, h, (float)pz),

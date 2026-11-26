@@ -719,3 +719,125 @@ KLY_TEST(shader_graph_previews_nodes_inside_a_subgraph) {
     kly_graph_destroy(g);
     sg_env_free(&e);
 }
+
+static KlyShaderOffsetPoint offset_point(float x, float y, float z) {
+    return (KlyShaderOffsetPoint){ .pos_os = kly_v3(1, 2, 3), .pos_ws = kly_v3(x, y, z), .normal_os = kly_v3(0, 1, 0),
+                                   .normal_ws = kly_v3(0, 1, 0), .color = kly_v4(1, 1, 1, 1) };
+}
+
+/* The vertex offset's static part runs on the CPU: split from its animated
+ * part at Add nodes, parameters read from the material's block,
+ * subgraphs inlined; GPU-only nodes leave no program and warn. */
+KLY_TEST(shader_graph_static_offsets_run_on_the_cpu) {
+    SgEnv e = sg_env();
+    KlyShaderOffsetPoint pts[64];
+    for (int i = 0; i < 64; ++i) pts[i] = offset_point((float)i * 1.37f - 20.0f, 3.0f + (float)(i % 5), (float)i * 0.71f);
+    KlyVec3 a[64], b[64], c[64];
+    /* static and animated: the program has the static part only */
+    KlyGraph *g = sg_graph_bump(&e, true, false);
+    KlyShaderGraphOutput o;
+    KLY_REQUIRE(kly_shader_graph_generate(g, &o));
+    uint32_t fl = o.data.flags;
+    KLY_EXPECT((fl & KLY_MATERIAL_SHADER_STATIC_OFFSET) && (fl & KLY_MATERIAL_SHADER_ANIMATED_OFFSET));
+    KLY_EXPECT(!(fl & KLY_MATERIAL_SHADER_GPU_OFFSET) && o.data.offset_program && o.data.offset_words > 4);
+    uint32_t params[16] = { 0 };
+    kly_material_params_pack(&o.data, NULL, NULL, NULL, params);
+    KLY_REQUIRE(kly_shader_graph_static_offset(&o.data, params, o.data.param_words, pts, 64, a));
+    KLY_REQUIRE(kly_shader_graph_static_offset(&o.data, params, o.data.param_words, pts, 64, b));
+    KLY_EXPECT(memcmp(a, b, sizeof a) == 0); /* the same bits every time */
+    float lo = 1e9f, hi = -1e9f;
+    uint32_t sideways = 0;
+    for (int i = 0; i < 64; ++i) {
+        lo = fminf(lo, a[i].y), hi = fmaxf(hi, a[i].y);
+        sideways += a[i].x != 0 || a[i].z != 0;
+    }
+    KLY_EXPECT(lo >= 0.5f && hi <= 1.5f && hi - lo > 0.2f); /* 0.5 + noise in [0, 1] */
+    KLY_EXPECT_EQ_INT(sideways, 0);
+    /* an override of the parameter scales the noise */
+    KlyMaterialFile m;
+    kly_material_file_init(&m);
+    kly_material_file_set(&m, "amp", (float[]){ 2 }, 1);
+    kly_material_params_pack(&o.data, &m, NULL, NULL, params);
+    KLY_REQUIRE(kly_shader_graph_static_offset(&o.data, params, o.data.param_words, pts, 64, c));
+    uint32_t off = 0;
+    for (int i = 0; i < 64; ++i) off += fabsf((c[i].y - 0.5f) - 2.0f * (a[i].y - 0.5f)) > 1e-5f;
+    KLY_EXPECT_EQ_INT(off, 0);
+    kly_material_file_free(&m);
+    /* the program survives the cooked payload */
+    KlyStrBuf pay = { 0 };
+    kly_material_shader_write(&o.data, &pay);
+    KlyMaterialShaderData back;
+    KLY_REQUIRE(kly_material_shader_read(pay.data, pay.len, &back));
+    KLY_EXPECT_EQ_INT(back.offset_words, o.data.offset_words);
+    KLY_REQUIRE(kly_shader_graph_static_offset(&back, NULL, 0, pts, 64, b)); /* NULL params: the defaults */
+    KLY_EXPECT(memcmp(a, b, sizeof a) == 0);
+    kly_material_shader_free(&back);
+    kly_sb_free(&pay);
+    kly_shader_graph_output_free(&o);
+    kly_graph_destroy(g);
+    /* static only: the same values */
+    g = sg_graph_bump(&e, false, false);
+    KLY_REQUIRE(kly_shader_graph_generate(g, &o));
+    KLY_EXPECT((o.data.flags & KLY_MATERIAL_SHADER_STATIC_OFFSET) && !(o.data.flags & KLY_MATERIAL_SHADER_ANIMATED_OFFSET));
+    KLY_REQUIRE(kly_shader_graph_static_offset(&o.data, NULL, 0, pts, 64, b));
+    KLY_EXPECT(memcmp(a, b, sizeof a) == 0);
+    kly_shader_graph_output_free(&o);
+    kly_graph_destroy(g);
+    /* a texture in the static part: GPU only, with a warning on the sample */
+    g = sg_graph_bump(&e, true, true);
+    KLY_REQUIRE(kly_shader_graph_generate(g, &o));
+    KLY_EXPECT((o.data.flags & KLY_MATERIAL_SHADER_GPU_OFFSET) && !(o.data.flags & KLY_MATERIAL_SHADER_STATIC_OFFSET));
+    KLY_EXPECT(o.data.offset_program == NULL);
+    KLY_EXPECT(!kly_shader_graph_static_offset(&o.data, NULL, 0, pts, 1, b));
+    uint32_t warned = 0;
+    kly_vec_foreach(KlyGraphDiag, d, &o.diags) {
+        KlyGraphNode n;
+        warned += d->severity == KLY_GRAPH_WARNING && kly_graph_node(g, d->node, &n) && strcmp(n.type, "texture.sample") == 0;
+    }
+    KLY_EXPECT_EQ_INT(warned, 1);
+    kly_shader_graph_output_free(&o);
+    kly_graph_destroy(g);
+    /* the water's waves are all animated: nothing for physics, no warning */
+    g = sg_graph_pond(&e);
+    KLY_REQUIRE(kly_shader_graph_generate(g, &o));
+    KLY_EXPECT((o.data.flags & KLY_MATERIAL_SHADER_ANIMATED_OFFSET) && !(o.data.flags & KLY_MATERIAL_SHADER_STATIC_OFFSET));
+    KLY_EXPECT(!(o.data.flags & KLY_MATERIAL_SHADER_GPU_OFFSET));
+    kly_shader_graph_output_free(&o);
+    kly_graph_destroy(g);
+    /* a subgraph in the static part is inlined: (amp * 3) + 1 - 0.25 */
+    g = kly_graph_create(e.type);
+    KlyGraphId out = sg_add(g, "output.unlit", 600, 0);
+    KlyGraphId sid = kly_graph_add_subgraph(g, "Triple");
+    KlyGraph *s = kly_graph_subgraph(g, sid);
+    char xn[] = "x", yn[] = "y", fn[] = KLY_SG_FLOAT;
+    KlyGraphId in = kly_graph_add_node(s, KLY_GRAPH_NODE_INPUT, kly_v2(0, 0));
+    kly_graph_set_props(s, in, &(KlyGraphPort){ xn, fn });
+    KlyGraphId mul = sg_add(s, "math.multiply", 100, 0);
+    sg_set4(&e, s, mul, "b", 3, 3, 3, 3);
+    KlyGraphId po = kly_graph_add_node(s, KLY_GRAPH_NODE_OUTPUT, kly_v2(300, 0));
+    kly_graph_set_props(s, po, &(KlyGraphPort){ yn, fn });
+    KLY_REQUIRE(sg_link(s, in, "value", mul, "a"));
+    KLY_REQUIRE(sg_link(s, mul, "out", po, "value"));
+    KlyGraphId amp = sg_add(g, "param.float", 0, 0);
+    sg_sets(&e, g, amp, "name", "amp");
+    sg_setf(&e, g, amp, "value", 2);
+    KlyGraphId inst = kly_graph_add_node(g, KLY_GRAPH_NODE_SUBGRAPH, kly_v2(200, 0));
+    kly_graph_set_props(g, inst, &(KlyGraphSubgraphRef){ sid });
+    KLY_REQUIRE(sg_link(g, amp, "out", inst, "x"));
+    KlyGraphId add = sg_add(g, "math.add", 300, 0);
+    KLY_REQUIRE(sg_link(g, inst, "y", add, "a"));
+    sg_set4(&e, g, add, "b", 1, 1, 1, 1);
+    KlyGraphId sub = sg_add(g, "math.subtract", 400, 0);
+    KLY_REQUIRE(sg_link(g, add, "out", sub, "a"));
+    sg_set4(&e, g, sub, "b", 0.25f, 0.25f, 0.25f, 0.25f);
+    KLY_REQUIRE(sg_link(g, sub, "out", out, "vertex_offset")); /* a float splats to xyz */
+    KLY_REQUIRE(kly_shader_graph_generate(g, &o));
+    KLY_EXPECT(o.data.flags & KLY_MATERIAL_SHADER_STATIC_OFFSET);
+    KLY_REQUIRE(kly_shader_graph_static_offset(&o.data, NULL, 0, pts, 1, b));
+    KLY_EXPECT_NEAR(b[0].x, 6.75, 0);
+    KLY_EXPECT_NEAR(b[0].y, 6.75, 0);
+    KLY_EXPECT_NEAR(b[0].z, 6.75, 0);
+    kly_shader_graph_output_free(&o);
+    kly_graph_destroy(g);
+    sg_env_free(&e);
+}

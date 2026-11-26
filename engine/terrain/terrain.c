@@ -385,6 +385,7 @@ void terrain_tile_free(KlyTerrain *t, KlyTerrainTile *tile) {
     KLY_UNUSED(t);
     kly_terrain_tile_data_free(&tile->data);
     kly_free(tile->chunk_rev);
+    kly_free(tile->off_y);
     kly_free(tile);
 }
 
@@ -424,6 +425,7 @@ KlyTerrain *kly_terrain_create(const KlyTerrainDesc *desc) {
     t->tile_z = cs.z;
     t->sx = (double)cs.x / t->q;
     t->sz = (double)cs.z / t->q;
+    kly_mutex_init(&t->offsets_lock);
     return t;
 }
 
@@ -437,6 +439,8 @@ void kly_terrain_destroy(KlyTerrain *t) {
     kly_map_free(&t->zones_loaded);
     kly_map_free(&t->editable);
     terrain_foliage_free(t);
+    kly_terrain_offsets_release(t->offsets);
+    kly_mutex_destroy(&t->offsets_lock);
     kly_free(t->root);
     kly_free(t);
 }
