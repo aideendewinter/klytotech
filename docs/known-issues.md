@@ -136,9 +136,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   interop run in session 0 (no visible desktop), where the NVIDIA driver fails
   `vkCreateSwapchainKHR` with `VK_ERROR_OUT_OF_DEVICE_MEMORY`, so the windowed
   tests skip there (run them from a desktop terminal).
-- Under Xvfb without a window manager, full-screen modes don't resize the
-  window: CI checks the mode switch, continued presentation and the swapchain
-  following the window, not a full-screen size.
 
 ## Design concerns (not bugs today)
 

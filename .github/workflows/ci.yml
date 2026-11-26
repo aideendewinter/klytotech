@@ -37,9 +37,12 @@ jobs:
 
   # Windowed presentation: the other jobs have no display, so the window
   # tests skip there. Here they run against Xvfb with lavapipe presenting
-  # through Xlib: the RHI's swapchain (create, present, resize, present) and
-  # the runtime's display settings (window mode switches, vsync as the
-  # swapchain's present mode, foliage density measured in a render).
+  # through Xlib, under a window manager (evilwm, started by
+  # tools/xvfb-test.sh) so full-screen modes really cover the display: the
+  # platform surviving a lost X server, the RHI's swapchain (create,
+  # present, resize, present) and the runtime's display settings (window
+  # mode switches with the full-screen size, vsync as the swapchain's
+  # present mode, foliage density measured in a render).
   windowed:
     runs-on: ubuntu-24.04
     steps:
@@ -47,15 +50,13 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
-      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev xvfb
-      - name: Swapchain on Xvfb
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev xvfb x11-utils evilwm
+      - name: Windowed tests on Xvfb with a window manager
         env:
           KLY_TEST_REQUIRE_WINDOW: 1 # a skip here would hide a broken swapchain
-        run: xvfb-run -a -s "-screen 0 1280x1024x24" zig build test -Dfilter=rhi -Dtest-filter=windowed
-      - name: Display settings on Xvfb
-        env:
-          KLY_TEST_REQUIRE_WINDOW: 1
-        run: xvfb-run -a -s "-screen 0 1280x1024x24" zig build test -Dfilter=terrain_runtime -Dtest-filter=windowed
+          KLY_TEST_WM_CMD: evilwm
+          KLY_TEST_MEMORY_MAX: 0
+        run: tools/xvfb-test.sh
 
   # The same windowed tests on Windows: the hosted runner has a desktop
   # session but no GPU, so Mesa's lavapipe (software Vulkan with Win32

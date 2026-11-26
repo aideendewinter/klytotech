@@ -88,9 +88,13 @@ Module dependency order (a module may only include headers of modules to its lef
   only run when asked for with `KLY_TEST_WINDOWED=1` (or
   `KLY_TEST_REQUIRE_WINDOW=1`, which also turns their skips into failures, as
   CI does); a plain test run never opens windows on a desktop. Locally:
-  `KLY_TEST_WINDOWED=1 xvfb-run -a tools/test.sh -Dfilter=rhi -Dtest-filter=windowed`
-  (and `-Dfilter=terrain_runtime`). Prefer Xvfb over a desktop display: under
-  WSLg, a full-screen switch makes its X server drop the connection. On
+  `tools/xvfb-test.sh` runs them (platform, rhi, terrain_runtime) on a
+  private Xvfb with a window manager when one is installed (openbox,
+  fluxbox, evilwm, ... or `KLY_TEST_WM_CMD`; it then sets `KLY_TEST_WM` and
+  the full-screen size is asserted), or pass a command:
+  `tools/xvfb-test.sh zig-out/tests/test_terrain_runtime windowed`. Prefer
+  Xvfb over a desktop display (windows pop up there; WSLg's full screen is
+  emulated, see known-issues). On
   Windows run the test executables from a desktop session: processes started
   through WSL interop may land in session 0, which has no visible desktop.
 - `tools/test.sh` (zig build test) and `tools/sanitize.sh` (ASan + UBSan, system
