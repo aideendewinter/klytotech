@@ -1853,19 +1853,23 @@ KLY_TEST(character_bake_timings) {
      * outfits, on the calling thread alone and on four workers: each
      * slider's mean and worst, and the incremental result byte for byte a
      * fresh single-threaded bake's (and the same on both) */
-    static const int outfits[3][4] = { { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SHOES, -1 },
+    static const int outfits[4][4] = { { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SHOES, -1 },
                                        { KLY_CHAR_GARMENT_LONGSLEEVE, KLY_CHAR_GARMENT_COAT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SHOES },
-                                       { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SKIRT, KLY_CHAR_GARMENT_SHOES } };
-    static const char *const outfit_names[3] = { "t-shirt and pants", "coat", "skirt over pants" };
+                                       { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SKIRT, KLY_CHAR_GARMENT_SHOES },
+                                       { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SHOES, -1 } };
+    /* the last with live shape morphs (the editor's bakes): their targets,
+     * garment correctives and hair rig and collider deltas on top */
+    static const char *const outfit_names[4] = { "t-shirt and pants", "coat", "skirt over pants", "t-shirt and pants, live shapes" };
     static const char *const skeletal[] = { "hip_width", "shoulder_width", "leg_length" };
     KlyJobSystem *js = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 4, .name = "char-bake-test" });
-    for (int f = 0; f < 3; ++f) {
+    for (int f = 0; f < 4; ++f) {
         uint64_t hashes[2][3] = { { 0 } };
         for (int w = 0; w < 2; ++w) {
             KlyCharacter hv;
             kly_char_init(&hv);
             hv.hair.style = KLY_CHAR_HAIR_LONG;
             hv.hair.length = 1.0f;
+            hv.live_morphs = f == 3;
             for (int g = 0; g < 4; ++g)
                 if (outfits[f][g] >= 0) kly_char_add_garment(&hv, (KlyCharGarmentKind)outfits[f][g], kly_v3(0.3f, 0.3f, 0.35f));
             KlyCharBaker *bh = kly_char_baker_create(base);
