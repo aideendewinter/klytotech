@@ -16,6 +16,7 @@
 #include "kly/save.h"
 #include "kly/thread.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -203,6 +204,69 @@ KLY_TEST(runtime_char_live_weights_keep_the_mesh) {
     KLY_EXPECT_NEAR(kly_anim_pose(kly_runtime_anim(rt), p)->morphs[m], want, 0.02);
     kly_char_fini(&c);
     kly_runtime_destroy(rt);
+}
+
+/* Live shape sliders (weights only, no re-bake of the mesh) move the
+ * hair's styled shape and the colliders it rests on, in ticks: the hair of
+ * a fuller body settles elsewhere than without the sliders, and the
+ * simulation is the same bits on 0, 1 and 4 workers. */
+KLY_TEST(runtime_char_hair_follows_live_shapes_on_any_worker_count) {
+    char root[512];
+    rf_line_project(rf_dir("char_hair_live", root, sizeof root));
+    uint64_t hashes[4] = { 0 };
+    KlyVec3 *joints[4] = { NULL };
+    uint32_t first = 0, count = 0;
+    uint32_t workers[4] = { KLY_RUNTIME_NO_THREADS, 1, 4, 1 };
+    for (int run = 0; run < 4; ++run) {
+        bool sliders = run < 3;
+        KlyRuntime *rt = runtime_at(root, workers[run], false);
+        KLY_REQUIRE(rt != NULL);
+        KlyEcs *ecs = kly_runtime_ecs(rt);
+        KlyEntity p = start(rt);
+        KlyCharacter c;
+        kly_char_init(&c);
+        c.hair.style = KLY_CHAR_HAIR_LONG;
+        c.hair.length = 1.0f;
+        c.live_morphs = true;
+        set_character(rt, p, &c);
+        kly_runtime_run_ticks(rt, 3);
+        const KlyCharBake *b = kly_runtime_char_bake(rt, p);
+        KLY_REQUIRE(b != NULL && b->strand_count > 0);
+        first = b->strands[0].first_joint;
+        count = b->joint_count - first; /* every strand joint */
+        const KlyAnimMesh *mesh = kly_anim_library_mesh(kly_runtime_anim_library(rt), kly_get(ecs, p, KlySkinnedMesh)->mesh);
+        for (int t = 0; t < 90; ++t) {
+            KlyCharacter *ch = kly_get_mut(ecs, p, KlyCharacter);
+            if (sliders && t == 10) ch->shape.fat = 1.0f, ch->shape.neck_width = 1.0f;
+            if (sliders && t == 30) ch->shape.muscle = 1.0f, ch->shape.chest_width = 0.8f;
+            if (sliders && t == 50) ch->shape.fat_arms = 1.0f, ch->shape.fat = 0.7f;
+            kly_get_mut(ecs, p, KlyTransform)->pos.x += t < 40 ? 0.02f : 0.0f;
+            kly_runtime_tick(rt);
+        }
+        kly_runtime_run_ticks(rt, 60);
+        /* weights only: the mesh the sliders started with */
+        KLY_EXPECT(kly_anim_library_mesh(kly_runtime_anim_library(rt), kly_get(ecs, p, KlySkinnedMesh)->mesh) == mesh);
+        joints[run] = kly_alloc(sizeof(KlyVec3) * count);
+        for (uint32_t j = 0; j < count; ++j) {
+            KlyMat4 m;
+            KLY_REQUIRE(kly_anim_bone_model(kly_runtime_anim(rt), p, first + j, &m));
+            joints[run][j] = kly_v3(m.m[12], m.m[13], m.m[14]);
+        }
+        KlyStateDigest d = { 0 };
+        kly_runtime_digest(rt, 0, &d);
+        hashes[run] = kly_hash_combine(d.hash, kly_anim_state_hash(kly_runtime_anim(rt)));
+        kly_digest_free(&d);
+        kly_char_fini(&c);
+        kly_runtime_destroy(rt);
+    }
+    float moved = 0;
+    for (uint32_t j = 0; j < count; ++j) moved = fmaxf(moved, kly_v3_dist(joints[0][j], joints[3][j]));
+    fprintf(stderr, "    note: live sliders moved the settled hair up to %.1f mm\n", moved * 1e3);
+    KLY_EXPECT(moved > 0.002f);
+    KLY_EXPECT_EQ_U64(hashes[0], hashes[1]);
+    KLY_EXPECT_EQ_U64(hashes[0], hashes[2]);
+    KLY_EXPECT(memcmp(joints[0], joints[1], sizeof(KlyVec3) * count) == 0 && memcmp(joints[0], joints[2], sizeof(KlyVec3) * count) == 0);
+    for (int i = 0; i < 4; ++i) kly_free(joints[i]);
 }
 
 KLY_TEST(runtime_char_gates_and_saves) {
