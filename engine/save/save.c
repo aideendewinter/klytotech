@@ -84,6 +84,8 @@ void kly_save_destroy(KlySave *s) {
     kly_map_free(&s->global_tombs);
     kly_map_free(&s->known_globals);
     kly_map_free(&s->live_guid);
+    kly_map_free(&s->restore_handles);
+    kly_map_free(&s->restore_index);
     kly_map_free(&s->excluded);
     for (uint32_t i = 0; i < s->rngs.len; ++i) kly_free(s->rngs.data[i].name);
     kly_vec_free(&s->rngs);
@@ -492,8 +494,7 @@ void save_materialize_and_apply(KlySave *s, uint64_t zone_key, bool zone_zero_to
                       save_zone_get(s, p->zone, false)->loaded);
         if (!match) continue;
         /* Create every entity first so references between them resolve. */
-        KlyEntity e = kly_entity_new(s->ecs);
-        kly_entity_set_guid(s->ecs, e, p->guid);
+        KlyEntity e = save_new_entity(s, p->guid);
         add_in_zone(s, e, p->zone);
         kly_map_set(&s->known_globals, p->guid, e);
         kly_vec_push(&made, e);
@@ -622,8 +623,7 @@ void save_zone_apply(KlySave *s, SaveZone *z, KlyStrBuf *warnings) {
             orphan.data[i] = 1;
             continue;
         }
-        KlyEntity ne = kly_entity_new(s->ecs);
-        kly_entity_set_guid(s->ecs, ne, r->guid);
+        KlyEntity ne = save_new_entity(s, r->guid);
         if (zent) kly_add_id(s->ecs, ne, kly_pair(KLY_ID(InZone), zent));
         kly_map_set(&local, r->guid, ne);
         kly_map_set(&s->live_guid, r->guid, ne);
@@ -757,6 +757,31 @@ uint32_t kly_save_zones(const KlySave *s, uint64_t *keys, uint32_t cap) {
     return n;
 }
 
+KlyEntity save_new_entity(KlySave *s, uint64_t guid) {
+    uint64_t h;
+    KlyEntity e = 0;
+    if (!s->restore_handles.count) {
+        e = kly_entity_new(s->ecs);
+    } else if (kly_map_get(&s->restore_handles, guid, &h) && !kly_entity_alive(s->ecs, h) &&
+               kly_entity_new_at(s->ecs, h)) {
+        e = h;
+    } else {
+        /* Entities the rollback makes on the way (reverted baselines that
+         * a tombstone deletes again) stay off indices a pre-load entity
+         * will take back. */
+        EntityVec held = { 0 };
+        for (;;) {
+            e = kly_entity_new(s->ecs);
+            if (!kly_map_has(&s->restore_index, kly_entity_index(e))) break;
+            kly_vec_push(&held, e);
+        }
+        for (uint32_t i = 0; i < held.len; ++i) kly_entity_delete(s->ecs, held.data[i]);
+        kly_vec_free(&held);
+    }
+    kly_entity_set_guid(s->ecs, e, guid);
+    return e;
+}
+
 /* ---- reverting loaded zones (loading a save over a running world) ---- */
 
 void save_revert_loaded_zones(KlySave *s) {
@@ -794,8 +819,7 @@ void save_revert_loaded_zones(KlySave *s) {
             uint64_t g = z->base.data[b].guid;
             KlyEntity e = kly_map_get_or(&local, g, 0);
             if (!e) {
-                e = kly_entity_new(s->ecs);
-                kly_entity_set_guid(s->ecs, e, g);
+                e = save_new_entity(s, g);
                 if (zent) kly_add_id(s->ecs, e, kly_pair(KLY_ID(InZone), zent));
             }
             kly_map_set(&s->live_guid, g, e);
