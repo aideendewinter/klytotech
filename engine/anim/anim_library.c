@@ -14,6 +14,13 @@ typedef struct SetupSource {
     char *text;              /* the rig node's children */
 } SetupSource;
 
+/* Where load_dir found a rig setup (editors write it back there). */
+typedef struct SetupFile {
+    uint64_t id;
+    char *path;
+    uint32_t ordinal;        /* the file's rig nodes in load order (top level, then inside kanim) */
+} SetupFile;
+
 typedef struct ClipEntry {
     uint64_t id;
     KlyClip source, layer, effective;
@@ -26,6 +33,7 @@ struct KlyAnimLibrary {
     KlyVec(ClipEntry *) clips;                 /* insertion order */
     KlyMap graphs;                             /* id -> KlyAnimGraph * */
     KlyVec(SetupSource) setup_sources;
+    KlyVec(SetupFile) setup_files;
     uint64_t generation;
 };
 
@@ -53,6 +61,8 @@ void kly_anim_library_destroy(KlyAnimLibrary *lib) {
     kly_map_free(&lib->graphs);
     kly_vec_foreach(SetupSource, ss, &lib->setup_sources) kly_free(ss->text);
     kly_vec_free(&lib->setup_sources);
+    kly_vec_foreach(SetupFile, sf, &lib->setup_files) kly_free(sf->path);
+    kly_vec_free(&lib->setup_files);
     kly_vec_free(&lib->clips);
     kly_map_free(&lib->skeletons);
     kly_map_free(&lib->meshes);
@@ -370,6 +380,15 @@ static uint32_t load_kanim(KlyAnimLibrary *lib, const char *path, const char *re
             if (kly_anim_library_add_setup_kdl(lib, id, skel, rn, &err)) n++;
             else kly_log_warn("anim: %s: %s", path, kly_sb_cstr(&err));
             kly_sb_free(&err);
+            SetupFile *sf = NULL;
+            kly_vec_foreach(SetupFile, f, &lib->setup_files) if (f->id == id) sf = f;
+            if (!sf) {
+                sf = kly_vec_push_zero(&lib->setup_files);
+                sf->id = id;
+            }
+            kly_free(sf->path);
+            sf->path = kly_strdup(path);
+            sf->ordinal = k - 1;
         }
     }
     kly_kdl_free(&d);
@@ -720,4 +739,13 @@ uint32_t kly_anim_library_import_model(KlyAnimLibrary *lib, const KlyModelView *
     kly_free(names);
     kly_free(bone_names);
     return clips;
+}
+
+bool kly_anim_library_setup_file(const KlyAnimLibrary *lib, uint64_t id, const char **path, uint32_t *ordinal) {
+    kly_vec_foreach(const SetupFile, f, &lib->setup_files) if (f->id == id) {
+        if (path) *path = f->path;
+        if (ordinal) *ordinal = f->ordinal;
+        return true;
+    }
+    return false;
 }

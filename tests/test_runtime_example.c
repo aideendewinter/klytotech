@@ -6,6 +6,7 @@
 #include "kly/anim_graph.h"
 #include "kly/material.h"
 
+#include "kly/thread.h"
 #include "kly/timeline.h"
 
 #include <stdlib.h>
@@ -429,8 +430,14 @@ KLY_TEST(example_compiles_uncached_graphs_in_the_background) {
 }
 
 /* Timeline activation tracks on static meshes: KlyVisibility hides a mesh
- * batched into its zone (an authored KlyVisibility gives it an instance of
- * its own), and showing it again draws the same frame as before. */
+ * batched into its zone, and showing it again draws the same frame as
+ * before. The swing door's frame is a single-use mesh, merged into the
+ * hall's batch unless something says it may be hidden: an authored
+ * KlyVisibility, an activation track with its GUID, or a director in the
+ * zone binding it to a role an activation track uses; without any of
+ * these, hiding it recooks the hall's batch in the background with an
+ * instance of its own. */
+enum { HIDE_AUTHORED, HIDE_TRACK_GUID, HIDE_TRACK_ROLE, HIDE_RECOOK };
 static uint32_t frame_diff(const uint8_t *a, const uint8_t *b, uint32_t n) {
     uint32_t d = 0;
     for (uint32_t i = 0; i < n; ++i)
@@ -438,9 +445,11 @@ static uint32_t frame_diff(const uint8_t *a, const uint8_t *b, uint32_t n) {
     return d;
 }
 
-KLY_TEST(example_hides_a_batched_static_mesh) {
+static void hide_batched_static_mesh(int variant) {
     char root[512];
-    rf_copy_example(rf_dir("jac-static-vis", root, sizeof root));
+    char name[64];
+    snprintf(name, sizeof name, "jac-static-vis%d", variant);
+    rf_copy_example(rf_dir(name, root, sizeof root));
     /* the swing door's frame: a static mesh the hall batches */
     char path[700];
     snprintf(path, sizeof path, "%s/worlds/Main/zones/x+0000.y+0000.z+0000.kzone", root);
@@ -450,13 +459,34 @@ KLY_TEST(example_hides_a_batched_static_mesh) {
     const char *line = "    KlyStaticMesh asset=11413751185195028507 mesh=0\n";
     char *at = strstr(text, line);
     KLY_REQUIRE(at);
+    /* its GUID: the entity node it is in */
+    char *ent = at;
+    while (ent > text && strncmp(ent, "entity ", 7) != 0) ent--;
+    unsigned long long guid = strtoull(ent + 7, NULL, 10);
+    KLY_REQUIRE(guid != 0);
     KlyStrBuf sb = { 0 };
     kly_sb_append(&sb, (KlyStr){ text, (size_t)(at - text) + strlen(line) });
-    kly_sb_append_c(&sb, "    KlyVisibility visible=#true\n");
+    if (variant == HIDE_AUTHORED) kly_sb_append_c(&sb, "    KlyVisibility visible=#true\n");
     kly_sb_append_c(&sb, at + strlen(line));
+    if (variant == HIDE_TRACK_ROLE) /* a director here binds the frame to the track's role (not playing) */
+        kly_sb_appendf(&sb, "entity 5350631499571929001 {\n    KlyName name=\"frame_director\"\n"
+                            "    KlyDirector timeline=32343 playing=#false wrap=0 {\n"
+                            "        bindings { - role=\"frame\" guid=%llu; }\n    }\n}\n", guid);
     KLY_REQUIRE(kly_fs_write(path, sb.data, sb.len));
     kly_sb_free(&sb);
     kly_free(text);
+    if (variant == HIDE_TRACK_GUID || variant == HIDE_TRACK_ROLE) {
+        /* an activation track showing the frame for the whole timeline (no director plays the GUID one) */
+        char tl[256];
+        if (variant == HIDE_TRACK_GUID) snprintf(tl, sizeof tl, "guid=%llu", guid);
+        else snprintf(tl, sizeof tl, "role=\"frame\"");
+        KlyStrBuf t = { 0 };
+        kly_sb_appendf(&t, "ktimeline version=1 name=\"frame\" guid=0x7e57 duration=100.0 fps=30.0 {\n"
+                           "    track \"Frame\" type=\"activation\" %s { clip \"shown\" start=0.0 duration=100.0 }\n}\n", tl);
+        snprintf(path, sizeof path, "%s/assets/frame_shown.ktimeline", root);
+        KLY_REQUIRE(kly_fs_write(path, t.data, t.len));
+        kly_sb_free(&t);
+    }
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
                                                            .renderer = true, .cook_assets = true });
     KLY_REQUIRE(rt != NULL);
@@ -476,15 +506,9 @@ KLY_TEST(example_hides_a_batched_static_mesh) {
     KLY_REQUIRE(kly_setting_set_enum(set, "render.aa.mode", "fxaa"));
     KLY_REQUIRE(kly_setting_set_bool(set, "render.post.auto_exposure", false));
     kly_runtime_run_ticks(rt, 20);
-    KlyEntity frame = 0;
-    KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyVisibility), KLY_ACCESS_NONE } } });
-    KlyIter it = kly_query_iter(ecs, q);
-    while (kly_query_next(&it))
-        for (uint32_t i = 0; i < it.count; ++i)
-            if (kly_entity_name(ecs, it.entities[i]) && strcmp(kly_entity_name(ecs, it.entities[i]), "swing_door_frame") == 0)
-                frame = it.entities[i];
-    kly_query_free(ecs, q);
+    KlyEntity frame = kly_entity_by_guid(ecs, guid);
     KLY_REQUIRE(frame != 0);
+    kly_ensure(ecs, frame, KlyVisibility)->visible = true;
     enum { W = 160, H = 90 };
     uint8_t *px[3];
     for (int warm = 0; warm < 3; ++warm) { /* texture streaming and history settle */
@@ -493,20 +517,57 @@ KLY_TEST(example_hides_a_batched_static_mesh) {
         KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, tmp));
         kly_free(tmp);
     }
+    if (variant == HIDE_RECOOK) {
+        /* merged: the first hidden frame asks for a recook (the mesh stays
+         * drawn); frames go on until the new batch replaces the old */
+        kly_get_mut(ecs, frame, KlyVisibility)->visible = false;
+        uint8_t *tmp = kly_alloc(W * H * 4);
+        kly_runtime_wait_resident(rt);
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, tmp));
+        KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).static_hidden_instanced, 0); /* merged: still drawn */
+        for (int k = 0; k < 2000 && kly_runtime_render_stats(rt).static_recooks == 0; ++k) {
+            kly_thread_sleep_ms(5);
+            kly_runtime_wait_resident(rt);
+            KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, tmp));
+        }
+        KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).static_recooks, 1);
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, tmp));
+        KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).static_hidden_instanced, 1); /* its own instance now */
+        kly_get_mut(ecs, frame, KlyVisibility)->visible = true;
+        for (int warm = 0; warm < 30; ++warm) { /* the new batch's textures stream in again */
+            kly_runtime_wait_resident(rt);
+            KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, tmp));
+        }
+        kly_free(tmp);
+    }
     for (int step = 0; step < 3; ++step) {
         kly_get_mut(ecs, frame, KlyVisibility)->visible = step != 1;
         px[step] = kly_alloc(W * H * 4);
         kly_runtime_wait_resident(rt); /* captures show what is loaded */
         KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px[step]));
         KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).static_hidden, step == 1 ? 1 : 0);
+        KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).static_hidden_instanced, step == 1 ? 1 : 0);
     }
+    /* cooked hideable from the start: no recook */
+    KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).static_recooks, variant == HIDE_RECOOK ? 1 : 0);
+    KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).static_recooks_pending, 0);
     uint32_t hidden = frame_diff(px[0], px[1], W * H), back = frame_diff(px[0], px[2], W * H);
     /* frames of one tick still differ in a few pixels (about 50 here), so
-     * the hidden frame has to stand out against that */
-    if (hidden < 150 || back * 3 >= hidden) fprintf(stderr, "    hidden: %u pixels changed, shown again: %u\n", hidden, back);
+     * the hidden frame has to stand out against that; after a recook the
+     * frames are noisier (a few hundred pixels, the swapped batch's
+     * textures streaming), so there the counters above are what holds */
+    bool noisy = variant == HIDE_RECOOK;
+    if (hidden < 150 || (!noisy && back * 3 >= hidden)) fprintf(stderr, "    hidden: %u pixels changed, shown again: %u\n", hidden, back);
     KLY_EXPECT(hidden >= 150);
-    KLY_EXPECT(back * 3 < hidden);
+    if (!noisy) KLY_EXPECT(back * 3 < hidden);
     for (int i = 0; i < 3; ++i) kly_free(px[i]);
     kly_runtime_destroy(rt);
 }
+
+KLY_TEST(example_hides_a_batched_static_mesh) { hide_batched_static_mesh(HIDE_AUTHORED); }
+KLY_TEST(example_hides_a_static_mesh_an_activation_track_targets) {
+    hide_batched_static_mesh(HIDE_TRACK_GUID);
+    hide_batched_static_mesh(HIDE_TRACK_ROLE);
+}
+KLY_TEST(example_hides_a_merged_static_mesh_after_a_recook) { hide_batched_static_mesh(HIDE_RECOOK); }
 

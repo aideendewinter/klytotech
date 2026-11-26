@@ -9,3 +9,4 @@ build/
 *.exe
 *.pdb
 zig-pkg/
+__pycache__/

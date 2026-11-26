@@ -306,8 +306,9 @@ KLY_TEST(audio_start_offset_is_sample_accurate) {
     double worst = 0;
     for (uint32_t k = 0; k < 1000 * 2; ++k) worst = fmax(worst, fabs((double)got[k] - ref[k]));
     KLY_EXPECT_NEAR(worst, 0.0, 1e-6);
-    /* the mixer delays every voice by one frame: output frame 100 is clip frame START + 99 */
-    KLY_EXPECT_NEAR(got[200], pcm[(START + 99) * 2] / 32768.0, 1e-6);
+    /* no start-up delay: output frame k is clip frame START + k, from the first */
+    KLY_EXPECT_NEAR(got[0], pcm[START * 2] / 32768.0, 1e-6);
+    KLY_EXPECT_NEAR(got[200], pcm[(START + 100) * 2] / 32768.0, 1e-6);
     /* past the end: a one-shot doesn't start, a loop wraps */
     KLY_EXPECT(kly_audio_play(b, &(KlyAudioPlayDesc){ .clip = cb, .start_seconds = 1.0 }) == 0);
     KLY_EXPECT(kly_audio_play(b, &(KlyAudioPlayDesc){ .clip = cb, .start_seconds = 1.0, .loop = true }) != 0);
@@ -315,5 +316,38 @@ KLY_TEST(audio_start_offset_is_sample_accurate) {
     kly_audio_destroy(b);
     kly_free(ref);
     kly_free(got);
+    kly_free(pcm);
+}
+
+/* Voices start on the output frame they are mixed into: output frame 0 is
+ * the clip's first frame (miniaudio's resampler would otherwise put a zero
+ * frame first), for clips at the engine's rate, at another rate and with a
+ * pitch. */
+KLY_TEST(audio_voices_start_without_a_frame_of_delay) {
+    enum { FRAMES = 256 };
+    int16_t *pcm = (int16_t *)kly_alloc(sizeof(int16_t) * FRAMES * 2);
+    for (uint32_t i = 0; i < FRAMES; ++i) pcm[i * 2] = pcm[i * 2 + 1] = (int16_t)(16000 - (int32_t)i * 40);
+    float out[64 * 2];
+    /* same rate: output frame k is clip frame k */
+    KlyAudio *a = make_audio(4);
+    KLY_REQUIRE(a);
+    KlyAudioClip c = kly_audio_clip_from_pcm(a, pcm, FRAMES, 2, RATE);
+    KLY_REQUIRE(kly_audio_play(a, &(KlyAudioPlayDesc){ .clip = c }));
+    kly_audio_render(a, out, 64);
+    for (uint32_t k = 0; k < 64; ++k) KLY_EXPECT_NEAR(out[k * 2], pcm[k * 2] / 32768.0, 1e-6);
+    kly_audio_destroy(a);
+    /* half the rate, and pitch 2 at the same rate: the first output frame is
+     * the clip's first frame (through the resampler's filter), not silence */
+    for (int variant = 0; variant < 2; ++variant) {
+        a = make_audio(4);
+        KLY_REQUIRE(a);
+        c = kly_audio_clip_from_pcm(a, pcm, FRAMES, 2, variant ? RATE : RATE / 2);
+        KLY_REQUIRE(kly_audio_play(a, &(KlyAudioPlayDesc){ .clip = c, .pitch = variant ? 2.0f : 1.0f }));
+        kly_audio_render(a, out, 64);
+        KLY_EXPECT(fabs(out[0]) > 0.05);
+        if (variant) /* pitch 2 at one rate skips every other frame, exactly */
+            for (uint32_t k = 0; k < 32; ++k) KLY_EXPECT_NEAR(out[k * 2], pcm[k * 4] / 32768.0, 1e-6);
+        kly_audio_destroy(a);
+    }
     kly_free(pcm);
 }

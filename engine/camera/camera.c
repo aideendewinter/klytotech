@@ -706,9 +706,59 @@ static KlyVec3 impulse_at(const KlyCameraSystem *s, KlyEntity cam, KlyVec3 pos, 
 
 /* ---- deoccluder ---- */
 
-/* A sphere from the target to p is clear (fraction 1)? */
+/* Whether a cast hit blocks the deoccluder: not an entity carrying its
+ * ignore tag (bodies keep their entity in user_data). */
+static bool deo_blocks(const KlyCameraSystem *s, KlyId tag, uint64_t user) {
+    if (!tag || !user) return true;
+    KlyEntity e = (KlyEntity)user;
+    return !(kly_entity_alive(s->ecs, e) && kly_has_id(s->ecs, e, tag));
+}
+
+/* Fraction of the segment target -> p free of obstacles for the
+ * deoccluder (1 = clear): only the part from min_target_distance out to
+ * distance_limit is tested, on its layers minus ignore_layers, skipping
+ * entities with its ignore tag and hits the sphere overlaps at the start. */
 static float clear_to(KlyCameraSystem *s, const Ctx *c, KlyEntity ignore, KlyVec3 tgt, KlyVec3 p, const KlyCamDeoccluder *d) {
-    return cast(s, c->e, ignore, tgt, p, d->radius, d->layers);
+    if (!s->env.physics) return 1.0f;
+    KlyVec3 off;
+    KlyPhysicsWorld *w = s->env.physics(s->env.user, c->e, &off);
+    if (!w) return 1.0f;
+    KlyVec3 dir = kly_v3_sub(p, tgt);
+    float len = kly_v3_len(dir);
+    if (len < 1e-5f) return 1.0f;
+    dir = kly_v3_scale(dir, 1.0f / len);
+    float s0 = clampf(d->min_target_distance, 0, len), s1 = d->distance_limit > 0 ? KLY_MIN(d->distance_limit, len) : len;
+    if (!(s1 > s0 + 1e-5f)) return 1.0f;
+    uint32_t mask = d->layers ? d->layers
+                              : KLY_LAYER_BIT(KLY_LAYER_STATIC) | KLY_LAYER_BIT(KLY_LAYER_DYNAMIC) | KLY_LAYER_BIT(KLY_LAYER_KINEMATIC);
+    mask &= ~d->ignore_layers;
+    if (!mask) return 1.0f;
+    KlyQueryFilter f = { .layer_mask = mask };
+    if (s->env.body && ignore) f.ignore_body = s->env.body(s->env.user, ignore);
+    KlyId tag = d->ignore_tag && d->ignore_tag[0] ? kly_component_lookup(s->ecs, d->ignore_tag) : 0;
+    KlyVec3 a = kly_v3_add(kly_v3_add(tgt, kly_v3_scale(dir, s0)), off);
+    KlyVec3 seg = kly_v3_scale(dir, s1 - s0);
+    float fs = 1.0f;
+    KlyShape *sh = d->radius > 0 ? sphere(s, w, d->radius) : NULL;
+    if (sh) {
+        KlyShapeCastHit hits[16];
+        uint32_t n = kly_physics_shape_cast(w, sh, a, kly_quat_identity(), seg, &f, hits, 16);
+        for (uint32_t i = 0; i < n && i < 16; i++) {
+            if (hits[i].fraction <= 0.0f && hits[i].penetration > 0.0f) continue; /* overlapping at the start */
+            if (!deo_blocks(s, tag, hits[i].user_data)) continue;
+            fs = clampf(hits[i].fraction, 0, 1);
+            break;
+        }
+    } else {
+        KlyRayHit hits[16];
+        uint32_t n = kly_physics_raycast_all(w, a, seg, &f, hits, 16);
+        for (uint32_t i = 0; i < n && i < 16; i++) {
+            if (!deo_blocks(s, tag, hits[i].user_data)) continue;
+            fs = clampf(hits[i].fraction - d->radius / (s1 - s0), 0, 1);
+            break;
+        }
+    }
+    return fs >= 1.0f ? 1.0f : (s0 + fs * (s1 - s0)) / len;
 }
 
 static void deocclude(KlyCameraSystem *s, Ctx *c, KlyCamDeoccluder *d) {
@@ -720,9 +770,14 @@ static void deocclude(KlyCameraSystem *s, Ctx *c, KlyCamDeoccluder *d) {
     float dist = kly_v3_len(off);
     KlyVec3 want = cam;
     d->occluded = false;
-    if (dist > 1e-4f) {
-        float f = clear_to(s, c, te, tgt, cam, d);
-        if (f < 1.0f) {
+    d->blocked = false;
+    float f = dist > 1e-4f ? clear_to(s, c, te, tgt, cam, d) : 1.0f;
+    d->blocked = f < 1.0f;
+    /* the line of sight must stay blocked for min_occlusion_time first */
+    d->blocked_time = d->blocked ? (c->snap ? KLY_MAX(d->blocked_time, 0.0f) : d->blocked_time + c->dt) : 0.0f;
+    bool react = d->blocked && d->blocked_time + 1e-6f >= d->min_occlusion_time;
+    if (react && !d->detect_only) {
+        {
             d->occluded = true;
             float mind = KLY_MIN(KLY_MAX(d->min_distance, 0.0f), dist);
             want = kly_v3_add(tgt, kly_v3_scale(off, KLY_MAX(f * dist, mind) / dist));
@@ -748,6 +803,22 @@ static void deocclude(KlyCameraSystem *s, Ctx *c, KlyCamDeoccluder *d) {
                 }
             }
         }
+    } else if (react) {
+        d->occluded = true; /* detect only: reported, not avoided */
+    }
+    /* smoothing: hold the nearest position taken for smoothing_time before relaxing */
+    if (d->smoothing_time > 0) {
+        KlyVec3 wo = kly_v3_sub(want, tgt);
+        bool moved_in = kly_v3_len2(kly_v3_sub(want, cam)) > 1e-10f;
+        if (moved_in && (!d->holding || kly_v3_len2(wo) <= kly_v3_len2(d->held) + 1e-8f)) {
+            d->held = wo, d->holding = true, d->hold_time = 0;
+        } else if (d->holding) {
+            d->hold_time += c->snap ? 0.0f : c->dt;
+            if (d->hold_time < d->smoothing_time && kly_v3_len2(d->held) < kly_v3_len2(off)) want = kly_v3_add(tgt, d->held);
+            else d->holding = false, d->hold_time = 0;
+        }
+    } else {
+        d->holding = false;
     }
     /* the correction eases in and out, kept out of the damped state */
     KlyVec3 need = kly_v3_sub(want, cam), now = c->snap ? need : d->correction;
@@ -1033,18 +1104,38 @@ static void update_sdc(KlyCameraSystem *s, KlyEntity e, float dt) {
 
 /* Look-at pivots of a brain's blend: the outgoing camera's target (the
  * incoming one's for snapshots and cameras without one) and the incoming's. */
-static bool blend_pivots(const KlyCameraSystem *s, KlyEntity brain, const KlyCameraBrain *b, KlyEntity live, KlyVec3 *pa,
-                         KlyVec3 *pb) {
-    const KlyVirtualCamera *lv = kly_get(s->ecs, live, KlyVirtualCamera);
-    KlyEntity lt = lv ? by_guid(s, lv->look_at) : KLY_ENTITY_NULL;
+/* A camera's look-at target in the brain's frame. */
+static bool target_pos(const KlyCameraSystem *s, KlyEntity brain, uint64_t guid, KlyVec3 *out) {
+    KlyEntity te = guid ? by_guid(s, guid) : KLY_ENTITY_NULL;
     KlyTransform t;
-    if (!lt || !locate(s, lt, brain, &t)) return false;
-    *pb = *pa = t.pos;
+    if (!te || !locate(s, te, brain, &t)) return false;
+    *out = t.pos;
+    return true;
+}
+
+static KlyVec3 forward_point(const KlyCameraState *c, float d) {
+    return kly_v3_add(c->pos, kly_quat_rotate(c->rot, kly_v3(0, 0, -d)));
+}
+
+/* Pivots of a spherical / cylindrical blend from `a` (the previous camera
+ * or a snapshot) to `live`: each camera's look-at target, and for a
+ * camera without one the brain's hint_pivot (see KlyCamHintPivot). */
+static void blend_pivots(const KlyCameraSystem *s, KlyEntity brain, const KlyCameraBrain *b, KlyEntity live,
+                         const KlyCameraState *sa, const KlyCameraState *sb, KlyVec3 *pa, KlyVec3 *pb) {
+    const KlyVirtualCamera *lv = kly_get(s->ecs, live, KlyVirtualCamera);
     KlyEntity fe = b->from_snapshot ? KLY_ENTITY_NULL : by_guid(s, b->from);
     const KlyVirtualCamera *fv = fe ? kly_get(s->ecs, fe, KlyVirtualCamera) : NULL;
-    KlyEntity ft = fv ? by_guid(s, fv->look_at) : KLY_ENTITY_NULL;
-    if (ft && locate(s, ft, brain, &t)) *pa = t.pos;
-    return true;
+    bool hb = lv && target_pos(s, brain, lv->look_at, pb);
+    bool ha = fv && target_pos(s, brain, fv->look_at, pa);
+    float dist = b->hint_distance > 0 ? b->hint_distance : 10.0f;
+    if (b->hint_pivot == KLY_CAM_PIVOT_PREVIOUS_TARGET && !(ha && hb)) {
+        if (ha) *pb = *pa;
+        else if (hb) *pa = *pb;
+        else if (target_pos(s, brain, b->last_target, pa)) *pb = *pa, hb = ha = true;
+        ha = hb = ha || hb;
+    }
+    if (!ha) *pa = forward_point(sa, dist);
+    if (!hb) *pb = forward_point(sb, dist);
 }
 
 /* A blend whose position orbits the pivots (spherical, or cylindrical about
@@ -1208,11 +1299,18 @@ static void update_brain(KlyCameraSystem *s, KlyEntity e, float dt) {
         }
         float bt = blend_value(s, b->style, b->curve, b->duration > 0 ? b->elapsed / b->duration : 1);
         KlyVec3 pa, pb;
-        if (ok && b->hint != KLY_CAM_HINT_LINEAR && blend_pivots(s, e, b, best, &pa, &pb))
+        if (ok && b->hint != KLY_CAM_HINT_LINEAR) {
+            blend_pivots(s, e, b, best, &from, &live, &pa, &pb);
             outp = blend_around(from, live, bt, pa, pb, b->hint == KLY_CAM_HINT_CYLINDRICAL);
-        else if (ok) outp = blend_state(from, live, bt);
-        else b->from = 0, b->from_snapshot = false;
+        } else if (ok) {
+            outp = blend_state(from, live, bt);
+        } else {
+            b->from = 0, b->from_snapshot = false;
+        }
     }
+    /* the last target a live camera looked at (pivots of later blends) */
+    const KlyVirtualCamera *lvc = best ? kly_get(ecs, best, KlyVirtualCamera) : NULL;
+    if (lvc && lvc->look_at && by_guid(s, lvc->look_at)) b->last_target = lvc->look_at;
     /* the timeline's camera track, for this tick */
     if (b->override_weight > 0 && b->override_a) {
         KlyCameraState sa, sb;

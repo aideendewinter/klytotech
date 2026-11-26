@@ -281,6 +281,24 @@ static Voice *alloc_voice(KlyAudio *a, int32_t priority) {
     return victim;
 }
 
+/* Sample-accurate starts. A sound's engine node runs its frames through a
+ * linear resampler (pitch, clip rate -> engine rate) that miniaudio starts
+ * with one input frame to load (inTimeInt = 1) against a zeroed previous
+ * frame x0; output frame k interpolates between x0 and x1, so the first
+ * output frame is that zero and every voice lagged one output frame. Two
+ * frames to load before the first output puts the voice's first frame in
+ * x0 at fraction 0: output frame 0 is clip frame `start` exactly, and the
+ * resampler's input-frame accounting (which reads inTimeInt) stays
+ * consistent. Done before the sound starts, so the audio thread never sees
+ * the other state. Only miniaudio's stock linear backend keeps its state
+ * in the ma_resampler (pBackend points there). */
+static void prime_resampler(ma_sound *snd) {
+    ma_resampler *rs = &snd->engineNode.resampler;
+    if (rs->pBackend == (ma_resampling_backend *)&rs->state.linear && rs->state.linear.inTimeInt == 1 &&
+        rs->state.linear.inTimeFrac == 0)
+        rs->state.linear.inTimeInt = 2;
+}
+
 KlyVoice kly_audio_play(KlyAudio *a, const KlyAudioPlayDesc *d) {
     const Clip *c = clip_get(a, d->clip);
     if (!c) return 0;
@@ -317,6 +335,7 @@ KlyVoice kly_audio_play(KlyAudio *a, const KlyAudioPlayDesc *d) {
         else ma_audio_buffer_ref_uninit(&v->src.ref);
         return 0;
     }
+    prime_resampler(&v->sound);
     v->used = true;
     v->clip = d->clip;
     v->priority = d->priority;

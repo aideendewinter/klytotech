@@ -45,43 +45,43 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   per entity, without instancing across entities.
 
 **Animation** (`engine/anim/`, `include/kly/anim*.h`, `engine/editor/ed_anim_*.c`)
-- There is no Blender importer: `kly_clip_convert_rest` converts
-  rest-relative pose channels, but nothing reads .blend files or Blender's
-  quaternion order (w, x, y, z) for an exporter yet.
-- Driver variables that read entities see their values at the start of
-  Anim.tick, so a chain of drivers across entities settles one tick per
-  link.
-- Editor gaps: rig setups (constraints, drivers, follow-path splines) are
-  authored as text only (no panel); the editor's pose preview evaluates
-  constraints without the world matrix, splines, captures or entity driver
-  inputs the runtime gives them; the Timeline editor draws a clip-local
-  property track's keys at timeline times; camera gizmos don't show
-  deoccluders or group-framing bounds.
-
-**Animation graphs** (`include/kly/anim_graph.h`, `engine/anim/anim_animator.c`)
-- A machine's transitions apply to the states inside it unless it is
-  `exit_only` (Unity takes a sub-state machine node's transitions only on
-  exit); the exit uses the exit transition's own timing.
+- Blender: `.blend` files aren't read; the add-on in `tools/blender`
+  exports actions as `.kanim` (bone channels sampled at curved segments,
+  see its README). Its conversion is tested with plain Python
+  (`tools/test.sh` runs it when python3 is there, not the Windows script);
+  the bpy side (reading actions, bones and markers from Blender) has not
+  been run against Blender.
+- Driver chains: a rig that reads what another rig writes runs one
+  dependency level later, so each level is a parallel pass followed by a
+  merge on the main thread (a long chain serialises). Dependencies are per
+  component of an entity (a rig writing any field of a component orders
+  every reader of that component after it), and a cycle reads its
+  cut-off partners' values from the start of the tick.
+- Editor gaps: the Rig Setup panel edits external targets by slot number
+  and follow-path splines by library id (no named pickers), and doesn't
+  edit the setup's target names; the pose preview gives external targets
+  the identity (what a rig nobody set them on gets); camera gizmos show
+  where a deoccluder would probe, not whether the target is occluded (the
+  editor runs no physics queries for them).
 
 **Timelines** (`include/kly/timeline.h`, `engine/timeline/`)
 - Activation tracks hide batched static meshes through per-instance
-  visibility, but only meshes with an instance of their own: an entity with
-  an authored `KlyVisibility` in its zone file is cooked that way, and so
-  is any mesh used often enough to be instanced; a single-use mesh merged
-  into the zone's geometry can't be hidden (the runtime warns once). The
-  first hide in a zone moves it to the dynamic-instance path (per-frame
-  host copies of its instances). Moving static meshes (KlyDynamic or a
-  non-static body) are drawn on their own and always honour it.
-- The mixer delays every voice by one output frame (miniaudio's sound node),
-  offset starts included.
+  visibility. Zone cooks give a single-use mesh an instance of its own when
+  something may hide it: an authored `KlyVisibility`, an activation track's
+  fixed GUID, a role a director in the same zone binds to an activation
+  track, a director whose timeline targets its own entity. Anything else
+  (a director in another zone, a binding made at run time, game code)
+  hidden while merged is drawn until its zone's batch has been recooked in
+  the background with an instance of its own (a few frames). The first
+  hide in a zone moves it to the dynamic-instance path (per-frame host
+  copies of its instances), and a hidden mesh still shows in the zone's
+  HLODs from afar. Moving static meshes (KlyDynamic or a non-static body)
+  are drawn on their own and always honour it.
 
 **Cameras** (`include/kly/camera.h`, `engine/camera/camera.c`)
-- The deoccluder tries yaw (and, preserving distance, rising pitch) steps
-  around the target and pulls forward otherwise; it has no
-  minimum-occlusion time, ignore-tag or "avoid obstacles behind the
-  target" options (Cinemachine's).
-- Blend hints pivot on the cameras' look-at targets: cameras without one
-  blend linearly.
+- The deoccluder's ignore tag is a component name (any registered tag or
+  component), checked through the hit body's entity (bodies made for
+  entities carry it; bodies without an entity are never ignored).
 
 **Character creator** (`engine/character/`, `engine/charui/`, `runtime_char.c`, `ed_char.c`)
 - Identity rests stay the default (the creator's pose clips key them);

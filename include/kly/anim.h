@@ -49,12 +49,24 @@
  *      model-space matrices. Each entity writes only its own slot. Driver
  *      variables that read entities (their reflected properties and
  *      transforms, by descendant path or "@<guid>") are read on the main
- *      thread before this step, in entity order, from the values at the
- *      start of the tick (a property the rig animates this tick reads its
- *      new value), so results never depend on the thread count;
+ *      thread before this step (a property the rig animates itself reads
+ *      its new value from the pose);
  *   3. merged on the main thread in entity order: player state, root motion
  *      (applied to KlyTransform), property / transform / visibility /
  *      flipbook channels written to the ECS, events appended.
+ * Driver chains: a rig whose driver variables (or world matrix) read a
+ * component another rig writes this tick (a channel's slot, root motion,
+ * its player or animator) runs steps 2-3 after that rig has merged, so a
+ * chain of drivers across entities settles within one tick. Rigs run in
+ * dependency levels (a topological order of that graph, ties in entity
+ * order); each level samples in parallel and merges in entity order, then
+ * the next level reads its inputs (follow-path entities are placed between
+ * levels). Without chains everything is level 0, the plain entity order;
+ * events always come out in entity order. A cycle (a strongly connected
+ * group of rigs) is broken at its lowest rig in entity order, which then
+ * reads its cycle partners' values from the start of the tick (still after
+ * the rigs outside the cycle it reads; kly_anim_driver_cycles, logged
+ * once).
  * Everything in 1-3 is simulation state: deterministic for any number of
  * threads (kly_anim_state_hash), saved through the reflected components
  * (player time, loops); poses are derived from them.
@@ -134,6 +146,10 @@ const KlySkeleton *kly_anim_library_skeleton(const KlyAnimLibrary *lib, uint64_t
 const KlyAnimMesh *kly_anim_library_mesh(const KlyAnimLibrary *lib, uint64_t id);
 const KlySpline *kly_anim_library_spline(const KlyAnimLibrary *lib, uint64_t id);
 const KlyRigSetup *kly_anim_library_setup(const KlyAnimLibrary *lib, uint64_t id);
+/* The .kanim load_dir read a rig setup from (editors write it back there)
+ * and which of the file's `rig` nodes it was (top level first, then those
+ * inside `kanim`, in order); false if it didn't come from a file. */
+bool kly_anim_library_setup_file(const KlyAnimLibrary *lib, uint64_t id, const char **path, uint32_t *ordinal);
 /* The effective clip (source with its layer applied), or the clip as added. */
 const KlyClip *kly_anim_library_clip(const KlyAnimLibrary *lib, uint64_t id);
 /* The clip as added (no layer applied) and its layer, if any. */
@@ -290,6 +306,33 @@ const KlyMat4 *kly_anim_present_models(const KlyAnim *a, KlyEntity e, uint32_t *
  * the rig entity's local space) and its morph weights, after present. */
 const KlyMat4 *kly_anim_palette_of(const KlyAnim *a, KlyEntity mesh_entity, uint32_t *count);
 const float *kly_anim_morphs_of(const KlyAnim *a, KlyEntity mesh_entity, uint32_t *count);
+
+/* A rig setup's inputs as Anim.tick gathers them, for tools evaluating a
+ * rig outside the tick (the editor's pose preview) through
+ * kly_rig_setup_eval: the world matrix (the entity's KlyTransform), the
+ * follow-path splines from the library, the first-evaluation captures
+ * (from its KlyAnimRig when they are the setup's, else NaN; kept across
+ * calls with the same io, so they capture once) and every driver
+ * variable's entity input, read from `ecs` with the tick's own readers
+ * (external targets stay identity, as on a rig nobody set them on).
+ * Main thread. */
+typedef struct KlyRigSetupInputs {
+    KlyMat4 world;
+    KlyVec(KlyDriverInput) inputs;
+    KlyVec(const KlySpline *) splines;
+    KlyVec(float) captured;
+} KlyRigSetupInputs;
+void kly_rig_setup_inputs(KlyEcs *ecs, const KlyAnimLibrary *lib, KlyEntity e, const KlyRigSetup *setup,
+                          KlyRigSetupInputs *io);
+KlyRigSetupEnv kly_rig_setup_inputs_env(const KlyRigSetupInputs *io);
+void kly_rig_setup_inputs_free(KlyRigSetupInputs *io);
+
+/* Driver chains (see the tick placement above): rigs whose driver inputs
+ * were cut to break a dependency cycle in the last tick (in the order the
+ * cycles were broken; each is also logged once), and how many dependency
+ * levels the last tick evaluated (1 without chains). */
+const KlyEntity *kly_anim_driver_cycles(const KlyAnim *a, uint32_t *count);
+uint32_t kly_anim_driver_levels(const KlyAnim *a);
 
 /* Hash of every rig's simulation pose, player state and events (entity
  * order): equal across runs and thread counts. */

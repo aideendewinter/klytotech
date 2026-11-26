@@ -583,6 +583,10 @@ array index, exactly like Blender's data path + index.
   read-only sources; edits live in a non-destructive override layer stored in
   the project and keyed by the source clip's GUID, so re-importing keeps them.
   *Make editable* bakes an independent copy.
+- Blender: an add-on (`tools/blender`, outside the engine) exports actions
+  as `.kanim` in the engine's conventions (absolute bone channels, x y z w
+  quaternions, seconds, +Y up, Blender's keyframe settings and modifiers);
+  `.blend` files themselves aren't read.
 
 **Poses and blending.** A rig binds clip channels to a skeleton, morph weights
 and properties once; sampling writes a pose. Poses blend (override, additive),
@@ -599,7 +603,9 @@ transitions keep a bounded chain of frozen snapshots; additive layers can
 use the clip's first frame as reference; any layer may contribute root
 motion; exit times are crossed playing backwards too; leaving a sub-state
 machine takes its node's transitions (Unity); synced layers can mix their
-timing into the source layer's.
+timing into the source layer's. A sub-state machine's own transitions also
+apply from inside it by default; a machine marked `exit_only` takes them
+only on exit, exactly like Unity's (the choice for imported controllers).
 
 **Timeline.** `.ktimeline` assets with tracks: animation (on a rig, blending
 with or overriding its animation graph), activation, property, audio, camera,
@@ -616,8 +622,12 @@ curves. Each virtual camera combines a body (fixed, follow/transposer, orbital,
 third person with physics collision avoidance, dolly along a spline track,
 framing), an aim (look at, composer with dead/soft zones, group framing), noise
 profiles, impulses, confiners, and a deoccluder keeping the look-at target in
-sight (sphere casts; pull in, or go around at the same height or distance).
-Blends can orbit the look-at target (spherical or cylindrical hints).
+sight (sphere casts; pull in, or go around at the same height or distance;
+Cinemachine's minimum occlusion time, ignore tag and layers, minimum
+distance from the target, distance limit, smoothing time, detect only).
+Blends can orbit the look-at target (spherical or cylindrical hints); a
+camera without one pivots on the other camera's target, the brain's last
+target, or a point along its forward axis.
 State-driven cameras switch with animation graph states, with per-state
 blends; timeline camera tracks override the brain during cutscenes. Cameras
 attached to an entity turn with it through portals; across paired worlds a
@@ -626,8 +636,10 @@ world shift carries cameras over without a cut.
 Rig setups (constraints, drivers, follow-path splines) live in .kanim
 files by bone name and resolve against their skeleton when the library has
 it. Drivers read pose channels and entity properties (descendants or any
-entity by GUID); entity inputs are read in entity order at the start of
-the animation tick, so results never depend on the thread count.
+entity by GUID). Rigs whose drivers read what other rigs write this tick
+are evaluated after them (dependency levels, ties in entity order, cycles
+broken at their lowest entity), so chains of drivers across entities
+settle within one tick and results never depend on the thread count.
 
 **Determinism.** Animation that affects simulation (root motion, events,
 curves that drive gameplay, camera logic read by gameplay) is evaluated in
@@ -636,11 +648,17 @@ presentation (bone matrices for rendering) may interpolate between ticks.
 
 **Rendering.** Skinning (linear blend, optional dual quaternion) and sparse
 morph targets run in compute and feed the normal mesh path. Animated meshes are
-excluded from static batching and HLOD merging.
+excluded from static batching and HLOD merging. Static meshes an activation
+track may hide are cooked as instances of their own (detected from the
+timelines and the zone's directors); one hidden while merged gets its zone
+recooked in the background.
 
 **Editor.** Dope sheet, graph editor (curves and handles), timeline editor,
 animation graph editor, pose mode with gizmos and IK handles, auto-key, onion
-skinning, and camera previews with virtual-camera gizmos.
+skinning, a rig-setup panel (constraints, drivers, follow-path splines), and
+camera previews with virtual-camera gizmos (deoccluder probes, group
+bounds). The pose preview evaluates rig setups through the runtime's own
+path (drivers with entity inputs, constraints in the entity's world).
 
 ## Character creator
 

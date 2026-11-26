@@ -175,6 +175,13 @@ void kly_timeline_fit_duration(KlyTimeline *t);
 /* Weight of a track's clip at time (eases and cross-fades), 0 outside. */
 float kly_timeline_clip_weight(const KlyTimelineTrack *track, uint32_t clip, float time);
 float kly_timeline_ease(KlyTimelineEase curve, float t);
+/* Timeline times at which a property track's curve key at `key_time`
+ * plays: the key time itself for timeline-keyed curves; with
+ * curves_local, the times inside each clip where the clip's source time
+ * (clip_in + (t - start) * speed) reaches the key, once per pass of a
+ * looping clip (what editors draw). Up to cap written in time order; the
+ * count is returned. */
+uint32_t kly_timeline_key_times(const KlyTimelineTrack *track, float key_time, float *out, uint32_t cap);
 
 /* ---- text format ---- */
 
@@ -252,6 +259,22 @@ KlyTimeline *kly_timeline_edit(KlyTimelineSystem *s, uint64_t guid);
 void kly_timeline_changed(KlyTimelineSystem *s, uint64_t guid);
 /* Loads every .ktimeline under dir (recursive, sorted). Returns the count. */
 uint32_t kly_timeline_load_dir(KlyTimelineSystem *s, const char *dir);
+/* The library in insertion order. */
+uint32_t kly_timeline_count(const KlyTimelineSystem *s);
+const KlyTimeline *kly_timeline_at(const KlyTimelineSystem *s, uint32_t i);
+
+/* What activation tracks bind, for cooks that keep their targets hideable
+ * on their own (the runtime cooks a batched static mesh that an activation
+ * track targets as an instance of its own; see runtime.h):
+ *   guids  the fixed GUIDs (KlyTimelineTrack.guid) of every activation
+ *          track in the library (up to cap written, the count returned,
+ *          duplicates included);
+ *   roles  the roles the activation tracks of `timeline` and of the
+ *          timelines it nests bind; a NULL entry means a track without
+ *          GUID or role (the director's own entity). Strings stay valid
+ *          until the library changes. */
+uint32_t kly_timeline_activation_guids(const KlyTimelineSystem *s, uint64_t *out, uint32_t cap);
+uint32_t kly_timeline_activation_roles(const KlyTimelineSystem *s, uint64_t timeline, const char **out, uint32_t cap);
 
 /* One simulation step (what Timeline.tick runs). */
 void kly_timeline_tick(KlyTimelineSystem *s, float dt);

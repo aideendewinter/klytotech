@@ -155,6 +155,40 @@ const KlyTimeline *kly_timeline_get(const KlyTimelineSystem *s, uint64_t guid) {
 
 KlyTimeline *kly_timeline_edit(KlyTimelineSystem *s, uint64_t guid) { return (KlyTimeline *)kly_timeline_get(s, guid); }
 
+uint32_t kly_timeline_count(const KlyTimelineSystem *s) { return s->timelines.len; }
+const KlyTimeline *kly_timeline_at(const KlyTimelineSystem *s, uint32_t i) {
+    return i < s->timelines.len ? s->timelines.data[i] : NULL;
+}
+
+uint32_t kly_timeline_activation_guids(const KlyTimelineSystem *s, uint64_t *out, uint32_t cap) {
+    uint32_t n = 0;
+    kly_vec_foreach(KlyTimeline *const, tp, &s->timelines) kly_vec_foreach(const KlyTimelineTrack, tr, &(*tp)->tracks) {
+        if (tr->type != KLY_TRACK_ACTIVATION || !tr->guid) continue;
+        if (n < cap) out[n] = tr->guid;
+        n++;
+    }
+    return n;
+}
+
+static void activation_roles(const KlyTimelineSystem *s, const KlyTimeline *t, const char **out, uint32_t cap, uint32_t *n,
+                             uint32_t depth) {
+    if (!t || depth > 8) return;
+    kly_vec_foreach(const KlyTimelineTrack, tr, &t->tracks) {
+        if (tr->type == KLY_TRACK_ACTIVATION && !tr->guid) {
+            if (*n < cap) out[*n] = tr->role && tr->role[0] ? tr->role : NULL;
+            (*n)++;
+        } else if (tr->type == KLY_TRACK_NESTED) {
+            kly_vec_foreach(const KlyTimelineClip, c, &tr->clips) activation_roles(s, kly_timeline_get(s, c->asset), out, cap, n, depth + 1);
+        }
+    }
+}
+
+uint32_t kly_timeline_activation_roles(const KlyTimelineSystem *s, uint64_t timeline, const char **out, uint32_t cap) {
+    uint32_t n = 0;
+    activation_roles(s, kly_timeline_get(s, timeline), out, cap, &n, 0);
+    return n;
+}
+
 void kly_timeline_changed(KlyTimelineSystem *s, uint64_t guid) {
     const KlyTimeline *t = kly_timeline_get(s, guid);
     if (t) register_curves(s, t);

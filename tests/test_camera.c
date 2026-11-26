@@ -799,3 +799,173 @@ KLY_TEST(camera_group_framing_fits_the_bounds) {
     KLY_EXPECT_NEAR(kly_v3_dist(xf(&w, c)->pos, kly_v3(0, 0, -20)), dz, 1e-2);
     world_free(&w);
 }
+
+/* ---- deoccluder options (Cinemachine's) and blend hints without a look-at target ---- */
+
+KLY_TAG(TestFoliage)
+KLY_TAG_IMPL(TestFoliage)
+
+typedef struct DeoScene {
+    KlyPhysics *phys;
+    World w;
+    KlyEntity cam, wall_e;
+    KlyBodyId wall;
+    KlyShape *box;
+} DeoScene;
+
+/* Target at (0, 1, 0), camera at (0, 1, 10) looking at it, a wide wall
+ * (an entity, its body's user data) centred at z = wall_z. */
+static void deo_scene(DeoScene *d, float wall_z) {
+    memset(d, 0, sizeof *d);
+    d->phys = kly_physics_create(&(KlyPhysicsDesc){ 0 });
+    world_init(&d->w);
+    kly_register(d->w.ecs, TestFoliage);
+    d->w.pw = kly_physics_world_create(d->phys, &(KlyPhysicsWorldDesc){ 0 });
+    kly_camera_destroy(d->w.cams);
+    d->w.cams = kly_camera_create(&(KlyCameraDesc){ .ecs = d->w.ecs, .library = d->w.lib, .no_system = true,
+                                                    .env = { .physics = test_physics, .user = &d->w } });
+    entity(&d->w, 0x10, kly_v3(0, 1, 0));
+    d->cam = vcam(&d->w, 0x20, kly_v3(0, 1, 10), 10);
+    kly_get_mut(d->w.ecs, d->cam, KlyVirtualCamera)->look_at = 0x10;
+    kly_ensure(d->w.ecs, d->cam, KlyCamHardLookAt);
+    KlyCamDeoccluder *dc = kly_ensure(d->w.ecs, d->cam, KlyCamDeoccluder);
+    dc->damping_into = 0, dc->damping_out = 0;
+    d->wall_e = entity(&d->w, 0x30, kly_v3(0, 1, wall_z));
+    d->box = kly_physics_shape_box(d->phys, kly_v3(5, 5, 0.25f));
+    KlyBodyDesc bd = kly_physics_body_desc(d->box, KLY_MOTION_STATIC);
+    bd.position = kly_v3(0, 1, wall_z);
+    bd.user_data = d->wall_e;
+    d->wall = kly_physics_body_create(d->w.pw, &bd);
+    kly_physics_world_step(d->w.pw);
+}
+
+static void deo_free(DeoScene *d) {
+    world_free(&d->w);
+    kly_physics_shape_release(d->box);
+    kly_physics_world_destroy(d->w.pw);
+    kly_physics_destroy(d->phys);
+}
+
+static KlyCamDeoccluder *deo(DeoScene *d) { return kly_get_mut(d->w.ecs, d->cam, KlyCamDeoccluder); }
+static float cam_z(DeoScene *d) { return xf(&d->w, d->cam)->pos.z; }
+
+KLY_TEST(camera_deoccluder_minimum_occlusion_time_and_detect_only) {
+    DeoScene d;
+    deo_scene(&d, 5);
+    deo(&d)->min_occlusion_time = 0.5f;
+    tick(&d.w, 10); /* blocked, but not long enough */
+    KLY_EXPECT(deo(&d)->blocked);
+    KLY_EXPECT(!deo(&d)->occluded);
+    KLY_EXPECT_NEAR(cam_z(&d), 10, 1e-4);
+    tick(&d.w, 25); /* 35 ticks: past 0.5 s */
+    KLY_EXPECT(deo(&d)->occluded);
+    KLY_EXPECT(cam_z(&d) < 5);
+    deo_free(&d);
+    /* detect only: reported, never avoided */
+    deo_scene(&d, 5);
+    deo(&d)->detect_only = true;
+    tick(&d.w, 3);
+    KLY_EXPECT(deo(&d)->blocked && deo(&d)->occluded);
+    KLY_EXPECT_NEAR(cam_z(&d), 10, 1e-4);
+    deo_free(&d);
+}
+
+KLY_TEST(camera_deoccluder_ignores_tags_layers_near_and_far_obstacles) {
+    for (int variant = 0; variant < 5; variant++) {
+        DeoScene d;
+        /* variants 2: the wall right behind the target; 3: far out, near the camera */
+        deo_scene(&d, variant == 2 ? 0.8f : variant == 3 ? 8.0f : 5.0f);
+        KlyCamDeoccluder *dc = deo(&d);
+        if (variant == 0) {
+            kly_add(d.w.ecs, d.wall_e, TestFoliage);
+            dc = deo(&d);
+            dc->ignore_tag = kly_strdup("TestFoliage");
+        } else if (variant == 1) {
+            dc->ignore_layers = KLY_LAYER_BIT(KLY_LAYER_STATIC);
+        } else if (variant == 2) {
+            dc->min_target_distance = 1.5f;
+        } else if (variant == 3) {
+            dc->distance_limit = 6.0f;
+        }
+        tick(&d.w, 3);
+        if (variant < 4) {
+            KLY_EXPECT(!deo(&d)->blocked);
+            KLY_EXPECT_NEAR(cam_z(&d), 10, 1e-4);
+        } else { /* the same wall without options blocks */
+            KLY_EXPECT(deo(&d)->blocked && deo(&d)->occluded);
+            KLY_EXPECT(cam_z(&d) < 5);
+        }
+        deo_free(&d);
+    }
+    /* without the options, the near and the far wall block too */
+    for (int variant = 0; variant < 2; variant++) {
+        DeoScene d;
+        deo_scene(&d, variant ? 8.0f : 0.8f);
+        tick(&d.w, 3);
+        KLY_EXPECT(deo(&d)->blocked);
+        deo_free(&d);
+    }
+}
+
+KLY_TEST(camera_deoccluder_smoothing_holds_the_nearest_position) {
+    for (int smooth = 0; smooth < 2; smooth++) {
+        DeoScene d;
+        deo_scene(&d, 5);
+        deo(&d)->smoothing_time = smooth ? 0.5f : 0.0f;
+        tick(&d.w, 3);
+        float in = cam_z(&d);
+        KLY_EXPECT(in < 5);
+        kly_physics_body_destroy(d.w.pw, d.wall);
+        kly_physics_world_step(d.w.pw);
+        tick(&d.w, 10); /* 0.17 s after the obstacle went */
+        KLY_EXPECT(!deo(&d)->blocked);
+        if (smooth) KLY_EXPECT_NEAR(cam_z(&d), in, 1e-4);
+        else KLY_EXPECT_NEAR(cam_z(&d), 10, 1e-4);
+        tick(&d.w, 30); /* past the hold */
+        KLY_EXPECT_NEAR(cam_z(&d), 10, 1e-4);
+        deo_free(&d);
+    }
+}
+
+/* Blends between cameras without look-at targets: spherical around the
+ * other camera's target or the brain's last target, or around points
+ * along the cameras' forward axes. */
+static KlyEntity looker(World *w, uint64_t guid, KlyVec3 pos, KlyVec3 dir) {
+    KlyEntity c = vcam(w, guid, pos, 0);
+    kly_get_mut(w->ecs, c, KlyTransform)->rot = kly_quat_look_rotation(dir, kly_v3(0, 1, 0));
+    return c;
+}
+
+KLY_TEST(camera_blend_hints_without_a_look_at_target) {
+    for (int mode = 0; mode < 2; mode++) {
+        World w;
+        world_init(&w);
+        entity(&w, 0x10, kly_v3(0, 0, 0));
+        KlyEntity c0 = vcam(&w, 0x21, kly_v3(10, 0, 0), 10);
+        kly_get_mut(w.ecs, c0, KlyVirtualCamera)->look_at = 0x10;
+        kly_ensure(w.ecs, c0, KlyCamHardLookAt);
+        /* b: no target, looking along -X (its forward point at 10 m is (-10, 0, 10)) */
+        KlyEntity b = looker(&w, 0x22, kly_v3(0, 0, 10), kly_v3(-1, 0, 0));
+        KlyEntity br = brain(&w, 0xb0);
+        KlyCameraBrain *bc = kly_get_mut(w.ecs, br, KlyCameraBrain);
+        bc->default_hint = KLY_CAM_HINT_SPHERICAL;
+        bc->hint_pivot = mode ? KLY_CAM_PIVOT_FORWARD : KLY_CAM_PIVOT_PREVIOUS_TARGET;
+        tick(&w, 1);
+        KLY_EXPECT_EQ_U64(kly_get(w.ecs, br, KlyCameraBrain)->last_target, 0x10);
+        kly_get_mut(w.ecs, b, KlyVirtualCamera)->priority = 20;
+        tick(&w, 31);
+        float r = kly_v3_len(xf(&w, br)->pos);
+        if (!mode) KLY_EXPECT_NEAR(r, 10, 1e-2); /* b pivots on c0's target */
+        else KLY_EXPECT(fabsf(r - 10) > 0.5f);   /* the pivot moves towards b's forward point */
+        tick(&w, 40); /* done */
+        KLY_EXPECT(kly_v3_near(xf(&w, br)->pos, kly_v3(0, 0, 10), 1e-4f));
+        /* d: no target either; previous-target mode pivots on the brain's last target */
+        KlyEntity dcam = looker(&w, 0x23, kly_v3(-10, 0, 0), kly_v3(1, 0, 0));
+        kly_get_mut(w.ecs, dcam, KlyVirtualCamera)->priority = 30;
+        tick(&w, 31);
+        r = kly_v3_len(xf(&w, br)->pos);
+        if (!mode) KLY_EXPECT_NEAR(r, 10, 1e-2);
+        else KLY_EXPECT(fabsf(r - 10) > 0.5f);
+        world_free(&w);
+    }
+}

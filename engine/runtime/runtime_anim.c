@@ -47,10 +47,20 @@ struct RtAnim {
     KlyQuery *q_skinned;
     KlyQuery *q_static_vis;  /* KlyVisibility + KlyStaticMesh */
     KlyMap hidden_static;    /* guid -> zone key: batched instances hidden last frame */
-    KlyMap warned_merged;    /* guid -> 1: hidden but merged, warned once */
+    KlyMap warned_merged;    /* guid -> 1: hidden but merged, its zone recook asked for */
+    /* Activation targets for zone cooks (any thread, under act_lock): GUIDs
+     * activation tracks bind (or that were hidden while merged, then kept
+     * hideable by later cooks), and per timeline the roles its activation
+     * tracks bind, as hash(timeline, role), or the timeline itself when a
+     * track targets the director's own entity. */
+    KlyMutex act_lock;
+    KlyMap act_guids;
+    KlyMap act_roles;
+    KlyMap act_self;
     KlyVec(RtMeshMats) mesh_mats;
     uint64_t mat_rev;
     uint32_t n_skinned, n_own_shadow, n_own_headless, n_own_tris; /* last frame */
+    uint32_t n_static_hidden_drawn; /* hidden static meshes whose instances were found (last frame) */
 };
 
 void rt_anim_render_stats(const KlyRuntime *rt, KlyRuntimeRenderStats *out) {
@@ -60,6 +70,56 @@ void rt_anim_render_stats(const KlyRuntime *rt, KlyRuntimeRenderStats *out) {
     out->own_headless = rt->anim->n_own_headless;
     out->own_headless_triangles = rt->anim->n_own_tris;
     out->static_hidden = rt->anim->hidden_static.count;
+    out->static_hidden_instanced = rt->anim->n_static_hidden_drawn;
+    rt_zone_recook_stats(rt, &out->static_recooks, &out->static_recooks_pending);
+}
+
+/* ---- activation targets (zone cooks keep them hideable) ---- */
+
+static uint64_t role_key(uint64_t timeline, const char *role) {
+    return kly_hash_combine(timeline, kly_hash_bytes(role, strlen(role), 0x726f6c65ull));
+}
+
+/* From the timeline library (after it loads, and when it changes). */
+void rt_anim_index_activation(RtAnim *a) {
+    kly_mutex_lock(&a->act_lock);
+    kly_map_clear(&a->act_roles);
+    kly_map_clear(&a->act_self);
+    uint32_t n = kly_timeline_activation_guids(a->timeline, NULL, 0);
+    uint64_t *g = KLY_NEW_ARRAY(uint64_t, n ? n : 1);
+    kly_timeline_activation_guids(a->timeline, g, n);
+    for (uint32_t i = 0; i < n; ++i) kly_map_set(&a->act_guids, g[i], 1);
+    kly_free(g);
+    for (uint32_t t = 0; t < kly_timeline_count(a->timeline); ++t) {
+        const KlyTimeline *tl = kly_timeline_at(a->timeline, t);
+        uint32_t nr = kly_timeline_activation_roles(a->timeline, tl->guid, NULL, 0);
+        const char **roles = (const char **)kly_alloc(sizeof(char *) * (nr ? nr : 1));
+        kly_timeline_activation_roles(a->timeline, tl->guid, roles, nr);
+        for (uint32_t r = 0; r < nr; ++r) {
+            if (roles[r]) kly_map_set(&a->act_roles, role_key(tl->guid, roles[r]), 1);
+            else kly_map_set(&a->act_self, tl->guid, 1);
+        }
+        kly_free((void *)roles);
+    }
+    kly_mutex_unlock(&a->act_lock);
+}
+
+bool rt_anim_activation_guid(const KlyRuntime *rt, uint64_t guid) {
+    RtAnim *a = rt->anim;
+    if (!a || !guid) return false;
+    kly_mutex_lock(&a->act_lock);
+    bool r = kly_map_has(&a->act_guids, guid);
+    kly_mutex_unlock(&a->act_lock);
+    return r;
+}
+
+bool rt_anim_activation_role(const KlyRuntime *rt, uint64_t timeline, const char *role) {
+    RtAnim *a = rt->anim;
+    if (!a || !timeline) return false;
+    kly_mutex_lock(&a->act_lock);
+    bool r = role && role[0] ? kly_map_has(&a->act_roles, role_key(timeline, role)) : kly_map_has(&a->act_self, timeline);
+    kly_mutex_unlock(&a->act_lock);
+    return r;
 }
 
 void rt_anim_set_materials(KlyRuntime *rt, uint64_t mesh_id, const KlyMaterialDesc *mats, uint32_t count,
@@ -188,6 +248,7 @@ void rt_anim_load_files(KlyRuntime *rt, RtAnim *a) {
     }
     kly_timeline_load_dir(a->timeline, kly_sb_cstr(&dir));
     kly_sb_free(&dir);
+    rt_anim_index_activation(a);
 }
 
 void rt_anim_asset_cooked(KlyRuntime *rt, uint64_t ref) {
@@ -218,6 +279,7 @@ RtAnim *rt_anim_create(KlyRuntime *rt) {
      * directors' overlays are this tick's */
     a->anim = kly_anim_create(&(KlyAnimDesc){ .ecs = rt->ecs, .jobs = rt->jobs, .library = a->lib, .no_system = true });
     a->timeline = kly_timeline_create(&(KlyTimelineDesc){ .ecs = rt->ecs, .anim = a->anim });
+    kly_mutex_init(&a->act_lock);
     kly_anim_register_system(a->anim);
     a->q_skinned = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = {
         { KLY_ID(KlySkinnedMesh), KLY_ACCESS_READ, KLY_OPER_AND }, { KLY_ID(KlyTransform), KLY_ACCESS_READ, KLY_OPER_AND } } });
@@ -251,6 +313,10 @@ void rt_anim_destroy(KlyRuntime *rt, RtAnim *a) {
     kly_query_free(rt->ecs, a->q_static_vis);
     kly_map_free(&a->hidden_static);
     kly_map_free(&a->warned_merged);
+    kly_map_free(&a->act_guids);
+    kly_map_free(&a->act_roles);
+    kly_map_free(&a->act_self);
+    kly_mutex_destroy(&a->act_lock);
     kly_timeline_destroy(a->timeline);
     kly_anim_destroy(a->anim);
     kly_anim_library_destroy(a->lib);
@@ -527,9 +593,15 @@ static uint32_t static_set_hidden(KlyRuntime *rt, uint64_t zone_key, uint64_t gu
 }
 
 /* Static meshes batched into their zone honour KlyVisibility (timeline
- * activation tracks) through per-instance visibility: entities with an
- * authored KlyVisibility are cooked into instances of their own, others
- * are found if their mesh was instanced anyway. */
+ * activation tracks) through per-instance visibility. Zone cooks give an
+ * instance of its own to every entity that may be hidden: an authored
+ * KlyVisibility, an activation track's fixed GUID, a role bound to an
+ * activation track by a director in the zone, a director whose timeline
+ * activates its own entity (runtime_loader.c). Anything else hidden while
+ * merged into the zone's geometry (a director in another zone, a binding
+ * made at run time, game code) has its GUID added to the cook targets and
+ * its zone recooked in the background; the new batch replaces the old once
+ * it is on the GPU, and the entity stays visible until then. */
 static void static_visibility(KlyRuntime *rt, RtAnim *a) {
     KlyMap now = { 0 };
     KlyIter it = kly_query_iter(rt->ecs, a->q_static_vis);
@@ -549,12 +621,19 @@ static void static_visibility(KlyRuntime *rt, RtAnim *a) {
         if (!kly_map_get(&now, a->hidden_static.keys[i], &zone) || zone != a->hidden_static.values[i])
             static_set_hidden(rt, a->hidden_static.values[i], a->hidden_static.keys[i], false);
     }
+    a->n_static_hidden_drawn = 0;
     for (uint32_t i = 0; i < now.count; ++i) {
         uint32_t n = static_set_hidden(rt, now.values[i], now.keys[i], true);
-        if (n == 0 && kly_map_set(&a->warned_merged, now.keys[i], 1))
-            kly_log_warn("runtime: entity %016llx is hidden, but its static mesh was merged into the zone batch; "
-                         "give it a KlyVisibility component in the zone so it gets an instance of its own",
-                         (unsigned long long)now.keys[i]);
+        a->n_static_hidden_drawn += n != 0 && n != UINT32_MAX;
+        if (n == 0 && kly_map_set(&a->warned_merged, now.keys[i], 1)) {
+            kly_mutex_lock(&a->act_lock);
+            kly_map_set(&a->act_guids, now.keys[i], 1);
+            kly_mutex_unlock(&a->act_lock);
+            if (rt_zone_recook(rt, now.values[i]))
+                kly_log_info("runtime: entity %016llx is hidden but its static mesh was merged into the zone batch; "
+                             "recooking the zone with an instance of its own",
+                             (unsigned long long)now.keys[i]);
+        }
     }
     kly_map_free(&a->hidden_static);
     a->hidden_static = now;

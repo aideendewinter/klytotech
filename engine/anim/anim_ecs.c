@@ -123,6 +123,13 @@ typedef struct OverlayBind {
     uint32_t *cursors;
 } OverlayBind;
 
+/* A component of an entity a rig writes or reads (driver chains). */
+typedef struct AccessKey {
+    KlyEntity e;
+    KlyId comp;
+    uint32_t state;
+} AccessKey;
+
 typedef struct RigState {
     KlyEntity e;
     /* binding inputs */
@@ -145,7 +152,9 @@ typedef struct RigState {
     float *captured, *captured_before; /* first-evaluation captures, per setup constraint */
     uint32_t captured_count;
     KlyDriverInput *dinputs; /* entity inputs of every driver variable (drivers in order) */
+    KlyEntity (*dents)[2];   /* per variable: the entities it reads (resolved once per tick) */
     uint32_t dinput_count;
+    uint32_t level;          /* dependency level of this tick (driver chains) */
     float *morph_override;   /* per rig morph, NaN = none */
     uint32_t morph_override_count;
     SlotTarget *slots;
@@ -197,6 +206,17 @@ struct KlyAnim {
     KlyVec(MeshState *) meshes;
     KlyVec(KlyAnimEvent) events;
     KlyVec(KlyEntity) scratch;
+    /* driver chains: what each rig writes and reads this tick, the
+     * evaluation order (by level, then entity) and the cycles broken */
+    KlyVec(AccessKey) writes;
+    KlyVec(AccessKey) reads;
+    KlyVec(uint32_t) order;       /* state indices, level by level */
+    KlyVec(uint32_t) level_first; /* order index where each level starts (+ the end) */
+    KlyVec(uint32_t) deps;        /* edges (reader << 32 | writer) */
+    KlyVec(uint32_t) indeg;
+    KlyVec(KlyEntity) cycles;     /* rigs whose inputs were cut to break a cycle (this tick) */
+    KlyMap warned_cycle;          /* entity -> 1: reported */
+    uint32_t level_base;          /* sample_range: offset into order */
     float dt, alpha;
     uint64_t present_gen;
     KlySystemId system;
@@ -235,6 +255,7 @@ static void state_free(RigState *s) {
     kly_free(s->captured);
     kly_free(s->captured_before);
     kly_free(s->dinputs);
+    kly_free(s->dents);
     kly_free(s->morph_override);
     kly_free(s->slots);
     kly_vec_free(&s->events);
@@ -481,9 +502,12 @@ static void rebind(KlyAnim *a, RigState *s, const KlyAnimRig *rc, const KlyAnimP
     s->captured_before = KLY_NEW_ARRAY(float, s->captured_count ? s->captured_count : 1);
     for (uint32_t i = 0; i < s->captured_count; i++) s->captured[i] = s->captured_before[i] = NAN;
     kly_free(s->dinputs);
+    kly_free(s->dents);
     s->dinput_count = 0;
     if (s->setup) kly_vec_foreach(const KlyDriver, d, &s->setup->drivers) s->dinput_count += d->vars.len;
     s->dinputs = KLY_NEW_ARRAY(KlyDriverInput, s->dinput_count ? s->dinput_count : 1);
+    s->dents = (KlyEntity(*)[2])kly_alloc(sizeof(KlyEntity[2]) * (s->dinput_count ? s->dinput_count : 1));
+    memset(s->dents, 0, sizeof(KlyEntity[2]) * (s->dinput_count ? s->dinput_count : 1));
     uint32_t tc = s->setup ? s->setup->targets.len : 0;
     if (tc != s->target_count) {
         s->targets = (KlyMat4 *)kly_realloc(s->targets, sizeof(KlyMat4) * (tc ? tc : 1));
@@ -568,6 +592,14 @@ void kly_anim_destroy(KlyAnim *a) {
     kly_map_free(&a->mesh_by_entity);
     kly_vec_free(&a->events);
     kly_vec_free(&a->scratch);
+    kly_vec_free(&a->writes);
+    kly_vec_free(&a->reads);
+    kly_vec_free(&a->order);
+    kly_vec_free(&a->level_first);
+    kly_vec_free(&a->deps);
+    kly_vec_free(&a->indeg);
+    kly_vec_free(&a->cycles);
+    kly_map_free(&a->warned_cycle);
     kly_query_free(a->ecs, a->q_rig);
     kly_query_free(a->ecs, a->q_player);
     kly_query_free(a->ecs, a->q_mesh);
@@ -779,35 +811,71 @@ static bool entity_value(KlyAnim *a, KlyEntity e, const KlyPathInfo *pi, const c
     }
 }
 
-/* An entity endpoint (not "bone:...") of a variable, in the rig's model space. */
-static bool entity_xf(KlyAnim *a, const RigState *s, const char *path, KlyMat4 *out) {
-    if (!path || strncmp(path, "bone:", 5) == 0) return false;
-    KlyEntity e = var_entity(a, s, kly_str(path));
-    const KlyTransform *t = e ? kly_get(a->ecs, e, KlyTransform) : NULL;
-    if (!t) return false;
-    *out = kly_mat4_mul(kly_mat4_inverse(s->world), kly_transform_matrix(*t));
-    return true;
+/* The component a single-property variable path reads (0 = none). */
+static KlyId path_component(KlyAnim *a, const KlyPathInfo *pi, const char *prop, uint32_t index) {
+    switch (pi->kind) {
+    case KLY_PATH_TRANSFORM:
+    case KLY_PATH_EULER: return (KlyId)KlyTransform__kly_type;
+    case KLY_PATH_VISIBLE: return KLY_ID(KlyVisibility);
+    case KLY_PATH_FLIPBOOK: return KLY_ID(KlyFlipbook);
+    case KLY_PATH_PROPERTY: {
+        SlotTarget st = { 0 };
+        return resolve_field(a, prop, index, &st) ? st.component : 0;
+    }
+    default: return 0;
+    }
 }
 
+static void path_prop(const KlyPathInfo *pi, char *prop, size_t cap) {
+    size_t n = KLY_MIN(pi->name.len, cap - 1);
+    memcpy(prop, pi->name.ptr, n);
+    prop[n] = 0;
+}
+
+/* Main thread: resolves the entities every driver variable of the rig
+ * reads (once per tick, before ordering) and records what they read. */
+static void driver_reads(KlyAnim *a, RigState *s, uint32_t si) {
+    uint32_t k = 0;
+    kly_vec_foreach(const KlyDriver, d, &s->setup->drivers) {
+        kly_vec_foreach(const KlyDriverVar, v, &d->vars) {
+            KlyEntity *de = s->dents[k++];
+            de[0] = de[1] = KLY_ENTITY_NULL;
+            if (v->type == KLY_DVAR_SINGLE) {
+                KlyPathInfo pi;
+                if (!kly_anim_path_parse(v->path[0], &pi) || pi.kind == KLY_PATH_BONE || pi.kind == KLY_PATH_MORPH) continue;
+                de[0] = var_entity(a, s, pi.entity);
+                char prop[256];
+                path_prop(&pi, prop, sizeof prop);
+                KlyId c = de[0] ? path_component(a, &pi, prop, v->index) : 0;
+                if (c) kly_vec_push(&a->reads, ((AccessKey){ de[0], c, si }));
+            } else {
+                for (int j = 0; j < (v->type == KLY_DVAR_TRANSFORM ? 1 : 2); j++) {
+                    if (!v->path[j] || strncmp(v->path[j], "bone:", 5) == 0) continue;
+                    de[j] = var_entity(a, s, kly_str(v->path[j]));
+                    if (de[j]) kly_vec_push(&a->reads, ((AccessKey){ de[j], (KlyId)KlyTransform__kly_type, si }));
+                }
+            }
+        }
+    }
+}
+
+/* Reads a variable's entities' values: called when the rig's level comes
+ * up, after every rig it depends on has written the ECS. */
 static void driver_inputs(KlyAnim *a, RigState *s) {
     uint32_t k = 0;
     kly_vec_foreach(const KlyDriver, d, &s->setup->drivers) {
         kly_vec_foreach(const KlyDriverVar, v, &d->vars) {
+            const KlyEntity *de = s->dents[k];
             KlyDriverInput *in = &s->dinputs[k++];
             memset(in, 0, sizeof *in);
             if (v->type == KLY_DVAR_SINGLE) {
                 KlyPathInfo pi;
-                if (!kly_anim_path_parse(v->path[0], &pi) || pi.kind == KLY_PATH_BONE || pi.kind == KLY_PATH_MORPH) continue;
-                KlyEntity e = var_entity(a, s, pi.entity);
+                if (!de[0] || !kly_anim_path_parse(v->path[0], &pi)) continue;
                 char prop[256];
-                size_t n = KLY_MIN(pi.name.len, sizeof prop - 1);
-                memcpy(prop, pi.name.ptr, n);
-                prop[n] = 0;
-                in->has_value = e && entity_value(a, e, &pi, prop, v->index, &in->value);
+                path_prop(&pi, prop, sizeof prop);
+                in->has_value = entity_value(a, de[0], &pi, prop, v->index, &in->value);
             } else if (v->type == KLY_DVAR_TRANSFORM) {
-                if (strncmp(v->path[0], "bone:", 5) == 0) continue;
-                KlyEntity e = var_entity(a, s, kly_str(v->path[0]));
-                const KlyTransform *t = e ? kly_get(a->ecs, e, KlyTransform) : NULL;
+                const KlyTransform *t = de[0] ? kly_get(a->ecs, de[0], KlyTransform) : NULL;
                 if (!t) continue;
                 uint32_t ch = v->channel;
                 if (ch <= KLY_TC_LOC_Z) in->value = (&t->pos.x)[ch];
@@ -818,7 +886,12 @@ static void driver_inputs(KlyAnim *a, RigState *s) {
                 else continue;
                 in->has_value = true;
             } else {
-                for (int j = 0; j < 2; j++) in->has_xf[j] = entity_xf(a, s, v->path[j], &in->xf[j]);
+                for (int j = 0; j < 2; j++) {
+                    const KlyTransform *t = de[j] ? kly_get(a->ecs, de[j], KlyTransform) : NULL;
+                    if (!t) continue;
+                    in->xf[j] = kly_mat4_mul(kly_mat4_inverse(s->world), kly_transform_matrix(*t));
+                    in->has_xf[j] = true;
+                }
             }
         }
     }
@@ -921,22 +994,12 @@ static void sample_state(KlyAnim *a, RigState *s) {
         if (!isnan(s->morph_override[i])) s->pose.morphs[i] = s->morph_override[i], s->pose.written[s->pose.bone_count + i] = 1;
     if (s->skel) kly_pose_model(s->skel, &s->pose, s->model);
     if (s->setup) {
-        uint32_t k = 0;
-        for (uint32_t i = 0; i < s->setup->drivers.len; i++) {
-            double v;
-            const KlyDriver *d = &s->setup->drivers.data[i];
-            const KlyDriverInput *in = k + d->vars.len <= s->dinput_count ? &s->dinputs[k] : NULL;
-            k += d->vars.len;
-            if (kly_driver_eval(d, s->rig, &s->pose, s->skel ? s->model : NULL, in, &v))
-                kly_pose_write_channel(s->rig, &s->pose, d->path, d->index, (float)v);
-        }
-        if (s->skel) {
-            kly_pose_model(s->skel, &s->pose, s->model);
-            KlyConstraintEnv env = { .targets = s->targets, .target_count = s->target_count, .splines = s->splines,
-                                     .spline_count = s->spline_count, .world = &s->world,
-                                     .captured = s->captured_count ? s->captured : NULL, .captured_count = s->captured_count };
-            kly_constraints_eval(s->skel, s->setup->constraints.data, s->setup->constraints.len, &env, &s->pose, s->model);
-        }
+        KlyRigSetupEnv env = { .inputs = s->dinputs, .input_count = s->dinput_count,
+                               .constraints = { .targets = s->targets, .target_count = s->target_count, .splines = s->splines,
+                                                .spline_count = s->spline_count, .world = &s->world,
+                                                .captured = s->captured_count ? s->captured : NULL,
+                                                .captured_count = s->captured_count } };
+        kly_rig_setup_eval(s->setup, s->skel, s->rig, &env, &s->pose, s->model);
     }
     if (s->fresh) kly_pose_copy(&s->prev, &s->pose);
 }
@@ -944,7 +1007,293 @@ static void sample_state(KlyAnim *a, RigState *s) {
 static void sample_range(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
     KLY_UNUSED(chunk);
     KlyAnim *a = ctx;
-    for (uint32_t i = begin; i < end; i++) sample_state(a, a->states.data[i]);
+    for (uint32_t i = begin; i < end; i++) sample_state(a, a->states.data[a->order.data[a->level_base + i]]);
+}
+
+/* ---- driver chains: evaluation order ----
+ * A rig whose driver reads a component another rig writes this tick
+ * (a property or transform slot of its channels, its root motion, its
+ * player or animator) is evaluated after that rig has written the ECS, so
+ * a chain of drivers across entities settles within one tick. Rigs are
+ * grouped in levels (a rig's level is one more than the deepest rig it
+ * reads from); each level samples in parallel and merges in entity order
+ * before the next level reads its inputs. Without such reads every rig is
+ * on level 0, which is the plain entity order. A cycle (a strongly
+ * connected component) is broken at its lowest rig in entity order: that
+ * rig reads the values its cycle partners had at the start of the tick,
+ * still after the rigs outside the cycle it reads (reported once per
+ * entity, and listed by kly_anim_driver_cycles for the tick). */
+
+static int cmp_access(const void *x, const void *y) {
+    const AccessKey *p = x, *q = y;
+    if (p->e != q->e) return p->e < q->e ? -1 : 1;
+    if (p->comp != q->comp) return p->comp < q->comp ? -1 : 1;
+    return p->state < q->state ? -1 : p->state > q->state;
+}
+
+static int cmp_u32(const void *x, const void *y) {
+    uint32_t p = *(const uint32_t *)x, q = *(const uint32_t *)y;
+    return p < q ? -1 : p > q;
+}
+
+static int cmp_u64(const void *x, const void *y) {
+    uint64_t p = *(const uint64_t *)x, q = *(const uint64_t *)y;
+    return p < q ? -1 : p > q;
+}
+
+static KlyId slot_component(KlyAnim *a, const KlySlot *sl, SlotTarget *st) {
+    switch (sl->kind) {
+    case KLY_SLOT_TRANSFORM:
+    case KLY_SLOT_EULER: return (KlyId)KlyTransform__kly_type;
+    case KLY_SLOT_VISIBLE: return KLY_ID(KlyVisibility);
+    case KLY_SLOT_FLIPBOOK: return KLY_ID(KlyFlipbook);
+    default: {
+        SlotTarget tmp = *st;
+        if (!tmp.ok && !resolve_field(a, sl->property, sl->index, &tmp)) return 0;
+        return tmp.component;
+    }
+    }
+}
+
+static void push_write(KlyAnim *a, KlyEntity e, KlyId comp, uint32_t si) {
+    if (e && comp) kly_vec_push(&a->writes, ((AccessKey){ e, comp, si }));
+}
+
+typedef KlyVec(uint64_t) EdgeVec;
+
+/* Strongly connected components of the graph writer -> reader (Tarjan,
+ * iterative): comp[v] for every node; returns the count. */
+static uint32_t components(uint32_t n, const uint32_t *first, const uint64_t *by_writer, uint32_t *comp) {
+    uint32_t *index = KLY_NEW_ARRAY(uint32_t, n), *low = KLY_NEW_ARRAY(uint32_t, n), *pos = KLY_NEW_ARRAY(uint32_t, n);
+    uint8_t *on = KLY_NEW_ARRAY(uint8_t, n);
+    uint32_t *stack = KLY_NEW_ARRAY(uint32_t, n), *calls = KLY_NEW_ARRAY(uint32_t, n);
+    uint32_t next_index = 1, sp = 0, cp = 0, count = 0;
+    for (uint32_t root = 0; root < n; root++) {
+        if (index[root]) continue;
+        calls[cp++] = root;
+        index[root] = low[root] = next_index++;
+        pos[root] = first[root];
+        stack[sp++] = root;
+        on[root] = 1;
+        while (cp) {
+            uint32_t v = calls[cp - 1];
+            if (pos[v] < first[v + 1]) {
+                uint32_t w = (uint32_t)by_writer[pos[v]++];
+                if (!index[w]) {
+                    index[w] = low[w] = next_index++;
+                    pos[w] = first[w];
+                    stack[sp++] = w;
+                    on[w] = 1;
+                    calls[cp++] = w;
+                } else if (on[w] && index[w] < low[v]) {
+                    low[v] = index[w];
+                }
+                continue;
+            }
+            cp--;
+            if (cp && low[v] < low[calls[cp - 1]]) low[calls[cp - 1]] = low[v];
+            if (low[v] == index[v]) {
+                uint32_t w;
+                do {
+                    w = stack[--sp];
+                    on[w] = 0;
+                    comp[w] = count;
+                } while (w != v);
+                count++;
+            }
+        }
+    }
+    kly_free(index);
+    kly_free(low);
+    kly_free(pos);
+    kly_free(on);
+    kly_free(stack);
+    kly_free(calls);
+    return count;
+}
+
+/* Breaks every cycle of the dependency graph (edges reader << 32 | writer,
+ * sorted): in each strongly connected component with more than one rig,
+ * the lowest rig in entity order stops depending on the rest of its
+ * component (it reads their values from the start of the tick); repeated
+ * until none are left. Rigs it depends on outside the cycle still run
+ * before it. */
+static void break_cycles(KlyAnim *a, EdgeVec *edges, uint32_t n) {
+    if (!edges->len) return;
+    uint32_t *comp = KLY_NEW_ARRAY(uint32_t, n), *first = KLY_NEW_ARRAY(uint32_t, n + 1), *lowest = KLY_NEW_ARRAY(uint32_t, n);
+    uint32_t *size = KLY_NEW_ARRAY(uint32_t, n);
+    KlyVec(uint64_t) by_writer = { 0 };
+    for (uint32_t round = 0; round < n; round++) {
+        kly_vec_clear(&by_writer);
+        kly_vec_foreach(const uint64_t, e, edges) kly_vec_push(&by_writer, ((uint64_t)(uint32_t)*e << 32) | (uint32_t)(*e >> 32));
+        if (by_writer.len > 1) qsort(by_writer.data, by_writer.len, sizeof(uint64_t), cmp_u64);
+        for (uint32_t w = 0, k = 0; w <= n; w++) {
+            while (k < by_writer.len && (uint32_t)(by_writer.data[k] >> 32) < w) k++;
+            first[w] = k;
+        }
+        uint32_t nc = components(n, first, by_writer.data, comp);
+        for (uint32_t c = 0; c < nc; c++) size[c] = 0, lowest[c] = UINT32_MAX;
+        for (uint32_t v = 0; v < n; v++) {
+            size[comp[v]]++;
+            if (v < lowest[comp[v]]) lowest[comp[v]] = v;
+        }
+        bool any = false;
+        for (uint32_t c = 0; c < nc; c++) if (size[c] > 1) any = true;
+        if (!any) break;
+        /* the cut rigs, in entity order */
+        for (uint32_t v = 0; v < n; v++) {
+            uint32_t c = comp[v];
+            if (size[c] < 2 || lowest[c] != v) continue;
+            KlyEntity ce = a->states.data[v]->e;
+            kly_vec_push(&a->cycles, ce);
+            uint64_t g = kly_entity_guid(a->ecs, ce);
+            if (kly_map_set(&a->warned_cycle, ce, 1))
+                kly_log_warn("anim: driver inputs of entity %016llx form a cycle; it reads its cycle partners' values "
+                             "from the start of the tick",
+                             (unsigned long long)(g ? g : ce));
+        }
+        uint32_t m = 0;
+        for (uint32_t k = 0; k < edges->len; k++) {
+            uint64_t e = edges->data[k];
+            uint32_t reader = (uint32_t)(e >> 32), writer = (uint32_t)e;
+            bool cut = size[comp[reader]] > 1 && lowest[comp[reader]] == reader && comp[writer] == comp[reader];
+            if (!cut) edges->data[m++] = e;
+        }
+        edges->len = m;
+    }
+    kly_vec_free(&by_writer);
+    kly_free(comp);
+    kly_free(first);
+    kly_free(lowest);
+    kly_free(size);
+}
+
+static void build_order(KlyAnim *a) {
+    uint32_t n = a->states.len;
+    kly_vec_clear(&a->writes);
+    kly_vec_clear(&a->reads);
+    kly_vec_clear(&a->order);
+    kly_vec_clear(&a->level_first);
+    kly_vec_clear(&a->cycles);
+    for (uint32_t i = 0; i < n; i++) {
+        RigState *s = a->states.data[i];
+        s->level = 0;
+        if (s->setup && s->dinput_count) driver_reads(a, s, i);
+    }
+    if (a->reads.len == 0) {
+        kly_vec_push(&a->level_first, 0u);
+        for (uint32_t i = 0; i < n; i++) kly_vec_push(&a->order, i);
+        kly_vec_push(&a->level_first, n);
+        return;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        RigState *s = a->states.data[i];
+        if (s->setup) kly_vec_push(&a->reads, ((AccessKey){ s->e, (KlyId)KlyTransform__kly_type, i })); /* its world */
+        if (!s->rig) continue;
+        ensure_slots(s);
+        for (uint32_t k = 0; k < kly_rig_slot_count(s->rig) && k < s->slot_cap; k++) {
+            const KlySlot *sl = kly_rig_slot(s->rig, k);
+            SlotTarget *st = &s->slots[k];
+            KlyEntity te = st->entity && kly_entity_alive(a->ecs, st->entity) ? st->entity
+                                                                              : resolve_entity(a, s->e, sl->entity_path);
+            push_write(a, te, slot_component(a, sl, st), i);
+        }
+        if (s->has_root) push_write(a, s->e, (KlyId)KlyTransform__kly_type, i);
+        push_write(a, s->e, s->animator ? KLY_ID(KlyAnimator) : KLY_ID(KlyAnimPlayer), i);
+    }
+    /* follow-path entities: their transform comes from their offset */
+    uint32_t nr = a->reads.len;
+    for (uint32_t k = 0; k < nr; k++) {
+        AccessKey r = a->reads.data[k];
+        if (r.comp == (KlyId)KlyTransform__kly_type && kly_has(a->ecs, r.e, KlyFollowPath))
+            kly_vec_push(&a->reads, ((AccessKey){ r.e, KLY_ID(KlyFollowPath), r.state }));
+    }
+    if (a->writes.len > 1) qsort(a->writes.data, a->writes.len, sizeof(AccessKey), cmp_access);
+    /* edges reader <- writer, as (reader << 32 | writer), unique */
+    EdgeVec edges = { 0 };
+    kly_vec_foreach(const AccessKey, r, &a->reads) {
+        AccessKey key = { r->e, r->comp, 0 };
+        uint32_t lo = 0, hi = a->writes.len;
+        while (lo < hi) {
+            uint32_t mid = (lo + hi) / 2;
+            if (cmp_access(&a->writes.data[mid], &key) < 0) lo = mid + 1;
+            else hi = mid;
+        }
+        for (uint32_t w = lo; w < a->writes.len && a->writes.data[w].e == r->e && a->writes.data[w].comp == r->comp; w++)
+            if (a->writes.data[w].state != r->state)
+                kly_vec_push(&edges, ((uint64_t)r->state << 32) | a->writes.data[w].state);
+    }
+    if (edges.len > 1) qsort(edges.data, edges.len, sizeof(uint64_t), cmp_u64);
+    uint32_t ne = 0;
+    for (uint32_t k = 0; k < edges.len; k++)
+        if (!ne || edges.data[k] != edges.data[ne - 1]) edges.data[ne++] = edges.data[k];
+    edges.len = ne;
+    break_cycles(a, &edges, n);
+    /* in-degrees, and writer -> readers adjacency (sorted by writer, then reader) */
+    kly_vec_resize(&a->indeg, n);
+    memset(a->indeg.data, 0, sizeof(uint32_t) * n);
+    KlyVec(uint64_t) by_writer = { 0 };
+    kly_vec_foreach(const uint64_t, e, &edges) {
+        uint32_t reader = (uint32_t)(*e >> 32), writer = (uint32_t)*e;
+        a->indeg.data[reader]++;
+        kly_vec_push(&by_writer, ((uint64_t)writer << 32) | reader);
+    }
+    if (by_writer.len > 1) qsort(by_writer.data, by_writer.len, sizeof(uint64_t), cmp_u64);
+    KlyVec(uint32_t) first = { 0 }; /* per writer: first index into by_writer (+ the end) */
+    kly_vec_resize(&first, n + 1);
+    for (uint32_t w = 0, k = 0; w <= n; w++) {
+        while (k < by_writer.len && (uint32_t)(by_writer.data[k] >> 32) < w) k++;
+        first.data[w] = k;
+    }
+    KlyVec(uint8_t) done = { 0 };
+    kly_vec_resize(&done, n);
+    memset(done.data, 0, n);
+    KlyVec(uint32_t) ready = { 0 }, next = { 0 };
+    for (uint32_t i = 0; i < n; i++)
+        if (!a->indeg.data[i]) kly_vec_push(&ready, i);
+    uint32_t processed = 0, level = 0;
+    while (processed < n && ready.len) { /* a DAG now: every rig comes up */
+        if (ready.len > 1) qsort(ready.data, ready.len, sizeof(uint32_t), cmp_u32);
+        kly_vec_push(&a->level_first, a->order.len);
+        kly_vec_clear(&next);
+        kly_vec_foreach(const uint32_t, ip, &ready) {
+            done.data[*ip] = 1;
+            a->states.data[*ip]->level = level;
+            kly_vec_push(&a->order, *ip);
+            processed++;
+        }
+        kly_vec_foreach(const uint32_t, ip, &ready) {
+            for (uint32_t k = first.data[*ip]; k < first.data[*ip + 1]; k++) {
+                uint32_t r = (uint32_t)by_writer.data[k];
+                if (done.data[r] || !a->indeg.data[r]) continue;
+                if (--a->indeg.data[r] == 0) kly_vec_push(&next, r);
+            }
+        }
+        kly_vec_clear(&ready);
+        kly_vec_foreach(const uint32_t, ip, &next) kly_vec_push(&ready, *ip);
+        level++;
+    }
+    kly_vec_push(&a->level_first, a->order.len);
+    kly_vec_free(&edges);
+    kly_vec_free(&by_writer);
+    kly_vec_free(&first);
+    kly_vec_free(&done);
+    kly_vec_free(&ready);
+    kly_vec_free(&next);
+}
+
+/* Events in entity order (levels merge out of it), playback order kept. */
+static void sort_events(KlyAnim *a) {
+    uint32_t n = a->events.len;
+    if (n < 2) return;
+    uint64_t *keys = KLY_NEW_ARRAY(uint64_t, n);
+    for (uint32_t i = 0; i < n; i++) keys[i] = ((uint64_t)kly_entity_index(a->events.data[i].entity) << 32) | i;
+    qsort(keys, n, sizeof(uint64_t), cmp_u64);
+    KlyAnimEvent *tmp = KLY_NEW_ARRAY(KlyAnimEvent, n);
+    for (uint32_t i = 0; i < n; i++) tmp[i] = a->events.data[(uint32_t)keys[i]];
+    memcpy(a->events.data, tmp, sizeof(KlyAnimEvent) * n);
+    kly_free(tmp);
+    kly_free(keys);
 }
 
 /* Main thread: ECS writes in entity order. */
@@ -1096,15 +1445,12 @@ void kly_anim_tick(KlyAnim *a, float dt) {
         if (!s->rig || s->lib_gen != gen || s->skeleton_id != skel || s->setup_id != setup || s->clip_id != clip ||
             s->root_bone != rb || s->root_flags != rf || s->graph_id != graph || (ac != NULL) != (s->animator != NULL))
             rebind(a, s, rc, pc);
-        const KlyTransform *et = kly_get(a->ecs, s->e, KlyTransform);
-        s->world = et ? kly_transform_matrix(*et) : kly_mat4_identity();
         if (s->captured_count) {
             /* captures from the component (a load resumes them), else none yet */
             bool have = rc && rc->captured_setup == s->setup_id && rc->captured.len == s->captured_count;
             for (uint32_t k = 0; k < s->captured_count; k++) s->captured[k] = have ? rc->captured.data[k] : NAN;
             memcpy(s->captured_before, s->captured, sizeof(float) * s->captured_count);
         }
-        if (s->setup && s->dinput_count) driver_inputs(a, s);
         s->time = pc ? pc->time : 0.0f;
         s->speed = pc ? pc->speed : 0.0f;
 
@@ -1119,11 +1465,104 @@ void kly_anim_tick(KlyAnim *a, float dt) {
         KlyAnimator *ac = kly_get_mut(a->ecs, s->e, KlyAnimator);
         if (ac) animator_pull(s->animator, ac);
     }
-    if (a->jobs && a->states.len > a->grain) kly_job_parallel_for(a->jobs, a->states.len, a->grain, sample_range, a);
-    else sample_range(a, 0, a->states.len, 0);
-    for (uint32_t i = 0; i < a->states.len; i++) apply_state(a, a->states.data[i]);
+    build_order(a);
+    uint32_t levels = a->level_first.len - 1;
+    for (uint32_t l = 0; l < levels; l++) {
+        uint32_t b = a->level_first.data[l], e = a->level_first.data[l + 1];
+        /* inputs now: the levels before this one have written the ECS */
+        for (uint32_t k = b; k < e; k++) {
+            RigState *s = a->states.data[a->order.data[k]];
+            const KlyTransform *et = kly_get(a->ecs, s->e, KlyTransform);
+            s->world = et ? kly_transform_matrix(*et) : kly_mat4_identity();
+            if (s->setup && s->dinput_count) driver_inputs(a, s);
+        }
+        a->level_base = b;
+        if (a->jobs && e - b > a->grain) kly_job_parallel_for(a->jobs, e - b, a->grain, sample_range, a);
+        else sample_range(a, 0, e - b, 0);
+        for (uint32_t k = b; k < e; k++) apply_state(a, a->states.data[a->order.data[k]]);
+        if (l + 1 < levels) follow_paths(a); /* later levels may read follow-path entities */
+    }
     follow_paths(a);
+    if (levels > 1) sort_events(a);
 }
+
+/* ---- a setup's inputs outside the tick (editors) ---- */
+
+static bool setup_captures(const KlyRigSetup *setup) {
+    kly_vec_foreach(const KlyConstraint, c, &setup->constraints) if ((c->type == KLY_CON_LIMIT_DISTANCE && c->distance.distance <= 0.0f) ||
+                                                                     (c->type == KLY_CON_STRETCH_TO && c->stretch.rest_length <= 0.0f)) return true;
+    return false;
+}
+
+void kly_rig_setup_inputs(KlyEcs *ecs, const KlyAnimLibrary *lib, KlyEntity e, const KlyRigSetup *setup,
+                          KlyRigSetupInputs *io) {
+    const KlyTransform *t = kly_get(ecs, e, KlyTransform);
+    io->world = t ? kly_transform_matrix(*t) : kly_mat4_identity();
+    kly_vec_clear(&io->inputs);
+    kly_vec_clear(&io->splines);
+    if (!setup) {
+        kly_vec_clear(&io->captured);
+        return;
+    }
+    kly_vec_foreach(const uint64_t, id, &setup->splines) kly_vec_push(&io->splines, kly_anim_library_spline(lib, *id));
+    /* captures: kept across calls (first evaluation), from the rig when they are its setup's */
+    uint32_t nc = setup_captures(setup) ? setup->constraints.len : 0;
+    if (io->captured.len != nc) {
+        const KlyAnimRig *rc = kly_get(ecs, e, KlyAnimRig);
+        bool have = rc && rc->captured_setup == rc->setup && rc->captured.len == nc;
+        kly_vec_resize(&io->captured, nc);
+        for (uint32_t k = 0; k < nc; k++) io->captured.data[k] = have ? rc->captured.data[k] : NAN;
+    }
+    uint32_t n = 0;
+    kly_vec_foreach(const KlyDriver, d, &setup->drivers) n += d->vars.len;
+    if (!n) return;
+    kly_vec_resize(&io->inputs, n);
+    /* the tick's own readers: they use only the ECS and the named-child
+     * query of the system, and the rig state's entity, setup and world */
+    KlyAnim tmp;
+    memset(&tmp, 0, sizeof tmp);
+    tmp.ecs = ecs;
+    KlyQueryDesc q = { 0 };
+    q.terms[0] = (KlyTerm){ (KlyId)KlyName__kly_type, KLY_ACCESS_READ, KLY_OPER_AND };
+    q.terms[1] = (KlyTerm){ kly_pair_wildcard(ChildOf__kly_type), KLY_ACCESS_NONE, KLY_OPER_AND };
+    tmp.q_named = kly_query_new(ecs, &q);
+    RigState rs;
+    memset(&rs, 0, sizeof rs);
+    rs.e = e;
+    rs.setup = setup;
+    rs.world = io->world;
+    rs.dinputs = io->inputs.data;
+    rs.dinput_count = n;
+    rs.dents = (KlyEntity(*)[2])kly_alloc(sizeof(KlyEntity[2]) * n);
+    driver_reads(&tmp, &rs, 0);
+    driver_inputs(&tmp, &rs);
+    kly_free(rs.dents);
+    kly_vec_free(&tmp.reads);
+    kly_query_free(ecs, tmp.q_named);
+}
+
+KlyRigSetupEnv kly_rig_setup_inputs_env(const KlyRigSetupInputs *io) {
+    KlyRigSetupEnv env = { .inputs = io->inputs.data, .input_count = io->inputs.len };
+    env.constraints.splines = io->splines.data;
+    env.constraints.spline_count = io->splines.len;
+    env.constraints.world = &io->world;
+    env.constraints.captured = io->captured.len ? (float *)io->captured.data : NULL;
+    env.constraints.captured_count = io->captured.len;
+    return env;
+}
+
+void kly_rig_setup_inputs_free(KlyRigSetupInputs *io) {
+    kly_vec_free(&io->inputs);
+    kly_vec_free(&io->splines);
+    kly_vec_free(&io->captured);
+}
+
+const KlyEntity *kly_anim_driver_cycles(const KlyAnim *a, uint32_t *count) {
+    if (count) *count = a->cycles.len;
+    return a->cycles.data;
+}
+
+uint32_t kly_anim_driver_levels(const KlyAnim *a) { return a->level_first.len ? a->level_first.len - 1 : 0; }
 
 /* ---- accessors ---- */
 

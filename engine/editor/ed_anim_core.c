@@ -233,6 +233,7 @@ static void preview_free(EdAnimPreview *p) {
     }
     kly_free(p->base_models);
     kly_free(p->models);
+    kly_rig_setup_inputs_free(&p->inputs);
     memset(p, 0, sizeof *p);
 }
 
@@ -240,6 +241,7 @@ void ed_anim_destroy(EdAnim *a) {
     if (!a) return;
     ed_anim_graph_preview_free(a);
     ed_anim_timeline_free(a);
+    ed_anim_rig_free(a);
     preview_free(&a->pv);
     overrides_free(&a->ovr);
     overrides_free(&a->g.pose);
@@ -300,6 +302,7 @@ bool ed_anim_save(KlyEditor *ed) {
     }
     ok &= ed_anim_timeline_save(a);
     ok &= ed_anim_graphs_save(a->ed);
+    ok &= ed_anim_rig_save(a);
     settings_save(a);
     return ok;
 }
@@ -1434,10 +1437,23 @@ static void preview_build(EdAnim *a, KlyEntity e, const KlyClip *clip) {
     const KlySkinnedMesh *sm = kly_get(ed->ecs, e, KlySkinnedMesh);
     const KlyAnimMesh *mesh = sm ? kly_anim_library_mesh(a->lib, sm->mesh) : NULL;
     for (uint32_t i = 0; mesh && i < kly_anim_mesh_morph_count(mesh) && mc < 64; i++) names[mc++] = kly_anim_mesh_morph(mesh, i)->name;
-    if (!p->skel && !clip && !mc) return;
+    if (!p->skel && !clip && !mc && !p->setup) return;
     p->rig = kly_rig_create(&(KlyRigDesc){ .skeleton = p->skel, .morph_names = names, .morph_count = mc });
     if (!p->rig) return;
     if (clip) p->bind = kly_clip_bind(clip, p->rig, &(KlyBindDesc){ .root_bone = -1 });
+    /* what the setup's drivers drive besides bones (as Anim.tick binds them) */
+    if (p->setup)
+        kly_vec_foreach(const KlyDriver, d, &p->setup->drivers) {
+            KlyPathInfo pi;
+            if (!kly_anim_path_parse(d->path, &pi)) continue;
+            if (pi.kind == KLY_PATH_MORPH) {
+                char nm[256];
+                snprintf(nm, sizeof nm, "%.*s", (int)pi.name.len, pi.name.ptr);
+                kly_rig_add_morph(p->rig, nm);
+            } else if (pi.kind != KLY_PATH_BONE) {
+                kly_rig_slot_for(p->rig, d->path, d->index, 0);
+            }
+        }
     set_rest(p, ed, e);
     kly_pose_init(&p->base, p->rig);
     kly_pose_init(&p->pose, p->rig);
@@ -1465,19 +1481,25 @@ static void sample_into(EdAnim *a, EdAnimPreview *p, float t, KlyPose *base, Kly
     if (p->skel) kly_pose_model(p->skel, base, base_models);
     kly_pose_copy(pose, base);
     if (p->bone_count) memcpy(models, base_models, sizeof(KlyMat4) * p->bone_count);
-    if (p->skel && p->setup && p->setup->constraints.len) {
-        KlyConstraintEnv env = { 0 };
-        if (!a->ik_targets.len) {
-            kly_constraints_eval(p->skel, p->setup->constraints.data, p->setup->constraints.len, &env, pose, models);
+    if (p->setup) {
+        /* the rig setup as Anim.tick evaluates it: drivers with their
+         * entity inputs, constraints with the entity's world matrix, its
+         * follow-path splines and captures (kly_rig_setup_inputs) */
+        kly_rig_setup_inputs(a->ed->ecs, a->lib, p->entity, p->setup, &p->inputs);
+        KlyRigSetupEnv env = kly_rig_setup_inputs_env(&p->inputs);
+        if (!a->ik_targets.len || !p->skel) {
+            kly_rig_setup_eval(p->setup, p->skel, p->rig, &env, pose, models);
         } else {
             /* dragged IK handles: the preview solves for the dragged target */
             uint32_t n = p->setup->constraints.len;
-            KlyConstraint *cons = kly_alloc(sizeof(KlyConstraint) * n);
-            memcpy(cons, p->setup->constraints.data, sizeof(KlyConstraint) * n);
+            KlyConstraint *cons = kly_alloc(sizeof(KlyConstraint) * (n ? n : 1));
+            if (n) memcpy(cons, p->setup->constraints.data, sizeof(KlyConstraint) * n);
             kly_vec_foreach(EdIkTarget, it, &a->ik_targets) if (it->con < n) {
                 cons[it->con].target = (KlyConTarget){ .bone = -1, .external = -1, .point = it->point, .valid = true };
             }
-            kly_constraints_eval(p->skel, cons, n, &env, pose, models);
+            KlyRigSetup tmp = *p->setup; /* shares the drivers; constraints replaced */
+            tmp.constraints.data = cons;
+            kly_rig_setup_eval(&tmp, p->skel, p->rig, &env, pose, models);
             kly_free(cons);
         }
     }
