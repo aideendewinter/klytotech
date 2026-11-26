@@ -11,7 +11,9 @@
  * with clips and graphs and draws through the GPU skinning path. Results
  * land exactly one tick after the change whatever the thread timing, so a
  * session replays the same. A change of live shape weights only sets the
- * mesh's morph weights (no new mesh).
+ * mesh's morph weights (no new mesh); each tick the hair's secondary motion
+ * takes the live weights the rig plays, which move its styled shape and
+ * colliders with the body (kly_char_secondary_set_morph_weights).
  *
  * Gates: the project's content flags (project.kproj `content`) and the
  * player's "content.nudity" setting (registered only when the project
@@ -42,6 +44,7 @@
  * on the re-baked character. A new bake of a character (a slider, a live
  * shape weight) takes the hair's state over from the previous one,
  * re-seated on the new strand lengths, rather than resetting it. */
+#include "kly/anim_pose.h"
 #include "kly/char_anim.h"
 #include "kly/fs.h"
 #include "kly/render.h"
@@ -73,6 +76,16 @@ typedef struct RtCharSlot {
     KlyCharSecondary *sec;     /* legs and hair on the applied bake */
     float press;               /* the legsPress weight last set */
     uint64_t sec_hash;         /* applied_hash it was built for */
+    /* the live shapes that move the hair and colliders: the bake's weights,
+     * and per morph its name and slot in the rig (-1 = none), refound when
+     * the rig changes */
+    float *live_w;
+    uint32_t live_n;           /* bake morphs */
+    KlyVec(uint32_t) live_morph;
+    KlyVec(char *) live_name;
+    KlyVec(int32_t) live_slot;
+    const KlyRig *live_rig;
+    uint32_t live_rig_morphs;
 } RtCharSlot;
 
 typedef struct RtCharState {
@@ -247,7 +260,22 @@ static void release_textures(KlyRuntime *rt, RtCharSlot *s) {
     s->tex_count = 0;
 }
 
+static void live_clear(RtCharSlot *s) {
+    kly_vec_foreach(char *, n, &s->live_name) kly_free(*n);
+    kly_vec_clear(&s->live_name);
+    kly_vec_clear(&s->live_morph);
+    kly_vec_clear(&s->live_slot);
+    kly_free(s->live_w);
+    s->live_w = NULL;
+    s->live_n = 0;
+    s->live_rig = NULL;
+}
+
 static void slot_free(KlyRuntime *rt, RtCharSlot *s) {
+    live_clear(s);
+    kly_vec_free(&s->live_name);
+    kly_vec_free(&s->live_morph);
+    kly_vec_free(&s->live_slot);
     release_textures(rt, s);
     kly_char_baker_destroy(s->baker);
     kly_char_proxy_destroy(s->proxy);
@@ -478,8 +506,38 @@ void rt_char_secondary(KlyRuntime *rt) {
             kly_char_secondary_destroy(old);
             s->sec_hash = s->applied_hash;
             take_loaded(c, s);
+            /* the live shapes that move the hair or the colliders */
+            live_clear(s);
+            if (s->sec && b && b->morph_count) {
+                s->live_n = b->morph_count;
+                s->live_w = kly_alloc(sizeof(float) * b->morph_count);
+                kly_char_bake_morph_weights(b, s->live_w);
+                for (uint32_t m = 0; m < b->morph_count; ++m) {
+                    if (!b->morphs[m].joint_deltas && !b->morphs[m].collider_deltas) continue;
+                    kly_vec_push(&s->live_morph, m);
+                    kly_vec_push(&s->live_name, kly_strdup(b->morphs[m].name));
+                    kly_vec_push(&s->live_slot, -1);
+                }
+            }
         }
         if (!s->sec) continue;
+        if (s->live_morph.len) {
+            /* their weights as the rig plays them this tick (live sliders
+             * set them as overrides; clips may key them) */
+            const KlyRig *rig = kly_anim_rig(anim, s->e);
+            const KlyPose *pose = kly_anim_pose(anim, s->e);
+            if (rig && (rig != s->live_rig || kly_rig_morph_count(rig) != s->live_rig_morphs)) {
+                for (uint32_t i = 0; i < s->live_morph.len; ++i) s->live_slot.data[i] = kly_rig_find_morph(rig, s->live_name.data[i]);
+                s->live_rig = rig;
+                s->live_rig_morphs = kly_rig_morph_count(rig);
+            }
+            for (uint32_t i = 0; rig && pose && i < s->live_morph.len; ++i) {
+                int32_t slot = s->live_slot.data[i];
+                if (slot >= 0 && (uint32_t)slot < pose->morph_count && pose->written[pose->bone_count + (uint32_t)slot])
+                    s->live_w[s->live_morph.data[i]] = pose->morphs[slot];
+            }
+            kly_char_secondary_set_morph_weights(s->sec, s->live_w, s->live_n);
+        }
         uint32_t n;
         const KlyMat4 *m = kly_anim_bone_models(anim, s->e, &n);
         if (!m || n > KLY_CHAR_JOINT_MAX) continue;
