@@ -95,7 +95,7 @@ Named streams keep systems independent: adding a roll in one stream never shifts
 
 **Verification.** The engine can record input and replay a session. In CI, replays compare a hash of all simulation state every tick and report the first tick and component where they diverge.
 
-**Scope.** Rendering, audio mixing and UI animation are presentation only, and are allowed to vary. Identical results on the same platform and build is the v1 guarantee; cross-platform determinism is an open question.
+**Scope.** Rendering, audio mixing and UI animation are presentation only: they never change the simulation (drawing any number of frames leaves the per-tick digests alone). Rendering still aims to be a deterministic function of the scene state and the frame's inputs (the frame index and the view's history, the camera, what is resident): GPU culling emits each group's draws in item order, never in thread completion order, and noise patterns (TAA jitter, AO, fog, dithering) are functions of the frame index, so the same frames drawn by two runtimes are the same bytes on one device and driver. Identical results on the same platform and build is the v1 guarantee; cross-platform determinism is an open question.
 
 ## ECS and type registration
 
@@ -760,7 +760,11 @@ shape, against those capsules) in simulation ticks. Live shape morphs
 carry the bake's corrections: the legs' mid-plane contact, the turn of
 each clothing binding's frame, and the push-out against the displaced
 body where clothing sits in a crease, plus one corrective that makes the
-garments exactly the re-bake's at the baked weights. Gates: anatomy only on adult bodies, and
+garments exactly the re-bake's at the baked weights; and the hair: each live
+target measures the colliders and the strand rig again on the body it
+displaces, and the differences move the strands' cards (morph deltas), the
+strand rig's rest and every collider, blended with the live weights in the
+simulation ticks. Gates: anatomy only on adult bodies, and
 anatomical detail only with project, player and character all allowing it.
 
 Bakes become animation data through `kly/char_anim.h` (skeleton with

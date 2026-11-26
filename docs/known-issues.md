@@ -41,6 +41,19 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 - A moving static mesh that joins or leaves its group recooks the group's
   zone (all of its instances); groups never split by distance, so a group
   is culled as a whole zone.
+- Frames are the same bytes for the same scene and frame inputs, and what
+  is resident is one of those inputs: a frame that doesn't wait for
+  streamed textures and async uploads (`kly_runtime_wait_resident`, as
+  captures and tests do) shows whatever the loaders finished, so a live
+  session's frames depend on loader timing. The HLOD cross-fade dither
+  turns with the frame index with or without TAA (AO, fog and motion blur
+  noise hold still without it), and fades advance per frame drawn, so
+  frames during a fade differ from one another by design. Bit-identical
+  frames are checked on lavapipe; other drivers' compute and blending
+  aren't required to match it.
+- Culling packs each draw group's commands in item order with one
+  workgroup per group (a 64-wide prefix sum), a second dispatch after the
+  culling one; a group of thousands of clusters is packed in steps of 64.
 
 **Animation** (`engine/anim/`, `include/kly/anim*.h`, `engine/editor/ed_anim_*.c`)
 - Blender: `.blend` files aren't read; the add-on in `tools/blender`
@@ -128,12 +141,22 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   thread; with workers it is built meanwhile). The bakes in the editor use
   live shape morphs, which add the live shapes' targets and a second
   push-out of the garments (uncached) to each skeletal re-bake; the
-  timings above are without them.
+  timings above are without them. With them (t-shirt and pants, long
+  hair, the last line of `character_bake_timings`) a skeletal re-bake
+  takes about 900 ms on the calling thread and 300-320 ms on four
+  workers; the live shapes' strand rig and collider deltas are a few ms
+  of that (within the run-to-run spread), the rest is the live targets'
+  garment work.
 - Hair: spring shells take each cap vertex's nearest short guide (no
-  per-curl strands); live shape morphs move strands with their roots, but
-  the simulation's colliders and strand joints stay those of the bake (a
-  live shape that grows the head or shoulders much lets hair rest inside
-  the growth until a re-bake). Hair cards dither their alpha under temporal
+  per-curl strands). Live shapes move the strand rig's rest, the strands'
+  cards and the colliders by deltas each live target measured at full
+  weight (summed linearly with the weights, like the morphs): where two
+  live shapes push the same strand off the same capsule, or at partial
+  weights of a shape whose push-out only starts part way, the hair's rest
+  is the sum of the separate pushes, not the re-bake's (within 1 mm in
+  `character_hair_follows_live_shapes`). A live shape that changes the
+  stature (the head's top) rescales a re-bake's whole body, which neither
+  the morphs nor the hair follow. Hair cards dither their alpha under temporal
   AA (the renderer has no MSAA, so no alpha to coverage); shader-graph
   materials keep the plain alpha test. The editor steps the hair preview
   by a fixed 1/60 s per editor frame.
