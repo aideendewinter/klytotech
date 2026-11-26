@@ -135,9 +135,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 ## Design concerns (not bugs today)
 
 **Core, saves, world**
-- Cooks and HLOD bakes read models and cooked images from an immutable
-  snapshot, but shader-graph material files (`.kmat` overrides) still come from
-  the scene library's live tables.
 - ECS tables are never freed: a long `ChildOf` chain leaves one (small) empty
   table per link behind after it is deleted.
 

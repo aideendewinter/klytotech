@@ -15,6 +15,8 @@
 #include "kly/render_assets.h"
 #include "kly/render_view.h"
 #include "kly/settings.h"
+#include "kly/thread.h"
+#include "kly/material.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -824,6 +826,99 @@ KLY_TEST(render_assets_cooked_model_with_texture) {
         gpu_done(rhi);
     }
     kly_scene_batch_free(batch);
+    kly_scene_assets_destroy(lib);
+    kly_assets_close(db);
+}
+
+/* Cooks read shader-graph materials (.kmat files and their graphs'
+ * fallbacks and pipeline flags) from the library's immutable snapshot,
+ * like models and images: cooks on another thread while the main thread
+ * swaps a graph's flags and adds material overrides (growing the live
+ * tables) each see one consistent state, and a cook started after an
+ * override sees it. */
+typedef struct KmatCooker {
+    KlySceneAssets *lib;
+    KlySceneInstance inst;
+    uint32_t rounds, bad, cooked;
+} KmatCooker;
+
+static void kmat_cooker(void *arg) {
+    KmatCooker *c = arg;
+    for (uint32_t i = 0; i < c->rounds; ++i) {
+        KlySceneBatch *b = kly_scene_cook(c->lib, &c->inst, 1);
+        if (!b) {
+            c->bad++;
+            continue;
+        }
+        const KlyZoneBatch *g = kly_scene_batch_geometry(b);
+        for (uint32_t k = 0; k < g->group_count; ++k) {
+            uint32_t key = g->groups[k].pipeline_key & KLY_RENDER_MATERIAL_PIPELINE_MASK;
+            if (key != KLY_RENDER_MATERIAL_ALPHA_BLEND && key != KLY_RENDER_MATERIAL_DOUBLE_SIDED) c->bad++;
+        }
+        c->cooked++;
+        kly_scene_batch_free(b);
+    }
+}
+
+static void kmat_shader(KlySceneAssets *lib, uint64_t graph, uint32_t flags) {
+    KlyMaterialShaderData d = { .flags = flags, .fallback_color = { 1, 0, 0, 1 }, .fallback_roughness = 0.5f };
+    kly_scene_assets_set_shader(lib, graph, &d);
+}
+
+static void kmat_file(KlySceneAssets *lib, uint64_t kmat, uint64_t graph) {
+    KlyMaterialFile f;
+    kly_material_file_init(&f);
+    f.shader = graph;
+    kly_scene_assets_set_material(lib, kmat, &f);
+    kly_material_file_free(&f);
+}
+
+KLY_TEST(render_assets_cooks_read_materials_from_a_snapshot) {
+    char proj[512], dir[600];
+    snprintf(proj, sizeof proj, "%s/render_kmat_snapshot", kly_test_tmpdir());
+    kly_fs_remove_tree(proj);
+    snprintf(dir, sizeof dir, "%s/assets", proj);
+    kly_fs_mkdirs(dir);
+    GPrim prim = { fx_cube_pos, fx_cube_nrm, fx_cube_uv, 24, fx_cube_idx, 36, 0, NULL };
+    GMesh mesh = { "Cube", &prim, 1, NULL };
+    GMat mat = { "Plain", { 1, 1, 1, 1 }, 0.0f, 0.9f, NULL, NULL, 0 };
+    GNode node = { "Root", 0, { 0 }, 0, { 0, 0, 0 }, NULL };
+    GModel m = { &mesh, 1, &mat, 1, &node, 1 };
+    KLY_REQUIRE(fx_write_gltf(dir, "cube", &m));
+    KlyAssetDb *db = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = proj });
+    KLY_REQUIRE(db != NULL);
+    kly_assets_cook(db);
+    kly_assets_wait(db);
+    uint64_t model = kly_assets_find(db, "cube.gltf");
+    KLY_REQUIRE(model != 0);
+    KlySceneAssets *lib = kly_scene_assets_create(db);
+    const uint64_t graph = 0x6a7a0001ull, kmat = 0x6a7a1001ull;
+    kmat_shader(lib, graph, KLY_RENDER_MATERIAL_ALPHA_BLEND);
+    kmat_file(lib, kmat, graph);
+    KmatCooker c = { lib, { model, 0, at(0, 0, -3), 1, kmat }, 300, 0, 0 };
+    /* an override is seen by the next cook */
+    KlySceneBatch *b = kly_scene_cook(lib, &c.inst, 1);
+    KLY_REQUIRE(b != NULL);
+    KLY_REQUIRE(kly_scene_batch_geometry(b)->group_count == 1);
+    KLY_EXPECT_EQ_INT(kly_scene_batch_geometry(b)->groups[0].pipeline_key & KLY_RENDER_MATERIAL_PIPELINE_MASK,
+                      KLY_RENDER_MATERIAL_ALPHA_BLEND);
+    kly_scene_batch_free(b);
+    KlyThread t;
+    KLY_REQUIRE(kly_thread_start(&t, "kmat cooks", kmat_cooker, &c, KLY_THREAD_PRIORITY_NORMAL));
+    for (uint32_t i = 0; i < 300; ++i) {
+        kmat_shader(lib, graph, i & 1 ? KLY_RENDER_MATERIAL_DOUBLE_SIDED : KLY_RENDER_MATERIAL_ALPHA_BLEND);
+        kmat_file(lib, kmat + 1 + i, graph); /* the live tables grow under the cooks */
+        if (i % 50 == 0) kly_scene_assets_refresh(lib);
+    }
+    kly_thread_join(&t);
+    KLY_EXPECT_EQ_INT(c.bad, 0);
+    KLY_EXPECT_EQ_INT(c.cooked, 300);
+    kmat_shader(lib, graph, KLY_RENDER_MATERIAL_DOUBLE_SIDED);
+    b = kly_scene_cook(lib, &c.inst, 1);
+    KLY_REQUIRE(b != NULL);
+    KLY_EXPECT_EQ_INT(kly_scene_batch_geometry(b)->groups[0].pipeline_key & KLY_RENDER_MATERIAL_PIPELINE_MASK,
+                      KLY_RENDER_MATERIAL_DOUBLE_SIDED);
+    kly_scene_batch_free(b);
     kly_scene_assets_destroy(lib);
     kly_assets_close(db);
 }
