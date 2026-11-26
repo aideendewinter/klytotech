@@ -434,7 +434,7 @@ uint32_t body_colliders(const CharBase *b, const CharPose *ps, const BodyParts *
     /* legs: thighs and shins fitted to the skin of their inner side (the
      * farthest inner vertex), so the cones hold the skin and the two legs
      * just touch at rest */
-    float r_leg[2][2][2]; /* side, segment (thigh, shin), end */
+    float r_leg[2][2][2] = { { { 0 } } }; /* side, segment (thigh, shin), end */
     for (int s = 0; s < 2; ++s) {
         int o = s ? J_LEG_OFFSET : 0, part = s ? G_LEG_R : G_LEG_L;
         int segs[2][2] = { { J_UPLEG_L + o, J_LEG_L + o }, { J_LEG_L + o, J_FOOT_L + o } };
