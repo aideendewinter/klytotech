@@ -1877,14 +1877,16 @@ KLY_TEST(character_bake_timings) {
             kly_char_baker_update(bh, &hv, &o);
             double mean[3] = { 0 }, worst[3] = { 0 };
             bool same = true;
+            /* (two edits per slider with live shapes: they take far longer) */
+            int edits = f == 3 ? 2 : 6;
             for (int sl = 0; sl < 3; ++sl) {
                 int32_t q = kly_char_param_find(skeletal[sl]);
-                for (int i = 0; i < 6; ++i) {
+                for (int i = 0; i < edits; ++i) {
                     kly_char_set(&hv, (uint32_t)q, -0.3f + 0.12f * (float)i, &o.gates);
                     uint64_t a = kly_time_ns(); // determinism: test timing only
                     kly_char_baker_update(bh, &hv, &o);
                     double ms = (double)(kly_time_ns() - a) / 1e6; // determinism: test timing only
-                    mean[sl] += ms / 6;
+                    mean[sl] += ms / edits;
                     worst[sl] = ms > worst[sl] ? ms : worst[sl];
                 }
                 KlyCharBaker *fresh_h = kly_char_baker_create(base);
