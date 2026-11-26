@@ -741,7 +741,9 @@ mouthFunnel, the smile with cheekSquint: driven morph targets,
 core and the separate anatomy file. A `KlyCharBaker` turns a `KlyCharacter`
 into vertex arrays with JOINTS_0/WEIGHTS_0, inverse binds, sparse morph
 targets, materials and RGBA8 textures; edits re-sum only the touched
-vertices and report what changed. Skin uses two material parameters
+vertices and report what changed. Given a job system, a bake pushes
+garments out, builds morph targets and hashes its output on the workers
+(the same bytes as on one thread). Skin uses two material parameters
 (`KlyMaterialDesc.wrap`, `.toon`). Long hair, locs, braids and ponytails
 are guide strands with a strand rig (bone chains under Head) and the
 geometry that follows them: alpha-tested cards with a procedural strand

@@ -110,16 +110,25 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   resolved, not placed at the actual contact. A foot counts as planted
   when its ankle is within 3% of the body's height of its rest height;
   crossed ankles (feet that must move to clear) still slide.
-- Skeletal slider re-bakes with long hair miss the 8 ms goal
-  (`character_bake_timings`, ReleaseFast on a busy 4-core VM, mean per
-  slider): t-shirt and pants 6.9 / 8.4 / 8.2 ms (hip width / shoulder
-  width / leg length), coat over a long-sleeved top 8.6 / 9.3 / 9.9 ms,
-  skirt over pants 8.6 / 7.7 / 8.4 ms. The garment push-out now reuses
-  every garment vertex whose surroundings didn't move (any number of moved
-  body vertices, per region; byte-identical to a fresh bake, checked), but
-  a slider that changes the stature (leg length) or a wide region moves
-  every vertex it reads, and the bake now also builds the expression
-  correctives, the legs' press shape and more colliders each time.
+- Skeletal slider re-bakes with long hair meet the 8 ms goal only with
+  workers (`kly_char_baker_set_jobs`; the editor's character bakes have a
+  job system of their own, the runtime's background bakes don't use one).
+  `character_bake_timings`, ReleaseFast on a busy 4-core VM, mean per
+  slider (hip width / shoulder width / leg length), four workers: t-shirt
+  and pants 5.3-5.6 / 4.9-5.4 / 5.0-5.4 ms, coat over a long-sleeved top
+  5.0-5.1 / 5.3-5.7 / 5.8-6.3 ms, skirt over pants 4.4-4.8 / 4.9-5.2 /
+  5.2-5.7 ms; on the calling thread alone 5.6-5.7 / 6.7 / 7.1-7.2,
+  6.8-6.9 / 7.5-7.6 / 8.7, 6.8-7.4 / 6.8-7.4 / 7.8-8.4 ms. The push-out
+  (about half of a single-threaded re-bake) still redoes every garment
+  vertex when the stature changes (leg length moves everything above the
+  knees, then the whole body rescales: no region keeps its coordinates
+  bit for bit, so results can't be reused without changing what a fresh
+  bake computes), and a query that leaves the partial grid near what moved
+  builds the full body grid for one or two vertices (about 0.7 ms on one
+  thread; with workers it is built meanwhile). The bakes in the editor use
+  live shape morphs, which add the live shapes' targets and a second
+  push-out of the garments (uncached) to each skeletal re-bake; the
+  timings above are without them.
 - Hair: spring shells take each cap vertex's nearest short guide (no
   per-curl strands); live shape morphs move strands with their roots, but
   the simulation's colliders and strand joints stay those of the bake (a

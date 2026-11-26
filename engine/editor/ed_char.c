@@ -30,6 +30,7 @@
 #include "kly/ecs.h"
 #include "kly/editor_undo.h"
 #include "kly/fs.h"
+#include "kly/job.h"
 #include "kly/world.h"
 
 #include <math.h>
@@ -77,6 +78,7 @@ struct EdChar {
     KlyVec(KlySkeleton *) old_skels;
     uint64_t rand_count;
     bool started, finished, changed;
+    KlyJobSystem *jobs;    /* the bakes' workers (slider drags re-bake on the UI thread) */
 };
 
 static void retired_free(EdChar *c);
@@ -103,6 +105,7 @@ void ed_char_free(KlyEditor *ed) {
     kly_vec_free(&c->old_meshes);
     kly_vec_free(&c->old_skels);
     kly_char_baker_destroy(c->baker);
+    kly_jobs_destroy(c->jobs);
     kly_char_base_free(c->base);
     kly_free(c->px);
     kly_free(c);
@@ -112,6 +115,13 @@ void ed_char_free(KlyEditor *ed) {
 static EdChar *state_of(KlyEditor *ed) {
     if (!ed->chr) ed->chr = KLY_NEW(EdChar);
     return ed->chr;
+}
+
+static KlyCharBaker *new_baker(EdChar *c) {
+    if (!c->jobs) c->jobs = kly_jobs_create(&(KlyJobSystemDesc){ .name = "editor-char-bake" });
+    KlyCharBaker *bk = kly_char_baker_create(c->base);
+    kly_char_baker_set_jobs(bk, c->jobs);
+    return bk;
 }
 
 static KlyCharGates gates_of(const KlyEditor *ed) {
@@ -251,7 +261,7 @@ static void update_preview(KlyEditor *ed, EdChar *c, const KlyCharacter *ch) {
     uint64_t h = kly_hash_combine(kly_char_hash(ch), kly_hash_bytes(&g, sizeof g, 1));
     if (h == c->baked_hash) return;
     if (!load_base(ed, c)) return;
-    if (!c->baker) c->baker = kly_char_baker_create(c->base);
+    if (!c->baker) c->baker = new_baker(c);
     KlyCharacter tmp;
     kly_char_init(&tmp);
     kly_char_copy(&tmp, ch);
@@ -311,7 +321,7 @@ static EdCharView *view_update(KlyEditor *ed, KlyEntity e) {
     if (!v) {
         v = KLY_NEW(EdCharView);
         v->e = e;
-        v->baker = kly_char_baker_create(c->base);
+        v->baker = new_baker(c);
         kly_vec_push(&c->views, v);
     }
     v->seen = true;
