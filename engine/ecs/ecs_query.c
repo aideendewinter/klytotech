@@ -2,9 +2,10 @@
  *
  * A query keeps the list of tables that match its terms. New tables are
  * tested once when they are created, so iteration never searches. Tables are
- * visited in creation order (KlyEcs.table_order: a freed table's slot reused
- * by a newer table still comes last) and rows in storage order, both of
- * which depend only on the sequence of operations. */
+ * visited in archetype sequence order (KlyEcs.table_order: the order each
+ * archetype's table was first created, kept when a table is freed and
+ * recreated) and rows in storage order, both of which depend only on the
+ * sequence of operations, not on when tables were collected. */
 #include "ecs_internal.h"
 
 static bool id_matches(KlyId term, KlyId id) {
@@ -45,7 +46,10 @@ void ecs_query_match_table(KlyEcs *ecs, KlyQuery *q, uint32_t ti) {
             m.cols[i] = term->access == KLY_ACCESS_NONE ? -1 : t->col_of[idx];
         }
     }
-    kly_vec_push(&q->matched, m);
+    /* Sorted by sequence: a recreated table goes back to its old place. */
+    uint32_t pos = q->matched.len;
+    while (pos > 0 && ecs->tables.data[q->matched.data[pos - 1].table].seq > t->seq) pos--;
+    kly_vec_insert_at(&q->matched, pos, m);
 }
 
 void ecs_queries_on_new_table(KlyEcs *ecs, uint32_t table) {

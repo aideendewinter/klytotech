@@ -405,8 +405,13 @@ typedef struct EdThumbSource {
     uint32_t color;        /* KlyRgTexture id, 0 = none */
     uint32_t bindless;
 } EdThumbSource;
-bool ed_scene_gpu_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uint32_t kind, uint32_t size, uint32_t clear,
-                            EdThumbSource *out);
+/* Thumbnails, previews and node previews upload their zones like the scene
+ * (asynchronously) and draw once resident: until then they report
+ * ED_GPU_WAITING (ask again next frame; kly_editor_wait_resident makes the
+ * next frame draw them). */
+enum { ED_GPU_FAILED = 0, ED_GPU_DRAWN = 1, ED_GPU_WAITING = 2 };
+int ed_scene_gpu_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uint32_t kind, uint32_t size, uint32_t clear,
+                           EdThumbSource *out);
 typedef struct EdSceneGpuStats {
     uint32_t meshes, proxies; /* last frame: mesh instances drawn, boxes drawn */
     uint32_t skinned;         /* skinned meshes drawn */
@@ -425,27 +430,41 @@ void ed_scene_gpu_material_shader(EdSceneGpu *s, uint64_t key, const KlyMaterial
 void ed_scene_gpu_material_file(EdSceneGpu *s, uint64_t material, const KlyMaterialFile *m);
 /* Renders a preview mesh (0 sphere, 1 plane, 2 cube) with a graph's shader
  * (key) and default parameters (d) into size x size; out->color. */
-bool ed_scene_gpu_material_preview(EdSceneGpu *s, KlyRenderGraph *g, uint64_t key, const KlyMaterialShaderData *d,
-                                   uint32_t shape, float yaw, uint64_t model, uint32_t size, uint32_t clear, EdThumbSource *out);
+int ed_scene_gpu_material_preview(EdSceneGpu *s, KlyRenderGraph *g, uint64_t key, const KlyMaterialShaderData *d,
+                                  uint32_t shape, float yaw, uint64_t model, uint32_t size, uint32_t clear, EdThumbSource *out);
 /* A node preview: the preview module `d` (kly_shader_graph_preview_generate,
  * compiled) registered under `key` and drawn unlit over the unit square,
- * straight on (BASIC path: the value as it is, clamped); slot keeps a zone
- * per preview target. */
-bool ed_scene_gpu_node_preview(EdSceneGpu *s, KlyRenderGraph *g, uint32_t slot, uint64_t key, const KlyMaterialShaderData *d,
-                               uint32_t size, EdThumbSource *out);
+ * straight on (BASIC path: the value as it is, clamped), or with mesh set
+ * on the material preview's mesh (shape and model as for
+ * ed_scene_gpu_material_preview, seen like it); slot keeps a zone per
+ * preview target. */
+typedef struct EdNodePreviewMesh {
+    bool on;
+    uint32_t shape;
+    uint64_t model;
+    float yaw;
+} EdNodePreviewMesh;
+int ed_scene_gpu_node_preview(EdSceneGpu *s, KlyRenderGraph *g, uint32_t slot, uint64_t key, const KlyMaterialShaderData *d,
+                              const EdNodePreviewMesh *mesh, uint32_t size, EdThumbSource *out);
 /* ImTextureID of the Shader Graph panel's material preview, rendered in
  * this frame's graph (0 until the first one is done). */
 /* shape 0 sphere, 1 plane, 2 cube, 3 the model asset `model` (its meshes, every material the preview's) */
 uint64_t ed_gpu_material_preview(EdGpu *g, uint64_t key, const KlyMaterialShaderData *d, uint32_t shape, float yaw,
                                  uint64_t model);
 /* Node previews (Shader Graph panel): the preview module `d` (with SPIR-V)
- * drawn over the unit square into slot's ED_NODE_PREVIEW_SIZE target, once
- * per stamp and at most one slot a frame; the texture once the stamp was
- * rendered, the slot keeps showing its latest image (0 before the first).
- * `d` must stay valid until the next frame renders. */
-#define ED_NODE_PREVIEW_SLOTS 16u
+ * drawn over the unit square (or the preview mesh) into slot's
+ * ED_NODE_PREVIEW_SIZE target, once per stamp and at most
+ * ED_NODE_PREVIEWS_PER_FRAME slots a frame (the rest wait, oldest request
+ * first); the texture once the stamp was rendered, the slot keeps showing
+ * its latest image (0 before the first). Slots are made on demand, up to
+ * ED_NODE_PREVIEW_MAX (a bound on memory, 64 KiB of target each, not a
+ * per-graph cap in practice). `d` must stay valid until the next frame
+ * renders. */
+#define ED_NODE_PREVIEW_MAX 1024u
+#define ED_NODE_PREVIEWS_PER_FRAME 4u
 #define ED_NODE_PREVIEW_SIZE 64u
-uint64_t ed_gpu_node_preview(EdGpu *g, uint32_t slot, uint64_t key, const KlyMaterialShaderData *d, uint64_t stamp);
+uint64_t ed_gpu_node_preview(EdGpu *g, uint32_t slot, uint64_t key, const KlyMaterialShaderData *d,
+                             const EdNodePreviewMesh *mesh, uint64_t stamp);
 void ed_scene_gpu_release_terrain(EdSceneGpu *s, const KlyTerrain *t);
 
 /* ---- Character panel (ed_char.c) ---- */
@@ -464,6 +483,9 @@ bool ed_char_scene_skin(KlyEditor *ed, KlyEntity e, KlyMat4 object, uint32_t zon
 
 void ed_shader_init(KlyEditor *ed);
 void ed_shader_update(KlyEditor *ed);
+/* Slang errors of a graph from a runtime's background compile (the play
+ * process): badges on its nodes while it is open, until it compiles here. */
+void ed_shader_runtime_diags(KlyEditor *ed, uint64_t graph, const KlyGraphDiag *diags, uint32_t count);
 void ed_shader_panel(KlyEditor *ed, void *user);
 void ed_shader_free(KlyEditor *ed);
 /* Writes the open shader graph to its file (kly_editor_save); the asset

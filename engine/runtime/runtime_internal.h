@@ -187,6 +187,7 @@ typedef struct RtFading {
 typedef struct RtPlaced {
     const RtGpuZone *zone;
     const KlyWorld *world;
+    uint64_t slot; /* RtDrawZone.place_slot */
     KlyMat4 placement;
 } RtPlaced;
 typedef struct RtMovers RtMovers;
@@ -300,6 +301,7 @@ struct KlyRuntime {
     RtCharacterVec s_new_chars;
     RtVec3Vec s_tri_v;
     RtU32Vec s_tri_i;
+    uint32_t hlod_gpu_bakes;            /* rt_hlod_gpu_bakes replacements */
     KlyVec(RtHlodMesh *) hlod_retired;  /* replaced bakes, kept until destroy (loads may read them) */
 };
 
@@ -400,6 +402,12 @@ void rt_blob_free(RtBlob *b);
 RtGpuZone *rt_hlod_gpu(KlyRuntime *rt, KlyHlodKey node);
 /* Rebuilds the shader-graph materials of every uploaded HLOD node (hot reload). */
 void rt_hlod_refresh_materials(KlyRuntime *rt);
+/* [main thread, each tick] Bakes the shader-graph triangles of baked HLOD
+ * nodes on the GPU (runtime_loader.c), so parents bake from final atlases. */
+void rt_hlod_gpu_bakes(KlyRuntime *rt);
+/* Digest of the baked nodes (ids sorted) and how many wait for the GPU;
+ * the caller holds hlod_lock. */
+uint64_t rt_hlod_digest(const KlyRuntime *rt, uint32_t *pending);
 /* Static mesh instances in a zone's text and tiles (pure; any thread). */
 void rt_zone_static_instances(const KlyRuntime *rt, KlyWorld *w, KlyIVec3 anchor, const char *text, size_t len,
                               const KlyTileGrid *extra_tiles, RtInstanceVec *out);

@@ -95,6 +95,7 @@
 #include "assets.h"
 #include "audio.h"
 #include "ecs.h"
+#include "graph.h"
 #include "module.h"
 #include "physics.h"
 #include "platform.h"
@@ -395,6 +396,11 @@ bool kly_runtime_compile_shift_shader(KlyRuntime *rt, const char *name, const ch
  * pending compile is done and applied (tools, tests, a build step), and
  * returns how many compiled. */
 uint32_t kly_runtime_wait_shaders(KlyRuntime *rt);
+/* Background compiles that failed, in the order they finished: the graph
+ * asset and its Slang errors on the graph's nodes (as the editor badges
+ * them). NULL past the count. */
+uint32_t kly_runtime_shader_error_count(const KlyRuntime *rt);
+const KlyGraphDiagList *kly_runtime_shader_error(const KlyRuntime *rt, uint32_t index, uint64_t *graph);
 /* Physics content the runtime builds itself: static colliders for solved
  * tiles (one triangle-mesh body per chunk of 8 x 8 tile columns of a zone,
  * Opening-layer tiles excluded: doors and windows are gameplay's), shapes
@@ -738,6 +744,12 @@ typedef struct KlyRuntimeRenderStats {
     uint32_t hlod_loaded;       /* HLOD nodes loaded (CPU) */
     uint32_t zones_uploaded;    /* zone batches uploaded so far */
     uint32_t hlod_baked;        /* HLOD bakes run so far */
+    /* Baked HLOD nodes whose shader-graph triangles still wait for their
+     * GPU bake, and a digest of every baked node's content (by node id):
+     * equal digests mean the same meshes and atlases. */
+    uint32_t hlod_gpu_pending;
+    uint32_t hlod_gpu_baked;    /* nodes whose shader-graph triangles were GPU-baked */
+    uint64_t hlod_digest;
     /* skinned meshes in the last frame: drawn, and a first-person view's
      * own body (KLY_VIEW_BODY_*) cast as a shadow only or drawn headless
      * (with the headless mesh's triangles) */
@@ -747,6 +759,9 @@ typedef struct KlyRuntimeRenderStats {
      * static: drawn on their own, not in their zone's batch), and the
      * portal ghosts drawn for them (the part through a portal) */
     uint32_t moving_meshes, mover_ghosts;
+    /* instanced zones drawing them (one per mesh, material and zone) and
+     * how many times such a zone was cooked (members joining or leaving) */
+    uint32_t mover_groups, mover_cooks;
     uint32_t shaders_compiling; /* shader graphs compiling in the background */
     /* batched static meshes hidden by KlyVisibility in the last frame, and
      * those of them actually skipped (an instance of their own was found;
@@ -767,6 +782,14 @@ KlyRuntimeRenderStats kly_runtime_render_stats(const KlyRuntime *rt);
 /* Renders view 0 into KlyRuntimeDesc.window (kly_runtime_frame does this
  * after its ticks). False without a window or renderer. */
 bool kly_runtime_present(KlyRuntime *rt);
+/* Presents into another window from now on (NULL: none). The old window's
+ * swapchain goes first (the GPU waited for), so after a lost display
+ * (kly_platform_display_lost) the app can detach, destroy its window,
+ * kly_platform_reconnect, make a new window and attach it: the simulation,
+ * the GPU's zones and textures stay. The new window's swapchain must have
+ * the format of the first (the same kind of display). False when it can't
+ * present (the runtime then has no window). */
+bool kly_runtime_set_window(KlyRuntime *rt, KlyWindow *window);
 
 /* ---- game UI --------------------------------------------------------------------
  * With KlyRuntimeDesc.ui the runtime drives kgui (kgui.h) every frame:

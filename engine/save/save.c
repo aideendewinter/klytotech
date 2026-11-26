@@ -757,13 +757,34 @@ uint32_t kly_save_zones(const KlySave *s, uint64_t *keys, uint32_t cap) {
     return n;
 }
 
+/* During a rollback, an entity that isn't one of the saved entities (made
+ * by a chunk reader or an observer during the failed load, or during the
+ * rollback itself) sits on the index of saved handle h: it is moved to
+ * another index, so the saved entity gets its exact handle back. */
+static bool squatter_moved(KlySave *s, KlyEntity h) {
+    KlyEntity squat = kly_entity_from_index(s->ecs, kly_entity_index(h));
+    if (!squat || squat == h) return false;
+    uint64_t g = kly_entity_guid(s->ecs, squat), held;
+    if (g && kly_map_get(&s->restore_handles, g, &held) && held == squat) return false;
+    KlyEntity moved = kly_entity_relocate(s->ecs, squat);
+    if (!moved) {
+        kly_log_warn("save: entity %016llx made during a failed load holds a saved entity's index and is a "
+                     "relation target; the saved entity gets a new handle",
+                     (unsigned long long)squat);
+        return false;
+    }
+    if (g && kly_map_get_or(&s->live_guid, g, 0) == squat) kly_map_set(&s->live_guid, g, moved);
+    if (g && kly_map_get_or(&s->known_globals, g, 0) == squat) kly_map_set(&s->known_globals, g, moved);
+    return true;
+}
+
 KlyEntity save_new_entity(KlySave *s, uint64_t guid) {
     uint64_t h;
     KlyEntity e = 0;
     if (!s->restore_handles.count) {
         e = kly_entity_new(s->ecs);
     } else if (kly_map_get(&s->restore_handles, guid, &h) && !kly_entity_alive(s->ecs, h) &&
-               kly_entity_new_at(s->ecs, h)) {
+               (kly_entity_new_at(s->ecs, h) || (squatter_moved(s, h) && kly_entity_new_at(s->ecs, h)))) {
         e = h;
     } else {
         /* Entities the rollback makes on the way (reverted baselines that

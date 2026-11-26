@@ -13,6 +13,7 @@
 
 #include <math.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 
 /* ---- blobs ---- */
 
@@ -704,6 +705,10 @@ static bool ld_bake_hlod(void *user, KlyHlodKey node, uint64_t seed) { /* [job] 
                              kly_iv3(node.block.x * 2 + (i & 1), node.block.y * 2 + ((i >> 1) & 1), node.block.z * 2 + (i >> 2)) };
             RtHlodMesh *m = baked(rt, kly_hlod_id(c));
             if (!m) continue;
+            /* A child whose shader-graph triangles aren't GPU-baked yet:
+             * not now (the bake is retried), so the parent always bakes
+             * from final atlases, whatever order the GPU work ran in. */
+            if (rt_render_hlod_gpu_pending(m)) return false;
             children[n] = m;
             offsets[n++] = kly_dv3_to_v3(kly_world_rebase_offset(node.world, node_origin(c), po));
         }
@@ -738,6 +743,56 @@ RtGpuZone *rt_hlod_gpu(KlyRuntime *rt, KlyHlodKey node) {
     if (!h || !h->batch) return NULL;
     if (!h->gpu) h->gpu = rt_render_upload(rt->render, h->batch);
     return h->gpu;
+}
+
+void rt_hlod_gpu_bakes(KlyRuntime *rt) {
+    if (!rt->render || rt_shaders_compiling(rt)) return; /* their shaders first */
+    KlyVec(uint64_t) ids = { 0 };
+    kly_mutex_lock(&rt->hlod_lock);
+    for (uint32_t i = 0; i < rt->hlod_baked.count; i++) {
+        RtHlodMesh *m = (RtHlodMesh *)(uintptr_t)rt->hlod_baked.values[i];
+        if (m && rt_render_hlod_gpu_pending(m)) kly_vec_push(&ids, rt->hlod_baked.keys[i]);
+    }
+    kly_mutex_unlock(&rt->hlod_lock);
+    kly_vec_foreach(uint64_t, id, &ids) {
+        /* Bake jobs only add or replace nodes (never free them while jobs
+         * may read): a node read here stays valid. */
+        RtHlodMesh *m = baked(rt, *id);
+        if (!m || !rt_render_hlod_gpu_pending(m)) continue;
+        RtHlodMesh *done = rt_render_hlod_bake_gpu(rt->render, m);
+        if (!done) continue;
+        kly_mutex_lock(&rt->hlod_lock);
+        if (kly_map_get_or(&rt->hlod_baked, *id, 0) == (uint64_t)(uintptr_t)m) {
+            kly_map_set(&rt->hlod_baked, *id, (uint64_t)(uintptr_t)done);
+            kly_vec_push(&rt->hlod_retired, m);
+            rt->hlod_gpu_bakes++;
+            done = NULL;
+        }
+        kly_mutex_unlock(&rt->hlod_lock);
+        rt_render_hlod_free(done); /* rebaked meanwhile: the newer one wins */
+    }
+    kly_vec_free(&ids);
+}
+
+static int cmp_u64(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+uint64_t rt_hlod_digest(const KlyRuntime *rt, uint32_t *pending) {
+    uint32_t n = rt->hlod_baked.count;
+    uint64_t *pairs = KLY_NEW_ARRAY(uint64_t, 2 * (size_t)(n ? n : 1));
+    *pending = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const RtHlodMesh *m = (const RtHlodMesh *)(uintptr_t)rt->hlod_baked.values[i];
+        pairs[i] = kly_hash_combine(rt->hlod_baked.keys[i], rt_render_hlod_hash(m));
+        *pending += rt_render_hlod_gpu_pending(m);
+    }
+    qsort(pairs, n, sizeof *pairs, cmp_u64); /* map order is bake completion order */
+    uint64_t h = 0x64696765ull;
+    for (uint32_t i = 0; i < n; i++) h = kly_hash_combine(h, pairs[i]);
+    kly_free(pairs);
+    return h;
 }
 
 void rt_hlod_refresh_materials(KlyRuntime *rt) {

@@ -4,6 +4,7 @@
 #include "runtime_internal.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 
 typedef struct PlayerArgs {
     const char *project;
@@ -74,14 +75,38 @@ static bool parse_args(int argc, char **argv, PlayerArgs *a) {
     return true;
 }
 
+static const KlyWindowDesc g_window_desc = { .title = "Klytotech", .vulkan = true, .resizable = true, .high_dpi = true };
+
+/* The display server went away (kly_platform_display_lost): the game stays
+ * paused in this process (no ticks run) while the platform reconnects, for
+ * up to KLY_RECONNECT_SECONDS (default 30; 0 = quit at once), then
+ * presents into a new window. NULL when no display came back. */
+static KlyWindow *reconnect(KlyPlatform *platform, KlyRuntime *rt, KlyWindow *window) {
+    kly_runtime_set_window(rt, NULL);
+    kly_window_destroy(window);
+    const char *env = getenv("KLY_RECONNECT_SECONDS");
+    double limit = env && env[0] ? atof(env) : 30.0;
+    fprintf(stderr, "klyto-player: the display was lost; reconnecting (up to %.0f s)\n", limit);
+    uint64_t start = kly_time_ns(); // determinism: waiting for a display only; no ticks run
+    while (!kly_platform_reconnect(platform)) {
+        if ((double)(kly_time_ns() - start) * 1e-9 >= limit) return NULL; // determinism: as above
+        kly_thread_sleep_ms(250);
+    }
+    KlyWindow *w = kly_window_create(platform, &g_window_desc);
+    if (w && kly_runtime_set_window(rt, w)) {
+        fprintf(stderr, "klyto-player: reconnected\n");
+        return w;
+    }
+    kly_window_destroy(w);
+    return NULL;
+}
+
 static int run(const PlayerArgs *a) {
     KlyPlatform *platform = NULL;
     KlyWindow *window = NULL;
     if (!a->headless) {
         platform = kly_platform_create(&(KlyPlatformDesc){ .app_name = "klyto-player" });
-        window = platform ? kly_window_create(platform, &(KlyWindowDesc){ .title = "Klytotech", .vulkan = true,
-                                                                           .resizable = true, .high_dpi = true })
-                          : NULL;
+        window = platform ? kly_window_create(platform, &g_window_desc) : NULL;
         if (!window) {
             fprintf(stderr, "klyto-player: no window; use --headless\n");
             kly_platform_destroy(platform);
@@ -137,10 +162,22 @@ static int run(const PlayerArgs *a) {
                !(a->replay && kly_runtime_replay_finished(rt))) {
             kly_platform_pump(platform);
             KlyEvent ev;
+            bool lost = false;
             while (kly_platform_poll_event(platform, &ev)) {
-                if (ev.type == KLY_EVENT_QUIT || ev.type == KLY_EVENT_WINDOW_CLOSE) quit = true;
+                if (ev.type == KLY_EVENT_QUIT && kly_platform_display_lost(platform)) lost = true;
+                else if (ev.type == KLY_EVENT_QUIT || ev.type == KLY_EVENT_WINDOW_CLOSE) quit = true;
                 if (ev.type == KLY_EVENT_WINDOW_FOCUS_LOST) kly_input_release_all(kly_runtime_input(rt));
                 kly_runtime_feed_event(rt, &ev);
+            }
+            if (lost) {
+                kly_input_release_all(kly_runtime_input(rt));
+                window = reconnect(platform, rt, window);
+                if (!window) {
+                    fprintf(stderr, "klyto-player: no display came back; quitting\n");
+                    break;
+                }
+                last = kly_time_ns(); // determinism: frame pacing only (the pause isn't game time)
+                continue;
             }
             uint64_t now = kly_time_ns(); // determinism: frame pacing only
             ticks += kly_runtime_frame(rt, (double)(now - last) * 1e-9);

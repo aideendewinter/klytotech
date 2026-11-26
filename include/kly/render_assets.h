@@ -131,6 +131,18 @@ KlySceneHlod *kly_scene_hlod_bake_parent(KlySceneHlod *const *children, const Kl
 KlySceneBatch *kly_scene_hlod_batch(const KlySceneHlod *h);
 float kly_scene_hlod_error(const KlySceneHlod *h);
 void kly_scene_hlod_free(KlySceneHlod *h);
+/* An HLOD whose atlas still has shader-graph triangles to bake on the GPU
+ * (KlyHlodAtlas.gpu). Parents bake from their children's atlases, so they
+ * should wait until no child is pending (bake bottom-up): then a parent's
+ * atlas is the same whatever order nodes were baked and uploaded in. */
+bool kly_scene_hlod_gpu_pending(const KlySceneHlod *h);
+/* Content hash (mesh, atlas images, pending): tests compare bakes with it. */
+uint64_t kly_scene_hlod_hash(const KlySceneHlod *h);
+/* Main thread: a copy of a pending HLOD with its shader-graph triangles
+ * baked on the GPU (kly_hlod_atlas_bake_gpu: textures read whole), or
+ * with the fallback factors made final when no shader can run. Never
+ * pending. NULL when h isn't pending. */
+KlySceneHlod *kly_scene_hlod_bake_gpu(KlySceneAssets *a, KlyRenderer *r, const KlySceneHlod *h);
 
 /* ---- main thread ---- */
 

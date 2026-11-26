@@ -1076,6 +1076,11 @@ static void fallback_of(const Val *v, float *out, uint32_t n) {
 
 bool sg_generate(const KlyGraph *graph, KlyShaderGraphOutput *out, bool validated, const SgPreviewReq *pv) {
     memset(out, 0, sizeof *out);
+    /* a preview of a node inside a subgraph opened on its own: the subgraph's
+     * body with its inputs at zero (their defaults), in the root's context */
+    const KlyGraph *view = graph;
+    if (pv) graph = kly_graph_root(view);
+    KlyGraphId view_sub = kly_graph_subgraph_id(view);
     if (!validated && kly_graph_validate(graph, &out->diags)) return false;
     Gen g = { .root = graph, .diags = &out->diags };
     kly_arena_init(&g.arena, 16384);
@@ -1113,6 +1118,25 @@ bool sg_generate(const KlyGraph *graph, KlyShaderGraphOutput *out, bool validate
         chunk_line(&vbody, 0, 0, "}");
         /* fragment stage */
         Fn sf = { .gen = &g, .g = graph, .stage = SG_FRAGMENT, .ctx = "p", .out = &sbody };
+        PortVec view_in = { 0 };
+        const char *view_names[64];
+        Val view_vals[64];
+        if (pv && view_sub) {
+            sf.g = view;
+            sf.sub = view_sub;
+            ports(view, false, &view_in);
+            uint32_t np = 0;
+            kly_vec_foreach(const Port, pt, &view_in) {
+                if (np >= 64) break;
+                view_names[np] = pt->name;
+                view_vals[np] = cst_val(pt->type && pt->type != SG_T_DYN ? pt->type : SG_T_FLOAT, NULL);
+                if (pt->type == SG_T_TEX) view_vals[np].c[0] = -1; /* no texture: the sample's default */
+                np++;
+            }
+            sf.port_names = view_names;
+            sf.port_vals = view_vals;
+            sf.port_count = np;
+        }
         chunk_line(&sbody, 0, 0, "SgSurface sg_surface(SgPixel p) {");
         chunk_line(&sbody, 0, 0, "    SgSurface s = sg_surface_default();");
         Val base;
@@ -1166,6 +1190,7 @@ bool sg_generate(const KlyGraph *graph, KlyShaderGraphOutput *out, bool validate
         kly_vec_free(&vf.vals);
         kly_map_free(&sf.memo);
         kly_vec_free(&sf.vals);
+        kly_vec_free(&view_in);
         /* flags, cutoff, fallback */
         sd->model = model;
         sd->flags = (ds ? KLY_RENDER_MATERIAL_DOUBLE_SIDED : 0) | (blend == 1 ? KLY_RENDER_MATERIAL_ALPHA_MASK : 0) |
@@ -1278,9 +1303,10 @@ bool kly_shader_graph_generate(const KlyGraph *g, KlyShaderGraphOutput *out) {
 
 bool kly_shader_graph_preview_generate(const KlyGraph *g, KlyGraphId node, const char *pin, KlyShaderGraphOutput *out) {
     memset(out, 0, sizeof *out);
-    if (!g || strcmp(kly_graph_type_name(kly_graph_get_type(g)), KLY_SHADER_GRAPH_TYPE) != 0 || kly_graph_subgraph_id(g)) return false;
+    if (!g || strcmp(kly_graph_type_name(kly_graph_get_type(g)), KLY_SHADER_GRAPH_TYPE) != 0) return false;
     KlyGraphNode n;
     if (!kly_graph_node(g, node, &n)) return false;
+    if (strcmp(n.type, KLY_GRAPH_NODE_OUTPUT) == 0) return false; /* a subgraph's output port */
     const SgNodeDef *d = node_def(&n);
     if (d && (d->kind == SG_K_MASTER || !d->nout)) return false;
     if (!pin) { /* the first output */

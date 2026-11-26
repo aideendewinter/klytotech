@@ -361,6 +361,16 @@ bool kly_runtime_render_to_texture(KlyRuntime *rt, KlyTexture target, bool exter
 
 void kly_runtime_forget_render_target(KlyRuntime *rt, KlyTexture target) { kly_map_remove(&rt->render_targets, target.id); }
 
+bool kly_runtime_set_window(KlyRuntime *rt, KlyWindow *window) {
+    rt_render_detach_window(rt->render);
+    rt->desc.window = window;
+    if (!window || !rt->render) return window == NULL;
+    if (rt_render_attach_window(rt->render, window)) return true;
+    kly_log_warn("runtime: no swapchain for the new window");
+    rt->desc.window = NULL;
+    return false;
+}
+
 bool kly_runtime_present(KlyRuntime *rt) {
     if (!rt->render || !rt->desc.window) return false;
     int32_t w, h;
@@ -379,6 +389,8 @@ KlyRuntimeRenderStats kly_runtime_render_stats(const KlyRuntime *rt) {
     s.gpu_zones = rt->render_zones.count;
     kly_mutex_lock((KlyMutex *)&rt->hlod_lock);
     s.hlod_baked = rt->hlod_bakes;
+    s.hlod_digest = rt_hlod_digest(rt, &s.hlod_gpu_pending); /* under the lock */
+    s.hlod_gpu_baked = rt->hlod_gpu_bakes;
     s.hlod_loaded = rt->hlod_handles.count;
     kly_mutex_unlock((KlyMutex *)&rt->hlod_lock);
     s.zones_uploaded = rt->zones_cooked;
