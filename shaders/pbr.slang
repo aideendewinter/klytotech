@@ -21,7 +21,7 @@ float4 fs_pbr(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
         float4 t = material_sample(pc.textures, m.base_tex, s, i.uv, float4(1, 1, 1, 1));
         base *= t;
     }
-    if ((m.flags & MAT_ALPHA_MASK) != 0 && base.a < m.alpha_cutoff) discard;
+    if (alpha_rejected(m.flags, base.a, m.alpha_cutoff, pc.view, i.pos.xy, pc.frame)) discard;
     LitSurface ls = lit_surface_default();
     ls.base = base.rgb;
     ls.emissive = m.emissive;

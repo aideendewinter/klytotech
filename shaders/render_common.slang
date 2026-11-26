@@ -179,7 +179,7 @@ public static const uint VIEW_FOG_DIMS = 1056;    // froxels x, y, slices, tile 
 public static const uint VIEW_FOG_Z = 1072;       // near, far, scale, bias of the exponential slices
 public static const uint VIEW_AO = 1088;          // radius (m), power, AO texture w, h
 public static const uint VIEW_SHADOW_OFFSET = 1104;
-public static const uint VIEW_TIME = 1120;        // presentation seconds, the previous frame's (= now without history), frame, 0
+public static const uint VIEW_TIME = 1120;        // presentation seconds, the previous frame's (= now without history), frame, temporal AA (1/0)
 public static const uint VIEW_CAMERA = 1136;      // xyz: the camera's world position relative to the view's anchor (doubles folded)
 public static const uint VIEW_SIZE = 1152;
 
@@ -208,6 +208,7 @@ public static const uint MAT_DOUBLE_SIDED = 1;
 public static const uint MAT_ALPHA_MASK = 2;
 public static const uint MAT_ALPHA_BLEND = 4;
 public static const uint MAT_UNLIT = 8;
+public static const uint MAT_ALPHA_DITHER = 16;
 
 public struct Material {
     public float4 base_color;
@@ -395,6 +396,17 @@ public float dither_noise(uint2 px, uint frame) {
 }
 
 // True when the fragment is hidden by the zone's cross-fade.
+// The alpha test of a masked material (MAT_ALPHA_MASK): below its cutoff,
+// or for MAT_ALPHA_DITHER under temporal AA (the view's VIEW_TIME.w) below a
+// threshold dithered per pixel and frame around it, which TAA averages into
+// soft coverage.
+public bool alpha_rejected(uint flags, float a, float cutoff, uint view, float2 frag, uint frame) {
+    if ((flags & MAT_ALPHA_MASK) == 0) return false;
+    if ((flags & MAT_ALPHA_DITHER) != 0 && asfloat(buf(view).Load(VIEW_TIME + 12)) > 0.5)
+        return a < cutoff + (dither_noise(uint2(frag), frame) - 0.5) * 0.5;
+    return a < cutoff;
+}
+
 public bool dither_discard(DrawPush p, float2 frag) {
     if (p.fade >= 1.0) return false;
     float n = dither_noise(uint2(frag), p.frame);
