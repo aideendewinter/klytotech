@@ -2,6 +2,7 @@
  * names). tools/check-symbols.sh verifies this list covers include/kly/. */
 #include "kly/agents.h"
 #include "kly/anim.h"
+#include "kly/anim_chain.h"
 #include "kly/anim_clip.h"
 #include "kly/anim_curve.h"
 #include "kly/anim_gpu.h"
