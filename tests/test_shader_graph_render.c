@@ -1304,3 +1304,76 @@ KLY_TEST(shader_graph_terrain_layers_keep_toon_and_unlit_shading) {
     kly_renderer_destroy(r);
     gpu_done(rhi);
 }
+
+/* Standalone material tables (terrain layers, foliage) with async uploads:
+ * staged with their parameter blocks, copied with the zone uploads, drawn
+ * once resident; kly_renderer_wait_resident makes them drawable at once,
+ * so a test frame shows what a blocking upload shows. A table destroyed
+ * while staged drops its copy. Validation (with synchronization) clean. */
+KLY_TEST(shader_graph_standalone_tables_upload_async) {
+    if (!have_slangc()) return;
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    SgEnv e = sg_env();
+    KlyGraph *g = kly_graph_create(e.type);
+    KlyGraphId out = sg_add(g, "output.pbr", 400, 0), tint = sg_add(g, "param.color", 0, 0);
+    sg_sets(&e, g, tint, "name", "tint");
+    sg_set4(&e, g, tint, "value", 0.9f, 0.15f, 0.1f, 1);
+    sg_link(g, tint, "out", out, "base_color");
+    sg_setf(&e, g, out, "roughness", 1.0f);
+    KlyTerrainSettings s = kly_terrain_settings_default();
+    s.resolution = 33;
+    s.layer_count = 1;
+    s.layers[0].color = kly_v4(0.2f, 0.8f, 0.2f, 1); /* the fallback: green */
+    s.layers[0].detail = 0;
+    KlyTerrain *t = kly_terrain_create(&(KlyTerrainDesc){ .settings = &s });
+    kly_terrain_tile_create(t, kly_terrain_column(0, 0), 0.0);
+    Rgba8 *img[2] = { KLY_NEW_ARRAY(Rgba8, W * H), KLY_NEW_ARRAY(Rgba8, W * H) }, *plain = KLY_NEW_ARRAY(Rgba8, W * H);
+    for (int async = 0; async < 2; async++) {
+        KlyRenderer *r = kly_renderer_create(rhi, NULL);
+        kly_renderer_set_async_uploads(r, async == 1);
+        Compiled c;
+        KLY_REQUIRE(compile_graph(r, g, 990, &c));
+        KlyMaterialDesc d = graph_desc(rhi, &c);
+        KlyBuffer table = kly_renderer_material_table(r, &d, 1);
+        KlyBuffer gone = kly_renderer_material_table(r, &d, 1);
+        kly_renderer_material_buffer_destroy(r, gone); /* staged: its copy is dropped */
+        KLY_EXPECT(kly_renderer_material_table_ready(r, table, NULL) == !async);
+        if (async) {
+            kly_renderer_submit_uploads(r); /* submitted, not resident for this frame yet */
+            KLY_EXPECT(!kly_renderer_material_table_ready(r, table, NULL));
+            kly_renderer_wait_resident(r);
+        }
+        KLY_EXPECT(kly_renderer_material_table_ready(r, table, NULL));
+        KlyTerrainRenderer *tr = kly_terrain_renderer_create(rhi, KLY_RENDER_HDR_FORMAT, 0);
+        KLY_REQUIRE(tr != NULL);
+        KlyTerrainLayerMaterial lm = { .layer = 0, .pipeline = kly_renderer_terrain_layer_pipeline(r, c.handle),
+                                       .materials = kly_rhi_buffer_bindless(rhi, table), .sampler = kly_renderer_draw_sampler(r),
+                                       .textures = KLY_BINDLESS_NONE };
+        TerrainHook h = { tr, t, kly_dv3(32, 40, 32), &lm, 1, NULL, 0 };
+        render_terrain(rhi, r, &h, img[async]);
+        if (!async) { /* the layer's own colour, for comparison */
+            h.lm_count = 0;
+            render_terrain(rhi, r, &h, plain);
+        }
+        kly_terrain_renderer_destroy(tr);
+        kly_renderer_material_buffer_destroy(r, table);
+        compiled_free(rhi, &c);
+        kly_renderer_destroy(r);
+    }
+    shot("terrain_async_table", img[1]);
+    int max, fmax;
+    float mean, fmean;
+    diff(img[0], img[1], &max, &mean);
+    diff(plain, img[1], &fmax, &fmean);
+    fprintf(stderr, "    async table: blocking vs async max %d; vs the layer's own colour mean %.1f\n", max, (double)fmean);
+    KLY_EXPECT_EQ_INT(max, 0);     /* async uploads draw what blocking ones draw */
+    KLY_EXPECT(fmean > 10.0f);     /* and that is the material, not the fallback */
+    kly_free(plain);
+    kly_free(img[0]);
+    kly_free(img[1]);
+    kly_terrain_destroy(t);
+    kly_graph_destroy(g);
+    sg_env_free(&e);
+    gpu_done(rhi);
+}

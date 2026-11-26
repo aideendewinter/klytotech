@@ -483,8 +483,8 @@ typedef struct EdTerrainDraw {
 } EdTerrainDraw;
 
 static void terrain_mat_free(EdSceneGpu *s, EdTerrainMat *m) {
-    kly_rhi_buffer_destroy(s->rhi, m->table);
-    kly_rhi_buffer_destroy(s->rhi, m->params);
+    kly_renderer_material_buffer_destroy(s->renderer, m->table);
+    kly_renderer_material_buffer_destroy(s->renderer, m->params);
     for (uint32_t i = 0; i < m->refs.count; ++i) kly_renderer_texture_release(s->renderer, m->refs.keys[i]);
     kly_free(m->refs.keys);
     memset(m, 0, sizeof *m);
@@ -501,7 +501,7 @@ static void terrain_mats_release(EdSceneGpu *s, const KlyTerrain *t) {
     }
 }
 
-static EdTerrainMat *terrain_mat(EdSceneGpu *s, const KlyTerrain *t, uint32_t slot, uint64_t kmat, KlyVec4 color) {
+static EdTerrainMat *terrain_mat(EdSceneGpu *s, KlyRenderGraph *g, const KlyTerrain *t, uint32_t slot, uint64_t kmat, KlyVec4 color) {
     if (!s->lib) return NULL;
     uint64_t gen = kly_scene_assets_material_generation(s->lib);
     EdTerrainMat *m = NULL;
@@ -525,7 +525,8 @@ static EdTerrainMat *terrain_mat(EdSceneGpu *s, const KlyTerrain *t, uint32_t sl
         if (kly_scene_material_upload(s->lib, s->renderer, kmat, &m->desc, &m->params, &m->refs))
             m->table = kly_renderer_material_table(s->renderer, &m->desc, 1);
     }
-    return m->table.id && m->desc.shader ? m : NULL;
+    /* drawn once its table is on the GPU (async uploads) */
+    return m->table.id && m->desc.shader && kly_renderer_material_table_ready(s->renderer, m->table, g) ? m : NULL;
 }
 
 static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookContext *c) {
@@ -540,7 +541,7 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
     KlyFoliageMaterial fm[KLY_TERRAIN_MAX_FOLIAGE];
     uint32_t nl = 0, nf = 0;
     for (uint32_t l = 0; l < ts->layer_count && l < KLY_TERRAIN_MAX_LAYERS; ++l) {
-        EdTerrainMat *m = terrain_mat(s, terrain, l, ts->layers[l].material, ts->layers[l].color);
+        EdTerrainMat *m = terrain_mat(s, g, terrain, l, ts->layers[l].material, ts->layers[l].color);
         if (m) lm[nl++] = (KlyTerrainLayerMaterial){ .layer = l, .pipeline = kly_renderer_terrain_layer_pipeline(s->renderer, m->desc.shader),
                                                      .offset_pipeline = kly_renderer_terrain_offset_pipeline(s->renderer, m->desc.shader),
                                                      .materials = kly_rhi_buffer_bindless(s->rhi, m->table),
