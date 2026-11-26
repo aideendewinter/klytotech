@@ -160,3 +160,16 @@ void rt_shaders_destroy(KlyRuntime *rt) {
     kly_free(rt->shaders);
     rt->shaders = NULL;
 }
+
+/* ---- terrain layers' static vertex offsets ----
+ * Physics, foliage and HLOD bakes see the static part of the layer
+ * materials' vertex offsets (kly/terrain.h). They are read once, from the
+ * cooked graphs and materials, before any zone loads or physics attaches,
+ * so heightfield bodies never depend on when a cook or a compile finished;
+ * a hot reload changes what is drawn, not the simulation's terrain. */
+void rt_terrain_offsets_setup(KlyRuntime *rt, RtWorld *rw) {
+    if (!rt->assets || !rw->terrain) return;
+    KlyTerrainOffsets *o = kly_shader_graph_terrain_offsets_cooked(kly_terrain_settings(rw->terrain), rt->assets);
+    kly_terrain_set_offsets(rw->terrain, o);
+    kly_terrain_offsets_release(o);
+}

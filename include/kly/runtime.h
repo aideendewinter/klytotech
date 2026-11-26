@@ -261,7 +261,8 @@ typedef struct KlyRuntimeDesc {
     uint64_t world_seed;        /* designer RNG world seed; 0 = the start world's seed */
     const char *settings_path;  /* NULL = <project>/settings.user; "" = none */
     const char *input_path;     /* NULL = <project>/input.kdl (default map if missing); "" = default */
-    bool assets;                /* open the asset database (implied by renderer) */
+    bool assets;                /* open the asset database (implied by renderer, and by terrain
+                                 * layer materials: physics follows their static vertex offsets) */
     bool cook_assets;           /* cook stale assets at startup and wait */
     bool renderer;              /* Vulkan renderer; skipped (logged) without a device */
     bool audio;                 /* mixer (the device belongs to the platform) */
