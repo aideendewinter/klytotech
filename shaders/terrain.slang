@@ -23,11 +23,13 @@ struct TerrainPush {
     uint res;           // samples per side
     uint layers;
     uint light_view;    // the renderer's view constants (lit pipelines)
-    uint pad1, pad2;
+    uint offsets;       // vertex offsets of the terrain's material layers (float4 per vertex; NONE = none)
+    uint off_base;      // this tile's first vertex in them
     float3 offset;      // tile origin relative to the camera
     float pad3;
     float2 tile_size;   // metres
     float2 noise_origin; // tile origin, wrapped, for stable detail noise
+    uint4 surface;      // fs_terrain_lit_blend: the material layers' surface targets (material_entries.slang)
 };
 [[vk::push_constant]] ConstantBuffer<TerrainPush> pc;
 
@@ -104,11 +106,12 @@ VsOut vs_terrain(uint vid: SV_VulkanVertexID) {
     uint4 a = buf(pc.vertices).Load4(vid * 16);
     float3 p = asfloat(a.xyz);
     View v = load_tview(pc.view);
-    float3 rel = p + pc.offset;
     VsOut o;
+    o.local = p.xz;
+    if (pc.offsets != 0xffffffffu) p += asfloat(buf(pc.offsets).Load3((pc.off_base + vid) * 16)); // material layers' vertex offsets
+    float3 rel = p + pc.offset;
     o.pos = v.c0 * rel.x + v.c1 * rel.y + v.c2 * rel.z + v.c3;
     o.normal = oct_decode(a.w);
-    o.local = p.xz;
     o.world = rel;
     return o;
 }
@@ -159,6 +162,31 @@ float4 fs_terrain(VsOut i) : SV_Target {
 float4 fs_terrain_lit(VsOut i) : SV_Target {
     if (terrain_hole(i.local)) discard;
     return float4(lit_full(pc.light_view, terrain_albedo(i.local), normalize(i.normal), i.world, i.pos.xy, 0.9), 1.0);
+}
+
+// Material layers blend surfaces: the terrain's own layers (the material
+// layers' colours are zero in TerrainMaterials, so terrain_albedo is their
+// weighted share) give a rough dielectric surface with the geometric
+// normal, the material layers' weighted surfaces come from pc.surface, and
+// the blend is lit once, with the function every mesh material ends in.
+[shader("fragment")]
+float4 fs_terrain_lit_blend(VsOut i) : SV_Target {
+    if (terrain_hole(i.local)) discard;
+    int3 px = int3(int2(i.pos.xy), 0);
+    float4 s0 = tex(pc.surface.x).Load(px), s1 = tex(pc.surface.y).Load(px);
+    float4 s2 = tex(pc.surface.z).Load(px), s3 = tex(pc.surface.w).Load(px);
+    float own = saturate(1.0 - s0.a); // the terrain's own layers' share
+    float3 ng = normalize(i.normal);
+    LitSurface ls = lit_surface_default();
+    ls.base = terrain_albedo(i.local) + s0.rgb;
+    ls.metallic = s2.x;
+    ls.roughness = own * 0.9 + s2.y;
+    float3 n = own * ng + s1.xyz;
+    ls.n = dot(n, n) > 1e-8 ? normalize(n) : ng;
+    ls.ng = ng;
+    ls.occlusion = own + s1.w;
+    ls.emissive = s3.rgb;
+    return float4(lit_color(pc.light_view, ls, i.world, i.pos.xy), 1.0);
 }
 
 [shader("fragment")]

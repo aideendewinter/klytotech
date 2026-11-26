@@ -234,7 +234,7 @@ SgVelOut vs_velocity(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID)
     Vertex pv = morph_vertex(load_vertex(pc.vertices, vid), pc.morph, pc.morph_t, vid);
     if (pc.prev_positions != 0xffffffffu) pv.pos = asfloat(buf(pc.prev_positions).Load3(vid * 16));
     Instance pi = pc.prev_instances != 0xffffffffu ? load_instance(pc.prev_instances, iid) : inst;
-    Placement pl = load_placement(pc.placements, pc.placement);
+    Placement pl = load_prev_placement(pc.placements, pc.placement);
     float3 prev_world = place_point(pl, instance_point(pi, pv.pos)) + pc.zone_offset;
     float3 poff_os, poff_ws;
     sg_offset(pv, load_vertex_attr(pc.attrs, vid, pv.uv), pi, prev_world, asfloat(buf(pc.view).Load(VIEW_TIME + 4)), poff_os,
@@ -282,16 +282,21 @@ float2 fs_velocity(SgVelOut i, bool front: SV_IsFrontFace) : SV_Target {
 }
 
 // ---- terrain layers -------------------------------------------------------------------
-// A splat layer of the terrain drawn with this material (kly/terrain_render.h):
-// the tile's chunk vertices (16 bytes: position, octahedral normal; zone_offset
-// = the tile's camera-relative origin), shaded like a mesh and weighted by the
-// layer's share of the splat weights, added over the terrain's own layers.
-// UV sets 0 and 1 run 0..1 across the tile; "object" space is the tile's.
-// Holes are discarded by the terrain's rule (a triangle with a hole sample
-// isn't there). pc.layer holds the tile's constants (TerrainLayerGpu in
-// engine/terrain/terrain_render.c): splat0, splat1 (NONE), holes, sampler,
-// resolution, layer count, tile size x, z; the layer is draw_flags >> 8.
-// Vertex offsets don't apply to terrain.
+// A splat layer of the terrain drawn with this material (kly/terrain_render.h).
+// Layers blend surfaces, not lit results: fs_terrain_surface writes the
+// material's surface weighted by the layer's share of the splat weights into
+// the terrain's surface targets (added up over the material layers), and the
+// terrain's lit pass (shaders/terrain.slang fs_terrain_lit_blend) adds its own
+// layers' surface and lights the blend once.
+// Inputs: the tile's chunk vertices (16 bytes: position, octahedral normal;
+// zone_offset = the tile's camera-relative origin). UV sets 0 and 1 run 0..1
+// across the tile; "object" space is the tile's. Holes are discarded by the
+// terrain's rule (a triangle with a hole sample isn't there). pc.layer holds
+// the tile's constants (TerrainLayerGpu in engine/terrain/terrain_render.c):
+// splat0, splat1 (NONE), holes, sampler, resolution, layer count, tile size
+// x, z; the layer is draw_flags >> 8. pc.prev_positions is the terrain's
+// vertex offsets (float4 per vertex, NONE = none: what cs_terrain_offset
+// added up) and pc.morph the tile's first vertex in them.
 
 struct SgTerrainOut {
     float4 pos : SV_Position;
@@ -301,43 +306,80 @@ struct SgTerrainOut {
     float3 pos_os;
 };
 
+// The tile's constants and a tile-local point's share of this layer.
+struct TerrainTile {
+    uint4 ta;       // splat0, splat1, holes, sampler
+    uint res, layers, layer;
+    float2 size;
+};
+
+TerrainTile terrain_tile() {
+    RWByteAddressBuffer tb = buf(pc.layer);
+    TerrainTile t;
+    t.ta = tb.Load4(0);
+    uint2 tr = tb.Load2(16);
+    t.res = tr.x;
+    t.layers = tr.y;
+    t.size = asfloat(tb.Load2(24));
+    t.layer = pc.draw_flags >> 8;
+    return t;
+}
+
+float terrain_layer_weight(TerrainTile t, float2 local) {
+    float2 s = local / t.size * float(t.res - 1);
+    float2 uv = (s + 0.5) / float(t.res);
+    float4 w0 = tex(t.ta.x).SampleLevel(smp(t.ta.w), uv, 0);
+    float4 w1 = t.ta.y != 0xffffffffu ? tex(t.ta.y).SampleLevel(smp(t.ta.w), uv, 0) : float4(0, 0, 0, 0);
+    float w[8] = { w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w };
+    float total = 0;
+    for (uint l = 0; l < t.layers && l < 8; l++) total += w[l];
+    return t.layer < 8 ? w[t.layer] / max(total, 1e-4) : 0.0;
+}
+
+bool terrain_tile_hole(TerrainTile t, float2 local) {
+    float q = float(t.res - 1);
+    float2 s = local / t.size * q;
+    int2 c = clamp(int2(floor(s)), int2(0, 0), int2(int(t.res) - 2, int(t.res) - 2));
+    float2 f = s - float2(c);
+    Texture2D ht = tex(t.ta.z);
+    float h00 = ht.Load(int3(c, 0)).r, h11 = ht.Load(int3(c + int2(1, 1), 0)).r;
+    float hc = f.y > f.x ? ht.Load(int3(c + int2(0, 1), 0)).r : ht.Load(int3(c + int2(1, 0), 0)).r;
+    return h00 + h11 + hc > 0.5;
+}
+
 [shader("vertex")]
 SgTerrainOut vs_terrain_layer(uint vid: SV_VulkanVertexID) {
     uint4 a = buf(pc.vertices).Load4(vid * 16);
     float3 p = asfloat(a.xyz);
     SgTerrainOut o;
+    o.local = p.xz;
+    o.pos_os = p;
+    if (pc.prev_positions != 0xffffffffu) p += asfloat(buf(pc.prev_positions).Load3((pc.morph + vid) * 16));
     o.world = p + pc.zone_offset;
     o.pos = view_project(load_view(pc.view), o.world);
     o.normal = oct_decode(a.w);
-    o.local = p.xz;
-    o.pos_os = p;
     return o;
 }
 
+// The weighted surface, added into the terrain's surface targets:
+//   0: base colour * w, w          (w: this layer's share at the pixel)
+//   1: shading normal * w, occlusion * w
+//   2: metallic * w, roughness * w, 0, 0
+//   3: emission * w, 0
+// Unlit materials add their colour as emission (black base); toon terms
+// don't blend (they shade as metallic-roughness on terrain).
+struct TerrainSurfaceOut {
+    float4 base : SV_Target0;
+    float4 normal : SV_Target1;
+    float4 params : SV_Target2;
+    float4 emissive : SV_Target3;
+};
+
 [shader("fragment")]
-float4 fs_terrain_layer(SgTerrainOut i, bool front: SV_IsFrontFace) : SV_Target {
-    RWByteAddressBuffer tb = buf(pc.layer);
-    uint4 ta = tb.Load4(0);
-    uint2 tr = tb.Load2(16);
-    float2 tile = asfloat(tb.Load2(24));
-    uint res = tr.x, layers = tr.y, layer = pc.draw_flags >> 8;
-    // holes: the terrain's rule
-    float q = float(res - 1);
-    float2 s = i.local / tile * q;
-    int2 c = clamp(int2(floor(s)), int2(0, 0), int2(int(res) - 2, int(res) - 2));
-    float2 f = s - float2(c);
-    Texture2D ht = tex(ta.z);
-    float h00 = ht.Load(int3(c, 0)).r, h11 = ht.Load(int3(c + int2(1, 1), 0)).r;
-    float hc = f.y > f.x ? ht.Load(int3(c + int2(0, 1), 0)).r : ht.Load(int3(c + int2(1, 0), 0)).r;
-    if (h00 + h11 + hc > 0.5) discard;
-    // the layer's share of the splat weights
-    float2 uv = (s + 0.5) / float(res);
-    float4 w0 = tex(ta.x).SampleLevel(smp(ta.w), uv, 0);
-    float4 w1 = ta.y != 0xffffffffu ? tex(ta.y).SampleLevel(smp(ta.w), uv, 0) : float4(0, 0, 0, 0);
-    float w[8] = { w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w };
-    float total = 0;
-    for (uint l = 0; l < layers && l < 8; l++) total += w[l];
-    float weight = layer < 8 ? w[layer] / max(total, 1e-4) : 0.0;
+TerrainSurfaceOut fs_terrain_surface(SgTerrainOut i, bool front: SV_IsFrontFace) {
+    TerrainTile t = terrain_tile();
+    if (terrain_tile_hole(t, i.local)) discard;
+    float weight = terrain_layer_weight(t, i.local);
     if (weight <= 0.0) discard;
     SgVsOut v;
     v.pos = i.pos;
@@ -346,7 +388,7 @@ float4 fs_terrain_layer(SgTerrainOut i, bool front: SV_IsFrontFace) : SV_Target 
     float3 n = normalize(i.normal);
     v.tangent = normalize(float3(1, 0, 0) - n * n.x + float3(0, 0, 1e-6));
     v.tangent_sign = 1.0;
-    v.uv = i.local / tile;
+    v.uv = i.local / t.size;
     v.uv1 = v.uv;
     v.color = float4(1, 1, 1, 1);
     v.pos_os = i.pos_os;
@@ -356,20 +398,174 @@ float4 fs_terrain_layer(SgTerrainOut i, bool front: SV_IsFrontFace) : SV_Target 
     SgPixel p = sg_pixel(v, front, m);
     SgSurface su = sg_surface(p);
     if (SG_ALPHA_CLIP && su.alpha < su.alpha_cutoff) discard;
-    LitSurface ls = lit_surface_default();
-    ls.base = su.base_color;
-    ls.emissive = su.emissive;
-    ls.unlit = SG_MODEL == SG_MODEL_UNLIT;
-    ls.metallic = su.metallic;
-    ls.roughness = su.roughness;
-    ls.occlusion = su.occlusion;
-    ls.ng = p.normal_ws;
-    ls.n = sg_shading_normal(p, su);
-    if (SG_MODEL == SG_MODEL_TOON) {
-        ls.wrap = saturate(su.wrap);
-        ls.toon = su.toon >= 2.0 ? su.toon : 0.0;
-        ls.ramp = su.ramp;
-        ls.ramp_sampler = sg_sampler_index(m, su.ramp_sampler);
-    }
-    return float4(lit_color(pc.view, ls, i.world, i.pos.xy) * weight, weight);
+    bool unlit = SG_MODEL == SG_MODEL_UNLIT;
+    float3 base = unlit ? float3(0, 0, 0) : su.base_color;
+    float3 emissive = unlit ? su.base_color + su.emissive : su.emissive;
+    TerrainSurfaceOut o;
+    o.base = float4(base * weight, weight);
+    o.normal = float4(sg_shading_normal(p, su) * weight, saturate(su.occlusion) * weight);
+    o.params = float4(saturate(su.metallic) * weight, saturate(su.roughness) * weight, 0, 0);
+    o.emissive = float4(emissive * weight, 0);
+    return o;
+}
+
+// Vertex offsets of a terrain layer: one thread per tile vertex adds the
+// material's offset weighted by the layer's share at the vertex into
+// pc.prev_positions (float4 per vertex; layers run one after another).
+// pc.instances is the tile's vertex count, pc.morph its first vertex in the
+// buffer; offsets are in the tile's space
+// (object and world space only differ by the tile's origin).
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void cs_terrain_offset(uint3 id: SV_DispatchThreadID) {
+    uint vid = id.x;
+    if (!SG_VERTEX_OFFSET || vid >= pc.instances || pc.prev_positions == 0xffffffffu) return;
+    uint4 a = buf(pc.vertices).Load4(vid * 16);
+    float3 p = asfloat(a.xyz);
+    TerrainTile t = terrain_tile();
+    float weight = terrain_layer_weight(t, p.xz);
+    if (weight <= 0.0) return;
+    float3 n = oct_decode(a.w);
+    float3 tangent = normalize(float3(1, 0, 0) - n * n.x + float3(0, 0, 1e-6));
+    SgVertex sv;
+    sv.m = sg_draw_material();
+    sv.pos_os = p;
+    sv.normal_os = n;
+    sv.tangent_os = tangent;
+    sv.tangent_sign = 1.0;
+    sv.uv = p.xz / t.size;
+    sv.uv1 = sv.uv;
+    sv.color = float4(1, 1, 1, 1);
+    sv.pos_cs = p + pc.zone_offset;
+    sv.camera_ws = sg_camera_ws();
+    sv.pos_ws = sv.pos_cs + sv.camera_ws;
+    sv.view_dir = normalize(asfloat(buf(pc.view).Load3(VIEW_EYE)) - sv.pos_cs);
+    sv.normal_ws = n;
+    sv.tangent_ws = tangent;
+    sv.bitangent_ws = cross(n, tangent);
+    float3 off = sg_vertex_offset(sv) * weight;
+    RWByteAddressBuffer ob = buf(pc.prev_positions);
+    uint at = (pc.morph + vid) * 16;
+    ob.Store3(at, asuint(asfloat(ob.Load3(at)) + off));
+}
+
+// ---- foliage ---------------------------------------------------------------------------
+// Terrain foliage drawn with this material (kly/terrain_render.h): vs_foliage
+// places the foliage shape's vertices (16 bytes: position, octahedral normal)
+// on the instances (32 bytes: position, yaw, scale), like shaders/terrain.slang
+// does, and the lit pass is fs_lit. pc.vertices = the shapes, pc.instances =
+// the zone's instances, pc.zone_offset = the zone's camera-relative origin,
+// pc.morph_t = the type's size (metres at scale 1), pc.layer = the fraction of
+// instances not drawn (render.foliage.density, float bits; pc.fade stays 1:
+// no cross-fade dither). UV runs 0..1 up the shape;
+// "object" space is the shape's (scaled). Vertex offsets don't apply.
+
+float foliage_hash(uint i) {
+    uint h = i * 0x9e3779b1u;
+    h = (h ^ (h >> 16)) * 0x85ebca6bu;
+    h ^= h >> 13;
+    return float(h >> 8) / 16777216.0;
+}
+
+[shader("vertex")]
+SgVsOut vs_foliage(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
+    uint4 a = buf(pc.vertices).Load4(vid * 16);
+    float3 p = asfloat(a.xyz);
+    float3 n = oct_decode(a.w);
+    RWByteAddressBuffer ib = buf(pc.instances);
+    float4 ia = asfloat(ib.Load4(iid * 32));
+    float scale = asfloat(ib.Load(iid * 32 + 16)) * pc.morph_t;
+    float cy = cos(ia.w), sy = sin(ia.w);
+    float3 rp = float3(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy) * scale;
+    float3 rn = float3(n.x * cy + n.z * sy, n.y, -n.x * sy + n.z * cy);
+    SgVsOut o;
+    o.world = ia.xyz + rp + pc.zone_offset;
+    o.pos = view_project(load_view(pc.view), o.world);
+    float skip = asfloat(pc.layer);
+    if (skip > 0.0 && foliage_hash(iid) < skip) o.pos = float4(2.0, 2.0, 2.0, 1.0); // thinned out
+    o.normal = rn;
+    o.tangent = normalize(float3(cy, 0, -sy));
+    o.tangent_sign = 1.0;
+    o.uv = float2(0.5, saturate(p.y));
+    o.uv1 = o.uv;
+    o.color = float4(1, 1, 1, 1);
+    o.pos_os = p * scale;
+    o.normal_os = n;
+    o.clip = 1.0;
+    return o;
+}
+
+// ---- HLOD atlas bake -------------------------------------------------------------------
+// kly_hlod_atlas_bake_gpu (render.h) draws an HLOD's triangles of this
+// material in atlas space: pc.vertices holds KlyAtlasBakeVertex (80 bytes:
+// atlas position 0..1, the source's position, normal, the chart's tangent,
+// UV sets 0 and 1, colour). fs_bake writes the material's surface into four
+// float targets: base colour and alpha, the normal in the chart's frame
+// (x, y as * 0.5 + 0.5, z = facing), occlusion / roughness / metallic, and
+// emission with coverage (1) in alpha. "Object" and world space are the
+// HLOD's; the view constants are zero (time 0).
+
+struct SgBakeOut {
+    float4 pos : SV_Position;
+    float3 world;
+    float3 normal;
+    float3 tangent;
+    float2 uv;
+    float2 uv1;
+    float4 color;
+};
+
+[shader("vertex")]
+SgBakeOut vs_bake(uint vid: SV_VulkanVertexID) {
+    RWByteAddressBuffer b = buf(pc.vertices);
+    uint at = vid * 80;
+    float2 atlas = asfloat(b.Load2(at));
+    SgBakeOut o;
+    o.pos = float4(atlas * 2.0 - 1.0, 0.5, 1.0);
+    o.world = asfloat(b.Load3(at + 8));
+    o.normal = asfloat(b.Load3(at + 20));
+    o.tangent = asfloat(b.Load3(at + 32));
+    o.uv = asfloat(b.Load2(at + 48));
+    o.uv1 = asfloat(b.Load2(at + 56));
+    o.color = asfloat(b.Load4(at + 64));
+    return o;
+}
+
+struct SgBakeTargets {
+    float4 base : SV_Target0;
+    float4 normal : SV_Target1;
+    float4 orm : SV_Target2;
+    float4 emissive : SV_Target3;
+};
+
+[shader("fragment")]
+SgBakeTargets fs_bake(SgBakeOut i) {
+    float3 ng = normalize(i.normal);
+    float3 tc = i.tangent - ng * dot(ng, i.tangent);
+    float tl = length(tc);
+    float3 t = tl > 1e-6 ? tc / tl : float3(1, 0, 0);
+    float3 bt = cross(ng, t);
+    SgVsOut v;
+    v.pos = i.pos;
+    v.world = i.world;
+    v.normal = ng;
+    v.tangent = t;
+    v.tangent_sign = 1.0;
+    v.uv = i.uv;
+    v.uv1 = i.uv1;
+    v.color = i.color;
+    v.pos_os = i.world;
+    v.normal_os = ng;
+    v.clip = 1.0;
+    SgMaterial m = sg_draw_material();
+    SgPixel p = sg_pixel(v, true, m);
+    SgSurface s = sg_surface(p);
+    float3 w = sg_shading_normal(p, s);
+    bool unlit = SG_MODEL == SG_MODEL_UNLIT;
+    SgBakeTargets o;
+    o.base = float4(unlit ? float3(0, 0, 0) : s.base_color, saturate(s.alpha));
+    o.normal = float4(dot(w, t) * 0.5 + 0.5, dot(w, bt) * 0.5 + 0.5, max(dot(w, ng), 0.0), 1.0);
+    o.orm = float4(saturate(s.occlusion), saturate(s.roughness), saturate(s.metallic), 1.0);
+    o.emissive = float4(max(unlit ? s.base_color + s.emissive : s.emissive, float3(0, 0, 0)), 1.0);
+    return o;
 }

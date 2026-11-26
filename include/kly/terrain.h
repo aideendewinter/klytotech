@@ -118,6 +118,10 @@ typedef struct KlyFoliageType {
     uint32_t shape;           /* KlyFoliageShape */
     KlyVec4 color;
     bool hlod;                /* include in zone HLOD bakes */
+    /* A shader-graph material (.kmat asset GUID) the type is drawn with in
+     * lit views; 0 = the colour above (also the fallback until its shader
+     * is available). Settings text: `material=<guid>`. */
+    uint64_t material;
 } KlyFoliageType;
 
 typedef struct KlyTerrainSettings {

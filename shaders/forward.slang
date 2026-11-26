@@ -95,7 +95,7 @@ VelocityOut vs_velocity(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstance
     float3 world = place_point(pl, instance_point(inst, v.pos)) + pc.zone_offset;
     float3 pp = pc.prev_positions != 0xffffffffu ? asfloat(buf(pc.prev_positions).Load3(vid * 16)) : v.pos;
     Instance pi = pc.prev_instances != 0xffffffffu ? load_instance(pc.prev_instances, iid) : inst;
-    float3 prev_world = place_point(pl, instance_point(pi, pp)) + pc.zone_offset;
+    float3 prev_world = place_point(load_prev_placement(pc.placements, pc.placement), instance_point(pi, pp)) + pc.zone_offset;
     VelocityOut o;
     o.pos = view_project(view, world);
     o.clip = place_clip(pl, world);

@@ -54,19 +54,43 @@ typedef struct KlyTerrainLighting {
 
 /* A splat layer drawn with a shader-graph material (lit views only): the
  * runtime fills these from the terrain's layer settings and the renderer
- * (kly/render.h kly_renderer_terrain_layer_pipeline, _material_table). The
- * layer's own colour is left out of the terrain's blend and the material's
- * lit surface is added, weighted by the layer's share of the splat
- * weights. A layer whose pipeline is 0 (shader not available yet) keeps
- * its colour (the fallback). */
+ * (kly/render.h kly_renderer_terrain_layer_pipeline, _material_table).
+ * Layers blend surfaces, not lit results: each material layer's surface
+ * (base colour, normal, metallic, roughness, occlusion, emission, from the
+ * material contract) is weighted by the layer's share of the splat weights
+ * and added into four surface targets (KLY_TERRAIN_SURFACE_FORMAT, the
+ * view's size), the terrain's own layers add theirs (a rough dielectric
+ * with the geometric normal), and the blend is lit once with the
+ * renderer's lighting (lighting.slang lit_color, what mesh materials end
+ * in). A layer whose pipeline is 0 (shader not available yet) keeps its
+ * colour (the fallback). Vertex offsets: a material with one
+ * (offset_pipeline) moves the terrain's vertices by its offset weighted by
+ * the layer's share at each vertex, in every pass (depth, shadows, lit)
+ * of the frame, from the first call of the frame that lists it (the
+ * runtime lists the materials in every hook stage). Foliage doesn't follow
+ * the offsets. Toon and unlit materials blend as metallic-roughness
+ * (unlit: their colour as emission). */
+#define KLY_TERRAIN_SURFACE_FORMAT KLY_FORMAT_RGBA16_FLOAT
 typedef struct KlyTerrainLayerMaterial {
     uint32_t layer;           /* splat layer, < KLY_TERRAIN_MAX_LAYERS */
     KlyPipeline pipeline;     /* the material's terrain-layer pipeline; 0 = draw the layer's colour */
+    KlyPipeline offset_pipeline; /* its vertex offset (kly_renderer_terrain_offset_pipeline); 0 = none */
     uint32_t materials;       /* bindless material table (the renderer's GPU layout) */
     uint32_t material;        /* index in it */
     uint32_t sampler;         /* material sampler (kly_renderer_draw_sampler) */
     uint32_t textures;        /* streamed-texture residency table (NONE = none) */
 } KlyTerrainLayerMaterial;
+
+/* A foliage type drawn with a shader-graph material (lit views only; the
+ * renderer's kly_renderer_foliage_pipeline): its instances are drawn with
+ * the material instead of the type's colour. Depth and shadow passes keep
+ * the plain shapes (same positions; a material's alpha clipping doesn't cut
+ * them there). */
+typedef struct KlyFoliageMaterial {
+    uint32_t type;            /* foliage type, < KLY_TERRAIN_MAX_FOLIAGE */
+    KlyPipeline pipeline;     /* 0 = the type's colour */
+    uint32_t materials, material, sampler, textures; /* as KlyTerrainLayerMaterial */
+} KlyFoliageMaterial;
 
 typedef struct KlyTerrainView {
     KlyMat4 view, proj;       /* camera-relative: the view has no translation */
@@ -81,9 +105,16 @@ typedef struct KlyTerrainView {
     /* Non-NULL: shade with the renderer's lighting (colour target in the
      * renderer's HDR format); NULL: the plain sun and ambient above. */
     const KlyTerrainLighting *lighting;
-    /* Splat layers drawn with shader-graph materials (with `lighting` only). */
+    /* Splat layers drawn with shader-graph materials (surfaces with
+     * `lighting` only; vertex offsets need `view_constants`). */
     const KlyTerrainLayerMaterial *layer_materials;
     uint32_t layer_material_count;
+    /* The renderer's view constants (time and camera of vertex offsets);
+     * `lighting` has them too. 0 = none. */
+    KlyRgBuffer view_constants;
+    /* Foliage types drawn with shader-graph materials (with `lighting` only). */
+    const KlyFoliageMaterial *foliage_materials;
+    uint32_t foliage_material_count;
     uint32_t frame;           /* frame number for the materials (dither, noise) */
 } KlyTerrainView;
 

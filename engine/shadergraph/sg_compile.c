@@ -17,7 +17,8 @@ static const char *const g_contract[] = { "bindless", "render_common", "lighting
 static const char *const g_entries[][2] = {
     { "vs_main", "vertex" },   { "fs_lit", "fragment" },      { "fs_basic", "fragment" },   { "fs_depth", "fragment" },
     { "fs_mask", "fragment" }, { "vs_velocity", "vertex" },   { "fs_velocity", "fragment" },
-    { "vs_terrain_layer", "vertex" }, { "fs_terrain_layer", "fragment" },
+    { "vs_terrain_layer", "vertex" }, { "fs_terrain_surface", "fragment" }, { "cs_terrain_offset", "compute" },
+    { "vs_foliage", "vertex" }, { "vs_bake", "vertex" }, { "fs_bake", "fragment" },
 };
 #define SLANGC_FLAGS "-target spirv -fvk-use-entrypoint-name -O2 -matrix-layout-column-major"
 
@@ -348,4 +349,60 @@ bool kly_shader_graph_build(const KlyGraph *g, const KlyShaderCompileDesc *desc,
 
 void kly_shader_graph_map_errors(const KlyGraph *g, KlyShaderGraphOutput *out, const char *log) {
     sg_map_diagnostics(g, &out->lines, log, &out->diags);
+}
+
+/* ---- background compiles ---- */
+
+static _Atomic int g_cook_compiles = 1;
+
+void kly_shader_graph_set_cook_compiles(bool on) { atomic_store(&g_cook_compiles, on ? 1 : 0); }
+bool kly_shader_graph_cook_compiles(void) { return atomic_load(&g_cook_compiles) != 0; }
+
+struct KlyShaderCompileJob {
+    KlyShaderGraphOutput out;
+    char slangc[1024], cache[1024];
+    KlyStrBuf log;
+    KlyThread thread;
+    bool threaded, ok;
+    _Atomic int done;
+};
+
+static void job_main(void *arg) {
+    KlyShaderCompileJob *j = arg;
+    KlyShaderCompileDesc d = { j->slangc[0] ? j->slangc : NULL, j->cache[0] ? j->cache : NULL };
+    j->ok = kly_shader_graph_compile_spirv(&j->out, &d, &j->log);
+    atomic_store(&j->done, 1);
+}
+
+KlyShaderCompileJob *kly_shader_graph_compile_start(const char *source, const KlyShaderCompileDesc *desc) {
+    if (!source) return NULL;
+    KlyShaderCompileJob *j = KLY_NEW(KlyShaderCompileJob);
+    j->out.source = kly_strdup(source);
+    snprintf(j->slangc, sizeof j->slangc, "%s", desc && desc->slangc ? desc->slangc : "");
+    /* the directory now (the process-wide one may change before the thread reads it) */
+    snprintf(j->cache, sizeof j->cache, "%s", desc && desc->cache_dir ? desc->cache_dir : kly_shader_graph_cache_dir());
+    j->threaded = kly_thread_start(&j->thread, "shader compile", job_main, j, KLY_THREAD_PRIORITY_LOW);
+    if (!j->threaded) job_main(j); /* no threads: inline */
+    return j;
+}
+
+bool kly_shader_graph_compile_done(const KlyShaderCompileJob *j) { return !j || atomic_load(&j->done) != 0; }
+
+bool kly_shader_graph_compile_finish(KlyShaderCompileJob *j, uint32_t **spirv, size_t *spirv_size, KlyStrBuf *log) {
+    if (spirv) *spirv = NULL;
+    if (spirv_size) *spirv_size = 0;
+    if (!j) return false;
+    if (j->threaded) kly_thread_join(&j->thread);
+    bool ok = j->ok;
+    if (ok && spirv) { /* handed over */
+        *spirv = j->out.data.spirv;
+        if (spirv_size) *spirv_size = j->out.data.spirv_size;
+        j->out.data.spirv = NULL;
+        j->out.data.spirv_size = 0;
+    }
+    if (log) kly_sb_append(log, kly_sb_str(&j->log));
+    kly_sb_free(&j->log);
+    kly_shader_graph_output_free(&j->out);
+    kly_free(j);
+    return ok;
 }

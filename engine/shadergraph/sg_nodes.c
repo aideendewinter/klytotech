@@ -783,7 +783,7 @@ static bool can_connect(const KlyGraphType *t, const char *from, const char *to,
 
 static bool compile_cb(KlyGraphCompileCtx *ctx) {
     KlyShaderGraphOutput out;
-    bool ok = sg_generate(ctx->source, &out, true);
+    bool ok = sg_generate(ctx->source, &out, true, NULL);
     kly_vec_foreach(KlyGraphDiag, d, &out.diags) kly_vec_push(ctx->diags, *d);
     if (ok) {
         KlyStrBuf payload = { 0 };

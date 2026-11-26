@@ -31,7 +31,24 @@ typedef struct ZoneDraw {
     uint32_t passes;     /* KlyViewZone.flags (KLY_VIEW_ZONE_SHADOW_ONLY, _NO_SHADOW) */
     bool animated_only;  /* velocity pass of a still zone: only groups with animated vertex offsets */
     uint32_t placements, placement; /* KlyViewZone.placement (NONE = none) */
+    bool placed;         /* KlyViewZone.placed: `place` moves the zone before offset */
+    bool place_moved;    /* the placement differs from last frame's (velocity pass) */
+    KlyMat4 place;
 } ZoneDraw;
+
+/* A view zone's bounds in camera-relative space (placement, then offset). */
+static KlyAabb view_zone_bounds(const KlyViewZone *vz, KlyAabb b) {
+    if (vz->placed && b.min.x <= b.max.x) b = kly_aabb_transform(b, vz->placement);
+    return (KlyAabb){ kly_v3_add(b.min, vz->offset), kly_v3_add(b.max, vz->offset) };
+}
+
+static void zone_draw_place(KlyRenderer *r, ZoneDraw *zd, const KlyViewZone *vz) {
+    zd->placement = render_placement_add(r, vz, &zd->placements);
+    zd->placed = vz->placed;
+    zd->place = vz->placed ? vz->placement : kly_mat4_identity();
+    zd->place_moved = vz->placed && vz->has_prev_placement &&
+                      memcmp(vz->prev_placement.m, vz->placement.m, sizeof vz->placement.m) != 0;
+}
 
 typedef struct SortedGroup {
     uint32_t zone, group;
@@ -414,7 +431,9 @@ static uint32_t sort_blend(const ZoneDraw *zones, uint32_t n, KlyVec3 eye, Sorte
         const KlyRenderZone *z = zones[zi].z;
         for (uint32_t gi = 0; gi < z->group_count; gi++) {
             if (!(z->cpu_groups[gi].pipeline_key & KLY_RENDER_MATERIAL_ALPHA_BLEND)) continue;
-            KlyVec3 c = kly_v3_add(kly_aabb_center(z->group_bounds[gi]), kly_v3(zones[zi].offset[0], zones[zi].offset[1], zones[zi].offset[2]));
+            KlyVec3 c = kly_aabb_center(z->group_bounds[gi]);
+            if (zones[zi].placed) c = kly_mat4_mul_point(zones[zi].place, c); /* a placed copy sorts where it is drawn */
+            c = kly_v3_add(c, kly_v3(zones[zi].offset[0], zones[zi].offset[1], zones[zi].offset[2]));
             kly_vec_push(&keys, ((SortKey){ kly_v3_dist(c, eye), zi, gi }));
         }
     }
@@ -618,15 +637,15 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         const KlyViewZone *vz = &v->zones[i];
         if (!vz->zone || !vz->zone->group_count || !render_zone_ready(r, vz->zone, g)) continue; /* not on the GPU yet */
         if (rs->view_distance > 0) { /* render.view_distance: the zone's nearest point (the camera is at the origin) */
-            KlyAabb b = vz->zone->bounds;
-            KlyVec3 lo = kly_v3_add(b.min, vz->offset), hi = kly_v3_add(b.max, vz->offset);
+            KlyAabb b = view_zone_bounds(vz, vz->zone->bounds);
+            KlyVec3 lo = b.min, hi = b.max;
             KlyVec3 q = kly_v3(KLY_CLAMP(0.0f, lo.x, hi.x), KLY_CLAMP(0.0f, lo.y, hi.y), KLY_CLAMP(0.0f, lo.z, hi.z));
             if (kly_v3_len(q) > rs->view_distance) continue;
         }
         render_zone_motion_sync(vz->zone); /* moving zones: this frame's instance buffers */
         if (r->streaming) { /* texture need: the zone's size on screen */
-            KlyAabb b = vz->zone->bounds;
-            KlyVec3 c = kly_v3_add(kly_aabb_center(b), vz->offset);
+            KlyAabb b = view_zone_bounds(vz, vz->zone->bounds);
+            KlyVec3 c = kly_aabb_center(b);
             float rad = 0.5f * kly_v3_len(kly_v3_sub(b.max, b.min));
             float d = KLY_MAX(kly_v3_len(c) - rad, 0.25f);
             render_stream_need(r, vz->zone, 2.0f * rad * fabsf(v->proj.m[5]) * 0.5f * (float)KLY_MAX(v->height, 1u) / d);
@@ -636,7 +655,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
                                .morph = KLY_CLAMP(vz->morph, 0.0f, 1.0f), .fade = fade,
                                .draw_flags = vz->fade_complement && fade < 1.0f ? DRAW_FADE_COMPLEMENT : 0,
                                .item_base = total_items, .group_base = total_groups, .passes = vz->flags };
-        zones[n].placement = render_placement_add(r, vz, &zones[n].placements);
+        zone_draw_place(r, &zones[n], vz);
         total_items += vz->zone->item_count;
         total_groups += vz->zone->group_count;
         n++;
@@ -919,7 +938,9 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     if (v->hook) {
         hook.stage = KLY_RENDER_HOOK_DEPTH;
         hook.depth = out.depth;
+        hook.view_constants = view_buf; /* time and camera (terrain materials' vertex offsets) */
         call_hook(v, g, &hook);
+        hook.view_constants = (KlyRgBuffer){ 0 };
     }
     if (want_hiz) render_add_hiz_into(g, r, out.depth, hiz_hist, h->hiz_w, h->hiz_h, h->hiz_mips);
     if (two_phase) {
@@ -941,7 +962,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         ZoneDraw *moving = KLY_NEW_ARRAY(ZoneDraw, n ? n : 1);
         uint32_t nm = 0;
         for (uint32_t zi = 0; zi < n; zi++) {
-            if (zones[zi].z->dynamic) {
+            if (zones[zi].z->dynamic || zones[zi].place_moved) { /* a moving placement moves a still zone too */
                 moving[nm++] = zones[zi];
                 continue;
             }
@@ -1198,7 +1219,7 @@ void kly_render_add_outline(KlyRenderGraph *g, KlyRenderer *r, const KlyRenderVi
         if (!v->zones[i].zone || !v->zones[i].zone->group_count || !render_zone_ready(r, v->zones[i].zone, g)) continue;
         zones[n++] = (ZoneDraw){ .z = v->zones[i].zone,
                                  .offset = { v->zones[i].offset.x, v->zones[i].offset.y, v->zones[i].offset.z }, .fade = 1.0f };
-        zones[n - 1].placement = render_placement_add(r, &v->zones[i], &zones[n - 1].placements);
+        zone_draw_place(r, &zones[n - 1], &v->zones[i]);
     }
     for (uint32_t zi = 0; zi < n; zi++)
         for (uint32_t gi = 0; gi < zones[zi].z->group_count; gi++)

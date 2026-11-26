@@ -292,6 +292,8 @@ static void collect_zones(KlyRuntime *rt, const KlyRuntimeFrameView *cv, RtFrame
     f->camera_local = cv->camera.local;
     f->cell_size = kly_dv3(cs.x, cs.y, cs.z);
     rt_anim_draw_zones(rt, &rt->s_draw);
+    rt_movers_draw_zones(rt, &rt->s_draw);
+    rt_placements_prev(rt, rt->s_draw.data, rt->s_draw.len, kly_runtime_time(rt));
     f->zones = rt->s_draw.data;
     f->zone_count = rt->s_draw.len;
     f->width = cv->width;
@@ -324,6 +326,10 @@ static bool frame_for(KlyRuntime *rt, uint32_t width, uint32_t height, KlyRuntim
         f->hook_user = hc;
     }
     return true;
+}
+
+void kly_runtime_wait_resident(KlyRuntime *rt) {
+    if (rt && rt->render) rt_render_wait_resident(rt->render);
 }
 
 bool kly_runtime_render_offscreen(KlyRuntime *rt, uint32_t width, uint32_t height, uint8_t *rgba) {
@@ -376,6 +382,8 @@ KlyRuntimeRenderStats kly_runtime_render_stats(const KlyRuntime *rt) {
     kly_mutex_unlock((KlyMutex *)&rt->hlod_lock);
     s.zones_uploaded = rt->zones_cooked;
     rt_anim_render_stats(rt, &s);
+    rt_movers_render_stats(rt, &s);
+    s.shaders_compiling = rt_shaders_compiling(rt);
     if (rt->render) s.swapchain = rt_render_present_info(rt->render, &s.vsync, &s.present_width, &s.present_height, &s.presented);
     return s;
 }

@@ -308,6 +308,7 @@ KLY_TEST(story_jac_first_session_end_to_end) {
             KlyDVec3 pos;
             KlyWorld *w;
             if (!rendered_portal && p.phase == PH_THROUGH_PORTAL && player_pos(rt, &w, &pos) && pos.z < 22.5) {
+                kly_runtime_wait_resident(rt); /* captures show what is loaded */
                 KLY_EXPECT(kly_runtime_render_offscreen(rt, W, H, px));
                 /* the portal fills the middle: the Meadow (grass, sky), not the hall's beige */
                 const uint8_t *c = &px[((H / 2) * W + W / 2) * 4];
@@ -318,6 +319,7 @@ KLY_TEST(story_jac_first_session_end_to_end) {
             KlyShift sh = kly_shift_active(kly_runtime_shifts(rt));
             if (!rendered_blend && sh && kly_shift_blend(kly_runtime_shifts(rt), sh, kly_runtime_time(rt), &blend) &&
                 blend.t > 0.4f && blend.t < 0.6f) {
+                kly_runtime_wait_resident(rt); /* captures show what is loaded */
                 KLY_EXPECT(kly_runtime_render_offscreen(rt, W, H, px));
                 rendered_blend = true;
             }

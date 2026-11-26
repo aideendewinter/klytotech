@@ -10,6 +10,8 @@ typedef struct HlodVertex {
     KlyVec3 p;
     KlyVec3 n;
     KlyVec2 uv;
+    KlyVec2 uv1;   /* the second set (= uv without one) */
+    KlyVec4 color; /* white without */
     uint32_t material;
 } HlodVertex;
 
@@ -21,11 +23,13 @@ static KlySubmesh sub_at(const KlyMeshData *m, uint32_t i) {
     return m->submeshes ? m->submeshes[i] : (KlySubmesh){ 0, m->index_count, 0 };
 }
 
-static void gather(const KlyHlodDesc *d, HlodVertVec *verts, U32Vec *idx) {
+static void gather(const KlyHlodDesc *d, HlodVertVec *verts, U32Vec *idx, bool *attrs) {
+    *attrs = false;
     for (uint32_t s = 0; s < d->source_count; s++) {
         const KlyHlodSource *src = &d->sources[s];
         const KlyMeshData *m = &src->mesh;
         if (!m->positions || !m->indices) continue;
+        *attrs |= m->uvs1 || m->colors;
         float nm[3][3];
         render_normal_matrix(src->transform, nm);
         uint32_t base = verts->len;
@@ -39,6 +43,8 @@ static void gather(const KlyHlodDesc *d, HlodVertVec *verts, U32Vec *idx) {
                 .uv = m->uvs ? m->uvs[v] : kly_v2(0, 0),
                 .material = UINT32_MAX,
             };
+            hv.uv1 = m->uvs1 ? m->uvs1[v] : hv.uv;
+            hv.color = m->colors ? m->colors[v] : kly_v4(1, 1, 1, 1);
             kly_vec_push(verts, hv);
         }
         /* A vertex shared by two submeshes becomes one copy per material, so
@@ -75,7 +81,8 @@ bool kly_hlod_bake(const KlyHlodDesc *d, KlyHlodMesh *out) {
     memset(out, 0, sizeof *out);
     HlodVertVec raw = { 0 };
     U32Vec raw_idx = { 0 };
-    gather(d, &raw, &raw_idx);
+    bool attrs;
+    gather(d, &raw, &raw_idx, &attrs);
     out->error = d->base_error;
     if (raw_idx.len < 3) {
         /* Empty blocks contribute nothing. */
@@ -153,11 +160,16 @@ bool kly_hlod_bake(const KlyHlodDesc *d, KlyHlodMesh *out) {
     out->positions = KLY_NEW_ARRAY(KlyVec3, outv ? outv : 1);
     out->normals = KLY_NEW_ARRAY(KlyVec3, outv ? outv : 1);
     out->uvs = KLY_NEW_ARRAY(KlyVec2, outv ? outv : 1);
+    if (attrs) { /* a source had a second UV set or colours: carried for the atlas bake */
+        out->uvs1 = KLY_NEW_ARRAY(KlyVec2, outv ? outv : 1);
+        out->colors = KLY_NEW_ARRAY(KlyVec4, outv ? outv : 1);
+    }
     for (uint32_t v = 0; v < vcount; v++) {
         if (vmap[v] == UINT32_MAX) continue;
         out->positions[vmap[v]] = verts[v].p;
         out->normals[vmap[v]] = verts[v].n;
         out->uvs[vmap[v]] = verts[v].uv;
+        if (attrs) out->uvs1[vmap[v]] = verts[v].uv1, out->colors[vmap[v]] = verts[v].color;
     }
     out->index_count = written;
     out->indices = KLY_NEW_ARRAY(uint32_t, written ? written : 1);
@@ -187,6 +199,8 @@ KlyMeshData kly_hlod_mesh_view(const KlyHlodMesh *m) {
         .normals = m->normals,
         .uvs = m->uvs,
         .tangents = m->tangents,
+        .uvs1 = m->uvs1,
+        .colors = m->colors,
         .vertex_count = m->vertex_count,
         .indices = m->indices,
         .index_count = m->index_count,
@@ -216,6 +230,8 @@ void kly_hlod_mesh_free(KlyHlodMesh *m) {
     kly_free(m->positions);
     kly_free(m->normals);
     kly_free(m->uvs);
+    kly_free(m->uvs1);
+    kly_free(m->colors);
     kly_free(m->tangents);
     kly_free(m->indices);
     kly_free(m->submeshes);

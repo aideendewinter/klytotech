@@ -144,6 +144,7 @@ KLY_TEST(runtime_renders_portal_views_and_shift_blends) {
     KLY_EXPECT_EQ_INT(n, 2);
     enum { W = 64, H = 48 };
     uint8_t *px = kly_alloc(W * H * 4);
+    kly_runtime_wait_resident(rt); /* captures show what is loaded */
     KLY_EXPECT(kly_runtime_render_offscreen(rt, W, H, px));
     /* and while a shift blends */
     KlyShift s = kly_world_shift(p, (KlyShiftDesc){ .to_world = kly_runtime_world(rt, "Outdoors"),
@@ -151,6 +152,7 @@ KLY_TEST(runtime_renders_portal_views_and_shift_blends) {
                                                     .on_ready = KLY_SHIFT_FORCE });
     for (int i = 0; i < 10 && kly_world_shift_state(s) != KLY_SHIFT_BLENDING; ++i) kly_runtime_tick(rt);
     KLY_EXPECT(kly_world_shift_state(s) == KLY_SHIFT_BLENDING);
+    kly_runtime_wait_resident(rt); /* captures show what is loaded */
     KLY_EXPECT(kly_runtime_render_offscreen(rt, W, H, px));
     kly_free(px);
     KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(kly_runtime_rhi(rt)), 0);

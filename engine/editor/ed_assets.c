@@ -78,6 +78,7 @@ EdAssets *ed_asset_db_open(KlyEditor *ed) {
                                                     .thread_priority = KLY_THREAD_PRIORITY_LOW });
     kly_char_register_importer(); /* .kchar files are character assets */
     kly_shader_graph_register_importers(); /* .kgraph and .kmat */
+    kly_shader_graph_set_cook_compiles(true); /* the editor's cooks compile (on cook jobs, never waited for) */
     KlyStrBuf shaders = { 0 };
     kly_path_join(&shaders, ed->root, ".klyto/shaders");
     kly_shader_graph_set_cache_dir(kly_sb_cstr(&shaders)); /* graph cooks run slangc into it */
@@ -574,8 +575,9 @@ static bool asset_tile(KlyEditor *ed, const KlyAssetInfo *info, float size, bool
     ImVec2 q = ed_v2(p.x + size, p.y + size);
     ImDrawList_AddRectFilled(dl, p, q, ed_rgba(th->colors[ED_COL_PANEL_ALT]), 4, 0);
     uint64_t tex = 0;
-    if ((info->type == KLY_ASSET_MODEL || info->type == KLY_ASSET_IMAGE) && info->cook_key)
-        tex = ed_gpu_thumbnail(ed->gpu, info->ref, info->cook_key, info->type == KLY_ASSET_MODEL ? 1u : 2u);
+    bool kmat = (int)info->type == kly_shader_graph_material_type();
+    if ((info->type == KLY_ASSET_MODEL || info->type == KLY_ASSET_IMAGE || kmat) && info->cook_key)
+        tex = ed_gpu_thumbnail(ed->gpu, info->ref, info->cook_key, kmat ? 3u : info->type == KLY_ASSET_MODEL ? 1u : 2u);
     uint32_t ext_rgba = 0;
     const char *ext_icon = NULL;
     bool ext = ed_ext_asset_type(ed, info->path, &ext_rgba, &ext_icon, NULL);

@@ -6,37 +6,43 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 ## Not implemented yet
 
 **Shader graphs** (`include/kly/shader_graph.h`, `engine/shadergraph/`, `ed_shader.c`)
-- HLOD atlases and asset thumbnails bake a shader-graph material's
-  fallback factors, not its shader (no GPU bake pass yet); the CPU atlas
-  bake also ignores vertex colours and the second UV set.
-- Node previews evaluate on the CPU (no textures, custom code, subgraph
-  instances or derivatives); the material preview has no custom meshes.
-- Terrain layer materials are drawn as one additive pass per layer
-  (each layer lit on its own, weighted by its splat share), so a layer's
-  lighting is blended rather than its surface; terrain ignores vertex
-  offsets, foliage takes no materials, and the editor's terrain view draws
-  layers with their colours.
-- Live `.kmat` refresh rebuilds shaders and parameter blocks of loaded
-  zones, skinned meshes and HLODs, but blend mode and double-sidedness
-  changes wait for the zone's next cook (draw groups are keyed by them);
-  textures a replaced block referenced stay resident until the zone unloads.
-- Transcendental functions fold only at points where every implementation
-  is exact (exp(0), exp2 of an integer, log2 of a power of two, ...): host
-  libm and GPU instructions aren't correctly rounded, so other folded
-  values would differ by host and from the unfolded GPU result.
-- A graph missing from the shipped cache (`shaders/compiled`) and from
-  `.klyto` still compiles with slangc in the cook jobs (a runtime created
-  with `cook_assets` waits for them); the example project doesn't carry a
-  shipped cache yet.
+- The GPU atlas bake covers level-0 HLODs: parent levels bake from their
+  children's atlases (already GPU-baked images only once the child batch
+  was uploaded before the parent bake ran, else the fallback factors), and
+  the GPU bake rasterizes without the CPU bake's conservative slack (thin
+  chart triangles rely on dilation). Graph-material texture parameters
+  sample their defaults there unless the material sets them.
+- GPU node previews cover nodes of the root graph only (not nodes inside a
+  subgraph opened on its own), up to 16 per graph; they render with the
+  plane's attributes (position, normal over the unit square), not the
+  material preview's mesh.
+- Terrain layers blend as metallic-roughness surfaces (toon terms are
+  dropped, unlit layers become emission), lit once with `lit_color`, the
+  function mesh materials end in; terrains without material layers keep
+  their own rough-dielectric lighting. Vertex offsets of layer materials
+  move the terrain's vertices (normals stay the terrain's) but not its
+  foliage, its physics heightfield or its HLODs. Foliage materials don't
+  clip the depth and shadow passes (the plain shapes cast).
+- A runtime compiles uncached graphs in the background and swaps their
+  shaders in, but the cooked data stays without SPIR-V until the graph's
+  source changes, so a later session compiles again (a cache hit, no
+  slangc run); a Slang error found there is logged, not badged.
+- The example's shipped shader cache is keyed by the material contract's
+  sources: a contract change makes it miss (the graphs then compile in the
+  background) until `klyto-example-jac examples/jac` regenerates it (the
+  example test reports it).
 
 **Rendering**
 - The temporal upscaler accumulates display values (after tonemapping)
   and reprojects portal and world-shift composites with the main view's
   depth and motion; in the test scenes it resolves about as much detail as
   the spatial path, not more.
-- Zone geometry uploads are asynchronous only for runtimes that present to
-  a window (offscreen frames, the editor and skinned meshes upload
-  blocking); the texture loader is a single thread.
+- Asynchronous uploads cover zone geometry, HLODs, moving static meshes
+  and skinned meshes; editor thumbnails and material and node previews
+  upload blocking (they are drawn in the frame that makes them), and so do
+  material tables and parameter blocks.
+- Moving static meshes (KlyDynamic or a non-static body) are drawn one zone
+  per entity, without instancing across entities.
 
 **Animation** (`engine/anim/`, `include/kly/anim*.h`, `engine/editor/ed_anim_*.c`)
 - There is no Blender importer: `kly_clip_convert_rest` converts
@@ -64,7 +70,8 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   is any mesh used often enough to be instanced; a single-use mesh merged
   into the zone's geometry can't be hidden (the runtime warns once). The
   first hide in a zone moves it to the dynamic-instance path (per-frame
-  host copies of its instances).
+  host copies of its instances). Moving static meshes (KlyDynamic or a
+  non-static body) are drawn on their own and always honour it.
 - The mixer delays every voice by one output frame (miniaudio's sound node),
   offset starts included.
 
@@ -154,7 +161,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   without collection would have.
 
 **UI and editor**
-- Portal ghosts are drawn for skinned meshes (characters) only, not yet
-  for static-mesh travellers; a placed copy's motion vectors use this
-  frame's placement for both ends, and transparent groups of placed zones
-  sort by their unplaced bounds.
+- A placed copy's previous placement is matched by (zone, world) from the
+  last frame: two placed copies of one zone in one world (an object
+  straddling two portals) share the first one's.

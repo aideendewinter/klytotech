@@ -1393,3 +1393,102 @@ KLY_TEST(render_effects_placed_and_clipped_zones) {
     kly_settings_destroy(set);
     gpu_done(rhi);
 }
+
+/* A placed copy (portal ghost) of a still zone whose placement moves (a
+ * moving portal) gets the motion of its placement: the previous position
+ * goes through last frame's placement. A still placement leaves the zone
+ * to camera motion from depth. */
+KLY_TEST(render_effects_motion_vectors_of_moving_placements) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 96, H = 64 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    kly_setting_set_enum(set, "render.aa.mode", "taa");
+    apply(r, set);
+    KlyMaterialDesc mats[1] = { mat(0.7f, 0.7f, 0.7f, 0.9f) };
+    BoxDesc floor_box = { { 0, -0.5f, 0 }, { 20, 0.5f, 20 }, 0, 0 }, box = { { 0, 1, 0 }, { 1, 1, 1 }, 0, 0 };
+    Scene *floor = scene_create(r, &floor_box, 1, mats, 1), *copy = scene_create(r, &box, 1, mats, 1);
+    Cam cam = cam_make(kly_v3(0, 3, 8), kly_v3(0, 1, 0), W, H, 60);
+    KlyViewZone vz[2] = { { floor->zone, kly_v3_neg(cam.eye) }, { copy->zone, kly_v3_neg(cam.eye) } };
+    KlyRenderView v = cam_view(&cam, vz, floor);
+    v.zones = vz;
+    v.zone_count = 2;
+    KlyViewHistory *h = kly_view_history_create(r);
+    v.history = h;
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    KlyBuffer vel = cached_host(rhi, 0, W * H * 4);
+    const float step = 0.25f; /* the placement moves along +x */
+    float dx[2] = { 0, 0 };
+    int bx, by;
+    cam_pixel(&cam, kly_v3(step * 3, 1, 1), &bx, &by);
+    for (int moving = 0; moving < 2; moving++) {
+        kly_view_history_reset(h);
+        for (int f = 0; f < 4; f++) {
+            float x = moving ? step * (float)f : step * 3;
+            vz[1].placed = true;
+            vz[1].placement = kly_mat4_translate(kly_v3(x, 0, 0));
+            vz[1].has_prev_placement = f > 0;
+            vz[1].prev_placement = kly_mat4_translate(kly_v3(moving ? step * (float)(f - 1) : x, 0, 0));
+            v.time_s = (float)f / 60.0f;
+            kly_rhi_frame_begin(rhi);
+            kly_rg_reset(g);
+            KlyViewOutputs vo = kly_render_add_view(g, r, &v, "main");
+            if (vo.velocity.id) readback_tex(g, vo.velocity, vel);
+            run_graph(rhi, g);
+            if (f == 3) KLY_EXPECT((vo.velocity.id != 0) == (moving == 1)); /* still: no velocity pass at all */
+        }
+        if (moving) dx[1] = half_to_float(((const uint16_t *)kly_rhi_buffer_map(rhi, vel))[(by * W + bx) * 2]);
+    }
+    KlyMat4 vp = kly_mat4_mul(cam.proj, cam.view);
+    KlyVec4 now = kly_mat4_mul_v4(vp, kly_v4(step * 3 - cam.eye.x, 1 - cam.eye.y, 1 - cam.eye.z, 1));
+    KlyVec4 before = kly_mat4_mul_v4(vp, kly_v4(step * 2 - cam.eye.x, 1 - cam.eye.y, 1 - cam.eye.z, 1));
+    float want = before.x / before.w - now.x / now.w;
+    fprintf(stderr, "    placement motion: %.4f (expected %.4f)\n", (double)dx[1], (double)want);
+    KLY_EXPECT(dx[1] < 0 && fabsf(dx[1] - want) < fabsf(want) * 0.2f + 1e-3f);
+    kly_rg_destroy(g);
+    kly_view_history_destroy(r, h);
+    scene_destroy(r, floor);
+    scene_destroy(r, copy);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}
+
+/* Transparent groups of a placed zone sort where they are drawn: a red
+ * pane placed behind a blue one (but nearer before placement) is drawn
+ * first, so blue is on top. */
+KLY_TEST(render_effects_placed_transparent_sorting) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 64, H = 64 };
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KLY_REQUIRE(r != NULL);
+    KlySettings *set = settings_plain();
+    apply(r, set);
+    KlyMaterialDesc red = mat(1, 0, 0, 0.9f), blue = mat(0, 0, 1, 0.9f);
+    red.base_color.w = blue.base_color.w = 0.6f;
+    red.flags = blue.flags = KLY_RENDER_MATERIAL_ALPHA_BLEND | KLY_RENDER_MATERIAL_UNLIT;
+    BoxDesc pane = { { 0, 0, 0 }, { 1, 1, 0.02f }, 0, 0 };
+    Scene *rs = scene_create(r, &pane, 1, &red, 1), *bs = scene_create(r, &pane, 1, &blue, 1);
+    Cam cam = cam_make(kly_v3(0, 0, 6), kly_v3(0, 0, 0), W, H, 50);
+    Rgba8 img[W * H];
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    /* blue at z = 0; red at z = +2 unplaced (nearer), placed to z = -2 (behind) */
+    KlyViewZone vz[2] = { { bs->zone, kly_v3_neg(cam.eye) }, { rs->zone, kly_v3_add(kly_v3_neg(cam.eye), kly_v3(0, 0, 2)) } };
+    vz[1].placed = true;
+    vz[1].placement = kly_mat4_translate(kly_v3(0, 0, -4));
+    KlyRenderView v = { .view = cam.view, .proj = cam.proj, .width = W, .height = H, .clear_color = { 0, 0, 0, 1 },
+                        .sun_direction = { 0, 0, 1 }, .sun_color = { 1, 1, 1 }, .zones = vz, .zone_count = 2 };
+    render(rhi, r, g, &v, img);
+    Rgba8 c = img[(H / 2) * W + W / 2];
+    fprintf(stderr, "    placed sorting: centre %d,%d,%d\n", c.r, c.g, c.b);
+    KLY_EXPECT(c.b > c.r); /* blue drawn last, over red */
+    kly_rg_destroy(g);
+    scene_destroy(r, rs);
+    scene_destroy(r, bs);
+    kly_renderer_destroy(r);
+    kly_settings_destroy(set);
+    gpu_done(rhi);
+}

@@ -180,9 +180,11 @@ KLY_TEST(runtime_ui_renders_as_the_last_pass) {
     enum { W = 320, H = 180 };
     uint8_t *plain = kly_alloc(W * H * 4), *menu = kly_alloc(W * H * 4);
     kly_runtime_ui_update(rt, 1.0f / 60, W, H);
+    kly_runtime_wait_resident(rt); /* captures show what is loaded */
     KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, plain));
     kly_runtime_ui_options(rt, true);
     kly_runtime_ui_update(rt, 1.0f / 60, W, H);
+    kly_runtime_wait_resident(rt); /* captures show what is loaded */
     KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, menu));
     /* The options panel (#141820, nearly opaque) covers the right of the
      * frame below its top-left corner at (120, 60); its text is on the left. */
@@ -216,9 +218,11 @@ KLY_TEST(runtime_ui_gpu_pass_matches_the_cpu_reference) {
     KLY_REQUIRE(kly_runtime_new_game(rt));
     enum { W = 320, H = 180 };
     uint8_t *base = kly_alloc(W * H * 4), *gpu = kly_alloc(W * H * 4), *ref = kly_alloc(W * H * 4);
+    kly_runtime_wait_resident(rt); /* captures show what is loaded */
     KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, base)); /* no UI frame yet: no UI pass */
     kly_runtime_ui_options(rt, true);                          /* panels, borders, text */
     kly_runtime_ui_update(rt, 1.0f / 60, W, H);
+    kly_runtime_wait_resident(rt); /* captures show what is loaded */
     KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, gpu));
     memcpy(ref, base, W * H * 4);
     kly_runtime_ui_composite(rt, ref, W, H, false);

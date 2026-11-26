@@ -430,6 +430,7 @@ KLY_TEST(runtime_char_lineup_animated_on_the_gpu) {
     uint8_t *px = kly_alloc(W * H * 4);
     for (int f = 0; f < 4; ++f) { /* streamed textures become resident */
         kly_runtime_tick(rt);
+        kly_runtime_wait_resident(rt); /* captures show what is loaded */
         KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
     }
     KLY_EXPECT_EQ_INT(kly_runtime_char_stats(rt).characters, GALLERY_COUNT);
@@ -488,7 +489,10 @@ KLY_TEST(runtime_char_creator_ui_on_the_gpu) {
     }
     KLY_EXPECT(kly_runtime_char_bake(rt, man) != NULL);
     /* a few frames: streamed textures become resident */
-    for (int f = 0; f < 4; ++f) KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+    for (int f = 0; f < 4; ++f) {
+        kly_runtime_wait_resident(rt); /* captures show what is loaded */
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+    }
     shot("character_creator_ui", px, W, H);
     /* the panel is dark on the left; the character shows in the preview area */
     const uint8_t *panel = &px[((size_t)(H / 2) * W + 20) * 4];
@@ -509,6 +513,7 @@ KLY_TEST(runtime_char_creator_ui_on_the_gpu) {
         kly_runtime_ui_update(rt, 1.0f / 60, W, H);
         kly_char_creator_update(cc, 1.0f / 60);
     }
+    kly_runtime_wait_resident(rt); /* captures show what is loaded */
     KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
     shot("character_creator_ui_face", px, W, H);
     kly_runtime_ui_set_event_handler(rt, NULL, NULL);
@@ -549,6 +554,7 @@ KLY_TEST(runtime_char_first_person_body_on_the_gpu) {
         kly_runtime_view_set_body(rt, 0, modes[m]);
         KLY_EXPECT_EQ_INT(kly_runtime_view_body(rt, 0), modes[m]);
         kly_runtime_tick(rt);
+        kly_runtime_wait_resident(rt); /* captures show what is loaded */
         KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
         st[m] = kly_runtime_render_stats(rt);
     }

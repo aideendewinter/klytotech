@@ -521,7 +521,7 @@ static void static_visibility(KlyRuntime *rt, RtAnim *a) {
     while (kly_query_next(&it)) {
         const KlyVisibility *vis = kly_field(&it, KlyVisibility, 0);
         for (uint32_t i = 0; i < it.count; ++i) {
-            if (vis[i].visible) continue;
+            if (vis[i].visible || rt_entity_moves(rt, it.entities[i])) continue; /* movers hide themselves (runtime_movers.c) */
             uint64_t guid = kly_entity_guid(rt->ecs, it.entities[i]);
             RtWorld *rw;
             KlyZoneRef ref;

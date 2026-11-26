@@ -169,7 +169,10 @@ KLY_TAG(KlyDynamic)
 KLY_COMPONENT(KlyCharacterBody, KLY_CHARACTER_BODY_FIELDS)
 
 /* Static mesh: mesh `mesh` of a model asset, drawn at the entity's transform.
- * Cooked into the zone's batch at load; never moves. `material` (a .kmat
+ * Cooked into the zone's batch at load, unless the entity moves (KlyDynamic,
+ * or a KlyRigidBody that isn't static): then it is drawn on its own at its
+ * transform every frame (with motion vectors, honouring KlyVisibility, and
+ * as a portal ghost while it straddles a portal). `material` (a .kmat
  * asset, kly/material.h) draws every submesh with that shader-graph
  * material instead of the model's own materials; 0 keeps them. */
 #define KLY_STATIC_MESH_FIELDS(F)         \
@@ -383,6 +386,15 @@ KlyShiftSystem *kly_runtime_shifts(const KlyRuntime *rt);
  * fails creation (logged). False (logged) on failure: the effect then
  * draws as a crossfade. Tooling: not simulation state. */
 bool kly_runtime_compile_shift_shader(KlyRuntime *rt, const char *name, const char *kfx_path);
+/* Shader graphs whose module is in neither the project's cache nor its
+ * shipped cache (shaders/compiled) cook without SPIR-V and compile in the
+ * background (slangc on threads of their own; kly/shader_graph.h): their
+ * materials draw with the fallback factors meanwhile, and the finished
+ * graph is recooked and swapped in at a later frame boundary, like a hot
+ * reload. Nothing waits for them unless asked: this blocks until every
+ * pending compile is done and applied (tools, tests, a build step), and
+ * returns how many compiled. */
+uint32_t kly_runtime_wait_shaders(KlyRuntime *rt);
 /* Physics content the runtime builds itself: static colliders for solved
  * tiles (one triangle-mesh body per chunk of 8 x 8 tile columns of a zone,
  * Opening-layer tiles excluded: doors and windows are gameplay's), shapes
@@ -694,6 +706,14 @@ bool kly_runtime_environment(KlyRuntime *rt, uint32_t view, KlyRuntimeEnvironmen
  * (presentation). */
 bool kly_runtime_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uint32_t height,
                         KlyRuntimeFrameView *out);
+/* Zone geometry, HLODs and skinned meshes upload asynchronously (their own
+ * submission, drawn once resident: a zone's LOD stays until then), for
+ * offscreen frames as for presenting ones. Wait until resident: blocks
+ * until everything uploaded so far is on the GPU, so the next frame draws
+ * it, including what that frame itself uploads (skinned meshes made while
+ * collecting it); tests and captures call it before a frame that must show
+ * what was loaded before it (deterministic captures). */
+void kly_runtime_wait_resident(KlyRuntime *rt);
 /* Renders view 0 into an offscreen RGBA8 target and reads it back into
  * rgba (width * height * 4 bytes). False without a renderer. */
 bool kly_runtime_render_offscreen(KlyRuntime *rt, uint32_t width, uint32_t height, uint8_t *rgba);
@@ -721,6 +741,11 @@ typedef struct KlyRuntimeRenderStats {
      * (with the headless mesh's triangles) */
     uint32_t skinned;
     uint32_t own_shadow, own_headless, own_headless_triangles;
+    /* static meshes that move (KlyDynamic, or a rigid body that isn't
+     * static: drawn on their own, not in their zone's batch), and the
+     * portal ghosts drawn for them (the part through a portal) */
+    uint32_t moving_meshes, mover_ghosts;
+    uint32_t shaders_compiling; /* shader graphs compiling in the background */
     /* batched static meshes hidden by KlyVisibility in the last frame */
     uint32_t static_hidden;
     /* Presentation into KlyRuntimeDesc.window (all 0 without a swapchain):

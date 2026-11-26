@@ -142,13 +142,14 @@ _Static_assert(sizeof(DrawPush) == 88, "layout shared with shaders/render_common
 
 /* A placed zone (KlyViewZone.placement), shaders/render_common.slang
  * Placement: rows of the 3x4 transform, rows of its normal matrix (xyz,
- * padded), the clip plane. */
+ * padded), the clip plane, rows of last frame's transform (motion vectors). */
 typedef struct RenderGpuPlacement {
     float rows[3][4];
     float normal[3][4];
     float plane[4];
+    float prev_rows[3][4];
 } RenderGpuPlacement;
-_Static_assert(sizeof(RenderGpuPlacement) == 112, "layout shared with shaders/render_common.slang");
+_Static_assert(sizeof(RenderGpuPlacement) == 160, "layout shared with shaders/render_common.slang");
 #define RENDER_MAX_PLACEMENTS 1024u
 enum { DRAW_FADE_COMPLEMENT = 1, DRAW_FLIP = 2 };
 
@@ -210,6 +211,8 @@ typedef struct StreamLoad {
 } StreamLoad;
 enum { LOAD_QUEUED, LOAD_RUNNING, LOAD_DONE, LOAD_FAILED };
 
+#define RENDER_MAX_LOADERS 8u
+
 typedef struct RenderTexture {
     uint64_t guid;
     KlyTexture tex;
@@ -251,6 +254,9 @@ typedef struct RenderMatShader {
     char name[64];
     KlyPipeline pipes[RP_COUNT][PK_COUNT];
     KlyPipeline terrain_layer; /* kly_renderer_terrain_layer_pipeline */
+    KlyPipeline terrain_offset; /* kly_renderer_terrain_offset_pipeline */
+    KlyPipeline foliage;        /* kly_renderer_foliage_pipeline */
+    KlyPipeline bake;           /* kly_hlod_atlas_bake_gpu */
 } RenderMatShader;
 
 struct KlyRenderer {
@@ -289,8 +295,9 @@ struct KlyRenderer {
     KlyVec(uint32_t) table;     /* residency table: slot -> image index (NONE = not resident) */
     KlyBuffer table_bufs[KLY_MAX_FRAMES_IN_FLIGHT];
     uint32_t table_cap;
-    /* the loader thread (streaming): reads mips off the main thread */
-    KlyThread loader;
+    /* the loader threads (streaming): read mips off the main thread */
+    KlyThread loaders[RENDER_MAX_LOADERS];
+    uint32_t loader_count, loaders_wanted;
     bool loader_started, loader_quit;
     KlyMutex load_lock;
     KlyCond load_cond;
@@ -301,6 +308,7 @@ struct KlyRenderer {
     struct ZoneStaging *collect;          /* while a zone is created: where upload() stages */
     KlyVec(KlyRenderZone *) pending_zones; /* staged, copies not submitted yet */
     uint64_t upload_frame;                /* RHI frame index + 1 of the last flush */
+    KlySyncPoint upload_last;             /* the last submitted upload (kly_renderer_wait_resident) */
     /* placed zones (KlyViewZone.placement): a host buffer per frame slot */
     KlyBuffer placement_bufs[KLY_MAX_FRAMES_IN_FLIGHT];
     uint64_t placement_frame;             /* RHI frame index + 1 the slot's entries belong to */
@@ -310,6 +318,8 @@ struct KlyRenderer {
 /* Writes a placement into this frame's buffer: its index (NONE when the
  * frame's buffer is full), and the buffer's bindless index in *buffer. */
 uint32_t render_placement_add(KlyRenderer *r, const KlyViewZone *vz, uint32_t *buffer);
+
+typedef KlyVec(uint64_t) RenderU64Vec;
 
 /* A zone's staged uploads: one host buffer, copied by a submission of their own. */
 typedef struct ZoneCopy {
@@ -341,6 +351,7 @@ struct KlyRenderZone {
     uint64_t *material_keys;     /* per material: caller's key (kly_renderer_zone_set_material_keys), NULL = none */
     KlyMaterialDesc *material_descs; /* per material: what it was created or last updated with */
     KlyBuffer *material_params;  /* per material: an owned parameter block (0 = none) */
+    RenderU64Vec *material_textures; /* per material: texture references its parameter block holds */
     KlyVec(KlyBuffer) owned_buffers; /* kly_renderer_zone_adopt_buffer */
     KlyAabb bounds;
     KlyVec(uint64_t) textures; /* adopted references */
@@ -363,6 +374,7 @@ struct KlyRenderZone {
     ZoneStaging *staged;
     KlyBuffer staging;         /* the host buffer of a submitted upload, freed once it finished */
     KlySyncPoint upload_sync;  /* 0 = uploaded at creation */
+    bool hidden;               /* kly_renderer_zone_set_hidden: views skip it */
 };
 
 /* Async zone uploads, once per RHI frame (first view): submits the staged
@@ -418,6 +430,11 @@ void render_material_shaders_destroy(KlyRenderer *r);
 bool render_shader_animated(const KlyRenderer *r, uint32_t handle);
 /* Rebuilds shadow variants (depth bias is pipeline state). */
 void render_material_shaders_reset_kind(KlyRenderer *r, uint32_t kind);
+
+/* ---- HLOD atlases (render_atlas.c) ---- */
+
+/* Merges a GPU bake's float mip 0 into the atlas (kly_hlod_atlas_bake_gpu). */
+void render_atlas_gpu_merge(KlyHlodAtlas *a, const float *base, const float *normal, const float *orm, const float *emissive);
 
 /* ---- Texture streaming (render_texture.c) ---- */
 
