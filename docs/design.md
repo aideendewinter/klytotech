@@ -726,7 +726,11 @@ into sparse morph targets (with joint and landmark deltas), plus the 52
 ARKit-named expressions, each authored as FACS action units (region masks
 of compact support on the template, gated by the lip, lid and jaw labels)
 with a displacement per unit; lids turn about the eyeball and stop at the
-other lid, lips never cross each other. `klyto-charbase` (`zig build charbase`) writes the
+other lid, lips never cross each other; correctives keep partial and
+combined shapes right (in-betweens of the blink and the jaw, combinations
+of the blink with the other lid shapes, the jaw with mouthClose and
+mouthFunnel, the smile with cheekSquint: driven morph targets,
+`KlyMorphTargetDesc.drivers`). `klyto-charbase` (`zig build charbase`) writes the
 core and the separate anatomy file. A `KlyCharBaker` turns a `KlyCharacter`
 into vertex arrays with JOINTS_0/WEIGHTS_0, inverse binds, sparse morph
 targets, materials and RGBA8 textures; edits re-sum only the touched
@@ -734,16 +738,20 @@ vertices and report what changed. Skin uses two material parameters
 (`KlyMaterialDesc.wrap`, `.toon`). Long hair, locs, braids and ponytails
 are guide strands with a strand rig (bone chains under Head) and the
 geometry that follows them: alpha-tested cards with a procedural strand
-texture (coverage-preserving mips) for loose hair, tubes for braids and
-locs; short, curly and coily styles are shells. Bakes also measure the
+texture (coverage-preserving mips; dithered under temporal AA) for loose hair, tubes for braids and
+locs; short, curly and coily styles are shells on short stiff guides
+(the cap's outer layer springs with them), a bun a knot on a guide of its
+own. Bakes also measure the
 body's capsules (head, neck, shoulders, upper back for hair; thighs and
-shins for leg contact). In the runtime, after animation, crossed legs are
-turned apart at the hip or knee and the strands are simulated (verlet
+shins, feet and toes for leg contact; arms and hands for hair too). In the runtime, after animation, crossed legs are
+turned apart at the hip or knee (planted feet kept in place, a
+flattening corrective where the legs press) and the strands are simulated (verlet
 chains in world space with gravity, damping and a pull to the styled
 shape, against those capsules) in simulation ticks. Live shape morphs
 carry the bake's corrections: the legs' mid-plane contact, the turn of
 each clothing binding's frame, and the push-out against the displaced
-body where clothing sits in a crease. Gates: anatomy only on adult bodies, and
+body where clothing sits in a crease, plus one corrective that makes the
+garments exactly the re-bake's at the baked weights. Gates: anatomy only on adult bodies, and
 anatomical detail only with project, player and character all allowing it.
 
 Bakes become animation data through `kly/char_anim.h` (skeleton with
@@ -752,11 +760,14 @@ morphs and live shape morphs) and play clips and graphs like imported models;
 clips from other rigs are retargeted by name and rest-pose alignment, with a
 sampled path that folds unmapped bones' motion into their mapped ancestor,
 curls finger segments the source lacks, and optionally corrects limb length
-and plants feet (two-bone IK, contacts detected on the source). The runtime bakes
+and plants feet with heel-to-toe roll and hands (two-bone IK, contacts
+detected on the source or authored as `contact:<joint>` channels). The runtime bakes
 `KlyCharacter` components on the job system and applies results at tick
 boundaries; `.kchar` files are assets and the base files are cooked with the
 project (without them the base generates on a job while characters show
-stand-in mannequins). Gates come from the project (`content nudity=#true` in
+stand-in mannequins; a recorded session notes the tick of the switch and
+replays make it there). The hair's simulation state is saved with the game
+and carried over from bake to bake. Gates come from the project (`content nudity=#true` in
 `project.kproj`) and the player (`content.nudity`). The embeddable creator
 (`kly/char_creator.h`) is generated from the parameter metadata for any
 kgui context and drives a live preview through the ECS; the editor's

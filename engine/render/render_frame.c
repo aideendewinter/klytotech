@@ -722,6 +722,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     KlyVec3 eye = kly_mat4_mul_point(kly_mat4_inverse(v->view), kly_v3(0, 0, 0));
     memcpy(gv->eye, &eye, sizeof eye);
     render_view_time(gv, v, frame);
+    gv->time[3] = want_taa || temporal_up ? 1.0f : 0.0f; /* temporal AA: dithered alpha masks (KLY_RENDER_MATERIAL_ALPHA_DITHER) */
     gv->shadow[0] = gv->shadow[2] = gv->shadow[3] = KLY_BINDLESS_NONE;
     gv->lights[0] = gv->lights[2] = gv->lights[3] = KLY_BINDLESS_NONE;
     float znear, zfar;

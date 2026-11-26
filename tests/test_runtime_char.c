@@ -252,10 +252,14 @@ KLY_TEST(runtime_char_gates_and_saves) {
         /* saves keep the parameters, not meshes; a load re-bakes */
         char save[700];
         snprintf(save, sizeof save, "%s/game.ksav", root);
+        kly_runtime_view_set_body(rt, 0, KLY_VIEW_BODY_HEADLESS | KLY_VIEW_BODY_SHADOW);
         KLY_REQUIRE(kly_runtime_save(rt, save));
         kly_get_mut(ecs, p, KlyCharacter)->shape.height = 2.0f;
+        kly_runtime_view_set_body(rt, 0, 0);
         kly_runtime_run_ticks(rt, 2);
         KLY_REQUIRE(kly_runtime_load(rt, save, NULL));
+        /* the view's first-person body setting is part of the save */
+        KLY_EXPECT_EQ_INT(kly_runtime_view_body(rt, 0), KLY_VIEW_BODY_HEADLESS | KLY_VIEW_BODY_SHADOW);
         KlyEntity q = kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID);
         KLY_REQUIRE(q != 0 && kly_get(ecs, q, KlyCharacter));
         KLY_EXPECT_NEAR(kly_get(ecs, q, KlyCharacter)->shape.height, c.shape.height, 1e-6);
@@ -391,6 +395,83 @@ KLY_TEST(runtime_char_base_generates_in_the_background) {
     kly_char_fini(&c);
     kly_runtime_destroy(rt);
 }
+/* Without cooked base files the stand-ins switch to real bakes when the
+ * background generation finishes; a recorded session notes that tick, and
+ * replays switch at exactly that tick (one with another generation's
+ * timing, one without threads), so the animation state matches tick for
+ * tick. */
+static uint32_t record_switch(const char *root, const char *path, uint64_t *hashes, uint32_t cap, uint32_t *switch_tick) {
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "",
+                                                          .agents_synchronous = true });
+    KLY_CHECK(rt != NULL);
+    KlyEntity p = start(rt);
+    KlyCharacter c;
+    gallery_character(1, &c);
+    set_character(rt, p, &c);
+    KLY_CHECK(kly_runtime_record_start(rt, path, KLY_DIGEST_ALL));
+    uint32_t n = 0, after = 0;
+    *switch_tick = 0;
+    while (n < cap && after < 12) {
+        kly_runtime_tick(rt);
+        hashes[n++] = kly_anim_state_hash(kly_runtime_anim(rt));
+        if (kly_runtime_char_stats(rt).bakes) {
+            if (!after) *switch_tick = n;
+            after++;
+        } else {
+            kly_thread_sleep_ms(5);
+        }
+    }
+    KLY_CHECK(kly_runtime_record_stop(rt));
+    kly_char_fini(&c);
+    kly_runtime_destroy(rt);
+    return n;
+}
+
+KLY_TEST(runtime_char_stand_in_switch_replays) {
+    char root[512], path[700];
+    rf_line_project(rf_dir("char_switch_replay", root, sizeof root));
+#ifdef _WIN32
+    _putenv_s("KLY_CHAR_BASE_DIR", "");
+#else
+    unsetenv("KLY_CHAR_BASE_DIR");
+#endif
+    snprintf(path, sizeof path, "%s/session.krec", root);
+    enum { CAP = 4000 };
+    uint64_t *want = kly_alloc(sizeof(uint64_t) * CAP), *got = kly_alloc(sizeof(uint64_t) * CAP);
+    uint32_t switch_tick = 0, n = record_switch(root, path, want, CAP, &switch_tick);
+    KLY_REQUIRE(switch_tick > 1 && n > switch_tick);
+    uint32_t workers[2] = { 2, KLY_RUNTIME_NO_THREADS };
+    for (int run = 0; run < 2; ++run) {
+        KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = workers[run], .settings_path = "",
+                                                              .agents_synchronous = true });
+        KLY_REQUIRE(rt != NULL);
+        KlyEntity p = start(rt);
+        KlyCharacter c;
+        gallery_character(1, &c);
+        set_character(rt, p, &c);
+        KLY_REQUIRE(kly_runtime_replay_start(rt, path, true));
+        uint32_t m = 0, sw = 0, diff = 0;
+        while (!kly_runtime_replay_finished(rt) && m < n) {
+            kly_runtime_tick(rt);
+            got[m] = kly_anim_state_hash(kly_runtime_anim(rt));
+            diff += got[m] != want[m];
+            m++;
+            if (!sw && kly_runtime_char_stats(rt).bakes) sw = m;
+        }
+        KlyReplayResult res;
+        kly_runtime_replay_result(rt, &res);
+        fprintf(stderr, "    note: %s replay: stand-ins until tick %u (recorded %u), %u of %u ticks differ\n",
+                run ? "unthreaded" : "threaded", sw, switch_tick, diff, m);
+        KLY_EXPECT_EQ_INT(sw, switch_tick);
+        KLY_EXPECT_EQ_INT(diff, 0);
+        KLY_EXPECT(!res.diverged);
+        kly_char_fini(&c);
+        kly_runtime_destroy(rt);
+    }
+    kly_free(want);
+    kly_free(got);
+}
+
 /* ---- on the GPU (lavapipe; skipped without a Vulkan device) ----
  * KLY_TEST_SHOTS=<dir> keeps the frames as PNG. */
 
@@ -618,6 +699,37 @@ KLY_TEST(runtime_char_first_person_body_on_the_gpu) {
     KLY_EXPECT(st[3].skinned == 1 && st[3].own_shadow == 1 && st[3].own_headless == 1);
     fprintf(stderr, "    note: own body %u triangles, headless %u\n", full, st[2].own_headless_triangles);
     KLY_EXPECT(st[2].own_headless_triangles < full * 9 / 10 && st[2].own_headless_triangles > full / 2);
+    /* long hair: the strand segments hanging past the shoulders stay in the
+     * headless body (by segment, not by their root under the head) */
+    KlyCharacter c2;
+    kly_char_init(&c2);
+    kly_char_copy(&c2, &c);
+    c2.hair.style = KLY_CHAR_HAIR_LONG;
+    c2.hair.length = 1.0f;
+    set_character(rt, p, &c2);
+    kly_runtime_run_ticks(rt, 3);
+    kly_runtime_wait_resident(rt);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+    KlyRuntimeRenderStats sl = kly_runtime_render_stats(rt);
+    const KlyCharBake *lb = kly_runtime_char_bake(rt, p);
+    KLY_REQUIRE(lb != NULL);
+    int32_t hair = kly_char_bake_find_material(lb, "hair.cards");
+    float neck_y = lb->joints_desc[kly_char_joint_find("Neck")].position.y;
+    uint32_t low_hair = 0, hair_tris = 0;
+    for (uint32_t k = 0; k < lb->submesh_count; ++k) {
+        if ((int32_t)lb->submeshes[k].material != hair) continue;
+        for (uint32_t i = lb->submeshes[k].first_index; i + 2 < lb->submeshes[k].first_index + lb->submeshes[k].index_count; i += 3) {
+            hair_tris++;
+            bool low = true;
+            for (int q = 0; q < 3; ++q) low = low && lb->positions[lb->indices[i + q]].y < neck_y - 0.08f;
+            low_hair += low;
+        }
+    }
+    fprintf(stderr, "    note: long hair: %u hair triangles, %u well below the neck; headless body %u -> %u triangles\n", hair_tris,
+            low_hair, st[3].own_headless_triangles, sl.own_headless_triangles);
+    KLY_EXPECT(hair >= 0 && low_hair > 100);
+    KLY_EXPECT(sl.own_headless_triangles >= st[3].own_headless_triangles + low_hair);
+    kly_char_fini(&c2);
     /* the setting survives clearing the view */
     kly_runtime_view_clear(rt, 0);
     KLY_EXPECT_EQ_INT(kly_runtime_view_body(rt, 0), modes[3]);

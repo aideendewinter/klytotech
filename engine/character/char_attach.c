@@ -571,15 +571,13 @@ void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face
     if (reuse) {
         dirty_init(&dirty, ps->p, b->nv);
         dirty_init(&region, ps->p, b->nv);
-        uint32_t moved = 0;
-        for (uint32_t v = 0; v < b->nv && reuse; ++v) {
+        /* per region: any number of moved vertices (a skeletal slider moves
+         * a region or two; garments elsewhere keep their exact results) */
+        for (uint32_t v = 0; v < b->nv; ++v) {
             if (memcmp(&cache->prev_p[v], &ps->p[v], sizeof(KlyVec3)) == 0 && memcmp(&cache->prev_n[v], &ps->n[v], sizeof(KlyVec3)) == 0)
                 continue;
-            if (++moved > b->nv / 4) reuse = false;
-            else {
-                dirty_mark(&dirty, cache->prev_p[v], 0);
-                dirty_mark(&dirty, ps->p[v], 0);
-            }
+            dirty_mark(&dirty, cache->prev_p[v], 0);
+            dirty_mark(&dirty, ps->p[v], 0);
         }
     }
     if (reuse) {

@@ -29,7 +29,7 @@
 #include <stdlib.h>
 
 #define BAKE_JOINT_MAX 128 /* the standard skeleton and the hair rig (KLY_CHAR_JOINT_MAX) */
-#define BAKE_COLLIDER_MAX 16
+#define BAKE_COLLIDER_MAX 32
 #define BAKE_STRAND_MAX ((BAKE_JOINT_MAX - J_COUNT) / HAIR_BONES)
 
 struct KlyCharBaker {
@@ -66,6 +66,7 @@ struct KlyCharBaker {
     CharAttach garment[KLY_CHAR_GARMENT_COUNT];
     uint32_t garment_rank[KLY_CHAR_GARMENT_COUNT];
     bool garment_valid[KLY_CHAR_GARMENT_COUNT], garment_ok[KLY_CHAR_GARMENT_COUNT];
+    int32_t garment_part[KLY_CHAR_GARMENT_COUNT]; /* index in parts this bake, -1 = not worn */
     CharTexel *gbuf;
     uint32_t gbuf_size;
     KlyCharBytes skin_px, eye_px, hair_px;
@@ -795,6 +796,152 @@ static KlyVec3 bound_delta(const KlyCharBaker *bk, const MorphScratch *ms, const
     return kly_v3_add(d, kly_v3_scale(kly_v3_sub(off1, off0), S));
 }
 
+/* Pose corrective of the legs pressed together (kly/char_anim.h: the
+ * secondary motion drives it): the inner sides of the thighs and knees
+ * flatten, by up to LEGS_PRESS_DEPTH where they face the other leg, fading
+ * out towards the hip, the shin and the outer side. A pose corrective
+ * (KLY_CHAR_MORPH_POSE, weight 0 at rest) named "legsPress". */
+#define LEGS_PRESS_DEPTH 0.006f
+static void legs_press_morph(KlyCharBaker *bk, MorphScratch *ms, uint32_t out_nv) {
+    const CharBase *b = bk->b;
+    float S = bk->scale;
+    KlyVec3 knee[2] = { bk->jw[J_LEG_L], bk->jw[J_LEG_R] }, hip[2] = { bk->jw[J_UPLEG_L], bk->jw[J_UPLEG_R] };
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        int side = bk->leg_side[v];
+        if (!side) continue;
+        int k = side > 0 ? 0 : 1;
+        KlyVec3 p = bk->pw[v], n = bk->nw[v];
+        float inner = cm_saturate(-(float)side * n.x);
+        /* along the leg: from a little below the crotch to just under the knee */
+        float y0 = knee[k].y - 0.06f * S, y1 = hip[k].y - 0.05f * S;
+        float along = cm_smoothstep(y0, knee[k].y + 0.04f * S, p.y) * (1.0f - cm_smoothstep(y1 - 0.08f * S, y1, p.y));
+        float w = inner * inner * along;
+        if (w < 1e-3f) continue;
+        KlyVec3 d = kly_v3((float)side * LEGS_PRESS_DEPTH * S * w, 0, 0);
+        for (uint32_t r = bk->gr_start[v]; r < bk->gr_start[v + 1]; ++r) {
+            uint32_t o = bk->gr_list[r];
+            if (!ms->rm[o]) kly_vec_push(&ms->marked, o);
+            ms->rm[o] = 1;
+            ms->ro[o] = d;
+        }
+    }
+    if (!ms->marked.len) return;
+    emit_morph(bk, ms, "legsPress", KLY_CHAR_MORPH_POSE, -1, 0.0f, out_nv);
+    kly_vec_push(&bk->morph_target, UINT32_MAX);
+}
+
+/* Live shapes summed don't push garments out like a re-bake where they
+ * meet (several growing into one crease, or one laying the garment on the
+ * skin there): the garments are evaluated and pushed out once more on the
+ * body at the live weights of this bake, and the difference from the
+ * summed targets becomes a corrective (KLY_CHAR_MORPH_CORRECTIVE) on the
+ * garment vertices it moves, driven by the two live shapes that move them
+ * most, each through a hat peaking at this bake's weight (linear when
+ * that is full). At these weights the morphed mesh is the re-bake; as the
+ * weights move away (slider drags) the corrective fades out towards the
+ * per-target result. */
+static void live_garment_corrective(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_first, uint32_t out_nv) {
+    const CharBase *b = bk->b;
+    bool any = false, worn = false;
+    for (uint32_t t = 0; t < bk->ntt && !any; ++t) any = bk->live[t] && bk->wl[t] != 0.0f;
+    for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) worn = worn || bk->garment_part[g] >= 0;
+    if (!any || !worn) return;
+    float S = bk->scale;
+    KlyVec3 *pu = kly_alloc(sizeof(KlyVec3) * b->nv), *pw = kly_alloc(sizeof(KlyVec3) * b->nv), *nw = kly_alloc(sizeof(KlyVec3) * b->nv);
+    memcpy(pu, bk->pu, sizeof(KlyVec3) * b->nv);
+    for (uint32_t t = 0; t < bk->ntt; ++t) {
+        if (!bk->live[t] || bk->wl[t] == 0.0f) continue;
+        const CharTarget *tg = &b->targets[t];
+        for (uint32_t i = 0; i < tg->count; ++i) {
+            uint32_t v = b->t_idx.data[tg->first + i];
+            pu[v] = kly_v3_add(pu[v], kly_v3_scale(b->t_d.data[tg->first + i], bk->wl[t]));
+        }
+    }
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        pw[v] = kly_v3_scale(pu[v], S);
+        if (bk->leg_side[v]) pw[v].x = leg_contact_x(pw[v].x, bk->leg_side[v], S);
+    }
+    char_vertex_normals(b->nv, pw, b->nf, b->quads, nw);
+    CharPose ps = { b, pw, nw, bk->jw, bk->lw, bk->eu * S, S };
+    CharPartVec parts = { 0 };
+    int32_t of[KLY_CHAR_GARMENT_COUNT];
+    for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) {
+        of[g] = -1;
+        if (bk->garment_part[g] < 0) continue;
+        of[g] = (int32_t)parts.len;
+        attach_eval(&bk->garment[g], &ps, kly_vec_push_zero(&parts));
+    }
+    attach_push_out(&parts, &ps, bk->face_removed, NULL);
+    /* the summed live targets on the output vertices */
+    KlyVec3 *sum = kly_calloc(out_nv ? out_nv : 1, sizeof(KlyVec3));
+    for (uint32_t i = 0; i < bk->o_morph.len; ++i) {
+        const KlyCharMorph *m = &bk->o_morph.data[i];
+        if (m->kind != KLY_CHAR_MORPH_SHAPE || m->weight == 0.0f) continue;
+        uint32_t first = (uint32_t)(uintptr_t)m->indices;
+        for (uint32_t k = 0; k < m->count; ++k) {
+            uint32_t o = bk->o_midx.data[first + k];
+            sum[o] = kly_v3_add(sum[o], kly_v3_scale(bk->o_mpos.data[first + k], m->weight));
+        }
+    }
+    /* which shapes move the corrected vertices most */
+    float *share = kly_calloc(bk->o_morph.len + 1, sizeof(float));
+    uint8_t *mark = kly_calloc(out_nv ? out_nv : 1, 1);
+    for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) {
+        if (of[g] < 0) continue;
+        const CharPart *p = &parts.data[of[g]];
+        uint32_t o0 = part_first[bk->garment_part[g]];
+        for (uint32_t i = 0; i < p->p.len; ++i) {
+            uint32_t o = o0 + i;
+            KlyVec3 d = kly_v3_sub(p->p.data[i], kly_v3_add(bk->o_pos.data[o], sum[o]));
+            if (kly_v3_len(d) < 5e-5f * S) continue;
+            if (!ms->rm[o]) kly_vec_push(&ms->marked, o);
+            ms->rm[o] = 1;
+            ms->ro[o] = d;
+            mark[o] = 1;
+        }
+    }
+    for (uint32_t i = 0; i < bk->o_morph.len; ++i) {
+        const KlyCharMorph *m = &bk->o_morph.data[i];
+        if (m->kind != KLY_CHAR_MORPH_SHAPE || m->weight == 0.0f) continue;
+        uint32_t first = (uint32_t)(uintptr_t)m->indices;
+        for (uint32_t k = 0; k < m->count; ++k)
+            if (mark[bk->o_midx.data[first + k]]) share[i] += kly_v3_len(bk->o_mpos.data[first + k]) * fabsf(m->weight);
+    }
+    int32_t top[2] = { -1, -1 };
+    for (uint32_t i = 0; i < bk->o_morph.len; ++i) {
+        if (!(share[i] > 0)) continue;
+        if (top[0] < 0 || share[i] > share[top[0]]) top[1] = top[0], top[0] = (int32_t)i;
+        else if (top[1] < 0 || share[i] > share[top[1]]) top[1] = (int32_t)i;
+    }
+    if (ms->marked.len && top[0] >= 0) {
+        emit_morph(bk, ms, "live_garments", KLY_CHAR_MORPH_CORRECTIVE, -1, 0.0f, out_nv);
+        KlyCharMorph *m = &kly_vec_last(&bk->o_morph);
+        kly_vec_push(&bk->morph_target, UINT32_MAX);
+        m->driver_count = top[1] >= 0 ? 2 : 1;
+        for (uint32_t k = 0; k < m->driver_count; ++k) {
+            float w0 = cm_saturate(bk->o_morph.data[top[k]].weight);
+            m->drivers[k] = top[k];
+            m->driver_lo[k] = 0.0f;
+            m->driver_peak[k] = w0 >= 0.999f ? 0.0f : w0;
+            m->driver_hi[k] = w0 >= 0.999f ? 0.0f : 1.0f;
+        }
+    } else {
+        for (uint32_t i = 0; i < ms->marked.len; ++i) {
+            uint32_t o = ms->marked.data[i];
+            ms->rm[o] = 0, ms->ro[o] = kly_v3(0, 0, 0), ms->rn[o] = kly_v3(0, 0, 0);
+        }
+        kly_vec_clear(&ms->marked);
+    }
+    for (uint32_t i = 0; i < parts.len; ++i) part_free(&parts.data[i]);
+    kly_vec_free(&parts);
+    kly_free(share);
+    kly_free(mark);
+    kly_free(sum);
+    kly_free(pu);
+    kly_free(pw);
+    kly_free(nw);
+}
+
 /* One target: body (welded deltas -> render vertices with normal deltas),
  * bound parts by their bindings, jaw parts analytically. */
 static void build_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, int expr, uint32_t body_nr,
@@ -1020,7 +1167,7 @@ static void material_for(KlyCharBaker *bk, int slot, const KlyCharacter *c, bool
         snprintf(name, 32, "hair.cards");
         d->base_color = lin4(kly_char_hair_srgb(&c->hair), 1);
         d->roughness = 0.5f;
-        d->flags = KLY_RENDER_MATERIAL_DOUBLE_SIDED | (textures ? KLY_RENDER_MATERIAL_ALPHA_MASK : 0);
+        d->flags = KLY_RENDER_MATERIAL_DOUBLE_SIDED | (textures ? KLY_RENDER_MATERIAL_ALPHA_MASK | KLY_RENDER_MATERIAL_ALPHA_DITHER : 0);
         d->alpha_cutoff = 0.5f;
         d->toon = toon ? 3.0f : 0.0f;
         if (textures) m->texture = 2;
@@ -1099,7 +1246,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     shape_vector(&c, sp);
     for (uint32_t t = 0; t < bk->ntt; ++t) {
         const CharTarget *tg = &b->targets[t];
-        bool anatomy = tg->kind >= TK_ANATOMY_CHEST;
+        bool anatomy = TK_IS_ANATOMY(tg->kind);
         float w = (tg->kind == TK_AGE_CHILD && !opt.gates.young_ages) ? 0.0f : target_weight(tg, sp, &c, chest, nudity);
         if (anatomy && !b->has_anatomy) w = 0;
         bool live = c.live_morphs && target_can_be_live(tg) && (!anatomy || chest);
@@ -1188,7 +1335,11 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         bk->hair_key = hk;
         bk->hair_valid = true;
     }
-    if (bk->hair_ok) attach_eval(&bk->hair, &ps, kly_vec_push_zero(&bk->parts));
+    int32_t hair_part = -1;
+    if (bk->hair_ok) {
+        attach_eval(&bk->hair, &ps, kly_vec_push_zero(&bk->parts));
+        hair_part = (int32_t)(bk->parts.len - 1);
+    }
     /* the strand rig and what follows it */
     if (!bk->rig_valid || bk->rig_key != hk) {
         hair_rig_free(&bk->rig);
@@ -1201,7 +1352,10 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     if (bk->rig_ok) {
         hair_rig_eval(&bk->rig, &ps, bk->o_col, bk->ncol, J_COUNT, bk->hj, &bk->parts);
         for (uint32_t g = 0; g < bk->rig.guides.len; ++g)
-            bk->o_strand[bk->nstrand++] = (KlyCharStrand){ J_COUNT + g * HAIR_BONES, HAIR_BONES, bk->rig.radius * S };
+            bk->o_strand[bk->nstrand++] = (KlyCharStrand){ J_COUNT + g * HAIR_BONES, HAIR_BONES, bk->rig.radius * S, bk->rig.stiffness };
+        /* a spring shell or a bun: the cap on its guides */
+        if (hair_part >= 0)
+            hair_shell_skin(&bk->rig, bk->hair.p.data, bk->hair.bind.data, J_COUNT, &bk->parts.data[hair_part]);
         bk->joint_count = J_COUNT + bk->rig.guides.len * HAIR_BONES;
     }
     if (!bk->facial_valid || bk->facial_key != c.hair.facial) {
@@ -1219,6 +1373,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         if (c.cover_top) wear[KLY_CHAR_GARMENT_TOP] = true;
     }
     uint32_t rank = 0;
+    for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) bk->garment_part[g] = -1;
     for (uint32_t layer = 0; layer < 3; ++layer)
         for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) {
             if (!wear[g] || kly_char_garment_layer((KlyCharGarmentKind)g) != layer) continue;
@@ -1231,6 +1386,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
             rank++;
             if (!bk->garment_ok[g]) continue;
             CharPart *gp = kly_vec_push_zero(&bk->parts);
+            bk->garment_part[g] = (int32_t)(bk->parts.len - 1);
             attach_eval(&bk->garment[g], &ps, gp);
         }
     if (c.accessories.glasses != KLY_CHAR_GLASSES_NONE) parts_glasses(&ps, c.accessories.glasses, &bk->parts);
@@ -1389,12 +1545,33 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
             ms.tindex = (int32_t)t;
             build_morph(bk, &ms, &b->targets[t], e, b->nr, part_first, out_nv, KLY_CHAR_MORPH_EXPRESSION, 0.0f);
         }
+    /* expression correctives (in-betweens of turning shapes, combinations
+     * of pairs), driven by the expressions emitted above */
+    uint32_t n_expr = bk->o_morph.len;
+    for (uint32_t t = 0; t < b->nt; ++t) {
+        const CharTarget *tg = &b->targets[t];
+        if (tg->kind != TK_CORRECTIVE) continue;
+        int32_t drv[2] = { -1, -1 };
+        for (uint32_t k = 0; k < tg->drv_n; ++k)
+            for (uint32_t i = 0; i < n_expr && drv[k] < 0; ++i)
+                if (!strcmp(bk->o_morph.data[i].name, char_expression_names[tg->drv[k]])) drv[k] = (int32_t)i;
+        if (drv[0] < 0 || (tg->drv_n > 1 && drv[1] < 0)) continue;
+        kly_vec_push(&bk->morph_target, t);
+        ms.tindex = (int32_t)t;
+        build_morph(bk, &ms, tg, -1, b->nr, part_first, out_nv, KLY_CHAR_MORPH_CORRECTIVE, 0.0f);
+        KlyCharMorph *m = &bk->o_morph.data[bk->o_morph.len - 1];
+        m->driver_count = tg->drv_n;
+        for (uint32_t k = 0; k < tg->drv_n; ++k)
+            m->drivers[k] = drv[k], m->driver_lo[k] = tg->drv_lo[k], m->driver_peak[k] = tg->drv_peak[k], m->driver_hi[k] = tg->drv_hi[k];
+    }
     for (uint32_t t = 0; t < bk->ntt; ++t)
         if (bk->live[t]) {
             ms.tindex = (int32_t)t;
             kly_vec_push(&bk->morph_target, t);
             build_morph(bk, &ms, &b->targets[t], -1, b->nr, part_first, out_nv, KLY_CHAR_MORPH_SHAPE, bk->wl[t]);
         }
+    if (any_live) live_garment_corrective(bk, &ms, part_first, out_nv);
+    legs_press_morph(bk, &ms, out_nv);
     for (uint32_t i = 0; i < bk->o_morph.len; ++i) {
         KlyCharMorph *m = &bk->o_morph.data[i];
         uint32_t first = (uint32_t)(uintptr_t)m->indices;
@@ -1564,6 +1741,12 @@ uint64_t kly_char_bake_hash(const KlyCharBake *o) {
         h = hash_bytes(h, m->indices, sizeof(uint32_t) * m->count);
         h = hash_bytes(h, m->positions, sizeof(KlyVec3) * m->count);
         h = hash_bytes(h, m->normals, sizeof(KlyVec3) * m->count);
+        if (m->driver_count) {
+            h = hash_bytes(h, m->drivers, sizeof m->drivers);
+            h = hash_bytes(h, m->driver_lo, sizeof m->driver_lo);
+            h = hash_bytes(h, m->driver_peak, sizeof m->driver_peak);
+            h = hash_bytes(h, m->driver_hi, sizeof m->driver_hi);
+        }
     }
     for (uint32_t i = 0; i < o->material_count; ++i) {
         h = hash_bytes(h, &o->materials[i].desc, sizeof(KlyMaterialDesc));
@@ -1602,10 +1785,25 @@ int32_t kly_char_bake_find_material(const KlyCharBake *o, const char *name) {
     return -1;
 }
 
+float kly_char_bake_morph_weight(const KlyCharBake *o, const float *weights, uint32_t i) {
+    const KlyCharMorph *m = &o->morphs[i];
+    if (!m->driver_count) return weights ? weights[i] : m->weight;
+    float w = 1.0f;
+    for (uint32_t k = 0; k < m->driver_count && k < 2; ++k) {
+        int32_t d = m->drivers[k];
+        float x = d >= 0 && (uint32_t)d < o->morph_count && !o->morphs[d].driver_count ? (weights ? weights[d] : o->morphs[d].weight) : 0.0f;
+        x = cm_saturate(x);
+        float lo = m->driver_lo[k], pk = m->driver_peak[k], hi = m->driver_hi[k] > 0 ? m->driver_hi[k] : 1.0f;
+        if (pk != 0.0f) x = x <= lo || x >= hi ? 0.0f : x < pk ? (x - lo) / (pk - lo) : (hi - x) / (hi - pk);
+        w *= x;
+    }
+    return w;
+}
+
 void kly_char_bake_apply_morphs(const KlyCharBake *o, const float *weights, KlyVec3 *out) {
     memcpy(out, o->positions, sizeof(KlyVec3) * o->vertex_count);
     for (uint32_t i = 0; i < o->morph_count; ++i) {
-        float w = weights ? weights[i] : o->morphs[i].weight;
+        float w = kly_char_bake_morph_weight(o, weights, i);
         if (w == 0.0f) continue;
         const KlyCharMorph *m = &o->morphs[i];
         for (uint32_t k = 0; k < m->count; ++k)

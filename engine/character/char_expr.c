@@ -20,6 +20,7 @@
 #include "character_internal.h"
 
 #include <math.h>
+#include <stdio.h>
 
 const char *const char_expression_names[KLY_CHAR_EXPRESSION_COUNT] = {
     "eyeBlinkLeft", "eyeLookDownLeft", "eyeLookInLeft", "eyeLookOutLeft", "eyeLookUpLeft", "eyeSquintLeft",
@@ -463,6 +464,90 @@ static void lip_guard(const ExprCtx *x, KlyVec3 *d) {
 
 static bool lip_shape(int e) { return (e >= E_JAW_FORWARD && e <= E_UPPER_UP_R) || e == E_CHEEK_PUFF || e == E_TONGUE_OUT; }
 
+/* One shape at weight f (f < 0: full) or, with e2 >= 0, the pair e and
+ * e2 together at full weight, left side (symmetric shapes read the folded
+ * masks). Weighted and combined shapes compose their turns (lids and the
+ * jaw turn about their pivots by the summed angle, stopping where a full
+ * shape stops) instead of summing chords. */
+static KlyVec3 expr_left_at(const ExprCtx *x, int e, int e2, float f, uint32_t v) {
+    if (e2 < 0 && f < 0) return expr_left(x, e, v);
+    KlyVec3 p = x->b->v0[v];
+    if (!x->vhead[v]) return kly_v3(0, 0, 0);
+    const CharBody *bd = x->bd;
+    if (e2 < 0) {
+        switch (e) {
+        case E_BLINK: return lid(x, v, 1.75f * f, -0.16f * f, 0);
+        case E_JAW_OPEN: {
+            float jw = x->jaw[v];
+            if (jw <= 0) return kly_v3(0, 0, 0);
+            return kly_v3_sub(rot_about(p, bd->joint[J_JAW], kly_v3(1, 0, 0), 0.30f * jw * f), p);
+        }
+        default: return kly_v3_scale(expr_left(x, e, v), f);
+        }
+    }
+    KlyVec3 sa = expr_left(x, e, v), sb = expr_left(x, e2, v);
+    static const struct { int e; float up, lo, yaw; } lids[] = {
+        { E_SQUINT, 0.10f, -0.30f, 0 }, { E_WIDE, -0.28f, 0.06f, 0 }, { E_LOOK_UP, -0.18f, -0.06f, 0 }, { E_LOOK_DOWN, 0.16f, 0.16f, 0 },
+    };
+    for (size_t k = 0; e == E_BLINK && k < KLY_ARRAY_COUNT(lids); ++k)
+        if (lids[k].e == e2) {
+            /* one lid turn by both angles (stopping at the lower lid), and the rest of the other shape (the squint's cheek) */
+            KlyVec3 rest = kly_v3_sub(sb, lid(x, v, lids[k].up, lids[k].lo, lids[k].yaw));
+            return kly_v3_add(lid(x, v, 1.75f + lids[k].up, -0.16f + lids[k].lo, lids[k].yaw), rest);
+        }
+    if (e == E_JAW_OPEN && e2 == E_MOUTH_CLOSE) {
+        /* the lower lip turns by the jaw's angle less the close's (one rotation) */
+        float jw = x->jaw[v], w = AUS(x, v, AU24);
+        if (lip_lower(x, v) && jw > 0)
+            return kly_v3_sub(rot_about(p, bd->joint[J_JAW], kly_v3(1, 0, 0), 0.30f * jw - 0.255f * jw * fmaxf(w, 0.55f)), p);
+        return kly_v3_add(sa, sb);
+    }
+    if (e == E_JAW_OPEN && e2 == E_FUNNEL) {
+        /* the funnel on the opened mouth: about the mouth's centre moved down
+         * half the lower lip's way, from where the jaw put the vertex */
+        KlyVec3 m = bd->land[L_MOUTH];
+        KlyVec3 m1 = kly_v3_lerp(m, rot_about(m, bd->joint[J_JAW], kly_v3(1, 0, 0), 0.30f), 0.5f);
+        KlyVec3 p1 = kly_v3_add(p, sa);
+        return kly_v3_add(sa, kly_v3_scale(radial(p1, m1, 0.20f, -0.30f, 0.007f), AUS(x, v, AU22)));
+    }
+    if (e == E_SMILE_L && e2 == E_CHEEK_SQUINT_L) {
+        /* the cheek raiser (AU6) of both once: the larger lift of the two per axis */
+        KlyVec3 eye = bd->joint[J_EYE_L];
+        float below = cm_smoothstep(eye.y - 1.2f * bd->eye_radius, eye.y - 2.0f * bd->eye_radius, p.y);
+        KlyVec3 s6 = kly_v3_scale(kly_v3(0, 0.0026f, 0.0016f), AUL(x, v, AU6) * below);
+        KlyVec3 c6 = sb;
+        KlyVec3 both = kly_v3(fmaxf(s6.x, c6.x), fmaxf(s6.y, c6.y), fmaxf(s6.z, c6.z));
+        return kly_v3_add(kly_v3_sub(sa, s6), both);
+    }
+    return kly_v3_add(sa, sb);
+}
+
+/* The full shape of expression e (or pair e, e2; or e at weight f) on
+ * every vertex: the left definition mirrored for right shapes, lips kept
+ * from crossing, symmetric shapes exactly symmetric. dl is scratch. */
+static void expr_full(const ExprCtx *x, int e, int e2, float f, KlyVec3 *d, KlyVec3 *dl) {
+    const CharBase *b = x->b;
+    int src = mirror_of(e), src2 = e2 >= 0 ? mirror_of(e2) : -1;
+    if (src >= 0) {
+        for (uint32_t v = 0; v < b->nv; ++v) dl[v] = expr_left_at(x, src, e2 >= 0 ? src2 : -1, f, v);
+        if (lip_shape(src)) lip_guard(x, dl);
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            KlyVec3 s = dl[b->mirror[v]];
+            d[v] = kly_v3(-s.x, s.y, s.z);
+        }
+        return;
+    }
+    for (uint32_t v = 0; v < b->nv; ++v) d[v] = expr_left_at(x, e, e2, f, v);
+    if (lip_shape(e) && ((e != E_MOUTH_CLOSE && e != E_JAW_OPEN) || e2 >= 0)) lip_guard(x, d);
+    /* symmetric shapes: exact symmetry (the left half mirrored) */
+    if (symmetric(e) && (e2 < 0 || symmetric(e2)))
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            uint32_t mv = b->mirror[v];
+            if (mv == v) d[v].x = 0;
+            else if (b->v0[v].x > 0 && b->mirror[mv] == v) d[mv] = kly_v3(-d[v].x, d[v].y, d[v].z);
+        }
+}
+
 void base_build_expressions(CharBase *b) {
     ExprCtx x;
     memset(&x, 0, sizeof x);
@@ -503,27 +588,51 @@ void base_build_expressions(CharBase *b) {
     }
     KlyVec3 *d = kly_alloc(sizeof(KlyVec3) * b->nv), *dl = kly_alloc(sizeof(KlyVec3) * b->nv);
     for (int e = 0; e < KLY_CHAR_EXPRESSION_COUNT; ++e) {
-        int src = mirror_of(e);
-        if (src >= 0) {
-            for (uint32_t v = 0; v < b->nv; ++v) dl[v] = expr_left(&x, src, v);
-            if (lip_shape(src)) lip_guard(&x, dl);
-            for (uint32_t v = 0; v < b->nv; ++v) {
-                KlyVec3 s = dl[b->mirror[v]];
-                d[v] = kly_v3(-s.x, s.y, s.z);
-            }
-        } else {
-            for (uint32_t v = 0; v < b->nv; ++v) d[v] = expr_left(&x, e, v);
-            if (lip_shape(e) && e != E_MOUTH_CLOSE && e != E_JAW_OPEN) lip_guard(&x, d);
-            /* symmetric shapes: exact symmetry (the left half mirrored) */
-            if (symmetric(e))
-                for (uint32_t v = 0; v < b->nv; ++v) {
-                    uint32_t mv = b->mirror[v];
-                    if (mv == v) d[v].x = 0;
-                    else if (b->v0[v].x > 0 && b->mirror[mv] == v) d[mv] = kly_v3(-d[v].x, d[v].y, d[v].z);
-                }
-        }
+        expr_full(&x, e, -1, -1.0f, d, dl);
         base_add_target(b, char_expression_names[e], -1, 0, TK_EXPRESSION, 1, d, NULL, NULL);
     }
+    /* correctives: in-betweens of the turning shapes (the arc, not its
+     * chord: a half-closed lid stays on the eyeball), combinations of the
+     * pairs that don't sum (lids that would cross, lips sealed on an open
+     * jaw, a funnel on the open mouth, the cheek raised once) */
+    KlyVec3 *da = kly_alloc(sizeof(KlyVec3) * b->nv), *db = kly_alloc(sizeof(KlyVec3) * b->nv);
+    static const struct { int e; float at[3]; } inb[] = {
+        { E_BLINK, { 0.25f, 0.5f, 0.75f } }, { E_BLINK + 7, { 0.25f, 0.5f, 0.75f } }, { E_JAW_OPEN, { 0.5f, 0, 0 } },
+    };
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(inb); ++i) {
+        int e = inb[i].e;
+        expr_full(&x, e, -1, -1.0f, da, dl);
+        int n = inb[i].at[1] > 0 ? 3 : 1;
+        for (int k = 0; k < n; ++k) {
+            float f = inb[i].at[k], step = n > 1 ? 0.25f : 0.5f;
+            expr_full(&x, e, -1, f, d, dl);
+            for (uint32_t v = 0; v < b->nv; ++v) d[v] = kly_v3_sub(d[v], kly_v3_scale(da[v], f));
+            char name[40];
+            snprintf(name, sizeof name, "%s@%.2f", char_expression_names[e], (double)f);
+            CharTarget *t = base_add_target(b, name, -1, 0, TK_CORRECTIVE, f, d, NULL, NULL);
+            t->drv_n = 1, t->drv[0] = (int8_t)e;
+            t->drv_lo[0] = f - step, t->drv_peak[0] = f, t->drv_hi[0] = f + step;
+        }
+    }
+    static const int pairs[][2] = {
+        { E_BLINK, E_SQUINT }, { E_BLINK + 7, E_SQUINT + 7 }, { E_BLINK, E_WIDE }, { E_BLINK + 7, E_WIDE + 7 },
+        { E_BLINK, E_LOOK_UP }, { E_BLINK + 7, E_LOOK_UP + 7 }, { E_BLINK, E_LOOK_DOWN }, { E_BLINK + 7, E_LOOK_DOWN + 7 },
+        { E_JAW_OPEN, E_MOUTH_CLOSE }, { E_JAW_OPEN, E_FUNNEL },
+        { E_SMILE_L, E_CHEEK_SQUINT_L }, { E_SMILE_R, E_CHEEK_SQUINT_R },
+    };
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(pairs); ++i) {
+        int a = pairs[i][0], c = pairs[i][1];
+        expr_full(&x, a, -1, -1.0f, da, dl);
+        expr_full(&x, c, -1, -1.0f, db, dl);
+        expr_full(&x, a, c, -1.0f, d, dl);
+        for (uint32_t v = 0; v < b->nv; ++v) d[v] = kly_v3_sub(d[v], kly_v3_add(da[v], db[v]));
+        char name[40];
+        snprintf(name, sizeof name, "%s+%s", char_expression_names[a], char_expression_names[c]);
+        CharTarget *t = base_add_target(b, name, -1, 0, TK_CORRECTIVE, 1, d, NULL, NULL);
+        t->drv_n = 2, t->drv[0] = (int8_t)a, t->drv[1] = (int8_t)c;
+    }
+    kly_free(da);
+    kly_free(db);
     kly_free(d);
     kly_free(dl);
     kly_free(x.vflags);

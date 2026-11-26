@@ -13,16 +13,19 @@
  *   events   (version 2) count varu, then per event: tick u64, kind varu.
  *            Simulation-affecting runtime events that are not input: a
  *            streaming settle made by a save (kind 1) after that tick. A
- *            replay repeats them at the same tick boundary.
+ *            replay repeats them at the same tick boundary. (Version 3)
+ *            the tick the character base became visible (kind 2): the
+ *            switch from stand-ins to real bakes, which a replay makes at
+ *            the same tick whatever its own base generation's timing.
  *
  * Verifying rebuilds the recorded digest tick by tick and compares it with
  * the live one; the first mismatch names its tick and cell. */
 #include "runtime_internal.h"
 
 #define KHASH_MAGIC 0x48594c4bu /* "KLYH" */
-#define KHASH_VERSION 2u
+#define KHASH_VERSION 3u
 
-enum { EVENT_SETTLE = 1 };
+enum { EVENT_SETTLE = 1, EVENT_CHAR_BASE = 2 };
 
 typedef struct RtSessionEvent {
     uint64_t tick;
@@ -41,6 +44,8 @@ struct RtSession {
     uint32_t count_at, events_at;
     KlyVec(RtSessionEvent) events;
     uint32_t next_event;
+    uint32_t version;         /* of the replayed digest stream */
+    bool char_base_marked;
     uint32_t ticks;
     KlyMap name_index;        /* interned name -> index */
     NameVec names;
@@ -169,6 +174,26 @@ void rt_session_mark_settle(KlyRuntime *rt) {
     if (s && s->recording) kly_vec_push(&s->events, ((RtSessionEvent){ rt->tick, EVENT_SETTLE }));
 }
 
+void rt_session_mark_char_base(KlyRuntime *rt) {
+    RtSession *s = rt->session;
+    if (!s || !s->recording || s->char_base_marked) return;
+    s->char_base_marked = true;
+    kly_vec_push(&s->events, ((RtSessionEvent){ rt->tick, EVENT_CHAR_BASE }));
+}
+
+bool rt_session_recording(const KlyRuntime *rt) { return rt->session && rt->session->recording; }
+
+bool rt_session_char_base_tick(const KlyRuntime *rt, uint64_t *tick) {
+    const RtSession *s = rt->session;
+    if (!s || !s->replaying || s->version < 3) return false;
+    *tick = UINT64_MAX;
+    kly_vec_foreach(const RtSessionEvent, ev, &s->events) if (ev->kind == EVENT_CHAR_BASE) {
+        *tick = ev->tick;
+        break;
+    }
+    return true;
+}
+
 bool kly_runtime_record_stop(KlyRuntime *rt) {
     RtSession *s = rt->session;
     if (!s || !s->recording) return false;
@@ -204,6 +229,7 @@ static bool read_header(KlyRuntime *rt, RtSession *s) {
     KlyStr project = kly_bin_read_str(r);
     s->file_ticks = kly_bin_read_u32(r);
     uint32_t events_at = version >= 2 ? kly_bin_read_u32(r) : 0;
+    s->version = version;
     if (r->failed) return false;
     if (events_at) {
         if (events_at > s->file_size) return false;

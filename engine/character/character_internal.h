@@ -208,9 +208,17 @@ typedef struct CharTarget {
     KlyVec3 dj[J_COUNT];
     KlyVec3 dl[L_COUNT];
     float deye;       /* eyeball radius delta */
+    /* TK_CORRECTIVE: driven by expressions (indices into the expression
+     * set), each through a hat (lo, peak, hi; peak 0 = linear), weights
+     * multiplied (kly/anim_mesh.h KlyMorphDriver) */
+    uint8_t drv_n;
+    int8_t drv[2];
+    float drv_lo[2], drv_peak[2], drv_hi[2];
 } CharTarget;
 
-enum { TK_SHAPE, TK_AGE_CHILD, TK_EXPRESSION, TK_ANATOMY_CHEST, TK_ANATOMY_SHAPE, TK_ANATOMY_DETAIL, TK_ANATOMY_VULVA };
+enum { TK_SHAPE, TK_AGE_CHILD, TK_EXPRESSION, TK_ANATOMY_CHEST, TK_ANATOMY_SHAPE, TK_ANATOMY_DETAIL, TK_ANATOMY_VULVA,
+       TK_CORRECTIVE };
+#define TK_IS_ANATOMY(k) ((k) >= TK_ANATOMY_CHEST && (k) <= TK_ANATOMY_VULVA)
 
 /* UV charts. */
 enum {
@@ -447,7 +455,18 @@ typedef struct HairRig {
     KlyVec(HairGuide) guides;
     KlyVec(HairStrip) strips;
     float radius;                /* strand thickness against the colliders */
+    /* shell styles (short, curly, coily, bun): the cap's outer layer is
+     * skinned to short guides (a spring shell), a bun to its own guide */
+    bool shell;
+    float shell_depth;           /* template metres: the cap's thickness the guides take fully */
+    int32_t bun;                 /* guide of the bun, -1 none */
+    KlyVec3 bun_c;               /* template */
+    float bun_r;
+    float stiffness;             /* the guides' pull to their style per step (0 = the runtime's) */
 } HairRig;
+/* Skins a hair cap (attach_hair's part, template positions `tp`) to the
+ * rig's shell guides and bun (joints from first_joint). */
+void hair_shell_skin(const HairRig *rig, const KlyVec3 *tp, const CharBind *bind, uint32_t first_joint, CharPart *part);
 typedef struct HairJoint {
     KlyVec3 pos, tail;
     int32_t parent;
