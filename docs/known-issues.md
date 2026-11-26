@@ -142,6 +142,16 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 ## Design concerns (not bugs today)
 
 **Core, saves, world**
+- A rolled-back save load gives saved entities their old handles back, but
+  a non-saved entity that took one of those indices during the failed load
+  keeps it (the saved one then gets a new handle), and handles the failed
+  load handed out can become valid again for other entities (generations
+  are restored, not advanced).
+- Freed ECS tables: a table recreated after its archetype's old table was
+  freed counts as new, so queries visit it after tables created in between;
+  iteration order still depends only on operations and ticks (collection
+  runs every `KLY_ECS_TABLE_IDLE_TICKS` ticks), but it isn't the order a run
+  without collection would have.
 
 **UI and editor**
 - Portal ghosts are drawn for skinned meshes (characters) only, not yet
