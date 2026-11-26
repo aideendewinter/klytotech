@@ -138,6 +138,7 @@ struct KlyCharBaker {
     KlyCharJoint o_joints[BAKE_JOINT_MAX];
     char joint_names[BAKE_JOINT_MAX - J_COUNT][24];
     HairJoint hj[BAKE_JOINT_MAX - J_COUNT];
+    KlyVec3 gp[BAKE_STRAND_MAX * HAIR_PTS]; /* the hair rig's guide points */
     uint32_t joint_count;
     KlyCharCollider o_col[BAKE_COLLIDER_MAX];
     uint32_t ncol;
@@ -149,6 +150,7 @@ struct KlyCharBaker {
     MorphChunk mchunk[MORPH_CHUNKS - 1];
     MorphSink *msink;
     uint32_t msink_cap;
+    KlyVec(uint64_t) morder; /* the morph tasks by cost */
     KlyCharMaterial o_mat[MAT_COUNT];
     char mat_names[MAT_COUNT][32];
     KlyCharTexture o_tex[3];
@@ -207,6 +209,11 @@ static void morph_cache_free(KlyCharBaker *bk) {
     kly_free(bk->mcache);
     bk->mcache = NULL;
     bk->mcache_count = 0;
+}
+
+static int cmp_u64_desc(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x > y ? -1 : x < y;
 }
 
 static int cmp_u32(const void *a, const void *b) {
@@ -443,6 +450,7 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
         kly_vec_free(&bk->msink[i].nrm);
     }
     kly_free(bk->msink);
+    kly_vec_free(&bk->morder);
     kly_free(bk);
 }
 
@@ -1055,7 +1063,8 @@ typedef struct LiveRigScratch {
     uint32_t nv;
     KlyCharCollider col[BAKE_COLLIDER_MAX];
     HairJoint hj[BAKE_JOINT_MAX - J_COUNT];
-    CharPartVec parts;
+    KlyVec3 gp[BAKE_STRAND_MAX * HAIR_PTS];
+    CharPart scratch; /* one strip at a time */
 } LiveRigScratch;
 
 static void live_rig_free(KlyCharBaker *bk) {
@@ -1069,8 +1078,7 @@ static void live_rig_free(KlyCharBaker *bk) {
     for (uint32_t c = 0; c < bk->lrs_count; ++c) {
         LiveRigScratch *x = &bk->lrs[c];
         kly_free(x->pos);
-        for (uint32_t i = 0; i < x->parts.len; ++i) part_free(&x->parts.data[i]);
-        kly_vec_free(&x->parts);
+        part_free(&x->scratch);
     }
     kly_free(bk->lrs);
 }
@@ -1120,27 +1128,24 @@ static void live_rig_target(KlyCharBaker *bk, LiveRigScratch *x, uint32_t t, Liv
      * roots (build_morph's bound path) */
     lr->strands = bk->rig_ok && bk->strand_part_count && (head || hair_cols || !v3_zero(tg->dl[L_HEAD_CENTER]));
     if (lr->strands) {
-        for (uint32_t i = 0; i < x->parts.len; ++i) part_free(&x->parts.data[i]);
-        kly_vec_clear(&x->parts);
-        hair_rig_eval(&bk->rig, &ps, x->col, n, J_COUNT, x->hj, &x->parts);
+        if (lr->strand_cap < strand_vn || !lr->strand_v) {
+            kly_free(lr->strand_v);
+            lr->strand_cap = strand_vn ? strand_vn : 1;
+            lr->strand_v = kly_alloc(sizeof(KlyVec3) * lr->strand_cap);
+        }
+        /* the guides whose roots it moves and their strips, or all of them
+         * when what they rest on moves (the hair colliders, the head's
+         * centre the cards face away from) */
+        bool all = hair_cols || memcmp(&land[L_HEAD_CENTER], &bk->lw[L_HEAD_CENTER], sizeof(KlyVec3)) != 0;
+        memcpy(x->hj, bk->hj, sizeof(HairJoint) * (nj - J_COUNT));
+        hair_rig_delta(&bk->rig, &ps, x->col, n, J_COUNT, bk->pw, all, bk->gp, &bk->parts.data[bk->strand_part_first],
+                       bk->strand_part_count, x->hj, x->gp, &x->scratch, lr->strand_v, strand_vn);
         for (uint32_t h = 0; h + J_COUNT < nj; ++h) {
             KlyVec3 dp = kly_v3_sub(x->hj[h].pos, bk->hj[h].pos), dt = kly_v3_sub(x->hj[h].tail, bk->hj[h].tail);
             lr->joints[J_COUNT + h] = dp;
             lr->joints[nj + J_COUNT + h] = dt;
             lr->any_joint = lr->any_joint || !v3_zero(dp) || !v3_zero(dt);
         }
-        if (lr->strand_cap < strand_vn || !lr->strand_v) {
-            kly_free(lr->strand_v);
-            lr->strand_cap = strand_vn ? strand_vn : 1;
-            lr->strand_v = kly_alloc(sizeof(KlyVec3) * lr->strand_cap);
-        }
-        uint32_t o = 0;
-        for (uint32_t k = 0; k < bk->strand_part_count && k < x->parts.len; ++k) {
-            const CharPart *was = &bk->parts.data[bk->strand_part_first + k], *now = &x->parts.data[k];
-            for (uint32_t i = 0; i < was->p.len && i < now->p.len && o < strand_vn; ++i, ++o)
-                lr->strand_v[o] = kly_v3_sub(now->p.data[i], was->p.data[i]);
-        }
-        for (; o < strand_vn; ++o) lr->strand_v[o] = kly_v3(0, 0, 0);
     }
     /* the scratch body back at rest for the next target */
     for (uint32_t i = 0; i < tg->count; ++i) {
@@ -1153,13 +1158,14 @@ typedef struct LiveRigJob {
     KlyCharBaker *bk;
     const uint32_t *targets;
     uint32_t n, nchunks, strand_vn;
+    _Atomic uint32_t next;
 } LiveRigJob;
 
 static void live_rig_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
     LiveRigJob *j = ctx;
     KLY_UNUSED(begin);
     KLY_UNUSED(end);
-    for (uint32_t i = chunk; i < j->n; i += j->nchunks)
+    for (uint32_t i; (i = atomic_fetch_add(&j->next, 1)) < j->n;)
         live_rig_target(j->bk, &j->bk->lrs[chunk], j->targets[i], &j->bk->lrig[i], j->strand_vn);
 }
 
@@ -1215,7 +1221,7 @@ static void live_rigs(KlyCharBaker *bk, uint32_t strand_vn) {
         }
         memcpy(x->pos, bk->pw, sizeof(KlyVec3) * b->nv);
     }
-    LiveRigJob j = { bk, targets.data, n, nchunks, strand_vn };
+    LiveRigJob j = { bk, targets.data, n, nchunks, strand_vn, 0 };
     if (nchunks > 1) kly_job_parallel_for(bk->jobs, nchunks, 1, live_rig_chunk, &j);
     else live_rig_chunk(&j, 0, 1, 0);
     kly_vec_free(&targets);
@@ -1608,14 +1614,19 @@ typedef struct MorphJob {
     const MorphTask *tasks;
     uint32_t ntasks, nchunks, out_nv;
     const uint32_t *part_first;
+    const uint32_t *order; /* the tasks, costliest first */
+    _Atomic uint32_t next;
 } MorphJob;
 
+/* Each chunk takes the next task in cost order (a task's result depends on
+ * nothing but the task: any chunk may build any target). */
 static void morph_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
     MorphJob *j = ctx;
     KLY_UNUSED(begin);
     KLY_UNUSED(end);
     MorphScratch *ms = &j->ms[chunk];
-    for (uint32_t i = chunk; i < j->ntasks; i += j->nchunks) {
+    for (uint32_t k; (k = atomic_fetch_add(&j->next, 1)) < j->ntasks;) {
+        uint32_t i = j->order[k];
         MorphSink *sk = &j->bk->msink[i];
         kly_vec_clear(&sk->m);
         kly_vec_clear(&sk->idx);
@@ -1681,8 +1692,18 @@ static void build_morphs(KlyCharBaker *bk, MorphScratch *ms, const MorphTask *ta
         x->ro = mc->ro, x->rn = mc->rn, x->rm = mc->rm, x->bmark = mc->bmark;
         x->cd = chunk_cd(bk, c);
     }
-    MorphJob j = { bk, cms, tasks, n, nchunks, out_nv, part_first };
+    /* live shapes (pushes in creases), then the rest, larger supports first */
+    kly_vec_resize(&bk->morder, n);
+    for (uint32_t i = 0; i < n; ++i) {
+        uint64_t cost = (uint64_t)b->targets[tasks[i].t].count + (tasks[i].kind == KLY_CHAR_MORPH_SHAPE ? 1ull << 32 : 0);
+        bk->morder.data[i] = (cost << 20) | (uint64_t)(0xfffffu - i); /* descending, ties by task */
+    }
+    qsort(bk->morder.data, n, sizeof(uint64_t), cmp_u64_desc);
+    uint32_t *order = kly_alloc(sizeof(uint32_t) * n);
+    for (uint32_t i = 0; i < n; ++i) order[i] = 0xfffffu - (uint32_t)(bk->morder.data[i] & 0xfffffu);
+    MorphJob j = { bk, cms, tasks, n, nchunks, out_nv, part_first, order, 0 };
     kly_job_parallel_for(bk->jobs, nchunks, 1, morph_chunk, &j);
+    kly_free(order);
     for (uint32_t c = 0; c < nchunks; ++c) {
         kly_vec_free(&cms[c].sup);
         kly_vec_free(&cms[c].ring);
@@ -1856,7 +1877,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     bk->joint_count = J_COUNT;
     bk->strand_part_first = bk->parts.len;
     if (bk->rig_ok) {
-        hair_rig_eval(&bk->rig, &ps, bk->o_col, bk->ncol, J_COUNT, bk->hj, &bk->parts);
+        hair_rig_eval(&bk->rig, &ps, bk->o_col, bk->ncol, J_COUNT, bk->hj, &bk->parts, bk->gp);
         for (uint32_t g = 0; g < bk->rig.guides.len; ++g)
             bk->o_strand[bk->nstrand++] = (KlyCharStrand){ J_COUNT + g * HAIR_BONES, HAIR_BONES, bk->rig.radius * S, bk->rig.stiffness };
         /* a spring shell or a bun: the cap on its guides */

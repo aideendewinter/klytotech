@@ -500,7 +500,18 @@ bool hair_rig_build(const CharBase *b, const KlyCharHair *h, HairRig *out);
 /* Guides on the posed body (joints: guides * HAIR_BONES), strips appended
  * to parts (cards, tubes) skinned to joints from first_joint. */
 void hair_rig_eval(const HairRig *rig, const CharPose *ps, const KlyCharCollider *cols, uint32_t ncols, uint32_t first_joint,
-                   HairJoint *joints, CharPartVec *parts);
+                   HairJoint *joints, CharPartVec *parts, KlyVec3 *gp);
+/* The rig on a body that differs from the one base_gp (each guide's
+ * HAIR_PTS points, hair_rig_eval's gp), base_p and base_parts (the strand
+ * parts, nparts) were evaluated on only in welded positions, with the same
+ * hair colliders and head centre (all: in those too): the guides whose
+ * roots moved are evaluated again (their joints written, the others left
+ * as they are), and dv gets each strand vertex's change (nv, the strand
+ * parts' vertices in order; zero on the strips on unmoved guides, which a
+ * full evaluation leaves bit for bit). gp, scratch: the caller's. */
+void hair_rig_delta(const HairRig *rig, const CharPose *ps, const KlyCharCollider *cols, uint32_t ncols, uint32_t first_joint,
+                    const KlyVec3 *base_p, bool all, const KlyVec3 *base_gp, const CharPart *base_parts, uint32_t nparts,
+                    HairJoint *joints, KlyVec3 *gp, CharPart *scratch, KlyVec3 *dv, uint32_t nv);
 /* The welded vertices of each body part (G_*), ascending. */
 typedef struct BodyParts {
     uint32_t start[G_COUNT + 1];
