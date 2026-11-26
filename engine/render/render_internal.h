@@ -307,6 +307,11 @@ struct KlyRenderer {
     bool async_uploads;
     struct ZoneStaging *collect;          /* while a zone is created: where upload() stages */
     KlyVec(KlyRenderZone *) pending_zones; /* staged, copies not submitted yet */
+    /* Parameter blocks made with async uploads, not uploaded yet: the next
+     * zone made stages them with its own data (so it draws once they are
+     * on the GPU too); a standalone material table, a wait or the next
+     * frame uploads what is left at once. */
+    KlyVec(struct PendingParams { KlyBuffer buffer; uint32_t *words; uint32_t count; }) pending_params;
     uint64_t upload_frame;                /* RHI frame index + 1 of the last flush */
     KlySyncPoint upload_last;             /* the last submitted upload (kly_renderer_wait_resident) */
     /* placed zones (KlyViewZone.placement): a host buffer per frame slot */
@@ -434,6 +439,8 @@ void render_material_shaders_reset_kind(KlyRenderer *r, uint32_t kind);
 /* ---- HLOD atlases (render_atlas.c) ---- */
 
 /* Merges a GPU bake's float mip 0 into the atlas (kly_hlod_atlas_bake_gpu). */
+/* Uploads the parameter blocks no zone took yet (render_renderer.c). */
+void render_params_flush(KlyRenderer *r);
 void render_atlas_gpu_merge(KlyHlodAtlas *a, const float *base, const float *normal, const float *orm, const float *emissive);
 
 /* ---- Texture streaming (render_texture.c) ---- */

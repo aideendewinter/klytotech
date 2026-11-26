@@ -796,7 +796,9 @@ bool kly_renderer_material_shader_ready(const KlyRenderer *r, uint32_t handle);
 uint64_t kly_renderer_material_shader_tag(const KlyRenderer *r, uint32_t handle);
 uint32_t kly_renderer_material_shader_revision(const KlyRenderer *r, uint32_t handle);
 /* A parameter block: a storage buffer holding `words` (caller owns it; a
- * zone can own it with kly_renderer_zone_adopt_buffer). */
+ * zone can own it with kly_renderer_zone_adopt_buffer). With async uploads
+ * its copy goes with the next zone created (which draws once both are
+ * resident), else at the next standalone material table, wait or frame. */
 KlyBuffer kly_renderer_material_params_create(KlyRenderer *r, const uint32_t *words, uint32_t count);
 /* Bindless index of a material sampler (KLY_MATERIAL_SAMPLER_*). */
 uint32_t kly_renderer_material_sampler(const KlyRenderer *r, uint32_t which);
@@ -842,6 +844,9 @@ bool kly_renderer_async_uploads(const KlyRenderer *r);
  * next frame draws all of them. Tests and captures call it where a frame
  * must show what was loaded before it (async uploads stay deterministic). */
 void kly_renderer_wait_resident(KlyRenderer *r);
+/* Submits the staged uploads now without waiting (as the next frame's
+ * first view would): for tools whose frames may add no view. */
+void kly_renderer_submit_uploads(KlyRenderer *r);
 /* A hidden zone is skipped by every view (a skinned mesh until its first
  * skinning has written its vertices). */
 void kly_renderer_zone_set_hidden(KlyRenderZone *z, bool hidden);

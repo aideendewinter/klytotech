@@ -83,6 +83,7 @@ typedef struct NodePreviewSlot {
     const KlyMaterialShaderData *data; /* valid for the frame it was requested in */
     EdNodePreviewMesh mesh;
     uint64_t asked;                    /* frame of the request (oldest first) */
+    bool written;                      /* the target holds an image (else its layout is undefined) */
 } NodePreviewSlot;
 
 struct EdGpu {
@@ -305,7 +306,12 @@ static void thumbnails(EdGpu *g, KlyRenderGraph *rg, PipeEntry *pipes) {
             g->thumb_bytes += ED_THUMB_BYTES;
         }
         EdThumbSource src;
-        if (!ed_scene_gpu_thumbnail(g->scene_gpu, rg, t->guid, t->kind, ED_THUMB_SIZE, 0x2a2f38ff, &src)) {
+        int got = ed_scene_gpu_thumbnail(g->scene_gpu, rg, t->guid, t->kind, ED_THUMB_SIZE, 0x2a2f38ff, &src);
+        if (got == ED_GPU_WAITING) { /* its zone is uploading: drawn in a later frame */
+            t->pending = true;
+            continue;
+        }
+        if (got != ED_GPU_DRAWN) {
             t->failed_gen = g->asset_gen ? g->asset_gen : 1;
             continue;
         }
@@ -376,15 +382,22 @@ static void node_preview(EdGpu *g, KlyRenderGraph *rg, PipeEntry *pipes) {
         if (i == UINT32_MAX) return;
         budget--;
         NodePreviewSlot *np = &g->node_previews.data[i];
-        bool first = !np->tex.id;
-        if (first) {
+        bool first = !np->written;
+        if (!np->tex.id) {
             np->tex = kly_rhi_texture_create(g->rhi, &(KlyTextureDesc){
                 .format = KLY_FORMAT_RGBA8_UNORM, .width = ED_NODE_PREVIEW_SIZE, .height = ED_NODE_PREVIEW_SIZE,
                 .usage = KLY_TEXTURE_COLOR_TARGET | KLY_TEXTURE_SAMPLED, .name = "editor.node_preview" });
             if (!np->tex.id) return;
         }
         EdThumbSource src;
-        if (!ed_scene_gpu_node_preview(g->scene_gpu, rg, i, np->key, np->data, &np->mesh, ED_NODE_PREVIEW_SIZE, &src)) {
+        int got = ed_scene_gpu_node_preview(g->scene_gpu, rg, i, np->key, np->data, &np->mesh, ED_NODE_PREVIEW_SIZE, &src);
+        if (got == ED_GPU_WAITING) { /* its zone is uploading: not this frame's budget */
+            np->asked = g->frame + 1; /* after the others; asked again by the panel (data stays valid then) */
+            np->data = NULL;
+            budget++;
+            continue;
+        }
+        if (got != ED_GPU_DRAWN) {
             np->want = 0;
             continue;
         }
@@ -398,6 +411,7 @@ static void node_preview(EdGpu *g, KlyRenderGraph *rg, PipeEntry *pipes) {
         kly_rg_side_effect(rg, p);
         np->stamp = np->want;
         np->data = NULL;
+        np->written = true;
     }
 }
 
@@ -411,9 +425,9 @@ static void material_preview(EdGpu *g, KlyRenderGraph *rg, PipeEntry *pipes) {
         if (!g->preview_tex.id) return;
     }
     EdThumbSource src;
-    if (!ed_scene_gpu_material_preview(g->scene_gpu, rg, g->preview_key, g->preview_data, g->preview_shape, g->preview_yaw,
-                                       g->preview_model, ED_PREVIEW_SIZE, 0x2a2f38ff, &src))
-        return;
+    if (ed_scene_gpu_material_preview(g->scene_gpu, rg, g->preview_key, g->preview_data, g->preview_shape, g->preview_yaw,
+                                      g->preview_model, ED_PREVIEW_SIZE, 0x2a2f38ff, &src) != ED_GPU_DRAWN)
+        return; /* the last image stays (a new zone draws once resident) */
     KlyRgTextureDesc td = { .format = KLY_FORMAT_RGBA8_UNORM, .width = ED_PREVIEW_SIZE, .height = ED_PREVIEW_SIZE };
     KlyRgTexture dst = kly_rg_import_texture(rg, "editor/material_preview", g->preview_tex, &td,
                                              g->preview_ready ? KLY_RHI_ACCESS_SHADER_READ : KLY_RHI_ACCESS_NONE,

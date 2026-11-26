@@ -397,8 +397,13 @@ typedef struct EdThumbSource {
     uint32_t color;        /* KlyRgTexture id, 0 = none */
     uint32_t bindless;
 } EdThumbSource;
-bool ed_scene_gpu_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uint32_t kind, uint32_t size, uint32_t clear,
-                            EdThumbSource *out);
+/* Thumbnails, previews and node previews upload their zones like the scene
+ * (asynchronously) and draw once resident: until then they report
+ * ED_GPU_WAITING (ask again next frame; kly_editor_wait_resident makes the
+ * next frame draw them). */
+enum { ED_GPU_FAILED = 0, ED_GPU_DRAWN = 1, ED_GPU_WAITING = 2 };
+int ed_scene_gpu_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uint32_t kind, uint32_t size, uint32_t clear,
+                           EdThumbSource *out);
 typedef struct EdSceneGpuStats {
     uint32_t meshes, proxies; /* last frame: mesh instances drawn, boxes drawn */
     uint32_t skinned;         /* skinned meshes drawn */
@@ -417,8 +422,8 @@ void ed_scene_gpu_material_shader(EdSceneGpu *s, uint64_t key, const KlyMaterial
 void ed_scene_gpu_material_file(EdSceneGpu *s, uint64_t material, const KlyMaterialFile *m);
 /* Renders a preview mesh (0 sphere, 1 plane, 2 cube) with a graph's shader
  * (key) and default parameters (d) into size x size; out->color. */
-bool ed_scene_gpu_material_preview(EdSceneGpu *s, KlyRenderGraph *g, uint64_t key, const KlyMaterialShaderData *d,
-                                   uint32_t shape, float yaw, uint64_t model, uint32_t size, uint32_t clear, EdThumbSource *out);
+int ed_scene_gpu_material_preview(EdSceneGpu *s, KlyRenderGraph *g, uint64_t key, const KlyMaterialShaderData *d,
+                                  uint32_t shape, float yaw, uint64_t model, uint32_t size, uint32_t clear, EdThumbSource *out);
 /* A node preview: the preview module `d` (kly_shader_graph_preview_generate,
  * compiled) registered under `key` and drawn unlit over the unit square,
  * straight on (BASIC path: the value as it is, clamped), or with mesh set
@@ -431,8 +436,8 @@ typedef struct EdNodePreviewMesh {
     uint64_t model;
     float yaw;
 } EdNodePreviewMesh;
-bool ed_scene_gpu_node_preview(EdSceneGpu *s, KlyRenderGraph *g, uint32_t slot, uint64_t key, const KlyMaterialShaderData *d,
-                               const EdNodePreviewMesh *mesh, uint32_t size, EdThumbSource *out);
+int ed_scene_gpu_node_preview(EdSceneGpu *s, KlyRenderGraph *g, uint32_t slot, uint64_t key, const KlyMaterialShaderData *d,
+                              const EdNodePreviewMesh *mesh, uint32_t size, EdThumbSource *out);
 /* ImTextureID of the Shader Graph panel's material preview, rendered in
  * this frame's graph (0 until the first one is done). */
 /* shape 0 sphere, 1 plane, 2 cube, 3 the model asset `model` (its meshes, every material the preview's) */

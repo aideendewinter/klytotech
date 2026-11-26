@@ -98,6 +98,14 @@ typedef struct TierPipe {
     KlyPipeline pipe;
 } TierPipe;
 
+/* A thumbnail whose zone is uploading. */
+typedef struct PendingThumb {
+    uint64_t guid;
+    uint32_t kind;
+    KlyRenderZone *zone;
+    KlyAabb bounds;
+} PendingThumb;
+
 /* A node preview's zone (ed_scene_gpu_node_preview). */
 typedef struct NodePreviewZone {
     KlyRenderZone *zone;
@@ -139,6 +147,7 @@ struct EdSceneGpu {
     KlyAabb preview_bounds;
     /* node previews: a plane (or the preview mesh) per slot with its preview shader */
     KlyVec(NodePreviewZone) node_zones;
+    KlyVec(PendingThumb) pending_thumbs;
     KlyBuffer preview_params;
     float preview_time;
     bool wait_next; /* ed_scene_gpu_wait_resident: the next frame waits for its uploads */
@@ -216,14 +225,10 @@ static void retire(EdSceneGpu *s, KlyRenderZone *z, uint64_t texture_key) {
     kly_vec_push(&s->retired, ((Retired){ z, texture_key, KLY_MAX_FRAMES_IN_FLIGHT + 1 }));
 }
 
-/* Thumbnails and previews are drawn in the frame that makes them: their
- * zones upload blocking. */
+/* Thumbnail and preview zones upload like the scene's (asynchronously) and
+ * are drawn once resident (ED_GPU_WAITING until then). */
 static KlyRenderZone *zone_now(EdSceneGpu *s, const KlyZoneBatch *b, const KlyMaterialDesc *mats, uint32_t n) {
-    bool async = kly_renderer_async_uploads(s->renderer);
-    kly_renderer_set_async_uploads(s->renderer, false);
-    KlyRenderZone *z = kly_renderer_zone_create(s->renderer, b, mats, n);
-    kly_renderer_set_async_uploads(s->renderer, async);
-    return z;
+    return kly_renderer_zone_create(s->renderer, b, mats, n);
 }
 
 void ed_scene_gpu_wait_resident(EdSceneGpu *s) {
@@ -289,6 +294,8 @@ void ed_scene_gpu_destroy(EdSceneGpu *s) {
         for (uint32_t i = 0; i < s->node_zones.len; i++) kly_renderer_zone_destroy(s->renderer, s->node_zones.data[i].zone);
     }
     kly_vec_free(&s->node_zones);
+    if (s->renderer) kly_vec_foreach(PendingThumb, p, &s->pending_thumbs) kly_renderer_zone_destroy(s->renderer, p->zone);
+    kly_vec_free(&s->pending_thumbs);
     kly_vec_free(&s->mat_layouts);
     kly_vec_free(&s->retired);
     for (uint32_t i = 0; i < s->tier_pipe_count; i++) kly_rhi_pipeline_destroy(s->rhi, s->tier_pipes[i].pipe);
@@ -993,21 +1000,45 @@ static bool model_instances(EdSceneGpu *s, uint64_t guid, InstVec *out, KlyAabb 
     return bounds.min.x <= bounds.max.x;
 }
 
-static bool model_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uint32_t size, uint32_t clear,
-                            EdThumbSource *out) {
-    InstVec inst = { 0 };
-    KlyAabb bounds = kly_aabb_empty();
-    if (!model_instances(s, guid, &inst, &bounds)) {
+/* Not resident yet: its copies go now (a frame of the panels may add no
+ * view that would submit them), drawn in a later frame. */
+static int waiting(EdSceneGpu *s) {
+    kly_renderer_submit_uploads(s->renderer);
+    return ED_GPU_WAITING;
+}
+
+/* A thumbnail's zone while it uploads (kept until drawn). */
+static PendingThumb *pending_thumb(EdSceneGpu *s, uint64_t guid, uint32_t kind) {
+    kly_vec_foreach(PendingThumb, p, &s->pending_thumbs) if (p->guid == guid && p->kind == kind) return p;
+    return NULL;
+}
+
+/* The pending zone is drawn now: retired after this frame. */
+static void pending_thumb_done(EdSceneGpu *s, PendingThumb *p) {
+    retire(s, p->zone, 0);
+    kly_vec_remove_at(&s->pending_thumbs, (uint32_t)(p - s->pending_thumbs.data));
+}
+
+static int model_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uint32_t size, uint32_t clear,
+                           EdThumbSource *out) {
+    PendingThumb *pt = pending_thumb(s, guid, 1);
+    if (!pt) {
+        InstVec inst = { 0 };
+        KlyAabb bounds = kly_aabb_empty();
+        if (!model_instances(s, guid, &inst, &bounds)) {
+            kly_vec_free(&inst);
+            return ED_GPU_FAILED;
+        }
+        KlyRenderZone *nz = bounds.min.x <= bounds.max.x ? cook_meshes(s, inst.data, inst.len) : NULL;
         kly_vec_free(&inst);
-        return false;
+        if (!nz) return ED_GPU_FAILED;
+        kly_vec_push(&s->pending_thumbs, ((PendingThumb){ guid, 1, nz, bounds }));
+        pt = &kly_vec_last(&s->pending_thumbs);
     }
-    bool async = kly_renderer_async_uploads(s->renderer); /* drawn in this frame: blocking */
-    kly_renderer_set_async_uploads(s->renderer, false);
-    KlyRenderZone *z = bounds.min.x <= bounds.max.x ? cook_meshes(s, inst.data, inst.len) : NULL;
-    kly_renderer_set_async_uploads(s->renderer, async);
-    kly_vec_free(&inst);
-    if (!z) return false;
-    retire(s, z, 0);
+    if (!kly_renderer_zone_resident(pt->zone)) return waiting(s);
+    KlyRenderZone *z = pt->zone;
+    KlyAabb bounds = pt->bounds;
+    pending_thumb_done(s, pt);
     /* three-quarter view from the front right, framing the bounding sphere */
     KlyVec3 c = kly_aabb_center(bounds);
     float r = KLY_MAX(kly_v3_len(kly_v3_sub(bounds.max, bounds.min)) * 0.5f, 0.01f);
@@ -1027,30 +1058,37 @@ static bool model_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uin
     };
     KlyViewOutputs vo = kly_render_add_view(g, s->renderer, &rv, "editor/thumbnail");
     out->color = vo.color.id;
-    return vo.color.id != 0;
+    return vo.color.id ? ED_GPU_DRAWN : ED_GPU_FAILED;
 }
 
 static KlyRenderZone *preview_zone(EdSceneGpu *s, uint32_t shape, const KlyMaterialDesc *mat);
 
 /* A material (.kmat) on a sphere, drawn with its graph's shader and its
  * parameters (the scene library's data: live edits included). */
-static bool material_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uint32_t size, uint32_t clear, EdThumbSource *out) {
-    if (!s->lib || !kly_scene_assets_has_material(s->lib, guid)) return false;
-    KlyMaterialDesc d = { .base_color = { 0.8f, 0.8f, 0.8f, 1 }, .roughness = 0.8f, .base_color_texture = KLY_BINDLESS_NONE };
-    KlyBuffer params;
-    KlySceneTextureRefs refs = { 0 };
-    if (!kly_scene_material_upload(s->lib, s->renderer, guid, &d, &params, &refs)) return false;
-    KlyRenderZone *z = preview_zone(s, 0, &d); /* blocking: drawn in this frame */
-    if (!z) {
-        kly_rhi_buffer_destroy(s->rhi, params);
-        for (uint32_t i = 0; i < refs.count; i++) kly_renderer_texture_release(s->renderer, refs.keys[i]);
+static int material_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uint32_t size, uint32_t clear, EdThumbSource *out) {
+    if (!s->lib || !kly_scene_assets_has_material(s->lib, guid)) return ED_GPU_FAILED;
+    PendingThumb *pt = pending_thumb(s, guid, 3);
+    if (!pt) {
+        KlyMaterialDesc d = { .base_color = { 0.8f, 0.8f, 0.8f, 1 }, .roughness = 0.8f, .base_color_texture = KLY_BINDLESS_NONE };
+        KlyBuffer params;
+        KlySceneTextureRefs refs = { 0 };
+        if (!kly_scene_material_upload(s->lib, s->renderer, guid, &d, &params, &refs)) return ED_GPU_FAILED;
+        KlyRenderZone *nz = preview_zone(s, 0, &d); /* its parameter block uploads with it */
+        if (!nz) {
+            kly_rhi_buffer_destroy(s->rhi, params);
+            for (uint32_t i = 0; i < refs.count; i++) kly_renderer_texture_release(s->renderer, refs.keys[i]);
+            kly_free(refs.keys);
+            return ED_GPU_FAILED;
+        }
+        kly_renderer_zone_adopt_buffer(nz, params);
+        kly_renderer_zone_adopt_textures(nz, refs.keys, refs.count);
         kly_free(refs.keys);
-        return false;
+        kly_vec_push(&s->pending_thumbs, ((PendingThumb){ guid, 3, nz, { { -1, -1, -1 }, { 1, 1, 1 } } }));
+        pt = &kly_vec_last(&s->pending_thumbs);
     }
-    kly_renderer_zone_adopt_buffer(z, params);
-    kly_renderer_zone_adopt_textures(z, refs.keys, refs.count);
-    kly_free(refs.keys);
-    retire(s, z, 0);
+    if (!kly_renderer_zone_resident(pt->zone)) return waiting(s);
+    KlyRenderZone *z = pt->zone;
+    pending_thumb_done(s, pt);
     KlyVec3 eye = kly_v3(1.9f, 1.2f, 2.6f);
     KlyMat4 view = kly_mat4_look_at(kly_v3(0, 0, 0), kly_v3_scale(eye, -1.0f), kly_v3(0, 1, 0));
     KlyViewZone vz = { z, kly_v3_scale(eye, -1.0f), 0, false };
@@ -1063,15 +1101,16 @@ static bool material_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, 
     };
     KlyViewOutputs vo = kly_render_add_view(g, s->renderer, &rv, "editor/material thumbnail");
     out->color = vo.color.id;
-    return vo.color.id != 0;
+    return vo.color.id ? ED_GPU_DRAWN : ED_GPU_FAILED;
 }
 
-bool ed_scene_gpu_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uint32_t kind, uint32_t size, uint32_t clear,
-                            EdThumbSource *out) {
+int ed_scene_gpu_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uint32_t kind, uint32_t size, uint32_t clear,
+                           EdThumbSource *out) {
     *out = (EdThumbSource){ .bindless = KLY_BINDLESS_NONE };
-    if (!s || !s->renderer || !s->db) return false;
+    if (!s || !s->renderer || !s->db) return ED_GPU_FAILED;
     if (kind == 3) return material_thumbnail(s, g, guid, size, clear, out);
-    return kind == 1 ? model_thumbnail(s, g, guid, size, clear, out) : image_thumbnail(s, guid, out);
+    if (kind == 1) return model_thumbnail(s, g, guid, size, clear, out);
+    return image_thumbnail(s, guid, out) ? ED_GPU_DRAWN : ED_GPU_FAILED;
 }
 
 /* HLOD level 0 of a zone's proxy boxes (CPU): merged and simplified with
@@ -1236,10 +1275,10 @@ static KlyRenderZone *model_preview_zone(EdSceneGpu *s, uint64_t model, const Kl
     return z;
 }
 
-bool ed_scene_gpu_material_preview(EdSceneGpu *s, KlyRenderGraph *g, uint64_t key, const KlyMaterialShaderData *d,
-                                   uint32_t shape, float yaw, uint64_t model, uint32_t size, uint32_t clear, EdThumbSource *out) {
+int ed_scene_gpu_material_preview(EdSceneGpu *s, KlyRenderGraph *g, uint64_t key, const KlyMaterialShaderData *d,
+                                  uint32_t shape, float yaw, uint64_t model, uint32_t size, uint32_t clear, EdThumbSource *out) {
     *out = (EdThumbSource){ .bindless = KLY_BINDLESS_NONE };
-    if (!s || !s->renderer || !d) return false;
+    if (!s || !s->renderer || !d) return ED_GPU_FAILED;
     if (shape == 3 && !model) shape = 0;
     uint32_t handle = kly_renderer_material_shader_find(s->renderer, key);
     uint64_t pk = kly_hash_combine(kly_hash_combine(layout_hash(d), shape), kly_hash_combine(key, handle));
@@ -1265,7 +1304,8 @@ bool ed_scene_gpu_material_preview(EdSceneGpu *s, KlyRenderGraph *g, uint64_t ke
         s->preview = shape == 3 ? model_preview_zone(s, model, &m, &s->preview_bounds) : preview_zone(s, shape, &m);
         s->preview_key = pk;
     }
-    if (!s->preview) return false;
+    if (!s->preview) return ED_GPU_FAILED;
+    if (!kly_renderer_zone_resident(s->preview)) return waiting(s);
     s->preview_time += 1.0f / 60.0f;
     /* a model is framed by its bounding sphere (the shapes have radius ~1) */
     KlyVec3 c = shape == 3 ? kly_aabb_center(s->preview_bounds) : kly_v3(0, 0, 0);
@@ -1285,15 +1325,15 @@ bool ed_scene_gpu_material_preview(EdSceneGpu *s, KlyRenderGraph *g, uint64_t ke
     };
     KlyViewOutputs vo = kly_render_add_view(g, s->renderer, &rv, "editor/material preview");
     out->color = vo.color.id;
-    return vo.color.id != 0;
+    return vo.color.id ? ED_GPU_DRAWN : ED_GPU_FAILED;
 }
 
 /* ---- node previews ---- */
 
-bool ed_scene_gpu_node_preview(EdSceneGpu *s, KlyRenderGraph *g, uint32_t slot, uint64_t key, const KlyMaterialShaderData *d,
-                               const EdNodePreviewMesh *mesh, uint32_t size, EdThumbSource *out) {
+int ed_scene_gpu_node_preview(EdSceneGpu *s, KlyRenderGraph *g, uint32_t slot, uint64_t key, const KlyMaterialShaderData *d,
+                              const EdNodePreviewMesh *mesh, uint32_t size, EdThumbSource *out) {
     *out = (EdThumbSource){ .bindless = KLY_BINDLESS_NONE };
-    if (!s || !s->renderer || !d || !d->spirv || slot >= ED_NODE_PREVIEW_MAX) return false;
+    if (!s || !s->renderer || !d || !d->spirv || slot >= ED_NODE_PREVIEW_MAX) return ED_GPU_FAILED;
     while (s->node_zones.len <= slot) kly_vec_push_zero(&s->node_zones);
     NodePreviewZone *nz = &s->node_zones.data[slot];
     bool on_mesh = mesh && mesh->on;
@@ -1306,7 +1346,7 @@ bool ed_scene_gpu_node_preview(EdSceneGpu *s, KlyRenderGraph *g, uint32_t slot, 
     if (!handle || kly_renderer_material_shader_tag(s->renderer, handle) != tag)
         handle = kly_renderer_material_shader_set(s->renderer, key, &(KlyMaterialShaderDesc){ d->spirv, d->spirv_size, tag,
                                                                                              "node preview", d->flags });
-    if (!kly_renderer_material_shader_ready(s->renderer, handle)) return false;
+    if (!kly_renderer_material_shader_ready(s->renderer, handle)) return ED_GPU_FAILED;
     if (!nz->zone || nz->key != key || nz->mesh != mk) {
         if (nz->zone) retire(s, nz->zone, 0);
         KlyMaterialDesc m = { .base_color = { 1, 1, 1, 1 }, .base_color_texture = KLY_BINDLESS_NONE, .shader = handle,
@@ -1317,7 +1357,8 @@ bool ed_scene_gpu_node_preview(EdSceneGpu *s, KlyRenderGraph *g, uint32_t slot, 
         nz->key = key;
         nz->mesh = mk;
     }
-    if (!nz->zone) return false;
+    if (!nz->zone) return ED_GPU_FAILED;
+    if (!kly_renderer_zone_resident(nz->zone)) return waiting(s);
     nz->tag = tag;
     if (on_mesh) { /* seen like the material preview (unlit: the node's value on the surface) */
         float yaw = mesh->yaw;
@@ -1334,7 +1375,7 @@ bool ed_scene_gpu_node_preview(EdSceneGpu *s, KlyRenderGraph *g, uint32_t slot, 
         };
         KlyViewOutputs mvo = kly_render_add_view(g, s->renderer, &mrv, "editor/node preview");
         out->color = mvo.color.id;
-        return mvo.color.id != 0;
+        return mvo.color.id ? ED_GPU_DRAWN : ED_GPU_FAILED;
     }
     /* straight down onto the plane; the image's top row is uv.y = 0 and its
      * left column uv.x = 0, like the CPU swatches */
@@ -1348,5 +1389,5 @@ bool ed_scene_gpu_node_preview(EdSceneGpu *s, KlyRenderGraph *g, uint32_t slot, 
     };
     KlyViewOutputs vo = kly_render_add_view(g, s->renderer, &rv, "editor/node preview");
     out->color = vo.color.id;
-    return vo.color.id != 0;
+    return vo.color.id ? ED_GPU_DRAWN : ED_GPU_FAILED;
 }

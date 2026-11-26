@@ -285,7 +285,9 @@ KLY_TEST(editor_shader_graph_gpu_node_previews_and_model_preview) {
         return;
     }
     kly_editor_shader_graph_previews_wait(t.ed);
-    for (int f = 0; f < 3; f++) edt_frames(&t, 1); /* rendered (one a frame, when a frame renders) and drawn */
+    edt_frames(&t, 1);            /* their zones made (uploading) */
+    kly_editor_wait_resident(t.ed); /* deterministic: resident for the next frame */
+    for (int f = 0; f < 3; f++) edt_frames(&t, 1); /* rendered (a few a frame, when a frame renders) and drawn */
     KlyEditorShaderStatus st = kly_editor_shader_graph_status(t.ed);
     fprintf(stderr, "    gpu node previews: %u drawn, %u compiling\n", st.gpu_previews, st.gpu_previews_compiling);
     KLY_EXPECT(st.gpu_previews >= 1);
@@ -302,11 +304,15 @@ KLY_TEST(editor_shader_graph_gpu_node_previews_and_model_preview) {
     }
     edt_frames(&t, 2);
     kly_editor_shader_graph_previews_wait(t.ed);
+    edt_frames(&t, 1);
+    kly_editor_wait_resident(t.ed);
     for (int f = 0; f < 8; f++) edt_frames(&t, 1);
     st = kly_editor_shader_graph_status(t.ed);
     fprintf(stderr, "    gpu node previews: %u drawn of %u\n", st.gpu_previews, MORE + 1);
     KLY_EXPECT(st.gpu_previews > 16);
     kly_editor_shader_graph_node_previews_on_mesh(t.ed, true);
+    edt_frames(&t, 1);
+    kly_editor_wait_resident(t.ed);
     for (int f = 0; f < 8; f++) edt_frames(&t, 1);
     KLY_EXPECT(kly_editor_shader_graph_status(t.ed).gpu_previews > 16);
     edt_shot(&t, "shader_node_previews_on_mesh");
@@ -322,7 +328,9 @@ KLY_TEST(editor_shader_graph_gpu_node_previews_and_model_preview) {
     kly_editor_show_panel(t.ed, "Shader Graph", true);
     KLY_EXPECT(kly_editor_shader_graph_compile(t.ed));
     kly_editor_shader_graph_wait(t.ed);
-    edt_frames(&t, 4);
+    edt_frames(&t, 1);
+    kly_editor_wait_resident(t.ed); /* the preview's new zone */
+    edt_frames(&t, 3);
     KlyEditorRect pr;
     KLY_REQUIRE(kly_editor_ui_find(t.ed, "shader.preview", &pr));
     uint32_t lit = 0;
@@ -344,6 +352,7 @@ KLY_TEST(editor_shader_graph_gpu_node_previews_and_model_preview) {
     for (int f = 0; f < 4 && !thumb; f++) {
         thumb = ed_gpu_thumbnail(t.ed->gpu, mat, mi.cook_key, 3);
         edt_frames(&t, 1);
+        kly_editor_wait_resident(t.ed); /* its zone uploads */
     }
     KLY_EXPECT(thumb != 0);
     KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(t.rhi), 0);

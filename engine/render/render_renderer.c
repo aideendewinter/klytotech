@@ -268,7 +268,18 @@ KlyPipeline kly_renderer_terrain_offset_pipeline(KlyRenderer *r, uint32_t handle
     return s->terrain_offset;
 }
 
+/* Parameter blocks still waiting for a zone: uploaded now. */
+void render_params_flush(KlyRenderer *r) {
+    for (uint32_t i = 0; i < r->pending_params.len; i++) {
+        struct PendingParams *p = &r->pending_params.data[i];
+        kly_rhi_upload_buffer_now(r->rhi, p->buffer, 0, p->words, (uint64_t)p->count * 4);
+        kly_free(p->words);
+    }
+    kly_vec_clear(&r->pending_params);
+}
+
 KlyBuffer kly_renderer_material_table(KlyRenderer *r, const KlyMaterialDesc *materials, uint32_t count) {
+    render_params_flush(r); /* a standalone table draws whenever its user says: its blocks first */
     RenderGpuMaterial *mats = KLY_NEW_ARRAY(RenderGpuMaterial, count ? count : 1);
     for (uint32_t m = 0; m < count; m++) mats[m] = gpu_material(r, &materials[m]);
     KlyBuffer b = kly_rhi_buffer_create(r->rhi, &(KlyBufferDesc){ .size = sizeof(RenderGpuMaterial) * (count ? count : 1),
@@ -304,7 +315,14 @@ uint32_t kly_renderer_material_shader_revision(const KlyRenderer *r, uint32_t ha
 KlyBuffer kly_renderer_material_params_create(KlyRenderer *r, const uint32_t *words, uint32_t count) {
     KlyBuffer b = kly_rhi_buffer_create(r->rhi, &(KlyBufferDesc){ .size = (uint64_t)KLY_MAX(count, 4u) * 4,
                                                                   .usage = KLY_BUFFER_STORAGE, .name = "material params" });
-    if (b.id && words && count) kly_rhi_upload_buffer_now(r->rhi, b, 0, words, (uint64_t)count * 4);
+    if (!b.id || !words || !count) return b;
+    if (r->async_uploads) { /* with the next zone's copies (or at once, see pending_params) */
+        uint32_t *copy = KLY_NEW_ARRAY(uint32_t, count);
+        memcpy(copy, words, (size_t)count * 4);
+        kly_vec_push(&r->pending_params, ((struct PendingParams){ b, copy, count }));
+    } else {
+        kly_rhi_upload_buffer_now(r->rhi, b, 0, words, (uint64_t)count * 4);
+    }
     return b;
 }
 
@@ -416,6 +434,8 @@ KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc) {
 void kly_renderer_destroy(KlyRenderer *r) {
     if (!r) return;
     KlyRhi *rhi = r->rhi;
+    kly_vec_foreach(struct PendingParams, p, &r->pending_params) kly_free(p->words);
+    kly_vec_free(&r->pending_params);
     KlyPipeline ps[] = { r->cull, r->hiz, r->clusters, r->shift, r->sky, r->taa, r->bloom_down, r->bloom_up, r->tonemap, r->fxaa,
                          r->outline, r->easu, r->rcas, r->bilinear, r->temporal };
     for (size_t i = 0; i < KLY_ARRAY_COUNT(ps); i++) kly_rhi_pipeline_destroy(rhi, ps[i]);
@@ -608,11 +628,19 @@ void render_zone_uploads_flush(KlyRenderer *r) {
     uint64_t frame = kly_rhi_frame_index(r->rhi) + 1;
     if (r->upload_frame == frame) return;
     r->upload_frame = frame;
+    render_params_flush(r); /* blocks no zone took: before this frame draws */
+    zone_uploads_submit(r);
+}
+
+void kly_renderer_submit_uploads(KlyRenderer *r) {
+    if (!r) return;
+    render_params_flush(r);
     zone_uploads_submit(r);
 }
 
 void kly_renderer_wait_resident(KlyRenderer *r) {
     if (!r) return;
+    render_params_flush(r);
     zone_uploads_submit(r);
     if (r->upload_last.value) kly_rhi_sync_wait(r->rhi, r->upload_last); /* one queue: covers the earlier ones */
 }
@@ -703,6 +731,18 @@ KlyRenderZone *kly_renderer_zone_create(KlyRenderer *r, const KlyZoneBatch *b, c
     if (r->async_uploads) {
         z->staged = KLY_NEW(ZoneStaging);
         r->collect = z->staged;
+        /* parameter blocks made for it (or before it): copied with it */
+        for (uint32_t i = 0; i < r->pending_params.len; i++) {
+            struct PendingParams *p = &r->pending_params.data[i];
+            uint64_t at = KLY_ALIGN_UP((uint64_t)z->staged->bytes.len, 16ull);
+            kly_vec_resize(&z->staged->bytes, (uint32_t)(at + (uint64_t)p->count * 4));
+            memcpy(z->staged->bytes.data + at, p->words, (size_t)p->count * 4);
+            kly_vec_push(&z->staged->copies, ((ZoneCopy){ p->buffer, at, (uint64_t)p->count * 4 }));
+            kly_free(p->words);
+        }
+        kly_vec_clear(&r->pending_params);
+    } else {
+        render_params_flush(r); /* drawn as soon as it exists */
     }
     z->item_count = b->item_count;
     z->group_count = b->group_count;
