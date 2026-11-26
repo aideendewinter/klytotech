@@ -504,6 +504,24 @@ bool kly_pose_write_channel(KlyRig *rig, KlyPose *pose, const char *path, uint32
 /* Reads a pose channel value (bone local component, morph, slot). */
 bool kly_pose_read_channel(KlyRig *rig, const KlyPose *pose, const char *path, uint32_t index, float *out);
 
+/* ---- a rig setup on a sampled pose -------------------------------------------------------------- */
+
+/* What a setup reads besides the pose: one driver input per variable (in
+ * driver order; NULL = pose values only) and the constraints' environment
+ * (external targets, follow-path splines, the world matrix, captures). */
+typedef struct KlyRigSetupEnv {
+    const KlyDriverInput *inputs;
+    uint32_t input_count;
+    KlyConstraintEnv constraints;
+} KlyRigSetupEnv;
+
+/* Drivers in order (each writes its channel; with a skeleton, model must
+ * hold kly_pose_model(pose) for bone variables), then the constraints;
+ * model stays consistent with the pose. Pure, any thread: Anim.tick and the
+ * editor's pose preview evaluate setups through this one path. */
+void kly_rig_setup_eval(const KlyRigSetup *setup, const KlySkeleton *s, KlyRig *rig, const KlyRigSetupEnv *env,
+                        KlyPose *pose, KlyMat4 *model);
+
 KLY_EXTERN_C_END
 
 #endif

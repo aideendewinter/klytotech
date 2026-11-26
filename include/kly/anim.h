@@ -144,6 +144,10 @@ const KlySkeleton *kly_anim_library_skeleton(const KlyAnimLibrary *lib, uint64_t
 const KlyAnimMesh *kly_anim_library_mesh(const KlyAnimLibrary *lib, uint64_t id);
 const KlySpline *kly_anim_library_spline(const KlyAnimLibrary *lib, uint64_t id);
 const KlyRigSetup *kly_anim_library_setup(const KlyAnimLibrary *lib, uint64_t id);
+/* The .kanim load_dir read a rig setup from (editors write it back there)
+ * and which of the file's `rig` nodes it was (top level first, then those
+ * inside `kanim`, in order); false if it didn't come from a file. */
+bool kly_anim_library_setup_file(const KlyAnimLibrary *lib, uint64_t id, const char **path, uint32_t *ordinal);
 /* The effective clip (source with its layer applied), or the clip as added. */
 const KlyClip *kly_anim_library_clip(const KlyAnimLibrary *lib, uint64_t id);
 /* The clip as added (no layer applied) and its layer, if any. */
@@ -300,6 +304,26 @@ const KlyMat4 *kly_anim_present_models(const KlyAnim *a, KlyEntity e, uint32_t *
  * the rig entity's local space) and its morph weights, after present. */
 const KlyMat4 *kly_anim_palette_of(const KlyAnim *a, KlyEntity mesh_entity, uint32_t *count);
 const float *kly_anim_morphs_of(const KlyAnim *a, KlyEntity mesh_entity, uint32_t *count);
+
+/* A rig setup's inputs as Anim.tick gathers them, for tools evaluating a
+ * rig outside the tick (the editor's pose preview) through
+ * kly_rig_setup_eval: the world matrix (the entity's KlyTransform), the
+ * follow-path splines from the library, the first-evaluation captures
+ * (from its KlyAnimRig when they are the setup's, else NaN; kept across
+ * calls with the same io, so they capture once) and every driver
+ * variable's entity input, read from `ecs` with the tick's own readers
+ * (external targets stay identity, as on a rig nobody set them on).
+ * Main thread. */
+typedef struct KlyRigSetupInputs {
+    KlyMat4 world;
+    KlyVec(KlyDriverInput) inputs;
+    KlyVec(const KlySpline *) splines;
+    KlyVec(float) captured;
+} KlyRigSetupInputs;
+void kly_rig_setup_inputs(KlyEcs *ecs, const KlyAnimLibrary *lib, KlyEntity e, const KlyRigSetup *setup,
+                          KlyRigSetupInputs *io);
+KlyRigSetupEnv kly_rig_setup_inputs_env(const KlyRigSetupInputs *io);
+void kly_rig_setup_inputs_free(KlyRigSetupInputs *io);
 
 /* Driver chains (see the tick placement above): rigs whose driver inputs
  * were cut to break a dependency cycle in the last tick (in the order the

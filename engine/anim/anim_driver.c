@@ -861,3 +861,22 @@ fail:
     kly_rig_setup_free(out);
     return false;
 }
+
+/* ---- a rig setup on a sampled pose ---- */
+
+void kly_rig_setup_eval(const KlyRigSetup *setup, const KlySkeleton *s, KlyRig *rig, const KlyRigSetupEnv *env,
+                        KlyPose *pose, KlyMat4 *model) {
+    if (!setup) return;
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < setup->drivers.len; i++) {
+        double v;
+        const KlyDriver *d = &setup->drivers.data[i];
+        const KlyDriverInput *in = env && env->inputs && k + d->vars.len <= env->input_count ? &env->inputs[k] : NULL;
+        k += d->vars.len;
+        if (kly_driver_eval(d, rig, pose, s ? model : NULL, in, &v)) kly_pose_write_channel(rig, pose, d->path, d->index, (float)v);
+    }
+    if (!s) return;
+    kly_pose_model(s, pose, model);
+    KlyConstraintEnv none = { 0 };
+    kly_constraints_eval(s, setup->constraints.data, setup->constraints.len, env ? &env->constraints : &none, pose, model);
+}

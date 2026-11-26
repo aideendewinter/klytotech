@@ -994,22 +994,12 @@ static void sample_state(KlyAnim *a, RigState *s) {
         if (!isnan(s->morph_override[i])) s->pose.morphs[i] = s->morph_override[i], s->pose.written[s->pose.bone_count + i] = 1;
     if (s->skel) kly_pose_model(s->skel, &s->pose, s->model);
     if (s->setup) {
-        uint32_t k = 0;
-        for (uint32_t i = 0; i < s->setup->drivers.len; i++) {
-            double v;
-            const KlyDriver *d = &s->setup->drivers.data[i];
-            const KlyDriverInput *in = k + d->vars.len <= s->dinput_count ? &s->dinputs[k] : NULL;
-            k += d->vars.len;
-            if (kly_driver_eval(d, s->rig, &s->pose, s->skel ? s->model : NULL, in, &v))
-                kly_pose_write_channel(s->rig, &s->pose, d->path, d->index, (float)v);
-        }
-        if (s->skel) {
-            kly_pose_model(s->skel, &s->pose, s->model);
-            KlyConstraintEnv env = { .targets = s->targets, .target_count = s->target_count, .splines = s->splines,
-                                     .spline_count = s->spline_count, .world = &s->world,
-                                     .captured = s->captured_count ? s->captured : NULL, .captured_count = s->captured_count };
-            kly_constraints_eval(s->skel, s->setup->constraints.data, s->setup->constraints.len, &env, &s->pose, s->model);
-        }
+        KlyRigSetupEnv env = { .inputs = s->dinputs, .input_count = s->dinput_count,
+                               .constraints = { .targets = s->targets, .target_count = s->target_count, .splines = s->splines,
+                                                .spline_count = s->spline_count, .world = &s->world,
+                                                .captured = s->captured_count ? s->captured : NULL,
+                                                .captured_count = s->captured_count } };
+        kly_rig_setup_eval(s->setup, s->skel, s->rig, &env, &s->pose, s->model);
     }
     if (s->fresh) kly_pose_copy(&s->prev, &s->pose);
 }
@@ -1397,6 +1387,77 @@ void kly_anim_tick(KlyAnim *a, float dt) {
     }
     follow_paths(a);
     if (levels > 1) sort_events(a);
+}
+
+/* ---- a setup's inputs outside the tick (editors) ---- */
+
+static bool setup_captures(const KlyRigSetup *setup) {
+    kly_vec_foreach(const KlyConstraint, c, &setup->constraints) if ((c->type == KLY_CON_LIMIT_DISTANCE && c->distance.distance <= 0.0f) ||
+                                                                     (c->type == KLY_CON_STRETCH_TO && c->stretch.rest_length <= 0.0f)) return true;
+    return false;
+}
+
+void kly_rig_setup_inputs(KlyEcs *ecs, const KlyAnimLibrary *lib, KlyEntity e, const KlyRigSetup *setup,
+                          KlyRigSetupInputs *io) {
+    const KlyTransform *t = kly_get(ecs, e, KlyTransform);
+    io->world = t ? kly_transform_matrix(*t) : kly_mat4_identity();
+    kly_vec_clear(&io->inputs);
+    kly_vec_clear(&io->splines);
+    if (!setup) {
+        kly_vec_clear(&io->captured);
+        return;
+    }
+    kly_vec_foreach(const uint64_t, id, &setup->splines) kly_vec_push(&io->splines, kly_anim_library_spline(lib, *id));
+    /* captures: kept across calls (first evaluation), from the rig when they are its setup's */
+    uint32_t nc = setup_captures(setup) ? setup->constraints.len : 0;
+    if (io->captured.len != nc) {
+        const KlyAnimRig *rc = kly_get(ecs, e, KlyAnimRig);
+        bool have = rc && rc->captured_setup == rc->setup && rc->captured.len == nc;
+        kly_vec_resize(&io->captured, nc);
+        for (uint32_t k = 0; k < nc; k++) io->captured.data[k] = have ? rc->captured.data[k] : NAN;
+    }
+    uint32_t n = 0;
+    kly_vec_foreach(const KlyDriver, d, &setup->drivers) n += d->vars.len;
+    if (!n) return;
+    kly_vec_resize(&io->inputs, n);
+    /* the tick's own readers: they use only the ECS and the named-child
+     * query of the system, and the rig state's entity, setup and world */
+    KlyAnim tmp;
+    memset(&tmp, 0, sizeof tmp);
+    tmp.ecs = ecs;
+    KlyQueryDesc q = { 0 };
+    q.terms[0] = (KlyTerm){ (KlyId)KlyName__kly_type, KLY_ACCESS_READ, KLY_OPER_AND };
+    q.terms[1] = (KlyTerm){ kly_pair_wildcard(ChildOf__kly_type), KLY_ACCESS_NONE, KLY_OPER_AND };
+    tmp.q_named = kly_query_new(ecs, &q);
+    RigState rs;
+    memset(&rs, 0, sizeof rs);
+    rs.e = e;
+    rs.setup = setup;
+    rs.world = io->world;
+    rs.dinputs = io->inputs.data;
+    rs.dinput_count = n;
+    rs.dents = (KlyEntity(*)[2])kly_alloc(sizeof(KlyEntity[2]) * n);
+    driver_reads(&tmp, &rs, 0);
+    driver_inputs(&tmp, &rs);
+    kly_free(rs.dents);
+    kly_vec_free(&tmp.reads);
+    kly_query_free(ecs, tmp.q_named);
+}
+
+KlyRigSetupEnv kly_rig_setup_inputs_env(const KlyRigSetupInputs *io) {
+    KlyRigSetupEnv env = { .inputs = io->inputs.data, .input_count = io->inputs.len };
+    env.constraints.splines = io->splines.data;
+    env.constraints.spline_count = io->splines.len;
+    env.constraints.world = &io->world;
+    env.constraints.captured = io->captured.len ? (float *)io->captured.data : NULL;
+    env.constraints.captured_count = io->captured.len;
+    return env;
+}
+
+void kly_rig_setup_inputs_free(KlyRigSetupInputs *io) {
+    kly_vec_free(&io->inputs);
+    kly_vec_free(&io->splines);
+    kly_vec_free(&io->captured);
 }
 
 const KlyEntity *kly_anim_driver_cycles(const KlyAnim *a, uint32_t *count) {
