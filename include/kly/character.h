@@ -526,7 +526,9 @@ void kly_char_base_info(const KlyCharBase *b, KlyCharBaseInfo *out);
  * humanoid convention used by retargeting tools (Hips, Spine, Spine1,
  * Spine2, Neck, Head, LeftShoulder, LeftArm, LeftForeArm, LeftHand,
  * LeftHandThumb1..3, ..., LeftUpLeg, LeftLeg, LeftFoot, LeftToeBase), with
- * Root at the floor, Jaw and LeftEye/RightEye. */
+ * Root at the floor, Jaw and LeftEye/RightEye. A bake's skeleton may add
+ * the hair rig's strand joints after these ("HairStrand<s>_<k>", children
+ * of Head; KlyCharBake.strands). */
 uint32_t kly_char_joint_count(void);
 const char *kly_char_joint_name(uint32_t joint);
 int32_t kly_char_joint_parent(uint32_t joint);
@@ -581,10 +583,32 @@ typedef struct KlyCharTexture {
  * -1 = none). desc.base_color_texture is KLY_BINDLESS_NONE: the uploader
  * sets it from the uploaded texture. */
 typedef struct KlyCharMaterial {
-    const char *name;          /* "skin", "eyes", "mouth", "hair", "garment.pants", ... */
+    const char *name;          /* "skin", "eyes", "mouth", "hair", "hair.cards", "garment.pants", ... */
     KlyMaterialDesc desc;
     int32_t texture;
 } KlyCharMaterial;
+
+/* A strand of the hair rig (long styles): joints [first_joint,
+ * first_joint + joint_count), each the parent of the next, the first a
+ * child of Head. The runtime simulates them (kly/char_anim.h). */
+typedef struct KlyCharStrand {
+    uint32_t first_joint, joint_count;
+    float radius;              /* the strand's thickness against colliders */
+} KlyCharStrand;
+
+typedef enum KlyCharColliderKind {
+    KLY_CHAR_COLLIDER_HAIR, /* head, neck, shoulders, upper back: what hair rests on */
+    KLY_CHAR_COLLIDER_LEG,  /* thigh or shin, inner radius (leg contact) */
+} KlyCharColliderKind;
+
+/* A round cone of the body measured on the bake, moving with `joint`:
+ * from a (radius ra) to b (radius rb), bake space at rest. */
+typedef struct KlyCharCollider {
+    uint32_t kind;             /* KlyCharColliderKind */
+    int32_t joint;
+    KlyVec3 a, b;
+    float ra, rb;
+} KlyCharCollider;
 
 typedef struct KlyCharBake {
     uint32_t vertex_count;
@@ -605,6 +629,10 @@ typedef struct KlyCharBake {
     uint32_t material_count;
     const KlyCharTexture *textures;
     uint32_t texture_count;
+    const KlyCharStrand *strands; /* hair rig (joints after the standard skeleton) */
+    uint32_t strand_count;
+    const KlyCharCollider *colliders;
+    uint32_t collider_count;
     KlyAabb bounds;
     bool anatomy;                 /* anatomy detail was baked */
     bool chest_form;              /* chest form was applied */

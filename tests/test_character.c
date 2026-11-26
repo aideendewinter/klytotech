@@ -6,6 +6,7 @@
 #include "kly_test.h"
 #include "character/character_internal.h"
 #include "character_gallery.h"
+#include "kly/anim_chain.h"
 #include "kly/character.h"
 #include "kly/mem.h"
 #include "kly/rng.h"
@@ -1412,6 +1413,202 @@ KLY_TEST(character_expression_normals_follow_each_face) {
     }
     KLY_EXPECT(worst_mean < 0.35f);
 }
+/* ---- hair cards and the strand rig ---- */
+
+/* Fraction of texels at or above the alpha cut-off in mip level `level`. */
+static float alpha_coverage(const KlyCharTexture *t, uint32_t level) {
+    uint64_t off = 0;
+    uint32_t w = t->width, h = t->height;
+    for (uint32_t m = 0; m < level; ++m) {
+        off += (uint64_t)w * h * 4;
+        w = w > 1 ? w / 2 : 1;
+        h = h > 1 ? h / 2 : 1;
+    }
+    uint32_t c = 0;
+    for (uint32_t i = 0; i < w * h; ++i) c += t->pixels[off + 4 * i + 3] >= 128;
+    return (float)c / (float)(w * h);
+}
+
+KLY_TEST(character_hair_cards_and_strand_rig) {
+    KlyCharBaker *bk = kly_char_baker_create(shared_base()), *fresh = kly_char_baker_create(shared_base());
+    KlyCharBakeOptions o = bake_opts(true);
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.hair.style = KLY_CHAR_HAIR_LONG;
+    c.hair.length = 0.9f;
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.4f, 0.5f, 0.6f));
+    kly_char_baker_update(bk, &c, &o);
+    const KlyCharBake *r = kly_char_baker_result(bk);
+    check_bake(r);
+    /* cards: alpha-tested, two-sided, sampling the strand texture */
+    int32_t cards = kly_char_bake_find_material(r, "hair.cards");
+    KLY_REQUIRE(cards >= 0);
+    const KlyCharMaterial *cm = &r->materials[cards];
+    KLY_EXPECT((cm->desc.flags & KLY_RENDER_MATERIAL_ALPHA_MASK) && (cm->desc.flags & KLY_RENDER_MATERIAL_DOUBLE_SIDED));
+    KLY_REQUIRE(cm->texture >= 0 && (uint32_t)cm->texture < r->texture_count);
+    const KlyCharTexture *t = &r->textures[cm->texture];
+    KLY_EXPECT_STR(t->name, "hair");
+    float cov0 = alpha_coverage(t, 0);
+    KLY_EXPECT(cov0 > 0.2f && cov0 < 0.8f);
+    for (uint32_t m = 1; m + 3 < t->mip_count; ++m) {
+        float cv = alpha_coverage(t, m);
+        KLY_EXPECT(fabsf(cv - cov0) < 0.15f * cov0 + 0.02f);
+    }
+    /* the rig: strands of chained joints under Head */
+    KLY_EXPECT(r->strand_count >= 4);
+    KLY_EXPECT_EQ_INT(r->joint_count, J_COUNT + r->strand_count * 4);
+    for (uint32_t s = 0; s < r->strand_count; ++s) {
+        const KlyCharStrand *st = &r->strands[s];
+        KLY_EXPECT_EQ_INT(r->joints_desc[st->first_joint].parent, J_HEAD);
+        for (uint32_t k = 1; k < st->joint_count; ++k)
+            KLY_EXPECT_EQ_INT(r->joints_desc[st->first_joint + k].parent, (int32_t)(st->first_joint + k - 1));
+        /* the strand hangs down from the head and rests outside the colliders */
+        const KlyCharJoint *last = &r->joints_desc[st->first_joint + st->joint_count - 1];
+        KLY_EXPECT(last->position.y < r->joints_desc[st->first_joint].position.y);
+        for (uint32_t k = 0; k < st->joint_count; ++k) {
+            KlyVec3 p = r->joints_desc[st->first_joint + k].position;
+            for (uint32_t ci = 0; ci < r->collider_count; ++ci) {
+                const KlyCharCollider *cc = &r->colliders[ci];
+                if (cc->kind != KLY_CHAR_COLLIDER_HAIR || k == 0) continue;
+                KlyChainCollider kc = { cc->a, cc->b, cc->ra, cc->rb };
+                KLY_EXPECT(kly_chain_collider_distance(&kc, p, NULL) > -0.001f);
+            }
+        }
+    }
+    /* card vertices follow the rig, never the body */
+    uint32_t card_verts = 0, off_rig = 0;
+    for (uint32_t s = 0; s < r->submesh_count; ++s) {
+        if ((int32_t)r->submeshes[s].material != cards) continue;
+        for (uint32_t i = r->submeshes[s].first_index; i < r->submeshes[s].first_index + r->submeshes[s].index_count; ++i) {
+            uint32_t v = r->indices[i];
+            card_verts++;
+            for (int k = 0; k < 4; ++k)
+                if (r->weights[v][k] > 0 && r->joints[v][k] < J_COUNT) off_rig++;
+        }
+    }
+    KLY_EXPECT(card_verts > 500 && off_rig == 0);
+    /* colliders: head, neck, shoulders, back and the four leg segments */
+    uint32_t hair_c = 0, leg_c = 0;
+    for (uint32_t ci = 0; ci < r->collider_count; ++ci) {
+        hair_c += r->colliders[ci].kind == KLY_CHAR_COLLIDER_HAIR;
+        leg_c += r->colliders[ci].kind == KLY_CHAR_COLLIDER_LEG;
+        KLY_EXPECT(r->colliders[ci].ra > 0.01f && r->colliders[ci].rb > 0.01f && r->colliders[ci].ra < 0.2f);
+    }
+    KLY_EXPECT(hair_c >= 4 && leg_c == 4);
+    /* the same bytes as a fresh bake */
+    kly_char_baker_update(fresh, &c, &o);
+    KLY_EXPECT_EQ_U64(kly_char_bake_hash(r), kly_char_bake_hash(kly_char_baker_result(fresh)));
+    /* braids stay geometry (tubes) on the rig; short hair has no rig or cards */
+    c.hair.style = KLY_CHAR_HAIR_BRAIDS;
+    kly_char_baker_update(bk, &c, &o);
+    r = kly_char_baker_result(bk);
+    check_bake(r);
+    KLY_EXPECT_EQ_INT(r->strand_count, 2);
+    KLY_EXPECT(kly_char_bake_find_material(r, "hair.cards") < 0);
+    /* a ponytail: one strand, crossed cards around it */
+    c.hair.style = KLY_CHAR_HAIR_PONYTAIL;
+    kly_char_baker_update(bk, &c, &o);
+    r = kly_char_baker_result(bk);
+    check_bake(r);
+    KLY_EXPECT_EQ_INT(r->strand_count, 1);
+    KLY_EXPECT(kly_char_bake_find_material(r, "hair.cards") >= 0);
+    c.hair.style = KLY_CHAR_HAIR_SHORT;
+    kly_char_baker_update(bk, &c, &o);
+    r = kly_char_baker_result(bk);
+    KLY_EXPECT_EQ_INT(r->strand_count, 0);
+    KLY_EXPECT_EQ_INT(r->joint_count, J_COUNT);
+    KLY_EXPECT(kly_char_bake_find_material(r, "hair.cards") < 0 && r->texture_count == 2);
+    /* every gallery body with a strand style gets its strands (a child too) */
+    static const int with_strands[3] = { 1, 3, 4 };
+    KlyCharBakeOptions oy = o;
+    oy.gates.young_ages = true;
+    for (int k = 0; k < 3; ++k) {
+        KlyCharacter gc;
+        gallery_character(with_strands[k], &gc);
+        kly_char_baker_update(bk, &gc, &oy);
+        KLY_EXPECT(kly_char_baker_result(bk)->strand_count > 0);
+        kly_char_fini(&gc);
+    }
+    fprintf(stderr, "    note: long hair: %u card vertices, alpha coverage %.0f%%, %u colliders\n", card_verts, 100.0 * cov0,
+            r->collider_count);
+    kly_char_fini(&c);
+    kly_char_baker_destroy(bk);
+    kly_char_baker_destroy(fresh);
+}
+
+/* Deepest garment vertex inside the skin in the crotch and under the arms
+ * (positions: the bake's or morphed ones; metres, 0 = none inside). */
+static float crease_penetration(const KlyCharBake *r, const KlyVec3 *pos, uint32_t *checked) {
+    KlyCharBake m = *r;
+    m.positions = pos;
+    SkinGrid g;
+    skin_grid(&g, &m, kly_char_bake_find_material(&m, "skin"));
+    int32_t skin_mats[2] = { kly_char_bake_find_material(&m, "skin"), kly_char_bake_find_material(&m, "mouth") };
+    KlyVec3 hips = r->joints_desc[J_HIPS].position, knee = r->joints_desc[J_LEG_L].position, arm = r->joints_desc[J_ARM_L].position;
+    float worst = 0;
+    for (uint32_t s = 0; s < m.submesh_count; ++s) {
+        if (strncmp(m.materials[m.submeshes[s].material].name, "garment.", 8)) continue;
+        for (uint32_t i = m.submeshes[s].first_index; i < m.submeshes[s].first_index + m.submeshes[s].index_count; i += 3) {
+            KlyVec3 q = pos[m.indices[i]];
+            bool crotch = fabsf(q.x) < 0.06f && q.y < hips.y && q.y > knee.y;
+            bool pit = fabsf(fabsf(q.x) - fabsf(arm.x)) < 0.07f && q.y < arm.y + 0.02f && q.y > arm.y - 0.14f;
+            if (!crotch && !pit) continue;
+            float d = fabsf(skin_distance(&g, q));
+            if (d < 0.03f && inside_skin(&m, skin_mats, 2, q)) worst = fmaxf(worst, d);
+            (*checked)++;
+        }
+    }
+    kly_map_free(&g.cells);
+    kly_vec_free(&g.list);
+    return worst;
+}
+
+/* Live shape morphs at full weight keep garments out of the body in the
+ * creases (crotch, armpits) like a re-bake of the same body: the push-out
+ * against the displaced body, the legs' contact and the turn of each
+ * binding's frame go into the targets. */
+KLY_TEST(character_live_morph_creases) {
+    KlyCharBakeOptions o = bake_opts(false);
+    float worst_live = 0, worst_bake = 0;
+    uint32_t checked = 0;
+    for (int k = 0; k < 6; ++k) {
+        KlyCharacter c;
+        kly_char_init(&c);
+        c.hair.style = KLY_CHAR_HAIR_BALD;
+        kly_char_add_garment(&c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.4f, 0.5f, 0.6f));
+        kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.2f, 0.2f, 0.3f));
+        float wl0 = worst_live, wb0 = worst_bake;
+        switch (k) {
+        case 0: c.shape.fat = 1.0f; break;
+        case 1: c.shape.muscle = 1.0f; break;
+        case 2: c.shape.fat_arms = 1.0f; c.shape.chest_width = 1.0f; break;
+        case 3: c.anatomy.chest_size = 1.0f; break; /* into the sleeves: 2.6 mm deep without the correctives */
+        case 4: c.shape.fat_hips = 1.0f; c.shape.fat_abdomen = 1.0f; break;
+        default: c.shape.fat_thighs = 0.3f; c.shape.waist_width = 1.0f; break;
+        }
+        KlyCharBaker *ra = kly_char_baker_create(shared_base()), *rb = kly_char_baker_create(shared_base());
+        kly_char_baker_update(ra, &c, &o);
+        c.live_morphs = true;
+        kly_char_baker_update(rb, &c, &o);
+        const KlyCharBake *a = kly_char_baker_result(ra), *b = kly_char_baker_result(rb);
+        KLY_REQUIRE(a->vertex_count == b->vertex_count);
+        KlyVec3 *p = kly_alloc(sizeof(KlyVec3) * b->vertex_count);
+        kly_char_bake_apply_morphs(b, NULL, p);
+        worst_live = crease_penetration(b, p, &checked);
+        worst_bake = crease_penetration(a, a->positions, &checked);
+        /* no deeper than the re-bake of the same body */
+        KLY_EXPECT(worst_live < worst_bake + 0.001f);
+        worst_live = fmaxf(worst_live, wl0), worst_bake = fmaxf(worst_bake, wb0);
+        kly_free(p);
+        kly_char_baker_destroy(ra);
+        kly_char_baker_destroy(rb);
+        kly_char_fini(&c);
+    }
+    fprintf(stderr, "    note: garments in creases (%u checks): deepest inside the skin %.2f mm live, %.2f mm re-baked\n", checked,
+            worst_live * 1000, worst_bake * 1000);
+    KLY_EXPECT(checked > 500);
+}
+
 /* ---- performance ---- */
 
 KLY_TEST(character_bake_timings) {

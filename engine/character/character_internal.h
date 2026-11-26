@@ -314,7 +314,7 @@ enum { EXPR_JAW_FORWARD = 14, EXPR_JAW_LEFT = 15, EXPR_JAW_RIGHT = 16, EXPR_JAW_
 
 /* Material slots; the bake emits the used ones in this order. */
 enum {
-    MAT_SKIN, MAT_INNER, MAT_EYES, MAT_TEETH, MAT_TONGUE, MAT_HAIR, MAT_GLASSES_FRAME, MAT_GLASSES_LENS,
+    MAT_SKIN, MAT_INNER, MAT_EYES, MAT_TEETH, MAT_TONGUE, MAT_HAIR, MAT_HAIR_CARDS, MAT_GLASSES_FRAME, MAT_GLASSES_LENS,
     MAT_HEARING, MAT_PROSTHETIC, /* + limb (4) */
     MAT_GARMENT = MAT_PROSTHETIC + KLY_CHAR_LIMB_COUNT, /* + garment kind */
     MAT_COUNT = MAT_GARMENT + KLY_CHAR_GARMENT_COUNT
@@ -336,7 +336,9 @@ typedef struct CharBind {
     KlyVec3 off;
 } CharBind;
 
-typedef enum PartKind { PART_RIGID, PART_BOUND, PART_JAW, PART_TONGUE } PartKind;
+/* PART_STRAND: skinned to the hair rig; follows morphs by its guide's root
+ * binding (bind), never pushed out of the body. */
+typedef enum PartKind { PART_RIGID, PART_BOUND, PART_JAW, PART_TONGUE, PART_STRAND } PartKind;
 
 typedef struct CharPart {
     uint8_t material, kind;
@@ -347,6 +349,7 @@ typedef struct CharPart {
     KlyVec(CharSkinW) skin;
     KlyVec(uint32_t) tri;
     KlyVec(CharBind) bind; /* PART_BOUND: one per vertex */
+    KlyVec(uint8_t) pushed; /* PART_BOUND: the push-out moved this vertex */
 } CharPart;
 
 typedef KlyVec(CharPart) CharPartVec;
@@ -407,6 +410,57 @@ typedef struct PushCache {
 void push_cache_free(PushCache *c);
 /* Pushes bound part vertices out of the body (min_gap); cache may be NULL. */
 void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed, PushCache *cache);
+
+/* The push-out against a body displaced by a morph target (live shape
+ * correctives): welded deltas dw where in_s, normal deltas dn where in_r,
+ * no vertex moving further than reach. */
+typedef struct MorphDisp {
+    const KlyVec3 *dw, *dn;
+    const uint8_t *in_s, *in_r; /* NULL: the rest body */
+    float reach;
+} MorphDisp;
+typedef struct CreaseGrid CreaseGrid;
+CreaseGrid *crease_grid_create(const CharBase *b, const KlyVec3 *p, const uint8_t *removed);
+void crease_grid_free(CreaseGrid *c);
+KlyVec3 crease_push(const CreaseGrid *cg, const CharPose *ps, const MorphDisp *md, const CharBind *bd, float gap0, KlyVec3 p);
+
+/* ---- hair rig (char_hair.c) ---- */
+
+#define HAIR_PTS 13  /* points along a guide and a strip */
+#define HAIR_STEP 3  /* points per bone */
+#define HAIR_BONES 4 /* bones per guide: heads at points 0, 3, 6, 9; the last tip at 12 */
+enum { HAIR_CARD, HAIR_TUBE };
+typedef struct HairGuide {
+    KlyVec3 p[HAIR_PTS]; /* template */
+    CharBind root;       /* the root on the template's scalp */
+} HairGuide;
+typedef struct HairStrip {
+    uint8_t kind, g0, g1, sides; /* HAIR_CARD / HAIR_TUBE; guides followed; tube sides */
+    float wg;                    /* share of g1 */
+    float flatten, twist;        /* tube flattening; card turn about the strand */
+    KlyVec3 flat;
+    KlyVec3 off[HAIR_PTS];       /* template offset from the blended guide */
+    float width[HAIR_PTS];       /* card half width / tube radius (template metres) */
+    float u0, u1;                /* card texture columns */
+} HairStrip;
+typedef struct HairRig {
+    KlyVec(HairGuide) guides;
+    KlyVec(HairStrip) strips;
+    float radius;                /* strand thickness against the colliders */
+} HairRig;
+typedef struct HairJoint {
+    KlyVec3 pos, tail;
+    int32_t parent;
+} HairJoint;
+void hair_rig_free(HairRig *r);
+bool hair_rig_build(const CharBase *b, const KlyCharHair *h, HairRig *out);
+/* Guides on the posed body (joints: guides * HAIR_BONES), strips appended
+ * to parts (cards, tubes) skinned to joints from first_joint. */
+void hair_rig_eval(const HairRig *rig, const CharPose *ps, const KlyCharCollider *cols, uint32_t ncols, uint32_t first_joint,
+                   HairJoint *joints, CharPartVec *parts);
+/* The body's colliders on a posed body; vpart: part per welded vertex. */
+uint32_t body_colliders(const CharBase *b, const CharPose *ps, const uint8_t *vpart, KlyCharCollider *out, uint32_t cap);
+void hair_texture(KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips);
 
 /* Parts made at bake time from the pose. */
 void parts_eyes(const CharPose *ps, CharPartVec *out);

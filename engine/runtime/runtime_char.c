@@ -56,9 +56,11 @@ typedef struct RtCharSlot {
     uint8_t rest;              /* KlyCharRest of the skeleton and mesh last built */
     KlyCharProxy *proxy;       /* the stand-in while the base is generated */
     const KlyCharBake *proxy_bake; /* set while the stand-in is what is (to be) applied */
-    uint64_t tex_guid[2];
+    uint64_t tex_guid[3];
     uint32_t tex_count;
     uint64_t slots_hash;       /* KlyCharacterMaterials applied last */
+    KlyCharSecondary *sec;     /* legs and hair on the applied bake */
+    uint64_t sec_hash;         /* applied_hash it was built for */
 } RtCharSlot;
 
 struct RtChar {
@@ -230,6 +232,7 @@ static void slot_free(KlyRuntime *rt, RtCharSlot *s) {
     release_textures(rt, s);
     kly_char_baker_destroy(s->baker);
     kly_char_proxy_destroy(s->proxy);
+    kly_char_secondary_destroy(s->sec);
     kly_char_fini(&s->want);
     kly_anim_mesh_destroy(s->mesh);
     kly_skeleton_destroy(s->skel);
@@ -292,10 +295,10 @@ static void apply_materials(KlyRuntime *rt, RtChar *c, RtCharSlot *s, const KlyC
     KlyRenderer *r = kly_runtime_renderer(rt);
     KlyMaterialDesc mats[64];
     uint32_t n = b->material_count < 64 ? b->material_count : 64;
-    uint32_t tex[2] = { KLY_BINDLESS_NONE, KLY_BINDLESS_NONE };
+    uint32_t tex[3] = { KLY_BINDLESS_NONE, KLY_BINDLESS_NONE, KLY_BINDLESS_NONE };
     if (r) {
         release_textures(rt, s);
-        for (uint32_t t = 0; t < b->texture_count && t < 2; ++t) {
+        for (uint32_t t = 0; t < b->texture_count && t < 3; ++t) {
             uint64_t guid = kly_hash_combine(lib_id(s, b->textures[t].name), b->textures[t].hash) | 1u;
             tex[t] = upload_texture(r, &b->textures[t], guid);
             s->tex_guid[s->tex_count++] = guid;
@@ -305,7 +308,7 @@ static void apply_materials(KlyRuntime *rt, RtChar *c, RtCharSlot *s, const KlyC
     for (uint32_t m = 0; m < n; ++m) {
         mats[m] = b->materials[m].desc;
         int32_t t = b->materials[m].texture;
-        if (t >= 0 && t < 2) mats[m].base_color_texture = tex[t];
+        if (t >= 0 && t < 3) mats[m].base_color_texture = tex[t];
         if (mats[m].base_color_texture == KLY_BINDLESS_NONE && t >= 0) mats[m].base_color = kly_v4(0.75f, 0.6f, 0.5f, 1);
     }
     rt_anim_set_materials(rt, lib_id(s, "char.mesh"), mats, n, s->tex_guid, s->tex_count);
@@ -352,6 +355,39 @@ void rt_char_apply(KlyRuntime *rt) {
     if (!any) return;
     if (rt->jobs) kly_job_wait(rt->jobs, &c->counter);
     kly_vec_foreach(RtCharSlot *, sp, &c->slots) if ((*sp)->busy && (*sp)->ready) apply(rt, c, *sp);
+}
+
+/* ---- secondary motion (main thread, after the ECS phases) ---- */
+
+void rt_char_secondary(KlyRuntime *rt) {
+    RtChar *c = rt->char_bakes;
+    KlyAnim *anim = kly_runtime_anim(rt);
+    if (!c || !anim) return;
+    KlyMat4 local[KLY_CHAR_JOINT_MAX], orig[KLY_CHAR_JOINT_MAX];
+    kly_vec_foreach(RtCharSlot *, sp, &c->slots) {
+        RtCharSlot *s = *sp;
+        if (!s->applied_hash || s->proxy_bake || !s->baker || !kly_entity_alive(rt->ecs, s->e)) continue;
+        /* built from the applied bake; while the next one bakes (on a job
+         * that owns the baker) the rig still plays this one */
+        if (!s->busy && s->sec_hash != s->applied_hash) {
+            const KlyCharBake *b = kly_char_baker_result(s->baker);
+            kly_char_secondary_destroy(s->sec);
+            s->sec = b ? kly_char_secondary_create(b, (KlyCharRest)s->rest, NULL) : NULL;
+            s->sec_hash = s->applied_hash;
+        }
+        if (!s->sec) continue;
+        uint32_t n;
+        const KlyMat4 *m = kly_anim_bone_models(anim, s->e, &n);
+        if (!m || n > KLY_CHAR_JOINT_MAX) continue;
+        memcpy(local, m, sizeof(KlyMat4) * n);
+        memcpy(orig, m, sizeof(KlyMat4) * n);
+        const KlyTransform *t = kly_get(rt->ecs, s->e, KlyTransform);
+        KlyMat4 world = t ? kly_transform_matrix(*t) : kly_mat4_identity();
+        if (!kly_char_secondary_step(s->sec, local, n, world, rt->dt)) continue;
+        /* parents first: each set recomputes the bones below, then they get theirs */
+        for (uint32_t j = 0; j < n; ++j)
+            if (memcmp(&local[j], &orig[j], sizeof(KlyMat4)) != 0) kly_anim_set_bone_model(anim, s->e, j, local[j]);
+    }
 }
 
 /* ---- scheduling (main thread, tick end) ---- */

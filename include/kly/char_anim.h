@@ -101,7 +101,7 @@ KlySkeleton *kly_char_bake_skeleton(const KlyCharBake *b);
 KlySkeleton *kly_char_bake_skeleton_ex(const KlyCharBake *b, KlyCharRest rest);
 /* Bone descriptors of a bake (KLY_CHAR_JOINT_MAX entries max; names point
  * into static tables). Returns the count. */
-#define KLY_CHAR_JOINT_MAX 64u
+#define KLY_CHAR_JOINT_MAX 128u
 uint32_t kly_char_bake_bones(const KlyCharBake *b, KlyBoneDesc *out, uint32_t cap);
 uint32_t kly_char_bake_bones_ex(const KlyCharBake *b, KlyCharRest rest, KlyBoneDesc *out, uint32_t cap);
 /* A joint's rest rotation in the bake's frame (+Z forward): identity for
@@ -114,6 +114,43 @@ KlyAnimMesh *kly_char_bake_anim_mesh_ex(const KlyCharBake *b, const char *name, 
 /* Morph weights of a bake in its KlyAnimMesh order (expressions 0, live
  * shape targets at their current weight); morph_count entries. */
 void kly_char_bake_morph_weights(const KlyCharBake *b, float *out);
+
+/* ---- secondary motion: the strand rig and leg contact ----
+ *
+ * Runs on a posed skeleton, after animation, in simulation ticks (the
+ * runtime does it for every character entity; KlyRuntime docs):
+ * - Legs: thighs and shins are round cones with the inner radii the bake
+ *   measured (KlyCharCollider kind LEG; the legs just touch at rest). When
+ *   a pose crosses the legs, each overlapping pair is pushed apart by
+ *   turning the legs about the hip (thigh) or knee (shin), half each, the
+ *   bones below following. Deterministic, a pure function of the pose.
+ * - Hair: each strand (KlyCharStrand) is a verlet chain (kly/anim_chain.h)
+ *   in world space, hanging from the head with gravity, damping and a pull
+ *   back to its styled shape, kept out of the body's hair capsules (head,
+ *   neck, shoulders, upper back, moved by their bones); its bones are then
+ *   turned onto the simulated points. The state lives in the
+ *   KlyCharSecondary (not in saves: hair starts at rest after a load).
+ * `models` are the skeleton's bone model matrices (kly_char_bake_skeleton
+ * order: bone = joint index), changed in place; `world` the entity's
+ * transform. Bakes without strands or leg colliders skip those parts. */
+typedef struct KlyCharSecondary KlyCharSecondary;
+typedef struct KlyCharSecondaryDesc {
+    bool no_hair, no_legs;
+    float gravity;   /* m/s^2, 0 = 9.81 */
+    float damping;   /* 0..1 per step, 0 = 0.12 */
+    float stiffness; /* pull to the styled shape per step, 0 = 0.06 */
+    float leg_allow; /* overlap the legs may keep (soft contact), metres; 0 = 2 mm */
+} KlyCharSecondaryDesc;
+enum { KLY_CHAR_SECONDARY_LEGS = 1u << 0, KLY_CHAR_SECONDARY_HAIR = 1u << 1 };
+KlyCharSecondary *kly_char_secondary_create(const KlyCharBake *b, KlyCharRest rest, const KlyCharSecondaryDesc *desc);
+void kly_char_secondary_destroy(KlyCharSecondary *s);
+/* The next step puts the hair at rest on the current pose. */
+void kly_char_secondary_reset(KlyCharSecondary *s);
+uint32_t kly_char_secondary_strands(const KlyCharSecondary *s);
+/* One tick (dt seconds). Returns KLY_CHAR_SECONDARY_* for what it moved. */
+uint32_t kly_char_secondary_step(KlyCharSecondary *s, KlyMat4 *models, uint32_t bone_count, KlyMat4 world, float dt);
+/* Deepest overlap of the two legs' cones in a pose (metres, 0 = apart). */
+float kly_char_leg_overlap(const KlyCharSecondary *s, const KlyMat4 *models, uint32_t bone_count);
 
 /* ---- retargeting ---- */
 
