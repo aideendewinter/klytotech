@@ -1021,6 +1021,243 @@ KLY_TEST(character_limb_differences_stay_watertight) {
     kly_char_baker_destroy(bk);
 }
 
+/* ---- FACS expressions on the template ---- */
+
+/* Dense deltas of a sum of expression targets (weights by name). */
+static void expr_deltas(const CharBase *b, const char *const *names, const float *w, int n, KlyVec3 *out) {
+    memset(out, 0, sizeof(KlyVec3) * b->nv);
+    for (int k = 0; k < n; ++k)
+        for (uint32_t t = 0; t < b->nt; ++t) {
+            const CharTarget *tg = &b->targets[t];
+            if (tg->kind != TK_EXPRESSION || strcmp(tg->name, names[k])) continue;
+            for (uint32_t i = 0; i < tg->count; ++i) {
+                uint32_t v = b->t_idx.data[tg->first + i];
+                out[v] = kly_v3_add(out[v], kly_v3_scale(b->t_d.data[tg->first + i], w[k]));
+            }
+        }
+}
+
+static const CharTarget *expr_target(const CharBase *b, const char *name) {
+    for (uint32_t t = 0; t < b->nt; ++t)
+        if (b->targets[t].kind == TK_EXPRESSION && !strcmp(b->targets[t].name, name)) return &b->targets[t];
+    return NULL;
+}
+
+static uint16_t *vertex_flags(const CharBase *b) {
+    uint16_t *fl = kly_calloc(b->nv, sizeof(uint16_t));
+    for (uint32_t f = 0; f < b->nf; ++f)
+        for (int k = 0; k < 4; ++k) fl[b->quads[4 * f + k]] |= b->ftag[f].flags;
+    return fl;
+}
+
+/* Worst crossing (metres, > 0 = through) of one lip through the other: each
+ * lip vertex against the other lip's seam, a polyline through the lowest
+ * upper-lip (highest lower-lip) point of each 0.5 mm column. */
+static void lip_line(const CharBase *b, const uint16_t *fl, const KlyVec3 *d, bool upper, float *env, int nb) {
+    for (int i = 0; i < nb; ++i) env[i] = upper ? 1e9f : -1e9f;
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        bool up = (fl[v] & FL_LIP_UPPER) && !(fl[v] & FL_LIP_LOWER), lo = (fl[v] & FL_LIP_LOWER) && !(fl[v] & FL_LIP_UPPER);
+        if (upper ? !up : !lo) continue;
+        KlyVec3 p = kly_v3_add(b->v0[v], d[v]);
+        int c = (int)floorf((p.x + 0.05f) / 0.0005f);
+        if (c >= 0 && c < nb) env[c] = upper ? fminf(env[c], p.y) : fmaxf(env[c], p.y);
+    }
+    int last = -1;
+    for (int i = 0; i < nb; ++i) {
+        if (upper ? env[i] > 1e8f : env[i] < -1e8f) continue;
+        if (last >= 0)
+            for (int k = last + 1; k < i; ++k) env[k] = env[last] + (env[i] - env[last]) * (float)(k - last) / (float)(i - last);
+        last = i;
+    }
+}
+
+static float lip_overlap(const CharBase *b, const uint16_t *fl, const KlyVec3 *d) {
+    const CharBody *bd = &b->body0;
+    float half = 0.85f * (bd->land[L_MOUTH_L].x - bd->land[L_MOUTH].x);
+    enum { NB = 200 };
+    float up[NB], lo[NB], worst = -1e9f;
+    lip_line(b, fl, d, true, up, NB);
+    lip_line(b, fl, d, false, lo, NB);
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        bool u = (fl[v] & FL_LIP_UPPER) && !(fl[v] & FL_LIP_LOWER), l = (fl[v] & FL_LIP_LOWER) && !(fl[v] & FL_LIP_UPPER);
+        if ((!u && !l) || fabsf(b->v0[v].x) > half) continue;
+        KlyVec3 p = kly_v3_add(b->v0[v], d[v]);
+        int c = (int)floorf((p.x + 0.05f) / 0.0005f);
+        if (c < 0 || c >= NB) continue;
+        float other = u ? lo[c] : up[c];
+        if (fabsf(other) > 1e8f) continue;
+        worst = fmaxf(worst, u ? other - p.y : p.y - other);
+    }
+    return worst;
+}
+
+/* Same for the left eye's lids (upper below lower), and the closest any lid
+ * vertex comes to the eyeball centre in eye radii. */
+static float lid_overlap(const CharBase *b, const uint16_t *fl, const KlyVec3 *d, float *closest) {
+    const CharBody *bd = &b->body0;
+    KlyVec3 e = bd->joint[J_EYE_L];
+    float r = bd->eye_radius;
+    enum { NB = 24 };
+    float lo_max[NB], up_min[NB];
+    for (int i = 0; i < NB; ++i) lo_max[i] = -1e9f, up_min[i] = 1e9f;
+    *closest = 1e9f;
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        bool up = (fl[v] & FL_LID_UPPER) && !(fl[v] & FL_LID_LOWER), lo = (fl[v] & FL_LID_LOWER) && !(fl[v] & FL_LID_UPPER);
+        if ((!up && !lo) || b->v0[v].x <= 0) continue;
+        KlyVec3 p = kly_v3_add(b->v0[v], d[v]), q = kly_v3_sub(p, e);
+        if (kly_v3_len(kly_v3_sub(b->v0[v], e)) > 1.6f * r || q.z < 0) continue;
+        *closest = fminf(*closest, kly_v3_len(q) / r);
+        if (fabsf(q.x) > 0.75f * r) continue; /* the corners, where the lids meet */
+        int bin = (int)floorf((q.x / r + 0.75f) / 1.5f * NB);
+        if (bin < 0 || bin >= NB) continue;
+        if (up) up_min[bin] = fminf(up_min[bin], p.y);
+        else lo_max[bin] = fmaxf(lo_max[bin], p.y);
+    }
+    float worst = -1e9f;
+    for (int i = 0; i < NB; ++i)
+        if (up_min[i] < 1e8f && lo_max[i] > -1e8f) worst = fmaxf(worst, lo_max[i] - up_min[i]);
+    return worst;
+}
+
+typedef struct ExprCombo {
+    const char *n[2];
+    float w[2];
+} ExprCombo;
+
+KLY_TEST(character_expressions_facs) {
+    const CharBase *b = (const CharBase *)shared_base();
+    const CharBody *bd = &b->body0;
+    uint16_t *fl = vertex_flags(b);
+    KlyVec3 *d = kly_alloc(sizeof(KlyVec3) * b->nv), *d2 = kly_alloc(sizeof(KlyVec3) * b->nv);
+    uint32_t head = 0;
+    for (uint32_t f = 0; f < b->nf; ++f) head += b->ftag[f].part == G_HEAD; /* faces ~ vertices on a quad mesh */
+    float er = bd->eye_radius;
+    KlyVec3 eye = bd->joint[J_EYE_L];
+    uint32_t worst_count = 0;
+    const char *worst_name = "";
+    const float one = 1.0f;
+    for (uint32_t e = 0; e < KLY_CHAR_EXPRESSION_COUNT; ++e) {
+        const char *name = kly_char_expression_name(e);
+        const CharTarget *t = expr_target(b, name);
+        KLY_REQUIRE(t != NULL);
+        KLY_EXPECT(t->count > 0);
+        if (t->count > worst_count) worst_count = t->count, worst_name = name;
+        expr_deltas(b, &name, &one, 1, d);
+        /* symmetry: a Left shape mirrors its Right one exactly; a shape with
+         * no side is its own mirror */
+        size_t len = strlen(name);
+        bool left = len > 4 && !strcmp(name + len - 4, "Left"), right = len > 5 && !strcmp(name + len - 5, "Right");
+        float asym = 0;
+        if (left) {
+            char other[64];
+            snprintf(other, sizeof other, "%.*sRight", (int)(len - 4), name);
+            const char *on = other;
+            expr_deltas(b, &on, &one, 1, d2);
+            for (uint32_t v = 0; v < b->nv; ++v) {
+                KlyVec3 m = d[b->mirror[v]];
+                asym = fmaxf(asym, kly_v3_dist(d2[v], kly_v3(-m.x, m.y, m.z)));
+            }
+        } else if (!right) {
+            for (uint32_t v = 0; v < b->nv; ++v) {
+                KlyVec3 m = d[b->mirror[v]];
+                asym = fmaxf(asym, kly_v3_dist(d[v], kly_v3(-m.x, m.y, m.z)));
+            }
+        }
+        if (asym > 1e-6f) fprintf(stderr, "    asymmetric %s: %.6f\n", name, asym);
+        KLY_EXPECT(asym <= 1e-6f);
+        /* sparsity and locality: a shape moves only its region */
+        bool brow = !strncmp(name, "brow", 4), eyes = !strncmp(name, "eye", 3), mouth = !strncmp(name, "mouth", 5);
+        bool sided = (left || right) && strncmp(name, "jaw", 3) && strcmp(name, "mouthLeft") && strcmp(name, "mouthRight");
+        uint32_t outside = 0;
+        for (uint32_t i = 0; i < t->count; ++i) {
+            KlyVec3 p = b->v0[b->t_idx.data[t->first + i]];
+            if (brow && p.y < bd->land[L_NOSE_BRIDGE].y - 0.012f) outside++;
+            if (eyes && kly_v3_dist(kly_v3(fabsf(p.x), p.y, p.z), eye) > 2.7f * er) outside++;
+            if (mouth && p.y > eye.y - 1.2f * er) outside++; /* the lower face (a smile lifts the cheeks) */
+            if (sided && (left ? p.x < -0.008f : p.x > 0.008f)) outside++;
+        }
+        if (outside) fprintf(stderr, "    %s: %u of %u vertices outside its region\n", name, outside, t->count);
+        KLY_EXPECT_EQ_INT(outside, 0);
+        KLY_EXPECT(t->count < (strncmp(name, "jaw", 3) ? head / 6 : head / 3));
+    }
+    fprintf(stderr, "    note: largest expression support %s, %u vertices (head faces %u)\n", worst_name, worst_count, head);
+    /* lips never cross, alone or in the usual combinations */
+    static const ExprCombo lips[] = {
+        { { "jawOpen", NULL }, { 1, 0 } },
+        { { "jawOpen", "mouthClose" }, { 1, 1 } },
+        { { "mouthFunnel", NULL }, { 1, 0 } },
+        { { "mouthPucker", NULL }, { 1, 0 } },
+        { { "mouthSmileLeft", "mouthSmileRight" }, { 1, 1 } },
+        { { "mouthFrownLeft", "mouthFrownRight" }, { 1, 1 } },
+        { { "mouthPressLeft", "mouthPressRight" }, { 1, 1 } },
+        { { "mouthRollLower", NULL }, { 1, 0 } },
+        { { "mouthRollUpper", NULL }, { 1, 0 } },
+        { { "mouthShrugLower", NULL }, { 1, 0 } },
+        { { "mouthShrugUpper", NULL }, { 1, 0 } },
+        { { "mouthStretchLeft", "mouthStretchRight" }, { 1, 1 } },
+        { { "mouthLeft", NULL }, { 1, 0 } },
+        { { "mouthDimpleLeft", "mouthDimpleRight" }, { 1, 1 } },
+        { { "mouthUpperUpLeft", "mouthLowerDownLeft" }, { 1, 1 } },
+        { { "jawOpen", "mouthFunnel" }, { 1, 1 } },
+        { { "cheekPuff", NULL }, { 1, 0 } },
+        { { "tongueOut", "jawOpen" }, { 1, 1 } },
+    };
+    memset(d, 0, sizeof(KlyVec3) * b->nv);
+    float rest = lip_overlap(b, fl, d), worst_lip = -1;
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(lips); ++i) {
+        expr_deltas(b, lips[i].n, lips[i].w, lips[i].n[1] ? 2 : 1, d);
+        float o = lip_overlap(b, fl, d);
+        if (o > 0.0002f)
+            fprintf(stderr, "    lips cross under %s %s by %.2f mm\n", lips[i].n[0], lips[i].n[1] ? lips[i].n[1] : "", o * 1000);
+        worst_lip = fmaxf(worst_lip, o);
+    }
+    /* lids: never through each other or into the eyeball */
+    static const ExprCombo lids[] = {
+        { { "eyeBlinkLeft", NULL }, { 1, 0 } },
+        { { "eyeBlinkLeft", "eyeLookDownLeft" }, { 1, 1 } },
+        { { "eyeBlinkLeft", "eyeWideLeft" }, { 1, 1 } },
+        { { "eyeSquintLeft", "cheekSquintLeft" }, { 1, 1 } },
+        { { "eyeWideLeft", NULL }, { 1, 0 } },
+        { { "eyeLookUpLeft", NULL }, { 1, 0 } },
+        { { "eyeBlinkLeft", "eyeLookUpLeft" }, { 1, 1 } },
+    };
+    float worst_lid = -1, closest = 1e9f, c, rest_closest;
+    memset(d, 0, sizeof(KlyVec3) * b->nv);
+    lid_overlap(b, fl, d, &rest_closest);
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(lids); ++i) {
+        expr_deltas(b, lids[i].n, lids[i].w, lids[i].n[1] ? 2 : 1, d);
+        float o = lid_overlap(b, fl, d, &c);
+        if (o > 0.0002f)
+            fprintf(stderr, "    lids cross under %s %s by %.2f mm\n", lids[i].n[0], lids[i].n[1] ? lids[i].n[1] : "", o * 1000);
+        worst_lid = fmaxf(worst_lid, o);
+        /* single shapes are turns about the eyeball: never into it (sums of
+         * big turns cut the chord, like any blend shapes) */
+        if (!lids[i].n[1]) {
+            if (c < rest_closest - 0.01f) fprintf(stderr, "    lids into the eye under %s: %.3f r\n", lids[i].n[0], c);
+            closest = fminf(closest, c);
+        }
+    }
+    /* a blink closes the eye: the lids come within a millimetre */
+    const char *blink_name = "eyeBlinkLeft";
+    expr_deltas(b, &blink_name, &one, 1, d);
+    float blink = lid_overlap(b, fl, d, &c);
+    const float half = 0.5f;
+    float half_closest;
+    expr_deltas(b, &blink_name, &half, 1, d);
+    lid_overlap(b, fl, d, &half_closest);
+    fprintf(stderr, "    note: half a blink: lids come within %.3f r of the eye's centre\n", half_closest);
+    fprintf(stderr,
+            "    note: lips at rest %.2f mm apart, worst overlap %.2f mm; lids worst %.2f mm, blink gap %.2f mm, closest %.3f r (rest %.3f r)\n",
+            -rest * 1000, worst_lip * 1000, worst_lid * 1000, -blink * 1000, closest, rest_closest);
+    KLY_EXPECT(worst_lip <= 0.0002f);
+    KLY_EXPECT(worst_lid <= 0.0002f);
+    KLY_EXPECT(blink > -0.0012f);
+    KLY_EXPECT(closest >= rest_closest - 0.01f);
+    kly_free(fl);
+    kly_free(d);
+    kly_free(d2);
+}
+
 KLY_TEST(character_expressions_move_the_face) {
     KlyCharBaker *bk = kly_char_baker_create(shared_base());
     KlyCharBakeOptions o = bake_opts(false);

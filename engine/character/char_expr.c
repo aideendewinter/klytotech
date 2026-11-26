@@ -1,9 +1,19 @@
-/* Expression blend shapes: the 52 ARKit names, generated on the template
- * face from its landmarks and labels. Eyelids rotate about the eyeball
- * centre (so a closed lid never cuts into the eye), the jaw rotates about
- * its joint with the lower-jaw skin weights, and the rest are smooth
- * displacement fields around the mouth corners, lips, brows, cheeks and
- * nose. Right-side shapes are exact mirrors of the left ones.
+/* Expression blend shapes: the 52 ARKit names, built from FACS action
+ * units on the template face.
+ *
+ * Every action unit has a region mask on the template: a smooth bump of
+ * compact support (exactly zero outside an ellipsoid placed from the
+ * face's landmarks), gated by the face labels (lips, lids, sockets, the
+ * mouth interior) and the jaw's skin weights, so a shape moves only the
+ * region its muscles reach. Each ARKit shape is then authored as a short
+ * list of action units with a displacement per unit (a direction in the
+ * face frame, a pull towards a point, or a rotation about a pivot), still
+ * computed procedurally from the landmarks, so any base generated with the
+ * same topology gets the same shapes. Eyelids rotate about the eyeball
+ * centre (a closed lid never cuts into the eye, and the upper lid stops at
+ * the lower one), the jaw rotates about its joint with the lower-jaw
+ * weights. Right-side shapes are exact mirrors of the left ones and the
+ * symmetric shapes are exactly symmetric.
  *
  * Teeth and tongue are bake-time parts; the bake moves them with the jaw
  * shapes and tongueOut. */
@@ -43,139 +53,321 @@ enum {
     E_BROW_OUTER_UP_R, E_CHEEK_PUFF, E_CHEEK_SQUINT_L, E_CHEEK_SQUINT_R, E_SNEER_L, E_SNEER_R, E_TONGUE_OUT,
 };
 
+/* ---- action units ---- */
+
+/* The FACS action units the ARKit set is made of (left side; the masks of
+ * symmetric shapes fold x). */
+enum {
+    AU1,  /* inner brow raiser (frontalis, medial) */
+    AU2,  /* outer brow raiser (frontalis, lateral) */
+    AU4,  /* brow lowerer (corrugator, procerus) */
+    AU6,  /* cheek raiser (orbicularis oculi, orbital) */
+    AU9,  /* nose wrinkler (levator labii alaeque nasi) */
+    AU10, /* upper lip raiser */
+    AU12, /* lip corner puller (zygomaticus major) */
+    AU14, /* dimpler (buccinator) */
+    AU15, /* lip corner depressor */
+    AU16, /* lower lip depressor */
+    AU17, /* chin raiser (mentalis) */
+    AU18, /* lip pucker (incisivii) */
+    AU20, /* lip stretcher (risorius) */
+    AU22, /* lip funneler */
+    AU24, /* lip pressor */
+    AU28, /* lip suck (roll in) */
+    AU33, /* cheek blow */
+    AU_PERIORAL, /* the lips and the skin right around them (mouth shifts) */
+    AU_COUNT
+};
+
 typedef struct ExprCtx {
     const CharBase *b;
     const CharBody *bd;
     uint16_t *vflags; /* OR of face flags */
     uint8_t *vhead;   /* vertex belongs to the head part */
     float *jaw;       /* jaw skin weight */
+    float *mask;      /* AU_COUNT per vertex, left side */
+    float *mask_sym;  /* AU_COUNT per vertex, folded (both sides) */
+    /* the left lower lid's rim by x across the eye (LID_BINS bins over
+     * [-1.2r, 1.2r]): the elevation angle (about the eye's x axis, from +Z
+     * towards +Y) of its highest vertex and that vertex's lid weight, so a
+     * closing upper lid stops at it */
+    float rim_lo[16], rim_lo_w[16];
 } ExprCtx;
+#define LID_BINS 16
 
-static float gauss(KlyVec3 p, KlyVec3 c, float r) {
-    float d2 = kly_v3_len2(kly_v3_sub(p, c)) / (r * r);
-    return d2 > 9.0f ? 0.0f : cm_exp(-d2);
+/* Smooth bump of compact support: 1 at the centre, 0 at and beyond the
+ * ellipsoid with radii r (C1, so shapes have no visible edge). */
+static float bump(KlyVec3 p, KlyVec3 c, KlyVec3 r) {
+    float dx = (p.x - c.x) / r.x, dy = (p.y - c.y) / r.y, dz = (p.z - c.z) / r.z;
+    float d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 >= 1.0f) return 0.0f;
+    float t = 1.0f - d2;
+    return t * t;
 }
 
 static KlyVec3 rot_about(KlyVec3 p, KlyVec3 pivot, KlyVec3 axis, float ang) {
     return kly_v3_add(pivot, cm_rotate(kly_v3_sub(p, pivot), axis, ang));
 }
 
-/* Eyelid rotation for the left eye: upper and lower lid angles (radians,
- * positive = downwards) and a yaw (positive = outwards). */
-static KlyVec3 lid(const ExprCtx *x, uint32_t v, float up_ang, float lo_ang, float yaw) {
-    KlyVec3 p = x->b->v0[v], e = x->bd->joint[J_EYE_L];
+/* Lip labels: upper only, lower only. */
+static bool lip_upper(const ExprCtx *x, uint32_t v) {
+    return (x->vflags[v] & FL_LIP_UPPER) && !(x->vflags[v] & FL_LIP_LOWER);
+}
+static bool lip_lower(const ExprCtx *x, uint32_t v) {
+    return (x->vflags[v] & FL_LIP_LOWER) && !(x->vflags[v] & FL_LIP_UPPER);
+}
+static bool lip_any(const ExprCtx *x, uint32_t v) { return (x->vflags[v] & (FL_LIP_UPPER | FL_LIP_LOWER)) != 0; }
+static bool lid_or_socket(const ExprCtx *x, uint32_t v) {
+    return (x->vflags[v] & (FL_LID_UPPER | FL_LID_LOWER | FL_EYE_SOCKET)) != 0;
+}
+
+/* Mask of one action unit at a template position (left side). */
+static float au_mask(const ExprCtx *x, uint32_t v, KlyVec3 p, int au) {
+    const CharBody *bd = x->bd;
+    if (!x->vhead[v]) return 0.0f;
+    KlyVec3 m = bd->land[L_MOUTH], ml = bd->land[L_MOUTH_L], brow = bd->land[L_BROW], eye = bd->joint[J_EYE_L];
+    KlyVec3 tip = bd->land[L_NOSE_TIP], chin = bd->land[L_CHIN];
+    float er = bd->eye_radius, mw = ml.x - m.x;
+    uint16_t fl = x->vflags[v];
+    bool inner = (fl & FL_MOUTH_IN) && !(fl & (FL_LIP_UPPER | FL_LIP_LOWER));
+    if ((fl & FL_EYE_SOCKET) || inner) return 0.0f;
+    switch (au) {
+    case AU1:
+        if (lid_or_socket(x, v)) return 0.0f;
+        return bump(p, kly_v3(eye.x - 0.55f * 0.032f, brow.y + 0.002f, brow.z - 0.002f), kly_v3(0.020f, 0.024f, 0.022f));
+    case AU2:
+        if (lid_or_socket(x, v)) return 0.0f;
+        return bump(p, kly_v3(eye.x + 0.014f, brow.y + 0.002f, brow.z - 0.014f), kly_v3(0.022f, 0.024f, 0.026f));
+    case AU4:
+        if (lid_or_socket(x, v)) return 0.0f;
+        return bump(p, kly_v3(eye.x - 0.010f, brow.y - 0.004f, brow.z - 0.002f), kly_v3(0.024f, 0.020f, 0.022f));
+    case AU6: {
+        /* the lower orbit and the cheek under it; the lower lid rides up a little */
+        /* the lids themselves only turn about the eye (lid()), so they
+         * never sink into it */
+        if (fl & (FL_LID_UPPER | FL_LID_LOWER)) return 0.0f;
+        return bump(p, kly_v3(eye.x + 0.006f, eye.y - 0.024f, eye.z + 0.002f), kly_v3(0.028f, 0.020f, 0.026f));
+    }
+    case AU9:
+        if (lid_or_socket(x, v)) return 0.0f;
+        return bump(p, kly_v3(0.010f, tip.y + 0.016f, tip.z - 0.014f), kly_v3(0.014f, 0.020f, 0.018f));
+    case AU10: {
+        if (lip_lower(x, v)) return 0.0f;
+        return bump(p, kly_v3(m.x + 0.45f * mw, m.y + 0.006f, m.z - 0.002f), kly_v3(0.016f, 0.013f, 0.022f));
+    }
+    case AU12:
+        return bump(p, kly_v3(ml.x + 0.004f, ml.y + 0.004f, ml.z - 0.004f), kly_v3(0.024f, 0.022f, 0.026f));
+    case AU14: return bump(p, kly_v3(ml.x + 0.006f, ml.y, ml.z - 0.004f), kly_v3(0.014f, 0.014f, 0.016f));
+    case AU15:
+        if (lip_upper(x, v)) return 0.0f;
+        return bump(p, kly_v3(ml.x + 0.002f, ml.y - 0.010f, ml.z - 0.002f), kly_v3(0.018f, 0.020f, 0.022f));
+    case AU16:
+        if (lip_upper(x, v)) return 0.0f;
+        return bump(p, kly_v3(m.x + 0.45f * mw, m.y - 0.010f, m.z - 0.002f), kly_v3(0.016f, 0.014f, 0.022f));
+    case AU17:
+        if (lip_upper(x, v)) return 0.0f;
+        return bump(p, kly_v3(0.0f, 0.5f * (m.y + chin.y) - 0.004f, chin.z + 0.004f), kly_v3(0.022f, 0.024f, 0.022f));
+    case AU18:
+    case AU22:
+    case AU24:
+    case AU28: {
+        /* the lips, fading out over the skin around them */
+        float r = au == AU18 ? 1.25f : au == AU22 ? 1.15f : 1.0f;
+        float w = bump(p, kly_v3(m.x, m.y, m.z - 0.004f), kly_v3((mw + 0.010f) * r, 0.020f * r, 0.026f));
+        if (!lip_any(x, v)) w *= au == AU24 || au == AU28 ? 0.0f : 0.45f;
+        return w;
+    }
+    case AU20: return bump(p, kly_v3(ml.x + 0.006f, ml.y - 0.002f, ml.z - 0.006f), kly_v3(0.024f, 0.020f, 0.026f));
+    case AU33:
+        if (lip_any(x, v)) return 0.0f;
+        return bump(p, kly_v3(m.x + 0.040f, m.y + 0.004f, m.z - 0.026f), kly_v3(0.030f, 0.030f, 0.030f));
+    case AU_PERIORAL: return bump(p, kly_v3(m.x, m.y, m.z - 0.004f), kly_v3(mw + 0.016f, 0.026f, 0.030f));
+    default: KLY_UNUSED(er); return 0.0f;
+    }
+}
+
+/* Masks of a vertex: left side, and folded onto the left (x -> |x|). */
+static float AUL(const ExprCtx *x, uint32_t v, int au) { return x->mask[(size_t)v * AU_COUNT + (size_t)au]; }
+static float AUS(const ExprCtx *x, uint32_t v, int au) { return x->mask_sym[(size_t)v * AU_COUNT + (size_t)au]; }
+
+/* Lid weights of a vertex around the left eye: overall falloff w, upper
+ * and lower lid shares u, l (by elevation, fading at the corners). */
+static bool lid_weights(const ExprCtx *x, KlyVec3 p, float *w, float *u, float *l) {
+    KlyVec3 e = x->bd->joint[J_EYE_L];
     float r = x->bd->eye_radius;
     KlyVec3 d = kly_v3_sub(p, e);
     float len = kly_v3_len(d);
-    if (len > 2.6f * r || d.z < -0.6f * r) return kly_v3(0, 0, 0);
-    float w = cm_smoothstep(2.6f * r, 1.2f * r, len);
+    if (len > 2.6f * r || d.z < -0.6f * r) return false;
+    *w = cm_smoothstep(2.6f * r, 1.2f * r, len);
     float el = len > 1e-6f ? d.y / len : 0;
     float side = len > 1e-6f ? fabsf(d.x) / len : 0;
     float corner = 1.0f - cm_smoothstep(0.80f, 0.97f, side);
-    float u = cm_smoothstep(-0.12f, 0.22f, el) * corner, l = cm_smoothstep(0.12f, -0.22f, el) * corner;
+    *u = cm_smoothstep(-0.12f, 0.22f, el) * corner;
+    *l = cm_smoothstep(0.12f, -0.22f, el) * corner;
+    return true;
+}
+
+static float lid_bin_at(const float *t, float dx, float r) {
+    float f = (dx / (1.2f * r) * 0.5f + 0.5f) * (float)(LID_BINS - 1);
+    f = cm_clamp(f, 0.0f, (float)(LID_BINS - 1));
+    int i = (int)f;
+    if (i >= LID_BINS - 1) return t[LID_BINS - 1];
+    return cm_lerp(t[i], t[i + 1], f - (float)i);
+}
+
+/* Lid opening for the left eye: upper and lower lid angles (radians,
+ * positive = downwards) and a yaw (positive = outwards). Rotations are
+ * about the eyeball centre, so lids slide over the eye; a closing upper
+ * lid turns at most until its rim meets the lower rim (after the lower
+ * lid's own turn), less a small gap. */
+static KlyVec3 lid(const ExprCtx *x, uint32_t v, float up_ang, float lo_ang, float yaw) {
+    KlyVec3 p = x->b->v0[v], e = x->bd->joint[J_EYE_L];
+    float r = x->bd->eye_radius, w, u, l;
+    if (!lid_weights(x, p, &w, &u, &l)) return kly_v3(0, 0, 0);
     KlyVec3 q = p;
-    if (u > 0 && up_ang != 0) q = rot_about(q, e, kly_v3(1, 0, 0), up_ang * w * u);
+    if (u > 0 && up_ang != 0) {
+        float a = up_ang * w * u;
+        if (a > 0) {
+            float dx = p.x - e.x;
+            float lo_final = lid_bin_at(x->rim_lo, dx, r) - lo_ang * lid_bin_at(x->rim_lo_w, dx, r);
+            float room = cm_atan2(p.y - e.y, p.z - e.z) - lo_final - 0.03f;
+            a = fminf(a, fmaxf(room, 0.0f));
+        }
+        q = rot_about(q, e, kly_v3(1, 0, 0), a);
+    }
     if (l > 0 && lo_ang != 0) q = rot_about(q, e, kly_v3(1, 0, 0), lo_ang * w * l);
     if (yaw != 0) q = rot_about(q, e, kly_v3(0, 1, 0), yaw * w * (u + l) * 0.5f);
     return kly_v3_sub(q, p);
 }
 
-static float left_w(KlyVec3 p) { return cm_smoothstep(-0.006f, 0.008f, p.x); }
+/* Fills the lower rim table from the template's lid vertices: per bin, the
+ * highest lower-lid vertex and its lid weight, widened to its neighbours
+ * (a closing upper lid must clear all of it). */
+static void lid_rims(ExprCtx *x) {
+    const CharBase *b = x->b;
+    KlyVec3 e = x->bd->joint[J_EYE_L];
+    float r = x->bd->eye_radius;
+    for (int i = 0; i < LID_BINS; ++i) x->rim_lo[i] = -1e9f, x->rim_lo_w[i] = 0;
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        uint16_t fl = x->vflags[v];
+        if (!(fl & FL_LID_LOWER) || (fl & FL_LID_UPPER)) continue;
+        KlyVec3 d = kly_v3_sub(b->v0[v], e);
+        if (b->v0[v].x <= 0 || kly_v3_len(d) > 1.6f * r || d.z < 0) continue;
+        int bin = (int)((d.x / (1.2f * r) * 0.5f + 0.5f) * (float)(LID_BINS - 1) + 0.5f);
+        if (bin < 0 || bin >= LID_BINS) continue;
+        float th = cm_atan2(d.y, d.z), w, uu, ll;
+        if (lid_weights(x, b->v0[v], &w, &uu, &ll) && th > x->rim_lo[bin]) x->rim_lo[bin] = th, x->rim_lo_w[bin] = w * ll;
+    }
+    /* empty bins take their neighbours' values (towards the centre) */
+    for (int pass = 0; pass < LID_BINS; ++pass)
+        for (int i = 0; i < LID_BINS; ++i) {
+            int n = i < LID_BINS / 2 ? i + 1 : i - 1;
+            if (x->rim_lo[i] < -1e8f && x->rim_lo[n] > -1e8f) x->rim_lo[i] = x->rim_lo[n], x->rim_lo_w[i] = x->rim_lo_w[n];
+        }
+    for (int i = 0; i < LID_BINS; ++i)
+        if (x->rim_lo[i] < -1e8f) x->rim_lo[i] = -0.6f;
+    float tl[LID_BINS];
+    for (int i = 0; i < LID_BINS; ++i) {
+        int a = i ? i - 1 : i, c = i + 1 < LID_BINS ? i + 1 : i;
+        tl[i] = fmaxf(x->rim_lo[a], fmaxf(x->rim_lo[i], x->rim_lo[c]));
+    }
+    memcpy(x->rim_lo, tl, sizeof tl);
+}
 
+/* Pull of the lips towards (or away from) the mouth centre. */
+static KlyVec3 radial(KlyVec3 p, KlyVec3 c, float sx, float sy, float dz) {
+    return kly_v3((c.x - p.x) * sx, (c.y - p.y) * sy, dz);
+}
+
+/* One shape, left side (symmetric shapes read the folded masks). */
 static KlyVec3 expr_left(const ExprCtx *x, int e, uint32_t v) {
     const CharBody *bd = x->bd;
     KlyVec3 p = x->b->v0[v];
     if (!x->vhead[v]) return kly_v3(0, 0, 0);
-    uint16_t fl = x->vflags[v];
-    bool lip_u = (fl & FL_LIP_UPPER) != 0, lip_l = (fl & FL_LIP_LOWER) != 0;
-    KlyVec3 m = bd->land[L_MOUTH], ml = bd->land[L_MOUTH_L], brow = bd->land[L_BROW], eye = bd->joint[J_EYE_L];
+    KlyVec3 m = bd->land[L_MOUTH], eye = bd->joint[J_EYE_L];
     float jw = x->jaw[v];
-    const float D = 1.0f;
+    bool lu = lip_upper(x, v), ll = lip_lower(x, v);
+    /* left-side shapes fade out across the mid-line */
+    float lw = cm_smoothstep(-0.006f, 0.008f, p.x);
     switch (e) {
-    case E_BLINK: return lid(x, v, 1.20f, -0.16f, 0);
-    case E_LOOK_DOWN: return lid(x, v, 0.22f, 0.12f, 0);
+    /* eyes: AU43 closure, AU5 lid raiser, AU7 lid tightener, gaze (AU61-64) */
+    case E_BLINK: return lid(x, v, 1.75f, -0.16f, 0); /* stops at the lower lid */
+    case E_LOOK_DOWN: return lid(x, v, 0.16f, 0.16f, 0); /* both lids alike: sums with a blink stay closed, not crossed */
     case E_LOOK_IN: return lid(x, v, 0, 0, -0.10f);
     case E_LOOK_OUT: return lid(x, v, 0, 0, 0.10f);
     case E_LOOK_UP: return lid(x, v, -0.18f, -0.06f, 0);
-    case E_SQUINT: {
-        KlyVec3 d = lid(x, v, 0.10f, -0.30f, 0);
-        return kly_v3_add(d, kly_v3_scale(kly_v3(0, 0.0025f, 0.0008f), gauss(p, kly_v3_add(eye, kly_v3(0.004f, -0.024f, 0.004f)), 0.014f)));
+    case E_SQUINT: { /* AU7 + a touch of AU6 just under the eye */
+        float near = cm_smoothstep(2.6f * bd->eye_radius, 2.0f * bd->eye_radius, kly_v3_dist(p, eye));
+        return kly_v3_add(lid(x, v, 0.10f, -0.30f, 0), kly_v3_scale(kly_v3(0, 0.0022f, 0.0006f), AUL(x, v, AU6) * near));
     }
     case E_WIDE: return lid(x, v, -0.28f, 0.06f, 0);
+    /* jaw: AU26 drop, AU29 thrust, AU30 sideways (lower-jaw weights) */
     case E_JAW_FORWARD: return kly_v3(0, 0, 0.006f * jw);
     case E_JAW_LEFT: return kly_v3(0.006f * jw, 0, 0);
     case E_JAW_RIGHT: return kly_v3(-0.006f * jw, 0, 0);
     case E_JAW_OPEN: {
         if (jw <= 0) return kly_v3(0, 0, 0);
-        KlyVec3 q = rot_about(p, bd->joint[J_JAW], kly_v3(1, 0, 0), 0.30f * jw);
-        return kly_v3_sub(q, p);
+        return kly_v3_sub(rot_about(p, bd->joint[J_JAW], kly_v3(1, 0, 0), 0.30f * jw), p);
     }
     case E_MOUTH_CLOSE: {
-        /* lips meet while the jaw is open: lower lip back up, upper lip down */
-        float g = gauss(p, m, 0.018f);
-        if (lip_l || (jw > 0.5f && g > 0.2f)) {
-            KlyVec3 q = rot_about(p, bd->joint[J_JAW], kly_v3(1, 0, 0), -0.24f * jw * g);
-            return kly_v3_add(kly_v3_sub(q, p), kly_v3(0, 0, 0));
-        }
-        if (lip_u) return kly_v3(0, -0.003f * g, 0);
+        /* lips together while the jaw is open (AU24 against AU26): the lower
+         * lip comes back up most of the jaw's turn, the upper lip meets it */
+        float w = AUS(x, v, AU24);
+        if (ll) return kly_v3_sub(rot_about(p, bd->joint[J_JAW], kly_v3(1, 0, 0), -0.255f * jw * fmaxf(w, 0.55f)), p);
+        if (lu) return kly_v3(0, -0.0032f * w, 0.0004f * w);
         return kly_v3(0, 0, 0);
     }
-    case E_FUNNEL: {
-        float g = gauss(p, m, 0.020f) * (lip_u || lip_l ? 1.0f : 0.5f);
-        return kly_v3(-(p.x - m.x) * 0.18f * g, (p.y - m.y) * 0.25f * g, 0.006f * g);
+    case E_FUNNEL: { /* AU22: lips flare outwards into a funnel, the opening grows */
+        float w = AUS(x, v, AU22);
+        KlyVec3 d = radial(p, m, 0.20f, -0.30f, 0.007f);
+        return kly_v3_scale(d, w);
     }
-    case E_PUCKER: {
-        float g = gauss(p, m, 0.022f) * (lip_u || lip_l ? 1.0f : 0.6f);
-        return kly_v3(-(p.x - m.x) * 0.38f * g, -(p.y - m.y) * 0.15f * g, 0.008f * g);
+    case E_PUCKER: { /* AU18: lips pushed together forward */
+        float w = AUS(x, v, AU18);
+        KlyVec3 d = radial(p, m, 0.40f, 0.12f, 0.008f);
+        return kly_v3_scale(d, w);
     }
-    case E_MOUTH_LEFT: return kly_v3_scale(kly_v3(0.008f, 0, -0.001f), gauss(p, m, 0.024f));
-    case E_SMILE_L: {
-        float g = gauss(p, ml, 0.016f);
-        float c = gauss(p, kly_v3_add(ml, kly_v3(0.010f, 0.016f, -0.004f)), 0.018f);
-        return kly_v3_add(kly_v3_scale(kly_v3(0.004f, 0.006f, -0.004f), g), kly_v3_scale(kly_v3(0, 0.003f, 0.002f), c));
+    case E_MOUTH_LEFT: return kly_v3_scale(kly_v3(0.008f, 0, -0.0012f), AUS(x, v, AU_PERIORAL));
+    case E_SMILE_L: { /* AU12, with AU6 lifting the cheek (below the eye) */
+        float below = cm_smoothstep(eye.y - 1.2f * bd->eye_radius, eye.y - 2.0f * bd->eye_radius, p.y);
+        return kly_v3_add(kly_v3_scale(kly_v3(0.0042f, 0.0060f, -0.0038f), AUL(x, v, AU12)),
+                          kly_v3_scale(kly_v3(0, 0.0026f, 0.0016f), AUL(x, v, AU6) * below));
     }
-    case E_FROWN_L: return kly_v3_scale(kly_v3(0.001f, -0.006f, -0.001f), gauss(p, ml, 0.015f));
-    case E_DIMPLE_L: return kly_v3_scale(kly_v3(0.002f, 0, -0.004f), gauss(p, ml, 0.012f));
-    case E_STRETCH_L: return kly_v3_scale(kly_v3(0.006f, -0.003f, -0.003f), gauss(p, ml, 0.016f));
-    case E_ROLL_LOWER: return lip_l && !lip_u ? kly_v3_scale(kly_v3(0, 0.002f, -0.004f), gauss(p, m, 0.03f) * D) : kly_v3(0, 0, 0);
-    case E_ROLL_UPPER: return lip_u && !lip_l ? kly_v3_scale(kly_v3(0, -0.002f, -0.004f), gauss(p, m, 0.03f)) : kly_v3(0, 0, 0);
-    case E_SHRUG_LOWER: return kly_v3_scale(kly_v3(0, 0.004f, 0.002f), gauss(p, kly_v3_add(m, kly_v3(0, -0.02f, 0)), 0.02f));
-    case E_SHRUG_UPPER: return kly_v3_scale(kly_v3(0, 0.003f, 0.001f), gauss(p, kly_v3_add(m, kly_v3(0, 0.008f, 0)), 0.015f));
-    case E_PRESS_L: {
-        float g = gauss(p, ml, 0.022f) * left_w(p);
-        if (lip_u && !lip_l) return kly_v3(0, -0.0015f * g, -0.001f * g);
-        if (lip_l && !lip_u) return kly_v3(0, 0.0015f * g, -0.001f * g);
+    case E_FROWN_L: return kly_v3_scale(kly_v3(0.0010f, -0.0058f, -0.0010f), AUL(x, v, AU15));
+    case E_DIMPLE_L: return kly_v3_scale(kly_v3(0.0020f, 0.0003f, -0.0040f), AUL(x, v, AU14));
+    case E_STRETCH_L: return kly_v3_scale(kly_v3(0.0060f, -0.0028f, -0.0030f), AUL(x, v, AU20));
+    case E_ROLL_LOWER: { /* AU28 lower: the lower lip curls in towards the seam */
+        float w = AUS(x, v, AU28);
+        return ll ? kly_v3(0, (m.y - p.y) * 0.30f * w, -0.0042f * w) : kly_v3(0, 0, 0);
+    }
+    case E_ROLL_UPPER: {
+        float w = AUS(x, v, AU28);
+        return lu ? kly_v3(0, (m.y - p.y) * 0.30f * w, -0.0042f * w) : kly_v3(0, 0, 0);
+    }
+    case E_SHRUG_LOWER: /* AU17: the chin boss pushes the lower lip up and out */
+        return kly_v3_scale(kly_v3(0, 0.0034f, 0.0022f), AUS(x, v, AU17));
+    case E_SHRUG_UPPER: /* AU10, both sides, small */
+        return kly_v3_scale(kly_v3(0, 0.0026f, 0.0010f), AUS(x, v, AU10));
+    case E_PRESS_L: { /* AU24, one side: lips flatten against each other */
+        float w = AUL(x, v, AU24) * lw;
+        /* the lips flatten against each other: thinner, a little back */
+        if (lu || ll) return kly_v3(0, (m.y - p.y) * 0.18f * w, -0.0010f * w);
         return kly_v3(0, 0, 0);
     }
-    case E_LOWER_DOWN_L: {
-        if (!(lip_l || jw > 0.6f)) return kly_v3(0, 0, 0);
-        float g = gauss(p, kly_v3_add(m, kly_v3(0.010f, -0.008f, 0)), 0.018f) * left_w(p);
-        return kly_v3(0, -0.005f * g, 0.001f * g);
-    }
-    case E_UPPER_UP_L: {
-        if (!lip_u && jw > 0.3f) return kly_v3(0, 0, 0);
-        float g = gauss(p, kly_v3_add(m, kly_v3(0.010f, 0.008f, 0)), 0.016f) * left_w(p);
-        return kly_v3(0, 0.005f * g, 0.001f * g);
-    }
-    case E_BROW_DOWN_L:
-        return kly_v3_scale(kly_v3(-0.002f, -0.005f, 0.001f), gauss(p, kly_v3(eye.x, brow.y, brow.z - 0.006f), 0.020f));
-    case E_BROW_INNER_UP: {
-        KlyVec3 c = kly_v3(fabsf(p.x) < 1e-6f ? 0 : (p.x > 0 ? 0.012f : -0.012f), brow.y, brow.z);
-        return kly_v3_scale(kly_v3(0, 0.006f, 0), gauss(p, c, 0.016f));
-    }
-    case E_BROW_OUTER_UP_L:
-        return kly_v3_scale(kly_v3(0, 0.006f, 0), gauss(p, kly_v3(eye.x + 0.018f, brow.y, brow.z - 0.012f), 0.016f));
-    case E_CHEEK_PUFF: {
+    case E_LOWER_DOWN_L: return kly_v3_scale(kly_v3(0, -0.0050f, 0.0010f), AUL(x, v, AU16) * lw);
+    case E_UPPER_UP_L: return kly_v3_scale(kly_v3(0, 0.0050f, 0.0010f), AUL(x, v, AU10) * lw);
+    case E_BROW_DOWN_L: return kly_v3_scale(kly_v3(-0.0020f, -0.0050f, 0.0010f), AUL(x, v, AU4));
+    case E_BROW_INNER_UP: return kly_v3_scale(kly_v3(0, 0.0060f, 0), AUS(x, v, AU1));
+    case E_BROW_OUTER_UP_L: return kly_v3_scale(kly_v3(0, 0.0060f, 0), AUL(x, v, AU2));
+    case E_CHEEK_PUFF: { /* AU33, both cheeks */
         float s = p.x >= 0 ? 1.0f : -1.0f;
-        return kly_v3_scale(kly_v3(0.006f * s, 0, 0.004f), gauss(p, kly_v3(0.040f * s, m.y + 0.004f, m.z - 0.026f), 0.024f));
+        return kly_v3_scale(kly_v3(0.0060f * s, 0, 0.0040f), AUS(x, v, AU33));
     }
-    case E_CHEEK_SQUINT_L: return kly_v3_scale(kly_v3(0, 0.004f, 0.001f), gauss(p, kly_v3_add(eye, kly_v3(0.010f, -0.022f, 0)), 0.018f));
-    case E_SNEER_L: {
-        KlyVec3 t = bd->land[L_NOSE_TIP];
-        return kly_v3_scale(kly_v3(0, 0.003f, 0.001f), gauss(p, kly_v3(0.012f, t.y + 0.008f, t.z - 0.012f), 0.012f));
-    }
-    case E_TONGUE_OUT: return kly_v3_scale(kly_v3(0, -0.0015f, 0.0005f), lip_l ? gauss(p, m, 0.02f) : 0.0f);
-    default: return kly_v3(0, 0, 0);
+    case E_CHEEK_SQUINT_L: return kly_v3_scale(kly_v3(0, 0.0040f, 0.0010f), AUL(x, v, AU6));
+    case E_SNEER_L: return kly_v3_scale(kly_v3(0, 0.0030f, 0.0010f), AUL(x, v, AU9));
+    case E_TONGUE_OUT: /* AU19: the lower lip gives way to the tongue */
+        return ll ? kly_v3_scale(kly_v3(0, -0.0015f, 0.0005f), AUS(x, v, AU18)) : kly_v3(0, 0, 0);
+    default: KLY_UNUSED(eye); return kly_v3(0, 0, 0);
     }
 }
 
@@ -200,8 +392,80 @@ static int mirror_of(int e) {
     }
 }
 
+static bool symmetric(int e) {
+    return e == E_JAW_FORWARD || e == E_JAW_OPEN || e == E_MOUTH_CLOSE || e == E_FUNNEL || e == E_PUCKER ||
+           e == E_ROLL_LOWER || e == E_ROLL_UPPER || e == E_SHRUG_LOWER || e == E_SHRUG_UPPER || e == E_BROW_INNER_UP ||
+           e == E_CHEEK_PUFF || e == E_TONGUE_OUT;
+}
+
+/* ---- lip contact ---- */
+
+/* Envelope of a lip's seam: per 0.25 mm column of x, the lowest upper-lip
+ * (or highest lower-lip) point, missing columns interpolated. */
+#define LIP_COLS 400
+#define LIP_X0 (-0.05f)
+#define LIP_DX 0.00025f
+
+static void lip_envelope(const ExprCtx *x, const KlyVec3 *d, bool upper, float *env) {
+    const CharBase *b = x->b;
+    for (int i = 0; i < LIP_COLS; ++i) env[i] = upper ? 1e9f : -1e9f;
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        if (upper ? !lip_upper(x, v) : !lip_lower(x, v)) continue;
+        KlyVec3 p = kly_v3_add(b->v0[v], d[v]);
+        int c = (int)floorf((p.x - LIP_X0) / LIP_DX);
+        if (c < 0 || c >= LIP_COLS) continue;
+        env[c] = upper ? fminf(env[c], p.y) : fmaxf(env[c], p.y);
+    }
+    /* fill the gaps linearly between filled columns */
+    int last = -1;
+    for (int i = 0; i < LIP_COLS; ++i) {
+        bool set = upper ? env[i] < 1e8f : env[i] > -1e8f;
+        if (!set) continue;
+        if (last >= 0)
+            for (int k = last + 1; k < i; ++k) env[k] = cm_lerp(env[last], env[i], (float)(k - last) / (float)(i - last));
+        last = i;
+    }
+}
+
+static float lip_env_at(const float *env, float px) {
+    int c = (int)floorf((px - LIP_X0) / LIP_DX);
+    return c < 0 || c >= LIP_COLS ? NAN : env[c];
+}
+
+/* A shape may not push one lip through the other: where a lip vertex
+ * crosses the other lip's seam, both meet halfway (a few passes; only the
+ * crossing vertices move). */
+static void lip_guard(const ExprCtx *x, KlyVec3 *d) {
+    const CharBase *b = x->b;
+    float *up = kly_alloc(sizeof(float) * LIP_COLS), *lo = kly_alloc(sizeof(float) * LIP_COLS);
+    for (int pass = 0; pass < 6; ++pass) {
+        lip_envelope(x, d, true, up);
+        lip_envelope(x, d, false, lo);
+        bool any = false;
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            bool u = lip_upper(x, v), l = lip_lower(x, v);
+            if (!u && !l) continue;
+            KlyVec3 p = kly_v3_add(b->v0[v], d[v]);
+            float other = lip_env_at(u ? lo : up, p.x);
+            if (isnan(other) || fabsf(other) > 1e8f) continue;
+            float over = u ? other - p.y : p.y - other;
+            if (over <= 0) continue;
+            d[v].y += (u ? 0.5f : -0.5f) * over + (u ? 1e-5f : -1e-5f);
+            any = true;
+        }
+        if (!any) break;
+    }
+    kly_free(up);
+    kly_free(lo);
+}
+
+static bool lip_shape(int e) { return (e >= E_JAW_FORWARD && e <= E_UPPER_UP_R) || e == E_CHEEK_PUFF || e == E_TONGUE_OUT; }
+
 void base_build_expressions(CharBase *b) {
-    ExprCtx x = { b, &b->body0, NULL, NULL, NULL };
+    ExprCtx x;
+    memset(&x, 0, sizeof x);
+    x.b = b;
+    x.bd = &b->body0;
     x.vflags = kly_calloc(b->nv, sizeof(uint16_t));
     x.vhead = kly_calloc(b->nv, 1);
     x.jaw = kly_calloc(b->nv, sizeof(float));
@@ -214,26 +478,46 @@ void base_build_expressions(CharBase *b) {
     for (uint32_t v = 0; v < b->nv; ++v)
         for (int k = 0; k < 4; ++k)
             if (b->sj[v][k] == J_JAW) x.jaw[v] += b->sw[v][k];
+    lid_rims(&x);
+    /* the action-unit masks, once per vertex */
+    x.mask = kly_calloc((size_t)b->nv * AU_COUNT, sizeof(float));
+    x.mask_sym = kly_calloc((size_t)b->nv * AU_COUNT, sizeof(float));
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        if (!x.vhead[v]) continue;
+        KlyVec3 p = b->v0[v];
+        /* lip vertices read the masks at the height of the lip seam: both
+         * lips of a column move alike, so no shape (or sum of shapes)
+         * pushes one through the other */
+        if (lip_any(&x, v)) {
+            KlyVec3 m = b->body0.land[L_MOUTH], ml = b->body0.land[L_MOUTH_L];
+            float t = cm_saturate(fabsf(p.x - m.x) / (ml.x - m.x));
+            p.y = cm_lerp(m.y, ml.y, t);
+        }
+        KlyVec3 pf = kly_v3(fabsf(p.x), p.y, p.z);
+        for (int au = 0; au < AU_COUNT; ++au) {
+            x.mask[(size_t)v * AU_COUNT + (size_t)au] = au_mask(&x, v, p, au);
+            x.mask_sym[(size_t)v * AU_COUNT + (size_t)au] = au_mask(&x, v, pf, au);
+        }
+    }
     KlyVec3 *d = kly_alloc(sizeof(KlyVec3) * b->nv), *dl = kly_alloc(sizeof(KlyVec3) * b->nv);
     for (int e = 0; e < KLY_CHAR_EXPRESSION_COUNT; ++e) {
         int src = mirror_of(e);
         if (src >= 0) {
             for (uint32_t v = 0; v < b->nv; ++v) dl[v] = expr_left(&x, src, v);
+            if (lip_shape(src)) lip_guard(&x, dl);
             for (uint32_t v = 0; v < b->nv; ++v) {
                 KlyVec3 s = dl[b->mirror[v]];
                 d[v] = kly_v3(-s.x, s.y, s.z);
             }
         } else {
             for (uint32_t v = 0; v < b->nv; ++v) d[v] = expr_left(&x, e, v);
-            /* symmetric shapes: exact symmetry */
-            bool sym = e == E_JAW_FORWARD || e == E_JAW_OPEN || e == E_MOUTH_CLOSE || e == E_FUNNEL || e == E_PUCKER ||
-                       e == E_ROLL_LOWER || e == E_ROLL_UPPER || e == E_SHRUG_LOWER || e == E_SHRUG_UPPER ||
-                       e == E_BROW_INNER_UP || e == E_CHEEK_PUFF || e == E_TONGUE_OUT;
-            if (sym)
+            if (lip_shape(e) && e != E_MOUTH_CLOSE && e != E_JAW_OPEN) lip_guard(&x, d);
+            /* symmetric shapes: exact symmetry (the left half mirrored) */
+            if (symmetric(e))
                 for (uint32_t v = 0; v < b->nv; ++v) {
-                    uint32_t m = b->mirror[v];
-                    if (m == v) d[v].x = 0;
-                    else if (b->v0[v].x > 0 && b->mirror[m] == v) d[m] = kly_v3(-d[v].x, d[v].y, d[v].z);
+                    uint32_t mv = b->mirror[v];
+                    if (mv == v) d[v].x = 0;
+                    else if (b->v0[v].x > 0 && b->mirror[mv] == v) d[mv] = kly_v3(-d[v].x, d[v].y, d[v].z);
                 }
         }
         base_add_target(b, char_expression_names[e], -1, 0, TK_EXPRESSION, 1, d, NULL, NULL);
@@ -243,4 +527,6 @@ void base_build_expressions(CharBase *b) {
     kly_free(x.vflags);
     kly_free(x.vhead);
     kly_free(x.jaw);
+    kly_free(x.mask);
+    kly_free(x.mask_sym);
 }
