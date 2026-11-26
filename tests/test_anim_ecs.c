@@ -393,3 +393,143 @@ KLY_TEST(anim_ecs_follow_path_constraint_and_entity_drivers) {
     KLY_EXPECT_NEAR(kly_get(w.ecs, e, KlyAnimRig)->captured.data[1], cap, 0);
     world_free(&w);
 }
+
+/* ---- driver chains across entities settle within one tick ---- */
+
+/* A rig without bones on its own entity whose driver sets its lamp's
+ * intensity from another entity's (by GUID): `expr` over `src`. */
+static KlyEntity chain_link(World *w, uint64_t guid, uint64_t setup_id, uint64_t src, const char *expr) {
+    KlyRigSetup st;
+    kly_rig_setup_init(&st);
+    KlyDriver d;
+    kly_driver_init(&d, "TestLamp.intensity", 0, expr);
+    char path[64];
+    snprintf(path, sizeof path, "@0x%llx:TestLamp.intensity", (unsigned long long)src);
+    kly_driver_add_var(&d, "src", KLY_DVAR_SINGLE, path, NULL, 0, 0);
+    KLY_CHECK(kly_driver_compile(&d, NULL));
+    kly_vec_push(&st.drivers, d);
+    kly_anim_library_add_setup(w->lib, setup_id, &st);
+    KlyEntity e = kly_entity_new(w->ecs);
+    kly_entity_set_guid(w->ecs, e, guid);
+    kly_set(w->ecs, e, KlyAnimRig, { 0, setup_id });
+    kly_set(w->ecs, e, TestLamp, { { 0, 0, 0 }, 0.0f, 0 });
+    return e;
+}
+
+static float lamp(World *w, KlyEntity e) { return kly_get(w->ecs, e, TestLamp)->intensity; }
+
+KLY_TEST(anim_ecs_driver_chain_settles_in_one_tick) {
+    World w;
+    world_init(&w, 0);
+    /* created last link first, so entity order is the reverse of the chain */
+    KlyEntity d = chain_link(&w, 0x3004, 0x7004, 0x3003, "src * 10");
+    KlyEntity c = chain_link(&w, 0x3003, 0x7003, 0x3002, "src + 3");
+    KlyEntity b = chain_link(&w, 0x3002, 0x7002, 0x3001, "src * 2");
+    KlyEntity a = chain_link(&w, 0x3001, 0x7001, 0x3000, "src + 1");
+    KlyEntity s = kly_entity_new(w.ecs);
+    kly_entity_set_guid(w.ecs, s, 0x3000);
+    kly_set(w.ecs, s, TestLamp, { { 0, 0, 0 }, 1.0f, 0 });
+    kly_anim_tick(w.anim, 1.0f / 60.0f);
+    KLY_EXPECT_NEAR(lamp(&w, a), 2.0f, 0);
+    KLY_EXPECT_NEAR(lamp(&w, b), 4.0f, 0);
+    KLY_EXPECT_NEAR(lamp(&w, c), 7.0f, 0);
+    KLY_EXPECT_NEAR(lamp(&w, d), 70.0f, 0);
+    KLY_EXPECT_EQ_INT(kly_anim_driver_levels(w.anim), 4);
+    uint32_t nc = 9;
+    kly_anim_driver_cycles(w.anim, &nc);
+    KLY_EXPECT_EQ_INT(nc, 0);
+    /* a new source value goes through the whole chain in the next tick */
+    kly_get_mut(w.ecs, s, TestLamp)->intensity = 2.0f;
+    kly_anim_tick(w.anim, 1.0f / 60.0f);
+    KLY_EXPECT_NEAR(lamp(&w, d), 90.0f, 0);
+    world_free(&w);
+}
+
+KLY_TEST(anim_ecs_driver_cycle_is_broken_deterministically) {
+    World w;
+    world_init(&w, 0);
+    KlyEntity x = chain_link(&w, 0x4001, 0x7101, 0x4002, "src + 1");
+    KlyEntity y = chain_link(&w, 0x4002, 0x7102, 0x4001, "src + 1");
+    kly_anim_tick(w.anim, 1.0f / 60.0f);
+    /* cut at x (first in entity order): x reads y's start-of-tick 0, y reads x's new 1 */
+    KLY_EXPECT_NEAR(lamp(&w, x), 1.0f, 0);
+    KLY_EXPECT_NEAR(lamp(&w, y), 2.0f, 0);
+    uint32_t nc = 0;
+    const KlyEntity *cut = kly_anim_driver_cycles(w.anim, &nc);
+    KLY_REQUIRE(nc == 1);
+    KLY_EXPECT(cut[0] == x);
+    kly_anim_tick(w.anim, 1.0f / 60.0f);
+    KLY_EXPECT_NEAR(lamp(&w, x), 3.0f, 0);
+    KLY_EXPECT_NEAR(lamp(&w, y), 4.0f, 0);
+    world_free(&w);
+}
+
+/* Many chains, cycles and plain players on 0, 1 and 4 workers (levels
+ * wider than the grain sample in parallel): the same hashes and values. */
+enum { CHAIN_COUNT = 24, CHAIN_LINKS = 4 };
+
+static void chain_hashes(uint32_t workers, uint64_t *out, float *values, uint32_t ticks) {
+    World w;
+    world_init(&w, workers);
+    KlyEntity ends[CHAIN_COUNT];
+    KlyEntity srcs[CHAIN_COUNT];
+    for (uint32_t ch = 0; ch < CHAIN_COUNT; ch++) {
+        uint64_t base = 0x10000 + ch * 16;
+        for (uint32_t l = CHAIN_LINKS; l >= 1; l--) {
+            KlyEntity e = chain_link(&w, base + l, 0x20000 + ch * 16 + l, base + l - 1,
+                                     l % 2 ? "src * 1.5 + 0.25" : "sin(src) + src");
+            if (l == CHAIN_LINKS) ends[ch] = e;
+        }
+        srcs[ch] = kly_entity_new(w.ecs);
+        kly_entity_set_guid(w.ecs, srcs[ch], base);
+        kly_set(w.ecs, srcs[ch], TestLamp, { { 0, 0, 0 }, (float)ch * 0.1f, 0 });
+        if (ch % 3 == 0) { /* and a two-rig cycle */
+            chain_link(&w, base + 10, 0x20000 + ch * 16 + 10, base + 11, "src * 0.5 + 1");
+            chain_link(&w, base + 11, 0x20000 + ch * 16 + 11, base + 10, "src * 0.5 - 1");
+        }
+        spawn(&w, ch, ch % 2 == 0);
+    }
+    for (uint32_t t = 0; t < ticks; t++) {
+        for (uint32_t ch = 0; ch < CHAIN_COUNT; ch++) kly_get_mut(w.ecs, srcs[ch], TestLamp)->intensity += 0.01f * (float)(ch + 1);
+        kly_anim_tick(w.anim, 1.0f / 60.0f);
+        out[t] = kly_anim_state_hash(w.anim);
+    }
+    for (uint32_t ch = 0; ch < CHAIN_COUNT; ch++) values[ch] = lamp(&w, ends[ch]);
+    world_free(&w);
+}
+
+KLY_TEST(anim_ecs_driver_chains_deterministic_across_threads) {
+    enum { TICKS = 12 };
+    uint64_t h0[TICKS], h1[TICKS], h4[TICKS];
+    float v0[CHAIN_COUNT], v1[CHAIN_COUNT], v4[CHAIN_COUNT];
+    chain_hashes(0, h0, v0, TICKS);
+    chain_hashes(1, h1, v1, TICKS);
+    chain_hashes(4, h4, v4, TICKS);
+    for (int t = 0; t < TICKS; t++) {
+        KLY_EXPECT_EQ_U64(h0[t], h1[t]);
+        KLY_EXPECT_EQ_U64(h0[t], h4[t]);
+    }
+    for (int k = 0; k < CHAIN_COUNT; k++) {
+        KLY_EXPECT(v0[k] == v1[k]);
+        KLY_EXPECT(v0[k] == v4[k]);
+    }
+}
+
+/* A rig reading a cycle from outside isn't cut: it still runs after the
+ * cycle (z is first in entity order but not in the cycle x <-> y). */
+KLY_TEST(anim_ecs_driver_cycle_cut_keeps_outside_dependencies) {
+    World w;
+    world_init(&w, 0);
+    KlyEntity z = chain_link(&w, 0x5003, 0x7203, 0x5001, "src * 10");
+    KlyEntity x = chain_link(&w, 0x5001, 0x7201, 0x5002, "src + 1");
+    KlyEntity y = chain_link(&w, 0x5002, 0x7202, 0x5001, "src + 1");
+    kly_anim_tick(w.anim, 1.0f / 60.0f);
+    KLY_EXPECT_NEAR(lamp(&w, x), 1.0f, 0);
+    KLY_EXPECT_NEAR(lamp(&w, y), 2.0f, 0);
+    KLY_EXPECT_NEAR(lamp(&w, z), 10.0f, 0);
+    uint32_t nc = 0;
+    const KlyEntity *cut = kly_anim_driver_cycles(w.anim, &nc);
+    KLY_REQUIRE(nc == 1);
+    KLY_EXPECT(cut[0] == x);
+    world_free(&w);
+}

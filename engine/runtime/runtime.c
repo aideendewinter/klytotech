@@ -1377,6 +1377,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
 
 void kly_runtime_destroy(KlyRuntime *rt) {
     if (!rt) return;
+    rt_zone_recook_shutdown(rt); /* its jobs read the worlds, the animation index and the renderer */
     rt_ui_destroy(rt->ui); /* its bindings read the ECS */
     rt->ui = NULL;
     rt_session_free(rt);

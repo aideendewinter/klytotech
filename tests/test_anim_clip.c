@@ -358,3 +358,131 @@ KLY_TEST(anim_clip_key_types_and_layer_mods) {
     kly_sb_free(&text);
     kly_sb_free(&err);
 }
+
+/* ---- the Blender add-on's output (tools/blender) ---- */
+
+#include "fixtures/blender/wave_kanim.h"
+
+static float clip_eval(const KlyClip *c, const char *path, uint32_t index, float t) {
+    int32_t i = kly_clip_find_channel(c, path, index);
+    return i < 0 ? NAN : kly_fcurve_eval(&c->channels.data[i].curve, t);
+}
+
+static const KlyKeyframe *clip_key(const KlyClip *c, const char *path, uint32_t index, uint32_t k) {
+    int32_t i = kly_clip_find_channel(c, path, index);
+    return i < 0 || k >= c->channels.data[i].curve.key_count ? NULL : &c->channels.data[i].curve.keys[k];
+}
+
+/* The exporter's sample action (tools/blender/tests/test_convert.py, which
+ * keeps this fixture current) reads back with the engine's conventions:
+ * seconds, quaternions x y z w, absolute parent-relative bone channels
+ * (kly_clip_convert_rest turns them back into the Blender channels, +Y
+ * up), Blender's keyframe settings and modifiers; and writes back to the
+ * same clip. */
+KLY_TEST(anim_clip_blender_addon_output) {
+    KlyClip c;
+    KlyStrBuf err = { 0 };
+    KLY_REQUIRE(kly_clip_from_text(kly_str(BLENDER_WAVE_KANIM), &c, &err));
+    kly_sb_free(&err);
+    KLY_EXPECT_EQ_U64(c.guid, 0x5a17e);
+    KLY_EXPECT_NEAR(c.fps, 24, 0);
+    KLY_EXPECT_NEAR(c.end, 2, 0);
+    KLY_EXPECT_EQ_INT(c.channels.len, 16);
+    KLY_REQUIRE(c.markers.len == 1 && c.events.len == 1);
+    KLY_EXPECT_NEAR(c.markers.data[0].time, 0.5, 0);
+    KLY_EXPECT(strcmp(c.events.data[0].name, "wave_peak") == 0);
+    /* frame 25 of 24 fps from frame 1 is t = 1: the arm at rest * 90 degrees about X */
+    float h = 0.5f;
+    KLY_EXPECT_NEAR(clip_eval(&c, "bone:Arm.rot", 0, 1), h, 1e-6);
+    KLY_EXPECT_NEAR(clip_eval(&c, "bone:Arm.rot", 1, 1), h, 1e-6);
+    KLY_EXPECT_NEAR(clip_eval(&c, "bone:Arm.rot", 2, 1), -h, 1e-6);
+    KLY_EXPECT_NEAR(clip_eval(&c, "bone:Arm.rot", 3, 1), h, 1e-6);
+    /* keyframe settings */
+    const KlyKeyframe *k = clip_key(&c, "loc", 2, 1);
+    KLY_REQUIRE(k);
+    KLY_EXPECT_EQ_INT(k->interp, KLY_INTERP_BACK);
+    KLY_EXPECT_EQ_INT(k->easing, KLY_EASE_OUT);
+    KLY_EXPECT_NEAR(k->back, 2.5, 1e-6);
+    k = clip_key(&c, "loc", 2, 2);
+    KLY_REQUIRE(k);
+    KLY_EXPECT_EQ_INT(k->interp, KLY_INTERP_ELASTIC);
+    KLY_EXPECT_NEAR(k->amplitude, 1.2, 1e-6);
+    KLY_EXPECT_NEAR(k->period, 0.25, 1e-6);
+    KLY_EXPECT_EQ_INT(k->type, KLY_KEY_BREAKDOWN);
+    k = clip_key(&c, "loc", 2, 0);
+    KLY_REQUIRE(k);
+    KLY_EXPECT_EQ_INT(k->left_type, KLY_HANDLE_FREE);
+    KLY_EXPECT_NEAR(k->left_time, -1.0 / 3.0, 1e-6);
+    KLY_EXPECT_NEAR(k->right_time, 1.0 / 3.0, 1e-6);
+    k = clip_key(&c, "morph:Smile", 0, 0);
+    KLY_REQUIRE(k);
+    KLY_EXPECT_EQ_INT(k->interp, KLY_INTERP_SINE);
+    KLY_EXPECT_EQ_INT(k->easing, KLY_EASE_IN_OUT);
+    int32_t li = kly_clip_find_channel(&c, "loc", 2);
+    KLY_REQUIRE(li >= 0 && c.channels.data[li].curve.mod_count == 1);
+    const KlyFCurveMod *m = &c.channels.data[li].curve.mods[0];
+    KLY_EXPECT_EQ_INT(m->type, KLY_FMOD_NOISE);
+    KLY_EXPECT_EQ_INT(m->noise.blend, KLY_NOISE_ADD);
+    KLY_EXPECT_NEAR(m->noise.scale, 0.5, 1e-6);
+    KLY_EXPECT_NEAR(m->noise.strength, -0.1, 1e-6);
+    int32_t pi = kly_clip_find_channel(&c, "TestLamp.intensity", 0);
+    KLY_REQUIRE(pi >= 0 && c.channels.data[pi].curve.mod_count == 2);
+    m = &c.channels.data[pi].curve.mods[1];
+    KLY_EXPECT_EQ_INT(m->type, KLY_FMOD_GENERATOR);
+    KLY_EXPECT(m->flags & KLY_FMOD_ADDITIVE);
+    KLY_EXPECT_NEAR(m->generator.coeffs[0], 1.5, 1e-6);
+    KLY_EXPECT_NEAR(m->generator.coeffs[1], 12, 1e-6);
+    /* the custom property: 1 -> 3 over 0.5 s, then + 1.5 + 12 t (additive generator) */
+    KLY_EXPECT_NEAR(clip_eval(&c, "TestLamp.intensity", 0, 0.25f), 2.0f + 1.5f + 3.0f, 1e-5);
+    /* writes back to the same clip */
+    KlyStrBuf text = { 0 };
+    kly_clip_to_text(&c, &text);
+    KlyClip back;
+    KLY_REQUIRE(kly_clip_from_text(kly_str(kly_sb_cstr(&text)), &back, NULL));
+    KLY_EXPECT(kly_clip_equal(&c, &back));
+    kly_clip_free(&back);
+    kly_sb_free(&text);
+    /* absolute channels: the Blender rests turned +Y up (Arm: (0, 0, 1) and
+     * 90 degrees about Z -> (0, 1, 0) and 90 degrees about Y; Forearm:
+     * (0, 0.5, 0) scaled 2 -> (0, 0, -0.5)); converting back gives Blender's
+     * channels in the same axes */
+    float s2 = sqrtf(0.5f);
+    KlyBoneDesc bones[2] = {
+        { "Arm", -1, { { 0, 1, 0 }, { 0, s2, 0, s2 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "Forearm", 0, { { 0, 0, -0.5f }, { 0, 0, 0, 1 }, { 2, 2, 2 } }, { 0 }, 0, 0 },
+    };
+    KlySkeleton *skel = kly_skeleton_create(bones, 2);
+    KlyClip rel;
+    kly_clip_copy(&rel, &c);
+    uint32_t skipped = 9;
+    KLY_EXPECT_EQ_INT(kly_clip_convert_rest(&rel, skel, false, 0, &skipped), 4);
+    KLY_EXPECT_EQ_INT(skipped, 0);
+    /* 90 degrees about X at t = 1 (identity at 0 and 2) */
+    KLY_EXPECT_NEAR(clip_eval(&rel, "bone:Arm.rot", 0, 1), s2, 1e-5);
+    KLY_EXPECT_NEAR(clip_eval(&rel, "bone:Arm.rot", 1, 1), 0, 1e-5);
+    KLY_EXPECT_NEAR(clip_eval(&rel, "bone:Arm.rot", 3, 1), s2, 1e-5);
+    KLY_EXPECT_NEAR(clip_eval(&rel, "bone:Arm.rot", 3, 2), 1, 1e-5);
+    /* Blender location y 0.5 at the end is -z here */
+    KLY_EXPECT_NEAR(clip_eval(&rel, "bone:Arm.loc", 0, 2), 0, 1e-5);
+    KLY_EXPECT_NEAR(clip_eval(&rel, "bone:Arm.loc", 2, 2), -0.5, 1e-5);
+    KLY_EXPECT_NEAR(clip_eval(&rel, "bone:Forearm.scale", 0, 2), 1.5, 1e-5);
+    KLY_EXPECT_NEAR(clip_eval(&rel, "bone:Forearm.scale", 1, 2), 1, 1e-5);
+    /* Blender's z angle in XYZ is the y angle of XZY */
+    KLY_EXPECT_NEAR(clip_eval(&rel, "bone:Forearm.euler", 1, 1), 0.5, 1e-5);
+    kly_clip_free(&rel);
+    /* sampled on a rig: the quaternion order x y z w */
+    KlyRig *rig = kly_rig_create(&(KlyRigDesc){ skel, NULL, 0 });
+    KlyClipBinding *b = kly_clip_bind(&c, rig, &(KlyBindDesc){ -1, 0 });
+    KlyPose pose;
+    kly_pose_init(&pose, rig);
+    kly_clip_sample(b, 1.0f, &pose, NULL);
+    KlyQuat q = kly_quat_norm(pose.local[0].rot);
+    KLY_EXPECT_NEAR(q.x, 0.5, 1e-5);
+    KLY_EXPECT_NEAR(q.z, -0.5, 1e-5);
+    KLY_EXPECT_NEAR(q.w, 0.5, 1e-5);
+    kly_pose_free(&pose);
+    kly_clip_binding_destroy(b);
+    kly_rig_destroy(rig);
+    kly_skeleton_destroy(skel);
+    kly_clip_free(&c);
+}

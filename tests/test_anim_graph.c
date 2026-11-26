@@ -1109,6 +1109,35 @@ KLY_TEST(anim_graph_sub_state_machine_exit_evaluates_machine_transitions) {
     world_free(&w);
 }
 
+/* The default (not exit_only): a machine's transitions also apply from
+ * inside it, after the state's own. */
+KLY_TEST(anim_graph_machine_transitions_apply_inside_by_default) {
+    KlyAnimGraph *g = kly_anim_graph_create("inside");
+    uint32_t crouch = kly_anim_graph_add_param(g, "crouch", KLY_ANIM_PARAM_TRIGGER, 0);
+    uint32_t l = kly_anim_graph_add_layer(g, "Base", KLY_LAYER_OVERRIDE, 1);
+    uint32_t root = kly_anim_graph_layer_machine(g, l);
+    uint32_t low = kly_anim_graph_add_state(g, root, "crouch", kly_anim_graph_add_clip(g, CLIP_RUN, true, 1));
+    uint32_t sub = kly_anim_graph_add_machine(g, root, "Moving");
+    uint32_t walk = kly_anim_graph_add_state(g, sub, "walk", kly_anim_graph_add_clip(g, CLIP_WALK, true, 1));
+    KlyAnimTransitionDesc d = { .duration = 0, .fixed_duration = true };
+    uint32_t t = kly_anim_graph_add_transition(g, l, KLY_ANIM_FROM_MACHINE | sub, low, &d);
+    kly_anim_graph_add_condition(g, t, crouch, KLY_COND_IF, 0);
+    KLY_REQUIRE(kly_anim_graph_finish(g, NULL));
+    KLY_EXPECT(!g->machines.data[sub].exit_only);
+    World w;
+    world_init(&w, 0);
+    kly_anim_library_add_graph(w.lib, GRAPH, g);
+    KlyEntity e = spawn(&w, GRAPH, 0);
+    kly_animator_init(w.anim, e);
+    kly_animator_play(w.anim, e, 0, "walk", 0);
+    tick(&w, 1);
+    KLY_EXPECT_EQ_INT(layer_of(&w, e, 0)->state, walk);
+    kly_animator_trigger(w.ecs, e, "crouch");
+    tick(&w, 1);
+    KLY_EXPECT_EQ_INT(layer_of(&w, e, 0)->state, low);
+    world_free(&w);
+}
+
 KLY_TEST(anim_graph_synced_layer_timing) {
     for (int timing = 0; timing < 2; timing++) {
         KlyAnimGraph *g = kly_anim_graph_create("timing");

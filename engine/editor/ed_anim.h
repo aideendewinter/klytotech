@@ -34,7 +34,8 @@
  * Files: ed_anim_core.c (state, documents, undo, preview, API),
  * ed_anim_widgets.c (time / curve views, channel naming), ed_anim_panel.c
  * (Animation panel, shape keys), ed_anim_dope.c (Dope Sheet),
- * ed_anim_graph.c (Graph Editor), ed_anim_pose.c (pose mode, onion skins). */
+ * ed_anim_graph.c (Graph Editor), ed_anim_pose.c (pose mode, onion skins),
+ * ed_anim_rig.c (Rig Setup: constraints, drivers, follow-path splines). */
 #ifndef KLY_ED_ANIM_H
 #define KLY_ED_ANIM_H
 
@@ -118,6 +119,7 @@ typedef struct EdAnimPreview {
     uint32_t bone_count;
     bool has_transform;    /* object transform channels (the entity's own) */
     KlyTransform transform;
+    KlyRigSetupInputs inputs; /* the setup's world, splines, captures and driver inputs (as Anim.tick) */
     bool valid;
 } EdAnimPreview;
 
@@ -265,10 +267,40 @@ typedef struct EdCameraState {
     KlyEntity look_through; /* the viewport shows this virtual camera's view, 0 = free */
     bool show_gizmos;
     uint32_t drawn;        /* camera gizmos drawn last frame (tests) */
+    uint32_t deoccluders, deo_probes, group_boxes; /* deoccluder gizmos, their probes, group bounds (last frame) */
     KlyVec3 saved_pos;     /* the free camera to return to */
     float saved_yaw, saved_pitch, saved_fov;
     bool saved;
 } EdCameraState;
+
+/* ---- rig setups (ed_anim_rig.c) ---- */
+
+typedef struct EdRigDirty {
+    uint64_t id, skel;
+} EdRigDirty;
+
+typedef struct EdRigFile {
+    uint64_t id;
+    char *path;            /* a setup made in the editor: its new file */
+} EdRigFile;
+
+typedef struct EdRigError {
+    char text[160];
+} EdRigError;
+
+typedef struct EdRigState {
+    KlyEntity entity;      /* the rig the working copy belongs to */
+    uint64_t id, skel_id, lib_gen;
+    KlyRigSetup work;      /* edited in place, published to the library */
+    bool have;
+    KlyVec(EdRigError) driver_errors; /* per driver: the compile error, "" = none */
+    char *before;          /* the gesture's starting text (undo) */
+    char before_label[48];
+    char status[200];
+    int add_type;          /* KlyConstraintType of "Add constraint" */
+    KlyVec(EdRigDirty) dirty;
+    KlyVec(EdRigFile) files;
+} EdRigState;
 
 /* ---- the animation editor state ---- */
 
@@ -320,6 +352,7 @@ typedef struct EdAnim {
     KlyVec(uint64_t) ref_ids;
     EdTimelineState tl;
     EdCameraState cam;
+    EdRigState rig;
     struct EdGraphPreview *gp; /* animation-graph preview world (ed_anim_graphed.c) */
 } EdAnim;
 
@@ -465,6 +498,14 @@ EdTimelineDoc *ed_anim_timeline_doc(EdAnim *a, uint64_t guid);
 /* The camera track's camera at the cursor (entity GUID, 0 = none) in the
  * open timeline, resolved through the selected director's bindings. */
 uint64_t ed_anim_timeline_camera(EdAnim *a);
+
+/* Rig setups (ed_anim_rig.c): the Rig Setup panel, saving, and an edit of
+ * the selected rig's setup as one undo step (fn returns whether it changed
+ * it; the panel must have loaded the setup). */
+void ed_anim_rig_panel(KlyEditor *ed, void *user);
+bool ed_anim_rig_save(EdAnim *a);
+void ed_anim_rig_free(EdAnim *a);
+bool ed_anim_rig_edit(KlyEditor *ed, const char *label, bool (*fn)(KlyRigSetup *s, void *user), void *user);
 
 /* Cameras (ed_anim_camera.c): gizmos for virtual cameras, look-through. */
 void ed_anim_camera_overlay(KlyEditor *ed, void *draw_list);
