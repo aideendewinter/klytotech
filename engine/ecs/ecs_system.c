@@ -258,6 +258,8 @@ void kly_ecs_progress(KlyEcs *ecs, float dt) {
     for (int p = 0; p < KLY_PHASE_EDITOR_UPDATE; ++p) kly_ecs_run_phase(ecs, (KlyPhase)p, dt);
     if (ecs->editor) kly_ecs_run_phase(ecs, KLY_PHASE_EDITOR_UPDATE, dt);
     ecs->tick++;
+    /* Between ticks nothing iterates: free tables empty for a while. */
+    if (ecs->tick % KLY_ECS_TABLE_IDLE_TICKS == 0) ecs_collect_tables(ecs, KLY_ECS_TABLE_IDLE_TICKS);
 }
 
 uint64_t kly_ecs_tick(const KlyEcs *ecs) { return ecs->tick; }

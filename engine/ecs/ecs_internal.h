@@ -33,6 +33,8 @@ typedef struct Table {
     KlyMap add_edges;        /* id -> table index */
     KlyMap remove_edges;
     bool has_pairs;
+    bool freed;              /* slot free for reuse (ecs_collect_tables) */
+    uint64_t empty_since;    /* tick the table last became empty */
 } Table;
 
 typedef struct Record {
@@ -115,6 +117,8 @@ struct KlyEcs {
     KlyVec(ComponentInfo) components; /* indexed by type id */
     U32Vec sparse_ids;      /* components stored in sparse sets, registration order */
     KlyVec(Table) tables;
+    U32Vec table_order;     /* live tables in creation order (queries match in it) */
+    U32Vec free_tables;     /* freed slots, reused by new tables */
     KlyMap table_by_hash;   /* hash -> first table index */
     /* Pair target index -> first node in target_uses + 1: the tables holding
      * a pair with that target, so deleting a target doesn't scan every table
@@ -191,7 +195,12 @@ KlyEntity cmd_new(KlyEcs *ecs, CmdBuf *b);
 void cmd_push(CmdBuf *b, CmdKind kind, KlyEntity e, KlyId id, void *data);
 void *cmd_stage(KlyEcs *ecs, CmdBuf *b, KlyId id);
 
+/* Frees tables empty for at least min_idle ticks (ecs.c). Never while
+ * deferred, iterating or flushing. Returns how many were freed. */
+uint32_t ecs_collect_tables(KlyEcs *ecs, uint64_t min_idle);
+
 /* queries (ecs_query.c) */
+void ecs_queries_drop_tables(KlyEcs *ecs, const uint8_t *freed);
 void ecs_query_match_table(KlyEcs *ecs, KlyQuery *q, uint32_t table);
 void ecs_queries_on_new_table(KlyEcs *ecs, uint32_t table);
 void ecs_queries_rematch_all(KlyEcs *ecs);

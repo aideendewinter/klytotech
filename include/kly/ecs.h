@@ -280,9 +280,18 @@ void kly_systems_remove_module(KlyEcs *ecs, uint32_t module);
 /* Runs one phase. Command buffers are flushed at the end, in system order,
  * each in recorded order, so results never depend on thread timing. */
 void kly_ecs_run_phase(KlyEcs *ecs, KlyPhase phase, float dt);
-/* One simulation tick: every phase except EditorUpdate (unless editor). */
+/* One simulation tick: every phase except EditorUpdate (unless editor).
+ * Every KLY_ECS_TABLE_IDLE_TICKS ticks it also frees archetype tables that
+ * have been empty for that long (their slots are reused; query iteration
+ * order stays creation order). */
 void kly_ecs_progress(KlyEcs *ecs, float dt);
 uint64_t kly_ecs_tick(const KlyEcs *ecs);
+#define KLY_ECS_TABLE_IDLE_TICKS 64
+/* Live archetype tables (the root table included). */
+uint32_t kly_ecs_table_count(const KlyEcs *ecs);
+/* Frees every empty table now (tools, tests, after a large unload); not
+ * while deferred or iterating a query. Returns how many were freed. */
+uint32_t kly_ecs_collect_tables(KlyEcs *ecs);
 
 /* Execution levels the scheduler computed for a phase (for tests/tools):
  * writes the level of each system registered in that phase, in order. */

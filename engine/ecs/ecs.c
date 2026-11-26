@@ -104,27 +104,36 @@ static void table_layout(Table *t) {
     }
 }
 
+/* Links table idx into target_uses for each pair with a real target. */
+static void table_link_targets(KlyEcs *ecs, uint32_t idx) {
+    const Table *t = &ecs->tables.data[idx];
+    for (uint32_t i = 0; i < t->id_count; ++i) {
+        if (!kly_id_is_pair(t->ids[i])) continue;
+        uint32_t target = kly_pair_target_index(t->ids[i]);
+        if (target == KLY_WILDCARD_INDEX) continue;
+        uint64_t head = 0;
+        kly_map_get(&ecs->target_tables, target, &head);
+        kly_vec_push(&ecs->target_uses, ((TargetTable){ idx, (uint32_t)head, t->ids[i] }));
+        kly_map_set(&ecs->target_tables, target, ecs->target_uses.len);
+    }
+}
+
 static uint32_t table_create(KlyEcs *ecs, const KlyId *ids, uint32_t n, uint64_t hash) {
     Table t = { 0 };
     t.id_count = n;
+    t.empty_since = ecs->tick;
     t.hash = hash;
     t.next_same_hash = UINT32_MAX;
     t.ids = kly_alloc(sizeof(KlyId) * (n ? n : 1));
     t.col_of = kly_alloc(sizeof(int32_t) * (n ? n : 1));
     if (n) memcpy(t.ids, ids, sizeof(KlyId) * n);
     t.cols = kly_alloc(sizeof(Column) * (n ? n : 1));
-    uint32_t idx = ecs->tables.len;
+    /* A freed slot is reused (last freed first): queries match tables in
+     * creation order (table_order), not by index, so reuse never changes
+     * iteration order. */
+    uint32_t idx = ecs->free_tables.len ? kly_vec_pop(&ecs->free_tables) : ecs->tables.len;
     for (uint32_t i = 0; i < n; ++i) {
-        if (kly_id_is_pair(ids[i])) {
-            t.has_pairs = true;
-            uint32_t target = kly_pair_target_index(ids[i]);
-            if (target != KLY_WILDCARD_INDEX) {
-                uint64_t head = 0;
-                kly_map_get(&ecs->target_tables, target, &head);
-                kly_vec_push(&ecs->target_uses, ((TargetTable){ idx, (uint32_t)head, ids[i] }));
-                kly_map_set(&ecs->target_tables, target, ecs->target_uses.len);
-            }
-        }
+        if (kly_id_is_pair(ids[i])) t.has_pairs = true;
         const KlyTypeDesc *type = ecs_id_type(ecs, ids[i]);
         if (type) {
             t.col_of[i] = (int32_t)t.col_count;
@@ -134,7 +143,10 @@ static uint32_t table_create(KlyEcs *ecs, const KlyId *ids, uint32_t n, uint64_t
         }
     }
     table_layout(&t);
-    kly_vec_push(&ecs->tables, t);
+    if (idx == ecs->tables.len) kly_vec_push(&ecs->tables, t);
+    else ecs->tables.data[idx] = t;
+    kly_vec_push(&ecs->table_order, idx);
+    table_link_targets(ecs, idx);
     uint64_t first;
     if (kly_map_get(&ecs->table_by_hash, hash, &first)) {
         uint32_t cur = (uint32_t)first;
@@ -167,7 +179,91 @@ static void table_free(Table *t) {
     kly_free(t->cols);
     kly_map_free(&t->add_edges);
     kly_map_free(&t->remove_edges);
+    *t = (Table){ .freed = true, .next_same_hash = UINT32_MAX };
 }
+
+/* Drops every cached edge that leads to a freed table. */
+static void edges_drop(KlyMap *edges, const uint8_t *freed) {
+    U32Vec gone = { 0 };
+    for (uint32_t i = 0; i < edges->count; ++i)
+        if (freed[edges->values[i]]) kly_vec_push(&gone, i);
+    if (!gone.len) return;
+    KlyVec(uint64_t) keys = { 0 };
+    for (uint32_t i = 0; i < gone.len; ++i) kly_vec_push(&keys, edges->keys[gone.data[i]]);
+    for (uint32_t i = 0; i < keys.len; ++i) kly_map_remove(edges, keys.data[i]);
+    kly_vec_free(&keys);
+    kly_vec_free(&gone);
+}
+
+static void hash_chain_unlink(KlyEcs *ecs, uint32_t idx) {
+    Table *t = &ecs->tables.data[idx];
+    uint64_t first;
+    if (!kly_map_get(&ecs->table_by_hash, t->hash, &first)) return;
+    if ((uint32_t)first == idx) {
+        if (t->next_same_hash != UINT32_MAX) kly_map_set(&ecs->table_by_hash, t->hash, t->next_same_hash);
+        else kly_map_remove(&ecs->table_by_hash, t->hash);
+        return;
+    }
+    for (uint32_t cur = (uint32_t)first; cur != UINT32_MAX; cur = ecs->tables.data[cur].next_same_hash)
+        if (ecs->tables.data[cur].next_same_hash == idx) {
+            ecs->tables.data[cur].next_same_hash = t->next_same_hash;
+            return;
+        }
+}
+
+/* Empty tables are freed once they have been empty for a while (a deleted
+ * ChildOf chain leaves one per link): their slots go to new tables, and
+ * every structure naming them (hash chains, other tables' edges, the target
+ * lists, query match lists) forgets them. Match lists keep their order, so
+ * iteration order is unchanged. */
+uint32_t ecs_collect_tables(KlyEcs *ecs, uint64_t min_idle) {
+    if (ecs->defer_depth || ecs->flushing) return 0;
+    uint8_t *freed = NULL;
+    uint32_t count = 0;
+    for (uint32_t k = 0; k < ecs->table_order.len; ++k) {
+        uint32_t ti = ecs->table_order.data[k];
+        const Table *t = &ecs->tables.data[ti];
+        if (ti == 0 || t->count || ecs->tick - t->empty_since < min_idle) continue;
+        if (!freed) freed = kly_calloc(ecs->tables.len, 1);
+        freed[ti] = 1;
+        count++;
+    }
+    if (!count) return 0;
+    for (uint32_t k = 0; k < ecs->table_order.len; ++k) {
+        uint32_t ti = ecs->table_order.data[k];
+        if (freed[ti]) hash_chain_unlink(ecs, ti);
+    }
+    for (uint32_t k = 0; k < ecs->table_order.len; ++k) {
+        uint32_t ti = ecs->table_order.data[k];
+        if (freed[ti]) continue;
+        edges_drop(&ecs->tables.data[ti].add_edges, freed);
+        edges_drop(&ecs->tables.data[ti].remove_edges, freed);
+    }
+    /* Freed in reverse creation order, so new tables take the slots of the
+     * oldest freed ones first (the free list pops from the end). */
+    for (uint32_t k = ecs->table_order.len; k-- > 0;) {
+        uint32_t ti = ecs->table_order.data[k];
+        if (!freed[ti]) continue;
+        table_free(&ecs->tables.data[ti]);
+        kly_vec_push(&ecs->free_tables, ti);
+    }
+    uint32_t out = 0;
+    for (uint32_t k = 0; k < ecs->table_order.len; ++k)
+        if (!freed[ecs->table_order.data[k]]) ecs->table_order.data[out++] = ecs->table_order.data[k];
+    ecs->table_order.len = out;
+    /* Target lists: rebuilt in creation order, as if the freed tables had
+     * never existed. */
+    kly_map_clear(&ecs->target_tables);
+    kly_vec_clear(&ecs->target_uses);
+    for (uint32_t k = 0; k < ecs->table_order.len; ++k) table_link_targets(ecs, ecs->table_order.data[k]);
+    ecs_queries_drop_tables(ecs, freed);
+    kly_free(freed);
+    return count;
+}
+
+uint32_t kly_ecs_table_count(const KlyEcs *ecs) { return ecs->table_order.len; }
+
+uint32_t kly_ecs_collect_tables(KlyEcs *ecs) { return ecs_collect_tables(ecs, 0); }
 
 /* Destination table when adding id to src (handles exclusive relations). */
 static uint32_t table_with(KlyEcs *ecs, uint32_t src, KlyId id) {
@@ -235,6 +331,7 @@ static void table_remove_row(KlyEcs *ecs, Table *t, uint32_t row) {
         ecs->records.data[kly_entity_index(moved)].row = row;
     }
     t->count--;
+    if (!t->count) t->empty_since = ecs->tick;
     if (t->chunks.len > 1 && t->count + t->chunk_cap <= (t->chunks.len - 1) * t->chunk_cap) {
         /* Keep one spare chunk to avoid thrashing at a boundary. */
         kly_free_aligned(kly_vec_pop(&t->chunks));
@@ -1046,6 +1143,8 @@ void kly_ecs_destroy(KlyEcs *ecs) {
         table_free(t);
     }
     kly_vec_free(&ecs->tables);
+    kly_vec_free(&ecs->table_order);
+    kly_vec_free(&ecs->free_tables);
     for (uint32_t c = 0; c < ecs->components.len; ++c)
         if (ecs->components.data[c].sparse) sparse_free(ecs, ecs->components.data[c].sparse);
     kly_vec_free(&ecs->components);

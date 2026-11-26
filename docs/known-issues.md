@@ -135,8 +135,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 ## Design concerns (not bugs today)
 
 **Core, saves, world**
-- ECS tables are never freed: a long `ChildOf` chain leaves one (small) empty
-  table per link behind after it is deleted.
 
 **UI and editor**
 - Portal ghosts are drawn for skinned meshes (characters) only, not yet
