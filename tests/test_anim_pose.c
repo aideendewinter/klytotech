@@ -2,6 +2,7 @@
  * motion, constraints and IK, drivers, splines. */
 #include "kly_test.h"
 #include "kly/anim.h"
+#include "kly/anim_chain.h"
 
 #include <math.h>
 #include <string.h>
@@ -930,4 +931,38 @@ KLY_TEST(anim_shape_key_vertex_group_mask) {
     KLY_EXPECT_NEAR(out[2].z, 0.0, 1e-6);
     KLY_EXPECT_EQ_INT(kly_anim_mesh_morph(m, 1)->count, 2); /* the masked-out vertex has no entry */
     kly_anim_mesh_destroy(m);
+}
+
+/* ---- verlet chains (kly/anim_chain.h) ---- */
+
+KLY_TEST(anim_chain_hangs_and_collides) {
+    enum { N = 6 };
+    float len[N - 1];
+    KlyVec3 p[N], prev[N], q[N], qprev[N], tgt[N];
+    for (int i = 0; i < N; ++i) tgt[i] = kly_v3(0.1f * (float)i, 0, 0); /* starts out straight to the side */
+    for (int i = 0; i + 1 < N; ++i) len[i] = 0.1f;
+    /* a ball under the root, a little to the side: the chain drapes over it */
+    KlyChainCollider ball = { { 0.12f, -0.2f, 0 }, { 0.12f, -0.2f, 0 }, 0.12f, 0.12f };
+    KlyChainParams prm = { .damping = 0.1f, .radius = 0.005f };
+    kly_chain_reset(p, prev, len, N, tgt, &prm, &ball, 1);
+    kly_chain_reset(q, qprev, len, N, tgt, &prm, &ball, 1);
+    KlyVec3 g = kly_v3(0, -9.81f / 3600.0f, 0);
+    for (int t = 0; t < 600; ++t) {
+        kly_chain_step(p, prev, len, N, kly_v3(0, 0, 0), NULL, g, &prm, &ball, 1);
+        kly_chain_step(q, qprev, len, N, kly_v3(0, 0, 0), NULL, g, &prm, &ball, 1);
+    }
+    KLY_EXPECT(memcmp(p, q, sizeof p) == 0);
+    KLY_EXPECT(kly_v3_near(p[0], kly_v3(0, 0, 0), 0));
+    for (int i = 0; i + 1 < N; ++i) KLY_EXPECT(fabsf(kly_v3_dist(p[i], p[i + 1]) - 0.1f) < 1e-4f);
+    for (int i = 1; i < N; ++i) KLY_EXPECT(kly_chain_collider_distance(&ball, p[i], NULL) > 0.004f);
+    KLY_EXPECT(p[N - 1].y < -0.2f);  /* hanging down */
+    KLY_EXPECT(p[N - 1].x > 0.24f);  /* over the far side of the ball */
+    /* without the ball it hangs straight down; a stiffness pulls it back
+     * towards a target pose */
+    kly_chain_reset(p, prev, len, N, tgt, &prm, NULL, 0);
+    for (int t = 0; t < 600; ++t) kly_chain_step(p, prev, len, N, kly_v3(0, 0, 0), NULL, g, &prm, NULL, 0);
+    KLY_EXPECT(fabsf(p[N - 1].x) < 0.01f && p[N - 1].y < -0.49f);
+    prm.stiffness = 0.3f;
+    for (int t = 0; t < 600; ++t) kly_chain_step(p, prev, len, N, kly_v3(0, 0, 0), tgt, g, &prm, NULL, 0);
+    KLY_EXPECT(p[N - 1].x > 0.3f);
 }

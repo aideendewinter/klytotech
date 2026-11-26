@@ -5,6 +5,7 @@
 #include "kly_test.h"
 #include "character_gallery.h"
 #include "kly/anim.h"
+#include "kly/anim_chain.h"
 #include "kly/assets.h"
 #include "kly/char_anim.h"
 #include "kly/char_creator.h"
@@ -16,6 +17,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 static KlyCharBase *g_base;
 
@@ -42,7 +44,9 @@ KLY_TEST(character_anim_bake_contract) {
     KLY_REQUIRE(b != NULL);
     KlySkeleton *s = kly_char_bake_skeleton(b);
     KLY_REQUIRE(s != NULL);
-    KLY_EXPECT_EQ_INT(kly_skeleton_bone_count(s), kly_char_joint_count());
+    /* the standard skeleton, then the long hair's strand rig */
+    KLY_EXPECT_EQ_INT(kly_skeleton_bone_count(s), b->joint_count);
+    KLY_EXPECT(b->joint_count > kly_char_joint_count() && b->strand_count > 0);
     /* rest model positions are the baked joint positions turned to face -Z;
      * the root carries the turn, the other rests are identity rotations */
     KlyQuat F = kly_char_facing();
@@ -50,7 +54,7 @@ KLY_TEST(character_anim_bake_contract) {
     KLY_EXPECT(kly_v3_near(kly_quat_rotate(F, kly_v3(1, 0, 0)), kly_v3(-1, 0, 0), 1e-6f));
     for (uint32_t j = 0; j < kly_skeleton_bone_count(s); ++j) {
         const KlyBone *bone = kly_skeleton_bone(s, j);
-        KLY_EXPECT_STR(bone->name, kly_char_joint_name(j));
+        KLY_EXPECT_STR(bone->name, j < kly_char_joint_count() ? kly_char_joint_name(j) : b->joints_desc[j].name);
         KlyVec3 p = { bone->rest_model.m[12], bone->rest_model.m[13], bone->rest_model.m[14] };
         KLY_EXPECT(kly_v3_near(p, kly_quat_rotate(F, b->joints_desc[j].position), 1e-5f));
         KLY_EXPECT(fabsf(kly_quat_dot(bone->rest.rot, bone->parent < 0 ? F : kly_quat_identity())) > 1.0f - 1e-6f);
@@ -839,4 +843,209 @@ KLY_TEST(character_anim_retarget_legs) {
     kly_clip_free(&c);
     kly_skeleton_destroy(src);
     kly_skeleton_destroy(dst);
+}
+
+/* ---- secondary motion: leg contact and hair strands ---- */
+
+/* Model matrices of a skeleton with extra local rotations (by bone name). */
+typedef struct BoneTurn {
+    const char *bone;
+    KlyVec3 axis;
+    float angle;
+} BoneTurn;
+
+static void posed_models(const KlySkeleton *s, const BoneTurn *turns, int n, KlyMat4 *out) {
+    for (uint32_t j = 0; j < kly_skeleton_bone_count(s); ++j) {
+        const KlyBone *b = kly_skeleton_bone(s, j);
+        KlyQuat r = b->rest.rot;
+        for (int k = 0; k < n; ++k)
+            if (!strcmp(b->name, turns[k].bone)) r = kly_quat_mul(r, kly_quat_axis_angle(kly_v3_norm(turns[k].axis), turns[k].angle));
+        KlyMat4 local = kly_mat4_trs(b->rest.pos, r, b->rest.scale);
+        out[j] = b->parent >= 0 ? kly_mat4_mul(out[b->parent], local) : local;
+    }
+}
+
+/* Deepest point of one leg's skin inside the other's (CPU skinned): each
+ * vertex mostly on the left leg against the nearest vertex of the right
+ * leg, signed by that vertex's normal. */
+static float leg_penetration(const KlyCharBake *b, const KlyAnimMesh *m, const KlySkeleton *s, const KlyMat4 *models) {
+    uint32_t nv = b->vertex_count, nb = kly_skeleton_bone_count(s);
+    uint32_t jb[KLY_CHAR_JOINT_MAX];
+    kly_anim_mesh_bind_joints(m, s, jb);
+    KlyMat4 *inv = kly_alloc(sizeof(KlyMat4) * nb), *pal = kly_alloc(sizeof(KlyMat4) * nb);
+    for (uint32_t j = 0; j < nb; ++j) inv[j] = kly_skeleton_bone(s, j)->rest_model_inverse;
+    kly_anim_palette(m, jb, models, inv, kly_mat4_identity(), pal);
+    KlyVec3 *p = kly_alloc(sizeof(KlyVec3) * nv), *n = kly_alloc(sizeof(KlyVec3) * nv);
+    kly_anim_deform(m, NULL, pal, KLY_SKINNING_LINEAR, &(KlyDeformOut){ p, n, NULL });
+    int32_t skin = kly_char_bake_find_material(b, "skin");
+    uint8_t *side = kly_calloc(nv, 1);
+    int32_t upl = kly_char_joint_find("LeftUpLeg"), ll = kly_char_joint_find("LeftLeg"), upr = kly_char_joint_find("RightUpLeg"),
+            lr = kly_char_joint_find("RightLeg");
+    for (uint32_t sm = 0; sm < b->submesh_count; ++sm) {
+        if ((int32_t)b->submeshes[sm].material != skin) continue;
+        for (uint32_t i = b->submeshes[sm].first_index; i < b->submeshes[sm].first_index + b->submeshes[sm].index_count; ++i) {
+            uint32_t v = b->indices[i];
+            float wl = 0, wr = 0;
+            for (int k = 0; k < 4; ++k) {
+                int j = b->joints[v][k];
+                if (j == upl || j == ll) wl += b->weights[v][k];
+                if (j == upr || j == lr) wr += b->weights[v][k];
+            }
+            side[v] = wl > 0.9f ? 1 : wr > 0.9f ? 2 : 0;
+        }
+    }
+    float worst = 0;
+    for (uint32_t v = 0; v < nv; ++v) {
+        if (side[v] != 1) continue;
+        float best = 1e9f;
+        uint32_t bq = 0;
+        for (uint32_t q = 0; q < nv; ++q) {
+            if (side[q] != 2) continue;
+            float d = kly_v3_len2(kly_v3_sub(p[v], p[q]));
+            if (d < best) best = d, bq = q;
+        }
+        if (best > 0.06f * 0.06f) continue;
+        float sd = kly_v3_dot(kly_v3_sub(p[v], p[bq]), n[bq]);
+        worst = fmaxf(worst, -sd);
+    }
+    kly_free(inv);
+    kly_free(pal);
+    kly_free(p);
+    kly_free(n);
+    kly_free(side);
+    return worst;
+}
+
+KLY_TEST(character_legs_stay_apart_when_crossed) {
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.hair.style = KLY_CHAR_HAIR_SHORT;
+    c.shape.fat_thighs = 0.5f;
+    KlyCharBaker *bk = bake(&c);
+    const KlyCharBake *b = kly_char_baker_result(bk);
+    KlySkeleton *s = kly_char_bake_skeleton(b);
+    KlyAnimMesh *m = kly_char_bake_anim_mesh(b, "legs", 0x1e95);
+    KLY_REQUIRE(s && m);
+    uint32_t nb = kly_skeleton_bone_count(s);
+    KlyMat4 *rest = kly_alloc(sizeof(KlyMat4) * nb), *a = kly_alloc(sizeof(KlyMat4) * nb), *a2 = kly_alloc(sizeof(KlyMat4) * nb);
+    posed_models(s, NULL, 0, rest);
+    KlyCharSecondary *sec = kly_char_secondary_create(b, KLY_CHAR_REST_IDENTITY, NULL);
+    KlyCharSecondary *sec2 = kly_char_secondary_create(b, KLY_CHAR_REST_IDENTITY, NULL);
+    KLY_REQUIRE(sec && sec2);
+    /* at rest the legs just touch: nothing to correct */
+    memcpy(a, rest, sizeof(KlyMat4) * nb);
+    KLY_EXPECT_EQ_INT(kly_char_secondary_step(sec, a, nb, kly_mat4_identity(), 1.0f / 60.0f), 0);
+    KLY_EXPECT(memcmp(a, rest, sizeof(KlyMat4) * nb) == 0);
+    KLY_EXPECT(kly_char_leg_overlap(sec, rest, nb) == 0.0f);
+    /* crossed: the left thigh across the right, the knees bent a little
+     * (bone frames are the character's: +X its left, +Z its front) */
+    static const BoneTurn crossed[] = {
+        { "LeftUpLeg", { 0, 0, 1 }, -0.50f }, { "LeftUpLeg", { 1, 0, 0 }, -0.35f }, { "RightUpLeg", { 0, 0, 1 }, 0.18f },
+        { "LeftLeg", { 1, 0, 0 }, 0.30f },     { "RightLeg", { 1, 0, 0 }, 0.15f },
+    };
+    posed_models(s, crossed, (int)KLY_ARRAY_COUNT(crossed), a);
+    float cone_before = kly_char_leg_overlap(sec, a, nb), skin_before = leg_penetration(b, m, s, a);
+    memcpy(a2, a, sizeof(KlyMat4) * nb);
+    uint32_t moved = kly_char_secondary_step(sec, a, nb, kly_mat4_identity(), 1.0f / 60.0f);
+    kly_char_secondary_step(sec2, a2, nb, kly_mat4_identity(), 1.0f / 60.0f);
+    float cone_after = kly_char_leg_overlap(sec, a, nb), skin_after = leg_penetration(b, m, s, a);
+    fprintf(stderr, "    note: crossed legs: cones overlap %.1f -> %.1f mm, skin %.1f -> %.1f mm deep\n", cone_before * 1e3,
+            cone_after * 1e3, skin_before * 1e3, skin_after * 1e3);
+    KLY_EXPECT(moved & KLY_CHAR_SECONDARY_LEGS);
+    KLY_EXPECT(cone_before > 0.02f);
+    KLY_EXPECT(cone_after < 0.003f);
+    KLY_EXPECT(skin_before > 0.02f);
+    KLY_EXPECT(skin_after < 0.008f);
+    /* deterministic: the same pose gives the same bits */
+    KLY_EXPECT(memcmp(a, a2, sizeof(KlyMat4) * nb) == 0);
+    /* only the legs moved; the upper body and the hips are untouched */
+    for (uint32_t j = 0; j < nb; ++j) {
+        const char *nm = kly_skeleton_bone(s, j)->name;
+        bool leg = strstr(nm, "Leg") || strstr(nm, "Foot") || strstr(nm, "Toe");
+        if (!leg) KLY_EXPECT(memcmp(&a[j], &rest[j], sizeof(KlyMat4)) == 0);
+    }
+    kly_char_secondary_destroy(sec);
+    kly_char_secondary_destroy(sec2);
+    kly_free(rest);
+    kly_free(a);
+    kly_free(a2);
+    kly_anim_mesh_destroy(m);
+    kly_skeleton_destroy(s);
+    kly_char_baker_destroy(bk);
+    kly_char_fini(&c);
+}
+
+/* Hair strands: lag behind the head's motion, settle back, keep their
+ * lengths and stay out of the body, bit for bit the same on every run. */
+static void run_hair(const KlyCharBake *b, const KlySkeleton *s, KlyMat4 *out, float *lag, float *settle, float *stretch,
+                     float *inside) {
+    uint32_t nb = kly_skeleton_bone_count(s);
+    KlyMat4 *rest = kly_alloc(sizeof(KlyMat4) * nb), *mm = kly_alloc(sizeof(KlyMat4) * nb);
+    posed_models(s, NULL, 0, rest);
+    KlyCharSecondary *sec = kly_char_secondary_create(b, KLY_CHAR_REST_IDENTITY, &(KlyCharSecondaryDesc){ .no_legs = true });
+    const KlyCharStrand *st = &b->strands[b->strand_count / 2];
+    uint32_t tip = st->first_joint + st->joint_count - 1;
+    float x = 0;
+    *lag = *settle = *stretch = *inside = 0;
+    for (int t = 0; t < 360; ++t) {
+        /* half a second running sideways, then standing */
+        if (t < 30) x += 2.0f / 60.0f;
+        KlyMat4 world = kly_mat4_translate(kly_v3(x, 0, 0));
+        memcpy(mm, rest, sizeof(KlyMat4) * nb);
+        kly_char_secondary_step(sec, mm, nb, world, 1.0f / 60.0f);
+        KlyVec3 sim = kly_mat4_mul_point(mm[tip], kly_v3(0, 0, 0)), rigid = kly_mat4_mul_point(rest[tip], kly_v3(0, 0, 0));
+        if (t == 29) *lag = rigid.x - sim.x; /* model space: moving +X, the hair trails towards -X */
+        if (t == 359) *settle = kly_v3_dist(sim, rigid);
+        for (uint32_t k = 1; k < st->joint_count; ++k) {
+            uint32_t j = st->first_joint + k;
+            float want = kly_v3_len(b->joints_desc[j - 1].tail);
+            float got = kly_v3_dist(kly_mat4_mul_point(mm[j], kly_v3(0, 0, 0)), kly_mat4_mul_point(mm[j - 1], kly_v3(0, 0, 0)));
+            *stretch = fmaxf(*stretch, fabsf(got - want) / want);
+        }
+        /* inside the hair colliders (model space: the rest pose turned) */
+        for (uint32_t ss = 0; ss < b->strand_count; ++ss)
+            for (uint32_t k = 1; k < b->strands[ss].joint_count; ++k) {
+                uint32_t j = b->strands[ss].first_joint + k;
+                KlyVec3 p = kly_mat4_mul_point(mm[j], kly_v3(0, 0, 0));
+                for (uint32_t ci = 0; ci < b->collider_count; ++ci) {
+                    const KlyCharCollider *cc = &b->colliders[ci];
+                    if (cc->kind != KLY_CHAR_COLLIDER_HAIR) continue;
+                    KlyMat4 bind = kly_mat4_mul(rest[cc->joint], b->joints_desc[cc->joint].inverse_bind);
+                    KlyChainCollider kc = { kly_mat4_mul_point(bind, cc->a), kly_mat4_mul_point(bind, cc->b), cc->ra, cc->rb };
+                    *inside = fmaxf(*inside, -kly_chain_collider_distance(&kc, p, NULL));
+                }
+            }
+    }
+    memcpy(out, mm, sizeof(KlyMat4) * nb);
+    kly_char_secondary_destroy(sec);
+    kly_free(rest);
+    kly_free(mm);
+}
+
+KLY_TEST(character_hair_strands_simulate) {
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.hair.style = KLY_CHAR_HAIR_LONG;
+    c.hair.length = 1.0f;
+    KlyCharBaker *bk = bake(&c);
+    const KlyCharBake *b = kly_char_baker_result(bk);
+    KLY_REQUIRE(b->strand_count > 0);
+    KlySkeleton *s = kly_char_bake_skeleton(b);
+    uint32_t nb = kly_skeleton_bone_count(s);
+    KlyMat4 *r1 = kly_alloc(sizeof(KlyMat4) * nb), *r2 = kly_alloc(sizeof(KlyMat4) * nb);
+    float lag, settle, stretch, inside, lag2, settle2, stretch2, inside2;
+    run_hair(b, s, r1, &lag, &settle, &stretch, &inside);
+    run_hair(b, s, r2, &lag2, &settle2, &stretch2, &inside2);
+    fprintf(stderr, "    note: hair: %u strands, tip lag %.1f mm, settled %.1f mm off its style, stretch %.3f%%, %.1f mm into the body\n",
+            b->strand_count, lag * 1e3, settle * 1e3, stretch * 100, inside * 1e3);
+    KLY_EXPECT(lag > 0.01f);
+    KLY_EXPECT(settle < 0.03f);
+    KLY_EXPECT(stretch < 0.01f);
+    KLY_EXPECT(inside < 0.004f);
+    KLY_EXPECT(memcmp(r1, r2, sizeof(KlyMat4) * nb) == 0);
+    kly_free(r1);
+    kly_free(r2);
+    kly_skeleton_destroy(s);
+    kly_char_baker_destroy(bk);
+    kly_char_fini(&c);
 }

@@ -17,5 +17,6 @@ pub const files = [_][]const u8{
     "engine/anim/anim_graph_type.c",
     "engine/anim/anim_ecs.c",
     "engine/anim/anim_gpu.c",
+    "engine/anim/anim_chain.c",
 };
 pub const tests = [_][]const u8{ "anim_curve", "anim_clip", "anim_pose", "anim_import", "anim_ecs", "anim_gpu", "anim_graph" };

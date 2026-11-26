@@ -95,36 +95,49 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   degree bend of two 10 cm bones); finger curl uses fixed MCP : PIP : DIP
   shares (1 : 1 : 0.67); contacts are judged from the source ankle alone
   (no toe roll).
-- Live shape morphs keep garments outside their own skin point at full
-  weight (a local push-out baked into the morph); creases between body
-  parts (armpit, crotch) are only fully resolved by a re-bake.
-- The legs touch at the body's mid-plane (a smooth clamp in the fit and
-  the bake); in poses that cross the legs nothing stops them overlapping
-  (no runtime corrective yet).
-- Slider re-bake of skeletal parameters with clothing and long hair is
-  over the 8 ms goal: 16 ms (hip width) to 30 ms (leg length) at -O2 on a
-  busy 4-core VM, `character_bake_timings`; a non-live jaw-width edit is
-  16 ms. Skeletal parameters move most of the body, so the garment
-  push-out, morph transfer and the per-body normal deltas (2-3 ms of it)
-  run nearly everywhere; no regional rebuild of those yet. Live shape parameters
-  only change weights, which is what the creators' previews use while
-  dragging.
+- Live shape morphs carry the bake's corrections into their targets (the
+  legs' mid-plane contact, each clothing binding's frame turn, the push-out
+  against the displaced body for clothing in creases or pushed at rest),
+  but each target is corrected on its own and targets sum linearly: several
+  live shapes growing into the same crease at once can still leave a
+  millimetre or two of difference from a re-bake there.
+- Leg contact is a pose corrective on round cones (thighs, shins; inner
+  radii measured on the bake): feet and toes have none (crossed ankles can
+  still overlap foot on foot), a crossed pose is resolved by turning the
+  legs apart at the hip or knee (a planted foot of a crossed pose may slide
+  a little), and where the cones are thinner than the skin a few
+  millimetres of overlap can remain; there are no flattening shapes where
+  the legs press together.
+- Skeletal slider re-bakes with clothing and long hair are just under the
+  8 ms goal (about 6 ms hip width to 7.5 ms leg length at -O2 on a busy
+  4-core VM, `character_bake_timings`); the garment push-out (about half
+  of it) still runs over every clothing vertex when most of the body
+  moves, so heavier outfits (coat, skirt over pants) go over.
+- Hair: only long hair, locs, braids and ponytails have strands (short,
+  curly and coily styles are shells, a bun is rigid on the scalp); the
+  strands collide with the head, neck, shoulders and upper back only (arms
+  and hands pass through hair); cards are alpha tested, not alpha to
+  coverage; the simulation state isn't saved (hair starts at rest after a
+  load, and again whenever the bake changes, as while dragging a slider);
+  the editor's viewport and Character panel draw hair in its styled shape
+  (no simulation there); live shape morphs move strands only with their
+  roots.
+- Expressions are linear blend shapes: lids that turn far (a blink) pass
+  inside the eyeball's radius at partial weights (about 0.9 r at half a
+  blink) and sums of eye shapes can cross (blink with squint); there are
+  no combination correctives. The action-unit masks are procedural
+  ellipsoids on the template, not painted.
 - Without cooked base files the switch from the stand-in to the real
   bake lands whenever the background generation finishes, so a session
   started that way doesn't replay tick for tick until then (cooked
   projects, and runtimes without a job system, are unaffected).
 - First person: the headless body drops triangles skinned at least half
-  to the head bone or below it (a fixed rule: very long hair hanging past
-  the shoulders, bound to the head, goes with it); the per-view body
+  to the head bone or below it (a fixed rule: long hair, on the strand rig
+  under Head, goes with it even where it hangs past the shoulders); the per-view body
   setting is presentation and isn't saved.
 - The editor viewport draws characters at rest (or in the animation
-  preview's pose) with flat material colours: the baked skin and eye
-  textures aren't uploaded there. The Character panel keeps its
-  software-rendered front view.
-- Hair is shells and tube strands (no cards with alpha, no simulation);
-  long hair is bound to the nearest body triangle, not to a strand rig.
-- Expression shapes are procedural approximations of the ARKit set (no
-  FACS-style region masks or per-shape authoring on the template yet).
+  preview's pose); the Character panel keeps its software-rendered front
+  view.
 
 **Platforms**
 - macOS (MoltenVK) builds but is untested.

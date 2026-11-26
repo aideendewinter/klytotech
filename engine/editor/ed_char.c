@@ -41,7 +41,9 @@ typedef struct EdCharView {
     KlyAnimMesh *mesh;
     KlySkeleton *skel;
     KlyMaterialDesc mats[32];
-    uint32_t mat_count;
+    int8_t mat_texture[32];
+    EdSceneSkinTexture tex[4];
+    uint32_t mat_count, tex_count;
     uint64_t gen;
     bool seen;
 } EdCharView;
@@ -139,7 +141,7 @@ static void raster(EdChar *c, const KlyCharBake *b) {
         for (uint32_t k = b->submeshes[s].first_index; k < b->submeshes[s].first_index + b->submeshes[s].index_count; ++k) {
             uint32_t v = b->indices[k];
             KlyVec3 cc = kly_v3(srgb_of(m->desc.base_color.x), srgb_of(m->desc.base_color.y), srgb_of(m->desc.base_color.z));
-            if (m->texture >= 0 && (uint32_t)m->texture < b->texture_count) {
+            if (m->texture >= 0 && (uint32_t)m->texture < b->texture_count && !(m->desc.flags & KLY_RENDER_MATERIAL_ALPHA_MASK)) {
                 const KlyCharTexture *t = &b->textures[m->texture];
                 uint32_t x = (uint32_t)fminf(fmaxf(b->uvs[v].x, 0) * (float)t->width, (float)t->width - 1);
                 uint32_t y = (uint32_t)fminf(fmaxf(b->uvs[v].y, 0) * (float)t->height, (float)t->height - 1);
@@ -153,11 +155,20 @@ static void raster(EdChar *c, const KlyCharBake *b) {
     float scale = fminf((PREVIEW_H - 16) / fmaxf(h, 0.1f), (PREVIEW_W - 16) / fmaxf(w, 0.1f));
     float cx = 0.5f * (b->bounds.min.x + b->bounds.max.x);
     KlyVec3 light = kly_v3_norm(kly_v3(-0.4f, 0.5f, 0.75f));
+    uint32_t sub = 0;
     for (uint32_t i = 0; i + 2 < b->index_count; i += 3) {
+        while (sub + 1 < b->submesh_count && i >= b->submeshes[sub].first_index + b->submeshes[sub].index_count) sub++;
+        /* alpha-tested materials (hair cards): the texture's alpha per pixel */
+        const KlyCharMaterial *mat = b->submesh_count ? &b->materials[b->submeshes[sub].material] : NULL;
+        const KlyCharTexture *mask = mat && (mat->desc.flags & KLY_RENDER_MATERIAL_ALPHA_MASK) && mat->texture >= 0 &&
+                                             (uint32_t)mat->texture < b->texture_count
+                                         ? &b->textures[mat->texture]
+                                         : NULL;
         uint32_t ia = b->indices[i], ib = b->indices[i + 1], ic = b->indices[i + 2];
         KlyVec3 A = p[ia], B = p[ib], C = p[ic];
         KlyVec3 n = kly_v3_cross(kly_v3_sub(B, A), kly_v3_sub(C, A));
-        if (n.z <= 0) continue; /* back-facing (the view looks down -Z at the front) */
+        if (n.z <= 0 && !mask) continue; /* back-facing (the view looks down -Z at the front); cards are two-sided */
+        if (n.z <= 0) n = kly_v3_neg(n);
         n = kly_v3_norm(n);
         float lit = 0.35f + 0.65f * fmaxf(kly_v3_dot(n, light), 0.0f);
         float sx[3], sy[3];
@@ -181,11 +192,22 @@ static void raster(EdChar *c, const KlyCharBake *b) {
                 float z = w0 * A.z + w1 * B.z + w2 * C.z;
                 uint32_t at = (uint32_t)y * PREVIEW_W + (uint32_t)x;
                 if (z <= zb[at]) continue;
+                float shade = 1.0f;
+                if (mask) {
+                    float u = w0 * b->uvs[ia].x + w1 * b->uvs[ib].x + w2 * b->uvs[ic].x;
+                    float vv = w0 * b->uvs[ia].y + w1 * b->uvs[ib].y + w2 * b->uvs[ic].y;
+                    uint32_t tx = (uint32_t)fminf(fmaxf(u, 0) * (float)mask->width, (float)mask->width - 1);
+                    uint32_t ty = (uint32_t)fminf(fmaxf(vv, 0) * (float)mask->height, (float)mask->height - 1);
+                    const uint8_t *tp = &mask->pixels[((size_t)ty * mask->width + tx) * 4];
+                    float cut = mat->desc.alpha_cutoff > 0 ? mat->desc.alpha_cutoff : 0.5f;
+                    if ((float)tp[3] / 255.0f < cut) continue;
+                    shade = (float)tp[0] / 255.0f;
+                }
                 zb[at] = z;
                 uint8_t *o = &c->px[at * 4];
-                o[0] = to8((w0 * ca.x + w1 * cb.x + w2 * cc2.x) * lit);
-                o[1] = to8((w0 * ca.y + w1 * cb.y + w2 * cc2.y) * lit);
-                o[2] = to8((w0 * ca.z + w1 * cb.z + w2 * cc2.z) * lit);
+                o[0] = to8((w0 * ca.x + w1 * cb.x + w2 * cc2.x) * lit * shade);
+                o[1] = to8((w0 * ca.y + w1 * cb.y + w2 * cc2.y) * lit * shade);
+                o[2] = to8((w0 * ca.z + w1 * cb.z + w2 * cc2.z) * lit * shade);
             }
     }
     kly_free(p);
@@ -258,7 +280,7 @@ bool ed_char_scene_skin(KlyEditor *ed, KlyEntity e, KlyMat4 object, uint32_t zon
         kly_char_init(&tmp);
         kly_char_copy(&tmp, ch);
         tmp.live_morphs = true; /* slider drags only move weights */
-        KlyCharBakeOptions o = { .gates = g, .no_textures = true };
+        KlyCharBakeOptions o = { .gates = g, .texture_size = 512 };
         uint32_t dirty = kly_char_baker_update(v->baker, &tmp, &o);
         kly_char_fini(&tmp);
         const KlyCharBake *b = kly_char_baker_result(v->baker);
@@ -273,7 +295,17 @@ bool ed_char_scene_skin(KlyEditor *ed, KlyEntity e, KlyMat4 object, uint32_t zon
                 v->gen++;
             }
             v->mat_count = b->material_count < 32 ? b->material_count : 32;
-            for (uint32_t m = 0; m < v->mat_count; ++m) v->mats[m] = b->materials[m].desc;
+            for (uint32_t m = 0; m < v->mat_count; ++m) {
+                v->mats[m] = b->materials[m].desc;
+                v->mat_texture[m] = (int8_t)(b->materials[m].texture < 4 ? b->materials[m].texture : -1);
+            }
+            /* the baked textures (skin, eyes, hair), uploaded with the instance */
+            v->tex_count = b->texture_count < 4 ? b->texture_count : 4;
+            for (uint32_t t = 0; t < v->tex_count; ++t) {
+                const KlyCharTexture *tx = &b->textures[t];
+                v->tex[t] = (EdSceneSkinTexture){ kly_hash_combine(kly_hash_combine(kly_hash_u64(e), tx->hash), t) | 1u, tx->pixels,
+                                                  tx->width, tx->height, tx->mip_count };
+            }
         }
         v->hash = h;
     }
@@ -283,7 +315,8 @@ bool ed_char_scene_skin(KlyEditor *ed, KlyEntity e, KlyMat4 object, uint32_t zon
     uint32_t jc = kly_anim_mesh_joint_count(v->mesh), mc = kly_anim_mesh_morph_count(v->mesh);
     uint32_t bc = kly_skeleton_bone_count(v->skel);
     EdSceneSkin sk = { .key = kly_hash_combine(e, 0xc4a7), .mesh = v->mesh, .mesh_gen = v->gen, .first_matrix = s->skin_matrices.len,
-                       .joint_count = jc, .zone = zone, .selected = selected, .mats = v->mats, .mat_count = v->mat_count };
+                       .joint_count = jc, .zone = zone, .selected = selected, .mats = v->mats, .mat_count = v->mat_count,
+                       .textures = v->tex, .texture_count = v->tex_count, .mat_texture = v->mat_texture };
     uint32_t jb[KLY_CHAR_JOINT_MAX];
     KlyMat4 rest_m[KLY_CHAR_JOINT_MAX], inv[KLY_CHAR_JOINT_MAX];
     for (uint32_t i = 0; i < bc && i < KLY_CHAR_JOINT_MAX; ++i) {

@@ -883,6 +883,8 @@ void kly_runtime_tick(KlyRuntime *rt) {
     rt_char_apply(rt);
     /* 2. ECS phases (PhysicsSync steps every resident world) */
     kly_ecs_progress(rt->ecs, rt->dt);
+    /* 2b. character secondary motion on the posed rigs (legs apart, hair) */
+    rt_char_secondary(rt);
     /* 3. portal traversal, before membership sees the new positions */
     kly_portal_step(rt->portals);
     /* 4. zone membership of dynamic entities */
