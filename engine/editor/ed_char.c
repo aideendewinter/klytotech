@@ -11,12 +11,18 @@
  * step; "Save as preset" writes the description as a .kchar asset under
  * assets/characters/, and the presets there load back (one step).
  *
- * Preview: the panel bakes the character on the CPU (the project's cooked
- * base, else $KLY_CHAR_BASE_DIR, else generated) and draws a small
- * front view in software (z-buffered, lit), re-baked when the description
- * changes. The viewport draws every character entity as its real skinned
+ * Preview: the viewport draws every character entity as its real skinned
  * mesh (ed_char_scene_skin): baked through the runtime's path with live
- * shape morphs, so edits in this panel show there in the same frame. */
+ * shape morphs (the project's cooked base, else $KLY_CHAR_BASE_DIR, else
+ * generated), with the bake's skin, eye and hair textures, lit by the
+ * engine renderer, in the animation preview's pose when the entity is the
+ * one being animated, the hair and leg contact simulated on that pose
+ * every editor frame (kly_char_secondary_step), so edits in this panel and
+ * the pose show there in the same frame. The Character panel's front view
+ * is the same bake and simulation drawn by a scene renderer of its own
+ * (ed_gpu_panel_scene_texture); without a device it falls back to a small
+ * software view (z-buffered, lit). */
+#include "ed_anim.h"
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/char_anim.h"
@@ -46,6 +52,12 @@ typedef struct EdCharView {
     uint32_t mat_count, tex_count;
     uint64_t gen;
     bool seen;
+    /* secondary motion preview: stepped once per editor frame on the pose */
+    KlyCharSecondary *sec;
+    uint64_t sec_gen, sim_frame;
+    KlyMat4 *models;       /* the posed (and simulated) bone models of the last step */
+    uint32_t model_count;
+    uint8_t rest;          /* KlyCharRest of skel and mesh */
 } EdCharView;
 
 struct EdChar {
@@ -58,9 +70,16 @@ struct EdChar {
     uint64_t gen;
     char preset_name[64];
     char status[160];
+    EdScene pscene;        /* the panel's front view (its own scene renderer) */
+    /* meshes and skeletons replaced this frame: scenes built earlier in the
+     * frame still draw them, so they go at the next frame's start */
+    KlyVec(KlyAnimMesh *) old_meshes;
+    KlyVec(KlySkeleton *) old_skels;
     uint64_t rand_count;
     bool started, finished, changed;
 };
+
+static void retired_free(EdChar *c);
 
 void ed_char_free(KlyEditor *ed) {
     EdChar *c = ed->chr;
@@ -69,9 +88,20 @@ void ed_char_free(KlyEditor *ed) {
         kly_char_baker_destroy((*vp)->baker);
         kly_anim_mesh_destroy((*vp)->mesh);
         kly_skeleton_destroy((*vp)->skel);
+        kly_char_secondary_destroy((*vp)->sec);
+        kly_free((*vp)->models);
         kly_free(*vp);
     }
     kly_vec_free(&c->views);
+    kly_vec_free(&c->pscene.zones);
+    kly_vec_free(&c->pscene.skins);
+    kly_vec_free(&c->pscene.skin_matrices);
+    kly_vec_free(&c->pscene.skin_weights);
+    kly_vec_free(&c->pscene.boxes);
+    kly_vec_free(&c->pscene.meshes);
+    retired_free(c);
+    kly_vec_free(&c->old_meshes);
+    kly_vec_free(&c->old_skels);
     kly_char_baker_destroy(c->baker);
     kly_char_base_free(c->base);
     kly_free(c->px);
@@ -240,12 +270,22 @@ static void view_free(EdCharView *v) {
     kly_char_baker_destroy(v->baker);
     kly_anim_mesh_destroy(v->mesh);
     kly_skeleton_destroy(v->skel);
+    kly_char_secondary_destroy(v->sec);
+    kly_free(v->models);
     kly_free(v);
+}
+
+static void retired_free(EdChar *c) {
+    kly_vec_foreach(KlyAnimMesh *, m, &c->old_meshes) kly_anim_mesh_destroy(*m);
+    kly_vec_foreach(KlySkeleton *, k, &c->old_skels) kly_skeleton_destroy(*k);
+    kly_vec_clear(&c->old_meshes);
+    kly_vec_clear(&c->old_skels);
 }
 
 void ed_char_scene_begin(KlyEditor *ed) {
     EdChar *c = ed->chr;
     if (!c) return;
+    retired_free(c);
     uint32_t n = 0;
     for (uint32_t i = 0; i < c->views.len; ++i) {
         EdCharView *v = c->views.data[i];
@@ -259,11 +299,13 @@ void ed_char_scene_begin(KlyEditor *ed) {
     c->views.len = n;
 }
 
-bool ed_char_scene_skin(KlyEditor *ed, KlyEntity e, KlyMat4 object, uint32_t zone, bool selected, KlyAabb *bounds) {
+/* The entity's viewport bake, updated to its description (NULL: no
+ * character or no base). */
+static EdCharView *view_update(KlyEditor *ed, KlyEntity e) {
     const KlyCharacter *ch = kly_get(ed->ecs, e, KlyCharacter);
-    if (!ch) return false;
+    if (!ch) return NULL;
     EdChar *c = state_of(ed);
-    if (!load_base(ed, c)) return false;
+    if (!load_base(ed, c)) return NULL;
     EdCharView *v = NULL;
     kly_vec_foreach(EdCharView *, vp, &c->views) if ((*vp)->e == e) v = *vp;
     if (!v) {
@@ -284,12 +326,13 @@ bool ed_char_scene_skin(KlyEditor *ed, KlyEntity e, KlyMat4 object, uint32_t zon
         uint32_t dirty = kly_char_baker_update(v->baker, &tmp, &o);
         kly_char_fini(&tmp);
         const KlyCharBake *b = kly_char_baker_result(v->baker);
-        if (!b) return false;
+        if (!b) return NULL;
         KlyCharRest rest = ch->aligned_rest ? KLY_CHAR_REST_BONE_ALIGNED : KLY_CHAR_REST_IDENTITY;
+        v->rest = (uint8_t)rest;
         if (!v->mesh || (dirty & ~(uint32_t)KLY_CHAR_DIRTY_MORPH_WEIGHTS) || h != v->hash) {
             if (!v->mesh || (dirty & ~(uint32_t)KLY_CHAR_DIRTY_MORPH_WEIGHTS)) {
-                kly_anim_mesh_destroy(v->mesh);
-                kly_skeleton_destroy(v->skel);
+                if (v->mesh) kly_vec_push(&c->old_meshes, v->mesh);
+                if (v->skel) kly_vec_push(&c->old_skels, v->skel);
                 v->mesh = kly_char_bake_anim_mesh_ex(b, "character", kly_hash_u64(e), rest);
                 v->skel = kly_char_bake_skeleton_ex(b, rest);
                 v->gen++;
@@ -310,30 +353,110 @@ bool ed_char_scene_skin(KlyEditor *ed, KlyEntity e, KlyMat4 object, uint32_t zon
         v->hash = h;
     }
     const KlyCharBake *b = kly_char_baker_result(v->baker);
-    if (!v->mesh || !v->skel || !b) return false;
-    EdScene *s = &ed->scene;
+    if (!v->mesh || !v->skel || !b) return NULL;
+    return v;
+}
+/* The pose of a view this frame: the animation preview's when it poses
+ * this entity on the same skeleton, else the rest; then the hair and the
+ * legs simulated on it (once per editor frame, in the entity's world). */
+static const KlyMat4 *view_pose(KlyEditor *ed, EdCharView *v, KlyMat4 object) {
+    const KlyCharBake *b = kly_char_baker_result(v->baker);
+    uint32_t bc = kly_skeleton_bone_count(v->skel);
+    if (v->model_count != bc) {
+        kly_free(v->models);
+        v->models = kly_alloc(sizeof(KlyMat4) * (bc ? bc : 1));
+        v->model_count = bc;
+        v->sim_frame = 0;
+    }
+    if (v->sim_frame && v->sim_frame == ed->frame_index + 1) return v->models;
+    EdAnimPreview *p = ed->anim ? ed_anim_preview(ed->anim) : NULL;
+    bool posed = p && p->valid && p->entity == v->e && p->models && p->bone_count == bc;
+    for (uint32_t i = 0; i < bc; ++i) v->models[i] = posed ? p->models[i] : kly_skeleton_bone(v->skel, i)->rest_model;
+    if (v->sec_gen != v->gen || !v->sec) {
+        KlyCharSecondary *old = v->sec;
+        v->sec = kly_char_secondary_create(b, (KlyCharRest)v->rest, NULL);
+        if (v->sec && old) kly_char_secondary_take_state(v->sec, old);
+        kly_char_secondary_destroy(old);
+        v->sec_gen = v->gen;
+    }
+    if (v->sec) kly_char_secondary_step(v->sec, v->models, bc, object, 1.0f / 60.0f);
+    v->sim_frame = ed->frame_index + 1;
+    return v->models;
+}
+
+/* One skinned instance of a view into a scene. */
+static void push_skin(KlyEditor *ed, EdScene *s, EdCharView *v, uint64_t key, KlyMat4 object, uint32_t zone, bool selected) {
+    const KlyCharBake *b = kly_char_baker_result(v->baker);
     uint32_t jc = kly_anim_mesh_joint_count(v->mesh), mc = kly_anim_mesh_morph_count(v->mesh);
     uint32_t bc = kly_skeleton_bone_count(v->skel);
-    EdSceneSkin sk = { .key = kly_hash_combine(e, 0xc4a7), .mesh = v->mesh, .mesh_gen = v->gen, .first_matrix = s->skin_matrices.len,
+    EdSceneSkin sk = { .key = key, .mesh = v->mesh, .mesh_gen = v->gen, .first_matrix = s->skin_matrices.len,
                        .joint_count = jc, .zone = zone, .selected = selected, .mats = v->mats, .mat_count = v->mat_count,
                        .textures = v->tex, .texture_count = v->tex_count, .mat_texture = v->mat_texture };
     uint32_t jb[KLY_CHAR_JOINT_MAX];
-    KlyMat4 rest_m[KLY_CHAR_JOINT_MAX], inv[KLY_CHAR_JOINT_MAX];
-    for (uint32_t i = 0; i < bc && i < KLY_CHAR_JOINT_MAX; ++i) {
-        rest_m[i] = kly_skeleton_bone(v->skel, i)->rest_model;
-        inv[i] = kly_skeleton_bone(v->skel, i)->rest_model_inverse;
-    }
+    KlyMat4 inv[KLY_CHAR_JOINT_MAX];
+    for (uint32_t i = 0; i < bc && i < KLY_CHAR_JOINT_MAX; ++i) inv[i] = kly_skeleton_bone(v->skel, i)->rest_model_inverse;
+    const KlyMat4 *models = view_pose(ed, v, object);
     kly_anim_mesh_bind_joints(v->mesh, v->skel, jb);
     for (uint32_t j = 0; j < jc; j++) kly_vec_push(&s->skin_matrices, kly_mat4_identity());
-    kly_anim_palette(v->mesh, jb, rest_m, inv, object, &s->skin_matrices.data[sk.first_matrix]);
+    kly_anim_palette(v->mesh, jb, models, inv, object, &s->skin_matrices.data[sk.first_matrix]);
     /* the live shape weights (expressions at 0) */
     sk.first_weight = s->skin_weights.len;
     sk.morph_count = mc;
     for (uint32_t m = 0; m < mc; ++m) kly_vec_push(&s->skin_weights, 0.0f);
     kly_char_bake_morph_weights(b, &s->skin_weights.data[sk.first_weight]);
     kly_vec_push(&s->skins, sk);
+}
+
+bool ed_char_scene_skin(KlyEditor *ed, KlyEntity e, KlyMat4 object, uint32_t zone, bool selected, KlyAabb *bounds) {
+    EdCharView *v = view_update(ed, e);
+    if (!v) return false;
+    push_skin(ed, &ed->scene, v, kly_hash_combine(e, 0xc4a7), object, zone, selected);
     if (bounds) *bounds = kly_anim_mesh_rest_bounds(v->mesh);
     return true;
+}
+
+const EdScene *ed_char_panel_scene(const KlyEditor *ed) {
+    return ed->chr && ed->chr->pscene.skins.len ? &ed->chr->pscene : NULL;
+}
+
+const KlyMat4 *ed_char_view_models(const KlyEditor *ed, KlyEntity e, uint32_t *count) {
+    if (!ed->chr) return NULL;
+    kly_vec_foreach(EdCharView *, vp, &ed->chr->views) if ((*vp)->e == e && (*vp)->models) {
+        *count = (*vp)->model_count;
+        return (*vp)->models;
+    }
+    return NULL;
+}
+
+/* The panel's front view: the entity's bake, simulated, alone in a scene of
+ * its own, framed from the front (the character faces -Z). 0 without a GPU. */
+static uint64_t panel_scene(KlyEditor *ed, EdChar *c, KlyEntity e) {
+    if (!ed->gpu) return 0;
+    EdCharView *v = view_update(ed, e);
+    if (!v) return 0;
+    EdScene *s = &c->pscene;
+    kly_vec_clear(&s->zones);
+    kly_vec_clear(&s->boxes);
+    kly_vec_clear(&s->meshes);
+    kly_vec_clear(&s->skins);
+    kly_vec_clear(&s->skin_matrices);
+    kly_vec_clear(&s->skin_weights);
+    KlyAabb bb = kly_anim_mesh_rest_bounds(v->mesh);
+    KlyVec3 ctr = kly_v3_scale(kly_v3_add(bb.min, bb.max), 0.5f);
+    float h = fmaxf(bb.max.y - bb.min.y, 0.2f);
+    float fov = 0.5f, aspect = (float)PREVIEW_W / (float)PREVIEW_H;
+    float dist = 0.62f * h / tanf(0.5f * fov) + 0.3f;
+    KlyVec3 eye = kly_v3(ctr.x, ctr.y + 0.05f * h, ctr.z - dist);
+    kly_vec_push(&s->zones, ((EdSceneZone){ .key = 0x70616e656cull, .core = bb }));
+    s->view = kly_mat4_look_at(eye, ctr, kly_v3(0, 1, 0));
+    s->proj = kly_mat4_perspective(fov, aspect, 0.05f, 50.0f);
+    s->cam_pos = eye;
+    s->width = PREVIEW_W, s->height = PREVIEW_H;
+    s->clear = ed->scene.clear ? ed->scene.clear : 0x2a2f38ffu;
+    s->accent = 0;
+    s->terrain = NULL;
+    push_skin(ed, s, v, kly_hash_combine(e, 0x70616e), kly_mat4_identity(), 0, false);
+    return ed_gpu_panel_scene_texture(ed->gpu, s);
 }
 
 /* ---- widgets ---- */
@@ -561,9 +684,13 @@ void ed_char_panel(KlyEditor *ed, void *user) {
     kly_fs_list_free(&files);
     ch = kly_get_mut(ed->ecs, e, KlyCharacter);
     kui_separator();
-    /* preview */
-    update_preview(ed, c, ch);
-    uint64_t tex = c->px ? ed_gpu_cpu_texture(ed->gpu, 3, c->px, PREVIEW_W, PREVIEW_H, c->gen) : 0;
+    /* preview: the engine renderer's (lit, textured, simulated); the
+     * software view only without a device */
+    uint64_t tex = panel_scene(ed, c, e);
+    if (!tex) {
+        update_preview(ed, c, ch);
+        tex = c->px ? ed_gpu_cpu_texture(ed->gpu, 3, c->px, PREVIEW_W, PREVIEW_H, c->gen) : 0;
+    }
     if (tex) {
         ImTextureRef_c ref = { NULL, tex };
         igImage(ref, ed_v2(PREVIEW_W, PREVIEW_H), ed_v2(0, 0), ed_v2(1, 1));
