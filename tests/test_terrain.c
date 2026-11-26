@@ -4,6 +4,7 @@
  * chunk LOD meshes, foliage and HLOD contributions. */
 #include "kly_test.h"
 #include "kly/fs.h"
+#include "kly/job.h"
 #include "kly/log.h"
 #include "kly/mem.h"
 #include "kly/physics.h"
@@ -1122,7 +1123,7 @@ KLY_TEST(terrain_hlod_contribution_of_a_zone) {
     kly_kdl_write(&doc.root, &text);
     kly_kdl_free(&doc);
     KlyTerrainHlod h;
-    KLY_REQUIRE(kly_terrain_hlod_zone(f.w, kly_terrain_settings(t), root, f.zones[1][1], text.data, text.len, &h));
+    KLY_REQUIRE(kly_terrain_hlod_zone(f.w, kly_terrain_settings(t), root, f.zones[1][1], text.data, text.len, NULL, &h));
     KLY_EXPECT_EQ_INT(h.material_count, 6);
     KLY_EXPECT_EQ_INT(h.terrain.indices.len / 3, 16 * 16 * 2); /* simplified to 16 quads a side */
     KLY_EXPECT(h.terrain.first_index[3] - h.terrain.first_index[2] > 0); /* a rock submesh */
@@ -1131,7 +1132,7 @@ KLY_TEST(terrain_hlod_contribution_of_a_zone) {
     KLY_EXPECT(h.foliage_ranges[2] - h.foliage_ranges[1] > 0);
     kly_terrain_hlod_free(&h);
     /* a zone in another column without a file has nothing to add */
-    KLY_EXPECT(!kly_terrain_hlod_zone(f.w, kly_terrain_settings(t), root, f.zones[0][0], NULL, 0, &h));
+    KLY_EXPECT(!kly_terrain_hlod_zone(f.w, kly_terrain_settings(t), root, f.zones[0][0], NULL, 0, NULL, &h));
     kly_terrain_hlod_free(&h);
     kly_sb_free(&text);
     kly_terrain_destroy(t);
@@ -1176,9 +1177,164 @@ KLY_TEST(terrain_large_zones_scatter_and_bake_every_column) {
     for (int i = 0; i < 81; ++i) missing += !seen[i];
     KLY_EXPECT_EQ_INT(missing, 0);
     KlyTerrainHlod h;
-    KLY_REQUIRE(kly_terrain_hlod_zone(w, kly_terrain_settings(t), root, zone, NULL, 0, &h));
+    KLY_REQUIRE(kly_terrain_hlod_zone(w, kly_terrain_settings(t), root, zone, NULL, 0, NULL, &h));
     KLY_EXPECT_EQ_INT(h.terrain.indices.len / 3, 81 * 16 * 16 * 2);
     kly_terrain_hlod_free(&h);
     kly_terrain_destroy(t);
     kly_project_destroy(p);
+}
+
+/* ---- static vertex offsets of layer materials ------------------------------------------------ */
+
+/* Layer 0: a ridge pattern in world x (and a sideways part physics drops);
+ * layer 2: a constant lift. Plain IEEE arithmetic, like the shader graph's
+ * programs. */
+static bool test_offsets(void *user, uint32_t layer, const KlyTerrainOffsetPoint *pts, uint32_t count, KlyVec3 *out) {
+    uint32_t *calls = user;
+    if (calls) (*calls)++;
+    for (uint32_t i = 0; i < count; ++i) {
+        float x = pts[i].world.x, f = x * 0.125f - floorf(x * 0.125f);
+        if (layer == 0) out[i] = kly_v3(5.0f, 0.5f + 1.5f * f * (1.0f - f) * pts[i].normal.y, 0);
+        else out[i] = kly_v3(0, 2.0f, 0);
+    }
+    return true;
+}
+
+static KlyTerrainOffsets *test_offsets_new(uint32_t *calls) {
+    return kly_terrain_offsets_create(&(KlyTerrainOffsetsDesc){ .eval = test_offsets, .user = calls, .layers = 0x5, .key = 42 });
+}
+
+typedef struct HlodJob {
+    Fix *f;
+    const char *root;
+    KlyTerrainOffsets *o;
+    uint64_t hash;
+} HlodJob;
+
+static void hlod_job(void *arg) {
+    HlodJob *j = arg;
+    KlyTerrainSettings s;
+    kly_terrain_settings_from_world(j->f->w, &s);
+    KlyTerrainHlod h;
+    j->hash = 0;
+    if (kly_terrain_hlod_zone(j->f->w, &s, j->root, j->f->zones[1][1], NULL, 0, j->o, &h))
+        j->hash = kly_hash_bytes(h.terrain.positions.data, sizeof(KlyVec3) * h.terrain.positions.len, 0);
+    kly_terrain_hlod_free(&h);
+}
+
+KLY_TEST(terrain_static_offsets_move_physics_foliage_and_hlods) {
+    char root[512];
+    tmp_root("terrain-offsets", root, sizeof root);
+    Fix f;
+    fix_init(&f, 33);
+    add_foliage_rules(&f);
+    KlyTerrain *t = terrain_new(&f, root);
+    kly_terrain_tile_create(t, kly_terrain_column(0, 0), 2.0);
+    kly_terrain_tile_create(t, kly_terrain_column(1, 0), 2.0);
+    for (int i = 0; i < 6; ++i)
+        kly_terrain_apply(t, &(KlyTerrainBrush){ .tool = KLY_TERRAIN_RAISE, .radius = 14, .strength = 1 }, 40, 30, NULL);
+    /* rock (layer 2) on the second tile's east half */
+    for (double x = 96; x <= 130; x += 4)
+        for (double z = -4; z <= 68; z += 4)
+            kly_terrain_apply(t, &(KlyTerrainBrush){ .tool = KLY_TERRAIN_PAINT, .falloff = KLY_FALLOFF_CONSTANT, .radius = 5, .strength = 1, .layer = 2 }, x, z, NULL);
+    KLY_REQUIRE(kly_terrain_save(t));
+    uint32_t calls = 0;
+    KlyTerrainOffsets *o = test_offsets_new(&calls);
+    kly_terrain_set_offsets(t, o);
+    KlyPhysics *phys = kly_physics_create(NULL);
+    KlyPhysicsWorld *pw = kly_physics_world_create(phys, NULL);
+    kly_terrain_attach_physics(t, pw, kly_iv3(0, 0, 0));
+    KLY_EXPECT_EQ_INT(kly_terrain_body_count(t), 2);
+    /* physics rays hit the offset surface (grass: the ridges; rock: + 2 m),
+     * not the sculpted heights */
+    uint32_t off_surface = 0, lifted = 0, n = 0;
+    for (double x = 1.3; x < 127; x += 5.1)
+        for (double z = 1.7; z < 63; z += 6.3) {
+            float raw, surf;
+            KLY_REQUIRE(kly_terrain_height_at(t, x, z, &raw) && kly_terrain_surface_height_at(t, x, z, &surf));
+            KlyRayHit rh;
+            KLY_REQUIRE(kly_physics_raycast(pw, kly_v3((float)x, 100, (float)z), kly_v3(0, -200, 0), NULL, &rh));
+            off_surface += fabsf(rh.point.y - surf) > 1e-2f; /* Jolt stores 8-bit samples per block */
+            lifted += surf - raw > 0.45f;
+            n++;
+        }
+    KLY_EXPECT_EQ_INT(off_surface, 0);
+    KLY_EXPECT_EQ_INT(lifted, n); /* every layer's offset is at least 0.5 m up */
+    float rock_raw, rock;
+    KLY_REQUIRE(kly_terrain_height_at(t, 120, 30, &rock_raw) && kly_terrain_surface_height_at(t, 120, 30, &rock));
+    KLY_EXPECT_NEAR(rock - rock_raw, 2.0, 1e-4);
+    /* shared seam samples have the same offset in both tiles: no step */
+    KlyTerrainHit th;
+    float left, right;
+    KLY_REQUIRE(kly_terrain_surface_height_at(t, 63.999, 20, &left) && kly_terrain_surface_height_at(t, 64.0, 20, &right));
+    KLY_EXPECT_NEAR(left, right, 1e-3);
+    KLY_UNUSED(th);
+    /* a tile's offsets don't depend on its neighbours being resident */
+    float *with = KLY_NEW_ARRAY(float, 33 * 33), *alone = KLY_NEW_ARRAY(float, 33 * 33);
+    const KlyTerrainTileData *d0 = kly_terrain_tile_data(kly_terrain_tile(t, kly_terrain_column(0, 0)));
+    KLY_REQUIRE(kly_terrain_offset_heights(o, d0, kly_terrain_spacing(t), kly_terrain_column_origin(t, d0->column), with));
+    KlyTerrain *t2 = terrain_new(&f, root);
+    KLY_REQUIRE(kly_terrain_load_columns(t2, &(KlyTerrainColumn){ 0, 0 }, 1) == 1);
+    const KlyTerrainTileData *d1 = kly_terrain_tile_data(kly_terrain_tile(t2, kly_terrain_column(0, 0)));
+    KLY_REQUIRE(kly_terrain_offset_heights(o, d1, kly_terrain_spacing(t2), kly_terrain_column_origin(t2, d1->column), alone));
+    KLY_EXPECT(memcmp(with, alone, sizeof(float) * 33 * 33) == 0);
+    kly_terrain_destroy(t2);
+    /* foliage stands on the offset surface */
+    uint32_t count = kly_terrain_scatter_zone(t, f.zones[1][1]);
+    const KlyFoliageInstance *inst = kly_terrain_foliage(t, f.zones[1][1], &n);
+    KLY_REQUIRE(count > 20 && n == count);
+    uint32_t floating = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        KlyRayHit rh;
+        KLY_REQUIRE(kly_physics_raycast(pw, kly_v3(inst[i].pos.x, 100, inst[i].pos.z), kly_v3(0, -200, 0), NULL, &rh));
+        float surf;
+        KLY_REQUIRE(kly_terrain_surface_height_at(t, inst[i].pos.x, inst[i].pos.z, &surf));
+        bool off = fabsf(inst[i].pos.y - surf) > 0.01f ||      /* stored to the centimetre */
+                   fabsf(inst[i].pos.y - rh.point.y) > 0.02f;  /* and on the collision surface */
+        if (off) fprintf(stderr, "    foliage at %.3f %.3f: y %.4f, surface %.4f, ray %.4f\n", (double)inst[i].pos.x,
+                         (double)inst[i].pos.z, (double)inst[i].pos.y, (double)surf, (double)rh.point.y);
+        floating += off;
+    }
+    KLY_EXPECT_EQ_INT(floating, 0);
+    /* HLOD vertices are the offset surface, the same on any worker count */
+    KlyTerrainHlod h;
+    KLY_REQUIRE(kly_terrain_hlod_zone(f.w, kly_terrain_settings(t), root, f.zones[1][1], NULL, 0, o, &h));
+    uint32_t hlod_off = 0;
+    kly_vec_foreach(KlyVec3, p, &h.terrain.positions) {
+        float surf; /* the far edges' quads are the neighbours' (not resident) */
+        KLY_REQUIRE(kly_terrain_surface_height_at(t, fminf(p->x, 63.9999f), fminf(p->z, 63.9999f), &surf));
+        hlod_off += fabsf(p->y - surf) > 2e-3f;
+    }
+    KLY_EXPECT(h.terrain.positions.len > 100);
+    KLY_EXPECT_EQ_INT(hlod_off, 0);
+    uint64_t one = kly_hash_bytes(h.terrain.positions.data, sizeof(KlyVec3) * h.terrain.positions.len, 0);
+    kly_terrain_hlod_free(&h);
+    HlodJob jobs[8];
+    KlyJobSystem *js = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 4, .name = "hlod" });
+    KlyJobCounter counter = { 0 };
+    for (int i = 0; i < 8; ++i) {
+        jobs[i] = (HlodJob){ &f, root, kly_terrain_offsets_retain(o), 0 };
+        kly_job_submit(js, hlod_job, &jobs[i], KLY_JOB_NORMAL, &counter);
+    }
+    kly_job_wait(js, &counter);
+    kly_jobs_destroy(js);
+    for (int i = 0; i < 8; ++i) {
+        KLY_EXPECT_EQ_U64(jobs[i].hash, one);
+        kly_terrain_offsets_release(jobs[i].o);
+    }
+    /* without offsets: the sculpted heights again, bodies rebuilt */
+    kly_terrain_set_offsets(t, NULL);
+    float raw, surf;
+    KLY_REQUIRE(kly_terrain_height_at(t, 40, 30, &raw) && kly_terrain_surface_height_at(t, 40, 30, &surf));
+    KLY_EXPECT_NEAR(raw, surf, 0);
+    KlyRayHit rh;
+    KLY_REQUIRE(kly_physics_raycast(pw, kly_v3(40, 100, 30), kly_v3(0, -200, 0), NULL, &rh));
+    KLY_EXPECT_NEAR(rh.point.y, raw, 1e-2);
+    kly_terrain_offsets_release(o);
+    kly_terrain_destroy(t);
+    kly_physics_world_destroy(pw);
+    kly_physics_destroy(phys);
+    kly_free(with);
+    kly_free(alone);
+    fix_free(&f);
 }

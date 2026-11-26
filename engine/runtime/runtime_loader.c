@@ -676,7 +676,7 @@ static bool ld_bake_hlod(void *user, KlyHlodKey node, uint64_t seed) { /* [job] 
             uint32_t np = 0;
             bool terrain = rw && rw->terrain &&
                            kly_terrain_hlod_zone(node.world, kly_terrain_settings(rw->terrain), rt->project_path, zk,
-                                                 text, len, &th);
+                                                 text, len, kly_terrain_offsets(rw->terrain), &th);
             kly_world_read_unlock(node.world);
             if (terrain) {
                 for (uint32_t m = 0; m < th.material_count; ++m) {

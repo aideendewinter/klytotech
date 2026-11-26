@@ -1,7 +1,8 @@
 /* Heightfield bodies: one static body per resident tile, placed at the
  * column origin relative to the physics world's origin cell. Holes become
  * KLY_HEIGHTFIELD_HOLE samples; the backend drops every triangle touching
- * one, the same rule the renderer uses. */
+ * one, the same rule the renderer uses. Heights include the layer
+ * materials' static vertex offsets (terrain_offset.c). */
 #include "terrain_internal.h"
 
 #include "kly/physics.h"
@@ -13,8 +14,11 @@ void terrain_physics_add(KlyTerrain *t, KlyTerrainTile *tile) {
     size_t n = (size_t)t->res * t->res;
     float *h = KLY_NEW_ARRAY(float, n);
     const KlyTerrainTileData *d = &tile->data;
+    const float *off = terrain_tile_offsets(t, tile);
     for (size_t i = 0; i < n; ++i)
-        h[i] = terrain_hole_get(d->holes, (uint32_t)i) ? KLY_HEIGHTFIELD_HOLE : kly_terrain_dequantize(&t->s, d->heights[i]);
+        h[i] = terrain_hole_get(d->holes, (uint32_t)i)
+                   ? KLY_HEIGHTFIELD_HOLE
+                   : kly_terrain_dequantize(&t->s, d->heights[i]) + (off ? off[i] : 0.0f);
     KlyShape *shape = kly_physics_shape_heightfield(phys, &(KlyHeightfieldDesc){
         .heights = h, .samples = t->res, .offset = kly_v3(0, 0, 0), .scale = kly_v3((float)t->sx, 1.0f, (float)t->sz) });
     kly_free(h);
@@ -35,6 +39,7 @@ void terrain_physics_add(KlyTerrain *t, KlyTerrainTile *tile) {
     bd.user_data = kly_hash_combine(0x7465727261696eull, kly_terrain_column_key(d->column)); /* "terrain" */
     tile->body = kly_physics_body_create(t->pw, &bd);
     tile->body_rev = tile->revision;
+    tile->body_gen = t->offsets_gen;
     kly_physics_shape_release(shape);
 }
 
@@ -79,7 +84,7 @@ void kly_terrain_sync_physics(KlyTerrain *t) {
     kly_terrain_columns(t, cols, n);
     for (uint32_t i = 0; i < n; ++i) {
         KlyTerrainTile *tile = kly_terrain_tile(t, cols[i]);
-        if (tile->body && tile->body_rev == tile->revision) continue;
+        if (tile->body && tile->body_rev == tile->revision && tile->body_gen == t->offsets_gen) continue;
         terrain_physics_remove(t, tile);
         terrain_physics_add(t, tile);
     }
