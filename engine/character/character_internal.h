@@ -408,16 +408,20 @@ typedef struct PushCacheEntry {
     uint64_t key;
     KlyVec(KlyVec3) in, out;
 } PushCacheEntry;
+#define CHAR_PUSH_CHUNKS 16 /* the push-out splits its vertices into at most this many chunks */
 typedef struct PushCache {
     KlyVec3 *prev_p, *prev_n;
     uint8_t *prev_removed;
     uint32_t nv;
     float prev_scale;
     struct { PushCacheEntry *data; uint32_t len, cap; } parts;
+    uint32_t *stamp, stamp_n, query[CHAR_PUSH_CHUNKS]; /* nearest-triangle query stamps per chunk of vertices */
 } PushCache;
 void push_cache_free(PushCache *c);
-/* Pushes bound part vertices out of the body (min_gap); cache may be NULL. */
-void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed, PushCache *cache);
+/* Pushes bound part vertices out of the body (min_gap); cache and jobs may
+ * be NULL (the same bytes with or without either). */
+typedef struct KlyJobSystem KlyJobSystem;
+void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed, PushCache *cache, KlyJobSystem *jobs);
 
 /* The push-out against a body displaced by a morph target (live shape
  * correctives): welded deltas dw where in_s, normal deltas dn where in_r,

@@ -673,6 +673,11 @@ void kly_char_baker_destroy(KlyCharBaker *bk);
  * the next update or destroy. */
 uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c, const KlyCharBakeOptions *opt);
 const KlyCharBake *kly_char_baker_result(const KlyCharBaker *bk);
+/* Runs the bake's parallel stages on a job system (NULL: the calling thread
+ * only, the default). Results are the same bytes on any number of workers;
+ * the system must outlive the baker or be unset first. */
+typedef struct KlyJobSystem KlyJobSystem;
+void kly_char_baker_set_jobs(KlyCharBaker *bk, KlyJobSystem *jobs);
 /* Hash of the whole result (geometry, skeleton, morphs, materials, textures). */
 uint64_t kly_char_bake_hash(const KlyCharBake *b);
 /* Static-mesh view (no skinning) for the zone/static path. */
