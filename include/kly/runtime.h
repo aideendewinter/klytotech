@@ -721,6 +721,8 @@ typedef struct KlyRuntimeRenderStats {
      * (with the headless mesh's triangles) */
     uint32_t skinned;
     uint32_t own_shadow, own_headless, own_headless_triangles;
+    /* batched static meshes hidden by KlyVisibility in the last frame */
+    uint32_t static_hidden;
     /* Presentation into KlyRuntimeDesc.window (all 0 without a swapchain):
      * its size and whether it presents with vsync (FIFO). */
     bool swapchain;

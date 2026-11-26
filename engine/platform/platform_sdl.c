@@ -7,7 +7,17 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 
+#include <stdatomic.h>
 #include <stdlib.h>
+#include <string.h>
+
+#if defined(__linux__) || defined(__FreeBSD__)
+#include <dlfcn.h>
+#include <unistd.h>
+#define KLY_X11_GUARD 1
+#else
+#define KLY_X11_GUARD 0
+#endif
 
 /* Our enums are laid out like SDL's (USB HID scancodes, SDL gamepad order),
  * so translation is a range-checked cast. Keep them in lockstep. */
@@ -34,12 +44,17 @@ struct KlyPlatform {
     KlyVec(KlyEvent) queue;
     uint32_t head;
     KlyVec(OpenPad) pads;
+    bool lost_reported; /* KLY_EVENT_QUIT queued for a lost display */
 };
 
 struct KlyWindow {
     KlyPlatform *platform;
     SDL_Window *sdl;
     KlyWindowMode mode;
+    /* Full screen emulated by a borderless window over the display (WSLg),
+     * and the windowed placement to go back to. */
+    bool emulated;
+    int saved_x, saved_y, saved_w, saved_h;
 };
 
 struct KlyAudioDevice {
@@ -52,6 +67,104 @@ struct KlyAudioDevice {
 };
 
 static bool g_platform_live;
+
+/* ---- a lost X connection ----
+ * Xlib's reaction to a dropped connection is to print "XIO: fatal IO
+ * error" and exit(1): SDL doesn't replace it, so a display server going
+ * away (WSLg's compositor crashing, an X server restart) ended the process.
+ * With libX11 1.7+ both the IO error handler and the per-display exit
+ * handler can return instead: Xlib marks the display dead, later calls on
+ * it fail and Vulkan's WSI reports the surface lost. Xlib's state is not
+ * fit for more requests though (they overrun its buffers), so from then on
+ * the platform keeps SDL away from the display: no event pumping, no
+ * window changes, and windows and SDL's video state are abandoned rather
+ * than torn down. It reports kly_platform_display_lost and a
+ * KLY_EVENT_QUIT. */
+static _Atomic bool g_display_lost;
+#define DISPLAY_LOST() atomic_load(&g_display_lost)
+
+#if KLY_X11_GUARD
+typedef int (*XIoErrorFn)(void *display);
+typedef XIoErrorFn (*XSetIoErrorFn)(XIoErrorFn fn);
+typedef void (*XIoExitFn)(void *display, void *user);
+typedef void (*XSetIoExitFn)(void *display, XIoExitFn fn, void *user);
+static void *g_guarded_display;
+static XSetIoErrorFn g_set_io_error;
+static XIoErrorFn g_prev_io_error;
+
+static void display_lost(void) {
+    if (!atomic_exchange(&g_display_lost, true))
+        kly_log_error("platform: the X server connection was lost; windows can no longer present");
+}
+
+static int x11_io_error(void *display) {
+    display_lost();
+    return 0;
+}
+
+static void x11_io_exit(void *display, void *user) {
+    (void)display;
+    (void)user;
+    display_lost();
+}
+
+static void guard_x11(SDL_Window *sdl) {
+    const char *drv = SDL_GetCurrentVideoDriver();
+    if (!drv || strcmp(drv, "x11") != 0) return;
+    void *dpy = SDL_GetPointerProperty(SDL_GetWindowProperties(sdl), SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
+    if (!dpy || dpy == g_guarded_display) return;
+    void *lib = dlopen("libX11.so.6", RTLD_NOW | RTLD_NOLOAD); /* SDL loaded it */
+    if (!lib) return;
+    void *set_exit_sym = dlsym(lib, "XSetIOErrorExitHandler"), *set_error_sym = dlsym(lib, "XSetIOErrorHandler");
+    if (set_exit_sym && set_error_sym) {
+        XSetIoExitFn set_exit;
+        memcpy(&set_exit, &set_exit_sym, sizeof set_exit);
+        set_exit(dpy, x11_io_exit, NULL);
+        if (!g_set_io_error) {
+            memcpy(&g_set_io_error, &set_error_sym, sizeof g_set_io_error);
+            g_prev_io_error = g_set_io_error(x11_io_error);
+        }
+        g_guarded_display = dpy;
+    } else {
+        kly_log_warn("platform: libX11 older than 1.7: a lost X connection still exits the process");
+    }
+    dlclose(lib); /* SDL keeps it loaded until SDL_Quit */
+}
+
+static void unguard_x11(void) {
+    /* Before SDL_Quit unloads libX11. After a loss ours stays: closing the
+     * dead display can raise the error again, and Xlib's would exit. */
+    if (g_set_io_error && !atomic_load(&g_display_lost)) g_set_io_error(g_prev_io_error);
+    g_set_io_error = NULL;
+    g_prev_io_error = NULL;
+    g_guarded_display = NULL;
+}
+
+/* WSLg (WSL2's Weston + Xwayland, shown through an RDP client): a window
+ * switched to full screen through _NET_WM_STATE takes the compositor down
+ * (Weston's RDP rail shell crashes recreating the window), and the X
+ * connection with it. Full screen is emulated there by a borderless window
+ * covering the display; KLY_NATIVE_FULLSCREEN=1 asks for the real thing. */
+static bool fullscreen_emulated(void) {
+    const char *drv = SDL_GetCurrentVideoDriver();
+    if (!drv || strcmp(drv, "x11") != 0) return false;
+    const char *native = getenv("KLY_NATIVE_FULLSCREEN");
+    if (native && native[0] && strcmp(native, "0") != 0) return false;
+    /* WSLg's Xwayland is display :0 (an Xvfb started under WSL is another) */
+    const char *wsl = getenv("WSL_DISTRO_NAME"), *wl = getenv("WAYLAND_DISPLAY"), *x = getenv("DISPLAY");
+    bool wslg_x = x && (strcmp(x, ":0") == 0 || strcmp(x, ":0.0") == 0);
+    return wslg_x && wsl && wsl[0] && wl && wl[0] && access("/mnt/wslg", F_OK) == 0;
+}
+#else
+static void guard_x11(SDL_Window *sdl) { (void)sdl; }
+static void unguard_x11(void) {}
+static bool fullscreen_emulated(void) { return false; }
+#endif
+
+bool kly_platform_display_lost(const KlyPlatform *p) {
+    (void)p;
+    return atomic_load(&g_display_lost);
+}
 
 /* ---- platform ---- */
 
@@ -90,9 +203,13 @@ void kly_platform_destroy(KlyPlatform *p) {
     kly_vec_free(&p->pads);
     kly_vec_free(&p->queue);
     if (p->vulkan_loaded) SDL_Vulkan_UnloadLibrary();
-    SDL_Quit();
+    unguard_x11();
+    if (DISPLAY_LOST()) SDL_QuitSubSystem(SDL_INIT_GAMEPAD | SDL_INIT_AUDIO); /* video stays: it would close the dead display */
+    else SDL_Quit();
     kly_free(p);
     g_platform_live = false;
+    /* After a loss SDL's video state (and the dead display) stays behind,
+     * so a later platform in this process starts out lost too. */
 }
 
 bool kly_platform_headless(const KlyPlatform *p) { return p->headless; }
@@ -278,14 +395,45 @@ static void translate(KlyPlatform *p, const SDL_Event *e) {
 
 void kly_platform_pump(KlyPlatform *p) {
     SDL_Event e;
-    while (SDL_PollEvent(&e)) translate(p, &e);
+    while (!DISPLAY_LOST() && SDL_PollEvent(&e)) translate(p, &e);
+    if (atomic_load(&g_display_lost) && !p->lost_reported) {
+        p->lost_reported = true;
+        kly_platform_push_event(p, &(KlyEvent){ .type = KLY_EVENT_QUIT });
+    }
 }
 
 /* ---- windows ---- */
 
-static bool apply_mode(KlyWindow *w, KlyWindowMode mode) {
+/* Full screen as a borderless window over the window's display (see
+ * fullscreen_emulated); windowed puts the border and placement back. */
+static bool apply_emulated(KlyWindow *w, KlyWindowMode mode) {
     bool ok = true;
     if (mode == KLY_WINDOW_WINDOWED) {
+        if (w->emulated) {
+            ok = SDL_SetWindowBordered(w->sdl, true) && SDL_SetWindowSize(w->sdl, w->saved_w, w->saved_h) &&
+                 SDL_SetWindowPosition(w->sdl, w->saved_x, w->saved_y);
+            w->emulated = false;
+        }
+        return ok;
+    }
+    SDL_Rect r;
+    SDL_DisplayID display = SDL_GetDisplayForWindow(w->sdl);
+    if (!display || !SDL_GetDisplayBounds(display, &r)) return false;
+    if (!w->emulated) {
+        SDL_GetWindowPosition(w->sdl, &w->saved_x, &w->saved_y);
+        SDL_GetWindowSize(w->sdl, &w->saved_w, &w->saved_h);
+    }
+    w->emulated = true;
+    return SDL_SetWindowBordered(w->sdl, false) && SDL_SetWindowPosition(w->sdl, r.x, r.y) &&
+           SDL_SetWindowSize(w->sdl, r.w, r.h);
+}
+
+static bool apply_mode(KlyWindow *w, KlyWindowMode mode) {
+    bool ok = true;
+    if (DISPLAY_LOST()) return false;
+    if (fullscreen_emulated()) {
+        ok = apply_emulated(w, mode);
+    } else if (mode == KLY_WINDOW_WINDOWED) {
         ok = SDL_SetWindowFullscreen(w->sdl, false);
     } else if (mode == KLY_WINDOW_FULLSCREEN_BORDERLESS) {
         ok = SDL_SetWindowFullscreenMode(w->sdl, NULL) && SDL_SetWindowFullscreen(w->sdl, true);
@@ -327,18 +475,21 @@ KlyWindow *kly_window_create(KlyPlatform *p, const KlyWindowDesc *desc) {
     w->platform = p;
     w->sdl = sdl;
     w->mode = KLY_WINDOW_WINDOWED;
+    guard_x11(sdl);
     if (d.mode != KLY_WINDOW_WINDOWED) apply_mode(w, d.mode);
     return w;
 }
 
 void kly_window_destroy(KlyWindow *w) {
     if (!w) return;
-    SDL_DestroyWindow(w->sdl);
+    if (!DISPLAY_LOST()) SDL_DestroyWindow(w->sdl); /* else abandoned (see "a lost X connection") */
     kly_free(w);
 }
 
 uint32_t kly_window_id(const KlyWindow *w) { return SDL_GetWindowID(w->sdl); }
-void kly_window_set_title(KlyWindow *w, const char *title) { SDL_SetWindowTitle(w->sdl, title); }
+void kly_window_set_title(KlyWindow *w, const char *title) {
+    if (!DISPLAY_LOST()) SDL_SetWindowTitle(w->sdl, title);
+}
 
 bool kly_window_native_handles(const KlyWindow *w, KlyWindowHandles *out) {
     memset(out, 0, sizeof *out);
@@ -364,6 +515,7 @@ bool kly_window_native_handles(const KlyWindow *w, KlyWindowHandles *out) {
 }
 
 bool kly_window_set_size(KlyWindow *w, int32_t width, int32_t height) {
+    if (DISPLAY_LOST()) return false;
     bool ok = SDL_SetWindowSize(w->sdl, width, height);
     SDL_SyncWindow(w->sdl);
     return ok;
@@ -383,6 +535,17 @@ void kly_window_pixel_size(const KlyWindow *w, int32_t *width, int32_t *height) 
     if (height) *height = wh;
 }
 
+bool kly_window_display_bounds(const KlyWindow *w, int32_t *x, int32_t *y, int32_t *width, int32_t *height) {
+    SDL_Rect r = { 0 };
+    SDL_DisplayID display = SDL_GetDisplayForWindow(w->sdl);
+    bool ok = display && SDL_GetDisplayBounds(display, &r);
+    if (x) *x = r.x;
+    if (y) *y = r.y;
+    if (width) *width = r.w;
+    if (height) *height = r.h;
+    return ok;
+}
+
 float kly_window_display_scale(const KlyWindow *w) {
     float s = SDL_GetWindowDisplayScale(w->sdl);
     return s > 0.0f ? s : 1.0f;
@@ -390,20 +553,26 @@ float kly_window_display_scale(const KlyWindow *w) {
 
 bool kly_window_set_mode(KlyWindow *w, KlyWindowMode mode) { return apply_mode(w, mode); }
 KlyWindowMode kly_window_mode(const KlyWindow *w) { return w->mode; }
-void kly_window_show(KlyWindow *w) { SDL_ShowWindow(w->sdl); }
-void kly_window_hide(KlyWindow *w) { SDL_HideWindow(w->sdl); }
-
-bool kly_window_set_relative_mouse(KlyWindow *w, bool enabled) {
-    return SDL_SetWindowRelativeMouseMode(w->sdl, enabled);
+void kly_window_show(KlyWindow *w) {
+    if (!DISPLAY_LOST()) SDL_ShowWindow(w->sdl);
+}
+void kly_window_hide(KlyWindow *w) {
+    if (!DISPLAY_LOST()) SDL_HideWindow(w->sdl);
 }
 
-bool kly_window_start_text_input(KlyWindow *w) { return SDL_StartTextInput(w->sdl); }
-void kly_window_stop_text_input(KlyWindow *w) { SDL_StopTextInput(w->sdl); }
+bool kly_window_set_relative_mouse(KlyWindow *w, bool enabled) {
+    return !DISPLAY_LOST() && SDL_SetWindowRelativeMouseMode(w->sdl, enabled);
+}
+
+bool kly_window_start_text_input(KlyWindow *w) { return !DISPLAY_LOST() && SDL_StartTextInput(w->sdl); }
+void kly_window_stop_text_input(KlyWindow *w) {
+    if (!DISPLAY_LOST()) SDL_StopTextInput(w->sdl);
+}
 
 void kly_window_set_text_input_area(KlyWindow *w, int32_t x, int32_t y, int32_t width,
                                     int32_t height, int32_t cursor) {
     SDL_Rect r = { x, y, width, height };
-    SDL_SetTextInputArea(w->sdl, &r, cursor);
+    if (!DISPLAY_LOST()) SDL_SetTextInputArea(w->sdl, &r, cursor);
 }
 
 /* ---- Vulkan ---- */
@@ -438,7 +607,7 @@ const char *const *kly_platform_vulkan_instance_extensions(KlyPlatform *p, uint3
 bool kly_window_vulkan_create_surface(KlyWindow *w, void *vk_instance, const void *vk_allocator,
                                       uint64_t *out_surface) {
     VkSurfaceKHR surface;
-    if (!SDL_Vulkan_CreateSurface(w->sdl, (VkInstance)vk_instance,
+    if (DISPLAY_LOST() || !SDL_Vulkan_CreateSurface(w->sdl, (VkInstance)vk_instance,
                                   (const struct VkAllocationCallbacks *)vk_allocator, &surface)) {
         kly_log_error("platform: Vulkan surface creation failed: %s", SDL_GetError());
         return false;

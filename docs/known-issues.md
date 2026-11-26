@@ -42,8 +42,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 - There is no Blender importer: `kly_clip_convert_rest` converts
   rest-relative pose channels, but nothing reads .blend files or Blender's
   quaternion order (w, x, y, z) for an exporter yet.
-- glTF JOINTS_1 / WEIGHTS_1 aren't cooked, so imported models still skin
-  with four influences (`KlyAnimMeshDesc.skin2` takes eight from code).
 - Driver variables that read entities see their values at the start of
   Anim.tick, so a chain of drivers across entities settles one tick per
   link.
@@ -60,9 +58,13 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   exit); the exit uses the exit transition's own timing.
 
 **Timelines** (`include/kly/timeline.h`, `engine/timeline/`)
-- Activation tracks set `KlyVisibility`, which only skinned meshes honour:
-  static meshes are in their zone's batch (merged or instanced) and the
-  renderer has no per-instance visibility yet.
+- Activation tracks hide batched static meshes through per-instance
+  visibility, but only meshes with an instance of their own: an entity with
+  an authored `KlyVisibility` in its zone file is cooked that way, and so
+  is any mesh used often enough to be instanced; a single-use mesh merged
+  into the zone's geometry can't be hidden (the runtime warns once). The
+  first hide in a zone moves it to the dynamic-instance path (per-frame
+  host copies of its instances).
 - The mixer delays every voice by one output frame (miniaudio's sound node),
   offset starts included.
 
@@ -119,30 +121,37 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 
 **Platforms**
 - macOS (MoltenVK) builds but is untested.
-- Under WSLg's X server (`DISPLAY=:0` on WSL2), switching a window to full
-  screen drops the X connection and Xlib exits the process; Xvfb and real
-  desktops are unaffected as far as tested. Not investigated further (SDL3 /
-  Xwayland interaction).
+- WSLg (WSL2's Weston + Xwayland): a real X11 full-screen switch makes
+  Weston's RDP rail shell crash (`/mnt/wslg/stderr.log`: weston "terminated
+  with signal 11"), which drops every X client. The platform emulates full
+  screen there with a borderless window over the display
+  (`KLY_NATIVE_FULLSCREEN=1` asks for the real one); a window destroyed while
+  WSLg still has an update pending for it has been seen to crash Weston the
+  same way. SDL's Wayland backend on WSLg hangs presenting, so it isn't used.
+- A display server that drops the connection no longer ends the process
+  (Xlib's IO error and exit handlers are replaced): `kly_platform_display_lost`
+  and a `KLY_EVENT_QUIT` report it, but the windows and SDL's video state are
+  abandoned (Xlib can't take more requests), so a new platform in the same
+  process starts out lost too, and the runtime doesn't reconnect.
 - The Windows windowed CI job (lavapipe through jakoch/install-vulkan-sdk-action)
   has not had a run yet; locally, Windows test executables started through WSL
   interop run in session 0 (no visible desktop), where the NVIDIA driver fails
   `vkCreateSwapchainKHR` with `VK_ERROR_OUT_OF_DEVICE_MEMORY`, so the windowed
   tests skip there (run them from a desktop terminal).
-- Under Xvfb without a window manager, full-screen modes don't resize the
-  window: CI checks the mode switch, continued presentation and the swapchain
-  following the window, not a full-screen size.
 
 ## Design concerns (not bugs today)
 
 **Core, saves, world**
-- A save load that fails in a registered chunk's `read` is rolled back by
-  loading a snapshot of the state before it: the saved state is restored, but
-  entities the load touched may come back as new entities with the same GUIDs.
-- Cooks and HLOD bakes read models and cooked images from an immutable
-  snapshot, but shader-graph material files (`.kmat` overrides) still come from
-  the scene library's live tables.
-- ECS tables are never freed: a long `ChildOf` chain leaves one (small) empty
-  table per link behind after it is deleted.
+- A rolled-back save load gives saved entities their old handles back, but
+  a non-saved entity that took one of those indices during the failed load
+  keeps it (the saved one then gets a new handle), and handles the failed
+  load handed out can become valid again for other entities (generations
+  are restored, not advanced).
+- Freed ECS tables: a table recreated after its archetype's old table was
+  freed counts as new, so queries visit it after tables created in between;
+  iteration order still depends only on operations and ticks (collection
+  runs every `KLY_ECS_TABLE_IDLE_TICKS` ticks), but it isn't the order a run
+  without collection would have.
 
 **UI and editor**
 - Portal ghosts are drawn for skinned meshes (characters) only, not yet

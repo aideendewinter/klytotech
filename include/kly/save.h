@@ -101,8 +101,11 @@ void kly_save_untrack_rng(KlySave *save, const char *name);
  * that disagrees with it) fails the load after the commit; the save then
  * loads back a snapshot it took of the state before the commit, so the
  * saved state (and every chunk, read again from its snapshot payload) is
- * as it was. Entities restored that way may be new entities with the same
- * GUIDs, so `validate` is still the cheaper path for payloads that can be
+ * as it was. Entities come back with their identity: each saved entity the
+ * rollback recreates takes back the handle (index and generation) it had
+ * before the load, so handles game code kept stay valid (a non-saved entity
+ * that took such an index meanwhile keeps it, and the saved one gets a new
+ * handle). `validate` is still the cheaper path for payloads that can be
  * malformed. */
 #define KLY_SAVE_FOURCC(a, b, c, d) \
     ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))

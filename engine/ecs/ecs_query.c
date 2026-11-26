@@ -2,8 +2,9 @@
  *
  * A query keeps the list of tables that match its terms. New tables are
  * tested once when they are created, so iteration never searches. Tables are
- * visited in creation order and rows in storage order, both of which depend
- * only on the sequence of operations. */
+ * visited in creation order (KlyEcs.table_order: a freed table's slot reused
+ * by a newer table still comes last) and rows in storage order, both of
+ * which depend only on the sequence of operations. */
 #include "ecs_internal.h"
 
 static bool id_matches(KlyId term, KlyId id) {
@@ -55,7 +56,17 @@ void ecs_queries_rematch_all(KlyEcs *ecs) {
     for (uint32_t i = 0; i < ecs->queries.len; ++i) {
         KlyQuery *q = ecs->queries.data[i];
         kly_vec_clear(&q->matched);
-        for (uint32_t t = 0; t < ecs->tables.len; ++t) ecs_query_match_table(ecs, q, t);
+        for (uint32_t t = 0; t < ecs->table_order.len; ++t) ecs_query_match_table(ecs, q, ecs->table_order.data[t]);
+    }
+}
+
+void ecs_queries_drop_tables(KlyEcs *ecs, const uint8_t *freed) {
+    for (uint32_t i = 0; i < ecs->queries.len; ++i) {
+        KlyQuery *q = ecs->queries.data[i];
+        uint32_t out = 0;
+        for (uint32_t m = 0; m < q->matched.len; ++m)
+            if (!freed[q->matched.data[m].table]) q->matched.data[out++] = q->matched.data[m];
+        q->matched.len = out;
     }
 }
 
@@ -71,7 +82,7 @@ KlyQuery *kly_query_new(KlyEcs *ecs, const KlyQueryDesc *desc) {
     }
     q->slot = ecs->queries.len;
     kly_vec_push(&ecs->queries, q);
-    for (uint32_t t = 0; t < ecs->tables.len; ++t) ecs_query_match_table(ecs, q, t);
+    for (uint32_t t = 0; t < ecs->table_order.len; ++t) ecs_query_match_table(ecs, q, ecs->table_order.data[t]);
     return q;
 }
 

@@ -231,6 +231,24 @@ static bool validate_payload(Loader *L, const FileChunk *c, bool global) {
     return ok;
 }
 
+/* Rollback, before its commit: saved entities that the failed load
+ * recreated (a handle other than the one their GUID had before it), or that
+ * sit on an index a pre-load entity held, are deleted, so the rollback
+ * recreates every saved entity at its old handle (save_new_entity). */
+static void drop_moved_entities(KlySave *s) {
+    EntityVec ents = { 0 };
+    save_gather_profiled(s, &ents);
+    for (uint32_t i = 0; i < ents.len; ++i) {
+        KlyEntity e = ents.data[i];
+        if (!kly_entity_alive(s->ecs, e)) continue;
+        uint64_t g = kly_entity_guid(s->ecs, e), h;
+        bool moved = g && kly_map_get(&s->restore_handles, g, &h) && h != e;
+        bool squatting = kly_map_get(&s->restore_index, kly_entity_index(e), &h) && h != e;
+        if (moved || squatting) kly_entity_delete(s->ecs, e);
+    }
+    kly_vec_free(&ents);
+}
+
 static bool load(Loader *L, const uint8_t *data, size_t size) {
     KlySave *s = L->s;
     if (size < 4 + 4 + 8 + 1 + 4 + 8) return fail(L, "save file is truncated");
@@ -339,7 +357,18 @@ static bool load(Loader *L, const uint8_t *data, size_t size) {
     bool has_undo = false;
     for (uint32_t k = 0; k < s->chunks.len && !L->rolling_back && !has_undo; ++k)
         for (uint32_t i = 0; i < chunks.len && !has_undo; ++i) has_undo = chunks.data[i].id == s->chunks.data[k].id;
-    if (has_undo) kly_save_write_mem(s, &undo);
+    KlyMap handles = { 0 }; /* guid -> handle before the commit, for the rollback */
+    if (has_undo) {
+        kly_save_write_mem(s, &undo);
+        EntityVec before = { 0 };
+        save_gather_profiled(s, &before);
+        for (uint32_t i = 0; i < before.len; ++i) {
+            uint64_t g = kly_entity_guid(s->ecs, before.data[i]);
+            if (g) kly_map_set(&handles, g, before.data[i]);
+        }
+        kly_vec_free(&before);
+    }
+    if (L->rolling_back && s->restore_handles.count) drop_moved_entities(s);
 
     /* ---- commit ---- */
     SavePayload gl = { 0 };
@@ -443,12 +472,22 @@ static bool load(Loader *L, const uint8_t *data, size_t size) {
     if (!ok && has_undo) {
         KlySaveReport back_rep = { 0 };
         Loader back = { .s = s, .rep = &back_rep, .rolling_back = true };
+        kly_map_free(&s->restore_handles);
+        kly_map_free(&s->restore_index);
+        s->restore_handles = handles;
+        handles = (KlyMap){ 0 };
+        for (uint32_t i = 0; i < s->restore_handles.count; ++i)
+            kly_map_set(&s->restore_index, kly_entity_index(s->restore_handles.values[i]),
+                        s->restore_handles.values[i]);
         if (!load(&back, undo.bytes.data, undo.bytes.len))
             kly_log_error("save: restoring the state before a failed load failed too: %s", back_rep.error);
+        kly_map_free(&s->restore_handles);
+        kly_map_free(&s->restore_index);
         kly_map_free(&back.seen_lines);
         kly_sb_free(&back.scratch);
         kly_save_report_free(&back_rep);
     }
+    kly_map_free(&handles);
     kly_bin_free(&undo);
     return ok;
 }

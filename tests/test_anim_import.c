@@ -145,6 +145,81 @@ KLY_TEST(anim_import_greeter_library) {
     cooked_free(&c);
 }
 
+/* Eight influences from glTF (JOINTS_1 / WEIGHTS_1): one triangle bound to
+ * eight sibling joints at the origin (identity inverse binds). Vertex 0
+ * spreads over all eight (joint 7 gets 0.3 through the second set), the
+ * others follow joint 0. */
+static void eight_gltf(KlyStrBuf *out) {
+    float pos[9] = { 0, 0, 0, 1, 0, 0, 0, 1, 0 };
+    uint16_t j0[12] = { 0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0 }, j1[12] = { 4, 5, 6, 7, 0, 0, 0, 0, 0, 0, 0, 0 };
+    float w0[12] = { 0.1f, 0.1f, 0.1f, 0.1f, 1, 0, 0, 0, 1, 0, 0, 0 };
+    float w1[12] = { 0.1f, 0.1f, 0.1f, 0.3f, 0, 0, 0, 0, 0, 0, 0, 0 };
+    uint32_t idx[3] = { 0, 1, 2 };
+    Gltf g = { 0 };
+    uint32_t a_pos = gl_positions(&g, pos, 3);
+    uint32_t a_j0 = gl_accessor(&g, j0, sizeof j0, 3, 5123, "VEC4", NULL), a_w0 = gl_floats(&g, w0, 3, 4);
+    uint32_t a_j1 = gl_accessor(&g, j1, sizeof j1, 3, 5123, "VEC4", NULL), a_w1 = gl_floats(&g, w1, 3, 4);
+    uint32_t a_idx = gl_accessor(&g, idx, sizeof idx, 3, 5125, "SCALAR", NULL);
+    kly_sb_append_c(out, "{\n  \"asset\": {\"version\": \"2.0\"},\n  \"scene\": 0,\n  \"scenes\": [{\"nodes\": [0]}],\n");
+    kly_sb_append_c(out, "  \"nodes\": [\n    {\"name\": \"Body\", \"mesh\": 0, \"skin\": 0, \"children\": [1, 2, 3, 4, 5, 6, 7, 8]}");
+    for (int j = 0; j < 8; ++j) kly_sb_appendf(out, ",\n    {\"name\": \"J%d\"}", j);
+    kly_sb_append_c(out, "\n  ],\n  \"skins\": [{\"joints\": [1, 2, 3, 4, 5, 6, 7, 8]}],\n");
+    kly_sb_appendf(out,
+                   "  \"meshes\": [{\"name\": \"Tri\", \"primitives\": [{\"attributes\": {\"POSITION\": %u, \"JOINTS_0\": %u, "
+                   "\"WEIGHTS_0\": %u, \"JOINTS_1\": %u, \"WEIGHTS_1\": %u}, \"indices\": %u}]}],\n",
+                   a_pos, a_j0, a_w0, a_j1, a_w1, a_idx);
+    gl_finish(&g, out);
+}
+
+KLY_TEST(anim_import_eight_influences) {
+    Cooked c;
+    KLY_REQUIRE(cook(&c, "eight", eight_gltf));
+    KLY_REQUIRE(c.view.skin2 != NULL);
+    KlyAnimLibrary *lib = kly_anim_library_create();
+    kly_anim_library_import_model(lib, &c.view, c.guid); /* (returns the clip count: none here) */
+    const KlyAnimMesh *m = kly_anim_library_mesh(lib, kly_anim_mesh_id(c.guid, 0));
+    KLY_REQUIRE(m);
+    const KlyVertexSkin *s2 = kly_anim_mesh_skin2(m);
+    KLY_REQUIRE(s2 != NULL);
+    KlyMeshData g = kly_anim_mesh_geometry(m);
+    uint32_t corner = UINT32_MAX;
+    for (uint32_t i = 0; i < g.vertex_count; i++)
+        if (kly_v3_len(g.positions[i]) < 1e-6f) corner = i;
+    KLY_REQUIRE(corner != UINT32_MAX);
+    float w7 = 0;
+    for (int k = 0; k < 4; k++)
+        if (s2[corner].joints[k] == 7) w7 += s2[corner].weights[k];
+    KLY_EXPECT_NEAR(w7, 0.3, 1e-6);
+    /* move joint 7 by +1 in x: the corner follows by its weight, 0.3 */
+    const KlySkeleton *s = kly_anim_library_skeleton(lib, kly_anim_model_skeleton_id(c.guid));
+    KLY_REQUIRE(s);
+    KlyRig *rig = kly_rig_create(&(KlyRigDesc){ s, NULL, 0 });
+    KlyPose p;
+    kly_pose_init(&p, rig);
+    int32_t b7 = kly_skeleton_find(s, "J7");
+    KLY_REQUIRE(b7 >= 0);
+    p.local[b7].pos.x += 1.0f;
+    uint32_t bones = kly_skeleton_bone_count(s);
+    KlyMat4 *model = KLY_NEW_ARRAY(KlyMat4, bones), pal[8];
+    kly_pose_model(s, &p, model);
+    uint32_t jb[8];
+    KLY_EXPECT_EQ_INT(kly_anim_mesh_bind_joints(m, s, jb), 0);
+    kly_anim_palette(m, jb, model, NULL, kly_mat4_identity(), pal);
+    KlyVec3 *outp = KLY_NEW_ARRAY(KlyVec3, g.vertex_count);
+    kly_anim_deform(m, NULL, pal, KLY_SKINNING_LINEAR, &(KlyDeformOut){ outp, NULL, NULL });
+    for (uint32_t i = 0; i < g.vertex_count; i++) {
+        KlyVec3 want = g.positions[i];
+        if (i == corner) want.x += 0.3f;
+        KLY_EXPECT(kly_v3_near(outp[i], want, 1e-5f));
+    }
+    kly_free(outp);
+    kly_free(model);
+    kly_pose_free(&p);
+    kly_rig_destroy(rig);
+    kly_anim_library_destroy(lib);
+    cooked_free(&c);
+}
+
 KLY_TEST(anim_import_door_rigid) {
     Cooked c;
     KLY_REQUIRE(cook(&c, "door", door_gltf));

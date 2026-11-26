@@ -65,6 +65,7 @@ typedef struct ModelBuild {
     KlyVec(uint64_t) kmat; /* per material: .kmat GUID from extras */
     bool any_kmat;
     SkinVec skin;
+    SkinVec skin2;           /* influences 5-8: parallel to skin once any primitive has them */
     U32Vec indices;
     KlyVec(KlyCookedSubmesh) submeshes;
     KlyVec(KlyCookedMesh) meshes;
@@ -420,10 +421,14 @@ static void read_primitive(ModelBuild *b, uint32_t mesh_index, const cgltf_mesh 
     const cgltf_accessor *jnt = find_attr(p, cgltf_attribute_type_joints);
     const cgltf_accessor *wgt = find_attr(p, cgltf_attribute_type_weights);
     bool skinned = jnt && wgt && jnt->count == pos->count && wgt->count == pos->count;
+    const cgltf_accessor *jnt1 = find_attr_n(p, cgltf_attribute_type_joints, 1);
+    const cgltf_accessor *wgt1 = find_attr_n(p, cgltf_attribute_type_weights, 1);
+    bool skinned8 = skinned && jnt1 && wgt1 && jnt1->count == pos->count && wgt1->count == pos->count;
     uint32_t vc = (uint32_t)pos->count;
 
     KlyCookedVertex *v = KLY_NEW_ARRAY(KlyCookedVertex, vc);
     KlyCookedSkin *sk = skinned ? KLY_NEW_ARRAY(KlyCookedSkin, vc) : NULL;
+    KlyCookedSkin *sk2 = skinned8 ? KLY_NEW_ARRAY(KlyCookedSkin, vc) : NULL;
     UV1 *u1 = uv1 ? KLY_NEW_ARRAY(UV1, vc) : NULL;
     Color4 *cl = col ? KLY_NEW_ARRAY(Color4, vc) : NULL;
     for (uint32_t i = 0; i < vc; ++i) {
@@ -443,6 +448,12 @@ static void read_primitive(ModelBuild *b, uint32_t mesh_index, const cgltf_mesh 
             cgltf_accessor_read_uint(jnt, i, j, 4);
             for (int k = 0; k < 4; ++k) sk[i].joints[k] = (uint16_t)(j[k] > 65535 ? 65535 : j[k]);
             cgltf_accessor_read_float(wgt, i, sk[i].weights, 4);
+        }
+        if (sk2) {
+            cgltf_uint j[4] = { 0 };
+            cgltf_accessor_read_uint(jnt1, i, j, 4);
+            for (int k = 0; k < 4; ++k) sk2[i].joints[k] = (uint16_t)(j[k] > 65535 ? 65535 : j[k]);
+            cgltf_accessor_read_float(wgt1, i, sk2[i].weights, 4);
         }
     }
 
@@ -477,6 +488,7 @@ static void read_primitive(ModelBuild *b, uint32_t mesh_index, const cgltf_mesh 
         WARN(b, "model %s: mesh %u has invalid indices (skipped)", b->in->source_path, mesh_index);
         kly_free(v);
         kly_free(sk);
+        kly_free(sk2);
         kly_free(u1);
         kly_free(cl);
         kly_free(idx);
@@ -505,6 +517,7 @@ static void read_primitive(ModelBuild *b, uint32_t mesh_index, const cgltf_mesh 
         meshopt_remapIndexBuffer(idx, idx, ic, remap);
         meshopt_remapVertexBuffer(v, v, vc, sizeof *v, remap);
         if (sk) meshopt_remapVertexBuffer(sk, sk, vc, sizeof *sk, remap);
+        if (sk2) meshopt_remapVertexBuffer(sk2, sk2, vc, sizeof *sk2, remap);
         if (u1) meshopt_remapVertexBuffer(u1, u1, vc, sizeof *u1, remap);
         if (cl) meshopt_remapVertexBuffer(cl, cl, vc, sizeof *cl, remap);
         for (uint32_t t = 0; t < tc; t++)
@@ -571,6 +584,15 @@ static void read_primitive(ModelBuild *b, uint32_t mesh_index, const cgltf_mesh 
             kly_vec_push(&b->skin, sk ? sk[i] : z);
         }
     }
+    /* influences 5-8: from the first primitive that has them, earlier
+     * vertices backfilled with zero weights */
+    if (sk2 && !b->skin2.len) kly_vec_resize(&b->skin2, b->verts.len - vc);
+    if (sk2 || b->skin2.len) {
+        for (uint32_t i = 0; i < vc; ++i) {
+            KlyCookedSkin z = { { 0 }, { 0 } };
+            kly_vec_push(&b->skin2, sk2 ? sk2[i] : z);
+        }
+    }
     for (uint32_t i = 0; i < ic; ++i) kly_vec_push(&b->indices, idx[i]);
     /* sparse deltas, absolute vertex index (vc is the remapped count) */
     uint32_t vbase = b->verts.len - vc;
@@ -590,6 +612,7 @@ static void read_primitive(ModelBuild *b, uint32_t mesh_index, const cgltf_mesh 
     }
     kly_free(v);
     kly_free(sk);
+    kly_free(sk2);
     kly_free(u1);
     kly_free(cl);
     kly_free(idx);
@@ -867,6 +890,8 @@ bool cook_model(const CookInput *in, CookOutput *out) {
     cw_section(&b.w, KLY_FOURCC('V', 'E', 'R', 'T'), b.verts.len, b.verts.data, sizeof(KlyCookedVertex) * b.verts.len);
     if (b.any_skin)
         cw_section(&b.w, KLY_FOURCC('S', 'K', 'I', 'N'), b.skin.len, b.skin.data, sizeof(KlyCookedSkin) * b.skin.len);
+    if (b.any_skin && b.skin2.len)
+        cw_section(&b.w, KLY_FOURCC('S', 'K', 'N', '2'), b.skin2.len, b.skin2.data, sizeof(KlyCookedSkin) * b.skin2.len);
     cw_section(&b.w, KLY_FOURCC('I', 'N', 'D', 'X'), b.indices.len, b.indices.data, sizeof(uint32_t) * b.indices.len);
     cw_section(&b.w, KLY_FOURCC('S', 'U', 'B', 'M'), b.submeshes.len, b.submeshes.data,
                sizeof(KlyCookedSubmesh) * b.submeshes.len);
@@ -902,6 +927,7 @@ bool cook_model(const CookInput *in, CookOutput *out) {
     kly_vec_free(&b.colors);
     kly_vec_free(&b.kmat);
     kly_vec_free(&b.skin);
+    kly_vec_free(&b.skin2);
     kly_vec_free(&b.indices);
     kly_vec_free(&b.submeshes);
     kly_vec_free(&b.meshes);

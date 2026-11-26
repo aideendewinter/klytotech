@@ -39,8 +39,17 @@ typedef struct SceneImage {
     SceneFile *file;
 } SceneImage;
 
-/* What cooks and bakes read on job threads: the mapped models and cooked
- * images. Immutable once published; a refresh that changes anything
+/* A shader-graph material as cooks see it: its table entry's material
+ * (the graph's fallback factors and pipeline flags), resolved when the set
+ * is built. */
+typedef struct SceneSetMat {
+    uint64_t guid;
+    KlyMaterialDesc desc;
+} SceneSetMat;
+
+/* What cooks and bakes read on job threads: the mapped models, cooked
+ * images and shader-graph materials (.kmat files with their graphs'
+ * fallbacks). Immutable once published; a refresh that changes anything
  * publishes a new set, and a job keeps the set it started with (and the
  * mappings in it) alive until it is done, so a recook or a refresh during
  * a bake never pulls data from under it. */
@@ -50,54 +59,19 @@ typedef struct SceneSet {
     KlyMap index;       /* guid -> index + 1 */
     KlyVec(SceneImage) images;
     KlyMap image_index; /* guid -> index + 1 */
+    KlyVec(SceneSetMat) mats;
+    KlyMap mat_index;   /* guid -> index + 1 */
 } SceneSet;
 
 struct KlySceneAssets {
     KlyAssetDb *db;
     SceneSet *set;      /* current; replaced by refresh (main thread) */
     KlyMutex set_lock;  /* guards the pointer swap against job acquires */
+    /* Main thread only: cooks read the set's copy (SceneSet.mats). */
     KlyVec(SceneShader) shaders;
     KlyVec(SceneMatFile) matfiles;
     uint64_t mat_gen;
-    /* Cooks and bakes read the tables on job threads; refreshes (main
-     * thread) wait until none is reading and keep new ones out meanwhile. */
-    KlyMutex lock;
-    KlyCond cond;
-    uint32_t readers;
-    bool writing;
 };
-
-static void lib_read_begin(const KlySceneAssets *ca) {
-    KlySceneAssets *a = (KlySceneAssets *)ca;
-    if (!a) return;
-    kly_mutex_lock(&a->lock);
-    while (a->writing) kly_cond_wait(&a->cond, &a->lock);
-    a->readers++;
-    kly_mutex_unlock(&a->lock);
-}
-
-static void lib_read_end(const KlySceneAssets *ca) {
-    KlySceneAssets *a = (KlySceneAssets *)ca;
-    if (!a) return;
-    kly_mutex_lock(&a->lock);
-    if (--a->readers == 0) kly_cond_broadcast(&a->cond);
-    kly_mutex_unlock(&a->lock);
-}
-
-static void lib_write_begin(KlySceneAssets *a) {
-    kly_mutex_lock(&a->lock);
-    while (a->writing) kly_cond_wait(&a->cond, &a->lock);
-    a->writing = true;
-    while (a->readers) kly_cond_wait(&a->cond, &a->lock);
-    kly_mutex_unlock(&a->lock);
-}
-
-static void lib_write_end(KlySceneAssets *a) {
-    kly_mutex_lock(&a->lock);
-    a->writing = false;
-    kly_cond_broadcast(&a->cond);
-    kly_mutex_unlock(&a->lock);
-}
 
 enum { TEX_BASE, TEX_NORMAL, TEX_MR, TEX_EMISSIVE, TEX_OCCLUSION, TEX_COUNT };
 
@@ -165,6 +139,10 @@ static SceneSet *set_new(const SceneSet *from) {
         kly_vec_push(&s->images, c);
         kly_map_set(&s->image_index, c.guid, s->images.len);
     }
+    kly_vec_foreach(const SceneSetMat, m, &from->mats) {
+        kly_vec_push(&s->mats, *m);
+        kly_map_set(&s->mat_index, m->guid, s->mats.len);
+    }
     return s;
 }
 
@@ -177,6 +155,8 @@ static void set_release(const SceneSet *cs) {
     kly_map_free(&s->index);
     kly_vec_free(&s->images);
     kly_map_free(&s->image_index);
+    kly_vec_free(&s->mats);
+    kly_map_free(&s->mat_index);
     kly_free(s);
 }
 
@@ -282,17 +262,44 @@ static bool map_material_asset(KlySceneAssets *a, const KlyAssetInfo *info, bool
     return ok;
 }
 
+static SceneMaterial graph_material(const KlySceneAssets *a, uint64_t guid);
+
+/* Rebuilds the set's material table from the library's (main thread). */
+static void set_fill_mats(const KlySceneAssets *a, SceneSet *s) {
+    kly_vec_clear(&s->mats);
+    kly_map_clear(&s->mat_index);
+    kly_vec_foreach(const SceneMatFile, m, &a->matfiles) {
+        kly_vec_push(&s->mats, ((SceneSetMat){ m->guid, graph_material(a, m->guid).desc }));
+        kly_map_set(&s->mat_index, m->guid, s->mats.len);
+    }
+}
+
+static void set_publish(KlySceneAssets *a, SceneSet *s) {
+    kly_mutex_lock(&a->set_lock);
+    SceneSet *old = a->set;
+    a->set = s;
+    kly_mutex_unlock(&a->set_lock);
+    set_release(old);
+}
+
+/* After a live material or shader override: cooks started from now on see it. */
+static void publish_mats(KlySceneAssets *a) {
+    SceneSet *s = set_new(a->set);
+    set_fill_mats(a, s);
+    set_publish(a, s);
+}
+
 static uint32_t map_new_models(KlySceneAssets *a, bool models) {
     if (!a->db) return 0;
-    uint32_t changed = 0, set_changed = 0;
+    uint32_t changed = 0, set_changed = 0, mats_changed = 0;
     SceneSet *s = set_new(a->set); /* published only when something changed */
     KlyAssetType graph_type = kly_assets_registered_type("kgraph"), mat_type = kly_assets_registered_type("kmat");
     for (uint32_t i = 0, n = kly_assets_count(a->db); i < n; ++i) {
         KlyAssetInfo info;
         if (!kly_assets_at(a->db, i, &info)) continue;
         if (info.type == KLY_ASSET_IMAGE) set_changed += note_image(a, s, &info);
-        if (graph_type != KLY_ASSET_UNKNOWN && info.type == graph_type) changed += map_material_asset(a, &info, true);
-        if (mat_type != KLY_ASSET_UNKNOWN && info.type == mat_type) changed += map_material_asset(a, &info, false);
+        if (graph_type != KLY_ASSET_UNKNOWN && info.type == graph_type) mats_changed += map_material_asset(a, &info, true);
+        if (mat_type != KLY_ASSET_UNKNOWN && info.type == mat_type) mats_changed += map_material_asset(a, &info, false);
         if (info.type != KLY_ASSET_MODEL || !models) continue;
         uint64_t have = kly_map_get_or(&s->index, info.ref, 0);
         if (have && s->models.data[have - 1].view.header->cook_key == info.cook_key) continue;
@@ -312,15 +319,10 @@ static uint32_t map_new_models(KlySceneAssets *a, bool models) {
         changed++;
         set_changed++;
     }
-    if (set_changed || !a->set) {
-        kly_mutex_lock(&a->set_lock);
-        SceneSet *old = a->set;
-        a->set = s;
-        kly_mutex_unlock(&a->set_lock);
-        set_release(old);
-    } else {
-        set_release(s);
-    }
+    changed += mats_changed;
+    if (mats_changed) set_fill_mats(a, s);
+    if (set_changed || mats_changed || !a->set) set_publish(a, s);
+    else set_release(s);
     return changed;
 }
 
@@ -328,8 +330,6 @@ KlySceneAssets *kly_scene_assets_create(KlyAssetDb *db) {
     KlySceneAssets *a = KLY_NEW(KlySceneAssets);
     a->db = db;
     kly_mutex_init(&a->set_lock);
-    kly_mutex_init(&a->lock);
-    kly_cond_init(&a->cond);
     a->set = set_new(NULL);
     map_new_models(a, true);
     return a;
@@ -343,24 +343,18 @@ void kly_scene_assets_destroy(KlySceneAssets *a) {
     kly_vec_free(&a->shaders);
     kly_vec_foreach(SceneMatFile, m, &a->matfiles) kly_material_file_free(&m->file);
     kly_vec_free(&a->matfiles);
-    kly_cond_destroy(&a->cond);
-    kly_mutex_destroy(&a->lock);
     kly_free(a);
 }
 
 uint32_t kly_scene_assets_refresh(KlySceneAssets *a) {
     if (!a) return 0;
-    lib_write_begin(a);
     uint32_t n = map_new_models(a, true);
-    lib_write_end(a);
     return n;
 }
 
 uint32_t kly_scene_assets_refresh_materials(KlySceneAssets *a) {
     if (!a) return 0;
-    lib_write_begin(a);
     uint32_t n = map_new_models(a, false);
-    lib_write_end(a);
     return n;
 }
 
@@ -410,6 +404,7 @@ void kly_scene_assets_set_shader(KlySceneAssets *a, uint64_t graph, const KlyMat
     s->data = copy;
     s->overridden = true;
     a->mat_gen++;
+    publish_mats(a);
 }
 
 void kly_scene_assets_set_material(KlySceneAssets *a, uint64_t material, const KlyMaterialFile *m) {
@@ -432,6 +427,7 @@ void kly_scene_assets_set_material(KlySceneAssets *a, uint64_t material, const K
     e->file = copy;
     e->overridden = true;
     a->mat_gen++;
+    publish_mats(a);
 }
 
 uint64_t kly_scene_assets_material_generation(const KlySceneAssets *a) { return a ? a->mat_gen : 0; }
@@ -527,11 +523,16 @@ static SceneMaterial graph_material(const KlySceneAssets *a, uint64_t guid) {
     return s;
 }
 
-static uint32_t override_material(MatTable *t, const KlySceneAssets *a, uint64_t guid) {
+static const KlyMaterialDesc *set_mat(const SceneSet *s, uint64_t guid) {
+    uint64_t i = s && guid ? kly_map_get_or(&s->mat_index, guid, 0) : 0;
+    return i ? &s->mats.data[i - 1].desc : NULL;
+}
+
+static uint32_t override_material(MatTable *t, const SceneSet *set, uint64_t guid) {
     uint64_t key = kly_hash_combine(guid, 0x6b6d6174ull);
     for (uint32_t i = 0; i < t->keys.len; ++i)
         if (t->keys.data[i] == key) return i;
-    kly_vec_push(&t->mats, graph_material(a, guid));
+    kly_vec_push(&t->mats, ((SceneMaterial){ .desc = *set_mat(set, guid), .material = guid }));
     kly_vec_push(&t->keys, key);
     return t->mats.len - 1;
 }
@@ -574,14 +575,14 @@ static void arrays_free(MeshArrays *a) {
 
 /* The material of a model's submesh: a shader-graph material its glTF
  * material names (MKMT) when the library has it, else its own. */
-static uint32_t submesh_material(MatTable *mt, const KlySceneAssets *lib, const SceneModel *m, int32_t index) {
+static uint32_t submesh_material(MatTable *mt, const SceneSet *set, const SceneModel *m, int32_t index) {
     const KlyModelView *v = &m->view;
     uint64_t kmat = v->material_kmat && index >= 0 && (uint32_t)index < v->material_count ? v->material_kmat[index] : 0;
-    if (kmat && kly_scene_assets_has_material(lib, kmat)) return override_material(mt, lib, kmat);
+    if (set_mat(set, kmat)) return override_material(mt, set, kmat);
     return material(mt, m, index);
 }
 
-static bool mesh_arrays(const KlySceneAssets *lib, const SceneModel *m, uint32_t mesh, MatTable *mt, MeshArrays *a,
+static bool mesh_arrays(const SceneSet *set, const SceneModel *m, uint32_t mesh, MatTable *mt, MeshArrays *a,
                         uint32_t override_mat) {
     const KlyModelView *v = &m->view;
     if (mesh >= v->mesh_count) return false;
@@ -606,7 +607,7 @@ static bool mesh_arrays(const KlySceneAssets *lib, const SceneModel *m, uint32_t
             if (ix >= sm->vertex_count) ix = 0; /* malformed: keep the cook's range checks happy */
             kly_vec_push(&a->idx, ix + base);
         }
-        uint32_t mat = override_mat != UINT32_MAX ? override_mat : submesh_material(mt, lib, m, sm->material);
+        uint32_t mat = override_mat != UINT32_MAX ? override_mat : submesh_material(mt, set, m, sm->material);
         kly_vec_push(&a->subs, (KlySubmesh){ first, a->idx.len - first, mat });
     }
     /* the morph pair (verified at import: same submeshes, vertex counts and order) */
@@ -648,12 +649,11 @@ typedef struct MeshSet {
     MatTable mt;
 } MeshSet;
 
-static void mesh_set_build(const KlySceneAssets *a, const SceneSet *set, const KlySceneInstance *inst, uint32_t count,
-                           MeshSet *ms) {
+static void mesh_set_build(const SceneSet *set, const KlySceneInstance *inst, uint32_t count, MeshSet *ms) {
     memset(ms, 0, sizeof *ms);
     for (uint32_t i = 0; i < count; ++i) {
         uint64_t key = kly_hash_combine(inst[i].model, inst[i].mesh);
-        bool over = a && inst[i].material && kly_scene_assets_has_material(a, inst[i].material);
+        bool over = set_mat(set, inst[i].material) != NULL;
         if (over) key = kly_hash_combine(key, inst[i].material);
         uint32_t found = UINT32_MAX;
         for (uint32_t k = 0; k < ms->keys.len && found == UINT32_MAX; ++k)
@@ -661,8 +661,8 @@ static void mesh_set_build(const KlySceneAssets *a, const SceneSet *set, const K
         if (found == UINT32_MAX) {
             MeshArrays ar = { 0 };
             const SceneModel *m = set_model(set, inst[i].model);
-            uint32_t om = over ? override_material(&ms->mt, a, inst[i].material) : UINT32_MAX;
-            if (m && mesh_arrays(a, m, inst[i].mesh, &ms->mt, &ar, om)) {
+            uint32_t om = over ? override_material(&ms->mt, set, inst[i].material) : UINT32_MAX;
+            if (m && mesh_arrays(set, m, inst[i].mesh, &ms->mt, &ar, om)) {
                 kly_vec_push(&ms->arrays, ar);
                 kly_vec_push(&ms->keys, key);
                 found = ms->arrays.len - 1;
@@ -701,16 +701,13 @@ static KlyMaterialDesc *plain_descs(const SceneMaterial *m, uint32_t n) {
 static KlySceneBatch *scene_cook(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count);
 
 KlySceneBatch *kly_scene_cook(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count) {
-    lib_read_begin(a);
-    KlySceneBatch *b = scene_cook(a, inst, count);
-    lib_read_end(a);
-    return b;
+    return scene_cook(a, inst, count);
 }
 
 static KlySceneBatch *scene_cook(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count) {
     MeshSet ms;
     const SceneSet *set = set_acquire(a);
-    mesh_set_build(a, set, inst, count, &ms);
+    mesh_set_build(set, inst, count, &ms);
     set_release(set); /* the arrays are copies */
     KlyVec(KlyCookMesh) meshes = { 0 };
     KlyVec(KlyCookInstance) ci = { 0 };
@@ -718,7 +715,8 @@ static KlySceneBatch *scene_cook(const KlySceneAssets *a, const KlySceneInstance
         kly_vec_push(&meshes, ((KlyCookMesh){ ms.keys.data[i], arrays_view(&ms.arrays.data[i]) }));
     for (uint32_t i = 0; i < count; ++i)
         if (ms.of_instance.data[i] != UINT32_MAX)
-            kly_vec_push(&ci, ((KlyCookInstance){ ms.of_instance.data[i], inst[i].transform, inst[i].entity_guid }));
+            kly_vec_push(&ci, ((KlyCookInstance){ ms.of_instance.data[i], inst[i].transform, inst[i].entity_guid,
+                                                   inst[i].own_instance }));
     KlySceneBatch *b = NULL;
     if (ci.len) {
         b = KLY_NEW(KlySceneBatch);
@@ -906,17 +904,14 @@ static KlySceneHlod *hlod_bake_parts(const KlySceneAssets *a, const KlySceneInst
 
 KlySceneHlod *kly_scene_hlod_bake_parts(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count,
                                         const KlySceneMeshPart *parts, uint32_t part_count) {
-    lib_read_begin(a);
-    KlySceneHlod *h = hlod_bake_parts(a, inst, count, parts, part_count);
-    lib_read_end(a);
-    return h;
+    return hlod_bake_parts(a, inst, count, parts, part_count);
 }
 
 static KlySceneHlod *hlod_bake_parts(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count,
                                      const KlySceneMeshPart *parts, uint32_t part_count) {
     MeshSet ms;
     const SceneSet *set = set_acquire(a); /* one snapshot for the geometry and the atlas */
-    mesh_set_build(a, set, inst, count, &ms);
+    mesh_set_build(set, inst, count, &ms);
     KlyVec(KlyHlodSource) src = { 0 };
     for (uint32_t i = 0; i < count; ++i)
         if (ms.of_instance.data[i] != UINT32_MAX)

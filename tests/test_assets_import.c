@@ -237,6 +237,43 @@ KLY_TEST(import_gltf_skinned_stream) {
     KLY_EXPECT_NEAR(s[0].weights[0], 0.75, 1e-6);
     KLY_EXPECT_EQ_INT(s[1].joints[1], 3);
     KLY_EXPECT_NEAR(s[2].weights[0], 1.0, 1e-6);
+    KLY_EXPECT(v.skin2 == NULL); /* four influences: no second stream */
+    cooked_done(&c);
+}
+
+/* JOINTS_1 / WEIGHTS_1 cook into the second skin stream (SKN2), parallel
+ * to SKIN, zero for primitives with four influences or none. */
+KLY_TEST(import_gltf_eight_influences) {
+    new_project("skin8");
+    static const float tri[9] = { 0, 0, 0, 1, 0, 0, 0, 1, 0 };
+    static const uint16_t j0[12] = { 0, 1, 2, 3, 0, 1, 2, 3, 0, 0, 0, 0 };
+    static const float w0[12] = { 0.1f, 0.1f, 0.1f, 0.1f, 0.25f, 0.25f, 0.25f, 0.25f, 1, 0, 0, 0 };
+    static const uint16_t j1[12] = { 4, 5, 6, 7, 0, 0, 0, 0, 0, 0, 0, 7 };
+    static const float w1[12] = { 0.1f, 0.1f, 0.1f, 0.3f, 0, 0, 0, 0, 0, 0, 0, 0 };
+    GPrim stat = { tri, NULL, NULL, 3, NULL, 0, -1, NULL, NULL, NULL };
+    GPrim four = { tri, NULL, NULL, 3, NULL, 0, -1, NULL, j0, w0 };
+    GPrim eight = { tri, NULL, NULL, 3, NULL, 0, -1, NULL, j0, w0, NULL, NULL, j1, w1 };
+    GMesh meshes[3] = { { "Static", &stat, 1, NULL }, { "Four", &four, 1, NULL }, { "Eight", &eight, 1, NULL } };
+    GModel m = { meshes, 3, NULL, 0, NULL, 0 };
+    KLY_REQUIRE(fx_write_gltf(assets_dir(), "rig8", &m));
+    KlyAssetDb *db = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = g_proj });
+    kly_assets_set_setting(db, kly_assets_find(db, "rig8.gltf"), "optimize", kly_kdl_bool(false));
+    kly_assets_close(db);
+    Cooked c;
+    KLY_REQUIRE(cook_one(&c, "rig8.gltf"));
+    KlyModelView v;
+    KLY_REQUIRE(kly_cooked_model_view(c.file.data, c.file.size, &v));
+    KLY_EXPECT_EQ_INT(v.header->version, KLY_COOKED_MODEL_VERSION);
+    KLY_REQUIRE(v.skin != NULL && v.skin2 != NULL);
+    for (uint32_t i = 0; i < 6; ++i) /* the static and four-influence primitives */
+        for (int k = 0; k < 4; ++k) KLY_EXPECT_NEAR(v.skin2[i].weights[k], 0.0, 0);
+    const KlyCookedSkin *s = &v.skin[v.submeshes[2].base_vertex], *s2 = &v.skin2[v.submeshes[2].base_vertex];
+    KLY_EXPECT_EQ_INT(s[0].joints[3], 3);
+    KLY_EXPECT_EQ_INT(s2[0].joints[0], 4);
+    KLY_EXPECT_EQ_INT(s2[0].joints[3], 7);
+    KLY_EXPECT_NEAR(s2[0].weights[3], 0.3, 1e-6);
+    KLY_EXPECT_NEAR(s2[1].weights[0], 0.0, 0);
+    KLY_EXPECT_NEAR(s[2].weights[0], 1.0, 1e-6);
     cooked_done(&c);
 }
 
@@ -727,6 +764,9 @@ static uint64_t walk_model(const KlyModelView *v) {
             if (sm->material >= 0 && v->material_kmat) sum += v->material_kmat[sm->material];
             for (uint32_t i = 0; v->uv1 && i < sm->vertex_count; ++i) sum += fuzz_bits(v->uv1[(sm->base_vertex + i) * 2 + 1]);
             for (uint32_t i = 0; v->colors && i < sm->vertex_count; ++i) sum += fuzz_bits(v->colors[(sm->base_vertex + i) * 4 + 3]);
+            for (uint32_t i = 0; v->skin && i < sm->vertex_count; ++i) sum += v->skin[sm->base_vertex + i].joints[3];
+            for (uint32_t i = 0; v->skin2 && i < sm->vertex_count; ++i)
+                sum += v->skin2[sm->base_vertex + i].joints[3] + fuzz_bits(v->skin2[sm->base_vertex + i].weights[1]);
         }
     }
     for (uint32_t n = 0; n < v->node_count; ++n) {
@@ -750,7 +790,11 @@ KLY_TEST(import_cooked_readers_fuzz) {
         KlyCookedNode nodes[2] = { { cw_str(&w, "root"), -1, 0, 0, { 1 } }, { 0, 0, -1, 0, { 1 } } };
         float uv1[8] = { 0 }, col[16] = { 0 };
         uint64_t kmat = 77;
+        KlyCookedSkin skin[4] = { { { 0, 1, 2, 3 }, { 0.25f, 0.25f, 0.25f, 0.25f } } },
+                      skin2[4] = { { { 4, 5, 6, 7 }, { 0.5f, 0.5f, 0, 0 } } };
         cw_section(&w, KLY_FOURCC('V', 'E', 'R', 'T'), 4, vtx, sizeof vtx);
+        cw_section(&w, KLY_FOURCC('S', 'K', 'I', 'N'), 4, skin, sizeof skin);
+        cw_section(&w, KLY_FOURCC('S', 'K', 'N', '2'), 4, skin2, sizeof skin2);
         cw_section(&w, KLY_FOURCC('U', 'V', 'S', '1'), 4, uv1, sizeof uv1);
         cw_section(&w, KLY_FOURCC('C', 'O', 'L', 'R'), 4, col, sizeof col);
         cw_section(&w, KLY_FOURCC('M', 'K', 'M', 'T'), 1, &kmat, sizeof kmat);

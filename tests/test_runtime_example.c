@@ -2,6 +2,7 @@
  * loads and plays headless, and renders on a Vulkan device when there is
  * one (lavapipe in CI). */
 #include "runtime_fixtures.h"
+#include "kly/anim.h"
 #include "kly/anim_graph.h"
 #include "kly/material.h"
 
@@ -299,3 +300,83 @@ KLY_TEST(example_draws_shader_graph_materials) {
     kly_free(px);
     kly_runtime_destroy(rt);
 }
+/* Timeline activation tracks on static meshes: KlyVisibility hides a mesh
+ * batched into its zone (an authored KlyVisibility gives it an instance of
+ * its own), and showing it again draws the same frame as before. */
+static uint32_t frame_diff(const uint8_t *a, const uint8_t *b, uint32_t n) {
+    uint32_t d = 0;
+    for (uint32_t i = 0; i < n; ++i)
+        d += abs(a[i * 4] - b[i * 4]) + abs(a[i * 4 + 1] - b[i * 4 + 1]) + abs(a[i * 4 + 2] - b[i * 4 + 2]) > 30;
+    return d;
+}
+
+KLY_TEST(example_hides_a_batched_static_mesh) {
+    char root[512];
+    rf_copy_example(rf_dir("jac-static-vis", root, sizeof root));
+    /* the swing door's frame: a static mesh the hall batches */
+    char path[700];
+    snprintf(path, sizeof path, "%s/worlds/Main/zones/x+0000.y+0000.z+0000.kzone", root);
+    size_t n = 0;
+    char *text = kly_fs_read(path, &n);
+    KLY_REQUIRE(text);
+    const char *line = "    KlyStaticMesh asset=11413751185195028507 mesh=0\n";
+    char *at = strstr(text, line);
+    KLY_REQUIRE(at);
+    KlyStrBuf sb = { 0 };
+    kly_sb_append(&sb, (KlyStr){ text, (size_t)(at - text) + strlen(line) });
+    kly_sb_append_c(&sb, "    KlyVisibility visible=#true\n");
+    kly_sb_append_c(&sb, at + strlen(line));
+    KLY_REQUIRE(kly_fs_write(path, sb.data, sb.len));
+    kly_sb_free(&sb);
+    kly_free(text);
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .renderer = true, .cook_assets = true });
+    KLY_REQUIRE(rt != NULL);
+    if (!kly_runtime_renderer(rt)) {
+        fprintf(stderr, "    note: no Vulkan device, static visibility test skipped\n");
+        kly_runtime_destroy(rt);
+        return;
+    }
+    KLY_REQUIRE(kly_runtime_new_game(rt));
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    /* in front of the frame (at 6, 0.2, 14), looking at it along -Z */
+    KlyTransform *pt = kly_get_mut(ecs, kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID), KlyTransform);
+    pt->pos = kly_v3(6, 0.2f, 16.5f);
+    pt->rot = kly_quat_identity();
+    /* no temporal effects: frames at one tick are then identical */
+    KlySettings *set = kly_runtime_settings(rt);
+    KLY_REQUIRE(kly_setting_set_enum(set, "render.aa.mode", "fxaa"));
+    KLY_REQUIRE(kly_setting_set_bool(set, "render.post.auto_exposure", false));
+    kly_runtime_run_ticks(rt, 20);
+    KlyEntity frame = 0;
+    KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyVisibility), KLY_ACCESS_NONE } } });
+    KlyIter it = kly_query_iter(ecs, q);
+    while (kly_query_next(&it))
+        for (uint32_t i = 0; i < it.count; ++i)
+            if (kly_entity_name(ecs, it.entities[i]) && strcmp(kly_entity_name(ecs, it.entities[i]), "swing_door_frame") == 0)
+                frame = it.entities[i];
+    kly_query_free(ecs, q);
+    KLY_REQUIRE(frame != 0);
+    enum { W = 160, H = 90 };
+    uint8_t *px[3];
+    for (int warm = 0; warm < 3; ++warm) { /* texture streaming and history settle */
+        uint8_t *tmp = kly_alloc(W * H * 4);
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, tmp));
+        kly_free(tmp);
+    }
+    for (int step = 0; step < 3; ++step) {
+        kly_get_mut(ecs, frame, KlyVisibility)->visible = step != 1;
+        px[step] = kly_alloc(W * H * 4);
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px[step]));
+        KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).static_hidden, step == 1 ? 1 : 0);
+    }
+    uint32_t hidden = frame_diff(px[0], px[1], W * H), back = frame_diff(px[0], px[2], W * H);
+    /* frames of one tick still differ in a few pixels (about 50 here), so
+     * the hidden frame has to stand out against that */
+    if (hidden < 150 || back * 3 >= hidden) fprintf(stderr, "    hidden: %u pixels changed, shown again: %u\n", hidden, back);
+    KLY_EXPECT(hidden >= 150);
+    KLY_EXPECT(back * 3 < hidden);
+    for (int i = 0; i < 3; ++i) kly_free(px[i]);
+    kly_runtime_destroy(rt);
+}
+
