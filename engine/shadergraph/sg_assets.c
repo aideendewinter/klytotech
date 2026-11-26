@@ -115,7 +115,7 @@ static bool cook_kgraph(const void *src, size_t size, const KlyKdlNode *settings
         }
         /* the vertex offset's static part runs on the GPU only: say so */
         kly_vec_foreach(KlyGraphDiag, d, &out.diags) if (ok && d->severity == KLY_GRAPH_WARNING &&
-                                                       (out.data.flags & KLY_MATERIAL_SHADER_GPU_OFFSET))
+                                                       strncmp(d->msg, "the vertex offset", 17) == 0)
             kly_log_warn("shader graph: node %u: %s", d->node, d->msg);
         if (ok) {
             out.data.source = out.source;
