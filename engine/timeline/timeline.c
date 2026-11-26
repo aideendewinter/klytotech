@@ -228,6 +228,45 @@ float kly_timeline_clip_weight(const KlyTimelineTrack *tr, uint32_t i, float tim
     return w < 0 ? 0 : w > 1 ? 1 : w;
 }
 
+static int cmp_f(const void *x, const void *y) {
+    float p = *(const float *)x, q = *(const float *)y;
+    return p < q ? -1 : p > q;
+}
+
+uint32_t kly_timeline_key_times(const KlyTimelineTrack *tr, float key_time, float *out, uint32_t cap) {
+    if (!tr->curves_local) {
+        if (cap) out[0] = key_time;
+        return 1;
+    }
+    /* the curves' range as the director plays them (fit to their keys, from 0 at the latest) */
+    KlyClip range = tr->curves;
+    kly_clip_fit_range(&range);
+    float start = range.start > 0 ? 0 : range.start, len = range.end - start;
+    uint32_t n = 0;
+    kly_vec_foreach(const KlyTimelineClip, c, &tr->clips) {
+        float sp = c->speed != 0 ? c->speed : 1.0f, end = c->start + c->duration;
+        /* source time (clip_in + (t - start) * speed) reaches the key, or the key plus whole passes when looping */
+        float s0 = c->clip_in, s1 = c->clip_in + c->duration * sp;
+        float lo = KLY_MIN(s0, s1), hi = KLY_MAX(s0, s1);
+        int64_t k0 = 0, k1 = 0;
+        if (c->loop && len > 0) {
+            k0 = (int64_t)ceilf((lo - key_time) / len - 1e-6f);
+            k1 = (int64_t)floorf((hi - key_time) / len + 1e-6f);
+            if (k1 - k0 > 4096) k1 = k0 + 4096;
+        }
+        for (int64_t k = k0; k <= k1; k++) {
+            float st = key_time + (float)k * len;
+            if (!c->loop && (key_time < start - 1e-6f || key_time > start + len + 1e-6f)) continue;
+            float t = c->start + (st - c->clip_in) / sp;
+            if (t < c->start - 1e-5f || t > end + 1e-5f) continue;
+            if (n < cap) out[n] = t;
+            n++;
+        }
+    }
+    if (n > 1 && n <= cap) qsort(out, n, sizeof(float), cmp_f);
+    return n;
+}
+
 /* ---- text ---- */
 
 static KlyKdlValue fval(float f) {

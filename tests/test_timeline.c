@@ -508,3 +508,46 @@ KLY_TEST(timeline_local_curves_nested_loops_and_scrubbed_audio) {
     kly_timeline_free(&pulse);
     world_free(&w);
 }
+
+/* What activation tracks bind (cooks keep those meshes hideable): fixed
+ * GUIDs, roles through nested timelines, the director's own entity. */
+KLY_TEST(timeline_activation_targets) {
+    KlyEcs *ecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    KlyAnimLibrary *lib = kly_anim_library_create();
+    KlyAnim *anim = kly_anim_create(&(KlyAnimDesc){ .ecs = ecs, .library = lib, .no_system = true });
+    KlyTimelineSystem *s = kly_timeline_create(&(KlyTimelineDesc){ .ecs = ecs, .anim = anim, .no_system = true });
+    const char *texts[2] = {
+        "ktimeline version=1 name=\"a\" guid=0xa1 duration=4.0 {\n"
+        "    track \"Lamp\" type=\"activation\" guid=0x99 { clip \"on\" start=0.0 duration=1.0 }\n"
+        "    track \"Door\" type=\"activation\" role=\"door\" { clip \"on\" start=0.0 duration=1.0 }\n"
+        "    track \"Self\" type=\"activation\" { clip \"on\" start=0.0 duration=1.0 }\n"
+        "    track \"Hero\" type=\"animation\" role=\"hero\" { clip \"wave\" start=0.0 duration=1.0 asset=0x5 }\n"
+        "    track \"Sub\" type=\"nested\" { clip \"aside\" start=1.0 duration=2.0 asset=0xb2 }\n"
+        "}\n",
+        "ktimeline version=1 name=\"b\" guid=0xb2 duration=2.0 {\n"
+        "    track \"Sign\" type=\"activation\" role=\"sign\" { clip \"on\" start=0.0 duration=1.0 }\n"
+        "}\n",
+    };
+    for (int i = 0; i < 2; i++) {
+        KlyTimeline t;
+        KLY_REQUIRE(kly_timeline_from_text(kly_str(texts[i]), &t, NULL));
+        kly_timeline_add(s, &t);
+        kly_timeline_free(&t);
+    }
+    KLY_EXPECT_EQ_INT(kly_timeline_count(s), 2);
+    uint64_t g[4];
+    KLY_REQUIRE(kly_timeline_activation_guids(s, g, 4) == 1);
+    KLY_EXPECT_EQ_U64(g[0], 0x99);
+    const char *roles[8];
+    uint32_t n = kly_timeline_activation_roles(s, 0xa1, roles, 8);
+    KLY_REQUIRE(n == 3);
+    KLY_EXPECT(strcmp(roles[0], "door") == 0);
+    KLY_EXPECT(roles[1] == NULL); /* the director itself */
+    KLY_EXPECT(strcmp(roles[2], "sign") == 0); /* through the nested timeline */
+    KLY_EXPECT_EQ_INT(kly_timeline_activation_roles(s, 0xb2, roles, 8), 1);
+    KLY_EXPECT_EQ_INT(kly_timeline_activation_roles(s, 0x77, roles, 8), 0);
+    kly_timeline_destroy(s);
+    kly_anim_destroy(anim);
+    kly_ecs_destroy(ecs);
+    kly_anim_library_destroy(lib);
+}
