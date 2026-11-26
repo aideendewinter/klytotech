@@ -1,7 +1,12 @@
-// GPU cluster culling: one thread per draw item (cluster x instance). Visible
-// items append a DrawIndexedIndirect command to their draw group's range;
-// counts[group] feeds vkCmdDrawIndexedIndirectCount. Mirrors
-// kly_cull_item_cpu (engine/render/render_cull.c) operation for operation.
+// GPU cluster culling: one thread per draw item (cluster x instance). Each
+// item writes a DrawIndexedIndirect command into its own slot (instance
+// count 1 when drawn, 0 when culled); cs_compact then packs each group's
+// drawn commands to the front of its range in item order and sets
+// counts[group], which feeds vkCmdDrawIndexedIndirectCount. An atomic
+// append would order the commands by thread timing, and the draw order
+// decides depth ties and blending: the same view must draw the same image.
+// Mirrors kly_cull_item_cpu (engine/render/render_cull.c) operation for
+// operation.
 //
 // Every zone of a view is culled into one command/count buffer (item_base,
 // group_base). Two-phase occlusion: phase 1 tests HiZ against the previous
@@ -80,17 +85,12 @@ bool hiz_visible(float4x4 vp, float3 bmin, float3 bmax) {
     return minz <= far;
 }
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void cs_cull(uint3 id: SV_DispatchThreadID) {
-    uint i = id.x;
-    if (i >= pc.item_count) return;
+// Whether item i (zone-relative) is drawn in this pass; phase 1 also
+// flags the items that failed only the HiZ test.
+bool item_drawn(uint i, Cluster c, Instance inst) {
     bool late_flags = pc.late != 0xffffffffu;
-    if (pc.phase == 2 && buf(pc.late).Load((pc.item_base + i) * 4) == 0) return;
-    uint2 item = buf(pc.items).Load2(i * 8);
-    Cluster c = load_cluster(pc.clusters, item.x);
-    Instance inst = load_instance(pc.instances, item.y);
-    if ((inst.flags & INSTANCE_HIDDEN) != 0) return;
+    if (pc.phase == 2 && buf(pc.late).Load((pc.item_base + i) * 4) == 0) return false;
+    if ((inst.flags & INSTANCE_HIDDEN) != 0) return false;
     Placement pl = load_placement(pc.placements, pc.placement);
     // (phase 2 only re-tests items phase 1 flagged, which passed the LOD test)
     ViewData v = load_view(pc.view);
@@ -112,18 +112,18 @@ void cs_cull(uint3 id: SV_DispatchThreadID) {
                 for (uint l = 1; l < levels; l++)
                     if (err[l - 1] * inst.max_scale * pc.lod_scale <= dist) sel = l;
             }
-            if (sel != (lodw & 3u)) return;
+            if (sel != (lodw & 3u)) return false;
         }
         if ((pc.flags & CULL_FRUSTUM) != 0) {
             for (uint p = 0; p < 6; p++) {
-                if (dot(v.planes[p].xyz, center) + v.planes[p].w + radius < 0.0) return;
+                if (dot(v.planes[p].xyz, center) + v.planes[p].w + radius < 0.0) return false;
             }
         }
         // back faces of double-sided materials are seen: no cone test
         bool two_sided = (buf(pc.groups).Load(buf(pc.item_groups).Load(i * 4) * 24) & 1u) != 0;
         if ((pc.flags & CULL_CONE) != 0 && c.cone_cutoff < 1.0 && !two_sided) {
             float3 axis = normalize(place_dir(pl, instance_dir(inst, c.cone_axis)));
-            if (dot(center, axis) >= c.cone_cutoff * length(center) + radius) return;
+            if (dot(center, axis) >= c.cone_cutoff * length(center) + radius) return false;
         }
     }
     if ((pc.flags & CULL_HIZ) != 0) {
@@ -138,15 +138,66 @@ void cs_cull(uint3 id: SV_DispatchThreadID) {
         float4x4 hvp = load_mat(pc.hiz_view, 0);
         if (!hiz_visible(hvp, lo, hi)) {
             if (pc.phase == 1 && late_flags) buf(pc.late).Store((pc.item_base + i) * 4, 1);
-            return;
+            return false;
         }
     }
-    uint group = buf(pc.item_groups).Load(i * 4);
-    uint first_item = buf(pc.groups).Load(group * 24 + 8);
-    uint slot;
-    buf(pc.counts).InterlockedAdd((pc.group_base + group) * 4, 1, slot);
-    uint at = (pc.item_base + first_item + slot) * 20;
+    return true;
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void cs_cull(uint3 id: SV_DispatchThreadID) {
+    uint i = id.x;
+    if (i >= pc.item_count) return;
+    uint2 item = buf(pc.items).Load2(i * 8);
+    Cluster c = load_cluster(pc.clusters, item.x);
+    Instance inst = load_instance(pc.instances, item.y);
+    bool drawn = item_drawn(i, c, inst);
+    // the item's own slot (each group owns a contiguous range of items)
+    uint at = (pc.item_base + i) * 20;
     RWByteAddressBuffer cmds = buf(pc.commands);
-    cmds.Store4(at, uint4(c.index_count, 1, c.first_index, 0));
+    cmds.Store4(at, uint4(c.index_count, drawn ? 1u : 0u, c.first_index, 0));
     cmds.Store(at + 16, item.y);
+}
+
+// One workgroup per draw group of the zone (SV_GroupID.x): the group's
+// drawn commands move to the front of its range in item order (a prefix
+// sum over 64 items at a time; every thread reads its command before any
+// write of its chunk, and a command only ever moves towards the front),
+// and counts[group] becomes their number.
+groupshared uint g_scan[64];
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void cs_compact(uint3 gid: SV_GroupID, uint t: SV_GroupIndex) {
+    uint group = gid.x;
+    RWByteAddressBuffer groups = buf(pc.groups), cmds = buf(pc.commands);
+    uint first = pc.item_base + groups.Load(group * 24 + 8), count = groups.Load(group * 24 + 12);
+    uint total = 0;
+    for (uint base = 0; base < count; base += 64) {
+        uint k = base + t;
+        uint4 head = uint4(0, 0, 0, 0);
+        uint tail = 0;
+        if (k < count) {
+            head = cmds.Load4((first + k) * 20);
+            tail = cmds.Load((first + k) * 20 + 16);
+        }
+        bool drawn = k < count && head.y != 0;
+        g_scan[t] = drawn ? 1u : 0u;
+        GroupMemoryBarrierWithGroupSync();
+        for (uint off = 1; off < 64; off <<= 1) {
+            uint add = t >= off ? g_scan[t - off] : 0u;
+            GroupMemoryBarrierWithGroupSync();
+            g_scan[t] += add;
+            GroupMemoryBarrierWithGroupSync();
+        }
+        uint slot = total + g_scan[t];
+        total += g_scan[63];
+        if (drawn) {
+            cmds.Store4((first + slot - 1u) * 20, head);
+            cmds.Store((first + slot - 1u) * 20 + 16, tail);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (t == 0) buf(pc.counts).Store((pc.group_base + group) * 4, total);
 }

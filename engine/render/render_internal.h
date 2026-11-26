@@ -262,7 +262,7 @@ typedef struct RenderMatShader {
 struct KlyRenderer {
     KlyRhi *rhi;
     KlyFormat color_format, depth_format;
-    KlyPipeline cull, hiz, shift, clusters;
+    KlyPipeline cull, cull_compact, hiz, shift, clusters;
     KlyPipeline mesh[RP_COUNT][PK_COUNT];
     KlyPipeline sky, taa, bloom_down, bloom_up, tonemap, fxaa, outline;
     KlyPipeline ao[2], ao_blur, fog_inject, fog_integrate, fog_apply;

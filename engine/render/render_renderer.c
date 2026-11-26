@@ -391,6 +391,8 @@ KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc) {
                                                       : KLY_CLAMP(kly_cpu_count() / 2, 1u, 4u);
     r->bc_native = kly_rhi_format_supported(rhi, KLY_FORMAT_BC1_RGBA_UNORM, KLY_TEXTURE_SAMPLED | KLY_TEXTURE_TRANSFER_DST);
     r->cull = kly_rhi_compute_pipeline_create(rhi, &(KlyComputePipelineDesc){ .cs = kly_shader_embedded("cull.cs_cull"), .name = "cull" });
+    r->cull_compact = kly_rhi_compute_pipeline_create(
+        rhi, &(KlyComputePipelineDesc){ .cs = kly_shader_embedded("cull.cs_compact"), .name = "cull compact" });
     r->hiz = kly_rhi_compute_pipeline_create(rhi, &(KlyComputePipelineDesc){ .cs = kly_shader_embedded("hiz.cs_hiz"), .name = "hiz" });
     r->clusters = kly_rhi_compute_pipeline_create(
         rhi, &(KlyComputePipelineDesc){ .cs = kly_shader_embedded("clusters.cs_clusters"), .name = "light clusters" });
@@ -417,7 +419,7 @@ KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc) {
     r->point_clamp = kly_rhi_sampler_create(rhi, &clamp);
     bool ok = r->cull.id && r->hiz.id && r->clusters.id && r->shift.id && r->sky.id && r->taa.id && r->bloom_down.id &&
               r->bloom_up.id && r->tonemap.id && r->fxaa.id && r->outline.id && r->linear.id && r->linear_clamp.id && r->point_clamp.id &&
-              r->easu.id && r->rcas.id && r->bilinear.id && r->temporal.id;
+              r->easu.id && r->rcas.id && r->bilinear.id && r->temporal.id && r->cull_compact.id;
     ok = render_effects_create(r) && ok;
     ok = material_samplers_create(r) && ok;
     /* The common variants up front, so a broken shader fails here. */
@@ -439,6 +441,7 @@ void kly_renderer_destroy(KlyRenderer *r) {
     KlyPipeline ps[] = { r->cull, r->hiz, r->clusters, r->shift, r->sky, r->taa, r->bloom_down, r->bloom_up, r->tonemap, r->fxaa,
                          r->outline, r->easu, r->rcas, r->bilinear, r->temporal };
     for (size_t i = 0; i < KLY_ARRAY_COUNT(ps); i++) kly_rhi_pipeline_destroy(rhi, ps[i]);
+    kly_rhi_pipeline_destroy(rhi, r->cull_compact);
     render_effects_destroy(r);
     render_material_shaders_destroy(r);
     for (uint32_t i = 1; i < KLY_MATERIAL_SAMPLER_COUNT; i++) kly_rhi_sampler_destroy(rhi, r->mat_samplers[i]);
@@ -1204,6 +1207,12 @@ static void exec_cull(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
     kly_cmd_bind_pipeline(cmd, d->r->cull);
     kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
     kly_cmd_dispatch(cmd, (z->item_count + 63) / 64, 1, 1);
+    /* each group's drawn commands packed in item order (render_cull_compact) */
+    KlyBarrier cb = { .before = KLY_RHI_ACCESS_COMPUTE_WRITE, .after = KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE };
+    kly_cmd_barriers(cmd, &cb, 1);
+    kly_cmd_bind_pipeline(cmd, d->r->cull_compact);
+    kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
+    kly_cmd_dispatch(cmd, z->group_count, 1, 1);
 }
 
 KlyCullOutputs kly_render_add_cull(KlyRenderGraph *g, KlyRenderer *r, KlyRenderZone *z, const KlyCullView *cv,

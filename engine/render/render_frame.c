@@ -217,44 +217,55 @@ static void exec_cull_pass(KlyCmd *cmd, const KlyRgContext *ctx, const void *dat
     kly_cmd_fill_buffer(cmd, counts, 0, UINT64_MAX, 0);
     KlyBarrier b = { .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE };
     kly_cmd_barriers(cmd, &b, 1);
-    kly_cmd_bind_pipeline(cmd, d->r->cull);
     uint32_t cmds = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->commands));
     uint32_t cnts = kly_rhi_buffer_bindless(rhi, counts);
     uint32_t late = d->late.id ? kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->late)) : KLY_BINDLESS_NONE;
     uint32_t hiz = d->hiz.id ? kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->hiz)) : KLY_BINDLESS_NONE;
-    for (uint32_t zi = 0; zi < d->zone_count; zi++) {
-        const ZoneDraw *zd = &d->zones[zi];
-        const KlyRenderZone *z = zd->z;
-        if (!z->item_count) continue;
-        CullPush pc = {
-            .view = kly_rhi_buffer_bindless(rhi, view),
-            .items = kly_rhi_buffer_bindless(rhi, z->items),
-            .clusters = kly_rhi_buffer_bindless(rhi, z->clusters),
-            .instances = kly_rhi_buffer_bindless(rhi, render_zone_instances(z, rhi)),
-            .item_groups = kly_rhi_buffer_bindless(rhi, z->item_groups),
-            .groups = kly_rhi_buffer_bindless(rhi, z->groups),
-            .commands = cmds,
-            .counts = cnts,
-            .item_count = z->item_count,
-            .flags = d->hiz.id ? d->flags : d->flags & ~(uint32_t)KLY_CULL_HIZ,
-            .hiz = hiz,
-            .hiz_mips = d->hiz_mips,
-            .zone_offset = { zd->offset[0], zd->offset[1], zd->offset[2] },
-            .hiz_width = d->hiz_w,
-            .hiz_height = d->hiz_h,
-            .item_base = zd->item_base,
-            .group_base = zd->group_base,
-            .late = late,
-            .phase = d->phase,
-            .hiz_view = kly_rhi_buffer_bindless(rhi, hview),
-            .item_lods = z->item_lods.id ? kly_rhi_buffer_bindless(rhi, z->item_lods) : KLY_BINDLESS_NONE,
-            .lod_groups = z->lod_groups.id ? kly_rhi_buffer_bindless(rhi, z->lod_groups) : KLY_BINDLESS_NONE,
-            .lod_scale = d->lod_scale,
-            .placements = zd->placements,
-            .placement = zd->placement,
-        };
-        kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
-        kly_cmd_dispatch(cmd, (z->item_count + 63) / 64, 1, 1);
+    /* every item's command into its slot, then each group's drawn ones
+     * packed in item order (shaders/cull.slang: the draw order must not
+     * depend on thread timing) */
+    for (int stage = 0; stage < 2; stage++) {
+        if (stage) {
+            KlyBarrier cb = { .before = KLY_RHI_ACCESS_COMPUTE_WRITE,
+                              .after = KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE };
+            kly_cmd_barriers(cmd, &cb, 1);
+        }
+        kly_cmd_bind_pipeline(cmd, stage ? d->r->cull_compact : d->r->cull);
+        for (uint32_t zi = 0; zi < d->zone_count; zi++) {
+            const ZoneDraw *zd = &d->zones[zi];
+            const KlyRenderZone *z = zd->z;
+            if (!z->item_count) continue;
+            CullPush pc = {
+                .view = kly_rhi_buffer_bindless(rhi, view),
+                .items = kly_rhi_buffer_bindless(rhi, z->items),
+                .clusters = kly_rhi_buffer_bindless(rhi, z->clusters),
+                .instances = kly_rhi_buffer_bindless(rhi, render_zone_instances(z, rhi)),
+                .item_groups = kly_rhi_buffer_bindless(rhi, z->item_groups),
+                .groups = kly_rhi_buffer_bindless(rhi, z->groups),
+                .commands = cmds,
+                .counts = cnts,
+                .item_count = z->item_count,
+                .flags = d->hiz.id ? d->flags : d->flags & ~(uint32_t)KLY_CULL_HIZ,
+                .hiz = hiz,
+                .hiz_mips = d->hiz_mips,
+                .zone_offset = { zd->offset[0], zd->offset[1], zd->offset[2] },
+                .hiz_width = d->hiz_w,
+                .hiz_height = d->hiz_h,
+                .item_base = zd->item_base,
+                .group_base = zd->group_base,
+                .late = late,
+                .phase = d->phase,
+                .hiz_view = kly_rhi_buffer_bindless(rhi, hview),
+                .item_lods = z->item_lods.id ? kly_rhi_buffer_bindless(rhi, z->item_lods) : KLY_BINDLESS_NONE,
+                .lod_groups =
+                    z->lod_groups.id ? kly_rhi_buffer_bindless(rhi, z->lod_groups) : KLY_BINDLESS_NONE,
+                .lod_scale = d->lod_scale,
+                .placements = zd->placements,
+                .placement = zd->placement,
+            };
+            kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
+            kly_cmd_dispatch(cmd, stage ? z->group_count : (z->item_count + 63) / 64, 1, 1);
+        }
     }
 }
 
