@@ -599,7 +599,9 @@ transitions keep a bounded chain of frozen snapshots; additive layers can
 use the clip's first frame as reference; any layer may contribute root
 motion; exit times are crossed playing backwards too; leaving a sub-state
 machine takes its node's transitions (Unity); synced layers can mix their
-timing into the source layer's.
+timing into the source layer's. A sub-state machine's own transitions also
+apply from inside it by default; a machine marked `exit_only` takes them
+only on exit, exactly like Unity's (the choice for imported controllers).
 
 **Timeline.** `.ktimeline` assets with tracks: animation (on a rig, blending
 with or overriding its animation graph), activation, property, audio, camera,
