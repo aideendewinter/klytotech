@@ -62,9 +62,11 @@
  * order); each level samples in parallel and merges in entity order, then
  * the next level reads its inputs (follow-path entities are placed between
  * levels). Without chains everything is level 0, the plain entity order;
- * events always come out in entity order. A cycle is broken at its lowest
- * remaining rig in entity order, which then reads its cycle partners'
- * values from the start of the tick (kly_anim_driver_cycles, logged once).
+ * events always come out in entity order. A cycle (a strongly connected
+ * group of rigs) is broken at its lowest rig in entity order, which then
+ * reads its cycle partners' values from the start of the tick (still after
+ * the rigs outside the cycle it reads; kly_anim_driver_cycles, logged
+ * once).
  * Everything in 1-3 is simulation state: deterministic for any number of
  * threads (kly_anim_state_hash), saved through the reflected components
  * (player time, loops); poses are derived from them.

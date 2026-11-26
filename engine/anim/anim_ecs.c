@@ -1018,10 +1018,11 @@ static void sample_range(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk
  * grouped in levels (a rig's level is one more than the deepest rig it
  * reads from); each level samples in parallel and merges in entity order
  * before the next level reads its inputs. Without such reads every rig is
- * on level 0, which is the plain entity order. A cycle is broken at its
- * lowest remaining rig in entity order: that rig reads the values its
- * cycle partners had at the start of the tick (reported once per entity,
- * and listed by kly_anim_driver_cycles for the tick). */
+ * on level 0, which is the plain entity order. A cycle (a strongly
+ * connected component) is broken at its lowest rig in entity order: that
+ * rig reads the values its cycle partners had at the start of the tick,
+ * still after the rigs outside the cycle it reads (reported once per
+ * entity, and listed by kly_anim_driver_cycles for the tick). */
 
 static int cmp_access(const void *x, const void *y) {
     const AccessKey *p = x, *q = y;
@@ -1056,6 +1057,115 @@ static KlyId slot_component(KlyAnim *a, const KlySlot *sl, SlotTarget *st) {
 
 static void push_write(KlyAnim *a, KlyEntity e, KlyId comp, uint32_t si) {
     if (e && comp) kly_vec_push(&a->writes, ((AccessKey){ e, comp, si }));
+}
+
+typedef KlyVec(uint64_t) EdgeVec;
+
+/* Strongly connected components of the graph writer -> reader (Tarjan,
+ * iterative): comp[v] for every node; returns the count. */
+static uint32_t components(uint32_t n, const uint32_t *first, const uint64_t *by_writer, uint32_t *comp) {
+    uint32_t *index = KLY_NEW_ARRAY(uint32_t, n), *low = KLY_NEW_ARRAY(uint32_t, n), *pos = KLY_NEW_ARRAY(uint32_t, n);
+    uint8_t *on = KLY_NEW_ARRAY(uint8_t, n);
+    uint32_t *stack = KLY_NEW_ARRAY(uint32_t, n), *calls = KLY_NEW_ARRAY(uint32_t, n);
+    uint32_t next_index = 1, sp = 0, cp = 0, count = 0;
+    for (uint32_t root = 0; root < n; root++) {
+        if (index[root]) continue;
+        calls[cp++] = root;
+        index[root] = low[root] = next_index++;
+        pos[root] = first[root];
+        stack[sp++] = root;
+        on[root] = 1;
+        while (cp) {
+            uint32_t v = calls[cp - 1];
+            if (pos[v] < first[v + 1]) {
+                uint32_t w = (uint32_t)by_writer[pos[v]++];
+                if (!index[w]) {
+                    index[w] = low[w] = next_index++;
+                    pos[w] = first[w];
+                    stack[sp++] = w;
+                    on[w] = 1;
+                    calls[cp++] = w;
+                } else if (on[w] && index[w] < low[v]) {
+                    low[v] = index[w];
+                }
+                continue;
+            }
+            cp--;
+            if (cp && low[v] < low[calls[cp - 1]]) low[calls[cp - 1]] = low[v];
+            if (low[v] == index[v]) {
+                uint32_t w;
+                do {
+                    w = stack[--sp];
+                    on[w] = 0;
+                    comp[w] = count;
+                } while (w != v);
+                count++;
+            }
+        }
+    }
+    kly_free(index);
+    kly_free(low);
+    kly_free(pos);
+    kly_free(on);
+    kly_free(stack);
+    kly_free(calls);
+    return count;
+}
+
+/* Breaks every cycle of the dependency graph (edges reader << 32 | writer,
+ * sorted): in each strongly connected component with more than one rig,
+ * the lowest rig in entity order stops depending on the rest of its
+ * component (it reads their values from the start of the tick); repeated
+ * until none are left. Rigs it depends on outside the cycle still run
+ * before it. */
+static void break_cycles(KlyAnim *a, EdgeVec *edges, uint32_t n) {
+    if (!edges->len) return;
+    uint32_t *comp = KLY_NEW_ARRAY(uint32_t, n), *first = KLY_NEW_ARRAY(uint32_t, n + 1), *lowest = KLY_NEW_ARRAY(uint32_t, n);
+    uint32_t *size = KLY_NEW_ARRAY(uint32_t, n);
+    KlyVec(uint64_t) by_writer = { 0 };
+    for (uint32_t round = 0; round < n; round++) {
+        kly_vec_clear(&by_writer);
+        kly_vec_foreach(const uint64_t, e, edges) kly_vec_push(&by_writer, ((uint64_t)(uint32_t)*e << 32) | (uint32_t)(*e >> 32));
+        if (by_writer.len > 1) qsort(by_writer.data, by_writer.len, sizeof(uint64_t), cmp_u64);
+        for (uint32_t w = 0, k = 0; w <= n; w++) {
+            while (k < by_writer.len && (uint32_t)(by_writer.data[k] >> 32) < w) k++;
+            first[w] = k;
+        }
+        uint32_t nc = components(n, first, by_writer.data, comp);
+        for (uint32_t c = 0; c < nc; c++) size[c] = 0, lowest[c] = UINT32_MAX;
+        for (uint32_t v = 0; v < n; v++) {
+            size[comp[v]]++;
+            if (v < lowest[comp[v]]) lowest[comp[v]] = v;
+        }
+        bool any = false;
+        for (uint32_t c = 0; c < nc; c++) if (size[c] > 1) any = true;
+        if (!any) break;
+        /* the cut rigs, in entity order */
+        for (uint32_t v = 0; v < n; v++) {
+            uint32_t c = comp[v];
+            if (size[c] < 2 || lowest[c] != v) continue;
+            KlyEntity ce = a->states.data[v]->e;
+            kly_vec_push(&a->cycles, ce);
+            uint64_t g = kly_entity_guid(a->ecs, ce);
+            if (kly_map_set(&a->warned_cycle, ce, 1))
+                kly_log_warn("anim: driver inputs of entity %016llx form a cycle; it reads its cycle partners' values "
+                             "from the start of the tick",
+                             (unsigned long long)(g ? g : ce));
+        }
+        uint32_t m = 0;
+        for (uint32_t k = 0; k < edges->len; k++) {
+            uint64_t e = edges->data[k];
+            uint32_t reader = (uint32_t)(e >> 32), writer = (uint32_t)e;
+            bool cut = size[comp[reader]] > 1 && lowest[comp[reader]] == reader && comp[writer] == comp[reader];
+            if (!cut) edges->data[m++] = e;
+        }
+        edges->len = m;
+    }
+    kly_vec_free(&by_writer);
+    kly_free(comp);
+    kly_free(first);
+    kly_free(lowest);
+    kly_free(size);
 }
 
 static void build_order(KlyAnim *a) {
@@ -1100,7 +1210,7 @@ static void build_order(KlyAnim *a) {
     }
     if (a->writes.len > 1) qsort(a->writes.data, a->writes.len, sizeof(AccessKey), cmp_access);
     /* edges reader <- writer, as (reader << 32 | writer), unique */
-    KlyVec(uint64_t) edges = { 0 };
+    EdgeVec edges = { 0 };
     kly_vec_foreach(const AccessKey, r, &a->reads) {
         AccessKey key = { r->e, r->comp, 0 };
         uint32_t lo = 0, hi = a->writes.len;
@@ -1118,6 +1228,7 @@ static void build_order(KlyAnim *a) {
     for (uint32_t k = 0; k < edges.len; k++)
         if (!ne || edges.data[k] != edges.data[ne - 1]) edges.data[ne++] = edges.data[k];
     edges.len = ne;
+    break_cycles(a, &edges, n);
     /* in-degrees, and writer -> readers adjacency (sorted by writer, then reader) */
     kly_vec_resize(&a->indeg, n);
     memset(a->indeg.data, 0, sizeof(uint32_t) * n);
@@ -1141,21 +1252,7 @@ static void build_order(KlyAnim *a) {
     for (uint32_t i = 0; i < n; i++)
         if (!a->indeg.data[i]) kly_vec_push(&ready, i);
     uint32_t processed = 0, level = 0;
-    while (processed < n) {
-        if (!ready.len) {
-            /* a cycle: cut the lowest remaining rig's inputs from it */
-            uint32_t cut = 0;
-            while (cut < n && done.data[cut]) cut++;
-            KlyEntity ce = a->states.data[cut]->e;
-            kly_vec_push(&a->cycles, ce);
-            uint64_t g = kly_entity_guid(a->ecs, ce);
-            if (kly_map_set(&a->warned_cycle, ce, 1))
-                kly_log_warn("anim: driver inputs of entity %016llx form a cycle; it reads its cycle partners' values "
-                             "from the start of the tick",
-                             (unsigned long long)(g ? g : ce));
-            a->indeg.data[cut] = 0;
-            kly_vec_push(&ready, cut);
-        }
+    while (processed < n && ready.len) { /* a DAG now: every rig comes up */
         if (ready.len > 1) qsort(ready.data, ready.len, sizeof(uint32_t), cmp_u32);
         kly_vec_push(&a->level_first, a->order.len);
         kly_vec_clear(&next);

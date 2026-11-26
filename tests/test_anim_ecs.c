@@ -514,3 +514,22 @@ KLY_TEST(anim_ecs_driver_chains_deterministic_across_threads) {
         KLY_EXPECT(v0[k] == v4[k]);
     }
 }
+
+/* A rig reading a cycle from outside isn't cut: it still runs after the
+ * cycle (z is first in entity order but not in the cycle x <-> y). */
+KLY_TEST(anim_ecs_driver_cycle_cut_keeps_outside_dependencies) {
+    World w;
+    world_init(&w, 0);
+    KlyEntity z = chain_link(&w, 0x5003, 0x7203, 0x5001, "src * 10");
+    KlyEntity x = chain_link(&w, 0x5001, 0x7201, 0x5002, "src + 1");
+    KlyEntity y = chain_link(&w, 0x5002, 0x7202, 0x5001, "src + 1");
+    kly_anim_tick(w.anim, 1.0f / 60.0f);
+    KLY_EXPECT_NEAR(lamp(&w, x), 1.0f, 0);
+    KLY_EXPECT_NEAR(lamp(&w, y), 2.0f, 0);
+    KLY_EXPECT_NEAR(lamp(&w, z), 10.0f, 0);
+    uint32_t nc = 0;
+    const KlyEntity *cut = kly_anim_driver_cycles(w.anim, &nc);
+    KLY_REQUIRE(nc == 1);
+    KLY_EXPECT(cut[0] == x);
+    world_free(&w);
+}
