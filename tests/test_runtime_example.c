@@ -580,3 +580,88 @@ KLY_TEST(example_hlod_gpu_bakes_are_independent_of_upload_order) {
     KLY_EXPECT(bakes[0] > 0);
     KLY_EXPECT_EQ_U64(a, b);
 }
+
+/* Moving static meshes are instanced across entities: crates of one mesh
+ * in one zone are drawn by one zone with an instance each (recooked only
+ * when a crate joins or leaves, not as they move), each at its entity's
+ * transform; a hidden one draws nothing. */
+static uint32_t pixel_diff(const uint8_t *a, const uint8_t *b, uint32_t n) {
+    uint32_t d = 0;
+    for (uint32_t i = 0; i < n; ++i)
+        d += abs(a[i * 4] - b[i * 4]) + abs(a[i * 4 + 1] - b[i * 4 + 1]) + abs(a[i * 4 + 2] - b[i * 4 + 2]) > 30;
+    return d;
+}
+
+KLY_TEST(example_instances_moving_meshes_across_entities) {
+    char root[512];
+    rf_copy_example(rf_dir("jac-mover-instances", root, sizeof root));
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .renderer = true, .cook_assets = true });
+    KLY_REQUIRE(rt != NULL);
+    if (!kly_runtime_renderer(rt)) {
+        fprintf(stderr, "    note: no Vulkan device, mover instancing test skipped\n");
+        kly_runtime_destroy(rt);
+        return;
+    }
+    KLY_REQUIRE(kly_runtime_new_game(rt));
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyTransform *pt = kly_get_mut(ecs, kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID), KlyTransform);
+    pt->pos = kly_v3(10, 0.2f, 10);
+    pt->rot = kly_quat_identity(); /* looking along -Z */
+    kly_runtime_run_ticks(rt, 10);
+    KlyWorld *main_w = kly_runtime_world(rt, "Main");
+    KLY_REQUIRE(main_w);
+    KlyEntity zone = kly_world_zone_entity(main_w, kly_world_zone_at_cell(main_w, kly_iv3(0, 0, 0)));
+    enum { N = 6 };
+    KlyEntity crate[N];
+    for (int i = 0; i < N; i++) {
+        KlyEntity c = kly_entity_new(ecs);
+        kly_entity_set_guid(ecs, c, 0x696e7374ull + (uint64_t)i);
+        kly_add_id(ecs, c, kly_pair(KLY_ID(InZone), zone));
+        kly_add_id(ecs, c, kly_pair(KLY_ID(InWorld), kly_world_entity(main_w)));
+        kly_set(ecs, c, KlyTransform, { .pos = { 8.0f + 0.8f * (float)i, 1.0f, 6.0f }, .rot = { 0, 0, 0, 1 }, .scale = { 0.4f, 0.4f, 0.4f } });
+        kly_add(ecs, c, KlyDynamic);
+        kly_set(ecs, c, KlyStaticMesh, { .asset = asset_guid("kit/crate.gltf"), .mesh = 0 });
+        crate[i] = c;
+    }
+    enum { W = 96, H = 64 };
+    uint8_t *a = kly_alloc(W * H * 4), *b = kly_alloc(W * H * 4);
+    kly_runtime_tick(rt);
+    kly_runtime_wait_resident(rt);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, a));
+    kly_runtime_wait_resident(rt);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, a));
+    KlyRuntimeRenderStats st = kly_runtime_render_stats(rt);
+    fprintf(stderr, "    mover instancing: %u movers in %u zones (%u cooks)\n", st.moving_meshes, st.mover_groups, st.mover_cooks);
+    KLY_EXPECT(st.moving_meshes >= N + 1);         /* these and the hall's crate */
+    KLY_EXPECT(st.mover_groups <= st.moving_meshes - N + 1); /* the six share one zone */
+    uint32_t cooks = st.mover_cooks;
+    /* moving one crate redraws it elsewhere without a recook */
+    kly_get_mut(ecs, crate[2], KlyTransform)->pos.y = 2.2f;
+    kly_runtime_tick(rt);
+    kly_runtime_wait_resident(rt);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, b));
+    st = kly_runtime_render_stats(rt);
+    KLY_EXPECT_EQ_INT(st.mover_cooks, cooks);
+    uint32_t moved = pixel_diff(a, b, W * H);
+    fprintf(stderr, "    mover instancing: %u pixels changed by moving one\n", moved);
+    KLY_EXPECT(moved > 4);
+    /* hiding one: drawn by nobody, still no recook */
+    kly_set(ecs, crate[2], KlyVisibility, { .visible = false });
+    kly_runtime_tick(rt);
+    kly_runtime_wait_resident(rt);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, b));
+    st = kly_runtime_render_stats(rt);
+    KLY_EXPECT_EQ_INT(st.mover_cooks, cooks);
+    /* a crate leaving recooks the group once */
+    kly_entity_delete(ecs, crate[5]);
+    kly_runtime_tick(rt);
+    kly_runtime_wait_resident(rt);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, b));
+    st = kly_runtime_render_stats(rt);
+    KLY_EXPECT_EQ_INT(st.mover_cooks, cooks + 1);
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(kly_runtime_rhi(rt)), 0);
+    kly_free(a);
+    kly_free(b);
+    kly_runtime_destroy(rt);
+}

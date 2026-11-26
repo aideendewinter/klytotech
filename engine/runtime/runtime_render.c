@@ -437,6 +437,16 @@ void rt_render_zone_move(RtGpuZone *z, KlyMat4 xf) {
     for (uint32_t i = 0; i < b.instance_count; i++) kly_renderer_zone_set_transforms(rz, i, 1, &xf);
 }
 
+void rt_render_zone_set_instance(RtGpuZone *z, uint32_t instance, KlyMat4 xf, bool hidden) {
+    KlyRenderZone *rz = (KlyRenderZone *)z;
+    kly_renderer_zone_set_transforms(rz, instance, 1, &xf);
+    if (kly_renderer_zone_instance_hidden(rz, instance) != hidden) kly_renderer_zone_set_instance_hidden(rz, instance, hidden);
+}
+
+uint32_t rt_render_zone_instances_of(const RtGpuZone *z, uint64_t guid, uint32_t *out, uint32_t cap) {
+    return kly_renderer_zone_instances_of((const KlyRenderZone *)z, guid, out, cap);
+}
+
 void rt_render_gpu_free(RtRender *r, RtGpuZone *z) {
     if (!r || !z) return;
     kly_renderer_zone_destroy(r->renderer, (KlyRenderZone *)z);

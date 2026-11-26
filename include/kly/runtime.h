@@ -757,6 +757,9 @@ typedef struct KlyRuntimeRenderStats {
      * static: drawn on their own, not in their zone's batch), and the
      * portal ghosts drawn for them (the part through a portal) */
     uint32_t moving_meshes, mover_ghosts;
+    /* instanced zones drawing them (one per mesh, material and zone) and
+     * how many times such a zone was cooked (members joining or leaving) */
+    uint32_t mover_groups, mover_cooks;
     uint32_t shaders_compiling; /* shader graphs compiling in the background */
     /* batched static meshes hidden by KlyVisibility in the last frame */
     uint32_t static_hidden;

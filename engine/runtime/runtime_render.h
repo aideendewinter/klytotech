@@ -88,6 +88,11 @@ RtGpuZone *rt_render_upload(RtRender *r, const RtBatch *b);
 /* Moves every instance of an uploaded zone to `xf` (zone space) for this
  * frame (a zone cooked from one instance at the identity). */
 void rt_render_zone_move(RtGpuZone *z, KlyMat4 xf);
+/* One instance of an uploaded zone: its transform (zone space) for this
+ * frame and whether it is drawn. */
+void rt_render_zone_set_instance(RtGpuZone *z, uint32_t instance, KlyMat4 xf, bool hidden);
+/* The instances cooked with an entity's GUID (kly_renderer_zone_instances_of). */
+uint32_t rt_render_zone_instances_of(const RtGpuZone *z, uint64_t guid, uint32_t *out, uint32_t cap);
 void rt_render_gpu_free(RtRender *r, RtGpuZone *z);
 
 typedef struct RtDrawZone {
