@@ -531,26 +531,65 @@ KLY_TEST(character_bake_is_deterministic_and_incremental) {
     c.skin.tone = c.skin.tone > 0.5f ? 0.2f : 0.8f;
     dirty = kly_char_baker_update(a, &c, &o);
     KLY_EXPECT(dirty == KLY_CHAR_DIRTY_TEXTURES);
+    /* with live shape morphs: skeletal edits, full or interactive then
+     * refined, against fresh full bakes; between them live shape edits
+     * (weights only) */
+    c.live_morphs = true;
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.6f, 0.2f, 0.2f));
+    KlyCharBakeOptions oi = o;
+    oi.interactive = true;
+    static const char *const skeletal[] = { "hip_width", "shoulder_width", "leg_length", "hip_width" };
+    static const char *const shapes[] = { "fat", "muscle", "fat_thighs", "nose_width" };
+    kly_char_baker_update(a, &c, &o);
+    for (int step = 0; step < 4; ++step) {
+        kly_char_set(&c, (uint32_t)kly_char_param_find(shapes[step]), step % 2 ? 0.7f : -0.4f, &o.gates);
+        KLY_EXPECT_EQ_INT(kly_char_baker_update(a, &c, &oi), KLY_CHAR_DIRTY_MORPH_WEIGHTS);
+        kly_char_set(&c, (uint32_t)kly_char_param_find(skeletal[step]), step % 2 ? 0.5f : -0.3f, &o.gates);
+        kly_char_baker_update(a, &c, step % 2 ? &oi : &o);
+        KLY_EXPECT(kly_char_baker_pending(a) == (step % 2 == 1));
+        if (step % 2) KLY_EXPECT(kly_char_baker_refine(a, true) == KLY_CHAR_DIRTY_MORPHS);
+        KLY_EXPECT(!kly_char_baker_pending(a));
+        KlyCharBaker *f = kly_char_baker_create(base);
+        kly_char_baker_update(f, &c, &o);
+        KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(a)), kly_char_bake_hash(kly_char_baker_result(f)));
+        kly_char_baker_destroy(f);
+    }
     kly_char_fini(&c);
     kly_char_baker_destroy(a);
     kly_char_baker_destroy(b);
 }
 
+/* Refines an interactive bake to the end, in the background when the
+ * baker has workers (polling as a frame loop would). */
+static uint32_t refine_in_background(KlyCharBaker *bk) {
+    uint32_t dirty = 0;
+    while (kly_char_baker_pending(bk)) {
+        dirty |= kly_char_baker_refine(bk, false);
+        if (kly_char_baker_pending(bk)) kly_thread_yield();
+    }
+    return dirty;
+}
+
 /* The bake's parallel stages (push-out, morph targets, hashes) give the
  * bytes of the calling thread alone on any number of workers, fresh and
  * through a sequence of edits (live shapes, a limb difference, layered
- * garments, several hair styles). */
+ * garments, several hair styles); so do interactive bakes once refined
+ * (in the background, also after a refinement dropped by the next edit). */
 KLY_TEST(character_bake_same_on_any_worker_count) {
     const KlyCharBase *base = shared_base();
     KlyJobSystem *one = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 1, .name = "char-bake-1" });
     KlyJobSystem *four = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 4, .name = "char-bake-4" });
     KlyJobSystem *systems[3] = { NULL, one, four };
-    KlyCharBaker *edits[3];
+    KlyCharBaker *edits[3], *inter[3];
     for (int w = 0; w < 3; ++w) {
         edits[w] = kly_char_baker_create(base);
         kly_char_baker_set_jobs(edits[w], systems[w]);
+        inter[w] = kly_char_baker_create(base);
+        kly_char_baker_set_jobs(inter[w], systems[w]);
     }
-    KlyCharBakeOptions o = bake_opts(false);
+    KlyCharBakeOptions o = bake_opts(false), oi = o;
+    oi.interactive = true;
+    uint32_t refined = 0;
     KlyRng rng = kly_rng_seed(77, 3);
     uint32_t compared = 0;
     for (int step = 0; step < 6; ++step) {
@@ -561,7 +600,7 @@ KLY_TEST(character_bake_same_on_any_worker_count) {
         if (step >= 2) kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.2f, 0.3f, 0.5f));
         if (step >= 3) kly_char_add_garment(&c, step % 2 ? KLY_CHAR_GARMENT_COAT : KLY_CHAR_GARMENT_SKIRT, kly_v3(0.4f, 0.3f, 0.2f));
         if (step == 4) c.limbs[KLY_CHAR_ARM_RIGHT].cut = 1;
-        uint64_t h[3], fresh[3];
+        uint64_t h[3], fresh[3], hi[3];
         for (int w = 0; w < 3; ++w) {
             kly_char_baker_update(edits[w], &c, &o);
             h[w] = kly_char_bake_hash(kly_char_baker_result(edits[w]));
@@ -570,16 +609,34 @@ KLY_TEST(character_bake_same_on_any_worker_count) {
             kly_char_baker_update(f, &c, &o);
             fresh[w] = kly_char_bake_hash(kly_char_baker_result(f));
             kly_char_baker_destroy(f);
+            /* interactive: a slider's skeletal edit first, whose refinement
+             * the next edit (the step's description) drops when it is still
+             * running */
+            KlyCharacter pre;
+            kly_char_init(&pre);
+            kly_char_copy(&pre, &c);
+            pre.shape.leg_length = c.shape.leg_length > 0 ? -0.2f : 0.2f;
+            kly_char_baker_update(inter[w], &pre, &oi);
+            kly_char_baker_refine(inter[w], false);
+            kly_char_fini(&pre);
+            kly_char_baker_update(inter[w], &c, &oi);
+            KLY_EXPECT(kly_char_baker_pending(inter[w]) == (bool)c.live_morphs);
+            refined += kly_char_baker_pending(inter[w]);
+            uint32_t dirty = refine_in_background(inter[w]);
+            KLY_EXPECT(!c.live_morphs || dirty == KLY_CHAR_DIRTY_MORPHS);
+            hi[w] = kly_char_bake_hash(kly_char_baker_result(inter[w]));
         }
         for (int w = 0; w < 3; ++w) {
             KLY_EXPECT_EQ_U64(h[w], fresh[0]);
             KLY_EXPECT_EQ_U64(fresh[w], fresh[0]);
-            compared += 2;
+            KLY_EXPECT_EQ_U64(hi[w], fresh[0]);
+            compared += 3;
         }
         kly_char_fini(&c);
     }
-    KLY_EXPECT_EQ_INT(compared, 36);
-    for (int w = 0; w < 3; ++w) kly_char_baker_destroy(edits[w]);
+    KLY_EXPECT_EQ_INT(compared, 54);
+    KLY_EXPECT_EQ_INT(refined, 9); /* the live steps */
+    for (int w = 0; w < 3; ++w) kly_char_baker_destroy(edits[w]), kly_char_baker_destroy(inter[w]);
     kly_jobs_destroy(one);
     kly_jobs_destroy(four);
 }
@@ -1853,53 +1910,82 @@ KLY_TEST(character_bake_timings) {
      * outfits, on the calling thread alone and on four workers: each
      * slider's mean and worst, and the incremental result byte for byte a
      * fresh single-threaded bake's (and the same on both) */
-    static const int outfits[4][4] = { { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SHOES, -1 },
+    static const int outfits[3][4] = { { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SHOES, -1 },
                                        { KLY_CHAR_GARMENT_LONGSLEEVE, KLY_CHAR_GARMENT_COAT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SHOES },
-                                       { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SKIRT, KLY_CHAR_GARMENT_SHOES },
-                                       { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SHOES, -1 } };
-    /* the last with live shape morphs (the editor's bakes): their targets,
-     * garment correctives and hair rig and collider deltas on top */
-    static const char *const outfit_names[4] = { "t-shirt and pants", "coat", "skirt over pants", "t-shirt and pants, live shapes" };
+                                       { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SKIRT, KLY_CHAR_GARMENT_SHOES } };
+    /* each outfit without and then with live shape morphs (the editor's and
+     * the in-game creators' bakes: the live targets, garment correctives
+     * and hair rig and collider deltas on top). With them the drag's bakes
+     * are interactive, each slider's last followed by its refinement, and
+     * then a few full re-bakes are timed too */
+    static const char *const outfit_names[3] = { "t-shirt and pants", "coat", "skirt over pants" };
     static const char *const skeletal[] = { "hip_width", "shoulder_width", "leg_length" };
     KlyJobSystem *js = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 4, .name = "char-bake-test" });
-    for (int f = 0; f < 4; ++f) {
+    for (int f = 0; f < 6; ++f) {
         uint64_t hashes[2][3] = { { 0 } };
+        bool live = f >= 3;
         for (int w = 0; w < 2; ++w) {
             KlyCharacter hv;
             kly_char_init(&hv);
             hv.hair.style = KLY_CHAR_HAIR_LONG;
             hv.hair.length = 1.0f;
-            hv.live_morphs = f == 3;
+            hv.live_morphs = live;
+            if (live) {
+                /* a designed body and face away from the defaults (live
+                 * shapes at weights other than 0: the garment corrective) */
+                hv.shape.muscle = 0.5f, hv.shape.fat = 0.4f, hv.shape.waist_width = 0.3f, hv.shape.fat_thighs = 0.3f;
+                hv.shape.nose_width = 0.4f, hv.shape.jaw_width = -0.3f, hv.shape.cheek_fullness = 0.3f;
+            }
             for (int g = 0; g < 4; ++g)
-                if (outfits[f][g] >= 0) kly_char_add_garment(&hv, (KlyCharGarmentKind)outfits[f][g], kly_v3(0.3f, 0.3f, 0.35f));
+                if (outfits[f % 3][g] >= 0) kly_char_add_garment(&hv, (KlyCharGarmentKind)outfits[f % 3][g], kly_v3(0.3f, 0.3f, 0.35f));
             KlyCharBaker *bh = kly_char_baker_create(base);
             kly_char_baker_set_jobs(bh, w ? js : NULL);
             kly_char_baker_update(bh, &hv, &o);
-            double mean[3] = { 0 }, worst[3] = { 0 };
+            KlyCharBakeOptions oi = o;
+            oi.interactive = live;
+            double mean[3] = { 0 }, worst[3] = { 0 }, refine[3] = { 0 }, full[3] = { 0 };
             bool same = true;
-            /* (two edits per slider with live shapes: they take far longer) */
-            int edits = f == 3 ? 2 : 6;
+            int edits = 6;
             for (int sl = 0; sl < 3; ++sl) {
                 int32_t q = kly_char_param_find(skeletal[sl]);
                 for (int i = 0; i < edits; ++i) {
                     kly_char_set(&hv, (uint32_t)q, -0.3f + 0.12f * (float)i, &o.gates);
                     uint64_t a = kly_time_ns(); // determinism: test timing only
-                    kly_char_baker_update(bh, &hv, &o);
+                    kly_char_baker_update(bh, &hv, &oi);
                     double ms = (double)(kly_time_ns() - a) / 1e6; // determinism: test timing only
                     mean[sl] += ms / edits;
                     worst[sl] = ms > worst[sl] ? ms : worst[sl];
                 }
+                KLY_EXPECT(kly_char_baker_pending(bh) == live);
+                uint64_t a = kly_time_ns(); // determinism: test timing only
+                uint32_t dirty = kly_char_baker_refine(bh, true);
+                refine[sl] = (double)(kly_time_ns() - a) / 1e6; // determinism: test timing only
+                KLY_EXPECT(live ? dirty == KLY_CHAR_DIRTY_MORPHS : dirty == 0);
+                KLY_EXPECT(!kly_char_baker_pending(bh));
                 KlyCharBaker *fresh_h = kly_char_baker_create(base);
                 kly_char_baker_update(fresh_h, &hv, &o);
                 hashes[w][sl] = kly_char_bake_hash(kly_char_baker_result(bh));
                 same = same && hashes[w][sl] == kly_char_bake_hash(kly_char_baker_result(fresh_h));
                 kly_char_baker_destroy(fresh_h);
             }
+            /* full (not interactive) re-bakes of the same edits */
+            for (int sl = 0; live && sl < 3; ++sl) {
+                int32_t q = kly_char_param_find(skeletal[sl]);
+                for (int i = 0; i < 2; ++i) {
+                    kly_char_set(&hv, (uint32_t)q, 0.06f - 0.24f * (float)i, &o.gates);
+                    uint64_t a = kly_time_ns(); // determinism: test timing only
+                    kly_char_baker_update(bh, &hv, &o);
+                    full[sl] += (double)(kly_time_ns() - a) / 1e6 / 2; // determinism: test timing only
+                }
+            }
             fprintf(stderr,
-                    "    note: skeletal re-bake (%s, long hair, %s): hip width %.2f ms (worst %.2f), shoulder width %.2f (%.2f), leg length "
-                    "%.2f (%.2f)%s\n",
-                    outfit_names[f], w ? "4 workers" : "1 thread", mean[0], worst[0], mean[1], worst[1], mean[2], worst[2],
-                    same ? "" : " NOT the fresh bake's bytes");
+                    "    note: skeletal re-bake (%s%s, long hair, %s): %ship width %.2f ms (worst %.2f), shoulder width %.2f (%.2f), leg "
+                    "length %.2f (%.2f)%s\n",
+                    outfit_names[f % 3], live ? ", live shapes" : "", w ? "4 workers" : "1 thread", live ? "interactive " : "", mean[0],
+                    worst[0], mean[1], worst[1], mean[2], worst[2], same ? "" : " NOT the fresh bake's bytes");
+            if (live)
+                fprintf(stderr, "          then its refinement %.1f / %.1f / %.1f ms; full re-bakes %.1f / %.1f / %.1f ms\n", refine[0], refine[1],
+                        refine[2], full[0], full[1], full[2]);
             KLY_EXPECT(same);
             kly_char_baker_destroy(bh);
             kly_char_fini(&hv);

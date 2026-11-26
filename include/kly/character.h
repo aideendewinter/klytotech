@@ -540,6 +540,12 @@ typedef struct KlyCharBakeOptions {
     KlyCharGates gates;
     uint32_t texture_size;    /* skin texture side, power of two; 0 = 512 */
     bool no_textures;         /* skip textures (materials keep flat colours) */
+    /* A bake while a slider is dragged: with live shape morphs, their
+     * garment push-out in creases (the per-target crease corrections) is
+     * left to kly_char_baker_refine; everything else is the full bake's,
+     * and at the baked weights the garments still are (the garment
+     * corrective is made against the uncorrected shapes). */
+    bool interactive;
 } KlyCharBakeOptions;
 
 /* glTF-style joint: local rest transform relative to the parent and the
@@ -688,6 +694,18 @@ const KlyCharBake *kly_char_baker_result(const KlyCharBaker *bk);
  * the system must outlive the baker or be unset first. */
 typedef struct KlyJobSystem KlyJobSystem;
 void kly_char_baker_set_jobs(KlyCharBaker *bk, KlyJobSystem *jobs);
+/* Whether the last update was interactive and left its refinement to do. */
+bool kly_char_baker_pending(const KlyCharBaker *bk);
+/* Completes an interactive bake: afterwards the result is byte for byte the
+ * full bake of the same description (on any number of workers) and the
+ * return value has KLY_CHAR_DIRTY_MORPHS when the morphs changed (0 when
+ * nothing was pending). With a job system and wait false the work runs in
+ * the background: the first call starts it and returns 0, later calls
+ * return 0 until it is done and then land it (the result is only replaced
+ * inside this call). Without a job system, or with wait, it runs to the
+ * end in the call. The next update, set_jobs or destroy drops a refinement
+ * that is still running (the update then decides again). */
+uint32_t kly_char_baker_refine(KlyCharBaker *bk, bool wait);
 /* Hash of the whole result (geometry, skeleton, morphs, materials, textures). */
 uint64_t kly_char_bake_hash(const KlyCharBake *b);
 /* Static-mesh view (no skinning) for the zone/static path. */
