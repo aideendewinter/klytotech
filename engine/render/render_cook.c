@@ -518,8 +518,10 @@ bool kly_zone_cook(const KlyZoneCookDesc *d, KlyZoneBatch *out) {
         mirrored[d->instances[i].mesh] += inst_mirror[i];
     }
     uint32_t max_vc = 1, merged = 0, inst_meshes = 0;
+    for (uint32_t i = 0; i < d->instance_count; i++)
+        if (d->instances[i].own_instance) instanced[d->instances[i].mesh] = true;
     for (uint32_t m = 0; m < d->mesh_count; m++) {
-        instanced[m] = uses[m] >= threshold;
+        instanced[m] = instanced[m] || uses[m] >= threshold;
         if (uses[m]) {
             if (instanced[m]) inst_meshes++;
             else merged++;

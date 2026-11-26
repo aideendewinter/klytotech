@@ -90,6 +90,7 @@ void cs_cull(uint3 id: SV_DispatchThreadID) {
     uint2 item = buf(pc.items).Load2(i * 8);
     Cluster c = load_cluster(pc.clusters, item.x);
     Instance inst = load_instance(pc.instances, item.y);
+    if ((inst.flags & INSTANCE_HIDDEN) != 0) return;
     Placement pl = load_placement(pc.placements, pc.placement);
     // (phase 2 only re-tests items phase 1 flagged, which passed the LOD test)
     ViewData v = load_view(pc.view);

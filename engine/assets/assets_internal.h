@@ -12,7 +12,7 @@
 
 /* Bump an importer's version whenever its output for the same input
  * changes; that invalidates every asset it cooked. */
-#define IMPORTER_GLTF_VERSION 4u /* 2: skins, morphs, animations; 3: morph pairs (MPAR) too; 4: UVS1, COLR, MKMT */
+#define IMPORTER_GLTF_VERSION 5u /* 2: skins, morphs, animations; 3: morph pairs (MPAR) too; 4: UVS1, COLR, MKMT; 5: SKN2 */
 #define IMPORTER_IMAGE_VERSION 1u
 #define IMPORTER_AUDIO_VERSION 1u
 #define KMETA_VERSION 1

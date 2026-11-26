@@ -130,6 +130,10 @@ bool kly_cull_item_cpu(const KlyZoneBatch *b, const KlyCullView *v, const KlyHiz
     const KlyDrawItem *it = &b->items[item];
     const KlyGpuCluster *c = &b->clusters[it->cluster];
     const KlyGpuInstance *in = &b->instances[it->instance];
+    if (in->flags & KLY_GPU_INSTANCE_HIDDEN) {
+        if (margin) *margin = INFINITY;
+        return false;
+    }
     if (b->item_lods && b->item_lods[item] != KLY_ITEM_NO_LOD && kly_render_lod_select(b, v, item) != (b->item_lods[item] & 3u)) {
         if (margin) *margin = INFINITY;
         return false; /* another level of the mesh is drawn */

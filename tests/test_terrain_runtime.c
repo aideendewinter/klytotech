@@ -373,13 +373,34 @@ KLY_TEST(terrain_runtime_windowed_display_settings) {
     KLY_EXPECT_EQ_INT(kly_window_mode(w), KLY_WINDOW_FULLSCREEN_BORDERLESS);
     st = kly_runtime_render_stats(rt);
     KLY_EXPECT(shown >= 3);
-    /* the swapchain follows the window; whether full screen resizes it is
-     * the window system's call (Xvfb without a window manager doesn't) */
+    if (kly_platform_display_lost(p)) {
+        /* the display server dropped us (it shouldn't: WSLg full screen is
+         * emulated); the process survives and tears down cleanly */
+        KLY_EXPECT(!kly_platform_display_lost(p));
+        kly_runtime_destroy(rt);
+        kly_window_destroy(w);
+        kly_platform_destroy(p);
+        return;
+    }
+    /* the swapchain follows the window. Whether full screen resizes it is
+     * the window manager's call: with one (tools/xvfb-test.sh starts one and
+     * sets KLY_TEST_WM) the window covers the display; plain Xvfb has none
+     * and keeps the window size */
     int32_t fw, fh;
     kly_window_pixel_size(w, &fw, &fh);
     KLY_EXPECT_EQ_INT(st.present_width, fw);
     KLY_EXPECT_EQ_INT(st.present_height, fh);
-    if (fw == pw && fh == ph) fprintf(stderr, "    note: full screen kept the window size (no window manager?)\n");
+    const char *wm = getenv("KLY_TEST_WM");
+    if (wm && wm[0]) {
+        int32_t dw, dh, lw, lh;
+        KLY_REQUIRE(kly_window_display_bounds(w, NULL, NULL, &dw, &dh));
+        kly_window_size(w, &lw, &lh);
+        KLY_EXPECT_EQ_INT(lw, dw);
+        KLY_EXPECT_EQ_INT(lh, dh);
+        KLY_EXPECT(fw > pw && fh > ph);
+    } else if (fw == pw && fh == ph) {
+        fprintf(stderr, "    note: full screen kept the window size (no window manager; see tools/xvfb-test.sh)\n");
+    }
     KLY_REQUIRE(kly_setting_set_enum(set, "display.window_mode", "windowed"));
     shown = present_frames(p, rt, 6);
     KLY_EXPECT_EQ_INT(kly_window_mode(w), KLY_WINDOW_WINDOWED);

@@ -631,6 +631,113 @@ KLY_TEST(ecs_cascade_delete_long_chain) {
     kly_ecs_destroy(ecs);
 }
 
+/* Empty tables are freed after KLY_ECS_TABLE_IDLE_TICKS ticks: a deleted
+ * ChildOf chain (one table per link) brings the table count back to the
+ * baseline, queries made before and after see the right tables, and the
+ * slots are reused by the next tables. */
+static uint32_t query_rows(KlyEcs *ecs, KlyQuery *q) {
+    uint32_t n = 0;
+    KlyIter it = kly_query_iter(ecs, q);
+    while (kly_query_next(&it)) n += it.count;
+    return n;
+}
+
+KLY_TEST(ecs_empty_tables_are_freed_after_a_while) {
+    KlyEcs *ecs = make_ecs(NULL);
+    KlyQuery *pos = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(Pos), KLY_ACCESS_READ } } });
+    KlyQuery *kids = kly_query_new(
+        ecs, &(KlyQueryDesc){ .terms = { { kly_pair_wildcard(KLY_ID(ChildOf)), KLY_ACCESS_NONE } } });
+    KlyEntity bystander = kly_entity_new(ecs);
+    kly_set(ecs, bystander, Pos, { 1, 2 });
+    uint32_t baseline = kly_ecs_table_count(ecs);
+    enum { N = 3000 };
+    KlyEntity *chain = kly_alloc(sizeof(KlyEntity) * N);
+    for (int round = 0; round < 2; ++round) {
+        chain[0] = kly_entity_new(ecs);
+        kly_set(ecs, chain[0], Pos, { 0, 0 });
+        for (uint32_t i = 1; i < N; ++i) {
+            chain[i] = kly_entity_new(ecs);
+            kly_set(ecs, chain[i], Pos, { (float)i, 0 });
+            kly_add_id(ecs, chain[i], kly_pair(KLY_ID(ChildOf), chain[i - 1]));
+        }
+        KLY_EXPECT(kly_ecs_table_count(ecs) >= baseline + N - 1);
+        KLY_EXPECT_EQ_INT(query_rows(ecs, pos), N + 1);
+        KLY_EXPECT_EQ_INT(query_rows(ecs, kids), N - 1);
+        kly_entity_delete(ecs, chain[0]);
+        KLY_EXPECT_EQ_INT(kly_entity_count(ecs), 1);
+        /* not right away: a table emptied now may be refilled next tick */
+        kly_ecs_progress(ecs, 1.0f / 60);
+        KLY_EXPECT(kly_ecs_table_count(ecs) >= baseline + N - 1);
+        for (int t = 0; t < 2 * KLY_ECS_TABLE_IDLE_TICKS; ++t) kly_ecs_progress(ecs, 1.0f / 60);
+        KLY_EXPECT(kly_ecs_table_count(ecs) <= baseline + 1);
+        KLY_EXPECT_EQ_INT(query_rows(ecs, pos), 1);
+        KLY_EXPECT_EQ_INT(query_rows(ecs, kids), 0);
+    }
+    /* a query made now matches only live tables, and new tables work */
+    KlyQuery *late = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(Pos), KLY_ACCESS_READ } } });
+    KlyEntity child = kly_entity_new(ecs);
+    kly_set(ecs, child, Pos, { 5, 5 });
+    kly_add_id(ecs, child, kly_pair(KLY_ID(ChildOf), bystander));
+    KLY_EXPECT_EQ_INT(query_rows(ecs, late), 2);
+    KLY_EXPECT_EQ_INT(query_rows(ecs, kids), 1);
+    kly_entity_delete(ecs, bystander); /* cascades through the rebuilt target list */
+    KLY_EXPECT(!kly_entity_alive(ecs, child));
+    KLY_EXPECT_EQ_INT(kly_entity_count(ecs), 0);
+    kly_free(chain);
+    kly_query_free(ecs, late);
+    kly_query_free(ecs, kids);
+    kly_query_free(ecs, pos);
+    kly_ecs_destroy(ecs);
+}
+
+/* A reused table slot doesn't change iteration order: queries visit tables
+ * in creation order whether they were made before or after the reuse (a
+ * table recreated after being freed counts as new), and the result depends
+ * only on the operations and ticks, so it is the same run to run. */
+static uint32_t query_order(KlyEcs *ecs, KlyQuery *q, KlyEntity *out, uint32_t cap) {
+    uint32_t n = 0;
+    KlyIter it = kly_query_iter(ecs, q);
+    while (kly_query_next(&it))
+        for (uint32_t i = 0; i < it.count; ++i)
+            if (n < cap) out[n++] = it.entities[i];
+    return n;
+}
+
+KLY_TEST(ecs_reused_table_slots_keep_iteration_order) {
+    for (int run = 0; run < 2; ++run) {
+        KlyEcs *ecs = make_ecs(NULL);
+        KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(Pos), KLY_ACCESS_READ } } });
+        KlyEntity a = kly_entity_new(ecs), b = kly_entity_new(ecs), c = kly_entity_new(ecs);
+        kly_set(ecs, a, Pos, { 1, 0 });
+        kly_set(ecs, b, Pos, { 2, 0 });
+        kly_set(ecs, b, Vel, { 0, 1 });
+        kly_set(ecs, c, Pos, { 3, 0 });
+        kly_add(ecs, c, Enemy);
+        uint32_t before = kly_ecs_table_count(ecs);
+        kly_entity_delete(ecs, b); /* empties {Pos, Vel} */
+        KLY_EXPECT(kly_ecs_collect_tables(ecs) >= 1);
+        KLY_EXPECT(kly_ecs_table_count(ecs) < before);
+        KlyEntity d = kly_entity_new(ecs); /* {Pos, Label}: takes the freed slot */
+        kly_set(ecs, d, Pos, { 4, 0 });
+        kly_set(ecs, d, Label, { .text = "d" });
+        KlyEntity e = kly_entity_new(ecs); /* {Pos, Vel} again, through a dropped edge */
+        kly_set(ecs, e, Pos, { 5, 0 });
+        kly_set(ecs, e, Vel, { 1, 1 });
+        KLY_EXPECT(kly_has(ecs, e, Vel) && kly_get(ecs, e, Pos)->x == 5);
+        KlyEntity want[4] = { a, c, d, e }, got[8], late_got[8];
+        KLY_EXPECT_EQ_INT(query_order(ecs, q, got, 8), 4);
+        KlyQuery *late = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(Pos), KLY_ACCESS_READ } } });
+        KLY_EXPECT_EQ_INT(query_order(ecs, late, late_got, 8), 4);
+        for (uint32_t i = 0; i < 4; ++i) {
+            KLY_EXPECT_EQ_U64(got[i], want[i]);
+            KLY_EXPECT_EQ_U64(late_got[i], want[i]);
+        }
+        kly_query_free(ecs, late);
+        kly_query_free(ecs, q);
+        kly_ecs_destroy(ecs);
+    }
+}
+
 #define MARKED_FIELDS(F) F(uint64_t, tick, KLY_NONE) F(uint64_t, check, KLY_NONE)
 KLY_COMPONENT(Marked, MARKED_FIELDS)
 KLY_COMPONENT_IMPL(Marked, MARKED_FIELDS)

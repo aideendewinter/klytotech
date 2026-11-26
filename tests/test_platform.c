@@ -138,3 +138,106 @@ KLY_TEST(platform_gamepads_and_vulkan_queries_are_safe) {
     KLY_EXPECT((ext == NULL) == (n == 0) || n == 0);
     kly_platform_destroy(p);
 }
+
+/* ---- windowed: a display server that goes away ----
+ * Only when asked for (KLY_TEST_WINDOWED / KLY_TEST_REQUIRE_WINDOW), like the
+ * other windowed tests. The test starts a private Xvfb, opens a window on
+ * it in a child process and kills the server: Xlib would exit(1) there; the
+ * platform reports the display lost, queues a quit and tears down. */
+#if defined(__linux__)
+#include <signal.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char **environ;
+
+static bool env_on(const char *name) {
+    const char *v = getenv(name);
+    return v && v[0] && strcmp(v, "0") != 0;
+}
+
+static int lost_display_child(pid_t server, const char *display) {
+    setenv("DISPLAY", display, 1);
+    unsetenv("WAYLAND_DISPLAY");
+    KlyPlatform *p = kly_platform_create(&(KlyPlatformDesc){ .app_name = "kly-test-lost" });
+    if (!p || strcmp(kly_platform_video_driver(p), "x11") != 0) return 3;
+    KlyWindow *w = kly_window_create(p, &(KlyWindowDesc){ .title = "lost display", .width = 160, .height = 120 });
+    if (!w) return 4;
+    for (int i = 0; i < 5; ++i) kly_platform_pump(p);
+    if (kly_platform_display_lost(p)) return 5;
+    kill(server, SIGKILL);
+    waitpid(server, NULL, 0);
+    bool quit = false;
+    for (int i = 0; i < 200 && !quit; ++i) {
+        kly_platform_pump(p);
+        int32_t ww, wh;
+        kly_window_size(w, &ww, &wh);
+        kly_window_set_title(w, "still here"); /* no X calls once lost */
+        KlyEvent ev;
+        while (kly_platform_poll_event(p, &ev)) quit |= ev.type == KLY_EVENT_QUIT;
+        if (!quit) usleep(10000);
+    }
+    if (!kly_platform_display_lost(p) || !quit) return 6;
+    if (kly_window_set_mode(w, KLY_WINDOW_FULLSCREEN_BORDERLESS)) return 7;
+    kly_window_destroy(w);
+    kly_platform_destroy(p);
+    return 0;
+}
+
+KLY_TEST(platform_windowed_lost_x_server_is_survived) {
+    if (!env_on("KLY_TEST_WINDOWED") && !env_on("KLY_TEST_REQUIRE_WINDOW")) return;
+    /* -displayfd: Xvfb writes the display number once it is ready */
+    int fds[2];
+    KLY_REQUIRE(pipe(fds) == 0);
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addclose(&fa, fds[0]); /* first: it may be fd 3 */
+    posix_spawn_file_actions_adddup2(&fa, fds[1], 3);
+    char want[16];
+    snprintf(want, sizeof want, ":%d", 100 + (int)(getpid() % 400)); /* -displayfd alone scans, and gives up
+                                                                        * nowhere when /tmp/.X11-unix is read-only */
+    char *argv[] = { "Xvfb", want, "-displayfd", "3", "-nolisten", "tcp", "-screen", "0", "640x480x24", NULL };
+    pid_t server;
+    int spawned = posix_spawnp(&server, "Xvfb", &fa, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    close(fds[1]);
+    if (spawned != 0) {
+        close(fds[0]);
+        if (env_on("KLY_TEST_REQUIRE_WINDOW")) kly_test_fail(__FILE__, __LINE__, "Xvfb not found");
+        else fprintf(stderr, "    skip: Xvfb not found\n");
+        return;
+    }
+    char num[16] = { 0 };
+    size_t got = 0;
+    while (got < sizeof num - 1) {
+        ssize_t r = read(fds[0], num + got, 1);
+        if (r <= 0 || num[got] == '\n') break;
+        got++;
+    }
+    close(fds[0]);
+    num[got] = 0;
+    if (!got) {
+        kill(server, SIGKILL);
+        waitpid(server, NULL, 0);
+        kly_test_fail(__FILE__, __LINE__, "Xvfb did not start");
+        return;
+    }
+    char display[32];
+    snprintf(display, sizeof display, ":%s", num);
+    pid_t child = fork();
+    KLY_REQUIRE(child >= 0);
+    if (child == 0) _exit(lost_display_child(server, display));
+    int status = 0;
+    waitpid(child, &status, 0);
+    if (kill(server, 0) == 0) {
+        kill(server, SIGKILL);
+        waitpid(server, NULL, 0);
+    }
+    KLY_EXPECT(WIFEXITED(status));
+    KLY_EXPECT_EQ_INT(WIFEXITED(status) ? WEXITSTATUS(status) : -1, 0);
+}
+#endif

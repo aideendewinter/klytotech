@@ -185,8 +185,11 @@ typedef struct KlyGpuInstance {
     float normal[3][3];
     uint32_t entity;  /* index into the batch's instance GUID table */
     float max_scale;  /* bounds radius scale (largest axis scale) */
-    uint32_t pad;
+    uint32_t flags;   /* KLY_GPU_INSTANCE_*; 0 when cooked */
 } KlyGpuInstance;
+/* Not drawn: culling drops its items and every vertex of it collapses
+ * (static draws, shadows). Set with kly_renderer_zone_set_instance_hidden. */
+#define KLY_GPU_INSTANCE_HIDDEN 1u
 
 /* 32 bytes. Mesh LODs of one instanced mesh (mesh space): bounding sphere
  * and the simplification error of levels 1..levels-1 (level 0 is exact). */
@@ -239,6 +242,9 @@ typedef struct KlyCookInstance {
     uint32_t mesh;     /* index into KlyZoneCookDesc.meshes */
     KlyMat4 transform; /* zone-local */
     uint64_t entity_guid;
+    /* Keep an instance of its own even when its mesh is used once (the mesh
+     * is instanced rather than merged), so it can be hidden on its own. */
+    bool own_instance;
 } KlyCookInstance;
 
 typedef struct KlyZoneCookDesc {
@@ -891,6 +897,15 @@ void kly_renderer_zone_set_bounds(KlyRenderZone *z, KlyAabb bounds);
  * SHADER_READ: a skinning pass in the same graph imports them (or uploads
  * before the graph runs). */
 bool kly_renderer_zone_set_transforms(KlyRenderZone *z, uint32_t first, uint32_t count, const KlyMat4 *transforms);
+/* Per-instance visibility (timeline activation tracks on batched static
+ * meshes): a hidden instance (KLY_GPU_INSTANCE_HIDDEN) is skipped by the
+ * cull pass and draws nothing in any pass. The first hide makes the zone
+ * use the dynamic path above. kly_renderer_zone_instances_of finds the
+ * instances cooked with an entity's GUID (merged geometry has none): up to
+ * cap written, the count returned. */
+bool kly_renderer_zone_set_instance_hidden(KlyRenderZone *z, uint32_t instance, bool hidden);
+bool kly_renderer_zone_instance_hidden(const KlyRenderZone *z, uint32_t instance);
+uint32_t kly_renderer_zone_instances_of(const KlyRenderZone *z, uint64_t guid, uint32_t *out, uint32_t cap);
 KlyBuffer kly_renderer_zone_prev_positions(KlyRenderZone *z);
 KlyBuffer kly_renderer_zone_vertices(const KlyRenderZone *z);
 uint32_t kly_renderer_zone_vertex_count(const KlyRenderZone *z);

@@ -15,6 +15,8 @@
 #include "kly/render_assets.h"
 #include "kly/render_view.h"
 #include "kly/settings.h"
+#include "kly/thread.h"
+#include "kly/material.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -826,6 +828,193 @@ KLY_TEST(render_assets_cooked_model_with_texture) {
     kly_scene_batch_free(batch);
     kly_scene_assets_destroy(lib);
     kly_assets_close(db);
+}
+
+/* Cooks read shader-graph materials (.kmat files and their graphs'
+ * fallbacks and pipeline flags) from the library's immutable snapshot,
+ * like models and images: cooks on another thread while the main thread
+ * swaps a graph's flags and adds material overrides (growing the live
+ * tables) each see one consistent state, and a cook started after an
+ * override sees it. */
+typedef struct KmatCooker {
+    KlySceneAssets *lib;
+    KlySceneInstance inst;
+    uint32_t rounds, bad, cooked;
+} KmatCooker;
+
+static void kmat_cooker(void *arg) {
+    KmatCooker *c = arg;
+    for (uint32_t i = 0; i < c->rounds; ++i) {
+        KlySceneBatch *b = kly_scene_cook(c->lib, &c->inst, 1);
+        if (!b) {
+            c->bad++;
+            continue;
+        }
+        const KlyZoneBatch *g = kly_scene_batch_geometry(b);
+        for (uint32_t k = 0; k < g->group_count; ++k) {
+            uint32_t key = g->groups[k].pipeline_key & KLY_RENDER_MATERIAL_PIPELINE_MASK;
+            if (key != KLY_RENDER_MATERIAL_ALPHA_BLEND && key != KLY_RENDER_MATERIAL_DOUBLE_SIDED) c->bad++;
+        }
+        c->cooked++;
+        kly_scene_batch_free(b);
+    }
+}
+
+static void kmat_shader(KlySceneAssets *lib, uint64_t graph, uint32_t flags) {
+    KlyMaterialShaderData d = { .flags = flags, .fallback_color = { 1, 0, 0, 1 }, .fallback_roughness = 0.5f };
+    kly_scene_assets_set_shader(lib, graph, &d);
+}
+
+static void kmat_file(KlySceneAssets *lib, uint64_t kmat, uint64_t graph) {
+    KlyMaterialFile f;
+    kly_material_file_init(&f);
+    f.shader = graph;
+    kly_scene_assets_set_material(lib, kmat, &f);
+    kly_material_file_free(&f);
+}
+
+KLY_TEST(render_assets_cooks_read_materials_from_a_snapshot) {
+    char proj[512], dir[600];
+    snprintf(proj, sizeof proj, "%s/render_kmat_snapshot", kly_test_tmpdir());
+    kly_fs_remove_tree(proj);
+    snprintf(dir, sizeof dir, "%s/assets", proj);
+    kly_fs_mkdirs(dir);
+    GPrim prim = { fx_cube_pos, fx_cube_nrm, fx_cube_uv, 24, fx_cube_idx, 36, 0, NULL };
+    GMesh mesh = { "Cube", &prim, 1, NULL };
+    GMat mat = { "Plain", { 1, 1, 1, 1 }, 0.0f, 0.9f, NULL, NULL, 0 };
+    GNode node = { "Root", 0, { 0 }, 0, { 0, 0, 0 }, NULL };
+    GModel m = { &mesh, 1, &mat, 1, &node, 1 };
+    KLY_REQUIRE(fx_write_gltf(dir, "cube", &m));
+    KlyAssetDb *db = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = proj });
+    KLY_REQUIRE(db != NULL);
+    kly_assets_cook(db);
+    kly_assets_wait(db);
+    uint64_t model = kly_assets_find(db, "cube.gltf");
+    KLY_REQUIRE(model != 0);
+    KlySceneAssets *lib = kly_scene_assets_create(db);
+    const uint64_t graph = 0x6a7a0001ull, kmat = 0x6a7a1001ull;
+    kmat_shader(lib, graph, KLY_RENDER_MATERIAL_ALPHA_BLEND);
+    kmat_file(lib, kmat, graph);
+    KmatCooker c = { lib, { model, 0, at(0, 0, -3), 1, kmat }, 300, 0, 0 };
+    /* an override is seen by the next cook */
+    KlySceneBatch *b = kly_scene_cook(lib, &c.inst, 1);
+    KLY_REQUIRE(b != NULL);
+    KLY_REQUIRE(kly_scene_batch_geometry(b)->group_count == 1);
+    KLY_EXPECT_EQ_INT(kly_scene_batch_geometry(b)->groups[0].pipeline_key & KLY_RENDER_MATERIAL_PIPELINE_MASK,
+                      KLY_RENDER_MATERIAL_ALPHA_BLEND);
+    kly_scene_batch_free(b);
+    KlyThread t;
+    KLY_REQUIRE(kly_thread_start(&t, "kmat cooks", kmat_cooker, &c, KLY_THREAD_PRIORITY_NORMAL));
+    for (uint32_t i = 0; i < 300; ++i) {
+        kmat_shader(lib, graph, i & 1 ? KLY_RENDER_MATERIAL_DOUBLE_SIDED : KLY_RENDER_MATERIAL_ALPHA_BLEND);
+        kmat_file(lib, kmat + 1 + i, graph); /* the live tables grow under the cooks */
+        if (i % 50 == 0) kly_scene_assets_refresh(lib);
+    }
+    kly_thread_join(&t);
+    KLY_EXPECT_EQ_INT(c.bad, 0);
+    KLY_EXPECT_EQ_INT(c.cooked, 300);
+    kmat_shader(lib, graph, KLY_RENDER_MATERIAL_DOUBLE_SIDED);
+    b = kly_scene_cook(lib, &c.inst, 1);
+    KLY_REQUIRE(b != NULL);
+    KLY_EXPECT_EQ_INT(kly_scene_batch_geometry(b)->groups[0].pipeline_key & KLY_RENDER_MATERIAL_PIPELINE_MASK,
+                      KLY_RENDER_MATERIAL_DOUBLE_SIDED);
+    kly_scene_batch_free(b);
+    kly_scene_assets_destroy(lib);
+    kly_assets_close(db);
+}
+
+/* Per-instance visibility in a batched zone (timeline activation tracks on
+ * static meshes): a hidden instance is culled on the CPU mirror and draws
+ * nothing on the GPU, in the default and the full path; showing it again
+ * brings it back. A single-use mesh cooked with own_instance is instanced
+ * (an instance with the entity's GUID) instead of merged. */
+static uint32_t lit_in(const Rgba8 *px, uint32_t w, uint32_t x0, uint32_t x1, uint32_t h) {
+    uint32_t n = 0;
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = x0; x < x1; x++) n += lum(px[y * w + x]) > 30.0f;
+    return n;
+}
+
+KLY_TEST(render_hidden_instances_are_not_drawn) {
+    TestMesh box = make_box(kly_v3(1, 1, 1), 0), other = make_box(kly_v3(0.5f, 0.5f, 0.5f), 0);
+    KlyCookMesh cm[2] = { { 1, mesh_view(&box) }, { 2, mesh_view(&other) } };
+    /* box twice (instanced), other once: merged unless it asks for its own instance */
+    KlyCookInstance ci[3] = { { 0, at(-2.5f, 0, -8), 11 }, { 0, at(2.5f, 0, -8), 12 }, { 1, at(0, 2.5f, -8), 13 } };
+    KlyMaterialDesc white = { .base_color = { 1, 1, 1, 1 }, .base_color_texture = KLY_BINDLESS_NONE };
+    KlyZoneCookDesc cd = { .meshes = cm, .mesh_count = 2, .instances = ci, .instance_count = 3, .materials = &white,
+                           .material_count = 1 };
+    KlyZoneBatch merged, own;
+    KLY_REQUIRE(kly_zone_cook(&cd, &merged));
+    KLY_EXPECT_EQ_INT(merged.merged_mesh_count, 1);
+    ci[2].own_instance = true;
+    KLY_REQUIRE(kly_zone_cook(&cd, &own));
+    KLY_EXPECT_EQ_INT(own.merged_mesh_count, 0);
+    KLY_EXPECT_EQ_INT(own.instanced_mesh_count, 2);
+    uint32_t with13 = 0, with11 = 0;
+    for (uint32_t i = 0; i < own.instance_count; i++) {
+        with13 += own.instance_guids[own.instances[i].entity] == 13;
+        with11 += own.instance_guids[own.instances[i].entity] == 11;
+    }
+    KLY_EXPECT_EQ_INT(with13, 1);
+    KLY_EXPECT_EQ_INT(with11, 1);
+    /* CPU mirror of the cull pass: a hidden instance's items are dropped */
+    KlyCullView cv = { .view_proj = kly_mat4_mul(kly_mat4_perspective(60 * KLY_DEG2RAD, 1, 0.1f, 200),
+                                                 kly_mat4_look_at(kly_v3(0, 0, 0), kly_v3(0, 0, -1), kly_v3(0, 1, 0))),
+                       .flags = KLY_CULL_FRUSTUM };
+    uint32_t vis_before = 0, vis_after = 0;
+    for (uint32_t i = 0; i < own.item_count; i++) vis_before += kly_cull_item_cpu(&own, &cv, NULL, i, NULL);
+    KlyGpuInstance *mut = (KlyGpuInstance *)own.instances;
+    for (uint32_t i = 0; i < own.instance_count; i++)
+        if (own.instance_guids[own.instances[i].entity] == 13) mut[i].flags |= KLY_GPU_INSTANCE_HIDDEN;
+    for (uint32_t i = 0; i < own.item_count; i++) vis_after += kly_cull_item_cpu(&own, &cv, NULL, i, NULL);
+    KLY_EXPECT(vis_before > vis_after && vis_after > 0);
+    for (uint32_t i = 0; i < own.instance_count; i++) mut[i].flags = 0;
+
+    KlyRhi *rhi = gpu();
+    if (rhi) {
+        enum { W = 96, H = 96 };
+        KlyRenderer *r = kly_renderer_create(rhi, NULL);
+        KlyRenderZone *z = kly_renderer_zone_create(r, &own, &white, 1);
+        KLY_REQUIRE(z != NULL);
+        uint32_t idx[4];
+        KLY_EXPECT_EQ_INT(kly_renderer_zone_instances_of(z, 11, idx, 4), 1);
+        uint32_t left = idx[0];
+        KLY_EXPECT_EQ_INT(kly_renderer_zone_instances_of(z, 99, idx, 4), 0);
+        KlyViewZone vz = { z, kly_v3(0, 0, 0) };
+        KlyBuffer out = host_buffer(rhi, W * H * 4);
+        KlyRenderGraph *g = kly_rg_create(rhi);
+        for (int path = 0; path < 2; path++) {
+            KlyRenderView v = basic_view(W, H, &vz, 1);
+            if (path) v.path = KLY_RENDER_PATH_FULL, v.flags = KLY_VIEW_NO_SKY;
+            uint32_t lit[3][2];
+            for (int step = 0; step < 3; step++) {
+                /* shown, hidden, shown again */
+                KLY_EXPECT(kly_renderer_zone_set_instance_hidden(z, left, step == 1));
+                KLY_EXPECT(kly_renderer_zone_instance_hidden(z, left) == (step == 1));
+                kly_rhi_frame_begin(rhi);
+                kly_rg_reset(g);
+                readback_tex(g, kly_render_add_view(g, r, &v, "main").color, out);
+                run_graph(rhi, g);
+                const Rgba8 *img = kly_rhi_buffer_map(rhi, out);
+                if (step == 1) shot(path ? "hidden_instance_full" : "hidden_instance", img, W, H);
+                lit[step][0] = lit_in(img, W, 0, W / 3, H);
+                lit[step][1] = lit_in(img, W, 2 * W / 3, W, H);
+            }
+            KLY_EXPECT(lit[0][0] > 50 && lit[0][1] > 50);
+            KLY_EXPECT_EQ_INT(lit[1][0], 0);            /* the left box is gone */
+            KLY_EXPECT_EQ_INT(lit[1][1], lit[0][1]);    /* the right one is untouched */
+            KLY_EXPECT_EQ_INT(lit[2][0], lit[0][0]);    /* and the left one is back */
+        }
+        kly_rg_destroy(g);
+        kly_rhi_buffer_destroy(rhi, out);
+        kly_renderer_zone_destroy(r, z);
+        kly_renderer_destroy(r);
+        gpu_done(rhi);
+    }
+    kly_zone_batch_free(&merged);
+    kly_zone_batch_free(&own);
+    mesh_free(&box);
+    mesh_free(&other);
 }
 
 /* The selection outline: an edge in the outline colour around the selected

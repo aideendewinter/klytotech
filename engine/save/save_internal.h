@@ -122,6 +122,11 @@ struct KlySave {
     KlyVec(KlySaveChunkDesc) chunks;
     KlyVec(SaveUnknownChunk) unknown;
     KlyBinWriter scratch;
+    /* guid -> entity handle of every saved entity before a load that is
+     * being rolled back: entities the rollback recreates take their old
+     * handles back (save_new_entity). Empty otherwise. */
+    KlyMap restore_handles;
+    KlyMap restore_index; /* entity index -> handle, the same entities */
 };
 
 /* ---- save_record.c ---- */
@@ -164,6 +169,9 @@ void save_zone_apply(KlySave *s, SaveZone *z, KlyStrBuf *warnings);
  * loaded zone and of no zone) and applies those zones' chunks. */
 void save_materialize_and_apply(KlySave *s, uint64_t zone_key, bool at_load, KlyStrBuf *warnings);
 void save_revert_loaded_zones(KlySave *s);
+/* New entity carrying `guid`: during a rollback, the handle it had before
+ * the failed load when that index is free. */
+KlyEntity save_new_entity(KlySave *s, uint64_t guid);
 void save_parked_clear(KlySave *s);
 void save_parked_add(KlySave *s, uint64_t guid, uint64_t zone, const uint8_t *ops, uint32_t len);
 uint64_t save_zone_of(const KlySave *s, KlyEntity e);

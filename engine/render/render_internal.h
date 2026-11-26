@@ -361,6 +361,7 @@ struct KlyRenderZone {
      * (in-flight frames keep reading their own). */
     uint32_t instance_count;
     KlyAabb *instance_bounds; /* per instance, instance space */
+    uint64_t *instance_guids; /* per instance (KlyZoneBatch.instance_guids; 0 = merged or none) */
     bool dynamic;
     KlyGpuInstance *cur, *prev;
     uint64_t cur_frame;       /* RHI frame of the last transform change */

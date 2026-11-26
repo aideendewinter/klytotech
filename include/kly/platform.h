@@ -183,6 +183,11 @@ KlyPlatform *kly_platform_create(const KlyPlatformDesc *desc);
 void kly_platform_destroy(KlyPlatform *p);
 bool kly_platform_headless(const KlyPlatform *p);
 const char *kly_platform_video_driver(const KlyPlatform *p);
+/* The display server connection went away (an X server that dropped the
+ * connection: Xlib would otherwise exit the process). Windows can no longer
+ * present or change mode; the next kly_platform_pump queues one
+ * KLY_EVENT_QUIT. Destroying windows and the platform stays safe. */
+bool kly_platform_display_lost(const KlyPlatform *p);
 
 /* Moves OS events into the platform queue (also opens newly connected
  * gamepads). Call once per frame, then drain with kly_platform_poll_event. */
@@ -216,7 +221,12 @@ void kly_window_size(const KlyWindow *w, int32_t *width, int32_t *height);
 void kly_window_pixel_size(const KlyWindow *w, int32_t *width, int32_t *height);
 /* Content scale (pixel density x display scale): 2.0 on a 200% display. */
 float kly_window_display_scale(const KlyWindow *w);
+/* Full-screen modes on WSLg's X server are a borderless window covering
+ * the display (its compositor crashes on real X11 full screen);
+ * KLY_NATIVE_FULLSCREEN=1 turns that off. */
 bool kly_window_set_mode(KlyWindow *w, KlyWindowMode mode);
+/* Bounds of the display the window is on, in logical units. */
+bool kly_window_display_bounds(const KlyWindow *w, int32_t *x, int32_t *y, int32_t *width, int32_t *height);
 KlyWindowMode kly_window_mode(const KlyWindow *w);
 void kly_window_show(KlyWindow *w);
 void kly_window_hide(KlyWindow *w);

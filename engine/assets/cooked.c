@@ -118,8 +118,8 @@ static const KlyCookedHeader *check_header(const void *data, size_t size, uint32
     if (!data || size < sizeof(KlyCookedHeader) || ((uintptr_t)data & 7)) return NULL;
     const KlyCookedHeader *h = (const KlyCookedHeader *)data;
     uint32_t version = kind == KLY_COOKED_MODEL ? KLY_COOKED_MODEL_VERSION : KLY_COOKED_FORMAT_VERSION;
-    /* model files of version 2 lack only optional sections */
-    bool old_model = kind == KLY_COOKED_MODEL && h->version == 2u;
+    /* model files of versions 2 and 3 lack only optional sections */
+    bool old_model = kind == KLY_COOKED_MODEL && (h->version == 2u || h->version == 3u);
     if (h->magic != KLY_COOKED_MAGIC || h->kind != kind || (h->version != version && !old_model) ||
         h->file_size != size || h->section_count > 64 ||
         sizeof *h + (uint64_t)h->section_count * sizeof(KlyCookedSection) > size)
@@ -227,6 +227,10 @@ bool kly_cooked_model_view(const void *data, size_t size, KlyModelView *v) {
     uint32_t pair_count = 0;
     ok = ok && get_array(d, h, KLY_FOURCC('M', 'P', 'A', 'R'), sizeof(uint32_t), (const void **)&v->morph_pairs, &pair_count);
     if (!ok || (v->skin && skin_count != v->vertex_count)) return false;
+    uint32_t skin2_count = 0;
+    if (!get_array(d, h, KLY_FOURCC('S', 'K', 'N', '2'), sizeof(KlyCookedSkin), (const void **)&v->skin2, &skin2_count))
+        return false;
+    if (v->skin2 && (!v->skin || skin2_count != v->vertex_count)) return false;
     if (v->morph_pairs && pair_count != v->mesh_count) return false;
     /* second UV set, colours, shader-graph materials: exactly one entry per vertex / material */
     uint32_t uv1_count = 0, color_count = 0, kmat_count = 0;

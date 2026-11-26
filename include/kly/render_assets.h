@@ -51,6 +51,7 @@ typedef struct KlySceneInstance {
     KlyMat4 transform;
     uint64_t entity_guid; /* 0 for tiles */
     uint64_t material;    /* .kmat asset drawn on every submesh; 0 = the model's materials */
+    bool own_instance;    /* never merged: hideable on its own (KlyCookInstance.own_instance) */
 } KlySceneInstance;
 
 /* Maps the cooked models of `db` (NULL: none). The database must outlive
@@ -65,7 +66,7 @@ void kly_scene_assets_destroy(KlySceneAssets *a);
 uint32_t kly_scene_assets_refresh(KlySceneAssets *a);
 /* Re-reads only recooked shader graphs, material files and image paths
  * (runtime hot reload). Both refreshes are safe while cooks and bakes run
- * on job threads: they wait until no cook reads the library. */
+ * on job threads: they publish a new snapshot (see "any thread"). */
 uint32_t kly_scene_assets_refresh_materials(KlySceneAssets *a);
 bool kly_scene_assets_has_model(const KlySceneAssets *a, uint64_t model);
 uint32_t kly_scene_assets_model_count(const KlySceneAssets *a);
@@ -78,7 +79,9 @@ uint32_t kly_scene_assets_shader_count(const KlySceneAssets *a);
 uint64_t kly_scene_assets_shader_at(const KlySceneAssets *a, uint32_t i);
 /* Live editing (main thread): replace a graph's compiled data or a
  * material's file until the next recook of that asset (NULL drops the
- * override). Zones pick the changes up when they are uploaded again;
+ * override). Cooks started after the call see the new fallbacks and
+ * flags; dropping an override takes effect at the next refresh. Zones pick
+ * the changes up when they are uploaded again;
  * shader code alone swaps at the next kly_scene_upload or with
  * kly_scene_assets_apply_shader. */
 void kly_scene_assets_set_shader(KlySceneAssets *a, uint64_t graph, const KlyMaterialShaderData *d);
@@ -94,10 +97,11 @@ uint64_t kly_scene_assets_material_generation(const KlySceneAssets *a);
 bool kly_scene_assets_mesh_bounds(const KlySceneAssets *a, uint64_t model, uint32_t mesh, KlyAabb *out);
 
 /* ---- any thread ----
- * Cooks and bakes read an immutable snapshot of the mapped models and
- * cooked images, taken when they start: a refresh (or a recook) while they
- * run publishes a new snapshot and leaves theirs mapped until they finish.
- * Shader-graph material files are still read from the live tables. */
+ * Cooks and bakes read an immutable snapshot of the mapped models, cooked
+ * images and shader-graph materials (each .kmat's table entry: its graph's
+ * fallback factors and pipeline flags), taken when they start: a refresh,
+ * a recook or a live override while they run publishes a new snapshot and
+ * leaves theirs mapped until they finish. */
 
 /* NULL when nothing in the list has geometry. */
 KlySceneBatch *kly_scene_cook(const KlySceneAssets *a, const KlySceneInstance *inst, uint32_t count);

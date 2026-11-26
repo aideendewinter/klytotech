@@ -804,6 +804,64 @@ KLY_TEST(save_failed_read_after_commit_rolls_back) {
     kly_ecs_destroy(ecs);
 }
 
+/* The rollback restores entities with their identity: every saved entity
+ * comes back with the handle it had before the failed load (the load deleted
+ * and recreated the globals, the spawns and the entities it reverted), so
+ * handles game code kept stay valid. */
+KLY_TEST(save_failed_read_keeps_entity_handles) {
+    KlyEcs *ecs = make_ecs();
+    KlySave *s = make_save(ecs);
+    Quest q = { 500, 0 };
+    KlySaveChunkDesc qd = { KLY_SAVE_FOURCC('Q', 'U', 'S', 'T'), "quests", quest_write, quest_read_strict,
+                            quest_clear, &q, NULL };
+    KLY_REQUIRE(kly_save_register_chunk(s, &qd));
+    KlyRng loot = kly_rng_stream("loot.chest");
+    play(ecs, s, &loot);
+    KlyBinWriter w = { 0 };
+    kly_save_write_mem(s, &w);
+    /* Diverge: a deleted baseline crate, a new spawn, a deleted spawn. */
+    kly_entity_delete(ecs, by_guid(ecs, crate_guid(ZA, 3)));
+    KlyEntity extra = authored(ecs, by_guid(ecs, ZA), kly_guid_next(ecs), KLY_SAVE_ZONE_LOCAL);
+    kly_set(ecs, extra, Crate, { .hp = 4, .label = "extra" });
+    KlyEntity child = authored(ecs, by_guid(ecs, ZA), kly_guid_next(ecs), KLY_SAVE_ZONE_LOCAL);
+    kly_add_id(ecs, child, kly_pair(KLY_ID(ChildOf), extra));
+    q.stage = 9;
+    KlyQuery *saved = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { kly_component_lookup(ecs, "SaveProfile"),
+                                                                         KLY_ACCESS_NONE } } });
+    KlyVec(KlyEntity) before = { 0 };
+    KlyIter it = kly_query_iter(ecs, saved);
+    while (kly_query_next(&it))
+        for (uint32_t i = 0; i < it.count; ++i) kly_vec_push(&before, it.entities[i]);
+    KLY_REQUIRE(before.len > 8);
+    uint64_t h = kly_save_state_hash(s);
+    uint32_t count = kly_entity_count(ecs);
+    KlySaveReport rep = { 0 };
+    KLY_EXPECT(!kly_save_read_mem(s, w.bytes.data, w.bytes.len, &rep));
+    KLY_EXPECT(strstr(rep.error, "quests") != NULL);
+    KLY_EXPECT_EQ_U64(kly_save_state_hash(s), h);
+    KLY_EXPECT_EQ_INT(kly_entity_count(ecs), count);
+    uint32_t same = 0;
+    for (uint32_t i = 0; i < before.len; ++i) {
+        KlyEntity e = before.data[i];
+        KLY_EXPECT(kly_entity_alive(ecs, e));
+        uint64_t g = kly_entity_guid(ecs, e);
+        KLY_EXPECT(g != 0);
+        same += by_guid(ecs, g) == e;
+    }
+    KLY_EXPECT_EQ_INT(same, before.len);
+    KLY_EXPECT(kly_entity_alive(ecs, extra) && kly_entity_alive(ecs, child));
+    KLY_EXPECT(kly_target(ecs, child, KLY_ID(ChildOf), 0) == extra);
+    KLY_EXPECT(crate(ecs, crate_guid(ZA, 1))->owner == by_guid(ecs, PLAYER_GUID));
+    KLY_EXPECT(by_guid(ecs, crate_guid(ZA, 3)) == 0);
+    KLY_EXPECT_EQ_INT(q.stage, 9);
+    kly_vec_free(&before);
+    kly_query_free(ecs, saved);
+    kly_save_report_free(&rep);
+    kly_bin_free(&w);
+    kly_save_destroy(s);
+    kly_ecs_destroy(ecs);
+}
+
 /* Two zone-local entities sharing a GUID (a copy that kept it) used to write
  * a chunk the reader rejects; the copy now gets its own GUID. */
 KLY_TEST(save_duplicate_guid_in_zone_is_split) {

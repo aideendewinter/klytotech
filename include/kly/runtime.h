@@ -746,6 +746,8 @@ typedef struct KlyRuntimeRenderStats {
      * portal ghosts drawn for them (the part through a portal) */
     uint32_t moving_meshes, mover_ghosts;
     uint32_t shaders_compiling; /* shader graphs compiling in the background */
+    /* batched static meshes hidden by KlyVisibility in the last frame */
+    uint32_t static_hidden;
     /* Presentation into KlyRuntimeDesc.window (all 0 without a swapchain):
      * its size and whether it presents with vsync (FIFO). */
     bool swapchain;
