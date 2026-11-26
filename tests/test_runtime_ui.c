@@ -213,8 +213,7 @@ KLY_TEST(runtime_ui_gpu_pass_matches_the_cpu_reference) {
     /* frames that repeat exactly: no temporal effects */
     KlySettings *s = kly_runtime_settings(rt);
     KLY_EXPECT(kly_setting_set_enum(s, "render.aa.mode", "off"));
-    KLY_EXPECT(kly_setting_set_enum(s, "render.ao", "off"));
-    kly_runtime_frame_boundary(rt);
+    KLY_EXPECT(kly_setting_set_enum(s, "render.ao", "off")); /* the first capture applies them */
     KLY_REQUIRE(kly_runtime_new_game(rt));
     enum { W = 320, H = 180 };
     uint8_t *base = kly_alloc(W * H * 4), *gpu = kly_alloc(W * H * 4), *ref = kly_alloc(W * H * 4);
