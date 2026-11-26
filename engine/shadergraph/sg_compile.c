@@ -17,7 +17,8 @@ static const char *const g_contract[] = { "bindless", "render_common", "lighting
 static const char *const g_entries[][2] = {
     { "vs_main", "vertex" },   { "fs_lit", "fragment" },      { "fs_basic", "fragment" },   { "fs_depth", "fragment" },
     { "fs_mask", "fragment" }, { "vs_velocity", "vertex" },   { "fs_velocity", "fragment" },
-    { "vs_terrain_layer", "vertex" }, { "fs_terrain_layer", "fragment" },
+    { "vs_terrain_layer", "vertex" }, { "fs_terrain_surface", "fragment" }, { "cs_terrain_offset", "compute" },
+    { "vs_foliage", "vertex" },
 };
 #define SLANGC_FLAGS "-target spirv -fvk-use-entrypoint-name -O2 -matrix-layout-column-major"
 

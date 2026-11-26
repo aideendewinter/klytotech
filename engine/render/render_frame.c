@@ -938,7 +938,9 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     if (v->hook) {
         hook.stage = KLY_RENDER_HOOK_DEPTH;
         hook.depth = out.depth;
+        hook.view_constants = view_buf; /* time and camera (terrain materials' vertex offsets) */
         call_hook(v, g, &hook);
+        hook.view_constants = (KlyRgBuffer){ 0 };
     }
     if (want_hiz) render_add_hiz_into(g, r, out.depth, hiz_hist, h->hiz_w, h->hiz_h, h->hiz_mips);
     if (two_phase) {

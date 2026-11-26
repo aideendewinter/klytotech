@@ -81,6 +81,16 @@ typedef struct SkinInst {
     bool used;
 } SkinInst;
 
+/* A terrain layer's (or foliage type's) shader-graph material. */
+typedef struct EdTerrainMat {
+    const KlyTerrain *terrain;
+    uint32_t slot;            /* splat layer, or KLY_TERRAIN_MAX_LAYERS + foliage type */
+    uint64_t kmat, gen;
+    KlyMaterialDesc desc;
+    KlyBuffer table, params;
+    KlySceneTextureRefs refs;
+} EdTerrainMat;
+
 typedef struct TierPipe {
     KlyFormat format;
     KlyPipeline pipe;
@@ -120,6 +130,7 @@ struct EdSceneGpu {
     KlyBuffer preview_params;
     float preview_time;
     bool wait_next; /* ed_scene_gpu_wait_resident: the next frame waits for its uploads */
+    KlyVec(EdTerrainMat) terrain_mats;
     /* unit cube centred on the origin */
     KlyVec3 pos[24], nrm[24];
     KlyVec2 uv[24];
@@ -158,6 +169,8 @@ EdSceneGpu *ed_scene_gpu_create(KlyRhi *rhi) {
     make_cube(s);
     return s;
 }
+
+static void terrain_mats_release(EdSceneGpu *s, const KlyTerrain *t);
 
 static void zone_free(EdSceneGpu *s, CachedZone *z) {
     KlyRenderZone *all[4] = { z->boxes, z->meshes, z->old_boxes, z->old_meshes };
@@ -260,6 +273,8 @@ void ed_scene_gpu_destroy(EdSceneGpu *s) {
     kly_vec_free(&s->zones);
     kly_map_free(&s->path_models);
     kly_terrain_renderer_destroy(s->terrain);
+    terrain_mats_release(s, NULL);
+    kly_vec_free(&s->terrain_mats);
     skins_free(s);
     kly_vec_free(&s->skins);
     kly_skin_gpu_destroy(s->skin);
@@ -271,7 +286,9 @@ void ed_scene_gpu_destroy(EdSceneGpu *s) {
 }
 
 void ed_scene_gpu_release_terrain(EdSceneGpu *s, const KlyTerrain *t) {
-    if (s) kly_terrain_renderer_release(s->terrain, t);
+    if (!s) return;
+    kly_terrain_renderer_release(s->terrain, t);
+    terrain_mats_release(s, t);
 }
 
 bool ed_scene_gpu_mesh_bounds(EdSceneGpu *s, uint64_t model, uint32_t mesh, KlyAabb *out) {
@@ -425,20 +442,114 @@ static void update_selection(EdSceneGpu *s, const EdScene *scene) {
     kly_vec_free(&boxes);
 }
 
-/* Terrain draws into the lit HDR image (KlyRenderView.draw_hook), so it
- * gets the same TAA, bloom and tonemapping as the meshes. */
+/* Terrain takes part in the renderer's lighting like in the runtime
+ * (KlyRenderView.hook: the depth pre-pass, the sun cascades and the lit
+ * HDR image, so it gets the same shadows, TAA, bloom and tonemapping as
+ * the meshes), with its layers' and foliage types' shader-graph materials
+ * from the scene library (live edits included). */
 typedef struct EdTerrainDraw {
     EdSceneGpu *s;
     const EdScene *scene;
     const KlyRenderView *view;
 } EdTerrainDraw;
 
-static void draw_terrain(void *user, KlyRenderGraph *g, KlyRgTexture color, KlyRgTexture depth, KlyMat4 proj) {
+static void terrain_mat_free(EdSceneGpu *s, EdTerrainMat *m) {
+    kly_rhi_buffer_destroy(s->rhi, m->table);
+    kly_rhi_buffer_destroy(s->rhi, m->params);
+    for (uint32_t i = 0; i < m->refs.count; ++i) kly_renderer_texture_release(s->renderer, m->refs.keys[i]);
+    kly_free(m->refs.keys);
+    memset(m, 0, sizeof *m);
+}
+
+static void terrain_mats_release(EdSceneGpu *s, const KlyTerrain *t) {
+    for (uint32_t i = 0; i < s->terrain_mats.len;) {
+        if (!t || s->terrain_mats.data[i].terrain == t) {
+            terrain_mat_free(s, &s->terrain_mats.data[i]);
+            kly_vec_swap_remove(&s->terrain_mats, i);
+        } else {
+            i++;
+        }
+    }
+}
+
+static EdTerrainMat *terrain_mat(EdSceneGpu *s, const KlyTerrain *t, uint32_t slot, uint64_t kmat, KlyVec4 color) {
+    if (!s->lib) return NULL;
+    uint64_t gen = kly_scene_assets_material_generation(s->lib);
+    EdTerrainMat *m = NULL;
+    kly_vec_foreach(EdTerrainMat, it, &s->terrain_mats) if (it->terrain == t && it->slot == slot) m = it;
+    if (!kmat) {
+        if (m) terrain_mat_free(s, m), m->terrain = t, m->slot = slot;
+        return NULL;
+    }
+    if (!m) {
+        m = kly_vec_push_zero(&s->terrain_mats);
+        m->terrain = t;
+        m->slot = slot;
+    }
+    if (m->kmat != kmat || m->gen != gen || !m->table.id) {
+        terrain_mat_free(s, m);
+        m->terrain = t;
+        m->slot = slot;
+        m->kmat = kmat;
+        m->gen = gen;
+        m->desc = (KlyMaterialDesc){ .base_color = color, .roughness = 0.9f, .base_color_texture = KLY_BINDLESS_NONE };
+        if (kly_scene_material_upload(s->lib, s->renderer, kmat, &m->desc, &m->params, &m->refs))
+            m->table = kly_renderer_material_table(s->renderer, &m->desc, 1);
+    }
+    return m->table.id && m->desc.shader ? m : NULL;
+}
+
+static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookContext *c) {
     const EdTerrainDraw *t = user;
-    KlyTerrainView tv = { .view = t->view->view, .proj = proj, .camera = t->scene->cam_world,
+    EdSceneGpu *s = t->s;
+    KlyTerrain *terrain = t->scene->terrain;
+    KlyTerrainView tv = { .view = t->view->view, .proj = c->proj, .camera = t->scene->cam_world,
                           .sun_direction = t->view->sun_direction, .sun_color = t->view->sun_color,
-                          .ambient = t->view->ambient };
-    kly_terrain_render_add(g, t->s->terrain, t->scene->terrain, &tv, color, depth, "terrain");
+                          .ambient = t->view->ambient, .view_constants = c->view_constants };
+    const KlyTerrainSettings *ts = kly_terrain_settings(terrain);
+    KlyTerrainLayerMaterial lm[KLY_TERRAIN_MAX_LAYERS];
+    KlyFoliageMaterial fm[KLY_TERRAIN_MAX_FOLIAGE];
+    uint32_t nl = 0, nf = 0;
+    for (uint32_t l = 0; l < ts->layer_count && l < KLY_TERRAIN_MAX_LAYERS; ++l) {
+        EdTerrainMat *m = terrain_mat(s, terrain, l, ts->layers[l].material, ts->layers[l].color);
+        if (m) lm[nl++] = (KlyTerrainLayerMaterial){ .layer = l, .pipeline = kly_renderer_terrain_layer_pipeline(s->renderer, m->desc.shader),
+                                                     .offset_pipeline = kly_renderer_terrain_offset_pipeline(s->renderer, m->desc.shader),
+                                                     .materials = kly_rhi_buffer_bindless(s->rhi, m->table),
+                                                     .sampler = kly_renderer_draw_sampler(s->renderer),
+                                                     .textures = kly_renderer_residency_table(s->renderer) };
+    }
+    for (uint32_t f = 0; f < ts->foliage_count && f < KLY_TERRAIN_MAX_FOLIAGE; ++f) {
+        EdTerrainMat *m = terrain_mat(s, terrain, KLY_TERRAIN_MAX_LAYERS + f, ts->foliage[f].material, ts->foliage[f].color);
+        if (m) fm[nf++] = (KlyFoliageMaterial){ .type = f, .pipeline = kly_renderer_foliage_pipeline(s->renderer, m->desc.shader),
+                                                .materials = kly_rhi_buffer_bindless(s->rhi, m->table),
+                                                .sampler = kly_renderer_draw_sampler(s->renderer),
+                                                .textures = kly_renderer_residency_table(s->renderer) };
+    }
+    tv.layer_materials = lm;
+    tv.layer_material_count = nl;
+    tv.foliage_materials = fm;
+    tv.foliage_material_count = nf;
+    switch (c->stage) {
+    case KLY_RENDER_HOOK_DEPTH: kly_terrain_render_add_depth(g, s->terrain, terrain, &tv, c->depth, "terrain depth"); break;
+    case KLY_RENDER_HOOK_SHADOW:
+    case KLY_RENDER_HOOK_LOCAL_SHADOW: {
+        KlyTerrainShadowView sv = { .atlas = c->shadow->atlas, .cascade_count = c->shadow->cascade_count,
+                                    .depth_bias = c->shadow->depth_bias, .depth_bias_slope = c->shadow->depth_bias_slope };
+        for (uint32_t i = 0; i < sv.cascade_count && i < KLY_TERRAIN_SHADOW_VIEWS; ++i) {
+            sv.view_proj[i] = c->shadow->view_proj[i];
+            sv.rect[i] = c->shadow->rect[i];
+        }
+        kly_terrain_render_add_shadows(g, s->terrain, terrain, &tv, &sv, "terrain shadows");
+        break;
+    }
+    case KLY_RENDER_HOOK_OPAQUE: {
+        KlyTerrainLighting l = { c->view_constants, c->lights, c->cluster_counts, c->cluster_indices, c->shadow_tiles,
+                                 c->sun_shadows, c->local_shadows, c->ao };
+        tv.lighting = c->view_constants.id ? &l : NULL;
+        kly_terrain_render_add(g, s->terrain, terrain, &tv, c->color, c->depth, "terrain");
+        break;
+    }
+    }
 }
 
 /* ---- tiers ---- */
@@ -720,8 +831,8 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
     };
     EdTerrainDraw td = { s, scene, &rv };
     if (scene->terrain && s->terrain) {
-        rv.draw_hook = draw_terrain;
-        rv.draw_user = &td;
+        rv.hook = terrain_hook;
+        rv.hook_user = &td;
     }
     KlyViewOutputs vo = kly_render_add_view(g, s->renderer, &rv, "editor/scene");
     kly_vec_free(&vz);

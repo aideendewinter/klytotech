@@ -135,7 +135,9 @@ KlyPipeline render_draw_pipeline(KlyRenderer *r, uint32_t kind, uint32_t key, ui
 
 static void mat_shader_drop_pipelines(KlyRenderer *r, RenderMatShader *s) {
     kly_rhi_pipeline_destroy(r->rhi, s->terrain_layer);
-    s->terrain_layer = (KlyPipeline){ 0 };
+    kly_rhi_pipeline_destroy(r->rhi, s->terrain_offset);
+    kly_rhi_pipeline_destroy(r->rhi, s->foliage);
+    s->terrain_layer = s->terrain_offset = s->foliage = (KlyPipeline){ 0 };
     for (uint32_t k = 0; k < RP_COUNT; k++)
         for (uint32_t v = 0; v < PK_COUNT; v++) {
             kly_rhi_pipeline_destroy(r->rhi, s->pipes[k][v]); /* deferred: frames in flight keep them */
@@ -208,6 +210,10 @@ void kly_renderer_material_shader_clear(KlyRenderer *r, uint64_t key) {
 
 static RenderGpuMaterial gpu_material(const KlyRenderer *r, const KlyMaterialDesc *d);
 
+/* KLY_TERRAIN_SURFACE_FORMAT (kly/terrain_render.h, whose ECS headers don't
+ * share a translation unit with the RHI's) */
+#define TERRAIN_SURFACE KLY_FORMAT_RGBA16_FLOAT
+
 KlyPipeline kly_renderer_terrain_layer_pipeline(KlyRenderer *r, uint32_t handle) {
     if (!r || !handle || handle > r->mat_shaders.len) return (KlyPipeline){ 0 };
     RenderMatShader *s = &r->mat_shaders.data[handle - 1];
@@ -215,16 +221,50 @@ KlyPipeline kly_renderer_terrain_layer_pipeline(KlyRenderer *r, uint32_t handle)
     if (!s->terrain_layer.id) {
         char name[96];
         snprintf(name, sizeof name, "%s:terrain layer", s->name);
-        /* weighted by the layer's splat weight, added over the terrain's own
-         * layers; depth from the terrain's pre-pass (same positions) */
+        /* the surface weighted by the layer's splat share, added into the
+         * terrain's four surface targets (kly/terrain_render.h); depth from
+         * the terrain's pre-pass (same positions) */
         s->terrain_layer = kly_rhi_graphics_pipeline_create(r->rhi, &(KlyGraphicsPipelineDesc){
-            .vs = { s->spirv, s->size, "vs_terrain_layer" }, .fs = { s->spirv, s->size, "fs_terrain_layer" },
-            .cull = KLY_CULL_BACK, .depth_compare = KLY_COMPARE_LESS_EQUAL, .depth_write = false, .color_count = 1,
-            .color_formats = { RENDER_HDR_FORMAT }, .blend = { KLY_BLEND_ADDITIVE }, .depth_format = r->depth_format,
-            .name = name });
+            .vs = { s->spirv, s->size, "vs_terrain_layer" }, .fs = { s->spirv, s->size, "fs_terrain_surface" },
+            .cull = KLY_CULL_BACK, .depth_compare = KLY_COMPARE_LESS_EQUAL, .depth_write = false, .color_count = 4,
+            .color_formats = { TERRAIN_SURFACE, TERRAIN_SURFACE, TERRAIN_SURFACE,
+                               TERRAIN_SURFACE },
+            .blend = { KLY_BLEND_ADDITIVE, KLY_BLEND_ADDITIVE, KLY_BLEND_ADDITIVE, KLY_BLEND_ADDITIVE },
+            .depth_format = r->depth_format, .name = name });
         if (!s->terrain_layer.id) kly_log_error("render: terrain-layer pipeline of \"%s\" failed", s->name);
     }
     return s->terrain_layer;
+}
+
+KlyPipeline kly_renderer_foliage_pipeline(KlyRenderer *r, uint32_t handle) {
+    if (!r || !handle || handle > r->mat_shaders.len) return (KlyPipeline){ 0 };
+    RenderMatShader *s = &r->mat_shaders.data[handle - 1];
+    if (!s->spirv || s->failed) return (KlyPipeline){ 0 };
+    if (!s->foliage.id) {
+        char name[96];
+        snprintf(name, sizeof name, "%s:foliage", s->name);
+        /* both faces (thin shapes); depth from the terrain's pre-pass (same positions), written for what follows */
+        s->foliage = kly_rhi_graphics_pipeline_create(r->rhi, &(KlyGraphicsPipelineDesc){
+            .vs = { s->spirv, s->size, "vs_foliage" }, .fs = { s->spirv, s->size, "fs_lit" }, .cull = KLY_CULL_NONE,
+            .depth_compare = KLY_COMPARE_LESS_EQUAL, .depth_write = true, .color_count = 1,
+            .color_formats = { RENDER_HDR_FORMAT }, .depth_format = r->depth_format, .name = name });
+        if (!s->foliage.id) kly_log_error("render: foliage pipeline of \"%s\" failed", s->name);
+    }
+    return s->foliage;
+}
+
+KlyPipeline kly_renderer_terrain_offset_pipeline(KlyRenderer *r, uint32_t handle) {
+    if (!r || !handle || handle > r->mat_shaders.len) return (KlyPipeline){ 0 };
+    RenderMatShader *s = &r->mat_shaders.data[handle - 1];
+    if (!s->spirv || s->failed || !(s->flags & KLY_MATERIAL_SHADER_VERTEX_OFFSET)) return (KlyPipeline){ 0 };
+    if (!s->terrain_offset.id) {
+        char name[96];
+        snprintf(name, sizeof name, "%s:terrain offset", s->name);
+        s->terrain_offset = kly_rhi_compute_pipeline_create(r->rhi, &(KlyComputePipelineDesc){
+            .cs = { s->spirv, s->size, "cs_terrain_offset" }, .name = name });
+        if (!s->terrain_offset.id) kly_log_error("render: terrain-offset pipeline of \"%s\" failed", s->name);
+    }
+    return s->terrain_offset;
 }
 
 KlyBuffer kly_renderer_material_table(KlyRenderer *r, const KlyMaterialDesc *materials, uint32_t count) {

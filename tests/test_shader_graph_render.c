@@ -15,6 +15,7 @@
 #include "kly/log.h"
 #include "kly/material.h"
 #include "kly/render.h"
+#include "kly/terrain_render.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -866,6 +867,210 @@ KLY_TEST(shader_graph_zone_parameter_blocks_update_live) {
     kly_free(px);
     kly_renderer_zone_destroy(r, z);
     scene_free(&sc);
+    compiled_free(rhi, &c);
+    kly_graph_destroy(g);
+    sg_env_free(&e);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}
+
+/* ---- terrain layer materials ---- */
+
+typedef struct TerrainHook {
+    KlyTerrainRenderer *tr;
+    KlyTerrain *t;
+    KlyDVec3 eye;
+    const KlyTerrainLayerMaterial *lm;
+    uint32_t lm_count;
+    const KlyFoliageMaterial *fm;
+    uint32_t fm_count;
+} TerrainHook;
+
+static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookContext *c) {
+    const TerrainHook *h = user;
+    KlyTerrainView tv = { .view = c->view, .proj = c->proj, .camera = h->eye, .layer_materials = h->lm,
+                          .layer_material_count = h->lm_count, .view_constants = c->view_constants,
+                          .foliage_materials = h->fm, .foliage_material_count = h->fm_count };
+    if (c->stage == KLY_RENDER_HOOK_DEPTH) kly_terrain_render_add_depth(g, h->tr, h->t, &tv, c->depth, "terrain depth");
+    if (c->stage == KLY_RENDER_HOOK_OPAQUE && c->view_constants.id) {
+        KlyTerrainLighting l = { c->view_constants, c->lights, c->cluster_counts, c->cluster_indices, c->shadow_tiles,
+                                 c->sun_shadows, c->local_shadows, c->ao };
+        tv.lighting = &l;
+        kly_terrain_render_add(g, h->tr, h->t, &tv, c->color, c->depth, "terrain");
+    }
+}
+
+/* A top-down frame of the terrain (sun overhead, no ambient) through the
+ * renderer's FULL path; depth readback optional. */
+static void render_terrain(KlyRhi *rhi, KlyRenderer *r, TerrainHook *h, Rgba8 *out) {
+    KlyBuffer px = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = W * H * 4, .memory = KLY_MEMORY_READBACK, .name = "px" });
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    kly_rhi_frame_begin(rhi);
+    KlyRenderView v = {
+        .view = kly_mat4_look_at(kly_v3(0, 0, 0), kly_v3(0, -1, 0), kly_v3(0, 0, -1)),
+        .proj = kly_mat4_perspective(40 * KLY_DEG2RAD, (float)W / H, 0.1f, 200.0f),
+        .width = W, .height = H, .clear_color = { 0, 0, 0, 1 }, .sun_direction = { 0, 1, 0 }, .sun_color = { 0.2f, 0.2f, 0.2f },
+        .ambient = { 0, 0, 0 }, .ground_ambient = { 0, 0, 0 }, .path = KLY_RENDER_PATH_FULL,
+        .camera_position = { h->eye.x, h->eye.y, h->eye.z }, .flags = KLY_VIEW_NO_BLOOM | KLY_VIEW_NO_SKY | KLY_VIEW_NO_SHADOWS,
+        .hook = terrain_hook, .hook_user = h,
+    };
+    KlyViewOutputs vo = kly_render_add_view(g, r, &v, "main");
+    CopyTex d = { vo.color, kly_rg_import_buffer(g, "readback", px, 0, KLY_RHI_ACCESS_HOST_READ, KLY_RHI_ACCESS_HOST_READ) };
+    KlyRgPass p = kly_rg_add_pass(g, "readback", KLY_QUEUE_GRAPHICS, exec_copy_tex, &d, sizeof d);
+    kly_rg_use_texture(g, p, vo.color, KLY_RHI_ACCESS_TRANSFER_READ);
+    kly_rg_use_buffer(g, p, d.dst, KLY_RHI_ACCESS_TRANSFER_WRITE);
+    KlySyncPoint sp = kly_rg_execute(g);
+    kly_rhi_frame_end(rhi);
+    kly_rhi_sync_wait(rhi, sp);
+    memcpy(out, kly_rhi_buffer_map(rhi, px), W * H * 4);
+    kly_rg_destroy(g);
+    kly_rhi_buffer_destroy(rhi, px);
+}
+
+/* Terrain layers blend surfaces, not lit results: two material layers
+ * whose world normals lean 60 degrees apart (+X and -X) meet half and
+ * half; the blended normal points up at the overhead sun, so the mix is
+ * about twice as bright as either layer alone (blending lit results would
+ * give the same brightness as one layer). And a layer material's vertex
+ * offset lifts the terrain where that layer lies. */
+KLY_TEST(shader_graph_terrain_layers_blend_surfaces) {
+    if (!have_slangc()) return;
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    SgEnv e = sg_env();
+    KlyGraph *g = kly_graph_create(e.type);
+    KlyGraphId out = sg_add(g, "output.pbr", 400, 0), pn = sg_add(g, "param.vector", 0, 0), lift = sg_add(g, "param.float", 0, 100);
+    sg_sets(&e, g, pn, "name", "n");
+    sg_set4(&e, g, pn, "value", 0, 1, 0, 0);
+    sg_link(g, pn, "out", out, "normal");
+    sg_setf(&e, g, out, "normal_space", 1); /* world */
+    sg_setf(&e, g, out, "roughness", 1.0f);
+    sg_set4(&e, g, out, "base_color", 0.8f, 0.8f, 0.8f, 1);
+    sg_sets(&e, g, lift, "name", "lift");
+    KlyGraphId lv = sg_add(g, "math.combine", 200, 100);
+    sg_link(g, lift, "out", lv, "y");
+    sg_link(g, lv, "xyz", out, "vertex_offset");
+    Compiled c;
+    KLY_REQUIRE(compile_graph(r, g, 970, &c));
+    KLY_EXPECT(kly_renderer_terrain_offset_pipeline(r, c.handle).id != 0);
+    /* two parameter blocks: normals leaning +X and -X; layer 1 also lifts by 2 m */
+    const KlyMaterialParam *np = kly_material_shader_param(&c.out.data, "n"), *lp = kly_material_shader_param(&c.out.data, "lift");
+    KLY_REQUIRE(np && lp);
+    KlyBuffer blocks[2], tables[2];
+    for (int k = 0; k < 2; k++) {
+        uint32_t *w = KLY_NEW_ARRAY(uint32_t, c.out.data.param_words);
+        kly_material_params_pack(&c.out.data, NULL, NULL, NULL, w);
+        float n[4] = { k ? -0.8660254f : 0.8660254f, 0.5f, 0, 0 }, up = 0;
+        memcpy(&w[np->offset], n, sizeof n);
+        memcpy(&w[lp->offset], &up, 4);
+        blocks[k] = kly_renderer_material_params_create(r, w, c.out.data.param_words);
+        kly_free(w);
+        KlyMaterialDesc d = graph_desc(rhi, &c);
+        d.params = kly_rhi_buffer_bindless(rhi, blocks[k]);
+        tables[k] = kly_renderer_material_table(r, &d, 1);
+    }
+    /* a 128 m column: layer 0 everywhere, layer 1 painted half in over the west half */
+    KlyTerrainSettings s = kly_terrain_settings_default();
+    s.resolution = 65;
+    s.layer_count = 2;
+    s.layers[0].color = kly_v4(0.8f, 0.8f, 0.8f, 1);
+    s.layers[1].color = kly_v4(0.8f, 0.8f, 0.8f, 1);
+    s.layers[0].detail = s.layers[1].detail = 0;
+    KlyTerrain *t = kly_terrain_create(&(KlyTerrainDesc){ .settings = &s });
+    kly_terrain_tile_create(t, kly_terrain_column(0, 0), 0.0);
+    for (float x = 8; x < 64; x += 8)
+        for (float z = 8; z < 128; z += 8)
+            kly_terrain_apply(t, &(KlyTerrainBrush){ .tool = KLY_TERRAIN_PAINT, .falloff = KLY_FALLOFF_CONSTANT, .radius = 6,
+                                                     .strength = 0.5f, .layer = 1 }, x, z, NULL);
+    KlyTerrainRenderer *tr = kly_terrain_renderer_create(rhi, KLY_RENDER_HDR_FORMAT, 0);
+    KLY_REQUIRE(tr != NULL);
+    KlyTerrainLayerMaterial lm[2];
+    for (int k = 0; k < 2; k++)
+        lm[k] = (KlyTerrainLayerMaterial){ .layer = (uint32_t)k, .pipeline = kly_renderer_terrain_layer_pipeline(r, c.handle),
+                                           .materials = kly_rhi_buffer_bindless(rhi, tables[k]),
+                                           .sampler = kly_renderer_draw_sampler(r), .textures = KLY_BINDLESS_NONE };
+    KLY_REQUIRE(lm[0].pipeline.id != 0);
+    TerrainHook h = { tr, t, kly_dv3(40, 60, 64), lm, 2 };
+    Rgba8 *img = KLY_NEW_ARRAY(Rgba8, W * H);
+    render_terrain(rhi, r, &h, img);
+    shot("terrain_blend_surfaces", img);
+    /* from above x = 40: x = 32 (blended) left of the centre, x = 66 (layer 0 alone) right of it */
+    float m_per_px = 2.0f * 60.0f * tanf(20 * KLY_DEG2RAD) / H;
+    int cy = H / 2, bx = W / 2 - (int)(8 / m_per_px), sx = W / 2 + (int)(26 / m_per_px);
+    Rgba8 blended = img[cy * W + bx], single = img[cy * W + sx];
+    fprintf(stderr, "    terrain blend: single layer %.0f, half and half %.0f\n", (double)lum(single), (double)lum(blended));
+    KLY_EXPECT(lum(single) > 20);
+    KLY_EXPECT(lum(blended) > lum(single) * 1.2f); /* the blended normal faces the sun */
+    /* vertex offsets: layer 1 lifts by its share * 40 m, so the painted half
+     * comes nearer the camera and its edge (x ~ 62) moves outwards on screen */
+    lm[1].offset_pipeline = kly_renderer_terrain_offset_pipeline(r, c.handle);
+    {
+        uint32_t *w = KLY_NEW_ARRAY(uint32_t, c.out.data.param_words);
+        kly_material_params_pack(&c.out.data, NULL, NULL, NULL, w);
+        float n[4] = { -0.8660254f, 0.5f, 0, 0 }, up = 40.0f;
+        memcpy(&w[np->offset], n, sizeof n);
+        memcpy(&w[lp->offset], &up, 4);
+        kly_rhi_buffer_destroy(rhi, blocks[1]);
+        kly_rhi_buffer_destroy(rhi, tables[1]);
+        blocks[1] = kly_renderer_material_params_create(r, w, c.out.data.param_words);
+        kly_free(w);
+        KlyMaterialDesc d = graph_desc(rhi, &c);
+        d.params = kly_rhi_buffer_bindless(rhi, blocks[1]);
+        tables[1] = kly_renderer_material_table(r, &d, 1);
+        lm[1].materials = kly_rhi_buffer_bindless(rhi, tables[1]);
+    }
+    Rgba8 *lifted = KLY_NEW_ARRAY(Rgba8, W * H);
+    render_terrain(rhi, r, &h, lifted);
+    shot("terrain_vertex_offset", lifted);
+    /* bright (blended) columns along the centre row */
+    uint32_t bright0 = 0, bright1 = 0;
+    for (int x = 0; x < W; x++) {
+        bright0 += lum(img[cy * W + x]) > lum(single) * 1.2f;
+        bright1 += lum(lifted[cy * W + x]) > lum(single) * 1.2f;
+    }
+    fprintf(stderr, "    terrain offset: blended columns %u -> %u\n", bright0, bright1);
+    KLY_EXPECT(bright1 > bright0 + 4);
+    /* foliage with a material: yellow posts drawn grey (the material's base colour) */
+    KlyFoliageInstance inst[2] = { { { 100, 0, 64 }, 0, 1, 0 }, { { 104, 0, 60 }, 1, 1, 0 } };
+    kly_terrain_set_foliage(t, 0, inst, 2);
+    KlyTerrainSettings fs = *kly_terrain_settings(t);
+    fs.foliage_count = 1;
+    fs.foliage[0] = (KlyFoliageType){ .name = "post", .layer = 0, .density = 0, .max_slope_deg = 90, .min_height = -999,
+                                      .max_height = 999, .min_scale = 1, .max_scale = 1, .size = 8, .shape = KLY_FOLIAGE_TREE,
+                                      .color = { 0.95f, 0.85f, 0.05f, 1 } };
+    kly_terrain_set_settings(t, &fs);
+    kly_terrain_set_foliage(t, 0, inst, 2);
+    h.eye = kly_dv3(102, 60, 62);
+    h.lm_count = 0;
+    uint32_t yellow[2];
+    for (int pass = 0; pass < 2; pass++) {
+        KlyFoliageMaterial fm = { .type = 0, .pipeline = kly_renderer_foliage_pipeline(r, c.handle),
+                                  .materials = kly_rhi_buffer_bindless(rhi, tables[0]), .sampler = kly_renderer_draw_sampler(r),
+                                  .textures = KLY_BINDLESS_NONE };
+        KLY_REQUIRE(fm.pipeline.id != 0);
+        h.fm = &fm;
+        h.fm_count = pass;
+        render_terrain(rhi, r, &h, img);
+        yellow[pass] = 0;
+        for (int i = 0; i < W * H; i++) {
+            yellow[pass] += img[i].r > 20 && img[i].g > 15 && img[i].b * 3 < img[i].r;
+        }
+    }
+    shot("terrain_foliage_material", img);
+    fprintf(stderr, "    foliage material: yellow %u -> %u\n", yellow[0], yellow[1]);
+    KLY_EXPECT(yellow[0] > 10);    /* the type's colour */
+    KLY_EXPECT(yellow[1] * 4 < yellow[0]); /* the material's */
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(rhi), 0);
+    kly_free(img);
+    kly_free(lifted);
+    kly_terrain_renderer_release(tr, t);
+    kly_terrain_renderer_destroy(tr);
+    kly_terrain_destroy(t);
+    for (int k = 0; k < 2; k++) {
+        kly_rhi_buffer_destroy(rhi, blocks[k]);
+        kly_rhi_buffer_destroy(rhi, tables[k]);
+    }
     compiled_free(rhi, &c);
     kly_graph_destroy(g);
     sg_env_free(&e);

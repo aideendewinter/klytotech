@@ -254,6 +254,8 @@ typedef struct RenderMatShader {
     char name[64];
     KlyPipeline pipes[RP_COUNT][PK_COUNT];
     KlyPipeline terrain_layer; /* kly_renderer_terrain_layer_pipeline */
+    KlyPipeline terrain_offset; /* kly_renderer_terrain_offset_pipeline */
+    KlyPipeline foliage;        /* kly_renderer_foliage_pipeline */
 } RenderMatShader;
 
 struct KlyRenderer {

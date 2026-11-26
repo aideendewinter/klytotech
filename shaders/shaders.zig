@@ -33,7 +33,9 @@ pub const entries = [_]Entry{
     .{ .file = "material_default", .entry = "vs_velocity", .stage = .vertex },
     .{ .file = "material_default", .entry = "fs_velocity", .stage = .fragment },
     .{ .file = "material_default", .entry = "vs_terrain_layer", .stage = .vertex },
-    .{ .file = "material_default", .entry = "fs_terrain_layer", .stage = .fragment },
+    .{ .file = "material_default", .entry = "fs_terrain_surface", .stage = .fragment },
+    .{ .file = "material_default", .entry = "cs_terrain_offset", .stage = .compute },
+    .{ .file = "material_default", .entry = "vs_foliage", .stage = .vertex },
     .{ .file = "clusters", .entry = "cs_clusters", .stage = .compute },
     .{ .file = "post", .entry = "vs_fullscreen", .stage = .vertex },
     .{ .file = "post", .entry = "vs_far", .stage = .vertex },
@@ -72,6 +74,7 @@ pub const entries = [_]Entry{
     .{ .file = "terrain", .entry = "vs_foliage", .stage = .vertex },
     .{ .file = "terrain", .entry = "fs_foliage", .stage = .fragment },
     .{ .file = "terrain", .entry = "fs_terrain_lit", .stage = .fragment },
+    .{ .file = "terrain", .entry = "fs_terrain_lit_blend", .stage = .fragment },
     .{ .file = "terrain", .entry = "fs_terrain_depth", .stage = .fragment },
     .{ .file = "terrain", .entry = "fs_foliage_lit", .stage = .fragment },
 };

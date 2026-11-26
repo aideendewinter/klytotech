@@ -733,14 +733,23 @@ uint32_t kly_renderer_material_sampler(const KlyRenderer *r, uint32_t which);
 
 /* Materials over geometry another system draws (terrain layers,
  * kly/terrain_render.h): the shader's terrain-layer pipeline (entry points
- * vs_terrain_layer / fs_terrain_layer of the material contract: terrain
- * chunk vertices, the material's surface lit like a mesh and weighted by a
- * splat layer, added into the HDR target, depth LESS_EQUAL without
- * writing), 0 while the shader isn't available; a material table in the
+ * vs_terrain_layer / fs_terrain_surface of the material contract: terrain
+ * chunk vertices, the material's surface weighted by a splat layer's share
+ * and added into the terrain's four surface targets, KLY_TERRAIN_SURFACE_
+ * FORMAT, depth LESS_EQUAL without writing; the terrain lights the blended
+ * surface once), 0 while the shader isn't available; its terrain-offset
+ * compute pipeline (cs_terrain_offset: the material's vertex offset
+ * weighted by the layer's share, added per tile vertex), 0 unless the
+ * shader has a vertex offset; a material table in the
  * GPU layout the contract reads (caller owns the buffer); the draw sampler
  * (linear repeat, render.anisotropy) and this frame's streamed-texture
  * residency table (NONE without streaming) to pass along. */
 KlyPipeline kly_renderer_terrain_layer_pipeline(KlyRenderer *r, uint32_t shader);
+KlyPipeline kly_renderer_terrain_offset_pipeline(KlyRenderer *r, uint32_t shader);
+/* Terrain foliage drawn with the material (vs_foliage + fs_lit: the shapes
+ * placed on foliage instances, lit like a mesh, both faces, into the HDR
+ * target, depth LESS_EQUAL written); 0 while the shader isn't available. */
+KlyPipeline kly_renderer_foliage_pipeline(KlyRenderer *r, uint32_t shader);
 KlyBuffer kly_renderer_material_table(KlyRenderer *r, const KlyMaterialDesc *materials, uint32_t count);
 uint32_t kly_renderer_draw_sampler(const KlyRenderer *r);
 uint32_t kly_renderer_residency_table(const KlyRenderer *r);
@@ -954,7 +963,8 @@ typedef struct KlyRenderHookContext {
     KlyMat4 view, proj;
     uint32_t width, height;
     const KlyRenderHookShadow *shadow; /* SHADOW only */
-    /* OPAQUE: lighting resources (0 when absent) */
+    /* OPAQUE: lighting resources (0 when absent); DEPTH: view_constants
+     * too (presentation time and camera, e.g. for vertex offsets) */
     KlyRgBuffer view_constants;
     KlyRgBuffer lights, cluster_counts, cluster_indices, shadow_tiles;
     KlyRgTexture sun_shadows, local_shadows, ao;
