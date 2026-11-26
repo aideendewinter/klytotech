@@ -120,6 +120,14 @@ KlyEntity kly_entity_new(KlyEcs *ecs);
  * the call returns whether the index is free now, and if another command
  * takes the index first, the queued creation is dropped with an error. */
 bool kly_entity_new_at(KlyEcs *ecs, KlyEntity e);
+/* Moves a live entity to a fresh index: the same components, values, table
+ * row and GUID under a new handle, which is returned; the old handle goes
+ * stale (its index is freed with an advanced generation). No observers run,
+ * and nothing outside the ECS that keeps the old handle is told, so it is
+ * meant for entities nothing else has seen yet (a save rollback moves
+ * entities a failed load made off the indices saved entities take back).
+ * Returns 0 while deferred or if the entity is a live pair target. */
+KlyEntity kly_entity_relocate(KlyEcs *ecs, KlyEntity e);
 void kly_entity_delete(KlyEcs *ecs, KlyEntity e);
 bool kly_entity_alive(const KlyEcs *ecs, KlyEntity e);
 /* Resolves an entity index (as stored in a pair) to the live entity. */
