@@ -13,15 +13,31 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   tick while shaders compile in the background; a graph whose shader
   can't run keeps the fallback factors (made final, so parents still bake).
 - GPU node previews of a subgraph's nodes show the subgraph with its
-  inputs at zero, not the values an instance passes; the Graph panel has no
-  way to open a subgraph on its own yet (the path is API-level and tested
-  through `kly_shader_graph_preview_generate`). Node previews on the
-  preview mesh are seen from a fixed angle.
-- Vertex offsets of terrain layer materials move the terrain's vertices
-  (normals stay the terrain's) but not its foliage, its physics heightfield
-  or its HLODs. Foliage materials don't clip the depth and shadow passes
-  (the plain shapes cast): their shadow cascades only get view-projection
-  matrices, not the renderer's view constants the material contract reads.
+  inputs at zero, not the values an instance passes (also in a subgraph
+  opened on its own in the Graph panel). Node previews on the preview mesh
+  are seen from a fixed angle.
+- Vertex offsets of terrain layer materials move the drawn terrain's
+  vertices (normals stay the terrain's). Physics, foliage placement and
+  HLODs follow only the static part, evaluated on the CPU, and only its
+  vertical component (a heightfield can't move sideways); the CPU and GPU
+  evaluate it with the same operations but round differently (the GPU's
+  division and sqrt aren't correctly rounded), and the CPU's normal input
+  is flat across tile borders, so the drawn and the colliding surface can
+  differ by a little. A static part using a texture, custom code or libm
+  functions (sin, pow, the 2D gradient and fractal noises) stays GPU-only:
+  the cook warns and the simulation ignores that material's offset.
+- A runtime reads the layer materials' offset programs once, at startup,
+  from the cooked assets: a hot-reloaded layer material changes what is
+  drawn, not physics or HLODs, until the next session, and a runtime
+  without `cook_assets` whose layer materials aren't cooked yet runs
+  without their offsets (logged). The editor scatters foliage from the
+  cooked graphs too (live edits count once the graph is saved), and stored
+  foliage keeps its heights until it is scattered again. Brushes, editor
+  picking and `kly_terrain_height_at` / `kly_terrain_raycast` use the
+  sculpted heights; `kly_terrain_surface_height_at` is the offset surface.
+- Foliage materials' own vertex offsets don't apply (vs_foliage); only
+  alpha-clipped foliage materials cut the depth and shadow passes
+  (dithered or transparent ones cast their plain shapes).
 - Terrain toon layers blend their band counts: a pixel shared by a toon and
   a smooth layer is toon only where the weighted bands reach 2.
 - Slang errors of the play process's background compiles reach the editor
@@ -33,11 +49,12 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   and reprojects portal and world-shift composites with the main view's
   depth and motion; in the test scenes it resolves about as much detail as
   the spatial path, not more.
-- Parameter blocks upload with the next zone made (async uploads); one that
-  no zone takes uploads blocking at the next standalone material table or
-  frame. Standalone material tables (`kly_renderer_material_table`, terrain
-  layers and foliage) still upload blocking: their users draw them without
-  a residency check.
+- Parameter blocks and standalone material tables (terrain layers,
+  foliage) upload with the next zone uploads (async uploads); a block no
+  zone or table takes uploads blocking at the next frame. A standalone
+  table draws from the frame after its copy finished, so a terrain layer or
+  foliage material shows its fallback colour for a frame or two after it
+  appears (tests wait with `kly_renderer_wait_resident`).
 - A moving static mesh that joins or leaves its group recooks the group's
   zone (all of its instances); groups never split by distance, so a group
   is culled as a whole zone.
