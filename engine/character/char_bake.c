@@ -37,6 +37,13 @@
 
 typedef KlyVec(KlyVec3) V3Vec;
 typedef KlyVec(KlyCharMorph) MorphVec;
+/* The push of a crease vertex on the rest body: its result and the points
+ * it searched from (crease_push). */
+typedef struct CreaseRest {
+    KlyVec3 r0, path[4];
+    uint32_t npath;
+} CreaseRest;
+
 /* One morph target built on its own (a parallel morph stage): its morph
  * and sparse arrays, appended to the result in target order. */
 typedef struct MorphSink {
@@ -50,6 +57,7 @@ typedef struct MorphChunk {
     KlyVec3 *dw, *dn, *fcross, *ro, *rn;
     uint8_t *in_s, *in_r, *fmark, *rm, *bmark;
     uint32_t out_cap;
+    CreaseDisp *cd;
 } MorphChunk;
 #define MORPH_CHUNKS 8
 
@@ -78,6 +86,7 @@ struct KlyCharBaker {
     uint8_t *face_removed;
     int8_t *leg_side;  /* leg contact: +1 / -1 for leg-only vertices */
     uint8_t *vpart;    /* body part of each welded vertex (colliders) */
+    BodyParts bparts;  /* and the vertices of each part */
     /* caches */
     CharAttach hair;
     uint64_t hair_key;
@@ -112,6 +121,8 @@ struct KlyCharBaker {
     uint8_t *s_in_s, *s_in_r, *s_fmark, *s_rm, *s_bmark;
     uint32_t *s_part_of;
     uint32_t s_out_cap;
+    CreaseDisp *s_cd;
+    KlyVec(struct CreaseRest) crest; /* per crease vertex of this bake */
     uint8_t *mn_moved; /* per welded vertex: moved since (this update) */
     bool mn_all;
     /* output storage */
@@ -181,6 +192,7 @@ static void morph_chunk_free(MorphChunk *c) {
     kly_free(c->fmark);
     kly_free(c->rm);
     kly_free(c->bmark);
+    crease_disp_free(c->cd);
     memset(c, 0, sizeof *c);
 }
 
@@ -349,6 +361,7 @@ KlyCharBaker *kly_char_baker_create(const KlyCharBase *kb) {
             uint32_t v = b->quads[4 * f + k];
             if (bk->vpart[v] == 0xff || b->ftag[f].part < bk->vpart[v]) bk->vpart[v] = b->ftag[f].part;
         }
+    body_parts_build(b, bk->vpart, &bk->bparts);
     bk->gr_start = kly_calloc(b->nv + 1, sizeof(uint32_t));
     for (uint32_t r = 0; r < b->nr; ++r) bk->gr_start[b->r_geo[r] + 1]++;
     for (uint32_t v = 0; v < b->nv; ++v) bk->gr_start[v + 1] += bk->gr_start[v];
@@ -383,6 +396,8 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     kly_free(bk->s_rm);
     kly_free(bk->s_bmark);
     kly_free(bk->s_part_of);
+    crease_disp_free(bk->s_cd);
+    kly_vec_free(&bk->crest);
     kly_free(bk->mn_moved);
     kly_free(bk->pw);
     kly_free(bk->nw);
@@ -391,6 +406,7 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     kly_free(bk->face_removed);
     kly_free(bk->leg_side);
     kly_free(bk->vpart);
+    kly_free(bk->bparts.list);
     hair_rig_free(&bk->rig);
     live_rig_free(bk);
     kly_vec_free(&bk->hair_px);
@@ -694,6 +710,10 @@ typedef struct MorphScratch {
     CreaseGrid *cg;
     KlyVec(uint32_t) creases;
     KlyVec(uint32_t) sort_tmp;
+    /* per crease: the push on the rest body (the same for every target)
+     * and the points it searched from; this chunk's crease scratch */
+    const struct CreaseRest *crest;
+    CreaseDisp *cd;
     /* where emitted morphs go (the baker's arrays, or a target's sink) */
     MorphVec *om;
     U32Vec *oidx;
@@ -1067,17 +1087,24 @@ static void live_rig_target(KlyCharBaker *bk, LiveRigScratch *x, uint32_t t, Liv
     memset(lr->colliders, 0, sizeof(KlyCharCollider) * ncol);
     lr->any_joint = lr->any_col = lr->strands = false;
     bool head = false;
+    uint32_t parts = 0; /* the body parts the target moves */
     for (uint32_t i = 0; i < tg->count; ++i) {
         uint32_t v = b->t_idx.data[tg->first + i];
         KlyVec3 d = kly_v3_scale(b->t_d.data[tg->first + i], S), p = kly_v3_add(bk->pw[v], d);
         if (bk->leg_side[v]) p.x = leg_contact_x(bk->pu[v].x * S + d.x, bk->leg_side[v], S);
         x->pos[v] = p;
         head = head || bk->vpart[v] == G_HEAD;
+        if (bk->vpart[v] < G_COUNT) parts |= GB(bk->vpart[v]);
     }
     KlyVec3 land[L_COUNT];
     for (int l = 0; l < L_COUNT; ++l) land[l] = kly_v3_add(bk->lw[l], kly_v3_scale(tg->dl[l], S));
+    /* the head's collider also reads landmarks */
+    static const int head_lm[3] = { L_HEAD_CENTER, L_EAR_L, L_BROW };
+    for (int k = 0; k < 3; ++k)
+        if (memcmp(&land[head_lm[k]], &bk->lw[head_lm[k]], sizeof(KlyVec3)) != 0) parts |= GB(G_HEAD);
     CharPose ps = { b, x->pos, bk->nw, bk->jw, land, bk->eu * S, S };
-    uint32_t n = body_colliders(b, &ps, bk->vpart, x->col, BAKE_COLLIDER_MAX);
+    /* only the colliders of the parts it moves are measured again */
+    uint32_t n = body_colliders(b, &ps, &bk->bparts, parts, bk->o_col, x->col, BAKE_COLLIDER_MAX);
     bool hair_cols = false;
     for (uint32_t c = 0; c < n && c < ncol; ++c) {
         const KlyCharCollider *o = &bk->o_col[c], *m = &x->col[c];
@@ -1192,6 +1219,54 @@ static void live_rigs(KlyCharBaker *bk, uint32_t strand_vn) {
     if (nchunks > 1) kly_job_parallel_for(bk->jobs, nchunks, 1, live_rig_chunk, &j);
     else live_rig_chunk(&j, 0, 1, 0);
     kly_vec_free(&targets);
+}
+
+/* The rest body's push of every crease vertex, for every target's
+ * correction (on the workers when there are some). */
+typedef struct CreaseRestJob {
+    KlyCharBaker *bk;
+    const MorphScratch *ms;
+    const uint32_t *part_first;
+    uint32_t n, chunks;
+    CreaseDisp *cds[MORPH_CHUNKS];
+} CreaseRestJob;
+
+/* A chunk's crease scratch (0: the calling thread's). */
+static CreaseDisp *chunk_cd(KlyCharBaker *bk, uint32_t c) {
+    CreaseDisp **cd = c ? &bk->mchunk[c - 1].cd : &bk->s_cd;
+    if (!*cd) *cd = crease_disp_create();
+    return *cd;
+}
+
+static void crease_rest_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    CreaseRestJob *j = ctx;
+    KLY_UNUSED(begin);
+    KLY_UNUSED(end);
+    KlyCharBaker *bk = j->bk;
+    const MorphScratch *ms = j->ms;
+    float S = bk->scale;
+    CharPose ps = { bk->b, bk->pw, bk->nw, bk->jw, bk->lw, bk->eu * S, S };
+    CreaseDisp *cd = j->cds[chunk];
+    for (uint32_t i = chunk; i < j->n; i += j->chunks) {
+        uint32_t o = ms->creases.data[i];
+        const CharPart *part = &bk->parts.data[ms->part_of[o]];
+        const CharBind *bd = &part->bind.data[o - j->part_first[ms->part_of[o]]];
+        CreaseRest *cr = &bk->crest.data[i];
+        cr->r0 = crease_push(cd, ms->cg, &ps, bd, part->min_gap * S, bk->o_pos.data[o], cr->path, &cr->npath);
+    }
+}
+
+static void crease_rest(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_first) {
+    uint32_t n = ms->creases.len;
+    kly_vec_resize(&bk->crest, n);
+    ms->crest = bk->crest.data;
+    uint32_t chunks = bk->jobs ? kly_jobs_worker_count(bk->jobs) + 1 : 1;
+    if (chunks > MORPH_CHUNKS) chunks = MORPH_CHUNKS;
+    if (chunks > n) chunks = n ? n : 1;
+    CreaseRestJob j = { bk, ms, part_first, n, chunks, { 0 } };
+    for (uint32_t c = 0; c < chunks; ++c) j.cds[c] = chunk_cd(bk, c);
+    if (chunks > 1) kly_job_parallel_for(bk->jobs, chunks, 1, crease_rest_chunk, &j);
+    else crease_rest_chunk(&j, 0, 1, 0);
 }
 
 /* One target: body (welded deltas -> render vertices with normal deltas),
@@ -1313,27 +1388,40 @@ static void build_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t,
         box.min = kly_v3_sub(box.min, kly_v3(pad, pad, pad));
         box.max = kly_v3_add(box.max, kly_v3(pad, pad, pad));
         CharPose ps = { b, bk->pw, bk->nw, bk->jw, bk->lw, bk->eu * S, S };
-        MorphDisp md = { ms->dw, ms->dn, ms->in_s, ms->in_r, reach }, md0 = { NULL, NULL, NULL, NULL, 0 };
+        MorphDisp md = { ms->dw, ms->dn, ms->in_s, ms->in_r, reach };
+        bool begun = false;
         for (uint32_t i = 0; i < ms->creases.len; ++i) {
             uint32_t o = ms->creases.data[i];
             KlyVec3 base = bk->o_pos.data[o];
             if (base.x < box.min.x || base.y < box.min.y || base.z < box.min.z || base.x > box.max.x || base.y > box.max.y ||
                 base.z > box.max.z)
                 continue;
+            if (!begun) crease_disp_begin(ms->cd, ms->cg, &ps, &md, ms->ring.data, ms->ring.len), begun = true;
             const CharPart *part = &bk->parts.data[ms->part_of[o]];
             const CharBind *bd = &part->bind.data[o - part_first[ms->part_of[o]]];
+            const CreaseRest *cr = &ms->crest[i];
+            float gap = part->min_gap * S * (bd->kind == 0 && bd->off.y > 0 ? bd->off.y : 1.0f);
             KlyVec3 d = ms->rm[o] ? ms->ro[o] : kly_v3(0, 0, 0), p = kly_v3_add(base, d);
+            /* the target doesn't move it, nor its skin, nor anything the
+             * push's searches on the rest body could find: the push is the
+             * rest body's (no correction) */
+            if (!ms->rm[o]) {
+                bool near = ms->in_s[bd->a] || ms->in_r[bd->a] ||
+                            (bd->kind && (ms->in_s[bd->b] || ms->in_r[bd->b] || ms->in_s[bd->c] || ms->in_r[bd->c]));
+                for (uint32_t k = 0; k < cr->npath && !near; ++k) near = crease_disp_near(ms->cd, cr->path[k], gap + 0.03f);
+                if (!near) continue;
+            }
             /* what the push does on the displaced body, less what it does
              * from the same place on the rest one (the bake's result isn't a
              * fixed point of the push) */
-            KlyVec3 r = crease_push(ms->cg, &ps, &md, bd, part->min_gap * S, p);
-            KlyVec3 r0 = crease_push(ms->cg, &ps, &md0, bd, part->min_gap * S, base);
-            KlyVec3 c = kly_v3_sub(kly_v3_sub(r, p), kly_v3_sub(r0, base));
+            KlyVec3 r = crease_push_disp(ms->cd, &ps, &md, bd, part->min_gap * S, p);
+            KlyVec3 c = kly_v3_sub(kly_v3_sub(r, p), kly_v3_sub(cr->r0, base));
             if (kly_v3_len(c) <= 1e-6f) continue;
             if (!ms->rm[o]) kly_vec_push(&ms->marked, o);
             ms->rm[o] = 1;
             ms->ro[o] = kly_v3_add(d, c);
         }
+        if (begun) crease_disp_end(ms->cd);
     }
     /* jaw parts */
     for (uint32_t pi = 0; pi < bk->parts.len; ++pi) {
@@ -1591,6 +1679,7 @@ static void build_morphs(KlyCharBaker *bk, MorphScratch *ms, const MorphTask *ta
         }
         x->dw = mc->dw, x->dn = mc->dn, x->in_s = mc->in_s, x->in_r = mc->in_r, x->fmark = mc->fmark, x->fcross = mc->fcross;
         x->ro = mc->ro, x->rn = mc->rn, x->rm = mc->rm, x->bmark = mc->bmark;
+        x->cd = chunk_cd(bk, c);
     }
     MorphJob j = { bk, cms, tasks, n, nchunks, out_nv, part_first };
     kly_job_parallel_for(bk->jobs, nchunks, 1, morph_chunk, &j);
@@ -1720,7 +1809,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     }
 
     /* the body's capsules (hair rests on them, legs keep apart) */
-    bk->ncol = body_colliders(b, &ps, bk->vpart, bk->o_col, BAKE_COLLIDER_MAX);
+    bk->ncol = body_colliders(b, &ps, &bk->bparts, 0, NULL, bk->o_col, BAKE_COLLIDER_MAX);
 
     /* 5. parts */
     for (uint32_t i = 0; i < bk->parts.len; ++i) part_free(&bk->parts.data[i]);
@@ -1960,6 +2049,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     ms.dw = bk->s_dw, ms.dn = bk->s_dn, ms.in_s = bk->s_in_s, ms.in_r = bk->s_in_r, ms.fmark = bk->s_fmark;
     ms.fcross = bk->s_fcross, ms.ro = bk->s_ro, ms.rn = bk->s_rn, ms.rm = bk->s_rm, ms.bmark = bk->s_bmark;
     ms.part_of = bk->s_part_of;
+    ms.cd = chunk_cd(bk, 0);
     ms.om = &bk->o_morph, ms.oidx = &bk->o_midx, ms.opos = &bk->o_mpos, ms.onrm = &bk->o_mnrm;
     for (uint32_t v = 0; v < out_nv; ++v) ms.part_of[v] = UINT32_MAX;
     for (uint32_t pi = 0; pi < bk->parts.len; ++pi)
@@ -1977,6 +2067,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
                     kly_vec_push(&ms.creases, part_first[pi] + i);
         }
         if (ms.creases.len) ms.cg = crease_grid_create(b, bk->pw, bk->face_removed);
+        if (ms.cg) crease_rest(bk, &ms, part_first);
     }
     /* the targets in output order: expressions, their correctives (in-
      * betweens of turning shapes, combinations of pairs; driven by the

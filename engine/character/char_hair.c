@@ -344,21 +344,33 @@ static float weight_of(const CharBase *b, uint32_t v, int joint) {
     return w;
 }
 
-uint32_t body_colliders(const CharBase *b, const CharPose *ps, const uint8_t *vpart, KlyCharCollider *out, uint32_t cap) {
+/* Each group's vertices, ascending: the same vertices in the same order
+ * as a pass over all vertices selecting the group, so sums don't change. */
+#define FOR_PART_(g_, v_) for (uint32_t i_ = bp->start[g_], v_; i_ < bp->start[(g_) + 1] && ((v_ = bp->list[i_]), 1); ++i_)
+
+uint32_t body_colliders(const CharBase *b, const CharPose *ps, const BodyParts *bp, uint32_t parts, const KlyCharCollider *base,
+                        KlyCharCollider *out, uint32_t cap) {
     const KlyVec3 *J = ps->joint, *Lm = ps->land;
     float S = ps->scale;
     uint32_t n = 0;
+    /* with a base, a collider none of whose parts are in `parts` is the base's */
+#define KEEP_(mask_) (base && !(parts & (mask_)))
 #define ADD_(kind_, joint_, a_, b_, ra_, rb_)                                                                    \
     do {                                                                                                          \
         if (n < cap) out[n++] = (KlyCharCollider){ (kind_), (joint_), (a_), (b_), (ra_), (rb_) };                 \
     } while (0)
+#define COPY_()                                                                                                   \
+    do {                                                                                                          \
+        if (n < cap) out[n] = base[n], n++;                                                                       \
+    } while (0)
     /* head: a sphere through the skull (back and top, above the ears) */
-    {
+    if (KEEP_(GB(G_HEAD))) COPY_();
+    else {
         KlyVec3 hc = Lm[L_HEAD_CENTER];
         double sum = 0;
         uint32_t cnt = 0;
-        for (uint32_t v = 0; v < b->nv; ++v) {
-            if (vpart[v] != G_HEAD || ps->p[v].y < Lm[L_EAR_L].y || ps->p[v].z > Lm[L_BROW].z - 0.03f * S) continue;
+        FOR_PART_(G_HEAD, v) {
+            if (ps->p[v].y < Lm[L_EAR_L].y || ps->p[v].z > Lm[L_BROW].z - 0.03f * S) continue;
             sum += kly_v3_dist(ps->p[v], hc);
             cnt++;
         }
@@ -366,32 +378,37 @@ uint32_t body_colliders(const CharBase *b, const CharPose *ps, const uint8_t *vp
         ADD_(KLY_CHAR_COLLIDER_HAIR, J_HEAD, hc, hc, r, r);
     }
     /* neck */
-    {
+    if (KEEP_(GB(G_NECK))) COPY_();
+    else {
         Measure m = { { 0 } };
-        for (uint32_t v = 0; v < b->nv; ++v)
-            if (vpart[v] == G_NECK) measure_add(&m, ps->p[v], J[J_NECK], J[J_HEAD]);
+        FOR_PART_(G_NECK, v) measure_add(&m, ps->p[v], J[J_NECK], J[J_HEAD]);
         ADD_(KLY_CHAR_COLLIDER_HAIR, J_NECK, J[J_NECK], J[J_HEAD], measure_get(&m, 0, 0.05f * S), measure_get(&m, 1, 0.05f * S));
     }
     /* shoulders: from the base of the neck out to each shoulder joint, by
      * the skin above them */
     for (int s = 0; s < 2; ++s) {
+        if (KEEP_(GB(G_TORSO))) {
+            COPY_();
+            continue;
+        }
         int arm = s ? J_ARM_R : J_ARM_L;
         KlyVec3 a = kly_v3(0, J[arm].y, J[arm].z), c = J[arm];
         Measure m = { { 0 } };
-        for (uint32_t v = 0; v < b->nv; ++v) {
+        FOR_PART_(G_TORSO, v) {
             KlyVec3 p = ps->p[v];
-            if (vpart[v] != G_TORSO || p.y < c.y || (s ? p.x > 0 : p.x < 0) || fabsf(p.x) > fabsf(c.x)) continue;
+            if (p.y < c.y || (s ? p.x > 0 : p.x < 0) || fabsf(p.x) > fabsf(c.x)) continue;
             measure_add(&m, p, a, c);
         }
         ADD_(KLY_CHAR_COLLIDER_HAIR, J_SPINE2, a, c, measure_get(&m, 0, 0.06f * S), measure_get(&m, 1, 0.05f * S));
     }
     /* upper back: the spine from Spine1 to the neck, by the skin behind it */
-    {
+    if (KEEP_(GB(G_TORSO))) COPY_();
+    else {
         KlyVec3 a = J[J_SPINE1], c = J[J_NECK];
         Measure m = { { 0 } };
-        for (uint32_t v = 0; v < b->nv; ++v) {
+        FOR_PART_(G_TORSO, v) {
             KlyVec3 p = ps->p[v];
-            if (vpart[v] != G_TORSO || p.z > a.z || fabsf(p.x) > 0.06f * S || p.y < a.y || p.y > c.y) continue;
+            if (p.z > a.z || fabsf(p.x) > 0.06f * S || p.y < a.y || p.y > c.y) continue;
             measure_add(&m, p, a, c);
         }
         ADD_(KLY_CHAR_COLLIDER_HAIR, J_SPINE1, a, c, measure_get(&m, 0, 0.10f * S), measure_get(&m, 1, 0.08f * S));
@@ -402,10 +419,15 @@ uint32_t body_colliders(const CharBase *b, const CharPose *ps, const uint8_t *vp
         int o = s ? J_SIDE_OFFSET : 0, arm_part = s ? G_ARM_R : G_ARM_L, hand_part = s ? G_HAND_R : G_HAND_L;
         int segs[3][2] = { { J_ARM_L + o, J_FOREARM_L + o }, { J_FOREARM_L + o, J_HAND_L + o }, { J_HAND_L + o, J_MIDDLE1_L + o } };
         for (int g = 0; g < 3; ++g) {
+            int part = g < 2 ? arm_part : hand_part;
+            if (KEEP_(GB(part))) {
+                COPY_();
+                continue;
+            }
             KlyVec3 a = J[segs[g][0]], c = J[segs[g][1]];
             Measure m = { { 0 } };
-            for (uint32_t v = 0; v < b->nv; ++v)
-                if (vpart[v] == (g < 2 ? arm_part : hand_part) && weight_of(b, v, segs[g][0]) >= 0.5f) measure_add(&m, ps->p[v], a, c);
+            FOR_PART_(part, v)
+                if (weight_of(b, v, segs[g][0]) >= 0.5f) measure_add(&m, ps->p[v], a, c);
             ADD_(KLY_CHAR_COLLIDER_ARM, segs[g][0], a, c, measure_get(&m, 0, 0.04f * S), measure_get(&m, 1, 0.035f * S));
         }
     }
@@ -416,11 +438,12 @@ uint32_t body_colliders(const CharBase *b, const CharPose *ps, const uint8_t *vp
     for (int s = 0; s < 2; ++s) {
         int o = s ? J_LEG_OFFSET : 0, part = s ? G_LEG_R : G_LEG_L;
         int segs[2][2] = { { J_UPLEG_L + o, J_LEG_L + o }, { J_LEG_L + o, J_FOOT_L + o } };
+        if (KEEP_(GB(part))) continue;
         for (int g = 0; g < 2; ++g) {
             KlyVec3 a = J[segs[g][0]], c = J[segs[g][1]];
             Measure m = { { 0 } };
-            for (uint32_t v = 0; v < b->nv; ++v) {
-                if (vpart[v] != part || weight_of(b, v, segs[g][0]) < 0.5f) continue;
+            FOR_PART_(part, v) {
+                if (weight_of(b, v, segs[g][0]) < 0.5f) continue;
                 KlyVec3 p = ps->p[v];
                 float t = seg_t(p, a, c);
                 KlyVec3 q = kly_v3_lerp(a, c, t);
@@ -434,6 +457,11 @@ uint32_t body_colliders(const CharBase *b, const CharPose *ps, const uint8_t *vp
     /* at rest the legs touch: no end may reach past the mid-plane */
     for (int s = 0; s < 2; ++s) {
         int o = s ? J_LEG_OFFSET : 0;
+        if (KEEP_(GB(s ? G_LEG_R : G_LEG_L))) {
+            COPY_();
+            COPY_();
+            continue;
+        }
         int ends[3] = { J_UPLEG_L + o, J_LEG_L + o, J_FOOT_L + o };
         for (int g = 0; g < 2; ++g)
             for (int e = 0; e < 2; ++e) {
@@ -448,20 +476,40 @@ uint32_t body_colliders(const CharBase *b, const CharPose *ps, const uint8_t *vp
      * ankles, foot on foot) */
     for (int s = 0; s < 2; ++s) {
         int o = s ? J_LEG_OFFSET : 0, part = s ? G_FOOT_R : G_FOOT_L;
+        if (KEEP_(GB(part))) {
+            COPY_();
+            COPY_();
+            continue;
+        }
         KlyVec3 ankle = J[J_FOOT_L + o], toe = J[J_TOE_L + o];
         KlyVec3 tip = kly_v3_add(toe, kly_v3_scale(kly_v3_sub(toe, ankle), 0.33f));
         tip.y = toe.y;
         KlyVec3 ends[3] = { ankle, toe, tip };
         for (int g = 0; g < 2; ++g) {
             Measure m = { { 0 } };
-            for (uint32_t v = 0; v < b->nv; ++v)
-                if (vpart[v] == part && weight_of(b, v, g ? J_TOE_L + o : J_FOOT_L + o) >= 0.5f) measure_add(&m, ps->p[v], ends[g], ends[g + 1]);
+            FOR_PART_(part, v)
+                if (weight_of(b, v, g ? J_TOE_L + o : J_FOOT_L + o) >= 0.5f) measure_add(&m, ps->p[v], ends[g], ends[g + 1]);
             ADD_(KLY_CHAR_COLLIDER_LEG, g ? J_TOE_L + o : J_FOOT_L + o, ends[g], ends[g + 1], measure_get(&m, 0, 0.035f * S),
                  measure_get(&m, 1, 0.03f * S));
         }
     }
+#undef COPY_
 #undef ADD_
+#undef KEEP_
     return n;
+}
+#undef FOR_PART_
+
+void body_parts_build(const CharBase *b, const uint8_t *vpart, BodyParts *bp) {
+    memset(bp->start, 0, sizeof bp->start);
+    for (uint32_t v = 0; v < b->nv; ++v)
+        if (vpart[v] < G_COUNT) bp->start[vpart[v] + 1]++;
+    for (int g = 0; g < G_COUNT; ++g) bp->start[g + 1] += bp->start[g];
+    bp->list = kly_alloc(sizeof(uint32_t) * (bp->start[G_COUNT] + 1));
+    uint32_t fill[G_COUNT];
+    memcpy(fill, bp->start, sizeof fill);
+    for (uint32_t v = 0; v < b->nv; ++v)
+        if (vpart[v] < G_COUNT) bp->list[fill[vpart[v]]++] = v;
 }
 
 /* ---- bake-time evaluation ---- */

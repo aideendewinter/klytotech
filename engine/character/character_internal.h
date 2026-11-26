@@ -434,7 +434,27 @@ typedef struct MorphDisp {
 typedef struct CreaseGrid CreaseGrid;
 CreaseGrid *crease_grid_create(const CharBase *b, const KlyVec3 *p, const uint8_t *removed);
 void crease_grid_free(CreaseGrid *c);
-KlyVec3 crease_push(const CreaseGrid *cg, const CharPose *ps, const MorphDisp *md, const CharBind *bd, float gap0, KlyVec3 p);
+float crease_grid_extent(const CreaseGrid *cg); /* the largest quad's extent */
+uint32_t crease_grid_quads(const CreaseGrid *cg);
+/* One morph's displacement of the grid, and a thread's search scratch
+ * (begin, then pushes, then end): ring, the vertices with a normal delta
+ * (a superset of the moved ones, md->in_s). */
+typedef struct CreaseDisp CreaseDisp;
+/* push_vertex on the rest body (scratch: the thread's; path, optional, 4
+ * entries: the points it searched from). */
+KlyVec3 crease_push(CreaseDisp *scratch, const CreaseGrid *cg, const CharPose *ps, const CharBind *bd, float gap0, KlyVec3 p,
+                    KlyVec3 *path, uint32_t *npath);
+CreaseDisp *crease_disp_create(void);
+void crease_disp_free(CreaseDisp *cd);
+void crease_disp_begin(CreaseDisp *cd, const CreaseGrid *cg, const CharPose *ps, const MorphDisp *md, const uint32_t *ring,
+                       uint32_t nring);
+void crease_disp_end(CreaseDisp *cd);
+/* Whether anything the morph moves or reshades comes within reach of p
+ * (at rest or displaced; conservative). */
+bool crease_disp_near(const CreaseDisp *cd, KlyVec3 p, float reach);
+/* crease_push against the displaced body (the same result as the push
+ * against the rest grid with every triangle displaced). */
+KlyVec3 crease_push_disp(CreaseDisp *cd, const CharPose *ps, const MorphDisp *md, const CharBind *bd, float gap0, KlyVec3 p);
 
 /* ---- hair rig (char_hair.c) ---- */
 
@@ -481,8 +501,18 @@ bool hair_rig_build(const CharBase *b, const KlyCharHair *h, HairRig *out);
  * to parts (cards, tubes) skinned to joints from first_joint. */
 void hair_rig_eval(const HairRig *rig, const CharPose *ps, const KlyCharCollider *cols, uint32_t ncols, uint32_t first_joint,
                    HairJoint *joints, CharPartVec *parts);
-/* The body's colliders on a posed body; vpart: part per welded vertex. */
-uint32_t body_colliders(const CharBase *b, const CharPose *ps, const uint8_t *vpart, KlyCharCollider *out, uint32_t cap);
+/* The welded vertices of each body part (G_*), ascending. */
+typedef struct BodyParts {
+    uint32_t start[G_COUNT + 1];
+    uint32_t *list;
+} BodyParts;
+void body_parts_build(const CharBase *b, const uint8_t *vpart, BodyParts *bp);
+/* The body's colliders on a posed body. With base (the colliders of a
+ * body that differs from this one only on the parts in `parts`, GB bits,
+ * and has the same joints and landmarks), those measured on other parts
+ * are copied from it: the same values a full measure gives. */
+uint32_t body_colliders(const CharBase *b, const CharPose *ps, const BodyParts *bp, uint32_t parts, const KlyCharCollider *base,
+                        KlyCharCollider *out, uint32_t cap);
 void hair_texture(KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips);
 
 /* Parts made at bake time from the pose. */
