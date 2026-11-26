@@ -705,12 +705,27 @@ base is a two-level Catmull-Clark subdivision of a ring cage swept along the
 skeleton, fitted to a smooth-union field of round cones, ellipsoids and
 rounded boxes; every parameter's range ends are refitted on the same topology
 into sparse morph targets (with joint and landmark deltas), plus the 52
-ARKit-named expressions. `klyto-charbase` (`zig build charbase`) writes the
+ARKit-named expressions, each authored as FACS action units (region masks
+of compact support on the template, gated by the lip, lid and jaw labels)
+with a displacement per unit; lids turn about the eyeball and stop at the
+other lid, lips never cross each other. `klyto-charbase` (`zig build charbase`) writes the
 core and the separate anatomy file. A `KlyCharBaker` turns a `KlyCharacter`
 into vertex arrays with JOINTS_0/WEIGHTS_0, inverse binds, sparse morph
 targets, materials and RGBA8 textures; edits re-sum only the touched
 vertices and report what changed. Skin uses two material parameters
-(`KlyMaterialDesc.wrap`, `.toon`). Gates: anatomy only on adult bodies, and
+(`KlyMaterialDesc.wrap`, `.toon`). Long hair, locs, braids and ponytails
+are guide strands with a strand rig (bone chains under Head) and the
+geometry that follows them: alpha-tested cards with a procedural strand
+texture (coverage-preserving mips) for loose hair, tubes for braids and
+locs; short, curly and coily styles are shells. Bakes also measure the
+body's capsules (head, neck, shoulders, upper back for hair; thighs and
+shins for leg contact). In the runtime, after animation, crossed legs are
+turned apart at the hip or knee and the strands are simulated (verlet
+chains in world space with gravity, damping and a pull to the styled
+shape, against those capsules) in simulation ticks. Live shape morphs
+carry the bake's corrections: the legs' mid-plane contact, the turn of
+each clothing binding's frame, and the push-out against the displaced
+body where clothing sits in a crease. Gates: anatomy only on adult bodies, and
 anatomical detail only with project, player and character all allowing it.
 
 Bakes become animation data through `kly/char_anim.h` (skeleton with
