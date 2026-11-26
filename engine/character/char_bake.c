@@ -1214,6 +1214,12 @@ static void live_rig_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chu
         live_rig_target(j->bk, &j->bk->lrs[chunk], j->targets[i], &j->bk->lrig[i], j->strand_vn);
 }
 
+static void live_rigs(KlyCharBaker *bk, uint32_t strand_vn);
+static void live_rigs_job(void *arg) {
+    KlyCharBaker *bk = arg;
+    live_rigs(bk, bk->strand_vn);
+}
+
 /* Every live target's deltas (bk->lrig in target order, bk->lrig_of), on
  * the workers when there are some. strand_vn: the strand parts' vertices. */
 static void live_rigs(KlyCharBaker *bk, uint32_t strand_vn) {
@@ -2239,6 +2245,23 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     if (c.accessories.hearing_aids != KLY_CHAR_HEARING_NONE) parts_hearing_aids(&ps, c.accessories.hearing_aids, &bk->parts);
     if (nudity && c.anatomy.genitals == KLY_CHAR_GENITALS_PENIS)
         parts_genital(&ps, c.anatomy.genital_variant, c.anatomy.genital_size, &bk->parts);
+    /* with live shapes, on jobs while the parts are pushed out and the
+     * output is made: their strand rig and collider deltas (which read the
+     * body, its colliders and the strand parts, none of which change from
+     * here on) and the garment corrective's re-bake of the garments */
+    bool any_live = false;
+    for (uint32_t t = 0; t < bk->ntt; ++t) any_live = any_live || bk->live[t];
+    bk->strand_vn = 0;
+    for (uint32_t k = 0; k < bk->strand_part_count; ++k) bk->strand_vn += bk->parts.data[bk->strand_part_first + k].p.len;
+    kly_free(bk->lrig_of);
+    bk->lrig_of = NULL;
+    bk->lrig_count = 0;
+    bk->lp_valid = false;
+    KlyJobCounter lpc = { 0 }, lrc = { 0 };
+    if (any_live && bk->jobs) {
+        kly_job_submit(bk->jobs, live_rigs_job, bk, KLY_JOB_HIGH, &lrc);
+        kly_job_submit(bk->jobs, live_push_job, bk, KLY_JOB_HIGH, &lpc);
+    }
     /* bound parts stay outside the body */
     attach_push_out(&bk->parts, &ps, bk->face_removed, &bk->push, bk->jobs);
 
@@ -2391,8 +2414,6 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     ms.cd = chunk_cd(bk, 0);
     ms.om = &bk->o_morph, ms.oidx = &bk->o_midx, ms.opos = &bk->o_mpos, ms.onrm = &bk->o_mnrm, ms.otarget = &bk->morph_target;
     ms_begin(bk, &ms, part_first, out_nv);
-    bool any_live = false;
-    for (uint32_t t = 0; t < bk->ntt; ++t) any_live = any_live || bk->live[t];
     /* an interactive bake leaves the live shapes' crease corrections to
      * kly_char_baker_refine */
     bk->pending = false;
@@ -2429,19 +2450,11 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
             kly_vec_push(&bk->morph_target, t);
             kly_vec_push(&tasks, (MorphTask){ t, -1, KLY_CHAR_MORPH_SHAPE, bk->wl[t], { -1, -1 } });
         }
-    /* the live shapes' strand rig and colliders, before their morphs (which
-     * carry the strand vertices' part) */
+    /* the live shapes' strand rig and colliders (on their job since the
+     * push-out), before their morphs (which carry the strand vertices' part) */
     bk->strand_v0 = bk->strand_part_count ? part_first[bk->strand_part_first] : 0;
-    bk->strand_vn = 0;
-    for (uint32_t k = 0; k < bk->strand_part_count; ++k) bk->strand_vn += bk->parts.data[bk->strand_part_first + k].p.len;
-    kly_free(bk->lrig_of);
-    bk->lrig_of = NULL;
-    bk->lrig_count = 0;
-    /* the corrective's re-bake of the garments meanwhile */
-    KlyJobCounter lpc = { 0 };
-    bk->lp_valid = false;
-    if (any_live && bk->jobs) kly_job_submit(bk->jobs, live_push_job, bk, KLY_JOB_HIGH, &lpc);
-    if (any_live) live_rigs(bk, bk->strand_vn);
+    if (any_live && bk->jobs) kly_job_wait(bk->jobs, &lrc);
+    else if (any_live) live_rigs(bk, bk->strand_vn);
     build_morphs(bk, &ms, tasks.data, tasks.len, part_first, out_nv);
     kly_vec_free(&tasks);
     if (any_live && bk->jobs) kly_job_wait(bk->jobs, &lpc);
