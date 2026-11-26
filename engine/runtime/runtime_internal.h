@@ -26,6 +26,7 @@
 #define RT_GAME_MODULE_BASE 1000u
 
 #define RT_CHUNK_RUNTIME KLY_SAVE_FOURCC('R', 'N', 'T', 'M')
+#define RT_CHUNK_CHARACTERS KLY_SAVE_FOURCC('C', 'H', 'R', 'S') /* characters' simulation state (hair) */
 
 typedef KlyVec(KlyZoneKey) RtKeyVec;
 
@@ -366,6 +367,9 @@ void rt_char_schedule(KlyRuntime *rt);
 bool rt_char_cook_base(KlyRuntime *rt);
 /* A character asset was re-cooked (hot reload). */
 void rt_char_asset_cooked(KlyRuntime *rt, uint64_t guid);
+/* After a load, like a loading screen: every character bakes and is
+ * applied now, so the next tick starts with the saved hair state on it. */
+void rt_char_after_load(KlyRuntime *rt);
 void rt_physics_ensure(KlyRuntime *rt, RtWorld *rw, KlyIVec3 origin_hint);
 void rt_physics_register_zone(KlyRuntime *rt, RtWorld *rw, KlyEntity zone_entity, KlyIVec3 anchor);
 void rt_assign_worlds(KlyRuntime *rt);
@@ -438,6 +442,13 @@ void rt_digest_compute(KlyRuntime *rt, uint32_t flags, KlyStateDigest *out);
 void rt_session_tick(KlyRuntime *rt);   /* after a tick: record / verify */
 void rt_session_free(KlyRuntime *rt);
 void rt_session_mark_settle(KlyRuntime *rt); /* a save settled streaming after this tick */
+/* The character base became visible to the simulation at this tick (the
+ * stand-ins' switch to real bakes): recorded once per recording. */
+void rt_session_mark_char_base(KlyRuntime *rt);
+bool rt_session_recording(const KlyRuntime *rt);
+/* Replaying a session that records when the character base became
+ * visible: true, with that tick in *tick (UINT64_MAX: never). */
+bool rt_session_char_base_tick(const KlyRuntime *rt, uint64_t *tick);
 
 
 static inline int rt_key_cmp(const void *a, const void *b) {

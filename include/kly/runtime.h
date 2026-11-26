@@ -556,12 +556,14 @@ void kly_runtime_view_clear(KlyRuntime *rt, uint32_t view);
  * nothing, so the eye never looks out from inside the head.
  * KLY_VIEW_BODY_HEADLESS draws the body without the head and what rides
  * on it (hair, eyes, teeth, glasses, hearing aids: every triangle skinned
- * mostly to the bone named "Head" or below it); KLY_VIEW_BODY_SHADOW makes
+ * mostly to the bone named "Head" or below it, except bones below it whose
+ * segment hangs lower than the neck at rest: long hair past the shoulders
+ * stays); KLY_VIEW_BODY_SHADOW makes
  * the whole body cast its shadow without being seen. Both: the headless
  * body is seen and the whole body's shadow (head included) is cast.
  * Portal views of the same frame still see the whole body when either is
- * set. Presentation only (not saved). The setting survives
- * kly_runtime_view_clear. */
+ * set. The setting is part of the view's state in save games (the
+ * runtime chunk) and survives kly_runtime_view_clear. */
 enum { KLY_VIEW_BODY_HEADLESS = 1u << 0, KLY_VIEW_BODY_SHADOW = 1u << 1 };
 void kly_runtime_view_set_body(KlyRuntime *rt, uint32_t view, uint32_t flags);
 uint32_t kly_runtime_view_body(const KlyRuntime *rt, uint32_t view);
