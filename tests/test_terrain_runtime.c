@@ -428,3 +428,111 @@ KLY_TEST(terrain_runtime_windowed_display_settings) {
     kly_window_destroy(w);
     kly_platform_destroy(p);
 }
+
+/* ---- a lost display, reconnected in the same process ----
+ * A child of its own process group starts a private Xvfb, presents the
+ * runtime into a window there and kills the server: the platform reports
+ * the loss, the runtime lets the window go (kly_runtime_set_window NULL),
+ * the platform reconnects once a new Xvfb serves the same display, and the
+ * runtime presents into a new window, with no validation errors. */
+#if defined(__linux__)
+#include "kly/rhi.h"
+#include "xvfb_fixture.h"
+
+#include <execinfo.h>
+static int g_step;
+static void crash_trace(int sig) {
+    void *frames[64];
+    int n = backtrace(frames, 64);
+    fprintf(stderr, "    reconnect: signal %d after step %d\n", sig, g_step);
+    backtrace_symbols_fd(frames, n, 2);
+    _exit(120);
+}
+#define STEP(n) (g_step = (n))
+
+static int reconnect_child(void) {
+    signal(SIGSEGV, crash_trace);
+    signal(SIGABRT, crash_trace);
+    signal(SIGBUS, crash_trace);
+    setpgid(0, 0);
+    char display[32];
+    bool missing = false;
+    pid_t server = xvfb_start(NULL, display, sizeof display, &missing);
+    if (server < 0) return missing ? 100 : 101;
+    setenv("DISPLAY", display, 1);
+    unsetenv("WAYLAND_DISPLAY");
+    KlyPlatform *p = kly_platform_create(&(KlyPlatformDesc){ .app_name = "kly-test-reconnect" });
+    if (!p || strcmp(kly_platform_video_driver(p), "x11") != 0) return 3;
+    KlyWindowDesc wd = { .title = "reconnect", .width = 160, .height = 120, .vulkan = true };
+    KlyWindow *w = kly_window_create(p, &wd);
+    if (!w) return 4;
+    char root[512];
+    terrain_project(rf_dir("terrain-rt-reconnect", root, sizeof root));
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .renderer = true, .window = w });
+    if (!rt) return 5;
+    if (!kly_runtime_renderer(rt) || !kly_runtime_render_stats(rt).swapchain) return 102; /* can't present: skip */
+    if (!kly_runtime_spawn_player(rt, &(KlyPlayerDesc){ .world = "Outdoors", .pos = { 32, 20, 32 }, .no_body = true })) return 6;
+    kly_runtime_settle(rt, 0);
+    if (present_frames(p, rt, 3) < 2) return 7;
+    uint32_t before = kly_runtime_render_stats(rt).presented;
+    STEP(1);
+    xvfb_kill(server);
+    bool quit = false;
+    for (int i = 0; i < 200 && !quit; ++i) {
+        kly_platform_pump(p);
+        KlyEvent ev;
+        while (kly_platform_poll_event(p, &ev)) quit |= ev.type == KLY_EVENT_QUIT;
+        kly_runtime_present(rt); /* fails once the surface is gone; no crash */
+        if (!quit) usleep(10000);
+    }
+    STEP(2);
+    if (!quit || !kly_platform_display_lost(p)) return 8;
+    if (!kly_runtime_set_window(rt, NULL) || kly_runtime_render_stats(rt).swapchain) return 9;
+    STEP(3);
+    kly_window_destroy(w);
+    STEP(4);
+    uint64_t tick = kly_runtime_tick_index(rt);
+    pid_t server2 = xvfb_start(display, display, sizeof display, NULL);
+    if (server2 < 0) return 10;
+    bool back = false;
+    for (int i = 0; i < 50 && !back; ++i) {
+        back = kly_platform_reconnect(p);
+        if (!back) usleep(20000);
+    }
+    STEP(5);
+    int rc = back ? 0 : 11;
+    KlyWindow *w2 = rc ? NULL : kly_window_create(p, &wd);
+    if (!rc && !w2) rc = 12;
+    if (!rc && !kly_runtime_set_window(rt, w2)) rc = 13;
+    if (!rc && kly_runtime_tick_index(rt) != tick) rc = 14; /* the game was paused, not restarted */
+    STEP(6);
+    if (!rc && present_frames(p, rt, 4) < 3) rc = 15;
+    STEP(7);
+    if (!rc && kly_runtime_render_stats(rt).presented < before + 3) rc = 16;
+    if (!rc && kly_rhi_validation_errors(kly_runtime_rhi(rt)) != 0) rc = 17;
+    if (rc) fprintf(stderr, "    reconnect: failed at step %d\n", rc);
+    kly_runtime_destroy(rt);
+    kly_window_destroy(w2);
+    kly_platform_destroy(p);
+    xvfb_kill(server2);
+    return rc;
+}
+
+KLY_TEST(terrain_runtime_windowed_reconnects_after_a_lost_display) {
+    if (!windowed_requested()) return;
+    pid_t child = fork();
+    KLY_REQUIRE(child >= 0);
+    if (child == 0) _exit(reconnect_child());
+    int status = 0;
+    waitpid(child, &status, 0);
+    kill(-child, SIGKILL); /* servers a failed run left behind */
+    int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    if (WIFSIGNALED(status)) fprintf(stderr, "    reconnect: child killed by signal %d\n", WTERMSIG(status));
+    if (code == 100 || code == 102) {
+        window_skip(__FILE__, __LINE__, code == 100 ? "Xvfb not found" : "no Vulkan device that presents to the window");
+        return;
+    }
+    KLY_EXPECT_EQ_INT(code, 0);
+}
+#endif

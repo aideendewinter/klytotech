@@ -8,11 +8,15 @@
 #include <SDL3/SDL_vulkan.h>
 
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #if defined(__linux__) || defined(__FreeBSD__)
 #include <dlfcn.h>
+#include <stddef.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 #define KLY_X11_GUARD 1
 #else
@@ -45,6 +49,8 @@ struct KlyPlatform {
     uint32_t head;
     KlyVec(OpenPad) pads;
     bool lost_reported; /* KLY_EVENT_QUIT queued for a lost display */
+    bool video_down;    /* kly_platform_reconnect: SDL video quit, not initialised again yet */
+    char driver[32];    /* the video driver: a reconnect takes the same one */
 };
 
 struct KlyWindow {
@@ -74,12 +80,13 @@ static bool g_platform_live;
  * away (WSLg's compositor crashing, an X server restart) ended the process.
  * With libX11 1.7+ both the IO error handler and the per-display exit
  * handler can return instead: Xlib marks the display dead, later calls on
- * it fail and Vulkan's WSI reports the surface lost. Xlib's state is not
- * fit for more requests though (they overrun its buffers), so from then on
- * the platform keeps SDL away from the display: no event pumping, no
- * window changes, and windows and SDL's video state are abandoned rather
- * than torn down. It reports kly_platform_display_lost and a
- * KLY_EVENT_QUIT. */
+ * it fail and Vulkan's WSI reports the surface lost. Xlib then refuses
+ * requests that don't fit its (never flushed) 16 KiB buffer, so from then
+ * on the platform keeps SDL away from the display while running (no event
+ * pumping, no window changes), and lets only teardown through: destroying
+ * a window, the platform, or kly_platform_reconnect (SDL's video
+ * subsystem quit, which closes the dead display, and initialised again on
+ * DISPLAY). It reports kly_platform_display_lost and a KLY_EVENT_QUIT. */
 static _Atomic bool g_display_lost;
 #define DISPLAY_LOST() atomic_load(&g_display_lost)
 
@@ -92,20 +99,102 @@ static void *g_guarded_display;
 static XSetIoErrorFn g_set_io_error;
 static XIoErrorFn g_prev_io_error;
 
+/* SDL keeps a second connection (its request display, for wakeups) that
+ * nothing here can name, and closing it after a loss would take Xlib's
+ * default exit. SDL calls Xlib through function pointers linked into this
+ * binary (static SDL), so its XCloseDisplay is wrapped to guard whatever it
+ * closes. Weak: without them (a shared SDL) closing after a loss may still
+ * exit, and kly_platform_reconnect says so. */
+typedef int (*XCloseFn)(void *display);
+extern XCloseFn X11_XCloseDisplay __attribute__((weak));
+static XCloseFn g_real_close;
+
+/* Xlib's Display up to its output buffer (Xlibint.h's struct _XDisplay,
+ * whose layout is ABI: extensions built against it use these fields
+ * through Xlib's request macros). */
+typedef struct XDisplayHead {
+    void *ext_data, *free_funcs;
+    int fd, conn_checker, proto_major_version, proto_minor_version;
+    char *vendor;
+    unsigned long resource_base, resource_mask, resource_id;
+    int resource_shift;
+    void *resource_alloc;
+    int byte_order, bitmap_unit, bitmap_pad, bitmap_bit_order, nformats;
+    void *pixmap_format;
+    int vnumber, release;
+    void *head, *tail;
+    int qlen;
+    unsigned long last_request_read, request;
+    char *last_req, *buffer, *bufptr, *bufmax;
+} XDisplayHead;
+
+/* Displays that lost their connection (at most a few: SDL's two). */
+static void *g_dead[4];
+
+/* A dead display never sends, so its 16 KiB request buffer only fills:
+ * past that Xlib's request macros hand SDL a NULL request and it writes
+ * through it. Emptied before every teardown step; nothing in it would
+ * ever reach a server. */
+static void dead_buffers_empty(void) {
+    for (int i = 0; i < 4; i++) {
+        XDisplayHead *d = g_dead[i];
+        if (!d || !d->buffer || d->bufmax <= d->buffer || d->bufptr < d->buffer || d->bufptr > d->bufmax) continue;
+        if (d->last_req >= d->buffer && d->last_req < d->bufmax) d->last_req = d->buffer;
+        d->bufptr = d->buffer;
+    }
+}
+
+static void dead_note(void *display) {
+    for (int i = 0; i < 4; i++)
+        if (g_dead[i] == display) return;
+    for (int i = 0; i < 4; i++)
+        if (!g_dead[i]) {
+            g_dead[i] = display;
+            return;
+        }
+}
+
 static void display_lost(void) {
     if (!atomic_exchange(&g_display_lost, true))
         kly_log_error("platform: the X server connection was lost; windows can no longer present");
 }
 
 static int x11_io_error(void *display) {
+    dead_note(display);
     display_lost();
     return 0;
 }
 
 static void x11_io_exit(void *display, void *user) {
-    (void)display;
     (void)user;
+    dead_note(display);
     display_lost();
+}
+
+static int close_guarded(void *display) {
+    void *lib = dlopen("libX11.so.6", RTLD_NOW | RTLD_NOLOAD); /* looked up each time: SDL reloads it */
+    void *sym = lib ? dlsym(lib, "XSetIOErrorExitHandler") : NULL;
+    if (sym) {
+        XSetIoExitFn set_exit;
+        memcpy(&set_exit, &sym, sizeof set_exit);
+        set_exit(display, x11_io_exit, NULL);
+    }
+    if (lib) dlclose(lib);
+    dead_buffers_empty();
+    int r = g_real_close(display);
+    for (int i = 0; i < 4; i++)
+        if (g_dead[i] == display) g_dead[i] = NULL; /* freed */
+    return r;
+}
+
+/* After SDL's X11 video started (it loads its Xlib pointers then). */
+static bool hook_close(void) {
+    if (!&X11_XCloseDisplay || !X11_XCloseDisplay) return false;
+    if (X11_XCloseDisplay != close_guarded) {
+        g_real_close = X11_XCloseDisplay;
+        X11_XCloseDisplay = close_guarded;
+    }
+    return true;
 }
 
 static void guard_x11(SDL_Window *sdl) {
@@ -120,6 +209,7 @@ static void guard_x11(SDL_Window *sdl) {
         XSetIoExitFn set_exit;
         memcpy(&set_exit, &set_exit_sym, sizeof set_exit);
         set_exit(dpy, x11_io_exit, NULL);
+        hook_close();
         if (!g_set_io_error) {
             memcpy(&g_set_io_error, &set_error_sym, sizeof g_set_io_error);
             g_prev_io_error = g_set_io_error(x11_io_error);
@@ -140,6 +230,39 @@ static void unguard_x11(void) {
     g_guarded_display = NULL;
 }
 
+/* After SDL's video quit (the dead display closed): a new connection
+ * starts out live. */
+static void display_reset(void) {
+    unguard_x11();
+    memset(g_dead, 0, sizeof g_dead); /* closed with SDL's video */
+    atomic_store(&g_display_lost, false);
+}
+
+/* Whether a local display (DISPLAY = ":N") has a server listening, asked
+ * without Xlib: with none, xcb falls back to TCP on localhost, which can
+ * take minutes to fail. Other displays are left to Xlib (true). */
+static bool x11_display_answers(void) {
+    const char *d = getenv("DISPLAY");
+    if (!d || d[0] != ':') return true;
+    int n = atoi(d + 1);
+    char path[64];
+    snprintf(path, sizeof path, "/tmp/.X11-unix/X%d", n);
+    for (int abstract = 1; abstract >= 0; abstract--) {
+        int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd < 0) return true;
+        struct sockaddr_un a;
+        memset(&a, 0, sizeof a);
+        a.sun_family = AF_UNIX;
+        size_t len = strlen(path);
+        memcpy(a.sun_path + abstract, path, len); /* abstract: a leading NUL */
+        socklen_t al = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + abstract + len);
+        bool ok = connect(fd, (struct sockaddr *)&a, al) == 0;
+        close(fd);
+        if (ok) return true;
+    }
+    return false;
+}
+
 /* WSLg (WSL2's Weston + Xwayland, shown through an RDP client): a window
  * switched to full screen through _NET_WM_STATE takes the compositor down
  * (Weston's RDP rail shell crashes recreating the window), and the X
@@ -156,15 +279,16 @@ static bool fullscreen_emulated(void) {
     return wslg_x && wsl && wsl[0] && wl && wl[0] && access("/mnt/wslg", F_OK) == 0;
 }
 #else
+static void dead_buffers_empty(void) {}
+static bool hook_close(void) { return true; }
+static bool x11_display_answers(void) { return true; }
 static void guard_x11(SDL_Window *sdl) { (void)sdl; }
 static void unguard_x11(void) {}
+static void display_reset(void) {}
 static bool fullscreen_emulated(void) { return false; }
 #endif
 
-bool kly_platform_display_lost(const KlyPlatform *p) {
-    (void)p;
-    return atomic_load(&g_display_lost);
-}
+bool kly_platform_display_lost(const KlyPlatform *p) { return atomic_load(&g_display_lost) || p->video_down; }
 
 /* ---- platform ---- */
 
@@ -190,6 +314,7 @@ KlyPlatform *kly_platform_create(const KlyPlatformDesc *desc) {
     }
     KlyPlatform *p = KLY_NEW(KlyPlatform);
     p->headless = d.headless;
+    snprintf(p->driver, sizeof p->driver, "%s", SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "");
     g_platform_live = true;
     kly_log_info("platform: SDL %d.%d.%d, video driver %s", SDL_VERSIONNUM_MAJOR(SDL_GetVersion()),
                  SDL_VERSIONNUM_MINOR(SDL_GetVersion()), SDL_VERSIONNUM_MICRO(SDL_GetVersion()),
@@ -203,13 +328,40 @@ void kly_platform_destroy(KlyPlatform *p) {
     kly_vec_free(&p->pads);
     kly_vec_free(&p->queue);
     if (p->vulkan_loaded) SDL_Vulkan_UnloadLibrary();
+    bool lost = DISPLAY_LOST();
     unguard_x11();
-    if (DISPLAY_LOST()) SDL_QuitSubSystem(SDL_INIT_GAMEPAD | SDL_INIT_AUDIO); /* video stays: it would close the dead display */
-    else SDL_Quit();
+    if (lost) dead_buffers_empty();
+    SDL_Quit(); /* after a loss too: closing the dead display is safe (see "a lost X connection") */
+    if (lost) display_reset();
     kly_free(p);
     g_platform_live = false;
-    /* After a loss SDL's video state (and the dead display) stays behind,
-     * so a later platform in this process starts out lost too. */
+}
+
+bool kly_platform_reconnect(KlyPlatform *p) {
+    if (!DISPLAY_LOST() && !p->video_down) return true;
+    if (!p->video_down) {
+        if (!hook_close())
+            kly_log_warn("platform: SDL's Xlib calls can't be guarded; closing the lost display may exit");
+        /* SDL's video quit destroys windows still open (callers destroy
+         * theirs first), closes the dead display and unloads its Vulkan
+         * loader reference (the RHI links its own, so instances survive). */
+        if (p->vulkan_loaded) SDL_Vulkan_UnloadLibrary();
+        p->vulkan_loaded = false;
+        dead_buffers_empty();
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        display_reset();
+        p->video_down = true;
+    }
+    /* the same driver (no falling back to another backend while X is away) */
+    if (p->driver[0]) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, p->driver);
+    if ((strcmp(p->driver, "x11") == 0 && !x11_display_answers()) || !SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+        kly_log_debug("platform: no display to reconnect to yet: %s", SDL_GetError());
+        return false;
+    }
+    p->video_down = false;
+    p->lost_reported = false;
+    kly_log_info("platform: reconnected, video driver %s", SDL_GetCurrentVideoDriver());
+    return true;
 }
 
 bool kly_platform_headless(const KlyPlatform *p) { return p->headless; }
@@ -395,7 +547,7 @@ static void translate(KlyPlatform *p, const SDL_Event *e) {
 
 void kly_platform_pump(KlyPlatform *p) {
     SDL_Event e;
-    while (!DISPLAY_LOST() && SDL_PollEvent(&e)) translate(p, &e);
+    while (!DISPLAY_LOST() && !p->video_down && SDL_PollEvent(&e)) translate(p, &e);
     if (atomic_load(&g_display_lost) && !p->lost_reported) {
         p->lost_reported = true;
         kly_platform_push_event(p, &(KlyEvent){ .type = KLY_EVENT_QUIT });
@@ -458,6 +610,10 @@ static bool apply_mode(KlyWindow *w, KlyWindowMode mode) {
 }
 
 KlyWindow *kly_window_create(KlyPlatform *p, const KlyWindowDesc *desc) {
+    if (DISPLAY_LOST() || p->video_down) {
+        kly_log_error("platform: no window while the display is lost (kly_platform_reconnect first)");
+        return NULL;
+    }
     KlyWindowDesc d = desc ? *desc : (KlyWindowDesc){ 0 };
     if (d.width <= 0) d.width = 1280;
     if (d.height <= 0) d.height = 720;
@@ -482,7 +638,8 @@ KlyWindow *kly_window_create(KlyPlatform *p, const KlyWindowDesc *desc) {
 
 void kly_window_destroy(KlyWindow *w) {
     if (!w) return;
-    if (!DISPLAY_LOST()) SDL_DestroyWindow(w->sdl); /* else abandoned (see "a lost X connection") */
+    if (DISPLAY_LOST()) dead_buffers_empty();
+    SDL_DestroyWindow(w->sdl); /* after a loss too: requests Xlib drops (see "a lost X connection") */
     kly_free(w);
 }
 
