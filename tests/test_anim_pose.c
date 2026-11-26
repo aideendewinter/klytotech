@@ -933,6 +933,40 @@ KLY_TEST(anim_shape_key_vertex_group_mask) {
     kly_anim_mesh_destroy(m);
 }
 
+/* Driven (corrective) targets: a combination shape weighted by the product
+ * of two targets' weights, an in-between hat peaking at 0.5; channels and
+ * passed weights don't drive them. */
+KLY_TEST(anim_mesh_driven_targets) {
+    KlyVec3 pos[1] = { { 0, 0, 0 } };
+    uint32_t idx[3] = { 0, 0, 0 };
+    KlyVec3 dx[1] = { { 1, 0, 0 } }, dy[1] = { { 0, 1, 0 } }, dz[1] = { { 0, 0, 1 } }, dh[1] = { { 0, 0, 10 } };
+    KlyMorphTargetDesc mt[4] = {
+        { .name = "a", .positions = dx, .relative_to = -1 },
+        { .name = "b", .positions = dy, .relative_to = -1 },
+        { .name = "a_b", .positions = dz, .relative_to = -1, .driver_count = 2, .drivers = { { 0, 0, 0, 0 }, { 1, 0, 0, 0 } } },
+        { .name = "a_half", .positions = dh, .relative_to = -1, .driver_count = 1, .drivers = { { 0, 0, 0.5f, 1 } } },
+    };
+    KlyAnimMeshDesc d = { .name = "pt", .id = 2, .geometry = { .positions = pos, .vertex_count = 1, .indices = idx, .index_count = 3 },
+                          .morphs = mt, .morph_count = 4 };
+    KlyAnimMesh *m = kly_anim_mesh_create(&d);
+    KLY_REQUIRE(m != NULL);
+    static const float cases[][3] = { { 0.5f, 0.5f, 0.25f * 1 + 1.0f * 10 }, { 1, 0.5f, 0.5f }, { 0.25f, 1, 0.25f + 0.5f * 10 }, { 0, 1, 0 } };
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(cases); ++i) {
+        float w[4] = { cases[i][0], cases[i][1], 7.0f, 7.0f }, r[4];
+        KlyVec3 out[1];
+        kly_anim_deform(m, w, NULL, KLY_SKINNING_LINEAR, &(KlyDeformOut){ out, NULL, NULL });
+        KLY_EXPECT_NEAR(out[0].z, cases[i][2], 1e-5);
+        kly_anim_mesh_resolve_weights(m, w, r);
+        KLY_EXPECT_NEAR(r[2], cases[i][0] * cases[i][1], 1e-6);
+    }
+    /* a driver that is itself driven, or out of range, is rejected */
+    mt[3].drivers[0].target = 2;
+    KLY_EXPECT(kly_anim_mesh_create(&d) == NULL);
+    mt[3].drivers[0].target = 9;
+    KLY_EXPECT(kly_anim_mesh_create(&d) == NULL);
+    kly_anim_mesh_destroy(m);
+}
+
 /* ---- verlet chains (kly/anim_chain.h) ---- */
 
 KLY_TEST(anim_chain_hangs_and_collides) {

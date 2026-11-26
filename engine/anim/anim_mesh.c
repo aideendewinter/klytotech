@@ -445,6 +445,18 @@ KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc) {
             kly_log_error("anim: mesh %s: bad morph target %u", desc->name ? desc->name : "", t);
             return NULL;
         }
+        bool bad_driver = d->driver_count > KLY_MORPH_MAX_DRIVERS;
+        for (uint32_t k = 0; k < d->driver_count && !bad_driver; k++) {
+            const KlyMorphDriver *dr = &d->drivers[k];
+            int32_t p = dr->target;
+            bad_driver = p < 0 || p >= (int32_t)desc->morph_count || p == (int32_t)t || desc->morphs[p].driver_count ||
+                         !isfinite(dr->lo) || !isfinite(dr->peak) || !isfinite(dr->hi) ||
+                         (dr->peak != 0.0f && !(dr->lo < dr->peak && dr->peak < (dr->hi > 0.0f ? dr->hi : 1.0f)));
+        }
+        if (bad_driver) {
+            kly_log_error("anim: mesh %s: morph %s has bad drivers", desc->name ? desc->name : "", d->name ? d->name : "");
+            return NULL;
+        }
         for (uint32_t i = 0; d->indices && i < d->count; i++)
             if (d->indices[i] >= vc) {
                 kly_log_error("anim: mesh %s: morph %s index out of range", desc->name ? desc->name : "", d->name);
@@ -561,6 +573,8 @@ KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc) {
         if (mt->slider_min == 0 && mt->slider_max == 0) mt->slider_max = 1.0f;
         mt->default_weight = d->default_weight;
         mt->relative_to = d->relative_to;
+        mt->driver_count = d->driver_count;
+        for (uint32_t k = 0; k < d->driver_count; k++) mt->drivers[k] = d->drivers[k];
         mt->count = n;
         uint32_t *idx = KLY_NEW_ARRAY(uint32_t, n ? n : 1);
         KlyVec3 *op = KLY_NEW_ARRAY(KlyVec3, n ? n : 1);
@@ -705,12 +719,32 @@ static float clamp_weight(const KlyMorphTarget *t, float w) {
     return w < t->slider_min ? t->slider_min : w > t->slider_max ? t->slider_max : w;
 }
 
+void kly_anim_mesh_resolve_weights(const KlyAnimMesh *m, const float *weights, float *out) {
+    bool driven = false;
+    for (uint32_t t = 0; t < m->morph_count; t++) {
+        out[t] = clamp_weight(&m->morphs[t], weights ? weights[t] : m->morphs[t].default_weight);
+        driven = driven || m->morphs[t].driver_count;
+    }
+    if (!driven) return;
+    for (uint32_t t = 0; t < m->morph_count; t++) {
+        const KlyMorphTarget *mt = &m->morphs[t];
+        if (!mt->driver_count) continue;
+        float w = 1.0f;
+        for (uint32_t k = 0; k < mt->driver_count; k++) {
+            const KlyMorphDriver *dr = &mt->drivers[k];
+            float x = out[dr->target], hi = dr->hi > 0.0f ? dr->hi : 1.0f;
+            if (dr->peak != 0.0f) x = x <= dr->lo || x >= hi ? 0.0f : x < dr->peak ? (x - dr->lo) / (dr->peak - dr->lo) : (hi - x) / (hi - dr->peak);
+            w *= x;
+        }
+        out[t] = w;
+    }
+}
+
 void kly_anim_deform(const KlyAnimMesh *m, const float *weights, const KlyMat4 *palette, KlySkinningMode mode,
                      const KlyDeformOut *out) {
     float wbuf[64];
     float *w = m->morph_count <= 64 ? wbuf : (float *)kly_alloc(sizeof(float) * m->morph_count);
-    for (uint32_t t = 0; t < m->morph_count; t++)
-        w[t] = clamp_weight(&m->morphs[t], weights ? weights[t] : m->morphs[t].default_weight);
+    kly_anim_mesh_resolve_weights(m, weights, w);
     KlyDualQuat *dqs = NULL;
     uint32_t jc = KLY_MAX(m->joint_count, 1u);
     if (palette && mode == KLY_SKINNING_DUAL_QUATERNION) {
@@ -775,11 +809,11 @@ void kly_anim_deform(const KlyAnimMesh *m, const float *weights, const KlyMat4 *
 }
 
 KlyAabb kly_anim_deformed_bounds(const KlyAnimMesh *m, const float *weights, const KlyMat4 *palette) {
-    float grow = 0.0f;
-    for (uint32_t t = 0; t < m->morph_count; t++) {
-        float w = clamp_weight(&m->morphs[t], weights ? weights[t] : m->morphs[t].default_weight);
-        grow += fabsf(w) * m->morphs[t].max_offset;
-    }
+    float grow = 0.0f, wbuf[64];
+    float *w = m->morph_count <= 64 ? wbuf : (float *)kly_alloc(sizeof(float) * m->morph_count);
+    kly_anim_mesh_resolve_weights(m, weights, w);
+    for (uint32_t t = 0; t < m->morph_count; t++) grow += fabsf(w[t]) * m->morphs[t].max_offset;
+    if (w != wbuf) kly_free(w);
     KlyAabb out = kly_aabb_empty();
     uint32_t jc = KLY_MAX(m->joint_count, 1u);
     for (uint32_t j = 0; j < jc; j++) {
