@@ -22,10 +22,13 @@ KLY_TEST(example_matches_its_generator) {
     RfNameList want = { 0 }, have = { 0 };
     rf_list_files(out, "", &want);
     rf_list_files(src, "", &have);
+    /* the shipped shader cache is compiled with slangc: without one the
+     * generator leaves it out (and the committed one isn't checked) */
+    bool shaders = kly_shader_graph_slangc_available();
     uint32_t i = 0, j = 0, differ = 0;
     while (i < want.len || j < have.len) {
         /* the game module's sources (src/) are written by hand, not generated */
-        if (j < have.len && strncmp(have.data[j], "src/", 4) == 0) {
+        if (j < have.len && (strncmp(have.data[j], "src/", 4) == 0 || (!shaders && strncmp(have.data[j], "shaders/compiled/", 17) == 0))) {
             j++;
             continue;
         }
@@ -34,7 +37,8 @@ KLY_TEST(example_matches_its_generator) {
             size_t a, b;
             char *x = rf_read_rel(out, want.data[i], &a), *y = rf_read_rel(src, have.data[j], &b);
             if (!x || !y || a != b || memcmp(x, y, a) != 0) {
-                fprintf(stderr, "    %s differs: run klyto-example-jac examples/jac\n", want.data[i]);
+                fprintf(stderr, "    %s differs: run klyto-example-jac examples/jac%s\n", want.data[i],
+                        strncmp(want.data[i], "shaders/", 8) == 0 ? " (the material contract changed?)" : "");
                 differ++;
             }
             kly_free(x);

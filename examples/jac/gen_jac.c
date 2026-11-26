@@ -1577,6 +1577,73 @@ static const char input_text[] =
     "action \"jump\" kind=\"button\" {\n    key \"Space\"\n    gamepad-button \"south\"\n}\n"
     "action \"look_x\" kind=\"axis\" clamp=#false {\n    mouse-axis \"x\" scale=0.1\n    gamepad-axis \"right_x\" deadzone=0.2\n}\n";
 
+/* The shipped shader cache (shaders/compiled, see kly/shader_graph.h): the
+ * SPIR-V of every shader graph under assets/materials, compiled from
+ * scratch with slangc (a private cache under .klyto, removed below), so a
+ * copy of the example draws its materials without slangc. Without slangc
+ * the committed files stay as they are. The cache is keyed by the
+ * material contract's sources too: a contract change needs a regeneration
+ * (the example test says so). */
+static bool shipped_shaders(const char *root) {
+    if (!kly_shader_graph_slangc_available()) return true;
+    KlyStrBuf dir = { 0 }, cache = { 0 }, ship = { 0 };
+    kly_path_join(&dir, root, "assets/materials");
+    kly_path_join(&cache, root, ".klyto/gen-shaders");
+    kly_path_join(&ship, root, "shaders/compiled");
+    kly_fs_remove_tree(kly_sb_cstr(&cache));
+    kly_fs_remove_tree(kly_sb_cstr(&ship)); /* nothing stale stays */
+    kly_fs_mkdirs(kly_sb_cstr(&ship));
+    /* compiles must not read or fill another project's shipped cache */
+    char prev_ship[1024];
+    snprintf(prev_ship, sizeof prev_ship, "%s", kly_shader_graph_shipped_dir() ? kly_shader_graph_shipped_dir() : "");
+    kly_shader_graph_set_shipped_dir(NULL);
+    KlyTypeRegistry *types = kly_types_create();
+    KlyGraphRegistry *reg = kly_graph_registry_create(types);
+    kly_shader_graph_register(reg);
+    KlyPathList names = { 0 };
+    bool ok = kly_fs_list(kly_sb_cstr(&dir), &names);
+    kly_vec_foreach(char *, n, &names) {
+        KlyStr nm = kly_str(*n);
+        if (!kly_str_eq_c(kly_path_extension(nm), "kgraph")) continue;
+        KlyStrBuf path = { 0 };
+        kly_path_join(&path, kly_sb_cstr(&dir), *n);
+        size_t size = 0;
+        char *text = kly_fs_read(kly_sb_cstr(&path), &size);
+        char type[32];
+        if (text && kly_shader_graph_file_type((KlyStr){ text, size }, type, sizeof type) && strcmp(type, KLY_SHADER_GRAPH_TYPE) == 0) {
+            KlyStrBuf errs = { 0 };
+            KlyGraph *g = kly_graph_load(reg, (KlyStr){ text, size }, &errs);
+            kly_sb_free(&errs);
+            KlyShaderGraphOutput out;
+            bool built = g && kly_shader_graph_build(g, &(KlyShaderCompileDesc){ .cache_dir = kly_sb_cstr(&cache) }, &out);
+            if (built) {
+                char rel[64];
+                snprintf(rel, sizeof rel, "%016llx.spv", (unsigned long long)kly_shader_graph_cache_key(out.source));
+                KlyStrBuf spv = { 0 };
+                kly_path_join(&spv, kly_sb_cstr(&ship), rel);
+                ok = ok && kly_fs_write(kly_sb_cstr(&spv), out.data.spirv, out.data.spirv_size);
+                kly_sb_free(&spv);
+            } else {
+                kly_log_error("example: %s does not compile", *n);
+                ok = false;
+            }
+            if (g) kly_shader_graph_output_free(&out);
+            kly_graph_destroy(g);
+        }
+        kly_free(text);
+        kly_sb_free(&path);
+    }
+    kly_fs_list_free(&names);
+    kly_graph_registry_destroy(reg);
+    kly_types_destroy(types);
+    kly_shader_graph_set_shipped_dir(prev_ship[0] ? prev_ship : NULL);
+    kly_fs_remove_tree(kly_sb_cstr(&cache));
+    kly_sb_free(&dir);
+    kly_sb_free(&cache);
+    kly_sb_free(&ship);
+    return ok;
+}
+
 bool kly_example_jac_generate(const char *root) {
     kly_fs_mkdirs(root);
     KlyProject *p = kly_project_create(&(KlyProjectDesc){ .name = "Jac's First Session" });
@@ -1584,6 +1651,7 @@ bool kly_example_jac_generate(const char *root) {
     ok = ok && kly_project_save(p, root);
     ok = ok && put(root, "input.kdl", input_text, strlen(input_text));
     ok = ok && put(root, ".gitignore", ".klyto/\nsettings.user\n", strlen(".klyto/\nsettings.user\n"));
+    ok = ok && shipped_shaders(root);
     kly_project_destroy(p);
     /* Let the asset database settle the sidecars (content hashes); it keeps
      * the GUIDs written above. */
