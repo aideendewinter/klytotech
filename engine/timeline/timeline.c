@@ -258,6 +258,7 @@ void kly_timeline_write_kdl(const KlyTimeline *t, KlyKdlDoc *doc, KlyKdlNode *pa
         if (tr->weight != 1.0f) put_f(doc, k, "weight", tr->weight);
         if (tr->additive) kly_kdl_prop(doc, k, "additive", kly_kdl_bool(true));
         if (tr->muted) kly_kdl_prop(doc, k, "muted", kly_kdl_bool(true));
+        if (tr->curves_local) kly_kdl_prop(doc, k, "local", kly_kdl_bool(true));
         if (tr->type == KLY_TRACK_ACTIVATION && tr->post)
             kly_kdl_prop(doc, k, "post", kly_kdl_str(doc, post_names[tr->post < 3 ? tr->post : 0]));
         kly_vec_foreach(const KlyTimelineClip, c, &tr->clips) {
@@ -387,6 +388,7 @@ bool kly_timeline_read_kdl(const KlyKdlNode *n, KlyTimeline *out, KlyStrBuf *err
         if (!finite_prop(k, "weight", 1, &tr->weight)) ERR(k->line, "bad weight");
         tr->additive = kly_kdl_as_bool(kly_kdl_get_prop(k, "additive"), false);
         tr->muted = kly_kdl_as_bool(kly_kdl_get_prop(k, "muted"), false);
+        tr->curves_local = kly_kdl_as_bool(kly_kdl_get_prop(k, "local"), false);
         int post = find_name(post_names, 3, kly_kdl_as_str(kly_kdl_get_prop(k, "post"), "keep"));
         if (post < 0) ERR(k->line, "unknown activation post");
         tr->post = post < 0 ? 0 : (uint32_t)post;

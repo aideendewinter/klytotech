@@ -51,6 +51,19 @@ bool rt_cine_frame_xf(void *user, KlyEntity from, KlyEntity to, KlyPortalXf *out
     return false;
 }
 
+/* Worlds paired for shifts share cell size and origin: a global position
+ * is the same place in both. */
+static bool cine_pair_xf(void *user, KlyEntity from, KlyEntity to, KlyPortalXf *out) {
+    KlyRuntime *rt = user;
+    KlyWorld *wa, *wb;
+    KlyZoneRef za, zb;
+    if (!rt->project || !zone_of(rt, from, &wa, &za) || !zone_of(rt, to, &wb, &zb) || wa == wb) return false;
+    if (kly_project_world_partner(rt->project, wa, NULL) != wb) return false;
+    KlyVec3 t = kly_world_global_to_zone(wb, zb.anchor, kly_world_zone_to_global(wa, za.anchor, kly_v3(0, 0, 0)));
+    *out = (KlyPortalXf){ kly_quat_identity(), t };
+    return true;
+}
+
 static bool cine_relocate(void *user, KlyEntity e, KlyEntity ref, KlyTransform local) {
     KlyRuntime *rt = user;
     KlyWorld *w;
@@ -94,7 +107,7 @@ void rt_cine_create(KlyRuntime *rt) {
     rt->cams = kly_camera_create(&(KlyCameraDesc){
         .ecs = rt->ecs, .library = kly_runtime_anim_library(rt), .physics = rt->physics,
         .env = { .frame_xf = rt_cine_frame_xf, .relocate = cine_relocate, .physics = cine_physics, .body = cine_body,
-                 .input = cine_input, .user = rt } });
+                 .input = cine_input, .user = rt, .pair_xf = cine_pair_xf } });
 }
 
 void rt_cine_destroy(KlyRuntime *rt) {
@@ -130,8 +143,8 @@ static KlyAudioClip sound_of(KlyRuntime *rt, uint64_t asset) {
 }
 
 /* Frame boundary: plays and stops the timeline's audio cues of the ticks
- * since the last frame. Start offsets aren't honoured yet (sounds start
- * from their beginning). */
+ * since the last frame, starting each sound at its offset (a scrub or a
+ * load resumes it mid-clip). */
 void rt_cine_audio(KlyRuntime *rt) {
     KlyTimelineSystem *tl = kly_runtime_timeline(rt);
     if (!rt->audio || !tl) return;
@@ -150,7 +163,8 @@ void rt_cine_audio(KlyRuntime *rt) {
         }
         KlyAudioClip clip = sound_of(rt, c->asset);
         if (!clip) continue;
-        KlyVoice v = kly_audio_play(rt->audio, &(KlyAudioPlayDesc){ .clip = clip, .volume = c->volume, .loop = c->loop });
+        KlyVoice v = kly_audio_play(rt->audio, &(KlyAudioPlayDesc){ .clip = clip, .volume = c->volume, .loop = c->loop,
+                                                                     .start_seconds = c->offset > 0 ? c->offset : 0 });
         if (v) kly_vec_push(&rt->tl_voices, ((RtVoice){ c->key, v }));
     }
 }

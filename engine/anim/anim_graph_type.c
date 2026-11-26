@@ -398,6 +398,14 @@ static KlyAnimGraph *compile_graph(const KlyGraph *g, KlyGraphDiagList *diags) {
         ag->layers.data[li].node = n.id;
         ag->machines.data[ag->layers.data[li].machine].node = n.id;
         if (p->mask && *p->mask) kly_anim_graph_set_layer_mask(ag, li, p->mask, p->mask_children);
+        const char *aref = str_or(p->additive_reference, "rest"), *root = str_or(p->root_motion, "auto");
+        KlyAnimLayerOptions lo = { KLY_ADDITIVE_REST, KLY_LAYER_ROOT_AUTO, p->sync_timing };
+        if (strcmp(aref, "first_frame") == 0) lo.additive_ref = KLY_ADDITIVE_FIRST_FRAME;
+        else if (strcmp(aref, "rest") != 0) ERR(n.id, "unknown additive reference '%s'", aref);
+        if (strcmp(root, "on") == 0) lo.root_motion = KLY_LAYER_ROOT_ON;
+        else if (strcmp(root, "off") == 0) lo.root_motion = KLY_LAYER_ROOT_OFF;
+        else if (strcmp(root, "auto") != 0) ERR(n.id, "unknown root motion '%s'", root);
+        kly_anim_graph_set_layer_options(ag, li, &lo);
         kly_vec_push(&c->layers, ((NodeMap){ n.id, li }));
         kly_vec_push(&c->machines, ((NodeMap){ n.id, ag->layers.data[li].machine }));
     }
@@ -416,6 +424,7 @@ static KlyAnimGraph *compile_graph(const KlyGraph *g, KlyGraphDiagList *diags) {
             const KlyAnimNodeMachine *p = n.props;
             uint32_t m = kly_anim_graph_add_machine(ag, parent, str_or(p ? p->name : NULL, "Machine"));
             ag->machines.data[m].node = n.id;
+            if (p) ag->machines.data[m].exit_only = p->exit_only;
             kly_vec_push(&c->machines, ((NodeMap){ n.id, m }));
             progress = true;
         }
@@ -611,4 +620,52 @@ KlyAnimGraph *anim_library_compile_kgraph(KlyStr text, const char *path) {
     kly_graph_registry_destroy(reg);
     kly_types_destroy(types);
     return ag;
+}
+
+KlyAnimGraph *kly_anim_graph_compile_text(KlyStr text, const char *path) {
+    return anim_library_compile_kgraph(text, path ? path : "graph");
+}
+
+bool kly_anim_graph_cook(KlyStr source, KlyStrBuf *payload, char *err, size_t cap) {
+    KlyTypeRegistry *types = kly_types_create();
+    KlyGraphRegistry *reg = kly_graph_registry_create(types);
+    bool ok = false;
+    if (cap) err[0] = 0;
+    if (kly_anim_graph_type_register(reg)) {
+        KlyStrBuf errors = { 0 };
+        KlyGraph *g = kly_graph_load(reg, source, &errors);
+        if (!g) {
+            snprintf(err, cap, "%s", errors.len ? kly_sb_cstr(&errors) : "cannot load the graph");
+        } else if (strcmp(kly_graph_type_name(kly_graph_get_type(g)), KLY_ANIM_GRAPH_TYPE) != 0) {
+            snprintf(err, cap, "not an animation graph");
+        } else {
+            KlyGraphDiagList diags = { 0 };
+            KlyAnimGraph *ag = kly_anim_graph_compile(g, &diags);
+            if (ag) {
+                KlyBinWriter w = { 0 };
+                kly_anim_graph_write(ag, &w);
+                kly_sb_append(payload, (KlyStr){ (const char *)w.bytes.data, w.bytes.len });
+                kly_bin_free(&w);
+                kly_anim_graph_destroy(ag);
+                ok = true;
+            } else {
+                const KlyGraphDiag *first = NULL;
+                kly_vec_foreach(KlyGraphDiag, d, &diags) if (!first && d->severity == KLY_GRAPH_ERROR) first = d;
+                snprintf(err, cap, "node %u: %s", first ? first->node : 0, first ? first->msg : "compile failed");
+            }
+            kly_vec_free(&diags);
+        }
+        kly_graph_destroy(g);
+        kly_sb_free(&errors);
+    }
+    kly_graph_registry_destroy(reg);
+    kly_types_destroy(types);
+    return ok;
+}
+
+bool kly_anim_graph_is_cooked(const void *data, size_t size) {
+    if (!data || size < 4) return false;
+    uint32_t m;
+    memcpy(&m, data, 4);
+    return m == KLY_ANIM_GRAPH_MAGIC;
 }

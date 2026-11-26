@@ -434,33 +434,64 @@ static double transform_channel(KlyTransform t, uint32_t ch) {
 }
 
 bool kly_driver_eval_pose(const KlyDriver *d, KlyRig *rig, const KlyPose *pose, const KlyMat4 *model, double *out) {
+    return kly_driver_eval(d, rig, pose, model, NULL, out);
+}
+
+/* An endpoint of a distance / rotation-difference variable: a bone's model
+ * matrix, or an entity's transform the caller resolved. */
+static bool var_endpoint(KlyRig *rig, const KlyPose *pose, const KlyMat4 *model, const KlyDriverVar *v,
+                         const KlyDriverInput *in, int k, KlyMat4 *out) {
+    int32_t b = var_bone(rig, v->path[k]);
+    if (b >= 0) {
+        if (!model || (uint32_t)b >= pose->bone_count) return false;
+        *out = model[b];
+        return true;
+    }
+    if (in && in->has_xf[k]) {
+        *out = in->xf[k];
+        return true;
+    }
+    return false;
+}
+
+bool kly_driver_eval(const KlyDriver *d, KlyRig *rig, const KlyPose *pose, const KlyMat4 *model,
+                     const KlyDriverInput *inputs, double *out) {
     if (!d->valid) return false;
     double vals[KLY_EXPR_MAX_VARS];
     for (uint32_t i = 0; i < d->vars.len; i++) {
         const KlyDriverVar *v = &d->vars.data[i];
+        const KlyDriverInput *in = inputs ? &inputs[i] : NULL;
         switch (v->type) {
         case KLY_DVAR_SINGLE: {
+            /* an entity input, unless the pose animated that property this tick */
             float f;
-            if (!kly_pose_read_channel(rig, pose, v->path[0], v->index, &f)) return false;
-            vals[i] = f;
+            if (in && in->has_value) vals[i] = anim_pose_read_written(rig, pose, v->path[0], v->index, &f) ? f : in->value;
+            else if (kly_pose_read_channel(rig, pose, v->path[0], v->index, &f)) vals[i] = f;
+            else return false;
             break;
         }
         case KLY_DVAR_TRANSFORM: {
             int32_t b = var_bone(rig, v->path[0]);
-            if (b < 0 || (uint32_t)b >= pose->bone_count) return false;
-            KlyTransform t = v->space == KLY_SPACE_LOCAL || !model ? pose->local[b] : kly_transform_from_mat4(model[b]);
+            if (b < 0) {
+                if (!in || !in->has_value) return false;
+                vals[i] = in->value;
+                break;
+            }
+            if ((uint32_t)b >= pose->bone_count) return false;
+            KlyTransform t = v->space == KLY_SPACE_LOCAL || !model   ? pose->local[b]
+                             : v->space == KLY_SPACE_REST_LOCAL        ? kly_bone_local_to_channel(kly_rig_skeleton(rig), (uint32_t)b, pose->local[b])
+                                                                       : kly_transform_from_mat4(model[b]);
             vals[i] = transform_channel(t, v->channel);
             break;
         }
         case KLY_DVAR_ROTATION_DIFF:
         case KLY_DVAR_DISTANCE: {
-            int32_t a = var_bone(rig, v->path[0]), b = var_bone(rig, v->path[1]);
-            if (a < 0 || b < 0 || !model) return false;
+            KlyMat4 ma, mb;
+            if (!var_endpoint(rig, pose, model, v, in, 0, &ma) || !var_endpoint(rig, pose, model, v, in, 1, &mb)) return false;
             if (v->type == KLY_DVAR_DISTANCE) {
-                vals[i] = kly_v3_dist(kly_v3(model[a].m[12], model[a].m[13], model[a].m[14]),
-                                      kly_v3(model[b].m[12], model[b].m[13], model[b].m[14]));
+                vals[i] = kly_v3_dist(kly_v3(ma.m[12], ma.m[13], ma.m[14]), kly_v3(mb.m[12], mb.m[13], mb.m[14]));
             } else {
-                KlyQuat qa = kly_quat_from_mat4(model[a]), qb = kly_quat_from_mat4(model[b]);
+                KlyQuat qa = kly_quat_from_mat4(ma), qb = kly_quat_from_mat4(mb);
                 float dot = fabsf(kly_quat_dot(qa, qb));
                 vals[i] = 2.0 * acos(dot > 1 ? 1 : dot);
             }
@@ -483,6 +514,7 @@ void kly_rig_setup_free(KlyRigSetup *s) {
     kly_vec_free(&s->drivers);
     kly_vec_foreach(char *, t, &s->targets) kly_free(*t);
     kly_vec_free(&s->targets);
+    kly_vec_free(&s->splines);
     memset(s, 0, sizeof *s);
 }
 
@@ -492,6 +524,13 @@ static const char *const dist_names[3] = { "inside", "outside", "surface" };
 static const char *const vol_names[4] = { "xz", "x", "z", "none" };
 static const char *const dvar_names[4] = { "single", "transform", "rotation-diff", "distance" };
 static const char *const tc_names[9] = { "loc_x", "loc_y", "loc_z", "rot_x", "rot_y", "rot_z", "scale_x", "scale_y", "scale_z" };
+static const char *const space_names[KLY_SPACE_COUNT] = { "world", "local", "pose", "custom", "rest_local" };
+
+/* Child node holding a target's fixed point: point / pole_point / <key>_point. */
+static void point_key(const char *key, char *out, size_t cap) {
+    if (strcmp(key, "target") == 0) snprintf(out, cap, "point");
+    else snprintf(out, cap, "%s_point", key);
+}
 
 static bool find_name(const char *s, const char *const *names, uint32_t n, uint32_t *out) {
     for (uint32_t i = 0; s && i < n; i++)
@@ -515,7 +554,9 @@ static bool read_target(const KlyKdlNode *n, const char *key, const KlySkeleton 
     snprintf(ht_key, sizeof ht_key, "%s_head_tail", key);
     t->head_tail = pf(n, ht_key, 0.0f);
     if (!s) {
-        const KlyKdlNode *pt = kly_kdl_child(n, strcmp(key, "pole") == 0 ? "pole_point" : "point");
+        char pk[48];
+        point_key(key, pk, sizeof pk);
+        const KlyKdlNode *pt = kly_kdl_child(n, pk);
         if (pt && pt->arg_count == 3) {
             for (uint32_t i = 0; i < 3; i++) (&t->point.x)[i] = (float)kly_kdl_as_float(kly_kdl_get_arg(pt, i), 0);
             t->valid = isfinite(t->point.x) && isfinite(t->point.y) && isfinite(t->point.z);
@@ -553,7 +594,9 @@ static void write_target(KlyKdlDoc *d, KlyKdlNode *n, const char *key, const Kly
         snprintf(buf, sizeof buf, "target:%d", t->external);
         kly_kdl_prop(d, n, key, kly_kdl_str(d, buf));
     } else if (t->valid) {
-        KlyKdlNode *pt = kly_kdl_add(d, n, strcmp(key, "pole") == 0 ? "pole_point" : "point");
+        char pk[48];
+        point_key(key, pk, sizeof pk);
+        KlyKdlNode *pt = kly_kdl_add(d, n, pk);
         for (int i = 0; i < 3; i++) kly_kdl_arg(d, pt, kly_kdl_float((&t->point.x)[i]));
     }
     if (t->head_tail != 0.0f) {
@@ -599,6 +642,7 @@ void kly_rig_setup_write_kdl(const KlyRigSetup *s, const KlySkeleton *skel, KlyK
     KlyKdlNode *rn = kly_kdl_add(d, parent, "rig");
     for (uint32_t i = 0; i < s->targets.len; i++)
         kly_kdl_arg(d, kly_kdl_add(d, rn, "target"), kly_kdl_str(d, s->targets.data[i]));
+    for (uint32_t i = 0; i < s->splines.len; i++) kly_kdl_arg(d, kly_kdl_add(d, rn, "spline"), kly_kdl_uint(s->splines.data[i]));
     char ax[4];
     for (uint32_t i = 0; i < s->constraints.len; i++) {
         const KlyConstraint *c = &s->constraints.data[i];
@@ -606,7 +650,9 @@ void kly_rig_setup_write_kdl(const KlyRigSetup *s, const KlySkeleton *skel, KlyK
         kly_kdl_arg(d, n, kly_kdl_str(d, kly_constraint_type_name((KlyConstraintType)c->type)));
         kly_kdl_prop(d, n, "owner", kly_kdl_str(d, kly_skeleton_bone(skel, c->owner)->name));
         if (c->influence != 1.0f) kly_kdl_prop(d, n, "influence", kly_kdl_float(c->influence));
-        if (c->space == KLY_SPACE_LOCAL) kly_kdl_prop(d, n, "space", kly_kdl_str(d, "local"));
+        bool default_space = c->space == (c->type == KLY_CON_LIMIT_ROTATION ? KLY_SPACE_LOCAL : KLY_SPACE_WORLD);
+        if (!default_space && c->space < KLY_SPACE_COUNT) kly_kdl_prop(d, n, "space", kly_kdl_str(d, space_names[c->space]));
+        if (c->space == KLY_SPACE_CUSTOM) write_target(d, n, "space_target", skel, &c->space_target);
         write_target(d, n, "target", skel, &c->target);
         switch (c->type) {
         case KLY_CON_IK:
@@ -667,6 +713,7 @@ void kly_rig_setup_write_kdl(const KlyRigSetup *s, const KlySkeleton *skel, KlyK
             kly_kdl_prop(d, n, "forward", kly_kdl_str(d, axis_names[c->path.forward_axis < 6 ? c->path.forward_axis : 5]));
             kly_kdl_prop(d, n, "up", kly_kdl_str(d, axis_names[c->path.up_axis < 6 ? c->path.up_axis : 1]));
             if (c->flags & KLY_CON_PATH_FOLLOW) kly_kdl_prop(d, n, "follow", kly_kdl_bool(true));
+            if (c->flags & KLY_CON_PATH_ZONE) kly_kdl_prop(d, n, "path_space", kly_kdl_str(d, "zone"));
             break;
         default: break;
         }
@@ -687,7 +734,8 @@ void kly_rig_setup_write_kdl(const KlyRigSetup *s, const KlySkeleton *skel, KlyK
             if (v->type == KLY_DVAR_SINGLE) kly_kdl_prop(d, vn, "index", kly_kdl_int(v->index));
             if (v->type == KLY_DVAR_TRANSFORM) {
                 kly_kdl_prop(d, vn, "channel", kly_kdl_str(d, tc_names[v->channel < 9 ? v->channel : 0]));
-                if (v->space == KLY_SPACE_LOCAL) kly_kdl_prop(d, vn, "space", kly_kdl_str(d, "local"));
+                if (v->space != KLY_SPACE_WORLD && v->space < KLY_SPACE_COUNT)
+                    kly_kdl_prop(d, vn, "space", kly_kdl_str(d, space_names[v->space]));
             }
         }
     }
@@ -699,6 +747,8 @@ bool kly_rig_setup_read_kdl(const KlyKdlNode *node, const KlySkeleton *skel, Kly
     kly_kdl_foreach_child(node, n) {
         if (strcmp(n->name, "target") == 0) {
             kly_vec_push(&out->targets, kly_strdup(kly_kdl_as_str(kly_kdl_get_arg(n, 0), "")));
+        } else if (strcmp(n->name, "spline") == 0) {
+            kly_vec_push(&out->splines, kly_kdl_as_uint(kly_kdl_get_arg(n, 0), 0));
         } else if (strcmp(n->name, "constraint") == 0) {
             KlyConstraintType type;
             const char *ts = kly_kdl_as_str(kly_kdl_get_arg(n, 0), NULL);
@@ -711,8 +761,11 @@ bool kly_rig_setup_read_kdl(const KlyKdlNode *node, const KlySkeleton *skel, Kly
             KlyConstraint c = kly_constraint(type, (uint32_t)ob);
             c.influence = pf(n, "influence", 1.0f);
             const char *sp = kly_kdl_as_str(kly_kdl_get_prop(n, "space"), NULL);
-            if (sp && strcmp(sp, "local") == 0) c.space = KLY_SPACE_LOCAL;
-            else if (sp && strcmp(sp, "world") == 0) c.space = KLY_SPACE_WORLD;
+            if (sp && !find_name(sp, space_names, KLY_SPACE_COUNT, &c.space)) {
+                if (err) kly_sb_appendf(err, "line %u: unknown space %s", n->line, sp);
+                goto fail;
+            }
+            if (c.space == KLY_SPACE_CUSTOM && !read_target(n, "space_target", skel, &c.space_target, err)) goto fail;
             if (!read_target(n, "target", skel, &c.target, err)) goto fail;
             switch (type) {
             case KLY_CON_IK:
@@ -776,6 +829,7 @@ bool kly_rig_setup_read_kdl(const KlyKdlNode *node, const KlySkeleton *skel, Kly
                 if (find_name(kly_kdl_as_str(kly_kdl_get_prop(n, "forward"), NULL), axis_names, 6, &v)) c.path.forward_axis = v;
                 if (find_name(kly_kdl_as_str(kly_kdl_get_prop(n, "up"), NULL), axis_names, 6, &v)) c.path.up_axis = v;
                 if (kly_kdl_as_bool(kly_kdl_get_prop(n, "follow"), false)) c.flags |= KLY_CON_PATH_FOLLOW;
+                if (strcmp(kly_kdl_as_str(kly_kdl_get_prop(n, "path_space"), "rig"), "zone") == 0) c.flags |= KLY_CON_PATH_ZONE;
                 break;
             default: break;
             }
@@ -795,7 +849,9 @@ bool kly_rig_setup_read_kdl(const KlyKdlNode *node, const KlySkeleton *skel, Kly
                                    kly_kdl_as_str(kly_kdl_get_prop(vn, "path2"), ""),
                                    (uint32_t)KLY_CLAMP(kly_kdl_as_int(kly_kdl_get_prop(vn, "index"), 0), 0, 4096), ch);
                 const char *sp = kly_kdl_as_str(kly_kdl_get_prop(vn, "space"), NULL);
-                if (sp && strcmp(sp, "local") == 0) kly_vec_last(&dr->vars).space = KLY_SPACE_LOCAL;
+                uint32_t spv;
+                if (sp && find_name(sp, space_names, KLY_SPACE_COUNT, &spv)) kly_vec_last(&dr->vars).space = spv;
+
             }
             if (!kly_driver_compile(dr, err)) goto fail;
         }

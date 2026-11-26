@@ -19,6 +19,7 @@ struct SkinPush {
     uint mode;        // 0 linear, 1 dual quaternion
     uint first;       // 1: no previous output yet
     uint morph_count;
+    uint skin2;       // influences 5-8, KlyVertexSkin (NONE: four)
 };
 [[vk::push_constant]] ConstantBuffer<SkinPush> pc;
 
@@ -79,22 +80,29 @@ void cs_skin(uint3 id: SV_DispatchThreadID) {
             t += asfloat(ent.Load3(base + 28)) * wt;
         }
     }
-    uint4 joints = uint4(0, 0, 0, 0);
-    float4 wts = float4(1, 0, 0, 0);
+    uint4 joints = uint4(0, 0, 0, 0), joints2 = uint4(0, 0, 0, 0);
+    float4 wts = float4(1, 0, 0, 0), wts2 = float4(0, 0, 0, 0);
     if (pc.skin != NONE) {
         RWByteAddressBuffer sk = buf(pc.skin);
         uint2 jj = sk.Load2(v * 24);
         joints = uint4(jj.x & 0xffffu, jj.x >> 16, jj.y & 0xffffu, jj.y >> 16);
         wts = asfloat(sk.Load4(v * 24 + 8));
     }
+    if (pc.skin != NONE && pc.skin2 != NONE) {
+        RWByteAddressBuffer sk2 = buf(pc.skin2);
+        uint2 jj = sk2.Load2(v * 24);
+        joints2 = uint4(jj.x & 0xffffu, jj.x >> 16, jj.y & 0xffffu, jj.y >> 16);
+        wts2 = asfloat(sk2.Load4(v * 24 + 8));
+    }
     if (pc.mode == 1) {
         RWByteAddressBuffer pal = buf(pc.palette);
         float4 pivot = asfloat(pal.Load4(joints.x * 32));
         float4 br = float4(0, 0, 0, 0), bd = float4(0, 0, 0, 0);
-        for (uint k = 0; k < 4; k++) {
-            float wk = wts[k];
+        for (uint k = 0; k < 8; k++) {
+            float wk = k < 4 ? wts[k] : wts2[k - 4];
+            uint jk = k < 4 ? joints[k] : joints2[k - 4];
             if (wk == 0.0) continue;
-            float4 r = asfloat(pal.Load4(joints[k] * 32)), d = asfloat(pal.Load4(joints[k] * 32 + 16));
+            float4 r = asfloat(pal.Load4(jk * 32)), d = asfloat(pal.Load4(jk * 32 + 16));
             if (dot(r, pivot) < 0.0) wk = -wk;
             br += r * wk;
             bd += d * wk;
@@ -109,9 +117,10 @@ void cs_skin(uint3 id: SV_DispatchThreadID) {
         t = qrot(br, t);
     } else {
         float4x4 m = float4x4(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-        for (uint k = 0; k < 4; k++) {
-            if (wts[k] == 0.0) continue;
-            m += load_mat(joints[k]) * wts[k];
+        for (uint k = 0; k < 8; k++) {
+            float wk = k < 4 ? wts[k] : wts2[k - 4];
+            if (wk == 0.0) continue;
+            m += load_mat(k < 4 ? joints[k] : joints2[k - 4]) * wk;
         }
         // m holds the columns as rows: p' = p.x * c0 + p.y * c1 + p.z * c2 + c3
         p = m[0].xyz * p.x + m[1].xyz * p.y + m[2].xyz * p.z + m[3].xyz;

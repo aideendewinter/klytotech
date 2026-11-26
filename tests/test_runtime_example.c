@@ -2,6 +2,8 @@
  * loads and plays headless, and renders on a Vulkan device when there is
  * one (lavapipe in CI). */
 #include "runtime_fixtures.h"
+#include "kly/anim_graph.h"
+#include "kly/material.h"
 
 #include "kly/timeline.h"
 
@@ -192,6 +194,35 @@ KLY_TEST(example_animates_the_greeter_and_the_door) {
         KLY_EXPECT(kly_runtime_render_offscreen(rt, W, H, px));
         kly_free(px);
     }
+    /* the animation graph was loaded from its cooked binary form */
+    KlyAssetDb *db = kly_assets_current();
+    KlyAssetRef gref = asset_guid("anim/greeter.kgraph");
+    KlyMappedFile f;
+    KLY_REQUIRE(kly_assets_map(db, gref, &f));
+    const void *payload;
+    size_t size;
+    KLY_EXPECT(kly_cooked_data_view(f.data, f.size, KLY_COOKED_SHADER_KIND, &payload, &size) &&
+               kly_anim_graph_is_cooked(payload, size));
+    kly_cooked_unmap(&f);
+    KLY_EXPECT_STR(kly_anim_library_graph(lib, gref)->name, "greeter");
+    /* hot reload: the recooked model is re-imported (new skeleton object) and
+     * the graph reloaded; the rigs rebind and keep animating and drawing */
+    const KlySkeleton *old_skel = kly_anim_library_skeleton(lib, kly_anim_model_skeleton_id(greeter));
+    const KlyAnimGraph *old_graph = kly_anim_library_graph(lib, gref);
+    kly_assets_reimport(db, greeter);
+    kly_assets_reimport(db, gref);
+    kly_runtime_poll_assets(rt);
+    kly_assets_wait(db);
+    kly_runtime_poll_assets(rt);
+    KLY_EXPECT(kly_anim_library_skeleton(lib, kly_anim_model_skeleton_id(greeter)) != old_skel);
+    KLY_EXPECT(kly_anim_library_graph(lib, gref) != old_graph);
+    if (kly_runtime_renderer(rt)) { /* presented before the rigs rebind: the last frame, no stale skeleton */
+        uint8_t *px2 = kly_alloc(96 * 64 * 4);
+        KLY_EXPECT(kly_runtime_render_offscreen(rt, 96, 64, px2));
+        kly_free(px2);
+    }
+    kly_runtime_run_ticks(rt, 2);
+    KLY_REQUIRE(kly_anim_bone_model(kly_runtime_anim(rt), g, (uint32_t)kly_skeleton_find(kly_anim_library_skeleton(lib, kly_anim_model_skeleton_id(greeter)), "Forearm"), &fore));
     kly_runtime_destroy(rt);
 }
 

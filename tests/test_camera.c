@@ -507,7 +507,8 @@ KLY_TEST(camera_brain_timeline_override_and_presentation) {
     world_free(&w);
 }
 
-KLY_TEST(camera_state_driven_camera_follows_animator_states) {
+/* with_rule: a per-state blend rule (explore -> aim over 1 s) overrides the 0.5 s default */
+static void state_driven(bool with_rule) {
     World w;
     world_init(&w);
     KlyAnimGraph *g = kly_anim_graph_create("cams");
@@ -532,6 +533,7 @@ KLY_TEST(camera_state_driven_camera_follows_animator_states) {
     kly_vec_push(&sd->cameras, ((KlyCamStateCam){ kly_strdup("explore"), 0xe1 }));
     kly_vec_push(&sd->cameras, ((KlyCamStateCam){ kly_strdup("aim"), 0xe2 }));
     sd->blend_style = KLY_CAM_BLEND_LINEAR, sd->blend_time = 0.5f;
+    if (with_rule) kly_vec_push(&sd->blends, ((KlyCamBlendRule){ 0xe1, 0xe2, KLY_CAM_BLEND_LINEAR, 1.0f, 0, 0 }));
     KlyEntity br = brain(&w, 0xb0);
     kly_anim_tick(anim, DT);
     tick(&w, 1);
@@ -542,9 +544,14 @@ KLY_TEST(camera_state_driven_camera_follows_animator_states) {
     tick(&w, 1);
     KLY_EXPECT_EQ_U64(kly_get(w.ecs, sdc, KlyStateDrivenCamera)->live, 0xe2);
     for (int i = 0; i < 15; i++) kly_anim_tick(anim, DT), tick(&w, 1);
-    KLY_EXPECT_NEAR(xf(&w, br)->pos.z, 6.0 + (2.0 - 6.0) * 0.5, 1e-3);
+    KLY_EXPECT_NEAR(xf(&w, br)->pos.z, 6.0 + (2.0 - 6.0) * (with_rule ? 0.25 : 0.5), 1e-3);
     kly_anim_destroy(anim);
     world_free(&w);
+}
+
+KLY_TEST(camera_state_driven_camera_follows_animator_states) {
+    state_driven(false);
+    state_driven(true);
 }
 
 /* ---- frames: portals, relocation ---- */
@@ -601,5 +608,194 @@ KLY_TEST(camera_relocates_next_to_a_target_in_an_unrelated_frame) {
     KlyCameraState cs;
     KLY_REQUIRE(kly_camera_brain_present(w.cams, br, 0.5f, &cs));
     KLY_EXPECT(kly_v3_near(cs.pos, kly_v3(-30, 2, 6), 1e-4f)); /* never interpolated across the cut */
+    world_free(&w);
+}
+
+/* ---- deoccluder, blend hints, attachments, paired worlds, framing options ---- */
+
+#include "kly/portal.h"
+
+/* A camera 10 m from its look-at target with a wall between: sphere casts
+ * from the physics world's own context (no KlyCameraDesc.physics). */
+static float deocclusion(KlyCamDeoccludeStrategy strategy, float wall_half_x, KlyVec3 *out) {
+    KlyPhysics *phys = kly_physics_create(&(KlyPhysicsDesc){ 0 });
+    World w;
+    world_init(&w);
+    w.pw = kly_physics_world_create(phys, &(KlyPhysicsWorldDesc){ 0 });
+    kly_camera_destroy(w.cams);
+    w.cams = kly_camera_create(&(KlyCameraDesc){ .ecs = w.ecs, .library = w.lib, .no_system = true,
+                                                 .env = { .physics = test_physics, .user = &w } });
+    entity(&w, 0x10, kly_v3(0, 1, 0));
+    KlyEntity c = vcam(&w, 0x20, kly_v3(0, 1, 10), 10);
+    kly_get_mut(w.ecs, c, KlyVirtualCamera)->look_at = 0x10;
+    kly_ensure(w.ecs, c, KlyCamHardLookAt);
+    KlyCamDeoccluder *d = kly_ensure(w.ecs, c, KlyCamDeoccluder);
+    d->strategy = strategy, d->damping_into = 0, d->damping_out = 0;
+    KlyShape *box = kly_physics_shape_box(phys, kly_v3(wall_half_x, 5, 0.5f));
+    KlyBodyDesc bd = kly_physics_body_desc(box, KLY_MOTION_STATIC);
+    bd.position = kly_v3(0, 1, 5);
+    kly_physics_body_create(w.pw, &bd);
+    kly_physics_world_step(w.pw);
+    tick(&w, 2);
+    *out = xf(&w, c)->pos;
+    float facing = kly_v3_dot(fwd(&w, c), kly_v3_norm(kly_v3_sub(kly_v3(0, 1, 0), *out)));
+    KLY_EXPECT(kly_get(w.ecs, c, KlyCamDeoccluder)->occluded);
+    world_free(&w);
+    kly_physics_shape_release(box);
+    kly_physics_world_destroy(w.pw);
+    kly_physics_destroy(phys);
+    return facing;
+}
+
+KLY_TEST(camera_deoccluder_pulls_in_or_goes_around) {
+    KlyVec3 p;
+    /* pull forward: just in front of the wall's near face (z = 4.5), minus the radius */
+    float facing = deocclusion(KLY_CAM_DEOCCLUDE_PULL_FORWARD, 5, &p);
+    KLY_EXPECT(p.z > 4.0f && p.z < 4.5f);
+    KLY_EXPECT_NEAR(p.x, 0, 1e-4);
+    KLY_EXPECT_NEAR(facing, 1, 1e-4); /* still looking at the target */
+    /* preserve height: a narrow wall is passed around at the same height and distance */
+    facing = deocclusion(KLY_CAM_DEOCCLUDE_PRESERVE_HEIGHT, 0.8f, &p);
+    KLY_EXPECT_NEAR(kly_v3_dist(p, kly_v3(0, 1, 0)), 10, 1e-3);
+    KLY_EXPECT_NEAR(p.y, 1, 1e-4);
+    KLY_EXPECT(fabsf(p.x) > 1.0f);
+    KLY_EXPECT_NEAR(facing, 1, 1e-4);
+}
+
+KLY_TEST(camera_brain_blend_orbits_the_look_at_target) {
+    for (int hint = 0; hint < 2; hint++) {
+        World w;
+        world_init(&w);
+        entity(&w, 0x10, kly_v3(0, 0, 0));
+        KlyEntity a = vcam(&w, 0x21, kly_v3(10, 0, 0), 10);
+        KlyEntity b = vcam(&w, 0x22, kly_v3(0, 0, 10), 0);
+        kly_get_mut(w.ecs, a, KlyVirtualCamera)->look_at = 0x10;
+        kly_get_mut(w.ecs, b, KlyVirtualCamera)->look_at = 0x10;
+        kly_ensure(w.ecs, a, KlyCamHardLookAt);
+        kly_ensure(w.ecs, b, KlyCamHardLookAt);
+        KlyEntity br = brain(&w, 0xb0);
+        kly_get_mut(w.ecs, br, KlyCameraBrain)->default_hint = hint ? KLY_CAM_HINT_SPHERICAL : KLY_CAM_HINT_LINEAR;
+        tick(&w, 1);
+        kly_get_mut(w.ecs, b, KlyVirtualCamera)->priority = 20;
+        tick(&w, 31); /* half way through the 1 s linear blend */
+        float r = kly_v3_len(xf(&w, br)->pos);
+        if (hint) {
+            KLY_EXPECT_NEAR(r, 10, 1e-2); /* on the circle around the target */
+            KlyVec3 to = kly_v3_norm(kly_v3_neg(xf(&w, br)->pos));
+            KLY_EXPECT(kly_v3_dot(fwd(&w, br), to) > 0.9999f); /* and looking at it */
+        } else {
+            KLY_EXPECT(r < 7.2f); /* the straight line cuts the corner */
+        }
+        world_free(&w);
+    }
+}
+
+KLY_TEST(camera_attached_cameras_turn_with_a_relocated_entity) {
+    World w;
+    world_init(&w);
+    kly_portal_register(w.ecs);
+    KlyEntity hero = entity(&w, 0x10, kly_v3(0, 0, 0));
+    KlyEntity c = vcam(&w, 0x20, kly_v3(0, 0, 0), 10);
+    kly_get_mut(w.ecs, c, KlyVirtualCamera)->follow = 0x10;
+    kly_ensure(w.ecs, c, KlyCamThirdPerson)->yaw = 10;
+    kly_add_id(w.ecs, c, kly_pair(KlyAttachedTo__kly_type, hero));
+    KlyEntity loose = vcam(&w, 0x21, kly_v3(0, 0, 0), 0);
+    kly_ensure(w.ecs, loose, KlyCamOrbital)->heading = 10;
+    tick(&w, 1);
+    KlyPortalXf xf90 = { kly_quat_axis_angle(kly_v3(0, 1, 0), 90 * DEG), { 0, 0, 0 } };
+    kly_camera_on_relocate(w.cams, hero, xf90);
+    KLY_EXPECT_NEAR(kly_get(w.ecs, c, KlyCamThirdPerson)->yaw, 100, 1e-3);   /* attached: turned */
+    KLY_EXPECT_NEAR(kly_get(w.ecs, loose, KlyCamOrbital)->heading, 10, 0); /* unrelated: not */
+    world_free(&w);
+}
+
+/* Paired worlds: the "other" frame is the main one moved by (100, 0, 0). */
+static bool test_pair_xf(void *user, KlyEntity from, KlyEntity to, KlyPortalXf *out) {
+    World *w = user;
+    bool a = in_other(w, from), b = in_other(w, to);
+    *out = (KlyPortalXf){ kly_quat_identity(), kly_v3(a == b ? 0 : a ? -100.0f : 100.0f, 0, 0) };
+    return true;
+}
+
+KLY_TEST(camera_relocation_through_paired_worlds_keeps_blending) {
+    World w;
+    world_init(&w);
+    KlyCameraEnv env = { .input = test_input, .frame_xf = test_frame_xf, .relocate = test_relocate,
+                         .pair_xf = test_pair_xf, .user = &w };
+    kly_camera_set_env(w.cams, &env);
+    KlyEntity t = entity(&w, 0x10, kly_v3(5, 0, 5));
+    KlyEntity c = vcam(&w, 0x20, kly_v3(0, 0, 0), 10);
+    KlyVirtualCamera *v = kly_get_mut(w.ecs, c, KlyVirtualCamera);
+    v->follow = 0x10, v->relocate_blend = true;
+    kly_set(w.ecs, c, KlyCamFollow, { .offset = { 0, 2, 4 }, .binding = KLY_CAM_BIND_WORLD, .damping = { 1, 1, 1 } });
+    KlyEntity br = brain(&w, 0xb0);
+    kly_get_mut(w.ecs, br, KlyCameraBrain)->relocate_blend = true;
+    tick(&w, 30);
+    KlyVec3 before = xf(&w, c)->pos;
+    uint32_t cuts = kly_get(w.ecs, br, KlyCameraBrain)->cuts;
+    /* a world shift into the paired world: same place there */
+    w.other[w.other_count++] = t;
+    kly_get_mut(w.ecs, t, KlyTransform)->pos = kly_v3(106, 0, 5); /* (and a metre further on) */
+    tick(&w, 1);
+    KLY_EXPECT(in_other(&w, c) && in_other(&w, br));
+    KlyVec3 after = xf(&w, c)->pos;
+    /* still damped towards the target (no snap): a small step from the mapped position */
+    KLY_EXPECT(kly_v3_dist(after, kly_v3_add(before, kly_v3(100, 0, 0))) < 0.3f);
+    KLY_EXPECT(!kly_v3_near(after, kly_v3(106, 2, 9), 1e-1f)); /* a cut would sit at the offset */
+    KLY_EXPECT_EQ_INT(kly_get(w.ecs, br, KlyCameraBrain)->cuts, cuts); /* no cut */
+    world_free(&w);
+}
+
+KLY_TEST(camera_framing_transposer_rotation_options) {
+    World w;
+    world_init(&w);
+    KlyEntity t = entity(&w, 0x10, kly_v3(0, 0, 0));
+    kly_get_mut(w.ecs, t, KlyTransform)->rot = kly_quat_axis_angle(kly_v3(0, 1, 0), 90 * DEG);
+    KlyEntity c = vcam(&w, 0x20, kly_v3(0, 0, 0), 10);
+    kly_get_mut(w.ecs, c, KlyVirtualCamera)->follow = 0x10;
+    KlyCamFraming *f = kly_ensure(w.ecs, c, KlyCamFraming);
+    f->rotation = KLY_CAM_FRAMING_TARGET_YAW, f->yaw = 0, f->pitch = -30;
+    tick(&w, 1);
+    /* the target's heading (facing -X), looking down 30 degrees, the target centred 5 m ahead */
+    KlyVec3 fw = fwd(&w, c);
+    KLY_EXPECT(kly_v3_near(fw, kly_v3(-cosf(30 * DEG), -sinf(30 * DEG), 0), 1e-4f));
+    KLY_EXPECT(kly_v3_near(kly_v3_add(xf(&w, c)->pos, kly_v3_scale(fw, 5)), kly_v3(0, 0, 0), 1e-3f));
+    kly_get_mut(w.ecs, c, KlyCamFraming)->rotation = KLY_CAM_FRAMING_FIXED;
+    tick(&w, 1);
+    KLY_EXPECT(kly_v3_near(fwd(&w, c), kly_v3(0, -sinf(30 * DEG), -cosf(30 * DEG)), 1e-4f));
+    world_free(&w);
+}
+
+KLY_TEST(camera_group_framing_fits_the_bounds) {
+    World w;
+    world_init(&w);
+    entity(&w, 0x31, kly_v3(-3, 0, -20));
+    entity(&w, 0x32, kly_v3(3, 0, -20));
+    KlyEntity g = entity(&w, 0x30, kly_v3(0, 0, 0));
+    KlyCamTargetGroup *tg = kly_ensure(w.ecs, g, KlyCamTargetGroup);
+    kly_vec_push(&tg->members, ((KlyCamGroupMember){ 0x31, 1, 1 }));
+    kly_vec_push(&tg->members, ((KlyCamGroupMember){ 0x32, 1, 1 }));
+    KlyEntity c = vcam(&w, 0x20, kly_v3(0, 0, 0), 10);
+    kly_get_mut(w.ecs, c, KlyVirtualCamera)->look_at = 0x30;
+    KlyCamGroupFraming *gf = kly_ensure(w.ecs, c, KlyCamGroupFraming);
+    gf->size = 0.5f, gf->damping = 0, gf->fit = KLY_CAM_FIT_BOX;
+    tick(&w, 1);
+    /* box x +-4 (members +-3, radius 1), nearest face 19 m away: the width (16:9) decides */
+    float want = 2.0f * atanf((4.0f / (16.0f / 9.0f)) / (19.0f * 0.5f)) / DEG;
+    KlyCameraState cs;
+    KLY_REQUIRE(kly_camera_state(w.cams, c, &cs));
+    KLY_EXPECT_NEAR(cs.fov_deg, want, 1e-3);
+    /* the box's near corners project on the framed size */
+    for (int k = 0; k < 2; k++) {
+        KlyVec2 sp;
+        KLY_REQUIRE(kly_camera_screen_point(&cs, 0, kly_v3(k ? 4.0f : -4.0f, 1, -19), &sp));
+        KLY_EXPECT(fabsf(sp.x - 0.5f) <= 0.25f + 1e-4f && fabsf(sp.y - 0.5f) <= 0.25f + 1e-4f);
+    }
+    /* dolly: the distance that fits */
+    kly_get_mut(w.ecs, c, KlyCamGroupFraming)->mode = KLY_CAM_GROUP_DOLLY;
+    tick(&w, 1);
+    float th = tanf(60 * 0.5f * DEG);
+    float dz = 1 + (4.0f / (16.0f / 9.0f)) / (0.5f * th); /* centre to camera: the near face plus the fit */
+    KLY_EXPECT_NEAR(kly_v3_dist(xf(&w, c)->pos, kly_v3(0, 0, -20)), dz, 1e-2);
     world_free(&w);
 }

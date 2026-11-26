@@ -257,9 +257,26 @@ static void eval_timeline(Eval *ev, const KlyTimeline *tl, float t, uint32_t dep
             break;
         }
         case KLY_TRACK_PROPERTY:
-            if (s->anim && tr->curves.channels.len)
+            if (!s->anim || !tr->curves.channels.len) break;
+            if (!tr->curves_local) {
                 kly_anim_set_overlay(s->anim, target, slot, tr->weight, false,
                                      &(KlyAnimOverlayClip){ curves_id(tl->guid, k), t, 1.0f }, 1);
+                break;
+            }
+            {
+                /* clip-local curves: inside each clip, at its source time */
+                const KlyClip *lc = s->lib ? kly_anim_library_clip(s->lib, curves_id(tl->guid, k)) : NULL;
+                KlyAnimOverlayClip clips[KLY_ANIM_MAX_OVERLAY_CLIPS];
+                uint32_t n = 0;
+                for (uint32_t i = 0; lc && i < tr->clips.len && n < KLY_ANIM_MAX_OVERLAY_CLIPS; i++) {
+                    float w = kly_timeline_clip_weight(tr, i, t);
+                    if (!(w > 0)) continue;
+                    const KlyTimelineClip *c = &tr->clips.data[i];
+                    float local = wrap_into(source_time(c, t) - lc->start, lc->end - lc->start, c->loop);
+                    clips[n++] = (KlyAnimOverlayClip){ curves_id(tl->guid, k), lc->start + local, w };
+                }
+                if (n) kly_anim_set_overlay(s->anim, target, slot, tr->weight, false, clips, n);
+            }
             break;
         case KLY_TRACK_ACTIVATION: {
             bool active = false;
@@ -344,14 +361,31 @@ static void fire_signals(Eval *ev, const KlyTimeline *tl, float a, float b, bool
                 const KlyTimelineClip *c = &tr->clips.data[i];
                 const KlyTimeline *sub = kly_timeline_get(ev->s, c->asset);
                 if (!sub || sub == tl) continue;
-                /* the part of [a, b] inside the clip, in the sub-timeline's time (no loops) */
+                /* the part of [a, b] inside the clip, in the sub-timeline's time */
                 float lo = fwd ? a : b, hi = fwd ? b : a;
                 float cs = c->start, ce = c->start + c->duration;
                 if (hi < cs || lo > ce) continue;
                 float sa = source_time(c, fwd ? KLY_MAX(a, cs) : KLY_MIN(a, ce));
                 float sb = source_time(c, fwd ? KLY_MIN(b, ce) : KLY_MAX(b, cs));
                 bool inc = include_a || (fwd ? a < cs : a > ce);
-                fire_signals(ev, sub, sa, sb, inc, retro_only, depth + 1, out);
+                float len = sub->duration;
+                if (!c->loop || !(len > 0)) {
+                    fire_signals(ev, sub, sa, sb, inc, retro_only, depth + 1, out);
+                    continue;
+                }
+                /* looping: each pass of the range through the nested timeline (a few at most) */
+                bool sfwd = sb >= sa;
+                float ka = floorf(sa / len), kb = floorf(sb / len);
+                if (sfwd ? (sb == kb * len && kb > ka) : (sa == ka * len && ka > kb)) {
+                    if (sfwd) kb -= 1; else ka -= 1; /* ends exactly on a wrap: the next pass starts there */
+                }
+                float k0 = sfwd ? ka : kb, k1 = sfwd ? kb : ka;
+                if (k1 - k0 > 8) k0 = k1 - 8;
+                for (float kk = sfwd ? k0 : k1; sfwd ? kk <= k1 : kk >= k0; kk += sfwd ? 1.0f : -1.0f) {
+                    float pa = sfwd ? (kk == ka ? sa - ka * len : 0) : (kk == ka ? sa - ka * len : len);
+                    float pb = sfwd ? (kk == kb ? sb - kb * len : len) : (kk == kb ? sb - kb * len : 0);
+                    fire_signals(ev, sub, pa, pb, inc || kk != ka, retro_only, depth + 1, out);
+                }
             }
         }
     }
@@ -424,6 +458,17 @@ void kly_timeline_tick(KlyTimelineSystem *s, float dt) {
         if (!tl || d->released) continue;
         Eval ev = { s, e, d, kly_entity_guid(s->ecs, e), d->playing };
         float dur = tl->duration;
+        if (!d->evaluated) {
+            /* started, scrubbed or loaded: its sounds restart at the new offsets */
+            for (uint32_t i = 0; i < s->playing.len; i++)
+                if (s->playing.data[i].cue.director == e) {
+                    KlyTimelineAudioCue stop = s->playing.data[i].cue;
+                    stop.stop = true;
+                    kly_vec_push(&s->cues, stop);
+                    kly_vec_swap_remove(&s->playing, i);
+                    i--;
+                }
+        }
         if (d->playing) {
             float sp = isfinite(d->speed) ? d->speed : 0.0f;
             float t0 = isfinite(d->time) ? d->time : 0.0f, t1 = t0 + dt * sp;

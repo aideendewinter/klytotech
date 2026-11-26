@@ -11,6 +11,7 @@
 typedef struct SkinPush {
     uint32_t rest, skin, offsets, entries, weights, palette, output, prev;
     uint32_t vertex_count, mode, first, morph_count;
+    uint32_t skin2;
 } SkinPush;
 _Static_assert(sizeof(SkinPush) <= KLY_PUSH_CONSTANT_SIZE, "skin push constants");
 
@@ -18,7 +19,7 @@ struct KlySkinInstance {
     const KlyAnimMesh *mesh;
     KlyRenderZone *zone;
     KlyRenderZoneBuffers zb;
-    KlyBuffer rest, skin, offsets, entries, weights, palette, prev;
+    KlyBuffer rest, skin, skin2, offsets, entries, weights, palette, prev;
     uint32_t vertex_count, joint_count, morph_count;
     KlySkinningMode mode;
     KlyGpuCluster *clusters;   /* CPU copy: index ranges; bounds rewritten per update */
@@ -116,6 +117,8 @@ KlySkinInstance *kly_skin_instance_create(KlySkinGpu *g, const KlyAnimMesh *mesh
     kly_free(rest);
     const KlyVertexSkin *sk = kly_anim_mesh_skin(mesh);
     if (sk) in->skin = storage(g->rhi, sk, sizeof(KlyVertexSkin) * in->vertex_count, "skin weights");
+    const KlyVertexSkin *sk2 = kly_anim_mesh_skin2(mesh);
+    if (sk2) in->skin2 = storage(g->rhi, sk2, sizeof(KlyVertexSkin) * in->vertex_count, "skin weights 5-8");
     const uint32_t *off = kly_anim_mesh_morph_offsets(mesh);
     in->offsets = storage(g->rhi, off, sizeof(uint32_t) * (in->vertex_count + 1), "skin morph offsets");
     in->entries = storage(g->rhi, kly_anim_mesh_morph_entries(mesh), sizeof(KlyMorphEntry) * off[in->vertex_count],
@@ -142,7 +145,7 @@ void kly_skin_instance_destroy(KlySkinGpu *g, KlySkinInstance *in) {
             kly_vec_remove_at(&g->instances, i);
             break;
         }
-    KlyBuffer bufs[] = { in->rest, in->skin, in->offsets, in->entries, in->weights, in->palette }; /* prev: the zone's */
+    KlyBuffer bufs[] = { in->rest, in->skin, in->skin2, in->offsets, in->entries, in->weights, in->palette }; /* prev: the zone's */
     for (size_t i = 0; i < KLY_ARRAY_COUNT(bufs); i++)
         if (bufs[i].id) kly_rhi_buffer_destroy(g->rhi, bufs[i]);
     kly_renderer_zone_destroy(g->r, in->zone);
@@ -266,6 +269,7 @@ uint32_t kly_skin_gpu_execute(KlySkinGpu *g) {
         SkinPush pc = {
             .rest = kly_rhi_buffer_bindless(g->rhi, in->rest),
             .skin = in->skin.id ? kly_rhi_buffer_bindless(g->rhi, in->skin) : KLY_BINDLESS_NONE,
+            .skin2 = in->skin2.id ? kly_rhi_buffer_bindless(g->rhi, in->skin2) : KLY_BINDLESS_NONE,
             .offsets = kly_rhi_buffer_bindless(g->rhi, in->offsets),
             .entries = kly_rhi_buffer_bindless(g->rhi, in->entries),
             .weights = kly_rhi_buffer_bindless(g->rhi, in->weights),

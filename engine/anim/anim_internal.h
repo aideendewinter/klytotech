@@ -15,6 +15,9 @@
  * correction + solve). */
 float anim_bezier_segment(const KlyKeyframe *k0, const KlyKeyframe *k1, float t);
 
+/* A rig slot's value only when this pose wrote it (never adds a slot). */
+bool anim_pose_read_written(const KlyRig *r, const KlyPose *p, const char *path, uint32_t index, float *out);
+
 /* ---- animators (anim_animator.c), driven by the ECS layer ---- */
 
 #include "kly/anim_graph.h"

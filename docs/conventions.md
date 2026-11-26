@@ -84,14 +84,15 @@ Module dependency order (a module may only include headers of modules to its lef
   headless on lavapipe (`VK_ICD_FILENAMES` / Mesa's llvmpipe) when available
   and skips cleanly otherwise.
 - Windowed tests (names containing `windowed`: the RHI swapchain, the
-  runtime's window mode / vsync / foliage density) need a display and skip
-  without one (or with `KLY_HEADLESS=1`); `KLY_TEST_REQUIRE_WINDOW=1` turns
-  those skips into failures. CI runs them on Xvfb and on a Windows runner with
-  lavapipe; locally:
-  `xvfb-run -a tools/test.sh -Dfilter=rhi -Dtest-filter=windowed` (and
-  `-Dfilter=terrain_runtime`). On Windows run the test executables from a
-  desktop session: processes started through WSL interop may land in session
-  0, which has no visible desktop to present to.
+  runtime's window mode / vsync / foliage density) open real windows, so they
+  only run when asked for with `KLY_TEST_WINDOWED=1` (or
+  `KLY_TEST_REQUIRE_WINDOW=1`, which also turns their skips into failures, as
+  CI does); a plain test run never opens windows on a desktop. Locally:
+  `KLY_TEST_WINDOWED=1 xvfb-run -a tools/test.sh -Dfilter=rhi -Dtest-filter=windowed`
+  (and `-Dfilter=terrain_runtime`). Prefer Xvfb over a desktop display: under
+  WSLg, a full-screen switch makes its X server drop the connection. On
+  Windows run the test executables from a desktop session: processes started
+  through WSL interop may land in session 0, which has no visible desktop.
 - `tools/test.sh` (zig build test) and `tools/sanitize.sh` (ASan + UBSan, system
   compiler) must both pass before committing.
 - Determinism tests compare `kly_ecs_state_hash` or module-specific hashes across

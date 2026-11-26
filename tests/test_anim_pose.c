@@ -457,7 +457,7 @@ KLY_TEST(anim_constraints_copy_limit_track) {
     Rig r;
     rig_init(&r);
     KlyMat4 ext = kly_mat4_trs(kly_v3(5, 6, 7), kly_quat_axis_angle(kly_v3(0, 1, 0), PI / 2), kly_v3(2, 2, 2));
-    KlyConstraintEnv env = { &ext, 1, NULL, 0 };
+    KlyConstraintEnv env = { .targets = &ext, .target_count = 1 };
     /* copy location x and z from the external target onto the hand */
     KlyConstraint c = kly_constraint(KLY_CON_COPY_LOCATION, 3);
     c.flags = KLY_CON_USE_X | KLY_CON_USE_Z | KLY_CON_INVERT_Z;
@@ -534,7 +534,7 @@ KLY_TEST(anim_constraints_copy_limit_track) {
     c = kly_constraint(KLY_CON_CHILD_OF, 0);
     c.target.external = 0;
     KlyMat4 mover = kly_mat4_translate(kly_v3(0, 0, 4));
-    env = (KlyConstraintEnv){ &mover, 1, NULL, 0 };
+    env = (KlyConstraintEnv){ .targets = &mover, .target_count = 1 };
     kly_constraints_eval(r.s, &c, 1, &env, &r.p, r.model);
     KLY_EXPECT(v3_near(head(&r, 3), kly_v3(0, 3, 4), 1e-5f));
     check_consistent(&r);
@@ -566,7 +566,7 @@ KLY_TEST(anim_spline_and_follow_path) {
     c.flags |= KLY_CON_PATH_FOLLOW;
     c.path.offset = 2.0f / 7.0f;
     const KlySpline *splines[1] = { sp };
-    KlyConstraintEnv env = { NULL, 0, splines, 1 };
+    KlyConstraintEnv env = { .splines = splines, .spline_count = 1 };
     kly_constraints_eval(r.s, &c, 1, &env, &r.p, r.model);
     KLY_EXPECT(v3_near(head(&r, 0), kly_v3(2, 0, 0), 1e-4f));
     KLY_EXPECT(v3_near(kly_mat4_mul_dir(r.model[0], kly_v3(0, 0, -1)), kly_v3(1, 0, 0), 1e-4f));
@@ -677,4 +677,257 @@ KLY_TEST(anim_driver_pose_and_setup_io) {
     kly_rig_setup_free(&back);
     kly_rig_setup_free(&setup);
     rig_free(&r);
+}
+
+/* ---- rest-relative channels, constraint spaces, first-evaluation capture ---- */
+
+/* b0 at the origin; b1 one up, turned 90 degrees about Z, scaled 2. */
+static KlySkeleton *rest_skeleton(void) {
+    KlyBoneDesc b[2] = {
+        { "b0", -1, { { 0, 0, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } }, { 0 }, 0, 0 },
+        { "b1", 0, { { 0, 1, 0 }, { 0, 0, 0.70710678f, 0.70710678f }, { 2, 2, 2 } }, { 0 }, 0, 0 },
+    };
+    return kly_skeleton_create(b, 2);
+}
+
+static void lin(KlyFCurve *c, float t0, float v0, float t1, float v1) {
+    kly_fcurve_insert(c, kly_keyframe_interp(t0, v0, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+    kly_fcurve_insert(c, kly_keyframe_interp(t1, v1, KLY_INTERP_LINEAR, KLY_EASE_AUTO));
+}
+
+static float ch_eval(const KlyClip *c, const char *path, uint32_t i, float t) {
+    int32_t k = kly_clip_find_channel(c, path, i);
+    return k < 0 ? NAN : kly_fcurve_eval(&c->channels.data[k].curve, t);
+}
+
+static KlyTransform group_at(const KlyClip *c, float t) {
+    KlyTransform r;
+    r.pos = kly_v3(ch_eval(c, "bone:b1.loc", 0, t), ch_eval(c, "bone:b1.loc", 1, t), ch_eval(c, "bone:b1.loc", 2, t));
+    r.rot = kly_quat_norm((KlyQuat){ ch_eval(c, "bone:b1.rot", 0, t), ch_eval(c, "bone:b1.rot", 1, t),
+                                     ch_eval(c, "bone:b1.rot", 2, t), ch_eval(c, "bone:b1.rot", 3, t) });
+    r.scale = kly_v3(ch_eval(c, "bone:b1.scale", 0, t), ch_eval(c, "bone:b1.scale", 1, t), ch_eval(c, "bone:b1.scale", 2, t));
+    return r;
+}
+
+static bool quat_near(KlyQuat a, KlyQuat b, float eps) { return fabsf(fabsf(kly_quat_dot(a, b)) - 1.0f) < eps; }
+
+KLY_TEST(anim_rest_relative_channels_convert) {
+    KlySkeleton *s = rest_skeleton();
+    /* single transforms: local = rest * channel and back */
+    KlyTransform ch = { { 0.5f, 0, 0 }, kly_quat_axis_angle(kly_v3(1, 0, 0), 0.4f), { 1, 1.5f, 1 } };
+    KlyTransform loc = kly_bone_channel_to_local(s, 1, ch);
+    KLY_EXPECT(v3_near(loc.pos, kly_v3(0, 2, 0), 1e-5f)); /* 0.5 along the rest's +X (turned to +Y), scaled 2 */
+    KlyTransform back = kly_bone_local_to_channel(s, 1, loc);
+    KLY_EXPECT(v3_near(back.pos, ch.pos, 1e-5f) && v3_near(back.scale, ch.scale, 1e-5f) && quat_near(back.rot, ch.rot, 1e-6f));
+    /* a clip of rest-relative channels (some components unkeyed) */
+    KlyClip c;
+    kly_clip_init(&c, "blender");
+    c.start = 0, c.end = 1;
+    lin(&kly_clip_channel(&c, "bone:b1.loc", 0)->curve, 0, 0, 1, 1);
+    lin(&kly_clip_channel(&c, "bone:b1.rot", 0)->curve, 0, 0, 1, 0.70710678f);
+    lin(&kly_clip_channel(&c, "bone:b1.rot", 3)->curve, 0, 1, 1, 0.70710678f);
+    lin(&kly_clip_channel(&c, "bone:b1.scale", 1)->curve, 0, 1.5f, 1, 1.5f);
+    lin(&kly_clip_channel(&c, "bone:b1.euler", 2)->curve, 0, 0, 1, 1.0f);
+    lin(&kly_clip_channel(&c, "bone:missing.loc", 0)->curve, 0, 0, 1, 1);
+    KlyClip orig;
+    kly_clip_copy(&orig, &c);
+    uint32_t skipped = 0;
+    KLY_EXPECT_EQ_INT(kly_clip_convert_rest(&c, s, true, 0, &skipped), 4);
+    KLY_EXPECT_EQ_INT(skipped, 1);
+    float ts[4] = { 0, 0.37f, 0.8f, 1 };
+    for (int i = 0; i < 4; i++) {
+        float t = ts[i];
+        KlyTransform chan = { { ch_eval(&orig, "bone:b1.loc", 0, t), 0, 0 },
+                              kly_quat_norm((KlyQuat){ ch_eval(&orig, "bone:b1.rot", 0, t), 0, 0, ch_eval(&orig, "bone:b1.rot", 3, t) }),
+                              { 1, 1.5f, 1 } };
+        KlyTransform want = kly_bone_channel_to_local(s, 1, chan), got = group_at(&c, t);
+        /* linear keys stay exact between keys too */
+        KLY_EXPECT(v3_near(got.pos, want.pos, 1e-5f));
+        KLY_EXPECT(v3_near(got.scale, want.scale, 1e-5f));
+        KLY_EXPECT(quat_near(got.rot, want.rot, 1e-5f));
+    }
+    /* euler (not linear in its angles): exact at the keys */
+    for (int k = 0; k < 2; k++) {
+        float t = (float)k;
+        KlyQuat qc = kly_quat_from_euler(kly_v3(0, 0, ch_eval(&orig, "bone:b1.euler", 2, t)), KLY_ROT_XYZ);
+        KlyQuat want = kly_quat_mul(kly_skeleton_bone(s, 1)->rest.rot, qc);
+        KlyVec3 e = kly_v3(ch_eval(&c, "bone:b1.euler", 0, t), ch_eval(&c, "bone:b1.euler", 1, t), ch_eval(&c, "bone:b1.euler", 2, t));
+        KLY_EXPECT(quat_near(kly_quat_from_euler(e, KLY_ROT_XYZ), want, 1e-5f));
+    }
+    KLY_EXPECT_EQ_INT(kly_clip_find_channel(&c, "bone:missing.loc", 1), -1); /* left alone */
+    /* and back to rest-relative channels */
+    KLY_EXPECT_EQ_INT(kly_clip_convert_rest(&c, s, false, 0, NULL), 4);
+    for (int i = 0; i < 4; i++) {
+        float t = ts[i];
+        KLY_EXPECT_NEAR(ch_eval(&c, "bone:b1.loc", 0, t), ch_eval(&orig, "bone:b1.loc", 0, t), 1e-5);
+        KLY_EXPECT_NEAR(ch_eval(&c, "bone:b1.loc", 1, t), 0.0, 1e-5);
+        KLY_EXPECT_NEAR(ch_eval(&c, "bone:b1.scale", 1, t), 1.5, 1e-5);
+        KLY_EXPECT_NEAR(ch_eval(&c, "bone:b1.rot", 3, t), ch_eval(&orig, "bone:b1.rot", 3, t), 1e-5);
+    }
+    KLY_EXPECT_NEAR(ch_eval(&c, "bone:b1.euler", 2, 1), 1.0, 1e-4);
+    kly_clip_free(&orig);
+    kly_clip_free(&c);
+    kly_skeleton_destroy(s);
+}
+
+KLY_TEST(anim_constraint_spaces) {
+    KlySkeleton *s = rest_skeleton();
+    KlyRig *rig = kly_rig_create(&(KlyRigDesc){ s, NULL, 0 });
+    KlyPose p;
+    kly_pose_init(&p, rig);
+    KlyMat4 model[2];
+    /* b1 moved 0.5 up its parent: as a rest-relative channel 0.25 along x (rest turned 90 degrees, scaled 2) */
+    KlyConstraint c = kly_constraint(KLY_CON_LIMIT_LOCATION, 1);
+    c.flags = KLY_CON_USE_MAX_X;
+    c.limit.max = kly_v3(0.1f, 0, 0);
+    c.space = KLY_SPACE_REST_LOCAL;
+    p.local[1].pos = kly_v3(0, 1.5f, 0);
+    kly_pose_model(s, &p, model);
+    kly_constraints_eval(s, &c, 1, NULL, &p, model);
+    KLY_EXPECT(v3_near(p.local[1].pos, kly_v3(0, 1.2f, 0), 1e-5f));
+    /* parent-relative local: x is already 0, nothing to limit */
+    c.space = KLY_SPACE_LOCAL;
+    p.local[1].pos = kly_v3(0, 1.5f, 0);
+    kly_pose_model(s, &p, model);
+    kly_constraints_eval(s, &c, 1, NULL, &p, model);
+    KLY_EXPECT(v3_near(p.local[1].pos, kly_v3(0, 1.5f, 0), 1e-6f));
+    /* world: the rig sits at x = 10 */
+    KlyMat4 world = kly_mat4_translate(kly_v3(10, 0, 0));
+    KlyConstraintEnv env = { .world = &world };
+    c.space = KLY_SPACE_WORLD;
+    c.limit.max = kly_v3(9.5f, 0, 0);
+    kly_constraints_eval(s, &c, 1, &env, &p, model);
+    KLY_EXPECT_NEAR(model[1].m[12], -0.5, 1e-5);
+    /* pose (model) space ignores the world */
+    p.local[1].pos = kly_v3(0, 1.5f, 0);
+    kly_pose_model(s, &p, model);
+    c.space = KLY_SPACE_POSE;
+    kly_constraints_eval(s, &c, 1, &env, &p, model);
+    KLY_EXPECT_NEAR(model[1].m[12], 0.0, 1e-6);
+    /* custom: relative to a frame one metre along +X */
+    c.space = KLY_SPACE_CUSTOM;
+    c.space_target = (KlyConTarget){ -1, -1, 0, { 1, 0, 0 }, true };
+    c.flags = KLY_CON_USE_MIN_X;
+    c.limit.min = kly_v3(0, 0, 0);
+    kly_constraints_eval(s, &c, 1, &env, &p, model);
+    KLY_EXPECT_NEAR(model[1].m[12], 1.0, 1e-5);
+    KlyMat4 check[2];
+    kly_pose_model(s, &p, check);
+    KLY_EXPECT(kly_mat4_near(check[1], model[1], 1e-5f));
+    kly_pose_free(&p);
+    kly_rig_destroy(rig);
+    kly_skeleton_destroy(s);
+}
+
+KLY_TEST(anim_constraint_first_evaluation_capture) {
+    KlySkeleton *s = rest_skeleton();
+    KlyRig *rig = kly_rig_create(&(KlyRigDesc){ s, NULL, 0 });
+    KlyPose p;
+    kly_pose_init(&p, rig);
+    KlyMat4 model[2];
+    KlyConstraint c[2] = { kly_constraint(KLY_CON_LIMIT_DISTANCE, 1), kly_constraint(KLY_CON_STRETCH_TO, 1) };
+    c[0].target = (KlyConTarget){ -1, -1, 0, { 0, 4, 0 }, true }; /* distance 0: capture */
+    c[1].target = (KlyConTarget){ -1, -1, 0, { 0, 4, 0 }, true };
+    c[1].influence = 0.0f; /* only captures when evaluated: off here */
+    float cap[2] = { NAN, NAN };
+    KlyConstraintEnv env = { .captured = cap, .captured_count = 2 };
+    /* first evaluation: b1 at 2.0 (not its rest height 1) */
+    p.local[1].pos = kly_v3(0, 2.0f, 0);
+    kly_pose_model(s, &p, model);
+    kly_constraints_eval(s, c, 2, &env, &p, model);
+    KLY_EXPECT_NEAR(cap[0], 2.0, 1e-5);
+    KLY_EXPECT(isnan(cap[1]));
+    /* later: pulled back inside the captured distance */
+    p.local[1].pos = kly_v3(0, 0.5f, 0);
+    kly_pose_model(s, &p, model);
+    kly_constraints_eval(s, c, 1, &env, &p, model);
+    KLY_EXPECT_NEAR(model[1].m[13], 2.0, 1e-4);
+    /* without a capture array: the rest pose's distance (3) */
+    p.local[1].pos = kly_v3(0, 0.5f, 0);
+    kly_pose_model(s, &p, model);
+    kly_constraints_eval(s, c, 1, NULL, &p, model);
+    KLY_EXPECT_NEAR(model[1].m[13], 1.0, 1e-4);
+    /* stretch-to captures its length the same way */
+    c[1].influence = 1.0f;
+    p.local[1].pos = kly_v3(0, 1.5f, 0);
+    kly_pose_model(s, &p, model);
+    kly_constraints_eval(s, &c[1], 1, &(KlyConstraintEnv){ .captured = &cap[1], .captured_count = 1 }, &p, model);
+    KLY_EXPECT_NEAR(cap[1], 2.5, 1e-5);
+    kly_pose_free(&p);
+    kly_rig_destroy(rig);
+    kly_skeleton_destroy(s);
+}
+
+KLY_TEST(anim_rig_setup_spaces_and_splines_io) {
+    KlySkeleton *s = rest_skeleton();
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    const char *text = "rig {\n"
+                       "    spline 0x77\n"
+                       "    constraint \"copy_location\" owner=\"b1\" space=\"custom\" space_target=\"bone:b0\" target=\"bone:b0\"\n"
+                       "    constraint \"limit_scale\" owner=\"b1\" space=\"rest_local\" use_max=\"x\" { max 2.0 0.0 0.0; }\n"
+                       "    constraint \"follow_path\" owner=\"b1\" spline=0 offset=0.5 path_space=\"zone\"\n"
+                       "}\n";
+    KLY_REQUIRE(kly_kdl_parse(&doc, kly_str(text)));
+    KlyRigSetup st;
+    KlyStrBuf err = { 0 };
+    KLY_REQUIRE(kly_rig_setup_read_kdl(kly_kdl_child(&doc.root, "rig"), s, &st, &err));
+    KLY_EXPECT_EQ_INT(st.splines.len, 1);
+    KLY_EXPECT_EQ_U64(st.splines.data[0], 0x77);
+    KLY_EXPECT_EQ_INT(st.constraints.data[0].space, KLY_SPACE_CUSTOM);
+    KLY_EXPECT_EQ_INT(st.constraints.data[0].space_target.bone, 0);
+    KLY_EXPECT_EQ_INT(st.constraints.data[1].space, KLY_SPACE_REST_LOCAL);
+    KLY_EXPECT(st.constraints.data[2].flags & KLY_CON_PATH_ZONE);
+    KlyKdlDoc out, out2;
+    kly_kdl_init(&out);
+    kly_kdl_init(&out2);
+    kly_rig_setup_write_kdl(&st, s, &out, &out.root);
+    KlyRigSetup back;
+    KLY_REQUIRE(kly_rig_setup_read_kdl(kly_kdl_child(&out.root, "rig"), s, &back, &err));
+    kly_rig_setup_write_kdl(&back, s, &out2, &out2.root);
+    KlyStrBuf a = { 0 }, b = { 0 };
+    kly_kdl_write(&out.root, &a);
+    kly_kdl_write(&out2.root, &b);
+    KLY_EXPECT_STR(kly_sb_cstr(&a), kly_sb_cstr(&b));
+    /* an unknown space is an error */
+    KlyKdlDoc bad;
+    kly_kdl_init(&bad);
+    KLY_REQUIRE(kly_kdl_parse(&bad, kly_str("rig { constraint \"copy_scale\" owner=\"b1\" space=\"sideways\"; }")));
+    KlyRigSetup none;
+    KLY_EXPECT(!kly_rig_setup_read_kdl(kly_kdl_child(&bad.root, "rig"), s, &none, NULL));
+    kly_kdl_free(&bad);
+    kly_sb_free(&a);
+    kly_sb_free(&b);
+    kly_sb_free(&err);
+    kly_rig_setup_free(&back);
+    kly_rig_setup_free(&st);
+    kly_kdl_free(&out);
+    kly_kdl_free(&out2);
+    kly_kdl_free(&doc);
+    kly_skeleton_destroy(s);
+}
+
+KLY_TEST(anim_shape_key_vertex_group_mask) {
+    KlyVec3 pos[3] = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 } };
+    uint32_t idx[3] = { 0, 1, 2 };
+    KlyVec3 delta[3] = { { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 } };
+    KlyVec3 base[3] = { { 0, 0, 0.5f }, { 0, 0, 0.5f }, { 0, 0, 0.5f } };
+    float group[3] = { 1.0f, 0.25f, 0.0f };
+    KlyMorphTargetDesc mt[2] = {
+        { .name = "base", .positions = base, .relative_to = -1 },
+        { .name = "masked", .positions = delta, .relative_to = 0, .vertex_weights = group },
+    };
+    KlyAnimMesh *m = kly_anim_mesh_create(&(KlyAnimMeshDesc){
+        .name = "tri", .id = 1, .geometry = { .positions = pos, .vertex_count = 3, .indices = idx, .index_count = 3 },
+        .morphs = mt, .morph_count = 2 });
+    KLY_REQUIRE(m != NULL);
+    float w[2] = { 0, 1 };
+    KlyVec3 out[3];
+    kly_anim_deform(m, w, NULL, KLY_SKINNING_LINEAR, &(KlyDeformOut){ out, NULL, NULL });
+    /* (delta - relative key) * group weight */
+    KLY_EXPECT_NEAR(out[0].z, 0.5, 1e-6);
+    KLY_EXPECT_NEAR(out[1].z, 0.125, 1e-6);
+    KLY_EXPECT_NEAR(out[2].z, 0.0, 1e-6);
+    KLY_EXPECT_EQ_INT(kly_anim_mesh_morph(m, 1)->count, 2); /* the masked-out vertex has no entry */
+    kly_anim_mesh_destroy(m);
 }

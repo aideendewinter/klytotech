@@ -2,6 +2,7 @@
  * and node previews evaluated on the CPU. */
 #include "sg_internal.h"
 
+#include "kly/anim_graph.h"
 #include "kly/assets.h"
 #include "kly/kdl.h"
 
@@ -25,7 +26,8 @@ bool kly_shader_graph_file_type(KlyStr text, char *type, size_t cap) {
  * generated module, layout, flags and, when slangc runs, SPIR-V. Without
  * slangc the cook still succeeds (the material falls back to the built-in
  * shader until it is cooked with one); generation and Slang errors fail it.
- * Other graph types cook to a marker (their own loaders read the source). */
+ * Animation graphs cook to their runtime binary form (kly_anim_graph_cook);
+ * other graph types cook to a marker (their own loaders read the source). */
 static bool cook_kgraph(const void *src, size_t size, const KlyKdlNode *settings, KlyStrBuf *payload, char *err, size_t cap) {
     KLY_UNUSED(settings);
     char type[64];
@@ -33,6 +35,7 @@ static bool cook_kgraph(const void *src, size_t size, const KlyKdlNode *settings
         snprintf(err, cap, "not a .kgraph file");
         return false;
     }
+    if (strcmp(type, KLY_ANIM_GRAPH_TYPE) == 0) return kly_anim_graph_cook((KlyStr){ (const char *)src, size }, payload, err, cap);
     if (strcmp(type, KLY_SHADER_GRAPH_TYPE) != 0) {
         kly_sb_appendf(payload, "graph %s\n", type);
         return true;

@@ -439,3 +439,72 @@ KLY_TEST(timeline_save_load_mid_timeline_continues_identically) {
     world_free(&a);
     world_free(&b);
 }
+
+#define TL_LOOPS 0x7300ull
+#define TL_PULSE 0x7400ull
+
+/* Clip-local property curves, a looping nested timeline's signals, and
+ * audio cues re-issued at the new offset after a scrub. */
+KLY_TEST(timeline_local_curves_nested_loops_and_scrubbed_audio) {
+    World w;
+    world_init(&w);
+    KlyTimeline pulse, t;
+    kly_timeline_init(&pulse, "pulse");
+    pulse.guid = TL_PULSE;
+    uint32_t sg = kly_timeline_add_track(&pulse, KLY_TRACK_SIGNAL, "Beat");
+    kly_timeline_add_signal(&pulse, sg, 0.5f, "beat", NULL, 0, false);
+    pulse.duration = 1.0f;
+    kly_timeline_add(w.tl, &pulse);
+    kly_timeline_init(&t, "loops");
+    t.guid = TL_LOOPS;
+    uint32_t pr = kly_timeline_add_track(&t, KLY_TRACK_PROPERTY, "Lamp");
+    t.tracks.data[pr].role = kly_strdup("lamp");
+    t.tracks.data[pr].curves_local = true;
+    linear(&kly_clip_channel(&t.tracks.data[pr].curves, "TlLamp.intensity", 0)->curve, 0, 0, 1, 8);
+    KlyTimelineClip c = clip("glow", 2, 2, 0);
+    c.loop = true;
+    kly_timeline_add_clip(&t, pr, &c);
+    uint32_t ne = kly_timeline_add_track(&t, KLY_TRACK_NESTED, "Pulse");
+    c = clip("pulse", 0, 3, TL_PULSE);
+    c.loop = true;
+    kly_timeline_add_clip(&t, ne, &c);
+    uint32_t au = kly_timeline_add_track(&t, KLY_TRACK_AUDIO, "Music");
+    kly_timeline_add_clip(&t, au, &(KlyTimelineClip){ .name = "theme", .start = 0, .duration = 4, .asset = 0x50d, .speed = 1 });
+    t.duration = 4.0f;
+    /* the local flag survives the text form */
+    KlyStrBuf text = { 0 };
+    kly_timeline_to_text(&t, &text);
+    KlyTimeline back;
+    KLY_REQUIRE(kly_timeline_from_text(kly_sb_str(&text), &back, NULL));
+    KLY_EXPECT(back.tracks.data[pr].curves_local);
+    kly_timeline_free(&back);
+    kly_sb_free(&text);
+    kly_timeline_add(w.tl, &t);
+    kly_get_mut(w.ecs, w.dir, KlyDirector)->timeline = TL_LOOPS;
+    KLY_REQUIRE(kly_director_play(w.tl, w.dir));
+    uint32_t beats = 0;
+    for (int i = 1; i <= 210; i++) { /* 3.5 s */
+        tick(&w, 1);
+        beats += count_events(&w, "beat");
+        if (i == 150) KLY_EXPECT_NEAR(kly_get(w.ecs, w.lamp, TlLamp)->intensity, 4.0f, 1e-3); /* 2.5 s: local 0.5 */
+        if (i == 195) KLY_EXPECT_NEAR(kly_get(w.ecs, w.lamp, TlLamp)->intensity, 2.0f, 1e-3); /* 3.25 s: looped to 0.25 */
+    }
+    KLY_EXPECT_EQ_INT(beats, 3); /* 0.5, 1.5 and 2.5 s: once per pass */
+    /* scrub: the playing sound restarts at the new offset */
+    KLY_REQUIRE(kly_director_scrub(w.tl, w.dir, 1.0f));
+    tick(&w, 1);
+    uint32_t nc, starts = 0, stops = 0;
+    const KlyTimelineAudioCue *cues = kly_timeline_audio_cues(w.tl, &nc);
+    for (uint32_t k = 0; k < nc; k++) {
+        if (cues[k].stop) stops++;
+        else {
+            starts++;
+            KLY_EXPECT_NEAR(cues[k].offset, 1.0f + DT, 1e-4);
+        }
+    }
+    KLY_EXPECT_EQ_INT(stops, 1);
+    KLY_EXPECT_EQ_INT(starts, 1);
+    kly_timeline_free(&t);
+    kly_timeline_free(&pulse);
+    world_free(&w);
+}

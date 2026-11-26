@@ -25,7 +25,10 @@
  *     KlyCamHardLookAt   looks straight at the look-at target
  *     (none)             keeps the body's rotation (orbital, third person,
  *                        dolly: along the path) or the authored one
- *   then KlyCamConfiner (box or volume, damped), KlyCamNoise (Perlin
+ *   then KlyCamDeoccluder (keeps the look-at target in sight: sphere casts
+ *   from the target to the camera; pull in, or move around the obstacle at
+ *   the same height or distance), KlyCamConfiner (box or volume, damped),
+ *   KlyCamNoise (Perlin
  *   noise per axis) and KlyCamImpulseListener (impulses from
  *   KlyCamImpulseSource entities). Noise and impulses are offsets in the
  *   camera's local axes kept out of the damped state, so they never feed
@@ -40,7 +43,17 @@
  * runtime: zone anchors within a world, portal links across worlds), so a
  * camera follows its target through a portal until it crosses itself (as a
  * KlyPortalTraveller). When a target can't be related to the camera's frame
- * at all (a world shift), the camera is relocated next to it (a cut).
+ * at all (a world shift), the camera is relocated next to it (a cut), or,
+ * with relocate_blend and a relation through paired worlds
+ * (KlyCameraEnv.pair_xf: same cell size and origin), moved to the same
+ * place in the target's world and kept going without a cut (brains keep
+ * their blends). Cameras attached to an entity that crosses a portal or is
+ * relocated ((KlyAttachedTo, e) chains) have their angle state turned with
+ * it like the entity's own (kly_camera_on_relocate).
+ *
+ * Collision and deocclusion cast spheres whenever a physics world is
+ * given (KlyCameraEnv.physics): the shapes come from KlyCameraDesc.physics
+ * or else from the world's own context.
  *
  * Brains. A KlyCameraBrain on the camera entity a view renders (with a
  * KlyCamera) picks the live virtual camera among the enabled ones on its
@@ -49,13 +62,17 @@
  * one tick go to the higher GUID, which activates last); on a full tie the
  * lower GUID. A new live camera blends in from the previous one with the
  * brain's custom blend for that (from, to) pair (exact pair, then any ->
- * to, then from -> any, then any -> any), else its default blend. A blend
+ * to, then from -> any, then any -> any), else its default blend. A blend's
+ * hint says how positions move: linear, or spherical / cylindrical around
+ * the look-at targets (the blended pivot between the two cameras'
+ * targets; the targets keep their screen positions on the way). A blend
  * interrupted by another change continues from a frozen snapshot of the
  * blended view. A timeline camera track overrides the brain
  * (kly_camera_brain_override, one tick at a time) with its own blend.
  * A KlyStateDrivenCamera is a virtual camera whose output is one of its
  * child cameras, chosen by the current state of an animator layer, with
- * its own blends; children it manages are not offered to brains.
+ * its own blends (per (from, to) camera rules like the brain's, else its
+ * default); children it manages are not offered to brains.
  *
  * Ticks. Camera.tick runs in PreRender, after character controllers wrote
  * their positions (cameras follow this tick's movement) and before portal
@@ -75,6 +92,22 @@
 KLY_EXTERN_C_BEGIN
 
 /* ---- components ---------------------------------------------------------------- */
+
+/* How a blend moves the camera's position. */
+typedef enum KlyCamBlendHint {
+    KLY_CAM_HINT_LINEAR,
+    KLY_CAM_HINT_SPHERICAL,     /* orbits the look-at targets: direction slerped, distance lerped */
+    KLY_CAM_HINT_CYLINDRICAL,   /* the same about the vertical axis, height lerped */
+} KlyCamBlendHint;
+
+#define KLY_CAM_BLEND_RULE_FIELDS(F)                                    \
+    F(uint64_t, from, KLY_NONE)                                         \
+    F(uint64_t, to, KLY_NONE)                                           \
+    F(uint32_t, style, KLY_NONE)                                        \
+    F(float, time, KLY_UNITS("s"))                                      \
+    F(uint64_t, curve, KLY_ASSET_REF)                                   \
+    F(uint32_t, hint, KLY_NONE)
+KLY_COMPONENT(KlyCamBlendRule, KLY_CAM_BLEND_RULE_FIELDS)
 
 typedef enum KlyCamBlendStyle {
     KLY_CAM_BLEND_CUT,
@@ -108,7 +141,8 @@ typedef enum KlyCamBlendStyle {
     F(bool, warm, KLY_HIDDEN)                                           \
     F(KlyVec3, target_offset, KLY_HIDDEN)                               \
     F(KlyVec3, shake_pos, KLY_HIDDEN)                                   \
-    F(KlyQuat, shake_rot, KLY_HIDDEN)
+    F(KlyQuat, shake_rot, KLY_HIDDEN)                                   \
+    F(bool, relocate_blend, KLY_NONE)
 KLY_COMPONENT(KlyVirtualCamera, KLY_VIRTUAL_CAMERA_FIELDS)
 
 typedef enum KlyCamBinding {
@@ -190,10 +224,19 @@ KLY_COMPONENT(KlyCamThirdPerson, KLY_CAM_THIRD_PERSON_FIELDS)
     F(KlyVec3, offset, KLY_UNITS("m"))
 KLY_COMPONENT(KlyCamDolly, KLY_CAM_DOLLY_FIELDS)
 
+typedef enum KlyCamFramingRotation {
+    KLY_CAM_FRAMING_KEEP,       /* the camera's own rotation (authored, or its aim's) */
+    KLY_CAM_FRAMING_FIXED,      /* yaw / pitch in the zone's axes */
+    KLY_CAM_FRAMING_TARGET_YAW, /* yaw relative to the follow target's heading, pitch fixed */
+} KlyCamFramingRotation;
+
 /* Framing transposer: the follow target at (screen_x, screen_y) and
  * `distance` in front; the camera only moves while the target leaves the
  * dead zone (sizes are fractions of the screen), is never outside the soft
- * zone, damped per camera axis (seconds). Keeps the camera's rotation. */
+ * zone, damped per camera axis (seconds). rotation: keep the camera's
+ * rotation, or set it from yaw / pitch (degrees) fixed or relative to the
+ * target's heading, turning with rotation_damping (seconds) before the
+ * framing places the camera. */
 #define KLY_CAM_FRAMING_FIELDS(F)                                       \
     F(float, screen_x, KLY_RANGE(0.0, 1.0))                             \
     F(float, screen_y, KLY_RANGE(0.0, 1.0))                             \
@@ -202,7 +245,11 @@ KLY_COMPONENT(KlyCamDolly, KLY_CAM_DOLLY_FIELDS)
     F(float, dead_h, KLY_RANGE(0.0, 2.0))                               \
     F(float, soft_w, KLY_RANGE(0.0, 2.0))                               \
     F(float, soft_h, KLY_RANGE(0.0, 2.0))                               \
-    F(KlyVec3, damping, KLY_UNITS("s"))
+    F(KlyVec3, damping, KLY_UNITS("s"))                                 \
+    F(uint32_t, rotation, KLY_NONE)                                     \
+    F(float, yaw, KLY_UNITS("deg"))                                     \
+    F(float, pitch, KLY_RANGE(-89.0, 89.0) KLY_UNITS("deg"))            \
+    F(float, rotation_damping, KLY_UNITS("s"))
 KLY_COMPONENT(KlyCamFraming, KLY_CAM_FRAMING_FIELDS)
 
 KLY_TAG(KlyCamHardLookAt)
@@ -225,8 +272,15 @@ typedef enum KlyCamGroupMode {
     KLY_CAM_GROUP_DOLLY,        /* move along the view axis */
 } KlyCamGroupMode;
 
+typedef enum KlyCamGroupFit {
+    KLY_CAM_FIT_SPHERE,         /* the bounding sphere fills size of the screen height */
+    KLY_CAM_FIT_BOX,            /* the members' bounds (with their radii) fit size of both screen axes */
+} KlyCamGroupFit;
+
 /* Group framing: look_at names an entity with KlyCamTargetGroup; the
- * group's bounding sphere fills `size` of the screen height. */
+ * camera aims at the group's weighted centre (sphere fit) or its bounds'
+ * centre (box fit) and zooms or dollies so the group fills `size` of the
+ * screen (fit). */
 #define KLY_CAM_GROUP_FRAMING_FIELDS(F)                                 \
     F(float, size, KLY_RANGE(0.01, 1.0))                                \
     F(uint32_t, mode, KLY_NONE)                                         \
@@ -235,7 +289,8 @@ typedef enum KlyCamGroupMode {
     F(float, min_distance, KLY_UNITS("m"))                              \
     F(float, max_distance, KLY_UNITS("m"))                              \
     F(float, damping, KLY_UNITS("s"))                                   \
-    F(float, fov_now, KLY_READ_ONLY)
+    F(float, fov_now, KLY_READ_ONLY)                                    \
+    F(uint32_t, fit, KLY_NONE)
 KLY_COMPONENT(KlyCamGroupFraming, KLY_CAM_GROUP_FRAMING_FIELDS)
 
 #define KLY_CAM_GROUP_MEMBER_FIELDS(F)                                  \
@@ -302,6 +357,34 @@ KLY_COMPONENT(KlyCamImpulseSource, KLY_CAM_IMPULSE_SOURCE_FIELDS)
     F(float, rotation_gain, KLY_UNITS("deg/m"))
 KLY_COMPONENT(KlyCamImpulseListener, KLY_CAM_IMPULSE_LISTENER_FIELDS)
 
+typedef enum KlyCamDeoccludeStrategy {
+    KLY_CAM_DEOCCLUDE_PULL_FORWARD,     /* in front of the obstacle, towards the target */
+    KLY_CAM_DEOCCLUDE_PRESERVE_HEIGHT,  /* around it at the same height and distance (yaw), else pull forward */
+    KLY_CAM_DEOCCLUDE_PRESERVE_DISTANCE, /* around it at the same distance (yaw, then rising pitch), else pull forward */
+} KlyCamDeoccludeStrategy;
+
+/* Deoccluder: keeps the look-at target (the follow target without one)
+ * visible. A sphere of `radius` cast from the target to the camera on
+ * `layers` (0 = static, dynamic, kinematic; the target's own body is
+ * ignored); when blocked, the strategy moves the camera (never closer than
+ * min_distance), trying up to `attempts` steps of `angle_step` degrees each
+ * way around the target, and turns it to keep the target where it was on
+ * screen. The correction is kept out of the camera's damped state and
+ * eases in with damping_into, out with damping_out (seconds). */
+#define KLY_CAM_DEOCCLUDER_FIELDS(F)                                    \
+    F(uint32_t, strategy, KLY_NONE)                                     \
+    F(float, radius, KLY_RANGE(0.0, 10.0) KLY_UNITS("m"))               \
+    F(uint32_t, layers, KLY_NONE)                                       \
+    F(float, min_distance, KLY_UNITS("m"))                              \
+    F(uint32_t, attempts, KLY_NONE)                                     \
+    F(float, angle_step, KLY_UNITS("deg"))                              \
+    F(float, damping_into, KLY_UNITS("s"))                              \
+    F(float, damping_out, KLY_UNITS("s"))                               \
+    F(bool, occluded, KLY_READ_ONLY)                                    \
+    F(KlyVec3, correction, KLY_HIDDEN)                                  \
+    F(KlyQuat, turn, KLY_HIDDEN)
+KLY_COMPONENT(KlyCamDeoccluder, KLY_CAM_DEOCCLUDER_FIELDS)
+
 #define KLY_CAM_STATE_CAM_FIELDS(F)                                     \
     F(KlyString, state, KLY_NONE)                                       \
     F(uint64_t, camera, KLY_NONE)
@@ -320,16 +403,12 @@ KLY_COMPONENT(KlyCamStateCam, KLY_CAM_STATE_CAM_FIELDS)
     F(float, blend_time, KLY_UNITS("s"))                                \
     F(uint64_t, live, KLY_READ_ONLY)                                    \
     F(uint64_t, from, KLY_READ_ONLY)                                    \
-    F(float, elapsed, KLY_READ_ONLY)
+    F(float, elapsed, KLY_READ_ONLY)                                    \
+    F(KlyVec(KlyCamBlendRule), blends, KLY_NONE)                        \
+    F(uint32_t, style_now, KLY_READ_ONLY)                               \
+    F(float, duration_now, KLY_READ_ONLY)                               \
+    F(uint64_t, curve_now, KLY_READ_ONLY)
 KLY_COMPONENT(KlyStateDrivenCamera, KLY_STATE_DRIVEN_CAMERA_FIELDS)
-
-#define KLY_CAM_BLEND_RULE_FIELDS(F)                                    \
-    F(uint64_t, from, KLY_NONE)                                         \
-    F(uint64_t, to, KLY_NONE)                                           \
-    F(uint32_t, style, KLY_NONE)                                        \
-    F(float, time, KLY_UNITS("s"))                                      \
-    F(uint64_t, curve, KLY_ASSET_REF)
-KLY_COMPONENT(KlyCamBlendRule, KLY_CAM_BLEND_RULE_FIELDS)
 
 /* On the camera entity a view renders (with KlyCamera). live / from are
  * camera GUIDs; a blend from a frozen snapshot keeps it relative to the
@@ -356,7 +435,10 @@ KLY_COMPONENT(KlyCamBlendRule, KLY_CAM_BLEND_RULE_FIELDS)
     F(uint64_t, override_a, KLY_TRANSIENT)                              \
     F(uint64_t, override_b, KLY_TRANSIENT)                              \
     F(float, override_t, KLY_TRANSIENT)                                 \
-    F(float, override_weight, KLY_TRANSIENT)
+    F(float, override_weight, KLY_TRANSIENT)                            \
+    F(uint32_t, default_hint, KLY_NONE)                                 \
+    F(uint32_t, hint, KLY_READ_ONLY)                                    \
+    F(bool, relocate_blend, KLY_NONE)
 KLY_COMPONENT(KlyCameraBrain, KLY_CAMERA_BRAIN_FIELDS)
 
 /* ---- the system ------------------------------------------------------------------ */
@@ -384,6 +466,10 @@ typedef struct KlyCameraEnv {
     /* An input action's value this tick (camera input). */
     float (*input)(void *user, const char *action);
     void *user;
+    /* When frame_xf can't relate them: from's zone-local frame into to's
+     * through paired worlds (a world shift between worlds of one cell size
+     * and origin); NULL = no such relation. */
+    bool (*pair_xf)(void *user, KlyEntity from, KlyEntity to, KlyPortalXf *out);
 } KlyCameraEnv;
 
 typedef struct KlyCameraSystem KlyCameraSystem;
@@ -391,7 +477,7 @@ typedef struct KlyCameraSystem KlyCameraSystem;
 typedef struct KlyCameraDesc {
     KlyEcs *ecs;
     const KlyAnimLibrary *library; /* splines (dolly), graphs (state-driven), curves */
-    KlyPhysics *physics;           /* sphere casts for collision (NULL: rays) */
+    KlyPhysics *physics;           /* sphere shapes for casts (NULL: the physics world's own context) */
     KlyCameraEnv env;
     bool no_system;                /* don't register Camera.tick */
 } KlyCameraDesc;
@@ -417,8 +503,11 @@ bool kly_camera_brain_override(KlyEcs *ecs, KlyEntity brain, uint64_t a, uint64_
 /* Fires an impulse source now (increments `fire`). */
 bool kly_camera_impulse(KlyEcs *ecs, KlyEntity source);
 /* After an entity was moved by xf (a portal crossing, a relocation):
- * rotates its cameras' angle state (yaw, heading) with it. The runtime
- * calls this from its portal hook. */
+ * rotates its cameras' angle state (yaw, heading) with it, and that of
+ * every camera attached to it ((KlyAttachedTo, e), up to
+ * KLY_PORTAL_MAX_ATTACH_DEPTH levels), which the move carried. The
+ * runtime calls this from its portal hook. */
+
 void kly_camera_on_relocate(KlyCameraSystem *s, KlyEntity e, KlyPortalXf xf);
 
 /* ---- math, exposed for editors (gizmos) and tests ---- */
