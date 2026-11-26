@@ -17,6 +17,7 @@
 #include "kly/editor_undo.h"
 #include "kly/material.h"
 #include "kly/runtime.h"
+#include "kly/rhi.h"
 #include "test_editor_util.h"
 
 static bool have_slangc(void) {
@@ -224,5 +225,73 @@ KLY_TEST(editor_shader_graph_end_to_end) {
     kly_editor_select(t.ed, e);
     edt_frames(&t, 6);
     edt_shot(&t, "shader_graph_material_inspector");
+    edt_fini(&t);
+}
+
+/* Nodes the CPU can't evaluate (a derivative, custom code) get swatches
+ * rendered on the GPU from their own preview modules, compiled in the
+ * background; an edit upstream of one recompiles just that one. The
+ * material preview takes any model asset. */
+KLY_TEST(editor_shader_graph_gpu_node_previews_and_model_preview) {
+    EdT t;
+    edt_init(&t, "shader_gpu_previews", 1400, 860, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Previews", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char dir[700];
+    snprintf(dir, sizeof dir, "%s/assets", kly_editor_project_root(t.ed));
+    write_cube(dir, "cube");
+    kly_editor_assets_wait(t.ed);
+    KlyAssetRef cube = kly_assets_find(kly_editor_assets(t.ed), "cube.gltf");
+    KLY_REQUIRE(cube);
+    KLY_REQUIRE(kly_editor_shader_graph_new(t.ed, "materials/pv.kgraph"));
+    kly_editor_show_panel(t.ed, "Shader Graph", true);
+    edt_frames(&t, 3);
+    KlyGraph *g = kly_editor_open_graph(t.ed);
+    KLY_REQUIRE(g);
+    KlyGraphId uv = kly_graph_add_node(g, "input.uv", kly_v2(0, 200));
+    KlyGraphId dx = kly_graph_add_node(g, "math.ddx", kly_v2(200, 200));
+    KlyGraphId out = node_of(g, "output.pbr");
+    KLY_EXPECT_EQ_INT(kly_graph_connect(g, uv, "uv", dx, "in", NULL), KLY_GRAPH_CONNECTED);
+    KLY_EXPECT_EQ_INT(kly_graph_connect(g, dx, "out", out, "occlusion", NULL), KLY_GRAPH_CONNECTED);
+    KLY_EXPECT(!kly_shader_graph_previewable(g, dx)); /* derivatives: no CPU preview */
+    KlyShaderGraphOutput pv;
+    KLY_EXPECT(kly_shader_graph_preview_generate(g, dx, NULL, &pv));
+    KLY_EXPECT(pv.source && strstr(pv.source, "ddx") && pv.data.model == KLY_MATERIAL_MODEL_UNLIT);
+    kly_shader_graph_output_free(&pv);
+    kly_editor_show_panel(t.ed, "Graph", true);
+    edt_frames(&t, 3);
+    if (!t.rhi || !have_slangc()) {
+        edt_fini(&t);
+        return;
+    }
+    kly_editor_shader_graph_previews_wait(t.ed);
+    for (int f = 0; f < 3; f++) edt_frames(&t, 1); /* rendered (one a frame, when a frame renders) and drawn */
+    KlyEditorShaderStatus st = kly_editor_shader_graph_status(t.ed);
+    fprintf(stderr, "    gpu node previews: %u drawn, %u compiling\n", st.gpu_previews, st.gpu_previews_compiling);
+    KLY_EXPECT(st.gpu_previews >= 1);
+    char an[64];
+    snprintf(an, sizeof an, "graph.preview.%u", dx);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, an, NULL));
+    /* an edit elsewhere (a node not upstream of the derivative) keeps its module */
+    kly_graph_add_node(g, "const.float", kly_v2(0, 400));
+    edt_frames(&t, 2);
+    KLY_EXPECT_EQ_INT(kly_editor_shader_graph_status(t.ed).gpu_previews_compiling, 0);
+    /* the material preview on a model asset */
+    kly_editor_shader_graph_preview_model(t.ed, cube);
+    kly_editor_show_panel(t.ed, "Shader Graph", true);
+    KLY_EXPECT(kly_editor_shader_graph_compile(t.ed));
+    kly_editor_shader_graph_wait(t.ed);
+    edt_frames(&t, 4);
+    KlyEditorRect pr;
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "shader.preview", &pr));
+    uint32_t lit = 0;
+    for (int y = (int)pr.y; y < (int)(pr.y + pr.h) && y < (int)t.h; y++)
+        for (int x = (int)pr.x; x < (int)(pr.x + pr.w) && x < (int)t.w; x++) {
+            const uint8_t *p = &t.px[((size_t)y * t.w + (size_t)x) * 4];
+            lit += abs((int)p[0] - 0x2a) + abs((int)p[1] - 0x2f) + abs((int)p[2] - 0x38) > 40; /* not the clear colour */
+        }
+    fprintf(stderr, "    model preview: %u pixels of the model\n", lit);
+    KLY_EXPECT(lit > 200);
+    edt_shot(&t, "shader_model_preview");
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(t.rhi), 0);
     edt_fini(&t);
 }
