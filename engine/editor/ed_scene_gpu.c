@@ -549,11 +549,13 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
                                                      .textures = kly_renderer_residency_table(s->renderer) };
     }
     for (uint32_t f = 0; f < ts->foliage_count && f < KLY_TERRAIN_MAX_FOLIAGE; ++f) {
-        EdTerrainMat *m = terrain_mat(s, terrain, KLY_TERRAIN_MAX_LAYERS + f, ts->foliage[f].material, ts->foliage[f].color);
+        EdTerrainMat *m = terrain_mat(s, g, terrain, KLY_TERRAIN_MAX_LAYERS + f, ts->foliage[f].material, ts->foliage[f].color);
         if (m) fm[nf++] = (KlyFoliageMaterial){ .type = f, .pipeline = kly_renderer_foliage_pipeline(s->renderer, m->desc.shader),
                                                 .materials = kly_rhi_buffer_bindless(s->rhi, m->table),
                                                 .sampler = kly_renderer_draw_sampler(s->renderer),
-                                                .textures = kly_renderer_residency_table(s->renderer) };
+                                                .textures = kly_renderer_residency_table(s->renderer),
+                                                .depth_pipeline = kly_renderer_foliage_depth_pipeline(s->renderer, m->desc.shader, false),
+                                                .shadow_pipeline = kly_renderer_foliage_depth_pipeline(s->renderer, m->desc.shader, true) };
     }
     tv.layer_materials = lm;
     tv.layer_material_count = nl;
@@ -568,6 +570,7 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
         for (uint32_t i = 0; i < sv.cascade_count && i < KLY_TERRAIN_SHADOW_VIEWS; ++i) {
             sv.view_proj[i] = c->shadow->view_proj[i];
             sv.rect[i] = c->shadow->rect[i];
+            sv.view_constants[i] = c->shadow->view_constants[i];
         }
         kly_terrain_render_add_shadows(g, s->terrain, terrain, &tv, &sv, "terrain shadows");
         break;

@@ -256,6 +256,7 @@ typedef struct RenderMatShader {
     KlyPipeline terrain_layer; /* kly_renderer_terrain_layer_pipeline */
     KlyPipeline terrain_offset; /* kly_renderer_terrain_offset_pipeline */
     KlyPipeline foliage;        /* kly_renderer_foliage_pipeline */
+    KlyPipeline foliage_depth[2]; /* kly_renderer_foliage_depth_pipeline: depth, shadow */
     KlyPipeline bake;           /* kly_hlod_atlas_bake_gpu */
 } RenderMatShader;
 

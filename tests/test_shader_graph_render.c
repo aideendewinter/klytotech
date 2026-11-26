@@ -1377,3 +1377,142 @@ KLY_TEST(shader_graph_standalone_tables_upload_async) {
     sg_env_free(&e);
     gpu_done(rhi);
 }
+
+/* The terrain hook with the sun cascades too. */
+static void terrain_hook_shadowed(void *user, KlyRenderGraph *g, const KlyRenderHookContext *c) {
+    const TerrainHook *h = user;
+    KlyTerrainView tv = { .view = c->view, .proj = c->proj, .camera = h->eye, .layer_materials = h->lm,
+                          .layer_material_count = h->lm_count, .view_constants = c->view_constants,
+                          .foliage_materials = h->fm, .foliage_material_count = h->fm_count };
+    if (c->stage == KLY_RENDER_HOOK_DEPTH) kly_terrain_render_add_depth(g, h->tr, h->t, &tv, c->depth, "terrain depth");
+    if (c->stage == KLY_RENDER_HOOK_SHADOW) {
+        KlyTerrainShadowView sv = { .atlas = c->shadow->atlas, .cascade_count = c->shadow->cascade_count,
+                                    .depth_bias = c->shadow->depth_bias, .depth_bias_slope = c->shadow->depth_bias_slope };
+        for (uint32_t i = 0; i < sv.cascade_count && i < KLY_TERRAIN_SHADOW_VIEWS; ++i) {
+            sv.view_proj[i] = c->shadow->view_proj[i];
+            sv.rect[i] = c->shadow->rect[i];
+            sv.view_constants[i] = c->shadow->view_constants[i];
+        }
+        kly_terrain_render_add_shadows(g, h->tr, h->t, &tv, &sv, "terrain shadows");
+    }
+    if (c->stage == KLY_RENDER_HOOK_OPAQUE && c->view_constants.id) {
+        KlyTerrainLighting l = { c->view_constants, c->lights, c->cluster_counts, c->cluster_indices, c->shadow_tiles,
+                                 c->sun_shadows, c->local_shadows, c->ao };
+        tv.lighting = &l;
+        kly_terrain_render_add(g, h->tr, h->t, &tv, c->color, c->depth, "terrain");
+    }
+}
+
+/* A top-down frame with a low sun from +X and its shadows. */
+static void render_terrain_shadowed(KlyRhi *rhi, KlyRenderer *r, TerrainHook *h, Rgba8 *out) {
+    KlyBuffer px = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = W * H * 4, .memory = KLY_MEMORY_READBACK, .name = "px" });
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    kly_rhi_frame_begin(rhi);
+    KlyRenderView v = {
+        .view = kly_mat4_look_at(kly_v3(0, 0, 0), kly_v3(0, -1, 0), kly_v3(0, 0, -1)),
+        .proj = kly_mat4_perspective(40 * KLY_DEG2RAD, (float)W / H, 0.1f, 200.0f),
+        .width = W, .height = H, .clear_color = { 0, 0, 0, 1 }, .sun_direction = { 0.7f, 1, 0 }, .sun_color = { 1, 1, 1 },
+        .ambient = { 0.03f, 0.03f, 0.03f }, .ground_ambient = { 0, 0, 0 }, .path = KLY_RENDER_PATH_FULL,
+        .camera_position = { h->eye.x, h->eye.y, h->eye.z }, .flags = KLY_VIEW_NO_BLOOM | KLY_VIEW_NO_SKY,
+        .hook = terrain_hook_shadowed, .hook_user = h,
+    };
+    KlyViewOutputs vo = kly_render_add_view(g, r, &v, "main");
+    CopyTex d = { vo.color, kly_rg_import_buffer(g, "readback", px, 0, KLY_RHI_ACCESS_HOST_READ, KLY_RHI_ACCESS_HOST_READ) };
+    KlyRgPass p = kly_rg_add_pass(g, "readback", KLY_QUEUE_GRAPHICS, exec_copy_tex, &d, sizeof d);
+    kly_rg_use_texture(g, p, vo.color, KLY_RHI_ACCESS_TRANSFER_READ);
+    kly_rg_use_buffer(g, p, d.dst, KLY_RHI_ACCESS_TRANSFER_WRITE);
+    KlySyncPoint sp = kly_rg_execute(g);
+    kly_rhi_frame_end(rhi);
+    kly_rhi_sync_wait(rhi, sp);
+    memcpy(out, kly_rhi_buffer_map(rhi, px), W * H * 4);
+    kly_rg_destroy(g);
+    kly_rhi_buffer_destroy(rhi, px);
+}
+
+/* Foliage drawn with an alpha-clipped material clips in the depth and
+ * shadow passes too: a card cut into bands (checker alpha up its height)
+ * casts a banded shadow, where the same card drawn opaque casts a solid
+ * one. The shadow cascades read the renderer's per-cascade view constants.
+ * Validation (with synchronization) clean. */
+KLY_TEST(shader_graph_foliage_clips_in_depth_and_shadows) {
+    if (!have_slangc()) return;
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    SgEnv e = sg_env();
+    Compiled c[2];
+    for (int k = 0; k < 2; k++) {
+        KlyGraph *g = kly_graph_create(e.type);
+        KlyGraphId out = sg_add(g, "output.pbr", 0, 0);
+        sg_setf(&e, g, out, "blend", k == 0 ? 1.0f : 0.0f); /* 0: masked, 1: opaque */
+        sg_set4(&e, g, out, "base_color", 0.9f, 0.9f, 0.9f, 1);
+        KlyGraphId chk = sg_add(g, "pattern.checker", -200, 0);
+        sg_set4(&e, g, chk, "color_a", 0, 0, 0, 0);
+        sg_set4(&e, g, chk, "color_b", 1, 1, 1, 1);
+        sg_set(&e, g, chk, "frequency", (float[]){ 4, 4 }, 2, NULL);
+        KlyGraphId a = sg_add(g, "math.swizzle", -100, 0);
+        sg_sets(&e, g, a, "mask", "a");
+        sg_link(g, chk, "out", a, "in");
+        sg_link(g, a, "out", out, "alpha");
+        KLY_REQUIRE(compile_graph(r, g, 1200 + (uint64_t)k, &c[k]));
+        kly_graph_destroy(g);
+    }
+    KLY_EXPECT(kly_renderer_foliage_depth_pipeline(r, c[0].handle, true).id != 0);
+    KLY_EXPECT(kly_renderer_foliage_depth_pipeline(r, c[0].handle, false).id != 0);
+    KLY_EXPECT(kly_renderer_foliage_depth_pipeline(r, c[1].handle, true).id == 0); /* opaque: the plain shapes cast */
+    KlyTerrainSettings s = kly_terrain_settings_default();
+    s.resolution = 33;
+    s.layer_count = 1;
+    s.layers[0].color = kly_v4(0.8f, 0.8f, 0.8f, 1);
+    s.layers[0].detail = 0;
+    s.foliage_count = 1;
+    s.foliage[0] = (KlyFoliageType){ .name = "card", .layer = 0, .density = 0, .max_slope_deg = 90, .min_height = -999,
+                                     .max_height = 999, .min_scale = 1, .max_scale = 1, .size = 8, .shape = KLY_FOLIAGE_GRASS,
+                                     .color = { 0.9f, 0.9f, 0.9f, 1 } };
+    KlyTerrain *t = kly_terrain_create(&(KlyTerrainDesc){ .settings = &s });
+    kly_terrain_tile_create(t, kly_terrain_column(0, 0), 0.0);
+    KlyFoliageInstance inst = { { 32, 0, 32 }, 0, 1, 0 };
+    kly_terrain_set_foliage(t, 0, &inst, 1);
+    KlyTerrainRenderer *tr = kly_terrain_renderer_create(rhi, KLY_RENDER_HDR_FORMAT, 0);
+    KLY_REQUIRE(tr != NULL);
+    Rgba8 *img[2] = { KLY_NEW_ARRAY(Rgba8, W * H), KLY_NEW_ARRAY(Rgba8, W * H) };
+    for (int k = 0; k < 2; k++) {
+        KlyMaterialDesc d = graph_desc(rhi, &c[k]);
+        KlyBuffer table = kly_renderer_material_table(r, &d, 1);
+        KlyFoliageMaterial fm = { .type = 0, .pipeline = kly_renderer_foliage_pipeline(r, c[k].handle),
+                                  .materials = kly_rhi_buffer_bindless(rhi, table), .sampler = kly_renderer_draw_sampler(r),
+                                  .textures = KLY_BINDLESS_NONE,
+                                  .depth_pipeline = kly_renderer_foliage_depth_pipeline(r, c[k].handle, false),
+                                  .shadow_pipeline = kly_renderer_foliage_depth_pipeline(r, c[k].handle, true) };
+        KLY_REQUIRE(fm.pipeline.id != 0);
+        TerrainHook h = { tr, t, kly_dv3(30, 40, 32), NULL, 0, &fm, 1 };
+        render_terrain_shadowed(rhi, r, &h, img[k]);
+        kly_renderer_material_buffer_destroy(r, table);
+    }
+    shot("foliage_clip_shadow_masked", img[0]);
+    shot("foliage_clip_shadow_opaque", img[1]);
+    /* the ground in the opaque card's shadow (left of the card: the sun is
+     * at +X), and how much of it the masked card lets the sun through */
+    float lit = 0;
+    for (int x = 0; x < 8; x++) lit = fmaxf(lit, lum(img[1][(H / 2) * W + W - 1 - x]));
+    uint32_t shadow = 0, through = 0;
+    for (int i = 0; i < W * H; i++) {
+        float lo = lum(img[1][i]), lm = lum(img[0][i]);
+        if (lo > lit * 0.4f) continue;
+        shadow++;
+        if (lm > lit * 0.6f) through++;
+    }
+    fprintf(stderr, "    foliage clip: ground lit %.0f, opaque shadow %u px, lit through the masked card %u px\n", (double)lit,
+            shadow, through);
+    KLY_EXPECT(lit > 60);
+    KLY_EXPECT(shadow > 60);
+    KLY_EXPECT(through > shadow / 4);
+    kly_free(img[0]);
+    kly_free(img[1]);
+    kly_terrain_renderer_destroy(tr);
+    kly_terrain_destroy(t);
+    for (int k = 0; k < 2; k++) compiled_free(rhi, &c[k]);
+    sg_env_free(&e);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}

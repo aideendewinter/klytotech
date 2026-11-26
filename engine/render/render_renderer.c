@@ -137,6 +137,9 @@ static void mat_shader_drop_pipelines(KlyRenderer *r, RenderMatShader *s) {
     kly_rhi_pipeline_destroy(r->rhi, s->terrain_layer);
     kly_rhi_pipeline_destroy(r->rhi, s->terrain_offset);
     kly_rhi_pipeline_destroy(r->rhi, s->foliage);
+    kly_rhi_pipeline_destroy(r->rhi, s->foliage_depth[0]);
+    kly_rhi_pipeline_destroy(r->rhi, s->foliage_depth[1]);
+    s->foliage_depth[0] = s->foliage_depth[1] = (KlyPipeline){ 0 };
     kly_rhi_pipeline_destroy(r->rhi, s->bake);
     s->terrain_layer = s->terrain_offset = s->foliage = s->bake = (KlyPipeline){ 0 };
     for (uint32_t k = 0; k < RP_COUNT; k++)
@@ -148,6 +151,10 @@ static void mat_shader_drop_pipelines(KlyRenderer *r, RenderMatShader *s) {
 
 void render_material_shaders_reset_kind(KlyRenderer *r, uint32_t kind) {
     kly_vec_foreach(RenderMatShader, s, &r->mat_shaders) {
+        if (kind == RP_SHADOW) { /* the caster bias is fixed state */
+            kly_rhi_pipeline_destroy(r->rhi, s->foliage_depth[1]);
+            s->foliage_depth[1] = (KlyPipeline){ 0 };
+        }
         for (uint32_t v = 0; v < PK_COUNT; v++) {
             kly_rhi_pipeline_destroy(r->rhi, s->pipes[kind][v]);
             s->pipes[kind][v] = (KlyPipeline){ 0 };
@@ -252,6 +259,24 @@ KlyPipeline kly_renderer_foliage_pipeline(KlyRenderer *r, uint32_t handle) {
         if (!s->foliage.id) kly_log_error("render: foliage pipeline of \"%s\" failed", s->name);
     }
     return s->foliage;
+}
+
+KlyPipeline kly_renderer_foliage_depth_pipeline(KlyRenderer *r, uint32_t handle, bool shadow) {
+    if (!r || !handle || handle > r->mat_shaders.len) return (KlyPipeline){ 0 };
+    RenderMatShader *s = &r->mat_shaders.data[handle - 1];
+    if (!s->spirv || s->failed || !(s->flags & KLY_RENDER_MATERIAL_ALPHA_MASK)) return (KlyPipeline){ 0 };
+    KlyPipeline *p = &s->foliage_depth[shadow ? 1 : 0];
+    if (!p->id) {
+        char name[96];
+        snprintf(name, sizeof name, "%s:foliage %s", s->name, shadow ? "shadow" : "depth");
+        KlyGraphicsPipelineDesc d = { .vs = { s->spirv, s->size, "vs_foliage" }, .fs = { s->spirv, s->size, "fs_depth" },
+                                      .cull = KLY_CULL_NONE, .depth_compare = KLY_COMPARE_LESS, .depth_write = true,
+                                      .depth_format = r->depth_format, .name = name };
+        if (shadow) render_shadow_bias(KLY_MAX(r->settings.shadow_quality, 1u), &d.depth_bias, &d.depth_bias_slope);
+        *p = kly_rhi_graphics_pipeline_create(r->rhi, &d);
+        if (!p->id) kly_log_error("render: foliage %s pipeline of \"%s\" failed", shadow ? "shadow" : "depth", s->name);
+    }
+    return *p;
 }
 
 KlyPipeline kly_renderer_terrain_offset_pipeline(KlyRenderer *r, uint32_t handle) {

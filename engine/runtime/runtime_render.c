@@ -218,16 +218,18 @@ static uint32_t terrain_layer_materials(RtRender *r, KlyRenderGraph *g, const Kl
 }
 
 /* Its foliage types with shader-graph materials. */
-static uint32_t terrain_foliage_materials(RtRender *r, const KlyTerrain *t, KlyFoliageMaterial *out) {
+static uint32_t terrain_foliage_materials(RtRender *r, KlyRenderGraph *g, const KlyTerrain *t, KlyFoliageMaterial *out) {
     const KlyTerrainSettings *s = kly_terrain_settings(t);
     uint32_t n = 0;
     for (uint32_t f = 0; f < s->foliage_count && f < KLY_TERRAIN_MAX_FOLIAGE; ++f) {
-        RtTerrainMat *m = terrain_mat(r, t, KLY_TERRAIN_MAX_LAYERS + f, s->foliage[f].material, s->foliage[f].color);
+        RtTerrainMat *m = terrain_mat(r, g, t, KLY_TERRAIN_MAX_LAYERS + f, s->foliage[f].material, s->foliage[f].color);
         if (!m) continue;
         out[n++] = (KlyFoliageMaterial){ .type = f, .pipeline = kly_renderer_foliage_pipeline(r->renderer, m->desc.shader),
                                          .materials = kly_rhi_buffer_bindless(r->rhi, m->table), .material = 0,
                                          .sampler = kly_renderer_draw_sampler(r->renderer),
-                                         .textures = kly_renderer_residency_table(r->renderer) };
+                                         .textures = kly_renderer_residency_table(r->renderer),
+                                         .depth_pipeline = kly_renderer_foliage_depth_pipeline(r->renderer, m->desc.shader, false),
+                                         .shadow_pipeline = kly_renderer_foliage_depth_pipeline(r->renderer, m->desc.shader, true) };
     }
     return n;
 }
@@ -260,6 +262,7 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
         for (uint32_t i = 0; i < sv.cascade_count && i < KLY_TERRAIN_SHADOW_VIEWS; ++i) {
             sv.view_proj[i] = c->shadow->view_proj[i];
             sv.rect[i] = c->shadow->rect[i];
+            sv.view_constants[i] = c->shadow->view_constants[i];
         }
         kly_terrain_render_add_shadows(g, t->r->terrain, t->f->terrain, &tv, &sv,
                                        c->stage == KLY_RENDER_HOOK_SHADOW ? "terrain shadows" : "terrain local shadows");

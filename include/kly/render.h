@@ -828,6 +828,13 @@ KlyPipeline kly_renderer_terrain_offset_pipeline(KlyRenderer *r, uint32_t shader
  * placed on foliage instances, lit like a mesh, both faces, into the HDR
  * target, depth LESS_EQUAL written); 0 while the shader isn't available. */
 KlyPipeline kly_renderer_foliage_pipeline(KlyRenderer *r, uint32_t shader);
+/* Its depth-only variant for alpha-clipped materials (vs_foliage + fs_depth:
+ * the material's clipping cuts the shapes in depth pre-passes and, with
+ * `shadow`, in shadow views, with the renderer's caster bias); it reads the
+ * pass's view constants (KlyRenderHookContext.view_constants, or the
+ * shadow view's, KlyRenderHookShadow.view_constants). 0 for materials that
+ * don't clip (their plain shapes cast the same) or while unavailable. */
+KlyPipeline kly_renderer_foliage_depth_pipeline(KlyRenderer *r, uint32_t shader, bool shadow);
 /* With async uploads (kly_renderer_set_async_uploads) the table, and the
  * parameter blocks still waiting for a zone, are staged and copied with
  * the next zone uploads (the next frame's first view,
@@ -1056,6 +1063,11 @@ typedef struct KlyRenderHookShadow {
     uint32_t cascade_count; /* views */
     KlyMat4 view_proj[KLY_RENDER_MAX_SHADOW_VIEWS]; /* camera-relative -> clip */
     KlyRect rect[KLY_RENDER_MAX_SHADOW_VIEWS];      /* atlas pixels */
+    /* Each shadow view's constants in the material contract's layout: the
+     * main view's (time, camera, eye, screen) with the view's matrices,
+     * what the renderer's own shadow passes bind for shader-graph
+     * materials (alpha clipping, vertex offsets). */
+    KlyRgBuffer view_constants[KLY_RENDER_MAX_SHADOW_VIEWS];
     float depth_bias, depth_bias_slope;
 } KlyRenderHookShadow;
 

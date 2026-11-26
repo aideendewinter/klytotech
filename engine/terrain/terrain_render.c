@@ -483,7 +483,8 @@ typedef struct DrawData {
     KlyRgBuffer view_bufs[KLY_TERRAIN_SHADOW_VIEWS], mat_buf, light_view;
     KlyRect rects[KLY_TERRAIN_SHADOW_VIEWS]; /* shadow cascades / atlas tiles */
     KlyRgBuffer offsets;      /* the material layers' vertex offsets (0 = none) */
-    KlyFoliageMaterial foliage_mats[KLY_TERRAIN_MAX_FOLIAGE]; /* lit views: per type (pipeline 0 = its colour) */
+    KlyFoliageMaterial foliage_mats[KLY_TERRAIN_MAX_FOLIAGE]; /* per type (pipeline 0 = its colour) */
+    KlyRgBuffer mat_views[KLY_TERRAIN_SHADOW_VIEWS]; /* depth / shadow: the renderer's view constants (0 = none) */
     float foliage_size[KLY_TERRAIN_MAX_FOLIAGE];
     KlyRgTexture surface[4];  /* lit views with material layers: their blended surface (0 = none) */
 } DrawData;
@@ -552,12 +553,20 @@ static void exec_draw(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
         uint32_t bound_ib = 0;
         kly_vec_foreach(const DrawCmd, c, d->lists[vi]) {
             const FoliagePush *fpc = c->foliage ? (const FoliagePush *)(const void *)c->push : NULL;
-            const KlyFoliageMaterial *fm = fpc && (d->mode == MODE_LIT || d->mode == MODE_LIT_BLEND) && lv != KLY_BINDLESS_NONE &&
-                                                   fpc->type < KLY_TERRAIN_MAX_FOLIAGE && d->foliage_mats[fpc->type].pipeline.id
-                                               ? &d->foliage_mats[fpc->type]
-                                               : NULL;
-            if (fm) { /* a foliage material: the contract's vs_foliage + fs_lit */
-                kly_cmd_bind_pipeline(cmd, fm->pipeline);
+            const KlyFoliageMaterial *fm = fpc && fpc->type < KLY_TERRAIN_MAX_FOLIAGE ? &d->foliage_mats[fpc->type] : NULL;
+            bool lit = d->mode == MODE_LIT || d->mode == MODE_LIT_BLEND;
+            /* depth and shadows: a clipping material's vs_foliage + fs_depth on the renderer's view constants */
+            uint32_t mview = lit ? lv
+                             : d->mat_views[vi].id ? kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->mat_views[vi]))
+                                                   : KLY_BINDLESS_NONE;
+            KlyPipeline mpipe = !fm ? (KlyPipeline){ 0 }
+                                : lit ? fm->pipeline
+                                : d->mode == MODE_DEPTH ? fm->depth_pipeline
+                                : d->mode == MODE_SHADOW ? fm->shadow_pipeline
+                                                         : (KlyPipeline){ 0 };
+            if (!mpipe.id || mview == KLY_BINDLESS_NONE) fm = NULL;
+            if (fm) { /* a foliage material: the contract's vs_foliage + fs_lit (fs_depth) */
+                kly_cmd_bind_pipeline(cmd, mpipe);
                 bound = -1;
                 if (bound_ib != c->ib.id) {
                     kly_cmd_bind_index_buffer(cmd, c->ib, 0, false);
@@ -565,7 +574,7 @@ static void exec_draw(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
                 }
                 uint32_t skipw;
                 memcpy(&skipw, &fpc->skip, 4);
-                MaterialPush mp = { .view = lv, .vertices = fpc->vertices, .instances = fpc->instances, .materials = fm->materials,
+                MaterialPush mp = { .view = mview, .vertices = fpc->vertices, .instances = fpc->instances, .materials = fm->materials,
                                     .material = fm->material, .sampler = fm->sampler, .fade = 1.0f,
                                     .zone_offset = { fpc->offset[0], fpc->offset[1], fpc->offset[2] }, .frame = d->frame,
                                     .prev_instances = KLY_BINDLESS_NONE, .prev_positions = KLY_BINDLESS_NONE,
@@ -769,6 +778,8 @@ static KlyRgPass draw_pass(KlyRenderGraph *g, const DrawData *dd) {
     for (uint32_t i = 0; i < dd->view_count; ++i) kly_rg_use_buffer(g, p, dd->view_bufs[i], KLY_RHI_ACCESS_SHADER_READ);
     kly_rg_use_buffer(g, p, dd->mat_buf, KLY_RHI_ACCESS_SHADER_READ);
     if (dd->offsets.id) kly_rg_use_buffer(g, p, dd->offsets, KLY_RHI_ACCESS_SHADER_READ);
+    for (uint32_t i = 0; i < dd->view_count; ++i)
+        if (dd->mat_views[i].id) kly_rg_use_buffer(g, p, dd->mat_views[i], KLY_RHI_ACCESS_SHADER_READ);
     for (int k = 0; k < 4; k++)
         if (dd->surface[k].id && dd->mode == MODE_LIT_BLEND) kly_rg_use_texture(g, p, dd->surface[k], KLY_RHI_ACCESS_SHADER_READ);
     return p;
@@ -932,6 +943,20 @@ void kly_terrain_render_add(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain
     kly_rg_pop_scope(g);
 }
 
+/* Foliage materials that clip in depth and shadow passes. */
+static uint32_t clipping_foliage(const KlyTerrain *t, const KlyTerrainView *v, DrawData *dd, bool shadow) {
+    uint32_t n = 0;
+    const KlyTerrainSettings *ts = kly_terrain_settings(t);
+    for (uint32_t f = 0; f < ts->foliage_count && f < KLY_TERRAIN_MAX_FOLIAGE; ++f) dd->foliage_size[f] = ts->foliage[f].size;
+    for (uint32_t i = 0; i < v->foliage_material_count; ++i) {
+        const KlyFoliageMaterial *fm = &v->foliage_materials[i];
+        if (fm->type >= KLY_TERRAIN_MAX_FOLIAGE || !(shadow ? fm->shadow_pipeline.id : fm->depth_pipeline.id)) continue;
+        dd->foliage_mats[fm->type] = *fm;
+        n++;
+    }
+    return n;
+}
+
 void kly_terrain_render_add_depth(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrainView *v,
                                   KlyRgTexture depth, const char *scope) {
     if (!r || !t || !depth.id) return;
@@ -944,6 +969,7 @@ void kly_terrain_render_add_depth(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyT
     SetupData sd = setup_pass(g, t, v, &vp, 1);
     DrawData dd = { .r = r, .mode = MODE_DEPTH, .view_count = 1, .lists = { list }, .view_bufs = { sd.view_bufs[0] },
                     .mat_buf = sd.mat_buf, .offsets = offs };
+    if (v->view_constants.id && clipping_foliage(t, v, &dd, false)) dd.mat_views[0] = v->view_constants;
     KlyRgPass p = draw_pass(g, &dd);
     kly_rg_depth(g, p, depth, KLY_LOAD_LOAD, 0, true);
     kly_rg_pop_scope(g);
@@ -983,6 +1009,8 @@ void kly_terrain_render_add_shadows(KlyRenderGraph *g, KlyTerrainRenderer *r, Kl
     SetupData sd = setup_pass(g, t, v, s->view_proj, n);
     for (uint32_t i = 0; i < n; ++i) dd.view_bufs[i] = sd.view_bufs[i];
     dd.mat_buf = sd.mat_buf;
+    if (clipping_foliage(t, v, &dd, true))
+        for (uint32_t i = 0; i < n; ++i) dd.mat_views[i] = s->view_constants[i];
     KlyRgPass p = draw_pass(g, &dd);
     kly_rg_depth(g, p, s->atlas, KLY_LOAD_LOAD, 0, true);
     kly_rg_pop_scope(g);
