@@ -11,6 +11,7 @@
 #include "kly/mem.h"
 #include "kly/rng.h"
 #include "kly/ecs.h"
+#include "kly/job.h"
 #include "kly/serial.h"
 #include "kly/thread.h"
 #include "fuzz_mutate.h"
@@ -533,6 +534,54 @@ KLY_TEST(character_bake_is_deterministic_and_incremental) {
     kly_char_fini(&c);
     kly_char_baker_destroy(a);
     kly_char_baker_destroy(b);
+}
+
+/* The bake's parallel stages (push-out, morph targets, hashes) give the
+ * bytes of the calling thread alone on any number of workers, fresh and
+ * through a sequence of edits (live shapes, a limb difference, layered
+ * garments, several hair styles). */
+KLY_TEST(character_bake_same_on_any_worker_count) {
+    const KlyCharBase *base = shared_base();
+    KlyJobSystem *one = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 1, .name = "char-bake-1" });
+    KlyJobSystem *four = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 4, .name = "char-bake-4" });
+    KlyJobSystem *systems[3] = { NULL, one, four };
+    KlyCharBaker *edits[3];
+    for (int w = 0; w < 3; ++w) {
+        edits[w] = kly_char_baker_create(base);
+        kly_char_baker_set_jobs(edits[w], systems[w]);
+    }
+    KlyCharBakeOptions o = bake_opts(false);
+    KlyRng rng = kly_rng_seed(77, 3);
+    uint32_t compared = 0;
+    for (int step = 0; step < 6; ++step) {
+        KlyCharacter c;
+        random_character(&rng, &c, &o.gates);
+        c.hair.style = step % KLY_CHAR_HAIR_COUNT;
+        c.live_morphs = step % 2 == 1;
+        if (step >= 2) kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.2f, 0.3f, 0.5f));
+        if (step >= 3) kly_char_add_garment(&c, step % 2 ? KLY_CHAR_GARMENT_COAT : KLY_CHAR_GARMENT_SKIRT, kly_v3(0.4f, 0.3f, 0.2f));
+        if (step == 4) c.limbs[KLY_CHAR_ARM_RIGHT].cut = 1;
+        uint64_t h[3], fresh[3];
+        for (int w = 0; w < 3; ++w) {
+            kly_char_baker_update(edits[w], &c, &o);
+            h[w] = kly_char_bake_hash(kly_char_baker_result(edits[w]));
+            KlyCharBaker *f = kly_char_baker_create(base);
+            kly_char_baker_set_jobs(f, systems[w]);
+            kly_char_baker_update(f, &c, &o);
+            fresh[w] = kly_char_bake_hash(kly_char_baker_result(f));
+            kly_char_baker_destroy(f);
+        }
+        for (int w = 0; w < 3; ++w) {
+            KLY_EXPECT_EQ_U64(h[w], fresh[0]);
+            KLY_EXPECT_EQ_U64(fresh[w], fresh[0]);
+            compared += 2;
+        }
+        kly_char_fini(&c);
+    }
+    KLY_EXPECT_EQ_INT(compared, 36);
+    for (int w = 0; w < 3; ++w) kly_char_baker_destroy(edits[w]);
+    kly_jobs_destroy(one);
+    kly_jobs_destroy(four);
 }
 
 KLY_TEST(character_bake_stature_and_age) {
@@ -1800,79 +1849,63 @@ KLY_TEST(character_bake_timings) {
         kly_char_baker_update(bk, &c, &o);
         slider += (double)(kly_time_ns() - a);
     }
-    /* skeletal sliders (the whole body moves) with clothing and long hair */
-    KlyCharacter d;
-    kly_char_init(&d);
-    d.hair.style = KLY_CHAR_HAIR_LONG;
-    d.hair.length = 1.0f;
-    kly_char_add_garment(&d, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.3f, 0.4f, 0.6f));
-    kly_char_add_garment(&d, KLY_CHAR_GARMENT_PANTS, kly_v3(0.2f, 0.2f, 0.25f));
-    kly_char_add_garment(&d, KLY_CHAR_GARMENT_SHOES, kly_v3(0.1f, 0.1f, 0.1f));
-    KlyCharBaker *bk2 = kly_char_baker_create(base);
-    kly_char_baker_update(bk2, &d, &o);
-    static const char *const skeletal[] = { "hip_width", "shoulder_width", "leg_length" };
-    double sk[3] = { 0 }, sk_max = 0;
-    for (int s = 0; s < 3; ++s) {
-        int32_t q = kly_char_param_find(skeletal[s]);
-        for (int i = 0; i < 6; ++i) {
-            kly_char_set(&d, (uint32_t)q, -0.3f + 0.12f * (float)i, &o.gates);
-            uint64_t a = kly_time_ns();
-            kly_char_baker_update(bk2, &d, &o);
-            double ms = (double)(kly_time_ns() - a) / 1e6;
-            sk[s] += ms / 6;
-            sk_max = ms > sk_max ? ms : sk_max;
-        }
-    }
-    kly_char_baker_destroy(bk2);
-    kly_char_fini(&d);
-    /* heavier outfits: a coat over a long-sleeved top, a skirt over pants;
-     * each slider's mean and worst, and the incremental result byte for
-     * byte a fresh bake's */
-    static const int outfits[2][4] = { { KLY_CHAR_GARMENT_LONGSLEEVE, KLY_CHAR_GARMENT_COAT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SHOES },
+    /* skeletal sliders (the whole body moves) with long hair, three
+     * outfits, on the calling thread alone and on four workers: each
+     * slider's mean and worst, and the incremental result byte for byte a
+     * fresh single-threaded bake's (and the same on both) */
+    static const int outfits[3][4] = { { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SHOES, -1 },
+                                       { KLY_CHAR_GARMENT_LONGSLEEVE, KLY_CHAR_GARMENT_COAT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SHOES },
                                        { KLY_CHAR_GARMENT_TSHIRT, KLY_CHAR_GARMENT_PANTS, KLY_CHAR_GARMENT_SKIRT, KLY_CHAR_GARMENT_SHOES } };
-    static const char *const outfit_names[2] = { "coat", "skirt over pants" };
-    double heavy_max = 0;
-    for (int f = 0; f < 2; ++f) {
-        KlyCharacter hv;
-        kly_char_init(&hv);
-        hv.hair.style = KLY_CHAR_HAIR_LONG;
-        hv.hair.length = 1.0f;
-        for (int g = 0; g < 4; ++g) kly_char_add_garment(&hv, (KlyCharGarmentKind)outfits[f][g], kly_v3(0.3f, 0.3f, 0.35f));
-        KlyCharBaker *bh = kly_char_baker_create(base), *fresh_h = kly_char_baker_create(base);
-        kly_char_baker_update(bh, &hv, &o);
-        double mean[3] = { 0 }, worst[3] = { 0 };
-        bool same = true;
-        for (int sl = 0; sl < 3; ++sl) {
-            int32_t q = kly_char_param_find(skeletal[sl]);
-            for (int i = 0; i < 6; ++i) {
-                kly_char_set(&hv, (uint32_t)q, -0.3f + 0.12f * (float)i, &o.gates);
-                uint64_t a = kly_time_ns(); // determinism: test timing only
-                kly_char_baker_update(bh, &hv, &o);
-                double ms = (double)(kly_time_ns() - a) / 1e6; // determinism: test timing only
-                mean[sl] += ms / 6;
-                worst[sl] = ms > worst[sl] ? ms : worst[sl];
+    static const char *const outfit_names[3] = { "t-shirt and pants", "coat", "skirt over pants" };
+    static const char *const skeletal[] = { "hip_width", "shoulder_width", "leg_length" };
+    KlyJobSystem *js = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 4, .name = "char-bake-test" });
+    for (int f = 0; f < 3; ++f) {
+        uint64_t hashes[2][3] = { { 0 } };
+        for (int w = 0; w < 2; ++w) {
+            KlyCharacter hv;
+            kly_char_init(&hv);
+            hv.hair.style = KLY_CHAR_HAIR_LONG;
+            hv.hair.length = 1.0f;
+            for (int g = 0; g < 4; ++g)
+                if (outfits[f][g] >= 0) kly_char_add_garment(&hv, (KlyCharGarmentKind)outfits[f][g], kly_v3(0.3f, 0.3f, 0.35f));
+            KlyCharBaker *bh = kly_char_baker_create(base);
+            kly_char_baker_set_jobs(bh, w ? js : NULL);
+            kly_char_baker_update(bh, &hv, &o);
+            double mean[3] = { 0 }, worst[3] = { 0 };
+            bool same = true;
+            for (int sl = 0; sl < 3; ++sl) {
+                int32_t q = kly_char_param_find(skeletal[sl]);
+                for (int i = 0; i < 6; ++i) {
+                    kly_char_set(&hv, (uint32_t)q, -0.3f + 0.12f * (float)i, &o.gates);
+                    uint64_t a = kly_time_ns(); // determinism: test timing only
+                    kly_char_baker_update(bh, &hv, &o);
+                    double ms = (double)(kly_time_ns() - a) / 1e6; // determinism: test timing only
+                    mean[sl] += ms / 6;
+                    worst[sl] = ms > worst[sl] ? ms : worst[sl];
+                }
+                KlyCharBaker *fresh_h = kly_char_baker_create(base);
+                kly_char_baker_update(fresh_h, &hv, &o);
+                hashes[w][sl] = kly_char_bake_hash(kly_char_baker_result(bh));
+                same = same && hashes[w][sl] == kly_char_bake_hash(kly_char_baker_result(fresh_h));
+                kly_char_baker_destroy(fresh_h);
             }
-            kly_char_baker_update(fresh_h, &hv, &o);
-            same = same && kly_char_bake_hash(kly_char_baker_result(bh)) == kly_char_bake_hash(kly_char_baker_result(fresh_h));
-            kly_char_baker_destroy(fresh_h);
-            fresh_h = kly_char_baker_create(base);
-            heavy_max = fmax(heavy_max, worst[sl]);
+            fprintf(stderr,
+                    "    note: skeletal re-bake (%s, long hair, %s): hip width %.2f ms (worst %.2f), shoulder width %.2f (%.2f), leg length "
+                    "%.2f (%.2f)%s\n",
+                    outfit_names[f], w ? "4 workers" : "1 thread", mean[0], worst[0], mean[1], worst[1], mean[2], worst[2],
+                    same ? "" : " NOT the fresh bake's bytes");
+            KLY_EXPECT(same);
+            kly_char_baker_destroy(bh);
+            kly_char_fini(&hv);
         }
-        fprintf(stderr, "    note: skeletal re-bake (%s, long hair): hip width %.2f ms (worst %.2f), shoulder width %.2f (%.2f), leg length %.2f (%.2f)%s\n",
-                outfit_names[f], mean[0], worst[0], mean[1], worst[1], mean[2], worst[2], same ? "" : " NOT the fresh bake's bytes");
-        KLY_EXPECT(same);
-        kly_char_baker_destroy(bh);
-        kly_char_baker_destroy(fresh_h);
-        kly_char_fini(&hv);
+        for (int sl = 0; sl < 3; ++sl) KLY_EXPECT(hashes[0][sl] == hashes[1][sl]);
     }
-    KLY_UNUSED(heavy_max);
+    kly_jobs_destroy(js);
     uint64_t g0 = kly_time_ns();
     KlyCharBase *fresh = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
     uint64_t g1 = kly_time_ns();
     fprintf(stderr, "    note: full bake %.1f ms (512^2 textures), slider re-bake %.2f ms, base generation %.0f ms\n",
             (double)(t1 - t0) / 1e6, slider / 10 / 1e6, (double)(g1 - g0) / 1e6);
-    fprintf(stderr, "    note: skeletal re-bake (clothing, long hair): hip width %.2f ms, shoulder width %.2f ms, leg length %.2f ms, worst %.2f ms\n",
-            sk[0], sk[1], sk[2], sk_max);
     kly_char_base_free(fresh);
     kly_char_fini(&c);
     kly_char_baker_destroy(bk);
