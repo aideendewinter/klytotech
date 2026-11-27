@@ -52,6 +52,8 @@ typedef struct EdCharView {
     EdSceneSkinTexture tex[4];
     uint32_t mat_count, tex_count;
     uint64_t gen;
+    uint64_t baked_frame;  /* the editor frame of the last bake (+1) */
+    double bake_ms, mesh_ms; /* the last update's bake (or landed refinement) and mesh and skeleton */
     bool seen;
     /* secondary motion preview: stepped once per editor frame on the pose */
     KlyCharSecondary *sec;
@@ -66,7 +68,7 @@ struct EdChar {
     KlyVec(EdCharView *) views;
     bool base_failed;
     KlyCharBaker *baker;
-    uint64_t baked_hash;
+    uint64_t baked_hash, baked_frame;
     uint8_t *px;
     uint64_t gen;
     char preset_name[64];
@@ -259,19 +261,28 @@ static void raster(EdChar *c, const KlyCharBake *b) {
 static void update_preview(KlyEditor *ed, EdChar *c, const KlyCharacter *ch) {
     KlyCharGates g = gates_of(ed);
     uint64_t h = kly_hash_combine(kly_char_hash(ch), kly_hash_bytes(&g, sizeof g, 1));
-    if (h == c->baked_hash) return;
+    if (h == c->baked_hash) {
+        /* an unchanged frame after an interactive bake: its refinement, in
+         * the background */
+        if (c->baker && c->baked_frame != ed->frame_index + 1 && kly_char_baker_refine(c->baker, false)) {
+            const KlyCharBake *b = kly_char_baker_result(c->baker);
+            if (b) raster(c, b);
+        }
+        return;
+    }
     if (!load_base(ed, c)) return;
     if (!c->baker) c->baker = new_baker(c);
     KlyCharacter tmp;
     kly_char_init(&tmp);
     kly_char_copy(&tmp, ch);
     tmp.live_morphs = true; /* slider drags only move weights */
-    KlyCharBakeOptions o = { .gates = g, .texture_size = 256 };
+    KlyCharBakeOptions o = { .gates = g, .texture_size = 256, .interactive = true };
     kly_char_baker_update(c->baker, &tmp, &o);
     kly_char_fini(&tmp);
     const KlyCharBake *b = kly_char_baker_result(c->baker);
     if (b) raster(c, b);
     c->baked_hash = h;
+    c->baked_frame = ed->frame_index + 1;
 }
 
 /* ---- the viewport ---- */
@@ -327,16 +338,29 @@ static EdCharView *view_update(KlyEditor *ed, KlyEntity e) {
     v->seen = true;
     KlyCharGates g = gates_of(ed);
     uint64_t h = kly_hash_combine(kly_char_hash(ch), kly_hash_bytes(&g, sizeof g, 2));
-    if (h != v->hash || !v->mesh) {
-        KlyCharacter tmp;
-        kly_char_init(&tmp);
-        kly_char_copy(&tmp, ch);
-        tmp.live_morphs = true; /* slider drags only move weights */
-        KlyCharBakeOptions o = { .gates = g, .texture_size = 512 };
-        uint32_t dirty = kly_char_baker_update(v->baker, &tmp, &o);
-        kly_char_fini(&tmp);
+    uint32_t refined = 0;
+    /* a frame that changes nothing after an interactive bake (a slider let
+     * go or held still) refines it in the background; it lands a few
+     * frames later (the next edit drops it) */
+    uint64_t t0 = kly_time_ns(); // determinism: editor statistics only
+    if (h == v->hash && v->mesh && v->baked_frame != ed->frame_index + 1) refined = kly_char_baker_refine(v->baker, false);
+    if (h != v->hash || !v->mesh || refined) {
+        uint32_t dirty = refined;
+        if (!refined) {
+            KlyCharacter tmp;
+            kly_char_init(&tmp);
+            kly_char_copy(&tmp, ch);
+            tmp.live_morphs = true; /* slider drags only move weights */
+            /* interactive: a skeletal slider's drag re-bakes every frame */
+            KlyCharBakeOptions o = { .gates = g, .texture_size = 512, .interactive = true };
+            dirty = kly_char_baker_update(v->baker, &tmp, &o);
+            kly_char_fini(&tmp);
+            v->baked_frame = ed->frame_index + 1;
+        }
         const KlyCharBake *b = kly_char_baker_result(v->baker);
         if (!b) return NULL;
+        uint64_t t1 = kly_time_ns(); // determinism: editor statistics only
+        v->bake_ms = (double)(t1 - t0) / 1e6, v->mesh_ms = 0;
         KlyCharRest rest = ch->aligned_rest ? KLY_CHAR_REST_BONE_ALIGNED : KLY_CHAR_REST_IDENTITY;
         v->rest = (uint8_t)rest;
         if (!v->mesh || (dirty & ~(uint32_t)KLY_CHAR_DIRTY_MORPH_WEIGHTS) || h != v->hash) {
@@ -346,6 +370,7 @@ static EdCharView *view_update(KlyEditor *ed, KlyEntity e) {
                 v->mesh = kly_char_bake_anim_mesh_ex(b, "character", kly_hash_u64(e), rest);
                 v->skel = kly_char_bake_skeleton_ex(b, rest);
                 v->gen++;
+                v->mesh_ms = (double)(kly_time_ns() - t1) / 1e6; // determinism: editor statistics only
             }
             v->mat_count = b->material_count < 32 ? b->material_count : 32;
             for (uint32_t m = 0; m < v->mat_count; ++m) {
@@ -366,6 +391,20 @@ static EdCharView *view_update(KlyEditor *ed, KlyEntity e) {
     if (!v->mesh || !v->skel || !b) return NULL;
     return v;
 }
+/* The entity's viewport bake, whether its refinement is still to land and
+ * what the last re-bake took (the bake or the landed refinement, then the
+ * mesh and skeleton; tests and statistics). */
+const KlyCharBake *ed_char_view_bake(const KlyEditor *ed, KlyEntity e, bool *pending, double *bake_ms, double *mesh_ms) {
+    if (!ed->chr) return NULL;
+    kly_vec_foreach(EdCharView *, vp, &ed->chr->views) if ((*vp)->e == e) {
+        if (pending) *pending = kly_char_baker_pending((*vp)->baker);
+        if (bake_ms) *bake_ms = (*vp)->bake_ms;
+        if (mesh_ms) *mesh_ms = (*vp)->mesh_ms;
+        return kly_char_baker_result((*vp)->baker);
+    }
+    return NULL;
+}
+
 /* The pose of a view this frame: the animation preview's when it poses
  * this entity on the same skeleton, else the rest; then the hair and the
  * legs simulated on it (once per editor frame, in the entity's world). */

@@ -1229,19 +1229,34 @@ bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, C
 
 struct CreaseGrid {
     TriGrid g;
+    int32_t *face_q; /* face -> quad of the grid (-1: not in it) */
+    uint32_t nq;
+    float extent;    /* the largest quad's extent */
 };
 
 CreaseGrid *crease_grid_create(const CharBase *b, const KlyVec3 *p, const uint8_t *removed) {
     CreaseGrid *c = KLY_NEW(CreaseGrid);
     grid_build(&c->g, b, p, 0xffffffffu, removed, PUSH_GRID_CELL);
+    /* grid_build's quads are the kept faces in face order */
+    c->face_q = kly_alloc(sizeof(int32_t) * (b->nf ? b->nf : 1));
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        bool kept = !(removed && removed[f]) && !(b->ftag[f].flags & FL_ANALYTIC);
+        c->face_q[f] = kept ? (int32_t)c->nq++ : -1;
+    }
+    KLY_CHECK(c->nq == c->g.tri.len / 6);
+    for (uint32_t i = 0; i < c->g.sphere.len; ++i) c->extent = fmaxf(c->extent, 2.0f * c->g.sphere.data[i].w);
     return c;
 }
 
 void crease_grid_free(CreaseGrid *c) {
     if (!c) return;
     grid_free(&c->g);
+    kly_free(c->face_q);
     kly_free(c);
 }
+
+float crease_grid_extent(const CreaseGrid *cg) { return cg->extent; }
+uint32_t crease_grid_quads(const CreaseGrid *cg) { return cg->nq; }
 
 /* Displaced welded position and normal. */
 static KlyVec3 disp_p(const CharPose *ps, const MorphDisp *md, uint32_t v) {
@@ -1251,54 +1266,284 @@ static KlyVec3 disp_n(const CharPose *ps, const MorphDisp *md, uint32_t v) {
     return md->in_r && md->in_r[v] ? kly_v3_norm(kly_v3_add(ps->n[v], md->dn[v])) : ps->n[v];
 }
 
-/* push_vertex against the body displaced by a morph (the grid holds the
- * undisplaced triangles; no triangle moves by more than md->reach, so a
- * search that much wider finds every candidate). */
-KlyVec3 crease_push(const CreaseGrid *cg, const CharPose *ps, const MorphDisp *md, const CharBind *bd, float gap0, KlyVec3 p) {
+/* What one target does to the grid's quads: those it moves (a corner in
+ * its support) in a sparse grid of their own at their displaced places,
+ * and the cells near anything it moves or reshades (a corner with a
+ * normal delta), at rest or displaced. Cells are the crease grid's. */
+struct CreaseDisp {
+    const CreaseGrid *cg;
+    uint8_t *qflag;           /* per quad: 1 reshaded, 2 moved */
+    uint32_t *qstamp, query;  /* per quad: last search that tested it */
+    uint32_t *cell_slot;      /* per cell: its range in cell_q, or UINT32_MAX */
+    uint8_t *near;            /* per cell: touched by an affected quad */
+    uint32_t nq, ncells;
+    KlyVec(uint32_t) quads;   /* affected quads */
+    KlyVec(uint32_t) moved;   /* moved quads, local index -> quad */
+    KlyVec(KlyVec4) sphere;   /* per moved quad, displaced */
+    KlyVec(uint32_t) cells;   /* cells with a slot or near mark */
+    KlyVec(uint32_t) range;   /* per slot: the end of its entries in cell_q */
+    KlyVec(uint32_t) cell_q;  /* local moved quad indices */
+    KlyVec(uint32_t) pairs;   /* (slot, local) while building */
+};
+
+CreaseDisp *crease_disp_create(void) { return KLY_NEW(CreaseDisp); }
+
+void crease_disp_free(CreaseDisp *cd) {
+    if (!cd) return;
+    kly_free(cd->qflag);
+    kly_free(cd->qstamp);
+    kly_free(cd->cell_slot);
+    kly_free(cd->near);
+    kly_vec_free(&cd->quads);
+    kly_vec_free(&cd->moved);
+    kly_vec_free(&cd->sphere);
+    kly_vec_free(&cd->cells);
+    kly_vec_free(&cd->range);
+    kly_vec_free(&cd->cell_q);
+    kly_vec_free(&cd->pairs);
+    kly_free(cd);
+}
+
+/* The query stamps for cg's quads. */
+static void disp_stamps(CreaseDisp *cd, const CreaseGrid *cg) {
+    if (cd->nq >= cg->nq && cd->qflag) return;
+    kly_free(cd->qflag);
+    kly_free(cd->qstamp);
+    cd->nq = cg->nq + cg->nq / 4 + 1;
+    cd->qflag = kly_calloc(cd->nq, 1);
+    cd->qstamp = kly_calloc(cd->nq, sizeof(uint32_t));
+    cd->query = 0;
+}
+
+static void disp_cells(const TriGrid *g, KlyVec3 lo, KlyVec3 hi, int *c0, int *c1) {
+    grid_cell_of(g, lo, &c0[0], &c0[1], &c0[2]);
+    grid_cell_of(g, hi, &c1[0], &c1[1], &c1[2]);
+    c0[0] = KLY_MAX(c0[0], 0), c0[1] = KLY_MAX(c0[1], 0), c0[2] = KLY_MAX(c0[2], 0);
+    c1[0] = KLY_MIN(c1[0], g->nx - 1), c1[1] = KLY_MIN(c1[1], g->ny - 1), c1[2] = KLY_MIN(c1[2], g->nz - 1);
+}
+
+void crease_disp_begin(CreaseDisp *cd, const CreaseGrid *cg, const CharPose *ps, const MorphDisp *md, const uint32_t *ring,
+                       uint32_t nring) {
+    const CharBase *b = ps->base;
+    const TriGrid *g = &cg->g;
+    uint32_t ncells = (uint32_t)(g->nx * g->ny * g->nz);
+    disp_stamps(cd, cg);
+    if (cd->ncells < ncells || !cd->cell_slot) {
+        kly_free(cd->cell_slot);
+        kly_free(cd->near);
+        cd->ncells = ncells + ncells / 4 + 1;
+        cd->cell_slot = kly_alloc(sizeof(uint32_t) * cd->ncells);
+        memset(cd->cell_slot, 0xff, sizeof(uint32_t) * cd->ncells);
+        cd->near = kly_calloc(cd->ncells, 1);
+    }
+    cd->cg = cg;
+    kly_vec_clear(&cd->quads);
+    kly_vec_clear(&cd->moved);
+    kly_vec_clear(&cd->sphere);
+    kly_vec_clear(&cd->cells);
+    kly_vec_clear(&cd->range);
+    kly_vec_clear(&cd->cell_q);
+    kly_vec_clear(&cd->pairs);
+    /* the quads around the reshaded vertices (which include the moved ones) */
+    for (uint32_t i = 0; i < nring; ++i) {
+        uint32_t v = ring[i];
+        for (uint32_t k = b->vf_start[v]; k < b->vf_start[v + 1]; ++k) {
+            int32_t q = cg->face_q[b->vf_list[k]];
+            if (q < 0 || cd->qflag[q]) continue;
+            cd->qflag[q] = 1;
+            kly_vec_push(&cd->quads, (uint32_t)q);
+        }
+    }
+    for (uint32_t i = 0; i < cd->quads.len; ++i) {
+        uint32_t q = cd->quads.data[i];
+        const uint32_t *ti = &g->tri.data[6 * q]; /* a b c, a c d */
+        uint32_t cv[4] = { ti[0], ti[1], ti[2], ti[5] };
+        bool moved = false;
+        KlyVec3 lo = ps->p[cv[0]], hi = lo, dlo, dhi;
+        for (int k = 0; k < 4; ++k) {
+            moved = moved || (md->in_s && md->in_s[cv[k]]);
+            lo = kly_v3_min(lo, ps->p[cv[k]]), hi = kly_v3_max(hi, ps->p[cv[k]]);
+        }
+        dlo = dhi = disp_p(ps, md, cv[0]);
+        for (int k = 1; k < 4; ++k) {
+            KlyVec3 x = disp_p(ps, md, cv[k]);
+            dlo = kly_v3_min(dlo, x), dhi = kly_v3_max(dhi, x);
+        }
+        int c0[3], c1[3];
+        disp_cells(g, kly_v3_min(lo, dlo), kly_v3_max(hi, dhi), c0, c1);
+        for (int z = c0[2]; z <= c1[2]; ++z)
+            for (int y = c0[1]; y <= c1[1]; ++y)
+                for (int x = c0[0]; x <= c1[0]; ++x) {
+                    uint32_t ci = (uint32_t)cell_index(g, x, y, z);
+                    if (cd->near[ci]) continue;
+                    if (cd->cell_slot[ci] == UINT32_MAX) kly_vec_push(&cd->cells, ci);
+                    cd->near[ci] = 1;
+                }
+        if (!moved) continue;
+        cd->qflag[q] = 2;
+        uint32_t local = cd->moved.len;
+        kly_vec_push(&cd->moved, q);
+        KlyVec3 m = kly_v3_scale(kly_v3_add(dlo, dhi), 0.5f);
+        float r2 = 0;
+        for (int k = 0; k < 4; ++k) r2 = fmaxf(r2, kly_v3_len2(kly_v3_sub(m, disp_p(ps, md, cv[k]))));
+        kly_vec_push(&cd->sphere, kly_v4(m.x, m.y, m.z, sqrtf(r2) * 1.0001f + 1e-6f));
+        disp_cells(g, dlo, dhi, c0, c1);
+        for (int z = c0[2]; z <= c1[2]; ++z)
+            for (int y = c0[1]; y <= c1[1]; ++y)
+                for (int x = c0[0]; x <= c1[0]; ++x) {
+                    uint32_t ci = (uint32_t)cell_index(g, x, y, z);
+                    if (cd->cell_slot[ci] == UINT32_MAX) {
+                        if (!cd->near[ci]) kly_vec_push(&cd->cells, ci);
+                        cd->cell_slot[ci] = cd->range.len;
+                        kly_vec_push(&cd->range, 0);
+                    }
+                    kly_vec_push(&cd->pairs, cd->cell_slot[ci]);
+                    kly_vec_push(&cd->pairs, local);
+                }
+    }
+    /* the moved quads by cell (counting sort over the slots): range[s]
+     * ends slot s's entries, which start at range[s - 1] (0 for the first) */
+    uint32_t ns = cd->range.len;
+    kly_vec_push(&cd->range, 0);
+    for (uint32_t i = 0; i < cd->pairs.len; i += 2) cd->range.data[cd->pairs.data[i] + 1]++;
+    for (uint32_t s = 0; s < ns; ++s) cd->range.data[s + 1] += cd->range.data[s];
+    kly_vec_resize(&cd->cell_q, cd->pairs.len / 2);
+    for (uint32_t i = 0; i < cd->pairs.len; i += 2) cd->cell_q.data[cd->range.data[cd->pairs.data[i]]++] = cd->pairs.data[i + 1];
+}
+
+void crease_disp_end(CreaseDisp *cd) {
+    for (uint32_t i = 0; i < cd->quads.len; ++i) cd->qflag[cd->quads.data[i]] = 0;
+    for (uint32_t i = 0; i < cd->cells.len; ++i) {
+        cd->cell_slot[cd->cells.data[i]] = UINT32_MAX;
+        cd->near[cd->cells.data[i]] = 0;
+    }
+    kly_vec_clear(&cd->quads);
+    kly_vec_clear(&cd->cells);
+}
+
+bool crease_disp_near(const CreaseDisp *cd, KlyVec3 p, float reach) {
+    const TriGrid *g = &cd->cg->g;
+    int r = (int)ceilf(reach / g->cell) + 1, cx, cy, cz;
+    grid_cell_of(g, p, &cx, &cy, &cz);
+    if (cx - r < 0 || cy - r < 0 || cz - r < 0 || cx + r >= g->nx || cy + r >= g->ny || cz + r >= g->nz) return true;
+    for (int z = cz - r; z <= cz + r; ++z)
+        for (int y = cy - r; y <= cy + r; ++y)
+            for (int x = cx - r; x <= cx + r; ++x)
+                if (cd->near[cell_index(g, x, y, z)]) return true;
+    return false;
+}
+
+/* The nearest triangle to p closer than sqrt(h->best) (ties: the lower
+ * triangle): the minimum the cube search of the push finds, by rings of
+ * cells around p until nothing outside can be nearer, over the quads at
+ * rest (with cd: those the morph doesn't move), then (with cd) the moved
+ * quads at their displaced places. The order only changes which quads
+ * are tested, never the minimum. */
+typedef struct CreaseHit {
+    float best, u, v;
+    uint32_t t;
+    KlyVec3 q;
+    bool found;
+} CreaseHit;
+
+static void crease_test(const TriGrid *g, const CharPose *ps, const MorphDisp *md, uint32_t qi, KlyVec3 p, CreaseHit *h) {
+    for (uint32_t t = 2 * qi; t < 2 * qi + 2; ++t) {
+        const uint32_t *ti = &g->tri.data[3 * t];
+        float uu, vv;
+        KlyVec3 c = closest_on_tri(p, disp_p(ps, md, ti[0]), disp_p(ps, md, ti[1]), disp_p(ps, md, ti[2]), &uu, &vv);
+        float d = kly_v3_len2(kly_v3_sub(p, c));
+        if (d < h->best || (d == h->best && h->found && t < h->t)) h->best = d, h->t = t, h->q = c, h->u = uu, h->v = vv, h->found = true;
+    }
+}
+
+static void crease_nearest(const CreaseGrid *cg, const CreaseDisp *cd, uint32_t *stamp, uint32_t *query, const CharPose *ps,
+                           const MorphDisp *md, KlyVec3 p, float limit, CreaseHit *h) {
+    const TriGrid *g = &cg->g;
+    int r = (int)ceilf(limit / g->cell), cx, cy, cz;
+    grid_cell_of(g, p, &cx, &cy, &cz);
+    float fx = p.x - (g->lo.x + (float)cx * g->cell), fy = p.y - (g->lo.y + (float)cy * g->cell);
+    float fz = p.z - (g->lo.z + (float)cz * g->cell);
+    float m0 = fminf(fminf(fminf(fx, g->cell - fx), fminf(fy, g->cell - fy)), fminf(fz, g->cell - fz)) - 1e-5f;
+    m0 = m0 > 0 ? m0 : 0;
+    for (int pass = 0; pass < (cd ? 2 : 1); ++pass) {
+        if (++*query == 0) {
+            memset(stamp, 0, sizeof(uint32_t) * cg->nq);
+            *query = 1;
+        }
+        uint32_t qid = *query;
+        for (int ring = 0; ring <= r; ++ring) {
+            for (int z = cz - ring; z <= cz + ring; ++z)
+                for (int y = cy - ring; y <= cy + ring; ++y)
+                    for (int x = cx - ring; x <= cx + ring; ++x) {
+                        if (ring && abs(x - cx) != ring && abs(y - cy) != ring && abs(z - cz) != ring) continue;
+                        int ci = cell_index(g, x, y, z);
+                        if (ci < 0) continue;
+                        if (!pass) {
+                            for (uint32_t e = g->cell_start[ci]; e < g->cell_start[ci + 1]; ++e) {
+                                uint32_t qi = g->cell_tri[e];
+                                if (stamp[qi] == qid || (cd && cd->qflag[qi] == 2)) continue;
+                                stamp[qi] = qid;
+                                const KlyVec4 *sp = &g->sphere.data[qi];
+                                float dx = p.x - sp->x, dy = p.y - sp->y, dz = p.z - sp->z, rr = sqrtf(h->best) + sp->w;
+                                if (dx * dx + dy * dy + dz * dz > rr * rr) continue;
+                                crease_test(g, ps, md, qi, p, h);
+                            }
+                        } else {
+                            uint32_t s = cd->cell_slot[ci];
+                            if (s == UINT32_MAX) continue;
+                            for (uint32_t e = s ? cd->range.data[s - 1] : 0; e < cd->range.data[s]; ++e) {
+                                uint32_t local = cd->cell_q.data[e], qi = cd->moved.data[local];
+                                if (stamp[qi] == qid) continue;
+                                stamp[qi] = qid;
+                                const KlyVec4 *sp = &cd->sphere.data[local];
+                                float dx = p.x - sp->x, dy = p.y - sp->y, dz = p.z - sp->z, rr = sqrtf(h->best) + sp->w;
+                                if (dx * dx + dy * dy + dz * dz > rr * rr) continue;
+                                crease_test(g, ps, md, qi, p, h);
+                            }
+                        }
+                    }
+            /* anything outside the searched cube is at least this far */
+            float outside = (float)ring * g->cell + m0;
+            if (outside * outside > h->best) break;
+        }
+    }
+}
+
+/* push_vertex against the body displaced by a morph (cd: what the morph
+ * moves; NULL: the rest body). */
+static KlyVec3 crease_run(const CreaseGrid *cg, const CreaseDisp *cd, uint32_t *stamp, uint32_t *query, const CharPose *ps,
+                          const MorphDisp *md, const CharBind *bd, float gap0, KlyVec3 p, KlyVec3 *path, uint32_t *npath) {
     const CharBase *b = ps->base;
     const TriGrid *g = &cg->g;
     float gap = gap0 * (bd && bd->kind == 0 && bd->off.y > 0 ? bd->off.y : 1.0f);
+    if (npath) *npath = 0;
     if (gap < 1e-5f) return p;
     for (int it = 0; it < 4; ++it) {
-        float reach = gap + 0.03f + md->reach;
-        int r = (int)ceilf(reach / g->cell);
-        int cx, cy, cz;
-        grid_cell_of(g, p, &cx, &cy, &cz);
-        float best = (gap + 0.03f) * (gap + 0.03f);
-        bool found = false;
-        uint32_t bt = 0;
-        KlyVec3 bq = p;
-        float bu = 0, bv = 0;
-        for (int z = cz - r; z <= cz + r; ++z)
-            for (int y = cy - r; y <= cy + r; ++y)
-                for (int x = cx - r; x <= cx + r; ++x) {
-                    int ci = cell_index(g, x, y, z);
-                    if (ci < 0) continue;
-                    for (uint32_t e = g->cell_start[ci]; e < g->cell_start[ci + 1]; ++e) {
-                        uint32_t qi = g->cell_tri[e];
-                        const KlyVec4 *sp = &g->sphere.data[qi];
-                        float dx = p.x - sp->x, dy = p.y - sp->y, dz = p.z - sp->z, rr = sqrtf(best) + sp->w + md->reach;
-                        if (dx * dx + dy * dy + dz * dz > rr * rr) continue;
-                        for (uint32_t t = 2 * qi; t < 2 * qi + 2; ++t) {
-                            const uint32_t *ti = &g->tri.data[3 * t];
-                            float uu, vv;
-                            KlyVec3 c = closest_on_tri(p, disp_p(ps, md, ti[0]), disp_p(ps, md, ti[1]), disp_p(ps, md, ti[2]), &uu, &vv);
-                            float d = kly_v3_len2(kly_v3_sub(p, c));
-                            if (d < best || (d == best && found && t < bt)) best = d, bt = t, bq = c, bu = uu, bv = vv, found = true;
-                        }
-                    }
-                }
-        if (!found) break;
-        const uint32_t *ti = &g->tri.data[3 * bt];
+        if (path) path[(*npath)++] = p;
+        CreaseHit h = { (gap + 0.03f) * (gap + 0.03f), 0, 0, 0, p, false };
+        crease_nearest(cg, cd, stamp, query, ps, md, p, gap + 0.03f, &h);
+        if (!h.found) break;
+        const uint32_t *ti = &g->tri.data[3 * h.t];
         if (bd && bd->kind == 0 && !near_vertex(b, bd->a, ti[0]) && !near_vertex(b, bd->a, ti[1]) && !near_vertex(b, bd->a, ti[2]) &&
-            sqrtf(best) < gap)
+            sqrtf(h.best) < gap)
             return kly_v3_add(disp_p(ps, md, bd->a), kly_v3_scale(disp_n(ps, md, bd->a), 0.0004f * ps->scale));
-        KlyVec3 n = kly_v3_norm(kly_v3_add(kly_v3_add(kly_v3_scale(disp_n(ps, md, ti[0]), 1.0f - bu - bv), kly_v3_scale(disp_n(ps, md, ti[1]), bu)),
-                                           kly_v3_scale(disp_n(ps, md, ti[2]), bv)));
-        float dist = sqrtf(best);
-        if (kly_v3_dot(kly_v3_sub(p, bq), n) < 0) dist = -dist;
+        KlyVec3 n = kly_v3_norm(kly_v3_add(kly_v3_add(kly_v3_scale(disp_n(ps, md, ti[0]), 1.0f - h.u - h.v), kly_v3_scale(disp_n(ps, md, ti[1]), h.u)),
+                                           kly_v3_scale(disp_n(ps, md, ti[2]), h.v)));
+        float dist = sqrtf(h.best);
+        if (kly_v3_dot(kly_v3_sub(p, h.q), n) < 0) dist = -dist;
         if (dist >= gap - 1e-6f) break;
-        p = kly_v3_add(bq, kly_v3_scale(n, gap));
+        p = kly_v3_add(h.q, kly_v3_scale(n, gap));
     }
     return p;
+}
+
+KlyVec3 crease_push(CreaseDisp *scratch, const CreaseGrid *cg, const CharPose *ps, const CharBind *bd, float gap0, KlyVec3 p,
+                    KlyVec3 *path, uint32_t *npath) {
+    MorphDisp md0 = { NULL, NULL, NULL, NULL, 0 };
+    disp_stamps(scratch, cg);
+    return crease_run(cg, NULL, scratch->qstamp, &scratch->query, ps, &md0, bd, gap0, p, path, npath);
+}
+
+KlyVec3 crease_push_disp(CreaseDisp *cd, const CharPose *ps, const MorphDisp *md, const CharBind *bd, float gap0, KlyVec3 p) {
+    return crease_run(cd->cg, cd, cd->qstamp, &cd->query, ps, md, bd, gap0, p, NULL, NULL);
 }

@@ -13,6 +13,10 @@
 
 static char g_base_dir[512];
 
+/* ed_char.c: the entity's viewport bake (its baker's result), whether its
+ * refinement is still to land, the last re-bake's times. */
+const KlyCharBake *ed_char_view_bake(const KlyEditor *ed, KlyEntity e, bool *pending, double *bake_ms, double *mesh_ms);
+
 /* One generated base for the process, installed as the project's cooked base. */
 static void shared_base(void) {
     kly_test_allow_leaks();
@@ -154,6 +158,13 @@ KLY_TEST(editor_char_viewport_draws_the_mesh) {
     ed->vp.cam.yaw = 0;
     ed->vp.cam.pitch = 0;
     edt_frames(&t, 3);
+    /* the first bake is interactive: its refinement lands a few frames later */
+    bool pending = true;
+    for (int f = 0; f < 400 && pending; ++f) {
+        KLY_REQUIRE(ed_char_view_bake(ed, e, &pending, NULL, NULL));
+        if (pending) edt_frames(&t, 1);
+    }
+    KLY_EXPECT(!pending);
     const EdSceneSkin *sk = NULL;
     kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) if (s->mat_count) sk = s;
     KLY_REQUIRE(sk != NULL);
@@ -207,6 +218,104 @@ KLY_TEST(editor_char_viewport_draws_the_mesh) {
     uint32_t chars = 0;
     kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) chars += s->mat_count != 0;
     KLY_EXPECT_EQ_INT(chars, 0);
+    kly_char_fini(&c);
+    edt_fini(&t);
+}
+
+/* A skeletal slider dragged with live shape morphs on (a designed body and
+ * face, long hair, a t-shirt and pants): every frame of the drag re-bakes
+ * interactively (a new mesh each frame), the frame after the drag starts
+ * the refinement in the background and it lands a few frames later, byte
+ * for byte the full bake of the final description. Notes the bake, mesh
+ * and frame times (frames include drawing; the idle frames' for scale). */
+KLY_TEST(editor_char_skeletal_drag_rebakes_interactively) {
+    EdT t;
+    edt_init(&t, "char_drag", 1400, 900, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Chars", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    install_base(kly_editor_project_root(t.ed));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity e = kly_editor_create_entity(t.ed, "Villager", kly_v3(4, 0, 4));
+    KLY_REQUIRE(e);
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.hair.style = KLY_CHAR_HAIR_LONG;
+    c.hair.length = 1.0f;
+    c.shape.muscle = 0.5f, c.shape.fat = 0.4f, c.shape.fat_thighs = 0.3f, c.shape.nose_width = 0.4f;
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.25f, 0.45f, 0.7f));
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.2f, 0.2f, 0.25f));
+    kly_char_copy(kly_ensure(ecs, e, KlyCharacter), &c);
+    kly_editor_select(t.ed, e);
+    KLY_REQUIRE(kly_editor_show_panel(t.ed, "Character", true));
+    KlyEditor *ed = t.ed;
+    ed->vp.cam.pos = kly_v3(4, 1.0f, 7.2f);
+    ed->vp.cam.yaw = 0;
+    ed->vp.cam.pitch = 0;
+    bool pending = true;
+    for (int f = 0; f < 400 && pending; ++f) {
+        edt_frames(&t, 1);
+        KLY_REQUIRE(ed_char_view_bake(ed, e, &pending, NULL, NULL));
+    }
+    KLY_REQUIRE(!pending);
+    /* idle frames */
+    double idle = 0;
+    for (int f = 0; f < 4; ++f) {
+        uint64_t a = kly_time_ns(); // determinism: test timing only
+        edt_frames(&t, 1);
+        idle += (double)(kly_time_ns() - a) / 1e6 / 4; // determinism: test timing only
+    }
+    /* the drag: hip width a little further each frame */
+    int32_t hip = kly_char_param_find("hip_width");
+    double frame = 0, worst = 0, bake = 0, bake_worst = 0, mesh = 0;
+    const int n = 12;
+    uint32_t pendings = 0;
+    for (int f = 0; f < n; ++f) {
+        kly_char_set(kly_get_mut(ecs, e, KlyCharacter), (uint32_t)hip, -0.3f + 0.05f * (float)f, &(KlyCharGates){ 0 });
+        uint64_t a = kly_time_ns(); // determinism: test timing only
+        edt_frames(&t, 1);
+        double ms = (double)(kly_time_ns() - a) / 1e6; // determinism: test timing only
+        double bk = 0, mk = 0;
+        KLY_REQUIRE(ed_char_view_bake(ed, e, &pending, &bk, &mk));
+        pendings += pending;
+        frame += ms / n, worst = ms > worst ? ms : worst;
+        bake += bk / n, bake_worst = bk > bake_worst ? bk : bake_worst, mesh += mk / n;
+    }
+    KLY_EXPECT_EQ_INT(pendings, n); /* each frame's bake was interactive */
+    /* let go: the refinement lands within a few frames */
+    uint64_t a = kly_time_ns(); // determinism: test timing only
+    int frames = 0;
+    for (; frames < 400 && pending; ++frames) {
+        edt_frames(&t, 1);
+        KLY_REQUIRE(ed_char_view_bake(ed, e, &pending, NULL, NULL));
+    }
+    double land = (double)(kly_time_ns() - a) / 1e6; // determinism: test timing only
+    KLY_EXPECT(!pending);
+    /* the full bake's bytes */
+    KlyCharacter fin;
+    kly_char_init(&fin);
+    kly_char_copy(&fin, kly_get(ecs, e, KlyCharacter));
+    fin.live_morphs = true;
+    char core[600], anat[600];
+    snprintf(core, sizeof core, "%s/humanoid.kcbase", g_base_dir);
+    snprintf(anat, sizeof anat, "%s/humanoid_anatomy.kcbase", g_base_dir);
+    KlyCharBase *base = kly_char_base_read(core);
+    KLY_REQUIRE(base);
+    size_t sz = 0;
+    char *ad = kly_fs_read(anat, &sz);
+    KLY_REQUIRE(ad && kly_char_base_load_anatomy(base, ad, sz));
+    kly_free(ad);
+    KlyCharBaker *fresh = kly_char_baker_create(base);
+    KlyCharBakeOptions o = { .gates = kly_char_gates_default(), .texture_size = 512 };
+    kly_char_baker_update(fresh, &fin, &o);
+    const KlyCharBake *got = ed_char_view_bake(ed, e, NULL, NULL, NULL);
+    KLY_REQUIRE(got);
+    KLY_EXPECT_EQ_U64(kly_char_bake_hash(got), kly_char_bake_hash(kly_char_baker_result(fresh)));
+    kly_char_baker_destroy(fresh);
+    kly_char_base_free(base);
+    fprintf(stderr,
+            "    note: editor skeletal drag (live shapes, long hair, t-shirt and pants): bake %.2f ms (worst %.2f), mesh and skeleton "
+            "%.2f ms, frame %.1f ms (worst %.1f; idle frames %.1f ms); refinement landed after %d frames (%.0f ms)\n",
+            bake, bake_worst, mesh, frame, worst, idle, frames, land);
+    kly_char_fini(&fin);
     kly_char_fini(&c);
     edt_fini(&t);
 }
