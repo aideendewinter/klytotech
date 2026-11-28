@@ -1666,6 +1666,44 @@ KLY_TEST(character_hair_shells_spring) {
         KLY_EXPECT(lag > 0.001f);
         KLY_EXPECT(settle < 0.01f);
         KLY_EXPECT(stretch < 0.01f);
+        if (k == 1) {
+            /* the shell's vertices blend the nearest guides: neighbouring
+             * vertices' strand weights differ little (no seams between the
+             * guides' patches, where one vertex rode one guide fully and its
+             * neighbour another) */
+            int32_t hair = kly_char_bake_find_material(b, "hair");
+            KLY_REQUIRE(hair >= 0);
+            float worst = 0;
+            uint32_t blended = 0, shell = 0;
+            for (uint32_t sm = 0; sm < b->submesh_count; ++sm) {
+                if ((int32_t)b->submeshes[sm].material != hair) continue;
+                for (uint32_t i = b->submeshes[sm].first_index; i + 2 < b->submeshes[sm].first_index + b->submeshes[sm].index_count; i += 3)
+                    for (int e = 0; e < 3; ++e) {
+                        uint32_t va = b->indices[i + e], vb = b->indices[i + (e + 1) % 3];
+                        /* per guide (a guide's bones together: moving along one
+                         * guide from bone to bone is no seam) */
+                        float wa[32] = { 0 }, wb[32] = { 0 };
+                        for (int q = 0; q < 4; ++q) {
+                            uint32_t jv[2] = { b->joints[va][q], b->joints[vb][q] };
+                            for (int z = 0; z < 2; ++z)
+                                for (uint32_t g = 0; g < b->strand_count && g < 32; ++g)
+                                    if (jv[z] >= b->strands[g].first_joint && jv[z] < b->strands[g].first_joint + b->strands[g].joint_count)
+                                        (z ? wb : wa)[g] += z ? b->weights[vb][q] : b->weights[va][q];
+                        }
+                        /* how the guides share each vertex (where both ride them) */
+                        float sa = 0, sb = 0, d = 0;
+                        uint32_t nza = 0;
+                        for (uint32_t j = 0; j < 32; ++j) sa += wa[j], sb += wb[j], nza += wa[j] > 0.01f;
+                        for (uint32_t j = 0; j < 32 && sa > 0.2f && sb > 0.2f; ++j) d += fabsf(wa[j] / sa - wb[j] / sb);
+                        worst = fmaxf(worst, d);
+                        if (e == 0) shell++, blended += nza >= 2;
+                    }
+            }
+            fprintf(stderr, "    note: coily shell: %u of %u vertices blend two or more guides; neighbours' shares of the guides differ by %.2f at most (2: one guide each)\n",
+                    blended, shell, (double)worst);
+            KLY_EXPECT(blended > shell / 4);
+            KLY_EXPECT(worst < 1.5f); /* riding one guide fully, the neighbour another: 2 */
+        }
         kly_free(r1);
         kly_skeleton_destroy(s);
         kly_char_baker_destroy(bk);

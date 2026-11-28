@@ -814,8 +814,28 @@ void attach_push_listed(const CharPartVec *parts, const CharPose *ps, const uint
     float *gap0 = kly_calloc(parts->len + 1, sizeof(float));
     for (uint32_t pi = 0; pi < parts->len; ++pi)
         if (parts->data[pi].kind == PART_BOUND && parts->data[pi].min_gap > 0) gap0[pi] = parts->data[pi].min_gap * ps->scale;
+    /* the faces near the listed vertices only (every query they make stays
+     * within twice the clearance and the search reach of where they start:
+     * the same triangles, in face order, as the whole body's grid finds) */
+    float reach = 0;
+    KlyAabb box = kly_aabb_empty();
+    for (uint32_t k = 0; k < n; ++k) {
+        reach = fmaxf(reach, gap0[part[k]]);
+        kly_aabb_expand(&box, parts->data[part[k]].p.data[index[k]]);
+    }
+    float m = 2.0f * (2.0f * reach + 0.03f * fmaxf(ps->scale, 1.0f)) + 2.0f * PUSH_GRID_CELL;
+    box.min = kly_v3_sub(box.min, kly_v3(m, m, m)), box.max = kly_v3_add(box.max, kly_v3(m, m, m));
     PushGrids pg = { b, ps, face_removed, { 0 }, { 0 }, false, true, NULL };
-    grid_build(&pg.full, b, ps->p, 0xffffffffu, face_removed, PUSH_GRID_CELL);
+    grid_init(&pg.full, ps->p, box, PUSH_GRID_CELL);
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        if ((face_removed && face_removed[f]) || (b->ftag[f].flags & FL_ANALYTIC)) continue;
+        const uint32_t *q = &b->quads[4 * f];
+        KlyVec3 lo = kly_v3_min(kly_v3_min(ps->p[q[0]], ps->p[q[1]]), kly_v3_min(ps->p[q[2]], ps->p[q[3]]));
+        KlyVec3 hi = kly_v3_max(kly_v3_max(ps->p[q[0]], ps->p[q[1]]), kly_v3_max(ps->p[q[2]], ps->p[q[3]]));
+        if (hi.x < box.min.x || hi.y < box.min.y || hi.z < box.min.z || lo.x > box.max.x || lo.y > box.max.y || lo.z > box.max.z) continue;
+        grid_add(&pg.full, q[0], q[1], q[2], q[3]);
+    }
+    grid_finish(&pg.full);
     uint32_t stamp_n = b->nf ? b->nf : 1, query[PUSH_CHUNKS] = { 0 };
     uint32_t *stamp = kly_calloc((size_t)PUSH_CHUNKS * stamp_n, sizeof(uint32_t));
     uint8_t *defer = kly_alloc(n);

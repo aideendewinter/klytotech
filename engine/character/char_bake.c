@@ -1019,7 +1019,8 @@ static void live_push_job(void *arg) { live_push_prepare(arg); }
 /* The garments at other live weights `w` (per target), pushed out on that
  * body, at the listed garment vertices only (lp part, index): what
  * live_push_prepare's re-bake gives them there. */
-static void live_push_sample(KlyCharBaker *bk, const float *w, const uint32_t *part, const uint32_t *index, uint32_t n, KlyVec3 *out) {
+static void live_push_sample(KlyCharBaker *bk, const float *w, const uint32_t *part, const uint32_t *index, uint32_t n, KlyVec3 *out,
+                             KlyJobSystem *jobs) {
     const CharBase *b = bk->b;
     float S = bk->scale;
     KlyVec3 *pu = kly_alloc(sizeof(KlyVec3) * b->nv), *pw = kly_alloc(sizeof(KlyVec3) * b->nv), *nw = kly_alloc(sizeof(KlyVec3) * b->nv);
@@ -1064,7 +1065,7 @@ static void live_push_sample(KlyCharBaker *bk, const float *w, const uint32_t *p
         kly_vec_push(&cp->p, attach_eval_point(&bk->garment[g], &ps, index[k]));
         kly_vec_push(&cp->bind, bk->garment[g].bind.data[index[k]]);
     }
-    attach_push_listed(&parts, &ps, bk->face_removed, cpart, cidx, n, out, bk->jobs);
+    attach_push_listed(&parts, &ps, bk->face_removed, cpart, cidx, n, out, jobs);
     kly_free(cpart);
     kly_free(cidx);
     for (uint32_t i = 0; i < parts.len; ++i) part_free(&parts.data[i]);
@@ -1072,6 +1073,24 @@ static void live_push_sample(KlyCharBaker *bk, const float *w, const uint32_t *p
     kly_free(pu);
     kly_free(pw);
     kly_free(nw);
+}
+
+/* The corrective's samples (live_garment_corrective), on the workers. */
+typedef struct LiveSampleJob {
+    KlyCharBaker *bk;
+    const uint32_t *part, *index;
+    uint32_t n, ntt, count;
+    uint32_t grid[16];  /* per sample: its grid point */
+    float *w;           /* per sample: ntt weights */
+    KlyVec3 *res;       /* per sample: n results */
+} LiveSampleJob;
+
+static void live_sample_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    LiveSampleJob *j = ctx;
+    KLY_UNUSED(chunk);
+    for (uint32_t i = begin; i < end; ++i)
+        live_push_sample(j->bk, j->w + (size_t)i * (j->ntt ? j->ntt : 1), j->part, j->index, j->n, j->res + (size_t)i * (j->n ? j->n : 1),
+                         j->count > 1 ? NULL : j->bk->jobs);
 }
 
 /* Live shapes summed don't push garments out like a re-bake where they
@@ -1180,21 +1199,35 @@ static void live_garment_corrective(KlyCharBaker *bk, MorphScratch *ms, const ui
             uint32_t first = (uint32_t)(uintptr_t)m->indices;
             for (uint32_t q = 0; q < m->count; ++q) dd[k][(*ms->oidx).data[first + q]] = (*ms->opos).data[first + q];
         }
-        float *w = kly_alloc(sizeof(float) * (bk->ntt ? bk->ntt : 1));
-        KlyVec3 *res = kly_alloc(sizeof(KlyVec3) * (lo.len ? lo.len : 1));
+        /* the samples, one per worker (each on its own thread: the same
+         * results as one after the other) */
+        LiveSampleJob sj = { bk, lpart.data, lidx.data, lo.len, bk->ntt, 0, { 0 }, NULL, NULL };
+        sj.w = kly_alloc(sizeof(float) * (bk->ntt ? bk->ntt : 1) * ngrid);
+        sj.res = kly_alloc(sizeof(KlyVec3) * (lo.len ? lo.len : 1) * ngrid);
+        float sw[LIVE_KNOTS0 * LIVE_KNOTS1][2];
         for (uint32_t gi = 0; gi < ngrid; ++gi) {
             uint32_t ka = nd == 2 ? gi / nk : gi, kb = nd == 2 ? gi % nk : 0;
             float sa = knot[0][ka], sb = nd == 2 ? knot[1][kb] : 0.0f;
             bool own = fabsf(sa - w0[0]) < 1e-3f && (nd < 2 || fabsf(sb - w0[1]) < 1e-3f);
             grid[gi] = kly_calloc(out_nv ? out_nv : 1, sizeof(KlyVec3));
+            sw[gi][0] = sa, sw[gi][1] = sb;
             if (own) {
                 memcpy(grid[gi], c0, sizeof(KlyVec3) * out_nv);
                 continue;
             }
+            float *w = sj.w + (size_t)sj.count * (bk->ntt ? bk->ntt : 1);
             memcpy(w, bk->wl, sizeof(float) * bk->ntt);
             w[(*ms->otarget).data[top[0]]] = sa;
             if (nd == 2) w[(*ms->otarget).data[top[1]]] = sb;
-            live_push_sample(bk, w, lpart.data, lidx.data, lo.len, res);
+            sj.grid[sj.count++] = gi;
+        }
+        if (bk->jobs && sj.count > 1) kly_job_parallel_for(bk->jobs, sj.count, 1, live_sample_chunk, &sj);
+        else
+            for (uint32_t i = 0; i < sj.count; ++i) live_sample_chunk(&sj, i, i + 1, i);
+        for (uint32_t si = 0; si < sj.count; ++si) {
+            uint32_t gi = sj.grid[si];
+            float sa = sw[gi][0], sb = sw[gi][1];
+            const KlyVec3 *res = sj.res + (size_t)si * (lo.len ? lo.len : 1);
             for (uint32_t i = 0; i < lo.len; ++i) {
                 uint32_t o = lo.data[i];
                 KlyVec3 s = kly_v3_add(sum[o], kly_v3_scale(dd[0][o], sa - w0[0]));
@@ -1203,8 +1236,8 @@ static void live_garment_corrective(KlyCharBaker *bk, MorphScratch *ms, const ui
                 if (kly_v3_len(d) >= 5e-5f * S) grid[gi][o] = d;
             }
         }
-        kly_free(w);
-        kly_free(res);
+        kly_free(sj.w);
+        kly_free(sj.res);
         kly_free(dd[0]);
         kly_free(dd[1]);
         kly_free(in);
