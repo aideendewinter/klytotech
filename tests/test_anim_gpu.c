@@ -151,6 +151,116 @@ KLY_TEST(anim_gpu_skinning_matches_cpu) {
     gpu_done(rhi);
 }
 
+/* A re-bake in place (kly_anim_mesh_assign): the same topology with moved
+ * vertices, other skin weights and another morph set keeps the mesh's
+ * address and its GPU instance, which uploads what changed and skins like
+ * the CPU reference of the new contents; another topology is refused. And
+ * sparse targets in ascending order take the fast path, giving the bytes
+ * the dense path gives (the same targets listed in descending order). */
+static KlyAnimMesh *tube_rebaked(const Tube *t0, float grow, bool three, bool descending) {
+    static Tube t;
+    t = *t0;
+    for (uint32_t v = 0; v < t.vc; v++) {
+        t.pos[v] = kly_v3(t.pos[v].x * grow, t.pos[v].y, t.pos[v].z * grow);
+        float w1 = t.skin[v].weights[1];
+        if (w1 > 0 && w1 < 1) t.skin[v].weights[1] = w1 * 0.9f, t.skin[v].weights[0] = 1.0f - w1 * 0.9f;
+    }
+    static const char *joints[2] = { "base", "tip" };
+    static uint32_t top_idx[8], mid_idx[16];
+    static KlyVec3 top_d[8], mid_d[16], mid_n[16];
+    for (uint32_t s = 0; s < 8; s++) {
+        uint32_t k = descending ? 7 - s : s;
+        top_idx[k] = 64 + s, top_d[k] = kly_v3(0, 0.3f * grow, 0);
+    }
+    for (uint32_t s = 0; s < 16; s++) {
+        uint32_t k = descending ? 15 - s : s;
+        mid_idx[k] = 24 + s, mid_d[k] = s == 3 ? kly_v3(0, 0, 0) : kly_v3(0.01f * (float)s, 0, 0); /* one zero delta: dropped */
+        mid_n[k] = kly_v3(0, 0.001f * (float)s, 0);
+    }
+    static KlyVec3 bulge[72];
+    for (uint32_t v = 0; v < 72; v++) bulge[v] = kly_v3(t.pos[v].x * 0.5f, 0, t.pos[v].z * 0.5f);
+    KlyMorphTargetDesc morphs[3] = { { "stretch", 8, top_idx, top_d, NULL, NULL, 0, 0, -1, 0 },
+                                     { "bulge", 0, NULL, bulge, NULL, NULL, 0, 0, -1, 0 },
+                                     { "middle", 16, mid_idx, mid_d, mid_n, NULL, 0, 0, -1, 0 } };
+    KlyAnimMeshDesc d = { 0 };
+    d.name = "tube";
+    d.id = 42;
+    d.geometry = (KlyMeshData){ .positions = t.pos, .vertex_count = t.vc, .indices = t.idx, .index_count = t.ic };
+    d.skin = t.skin;
+    d.joints = (KlySkinDesc){ 2, joints, NULL };
+    d.morphs = morphs;
+    d.morph_count = three ? 3 : 2;
+    return kly_anim_mesh_create(&d);
+}
+
+KLY_TEST(anim_gpu_rebake_in_place) {
+    Tube tube;
+    KlyAnimMesh *mesh = tube_mesh(&tube);
+    /* the fast path's bytes */
+    KlyAnimMesh *a = tube_rebaked(&tube, 1.1f, true, false), *b = tube_rebaked(&tube, 1.1f, true, true);
+    KLY_EXPECT_EQ_U64(kly_anim_mesh_hash(a), kly_anim_mesh_hash(b));
+    KLY_EXPECT_EQ_INT(kly_anim_mesh_morph(a, 2)->count, 15);
+    kly_anim_mesh_destroy(b);
+    /* another topology is refused (src stays the caller's) */
+    Tube other = tube;
+    other.ic -= 6;
+    KlyAnimMeshDesc od = { .name = "tube", .id = 42, .geometry = { .positions = other.pos, .vertex_count = other.vc, .indices = other.idx,
+                                                                  .index_count = other.ic } };
+    KlyAnimMesh *o = kly_anim_mesh_create(&od);
+    KLY_EXPECT(kly_anim_mesh_assign(mesh, o) == UINT32_MAX);
+    kly_anim_mesh_destroy(o);
+    KlyRhi *rhi = gpu();
+    KlyRenderer *r = rhi ? kly_renderer_create(rhi, NULL) : NULL;
+    KlySkinGpu *sg = r ? kly_skin_gpu_create(r) : NULL;
+    KlyMaterialDesc mat = { .base_color = { 0.8f, 0.4f, 0.2f, 1 }, .roughness = 0.6f, .base_color_texture = KLY_BINDLESS_NONE };
+    KlySkinInstance *inst = sg ? kly_skin_instance_create(sg, mesh, &mat, 1, KLY_SKINNING_LINEAR) : NULL;
+    KlyGpuVertex gv[72];
+    KlyVec3 cpu[72];
+    for (int step = 0; step < 3; ++step) {
+        if (step) {
+            /* re-baked: moved, re-weighted, a third target (then only the morphs) */
+            KlyAnimMeshRevision r0 = kly_anim_mesh_revision(mesh);
+            KlyAnimMesh *nb = step == 1 ? a : tube_rebaked(&tube, 1.1f, true, false);
+            if (step == 2) {
+                /* the same contents: nothing changed */
+                KLY_EXPECT_EQ_INT(kly_anim_mesh_assign(mesh, nb), 0);
+                nb = tube_rebaked(&tube, 1.1f, false, false);
+            }
+            uint32_t ch = kly_anim_mesh_assign(mesh, nb);
+            KlyAnimMeshRevision r1 = kly_anim_mesh_revision(mesh);
+            KLY_EXPECT(r1.serial == r0.serial && r1.all == r0.all + 1);
+            if (step == 1) KLY_EXPECT_EQ_INT(ch, KLY_ANIM_MESH_CHANGED_REST | KLY_ANIM_MESH_CHANGED_SKIN | KLY_ANIM_MESH_CHANGED_MORPHS);
+            else KLY_EXPECT_EQ_INT(ch, KLY_ANIM_MESH_CHANGED_MORPHS);
+            KLY_EXPECT_EQ_INT(kly_anim_mesh_morph_count(mesh), step == 1 ? 3 : 2);
+        }
+        if (!inst) continue;
+        KlyMat4 pal[2];
+        palette_for(0.5f, pal);
+        float w[3] = { 0.5f, 0.25f, 1.0f };
+        kly_skin_instance_update(inst, pal, w);
+        uint64_t up0 = kly_skin_gpu_rebake_bytes(sg);
+        kly_rhi_frame_begin(rhi);
+        KLY_EXPECT_EQ_INT(kly_skin_gpu_execute(sg), 1);
+        kly_rhi_frame_end(rhi);
+        kly_rhi_wait_idle(rhi);
+        uint64_t up = kly_skin_gpu_rebake_bytes(sg) - up0;
+        /* the first frame uploads nothing new; then rest, skin and morphs; then morphs only */
+        if (step == 0) KLY_EXPECT_EQ_U64(up, 0);
+        if (step == 1) KLY_EXPECT(up > (uint64_t)72 * (48 + 24));
+        if (step == 2) KLY_EXPECT_EQ_U64(up, sizeof(uint32_t) * 73 + sizeof(KlyMorphEntry) * kly_anim_mesh_morph_offsets(mesh)[72]);
+        readback(rhi, kly_skin_instance_vertices(inst), sizeof gv, gv);
+        kly_anim_deform(mesh, w, pal, KLY_SKINNING_LINEAR, &(KlyDeformOut){ cpu, NULL, NULL });
+        uint32_t off = 0;
+        for (uint32_t v = 0; v < 72; v++) off += !kly_v3_near(kly_v3(gv[v].px, gv[v].py, gv[v].pz), cpu[v], 2e-5f);
+        KLY_EXPECT_EQ_INT(off, 0);
+    }
+    if (inst) kly_skin_instance_destroy(sg, inst);
+    kly_skin_gpu_destroy(sg);
+    kly_anim_mesh_destroy(mesh);
+    if (r) kly_renderer_destroy(r);
+    if (rhi) gpu_done(rhi);
+}
+
 /* Eight influences (a second stream): GPU and CPU agree, and match four. */
 KLY_TEST(anim_gpu_eight_influences_match_cpu) {
     Tube t4, t8;

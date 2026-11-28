@@ -6,16 +6,22 @@
 #include "editor/ed_internal.h"
 #include "kly/anim.h"
 #include "kly/assets.h"
+#include "kly/char_anim.h"
 #include "kly/character.h"
+#include "kly/editor_anim.h"
 #include "kly/editor_undo.h"
 #include "kly/ecs.h"
 #include "kly/world.h"
+
+#include <math.h>
 
 static char g_base_dir[512];
 
 /* ed_char.c: the entity's viewport bake (its baker's result), whether its
  * refinement is still to land, the last re-bake's times. */
 const KlyCharBake *ed_char_view_bake(const KlyEditor *ed, KlyEntity e, bool *pending, double *bake_ms, double *mesh_ms);
+/* its hair simulation's steps so far and the re-bakes assigned to its mesh in place */
+uint64_t ed_char_view_stats(const KlyEditor *ed, KlyEntity e, uint32_t *in_place);
 
 /* One generated base for the process, installed as the project's cooked base. */
 static void shared_base(void) {
@@ -178,7 +184,14 @@ KLY_TEST(editor_char_viewport_draws_the_mesh) {
     bool boxed = false;
     kly_vec_foreach(EdSceneBox, b, &ed->scene.boxes) boxed = boxed || b->selected;
     KLY_EXPECT(!boxed);
-    if (ed->gpu && ed_gpu_scene(ed->gpu)) KLY_EXPECT(ed_scene_gpu_stats(ed_gpu_scene(ed->gpu)).skinned >= 1);
+    if (ed->gpu && ed_gpu_scene(ed->gpu)) {
+        EdSceneGpuStats gs = ed_scene_gpu_stats(ed_gpu_scene(ed->gpu));
+        KLY_EXPECT(gs.skinned >= 1);
+        /* the Character panel's preview is the viewport's instance seen
+         * from the panel's camera (one renderer, one instance) */
+        KLY_EXPECT(gs.panel_shared);
+        KLY_EXPECT_EQ_INT(gs.skin_instances, 1);
+    }
     if (t.px) edt_shot(&t, "character_viewport");
     /* the hair is simulated in the viewport: moving the entity, the strand
      * tips trail the head */
@@ -204,8 +217,28 @@ KLY_TEST(editor_char_viewport_draws_the_mesh) {
     kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) if (s->mat_count) sk = s;
     KLY_REQUIRE(sk != NULL);
     KLY_EXPECT(sk->mesh_gen == gen);
-    /* a skeletal edit: a new mesh */
+    /* a skeletal edit: the same topology, so the mesh is re-baked in place
+     * (the same GPU instance, only what changed uploaded) */
+    uint64_t mesh_hash = kly_anim_mesh_hash(sk->mesh);
+    uint32_t in_place0 = 0, in_place1 = 0;
+    ed_char_view_stats(ed, e, &in_place0);
+    uint64_t up0 = ed->gpu && ed_gpu_scene(ed->gpu) ? ed_scene_gpu_stats(ed_gpu_scene(ed->gpu)).rebake_bytes : 0;
     kly_get_mut(ecs, e, KlyCharacter)->shape.hip_width = 0.8f;
+    edt_frames(&t, 2);
+    sk = NULL;
+    kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) if (s->mat_count) sk = s;
+    KLY_REQUIRE(sk != NULL);
+    KLY_EXPECT(sk->mesh_gen == gen);
+    KLY_EXPECT(kly_anim_mesh_hash(sk->mesh) != mesh_hash);
+    ed_char_view_stats(ed, e, &in_place1);
+    KLY_EXPECT(in_place1 > in_place0);
+    if (ed->gpu && ed_gpu_scene(ed->gpu)) {
+        EdSceneGpuStats gs = ed_scene_gpu_stats(ed_gpu_scene(ed->gpu));
+        KLY_EXPECT(gs.rebake_bytes > up0);
+        KLY_EXPECT_EQ_INT(gs.skin_instances, 1);
+    }
+    /* a new outfit: another topology, a new mesh */
+    kly_char_add_garment(kly_get_mut(ecs, e, KlyCharacter), KLY_CHAR_GARMENT_SHOES, kly_v3(0.1f, 0.1f, 0.1f));
     edt_frames(&t, 2);
     sk = NULL;
     kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) if (s->mat_count) sk = s;
@@ -218,6 +251,81 @@ KLY_TEST(editor_char_viewport_draws_the_mesh) {
     uint32_t chars = 0;
     kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) chars += s->mat_count != 0;
     KLY_EXPECT_EQ_INT(chars, 0);
+    kly_char_fini(&c);
+    edt_fini(&t);
+}
+
+/* The viewport's hair preview steps by the editor's real elapsed time in
+ * fixed 1/60 s steps: frames at 144 Hz step about every 2.4 frames, at
+ * 30 Hz twice a frame, after a hitch at most four times; and the animation
+ * preview's pose shows on a character whose skeleton has other bones than
+ * the preview's (bones found by name; the strand joints the preview's
+ * skeleton lacks ride their parent). */
+KLY_TEST(editor_char_preview_steps_by_time_and_maps_the_pose) {
+    EdT t;
+    edt_init(&t, "char_preview_time", 1200, 800, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Chars", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    install_base(kly_editor_project_root(t.ed));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity e = kly_editor_create_entity(t.ed, "Villager", kly_v3(4, 0, 4));
+    KLY_REQUIRE(e);
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.hair.style = KLY_CHAR_HAIR_LONG;
+    c.hair.length = 1.0f;
+    kly_char_copy(kly_ensure(ecs, e, KlyCharacter), &c);
+    KlyEditor *ed = t.ed;
+    ed->vp.cam.pos = kly_v3(4, 1.0f, 7.2f);
+    ed->vp.cam.yaw = 0;
+    ed->vp.cam.pitch = 0;
+    edt_frames(&t, 3);
+    KLY_REQUIRE(ed_char_view_bake(ed, e, NULL, NULL, NULL));
+    struct { float dt; int frames; uint64_t lo, hi; } rates[3] = { { 1.0f / 144.0f, 144, 59, 61 }, { 1.0f / 30.0f, 30, 59, 61 }, { 1.0f, 3, 12, 12 } };
+    for (int r = 0; r < 3; ++r) {
+        uint64_t s0 = ed_char_view_stats(ed, e, NULL);
+        for (int f = 0; f < rates[r].frames; ++f) kly_editor_frame(ed, rates[r].dt, t.w, t.h);
+        uint64_t steps = ed_char_view_stats(ed, e, NULL) - s0;
+        fprintf(stderr, "    note: hair preview: %d frames of %.1f ms took %llu steps\n", rates[r].frames, rates[r].dt * 1e3, (unsigned long long)steps);
+        KLY_EXPECT(steps >= rates[r].lo && steps <= rates[r].hi);
+    }
+    /* a preview skeleton with other strand joints (an older bake's, short
+     * hair: more and shorter strands), its head turned by a clip */
+    KlyCharacter shorter;
+    kly_char_init(&shorter);
+    kly_char_copy(&shorter, &c);
+    shorter.hair.style = KLY_CHAR_HAIR_SHORT;
+    char core[600], anat[600];
+    snprintf(core, sizeof core, "%s/humanoid.kcbase", g_base_dir);
+    snprintf(anat, sizeof anat, "%s/humanoid_anatomy.kcbase", g_base_dir);
+    KlyCharBase *base = kly_char_base_read(core);
+    KLY_REQUIRE(base);
+    KlyCharBaker *bk = kly_char_baker_create(base);
+    KlyCharBakeOptions o = { .gates = kly_char_gates_default(), .no_textures = true };
+    kly_char_baker_update(bk, &shorter, &o);
+    KlySkeleton *ps = kly_char_bake_skeleton(kly_char_baker_result(bk));
+    KLY_REQUIRE(ps);
+    uint32_t pc = kly_skeleton_bone_count(ps);
+    kly_char_baker_destroy(bk);
+    kly_char_base_free(base);
+    uint64_t skel = 0x5c4e1e7011u;
+    kly_anim_library_add_skeleton(kly_editor_anim_library(ed), skel, ps);
+    KlyAnimRig rig = { skel, 0 };
+    KLY_REQUIRE(kly_undo_add_component(kly_editor_undo_stack(ed), e, KLY_ID(KlyAnimRig), &rig));
+    kly_editor_select(ed, e);
+    KLY_REQUIRE(kly_editor_anim_new_clip(ed, "look"));
+    KlyQuat q = kly_quat_axis_angle(kly_v3(0, 1, 0), 0.8f);
+    const float qv[4] = { q.x, q.y, q.z, q.w };
+    for (uint32_t i = 0; i < 4; i++) KLY_REQUIRE(kly_editor_anim_insert_key(ed, "bone:Head.rot", i, qv[i]));
+    edt_frames(&t, 3);
+    uint32_t n = 0;
+    const KlyMat4 *m = ed_char_view_models(ed, e, &n);
+    KLY_REQUIRE(m && n != pc);
+    uint32_t head = (uint32_t)kly_char_joint_find("Head");
+    /* the head turned as the preview poses it (its forward axis turned about Y) */
+    KlyVec3 fwd = kly_v3_norm(kly_v3(m[head].m[8], m[head].m[9], m[head].m[10]));
+    fprintf(stderr, "    note: preview pose on %u bones from a %u-bone skeleton: head forward (%.2f %.2f %.2f)\n", n, pc, fwd.x, fwd.y, fwd.z);
+    KLY_EXPECT(fabsf(fwd.x) > 0.3f);
+    kly_char_fini(&shorter);
     kly_char_fini(&c);
     edt_fini(&t);
 }

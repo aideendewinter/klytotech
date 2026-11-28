@@ -53,7 +53,13 @@ KlySkinInstance *kly_skin_instance_create(KlySkinGpu *g, const KlyAnimMesh *mesh
                                           uint32_t material_count, KlySkinningMode mode);
 void kly_skin_instance_destroy(KlySkinGpu *g, KlySkinInstance *inst);
 /* palette: joint_count matrices (a rigid mesh: 1); weights: morph_count
- * (or NULL = default weights). Copied; takes effect at the next execute. */
+ * (or NULL = default weights). Copied; takes effect at the next execute.
+ * A mesh re-baked in place (kly_anim_mesh_assign) keeps its instance: the
+ * next execute uploads only the parts that changed (rest vertices, skin
+ * weights, morph targets) and keeps the instance's render zone (index
+ * buffer and clusters, cooked from the mesh it was created with: the same
+ * triangles, so only the draw order of their clusters may differ from a
+ * fresh instance's). */
 void kly_skin_instance_update(KlySkinInstance *inst, const KlyMat4 *palette, const float *weights);
 void kly_skin_instance_set_mode(KlySkinInstance *inst, KlySkinningMode mode);
 KlyRenderZone *kly_skin_instance_zone(const KlySkinInstance *inst);
@@ -70,6 +76,8 @@ KlyAabb kly_skin_instance_bounds(const KlySkinInstance *inst);
 /* Records and submits the skinning of every instance updated since the
  * last call (graphics queue). Returns the number of instances skinned. */
 uint32_t kly_skin_gpu_execute(KlySkinGpu *g);
+/* Bytes of re-baked mesh contents uploaded so far (statistics, tests). */
+uint64_t kly_skin_gpu_rebake_bytes(const KlySkinGpu *g);
 
 KLY_EXTERN_C_END
 

@@ -755,7 +755,13 @@ vertices and report what changed. Given a job system, a bake pushes
 garments out, builds morph targets and hashes its output on the workers
 (the same bytes as on one thread); interactive bakes (a slider being
 dragged) leave the live shapes' garment push-out in creases to a
-refinement that runs in the background and lands the full bake's bytes.
+refinement that runs in the background and lands the full bake's bytes,
+carrying the last refined push-out of the same layout meanwhile. A
+re-bake of the same topology updates the animated mesh in place
+(`kly_anim_mesh_assign`: same address, no new library generation) and
+its GPU skinning instance uploads only what changed. Waits on the job
+system help only their own job tree, so one character's background
+refinement never runs inline in another's bake.
 Skin uses two material parameters (`KlyMaterialDesc.wrap`, `.toon`). Long hair, locs, braids and ponytails
 are guide strands with a strand rig (bone chains under Head) and the
 geometry that follows them: alpha-tested cards with a procedural strand
@@ -788,7 +794,13 @@ curls finger segments the source lacks, and optionally corrects limb length
 and plants feet with heel-to-toe roll and hands (two-bone IK, contacts
 detected on the source or authored as `contact:<joint>` channels). The runtime bakes
 `KlyCharacter` components on the job system and applies results at tick
-boundaries; `.kchar` files are assets and the base files are cooked with the
+boundaries; with workers the bakes are interactive and their
+refinement lands in the background whenever it finishes, which only
+presentation sees: it changes nothing but the mesh's live shape morph
+deltas, while everything the simulation reads (skeleton, colliders,
+strand rig, the live shapes' rig and collider deltas) is the interactive
+bake's own, the full bake's bytes, so ticks are the same on any number of
+workers and in replays (`runtime_char_interactive_bakes_refine_without_touching_the_simulation`); `.kchar` files are assets and the base files are cooked with the
 project (without them the base generates on a job while characters show
 stand-in mannequins; a recorded session notes the tick of the switch and
 replays make it there). The hair's simulation state is saved with the game
@@ -796,7 +808,11 @@ and carried over from bake to bake. Gates come from the project (`content nudity
 `project.kproj`) and the player (`content.nudity`). The embeddable creator
 (`kly/char_creator.h`) is generated from the parameter metadata for any
 kgui context and drives a live preview through the ECS; the editor's
-Character panel offers the same controls with undo and presets.
+Character panel offers the same controls with undo and presets; its
+front view is a second view of the viewport's scene renderer (the
+viewport's GPU instance of the character when it draws one), the
+animation preview's pose maps onto the character by bone name, and the
+hair preview steps by real time in fixed 1/60 s steps.
 
 ## Editor
 

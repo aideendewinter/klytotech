@@ -19,9 +19,11 @@
  * one being animated, the hair and leg contact simulated on that pose
  * every editor frame (kly_char_secondary_step), so edits in this panel and
  * the pose show there in the same frame. The Character panel's front view
- * is the same bake and simulation drawn by a scene renderer of its own
- * (ed_gpu_panel_scene_texture); without a device it falls back to a small
- * software view (z-buffered, lit). */
+ * is the same bake and simulation drawn by the viewport's scene renderer
+ * as a second view (ed_gpu_panel_scene_texture): the viewport's GPU
+ * instance of the character seen from the panel's camera, or an instance
+ * of the panel's own while the viewport doesn't draw it; without a device
+ * it falls back to a small software view (z-buffered, lit). */
 #include "ed_anim.h"
 #include "ed_imgui.h"
 #include "ed_internal.h"
@@ -51,16 +53,29 @@ typedef struct EdCharView {
     int8_t mat_texture[32];
     EdSceneSkinTexture tex[4];
     uint32_t mat_count, tex_count;
-    uint64_t gen;
+    uint64_t gen;          /* of the mesh's GPU instance (a new mesh, or new materials) */
+    uint64_t bake_gen;     /* of the bake the mesh, skeleton and hair are of */
     uint64_t baked_frame;  /* the editor frame of the last bake (+1) */
+    uint64_t polled_frame; /* the editor frame its refinement was last polled in (+1) */
     double bake_ms, mesh_ms; /* the last update's bake (or landed refinement) and mesh and skeleton */
     bool seen;
-    /* secondary motion preview: stepped once per editor frame on the pose */
+    /* secondary motion preview: fixed 1/60 s steps by the editor's real
+     * elapsed time (an accumulator), on the pose */
     KlyCharSecondary *sec;
     uint64_t sec_gen, sim_frame;
+    double sim_acc;        /* seconds not stepped yet */
+    uint64_t sim_steps;    /* steps so far (tests) */
+    bool sim_shown;        /* `shown` holds the last step's pose */
+    KlyMat4 *shown;
+    /* the animation preview's bones by name (its skeleton -> this one's) */
+    int32_t *pmap;
+    const KlySkeleton *pmap_from, *pmap_to;
+    uint32_t pmap_n;
     KlyMat4 *models;       /* the posed (and simulated) bone models of the last step */
     uint32_t model_count;
     uint8_t rest;          /* KlyCharRest of skel and mesh */
+    uint8_t mesh_rest;     /* the rest the mesh (and its GPU instance) was made for */
+    uint32_t in_place;     /* re-bakes assigned to the existing mesh (statistics, tests) */
 } EdCharView;
 
 struct EdChar {
@@ -73,7 +88,7 @@ struct EdChar {
     uint64_t gen;
     char preset_name[64];
     char status[160];
-    EdScene pscene;        /* the panel's front view (its own scene renderer) */
+    EdScene pscene;        /* the panel's front view (a second view of the viewport's renderer) */
     /* meshes and skeletons replaced this frame: scenes built earlier in the
      * frame still draw them, so they go at the next frame's start */
     KlyVec(KlyAnimMesh *) old_meshes;
@@ -94,6 +109,8 @@ void ed_char_free(KlyEditor *ed) {
         kly_skeleton_destroy((*vp)->skel);
         kly_char_secondary_destroy((*vp)->sec);
         kly_free((*vp)->models);
+        kly_free((*vp)->shown);
+        kly_free((*vp)->pmap);
         kly_free(*vp);
     }
     kly_vec_free(&c->views);
@@ -293,6 +310,8 @@ static void view_free(EdCharView *v) {
     kly_skeleton_destroy(v->skel);
     kly_char_secondary_destroy(v->sec);
     kly_free(v->models);
+    kly_free(v->shown);
+    kly_free(v->pmap);
     kly_free(v);
 }
 
@@ -343,7 +362,11 @@ static EdCharView *view_update(KlyEditor *ed, KlyEntity e) {
      * go or held still) refines it in the background; it lands a few
      * frames later (the next edit drops it) */
     uint64_t t0 = kly_time_ns(); // determinism: editor statistics only
-    if (h == v->hash && v->mesh && v->baked_frame != ed->frame_index + 1) refined = kly_char_baker_refine(v->baker, false);
+    /* (polled once per frame: the scenes of a frame all see one mesh) */
+    if (h == v->hash && v->mesh && v->baked_frame != ed->frame_index + 1 && v->polled_frame != ed->frame_index + 1) {
+        v->polled_frame = ed->frame_index + 1;
+        refined = kly_char_baker_refine(v->baker, false);
+    }
     if (h != v->hash || !v->mesh || refined) {
         uint32_t dirty = refined;
         if (!refined) {
@@ -365,11 +388,25 @@ static EdCharView *view_update(KlyEditor *ed, KlyEntity e) {
         v->rest = (uint8_t)rest;
         if (!v->mesh || (dirty & ~(uint32_t)KLY_CHAR_DIRTY_MORPH_WEIGHTS) || h != v->hash) {
             if (!v->mesh || (dirty & ~(uint32_t)KLY_CHAR_DIRTY_MORPH_WEIGHTS)) {
-                if (v->mesh) kly_vec_push(&c->old_meshes, v->mesh);
-                if (v->skel) kly_vec_push(&c->old_skels, v->skel);
-                v->mesh = kly_char_bake_anim_mesh_ex(b, "character", kly_hash_u64(e), rest);
-                v->skel = kly_char_bake_skeleton_ex(b, rest);
-                v->gen++;
+                /* the same topology (a slider, a landed refinement): the mesh
+                 * is re-baked in place and its GPU instance uploads only what
+                 * changed; else a new mesh (and instance) */
+                KlyAnimMesh *nm = kly_char_bake_anim_mesh_ex(b, "character", kly_hash_u64(e), rest);
+                bool rebuilt = (dirty & (KLY_CHAR_DIRTY_MATERIALS | KLY_CHAR_DIRTY_TEXTURES)) || v->rest != v->mesh_rest;
+                if (nm && v->mesh && !rebuilt && kly_anim_mesh_assign(v->mesh, nm) != UINT32_MAX) {
+                    nm = NULL;
+                    v->in_place++;
+                } else if (nm) {
+                    if (v->mesh) kly_vec_push(&c->old_meshes, v->mesh);
+                    v->mesh = nm;
+                    v->mesh_rest = v->rest;
+                    v->gen++;
+                }
+                if (!v->skel || (dirty & KLY_CHAR_DIRTY_SKELETON) || rebuilt) {
+                    if (v->skel) kly_vec_push(&c->old_skels, v->skel);
+                    v->skel = kly_char_bake_skeleton_ex(b, rest);
+                }
+                v->bake_gen++;
                 v->mesh_ms = (double)(kly_time_ns() - t1) / 1e6; // determinism: editor statistics only
             }
             v->mat_count = b->material_count < 32 ? b->material_count : 32;
@@ -405,28 +442,67 @@ const KlyCharBake *ed_char_view_bake(const KlyEditor *ed, KlyEntity e, bool *pen
     return NULL;
 }
 
+/* The view's simulation steps so far and re-bakes assigned in place (tests). */
+uint64_t ed_char_view_stats(const KlyEditor *ed, KlyEntity e, uint32_t *in_place);
+uint64_t ed_char_view_stats(const KlyEditor *ed, KlyEntity e, uint32_t *in_place) {
+    if (!ed->chr) return 0;
+    kly_vec_foreach(EdCharView *, vp, &ed->chr->views) if ((*vp)->e == e) {
+        if (in_place) *in_place = (*vp)->in_place;
+        return (*vp)->sim_steps;
+    }
+    return 0;
+}
+
 /* The pose of a view this frame: the animation preview's when it poses
- * this entity on the same skeleton, else the rest; then the hair and the
- * legs simulated on it (once per editor frame, in the entity's world). */
+ * this entity (mapped by bone name: the preview's skeleton may be an older
+ * bake's, with other strand joints; bones it lacks follow their parent at
+ * rest), else the rest; then the hair and the legs simulated on it, in
+ * the entity's world, by the editor's real elapsed time in fixed 1/60 s
+ * steps (each step the same whatever the frame rate; a frame between two
+ * steps shows the last one's pose; after a hitch at most a few steps run,
+ * the rest is dropped). */
+#define ED_CHAR_SIM_STEP (1.0 / 60.0)
+#define ED_CHAR_SIM_MAX_STEPS 4u
 static const KlyMat4 *view_pose(KlyEditor *ed, EdCharView *v, KlyMat4 object) {
     const KlyCharBake *b = kly_char_baker_result(v->baker);
     uint32_t bc = kly_skeleton_bone_count(v->skel);
     if (v->model_count != bc) {
         kly_free(v->models);
+        kly_free(v->shown);
         v->models = kly_alloc(sizeof(KlyMat4) * (bc ? bc : 1));
+        v->shown = kly_alloc(sizeof(KlyMat4) * (bc ? bc : 1));
         v->model_count = bc;
         v->sim_frame = 0;
+        v->sim_shown = false;
     }
     if (v->sim_frame && v->sim_frame == ed->frame_index + 1) return v->models;
     EdAnimPreview *p = ed->anim ? ed_anim_preview(ed->anim) : NULL;
-    bool posed = p && p->valid && p->entity == v->e && p->models && p->bone_count == bc;
-    for (uint32_t i = 0; i < bc; ++i) v->models[i] = posed ? p->models[i] : kly_skeleton_bone(v->skel, i)->rest_model;
-    if (v->sec_gen != v->gen || !v->sec) {
+    bool posed = p && p->valid && p->entity == v->e && p->models && p->skel;
+    if (posed && (v->pmap_from != p->skel || v->pmap_to != v->skel || v->pmap_n != bc)) {
+        kly_free(v->pmap);
+        v->pmap = kly_alloc(sizeof(int32_t) * (bc ? bc : 1));
+        for (uint32_t i = 0; i < bc; ++i) {
+            int32_t j = kly_skeleton_find(p->skel, kly_skeleton_bone(v->skel, i)->name);
+            v->pmap[i] = j >= 0 && (uint32_t)j < p->bone_count ? j : -1;
+        }
+        v->pmap_from = p->skel, v->pmap_to = v->skel, v->pmap_n = bc;
+    }
+    for (uint32_t i = 0; i < bc; ++i) {
+        const KlyBone *bone = kly_skeleton_bone(v->skel, i);
+        if (!posed) v->models[i] = bone->rest_model;
+        else if (v->pmap[i] >= 0) v->models[i] = p->models[v->pmap[i]];
+        else if (bone->parent >= 0) /* not in the preview's skeleton: at rest on its parent */
+            v->models[i] = kly_mat4_mul(v->models[bone->parent],
+                                        kly_mat4_mul(kly_skeleton_bone(v->skel, (uint32_t)bone->parent)->rest_model_inverse, bone->rest_model));
+        else v->models[i] = bone->rest_model;
+    }
+    if (v->sec_gen != v->bake_gen || !v->sec) {
         KlyCharSecondary *old = v->sec;
         v->sec = kly_char_secondary_create(b, (KlyCharRest)v->rest, NULL);
         if (v->sec && old) kly_char_secondary_take_state(v->sec, old);
         kly_char_secondary_destroy(old);
-        v->sec_gen = v->gen;
+        v->sec_gen = v->bake_gen;
+        v->sim_shown = false; /* a new bake shows at once */
     }
     if (v->sec && b && b->morph_count) { /* live shapes move the hair's rest and the colliders */
         float *w = kly_alloc(sizeof(float) * b->morph_count);
@@ -434,7 +510,26 @@ static const KlyMat4 *view_pose(KlyEditor *ed, EdCharView *v, KlyMat4 object) {
         kly_char_secondary_set_morph_weights(v->sec, w, b->morph_count);
         kly_free(w);
     }
-    if (v->sec) kly_char_secondary_step(v->sec, v->models, bc, object, 1.0f / 60.0f);
+    if (v->sec) {
+        v->sim_acc += ed->frame_dt > 0 ? (double)ed->frame_dt : ED_CHAR_SIM_STEP;
+        uint32_t steps = (uint32_t)(v->sim_acc / ED_CHAR_SIM_STEP + 1e-6);
+        v->sim_acc -= steps * ED_CHAR_SIM_STEP;
+        if (v->sim_acc < 0) v->sim_acc = 0;
+        if (steps > ED_CHAR_SIM_MAX_STEPS) steps = ED_CHAR_SIM_MAX_STEPS, v->sim_acc = 0;
+        if (!v->sim_shown && !steps) steps = 1; /* nothing shown yet */
+        if (steps) {
+            memcpy(v->shown, v->models, sizeof(KlyMat4) * bc); /* the pose, for each step */
+            for (uint32_t k = 0; k < steps; ++k) {
+                if (k) memcpy(v->models, v->shown, sizeof(KlyMat4) * bc);
+                kly_char_secondary_step(v->sec, v->models, bc, object, (float)ED_CHAR_SIM_STEP);
+            }
+            v->sim_steps += steps;
+            v->sim_shown = true;
+            memcpy(v->shown, v->models, sizeof(KlyMat4) * bc);
+        } else {
+            memcpy(v->models, v->shown, sizeof(KlyMat4) * bc);
+        }
+    }
     v->sim_frame = ed->frame_index + 1;
     return v->models;
 }
@@ -446,7 +541,7 @@ static void push_skin(KlyEditor *ed, EdScene *s, EdCharView *v, uint64_t key, Kl
     uint32_t bc = kly_skeleton_bone_count(v->skel);
     EdSceneSkin sk = { .key = key, .mesh = v->mesh, .mesh_gen = v->gen, .first_matrix = s->skin_matrices.len,
                        .joint_count = jc, .zone = zone, .selected = selected, .mats = v->mats, .mat_count = v->mat_count,
-                       .textures = v->tex, .texture_count = v->tex_count, .mat_texture = v->mat_texture };
+                       .textures = v->tex, .texture_count = v->tex_count, .mat_texture = v->mat_texture, .object = object };
     uint32_t jb[KLY_CHAR_JOINT_MAX];
     KlyMat4 inv[KLY_CHAR_JOINT_MAX];
     for (uint32_t i = 0; i < bc && i < KLY_CHAR_JOINT_MAX; ++i) inv[i] = kly_skeleton_bone(v->skel, i)->rest_model_inverse;
@@ -510,6 +605,11 @@ static uint64_t panel_scene(KlyEditor *ed, EdChar *c, KlyEntity e) {
     s->clear = ed->scene.clear ? ed->scene.clear : 0x2a2f38ffu;
     s->accent = 0;
     s->terrain = NULL;
+    /* the viewport's instance of the character when it draws one this
+     * frame (seen from this camera in the entity's space), else this
+     * scene's own skin */
+    s->share_key = kly_hash_combine(e, 0xc4a7);
+    s->share_eye = eye, s->share_target = ctr, s->share_up = kly_v3(0, 1, 0);
     push_skin(ed, s, v, kly_hash_combine(e, 0x70616e), kly_mat4_identity(), 0, false);
     return ed_gpu_panel_scene_texture(ed->gpu, s);
 }

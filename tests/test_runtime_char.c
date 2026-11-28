@@ -106,12 +106,16 @@ KLY_TEST(runtime_char_bakes_land_one_tick_later) {
         kly_char_baker_destroy(bk);
         /* a slider edit in tick N shows in tick N+1 */
         uint32_t bakes = kly_runtime_char_stats(rt).bakes;
+        uint64_t mesh_hash = kly_anim_mesh_hash(mesh);
         kly_get_mut(ecs, p, KlyCharacter)->shape.jaw_width = 0.6f;
         kly_runtime_tick(rt);
         KLY_EXPECT_EQ_INT(kly_runtime_char_stats(rt).bakes, bakes);
         kly_runtime_tick(rt);
         KLY_EXPECT_EQ_INT(kly_runtime_char_stats(rt).bakes, bakes + 1);
-        KLY_EXPECT(kly_anim_library_mesh(lib, sm->mesh) != mesh);
+        /* the same topology: the library's mesh re-baked in place */
+        KLY_EXPECT(kly_anim_library_mesh(lib, sm->mesh) == mesh);
+        KLY_EXPECT(kly_anim_mesh_hash(mesh) != mesh_hash);
+        KLY_EXPECT(kly_runtime_char_stats(rt).in_place >= 1);
         for (int i = 0; i < 5; ++i) kly_runtime_tick(rt);
         KlyStateDigest d = { 0 };
         kly_runtime_digest(rt, 0, &d);
@@ -267,6 +271,126 @@ KLY_TEST(runtime_char_hair_follows_live_shapes_on_any_worker_count) {
     KLY_EXPECT_EQ_U64(hashes[0], hashes[2]);
     KLY_EXPECT(memcmp(joints[0], joints[1], sizeof(KlyVec3) * count) == 0 && memcmp(joints[0], joints[2], sizeof(KlyVec3) * count) == 0);
     for (int i = 0; i < 4; ++i) kly_free(joints[i]);
+}
+
+/* An in-game creator's edits through the ECS with live shape morphs (long
+ * hair, a t-shirt and pants, a designed body): with workers the bakes are
+ * interactive and refine in the background, landing whenever they finish;
+ * without, they are full bakes. The simulation never sees the difference:
+ * every tick's digest and animation state are the same on 0, 1 and 4
+ * workers, with a run that lets the refinements land early (it waits for
+ * them between ticks) and a replay of the recorded session. At the end the
+ * refined bake is byte for byte the full one. */
+#define CREATOR_TICKS 70
+static void creator_edits(KlyRuntime *rt, KlyEntity p, int t) {
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyCharacter *ch = kly_get_mut(ecs, p, KlyCharacter);
+    KlyCharGates g;
+    kly_runtime_char_gates(rt, &g);
+    /* a skeletal slider dragged over three ticks, a live shape, another
+     * skeletal slider (the stature), a live shape again */
+    if (t >= 4 && t < 7) kly_char_set(ch, (uint32_t)kly_char_param_find("hip_width"), 0.1f * (float)(t - 3), &g);
+    if (t == 20) ch->shape.fat_thighs = 0.8f;
+    if (t == 30) kly_char_set(ch, (uint32_t)kly_char_param_find("leg_length"), 0.25f, &g);
+    if (t == 31) ch->shape.muscle = 0.9f;
+    kly_get_mut(ecs, p, KlyTransform)->pos.x += t < 40 ? 0.02f : 0.0f;
+}
+
+static void creator_character(KlyCharacter *c) {
+    kly_char_init(c);
+    c->hair.style = KLY_CHAR_HAIR_LONG;
+    c->hair.length = 1.0f;
+    c->live_morphs = true;
+    c->shape.muscle = 0.5f, c->shape.fat = 0.4f, c->shape.fat_thighs = 0.3f, c->shape.nose_width = 0.4f;
+    kly_char_add_garment(c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.25f, 0.45f, 0.7f));
+    kly_char_add_garment(c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.2f, 0.2f, 0.25f));
+}
+
+static uint64_t tick_hash(KlyRuntime *rt) {
+    KlyStateDigest d = { 0 };
+    kly_runtime_digest(rt, 0, &d);
+    uint64_t h = kly_hash_combine(d.hash, kly_anim_state_hash(kly_runtime_anim(rt)));
+    kly_digest_free(&d);
+    return h;
+}
+
+KLY_TEST(runtime_char_interactive_bakes_refine_without_touching_the_simulation) {
+    char root[512], path[700];
+    rf_line_project(rf_dir("char_creator_refine", root, sizeof root));
+    snprintf(path, sizeof path, "%s/creator.krec", root);
+    uint32_t workers[5] = { 4, KLY_RUNTIME_NO_THREADS, 1, 4, 1 };
+    static const char *const names[5] = { "4 workers (recorded)", "no threads", "1 worker", "4 workers, refinements waited for",
+                                          "1 worker, replayed" };
+    uint64_t want[CREATOR_TICKS] = { 0 };
+    uint64_t bake_hash = 0;
+    for (int run = 0; run < 5; ++run) {
+        KlyRuntime *rt = runtime_at(root, workers[run], false);
+        KLY_REQUIRE(rt != NULL);
+        KlyEntity p = start(rt);
+        KlyCharacter c;
+        creator_character(&c);
+        set_character(rt, p, &c);
+        if (run == 0) KLY_REQUIRE(kly_runtime_record_start(rt, path, KLY_DIGEST_ALL));
+        if (run == 4) KLY_REQUIRE(kly_runtime_replay_start(rt, path, true));
+        uint32_t diff = 0, refining_ticks = 0;
+        for (int t = 0; t < CREATOR_TICKS; ++t) {
+            creator_edits(rt, p, t);
+            kly_runtime_tick(rt);
+            uint64_t h = tick_hash(rt);
+            if (run == 0) want[t] = h;
+            else diff += h != want[t];
+            refining_ticks += kly_runtime_char_stats(rt).refining != 0;
+            /* let a refinement finish (it lands at the next tick start) */
+            if (run == 3)
+                for (int k = 0; k < 400 && kly_runtime_char_stats(rt).refining; ++k) {
+                    kly_thread_sleep_ms(2);
+                    if (kly_runtime_char_stats(rt).refined && k > 4) break;
+                }
+        }
+        KlyRuntimeCharStats st = kly_runtime_char_stats(rt);
+        if (run == 0) KLY_REQUIRE(kly_runtime_record_stop(rt));
+        if (run == 4) {
+            KlyReplayResult res;
+            kly_runtime_replay_result(rt, &res);
+            KLY_EXPECT(!res.diverged);
+            KLY_EXPECT(res.verified > 0);
+        }
+        fprintf(stderr, "    note: creator %s: %u bakes (%u in place), %u refinements landed, %u ticks with one pending, %u of %d ticks differ\n",
+                names[run], st.bakes, st.in_place, st.refined, refining_ticks, diff, CREATOR_TICKS);
+        KLY_EXPECT_EQ_INT(diff, 0);
+        if (workers[run] == KLY_RUNTIME_NO_THREADS) KLY_EXPECT_EQ_INT(st.refined, 0); /* full bakes */
+        else KLY_EXPECT(refining_ticks > 0);
+        /* the refinement lands: the full bake's bytes */
+        for (int k = 0; k < 2000 && kly_runtime_char_stats(rt).refining; ++k) {
+            kly_thread_sleep_ms(2);
+            kly_runtime_tick(rt);
+        }
+        KLY_EXPECT_EQ_INT(kly_runtime_char_stats(rt).refining, 0);
+        if (workers[run] != KLY_RUNTIME_NO_THREADS) KLY_EXPECT(kly_runtime_char_stats(rt).refined > 0);
+        const KlyCharBake *rb = kly_runtime_char_bake(rt, p);
+        KLY_REQUIRE(rb != NULL);
+        /* (full bakes: the last edit moved only live shape weights, which
+         * keep the garment corrective of the bake before; a refinement
+         * makes it again) */
+        if (workers[run] != KLY_RUNTIME_NO_THREADS && !bake_hash) {
+            KlyCharBaker *bk = kly_char_baker_create(kly_runtime_char_base(rt));
+            KlyCharBakeOptions o = { .texture_size = 64, .no_textures = true };
+            kly_runtime_char_gates(rt, &o.gates);
+            kly_char_baker_update(bk, kly_get(kly_runtime_ecs(rt), p, KlyCharacter), &o);
+            bake_hash = kly_char_bake_hash(kly_char_baker_result(bk));
+            kly_char_baker_destroy(bk);
+        }
+        if (workers[run] != KLY_RUNTIME_NO_THREADS) KLY_EXPECT_EQ_U64(kly_char_bake_hash(rb), bake_hash);
+        /* and the library's mesh is that bake's (re-baked in place) */
+        const KlySkinnedMesh *sm = kly_get(kly_runtime_ecs(rt), p, KlySkinnedMesh);
+        KLY_REQUIRE(sm != NULL);
+        const KlyAnimMesh *mesh = kly_anim_library_mesh(kly_runtime_anim_library(rt), sm->mesh);
+        KlyAnimMesh *fresh = kly_char_bake_anim_mesh(rb, "character", kly_anim_mesh_key(mesh));
+        KLY_EXPECT_EQ_U64(kly_anim_mesh_hash(mesh), kly_anim_mesh_hash(fresh));
+        kly_anim_mesh_destroy(fresh);
+        kly_char_fini(&c);
+        kly_runtime_destroy(rt);
+    }
 }
 
 KLY_TEST(runtime_char_gates_and_saves) {

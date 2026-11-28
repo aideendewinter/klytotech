@@ -121,6 +121,13 @@ void kly_anim_library_add_mesh(KlyAnimLibrary *lib, uint64_t id, KlyAnimMesh *m)
     lib->generation++;
 }
 
+bool kly_anim_library_update_mesh(KlyAnimLibrary *lib, uint64_t id, KlyAnimMesh *m) {
+    KlyAnimMesh *old = get_ptr(&lib->meshes, id);
+    if (old && m && old != m && kly_anim_mesh_assign(old, m) != UINT32_MAX) return true;
+    kly_anim_library_add_mesh(lib, id, m);
+    return false;
+}
+
 void kly_anim_library_add_spline(KlyAnimLibrary *lib, uint64_t id, KlySpline *s) {
     KlySpline *old = get_ptr(&lib->splines, id);
     if (old && old != s) kly_spline_destroy(old);

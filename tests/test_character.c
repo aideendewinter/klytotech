@@ -1886,6 +1886,76 @@ KLY_TEST(character_live_morph_creases_combined) {
     KLY_EXPECT(worst < 0.0005f);
 }
 
+/* An interactive bake (a skeletal slider) leaves the live shapes' crease
+ * push-out to its refinement; meanwhile it carries over the last refined
+ * one, so a live shape slider moved before the refinement lands doesn't
+ * sink the garments into the creases: against a re-bake of the final
+ * description (crotch and armpits), a baker that was refined before stays
+ * about as close as a full bake moved by the same weights (which has the
+ * push-out of each shape, off only by how they combine), one that never
+ * was refined sinks further (the behaviour without the carry). The
+ * refinement then lands the full bake's bytes as always. */
+KLY_TEST(character_interactive_bakes_carry_the_crease_push) {
+    const KlyCharBase *base = shared_base();
+    KlyCharBakeOptions o = bake_opts(false), oi = o;
+    oi.interactive = true;
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.hair.style = KLY_CHAR_HAIR_BALD;
+    c.live_morphs = true;
+    c.shape.fat_thighs = 0.3f, c.shape.fat = 0.3f;
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.4f, 0.5f, 0.6f));
+    kly_char_add_garment(&c, KLY_CHAR_GARMENT_PANTS, kly_v3(0.2f, 0.2f, 0.3f));
+    KlyCharBaker *carried = kly_char_baker_create(base), *bare = kly_char_baker_create(base), *ref = kly_char_baker_create(base);
+    KlyCharBaker *full = kly_char_baker_create(base);
+    kly_char_baker_update(carried, &c, &o); /* a full bake (or a landed refinement) before */
+    /* the skeletal slider: interactive on both */
+    kly_char_set(&c, (uint32_t)kly_char_param_find("hip_width"), 0.3f, &o.gates);
+    kly_char_baker_update(carried, &c, &oi);
+    kly_char_baker_update(bare, &c, &oi);
+    kly_char_baker_update(full, &c, &o);
+    KLY_EXPECT(kly_char_baker_pending(carried) && kly_char_baker_pending(bare));
+    /* then live shapes, before the refinement lands (weights only) */
+    kly_char_set(&c, (uint32_t)kly_char_param_find("fat_thighs"), 1.0f, &o.gates);
+    kly_char_set(&c, (uint32_t)kly_char_param_find("fat"), 0.9f, &o.gates);
+    KLY_EXPECT_EQ_INT(kly_char_baker_update(carried, &c, &oi), KLY_CHAR_DIRTY_MORPH_WEIGHTS);
+    KLY_EXPECT_EQ_INT(kly_char_baker_update(bare, &c, &oi), KLY_CHAR_DIRTY_MORPH_WEIGHTS);
+    KLY_EXPECT_EQ_INT(kly_char_baker_update(full, &c, &o), KLY_CHAR_DIRTY_MORPH_WEIGHTS);
+    /* the re-bake of that */
+    c.live_morphs = false;
+    kly_char_baker_update(ref, &c, &o);
+    c.live_morphs = true;
+    const KlyCharBake *r = kly_char_baker_result(ref), *a = kly_char_baker_result(carried), *b = kly_char_baker_result(bare);
+    const KlyCharBake *fb = kly_char_baker_result(full);
+    KLY_REQUIRE(r->vertex_count == a->vertex_count && r->vertex_count == b->vertex_count && r->vertex_count == fb->vertex_count);
+    KlyVec3 *pa = kly_alloc(sizeof(KlyVec3) * a->vertex_count), *pb = kly_alloc(sizeof(KlyVec3) * b->vertex_count);
+    KlyVec3 *pf = kly_alloc(sizeof(KlyVec3) * fb->vertex_count);
+    kly_char_bake_apply_morphs(a, NULL, pa);
+    kly_char_bake_apply_morphs(b, NULL, pb);
+    kly_char_bake_apply_morphs(fb, NULL, pf);
+    uint32_t ca = 0, cb = 0, cf = 0;
+    float da = crease_diff(r, r->positions, pa, &ca), db = crease_diff(r, r->positions, pb, &cb), df = crease_diff(r, r->positions, pf, &cf);
+    fprintf(stderr, "    note: interactive bake, live shapes moved before its refinement: %.2f mm from a re-bake in the creases with the "
+                    "last refined push carried over, %.2f mm without (a full bake moved alike: %.2f mm)\n",
+            (double)da * 1e3, (double)db * 1e3, (double)df * 1e3);
+    KLY_EXPECT(ca > 0 && ca == cb && ca == cf);
+    KLY_EXPECT(da - df < 0.5f * (db - df));
+    /* refined: the full bake's bytes */
+    KLY_EXPECT_EQ_INT(kly_char_baker_refine(carried, true), KLY_CHAR_DIRTY_MORPHS);
+    KlyCharBaker *fresh = kly_char_baker_create(base);
+    kly_char_baker_update(fresh, &c, &o);
+    KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(carried)), kly_char_bake_hash(kly_char_baker_result(fresh)));
+    kly_char_baker_destroy(fresh);
+    kly_free(pa);
+    kly_free(pb);
+    kly_free(pf);
+    kly_char_baker_destroy(full);
+    kly_char_baker_destroy(carried);
+    kly_char_baker_destroy(bare);
+    kly_char_baker_destroy(ref);
+    kly_char_fini(&c);
+}
+
 /* ---- performance ---- */
 
 KLY_TEST(character_bake_timings) {
@@ -1943,7 +2013,7 @@ KLY_TEST(character_bake_timings) {
             kly_char_baker_update(bh, &hv, &o);
             KlyCharBakeOptions oi = o;
             oi.interactive = live;
-            double mean[3] = { 0 }, worst[3] = { 0 }, refine[3] = { 0 }, full[3] = { 0 };
+            double mean[3] = { 0 }, worst[3] = { 0 }, best[3] = { 1e9, 1e9, 1e9 }, refine[3] = { 0 }, full[3] = { 0 };
             bool same = true;
             int edits = 6;
             for (int sl = 0; sl < 3; ++sl) {
@@ -1955,6 +2025,7 @@ KLY_TEST(character_bake_timings) {
                     double ms = (double)(kly_time_ns() - a) / 1e6; // determinism: test timing only
                     mean[sl] += ms / edits;
                     worst[sl] = ms > worst[sl] ? ms : worst[sl];
+                    best[sl] = ms < best[sl] ? ms : best[sl];
                 }
                 KLY_EXPECT(kly_char_baker_pending(bh) == live);
                 uint64_t a = kly_time_ns(); // determinism: test timing only
@@ -1979,10 +2050,10 @@ KLY_TEST(character_bake_timings) {
                 }
             }
             fprintf(stderr,
-                    "    note: skeletal re-bake (%s%s, long hair, %s): %ship width %.2f ms (worst %.2f), shoulder width %.2f (%.2f), leg "
-                    "length %.2f (%.2f)%s\n",
+                    "    note: skeletal re-bake (%s%s, long hair, %s): %ship width %.2f ms (best %.2f, worst %.2f), shoulder width %.2f "
+                    "(%.2f, %.2f), leg length %.2f (%.2f, %.2f)%s\n",
                     outfit_names[f % 3], live ? ", live shapes" : "", w ? "4 workers" : "1 thread", live ? "interactive " : "", mean[0],
-                    worst[0], mean[1], worst[1], mean[2], worst[2], same ? "" : " NOT the fresh bake's bytes");
+                    best[0], worst[0], mean[1], best[1], worst[1], mean[2], best[2], worst[2], same ? "" : " NOT the fresh bake's bytes");
             if (live)
                 fprintf(stderr, "          then its refinement %.1f / %.1f / %.1f ms; full re-bakes %.1f / %.1f / %.1f ms\n", refine[0], refine[1],
                         refine[2], full[0], full[1], full[2]);
