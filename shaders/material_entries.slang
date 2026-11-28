@@ -166,6 +166,23 @@ float3 sg_shading_normal(SgPixel p, SgSurface s) {
     return l > 1e-6 ? n / l : p.normal_ws;
 }
 
+// Terrain foliage (vs_foliage, draw_flags FOLIAGE_COVERAGE): instances are
+// drawn unsorted in one instanced draw per type, so a transparent material
+// can't blend; its alpha becomes coverage instead, in the lit pass, the
+// depth pre-pass and the shadow views alike: a fragment is kept where
+// alpha is above a per-pixel hash (changing every frame under temporal
+// AA, which resolves it into soft transparency; still without), a masked
+// one as its alpha test says (dithered for MAT_ALPHA_DITHER under TAA).
+static const uint FOLIAGE_COVERAGE = 32;
+
+bool foliage_cut(SgSurface s, float2 frag) {
+    if ((pc.draw_flags & FOLIAGE_COVERAGE) == 0) return false;
+    Material mat = load_material(pc.materials, pc.material);
+    bool taa = asfloat(buf(pc.view).Load(VIEW_TIME + 12)) > 0.5;
+    if ((mat.flags & MAT_ALPHA_BLEND) != 0) return saturate(s.alpha) <= dither_noise(uint2(frag), taa ? pc.frame : 0u);
+    return alpha_rejected(mat.flags, s.alpha, s.alpha_cutoff, pc.view, frag, pc.frame);
+}
+
 [shader("fragment")]
 float4 fs_lit(SgVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     if (dither_discard(pc, i.pos.xy)) discard;
@@ -173,6 +190,7 @@ float4 fs_lit(SgVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     SgPixel p = sg_pixel(i, front, m);
     SgSurface s = sg_surface(p);
     if (SG_ALPHA_CLIP && s.alpha < s.alpha_cutoff) discard;
+    if (foliage_cut(s, i.pos.xy)) discard;
     Material mat = load_material(pc.materials, pc.material);
     LitSurface ls = lit_surface_default();
     ls.base = s.base_color;
@@ -210,10 +228,12 @@ float4 fs_basic(SgVsOut i, bool front: SV_IsFrontFace) : SV_Target {
 [shader("fragment")]
 void fs_depth(SgVsOut i, bool front: SV_IsFrontFace) {
     if (dither_discard(pc, i.pos.xy)) discard;
-    if (SG_ALPHA_CLIP) {
+    bool foliage = (pc.draw_flags & FOLIAGE_COVERAGE) != 0;
+    if (SG_ALPHA_CLIP || foliage) {
         SgMaterial m = sg_draw_material();
         SgSurface s = sg_surface(sg_pixel(i, front, m));
-        if (s.alpha < s.alpha_cutoff) discard;
+        if (SG_ALPHA_CLIP && s.alpha < s.alpha_cutoff) discard;
+        if (foliage_cut(s, i.pos.xy)) discard;
     }
 }
 
@@ -366,16 +386,21 @@ SgTerrainOut vs_terrain_layer(uint vid: SV_VulkanVertexID) {
 //   1: shading normal * w, occlusion * w
 //   2: metallic * w, roughness * w, toon bands * w, wrap * w
 //   3: emission * w, unlit share (w for unlit materials)
+//   4: toon share (w for toon materials; R16F)
 // Shading terms blend like the surface: fs_terrain_lit_blend lights the
-// lit layers' share (their surface divided by it) once with the blended
-// toon bands and wrap (toon where the bands' blend reaches 2) and adds the
-// unlit layers' colour unlit, so a pixel all one layer shades exactly as
-// that material does on a mesh.
+// lit layers' share (their surface divided by it) and adds the unlit
+// layers' colour unlit; where toon and smooth layers share a pixel it
+// lights the blend both ways, toon with the toon layers' bands and wrap
+// (their sums over their share) and smooth, and mixes the two by the
+// toon share, so a pixel all one layer shades exactly as that material
+// does on a mesh and a border between a toon and a PBR layer fades from
+// one shading to the other.
 struct TerrainSurfaceOut {
     float4 base : SV_Target0;
     float4 normal : SV_Target1;
     float4 params : SV_Target2;
     float4 emissive : SV_Target3;
+    float toon : SV_Target4;
 };
 
 [shader("fragment")]
@@ -412,6 +437,7 @@ TerrainSurfaceOut fs_terrain_surface(SgTerrainOut i, bool front: SV_IsFrontFace)
                      : float4(saturate(su.metallic) * weight, saturate(su.roughness) * weight,
                               toon && su.toon >= 2.0 ? su.toon * weight : 0.0, toon ? saturate(su.wrap) * weight : 0.0);
     o.emissive = float4(emissive * weight, unlit ? weight : 0.0);
+    o.toon = toon ? weight : 0.0;
     return o;
 }
 
@@ -420,7 +446,12 @@ TerrainSurfaceOut fs_terrain_surface(SgTerrainOut i, bool front: SV_IsFrontFace)
 // pc.prev_positions (float4 per vertex; layers run one after another).
 // pc.instances is the tile's vertex count, pc.morph its first vertex in the
 // buffer; offsets are in the tile's space
-// (object and world space only differ by the tile's origin).
+// (object and world space only differ by the tile's origin). With
+// TERRAIN_STATIC_BAKED in draw_flags the CPU has already added this
+// layer's static part to the vertices (the heights physics collides with,
+// kly/terrain.h): only the animated part is added here.
+static const uint TERRAIN_STATIC_BAKED = 16;
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void cs_terrain_offset(uint3 id: SV_DispatchThreadID) {
@@ -449,7 +480,8 @@ void cs_terrain_offset(uint3 id: SV_DispatchThreadID) {
     sv.normal_ws = n;
     sv.tangent_ws = tangent;
     sv.bitangent_ws = cross(n, tangent);
-    float3 off = sg_vertex_offset(sv) * weight;
+    bool baked = (pc.draw_flags & TERRAIN_STATIC_BAKED) != 0;
+    float3 off = (baked ? sg_vertex_offset_animated(sv) : sg_vertex_offset(sv)) * weight;
     RWByteAddressBuffer ob = buf(pc.prev_positions);
     uint at = (pc.morph + vid) * 16;
     ob.Store3(at, asuint(asfloat(ob.Load3(at)) + off));
@@ -464,7 +496,10 @@ void cs_terrain_offset(uint3 id: SV_DispatchThreadID) {
 // pc.morph_t = the type's size (metres at scale 1), pc.layer = the fraction of
 // instances not drawn (render.foliage.density, float bits; pc.fade stays 1:
 // no cross-fade dither). UV runs 0..1 up the shape;
-// "object" space is the shape's (scaled). Vertex offsets don't apply.
+// "object" space is the shape's (scaled). The material's vertex offset
+// moves the shape as it would a mesh instanced there (in every pass: the
+// depth and shadow passes draw vs_foliage too), alpha is coverage
+// (foliage_cut).
 
 float foliage_hash(uint i) {
     uint h = i * 0x9e3779b1u;
@@ -484,18 +519,46 @@ SgVsOut vs_foliage(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
     float cy = cos(ia.w), sy = sin(ia.w);
     float3 rp = float3(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy) * scale;
     float3 rn = float3(n.x * cy + n.z * sy, n.y, -n.x * sy + n.z * cy);
+    float3 rt = normalize(float3(cy, 0, -sy));
+    float3 pos_os = p * scale;
+    float2 uv = float2(0.5, saturate(p.y));
     SgVsOut o;
     o.world = ia.xyz + rp + pc.zone_offset;
+    if (SG_VERTEX_OFFSET) { // the material's offset, as on a mesh instanced where the foliage stands
+        SgVertex sv;
+        sv.m = sg_draw_material();
+        sv.pos_os = pos_os;
+        sv.normal_os = n;
+        sv.tangent_os = float3(1, 0, 0);
+        sv.tangent_sign = 1.0;
+        sv.uv = uv;
+        sv.uv1 = uv;
+        sv.color = float4(1, 1, 1, 1);
+        sv.pos_cs = o.world;
+        sv.camera_ws = sg_camera_ws();
+        sv.pos_ws = o.world + sv.camera_ws;
+        sv.view_dir = normalize(asfloat(buf(pc.view).Load3(VIEW_EYE)) - o.world);
+        sv.normal_ws = rn;
+        sv.tangent_ws = rt;
+        sv.bitangent_ws = cross(rn, rt);
+        float3 off = sg_vertex_offset(sv);
+        if (SG_OFFSET_WORLD) {
+            o.world += off;
+        } else { // object space: the shape's (scaled), turned with the instance
+            o.world += float3(off.x * cy + off.z * sy, off.y, -off.x * sy + off.z * cy);
+            pos_os += off;
+        }
+    }
     o.pos = view_project(load_view(pc.view), o.world);
     float skip = asfloat(pc.layer);
     if (skip > 0.0 && foliage_hash(iid) < skip) o.pos = float4(2.0, 2.0, 2.0, 1.0); // thinned out
     o.normal = rn;
-    o.tangent = normalize(float3(cy, 0, -sy));
+    o.tangent = rt;
     o.tangent_sign = 1.0;
-    o.uv = float2(0.5, saturate(p.y));
+    o.uv = uv;
     o.uv1 = o.uv;
     o.color = float4(1, 1, 1, 1);
-    o.pos_os = p * scale;
+    o.pos_os = pos_os;
     o.normal_os = n;
     o.clip = 1.0;
     return o;

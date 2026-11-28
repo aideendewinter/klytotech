@@ -12,6 +12,7 @@
 //     static const bool SG_OFFSET_WORLD = false;     // ... in world (else object) space
 //     static const bool SG_NORMAL_WORLD = false;     // SgSurface.normal is world (else tangent) space
 //     float3 sg_vertex_offset(SgVertex v) { ... }
+//     float3 sg_vertex_offset_animated(SgVertex v) { ... } // its animated addends alone (terrain layers)
 //     SgSurface sg_surface(SgPixel p) { ... }
 //     #include "material_entries.slang"
 //

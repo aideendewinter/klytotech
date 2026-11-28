@@ -1215,7 +1215,7 @@ bool sg_generate(const KlyGraph *graph, KlyShaderGraphOutput *out, bool validate
             kly_graph_report(&out->diags, graph, 0, KLY_GRAPH_ERROR, "the graph needs exactly one output node (PBR, Toon or Unlit)");
         g.failed = true;
     }
-    Chunk vbody = { 0 }, sbody = { 0 };
+    Chunk vbody = { 0 }, abody = { 0 }, sbody = { 0 };
     KlyMaterialShaderData *sd = &out->data;
     uint32_t model = KLY_MATERIAL_MODEL_PBR;
     bool vertex_offset = false;
@@ -1233,6 +1233,40 @@ bool sg_generate(const KlyGraph *graph, KlyShaderGraphOutput *out, bool validate
         vertex_offset = !(off.cst && off.c[0] == 0 && off.c[1] == 0 && off.c[2] == 0);
         chunk_line(&vbody, 0, vertex_offset ? m.n.id : 0, "    return %s;", expr(&g, &off));
         chunk_line(&vbody, 0, 0, "}");
+        /* Its animated addends alone (split as the CPU's static part is,
+         * kly/shader_graph.h): what cs_terrain_offset adds where the CPU
+         * has put the static part into the terrain's vertices. */
+        chunk_line(&abody, 0, 0, "float3 sg_vertex_offset_animated(SgVertex v) {");
+        Val aoff = cst_val(SG_T_VEC3, NULL);
+        KlyGraphDiagList fd = { 0 };
+        KlyGraph *flat = !pv && vertex_offset && !g.failed ? kly_graph_flatten(graph, &fd) : NULL;
+        kly_vec_free(&fd);
+        if (flat) {
+            SgOffsetTermVec terms = { 0 };
+            sg_offset_animated_terms(flat, m.n.id, sd, &terms);
+            /* the same nodes as above (their diagnostics are reported there) */
+            KlyGraphDiagList scratch = { 0 }, *keep = g.diags;
+            g.diags = &scratch;
+            Fn af = { .gen = &g, .g = flat, .stage = SG_VERTEX, .ctx = "v", .out = &abody };
+            bool first = true;
+            kly_vec_foreach(const SgOffsetTerm, t, &terms) {
+                Val v = eval(&af, t->node, t->pin);
+                for (uint32_t i = t->nc; i-- > 0;) v = cast(&g, v, t->chain[i]);
+                const char *e = expr(&g, &v);
+                if (first) aoff = t->neg ? expr_val(SG_T_VEC3, afmt(&g, "(-(%s))", e)) : v;
+                else aoff = expr_val(SG_T_VEC3, afmt(&g, "(%s %s (%s))", expr(&g, &aoff), t->neg ? "-" : "+", e));
+                first = false;
+            }
+            g.diags = keep;
+            kly_vec_free(&scratch);
+            kly_map_free(&af.memo);
+            kly_vec_free(&af.vals);
+            kly_vec_free(&terms);
+            kly_graph_destroy(flat);
+        }
+        chunk_line(&abody, 0, 0, "    return %s;", expr(&g, &aoff));
+        chunk_line(&abody, 0, 0, "}");
+        kly_vec_clear(&abody.lines); /* the flattened graph's ids aren't the graph's */
         /* fragment stage */
         Fn sf = { .gen = &g, .g = graph, .stage = SG_FRAGMENT, .ctx = "p", .out = &sbody };
         PortVec view_in = { 0 };
@@ -1359,8 +1393,8 @@ bool sg_generate(const KlyGraph *graph, KlyShaderGraphOutput *out, bool validate
                 static const char *kinds[5] = { "float", "vector", "color", "texture", "bool" };
                 kly_vec_foreach(Param, p, &g.params) EMIT("//   %-24s %-7s @%u", p->name, kinds[p->mtype], p->offset);
             }
-            Chunk *parts[2] = { &vbody, &sbody };
-            for (uint32_t i = 0; i < g.chunks.len + 2; i++) {
+            Chunk *parts[3] = { &vbody, &abody, &sbody };
+            for (uint32_t i = 0; i < g.chunks.len + 3; i++) {
                 Chunk *c = i < g.chunks.len ? &g.chunks.data[i] : parts[i - g.chunks.len];
                 EMIT("%s", "");
                 kly_vec_foreach(LineRec, r, &c->lines)
@@ -1407,6 +1441,7 @@ bool sg_generate(const KlyGraph *graph, KlyShaderGraphOutput *out, bool validate
     kly_vec_foreach(Chunk, c, &g.chunks) chunk_free(c);
     kly_vec_free(&g.chunks);
     chunk_free(&vbody);
+    chunk_free(&abody);
     chunk_free(&sbody);
     kly_map_free(&g.done);
     kly_map_free(&g.emitted);

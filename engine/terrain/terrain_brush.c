@@ -263,7 +263,7 @@ KlyTerrainDabResult kly_terrain_stroke_dab(KlyTerrainStroke *s, const KlyTerrain
     int64_t gx1 = (int64_t)ceil(bx1 / t->sx), gz1 = (int64_t)ceil(bz1 / t->sz);
     /* Tiles in editable empty columns, flat at the height under the brush. */
     float centre = 0;
-    if (!kly_terrain_height_at(t, x, z, &centre)) centre = KLY_CLAMP(0.0f, t->s.height_min, t->s.height_max);
+    if (!kly_terrain_sculpted_height_at(t, x, z, &centre)) centre = KLY_CLAMP(0.0f, t->s.height_min, t->s.height_max);
     res.tiles_created = create_tiles(s, gx0, gz0, gx1, gz1, centre);
 
     uint32_t margin = b->tool == KLY_TERRAIN_SMOOTH ? 1 : b->tool == KLY_TERRAIN_ERODE ? (b->iterations ? b->iterations : 8) : 0;

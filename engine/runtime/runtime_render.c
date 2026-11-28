@@ -210,6 +210,8 @@ static uint32_t terrain_layer_materials(RtRender *r, KlyRenderGraph *g, const Kl
         if (!m) continue;
         out[n++] = (KlyTerrainLayerMaterial){ .layer = l, .pipeline = kly_renderer_terrain_layer_pipeline(r->renderer, m->desc.shader),
                                               .offset_pipeline = kly_renderer_terrain_offset_pipeline(r->renderer, m->desc.shader),
+                                              .animated_offset = (kly_renderer_material_shader_flags(r->renderer, m->desc.shader) &
+                                                                  KLY_MATERIAL_SHADER_ANIMATED_OFFSET) != 0,
                                               .materials = kly_rhi_buffer_bindless(r->rhi, m->table), .material = 0,
                                               .sampler = kly_renderer_draw_sampler(r->renderer),
                                               .textures = kly_renderer_residency_table(r->renderer) };

@@ -114,7 +114,17 @@ struct EdShader {
     uint32_t gpu_drawn_last;
     float time;
     bool param_gesture;
+    bool live_offsets;            /* the last generation had a static vertex offset (terrains use it) */
 };
+
+static bool is_shader_graph(const KlyGraph *g);
+
+const KlyMaterialShaderData *ed_shader_live_data(KlyEditor *ed, uint64_t *graph) {
+    EdShader *s = ed->shader;
+    if (!s || !s->graph || !s->generated || !is_shader_graph(kly_editor_open_graph(ed))) return NULL;
+    *graph = s->key;
+    return &s->gen.data;
+}
 
 static EdShader *sh(KlyEditor *ed) {
     if (!ed->shader) {
@@ -294,6 +304,11 @@ static void refresh(KlyEditor *ed, bool force) {
     if (!s->generated) {
         snprintf(s->status, sizeof s->status, "%u diagnostic(s)", s->diags.len);
         return;
+    }
+    /* terrain layers using this graph: their static offsets from the edit */
+    if (s->gen.data.flags & (KLY_MATERIAL_SHADER_STATIC_OFFSET | KLY_MATERIAL_SHADER_VERTEX_OFFSET) || s->live_offsets) {
+        s->live_offsets = (s->gen.data.flags & KLY_MATERIAL_SHADER_STATIC_OFFSET) != 0;
+        ed_terrain_shader_changed(ed);
     }
     if (s->live_compile || force) {
         if (s->job) s->pending = true;

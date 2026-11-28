@@ -9,6 +9,7 @@
 #include "kly/platform.h"
 #include "kly/settings.h"
 #include "kly/terrain.h"
+#include "kly/thread.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -629,7 +630,7 @@ KLY_TEST(terrain_runtime_physics_follows_static_vertex_offsets) {
             for (int gz = 0; gz < 11; ++gz)
                 for (int gx = 0; gx < 11; ++gx, ++i) {
                     float x = 1.1f + (float)gx * 6.1f, z = 0.9f + (float)gz * 6.2f, raw, surf;
-                    KLY_REQUIRE(kly_terrain_height_at(t, x, z, &raw) && kly_terrain_surface_height_at(t, x, z, &surf));
+                    KLY_REQUIRE(kly_terrain_sculpted_height_at(t, x, z, &raw) && kly_terrain_surface_height_at(t, x, z, &surf));
                     KlyRayHit rh;
                     KLY_REQUIRE(kly_physics_raycast(pw, kly_v3(x, 50, z), kly_v3(0, -100, 0), NULL, &rh));
                     ys[pass][i] = rh.point.y;
@@ -656,4 +657,63 @@ KLY_TEST(terrain_runtime_physics_follows_static_vertex_offsets) {
     }
     KLY_EXPECT_EQ_U64(rays[0], rays[1]);
     KLY_EXPECT_EQ_U64(digests[0], digests[1]);
+}
+
+/* Hot reload: an edited layer material (the .kmat's amp 2 -> 4) recooks;
+ * its static offsets reach physics at the start of a tick (never inside
+ * one): the bodies are rebuilt and rays hit the new surface, which is
+ * what kly_terrain_height_at reports too. */
+KLY_TEST(terrain_runtime_hot_reload_moves_physics_to_new_static_offsets) {
+    char root[512];
+    offset_project(rf_dir("terrain-rt-offsets-reload", root, sizeof root));
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .cook_assets = true, .hot_reload = true });
+    KLY_REQUIRE(rt != NULL);
+    KlyWorld *w = kly_runtime_world(rt, "Outdoors");
+    KlyTerrain *t = kly_runtime_terrain(rt, w);
+    KLY_REQUIRE(t != NULL);
+    KLY_REQUIRE(kly_runtime_spawn_player(rt, &(KlyPlayerDesc){ .world = "Outdoors", .pos = { 10, 20, 10 }, .no_body = true }));
+    KLY_REQUIRE(kly_runtime_settle(rt, 0));
+    KlyPhysicsWorld *pw = kly_runtime_physics_world(rt, w);
+    KLY_REQUIRE(pw != NULL);
+    uint64_t key0 = kly_terrain_offsets_key(kly_terrain_offsets(t));
+    float lift[2] = { 0, 0 };
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass) {
+            KlyAssetDb *db = kly_runtime_assets(rt);
+            KlyMaterialFile m;
+            kly_material_file_init(&m);
+            m.shader = kly_assets_find(db, "materials/bump.kgraph");
+            kly_material_file_set(&m, "amp", (float[]){ 4 }, 1);
+            KlyStrBuf text = { 0 };
+            kly_material_file_write(&m, &text);
+            char path[1024];
+            snprintf(path, sizeof path, "%s/assets/materials/bump.kmat", root);
+            kly_thread_sleep_ms(1100); /* a new mtime */
+            KLY_REQUIRE(kly_fs_write(path, text.data, text.len));
+            kly_sb_free(&text);
+            kly_material_file_free(&m);
+            for (int i = 0; i < 400 && kly_terrain_offsets_key(kly_terrain_offsets(t)) == key0; ++i) {
+                kly_runtime_poll_assets(rt);
+                kly_assets_wait(db);
+                kly_runtime_tick(rt);
+            }
+            KLY_EXPECT(kly_terrain_offsets_key(kly_terrain_offsets(t)) != key0);
+            kly_runtime_tick(rt);
+        }
+        uint32_t off_surface = 0;
+        for (int gz = 0; gz < 6; ++gz)
+            for (int gx = 0; gx < 6; ++gx) {
+                float x = 3.1f + (float)gx * 10.1f, z = 2.9f + (float)gz * 10.2f, raw, surf;
+                KLY_REQUIRE(kly_terrain_sculpted_height_at(t, x, z, &raw) && kly_terrain_height_at(t, x, z, &surf));
+                KlyRayHit rh;
+                KLY_REQUIRE(kly_physics_raycast(pw, kly_v3(x, 50, z), kly_v3(0, -100, 0), NULL, &rh));
+                off_surface += fabsf(rh.point.y - surf) > 1e-2f;
+                lift[pass] += surf - raw;
+            }
+        KLY_EXPECT_EQ_INT(off_surface, 0);
+    }
+    fprintf(stderr, "    hot reload: mean lift %.3f -> %.3f m\n", (double)(lift[0] / 36), (double)(lift[1] / 36));
+    KLY_EXPECT(lift[1] > lift[0] + 36 * 0.05f); /* twice the noise */
+    kly_runtime_destroy(rt);
 }

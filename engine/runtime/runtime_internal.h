@@ -62,6 +62,8 @@ typedef struct RtWorld {
     uint32_t instantiated;    /* real zones */
     uint32_t implicit;        /* implicit zones loaded */
     KlyTerrain *terrain;      /* tiles of columns with an instantiated zone (NULL if unusable) */
+    KlyTerrainOffsets *offsets_next; /* recooked layer materials' offsets, for the next tick */
+    bool offsets_pending;
 } RtWorld;
 typedef KlyVec(RtWorld *) RtWorldVec;
 

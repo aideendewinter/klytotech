@@ -221,6 +221,7 @@ static RenderGpuMaterial gpu_material(const KlyRenderer *r, const KlyMaterialDes
 /* KLY_TERRAIN_SURFACE_FORMAT (kly/terrain_render.h, whose ECS headers don't
  * share a translation unit with the RHI's) */
 #define TERRAIN_SURFACE KLY_FORMAT_RGBA16_FLOAT
+#define TERRAIN_SURFACE_SHARE KLY_FORMAT_R16_FLOAT /* KLY_TERRAIN_SURFACE_SHARE_FORMAT: the toon share */
 
 KlyPipeline kly_renderer_terrain_layer_pipeline(KlyRenderer *r, uint32_t handle) {
     if (!r || !handle || handle > r->mat_shaders.len) return (KlyPipeline){ 0 };
@@ -234,10 +235,10 @@ KlyPipeline kly_renderer_terrain_layer_pipeline(KlyRenderer *r, uint32_t handle)
          * the terrain's pre-pass (same positions) */
         s->terrain_layer = kly_rhi_graphics_pipeline_create(r->rhi, &(KlyGraphicsPipelineDesc){
             .vs = { s->spirv, s->size, "vs_terrain_layer" }, .fs = { s->spirv, s->size, "fs_terrain_surface" },
-            .cull = KLY_CULL_BACK, .depth_compare = KLY_COMPARE_LESS_EQUAL, .depth_write = false, .color_count = 4,
+            .cull = KLY_CULL_BACK, .depth_compare = KLY_COMPARE_LESS_EQUAL, .depth_write = false, .color_count = 5,
             .color_formats = { TERRAIN_SURFACE, TERRAIN_SURFACE, TERRAIN_SURFACE,
-                               TERRAIN_SURFACE },
-            .blend = { KLY_BLEND_ADDITIVE, KLY_BLEND_ADDITIVE, KLY_BLEND_ADDITIVE, KLY_BLEND_ADDITIVE },
+                               TERRAIN_SURFACE, TERRAIN_SURFACE_SHARE },
+            .blend = { KLY_BLEND_ADDITIVE, KLY_BLEND_ADDITIVE, KLY_BLEND_ADDITIVE, KLY_BLEND_ADDITIVE, KLY_BLEND_ADDITIVE },
             .depth_format = r->depth_format, .name = name });
         if (!s->terrain_layer.id) kly_log_error("render: terrain-layer pipeline of \"%s\" failed", s->name);
     }
@@ -264,7 +265,10 @@ KlyPipeline kly_renderer_foliage_pipeline(KlyRenderer *r, uint32_t handle) {
 KlyPipeline kly_renderer_foliage_depth_pipeline(KlyRenderer *r, uint32_t handle, bool shadow) {
     if (!r || !handle || handle > r->mat_shaders.len) return (KlyPipeline){ 0 };
     RenderMatShader *s = &r->mat_shaders.data[handle - 1];
-    if (!s->spirv || s->failed || !(s->flags & KLY_RENDER_MATERIAL_ALPHA_MASK)) return (KlyPipeline){ 0 };
+    /* the plain shapes do for an opaque material that doesn't move them */
+    uint32_t own = KLY_RENDER_MATERIAL_ALPHA_MASK | KLY_RENDER_MATERIAL_ALPHA_BLEND | KLY_RENDER_MATERIAL_ALPHA_DITHER |
+                   KLY_MATERIAL_SHADER_VERTEX_OFFSET;
+    if (!s->spirv || s->failed || !(s->flags & own)) return (KlyPipeline){ 0 };
     KlyPipeline *p = &s->foliage_depth[shadow ? 1 : 0];
     if (!p->id) {
         char name[96];
@@ -410,6 +414,10 @@ bool kly_renderer_material_shader_ready(const KlyRenderer *r, uint32_t handle) {
     if (!handle || handle > r->mat_shaders.len) return false;
     const RenderMatShader *s = &r->mat_shaders.data[handle - 1];
     return s->spirv && !s->failed;
+}
+
+uint32_t kly_renderer_material_shader_flags(const KlyRenderer *r, uint32_t handle) {
+    return handle && handle <= r->mat_shaders.len ? r->mat_shaders.data[handle - 1].flags : 0;
 }
 
 uint64_t kly_renderer_material_shader_tag(const KlyRenderer *r, uint32_t handle) {

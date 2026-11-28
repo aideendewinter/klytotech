@@ -1,7 +1,10 @@
 /* CPU evaluation of node ops: constant folding (exact IEEE operations
- * only, so folded constants are the same on every host) and editor
- * previews (everything with a CPU twin, including libm and the procedural
- * functions of shaders/kly_material.slang). */
+ * only, so folded constants are the same on every host), editor previews
+ * and the static vertex offsets terrain physics uses (sg_offset.c), with
+ * everything that has a CPU twin, the procedural functions of
+ * shaders/kly_material.slang included. Transcendental functions are this
+ * file's own (sg_dsin and the rest below), not libm's, so an offset
+ * evaluated on the CPU is the same bits on every platform. */
 #include "sg_internal.h"
 
 #include <math.h>
@@ -10,6 +13,131 @@
 
 static float sat(float x) { return x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x; }
 static float lerpf(float a, float b, float t) { return a + (b - a) * t; }
+
+/* ---- deterministic transcendentals ----
+ * Range reductions and polynomials in double, built only from operations
+ * IEEE 754 rounds correctly on every conforming host (+ - * /, sqrt) and
+ * exact ones (floor, frexp, ldexp, comparisons), evaluated in a fixed
+ * order (no FMA contraction: the engine builds with -ffp-contract=off). So
+ * the result never depends on the host's libm, compiler or CPU, which
+ * physics needs (terrain heights from static vertex offsets); a GPU's
+ * approximations may differ by a few float ulps, which is why the drawn
+ * terrain uses these values too (kly/terrain.h). About an ulp of float
+ * accurate over the usual ranges; huge arguments of sin and cos (|x| >
+ * 2^30) and non-finite inputs give NaN, which callers that must stay
+ * finite replace. */
+
+static const double D_PIO2_HI = 1.57079632673412561417e+00; /* the first 33 bits of pi / 2 */
+static const double D_PIO2_LO = 6.07710050650619224932e-11; /* pi / 2 - D_PIO2_HI */
+static const double D_PIO2 = 1.57079632679489661923;
+static const double D_PI = 3.14159265358979323846;
+static const double D_LN2_HI = 6.93147180369123816490e-01;
+static const double D_LN2_LO = 1.90821492927058770002e-10;
+static const double D_LN2 = 0.693147180559945309417;
+static const double D_SQRT1_2 = 0.707106781186547524401;
+
+/* sin and cos of |r| <= pi / 4 (Taylor to r^15 / r^16: below 1e-15) */
+static double d_sin_k(double r) {
+    double z = r * r;
+    return r * (1.0 + z * (-1.0 / 6.0 + z * (1.0 / 120.0 + z * (-1.0 / 5040.0 + z * (1.0 / 362880.0 +
+                z * (-1.0 / 39916800.0 + z * (1.0 / 6227020800.0 + z * (-1.0 / 1307674368000.0))))))));
+}
+static double d_cos_k(double r) {
+    double z = r * r;
+    return 1.0 + z * (-0.5 + z * (1.0 / 24.0 + z * (-1.0 / 720.0 + z * (1.0 / 40320.0 + z * (-1.0 / 3628800.0 +
+                 z * (1.0 / 479001600.0 + z * (-1.0 / 87178291200.0 + z * (1.0 / 20922789888000.0))))))));
+}
+
+/* x = k * pi / 2 + r, |r| <= pi / 4; false for huge or non-finite x */
+static bool d_reduce(double x, double *r, int *quadrant) {
+    if (!(fabs(x) < 1073741824.0)) return false;
+    double k = floor(x / D_PIO2 + 0.5);
+    *r = (x - k * D_PIO2_HI) - k * D_PIO2_LO;
+    *quadrant = (int)((int64_t)k & 3);
+    return true;
+}
+
+double sg_dsin(double x) {
+    double r;
+    int q;
+    if (!d_reduce(x, &r, &q)) return NAN;
+    return q == 0 ? d_sin_k(r) : q == 1 ? d_cos_k(r) : q == 2 ? -d_sin_k(r) : -d_cos_k(r);
+}
+
+double sg_dcos(double x) {
+    double r;
+    int q;
+    if (!d_reduce(x, &r, &q)) return NAN;
+    return q == 0 ? d_cos_k(r) : q == 1 ? -d_sin_k(r) : q == 2 ? -d_cos_k(r) : d_sin_k(r);
+}
+
+double sg_dexp(double x) {
+    if (x != x) return x;
+    if (x > 709.0) return INFINITY;
+    if (x < -745.0) return 0.0;
+    double k = floor(x / D_LN2 + 0.5);
+    double r = (x - k * D_LN2_HI) - k * D_LN2_LO; /* |r| <= ln 2 / 2 */
+    double p = 1.0, t = 1.0;
+    for (int i = 1; i <= 16; i++) { /* Taylor: below 1e-17 at |r| = 0.35 */
+        t = t * r / (double)i;
+        p = p + t;
+    }
+    return ldexp(p, (int)k);
+}
+
+double sg_dlog(double x) {
+    if (x != x || x < 0.0) return NAN;
+    if (x == 0.0) return -INFINITY;
+    if (isinf(x)) return x;
+    int e;
+    double m = frexp(x, &e); /* x = m 2^e, 0.5 <= m < 1 */
+    if (m < D_SQRT1_2) {
+        m = m * 2.0;
+        e--;
+    }
+    double s = (m - 1.0) / (m + 1.0), z = s * s; /* |s| <= 0.172 */
+    double sum = 0.0;
+    for (int i = 21; i >= 1; i -= 2) sum = sum * z + 1.0 / (double)i; /* atanh series: below 1e-17 */
+    return 2.0 * s * sum + (double)e * D_LN2;
+}
+
+/* atan of 0 <= t <= 1, halving the angle twice (t <= tan(pi / 16)) */
+static double d_atan01(double t) {
+    for (int i = 0; i < 2; i++) t = t / (1.0 + sqrt(1.0 + t * t));
+    double z = t * t, sum = 0.0;
+    for (int n = 11; n >= 0; n--) sum = 1.0 / (double)(2 * n + 1) - z * sum; /* t - t^3 / 3 + ...: below 1e-17 */
+    return 4.0 * t * sum;
+}
+
+double sg_datan(double x) {
+    if (x != x) return x;
+    double t = fabs(x);
+    double a = t > 1.0 ? D_PIO2 - d_atan01(1.0 / t) : d_atan01(t);
+    return x < 0.0 ? -a : a;
+}
+
+double sg_datan2(double y, double x) {
+    if (x != x || y != y) return NAN;
+    if (x == 0.0) return y > 0.0 ? D_PIO2 : y < 0.0 ? -D_PIO2 : 0.0;
+    double a = sg_datan(y / x);
+    if (x > 0.0) return a;
+    return y < 0.0 ? a - D_PI : a + D_PI;
+}
+
+double sg_dpow(double a, double b) {
+    if (b == 0.0) return 1.0;
+    if (a == 0.0) return b > 0.0 ? 0.0 : INFINITY;
+    if (a < 0.0) { /* only integer powers of a negative base */
+        if (b != floor(b) || !(fabs(b) < 9007199254740992.0)) return NAN;
+        double v = sg_dexp(b * sg_dlog(-a));
+        return fmod(b, 2.0) != 0.0 ? -v : v;
+    }
+    return sg_dexp(b * sg_dlog(a));
+}
+
+static float fsin(float x) { return (float)sg_dsin((double)x); }
+static float fcos(float x) { return (float)sg_dcos((double)x); }
+static float fpow(float a, float b) { return (float)sg_dpow((double)a, (double)b); }
 
 /* ---- procedural twins of kly_material.slang ---- */
 
@@ -47,7 +175,7 @@ static float value_noise3(const float *p) {
 
 static float grad_dot2(int32_t x, int32_t y, float dx, float dy) {
     float a = rand2(x, y) * 6.2831853f;
-    return cosf(a) * dx + sinf(a) * dy;
+    return fcos(a) * dx + fsin(a) * dy;
 }
 
 static float gradient_noise(float px, float py) {
@@ -331,22 +459,32 @@ bool sg_eval_op(uint32_t op, const SgEvalIn *in, float out[SG_MAX_OUT][4]) {
         for (int k = 0; k < 3; k++) o[k] = (v[0][k] - 0.5f) * v[1][0] + 0.5f;
         o[3] = v[0][3];
         break;
-    /* previews only */
+    /* deterministic (sg_dsin and the rest): previews and static offsets */
     case SG_OP_ROUND: LANES(d) o[i] = roundf(v[0][i]); break;
     case SG_OP_FMOD: LANES(d) o[i] = fmodf(v[0][i], v[1][i]); break;
     case SG_OP_RSQRT: LANES(d) o[i] = 1.0f / sqrtf(v[0][i]); break;
-    case SG_OP_POW: LANES(d) o[i] = powf(v[0][i], v[1][i]); break;
-    case SG_OP_EXP: LANES(d) o[i] = expf(v[0][i]); break;
-    case SG_OP_EXP2: LANES(d) o[i] = exp2f(v[0][i]); break;
-    case SG_OP_LOG: LANES(d) o[i] = logf(v[0][i]); break;
-    case SG_OP_LOG2: LANES(d) o[i] = log2f(v[0][i]); break;
-    case SG_OP_SIN: LANES(d) o[i] = sinf(v[0][i]); break;
-    case SG_OP_COS: LANES(d) o[i] = cosf(v[0][i]); break;
-    case SG_OP_TAN: LANES(d) o[i] = tanf(v[0][i]); break;
-    case SG_OP_ASIN: LANES(d) o[i] = asinf(v[0][i]); break;
-    case SG_OP_ACOS: LANES(d) o[i] = acosf(v[0][i]); break;
-    case SG_OP_ATAN: LANES(d) o[i] = atanf(v[0][i]); break;
-    case SG_OP_ATAN2: LANES(d) o[i] = atan2f(v[0][i], v[1][i]); break;
+    case SG_OP_POW: LANES(d) o[i] = fpow(v[0][i], v[1][i]); break;
+    case SG_OP_EXP: LANES(d) o[i] = (float)sg_dexp((double)v[0][i]); break;
+    case SG_OP_EXP2: LANES(d) o[i] = (float)sg_dexp((double)v[0][i] * 0.693147180559945309417); break;
+    case SG_OP_LOG: LANES(d) o[i] = (float)sg_dlog((double)v[0][i]); break;
+    case SG_OP_LOG2: LANES(d) o[i] = (float)(sg_dlog((double)v[0][i]) / 0.693147180559945309417); break;
+    case SG_OP_SIN: LANES(d) o[i] = fsin(v[0][i]); break;
+    case SG_OP_COS: LANES(d) o[i] = fcos(v[0][i]); break;
+    case SG_OP_TAN: LANES(d) o[i] = (float)(sg_dsin((double)v[0][i]) / sg_dcos((double)v[0][i])); break;
+    case SG_OP_ASIN:
+        LANES(d) {
+            double x = (double)v[0][i];
+            o[i] = fabs(x) <= 1.0 ? (float)sg_datan2(x, sqrt(1.0 - x * x)) : NAN;
+        }
+        break;
+    case SG_OP_ACOS:
+        LANES(d) {
+            double x = (double)v[0][i];
+            o[i] = fabs(x) <= 1.0 ? (float)sg_datan2(sqrt(1.0 - x * x), x) : NAN;
+        }
+        break;
+    case SG_OP_ATAN: LANES(d) o[i] = (float)sg_datan((double)v[0][i]); break;
+    case SG_OP_ATAN2: LANES(d) o[i] = (float)sg_datan2((double)v[0][i], (double)v[1][i]); break;
     case SG_OP_REFLECT: {
         float dn = v[0][0] * v[1][0] + v[0][1] * v[1][1] + v[0][2] * v[1][2];
         for (int k = 0; k < 3; k++) o[k] = v[0][k] - 2.0f * dn * v[1][k];
@@ -418,7 +556,7 @@ bool sg_eval_op(uint32_t op, const SgEvalIn *in, float out[SG_MAX_OUT][4]) {
         float dn = (v[0][0] * v[1][0] + v[0][1] * v[1][1] + v[0][2] * v[1][2]) / fmaxf(ln * lv, 1e-6f);
         float f = 1.0f - sat(dn);
         if (op == SG_OP_FRESNEL) {
-            o[0] = powf(f, fmaxf(v[2][0], 1e-3f));
+            o[0] = fpow(f, fmaxf(v[2][0], 1e-3f));
         } else {
             float e0 = 1.0f - v[2][0] - v[3][0], e1 = 1.0f - v[2][0] + v[3][0];
             float t = sat((f - e0) / (e1 - e0));

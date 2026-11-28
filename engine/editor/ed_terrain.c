@@ -65,13 +65,22 @@ struct EdTerrain {
 
 /* ---- terrains per world ---- */
 
-/* The layer materials' static vertex offsets from their cooked data, so
- * scattered foliage stands on the surface physics has in play mode. */
+/* The layer materials' static vertex offsets from their cooked data, the
+ * graph open in the Shader Graph panel from its live (unsaved) edits, so
+ * the viewport's terrain, its picking and scattered foliage follow an edit
+ * at once, and match what physics has in play mode once it is saved. */
 static void terrain_offsets_refresh(EdTerrain *et, KlyTerrain *t) {
     if (!t) return;
-    KlyTerrainOffsets *o = kly_shader_graph_terrain_offsets_cooked(kly_terrain_settings(t), kly_editor_assets(et->ed));
+    uint64_t graph = 0;
+    const KlyMaterialShaderData *live = ed_shader_live_data(et->ed, &graph);
+    KlyTerrainOffsets *o = kly_shader_graph_terrain_offsets_live(kly_terrain_settings(t), kly_editor_assets(et->ed), graph, live);
     if (kly_terrain_offsets_key(o) != kly_terrain_offsets_key(kly_terrain_offsets(t))) kly_terrain_set_offsets(t, o);
     kly_terrain_offsets_release(o);
+}
+
+void ed_terrain_shader_changed(KlyEditor *ed) {
+    if (!ed->terrain) return;
+    kly_vec_foreach(EdTerrainWorld, tw, &ed->terrain->worlds) terrain_offsets_refresh(ed->terrain, tw->terrain);
 }
 
 static KlyTerrain *terrain_for(EdTerrain *et, KlyWorld *w) {
@@ -330,8 +339,9 @@ uint32_t kly_editor_terrain_stroke(KlyEditor *ed, const KlyTerrainBrush *b, cons
     if (brush.tool == KLY_TERRAIN_RAMP && count >= 2) {
         float h0 = 0, h1 = 0;
         double ax = o.x + points[0].x, az = o.z + points[0].y, bx = o.x + points[count - 1].x, bz = o.z + points[count - 1].y;
-        kly_terrain_height_at(t, ax, az, &h0);
-        kly_terrain_height_at(t, bx, bz, &h1);
+        /* brushes write sculpted heights (the layers' static offsets come on top) */
+        kly_terrain_sculpted_height_at(t, ax, az, &h0);
+        kly_terrain_sculpted_height_at(t, bx, bz, &h1);
         brush.ramp_start = kly_dv3(ax, b->ramp_start.y != 0 ? b->ramp_start.y : h0, az);
         brush.ramp_end = kly_dv3(bx, b->ramp_end.y != 0 ? b->ramp_end.y : h1, bz);
         dab(et, &brush, (ax + bx) * 0.5, (az + bz) * 0.5);

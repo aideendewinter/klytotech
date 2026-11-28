@@ -80,22 +80,26 @@ uint32_t kly_terrain_oct_encode(KlyVec3 n) {
     return ((uint32_t)(uint16_t)(int16_t)ix) | ((uint32_t)(uint16_t)(int16_t)iy << 16);
 }
 
+/* The drawn surface is the one physics collides with: heights plus the
+ * layer materials' static offsets (terrain_tile_offsets), added the same
+ * way (one float addition), normals from those heights. */
 void kly_terrain_chunk_vertices(const KlyTerrain *t, const KlyTerrainTile *tile, uint32_t cx, uint32_t cz,
                                 KlyTerrainVertex *out) {
     uint32_t cq = t->chunk_q, W = cq + 3, res = t->res;
     int64_t bi = (int64_t)cx * cq - 1, bj = (int64_t)cz * cq - 1; /* window origin (tile-local) */
     int64_t gx0 = (int64_t)tile->data.column.x * t->q, gz0 = (int64_t)tile->data.column.z * t->q;
+    const float *off = terrain_tile_offsets(t, (KlyTerrainTile *)tile);
     float *win = KLY_NEW_ARRAY(float, (size_t)W * W);
     for (uint32_t j = 0; j < W; ++j)
         for (uint32_t i = 0; i < W; ++i) {
             int64_t li = bi + i, lj = bj + j;
             float h;
             if (li >= 0 && lj >= 0 && li < res && lj < res) {
-                h = kly_terrain_dequantize(&t->s, tile->data.heights[lj * res + li]);
-            } else if (!kly_terrain_get_height(t, gx0 + li, gz0 + lj, &h)) {
+                h = kly_terrain_dequantize(&t->s, tile->data.heights[lj * res + li]) + (off ? off[lj * res + li] : 0.0f);
+            } else if (!terrain_surface_sample(t, gx0 + li, gz0 + lj, &h)) {
                 /* no neighbour: extend the edge */
                 int64_t ci = KLY_CLAMP(li, 0, (int64_t)res - 1), cj = KLY_CLAMP(lj, 0, (int64_t)res - 1);
-                h = kly_terrain_dequantize(&t->s, tile->data.heights[cj * res + ci]);
+                h = kly_terrain_dequantize(&t->s, tile->data.heights[cj * res + ci]) + (off ? off[cj * res + ci] : 0.0f);
             }
             win[j * W + i] = h;
         }

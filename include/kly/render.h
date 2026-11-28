@@ -809,6 +809,8 @@ bool kly_renderer_material_shader_ready(const KlyRenderer *r, uint32_t handle);
 /* The tag of the code set last (0 = none), and how many times it was set. */
 uint64_t kly_renderer_material_shader_tag(const KlyRenderer *r, uint32_t handle);
 uint32_t kly_renderer_material_shader_revision(const KlyRenderer *r, uint32_t handle);
+/* The KLY_MATERIAL_SHADER_* flags of the code set last (0 = none). */
+uint32_t kly_renderer_material_shader_flags(const KlyRenderer *r, uint32_t handle);
 /* A parameter block: a storage buffer holding `words` (caller owns it; a
  * zone can own it with kly_renderer_zone_adopt_buffer). With async uploads
  * its copy goes with the next zone or standalone material table created
@@ -836,22 +838,25 @@ KlyPipeline kly_renderer_terrain_offset_pipeline(KlyRenderer *r, uint32_t shader
  * placed on foliage instances, lit like a mesh, both faces, into the HDR
  * target, depth LESS_EQUAL written); 0 while the shader isn't available. */
 KlyPipeline kly_renderer_foliage_pipeline(KlyRenderer *r, uint32_t shader);
-/* Its depth-only variant for alpha-clipped materials (vs_foliage + fs_depth:
- * the material's clipping cuts the shapes in depth pre-passes and, with
- * `shadow`, in shadow views, with the renderer's caster bias); it reads the
- * pass's view constants (KlyRenderHookContext.view_constants, or the
- * shadow view's, KlyRenderHookShadow.view_constants). 0 for materials that
- * don't clip (their plain shapes cast the same) or while unavailable. */
+/* Its depth-only variant (vs_foliage + fs_depth: the material's vertex
+ * offset and alpha, clipped or, for transparent and dithered materials, as
+ * coverage, shape the depth pre-passes and, with `shadow`, the shadow
+ * views, with the renderer's caster bias); it reads the pass's view
+ * constants (KlyRenderHookContext.view_constants, or the shadow view's,
+ * KlyRenderHookShadow.view_constants). 0 for opaque materials without a
+ * vertex offset (their plain shapes cast the same) or while unavailable. */
 KlyPipeline kly_renderer_foliage_depth_pipeline(KlyRenderer *r, uint32_t shader, bool shadow);
 /* With async uploads (kly_renderer_set_async_uploads) the table, and the
  * parameter blocks still waiting for a zone, are staged and copied with
  * the next zone uploads (the next frame's first view,
  * kly_renderer_submit_uploads or kly_renderer_wait_resident); without, they
- * upload at once. Draw a table only while kly_renderer_material_table_ready:
- * true from the first frame after its copy finished (or right after
- * kly_renderer_wait_resident, which tests use to stay deterministic), and
- * for the whole of that frame; with a graph, it also orders the copy before
- * the graph's reads. Destroy tables and their blocks with
+ * upload at once. Draw a table only while kly_renderer_material_table_ready.
+ * With a graph it is true from the frame the table was made in: a copy not
+ * submitted yet is submitted then, and the graph waits for it on the GPU
+ * (the copy is a submission on the same queue, ahead of the frame's work),
+ * so a terrain layer or foliage material never shows its fallback for a
+ * frame and the CPU never waits. Without a graph: true once the copy has
+ * finished. Destroy tables and their blocks with
  * kly_renderer_material_buffer_destroy (staged copies to them are dropped). */
 KlyBuffer kly_renderer_material_table(KlyRenderer *r, const KlyMaterialDesc *materials, uint32_t count);
 bool kly_renderer_material_table_ready(KlyRenderer *r, KlyBuffer table, KlyRenderGraph *g);

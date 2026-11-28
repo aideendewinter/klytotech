@@ -26,6 +26,18 @@ float3 sg_vertex_offset(SgVertex v) {
     return n43_1;
 }
 
+float3 sg_vertex_offset_animated(SgVertex v) {
+    float n30 = float4(v.pos_os, 1.0).x;
+    float n13 = sg_param1(v.m, 9, 0.6);
+    float n14 = (v.m.time * n13);
+    float n34 = (n30 + n14);
+    float n37 = sin(n34);
+    float n39 = sg_param1(v.m, 8, 0.03);
+    float n40 = (n37 * n39);
+    float3 n43_1 = float3(0.0, n40, 0.0);
+    return n43_1;
+}
+
 SgSurface sg_surface(SgPixel p) {
     SgSurface s = sg_surface_default();
     float4 n2 = sg_param4(p.m, 0, float4(0.02, 0.12, 0.16, 1.0));

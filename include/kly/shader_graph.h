@@ -198,22 +198,27 @@ bool kly_shader_graph_file_type(KlyStr text, char *type, size_t cap);
  * drawn only (KLY_MATERIAL_SHADER_ANIMATED_OFFSET). The others form the
  * static part, compiled at generation (so at cook time) into a CPU program
  * (KlyMaterialShaderData.offset_program, KLY_MATERIAL_SHADER_STATIC_OFFSET)
- * that terrain physics, foliage placement and terrain HLODs use. Only
- * these nodes run on the CPU: constants; float, vector, colour and bool
- * parameters (from the material's block); position and normal in object
- * or world space; UV sets; vertex colour; conversions, swizzles, split /
- * combine; the exactly rounded math ops (arithmetic, min / max, clamps,
- * lerps, steps, sqrt, dot, cross, normalize, length, distance, remap,
- * posterize, luminance, branch, compare, logic, contrast) plus round,
- * fmod, rsqrt and reflect; value noise (2D, 3D), gradient noise 3D,
- * fractal noise 3D, Voronoi, checker, gradient ramp, blend modes, hue /
- * saturation, HSV conversions and rim; transcendental functions only at
- * exact points of constant inputs. Subgraphs are inlined. A static addend
- * using anything else (textures, custom code, matrices, 2D gradient or
- * fractal noise, libm functions, tangents) leaves the material without a
- * program (KLY_MATERIAL_SHADER_GPU_OFFSET) and generation warns on it.
- * Evaluation uses correctly rounded IEEE operations in a fixed order, so
- * the same inputs give the same bits on every run, thread and host. */
+ * that terrain physics, foliage placement, terrain HLODs and the drawn
+ * terrain use. These nodes run on the CPU: constants; float, vector,
+ * colour and bool parameters (from the material's block); position and
+ * normal in object or world space; UV sets; vertex colour; conversions,
+ * swizzles, split / combine; the exactly rounded math ops (arithmetic,
+ * min / max, clamps, lerps, steps, sqrt, dot, cross, normalize, length,
+ * distance, remap, posterize, luminance, branch, compare, logic,
+ * contrast) plus round, fmod, rsqrt and reflect; the transcendental
+ * functions (sin, cos, tan, their inverses, atan2, pow, exp, exp2, log,
+ * log2: the module's own, deterministic, not libm's); value, gradient and
+ * fractal noise (2D, 3D), Voronoi, checker, gradient ramp, blend modes,
+ * hue / saturation, HSV conversions, rim and fresnel; texture samples
+ * (Sample Texture 2D and its LOD variant) of texture parameters, from the
+ * material's cooked image (kly_shader_graph_static_offset_images).
+ * Subgraphs are inlined. A static addend using anything else (custom Slang
+ * code, matrices, triplanar samples, tangents) leaves the material without
+ * a program (KLY_MATERIAL_SHADER_GPU_OFFSET) and generation warns on it:
+ * Slang is compiled for the GPU only, there is nothing to run it on the
+ * CPU. Evaluation uses correctly rounded IEEE operations in a fixed
+ * order, so the same inputs give the same bits on every run, thread and
+ * host. */
 typedef struct KlyShaderOffsetPoint {
     KlyVec3 pos_os;           /* object space */
     KlyVec3 pos_ws;           /* absolute world, wrapped every 4096 m */
@@ -226,6 +231,27 @@ typedef struct KlyShaderOffsetPoint {
  * False when the shader has no static offset program. Any thread. */
 bool kly_shader_graph_static_offset(const KlyMaterialShaderData *sh, const uint32_t *params, uint32_t param_words,
                                     const KlyShaderOffsetPoint *pts, uint32_t count, KlyVec3 *out);
+/* An image a static offset samples: the texture parameter it is bound to
+ * (KlyMaterialParam.offset) and its mips, largest first, as linear float
+ * RGBA (sRGB images decoded). Samples are bilinear (nearest for point
+ * samplers) within a level and linear between the two around the lod,
+ * with the sampler's wrap; a parameter without an image samples its
+ * default (KlyMaterialTexDefault). */
+typedef struct KlyShaderOffsetMip {
+    uint32_t width, height;
+    const float *rgba;
+} KlyShaderOffsetMip;
+typedef struct KlyShaderOffsetImage {
+    uint32_t param;
+    uint32_t mip_count;
+    KlyShaderOffsetMip mips[16];
+} KlyShaderOffsetImage;
+bool kly_shader_graph_static_offset_images(const KlyMaterialShaderData *sh, const uint32_t *params, uint32_t param_words,
+                                           const KlyShaderOffsetImage *images, uint32_t image_count,
+                                           const KlyShaderOffsetPoint *pts, uint32_t count, KlyVec3 *out);
+/* The texture parameters (word offsets) a static offset program samples;
+ * up to cap written, the count returned. */
+uint32_t kly_shader_graph_static_offset_textures(const KlyMaterialShaderData *sh, uint32_t *params, uint32_t cap);
 
 /* Terrain layers (kly/terrain.h "static vertex offsets"): offsets of the
  * layers whose material has a static offset program, NULL when none has.
@@ -236,10 +262,25 @@ typedef bool (*KlyShaderGraphMaterialFn)(void *user, uint64_t kmat, const KlyMat
                                          const KlyMaterialFile **material);
 KlyTerrainOffsets *kly_shader_graph_terrain_offsets(const KlyTerrainSettings *s, KlyShaderGraphMaterialFn lookup,
                                                     void *user);
-/* The same from the cooked .kmat and .kgraph files of an asset database
- * (a layer whose material isn't cooked is logged and has no offset). */
+/* Images of the layers' textures (texture parameters the static parts
+ * sample): fills out (its mips' rgba owned by the caller then, freed with
+ * kly_free) for an image GUID; false when it can't be read on the CPU (the
+ * layer then has no offset, logged). */
+typedef bool (*KlyShaderGraphImageFn)(void *user, uint64_t image, bool linear, KlyShaderOffsetImage *out);
+KlyTerrainOffsets *kly_shader_graph_terrain_offsets_ex(const KlyTerrainSettings *s, KlyShaderGraphMaterialFn lookup,
+                                                       KlyShaderGraphImageFn image, void *user);
+/* The same from the cooked .kmat, .kgraph and image files of an asset
+ * database (a layer whose material isn't cooked is logged and has no
+ * offset; images are read from their cooked mips: RGBA8, sRGB or linear,
+ * and float formats; a block-compressed image (KTX2 BCn) can't be read on
+ * the CPU and leaves its layer without an offset, logged). */
 typedef struct KlyAssetDb KlyAssetDb;
 KlyTerrainOffsets *kly_shader_graph_terrain_offsets_cooked(const KlyTerrainSettings *s, KlyAssetDb *db);
+/* The same with one graph's live generation (an editor's unsaved edits,
+ * `live` with its offset program) in place of its cooked data: layers
+ * whose material uses graph `graph` follow the edit at once. */
+KlyTerrainOffsets *kly_shader_graph_terrain_offsets_live(const KlyTerrainSettings *s, KlyAssetDb *db, uint64_t graph,
+                                                         const KlyMaterialShaderData *live);
 
 /* ---- previews ----
  * Small swatches of a node output's values over the unit square (uv),

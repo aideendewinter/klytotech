@@ -978,6 +978,7 @@ uint32_t kly_runtime_poll_assets(KlyRuntime *rt) {
     }
     /* recooked shader graphs and materials: pipelines swap and the loaded
      * zones' parameter blocks are rebuilt (zones and HLODs alike) */
+    if (graphs) rt_terrain_offsets_reload(rt); /* the simulation's terrain: from the next tick */
     if (graphs && rt->render) {
         rt_render_materials_reload(rt->render);
         for (uint32_t i = 0; i < rt->render_zones.count; i++)
@@ -1424,6 +1425,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
         physics_release(rt, rw);
         rt_render_terrain_release(rt->render, rw->terrain);
         kly_terrain_destroy(rw->terrain);
+        kly_terrain_offsets_release(rw->offsets_next);
         kly_vec_free(&rw->zones);
         kly_map_free(&rw->zone_slot);
         kly_tile_grid_destroy(rw->tiles);

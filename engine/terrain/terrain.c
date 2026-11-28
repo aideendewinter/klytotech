@@ -783,7 +783,7 @@ static bool quad_at(const KlyTerrain *t, double x, double z, float h[4], float *
            kly_terrain_get_height(t, ix, iz + 1, &h[2]) && kly_terrain_get_height(t, ix + 1, iz + 1, &h[3]);
 }
 
-bool kly_terrain_height_at(const KlyTerrain *t, double x, double z, float *out) {
+bool kly_terrain_sculpted_height_at(const KlyTerrain *t, double x, double z, float *out) {
     float h[4], fx, fz;
     if (!quad_at(t, x, z, h, &fx, &fz, NULL, NULL)) return false;
     /* The triangles physics and rendering use: split along (0,0)-(1,1). */
@@ -820,17 +820,20 @@ bool kly_terrain_raycast(const KlyTerrain *t, KlyDVec3 o, KlyVec3 dir, double ma
     double len = sqrt((double)dir.x * dir.x + (double)dir.y * dir.y + (double)dir.z * dir.z);
     if (!(len > 0) || !t->tiles.len) return false;
     double dx = dir.x / len, dy = dir.y / len, dz = dir.z / len;
-    /* Clip to the slab of heights actually present. */
+    /* Clip to the slab of heights actually present (on the offset surface). */
     uint16_t lo = 65535, hi = 0;
+    float olo = 0, ohi = 0;
     kly_vec_foreach(KlyTerrainTile *, tp, &t->tiles) {
         size_t n = (size_t)t->res * t->res;
+        const float *off = terrain_tile_offsets(t, *tp);
         for (size_t i = 0; i < n; ++i) {
             uint16_t v = (*tp)->data.heights[i];
             lo = v < lo ? v : lo;
             hi = v > hi ? v : hi;
+            if (off) olo = fminf(olo, off[i]), ohi = fmaxf(ohi, off[i]);
         }
     }
-    double ymin = kly_terrain_dequantize(&t->s, lo) - 0.01, ymax = kly_terrain_dequantize(&t->s, hi) + 0.01;
+    double ymin = kly_terrain_dequantize(&t->s, lo) + olo - 0.01, ymax = kly_terrain_dequantize(&t->s, hi) + ohi + 0.01;
     double t0 = 0, t1 = max_distance;
     if (fabs(dy) < 1e-12) {
         if (o.y < ymin || o.y > ymax) return false;

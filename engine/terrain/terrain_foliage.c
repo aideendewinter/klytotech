@@ -13,6 +13,7 @@
 #include "kly/rng.h"
 #include "kly/world.h"
 
+#include <math.h>
 #include <stdlib.h>
 
 /* ---- per-zone storage ---- */
@@ -59,6 +60,40 @@ void kly_terrain_set_foliage(KlyTerrain *t, KlyZoneKey zone, const KlyFoliageIns
     for (uint32_t i = 0; i < count; ++i) kly_vec_push(&fz.inst, quantize(inst[i]));
     kly_map_set(&t->foliage_index, zone, t->foliage.len);
     kly_vec_push(&t->foliage, fz);
+}
+
+/* The offset surface's height under every stored instance, in storage
+ * order (NaN where no resident tile is under it). */
+float *terrain_foliage_surface(const KlyTerrain *t) {
+    size_t n = 0;
+    kly_vec_foreach(TerrainFoliageZone, fz, &t->foliage) n += fz->inst.len;
+    if (!n || !t->world) return NULL;
+    float *h = KLY_NEW_ARRAY(float, n);
+    size_t k = 0;
+    kly_vec_foreach(TerrainFoliageZone, fz, &t->foliage) {
+        KlyDVec3 zo = kly_world_cell_origin(t->world, kly_world_zone_anchor(t->world, fz->zone));
+        kly_vec_foreach(KlyFoliageInstance, fi, &fz->inst) {
+            float s;
+            h[k++] = kly_terrain_surface_height_at(t, zo.x + fi->pos.x, zo.z + fi->pos.z, &s) ? s : NAN;
+        }
+    }
+    return h;
+}
+
+void terrain_foliage_follow(KlyTerrain *t, const float *before) {
+    float *after = before ? terrain_foliage_surface(t) : NULL;
+    if (!after) return;
+    size_t k = 0;
+    kly_vec_foreach(TerrainFoliageZone, fz, &t->foliage) kly_vec_foreach(KlyFoliageInstance, fi, &fz->inst) {
+        float d = after[k] - before[k];
+        k++;
+        if (!isfinite(d) || d == 0.0f) continue; /* not resident, or not moved */
+        KlyFoliageInstance q = *fi;
+        q.pos.y += d;
+        *fi = quantize(q);
+    }
+    t->foliage_rev++;
+    kly_free(after);
 }
 
 const KlyFoliageInstance *kly_terrain_foliage(const KlyTerrain *t, KlyZoneKey zone, uint32_t *count) {
