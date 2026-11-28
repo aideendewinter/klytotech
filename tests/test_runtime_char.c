@@ -355,8 +355,10 @@ KLY_TEST(runtime_char_interactive_bakes_refine_without_touching_the_simulation) 
             KLY_EXPECT(!res.diverged);
             KLY_EXPECT(res.verified > 0);
         }
-        fprintf(stderr, "    note: creator %s: %u bakes (%u in place), %u refinements landed, %u ticks with one pending, %u of %d ticks differ\n",
-                names[run], st.bakes, st.in_place, st.refined, refining_ticks, diff, CREATOR_TICKS);
+        fprintf(stderr,
+                "    note: creator %s: %u bakes (%u in place, %u weight edits re-pushing creases), %u refinements landed, %u ticks with one "
+                "pending, %u of %d ticks differ\n",
+                names[run], st.bakes, st.in_place, st.creases, st.refined, refining_ticks, diff, CREATOR_TICKS);
         KLY_EXPECT_EQ_INT(diff, 0);
         if (workers[run] == KLY_RUNTIME_NO_THREADS) KLY_EXPECT_EQ_INT(st.refined, 0); /* full bakes */
         else KLY_EXPECT(refining_ticks > 0);
@@ -386,6 +388,10 @@ KLY_TEST(runtime_char_interactive_bakes_refine_without_touching_the_simulation) 
         KLY_REQUIRE(sm != NULL);
         const KlyAnimMesh *mesh = kly_anim_library_mesh(kly_runtime_anim_library(rt), sm->mesh);
         KlyAnimMesh *fresh = kly_char_bake_anim_mesh(rb, "character", kly_anim_mesh_key(mesh));
+        /* (with the garments in creases of the last weight edit when no
+         * refinement came after it: full bakes) */
+        if (rb->crease_count) KLY_EXPECT(kly_char_bake_apply_creases(rb, fresh));
+        if (workers[run] == KLY_RUNTIME_NO_THREADS) KLY_EXPECT(rb->crease_count > 0 && st.creases > 0);
         KLY_EXPECT_EQ_U64(kly_anim_mesh_hash(mesh), kly_anim_mesh_hash(fresh));
         kly_anim_mesh_destroy(fresh);
         kly_char_fini(&c);

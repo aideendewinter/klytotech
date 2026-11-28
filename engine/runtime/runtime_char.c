@@ -129,7 +129,7 @@ struct RtChar {
     KlyQuery *q_char, *q_asset;
     KlyVec(RtCharSlot *) slots; /* sorted by entity */
     KlyJobCounter counter;
-    uint32_t bakes, uploads, refined, in_place;
+    uint32_t bakes, uploads, refined, in_place, creases;
     KlyMap recooked;           /* character assets re-cooked since the last tick (hot reload) */
     /* hair state from a loaded save, until its character's secondary exists */
     KlyVec(RtCharState) loaded;
@@ -340,7 +340,7 @@ static void bake_job(void *arg) {
     const KlyCharBake *b = kly_char_baker_result(s->baker);
     KlyCharRest rest = s->want.aligned_rest ? KLY_CHAR_REST_BONE_ALIGNED : KLY_CHAR_REST_IDENTITY;
     bool rest_changed = b && rest != (KlyCharRest)s->rest;
-    if (b && ((s->dirty & ~(uint32_t)(KLY_CHAR_DIRTY_MORPH_WEIGHTS)) || rest_changed)) {
+    if (b && ((s->dirty & ~(uint32_t)(KLY_CHAR_DIRTY_MORPH_WEIGHTS | KLY_CHAR_DIRTY_CREASES)) || rest_changed)) {
         if (rest_changed || (s->dirty & (KLY_CHAR_DIRTY_POSITIONS | KLY_CHAR_DIRTY_TOPOLOGY | KLY_CHAR_DIRTY_SKELETON |
                                          KLY_CHAR_DIRTY_MORPHS | KLY_CHAR_DIRTY_MATERIALS | KLY_CHAR_DIRTY_TEXTURES)))
             s->mesh = kly_char_bake_anim_mesh_ex(b, "character", lib_id(s, "char.mesh"), rest);
@@ -427,6 +427,10 @@ static void apply(KlyRuntime *rt, RtChar *c, RtCharSlot *s) {
          * is uploaded) */
         if (s->proxy_bake) kly_anim_library_add_mesh(lib, mesh_id, s->mesh);
         else if (kly_anim_library_update_mesh(lib, mesh_id, s->mesh)) c->in_place++;
+    } else if (!s->proxy_bake && (s->dirty & KLY_CHAR_DIRTY_CREASES) && b->crease_count) {
+        /* a weight edit: the garments in creases where a re-bake puts them
+         * (the mesh's rest positions in place; presentation only) */
+        if (kly_anim_library_set_mesh_positions(lib, mesh_id, b->crease_indices, b->crease_rest, b->crease_count)) c->creases++;
     }
     s->skel = NULL, s->mesh = NULL;
     /* the entity animates with the character's skeleton and draws its mesh */
@@ -627,7 +631,11 @@ void rt_char_secondary(KlyRuntime *rt) {
         memcpy(orig, m, sizeof(KlyMat4) * n);
         const KlyTransform *t = kly_get(rt->ecs, s->e, KlyTransform);
         KlyMat4 world = t ? kly_transform_matrix(*t) : kly_mat4_identity();
-        uint32_t moved = kly_char_secondary_step(s->sec, local, n, world, rt->dt);
+        /* contact IK first (feet held in the world), then the legs and hair */
+        uint32_t moved = 0;
+        KlyCharContacts *cn = kly_get_mut(rt->ecs, s->e, KlyCharContacts);
+        if (cn) moved |= kly_char_secondary_contacts(s->sec, cn, local, n, world);
+        moved |= kly_char_secondary_step(s->sec, local, n, world, rt->dt);
         /* the legs pressed together: their flattening corrective */
         float press[KLY_CHAR_LEGS_PRESS_COUNT];
         kly_char_secondary_press_weights(s->sec, press, KLY_CHAR_LEGS_PRESS_COUNT);
@@ -793,6 +801,7 @@ RtChar *rt_char_create(KlyRuntime *rt) {
     c->rt = rt;
     kly_char_register(rt->ecs);
     kly_char_materials_register(rt->ecs);
+    kly_char_contacts_register(rt->ecs);
     c->q_char = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyCharacter), KLY_ACCESS_READ, KLY_OPER_AND } } });
     c->q_asset = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyCharacterAsset), KLY_ACCESS_WRITE, KLY_OPER_AND } } });
     if (rt->save)
@@ -844,6 +853,7 @@ KlyRuntimeCharStats kly_runtime_char_stats(const KlyRuntime *rt) {
     st.bakes = rt->char_bakes->bakes;
     st.refined = rt->char_bakes->refined;
     st.in_place = rt->char_bakes->in_place;
+    st.creases = rt->char_bakes->creases;
     st.texture_uploads = rt->char_bakes->uploads;
     st.base_loaded = rt->char_bakes->base != NULL;
     st.base_generating = rt->char_bakes->generating;

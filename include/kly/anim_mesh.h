@@ -258,6 +258,13 @@ typedef struct KlyAnimMeshRevision {
     uint64_t all, rest, skin, morphs; /* each +1 per assign that changed it (all: anything) */
 } KlyAnimMeshRevision;
 KlyAnimMeshRevision kly_anim_mesh_revision(const KlyAnimMesh *m);
+/* Sparse in-place edit of rest positions (indices < vertex_count): the
+ * rest revision moves (a GPU instance uploads the rest again), the bounds
+ * grow to hold the new positions (they never shrink here) and the hash is
+ * that of the new contents (a mesh made with them has the same). False
+ * (nothing changed) for an index out of range. Not while another thread
+ * reads m. */
+bool kly_anim_mesh_set_positions(KlyAnimMesh *m, const uint32_t *indices, const KlyVec3 *positions, uint32_t count);
 
 /* Joint -> bone index for a skeleton (bound by name; missing bones -> 0).
  * Returns the number of joints that didn't resolve. */

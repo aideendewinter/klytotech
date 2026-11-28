@@ -156,6 +156,10 @@ KlySpline *kly_spline_read_kdl(const KlyKdlNode *n, uint64_t *guid, KlyStrBuf *e
 
 const KlySkeleton *kly_anim_library_skeleton(const KlyAnimLibrary *lib, uint64_t id);
 const KlyAnimMesh *kly_anim_library_mesh(const KlyAnimLibrary *lib, uint64_t id);
+/* Rest positions of the mesh under id edited in place
+ * (kly_anim_mesh_set_positions: no new generation). False without one. */
+bool kly_anim_library_set_mesh_positions(KlyAnimLibrary *lib, uint64_t id, const uint32_t *indices, const KlyVec3 *positions,
+                                         uint32_t count);
 const KlySpline *kly_anim_library_spline(const KlyAnimLibrary *lib, uint64_t id);
 /* Splines in the order they were first added (pickers), and the path of
  * the .kspline a spline was loaded from (relative to the loaded dir; NULL

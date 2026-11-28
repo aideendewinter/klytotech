@@ -1192,6 +1192,32 @@ KLY_TEST(character_anim_retarget_hands) {
                                                                    .contact_query = table_query, .contact_user = &rep3 },
                                        &air, &rep3));
     KLY_EXPECT_EQ_INT(rep3.hand_contact_samples, 0);
+    /* without a query: a slow gesture that turns the hand (a slow sweep in
+     * the air, the wrist as slow as the lean's) plants nothing; low speed
+     * alone (the hand's turn ignored) would plant it */
+    {
+        KlyClip g, gr;
+        kly_clip_init(&g, "gesture");
+        g.fps = 30;
+        for (int k = 0; k <= 15; ++k) {
+            float t = 0.1f * (float)k;
+            key_quat(&g, "bone:LeftArm.rot", t, kly_quat_axis_angle(kly_v3(0, 0, 1), -0.5f - 0.05f * t));
+            key_quat(&g, "bone:LeftForeArm.rot", t, kly_quat_axis_angle(kly_v3(0, 1, 0), -0.9f + 0.05f * t));
+            key_quat(&g, "bone:LeftHand.rot", t, kly_quat_axis_angle(kly_v3(1, 0, 0), 0.8f * t));
+        }
+        kly_clip_finish(&g);
+        KlyCharRetargetReport rg, rs;
+        KLY_REQUIRE(kly_char_retarget_clip(&g, &(KlyCharRetargetDesc){ .source = src, .target = dst, .hand_ik = true }, &gr, &rg));
+        kly_clip_free(&gr);
+        KLY_REQUIRE(kly_char_retarget_clip(&g, &(KlyCharRetargetDesc){ .source = src, .target = dst, .hand_ik = true, .contact_turn = 100.0f },
+                                           &gr, &rs));
+        fprintf(stderr, "    note: a slow gesture turning the hand: %u hand contact samples (by speed alone %u)\n", rg.hand_contact_samples,
+                rs.hand_contact_samples);
+        KLY_EXPECT_EQ_INT(rg.hand_contact_samples, 0);
+        KLY_EXPECT(rs.hand_contact_samples > 5);
+        kly_clip_free(&gr);
+        kly_clip_free(&g);
+    }
     /* a table under the source's hand: a smaller body (hips 11% lower) holds
      * its wrist on the table at the source's height above it, not scaled down */
     KlyBoneDesc tb2[4] = { tb[0], tb[1], tb[2], tb[3] };
@@ -1230,8 +1256,15 @@ KLY_TEST(character_anim_retarget_hands) {
     kly_fcurve_insert(cc, kly_keyframe_interp(1.0f, 1.0f, KLY_INTERP_CONSTANT, KLY_EASE_AUTO));
     kly_fcurve_insert(cc, kly_keyframe_interp(1.3f, 0.0f, KLY_INTERP_CONSTANT, KLY_EASE_AUTO));
     kly_clip_finish(&c2);
-    KLY_REQUIRE(kly_char_retarget_clip(&c2, &(KlyCharRetargetDesc){ .source = src, .target = dst, .hand_ik = true }, &chan, &rep2));
+    KLY_REQUIRE(kly_char_retarget_clip(&c2, &(KlyCharRetargetDesc){ .source = src, .target = dst, .hand_ik = true, .contact_channels = true }, &chan,
+                                       &rep2));
     KLY_EXPECT(rep2.hand_contact_samples >= 9 && rep2.hand_contact_samples <= 11);
+    /* the contacts as KlyCharContacts channels (contact IK at play time) */
+    int32_t cch = kly_clip_find_channel(&chan, "KlyCharContacts.left_hand", 0);
+    KLY_REQUIRE(cch >= 0);
+    KLY_EXPECT(kly_fcurve_eval(&chan.channels.data[cch].curve, 1.1f) > 0.99f);
+    KLY_EXPECT(kly_fcurve_eval(&chan.channels.data[cch].curve, 0.5f) < 0.01f);
+    KLY_EXPECT(kly_clip_find_channel(&chan, "KlyCharContacts.left_foot", 0) < 0);
     float src_move = 0, held = 0;
     sample_models(&c2, src, 1.0f, ms);
     sample_models(&chan, dst, 1.0f, m2);
@@ -1822,7 +1855,15 @@ static void hair_settle(const KlyCharBake *b, const KlyCharBake *ref, bool unwei
         kly_char_secondary_step(sec, mm, nb, kly_mat4_identity(), 1.0f / 60.0f);
     }
     out->inside = 0;
-    for (uint32_t j = 0; j < nb && j < KLY_CHAR_JOINT_MAX; ++j) out->p[j] = p_of(mm[j]);
+    /* each joint where its skinning puts its rest (the live shapes' deltas
+     * blended in: the rest the bones turn from and the strand vertices are
+     * skinned with) */
+    for (uint32_t j = 0; j < nb && j < KLY_CHAR_JOINT_MAX; ++j) {
+        KlyVec3 q = b->joints_desc[j].position;
+        for (uint32_t m = 0; !unweighted && m < b->morph_count; ++m)
+            if (b->morphs[m].joint_deltas) q = kly_v3_add(q, kly_v3_scale(b->morphs[m].joint_deltas[j], b->morphs[m].weight));
+        out->p[j] = kly_mat4_mul_point(kly_mat4_mul(mm[j], b->joints_desc[j].inverse_bind), q);
+    }
     /* against the re-bake's body: its colliders at rest */
     KlySkeleton *rs = kly_char_bake_skeleton(ref);
     KlyMat4 *rr = kly_alloc(sizeof(KlyMat4) * kly_skeleton_bone_count(rs));
@@ -1879,6 +1920,193 @@ static float strands_off(const KlyCharBake *b, const HairRest *x, const HairRest
             off = fmaxf(off, kly_v3_dist(x->p[j], y->p[j]));
         }
     return off;
+}
+
+/* Contact IK at play time (KlyCharContacts): a held foot stays where it
+ * was in the world while the entity moves under it and the pose swings the
+ * leg; a limb at weight 0 follows the pose; the weight's fall lets go.
+ * Deterministic: the same ticks give the same bits. And the retargeter
+ * writes the contacts as the component's channels. */
+KLY_TEST(character_contact_ik_at_play_time) {
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.hair.style = KLY_CHAR_HAIR_BALD;
+    KlyCharBaker *bk = bake(&c);
+    const KlyCharBake *b = kly_char_baker_result(bk);
+    KlySkeleton *s = kly_char_bake_skeleton(b);
+    uint32_t nb = kly_skeleton_bone_count(s);
+    KlyMat4 *rest = kly_alloc(sizeof(KlyMat4) * nb), *mm = kly_alloc(sizeof(KlyMat4) * nb), *m2 = kly_alloc(sizeof(KlyMat4) * nb);
+    posed_models(s, NULL, 0, rest);
+    KlyCharSecondary *sec = kly_char_secondary_create(b, KLY_CHAR_REST_IDENTITY, &(KlyCharSecondaryDesc){ .no_hair = true, .no_legs = true });
+    int32_t lf = kly_skeleton_find(s, "LeftFoot"), rf = kly_skeleton_find(s, "RightFoot"), lt = kly_skeleton_find(s, "LeftToeBase");
+    int32_t lu = kly_skeleton_find(s, "LeftUpLeg"), ll = kly_skeleton_find(s, "LeftLeg");
+    KLY_REQUIRE(lf >= 0 && rf >= 0 && lt >= 0 && lu >= 0 && ll >= 0);
+    /* a bent knee (a crouch), so the held ankle stays in reach */
+    static const BoneTurn crouch[2] = { { "LeftUpLeg", { 1, 0, 0 }, -0.5f }, { "LeftLeg", { 1, 0, 0 }, 0.9f } };
+    posed_models(s, crouch, 2, rest);
+    float worst = 0, follow = 1e9f, toe = 0;
+    uint64_t h[2] = { 0, 0 };
+    for (int run = 0; run < 2; ++run) {
+        KlyCharContacts cn = { 0 };
+        cn.left_foot = 1.0f;
+        KlyVec3 at0 = { 0 }, toe_rel0 = { 0 };
+        for (int tick = 0; tick < 30; ++tick) {
+            /* the entity slides and turns; the pose swings the left thigh */
+            float t = (float)tick / 30.0f;
+            KlyMat4 world = kly_mat4_trs(kly_v3(0.05f * t, 0, 0.03f * t), kly_quat_axis_angle(kly_v3(0, 1, 0), 0.1f * t), kly_v3(1, 1, 1));
+            KlyQuat sw = kly_quat_axis_angle(kly_v3(1, 0, 0), 0.15f * t);
+            memcpy(mm, rest, sizeof(KlyMat4) * nb);
+            /* the swing about the hip, everything below it following */
+            KlyVec3 hip = kly_v3(mm[lu].m[12], mm[lu].m[13], mm[lu].m[14]);
+            KlyMat4 r = kly_mat4_mul(kly_mat4_translate(hip), kly_mat4_mul(kly_mat4_from_quat(sw), kly_mat4_translate(kly_v3_neg(hip))));
+            for (uint32_t j = 0; j < nb; ++j)
+                if (j == (uint32_t)lu || kly_skeleton_is_descendant(s, j, (uint32_t)lu)) mm[j] = kly_mat4_mul(r, mm[j]);
+            memcpy(m2, mm, sizeof(KlyMat4) * nb);
+            uint32_t moved = kly_char_secondary_contacts(sec, &cn, mm, nb, world);
+            KlyVec3 at = kly_mat4_mul_point(world, kly_v3(mm[lf].m[12], mm[lf].m[13], mm[lf].m[14]));
+            /* the toes in the foot's frame: as the pose had them */
+            KlyVec3 toe_rel = kly_mat4_mul_point(kly_mat4_inverse(mm[lf]), kly_v3(mm[lt].m[12], mm[lt].m[13], mm[lt].m[14]));
+            toe_rel0 = kly_mat4_mul_point(kly_mat4_inverse(m2[lf]), kly_v3(m2[lt].m[12], m2[lt].m[13], m2[lt].m[14]));
+            if (!tick) at0 = at;
+            else {
+                KLY_EXPECT(moved == KLY_CHAR_SECONDARY_CONTACTS);
+                worst = fmaxf(worst, kly_v3_dist(at, at0));
+                toe = fmaxf(toe, kly_v3_dist(toe_rel, toe_rel0));
+            }
+            /* the other foot as the pose has it */
+            follow = fminf(follow, -kly_v3_dist(kly_v3(mm[rf].m[12], mm[rf].m[13], mm[rf].m[14]), kly_v3(m2[rf].m[12], m2[rf].m[13], m2[rf].m[14])));
+            h[run] = kly_hash_bytes(mm, sizeof(KlyMat4) * nb, h[run]);
+        }
+        /* let go */
+        cn.left_foot = 0;
+        memcpy(mm, rest, sizeof(KlyMat4) * nb);
+        KLY_EXPECT_EQ_INT(kly_char_secondary_contacts(sec, &cn, mm, nb, kly_mat4_identity()), 0);
+        KLY_EXPECT_EQ_INT(cn.holding, 0);
+    }
+    fprintf(stderr, "    note: contact IK at play time: held ankle %.3f mm from its place while the entity moves 6 cm and turns; toes ride along (%.4f mm)\n",
+            (double)worst * 1e3, (double)toe * 1e3);
+    KLY_EXPECT(worst < 1e-4f);
+    KLY_EXPECT(toe < 1e-4f);
+    KLY_EXPECT(-follow < 1e-7f);
+    KLY_EXPECT(h[0] == h[1]);
+    kly_char_secondary_destroy(sec);
+    kly_free(rest);
+    kly_free(mm);
+    kly_free(m2);
+    kly_skeleton_destroy(s);
+    kly_char_baker_destroy(bk);
+    kly_char_fini(&c);
+}
+
+/* Pairs of live shapes that move the hair most (several push the same
+ * strand off the same capsule: the neck, shoulders, upper back): the
+ * shapes' rig deltas are each shape's own push, summed; the secondary
+ * pushes the blended styled shape out of the blended colliders again (as
+ * a bake pushes its guides), so the hair settles where a re-bake's does.
+ * Each pair at full weights and at full and half. */
+KLY_TEST(character_hair_follows_live_shape_pairs) {
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.hair.style = KLY_CHAR_HAIR_LONG;
+    c.hair.length = 1.0f;
+    c.live_morphs = true;
+    KlyCharBaker *bk = bake(&c);
+    const KlyCharBake *b = kly_char_baker_result(bk);
+    /* the shapes whose rig deltas are largest (one per parameter) */
+    enum { TOP = 6 };
+    int32_t top[TOP];
+    float big[TOP];
+    for (int i = 0; i < TOP; ++i) top[i] = -1, big[i] = 0;
+    for (uint32_t m = 0; m < b->morph_count; ++m) {
+        const KlyCharMorph *mo = &b->morphs[m];
+        if (mo->kind != KLY_CHAR_MORPH_SHAPE || !mo->joint_deltas || mo->param < 0) continue;
+        float mx = 0;
+        for (uint32_t j = b->strand_count ? b->strands[0].first_joint : b->joint_count; j < b->joint_count; ++j)
+            mx = fmaxf(mx, kly_v3_len(mo->joint_deltas[j]));
+        bool dup = false;
+        for (int i = 0; i < TOP; ++i) dup = dup || (top[i] >= 0 && b->morphs[top[i]].param == mo->param);
+        if (dup) continue;
+        for (int i = 0; i < TOP; ++i)
+            if (mx > big[i]) {
+                for (int k = TOP - 1; k > i; --k) top[k] = top[k - 1], big[k] = big[k - 1];
+                top[i] = (int32_t)m, big[i] = mx;
+                break;
+            }
+    }
+    float worst = 0, sum = 0, worst_rest = 0, worst_col = 0;
+    uint32_t n = 0;
+    for (int i = 0; i < TOP; ++i)
+        for (int k = i + 1; k < TOP; ++k)
+            for (int half = 0; half < 2; ++half) {
+                if (top[i] < 0 || top[k] < 0) continue;
+                KlyCharacter v;
+                kly_char_init(&v);
+                kly_char_copy(&v, &c);
+                int32_t idx[2] = { top[i], top[k] };
+                for (int q = 0; q < 2; ++q) {
+                    const KlyCharMorph *mo = &b->morphs[idx[q]];
+                    char pname[64];
+                    size_t len = strlen(mo->name);
+                    snprintf(pname, sizeof pname, "%.*s", (int)(len ? len - 1 : 0), mo->name);
+                    int32_t pidx = kly_char_param_find(pname);
+                    KLY_REQUIRE(pidx >= 0);
+                    const KlyCharParamInfo *pi = kly_char_param_info((uint32_t)pidx);
+                    bool up = len && mo->name[len - 1] == '+';
+                    float f = q == 1 && half ? 0.5f : 1.0f;
+                    float val = pi->def + f * ((up ? pi->max : pi->min) - pi->def);
+                    KlyCharGates gt = kly_char_gates_default();
+                    gt.young_ages = true;
+                    kly_char_set(&v, (uint32_t)pidx, val, &gt);
+                }
+                KlyCharBakeOptions o = { .gates = kly_char_gates_default(), .no_textures = true };
+                o.gates.young_ages = true;
+                KLY_EXPECT_EQ_INT(kly_char_baker_update(bk, &v, &o) & ~(uint32_t)KLY_CHAR_DIRTY_CREASES, KLY_CHAR_DIRTY_MORPH_WEIGHTS);
+                v.live_morphs = false;
+                KlyCharBaker *rk = bake(&v);
+                const KlyCharBake *r = kly_char_baker_result(rk);
+                const KlyCharBake *l = kly_char_baker_result(bk);
+                KLY_REQUIRE(r->joint_count == l->joint_count);
+                HairRest *live = kly_alloc(sizeof(HairRest)), *re = kly_alloc(sizeof(HairRest));
+                hair_settle(l, r, false, live);
+                hair_settle(r, r, false, re);
+                float off = strands_off(l, live, re);
+                /* the summed rest (each shape's own push) against the re-bake's */
+                float rest = 0;
+                for (uint32_t j = l->strand_count ? l->strands[0].first_joint : l->joint_count; j < l->joint_count; ++j) {
+                    KlyVec3 q = l->joints_desc[j].position;
+                    for (uint32_t m = 0; m < l->morph_count; ++m)
+                        if (l->morphs[m].joint_deltas) q = kly_v3_add(q, kly_v3_scale(l->morphs[m].joint_deltas[j], l->morphs[m].weight));
+                    rest = fmaxf(rest, kly_v3_dist(q, r->joints_desc[j].position));
+                }
+                /* and the colliders, blended */
+                float col = 0;
+                for (uint32_t ci = 0; ci < l->collider_count; ++ci) {
+                    KlyCharCollider q = l->colliders[ci];
+                    for (uint32_t m = 0; m < l->morph_count; ++m)
+                        if (l->morphs[m].collider_deltas) {
+                            const KlyCharCollider *d = &l->morphs[m].collider_deltas[ci];
+                            float w = l->morphs[m].weight;
+                            q.a = kly_v3_add(q.a, kly_v3_scale(d->a, w)), q.b = kly_v3_add(q.b, kly_v3_scale(d->b, w));
+                            q.ra += d->ra * w, q.rb += d->rb * w;
+                        }
+                    const KlyCharCollider *rc = &r->colliders[ci];
+                    col = fmaxf(col, fmaxf(fmaxf(kly_v3_dist(q.a, rc->a), kly_v3_dist(q.b, rc->b)), fmaxf(fabsf(q.ra - rc->ra), fabsf(q.rb - rc->rb))));
+                }
+                worst_col = fmaxf(worst_col, col);
+                worst = fmaxf(worst, off), worst_rest = fmaxf(worst_rest, rest), sum += off, n++;
+                kly_free(live);
+                kly_free(re);
+                kly_char_baker_destroy(rk);
+                kly_char_fini(&v);
+            }
+    fprintf(stderr,
+            "    note: %u pairs of the hair's %d strongest live shapes: settled hair at most %.2f mm from a re-bake's (mean %.2f); "
+            "the summed rest of the strand rig at most %.2f mm from the re-bake's, the blended colliders %.2f mm\n",
+            n, TOP, (double)worst * 1e3, (double)(n ? sum / (float)n : 0) * 1e3, (double)worst_rest * 1e3, (double)worst_col * 1e3);
+    KLY_EXPECT(n >= 20);
+    KLY_EXPECT(worst < 1e-3f);
+    kly_char_baker_destroy(bk);
+    kly_char_fini(&c);
 }
 
 KLY_TEST(character_hair_follows_live_shapes) {

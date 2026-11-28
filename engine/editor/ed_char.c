@@ -76,6 +76,7 @@ typedef struct EdCharView {
     uint8_t rest;          /* KlyCharRest of skel and mesh */
     uint8_t mesh_rest;     /* the rest the mesh (and its GPU instance) was made for */
     uint32_t in_place;     /* re-bakes assigned to the existing mesh (statistics, tests) */
+    uint32_t creases;      /* weight edits that re-pushed garments in creases (statistics, tests) */
 } EdCharView;
 
 struct EdChar {
@@ -386,8 +387,13 @@ static EdCharView *view_update(KlyEditor *ed, KlyEntity e) {
         v->bake_ms = (double)(t1 - t0) / 1e6, v->mesh_ms = 0;
         KlyCharRest rest = ch->aligned_rest ? KLY_CHAR_REST_BONE_ALIGNED : KLY_CHAR_REST_IDENTITY;
         v->rest = (uint8_t)rest;
-        if (!v->mesh || (dirty & ~(uint32_t)KLY_CHAR_DIRTY_MORPH_WEIGHTS) || h != v->hash) {
-            if (!v->mesh || (dirty & ~(uint32_t)KLY_CHAR_DIRTY_MORPH_WEIGHTS)) {
+        const uint32_t weights_only = KLY_CHAR_DIRTY_MORPH_WEIGHTS | KLY_CHAR_DIRTY_CREASES;
+        /* a weight edit: the garments in creases where a re-bake puts them
+         * (the mesh's rest positions in place) */
+        if (v->mesh && !(dirty & ~weights_only) && (dirty & KLY_CHAR_DIRTY_CREASES) && kly_char_bake_apply_creases(b, v->mesh))
+            v->creases++;
+        if (!v->mesh || (dirty & ~weights_only) || h != v->hash) {
+            if (!v->mesh || (dirty & ~weights_only)) {
                 /* the same topology (a slider, a landed refinement): the mesh
                  * is re-baked in place and its GPU instance uploads only what
                  * changed; else a new mesh (and instance) */
