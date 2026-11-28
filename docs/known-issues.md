@@ -215,9 +215,11 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   from its centre); pairs across regions (a brow
   with a lid, a cheek with the lips) still sum linearly, and between the
   half, quarter and full nodes a pair's correction interpolates. The 97
-  pair correctives carry no normal deltas (positions only) and still add
-  about half a millisecond to a single-threaded skeletal re-bake (every
-  morph is remade when the body changes). ARKit's
+  pair correctives carry no normal deltas (positions only) and still make
+  skeletal and face-slider re-bakes slower: about 0.8-1.2 ms on one thread
+  and 0.2-1 ms on four workers (`character_bake_timings`, ReleaseFast;
+  every morph is remade when the body changes), which pushes the
+  single-threaded t-shirt and skirt sliders past the 8 ms goal. ARKit's
   mouthClose is only guarded with jawOpen, up to jawOpen's weight. The
   action-unit masks are procedural (the ellipsoid's falloff where the skin
   between is smooth, a geodesic one where it goes round a gap or fold), not
