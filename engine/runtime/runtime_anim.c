@@ -17,7 +17,7 @@
 
 typedef struct RtSkin {
     KlyEntity e;
-    uint64_t mesh_id, mesh_hash, mat_rev;
+    uint64_t mesh_id, mesh_hash, mesh_serial, mat_rev;
     uint64_t material; /* KlySkinnedMesh.material the instance was made with */
     const KlyAnimMesh *mesh;
     KlySkinInstance *inst;
@@ -667,7 +667,14 @@ void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
             const RtMeshMats *given = mesh_mats_of(a, sm[i].mesh);
             uint64_t rev = given ? given->rev : 0;
             /* a new mesh under the id (re-import, re-bake) or new materials */
-            if (s && (s->mesh_id != sm[i].mesh || s->mesh != mesh || s->mesh_hash != kly_anim_mesh_hash(mesh) || s->mat_rev != rev ||
+            /* (re-baked in place, kly_anim_mesh_assign: the instance uploads what
+             * changed itself; a headless copy is made again) */
+            uint64_t serial = kly_anim_mesh_revision(mesh).serial;
+            if (s && s->mesh_serial == serial && s->mesh_hash != kly_anim_mesh_hash(mesh)) {
+                skin_release(g, s, false);
+                s->mesh_hash = kly_anim_mesh_hash(mesh);
+            }
+            if (s && (s->mesh_id != sm[i].mesh || s->mesh_serial != serial || s->mat_rev != rev ||
                       s->material != sm[i].material))
                 skin_release(g, s, true);
             if (!s) {
@@ -679,6 +686,7 @@ void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
                 s->material = sm[i].material;
                 s->mesh_id = sm[i].mesh;
                 s->mesh = mesh;
+                s->mesh_serial = serial;
                 s->mesh_hash = kly_anim_mesh_hash(mesh);
                 s->mat_rev = rev;
                 if (!s->inst) continue;

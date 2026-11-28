@@ -29,7 +29,14 @@ struct KlySkinInstance {
     KlyAabb bounds;
     bool dirty, first;
     bool due;                  /* skinned by this kly_skin_gpu_execute */
+    /* the mesh's contents uploaded (kly_anim_mesh_assign re-bakes it in
+     * place: the parts that changed go up again with the next execute) */
+    KlyAnimMeshRevision rev;
+    uint64_t entries_size, weights_size; /* bytes the buffers hold */
+    uint8_t stale;             /* SKIN_STALE_* */
 };
+
+enum { SKIN_STALE_REST = 1u << 0, SKIN_STALE_SKIN = 1u << 1, SKIN_STALE_MORPHS = 1u << 2 };
 
 struct KlySkinGpu {
     KlyRenderer *r;
@@ -37,6 +44,7 @@ struct KlySkinGpu {
     KlyPipeline pipeline;
     KlyVec(KlySkinInstance *) instances;
     KlyVec(uint8_t) scratch;
+    uint64_t uploaded_bytes;   /* re-baked contents uploaded (statistics) */
 };
 
 KlySkinGpu *kly_skin_gpu_create(KlyRenderer *r) {
@@ -66,6 +74,20 @@ static KlyBuffer storage(KlyRhi *rhi, const void *data, uint64_t size, const cha
     KlyBuffer b = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = size ? size : 16, .usage = KLY_BUFFER_STORAGE, .name = name });
     if (b.id && data && size) kly_rhi_upload_buffer_now(rhi, b, 0, data, size);
     return b;
+}
+
+/* The rest vertices as the skinning shader reads them (12 floats each). */
+static float *rest_floats(const KlyAnimMesh *mesh, uint32_t vc) {
+    KlyMeshData geo = kly_anim_mesh_geometry(mesh);
+    float *rest = KLY_NEW_ARRAY(float, (size_t)vc * 12);
+    for (uint32_t v = 0; v < vc; v++) {
+        float *d = rest + (size_t)v * 12;
+        memcpy(d, &geo.positions[v], 12);
+        memcpy(d + 3, &geo.normals[v], 12);
+        memcpy(d + 6, &geo.tangents[v], 16);
+        memcpy(d + 10, &geo.uvs[v], 8);
+    }
+    return rest;
 }
 
 KlySkinInstance *kly_skin_instance_create(KlySkinGpu *g, const KlyAnimMesh *mesh, const KlyMaterialDesc *materials,
@@ -105,14 +127,7 @@ KlySkinInstance *kly_skin_instance_create(KlySkinGpu *g, const KlyAnimMesh *mesh
     memcpy(in->clusters, batch.clusters, sizeof(KlyGpuCluster) * batch.cluster_count);
     kly_zone_batch_free(&batch);
 
-    float *rest = KLY_NEW_ARRAY(float, (size_t)in->vertex_count * 12);
-    for (uint32_t v = 0; v < in->vertex_count; v++) {
-        float *d = rest + (size_t)v * 12;
-        memcpy(d, &geo.positions[v], 12);
-        memcpy(d + 3, &geo.normals[v], 12);
-        memcpy(d + 6, &geo.tangents[v], 16);
-        memcpy(d + 10, &geo.uvs[v], 8);
-    }
+    float *rest = rest_floats(mesh, in->vertex_count);
     in->rest = storage(g->rhi, rest, sizeof(float) * 12 * in->vertex_count, "skin rest");
     kly_free(rest);
     const KlyVertexSkin *sk = kly_anim_mesh_skin(mesh);
@@ -121,9 +136,11 @@ KlySkinInstance *kly_skin_instance_create(KlySkinGpu *g, const KlyAnimMesh *mesh
     if (sk2) in->skin2 = storage(g->rhi, sk2, sizeof(KlyVertexSkin) * in->vertex_count, "skin weights 5-8");
     const uint32_t *off = kly_anim_mesh_morph_offsets(mesh);
     in->offsets = storage(g->rhi, off, sizeof(uint32_t) * (in->vertex_count + 1), "skin morph offsets");
-    in->entries = storage(g->rhi, kly_anim_mesh_morph_entries(mesh), sizeof(KlyMorphEntry) * off[in->vertex_count],
-                          "skin morph entries");
-    in->weights = storage(g->rhi, NULL, sizeof(float) * (in->morph_count ? in->morph_count : 1), "skin morph weights");
+    in->entries_size = sizeof(KlyMorphEntry) * off[in->vertex_count];
+    in->entries = storage(g->rhi, kly_anim_mesh_morph_entries(mesh), in->entries_size, "skin morph entries");
+    in->weights_size = sizeof(float) * (in->morph_count ? in->morph_count : 1);
+    in->weights = storage(g->rhi, NULL, in->weights_size, "skin morph weights");
+    in->rev = kly_anim_mesh_revision(mesh);
     in->palette = storage(g->rhi, NULL, sizeof(KlyMat4) * in->joint_count, "skin palette");
     /* the renderer's motion-vector hook: float4 per vertex, read by the velocity pass */
     in->prev = kly_renderer_zone_prev_positions(in->zone);
@@ -155,7 +172,26 @@ void kly_skin_instance_destroy(KlySkinGpu *g, KlySkinInstance *in) {
     kly_free(in);
 }
 
+/* The mesh was re-baked in place since its last upload: what to upload
+ * again (the next execute), and the weights resized to its targets. */
+static void notice_rebake(KlySkinInstance *in) {
+    KlyAnimMeshRevision r = kly_anim_mesh_revision(in->mesh);
+    if (r.all == in->rev.all) return;
+    if (r.rest != in->rev.rest) in->stale |= SKIN_STALE_REST;
+    if (r.skin != in->rev.skin) in->stale |= SKIN_STALE_SKIN;
+    if (r.morphs != in->rev.morphs) in->stale |= SKIN_STALE_MORPHS;
+    in->rev = r;
+    uint32_t mc = kly_anim_mesh_morph_count(in->mesh);
+    if (mc != in->morph_count) {
+        in->morph_count = mc;
+        in->w = (float *)kly_realloc(in->w, sizeof(float) * (mc ? mc : 1));
+        for (uint32_t t = 0; t < mc; t++) in->w[t] = kly_anim_mesh_morph(in->mesh, t)->default_weight;
+    }
+    in->dirty = true;
+}
+
 void kly_skin_instance_update(KlySkinInstance *in, const KlyMat4 *palette, const float *weights) {
+    notice_rebake(in);
     if (palette) memcpy(in->pal, palette, sizeof(KlyMat4) * in->joint_count);
     kly_anim_mesh_resolve_weights(in->mesh, weights, in->w); /* clamped; driven (corrective) targets from their drivers */
     in->bounds = kly_anim_deformed_bounds(in->mesh, in->w, in->pal);
@@ -185,6 +221,7 @@ KlyBuffer kly_skin_instance_vertices(const KlySkinInstance *in) { return in->zb.
 KlyBuffer kly_skin_instance_prev_positions(const KlySkinInstance *in) { return in->prev; }
 uint32_t kly_skin_instance_vertex_count(const KlySkinInstance *in) { return in->vertex_count; }
 KlyAabb kly_skin_instance_bounds(const KlySkinInstance *in) { return in->bounds; }
+uint64_t kly_skin_gpu_rebake_bytes(const KlySkinGpu *g) { return g ? g->uploaded_bytes : 0; }
 
 /* Every cluster gets the whole deformed bounds and no back-face cone. */
 static void cluster_bounds(KlySkinInstance *in) {
@@ -206,10 +243,22 @@ static void cluster_bounds(KlySkinInstance *in) {
  * async upload still copying would race the skinning writes). */
 static bool skin_due(const KlySkinInstance *in) { return in->dirty && kly_renderer_zone_resident(in->zone); }
 
+/* A buffer of at least `size` bytes for re-baked contents: the same one
+ * when it fits, else a new one (the old one is destroyed once the GPU is
+ * done with it). */
+static void fit_buffer(KlySkinGpu *g, KlyBuffer *b, uint64_t *have, uint64_t size, const char *name) {
+    if (size <= *have && b->id) return;
+    if (b->id) kly_rhi_buffer_destroy(g->rhi, *b);
+    *have = size ? size : 16;
+    *b = kly_rhi_buffer_create(g->rhi, &(KlyBufferDesc){ .size = *have, .usage = KLY_BUFFER_STORAGE, .name = name });
+}
+
 uint32_t kly_skin_gpu_execute(KlySkinGpu *g) {
     uint32_t n = 0;
     for (uint32_t i = 0; i < g->instances.len; i++) {
         KlySkinInstance *in = g->instances.data[i];
+        /* (kly_skin_instance_update noticed a re-bake: an instance not
+         * updated since may outlive its mesh until its owner drops it) */
         in->due = skin_due(in);
         n += in->due;
     }
@@ -217,6 +266,62 @@ uint32_t kly_skin_gpu_execute(KlySkinGpu *g) {
     KlyCmd *cmd = kly_rhi_cmd_begin(g->rhi, KLY_QUEUE_GRAPHICS);
     kly_cmd_begin_label(cmd, "skinning");
     KlyVec(KlyBarrier) bar = { 0 };
+    /* 0. re-baked meshes: the parts that changed (buffers that must grow are
+     * new ones); the rest stays on the GPU */
+    for (uint32_t i = 0; i < g->instances.len; i++) {
+        KlySkinInstance *in = g->instances.data[i];
+        if (!in->due || !in->stale) continue;
+        if (in->stale & SKIN_STALE_MORPHS) {
+            const uint32_t *off = kly_anim_mesh_morph_offsets(in->mesh);
+            uint64_t es = sizeof(KlyMorphEntry) * off[in->vertex_count];
+            fit_buffer(g, &in->entries, &in->entries_size, es, "skin morph entries");
+            fit_buffer(g, &in->weights, &in->weights_size, sizeof(float) * (in->morph_count ? in->morph_count : 1), "skin morph weights");
+            kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->offsets, READS, KLY_RHI_ACCESS_TRANSFER_WRITE, true }));
+            kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->entries, READS, KLY_RHI_ACCESS_TRANSFER_WRITE, true }));
+        }
+        if (in->stale & SKIN_STALE_REST) kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->rest, READS, KLY_RHI_ACCESS_TRANSFER_WRITE, true }));
+        if ((in->stale & SKIN_STALE_SKIN) && in->skin.id)
+            kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->skin, READS, KLY_RHI_ACCESS_TRANSFER_WRITE, true }));
+        if ((in->stale & SKIN_STALE_SKIN) && in->skin2.id)
+            kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->skin2, READS, KLY_RHI_ACCESS_TRANSFER_WRITE, true }));
+    }
+    if (bar.len) {
+        kly_cmd_barriers(cmd, bar.data, bar.len);
+        kly_vec_clear(&bar);
+        for (uint32_t i = 0; i < g->instances.len; i++) {
+            KlySkinInstance *in = g->instances.data[i];
+            if (!in->due || !in->stale) continue;
+            const KlyAnimMesh *mesh = in->mesh;
+            if (in->stale & SKIN_STALE_REST) {
+                float *rest = rest_floats(mesh, in->vertex_count);
+                kly_cmd_upload_buffer(cmd, in->rest, 0, rest, sizeof(float) * 12 * in->vertex_count);
+                kly_free(rest);
+                kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->rest, KLY_RHI_ACCESS_TRANSFER_WRITE, READS, false }));
+            }
+            if (in->stale & SKIN_STALE_SKIN) {
+                if (in->skin.id) kly_cmd_upload_buffer(cmd, in->skin, 0, kly_anim_mesh_skin(mesh), sizeof(KlyVertexSkin) * in->vertex_count);
+                if (in->skin2.id) kly_cmd_upload_buffer(cmd, in->skin2, 0, kly_anim_mesh_skin2(mesh), sizeof(KlyVertexSkin) * in->vertex_count);
+                if (in->skin.id) kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->skin, KLY_RHI_ACCESS_TRANSFER_WRITE, READS, false }));
+                if (in->skin2.id) kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->skin2, KLY_RHI_ACCESS_TRANSFER_WRITE, READS, false }));
+            }
+            if (in->stale & SKIN_STALE_MORPHS) {
+                const uint32_t *off = kly_anim_mesh_morph_offsets(mesh);
+                kly_cmd_upload_buffer(cmd, in->offsets, 0, off, sizeof(uint32_t) * (in->vertex_count + 1));
+                if (off[in->vertex_count])
+                    kly_cmd_upload_buffer(cmd, in->entries, 0, kly_anim_mesh_morph_entries(mesh), sizeof(KlyMorphEntry) * off[in->vertex_count]);
+                kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->offsets, KLY_RHI_ACCESS_TRANSFER_WRITE, READS, false }));
+                kly_vec_push(&bar, ((KlyBarrier){ { 0 }, in->entries, KLY_RHI_ACCESS_TRANSFER_WRITE, READS, false }));
+            }
+            g->uploaded_bytes += (in->stale & SKIN_STALE_REST ? sizeof(float) * 12 * in->vertex_count : 0) +
+                                 (in->stale & SKIN_STALE_SKIN ? sizeof(KlyVertexSkin) * in->vertex_count * (in->skin2.id ? 2 : 1) : 0) +
+                                 (in->stale & SKIN_STALE_MORPHS ? sizeof(uint32_t) * (in->vertex_count + 1) +
+                                                                      sizeof(KlyMorphEntry) * kly_anim_mesh_morph_offsets(mesh)[in->vertex_count]
+                                                                : 0);
+            in->stale = 0;
+        }
+        kly_cmd_barriers(cmd, bar.data, bar.len);
+        kly_vec_clear(&bar);
+    }
     /* 1. uploads: palette, weights, cluster bounds */
     for (uint32_t i = 0; i < g->instances.len; i++) {
         KlySkinInstance *in = g->instances.data[i];

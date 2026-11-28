@@ -2,6 +2,7 @@
  * the small rotation math the animation modules share (see anim_mesh.h). */
 #include "anim_internal.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 
 #include <math.h>
@@ -347,6 +348,7 @@ struct KlyAnimMesh {
     uint32_t *morph_offsets;   /* vertex_count + 1 */
     KlyMorphEntry *morph_entries;
     uint64_t hash;
+    KlyAnimMeshRevision rev;   /* kly_anim_mesh_assign */
 };
 
 uint64_t kly_anim_mesh_id(uint64_t model_guid, uint32_t mesh_index) {
@@ -375,6 +377,52 @@ static void dense_from(const KlyMorphTargetDesc *d, uint32_t vc, KlyVec3 *dp, Kl
         if (d->normals) dn[v] = d->normals[i];
         if (d->tangents) dt[v] = d->tangents[i];
     }
+}
+
+/* A sparse target with ascending indices, relative to the basis and
+ * without a vertex group: its entries are taken as they are (the dense
+ * path below gives the same, at the cost of the whole vertex range). */
+static bool sparse_plain(const KlyMorphTargetDesc *d) {
+    if (!d->indices || d->relative_to >= 0 || d->vertex_weights) return false;
+    for (uint32_t i = 1; i < d->count; i++)
+        if (d->indices[i] <= d->indices[i - 1]) return false;
+    return true;
+}
+
+static void target_head(KlyMorphTarget *mt, const KlyMorphTargetDesc *d) {
+    mt->name = kly_intern_c(d->name);
+    mt->slider_min = d->slider_min, mt->slider_max = d->slider_max;
+    if (mt->slider_min == 0 && mt->slider_max == 0) mt->slider_max = 1.0f;
+    mt->default_weight = d->default_weight;
+    mt->relative_to = d->relative_to;
+    mt->driver_count = d->driver_count;
+    for (uint32_t k = 0; k < d->driver_count; k++) mt->drivers[k] = d->drivers[k];
+}
+
+static void sparse_target(KlyMorphTarget *mt, const KlyMorphTargetDesc *d, uint32_t *counts) {
+    bool has_n = d->normals != NULL, has_t = d->tangents != NULL;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < d->count; i++)
+        if (kly_v3_len2(d->positions[i]) > 0 || (has_n && kly_v3_len2(d->normals[i]) > 0) || (has_t && kly_v3_len2(d->tangents[i]) > 0)) n++;
+    target_head(mt, d);
+    mt->count = n;
+    uint32_t *idx = KLY_NEW_ARRAY(uint32_t, n ? n : 1);
+    KlyVec3 *op = KLY_NEW_ARRAY(KlyVec3, n ? n : 1);
+    KlyVec3 *on = has_n ? KLY_NEW_ARRAY(KlyVec3, n ? n : 1) : NULL;
+    KlyVec3 *ot = has_t ? KLY_NEW_ARRAY(KlyVec3, n ? n : 1) : NULL;
+    n = 0;
+    for (uint32_t i = 0; i < d->count; i++) {
+        KlyVec3 p = d->positions[i], nn = has_n ? d->normals[i] : kly_v3(0, 0, 0), tt = has_t ? d->tangents[i] : kly_v3(0, 0, 0);
+        if (!(kly_v3_len2(p) > 0 || (has_n && kly_v3_len2(nn) > 0) || (has_t && kly_v3_len2(tt) > 0))) continue;
+        idx[n] = d->indices[i];
+        op[n] = p;
+        if (on) on[n] = nn;
+        if (ot) ot[n] = tt;
+        mt->max_offset = fmaxf(mt->max_offset, kly_v3_len(p));
+        counts[d->indices[i]]++;
+        n++;
+    }
+    mt->indices = idx, mt->positions = op, mt->normals = on, mt->tangents = ot;
 }
 
 void kly_anim_mesh_destroy(KlyAnimMesh *m) {
@@ -470,6 +518,8 @@ KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc) {
     }
 
     KlyAnimMesh *m = KLY_NEW(KlyAnimMesh);
+    static _Atomic uint64_t serials;
+    m->rev.serial = atomic_fetch_add(&serials, 1) + 1;
     m->name = kly_strdup(desc->name ? desc->name : "");
     m->id = desc->id;
     m->vertex_count = vc;
@@ -545,6 +595,10 @@ KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc) {
     uint32_t *counts = KLY_NEW_ARRAY(uint32_t, vc + 1);
     for (uint32_t t = 0; t < desc->morph_count; t++) {
         const KlyMorphTargetDesc *d = &desc->morphs[t];
+        if (sparse_plain(d)) {
+            sparse_target(&m->morphs[t], d, counts);
+            continue;
+        }
         memset(dp, 0, sizeof(KlyVec3) * vc * 3);
         dense_from(d, vc, dp, dn, dt);
         if (d->relative_to >= 0) {
@@ -568,13 +622,7 @@ KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc) {
         for (uint32_t v = 0; v < vc; v++)
             if (kly_v3_len2(dp[v]) > 0 || (has_n && kly_v3_len2(dn[v]) > 0) || (has_t && kly_v3_len2(dt[v]) > 0)) n++;
         KlyMorphTarget *mt = &m->morphs[t];
-        mt->name = kly_intern_c(d->name);
-        mt->slider_min = d->slider_min, mt->slider_max = d->slider_max;
-        if (mt->slider_min == 0 && mt->slider_max == 0) mt->slider_max = 1.0f;
-        mt->default_weight = d->default_weight;
-        mt->relative_to = d->relative_to;
-        mt->driver_count = d->driver_count;
-        for (uint32_t k = 0; k < d->driver_count; k++) mt->drivers[k] = d->drivers[k];
+        target_head(mt, d);
         mt->count = n;
         uint32_t *idx = KLY_NEW_ARRAY(uint32_t, n ? n : 1);
         KlyVec3 *op = KLY_NEW_ARRAY(KlyVec3, n ? n : 1);
@@ -628,6 +676,80 @@ KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc) {
     m->hash = h;
     return m;
 }
+
+static bool same_array(const void *a, const void *b, size_t n) {
+    if (!a || !b) return a == b;
+    return memcmp(a, b, n) == 0;
+}
+
+#define SWAP_(T, a, b)                                                                                                                     \
+    do {                                                                                                                                   \
+        T t_ = (a);                                                                                                                        \
+        (a) = (b);                                                                                                                         \
+        (b) = t_;                                                                                                                          \
+    } while (0)
+
+uint32_t kly_anim_mesh_assign(KlyAnimMesh *m, KlyAnimMesh *src) {
+    if (!m || !src) return UINT32_MAX;
+    if (m == src) return 0;
+    uint32_t vc = m->vertex_count;
+    bool same = m->id == src->id && vc == src->vertex_count && m->index_count == src->index_count &&
+                m->submesh_count == src->submesh_count && m->joint_count == src->joint_count &&
+                (m->uvs1 != NULL) == (src->uvs1 != NULL) && (m->colors != NULL) == (src->colors != NULL) &&
+                (m->skin != NULL) == (src->skin != NULL) && (m->skin2 != NULL) == (src->skin2 != NULL) &&
+                same_array(m->indices, src->indices, sizeof(uint32_t) * m->index_count) &&
+                same_array(m->submeshes, src->submeshes, sizeof(KlySubmesh) * m->submesh_count);
+    for (uint32_t j = 0; same && j < m->joint_count; j++) same = m->joint_names[j] == src->joint_names[j]; /* interned */
+    if (!same) return UINT32_MAX;
+    uint32_t changed = 0;
+    if (!same_array(m->positions, src->positions, sizeof(KlyVec3) * vc) || !same_array(m->normals, src->normals, sizeof(KlyVec3) * vc) ||
+        !same_array(m->tangents, src->tangents, sizeof(KlyVec4) * vc) || !same_array(m->uvs, src->uvs, sizeof(KlyVec2) * vc) ||
+        !same_array(m->uvs1, src->uvs1, sizeof(KlyVec2) * vc) || !same_array(m->colors, src->colors, sizeof(KlyVec4) * vc))
+        changed |= KLY_ANIM_MESH_CHANGED_REST;
+    if (!same_array(m->skin, src->skin, sizeof(KlyVertexSkin) * vc) || !same_array(m->skin2, src->skin2, sizeof(KlyVertexSkin) * vc))
+        changed |= KLY_ANIM_MESH_CHANGED_SKIN;
+    if ((m->inverse_binds != NULL) != (src->inverse_binds != NULL) ||
+        !same_array(m->inverse_binds, src->inverse_binds, sizeof(KlyMat4) * m->joint_count))
+        changed |= KLY_ANIM_MESH_CHANGED_BINDS;
+    bool morphs_same = m->morph_count == src->morph_count &&
+                       same_array(m->morph_offsets, src->morph_offsets, sizeof(uint32_t) * (vc + 1)) &&
+                       same_array(m->morph_entries, src->morph_entries, sizeof(KlyMorphEntry) * m->morph_offsets[vc]);
+    for (uint32_t t = 0; morphs_same && t < m->morph_count; t++) {
+        const KlyMorphTarget *a = &m->morphs[t], *b = &src->morphs[t];
+        morphs_same = a->name == b->name && a->slider_min == b->slider_min && a->slider_max == b->slider_max &&
+                      a->default_weight == b->default_weight && a->relative_to == b->relative_to &&
+                      a->driver_count == b->driver_count && memcmp(a->drivers, b->drivers, sizeof a->drivers) == 0;
+    }
+    if (!morphs_same) changed |= KLY_ANIM_MESH_CHANGED_MORPHS;
+    /* the arrays change hands (src goes with the old ones) */
+    SWAP_(KlyVec3 *, m->positions, src->positions);
+    SWAP_(KlyVec3 *, m->normals, src->normals);
+    SWAP_(KlyVec4 *, m->tangents, src->tangents);
+    SWAP_(KlyVec2 *, m->uvs, src->uvs);
+    SWAP_(KlyVec2 *, m->uvs1, src->uvs1);
+    SWAP_(KlyVec4 *, m->colors, src->colors);
+    SWAP_(KlyVertexSkin *, m->skin, src->skin);
+    SWAP_(KlyVertexSkin *, m->skin2, src->skin2);
+    SWAP_(KlyMat4 *, m->inverse_binds, src->inverse_binds);
+    SWAP_(KlyAabb *, m->joint_bounds, src->joint_bounds);
+    SWAP_(KlyMorphTarget *, m->morphs, src->morphs);
+    SWAP_(uint32_t *, m->morph_offsets, src->morph_offsets);
+    SWAP_(KlyMorphEntry *, m->morph_entries, src->morph_entries);
+    uint32_t mc = m->morph_count;
+    m->morph_count = src->morph_count, src->morph_count = mc;
+    m->rest_bounds = src->rest_bounds;
+    m->hash = src->hash;
+    if (changed) {
+        m->rev.all++;
+        if (changed & KLY_ANIM_MESH_CHANGED_REST) m->rev.rest++;
+        if (changed & KLY_ANIM_MESH_CHANGED_SKIN) m->rev.skin++;
+        if (changed & KLY_ANIM_MESH_CHANGED_MORPHS) m->rev.morphs++;
+    }
+    kly_anim_mesh_destroy(src);
+    return changed;
+}
+
+KlyAnimMeshRevision kly_anim_mesh_revision(const KlyAnimMesh *m) { return m ? m->rev : (KlyAnimMeshRevision){ 0 }; }
 
 uint64_t kly_anim_mesh_key(const KlyAnimMesh *m) { return m->id; }
 const char *kly_anim_mesh_name(const KlyAnimMesh *m) { return m->name; }
