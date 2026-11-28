@@ -631,7 +631,11 @@ void rt_char_secondary(KlyRuntime *rt) {
         memcpy(orig, m, sizeof(KlyMat4) * n);
         const KlyTransform *t = kly_get(rt->ecs, s->e, KlyTransform);
         KlyMat4 world = t ? kly_transform_matrix(*t) : kly_mat4_identity();
-        uint32_t moved = kly_char_secondary_step(s->sec, local, n, world, rt->dt);
+        /* contact IK first (feet held in the world), then the legs and hair */
+        uint32_t moved = 0;
+        KlyCharContacts *cn = kly_get_mut(rt->ecs, s->e, KlyCharContacts);
+        if (cn) moved |= kly_char_secondary_contacts(s->sec, cn, local, n, world);
+        moved |= kly_char_secondary_step(s->sec, local, n, world, rt->dt);
         /* the legs pressed together: their flattening corrective */
         float press[KLY_CHAR_LEGS_PRESS_COUNT];
         kly_char_secondary_press_weights(s->sec, press, KLY_CHAR_LEGS_PRESS_COUNT);
@@ -797,6 +801,7 @@ RtChar *rt_char_create(KlyRuntime *rt) {
     c->rt = rt;
     kly_char_register(rt->ecs);
     kly_char_materials_register(rt->ecs);
+    kly_char_contacts_register(rt->ecs);
     c->q_char = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyCharacter), KLY_ACCESS_READ, KLY_OPER_AND } } });
     c->q_asset = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyCharacterAsset), KLY_ACCESS_WRITE, KLY_OPER_AND } } });
     if (rt->save)

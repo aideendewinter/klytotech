@@ -168,7 +168,7 @@ typedef struct KlyCharSecondaryDesc {
     float stiffness; /* pull to the styled shape per step, 0 = 0.06 */
     float leg_allow; /* overlap the legs may keep (soft contact), metres; 0 = 2 mm */
 } KlyCharSecondaryDesc;
-enum { KLY_CHAR_SECONDARY_LEGS = 1u << 0, KLY_CHAR_SECONDARY_HAIR = 1u << 1 };
+enum { KLY_CHAR_SECONDARY_LEGS = 1u << 0, KLY_CHAR_SECONDARY_HAIR = 1u << 1, KLY_CHAR_SECONDARY_CONTACTS = 1u << 2 };
 KlyCharSecondary *kly_char_secondary_create(const KlyCharBake *b, KlyCharRest rest, const KlyCharSecondaryDesc *desc);
 void kly_char_secondary_destroy(KlyCharSecondary *s);
 /* The next step puts the hair at rest on the current pose. */
@@ -198,6 +198,38 @@ void kly_char_secondary_save(const KlyCharSecondary *s, struct KlyBinWriter *w);
 bool kly_char_secondary_load(KlyCharSecondary *s, struct KlyBinReader *r);
 /* One tick (dt seconds). Returns KLY_CHAR_SECONDARY_* for what it moved. */
 uint32_t kly_char_secondary_step(KlyCharSecondary *s, KlyMat4 *models, uint32_t bone_count, KlyMat4 world, float dt);
+
+/* ---- contact IK at play time ----
+ * An optional component of a character entity. While one of its weights is
+ * above 0 (a clip retargeted with KlyCharRetargetDesc.contact_channels keys
+ * them, "KlyCharContacts.left_foot", ...; game code may set them too),
+ * that limb's tip (ankle or wrist) is held where it was in the world when
+ * the weight rose from 0, pulled there by the weight with two-bone IK
+ * (the bend plane and the tip's orientation kept, the toes and fingers
+ * riding along), in each simulation tick after the pose and before the
+ * secondary motion. So a planted foot stays put in the world however the
+ * entity itself moves under it (physics, a steering root), which keys in
+ * the clip's model space can't do. The held places are part of the
+ * component (saved with it), so the result is a function of the pose, the
+ * entity's transform and the component: deterministic. */
+#define KLY_CHAR_CONTACTS_FIELDS(F)                   \
+    F(float, left_foot, KLY_RANGE(0.0, 1.0))          \
+    F(float, right_foot, KLY_RANGE(0.0, 1.0))         \
+    F(float, left_hand, KLY_RANGE(0.0, 1.0))          \
+    F(float, right_hand, KLY_RANGE(0.0, 1.0))         \
+    F(KlyVec3, held_left_foot, KLY_READ_ONLY)         \
+    F(KlyVec3, held_right_foot, KLY_READ_ONLY)        \
+    F(KlyVec3, held_left_hand, KLY_READ_ONLY)         \
+    F(KlyVec3, held_right_hand, KLY_READ_ONLY)        \
+    F(uint32_t, holding, KLY_READ_ONLY) /* bit per limb: a place is held */
+KLY_COMPONENT(KlyCharContacts, KLY_CHAR_CONTACTS_FIELDS)
+/* Registers KlyCharContacts with an ECS (idempotent; the runtime does). */
+KlyId kly_char_contacts_register(KlyEcs *ecs);
+/* The contact IK of one tick on a character's bone models (the secondary
+ * for its skeleton's parents): returns KLY_CHAR_SECONDARY_CONTACTS when a
+ * limb moved. */
+uint32_t kly_char_secondary_contacts(const KlyCharSecondary *s, KlyCharContacts *c, KlyMat4 *models, uint32_t bone_count,
+                                     KlyMat4 world);
 /* Deepest overlap of the two legs' cones in a pose (metres, 0 = apart). */
 float kly_char_leg_overlap(const KlyCharSecondary *s, const KlyMat4 *models, uint32_t bone_count);
 /* How hard the legs pressed together in the last step's pose (0..1, the
@@ -290,6 +322,11 @@ typedef struct KlyCharRetargetDesc {
      * wrist slow (3D speed under contact_speed; 0 = 10% of the hip height
      * per second) for at least contact_time (0 = 150 ms) is in contact (a
      * hand on a prop or surface) and the target wrist holds still there.
+     * The hand must hold its pose too: turning slower than contact_turn
+     * (0 = 0.35 rad/s, 20 degrees a second) and staying within a quarter radian of the
+     * orientation the contact started with (a hand on a surface keeps
+     * its pose; a slow gesture turns it). Without a query these two
+     * together decide: low speed alone plants a slow gesture in the air.
      * With contact_query, a hand is in contact only where the query finds
      * a surface within reach of the target wrist (a slow gesture in the
      * air plants nothing), and the held wrist keeps the source's distance
@@ -302,6 +339,11 @@ typedef struct KlyCharRetargetDesc {
     float contact_height;  /* source metres; 0 = 5% of the source's hip height */
     float contact_speed;   /* source m/s; 0 = 25% of the hip height per second (hands 10%) */
     float contact_time;    /* hands: shortest contact, seconds; 0 = 0.15 */
+    float contact_turn;    /* hands: fastest turn of a held hand, rad/s; 0 = 0.35 */
+    /* With foot_ik / hand_ik: also write each limb's contacts (how much it
+     * is held, 0..1, the eased hold) as channels of KlyCharContacts
+     * ("KlyCharContacts.left_foot", ...), for contact IK at play time. */
+    bool contact_channels;
     bool no_finger_curl;   /* leave unmapped finger segments at rest */
 } KlyCharRetargetDesc;
 
