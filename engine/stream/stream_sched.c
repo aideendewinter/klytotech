@@ -22,8 +22,11 @@ static void run_request(void *arg) {
     kly_mutex_unlock(&s->lock);
 }
 
+static bool zone_request(const Request *r) { return r->kind == REQ_READ || r->kind == REQ_GENERATE; }
+
 static void submit(KlyStreamer *s, Request *r) {
     s->inflight++;
+    s->zone_inflight += zone_request(r);
     r->s = s;
     if (!s->desc.jobs) {
         run_request(r);
@@ -124,6 +127,7 @@ void stream_drain_completions(KlyStreamer *s) {
     kly_vec_foreach(Request *, rp, &done) {
         Request *r = *rp;
         s->inflight--;
+        s->zone_inflight -= zone_request(r);
         if (r->kind == REQ_READ || r->kind == REQ_GENERATE) apply_zone_completion(s, r);
         else apply_node_completion(s, r);
         kly_free(r);

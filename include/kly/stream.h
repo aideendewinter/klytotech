@@ -236,6 +236,7 @@ float kly_stream_hlod_alpha(const KlyStreamer *s, KlyHlodKey node);
 typedef struct KlyStreamStats {
     size_t bytes[KLY_TIER_COUNT];      /* PREFETCH, LOD and FULL used */
     uint32_t inflight;
+    uint32_t zone_inflight;   /* of which zone reads and generates */
     uint64_t zone_reads, generates, hlod_loads, instantiations, uninstantiations, evictions, bakes;
     uint32_t desired_zones, resident_zones, hlod_nodes;
 } KlyStreamStats;

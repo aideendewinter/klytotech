@@ -1061,7 +1061,9 @@ static bool views_satisfied(const KlyRuntime *rt) {
         KlyZoneStreamState st = kly_stream_zone_state(rt->stream, mrt->s_keys.data[i]);
         if (st.has_content && !st.instantiated) return false;
     }
-    return kly_stream_stats(rt->stream).inflight == 0;
+    /* HLOD loads and bakes are presentation: they don't hold a settle (a
+     * parent bake waits for its children's GPU bakes, which run in ticks) */
+    return kly_stream_stats(rt->stream).zone_inflight == 0;
 }
 
 bool kly_runtime_settled(const KlyRuntime *rt) {
@@ -1072,12 +1074,35 @@ bool kly_runtime_settled(const KlyRuntime *rt) {
     return views_satisfied(rt);
 }
 
+/* Why a settle gave up: views without an active zone, zones wanted Full
+ * and not instantiated, requests still in flight. */
+static void settle_failed(const KlyRuntime *rt, uint32_t rounds) {
+    uint32_t views = 0, zones = 0;
+    for (uint32_t i = 0; i < KLY_RUNTIME_MAX_VIEWS; ++i)
+        views += rt->views[i].used && (!rt->views[i].has_tracker || !rt->views[i].tracker.has_active);
+    uint32_t n = kly_stream_desired(rt->stream, NULL, NULL, 0);
+    KlyZoneKey *keys = KLY_NEW_ARRAY(KlyZoneKey, n ? n : 1);
+    KlyTier *tiers = KLY_NEW_ARRAY(KlyTier, n ? n : 1);
+    kly_stream_desired(rt->stream, keys, tiers, n);
+    for (uint32_t i = 0; i < n; ++i) {
+        KlyZoneStreamState st = kly_stream_zone_state(rt->stream, keys[i]);
+        zones += tiers[i] >= KLY_TIER_FULL && st.has_content && !st.instantiated;
+    }
+    kly_free(keys);
+    kly_free(tiers);
+    KlyStreamStats s = kly_stream_stats(rt->stream);
+    kly_log_warn("runtime: streaming did not settle in %u rounds (%u views without an active zone, %u zones not "
+                 "instantiated, %u zone and %u HLOD requests in flight, %u HLOD nodes stale)",
+                 rounds, views, zones, s.zone_inflight, s.inflight - s.zone_inflight,
+                 kly_stream_stale_count(rt->stream));
+}
+
 static bool settle_rounds(KlyRuntime *rt, uint32_t max_rounds) {
     for (uint32_t round = 0; round < max_rounds; ++round) {
         stream_step(rt, true);
         if (round > 0 && kly_runtime_settled(rt)) return true;
     }
-    kly_log_warn("runtime: streaming did not settle in %u rounds", max_rounds);
+    settle_failed(rt, max_rounds);
     return false;
 }
 
@@ -1097,7 +1122,7 @@ static bool settle_streaming(KlyRuntime *rt, uint32_t min_rounds) {
         kly_stream_tick(rt->stream, kly_runtime_time(rt));
         rt_apply_residency(rt);
     }
-    kly_log_warn("runtime: streaming did not settle");
+    settle_failed(rt, 1000);
     return false;
 }
 

@@ -119,6 +119,11 @@ KLY_TEST(example_renders_offscreen) {
         return;
     }
     KLY_REQUIRE(kly_runtime_new_game(rt));
+    /* Settled although HLOD parents still wait for their children's GPU
+     * bakes (those run in ticks): presentation doesn't hold a settle, so a
+     * save or a load here settles like a headless one. */
+    KLY_EXPECT(kly_runtime_settled(rt));
+    KLY_EXPECT(kly_runtime_settle(rt, 3));
     /* look along +X from the hall towards the gallery door */
     KlyEcs *ecs = kly_runtime_ecs(rt);
     KlyTransform *pt = kly_get_mut(ecs, kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID), KlyTransform);
