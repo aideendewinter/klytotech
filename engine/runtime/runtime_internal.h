@@ -222,6 +222,8 @@ struct KlyRuntime {
     RtShaders *shaders;      /* background shader-graph compiles (runtime_shaders.c) */
     KlyVec(RtPlaced) placed_prev, placed_cur; /* placed draws of the last and this frame */
     double placed_time;      /* presentation time placed_cur belongs to */
+    double present_time;     /* presentation time of the last frame drawn (fades advance by its steps) */
+    bool presented;
     uint32_t asset_polls;    /* frame boundaries since the last hot-reload poll */
     KlyPortalSystem *portals;
     KlyShiftSystem *shifts;

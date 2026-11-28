@@ -885,13 +885,18 @@ typedef struct TerrainHook {
     uint32_t lm_count;
     const KlyFoliageMaterial *fm;
     uint32_t fm_count;
+    /* a table to ask kly_renderer_material_table_ready about with the frame's graph */
+    KlyRenderer *r;
+    KlyBuffer ready_table;
+    bool ready;
 } TerrainHook;
 
 static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookContext *c) {
-    const TerrainHook *h = user;
+    TerrainHook *h = user;
     KlyTerrainView tv = { .view = c->view, .proj = c->proj, .camera = h->eye, .layer_materials = h->lm,
                           .layer_material_count = h->lm_count, .view_constants = c->view_constants,
                           .foliage_materials = h->fm, .foliage_material_count = h->fm_count };
+    if (h->ready_table.id && c->stage == KLY_RENDER_HOOK_DEPTH) h->ready = kly_renderer_material_table_ready(h->r, h->ready_table, g);
     if (c->stage == KLY_RENDER_HOOK_DEPTH) kly_terrain_render_add_depth(g, h->tr, h->t, &tv, c->depth, "terrain depth");
     if (c->stage == KLY_RENDER_HOOK_OPAQUE && c->view_constants.id) {
         KlyTerrainLighting l = { c->view_constants, c->lights, c->cluster_counts, c->cluster_indices, c->shadow_tiles,
@@ -1435,7 +1440,8 @@ KLY_TEST(shader_graph_standalone_tables_upload_async) {
     s.layers[0].detail = 0;
     KlyTerrain *t = kly_terrain_create(&(KlyTerrainDesc){ .settings = &s });
     kly_terrain_tile_create(t, kly_terrain_column(0, 0), 0.0);
-    Rgba8 *img[2] = { KLY_NEW_ARRAY(Rgba8, W * H), KLY_NEW_ARRAY(Rgba8, W * H) }, *plain = KLY_NEW_ARRAY(Rgba8, W * H);
+    Rgba8 *img[3] = { KLY_NEW_ARRAY(Rgba8, W * H), KLY_NEW_ARRAY(Rgba8, W * H), KLY_NEW_ARRAY(Rgba8, W * H) },
+          *plain = KLY_NEW_ARRAY(Rgba8, W * H);
     for (int async = 0; async < 2; async++) {
         KlyRenderer *r = kly_renderer_create(rhi, NULL);
         kly_renderer_set_async_uploads(r, async == 1);
@@ -1462,6 +1468,15 @@ KLY_TEST(shader_graph_standalone_tables_upload_async) {
         if (!async) { /* the layer's own colour, for comparison */
             h.lm_count = 0;
             render_terrain(rhi, r, &h, plain);
+        } else { /* a table made now, drawn by the next frame: no wait, no fallback */
+            KlyBuffer now = kly_renderer_material_table(r, &d, 1);
+            KLY_EXPECT(!kly_renderer_material_table_ready(r, now, NULL));
+            lm.materials = kly_rhi_buffer_bindless(rhi, now);
+            h.r = r;
+            h.ready_table = now;
+            render_terrain(rhi, r, &h, img[2]);
+            KLY_EXPECT(h.ready);
+            kly_renderer_material_buffer_destroy(r, now);
         }
         kly_terrain_renderer_destroy(tr);
         kly_renderer_material_buffer_destroy(r, table);
@@ -1476,9 +1491,13 @@ KLY_TEST(shader_graph_standalone_tables_upload_async) {
     fprintf(stderr, "    async table: blocking vs async max %d; vs the layer's own colour mean %.1f\n", max, (double)fmean);
     KLY_EXPECT_EQ_INT(max, 0);     /* async uploads draw what blocking ones draw */
     KLY_EXPECT(fmean > 10.0f);     /* and that is the material, not the fallback */
+    diff(img[0], img[2], &max, &mean);
+    fprintf(stderr, "    a table drawn the frame it was made: vs blocking max %d\n", max);
+    KLY_EXPECT_EQ_INT(max, 0);
     kly_free(plain);
     kly_free(img[0]);
     kly_free(img[1]);
+    kly_free(img[2]);
     kly_terrain_destroy(t);
     kly_graph_destroy(g);
     sg_env_free(&e);

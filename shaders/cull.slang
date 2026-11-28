@@ -1,7 +1,8 @@
 // GPU cluster culling: one thread per draw item (cluster x instance). Each
 // item writes a DrawIndexedIndirect command into its own slot (instance
-// count 1 when drawn, 0 when culled); cs_compact then packs each group's
-// drawn commands to the front of its range in item order and sets
+// count 1 when drawn, 0 when culled); cs_compact_count and cs_compact then
+// pack each group's drawn commands to the front of its range of the packed
+// buffer, in item order, chunk by chunk in parallel, and set
 // counts[group], which feeds vkCmdDrawIndexedIndirectCount. An atomic
 // append would order the commands by thread timing, and the draw order
 // decides depth ties and blending: the same view must draw the same image.
@@ -27,7 +28,7 @@ struct CullPush {
     uint instances;   // KlyGpuInstance[]
     uint item_groups; // uint[] group of each item
     uint groups;      // KlyDrawGroup[]
-    uint commands;    // KlyDrawIndexedIndirect[item_count], grouped like the items
+    uint commands;    // KlyDrawIndexedIndirect[item_count], grouped like the items: each item's slot
     uint counts;      // uint[group_count]
     uint item_count;
     uint flags;
@@ -46,6 +47,8 @@ struct CullPush {
     float lod_scale; // level l is drawn while error[l] * scale * lod_scale <= distance; 0 = level 0 only
     uint placements; // RenderGpuPlacement[] (NONE = none)
     uint placement;  // this zone's (NONE = zone_offset only): a rigid transform before the offset
+    uint packed;     // KlyDrawIndexedIndirect[item_count]: each group's drawn commands at its front (what draws read)
+    uint chunks;     // uint per item: the drawn count of the chunk starting there (packing's scratch)
 };
 [[vk::push_constant]] ConstantBuffer<CullPush> pc;
 
@@ -160,44 +163,88 @@ void cs_cull(uint3 id: SV_DispatchThreadID) {
     cmds.Store(at + 16, item.y);
 }
 
-// One workgroup per draw group of the zone (SV_GroupID.x): the group's
-// drawn commands move to the front of its range in item order (a prefix
-// sum over 64 items at a time; every thread reads its command before any
-// write of its chunk, and a command only ever moves towards the front),
-// and counts[group] becomes their number.
-groupshared uint g_scan[64];
+// Packing, in parallel over chunks of CULL_CHUNK items of every draw group
+// (workgroup (chunk, group), a dispatch of (the zone's largest group in
+// chunks) x (its groups); a chunk past its group's end returns at once):
+// cs_compact_count stores each chunk's number of drawn commands at its
+// first item in pc.chunks, then cs_compact places each chunk's drawn
+// commands after those of the group's earlier chunks, in item order, from
+// the slots cs_cull wrote (pc.commands) into pc.packed, and the group's last
+// chunk sets counts[group]. The order and counts are exactly a sequential
+// pass's; a group of thousands of clusters is packed by as many
+// workgroups as it has chunks, not in steps by one.
+static const uint CULL_CHUNK = 256;
+groupshared uint g_scan[256];
+groupshared uint g_sum[256];
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void cs_compact(uint3 gid: SV_GroupID, uint t: SV_GroupIndex) {
-    uint group = gid.x;
-    RWByteAddressBuffer groups = buf(pc.groups), cmds = buf(pc.commands);
-    uint first = pc.item_base + groups.Load(group * 24 + 8), count = groups.Load(group * 24 + 12);
-    uint total = 0;
-    for (uint base = 0; base < count; base += 64) {
-        uint k = base + t;
-        uint4 head = uint4(0, 0, 0, 0);
-        uint tail = 0;
-        if (k < count) {
-            head = cmds.Load4((first + k) * 20);
-            tail = cmds.Load((first + k) * 20 + 16);
-        }
-        bool drawn = k < count && head.y != 0;
-        g_scan[t] = drawn ? 1u : 0u;
+struct GroupRange {
+    uint first, count;
+};
+
+GroupRange group_range(uint group) {
+    RWByteAddressBuffer groups = buf(pc.groups);
+    GroupRange r;
+    r.first = pc.item_base + groups.Load(group * 24 + 8);
+    r.count = groups.Load(group * 24 + 12);
+    return r;
+}
+
+// g_scan[t] becomes the inclusive prefix sum of g_scan[0..t] (Hillis-Steele)
+void scan256(uint t) {
+    for (uint off = 1; off < CULL_CHUNK; off <<= 1) {
+        uint add = t >= off ? g_scan[t - off] : 0u;
         GroupMemoryBarrierWithGroupSync();
-        for (uint off = 1; off < 64; off <<= 1) {
-            uint add = t >= off ? g_scan[t - off] : 0u;
-            GroupMemoryBarrierWithGroupSync();
-            g_scan[t] += add;
-            GroupMemoryBarrierWithGroupSync();
-        }
-        uint slot = total + g_scan[t];
-        total += g_scan[63];
-        if (drawn) {
-            cmds.Store4((first + slot - 1u) * 20, head);
-            cmds.Store((first + slot - 1u) * 20 + 16, tail);
-        }
+        g_scan[t] += add;
         GroupMemoryBarrierWithGroupSync();
     }
-    if (t == 0) buf(pc.counts).Store((pc.group_base + group) * 4, total);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void cs_compact_count(uint3 gid: SV_GroupID, uint t: SV_GroupIndex) {
+    GroupRange g = group_range(gid.y);
+    uint base = gid.x * CULL_CHUNK;
+    if (base >= g.count) return; // the whole workgroup: past its group's end
+    uint k = base + t;
+    uint drawn = 0;
+    if (k < g.count) drawn = buf(pc.commands).Load((g.first + k) * 20 + 4) != 0 ? 1u : 0u;
+    g_scan[t] = drawn;
+    GroupMemoryBarrierWithGroupSync();
+    scan256(t);
+    if (t == 0) buf(pc.chunks).Store((g.first + base) * 4, g_scan[CULL_CHUNK - 1]);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void cs_compact(uint3 gid: SV_GroupID, uint t: SV_GroupIndex) {
+    GroupRange g = group_range(gid.y);
+    uint chunk = gid.x, base = chunk * CULL_CHUNK;
+    if (base >= g.count) return;
+    RWByteAddressBuffer slots = buf(pc.commands), chunks = buf(pc.chunks), packed = buf(pc.packed);
+    // the drawn commands of the group's earlier chunks: each thread sums every 256th
+    uint before = 0;
+    for (uint e = t; e < chunk; e += CULL_CHUNK) before += chunks.Load((g.first + e * CULL_CHUNK) * 4);
+    g_sum[t] = before;
+    uint k = base + t;
+    uint4 head = uint4(0, 0, 0, 0);
+    uint tail = 0;
+    if (k < g.count) {
+        head = slots.Load4((g.first + k) * 20);
+        tail = slots.Load((g.first + k) * 20 + 16);
+    }
+    bool drawn = k < g.count && head.y != 0;
+    g_scan[t] = drawn ? 1u : 0u;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint off = CULL_CHUNK / 2; off > 0; off >>= 1) { // integer sum: the same whatever the order
+        if (t < off) g_sum[t] += g_sum[t + off];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    scan256(t);
+    uint offset = g_sum[0];
+    if (drawn) {
+        uint slot = offset + g_scan[t] - 1u;
+        packed.Store4((g.first + slot) * 20, head);
+        packed.Store((g.first + slot) * 20 + 16, tail);
+    }
+    if (t == 0 && base + CULL_CHUNK >= g.count) buf(pc.counts).Store((pc.group_base + gid.y) * 4, offset + g_scan[CULL_CHUNK - 1]);
 }

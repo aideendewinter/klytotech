@@ -367,6 +367,8 @@ void kly_renderer_material_buffer_destroy(KlyRenderer *r, KlyBuffer b) {
     kly_rhi_buffer_destroy(r->rhi, b); /* deferred past the GPU's use of it */
 }
 
+static void zone_uploads_submit(KlyRenderer *r);
+
 static struct TableUpload *table_upload(KlyRenderer *r, KlyBuffer table) {
     kly_vec_foreach(struct TableUpload, t, &r->table_uploads) if (t->table.id == table.id) return t;
     return NULL;
@@ -376,8 +378,13 @@ bool kly_renderer_material_table_ready(KlyRenderer *r, KlyBuffer table, KlyRende
     if (!r || !table.id) return false;
     struct TableUpload *t = table_upload(r, table);
     if (!t) return true; /* blocking, or resident for frames */
-    if (!t->done_frame) return false;
-    if (g) kly_rg_wait(g, t->sync); /* finished: orders the copy before every queue's reads */
+    if (!g) return t->done_frame != 0;
+    /* drawn this frame: its copy is submitted now if it wasn't (ahead of
+     * the graph, same queue) and the graph waits for it on the GPU */
+    if (!t->sync.value) zone_uploads_submit(r);
+    t = table_upload(r, table);
+    if (!t || !t->sync.value) return false;
+    kly_rg_wait(g, t->sync);
     return true;
 }
 
@@ -507,6 +514,8 @@ KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc) {
                                                       : KLY_CLAMP(kly_cpu_count() / 2, 1u, 4u);
     r->bc_native = kly_rhi_format_supported(rhi, KLY_FORMAT_BC1_RGBA_UNORM, KLY_TEXTURE_SAMPLED | KLY_TEXTURE_TRANSFER_DST);
     r->cull = kly_rhi_compute_pipeline_create(rhi, &(KlyComputePipelineDesc){ .cs = kly_shader_embedded("cull.cs_cull"), .name = "cull" });
+    r->cull_count = kly_rhi_compute_pipeline_create(
+        rhi, &(KlyComputePipelineDesc){ .cs = kly_shader_embedded("cull.cs_compact_count"), .name = "cull count" });
     r->cull_compact = kly_rhi_compute_pipeline_create(
         rhi, &(KlyComputePipelineDesc){ .cs = kly_shader_embedded("cull.cs_compact"), .name = "cull compact" });
     r->hiz = kly_rhi_compute_pipeline_create(rhi, &(KlyComputePipelineDesc){ .cs = kly_shader_embedded("hiz.cs_hiz"), .name = "hiz" });
@@ -535,7 +544,7 @@ KlyRenderer *kly_renderer_create(KlyRhi *rhi, const KlyRendererDesc *desc) {
     r->point_clamp = kly_rhi_sampler_create(rhi, &clamp);
     bool ok = r->cull.id && r->hiz.id && r->clusters.id && r->shift.id && r->sky.id && r->taa.id && r->bloom_down.id &&
               r->bloom_up.id && r->tonemap.id && r->fxaa.id && r->outline.id && r->linear.id && r->linear_clamp.id && r->point_clamp.id &&
-              r->easu.id && r->rcas.id && r->bilinear.id && r->temporal.id && r->cull_compact.id;
+              r->easu.id && r->rcas.id && r->bilinear.id && r->temporal.id && r->cull_compact.id && r->cull_count.id;
     ok = render_effects_create(r) && ok;
     ok = material_samplers_create(r) && ok;
     /* The common variants up front, so a broken shader fails here. */
@@ -566,6 +575,7 @@ void kly_renderer_destroy(KlyRenderer *r) {
                          r->outline, r->easu, r->rcas, r->bilinear, r->temporal };
     for (size_t i = 0; i < KLY_ARRAY_COUNT(ps); i++) kly_rhi_pipeline_destroy(rhi, ps[i]);
     kly_rhi_pipeline_destroy(rhi, r->cull_compact);
+    kly_rhi_pipeline_destroy(rhi, r->cull_count);
     render_effects_destroy(r);
     render_material_shaders_destroy(r);
     for (uint32_t i = 1; i < KLY_MATERIAL_SAMPLER_COUNT; i++) kly_rhi_sampler_destroy(rhi, r->mat_samplers[i]);
@@ -751,13 +761,28 @@ bool kly_renderer_zone_resident(const KlyRenderZone *z) {
 
 static void zone_uploads_submit(KlyRenderer *r);
 
-void render_zone_uploads_flush(KlyRenderer *r) {
+void render_zone_uploads_flush(KlyRenderer *r, KlyRenderGraph *g) {
     uint64_t frame = kly_rhi_frame_index(r->rhi) + 1;
-    if (r->upload_frame == frame) return;
-    r->upload_frame = frame;
-    table_uploads_update(r, frame, false); /* copies finished by now draw this frame */
-    render_params_flush(r); /* blocks no zone took: before this frame draws */
-    zone_uploads_submit(r);
+    if (r->upload_frame != frame) {
+        r->upload_frame = frame;
+        table_uploads_update(r, frame, false); /* copies finished by now draw this frame */
+        /* blocks no zone took: staged with this submission (no CPU wait),
+         * which the frame's graphs wait for on the GPU */
+        r->params_sync = (KlySyncPoint){ 0 };
+        bool blocks = r->pending_params.len != 0;
+        if (blocks) {
+            if (!r->table_staged) r->table_staged = KLY_NEW(ZoneStaging);
+            for (uint32_t i = 0; i < r->pending_params.len; i++) {
+                struct PendingParams *p = &r->pending_params.data[i];
+                stage_copy(r->table_staged, p->buffer, p->words, (uint64_t)p->count * 4);
+                kly_free(p->words);
+            }
+            kly_vec_clear(&r->pending_params);
+        }
+        zone_uploads_submit(r);
+        if (blocks) r->params_sync = r->upload_last;
+    }
+    if (g && r->params_sync.value) kly_rg_wait(g, r->params_sync);
 }
 
 void kly_renderer_submit_uploads(KlyRenderer *r) {
@@ -963,6 +988,8 @@ KlyRenderZone *kly_renderer_zone_create(KlyRenderer *r, const KlyZoneBatch *b, c
     kly_free(mats);
     z->cpu_groups = KLY_NEW_ARRAY(KlyDrawGroup, b->group_count ? b->group_count : 1);
     memcpy(z->cpu_groups, b->groups, sizeof(KlyDrawGroup) * b->group_count);
+    for (uint32_t gi = 0; gi < b->group_count; gi++)
+        z->cull_chunks = KLY_MAX(z->cull_chunks, (b->groups[gi].item_count + RENDER_CULL_CHUNK - 1) / RENDER_CULL_CHUNK);
     if (z->staged) {
         r->collect = NULL;
         kly_vec_push(&r->pending_zones, z);
@@ -1306,7 +1333,7 @@ typedef struct CullData {
     KlyRenderZone *z;
     RenderGpuView view;
     KlyCullView cv;
-    KlyRgBuffer view_buf, commands, counts;
+    KlyRgBuffer view_buf, commands, counts, slots, chunks;
     KlyRgTexture hiz;
 } CullData;
 
@@ -1327,7 +1354,7 @@ static void exec_cull(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
         .instances = kly_rhi_buffer_bindless(rhi, render_zone_instances(z, rhi)),
         .item_groups = kly_rhi_buffer_bindless(rhi, z->item_groups),
         .groups = kly_rhi_buffer_bindless(rhi, z->groups),
-        .commands = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->commands)),
+        .commands = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->slots)),
         .counts = kly_rhi_buffer_bindless(rhi, counts),
         .item_count = z->item_count,
         .flags = d->cv.flags,
@@ -1343,17 +1370,22 @@ static void exec_cull(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
         .lod_scale = d->cv.lod_scale,
         .placements = KLY_BINDLESS_NONE,
         .placement = KLY_BINDLESS_NONE,
+        .packed = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->commands)),
+        .chunks = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->chunks)),
     };
     if (!d->hiz.id) pc.flags &= ~(uint32_t)KLY_CULL_HIZ;
     kly_cmd_bind_pipeline(cmd, d->r->cull);
     kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
     kly_cmd_dispatch(cmd, (z->item_count + 63) / 64, 1, 1);
-    /* each group's drawn commands packed in item order (render_cull_compact) */
-    KlyBarrier cb = { .before = KLY_RHI_ACCESS_COMPUTE_WRITE, .after = KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE };
-    kly_cmd_barriers(cmd, &cb, 1);
-    kly_cmd_bind_pipeline(cmd, d->r->cull_compact);
-    kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
-    kly_cmd_dispatch(cmd, z->group_count, 1, 1);
+    /* each group's drawn commands packed in item order, chunks in parallel (shaders/cull.slang) */
+    KlyPipeline pack[2] = { d->r->cull_count, d->r->cull_compact };
+    for (int s = 0; s < 2; s++) {
+        KlyBarrier cb = { .before = KLY_RHI_ACCESS_COMPUTE_WRITE, .after = KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE };
+        kly_cmd_barriers(cmd, &cb, 1);
+        kly_cmd_bind_pipeline(cmd, pack[s]);
+        kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
+        kly_cmd_dispatch(cmd, KLY_MAX(z->cull_chunks, 1u), z->group_count, 1);
+    }
 }
 
 KlyCullOutputs kly_render_add_cull(KlyRenderGraph *g, KlyRenderer *r, KlyRenderZone *z, const KlyCullView *cv,
@@ -1370,7 +1402,11 @@ KlyCullOutputs kly_render_add_cull(KlyRenderGraph *g, KlyRenderer *r, KlyRenderZ
     d.view_buf = kly_rg_buffer(g, "cull view", &(KlyRgBufferDesc){ sizeof(RenderGpuView) });
     d.commands = kly_rg_buffer(g, "commands", &(KlyRgBufferDesc){ (uint64_t)KLY_MAX(z->item_count, 1u) * sizeof(KlyDrawIndexedIndirect) });
     d.counts = kly_rg_buffer(g, "counts", &(KlyRgBufferDesc){ (uint64_t)KLY_MAX(z->group_count, 1u) * 4 });
+    d.slots = kly_rg_buffer(g, "cull slots", &(KlyRgBufferDesc){ (uint64_t)KLY_MAX(z->item_count, 1u) * sizeof(KlyDrawIndexedIndirect) });
+    d.chunks = kly_rg_buffer(g, "cull chunks", &(KlyRgBufferDesc){ (uint64_t)KLY_MAX(z->item_count, 1u) * 4 });
     KlyRgPass p = kly_rg_add_pass(g, "cull", KLY_QUEUE_COMPUTE, exec_cull, &d, sizeof d);
+    kly_rg_use_buffer(g, p, d.slots, KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE);
+    kly_rg_use_buffer(g, p, d.chunks, KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE);
     kly_rg_use_buffer(g, p, d.view_buf, KLY_RHI_ACCESS_TRANSFER_WRITE | KLY_RHI_ACCESS_COMPUTE_READ);
     kly_rg_use_buffer(g, p, d.counts, KLY_RHI_ACCESS_TRANSFER_WRITE | KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE);
     kly_rg_use_buffer(g, p, d.commands, KLY_RHI_ACCESS_COMPUTE_WRITE);

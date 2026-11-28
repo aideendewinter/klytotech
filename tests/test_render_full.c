@@ -737,6 +737,19 @@ KLY_TEST(render_many_zones_mirroring_and_crossfade) {
     KLY_EXPECT_EQ_INT(other, 0);
     KLY_EXPECT(rp > 256 * 15 / 100 && rp < 256 * 45 / 100);
     KLY_EXPECT(gp > rp);
+    /* without temporal AA the pattern holds still: the next frame at the
+     * same fade is the same bytes */
+    {
+        Rgba8 *first = KLY_NEW_ARRAY(Rgba8, W * H);
+        memcpy(first, fade, (size_t)W * H * 4);
+        KlyRenderGraph *g2 = kly_rg_create(rhi);
+        kly_rhi_frame_begin(rhi);
+        readback_tex(g2, kly_render_add_view(g2, r, &fv, "fade").color, px[1]);
+        run_graph(rhi, g2);
+        KLY_EXPECT(memcmp(first, kly_rhi_buffer_map(rhi, px[1]), (size_t)W * H * 4) == 0);
+        kly_rg_destroy(g2);
+        kly_free(first);
+    }
     kly_rg_destroy(g);
     kly_rhi_buffer_destroy(rhi, px[0]);
     kly_rhi_buffer_destroy(rhi, px[1]);

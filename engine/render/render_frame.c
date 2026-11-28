@@ -95,6 +95,7 @@ typedef struct CullPass {
     float view[16], planes[6][4];
     float hiz_vp[16];
     KlyRgBuffer view_buf, hiz_view_buf, commands, counts, late;
+    KlyRgBuffer slots, chunks; /* each item's command, per-chunk drawn counts (packing) */
     KlyRgTexture hiz;
     uint32_t flags, phase, hiz_w, hiz_h, hiz_mips;
     float lod_scale;
@@ -217,20 +218,22 @@ static void exec_cull_pass(KlyCmd *cmd, const KlyRgContext *ctx, const void *dat
     kly_cmd_fill_buffer(cmd, counts, 0, UINT64_MAX, 0);
     KlyBarrier b = { .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE };
     kly_cmd_barriers(cmd, &b, 1);
-    uint32_t cmds = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->commands));
+    uint32_t cmds = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->slots));
+    uint32_t packed = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->commands));
+    uint32_t chunks = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->chunks));
     uint32_t cnts = kly_rhi_buffer_bindless(rhi, counts);
     uint32_t late = d->late.id ? kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->late)) : KLY_BINDLESS_NONE;
     uint32_t hiz = d->hiz.id ? kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->hiz)) : KLY_BINDLESS_NONE;
     /* every item's command into its slot, then each group's drawn ones
-     * packed in item order (shaders/cull.slang: the draw order must not
-     * depend on thread timing) */
-    for (int stage = 0; stage < 2; stage++) {
+     * packed in item order, chunks of a group in parallel (shaders/
+     * cull.slang: the draw order must not depend on thread timing) */
+    for (int stage = 0; stage < 3; stage++) {
         if (stage) {
             KlyBarrier cb = { .before = KLY_RHI_ACCESS_COMPUTE_WRITE,
                               .after = KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE };
             kly_cmd_barriers(cmd, &cb, 1);
         }
-        kly_cmd_bind_pipeline(cmd, stage ? d->r->cull_compact : d->r->cull);
+        kly_cmd_bind_pipeline(cmd, stage == 0 ? d->r->cull : stage == 1 ? d->r->cull_count : d->r->cull_compact);
         for (uint32_t zi = 0; zi < d->zone_count; zi++) {
             const ZoneDraw *zd = &d->zones[zi];
             const KlyRenderZone *z = zd->z;
@@ -262,9 +265,12 @@ static void exec_cull_pass(KlyCmd *cmd, const KlyRgContext *ctx, const void *dat
                 .lod_scale = d->lod_scale,
                 .placements = zd->placements,
                 .placement = zd->placement,
+                .packed = packed,
+                .chunks = chunks,
             };
             kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
-            kly_cmd_dispatch(cmd, stage ? z->group_count : (z->item_count + 63) / 64, 1, 1);
+            if (stage) kly_cmd_dispatch(cmd, KLY_MAX(z->cull_chunks, 1u), z->group_count, 1);
+            else kly_cmd_dispatch(cmd, (z->item_count + 63) / 64, 1, 1);
         }
     }
 }
@@ -291,6 +297,8 @@ static KlyCullOutputs add_cull_pass(KlyRenderGraph *g, KlyRenderer *r, const Zon
     d->hiz_view_buf = small_buffer(g, "hiz view", 64);
     d->commands = small_buffer(g, "commands", (uint64_t)total_items * sizeof(KlyDrawIndexedIndirect));
     d->counts = small_buffer(g, "counts", (uint64_t)total_groups * 4);
+    d->slots = small_buffer(g, "cull slots", (uint64_t)total_items * sizeof(KlyDrawIndexedIndirect));
+    d->chunks = small_buffer(g, "cull chunks", (uint64_t)total_items * 4);
     d->late = cd->late;
     d->hiz = cd->hiz;
     d->flags = cd->flags;
@@ -307,6 +315,8 @@ static KlyCullOutputs add_cull_pass(KlyRenderGraph *g, KlyRenderer *r, const Zon
     kly_rg_use_buffer(g, p, d->hiz_view_buf, KLY_RHI_ACCESS_TRANSFER_WRITE | KLY_RHI_ACCESS_COMPUTE_READ);
     kly_rg_use_buffer(g, p, d->counts, KLY_RHI_ACCESS_TRANSFER_WRITE | KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE);
     kly_rg_use_buffer(g, p, d->commands, KLY_RHI_ACCESS_COMPUTE_WRITE);
+    kly_rg_use_buffer(g, p, d->slots, KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE);
+    kly_rg_use_buffer(g, p, d->chunks, KLY_RHI_ACCESS_COMPUTE_READ | KLY_RHI_ACCESS_COMPUTE_WRITE);
     if (cd->late.id)
         kly_rg_use_buffer(g, p, cd->late, cd->phase == 2 ? KLY_RHI_ACCESS_COMPUTE_READ : KLY_RHI_ACCESS_COMPUTE_WRITE);
     if (cd->hiz.id) kly_rg_use_texture(g, p, cd->hiz, KLY_RHI_ACCESS_COMPUTE_READ);
@@ -634,7 +644,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     KlyViewOutputs out = { 0 };
     kly_rg_push_scope(g, scope ? scope : "view");
     render_stream_update(r, g); /* streamed textures: once per frame, then every view waits for them */
-    render_zone_uploads_flush(r); /* async zone uploads staged since the last frame */
+    render_zone_uploads_flush(r, g); /* async zone uploads staged since the last frame */
     const KlyRenderSettings *rs = &r->settings;
     bool full = v->path == KLY_RENDER_PATH_FULL;
     bool reduced = (v->flags & KLY_VIEW_REDUCED) != 0;
