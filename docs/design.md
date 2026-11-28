@@ -750,8 +750,11 @@ rounded boxes; every parameter's range ends are refitted on the same topology
 into sparse morph targets (with joint and landmark deltas), plus the 52
 ARKit-named expressions, each authored as FACS action units (region masks
 of compact support on the template over the distance along the skin from
-each unit's centre, a geodesic in the unit's ellipsoidal metric, gated by
-the lip, lid and jaw labels) with a displacement per unit; lids turn about
+each unit's centre, a geodesic in the unit's ellipsoidal metric that takes
+over gradually from the straight-line distance where the way round grows,
+gated by the lip, lid and jaw labels; painted masks are art content, which
+the generated base carries none of: artists' bases bring their own shapes)
+with a displacement per unit; lids turn about
 the eyeball and stop at the other lid, lips never cross each other;
 correctives keep partial and combined shapes right (in-betweens of the
 blink and the jaw, combinations of the blink with the other lid shapes, the
@@ -761,7 +764,10 @@ brows, cheeks or sneer and of a lip shape with the cheeks or sneer whose
 sum crosses the lips or lids or sinks a lid into the eye, found by summing
 every pair at full and half weights: driven morph targets,
 `KlyMorphTargetDesc.drivers`, at the full, half and uneven nodes of each
-pair). `klyto-charbase` (`zig build charbase`) writes the
+pair, the quarter lattice's points between them and eighths where a lid's
+chord would sink into the eye between those; they carry the template's
+normal deltas; mouthClose at jawOpen's weight seals the lips' seam as at
+rest, with a funnel or a smile on top too). `klyto-charbase` (`zig build charbase`) writes the
 core and the separate anatomy file. A `KlyCharBaker` turns a `KlyCharacter`
 into vertex arrays with JOINTS_0/WEIGHTS_0, inverse binds, sparse morph
 targets, materials and RGBA8 textures; edits re-sum only the touched
@@ -798,14 +804,20 @@ strands are simulated (verlet
 chains in world space with gravity, damping and a pull to the styled
 shape, against those capsules) in simulation ticks. Live shape morphs
 carry the bake's corrections: the legs' mid-plane contact, the turn of
-each clothing binding's frame, and the push-out against the displaced
-body where clothing sits in a crease, plus a corrective that makes the
-garments exactly the re-bake's at the baked weights. A re-bake's push in a
+each clothing binding's frame (and of the normal it is offset along), and
+the push-out against the displaced body where clothing, the hair cap or
+facial hair sits in a crease or near another surface, plus a corrective
+that makes the garments, the hair cap and facial hair exactly the
+re-bake's at the baked weights; the parts placed from the body (eyes,
+teeth and tongue, glasses, hearing aids, limb caps, prostheses, the
+anatomy part) are placed again from each target's displaced landmarks and
+body, so they move (rigid parts rigidly) as a re-bake places them. A re-bake's push in a
 crease is discontinuous in the weights (a garment vertex flips between laid
 on its own skin and pushed off the other thigh), so no morph follows it;
 instead a weight-only update pushes the garment vertices that can sit in a
 crease (the template's creases, those pushed at rest or corrected, and two
-rings around them) out again on the body at the new weights, on the
+rings around them) and the hair cap and facial hair out again on the body
+at the new weights, on the
 workers, and hands their places on as rest positions for the morphs at
 those weights (`KlyCharBake.crease_rest`, `KLY_CHAR_DIRTY_CREASES`), which
 the runtime and the editor write into the mesh in place
