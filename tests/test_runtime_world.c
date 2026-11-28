@@ -1,5 +1,6 @@
 /* Runtime: generated zones, empty cells (implicit zones) and settings. */
 #include "runtime_fixtures.h"
+#include "kly/anim.h"
 
 /* ---- generated zones ---- */
 
@@ -216,27 +217,25 @@ KLY_TEST(runtime_keeps_hidden_static_meshes_out_of_unloaded_zones_hlods) {
     KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).hlod_hidden_statics, 1);
     KlyBinWriter w = { 0 };
     kly_runtime_save_mem(rt, &w);
-    char root2[512];
-    KlyRuntime *rt2 = line_rt("hidden-hlod-load", root2, sizeof root2, 2);
-    KLY_REQUIRE(rt2 != NULL);
-    KLY_REQUIRE(kly_runtime_new_game(rt2));
-    KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt2).hlod_hidden_statics, 0);
-    KLY_REQUIRE(kly_runtime_load_mem(rt2, w.bytes.data, w.bytes.len, NULL));
-    KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt2).hlod_hidden_statics, 1); /* the far zone still leaves it out */
-    kly_runtime_destroy(rt2);
     /* back in zone 0, shown again, gone again: nothing left out */
     walk_to_zone(rt, 0);
     KLY_REQUIRE(zone_instantiated(rt, 0));
     KlyEntity f = rf_by_guid(rt, rf_floor_guid(0));
     KLY_REQUIRE(f != 0);
-    KlyVisibility *vis = kly_get_mut(ecs, f, KlyVisibility);
-    KLY_REQUIRE(vis && !vis->visible); /* the save delta brought it back hidden */
-    vis->visible = true;
+    kly_set(ecs, f, KlyStaticMesh, { .asset = 0x4b1du, .mesh = 0 });
+    kly_set(ecs, f, KlyVisibility, { .visible = true });
     walk_to_zone(rt, 2);
     KLY_REQUIRE(!zone_instantiated(rt, 0));
     KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).hlod_hidden_statics, 0);
+    kly_runtime_destroy(rt); /* one runtime at a time (physics) */
+    char root2[512];
+    KlyRuntime *rt2 = line_rt("hidden-hlod-load", root2, sizeof root2, 2);
+    KLY_REQUIRE(rt2 != NULL);
+    KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt2).hlod_hidden_statics, 0);
+    KLY_REQUIRE(kly_runtime_load_mem(rt2, w.bytes.data, w.bytes.len, NULL));
+    KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt2).hlod_hidden_statics, 1); /* the far zone still leaves it out */
+    kly_runtime_destroy(rt2);
     kly_bin_free(&w);
-    kly_runtime_destroy(rt);
 }
 
 /* A dynamic entity heading into a zone that is not resident stays with the

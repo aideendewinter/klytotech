@@ -555,6 +555,7 @@ static void hide_batched_static_mesh(int variant) {
     if (hidden < 80 || !same) fprintf(stderr, "    hidden: %u pixels changed, shown again: %u (%s)\n", hidden, back, same ? "identical" : "differs");
     KLY_EXPECT(hidden >= 80);
     KLY_EXPECT(same);
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(kly_runtime_rhi(rt)), 0);
     for (int i = 0; i < 3; ++i) kly_free(px[i]);
     kly_runtime_destroy(rt);
 }

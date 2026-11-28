@@ -556,7 +556,7 @@ static void hidden_clear(void *user) {
     KlyRuntime *rt = user;
     uint32_t n = rt->hlod_hidden.count;
     uint64_t *keys = KLY_NEW_ARRAY(uint64_t, n ? n : 1);
-    memcpy(keys, rt->hlod_hidden.keys, sizeof(uint64_t) * n);
+    if (n) memcpy(keys, rt->hlod_hidden.keys, sizeof(uint64_t) * n);
     for (uint32_t i = 0; i < n; i++) hidden_set(rt, keys[i], NULL, 0);
     kly_free(keys);
 }
@@ -566,7 +566,7 @@ static void hidden_write(void *user, KlyBinWriter *w) {
     /* zones in key order: the same bytes whatever order they unloaded in */
     uint32_t n = rt->hlod_hidden.count;
     uint64_t *keys = KLY_NEW_ARRAY(uint64_t, n ? n : 1);
-    memcpy(keys, rt->hlod_hidden.keys, sizeof(uint64_t) * n);
+    if (n) memcpy(keys, rt->hlod_hidden.keys, sizeof(uint64_t) * n);
     if (n > 1) qsort(keys, n, sizeof(uint64_t), cmp_guid);
     kly_bin_varu(w, 1); /* version */
     kly_bin_varu(w, n);
