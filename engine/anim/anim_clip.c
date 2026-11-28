@@ -371,6 +371,7 @@ void kly_clip_write_kdl(const KlyClip *c, KlyKdlDoc *d, KlyKdlNode *parent) {
     put_f(d, n, "end", c->end);
     if (c->flags & KLY_CLIP_READ_ONLY) kly_kdl_prop(d, n, "read_only", kly_kdl_bool(true));
     if (c->flags & KLY_CLIP_LOOP) kly_kdl_prop(d, n, "loop", kly_kdl_bool(true));
+    if (c->flags & KLY_CLIP_IDENTITY_REST) kly_kdl_prop(d, n, "identity_rest", kly_kdl_bool(true));
     for (uint32_t i = 0; i < c->channels.len; i++) write_channel(d, n, &c->channels.data[i], c->source != 0);
     for (uint32_t i = 0; i < c->events.len; i++) {
         const KlyClipEvent *e = &c->events.data[i];
@@ -670,6 +671,7 @@ bool kly_clip_read_kdl(const KlyKdlNode *n, KlyClip *out, KlyStrBuf *err) {
     out->end = prop_f(n, "end", 0.0f);
     if (prop_b(n, "read_only")) out->flags |= KLY_CLIP_READ_ONLY;
     if (prop_b(n, "loop")) out->flags |= KLY_CLIP_LOOP;
+    if (prop_b(n, "identity_rest")) out->flags |= KLY_CLIP_IDENTITY_REST;
     bool layer = out->source != 0;
     kly_kdl_foreach_child(n, c) {
         if (!ok) break;

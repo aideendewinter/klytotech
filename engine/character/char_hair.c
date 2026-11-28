@@ -262,41 +262,73 @@ void hair_shell_skin(const HairRig *rig, const KlyVec3 *tp, const CharBind *bind
     if (!rig->shell && rig->bun < 0) return;
     for (uint32_t i = 0; i < part->p.len; ++i) {
         KlyVec3 q = tp[i];
-        int32_t g = -1, pt = 0;
-        float w = 0;
+        /* up to three guide bones and their shares of w */
+        int32_t gb[3] = { -1, -1, -1 };
+        float gw[3] = { 0, 0, 0 }, w = 0;
+        int ng = 0;
         if (rig->bun >= 0) {
             /* the knot: all on the bun's first bone */
             if (kly_v3_dist(q, rig->bun_c) > 1.35f * rig->bun_r) continue;
-            g = rig->bun, pt = 0, w = 1.0f;
+            gb[0] = rig->bun * HAIR_BONES, gw[0] = 1.0f, ng = 1, w = 1.0f;
         } else {
-            /* the nearest guide point; the outer layer moves with it */
-            float best = 1e9f;
-            for (uint32_t k = 0; k < rig->guides.len; ++k)
+            /* the nearest point of each guide; the four nearest guides */
+            float bd[4] = { 1e9f, 1e9f, 1e9f, 1e9f };
+            int32_t bg[4] = { -1, -1, -1, -1 }, bp[4] = { 0, 0, 0, 0 };
+            for (uint32_t k = 0; k < rig->guides.len; ++k) {
+                float best = 1e9f;
+                int pt = 0;
                 for (int j = 0; j < HAIR_PTS; ++j) {
                     float d = kly_v3_len2(kly_v3_sub(q, rig->guides.data[k].p[j]));
-                    if (d < best) best = d, g = (int32_t)k, pt = j;
+                    if (d < best) best = d, pt = j;
                 }
+                for (int s = 0; s < 4; ++s)
+                    if (best < bd[s]) {
+                        for (int t = 3; t > s; --t) bd[t] = bd[t - 1], bg[t] = bg[t - 1], bp[t] = bp[t - 1];
+                        bd[s] = best, bg[s] = (int32_t)k, bp[s] = pt;
+                        break;
+                    }
+            }
+            if (bg[0] < 0) continue;
             float h = bind && bind[i].kind == 0 ? bind[i].off.x : 0.0f;
             /* far from every guide (the face's edge): stays on the head */
-            w = 0.85f * cm_saturate(h / fmaxf(rig->shell_depth, 1e-3f)) * cm_smoothstep(0.09f, 0.05f, sqrtf(best));
+            w = 0.85f * cm_saturate(h / fmaxf(rig->shell_depth, 1e-3f)) * cm_smoothstep(0.09f, 0.05f, sqrtf(bd[0]));
+            /* the three nearest guides blended: 1/d less 1/d of the fourth
+             * (a guide's share fades to 0 as it stops being among the three
+             * nearest, so neighbouring vertices bound to different guides
+             * move alike: no seams between the guides' patches) */
+            float cut = bg[3] >= 0 ? 1.0f / fmaxf(sqrtf(bd[3]), 1e-4f) : 0.0f, sum = 0;
+            for (int s = 0; s < 3; ++s) {
+                if (bg[s] < 0) continue;
+                float x = 1.0f / fmaxf(sqrtf(bd[s]), 1e-4f) - cut;
+                if (x <= 0) continue;
+                gb[ng] = bg[s] * HAIR_BONES + KLY_MIN(bp[s] / HAIR_STEP, HAIR_BONES - 1);
+                gw[ng] = x, sum += x, ng++;
+            }
+            if (!(sum > 0)) continue;
+            for (int s = 0; s < ng; ++s) gw[s] /= sum;
         }
-        if (g < 0 || w <= 0) continue;
-        uint32_t bone = first_joint + (uint32_t)g * HAIR_BONES + (uint32_t)KLY_MIN(pt / HAIR_STEP, HAIR_BONES - 1);
-        CharSkinW *s = &part->skin.data[i];
-        int slot = 0;
-        for (int k = 1; k < 4; ++k)
-            if (s->w[k] < s->w[slot]) slot = k;
+        if (!ng || w <= 0) continue;
+        /* the guide bones take w; the vertex's own joints keep 1 - w on
+         * the strongest slots that are left */
+        CharSkinW *sk = &part->skin.data[i];
+        int order[4] = { 0, 1, 2, 3 };
+        for (int a = 1; a < 4; ++a)
+            for (int c = a; c > 0 && sk->w[order[c]] > sk->w[order[c - 1]]; --c) {
+                int t = order[c];
+                order[c] = order[c - 1], order[c - 1] = t;
+            }
+        CharSkinW o = { { 0 }, { 0 } };
+        int keep = 4 - ng;
         float rest = 0;
-        for (int k = 0; k < 4; ++k) {
-            if (k == slot) continue;
-            s->w[k] *= 1.0f - w;
-            rest += s->w[k];
+        for (int a = 0; a < keep; ++a) rest += sk->w[order[a]];
+        int at = 0;
+        for (int a = 0; a < keep; ++a) {
+            o.j[at] = sk->j[order[a]];
+            o.w[at] = rest > 0 ? sk->w[order[a]] / rest * (1.0f - w) : (a == 0 ? 1.0f - w : 0.0f);
+            at++;
         }
-        s->j[slot] = (uint16_t)bone;
-        s->w[slot] = w;
-        float sum = rest + w;
-        if (sum > 0)
-            for (int k = 0; k < 4; ++k) s->w[k] /= sum;
+        for (int s = 0; s < ng; ++s, ++at) o.j[at] = (uint16_t)(first_joint + (uint32_t)gb[s]), o.w[at] = w * gw[s];
+        *sk = o;
     }
 }
 

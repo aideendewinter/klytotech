@@ -1188,7 +1188,7 @@ static void lip_line(const CharBase *b, const uint16_t *fl, const KlyVec3 *d, bo
         bool up = (fl[v] & FL_LIP_UPPER) && !(fl[v] & FL_LIP_LOWER), lo = (fl[v] & FL_LIP_LOWER) && !(fl[v] & FL_LIP_UPPER);
         if (upper ? !up : !lo) continue;
         KlyVec3 p = kly_v3_add(b->v0[v], d[v]);
-        int c = (int)floorf((p.x + 0.05f) / 0.0005f);
+        int c = (int)floorf((p.x + 0.05f) / 0.00025f);
         if (c >= 0 && c < nb) env[c] = upper ? fminf(env[c], p.y) : fmaxf(env[c], p.y);
     }
     int last = -1;
@@ -1203,7 +1203,7 @@ static void lip_line(const CharBase *b, const uint16_t *fl, const KlyVec3 *d, bo
 static float lip_overlap(const CharBase *b, const uint16_t *fl, const KlyVec3 *d) {
     const CharBody *bd = &b->body0;
     float half = 0.85f * (bd->land[L_MOUTH_L].x - bd->land[L_MOUTH].x);
-    enum { NB = 200 };
+    enum { NB = 400 };
     float up[NB], lo[NB], worst = -1e9f;
     lip_line(b, fl, d, true, up, NB);
     lip_line(b, fl, d, false, lo, NB);
@@ -1211,7 +1211,7 @@ static float lip_overlap(const CharBase *b, const uint16_t *fl, const KlyVec3 *d
         bool u = (fl[v] & FL_LIP_UPPER) && !(fl[v] & FL_LIP_LOWER), l = (fl[v] & FL_LIP_LOWER) && !(fl[v] & FL_LIP_UPPER);
         if ((!u && !l) || fabsf(b->v0[v].x) > half) continue;
         KlyVec3 p = kly_v3_add(b->v0[v], d[v]);
-        int c = (int)floorf((p.x + 0.05f) / 0.0005f);
+        int c = (int)floorf((p.x + 0.05f) / 0.00025f);
         if (c < 0 || c >= NB) continue;
         float other = u ? lo[c] : up[c];
         if (fabsf(other) > 1e8f) continue;
@@ -1387,19 +1387,27 @@ KLY_TEST(character_expressions_facs) {
     for (uint32_t t = 0; t < b->nt; ++t) {
         const CharTarget *tg = &b->targets[t];
         if (tg->kind != TK_CORRECTIVE) continue;
-        char other[64];
+        char other[64], swapped[64];
         const char *l = strstr(tg->name, "Left");
         bool sym = !l && !strstr(tg->name, "Right");
         if (!l && !sym) continue;
-        snprintf(other, sizeof other, "%s", tg->name);
-        for (char *q = strstr(other, "Left"); q; q = strstr(q, "Left")) {
-            memmove(q + 5, q + 4, strlen(q + 4) + 1);
-            memcpy(q, "Right", 5);
-            q += 5;
+        /* the mirror: Left and Right swapped (a pair's halves in either order) */
+        size_t o = 0;
+        for (const char *q = tg->name; *q && o + 6 < sizeof other;) {
+            if (!strncmp(q, "Left", 4)) memcpy(other + o, "Right", 5), o += 5, q += 4;
+            else if (!strncmp(q, "Right", 5)) memcpy(other + o, "Left", 4), o += 4, q += 5;
+            else other[o++] = *q++;
         }
+        other[o] = 0;
+        swapped[0] = 0;
+        const char *sep = strpbrk(other, "+*&<>[]=-");
+        char flip = !sep ? 0 : *sep == '<' ? '>' : *sep == '>' ? '<' : *sep == '[' ? ']' : *sep == ']' ? '[' : *sep;
+        if (sep) snprintf(swapped, sizeof swapped, "%s%c%.*s", sep + 1, flip, (int)(sep - other), other);
         const CharTarget *rt = NULL;
         for (uint32_t u = 0; u < b->nt && !rt; ++u)
-            if (b->targets[u].kind == TK_CORRECTIVE && !strcmp(b->targets[u].name, other)) rt = &b->targets[u];
+            if (b->targets[u].kind == TK_CORRECTIVE && (!strcmp(b->targets[u].name, other) || !strcmp(b->targets[u].name, swapped)))
+                rt = &b->targets[u];
+        if (!rt) fprintf(stderr, "    no mirror for %s\n", tg->name);
         KLY_REQUIRE(rt != NULL);
         memset(d, 0, sizeof(KlyVec3) * b->nv);
         memset(d2, 0, sizeof(KlyVec3) * b->nv);
@@ -1430,6 +1438,73 @@ KLY_TEST(character_expressions_facs) {
     kly_free(fl);
     kly_free(d);
     kly_free(d2);
+}
+
+/* Every pair of lip shapes and of one eye's lid shapes, at full, half
+ * and uneven weights: with the combination correctives the lips never
+ * cross, nor the lids, and no lid comes nearer the eye's centre than it
+ * is at rest (without them: how many pairs did). */
+KLY_TEST(character_expressions_every_pair) {
+    const CharBase *b = (const CharBase *)shared_base();
+    uint16_t *fl = vertex_flags(b);
+    KlyVec3 *d = kly_alloc(sizeof(KlyVec3) * b->nv);
+    static const float ws[][2] = { { 1, 1 }, { 0.5f, 0.5f }, { 1, 0.5f }, { 0.5f, 1 }, { 0.25f, 0.75f }, { 0.75f, 0.75f } };
+    memset(d, 0, sizeof(KlyVec3) * b->nv);
+    float rest_closest;
+    lid_overlap(b, fl, d, &rest_closest);
+    float lip_rest = lip_overlap(b, fl, d);
+    uint32_t pairs = 0, bad_sum = 0, bad = 0, correctives = 0;
+    float worst_lip = -1, worst_lid = -1, closest = 1e9f, worst_lip_sum = -1, worst_lid_sum = -1, closest_sum = 1e9f;
+    uint32_t lid_corr = 0;
+    for (uint32_t t = 0; t < b->nt; ++t) {
+        correctives += b->targets[t].kind == TK_CORRECTIVE && b->targets[t].drv_n == 2;
+        lid_corr += b->targets[t].kind == TK_CORRECTIVE && b->targets[t].drv_n == 2 && b->targets[t].drv[0] < 14;
+    }
+    for (int a = 0; a < KLY_CHAR_EXPRESSION_COUNT; ++a)
+        for (int c = a + 1; c < KLY_CHAR_EXPRESSION_COUNT; ++c) {
+            const char *n[2] = { kly_char_expression_name((uint32_t)a), kly_char_expression_name((uint32_t)c) };
+            bool lid_a = a <= 6, lid_c = c <= 6; /* the left eye's lid shapes */
+            bool lip_a = (a >= 14 && a <= 40) || a == 46 || a == 51, lip_c = (c >= 14 && c <= 40) || c == 46 || c == 51;
+            if (!(lid_a && lid_c) && !(lip_a && lip_c)) continue;
+            /* mouthClose is defined on an open jaw (ARKit): with jawOpen only */
+            if ((a == 18 || c == 18) && a != 17 && c != 17) continue;
+            pairs++;
+            bool any_sum = false, any = false;
+            for (size_t k = 0; k < KLY_ARRAY_COUNT(ws); ++k) {
+                /* ARKit's mouthClose closes the lips over an open jaw: never more than jawOpen */
+                if (a == 17 && c == 18 && ws[k][1] > ws[k][0]) continue;
+                for (int lin = 0; lin < 2; ++lin) {
+                    expr_deltas_ex(b, n, ws[k], 2, d, lin == 1);
+                    float o, cl = 1e9f;
+                    if (lid_a) o = lid_overlap(b, fl, d, &cl);
+                    else o = lip_overlap(b, fl, d);
+                    bool crossed = o > 0.0002f || cl < fminf(rest_closest, 1.0f) - 1e-3f;
+                    if (lin) {
+                        any_sum |= crossed;
+                        if (lid_a) worst_lid_sum = fmaxf(worst_lid_sum, o), closest_sum = fminf(closest_sum, cl);
+                        else worst_lip_sum = fmaxf(worst_lip_sum, o);
+                    } else {
+                        if (crossed)
+                            fprintf(stderr, "    %s at %.2f + %s at %.2f: through by %.2f mm, lid at %.3f r\n", n[0], (double)ws[k][0], n[1],
+                                    (double)ws[k][1], (double)o * 1e3, (double)cl);
+                        any |= crossed;
+                        if (lid_a) worst_lid = fmaxf(worst_lid, o), closest = fminf(closest, cl);
+                        else worst_lip = fmaxf(worst_lip, o);
+                    }
+                }
+            }
+            bad_sum += any_sum, bad += any;
+        }
+    fprintf(stderr,
+            "    note: %u pairs at %u weightings (%u pair correctives, %u of the lids): summed alone %u pairs cross (lips %.2f mm, lids %.2f mm, "
+            "closest %.3f r); with the correctives %u (lips %.2f mm, lids %.2f mm, closest %.3f r; rest %.3f r, lips %.2f mm apart)\n",
+            pairs, (unsigned)KLY_ARRAY_COUNT(ws), correctives, lid_corr, bad_sum, (double)worst_lip_sum * 1e3, (double)worst_lid_sum * 1e3,
+            (double)closest_sum, bad, (double)worst_lip * 1e3, (double)worst_lid * 1e3, (double)closest, (double)rest_closest,
+            (double)-lip_rest * 1e3);
+    KLY_EXPECT(bad_sum > 0);
+    KLY_EXPECT_EQ_INT(bad, 0);
+    kly_free(fl);
+    kly_free(d);
 }
 
 KLY_TEST(character_expressions_move_the_face) {
@@ -1832,6 +1907,7 @@ static float crease_diff(const KlyCharBake *a, const KlyVec3 *pa, const KlyVec3 
 
 KLY_TEST(character_live_morph_creases_combined) {
     KlyCharBakeOptions o = bake_opts(false);
+    o.sampled_correctives = true;
     float worst = 0, worst_single = 0;
     uint32_t checked = 0, correctives = 0;
     for (int k = 0; k < 5; ++k) {
@@ -1864,17 +1940,34 @@ KLY_TEST(character_live_morph_creases_combined) {
         if (k < 4) worst = fmaxf(worst, d);
         else worst_single = d;
         if (k == 0) {
-            /* a slider drag away from the baked weights (weights only): the
-             * corrective fades, so the result drifts towards the per-target one */
-            c.shape.fat_thighs = 0.7f;
-            KLY_EXPECT_EQ_INT(kly_char_baker_update(rb, &c, &o), KLY_CHAR_DIRTY_MORPH_WEIGHTS);
-            c.live_morphs = false;
-            kly_char_baker_update(ra, &c, &o);
-            c.live_morphs = true;
-            kly_char_bake_apply_morphs(b, NULL, p);
-            uint32_t ck = 0;
-            float dd = crease_diff(a, a->positions, p, &ck);
-            fprintf(stderr, "    note: after a drag (full thighs 1 -> 0.7, weights only): %.2f mm from a re-bake\n", (double)dd * 1e3);
+            /* slider drags away from the baked weights (weights only): the
+             * correctives sampled on a grid of the two shapes that move the
+             * crotch most interpolate between re-bakes */
+            static const float drags[][2] = { { 0.7f, 1.0f }, { 0.9f, 1.0f }, { 0.55f, 1.0f }, { 0.3f, 1.0f }, { 1.0f, 0.7f },
+                                              { 1.0f, 0.35f }, { 0.65f, 0.8f } };
+            float worst_drag = 0, first = 0;
+            for (size_t k2 = 0; k2 < KLY_ARRAY_COUNT(drags); ++k2) {
+                c.shape.fat_thighs = drags[k2][0], c.shape.fat_hips = drags[k2][1];
+                KLY_EXPECT_EQ_INT(kly_char_baker_update(rb, &c, &o), KLY_CHAR_DIRTY_MORPH_WEIGHTS);
+                c.live_morphs = false;
+                kly_char_baker_update(ra, &c, &o);
+                c.live_morphs = true;
+                kly_char_bake_apply_morphs(b, NULL, p);
+                uint32_t ck = 0;
+                float dd = crease_diff(a, a->positions, p, &ck);
+                if (!k2) first = dd;
+                fprintf(stderr, "    note: drag to thighs %.2f, hips %.2f (weights only): %.2f mm from a re-bake\n", (double)drags[k2][0],
+                        (double)drags[k2][1], (double)dd * 1e3);
+                worst_drag = fmaxf(worst_drag, dd);
+            }
+            fprintf(stderr, "    note: after a drag (full thighs 1 -> 0.7, weights only): %.2f mm from a re-bake; worst of %u drags %.2f mm\n",
+                    (double)first * 1e3, (unsigned)KLY_ARRAY_COUNT(drags), (double)worst_drag * 1e3);
+            /* the fading corrective was 12 mm off at 0.7 and up to 12 mm over
+             * these drags; what is left is where a re-bake's push flips a
+             * vertex between two places between the knots */
+            KLY_EXPECT(first < 0.002f);
+            KLY_EXPECT(worst_drag < 0.006f);
+            c.shape.fat_thighs = 1.0f, c.shape.fat_hips = 1.0f;
         }
         kly_free(p);
         kly_char_baker_destroy(ra);
@@ -2073,3 +2166,4 @@ KLY_TEST(character_bake_timings) {
     kly_char_fini(&c);
     kly_char_baker_destroy(bk);
 }
+

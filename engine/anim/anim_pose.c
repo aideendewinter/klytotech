@@ -389,7 +389,14 @@ struct KlyClipBinding {
     uint32_t root_flags;
     uint32_t *root_entries;      /* entries of the root bone */
     uint32_t root_entry_count;
-    KlyTransform root_start;     /* root local at clip start */
+    KlyTransform root_start;     /* root local at clip start (identity frame for rest-converted clips) */
+    /* KLY_CLIP_IDENTITY_REST on a skeleton with other rests: each keyed
+     * bone's local is taken to the identity frame before sampling and back
+     * after (L' = A_p^-1 L A_b, pos' = A_p^-1 pos), A = the bone's rest
+     * model rotation relative to its root bone's. */
+    KlyQuat *rest_a;             /* per bone, or NULL: no conversion */
+    uint32_t *conv_bones;        /* keyed bones with a non-identity A or parent A */
+    uint32_t conv_count;
 };
 
 static void add_unique(uint32_t **arr, uint32_t *n, uint32_t v) {
@@ -400,6 +407,61 @@ static void add_unique(uint32_t **arr, uint32_t *n, uint32_t v) {
 }
 
 static void sample_root(const KlyClipBinding *b, float t, KlyTransform *out);
+
+static KlyQuat rest_rot_of(const KlyBone *bone) { return kly_quat_norm(kly_quat_from_mat4(bone->rest_model)); }
+
+static bool quat_is_identity(KlyQuat q) { return fabsf(q.w) > 1.0f - 1e-7f; }
+
+/* Rest model rotations relative to each bone's root bone; bones keyed by
+ * the clip whose frame differs from the identity frame get converted. */
+static void bind_rest_conversion(KlyClipBinding *b, const KlySkeleton *skel) {
+    uint32_t n = kly_skeleton_bone_count(skel);
+    if (!n) return;
+    KlyQuat *a = KLY_NEW_ARRAY(KlyQuat, n);
+    bool any = false;
+    for (uint32_t i = 0; i < n; i++) {
+        const KlyBone *bone = kly_skeleton_bone(skel, i);
+        int32_t r = (int32_t)i;
+        while (kly_skeleton_bone(skel, (uint32_t)r)->parent >= 0) r = kly_skeleton_bone(skel, (uint32_t)r)->parent;
+        a[i] = r == (int32_t)i ? kly_quat_identity()
+                               : kly_quat_norm(kly_quat_mul(kly_quat_conj(rest_rot_of(kly_skeleton_bone(skel, (uint32_t)r))), rest_rot_of(bone)));
+        any |= !quat_is_identity(a[i]);
+    }
+    if (!any) {
+        kly_free(a);
+        return;
+    }
+    b->rest_a = a;
+    for (uint32_t i = 0; i < b->count; i++) {
+        const BindEntry *e = &b->entries[i];
+        if (e->kind > E_SCALE) continue;
+        int32_t p = kly_skeleton_bone(skel, e->target)->parent;
+        if (quat_is_identity(a[e->target]) && (p < 0 || quat_is_identity(a[p]))) continue;
+        add_unique(&b->conv_bones, &b->conv_count, e->target);
+    }
+}
+
+static KlyQuat parent_a(const KlyClipBinding *b, uint32_t bone) {
+    int32_t p = kly_skeleton_bone(b->rig->skel, bone)->parent;
+    return p >= 0 ? b->rest_a[p] : kly_quat_identity();
+}
+
+/* A local of this skeleton in the identity frame (L = A_p L' A_b^-1). */
+static KlyTransform to_identity_frame(const KlyClipBinding *b, uint32_t bone, KlyTransform t) {
+    if (!b->rest_a) return t;
+    KlyQuat ap = parent_a(b, bone);
+    t.pos = kly_quat_rotate(ap, t.pos);
+    t.rot = kly_quat_norm(kly_quat_mul(kly_quat_mul(ap, t.rot), kly_quat_conj(b->rest_a[bone])));
+    return t;
+}
+
+static KlyTransform from_identity_frame(const KlyClipBinding *b, uint32_t bone, KlyTransform t) {
+    if (!b->rest_a) return t;
+    KlyQuat api = kly_quat_conj(parent_a(b, bone));
+    t.pos = kly_quat_rotate(api, t.pos);
+    t.rot = kly_quat_norm(kly_quat_mul(kly_quat_mul(api, t.rot), b->rest_a[bone]));
+    return t;
+}
 
 KlyClipBinding *kly_clip_bind(const KlyClip *clip, KlyRig *rig, const KlyBindDesc *desc) {
     KlyClipBinding *b = KLY_NEW(KlyClipBinding);
@@ -486,8 +548,9 @@ KlyClipBinding *kly_clip_bind(const KlyClip *clip, KlyRig *rig, const KlyBindDes
         }
         b->entries[b->count++] = e;
     }
+    if (clip->flags & KLY_CLIP_IDENTITY_REST) bind_rest_conversion(b, skel);
     if (b->root_bone >= 0) {
-        b->root_start = kly_skeleton_bone(skel, (uint32_t)b->root_bone)->rest;
+        b->root_start = to_identity_frame(b, (uint32_t)b->root_bone, kly_skeleton_bone(skel, (uint32_t)b->root_bone)->rest);
         sample_root(b, clip->start, &b->root_start);
     }
     return b;
@@ -499,6 +562,8 @@ void kly_clip_binding_destroy(KlyClipBinding *b) {
     kly_free(b->rot_bones);
     kly_free(b->quat_bones);
     kly_free(b->root_entries);
+    kly_free(b->rest_a);
+    kly_free(b->conv_bones);
     kly_free(b);
 }
 
@@ -569,6 +634,8 @@ static KlyQuat yaw_of(KlyQuat q) {
 }
 
 void kly_clip_sample(const KlyClipBinding *b, float t, KlyPose *p, uint32_t *cursors) {
+    for (uint32_t k = 0; k < b->conv_count; k++)
+        if (b->conv_bones[k] < p->bone_count) p->local[b->conv_bones[k]] = to_identity_frame(b, b->conv_bones[k], p->local[b->conv_bones[k]]);
     rot_begin(b, p);
     for (uint32_t i = 0; i < b->count; i++) {
         const BindEntry *e = &b->entries[i];
@@ -587,6 +654,9 @@ void kly_clip_sample(const KlyClipBinding *b, float t, KlyPose *p, uint32_t *cur
             r->rot = kly_quat_norm(kly_quat_mul(yaw_of(b->root_start.rot), kly_quat_mul(kly_quat_conj(yaw), r->rot)));
         }
     }
+    for (uint32_t k = 0; k < b->conv_count; k++)
+        if (b->conv_bones[k] < p->bone_count)
+            p->local[b->conv_bones[k]] = from_identity_frame(b, b->conv_bones[k], p->local[b->conv_bones[k]]);
 }
 
 /* The root bone's local transform at t (only its channels). */
@@ -620,13 +690,14 @@ static void sample_root(const KlyClipBinding *b, float t, KlyTransform *out) {
 /* Motion of one monotonic piece [ta, tb] in the entity's frame. */
 static KlyTransform root_piece(const KlyClipBinding *b, float ta, float tb) {
     const KlyBone *rb = kly_skeleton_bone(b->rig->skel, (uint32_t)b->root_bone);
-    KlyTransform a = rb->rest, c = rb->rest;
+    KlyTransform a = to_identity_frame(b, (uint32_t)b->root_bone, rb->rest), c = a;
     sample_root(b, ta, &a);
     sample_root(b, tb, &c);
     KlyTransform d = kly_transform_identity();
     KlyVec3 dp = kly_v3_sub(c.pos, a.pos);
     if (!(b->root_flags & KLY_ROOT_MOTION_XZ)) dp.x = dp.z = 0;
     if (!(b->root_flags & KLY_ROOT_MOTION_Y)) dp.y = 0;
+    if (b->rest_a) dp = kly_quat_rotate(kly_quat_conj(parent_a(b, (uint32_t)b->root_bone)), dp);
     if (rb->parent >= 0) dp = kly_mat4_mul_dir(kly_skeleton_bone(b->rig->skel, (uint32_t)rb->parent)->rest_model, dp);
     if (b->root_flags & KLY_ROOT_MOTION_YAW) {
         /* the entity has already turned by yaw(ta) * inv(yaw(start)) */
