@@ -127,10 +127,14 @@ static float au_bump(ExprCtx *x, uint32_t v, KlyVec3 p, KlyVec3 c, KlyVec3 r) {
     }
     if (!x->geo) return bump(p, c, r);
     /* the straight-line distance, unless the way round over the skin is
-     * much longer (a gap or a fold between): then the way round */
+     * much longer (a gap or a fold between): then the way round, taking
+     * over gradually as the way round grows (the mask stays continuous on
+     * any base, where a threshold would cut a step into it wherever the
+     * ratio crosses it between neighbouring vertices) */
     float dx = (p.x - c.x) / r.x, dy = (p.y - c.y) / r.y, dz = (p.z - c.z) / r.z;
     float e = sqrtf(dx * dx + dy * dy + dz * dz), g = x->geo[v];
-    float d = g > 1.5f * e + 0.1f ? g : e;
+    float k = g >= 1e8f ? 1.0f : cm_smoothstep(1.3f * e + 0.06f, 1.7f * e + 0.14f, g);
+    float d = k >= 1.0f ? g : e + k * (g - e);
     if (d >= 1.0f) return 0.0f;
     float t = 1.0f - d * d;
     return t * t;

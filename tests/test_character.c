@@ -1874,6 +1874,68 @@ KLY_TEST(character_expressions_mouth_close_with_others) {
     kly_free(fl);
 }
 
+/* The action units' masks fall off smoothly everywhere: the shapes made
+ * of one unit's mask times a fixed move (the brows, the cheek raiser, the
+ * nose wrinkler, the cheek blow) change across no edge of the head's skin
+ * by more than the mask's smooth bump allows over that edge (its steepest
+ * slope, 1.54 per unit radius, plus a little), away from the labels that
+ * gate a unit off (lids, sockets, lips, the mouth's interior). Where the
+ * skin between goes round a gap or fold, the distance along the skin
+ * takes over from the straight one gradually, not at a threshold. Masks
+ * stay sparse (each shape's support a small part of the head) and the
+ * symmetric ones symmetric (character_expressions_facs). */
+KLY_TEST(character_expression_masks_are_smooth) {
+    const CharBase *b = (const CharBase *)shared_base();
+    uint16_t *fl = vertex_flags(b);
+    uint8_t *head = kly_calloc(b->nv, 1);
+    uint32_t head_n = 0;
+    for (uint32_t f = 0; f < b->nf; ++f)
+        if (b->ftag[f].part == G_HEAD)
+            for (int k = 0; k < 4; ++k) head[b->quads[4 * f + k]] = 1;
+    for (uint32_t v = 0; v < b->nv; ++v) head_n += head[v];
+    /* the shapes, their unit's radius along its widest axis (m) */
+    static const struct { const char *name; float radius; } shapes[] = {
+        { "browInnerUp", 0.020f }, { "browOuterUpLeft", 0.022f }, { "browDownLeft", 0.020f },
+        { "cheekSquintLeft", 0.020f }, { "noseSneerLeft", 0.014f }, { "cheekPuff", 0.030f },
+    };
+    KlyVec3 *d = kly_alloc(sizeof(KlyVec3) * b->nv);
+    float worst = 0;
+    const char *worst_name = "";
+    uint32_t widest = 0;
+    for (size_t s = 0; s < KLY_ARRAY_COUNT(shapes); ++s) {
+        const CharTarget *t = expr_target(b, shapes[s].name);
+        KLY_REQUIRE(t != NULL);
+        memset(d, 0, sizeof(KlyVec3) * b->nv);
+        float top = 0;
+        for (uint32_t i = 0; i < t->count; ++i) {
+            d[b->t_idx.data[t->first + i]] = b->t_d.data[t->first + i];
+            top = fmaxf(top, kly_v3_len(b->t_d.data[t->first + i]));
+        }
+        KLY_REQUIRE(top > 0);
+        widest = t->count > widest ? t->count : widest;
+        const uint16_t gated = FL_LID_UPPER | FL_LID_LOWER | FL_EYE_SOCKET | FL_LIP_UPPER | FL_LIP_LOWER | FL_MOUTH_IN | FL_LIP_INNER;
+        float slope = 0;
+        for (uint32_t f = 0; f < b->nf; ++f)
+            for (int k = 0; k < 4; ++k) {
+                uint32_t u = b->quads[4 * f + k], v = b->quads[4 * f + (k + 1) % 4];
+                if (!head[u] || !head[v] || (fl[u] & gated) || (fl[v] & gated)) continue;
+                float len = kly_v3_dist(b->v0[u], b->v0[v]);
+                if (len < 1e-5f) continue;
+                float jump = fabsf(kly_v3_len(d[u]) - kly_v3_len(d[v])) / top;
+                slope = fmaxf(slope, jump / (len / shapes[s].radius));
+            }
+        fprintf(stderr, "    note: %s: %u vertices, steepest falloff %.2f per unit radius\n", shapes[s].name, t->count, (double)slope);
+        if (slope > worst) worst = slope, worst_name = shapes[s].name;
+    }
+    fprintf(stderr, "    note: action-unit masks: steepest falloff %.2f per unit radius (%s; the bump's own 1.54), widest support %u of %u head vertices\n",
+            (double)worst, worst_name, widest, head_n);
+    KLY_EXPECT(worst < 2.0f);
+    KLY_EXPECT(widest < head_n / 6);
+    kly_free(d);
+    kly_free(head);
+    kly_free(fl);
+}
+
 KLY_TEST(character_expressions_move_the_face) {
     KlyCharBaker *bk = kly_char_baker_create(shared_base());
     KlyCharBakeOptions o = bake_opts(false);
