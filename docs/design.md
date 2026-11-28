@@ -755,14 +755,20 @@ the eyeball and stop at the other lid, lips never cross each other;
 correctives keep partial and combined shapes right (in-betweens of the
 blink and the jaw, combinations of the blink with the other lid shapes, the
 jaw with mouthClose and mouthFunnel, the smile with cheekSquint, and every
-other pair of lip shapes and of one eye's lid shapes whose sum crosses the
-lips or lids or sinks a lid into the eye, found by summing every pair at
-full and half weights: driven morph targets, `KlyMorphTargetDesc.drivers`,
-at the full, half and uneven nodes of each pair). `klyto-charbase` (`zig build charbase`) writes the
+other pair of lip shapes, of one eye's lid shapes, of a lid shape with the
+brows, cheeks or sneer and of a lip shape with the cheeks or sneer whose
+sum crosses the lips or lids or sinks a lid into the eye, found by summing
+every pair at full and half weights: driven morph targets,
+`KlyMorphTargetDesc.drivers`, at the full, half and uneven nodes of each
+pair). `klyto-charbase` (`zig build charbase`) writes the
 core and the separate anatomy file. A `KlyCharBaker` turns a `KlyCharacter`
 into vertex arrays with JOINTS_0/WEIGHTS_0, inverse binds, sparse morph
 targets, materials and RGBA8 textures; edits re-sum only the touched
-vertices and report what changed. Given a job system, a bake pushes
+vertices and report what changed; an expression or corrective whose inputs
+(the scale, the bindings, the vertices it reads) are bit for bit the last
+bake's keeps its last output, and the others are made from a plan of the
+output vertices they move kept per bind index, so a skeletal slider remakes
+no face shape. Given a job system, a bake pushes
 garments out, builds morph targets and hashes its output on the workers
 (the same bytes as on one thread); interactive bakes (a slider being
 dragged) leave the live shapes' garment push-out in creases to a
@@ -793,13 +799,26 @@ shape, against those capsules) in simulation ticks. Live shape morphs
 carry the bake's corrections: the legs' mid-plane contact, the turn of
 each clothing binding's frame, and the push-out against the displaced
 body where clothing sits in a crease, plus a corrective that makes the
-garments exactly the re-bake's at the baked weights (optionally sampled
-on a grid of the two live shapes that move the creases most, exact at the
-knots and bilinear between, `KlyCharBakeOptions.sampled_correctives`); and the hair: each live
+garments exactly the re-bake's at the baked weights. A re-bake's push in a
+crease is discontinuous in the weights (a garment vertex flips between laid
+on its own skin and pushed off the other thigh), so no morph follows it;
+instead a weight-only update pushes the garment vertices that can sit in a
+crease (the template's creases, those pushed at rest or corrected, and two
+rings around them) out again on the body at the new weights, on the
+workers, and hands their places on as rest positions for the morphs at
+those weights (`KlyCharBake.crease_rest`, `KLY_CHAR_DIRTY_CREASES`), which
+the runtime and the editor write into the mesh in place
+(`kly_anim_mesh_set_positions`: the rest stream's revision moves). That is
+presentation only: nothing the simulation reads (skeleton, colliders,
+strand rig, rig and collider deltas) depends on it. The bake's scale (the
+height over the head joint's tip) is a function of the skeleton, which
+live shapes never move, so a live shape never rescales a re-bake. And the hair: each live
 target measures the colliders and the strand rig again on the body it
 displaces, and the differences move the strands' cards (morph deltas), the
 strand rig's rest and every collider, blended with the live weights in the
-simulation ticks. Gates: anatomy only on adult bodies, and
+simulation ticks; there the styled shape is pushed out of the blended
+colliders again (as a bake pushes its guides), so shapes growing the same
+capsule don't leave the strands inside it. Gates: anatomy only on adult bodies, and
 anatomical detail only with project, player and character all allowing it.
 
 Bakes become animation data through `kly/char_anim.h` (skeleton with
@@ -807,11 +826,16 @@ identity or bone-aligned rest orientations (character clips keyed in the
 identity frame, `KLY_CLIP_IDENTITY_REST`, play on either), skinned mesh with the expression
 morphs and live shape morphs) and play clips and graphs like imported models;
 clips from other rigs are retargeted by name and rest-pose alignment, with a
-sampled path that folds unmapped bones' motion into their mapped ancestor,
+sampled path that folds unmapped bones' motion into their mapped ancestor
+(the folded chain landed on the source's joint by the least squares turn of
+its mapped bones),
 curls finger segments the source lacks, and optionally corrects limb length
 and plants feet with heel-to-toe roll and hands (two-bone IK, contacts
 detected on the source, or on scene geometry through a contact query, or
-authored as `contact:<joint>` channels; sampled four times as often where
+authored as `contact:<joint>` channels; a hand also has to hold its pose;
+written as channels of `KlyCharContacts` on request, an optional component
+the runtime turns into contact IK at play time, holding each contact where
+it began in the world, in the simulation ticks; sampled four times as often where
 held). The runtime bakes
 `KlyCharacter` components on the job system and applies results at tick
 boundaries; with workers the bakes are interactive and their
