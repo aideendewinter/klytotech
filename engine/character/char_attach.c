@@ -297,6 +297,17 @@ static void blend_skin(const CharBase *b, const uint32_t *v, const float *w, int
     for (int k = 0; k < 4; ++k) out->w[k] = total > 0 ? out->w[k] / total : (k == 0 ? 1.0f : 0.0f);
 }
 
+KlyVec3 attach_eval_point(const CharAttach *a, const CharPose *ps, uint32_t i) {
+    const CharBind *bd = &a->bind.data[i];
+    float S = ps->scale;
+    if (bd->kind == 0) return kly_v3_add(ps->p[bd->a], kly_v3_scale(ps->n[bd->a], bd->off.x * S));
+    KlyVec3 pa = ps->p[bd->a], pb = ps->p[bd->b], pc = ps->p[bd->c];
+    KlyVec3 q = kly_v3_add(kly_v3_add(kly_v3_scale(pa, 1.0f - bd->u - bd->v), kly_v3_scale(pb, bd->u)), kly_v3_scale(pc, bd->v));
+    KlyVec3 n, t1, t2;
+    tri_frame(pa, pb, pc, &n, &t1, &t2);
+    return kly_v3_add(q, kly_v3_scale(kly_v3_add(kly_v3_add(kly_v3_scale(n, bd->off.x), kly_v3_scale(t1, bd->off.y)), kly_v3_scale(t2, bd->off.z)), S));
+}
+
 void attach_eval(const CharAttach *a, const CharPose *ps, CharPart *out) {
     const CharBase *b = ps->base;
     out->material = a->material;
@@ -791,6 +802,29 @@ void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face
         memcpy(cache->prev_removed, face_removed, b->nf);
         cache->prev_scale = ps->scale;
     }
+}
+
+/* Pushes only the listed vertices (part, index) of `parts` out of the
+ * body, into out (the parts unchanged): what attach_push_out gives those
+ * vertices, against the full body grid. */
+void attach_push_listed(const CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed, const uint32_t *part,
+                        const uint32_t *index, uint32_t n, KlyVec3 *out, KlyJobSystem *jobs) {
+    const CharBase *b = ps->base;
+    if (!n) return;
+    float *gap0 = kly_calloc(parts->len + 1, sizeof(float));
+    for (uint32_t pi = 0; pi < parts->len; ++pi)
+        if (parts->data[pi].kind == PART_BOUND && parts->data[pi].min_gap > 0) gap0[pi] = parts->data[pi].min_gap * ps->scale;
+    PushGrids pg = { b, ps, face_removed, { 0 }, { 0 }, false, true, NULL };
+    grid_build(&pg.full, b, ps->p, 0xffffffffu, face_removed, PUSH_GRID_CELL);
+    uint32_t stamp_n = b->nf ? b->nf : 1, query[PUSH_CHUNKS] = { 0 };
+    uint32_t *stamp = kly_calloc((size_t)PUSH_CHUNKS * stamp_n, sizeof(uint32_t));
+    uint8_t *defer = kly_alloc(n);
+    PushJob job = { b, ps, &pg, parts, part, index, gap0, out, defer, n, 1, stamp, stamp_n, query };
+    push_run(&job, jobs);
+    grid_free(&pg.full);
+    kly_free(stamp);
+    kly_free(defer);
+    kly_free(gap0);
 }
 
 /* ---- shells from template faces ---- */

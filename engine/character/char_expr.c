@@ -2,10 +2,16 @@
  * units on the template face.
  *
  * Every action unit has a region mask on the template: a smooth bump of
- * compact support (exactly zero outside an ellipsoid placed from the
- * face's landmarks), gated by the face labels (lips, lids, sockets, the
- * mouth interior) and the jaw's skin weights, so a shape moves only the
- * region its muscles reach. Each ARKit shape is then authored as a short
+ * compact support over the distance from its centre in the unit's
+ * ellipsoidal metric placed from the face's landmarks (exactly zero beyond
+ * it): the straight-line distance where the skin between is smooth, the
+ * distance along the skin (a geodesic over the template's quad sides and
+ * diagonals) where that is much longer, gated by the face labels (lips, lids, sockets, the mouth
+ * interior) and the jaw's skin weights, so a shape moves only the region
+ * its muscles reach and doesn't reach across a gap the skin goes round
+ * (from the lips into the nostrils, over the lid fold onto the brow, from
+ * the cheek into the eye's corner). Lip vertices read their units at the
+ * seam (straight-line distance, so both lips of a column move alike). Each ARKit shape is then authored as a short
  * list of action units with a displacement per unit (a direction in the
  * face frame, a pull towards a point, or a rotation about a pivot), still
  * computed procedurally from the landmarks, so any base generated with the
@@ -93,6 +99,12 @@ typedef struct ExprCtx {
      * towards +Y) of its highest vertex and that vertex's lid weight, so a
      * closing upper lid stops at it */
     float rim_lo[16], rim_lo_w[16];
+    /* geodesic masks: while probing, the bump a unit asks for is recorded
+     * (its centre and radii); while evaluating, a vertex's bump reads its
+     * surface distance (geo, per vertex; NULL: straight-line) */
+    bool probe;
+    KlyVec3 probe_c, probe_r;
+    const float *geo;
 } ExprCtx;
 #define LID_BINS 16
 
@@ -103,6 +115,24 @@ static float bump(KlyVec3 p, KlyVec3 c, KlyVec3 r) {
     float d2 = dx * dx + dy * dy + dz * dz;
     if (d2 >= 1.0f) return 0.0f;
     float t = 1.0f - d2;
+    return t * t;
+}
+
+/* An action unit's bump at vertex v: its surface distance when the masks
+ * are being made geodesic (the centre and radii recorded first). */
+static float au_bump(ExprCtx *x, uint32_t v, KlyVec3 p, KlyVec3 c, KlyVec3 r) {
+    if (x->probe) {
+        x->probe_c = c, x->probe_r = r;
+        return 0.0f;
+    }
+    if (!x->geo) return bump(p, c, r);
+    /* the straight-line distance, unless the way round over the skin is
+     * much longer (a gap or a fold between): then the way round */
+    float dx = (p.x - c.x) / r.x, dy = (p.y - c.y) / r.y, dz = (p.z - c.z) / r.z;
+    float e = sqrtf(dx * dx + dy * dy + dz * dz), g = x->geo[v];
+    float d = g > 1.5f * e + 0.1f ? g : e;
+    if (d >= 1.0f) return 0.0f;
+    float t = 1.0f - d * d;
     return t * t;
 }
 
@@ -123,7 +153,7 @@ static bool lid_or_socket(const ExprCtx *x, uint32_t v) {
 }
 
 /* Mask of one action unit at a template position (left side). */
-static float au_mask(const ExprCtx *x, uint32_t v, KlyVec3 p, int au) {
+static float au_mask(ExprCtx *x, uint32_t v, KlyVec3 p, int au) {
     const CharBody *bd = x->bd;
     if (!x->vhead[v]) return 0.0f;
     KlyVec3 m = bd->land[L_MOUTH], ml = bd->land[L_MOUTH_L], brow = bd->land[L_BROW], eye = bd->joint[J_EYE_L];
@@ -135,54 +165,54 @@ static float au_mask(const ExprCtx *x, uint32_t v, KlyVec3 p, int au) {
     switch (au) {
     case AU1:
         if (lid_or_socket(x, v)) return 0.0f;
-        return bump(p, kly_v3(eye.x - 0.55f * 0.032f, brow.y + 0.002f, brow.z - 0.002f), kly_v3(0.020f, 0.024f, 0.022f));
+        return au_bump(x, v, p, kly_v3(eye.x - 0.55f * 0.032f, brow.y + 0.002f, brow.z - 0.002f), kly_v3(0.020f, 0.024f, 0.022f));
     case AU2:
         if (lid_or_socket(x, v)) return 0.0f;
-        return bump(p, kly_v3(eye.x + 0.014f, brow.y + 0.002f, brow.z - 0.014f), kly_v3(0.022f, 0.024f, 0.026f));
+        return au_bump(x, v, p, kly_v3(eye.x + 0.014f, brow.y + 0.002f, brow.z - 0.014f), kly_v3(0.022f, 0.024f, 0.026f));
     case AU4:
         if (lid_or_socket(x, v)) return 0.0f;
-        return bump(p, kly_v3(eye.x - 0.010f, brow.y - 0.004f, brow.z - 0.002f), kly_v3(0.024f, 0.020f, 0.022f));
+        return au_bump(x, v, p, kly_v3(eye.x - 0.010f, brow.y - 0.004f, brow.z - 0.002f), kly_v3(0.024f, 0.020f, 0.022f));
     case AU6: {
         /* the lower orbit and the cheek under it; the lower lid rides up a little */
         /* the lids themselves only turn about the eye (lid()), so they
          * never sink into it */
         if (fl & (FL_LID_UPPER | FL_LID_LOWER)) return 0.0f;
-        return bump(p, kly_v3(eye.x + 0.006f, eye.y - 0.024f, eye.z + 0.002f), kly_v3(0.028f, 0.020f, 0.026f));
+        return au_bump(x, v, p, kly_v3(eye.x + 0.006f, eye.y - 0.024f, eye.z + 0.002f), kly_v3(0.028f, 0.020f, 0.026f));
     }
     case AU9:
         if (lid_or_socket(x, v)) return 0.0f;
-        return bump(p, kly_v3(0.010f, tip.y + 0.016f, tip.z - 0.014f), kly_v3(0.014f, 0.020f, 0.018f));
+        return au_bump(x, v, p, kly_v3(0.010f, tip.y + 0.016f, tip.z - 0.014f), kly_v3(0.014f, 0.020f, 0.018f));
     case AU10: {
         if (lip_lower(x, v)) return 0.0f;
-        return bump(p, kly_v3(m.x + 0.45f * mw, m.y + 0.006f, m.z - 0.002f), kly_v3(0.016f, 0.013f, 0.022f));
+        return au_bump(x, v, p, kly_v3(m.x + 0.45f * mw, m.y + 0.006f, m.z - 0.002f), kly_v3(0.016f, 0.013f, 0.022f));
     }
     case AU12:
-        return bump(p, kly_v3(ml.x + 0.004f, ml.y + 0.004f, ml.z - 0.004f), kly_v3(0.024f, 0.022f, 0.026f));
-    case AU14: return bump(p, kly_v3(ml.x + 0.006f, ml.y, ml.z - 0.004f), kly_v3(0.014f, 0.014f, 0.016f));
+        return au_bump(x, v, p, kly_v3(ml.x + 0.004f, ml.y + 0.004f, ml.z - 0.004f), kly_v3(0.024f, 0.022f, 0.026f));
+    case AU14: return au_bump(x, v, p, kly_v3(ml.x + 0.006f, ml.y, ml.z - 0.004f), kly_v3(0.014f, 0.014f, 0.016f));
     case AU15:
         if (lip_upper(x, v)) return 0.0f;
-        return bump(p, kly_v3(ml.x + 0.002f, ml.y - 0.010f, ml.z - 0.002f), kly_v3(0.018f, 0.020f, 0.022f));
+        return au_bump(x, v, p, kly_v3(ml.x + 0.002f, ml.y - 0.010f, ml.z - 0.002f), kly_v3(0.018f, 0.020f, 0.022f));
     case AU16:
         if (lip_upper(x, v)) return 0.0f;
-        return bump(p, kly_v3(m.x + 0.45f * mw, m.y - 0.010f, m.z - 0.002f), kly_v3(0.016f, 0.014f, 0.022f));
+        return au_bump(x, v, p, kly_v3(m.x + 0.45f * mw, m.y - 0.010f, m.z - 0.002f), kly_v3(0.016f, 0.014f, 0.022f));
     case AU17:
         if (lip_upper(x, v)) return 0.0f;
-        return bump(p, kly_v3(0.0f, 0.5f * (m.y + chin.y) - 0.004f, chin.z + 0.004f), kly_v3(0.022f, 0.024f, 0.022f));
+        return au_bump(x, v, p, kly_v3(0.0f, 0.5f * (m.y + chin.y) - 0.004f, chin.z + 0.004f), kly_v3(0.022f, 0.024f, 0.022f));
     case AU18:
     case AU22:
     case AU24:
     case AU28: {
         /* the lips, fading out over the skin around them */
         float r = au == AU18 ? 1.25f : au == AU22 ? 1.15f : 1.0f;
-        float w = bump(p, kly_v3(m.x, m.y, m.z - 0.004f), kly_v3((mw + 0.010f) * r, 0.020f * r, 0.026f));
+        float w = au_bump(x, v, p, kly_v3(m.x, m.y, m.z - 0.004f), kly_v3((mw + 0.010f) * r, 0.020f * r, 0.026f));
         if (!lip_any(x, v)) w *= au == AU24 || au == AU28 ? 0.0f : 0.45f;
         return w;
     }
-    case AU20: return bump(p, kly_v3(ml.x + 0.006f, ml.y - 0.002f, ml.z - 0.006f), kly_v3(0.024f, 0.020f, 0.026f));
+    case AU20: return au_bump(x, v, p, kly_v3(ml.x + 0.006f, ml.y - 0.002f, ml.z - 0.006f), kly_v3(0.024f, 0.020f, 0.026f));
     case AU33:
         if (lip_any(x, v)) return 0.0f;
-        return bump(p, kly_v3(m.x + 0.040f, m.y + 0.004f, m.z - 0.026f), kly_v3(0.030f, 0.030f, 0.030f));
-    case AU_PERIORAL: return bump(p, kly_v3(m.x, m.y, m.z - 0.004f), kly_v3(mw + 0.016f, 0.026f, 0.030f));
+        return au_bump(x, v, p, kly_v3(m.x + 0.040f, m.y + 0.004f, m.z - 0.026f), kly_v3(0.030f, 0.030f, 0.030f));
+    case AU_PERIORAL: return au_bump(x, v, p, kly_v3(m.x, m.y, m.z - 0.004f), kly_v3(mw + 0.016f, 0.026f, 0.030f));
     default: KLY_UNUSED(er); return 0.0f;
     }
 }
@@ -275,6 +305,126 @@ static void lid_rims(ExprCtx *x) {
         tl[i] = fmaxf(x->rim_lo[a], fmaxf(x->rim_lo[i], x->rim_lo[c]));
     }
     memcpy(x->rim_lo, tl, sizeof tl);
+}
+
+/* ---- geodesic masks ----
+ *
+ * A unit's distance from its centre over the head's surface in its own
+ * metric (coordinates divided by the unit's radii): Dijkstra over the
+ * template's quad edges from the vertices near the centre (their
+ * straight-line distance), never through the mouth's interior or the eye
+ * sockets. On smooth convex skin it is the straight-line distance (the
+ * ellipsoid's bump); where the skin folds or a gap opens, it is longer
+ * and the mask stops short of what lies across. */
+typedef struct GeoHeap {
+    uint32_t *v;
+    float *d;
+    uint32_t n;
+} GeoHeap;
+
+static bool geo_less(const GeoHeap *h, uint32_t i, uint32_t j) {
+    return h->d[i] < h->d[j] || (h->d[i] == h->d[j] && h->v[i] < h->v[j]);
+}
+
+static void geo_push(GeoHeap *h, uint32_t v, float d) {
+    uint32_t i = h->n++;
+    h->v[i] = v, h->d[i] = d;
+    while (i && geo_less(h, i, (i - 1) / 2)) {
+        uint32_t p = (i - 1) / 2;
+        uint32_t tv = h->v[p];
+        float td = h->d[p];
+        h->v[p] = h->v[i], h->d[p] = h->d[i], h->v[i] = tv, h->d[i] = td;
+        i = p;
+    }
+}
+
+static void geo_pop(GeoHeap *h, uint32_t *v, float *d) {
+    *v = h->v[0], *d = h->d[0];
+    h->n--;
+    h->v[0] = h->v[h->n], h->d[0] = h->d[h->n];
+    uint32_t i = 0;
+    for (;;) {
+        uint32_t l = 2 * i + 1, r = l + 1, m = i;
+        if (l < h->n && geo_less(h, l, m)) m = l;
+        if (r < h->n && geo_less(h, r, m)) m = r;
+        if (m == i) break;
+        uint32_t tv = h->v[m];
+        float td = h->d[m];
+        h->v[m] = h->v[i], h->d[m] = h->d[i], h->v[i] = tv, h->d[i] = td;
+        i = m;
+    }
+}
+
+/* The head's surface graph: per vertex its quad-edge neighbours (CSR). */
+typedef struct GeoGraph {
+    uint32_t *start, *adj;
+    uint8_t *walk; /* may be crossed */
+} GeoGraph;
+
+static void geo_graph(const ExprCtx *x, GeoGraph *g) {
+    const CharBase *b = x->b;
+    g->start = kly_calloc(b->nv + 1, sizeof(uint32_t));
+    g->walk = kly_calloc(b->nv ? b->nv : 1, 1);
+    for (uint32_t v = 0; v < b->nv; ++v) g->walk[v] = x->vhead[v] && !(x->vflags[v] & FL_EYE_SOCKET) &&
+                                                   !((x->vflags[v] & FL_MOUTH_IN) && !(x->vflags[v] & (FL_LIP_UPPER | FL_LIP_LOWER)));
+    /* quad sides and diagonals (closer to the surface distance than sides alone) */
+    for (uint32_t f = 0; f < b->nf; ++f)
+        for (int k = 0; k < 4; ++k) g->start[b->quads[4 * f + k] + 1] += 3;
+    for (uint32_t v = 0; v < b->nv; ++v) g->start[v + 1] += g->start[v];
+    g->adj = kly_alloc(sizeof(uint32_t) * (g->start[b->nv] ? g->start[b->nv] : 1));
+    uint32_t *fill = kly_calloc(b->nv ? b->nv : 1, sizeof(uint32_t));
+    for (uint32_t f = 0; f < b->nf; ++f)
+        for (int k = 0; k < 4; ++k) {
+            uint32_t a = b->quads[4 * f + k], c = b->quads[4 * f + (k + 1) % 4];
+            g->adj[g->start[a] + fill[a]++] = c;
+            g->adj[g->start[c] + fill[c]++] = a;
+            if (k < 2) {
+                uint32_t o = b->quads[4 * f + k + 2];
+                g->adj[g->start[a] + fill[a]++] = o;
+                g->adj[g->start[o] + fill[o]++] = a;
+            }
+        }
+    kly_free(fill);
+}
+
+static void geo_graph_free(GeoGraph *g) {
+    kly_free(g->start);
+    kly_free(g->adj);
+    kly_free(g->walk);
+}
+
+/* Normalised surface distance from centre c in the metric of radii r. */
+static void geo_distance(const ExprCtx *x, const GeoGraph *g, KlyVec3 c, KlyVec3 r, float *d, GeoHeap *h) {
+    const CharBase *b = x->b;
+    KlyVec3 ir = kly_v3(1.0f / r.x, 1.0f / r.y, 1.0f / r.z);
+    h->n = 0;
+    /* seeds: the surface nearest the centre (which may lie under the skin),
+     * at their straight-line distance */
+    float emin = 1e9f;
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        d[v] = 1e9f;
+        if (!g->walk[v]) continue;
+        KlyVec3 q = kly_v3_sub(b->v0[v], c);
+        d[v] = kly_v3_len(kly_v3(q.x * ir.x, q.y * ir.y, q.z * ir.z));
+        emin = fminf(emin, d[v]);
+    }
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        if (d[v] < 1.0f && d[v] <= emin + 0.3f) geo_push(h, v, d[v]);
+        else d[v] = 1e9f;
+    }
+    while (h->n) {
+        uint32_t v;
+        float dv;
+        geo_pop(h, &v, &dv);
+        if (dv > d[v] || dv >= 1.0f) continue;
+        for (uint32_t k = g->start[v]; k < g->start[v + 1]; ++k) {
+            uint32_t u = g->adj[k];
+            if (!g->walk[u]) continue;
+            KlyVec3 q = kly_v3_sub(b->v0[u], b->v0[v]);
+            float nd = dv + kly_v3_len(kly_v3(q.x * ir.x, q.y * ir.y, q.z * ir.z));
+            if (nd < d[u]) d[u] = nd, geo_push(h, u, nd);
+        }
+    }
 }
 
 /* Pull of the lips towards (or away from) the mouth centre. */
@@ -438,10 +588,10 @@ static float lip_env_at(const float *env, float px) {
 /* A shape may not push one lip through the other: where a lip vertex
  * crosses the other lip's seam, both meet halfway (a few passes; only the
  * crossing vertices move). */
-static void lip_guard(const ExprCtx *x, KlyVec3 *d) {
+static void lip_guard_n(const ExprCtx *x, KlyVec3 *d, int passes) {
     const CharBase *b = x->b;
     float *up = kly_alloc(sizeof(float) * LIP_COLS), *lo = kly_alloc(sizeof(float) * LIP_COLS);
-    for (int pass = 0; pass < 6; ++pass) {
+    for (int pass = 0; pass < passes; ++pass) {
         lip_envelope(x, d, true, up);
         lip_envelope(x, d, false, lo);
         bool any = false;
@@ -461,6 +611,8 @@ static void lip_guard(const ExprCtx *x, KlyVec3 *d) {
     kly_free(up);
     kly_free(lo);
 }
+
+static void lip_guard(const ExprCtx *x, KlyVec3 *d) { lip_guard_n(x, d, 6); }
 
 static bool lip_shape(int e) { return (e >= E_JAW_FORWARD && e <= E_UPPER_UP_R) || e == E_CHEEK_PUFF || e == E_TONGUE_OUT; }
 
@@ -548,6 +700,247 @@ static void expr_full(const ExprCtx *x, int e, int e2, float f, KlyVec3 *d, KlyV
         }
 }
 
+/* ---- combination correctives found by testing every pair ----
+ *
+ * Shapes are authored one at a time, so a sum of two can push one lip
+ * through the other, an upper lid through the lower one, or a lid's
+ * vertices into the eyeball (chords of two turns summed lose the lid's
+ * distance from the eye's centre). Every pair of lip shapes and every
+ * pair of one eye's lid shapes is summed at full and half weights; where
+ * the guards (lips meet halfway, lids meet halfway and stay on their
+ * sphere about the eye) move the sum, the difference becomes a corrective
+ * driven by the pair: at full weight (linear drivers, product weight) and
+ * at half (hats peaking at 0.5 on both, less what the full one adds
+ * there), so partial pairs interpolate without crossing either. */
+
+/* Lids of the left eye kept apart (upper above lower in each column
+ * across the eye, a little gap) and on their rest distance from the
+ * eyeball's centre (never closer). */
+static void lid_guard(const ExprCtx *x, KlyVec3 *d) {
+    const CharBase *b = x->b;
+    KlyVec3 e = x->bd->joint[J_EYE_L];
+    float r = x->bd->eye_radius;
+    enum { NB = 24 };
+    for (int pass = 0; pass < 6; ++pass) {
+        float lo_max[NB], up_min[NB];
+        for (int i = 0; i < NB; ++i) lo_max[i] = -1e9f, up_min[i] = 1e9f;
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            uint16_t fl = x->vflags[v];
+            bool up = (fl & FL_LID_UPPER) && !(fl & FL_LID_LOWER), lo = (fl & FL_LID_LOWER) && !(fl & FL_LID_UPPER);
+            if ((!up && !lo) || b->v0[v].x <= 0) continue;
+            KlyVec3 p = kly_v3_add(b->v0[v], d[v]), q = kly_v3_sub(p, e);
+            if (kly_v3_len(kly_v3_sub(b->v0[v], e)) > 1.6f * r || q.z < 0 || fabsf(q.x) > 0.8f * r) continue;
+            int bin = (int)floorf((q.x / r + 0.8f) / 1.6f * NB);
+            if (bin < 0 || bin >= NB) continue;
+            if (up) up_min[bin] = fminf(up_min[bin], p.y);
+            else lo_max[bin] = fmaxf(lo_max[bin], p.y);
+        }
+        bool any = false;
+        const float gap = 0.0001f;
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            uint16_t fl = x->vflags[v];
+            bool up = (fl & FL_LID_UPPER) && !(fl & FL_LID_LOWER), lo = (fl & FL_LID_LOWER) && !(fl & FL_LID_UPPER);
+            if ((!up && !lo) || b->v0[v].x <= 0) continue;
+            KlyVec3 p0 = b->v0[v], p = kly_v3_add(p0, d[v]), q = kly_v3_sub(p, e);
+            float r0 = kly_v3_len(kly_v3_sub(p0, e));
+            if (r0 > 1.6f * r || q.z < 0) continue;
+            int bin = (int)floorf((q.x / r + 0.8f) / 1.6f * NB);
+            if (bin >= 0 && bin < NB && fabsf(q.x) <= 0.8f * r && up_min[bin] < 1e8f && lo_max[bin] > -1e8f) {
+                float over = lo_max[bin] + gap - up_min[bin];
+                if (over > 0) {
+                    if (up && p.y < lo_max[bin] + gap) d[v].y += 0.5f * (lo_max[bin] + gap - p.y), any = true;
+                    if (lo && p.y > up_min[bin] - gap) d[v].y -= 0.5f * (p.y - up_min[bin] + gap), any = true;
+                }
+            }
+            /* on its sphere about the eye: never closer than at rest */
+            p = kly_v3_add(p0, d[v]), q = kly_v3_sub(p, e);
+            float rl = kly_v3_len(q);
+            if (rl < r0 - 1e-6f && rl > 1e-6f) {
+                d[v] = kly_v3_sub(kly_v3_add(e, kly_v3_scale(q, r0 / rl)), p0);
+                any = true;
+            }
+        }
+        if (!any) break;
+    }
+}
+
+static bool lid_shape(int e) { return e >= E_BLINK && e <= E_WIDE + 7; }
+
+/* The opposite side's expression (itself for one without a side). */
+static int expr_mirror(int e) {
+    char name[64];
+    snprintf(name, sizeof name, "%s", char_expression_names[e]);
+    char *l = strstr(name, "Left"), *r = strstr(name, "Right");
+    if (l) memmove(l + 5, l + 4, strlen(l + 4) + 1), memcpy(l, "Right", 5);
+    else if (r) memmove(r + 4, r + 5, strlen(r + 5) + 1), memcpy(r, "Left", 4);
+    else return e;
+    int32_t m = kly_char_expression_find(name);
+    return m >= 0 ? m : e;
+}
+
+static void mirror_field(const CharBase *b, const KlyVec3 *in, KlyVec3 *out) {
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        KlyVec3 s = in[b->mirror[v]];
+        out[v] = kly_v3(-s.x, s.y, s.z);
+    }
+}
+
+static float field_max(const CharBase *b, const KlyVec3 *d) {
+    float m = 0;
+    for (uint32_t v = 0; v < b->nv; ++v) m = fmaxf(m, kly_v3_len(d[v]));
+    return m;
+}
+
+/* The guard's correction of fa + fb (lips, or the left eye's lids). */
+static void pair_guard(const ExprCtx *x, bool lids, const KlyVec3 *fa, const KlyVec3 *fb, KlyVec3 *sum, KlyVec3 *out) {
+    const CharBase *b = x->b;
+    for (uint32_t v = 0; v < b->nv; ++v) sum[v] = kly_v3_add(fa[v], fb[v]);
+    memcpy(out, sum, sizeof(KlyVec3) * b->nv);
+    if (lids) lid_guard(x, out);
+    else lip_guard_n(x, out, 32); /* pairs cross further than one shape: more passes to settle */
+    for (uint32_t v = 0; v < b->nv; ++v) out[v] = kly_v3_sub(out[v], sum[v]);
+}
+
+/* A pair's corrective at weights (wa, wb), each 1 or 0.5: named with the
+ * node ('+' both full: linear drivers, the product weight; '&' both half,
+ * '<' a half and c full, '>' a full and c half: hats over the half and
+ * full knots, which vanish at the other nodes). */
+static void add_pair_target(CharBase *b, int a, int c, float wa, float wb, const KlyVec3 *d) {
+    if (a > c) {
+        int t = a;
+        a = c, c = t;
+        float tw = wa;
+        wa = wb, wb = tw;
+    }
+    bool full = wa == 1.0f && wb == 1.0f;
+    bool quarter = wa == 0.25f || wa == 0.75f;
+    char sep = full ? '+' : quarter ? (wa == wb ? (wa < 0.5f ? '-' : '=') : wa < wb ? '[' : ']') : wa == wb ? '&' : wa < wb ? '<' : '>';
+    char name[40];
+    snprintf(name, sizeof name, "%s%c%s", char_expression_names[a], sep, char_expression_names[c]);
+    CharTarget *t = base_add_target(b, name, -1, 0, TK_CORRECTIVE, 1, d, NULL, NULL);
+    t->drv_n = 2, t->drv[0] = (int8_t)a, t->drv[1] = (int8_t)c;
+    for (int k = 0; k < 2 && !full; ++k) {
+        float w = k ? wb : wa;
+        if (quarter) t->drv_lo[k] = w - 0.25f, t->drv_peak[k] = w, t->drv_hi[k] = w + 0.25f;
+        else if (w < 1.0f) t->drv_lo[k] = 0.0f, t->drv_peak[k] = 0.5f, t->drv_hi[k] = 1.0f;
+        else t->drv_lo[k] = 0.5f, t->drv_peak[k] = 1.0f, t->drv_hi[k] = 2.0f;
+    }
+}
+
+/* The half and full nodes' hats at weight w (node weight n: 0.5 or 1). */
+static float node_hat(float n, float w) {
+    if (n < 1.0f) return w <= 0.0f || w >= 1.0f ? 0.0f : w < 0.5f ? w / 0.5f : (1.0f - w) / 0.5f;
+    return w <= 0.5f ? 0.0f : (w - 0.5f) / 0.5f;
+}
+
+static void symmetrize(const CharBase *b, KlyVec3 *d, KlyVec3 *tmp) {
+    mirror_field(b, d, tmp);
+    for (uint32_t v = 0; v < b->nv; ++v) d[v] = kly_v3_scale(kly_v3_add(d[v], tmp[v]), 0.5f);
+    for (uint32_t v = 0; v < b->nv; ++v)
+        if (b->mirror[v] == v) d[v].x = 0;
+}
+
+/* full, half: per expression its shape at full and half weight (the
+ * half as the mesh makes it: the in-betweens' arc where there is one);
+ * known: the pairs with combination correctives of their own (their full
+ * correction in known_d), which get the half and uneven nodes only. */
+static void pair_correctives(ExprCtx *x, CharBase *b, KlyVec3 *const *full, KlyVec3 *const *half, const int (*known)[2],
+                             KlyVec3 *const *known_d, size_t nknown) {
+    uint32_t nv = b->nv;
+    KlyVec3 *qa = kly_alloc(sizeof(KlyVec3) * nv), *qb = kly_alloc(sizeof(KlyVec3) * nv), *dl = kly_alloc(sizeof(KlyVec3) * nv);
+    KlyVec3 *res = kly_alloc(sizeof(KlyVec3) * nv);
+    static const float qw[4][2] = { { 0.25f, 0.75f }, { 0.75f, 0.25f }, { 0.75f, 0.75f }, { 0.25f, 0.25f } };
+    KlyVec3 *sum = kly_alloc(sizeof(KlyVec3) * nv), *tmp = kly_alloc(sizeof(KlyVec3) * nv), *mf = kly_alloc(sizeof(KlyVec3) * nv);
+    KlyVec3 *node[4];
+    for (int k = 0; k < 4; ++k) node[k] = kly_alloc(sizeof(KlyVec3) * nv);
+    static const float nw[4][2] = { { 1, 1 }, { 0.5f, 0.5f }, { 0.5f, 1 }, { 1, 0.5f } };
+    uint8_t done[KLY_CHAR_EXPRESSION_COUNT][KLY_CHAR_EXPRESSION_COUNT];
+    memset(done, 0, sizeof done);
+    for (int a = 0; a < KLY_CHAR_EXPRESSION_COUNT; ++a)
+        for (int c = a + 1; c < KLY_CHAR_EXPRESSION_COUNT; ++c) {
+            bool lips = lip_shape(a) && lip_shape(c), lids = lid_shape(a) && lid_shape(c);
+            if ((!lips && !lids) || done[a][c]) continue;
+            /* the lids of one eye only (the guard is the left eye's; the right by mirror) */
+            if (lids && ((a < 7) != (c < 7))) continue;
+            /* mouthClose is defined on an open jaw (ARKit): with jawOpen only */
+            if ((a == E_MOUTH_CLOSE || c == E_MOUTH_CLOSE) && a != E_JAW_OPEN && c != E_JAW_OPEN) continue;
+            int ma = expr_mirror(a), mc = expr_mirror(c);
+            int pa = ma < mc ? ma : mc, pc = ma < mc ? mc : ma;
+            done[a][c] = 1, done[pa][pc] = 1;
+            bool self = pa == a && pc == c;
+            /* compute on the left eye for lid pairs (the right pair is the mirror) */
+            bool from_right = lids && a >= 7;
+            int la = from_right ? ma : a, lc = from_right ? mc : c;
+            const KlyVec3 *kd = NULL;
+            for (size_t k = 0; k < nknown && !kd; ++k)
+                if ((known[k][0] == la && known[k][1] == lc) || (known[k][0] == lc && known[k][1] == la)) kd = known_d[k];
+            /* the full node: the guard's correction (a known pair: its own) */
+            if (kd) memcpy(node[0], kd, sizeof(KlyVec3) * nv);
+            else pair_guard(x, lids, full[la], full[lc], sum, node[0]);
+            /* the others: what the guard wants there less what the full
+             * corrective gives (its product weight) */
+            for (int k = 1; k < 4; ++k) {
+                pair_guard(x, lids, nw[k][0] < 1 ? half[la] : full[la], nw[k][1] < 1 ? half[lc] : full[lc], sum, node[k]);
+                float pw = nw[k][0] * nw[k][1];
+                for (uint32_t v = 0; v < nv; ++v) node[k][v] = kly_v3_sub(node[k][v], kly_v3_scale(node[0][v], pw));
+            }
+            /* the nodes as they will be made (below the threshold: none) */
+            for (int k = kd ? 1 : 0; k < 4; ++k) {
+                if (field_max(b, node[k]) <= 1e-4f) memset(node[k], 0, sizeof(KlyVec3) * nv);
+                else if (self) symmetrize(b, node[k], tmp);
+            }
+            /* where the four nodes' interpolation still leaves the guard
+             * work at a quarter point, a residual there too (hats a quarter
+             * wide: zero at every node) */
+            KlyVec3 *quart[4] = { NULL, NULL, NULL, NULL };
+            for (int q = 0; q < 4; ++q) {
+                float wa = qw[q][0], wb = qw[q][1];
+                expr_full(x, la, -1, wa, qa, dl);
+                expr_full(x, lc, -1, wb, qb, dl);
+                pair_guard(x, lids, qa, qb, sum, res);
+                for (int k = 0; k < 4; ++k) {
+                    float h = k == 0 ? wa * wb : node_hat(nw[k][0], wa) * node_hat(nw[k][1], wb);
+                    if (h == 0) continue;
+                    for (uint32_t v = 0; v < nv; ++v) res[v] = kly_v3_sub(res[v], kly_v3_scale(node[k][v], h));
+                }
+                if (field_max(b, res) <= 1e-4f) continue;
+                quart[q] = kly_alloc(sizeof(KlyVec3) * nv);
+                memcpy(quart[q], res, sizeof(KlyVec3) * nv);
+            }
+            for (int q = 0; q < 4; ++q) {
+                if (!quart[q]) continue;
+                if (self) {
+                    symmetrize(b, quart[q], tmp);
+                    add_pair_target(b, la, lc, qw[q][0], qw[q][1], quart[q]);
+                } else {
+                    add_pair_target(b, la, lc, qw[q][0], qw[q][1], quart[q]);
+                    mirror_field(b, quart[q], mf);
+                    add_pair_target(b, expr_mirror(la), expr_mirror(lc), qw[q][0], qw[q][1], mf);
+                }
+                kly_free(quart[q]);
+            }
+            for (int k = kd ? 1 : 0; k < 4; ++k) {
+                if (field_max(b, node[k]) <= 1e-4f) continue;
+                if (self) {
+                    symmetrize(b, node[k], tmp);
+                    add_pair_target(b, la, lc, nw[k][0], nw[k][1], node[k]);
+                    continue;
+                }
+                add_pair_target(b, la, lc, nw[k][0], nw[k][1], node[k]);
+                mirror_field(b, node[k], mf);
+                add_pair_target(b, expr_mirror(la), expr_mirror(lc), nw[k][0], nw[k][1], mf);
+            }
+        }
+    for (int k = 0; k < 4; ++k) kly_free(node[k]);
+    kly_free(sum);
+    kly_free(tmp);
+    kly_free(mf);
+    kly_free(qa);
+    kly_free(qb);
+    kly_free(dl);
+    kly_free(res);
+}
+
 void base_build_expressions(CharBase *b) {
     ExprCtx x;
     memset(&x, 0, sizeof x);
@@ -566,26 +959,51 @@ void base_build_expressions(CharBase *b) {
         for (int k = 0; k < 4; ++k)
             if (b->sj[v][k] == J_JAW) x.jaw[v] += b->sw[v][k];
     lid_rims(&x);
-    /* the action-unit masks, once per vertex */
+    /* the action-unit masks, once per vertex: each unit's surface distance
+     * first (its centre and radii probed on a head vertex) */
     x.mask = kly_calloc((size_t)b->nv * AU_COUNT, sizeof(float));
     x.mask_sym = kly_calloc((size_t)b->nv * AU_COUNT, sizeof(float));
-    for (uint32_t v = 0; v < b->nv; ++v) {
-        if (!x.vhead[v]) continue;
-        KlyVec3 p = b->v0[v];
-        /* lip vertices read the masks at the height of the lip seam: both
-         * lips of a column move alike, so no shape (or sum of shapes)
-         * pushes one through the other */
-        if (lip_any(&x, v)) {
-            KlyVec3 m = b->body0.land[L_MOUTH], ml = b->body0.land[L_MOUTH_L];
-            float t = cm_saturate(fabsf(p.x - m.x) / (ml.x - m.x));
-            p.y = cm_lerp(m.y, ml.y, t);
-        }
-        KlyVec3 pf = kly_v3(fabsf(p.x), p.y, p.z);
-        for (int au = 0; au < AU_COUNT; ++au) {
+    GeoGraph gg;
+    geo_graph(&x, &gg);
+    GeoHeap heap = { kly_alloc(sizeof(uint32_t) * (gg.start[b->nv] + b->nv + 1)), kly_alloc(sizeof(float) * (gg.start[b->nv] + b->nv + 1)), 0 };
+    float *geo = kly_alloc(sizeof(float) * b->nv);
+    uint32_t probe_v = 0;
+    while (probe_v < b->nv && !(x.vhead[probe_v] && !(x.vflags[probe_v] & FL_EYE_SOCKET) && !lip_any(&x, probe_v) &&
+                                 !lid_or_socket(&x, probe_v) && !(x.vflags[probe_v] & FL_MOUTH_IN)))
+        probe_v++;
+    for (int au = 0; au < AU_COUNT; ++au) {
+        x.probe = true;
+        au_mask(&x, probe_v, b->v0[probe_v], au);
+        x.probe = false;
+        geo_distance(&x, &gg, x.probe_c, x.probe_r, geo, &heap);
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            if (!x.vhead[v]) continue;
+            KlyVec3 p = b->v0[v];
+            /* lip vertices read the masks at the height of the lip seam
+             * (straight-line): both lips of a column move alike, so no
+             * shape (or sum of shapes) pushes one through the other */
+            bool lip = lip_any(&x, v);
+            if (lip) {
+                KlyVec3 m = b->body0.land[L_MOUTH], ml = b->body0.land[L_MOUTH_L];
+                float t = cm_saturate(fabsf(p.x - m.x) / (ml.x - m.x));
+                p.y = cm_lerp(m.y, ml.y, t);
+            }
+            x.geo = lip ? NULL : geo;
             x.mask[(size_t)v * AU_COUNT + (size_t)au] = au_mask(&x, v, p, au);
-            x.mask_sym[(size_t)v * AU_COUNT + (size_t)au] = au_mask(&x, v, pf, au);
+            if (lip) x.mask_sym[(size_t)v * AU_COUNT + (size_t)au] = au_mask(&x, v, kly_v3(fabsf(p.x), p.y, p.z), au);
         }
+        x.geo = NULL;
     }
+    /* folded: a right-side vertex reads its mirror's (exactly symmetric) */
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        if (!x.vhead[v] || lip_any(&x, v)) continue;
+        uint32_t src = b->v0[v].x >= 0 ? v : b->mirror[v];
+        for (int au = 0; au < AU_COUNT; ++au) x.mask_sym[(size_t)v * AU_COUNT + (size_t)au] = x.mask[(size_t)src * AU_COUNT + (size_t)au];
+    }
+    kly_free(geo);
+    kly_free(heap.v);
+    kly_free(heap.d);
+    geo_graph_free(&gg);
     KlyVec3 *d = kly_alloc(sizeof(KlyVec3) * b->nv), *dl = kly_alloc(sizeof(KlyVec3) * b->nv);
     for (int e = 0; e < KLY_CHAR_EXPRESSION_COUNT; ++e) {
         expr_full(&x, e, -1, -1.0f, d, dl);
@@ -620,17 +1038,31 @@ void base_build_expressions(CharBase *b) {
         { E_JAW_OPEN, E_MOUTH_CLOSE }, { E_JAW_OPEN, E_FUNNEL },
         { E_SMILE_L, E_CHEEK_SQUINT_L }, { E_SMILE_R, E_CHEEK_SQUINT_R },
     };
+    KlyVec3 *known_d[KLY_ARRAY_COUNT(pairs)];
     for (size_t i = 0; i < KLY_ARRAY_COUNT(pairs); ++i) {
         int a = pairs[i][0], c = pairs[i][1];
         expr_full(&x, a, -1, -1.0f, da, dl);
         expr_full(&x, c, -1, -1.0f, db, dl);
         expr_full(&x, a, c, -1.0f, d, dl);
         for (uint32_t v = 0; v < b->nv; ++v) d[v] = kly_v3_sub(d[v], kly_v3_add(da[v], db[v]));
+        known_d[i] = kly_alloc(sizeof(KlyVec3) * b->nv);
+        memcpy(known_d[i], d, sizeof(KlyVec3) * b->nv);
         char name[40];
         snprintf(name, sizeof name, "%s+%s", char_expression_names[a], char_expression_names[c]);
         CharTarget *t = base_add_target(b, name, -1, 0, TK_CORRECTIVE, 1, d, NULL, NULL);
         t->drv_n = 2, t->drv[0] = (int8_t)a, t->drv[1] = (int8_t)c;
     }
+    /* every other pair of lip shapes and of one eye's lid shapes */
+    KlyVec3 *full[KLY_CHAR_EXPRESSION_COUNT], *half[KLY_CHAR_EXPRESSION_COUNT];
+    for (int e = 0; e < KLY_CHAR_EXPRESSION_COUNT; ++e) {
+        full[e] = kly_alloc(sizeof(KlyVec3) * b->nv);
+        half[e] = kly_alloc(sizeof(KlyVec3) * b->nv);
+        expr_full(&x, e, -1, -1.0f, full[e], dl);
+        expr_full(&x, e, -1, 0.5f, half[e], dl);
+    }
+    pair_correctives(&x, b, full, half, pairs, known_d, KLY_ARRAY_COUNT(pairs));
+    for (int e = 0; e < KLY_CHAR_EXPRESSION_COUNT; ++e) kly_free(full[e]), kly_free(half[e]);
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(pairs); ++i) kly_free(known_d[i]);
     kly_free(da);
     kly_free(db);
     kly_free(d);
