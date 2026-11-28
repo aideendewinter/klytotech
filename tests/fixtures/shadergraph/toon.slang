@@ -16,6 +16,10 @@ float3 sg_vertex_offset(SgVertex v) {
     return float3(0.0);
 }
 
+float3 sg_vertex_offset_animated(SgVertex v) {
+    return float3(0.0);
+}
+
 SgSurface sg_surface(SgPixel p) {
     SgSurface s = sg_surface_default();
     float4 n2 = sg_param4(p.m, 0, float4(0.9, 0.5, 0.3, 1.0));

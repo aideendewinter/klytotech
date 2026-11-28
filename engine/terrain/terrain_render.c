@@ -12,6 +12,8 @@
 #include <stdlib.h>
 
 #define MAX_LODS 11u
+/* Foliage material draws: alpha as coverage (material_entries.slang foliage_cut). */
+#define FOLIAGE_COVERAGE 32u
 
 typedef struct GpuTile {
     const KlyTerrain *terrain;
@@ -26,6 +28,7 @@ typedef struct GpuTile {
     KlyBuffer layer_consts;   /* TerrainLayerGpu: what shader-graph layers read */
     uint32_t vertex_count;    /* chunk grids in vb */
     uint32_t off_base;        /* first vertex in the renderer's offsets buffer (this frame) */
+    uint32_t off_gen;         /* the terrain's static offsets its heights include */
     bool used;
 } GpuTile;
 
@@ -118,7 +121,8 @@ struct KlyTerrainRenderer {
 typedef struct TerrainPush {
     uint32_t view, vertices, splat0, splat1, holes, sampler, materials, res, layers, light_view;
     uint32_t offsets, off_base; /* the material layers' vertex offsets (NONE = none), the tile's first vertex in them */
-    float offset[3], pad3;
+    float offset[3];
+    uint32_t surface_share; /* fs_terrain_lit_blend: the toon share target */
     float tile_size[2], noise_origin[2];
     uint32_t surface[4]; /* fs_terrain_lit_blend: the material layers' surface targets */
 } TerrainPush;
@@ -344,7 +348,7 @@ static void sync_tile(KlyTerrainRenderer *r, const KlyTerrain *t, const KlyTerra
     uint32_t per = (cq + 1) * (cq + 1);
     if (!g) {
         GpuTile n = { .terrain = t, .uid = kly_terrain_tile_uid(tile), .col = d->column, .chunks = chunks, .cq = cq,
-                      .vertex_count = chunks * chunks * per };
+                      .vertex_count = chunks * chunks * per, .off_gen = t->offsets_gen };
         n.vb = kly_rhi_buffer_create(r->rhi, &(KlyBufferDesc){ .size = (uint64_t)chunks * chunks * per * sizeof(KlyTerrainVertex),
                                                                 .usage = KLY_BUFFER_STORAGE, .name = "terrain tile" });
         n.splat[0] = texture(r, KLY_FORMAT_RGBA8_UNORM, res, "terrain splat 0-3");
@@ -369,6 +373,10 @@ static void sync_tile(KlyTerrainRenderer *r, const KlyTerrain *t, const KlyTerra
         g = &kly_vec_last(&r->tiles);
     }
     g->used = true;
+    if (g->off_gen != t->offsets_gen) { /* other static offsets: every chunk's heights move */
+        for (uint32_t i = 0; i < chunks * chunks; ++i) g->chunk_rev[i] = revs[i] - 1;
+        g->off_gen = t->offsets_gen;
+    }
     /* Dirty chunks, uploaded in runs of consecutive chunks. */
     KlyTerrainVertex *v = NULL;
     for (uint32_t i = 0; i < chunks * chunks;) {
@@ -486,7 +494,7 @@ typedef struct DrawData {
     KlyFoliageMaterial foliage_mats[KLY_TERRAIN_MAX_FOLIAGE]; /* per type (pipeline 0 = its colour) */
     KlyRgBuffer mat_views[KLY_TERRAIN_SHADOW_VIEWS]; /* depth / shadow: the renderer's view constants (0 = none) */
     float foliage_size[KLY_TERRAIN_MAX_FOLIAGE];
-    KlyRgTexture surface[4];  /* lit views with material layers: their blended surface (0 = none) */
+    KlyRgTexture surface[5];  /* lit views with material layers: their blended surface, toon share (0 = none) */
 } DrawData;
 
 static void pipelines(const KlyTerrainRenderer *r, uint32_t mode, KlyPipeline out[2]) {
@@ -533,8 +541,8 @@ static void exec_draw(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
     uint32_t mats = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->mat_buf));
     uint32_t lv = d->light_view.id ? kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->light_view)) : KLY_BINDLESS_NONE;
     uint32_t offs = d->offsets.id ? kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->offsets)) : KLY_BINDLESS_NONE;
-    uint32_t surf[4] = { KLY_BINDLESS_NONE, KLY_BINDLESS_NONE, KLY_BINDLESS_NONE, KLY_BINDLESS_NONE };
-    for (int k = 0; k < 4; k++)
+    uint32_t surf[5] = { KLY_BINDLESS_NONE, KLY_BINDLESS_NONE, KLY_BINDLESS_NONE, KLY_BINDLESS_NONE, KLY_BINDLESS_NONE };
+    for (int k = 0; k < 5; k++)
         if (d->surface[k].id) surf[k] = kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->surface[k]));
     if (d->mode == MODE_SURFACE) {
         exec_surface(cmd, d, lv, offs);
@@ -576,6 +584,7 @@ static void exec_draw(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
                 memcpy(&skipw, &fpc->skip, 4);
                 MaterialPush mp = { .view = mview, .vertices = fpc->vertices, .instances = fpc->instances, .materials = fm->materials,
                                     .material = fm->material, .sampler = fm->sampler, .fade = 1.0f,
+                                    .draw_flags = FOLIAGE_COVERAGE,
                                     .zone_offset = { fpc->offset[0], fpc->offset[1], fpc->offset[2] }, .frame = d->frame,
                                     .prev_instances = KLY_BINDLESS_NONE, .prev_positions = KLY_BINDLESS_NONE,
                                     .depth = KLY_BINDLESS_NONE, .textures = fm->textures, .morph = KLY_BINDLESS_NONE,
@@ -604,7 +613,8 @@ static void exec_draw(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
                 push[9] = lv;
                 TerrainPush *tp = (TerrainPush *)(void *)push;
                 tp->offsets = offs;
-                memcpy(tp->surface, surf, sizeof surf);
+                memcpy(tp->surface, surf, sizeof tp->surface);
+                tp->surface_share = surf[4];
             }
             kly_cmd_push_constants(cmd, push, c->foliage ? sizeof(FoliagePush) : sizeof(TerrainPush), 0);
             kly_cmd_draw_indexed(cmd, c->index_count, c->instance_count, c->first_index, c->vertex_offset, c->first_instance);
@@ -701,7 +711,7 @@ static DrawVec *build_list(KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrai
             .noise_origin = { (float)(o.x - floor(o.x / wrap) * wrap), (float)(o.z - floor(o.z / wrap) * wrap) },
             .offsets = KLY_BINDLESS_NONE, /* patched at execution when the frame has offsets */
             .off_base = gt->off_base,
-            .surface = { KLY_BINDLESS_NONE, KLY_BINDLESS_NONE, KLY_BINDLESS_NONE, KLY_BINDLESS_NONE },
+            .surface = { KLY_BINDLESS_NONE, KLY_BINDLESS_NONE, KLY_BINDLESS_NONE, KLY_BINDLESS_NONE }, .surface_share = KLY_BINDLESS_NONE,
         };
         float cw = (float)gt->cq * spacing.x, ch = (float)gt->cq * spacing.y;
         uint32_t per = (gt->cq + 1) * (gt->cq + 1);
@@ -780,7 +790,7 @@ static KlyRgPass draw_pass(KlyRenderGraph *g, const DrawData *dd) {
     if (dd->offsets.id) kly_rg_use_buffer(g, p, dd->offsets, KLY_RHI_ACCESS_SHADER_READ);
     for (uint32_t i = 0; i < dd->view_count; ++i)
         if (dd->mat_views[i].id) kly_rg_use_buffer(g, p, dd->mat_views[i], KLY_RHI_ACCESS_SHADER_READ);
-    for (int k = 0; k < 4; k++)
+    for (int k = 0; k < 5; k++)
         if (dd->surface[k].id && dd->mode == MODE_LIT_BLEND) kly_rg_use_texture(g, p, dd->surface[k], KLY_RHI_ACCESS_SHADER_READ);
     return p;
 }
@@ -797,6 +807,7 @@ typedef struct OffsetData {
     uint32_t frame;
     uint32_t layer_count, tile_count;
     KlyTerrainLayerMaterial layers[KLY_TERRAIN_MAX_LAYERS];
+    uint32_t flags[KLY_TERRAIN_MAX_LAYERS]; /* draw flags: TERRAIN_STATIC_BAKED */
     OffsetTile tiles[]; /* flexible */
 } OffsetData;
 
@@ -816,7 +827,8 @@ static void exec_offsets(KlyCmd *cmd, const KlyRgContext *ctx, const void *data)
         for (uint32_t ti = 0; ti < d->tile_count; ++ti) {
             const OffsetTile *t = &d->tiles[ti];
             MaterialPush mp = { .view = view, .vertices = t->vertices, .instances = t->count, .materials = lm->materials,
-                                .material = lm->material, .sampler = lm->sampler, .fade = 1.0f, .draw_flags = lm->layer << 8,
+                                .material = lm->material, .sampler = lm->sampler, .fade = 1.0f,
+                                .draw_flags = lm->layer << 8 | d->flags[li],
                                 .zone_offset = { t->offset[0], t->offset[1], t->offset[2] }, .frame = d->frame,
                                 .prev_instances = KLY_BINDLESS_NONE, .prev_positions = bi, .depth = KLY_BINDLESS_NONE,
                                 .textures = lm->textures, .morph = t->base, .attrs = KLY_BINDLESS_NONE, .layer = t->layer_consts,
@@ -827,16 +839,26 @@ static void exec_offsets(KlyCmd *cmd, const KlyRgContext *ctx, const void *data)
     }
 }
 
+/* A layer's static offset is in the tile vertices (the CPU's, physics'
+ * heights, kly/terrain.h): the GPU adds only the animated part. */
+#define TERRAIN_STATIC_BAKED 16u
+
 /* This frame's offsets of the terrain's material layers (computed by the
- * first call of the frame that lists offset layers), or 0. */
+ * first call of the frame that lists offset layers), or 0. Layers whose
+ * offset is all static are already in the vertices: no pass for them. */
 static KlyRgBuffer frame_offsets(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrainView *v) {
     uint64_t frame = kly_rhi_frame_index(r->rhi) + 1;
     if (r->off_frame == frame && r->off_terrain == t && r->off_graph == g) return r->off_rg;
     KlyTerrainLayerMaterial layers[KLY_TERRAIN_MAX_LAYERS];
-    uint32_t nl = 0;
+    uint32_t flags[KLY_TERRAIN_MAX_LAYERS];
+    uint32_t nl = 0, baked = kly_terrain_offsets_layers(kly_terrain_offsets(t));
     for (uint32_t i = 0; i < v->layer_material_count && nl < KLY_TERRAIN_MAX_LAYERS; ++i) {
         const KlyTerrainLayerMaterial *lm = &v->layer_materials[i];
-        if (lm->offset_pipeline.id && lm->layer < kly_terrain_settings(t)->layer_count) layers[nl++] = *lm;
+        if (!lm->offset_pipeline.id || lm->layer >= kly_terrain_settings(t)->layer_count) continue;
+        bool in_vertices = (baked >> lm->layer) & 1u;
+        if (in_vertices && !lm->animated_offset) continue;
+        flags[nl] = in_vertices ? TERRAIN_STATIC_BAKED : 0;
+        layers[nl++] = *lm;
     }
     if (!nl || !v->view_constants.id) return (KlyRgBuffer){ 0 };
     uint32_t nt = 0;
@@ -858,6 +880,7 @@ static KlyRgBuffer frame_offsets(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTe
     memset(d, 0, sz);
     d->layer_count = nl;
     memcpy(d->layers, layers, sizeof(KlyTerrainLayerMaterial) * nl);
+    memcpy(d->flags, flags, sizeof(uint32_t) * nl);
     d->frame = v->frame;
     kly_vec_foreach(GpuTile, gt, &r->tiles) if (gt->terrain == t) {
         KlyDVec3 o = kly_terrain_column_origin(t, gt->col);
@@ -916,16 +939,17 @@ void kly_terrain_render_add(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain
     if (dd.layer_count) {
         const KlyRgTextureDesc *cd = kly_rg_texture_desc(g, color);
         uint32_t w = cd->width, h = cd->height;
-        static const char *const names[4] = { "terrain surface base", "terrain surface normal", "terrain surface params",
-                                              "terrain surface emission" };
-        for (int k = 0; k < 4; k++)
-            dd.surface[k] = kly_rg_texture(g, names[k], &(KlyRgTextureDesc){ .format = KLY_TERRAIN_SURFACE_FORMAT, .width = w, .height = h });
+        static const char *const names[5] = { "terrain surface base", "terrain surface normal", "terrain surface params",
+                                              "terrain surface emission", "terrain surface toon" };
+        for (int k = 0; k < 5; k++)
+            dd.surface[k] = kly_rg_texture(g, names[k], &(KlyRgTextureDesc){
+                .format = k < 4 ? KLY_TERRAIN_SURFACE_FORMAT : KLY_TERRAIN_SURFACE_SHARE_FORMAT, .width = w, .height = h });
         DrawData sdd = dd;
         sdd.mode = MODE_SURFACE;
         KlyRgPass sp = draw_pass(g, &sdd);
         kly_rg_use_buffer(g, sp, l->view_constants, KLY_RHI_ACCESS_SHADER_READ);
         static const float zero[4] = { 0, 0, 0, 0 };
-        for (uint32_t k = 0; k < 4; k++) kly_rg_color(g, sp, k, dd.surface[k], KLY_LOAD_CLEAR, zero);
+        for (uint32_t k = 0; k < 5; k++) kly_rg_color(g, sp, k, dd.surface[k], KLY_LOAD_CLEAR, zero);
         kly_rg_depth(g, sp, depth, KLY_LOAD_LOAD, 0, false);
         dd.mode = MODE_LIT_BLEND;
     }

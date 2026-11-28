@@ -162,8 +162,11 @@ typedef struct CullPush {
     uint32_t item_lods, lod_groups; /* mesh LODs (NONE = none) */
     float lod_scale;                /* KlyCullView.lod_scale */
     uint32_t placements, placement; /* KlyViewZone.placement (NONE = none) */
+    uint32_t packed, chunks;        /* packing: output commands, per-chunk counts (cs_compact) */
 } CullPush;
-_Static_assert(sizeof(CullPush) == 108, "layout shared with shaders/cull.slang");
+_Static_assert(sizeof(CullPush) == 116, "layout shared with shaders/cull.slang");
+/* Packing works on chunks of this many items of a group (shaders/cull.slang CULL_CHUNK). */
+#define RENDER_CULL_CHUNK 256u
 
 typedef struct PostPush {
     uint32_t src, aux, aux2, sampler, view, flags;
@@ -263,7 +266,7 @@ typedef struct RenderMatShader {
 struct KlyRenderer {
     KlyRhi *rhi;
     KlyFormat color_format, depth_format;
-    KlyPipeline cull, cull_compact, hiz, shift, clusters;
+    KlyPipeline cull, cull_count, cull_compact, hiz, shift, clusters;
     KlyPipeline mesh[RP_COUNT][PK_COUNT];
     KlyPipeline sky, taa, bloom_down, bloom_up, tonemap, fxaa, outline;
     KlyPipeline ao[2], ao_blur, fog_inject, fog_integrate, fog_apply;
@@ -310,13 +313,15 @@ struct KlyRenderer {
     KlyVec(KlyRenderZone *) pending_zones; /* staged, copies not submitted yet */
     /* Parameter blocks made with async uploads, not uploaded yet: the next
      * zone made stages them with its own data (so it draws once they are
-     * on the GPU too); a standalone material table, a wait or the next
-     * frame uploads what is left at once. */
+     * on the GPU too); a standalone material table stages them with its
+     * own, the next frame's flush with nothing else (no CPU wait), a wait
+     * uploads them at once. */
     KlyVec(struct PendingParams { KlyBuffer buffer; uint32_t *words; uint32_t count; }) pending_params;
     /* Standalone material tables made with async uploads: their bytes
      * (and the parameter blocks waiting then) staged until the next
-     * submission of zone uploads (a frame's first view, a wait, a submit);
-     * one is drawn from the frame after its copy has finished. */
+     * submission of zone uploads (a frame's first view, a wait, a submit,
+     * or the first frame that draws it: kly_renderer_material_table_ready
+     * submits it and makes the frame's graph wait for it). */
     struct ZoneStaging *table_staged;
     KlyVec(struct TableUpload {
         KlyBuffer table;
@@ -326,6 +331,7 @@ struct KlyRenderer {
     KlyVec(struct TableStaging { KlyBuffer buffer; KlySyncPoint sync; }) table_stagings; /* host buffers in flight */
     uint64_t upload_frame;                /* RHI frame index + 1 of the last flush */
     KlySyncPoint upload_last;             /* the last submitted upload (kly_renderer_wait_resident) */
+    KlySyncPoint params_sync;             /* this frame's flush of parameter blocks no zone took (0 = none) */
     /* placed zones (KlyViewZone.placement): a host buffer per frame slot */
     KlyBuffer placement_bufs[KLY_MAX_FRAMES_IN_FLIGHT];
     uint64_t placement_frame;             /* RHI frame index + 1 the slot's entries belong to */
@@ -361,6 +367,7 @@ struct KlyRenderZone {
     uint32_t item_count, group_count, material_count;
     uint32_t vertex_count, cluster_count;
     KlyDrawGroup *cpu_groups;
+    uint32_t cull_chunks;  /* packing: its largest group in RENDER_CULL_CHUNK chunks */
     KlyAabb *group_bounds; /* zone space, per group (transparency sorting) */
     uint32_t *material_flags; /* per material, CPU copy */
     uint32_t *material_shaders; /* per material: shader-graph shader handle (0 = built-in) */
@@ -379,12 +386,19 @@ struct KlyRenderZone {
     uint32_t instance_count;
     KlyAabb *instance_bounds; /* per instance, instance space */
     uint64_t *instance_guids; /* per instance (KlyZoneBatch.instance_guids; 0 = merged or none) */
+    KlyEntityRange *entity_ranges; /* merged geometry per entity (KlyZoneBatch.entity_ranges) */
+    uint32_t entity_range_count;
+    /* merged entities hidden (kly_renderer_zone_set_entity_hidden): their
+     * vertices' bytes kept here while the zone's are zeroed */
+    KlyVec(struct HiddenEntity { uint64_t guid; KlyBuffer stash; }) hidden_entities;
+    KlySyncPoint patch_sync;  /* the last such change (graphs wait for it) */
     bool dynamic;
     KlyGpuInstance *cur, *prev;
     uint64_t cur_frame;       /* RHI frame of the last transform change */
     bool moved;               /* prev differs from cur */
     KlyBuffer dyn_instances[KLY_MAX_FRAMES_IN_FLIGHT], dyn_prev[KLY_MAX_FRAMES_IN_FLIGHT];
-    uint64_t dyn_written[KLY_MAX_FRAMES_IN_FLIGHT]; /* frame index + 1 each slot holds */
+    uint64_t dyn_rev;         /* bumped whenever cur or prev change */
+    uint64_t dyn_written[KLY_MAX_FRAMES_IN_FLIGHT]; /* dyn_rev + 1 each slot holds (0 = none) */
     KlyBuffer prev_positions; /* skinning hook: last frame's vertex positions (float4 per vertex) */
     /* async uploads: staged copies wait for the next frame's flush; the
      * zone draws once its transfer finished (residency) */
@@ -395,8 +409,9 @@ struct KlyRenderZone {
 };
 
 /* Async zone uploads, once per RHI frame (first view): submits the staged
- * copies (one submission, not waited for). */
-void render_zone_uploads_flush(KlyRenderer *r);
+ * copies (one submission, not waited for), parameter blocks no zone took
+ * among them; g (each view's graph) waits for those on the GPU. */
+void render_zone_uploads_flush(KlyRenderer *r, KlyRenderGraph *g);
 /* Whether a zone's geometry is on the GPU; a zone that just became so
  * makes `g` wait for its transfer (cross-queue visibility). */
 bool render_zone_ready(KlyRenderer *r, KlyRenderZone *z, KlyRenderGraph *g);

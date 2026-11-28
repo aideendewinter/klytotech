@@ -562,6 +562,8 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
         EdTerrainMat *m = terrain_mat(s, g, terrain, l, ts->layers[l].material, ts->layers[l].color);
         if (m) lm[nl++] = (KlyTerrainLayerMaterial){ .layer = l, .pipeline = kly_renderer_terrain_layer_pipeline(s->renderer, m->desc.shader),
                                                      .offset_pipeline = kly_renderer_terrain_offset_pipeline(s->renderer, m->desc.shader),
+                                                     .animated_offset = (kly_renderer_material_shader_flags(s->renderer, m->desc.shader) &
+                                                                         KLY_MATERIAL_SHADER_ANIMATED_OFFSET) != 0,
                                                      .materials = kly_rhi_buffer_bindless(s->rhi, m->table),
                                                      .sampler = kly_renderer_draw_sampler(s->renderer),
                                                      .textures = kly_renderer_residency_table(s->renderer) };

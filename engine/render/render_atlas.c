@@ -432,27 +432,30 @@ bool kly_hlod_bake_atlas(KlyHlodMesh *mesh, const KlyHlodAtlasMaterial *mats, ui
             float slack = 0.75f / KLY_MAX(sqrtf(fabsf(area2)), 1.0f);
             if (m->gpu) { /* recorded for the GPU bake (its shader over the factors baked below) */
                 KlyAtlasBakeVertex bv[3];
+                uint32_t first = gpu_verts.len;
                 for (int j = 0; j < 3; j++) {
                     bv[j] = (KlyAtlasBakeVertex){ { apx[j].x * inv, apx[j].y * inv }, { sp[j].x, sp[j].y, sp[j].z },
                                                   { sn[j].x, sn[j].y, sn[j].z }, { tb.x, tb.y, tb.z, 1.0f }, { suv[j].x, suv[j].y },
-                                                  { suv1[j].x, suv1[j].y }, { scol[j].x, scol[j].y, scol[j].z, scol[j].w } };
+                                                  { suv1[j].x, suv1[j].y }, { scol[j].x, scol[j].y, scol[j].z, scol[j].w },
+                                                  { (float)(j == 0), (float)(j == 1), (float)(j == 2) }, first };
                     kly_vec_push(&gpu_verts, bv[j]);
                     kly_vec_push(&gpu_tris[tri_mat[t]], gpu_verts.len - 1);
                 }
                 /* The slack as geometry: the triangle whose corners sit at
                  * weights (1 + 2s, -s, -s), so the rasterizer covers exactly
                  * the texel centres the CPU's slack does (thin triangles
-                 * included), attributes extrapolated linearly. Drawn before
-                 * every exact triangle, so slack never overwrites them. */
+                 * included). Its corners carry those weights: fs_bake reads
+                 * the source corners' attributes with the weights clamped,
+                 * like the CPU. Drawn before every exact triangle, so slack
+                 * never overwrites them. */
                 if (fabsf(area2) >= 1e-9f) {
                     for (int j = 0; j < 3; j++) {
-                        const float *fa = (const float *)&bv[j], *fb = (const float *)&bv[(j + 1) % 3],
-                                    *fc = (const float *)&bv[(j + 2) % 3];
-                        KlyAtlasBakeVertex sv;
-                        float *o = (float *)&sv;
-                        for (size_t f = 0; f < sizeof sv / sizeof(float); f++)
-                            o[f] = (1.0f + 2.0f * slack) * fa[f] - slack * (fb[f] + fc[f]);
-                        sv.tangent[3] = 1.0f;
+                        KlyAtlasBakeVertex sv = bv[j];
+                        int jb = (j + 1) % 3, jc = (j + 2) % 3;
+                        for (int a = 0; a < 2; a++)
+                            sv.atlas[a] = (1.0f + 2.0f * slack) * bv[j].atlas[a] - slack * (bv[jb].atlas[a] + bv[jc].atlas[a]);
+                        sv.bary[j] = 1.0f + 2.0f * slack;
+                        sv.bary[jb] = sv.bary[jc] = -slack;
                         kly_vec_push(&gpu_verts, sv);
                         kly_vec_push(&gpu_slack[tri_mat[t]], gpu_verts.len - 1);
                     }

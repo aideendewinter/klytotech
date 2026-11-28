@@ -309,7 +309,6 @@ static bool frame_for(KlyRuntime *rt, uint32_t width, uint32_t height, KlyRuntim
                       HookCtx *hc) {
     if (!rt->render || !kly_runtime_camera(rt, 0, width, height, cv)) return false;
     memset(f, 0, sizeof *f);
-    rt_zone_recook_poll(rt); /* recooked batches swap in before the frame collects its zones */
     collect_zones(rt, cv, f);
     collect_environments(rt, f);
     f->focus = camera_focus(rt, 0);
@@ -329,6 +328,19 @@ static bool frame_for(KlyRuntime *rt, uint32_t width, uint32_t height, KlyRuntim
     return true;
 }
 
+/* After a frame was drawn: stream fades advance by the presentation time
+ * since the last frame (simulation time plus the interpolation alpha), not
+ * by frames drawn, so a frame shows the fade state of its time whatever
+ * the frame rate (a capture at the same time as the last frame changes
+ * nothing). */
+static void present_fades(KlyRuntime *rt) {
+    double now = kly_runtime_time(rt) + (double)kly_runtime_alpha(rt) / (double)rt->hz;
+    float dt = rt->presented && now > rt->present_time ? (float)(now - rt->present_time) : 0.0f;
+    rt->present_time = now;
+    rt->presented = true;
+    kly_stream_present(rt->stream, dt);
+}
+
 void kly_runtime_wait_resident(KlyRuntime *rt) {
     if (rt && rt->render) rt_render_wait_resident(rt->render);
 }
@@ -340,7 +352,7 @@ bool kly_runtime_render_offscreen(KlyRuntime *rt, uint32_t width, uint32_t heigh
     if (rt->render) rt_apply_pending_settings(rt); /* a capture shows the settings as they are now */
     if (!frame_for(rt, width, height, &cv, &f, &hc)) return false;
     bool ok = rt_render_offscreen(rt->render, &f, rgba);
-    if (ok) kly_stream_present(rt->stream, rt->dt);
+    if (ok) present_fades(rt);
     return ok;
 }
 
@@ -357,7 +369,7 @@ bool kly_runtime_render_to_texture(KlyRuntime *rt, KlyTexture target, bool exter
     bool first = !kly_map_has(&rt->render_targets, target.id);
     bool ok = rt_render_to_texture(rt->render, &f, target, external, first);
     kly_map_set(&rt->render_targets, target.id, 1);
-    if (ok) kly_stream_present(rt->stream, rt->dt);
+    if (ok) present_fades(rt);
     return ok;
 }
 
@@ -382,7 +394,7 @@ bool kly_runtime_present(KlyRuntime *rt) {
     HookCtx hc;
     if (w <= 0 || h <= 0 || !frame_for(rt, (uint32_t)w, (uint32_t)h, &cv, &f, &hc)) return false;
     bool ok = rt_render_present(rt->render, &f);
-    if (ok) kly_stream_present(rt->stream, rt->dt);
+    if (ok) present_fades(rt);
     return ok;
 }
 
@@ -394,6 +406,7 @@ KlyRuntimeRenderStats kly_runtime_render_stats(const KlyRuntime *rt) {
     s.hlod_digest = rt_hlod_digest(rt, &s.hlod_gpu_pending); /* under the lock */
     s.hlod_gpu_baked = rt->hlod_gpu_bakes;
     s.hlod_loaded = rt->hlod_handles.count;
+    s.hlod_hidden_statics = rt_hlod_hidden_count(rt); /* under the lock */
     kly_mutex_unlock((KlyMutex *)&rt->hlod_lock);
     s.zones_uploaded = rt->zones_cooked;
     rt_anim_render_stats(rt, &s);

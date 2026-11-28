@@ -16,6 +16,7 @@ pub const entries = [_]Entry{
     .{ .file = "rhi_test", .entry = "vs_tri", .stage = .vertex },
     .{ .file = "rhi_test", .entry = "fs_tri", .stage = .fragment },
     .{ .file = "cull", .entry = "cs_cull", .stage = .compute },
+    .{ .file = "cull", .entry = "cs_compact_count", .stage = .compute },
     .{ .file = "cull", .entry = "cs_compact", .stage = .compute },
     .{ .file = "hiz", .entry = "cs_hiz", .stage = .compute },
     .{ .file = "skin", .entry = "cs_skin", .stage = .compute },

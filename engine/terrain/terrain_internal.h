@@ -112,10 +112,18 @@ void terrain_physics_remove(KlyTerrain *t, KlyTerrainTile *tile);
 /* ---- terrain_offset.c ---- */
 /* The tile's per-sample static offsets (y), NULL when there are none. */
 const float *terrain_tile_offsets(const KlyTerrain *t, KlyTerrainTile *tile);
+/* A sample's height on the offset surface (global grid coordinates), as
+ * physics has it; false when no resident tile holds it. */
+bool terrain_surface_sample(const KlyTerrain *t, int64_t gx, int64_t gz, float *out);
 
 /* ---- terrain_foliage.c ---- */
 void terrain_foliage_free(KlyTerrain *t);
 void terrain_foliage_drop(KlyTerrain *t, KlyZoneKey zone);
+/* Stored foliage following new static offsets: the surface under each
+ * instance before (terrain_foliage_surface, NULL = none), then
+ * terrain_foliage_follow moves each by how much it moved. */
+float *terrain_foliage_surface(const KlyTerrain *t);
+void terrain_foliage_follow(KlyTerrain *t, const float *before);
 
 /* ---- hashing / noise (terrain_brush.c) ---- */
 /* Value noise in [0, 1] at a point, seeded; pure integer lattice hashing. */

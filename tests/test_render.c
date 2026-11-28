@@ -797,6 +797,96 @@ KLY_TEST(render_gpu_cull_commands_in_item_order) {
     gpu_done(rhi);
 }
 
+/* A group of thousands of clusters is packed chunk by chunk in parallel
+ * (shaders/cull.slang): its drawn commands still come in item order, as
+ * many as the CPU reference finds, in every chunk, the same every run. */
+KLY_TEST(render_gpu_cull_packs_large_groups_in_order) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { N = 40 }; /* 1600 boxes: one instanced group of 1600 items, seven chunks */
+    TestMesh box = make_box(kly_v3(0.3f, 0.3f, 0.3f));
+    KlyCookMesh cm = { 1, mesh_view(&box) };
+    KlyCookInstance *inst = KLY_NEW_ARRAY(KlyCookInstance, N * N);
+    for (int z = 0; z < N; z++)
+        for (int x = 0; x < N; x++) inst[z * N + x] = (KlyCookInstance){ 0, at((float)x - 20, 0, (float)z - 45), 10 + (uint64_t)(z * N + x) };
+    KlyMaterialDesc mat = { .base_color = { 1, 1, 1, 1 }, .base_color_texture = KLY_BINDLESS_NONE };
+    KlyZoneBatch b;
+    KLY_REQUIRE(kly_zone_cook(&(KlyZoneCookDesc){ .meshes = &cm, .mesh_count = 1, .instances = inst, .instance_count = N * N,
+                                                  .materials = &mat, .material_count = 1, .instancing_threshold = 1 }, &b));
+    uint32_t big = 0;
+    for (uint32_t gi = 0; gi < b.group_count; gi++) big = KLY_MAX(big, b.groups[gi].item_count);
+    KLY_REQUIRE(big > 4 * 256);
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KlyRenderZone *z = kly_renderer_zone_create(r, &b, &mat, 1);
+    uint64_t csize = (uint64_t)b.item_count * sizeof(KlyDrawIndexedIndirect), nsize = (uint64_t)b.group_count * 4;
+    KlyBuffer hc = host_buffer(rhi, csize), hn = host_buffer(rhi, nsize);
+    KlyMat4 proj = kly_mat4_perspective(50 * KLY_DEG2RAD, 1.0f, 0.1f, 200.0f);
+    KlyMat4 view = kly_mat4_look_at(kly_v3(0, 0, 0), kly_v3(0.35f, -0.4f, -1), kly_v3(0, 1, 0));
+    KlyCullView cv = { .view_proj = kly_mat4_mul(proj, view), .zone_offset = kly_v3(0, -6, 0), .flags = KLY_CULL_FRUSTUM };
+    KlyDrawIndexedIndirect *first = kly_alloc(csize);
+    uint32_t *first_n = kly_alloc(nsize);
+    uint32_t differ = 0;
+    for (int run = 0; run < 4; run++) {
+        kly_rhi_frame_begin(rhi);
+        KlyRenderGraph *g = kly_rg_create(rhi);
+        KlyCullOutputs co = kly_render_add_cull(g, r, z, &cv, (KlyRgTexture){ 0 });
+        readback_buf(g, co.commands, hc, csize);
+        readback_buf(g, co.counts, hn, nsize);
+        run_graph(rhi, g);
+        kly_rg_destroy(g);
+        const KlyDrawIndexedIndirect *cmds = kly_rhi_buffer_map(rhi, hc);
+        const uint32_t *counts = kly_rhi_buffer_map(rhi, hn);
+        if (run) {
+            differ += memcmp(first_n, counts, nsize) != 0;
+            for (uint32_t gi = 0; gi < b.group_count; gi++)
+                differ += memcmp(&first[b.groups[gi].first_item], &cmds[b.groups[gi].first_item],
+                                 KLY_MIN(counts[gi], first_n[gi]) * sizeof(KlyDrawIndexedIndirect)) != 0;
+            continue;
+        }
+        memcpy(first, cmds, csize);
+        memcpy(first_n, counts, nsize);
+        uint32_t cpu_visible = 0, gpu_visible = 0, out_of_order = 0, chunks_drawn = 0;
+        for (uint32_t gi = 0; gi < b.group_count; gi++) {
+            const KlyDrawGroup *grp = &b.groups[gi];
+            gpu_visible += counts[gi];
+            KLY_EXPECT(counts[gi] <= grp->item_count);
+            bool chunk_seen[16] = { false };
+            int64_t last = -1;
+            for (uint32_t k = 0; k < counts[gi]; k++) {
+                const KlyDrawIndexedIndirect *c = &cmds[grp->first_item + k];
+                int64_t at_item = -1;
+                for (uint32_t i = grp->first_item; i < grp->first_item + grp->item_count && at_item < 0; i++)
+                    if (b.clusters[b.items[i].cluster].first_index == c->first_index && b.items[i].instance == c->first_instance)
+                        at_item = i;
+                out_of_order += at_item <= last;
+                last = at_item;
+                uint32_t ch = at_item >= 0 ? (uint32_t)(at_item - grp->first_item) / 256u : 0;
+                if (ch < 16) chunk_seen[ch] = true;
+            }
+            for (int ch = 0; ch < 16; ch++) chunks_drawn += chunk_seen[ch];
+            for (uint32_t i = grp->first_item; i < grp->first_item + grp->item_count; i++) cpu_visible += kly_cull_item_cpu(&b, &cv, NULL, i, NULL);
+        }
+        fprintf(stderr, "    large group: %u items, %u drawn (cpu %u), %u chunks with drawn commands, %u out of order\n", big,
+                gpu_visible, cpu_visible, chunks_drawn, out_of_order);
+        KLY_EXPECT_EQ_INT(out_of_order, 0);
+        KLY_EXPECT(cpu_visible > 300 && cpu_visible < b.item_count);
+        KLY_EXPECT(abs((int)gpu_visible - (int)cpu_visible) <= 4);
+        KLY_EXPECT(chunks_drawn >= 3);
+    }
+    KLY_EXPECT_EQ_INT(differ, 0);
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(rhi), 0);
+    kly_free(first);
+    kly_free(first_n);
+    kly_free(inst);
+    kly_rhi_buffer_destroy(rhi, hc);
+    kly_rhi_buffer_destroy(rhi, hn);
+    kly_renderer_zone_destroy(r, z);
+    kly_renderer_destroy(r);
+    kly_zone_batch_free(&b);
+    mesh_free(&box);
+    gpu_done(rhi);
+}
+
 /* Back-face cone culling on the GPU follows the group's double-sided bit,
  * also after a live material change re-keyed the zone's groups. */
 KLY_TEST(render_gpu_cone_cull_respects_double_sided_live) {

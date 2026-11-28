@@ -453,9 +453,10 @@ KLY_TEST(example_compiles_uncached_graphs_in_the_background) {
  * hall's batch unless something says it may be hidden: an authored
  * KlyVisibility, an activation track with its GUID, or a director in the
  * zone binding it to a role an activation track uses; without any of
- * these, hiding it recooks the hall's batch in the background with an
- * instance of its own. */
-enum { HIDE_AUTHORED, HIDE_TRACK_GUID, HIDE_TRACK_ROLE, HIDE_RECOOK };
+ * these it is merged, and hiding it collapses its vertex ranges in place
+ * from the first hidden frame (no recook), restored byte for byte when it
+ * is shown. */
+enum { HIDE_AUTHORED, HIDE_TRACK_GUID, HIDE_TRACK_ROLE, HIDE_MERGED };
 static uint32_t frame_diff(const uint8_t *a, const uint8_t *b, uint32_t n) {
     uint32_t d = 0;
     for (uint32_t i = 0; i < n; ++i)
@@ -536,47 +537,25 @@ static void hide_batched_static_mesh(int variant) {
         KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, tmp));
         kly_free(tmp);
     }
-    if (variant == HIDE_RECOOK) {
-        /* merged: the first hidden frame asks for a recook (the mesh stays
-         * drawn); frames go on until the new batch replaces the old */
-        kly_get_mut(ecs, frame, KlyVisibility)->visible = false;
-        uint8_t *tmp = kly_alloc(W * H * 4);
-        kly_runtime_wait_resident(rt);
-        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, tmp));
-        KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).static_hidden_instanced, 0); /* merged: still drawn */
-        for (int k = 0; k < 2000 && kly_runtime_render_stats(rt).static_recooks == 0; ++k) {
-            kly_thread_sleep_ms(5);
-            kly_runtime_wait_resident(rt);
-            KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, tmp));
-        }
-        KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).static_recooks, 1);
-        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, tmp));
-        KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).static_hidden_instanced, 1); /* its own instance now */
-        kly_get_mut(ecs, frame, KlyVisibility)->visible = true;
-        for (int warm = 0; warm < 30; ++warm) { /* the new batch's textures stream in again */
-            kly_runtime_wait_resident(rt);
-            KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, tmp));
-        }
-        kly_free(tmp);
-    }
     for (int step = 0; step < 3; ++step) {
         kly_get_mut(ecs, frame, KlyVisibility)->visible = step != 1;
         px[step] = kly_alloc(W * H * 4);
         kly_runtime_wait_resident(rt); /* captures show what is loaded */
         KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px[step]));
-        KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).static_hidden, step == 1 ? 1 : 0);
-        KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).static_hidden_instanced, step == 1 ? 1 : 0);
+        KlyRuntimeRenderStats st = kly_runtime_render_stats(rt);
+        KLY_EXPECT_EQ_INT(st.static_hidden, step == 1 ? 1 : 0);
+        /* merged: hidden in place, from this frame */
+        KLY_EXPECT_EQ_INT(st.static_hidden_instanced, step == 1 && variant != HIDE_MERGED ? 1 : 0);
+        KLY_EXPECT_EQ_INT(st.static_hidden_merged, step == 1 && variant == HIDE_MERGED ? 1 : 0);
     }
-    /* cooked hideable from the start: no recook */
-    KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).static_recooks, variant == HIDE_RECOOK ? 1 : 0);
-    KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).static_recooks_pending, 0);
     /* frames of one tick are identical: shown again is the first frame,
-     * byte for byte (after a recook too), and hiding changes the frame */
+     * byte for byte (merged vertices restored too), and hiding changes the frame */
     uint32_t hidden = frame_diff(px[0], px[1], W * H), back = frame_diff(px[0], px[2], W * H);
     bool same = memcmp(px[0], px[2], W * H * 4) == 0;
     if (hidden < 80 || !same) fprintf(stderr, "    hidden: %u pixels changed, shown again: %u (%s)\n", hidden, back, same ? "identical" : "differs");
     KLY_EXPECT(hidden >= 80);
     KLY_EXPECT(same);
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(kly_runtime_rhi(rt)), 0);
     for (int i = 0; i < 3; ++i) kly_free(px[i]);
     kly_runtime_destroy(rt);
 }
@@ -586,7 +565,7 @@ KLY_TEST(example_hides_a_static_mesh_an_activation_track_targets) {
     hide_batched_static_mesh(HIDE_TRACK_GUID);
     hide_batched_static_mesh(HIDE_TRACK_ROLE);
 }
-KLY_TEST(example_hides_a_merged_static_mesh_after_a_recook) { hide_batched_static_mesh(HIDE_RECOOK); }
+KLY_TEST(example_hides_a_merged_static_mesh_at_once) { hide_batched_static_mesh(HIDE_MERGED); }
 
 
 /* A capture applies pending settings itself, as a frame boundary would,
@@ -783,13 +762,43 @@ KLY_TEST(example_instances_moving_meshes_across_entities) {
     KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, b));
     st = kly_runtime_render_stats(rt);
     KLY_EXPECT_EQ_INT(st.mover_cooks, cooks);
-    /* a crate leaving recooks the group once */
+    /* a crate leaving frees its slot: no recook, and it isn't drawn */
+    kly_runtime_render_offscreen(rt, W, H, a);
     kly_entity_delete(ecs, crate[5]);
     kly_runtime_tick(rt);
     kly_runtime_wait_resident(rt);
     KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, b));
     st = kly_runtime_render_stats(rt);
-    KLY_EXPECT_EQ_INT(st.mover_cooks, cooks + 1);
+    KLY_EXPECT_EQ_INT(st.mover_cooks, cooks);
+    KLY_EXPECT(pixel_diff(a, b, W * H) > 4);
+    /* crates joining take free slots (the group holds eight: these and
+     * the hall's crate); more than it holds recook it once, twice the size */
+    uint32_t groups = st.mover_groups, members = st.moving_meshes + 1; /* the hidden one too */
+    KlyEntity more[4];
+    for (int i = 0; i < 4; i++) {
+        KlyEntity c = kly_entity_new(ecs);
+        kly_entity_set_guid(ecs, c, 0x6a6f696eull + (uint64_t)i);
+        kly_add_id(ecs, c, kly_pair(KLY_ID(InZone), zone));
+        kly_add_id(ecs, c, kly_pair(KLY_ID(InWorld), kly_world_entity(main_w)));
+        kly_set(ecs, c, KlyTransform, { .pos = { 8.4f + 0.8f * (float)i, 1.6f, 6.0f }, .rot = { 0, 0, 0, 1 }, .scale = { 0.4f, 0.4f, 0.4f } });
+        kly_add(ecs, c, KlyDynamic);
+        kly_set(ecs, c, KlyStaticMesh, { .asset = asset_guid("kit/crate.gltf"), .mesh = 0 });
+        more[i] = c;
+        kly_runtime_tick(rt);
+        kly_runtime_wait_resident(rt);
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, b));
+        st = kly_runtime_render_stats(rt);
+        fprintf(stderr, "    mover instancing: %u joined, %u cooks, %u groups\n", i + 1, st.mover_cooks, st.mover_groups);
+        KLY_EXPECT_EQ_INT(st.mover_cooks, cooks + (members + (uint32_t)i + 1 > 8 ? 1u : 0u));
+        KLY_EXPECT_EQ_INT(st.mover_groups, groups);
+    }
+    /* one carried far off (another cell of the zone): a group of its own there, the rest stay */
+    kly_get_mut(ecs, more[0], KlyTransform)->pos = kly_v3(8.4f, 1.6f, -40.0f);
+    kly_runtime_tick(rt);
+    kly_runtime_wait_resident(rt);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, b));
+    st = kly_runtime_render_stats(rt);
+    KLY_EXPECT_EQ_INT(st.mover_groups, groups + 1);
     KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(kly_runtime_rhi(rt)), 0);
     kly_free(a);
     kly_free(b);

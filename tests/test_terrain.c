@@ -1251,7 +1251,7 @@ KLY_TEST(terrain_static_offsets_move_physics_foliage_and_hlods) {
     for (double x = 1.3; x < 127; x += 5.1)
         for (double z = 1.7; z < 63; z += 6.3) {
             float raw, surf;
-            KLY_REQUIRE(kly_terrain_height_at(t, x, z, &raw) && kly_terrain_surface_height_at(t, x, z, &surf));
+            KLY_REQUIRE(kly_terrain_sculpted_height_at(t, x, z, &raw) && kly_terrain_surface_height_at(t, x, z, &surf));
             KlyRayHit rh;
             KLY_REQUIRE(kly_physics_raycast(pw, kly_v3((float)x, 100, (float)z), kly_v3(0, -200, 0), NULL, &rh));
             off_surface += fabsf(rh.point.y - surf) > 1e-2f; /* Jolt stores 8-bit samples per block */
@@ -1261,14 +1261,40 @@ KLY_TEST(terrain_static_offsets_move_physics_foliage_and_hlods) {
     KLY_EXPECT_EQ_INT(off_surface, 0);
     KLY_EXPECT_EQ_INT(lifted, n); /* every layer's offset is at least 0.5 m up */
     float rock_raw, rock;
-    KLY_REQUIRE(kly_terrain_height_at(t, 120, 30, &rock_raw) && kly_terrain_surface_height_at(t, 120, 30, &rock));
+    KLY_REQUIRE(kly_terrain_sculpted_height_at(t, 120, 30, &rock_raw) && kly_terrain_surface_height_at(t, 120, 30, &rock));
     KLY_EXPECT_NEAR(rock - rock_raw, 2.0, 1e-4);
     /* shared seam samples have the same offset in both tiles: no step */
     KlyTerrainHit th;
     float left, right;
     KLY_REQUIRE(kly_terrain_surface_height_at(t, 63.999, 20, &left) && kly_terrain_surface_height_at(t, 64.0, 20, &right));
     KLY_EXPECT_NEAR(left, right, 1e-3);
-    KLY_UNUSED(th);
+    /* the drawn surface is the collided one: every chunk vertex the
+     * renderer uploads sits exactly on it, and terrain rays hit it */
+    {
+        const KlyTerrainTile *tile = kly_terrain_tile(t, kly_terrain_column(1, 0));
+        uint32_t cq = kly_terrain_chunk_quads(33), chunks = 32 / cq, per = (cq + 1) * (cq + 1), drawn_off = 0, nv = 0;
+        KlyTerrainVertex *cv = KLY_NEW_ARRAY(KlyTerrainVertex, per);
+        for (uint32_t c = 0; c < chunks * chunks; ++c) {
+            kly_terrain_chunk_vertices(t, tile, c % chunks, c / chunks, cv);
+            for (uint32_t k = 0; k < per; ++k) {
+                float s;
+                if (cv[k].x >= 64.0f || cv[k].z >= 64.0f) continue; /* the far edges' quads are the neighbours' */
+                KLY_REQUIRE(kly_terrain_surface_height_at(t, 64.0 + cv[k].x, cv[k].z, &s));
+                drawn_off += cv[k].y != s; /* bit for bit */
+                nv++;
+            }
+        }
+        KLY_EXPECT(nv >= 32 * 32);
+        KLY_EXPECT_EQ_INT(drawn_off, 0);
+        kly_free(cv);
+        float h40;
+        KLY_REQUIRE(kly_terrain_raycast(t, kly_dv3(40, 100, 30), kly_v3(0, -1, 0), 200, &th));
+        KLY_REQUIRE(kly_terrain_height_at(t, 40, 30, &h40));
+        KLY_EXPECT_NEAR(th.point.y, h40, 1e-3);
+        float r40;
+        KLY_REQUIRE(kly_terrain_sculpted_height_at(t, 40, 30, &r40));
+        KLY_EXPECT(h40 - r40 > 0.45f); /* the offset surface, not the sculpted one */
+    }
     /* a tile's offsets don't depend on its neighbours being resident */
     float *with = KLY_NEW_ARRAY(float, 33 * 33), *alone = KLY_NEW_ARRAY(float, 33 * 33);
     const KlyTerrainTileData *d0 = kly_terrain_tile_data(kly_terrain_tile(t, kly_terrain_column(0, 0)));
@@ -1325,8 +1351,17 @@ KLY_TEST(terrain_static_offsets_move_physics_foliage_and_hlods) {
     /* without offsets: the sculpted heights again, bodies rebuilt */
     kly_terrain_set_offsets(t, NULL);
     float raw, surf;
-    KLY_REQUIRE(kly_terrain_height_at(t, 40, 30, &raw) && kly_terrain_surface_height_at(t, 40, 30, &surf));
+    KLY_REQUIRE(kly_terrain_sculpted_height_at(t, 40, 30, &raw) && kly_terrain_surface_height_at(t, 40, 30, &surf));
     KLY_EXPECT_NEAR(raw, surf, 0);
+    /* stored foliage followed the surface down (it keeps standing on it) */
+    inst = kly_terrain_foliage(t, f.zones[1][1], &n);
+    floating = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        float s;
+        KLY_REQUIRE(kly_terrain_surface_height_at(t, inst[i].pos.x, inst[i].pos.z, &s));
+        floating += fabsf(inst[i].pos.y - s) > 0.011f;
+    }
+    KLY_EXPECT_EQ_INT(floating, 0);
     KlyRayHit rh;
     KLY_REQUIRE(kly_physics_raycast(pw, kly_v3(40, 100, 30), kly_v3(0, -200, 0), NULL, &rh));
     KLY_EXPECT_NEAR(rh.point.y, raw, 1e-2);

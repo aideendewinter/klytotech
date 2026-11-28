@@ -27,6 +27,7 @@
 
 #define RT_CHUNK_RUNTIME KLY_SAVE_FOURCC('R', 'N', 'T', 'M')
 #define RT_CHUNK_CHARACTERS KLY_SAVE_FOURCC('C', 'H', 'R', 'S') /* characters' simulation state (hair) */
+#define RT_CHUNK_HIDDEN KLY_SAVE_FOURCC('H', 'I', 'D', 'N')     /* static meshes hidden in unloaded zones (HLODs) */
 
 typedef KlyVec(KlyZoneKey) RtKeyVec;
 
@@ -62,6 +63,8 @@ typedef struct RtWorld {
     uint32_t instantiated;    /* real zones */
     uint32_t implicit;        /* implicit zones loaded */
     KlyTerrain *terrain;      /* tiles of columns with an instantiated zone (NULL if unusable) */
+    KlyTerrainOffsets *offsets_next; /* recooked layer materials' offsets, for the next tick */
+    bool offsets_pending;
 } RtWorld;
 typedef KlyVec(RtWorld *) RtWorldVec;
 
@@ -220,6 +223,8 @@ struct KlyRuntime {
     RtShaders *shaders;      /* background shader-graph compiles (runtime_shaders.c) */
     KlyVec(RtPlaced) placed_prev, placed_cur; /* placed draws of the last and this frame */
     double placed_time;      /* presentation time placed_cur belongs to */
+    double present_time;     /* presentation time of the last frame drawn (fades advance by its steps) */
+    bool presented;
     uint32_t asset_polls;    /* frame boundaries since the last hot-reload poll */
     KlyPortalSystem *portals;
     KlyShiftSystem *shifts;
@@ -239,13 +244,13 @@ struct KlyRuntime {
     KlyMap overrides;         /* zone key -> char * (owned) */
     RtKeyVec instantiated;    /* sorted */
     KlyMap render_zones;      /* zone key -> RtGpuZone * */
-    KlyVec(struct RtRecook *) recooks; /* zone batches recooking (runtime_loader.c) */
-    KlyJobCounter recook_jobs;
-    uint32_t zones_recooked;
     RtImplicitVec implicit;
 
     /* HLOD bakes: node id -> RtHlodMesh * (guarded by hlod_lock) */
     KlyMutex hlod_lock;
+    KlyMap hlod_hidden;       /* zone key -> sorted GUIDs of static meshes hidden when it unloaded (under hlod_lock) */
+    KlyVec(uint64_t) hlod_hidden_dirty; /* zones whose set changed: HLODs stale at the next tick */
+    KlyQuery *q_hidden_static;
     KlyMap hlod_baked;
     KlyMap hlod_handles;      /* node id -> loaded handle (RtHlodHandle *) */
     uint32_t hlod_bakes;
@@ -366,6 +371,16 @@ void rt_shaders_poll(KlyRuntime *rt);
 /* The world terrain's static vertex offsets from the cooked layer
  * materials (once, before zones load; runtime_shaders.c). */
 void rt_terrain_offsets_setup(KlyRuntime *rt, RtWorld *rw);
+/* Static meshes hidden in unloaded zones, left out of their HLODs
+ * (runtime_loader.c): the save chunk, the tick's staleness, teardown. */
+void rt_hlod_hidden_init(KlyRuntime *rt);
+void rt_hlod_hidden_apply(KlyRuntime *rt);
+void rt_hlod_hidden_free(KlyRuntime *rt);
+uint32_t rt_hlod_hidden_count(const KlyRuntime *rt); /* hold hlod_lock */
+/* Hot reload: recooked layer materials' offsets (rt_terrain_offsets_reload,
+ * frame boundary) apply at the start of the next tick (_apply). */
+void rt_terrain_offsets_reload(KlyRuntime *rt);
+void rt_terrain_offsets_apply(KlyRuntime *rt);
 uint32_t rt_shaders_compiling(const KlyRuntime *rt);
 void rt_shaders_destroy(KlyRuntime *rt);
 
@@ -415,17 +430,9 @@ uint64_t rt_hlod_digest(const KlyRuntime *rt, uint32_t *pending);
 /* Static mesh instances in a zone's text and tiles (pure; any thread). */
 void rt_zone_static_instances(const KlyRuntime *rt, KlyWorld *w, KlyIVec3 anchor, const char *text, size_t len,
                               const KlyTileGrid *extra_tiles, RtInstanceVec *out);
-/* Background recooks of a loaded zone's batch (main thread): starts one
- * (false if the zone isn't drawn, is generated or is already recooking);
- * poll swaps finished batches in once they are on the GPU; shutdown waits
- * for the jobs and drops what is pending. */
-bool rt_zone_recook(KlyRuntime *rt, uint64_t zone_key);
-void rt_zone_recook_poll(KlyRuntime *rt);
 /* Pending settings (options screen, next-frame queue, display settings):
  * the frame boundary and captures (runtime.c). */
 void rt_apply_pending_settings(KlyRuntime *rt);
-void rt_zone_recook_stats(const KlyRuntime *rt, uint32_t *done, uint32_t *pending);
-void rt_zone_recook_shutdown(KlyRuntime *rt);
 void rt_implicit_load(KlyRuntime *rt, RtWorld *rw, KlyZoneRef ref);
 void rt_implicit_unload(KlyRuntime *rt, uint32_t index);
 uint32_t rt_despawn_members(KlyRuntime *rt, KlyEntity zone_entity);

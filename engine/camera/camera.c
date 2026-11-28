@@ -707,11 +707,17 @@ static KlyVec3 impulse_at(const KlyCameraSystem *s, KlyEntity cam, KlyVec3 pos, 
 /* ---- deoccluder ---- */
 
 /* Whether a cast hit blocks the deoccluder: not an entity carrying its
- * ignore tag (bodies keep their entity in user_data). */
+ * ignore tag, itself or an ancestor (ChildOf: a prefab tagged at its root,
+ * its colliders on children). Bodies keep their entity in user_data; one
+ * that is no live entity (terrain, tile colliders) always blocks. */
 static bool deo_blocks(const KlyCameraSystem *s, KlyId tag, uint64_t user) {
     if (!tag || !user) return true;
     KlyEntity e = (KlyEntity)user;
-    return !(kly_entity_alive(s->ecs, e) && kly_has_id(s->ecs, e, tag));
+    for (uint32_t depth = 0; depth < 64 && e && kly_entity_alive(s->ecs, e); depth++) {
+        if (kly_has_id(s->ecs, e, tag)) return false;
+        e = kly_target(s->ecs, e, KLY_ID(ChildOf), 0);
+    }
+    return true;
 }
 
 /* Fraction of the segment target -> p free of obstacles for the
@@ -740,23 +746,41 @@ static float clear_to(KlyCameraSystem *s, const Ctx *c, KlyEntity ignore, KlyVec
     KlyVec3 seg = kly_v3_scale(dir, s1 - s0);
     float fs = 1.0f;
     KlyShape *sh = d->radius > 0 ? sphere(s, w, d->radius) : NULL;
+    /* hits nearest first; when every one of a batch is ignored (dense
+     * foliage) and there are more, all of them again: no blocker behind
+     * the ignored ones is missed */
+    enum { FIRST = 16 };
     if (sh) {
-        KlyShapeCastHit hits[16];
-        uint32_t n = kly_physics_shape_cast(w, sh, a, kly_quat_identity(), seg, &f, hits, 16);
-        for (uint32_t i = 0; i < n && i < 16; i++) {
+        KlyShapeCastHit local[FIRST], *hits = local;
+        uint32_t cap = FIRST, n = kly_physics_shape_cast(w, sh, a, kly_quat_identity(), seg, &f, hits, cap);
+        for (uint32_t i = 0;; i++) {
+            if (i == cap && n > cap) {
+                hits = KLY_NEW_ARRAY(KlyShapeCastHit, n);
+                cap = n;
+                n = kly_physics_shape_cast(w, sh, a, kly_quat_identity(), seg, &f, hits, cap);
+            }
+            if (i >= n || i >= cap) break;
             if (hits[i].fraction <= 0.0f && hits[i].penetration > 0.0f) continue; /* overlapping at the start */
             if (!deo_blocks(s, tag, hits[i].user_data)) continue;
             fs = clampf(hits[i].fraction, 0, 1);
             break;
         }
+        if (hits != local) kly_free(hits);
     } else {
-        KlyRayHit hits[16];
-        uint32_t n = kly_physics_raycast_all(w, a, seg, &f, hits, 16);
-        for (uint32_t i = 0; i < n && i < 16; i++) {
+        KlyRayHit local[FIRST], *hits = local;
+        uint32_t cap = FIRST, n = kly_physics_raycast_all(w, a, seg, &f, hits, cap);
+        for (uint32_t i = 0;; i++) {
+            if (i == cap && n > cap) {
+                hits = KLY_NEW_ARRAY(KlyRayHit, n);
+                cap = n;
+                n = kly_physics_raycast_all(w, a, seg, &f, hits, cap);
+            }
+            if (i >= n || i >= cap) break;
             if (!deo_blocks(s, tag, hits[i].user_data)) continue;
             fs = clampf(hits[i].fraction - d->radius / (s1 - s0), 0, 1);
             break;
         }
+        if (hits != local) kly_free(hits);
     }
     return fs >= 1.0f ? 1.0f : (s0 + fs * (s1 - s0)) / len;
 }

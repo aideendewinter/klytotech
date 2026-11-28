@@ -62,6 +62,8 @@ typedef struct KlyEditorShaderStatus {
     const char *source;       /* generated module (valid until the next edit) */
     uint32_t gpu_previews;    /* node previews drawn from the GPU in the last frame */
     uint32_t gpu_previews_compiling;
+    float preview_yaw;        /* the material preview's turn (radians) */
+    float node_preview_yaw;   /* node previews on its mesh: its turn in sixteenths */
 } KlyEditorShaderStatus;
 KlyEditorShaderStatus kly_editor_shader_graph_status(const KlyEditor *ed);
 /* Diagnostics of the latest generation and compile (badges on nodes). */
@@ -72,8 +74,9 @@ const KlyGraphDiagList *kly_editor_shader_graph_diags(const KlyEditor *ed);
 bool kly_editor_shader_graph_set_param(KlyEditor *ed, const char *name, const float *v, uint32_t count);
 
 /* GPU node previews drawn on the material preview's mesh (its shape or
- * model, seen like the material preview) instead of flat over the unit
- * square. */
+ * model, seen like the material preview, turning with it in steps of a
+ * sixteenth of a turn: each image is redrawn once per step) instead of
+ * flat over the unit square. */
 void kly_editor_shader_graph_node_previews_on_mesh(KlyEditor *ed, bool on);
 /* Material preview shape: 0 sphere, 1 plane, 2 cube, 3 the preview model. */
 void kly_editor_shader_graph_preview_shape(KlyEditor *ed, uint32_t shape);

@@ -191,6 +191,16 @@ bool sg_eval_exact_special(uint32_t op, const SgEvalIn *in, float out[SG_MAX_OUT
 /* Shortest decimal that reads back as the same float ("1.0", "0.25", "(-2.5)"). */
 void sg_format_float(float v, char *buf, size_t cap);
 
+/* Deterministic transcendentals (sg_eval.c): the same bits on every host,
+ * unlike libm; what CPU evaluation of nodes uses (static offsets). */
+double sg_dsin(double x);
+double sg_dcos(double x);
+double sg_dexp(double x);
+double sg_dlog(double x);
+double sg_datan(double x);
+double sg_datan2(double y, double x);
+double sg_dpow(double a, double b);
+
 /* ---- codegen (sg_codegen.c) ---- */
 
 /* A node preview's module: that node output's value as an unlit colour
@@ -198,6 +208,10 @@ void sg_format_float(float v, char *buf, size_t cap);
 typedef struct SgPreviewReq {
     KlyGraphId node;
     const char *pin;
+    /* a node of a subgraph opened on its own: the instances from the root
+     * down to it (path[0] in the root), whose inputs it is previewed with */
+    const KlyGraphId *path;
+    uint32_t path_len;
 } SgPreviewReq;
 bool sg_generate(const KlyGraph *g, KlyShaderGraphOutput *out, bool validated, const SgPreviewReq *preview);
 void sg_register_rules(KlyGraphType *t);
@@ -209,6 +223,21 @@ void sg_register_rules(KlyGraphType *t);
  * STATIC / ANIMATED / GPU_OFFSET flags and warns in diags when the static
  * part can't run on the CPU. */
 void sg_offset_compile(const KlyGraph *g, KlyGraphId master, KlyMaterialShaderData *sd, KlyGraphDiagList *diags);
+/* The animated addends of the master's vertex offset in the flattened
+ * graph, split as sg_offset_compile splits it: each is (node, pin) cast
+ * through chain (innermost last, chain[0] = vec3) and negated when neg.
+ * Their sum is what the GPU adds where the CPU's static part is already
+ * in the vertices (sg_vertex_offset_animated: terrain layers). */
+#define SG_OFFSET_CHAIN 32u
+typedef struct SgOffsetTerm {
+    KlyGraphId node;
+    const char *pin;
+    bool neg;
+    uint32_t nc;
+    uint32_t chain[SG_OFFSET_CHAIN];
+} SgOffsetTerm;
+typedef KlyVec(SgOffsetTerm) SgOffsetTermVec;
+void sg_offset_animated_terms(const KlyGraph *flat, KlyGraphId master, const KlyMaterialShaderData *sd, SgOffsetTermVec *out);
 
 /* ---- compile (sg_compile.c) ---- */
 

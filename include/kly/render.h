@@ -396,15 +396,22 @@ typedef struct KlyHlodAtlasMaterial {
     bool gpu;
 } KlyHlodAtlasMaterial;
 
-/* 80 bytes: a vertex of the GPU bake (the material contract's vs_bake):
+/* 96 bytes: a vertex of the GPU bake (the material contract's vs_bake):
  * atlas position (0..1), the source's position, normal, the chart's
- * tangent (w = 1), UV sets 0 and 1 and colour. */
+ * tangent (w = 1), UV sets 0 and 1 and colour, then its barycentric
+ * weights in its source triangle and that triangle's first vertex (the
+ * three exact corners, consecutive). fs_bake interpolates the source
+ * corners' attributes with the weights clamped to 0..1 and renormalised,
+ * as the CPU bake does, so a grown slack copy's texels take the clamped
+ * values, not ones extrapolated past the triangle. */
 typedef struct KlyAtlasBakeVertex {
     float atlas[2];
     float pos[3], normal[3];
     float tangent[4];
     float uv[2], uv1[2];
     float color[4];
+    float bary[3];
+    uint32_t tri;
 } KlyAtlasBakeVertex;
 
 /* What a GPU bake draws: the triangles of `gpu` materials, by material
@@ -412,8 +419,9 @@ typedef struct KlyAtlasBakeVertex {
  * CPU bake covered (bit 0) and which belong to `gpu` triangles (bit 1).
  * After the range_count ranges come slack_range_count more: each triangle
  * grown by the CPU bake's conservative slack (corners at barycentric
- * weights (1 + 2s, -s, -s), attributes extrapolated), drawn first so thin
- * triangles still cover the texels the CPU marked. */
+ * weights (1 + 2s, -s, -s) of the source triangle, whose attributes are
+ * read clamped to its edges), drawn first so thin triangles still cover
+ * the texels the CPU marked. */
 typedef struct KlyHlodAtlasGpuBake {
     KlyAtlasBakeVertex *vertices;
     uint32_t vertex_count;
@@ -801,6 +809,8 @@ bool kly_renderer_material_shader_ready(const KlyRenderer *r, uint32_t handle);
 /* The tag of the code set last (0 = none), and how many times it was set. */
 uint64_t kly_renderer_material_shader_tag(const KlyRenderer *r, uint32_t handle);
 uint32_t kly_renderer_material_shader_revision(const KlyRenderer *r, uint32_t handle);
+/* The KLY_MATERIAL_SHADER_* flags of the code set last (0 = none). */
+uint32_t kly_renderer_material_shader_flags(const KlyRenderer *r, uint32_t handle);
 /* A parameter block: a storage buffer holding `words` (caller owns it; a
  * zone can own it with kly_renderer_zone_adopt_buffer). With async uploads
  * its copy goes with the next zone or standalone material table created
@@ -828,22 +838,25 @@ KlyPipeline kly_renderer_terrain_offset_pipeline(KlyRenderer *r, uint32_t shader
  * placed on foliage instances, lit like a mesh, both faces, into the HDR
  * target, depth LESS_EQUAL written); 0 while the shader isn't available. */
 KlyPipeline kly_renderer_foliage_pipeline(KlyRenderer *r, uint32_t shader);
-/* Its depth-only variant for alpha-clipped materials (vs_foliage + fs_depth:
- * the material's clipping cuts the shapes in depth pre-passes and, with
- * `shadow`, in shadow views, with the renderer's caster bias); it reads the
- * pass's view constants (KlyRenderHookContext.view_constants, or the
- * shadow view's, KlyRenderHookShadow.view_constants). 0 for materials that
- * don't clip (their plain shapes cast the same) or while unavailable. */
+/* Its depth-only variant (vs_foliage + fs_depth: the material's vertex
+ * offset and alpha, clipped or, for transparent and dithered materials, as
+ * coverage, shape the depth pre-passes and, with `shadow`, the shadow
+ * views, with the renderer's caster bias); it reads the pass's view
+ * constants (KlyRenderHookContext.view_constants, or the shadow view's,
+ * KlyRenderHookShadow.view_constants). 0 for opaque materials without a
+ * vertex offset (their plain shapes cast the same) or while unavailable. */
 KlyPipeline kly_renderer_foliage_depth_pipeline(KlyRenderer *r, uint32_t shader, bool shadow);
 /* With async uploads (kly_renderer_set_async_uploads) the table, and the
  * parameter blocks still waiting for a zone, are staged and copied with
  * the next zone uploads (the next frame's first view,
  * kly_renderer_submit_uploads or kly_renderer_wait_resident); without, they
- * upload at once. Draw a table only while kly_renderer_material_table_ready:
- * true from the first frame after its copy finished (or right after
- * kly_renderer_wait_resident, which tests use to stay deterministic), and
- * for the whole of that frame; with a graph, it also orders the copy before
- * the graph's reads. Destroy tables and their blocks with
+ * upload at once. Draw a table only while kly_renderer_material_table_ready.
+ * With a graph it is true from the frame the table was made in: a copy not
+ * submitted yet is submitted then, and the graph waits for it on the GPU
+ * (the copy is a submission on the same queue, ahead of the frame's work),
+ * so a terrain layer or foliage material never shows its fallback for a
+ * frame and the CPU never waits. Without a graph: true once the copy has
+ * finished. Destroy tables and their blocks with
  * kly_renderer_material_buffer_destroy (staged copies to them are dropped). */
 KlyBuffer kly_renderer_material_table(KlyRenderer *r, const KlyMaterialDesc *materials, uint32_t count);
 bool kly_renderer_material_table_ready(KlyRenderer *r, KlyBuffer table, KlyRenderGraph *g);
@@ -942,11 +955,28 @@ bool kly_renderer_zone_set_transforms(KlyRenderZone *z, uint32_t first, uint32_t
 /* Per-instance visibility (timeline activation tracks on batched static
  * meshes): a hidden instance (KLY_GPU_INSTANCE_HIDDEN) is skipped by the
  * cull pass and draws nothing in any pass. The first hide makes the zone
- * use the dynamic path above. kly_renderer_zone_instances_of finds the
+ * use the dynamic path above (host copies of its instances, written again
+ * only when they change). kly_renderer_zone_instances_of finds the
  * instances cooked with an entity's GUID (merged geometry has none): up to
  * cap written, the count returned. */
 bool kly_renderer_zone_set_instance_hidden(KlyRenderZone *z, uint32_t instance, bool hidden);
 bool kly_renderer_zone_instance_hidden(const KlyRenderZone *z, uint32_t instance);
+/* An entity merged into the zone's geometry (KlyZoneBatch.entity_ranges),
+ * hidden at once without a recook: its vertex ranges (with their morph and
+ * attribute data) are copied aside on the GPU and zeroed, so every
+ * triangle of it, of every LOD level, collapses to a point and draws
+ * nothing in any pass; shown again, the exact bytes are copied back. Each
+ * change is a small transfer submitted ahead of the next frame on the
+ * graphics queue (the frame's graph waits for it). Returns the ranges the
+ * entity has in the zone (0: none merged here). */
+uint32_t kly_renderer_zone_set_entity_hidden(KlyRenderZone *z, uint64_t guid, bool hidden);
+bool kly_renderer_zone_entity_hidden(const KlyRenderZone *z, uint64_t guid);
+/* The instance's previous transform becomes its current one (call after
+ * this frame's kly_renderer_zone_set_transforms): no motion vector this
+ * frame, for an instance that now stands for something else (a pooled
+ * slot taken by another entity). Hidden instances are left out of the
+ * zone's bounds. */
+void kly_renderer_zone_cut_motion(KlyRenderZone *z, uint32_t instance);
 uint32_t kly_renderer_zone_instances_of(const KlyRenderZone *z, uint64_t guid, uint32_t *out, uint32_t cap);
 KlyBuffer kly_renderer_zone_prev_positions(KlyRenderZone *z);
 KlyBuffer kly_renderer_zone_vertices(const KlyRenderZone *z);

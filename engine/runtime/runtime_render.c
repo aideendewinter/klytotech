@@ -215,6 +215,8 @@ static uint32_t terrain_layer_materials(RtRender *r, KlyRenderGraph *g, const Kl
         if (!m) continue;
         out[n++] = (KlyTerrainLayerMaterial){ .layer = l, .pipeline = kly_renderer_terrain_layer_pipeline(r->renderer, m->desc.shader),
                                               .offset_pipeline = kly_renderer_terrain_offset_pipeline(r->renderer, m->desc.shader),
+                                              .animated_offset = (kly_renderer_material_shader_flags(r->renderer, m->desc.shader) &
+                                                                  KLY_MATERIAL_SHADER_ANIMATED_OFFSET) != 0,
                                               .materials = kly_rhi_buffer_bindless(r->rhi, m->table), .material = 0,
                                               .sampler = kly_renderer_draw_sampler(r->renderer),
                                               .textures = kly_renderer_residency_table(r->renderer) };
@@ -453,6 +455,13 @@ void rt_render_zone_set_instance(RtGpuZone *z, uint32_t instance, KlyMat4 xf, bo
     kly_renderer_zone_set_transforms(rz, instance, 1, &xf);
     if (kly_renderer_zone_instance_hidden(rz, instance) != hidden) kly_renderer_zone_set_instance_hidden(rz, instance, hidden);
 }
+
+void rt_render_zone_hide(RtGpuZone *z, uint32_t instance) {
+    KlyRenderZone *rz = (KlyRenderZone *)z;
+    if (!kly_renderer_zone_instance_hidden(rz, instance)) kly_renderer_zone_set_instance_hidden(rz, instance, true);
+}
+
+void rt_render_zone_cut_motion(RtGpuZone *z, uint32_t instance) { kly_renderer_zone_cut_motion((KlyRenderZone *)z, instance); }
 
 uint32_t rt_render_zone_instances_of(const RtGpuZone *z, uint64_t guid, uint32_t *out, uint32_t cap) {
     return kly_renderer_zone_instances_of((const KlyRenderZone *)z, guid, out, cap);

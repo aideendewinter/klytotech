@@ -7,6 +7,8 @@
 
 #include "kly/thread.h"
 
+#include <math.h>
+
 struct KlyTerrainOffsets {
     KlyTerrainOffsetsDesc d;
     _Atomic uint32_t refs;
@@ -72,7 +74,7 @@ bool kly_terrain_offset_heights(const KlyTerrainOffsets *o, const KlyTerrainTile
         /* the layer's share at the sample, as the GPU pass weights it */
         for (size_t k = 0; k < n; ++k) {
             uint8_t w = d->splat[k * L + l];
-            if (w) out[k] += ((float)w / 255.0f) * off[k].y;
+            if (w && isfinite(off[k].y)) out[k] += ((float)w / 255.0f) * off[k].y; /* NaN (pow of a negative base) moves nothing */
         }
     }
     kly_free(off);
@@ -85,11 +87,15 @@ bool kly_terrain_offset_heights(const KlyTerrainOffsets *o, const KlyTerrainTile
 
 void kly_terrain_set_offsets(KlyTerrain *t, KlyTerrainOffsets *o) {
     if (o == t->offsets) return;
+    /* stored foliage keeps its height above the surface */
+    float *before = terrain_foliage_surface(t);
     kly_terrain_offsets_retain(o);
     kly_terrain_offsets_release(t->offsets);
     t->offsets = o;
     t->offsets_gen++;
     t->foliage_rev++;
+    terrain_foliage_follow(t, before);
+    kly_free(before);
     /* bodies follow at once, in column order */
     kly_terrain_sync_physics(t);
 }
@@ -112,9 +118,22 @@ const float *terrain_tile_offsets(const KlyTerrain *t, KlyTerrainTile *tile) {
     return r;
 }
 
+bool terrain_surface_sample(const KlyTerrain *t, int64_t gx, int64_t gz, float *out) {
+    uint32_t l;
+    KlyTerrainTile *tile = terrain_find_sample(t, gx, gz, &l);
+    if (!tile) return false;
+    const float *off = terrain_tile_offsets(t, tile);
+    *out = kly_terrain_dequantize(&t->s, tile->data.heights[l]) + (off ? off[l] : 0.0f);
+    return true;
+}
+
+bool kly_terrain_height_at(const KlyTerrain *t, double x, double z, float *out) {
+    return kly_terrain_surface_height_at(t, x, z, out);
+}
+
 bool kly_terrain_surface_height_at(const KlyTerrain *t, double x, double z, float *out) {
     float h;
-    if (!kly_terrain_height_at(t, x, z, &h)) return false;
+    if (!kly_terrain_sculpted_height_at(t, x, z, &h)) return false;
     double px = x / t->sx, pz = z / t->sz;
     int64_t ix = (int64_t)floor(px), iz = (int64_t)floor(pz);
     /* the tile of the quad: its four samples are all in it */
