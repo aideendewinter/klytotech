@@ -12,10 +12,20 @@
  * the loader runs, without advancing time or touching the views. Both
  * sides then continue from the same settled state. The settle is part of
  * the simulation: a session being recorded notes it, and replays repeat it
- * at the same tick boundary. Save between ticks, never from inside one. */
+ * at the same tick boundary. Save between ticks, never from inside one.
+ *
+ * Physics (version 3). Each resident world's simulation state is saved
+ * after its origin (kly_physics_world_save: contact caches, sleep timers,
+ * body ids...), so a body awake and in contact continues exactly. Loading
+ * makes the world again, restoring that state (rt_physics_rebuild); after
+ * the load's settle every owner makes its bodies and characters with their
+ * keys and the restore finishes (rt_physics_after_load), all before the
+ * next tick. Saves of versions 1 and 2 have no physics state: bodies start
+ * cold from their components, as before. */
 #include "runtime_internal.h"
 
-#define RT_CHUNK_VERSION 2u /* 2: each view's first-person body setting */
+/* 2: each view's first-person body setting; 3: each world's physics state */
+#define RT_CHUNK_VERSION 3u
 
 static void write_pos(KlyBinWriter *w, KlyGlobalPos p) {
     kly_bin_vari(w, p.cell.x);
@@ -82,7 +92,59 @@ static void chunk_write(void *user, KlyBinWriter *w) {
     kly_vec_foreach(RtWorld *, rw, &rt->worlds) {
         kly_bin_str(w, kly_world_key((*rw)->world));
         write_ivec(w, (*rw)->origin);
+        size_t n = 0;
+        void *state = (*rw)->physics ? kly_physics_world_save((*rw)->physics, &n) : NULL;
+        kly_bin_varu(w, n); /* 0: no physics world */
+        kly_bin_bytes(w, state, n);
+        kly_free(state);
     }
+}
+
+/* The chunk's structure, without touching anything: the reader must not
+ * fail after the save commits (physics states are checked here too). */
+static bool chunk_validate(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
+    KLY_UNUSED(user);
+    uint64_t version = kly_bin_read_varu(r);
+    if (version < 1 || version > RT_CHUNK_VERSION) {
+        kly_sb_appendf(warnings, "runtime chunk version %llu is not supported\n", (unsigned long long)version);
+        return false;
+    }
+    kly_bin_read_u64(r);
+    uint64_t nviews = kly_bin_read_varu(r);
+    for (uint64_t i = 0; i < nviews && !r->failed; ++i) {
+        if (!kly_bin_read_u8(r)) continue;
+        kly_bin_read_u64(r);
+        kly_bin_read_str(r);
+        kly_bin_read_u64(r);
+        if (kly_bin_read_u8(r)) {
+            kly_bin_read_str(r);
+            kly_bin_read_u64(r);
+            read_ivec(r);
+            kly_bin_read_u8(r);
+        }
+        if (kly_bin_read_u8(r)) {
+            read_pos(r);
+            read_pos(r);
+        }
+        if (version >= 2) kly_bin_read_varu(r);
+    }
+    uint64_t nworlds = kly_bin_read_varu(r);
+    for (uint64_t i = 0; i < nworlds && !r->failed; ++i) {
+        kly_bin_read_str(r);
+        read_ivec(r);
+        if (version < 3) continue;
+        uint64_t n = kly_bin_read_varu(r);
+        const void *state = n ? kly_bin_read_bytes(r, (size_t)n) : NULL;
+        if (n && (!state || !kly_physics_world_save_valid(state, (size_t)n))) {
+            kly_sb_appendf(warnings, "runtime chunk: physics state %llu is corrupt\n", (unsigned long long)i);
+            return false;
+        }
+    }
+    if (r->failed) {
+        kly_sb_appendf(warnings, "runtime chunk is truncated\n");
+        return false;
+    }
+    return true;
 }
 
 static bool chunk_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
@@ -148,11 +210,16 @@ static bool chunk_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
     for (uint64_t i = 0; i < nworlds && !r->failed; ++i) {
         KlyStr wk = kly_bin_read_str(r);
         KlyIVec3 origin = read_ivec(r);
+        uint64_t nstate = version >= 3 ? kly_bin_read_varu(r) : 0;
+        const void *state = nstate ? kly_bin_read_bytes(r, (size_t)nstate) : NULL;
         char key[KLY_WORLD_KEY_MAX + 1] = { 0 };
         memcpy(key, wk.ptr, KLY_MIN(wk.len, (size_t)KLY_WORLD_KEY_MAX));
         RtWorld *rw = rt_world(rt, kly_project_world(rt->project, key));
         if (!rw) continue;
-        if (rw->physics) {
+        if (state) {
+            /* The saved simulation, under the saved origin. */
+            rt_physics_rebuild(rt, rw, origin, state, (size_t)nstate);
+        } else if (rw->physics) {
             /* Bodies of zones loaded now move with the origin; zones loaded
              * after this get offsets for it directly. */
             if (!kly_iv3_eq(origin, rw->origin))
@@ -172,8 +239,9 @@ static bool chunk_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
 }
 
 void rt_save_init(KlyRuntime *rt) {
-    kly_save_register_chunk(rt->save, &(KlySaveChunkDesc){
-        .id = RT_CHUNK_RUNTIME, .name = "runtime", .write = chunk_write, .read = chunk_read, .user = rt });
+    kly_save_register_chunk(rt->save, &(KlySaveChunkDesc){ .id = RT_CHUNK_RUNTIME, .name = "runtime",
+                                                           .write = chunk_write, .read = chunk_read,
+                                                           .validate = chunk_validate, .user = rt });
 }
 
 static void settle_for_save(KlyRuntime *rt) {
@@ -193,10 +261,15 @@ bool kly_runtime_save(KlyRuntime *rt, const char *path) {
 }
 
 static bool after_load(KlyRuntime *rt, bool ok) {
-    if (!ok) return false;
+    if (!ok) {
+        /* A load rolled back reads its snapshot's physics states again. */
+        rt_physics_after_load(rt);
+        return false;
+    }
     /* The save only knows zones by key; bring the views' zones back now,
      * like a loading screen, so the next tick starts complete. */
     bool settled = rt_settle_streaming(rt, 2);
+    rt_physics_after_load(rt);
     rt_char_after_load(rt);
     return settled;
 }

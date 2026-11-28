@@ -35,8 +35,15 @@ extern "C" KlyCharacter *kly_physics_character_create(KlyPhysicsWorld *w, const 
     s->mMaxStrength = or_default(d->max_strength, 100.0f);
     s->mCharacterPadding = or_default(d->padding, 0.02f);
     // Character ids order character-vs-character contacts; Jolt's default
-    // comes from a process-wide counter, so assign per-world ids instead.
-    s->mID = JPH::CharacterID(w->next_character_id++);
+    // comes from a process-wide counter, so assign per-world ids instead. A
+    // restore gives a saved character its id (and inner body id) back.
+    JPH::CharacterID saved_id;
+    JPH::BodyID saved_inner;
+    uint32_t entry = 0;
+    bool claimed = w->restore && d->key &&
+                   restore_claim_character(w, d->key, d->inner_body, &saved_id, &saved_inner, &entry);
+    s->mID = claimed ? saved_id : JPH::CharacterID(w->next_character_id++);
+    if (claimed && d->inner_body && !saved_inner.IsInvalid()) s->mInnerBodyIDOverride = saved_inner;
     // Supporting volume: the bottom sphere of a capsule (anything below the
     // shape's centre by more than the padding counts as ground contact).
     JPH::AABox bounds = s->mShape->GetLocalBounds();
@@ -51,18 +58,23 @@ extern "C" KlyCharacter *kly_physics_character_create(KlyPhysicsWorld *w, const 
     ch->world = w;
     ch->step_height = d->step_height < 0.0f ? 0.0f : or_default(d->step_height, 0.4f);
     ch->stick_down = d->stick_down < 0.0f ? 0.0f : or_default(d->stick_down, 0.5f);
+    ch->key = d->key;
     ch->cv = new JPH::CharacterVirtual(s, JPH::RVec3(to_jph(d->position)), to_jph(d->rotation).Normalized(),
                                        d->user_data, &w->system);
     ch->cv->SetCharacterVsCharacterCollision(&w->character_vs_character);
     w->character_vs_character.Add(ch->cv);
     w->characters.push_back(ch);
-    if (d->inner_body) world_note_body(w, ch->cv->GetInnerBodyID(), d->user_data);
+    if (d->inner_body && !ch->cv->GetInnerBodyID().IsInvalid())
+        world_note_body(w, ch->cv->GetInnerBodyID(), d->user_data, 0);
+    if (claimed) restore_bind_character(w, entry, ch);
     return ch;
 }
 
 extern "C" void kly_physics_character_destroy(KlyCharacter *ch) {
     if (!ch) return;
     KlyPhysicsWorld *w = ch->world;
+    if (w->restore) restore_forget_character(w, ch);
+    if (!ch->cv->GetInnerBodyID().IsInvalid()) constraints_drop_body(w, ch->cv->GetInnerBodyID());
     w->character_vs_character.Remove(ch->cv);
     for (size_t i = 0; i < w->characters.size(); ++i)
         if (w->characters[i] == ch) {
@@ -127,5 +139,5 @@ extern "C" void kly_physics_character_set_user_data(KlyCharacter *ch, uint64_t u
     JPH::BodyID inner = ch->cv->GetInnerBodyID();
     if (inner.IsInvalid()) return;
     ch->world->system.GetBodyInterface().SetUserData(inner, user_data);
-    world_note_body(ch->world, inner, user_data);
+    world_note_body(ch->world, inner, user_data, 0);
 }

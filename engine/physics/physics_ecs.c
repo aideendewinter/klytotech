@@ -11,6 +11,10 @@
  * always runs it after push and before pull. Cleanup systems drop the bodies
  * of entities that lost their rigid body or collider.
  *
+ * Saves: a body's key is its entity's GUID (kly_physics_ecs_restore_bodies
+ * makes the bodies a pending world restore expects right away, so the tick
+ * after a load starts from the saved world).
+ *
  * ECS transforms are zone-local floats; physics space is local + the zone's
  * offset (set by the caller from zone anchors), computed in double. */
 #include "physics_internal.h"
@@ -36,6 +40,14 @@ typedef KlyVec(KlyBodyDesc) BodyDescVec;
 typedef KlyVec(KlyBodyId) BodyIdVec;
 typedef KlyVec(KlyDVec3) DVec3Vec;
 
+/* A static body made for a restore, as made (before its saved state). */
+typedef struct MadePose {
+    KlyBodyId body;
+    KlyVec3 pos;
+    KlyQuat rot;
+} MadePose;
+typedef KlyVec(MadePose) MadePoseVec;
+
 struct KlyPhysicsEcs {
     KlyEcs *ecs;
     KlyPhysicsWorld *world;
@@ -53,6 +65,8 @@ struct KlyPhysicsEcs {
     PendingVec pending;
     BodyDescVec descs;
     BodyIdVec ids;
+    KlyQueryDesc push_query, pull_query;
+    MadePoseVec made_static; /* restore_bodies -> restored */
 };
 
 /* ---- components ---- */
@@ -111,6 +125,14 @@ static KlyVec3 to_local(KlyVec3 phys, KlyDVec3 off) {
 
 static bool same_bits(const void *a, const void *b, size_t n) { return memcmp(a, b, n) == 0; }
 
+/* A NaN no transform holds: a synced pose that always reads as moved. */
+static float unsynced(void) {
+    uint32_t bits = 0x7fc0dead;
+    float f;
+    memcpy(&f, &bits, sizeof f);
+    return f;
+}
+
 /* ---- shapes ---- */
 
 static KlyShape *collider_shape(KlyPhysicsEcs *b, const KlyCollider *c, uint32_t motion) {
@@ -144,14 +166,17 @@ static uint64_t made_from(const KlyRigidBody *rb, const KlyCollider *c) {
     return kly_hash_bytes(f, sizeof f, h);
 }
 
-/* Gathers a body to create for entity i (none while its collider is unusable). */
-static void gather_body(KlyPhysicsEcs *b, KlyIter *it, uint32_t i, const KlyRigidBody *rb, const KlyCollider *c,
+/* A body's identity across saves: its entity's GUID (none without one). */
+static uint64_t body_key(uint64_t guid) { return guid ? kly_hash_combine(0x6b6c792e72696764ull, guid) : 0; }
+
+/* Gathers a body to create for entity e (none while its collider is unusable). */
+static void gather_body(KlyPhysicsEcs *b, KlyEcs *ecs, KlyEntity e, const KlyRigidBody *rb, const KlyCollider *c,
                         KlyVec3 pos, KlyQuat rot, KlyDVec3 off) {
     KlyShape *shape = collider_shape(b, c, rb->motion);
     if (!shape) {
         /* Retried every tick (an asset may still be cooking); say so once. */
-        if (kly_map_set(&b->warned, it->entities[i], 1))
-            kly_log_warn("physics: entity %llu has an unusable collider", (unsigned long long)it->entities[i]);
+        if (kly_map_set(&b->warned, e, 1))
+            kly_log_warn("physics: entity %llu has an unusable collider", (unsigned long long)e);
         return;
     }
     KlyBodyDesc d = kly_physics_body_desc(shape, (KlyMotionType)rb->motion);
@@ -170,11 +195,33 @@ static void gather_body(KlyPhysicsEcs *b, KlyIter *it, uint32_t i, const KlyRigi
     d.allow_sleeping = rb->allow_sleeping;
     d.continuous = rb->continuous;
     d.start_asleep = rb->asleep && rb->motion == KLY_MOTION_DYNAMIC;
-    d.user_data = it->entities[i];
-    uint64_t guid = kly_entity_guid(it->ecs, it->entities[i]);
+    d.user_data = e;
+    uint64_t guid = kly_entity_guid(ecs, e);
     /* GUID order first; entities without one after, by id. */
-    d.sort_key = guid ? guid >> 1 : (1ull << 63) | it->entities[i];
-    kly_vec_push(&b->pending, (Pending){ it->entities[i], d, pos, rot, made_from(rb, c) });
+    d.sort_key = guid ? guid >> 1 : (1ull << 63) | e;
+    d.key = body_key(guid);
+    kly_vec_push(&b->pending, (Pending){ e, d, pos, rot, made_from(rb, c) });
+}
+
+/* Creates the gathered bodies (in GUID order, one batch) and links their
+ * handles (deferred inside systems). */
+static void create_pending(KlyPhysicsEcs *b, KlyEcs *ecs) {
+    uint32_t n = b->pending.len;
+    if (!n) return;
+    kly_vec_resize(&b->descs, n);
+    kly_vec_resize(&b->ids, n);
+    for (uint32_t i = 0; i < n; ++i) b->descs.data[i] = b->pending.data[i].desc;
+    kly_physics_body_create_batch(b->world, b->descs.data, n, b->ids.data);
+    uint64_t world_tag = (uint64_t)(uintptr_t)b->world;
+    for (uint32_t i = 0; i < n; ++i) {
+        Pending *p = &b->pending.data[i];
+        kly_physics_shape_release((KlyShape *)p->desc.shape);
+        if (!b->ids.data[i]) continue;
+        kly_set(ecs, p->entity, KlyPhysicsHandle,
+                { .body = b->ids.data[i], .world = world_tag, .synced_pos = p->local_pos,
+                  .synced_rot = p->local_rot, .awake = true, .made_from = p->made_from });
+    }
+    kly_vec_clear(&b->pending);
 }
 
 static void push_system(KlyIter *it) {
@@ -192,8 +239,8 @@ static void push_system(KlyIter *it) {
         const KlyVec3 *pos = (const KlyVec3 *)(tr + (size_t)i * b->transform_size + b->pos_offset);
         const KlyQuat *rot = (const KlyQuat *)(tr + (size_t)i * b->transform_size + b->rot_offset);
         KlyPhysicsHandle *h = handles ? &handles[i] : NULL;
-        if (!h) {
-            gather_body(b, it, i, &rbs[i], &cols[i], *pos, *rot, off);
+        if (!h || (!h->world && !h->body)) { /* none, or left by an unbound world */
+            gather_body(b, it->ecs, it->entities[i], &rbs[i], &cols[i], *pos, *rot, off);
             continue;
         }
         if (h->world != world_tag || !h->body) continue;
@@ -203,7 +250,7 @@ static void push_system(KlyIter *it) {
             kly_physics_body_destroy(b->world, h->body);
             h->body = 0;
             kly_remove(it->ecs, it->entities[i], KlyPhysicsHandle); /* deferred, before the new one */
-            gather_body(b, it, i, &rbs[i], &cols[i], *pos, *rot, off);
+            gather_body(b, it->ecs, it->entities[i], &rbs[i], &cols[i], *pos, *rot, off);
             continue;
         }
         if (h->pull_next) continue;  /* the body is authoritative this tick */
@@ -222,24 +269,7 @@ static void push_system(KlyIter *it) {
 
 static void step_system(KlyIter *it) {
     KlyPhysicsEcs *b = it->ctx;
-    uint32_t n = b->pending.len;
-    if (n) {
-        kly_vec_resize(&b->descs, n);
-        kly_vec_resize(&b->ids, n);
-        for (uint32_t i = 0; i < n; ++i) b->descs.data[i] = b->pending.data[i].desc;
-        kly_physics_body_create_batch(b->world, b->descs.data, n, b->ids.data);
-        uint64_t world_tag = (uint64_t)(uintptr_t)b->world;
-        for (uint32_t i = 0; i < n; ++i) {
-            Pending *p = &b->pending.data[i];
-            kly_physics_shape_release((KlyShape *)p->desc.shape);
-            if (!b->ids.data[i]) continue;
-            /* Deferred: lands at the end of the phase. */
-            kly_set(it->ecs, p->entity, KlyPhysicsHandle,
-                    { .body = b->ids.data[i], .world = world_tag, .synced_pos = p->local_pos,
-                      .synced_rot = p->local_rot, .awake = true, .made_from = p->made_from });
-        }
-        kly_vec_clear(&b->pending);
-    }
+    create_pending(b, it->ecs); /* handles land at the end of the phase */
     kly_physics_world_advance(b->world, it->dt);
 }
 
@@ -354,6 +384,7 @@ KlyPhysicsEcs *kly_physics_ecs_bind(KlyEcs *ecs, const KlyPhysicsEcsDesc *desc) 
     push.query.terms[PUSH_ZONE] = (KlyTerm){ zone, KLY_ACCESS_NONE, KLY_OPER_OPTIONAL };
     if (in_world) push.query.terms[PUSH_WORLD] = (KlyTerm){ in_world, KLY_ACCESS_NONE, KLY_OPER_AND };
     kly_system_register(ecs, &push);
+    b->push_query = push.query;
 
     KlySystemDesc step = { .name = "PhysicsSync.step", .phase = KLY_PHASE_PHYSICS_SYNC, .fn = step_system,
                            .ctx = b, .module = b->module, .main_thread = true };
@@ -367,6 +398,7 @@ KlyPhysicsEcs *kly_physics_ecs_bind(KlyEcs *ecs, const KlyPhysicsEcsDesc *desc) 
     pull.query.terms[PULL_ZONE] = (KlyTerm){ zone, KLY_ACCESS_NONE, KLY_OPER_OPTIONAL };
     if (in_world) pull.query.terms[PULL_WORLD] = (KlyTerm){ in_world, KLY_ACCESS_NONE, KLY_OPER_AND };
     kly_system_register(ecs, &pull);
+    b->pull_query = pull.query;
 
     KlySystemDesc cleanup = { .name = "PhysicsSync.cleanup", .phase = KLY_PHASE_PHYSICS_SYNC, .fn = cleanup_system,
                               .ctx = b, .module = b->module, .main_thread = true };
@@ -401,10 +433,77 @@ void kly_physics_ecs_unbind(KlyPhysicsEcs *b) {
     kly_vec_free(&b->pending);
     kly_vec_free(&b->descs);
     kly_vec_free(&b->ids);
+    kly_vec_free(&b->made_static);
     kly_vec_free(&b->offsets);
     kly_map_free(&b->zone_slots);
     kly_map_free(&b->warned);
     kly_free(b);
+}
+
+/* ---- restoring a saved world ---- */
+
+uint32_t kly_physics_ecs_restore_bodies(KlyPhysicsEcs *b) {
+    if (!kly_physics_world_restoring(b->world)) return 0;
+    uint64_t world_tag = (uint64_t)(uintptr_t)b->world;
+    KlyQuery *q = kly_query_new(b->ecs, &b->push_query);
+    for (KlyIter it = kly_query_iter(b->ecs, q); kly_query_next(&it);) {
+        const char *tr = it.fields[PUSH_TRANSFORM];
+        const KlyRigidBody *rbs = it.fields[PUSH_BODY];
+        const KlyCollider *cols = it.fields[PUSH_COLLIDER];
+        const KlyPhysicsHandle *handles = it.fields[PUSH_HANDLE];
+        KlyDVec3 off = offset_for(b, it.ids[PUSH_ZONE]);
+        for (uint32_t i = 0; i < it.count; ++i) {
+            const KlyPhysicsHandle *h = handles ? &handles[i] : NULL;
+            if (h && h->world == world_tag && h->body) continue;
+            KlyEntity e = it.entities[i];
+            if (!kly_physics_world_restore_expects(b->world, body_key(kly_entity_guid(b->ecs, e)))) continue;
+            const KlyVec3 *pos = (const KlyVec3 *)(tr + (size_t)i * b->transform_size + b->pos_offset);
+            const KlyQuat *rot = (const KlyQuat *)(tr + (size_t)i * b->transform_size + b->rot_offset);
+            gather_body(b, b->ecs, e, &rbs[i], &cols[i], *pos, *rot, off);
+        }
+    }
+    kly_query_free(b->ecs, q);
+    uint32_t n = b->pending.len;
+    create_pending(b, b->ecs);
+    for (uint32_t i = 0; i < n; ++i)
+        if (b->descs.data[i].motion == KLY_MOTION_STATIC && b->ids.data[i])
+            kly_vec_push(&b->made_static, ((MadePose){ b->ids.data[i], kly_physics_body_position(b->world, b->ids.data[i]),
+                                                       kly_physics_body_rotation(b->world, b->ids.data[i]) }));
+    return n;
+}
+
+void kly_physics_ecs_restored(KlyPhysicsEcs *b) {
+    uint64_t world_tag = (uint64_t)(uintptr_t)b->world;
+    KlyQuery *q = kly_query_new(b->ecs, &b->pull_query);
+    for (KlyIter it = kly_query_iter(b->ecs, q); kly_query_next(&it);) {
+        KlyPhysicsHandle *handles = it.fields[PULL_HANDLE];
+        const KlyRigidBody *rbs = it.fields[PULL_BODY];
+        KlyDVec3 off = offset_for(b, it.ids[PULL_ZONE]);
+        for (uint32_t i = 0; i < it.count; ++i) {
+            KlyPhysicsHandle *h = &handles[i];
+            if (h->world != world_tag || !h->body) continue;
+            h->awake = kly_physics_body_active(b->world, h->body);
+            /* What the last pull left: a dynamic body's synced pose is its
+             * simulated one, so a transform game code moved since still
+             * reads as a teleport. */
+            if (rbs[i].motion == KLY_MOTION_DYNAMIC) {
+                h->synced_pos = to_local(kly_physics_body_position(b->world, h->body), off);
+                h->synced_rot = kly_physics_body_rotation(b->world, h->body);
+            } else if (rbs[i].motion == KLY_MOTION_STATIC) {
+                /* Made at the transform but saved elsewhere: the transform
+                 * moved after the last sync, which the next push teleports. */
+                kly_vec_foreach(const MadePose, m, &b->made_static) if (m->body == h->body) {
+                    KlyVec3 p = kly_physics_body_position(b->world, h->body);
+                    KlyQuat r = kly_physics_body_rotation(b->world, h->body);
+                    if (!same_bits(&p, &m->pos, sizeof p) || !same_bits(&r, &m->rot, sizeof r))
+                        h->synced_pos.x = unsynced(); /* matches no transform */
+                    break;
+                }
+            }
+        }
+    }
+    kly_query_free(b->ecs, q);
+    kly_vec_clear(&b->made_static);
 }
 
 bool kly_physics_ecs_transfer(KlyEcs *ecs, KlyEntity e, KlyPhysicsWorld *dst, KlyRigidTransform xf) {

@@ -99,14 +99,29 @@ static void publish_contacts(KlyPhysicsWorld *w) {
 
 // ---- world lifetime ----
 
-void kly_jolt::world_note_body(KlyPhysicsWorld *w, JPH::BodyID id, uint64_t user_data) {
+void kly_jolt::world_note_body(KlyPhysicsWorld *w, JPH::BodyID id, uint64_t user_data, uint64_t key) {
     uint32_t idx = id.GetIndex();
     if (idx >= w->id_by_index.size()) {
         w->id_by_index.resize(idx + 1, 0xffffffffu);
         w->user_by_index.resize(idx + 1, 0);
+        w->key_by_index.resize(idx + 1, 0);
     }
     w->id_by_index[idx] = id.GetIndexAndSequenceNumber();
     w->user_by_index[idx] = user_data;
+    w->key_by_index[idx] = key;
+}
+
+void kly_jolt::world_reset_system(KlyPhysicsWorld *w) {
+    w->system.~PhysicsSystem();
+    new (&w->system) JPH::PhysicsSystem();
+    w->system.Init(w->max_bodies, 0, w->max_pairs, w->max_contacts, *w->layers, *w->layers, *w->layers);
+    w->system.SetContactListener(&w->contacts);
+    w->system.SetGravity(to_jph(w->gravity));
+    w->id_by_index.clear();
+    w->user_by_index.clear();
+    w->key_by_index.clear();
+    w->contacts.pending.clear();
+    w->events.clear();
 }
 
 extern "C" KlyPhysicsWorld *kly_physics_world_create(KlyPhysics *phys, const KlyPhysicsWorldDesc *desc) {
@@ -121,6 +136,10 @@ extern "C" KlyPhysicsWorld *kly_physics_world_create(KlyPhysics *phys, const Kly
     w->phys = phys;
     w->layers = new LayerTable(d.static_user_layers);
     w->temp = new JPH::TempAllocatorImpl(temp_bytes);
+    w->max_bodies = max_bodies;
+    w->max_pairs = max_pairs;
+    w->max_contacts = max_contacts;
+    w->next_constraint_priority = 1;
     w->system.Init(max_bodies, 0, max_pairs, max_contacts, *w->layers, *w->layers, *w->layers);
     w->system.SetContactListener(&w->contacts);
     w->contacts.report_persisted = d.report_persisted_contacts;
@@ -135,6 +154,8 @@ extern "C" KlyPhysicsWorld *kly_physics_world_create(KlyPhysics *phys, const Kly
 
 extern "C" void kly_physics_world_destroy(KlyPhysicsWorld *w) {
     if (!w) return;
+    restore_discard(w);
+    constraints_destroy_all(w);
     while (!w->characters.empty()) kly_physics_character_destroy(w->characters.back());
     JPH::BodyInterface &bi = w->system.GetBodyInterfaceNoLock();
     w->system.GetBodies(w->scratch_ids);
@@ -172,6 +193,8 @@ extern "C" bool kly_physics_world_layers_collide(const KlyPhysicsWorld *w, uint3
 // ---- stepping ----
 
 extern "C" void kly_physics_world_step(KlyPhysicsWorld *w) {
+    // A restore nobody finished: whatever was recreated takes its state now.
+    if (w->restore) kly_physics_world_restore_finish(w);
     world_apply_rebase(w);
     characters_update(w, w->fixed_dt);
     JPH::EPhysicsUpdateError err = w->system.Update(w->fixed_dt, w->collision_steps, w->temp, w->phys->jobs);
@@ -199,7 +222,19 @@ extern "C" uint32_t kly_physics_world_advance(KlyPhysicsWorld *w, double dt) {
 }
 
 extern "C" uint64_t kly_physics_world_step_count(const KlyPhysicsWorld *w) { return w->steps; }
-extern "C" uint32_t kly_physics_world_body_count(const KlyPhysicsWorld *w) { return w->system.GetNumBodies(); }
+extern "C" uint32_t kly_physics_world_body_count(const KlyPhysicsWorld *w) {
+    if (!w->restore) return w->system.GetNumBodies();
+    // Slots a pending restore holds for bodies not made yet don't count.
+    uint32_t n = 0;
+    const JPH::BodyLockInterface &li = w->system.GetBodyLockInterfaceNoLock();
+    JPH::BodyIDVector ids;
+    w->system.GetBodies(ids);
+    for (JPH::BodyID id : ids) {
+        const JPH::Body *b = li.TryGetBody(id);
+        n += b && b->IsInBroadPhase();
+    }
+    return n;
+}
 extern "C" void kly_physics_world_optimize(KlyPhysicsWorld *w) { w->system.OptimizeBroadPhase(); }
 
 extern "C" const KlyContactEvent *kly_physics_world_contacts(const KlyPhysicsWorld *w, uint32_t *count) {
@@ -233,9 +268,11 @@ void kly_jolt::world_apply_rebase(KlyPhysicsWorld *w) {
     // Contact caches are body-relative, so they stay valid.
     w->system.GetBodies(w->scratch_ids);
     const JPH::BodyLockInterface &li = w->system.GetBodyLockInterfaceNoLock();
+    uint32_t moved = 0;
     for (JPH::BodyID id : w->scratch_ids) {
         JPH::Body *b = li.TryGetBody(id);
-        if (!b) continue;
+        if (!b || !b->IsInBroadPhase()) continue;  // a pending restore's placeholder
+        w->scratch_ids[moved++] = id;
         JPH::RVec3 com = b->GetCenterOfMassPosition();
         JPH::Vec3 target(shift(com.GetX(), off.x), shift(com.GetY(), off.y), shift(com.GetZ(), off.z));
         if (b->IsStatic()) {
@@ -249,7 +286,7 @@ void kly_jolt::world_apply_rebase(KlyPhysicsWorld *w) {
         }
         b->CalculateWorldSpaceBoundsInternal();
     }
-    if (!w->scratch_ids.empty()) broadphase_of(w).NotifyBodiesAABBChanged(w->scratch_ids.data(), (int)w->scratch_ids.size());
+    if (moved) broadphase_of(w).NotifyBodiesAABBChanged(w->scratch_ids.data(), (int)moved);
     JPH::Vec3 offf((float)off.x, (float)off.y, (float)off.z);
     for (KlyCharacter *ch : w->characters) character_rebase(ch, offf);
 }
@@ -278,7 +315,7 @@ extern "C" uint64_t kly_physics_world_state_hash(const KlyPhysicsWorld *w) {
     StateHash h;
     for (JPH::BodyID id : ids) {
         const JPH::Body *b = li.TryGetBody(id);
-        if (!b) continue;
+        if (!b || !b->IsInBroadPhase()) continue;
         h.u(id.GetIndexAndSequenceNumber());
         h.v3(JPH::Vec3(b->GetCenterOfMassPosition()));
         h.q(b->GetRotation());

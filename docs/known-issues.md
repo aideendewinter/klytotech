@@ -15,13 +15,25 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   under temporal AA and motion blur those vertices move with the camera's
   motion only, so fast waves or wind can smear.
 
-**Saves and physics** (`engine/save/`, `engine/physics/physics_ecs.c`)
-- A save carries a rigid body's pose, velocities and sleep, not the
-  physics world's contact cache: a body that is awake and in contact when
-  the game saves (a crate still settling, one woken by a new body under it)
-  continues from a cold contact start after the load, so the two runs can
-  part by a fraction of a micrometre within a tick or two and the digests
-  differ. Asleep and free-flying bodies continue exactly.
+**Saves and physics** (`engine/physics/jolt/jolt_save.cpp`, `engine/runtime/runtime_save.c`)
+- Portal ghosts (the kinematic copies of bodies straddling a portal) are
+  not made again at a load: the next tick's portal update makes them, with
+  fresh ids and no saved contacts, and the slot a saved ghost held is
+  freed at the restore's finish. A save taken while something straddles a
+  portal can therefore part from the uninterrupted run.
+- A load's settle brings back the views' zones but not a world that was
+  resident only through a portal (the example's Outdoors behind the
+  meadow portal): it becomes resident a tick later, from scratch, so its
+  physics (and the residency digest) part from the uninterrupted run even
+  though its saved state was in the file. The views' worlds continue
+  exactly (`runtime_save_continues_tile_physics_exactly` compares the Main
+  world for that reason).
+- With several resident physics worlds, a load binds them in the saved
+  order, which can differ from the order they became resident in the run
+  that saved (their PhysicsSync systems then run in another order; worlds
+  don't interact within a step, except through portal transfers).
+- Character controllers' contacts keep the other body's user data (an
+  entity handle) as saved; the runtime doesn't read it.
 
 **Animation** (`engine/anim/`, `include/kly/anim*.h`, `engine/editor/ed_anim_*.c`)
 - Blender: the add-on's bpy side and the headless `.blend` export are

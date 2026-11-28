@@ -351,23 +351,28 @@ void rt_physics_register_zone(KlyRuntime *rt, RtWorld *rw, KlyEntity zone, KlyIV
         kly_physics_ecs_set_zone_offset(rw->binding, zone, kly_world_rebase_offset(rw->world, anchor, rw->origin));
 }
 
-void rt_physics_ensure(KlyRuntime *rt, RtWorld *rw, KlyIVec3 origin_hint) {
-    if (rw->physics) return;
+static void physics_create(KlyRuntime *rt, RtWorld *rw, KlyIVec3 origin) {
     rw->physics = kly_physics_world_create(rt->physics, &(KlyPhysicsWorldDesc){ .fixed_dt = rt->dt });
     KLY_CHECK(rw->physics);
-    /* The origin follows the active zone of the first view in this world; a
-     * world resident without a view (through a portal) uses its first zone. */
-    KlyIVec3 anchor;
-    rw->origin = view_in_world(rt, rw->world, &anchor) ? anchor : origin_hint;
+    rw->origin = origin;
     rw->binding = kly_physics_ecs_bind(rt->ecs, &(KlyPhysicsEcsDesc){
         .world = rw->physics, .world_entity = rw->entity, .transform = KLY_ID(KlyTransform),
         .resolve_collider = rt_resolve_collider, .user = rt, .module = rw->physics_tag });
     physics_apply_offsets(rw);
+}
+
+void rt_physics_ensure(KlyRuntime *rt, RtWorld *rw, KlyIVec3 origin_hint) {
+    if (rw->physics) return;
+    /* The origin follows the active zone of the first view in this world; a
+     * world resident without a view (through a portal) uses its first zone. */
+    KlyIVec3 anchor;
+    physics_create(rt, rw, view_in_world(rt, rw->world, &anchor) ? anchor : origin_hint);
     if (rw->terrain) kly_terrain_attach_physics(rw->terrain, rw->physics, rw->origin);
 }
 
-static void physics_release(KlyRuntime *rt, RtWorld *rw) {
-    if (!rw->physics) return;
+/* Drops the world's physics and every body made in it (the owners keep
+ * their records: tile chunks, zone offsets, character entries). */
+static void physics_drop(KlyRuntime *rt, RtWorld *rw) {
     if (rw->terrain) kly_terrain_detach_physics(rw->terrain);
     rt_characters_release_world(rt, rw);
     kly_vec_foreach(RtTileChunk, ch, &rt->tile_chunks) if (ch->rw == rw) ch->body = KLY_BODY_NONE;
@@ -375,8 +380,52 @@ static void physics_release(KlyRuntime *rt, RtWorld *rw) {
     kly_physics_world_destroy(rw->physics);
     rw->binding = NULL;
     rw->physics = NULL;
+}
+
+static void physics_release(KlyRuntime *rt, RtWorld *rw) {
+    if (!rw->physics) return;
+    physics_drop(rt, rw);
     kly_vec_clear(&rw->zones);
     kly_map_clear(&rw->zone_slot);
+}
+
+/* The saved state needs the ids its bodies had, which only a world that
+ * starts empty can give back: a resident world is dropped (zones keep
+ * their offsets) and made again. Nothing makes bodies until the load's
+ * settle is done, so zones the settle unloads never take an id. */
+bool rt_physics_rebuild(KlyRuntime *rt, RtWorld *rw, KlyIVec3 origin, const void *state, size_t size) {
+    if (rw->physics) {
+        if (rt->portals) kly_portal_ghosts_clear(rt->portals); /* none may outlive the world (remade next step) */
+        physics_drop(rt, rw);
+    }
+    physics_create(rt, rw, origin);
+    if (kly_physics_world_restore_begin(rw->physics, state, size)) return true;
+    kly_log_warn("runtime: world %s: saved physics state not restored; bodies start cold", kly_world_key(rw->world));
+    if (rw->terrain) kly_terrain_attach_physics(rw->terrain, rw->physics, rw->origin);
+    return false;
+}
+
+void rt_physics_after_load(KlyRuntime *rt) {
+    uint32_t restored = 0, unrestored = 0;
+    bool any = false;
+    kly_vec_foreach(RtWorld *, rwp, &rt->worlds) {
+        RtWorld *rw = *rwp;
+        if (!rw->physics || !kly_physics_world_restoring(rw->physics)) continue;
+        any = true;
+        /* Every owner of content already loaded, then the finish (the order
+         * doesn't matter: each body takes the id its key had). */
+        rt_physics_restore_content(rt, rw);
+        if (rw->terrain) kly_terrain_attach_physics(rw->terrain, rw->physics, rw->origin);
+        kly_physics_ecs_restore_bodies(rw->binding);
+        KlyPhysicsRestoreStats st = kly_physics_world_restore_finish(rw->physics);
+        kly_physics_ecs_restored(rw->binding);
+        rt_characters_restored(rt, rw);
+        restored += st.bodies + st.characters + st.joints;
+        unrestored += st.missing_bodies + st.missing_characters + st.missing_joints + st.changed;
+    }
+    if (!any) return;
+    rt->phys_restored = restored;
+    rt->phys_unrestored = unrestored;
 }
 
 /* Exact rebase: bodies shift by old - new anchor at the next step; zone
