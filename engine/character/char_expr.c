@@ -767,6 +767,13 @@ static void lid_guard(const ExprCtx *x, KlyVec3 *d) {
 
 static bool lid_shape(int e) { return e >= E_BLINK && e <= E_WIDE + 7; }
 
+/* Shapes of other regions that reach the lids (the brows pull the upper
+ * lid, the cheeks and the sneer push the lower one up) or the lips (the
+ * cheeks and the sneer lift the upper lip's corners): their pairs with the
+ * lid or lip shapes are tested like the pairs within a region. */
+static bool lid_reach(int e) { return (e >= E_BROW_DOWN_L && e <= E_BROW_OUTER_UP_R) || (e >= E_CHEEK_SQUINT_L && e <= E_SNEER_R); }
+static bool lip_reach(int e) { return e >= E_CHEEK_SQUINT_L && e <= E_SNEER_R; }
+
 /* The opposite side's expression (itself for one without a side). */
 static int expr_mirror(int e) {
     char name[64];
@@ -861,10 +868,11 @@ static void pair_correctives(ExprCtx *x, CharBase *b, KlyVec3 *const *full, KlyV
     memset(done, 0, sizeof done);
     for (int a = 0; a < KLY_CHAR_EXPRESSION_COUNT; ++a)
         for (int c = a + 1; c < KLY_CHAR_EXPRESSION_COUNT; ++c) {
-            bool lips = lip_shape(a) && lip_shape(c), lids = lid_shape(a) && lid_shape(c);
+            bool lips = (lip_shape(a) && lip_shape(c)) || (lip_shape(a) && lip_reach(c)) || (lip_reach(a) && lip_shape(c));
+            bool lids = (lid_shape(a) && lid_shape(c)) || (lid_shape(a) && lid_reach(c)) || (lid_reach(a) && lid_shape(c));
             if ((!lips && !lids) || done[a][c]) continue;
             /* the lids of one eye only (the guard is the left eye's; the right by mirror) */
-            if (lids && ((a < 7) != (c < 7))) continue;
+            if (lids && lid_shape(a) && lid_shape(c) && ((a < 7) != (c < 7))) continue;
             /* mouthClose is defined on an open jaw (ARKit): with jawOpen only */
             if ((a == E_MOUTH_CLOSE || c == E_MOUTH_CLOSE) && a != E_JAW_OPEN && c != E_JAW_OPEN) continue;
             int ma = expr_mirror(a), mc = expr_mirror(c);
@@ -872,7 +880,7 @@ static void pair_correctives(ExprCtx *x, CharBase *b, KlyVec3 *const *full, KlyV
             done[a][c] = 1, done[pa][pc] = 1;
             bool self = pa == a && pc == c;
             /* compute on the left eye for lid pairs (the right pair is the mirror) */
-            bool from_right = lids && a >= 7;
+            bool from_right = lids && (lid_shape(a) ? a : c) >= 7;
             int la = from_right ? ma : a, lc = from_right ? mc : c;
             const KlyVec3 *kd = NULL;
             for (size_t k = 0; k < nknown && !kd; ++k)

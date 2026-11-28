@@ -180,6 +180,12 @@ static void put_setup(KlyAnimLibrary *lib, uint64_t id, KlyRigSetup *setup) {
 
 const KlySkeleton *kly_anim_library_skeleton(const KlyAnimLibrary *lib, uint64_t id) { return get_ptr(&lib->skeletons, id); }
 const KlyAnimMesh *kly_anim_library_mesh(const KlyAnimLibrary *lib, uint64_t id) { return get_ptr(&lib->meshes, id); }
+
+bool kly_anim_library_set_mesh_positions(KlyAnimLibrary *lib, uint64_t id, const uint32_t *indices, const KlyVec3 *positions,
+                                         uint32_t count) {
+    KlyAnimMesh *m = lib ? (KlyAnimMesh *)get_ptr(&lib->meshes, id) : NULL;
+    return m && kly_anim_mesh_set_positions(m, indices, positions, count);
+}
 const KlySpline *kly_anim_library_spline(const KlyAnimLibrary *lib, uint64_t id) { return get_ptr(&lib->splines, id); }
 uint32_t kly_anim_library_spline_count(const KlyAnimLibrary *lib) { return lib->splines.count; }
 uint64_t kly_anim_library_spline_id_at(const KlyAnimLibrary *lib, uint32_t i) {

@@ -359,6 +359,7 @@ typedef struct KlyRuntimeCharStats {
     uint32_t refined;         /* background refinements landed (meshes re-baked in place) */
     uint32_t in_place;        /* bakes whose mesh was re-baked in place (same topology) */
     uint32_t refining;        /* characters whose interactive bake isn't refined yet */
+    uint32_t creases;         /* weight edits that moved garments in creases in place (presentation) */
 } KlyRuntimeCharStats;
 KlyRuntimeCharStats kly_runtime_char_stats(const KlyRuntime *rt);
 /* Hot reload of assets: scan, cook and collect (the frame boundary does

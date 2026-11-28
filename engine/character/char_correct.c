@@ -55,6 +55,9 @@ typedef struct SecStrand {
     /* the styled shape: bone heads and the last tip (q[count]), and the
      * bones' tails, bake space; the bake's and blended with live shapes */
     KlyVec3 q0[HAIR_BONES + 1], t0[HAIR_BONES], q[HAIR_BONES + 1], t[HAIR_BONES];
+    /* the styled shape the strand is pulled to: q pushed out of the
+     * blended hair colliders (q itself at the bake's weights) */
+    KlyVec3 qp[HAIR_BONES + 1];
     KlyVec3 p[HAIR_BONES + 1], prev[HAIR_BONES + 1];
 } SecStrand;
 
@@ -149,6 +152,29 @@ static void blend(KlyCharSecondary *s) {
         for (uint32_t k = 0; k < st->count; ++k) st->len[k] = kly_v3_len(st->t[k]);
     }
     use_colliders(s, cols, s->col0_count);
+    /* Each shape's deltas are its own push of the strand off the colliders
+     * it grows; summed, two shapes growing the same capsule (or a shape
+     * whose push starts part way) leave the styled shape inside the blended
+     * capsule, where a re-bake pushes it out. So with live shapes the
+     * styled shape is pushed out of the blended hair colliders again, the
+     * way a bake pushes the guides (verlet passes keeping the lengths, the
+     * strand's radius): the bones turn from the blended rest onto it, and
+     * the cards (blended like the rest) follow. At the bake's weights the
+     * bake's own shape. */
+    bool any = false;
+    for (uint32_t m = 0; m < s->shape_count; ++m) any = any || s->shapes[m].w != 0;
+    KlyChainCollider cc[SEC_MAX_BAKE_COLLIDERS];
+    uint32_t ncc = 0;
+    for (uint32_t c = 0; any && c < s->col0_count && ncc < 16; ++c)
+        if (cols[c].kind == KLY_CHAR_COLLIDER_HAIR) cc[ncc++] = (KlyChainCollider){ cols[c].a, cols[c].b, cols[c].ra, cols[c].rb };
+    for (uint32_t i = 0; i < s->strand_count; ++i) {
+        SecStrand *st = &s->strands[i];
+        memcpy(st->qp, st->q, sizeof st->qp);
+        if (!any || !ncc) continue;
+        KlyVec3 prev[HAIR_BONES + 1];
+        KlyChainParams prm = { .radius = st->radius, .iterations = 6 };
+        kly_chain_reset(st->qp, prev, st->len, st->count + 1, st->q, &prm, cc, ncc);
+    }
 }
 
 KlyCharSecondary *kly_char_secondary_create(const KlyCharBake *b, KlyCharRest rest, const KlyCharSecondaryDesc *desc) {
@@ -369,6 +395,19 @@ bool kly_char_secondary_load(KlyCharSecondary *s, KlyBinReader *r) {
 /* ---- helpers ---- */
 
 static KlyVec3 mat_pos(KlyMat4 m) { return kly_v3(m.m[12], m.m[13], m.m[14]); }
+
+/* ---- contact IK at play time (KlyCharContacts) ---- */
+
+KLY_COMPONENT_IMPL(KlyCharContacts, KLY_CHAR_CONTACTS_FIELDS)
+
+KlyId kly_char_contacts_register(KlyEcs *ecs) {
+    KlyId id = kly_component_lookup(ecs, "KlyCharContacts");
+    if (!id) id = kly_register(ecs, KlyCharContacts);
+    else KlyCharContacts__kly_type = (KlyTypeId)id;
+    return id;
+}
+
+
 static KlyVec3 xform_pt(KlyMat4 m, KlyVec3 p) { return kly_mat4_mul_point(m, p); }
 
 /* Rotation of q about a pivot as a matrix applied on the left. */
@@ -703,10 +742,10 @@ uint32_t kly_char_secondary_step(KlyCharSecondary *s, KlyMat4 *models, uint32_t 
             uint32_t j = st->first + k;
             orig[k] = models[j];
             skin[k] = kly_mat4_mul(models[j], s->ib[j]);
-            tgt[k] = xform(world, xform(skin[k], st->q[k]));
+            tgt[k] = xform(world, xform(skin[k], st->qp[k]));
             len[k] = st->len[k] * wscale;
         }
-        tgt[st->count] = xform(world, xform(skin[st->count - 1], st->q[st->count]));
+        tgt[st->count] = xform(world, xform(skin[st->count - 1], st->qp[st->count]));
         prm.radius = st->radius * wscale;
         prm.stiffness = st->stiffness > 0 ? st->stiffness : s->desc.stiffness > 0 ? s->desc.stiffness : 0.06f;
         if (s->started && s->reseat) {
@@ -737,4 +776,43 @@ uint32_t kly_char_secondary_step(KlyCharSecondary *s, KlyMat4 *models, uint32_t 
     s->started = true;
     s->reseat = false;
     return changed;
+}
+
+uint32_t kly_char_secondary_contacts(const KlyCharSecondary *s, KlyCharContacts *c, KlyMat4 *models, uint32_t n, KlyMat4 world) {
+    if (!s || !c || n < J_COUNT || n > s->joint_count) return 0;
+    static const int up[4] = { J_UPLEG_L, J_UPLEG_L + J_LEG_OFFSET, J_ARM_L, J_ARM_L + J_SIDE_OFFSET };
+    static const int mid[4] = { J_LEG_L, J_LEG_L + J_LEG_OFFSET, J_FOREARM_L, J_FOREARM_L + J_SIDE_OFFSET };
+    static const int tip[4] = { J_FOOT_L, J_FOOT_L + J_LEG_OFFSET, J_HAND_L, J_HAND_L + J_SIDE_OFFSET };
+    float w[4] = { c->left_foot, c->right_foot, c->left_hand, c->right_hand };
+    KlyVec3 *held[4] = { &c->held_left_foot, &c->held_right_foot, &c->held_left_hand, &c->held_right_hand };
+    uint32_t moved = 0;
+    KlyMat4 inv_world = kly_mat4_inverse(world);
+    for (int l = 0; l < 4; ++l) {
+        uint32_t bit = 1u << l;
+        if (!(w[l] > 0)) {
+            c->holding &= ~bit;
+            continue;
+        }
+        uint32_t u = (uint32_t)up[l], m = (uint32_t)mid[l], t = (uint32_t)tip[l];
+        KlyVec3 root = mat_pos(models[u]), m0 = mat_pos(models[m]), t0 = mat_pos(models[t]);
+        /* the weight rose from 0: hold where the tip is now */
+        if (!(c->holding & bit)) {
+            *held[l] = kly_mat4_mul_point(world, t0);
+            c->holding |= bit;
+        }
+        KlyVec3 want = kly_v3_lerp(t0, kly_mat4_mul_point(inv_world, *held[l]), w[l] < 1 ? w[l] : 1.0f);
+        if (kly_v3_dist(want, t0) < 1e-7f) continue;
+        /* two-bone IK, as replant: the bend plane kept, the tip's
+         * orientation too, whatever hangs below riding along */
+        KlyQuat tip_rot = kly_quat_norm(kly_quat_from_mat4(models[t]));
+        KlyVec3 m1 = m0, t1 = t0;
+        kly_ik_two_bone(root, &m1, &t1, want, NULL, 1.0f);
+        turn_subtree(s, models, n, u, about(root, cm_quat_between(kly_v3_norm(kly_v3_sub(m0, root)), kly_v3_norm(kly_v3_sub(m1, root)))));
+        KlyVec3 tr = mat_pos(models[t]);
+        turn_subtree(s, models, n, m, about(m1, cm_quat_between(kly_v3_norm(kly_v3_sub(tr, m1)), kly_v3_norm(kly_v3_sub(t1, m1)))));
+        KlyQuat now = kly_quat_norm(kly_quat_from_mat4(models[t]));
+        turn_subtree(s, models, n, t, about(mat_pos(models[t]), kly_quat_norm(kly_quat_mul(tip_rot, kly_quat_conj(now)))));
+        moved = KLY_CHAR_SECONDARY_CONTACTS;
+    }
+    return moved;
 }
