@@ -763,9 +763,12 @@ typedef struct KlyRuntimeRenderStats {
     uint64_t hlod_digest;
     /* skinned meshes in the last frame: drawn, and a first-person view's
      * own body (KLY_VIEW_BODY_*) cast as a shadow only or drawn headless
-     * (with the headless mesh's triangles) */
+     * (with the headless mesh's triangles; its hanging bones, strands
+     * below the head, and how many of them this frame's pose brought
+     * below the neck, so they showed) */
     uint32_t skinned;
     uint32_t own_shadow, own_headless, own_headless_triangles;
+    uint32_t own_headless_hanging, own_headless_hanging_shown;
     /* static meshes that move (KlyDynamic, or a rigid body that isn't
      * static: drawn on their own, not in their zone's batch), and the
      * portal ghosts drawn for them (the part through a portal) */

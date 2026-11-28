@@ -25,6 +25,12 @@ typedef struct RtSkin {
     /* first person: the body without its head (built on first use) */
     KlyAnimMesh *headless;
     KlySkinInstance *headless_inst;
+    /* its hanging bones (strands below the head), shown or collapsed per
+     * frame by where the pose puts them: mesh joint, skeleton bone */
+    uint32_t *fp_joint;
+    int32_t *fp_bone;
+    uint32_t fp_count;
+    int32_t fp_neck;
 } RtSkin;
 
 /* Materials given for a library mesh (characters: baked materials with
@@ -60,6 +66,7 @@ struct RtAnim {
     KlyVec(RtMeshMats) mesh_mats;
     uint64_t mat_rev;
     uint32_t n_skinned, n_own_shadow, n_own_headless, n_own_tris; /* last frame */
+    uint32_t n_own_hanging, n_own_hanging_shown;                 /* last frame */
     uint32_t n_static_hidden_drawn; /* hidden static meshes whose instances were found (last frame) */
 };
 
@@ -69,6 +76,8 @@ void rt_anim_render_stats(const KlyRuntime *rt, KlyRuntimeRenderStats *out) {
     out->own_shadow = rt->anim->n_own_shadow;
     out->own_headless = rt->anim->n_own_headless;
     out->own_headless_triangles = rt->anim->n_own_tris;
+    out->own_headless_hanging = rt->anim->n_own_hanging;
+    out->own_headless_hanging_shown = rt->anim->n_own_hanging_shown;
     out->static_hidden = rt->anim->hidden_static.count;
     out->static_hidden_instanced = rt->anim->n_static_hidden_drawn;
     rt_zone_recook_stats(rt, &out->static_recooks, &out->static_recooks_pending);
@@ -294,6 +303,9 @@ static void skin_release(KlySkinGpu *g, RtSkin *s, bool all) {
     if (g && s->headless_inst) kly_skin_instance_destroy(g, s->headless_inst);
     kly_anim_mesh_destroy(s->headless);
     s->headless_inst = NULL, s->headless = NULL;
+    kly_free(s->fp_joint);
+    kly_free(s->fp_bone);
+    s->fp_joint = NULL, s->fp_bone = NULL, s->fp_count = 0;
     if (!all) return;
     if (g && s->inst) kly_skin_instance_destroy(g, s->inst);
     s->inst = NULL;
@@ -454,13 +466,24 @@ static bool is_head_bone(const char *name) {
 }
 
 /* The mesh without its head: triangles whose three vertices are skinned
- * mostly (>= half) to the head bone or bones below it, except bones below
- * it that hang lower than the neck (the head's parent joint) at rest:
- * strand segments of long hair past the shoulders stay, by segment, while
- * the segments around the head go. NULL if the skeleton has no head. Same
- * vertices, skin and morphs. */
-static KlyAnimMesh *headless_mesh(const KlyAnimMesh *m, const KlySkeleton *s) {
+ * mostly (>= half) to the head bone or bones below it, except hanging
+ * bones: below the head and not a leaf on the head itself (strands of
+ * long hair, braids, ponytails; the jaw and eyes are leaves on the head).
+ * Those stay in the mesh and are classified every frame by where the pose
+ * puts them (hanging_shown): a strand segment the simulation has brought
+ * below the neck shows, one around the head collapses. `hang` gets them
+ * (mesh joint, skeleton bone; *nhang entries, owned). NULL if the skeleton
+ * has no head. Same vertices, skin and morphs. */
+static bool is_hanging(const KlySkeleton *s, uint32_t bone, uint32_t head) {
+    const KlyBone *bb = kly_skeleton_bone(s, bone);
+    if (bone == head || !kly_skeleton_is_descendant(s, bone, head)) return false;
+    return bb->parent != (int32_t)head || bb->child_count > 0;
+}
+
+static KlyAnimMesh *headless_mesh(const KlyAnimMesh *m, const KlySkeleton *s, uint32_t **hang_joint, int32_t **hang_bone,
+                                  uint32_t *nhang, int32_t *neck) {
     int32_t head = -1;
+    *nhang = 0;
     for (uint32_t b = 0; s && b < kly_skeleton_bone_count(s) && head < 0; ++b)
         if (is_head_bone(kly_skeleton_bone(s, b)->name)) head = (int32_t)b;
     const KlyVertexSkin *skin = kly_anim_mesh_skin(m);
@@ -470,14 +493,16 @@ static KlyAnimMesh *headless_mesh(const KlyAnimMesh *m, const KlySkeleton *s) {
     kly_anim_mesh_bind_joints(m, s, jb);
     uint8_t *in_head = kly_calloc(jc, 1);
     const KlyBone *hb = kly_skeleton_bone(s, (uint32_t)head);
-    float neck_y = hb->parent >= 0 ? kly_skeleton_bone(s, (uint32_t)hb->parent)->rest_model.m[13] : -1e30f;
+    *neck = hb->parent;
+    *hang_joint = kly_alloc(sizeof(uint32_t) * jc);
+    *hang_bone = kly_alloc(sizeof(int32_t) * jc);
     for (uint32_t j = 0; j < jc; ++j) {
+        if (jb[j] >= kly_skeleton_bone_count(s)) continue;
         in_head[j] = kly_skeleton_is_descendant(s, jb[j], (uint32_t)head);
-        if (in_head[j] && jb[j] != (uint32_t)head) {
-            /* a segment: its joint and its tip (the joint of its first child, else its tail) */
-            const KlyBone *bb = kly_skeleton_bone(s, jb[j]);
-            KlyVec3 tip = kly_mat4_mul_point(bb->rest_model, bb->tail);
-            if (bb->rest_model.m[13] < neck_y && tip.y < neck_y) in_head[j] = 0;
+        if (in_head[j] && hb->parent >= 0 && is_hanging(s, jb[j], (uint32_t)head)) {
+            in_head[j] = 0;
+            (*hang_joint)[*nhang] = j;
+            (*hang_bone)[(*nhang)++] = (int32_t)jb[j];
         }
     }
     KlyMeshData g = kly_anim_mesh_geometry(m);
@@ -535,7 +560,47 @@ static KlyAnimMesh *headless_mesh(const KlyAnimMesh *m, const KlySkeleton *s) {
     kly_free(hv);
     kly_free(in_head);
     kly_free(jb);
+    if (!out) {
+        kly_free(*hang_joint);
+        kly_free(*hang_bone);
+        *hang_joint = NULL, *hang_bone = NULL, *nhang = 0;
+    }
     return out;
+}
+
+/* A hanging bone shows in the headless body while its posed segment (its
+ * joint and its tip: the first child's joint, else its tail) is below the
+ * posed neck joint, along the model's up. */
+static bool hanging_shown(const KlySkeleton *s, const KlyMat4 *models, uint32_t n, uint32_t bone, int32_t neck, KlyVec3 *tip) {
+    const KlyBone *bb = kly_skeleton_bone(s, bone);
+    KlyVec3 at = kly_v3(models[bone].m[12], models[bone].m[13], models[bone].m[14]);
+    uint32_t child = bb->child_count ? kly_skeleton_children(s)[bb->first_child] : UINT32_MAX;
+    *tip = child < n ? kly_v3(models[child].m[12], models[child].m[13], models[child].m[14]) : kly_mat4_mul_point(models[bone], bb->tail);
+    float neck_y = models[neck].m[13];
+    return at.y < neck_y && tip->y < neck_y;
+}
+
+/* The headless palette: hanging bones above the neck this frame collapse
+ * onto their tip (their triangles vanish, a segment below keeps its
+ * blend to the tip). Returns how many show. */
+static uint32_t headless_palette(RtAnim *a, const RtSkin *s, const KlySkeleton *sk, KlyMat4 obj, KlyMat4 *zp, uint32_t jc) {
+    uint32_t n = 0, shown = 0;
+    const KlyMat4 *models = kly_anim_bone_models(a->anim, s->e, &n);
+    if (!models || !sk || s->fp_neck < 0 || (uint32_t)s->fp_neck >= n) return 0;
+    for (uint32_t i = 0; i < s->fp_count; ++i) {
+        uint32_t j = s->fp_joint[i], b = (uint32_t)s->fp_bone[i];
+        if (j >= jc || b >= n) continue;
+        KlyVec3 tip;
+        if (hanging_shown(sk, models, n, b, s->fp_neck, &tip)) {
+            shown++;
+            continue;
+        }
+        KlyVec3 c = kly_mat4_mul_point(obj, tip);
+        KlyMat4 z = { { 0 } };
+        z.m[12] = c.x, z.m[13] = c.y, z.m[14] = c.z, z.m[15] = 1.0f;
+        zp[j] = z;
+    }
+    return shown;
 }
 
 /* A skin instance of `mesh` (the entity's, or its headless copy) with the
@@ -648,6 +713,7 @@ void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
     kly_anim_present(a->anim, kly_runtime_alpha(rt));
     kly_vec_foreach(RtSkin, s, &a->skins) s->seen = false;
     a->n_skinned = a->n_own_shadow = a->n_own_headless = a->n_own_tris = 0;
+    a->n_own_hanging = a->n_own_hanging_shown = 0;
     KlyIter it = kly_query_iter(rt->ecs, a->q_skinned);
     while (kly_query_next(&it)) {
         const KlySkinnedMesh *sm = kly_field(&it, KlySkinnedMesh, 0);
@@ -701,16 +767,27 @@ void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
             uint8_t own = RT_OWN_NONE;
             bool headless = body > 0 && (body & KLY_VIEW_BODY_HEADLESS);
             if (body > 0) own = (body & KLY_VIEW_BODY_SHADOW) ? RT_OWN_SHADOW : RT_OWN_PORTAL;
+            const KlyAnimRig *rc = headless ? kly_get(rt->ecs, sm[i].rig ? (KlyEntity)sm[i].rig : e, KlyAnimRig) : NULL;
+            const KlySkeleton *sk = rc ? kly_anim_library_skeleton(a->lib, rc->skeleton) : NULL;
             if (headless && !s->headless_inst) {
-                const KlyAnimRig *rc = kly_get(rt->ecs, sm[i].rig ? (KlyEntity)sm[i].rig : e, KlyAnimRig);
-                const KlySkeleton *sk = rc ? kly_anim_library_skeleton(a->lib, rc->skeleton) : NULL;
-                if (!s->headless) s->headless = headless_mesh(mesh, sk);
+                if (!s->headless) s->headless = headless_mesh(mesh, sk, &s->fp_joint, &s->fp_bone, &s->fp_count, &s->fp_neck);
                 if (s->headless) s->headless_inst = make_instance(rt, a, g, s->headless, &sm[i], given);
             } else if (!headless && s->headless_inst) {
                 skin_release(g, s, false);
             }
             if (headless && s->headless_inst) {
-                kly_skin_instance_update(s->headless_inst, zp, w);
+                if (s->fp_count && pal) {
+                    /* hanging bones classified by this frame's pose (presentation only) */
+                    KlyMat4 hlocal[64];
+                    KlyMat4 *hp = jc <= 64 ? hlocal : (KlyMat4 *)kly_alloc(sizeof(KlyMat4) * jc);
+                    memcpy(hp, zp, sizeof(KlyMat4) * jc);
+                    a->n_own_hanging += s->fp_count;
+                    a->n_own_hanging_shown += headless_palette(a, s, sk, obj, hp, jc);
+                    kly_skin_instance_update(s->headless_inst, hp, w);
+                    if (hp != hlocal) kly_free(hp);
+                } else {
+                    kly_skin_instance_update(s->headless_inst, zp, w);
+                }
                 kly_vec_push(out, ((RtDrawZone){ .world = rw->world, .zone = (RtGpuZone *)kly_skin_instance_zone(s->headless_inst),
                                                  .origin_cell = ref.anchor,
                                                  .own = (body & KLY_VIEW_BODY_SHADOW) ? RT_OWN_HEADLESS_LIT : RT_OWN_HEADLESS }));
