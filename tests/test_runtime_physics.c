@@ -3,6 +3,7 @@
  * rebuild only the chunks they touch) and asset-backed colliders. */
 #include "runtime_fixtures.h"
 #include "runtime/runtime_internal.h"
+#include "kly/timeline.h"
 
 #include <math.h>
 
@@ -192,20 +193,36 @@ KLY_TEST(runtime_tile_edits_rebuild_only_the_chunks_they_touch) {
     kly_runtime_destroy(rt);
 }
 
-/* The Main world's physics state and the player's pose (the example's
- * other world, behind a portal, isn't brought back by a load's settle:
- * see known issues). */
-static uint64_t main_physics(KlyRuntime *rt, KlyEntity p) {
-    RtWorld *rw = rt_world(rt, kly_runtime_world(rt, "Main"));
-    uint64_t h = rw && rw->physics ? kly_physics_world_state_hash(rw->physics) : 0;
-    const KlyTransform *t = ptr(rt, p);
-    return t ? kly_hash_bytes(&t->pos, sizeof t->pos, h) : h;
+enum { SAVE_DIGEST = KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS };
+
+/* The example's intro cutscene plays to its end first: a property track's
+ * rest value isn't saved (see known issues), and these tests are about
+ * physics. */
+static void finish_intro(KlyRuntime *rt) {
+    for (int i = 0; i < 600; ++i) {
+        KlyEntity d = rf_by_guid(rt, 5350631499571922435ull);
+        const KlyDirector *dir = d ? kly_get(kly_runtime_ecs(rt), d, KlyDirector) : NULL;
+        if (!dir || dir->finished) break;
+        kly_runtime_tick(rt);
+    }
+    kly_runtime_run_ticks(rt, 5);
+}
+
+/* Ticks run, digests compared with expect: mismatches (the first named). */
+static int digests_differ(const KlyStateDigest *expect, const KlyStateDigest *got, int i, const char *what) {
+    if (got->hash == expect->hash) return 0;
+    KlyDigestCell x, y;
+    if (kly_digest_first_diff(expect, got, &x, &y))
+        fprintf(stderr, "    %s: tick %d after the save: %s of %016llx differs\n", what, i, x.name, (unsigned long long)x.guid);
+    return 1;
 }
 
 /* Saved while the player walks across the hall's floor tiles towards its
  * west wall: a fresh runtime loading the save continues exactly, physics
  * state and body ids included (tile chunk bodies are made again with their
- * saved ids, the character controller with its contacts). */
+ * saved ids, the character controller with its contacts), in every world:
+ * Outdoors, resident only through the hall's portal, comes back with its
+ * state at the load's settle. */
 KLY_TEST(runtime_save_continues_tile_physics_exactly) {
     char root[512];
     KlyRuntime *a = example_runtime("tile-save", root, sizeof root);
@@ -214,19 +231,24 @@ KLY_TEST(runtime_save_continues_tile_physics_exactly) {
     KLY_REQUIRE(p);
     remove_doors(a);
     kly_runtime_run_ticks(a, 20);
+    finish_intro(a);
     rf_key(a, KLY_KEY_A, true);
     kly_runtime_run_ticks(a, 30);
     KLY_EXPECT(kly_runtime_physics_stats(a).tile_bodies >= 8);
+    KlyWorld *outdoors = kly_runtime_world(a, "Outdoors");
+    KLY_REQUIRE(outdoors);
+    KLY_EXPECT(kly_runtime_physics_world(a, outdoors) != NULL); /* resident through the portal */
     KlyBinWriter save = { 0 };
     kly_runtime_save_mem(a, &save);
     uint64_t guid = kly_entity_guid(kly_runtime_ecs(a), p);
     enum { N = 150 };
-    static uint64_t expect[N];
+    static KlyStateDigest expect[N];
+    memset(expect, 0, sizeof expect);
     rf_key(a, KLY_KEY_A, true); /* as the loading runtime does: the key isn't saved */
     for (int i = 0; i < N; ++i) {
         if (i == 90) rf_key(a, KLY_KEY_A, false); /* by then against the wall */
         kly_runtime_tick(a);
-        expect[i] = main_physics(a, p);
+        kly_runtime_digest(a, SAVE_DIGEST, &expect[i]);
     }
     float x = ptr(a, p)->pos.x;
     KLY_EXPECT(x > 5.2f && x < 6.0f);
@@ -239,17 +261,139 @@ KLY_TEST(runtime_save_continues_tile_physics_exactly) {
     KlyRuntimePhysicsStats st = kly_runtime_physics_stats(b);
     KLY_EXPECT(st.restored >= 9); /* tile chunks, the player's controller */
     KLY_EXPECT_EQ_INT(st.unrestored, 0);
+    KLY_EXPECT(kly_runtime_physics_world(b, kly_runtime_world(b, "Outdoors")) != NULL); /* back before the next tick */
     KlyEntity pb = rf_by_guid(b, guid);
     KLY_REQUIRE(pb);
     rf_key(b, KLY_KEY_A, true);
     int mismatches = 0;
+    KlyStateDigest got = { 0 };
     for (int i = 0; i < N; ++i) {
         if (i == 90) rf_key(b, KLY_KEY_A, false);
         kly_runtime_tick(b);
-        if (main_physics(b, pb) != expect[i] && mismatches++ == 0) fprintf(stderr, "    tick %d after the save differs\n", i);
+        kly_runtime_digest(b, SAVE_DIGEST, &got);
+        if (digests_differ(&expect[i], &got, i, "fresh runtime")) mismatches++;
     }
     KLY_EXPECT_EQ_INT(mismatches, 0);
+    kly_digest_free(&got);
     kly_runtime_destroy(b);
+    for (int i = 0; i < N; ++i) kly_digest_free(&expect[i]);
+    kly_bin_free(&save);
+}
+
+/* ---- portal ghosts in saves ---- */
+
+#define GHOST_CRATE_GUID 0x6d6f766572ull
+enum { GHOST_TICKS = 150 };
+
+static KlyRuntime *ghost_runtime(const char *root, uint32_t workers) {
+    return kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = workers, .settings_path = "",
+                                                 .assets = true, .cook_assets = true });
+}
+
+/* The player in front of the hall's portal (the meadow behind it, in
+ * Outdoors, is resident only through it) and a small crate gliding into
+ * the portal (no gravity): it straddles the plane (a ghost in Outdoors),
+ * crosses (the ghost changes sides) and leaves it. */
+static KlyEntity ghost_scene(KlyRuntime *rt) {
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    if (!kly_runtime_new_game(rt)) return 0;
+    KlyTransform *pt = kly_get_mut(ecs, kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID), KlyTransform);
+    pt->pos = kly_v3(10, 0.2f, 25); /* the portal is at (10, 0.2, 20), facing +Z */
+    pt->rot = kly_quat_identity();
+    kly_runtime_run_ticks(rt, 10);
+    finish_intro(rt);
+    KlyWorld *main_w = kly_runtime_world(rt, "Main");
+    KlyEntity c = kly_entity_new(ecs);
+    kly_entity_set_guid(ecs, c, GHOST_CRATE_GUID);
+    kly_add_id(ecs, c, kly_pair(KLY_ID(InZone), kly_world_zone_entity(main_w, kly_world_zone_at_cell(main_w, kly_iv3(0, 0, 0)))));
+    kly_add_id(ecs, c, kly_pair(KLY_ID(InWorld), kly_world_entity(main_w)));
+    kly_set(ecs, c, KlyTransform, { .pos = { 10.0f, 1.2f, 20.8f }, .rot = { 0, 0, 0, 1 }, .scale = { 1, 1, 1 } });
+    KlyRigidBody rb = kly_rigid_body_default(KLY_MOTION_DYNAMIC);
+    rb.gravity_factor = 0.0f;
+    rb.linear_velocity = kly_v3(0, 0, -1.0f);
+    rb.allow_sleeping = false;
+    kly_set_id(ecs, c, KLY_ID(KlyRigidBody), &rb);
+    kly_set(ecs, c, KlyCollider, { .type = KLY_SHAPE_BOX, .half_extents = { 0.2f, 0.2f, 0.2f } });
+    kly_set(ecs, c, KlyPortalTraveller, { .prev_world = 0 });
+    kly_save_set_profile(ecs, c, KLY_SAVE_GLOBAL); /* made at run time: saved only with a profile */
+    return c;
+}
+
+/* Ticks on, comparing digests; notes whether the crate went through and its
+ * ghost went away (the save is taken while it straddles). */
+static int ghost_compare(KlyRuntime *rt, const KlyStateDigest *expect, const char *what) {
+    KlyStateDigest got = { 0 };
+    int mismatches = 0;
+    bool through = false, gone = false;
+    for (int i = 0; i < GHOST_TICKS; ++i) {
+        kly_runtime_tick(rt);
+        kly_runtime_digest(rt, SAVE_DIGEST, &got);
+        mismatches += digests_differ(&expect[i], &got, i, what);
+        KlyEntity c = rf_by_guid(rt, GHOST_CRATE_GUID);
+        KlyEcs *ecs = kly_runtime_ecs(rt);
+        through = through || (c && kly_target(ecs, c, KLY_ID(InWorld), 0) == kly_world_entity(kly_runtime_world(rt, "Outdoors")));
+        gone = gone || (through && !kly_portal_ghost_count(kly_runtime_portals(rt)));
+    }
+    KLY_EXPECT(through && gone);
+    kly_digest_free(&got);
+    return mismatches;
+}
+
+/* Saved while a body straddles the hall's portal (its ghost, a kinematic
+ * copy, is in Outdoors): a fresh runtime (any thread count) and the saving
+ * runtime itself, loading over its later state, make the ghost again with
+ * its saved id and state, and continue exactly like the uninterrupted run
+ * through the crossing (the ghost changes sides) and out of the plane. */
+KLY_TEST(runtime_save_continues_portal_ghosts_exactly) {
+    char root[512];
+    rf_copy_example(rf_dir("ghost-save", root, sizeof root));
+    KlyRuntime *a = ghost_runtime(root, 4);
+    KLY_REQUIRE(a != NULL);
+    KlyEntity c = ghost_scene(a);
+    KLY_REQUIRE(c);
+    KlyPortalSystem *ps = kly_runtime_portals(a);
+    for (int t = 0; t < 90 && !kly_portal_ghost_count(ps); t++) kly_runtime_tick(a);
+    kly_runtime_run_ticks(a, 3); /* well into the straddle */
+    KlyWorld *gw = NULL;
+    KlyBodyId gb = KLY_BODY_NONE;
+    KLY_REQUIRE(kly_portal_ghost(ps, c, &gw, &gb));
+    KlyWorld *outdoors = kly_runtime_world(a, "Outdoors");
+    KLY_EXPECT(gw == outdoors);
+    KLY_EXPECT(kly_target(kly_runtime_ecs(a), c, KLY_ID(InWorld), 0) == kly_world_entity(kly_runtime_world(a, "Main")));
+    KlyBinWriter save = { 0 };
+    kly_runtime_save_mem(a, &save);
+    static KlyStateDigest expect[GHOST_TICKS];
+    memset(expect, 0, sizeof expect);
+    for (int i = 0; i < GHOST_TICKS; ++i) {
+        kly_runtime_tick(a);
+        kly_runtime_digest(a, SAVE_DIGEST, &expect[i]);
+    }
+    KLY_EXPECT_EQ_INT(kly_portal_ghost_count(ps), 0);
+    /* over the running game (the crate long through) */
+    KLY_REQUIRE(kly_runtime_load_mem(a, save.bytes.data, save.bytes.len, NULL));
+    KLY_EXPECT_EQ_INT(kly_runtime_physics_stats(a).unrestored, 0);
+    KlyWorld *w2 = NULL;
+    KlyBodyId b2 = KLY_BODY_NONE;
+    KLY_EXPECT(kly_portal_ghost(ps, rf_by_guid(a, GHOST_CRATE_GUID), &w2, &b2) && w2 == outdoors && b2 == gb);
+    KLY_EXPECT_EQ_INT(ghost_compare(a, expect, "over the running game"), 0);
+    kly_runtime_destroy(a); /* one runtime at a time (physics) */
+
+    uint32_t workers[] = { KLY_RUNTIME_NO_THREADS, 1, 4 };
+    for (size_t k = 0; k < KLY_ARRAY_COUNT(workers); ++k) {
+        KlyRuntime *b = ghost_runtime(root, workers[k]);
+        KLY_REQUIRE(b != NULL);
+        KLY_REQUIRE(kly_runtime_load_mem(b, save.bytes.data, save.bytes.len, NULL));
+        KLY_EXPECT_EQ_INT(kly_runtime_physics_stats(b).unrestored, 0);
+        KlyWorld *bw = NULL;
+        KlyBodyId bb = KLY_BODY_NONE;
+        KLY_EXPECT(kly_portal_ghost(kly_runtime_portals(b), rf_by_guid(b, GHOST_CRATE_GUID), &bw, &bb));
+        KLY_EXPECT(bw == kly_runtime_world(b, "Outdoors") && bb == gb);
+        char what[64];
+        snprintf(what, sizeof what, "fresh runtime, %u workers", workers[k] == KLY_RUNTIME_NO_THREADS ? 0 : workers[k]);
+        KLY_EXPECT_EQ_INT(ghost_compare(b, expect, what), 0);
+        kly_runtime_destroy(b);
+    }
+    for (int i = 0; i < GHOST_TICKS; ++i) kly_digest_free(&expect[i]);
     kly_bin_free(&save);
 }
 

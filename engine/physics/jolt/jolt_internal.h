@@ -243,6 +243,12 @@ void restore_discard(KlyPhysicsWorld *w);
 // Characters (jolt_character.cpp).
 void characters_update(KlyPhysicsWorld *w, float dt);
 void character_rebase(KlyCharacter *ch, JPH::Vec3Arg offset);
+// Fills what Jolt's saved state leaves out of a character's contacts (the
+// other side's user data, material and character) from the world as it is.
+void character_refresh_contacts(KlyPhysicsWorld *w, KlyCharacter *ch);
+// Contacts with `body` (or, with an invalid body, with `character`) take
+// the new user data.
+void characters_user_data_changed(KlyPhysicsWorld *w, JPH::BodyID body, JPH::CharacterID character, uint64_t user_data);
 
 // The broadphase behind the world's query interface (the system owns it).
 inline JPH::BroadPhase &broadphase_of(KlyPhysicsWorld *w) {

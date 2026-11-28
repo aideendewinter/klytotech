@@ -175,6 +175,11 @@ void kly_stream_set_portal_zones(KlyStreamer *s, const KlyZoneKey *zones, uint32
     for (uint32_t i = 0; i < count; ++i) kly_vec_push(&s->portal_zones, zones[i]);
 }
 
+uint32_t kly_stream_portal_zones(const KlyStreamer *s, KlyZoneKey *out, uint32_t cap) {
+    for (uint32_t i = 0; i < s->portal_zones.len && i < cap; ++i) out[i] = s->portal_zones.data[i];
+    return s->portal_zones.len;
+}
+
 /* ---- hints ---- */
 
 static int64_t hint_sub(const KlyStreamer *s, float deadline_s, KlyHintPriority prio) {

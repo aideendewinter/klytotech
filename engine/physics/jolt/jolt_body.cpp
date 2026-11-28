@@ -261,6 +261,12 @@ extern "C" void kly_physics_body_set_user_data(KlyPhysicsWorld *w, KlyBodyId b, 
     uint32_t idx = id.GetIndex();
     uint64_t key = idx < w->key_by_index.size() && w->id_by_index[idx] == id.GetIndexAndSequenceNumber() ? w->key_by_index[idx] : 0;
     world_note_body(w, id, u, key);
+    characters_user_data_changed(w, id, JPH::CharacterID(), u);
+}
+extern "C" uint64_t kly_physics_body_key(const KlyPhysicsWorld *w, KlyBodyId b) {
+    JPH::BodyID id = to_jph_id(b);
+    uint32_t idx = id.GetIndex();
+    return idx < w->key_by_index.size() && w->id_by_index[idx] == id.GetIndexAndSequenceNumber() ? w->key_by_index[idx] : 0;
 }
 extern "C" const KlyShape *kly_physics_body_shape(const KlyPhysicsWorld *w, KlyBodyId b) {
     JPH::RefConst<JPH::Shape> s = BI(w).GetShape(to_jph_id(b));

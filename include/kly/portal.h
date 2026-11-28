@@ -310,6 +310,44 @@ bool kly_portal_ghost_view(const KlyPortalSystem *sys, KlyEntity e, KlyPortalGho
  * their worlds). */
 void kly_portal_ghosts_clear(KlyPortalSystem *sys);
 
+/* Saves. A ghost body's key (KlyBodyDesc.key) is its traveller's body key
+ * combined with the entrance portal's GUID, so the exit world's saved
+ * physics state names it; what the portal system knows of each ghost is a
+ * record, saved by the caller (the runtime's chunk). Records come in ghost
+ * order (the order ghosts go when several stop straddling at once), only
+ * for travellers with a GUID and a keyed body. */
+typedef struct KlyPortalGhostRecord {
+    uint64_t entity_guid;     /* the traveller */
+    uint64_t portal;          /* entrance portal GUID */
+    KlyWorld *world;          /* exit world: its physics holds the ghost body */
+    uint32_t saved_layer;     /* the traveller's body layer before it started passing */
+    KlyZoneRef exit_zone;     /* drawing (kly_portal_ghost_view) */
+    KlyPortalXf xf;
+    KlyVec4 plane;
+} KlyPortalGhostRecord;
+uint32_t kly_portal_ghost_records(const KlyPortalSystem *sys, KlyPortalGhostRecord *out, uint32_t cap);
+/* A load restoring the exit worlds' physics states, once the travellers'
+ * bodies are made again and before the restores finish: makes each saved
+ * ghost again (it takes its saved id; the finish gives it its state), so
+ * the next portal step moves it on exactly as the run that saved would
+ * have. Ghosts whose traveller, body or exit world isn't there, or whose
+ * world doesn't expect them, are left to that step (made fresh). Existing
+ * ghosts are dropped first. Returns how many were made. */
+uint32_t kly_portal_ghosts_restore(KlyPortalSystem *sys, const KlyPortalGhostRecord *records, uint32_t count);
+/* Each portal's frame at the last step (what the next step sweeps a moving
+ * portal from), in its zone of then: saved with the game, so a load (fresh,
+ * or over a running game whose portals were elsewhere) sweeps from the
+ * same frames. kly_portal_restore_prev_frames replaces what the next step
+ * carries over: portals not listed start without a previous frame. */
+typedef struct KlyPortalPrevFrame {
+    uint64_t portal;
+    KlyWorld *world;
+    KlyIVec3 anchor;          /* its zone's anchor */
+    KlyPortalFrame frame;
+} KlyPortalPrevFrame;
+uint32_t kly_portal_prev_frames(const KlyPortalSystem *sys, KlyPortalPrevFrame *out, uint32_t cap);
+void kly_portal_restore_prev_frames(KlyPortalSystem *sys, const KlyPortalPrevFrame *frames, uint32_t count);
+
 KLY_EXTERN_C_END
 
 #endif
