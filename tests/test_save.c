@@ -151,11 +151,164 @@ KLY_TEST(save_untouched_zone_stores_nothing) {
     KLY_EXPECT(i.loaded);
     KLY_EXPECT_EQ_INT(i.deltas + i.spawns + i.tombstones, 0);
     KLY_EXPECT_EQ_INT(i.bytes, 0);
-    /* Static (None) entities never produce records, even when changed. */
+    /* Static (None) authored entities store nothing until they change, and
+     * nothing again once changed back. */
     crate(ecs, ZA + 5)->hp = 0;
+    KLY_EXPECT_EQ_INT(info(s, ZA).deltas, 1);
+    KLY_EXPECT_EQ_INT(info(s, ZA).fields, 1);
+    crate(ecs, ZA + 5)->hp = 1;
+    KLY_EXPECT_EQ_INT(info(s, ZA).bytes, 0);
+    /* Static entities made at run time are never saved. */
+    KlyEntity fx = kly_entity_new(ecs);
+    kly_entity_set_guid(ecs, fx, kly_guid_next(ecs));
+    kly_add_id(ecs, fx, kly_pair(KLY_ID(InZone), by_guid(ecs, ZA)));
+    kly_set(ecs, fx, Crate, { .hp = 3 });
     KLY_EXPECT_EQ_INT(info(s, ZA).bytes, 0);
     kly_save_destroy(s);
     kly_ecs_destroy(ecs);
+}
+
+/* ---- run-time changes to authored entities ---- */
+
+KLY_TAG(Likes)
+KLY_TAG_IMPL(Likes)
+
+/* Extra static entities (no profile) of a zone, beside instantiate()'s. */
+static uint64_t static_guid(uint64_t zone, int i) { return zone + 0x100 + (uint64_t)i; }
+
+static KlyEntity load_zone_with_statics(KlyEcs *ecs, KlySave *s, uint64_t key) {
+    KlyEntity z = instantiate(ecs, key, true);
+    for (int i = 0; i < 6; ++i) {
+        KlyEntity e = authored(ecs, z, static_guid(key, i), KLY_SAVE_NONE);
+        kly_set(ecs, e, Crate, { .hp = 10, .count = i, .label = "pillar" });
+        if (i == 2) kly_set(ecs, e, Door, { true, 1 });
+        if (i == 3) kly_set(ecs, e, Health, { 5, 5 });
+    }
+    KLY_CHECK(kly_save_zone_loaded(s, key));
+    return z;
+}
+
+static int cmp_u64_test(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* Every entity with a GUID except zone entities, by content: what a game
+ * would digest. */
+static uint64_t world_digest(KlyEcs *ecs, KlySave *s) {
+    KlyVec(uint64_t) v = { 0 };
+    uint32_t live = kly_entity_count(ecs), seen = 0;
+    for (uint32_t idx = 1; seen < live && idx < (1u << 20); ++idx) {
+        KlyEntity e = kly_entity_from_index(ecs, idx);
+        if (!e) continue;
+        seen++;
+        uint64_t g = kly_entity_guid(ecs, e);
+        if (!g || g == ZA || g == ZB || g == ZC) continue;
+        kly_vec_push(&v, kly_hash_combine(g, kly_save_entity_hash(s, e)));
+    }
+    qsort(v.data, v.len, sizeof(uint64_t), cmp_u64_test);
+    uint64_t h = kly_hash_bytes(v.data, v.len * sizeof(uint64_t), v.len);
+    kly_vec_free(&v);
+    return h;
+}
+
+/* Changes game code makes to authored entities of zones A and B, zone-local
+ * (crates, the door) and static (rock, pillars) alike. */
+static void change_authored(KlyEcs *ecs) {
+    /* a component added */
+    kly_set(ecs, by_guid(ecs, crate_guid(ZA, 1)), Health, { 1, 2 });
+    kly_set(ecs, by_guid(ecs, static_guid(ZA, 0)), Health, { 3, 4 });
+    kly_add(ecs, by_guid(ecs, static_guid(ZA, 1)), Burning);
+    /* an authored component removed */
+    kly_remove(ecs, by_guid(ecs, ZA + 4), Door);
+    kly_remove(ecs, by_guid(ecs, static_guid(ZA, 2)), Door);
+    kly_remove(ecs, by_guid(ecs, static_guid(ZB, 1)), Crate);
+    /* fields changed */
+    crate(ecs, crate_guid(ZA, 2))->hp = 7;
+    crate(ecs, ZA + 5)->hp = 0;
+    kly_get_mut(ecs, by_guid(ecs, static_guid(ZA, 3)), Health)->current = 0.5f;
+    crate(ecs, static_guid(ZA, 4))->owner = by_guid(ecs, crate_guid(ZB, 2)); /* across zones */
+    /* authored entities deleted */
+    kly_entity_delete(ecs, by_guid(ecs, crate_guid(ZA, 3)));
+    kly_entity_delete(ecs, by_guid(ecs, static_guid(ZA, 5)));
+    kly_entity_delete(ecs, by_guid(ecs, static_guid(ZB, 5)));
+    /* relations added: within a zone, from static to zone-local, across zones */
+    kly_add_id(ecs, by_guid(ecs, crate_guid(ZA, 2)), kly_pair(KLY_ID(Likes), by_guid(ecs, ZA + 4)));
+    kly_add_id(ecs, by_guid(ecs, static_guid(ZA, 3)), kly_pair(KLY_ID(Likes), by_guid(ecs, crate_guid(ZA, 1))));
+    kly_add_id(ecs, by_guid(ecs, static_guid(ZA, 1)), kly_pair(KLY_ID(Likes), by_guid(ecs, crate_guid(ZB, 1))));
+}
+
+static void change_checks(KlyEcs *ecs) {
+    KLY_EXPECT(kly_has(ecs, by_guid(ecs, crate_guid(ZA, 1)), Health));
+    KLY_EXPECT(kly_has(ecs, by_guid(ecs, static_guid(ZA, 0)), Health));
+    KLY_EXPECT(kly_has(ecs, by_guid(ecs, static_guid(ZA, 1)), Burning));
+    KLY_EXPECT(!kly_has(ecs, by_guid(ecs, ZA + 4), Door));
+    KLY_EXPECT(!kly_has(ecs, by_guid(ecs, static_guid(ZA, 2)), Door));
+    KLY_EXPECT(!kly_has(ecs, by_guid(ecs, static_guid(ZB, 1)), Crate));
+    KLY_EXPECT_NEAR(crate(ecs, ZA + 5)->hp, 0, 0);
+    KLY_EXPECT_NEAR(kly_get(ecs, by_guid(ecs, static_guid(ZA, 3)), Health)->current, 0.5f, 0);
+    KLY_EXPECT(!by_guid(ecs, crate_guid(ZA, 3)) && !by_guid(ecs, static_guid(ZA, 5)) &&
+               !by_guid(ecs, static_guid(ZB, 5)));
+    KLY_EXPECT(kly_has_id(ecs, by_guid(ecs, static_guid(ZA, 3)), kly_pair(KLY_ID(Likes), by_guid(ecs, crate_guid(ZA, 1)))));
+}
+
+/* Each change comes back through a zone's unload and reload, and through a
+ * save loaded into a fresh world (zones loading in either order), with the
+ * same digest as the world that kept running. */
+KLY_TEST(save_runtime_changes_to_authored_entities_round_trip) {
+    for (int order = 0; order < 2; ++order) {
+        KlyEcs *ecs = make_ecs();
+        kly_register(ecs, Likes);
+        KlySave *s = make_save(ecs);
+        load_zone_with_statics(ecs, s, ZA);
+        load_zone_with_statics(ecs, s, ZB);
+        uint64_t untouched = world_digest(ecs, s);
+        KLY_EXPECT_EQ_INT(info(s, ZA).bytes, 0);
+        KLY_EXPECT_EQ_INT(info(s, ZB).bytes, 0);
+        change_authored(ecs);
+        change_checks(ecs);
+        uint64_t want = world_digest(ecs, s);
+        KLY_EXPECT(want != untouched);
+        KlySaveZoneInfo ia = info(s, ZA);
+        KLY_EXPECT_EQ_INT(ia.tombstones, 2);
+        KLY_EXPECT_EQ_INT(ia.spawns, 0);
+        KlyBinWriter w = { 0 };
+        kly_save_write_mem(s, &w);
+        /* the world that keeps running, through zone A's unload and reload
+         * (its references into B, which stays, come back) */
+        unload_zone(ecs, s, ZA);
+        load_zone_with_statics(ecs, s, ZA);
+        KLY_EXPECT_EQ_INT(kly_save_unresolved_count(s), 0);
+        change_checks(ecs);
+        KLY_EXPECT_EQ_U64(world_digest(ecs, s), want);
+        /* a fresh world */
+        KlyEcs *ecs2 = make_ecs();
+        kly_register(ecs2, Likes);
+        KlySave *s2 = make_save(ecs2);
+        KlySaveReport rep = { 0 };
+        KLY_REQUIRE(kly_save_read_mem(s2, w.bytes.data, w.bytes.len, &rep));
+        KLY_EXPECT_EQ_INT(rep.warning_count, 0);
+        kly_save_report_free(&rep);
+        uint64_t first = order ? ZB : ZA, second = order ? ZA : ZB;
+        load_zone_with_statics(ecs2, s2, first);
+        KLY_EXPECT_EQ_INT(kly_save_unresolved_count(s2), order ? 0 : 2); /* A's references into B */
+        load_zone_with_statics(ecs2, s2, second);
+        KLY_EXPECT_EQ_INT(kly_save_unresolved_count(s2), 0);
+        change_checks(ecs2);
+        KLY_EXPECT_EQ_U64(world_digest(ecs2, s2), want);
+        /* loading the save over the world that changed further reverts it */
+        kly_set(ecs2, by_guid(ecs2, static_guid(ZA, 4)), Health, { 9, 9 });
+        kly_entity_delete(ecs2, by_guid(ecs2, static_guid(ZB, 4)));
+        kly_remove(ecs2, by_guid(ecs2, static_guid(ZA, 0)), Health);
+        KLY_REQUIRE(kly_save_read_mem(s2, w.bytes.data, w.bytes.len, NULL));
+        change_checks(ecs2);
+        KLY_EXPECT_EQ_U64(world_digest(ecs2, s2), want);
+        kly_bin_free(&w);
+        kly_save_destroy(s2);
+        kly_ecs_destroy(ecs2);
+        kly_save_destroy(s);
+        kly_ecs_destroy(ecs);
+    }
 }
 
 KLY_TEST(save_delta_is_field_level_and_minimal) {

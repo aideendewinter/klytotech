@@ -3,7 +3,11 @@
  * Every entity has a save profile (the SaveProfile component; absent = None)
  * that decides what a save stores about it:
  *
- *   None       nothing; rebuilt from the zone file or its generator
+ *   None       nothing while untouched (rebuilt from the zone file or its
+ *              generator); an authored one that game code changes (a
+ *              component added or removed, a field set, a relation, the
+ *              entity destroyed) is saved like a ZoneLocal one; entities
+ *              made at run time without a profile are never saved
  *   ZoneLocal  field-level deltas from the zone's baseline, tombstones for
  *              destroyed authored entities, full records for runtime spawns;
  *              stored in that zone's chunk
@@ -132,7 +136,8 @@ void kly_save_unregister_chunk(KlySave *save, uint32_t id);
 /* ---- zone lifecycle (called by streaming) ---- */
 
 /* Baseline capture alone: records the current state of the zone's
- * zone-local entities as the reference for deltas. kly_save_zone_loaded
+ * zone-local and static (no profile, with a GUID) entities as the
+ * reference for deltas. kly_save_zone_loaded
  * calls it; use it directly for zones that have no saved chunk to apply. */
 void kly_save_capture_baseline(KlySave *save, uint64_t zone_key);
 /* Baseline capture, then apply the zone's chunk and materialize its offline
@@ -158,6 +163,14 @@ bool kly_save_zone_info(KlySave *save, uint64_t zone_key, KlySaveZoneInfo *out);
 uint32_t kly_save_zones(const KlySave *save, uint64_t *keys, uint32_t cap);
 /* Global entities currently parked (their zone is unloaded). */
 uint32_t kly_save_offline_global_count(const KlySave *save);
+/* Saved references (relation targets, entity fields) to entities that
+ * weren't loaded when their record was applied, usually of a zone that
+ * loads right after: retried each time a zone loads, applied once their
+ * entity is there. The runtime drops those still unresolved after each
+ * residency pass (a tick's, a settle's), so a reference never lands ticks
+ * after its record was applied. */
+void kly_save_drop_unresolved(KlySave *save);
+uint32_t kly_save_unresolved_count(const KlySave *save);
 
 /* ---- files ---- */
 

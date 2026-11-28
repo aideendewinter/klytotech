@@ -196,8 +196,9 @@ KLY_TEST(runtime_zone_reload_keeps_an_entity_that_walked_out) {
 
 /* A static mesh hidden when its zone unloads stays out of the zone's HLODs
  * (they bake from its file, where nothing says it is hidden): the runtime
- * keeps it per zone, and the save carries it to a fresh runtime. Showing
- * it again and unloading drops it. */
+ * keeps it per zone, and the save carries it to a fresh runtime. The
+ * floor's run-time components come back with the zone (the save's delta of
+ * a static entity). Showing it again and unloading drops it. */
 KLY_TEST(runtime_keeps_hidden_static_meshes_out_of_unloaded_zones_hlods) {
     char root[512];
     KlyRuntime *rt = line_rt("hidden-hlod", root, sizeof root, 2);
@@ -222,8 +223,10 @@ KLY_TEST(runtime_keeps_hidden_static_meshes_out_of_unloaded_zones_hlods) {
     KLY_REQUIRE(zone_instantiated(rt, 0));
     KlyEntity f = rf_by_guid(rt, rf_floor_guid(0));
     KLY_REQUIRE(f != 0);
-    kly_set(ecs, f, KlyStaticMesh, { .asset = 0x4b1du, .mesh = 0 });
-    kly_set(ecs, f, KlyVisibility, { .visible = true });
+    KLY_EXPECT(kly_has(ecs, f, KlyStaticMesh));
+    KlyVisibility *vis = kly_get_mut(ecs, f, KlyVisibility);
+    KLY_REQUIRE(vis && !vis->visible); /* the zone's save delta brought it back hidden */
+    vis->visible = true;
     walk_to_zone(rt, 2);
     KLY_REQUIRE(!zone_instantiated(rt, 0));
     KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).hlod_hidden_statics, 0);
@@ -234,8 +237,119 @@ KLY_TEST(runtime_keeps_hidden_static_meshes_out_of_unloaded_zones_hlods) {
     KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt2).hlod_hidden_statics, 0);
     KLY_REQUIRE(kly_runtime_load_mem(rt2, w.bytes.data, w.bytes.len, NULL));
     KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt2).hlod_hidden_statics, 1); /* the far zone still leaves it out */
+    walk_to_zone(rt2, 0);
+    KLY_REQUIRE(zone_instantiated(rt2, 0));
+    const KlyVisibility *v2 = kly_get(kly_runtime_ecs(rt2), rf_by_guid(rt2, rf_floor_guid(0)), KlyVisibility);
+    KLY_EXPECT(v2 && !v2->visible); /* and the loaded save's */
     kly_runtime_destroy(rt2);
     kly_bin_free(&w);
+}
+
+KLY_TAG(Likes)
+KLY_TAG_IMPL(Likes)
+
+static void likes_register(KlyRuntime *rt) {
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyId id = kly_component_lookup(ecs, "Likes");
+    Likes__kly_type = id ? (KlyTypeId)id : (KlyTypeId)kly_component_register(ecs, &(KlyComponentDesc){ .type = Likes__kly_desc() });
+}
+
+/* Run-time changes to authored entities of zones 0 and 1, static (floors)
+ * and zone-local (crates) alike: a component added, an authored one
+ * removed, a field changed, an entity deleted, relations added (one into
+ * the other zone). */
+static void change_authored_entities(KlyRuntime *rt) {
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity f0 = rf_by_guid(rt, rf_floor_guid(0)), f1 = rf_by_guid(rt, rf_floor_guid(1));
+    KlyEntity c0 = rf_by_guid(rt, rf_crate_guid(0)), c1 = rf_by_guid(rt, rf_crate_guid(1));
+    KLY_REQUIRE(f0 && f1 && c0 && c1);
+    kly_set(ecs, f0, KlyVisibility, { .visible = false });
+    kly_set(ecs, c0, KlyVisibility, { .visible = false });
+    kly_remove(ecs, f1, KlyCollider);
+    kly_get_mut(ecs, c0, KlyRigidBody)->friction = 0.9f;
+    kly_get_mut(ecs, f0, KlyRigidBody)->friction = 0.25f;
+    kly_entity_delete(ecs, c1); /* nothing falls through floor 1 */
+    kly_add_id(ecs, f0, kly_pair(KLY_ID(Likes), c0));
+    kly_add_id(ecs, c0, kly_pair(KLY_ID(Likes), f1));
+}
+
+static void check_authored_changes(KlyRuntime *rt) {
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity f0 = rf_by_guid(rt, rf_floor_guid(0)), f1 = rf_by_guid(rt, rf_floor_guid(1));
+    KlyEntity c0 = rf_by_guid(rt, rf_crate_guid(0));
+    KLY_REQUIRE(f0 && f1 && c0);
+    const KlyVisibility *v = kly_get(ecs, f0, KlyVisibility);
+    KLY_EXPECT(v && !v->visible);
+    KLY_EXPECT(kly_has(ecs, c0, KlyVisibility));
+    KLY_EXPECT(!kly_has(ecs, f1, KlyCollider));
+    KLY_EXPECT_NEAR(kly_get(ecs, c0, KlyRigidBody)->friction, 0.9f, 0);
+    KLY_EXPECT_NEAR(kly_get(ecs, f0, KlyRigidBody)->friction, 0.25f, 0);
+    KLY_EXPECT(rf_by_guid(rt, rf_crate_guid(1)) == 0);
+    KLY_EXPECT(kly_has_id(ecs, f0, kly_pair(KLY_ID(Likes), c0)));
+    KLY_EXPECT(kly_has_id(ecs, c0, kly_pair(KLY_ID(Likes), f1)));
+}
+
+/* Those changes come back through a save loaded into a fresh runtime, which
+ * then continues with the same digests as the runtime that saved, and
+ * through zone 0's unload and reload. */
+KLY_TEST(runtime_changes_to_authored_entities_survive_saves_and_reloads) {
+    char root[512];
+    KlyRuntime *a = line_rt("authored-changes", root, sizeof root, 2);
+    KLY_REQUIRE(a != NULL);
+    likes_register(a);
+    KLY_REQUIRE(kly_runtime_new_game(a));
+    kly_runtime_run_ticks(a, 10);
+    KLY_REQUIRE(zone_instantiated(a, 0) && zone_instantiated(a, 1));
+    change_authored_entities(a);
+    /* Saved once the crate (woken by the floor's new body) sleeps again: a
+     * save doesn't carry the contacts of awake bodies (known issues). */
+    KlyEcs *ea = kly_runtime_ecs(a);
+    kly_runtime_run_ticks(a, 2);
+    for (int i = 0; i < 600 && !kly_get(ea, rf_by_guid(a, rf_crate_guid(0)), KlyRigidBody)->asleep; ++i)
+        kly_runtime_tick(a);
+    KLY_EXPECT(kly_get(ea, rf_by_guid(a, rf_crate_guid(0)), KlyRigidBody)->asleep);
+    check_authored_changes(a);
+    KlyBinWriter save = { 0 };
+    kly_runtime_save_mem(a, &save);
+    enum { N = 60 };
+    static KlyStateDigest expect[N];
+    memset(expect, 0, sizeof expect);
+    for (int i = 0; i < N; ++i) {
+        kly_runtime_tick(a);
+        kly_runtime_digest(a, KLY_DIGEST_PORTABLE, &expect[i]);
+    }
+    kly_runtime_destroy(a); /* one runtime at a time (physics) */
+
+    KlyRuntime *b = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "" });
+    KLY_REQUIRE(b != NULL);
+    likes_register(b);
+    KLY_REQUIRE(kly_runtime_load_mem(b, save.bytes.data, save.bytes.len, NULL));
+    KLY_EXPECT_EQ_INT(kly_save_unresolved_count(kly_runtime_save_state(b)), 0);
+    check_authored_changes(b);
+    KlyStateDigest got = { 0 };
+    int mismatches = 0;
+    for (int i = 0; i < N; ++i) {
+        kly_runtime_tick(b);
+        kly_runtime_digest(b, KLY_DIGEST_PORTABLE, &got);
+        if (got.hash != expect[i].hash && mismatches++ == 0) {
+            KlyDigestCell x, y;
+            if (kly_digest_first_diff(&expect[i], &got, &x, &y))
+                fprintf(stderr, "    tick %llu: %s of %016llx differs\n", (unsigned long long)got.tick, x.name,
+                        (unsigned long long)x.guid);
+        }
+    }
+    KLY_EXPECT_EQ_INT(mismatches, 0);
+    /* zone 0 unloads and loads again: the same changes */
+    kly_get_mut(kly_runtime_ecs(b), rf_by_guid(b, KLY_RUNTIME_PLAYER_GUID), KlyPlayer)->speed = 64.0f;
+    walk_to_zone(b, 3);
+    KLY_REQUIRE(!zone_instantiated(b, 0));
+    walk_to_zone(b, 0);
+    KLY_REQUIRE(zone_instantiated(b, 0) && zone_instantiated(b, 1));
+    check_authored_changes(b);
+    for (int i = 0; i < N; ++i) kly_digest_free(&expect[i]);
+    kly_digest_free(&got);
+    kly_bin_free(&save);
+    kly_runtime_destroy(b);
 }
 
 /* A dynamic entity heading into a zone that is not resident stays with the

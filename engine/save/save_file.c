@@ -237,7 +237,7 @@ static bool validate_payload(Loader *L, const FileChunk *c, bool global) {
  * recreates every saved entity at its old handle (save_new_entity). */
 static void drop_moved_entities(KlySave *s) {
     EntityVec ents = { 0 };
-    save_gather_profiled(s, &ents);
+    save_gather_saved(s, &ents);
     for (uint32_t i = 0; i < ents.len; ++i) {
         KlyEntity e = ents.data[i];
         if (!kly_entity_alive(s->ecs, e)) continue;
@@ -361,7 +361,7 @@ static bool load(Loader *L, const uint8_t *data, size_t size) {
     if (has_undo) {
         kly_save_write_mem(s, &undo);
         EntityVec before = { 0 };
-        save_gather_profiled(s, &before);
+        save_gather_saved(s, &before);
         for (uint32_t i = 0; i < before.len; ++i) {
             uint64_t g = kly_entity_guid(s->ecs, before.data[i]);
             if (g) kly_map_set(&handles, g, before.data[i]);
@@ -377,6 +377,7 @@ static bool load(Loader *L, const uint8_t *data, size_t size) {
     for (uint32_t i = 0; i < gl.tombs.len; ++i) kly_map_set(&file_globals, gl.tombs.data[i], 1);
     for (uint32_t i = 0; i < gl.recs.len; ++i) kly_map_set(&file_globals, gl.recs.data[i].guid, 1);
 
+    kly_save_drop_unresolved(s); /* the state they belong to is replaced */
     save_revert_loaded_zones(s);
     /* Live global entities are replaced by the file's, except authored ones
      * of loaded zones the file never heard of. */
@@ -426,6 +427,7 @@ static bool load(Loader *L, const uint8_t *data, size_t size) {
     kly_vec_free(&rng_states);
 
     save_materialize_and_apply(s, 0, true, NULL); /* every loaded zone, plus their globals */
+    save_retry_pending(s);
 
     for (uint32_t i = 0; i < s->unknown.len; ++i) kly_vec_free(&s->unknown.data[i].bytes);
     kly_vec_clear(&s->unknown);

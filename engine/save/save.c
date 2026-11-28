@@ -87,6 +87,8 @@ void kly_save_destroy(KlySave *s) {
     kly_map_free(&s->restore_handles);
     kly_map_free(&s->restore_index);
     kly_map_free(&s->excluded);
+    kly_save_drop_unresolved(s);
+    kly_vec_free(&s->pending);
     for (uint32_t i = 0; i < s->rngs.len; ++i) kly_free(s->rngs.data[i].name);
     kly_vec_free(&s->rngs);
     for (uint32_t i = 0; i < s->pending_rngs.len; ++i) kly_free(s->pending_rngs.data[i].name);
@@ -192,6 +194,24 @@ void save_gather_profiled(KlySave *s, EntityVec *out) {
     KlyIter it = kly_query_iter(s->ecs, s->profile_query);
     while (kly_query_next(&it))
         for (uint32_t i = 0; i < it.count; ++i) kly_vec_push(out, it.entities[i]);
+}
+
+void save_gather_saved(KlySave *s, EntityVec *out) {
+    save_gather_profiled(s, out);
+    /* Static content of loaded zones has baselines too (no profile). */
+    EntityVec ents = { 0 };
+    for (uint32_t zi = 0; zi < s->zones.len; ++zi) {
+        SaveZone *z = s->zones.data[zi];
+        if (!z->loaded) continue;
+        kly_vec_clear(&ents);
+        save_gather_zone(s, kly_entity_by_guid(s->ecs, z->key), &ents);
+        for (uint32_t i = 0; i < ents.len; ++i) {
+            KlyEntity e = ents.data[i];
+            uint64_t g = kly_entity_guid(s->ecs, e);
+            if (g && !kly_has_id(s->ecs, e, s->profile_id) && kly_map_has(&z->base_index, g)) kly_vec_push(out, e);
+        }
+    }
+    kly_vec_free(&ents);
 }
 
 bool save_is_global(const KlySave *s, KlyEntity e) {
@@ -359,7 +379,7 @@ void save_zone_snapshot(KlySave *s, SaveZone *z, KlyBinWriter *w, KlySaveZoneInf
             continue;
         }
         if (rec) kly_map_set(&saved, g, e);
-        if (g) kly_map_set(&local, g, e);
+        if (g && (rec || !kly_map_has(&local, g))) kly_map_set(&local, g, e); /* a saved one names the GUID */
     }
     kly_map_free(&saved);
     SavePayload prior;
@@ -369,17 +389,28 @@ void save_zone_snapshot(KlySave *s, SaveZone *z, KlyBinWriter *w, KlySaveZoneInf
         if (!kly_map_has(&local, z->base.data[i].guid)) kly_vec_push(&tombs, z->base.data[i].guid);
     for (uint32_t i = 0; i < prior.tombs.len; ++i)
         if (!kly_map_has(&z->base_index, prior.tombs.data[i])) kly_vec_push(&tombs, prior.tombs.data[i]);
-    KlyBinWriter rw = { 0 };
+    KlyBinWriter rw = { 0 }, full = { 0 };
     StagedVec recs = { 0 };
     for (uint32_t i = 0; i < ents.len; ++i) {
         KlyEntity e = ents.data[i];
-        if (!is_saved_local(s, e)) continue;
+        bool agent;
+        KlySaveProfileKind kind = save_entity_profile(s, e, &agent);
+        if (agent || kind == KLY_SAVE_GLOBAL) continue;
         uint64_t g = kly_entity_guid(s->ecs, e);
         uint64_t bi;
+        bool authored = g && kly_map_get(&z->base_index, g, &bi);
+        if (kind != KLY_SAVE_ZONE_LOCAL && (!authored || kly_map_get_or(&local, g, 0) != e))
+            continue; /* static content made at run time isn't saved */
         Staged st = { .guid = g, .off = rw.bytes.len };
-        if (kly_map_get(&z->base_index, g, &bi)) {
+        if (authored) {
+            /* Zone-local or static, whatever its profile is now: a delta
+             * when its record differs from the baseline's. */
             const SaveBase *b = &z->base.data[bi];
-            if (!save_write_delta(s, e, z->base_bytes.bytes.data + b->off, b->len, &rw, &inf.fields)) continue;
+            const uint8_t *base = z->base_bytes.bytes.data + b->off;
+            kly_vec_clear(&full.bytes);
+            save_write_full(s, e, &full);
+            if (full.bytes.len == b->len && memcmp(full.bytes.data, base, b->len) == 0) continue;
+            if (!save_write_delta(s, e, base, b->len, &rw, &inf.fields)) continue;
             inf.deltas++;
         } else {
             save_write_full(s, e, &rw);
@@ -404,6 +435,7 @@ void save_zone_snapshot(KlySave *s, SaveZone *z, KlyBinWriter *w, KlySaveZoneInf
     kly_vec_free(&tombs);
     kly_vec_free(&recs);
     kly_bin_free(&rw);
+    kly_bin_free(&full);
     save_payload_free(&prior);
     kly_map_free(&local);
     kly_vec_free(&ents);
@@ -545,8 +577,13 @@ static bool capture(KlySave *s, uint64_t zone_key) {
         KlyEntity e = ents.data[i];
         bool agent;
         KlySaveProfileKind kind = save_entity_profile(s, e, &agent);
-        if (agent || kind == KLY_SAVE_NONE) continue;
-        uint64_t g = save_ensure_guid(s, e);
+        if (agent) continue;
+        /* Static content (no profile) has a baseline too, so what game code
+         * does to it (a component added or removed, a field changed, the
+         * entity deleted) is saved as a delta like a zone-local entity's;
+         * untouched, it stores nothing. Without a GUID it can't be named. */
+        uint64_t g = kind == KLY_SAVE_NONE ? kly_entity_guid(s->ecs, e) : save_ensure_guid(s, e);
+        if (!g) continue;
         if (kind == KLY_SAVE_GLOBAL) {
             kly_map_set(&z->authored_globals, g, 1);
             continue;
@@ -557,10 +594,12 @@ static bool capture(KlySave *s, uint64_t zone_key) {
             continue;
         }
         uint64_t prev;
-        if (kly_map_get(&s->live_guid, g, &prev) && prev != e && kly_entity_alive(s->ecs, prev) &&
-            kly_entity_guid(s->ecs, prev) == g)
-            kly_map_set(&z->displaced, g, prev);
-        kly_map_set(&s->live_guid, g, e);
+        if (kind == KLY_SAVE_ZONE_LOCAL) {
+            if (kly_map_get(&s->live_guid, g, &prev) && prev != e && kly_entity_alive(s->ecs, prev) &&
+                kly_entity_guid(s->ecs, prev) == g)
+                kly_map_set(&z->displaced, g, prev);
+            kly_map_set(&s->live_guid, g, e);
+        }
         SaveBase b = { .guid = g, .off = z->base_bytes.bytes.len };
         save_write_full(s, e, &z->base_bytes);
         b.len = z->base_bytes.bytes.len - b.off;
@@ -698,12 +737,14 @@ bool kly_save_zone_loaded(KlySave *s, uint64_t zone_key) {
     SaveZone *z = save_zone_get(s, zone_key, false);
     resolve_authored_globals(s, z);
     save_materialize_and_apply(s, zone_key, false, NULL); /* applies the zone's chunk too */
+    save_retry_pending(s); /* references to this zone of records applied before it */
     return true;
 }
 
 void kly_save_zone_unloading(KlySave *s, uint64_t zone_key) {
     SaveZone *z = save_zone_get(s, zone_key, false);
     if (!z || !z->loaded) return;
+    save_pending_drop_zone(s, zone_key);
     KlyBinWriter w = { 0 };
     save_zone_snapshot(s, z, &w, NULL);
     kly_vec_free(&z->chunk);

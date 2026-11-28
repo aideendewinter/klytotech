@@ -15,7 +15,9 @@ static uint64_t remap_to_guid(void *user, uint64_t e) {
 
 static uint64_t remap_from_guid(void *user, uint64_t guid) {
     KlySave *s = user;
-    return guid ? kly_entity_by_guid(s->ecs, guid) : 0;
+    KlyEntity e = guid ? kly_entity_by_guid(s->ecs, guid) : 0;
+    if (guid && !e) s->unresolved = true; /* not loaded (yet) */
+    return e;
 }
 
 KlySerialCtx save_write_ctx(KlySave *s) {
@@ -278,6 +280,74 @@ static KlyId lookup(KlySave *s, KlyStr name) {
 
 /* ---- applying ---- */
 
+/* One op onto a live entity. Returns false when an entity reference in it
+ * (the relation's target, an entity field) names an entity that isn't
+ * loaded: the op is applied without it. */
+static bool apply_op(KlySave *s, KlyEntity e, const SaveOp *op, const KlySerialCtx *ctx) {
+    KlyEcs *ecs = s->ecs;
+    KlyId comp = lookup(s, op->name);
+    if (!comp) {
+        kly_log_debug("save: unknown component '%.*s' skipped", KLY_STR_ARG(op->name));
+        return true;
+    }
+    const KlyTypeDesc *t = kly_component_type(ecs, comp);
+    s->unresolved = false;
+    switch (op->code) {
+    case OP_SET:
+        if (!t->size) {
+            kly_add_id(ecs, e, comp);
+        } else {
+            void *p = kly_ensure_id(ecs, e, comp);
+            KlyBinReader r = kly_bin_reader(op->val, op->val_len);
+            if (!kly_serial_read_bin(ctx, t->id, p, &r)) kly_log_warn("save: could not read %s", t->name);
+        }
+        break;
+    case OP_TAG: kly_add_id(ecs, e, comp); break;
+    case OP_REMOVE: kly_remove_id(ecs, e, comp); break;
+    case OP_PAIR:
+    case OP_UNPAIR: {
+        KlyEntity target = kly_entity_by_guid(ecs, op->target);
+        if (!target) {
+            /* An unpair needs nothing: without its target there is no pair. */
+            kly_log_debug("save: pair target %llu of %s not loaded", (unsigned long long)op->target, t->name);
+            return op->code == OP_UNPAIR;
+        }
+        KlyId pair = kly_pair(comp, target);
+        if (op->code == OP_UNPAIR) {
+            kly_remove_id(ecs, e, pair);
+            break;
+        }
+        kly_add_id(ecs, e, pair);
+        if (op->has_val && t->size) {
+            void *p = kly_get_mut_id(ecs, e, pair);
+            KlyBinReader r = kly_bin_reader(op->val, op->val_len);
+            if (p && !kly_serial_read_bin(ctx, t->id, p, &r)) kly_log_warn("save: could not read %s", t->name);
+        }
+        break;
+    }
+    default: break;
+    }
+    return !s->unresolved;
+}
+
+/* The op as a record of its own. */
+static void write_one_op(const SaveOp *op, ByteVec *out) {
+    KlyBinWriter w = { 0 };
+    kly_bin_u32(&w, 1);
+    kly_bin_u8(&w, op->code);
+    kly_bin_varu(&w, op->name.len);
+    kly_bin_bytes(&w, op->name.ptr, op->name.len);
+    if (op->code == OP_PAIR || op->code == OP_UNPAIR) kly_bin_u64(&w, op->target);
+    if (op->code == OP_PAIR) kly_bin_u8(&w, op->has_val);
+    if (op->has_val) {
+        kly_bin_u32(&w, op->val_len);
+        kly_bin_bytes(&w, op->val, op->val_len);
+    }
+    out->data = w.bytes.data;
+    out->len = w.bytes.len;
+    out->cap = w.bytes.cap;
+}
+
 void save_ops_apply(KlySave *s, KlyEntity e, const uint8_t *ops, uint32_t len, KlyStrBuf *warnings) {
     SaveOpVec v = { 0 };
     if (!save_ops_parse(ops, len, &v)) {
@@ -285,54 +355,56 @@ void save_ops_apply(KlySave *s, KlyEntity e, const uint8_t *ops, uint32_t len, K
         kly_vec_free(&v);
         return;
     }
-    KlyEcs *ecs = s->ecs;
     KlySerialCtx ctx = save_read_ctx(s, warnings);
+    uint64_t g = kly_entity_guid(s->ecs, e);
     for (uint32_t i = 0; i < v.len; ++i) {
-        const SaveOp *op = &v.data[i];
-        KlyId comp = lookup(s, op->name);
-        if (!comp) {
-            kly_log_debug("save: unknown component '%.*s' skipped", KLY_STR_ARG(op->name));
-            continue;
-        }
-        const KlyTypeDesc *t = kly_component_type(ecs, comp);
-        switch (op->code) {
-        case OP_SET:
-            if (!t->size) {
-                kly_add_id(ecs, e, comp);
-            } else {
-                void *p = kly_ensure_id(ecs, e, comp);
-                KlyBinReader r = kly_bin_reader(op->val, op->val_len);
-                if (!kly_serial_read_bin(&ctx, t->id, p, &r))
-                    kly_log_warn("save: could not read %s", t->name);
-            }
-            break;
-        case OP_TAG: kly_add_id(ecs, e, comp); break;
-        case OP_REMOVE: kly_remove_id(ecs, e, comp); break;
-        case OP_PAIR:
-        case OP_UNPAIR: {
-            KlyEntity target = kly_entity_by_guid(ecs, op->target);
-            if (!target) {
-                kly_log_debug("save: pair target %llu of %s not loaded", (unsigned long long)op->target, t->name);
-                break;
-            }
-            KlyId pair = kly_pair(comp, target);
-            if (op->code == OP_UNPAIR) {
-                kly_remove_id(ecs, e, pair);
-                break;
-            }
-            kly_add_id(ecs, e, pair);
-            if (op->has_val && t->size) {
-                void *p = kly_get_mut_id(ecs, e, pair);
-                KlyBinReader r = kly_bin_reader(op->val, op->val_len);
-                if (p && !kly_serial_read_bin(&ctx, t->id, p, &r)) kly_log_warn("save: could not read %s", t->name);
-            }
-            break;
-        }
-        default: break;
-        }
+        if (apply_op(s, e, &v.data[i], &ctx) || !g || s->retrying) continue;
+        /* Its reference may be to an entity of a zone that loads next:
+         * retried when zones load, until kly_save_drop_unresolved. */
+        SavePending *p = kly_vec_push_zero(&s->pending);
+        p->guid = g;
+        p->zone = save_zone_of(s, e);
+        write_one_op(&v.data[i], &p->op);
     }
     kly_vec_free(&v);
 }
+
+void save_retry_pending(KlySave *s) {
+    if (!s->pending.len) return;
+    KlySerialCtx ctx = save_read_ctx(s, NULL);
+    s->retrying = true;
+    uint32_t out = 0;
+    for (uint32_t i = 0; i < s->pending.len; ++i) {
+        SavePending *p = &s->pending.data[i];
+        KlyEntity e = kly_entity_by_guid(s->ecs, p->guid);
+        SaveOpVec v = { 0 };
+        bool done = !e || !save_ops_parse(p->op.data, p->op.len, &v) || v.len != 1 || apply_op(s, e, &v.data[0], &ctx);
+        kly_vec_free(&v);
+        if (done) kly_vec_free(&p->op);
+        else s->pending.data[out++] = *p;
+    }
+    s->pending.len = out;
+    s->retrying = false;
+}
+
+void save_pending_drop_zone(KlySave *s, uint64_t zone) {
+    uint32_t out = 0;
+    for (uint32_t i = 0; i < s->pending.len; ++i) {
+        if (s->pending.data[i].zone == zone) kly_vec_free(&s->pending.data[i].op);
+        else s->pending.data[out++] = s->pending.data[i];
+    }
+    s->pending.len = out;
+}
+
+void kly_save_drop_unresolved(KlySave *s) {
+    if (!s->pending.len) return;
+    kly_log_debug("save: %u references to entities that didn't load dropped", s->pending.len);
+    for (uint32_t i = 0; i < s->pending.len; ++i) kly_vec_free(&s->pending.data[i].op);
+    kly_vec_clear(&s->pending);
+}
+
+uint32_t kly_save_unresolved_count(const KlySave *s) { return s->pending.len; }
+
 
 void save_strip_to(KlySave *s, KlyEntity e, const uint8_t *ops, uint32_t len) {
     SaveOpVec v = { 0 };
