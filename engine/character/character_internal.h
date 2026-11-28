@@ -199,7 +199,7 @@ void cage_free(CageOut *c);
 /* ---- the base ----------------------------------------------------------------- */
 
 typedef struct CharTarget {
-    char name[40];
+    char name[48];
     int16_t param;    /* SP_* or -1 */
     int8_t side;      /* +1 above the default, -1 below, 0 expression/fixed */
     uint8_t kind;     /* TK_* */

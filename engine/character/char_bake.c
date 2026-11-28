@@ -38,9 +38,10 @@
 
 typedef KlyVec(KlyVec3) V3Vec;
 typedef KlyVec(KlyCharMorph) MorphVec;
-/* A crease vertex on the rest body: where its binding puts it before the
- * push-out (u0), the push's result there (r0: the bake's place) and the
- * points the push searched from (crease_push). */
+/* A crease vertex on the rest body: where the crease push starts (u0:
+ * where its binding puts it before the push-out for the hair cap and
+ * facial hair, the bake's place for garments), the push's result there
+ * (r0) and what it read (crease_push). */
 typedef struct CreaseRest {
     KlyVec3 u0, r0;
     CreasePath path;
@@ -258,13 +259,21 @@ typedef struct MorphCache {
     KlyVec(uint32_t) rfaces; /* every face around the ring, ascending */
     KlyVec(KlyVec3) dnb;    /* normal deltas on the last baked body */
     bool dnb_valid;
-    /* an expression pair's corrective (positions only, pair_flat): the
-     * output vertices it may move, ascending, each with the welded vertex
-     * it is (a body vertex) or UINT32_MAX (a bound part's, moved through
-     * its binding); made once per bind index (plan_key) */
+    /* an expression's or corrective's plan (plan_morph): the output
+     * vertices it may move, ascending, each with the welded vertex of the
+     * ring it is (a body vertex) or UINT32_MAX (a bound part's, moved
+     * through its binding); made once per bind index (plan_key) */
     KlyVec(uint32_t) plan_o, plan_v;
     uint64_t plan_key;
     bool plan_valid;
+    /* a pair corrective's (pair_small) plan of its own, its normal deltas
+     * the template's: per output vertex the support entry its delta is
+     * (UINT32_MAX: none) and its normal delta; sbound: it moves bound part
+     * vertices (then the general plan above is used) */
+    KlyVec(uint32_t) splan_o, splan_src;
+    KlyVec(KlyVec3) splan_dn;
+    uint64_t splan_key;
+    bool splan_valid, sbound;
     /* an expression's or corrective's last output (c_idx, c_pos, c_nrm),
      * with what it read: the scale (c_scale bits), the bind index and
      * bindings (c_bind, c_gen) and the body vertices whose positions it
@@ -300,6 +309,9 @@ static void morph_cache_free(KlyCharBaker *bk) {
         kly_vec_free(&bk->mcache[i].rfaces);
         kly_vec_free(&bk->mcache[i].dnb);
         kly_vec_free(&bk->mcache[i].plan_o);
+        kly_vec_free(&bk->mcache[i].splan_o);
+        kly_vec_free(&bk->mcache[i].splan_src);
+        kly_vec_free(&bk->mcache[i].splan_dn);
         kly_vec_free(&bk->mcache[i].plan_v);
         kly_vec_free(&bk->mcache[i].c_idx);
         kly_vec_free(&bk->mcache[i].c_reads);
@@ -1712,8 +1724,11 @@ static void crease_rest_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t 
         const CharPart *part = &bk->parts.data[ms->part_of[o]];
         const CharBind *bd = &part->bind.data[o - j->part_first[ms->part_of[o]]];
         CreaseRest *cr = &bk->crest.data[i];
-        const CharAttach *at = part_attach(bk, ms->part_of[o]);
-        cr->u0 = at ? attach_eval_point(at, &ps, o - j->part_first[ms->part_of[o]]) : bk->o_pos.data[o];
+        /* the hair cap and facial hair: from where their binding puts them
+         * (crease_correct); garments: from the bake's place */
+        uint32_t pi = ms->part_of[o];
+        bool hair = pi == (uint32_t)bk->follow_part[FOLLOW_HAIR] || pi == (uint32_t)bk->follow_part[FOLLOW_FACIAL];
+        cr->u0 = hair ? attach_eval_point(part_attach(bk, pi), &ps, o - j->part_first[pi]) : bk->o_pos.data[o];
         cr->r0 = crease_push(cd, ms->cg, &ps, bd, part->min_gap * S, cr->u0, &cr->path);
     }
 }
@@ -1762,15 +1777,18 @@ static void support_end(MorphScratch *ms) {
 
 static void crease_correct(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_first);
 
-/* The expression pairs' correctives found by testing every pair
- * (char_expr.c: named with a node separator): small corrections of the
- * positions where two shapes would cross, made without normal deltas. */
-static bool pair_flat(const CharTarget *t) { return t->kind == TK_CORRECTIVE && t->drv_n == 2 && strpbrk(t->name, "*&<>[]=-") != NULL; }
-
 static int cmp_u64(const void *a, const void *b) {
     uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
     return x < y ? -1 : x > y;
 }
+
+/* The expression pairs' correctives found by testing every pair
+ * (char_expr.c: named with a node separator; not the authored
+ * combinations, '+'): small corrections of the positions where two shapes
+ * would cross, with the template's normal deltas (a fraction of a
+ * millimetre's move reshades a body as it does the template; made once,
+ * they read nothing of the body). */
+static bool pair_small(const CharTarget *t) { return t->kind == TK_CORRECTIVE && t->drv_n == 2 && strpbrk(t->name, "*&<>~^") != NULL; }
 
 /* An expression or corrective (not the jaw's, which move the mouth's
  * parts) through its plan: the ring's body vertices take their delta (the
@@ -1779,17 +1797,48 @@ static int cmp_u64(const void *a, const void *b) {
  * in output order. The same bytes as the general path below (which marks
  * exactly these, ascending), without its marking and sorting: the plan
  * stays while the bind index does, so a re-bake only evaluates the
- * deltas. Pair correctives (pair_flat) carry positions only: their ring
- * is the support. */
+ * deltas. Pair correctives carry the template's normal deltas (pair_small). */
 static void plan_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, const uint32_t *part_first, KlyCharMorphKind kind,
                        float weight) {
     const CharBase *b = bk->b;
     MorphCache *mc = &bk->mcache[ms->tindex];
-    bool flat = pair_flat(t);
+    bool small = pair_small(t);
+    if (small && mc->splan_valid && mc->splan_key == ms->bind_key && !mc->sbound) {
+        /* a pair corrective that moves no bound part: its template deltas
+         * scaled and its template normal deltas, through its own plan (no
+         * welded scratch: the same bytes as the general path) */
+        uint32_t first = ms->oidx->len, n = mc->splan_o.len;
+        kly_vec_resize(ms->oidx, first + n);
+        kly_vec_resize(ms->opos, first + n);
+        kly_vec_resize(ms->onrm, first + n);
+        float S = bk->scale;
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t src = mc->splan_src.data[i];
+            ms->oidx->data[first + i] = mc->splan_o.data[i];
+            ms->opos->data[first + i] = src != UINT32_MAX ? kly_v3_scale(b->t_d.data[t->first + src], S) : kly_v3(0, 0, 0);
+            ms->onrm->data[first + i] = mc->splan_dn.data[i];
+        }
+        KlyCharMorph m = { 0 };
+        m.name = t->name;
+        m.kind = kind;
+        m.param = -1;
+        m.weight = weight;
+        m.count = n;
+        m.indices = (const uint32_t *)(uintptr_t)first; /* fixed up once the arrays stop growing */
+        kly_vec_push(ms->om, m);
+        return;
+    }
     support_begin(bk, ms, t, kind);
     kly_vec_clear(&ms->faces);
     kly_vec_clear(&ms->ring);
-    if (!flat) {
+    if (small) {
+        for (uint32_t i = 0; i < mc->ring.len; ++i) {
+            uint32_t v = mc->ring.data[i];
+            ms->in_r[v] = 1;
+            kly_vec_push(&ms->ring, v);
+            ms->dn[v] = mc->dn.data[i];
+        }
+    } else {
         /* normal deltas of this body, as build_morph makes them */
         bool stale = !mc->dnb_valid || bk->mn_all;
         for (uint32_t i = 0; i < mc->ring2.len && !stale; ++i) stale = bk->mn_moved[mc->ring2.data[i]];
@@ -1820,9 +1869,9 @@ static void plan_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, 
     }
     if (!mc->plan_valid || mc->plan_key != ms->bind_key) {
         KlyVec(uint64_t) keys = { 0 };
-        uint32_t nring = flat ? ms->sup.len : mc->ring.len;
+        uint32_t nring = mc->ring.len;
         for (uint32_t i = 0; i < nring; ++i) {
-            uint32_t v = flat ? ms->sup.data[i] : mc->ring.data[i];
+            uint32_t v = mc->ring.data[i];
             for (uint32_t k = bk->gr_start[v]; k < bk->gr_start[v + 1]; ++k) kly_vec_push(&keys, ((uint64_t)bk->gr_list[k] << 32) | i);
         }
         for (uint32_t i = 0; i < ms->sup.len; ++i) {
@@ -1839,7 +1888,7 @@ static void plan_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, 
         kly_vec_resize(&mc->plan_v, keys.len);
         for (uint32_t i = 0; i < keys.len; ++i) {
             mc->plan_o.data[i] = (uint32_t)(keys.data[i] >> 32);
-            mc->plan_v.data[i] = (uint32_t)keys.data[i]; /* ring index (flat: support index), or UINT32_MAX */
+            mc->plan_v.data[i] = (uint32_t)keys.data[i]; /* ring index, or UINT32_MAX */
             if (mc->plan_v.data[i] == UINT32_MAX) ms->bmark[mc->plan_o.data[i]] = 0;
         }
         kly_vec_free(&keys);
@@ -1854,9 +1903,13 @@ static void plan_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, 
         uint32_t o = mc->plan_o.data[i], ri = mc->plan_v.data[i];
         KlyVec3 d, dn = kly_v3(0, 0, 0);
         if (ri != UINT32_MAX) {
-            uint32_t v = flat ? ms->sup.data[ri] : mc->ring.data[ri];
+            uint32_t v = mc->ring.data[ri];
             d = ms->in_s[v] ? ms->dw[v] : kly_v3(0, 0, 0);
-            if (!flat) dn = mc->dnb.data[ri];
+            dn = ms->dn[v];
+            /* a pair corrective's ring beyond its support: where the
+             * shading turns by less than three thousandths (a sixth of a
+             * degree), nothing */
+            if (small && !ms->in_s[v] && kly_v3_len2(dn) < 9e-6f) continue;
         } else {
             const CharPart *bp = &bk->parts.data[ms->part_of[o]];
             d = bound_delta(bk, ms, &bp->bind.data[o - part_first[ms->part_of[o]]], bp->kind == PART_BOUND);
@@ -1870,6 +1923,35 @@ static void plan_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, 
     kly_vec_resize(ms->oidx, first + k);
     kly_vec_resize(ms->opos, first + k);
     kly_vec_resize(ms->onrm, first + k);
+    if (small) {
+        /* the fast plan for the next bakes of this bind index */
+        bool bound = false;
+        for (uint32_t i = 0; i < n && !bound; ++i) bound = mc->plan_v.data[i] == UINT32_MAX;
+        mc->sbound = bound;
+        kly_vec_resize(&mc->splan_o, k);
+        kly_vec_resize(&mc->splan_src, k);
+        kly_vec_resize(&mc->splan_dn, k);
+        for (uint32_t i = 0; i < k && !bound; ++i) {
+            mc->splan_o.data[i] = ms->oidx->data[first + i];
+            mc->splan_dn.data[i] = ms->onrm->data[first + i];
+            mc->splan_src.data[i] = UINT32_MAX;
+        }
+        /* each kept vertex's support entry (the support is ascending in welded
+         * vertex order: t_idx) */
+        for (uint32_t i = 0; i < k && !bound; ++i) {
+            uint32_t o = mc->splan_o.data[i], v = b->r_geo[o];
+            if (!ms->in_s[v]) continue;
+            uint32_t lo = 0, hi = t->count;
+            while (lo < hi) {
+                uint32_t mid = (lo + hi) / 2;
+                if (b->t_idx.data[t->first + mid] < v) lo = mid + 1;
+                else hi = mid;
+            }
+            if (lo < t->count && b->t_idx.data[t->first + lo] == v) mc->splan_src.data[i] = lo;
+        }
+        mc->splan_key = ms->bind_key;
+        mc->splan_valid = !bound;
+    }
     KlyCharMorph m = { 0 };
     m.name = t->name;
     m.kind = kind;
@@ -1936,15 +2018,11 @@ static void build_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t,
     kly_vec_clear(&ms->faces);
     kly_vec_clear(&ms->ring);
     MorphCache *mc = &bk->mcache[ms->tindex];
-    bool flat = pair_flat(t);
     /* normal deltas of this body (the shape changes the shading of each
      * face differently): recomputed only when a vertex they read moved */
     bool stale = !mc->dnb_valid || bk->mn_all;
-    for (uint32_t i = 0; i < mc->ring2.len && !stale && !flat; ++i) stale = bk->mn_moved[mc->ring2.data[i]];
-    if (flat) {
-        /* positions only: the support's vertices */
-        for (uint32_t i = 0; i < ms->sup.len; ++i) kly_vec_push(&ms->ring, ms->sup.data[i]);
-    } else if (stale) {
+    for (uint32_t i = 0; i < mc->ring2.len && !stale; ++i) stale = bk->mn_moved[mc->ring2.data[i]];
+    if (stale) {
         /* each face's (displaced) normal once, then the vertices' sums in
          * face order: the rest normals are the body's own (nw sums the same
          * faces in the same order) */
@@ -1964,7 +2042,7 @@ static void build_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t,
         }
         mc->dnb_valid = true;
     }
-    for (uint32_t i = 0; i < mc->ring.len && !flat; ++i) {
+    for (uint32_t i = 0; i < mc->ring.len; ++i) {
         uint32_t v = mc->ring.data[i];
         ms->in_r[v] = 1;
         kly_vec_push(&ms->ring, v);
@@ -1979,7 +2057,7 @@ static void build_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t,
             if (!ms->rm[r]) kly_vec_push(&ms->marked, r);
             ms->rm[r] = 1;
             ms->ro[r] = dp;
-            ms->rn[r] = flat ? kly_v3(0, 0, 0) : ms->dn[v];
+            ms->rn[r] = ms->dn[v];
         }
     }
     KLY_UNUSED(body_nr);
@@ -2137,14 +2215,24 @@ static void crease_correct(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *p
                         near = crease_disp_near(ms->cd, cr->path.p[k], cr->path.reach[k] + 1e-4f);
                 if (!near) continue;
             }
-            /* the push a re-bake at full weight makes: from where the
-             * binding puts the vertex on the displaced body, less the
-             * bake's own push from where it puts it at rest (the target's
-             * delta becomes the re-bake's move, whatever the push did at
-             * rest: it isn't a fixed point of the push) */
-            KlyVec3 u = kly_v3_add(cr->u0, bound_delta(bk, ms, bd, part->kind == PART_BOUND));
-            KlyVec3 r = crease_push_disp(ms->cd, &ps, &md, bd, part->min_gap * S, u);
-            KlyVec3 total = kly_v3_sub(r, cr->r0), c = kly_v3_sub(total, d);
+            /* the hair cap and facial hair: the push a re-bake at full weight
+             * makes, from where the binding puts the vertex on the displaced
+             * body, less the bake's own push from where it puts it at rest
+             * (their pushes near an ear or the brow aren't near fixed
+             * points: the target's delta becomes the re-bake's move).
+             * Garments: what the push does on the displaced body, less what
+             * it does from the same place on the rest one (the bake's
+             * result isn't a fixed point of the push; starting from it
+             * takes the fewest steps) */
+            KlyVec3 total;
+            if (ms->part_of[o] == (uint32_t)bk->follow_part[FOLLOW_HAIR] || ms->part_of[o] == (uint32_t)bk->follow_part[FOLLOW_FACIAL]) {
+                KlyVec3 u = kly_v3_add(cr->u0, bound_delta(bk, ms, bd, part->kind == PART_BOUND));
+                total = kly_v3_sub(crease_push_disp(ms->cd, &ps, &md, bd, part->min_gap * S, u), cr->r0);
+            } else {
+                KlyVec3 pp = kly_v3_add(base, d), r = crease_push_disp(ms->cd, &ps, &md, bd, part->min_gap * S, pp);
+                total = kly_v3_add(d, kly_v3_sub(kly_v3_sub(r, pp), kly_v3_sub(cr->r0, base)));
+            }
+            KlyVec3 c = kly_v3_sub(total, d);
             if (kly_v3_len(c) <= 1e-6f) continue;
             if (!ms->rm[o]) kly_vec_push(&ms->marked, o);
             ms->rm[o] = 1;
@@ -2341,7 +2429,7 @@ static void morph_cache_keep(KlyCharBaker *bk, MorphScratch *ms, const CharTarge
         memcpy(mc->c_nrm.data, ms->onrm->data + first, sizeof(KlyVec3) * n);
     }
     kly_vec_clear(&mc->c_reads);
-    if (!pair_flat(tg))
+    if (!pair_small(tg))
         for (uint32_t i = 0; i < mc->ring2.len; ++i) kly_vec_push(&mc->c_reads, mc->ring2.data[i]);
     for (uint32_t i = 0; i < n; ++i) {
         uint32_t o = mc->c_idx.data[i], pi = ms->part_of[o];
