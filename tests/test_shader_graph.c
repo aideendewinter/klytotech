@@ -112,6 +112,34 @@ KLY_TEST(shader_graph_type_and_node_library) {
     sg_env_free(&e);
 }
 
+/* Masked graphs may dither their alpha test under temporal AA like the
+ * built-in hair cards (the outputs' "alpha_dither": the material's
+ * KLY_RENDER_MATERIAL_ALPHA_DITHER, read by the shared alpha test);
+ * opaque and transparent graphs never do, and the source is the same. */
+KLY_TEST(shader_graph_masked_alpha_dithers_on_request) {
+    SgEnv e = sg_env();
+    uint32_t flags[4];
+    uint64_t src[4];
+    for (int k = 0; k < 4; ++k) {
+        KlyGraph *g = kly_graph_create(e.type);
+        KlyGraphId out = sg_add(g, "output.pbr", 400, 0);
+        KLY_REQUIRE(sg_setf(&e, g, out, "blend", k == 2 ? 0.0f : k == 3 ? 2.0f : 1.0f));
+        KLY_REQUIRE(sg_setf(&e, g, out, "alpha", 0.4f));
+        if (k >= 1) KLY_REQUIRE(sg_setf(&e, g, out, "alpha_dither", 1));
+        KlyShaderGraphOutput o;
+        KLY_REQUIRE(kly_shader_graph_generate(g, &o));
+        flags[k] = o.data.flags;
+        src[k] = kly_hash_cstr(o.source);
+        kly_shader_graph_output_free(&o);
+        kly_graph_destroy(g);
+    }
+    KLY_EXPECT((flags[0] & KLY_RENDER_MATERIAL_ALPHA_MASK) && !(flags[0] & KLY_RENDER_MATERIAL_ALPHA_DITHER));
+    KLY_EXPECT((flags[1] & KLY_RENDER_MATERIAL_ALPHA_MASK) && (flags[1] & KLY_RENDER_MATERIAL_ALPHA_DITHER));
+    KLY_EXPECT(!(flags[2] & KLY_RENDER_MATERIAL_ALPHA_DITHER) && !(flags[3] & KLY_RENDER_MATERIAL_ALPHA_DITHER));
+    KLY_EXPECT(src[0] == src[1]);
+    sg_env_free(&e);
+}
+
 KLY_TEST(shader_graph_connections_and_conversions) {
     SgEnv e = sg_env();
     KlyGraph *g = kly_graph_create(e.type);

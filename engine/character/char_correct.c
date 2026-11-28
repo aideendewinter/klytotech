@@ -79,6 +79,11 @@ struct KlyCharSecondary {
     KlyVec3 toe_tip[2];    /* bake space: the toes' far end */
     float ankle_rest_y, scale;
     float press;           /* last step: how hard the legs pressed (0..1) */
+    float press_region[KLY_CHAR_LEGS_PRESS_COUNT]; /* last step: per side and region of the leg */
+    /* the animated ankles' world positions last step (planted feet are
+     * low and slow), with whether they are known */
+    KlyVec3 ankle_prev[2];
+    bool ankle_known;
     bool reseat;           /* the hair was taken from another bake: move it onto this one's roots */
     bool legs, feet, started;
     /* the bake's colliders and the live shapes that move them or the rig */
@@ -246,7 +251,19 @@ void kly_char_secondary_destroy(KlyCharSecondary *s) {
 float kly_char_secondary_legs_press(const KlyCharSecondary *s) { return s ? s->press : 0.0f; }
 
 void kly_char_secondary_reset(KlyCharSecondary *s) {
-    if (s) s->started = false;
+    if (s) s->started = false, s->ankle_known = false;
+}
+
+uint32_t kly_char_secondary_press_weights(const KlyCharSecondary *s, float *out, uint32_t cap) {
+    uint32_t n = cap < KLY_CHAR_LEGS_PRESS_COUNT ? cap : KLY_CHAR_LEGS_PRESS_COUNT;
+    for (uint32_t i = 0; out && i < n; ++i) out[i] = s ? s->press_region[i] : 0.0f;
+    return n;
+}
+
+const char *kly_char_legs_press_name(uint32_t i) {
+    static const char *const names[KLY_CHAR_LEGS_PRESS_COUNT] = { "legsPress.L.thigh", "legsPress.L.knee", "legsPress.L.shin",
+                                                                  "legsPress.R.thigh", "legsPress.R.knee", "legsPress.R.shin" };
+    return i < KLY_CHAR_LEGS_PRESS_COUNT ? names[i] : NULL;
 }
 
 uint32_t kly_char_secondary_strands(const KlyCharSecondary *s) { return s ? s->strand_count : 0; }
@@ -280,10 +297,13 @@ bool kly_char_secondary_take_state(KlyCharSecondary *s, const KlyCharSecondary *
     }
     s->started = true;
     s->reseat = true;
+    s->ankle_known = from->ankle_known;
+    memcpy(s->ankle_prev, from->ankle_prev, sizeof s->ankle_prev);
     return true;
 }
 
-#define SEC_STATE_VERSION 1u
+/* 2: the ankles' last positions after the strands (1 has none) */
+#define SEC_STATE_VERSION 2u
 
 void kly_char_secondary_save(const KlyCharSecondary *s, KlyBinWriter *w) {
     kly_bin_varu(w, SEC_STATE_VERSION);
@@ -299,10 +319,16 @@ void kly_char_secondary_save(const KlyCharSecondary *s, KlyBinWriter *w) {
             for (int c = 0; c < 6; ++c) kly_bin_f32(w, v[c]);
         }
     }
+    kly_bin_u8(w, s && s->ankle_known);
+    for (int k = 0; k < 2; ++k) {
+        KlyVec3 a = s ? s->ankle_prev[k] : kly_v3(0, 0, 0);
+        kly_bin_f32(w, a.x), kly_bin_f32(w, a.y), kly_bin_f32(w, a.z);
+    }
 }
 
 bool kly_char_secondary_load(KlyCharSecondary *s, KlyBinReader *r) {
-    if (kly_bin_read_varu(r) != SEC_STATE_VERSION) return false;
+    uint64_t version = kly_bin_read_varu(r);
+    if (version < 1 || version > SEC_STATE_VERSION) return false;
     bool started = kly_bin_read_u8(r) != 0;
     uint64_t n = kly_bin_read_varu(r);
     if (r->failed || n > SEC_MAX_STRANDS) return false;
@@ -318,6 +344,15 @@ bool kly_char_secondary_load(KlyCharSecondary *s, KlyBinReader *r) {
             tmp[i].prev[k] = kly_v3(v[3], v[4], v[5]);
         }
     }
+    bool known = false;
+    KlyVec3 ankle[2] = { { 0, 0, 0 }, { 0, 0, 0 } };
+    if (version >= 2) {
+        known = kly_bin_read_u8(r) != 0;
+        for (int k = 0; k < 2; ++k) {
+            float x = kly_bin_read_f32(r), y = kly_bin_read_f32(r), z = kly_bin_read_f32(r);
+            ankle[k] = kly_v3(x, y, z);
+        }
+    }
     if (r->failed || !s || n != s->strand_count) return false;
     for (uint32_t i = 0; i < s->strand_count; ++i)
         if (tmp[i].first != s->strands[i].first || tmp[i].count != s->strands[i].count) return false;
@@ -326,6 +361,8 @@ bool kly_char_secondary_load(KlyCharSecondary *s, KlyBinReader *r) {
         memcpy(s->strands[i].prev, tmp[i].prev, sizeof tmp[i].prev);
     }
     s->started = started;
+    s->ankle_known = known;
+    memcpy(s->ankle_prev, ankle, sizeof ankle);
     return true;
 }
 
@@ -482,16 +519,85 @@ static void replant(const KlyCharSecondary *s, KlyMat4 *models, uint32_t n, int 
     turn_subtree(s, models, n, tip, about(mat_pos(models[tip]), kly_quat_norm(kly_quat_mul(foot_rot, kly_quat_conj(now)))));
 }
 
-static bool separate_planted(KlyCharSecondary *s, KlyMat4 *models, uint32_t n, float allow) {
+/* Turns a leg about its hip-to-ankle axis (the knee swings, the ankle
+ * stays), the foot keeping its orientation. */
+static void swivel_leg(const KlyCharSecondary *s, KlyMat4 *models, uint32_t n, int side, float angle) {
+    int o = side ? J_LEG_OFFSET : 0;
+    uint32_t up = (uint32_t)(J_UPLEG_L + o), tip = (uint32_t)(J_FOOT_L + o);
+    KlyVec3 hip = mat_pos(models[up]), axis = kly_v3_sub(mat_pos(models[tip]), hip);
+    float al = kly_v3_len(axis);
+    if (al < 1e-6f) return;
+    KlyQuat foot = kly_quat_norm(kly_quat_from_mat4(models[tip]));
+    turn_subtree(s, models, n, up, about(hip, cm_quat_axis_angle(kly_v3_scale(axis, 1.0f / al), angle)));
+    KlyQuat now = kly_quat_norm(kly_quat_from_mat4(models[tip]));
+    turn_subtree(s, models, n, tip, about(mat_pos(models[tip]), kly_quat_norm(kly_quat_mul(foot, kly_quat_conj(now)))));
+}
+
+static void swivel_both(const KlyCharSecondary *s, KlyMat4 *models, uint32_t n, float angle) {
+    swivel_leg(s, models, n, 0, angle);
+    swivel_leg(s, models, n, 1, angle);
+}
+
+/* Crossed shins over planted feet: both knees swing about their legs'
+ * hip-to-ankle axes in the same sense (one shin passes in front of the
+ * other) by the least angle that clears them, the ankles and feet where
+ * they were (two-bone IK's free parameter). Returns whether that cleared
+ * the legs; otherwise the pose is left as it was. */
+static bool swivel_apart(const KlyCharSecondary *s, KlyMat4 *models, uint32_t n, float allow, KlyMat4 *keep) {
+    float pen0 = leg_contact(s, models, allow, NULL, NULL, NULL, NULL);
+    if (pen0 <= 1e-5f) return true;
+    memcpy(keep, models, sizeof(KlyMat4) * n);
+    float best_sign = 0, best_pen = pen0;
+    for (int sg = -1; sg <= 1; sg += 2) {
+        swivel_both(s, models, n, 0.15f * (float)sg);
+        float pen = leg_contact(s, models, allow, NULL, NULL, NULL, NULL);
+        memcpy(models, keep, sizeof(KlyMat4) * n);
+        if (pen < best_pen) best_pen = pen, best_sign = (float)sg;
+    }
+    if (best_sign == 0) return false;
+    /* the least angle (up to 0.9 rad) that clears: bisection */
+    float lo = 0, hi = 0.9f;
+    swivel_both(s, models, n, hi * best_sign);
+    bool clears = leg_contact(s, models, allow, NULL, NULL, NULL, NULL) <= 1e-5f;
+    memcpy(models, keep, sizeof(KlyMat4) * n);
+    if (!clears) return false;
+    for (int it = 0; it < 12; ++it) {
+        float mid = 0.5f * (lo + hi);
+        swivel_both(s, models, n, mid * best_sign);
+        bool ok = leg_contact(s, models, allow, NULL, NULL, NULL, NULL) <= 1e-5f;
+        memcpy(models, keep, sizeof(KlyMat4) * n);
+        if (ok) hi = mid;
+        else lo = mid;
+    }
+    swivel_both(s, models, n, hi * best_sign);
+    return true;
+}
+
+/* Planted feet: an ankle low in the model (within 4% of the body's height
+ * of its rest height) and slow in the world (under 15% of the body's
+ * height per second since the last step; the height alone on a first
+ * step or after a cut, kly_char_secondary_reset). */
+static void planted_feet(KlyCharSecondary *s, const KlyMat4 *models, KlyMat4 world, float dt, bool planted[2]) {
+    float wscale = kly_v3_len(kly_v3(world.m[0], world.m[1], world.m[2]));
+    for (int side = 0; side < 2; ++side) {
+        uint32_t f = (uint32_t)(J_FOOT_L + (side ? J_LEG_OFFSET : 0));
+        KlyVec3 at = mat_pos(models[f]), wa = kly_mat4_mul_point(world, at);
+        bool low = at.y < s->ankle_rest_y + 0.04f * s->scale;
+        bool slow = true;
+        if (s->ankle_known && dt > 0) slow = kly_v3_dist(wa, s->ankle_prev[side]) / dt < 0.15f * s->scale * (wscale > 0 ? wscale : 1.0f);
+        planted[side] = low && slow;
+        s->ankle_prev[side] = wa;
+    }
+    s->ankle_known = true;
+}
+
+static bool separate_planted(KlyCharSecondary *s, KlyMat4 *models, uint32_t n, float allow, const bool planted[2]) {
     KlyVec3 ankle[2];
     KlyQuat foot[2];
-    bool planted[2];
     for (int side = 0; side < 2; ++side) {
         uint32_t f = (uint32_t)(J_FOOT_L + (side ? J_LEG_OFFSET : 0));
         ankle[side] = mat_pos(models[f]);
         foot[side] = kly_quat_norm(kly_quat_from_mat4(models[f]));
-        /* near its rest height in the model: on the ground */
-        planted[side] = ankle[side].y < s->ankle_rest_y + 0.03f * s->scale;
     }
     bool moved = false;
     for (int round = 0; round < 5; ++round) {
@@ -506,9 +612,50 @@ static bool separate_planted(KlyCharSecondary *s, KlyMat4 *models, uint32_t n, f
         }
         if (!back) break;
     }
-    /* feet that must move to clear (crossed ankles) give way at last */
+    /* still crossed with both feet planted (crossed ankles): the knees
+     * swing past each other over the planted feet; feet that can't stay
+     * (foot on foot) give way at last */
+    if (moved && planted[0] && planted[1] && leg_contact(s, models, allow, NULL, NULL, NULL, NULL) > 1e-5f) {
+        KlyMat4 *keep = kly_alloc(sizeof(KlyMat4) * n);
+        swivel_apart(s, models, n, allow, keep);
+        kly_free(keep);
+    }
     if (moved) separate_legs(s, models, n, allow);
     return moved;
+}
+
+/* Where along a leg a contact is (0 the hip, 1 the knee, 2 the ankle;
+ * the foot counts as the ankle) and how much each region (thigh, knee,
+ * shin) takes of it: hats over 0.45, 1 and 1.55 that sum to one. */
+static void press_regions(float at, float w[3]) {
+    float t = cm_saturate((at - 0.45f) / 0.55f), k = cm_saturate((at - 1.0f) / 0.55f);
+    w[0] = 1.0f - t;
+    w[1] = at <= 1.0f ? t : 1.0f - k;
+    w[2] = k;
+}
+
+/* Every overlapping pair of the posed legs drives the pressed corrective
+ * where it is on each leg (each region 0..1: the overlap over 12 mm). */
+static void press_weights(KlyCharSecondary *s, const KlyMat4 *models) {
+    LegSeg L[4], R[4];
+    int nl = leg_segs(s, models, 0, L);
+    leg_segs(s, models, 1, R);
+    memset(s->press_region, 0, sizeof s->press_region);
+    for (int i = 0; i < nl; ++i)
+        for (int k = 0; k < nl; ++k) {
+            float sp, tp;
+            seg_seg(L[i].a, L[i].b, R[k].a, R[k].b, &sp, &tp);
+            KlyVec3 a = kly_v3_lerp(L[i].a, L[i].b, sp), b = kly_v3_lerp(R[k].a, R[k].b, tp);
+            float pen = cm_lerp(L[i].ra, L[i].rb, sp) + cm_lerp(R[k].ra, R[k].rb, tp) - kly_v3_dist(a, b);
+            if (pen <= 0) continue;
+            float w = cm_saturate(pen / 0.012f), rl[3], rr[3];
+            press_regions(i == 0 ? sp : i == 1 ? 1.0f + sp : 2.0f, rl);
+            press_regions(k == 0 ? tp : k == 1 ? 1.0f + tp : 2.0f, rr);
+            for (int r = 0; r < 3; ++r) {
+                s->press_region[r] = fmaxf(s->press_region[r], w * rl[r]);
+                s->press_region[3 + r] = fmaxf(s->press_region[3 + r], w * rr[r]);
+            }
+        }
 }
 
 /* ---- hair ---- */
@@ -520,10 +667,14 @@ uint32_t kly_char_secondary_step(KlyCharSecondary *s, KlyMat4 *models, uint32_t 
     uint32_t n = s->joint_count, changed = 0;
     float allow = s->desc.leg_allow > 0 ? s->desc.leg_allow : 0.002f;
     s->press = 0;
+    memset(s->press_region, 0, sizeof s->press_region);
     if (s->legs && !s->desc.no_legs) {
+        bool planted[2];
+        planted_feet(s, models, world, dt, planted);
         float before = leg_contact(s, models, 0, NULL, NULL, NULL, NULL);
         s->press = cm_saturate(before / 0.012f);
-        if (separate_planted(s, models, n, allow)) changed |= KLY_CHAR_SECONDARY_LEGS;
+        if (s->press > 0) press_weights(s, models);
+        if (separate_planted(s, models, n, allow, planted)) changed |= KLY_CHAR_SECONDARY_LEGS;
     }
     if (s->desc.no_hair || !s->strand_count) return changed;
     /* colliders in world space, moved by their bones */

@@ -97,7 +97,7 @@ typedef struct RtCharSlot {
     uint32_t tex_count;
     uint64_t slots_hash;       /* KlyCharacterMaterials applied last */
     KlyCharSecondary *sec;     /* legs and hair on the applied bake */
-    float press;               /* the legsPress weight last set */
+    float press[KLY_CHAR_LEGS_PRESS_COUNT]; /* the regional legsPress weights last set */
     uint64_t sec_hash;         /* applied_hash it was built for */
     /* the live shapes that move the hair and colliders: the bake's weights,
      * and per morph its name and slot in the rig (-1 = none), refound when
@@ -629,11 +629,13 @@ void rt_char_secondary(KlyRuntime *rt) {
         KlyMat4 world = t ? kly_transform_matrix(*t) : kly_mat4_identity();
         uint32_t moved = kly_char_secondary_step(s->sec, local, n, world, rt->dt);
         /* the legs pressed together: their flattening corrective */
-        float press = kly_char_secondary_legs_press(s->sec);
-        if (press != s->press) {
-            kly_anim_set_morph(anim, s->e, "legsPress", press);
-            s->press = press;
-        }
+        float press[KLY_CHAR_LEGS_PRESS_COUNT];
+        kly_char_secondary_press_weights(s->sec, press, KLY_CHAR_LEGS_PRESS_COUNT);
+        for (uint32_t r = 0; r < KLY_CHAR_LEGS_PRESS_COUNT; ++r)
+            if (press[r] != s->press[r]) {
+                kly_anim_set_morph(anim, s->e, kly_char_legs_press_name(r), press[r]);
+                s->press[r] = press[r];
+            }
         if (!moved) continue;
         /* parents first: each set recomputes the bones below, then they get theirs */
         for (uint32_t j = 0; j < n; ++j)

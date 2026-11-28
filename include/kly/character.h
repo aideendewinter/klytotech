@@ -546,6 +546,14 @@ typedef struct KlyCharBakeOptions {
      * and at the baked weights the garments still are (the garment
      * corrective is made against the uncorrected shapes). */
     bool interactive;
+    /* With live shape morphs: the garment corrective sampled on a grid of
+     * its two drivers' weights (4 x 2 knots: seven more garment push-outs
+     * at the crease vertices, about 30 ms more per full bake or refinement
+     * on one thread, a few with workers), so slider drags away from the
+     * baked weights stay near a re-bake (a full thigh dragged to 0.7: 1.3
+     * mm, not 12); off: one corrective, exact at the baked weights and
+     * fading away from them. Interactive bakes keep the one either way. */
+    bool sampled_correctives;
 } KlyCharBakeOptions;
 
 /* glTF-style joint: local rest transform relative to the parent and the

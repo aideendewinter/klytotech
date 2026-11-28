@@ -403,6 +403,8 @@ bool attach_facial_hair(const CharBase *b, int facial, CharAttach *out);
 bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, CharAttach *out);
 /* Evaluates an attachment on a posed body into a bound part. */
 void attach_eval(const CharAttach *a, const CharPose *ps, CharPart *out);
+/* Vertex i's position as attach_eval places it. */
+KlyVec3 attach_eval_point(const CharAttach *a, const CharPose *ps, uint32_t i);
 /* Previous push-out results, so an edit only redoes the region it moved. */
 typedef struct PushCacheEntry {
     uint64_t key;
@@ -422,6 +424,10 @@ void push_cache_free(PushCache *c);
  * be NULL (the same bytes with or without either). */
 typedef struct KlyJobSystem KlyJobSystem;
 void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed, PushCache *cache, KlyJobSystem *jobs);
+/* Only the listed vertices (part, index) pushed, results into out (the
+ * parts unchanged): what attach_push_out gives them. */
+void attach_push_listed(const CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed, const uint32_t *part,
+                        const uint32_t *index, uint32_t n, KlyVec3 *out, KlyJobSystem *jobs);
 
 /* The push-out against a body displaced by a morph target (live shape
  * correctives): welded deltas dw where in_s, normal deltas dn where in_r,

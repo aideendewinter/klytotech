@@ -297,6 +297,17 @@ static void blend_skin(const CharBase *b, const uint32_t *v, const float *w, int
     for (int k = 0; k < 4; ++k) out->w[k] = total > 0 ? out->w[k] / total : (k == 0 ? 1.0f : 0.0f);
 }
 
+KlyVec3 attach_eval_point(const CharAttach *a, const CharPose *ps, uint32_t i) {
+    const CharBind *bd = &a->bind.data[i];
+    float S = ps->scale;
+    if (bd->kind == 0) return kly_v3_add(ps->p[bd->a], kly_v3_scale(ps->n[bd->a], bd->off.x * S));
+    KlyVec3 pa = ps->p[bd->a], pb = ps->p[bd->b], pc = ps->p[bd->c];
+    KlyVec3 q = kly_v3_add(kly_v3_add(kly_v3_scale(pa, 1.0f - bd->u - bd->v), kly_v3_scale(pb, bd->u)), kly_v3_scale(pc, bd->v));
+    KlyVec3 n, t1, t2;
+    tri_frame(pa, pb, pc, &n, &t1, &t2);
+    return kly_v3_add(q, kly_v3_scale(kly_v3_add(kly_v3_add(kly_v3_scale(n, bd->off.x), kly_v3_scale(t1, bd->off.y)), kly_v3_scale(t2, bd->off.z)), S));
+}
+
 void attach_eval(const CharAttach *a, const CharPose *ps, CharPart *out) {
     const CharBase *b = ps->base;
     out->material = a->material;
@@ -791,6 +802,49 @@ void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face
         memcpy(cache->prev_removed, face_removed, b->nf);
         cache->prev_scale = ps->scale;
     }
+}
+
+/* Pushes only the listed vertices (part, index) of `parts` out of the
+ * body, into out (the parts unchanged): what attach_push_out gives those
+ * vertices, against the full body grid. */
+void attach_push_listed(const CharPartVec *parts, const CharPose *ps, const uint8_t *face_removed, const uint32_t *part,
+                        const uint32_t *index, uint32_t n, KlyVec3 *out, KlyJobSystem *jobs) {
+    const CharBase *b = ps->base;
+    if (!n) return;
+    float *gap0 = kly_calloc(parts->len + 1, sizeof(float));
+    for (uint32_t pi = 0; pi < parts->len; ++pi)
+        if (parts->data[pi].kind == PART_BOUND && parts->data[pi].min_gap > 0) gap0[pi] = parts->data[pi].min_gap * ps->scale;
+    /* the faces near the listed vertices only (every query they make stays
+     * within twice the clearance and the search reach of where they start:
+     * the same triangles, in face order, as the whole body's grid finds) */
+    float reach = 0;
+    KlyAabb box = kly_aabb_empty();
+    for (uint32_t k = 0; k < n; ++k) {
+        reach = fmaxf(reach, gap0[part[k]]);
+        kly_aabb_expand(&box, parts->data[part[k]].p.data[index[k]]);
+    }
+    float m = 2.0f * (2.0f * reach + 0.03f * fmaxf(ps->scale, 1.0f)) + 2.0f * PUSH_GRID_CELL;
+    box.min = kly_v3_sub(box.min, kly_v3(m, m, m)), box.max = kly_v3_add(box.max, kly_v3(m, m, m));
+    PushGrids pg = { b, ps, face_removed, { 0 }, { 0 }, false, true, NULL };
+    grid_init(&pg.full, ps->p, box, PUSH_GRID_CELL);
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        if ((face_removed && face_removed[f]) || (b->ftag[f].flags & FL_ANALYTIC)) continue;
+        const uint32_t *q = &b->quads[4 * f];
+        KlyVec3 lo = kly_v3_min(kly_v3_min(ps->p[q[0]], ps->p[q[1]]), kly_v3_min(ps->p[q[2]], ps->p[q[3]]));
+        KlyVec3 hi = kly_v3_max(kly_v3_max(ps->p[q[0]], ps->p[q[1]]), kly_v3_max(ps->p[q[2]], ps->p[q[3]]));
+        if (hi.x < box.min.x || hi.y < box.min.y || hi.z < box.min.z || lo.x > box.max.x || lo.y > box.max.y || lo.z > box.max.z) continue;
+        grid_add(&pg.full, q[0], q[1], q[2], q[3]);
+    }
+    grid_finish(&pg.full);
+    uint32_t stamp_n = b->nf ? b->nf : 1, query[PUSH_CHUNKS] = { 0 };
+    uint32_t *stamp = kly_calloc((size_t)PUSH_CHUNKS * stamp_n, sizeof(uint32_t));
+    uint8_t *defer = kly_alloc(n);
+    PushJob job = { b, ps, &pg, parts, part, index, gap0, out, defer, n, 1, stamp, stamp_n, query };
+    push_run(&job, jobs);
+    grid_free(&pg.full);
+    kly_free(stamp);
+    kly_free(defer);
+    kly_free(gap0);
 }
 
 /* ---- shells from template faces ---- */
