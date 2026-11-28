@@ -21,7 +21,11 @@
  *                    position back).
  *
  * Everything is created in a fixed order (zone keys, chunk order, entity
- * GUIDs), so body and character ids are a function of the session. */
+ * GUIDs), so body and character ids are a function of the session. Every
+ * body and character also has a key for saves (chunk: zone key and box;
+ * character: entity GUID): a load that restores a world's physics state
+ * makes them again right after its settle (rt_physics_restore_content), and
+ * each takes its saved id and state. */
 #include "runtime_internal.h"
 
 #include <math.h>
@@ -303,6 +307,9 @@ static void chunk_build(KlyRuntime *rt, RtTileChunk *ch) {
     d.position = kly_dv3_to_v3(kly_world_rebase_offset(rw->world, ch->anchor, rw->origin));
     d.friction = 0.6f;
     d.user_data = 0;
+    uint64_t key = kly_hash_combine(0x74696c656368756eull, ch->zone); /* "tilechun" */
+    key = kly_hash_combine(key, ((uint64_t)(uint32_t)ch->box.min[0] << 32) | (uint32_t)ch->box.min[2]);
+    d.key = kly_hash_combine(key, (uint64_t)(uint32_t)ch->box.min[1]);
     ch->body = kly_physics_body_create(rw->physics, &d);
     kly_physics_shape_release(shape);
 }
@@ -396,13 +403,19 @@ static void capsule_dims(const KlyCharacterBody *b, float *radius, float *half_h
     *lift = hh + r + CHAR_PADDING;
 }
 
+/* A character's identity across saves: its entity's GUID. */
+static uint64_t char_key(KlyEcs *ecs, KlyEntity e) {
+    uint64_t g = kly_entity_guid(ecs, e);
+    return g ? kly_hash_combine(0x6368617261637465ull, g) : 0;
+}
+
 static KlyCharacter *char_create(KlyRuntime *rt, RtWorld *rw, const KlyCharacterBody *b, KlyVec3 centre, KlyEntity e) {
     float r, hh, lift;
     capsule_dims(b, &r, &hh, &lift);
     KlyShape *cap = kly_physics_shape_capsule(rt->physics, hh, r);
     KlyCharacter *ch = kly_physics_character_create(rw->physics, &(KlyCharacterDesc){
         .shape = cap, .position = centre, .step_height = b->step_height > 0 ? b->step_height : -1.0f,
-        .padding = CHAR_PADDING, .user_data = e });
+        .padding = CHAR_PADDING, .user_data = e, .key = char_key(rt->ecs, e) });
     kly_physics_shape_release(cap);
     if (ch && b->fall_speed != 0) kly_physics_character_set_velocity(ch, kly_v3(0, b->fall_speed, 0));
     return ch;
@@ -430,10 +443,10 @@ static uint64_t char_sort_key(KlyEcs *ecs, KlyEntity e) {
     return g ? g >> 1 : (1ull << 63) | e;
 }
 
-/* PostUpdate: characters for new entities (in GUID order), teleports and
- * world changes, the desired velocity. */
-static void chars_push(KlyIter *it) {
-    KlyRuntime *rt = it->ctx;
+/* The character list follows the entities with KlyCharacterBody: new ones
+ * join in sort order, gone ones (entity deleted or component removed) lose
+ * their controller. */
+static void chars_refresh(KlyRuntime *rt) {
     KlyEcs *ecs = rt->ecs;
     kly_vec_foreach(RtCharacter, c, &rt->chars) c->seen = false;
     kly_vec_clear(&rt->s_new_chars);
@@ -457,6 +470,14 @@ static void chars_push(KlyIter *it) {
         kly_vec_foreach(RtCharacter, n, &rt->s_new_chars) kly_vec_push(&rt->chars, *n);
         qsort(rt->chars.data, rt->chars.len, sizeof(RtCharacter), char_cmp);
     }
+}
+
+/* PostUpdate: characters for new entities (in GUID order), teleports and
+ * world changes, the desired velocity. */
+static void chars_push(KlyIter *it) {
+    KlyRuntime *rt = it->ctx;
+    KlyEcs *ecs = rt->ecs;
+    chars_refresh(rt);
     kly_vec_foreach(RtCharacter, c, &rt->chars) {
         const KlyCharacterBody *b = kly_get(ecs, c->e, KlyCharacterBody);
         const KlyTransform *t = kly_get(ecs, c->e, KlyTransform);
@@ -510,6 +531,46 @@ void rt_characters_release_world(KlyRuntime *rt, RtWorld *rw) {
     kly_vec_foreach(RtCharacter, c, &rt->chars) if (c->rw == rw) char_release(c);
 }
 
+/* A load restoring rw's physics state, after its settle: the bodies and
+ * characters of content already there, made now so they take their saved
+ * state before the next tick (characters only those the state has; others
+ * are made by the next tick's push, as they would have been). */
+void rt_physics_restore_content(KlyRuntime *rt, RtWorld *rw) {
+    kly_vec_foreach(RtTileChunk, ch, &rt->tile_chunks) if (ch->rw == rw && !ch->body) chunk_build(rt, ch);
+    KlyEcs *ecs = rt->ecs;
+    chars_refresh(rt);
+    kly_vec_foreach(RtCharacter, c, &rt->chars) {
+        if (c->ch) continue;
+        const KlyCharacterBody *b = kly_get(ecs, c->e, KlyCharacterBody);
+        const KlyTransform *t = kly_get(ecs, c->e, KlyTransform);
+        KlyEntity zone = kly_target(ecs, c->e, KLY_ID(InZone), 0);
+        if (!b || !t || rt_world_of_entity(rt, kly_target(ecs, c->e, KLY_ID(InWorld), 0)) != rw ||
+            !kly_physics_world_restore_expects_character(rw->physics, char_key(ecs, c->e)))
+            continue;
+        KlyDVec3 off = kly_physics_ecs_zone_offset(rw->binding, zone);
+        off.y += char_lift(b);
+        c->ch = char_create(rt, rw, b, to_phys(t->pos, off), c->e);
+        c->rw = rw;
+        c->zone = zone;
+        c->synced = t->pos;
+    }
+}
+
+/* After the restore finished: each character's synced position is the one
+ * the last pull wrote from its (restored) controller, so a transform moved
+ * since still reads as a teleport at the next push. */
+void rt_characters_restored(KlyRuntime *rt, RtWorld *rw) {
+    KlyEcs *ecs = rt->ecs;
+    kly_vec_foreach(RtCharacter, c, &rt->chars) {
+        if (!c->ch || c->rw != rw) continue;
+        const KlyCharacterBody *b = kly_get(ecs, c->e, KlyCharacterBody);
+        if (!b) continue;
+        KlyDVec3 off = kly_physics_ecs_zone_offset(rw->binding, c->zone);
+        off.y += char_lift(b);
+        c->synced = to_local(kly_physics_character_position(c->ch), off);
+    }
+}
+
 KlyRuntimePhysicsStats kly_runtime_physics_stats(const KlyRuntime *rt) {
     KlyRuntimePhysicsStats s = { 0 };
     s.tile_chunks = rt->tile_chunks.len;
@@ -517,6 +578,8 @@ KlyRuntimePhysicsStats kly_runtime_physics_stats(const KlyRuntime *rt) {
     s.tile_builds = rt->tile_builds;
     s.asset_shapes = rt->asset_shapes.count;
     kly_vec_foreach(const RtCharacter, c, &rt->chars) s.characters += c->ch != NULL;
+    s.restored = rt->phys_restored;
+    s.unrestored = rt->phys_unrestored;
     return s;
 }
 

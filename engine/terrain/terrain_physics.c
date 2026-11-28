@@ -37,6 +37,7 @@ void terrain_physics_add(KlyTerrain *t, KlyTerrainTile *tile) {
     bd.friction = 0.8f;
     bd.sort_key = kly_terrain_column_key(d->column);
     bd.user_data = kly_hash_combine(0x7465727261696eull, kly_terrain_column_key(d->column)); /* "terrain" */
+    bd.key = bd.user_data; /* the column names the body across saves */
     tile->body = kly_physics_body_create(t->pw, &bd);
     tile->body_rev = tile->revision;
     tile->body_gen = t->offsets_gen;

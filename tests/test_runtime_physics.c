@@ -192,6 +192,67 @@ KLY_TEST(runtime_tile_edits_rebuild_only_the_chunks_they_touch) {
     kly_runtime_destroy(rt);
 }
 
+/* The Main world's physics state and the player's pose (the example's
+ * other world, behind a portal, isn't brought back by a load's settle:
+ * see known issues). */
+static uint64_t main_physics(KlyRuntime *rt, KlyEntity p) {
+    RtWorld *rw = rt_world(rt, kly_runtime_world(rt, "Main"));
+    uint64_t h = rw && rw->physics ? kly_physics_world_state_hash(rw->physics) : 0;
+    const KlyTransform *t = ptr(rt, p);
+    return t ? kly_hash_bytes(&t->pos, sizeof t->pos, h) : h;
+}
+
+/* Saved while the player walks across the hall's floor tiles towards its
+ * west wall: a fresh runtime loading the save continues exactly, physics
+ * state and body ids included (tile chunk bodies are made again with their
+ * saved ids, the character controller with its contacts). */
+KLY_TEST(runtime_save_continues_tile_physics_exactly) {
+    char root[512];
+    KlyRuntime *a = example_runtime("tile-save", root, sizeof root);
+    KLY_REQUIRE(a != NULL);
+    KlyEntity p = walker(a, "Main", kly_v3(9.0f, 0.2f, 17.0f));
+    KLY_REQUIRE(p);
+    remove_doors(a);
+    kly_runtime_run_ticks(a, 20);
+    rf_key(a, KLY_KEY_A, true);
+    kly_runtime_run_ticks(a, 30);
+    KLY_EXPECT(kly_runtime_physics_stats(a).tile_bodies >= 8);
+    KlyBinWriter save = { 0 };
+    kly_runtime_save_mem(a, &save);
+    uint64_t guid = kly_entity_guid(kly_runtime_ecs(a), p);
+    enum { N = 150 };
+    static uint64_t expect[N];
+    rf_key(a, KLY_KEY_A, true); /* as the loading runtime does: the key isn't saved */
+    for (int i = 0; i < N; ++i) {
+        if (i == 90) rf_key(a, KLY_KEY_A, false); /* by then against the wall */
+        kly_runtime_tick(a);
+        expect[i] = main_physics(a, p);
+    }
+    float x = ptr(a, p)->pos.x;
+    KLY_EXPECT(x > 5.2f && x < 6.0f);
+    kly_runtime_destroy(a);
+
+    KlyRuntime *b = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 4, .settings_path = "",
+                                                          .assets = true, .cook_assets = true });
+    KLY_REQUIRE(b != NULL);
+    KLY_REQUIRE(kly_runtime_load_mem(b, save.bytes.data, save.bytes.len, NULL));
+    KlyRuntimePhysicsStats st = kly_runtime_physics_stats(b);
+    KLY_EXPECT(st.restored >= 9); /* tile chunks, the player's controller */
+    KLY_EXPECT_EQ_INT(st.unrestored, 0);
+    KlyEntity pb = rf_by_guid(b, guid);
+    KLY_REQUIRE(pb);
+    rf_key(b, KLY_KEY_A, true);
+    int mismatches = 0;
+    for (int i = 0; i < N; ++i) {
+        if (i == 90) rf_key(b, KLY_KEY_A, false);
+        kly_runtime_tick(b);
+        if (main_physics(b, pb) != expect[i] && mismatches++ == 0) fprintf(stderr, "    tick %d after the save differs\n", i);
+    }
+    KLY_EXPECT_EQ_INT(mismatches, 0);
+    kly_runtime_destroy(b);
+    kly_bin_free(&save);
+}
+
 /* ---- asset-backed colliders ---- */
 
 KLY_TEST(runtime_asset_colliders_are_built_from_cooked_meshes_and_cached) {

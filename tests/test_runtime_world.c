@@ -301,13 +301,11 @@ KLY_TEST(runtime_changes_to_authored_entities_survive_saves_and_reloads) {
     kly_runtime_run_ticks(a, 10);
     KLY_REQUIRE(zone_instantiated(a, 0) && zone_instantiated(a, 1));
     change_authored_entities(a);
-    /* Saved once the crate (woken by the floor's new body) sleeps again: a
-     * save doesn't carry the contacts of awake bodies (known issues). */
+    /* Saved while the crate, woken by the floor's new body, is awake on it:
+     * the save carries the physics world's contacts and sleep timers. */
     KlyEcs *ea = kly_runtime_ecs(a);
     kly_runtime_run_ticks(a, 2);
-    for (int i = 0; i < 600 && !kly_get(ea, rf_by_guid(a, rf_crate_guid(0)), KlyRigidBody)->asleep; ++i)
-        kly_runtime_tick(a);
-    KLY_EXPECT(kly_get(ea, rf_by_guid(a, rf_crate_guid(0)), KlyRigidBody)->asleep);
+    KLY_EXPECT(!kly_get(ea, rf_by_guid(a, rf_crate_guid(0)), KlyRigidBody)->asleep);
     check_authored_changes(a);
     KlyBinWriter save = { 0 };
     kly_runtime_save_mem(a, &save);
@@ -316,7 +314,7 @@ KLY_TEST(runtime_changes_to_authored_entities_survive_saves_and_reloads) {
     memset(expect, 0, sizeof expect);
     for (int i = 0; i < N; ++i) {
         kly_runtime_tick(a);
-        kly_runtime_digest(a, KLY_DIGEST_PORTABLE, &expect[i]);
+        kly_runtime_digest(a, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &expect[i]);
     }
     kly_runtime_destroy(a); /* one runtime at a time (physics) */
 
@@ -325,12 +323,13 @@ KLY_TEST(runtime_changes_to_authored_entities_survive_saves_and_reloads) {
     likes_register(b);
     KLY_REQUIRE(kly_runtime_load_mem(b, save.bytes.data, save.bytes.len, NULL));
     KLY_EXPECT_EQ_INT(kly_save_unresolved_count(kly_runtime_save_state(b)), 0);
+    KLY_EXPECT_EQ_INT(kly_runtime_physics_stats(b).unrestored, 0);
     check_authored_changes(b);
     KlyStateDigest got = { 0 };
     int mismatches = 0;
     for (int i = 0; i < N; ++i) {
         kly_runtime_tick(b);
-        kly_runtime_digest(b, KLY_DIGEST_PORTABLE, &got);
+        kly_runtime_digest(b, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &got);
         if (got.hash != expect[i].hash && mismatches++ == 0) {
             KlyDigestCell x, y;
             if (kly_digest_first_diff(&expect[i], &got, &x, &y))
@@ -350,6 +349,212 @@ KLY_TEST(runtime_changes_to_authored_entities_survive_saves_and_reloads) {
     kly_digest_free(&got);
     kly_bin_free(&save);
     kly_runtime_destroy(b);
+}
+
+/* ---- physics state in saves ---- */
+
+#define PS_STACK 4
+#define PS_SLOPE_GUID 0x5107e000ull
+#define PS_CRATE_GUID 0x5107e001ull
+#define PS_WALKER_GUID 0x5107e002ull
+#define PS_STACK_GUID 0x5107e010ull /* + i */
+
+static KlyQuat ps_slope_rot(void) { return kly_quat_axis_angle(kly_v3(0, 0, 1), 0.3f); }
+
+static KlyEntity ps_entity(KlyRuntime *rt, uint64_t guid, KlyVec3 pos, KlyQuat rot) {
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity e = kly_entity_new(ecs);
+    kly_entity_set_guid(ecs, e, guid);
+    KlyTransform *t = kly_ensure(ecs, e, KlyTransform);
+    t->pos = pos;
+    t->rot = rot;
+    kly_add_id(ecs, e, kly_pair(KLY_ID(InZone), kly_world_zone_entity(kly_runtime_world(rt, "Main"), rf_zone(0))));
+    kly_save_set_profile(ecs, e, KLY_SAVE_ZONE_LOCAL);
+    return e;
+}
+
+static void ps_body(KlyRuntime *rt, KlyEntity e, KlyMotionType m, KlyVec3 half, float friction, KlyVec3 v) {
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyRigidBody rb = kly_rigid_body_default(m);
+    rb.friction = friction;
+    rb.linear_velocity = v;
+    kly_set_id(ecs, e, KLY_ID(KlyRigidBody), &rb);
+    kly_set(ecs, e, KlyCollider, { .type = KLY_SHAPE_BOX, .half_extents = half });
+}
+
+/* Zone 0 in motion: a stack of boxes settling, a crate sliding down a slope
+ * and a character walking up it. */
+static void ps_scene(KlyRuntime *rt) {
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity slope = ps_entity(rt, PS_SLOPE_GUID, kly_v3(30, 1, 20), ps_slope_rot());
+    ps_body(rt, slope, KLY_MOTION_STATIC, kly_v3(6, 0.25f, 3), 0.5f, kly_v3(0, 0, 0));
+    KlyEntity crate = ps_entity(rt, PS_CRATE_GUID, kly_v3(32.625f, 2.65f, 20), ps_slope_rot());
+    ps_body(rt, crate, KLY_MOTION_DYNAMIC, kly_v3(0.5f, 0.5f, 0.5f), 0.05f, kly_v3(-1, -0.3f, 0));
+    for (int i = 0; i < PS_STACK; ++i) {
+        KlyEntity b = ps_entity(rt, PS_STACK_GUID + (uint64_t)i,
+                                kly_v3(20.0f + (float)(i % 2) * 0.125f, 0.5f + (float)i * 1.0625f, 20), kly_quat_identity());
+        ps_body(rt, b, KLY_MOTION_DYNAMIC, kly_v3(0.5f, 0.5f, 0.5f), 0.5f, kly_v3(0, 0, 0));
+    }
+    KlyEntity walker = ps_entity(rt, PS_WALKER_GUID, kly_v3(27, 0.5f, 21.5f), kly_quat_identity());
+    kly_set(ecs, walker, KlyCharacterBody, { .radius = 0.3f, .height = 1.6f, .step_height = 0.4f, .move = { 1.5f, 0, 0 } });
+}
+
+/* Input after the save, by tick: still, then off east until zone 0
+ * unloads, then back west until it loads again. */
+static void ps_drive(KlyRuntime *rt, int t) {
+    if (t == 60) rf_key(rt, KLY_KEY_D, true);
+    if (t == 400) rf_key(rt, KLY_KEY_D, false), rf_key(rt, KLY_KEY_A, true);
+    if (t == 740) rf_key(rt, KLY_KEY_A, false);
+}
+
+enum { PS_TICKS = 800, PS_DIGEST = KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS };
+
+static int ps_run_compare(KlyRuntime *rt, const KlyStateDigest *expect, const char *what) {
+    KlyStateDigest got = { 0 };
+    int mismatches = 0;
+    bool zone0_left = false;
+    for (int i = 0; i < PS_TICKS; ++i) {
+        ps_drive(rt, i);
+        kly_runtime_tick(rt);
+        zone0_left = zone0_left || !zone_instantiated(rt, 0);
+        kly_runtime_digest(rt, PS_DIGEST, &got);
+        if (got.hash != expect[i].hash && mismatches++ == 0) {
+            KlyDigestCell x, y;
+            if (kly_digest_first_diff(&expect[i], &got, &x, &y))
+                fprintf(stderr, "    %s: tick %d after the save: %s of %016llx differs\n", what, i, x.name,
+                        (unsigned long long)x.guid);
+        }
+    }
+    KLY_EXPECT(zone0_left && zone_instantiated(rt, 0)); /* it unloaded and came back */
+    kly_digest_free(&got);
+    return mismatches;
+}
+
+/* Saved while bodies are awake and touching and a character walks on a
+ * slope: a fresh runtime (any thread count) and the saving runtime itself,
+ * loading the save over its later state, continue exactly like the
+ * uninterrupted run (physics state and body ids included), through zone
+ * 0's unload and reload. */
+KLY_TEST(runtime_saves_continue_awake_physics_exactly) {
+    char root[512];
+    KlyRuntime *a = line_rt("physics-save", root, sizeof root, 4);
+    KLY_REQUIRE(a != NULL);
+    KlyEntity p = kly_runtime_new_game(a);
+    KLY_REQUIRE(p);
+    KlyEcs *ea = kly_runtime_ecs(a);
+    kly_get_mut(ea, p, KlyPlayer)->speed = 64.0f;
+    kly_runtime_run_ticks(a, 10);
+    ps_scene(a);
+    kly_runtime_run_ticks(a, 40);
+    /* in motion and in contact when it saves */
+    KLY_EXPECT(!kly_get(ea, rf_by_guid(a, PS_CRATE_GUID), KlyRigidBody)->asleep);
+    KLY_EXPECT(!kly_get(ea, rf_by_guid(a, PS_STACK_GUID + PS_STACK - 1), KlyRigidBody)->asleep);
+    KLY_EXPECT_EQ_INT(kly_get(ea, rf_by_guid(a, PS_WALKER_GUID), KlyCharacterBody)->ground, KLY_GROUND_ON_GROUND);
+    KlyBinWriter save = { 0 };
+    kly_runtime_save_mem(a, &save);
+    static KlyStateDigest expect[PS_TICKS];
+    memset(expect, 0, sizeof expect);
+    for (int i = 0; i < PS_TICKS; ++i) {
+        ps_drive(a, i);
+        kly_runtime_tick(a);
+        kly_runtime_digest(a, PS_DIGEST, &expect[i]);
+    }
+    /* over the running game, far from where it saved (zone 0 unloaded) */
+    walk_to_zone(a, 3);
+    KLY_REQUIRE(!zone_instantiated(a, 0));
+    KLY_REQUIRE(kly_runtime_load_mem(a, save.bytes.data, save.bytes.len, NULL));
+    KLY_EXPECT(kly_runtime_physics_stats(a).restored >= PS_STACK + 3);
+    KLY_EXPECT_EQ_INT(kly_runtime_physics_stats(a).unrestored, 0);
+    KLY_EXPECT_EQ_INT(ps_run_compare(a, expect, "over the running game"), 0);
+    kly_runtime_destroy(a); /* one runtime at a time (physics) */
+
+    uint32_t workers[] = { KLY_RUNTIME_NO_THREADS, 1, 4 };
+    for (size_t k = 0; k < KLY_ARRAY_COUNT(workers); ++k) {
+        KlyRuntime *b = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = workers[k], .settings_path = "" });
+        KLY_REQUIRE(b != NULL);
+        KLY_REQUIRE(kly_runtime_load_mem(b, save.bytes.data, save.bytes.len, NULL));
+        KLY_EXPECT_EQ_INT(kly_runtime_physics_stats(b).unrestored, 0);
+        char what[64];
+        snprintf(what, sizeof what, "fresh runtime, %u workers", workers[k] == KLY_RUNTIME_NO_THREADS ? 0 : workers[k]);
+        KLY_EXPECT_EQ_INT(ps_run_compare(b, expect, what), 0);
+        kly_runtime_destroy(b);
+    }
+    for (int i = 0; i < PS_TICKS; ++i) kly_digest_free(&expect[i]);
+    kly_bin_free(&save);
+}
+
+/* A module chunk whose reader fails after the save committed. */
+static void fail_write(void *user, KlyBinWriter *w) {
+    KLY_UNUSED(user);
+    kly_bin_u8(w, 1);
+}
+
+/* Fails the load's read; the rollback's read of the snapshot succeeds. */
+static bool fail_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
+    KLY_UNUSED(r);
+    int *reads = user;
+    if ((*reads)++) return true;
+    kly_sb_appendf(warnings, "fail\n");
+    return false;
+}
+
+#define FAIL_CHUNK KLY_SAVE_FOURCC('F', 'A', 'I', 'L')
+
+static int fail_reads;
+
+static void fail_register(KlyRuntime *rt) {
+    fail_reads = 0;
+    kly_save_register_chunk(kly_runtime_save_state(rt), &(KlySaveChunkDesc){
+        .id = FAIL_CHUNK, .name = "fail", .write = fail_write, .read = fail_read, .user = &fail_reads });
+}
+
+/* A load that fails after committing rolls back to the running game's own
+ * physics state (read again from the snapshot it took): the game continues
+ * exactly as if the load had never been tried. */
+KLY_TEST(runtime_failed_load_keeps_physics_exact) {
+    char root[512];
+    KlyRuntime *a = line_rt("physics-rollback", root, sizeof root, 2);
+    KLY_REQUIRE(a != NULL);
+    KLY_REQUIRE(kly_runtime_new_game(a));
+    kly_runtime_run_ticks(a, 10);
+    ps_scene(a);
+    kly_runtime_run_ticks(a, 30);
+    KlyBinWriter before = { 0 }, failing = { 0 };
+    kly_runtime_save_mem(a, &before);
+    fail_register(a);
+    kly_runtime_save_mem(a, &failing); /* the same state, with a chunk whose reader fails */
+    kly_save_unregister_chunk(kly_runtime_save_state(a), FAIL_CHUNK);
+    kly_runtime_run_ticks(a, 20);
+    enum { N = 90 };
+    static uint64_t expect[N];
+    KlyStateDigest d = { 0 };
+    for (int i = 0; i < N; ++i) {
+        kly_runtime_tick(a);
+        kly_runtime_digest(a, PS_DIGEST, &d);
+        expect[i] = d.hash;
+    }
+    kly_runtime_destroy(a);
+
+    KlyRuntime *b = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "" });
+    KLY_REQUIRE(b != NULL);
+    KLY_REQUIRE(kly_runtime_load_mem(b, before.bytes.data, before.bytes.len, NULL));
+    kly_runtime_run_ticks(b, 20); /* where `a` recorded from */
+    fail_register(b);
+    KLY_EXPECT(!kly_runtime_load_mem(b, failing.bytes.data, failing.bytes.len, NULL));
+    KLY_EXPECT_EQ_INT(fail_reads, 2); /* the load's, then the snapshot's */
+    kly_save_unregister_chunk(kly_runtime_save_state(b), FAIL_CHUNK);
+    KLY_EXPECT_EQ_INT(kly_runtime_physics_stats(b).unrestored, 0);
+    int mismatches = 0;
+    for (int i = 0; i < N; ++i) {
+        kly_runtime_tick(b);
+        kly_runtime_digest(b, PS_DIGEST, &d);
+        if (d.hash != expect[i] && mismatches++ == 0) fprintf(stderr, "    tick %d after the failed load differs\n", i);
+    }
+    KLY_EXPECT_EQ_INT(mismatches, 0);
+    kly_digest_free(&d);
+    kly_runtime_destroy(b);
+    kly_bin_free(&before);
+    kly_bin_free(&failing);
 }
 
 /* A dynamic entity heading into a zone that is not resident stays with the
