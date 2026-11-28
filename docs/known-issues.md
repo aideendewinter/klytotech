@@ -121,28 +121,30 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   a least-squares solve (`character_anim_retarget_folds_unmapped_bones`:
   the bones above turn at most 16 degrees from the source where the parent
   alone turned 21).
-- Live shape morphs: the garment correctives that make clothing the
+- Live shape morphs: the garment corrective that makes clothing the
   re-bake's (0.05 mm in creases, `character_live_morph_creases_combined`)
-  are sampled on a grid of the two shapes that move the creases most (4 x 4
-  knots, re-pushed at the crease vertices) and interpolate bilinearly, so
-  slider drags away from the baked weights stay closer to a re-bake than
-  the old fade (full thighs dragged to 0.7: 1.3 mm, was 12 mm; over seven
-  drags of both shapes at most 5.5 mm, mean 2 mm, was up to 12 mm, mean 9).
-  Not within 1 mm everywhere: a re-bake's push is discontinuous in the
-  weights (a garment vertex in the crotch flips between laid on its own
-  skin and pushed off the other thigh), and no interpolant of the samples
-  follows a jump between two knots; that needs the crease vertices pushed
-  again at weight edits (on the CPU, or on the GPU against the morphed
-  body), which changes the mesh's morph data on every weight edit. Shapes
-  beyond the two drivers stay at their baked weights in the samples.
-  Weight edits don't recompute the samples (that would change the mesh);
-  the next full bake (or refinement) does. An interactive bake keeps one
-  corrective (fading away from its weights) and its live shapes lack their
-  crease push-out until it is refined: at the baked weights the garments
-  are still the re-bake's (its corrective is made against the uncorrected
-  shapes), away from them they can sink a few millimetres into the
-  creases until the refinement lands (a weight edit drops a running
-  refinement; it starts again).
+  is exact at the weights of the last full bake and, by default, fades out
+  away from them (a hat per driver) towards the per-target result: a drag
+  of full thighs to 0.7 leaves 12 mm, seven drags of the two drivers up to
+  12 mm (mean 9). With `KlyCharBakeOptions.sampled_correctives` it is
+  sampled on a grid of its two drivers (4 x 2 knots, the crease vertices
+  re-pushed on the displaced body) and interpolates: 1.3 mm at 0.7, at
+  most 5.5 mm over the seven drags (mean 2.6). That costs seven more
+  push-outs of the crease vertices per full bake or refinement (about 30
+  ms on one thread, so it is off by default to keep bake times). Not
+  within 1 mm either way: a re-bake's push is discontinuous in the weights
+  (a garment vertex in the crotch flips between laid on its own skin and
+  pushed off the other thigh), and no interpolant of samples follows a
+  jump between two knots; that needs the crease vertices pushed again at
+  weight edits (on the CPU, or on the GPU against the morphed body), which
+  changes the mesh's morph data on every weight edit. Weight edits don't
+  recompute the corrective (that would change the mesh); the next full
+  bake (or refinement) does. An interactive bake keeps the one corrective
+  and its live shapes lack their crease push-out until it is refined: at
+  the baked weights the garments are still the re-bake's (its corrective
+  is made against the uncorrected shapes), away from them they can sink a
+  few millimetres into the creases until the refinement lands (a weight
+  edit drops a running refinement; it starts again).
 - Skeletal slider re-bakes with long hair meet the 8 ms goal only with
   workers (`kly_char_baker_set_jobs`; the editor's character bakes have a
   job system of their own, the runtime's background bakes don't use one).
@@ -193,9 +195,13 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 - Expressions: pair correctives are found by testing every pair of lip
   shapes and of one eye's lid shapes (400 pairs at full, half, uneven and
   quarter weights; `character_expressions_every_pair`: 14 pairs crossed
-  summed alone, none with the correctives); pairs across regions (a brow
+  summed alone, none with the correctives; lids stay 1.03 eyeball radii
+  from its centre); pairs across regions (a brow
   with a lid, a cheek with the lips) still sum linearly, and between the
-  half, quarter and full nodes a pair's correction interpolates. ARKit's
+  half, quarter and full nodes a pair's correction interpolates. The 97
+  pair correctives carry no normal deltas (positions only) and still add
+  about half a millisecond to a single-threaded skeletal re-bake (every
+  morph is remade when the body changes). ARKit's
   mouthClose is only guarded with jawOpen, up to jawOpen's weight. The
   action-unit masks are procedural (the ellipsoid's falloff where the skin
   between is smooth, a geodesic one where it goes round a gap or fold), not

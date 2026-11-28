@@ -769,10 +769,10 @@ chains in world space with gravity, damping and a pull to the styled
 shape, against those capsules) in simulation ticks. Live shape morphs
 carry the bake's corrections: the legs' mid-plane contact, the turn of
 each clothing binding's frame, and the push-out against the displaced
-body where clothing sits in a crease, plus correctives that make the
-garments the re-bake's on a grid of the two live shapes that move the
-creases most (re-pushed at half and full weight, or the baked weight and
-full: exact at the knots and the baked weights, bilinear between); and the hair: each live
+body where clothing sits in a crease, plus a corrective that makes the
+garments exactly the re-bake's at the baked weights (optionally sampled
+on a grid of the two live shapes that move the creases most, exact at the
+knots and bilinear between, `KlyCharBakeOptions.sampled_correctives`); and the hair: each live
 target measures the colliders and the strand rig again on the body it
 displaces, and the differences move the strands' cards (morph deltas), the
 strand rig's rest and every collider, blended with the live weights in the

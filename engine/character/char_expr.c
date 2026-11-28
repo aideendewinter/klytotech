@@ -714,8 +714,8 @@ static void expr_full(const ExprCtx *x, int e, int e2, float f, KlyVec3 *d, KlyV
  * there), so partial pairs interpolate without crossing either. */
 
 /* Lids of the left eye kept apart (upper above lower in each column
- * across the eye, a little gap) and on their rest distance from the
- * eyeball's centre (never closer). */
+ * across the eye, a little gap) and off the eyeball (never nearer its
+ * centre than 1.03 radii). */
 static void lid_guard(const ExprCtx *x, KlyVec3 *d) {
     const CharBase *b = x->b;
     KlyVec3 e = x->bd->joint[J_EYE_L];
@@ -752,11 +752,12 @@ static void lid_guard(const ExprCtx *x, KlyVec3 *d) {
                     if (lo && p.y > up_min[bin] - gap) d[v].y -= 0.5f * (p.y - up_min[bin] + gap), any = true;
                 }
             }
-            /* on its sphere about the eye: never closer than at rest */
+            /* off the eyeball: never nearer its centre than 1.03 radii (or
+             * than at rest, where that was nearer) */
             p = kly_v3_add(p0, d[v]), q = kly_v3_sub(p, e);
-            float rl = kly_v3_len(q);
-            if (rl < r0 - 1e-6f && rl > 1e-6f) {
-                d[v] = kly_v3_sub(kly_v3_add(e, kly_v3_scale(q, r0 / rl)), p0);
+            float rl = kly_v3_len(q), keep = fminf(r0, 1.03f * r);
+            if (rl < keep - 1e-6f && rl > 1e-6f) {
+                d[v] = kly_v3_sub(kly_v3_add(e, kly_v3_scale(q, keep / rl)), p0);
                 any = true;
             }
         }
@@ -801,10 +802,12 @@ static void pair_guard(const ExprCtx *x, bool lids, const KlyVec3 *fa, const Kly
     for (uint32_t v = 0; v < b->nv; ++v) out[v] = kly_v3_sub(out[v], sum[v]);
 }
 
-/* A pair's corrective at weights (wa, wb), each 1 or 0.5: named with the
- * node ('+' both full: linear drivers, the product weight; '&' both half,
- * '<' a half and c full, '>' a full and c half: hats over the half and
- * full knots, which vanish at the other nodes). */
+/* A pair's corrective at weights (wa, wb): named with the node ('*' both
+ * full: linear drivers, the product weight; '&' both half, '<' a half and
+ * c full, '>' a full and c half: hats over the half and full knots, which
+ * vanish at the other nodes; '-', '=', '[', ']' the quarter nodes, hats a
+ * quarter wide). The bake makes them without normal deltas (small
+ * corrections of the positions; char_bake.c, pair_flat). */
 static void add_pair_target(CharBase *b, int a, int c, float wa, float wb, const KlyVec3 *d) {
     if (a > c) {
         int t = a;
@@ -814,7 +817,7 @@ static void add_pair_target(CharBase *b, int a, int c, float wa, float wb, const
     }
     bool full = wa == 1.0f && wb == 1.0f;
     bool quarter = wa == 0.25f || wa == 0.75f;
-    char sep = full ? '+' : quarter ? (wa == wb ? (wa < 0.5f ? '-' : '=') : wa < wb ? '[' : ']') : wa == wb ? '&' : wa < wb ? '<' : '>';
+    char sep = full ? '*' : quarter ? (wa == wb ? (wa < 0.5f ? '-' : '=') : wa < wb ? '[' : ']') : wa == wb ? '&' : wa < wb ? '<' : '>';
     char name[40];
     snprintf(name, sizeof name, "%s%c%s", char_expression_names[a], sep, char_expression_names[c]);
     CharTarget *t = base_add_target(b, name, -1, 0, TK_CORRECTIVE, 1, d, NULL, NULL);

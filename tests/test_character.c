@@ -1400,7 +1400,7 @@ KLY_TEST(character_expressions_facs) {
         }
         other[o] = 0;
         swapped[0] = 0;
-        const char *sep = strpbrk(other, "+&<>[]=-");
+        const char *sep = strpbrk(other, "+*&<>[]=-");
         char flip = !sep ? 0 : *sep == '<' ? '>' : *sep == '>' ? '<' : *sep == '[' ? ']' : *sep == ']' ? '[' : *sep;
         if (sep) snprintf(swapped, sizeof swapped, "%s%c%.*s", sep + 1, flip, (int)(sep - other), other);
         const CharTarget *rt = NULL;
@@ -1455,7 +1455,11 @@ KLY_TEST(character_expressions_every_pair) {
     float lip_rest = lip_overlap(b, fl, d);
     uint32_t pairs = 0, bad_sum = 0, bad = 0, correctives = 0;
     float worst_lip = -1, worst_lid = -1, closest = 1e9f, worst_lip_sum = -1, worst_lid_sum = -1, closest_sum = 1e9f;
-    for (uint32_t t = 0; t < b->nt; ++t) correctives += b->targets[t].kind == TK_CORRECTIVE && b->targets[t].drv_n == 2;
+    uint32_t lid_corr = 0;
+    for (uint32_t t = 0; t < b->nt; ++t) {
+        correctives += b->targets[t].kind == TK_CORRECTIVE && b->targets[t].drv_n == 2;
+        lid_corr += b->targets[t].kind == TK_CORRECTIVE && b->targets[t].drv_n == 2 && b->targets[t].drv[0] < 14;
+    }
     for (int a = 0; a < KLY_CHAR_EXPRESSION_COUNT; ++a)
         for (int c = a + 1; c < KLY_CHAR_EXPRESSION_COUNT; ++c) {
             const char *n[2] = { kly_char_expression_name((uint32_t)a), kly_char_expression_name((uint32_t)c) };
@@ -1492,9 +1496,9 @@ KLY_TEST(character_expressions_every_pair) {
             bad_sum += any_sum, bad += any;
         }
     fprintf(stderr,
-            "    note: %u pairs at %u weightings (%u pair correctives): summed alone %u pairs cross (lips %.2f mm, lids %.2f mm, "
+            "    note: %u pairs at %u weightings (%u pair correctives, %u of the lids): summed alone %u pairs cross (lips %.2f mm, lids %.2f mm, "
             "closest %.3f r); with the correctives %u (lips %.2f mm, lids %.2f mm, closest %.3f r; rest %.3f r, lips %.2f mm apart)\n",
-            pairs, (unsigned)KLY_ARRAY_COUNT(ws), correctives, bad_sum, (double)worst_lip_sum * 1e3, (double)worst_lid_sum * 1e3,
+            pairs, (unsigned)KLY_ARRAY_COUNT(ws), correctives, lid_corr, bad_sum, (double)worst_lip_sum * 1e3, (double)worst_lid_sum * 1e3,
             (double)closest_sum, bad, (double)worst_lip * 1e3, (double)worst_lid * 1e3, (double)closest, (double)rest_closest,
             (double)-lip_rest * 1e3);
     KLY_EXPECT(bad_sum > 0);
@@ -1903,6 +1907,7 @@ static float crease_diff(const KlyCharBake *a, const KlyVec3 *pa, const KlyVec3 
 
 KLY_TEST(character_live_morph_creases_combined) {
     KlyCharBakeOptions o = bake_opts(false);
+    o.sampled_correctives = true;
     float worst = 0, worst_single = 0;
     uint32_t checked = 0, correctives = 0;
     for (int k = 0; k < 5; ++k) {
