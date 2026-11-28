@@ -522,7 +522,24 @@ KlyRuntimePhysicsStats kly_runtime_physics_stats(const KlyRuntime *rt) {
 
 /* ---- lifecycle ---- */
 
+/* kly_entity_relocate moved an entity: a character controller of it (or
+ * relative to it as a zone) follows; the list stays in sort order. */
+static void chars_on_relocate(KlyEcs *ecs, KlyEntity from, KlyEntity to, void *user) {
+    KlyRuntime *rt = user;
+    bool moved = false;
+    kly_vec_foreach(RtCharacter, c, &rt->chars) {
+        if (c->zone == from) c->zone = to;
+        if (c->e != from) continue;
+        c->e = to;
+        c->sort = char_sort_key(ecs, to);
+        if (c->ch) kly_physics_character_set_user_data(c->ch, to);
+        moved = true;
+    }
+    if (moved && rt->chars.len > 1) qsort(rt->chars.data, rt->chars.len, sizeof(RtCharacter), char_cmp);
+}
+
 void rt_physics_content_init(KlyRuntime *rt) {
+    kly_ecs_add_relocate_hook(rt->ecs, chars_on_relocate, rt);
     kly_register(rt->ecs, KlyCharacterBody);
     rt->q_chars = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = {
         { KLY_ID(KlyCharacterBody), KLY_ACCESS_READ, KLY_OPER_AND },
@@ -537,6 +554,7 @@ void rt_physics_content_init(KlyRuntime *rt) {
 }
 
 void rt_physics_content_fini(KlyRuntime *rt) {
+    kly_ecs_remove_relocate_hook(rt->ecs, chars_on_relocate, rt);
     kly_vec_foreach(RtCharacter, c, &rt->chars) char_release(c);
     kly_vec_free(&rt->chars);
     kly_vec_free(&rt->s_new_chars);

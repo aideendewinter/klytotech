@@ -35,7 +35,7 @@ typedef struct Table {
     bool has_pairs;
     bool freed;              /* slot free for reuse (ecs_collect_tables) */
     uint64_t empty_since;    /* tick the table last became empty */
-    uint64_t seq;            /* archetype's first-creation sequence (KlyEcs.archetype_seq) */
+    uint64_t seq;            /* creation sequence (KlyEcs.next_table_seq) */
 } Table;
 
 typedef struct Record {
@@ -108,6 +108,11 @@ typedef struct System {
     KlyVec(CmdBuf *) bufs;  /* one per batch while running */
 } System;
 
+typedef struct RelocateHook {
+    KlyRelocateHook fn;
+    void *user;
+} RelocateHook;
+
 /* A table holding a pair with some target (a node of KlyEcs.target_tables). */
 typedef struct TargetTable {
     uint32_t table;
@@ -123,11 +128,6 @@ struct KlyEcs {
     U32Vec sparse_ids;      /* components stored in sparse sets, registration order */
     KlyVec(Table) tables;
     U32Vec table_order;     /* live tables by Table.seq (queries match in it) */
-    /* Archetype hash -> creation sequence, kept when its table is freed: a
-     * recreated table takes its old place in table_order and in every
-     * query's match list, so iteration order is the one a run without
-     * table collection would have. One entry per archetype ever made. */
-    KlyMap archetype_seq;
     uint64_t next_table_seq;
     U32Vec free_tables;     /* freed slots, reused by new tables */
     KlyMap table_by_hash;   /* hash -> first table index */
@@ -151,6 +151,7 @@ struct KlyEcs {
     uint64_t tick;
     bool flushing;
     KlyMap guid_index;      /* guid -> entity */
+    KlyVec(RelocateHook) relocate_hooks; /* kly_ecs_add_relocate_hook, in order */
     uint64_t guid_seed, guid_counter;
     /* Scheduler scratch, kept so running phases doesn't allocate. */
     KlyVecRaw run_scratch;   /* RunCtx per system of a phase */

@@ -244,15 +244,3 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   interop run in session 0 (no visible desktop), where the NVIDIA driver fails
   `vkCreateSwapchainKHR` with `VK_ERROR_OUT_OF_DEVICE_MEMORY`, so the windowed
   tests skip there (run them from a desktop terminal).
-
-## Design concerns (not bugs today)
-
-**Core, saves, world**
-- The ECS keeps one archetype sequence entry per archetype ever created
-  (so a recreated table goes back to its place): memory grows with the
-  number of distinct archetypes a session makes, never shrinks.
-- A save rollback can't move a non-saved entity that is a relation target
-  off a saved entity's index; that saved entity then gets a new handle (a
-  warning is logged). `kly_entity_relocate` doesn't tell modules outside
-  the ECS (physics bodies keyed by handle): it is meant for entities nothing
-  else has seen.

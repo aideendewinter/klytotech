@@ -351,3 +351,45 @@ KLY_TEST(physics_ecs_state_hash_ignores_handles) {
     *h = saved;
     rig_free(&r);
 }
+
+/* kly_entity_relocate on a simulated entity and on the zone it is in: the
+ * body keeps simulating (no second body), queries report the new handle,
+ * the zone's offset follows the zone, and the run matches one without the
+ * moves bit for bit. */
+KLY_TEST(physics_ecs_bodies_follow_relocated_entities) {
+    KlyVec3 final[2];
+    for (int run = 0; run < 2; ++run) {
+        Rig r = rig_make(0);
+        KlyEntity zone = kly_entity_new(r.ecs);
+        kly_physics_ecs_set_zone_offset(r.bind, zone, (KlyDVec3){ 0, 10, 0 });
+        KlyEntity ground = spawn(r.ecs, kly_v3(0, -11, 0), KLY_MOTION_STATIC, KLY_SHAPE_BOX, kly_v3(50, 1, 50));
+        kly_add_id(r.ecs, ground, kly_pair(KLY_ID(InZone), zone));
+        KlyEntity box = spawn(r.ecs, kly_v3(0, -6, 0), KLY_MOTION_DYNAMIC, KLY_SHAPE_BOX, kly_v3(0.5f, 0.5f, 0.5f));
+        kly_add_id(r.ecs, box, kly_pair(KLY_ID(InZone), zone));
+        for (int i = 0; i < 20; ++i) kly_ecs_progress(r.ecs, DT);
+        uint32_t bodies = kly_physics_world_body_count(r.world);
+        if (run == 1) {
+            KlyEntity filler = kly_entity_new(r.ecs); /* the moves take fresh indices */
+            KLY_UNUSED(filler);
+            KlyEntity nb = kly_entity_relocate(r.ecs, box);
+            KlyEntity nz = kly_entity_relocate(r.ecs, zone);
+            KLY_REQUIRE(nb && nz);
+            box = nb, zone = nz;
+            KLY_EXPECT_EQ_U64(kly_target(r.ecs, box, KLY_ID(InZone), 0), zone);
+            KlyDVec3 off = kly_physics_ecs_zone_offset(r.bind, zone);
+            KLY_EXPECT(off.y == 10.0);
+        }
+        const KlyPhysicsHandle *h = kly_get(r.ecs, box, KlyPhysicsHandle);
+        KLY_REQUIRE(h && h->body);
+        KLY_EXPECT_EQ_U64(kly_physics_body_user_data(r.world, h->body), box);
+        for (int i = 0; i < 100; ++i) kly_ecs_progress(r.ecs, DT);
+        KLY_EXPECT_EQ_INT(kly_physics_world_body_count(r.world), bodies);
+        KlyRayHit hit;
+        KLY_REQUIRE(kly_physics_raycast(r.world, kly_v3(0, 20, 0), kly_v3(0, -40, 0), NULL, &hit));
+        KLY_EXPECT_EQ_U64(hit.user_data, box);
+        final[run] = tr(r.ecs, box)->pos;
+        KLY_EXPECT_NEAR(final[run].y, -9.5, 0.05); /* resting on the ground, zone-local */
+        rig_free(&r);
+    }
+    KLY_EXPECT(memcmp(&final[0], &final[1], sizeof final[0]) == 0);
+}

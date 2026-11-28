@@ -268,6 +268,28 @@ static bool find_field(const KlyTypeDesc *t, const char *name, KlyTypeId type, u
     return false;
 }
 
+/* kly_entity_relocate moved an entity: its body (user_data is the entity),
+ * a body waiting to be created, and a zone's offset slot (keyed by the zone
+ * entity's index) follow it. The KlyPhysicsHandle moved with the entity. */
+static void rekey_map(KlyMap *m, uint64_t from, uint64_t to) {
+    uint64_t v;
+    if (!kly_map_get(m, from, &v)) return;
+    kly_map_remove(m, from);
+    kly_map_set(m, to, v);
+}
+
+static void on_relocate(KlyEcs *ecs, KlyEntity from, KlyEntity to, void *user) {
+    KlyPhysicsEcs *b = user;
+    const KlyPhysicsHandle *h = kly_get(ecs, to, KlyPhysicsHandle);
+    if (h && h->body && h->world == (uint64_t)(uintptr_t)b->world &&
+        kly_physics_body_user_data(b->world, h->body) == from)
+        kly_physics_body_set_user_data(b->world, h->body, to);
+    for (uint32_t i = 0; i < b->pending.len; ++i)
+        if (b->pending.data[i].entity == from) b->pending.data[i].entity = to, b->pending.data[i].desc.user_data = to;
+    rekey_map(&b->zone_slots, kly_entity_index(from), kly_entity_index(to));
+    rekey_map(&b->warned, from, to);
+}
+
 KlyPhysicsEcs *kly_physics_ecs_bind(KlyEcs *ecs, const KlyPhysicsEcsDesc *desc) {
     KLY_CHECK(desc && desc->world && desc->transform);
     const KlyTypeDesc *t = kly_component_type(ecs, desc->transform);
@@ -321,12 +343,14 @@ KlyPhysicsEcs *kly_physics_ecs_bind(KlyEcs *ecs, const KlyPhysicsEcsDesc *desc) 
     cleanup.query.terms[0] = (KlyTerm){ KLY_ID(KlyPhysicsHandle), KLY_ACCESS_READ, KLY_OPER_AND };
     cleanup.query.terms[1] = (KlyTerm){ KLY_ID(KlyRigidBody), KLY_ACCESS_NONE, KLY_OPER_NOT };
     kly_system_register(ecs, &cleanup);
+    kly_ecs_add_relocate_hook(ecs, on_relocate, b);
     return b;
 }
 
 void kly_physics_ecs_unbind(KlyPhysicsEcs *b) {
     if (!b) return;
     kly_systems_remove_module(b->ecs, b->module);
+    kly_ecs_remove_relocate_hook(b->ecs, on_relocate, b);
     /* Forget this world in every handle so later entity deletion never
      * touches it (the world may be destroyed next). */
     KlyQuery *q = kly_query_new(b->ecs, &(KlyQueryDesc){ .terms = {

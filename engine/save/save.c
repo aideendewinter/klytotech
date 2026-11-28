@@ -768,8 +768,8 @@ static bool squatter_moved(KlySave *s, KlyEntity h) {
     if (g && kly_map_get(&s->restore_handles, g, &held) && held == squat) return false;
     KlyEntity moved = kly_entity_relocate(s->ecs, squat);
     if (!moved) {
-        kly_log_warn("save: entity %016llx made during a failed load holds a saved entity's index and is a "
-                     "relation target; the saved entity gets a new handle",
+        kly_log_warn("save: entity %016llx made during a failed load holds a saved entity's index and can't move "
+                     "now (deferred); the saved entity gets a new handle",
                      (unsigned long long)squat);
         return false;
     }
