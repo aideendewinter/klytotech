@@ -5,72 +5,15 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 
 ## Not implemented yet
 
-**Shader graphs** (`include/kly/shader_graph.h`, `engine/shadergraph/`, `ed_shader.c`)
-- The GPU atlas bake's slack copies extrapolate attributes linearly past
-  the triangle, where the CPU bake clamps them to its edges: a texel in the
-  slack ring can differ slightly from the CPU's (it is the same texel set).
-  Shader-graph triangles wait for their GPU bake on the main thread each
-  tick while shaders compile in the background; a graph whose shader
-  can't run keeps the fallback factors (made final, so parents still bake).
-- GPU node previews of a subgraph's nodes show the subgraph with its
-  inputs at zero, not the values an instance passes (also in a subgraph
-  opened on its own in the Graph panel). Node previews on the preview mesh
-  are seen from a fixed angle.
-- Vertex offsets of terrain layer materials move the drawn terrain's
-  vertices (normals stay the terrain's). Physics, foliage placement and
-  HLODs follow only the static part, evaluated on the CPU, and only its
-  vertical component (a heightfield can't move sideways); the CPU and GPU
-  evaluate it with the same operations but round differently (the GPU's
-  division and sqrt aren't correctly rounded), and the CPU's normal input
-  is flat across tile borders, so the drawn and the colliding surface can
-  differ by a little. A static part using a texture, custom code or libm
-  functions (sin, pow, the 2D gradient and fractal noises) stays GPU-only:
-  the cook warns and the simulation ignores that material's offset.
-- A runtime reads the layer materials' offset programs once, at startup,
-  from the cooked assets: a hot-reloaded layer material changes what is
-  drawn, not physics or HLODs, until the next session, and a runtime
-  without `cook_assets` whose layer materials aren't cooked yet runs
-  without their offsets (logged). The editor scatters foliage from the
-  cooked graphs too (live edits count once the graph is saved), and stored
-  foliage keeps its heights until it is scattered again. Brushes, editor
-  picking and `kly_terrain_height_at` / `kly_terrain_raycast` use the
-  sculpted heights; `kly_terrain_surface_height_at` is the offset surface.
-- Foliage materials' own vertex offsets don't apply (vs_foliage); only
-  alpha-clipped foliage materials cut the depth and shadow passes
-  (dithered or transparent ones cast their plain shapes).
-- Terrain toon layers blend their band counts: a pixel shared by a toon and
-  a smooth layer is toon only where the weighted bands reach 2.
-- Slang errors of the play process's background compiles reach the editor
-  as badges; a runtime outside the editor only reports them through
-  `kly_runtime_shader_error` (and the log).
-
 **Rendering**
 - The temporal upscaler accumulates display values (after tonemapping)
   and reprojects portal and world-shift composites with the main view's
   depth and motion; in the test scenes it resolves about as much detail as
   the spatial path, not more.
-- Parameter blocks and standalone material tables (terrain layers,
-  foliage) upload with the next zone uploads (async uploads); a block no
-  zone or table takes uploads blocking at the next frame. A standalone
-  table draws from the frame after its copy finished, so a terrain layer or
-  foliage material shows its fallback colour for a frame or two after it
-  appears (tests wait with `kly_renderer_wait_resident`).
-- A moving static mesh that joins or leaves its group recooks the group's
-  zone (all of its instances); groups never split by distance, so a group
-  is culled as a whole zone.
-- Frames are the same bytes for the same scene and frame inputs, and what
-  is resident is one of those inputs: a frame that doesn't wait for
-  streamed textures and async uploads (`kly_runtime_wait_resident`, as
-  captures and tests do) shows whatever the loaders finished, so a live
-  session's frames depend on loader timing. The HLOD cross-fade dither
-  turns with the frame index with or without TAA (AO, fog and motion blur
-  noise hold still without it), and fades advance per frame drawn, so
-  frames during a fade differ from one another by design. Bit-identical
-  frames are checked on lavapipe; other drivers' compute and blending
-  aren't required to match it.
-- Culling packs each draw group's commands in item order with one
-  workgroup per group (a 64-wide prefix sum), a second dispatch after the
-  culling one; a group of thousands of clusters is packed in steps of 64.
+- The animated part of terrain layers' and foliage materials' vertex
+  offsets has no motion vectors (the terrain draws no velocity pass):
+  under temporal AA and motion blur those vertices move with the camera's
+  motion only, so fast waves or wind can smear.
 
 **Animation** (`engine/anim/`, `include/kly/anim*.h`, `engine/editor/ed_anim_*.c`)
 - Blender: `.blend` files aren't read; the add-on in `tools/blender`
@@ -91,25 +34,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   the identity (what a rig nobody set them on gets); camera gizmos show
   where a deoccluder would probe, not whether the target is occluded (the
   editor runs no physics queries for them).
-
-**Timelines** (`include/kly/timeline.h`, `engine/timeline/`)
-- Activation tracks hide batched static meshes through per-instance
-  visibility. Zone cooks give a single-use mesh an instance of its own when
-  something may hide it: an authored `KlyVisibility`, an activation track's
-  fixed GUID, a role a director in the same zone binds to an activation
-  track, a director whose timeline targets its own entity. Anything else
-  (a director in another zone, a binding made at run time, game code)
-  hidden while merged is drawn until its zone's batch has been recooked in
-  the background with an instance of its own (a few frames). The first
-  hide in a zone moves it to the dynamic-instance path (per-frame host
-  copies of its instances), and a hidden mesh still shows in the zone's
-  HLODs from afar. Moving static meshes (KlyDynamic or a non-static body)
-  are drawn from instanced zones of their own and always honour it.
-
-**Cameras** (`include/kly/camera.h`, `engine/camera/camera.c`)
-- The deoccluder's ignore tag is a component name (any registered tag or
-  component), checked through the hit body's entity (bodies made for
-  entities carry it; bodies without an entity are never ignored).
 
 **Character creator** (`engine/character/`, `engine/charui/`, `runtime_char.c`, `ed_char.c`)
 - Identity rests stay the default (the creator's pose clips key them);
