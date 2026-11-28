@@ -356,6 +356,9 @@ void kly_rhi_external_close(KlyExternalMemory *mem);
 /* Whether textures of this format support every KlyTextureUsage in `usage`
  * (e.g. BCn formats need the device's block-compression feature). */
 bool kly_rhi_format_supported(KlyRhi *rhi, KlyFormat format, uint32_t usage);
+/* Whether textures of the format (optimal tiling) can be a blit source or
+ * destination (kly_cmd_blit_texture). */
+bool kly_rhi_format_blits(KlyRhi *rhi, KlyFormat format, bool as_dst);
 void kly_rhi_texture_destroy(KlyRhi *rhi, KlyTexture texture);
 /* The descriptor the texture was created with (name not kept). NULL if stale. */
 const KlyTextureDesc *kly_rhi_texture_desc(KlyRhi *rhi, KlyTexture texture);
@@ -564,6 +567,11 @@ void kly_cmd_copy_buffer_to_texture(KlyCmd *cmd, KlyBuffer src, uint64_t src_off
 /* Mip 0 of layer 0 into another texture of the same size and format
  * (src in TRANSFER_READ, dst in TRANSFER_WRITE). */
 void kly_cmd_copy_texture(KlyCmd *cmd, KlyTexture src, KlyTexture dst);
+/* Mip 0 of layer 0 into a colour texture of the same size and any colour
+ * format, converting each texel (channel order, sRGB decode and encode,
+ * bit depth; nearest, no scaling). src in TRANSFER_READ, dst in
+ * TRANSFER_WRITE; both formats need blit support (kly_rhi_format_blits). */
+void kly_cmd_blit_texture(KlyCmd *cmd, KlyTexture src, KlyTexture dst);
 /* Texture must be in TRANSFER_READ. */
 void kly_cmd_copy_texture_to_buffer(KlyCmd *cmd, KlyTexture src, uint32_t mip, uint32_t layer,
                                     KlyBuffer dst, uint64_t dst_offset);

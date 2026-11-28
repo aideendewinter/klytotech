@@ -73,24 +73,19 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   culling one; a group of thousands of clusters is packed in steps of 64.
 
 **Animation** (`engine/anim/`, `include/kly/anim*.h`, `engine/editor/ed_anim_*.c`)
-- Blender: `.blend` files aren't read; the add-on in `tools/blender`
-  exports actions as `.kanim` (bone channels sampled at curved segments,
-  see its README). Its conversion is tested with plain Python
-  (`tools/test.sh` runs it when python3 is there, not the Windows script);
-  the bpy side (reading actions, bones and markers from Blender) has not
-  been run against Blender.
-- Driver chains: a rig that reads what another rig writes runs one
-  dependency level later, so each level is a parallel pass followed by a
-  merge on the main thread (a long chain serialises). Dependencies are per
-  component of an entity (a rig writing any field of a component orders
-  every reader of that component after it), and a cycle reads its
-  cut-off partners' values from the start of the tick.
-- Editor gaps: the Rig Setup panel edits external targets by slot number
-  and follow-path splines by library id (no named pickers), and doesn't
-  edit the setup's target names; the pose preview gives external targets
-  the identity (what a rig nobody set them on gets); camera gizmos show
-  where a deoccluder would probe, not whether the target is occluded (the
-  editor runs no physics queries for them).
+- Blender: the add-on's bpy side and the headless `.blend` export are
+  tested against Blender 4.2 (`tools/blender/tests/test_bpy.py` and
+  `module_blend_export_through_blender`, both skipped without
+  `KLY_BLENDER`); 4.4's layered actions (channel bags) haven't been run.
+  The editor exports a changed `.blend` on its asset poll, on the main
+  thread (Blender takes a few seconds; the UI waits).
+- Driver chains: transform slots and root motion count as writing the
+  whole transform (which of its channels a clip keys is only known after
+  sampling), so a reader of a transform channel another rig doesn't key
+  still waits for that rig.
+- Camera gizmos test occlusion against the scene's primitive colliders
+  (spheres and capsules exact, boxes grown by the cast's radius, cylinders
+  as capsules); mesh colliders and terrain don't occlude in the editor.
 
 **Timelines** (`include/kly/timeline.h`, `engine/timeline/`)
 - Activation tracks hide batched static meshes through per-instance
@@ -234,11 +229,12 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   (`KLY_NATIVE_FULLSCREEN=1` asks for the real one); a window destroyed while
   WSLg still has an update pending for it has been seen to crash Weston the
   same way. SDL's Wayland backend on WSLg hangs presenting, so it isn't used.
-- Reconnecting after a lost display is X11 only (and needs a static SDL,
-  whose XCloseDisplay pointer is wrapped); other backends stay lost. The
-  player pauses (no ticks) while it waits for a display, so a long outage
-  is a long pause, then quits after `KLY_RECONNECT_SECONDS`. A new
-  window's swapchain must have the first one's format.
+- Reconnecting after a lost display is X11 only, and needs the static SDL
+  the build links (its XCloseDisplay pointer is wrapped): Xlib reads a
+  display's exit handler before it calls the process-wide IO error
+  handler, so SDL's private second connection can't be guarded through
+  Xlib's API (checked against libX11 1.8). Wayland's reconnect hasn't been
+  tried (no compositor to test against here); other backends stay lost.
 - The Windows windowed CI job (lavapipe through jakoch/install-vulkan-sdk-action)
   has not had a run yet; locally, Windows test executables started through WSL
   interop run in session 0 (no visible desktop), where the NVIDIA driver fails

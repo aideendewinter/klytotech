@@ -254,6 +254,7 @@ struct KlyRuntime {
     /* ticking */
     uint64_t tick;
     double accumulator;
+    bool tick_while_lost;     /* kly_runtime_set_tick_while_lost */
 
     /* queries */
     KlyQuery *q_dynamic, *q_agents, *q_needs_world, *q_camera;
