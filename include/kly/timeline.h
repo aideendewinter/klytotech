@@ -60,9 +60,11 @@
  * Timeline.tick runs in PreUpdate before Anim.tick (the overlays it sets
  * are this tick's), for directors in GUID order; signals of the tick come
  * out in that order, then by track, then by time. Director state is a
- * reflected component (saved and digested), so a save mid-timeline resumes
- * exactly; audio cues are re-issued with offsets after a load or a scrub
- * (the mixer starts them mid-clip, KlyAudioPlayDesc.start_seconds). */
+ * reflected component (saved and digested), and the overlays' rest values
+ * are in the animation chunk (kly_anim_attach_save), so a save
+ * mid-timeline resumes exactly; audio cues are re-issued with offsets after
+ * a load or a scrub (the mixer starts them mid-clip,
+ * KlyAudioPlayDesc.start_seconds). */
 #ifndef KLY_TIMELINE_H
 #define KLY_TIMELINE_H
 
@@ -249,6 +251,12 @@ typedef struct KlyTimelineDesc {
 
 KlyTimelineSystem *kly_timeline_create(const KlyTimelineDesc *desc);
 void kly_timeline_destroy(KlyTimelineSystem *s);
+/* Registers the save's KLY_SAVE_CHUNK_TIMELINE chunk: the retroactive
+ * signals a skip between ticks fired for the next tick (by director GUID
+ * and signal). A load also stops the sounds playing; the next tick cues
+ * them again at their offsets. NULL detaches (before destroying the save). */
+#define KLY_SAVE_CHUNK_TIMELINE KLY_SAVE_FOURCC('T', 'L', 'N', 'E')
+bool kly_timeline_attach_save(KlyTimelineSystem *s, KlySave *save);
 void kly_timeline_register_components(KlyEcs *ecs);
 
 /* The library of timelines (copied; an existing guid is replaced). */
