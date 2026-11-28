@@ -557,6 +557,61 @@ KLY_TEST(runtime_failed_load_keeps_physics_exact) {
     kly_bin_free(&failing);
 }
 
+/* An authored entity (zone-local or static) that game code makes global
+ * leaves its zone's records: the zone's chunk tombstones its authored copy,
+ * so neither a load nor the zone's unload and reload brings back a second
+ * one beside the global entity. */
+KLY_TEST(runtime_authored_entity_made_global_is_not_duplicated) {
+    char root[512];
+    KlyRuntime *a = line_rt("made-global", root, sizeof root, 2);
+    KLY_REQUIRE(a != NULL);
+    KlyEntity p = kly_runtime_new_game(a);
+    KLY_REQUIRE(p);
+    kly_get_mut(kly_runtime_ecs(a), p, KlyPlayer)->speed = 64.0f;
+    kly_runtime_run_ticks(a, 10);
+    KlyEcs *ea = kly_runtime_ecs(a);
+    KlyEntity crate = rf_by_guid(a, rf_crate_guid(0)), floor1 = rf_by_guid(a, rf_floor_guid(1));
+    KLY_REQUIRE(crate && floor1);
+    kly_save_set_profile(ea, crate, KLY_SAVE_GLOBAL);
+    kly_save_set_profile(ea, floor1, KLY_SAVE_GLOBAL);
+    kly_runtime_run_ticks(a, 2);
+    KlySaveZoneInfo info;
+    KLY_EXPECT(kly_save_zone_info(kly_runtime_save_state(a), rf_zone(0), &info) && info.tombstones == 1);
+    KlyBinWriter save = { 0 };
+    kly_runtime_save_mem(a, &save);
+    /* the zones unload and load again in the running game */
+    walk_to_zone(a, 3);
+    KLY_REQUIRE(!zone_instantiated(a, 0) && !zone_instantiated(a, 1));
+    walk_to_zone(a, 0);
+    KLY_REQUIRE(zone_instantiated(a, 0) && zone_instantiated(a, 1));
+    KLY_EXPECT_EQ_INT(live_with_guid(a, rf_crate_guid(0)), 1);
+    KLY_EXPECT_EQ_INT(live_with_guid(a, rf_floor_guid(1)), 1);
+    KLY_EXPECT_EQ_INT(kly_save_profile(ea, rf_by_guid(a, rf_crate_guid(0))), KLY_SAVE_GLOBAL);
+    /* the save over the running game */
+    KLY_REQUIRE(kly_runtime_load_mem(a, save.bytes.data, save.bytes.len, NULL));
+    KLY_EXPECT_EQ_INT(live_with_guid(a, rf_crate_guid(0)), 1);
+    KLY_EXPECT_EQ_INT(live_with_guid(a, rf_floor_guid(1)), 1);
+    kly_runtime_destroy(a);
+    /* and into a fresh runtime, then through the zones' unload and reload */
+    KlyRuntime *b = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "" });
+    KLY_REQUIRE(b != NULL);
+    KLY_REQUIRE(kly_runtime_load_mem(b, save.bytes.data, save.bytes.len, NULL));
+    KlyEcs *eb = kly_runtime_ecs(b);
+    KLY_EXPECT_EQ_INT(live_with_guid(b, rf_crate_guid(0)), 1);
+    KLY_EXPECT_EQ_INT(live_with_guid(b, rf_floor_guid(1)), 1);
+    KLY_EXPECT_EQ_INT(kly_save_profile(eb, rf_by_guid(b, rf_crate_guid(0))), KLY_SAVE_GLOBAL);
+    KLY_EXPECT_EQ_INT(kly_save_profile(eb, rf_by_guid(b, rf_floor_guid(1))), KLY_SAVE_GLOBAL);
+    kly_get_mut(eb, rf_by_guid(b, KLY_RUNTIME_PLAYER_GUID), KlyPlayer)->speed = 64.0f;
+    walk_to_zone(b, 3);
+    KLY_REQUIRE(!zone_instantiated(b, 0));
+    walk_to_zone(b, 0);
+    KLY_REQUIRE(zone_instantiated(b, 0) && zone_instantiated(b, 1));
+    KLY_EXPECT_EQ_INT(live_with_guid(b, rf_crate_guid(0)), 1);
+    KLY_EXPECT_EQ_INT(live_with_guid(b, rf_floor_guid(1)), 1);
+    kly_runtime_destroy(b);
+    kly_bin_free(&save);
+}
+
 /* A dynamic entity heading into a zone that is not resident stays with the
  * zone it is leaving until the destination is loaded; it then joins it,
  * and the save records it there as a spawn. */
