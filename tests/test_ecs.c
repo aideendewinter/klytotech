@@ -398,6 +398,47 @@ KLY_TEST(ecs_scheduler_levels) {
     kly_ecs_destroy(ecs);
 }
 
+/* Systems run in (order, registration) order; their command buffers flush
+ * in that order too (the last write of a component wins). */
+static void sys_tag(KlyIter *it) {
+    uint64_t v = (uint64_t)(uintptr_t)it->ctx;
+    for (uint32_t i = 0; i < it->count; ++i) kly_set(it->ecs, it->entities[i], Label, { .text = v == 1 ? "one" : v == 2 ? "two" : "three" });
+}
+
+KLY_TEST(ecs_systems_run_in_order_key_then_registration_order) {
+    KlyEcs *ecs = make_ecs(NULL);
+    KlyEntity e = kly_entity_new(ecs);
+    kly_set(ecs, e, Vel, { 1, 0 });
+    /* registered 3 (order 30), 1 (order 10), 2 (order 10), 4 (order 0) */
+    uint64_t orders[] = { 30, 10, 10, 0 };
+    uint32_t modules[] = { 3, 1, 2, 4 };
+    for (int i = 0; i < 4; ++i)
+        kly_system_register(ecs, &(KlySystemDesc){ .name = "tag", .phase = KLY_PHASE_UPDATE, .fn = sys_tag,
+                                                    .ctx = (void *)(uintptr_t)(modules[i] == 4 ? 3 : modules[i]),
+                                                    .module = modules[i], .order = orders[i],
+                                                    .query = { .terms = { { KLY_ID(Vel), KLY_ACCESS_READ } } } });
+    uint32_t got[4];
+    KLY_EXPECT_EQ_INT(kly_ecs_phase_modules(ecs, KLY_PHASE_UPDATE, got, 4), 4);
+    KLY_EXPECT_EQ_INT(got[0], 4);
+    KLY_EXPECT_EQ_INT(got[1], 1);
+    KLY_EXPECT_EQ_INT(got[2], 2);
+    KLY_EXPECT_EQ_INT(got[3], 3);
+    kly_ecs_progress(ecs, 0.016f);
+    const Label *l = kly_get(ecs, e, Label);
+    KLY_EXPECT(l && strcmp(l->text, "three") == 0); /* module 3 (order 30) flushed last */
+    /* removing one keeps the others' order; a new one goes after its equals */
+    kly_systems_remove_module(ecs, 1);
+    kly_system_register(ecs, &(KlySystemDesc){ .name = "tag", .phase = KLY_PHASE_UPDATE, .fn = sys_tag, .ctx = (void *)1,
+                                                .module = 5, .order = 10,
+                                                .query = { .terms = { { KLY_ID(Vel), KLY_ACCESS_READ } } } });
+    KLY_EXPECT_EQ_INT(kly_ecs_phase_modules(ecs, KLY_PHASE_UPDATE, got, 4), 4);
+    KLY_EXPECT_EQ_INT(got[0], 4);
+    KLY_EXPECT_EQ_INT(got[1], 2);
+    KLY_EXPECT_EQ_INT(got[2], 5);
+    KLY_EXPECT_EQ_INT(got[3], 3);
+    kly_ecs_destroy(ecs);
+}
+
 static uint64_t run_sim(KlyJobSystem *jobs, bool multi) {
     KlyEcs *ecs = make_ecs(jobs);
     kly_system_register(ecs, &(KlySystemDesc){ .name = "integrate", .phase = KLY_PHASE_UPDATE, .fn = sys_integrate,

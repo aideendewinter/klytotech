@@ -4,7 +4,8 @@
  * the highest level of any earlier system it conflicts with (one writes what
  * the other reads or writes). Systems in the same level run in parallel on
  * the job system. Structural changes go to per-system command buffers that
- * are flushed at the end of the phase, in registration order. */
+ * are flushed at the end of the phase, in system order: ascending
+ * KlySystemDesc.order, then registration order. */
 #include "ecs_internal.h"
 
 static KlyId access_key(KlyId id) { return kly_id_is_pair(id) ? kly_pair_rel(id) : id; }
@@ -62,7 +63,11 @@ KlySystemId kly_system_register(KlyEcs *ecs, const KlySystemDesc *desc) {
     }
     KlySystemId id = ecs->systems.len;
     kly_vec_push(&ecs->systems, s);
-    kly_vec_push(&ecs->phase_systems[desc->phase], id);
+    /* After every system of the same or a lower order. */
+    U32Vec *list = &ecs->phase_systems[desc->phase];
+    uint32_t at = list->len;
+    while (at > 0 && ecs->systems.data[list->data[at - 1]].desc.order > desc->order) at--;
+    kly_vec_insert_at(list, at, id);
     ecs->levels_dirty[desc->phase] = true;
     return id;
 }
@@ -125,6 +130,12 @@ uint32_t kly_ecs_phase_levels(KlyEcs *ecs, KlyPhase phase, uint32_t *out, uint32
     uint32_t n = ecs->phase_levels[phase].len;
     for (uint32_t i = 0; i < n && i < cap; ++i) out[i] = ecs->phase_levels[phase].data[i];
     return n;
+}
+
+uint32_t kly_ecs_phase_modules(const KlyEcs *ecs, KlyPhase phase, uint32_t *out, uint32_t cap) {
+    const U32Vec *list = &ecs->phase_systems[phase];
+    for (uint32_t i = 0; i < list->len && i < cap; ++i) out[i] = ecs->systems.data[list->data[i]].desc.module;
+    return list->len;
 }
 
 /* ---- running ---- */

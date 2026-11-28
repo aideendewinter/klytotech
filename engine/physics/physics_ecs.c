@@ -376,7 +376,7 @@ KlyPhysicsEcs *kly_physics_ecs_bind(KlyEcs *ecs, const KlyPhysicsEcsDesc *desc) 
     KlyId zone = kly_pair_wildcard(KLY_ID(InZone));
 
     KlySystemDesc push = { .name = "PhysicsSync.push", .phase = KLY_PHASE_PHYSICS_SYNC, .fn = push_system,
-                           .ctx = b, .module = b->module, .main_thread = true };
+                           .ctx = b, .module = b->module, .order = desc->order, .main_thread = true };
     push.query.terms[PUSH_TRANSFORM] = (KlyTerm){ b->transform, KLY_ACCESS_READ, KLY_OPER_AND };
     push.query.terms[PUSH_BODY] = (KlyTerm){ KLY_ID(KlyRigidBody), KLY_ACCESS_READ, KLY_OPER_AND };
     push.query.terms[PUSH_COLLIDER] = (KlyTerm){ KLY_ID(KlyCollider), KLY_ACCESS_READ, KLY_OPER_AND };
@@ -387,11 +387,11 @@ KlyPhysicsEcs *kly_physics_ecs_bind(KlyEcs *ecs, const KlyPhysicsEcsDesc *desc) 
     b->push_query = push.query;
 
     KlySystemDesc step = { .name = "PhysicsSync.step", .phase = KLY_PHASE_PHYSICS_SYNC, .fn = step_system,
-                           .ctx = b, .module = b->module, .main_thread = true };
+                           .ctx = b, .module = b->module, .order = desc->order, .main_thread = true };
     kly_system_register(ecs, &step);
 
     KlySystemDesc pull = { .name = "PhysicsSync.pull", .phase = KLY_PHASE_PHYSICS_SYNC, .fn = pull_system,
-                           .ctx = b, .module = b->module, .multi_threaded = true };
+                           .ctx = b, .module = b->module, .order = desc->order, .multi_threaded = true };
     pull.query.terms[PULL_TRANSFORM] = (KlyTerm){ b->transform, KLY_ACCESS_WRITE, KLY_OPER_AND };
     pull.query.terms[PULL_HANDLE] = (KlyTerm){ KLY_ID(KlyPhysicsHandle), KLY_ACCESS_WRITE, KLY_OPER_AND };
     pull.query.terms[PULL_BODY] = (KlyTerm){ KLY_ID(KlyRigidBody), KLY_ACCESS_WRITE, KLY_OPER_AND };
@@ -401,7 +401,7 @@ KlyPhysicsEcs *kly_physics_ecs_bind(KlyEcs *ecs, const KlyPhysicsEcsDesc *desc) 
     b->pull_query = pull.query;
 
     KlySystemDesc cleanup = { .name = "PhysicsSync.cleanup", .phase = KLY_PHASE_PHYSICS_SYNC, .fn = cleanup_system,
-                              .ctx = b, .module = b->module, .main_thread = true };
+                              .ctx = b, .module = b->module, .order = desc->order, .main_thread = true };
     cleanup.query.terms[0] = (KlyTerm){ KLY_ID(KlyPhysicsHandle), KLY_ACCESS_READ, KLY_OPER_AND };
     cleanup.query.terms[1] = (KlyTerm){ KLY_ID(KlyRigidBody), KLY_ACCESS_NONE, KLY_OPER_NOT };
     kly_system_register(ecs, &cleanup);
