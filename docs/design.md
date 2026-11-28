@@ -441,12 +441,13 @@ Every entity has a save profile that decides what a save file stores about it. S
 
 | Profile | Typical use | What a save stores | Where it goes |
 | --- | --- | --- | --- |
-| None (default) | Static geometry, tiles, terrain, lights, decoration | Nothing; rebuilt from the zone file or its generator | — |
+| None (default) | Static geometry, tiles, terrain, lights, decoration | Nothing while untouched (rebuilt from the zone file or its generator); what game code changes on an authored one (a component added or removed, a field, a relation, the entity destroyed) is saved like a zone-local entity's change. Entities made at run time without a profile are never saved | That zone's chunk |
 | Zone-local | Pushable props, doors, containers, switches, pickups | Field-level deltas from the authored state; tombstones for destroyed entities; full records for entities spawned at runtime | That zone's chunk |
 | Global | The player, NPCs with schedules, quest items, anything that crosses zones on its own | Full reflected state, kept while its zone is unloaded | Global chunk |
 
 - The profile is set per prefab or per entity in the inspector (`SaveProfile` component). Individual components can be marked transient so they never save (render caches, physics handles).
-- Deltas use reflection: each saved component is compared field by field with its baseline from the zone file or generator, and only changed fields are written.
+- Deltas use reflection: each saved component is compared field by field with its baseline from the zone file or generator, and only changed fields are written. Every authored entity with a GUID has a baseline (an entity whose record still equals it costs a comparison, nothing in the file).
+- A saved reference (a relation's target, an entity field) to an entity of a zone that loads after the one holding it is applied when that zone loads, within the same residency pass (a tick's, or a load's or save's settle); one whose entity didn't load by then is dropped, as the running game would have lost it when that entity unloaded.
 - If a zone-local entity does cross a zone anyway (a crate pushed through a doorway), it is moved into the new zone's chunk and a tombstone is left in the old one.
 - Delta chunks for unloaded zones stay in memory, since they are small, and are applied when the zone loads again.
 - **File layout:** header (save version, type-registry hashes), global chunk, one chunk per touched zone, agent simulation state. Loading goes through the same by-name migration as hot reload, so saves survive component changes.

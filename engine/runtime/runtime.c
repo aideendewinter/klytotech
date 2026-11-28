@@ -899,6 +899,8 @@ void kly_runtime_tick(KlyRuntime *rt) {
     /* 5-7. active zones (physics rebases), portal and script stream inputs,
      * streaming with its residency changes */
     stream_step(rt, !rt->desc.async_streaming);
+    /* saved references to zones that didn't load with them are gone now */
+    kly_save_drop_unresolved(rt->save);
     /* 8. world shifts (move entities once the destination is resident) */
     kly_shift_update(rt->shifts, kly_runtime_time(rt));
     rt_assign_worlds(rt);
@@ -1070,8 +1072,7 @@ bool kly_runtime_settled(const KlyRuntime *rt) {
     return views_satisfied(rt);
 }
 
-bool kly_runtime_settle(KlyRuntime *rt, uint32_t max_rounds) {
-    if (!max_rounds) max_rounds = 1000;
+static bool settle_rounds(KlyRuntime *rt, uint32_t max_rounds) {
     for (uint32_t round = 0; round < max_rounds; ++round) {
         stream_step(rt, true);
         if (round > 0 && kly_runtime_settled(rt)) return true;
@@ -1080,7 +1081,13 @@ bool kly_runtime_settle(KlyRuntime *rt, uint32_t max_rounds) {
     return false;
 }
 
-bool rt_settle_streaming(KlyRuntime *rt, uint32_t min_rounds) {
+bool kly_runtime_settle(KlyRuntime *rt, uint32_t max_rounds) {
+    bool ok = settle_rounds(rt, max_rounds ? max_rounds : 1000);
+    kly_save_drop_unresolved(rt->save); /* the zones that load with them are in */
+    return ok;
+}
+
+static bool settle_streaming(KlyRuntime *rt, uint32_t min_rounds) {
     for (uint32_t round = 0; round < 1000; ++round) {
         if (round >= min_rounds && kly_runtime_settled(rt)) return true;
         feed_portals(rt);
@@ -1092,6 +1099,12 @@ bool rt_settle_streaming(KlyRuntime *rt, uint32_t min_rounds) {
     }
     kly_log_warn("runtime: streaming did not settle");
     return false;
+}
+
+bool rt_settle_streaming(KlyRuntime *rt, uint32_t min_rounds) {
+    bool ok = settle_streaming(rt, min_rounds);
+    kly_save_drop_unresolved(rt->save);
+    return ok;
 }
 
 uint32_t kly_runtime_instantiated(const KlyRuntime *rt, KlyZoneKey *out, uint32_t cap) {
