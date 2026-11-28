@@ -32,6 +32,7 @@ struct KlyAnimLibrary {
     KlyMap clip_index;                         /* id -> entry index + 1 */
     KlyVec(ClipEntry *) clips;                 /* insertion order */
     KlyMap graphs;                             /* id -> KlyAnimGraph * */
+    KlyMap spline_names;                       /* id -> char * (owned): the .kspline's path under its dir */
     KlyVec(SetupSource) setup_sources;
     KlyVec(SetupFile) setup_files;
     uint64_t generation;
@@ -67,6 +68,8 @@ void kly_anim_library_destroy(KlyAnimLibrary *lib) {
     kly_map_free(&lib->skeletons);
     kly_map_free(&lib->meshes);
     kly_map_free(&lib->splines);
+    for (uint32_t i = 0; i < lib->spline_names.count; i++) kly_free((char *)(uintptr_t)lib->spline_names.values[i]);
+    kly_map_free(&lib->spline_names);
     kly_map_free(&lib->setups);
     kly_map_free(&lib->clip_index);
     kly_free(lib);
@@ -178,6 +181,13 @@ static void put_setup(KlyAnimLibrary *lib, uint64_t id, KlyRigSetup *setup) {
 const KlySkeleton *kly_anim_library_skeleton(const KlyAnimLibrary *lib, uint64_t id) { return get_ptr(&lib->skeletons, id); }
 const KlyAnimMesh *kly_anim_library_mesh(const KlyAnimLibrary *lib, uint64_t id) { return get_ptr(&lib->meshes, id); }
 const KlySpline *kly_anim_library_spline(const KlyAnimLibrary *lib, uint64_t id) { return get_ptr(&lib->splines, id); }
+uint32_t kly_anim_library_spline_count(const KlyAnimLibrary *lib) { return lib->splines.count; }
+uint64_t kly_anim_library_spline_id_at(const KlyAnimLibrary *lib, uint32_t i) {
+    return i < lib->splines.count ? lib->splines.keys[i] : 0;
+}
+const char *kly_anim_library_spline_name(const KlyAnimLibrary *lib, uint64_t id) {
+    return (const char *)(uintptr_t)kly_map_get_or(&lib->spline_names, id, 0);
+}
 const KlyRigSetup *kly_anim_library_setup(const KlyAnimLibrary *lib, uint64_t id) { return get_ptr(&lib->setups, id); }
 
 static ClipEntry *clip_entry(KlyAnimLibrary *lib, uint64_t id, bool create) {
@@ -421,7 +431,11 @@ static uint32_t load_dir(KlyAnimLibrary *lib, const char *dir, const char *rel, 
             const KlyKdlNode *sn = kly_kdl_parse_file(&d, kly_sb_cstr(&p)) ? kly_kdl_child(&d.root, "kspline") : NULL;
             KlySpline *sp = sn ? kly_spline_read_kdl(sn, &id, &err) : NULL;
             if (sp) {
-                kly_anim_library_add_spline(lib, id ? id : asset_id_of(kly_sb_cstr(&p), kly_sb_cstr(&r)), sp);
+                uint64_t sid = id ? id : asset_id_of(kly_sb_cstr(&p), kly_sb_cstr(&r));
+                kly_anim_library_add_spline(lib, sid, sp);
+                char *old = (char *)(uintptr_t)kly_map_get_or(&lib->spline_names, sid, 0);
+                kly_free(old);
+                kly_map_set(&lib->spline_names, sid, (uint64_t)(uintptr_t)kly_strdup(kly_sb_cstr(&r)));
                 n++;
             } else {
                 kly_log_warn("anim: %s: %s", kly_sb_cstr(&p), err.len ? kly_sb_cstr(&err) : "not a spline");
