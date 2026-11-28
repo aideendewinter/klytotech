@@ -15,7 +15,9 @@
  *                 KlyMeshData), up to eight joint influences per vertex (four,
  *                 plus an optional second stream of four), the
  *                 joint table (bone names + inverse bind matrices) and morph
- *                 targets (shape keys). Immutable once created.
+ *                 targets (shape keys). Immutable once created, except
+ *                 that kly_anim_mesh_assign may replace its contents with
+ *                 a mesh of the same topology (a re-bake: same address).
  *
  * Conventions:
  * - Mesh space is the space of the rest vertices. Joint j's skinning matrix
@@ -234,6 +236,28 @@ const KlyMorphEntry *kly_anim_mesh_morph_entries(const KlyAnimMesh *m);
 const KlyAabb *kly_anim_mesh_joint_bounds(const KlyAnimMesh *m);
 KlyAabb kly_anim_mesh_rest_bounds(const KlyAnimMesh *m);
 uint64_t kly_anim_mesh_hash(const KlyAnimMesh *m);
+
+/* Re-bakes in place. kly_anim_mesh_assign gives m the contents of src when
+ * both have the same id and topology (vertex and index counts, indices,
+ * submeshes, joint names, the optional vertex streams present) and
+ * destroys src; m keeps its address, so whatever refers to it (a library
+ * entry, the animation system's bindings, GPU skinning instances) stays
+ * valid and picks up the new contents (the revisions say which parts to
+ * upload again). Returns the KLY_ANIM_MESH_CHANGED_* bits of what differed
+ * (0: nothing), or UINT32_MAX when the topology differs (src untouched:
+ * make a new mesh). Not while another thread reads m. */
+enum {
+    KLY_ANIM_MESH_CHANGED_REST = 1u << 0,   /* positions, normals, tangents, uvs, colours */
+    KLY_ANIM_MESH_CHANGED_SKIN = 1u << 1,   /* joints and weights */
+    KLY_ANIM_MESH_CHANGED_BINDS = 1u << 2,  /* inverse binds */
+    KLY_ANIM_MESH_CHANGED_MORPHS = 1u << 3, /* targets: deltas, names, ranges or drivers */
+};
+uint32_t kly_anim_mesh_assign(KlyAnimMesh *m, KlyAnimMesh *src);
+typedef struct KlyAnimMeshRevision {
+    uint64_t serial;                  /* unique per created mesh (never reused, unlike an address) */
+    uint64_t all, rest, skin, morphs; /* each +1 per assign that changed it (all: anything) */
+} KlyAnimMeshRevision;
+KlyAnimMeshRevision kly_anim_mesh_revision(const KlyAnimMesh *m);
 
 /* Joint -> bone index for a skeleton (bound by name; missing bones -> 0).
  * Returns the number of joints that didn't resolve. */

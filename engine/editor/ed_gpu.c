@@ -96,8 +96,7 @@ struct EdGpu {
     KlyRenderGraph *graph;
     EdSceneGpu *scene_gpu;
     const EdScene *scene;        /* requested this frame (or NULL) */
-    EdSceneGpu *panel_gpu;       /* a second scene renderer for a panel's preview (made on first use) */
-    const EdScene *panel_scene;  /* requested this frame (or NULL) */
+    const EdScene *panel_scene;  /* requested this frame (or NULL): drawn by scene_gpu as a second view */
     KlyTexture ui;
     uint32_t ui_w, ui_h, ui_access;
     KlyVec(uint8_t) vtx_scratch;
@@ -202,7 +201,6 @@ void ed_gpu_destroy(EdGpu *g) {
     for (uint32_t i = 0; i < 2; i++) kly_rhi_texture_destroy(g->rhi, g->ext[i].tex);
     if (g->ui.id) kly_rhi_texture_destroy(g->rhi, g->ui);
     ed_scene_gpu_destroy(g->scene_gpu);
-    ed_scene_gpu_destroy(g->panel_gpu);
     kly_rg_destroy(g->graph);
     kly_rhi_sampler_destroy(g->rhi, g->sampler);
     kly_vec_free(&g->vtx_scratch);
@@ -513,9 +511,7 @@ uint64_t ed_gpu_scene_texture(EdGpu *g, const EdScene *scene) {
 }
 
 uint64_t ed_gpu_panel_scene_texture(EdGpu *g, const EdScene *scene) {
-    if (!g || !scene || !scene->width || !scene->height) return 0;
-    if (!g->panel_gpu) g->panel_gpu = ed_scene_gpu_create(g->rhi);
-    if (!g->panel_gpu) return 0;
+    if (!g || !scene || !scene->width || !scene->height || !g->scene_gpu) return 0;
     g->panel_scene = scene;
     return ED_TEX_PANEL_SCENE;
 }
@@ -716,7 +712,7 @@ static KlySyncPoint draw_frame(EdGpu *g, ImDrawData *dd, uint32_t w, uint32_t h,
         KlyRgTexture scene = { 0 };
         if (g->scene && g->scene_gpu) scene.id = ed_scene_gpu_add(g->scene_gpu, rg, g->scene);
         KlyRgTexture panel = { 0 };
-        if (g->panel_scene && g->panel_gpu) panel.id = ed_scene_gpu_add(g->panel_gpu, rg, g->panel_scene);
+        if (g->panel_scene && g->scene_gpu) panel.id = ed_scene_gpu_add_panel(g->scene_gpu, rg, g->panel_scene, g->scene);
         if (g->scene_gpu) thumbnails(g, rg, pipes);
         if (g->scene_gpu) material_preview(g, rg, pipes);
         if (g->scene_gpu) node_preview(g, rg, pipes);
@@ -746,7 +742,6 @@ static KlySyncPoint draw_frame(EdGpu *g, ImDrawData *dd, uint32_t w, uint32_t h,
     g->panel_scene = NULL;
     g->frame++;
     ed_scene_gpu_frame_end(g->scene_gpu);
-    if (g->panel_gpu) ed_scene_gpu_frame_end(g->panel_gpu);
     if (st) {
         st->vertices = dd ? (uint32_t)dd->TotalVtxCount : 0;
         st->indices = dd ? (uint32_t)dd->TotalIdxCount : 0;

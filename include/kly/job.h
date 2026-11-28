@@ -22,9 +22,10 @@ typedef enum KlyJobPriority {
 
 typedef void (*KlyJobFn)(void *arg);
 
-/* Counts outstanding jobs; wait until it reaches zero. */
+/* Counts outstanding jobs; wait until it reaches zero. Zero-initialise. */
 typedef struct KlyJobCounter {
     _Atomic int32_t pending;
+    const void *group; /* the job tree its jobs belong to (set by kly_job_submit) */
 } KlyJobCounter;
 
 typedef struct KlyJobSystemDesc {
@@ -40,7 +41,12 @@ uint32_t kly_jobs_worker_count(const KlyJobSystem *js);
 
 void kly_job_submit(KlyJobSystem *js, KlyJobFn fn, void *arg, KlyJobPriority prio,
                     KlyJobCounter *counter);
-/* Waits for the counter, running queued jobs on this thread meanwhile. */
+/* Waits for the counter, running queued jobs of its own tree on this
+ * thread meanwhile: jobs submitted from outside a job start a tree (their
+ * counter's), and jobs submitted by a running job (a parallel_for inside
+ * it) join that job's. Other trees' jobs are left to the workers, so a
+ * wait never runs an unrelated long job inline (one character's
+ * background refinement while another's bake waits for its stages). */
 void kly_job_wait(KlyJobSystem *js, KlyJobCounter *counter);
 
 typedef void (*KlyParallelForFn)(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk_index);

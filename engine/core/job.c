@@ -5,7 +5,12 @@ typedef struct Job {
     KlyJobFn fn;
     void *arg;
     KlyJobCounter *counter;
+    const void *group; /* the job tree it belongs to (see kly_job_wait) */
 } Job;
+
+/* The group of the job this thread runs (NULL outside jobs): what jobs it
+ * submits belong to. */
+static _Thread_local const void *t_group;
 
 typedef struct JobQueue {
     Job *items;
@@ -49,8 +54,33 @@ static bool pop_locked(KlyJobSystem *js, Job *out) {
     return false;
 }
 
+/* The first queued job of the counter's group (highest priority first),
+ * taken out of its queue: a wait helps with its own job tree only, so
+ * waiting for one group of jobs never runs another group's (a long job of
+ * someone else's would hold the waiter up for as long as it runs). */
+static bool pop_own_locked(KlyJobSystem *js, const KlyJobCounter *counter, Job *out) {
+    const void *group = counter->group;
+    for (int p = 0; p < KLY_JOB_PRIORITY_COUNT; ++p) {
+        JobQueue *q = &js->queues[p];
+        for (uint32_t i = 0; i < q->count; ++i) {
+            uint32_t at = (q->head + i) % q->cap;
+            if (q->items[at].counter != counter && (!group || q->items[at].group != group)) continue;
+            *out = q->items[at];
+            /* close the gap: the jobs before it move up one place */
+            for (uint32_t k = i; k > 0; --k) q->items[(q->head + k) % q->cap] = q->items[(q->head + k - 1) % q->cap];
+            q->head = (q->head + 1) % q->cap;
+            q->count--;
+            return true;
+        }
+    }
+    return false;
+}
+
 static void run_job(KlyJobSystem *js, Job j) {
+    const void *outer = t_group;
+    t_group = j.group;
     j.fn(j.arg);
+    t_group = outer;
     if (j.counter && atomic_fetch_sub(&j.counter->pending, 1) == 1) {
         kly_mutex_lock(&js->lock);
         kly_cond_broadcast(&js->done_cv);
@@ -109,9 +139,15 @@ uint32_t kly_jobs_worker_count(const KlyJobSystem *js) { return js->thread_count
 
 void kly_job_submit(KlyJobSystem *js, KlyJobFn fn, void *arg, KlyJobPriority prio,
                     KlyJobCounter *counter) {
-    if (counter) atomic_fetch_add(&counter->pending, 1);
+    /* a job submitted by a job belongs to that job's tree; else the counter
+     * starts a tree of its own */
+    const void *group = t_group ? t_group : (const void *)counter;
+    if (counter) {
+        counter->group = group;
+        atomic_fetch_add(&counter->pending, 1);
+    }
     kly_mutex_lock(&js->lock);
-    queue_push(&js->queues[prio], (Job){ fn, arg, counter });
+    queue_push(&js->queues[prio], (Job){ fn, arg, counter, group });
     kly_cond_signal(&js->work_cv);
     kly_mutex_unlock(&js->lock);
 }
@@ -120,7 +156,7 @@ void kly_job_wait(KlyJobSystem *js, KlyJobCounter *counter) {
     while (atomic_load(&counter->pending) > 0) {
         Job j;
         kly_mutex_lock(&js->lock);
-        if (pop_locked(js, &j)) {
+        if (pop_own_locked(js, counter, &j)) {
             kly_mutex_unlock(&js->lock);
             run_job(js, j);
             continue;

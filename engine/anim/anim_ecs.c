@@ -182,7 +182,7 @@ typedef struct RigState {
 
 typedef struct MeshState {
     KlyEntity e;
-    uint64_t mesh_id, lib_gen;
+    uint64_t mesh_id, lib_gen, mesh_rev;
     KlyEntity rig;
     const KlyAnimMesh *mesh;
     uint32_t *joint_bones;
@@ -1621,9 +1621,13 @@ bool kly_anim_set_morph(KlyAnim *a, KlyEntity e, const char *name, float weight)
         s->morph_override = (float *)kly_realloc(s->morph_override, sizeof(float) * (i + 1));
         for (uint32_t k = s->morph_override_count; k <= i; k++) s->morph_override[k] = NAN;
         s->morph_override_count = i + 1;
-        kly_pose_resize(&s->pose, s->rig);
-        kly_pose_resize(&s->prev, s->rig);
-        kly_pose_resize(&s->present, s->rig);
+        /* (a library change since the last tick may have replaced the
+         * rig's skeleton: the poses grow at the rebind then) */
+        if (s->lib_gen == kly_anim_library_generation(a->lib)) {
+            kly_pose_resize(&s->pose, s->rig);
+            kly_pose_resize(&s->prev, s->rig);
+            kly_pose_resize(&s->present, s->rig);
+        }
     }
     s->morph_override[i] = weight;
     return true;
@@ -1682,11 +1686,14 @@ static void sync_meshes(KlyAnim *a) {
             KlyEntity rig = sm[i].rig ? (KlyEntity)sm[i].rig : e;
             const RigState *rs = state_of(a, rig);
             if (rs && rs->lib_gen != gen) continue; /* rebinds at the next tick */
-            if (m->mesh_id != sm[i].mesh || m->lib_gen != gen || m->rig != rig || !m->mesh) {
+            /* (a mesh re-baked in place, kly_anim_mesh_assign: its morphs may have changed) */
+            if (m->mesh_id != sm[i].mesh || m->lib_gen != gen || m->rig != rig || !m->mesh ||
+                m->mesh_rev != kly_anim_mesh_revision(m->mesh).all) {
                 m->mesh_id = sm[i].mesh;
                 m->lib_gen = gen;
                 m->rig = rig;
                 m->mesh = kly_anim_library_mesh(a->lib, m->mesh_id);
+                m->mesh_rev = kly_anim_mesh_revision(m->mesh).all;
                 kly_free(m->joint_bones);
                 kly_free(m->morph_map);
                 kly_free(m->palette);
