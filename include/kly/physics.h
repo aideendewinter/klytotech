@@ -451,14 +451,19 @@ KLY_COMPONENT(KlyRigidBody, KLY_RIGID_BODY_FIELDS)
 KLY_COMPONENT(KlyCollider, KLY_COLLIDER_FIELDS)
 
 /* Runtime link from an entity to its body. Never saved: every field is
- * transient, and bodies are recreated from KlyRigidBody/KlyCollider. */
+ * transient, and bodies are recreated from KlyRigidBody/KlyCollider.
+ * made_from keys what the body was made from (the rigid body's settings
+ * and the collider): when game code changes either, the body is made again
+ * from them (keeping its velocities and sleep), as a loaded save makes it,
+ * and an entity whose collider is removed loses its body. */
 #define KLY_PHYSICS_HANDLE_FIELDS(F)                                \
     F(uint32_t, body, KLY_TRANSIENT)                                \
     F(uint64_t, world, KLY_TRANSIENT)                               \
     F(KlyVec3, synced_pos, KLY_TRANSIENT)                           \
     F(KlyQuat, synced_rot, KLY_TRANSIENT)                           \
     F(bool, pull_next, KLY_TRANSIENT)                               \
-    F(bool, awake, KLY_TRANSIENT)
+    F(bool, awake, KLY_TRANSIENT)                                   \
+    F(uint64_t, made_from, KLY_TRANSIENT)
 KLY_COMPONENT(KlyPhysicsHandle, KLY_PHYSICS_HANDLE_FIELDS)
 
 static inline KlyRigidBody kly_rigid_body_default(KlyMotionType motion) {

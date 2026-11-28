@@ -2,12 +2,14 @@
  *
  * Three PhysicsSync systems per bound world:
  *   push  reads authored transforms: kinematic targets and teleports go into
- *         the world, entities without a body are gathered for creation;
+ *         the world, entities without a body (or whose rigid body settings
+ *         or collider changed since it was made) are gathered for creation;
  *   step  creates the gathered bodies in GUID order (one batch), then
  *         advances the world;
  *   pull  writes simulated transforms of awake bodies back to the ECS.
  * The step system has no query, which makes it exclusive: the scheduler
- * always runs it after push and before pull.
+ * always runs it after push and before pull. Cleanup systems drop the bodies
+ * of entities that lost their rigid body or collider.
  *
  * ECS transforms are zone-local floats; physics space is local + the zone's
  * offset (set by the caller from zone anchors), computed in double. */
@@ -26,6 +28,7 @@ typedef struct Pending {
     KlyBodyDesc desc;  /* desc.shape holds a reference until creation */
     KlyVec3 local_pos;
     KlyQuat local_rot;
+    uint64_t made_from;
 } Pending;
 
 typedef KlyVec(Pending) PendingVec;
@@ -128,6 +131,52 @@ static KlyShape *collider_shape(KlyPhysicsEcs *b, const KlyCollider *c, uint32_t
 
 enum { PUSH_TRANSFORM, PUSH_BODY, PUSH_COLLIDER, PUSH_HANDLE, PUSH_ZONE, PUSH_WORLD };
 
+/* What a body is made from, apart from its motion state (pulled back each
+ * tick) and its pose (teleported): the rigid body's settings and the
+ * collider, field by field. */
+static uint64_t made_from(const KlyRigidBody *rb, const KlyCollider *c) {
+    const float f[] = { rb->mass, rb->friction, rb->restitution, rb->linear_damping, rb->angular_damping,
+                        rb->gravity_factor, c->half_extents.x, c->half_extents.y, c->half_extents.z, c->radius,
+                        c->half_height };
+    uint64_t h = kly_hash_combine(kly_hash_combine(rb->motion, rb->layer), c->type);
+    h = kly_hash_combine(h, (uint64_t)rb->sensor | (uint64_t)rb->allow_sleeping << 1 | (uint64_t)rb->continuous << 2);
+    h = kly_hash_combine(h, c->asset);
+    return kly_hash_bytes(f, sizeof f, h);
+}
+
+/* Gathers a body to create for entity i (none while its collider is unusable). */
+static void gather_body(KlyPhysicsEcs *b, KlyIter *it, uint32_t i, const KlyRigidBody *rb, const KlyCollider *c,
+                        KlyVec3 pos, KlyQuat rot, KlyDVec3 off) {
+    KlyShape *shape = collider_shape(b, c, rb->motion);
+    if (!shape) {
+        /* Retried every tick (an asset may still be cooking); say so once. */
+        if (kly_map_set(&b->warned, it->entities[i], 1))
+            kly_log_warn("physics: entity %llu has an unusable collider", (unsigned long long)it->entities[i]);
+        return;
+    }
+    KlyBodyDesc d = kly_physics_body_desc(shape, (KlyMotionType)rb->motion);
+    d.position = to_physics(pos, off);
+    d.rotation = rot;
+    d.linear_velocity = rb->linear_velocity;
+    d.angular_velocity = rb->angular_velocity;
+    d.layer = rb->layer;
+    d.mass = rb->mass;
+    d.friction = rb->friction;
+    d.restitution = rb->restitution;
+    d.linear_damping = rb->linear_damping;
+    d.angular_damping = rb->angular_damping;
+    d.gravity_factor = rb->gravity_factor;
+    d.sensor = rb->sensor;
+    d.allow_sleeping = rb->allow_sleeping;
+    d.continuous = rb->continuous;
+    d.start_asleep = rb->asleep && rb->motion == KLY_MOTION_DYNAMIC;
+    d.user_data = it->entities[i];
+    uint64_t guid = kly_entity_guid(it->ecs, it->entities[i]);
+    /* GUID order first; entities without one after, by id. */
+    d.sort_key = guid ? guid >> 1 : (1ull << 63) | it->entities[i];
+    kly_vec_push(&b->pending, (Pending){ it->entities[i], d, pos, rot, made_from(rb, c) });
+}
+
 static void push_system(KlyIter *it) {
     KlyPhysicsEcs *b = it->ctx;
     char *tr = it->fields[PUSH_TRANSFORM];
@@ -144,38 +193,19 @@ static void push_system(KlyIter *it) {
         const KlyQuat *rot = (const KlyQuat *)(tr + (size_t)i * b->transform_size + b->rot_offset);
         KlyPhysicsHandle *h = handles ? &handles[i] : NULL;
         if (!h) {
-            const KlyRigidBody *rb = &rbs[i];
-            KlyShape *shape = collider_shape(b, &cols[i], rb->motion);
-            if (!shape) {
-                /* Retried every tick (an asset may still be cooking); say so once. */
-                if (kly_map_set(&b->warned, it->entities[i], 1))
-                    kly_log_warn("physics: entity %llu has an unusable collider", (unsigned long long)it->entities[i]);
-                continue;
-            }
-            KlyBodyDesc d = kly_physics_body_desc(shape, (KlyMotionType)rb->motion);
-            d.position = to_physics(*pos, off);
-            d.rotation = *rot;
-            d.linear_velocity = rb->linear_velocity;
-            d.angular_velocity = rb->angular_velocity;
-            d.layer = rb->layer;
-            d.mass = rb->mass;
-            d.friction = rb->friction;
-            d.restitution = rb->restitution;
-            d.linear_damping = rb->linear_damping;
-            d.angular_damping = rb->angular_damping;
-            d.gravity_factor = rb->gravity_factor;
-            d.sensor = rb->sensor;
-            d.allow_sleeping = rb->allow_sleeping;
-            d.continuous = rb->continuous;
-            d.start_asleep = rb->asleep && rb->motion == KLY_MOTION_DYNAMIC;
-            d.user_data = it->entities[i];
-            uint64_t guid = kly_entity_guid(it->ecs, it->entities[i]);
-            /* GUID order first; entities without one after, by id. */
-            d.sort_key = guid ? guid >> 1 : (1ull << 63) | it->entities[i];
-            kly_vec_push(&b->pending, (Pending){ it->entities[i], d, *pos, *rot });
+            gather_body(b, it, i, &rbs[i], &cols[i], *pos, *rot, off);
             continue;
         }
         if (h->world != world_tag || !h->body) continue;
+        if (h->made_from != made_from(&rbs[i], &cols[i])) {
+            /* Changed since the body was made: made again, like a loaded
+             * save makes it (its handle is replaced at creation). */
+            kly_physics_body_destroy(b->world, h->body);
+            h->body = 0;
+            kly_remove(it->ecs, it->entities[i], KlyPhysicsHandle); /* deferred, before the new one */
+            gather_body(b, it, i, &rbs[i], &cols[i], *pos, *rot, off);
+            continue;
+        }
         if (h->pull_next) continue;  /* the body is authoritative this tick */
         if (rbs[i].motion == KLY_MOTION_KINEMATIC) {
             kly_physics_body_move_kinematic(b->world, h->body, to_physics(*pos, off), *rot);
@@ -206,7 +236,7 @@ static void step_system(KlyIter *it) {
             /* Deferred: lands at the end of the phase. */
             kly_set(it->ecs, p->entity, KlyPhysicsHandle,
                     { .body = b->ids.data[i], .world = world_tag, .synced_pos = p->local_pos,
-                      .synced_rot = p->local_rot, .awake = true });
+                      .synced_rot = p->local_rot, .awake = true, .made_from = p->made_from });
         }
         kly_vec_clear(&b->pending);
     }
@@ -247,8 +277,8 @@ static void pull_system(KlyIter *it) {
     }
 }
 
-/* Entities that lost their rigid body: drop the handle (its observer
- * destroys the body). */
+/* Entities that lost their rigid body or their collider: drop the handle
+ * (its observer destroys the body). */
 static void cleanup_system(KlyIter *it) {
     KlyPhysicsEcs *b = it->ctx;
     const KlyPhysicsHandle *handles = it->fields[0];
@@ -343,6 +373,10 @@ KlyPhysicsEcs *kly_physics_ecs_bind(KlyEcs *ecs, const KlyPhysicsEcsDesc *desc) 
     cleanup.query.terms[0] = (KlyTerm){ KLY_ID(KlyPhysicsHandle), KLY_ACCESS_READ, KLY_OPER_AND };
     cleanup.query.terms[1] = (KlyTerm){ KLY_ID(KlyRigidBody), KLY_ACCESS_NONE, KLY_OPER_NOT };
     kly_system_register(ecs, &cleanup);
+    KlySystemDesc uncollided = cleanup; /* and those that lost their collider */
+    uncollided.name = "PhysicsSync.cleanup_collider";
+    uncollided.query.terms[1] = (KlyTerm){ KLY_ID(KlyCollider), KLY_ACCESS_NONE, KLY_OPER_NOT };
+    kly_system_register(ecs, &uncollided);
     kly_ecs_add_relocate_hook(ecs, on_relocate, b);
     return b;
 }
