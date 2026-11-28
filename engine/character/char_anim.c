@@ -153,6 +153,11 @@ KlyAnimMesh *kly_char_bake_anim_mesh_ex(const KlyCharBake *b, const char *name, 
     return m;
 }
 
+bool kly_char_bake_apply_creases(const KlyCharBake *b, KlyAnimMesh *m) {
+    if (!b || !m || !b->crease_count) return false;
+    return kly_anim_mesh_set_positions(m, b->crease_indices, b->crease_rest, b->crease_count);
+}
+
 /* ---- names ---- */
 
 /* Lowercase alphanumerics of s[0..n). */

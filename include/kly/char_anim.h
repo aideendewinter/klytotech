@@ -120,6 +120,11 @@ KlyQuat kly_char_rest_rotation(const KlyCharBake *b, uint32_t joint, KlyCharRest
  * is the library id it will be stored under (kly_anim_mesh_key). */
 KlyAnimMesh *kly_char_bake_anim_mesh(const KlyCharBake *b, const char *name, uint64_t id);
 KlyAnimMesh *kly_char_bake_anim_mesh_ex(const KlyCharBake *b, const char *name, uint64_t id, KlyCharRest rest);
+/* The garments in creases at the bake's live weights (KlyCharBake.
+ * crease_rest, after a KLY_CHAR_DIRTY_CREASES update) written into a mesh
+ * made from the bake, in place (kly_anim_mesh_set_positions). False when
+ * the bake has none or the mesh doesn't fit. Presentation only. */
+bool kly_char_bake_apply_creases(const KlyCharBake *b, KlyAnimMesh *m);
 /* Morph weights of a bake in its KlyAnimMesh order (expressions 0, live
  * shape targets at their current weight); morph_count entries. */
 void kly_char_bake_morph_weights(const KlyCharBake *b, float *out);

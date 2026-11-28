@@ -546,14 +546,6 @@ typedef struct KlyCharBakeOptions {
      * and at the baked weights the garments still are (the garment
      * corrective is made against the uncorrected shapes). */
     bool interactive;
-    /* With live shape morphs: the garment corrective sampled on a grid of
-     * its two drivers' weights (4 x 2 knots: seven more garment push-outs
-     * at the crease vertices, about 30 ms more per full bake or refinement
-     * on one thread, a few with workers), so slider drags away from the
-     * baked weights stay near a re-bake (a full thigh dragged to 0.7: 1.3
-     * mm, not 12); off: one corrective, exact at the baked weights and
-     * fading away from them. Interactive bakes keep the one either way. */
-    bool sampled_correctives;
 } KlyCharBakeOptions;
 
 /* glTF-style joint: local rest transform relative to the parent and the
@@ -672,6 +664,18 @@ typedef struct KlyCharBake {
     KlyAabb bounds;
     bool anatomy;                 /* anatomy detail was baked */
     bool chest_form;              /* chest form was applied */
+    /* Presentation only. After a weight-only update with live shapes
+     * (KLY_CHAR_DIRTY_CREASES), the garment vertices that can sit in a
+     * crease are pushed out again on the body at the live weights, where a
+     * re-bake at those weights puts them; crease_rest holds, for each of
+     * the crease_count vertices crease_indices lists, the rest position
+     * that the morphs at the bake's weights carry there (write them into
+     * the mesh: kly_char_bake_apply_creases). Empty after any other update
+     * (its morphs are made at its weights). Nothing the simulation reads
+     * depends on them. */
+    uint32_t crease_count;
+    const uint32_t *crease_indices;
+    const KlyVec3 *crease_rest;
 } KlyCharBake;
 
 /* What the last update changed (re-upload only those). */
@@ -685,6 +689,9 @@ typedef enum KlyCharDirty {
     /* Only the weights of live shape morphs changed (targets unchanged):
      * set them on the existing mesh instead of re-uploading it. */
     KLY_CHAR_DIRTY_MORPH_WEIGHTS = 1u << 6,
+    /* With MORPH_WEIGHTS: the garments in creases were pushed out again at
+     * the new weights (KlyCharBake.crease_rest; presentation only). */
+    KLY_CHAR_DIRTY_CREASES = 1u << 7,
 } KlyCharDirty;
 
 typedef struct KlyCharBaker KlyCharBaker;
@@ -721,7 +728,8 @@ KlyMeshData kly_char_bake_mesh(const KlyCharBake *b);
 int32_t kly_char_bake_find_morph(const KlyCharBake *b, const char *name);
 int32_t kly_char_bake_find_material(const KlyCharBake *b, const char *name);
 /* Applies morph weights (count = morph_count) to the positions on the CPU,
- * for tests and tools; out holds vertex_count positions. */
+ * for tests and tools; out holds vertex_count positions. With weights NULL
+ * (the bake's own) the garments in creases are at crease_rest. */
 void kly_char_bake_apply_morphs(const KlyCharBake *b, const float *weights, KlyVec3 *out);
 /* Effective weight of morph i for weights (morph_count entries, NULL =
  * each morph's own weight): corrective morphs from their drivers. */

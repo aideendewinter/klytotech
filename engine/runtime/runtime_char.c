@@ -129,7 +129,7 @@ struct RtChar {
     KlyQuery *q_char, *q_asset;
     KlyVec(RtCharSlot *) slots; /* sorted by entity */
     KlyJobCounter counter;
-    uint32_t bakes, uploads, refined, in_place;
+    uint32_t bakes, uploads, refined, in_place, creases;
     KlyMap recooked;           /* character assets re-cooked since the last tick (hot reload) */
     /* hair state from a loaded save, until its character's secondary exists */
     KlyVec(RtCharState) loaded;
@@ -340,7 +340,7 @@ static void bake_job(void *arg) {
     const KlyCharBake *b = kly_char_baker_result(s->baker);
     KlyCharRest rest = s->want.aligned_rest ? KLY_CHAR_REST_BONE_ALIGNED : KLY_CHAR_REST_IDENTITY;
     bool rest_changed = b && rest != (KlyCharRest)s->rest;
-    if (b && ((s->dirty & ~(uint32_t)(KLY_CHAR_DIRTY_MORPH_WEIGHTS)) || rest_changed)) {
+    if (b && ((s->dirty & ~(uint32_t)(KLY_CHAR_DIRTY_MORPH_WEIGHTS | KLY_CHAR_DIRTY_CREASES)) || rest_changed)) {
         if (rest_changed || (s->dirty & (KLY_CHAR_DIRTY_POSITIONS | KLY_CHAR_DIRTY_TOPOLOGY | KLY_CHAR_DIRTY_SKELETON |
                                          KLY_CHAR_DIRTY_MORPHS | KLY_CHAR_DIRTY_MATERIALS | KLY_CHAR_DIRTY_TEXTURES)))
             s->mesh = kly_char_bake_anim_mesh_ex(b, "character", lib_id(s, "char.mesh"), rest);
@@ -427,6 +427,10 @@ static void apply(KlyRuntime *rt, RtChar *c, RtCharSlot *s) {
          * is uploaded) */
         if (s->proxy_bake) kly_anim_library_add_mesh(lib, mesh_id, s->mesh);
         else if (kly_anim_library_update_mesh(lib, mesh_id, s->mesh)) c->in_place++;
+    } else if (!s->proxy_bake && (s->dirty & KLY_CHAR_DIRTY_CREASES) && b->crease_count) {
+        /* a weight edit: the garments in creases where a re-bake puts them
+         * (the mesh's rest positions in place; presentation only) */
+        if (kly_anim_library_set_mesh_positions(lib, mesh_id, b->crease_indices, b->crease_rest, b->crease_count)) c->creases++;
     }
     s->skel = NULL, s->mesh = NULL;
     /* the entity animates with the character's skeleton and draws its mesh */
@@ -844,6 +848,7 @@ KlyRuntimeCharStats kly_runtime_char_stats(const KlyRuntime *rt) {
     st.bakes = rt->char_bakes->bakes;
     st.refined = rt->char_bakes->refined;
     st.in_place = rt->char_bakes->in_place;
+    st.creases = rt->char_bakes->creases;
     st.texture_uploads = rt->char_bakes->uploads;
     st.base_loaded = rt->char_bakes->base != NULL;
     st.base_generating = rt->char_bakes->generating;
