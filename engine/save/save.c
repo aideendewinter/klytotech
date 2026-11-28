@@ -224,6 +224,12 @@ static bool is_saved_local(const KlySave *s, KlyEntity e) {
     return save_entity_profile(s, e, &agent) == KLY_SAVE_ZONE_LOCAL && !agent;
 }
 
+/* Saved outside zone chunks: a global entity, or one the agents own. */
+static bool is_saved_elsewhere(const KlySave *s, KlyEntity e) {
+    bool agent;
+    return save_entity_profile(s, e, &agent) == KLY_SAVE_GLOBAL || agent;
+}
+
 static void add_in_zone(KlySave *s, KlyEntity e, uint64_t zone_key) {
     KlyEntity z = zone_key ? kly_entity_by_guid(s->ecs, zone_key) : 0;
     if (z) kly_add_id(s->ecs, e, kly_pair(KLY_ID(InZone), z));
@@ -367,6 +373,10 @@ void save_zone_snapshot(KlySave *s, SaveZone *z, KlyBinWriter *w, KlySaveZoneInf
         KlyEntity e = ents.data[i];
         bool rec = is_saved_local(s, e);
         uint64_t g = rec ? save_ensure_guid(s, e) : kly_entity_guid(s->ecs, e);
+        /* An authored entity that game code made global (or handed to the
+         * agents) left the zone's records: its baseline copy is tombstoned,
+         * or a reload would bring it back beside the global one. */
+        if (!rec && g && kly_map_has(&z->base_index, g) && is_saved_elsewhere(s, e)) continue;
         uint64_t other;
         if (rec && kly_map_get(&saved, g, &other) && other != e) {
             KlyEntity keep = split_duplicate_guid(s, z, g, (KlyEntity)other, e);
@@ -635,15 +645,25 @@ void save_zone_apply(KlySave *s, SaveZone *z, KlyStrBuf *warnings) {
     save_gather_zone(s, zent, &ents);
     KlyMap local = { 0 };
     for (uint32_t i = 0; i < ents.len; ++i) {
-        uint64_t g = kly_entity_guid(s->ecs, ents.data[i]);
-        if (g) kly_map_set(&local, g, ents.data[i]);
+        KlyEntity e = ents.data[i];
+        uint64_t g = kly_entity_guid(s->ecs, e);
+        /* Global entities (and the shells of those being materialized,
+         * whose profile comes with their state, after this) never have
+         * zone records: a tombstone or delta under their GUID is the zone's
+         * own (authored) copy's. */
+        if (!g || is_saved_elsewhere(s, e) || (kly_map_get_or(&s->known_globals, g, 0) == e && !is_saved_local(s, e)))
+            continue;
+        kly_map_set(&local, g, e);
     }
     for (uint32_t i = 0; i < pl.tombs.len; ++i) {
-        uint64_t g = pl.tombs.data[i], e;
+        uint64_t g = pl.tombs.data[i], e, h;
         if (kly_map_get(&local, g, &e) && kly_entity_alive(s->ecs, e)) {
             kly_entity_delete(s->ecs, e);
             kly_map_remove(&local, g);
             if (kly_map_get_or(&s->live_guid, g, 0) == e) kly_map_remove(&s->live_guid, g);
+            /* An authored entity made global: the global copy keeps the GUID. */
+            if (kly_map_get(&s->known_globals, g, &h) && kly_entity_alive(s->ecs, h) && kly_entity_guid(s->ecs, h) == g)
+                kly_entity_set_guid(s->ecs, h, g);
         }
         restore_displaced(s, z, g);
     }

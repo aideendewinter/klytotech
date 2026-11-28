@@ -421,6 +421,11 @@ typedef struct KlyRuntimePhysicsStats {
     uint64_t tile_builds;       /* chunk meshes built so far */
     uint32_t asset_shapes;      /* cached asset collider shapes */
     uint32_t characters;        /* live character controllers */
+    /* The last load's physics restore, over every world: bodies,
+     * characters and constraints that took their saved state, and saved
+     * ones that weren't made again (or were, from another shape). */
+    uint32_t restored;
+    uint32_t unrestored;
 } KlyRuntimePhysicsStats;
 KlyRuntimePhysicsStats kly_runtime_physics_stats(const KlyRuntime *rt);
 /* Tiles inside box (world tile coordinates) of w's grid were edited: their
@@ -660,7 +665,7 @@ bool kly_runtime_load_mem(KlyRuntime *rt, const void *data, size_t size, KlySave
 typedef enum KlyDigestFlags {
     KLY_DIGEST_ENTITIES = 1u << 0,  /* one cell per (entity GUID, component) */
     KLY_DIGEST_AGENTS = 1u << 1,    /* "#agents": the agent table */
-    KLY_DIGEST_PHYSICS = 1u << 2,   /* "#physics/<world>": body state (ids depend on creation order) */
+    KLY_DIGEST_PHYSICS = 1u << 2,   /* "#physics/<world>": body state (ids: creation order, or a save) */
     KLY_DIGEST_INPUT = 1u << 3,     /* "#input": this tick's action states */
     KLY_DIGEST_RUNTIME = 1u << 4,   /* "#residency", "#guid", "#rng", "#time" */
     KLY_DIGEST_ALL = 0x1Fu,

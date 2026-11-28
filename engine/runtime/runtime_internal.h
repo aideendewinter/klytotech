@@ -273,6 +273,7 @@ struct KlyRuntime {
     RtTileChunkVec tile_chunks; /* in creation order */
     bool tiles_dirty;
     uint64_t tile_builds;
+    uint32_t phys_restored, phys_unrestored; /* the last load's physics restore */
     RtCharacterVec chars;     /* sorted by `sort` */
     KlyQuery *q_chars;
 
@@ -403,6 +404,13 @@ void rt_char_asset_cooked(KlyRuntime *rt, uint64_t guid);
  * applied now, so the next tick starts with the saved hair state on it. */
 void rt_char_after_load(KlyRuntime *rt);
 void rt_physics_ensure(KlyRuntime *rt, RtWorld *rw, KlyIVec3 origin_hint);
+/* Loading a world's saved physics state: the world is made again with the
+ * saved origin and starts restoring (bodies come back in
+ * rt_physics_after_load). False (a cold world) if the state doesn't load. */
+bool rt_physics_rebuild(KlyRuntime *rt, RtWorld *rw, KlyIVec3 origin, const void *state, size_t size);
+/* After a load (and its settle), or a rolled-back one: worlds restoring a
+ * saved state get their content's bodies and characters and finish. */
+void rt_physics_after_load(KlyRuntime *rt);
 void rt_physics_register_zone(KlyRuntime *rt, RtWorld *rw, KlyEntity zone_entity, KlyIVec3 anchor);
 void rt_assign_worlds(KlyRuntime *rt);
 void rt_apply_residency(KlyRuntime *rt);
@@ -460,6 +468,8 @@ void rt_tiles_zone_loaded(KlyRuntime *rt, RtWorld *rw, KlyZoneKey zone);
 void rt_tiles_zone_unloaded(KlyRuntime *rt, KlyZoneKey zone);
 void rt_tiles_update(KlyRuntime *rt);
 void rt_characters_release_world(KlyRuntime *rt, RtWorld *rw);
+void rt_physics_restore_content(KlyRuntime *rt, RtWorld *rw);
+void rt_characters_restored(KlyRuntime *rt, RtWorld *rw);
 
 /* runtime_modules.c */
 void rt_game_api_init(KlyRuntime *rt);

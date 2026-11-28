@@ -16,6 +16,7 @@
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/ObjectLayer.h>
 #include <Jolt/Physics/Collision/Shape/Shape.h>
+#include <Jolt/Physics/Constraints/TwoBodyConstraint.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 
 #include "../physics_internal.h"
@@ -154,7 +155,25 @@ struct KlyCharacter {
     KlyVec3 desired;
     float step_height;
     float stick_down;
+    uint64_t key;            // KlyCharacterDesc.key (saves)
 };
+
+namespace kly_jolt {
+
+// A constraint slot; ids are (generation << 20) | (index + 1).
+struct ConstraintSlot {
+    JPH::Ref<JPH::TwoBodyConstraint> c;  // null while free
+    uint64_t key;
+    JPH::BodyID a, b;                    // b is invalid when attached to the world
+    uint32_t gen;
+    uint32_t next_free;                  // index + 1 of the next free slot, 0 = none
+    uint8_t type;
+};
+
+// A saved state being restored (jolt_save.cpp).
+struct RestorePlan;
+
+}  // namespace kly_jolt
 
 struct KlyPhysicsWorld {
     KlyPhysics *phys;
@@ -167,6 +186,13 @@ struct KlyPhysicsWorld {
     // bodies that were destroyed since).
     JPH::Array<uint64_t> user_by_index;
     JPH::Array<uint32_t> id_by_index;
+    JPH::Array<uint64_t> key_by_index;      // KlyBodyDesc.key of the live body
+    uint32_t max_bodies, max_pairs, max_contacts;
+    JPH::Array<kly_jolt::ConstraintSlot> constraints;
+    uint32_t constraint_free;               // index + 1 of the first free slot
+    uint32_t constraint_count;
+    uint32_t next_constraint_priority;
+    kly_jolt::RestorePlan *restore;          // pending restore, see kly_physics_world_restore_begin
     JPH::Array<KlyCharacter *> characters;  // creation order
     JPH::CharacterVsCharacterCollisionSimple character_vs_character;
     uint32_t next_character_id;
@@ -189,8 +215,30 @@ inline KlyShape *kly_shape_of(const JPH::Shape *s) { return reinterpret_cast<Kly
 void shape_cache_release_all(KlyPhysics *phys);
 
 // World helpers (jolt_world.cpp).
-void world_note_body(KlyPhysicsWorld *w, JPH::BodyID id, uint64_t user_data);
+void world_note_body(KlyPhysicsWorld *w, JPH::BodyID id, uint64_t user_data, uint64_t key);
 void world_apply_rebase(KlyPhysicsWorld *w);
+// Destroys and re-initialises the Jolt system of a world without bodies,
+// characters or constraints (body id allocation starts over).
+void world_reset_system(KlyPhysicsWorld *w);
+
+// Bodies (jolt_body.cpp): creates (not adds) a body, with its saved id when
+// a pending restore expects `key`.
+JPH::Body *create_body(KlyPhysicsWorld *w, const JPH::BodyCreationSettings &s, uint64_t key);
+
+// Constraints (jolt_constraint.cpp).
+void constraints_drop_body(KlyPhysicsWorld *w, JPH::BodyID body);
+void constraints_destroy_all(KlyPhysicsWorld *w);
+
+// Restoring (jolt_save.cpp). The claim functions return what the saved
+// state had for a key (and take it out of the plan); false = not expected.
+JPH::Body *restore_claim_body(KlyPhysicsWorld *w, const JPH::BodyCreationSettings &s, uint64_t key);
+bool restore_claim_character(KlyPhysicsWorld *w, uint64_t key, bool inner, JPH::CharacterID *id,
+                             JPH::BodyID *inner_id, uint32_t *entry);
+void restore_bind_character(KlyPhysicsWorld *w, uint32_t entry, KlyCharacter *ch);
+bool restore_claim_constraint(KlyPhysicsWorld *w, uint64_t key, uint32_t *priority, uint32_t *entry);
+void restore_bind_constraint(KlyPhysicsWorld *w, uint32_t entry, uint32_t slot);
+void restore_forget_character(KlyPhysicsWorld *w, KlyCharacter *ch);
+void restore_discard(KlyPhysicsWorld *w);
 
 // Characters (jolt_character.cpp).
 void characters_update(KlyPhysicsWorld *w, float dt);
