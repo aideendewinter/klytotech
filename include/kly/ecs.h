@@ -289,6 +289,11 @@ typedef struct KlySystemDesc {
     bool main_thread;         /* never run on a job thread */
     bool multi_threaded;      /* split the query's chunks across jobs */
     uint32_t module;          /* owner tag; kly_systems_remove_module drops them */
+    /* Within a phase systems run (and flush) in ascending order, then in
+     * registration order: systems registered at run time in an order that
+     * depends on the session (one set per physics world) take a key that
+     * doesn't. Default 0. */
+    uint64_t order;
 } KlySystemDesc;
 
 typedef uint32_t KlySystemId;
@@ -316,6 +321,8 @@ uint32_t kly_ecs_collect_tables(KlyEcs *ecs);
 /* Execution levels the scheduler computed for a phase (for tests/tools):
  * writes the level of each system registered in that phase, in order. */
 uint32_t kly_ecs_phase_levels(KlyEcs *ecs, KlyPhase phase, uint32_t *levels, uint32_t cap);
+/* The module tag of each system of a phase, in the order they run. */
+uint32_t kly_ecs_phase_modules(const KlyEcs *ecs, KlyPhase phase, uint32_t *modules, uint32_t cap);
 
 /* ---- determinism ---- */
 

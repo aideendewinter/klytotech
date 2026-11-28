@@ -22,7 +22,84 @@ KlyGroundState to_kly_ground(JPH::CharacterBase::EGroundState s) {
 
 float or_default(float v, float dflt) { return v != 0.0f ? v : dflt; }
 
+// What the ground was taken from is kept by CharacterBase, protected.
+struct GroundAccess : JPH::CharacterBase {
+    static JPH::uint64 &user_data(JPH::CharacterBase &c) { return c.*(&GroundAccess::mGroundUserData); }
+    static JPH::RefConst<JPH::PhysicsMaterial> &material(JPH::CharacterBase &c) {
+        return c.*(&GroundAccess::mGroundMaterial);
+    }
+};
+
+// Contacts are only readable through Jolt's API; their user data, material
+// and character pointer aren't part of its saved state, so we write them.
+JPH::CharacterVirtual::ContactList &contacts_of(JPH::CharacterVirtual &cv) {
+    return const_cast<JPH::CharacterVirtual::ContactList &>(cv.GetActiveContacts());
+}
+
+const JPH::CharacterVirtual *character_by_id(const KlyPhysicsWorld *w, JPH::CharacterID id) {
+    for (const KlyCharacter *o : w->characters)
+        if (o->cv->GetID() == id) return o->cv;
+    return nullptr;
+}
+
+// One contact's other side as it is now, as Jolt fills it when it finds the
+// contact.
+void refresh_contact(const KlyPhysicsWorld *w, JPH::CharacterContact &c) {
+    if (!c.mBodyB.IsInvalid()) {
+        c.mCharacterB = nullptr;
+        const JPH::Body *b = w->system.GetBodyLockInterfaceNoLock().TryGetBody(c.mBodyB);
+        if (!b) return;
+        c.mUserData = b->GetUserData();
+        c.mMaterial = b->GetShape()->GetMaterial(c.mSubShapeIDB);
+    } else if (!c.mCharacterIDB.IsInvalid()) {
+        c.mCharacterB = character_by_id(w, c.mCharacterIDB);
+        c.mUserData = c.mCharacterB ? c.mCharacterB->GetUserData() : 0;
+        c.mMaterial = JPH::PhysicsMaterial::sDefault;
+    }
+}
+
+// The contact the ground was taken from (Jolt copies its body, sub shape
+// and position).
+const JPH::CharacterContact *ground_contact(JPH::CharacterVirtual &cv) {
+    if (cv.GetGroundState() == JPH::CharacterBase::EGroundState::InAir && cv.GetGroundBodyID().IsInvalid()) return nullptr;
+    for (const JPH::CharacterContact &c : cv.GetActiveContacts())
+        if (c.mBodyB == cv.GetGroundBodyID() && c.mSubShapeIDB == cv.GetGroundSubShapeID() &&
+            c.mPosition == cv.GetGroundPosition())
+            return &c;
+    return nullptr;
+}
+
 }  // namespace
+
+void kly_jolt::character_refresh_contacts(KlyPhysicsWorld *w, KlyCharacter *ch) {
+    JPH::CharacterVirtual &cv = *ch->cv;
+    for (JPH::CharacterContact &c : contacts_of(cv)) refresh_contact(w, c);
+    const JPH::CharacterContact *g = ground_contact(cv);
+    if (g) {
+        GroundAccess::user_data(cv) = g->mUserData;
+        GroundAccess::material(cv) = g->mMaterial;
+    } else if (!cv.GetGroundBodyID().IsInvalid()) {
+        const JPH::Body *b = w->system.GetBodyLockInterfaceNoLock().TryGetBody(cv.GetGroundBodyID());
+        if (!b) return;
+        GroundAccess::user_data(cv) = b->GetUserData();
+        GroundAccess::material(cv) = b->GetShape()->GetMaterial(cv.GetGroundSubShapeID());
+    }
+}
+
+// A body or character took new user data: contacts naming it follow.
+void kly_jolt::characters_user_data_changed(KlyPhysicsWorld *w, JPH::BodyID body, JPH::CharacterID character,
+                                            uint64_t user_data) {
+    for (KlyCharacter *ch : w->characters) {
+        JPH::CharacterVirtual &cv = *ch->cv;
+        for (JPH::CharacterContact &c : contacts_of(cv))
+            if (body.IsInvalid() ? (c.mBodyB.IsInvalid() && c.mCharacterIDB == character) : c.mBodyB == body)
+                c.mUserData = user_data;
+        const JPH::CharacterContact *g = ground_contact(cv);
+        bool ground = g ? (body.IsInvalid() ? (g->mBodyB.IsInvalid() && g->mCharacterIDB == character) : g->mBodyB == body)
+                        : (!body.IsInvalid() && cv.GetGroundBodyID() == body);
+        if (ground) GroundAccess::user_data(cv) = user_data;
+    }
+}
 
 extern "C" KlyCharacter *kly_physics_character_create(KlyPhysicsWorld *w, const KlyCharacterDesc *d) {
     if (!d || !d->shape) return nullptr;
@@ -136,8 +213,24 @@ extern "C" KlyBodyId kly_physics_character_inner_body(const KlyCharacter *ch) { 
 extern "C" uint64_t kly_physics_character_user_data(const KlyCharacter *ch) { return ch->cv->GetUserData(); }
 extern "C" void kly_physics_character_set_user_data(KlyCharacter *ch, uint64_t user_data) {
     ch->cv->SetUserData(user_data);
+    characters_user_data_changed(ch->world, JPH::BodyID(), ch->cv->GetID(), user_data);
     JPH::BodyID inner = ch->cv->GetInnerBodyID();
     if (inner.IsInvalid()) return;
     ch->world->system.GetBodyInterface().SetUserData(inner, user_data);
     world_note_body(ch->world, inner, user_data, 0);
+    characters_user_data_changed(ch->world, inner, JPH::CharacterID(), user_data);
+}
+
+extern "C" uint64_t kly_physics_character_ground_user_data(const KlyCharacter *ch) { return ch->cv->GetGroundUserData(); }
+
+extern "C" uint32_t kly_physics_character_contacts(const KlyCharacter *ch, KlyCharacterContact *out, uint32_t cap) {
+    const JPH::CharacterVirtual::ContactList &list = ch->cv->GetActiveContacts();
+    uint32_t n = 0;
+    for (const JPH::CharacterContact &c : list) {
+        if (out && n < cap)
+            out[n] = KlyCharacterContact{ to_kly_id(c.mBodyB), c.mCharacterIDB.IsInvalid() ? 0u : c.mCharacterIDB.GetValue(),
+                                          c.mUserData, c.mHadCollision, c.mCharacterB != nullptr };
+        n++;
+    }
+    return n;
 }

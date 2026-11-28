@@ -357,7 +357,8 @@ static void physics_create(KlyRuntime *rt, RtWorld *rw, KlyIVec3 origin) {
     rw->origin = origin;
     rw->binding = kly_physics_ecs_bind(rt->ecs, &(KlyPhysicsEcsDesc){
         .world = rw->physics, .world_entity = rw->entity, .transform = KLY_ID(KlyTransform),
-        .resolve_collider = rt_resolve_collider, .user = rt, .module = rw->physics_tag });
+        .resolve_collider = rt_resolve_collider, .user = rt, .module = rw->physics_tag,
+        .order = kly_world_guid(kly_world_key(rw->world)) });
     physics_apply_offsets(rw);
 }
 
@@ -405,25 +406,49 @@ bool rt_physics_rebuild(KlyRuntime *rt, RtWorld *rw, KlyIVec3 origin, const void
     return false;
 }
 
+static bool world_resident(const KlyRuntime *rt, const RtWorld *rw) {
+    return view_in_world(rt, rw->world, NULL) || rw->instantiated || rw->implicit;
+}
+
+/* Three passes over the worlds restoring a saved state: every owner of
+ * content already loaded makes its bodies and characters (their keys take
+ * the saved ids), then the portal ghosts of the save, whose bodies copy
+ * their travellers' (in any world), then every restore finishes. */
 void rt_physics_after_load(KlyRuntime *rt) {
     uint32_t restored = 0, unrestored = 0;
     bool any = false;
     kly_vec_foreach(RtWorld *, rwp, &rt->worlds) {
         RtWorld *rw = *rwp;
+        if (!rw->physics || !kly_physics_world_restoring(rw->physics) || world_resident(rt, rw)) continue;
+        /* Saved resident but not brought back (a save without its portal
+         * zones): it starts cold when it becomes resident again. */
+        kly_log_warn("runtime: world %s: saved physics state not resident after the load", kly_world_key(rw->world));
+        if (rt->portals) kly_portal_ghosts_clear(rt->portals);
+        physics_release(rt, rw);
+        unrestored++;
+    }
+    kly_vec_foreach(RtWorld *, rwp, &rt->worlds) {
+        RtWorld *rw = *rwp;
         if (!rw->physics || !kly_physics_world_restoring(rw->physics)) continue;
         any = true;
-        /* Every owner of content already loaded, then the finish (the order
-         * doesn't matter: each body takes the id its key had). */
         rt_physics_restore_content(rt, rw);
         if (rw->terrain) kly_terrain_attach_physics(rw->terrain, rw->physics, rw->origin);
         kly_physics_ecs_restore_bodies(rw->binding);
+    }
+    if (any && rt->portals) restored += kly_portal_ghosts_restore(rt->portals, rt->load_ghosts.data, rt->load_ghosts.len);
+    kly_vec_clear(&rt->load_ghosts);
+    rt->load_portals = false;
+    kly_vec_clear(&rt->load_portal_zones);
+    kly_vec_foreach(RtWorld *, rwp, &rt->worlds) {
+        RtWorld *rw = *rwp;
+        if (!rw->physics || !kly_physics_world_restoring(rw->physics)) continue;
         KlyPhysicsRestoreStats st = kly_physics_world_restore_finish(rw->physics);
         kly_physics_ecs_restored(rw->binding);
         rt_characters_restored(rt, rw);
         restored += st.bodies + st.characters + st.joints;
         unrestored += st.missing_bodies + st.missing_characters + st.missing_joints + st.changed;
     }
-    if (!any) return;
+    if (!any && !unrestored) return;
     rt->phys_restored = restored;
     rt->phys_unrestored = unrestored;
 }
@@ -513,7 +538,7 @@ void rt_apply_residency(KlyRuntime *rt) {
         bool viewed = view_in_world(rt, rw->world, &anchor);
         bool resident = viewed || rw->instantiated || rw->implicit;
         if (resident && !rw->physics) rt_physics_ensure(rt, rw, anchor);
-        else if (!resident && rw->physics) {
+        else if (!resident && rw->physics && !(rt->loading && kly_physics_world_restoring(rw->physics))) {
             if (rt->portals) kly_portal_ghosts_clear(rt->portals); /* none may outlive the world (remade next step) */
             physics_release(rt, rw);
         }
@@ -889,6 +914,10 @@ static void update_membership(KlyRuntime *rt) {
 /* Portal promotion needs each view's focus (and camera) in its active
  * zone's frame. */
 static void feed_portals(KlyRuntime *rt) {
+    if (rt->load_portals) {
+        kly_stream_set_portal_zones(rt->stream, rt->load_portal_zones.data, rt->load_portal_zones.len);
+        return;
+    }
     KlyPortalFocus foci[KLY_RUNTIME_MAX_VIEWS];
     uint32_t n = 0;
     for (uint32_t i = 0; i < KLY_RUNTIME_MAX_VIEWS; ++i) {
@@ -1591,6 +1620,8 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     kly_vec_free(&rt->s_ids);
     kly_vec_free(&rt->s_anon);
     kly_vec_free(&rt->s_keys);
+    kly_vec_free(&rt->load_portal_zones);
+    kly_vec_free(&rt->load_ghosts);
     kly_vec_free(&rt->s_tiers);
     kly_vec_free(&rt->s_draw);
     kly_vec_free(&rt->s_envs);

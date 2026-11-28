@@ -712,6 +712,9 @@ extern "C" KlyPhysicsRestoreStats kly_physics_world_restore_finish(KlyPhysicsWor
     for (KlyCharacter *ch : w->characters) w->character_vs_character.Remove(ch->cv);
     w->characters = order;
     for (KlyCharacter *ch : w->characters) w->character_vs_character.Add(ch->cv);
+    // What Jolt's character state leaves out (user data, materials, the
+    // other character) as the bodies and characters are now.
+    for (KlyCharacter *ch : w->characters) character_refresh_contacts(w, ch);
 
     // Contacts between bodies that took their saved state.
     ContactsBetweenLive filter;

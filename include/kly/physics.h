@@ -267,7 +267,11 @@ void kly_physics_body_set_restitution(KlyPhysicsWorld *world, KlyBodyId body, fl
 float kly_physics_body_friction(const KlyPhysicsWorld *world, KlyBodyId body);
 float kly_physics_body_restitution(const KlyPhysicsWorld *world, KlyBodyId body);
 uint64_t kly_physics_body_user_data(const KlyPhysicsWorld *world, KlyBodyId body);
+/* Character contacts with the body (and a character standing on it) take
+ * the new user data too. */
 void kly_physics_body_set_user_data(KlyPhysicsWorld *world, KlyBodyId body, uint64_t user_data);
+/* KlyBodyDesc.key of a live body (0 = none). */
+uint64_t kly_physics_body_key(const KlyPhysicsWorld *world, KlyBodyId body);
 const KlyShape *kly_physics_body_shape(const KlyPhysicsWorld *world, KlyBodyId body);
 
 bool kly_physics_body_active(const KlyPhysicsWorld *world, KlyBodyId body);
@@ -414,8 +418,24 @@ KlyBodyId kly_physics_character_ground_body(const KlyCharacter *ch);
 KlyBodyId kly_physics_character_inner_body(const KlyCharacter *ch);
 uint64_t kly_physics_character_user_data(const KlyCharacter *ch);
 /* Re-points a character and its inner body at another entity (one that
- * kly_entity_relocate moved). */
+ * kly_entity_relocate moved); other characters' contacts with it follow. */
 void kly_physics_character_set_user_data(KlyCharacter *ch, uint64_t user_data);
+/* The user data of what the character stands on (a body's or another
+ * character's), as of its last update. */
+uint64_t kly_physics_character_ground_user_data(const KlyCharacter *ch);
+/* The character's contacts from its last update, in Jolt's order. Their
+ * user data is the other side's as it is now: a restore fills it in (Jolt's
+ * saved state leaves it out), and kly_physics_body_set_user_data /
+ * kly_physics_character_set_user_data update it. Returns the count; writes
+ * up to cap. */
+typedef struct KlyCharacterContact {
+    KlyBodyId body;           /* KLY_BODY_NONE for another character */
+    uint32_t character;       /* the other character's id, 0 for a body */
+    uint64_t user_data;
+    bool had_collision;
+    bool has_character;       /* the other character is known (character contacts) */
+} KlyCharacterContact;
+uint32_t kly_physics_character_contacts(const KlyCharacter *ch, KlyCharacterContact *out, uint32_t cap);
 
 /* ---- joints ------------------------------------------------------------------
  * Constraints between two bodies (or a body and the world). Anchors and
@@ -571,6 +591,10 @@ typedef struct KlyPhysicsEcsDesc {
     KlyShape *(*resolve_collider)(void *user, const KlyCollider *collider, uint32_t motion);
     void *user;
     uint32_t module;          /* system owner tag, see kly_systems_remove_module */
+    /* KlySystemDesc.order of its systems: worlds bound in an order that
+     * depends on the session (as they become resident) step in an order
+     * that doesn't (the runtime uses the world's GUID). */
+    uint64_t order;
 } KlyPhysicsEcsDesc;
 
 /* Registers the physics components (if needed) and three PhysicsSync systems

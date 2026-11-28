@@ -47,13 +47,17 @@ static void give_faces(KlyRuntime *rt) {
     }
 }
 
-static KlyRuntime *two_world_runtime(const char *name, char *root, size_t cap) {
-    two_world_project(rf_dir(name, root, cap));
-    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "" });
+static KlyRuntime *two_world_open(const char *root, uint32_t workers) {
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = workers, .settings_path = "" });
     if (rt)
         KLY_CHECK(kly_portal_link_guids(kly_runtime_portals(rt), &(KlyPortalLink){
             0xa000, 0xb000, kly_zone_key("Main", kly_iv3(0, 0, 0)), kly_zone_key("Outdoors", kly_iv3(0, 0, 0)), 0 }));
     return rt;
+}
+
+static KlyRuntime *two_world_runtime(const char *name, char *root, size_t cap) {
+    two_world_project(rf_dir(name, root, cap));
+    return two_world_open(root, 2);
 }
 
 KLY_TEST(runtime_portal_carries_the_player_into_another_world) {
@@ -193,4 +197,135 @@ KLY_TEST(runtime_placed_copies_keep_separate_previous_placements) {
         }
     }
     kly_runtime_destroy(rt);
+}
+
+/* ---- several physics worlds: their order ---- */
+
+/* The resident worlds' PhysicsSync systems run in world GUID order, each
+ * world's together, whatever order the worlds became resident in. */
+static uint32_t physics_worlds_in_guid_order(KlyRuntime *rt) {
+    uint32_t mods[64];
+    uint32_t n = kly_ecs_phase_modules(kly_runtime_ecs(rt), KLY_PHASE_PHYSICS_SYNC, mods, 64);
+    uint32_t worlds = 0, prev = 0;
+    uint64_t last = 0;
+    for (uint32_t i = 0; i < n && i < 64; ++i) {
+        if (worlds && mods[i] == prev) continue;
+        RtWorld *rw = NULL;
+        kly_vec_foreach(RtWorld *, w, &rt->worlds) if ((*w)->physics_tag == mods[i]) rw = *w;
+        if (!rw || !rw->physics) return 0;
+        uint64_t g = kly_world_guid(kly_world_key(rw->world));
+        if (worlds && g <= last) return 0; /* out of order, or a world's systems split */
+        last = g, prev = mods[i], worlds++;
+    }
+    return worlds;
+}
+
+/* A player near the portal of `world` (its view makes that world resident
+ * first, the other one follows through the portal), and a box falling in
+ * each world. */
+static KlyEntity order_scene(KlyRuntime *rt, const char *world) {
+    bool main_first = strcmp(world, "Main") == 0;
+    KlyEntity p = kly_runtime_spawn_player(rt, &(KlyPlayerDesc){
+        .world = world, .zone = kly_zone_key(world, kly_iv3(0, 0, 0)),
+        .pos = main_first ? kly_v3(64.3f, 1.2f, 68.0f) : kly_v3(7.0f, 1.2f, 20.0f) });
+    if (!p) return 0;
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    kly_set(ecs, p, KlyPortalTraveller, { .prev_world = 0 });
+    kly_runtime_settle(rt, 0);
+    give_faces(rt);
+    for (int i = 0; i < 4; ++i) {
+        kly_runtime_tick(rt);
+        give_faces(rt);
+    }
+    const char *keys[] = { "Main", "Outdoors" };
+    for (int i = 0; i < 2; ++i) {
+        KlyWorld *w = kly_runtime_world(rt, keys[i]);
+        KlyEntity b = kly_entity_new(ecs);
+        kly_entity_set_guid(ecs, b, 0xb0c5 + (uint64_t)i);
+        kly_add_id(ecs, b, kly_pair(KLY_ID(InZone), kly_world_zone_entity(w, kly_zone_key(keys[i], kly_iv3(0, 0, 0)))));
+        kly_add_id(ecs, b, kly_pair(KLY_ID(InWorld), kly_world_entity(w)));
+        kly_set(ecs, b, KlyTransform, { .pos = { 40.0f, 3.0f + (float)i, 40.0f }, .rot = { 0, 0, 0, 1 }, .scale = { 1, 1, 1 } });
+        KlyRigidBody rb = kly_rigid_body_default(KLY_MOTION_DYNAMIC);
+        rb.angular_velocity = kly_v3(0.5f, 0, 0.25f);
+        kly_set_id(ecs, b, KLY_ID(KlyRigidBody), &rb);
+        kly_set(ecs, b, KlyCollider, { .type = KLY_SHAPE_BOX, .half_extents = { 0.5f, 0.5f, 0.5f } });
+        kly_save_set_profile(ecs, b, KLY_SAVE_GLOBAL);
+    }
+    return p;
+}
+
+enum { ORDER_TICKS = 90 };
+
+static int order_compare(KlyRuntime *rt, const KlyStateDigest *expect, const char *what) {
+    KlyStateDigest got = { 0 };
+    int mismatches = 0;
+    for (int i = 0; i < ORDER_TICKS; ++i) {
+        kly_runtime_tick(rt);
+        give_faces(rt);
+        kly_runtime_digest(rt, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &got);
+        if (got.hash != expect[i].hash && mismatches++ == 0) {
+            KlyDigestCell x, y;
+            if (kly_digest_first_diff(&expect[i], &got, &x, &y))
+                fprintf(stderr, "    %s: tick %d after the save: %s of %016llx differs\n", what, i, x.name,
+                        (unsigned long long)x.guid);
+        }
+    }
+    kly_digest_free(&got);
+    return mismatches;
+}
+
+/* Two physics worlds made resident in the order opposite to their GUIDs
+ * (the view's first, the other through the portal) step in GUID order;
+ * a save loaded into a fresh runtime (which makes the worlds in project
+ * order) and over a game whose worlds became resident the other way round
+ * steps in that order too, and continues exactly. */
+KLY_TEST(runtime_physics_worlds_step_in_guid_order_whatever_their_residency) {
+    char root[512];
+    two_world_project(rf_dir("world-order", root, sizeof root));
+    /* the world with the larger GUID becomes resident first */
+    bool main_larger = kly_world_guid("Main") > kly_world_guid("Outdoors");
+    const char *first = main_larger ? "Main" : "Outdoors", *second = main_larger ? "Outdoors" : "Main";
+    KlyRuntime *a = two_world_open(root, 4);
+    KLY_REQUIRE(a != NULL);
+    KLY_REQUIRE(kly_runtime_physics_world(a, kly_runtime_world(a, first)) == NULL);
+    /* the view's world alone first */
+    KLY_REQUIRE(order_scene(a, first));
+    KLY_REQUIRE(kly_runtime_physics_world(a, kly_runtime_world(a, second)) != NULL); /* through the portal */
+    KLY_EXPECT_EQ_INT(physics_worlds_in_guid_order(a), 2);
+    kly_runtime_run_ticks(a, 20);
+    KlyBinWriter save = { 0 };
+    kly_runtime_save_mem(a, &save);
+    static KlyStateDigest expect[ORDER_TICKS];
+    memset(expect, 0, sizeof expect);
+    for (int i = 0; i < ORDER_TICKS; ++i) {
+        kly_runtime_tick(a);
+        give_faces(a);
+        kly_runtime_digest(a, KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS, &expect[i]);
+    }
+    kly_runtime_destroy(a);
+
+    /* a fresh runtime */
+    KlyRuntime *b = two_world_open(root, 2);
+    KLY_REQUIRE(b != NULL);
+    KLY_REQUIRE(kly_runtime_load_mem(b, save.bytes.data, save.bytes.len, NULL));
+    give_faces(b);
+    KLY_EXPECT_EQ_INT(physics_worlds_in_guid_order(b), 2);
+    KLY_EXPECT_EQ_INT(kly_runtime_physics_stats(b).unrestored, 0);
+    KLY_EXPECT_EQ_INT(order_compare(b, expect, "fresh runtime"), 0);
+    kly_runtime_destroy(b);
+
+    /* over a game whose worlds became resident in GUID order */
+    KlyRuntime *c = two_world_open(root, 1);
+    KLY_REQUIRE(c != NULL);
+    KLY_REQUIRE(order_scene(c, second));
+    KLY_EXPECT_EQ_INT(physics_worlds_in_guid_order(c), 2);
+    kly_runtime_run_ticks(c, 7);
+    KLY_REQUIRE(kly_runtime_load_mem(c, save.bytes.data, save.bytes.len, NULL));
+    give_faces(c);
+    KLY_EXPECT_EQ_INT(physics_worlds_in_guid_order(c), 2);
+    KLY_EXPECT_EQ_INT(kly_runtime_physics_stats(c).unrestored, 0);
+    KLY_EXPECT_EQ_INT(order_compare(c, expect, "over a running game"), 0);
+    kly_runtime_destroy(c);
+    for (int i = 0; i < ORDER_TICKS; ++i) kly_digest_free(&expect[i]);
+    kly_bin_free(&save);
 }

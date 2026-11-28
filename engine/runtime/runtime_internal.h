@@ -274,6 +274,15 @@ struct KlyRuntime {
     bool tiles_dirty;
     uint64_t tile_builds;
     uint32_t phys_restored, phys_unrestored; /* the last load's physics restore */
+    /* A load in progress (kly_runtime_load*): worlds restoring a saved
+     * state stay through its settle, resident or not yet. */
+    bool loading;
+    /* The saved portal stream input (zones resident through portals): the
+     * load's settle requests exactly these (portal records are only
+     * rebuilt by the next portal step). */
+    bool load_portals;
+    RtKeyVec load_portal_zones;
+    KlyVec(KlyPortalGhostRecord) load_ghosts; /* made again in rt_physics_after_load */
     RtCharacterVec chars;     /* sorted by `sort` */
     KlyQuery *q_chars;
 

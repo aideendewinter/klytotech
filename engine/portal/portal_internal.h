@@ -93,6 +93,9 @@ struct KlyPortalSystem {
     GhostVec ghosts;          /* in creation (entity GUID) order */
     StraddleVec straddles;    /* scratch */
     KlyVec(KlyPhysicsWorld *) ghost_layered; /* worlds whose layer table we set (membership only) */
+    /* kly_portal_restore_prev_frames: what the next sync carries over */
+    bool prev_restored;
+    KlyVec(KlyPortalPrevFrame) prev_frames;
 };
 
 /* portal.c */

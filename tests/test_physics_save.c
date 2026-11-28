@@ -184,6 +184,20 @@ static void *original(uint32_t workers, size_t *size, uint64_t *trace) {
     return blob;
 }
 
+/* Contacts whose user data isn't their other side's as it is now (the
+ * ground's included); *count is the number of contacts. */
+static int stale_contacts(const KlyPhysicsWorld *w, const KlyCharacter *ch, uint32_t *count) {
+    KlyCharacterContact c[32];
+    uint32_t n = kly_physics_character_contacts(ch, c, 32);
+    int bad = 0;
+    for (uint32_t i = 0; i < n && i < 32; ++i)
+        if (c[i].body && c[i].user_data != kly_physics_body_user_data(w, c[i].body)) bad++;
+    KlyBodyId g = kly_physics_character_ground_body(ch);
+    if (g && kly_physics_character_ground_user_data(ch) != kly_physics_body_user_data(w, g)) bad++;
+    *count = n;
+    return bad;
+}
+
 static int compare(const uint64_t *expect, const uint64_t *got, const char *what) {
     int bad = 0;
     for (int i = 0; i <= AFTER; ++i)
@@ -209,6 +223,19 @@ static void restored(KlyPhysics *p, KlyPhysicsWorld *w, const void *blob, size_t
     KLY_EXPECT_EQ_INT(st.joints, 3);
     KLY_EXPECT_EQ_INT(st.missing_bodies + st.missing_characters + st.missing_joints + st.changed, 0);
     KLY_EXPECT(!kly_physics_world_restoring(w));
+    /* The character's contacts name what they touch (Jolt's saved state
+     * leaves their user data out), and follow a change of it. */
+    uint32_t contacts;
+    KLY_EXPECT_EQ_INT(stale_contacts(w, sc.ch, &contacts), 0);
+    KLY_EXPECT(contacts > 0);
+    KlyBodyId g = kly_physics_character_ground_body(sc.ch);
+    KLY_REQUIRE(g != KLY_BODY_NONE);
+    uint64_t gu = kly_physics_body_user_data(w, g);
+    KLY_EXPECT(gu != 0 && kly_physics_character_ground_user_data(sc.ch) == gu);
+    kly_physics_body_set_user_data(w, g, 4242);
+    KLY_EXPECT_EQ_INT(stale_contacts(w, sc.ch, &contacts), 0);
+    KLY_EXPECT_EQ_U64(kly_physics_character_ground_user_data(sc.ch), 4242);
+    kly_physics_body_set_user_data(w, g, gu);
     /* the restored world saves to the bytes it was restored from */
     size_t n;
     void *again = kly_physics_world_save(w, &n);
@@ -342,6 +369,62 @@ KLY_TEST(physics_save_step_finishes_a_pending_restore) {
     KLY_EXPECT(!kly_physics_world_restoring(w));
     KLY_EXPECT_EQ_U64(kly_physics_world_state_hash(w), expect);
     kly_physics_world_destroy(w);
+    kly_free(blob);
+    run_close(&r);
+}
+
+/* Two characters side by side: after a restore each one's contact with the
+ * other names it (its user data and controller), and follows a new user
+ * data (kly_entity_relocate re-points a character at another entity). */
+KLY_TEST(physics_save_refreshes_character_contacts_with_characters) {
+    Run r = run_open(0);
+    KlyPhysicsWorld *w = kly_physics_world_create(r.p, NULL);
+    KlyShape *ground = kly_physics_shape_box(r.p, kly_v3(30, 1, 30));
+    KlyShape *cap = kly_physics_shape_capsule(r.p, 0.5f, 0.3f);
+    KlyBodyDesc gd = kly_physics_body_desc(ground, KLY_MOTION_STATIC);
+    gd.position = kly_v3(0, -1, 0);
+    gd.user_data = 10;
+    gd.key = KEY_GROUND;
+    kly_physics_body_create(w, &gd);
+    KlyCharacter *a = kly_physics_character_create(w, &(KlyCharacterDesc){ .shape = cap, .position = kly_v3(0, 0.9f, 0),
+                                                                           .user_data = 7, .key = KEY_CHAR });
+    KlyCharacter *b = kly_physics_character_create(w, &(KlyCharacterDesc){ .shape = cap, .position = kly_v3(0.7f, 0.9f, 0),
+                                                                           .user_data = 8, .key = KEY_CHAR + 1 });
+    kly_physics_character_move(a, kly_v3(1, 0, 0));
+    kly_physics_character_move(b, kly_v3(-1, 0, 0));
+    for (int i = 0; i < 20; ++i) kly_physics_world_step(w);
+    size_t size;
+    void *blob = kly_physics_world_save(w, &size);
+    kly_physics_world_destroy(w);
+
+    w = kly_physics_world_create(r.p, NULL);
+    KLY_REQUIRE(kly_physics_world_restore_begin(w, blob, size));
+    kly_physics_body_create(w, &gd);
+    a = kly_physics_character_create(w, &(KlyCharacterDesc){ .shape = cap, .user_data = 70, .key = KEY_CHAR });
+    b = kly_physics_character_create(w, &(KlyCharacterDesc){ .shape = cap, .user_data = 80, .key = KEY_CHAR + 1 });
+    KlyPhysicsRestoreStats st = kly_physics_world_restore_finish(w);
+    KLY_EXPECT_EQ_INT(st.characters, 2);
+    KlyCharacterContact c[16];
+    uint32_t n = kly_physics_character_contacts(a, c, 16), with_b = 0, with_ground = 0;
+    for (uint32_t i = 0; i < n && i < 16; ++i) {
+        if (c[i].character) {
+            with_b++;
+            KLY_EXPECT(c[i].has_character);
+            KLY_EXPECT_EQ_U64(c[i].user_data, 80);
+        } else if (c[i].body) {
+            with_ground++;
+            KLY_EXPECT_EQ_U64(c[i].user_data, 10);
+        }
+    }
+    KLY_EXPECT(with_b > 0 && with_ground > 0);
+    KLY_EXPECT_EQ_U64(kly_physics_character_ground_user_data(a), 10);
+    kly_physics_character_set_user_data(b, 81);
+    n = kly_physics_character_contacts(a, c, 16);
+    for (uint32_t i = 0; i < n && i < 16; ++i)
+        if (c[i].character) KLY_EXPECT_EQ_U64(c[i].user_data, 81);
+    kly_physics_world_destroy(w);
+    kly_physics_shape_release(ground);
+    kly_physics_shape_release(cap);
     kly_free(blob);
     run_close(&r);
 }
