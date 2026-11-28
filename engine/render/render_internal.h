@@ -386,12 +386,19 @@ struct KlyRenderZone {
     uint32_t instance_count;
     KlyAabb *instance_bounds; /* per instance, instance space */
     uint64_t *instance_guids; /* per instance (KlyZoneBatch.instance_guids; 0 = merged or none) */
+    KlyEntityRange *entity_ranges; /* merged geometry per entity (KlyZoneBatch.entity_ranges) */
+    uint32_t entity_range_count;
+    /* merged entities hidden (kly_renderer_zone_set_entity_hidden): their
+     * vertices' bytes kept here while the zone's are zeroed */
+    KlyVec(struct HiddenEntity { uint64_t guid; KlyBuffer stash; }) hidden_entities;
+    KlySyncPoint patch_sync;  /* the last such change (graphs wait for it) */
     bool dynamic;
     KlyGpuInstance *cur, *prev;
     uint64_t cur_frame;       /* RHI frame of the last transform change */
     bool moved;               /* prev differs from cur */
     KlyBuffer dyn_instances[KLY_MAX_FRAMES_IN_FLIGHT], dyn_prev[KLY_MAX_FRAMES_IN_FLIGHT];
-    uint64_t dyn_written[KLY_MAX_FRAMES_IN_FLIGHT]; /* frame index + 1 each slot holds */
+    uint64_t dyn_rev;         /* bumped whenever cur or prev change */
+    uint64_t dyn_written[KLY_MAX_FRAMES_IN_FLIGHT]; /* dyn_rev + 1 each slot holds (0 = none) */
     KlyBuffer prev_positions; /* skinning hook: last frame's vertex positions (float4 per vertex) */
     /* async uploads: staged copies wait for the next frame's flush; the
      * zone draws once its transfer finished (residency) */

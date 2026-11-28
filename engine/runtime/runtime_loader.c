@@ -267,97 +267,6 @@ void rt_zone_static_instances(const KlyRuntime *rt, KlyWorld *w, KlyIVec3 anchor
     kly_kdl_free(&doc);
 }
 
-/* ---- background recooks (a merged mesh hidden at run time) ---- */
-
-typedef struct RtRecook {
-    KlyRuntime *rt;
-    KlyWorld *world;
-    KlyZoneKey key;
-    KlyIVec3 anchor;
-    RtBatch *batch;      /* the job's result */
-    RtGpuZone *gpu;      /* uploaded, waiting to be resident */
-    _Atomic bool done;
-} RtRecook;
-
-static void recook_job(void *arg) { /* [job] */
-    RtRecook *r = arg;
-    size_t len = 0;
-    char *text = zone_source(r->rt, r->world, r->key, r->anchor, &len);
-    RtInstanceVec inst = { 0 };
-    rt_zone_static_instances(r->rt, r->world, r->anchor, text, len, NULL, &inst); /* as ld_read's cook */
-    r->batch = inst.len ? rt_render_cook(r->rt->render, inst.data, inst.len) : NULL;
-    kly_vec_free(&inst);
-    kly_free(text);
-    atomic_store(&r->done, true);
-}
-
-bool rt_zone_recook(KlyRuntime *rt, uint64_t zone_key) {
-    if (!rt->render || !kly_map_has(&rt->render_zones, zone_key)) return false;
-    kly_vec_foreach(RtRecook *, rp, &rt->recooks) if ((*rp)->key == zone_key) return false;
-    KlyZoneRef ref = { 0 };
-    kly_vec_foreach(RtWorld *, wp, &rt->worlds) {
-        KlyZoneRef r = kly_world_zone_ref((*wp)->world, zone_key);
-        if (r.world) ref = r;
-    }
-    if (!ref.world || kly_world_zone_generator(ref.world, zone_key).generated) return false;
-    RtRecook *r = KLY_NEW(RtRecook);
-    r->rt = rt, r->world = ref.world, r->key = zone_key, r->anchor = ref.anchor;
-    atomic_store(&r->done, false);
-    kly_vec_push(&rt->recooks, r);
-    if (rt->io) kly_job_submit(rt->io, recook_job, r, KLY_JOB_LOW, &rt->recook_jobs);
-    else recook_job(r);
-    return true;
-}
-
-static void recook_free(KlyRuntime *rt, RtRecook *r) {
-    if (r->gpu) rt_render_gpu_free(rt->render, r->gpu);
-    rt_render_batch_free(r->batch);
-    kly_free(r);
-}
-
-void rt_zone_recook_poll(KlyRuntime *rt) {
-    uint32_t n = 0;
-    for (uint32_t i = 0; i < rt->recooks.len; ++i) {
-        RtRecook *r = rt->recooks.data[i];
-        bool keep = true;
-        uint64_t old;
-        if (!atomic_load(&r->done)) {
-            /* still cooking */
-        } else if (!kly_map_get(&rt->render_zones, r->key, &old)) {
-            keep = false; /* unloaded meanwhile */
-        } else if (!r->gpu && r->batch) {
-            r->gpu = rt_render_upload(rt->render, r->batch);
-            rt_render_batch_free(r->batch);
-            r->batch = NULL;
-            keep = r->gpu != NULL;
-        } else if (!r->gpu) {
-            keep = false; /* nothing to draw any more */
-        } else if (rt_render_zone_resident(r->gpu)) {
-            /* the new batch is on the GPU: it replaces the old one (the
-             * frame's per-instance visibility is applied right after) */
-            rt_render_gpu_free(rt->render, (RtGpuZone *)(uintptr_t)old);
-            kly_map_set(&rt->render_zones, r->key, (uint64_t)(uintptr_t)r->gpu);
-            r->gpu = NULL;
-            rt->zones_recooked++;
-            keep = false;
-        }
-        if (keep) rt->recooks.data[n++] = r;
-        else recook_free(rt, r);
-    }
-    rt->recooks.len = n;
-}
-
-void rt_zone_recook_stats(const KlyRuntime *rt, uint32_t *done, uint32_t *pending) {
-    *done = rt->zones_recooked;
-    *pending = rt->recooks.len;
-}
-
-void rt_zone_recook_shutdown(KlyRuntime *rt) {
-    if (rt->io) kly_job_wait(rt->io, &rt->recook_jobs);
-    kly_vec_foreach(RtRecook *, rp, &rt->recooks) recook_free(rt, *rp);
-    kly_vec_free(&rt->recooks);
-}
-
 static RtBatch *cook_blob(KlyRuntime *rt, const KlyZoneRef *z, const RtBlob *b) {
     if (!rt->render) return NULL;
     RtInstanceVec inst = { 0 };
@@ -556,6 +465,164 @@ static bool zone_read(KlyRuntime *rt, const KlyZoneRef *z, const char *text, siz
     return ok;
 }
 
+/* ---- hidden static meshes in HLODs ----
+ * A zone's HLOD is baked from its file, where it isn't instantiated, so
+ * its entities' KlyVisibility isn't there to consult. The static meshes
+ * hidden when a zone unloads (KlyVisibility false on a KlyStaticMesh that
+ * doesn't move) are kept per zone (sorted GUIDs) and left out of its
+ * level-0 bake; a change marks the zone's HLODs stale at the next tick, so
+ * they rebake in the background without them (or with them again). The
+ * sets are saved with the game (RT_CHUNK_HIDDEN), so a loaded game's far
+ * zones look as they did. Presentation only: nothing reads them back into
+ * the simulation. */
+
+typedef KlyVec(uint64_t) GuidVec;
+
+static int cmp_guid(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* Replaces a zone's set (sorted, NULL / 0 = none); main thread. */
+static void hidden_set(KlyRuntime *rt, uint64_t zone, const uint64_t *guids, uint32_t n) {
+    kly_mutex_lock(&rt->hlod_lock);
+    GuidVec *old = (GuidVec *)(uintptr_t)kly_map_get_or(&rt->hlod_hidden, zone, 0);
+    bool same = old ? old->len == n && (!n || memcmp(old->data, guids, sizeof(uint64_t) * n) == 0) : n == 0;
+    if (!same) {
+        if (old) {
+            kly_vec_free(old);
+            kly_free(old);
+            kly_map_remove(&rt->hlod_hidden, zone);
+        }
+        if (n) {
+            GuidVec *v = KLY_NEW(GuidVec);
+            for (uint32_t i = 0; i < n; i++) kly_vec_push(v, guids[i]);
+            kly_map_set(&rt->hlod_hidden, zone, (uint64_t)(uintptr_t)v);
+        }
+    }
+    kly_mutex_unlock(&rt->hlod_lock);
+    if (!same) kly_vec_push(&rt->hlod_hidden_dirty, zone);
+}
+
+/* At unload: the zone's hidden static meshes. */
+static void hidden_capture(KlyRuntime *rt, const KlyZoneRef *z) {
+    KlyEntity zone_e = kly_world_zone_entity(z->world, z->key);
+    GuidVec v = { 0 };
+    if (!rt->q_hidden_static)
+        rt->q_hidden_static = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = {
+            { KLY_ID(KlyStaticMesh), KLY_ACCESS_READ, KLY_OPER_AND }, { KLY_ID(KlyVisibility), KLY_ACCESS_READ, KLY_OPER_AND } } });
+    KlyIter it = kly_query_iter(rt->ecs, rt->q_hidden_static);
+    while (kly_query_next(&it)) {
+        const KlyVisibility *vis = kly_field(&it, KlyVisibility, 1);
+        for (uint32_t i = 0; i < it.count; ++i) {
+            KlyEntity e = it.entities[i];
+            if (vis[i].visible || kly_target(rt->ecs, e, KLY_ID(InZone), 0) != zone_e || rt_entity_moves(rt, e)) continue;
+            uint64_t guid = kly_entity_guid(rt->ecs, e);
+            if (guid) kly_vec_push(&v, guid);
+        }
+    }
+    if (v.len > 1) qsort(v.data, v.len, sizeof(uint64_t), cmp_guid);
+    hidden_set(rt, z->key, v.data, v.len);
+    kly_vec_free(&v);
+}
+
+/* [job] Drops a zone's hidden static meshes from its bake's instances. */
+static void hidden_filter(KlyRuntime *rt, uint64_t zone, RtInstanceVec *inst) {
+    kly_mutex_lock(&rt->hlod_lock);
+    const GuidVec *v = (const GuidVec *)(uintptr_t)kly_map_get_or(&rt->hlod_hidden, zone, 0);
+    if (v && v->len) {
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < inst->len; i++) {
+            uint64_t g = inst->data[i].entity_guid;
+            if (g && bsearch(&g, v->data, v->len, sizeof(uint64_t), cmp_guid)) continue;
+            inst->data[n++] = inst->data[i];
+        }
+        inst->len = n;
+    }
+    kly_mutex_unlock(&rt->hlod_lock);
+}
+
+void rt_hlod_hidden_apply(KlyRuntime *rt) {
+    if (!rt->hlod_hidden_dirty.len) return;
+    kly_vec_foreach(uint64_t, k, &rt->hlod_hidden_dirty) {
+        KlyWorld *w = NULL;
+        KlyZoneKey key = kly_project_zone_resolve(rt->project, *k, &w);
+        if (w && key && rt->stream) kly_stream_zone_changed(rt->stream, w, key);
+    }
+    kly_vec_clear(&rt->hlod_hidden_dirty);
+}
+
+static void hidden_clear(void *user) {
+    KlyRuntime *rt = user;
+    uint32_t n = rt->hlod_hidden.count;
+    uint64_t *keys = KLY_NEW_ARRAY(uint64_t, n ? n : 1);
+    memcpy(keys, rt->hlod_hidden.keys, sizeof(uint64_t) * n);
+    for (uint32_t i = 0; i < n; i++) hidden_set(rt, keys[i], NULL, 0);
+    kly_free(keys);
+}
+
+static void hidden_write(void *user, KlyBinWriter *w) {
+    KlyRuntime *rt = user;
+    /* zones in key order: the same bytes whatever order they unloaded in */
+    uint32_t n = rt->hlod_hidden.count;
+    uint64_t *keys = KLY_NEW_ARRAY(uint64_t, n ? n : 1);
+    memcpy(keys, rt->hlod_hidden.keys, sizeof(uint64_t) * n);
+    if (n > 1) qsort(keys, n, sizeof(uint64_t), cmp_guid);
+    kly_bin_varu(w, 1); /* version */
+    kly_bin_varu(w, n);
+    for (uint32_t i = 0; i < n; i++) {
+        const GuidVec *v = (const GuidVec *)(uintptr_t)kly_map_get_or(&rt->hlod_hidden, keys[i], 0);
+        kly_bin_u64(w, keys[i]);
+        kly_bin_varu(w, v->len);
+        kly_vec_foreach(const uint64_t, g, v) kly_bin_u64(w, *g);
+    }
+    kly_free(keys);
+}
+
+static bool hidden_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
+    KlyRuntime *rt = user;
+    uint64_t version = kly_bin_read_varu(r);
+    if (version != 1) {
+        kly_sb_appendf(warnings, "hidden statics chunk version %llu is not supported\n", (unsigned long long)version);
+        return false;
+    }
+    hidden_clear(rt);
+    uint64_t n = kly_bin_read_varu(r);
+    GuidVec v = { 0 };
+    for (uint64_t i = 0; i < n && !r->failed; i++) {
+        uint64_t zone = kly_bin_read_u64(r), m = kly_bin_read_varu(r);
+        kly_vec_clear(&v);
+        for (uint64_t k = 0; k < m && !r->failed; k++) kly_vec_push(&v, kly_bin_read_u64(r));
+        if (!r->failed) hidden_set(rt, zone, v.data, v.len);
+    }
+    kly_vec_free(&v);
+    if (r->failed) kly_sb_appendf(warnings, "hidden statics chunk is truncated\n");
+    return !r->failed;
+}
+
+uint32_t rt_hlod_hidden_count(const KlyRuntime *rt) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < rt->hlod_hidden.count; i++) n += ((const GuidVec *)(uintptr_t)rt->hlod_hidden.values[i])->len;
+    return n;
+}
+
+void rt_hlod_hidden_init(KlyRuntime *rt) {
+    kly_save_register_chunk(rt->save, &(KlySaveChunkDesc){ .id = RT_CHUNK_HIDDEN, .name = "hidden statics", .write = hidden_write,
+                                                           .read = hidden_read, .clear = hidden_clear, .user = rt });
+}
+
+void rt_hlod_hidden_free(KlyRuntime *rt) {
+    for (uint32_t i = 0; i < rt->hlod_hidden.count; i++) {
+        GuidVec *v = (GuidVec *)(uintptr_t)rt->hlod_hidden.values[i];
+        kly_vec_free(v);
+        kly_free(v);
+    }
+    kly_map_free(&rt->hlod_hidden);
+    kly_vec_free(&rt->hlod_hidden_dirty);
+    if (rt->q_hidden_static) kly_query_free(rt->ecs, rt->q_hidden_static);
+    rt->q_hidden_static = NULL;
+}
+
 static bool ld_instantiate(void *user, const KlyZoneRef *z, const KlyZoneBlob *blob) {
     KlyRuntime *rt = user;
     const RtBlob *b = blob->data;
@@ -586,6 +653,7 @@ static void ld_uninstantiate(void *user, const KlyZoneRef *z) {
     KlyRuntime *rt = user;
     RtWorld *rw = rt_world(rt, z->world);
     kly_agents_zone_unfull(rt->agents, z->key);
+    hidden_capture(rt, z); /* before its entities go: what its HLODs leave out */
     kly_save_zone_unloading(rt->save, z->key);
     kly_zone_despawn(z->world, z->key);
     rt_tiles_zone_unloaded(rt, z->key);
@@ -668,6 +736,7 @@ static bool ld_bake_hlod(void *user, KlyHlodKey node, uint64_t seed) { /* [job] 
             char *text = zone_source(rt, node.world, zk, node.block, &len);
             RtInstanceVec inst = { 0 };
             rt_zone_static_instances(rt, node.world, node.block, text, len, NULL, &inst);
+            hidden_filter(rt, zk, &inst); /* static meshes hidden when the zone unloaded */
             /* terrain this zone carries and its foliage, simplified */
             RtWorld *rw = rt_world(rt, node.world);
             KlyTerrainHlod th;

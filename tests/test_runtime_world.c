@@ -193,6 +193,52 @@ KLY_TEST(runtime_zone_reload_keeps_an_entity_that_walked_out) {
     kly_runtime_destroy(rt);
 }
 
+/* A static mesh hidden when its zone unloads stays out of the zone's HLODs
+ * (they bake from its file, where nothing says it is hidden): the runtime
+ * keeps it per zone, and the save carries it to a fresh runtime. Showing
+ * it again and unloading drops it. */
+KLY_TEST(runtime_keeps_hidden_static_meshes_out_of_unloaded_zones_hlods) {
+    char root[512];
+    KlyRuntime *rt = line_rt("hidden-hlod", root, sizeof root, 2);
+    KLY_REQUIRE(rt != NULL);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity p = kly_runtime_new_game(rt);
+    KLY_REQUIRE(p);
+    kly_get_mut(ecs, p, KlyPlayer)->speed = 64.0f;
+    KlyEntity floor0 = rf_by_guid(rt, rf_floor_guid(0));
+    KLY_REQUIRE(floor0 != 0);
+    kly_set(ecs, floor0, KlyStaticMesh, { .asset = 0x4b1du, .mesh = 0 });
+    kly_set(ecs, floor0, KlyVisibility, { .visible = false });
+    kly_runtime_run_ticks(rt, 2);
+    KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).hlod_hidden_statics, 0); /* zone 0 is loaded: its entity says so */
+    walk_to_zone(rt, 2); /* zone 0 drops out */
+    KLY_REQUIRE(!zone_instantiated(rt, 0));
+    KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).hlod_hidden_statics, 1);
+    KlyBinWriter w = { 0 };
+    kly_runtime_save_mem(rt, &w);
+    char root2[512];
+    KlyRuntime *rt2 = line_rt("hidden-hlod-load", root2, sizeof root2, 2);
+    KLY_REQUIRE(rt2 != NULL);
+    KLY_REQUIRE(kly_runtime_new_game(rt2));
+    KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt2).hlod_hidden_statics, 0);
+    KLY_REQUIRE(kly_runtime_load_mem(rt2, w.bytes.data, w.bytes.len, NULL));
+    KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt2).hlod_hidden_statics, 1); /* the far zone still leaves it out */
+    kly_runtime_destroy(rt2);
+    /* back in zone 0, shown again, gone again: nothing left out */
+    walk_to_zone(rt, 0);
+    KLY_REQUIRE(zone_instantiated(rt, 0));
+    KlyEntity f = rf_by_guid(rt, rf_floor_guid(0));
+    KLY_REQUIRE(f != 0);
+    KlyVisibility *vis = kly_get_mut(ecs, f, KlyVisibility);
+    KLY_REQUIRE(vis && !vis->visible); /* the save delta brought it back hidden */
+    vis->visible = true;
+    walk_to_zone(rt, 2);
+    KLY_REQUIRE(!zone_instantiated(rt, 0));
+    KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).hlod_hidden_statics, 0);
+    kly_bin_free(&w);
+    kly_runtime_destroy(rt);
+}
+
 /* A dynamic entity heading into a zone that is not resident stays with the
  * zone it is leaving until the destination is loaded; it then joins it,
  * and the save records it there as a spawn. */
