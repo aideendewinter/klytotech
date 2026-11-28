@@ -53,6 +53,10 @@ Windows mounts (`tools/test.sh` does this for you):
 zig build test --cache-dir ~/.cache/klytotech-zig
 ```
 
+The tools also keep that cache (shared by every checkout) and the sanitizer's
+per-checkout object caches from filling the disk; see "Build caches" in
+`docs/conventions.md`.
+
 Platforms: Windows and Linux first-class, macOS through MoltenVK. Rendering
 needs Vulkan 1.3; tests run headless on Mesa's lavapipe and skip GPU cases
 when no device is present.
