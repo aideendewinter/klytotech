@@ -1074,10 +1074,127 @@ static void fallback_of(const Val *v, float *out, uint32_t n) {
     else if (v->from_param) memcpy(out, v->pdef, sizeof(float) * n);
 }
 
+/* ---- node previews inside a subgraph ---- */
+
+#define PV_MAX_DEPTH 16u
+#define PV_MAX_PORTS 64u
+
+/* The subgraph a node instantiates (0 = none). */
+static KlyGraphId instance_sub(const KlyGraph *g, KlyGraphId node) {
+    KlyGraphNode n;
+    if (!kly_graph_node(g, node, &n) || !is_type(&n, KLY_GRAPH_NODE_SUBGRAPH) || !n.props) return 0;
+    return ((const KlyGraphSubgraphRef *)n.props)->subgraph;
+}
+
+/* The first instance chain from g down to the subgraph `target`, depth
+ * first in node order (the representative a subgraph opened on its own is
+ * previewed in); its length, 0 = none. */
+static uint32_t find_path(KlyGraph *root, const KlyGraph *g, KlyGraphId target, KlyGraphId *path, uint32_t depth) {
+    if (depth >= PV_MAX_DEPTH) return 0;
+    for (uint32_t i = 0; i < kly_graph_node_count(g); i++) {
+        KlyGraphNode n = kly_graph_node_at(g, i);
+        KlyGraphId sid = instance_sub(g, n.id);
+        if (!sid) continue;
+        path[depth] = n.id;
+        if (sid == target) return depth + 1;
+        const KlyGraph *sg = kly_graph_subgraph(root, sid);
+        uint32_t r = sg ? find_path(root, sg, target, path, depth + 1) : 0;
+        if (r) return r;
+    }
+    return 0;
+}
+
+/* What the instances on the path pass a subgraph opened on its own: each
+ * level is a function of the one above (sg_pv_in<L>, emitted as helper
+ * chunks), so the subgraph's nodes preview with the values the instance
+ * gives them. Constants pass as they are (folded downstream); the rest
+ * reads `pvi.<port>` (*level = the last function, which the surface calls
+ * into pvi). False when the path doesn't lead to view (then: zeros). */
+static bool instance_inputs(Gen *g, const KlyGraph *view, const KlyGraphId *path, uint32_t len, const PortVec *view_in,
+                            Val *vals, uint32_t *level) {
+    KlyGraph *root = (KlyGraph *)g->root;
+    if (!len || len > PV_MAX_DEPTH) return false;
+    const KlyGraph *at = root;
+    for (uint32_t i = 0; i < len && at; i++) {
+        KlyGraphId sid = instance_sub(at, path[i]);
+        at = sid ? kly_graph_subgraph(root, sid) : NULL;
+    }
+    if (at != view) return false;
+    const char *names[PV_MAX_PORTS];
+    Val prev[PV_MAX_PORTS];
+    bool prev_cst[PV_MAX_PORTS];
+    uint32_t np = 0;
+    at = root;
+    KlyGraphId at_sub = 0;
+    for (uint32_t L = 0; L < len; L++) {
+        KlyGraphId sid = instance_sub(at, path[L]);
+        KlyGraph *sg = kly_graph_subgraph(root, sid);
+        PortVec in = { 0 };
+        ports(sg, false, &in);
+        Chunk c = { 0 };
+        chunk_line(&c, 0, 0, "// node previews: what instance %u passes subgraph %u", path[L], sid);
+        chunk_line(&c, 0, 0, "struct SgPvIn%u {", L);
+        kly_vec_foreach(const Port, p, &in)
+            if (sg_ident_ok(p->name) && p->type && p->type != SG_T_DYN) chunk_line(&c, 0, 0, "    %s %s;", sg_type_slang(p->type), p->name);
+        chunk_line(&c, 0, 0, "    float unused;");
+        chunk_line(&c, 0, 0, "};");
+        chunk_line(&c, 0, 0, "SgPvIn%u sg_pv_in%u(SgPixel p) {", L, L);
+        if (L) chunk_line(&c, 0, 0, "    SgPvIn%u a = sg_pv_in%u(p);", L - 1, L - 1);
+        chunk_line(&c, 0, 0, "    SgPvIn%u o;", L);
+        chunk_line(&c, 0, 0, "    o.unused = 0.0;");
+        Fn f = { .gen = g, .g = at, .sub = at_sub, .stage = SG_FRAGMENT, .ctx = "p", .out = &c, .depth = L + 1 };
+        Val pv[PV_MAX_PORTS];
+        for (uint32_t i = 0; i < np; i++) pv[i] = prev_cst[i] ? prev[i] : expr_val(prev[i].t, afmt(g, "a.%s", names[i]));
+        f.port_names = names;
+        f.port_vals = pv;
+        f.port_count = np;
+        const char *nn[PV_MAX_PORTS];
+        Val nv[PV_MAX_PORTS];
+        bool nc[PV_MAX_PORTS];
+        uint32_t nn_count = 0;
+        kly_vec_foreach(const Port, p, &in) {
+            if (nn_count >= PV_MAX_PORTS || !sg_ident_ok(p->name) || !p->type || p->type == SG_T_DYN) continue;
+            const char *sp = NULL;
+            KlyGraphId src = kly_graph_input_source(at, path[L], p->name, &sp);
+            Val v = src ? eval(&f, src, sp) : cst_val(p->type, NULL);
+            if (!castable(v.t, p->type) && v.t != p->type) v = cst_val(p->type, NULL), src = 0;
+            else v = cast(g, v, p->type);
+            if (!src && p->type == SG_T_TEX) v.c[0] = -1; /* no texture: a sample's default */
+            nn[nn_count] = p->name;
+            nv[nn_count] = v;
+            nc[nn_count] = v.cst;
+            if (!v.cst) chunk_line(&c, at_sub, path[L], "    o.%s = %s;", p->name, expr(g, &v));
+            nn_count++;
+        }
+        chunk_line(&c, 0, 0, "    return o;");
+        chunk_line(&c, 0, 0, "}");
+        kly_map_free(&f.memo);
+        kly_vec_free(&f.vals);
+        kly_vec_free(&in);
+        kly_vec_push(&g->chunks, c); /* after any function it calls */
+        for (uint32_t i = 0; i < nn_count; i++) names[i] = nn[i], prev[i] = nv[i], prev_cst[i] = nc[i];
+        np = nn_count;
+        at = sg;
+        at_sub = sid;
+    }
+    /* the view's ports, by name */
+    uint32_t k = 0;
+    kly_vec_foreach(const Port, pt, view_in) {
+        if (k >= PV_MAX_PORTS) break;
+        for (uint32_t i = 0; i < np; i++)
+            if (strcmp(names[i], pt->name) == 0)
+                vals[k] = prev_cst[i] ? prev[i] : expr_val(prev[i].t, afmt(g, "pvi.%s", names[i]));
+        k++;
+    }
+    *level = len - 1;
+    return true;
+}
+
 bool sg_generate(const KlyGraph *graph, KlyShaderGraphOutput *out, bool validated, const SgPreviewReq *pv) {
     memset(out, 0, sizeof *out);
     /* a preview of a node inside a subgraph opened on its own: the subgraph's
-     * body with its inputs at zero (their defaults), in the root's context */
+     * body with the inputs an instance passes it (the path's, else the
+     * first instance found; none: zeros), in the root's context */
     const KlyGraph *view = graph;
     if (pv) graph = kly_graph_root(view);
     KlyGraphId view_sub = kly_graph_subgraph_id(view);
@@ -1137,7 +1254,17 @@ bool sg_generate(const KlyGraph *graph, KlyShaderGraphOutput *out, bool validate
             sf.port_vals = view_vals;
             sf.port_count = np;
         }
+        KlyGraphId found[PV_MAX_DEPTH];
+        const KlyGraphId *path = pv ? pv->path : NULL;
+        uint32_t path_len = pv && pv->path ? pv->path_len : 0;
+        uint32_t pv_level = 0;
+        bool pv_ctx = pv && view_sub && instance_inputs(&g, view, path, path_len, &view_in, view_vals, &pv_level);
+        if (pv && view_sub && !pv_ctx) { /* no path, or one that doesn't lead here: the first instance */
+            path_len = find_path((KlyGraph *)graph, graph, view_sub, found, 0);
+            pv_ctx = instance_inputs(&g, view, found, path_len, &view_in, view_vals, &pv_level);
+        }
         chunk_line(&sbody, 0, 0, "SgSurface sg_surface(SgPixel p) {");
+        if (pv_ctx) chunk_line(&sbody, 0, 0, "    SgPvIn%u pvi = sg_pv_in%u(p);", pv_level, pv_level);
         chunk_line(&sbody, 0, 0, "    SgSurface s = sg_surface_default();");
         Val base;
         if (pv) { /* the value as a colour: floats grey, vectors xyz as rgb, clamped */
@@ -1302,7 +1429,8 @@ bool kly_shader_graph_generate(const KlyGraph *g, KlyShaderGraphOutput *out) {
     return sg_generate(g, out, false, NULL);
 }
 
-bool kly_shader_graph_preview_generate(const KlyGraph *g, KlyGraphId node, const char *pin, KlyShaderGraphOutput *out) {
+bool kly_shader_graph_preview_generate_in(const KlyGraph *g, const KlyGraphId *instances, uint32_t count, KlyGraphId node,
+                                          const char *pin, KlyShaderGraphOutput *out) {
     memset(out, 0, sizeof *out);
     if (!g || strcmp(kly_graph_type_name(kly_graph_get_type(g)), KLY_SHADER_GRAPH_TYPE) != 0) return false;
     KlyGraphNode n;
@@ -1317,8 +1445,12 @@ bool kly_shader_graph_preview_generate(const KlyGraph *g, KlyGraphId node, const
             if (pins[i].dir == KLY_GRAPH_PIN_OUT) pin = pins[i].name;
         if (!pin) return false;
     }
-    SgPreviewReq pv = { node, pin };
+    SgPreviewReq pv = { node, pin, instances, instances ? count : 0 };
     return sg_generate(g, out, false, &pv);
+}
+
+bool kly_shader_graph_preview_generate(const KlyGraph *g, KlyGraphId node, const char *pin, KlyShaderGraphOutput *out) {
+    return kly_shader_graph_preview_generate_in(g, NULL, 0, node, pin, out);
 }
 
 void kly_shader_graph_output_free(KlyShaderGraphOutput *o) {

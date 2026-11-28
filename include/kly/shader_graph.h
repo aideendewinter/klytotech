@@ -254,11 +254,22 @@ bool kly_shader_graph_previewable(const KlyGraph *g, KlyGraphId node);
  * vectors xyz as rgb, clamped; the graph's own output node is left out),
  * to compile and draw over the unit square (the editor renders it into a
  * small target per node, kly/editor_shader.h). g may be a subgraph opened
- * on its own (kly_graph_subgraph): its nodes are previewed with the
- * subgraph's inputs at zero (no texture: a sample's default); pin NULL =
- * the first output. False (diagnostics in out) when the
- * node can't be previewed or the graph doesn't generate. */
+ * on its own (kly_graph_subgraph): its nodes are previewed with the inputs
+ * an instance of it passes (what the instance's input pins are connected
+ * to, evaluated in the graph holding the instance; unconnected ones at
+ * their defaults, no texture: a sample's default): the first instance in
+ * the root graph, depth first through subgraphs in node order, or with
+ * the subgraph's inputs at zero when nothing instantiates it. pin NULL =
+ * the first output. False (diagnostics in out) when the node can't be
+ * previewed or the graph doesn't generate. */
 bool kly_shader_graph_preview_generate(const KlyGraph *g, KlyGraphId node, const char *pin, KlyShaderGraphOutput *out);
+/* The same through a given instance: instances[0] is a node of the root
+ * graph instantiating a subgraph, instances[i] a node of the subgraph
+ * instances[i - 1] instantiates, and the last one instantiates g (a
+ * subgraph opened from that instance). count 0, or a path that doesn't
+ * lead to g: as kly_shader_graph_preview_generate. */
+bool kly_shader_graph_preview_generate_in(const KlyGraph *g, const KlyGraphId *instances, uint32_t count, KlyGraphId node,
+                                          const char *pin, KlyShaderGraphOutput *out);
 bool kly_shader_graph_preview(const KlyGraph *g, KlyGraphId node, const char *pin, uint32_t size, float time,
                               uint8_t *rgba);
 

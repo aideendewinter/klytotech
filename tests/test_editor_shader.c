@@ -317,6 +317,14 @@ KLY_TEST(editor_shader_graph_gpu_node_previews_and_model_preview) {
     for (int f = 0; f < 8; f++) edt_frames(&t, 1);
     KLY_EXPECT(kly_editor_shader_graph_status(t.ed).gpu_previews > 16);
     edt_shot(&t, "shader_node_previews_on_mesh");
+    /* they turn with the material preview, a sixteenth of a turn at a time */
+    KlyEditorShaderStatus s0 = kly_editor_shader_graph_status(t.ed);
+    KLY_EXPECT(s0.node_preview_yaw <= s0.preview_yaw && s0.preview_yaw - s0.node_preview_yaw < 0.3927f + 1e-4f);
+    edt_frames(&t, 45);
+    KlyEditorShaderStatus s1 = kly_editor_shader_graph_status(t.ed);
+    fprintf(stderr, "    node preview view: %.3f -> %.3f (preview %.3f -> %.3f)\n", (double)s0.node_preview_yaw,
+            (double)s1.node_preview_yaw, (double)s0.preview_yaw, (double)s1.preview_yaw);
+    KLY_EXPECT(s1.node_preview_yaw > s0.node_preview_yaw);
     kly_editor_shader_graph_node_previews_on_mesh(t.ed, false);
     for (int i = 0; i < MORE; i++) kly_graph_remove(g, more[i]);
     edt_frames(&t, 2);
@@ -428,6 +436,10 @@ KLY_TEST(editor_graph_panel_opens_subgraphs_on_their_own) {
     edt_frames(&t, 8); /* the clicks trickle in over frames */
     KLY_EXPECT(kly_editor_graph_shown(t.ed) == s);
     KLY_EXPECT(kly_editor_ui_find(t.ed, "graph.crumb.root", NULL));
+    /* opened through the instance: its node previews use that instance's inputs */
+    const KlyGraphId *ipath = NULL;
+    KLY_EXPECT_EQ_INT(kly_editor_graph_instance_path(t.ed, &ipath), 1);
+    KLY_EXPECT(ipath && ipath[0] == inst);
     snprintf(an, sizeof an, "graph.node.%u", noise);
     KLY_EXPECT(kly_editor_ui_find(t.ed, an, NULL));
     snprintf(an, sizeof an, "graph.node.%u", inst);
@@ -469,7 +481,15 @@ KLY_TEST(editor_graph_panel_opens_subgraphs_on_their_own) {
     KLY_REQUIRE(edt_click(&t, "graph.menu.open", false));
     edt_frames(&t, 6);
     KLY_EXPECT(kly_editor_graph_shown(t.ed) == s);
+    KLY_EXPECT_EQ_INT(kly_editor_graph_instance_path(t.ed, NULL), 1);
     edt_shot(&t, "graph_subgraph_menu");
+    KLY_EXPECT(kly_editor_graph_open_subgraph(t.ed, 0));
+    KLY_EXPECT_EQ_INT(kly_editor_graph_instance_path(t.ed, NULL), 0);
+    KLY_EXPECT(kly_editor_graph_open_subgraph(t.ed, kly_graph_subgraph_id(s))); /* by id: no instance */
+    KLY_EXPECT_EQ_INT(kly_editor_graph_instance_path(t.ed, NULL), 0);
+    KLY_EXPECT(kly_editor_graph_open_subgraph(t.ed, 0));
+    KLY_EXPECT(kly_editor_graph_open_instance(t.ed, inst));
+    KLY_EXPECT_EQ_INT(kly_editor_graph_instance_path(t.ed, NULL), 1);
     KLY_EXPECT(kly_editor_graph_open_subgraph(t.ed, 0));
     KLY_EXPECT(!kly_editor_graph_open_subgraph(t.ed, 9999));
     edt_fini(&t);

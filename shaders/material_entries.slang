@@ -503,37 +503,37 @@ SgVsOut vs_foliage(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
 
 // ---- HLOD atlas bake -------------------------------------------------------------------
 // kly_hlod_atlas_bake_gpu (render.h) draws an HLOD's triangles of this
-// material in atlas space: pc.vertices holds KlyAtlasBakeVertex (80 bytes:
+// material in atlas space: pc.vertices holds KlyAtlasBakeVertex (96 bytes:
 // atlas position 0..1, the source's position, normal, the chart's tangent,
-// UV sets 0 and 1, colour). fs_bake writes the material's surface into four
-// float targets: base colour and alpha, the normal in the chart's frame
-// (x, y as * 0.5 + 0.5, z = facing), occlusion / roughness / metallic, and
-// emission with coverage (1) in alpha. "Object" and world space are the
-// HLOD's; the view constants are zero (time 0).
+// UV sets 0 and 1, colour, then the vertex's barycentric weights in its
+// source triangle and that triangle's first vertex). The rasterizer
+// interpolates only the weights: fs_bake reads the triangle's three
+// corners and interpolates their attributes with the weights clamped to
+// 0..1 and renormalised, as the CPU bake does, so a slack copy grown past
+// the triangle takes the values at its edges. fs_bake writes the
+// material's surface into four float targets: base colour and alpha, the
+// normal in the chart's frame (x, y as * 0.5 + 0.5, z = facing),
+// occlusion / roughness / metallic, and emission with coverage (1) in
+// alpha. "Object" and world space are the HLOD's; the view constants are
+// zero (time 0).
+
+static const uint SG_BAKE_STRIDE = 96;
 
 struct SgBakeOut {
     float4 pos : SV_Position;
-    float3 world;
-    float3 normal;
-    float3 tangent;
-    float2 uv;
-    float2 uv1;
-    float4 color;
+    float3 bary;
+    nointerpolation uint tri;
 };
 
 [shader("vertex")]
 SgBakeOut vs_bake(uint vid: SV_VulkanVertexID) {
     RWByteAddressBuffer b = buf(pc.vertices);
-    uint at = vid * 80;
+    uint at = vid * SG_BAKE_STRIDE;
     float2 atlas = asfloat(b.Load2(at));
     SgBakeOut o;
     o.pos = float4(atlas * 2.0 - 1.0, 0.5, 1.0);
-    o.world = asfloat(b.Load3(at + 8));
-    o.normal = asfloat(b.Load3(at + 20));
-    o.tangent = asfloat(b.Load3(at + 32));
-    o.uv = asfloat(b.Load2(at + 48));
-    o.uv1 = asfloat(b.Load2(at + 56));
-    o.color = asfloat(b.Load4(at + 64));
+    o.bary = asfloat(b.Load3(at + 80));
+    o.tri = b.Load(at + 92);
     return o;
 }
 
@@ -546,21 +546,37 @@ struct SgBakeTargets {
 
 [shader("fragment")]
 SgBakeTargets fs_bake(SgBakeOut i) {
-    float3 ng = normalize(i.normal);
-    float3 tc = i.tangent - ng * dot(ng, i.tangent);
+    RWByteAddressBuffer b = buf(pc.vertices);
+    // the CPU bake's weights: clamped to the triangle, renormalised
+    float3 c = saturate(i.bary);
+    c = c / max(c.x + c.y + c.z, 1e-20);
+    float3 world = float3(0, 0, 0), nrm = float3(0, 0, 0);
+    float2 uv = float2(0, 0), uv1 = float2(0, 0);
+    float4 color = float4(0, 0, 0, 0);
+    for (uint k = 0; k < 3; k++) {
+        uint at = (i.tri + k) * SG_BAKE_STRIDE;
+        world += asfloat(b.Load3(at + 8)) * c[k];
+        nrm += asfloat(b.Load3(at + 20)) * c[k];
+        uv += asfloat(b.Load2(at + 48)) * c[k];
+        uv1 += asfloat(b.Load2(at + 56)) * c[k];
+        color += asfloat(b.Load4(at + 64)) * c[k];
+    }
+    float3 tangent = asfloat(b.Load3(i.tri * SG_BAKE_STRIDE + 32)); // the chart's (one per triangle)
+    float3 ng = normalize(nrm);
+    float3 tc = tangent - ng * dot(ng, tangent);
     float tl = length(tc);
     float3 t = tl > 1e-6 ? tc / tl : float3(1, 0, 0);
     float3 bt = cross(ng, t);
     SgVsOut v;
     v.pos = i.pos;
-    v.world = i.world;
+    v.world = world;
     v.normal = ng;
     v.tangent = t;
     v.tangent_sign = 1.0;
-    v.uv = i.uv;
-    v.uv1 = i.uv1;
-    v.color = i.color;
-    v.pos_os = i.world;
+    v.uv = uv;
+    v.uv1 = uv1;
+    v.color = color;
+    v.pos_os = world;
     v.normal_os = ng;
     v.clip = 1.0;
     SgMaterial m = sg_draw_material();

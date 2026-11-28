@@ -198,6 +198,10 @@ void sg_format_float(float v, char *buf, size_t cap);
 typedef struct SgPreviewReq {
     KlyGraphId node;
     const char *pin;
+    /* a node of a subgraph opened on its own: the instances from the root
+     * down to it (path[0] in the root), whose inputs it is previewed with */
+    const KlyGraphId *path;
+    uint32_t path_len;
 } SgPreviewReq;
 bool sg_generate(const KlyGraph *g, KlyShaderGraphOutput *out, bool validated, const SgPreviewReq *preview);
 void sg_register_rules(KlyGraphType *t);

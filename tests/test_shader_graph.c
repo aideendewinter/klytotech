@@ -720,6 +720,97 @@ KLY_TEST(shader_graph_previews_nodes_inside_a_subgraph) {
     sg_env_free(&e);
 }
 
+/* Node previews of a subgraph opened through an instance use what that
+ * instance passes: a constant folds into the subgraph's body, a parameter
+ * is read in the instance's graph (sg_pv_in0), and opened by id the
+ * subgraph previews through its first instance. A nested subgraph opened
+ * through both instances sees the outer instance's value through the
+ * inner one. */
+KLY_TEST(shader_graph_previews_a_subgraph_with_its_instance_inputs) {
+    SgEnv e = sg_env();
+    KlyGraph *g = kly_graph_create(e.type);
+    KlyGraphId out = sg_add(g, "output.unlit", 800, 0);
+    KlyGraphId sid = kly_graph_add_subgraph(g, "Shift");
+    KlyGraph *s = kly_graph_subgraph(g, sid);
+    char xn[] = "x", yn[] = "y", v2[] = KLY_SG_VEC2;
+    KlyGraphId in = kly_graph_add_node(s, KLY_GRAPH_NODE_INPUT, kly_v2(0, 0));
+    kly_graph_set_props(s, in, &(KlyGraphPort){ xn, v2 });
+    KlyGraphId uv = sg_add(s, "input.uv", 0, 100);
+    KlyGraphId add = sg_add(s, "math.add", 100, 0);
+    KlyGraphId po = kly_graph_add_node(s, KLY_GRAPH_NODE_OUTPUT, kly_v2(300, 0));
+    kly_graph_set_props(s, po, &(KlyGraphPort){ yn, v2 });
+    KLY_REQUIRE(sg_link(s, in, "value", add, "a"));
+    KLY_REQUIRE(sg_link(s, uv, "uv", add, "b"));
+    KLY_REQUIRE(sg_link(s, add, "out", po, "value"));
+    /* instance A: a constant; instance B: a parameter */
+    KlyGraphId k = sg_add(g, "const.vec2", 0, 0);
+    KLY_REQUIRE(sg_set4(&e, g, k, "value", 0.375f, 0.625f, 0, 0));
+    KlyGraphId ia = kly_graph_add_node(g, KLY_GRAPH_NODE_SUBGRAPH, kly_v2(400, 0));
+    kly_graph_set_props(g, ia, &(KlyGraphSubgraphRef){ sid });
+    KLY_REQUIRE(sg_link(g, k, "out", ia, "x"));
+    KlyGraphId par = sg_add(g, "param.vector", 0, 200);
+    KLY_REQUIRE(sg_sets(&e, g, par, "name", "shift"));
+    KlyGraphId ib = kly_graph_add_node(g, KLY_GRAPH_NODE_SUBGRAPH, kly_v2(400, 200));
+    kly_graph_set_props(g, ib, &(KlyGraphSubgraphRef){ sid });
+    KLY_REQUIRE(sg_link(g, par, "out", ib, "x"));
+    KlyGraphId cmb = sg_add(g, "math.add", 600, 0);
+    KLY_REQUIRE(sg_link(g, ia, "y", cmb, "a"));
+    KLY_REQUIRE(sg_link(g, ib, "y", cmb, "b"));
+    KLY_REQUIRE(sg_link(g, cmb, "out", out, "color"));
+    KlyShaderGraphOutput pa, pb, pr;
+    KLY_REQUIRE(kly_shader_graph_preview_generate_in(s, &ia, 1, add, NULL, &pa));
+    KLY_REQUIRE(kly_shader_graph_preview_generate_in(s, &ib, 1, add, NULL, &pb));
+    KLY_REQUIRE(kly_shader_graph_preview_generate(s, add, NULL, &pr)); /* by id: the first instance (A) */
+    KLY_EXPECT(strstr(pa.source, "0.375") && strstr(pa.source, "0.625"));
+    KLY_EXPECT(!strstr(pa.source, "pvi.x"));
+    KLY_EXPECT(strstr(pb.source, "sg_pv_in0") && strstr(pb.source, "pvi.x") && !strstr(pb.source, "0.375"));
+    KLY_EXPECT(strcmp(pr.source, pa.source) == 0);
+    /* a path that doesn't lead to the subgraph: the first instance too */
+    KlyShaderGraphOutput px;
+    KLY_REQUIRE(kly_shader_graph_preview_generate_in(s, &cmb, 1, add, NULL, &px));
+    KLY_EXPECT(strcmp(px.source, pa.source) == 0);
+    kly_shader_graph_output_free(&px);
+    if (have_slangc()) {
+        char cache[1024];
+        snprintf(cache, sizeof cache, "%s/sg_inst_cache", kly_test_tmpdir());
+        KlyShaderCompileJob *j = kly_shader_graph_compile_start(pb.source, &(KlyShaderCompileDesc){ .cache_dir = cache });
+        uint32_t *spirv = NULL;
+        size_t size = 0;
+        KlyStrBuf log = { 0 };
+        bool built = kly_shader_graph_compile_finish(j, &spirv, &size, &log);
+        if (!built) fprintf(stderr, "%s\n%s\n", pb.source, kly_sb_cstr(&log));
+        KLY_EXPECT(built && spirv);
+        kly_free(spirv);
+        kly_sb_free(&log);
+    }
+    kly_shader_graph_output_free(&pa);
+    kly_shader_graph_output_free(&pb);
+    kly_shader_graph_output_free(&pr);
+    /* nested: an outer subgraph instancing the inner one, its own input passed through */
+    KlyGraphId oid = kly_graph_add_subgraph(g, "Outer");
+    KlyGraph *os = kly_graph_subgraph(g, oid);
+    KlyGraphId oin = kly_graph_add_node(os, KLY_GRAPH_NODE_INPUT, kly_v2(0, 0));
+    kly_graph_set_props(os, oin, &(KlyGraphPort){ xn, v2 });
+    KlyGraphId inner = kly_graph_add_node(os, KLY_GRAPH_NODE_SUBGRAPH, kly_v2(200, 0));
+    kly_graph_set_props(os, inner, &(KlyGraphSubgraphRef){ sid });
+    KLY_REQUIRE(sg_link(os, oin, "value", inner, "x"));
+    KlyGraphId oout = kly_graph_add_node(os, KLY_GRAPH_NODE_OUTPUT, kly_v2(400, 0));
+    kly_graph_set_props(os, oout, &(KlyGraphPort){ yn, v2 });
+    KLY_REQUIRE(sg_link(os, inner, "y", oout, "value"));
+    KlyGraphId k2 = sg_add(g, "const.vec2", 0, 400);
+    KLY_REQUIRE(sg_set4(&e, g, k2, "value", 0.8125f, 0.1875f, 0, 0));
+    KlyGraphId io = kly_graph_add_node(g, KLY_GRAPH_NODE_SUBGRAPH, kly_v2(400, 400));
+    kly_graph_set_props(g, io, &(KlyGraphSubgraphRef){ oid });
+    KLY_REQUIRE(sg_link(g, k2, "out", io, "x"));
+    KlyGraphId path[2] = { io, inner };
+    KlyShaderGraphOutput pn;
+    KLY_REQUIRE(kly_shader_graph_preview_generate_in(s, path, 2, add, NULL, &pn));
+    KLY_EXPECT(strstr(pn.source, "0.8125") && strstr(pn.source, "0.1875"));
+    kly_shader_graph_output_free(&pn);
+    kly_graph_destroy(g);
+    sg_env_free(&e);
+}
+
 static KlyShaderOffsetPoint offset_point(float x, float y, float z) {
     return (KlyShaderOffsetPoint){ .pos_os = kly_v3(1, 2, 3), .pos_ws = kly_v3(x, y, z), .normal_os = kly_v3(0, 1, 0),
                                    .normal_ws = kly_v3(0, 1, 0), .color = kly_v4(1, 1, 1, 1) };

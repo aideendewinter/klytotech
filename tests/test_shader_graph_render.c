@@ -1213,6 +1213,30 @@ KLY_TEST(shader_graph_hlod_atlas_bakes_vertex_colours_uv1_and_shaders) {
         fprintf(stderr, "    thin charts: %u texels marked, %u shaded on the GPU (fallback red %d)\n", marked, shaded, fallback);
         KLY_EXPECT(marked >= N * 4);
         KLY_EXPECT_EQ_INT(shaded, marked);
+        /* The slack ring reads the triangle's attributes clamped to its
+         * edges, like the CPU bake: slivers whose u runs 0.3 -> 0.7 across
+         * their width (the slack is wide next to them) give no texel a u
+         * outside 0.3..0.7 (extrapolated, the ring would reach far past). */
+        for (uint32_t i = 0; i < N; i++)
+            for (int j = 0; j < 3; j++) th.uvs[i * 3 + (uint32_t)j] = kly_v2(j == 2 ? 0.7f : 0.3f, 0.5f);
+        KlyHlodAtlas tc;
+        KLY_REQUIRE(kly_hlod_bake_atlas(&th, &gm, 1, 64, &tc));
+        KLY_REQUIRE(tc.gpu != NULL);
+        memcpy(bits, tc.gpu->texels, n);
+        KLY_EXPECT(kly_hlod_atlas_bake_gpu(r, &tc, &d, 1, NULL, 0));
+        uint32_t inside = 0, lo = 255, hi = 0;
+        marked = 0;
+        for (size_t i = 0; i < n; i++) {
+            if (!(bits[i] & 2)) continue;
+            marked++;
+            uint8_t v = tc.base[i * 4];
+            lo = KLY_MIN(lo, (uint32_t)v), hi = KLY_MAX(hi, (uint32_t)v);
+            inside += v >= 73 && v <= 182; /* 0.3 .. 0.7 (8-bit, +-3) */
+        }
+        fprintf(stderr, "    clamped slack: %u texels, red %u..%u\n", marked, lo, hi);
+        KLY_EXPECT(marked >= N * 4);
+        KLY_EXPECT_EQ_INT(inside, marked);
+        kly_hlod_atlas_free(&tc);
         kly_free(bits);
         kly_hlod_atlas_free(&ta);
         kly_hlod_mesh_free(&th);

@@ -396,15 +396,22 @@ typedef struct KlyHlodAtlasMaterial {
     bool gpu;
 } KlyHlodAtlasMaterial;
 
-/* 80 bytes: a vertex of the GPU bake (the material contract's vs_bake):
+/* 96 bytes: a vertex of the GPU bake (the material contract's vs_bake):
  * atlas position (0..1), the source's position, normal, the chart's
- * tangent (w = 1), UV sets 0 and 1 and colour. */
+ * tangent (w = 1), UV sets 0 and 1 and colour, then its barycentric
+ * weights in its source triangle and that triangle's first vertex (the
+ * three exact corners, consecutive). fs_bake interpolates the source
+ * corners' attributes with the weights clamped to 0..1 and renormalised,
+ * as the CPU bake does, so a grown slack copy's texels take the clamped
+ * values, not ones extrapolated past the triangle. */
 typedef struct KlyAtlasBakeVertex {
     float atlas[2];
     float pos[3], normal[3];
     float tangent[4];
     float uv[2], uv1[2];
     float color[4];
+    float bary[3];
+    uint32_t tri;
 } KlyAtlasBakeVertex;
 
 /* What a GPU bake draws: the triangles of `gpu` materials, by material
@@ -412,8 +419,9 @@ typedef struct KlyAtlasBakeVertex {
  * CPU bake covered (bit 0) and which belong to `gpu` triangles (bit 1).
  * After the range_count ranges come slack_range_count more: each triangle
  * grown by the CPU bake's conservative slack (corners at barycentric
- * weights (1 + 2s, -s, -s), attributes extrapolated), drawn first so thin
- * triangles still cover the texels the CPU marked. */
+ * weights (1 + 2s, -s, -s) of the source triangle, whose attributes are
+ * read clamped to its edges), drawn first so thin triangles still cover
+ * the texels the CPU marked. */
 typedef struct KlyHlodAtlasGpuBake {
     KlyAtlasBakeVertex *vertices;
     uint32_t vertex_count;
