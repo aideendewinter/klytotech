@@ -154,6 +154,8 @@ void kly_stream_clear_view(KlyStreamer *s, uint32_t index);
  * threshold (fed by the portal module each tick; replaces the last list).
  * They are promoted to Full. */
 void kly_stream_set_portal_zones(KlyStreamer *s, const KlyZoneKey *zones, uint32_t count);
+/* The last kly_stream_set_portal_zones input. Returns the count; writes up to cap. */
+uint32_t kly_stream_portal_zones(const KlyStreamer *s, KlyZoneKey *out, uint32_t cap);
 /* Changes KlyStreamDesc.sse_threshold_px (render.hlod.distance); the HLOD
  * cut uses it from the next tick. Presentation only: HLOD nodes carry no
  * entities. <= 0 restores the default (2 px). */

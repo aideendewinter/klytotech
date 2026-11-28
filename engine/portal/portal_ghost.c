@@ -10,7 +10,11 @@
  * doesn't push back). When the centre crosses, the real body moves through
  * (kly_portal_step) and the ghost changes sides; when the object leaves the
  * plane, the ghost goes and the body's layer is restored. Ghosts are
- * updated in entity GUID order, so body ids stay a function of the session. */
+ * updated in entity GUID order, so body ids stay a function of the session.
+ *
+ * Saves: a ghost body's key is its traveller's body key with the entrance
+ * portal's GUID; the records (kly_portal_ghost_records) let a load make the
+ * ghosts again with their saved ids before the restores finish. */
 #include "portal_internal.h"
 
 #include <stdlib.h>
@@ -18,6 +22,11 @@
 static uint64_t ghost_guid(const KlyPortalSystem *sys, KlyEntity e) {
     uint64_t g = kly_entity_guid(sys->ecs, e);
     return g ? g : e;
+}
+
+/* A ghost's identity across saves: its traveller's body and the portal. */
+static uint64_t ghost_key(uint64_t body_key, uint64_t portal) {
+    return body_key ? kly_hash_combine(kly_hash_combine(0x67686f7374626f64ull, body_key), portal) : 0; /* "ghostbod" */
 }
 
 static KlyId handle_id(const KlyPortalSystem *sys) { return kly_component_lookup(sys->ecs, "KlyPhysicsHandle"); }
@@ -188,6 +197,7 @@ void portal_ghosts_update(KlyPortalSystem *sys) {
             d.allow_sleeping = false;
             d.user_data = s->entity;
             d.sort_key = s->guid;
+            d.key = ghost_key(kly_physics_body_key(src, body), rec->info.guid);
             g->body = kly_physics_body_create(dst, &d);
             g->pw = dst;
             g->world = exit->world;
@@ -241,4 +251,63 @@ bool kly_portal_ghost(const KlyPortalSystem *sys, KlyEntity e, KlyWorld **world,
         return true;
     }
     return false;
+}
+
+/* ---- saves ---- */
+
+uint32_t kly_portal_ghost_records(const KlyPortalSystem *csys, KlyPortalGhostRecord *out, uint32_t cap) {
+    KlyPortalSystem *sys = (KlyPortalSystem *)csys;
+    uint32_t n = 0;
+    kly_vec_foreach(const Ghost, g, &sys->ghosts) {
+        uint64_t guid = kly_entity_alive(sys->ecs, g->entity) ? kly_entity_guid(sys->ecs, g->entity) : 0;
+        if (!guid || !g->body || !ghost_world_alive(sys, g) || !kly_physics_body_key(g->pw, g->body)) continue;
+        if (out && n < cap)
+            out[n] = (KlyPortalGhostRecord){ guid, g->portal, g->world, g->saved_layer, g->exit_zone, g->xf, g->plane };
+        n++;
+    }
+    return n;
+}
+
+uint32_t kly_portal_ghosts_restore(KlyPortalSystem *sys, const KlyPortalGhostRecord *records, uint32_t count) {
+    portal_zone_cache_reset(sys); /* a load makes zone entities again */
+    kly_portal_ghosts_clear(sys);
+    if (!sys->desc.physics) return 0;
+    uint32_t made = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const KlyPortalGhostRecord *r = &records[i];
+        KlyEntity e = kly_entity_by_guid(sys->ecs, r->entity_guid);
+        KlyPhysicsWorld *src, *dst = world_physics(sys, r->world);
+        KlyBodyId body;
+        if (!e || !dst || find_ghost(sys, e) || !real_body(sys, e, &src, &body)) continue;
+        uint64_t key = ghost_key(kly_physics_body_key(src, body), r->portal);
+        if (!kly_physics_world_restore_expects(dst, key)) continue;
+        /* Where the last update put it (the restore gives it its state). */
+        const KlyTransform *t = kly_get(sys->ecs, e, KlyTransform);
+        KlyEntity exit_zone = kly_world_zone_entity(r->world, r->exit_zone.key);
+        KlyDVec3 off = kly_physics_ecs_zone_offset(sys->desc.physics(sys->desc.user, r->world), exit_zone);
+        KlyBodyDesc d = kly_physics_body_desc(kly_physics_body_shape(src, body), KLY_MOTION_KINEMATIC);
+        if (t) {
+            d.position = kly_dv3_to_v3(kly_dv3_add(kly_v3_to_dv3(kly_portal_xf_point(r->xf, t->pos)), off));
+            d.rotation = kly_quat_norm(kly_quat_mul(r->xf.rot, t->rot));
+        }
+        d.layer = KLY_LAYER_PORTAL_PASSING;
+        d.allow_sleeping = false;
+        d.user_data = e;
+        d.sort_key = r->entity_guid;
+        d.key = key;
+        Ghost *g = kly_vec_push_zero(&sys->ghosts);
+        g->entity = e;
+        g->portal = r->portal;
+        g->world = r->world;
+        g->pw = dst;
+        g->body = kly_physics_body_create(dst, &d);
+        g->saved_layer = r->saved_layer;
+        g->exit_zone = r->exit_zone;
+        g->xf = r->xf;
+        g->plane = r->plane;
+        ensure_layers(sys, src);
+        ensure_layers(sys, dst);
+        made += g->body != KLY_BODY_NONE;
+    }
+    return made;
 }

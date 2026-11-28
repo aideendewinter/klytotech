@@ -455,6 +455,7 @@ void kly_portal_system_destroy(KlyPortalSystem *sys) {
     kly_vec_free(&sys->ghosts);
     kly_vec_free(&sys->straddles);
     kly_vec_free(&sys->ghost_layered);
+    kly_vec_free(&sys->prev_frames);
     kly_free(sys);
 }
 
@@ -530,8 +531,23 @@ static void gather_portals(KlyPortalSystem *sys) {
     sys->scratch.len = w;
 }
 
-/* Keeps last step's frame for each portal, in the portal's current zone. */
+/* Keeps last step's frame for each portal, in the portal's current zone
+ * (after a load, the saved frames instead of the last step's). */
 static void carry_prev(KlyPortalSystem *sys) {
+    if (sys->prev_restored) {
+        sys->prev_restored = false;
+        kly_vec_foreach(PortalRec, r, &sys->scratch) {
+            kly_vec_foreach(const KlyPortalPrevFrame, f, &sys->prev_frames) {
+                if (f->portal != r->info.guid || f->world != r->info.world) continue;
+                r->prev = f->frame;
+                r->has_prev = true;
+                r->prev.pose.pos = kly_v3_add(r->prev.pose.pos, portal_rebase(r->info.world, f->anchor, r->info.zone.anchor));
+                break;
+            }
+        }
+        kly_vec_clear(&sys->prev_frames);
+        return;
+    }
     kly_vec_foreach(PortalRec, r, &sys->scratch) {
         uint64_t oi;
         if (!kly_map_get(&sys->rec_of, r->info.guid, &oi)) continue;
@@ -596,6 +612,26 @@ uint32_t kly_portal_count(const KlyPortalSystem *sys) { return sys->recs.len; }
 const KlyPortalInfo *kly_portal_at(const KlyPortalSystem *sys, uint32_t i) {
     return i < sys->recs.len ? &sys->recs.data[i].info : NULL;
 }
+uint32_t kly_portal_prev_frames(const KlyPortalSystem *sys, KlyPortalPrevFrame *out, uint32_t cap) {
+    if (sys->prev_restored) { /* loaded, not stepped since: still the saved frames */
+        for (uint32_t i = 0; i < sys->prev_frames.len && out && i < cap; ++i) out[i] = sys->prev_frames.data[i];
+        return sys->prev_frames.len;
+    }
+    uint32_t n = 0;
+    kly_vec_foreach(const PortalRec, r, &sys->recs) {
+        if (!r->has_prev) continue;
+        if (out && n < cap) out[n] = (KlyPortalPrevFrame){ r->info.guid, r->info.world, r->info.zone.anchor, r->prev };
+        n++;
+    }
+    return n;
+}
+
+void kly_portal_restore_prev_frames(KlyPortalSystem *sys, const KlyPortalPrevFrame *frames, uint32_t count) {
+    kly_vec_clear(&sys->prev_frames);
+    for (uint32_t i = 0; i < count; ++i) kly_vec_push(&sys->prev_frames, frames[i]);
+    sys->prev_restored = true;
+}
+
 const KlyPortalInfo *kly_portal_find(const KlyPortalSystem *sys, uint64_t guid) {
     uint64_t i;
     return kly_map_get(&sys->rec_of, guid, &i) ? &sys->recs.data[i].info : NULL;

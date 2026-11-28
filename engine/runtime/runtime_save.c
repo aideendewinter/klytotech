@@ -21,11 +21,24 @@
  * the load's settle every owner makes its bodies and characters with their
  * keys and the restore finishes (rt_physics_after_load), all before the
  * next tick. Saves of versions 1 and 2 have no physics state: bodies start
- * cold from their components, as before. */
+ * cold from their components, as before.
+ *
+ * Portals (version 4). The streamer's portal input (zones resident through
+ * portals, like the example's Outdoors behind the meadow portal) is saved,
+ * and the load's settle requests exactly those zones: portal records are
+ * only rebuilt by the next portal step, so they can't promote anything
+ * before it. Worlds restoring a saved state stay through the settle, so
+ * one resident only through a portal comes back with its state. The portal
+ * ghosts (kinematic copies of bodies straddling a portal) are saved as
+ * records; their bodies are keyed like any other, and the load makes them
+ * again before the restores finish (kly_portal_ghosts_restore). Each
+ * portal's frame at the last step, which the next step sweeps moving
+ * portals from, is saved too. */
 #include "runtime_internal.h"
 
-/* 2: each view's first-person body setting; 3: each world's physics state */
-#define RT_CHUNK_VERSION 3u
+/* 2: each view's first-person body setting; 3: each world's physics state;
+ * 4: the portal stream input and the portal ghosts */
+#define RT_CHUNK_VERSION 4u
 
 static void write_pos(KlyBinWriter *w, KlyGlobalPos p) {
     kly_bin_vari(w, p.cell.x);
@@ -59,6 +72,128 @@ static KlyIVec3 read_ivec(KlyBinReader *r) {
     v.y = (int32_t)kly_bin_read_vari(r);
     v.z = (int32_t)kly_bin_read_vari(r);
     return v;
+}
+
+static void write_quat(KlyBinWriter *w, KlyQuat q) {
+    kly_bin_f32(w, q.x);
+    kly_bin_f32(w, q.y);
+    kly_bin_f32(w, q.z);
+    kly_bin_f32(w, q.w);
+}
+
+static KlyQuat read_quat(KlyBinReader *r) {
+    KlyQuat q;
+    q.x = kly_bin_read_f32(r);
+    q.y = kly_bin_read_f32(r);
+    q.z = kly_bin_read_f32(r);
+    q.w = kly_bin_read_f32(r);
+    return q;
+}
+
+static void write_v3(KlyBinWriter *w, KlyVec3 v) {
+    kly_bin_f32(w, v.x);
+    kly_bin_f32(w, v.y);
+    kly_bin_f32(w, v.z);
+}
+
+static KlyVec3 read_v3(KlyBinReader *r) {
+    KlyVec3 v;
+    v.x = kly_bin_read_f32(r);
+    v.y = kly_bin_read_f32(r);
+    v.z = kly_bin_read_f32(r);
+    return v;
+}
+
+/* Version 4: the portal stream input, the ghost records, the portals'
+ * previous frames. */
+static void write_portals(KlyRuntime *rt, KlyBinWriter *w) {
+    uint32_t n = kly_stream_portal_zones(rt->stream, NULL, 0);
+    kly_vec_resize(&rt->s_keys, n);
+    kly_stream_portal_zones(rt->stream, rt->s_keys.data, n);
+    kly_bin_varu(w, n);
+    kly_vec_foreach(KlyZoneKey, k, &rt->s_keys) kly_bin_u64(w, *k);
+    kly_vec_clear(&rt->s_keys);
+    uint32_t ng = rt->portals ? kly_portal_ghost_records(rt->portals, NULL, 0) : 0;
+    KlyPortalGhostRecord *g = KLY_NEW_ARRAY(KlyPortalGhostRecord, ng ? ng : 1);
+    if (ng) kly_portal_ghost_records(rt->portals, g, ng);
+    kly_bin_varu(w, ng);
+    for (uint32_t i = 0; i < ng; ++i) {
+        kly_bin_u64(w, g[i].entity_guid);
+        kly_bin_u64(w, g[i].portal);
+        kly_bin_str(w, kly_world_key(g[i].world));
+        kly_bin_varu(w, g[i].saved_layer);
+        kly_bin_u64(w, g[i].exit_zone.key);
+        write_ivec(w, g[i].exit_zone.anchor);
+        kly_bin_u8(w, g[i].exit_zone.implicit);
+        write_quat(w, g[i].xf.rot);
+        write_v3(w, g[i].xf.pos);
+        write_quat(w, (KlyQuat){ g[i].plane.x, g[i].plane.y, g[i].plane.z, g[i].plane.w });
+    }
+    kly_free(g);
+    uint32_t nf = rt->portals ? kly_portal_prev_frames(rt->portals, NULL, 0) : 0;
+    KlyPortalPrevFrame *f = KLY_NEW_ARRAY(KlyPortalPrevFrame, nf ? nf : 1);
+    if (nf) kly_portal_prev_frames(rt->portals, f, nf);
+    kly_bin_varu(w, nf);
+    for (uint32_t i = 0; i < nf; ++i) {
+        kly_bin_u64(w, f[i].portal);
+        kly_bin_str(w, kly_world_key(f[i].world));
+        write_ivec(w, f[i].anchor);
+        write_quat(w, f[i].frame.pose.rot);
+        write_v3(w, f[i].frame.pose.pos);
+        kly_bin_f32(w, f[i].frame.half_extents.x);
+        kly_bin_f32(w, f[i].frame.half_extents.y);
+    }
+    kly_free(f);
+}
+
+/* Reads (with rt) or skips (NULL) what write_portals wrote. */
+static void read_portals(KlyRuntime *rt, KlyBinReader *r) {
+    uint64_t n = kly_bin_read_varu(r);
+    for (uint64_t i = 0; i < n && !r->failed; ++i) {
+        uint64_t k = kly_bin_read_u64(r);
+        if (rt) kly_vec_push(&rt->load_portal_zones, k);
+    }
+    uint64_t ng = kly_bin_read_varu(r);
+    for (uint64_t i = 0; i < ng && !r->failed; ++i) {
+        KlyPortalGhostRecord g = { 0 };
+        g.entity_guid = kly_bin_read_u64(r);
+        g.portal = kly_bin_read_u64(r);
+        KlyStr wk = kly_bin_read_str(r);
+        g.saved_layer = (uint32_t)kly_bin_read_varu(r);
+        g.exit_zone.key = kly_bin_read_u64(r);
+        g.exit_zone.anchor = read_ivec(r);
+        g.exit_zone.implicit = kly_bin_read_u8(r) != 0;
+        g.xf.rot = read_quat(r);
+        g.xf.pos = read_v3(r);
+        KlyQuat pl = read_quat(r);
+        g.plane = kly_v4(pl.x, pl.y, pl.z, pl.w);
+        if (!rt) continue;
+        char key[KLY_WORLD_KEY_MAX + 1] = { 0 };
+        memcpy(key, wk.ptr, KLY_MIN(wk.len, (size_t)KLY_WORLD_KEY_MAX));
+        g.world = kly_project_world(rt->project, key);
+        g.exit_zone.world = g.world;
+        if (g.world) kly_vec_push(&rt->load_ghosts, g);
+    }
+    uint64_t nf = kly_bin_read_varu(r);
+    KlyPortalPrevFrame *frames = rt ? KLY_NEW_ARRAY(KlyPortalPrevFrame, nf && !r->failed && nf < 65536 ? nf : 1) : NULL;
+    uint32_t kept = 0;
+    for (uint64_t i = 0; i < nf && !r->failed; ++i) {
+        KlyPortalPrevFrame f = { 0 };
+        f.portal = kly_bin_read_u64(r);
+        KlyStr wk = kly_bin_read_str(r);
+        f.anchor = read_ivec(r);
+        f.frame.pose.rot = read_quat(r);
+        f.frame.pose.pos = read_v3(r);
+        f.frame.half_extents.x = kly_bin_read_f32(r);
+        f.frame.half_extents.y = kly_bin_read_f32(r);
+        if (!rt || i >= 65536) continue;
+        char key[KLY_WORLD_KEY_MAX + 1] = { 0 };
+        memcpy(key, wk.ptr, KLY_MIN(wk.len, (size_t)KLY_WORLD_KEY_MAX));
+        f.world = kly_project_world(rt->project, key);
+        if (f.world) frames[kept++] = f;
+    }
+    if (rt && rt->portals && !r->failed) kly_portal_restore_prev_frames(rt->portals, frames, kept);
+    kly_free(frames);
 }
 
 static void chunk_write(void *user, KlyBinWriter *w) {
@@ -98,6 +233,7 @@ static void chunk_write(void *user, KlyBinWriter *w) {
         kly_bin_bytes(w, state, n);
         kly_free(state);
     }
+    write_portals(rt, w);
 }
 
 /* The chunk's structure, without touching anything: the reader must not
@@ -140,6 +276,7 @@ static bool chunk_validate(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
             return false;
         }
     }
+    if (version >= 4) read_portals(NULL, r);
     if (r->failed) {
         kly_sb_appendf(warnings, "runtime chunk is truncated\n");
         return false;
@@ -231,6 +368,10 @@ static bool chunk_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
             rw->origin = origin;
         }
     }
+    kly_vec_clear(&rt->load_portal_zones);
+    kly_vec_clear(&rt->load_ghosts);
+    rt->load_portals = version >= 4;
+    if (rt->load_portals) read_portals(rt, r);
     if (r->failed) {
         kly_sb_appendf(warnings, "runtime chunk is truncated\n");
         return false;
@@ -263,21 +404,32 @@ bool kly_runtime_save(KlyRuntime *rt, const char *path) {
 static bool after_load(KlyRuntime *rt, bool ok) {
     if (!ok) {
         /* A load rolled back reads its snapshot's physics states again. */
+        if (rt->portals) kly_portal_sync(rt->portals);
         rt_physics_after_load(rt);
         return false;
     }
     /* The save only knows zones by key; bring the views' zones back now,
-     * like a loading screen, so the next tick starts complete. */
+     * like a loading screen, so the next tick starts complete (and the
+     * zones resident through portals, from the saved portal input). */
     bool settled = rt_settle_streaming(rt, 2);
+    /* Portal records as the last step left them: queries before the next
+     * step see the loaded portals (moving ones with their saved frames). */
+    if (rt->portals) kly_portal_sync(rt->portals);
     rt_physics_after_load(rt);
     rt_char_after_load(rt);
     return settled;
 }
 
 bool kly_runtime_load_mem(KlyRuntime *rt, const void *data, size_t size, KlySaveReport *report) {
-    return after_load(rt, kly_save_read_mem(rt->save, data, size, report));
+    rt->loading = true;
+    bool ok = after_load(rt, kly_save_read_mem(rt->save, data, size, report));
+    rt->loading = false;
+    return ok;
 }
 
 bool kly_runtime_load(KlyRuntime *rt, const char *path, KlySaveReport *report) {
-    return after_load(rt, kly_save_read_file(rt->save, path, report));
+    rt->loading = true;
+    bool ok = after_load(rt, kly_save_read_file(rt->save, path, report));
+    rt->loading = false;
+    return ok;
 }
