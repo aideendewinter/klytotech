@@ -897,6 +897,35 @@ KLY_TEST(camera_deoccluder_ignores_tags_layers_near_and_far_obstacles) {
         }
         deo_free(&d);
     }
+    /* the tag on an ancestor (a prefab root) counts; dozens of ignored
+     * leaves in front don't hide the wall behind them */
+    {
+        DeoScene d;
+        deo_scene(&d, 5);
+        KlyEntity root = entity(&d.w, 0x31, kly_v3(0, 1, 5));
+        kly_add(d.w.ecs, root, TestFoliage);
+        kly_add_id(d.w.ecs, d.wall_e, kly_pair(KLY_ID(ChildOf), root));
+        deo(&d)->ignore_tag = kly_strdup("TestFoliage");
+        tick(&d.w, 3);
+        KLY_EXPECT(!deo(&d)->blocked);
+        deo_free(&d);
+        deo_scene(&d, 8); /* the wall near the camera, 24 tagged leaves between it and the target */
+        KlyShape *leaf = kly_physics_shape_box(d.phys, kly_v3(5, 5, 0.02f));
+        for (int i = 0; i < 24; i++) {
+            KlyEntity le = entity(&d.w, 0x100 + (uint64_t)i, kly_v3(0, 1, 2.0f + 0.2f * (float)i));
+            kly_add(d.w.ecs, le, TestFoliage);
+            KlyBodyDesc bd = kly_physics_body_desc(leaf, KLY_MOTION_STATIC);
+            bd.position = kly_v3(0, 1, 2.0f + 0.2f * (float)i);
+            bd.user_data = le;
+            kly_physics_body_create(d.w.pw, &bd);
+        }
+        kly_physics_shape_release(leaf);
+        kly_physics_world_step(d.w.pw);
+        deo(&d)->ignore_tag = kly_strdup("TestFoliage");
+        tick(&d.w, 3);
+        KLY_EXPECT(deo(&d)->blocked); /* the wall at z = 8, behind the 24 leaves as seen from the target */
+        deo_free(&d);
+    }
     /* without the options, the near and the far wall block too */
     for (int variant = 0; variant < 2; variant++) {
         DeoScene d;
