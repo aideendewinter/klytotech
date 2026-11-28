@@ -806,7 +806,8 @@ void kly_char_pose_clip(KlyCharPose pose, KlyClip *out) {
     static const char *const names[KLY_CHAR_POSE_COUNT] = { "rest", "idle", "wave" };
     kly_clip_init(out, names[pose < KLY_CHAR_POSE_COUNT ? pose : 0]);
     out->guid = kly_char_pose_clip_id(pose);
-    out->flags = KLY_CLIP_LOOP;
+    /* keyed for identity rests: plays on bone-aligned rigs too (converted at bind) */
+    out->flags = KLY_CLIP_LOOP | KLY_CLIP_IDENTITY_REST;
     out->start = 0;
     if (pose == KLY_CHAR_POSE_IDLE) {
         /* breathing and a slow weight shift, 4 s */

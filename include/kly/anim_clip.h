@@ -123,6 +123,16 @@ typedef struct KlyFlipbookFrame {
 enum {
     KLY_CLIP_READ_ONLY = 1u << 0, /* imported: edit through an override layer */
     KLY_CLIP_LOOP = 1u << 1,      /* authoring hint: players loop by default */
+    /* Bone keys are relative to identity rests below each root bone (a
+     * local rotation turns about the root's axes; translations are in
+     * those axes too), not to the skeleton's own rest orientations.
+     * Binding to a skeleton whose rests aren't identity converts every
+     * keyed bone exactly (L' = A_p^-1 L A_b, pos' = A_p^-1 pos, A a bone's
+     * rest model rotation relative to its root bone's), so one clip plays
+     * on identity and bone-aligned rigs alike (the character creator's
+     * clips and retargeted clips carry it; kly/char_anim.h). Euler and
+     * axis-angle keys convert after evaluation; scale passes through. */
+    KLY_CLIP_IDENTITY_REST = 1u << 2,
 };
 
 typedef struct KlyClip {
