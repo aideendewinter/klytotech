@@ -1615,7 +1615,7 @@ KLY_TEST(character_live_shapes_keep_the_stature) {
     KLY_EXPECT(live > 30);
     KLY_EXPECT_EQ_INT(movers, 0);
     static const float cases[3][3] = { { 1.0f, 0.0f, 0.3f }, { -1.0f, 0.5f, 0.3f }, { 0.6f, 1.0f, 0.8f } }; /* face length, fat, muscle */
-    float worst = 0, worst_j = 0, worst_c = 0;
+    float worst = 0, worst_j = 0, worst_c = 0, worst_other = 0;
     for (int k = 0; k < 3; ++k) {
         KlyCharacter c;
         kly_char_init(&c);
@@ -1640,8 +1640,10 @@ KLY_TEST(character_live_shapes_keep_the_stature) {
         KlyVec3 *p = kly_alloc(sizeof(KlyVec3) * l->vertex_count);
         kly_char_bake_apply_morphs(l, NULL, p);
         float d = 0;
-        /* the skin and the garments (the mouth's rigid parts and the hair
-         * cap follow live shapes their own way: kept apart) */
+        /* the skin and the garments, and apart from them the other parts
+         * (the eyes, teeth and tongue placed again from the displaced
+         * landmarks, the hair cap pushed out again with the weight edit,
+         * the strands' cards) */
         float dother = 0;
         for (uint32_t sm = 0; sm < l->submesh_count; ++sm) {
             const char *mn = l->materials[l->submeshes[sm].material].name;
@@ -1673,16 +1675,145 @@ KLY_TEST(character_live_shapes_keep_the_stature) {
                 (double)cases[k][0], (double)cases[k][1], (double)cases[k][2], (double)d * 1e3, (double)dother * 1e3, (double)dj * 1e3,
                 (double)dc * 1e3);
         worst = fmaxf(worst, d), worst_j = fmaxf(worst_j, dj), worst_c = fmaxf(worst_c, dc);
+        worst_other = fmaxf(worst_other, dother);
         kly_free(p);
         kly_char_baker_destroy(lb);
         kly_char_baker_destroy(rb);
         kly_char_fini(&c);
     }
-    fprintf(stderr, "    note: %u targets can be live, none moves the head top or a joint; live vs re-bake: skin and garments %.2f mm, strand rig %.2f mm, colliders %.2f mm\n",
-            live, (double)worst * 1e3, (double)worst_j * 1e3, (double)worst_c * 1e3);
+    fprintf(stderr, "    note: %u targets can be live, none moves the head top or a joint; live vs re-bake: skin and garments %.2f mm, other parts %.2f mm, strand rig %.2f mm, colliders %.2f mm\n",
+            live, (double)worst * 1e3, (double)worst_other * 1e3, (double)worst_j * 1e3, (double)worst_c * 1e3);
     KLY_EXPECT(worst < 0.002f);
+    KLY_EXPECT(worst_other < 0.0005f);
     KLY_EXPECT(worst_j < 0.001f);
     KLY_EXPECT(worst_c < 0.001f);
+}
+
+/* The parts placed from the body (eyes, teeth, tongue, glasses, hearing
+ * aids) and the hair cap follow live shapes the way a re-bake places them:
+ * every live face target at both ends of its range, and a fuller body
+ * and face, against re-bakes of the same character. Rigid parts stay
+ * rigid (a part's own distances are kept: the eyes, the tongue, glasses
+ * and hearing aids only move). */
+static float part_rigidity(const KlyCharBake *l, const KlyVec3 *p, const KlyCharBake *r, int32_t mat) {
+    /* the largest change of a distance between two of the part's vertices
+     * (a few pairs per vertex) */
+    float worst = 0;
+    for (uint32_t s = 0; s < l->submesh_count; ++s) {
+        if ((int32_t)l->submeshes[s].material != mat) continue;
+        uint32_t i0 = l->submeshes[s].first_index, n = l->submeshes[s].index_count;
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t a = l->indices[i0 + i], b = l->indices[i0 + (i * 7 + 13) % n];
+            float d0 = kly_v3_dist(r->positions[a], r->positions[b]), d1 = kly_v3_dist(p[a], p[b]);
+            worst = fmaxf(worst, fabsf(d1 - d0));
+        }
+    }
+    return worst;
+}
+
+KLY_TEST(character_live_shapes_place_the_parts) {
+    static const char *const groups[] = { "teeth", "tongue", "eyes", "hair", "glasses_frame", "hearing_aid" };
+    enum { NG = 6 };
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.hair.style = KLY_CHAR_HAIR_LONG;
+    c.hair.length = 1.0f;
+    c.accessories.glasses = KLY_CHAR_GLASSES_ROUND;
+    c.accessories.hearing_aids = KLY_CHAR_HEARING_BOTH;
+    c.live_morphs = true;
+    KlyCharBakeOptions o = bake_opts(false);
+    KlyCharBaker *lb = kly_char_baker_create(shared_base());
+    kly_char_baker_update(lb, &c, &o);
+    float worst[NG] = { 0 }, worst_morph[NG] = { 0 }, worst_rigid = 0;
+    double edit_ms = 0;
+    const char *worst_morph_case[NG] = { "", "", "", "", "", "" };
+    float worst_sum = 0;
+    const char *worst_case[NG] = { "", "", "", "", "", "" };
+    char names[96][48];
+    uint32_t ncase = 0;
+    /* every live face shape at both ends, then fuller and leaner bodies and faces */
+    for (uint32_t i = 0; i < kly_char_param_count() + 2; ++i) {
+        KlyCharacter k;
+        kly_char_init(&k);
+        kly_char_copy(&k, &c);
+        if (i < kly_char_param_count()) {
+            const KlyCharParamInfo *pi = kly_char_param_info(i);
+            bool face = pi->group >= KLY_CHAR_GROUP_FACE && pi->group <= KLY_CHAR_GROUP_CHEEKS;
+            face = face || !strcmp(pi->id, "fat_face");
+            if (!face || !(pi->flags & KLY_CHAR_PARAM_MORPH) || (pi->flags & KLY_CHAR_PARAM_SKELETAL)) {
+                kly_char_fini(&k);
+                continue;
+            }
+        }
+        for (int end = 0; end < 2; ++end) {
+            if (i < kly_char_param_count()) {
+                const KlyCharParamInfo *pi = kly_char_param_info(i);
+                kly_char_set(&k, i, end ? pi->max : pi->min, &o.gates);
+                snprintf(names[ncase % 96], sizeof names[0], "%s %s", pi->id, end ? "max" : "min");
+            } else {
+                bool full = i == kly_char_param_count();
+                k.shape.fat = full ? (end ? 1.0f : 0.8f) : 0.0f;
+                k.shape.muscle = full ? 0.8f : (end ? 1.0f : 0.0f);
+                k.shape.fat_face = full ? 1.0f : -1.0f;
+                k.shape.face_length = end ? 0.6f : -0.6f;
+                k.shape.cheek_fullness = full ? 1.0f : -1.0f;
+                snprintf(names[ncase % 96], sizeof names[0], "%s body and face %d", full ? "fuller" : "leaner", end);
+            }
+            const char *name = names[ncase % 96];
+            ncase++;
+            uint64_t t0 = kly_time_ns(); // determinism: test timing only
+            KLY_EXPECT_EQ_INT(kly_char_baker_update(lb, &k, &o), KLY_CHAR_DIRTY_MORPH_WEIGHTS | KLY_CHAR_DIRTY_CREASES);
+            edit_ms += (double)(kly_time_ns() - t0) / 1e6; // determinism: test timing only
+            k.live_morphs = false;
+            KlyCharBaker *rb = kly_char_baker_create(shared_base());
+            kly_char_baker_update(rb, &k, &o);
+            k.live_morphs = true;
+            const KlyCharBake *l = kly_char_baker_result(lb), *r = kly_char_baker_result(rb);
+            KLY_REQUIRE(l->vertex_count == r->vertex_count);
+            KlyVec3 *p = kly_alloc(sizeof(KlyVec3) * l->vertex_count), *pm = kly_alloc(sizeof(KlyVec3) * l->vertex_count);
+            kly_char_bake_apply_morphs(l, NULL, p);
+            /* the morphs alone (explicit weights: without the weight edit's re-push) */
+            float *mw = kly_alloc(sizeof(float) * (l->morph_count + 1));
+            for (uint32_t m = 0; m < l->morph_count; ++m) mw[m] = l->morphs[m].weight;
+            kly_char_bake_apply_morphs(l, mw, pm);
+            kly_free(mw);
+            for (int g = 0; g < NG; ++g) {
+                int32_t mat = kly_char_bake_find_material(l, groups[g]);
+                KLY_REQUIRE(mat >= 0);
+                float d = 0, dm = 0;
+                for (uint32_t s = 0; s < l->submesh_count; ++s) {
+                    if ((int32_t)l->submeshes[s].material != mat) continue;
+                    for (uint32_t x = l->submeshes[s].first_index; x < l->submeshes[s].first_index + l->submeshes[s].index_count; ++x) {
+                        d = fmaxf(d, kly_v3_dist(p[l->indices[x]], r->positions[l->indices[x]]));
+                        dm = fmaxf(dm, kly_v3_dist(pm[l->indices[x]], r->positions[l->indices[x]]));
+                    }
+                }
+                if (d > worst[g]) worst[g] = d, worst_case[g] = name;
+                /* one shape at full weight: its morph is the re-bake's;
+                 * summed shapes (where pushes in creases don't add up) leave
+                 * that to the weight edit's re-push */
+                bool single = i < kly_char_param_count();
+                if (single && dm > worst_morph[g]) worst_morph[g] = dm, worst_morph_case[g] = name;
+                if (!single) worst_sum = fmaxf(worst_sum, dm);
+                /* rigid: the eyes, the tongue, glasses and hearing aids keep their shape */
+                if (g == 1 || g == 2 || g == 4 || g == 5) worst_rigid = fmaxf(worst_rigid, part_rigidity(l, p, r, mat));
+            }
+            kly_free(p);
+            kly_free(pm);
+            kly_char_baker_destroy(rb);
+        }
+        kly_char_fini(&k);
+    }
+    for (int g = 0; g < NG; ++g)
+        fprintf(stderr, "    note: live vs re-bake over %u cases: %s %.3f mm (worst: %s; one shape's morphs alone %.3f mm, %s)\n", ncase, groups[g],
+                (double)worst[g] * 1e3, worst_case[g], (double)worst_morph[g] * 1e3, worst_morph_case[g]);
+    fprintf(stderr, "    note: summed shapes, the morphs alone: %.3f mm; a weight edit (the hair cap pushed out again with it) %.2f ms on one thread\n",
+            (double)worst_sum * 1e3, edit_ms / (double)ncase);
+    fprintf(stderr, "    note: rigid parts' own distances change by at most %.4f mm\n", (double)worst_rigid * 1e3);
+    for (int g = 0; g < NG; ++g) KLY_EXPECT(worst[g] <= 0.0005f && worst_morph[g] <= 0.0005f);
+    KLY_EXPECT(worst_rigid <= 0.0001f);
+    kly_char_baker_destroy(lb);
+    kly_char_fini(&c);
 }
 
 /* Normals of the skin, welded by position, from the bake's triangles. */

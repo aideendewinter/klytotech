@@ -392,6 +392,8 @@ static bool ring_clear(const CharBase *b, const CharPose *ps, uint32_t a, KlyVec
     return planes || ring_clearance(b, ps, a, p) >= gap;
 }
 
+bool attach_ring_clear(const CharBase *b, const CharPose *ps, uint32_t a, KlyVec3 p, float gap) { return ring_clear(b, ps, a, p, gap); }
+
 /* The grids queries go to: a partial one (triangles near what moved) for
  * points inside `inner`, else the full body grid. Both are built before
  * the vertices are pushed and only read while they are, so vertices can be
@@ -1476,13 +1478,17 @@ void crease_disp_end(CreaseDisp *cd) {
 }
 
 bool crease_disp_near(const CreaseDisp *cd, KlyVec3 p, float reach) {
+    /* the cells the cube of half side reach around p overlaps: a moved or
+     * reshaded quad within reach of p has a point in the cube, so its
+     * box's cells (near) include one of them */
     const TriGrid *g = &cd->cg->g;
-    int r = (int)ceilf(reach / g->cell) + 1, cx, cy, cz;
-    grid_cell_of(g, p, &cx, &cy, &cz);
-    if (cx - r < 0 || cy - r < 0 || cz - r < 0 || cx + r >= g->nx || cy + r >= g->ny || cz + r >= g->nz) return true;
-    for (int z = cz - r; z <= cz + r; ++z)
-        for (int y = cy - r; y <= cy + r; ++y)
-            for (int x = cx - r; x <= cx + r; ++x)
+    int x0, y0, z0, x1, y1, z1;
+    grid_cell_of(g, kly_v3_sub(p, kly_v3(reach, reach, reach)), &x0, &y0, &z0);
+    grid_cell_of(g, kly_v3_add(p, kly_v3(reach, reach, reach)), &x1, &y1, &z1);
+    if (x0 < 0 || y0 < 0 || z0 < 0 || x1 >= g->nx || y1 >= g->ny || z1 >= g->nz) return true;
+    for (int z = z0; z <= z1; ++z)
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x)
                 if (cd->near[cell_index(g, x, y, z)]) return true;
     return false;
 }
@@ -1563,19 +1569,73 @@ static void crease_nearest(const CreaseGrid *cg, const CreaseDisp *cd, uint32_t 
     }
 }
 
+/* ring_clear on the displaced body: p at least gap outside every
+ * triangle around welded vertex a (the same decision as on a body whose
+ * positions were the displaced ones). */
+static bool ring_clear_disp(const CharBase *b, const CharPose *ps, const MorphDisp *md, uint32_t a, KlyVec3 p, float gap) {
+    bool planes = true;
+    for (uint32_t k = b->vf_start[a]; k < b->vf_start[a + 1] && planes; ++k) {
+        const uint32_t *q = &b->quads[4 * b->vf_list[k]];
+        for (int t = 0; t < 2 && planes; ++t) {
+            KlyVec3 x = disp_p(ps, md, q[0]), y = disp_p(ps, md, q[t + 1]), z = disp_p(ps, md, q[t + 2]);
+            KlyVec3 fn = kly_v3_cross(kly_v3_sub(y, x), kly_v3_sub(z, x));
+            float sd = kly_v3_dot(kly_v3_sub(p, x), fn), n2 = kly_v3_len2(fn);
+            planes = n2 > 0 && sd > 0 && sd * sd >= gap * gap * n2;
+        }
+    }
+    if (planes) return true;
+    float best = 1e9f, sd = 1e9f;
+    for (uint32_t k = b->vf_start[a]; k < b->vf_start[a + 1]; ++k) {
+        const uint32_t *q = &b->quads[4 * b->vf_list[k]];
+        for (int t = 0; t < 2; ++t) {
+            KlyVec3 x = disp_p(ps, md, q[0]), y = disp_p(ps, md, q[t + 1]), z = disp_p(ps, md, q[t + 2]);
+            float u, v;
+            KlyVec3 c = closest_on_tri(p, x, y, z, &u, &v);
+            float d = kly_v3_dist(p, c);
+            if (d < best) {
+                KlyVec3 fn = kly_v3_cross(kly_v3_sub(y, x), kly_v3_sub(z, x));
+                best = d;
+                sd = kly_v3_dot(kly_v3_sub(p, c), fn) < 0 ? -d : d;
+            }
+        }
+    }
+    return sd >= gap;
+}
+
 /* push_vertex against the body displaced by a morph (cd: what the morph
- * moves; NULL: the rest body). */
+ * moves; NULL: the rest body): the same steps (a shell vertex clear of
+ * its own skin's triangles stays, or stays when nothing else comes within
+ * its clearance; up to eight pushes). */
 static KlyVec3 crease_run(const CreaseGrid *cg, const CreaseDisp *cd, uint32_t *stamp, uint32_t *query, const CharPose *ps,
-                          const MorphDisp *md, const CharBind *bd, float gap0, KlyVec3 p, KlyVec3 *path, uint32_t *npath) {
+                          const MorphDisp *md, const CharBind *bd, float gap0, KlyVec3 p, CreasePath *path) {
     const CharBase *b = ps->base;
     const TriGrid *g = &cg->g;
     float gap = gap0 * (bd && bd->kind == 0 && bd->off.y > 0 ? bd->off.y : 1.0f);
-    if (npath) *npath = 0;
+    if (path) path->n = 0, path->early = false;
     if (gap < 1e-5f) return p;
-    for (int it = 0; it < 4; ++it) {
-        if (path) path[(*npath)++] = p;
+    if (bd && bd->kind == 0 && bd->off.x * ps->scale >= gap && ring_clear_disp(b, ps, md, bd->a, p, gap)) {
+        if (bd->off.z == 0.0f) {
+            if (path) path->p[0] = p, path->reach[0] = 0.0f, path->n = 1, path->early = true;
+            return p;
+        }
+        CreaseHit h = { gap * gap, 0, 0, 0, p, false };
+        crease_nearest(cg, cd, stamp, query, ps, md, p, gap, &h);
+        if (!h.found) {
+            if (path) path->p[0] = p, path->reach[0] = gap, path->n = 1, path->early = true;
+            return p;
+        }
+    }
+    for (int it = 0; it < 8; ++it) {
         CreaseHit h = { (gap + 0.03f) * (gap + 0.03f), 0, 0, 0, p, false };
         crease_nearest(cg, cd, stamp, query, ps, md, p, gap + 0.03f, &h);
+        if (path && path->n < 4) {
+            path->p[path->n] = p;
+            path->reach[path->n] = h.found ? sqrtf(h.best) : gap + 0.03f;
+            path->n++;
+        } else if (path) {
+            /* (a fifth search: the reach of the last point recorded covers it) */
+            path->reach[3] = fmaxf(path->reach[3], kly_v3_dist(p, path->p[3]) + (h.found ? sqrtf(h.best) : gap + 0.03f));
+        }
         if (!h.found) break;
         const uint32_t *ti = &g->tri.data[3 * h.t];
         if (bd && bd->kind == 0 && !near_vertex(b, bd->a, ti[0]) && !near_vertex(b, bd->a, ti[1]) && !near_vertex(b, bd->a, ti[2]) &&
@@ -1592,12 +1652,12 @@ static KlyVec3 crease_run(const CreaseGrid *cg, const CreaseDisp *cd, uint32_t *
 }
 
 KlyVec3 crease_push(CreaseDisp *scratch, const CreaseGrid *cg, const CharPose *ps, const CharBind *bd, float gap0, KlyVec3 p,
-                    KlyVec3 *path, uint32_t *npath) {
+                    CreasePath *path) {
     MorphDisp md0 = { NULL, NULL, NULL, NULL, 0 };
     disp_stamps(scratch, cg);
-    return crease_run(cg, NULL, scratch->qstamp, &scratch->query, ps, &md0, bd, gap0, p, path, npath);
+    return crease_run(cg, NULL, scratch->qstamp, &scratch->query, ps, &md0, bd, gap0, p, path);
 }
 
 KlyVec3 crease_push_disp(CreaseDisp *cd, const CharPose *ps, const MorphDisp *md, const CharBind *bd, float gap0, KlyVec3 p) {
-    return crease_run(cd->cg, cd, cd->qstamp, &cd->query, ps, md, bd, gap0, p, NULL, NULL);
+    return crease_run(cd->cg, cd, cd->qstamp, &cd->query, ps, md, bd, gap0, p, NULL);
 }

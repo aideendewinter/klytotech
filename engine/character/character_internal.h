@@ -405,6 +405,9 @@ bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, C
 void attach_eval(const CharAttach *a, const CharPose *ps, CharPart *out);
 /* Vertex i's position as attach_eval places it. */
 KlyVec3 attach_eval_point(const CharAttach *a, const CharPose *ps, uint32_t i);
+/* Whether p is at least gap outside every triangle around welded vertex a
+ * (what the push-out checks first for a shell vertex). */
+bool attach_ring_clear(const CharBase *b, const CharPose *ps, uint32_t a, KlyVec3 p, float gap);
 /* Previous push-out results, so an edit only redoes the region it moved. */
 typedef struct PushCacheEntry {
     uint64_t key;
@@ -446,10 +449,21 @@ uint32_t crease_grid_quads(const CreaseGrid *cg);
  * (begin, then pushes, then end): ring, the vertices with a normal delta
  * (a superset of the moved ones, md->in_s). */
 typedef struct CreaseDisp CreaseDisp;
-/* push_vertex on the rest body (scratch: the thread's; path, optional, 4
- * entries: the points it searched from). */
+/* What a push on the rest body read: the points it searched from, how far
+ * each search reached (the nearest surface it found, or the search's
+ * radius when none), and whether a shell vertex stayed where it was
+ * because its own skin's triangles were clear of it (early). A body
+ * displaced nowhere within those reaches of those points, nor on the
+ * binding's skin (and, early, its triangles), pushes the same way. */
+typedef struct CreasePath {
+    KlyVec3 p[4];
+    float reach[4];
+    uint32_t n;
+    bool early;
+} CreasePath;
+/* push_vertex on the rest body (scratch: the thread's; path optional). */
 KlyVec3 crease_push(CreaseDisp *scratch, const CreaseGrid *cg, const CharPose *ps, const CharBind *bd, float gap0, KlyVec3 p,
-                    KlyVec3 *path, uint32_t *npath);
+                    CreasePath *path);
 CreaseDisp *crease_disp_create(void);
 void crease_disp_free(CreaseDisp *cd);
 void crease_disp_begin(CreaseDisp *cd, const CreaseGrid *cg, const CharPose *ps, const MorphDisp *md, const uint32_t *ring,
