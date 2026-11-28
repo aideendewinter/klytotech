@@ -731,13 +731,17 @@ skeleton, fitted to a smooth-union field of round cones, ellipsoids and
 rounded boxes; every parameter's range ends are refitted on the same topology
 into sparse morph targets (with joint and landmark deltas), plus the 52
 ARKit-named expressions, each authored as FACS action units (region masks
-of compact support on the template, gated by the lip, lid and jaw labels)
-with a displacement per unit; lids turn about the eyeball and stop at the
-other lid, lips never cross each other; correctives keep partial and
-combined shapes right (in-betweens of the blink and the jaw, combinations
-of the blink with the other lid shapes, the jaw with mouthClose and
-mouthFunnel, the smile with cheekSquint: driven morph targets,
-`KlyMorphTargetDesc.drivers`). `klyto-charbase` (`zig build charbase`) writes the
+of compact support on the template over the distance along the skin from
+each unit's centre, a geodesic in the unit's ellipsoidal metric, gated by
+the lip, lid and jaw labels) with a displacement per unit; lids turn about
+the eyeball and stop at the other lid, lips never cross each other;
+correctives keep partial and combined shapes right (in-betweens of the
+blink and the jaw, combinations of the blink with the other lid shapes, the
+jaw with mouthClose and mouthFunnel, the smile with cheekSquint, and every
+other pair of lip shapes and of one eye's lid shapes whose sum crosses the
+lips or lids or sinks a lid into the eye, found by summing every pair at
+full and half weights: driven morph targets, `KlyMorphTargetDesc.drivers`,
+at the full, half and uneven nodes of each pair). `klyto-charbase` (`zig build charbase`) writes the
 core and the separate anatomy file. A `KlyCharBaker` turns a `KlyCharacter`
 into vertex arrays with JOINTS_0/WEIGHTS_0, inverse binds, sparse morph
 targets, materials and RGBA8 textures; edits re-sum only the touched
@@ -755,14 +759,20 @@ locs; short, curly and coily styles are shells on short stiff guides
 own. Bakes also measure the
 body's capsules (head, neck, shoulders, upper back for hair; thighs and
 shins, feet and toes for leg contact; arms and hands for hair too). In the runtime, after animation, crossed legs are
-turned apart at the hip or knee (planted feet kept in place, a
-flattening corrective where the legs press) and the strands are simulated (verlet
+turned apart at the hip or knee (planted feet, low and slow in the world,
+kept in place; crossed shins over planted feet swing their knees past each
+other; feet that overlap each other give way, since two feet can't share
+a place and both stay where the pose put them; regional flattening
+correctives where the legs press) and the
+strands are simulated (verlet
 chains in world space with gravity, damping and a pull to the styled
 shape, against those capsules) in simulation ticks. Live shape morphs
 carry the bake's corrections: the legs' mid-plane contact, the turn of
 each clothing binding's frame, and the push-out against the displaced
-body where clothing sits in a crease, plus one corrective that makes the
-garments exactly the re-bake's at the baked weights; and the hair: each live
+body where clothing sits in a crease, plus correctives that make the
+garments the re-bake's on a grid of the two live shapes that move the
+creases most (re-pushed at half and full weight, or the baked weight and
+full: exact at the knots and the baked weights, bilinear between); and the hair: each live
 target measures the colliders and the strand rig again on the body it
 displaces, and the differences move the strands' cards (morph deltas), the
 strand rig's rest and every collider, blended with the live weights in the
@@ -770,13 +780,16 @@ simulation ticks. Gates: anatomy only on adult bodies, and
 anatomical detail only with project, player and character all allowing it.
 
 Bakes become animation data through `kly/char_anim.h` (skeleton with
-identity or bone-aligned rest orientations, skinned mesh with the expression
+identity or bone-aligned rest orientations (character clips keyed in the
+identity frame, `KLY_CLIP_IDENTITY_REST`, play on either), skinned mesh with the expression
 morphs and live shape morphs) and play clips and graphs like imported models;
 clips from other rigs are retargeted by name and rest-pose alignment, with a
 sampled path that folds unmapped bones' motion into their mapped ancestor,
 curls finger segments the source lacks, and optionally corrects limb length
 and plants feet with heel-to-toe roll and hands (two-bone IK, contacts
-detected on the source or authored as `contact:<joint>` channels). The runtime bakes
+detected on the source, or on scene geometry through a contact query, or
+authored as `contact:<joint>` channels; sampled four times as often where
+held). The runtime bakes
 `KlyCharacter` components on the job system and applies results at tick
 boundaries; `.kchar` files are assets and the base files are cooked with the
 project (without them the base generates on a job while characters show
@@ -897,7 +910,7 @@ Extensions use the `kui_` widget layer, so they match the Klytotech style. They 
 The built-in `shader` graph type (`include/kly/shader_graph.h`, `engine/shadergraph/`) describes a material and compiles to one Slang module.
 
 - **Pins:** float, vec2, vec3, vec4, colour (RGBA), bool, mat3, mat4, texture2D, sampler, and a dynamic *vector* that takes the widest of its connected inputs, so one Add node serves every width. Connecting two fixed types inserts a hidden conversion node (float splats, wider vectors truncate, narrower ones pad with 0 and alpha 1; colour and vec4 share data). Each type has its own pin colour.
-- **Node library** (117 nodes, a table in `sg_nodes.c`): inputs (UV, position, normal, tangent and bitangent in object, world, camera-relative or view space, view direction, vertex colour, presentation time, screen position, camera, front face); constants; parameters (float, vector, colour, bool, texture, each with a name, group, default and slider range; nodes sharing a name share the parameter); math (arithmetic, lerp, inverse lerp, clamp, saturate, step, smoothstep, pow, exp/log, trig, remap, dot, cross, normalize, length, distance, reflect, refract, swizzle, split, combine, derivatives); matrices (multiply, transpose, build, axis rotation, world/view transforms); textures (sample, sample at a level, sampler state, triplanar, normal unpack and blend, parallax offset); procedural (value, gradient and 3D noise, Voronoi, fractal noise, checker, four-stop gradient ramp); utility (fresnel, rim, hue/saturation/value, contrast, ten blend modes, posterize, ordered dither, luminance, HSV conversions, branch, compare, logic); outputs (*PBR* metallic-roughness: base colour, metallic, roughness, normal, emissive, occlusion, alpha and cutoff, vertex offset; *Toon*: the stylized wrap and band terms of the character skin plus a ramp texture; *Unlit*), each with blend mode (opaque, masked, transparent), double-sidedness, normal space (tangent or world) and vertex-offset space (object or world); subgraphs; and a *custom Slang* node with declared input and output pins (`float3 a, float b`) and inline code.
+- **Node library** (117 nodes, a table in `sg_nodes.c`): inputs (UV, position, normal, tangent and bitangent in object, world, camera-relative or view space, view direction, vertex colour, presentation time, screen position, camera, front face); constants; parameters (float, vector, colour, bool, texture, each with a name, group, default and slider range; nodes sharing a name share the parameter); math (arithmetic, lerp, inverse lerp, clamp, saturate, step, smoothstep, pow, exp/log, trig, remap, dot, cross, normalize, length, distance, reflect, refract, swizzle, split, combine, derivatives); matrices (multiply, transpose, build, axis rotation, world/view transforms); textures (sample, sample at a level, sampler state, triplanar, normal unpack and blend, parallax offset); procedural (value, gradient and 3D noise, Voronoi, fractal noise, checker, four-stop gradient ramp); utility (fresnel, rim, hue/saturation/value, contrast, ten blend modes, posterize, ordered dither, luminance, HSV conversions, branch, compare, logic); outputs (*PBR* metallic-roughness: base colour, metallic, roughness, normal, emissive, occlusion, alpha and cutoff, vertex offset; *Toon*: the stylized wrap and band terms of the character skin plus a ramp texture; *Unlit*), each with blend mode (opaque, masked, transparent; a masked output may dither its alpha test under temporal AA like the hair cards, `alpha_dither`), double-sidedness, normal space (tangent or world) and vertex-offset space (object or world); subgraphs; and a *custom Slang* node with declared input and output pins (`float3 a, float b`) and inline code.
 - **Validation** reports per node: missing, extra or misplaced outputs, mistyped links, bad swizzle masks and custom declarations, nameless or conflicting parameters, fragment-only inputs (screen position, derivatives, parallax) feeding the vertex stage, cycles (refused at connect).
 - **Code generation** is a pure function of graph content. Code is produced on demand from the output node, so nodes that don't reach it produce nothing; temporaries are named after node ids and numbers printed shortest-round-trip, so the same graph gives the same bytes (golden files in `tests/fixtures/shadergraph`). Exactly representable operations on constants are folded on the CPU (arithmetic, min/max, clamps, lerps, smoothstep, swizzles, vector building, sqrt); transcendental ones only at points where every implementation is exact (exp(0), exp2 of an integer, log2 of a power of two, pow of a power of two by an integer), the rest is left to slangc, so folded constants never depend on the host's libm. This is a deliberate decision, not a gap: neither host libm nor GPU transcendental instructions are correctly rounded (they differ by platform, driver and by a few ulps from each other), so folding exp(0.3) on the host would make the generated bytes, the shader cache key and the drawn result depend on the machine that compiled the graph, and would differ from the same graph evaluated unfolded on the GPU; the cost of leaving them to the GPU is a few instructions per pixel that slangc or the driver may still hoist. Partially constant expressions are simplified algebraically: identities (x + 0, x * 1, lerp at t = 0 or 1, clamp to 0..1 as saturate, branches on constant conditions) and constant parts computed once (a remap with constant ranges becomes one multiply-add). Subgraphs become Slang functions per stage; custom nodes become functions with their code under a `#line` directive naming the node.
 - **Static vertex offsets on the CPU:** generation splits the vertex offset into addends at Add and Subtract nodes (through reroutes and conversions). Addends that read time, the camera, the view direction or camera-relative / view-space inputs are animated and only drawn; the others are the static part, compiled into a program (`KlyMaterialShaderData.offset_program`, cooked with the graph) that `kly_shader_graph_static_offset` evaluates. CPU-evaluable nodes: constants, float / vector / colour / bool parameters (read from the material's parameter block), object- and world-space position and normal, UV sets, vertex colour, conversions, swizzles, split / combine, the exact math ops of constant folding plus round, fmod, rsqrt and reflect, value noise (2D and 3D), gradient and fractal noise 3D, Voronoi, checker, ramp, blend modes, hue / saturation, HSV conversions and rim; transcendental functions only at exact points of constant inputs; subgraphs are inlined. Anything else in the static part (textures, custom code, matrices, the 2D gradient and fractal noises, which use sin and cos, libm functions, tangents) leaves no program and the cook warns on that node. Like folding, this keeps host libm out of anything the simulation sees.

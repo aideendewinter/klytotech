@@ -66,7 +66,11 @@ Module dependency order (a module may only include headers of modules to its lef
 - Character skeletons keep identity rest orientations below Root unless a
   character asks for bone-aligned rests (`KlyCharacter.aligned_rest`,
   `KLY_CHAR_REST_BONE_ALIGNED`: +Y along the bone, +Z its front, mirrored
-  rolls); the -Z facing through Root is the same in both.
+  rolls); the -Z facing through Root is the same in both. Character clips
+  (the creator's poses, everything `kly_char_retarget_clip` writes for a
+  character skeleton) are keyed in the identity frame and carry
+  `KLY_CLIP_IDENTITY_REST`, so they play on either rest and on every body;
+  binding converts them where the rig's rests differ.
 
 ## Determinism (non-negotiable for simulation code)
 

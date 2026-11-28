@@ -112,39 +112,37 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   entities carry it; bodies without an entity are never ignored).
 
 **Character creator** (`engine/character/`, `engine/charui/`, `runtime_char.c`, `ed_char.c`)
-- Identity rests stay the default (the creator's pose clips key them);
-  bone-aligned rests are per character (`KlyCharacter.aligned_rest`).
-  Clips keyed for one rest play on the other only after
-  `kly_char_retarget_clip` (source = the other skeleton).
-- Retargeting: hand contacts are detected from the source wrist's speed
-  alone (or authored as `contact:<joint>` channels): there is no prop or
-  surface geometry, so a slow gesture held for 150 ms can plant a hand that
-  isn't touching anything (hand planting is opt-in, `hand_ik`). Limb IK and
-  contacts are solved at the samples (the clip's frame rate) and keyed
-  linearly, so between samples a planted wrist or toe can drift a little
-  in fast motion. The exact folded chain turns the folded bone's parent too,
-  whose orientation then departs from the source's. Finger shares come
-  from the source's segment angles only where it has two segments of a
-  finger (a one-bone finger still uses 1 : 1 : 0.67).
-- Live shape morphs: the garment corrective that makes clothing the
+- Retargeting: without a `contact_query` (scene geometry), hand contacts
+  are still detected from the source wrist's speed alone (or authored as
+  `contact:<joint>` channels), so a slow gesture can plant a hand in the
+  air. Contacts are solved at samples (four times the clip's rate where one
+  is held), not at play time. The folded chain shares its correction with
+  the mapped bones above the parent by equal steps of the joint's way, not
+  a least-squares solve (`character_anim_retarget_folds_unmapped_bones`:
+  the bones above turn at most 16 degrees from the source where the parent
+  alone turned 21).
+- Live shape morphs: the garment correctives that make clothing the
   re-bake's (0.05 mm in creases, `character_live_morph_creases_combined`)
-  is exact at the weights of the last full bake and is driven by the two
-  shapes that move it most; while sliders drag away from those weights it
-  fades out (a hat per driver) towards the per-target result, which can be
-  more than a centimetre off a re-bake in the crotch (15 mm for full
-  thighs; a drag from 1 to 0.7 leaves 12 mm). Weight
-  edits don't recompute it (that would change the mesh); the next full bake
-  (or refinement) does. An interactive bake's live shapes lack their
+  are sampled on a grid of the two shapes that move the creases most (4 x 4
+  knots, re-pushed at the crease vertices) and interpolate bilinearly, so
+  slider drags away from the baked weights stay closer to a re-bake than
+  the old fade (full thighs dragged to 0.7: 1.3 mm, was 12 mm; over seven
+  drags of both shapes at most 5.5 mm, mean 2 mm, was up to 12 mm, mean 9).
+  Not within 1 mm everywhere: a re-bake's push is discontinuous in the
+  weights (a garment vertex in the crotch flips between laid on its own
+  skin and pushed off the other thigh), and no interpolant of the samples
+  follows a jump between two knots; that needs the crease vertices pushed
+  again at weight edits (on the CPU, or on the GPU against the morphed
+  body), which changes the mesh's morph data on every weight edit. Shapes
+  beyond the two drivers stay at their baked weights in the samples.
+  Weight edits don't recompute the samples (that would change the mesh);
+  the next full bake (or refinement) does. An interactive bake keeps one
+  corrective (fading away from its weights) and its live shapes lack their
   crease push-out until it is refined: at the baked weights the garments
   are still the re-bake's (its corrective is made against the uncorrected
   shapes), away from them they can sink a few millimetres into the
   creases until the refinement lands (a weight edit drops a running
   refinement; it starts again).
-- Leg contact: the "legsPress" flattening is one shape per leg on the
-  inner thigh and knee, weighted by the deepest overlap the separation
-  resolved, not placed at the actual contact. A foot counts as planted
-  when its ankle is within 3% of the body's height of its rest height;
-  crossed ankles (feet that must move to clear) still slide.
 - Skeletal slider re-bakes with long hair meet the 8 ms goal only with
   workers (`kly_char_baker_set_jobs`; the editor's character bakes have a
   job system of their own, the runtime's background bakes don't use one).
@@ -182,8 +180,7 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   making the mesh and skeleton from it (`kly_char_bake_anim_mesh_ex`,
   mostly `kly_anim_mesh_create`) takes about 15 ms more, and its upload
   shows in the frame (`editor_char_skeletal_drag_rebakes_interactively`).
-- Hair: spring shells take each cap vertex's nearest short guide (no
-  per-curl strands). Live shapes move the strand rig's rest, the strands'
+- Hair: live shapes move the strand rig's rest, the strands'
   cards and the colliders by deltas each live target measured at full
   weight (summed linearly with the weights, like the morphs): where two
   live shapes push the same strand off the same capsule, or at partial
@@ -191,24 +188,23 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   is the sum of the separate pushes, not the re-bake's (within 1 mm in
   `character_hair_follows_live_shapes`). A live shape that changes the
   stature (the head's top) rescales a re-bake's whole body, which neither
-  the morphs nor the hair follow. Hair cards dither their alpha under temporal
-  AA (the renderer has no MSAA, so no alpha to coverage); shader-graph
-  materials keep the plain alpha test. The editor steps the hair preview
+  the morphs nor the hair follow. The editor steps the hair preview
   by a fixed 1/60 s per editor frame.
-- Expressions: correctives cover the blink (in-betweens at 0.25, 0.5,
-  0.75; between them a lid comes within 1.05 r of the eyeball's centre, its
-  rest is 1.07 r), the jaw (0.5), the blink with squint, wide, look up and
-  look down, jawOpen with mouthClose and mouthFunnel, and the smile with
-  cheekSquint; other pairs sum linearly, and pairs at partial weights
-  interpolate bilinearly (product weights). The action-unit masks are
-  procedural ellipsoids on the template, not painted.
+- Expressions: pair correctives are found by testing every pair of lip
+  shapes and of one eye's lid shapes (400 pairs at full, half, uneven and
+  quarter weights; `character_expressions_every_pair`: 14 pairs crossed
+  summed alone, none with the correctives); pairs across regions (a brow
+  with a lid, a cheek with the lips) still sum linearly, and between the
+  half, quarter and full nodes a pair's correction interpolates. ARKit's
+  mouthClose is only guarded with jawOpen, up to jawOpen's weight. The
+  action-unit masks are procedural (the ellipsoid's falloff where the skin
+  between is smooth, a geodesic one where it goes round a gap or fold), not
+  painted: painted masks are art content, and the base is generated with
+  no external art (design.md, "Content"); artists' bases with the same
+  topology can bring their own shapes.
 - The stand-in switch is deterministic for recorded sessions (the switch
   tick is in the digest stream, version 3); streams recorded before that
   replay as before.
-- First person: the headless rule judges each bone of the head's subtree
-  by its rest segment against the neck joint's height, so hair that
-  hangs past the shoulders only once simulated (blown up, then falling)
-  still goes with the head where its rest segment is above the neck.
 - The editor's Character panel draws through a second scene renderer of
   its own (more GPU memory while the panel is open); the animation
   preview's pose shows on a character only when its skeleton has the
