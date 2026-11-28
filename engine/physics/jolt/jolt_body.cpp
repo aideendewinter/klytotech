@@ -79,17 +79,23 @@ extern "C" KlyBodyDesc kly_physics_body_desc(const KlyShape *shape, KlyMotionTyp
     return d;
 }
 
+JPH::Body *kly_jolt::create_body(KlyPhysicsWorld *w, const JPH::BodyCreationSettings &s, uint64_t key) {
+    JPH::Body *b = w->restore && key ? restore_claim_body(w, s, key) : nullptr;
+    if (!b) b = w->system.GetBodyInterfaceNoLock().CreateBody(s);
+    if (b) world_note_body(w, b->GetID(), s.mUserData, key);
+    return b;
+}
+
 static JPH::Body *create_one(KlyPhysicsWorld *w, const KlyBodyDesc &d) {
     if (!d.shape) {
         kly_log_error("physics: body without a shape");
         return nullptr;
     }
-    JPH::Body *b = w->system.GetBodyInterfaceNoLock().CreateBody(settings_from(d));
+    JPH::Body *b = create_body(w, settings_from(d), d.key);
     if (!b) {
         kly_log_error("physics: world is full (%u bodies)", w->system.GetMaxBodies());
         return nullptr;
     }
-    world_note_body(w, b->GetID(), d.user_data);
     return b;
 }
 
@@ -143,6 +149,7 @@ extern "C" void kly_physics_body_destroy(KlyPhysicsWorld *w, KlyBodyId body) {
     JPH::BodyID id = to_jph_id(body);
     JPH::BodyInterface &bi = w->system.GetBodyInterface();
     if (!kly_physics_body_valid(w, body)) return;
+    constraints_drop_body(w, id);
     if (bi.IsAdded(id)) bi.RemoveBody(id);
     bi.DestroyBody(id);
 }
@@ -153,6 +160,7 @@ extern "C" void kly_physics_body_destroy_batch(KlyPhysicsWorld *w, const KlyBody
     for (uint32_t i = 0; i < count; ++i)
         if (kly_physics_body_valid(w, bodies[i])) ids.push_back(to_jph_id(bodies[i]));
     if (ids.empty()) return;
+    for (JPH::BodyID id : ids) constraints_drop_body(w, id);
     JPH::BodyInterface &bi = w->system.GetBodyInterface();
     JPH::Array<JPH::BodyID> added;
     for (JPH::BodyID id : ids)
@@ -248,8 +256,11 @@ extern "C" uint64_t kly_physics_body_user_data(const KlyPhysicsWorld *w, KlyBody
     return BI(w).GetUserData(to_jph_id(b));
 }
 extern "C" void kly_physics_body_set_user_data(KlyPhysicsWorld *w, KlyBodyId b, uint64_t u) {
-    BI(w).SetUserData(to_jph_id(b), u);
-    world_note_body(w, to_jph_id(b), u);
+    JPH::BodyID id = to_jph_id(b);
+    BI(w).SetUserData(id, u);
+    uint32_t idx = id.GetIndex();
+    uint64_t key = idx < w->key_by_index.size() && w->id_by_index[idx] == id.GetIndexAndSequenceNumber() ? w->key_by_index[idx] : 0;
+    world_note_body(w, id, u, key);
 }
 extern "C" const KlyShape *kly_physics_body_shape(const KlyPhysicsWorld *w, KlyBodyId b) {
     JPH::RefConst<JPH::Shape> s = BI(w).GetShape(to_jph_id(b));
@@ -268,6 +279,9 @@ extern "C" KlyBodyId kly_physics_body_transfer(KlyPhysicsWorld *src, KlyBodyId b
     JPH::BodyID id = to_jph_id(body);
     JPH::BodyCreationSettings s;
     bool active;
+    uint32_t idx = id.GetIndex();
+    uint64_t key = idx < src->key_by_index.size() && src->id_by_index[idx] == id.GetIndexAndSequenceNumber()
+                       ? src->key_by_index[idx] : 0;
     {
         JPH::BodyLockRead lock(src->system.GetBodyLockInterface(), id);
         if (!lock.Succeeded()) return KLY_BODY_NONE;
@@ -287,12 +301,11 @@ extern "C" KlyBodyId kly_physics_body_transfer(KlyPhysicsWorld *src, KlyBodyId b
     // Keep the motion type switchable as it was at creation.
     s.mAllowDynamicOrKinematic = s.mMotionType != JPH::EMotionType::Static;
 
-    JPH::Body *nb = dst->system.GetBodyInterface().CreateBody(s);
+    JPH::Body *nb = create_body(dst, s, key);  // the body keeps its save identity
     if (!nb) {
         kly_log_error("physics: transfer target world is full");
         return KLY_BODY_NONE;
     }
-    world_note_body(dst, nb->GetID(), s.mUserData);
     JPH::BodyID new_id = nb->GetID();
     // Remove from src before adding to dst: when src == dst the old body must
     // not collide with its own copy.

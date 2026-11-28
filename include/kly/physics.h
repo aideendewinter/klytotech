@@ -18,7 +18,12 @@
  *   (the active zone's anchor). kly_physics_rebase moves that origin by an
  *   exact offset at the next step boundary.
  * - Body ids are dense, recycled handles: valid until the body is destroyed
- *   or transferred, never 0. They depend only on the creation order. */
+ *   or transferred, never 0. They depend only on the creation order.
+ * - Saves: kly_physics_world_save captures what the simulation changes
+ *   (body and character state, contact caches, constraint impulses, body
+ *   id allocation); a restore gives every body, character and constraint
+ *   made again with the same key its saved id and state, so the restored
+ *   world steps exactly like the one that saved. */
 #ifndef KLY_PHYSICS_H
 #define KLY_PHYSICS_H
 
@@ -215,6 +220,7 @@ typedef struct KlyBodyDesc {
     bool start_asleep;
     uint64_t user_data;        /* the entity */
     uint64_t sort_key;         /* batch creation order (entity GUID) */
+    uint64_t key;              /* identity across saves (0 = none), unique per world */
 } KlyBodyDesc;
 
 /* Defaults: identity rotation, friction 0.2, damping 0.05, gravity 1,
@@ -387,6 +393,7 @@ typedef struct KlyCharacterDesc {
     float padding;            /* 0 = 0.02 m */
     bool inner_body;          /* add a kinematic body (CHARACTER layer) so rays and bodies see it */
     uint64_t user_data;
+    uint64_t key;             /* identity across saves (0 = none), unique per world */
 } KlyCharacterDesc;
 
 KlyCharacter *kly_physics_character_create(KlyPhysicsWorld *world, const KlyCharacterDesc *desc);
@@ -409,6 +416,81 @@ uint64_t kly_physics_character_user_data(const KlyCharacter *ch);
 /* Re-points a character and its inner body at another entity (one that
  * kly_entity_relocate moved). */
 void kly_physics_character_set_user_data(KlyCharacter *ch, uint64_t user_data);
+
+/* ---- joints ------------------------------------------------------------------
+ * Constraints between two bodies (or a body and the world). Anchors and
+ * axes are given in physics space at creation. A joint goes away with
+ * either of its bodies (destroyed or transferred). Each gets a unique solver
+ * priority from a per-world counter, so the solve order doesn't depend on
+ * where Jolt keeps it (saves restore each joint's priority and the counter). */
+
+typedef uint32_t KlyJointId;
+#define KLY_JOINT_NONE ((KlyJointId)0)
+
+typedef enum KlyJointType {
+    KLY_JOINT_FIXED,     /* no relative motion */
+    KLY_JOINT_POINT,     /* ball joint at point_a */
+    KLY_JOINT_HINGE,     /* turns about axis through point_a */
+    KLY_JOINT_DISTANCE,  /* point_a on a and point_b on b stay within [min, max] apart */
+} KlyJointType;
+
+typedef struct KlyJointDesc {
+    KlyJointType type;
+    KlyBodyId body_a;
+    KlyBodyId body_b;          /* KLY_BODY_NONE = the world */
+    KlyVec3 point_a, point_b;  /* physics space; point_b is used by DISTANCE only */
+    KlyVec3 axis;              /* HINGE, physics space (normalised here) */
+    float min_distance;        /* DISTANCE limits; negative = the distance at creation */
+    float max_distance;
+    uint64_t key;              /* identity across saves (0 = none), unique per world */
+} KlyJointDesc;
+
+KlyJointId kly_physics_joint_create(KlyPhysicsWorld *world, const KlyJointDesc *desc);
+void kly_physics_joint_destroy(KlyPhysicsWorld *world, KlyJointId joint);
+bool kly_physics_joint_valid(const KlyPhysicsWorld *world, KlyJointId joint);
+uint32_t kly_physics_world_joint_count(const KlyPhysicsWorld *world);
+
+/* ---- saving and restoring ---------------------------------------------------
+ * kly_physics_world_save returns a versioned blob (free it with kly_free)
+ * holding everything stepping changes: per body its pose, velocities,
+ * forces, sleep timers and activity (plus motion type, layer, friction and
+ * restitution, which game code may change at run time), the contact cache
+ * with its accumulated impulses, joint state, character controllers,
+ * the step counter, accumulator and rebase state, gravity, the layer table,
+ * and the body id allocator (each slot's sequence number and the free list
+ * in order). It does not hold what bodies are made of: their owners make
+ * them again (from saved ECS state, zone content).
+ *
+ * Restoring is two-phase, because bodies are made by many owners:
+ *   1. kly_physics_world_restore_begin, on a world with no bodies,
+ *      characters or joints, resets body id allocation to the saved one,
+ *      holding the slot of every saved body with a placeholder.
+ *   2. Owners make their bodies, characters and joints with the keys
+ *      they had (in any order): each takes its saved id. Others made now
+ *      get ids exactly as they would have after the save.
+ *   3. kly_physics_world_restore_finish applies the saved state to every
+ *      one made again (with an unchanged shape), restores contacts between
+ *      them, puts characters back in their saved update order, and frees
+ *      the slots of saved bodies nobody made. A step with a restore still
+ *      pending finishes it first.
+ * Jolt's rule for exact continuation is the same bodies with the same ids
+ * and settings at the start of a step; creation order doesn't matter once
+ * ids match, and joints solve in priority order. */
+void *kly_physics_world_save(const KlyPhysicsWorld *world, size_t *size);
+/* Checks a blob's structure without touching any world. */
+bool kly_physics_world_save_valid(const void *data, size_t size);
+bool kly_physics_world_restore_begin(KlyPhysicsWorld *world, const void *data, size_t size);
+bool kly_physics_world_restoring(const KlyPhysicsWorld *world);
+/* A key the pending restore still waits for (bodies; characters). */
+bool kly_physics_world_restore_expects(const KlyPhysicsWorld *world, uint64_t body_key);
+bool kly_physics_world_restore_expects_character(const KlyPhysicsWorld *world, uint64_t character_key);
+
+typedef struct KlyPhysicsRestoreStats {
+    uint32_t bodies, characters, joints;                /* restored */
+    uint32_t missing_bodies, missing_characters, missing_joints; /* saved, not made again */
+    uint32_t changed;                                   /* made again with another shape: kept as made */
+} KlyPhysicsRestoreStats;
+KlyPhysicsRestoreStats kly_physics_world_restore_finish(KlyPhysicsWorld *world);
 
 /* ---- ECS integration (C only) -------------------------------------------- */
 #ifndef __cplusplus
@@ -451,7 +533,8 @@ KLY_COMPONENT(KlyRigidBody, KLY_RIGID_BODY_FIELDS)
 KLY_COMPONENT(KlyCollider, KLY_COLLIDER_FIELDS)
 
 /* Runtime link from an entity to its body. Never saved: every field is
- * transient, and bodies are recreated from KlyRigidBody/KlyCollider.
+ * transient, and bodies are recreated from KlyRigidBody/KlyCollider (with
+ * a world's saved physics state, each then takes its saved id and state).
  * made_from keys what the body was made from (the rigid body's settings
  * and the collider): when game code changes either, the body is made again
  * from them (keeping its velocities and sleep), as a loaded save makes it,
@@ -499,6 +582,16 @@ KlyPhysicsEcs *kly_physics_ecs_bind(KlyEcs *ecs, const KlyPhysicsEcsDesc *desc);
 void kly_physics_ecs_unbind(KlyPhysicsEcs *b);
 /* Registers the components only (for loading and inspecting without a world). */
 void kly_physics_ecs_register(KlyEcs *ecs);
+
+/* Saves: a body's key (KlyBodyDesc.key) comes from its entity's GUID. While
+ * the world restores a saved state, restore_bodies makes now (not at the
+ * next step) the bodies of entities it expects, linking their handles;
+ * returns how many. Call it outside systems, before finishing the restore.
+ * After the finish, kly_physics_ecs_restored syncs the handles' transient
+ * state (activity, a dynamic body's last pulled pose) to the restored
+ * bodies, as the last pull before the save left it. */
+uint32_t kly_physics_ecs_restore_bodies(KlyPhysicsEcs *b);
+void kly_physics_ecs_restored(KlyPhysicsEcs *b);
 
 /* Zone-local <-> physics space: physics = local + offset(zone). The world
  * module sets one offset per zone (anchor - physics origin) and updates them
