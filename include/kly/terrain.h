@@ -266,14 +266,21 @@ uint32_t kly_terrain_set_height(KlyTerrain *t, int64_t gx, int64_t gz, double he
 uint32_t kly_terrain_set_hole(KlyTerrain *t, int64_t gx, int64_t gz, bool hole);
 /* Weights are renormalised to sum to 255. */
 uint32_t kly_terrain_set_splat(KlyTerrain *t, int64_t gx, int64_t gz, const uint8_t *weights);
-/* Bilinear height at a world position (holes ignored); false off terrain. */
+/* Height at a world position on the terrain's two triangles per quad
+ * (holes ignored); false off terrain. This is the surface physics collides
+ * with and the renderer draws: the sculpted heights plus the layer
+ * materials' static vertex offsets (kly_terrain_set_offsets; the same as
+ * kly_terrain_surface_height_at). Brushes edit the sculpted heights alone
+ * (kly_terrain_sculpted_height_at), the offsets come on top. */
 bool kly_terrain_height_at(const KlyTerrain *t, double x, double z, float *out);
-/* Surface normal from central differences. */
+bool kly_terrain_sculpted_height_at(const KlyTerrain *t, double x, double z, float *out);
+/* Surface normal from central differences (of kly_terrain_height_at). */
 KlyVec3 kly_terrain_normal_at(const KlyTerrain *t, double x, double z);
 /* Is (x, z) inside a hole triangle (or off the terrain)? */
 bool kly_terrain_hole_at(const KlyTerrain *t, double x, double z);
 
-/* Ray against resident tiles (holes respected), world space. */
+/* Ray against resident tiles (holes respected), world space: the surface
+ * of kly_terrain_height_at (static offsets included). */
 typedef struct KlyTerrainHit {
     KlyDVec3 point;
     KlyVec3 normal;
@@ -466,8 +473,8 @@ KlyTerrainOffsets *kly_terrain_offsets(const KlyTerrain *t);
  * column's world origin (kly_terrain_column_origin). */
 bool kly_terrain_offset_heights(const KlyTerrainOffsets *o, const KlyTerrainTileData *d, KlyVec2 spacing,
                                 KlyDVec3 origin, float *out);
-/* Height of the offset surface (what physics collides with and foliage
- * stands on) at a world position; the triangles of kly_terrain_height_at. */
+/* Height of the offset surface (what physics collides with, the renderer
+ * draws and foliage stands on) at a world position: kly_terrain_height_at. */
 bool kly_terrain_surface_height_at(const KlyTerrain *t, double x, double z, float *out);
 
 /* ---- foliage --------------------------------------------------------------------------- */
@@ -548,7 +555,10 @@ typedef struct KlyTerrainVertex {
     float x, y, z;
     uint32_t normal;          /* octahedral snorm16x2 */
 } KlyTerrainVertex;
-/* (q+1)^2 vertices of chunk (cx, cz) of a tile. Normals use neighbouring
+/* (q+1)^2 vertices of chunk (cx, cz) of a tile, on the surface physics
+ * collides with: each height is the sample's plus the layers' static
+ * offsets (kly_terrain_set_offsets), the same float sum the heightfield
+ * holds, and normals come from those heights. Normals use neighbouring
  * tiles where resident, so lighting is continuous across seams. */
 void kly_terrain_chunk_vertices(const KlyTerrain *t, const KlyTerrainTile *tile, uint32_t cx, uint32_t cz,
                                 KlyTerrainVertex *out);

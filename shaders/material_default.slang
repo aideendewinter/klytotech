@@ -15,6 +15,9 @@ float3 sg_vertex_offset(SgVertex v) {
     return v.normal_os * sg_param1(v.m, 7, 0.0);
 }
 
+// nothing animated: on a terrain whose CPU offsets hold this layer, all of it is in the vertices
+float3 sg_vertex_offset_animated(SgVertex v) { return float3(0, 0, 0); }
+
 SgSurface sg_surface(SgPixel p) {
     SgSurface s = sg_surface_default();
     float4 c = sg_param4(p.m, 0, float4(1, 1, 1, 1));

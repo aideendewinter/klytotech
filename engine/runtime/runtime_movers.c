@@ -1,12 +1,19 @@
 /* Moving static meshes: entities with KlyStaticMesh that move (KlyDynamic,
  * or a rigid body that isn't static: a crate to push, a spawned prop) are
  * not cooked into their zone's batch (runtime_loader.c skips them, with
- * the same rule). Movers of one mesh and material in one zone are drawn
- * as one instanced zone (a group): cooked once from their mesh with an
- * instance of its own per entity (KlySceneInstance.own_instance, at the
- * identity), recooked only when the group's members change, and each
- * frame every instance gets its entity's transform
- * (kly_renderer_zone_set_transforms, so they get motion vectors) and
+ * the same rule). Movers of one mesh and material in one zone and one
+ * cell of the zone's space (MOVER_CELL metres; a mover keeps its cell
+ * until it is MOVER_MARGIN past its edge) are drawn as one instanced zone
+ * (a group), so a group is culled, distance-limited and streamed for
+ * textures where its members are, not as the whole zone. A group's zone is
+ * cooked from the mesh with `capacity` instances of their own
+ * (KlySceneInstance.own_instance, at the identity): each member holds a
+ * slot from joining until it leaves (the lowest free one; members join in
+ * GUID order), empty slots are hidden, and a mover joining or leaving
+ * changes slots only; the zone is recooked (twice the capacity, slots
+ * kept) only when a group outgrows it. Each frame every occupied slot
+ * gets its entity's transform (kly_renderer_zone_set_transforms, so they
+ * get motion vectors; a slot's first frame with a member has none) and
  * visibility. One partly through a portal is drawn cut at the plane and
  * again on the far side (its ghost, kly_portal_ghost_view): from a zone of
  * its own, hidden in its group meanwhile. Presentation only: nothing here
@@ -17,7 +24,12 @@
 
 #include "runtime_internal.h"
 
+#include <math.h>
 #include <stdlib.h>
+
+#define MOVER_CELL 32.0f   /* metres: the cell a group covers */
+#define MOVER_MARGIN 4.0f  /* metres past its cell before a mover changes group */
+#define MOVER_MIN_SLOTS 4u
 
 /* A mover this frame. */
 typedef struct MoverNow {
@@ -27,18 +39,20 @@ typedef struct MoverNow {
     KlyZoneRef ref;
     uint64_t model, material;
     uint32_t mesh;
+    KlyIVec3 cell;
     KlyMat4 xf;
     bool visible;
 } MoverNow;
 
-/* Movers sharing a mesh, material and zone: one instanced zone. */
+/* Movers sharing a mesh, material, zone and cell: one instanced zone. */
 typedef struct MoverGroup {
     KlyWorld *world;
-    KlyIVec3 anchor;
+    KlyIVec3 anchor, cell;
     uint64_t model, material;
     uint32_t mesh;
-    KlyVec(uint64_t) guids; /* members as cooked (instance order is the zone's) */
-    KlyVec(uint32_t) inst;  /* the zone's instance of each member */
+    KlyVec(uint64_t) slot_guid; /* per slot: its member (0 = free) */
+    KlyVec(uint32_t) inst;      /* the zone's instance of each slot */
+    KlyVec(bool) slot_new;      /* taken this frame: no motion yet */
     RtGpuZone *zone;
     bool seen;
 } MoverGroup;
@@ -56,6 +70,7 @@ struct RtMovers {
     KlyVec(MoverGroup) groups;
     KlyVec(RtMover) list; /* ghosting movers' own zones */
     KlyVec(MoverNow) now;
+    KlyMap cells;     /* mover GUID -> its cell (packed) + 1: the hysteresis */
     KlyQuery *q;
     uint32_t ghosts;  /* placed copies drawn last frame */
     uint32_t drawn;   /* movers drawn last frame */
@@ -70,8 +85,9 @@ static void mover_release(KlyRuntime *rt, RtMover *m) {
 static void group_release(KlyRuntime *rt, MoverGroup *g) {
     if (g->zone && rt->render) rt_render_gpu_free(rt->render, g->zone);
     g->zone = NULL;
-    kly_vec_free(&g->guids);
+    kly_vec_free(&g->slot_guid);
     kly_vec_free(&g->inst);
+    kly_vec_free(&g->slot_new);
 }
 
 static RtMovers *movers(KlyRuntime *rt) {
@@ -95,40 +111,106 @@ static RtMover *mover_of(RtMovers *mv, KlyEntity e) {
 }
 
 static bool same_group(const MoverGroup *g, const MoverNow *m) {
-    return g->world == m->rw->world && g->anchor.x == m->ref.anchor.x && g->anchor.y == m->ref.anchor.y &&
-           g->anchor.z == m->ref.anchor.z && g->model == m->model && g->mesh == m->mesh && g->material == m->material;
+    return g->world == m->rw->world && kly_iv3_eq(g->anchor, m->ref.anchor) && kly_iv3_eq(g->cell, m->cell) &&
+           g->model == m->model && g->mesh == m->mesh && g->material == m->material;
 }
 
-/* Members by GUID (entities without one by handle), so the cook is the
- * same whatever order the query visits them in. */
+/* Members by GUID (entities without one by handle), so slots are taken in
+ * the same order whatever order the query visits them in. */
 static int by_guid(const void *a, const void *b) {
     const MoverNow *x = a, *y = b;
     return x->guid < y->guid ? -1 : x->guid > y->guid;
 }
 
-/* The group's zone for these members (sorted): recooked when they changed. */
-static bool group_cook(KlyRuntime *rt, RtMovers *mv, MoverGroup *g, const MoverNow *m, uint32_t n) {
-    bool same = g->zone && g->guids.len == n;
-    for (uint32_t i = 0; same && i < n; i++) same = g->guids.data[i] == m[i].guid;
-    if (same) return true;
+static uint64_t pack_cell(KlyIVec3 c) {
+    return ((uint64_t)(uint32_t)(c.x & 0x1fffff) << 42) | ((uint64_t)(uint32_t)(c.y & 0x1fffff) << 21) |
+           (uint64_t)(uint32_t)(c.z & 0x1fffff);
+}
+
+static int32_t unpack21(uint64_t v) {
+    int32_t x = (int32_t)(v & 0x1fffff);
+    return x & 0x100000 ? x - 0x200000 : x;
+}
+
+static KlyIVec3 unpack_cell(uint64_t p) {
+    return kly_iv3(unpack21((p >> 42) & 0x1fffff), unpack21((p >> 21) & 0x1fffff), unpack21(p & 0x1fffff));
+}
+
+/* The mover's cell: the one it had while within MOVER_MARGIN of it, else
+ * the one it is in. */
+static KlyIVec3 mover_cell(RtMovers *mv, KlyMap *next, uint64_t guid, KlyVec3 p) {
+    uint64_t had = kly_map_get_or(&mv->cells, guid, 0);
+    if (had) {
+        KlyIVec3 c = unpack_cell(had - 1);
+        if (p.x >= (float)c.x * MOVER_CELL - MOVER_MARGIN && p.x < (float)(c.x + 1) * MOVER_CELL + MOVER_MARGIN &&
+            p.y >= (float)c.y * MOVER_CELL - MOVER_MARGIN && p.y < (float)(c.y + 1) * MOVER_CELL + MOVER_MARGIN &&
+            p.z >= (float)c.z * MOVER_CELL - MOVER_MARGIN && p.z < (float)(c.z + 1) * MOVER_CELL + MOVER_MARGIN) {
+            kly_map_set(next, guid, had);
+            return c;
+        }
+    }
+    KlyIVec3 c = kly_iv3((int32_t)floorf(p.x / MOVER_CELL), (int32_t)floorf(p.y / MOVER_CELL), (int32_t)floorf(p.z / MOVER_CELL));
+    kly_map_set(next, guid, pack_cell(c) + 1);
+    return c;
+}
+
+/* The group's zone with `capacity` slots (each an instance of its own, at
+ * the identity; slot s cooked as GUID s + 1): cooked when there is none or
+ * the members outgrew it. */
+static bool group_cook(KlyRuntime *rt, RtMovers *mv, MoverGroup *g, uint32_t capacity) {
+    if (g->zone && g->inst.len >= capacity) return true;
     if (g->zone) rt_render_gpu_free(rt->render, g->zone);
     g->zone = NULL;
-    kly_vec_clear(&g->guids);
-    kly_vec_clear(&g->inst);
-    RtStaticInstance *inst = KLY_NEW_ARRAY(RtStaticInstance, n);
-    for (uint32_t i = 0; i < n; i++)
-        inst[i] = (RtStaticInstance){ m[i].model, m[i].mesh, kly_mat4_identity(), m[i].guid, m[i].material, true };
-    RtBatch *b = rt_render_cook(rt->render, inst, n);
+    RtStaticInstance *inst = KLY_NEW_ARRAY(RtStaticInstance, capacity);
+    for (uint32_t i = 0; i < capacity; i++)
+        inst[i] = (RtStaticInstance){ g->model, g->mesh, kly_mat4_identity(), (uint64_t)i + 1, g->material, true };
+    RtBatch *b = rt_render_cook(rt->render, inst, capacity);
     kly_free(inst);
     g->zone = b ? rt_render_upload(rt->render, b) : NULL;
     rt_render_batch_free(b);
     if (!g->zone) return false;
     mv->cooks++;
-    for (uint32_t i = 0; i < n; i++) {
+    while (g->slot_guid.len < capacity) kly_vec_push(&g->slot_guid, 0);
+    while (g->slot_new.len < capacity) kly_vec_push(&g->slot_new, true);
+    kly_vec_clear(&g->inst);
+    for (uint32_t i = 0; i < capacity; i++) {
         uint32_t at = UINT32_MAX;
-        rt_render_zone_instances_of(g->zone, m[i].guid, &at, 1);
-        kly_vec_push(&g->guids, m[i].guid);
+        rt_render_zone_instances_of(g->zone, (uint64_t)i + 1, &at, 1);
         kly_vec_push(&g->inst, at);
+        g->slot_new.data[i] = true; /* a new zone: no previous transforms */
+    }
+    return true;
+}
+
+/* Members leave the slots of GUIDs not in `m` (sorted), then the others take
+ * the lowest free slots, in GUID order; the zone grows (doubling) when they
+ * don't fit. slot_of[i] = member i's slot. */
+static bool group_seat(KlyRuntime *rt, RtMovers *mv, MoverGroup *g, const MoverNow *m, uint32_t n, uint32_t *slot_of) {
+    for (uint32_t s = 0; s < g->slot_new.len; s++) g->slot_new.data[s] = false;
+    for (uint32_t s = 0; s < g->slot_guid.len; s++) {
+        uint64_t guid = g->slot_guid.data[s];
+        if (!guid) continue;
+        bool here = false;
+        for (uint32_t i = 0; i < n && !here; i++) here = m[i].guid == guid;
+        if (!here) g->slot_guid.data[s] = 0; /* left */
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        slot_of[i] = UINT32_MAX;
+        for (uint32_t s = 0; s < g->slot_guid.len; s++)
+            if (g->slot_guid.data[s] == m[i].guid) slot_of[i] = s;
+    }
+    uint32_t capacity = KLY_MAX((uint32_t)g->inst.len, MOVER_MIN_SLOTS);
+    while (capacity < n) capacity *= 2;
+    if (!group_cook(rt, mv, g, capacity)) return false;
+    for (uint32_t i = 0; i < n; i++) {
+        if (slot_of[i] != UINT32_MAX) continue;
+        for (uint32_t s = 0; s < g->slot_guid.len; s++) {
+            if (g->slot_guid.data[s]) continue;
+            g->slot_guid.data[s] = m[i].guid;
+            g->slot_new.data[s] = true;
+            slot_of[i] = s;
+            break;
+        }
     }
     return true;
 }
@@ -194,18 +276,22 @@ void rt_movers_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
         }
     }
     if (mv->now.len > 1) qsort(mv->now.data, mv->now.len, sizeof(MoverNow), by_guid);
-    /* groups: members of one (zone, mesh, material), in GUID order */
+    /* cells (zone space), with hysteresis; movers gone this frame forget theirs */
+    KlyMap next = { 0 };
+    kly_vec_foreach(MoverNow, m, &mv->now) m->cell = mover_cell(mv, &next, m->guid, kly_v3(m->xf.m[12], m->xf.m[13], m->xf.m[14]));
+    kly_map_free(&mv->cells);
+    mv->cells = next;
+    /* groups: members of one (zone, mesh, material, cell), in GUID order */
     bool *done = KLY_NEW_ARRAY(bool, mv->now.len ? mv->now.len : 1);
     MoverNow *members = KLY_NEW_ARRAY(MoverNow, mv->now.len ? mv->now.len : 1);
+    uint32_t *slot_of = KLY_NEW_ARRAY(uint32_t, mv->now.len ? mv->now.len : 1);
     for (uint32_t i = 0; i < mv->now.len; i++) {
         if (done[i]) continue;
         uint32_t n = 0;
+        MoverGroup probe = { .world = mv->now.data[i].rw->world, .anchor = mv->now.data[i].ref.anchor, .cell = mv->now.data[i].cell,
+                             .model = mv->now.data[i].model, .mesh = mv->now.data[i].mesh, .material = mv->now.data[i].material };
         for (uint32_t k = i; k < mv->now.len; k++) {
-            if (done[k]) continue;
-            MoverGroup probe = { .world = mv->now.data[i].rw->world, .anchor = mv->now.data[i].ref.anchor,
-                                 .model = mv->now.data[i].model, .mesh = mv->now.data[i].mesh,
-                                 .material = mv->now.data[i].material };
-            if (!same_group(&probe, &mv->now.data[k])) continue;
+            if (done[k] || !same_group(&probe, &mv->now.data[k])) continue;
             done[k] = true;
             members[n++] = mv->now.data[k];
         }
@@ -213,29 +299,31 @@ void rt_movers_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
         kly_vec_foreach(MoverGroup, c, &mv->groups) if (!c->seen && same_group(c, &members[0])) g = c;
         if (!g) {
             g = kly_vec_push_zero(&mv->groups);
-            g->world = members[0].rw->world;
-            g->anchor = members[0].ref.anchor;
-            g->model = members[0].model, g->mesh = members[0].mesh, g->material = members[0].material;
+            *g = probe;
         }
         g->seen = true;
-        if (!group_cook(rt, mv, g, members, n)) continue;
+        if (!group_seat(rt, mv, g, members, n, slot_of)) continue;
         bool any = false;
         for (uint32_t k = 0; k < n; k++) {
             const MoverNow *m = &members[k];
-            uint32_t at = g->inst.data[k];
+            uint32_t s = slot_of[k], at = s < g->inst.len ? g->inst.data[s] : UINT32_MAX;
             if (at == UINT32_MAX) continue;
             KlyPortalGhostView gv;
             bool ghosting = m->visible && rt->portals && kly_portal_ghost_view(rt->portals, m->e, &gv);
             /* hidden, or drawn from its own zone while through a portal */
             rt_render_zone_set_instance(g->zone, at, m->xf, !m->visible || ghosting);
+            if (g->slot_new.data[s]) rt_render_zone_cut_motion(g->zone, at); /* a new member: no motion from the slot's last */
             if (ghosting) push_ghost(rt, mv, m, &gv, out);
             if (m->visible) mv->drawn++;
             any |= m->visible && !ghosting;
         }
+        for (uint32_t s = 0; s < g->slot_guid.len; s++) /* free slots draw nothing */
+            if (!g->slot_guid.data[s] && g->inst.data[s] != UINT32_MAX) rt_render_zone_hide(g->zone, g->inst.data[s]);
         if (any) kly_vec_push(out, ((RtDrawZone){ g->world, g->zone, g->anchor, 0.0f, false }));
     }
     kly_free(done);
     kly_free(members);
+    kly_free(slot_of);
     uint32_t n = 0;
     for (uint32_t i = 0; i < mv->list.len; i++) {
         if (mv->list.data[i].seen) mv->list.data[n++] = mv->list.data[i];
@@ -271,6 +359,7 @@ void rt_movers_destroy(KlyRuntime *rt) {
     kly_vec_free(&rt->movers->list);
     kly_vec_free(&rt->movers->groups);
     kly_vec_free(&rt->movers->now);
+    kly_map_free(&rt->movers->cells);
     kly_query_free(rt->ecs, rt->movers->q);
     kly_free(rt->movers);
     rt->movers = NULL;

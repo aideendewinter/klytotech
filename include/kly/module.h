@@ -309,6 +309,37 @@ void kly_module_argv_free(KlyArgv *argv);
  * *exit_code is its exit status (-1 if it died from a signal). */
 bool kly_module_run_process(const char *const *argv, KlyStrBuf *output, int *exit_code);
 
+/* ---- .blend files, through Blender ------------------------------------
+ * The engine doesn't parse .blend files (their struct dump changes with
+ * every Blender release, and only Blender evaluates what they hold). A
+ * .blend under assets/ is exported by Blender run headless with
+ * tools/blender/blend_export.py into <file>.blend.export/ beside it: a
+ * .glb of its meshes and armatures and one .kanim per action, which the
+ * asset database and the animation library then import like any source.
+ * A stamp there (size, mtime, content hash, the script's hash) skips files
+ * exported before. The runtime (KlyRuntimeDesc.cook_assets) and the editor
+ * run this before cooking. Blender: KlyBlendExport.blender, $KLY_BLENDER,
+ * else "blender" on PATH; the script: .script, $KLY_BLENDER_SCRIPT, else
+ * tools/blender/blend_export.py under the project or the working directory
+ * (or up to three levels above it). */
+typedef struct KlyBlendExport {
+    const char *blender;
+    const char *script;
+} KlyBlendExport;
+typedef enum KlyBlendResult {
+    KLY_BLEND_EXPORTED,
+    KLY_BLEND_UP_TO_DATE,
+    KLY_BLEND_NO_BLENDER, /* Blender can't be started: nothing is imported from the file */
+    KLY_BLEND_FAILED,     /* Blender or the script failed (or no script): reason in log */
+} KlyBlendResult;
+/* One file into out_dir (log: why it failed). opt may be NULL. */
+KlyBlendResult kly_module_export_blend(const char *blend_path, const char *out_dir, const KlyBlendExport *opt,
+                                       const char *project_dir, KlyStrBuf *log);
+/* Every changed .blend under <project>/assets; failures are logged (one
+ * error per file: a missing Blender says how to get one). Returns the
+ * files exported; *failed (may be NULL) the ones that couldn't be. */
+uint32_t kly_module_export_blends(const char *project_dir, const KlyBlendExport *opt, uint32_t *failed);
+
 /* ======================================================================
  * Host side: file watcher
  * ====================================================================== */

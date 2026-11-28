@@ -58,24 +58,31 @@ typedef struct KlyTerrainLighting {
  * Layers blend surfaces, not lit results: each material layer's surface
  * (base colour, normal, metallic, roughness, occlusion, emission, from the
  * material contract) is weighted by the layer's share of the splat weights
- * and added into four surface targets (KLY_TERRAIN_SURFACE_FORMAT, the
- * view's size), the terrain's own layers add theirs (a rough dielectric
- * with the geometric normal), and the blend is lit once with the
- * renderer's lighting (lighting.slang lit_color, what mesh materials end
- * in). A layer whose pipeline is 0 (shader not available yet) keeps its
- * colour (the fallback). Vertex offsets: a material with one
- * (offset_pipeline) moves the terrain's vertices by its offset weighted by
- * the layer's share at each vertex, in every pass (depth, shadows, lit)
- * of the frame, from the first call of the frame that lists it (the
- * runtime lists the materials in every hook stage). Foliage drawn here
- * doesn't follow the GPU offsets; the static part of them (CPU, kly/terrain.h)
- * is in the heights foliage is scattered at. Toon and unlit materials blend as metallic-roughness
- * (unlit: their colour as emission). */
+ * and added into five surface targets (four KLY_TERRAIN_SURFACE_FORMAT and
+ * the toon share, KLY_TERRAIN_SURFACE_SHARE_FORMAT; the view's size), the
+ * terrain's own layers add theirs (a rough dielectric with the geometric
+ * normal), and the blend is lit once with the renderer's lighting
+ * (lighting.slang lit_color, what mesh materials end in), twice where
+ * toon and smooth layers meet (each shading, mixed by the toon share). A layer whose pipeline is 0 (shader not available yet) keeps its
+ * colour (the fallback). Vertex offsets: the static part of a layer's
+ * offset that the terrain's offsets hold (kly_terrain_set_offsets,
+ * evaluated on the CPU) is in the tile vertices themselves, heights and
+ * normals: the drawn surface is the one physics collides with, foliage
+ * stands on and HLODs are made of. What the GPU adds on top (offset_pipeline,
+ * weighted by the layer's share at each vertex, in every pass of the frame
+ * from the first call that lists it: the runtime lists the materials in
+ * every hook stage) is the rest: the animated part (time, camera, view;
+ * animated_offset), evaluated on the static surface, or the whole offset
+ * of a layer the terrain's offsets don't hold (a static part only the GPU
+ * can evaluate, or offsets not set). Toon and unlit materials blend as
+ * metallic-roughness (unlit: their colour as emission). */
 #define KLY_TERRAIN_SURFACE_FORMAT KLY_FORMAT_RGBA16_FLOAT
+#define KLY_TERRAIN_SURFACE_SHARE_FORMAT KLY_FORMAT_R16_FLOAT /* the fifth target: toon layers' share */
 typedef struct KlyTerrainLayerMaterial {
     uint32_t layer;           /* splat layer, < KLY_TERRAIN_MAX_LAYERS */
     KlyPipeline pipeline;     /* the material's terrain-layer pipeline; 0 = draw the layer's colour */
     KlyPipeline offset_pipeline; /* its vertex offset (kly_renderer_terrain_offset_pipeline); 0 = none */
+    bool animated_offset;     /* the offset has an animated part (KLY_MATERIAL_SHADER_ANIMATED_OFFSET) */
     uint32_t materials;       /* bindless material table (the renderer's GPU layout) */
     uint32_t material;        /* index in it */
     uint32_t sampler;         /* material sampler (kly_renderer_draw_sampler) */

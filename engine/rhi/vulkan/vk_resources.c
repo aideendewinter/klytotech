@@ -351,6 +351,15 @@ bool kly_rhi_format_supported(KlyRhi *rhi, KlyFormat format, uint32_t usage) {
     return have != 0 && (have & need) == need;
 }
 
+bool kly_rhi_format_blits(KlyRhi *rhi, KlyFormat format, bool as_dst) {
+    VkFormat vf = vk_format(format);
+    if (vf == VK_FORMAT_UNDEFINED) return false;
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(rhi->phys, vf, &fp);
+    VkFormatFeatureFlags need = as_dst ? VK_FORMAT_FEATURE_BLIT_DST_BIT : VK_FORMAT_FEATURE_BLIT_SRC_BIT;
+    return (fp.optimalTilingFeatures & need) == need;
+}
+
 static bool texture_desc_valid(const KlyTextureDesc *d) {
     if (!d || d->width == 0 || d->height == 0 || vk_format(d->format) == VK_FORMAT_UNDEFINED) return false;
     if ((d->mip_levels ? d->mip_levels : 1) > VK_MAX_MIPS) return false;

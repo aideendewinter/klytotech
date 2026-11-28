@@ -35,6 +35,7 @@
 #include "kly/fs.h"
 #include "kly/job.h"
 #include "kly/log.h"
+#include "kly/module.h"
 #include "kly/runtime.h"
 #include "kly/world.h"
 
@@ -86,6 +87,7 @@ EdAssets *ed_asset_db_open(KlyEditor *ed) {
     kly_path_join(&shaders, ed->root, "shaders/compiled");
     kly_shader_graph_set_shipped_dir(kly_sb_cstr(&shaders)); /* committed with the project */
     kly_sb_free(&shaders);
+    kly_module_export_blends(ed->root, NULL, NULL); /* .blend files through Blender, before the scan */
     a->db = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = ed->root, .jobs = a->jobs });
     if (a->db) {
         while (kly_assets_next_event(a->db, &(KlyAssetEvent){ 0 })) {
@@ -167,6 +169,7 @@ void ed_asset_db_update(KlyEditor *ed) {
     if (!a || !a->db) return;
     if (ed->frame_index - a->last_poll >= ED_ASSET_POLL_FRAMES || !a->last_poll) {
         a->last_poll = ed->frame_index ? ed->frame_index : 1;
+        kly_module_export_blends(ed->root, NULL, NULL); /* a saved .blend: its export changes, the poll sees it */
         kly_assets_poll(a->db);
     } else {
         kly_assets_update(a->db); /* collect finished cooks */

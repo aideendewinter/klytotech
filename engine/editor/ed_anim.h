@@ -268,6 +268,7 @@ typedef struct EdCameraState {
     bool show_gizmos;
     uint32_t drawn;        /* camera gizmos drawn last frame (tests) */
     uint32_t deoccluders, deo_probes, group_boxes; /* deoccluder gizmos, their probes, group bounds (last frame) */
+    uint32_t deo_blocked, deo_probes_clear; /* of those: targets occluded now, probes the strategy could take */
     KlyVec3 saved_pos;     /* the free camera to return to */
     float saved_yaw, saved_pitch, saved_fov;
     bool saved;
@@ -506,6 +507,12 @@ void ed_anim_rig_panel(KlyEditor *ed, void *user);
 bool ed_anim_rig_save(EdAnim *a);
 void ed_anim_rig_free(EdAnim *a);
 bool ed_anim_rig_edit(KlyEditor *ed, const char *label, bool (*fn)(KlyRigSetup *s, void *user), void *user);
+/* The panel's entity picker for external target `index` (slots added up to
+ * it): names it by the entity's GUID ("@0x.."; 0 clears it), one undo
+ * step. False when the entity has no GUID. And the entity a target's name
+ * names in the scene (GUID or descendant path of the rig). */
+bool ed_anim_rig_pick_target(KlyEditor *ed, uint32_t index, KlyEntity e);
+KlyEntity ed_anim_rig_target_entity(KlyEditor *ed, uint32_t index);
 
 /* Cameras (ed_anim_camera.c): gizmos for virtual cameras, look-through. */
 void ed_anim_camera_overlay(KlyEditor *ed, void *draw_list);

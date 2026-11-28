@@ -1,5 +1,6 @@
 /* Runtime: generated zones, empty cells (implicit zones) and settings. */
 #include "runtime_fixtures.h"
+#include "kly/anim.h"
 
 /* ---- generated zones ---- */
 
@@ -191,6 +192,50 @@ KLY_TEST(runtime_zone_reload_keeps_an_entity_that_walked_out) {
     KLY_EXPECT_EQ_U64(kly_entity_guid(ecs, zone_of(rt, c2)), rf_zone(1)); /* the live one */
     KLY_EXPECT_EQ_INT(live_with_guid(rt, rf_crate_guid(0)), 1);
     kly_runtime_destroy(rt);
+}
+
+/* A static mesh hidden when its zone unloads stays out of the zone's HLODs
+ * (they bake from its file, where nothing says it is hidden): the runtime
+ * keeps it per zone, and the save carries it to a fresh runtime. Showing
+ * it again and unloading drops it. */
+KLY_TEST(runtime_keeps_hidden_static_meshes_out_of_unloaded_zones_hlods) {
+    char root[512];
+    KlyRuntime *rt = line_rt("hidden-hlod", root, sizeof root, 2);
+    KLY_REQUIRE(rt != NULL);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity p = kly_runtime_new_game(rt);
+    KLY_REQUIRE(p);
+    kly_get_mut(ecs, p, KlyPlayer)->speed = 64.0f;
+    KlyEntity floor0 = rf_by_guid(rt, rf_floor_guid(0));
+    KLY_REQUIRE(floor0 != 0);
+    kly_set(ecs, floor0, KlyStaticMesh, { .asset = 0x4b1du, .mesh = 0 });
+    kly_set(ecs, floor0, KlyVisibility, { .visible = false });
+    kly_runtime_run_ticks(rt, 2);
+    KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).hlod_hidden_statics, 0); /* zone 0 is loaded: its entity says so */
+    walk_to_zone(rt, 2); /* zone 0 drops out */
+    KLY_REQUIRE(!zone_instantiated(rt, 0));
+    KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).hlod_hidden_statics, 1);
+    KlyBinWriter w = { 0 };
+    kly_runtime_save_mem(rt, &w);
+    /* back in zone 0, shown again, gone again: nothing left out */
+    walk_to_zone(rt, 0);
+    KLY_REQUIRE(zone_instantiated(rt, 0));
+    KlyEntity f = rf_by_guid(rt, rf_floor_guid(0));
+    KLY_REQUIRE(f != 0);
+    kly_set(ecs, f, KlyStaticMesh, { .asset = 0x4b1du, .mesh = 0 });
+    kly_set(ecs, f, KlyVisibility, { .visible = true });
+    walk_to_zone(rt, 2);
+    KLY_REQUIRE(!zone_instantiated(rt, 0));
+    KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt).hlod_hidden_statics, 0);
+    kly_runtime_destroy(rt); /* one runtime at a time (physics) */
+    char root2[512];
+    KlyRuntime *rt2 = line_rt("hidden-hlod-load", root2, sizeof root2, 2);
+    KLY_REQUIRE(rt2 != NULL);
+    KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt2).hlod_hidden_statics, 0);
+    KLY_REQUIRE(kly_runtime_load_mem(rt2, w.bytes.data, w.bytes.len, NULL));
+    KLY_EXPECT_EQ_INT(kly_runtime_render_stats(rt2).hlod_hidden_statics, 1); /* the far zone still leaves it out */
+    kly_runtime_destroy(rt2);
+    kly_bin_free(&w);
 }
 
 /* A dynamic entity heading into a zone that is not resident stays with the

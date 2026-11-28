@@ -162,14 +162,74 @@ void rt_shaders_destroy(KlyRuntime *rt) {
 }
 
 /* ---- terrain layers' static vertex offsets ----
- * Physics, foliage and HLOD bakes see the static part of the layer
- * materials' vertex offsets (kly/terrain.h). They are read once, from the
- * cooked graphs and materials, before any zone loads or physics attaches,
- * so heightfield bodies never depend on when a cook or a compile finished;
- * a hot reload changes what is drawn, not the simulation's terrain. */
+ * Physics, foliage, HLOD bakes and the drawn terrain see the static part
+ * of the layer materials' vertex offsets (kly/terrain.h). They are read
+ * from the cooked graphs and materials before any zone loads or physics
+ * attaches, so heightfield bodies never depend on when a cook or a
+ * compile finished. A hot reload (a layer's graph or .kmat recooked,
+ * kly_runtime_poll_assets) reads them again at the frame boundary and
+ * applies new ones at the start of the next tick, before anything of that
+ * tick runs: every tick simulates with one set of offsets, bodies are
+ * rebuilt in column order (kly_terrain_set_offsets), stored foliage keeps
+ * its height above the surface, and the HLOD nodes of the zones over
+ * resident tiles rebake. Which tick that is depends on when the cook
+ * finished, like any hot reload: an edit, not part of a recorded
+ * session. */
 void rt_terrain_offsets_setup(KlyRuntime *rt, RtWorld *rw) {
     if (!rt->assets || !rw->terrain) return;
     KlyTerrainOffsets *o = kly_shader_graph_terrain_offsets_cooked(kly_terrain_settings(rw->terrain), rt->assets);
     kly_terrain_set_offsets(rw->terrain, o);
     kly_terrain_offsets_release(o);
+}
+
+void rt_terrain_offsets_reload(KlyRuntime *rt) {
+    if (!rt->assets) return;
+    kly_vec_foreach(RtWorld *, rwp, &rt->worlds) {
+        RtWorld *rw = *rwp;
+        if (!rw->terrain) continue;
+        KlyTerrainOffsets *o = kly_shader_graph_terrain_offsets_cooked(kly_terrain_settings(rw->terrain), rt->assets);
+        uint64_t have = rw->offsets_pending ? kly_terrain_offsets_key(rw->offsets_next)
+                                            : kly_terrain_offsets_key(kly_terrain_offsets(rw->terrain));
+        if (kly_terrain_offsets_key(o) == have) {
+            kly_terrain_offsets_release(o);
+            continue;
+        }
+        kly_terrain_offsets_release(rw->offsets_next);
+        rw->offsets_next = o;
+        rw->offsets_pending = true;
+    }
+}
+
+/* The zones over the terrain's resident tiles: their level-0 HLODs (and
+ * parents) hold its surface. */
+static void terrain_hlods_stale(KlyRuntime *rt, RtWorld *rw) {
+    if (!rt->stream) return;
+    uint32_t nt = kly_terrain_tile_count(rw->terrain);
+    KlyTerrainColumn *cols = KLY_NEW_ARRAY(KlyTerrainColumn, nt ? nt : 1);
+    kly_terrain_columns(rw->terrain, cols, nt);
+    for (uint32_t i = 0, n = kly_world_zone_count(rw->world); i < n; ++i) {
+        KlyZoneKey k = kly_world_zone_at(rw->world, i);
+        uint32_t nc;
+        const KlyIVec3 *cells = kly_world_zone_cells(rw->world, k, &nc);
+        bool over = false;
+        for (uint32_t j = 0; j < nc && !over; ++j)
+            for (uint32_t c = 0; c < nt && !over; ++c) over = cells[j].x == cols[c].x && cells[j].z == cols[c].z;
+        if (over) kly_stream_zone_changed(rt->stream, rw->world, k);
+    }
+    kly_free(cols);
+}
+
+void rt_terrain_offsets_apply(KlyRuntime *rt) {
+    kly_vec_foreach(RtWorld *, rwp, &rt->worlds) {
+        RtWorld *rw = *rwp;
+        if (!rw->offsets_pending) continue;
+        rw->offsets_pending = false;
+        if (rw->terrain) {
+            kly_terrain_set_offsets(rw->terrain, rw->offsets_next);
+            terrain_hlods_stale(rt, rw);
+            kly_log_info("runtime: terrain layer materials' static offsets reloaded (tick %llu)", (unsigned long long)rt->tick);
+        }
+        kly_terrain_offsets_release(rw->offsets_next);
+        rw->offsets_next = NULL;
+    }
 }

@@ -456,6 +456,12 @@ int ed_scene_gpu_material_preview(EdSceneGpu *s, KlyRenderGraph *g, uint64_t key
  * on the material preview's mesh (shape and model as for
  * ed_scene_gpu_material_preview, seen like it); slot keeps a zone per
  * preview target. */
+/* The open shader graph's latest generation (its static offset program
+ * among the rest) and its key (asset GUID); NULL without one. */
+const KlyMaterialShaderData *ed_shader_live_data(KlyEditor *ed, uint64_t *graph);
+/* The open shader graph changed: terrains take its static offsets again. */
+void ed_terrain_shader_changed(KlyEditor *ed);
+
 typedef struct EdNodePreviewMesh {
     bool on;
     uint32_t shape;

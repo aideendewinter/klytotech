@@ -53,7 +53,7 @@ struct RtAnim {
     KlyQuery *q_skinned;
     KlyQuery *q_static_vis;  /* KlyVisibility + KlyStaticMesh */
     KlyMap hidden_static;    /* guid -> zone key: batched instances hidden last frame */
-    KlyMap warned_merged;    /* guid -> 1: hidden but merged, its zone recook asked for */
+    KlyMap warned_merged;    /* guid -> 1: hidden while merged, added to the cook targets */
     /* Activation targets for zone cooks (any thread, under act_lock): GUIDs
      * activation tracks bind (or that were hidden while merged, then kept
      * hideable by later cooks), and per timeline the roles its activation
@@ -68,6 +68,7 @@ struct RtAnim {
     uint32_t n_skinned, n_own_shadow, n_own_headless, n_own_tris; /* last frame */
     uint32_t n_own_hanging, n_own_hanging_shown;                 /* last frame */
     uint32_t n_static_hidden_drawn; /* hidden static meshes whose instances were found (last frame) */
+    uint32_t n_static_hidden_merged; /* and those hidden in merged geometry */
 };
 
 void rt_anim_render_stats(const KlyRuntime *rt, KlyRuntimeRenderStats *out) {
@@ -80,7 +81,7 @@ void rt_anim_render_stats(const KlyRuntime *rt, KlyRuntimeRenderStats *out) {
     out->own_headless_hanging_shown = rt->anim->n_own_hanging_shown;
     out->static_hidden = rt->anim->hidden_static.count;
     out->static_hidden_instanced = rt->anim->n_static_hidden_drawn;
-    rt_zone_recook_stats(rt, &out->static_recooks, &out->static_recooks_pending);
+    out->static_hidden_merged = rt->anim->n_static_hidden_merged;
 }
 
 /* ---- activation targets (zone cooks keep them hideable) ---- */
@@ -646,27 +647,35 @@ static KlySkinInstance *make_instance(KlyRuntime *rt, RtAnim *a, KlySkinGpu *g, 
     return inst;
 }
 
-/* Hides or shows an entity's instances in its zone's batch; how many it has. */
-static uint32_t static_set_hidden(KlyRuntime *rt, uint64_t zone_key, uint64_t guid, bool hidden) {
+/* Hides or shows an entity's static mesh in its zone's batch: its
+ * instances, or where it was merged into the zone's geometry, its vertex
+ * ranges (kly_renderer_zone_set_entity_hidden). How many instances it has
+ * (*merged: whether merged ranges were found instead); UINT32_MAX when the
+ * zone isn't drawn yet. */
+static uint32_t static_set_hidden(KlyRuntime *rt, uint64_t zone_key, uint64_t guid, bool hidden, bool *merged) {
     uint64_t gz;
+    *merged = false;
     if (!kly_map_get(&rt->render_zones, zone_key, &gz)) return UINT32_MAX; /* not drawn (yet) */
     KlyRenderZone *z = (KlyRenderZone *)(uintptr_t)gz;
     uint32_t idx[16];
     uint32_t n = kly_renderer_zone_instances_of(z, guid, idx, 16);
     for (uint32_t k = 0; k < n && k < 16; ++k) kly_renderer_zone_set_instance_hidden(z, idx[k], hidden);
+    *merged = kly_renderer_zone_set_entity_hidden(z, guid, hidden) != 0;
     return n;
 }
 
 /* Static meshes batched into their zone honour KlyVisibility (timeline
- * activation tracks) through per-instance visibility. Zone cooks give an
+ * activation tracks) from the frame they are hidden. Zone cooks give an
  * instance of its own to every entity that may be hidden: an authored
  * KlyVisibility, an activation track's fixed GUID, a role bound to an
  * activation track by a director in the zone, a director whose timeline
- * activates its own entity (runtime_loader.c). Anything else hidden while
- * merged into the zone's geometry (a director in another zone, a binding
- * made at run time, game code) has its GUID added to the cook targets and
- * its zone recooked in the background; the new batch replaces the old once
- * it is on the GPU, and the entity stays visible until then. */
+ * activates its own entity (runtime_loader.c); those hide through
+ * per-instance visibility. Anything else (a director in another zone, a
+ * binding made at run time, game code) is merged into the zone's
+ * geometry: its vertex ranges are collapsed on the GPU in place
+ * (kly_renderer_zone_set_entity_hidden) and restored byte for byte when
+ * shown, and its GUID joins the cook targets, so the zone's next cook
+ * (when it loads again) gives it an instance of its own. */
 static void static_visibility(KlyRuntime *rt, RtAnim *a) {
     KlyMap now = { 0 };
     KlyIter it = kly_query_iter(rt->ecs, a->q_static_vis);
@@ -683,21 +692,20 @@ static void static_visibility(KlyRuntime *rt, RtAnim *a) {
     }
     for (uint32_t i = 0; i < a->hidden_static.count; ++i) {
         uint64_t zone;
+        bool merged;
         if (!kly_map_get(&now, a->hidden_static.keys[i], &zone) || zone != a->hidden_static.values[i])
-            static_set_hidden(rt, a->hidden_static.values[i], a->hidden_static.keys[i], false);
+            static_set_hidden(rt, a->hidden_static.values[i], a->hidden_static.keys[i], false, &merged);
     }
-    a->n_static_hidden_drawn = 0;
+    a->n_static_hidden_drawn = a->n_static_hidden_merged = 0;
     for (uint32_t i = 0; i < now.count; ++i) {
-        uint32_t n = static_set_hidden(rt, now.values[i], now.keys[i], true);
+        bool merged;
+        uint32_t n = static_set_hidden(rt, now.values[i], now.keys[i], true, &merged);
         a->n_static_hidden_drawn += n != 0 && n != UINT32_MAX;
-        if (n == 0 && kly_map_set(&a->warned_merged, now.keys[i], 1)) {
+        a->n_static_hidden_merged += merged;
+        if (merged && kly_map_set(&a->warned_merged, now.keys[i], 1)) {
             kly_mutex_lock(&a->act_lock);
-            kly_map_set(&a->act_guids, now.keys[i], 1);
+            kly_map_set(&a->act_guids, now.keys[i], 1); /* hideable by instance from its zone's next cook */
             kly_mutex_unlock(&a->act_lock);
-            if (rt_zone_recook(rt, now.values[i]))
-                kly_log_info("runtime: entity %016llx is hidden but its static mesh was merged into the zone batch; "
-                             "recooking the zone with an instance of its own",
-                             (unsigned long long)now.keys[i]);
         }
     }
     kly_map_free(&a->hidden_static);

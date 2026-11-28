@@ -5,6 +5,7 @@
 #include "kly_test.h"
 #include "kly/anim.h"
 #include "kly/log.h"
+#include "kly/mem.h"
 #include "kly/thread.h"
 
 #include <math.h>
@@ -531,5 +532,169 @@ KLY_TEST(anim_ecs_driver_cycle_cut_keeps_outside_dependencies) {
     const KlyEntity *cut = kly_anim_driver_cycles(w.anim, &nc);
     KLY_REQUIRE(nc == 1);
     KLY_EXPECT(cut[0] == x);
+    world_free(&w);
+}
+
+/* ---- per-field dependencies, writes in the level's jobs ---- */
+
+/* A bone-less rig on its own entity whose driver writes its lamp's
+ * `write` from `read` of another entity (by GUID), plus one. */
+static KlyEntity field_link(World *w, uint64_t guid, uint64_t setup_id, uint64_t src, const char *read, const char *write) {
+    KlyRigSetup st;
+    kly_rig_setup_init(&st);
+    KlyDriver d;
+    kly_driver_init(&d, write, 0, "src + 1");
+    char path[64];
+    snprintf(path, sizeof path, "@0x%llx:%s", (unsigned long long)src, read);
+    kly_driver_add_var(&d, "src", KLY_DVAR_SINGLE, path, NULL, 0, 0);
+    KLY_CHECK(kly_driver_compile(&d, NULL));
+    kly_vec_push(&st.drivers, d);
+    kly_anim_library_add_setup(w->lib, setup_id, &st);
+    KlyEntity e = kly_entity_new(w->ecs);
+    kly_entity_set_guid(w->ecs, e, guid);
+    kly_set(w->ecs, e, KlyAnimRig, { 0, setup_id });
+    kly_set(w->ecs, e, TestLamp, { { 0, 0, 0 }, 0.0f, 7 });
+    return e;
+}
+
+/* A rig writing one field of a component orders only the readers of that
+ * field: a reader of another field of the same component runs in the same
+ * level, and two rigs that each write a field the other doesn't read form
+ * no cycle. */
+KLY_TEST(anim_ecs_driver_dependencies_are_per_field) {
+    World w;
+    world_init(&w, 0);
+    KlyEntity s = kly_entity_new(w.ecs);
+    kly_entity_set_guid(w.ecs, s, 0x6000);
+    kly_set(w.ecs, s, TestLamp, { { 0, 0, 0 }, 1.0f, 3 });
+    KlyEntity a = field_link(&w, 0x6001, 0x7301, 0x6000, "TestLamp.intensity", "TestLamp.intensity");
+    KlyEntity b = field_link(&w, 0x6002, 0x7302, 0x6001, "TestLamp.mode", "TestLamp.intensity");
+    kly_anim_tick(w.anim, 1.0f / 60.0f);
+    KLY_EXPECT_EQ_INT(kly_anim_driver_levels(w.anim), 1); /* b reads a's mode, a writes its intensity */
+    KLY_EXPECT_NEAR(lamp(&w, a), 2.0f, 0);
+    KLY_EXPECT_NEAR(lamp(&w, b), 8.0f, 0);
+    KlyEntity c = field_link(&w, 0x6003, 0x7303, 0x6001, "TestLamp.intensity", "TestLamp.intensity");
+    kly_anim_tick(w.anim, 1.0f / 60.0f);
+    KLY_EXPECT_EQ_INT(kly_anim_driver_levels(w.anim), 2); /* c reads what a writes */
+    KLY_EXPECT_NEAR(lamp(&w, c), 3.0f, 0);
+    /* x writes its intensity from y's mode, y its intensity from x's mode:
+     * the same components both ways, but no field read is written */
+    KlyEntity x = field_link(&w, 0x6011, 0x7311, 0x6012, "TestLamp.mode", "TestLamp.intensity");
+    KlyEntity y = field_link(&w, 0x6012, 0x7312, 0x6011, "TestLamp.mode", "TestLamp.intensity");
+    kly_anim_tick(w.anim, 1.0f / 60.0f);
+    uint32_t nc = 9;
+    kly_anim_driver_cycles(w.anim, &nc);
+    KLY_EXPECT_EQ_INT(nc, 0);
+    KLY_EXPECT_EQ_INT(kly_anim_driver_levels(w.anim), 2);
+    KLY_EXPECT_NEAR(lamp(&w, x), 8.0f, 0);
+    KLY_EXPECT_NEAR(lamp(&w, y), 8.0f, 0);
+    world_free(&w);
+}
+
+/* Rigs of one level write the ECS in their jobs; the ones whose writes
+ * overlap (a parent's "Lamp:loc" channel and the root motion of the child
+ * it names) or that add a component (KlyVisibility on the first tick)
+ * write on the main thread in entity order. On 0, 1 and 4 workers: the
+ * same transforms, events and hashes as a sequential pass. */
+static void level_write_run(uint32_t workers, uint64_t *hashes, KlyTransform *xf, uint32_t ticks) {
+    World w;
+    world_init(&w, workers);
+    enum { N = 20 };
+    KlyEntity kids[N];
+    for (uint32_t i = 0; i < N; i++) {
+        /* made before its parent, so it is the parent's lowest "Lamp" */
+        kids[i] = spawn(&w, 100 + i, true);
+        KlyEntity parent = spawn(&w, i, i % 3 == 0);
+        kly_entity_set_name(w.ecs, kids[i], "Lamp");
+        kly_add_id(w.ecs, kids[i], kly_pair(ChildOf__kly_type, parent));
+    }
+    for (uint32_t t = 0; t < ticks; t++) {
+        kly_anim_tick(w.anim, 1.0f / 60.0f);
+        uint32_t n = 0;
+        const KlyAnimEvent *ev = kly_anim_events(w.anim, &n);
+        uint64_t h = kly_anim_state_hash(w.anim);
+        for (uint32_t k = 0; k < n; k++) h = (h ^ ev[k].entity ^ (uint64_t)ev[k].value) * 1099511628211ull;
+        for (uint32_t i = 0; i < N; i++) {
+            const KlyTransform *kt = kly_get(w.ecs, kids[i], KlyTransform);
+            h = kly_hash_bytes(kt, sizeof *kt, h);
+            const KlyVisibility *v = kly_get(w.ecs, kids[i], KlyVisibility);
+            h = h * 31 + (v ? 1 + v->visible : 0);
+        }
+        hashes[t] = h;
+    }
+    for (uint32_t i = 0; i < N; i++) xf[i] = *kly_get(w.ecs, kids[i], KlyTransform);
+    world_free(&w);
+}
+
+KLY_TEST(anim_ecs_level_writes_match_a_sequential_pass) {
+    enum { TICKS = 40 };
+    uint64_t h0[TICKS], h1[TICKS], h4[TICKS];
+    KlyTransform x0[20], x1[20], x4[20];
+    level_write_run(0, h0, x0, TICKS);
+    level_write_run(1, h1, x1, TICKS);
+    level_write_run(4, h4, x4, TICKS);
+    for (int t = 0; t < TICKS; t++) {
+        KLY_EXPECT_EQ_U64(h0[t], h1[t]);
+        KLY_EXPECT_EQ_U64(h0[t], h4[t]);
+    }
+    KLY_EXPECT(memcmp(x0, x1, sizeof x0) == 0);
+    KLY_EXPECT(memcmp(x0, x4, sizeof x0) == 0);
+    /* the parent (later in entity order) has the last word on the kid's x:
+     * its channel's 0..2, not the kid's spawn position */
+    for (int i = 0; i < 20; i++) KLY_EXPECT(x0[i].pos.x >= 0.0f && x0[i].pos.x <= 2.0f);
+}
+
+/* A named external target follows its entity: b2 copies the location of
+ * target 0, named "@<guid>" of another entity, in the rig's model space
+ * (the rig entity sits at x = 2), every tick; kly_rig_setup_inputs (the editor's
+ * preview) resolves it the same way; an unnamed target keeps what
+ * kly_anim_set_target gave it. */
+KLY_TEST(anim_ecs_named_external_targets_follow_entities) {
+    World w;
+    world_init(&w, 0);
+    KlyRigSetup st;
+    kly_rig_setup_init(&st);
+    KlyConstraint cl = kly_constraint(KLY_CON_COPY_LOCATION, 2);
+    cl.target = (KlyConTarget){ -1, 0, 0, { 0, 0, 0 }, true };
+    kly_vec_push(&st.constraints, cl);
+    KlyConstraint c2 = kly_constraint(KLY_CON_COPY_LOCATION, 3);
+    c2.target = (KlyConTarget){ -1, 1, 0, { 0, 0, 0 }, true };
+    kly_vec_push(&st.constraints, c2);
+    kly_vec_push(&st.targets, kly_strdup("@0x7777"));
+    kly_vec_push(&st.targets, kly_strdup(""));
+    kly_anim_library_add_setup(w.lib, 0x5e8, &st);
+    KlyEntity e = spawn(&w, 0, false);
+    kly_set(w.ecs, e, KlyTransform, { { 2, 0, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } });
+    kly_get_mut(w.ecs, e, KlyAnimRig)->setup = 0x5e8;
+    KlyEntity t = kly_entity_new(w.ecs);
+    kly_entity_set_guid(w.ecs, t, 0x7777);
+    kly_set(w.ecs, t, KlyTransform, { { 5, 1, -3 }, { 0, 0, 0, 1 }, { 1, 1, 1 } });
+    kly_anim_tick(w.anim, 1.0f / 60.0f);
+    KlyMat4 m;
+    KLY_REQUIRE(kly_anim_bone_model(w.anim, e, 2, &m));
+    KLY_EXPECT(kly_v3_near(kly_v3(m.m[12], m.m[13], m.m[14]), kly_v3(3, 1, -3), 1e-4f));
+    /* the unnamed one: identity until set */
+    KLY_REQUIRE(kly_anim_bone_model(w.anim, e, 3, &m));
+    KLY_EXPECT(kly_v3_near(kly_v3(m.m[12], m.m[13], m.m[14]), kly_v3(0, 0, 0), 1e-4f));
+    KLY_EXPECT(kly_anim_set_target(w.anim, e, 1, kly_mat4_translate(kly_v3(0, 4, 0))));
+    /* the named one wins over a set */
+    KLY_EXPECT(kly_anim_set_target(w.anim, e, 0, kly_mat4_translate(kly_v3(9, 9, 9))));
+    kly_get_mut(w.ecs, t, KlyTransform)->pos = kly_v3(1, 2, 3);
+    kly_anim_tick(w.anim, 1.0f / 60.0f);
+    KLY_REQUIRE(kly_anim_bone_model(w.anim, e, 2, &m));
+    KLY_EXPECT(kly_v3_near(kly_v3(m.m[12], m.m[13], m.m[14]), kly_v3(-1, 2, 3), 1e-4f));
+    KLY_REQUIRE(kly_anim_bone_model(w.anim, e, 3, &m));
+    KLY_EXPECT(kly_v3_near(kly_v3(m.m[12], m.m[13], m.m[14]), kly_v3(0, 4, 0), 1e-4f));
+    /* the preview's inputs */
+    KlyRigSetupInputs io = { 0 };
+    kly_rig_setup_inputs(w.ecs, w.lib, e, kly_anim_library_setup(w.lib, 0x5e8), &io);
+    KLY_REQUIRE(io.targets.len == 2);
+    KLY_EXPECT(kly_v3_near(kly_v3(io.targets.data[0].m[12], io.targets.data[0].m[13], io.targets.data[0].m[14]),
+                           kly_v3(-1, 2, 3), 1e-5f));
+    KLY_EXPECT(kly_v3_near(kly_v3(io.targets.data[1].m[12], io.targets.data[1].m[13], io.targets.data[1].m[14]),
+                           kly_v3(0, 0, 0), 1e-6f));
+    KlyRigSetupEnv env = kly_rig_setup_inputs_env(&io);
+    KLY_EXPECT_EQ_INT(env.constraints.target_count, 2);
+    kly_rig_setup_inputs_free(&io);
     world_free(&w);
 }

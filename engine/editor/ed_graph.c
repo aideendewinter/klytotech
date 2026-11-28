@@ -29,6 +29,8 @@
 struct EdGraphView {
     KlyGraph *g;               /* the root graph (owned) */
     KlyGraphId sub;            /* the subgraph shown on its own (0 = the root) */
+    KlyGraphId inst_path[16];  /* the instances it was opened through, from the root (node previews) */
+    uint32_t path_len;         /* 0 = opened by id: previews use the first instance */
     KlyVec2 root_pan;          /* the root's view while a subgraph is shown */
     float root_zoom;
     KlyGraphId menu_node;      /* the node a context menu is open on */
@@ -75,6 +77,7 @@ static void close_graph(EdGraphView *v) {
     v->g = NULL;
     v->cur = NULL;
     v->sub = 0;
+    v->path_len = 0;
     v->menu_node = 0;
     v->path[0] = 0;
     v->debug = NULL;
@@ -107,6 +110,7 @@ static KlyGraph *shown(EdGraphView *v) {
     KlyGraph *s = v->sub ? kly_graph_subgraph(v->g, v->sub) : NULL;
     if (v->sub && !s) {
         v->sub = 0;
+        v->path_len = 0;
         v->pan = v->root_pan;
         v->zoom = v->root_zoom;
         kly_vec_clear(&v->sel);
@@ -115,6 +119,12 @@ static KlyGraph *shown(EdGraphView *v) {
 }
 
 KlyGraph *kly_editor_graph_shown(const KlyEditor *ed) { return ed->graph_view ? shown(ed->graph_view) : NULL; }
+
+uint32_t kly_editor_graph_instance_path(const KlyEditor *ed, const KlyGraphId **path) {
+    const EdGraphView *v = ed->graph_view;
+    if (path) *path = v ? v->inst_path : NULL;
+    return v && v->sub ? v->path_len : 0;
+}
 
 bool kly_editor_graph_open_subgraph(KlyEditor *ed, KlyGraphId subgraph) {
     EdGraphView *v = ed->graph_view;
@@ -126,6 +136,7 @@ bool kly_editor_graph_open_subgraph(KlyEditor *ed, KlyGraphId subgraph) {
         v->root_zoom = v->zoom;
     }
     v->sub = subgraph;
+    v->path_len = 0; /* by id: the instance isn't known */
     if (subgraph) {
         v->pan = kly_v2(40, 40);
         v->zoom = 0.8f;
@@ -135,6 +146,28 @@ bool kly_editor_graph_open_subgraph(KlyEditor *ed, KlyGraphId subgraph) {
     }
     kly_vec_clear(&v->sel);
     ed->graph_sel_frame = ed->frame_index + 1; /* the Inspector follows */
+    return true;
+}
+
+static KlyGraphId instance_of(const KlyGraph *g, KlyGraphId node);
+
+bool kly_editor_graph_open_instance(KlyEditor *ed, KlyGraphId node) {
+    EdGraphView *v = ed->graph_view;
+    KlyGraph *cur = v ? shown(v) : NULL;
+    KlyGraphId sid = cur ? instance_of(cur, node) : 0;
+    if (!sid) return false;
+    /* the path down to it: the shown graph's (when it is known) plus this instance */
+    KlyGraphId path[16];
+    uint32_t n = 0;
+    if (!v->sub || v->path_len) {
+        n = v->sub ? v->path_len : 0;
+        memcpy(path, v->inst_path, sizeof(KlyGraphId) * n);
+        if (n < 16) path[n++] = node;
+        else n = 0;
+    }
+    if (!kly_editor_graph_open_subgraph(ed, sid)) return false;
+    memcpy(v->inst_path, path, sizeof(KlyGraphId) * n);
+    v->path_len = n;
     return true;
 }
 
@@ -588,7 +621,7 @@ void ed_graph_panel(KlyEditor *ed, void *user) {
             kly_graph_end(v->cur);
             v->moving = false;
         }
-        kly_editor_graph_open_subgraph(ed, instance_of(v->cur, hit_node));
+        kly_editor_graph_open_instance(ed, hit_node);
         return;
     }
     if (hovered && hover_link && igIsMouseDoubleClicked_Nil(0)) {
@@ -622,7 +655,7 @@ void ed_graph_panel(KlyEditor *ed, void *user) {
         KlyGraphId sid = instance_of(v->cur, v->menu_node);
         if (igMenuItem_Bool("Open subgraph", NULL, false, sid != 0)) {
             igEndPopup();
-            kly_editor_graph_open_subgraph(ed, sid);
+            kly_editor_graph_open_instance(ed, v->menu_node);
             return;
         }
         ed_kui_anchor("graph.menu.open");

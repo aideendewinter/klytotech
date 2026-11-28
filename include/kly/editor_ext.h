@@ -181,6 +181,15 @@ bool kly_editor_new_graph(KlyEditor *ed, const char *type);
  * goes back. This opens one by id (0 = back to the root graph); false when
  * the open graph has no such subgraph. */
 bool kly_editor_graph_open_subgraph(KlyEditor *ed, KlyGraphId subgraph);
+/* Opens the subgraph an instance node of the shown graph instantiates (what
+ * double-clicking it does), remembering the instance: node previews show
+ * the subgraph with the inputs that instance passes. False when the node
+ * isn't an instance. */
+bool kly_editor_graph_open_instance(KlyEditor *ed, KlyGraphId node);
+/* The instances the shown subgraph was opened through, from the root graph
+ * down (kly_shader_graph_preview_generate_in); 0 for the root, or a
+ * subgraph opened by id. */
+uint32_t kly_editor_graph_instance_path(const KlyEditor *ed, const KlyGraphId **path);
 /* The graph the panel shows: the root, or the subgraph opened on its own. */
 KlyGraph *kly_editor_graph_shown(const KlyEditor *ed);
 /* Opens an asset file through its registered asset type (double-click). */

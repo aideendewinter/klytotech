@@ -1,8 +1,10 @@
 # Klytotech .kanim exporter for Blender
 
 A Blender add-on that writes actions as Klytotech animation clips
-(`.kanim`, see `include/kly/anim_clip.h`). It is a separate tool: it never
-links or loads the engine, and the engine never reads `.blend` files. It is
+(`.kanim`, see `include/kly/anim_clip.h`), and the script the engine runs
+Blender with to import `.blend` files (`blend_export.py`, below). It is a
+separate tool: it never links or loads the engine, and the engine never
+parses `.blend` files itself. It is
 licensed GPL-3.0-or-later (like the engine), which is compatible with
 Blender's GPL; its code is written for this project from Blender's
 documented Python API and file behaviour, not copied from Blender.
@@ -74,6 +76,26 @@ own evaluation). A bone's rest is its rest matrix relative to its parent's
 (armature space for root bones). `kly_clip_convert_rest(clip, skeleton,
 false, ...)` turns such a clip back into rest-relative channels.
 
+## .blend files in a project
+
+A `.blend` under a project's `assets/` is exported by Blender, headless,
+when the runtime cooks assets or the editor opens or polls the project
+(`kly_module_export_blends`, `include/kly/module.h`):
+
+    blender --background --factory-startup FILE.blend --python-exit-code 1 \
+            --python tools/blender/blend_export.py -- FILE.blend.export
+
+writes `FILE.blend.export/` beside it: one `.kanim` per action (this
+add-on's conversion, +Y up, played on the object using the action) and
+`FILE.glb` (Blender's own glTF exporter: meshes, materials, armatures and
+skins, +Y up, no animation), which the asset database and the animation
+library import like any other source. A `.stamp` there (size, mtime,
+content hash, the script's hash) skips files exported before. Blender is
+`$KLY_BLENDER`, else `blender` on PATH (3.6 or newer); without it the
+file is reported once (until it changes) and nothing of it is imported.
+The script is `$KLY_BLENDER_SCRIPT`, else `tools/blender/blend_export.py`
+under the project or the working directory (or up to three levels above).
+
 ## Layout and tests
 
 - `klytotech_kanim/convert.py`: the conversion, plain Python (no bpy).
@@ -81,6 +103,12 @@ false, ...)` turns such a clip back into rest-relative channels.
   through bpy into `convert.py`'s data.
 - `klytotech_kanim/__init__.py`: the add-on (operator and menu entry; only
   registered when bpy is present).
+- `blend_export.py`: the headless export of a `.blend` (above).
+- `tests/test_bpy.py`: the bpy side against a real Blender (`$KLY_BLENDER`
+  or `blender` on PATH; skipped without): a scene with keyed bones, a shape
+  key, an object property, markers and a `kly_guid`, exported through the
+  operator and through `blend_export.py`. Run against Blender 4.2 LTS (the
+  official portable tarball needs no install).
 - `tests/test_convert.py`: `python3 -m unittest discover -s tools/blender/tests`
   runs without Blender (`tools/test.sh` runs it when python3 is there). Its sample action's output is the engine fixture
   `tests/fixtures/blender/wave_kanim.h` (`KLY_REGEN_FIXTURE=1` rewrites it),

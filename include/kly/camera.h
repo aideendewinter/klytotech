@@ -389,8 +389,14 @@ typedef enum KlyCamDeoccludeStrategy {
  *                       (`blocked` says it is blocked now, `occluded` that
  *                       the camera reacts);
  *   ignore_tag          hits on entities carrying the component of this name
- *                       (a tag such as "Foliage") don't block; ignore_layers
- *                       (KLY_LAYER_BIT mask) are never tested;
+ *                       (a tag such as "Foliage", or any registered
+ *                       component), themselves or through an ancestor
+ *                       (ChildOf: a prefab tagged at its root), don't
+ *                       block; every hit along the cast is considered,
+ *                       however many are ignored. A body that belongs to
+ *                       no entity (terrain, tile colliders) can't carry a
+ *                       tag: leave it out with ignore_layers
+ *                       (KLY_LAYER_BIT mask, never tested);
  *   min_target_distance obstacles this close to the target (the wall it has
  *                       its back to, the ledge it stands on) are ignored:
  *                       the cast starts that far out from the target;

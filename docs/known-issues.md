@@ -5,111 +5,30 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 
 ## Not implemented yet
 
-**Shader graphs** (`include/kly/shader_graph.h`, `engine/shadergraph/`, `ed_shader.c`)
-- The GPU atlas bake's slack copies extrapolate attributes linearly past
-  the triangle, where the CPU bake clamps them to its edges: a texel in the
-  slack ring can differ slightly from the CPU's (it is the same texel set).
-  Shader-graph triangles wait for their GPU bake on the main thread each
-  tick while shaders compile in the background; a graph whose shader
-  can't run keeps the fallback factors (made final, so parents still bake).
-- GPU node previews of a subgraph's nodes show the subgraph with its
-  inputs at zero, not the values an instance passes (also in a subgraph
-  opened on its own in the Graph panel). Node previews on the preview mesh
-  are seen from a fixed angle.
-- Vertex offsets of terrain layer materials move the drawn terrain's
-  vertices (normals stay the terrain's). Physics, foliage placement and
-  HLODs follow only the static part, evaluated on the CPU, and only its
-  vertical component (a heightfield can't move sideways); the CPU and GPU
-  evaluate it with the same operations but round differently (the GPU's
-  division and sqrt aren't correctly rounded), and the CPU's normal input
-  is flat across tile borders, so the drawn and the colliding surface can
-  differ by a little. A static part using a texture, custom code or libm
-  functions (sin, pow, the 2D gradient and fractal noises) stays GPU-only:
-  the cook warns and the simulation ignores that material's offset.
-- A runtime reads the layer materials' offset programs once, at startup,
-  from the cooked assets: a hot-reloaded layer material changes what is
-  drawn, not physics or HLODs, until the next session, and a runtime
-  without `cook_assets` whose layer materials aren't cooked yet runs
-  without their offsets (logged). The editor scatters foliage from the
-  cooked graphs too (live edits count once the graph is saved), and stored
-  foliage keeps its heights until it is scattered again. Brushes, editor
-  picking and `kly_terrain_height_at` / `kly_terrain_raycast` use the
-  sculpted heights; `kly_terrain_surface_height_at` is the offset surface.
-- Foliage materials' own vertex offsets don't apply (vs_foliage); only
-  alpha-clipped foliage materials cut the depth and shadow passes
-  (dithered or transparent ones cast their plain shapes).
-- Terrain toon layers blend their band counts: a pixel shared by a toon and
-  a smooth layer is toon only where the weighted bands reach 2.
-- Slang errors of the play process's background compiles reach the editor
-  as badges; a runtime outside the editor only reports them through
-  `kly_runtime_shader_error` (and the log).
-
 **Rendering**
 - The temporal upscaler accumulates display values (after tonemapping)
   and reprojects portal and world-shift composites with the main view's
   depth and motion; in the test scenes it resolves about as much detail as
   the spatial path, not more.
-- Parameter blocks and standalone material tables (terrain layers,
-  foliage) upload with the next zone uploads (async uploads); a block no
-  zone or table takes uploads blocking at the next frame. A standalone
-  table draws from the frame after its copy finished, so a terrain layer or
-  foliage material shows its fallback colour for a frame or two after it
-  appears (tests wait with `kly_renderer_wait_resident`).
-- A moving static mesh that joins or leaves its group recooks the group's
-  zone (all of its instances); groups never split by distance, so a group
-  is culled as a whole zone.
-- Frames are the same bytes for the same scene and frame inputs, and what
-  is resident is one of those inputs: a frame that doesn't wait for
-  streamed textures and async uploads (`kly_runtime_wait_resident`, as
-  captures and tests do) shows whatever the loaders finished, so a live
-  session's frames depend on loader timing. The HLOD cross-fade dither
-  turns with the frame index with or without TAA (AO, fog and motion blur
-  noise hold still without it), and fades advance per frame drawn, so
-  frames during a fade differ from one another by design. Bit-identical
-  frames are checked on lavapipe; other drivers' compute and blending
-  aren't required to match it.
-- Culling packs each draw group's commands in item order with one
-  workgroup per group (a 64-wide prefix sum), a second dispatch after the
-  culling one; a group of thousands of clusters is packed in steps of 64.
+- The animated part of terrain layers' and foliage materials' vertex
+  offsets has no motion vectors (the terrain draws no velocity pass):
+  under temporal AA and motion blur those vertices move with the camera's
+  motion only, so fast waves or wind can smear.
 
 **Animation** (`engine/anim/`, `include/kly/anim*.h`, `engine/editor/ed_anim_*.c`)
-- Blender: `.blend` files aren't read; the add-on in `tools/blender`
-  exports actions as `.kanim` (bone channels sampled at curved segments,
-  see its README). Its conversion is tested with plain Python
-  (`tools/test.sh` runs it when python3 is there, not the Windows script);
-  the bpy side (reading actions, bones and markers from Blender) has not
-  been run against Blender.
-- Driver chains: a rig that reads what another rig writes runs one
-  dependency level later, so each level is a parallel pass followed by a
-  merge on the main thread (a long chain serialises). Dependencies are per
-  component of an entity (a rig writing any field of a component orders
-  every reader of that component after it), and a cycle reads its
-  cut-off partners' values from the start of the tick.
-- Editor gaps: the Rig Setup panel edits external targets by slot number
-  and follow-path splines by library id (no named pickers), and doesn't
-  edit the setup's target names; the pose preview gives external targets
-  the identity (what a rig nobody set them on gets); camera gizmos show
-  where a deoccluder would probe, not whether the target is occluded (the
-  editor runs no physics queries for them).
-
-**Timelines** (`include/kly/timeline.h`, `engine/timeline/`)
-- Activation tracks hide batched static meshes through per-instance
-  visibility. Zone cooks give a single-use mesh an instance of its own when
-  something may hide it: an authored `KlyVisibility`, an activation track's
-  fixed GUID, a role a director in the same zone binds to an activation
-  track, a director whose timeline targets its own entity. Anything else
-  (a director in another zone, a binding made at run time, game code)
-  hidden while merged is drawn until its zone's batch has been recooked in
-  the background with an instance of its own (a few frames). The first
-  hide in a zone moves it to the dynamic-instance path (per-frame host
-  copies of its instances), and a hidden mesh still shows in the zone's
-  HLODs from afar. Moving static meshes (KlyDynamic or a non-static body)
-  are drawn from instanced zones of their own and always honour it.
-
-**Cameras** (`include/kly/camera.h`, `engine/camera/camera.c`)
-- The deoccluder's ignore tag is a component name (any registered tag or
-  component), checked through the hit body's entity (bodies made for
-  entities carry it; bodies without an entity are never ignored).
+- Blender: the add-on's bpy side and the headless `.blend` export are
+  tested against Blender 4.2 (`tools/blender/tests/test_bpy.py` and
+  `module_blend_export_through_blender`, both skipped without
+  `KLY_BLENDER`); 4.4's layered actions (channel bags) haven't been run.
+  The editor exports a changed `.blend` on its asset poll, on the main
+  thread (Blender takes a few seconds; the UI waits).
+- Driver chains: transform slots and root motion count as writing the
+  whole transform (which of its channels a clip keys is only known after
+  sampling), so a reader of a transform channel another rig doesn't key
+  still waits for that rig.
+- Camera gizmos test occlusion against the scene's primitive colliders
+  (spheres and capsules exact, boxes grown by the cast's radius, cylinders
+  as capsules); mesh colliders and terrain don't occlude in the editor.
 
 **Character creator** (`engine/character/`, `engine/charui/`, `runtime_char.c`, `ed_char.c`)
 - Retargeting: without a `contact_query` (scene geometry), hand contacts
@@ -239,25 +158,14 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   (`KLY_NATIVE_FULLSCREEN=1` asks for the real one); a window destroyed while
   WSLg still has an update pending for it has been seen to crash Weston the
   same way. SDL's Wayland backend on WSLg hangs presenting, so it isn't used.
-- Reconnecting after a lost display is X11 only (and needs a static SDL,
-  whose XCloseDisplay pointer is wrapped); other backends stay lost. The
-  player pauses (no ticks) while it waits for a display, so a long outage
-  is a long pause, then quits after `KLY_RECONNECT_SECONDS`. A new
-  window's swapchain must have the first one's format.
+- Reconnecting after a lost display is X11 only, and needs the static SDL
+  the build links (its XCloseDisplay pointer is wrapped): Xlib reads a
+  display's exit handler before it calls the process-wide IO error
+  handler, so SDL's private second connection can't be guarded through
+  Xlib's API (checked against libX11 1.8). Wayland's reconnect hasn't been
+  tried (no compositor to test against here); other backends stay lost.
 - The Windows windowed CI job (lavapipe through jakoch/install-vulkan-sdk-action)
   has not had a run yet; locally, Windows test executables started through WSL
   interop run in session 0 (no visible desktop), where the NVIDIA driver fails
   `vkCreateSwapchainKHR` with `VK_ERROR_OUT_OF_DEVICE_MEMORY`, so the windowed
   tests skip there (run them from a desktop terminal).
-
-## Design concerns (not bugs today)
-
-**Core, saves, world**
-- The ECS keeps one archetype sequence entry per archetype ever created
-  (so a recreated table goes back to its place): memory grows with the
-  number of distinct archetypes a session makes, never shrinks.
-- A save rollback can't move a non-saved entity that is a relation target
-  off a saved entity's index; that saved entity then gets a new handle (a
-  warning is logged). `kly_entity_relocate` doesn't tell modules outside
-  the ECS (physics bodies keyed by handle): it is meant for entities nothing
-  else has seen.

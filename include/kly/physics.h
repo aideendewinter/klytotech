@@ -406,6 +406,9 @@ KlyVec3 kly_physics_character_ground_normal(const KlyCharacter *ch);
 KlyBodyId kly_physics_character_ground_body(const KlyCharacter *ch);
 KlyBodyId kly_physics_character_inner_body(const KlyCharacter *ch);
 uint64_t kly_physics_character_user_data(const KlyCharacter *ch);
+/* Re-points a character and its inner body at another entity (one that
+ * kly_entity_relocate moved). */
+void kly_physics_character_set_user_data(KlyCharacter *ch, uint64_t user_data);
 
 /* ---- ECS integration (C only) -------------------------------------------- */
 #ifndef __cplusplus

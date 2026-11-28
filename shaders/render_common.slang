@@ -407,9 +407,14 @@ public bool alpha_rejected(uint flags, float a, float cutoff, uint view, float2 
     return a < cutoff;
 }
 
+// The cross-fade pattern turns with the frame only under temporal AA (the
+// view's VIEW_TIME.w), which averages it into a blend; without, it holds
+// still, like AO, fog and motion blur noise, so a frame is a function of
+// the fade state alone.
 public bool dither_discard(DrawPush p, float2 frag) {
     if (p.fade >= 1.0) return false;
-    float n = dither_noise(uint2(frag), p.frame);
+    bool temporal = asfloat(buf(p.view).Load(VIEW_TIME + 12)) > 0.5;
+    float n = dither_noise(uint2(frag), temporal ? p.frame : 0u);
     if ((p.draw_flags & DRAW_FADE_COMPLEMENT) != 0) return n < 1.0 - p.fade;
     return n >= p.fade;
 }

@@ -61,10 +61,12 @@ typedef struct NodePreview {
  * time, cached by the module's hash (so only edits upstream of the node
  * recompile it), and drawn by ed_gpu into the node's slot, a few a frame
  * (ED_NODE_PREVIEWS_PER_FRAME). Nodes of the root graph and of a subgraph
- * opened on its own (keyed by both ids). */
+ * opened on its own (keyed by both ids), the latter with the inputs of the
+ * instance it was opened through (else the first instance of it). */
 typedef struct GpuPreview {
     KlyGraphId sub, node;
     uint64_t graph_hash;        /* graph content its module was generated from */
+    uint64_t ctx_hash;          /* and the instance path (subgraphs) */
     uint64_t src_key;           /* the module's cache key (0 = not previewable) */
     char *source;               /* the module, until compiled */
     KlyMaterialShaderData data; /* layout, flags; SPIR-V once compiled */
@@ -112,7 +114,17 @@ struct EdShader {
     uint32_t gpu_drawn_last;
     float time;
     bool param_gesture;
+    bool live_offsets;            /* the last generation had a static vertex offset (terrains use it) */
 };
+
+static bool is_shader_graph(const KlyGraph *g);
+
+const KlyMaterialShaderData *ed_shader_live_data(KlyEditor *ed, uint64_t *graph) {
+    EdShader *s = ed->shader;
+    if (!s || !s->graph || !s->generated || !is_shader_graph(kly_editor_open_graph(ed))) return NULL;
+    *graph = s->key;
+    return &s->gen.data;
+}
 
 static EdShader *sh(KlyEditor *ed) {
     if (!ed->shader) {
@@ -293,6 +305,11 @@ static void refresh(KlyEditor *ed, bool force) {
         snprintf(s->status, sizeof s->status, "%u diagnostic(s)", s->diags.len);
         return;
     }
+    /* terrain layers using this graph: their static offsets from the edit */
+    if (s->gen.data.flags & (KLY_MATERIAL_SHADER_STATIC_OFFSET | KLY_MATERIAL_SHADER_VERTEX_OFFSET) || s->live_offsets) {
+        s->live_offsets = (s->gen.data.flags & KLY_MATERIAL_SHADER_STATIC_OFFSET) != 0;
+        ed_terrain_shader_changed(ed);
+    }
     if (s->live_compile || force) {
         if (s->job) s->pending = true;
         else start_job(ed);
@@ -386,11 +403,17 @@ static GpuPreview *gpu_preview_of(KlyEditor *ed, EdShader *s, const KlyGraph *g,
         p->node = node;
         p->slot = UINT32_MAX;
     }
-    if (p->graph_hash != s->hash || !p->graph_hash) {
+    /* a subgraph opened through an instance: previewed with its inputs */
+    const KlyGraphId *path = NULL;
+    uint32_t path_len = sub && g == kly_editor_graph_shown(ed) ? kly_editor_graph_instance_path(ed, &path) : 0;
+    uint64_t ctx = kly_hash_bytes(path, sizeof(KlyGraphId) * path_len, 0x70617468ull);
+    if (p->graph_hash != s->hash || !p->graph_hash || p->ctx_hash != ctx) {
         p->graph_hash = s->hash;
+        p->ctx_hash = ctx;
         KlyShaderGraphOutput out;
         uint64_t key = 0;
-        if (kly_shader_graph_preview_generate(g, node, NULL, &out) && out.source) key = kly_shader_graph_cache_key(out.source);
+        if (kly_shader_graph_preview_generate_in(g, path, path_len, node, NULL, &out) && out.source)
+            key = kly_shader_graph_cache_key(out.source);
         if (key != p->src_key) { /* something upstream of the node changed */
             gpu_preview_free(p);
             p->src_key = key;
@@ -407,6 +430,15 @@ static GpuPreview *gpu_preview_of(KlyEditor *ed, EdShader *s, const KlyGraph *g,
     if (p->src_key && p->slot == UINT32_MAX && s->slots_used < ED_NODE_PREVIEW_MAX) p->slot = s->slots_used++;
     *slot = p->slot;
     return p->src_key && p->slot != UINT32_MAX ? p : NULL;
+}
+
+/* The node previews' view of the preview mesh: the material preview's,
+ * in steps of a sixteenth of a turn, so they turn with it while each image
+ * is redrawn once per step (a few a frame) rather than every frame. */
+#define NODE_VIEW_STEPS 16.0f
+static float node_view_yaw(const EdShader *s) {
+    float step = 6.28318531f / NODE_VIEW_STEPS;
+    return floorf(s->yaw / step) * step;
 }
 
 /* Under each previewable node: a swatch of its first output. Recomputed
@@ -434,7 +466,7 @@ static void node_hook(KlyEditor *ed, const KlyGraph *g, KlyGraphId node, ImDrawL
         if (!gp->ready) return;
         if (animated && ed->frame_index % 15 == 0) gp->stamp = ++s->stamps;
         /* the latest image of the slot (a new one renders in a later frame) */
-        EdNodePreviewMesh mesh = { s->node_mesh, s->shape, s->preview_model, 0.6f }; /* a fixed view: no redraw as the preview turns */
+        EdNodePreviewMesh mesh = { s->node_mesh, s->shape, s->preview_model, node_view_yaw(s) };
         uint64_t tex = ed_gpu_node_preview(ed->gpu, slot, kly_hash_combine(kly_hash_cstr("node preview"), slot), &gp->data,
                                            &mesh, gp->stamp);
         if (!tex) return;
@@ -634,6 +666,8 @@ KlyEditorShaderStatus kly_editor_shader_graph_status(const KlyEditor *ed) {
     st.compiles = s->compiles;
     st.source = s->gen.source;
     st.gpu_previews = s->gpu_drawn_last;
+    st.preview_yaw = s->yaw;
+    st.node_preview_yaw = node_view_yaw(s);
     kly_vec_foreach(const GpuPreview, p, &s->gpu_previews) st.gpu_previews_compiling += !p->ready && !p->failed && p->src_key;
     return st;
 }

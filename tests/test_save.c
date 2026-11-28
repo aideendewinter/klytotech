@@ -977,6 +977,108 @@ KLY_TEST(save_failed_read_moves_squatters_and_advances_generations) {
     kly_ecs_destroy(ecs);
 }
 
+/* Squatters that are relation targets: each odd one is a child of the one
+ * before it ((ChildOf, prev) and Crate.owner = prev). */
+static bool squat_pairs_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
+    Squatters *sq = user;
+    kly_bin_read_varu(r);
+    if (sq->failed_once) return true;
+    sq->failed_once = true;
+    for (sq->n = 0; sq->n < 16; ++sq->n) {
+        KlyEntity e = kly_entity_new(sq->ecs);
+        KlyEntity prev = sq->n % 2 ? sq->made[sq->n - 1] : 0;
+        kly_set(sq->ecs, e, Crate, { .hp = (float)sq->n, .label = "squat", .owner = prev });
+        if (prev) kly_add_id(sq->ecs, e, kly_pair(KLY_ID(ChildOf), prev));
+        sq->made[sq->n] = e;
+    }
+    kly_sb_append_c(warnings, "squatters made");
+    return false;
+}
+
+typedef struct Moves {
+    KlyEntity from[32], to[32];
+    uint32_t n;
+} Moves;
+static void record_move(KlyEcs *ecs, KlyEntity from, KlyEntity to, void *user) {
+    Moves *m = user;
+    KLY_EXPECT(!kly_entity_alive(ecs, from) && kly_entity_alive(ecs, to));
+    if (m->n < 32) m->from[m->n] = from, m->to[m->n] = to, m->n++;
+}
+static KlyEntity moved_to(const Moves *m, KlyEntity e) {
+    for (uint32_t i = 0; i < m->n; ++i) /* moves in order: a moved squatter may move again */
+        if (m->from[i] == e) e = m->to[i];
+    return e;
+}
+
+/* A rollback moves squatters that are relation targets too: every saved
+ * entity gets its exact handle back, the pairs and entity fields naming a
+ * moved squatter name its new handle, and modules outside the ECS hear of
+ * each move through the relocate hooks (old handle dead, new one alive). */
+KLY_TEST(save_failed_read_moves_relation_targets) {
+    KlyEcs *ecs = make_ecs();
+    KlySave *s = make_save(ecs);
+    Moves moves = { 0 };
+    kly_ecs_add_relocate_hook(ecs, record_move, &moves);
+    Squatters sq = { .ecs = ecs };
+    KlySaveChunkDesc qd = { KLY_SAVE_FOURCC('S', 'Q', 'A', 'P'), "squatters", squat_write, squat_pairs_read,
+                            squat_clear, &sq, NULL };
+    KLY_REQUIRE(kly_save_register_chunk(s, &qd));
+    KlyRng loot = kly_rng_stream("loot.chest");
+    play(ecs, s, &loot);
+    KlyBinWriter w = { 0 };
+    kly_save_write_mem(s, &w);
+    for (int i = 0; i < 8; ++i) {
+        KlyEntity extra = authored(ecs, by_guid(ecs, ZA), kly_guid_next(ecs), KLY_SAVE_ZONE_LOCAL);
+        kly_set(ecs, extra, Crate, { .hp = 4, .label = "extra" });
+    }
+    KlyQuery *saved = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { kly_component_lookup(ecs, "SaveProfile"),
+                                                                         KLY_ACCESS_NONE } } });
+    KlyVec(KlyEntity) before = { 0 };
+    KlyIter it = kly_query_iter(ecs, saved);
+    while (kly_query_next(&it))
+        for (uint32_t i = 0; i < it.count; ++i) kly_vec_push(&before, it.entities[i]);
+    uint64_t h = kly_save_state_hash(s);
+    KlySaveReport rep = { 0 };
+    KLY_EXPECT(!kly_save_read_mem(s, w.bytes.data, w.bytes.len, &rep));
+    KLY_REQUIRE(sq.n == 16);
+    KLY_EXPECT_EQ_U64(kly_save_state_hash(s), h);
+    for (uint32_t i = 0; i < before.len; ++i) {
+        KlyEntity e = before.data[i];
+        KLY_EXPECT(kly_entity_alive(ecs, e));
+        KLY_EXPECT(by_guid(ecs, kly_entity_guid(ecs, e)) == e);
+    }
+    uint32_t moved_targets = 0;
+    for (uint32_t i = 0; i < 16; ++i) {
+        KlyEntity now = moved_to(&moves, sq.made[i]);
+        KLY_REQUIRE(kly_entity_alive(ecs, now));
+        const Crate *c = kly_get(ecs, now, Crate);
+        KLY_REQUIRE(c);
+        KLY_EXPECT(c->hp == (float)i);
+        if (i % 2 == 0) {
+            moved_targets += now != sq.made[i];
+            continue;
+        }
+        KlyEntity parent = moved_to(&moves, sq.made[i - 1]);
+        KLY_EXPECT_EQ_U64(kly_target(ecs, now, KLY_ID(ChildOf), 0), parent);
+        KLY_EXPECT_EQ_U64(c->owner, parent);
+        KLY_EXPECT(!kly_has_id(ecs, now, kly_pair(KLY_ID(ChildOf), sq.made[i - 1])) || parent == sq.made[i - 1]);
+    }
+    KLY_EXPECT(moved_targets >= 1);
+    /* Deleting a moved parent still cascades through its new pairs. */
+    for (uint32_t i = 0; i < 16; i += 2) {
+        KlyEntity parent = moved_to(&moves, sq.made[i]), child = moved_to(&moves, sq.made[i + 1]);
+        kly_entity_delete(ecs, parent);
+        KLY_EXPECT(!kly_entity_alive(ecs, child));
+    }
+    kly_ecs_remove_relocate_hook(ecs, record_move, &moves);
+    kly_vec_free(&before);
+    kly_query_free(ecs, saved);
+    kly_save_report_free(&rep);
+    kly_bin_free(&w);
+    kly_save_destroy(s);
+    kly_ecs_destroy(ecs);
+}
+
 /* Two zone-local entities sharing a GUID (a copy that kept it) used to write
  * a chunk the reader rejects; the copy now gets its own GUID. */
 KLY_TEST(save_duplicate_guid_in_zone_is_split) {

@@ -26,7 +26,7 @@ struct TerrainPush {
     uint offsets;       // vertex offsets of the terrain's material layers (float4 per vertex; NONE = none)
     uint off_base;      // this tile's first vertex in them
     float3 offset;      // tile origin relative to the camera
-    float pad3;
+    uint surface_share; // fs_terrain_lit_blend: the toon layers' share (R16F)
     float2 tile_size;   // metres
     float2 noise_origin; // tile origin, wrapped, for stable detail noise
     uint4 surface;      // fs_terrain_lit_blend: the material layers' surface targets (material_entries.slang)
@@ -168,7 +168,10 @@ float4 fs_terrain_lit(VsOut i) : SV_Target {
 // layers' colours are zero in TerrainMaterials, so terrain_albedo is their
 // weighted share) give a rough dielectric surface with the geometric
 // normal, the material layers' weighted surfaces come from pc.surface, and
-// the blend is lit once, with the function every mesh material ends in.
+// the blend is lit once, with the function every mesh material ends in;
+// where toon layers share the pixel with smooth ones (pc.surface_share),
+// it is lit toon (their bands and wrap) and smooth and the two mixed by
+// the toon share.
 [shader("fragment")]
 float4 fs_terrain_lit_blend(VsOut i) : SV_Target {
     if (terrain_hole(i.local)) discard;
@@ -183,15 +186,23 @@ float4 fs_terrain_lit_blend(VsOut i) : SV_Target {
     ls.base = (terrain_albedo(i.local) + s0.rgb) / lit;
     ls.metallic = s2.x / lit;
     ls.roughness = (own * 0.9 + s2.y) / lit;
-    float bands = s2.z / lit; // the toon layers' bands, blended over the lit share
-    ls.toon = bands >= 2.0 ? round(bands) : 0.0;
-    ls.wrap = saturate(s2.w / lit);
     float3 n = own * ng + s1.xyz;
     ls.n = dot(n, n) > 1e-8 ? normalize(n) : ng;
     ls.ng = ng;
     ls.occlusion = (own + s1.w) / max(own + s0.a, 1e-3);
     ls.emissive = s3.rgb / lit; // scaled back below with the lit share
-    return float4(lit_color(pc.light_view, ls, i.world, i.pos.xy) * lit, 1.0);
+    float t = min(tex(pc.surface_share).Load(px).r, lit); // the toon layers' share
+    bool any_toon = t > 1e-3, all_toon = any_toon && t >= lit - 1e-3;
+    float3 smooth = float3(0, 0, 0), toon = float3(0, 0, 0);
+    if (!all_toon) smooth = lit_color(pc.light_view, ls, i.world, i.pos.xy);
+    if (any_toon) {
+        float bands = s2.z / t; // the toon layers' bands and wrap, over their share
+        ls.toon = bands >= 2.0 ? round(bands) : 0.0;
+        ls.wrap = saturate(s2.w / t);
+        toon = lit_color(pc.light_view, ls, i.world, i.pos.xy);
+    }
+    float3 c = !any_toon ? smooth : all_toon ? toon : (toon * t + smooth * (lit - t)) / lit;
+    return float4(c * lit, 1.0);
 }
 
 [shader("fragment")]

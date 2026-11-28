@@ -515,6 +515,21 @@ void kly_cmd_copy_texture(KlyCmd *cmd, KlyTexture src, KlyTexture dst) {
     vkCmdCopyImage(cmd->cb, s->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, d->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
 }
 
+void kly_cmd_blit_texture(KlyCmd *cmd, KlyTexture src, KlyTexture dst) {
+    VkTextureRes *s = vk_texture(cmd->rhi, src), *d = vk_texture(cmd->rhi, dst);
+    if (!s || !d || s->desc.width != d->desc.width || s->desc.height != d->desc.height) return;
+    if (!(s->aspect & VK_IMAGE_ASPECT_COLOR_BIT) || !(d->aspect & VK_IMAGE_ASPECT_COLOR_BIT)) return;
+    VkOffset3D end = { (int32_t)s->desc.width, (int32_t)s->desc.height, 1 };
+    VkImageBlit b = {
+        .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+        .srcOffsets = { { 0, 0, 0 }, end },
+        .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+        .dstOffsets = { { 0, 0, 0 }, end },
+    };
+    vkCmdBlitImage(cmd->cb, s->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, d->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                   &b, VK_FILTER_NEAREST);
+}
+
 void kly_cmd_fill_buffer(KlyCmd *cmd, KlyBuffer b, uint64_t offset, uint64_t size, uint32_t value) {
     VkBufferRes *r = vk_buffer(cmd->rhi, b);
     if (r && size) vkCmdFillBuffer(cmd->cb, r->buffer, offset, size == UINT64_MAX ? VK_WHOLE_SIZE : size, value);

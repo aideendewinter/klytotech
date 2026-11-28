@@ -2,6 +2,7 @@
  * tracking, physics worlds and rebasing, entity membership and the built-in
  * player controller. */
 #include "runtime_internal.h"
+#include "kly/module.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -875,6 +876,10 @@ static void stream_step(KlyRuntime *rt, bool wait) {
 }
 
 void kly_runtime_tick(KlyRuntime *rt) {
+    /* 0. recooked terrain layer materials' static offsets (hot reload);
+     * HLODs of zones whose hidden static meshes changed go stale */
+    rt_terrain_offsets_apply(rt);
+    rt_hlod_hidden_apply(rt);
     /* 1. input; edited tiles get their colliders before physics runs */
     kly_input_tick(rt->input);
     rt_tiles_update(rt);
@@ -978,6 +983,7 @@ uint32_t kly_runtime_poll_assets(KlyRuntime *rt) {
     }
     /* recooked shader graphs and materials: pipelines swap and the loaded
      * zones' parameter blocks are rebuilt (zones and HLODs alike) */
+    if (graphs) rt_terrain_offsets_reload(rt); /* the simulation's terrain: from the next tick */
     if (graphs && rt->render) {
         rt_render_materials_reload(rt->render);
         for (uint32_t i = 0; i < rt->render_zones.count; i++)
@@ -1019,6 +1025,19 @@ uint32_t kly_runtime_frame(KlyRuntime *rt, double frame_dt) {
         kly_runtime_ui_update(rt, (float)frame_dt, w > 0 ? (uint32_t)w : 0, h > 0 ? (uint32_t)h : 0);
     }
     if (rt->render) kly_runtime_present(rt);
+    return n;
+}
+
+void kly_runtime_set_tick_while_lost(KlyRuntime *rt, bool tick) { rt->tick_while_lost = tick; }
+bool kly_runtime_tick_while_lost(const KlyRuntime *rt) { return rt->tick_while_lost; }
+
+uint32_t kly_runtime_outage_frame(KlyRuntime *rt, double frame_dt) {
+    if (!rt->tick_while_lost) return 0;
+    /* no window: ticks, the boundary and the UI, nothing presented */
+    KlyWindow *window = rt->desc.window;
+    rt->desc.window = NULL;
+    uint32_t n = kly_runtime_frame(rt, frame_dt);
+    rt->desc.window = window;
     return n;
 }
 
@@ -1316,6 +1335,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
         kly_path_join(&shaders, rt->project_path, "shaders/compiled");
         kly_shader_graph_set_shipped_dir(kly_sb_cstr(&shaders)); /* committed SPIR-V: no slangc on a fresh copy */
         kly_sb_free(&shaders);
+        if (rt->desc.cook_assets) kly_module_export_blends(rt->project_path, NULL, NULL); /* .blend files, through Blender */
         rt->assets = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = rt->project_path, .jobs = rt->io });
         if (rt->assets) {
             kly_assets_set_current(rt->assets);
@@ -1355,6 +1375,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     rt_loader_init(rt, &sd.loader);
     rt->stream = kly_stream_create(&sd);
     rt_save_init(rt);
+    rt_hlod_hidden_init(rt);
     rt->shifts = kly_shift_system_create(&(KlyShiftSystemDesc){ .portals = rt->portals, .streamer = rt->stream,
                                                                 .load_effect = shift_effect, .user = rt });
     kly_shift_set_current(rt->shifts);
@@ -1399,7 +1420,6 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
 
 void kly_runtime_destroy(KlyRuntime *rt) {
     if (!rt) return;
-    rt_zone_recook_shutdown(rt); /* its jobs read the worlds, the animation index and the renderer */
     rt_ui_destroy(rt->ui); /* its bindings read the ECS */
     rt->ui = NULL;
     rt_session_free(rt);
@@ -1424,6 +1444,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
         physics_release(rt, rw);
         rt_render_terrain_release(rt->render, rw->terrain);
         kly_terrain_destroy(rw->terrain);
+        kly_terrain_offsets_release(rw->offsets_next);
         kly_vec_free(&rw->zones);
         kly_map_free(&rw->zone_slot);
         kly_tile_grid_destroy(rw->tiles);
@@ -1443,6 +1464,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     rt_char_destroy(rt, rt->char_bakes); /* waits for its bakes; before the anim library and the renderer */
     rt->char_bakes = NULL;
     rt_movers_destroy(rt); /* before the ECS (its query) and the renderer (its zones) */
+    rt_hlod_hidden_free(rt); /* its query too */
     rt_placements_free(rt);
     rt_anim_destroy(rt, rt->anim); /* before the ECS (queries) and the renderer (GPU instances) */
     rt->anim = NULL;

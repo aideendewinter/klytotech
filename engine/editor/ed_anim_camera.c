@@ -8,7 +8,9 @@
  * is drawn in the accent colour, the selected one highlighted. A camera
  * with a deoccluder shows its sphere cast from the target (the tested
  * span, the radius, the minimum distance) and the probe positions of its
- * strategy, labelled; a group-framing camera shows its group's bounds.
+ * strategy, labelled, and whether the scene's colliders occlude the target
+ * now (the blocked part of the cast in red, blocked probes red); a
+ * group-framing camera shows its group's bounds.
  *
  * Look through: the viewport camera takes a virtual camera's view (its
  * position, aim and field of view; for a dolly camera its point on the
@@ -23,6 +25,7 @@
 #include "ed_anim.h"
 #include "ed_imgui.h"
 #include "kly/camera.h"
+#include "kly/physics.h"
 #include "kly/ecs.h"
 #include "kly/world.h"
 
@@ -106,6 +109,154 @@ static void dot(KlyEditor *ed, ImDrawList *dl, KlyVec3 p, float r, ImU32 c) {
     if (ed_viewport_project(ed, p, &sx, &sy)) ImDrawList_AddCircleFilled(dl, ed_v2(sx, sy), r, c, 8);
 }
 
+/* ---- occlusion, for display ----
+ * The editor runs no physics world (play mode does, in its own process),
+ * so a deoccluder gizmo tests the scene's colliders directly with the
+ * camera system's rules (camera.c, clear_to): the bodies a runtime would
+ * make (KlyRigidBody + KlyCollider, sensors and other layers left out),
+ * the cast from min_target_distance out to distance_limit, the target's
+ * own body and entities with the ignore tag skipped, shapes the cast
+ * starts inside ignored. The cast is a sphere of the deoccluder's radius
+ * against primitive colliders: exact for spheres and capsules, the box
+ * grown by the radius for boxes (corners count a little early), cylinders
+ * as their capsule; mesh colliders and terrain aren't tested. It only
+ * colours the gizmo: nothing here touches the simulation. */
+
+typedef struct OcclShape {
+    KlyEntity e;
+    uint32_t type, layer;
+    KlyVec3 pos;
+    KlyQuat rot;
+    KlyVec3 half;   /* boxes */
+    float radius, half_height;
+} OcclShape;
+typedef KlyVec(OcclShape) OcclShapeVec;
+
+/* Earliest t in [0, len] where the ray o + t d (d unit) enters the sphere
+ * (c, r); <0 when it misses or starts inside. */
+static float ray_sphere(KlyVec3 o, KlyVec3 d, float len, KlyVec3 c, float r) {
+    KlyVec3 m = kly_v3_sub(o, c);
+    float b = kly_v3_dot(m, d), cc = kly_v3_dot(m, m) - r * r;
+    if (cc <= 0) return -2.0f; /* inside */
+    float disc = b * b - cc;
+    if (b > 0 || disc < 0) return -1.0f;
+    float t = -b - sqrtf(disc);
+    return t <= len ? t : -1.0f;
+}
+
+/* The ray against the capsule (segment p0-p1, radius r). */
+static float ray_capsule(KlyVec3 o, KlyVec3 d, float len, KlyVec3 p0, KlyVec3 p1, float r) {
+    KlyVec3 ax = kly_v3_sub(p1, p0);
+    float al = kly_v3_len(ax);
+    if (al < 1e-6f) return ray_sphere(o, d, len, p0, r);
+    KlyVec3 u = kly_v3_scale(ax, 1.0f / al);
+    /* inside? the closest point of the segment to o */
+    KlyVec3 m = kly_v3_sub(o, p0);
+    float h = KLY_CLAMP(kly_v3_dot(m, u), 0.0f, al);
+    if (kly_v3_len2(kly_v3_sub(o, kly_v3_add(p0, kly_v3_scale(u, h)))) <= r * r) return -2.0f;
+    float best = -1.0f;
+    /* the side: the ray against the infinite cylinder, within the segment */
+    KlyVec3 dp = kly_v3_sub(d, kly_v3_scale(u, kly_v3_dot(d, u))), mp = kly_v3_sub(m, kly_v3_scale(u, kly_v3_dot(m, u)));
+    float A = kly_v3_dot(dp, dp), B = kly_v3_dot(dp, mp), C = kly_v3_dot(mp, mp) - r * r;
+    if (A > 1e-12f) {
+        float disc = B * B - A * C;
+        if (disc >= 0) {
+            float t = (-B - sqrtf(disc)) / A;
+            float y = kly_v3_dot(kly_v3_add(m, kly_v3_scale(d, t)), u);
+            if (t >= 0 && t <= len && y >= 0 && y <= al) best = t;
+        }
+    }
+    float t0 = ray_sphere(o, d, len, p0, r), t1 = ray_sphere(o, d, len, p1, r);
+    if (t0 >= 0 && (best < 0 || t0 < best)) best = t0;
+    if (t1 >= 0 && (best < 0 || t1 < best)) best = t1;
+    return best;
+}
+
+/* The ray against the box (centre c, rotation q, half extents h). */
+static float ray_box(KlyVec3 o, KlyVec3 d, float len, KlyVec3 c, KlyQuat q, KlyVec3 h) {
+    KlyQuat iq = kly_quat_conj(q);
+    KlyVec3 lo = kly_quat_rotate(iq, kly_v3_sub(o, c)), ld = kly_quat_rotate(iq, d);
+    const float *po = &lo.x, *pd = &ld.x, *ph = &h.x;
+    if (fabsf(lo.x) <= h.x && fabsf(lo.y) <= h.y && fabsf(lo.z) <= h.z) return -2.0f;
+    float tmin = 0.0f, tmax = len;
+    for (int k = 0; k < 3; k++) {
+        if (fabsf(pd[k]) < 1e-9f) {
+            if (po[k] < -ph[k] || po[k] > ph[k]) return -1.0f;
+            continue;
+        }
+        float a = (-ph[k] - po[k]) / pd[k], b = (ph[k] - po[k]) / pd[k];
+        if (a > b) {
+            float tmp = a;
+            a = b, b = tmp;
+        }
+        if (a > tmin) tmin = a;
+        if (b < tmax) tmax = b;
+        if (tmin > tmax) return -1.0f;
+    }
+    return tmin;
+}
+
+/* The scene's bodies as the runtime would make them (positions in the
+ * active zone's frame, like the gizmos). */
+static void occl_gather(KlyEditor *ed, EdAnim *a, OcclShapeVec *out) {
+    KlyQuery *q = kly_query_new(ed->ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyRigidBody), KLY_ACCESS_READ },
+                                                                     { KLY_ID(KlyCollider), KLY_ACCESS_READ },
+                                                                     { KLY_ID(KlyTransform), KLY_ACCESS_READ } } });
+    for (KlyIter it = kly_query_iter(ed->ecs, q); kly_query_next(&it);) {
+        const KlyRigidBody *rb = kly_field(&it, KlyRigidBody, 0);
+        const KlyCollider *col = kly_field(&it, KlyCollider, 1);
+        for (uint32_t i = 0; i < it.count; i++) {
+            if (rb[i].sensor || col[i].type > KLY_SHAPE_CYLINDER) continue;
+            uint32_t layer = rb[i].layer ? rb[i].layer
+                             : rb[i].motion == KLY_MOTION_STATIC    ? KLY_LAYER_STATIC
+                             : rb[i].motion == KLY_MOTION_KINEMATIC ? KLY_LAYER_KINEMATIC
+                                                                     : KLY_LAYER_DYNAMIC;
+            KlyMat4 m = world_of(ed, a, it.entities[i]);
+            const KlyTransform *t = kly_get(ed->ecs, it.entities[i], KlyTransform);
+            OcclShape s = { .e = it.entities[i], .type = col[i].type, .layer = layer, .pos = kly_v3(m.m[12], m.m[13], m.m[14]),
+                            .rot = t ? t->rot : kly_quat_identity(), .half = col[i].half_extents,
+                            .radius = col[i].radius, .half_height = col[i].half_height };
+            kly_vec_push(out, s);
+        }
+    }
+    kly_query_free(ed->ecs, q);
+}
+
+/* Fraction of target -> p the deoccluder sees clear (1 = clear), by
+ * camera.c's clear_to rules against the gathered shapes. */
+static float occl_clear(KlyEditor *ed, const OcclShapeVec *shapes, KlyEntity ignore, KlyVec3 tgt, KlyVec3 p,
+                        const KlyCamDeoccluder *d) {
+    KlyVec3 dir = kly_v3_sub(p, tgt);
+    float len = kly_v3_len(dir);
+    if (len < 1e-5f) return 1.0f;
+    dir = kly_v3_scale(dir, 1.0f / len);
+    float s0 = KLY_CLAMP(d->min_target_distance, 0.0f, len), s1 = d->distance_limit > 0 ? KLY_MIN(d->distance_limit, len) : len;
+    if (!(s1 > s0 + 1e-5f)) return 1.0f;
+    uint32_t mask = d->layers ? d->layers
+                              : KLY_LAYER_BIT(KLY_LAYER_STATIC) | KLY_LAYER_BIT(KLY_LAYER_DYNAMIC) | KLY_LAYER_BIT(KLY_LAYER_KINEMATIC);
+    mask &= ~d->ignore_layers;
+    if (!mask) return 1.0f;
+    KlyId tag = d->ignore_tag && d->ignore_tag[0] ? kly_component_lookup(ed->ecs, d->ignore_tag) : 0;
+    KlyVec3 o = kly_v3_add(tgt, kly_v3_scale(dir, s0));
+    float seg = s1 - s0, r = d->radius > 0 ? d->radius : 0.0f, best = -1.0f;
+    for (uint32_t i = 0; i < shapes->len; i++) {
+        const OcclShape *s = &shapes->data[i];
+        if (s->e == ignore || !(mask & KLY_LAYER_BIT(s->layer)) || (tag && kly_has_id(ed->ecs, s->e, tag))) continue;
+        float t = -1.0f;
+        KlyVec3 up = kly_quat_rotate(s->rot, kly_v3(0, s->half_height, 0));
+        switch (s->type) {
+        case KLY_SHAPE_SPHERE: t = ray_sphere(o, dir, seg, s->pos, s->radius + r); break;
+        case KLY_SHAPE_BOX:
+            t = ray_box(o, dir, seg, s->pos, s->rot, kly_v3_add(s->half, kly_v3(r, r, r)));
+            break;
+        default: t = ray_capsule(o, dir, seg, kly_v3_sub(s->pos, up), kly_v3_add(s->pos, up), s->radius + r); break;
+        }
+        if (t >= 0 && (best < 0 || t < best)) best = t;
+    }
+    if (best < 0) return 1.0f;
+    return (s0 + best) / len;
+}
+
 static const char *const strategy_names[3] = { "pull forward", "around, same height", "around, same distance" };
 
 /* The deoccluder (kly/camera.h) as the camera system would run it: the
@@ -113,8 +264,12 @@ static const char *const strategy_names[3] = { "pull forward", "around, same hei
  * (min_target_distance out to distance_limit), the camera radius, the
  * minimum distance, and the probe positions its strategy tries (yaw steps
  * each way around the target, then rising pitch steps for "same
- * distance"). Returns the probes drawn. */
-static uint32_t deoccluder_gizmo(KlyEditor *ed, ImDrawList *dl, const KlyCamDeoccluder *d, KlyVec3 tgt, KlyVec3 cam) {
+ * distance"). The cast and each probe are tested against the scene's
+ * colliders (occl_clear): the blocked part of the cast is drawn red up to
+ * the camera with the hit marked, probes the strategy could move to are
+ * green, blocked ones red. Returns the probes drawn. */
+static uint32_t deoccluder_gizmo(KlyEditor *ed, EdAnim *a, ImDrawList *dl, const KlyCamDeoccluder *d, const OcclShapeVec *shapes,
+                                 KlyEntity target, KlyVec3 tgt, KlyVec3 cam) {
     KlyVec3 off = kly_v3_sub(cam, tgt);
     float dist = kly_v3_len(off);
     if (dist < 1e-4f) return 0;
@@ -122,7 +277,16 @@ static uint32_t deoccluder_gizmo(KlyEditor *ed, ImDrawList *dl, const KlyCamDeoc
     ImU32 dc = ed_rgba(0xf0a040ff);
     float s0 = KLY_CLAMP(d->min_target_distance, 0.0f, dist), s1 = d->distance_limit > 0 ? KLY_MIN(d->distance_limit, dist) : dist;
     if (s0 > 0) line(ed, dl, tgt, kly_v3_add(tgt, kly_v3_scale(dir, s0)), ed_alpha(dc, 0.35f), 1.0f); /* ignored near the target */
-    if (s1 > s0) line(ed, dl, kly_v3_add(tgt, kly_v3_scale(dir, s0)), kly_v3_add(tgt, kly_v3_scale(dir, s1)), dc, 2.5f);
+    float clear = occl_clear(ed, shapes, target, tgt, cam, d), hit = clear * dist;
+    ImU32 blocked_c = ed_rgba(0xe04848ff), free_c = ed_rgba(0x58c070ff);
+    if (clear < 1.0f) {
+        a->cam.deo_blocked++;
+        if (hit > s0) line(ed, dl, kly_v3_add(tgt, kly_v3_scale(dir, s0)), kly_v3_add(tgt, kly_v3_scale(dir, hit)), dc, 2.5f);
+        line(ed, dl, kly_v3_add(tgt, kly_v3_scale(dir, hit)), cam, blocked_c, 3.0f);
+        dot(ed, dl, kly_v3_add(tgt, kly_v3_scale(dir, hit)), 5.0f, blocked_c);
+    } else if (s1 > s0) {
+        line(ed, dl, kly_v3_add(tgt, kly_v3_scale(dir, s0)), kly_v3_add(tgt, kly_v3_scale(dir, s1)), dc, 2.5f);
+    }
     /* the cast sphere at the camera end, and the minimum distance */
     KlyVec3 side = kly_v3_len2(kly_v3_cross(dir, kly_v3(0, 1, 0))) > 1e-6f ? kly_v3_norm(kly_v3_cross(dir, kly_v3(0, 1, 0))) : kly_v3(1, 0, 0);
     KlyVec3 upv = kly_v3_cross(side, dir), end = kly_v3_add(tgt, kly_v3_scale(dir, s1)), prev = { 0 };
@@ -141,7 +305,10 @@ static uint32_t deoccluder_gizmo(KlyEditor *ed, ImDrawList *dl, const KlyCamDeoc
         for (uint32_t k = 1; k <= n; k++)
             for (int sgn = 0; sgn < 2; sgn++) {
                 KlyQuat q = kly_quat_axis_angle(kly_v3(0, 1, 0), (sgn ? -1.0f : 1.0f) * step * (float)k);
-                dot(ed, dl, kly_v3_add(tgt, kly_quat_rotate(q, off)), 3.0f, ed_alpha(dc, 0.8f));
+                KlyVec3 pp = kly_v3_add(tgt, kly_quat_rotate(q, off));
+                bool ok = occl_clear(ed, shapes, target, tgt, pp, d) >= 1.0f;
+                a->cam.deo_probes_clear += ok;
+                dot(ed, dl, pp, 3.0f, ed_alpha(ok ? free_c : blocked_c, 0.9f));
                 probes++;
             }
         if (d->strategy == KLY_CAM_DEOCCLUDE_PRESERVE_DISTANCE) {
@@ -150,7 +317,9 @@ static uint32_t deoccluder_gizmo(KlyEditor *ed, ImDrawList *dl, const KlyCamDeoc
             for (uint32_t k = 1; k <= n; k++) {
                 KlyVec3 p = kly_v3_add(tgt, kly_quat_rotate(kly_quat_axis_angle(right, -step * (float)k), off));
                 if (p.y < cam.y) continue;
-                dot(ed, dl, p, 3.0f, ed_alpha(ed_rgba(0x60c0f0ff), 0.9f));
+                bool ok = occl_clear(ed, shapes, target, tgt, p, d) >= 1.0f;
+                a->cam.deo_probes_clear += ok;
+                dot(ed, dl, p, 3.0f, ed_alpha(ok ? ed_rgba(0x60c0f0ff) : blocked_c, 0.9f));
                 probes++;
             }
         }
@@ -158,7 +327,8 @@ static uint32_t deoccluder_gizmo(KlyEditor *ed, ImDrawList *dl, const KlyCamDeoc
     float sx, sy;
     if (ed_viewport_project(ed, cam, &sx, &sy)) {
         char label[96];
-        int len = snprintf(label, sizeof label, "deocclude: %s", strategy_names[d->strategy < 3 ? d->strategy : 0]);
+        int len = snprintf(label, sizeof label, "%s, deocclude: %s", clear < 1.0f ? "occluded" : "clear",
+                           strategy_names[d->strategy < 3 ? d->strategy : 0]);
         if (d->min_occlusion_time > 0 && len > 0 && (size_t)len < sizeof label)
             snprintf(label + len, sizeof label - (size_t)len, ", after %.2f s", (double)d->min_occlusion_time);
         ImDrawList_AddText_Vec2(dl, ed_v2(sx + 8, sy + 6), dc, label, NULL);
@@ -199,6 +369,9 @@ void ed_anim_camera_overlay(KlyEditor *ed, void *draw_list) {
     if (!a || !ed->ecs) return;
     a->cam.drawn = 0;
     a->cam.deo_probes = a->cam.deoccluders = a->cam.group_boxes = 0;
+    a->cam.deo_blocked = a->cam.deo_probes_clear = 0;
+    OcclShapeVec shapes = { 0 };
+    bool shapes_ready = false;
     if (!a->cam.show_gizmos) return;
     ImDrawList *dl = draw_list;
     uint64_t live = ed_anim_timeline_camera(a);
@@ -245,7 +418,8 @@ void ed_anim_camera_overlay(KlyEditor *ed, void *draw_list) {
             if (deo && dt) {
                 KlyMat4 tm = world_of(ed, a, dt);
                 KlyVec3 tp = kly_v3(tm.m[12], tm.m[13] + (look ? 1.2f : 0.0f), tm.m[14]);
-                a->cam.deo_probes += deoccluder_gizmo(ed, dl, deo, tp, v.pos);
+                if (!shapes_ready) occl_gather(ed, a, &shapes), shapes_ready = true;
+                a->cam.deo_probes += deoccluder_gizmo(ed, a, dl, deo, &shapes, dt, tp, v.pos);
                 a->cam.deoccluders++;
             }
             /* group framing: the group's bounds */
@@ -276,6 +450,7 @@ void ed_anim_camera_overlay(KlyEditor *ed, void *draw_list) {
         }
     }
     kly_query_free(ed->ecs, q);
+    kly_vec_free(&shapes);
 }
 
 /* ---- look through ---- */

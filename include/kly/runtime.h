@@ -547,6 +547,19 @@ float kly_runtime_dt(const KlyRuntime *rt);             /* 1 / tick_hz */
 /* Fraction of a tick accumulated past the last one (render interpolation). */
 float kly_runtime_alpha(const KlyRuntime *rt);
 
+/* While the display is lost (kly_platform_display_lost, until a reconnect
+ * gives a window again) a game may want time to go on: with this set
+ * (klyto-player: --tick-while-lost or KLY_RECONNECT_TICK=1; game code may
+ * set it any time) kly_runtime_outage_frame runs the ticks the elapsed
+ * time asks for, like kly_runtime_frame, with no window and no input (the
+ * app released it); without it the game pauses (no ticks). Either way the
+ * session stays deterministic: ticks only ever happen through the fixed
+ * step, and a recording keeps every tick's input (none during an outage),
+ * so a replay runs the same ticks. Returns the ticks run. */
+void kly_runtime_set_tick_while_lost(KlyRuntime *rt, bool tick);
+bool kly_runtime_tick_while_lost(const KlyRuntime *rt);
+uint32_t kly_runtime_outage_frame(KlyRuntime *rt, double frame_dt_s);
+
 /* Raw platform event (frame rate). Simulation sees it at the next tick. */
 void kly_runtime_feed_event(KlyRuntime *rt, const KlyEvent *ev);
 
@@ -780,17 +793,19 @@ typedef struct KlyRuntimeRenderStats {
      * static: drawn on their own, not in their zone's batch), and the
      * portal ghosts drawn for them (the part through a portal) */
     uint32_t moving_meshes, mover_ghosts;
-    /* instanced zones drawing them (one per mesh, material and zone) and
-     * how many times such a zone was cooked (members joining or leaving) */
+    /* instanced zones drawing them (one per mesh, material, zone and 32 m
+     * cell of it) and how many times such a zone was cooked (made, or
+     * outgrown: joining and leaving only take and free its slots) */
     uint32_t mover_groups, mover_cooks;
     uint32_t shaders_compiling; /* shader graphs compiling in the background */
     /* batched static meshes hidden by KlyVisibility in the last frame, and
-     * those of them actually skipped (an instance of their own was found;
-     * a merged one stays drawn until its zone's recook lands) */
-    uint32_t static_hidden, static_hidden_instanced;
-    /* zone batches recooked so far so a hidden single-use mesh gets an
-     * instance of its own (one wasn't cooked hideable), and those pending */
-    uint32_t static_recooks, static_recooks_pending;
+     * those of them hidden through an instance of their own and through
+     * their vertex ranges in merged geometry (both from the frame they
+     * are hidden) */
+    uint32_t static_hidden, static_hidden_instanced, static_hidden_merged;
+    /* static meshes hidden when their zone unloaded, which its HLODs leave
+     * out (saved with the game) */
+    uint32_t hlod_hidden_statics;
     /* Presentation into KlyRuntimeDesc.window (all 0 without a swapchain):
      * its size and whether it presents with vsync (FIFO). */
     bool swapchain;
@@ -807,9 +822,11 @@ bool kly_runtime_present(KlyRuntime *rt);
  * swapchain goes first (the GPU waited for), so after a lost display
  * (kly_platform_display_lost) the app can detach, destroy its window,
  * kly_platform_reconnect, make a new window and attach it: the simulation,
- * the GPU's zones and textures stay. The new window's swapchain must have
- * the format of the first (the same kind of display). False when it can't
- * present (the runtime then has no window). */
+ * the GPU's zones and textures stay. A new window whose swapchain has
+ * another format than the renderer draws in (another display, or zones
+ * made before the first window) gets its frames converted (8-bit RGBA or
+ * BGRA, UNORM or sRGB, and RGB10A2 swapchains). False when it can't present
+ * (the runtime then has no window). */
 bool kly_runtime_set_window(KlyRuntime *rt, KlyWindow *window);
 
 /* ---- game UI --------------------------------------------------------------------
