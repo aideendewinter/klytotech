@@ -260,3 +260,67 @@ KLY_TEST(jobs_parallel_for_and_submit) {
     KLY_EXPECT_EQ_INT(atomic_load(&hits), 500);
     kly_jobs_destroy(js);
 }
+
+/* A wait helps with its own job tree only: with the one worker held up by
+ * a job, a wait for another group runs that group's queued jobs on the
+ * waiting thread (and the jobs they submit) and never a third group's
+ * (queued before them). */
+typedef struct HoldJob {
+    _Atomic int started, release;
+} HoldJob;
+
+static void hold_job(void *arg) {
+    HoldJob *h = arg;
+    atomic_store(&h->started, 1);
+    while (!atomic_load(&h->release)) kly_thread_yield();
+}
+
+static _Thread_local bool t_waiter;
+
+typedef struct WhoRan {
+    _Atomic int on_waiter, elsewhere;
+} WhoRan;
+
+static void who_ran(void *arg) {
+    WhoRan *w = arg;
+    if (t_waiter) atomic_fetch_add(&w->on_waiter, 1);
+    else atomic_fetch_add(&w->elsewhere, 1);
+}
+
+typedef struct Parent {
+    KlyJobSystem *js;
+    WhoRan *who;
+} Parent;
+
+/* a job that splits its work (its chunks join its tree) */
+static void who_ran_chunk(void *ctx, uint32_t b, uint32_t e, uint32_t chunk) {
+    KLY_UNUSED(b), KLY_UNUSED(e), KLY_UNUSED(chunk);
+    who_ran(ctx);
+}
+static void parent_job(void *arg) {
+    Parent *p = arg;
+    kly_job_parallel_for(p->js, 6, 1, who_ran_chunk, p->who);
+}
+
+KLY_TEST(jobs_wait_helps_only_its_own_group) {
+    KlyJobSystem *js = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 1 });
+    HoldJob h = { 0 };
+    KlyJobCounter hc = { 0 }, other = { 0 }, own = { 0 };
+    kly_job_submit(js, hold_job, &h, KLY_JOB_HIGH, &hc);
+    while (!atomic_load(&h.started)) kly_thread_yield();
+    t_waiter = true;
+    WhoRan a = { 0, 0 }, b = { 0, 0 };
+    for (int i = 0; i < 8; ++i) kly_job_submit(js, who_ran, &a, KLY_JOB_HIGH, &other); /* queued first */
+    for (int i = 0; i < 8; ++i) kly_job_submit(js, who_ran, &b, KLY_JOB_LOW, &own);
+    Parent par = { js, &b };
+    kly_job_submit(js, parent_job, &par, KLY_JOB_LOW, &own);
+    kly_job_wait(js, &own);
+    KLY_EXPECT_EQ_INT(atomic_load(&b.on_waiter), 8 + 6);
+    KLY_EXPECT_EQ_INT(atomic_load(&a.on_waiter) + atomic_load(&a.elsewhere), 0); /* the worker is still held */
+    atomic_store(&h.release, 1);
+    kly_job_wait(js, &other);
+    kly_job_wait(js, &hc);
+    t_waiter = false;
+    KLY_EXPECT_EQ_INT(atomic_load(&a.on_waiter) + atomic_load(&a.elsewhere), 8);
+    kly_jobs_destroy(js);
+}
