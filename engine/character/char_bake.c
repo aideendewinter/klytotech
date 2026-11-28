@@ -745,6 +745,8 @@ static void compute_tangents(KlyCharBaker *bk) {
     kly_free(t2);
 }
 
+static void tangents_job(void *arg) { compute_tangents(arg); }
+
 static uint64_t hash_bytes(uint64_t h, const void *p, size_t n) { return kly_hash_combine(h, kly_hash_bytes(p, n, 0)); }
 
 /* ---- morph targets ---- */
@@ -2400,7 +2402,11 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         kly_vec_push(&bk->o_sub, sm);
         nmat++;
     }
-    compute_tangents(bk);
+    /* tangents on a worker while the skeleton and the morphs are made
+     * (which don't read them); the result takes them at the end */
+    KlyJobCounter tanc = { 0 };
+    if (bk->jobs) kly_job_submit(bk->jobs, tangents_job, bk, KLY_JOB_HIGH, &tanc);
+    else compute_tangents(bk);
     if (bk->o_jcap < out_nv) {
         bk->o_jcap = out_nv + out_nv / 4;
         bk->o_j = kly_realloc(bk->o_j, sizeof(*bk->o_j) * bk->o_jcap);
@@ -2609,6 +2615,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         material_for(bk, m, &c, textures, &bk->o_mat[slot_to_mat[m]]);
     }
 
+    if (bk->jobs) kly_job_wait(bk->jobs, &tanc);
     /* 10. result */
     KlyCharBake *o = &bk->out;
     o->vertex_count = out_nv;

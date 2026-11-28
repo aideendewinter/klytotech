@@ -30,7 +30,12 @@
  * Skinned meshes (animated entities) are skinned on the GPU like the
  * runtime does (kly/anim_gpu.h): one instance per entity, its palette and
  * morph weights updated every frame from the animation preview, drawn as
- * its own zone (and outlined when selected).
+ * its own zone (and outlined when selected). A mesh re-baked in place
+ * (a character's slider) keeps its instance, which uploads what changed.
+ * A panel's scene (the Character panel's front view) is a second view of
+ * this renderer with a history of its own: the viewport's instance of its
+ * character seen from the panel's camera when the viewport draws it this
+ * frame, else an instance of the panel's own.
  *
  * Shader-graph materials. Meshes with KlyStaticMesh.material are cooked
  * with that material (kly/render_assets.h). The Shader Graph panel pushes
