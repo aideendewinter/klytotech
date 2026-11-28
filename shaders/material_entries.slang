@@ -166,13 +166,22 @@ float3 sg_shading_normal(SgPixel p, SgSurface s) {
     return l > 1e-6 ? n / l : p.normal_ws;
 }
 
+// The graph's alpha test: its cutoff, dithered per pixel and frame under
+// temporal AA when the material asks for it (MAT_ALPHA_DITHER: the same
+// test as built-in masked materials, render_common's alpha_rejected).
+bool sg_alpha_clipped(SgSurface s, float2 frag) {
+    if (!SG_ALPHA_CLIP) return false;
+    uint flags = load_material(pc.materials, pc.material).flags | MAT_ALPHA_MASK;
+    return alpha_rejected(flags, s.alpha, s.alpha_cutoff, pc.view, frag, pc.frame);
+}
+
 [shader("fragment")]
 float4 fs_lit(SgVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     if (dither_discard(pc, i.pos.xy)) discard;
     SgMaterial m = sg_draw_material();
     SgPixel p = sg_pixel(i, front, m);
     SgSurface s = sg_surface(p);
-    if (SG_ALPHA_CLIP && s.alpha < s.alpha_cutoff) discard;
+    if (sg_alpha_clipped(s, i.pos.xy)) discard;
     Material mat = load_material(pc.materials, pc.material);
     LitSurface ls = lit_surface_default();
     ls.base = s.base_color;
@@ -199,7 +208,7 @@ float4 fs_basic(SgVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     SgMaterial m = sg_draw_material();
     SgPixel p = sg_pixel(i, front, m);
     SgSurface s = sg_surface(p);
-    if (SG_ALPHA_CLIP && s.alpha < s.alpha_cutoff) discard;
+    if (sg_alpha_clipped(s, i.pos.xy)) discard;
     if (SG_MODEL == SG_MODEL_UNLIT) return float4(s.base_color + s.emissive, s.alpha);
     ViewData view = load_view(pc.view);
     float3 n = sg_shading_normal(p, s);
@@ -213,7 +222,7 @@ void fs_depth(SgVsOut i, bool front: SV_IsFrontFace) {
     if (SG_ALPHA_CLIP) {
         SgMaterial m = sg_draw_material();
         SgSurface s = sg_surface(sg_pixel(i, front, m));
-        if (s.alpha < s.alpha_cutoff) discard;
+        if (sg_alpha_clipped(s, i.pos.xy)) discard;
     }
 }
 
@@ -275,7 +284,7 @@ float2 fs_velocity(SgVelOut i, bool front: SV_IsFrontFace) : SV_Target {
         v.normal_os = i.normal_os;
         v.clip = 1.0;
         SgSurface s = sg_surface(sg_pixel(v, front, sg_draw_material()));
-        if (s.alpha < s.alpha_cutoff) discard;
+        if (sg_alpha_clipped(s, i.pos.xy)) discard;
     }
     float2 cur = i.cur.xy / max(i.cur.w, 1e-6), prev = i.prev.xy / max(i.prev.w, 1e-6);
     return prev - cur;

@@ -1107,6 +1107,8 @@ bool sg_generate(const KlyGraph *graph, KlyShaderGraphOutput *out, bool validate
                                                                                              : KLY_MATERIAL_MODEL_PBR;
         int64_t blend = pv ? 0 : sg_prop_int(m.d, m.n.props, "blend", 0);
         bool ds = !pv && sg_prop_int(m.d, m.n.props, "double_sided", 0) != 0;
+        /* masked: the alpha test dithered under temporal AA (hair cards, foliage) */
+        bool dither = !pv && blend == 1 && sg_prop_int(m.d, m.n.props, "alpha_dither", 0) != 0;
         bool nworld = !pv && sg_prop_int(m.d, m.n.props, "normal_space", 0) == 1;
         bool oworld = !pv && sg_prop_int(m.d, m.n.props, "offset_space", 0) == 1;
         /* vertex stage */
@@ -1194,6 +1196,7 @@ bool sg_generate(const KlyGraph *graph, KlyShaderGraphOutput *out, bool validate
         /* flags, cutoff, fallback */
         sd->model = model;
         sd->flags = (ds ? KLY_RENDER_MATERIAL_DOUBLE_SIDED : 0) | (blend == 1 ? KLY_RENDER_MATERIAL_ALPHA_MASK : 0) |
+                    (dither ? KLY_RENDER_MATERIAL_ALPHA_DITHER : 0) |
                     (blend == 2 ? KLY_RENDER_MATERIAL_ALPHA_BLEND : 0) |
                     (model == KLY_MATERIAL_MODEL_UNLIT ? KLY_RENDER_MATERIAL_UNLIT : 0) |
                     (vertex_offset ? KLY_MATERIAL_SHADER_VERTEX_OFFSET : 0) | (g.uses_time ? KLY_MATERIAL_SHADER_USES_TIME : 0);
