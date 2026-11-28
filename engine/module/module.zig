@@ -5,5 +5,6 @@ pub const files = [_][]const u8{
     "engine/module/module_host.c",
     "engine/module/module_build.c",
     "engine/module/module_watch.c",
+    "engine/module/module_blend.c",
 };
 pub const tests = [_][]const u8{"module"};

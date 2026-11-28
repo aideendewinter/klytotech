@@ -433,7 +433,7 @@ During the blend, the renderer draws the source and destination views of the sam
 
 ## Lost displays
 
-An X server that drops the connection doesn't end the process (Xlib's exit is replaced, `kly_platform_display_lost`). The player keeps the game in memory, paused, while `kly_platform_reconnect` tears SDL's video down (the dead connection closed: Xlib requests to it are dropped, its full output buffer emptied first) and connects again once a server answers on `DISPLAY` (up to `KLY_RECONNECT_SECONDS`, default 30), then presents into a new window (`kly_runtime_set_window`): GPU zones, textures and the simulation stay. SDL's second Xlib connection is guarded by wrapping the XCloseDisplay pointer SDL links in (static SDL builds only).
+An X server that drops the connection doesn't end the process (Xlib's exit is replaced, `kly_platform_display_lost`). The player keeps the game in memory, paused (or, with `--tick-while-lost` / `kly_runtime_set_tick_while_lost`, still ticking without a window: the same fixed steps, so recordings replay alike), while `kly_platform_reconnect` tears SDL's video down (the dead connection closed: Xlib requests to it are dropped, its full output buffer emptied first) and connects again once a server answers on `DISPLAY` (up to `KLY_RECONNECT_SECONDS`, default 30), then presents into a new window (`kly_runtime_set_window`): GPU zones, textures and the simulation stay, and a new window whose swapchain has another format gets its frames converted (a blit into the swapchain image). SDL's second Xlib connection is guarded by wrapping the XCloseDisplay pointer SDL links in (static SDL builds only: Xlib takes a display's exit handler before it calls the process-wide IO error handler, so a connection SDL keeps to itself can't be guarded through Xlib's API).
 
 ## Saving and save profiles
 
@@ -592,8 +592,15 @@ array index, exactly like Blender's data path + index.
   *Make editable* bakes an independent copy.
 - Blender: an add-on (`tools/blender`, outside the engine) exports actions
   as `.kanim` in the engine's conventions (absolute bone channels, x y z w
-  quaternions, seconds, +Y up, Blender's keyframe settings and modifiers);
-  `.blend` files themselves aren't read.
+  quaternions, seconds, +Y up, Blender's keyframe settings and modifiers).
+  `.blend` files under assets/ go through Blender itself, headless
+  (`kly_module_export_blends`, `tools/blender/blend_export.py`): a .glb of
+  their meshes and armatures and a `.kanim` per action land in
+  `<file>.blend.export/`, cached by content, and are imported like any
+  source; without Blender the file is reported and skipped. The engine
+  doesn't parse the format: it is a dump of Blender's structs that changes
+  with every release, and what it holds (modifiers, drivers, constraints,
+  geometry nodes) only means something evaluated by Blender.
 
 **Poses and blending.** A rig binds clip channels to a skeleton, morph weights
 and properties once; sampling writes a pose. Poses blend (override, additive),
