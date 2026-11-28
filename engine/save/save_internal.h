@@ -99,6 +99,14 @@ typedef struct SaveRngPending {
     KlyRng state;
 } SaveRngPending;
 
+/* An op whose entity reference (relation target or entity field) named an
+ * entity that wasn't loaded when it was applied: one op record, retried
+ * when further zones load (kly_save_drop_unresolved ends that). */
+typedef struct SavePending {
+    uint64_t guid, zone; /* the entity the op applies to, its zone */
+    ByteVec op;
+} SavePending;
+
 typedef struct SaveUnknownChunk {
     uint32_t id;
     uint64_t key;
@@ -127,6 +135,9 @@ struct KlySave {
      * handles back (save_new_entity). Empty otherwise. */
     KlyMap restore_handles;
     KlyMap restore_index; /* entity index -> handle, the same entities */
+    KlyVec(SavePending) pending; /* ops with references not resolved yet */
+    bool unresolved;             /* set by the read context: a GUID named no live entity */
+    bool retrying;               /* applying pending ops (don't queue them again) */
 };
 
 /* ---- save_record.c ---- */
@@ -145,6 +156,10 @@ uint32_t save_write_delta(KlySave *s, KlyEntity e, const uint8_t *base, uint32_t
 bool save_ops_parse(const uint8_t *ops, size_t len, SaveOpVec *out);
 /* Applies ops onto a live entity. Warnings go to `warnings` (may be NULL). */
 void save_ops_apply(KlySave *s, KlyEntity e, const uint8_t *ops, uint32_t len, KlyStrBuf *warnings);
+/* Applies the pending ops whose references resolve now (the rest stay). */
+void save_retry_pending(KlySave *s);
+/* Drops the pending ops of entities of one zone (it unloads). */
+void save_pending_drop_zone(KlySave *s, uint64_t zone);
 /* Removes every saveable id the record doesn't list (reverting to it). */
 void save_strip_to(KlySave *s, KlyEntity e, const uint8_t *ops, uint32_t len);
 /* Decodes every value with the current types without touching the ECS:
@@ -177,6 +192,9 @@ void save_parked_add(KlySave *s, uint64_t guid, uint64_t zone, const uint8_t *op
 uint64_t save_zone_of(const KlySave *s, KlyEntity e);
 void save_gather_zone(KlySave *s, KlyEntity zone_ent, EntityVec *out);
 void save_gather_profiled(KlySave *s, EntityVec *out);
+/* Profiled entities, then the static content of loaded zones that has a
+ * baseline (every entity a save can recreate). */
+void save_gather_saved(KlySave *s, EntityVec *out);
 bool save_is_global(const KlySave *s, KlyEntity e);
 
 /* Sorted helpers. */

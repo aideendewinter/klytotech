@@ -198,7 +198,60 @@ KLY_TEST(physics_ecs_removal_destroys_bodies) {
     kly_ecs_progress(r.ecs, DT);
     KLY_EXPECT(!kly_has(r.ecs, b, KlyPhysicsHandle));
     KLY_EXPECT_EQ_INT(kly_physics_world_body_count(r.world), 0);
+    /* a removed collider too */
+    KlyEntity c = spawn(r.ecs, kly_v3(6, 1, 0), KLY_MOTION_STATIC, KLY_SHAPE_BOX, kly_v3(1, 1, 1));
+    kly_ecs_progress(r.ecs, DT);
+    KLY_EXPECT_EQ_INT(kly_physics_world_body_count(r.world), 1);
+    kly_remove(r.ecs, c, KlyCollider);
+    kly_ecs_progress(r.ecs, DT);
+    KLY_EXPECT(!kly_has(r.ecs, c, KlyPhysicsHandle));
+    KLY_EXPECT_EQ_INT(kly_physics_world_body_count(r.world), 0);
     rig_free(&r);
+}
+
+/* Changing a body's settings or collider at run time makes the body again,
+ * so it moves exactly like one made with them from the start (as a loaded
+ * save makes it), its motion carried over. */
+KLY_TEST(physics_ecs_changed_settings_remake_the_body) {
+    KlyVec3 end[2];
+    for (int run = 0; run < 2; ++run) {
+        Rig r = rig_make(0);
+        spawn_ground(r.ecs);
+        KlyEntity box = spawn(r.ecs, kly_v3(0, 0.5f, 0), KLY_MOTION_DYNAMIC, KLY_SHAPE_BOX, kly_v3(0.5f, 0.5f, 0.5f));
+        KlyRigidBody *rb = kly_get_mut(r.ecs, box, KlyRigidBody);
+        rb->linear_velocity = kly_v3(4, 0, 0);
+        rb->friction = 0.2f;
+        for (int i = 0; i < 10; ++i) kly_ecs_progress(r.ecs, DT);
+        KlyBodyId before = kly_get(r.ecs, box, KlyPhysicsHandle)->body;
+        if (run == 0) {
+            /* changed in place */
+            kly_get_mut(r.ecs, box, KlyRigidBody)->friction = 1.5f;
+            kly_get_mut(r.ecs, box, KlyCollider)->half_extents = kly_v3(0.5f, 0.5f, 0.25f);
+            kly_ecs_progress(r.ecs, DT);
+            const KlyPhysicsHandle *h = kly_get(r.ecs, box, KlyPhysicsHandle);
+            KLY_REQUIRE(h && h->body);
+            KLY_EXPECT(!kly_physics_body_valid(r.world, before) || h->body != before);
+            KLY_EXPECT_NEAR(kly_physics_body_friction(r.world, h->body), 1.5f, 1e-6);
+            KLY_EXPECT_EQ_INT(kly_physics_world_body_count(r.world), 2);
+        } else {
+            /* the same state through a fresh body (what a load does) */
+            KlyRigidBody now = *kly_get(r.ecs, box, KlyRigidBody);
+            KlyCollider col = *kly_get(r.ecs, box, KlyCollider);
+            Transform t = *tr(r.ecs, box);
+            kly_entity_delete(r.ecs, box);
+            box = kly_entity_new(r.ecs);
+            kly_set_id(r.ecs, box, KLY_ID(Transform), &t);
+            now.friction = 1.5f;
+            col.half_extents = kly_v3(0.5f, 0.5f, 0.25f);
+            kly_set_id(r.ecs, box, KLY_ID(KlyRigidBody), &now);
+            kly_set_id(r.ecs, box, KLY_ID(KlyCollider), &col);
+            kly_ecs_progress(r.ecs, DT);
+        }
+        for (int i = 0; i < 30; ++i) kly_ecs_progress(r.ecs, DT);
+        end[run] = tr(r.ecs, box)->pos;
+        rig_free(&r);
+    }
+    KLY_EXPECT(memcmp(&end[0], &end[1], sizeof end[0]) == 0);
 }
 
 static KlyShape *g_asset_shape;

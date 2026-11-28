@@ -370,6 +370,7 @@ float kly_stream_hlod_alpha(const KlyStreamer *s, KlyHlodKey key) {
 KlyStreamStats kly_stream_stats(const KlyStreamer *s) {
     KlyStreamStats st = s->stats;
     st.inflight = s->inflight;
+    st.zone_inflight = s->zone_inflight;
     for (int t = 0; t < KLY_TIER_COUNT; ++t) st.bytes[t] = 0;
     st.desired_zones = st.resident_zones = st.hlod_nodes = 0;
     kly_vec_foreach(ZoneRec *, zp, &s->zones) {

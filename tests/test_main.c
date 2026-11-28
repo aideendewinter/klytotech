@@ -44,6 +44,13 @@ const char *kly_test_tmpdir(void) {
     return g_tmpdir;
 }
 
+/* Streaming that doesn't settle is a bug (residency is a frame input:
+ * a wait that gives up leaves the run depending on how far it got). */
+static void unsettled_sink(KlyLogLevel level, const char *file, int line, const char *msg, void *user) {
+    KLY_UNUSED(user);
+    if (level >= KLY_LOG_WARN && strstr(msg, "did not settle")) kly_test_fail(file, line, "%s", msg);
+}
+
 int main(int argc, char **argv) {
     const char *filter = NULL;
     for (int i = 1; i < argc; i++) {
@@ -60,6 +67,7 @@ int main(int argc, char **argv) {
     }
     int run = 0, failed = 0;
     kly_log_set_level(KLY_LOG_WARN);
+    kly_log_add_sink(unsettled_sink, NULL);
     /* Warm process-lifetime caches so they don't show up as leaks. */
     kly_intern_c("");
     for (KlyTestCase *tc = g_head; tc; tc = tc->next) {

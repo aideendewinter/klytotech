@@ -568,8 +568,10 @@ void kly_runtime_feed_event(KlyRuntime *rt, const KlyEvent *ev);
  * instantiated, without advancing simulation time (a loading screen).
  * Returns false if that didn't happen within max_rounds (0 = 1000). */
 bool kly_runtime_settle(KlyRuntime *rt, uint32_t max_rounds);
-/* Every zone the views want at Full or Active is instantiated and no
- * request is in flight (a save taken now reloads into the same state). */
+/* Every zone the views want at Full or Active is instantiated and no zone
+ * request is in flight (a save taken now reloads into the same state).
+ * HLOD loads and bakes don't count: they are presentation, and a parent
+ * node's bake waits for its children's GPU bakes, which only ticks run. */
 bool kly_runtime_settled(const KlyRuntime *rt);
 
 /* ---- views and the player ---------------------------------------------------- */

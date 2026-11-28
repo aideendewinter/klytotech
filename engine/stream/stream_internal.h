@@ -189,6 +189,7 @@ struct KlyStreamer {
     RequestVec done;          /* guarded by lock */
     KlyJobCounter counter;
     uint32_t inflight;
+    uint32_t zone_inflight;   /* of which zone reads and generates */
 
     KlyStreamStats stats;
     KlyZoneEdgeVec edges;     /* scratch */
