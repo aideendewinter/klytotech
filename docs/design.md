@@ -142,7 +142,7 @@ Primitive types, enums (names reflected), bitmasks, fixed arrays, nested structs
 - Systems are registered into phases: `PreUpdate`, `Update`, `PostUpdate`, `PhysicsSync`, `PreRender`, `EditorUpdate`.
 - The scheduler builds a dependency graph from each system's declared read/write sets and runs independent systems on the job system. A system that writes a component runs after every system that reads it earlier in the same phase.
 - Structural changes (add, remove, destroy) made during iteration are deferred to command buffers and flushed at phase boundaries.
-- Tables are visited in the order their archetypes were first created. Empty tables are freed after a while (a deleted `ChildOf` chain leaves one per link), but an archetype keeps its creation sequence, so a table recreated later takes its old place in every query (and in the delete cascades' target lists): a run that collects tables iterates exactly like one that never does. The sequence map keeps one entry per archetype ever made.
+- Tables are visited in the order they were created. Empty tables are freed after a while (a deleted `ChildOf` chain leaves one per link) at fixed ticks (`KLY_ECS_TABLE_IDLE_TICKS`), and nothing is kept for an archetype without a table, so the ECS's bookkeeping is bounded by its live tables. Collecting keeps the relative order of the tables that stay; a table made again for a collected archetype is a new table, visited after every live one. Iteration order is therefore a function of the operations (collection included, which never depends on time or threads), the same on any number of workers.
 - An entity can be moved to a fresh index (`kly_entity_relocate`: same row, components and GUID, a new handle), and an index's generation always advances past every handle it handed out, even after `kly_entity_new_at` restored an older one.
 
 **One ECS, many worlds and zones**
@@ -433,7 +433,7 @@ During the blend, the renderer draws the source and destination views of the sam
 
 ## Lost displays
 
-An X server that drops the connection doesn't end the process (Xlib's exit is replaced, `kly_platform_display_lost`). The player keeps the game in memory, paused, while `kly_platform_reconnect` tears SDL's video down (the dead connection closed: Xlib requests to it are dropped, its full output buffer emptied first) and connects again once a server answers on `DISPLAY` (up to `KLY_RECONNECT_SECONDS`, default 30), then presents into a new window (`kly_runtime_set_window`): GPU zones, textures and the simulation stay. SDL's second Xlib connection is guarded by wrapping the XCloseDisplay pointer SDL links in (static SDL builds only).
+An X server that drops the connection doesn't end the process (Xlib's exit is replaced, `kly_platform_display_lost`). The player keeps the game in memory, paused (or, with `--tick-while-lost` / `kly_runtime_set_tick_while_lost`, still ticking without a window: the same fixed steps, so recordings replay alike), while `kly_platform_reconnect` tears SDL's video down (the dead connection closed: Xlib requests to it are dropped, its full output buffer emptied first) and connects again once a server answers on `DISPLAY` (up to `KLY_RECONNECT_SECONDS`, default 30), then presents into a new window (`kly_runtime_set_window`): GPU zones, textures and the simulation stay, and a new window whose swapchain has another format gets its frames converted (a blit into the swapchain image). SDL's second Xlib connection is guarded by wrapping the XCloseDisplay pointer SDL links in (static SDL builds only: Xlib takes a display's exit handler before it calls the process-wide IO error handler, so a connection SDL keeps to itself can't be guarded through Xlib's API).
 
 ## Saving and save profiles
 
@@ -451,7 +451,7 @@ Every entity has a save profile that decides what a save file stores about it. S
 - Delta chunks for unloaded zones stay in memory, since they are small, and are applied when the zone loads again.
 - **File layout:** header (save version, type-registry hashes), global chunk, one chunk per touched zone, agent simulation state. Loading goes through the same by-name migration as hot reload, so saves survive component changes.
 - A global entity can also be flagged as an **agent**, which hands it to the offscreen simulation below.
-- **A failed load rolls back.** Registered chunks are validated before anything changes; one whose reader still fails after the commit loads back a snapshot taken before it. Every saved entity gets its exact handle back: saved entities the failed load recreated elsewhere are deleted first, and an entity that isn't saved (made by a chunk reader or an observer during the load) sitting on a saved entity's index is moved off it (`kly_entity_relocate`; one that is a relation target can't move, and the saved entity then gets a new handle, with a warning). Handles the failed load handed out stay stale for good (generations only advance).
+- **A failed load rolls back.** Registered chunks are validated before anything changes; one whose reader still fails after the commit loads back a snapshot taken before it. Every saved entity gets its exact handle back: saved entities the failed load recreated elsewhere are deleted first, and an entity that isn't saved (made by a chunk reader or an observer during the load) sitting on a saved entity's index is moved off it (`kly_entity_relocate`: pairs naming it and KlyEntity fields holding it follow it, and modules keeping state by handle, such as physics bodies, animation and character controllers, are told through relocate hooks). Handles the failed load handed out stay stale for good (generations only advance).
 
 ## Agents and offscreen simulation
 
@@ -592,8 +592,15 @@ array index, exactly like Blender's data path + index.
   *Make editable* bakes an independent copy.
 - Blender: an add-on (`tools/blender`, outside the engine) exports actions
   as `.kanim` in the engine's conventions (absolute bone channels, x y z w
-  quaternions, seconds, +Y up, Blender's keyframe settings and modifiers);
-  `.blend` files themselves aren't read.
+  quaternions, seconds, +Y up, Blender's keyframe settings and modifiers).
+  `.blend` files under assets/ go through Blender itself, headless
+  (`kly_module_export_blends`, `tools/blender/blend_export.py`): a .glb of
+  their meshes and armatures and a `.kanim` per action land in
+  `<file>.blend.export/`, cached by content, and are imported like any
+  source; without Blender the file is reported and skipped. The engine
+  doesn't parse the format: it is a dump of Blender's structs that changes
+  with every release, and what it holds (modifiers, drivers, constraints,
+  geometry nodes) only means something evaluated by Blender.
 
 **Poses and blending.** A rig binds clip channels to a skeleton, morph weights
 and properties once; sampling writes a pose. Poses blend (override, additive),

@@ -651,3 +651,84 @@ KLY_TEST(module_hot_reload_driver_end_to_end) {
     kly_ecs_destroy(ecs);
 }
 #endif
+
+/* ---- .blend files through Blender ---- */
+
+/* Without Blender a .blend isn't imported: the export says how to get one,
+ * once per file version (later polls stay quiet), and writes nothing. */
+KLY_TEST(module_blend_export_without_blender) {
+    char proj[1200], blend[1300], dir[1300];
+    snprintf(proj, sizeof proj, "%s/blend_none", kly_test_tmpdir());
+    snprintf(dir, sizeof dir, "%s/assets", proj);
+    snprintf(blend, sizeof blend, "%s/thing.blend", dir);
+    KLY_REQUIRE(kly_fs_mkdirs(dir));
+    KLY_REQUIRE(kly_fs_write(blend, "BLENDER-v402", 12));
+    char script[1200];
+    snprintf(script, sizeof script, "%s/tools/blender/blend_export.py", repo_root());
+    KlyBlendExport opt = { .blender = "/nonexistent/kly-no-blender", .script = script };
+    char out[1400];
+    snprintf(out, sizeof out, "%s.export", blend);
+    KlyStrBuf log = { 0 };
+    KLY_EXPECT_EQ_INT(kly_module_export_blend(blend, out, &opt, proj, &log), KLY_BLEND_NO_BLENDER);
+    KLY_EXPECT(log.len && strstr(kly_sb_cstr(&log), "KLY_BLENDER") != NULL);
+    kly_sb_clear(&log);
+    KLY_EXPECT_EQ_INT(kly_module_export_blend(blend, out, &opt, proj, &log), KLY_BLEND_NO_BLENDER);
+    KLY_EXPECT_EQ_INT(log.len, 0);
+    uint32_t failed = 0;
+    KLY_EXPECT_EQ_INT(kly_module_export_blends(proj, &opt, &failed), 0);
+    KLY_EXPECT_EQ_INT(failed, 1);
+    char glb[1500];
+    snprintf(glb, sizeof glb, "%s/thing.glb", out);
+    KLY_EXPECT(!kly_fs_exists(glb));
+    kly_sb_free(&log);
+}
+
+/* With Blender ($KLY_BLENDER; skipped otherwise): a .blend made by Blender
+ * exports its actions and meshes, and an unchanged file isn't exported
+ * again. */
+KLY_TEST(module_blend_export_through_blender) {
+    const char *b = getenv("KLY_BLENDER");
+    if (!b || !b[0] || !kly_fs_exists(b)) {
+        fprintf(stderr, "    note: KLY_BLENDER doesn't name a Blender, skipped\n");
+        return;
+    }
+    char proj[1200], dir[1300], blend[1400], py[1300];
+    snprintf(proj, sizeof proj, "%s/blend_real", kly_test_tmpdir());
+    snprintf(dir, sizeof dir, "%s/assets/props", proj);
+    KLY_REQUIRE(kly_fs_mkdirs(dir));
+    snprintf(blend, sizeof blend, "%s/crate.blend", dir);
+    snprintf(py, sizeof py, "%s/make.py", proj);
+    char src[2600];
+    int n = snprintf(src, sizeof src,
+                     "import bpy\n"
+                     "bpy.ops.mesh.primitive_cube_add(size=1.0)\n"
+                     "o = bpy.context.active_object\n"
+                     "o.location = (0, 0, 0); o.keyframe_insert('location', frame=1)\n"
+                     "o.location = (0, 0, 2); o.keyframe_insert('location', frame=25)\n"
+                     "o.animation_data.action.name = 'bob'\n"
+                     "bpy.ops.wm.save_as_mainfile(filepath=r'%s')\n",
+                     blend);
+    KLY_REQUIRE(kly_fs_write(py, src, (size_t)n));
+    const char *argv[] = { b, "--background", "--factory-startup", "--python-exit-code", "1", "--python", py, NULL };
+    KlyStrBuf output = { 0 };
+    int code = -1;
+    KLY_REQUIRE(kly_module_run_process(argv, &output, &code) && code == 0);
+    kly_sb_free(&output);
+    char script[1200];
+    snprintf(script, sizeof script, "%s/tools/blender/blend_export.py", repo_root());
+    KlyBlendExport opt = { .script = script };
+    uint32_t failed = 9;
+    KLY_EXPECT_EQ_INT(kly_module_export_blends(proj, &opt, &failed), 1);
+    KLY_EXPECT_EQ_INT(failed, 0);
+    char p[1600];
+    snprintf(p, sizeof p, "%s.export/bob.kanim", blend);
+    size_t len = 0;
+    char *text = kly_fs_read(p, &len);
+    KLY_REQUIRE(text);
+    KLY_EXPECT(strstr(text, "name=\"bob\"") != NULL && strstr(text, "channel \"loc\" index=1") != NULL);
+    kly_free(text);
+    snprintf(p, sizeof p, "%s.export/crate.glb", blend);
+    KLY_EXPECT(kly_fs_exists(p));
+    KLY_EXPECT_EQ_INT(kly_module_export_blends(proj, &opt, &failed), 0); /* unchanged: cached */
+    KLY_EXPECT_EQ_INT(failed, 0);
+}

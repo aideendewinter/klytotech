@@ -2,6 +2,7 @@
  * tracking, physics worlds and rebasing, entity membership and the built-in
  * player controller. */
 #include "runtime_internal.h"
+#include "kly/module.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1022,6 +1023,19 @@ uint32_t kly_runtime_frame(KlyRuntime *rt, double frame_dt) {
     return n;
 }
 
+void kly_runtime_set_tick_while_lost(KlyRuntime *rt, bool tick) { rt->tick_while_lost = tick; }
+bool kly_runtime_tick_while_lost(const KlyRuntime *rt) { return rt->tick_while_lost; }
+
+uint32_t kly_runtime_outage_frame(KlyRuntime *rt, double frame_dt) {
+    if (!rt->tick_while_lost) return 0;
+    /* no window: ticks, the boundary and the UI, nothing presented */
+    KlyWindow *window = rt->desc.window;
+    rt->desc.window = NULL;
+    uint32_t n = kly_runtime_frame(rt, frame_dt);
+    rt->desc.window = window;
+    return n;
+}
+
 void kly_runtime_feed_event(KlyRuntime *rt, const KlyEvent *ev) {
     if (rt->ui && rt_ui_event(rt->ui, ev)) return; /* the UI's (a menu is open) */
     kly_input_feed(rt->input, ev);
@@ -1316,6 +1330,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
         kly_path_join(&shaders, rt->project_path, "shaders/compiled");
         kly_shader_graph_set_shipped_dir(kly_sb_cstr(&shaders)); /* committed SPIR-V: no slangc on a fresh copy */
         kly_sb_free(&shaders);
+        if (rt->desc.cook_assets) kly_module_export_blends(rt->project_path, NULL, NULL); /* .blend files, through Blender */
         rt->assets = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = rt->project_path, .jobs = rt->io });
         if (rt->assets) {
             kly_assets_set_current(rt->assets);

@@ -289,3 +289,45 @@ KLY_TEST(runtime_steady_state_ticks_do_not_allocate) {
     KLY_EXPECT_EQ_U64(allocs, 0);
     kly_runtime_destroy(rt);
 }
+
+/* A display outage in the middle of a recorded session: paused, the
+ * outage frames run no ticks; with tick-while-lost they run the ticks the
+ * (uneven) elapsed time asks for, with no input. Either way a replay on
+ * other thread counts runs the same ticks with the same digests. */
+KLY_TEST(runtime_outage_frames_tick_only_when_asked_and_replay) {
+    char root[512], path[600];
+    rf_line_project(rf_dir("outage", root, sizeof root));
+    snprintf(path, sizeof path, "%s/session.krec", root);
+    static const double gaps[] = { 0.013, 0.021, 0.0, 0.05, 0.0167, 0.2, 0.009 };
+    uint64_t total = 0;
+    for (int keep = 0; keep < 2; ++keep) {
+        KlyRuntime *rt = line_runtime(root, KLY_RUNTIME_NO_THREADS, false);
+        KLY_REQUIRE(rt && start_line_game(rt));
+        KLY_REQUIRE(kly_runtime_record_start(rt, path, KLY_DIGEST_ALL));
+        RfInput in = { 0 };
+        for (int t = 0; t < 120; ++t) {
+            rf_drive(rt, &in);
+            kly_runtime_tick(rt);
+        }
+        KLY_EXPECT(!kly_runtime_tick_while_lost(rt));
+        kly_runtime_set_tick_while_lost(rt, keep == 1);
+        kly_input_release_all(kly_runtime_input(rt));
+        uint64_t before = kly_runtime_tick_index(rt);
+        uint32_t ran = 0;
+        for (int round = 0; round < 6; ++round)
+            for (size_t g = 0; g < sizeof gaps / sizeof gaps[0]; ++g) ran += kly_runtime_outage_frame(rt, gaps[g]);
+        KLY_EXPECT_EQ_U64(kly_runtime_tick_index(rt) - before, ran);
+        if (keep) KLY_EXPECT(ran >= 40); /* 1.9 s of frames at 60 Hz, at most 8 per frame */
+        else KLY_EXPECT_EQ_INT(ran, 0);
+        for (int t = 0; t < 60; ++t) {
+            rf_drive(rt, &in);
+            kly_runtime_tick(rt);
+        }
+        total = kly_runtime_tick_index(rt);
+        KLY_EXPECT(kly_runtime_record_stop(rt));
+        kly_runtime_destroy(rt);
+        KlyReplayResult r = replay_session(root, path, 4, false, NULL);
+        KLY_EXPECT(!r.diverged);
+        KLY_EXPECT_EQ_U64(r.verified, total);
+    }
+}

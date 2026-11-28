@@ -2,6 +2,7 @@
 #include "kly/ecs.h"
 #include "kly/log.h"
 #include "kly/rng.h"
+#include "ecs/ecs_internal.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -690,11 +691,10 @@ KLY_TEST(ecs_empty_tables_are_freed_after_a_while) {
     kly_ecs_destroy(ecs);
 }
 
-/* Neither a reused table slot nor freeing and recreating a table changes
- * iteration order: queries visit tables in the order their archetypes were
- * first created whether they were made before or after the reuse, so a run
- * that collects tables visits entities in the same order as one that
- * doesn't. */
+/* A reused table slot doesn't change iteration order: queries visit tables
+ * in creation order, not by slot. A table made again for an archetype whose
+ * table was collected is a new table and comes after every live one; without
+ * the collection the old (empty) table is still there and keeps its place. */
 static uint32_t query_order(KlyEcs *ecs, KlyQuery *q, KlyEntity *out, uint32_t cap) {
     uint32_t n = 0;
     KlyIter it = kly_query_iter(ecs, q);
@@ -729,8 +729,10 @@ KLY_TEST(ecs_reused_table_slots_keep_iteration_order) {
         kly_set(ecs, e, Vel, { 1, 1 });
         KLY_EXPECT(kly_has(ecs, e, Vel) && kly_get(ecs, e, Pos)->x == 5);
         KLY_EXPECT_EQ_INT(kly_ecs_table_count(ecs), before + 1);
-        /* {Pos, Vel} keeps its first place: e comes before c and d */
-        KlyEntity want[4] = { a, e, c, d }, got[8], late_got[8];
+        /* collected: {Pos, Vel} is new and last; kept: it has its old place */
+        KlyEntity want_collected[4] = { a, c, d, e }, want_kept[4] = { a, e, c, d };
+        const KlyEntity *want = collect ? want_collected : want_kept;
+        KlyEntity got[8], late_got[8];
         KLY_EXPECT_EQ_INT(query_order(ecs, q, got, 8), 4);
         KlyQuery *late = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(Pos), KLY_ACCESS_READ } } });
         KLY_EXPECT_EQ_INT(query_order(ecs, late, late_got, 8), 4);
@@ -744,10 +746,12 @@ KLY_TEST(ecs_reused_table_slots_keep_iteration_order) {
     }
 }
 
-/* Collection never changes what a tick sees: a run that frees idle tables
- * every few ticks and one that never does visit the same entities in the
- * same order through archetypes freed and recreated many times, and
- * deletes cascade the same way (same handles afterwards). */
+/* Collection is part of the operations: it never changes what a query
+ * visits at the moment it runs (only empty tables go, the rest keep their
+ * relative order), two runs of the same operations and collections visit
+ * the same entities in the same order through archetypes freed and
+ * recreated many times, and deletes cascade alike (same handles
+ * afterwards). */
 static uint64_t order_digest(KlyEcs *ecs, KlyQuery *q) {
     uint64_t h = 1469598103934665603ull;
     KlyIter it = kly_query_iter(ecs, q);
@@ -761,9 +765,11 @@ KLY_TEST(ecs_table_collection_keeps_iteration_order) {
     for (int run = 0; run < 2; ++run) {
         KlyEcs *ecs = make_ecs(NULL);
         KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(Pos), KLY_ACCESS_READ } } });
+        KlyQuery *late = NULL;
         KlyEntity root = kly_entity_new(ecs);
         kly_set(ecs, root, Pos, { 0, 0 });
         KlyEntity live[16] = { 0 };
+        uint32_t collected = 0;
         for (int step = 0; step < 40; ++step) {
             /* a rotating mix of archetypes: some emptied, some refilled */
             uint32_t slot = (uint32_t)(step * 7) % 16;
@@ -778,16 +784,156 @@ KLY_TEST(ecs_table_collection_keeps_iteration_order) {
             if (step % 6 == 5)
                 for (uint32_t k = 0; k < 16; ++k)
                     if (live[k] && kly_entity_alive(ecs, live[k]) && k % 2) kly_entity_delete(ecs, live[k]);
-            if (run == 0) kly_ecs_collect_tables(ecs);
+            uint64_t pre = order_digest(ecs, q);
+            if (step % 2 == 0) collected += kly_ecs_collect_tables(ecs);
             digests[run][step] = order_digest(ecs, q);
+            KLY_EXPECT_EQ_U64(digests[run][step], pre);
+            if (step == 20) late = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(Pos), KLY_ACCESS_READ } } });
+            if (late) KLY_EXPECT_EQ_U64(order_digest(ecs, late), digests[run][step]);
         }
+        KLY_EXPECT(collected > 0);
         kly_entity_delete(ecs, root); /* cascades through the target lists */
         KlyEntity after = kly_entity_new(ecs);
         digests[run][39] ^= after;
+        kly_query_free(ecs, late);
         kly_query_free(ecs, q);
         kly_ecs_destroy(ecs);
     }
     for (int i = 0; i < 40; ++i) KLY_EXPECT_EQ_U64(digests[0][i], digests[1][i]);
+}
+
+/* A session making ever new archetypes (a pair per target: one table per
+ * parent) keeps bookkeeping for its live tables only: once their tables are
+ * collected nothing of those archetypes is left, at any count. */
+KLY_TEST(ecs_collected_archetypes_leave_nothing_behind) {
+    KlyEcs *ecs = make_ecs(NULL);
+    kly_entity_new(ecs);
+    uint32_t base_tables = 0;
+    for (int round = 0; round < 3000; ++round) {
+        KlyEntity parent = kly_entity_new(ecs);
+        kly_set(ecs, parent, Pos, { 0, 0 });
+        KlyEntity child = kly_entity_new(ecs);
+        kly_add_id(ecs, child, kly_pair(KLY_ID(ChildOf), parent));
+        kly_set(ecs, child, Vel, { 1, 0 });
+        kly_entity_delete(ecs, parent); /* cascades to the child */
+        if (round % 16 == 15) kly_ecs_collect_tables(ecs);
+        if (round == 15) base_tables = ecs->tables.len;
+    }
+    kly_ecs_collect_tables(ecs);
+    KLY_EXPECT(base_tables > 0);
+    KLY_EXPECT(ecs->tables.len <= base_tables);  /* slots are reused */
+    KLY_EXPECT(ecs->table_order.len < 8);
+    KLY_EXPECT(ecs->table_by_hash.count < 8);
+    KLY_EXPECT(ecs->target_uses.len < 8);
+    KLY_EXPECT(ecs->target_tables.count < 8);
+    kly_ecs_destroy(ecs);
+}
+
+#define LIKES_FIELDS(F) F(float, amount, KLY_NONE) F(uint64_t, via, KLY_ENTITY_REF)
+KLY_COMPONENT(Likes, LIKES_FIELDS)
+KLY_COMPONENT_IMPL(Likes, LIKES_FIELDS)
+#define OWNER_FIELDS(F) F(uint64_t, who, KLY_ENTITY_REF) F(uint64_t, other, KLY_ENTITY_REF) F(int32_t, n, KLY_NONE)
+KLY_COMPONENT(Owner, OWNER_FIELDS)
+KLY_COMPONENT_IMPL(Owner, OWNER_FIELDS)
+#define WATCH_FIELDS(F) F(uint64_t, target, KLY_ENTITY_REF)
+KLY_COMPONENT(Watch, WATCH_FIELDS)
+KLY_COMPONENT_IMPL(Watch, WATCH_FIELDS)
+
+typedef struct RelocLog {
+    KlyEntity from[8], to[8];
+    int order[8];
+    uint32_t n;
+} RelocLog;
+static void reloc_first(KlyEcs *ecs, KlyEntity from, KlyEntity to, void *user) {
+    RelocLog *l = user;
+    KLY_EXPECT(!kly_entity_alive(ecs, from) && kly_entity_alive(ecs, to));
+    /* the ECS side is already done when hooks run */
+    KLY_EXPECT(kly_get(ecs, to, Pos) != NULL);
+    l->from[l->n] = from, l->to[l->n] = to, l->order[l->n] = 1, l->n++;
+}
+static void reloc_second(KlyEcs *ecs, KlyEntity from, KlyEntity to, void *user) {
+    KLY_UNUSED(ecs);
+    RelocLog *l = user;
+    l->from[l->n] = from, l->to[l->n] = to, l->order[l->n] = 2, l->n++;
+}
+
+/* Relocating a relation target: every pair naming it is renamed (holders
+ * keep their pair data and other values, queries on the pair or a wildcard
+ * see them), KlyEntity fields follow (table and sparse components, pair
+ * data), a self-pair follows too, deleting the moved target cascades
+ * through the renamed pairs, and hooks run once each, in order, after the
+ * ECS side is done. */
+KLY_TEST(ecs_relocate_renames_pairs_and_entity_fields) {
+    KlyEcs *ecs = make_ecs(NULL);
+    kly_register(ecs, Likes);
+    kly_register(ecs, Owner);
+    kly_register_flags(ecs, Watch, KLY_COMPONENT_SPARSE);
+    RelocLog log = { 0 };
+    kly_ecs_add_relocate_hook(ecs, reloc_first, &log);
+    kly_ecs_add_relocate_hook(ecs, reloc_second, &log);
+    kly_ecs_add_relocate_hook(ecs, reloc_first, &log); /* once */
+    KlyEntity t = kly_entity_new(ecs), other = kly_entity_new(ecs);
+    kly_set(ecs, t, Pos, { 7, 8 });
+    kly_add_id(ecs, t, kly_pair(KLY_ID(Likes), t)); /* a self-pair */
+    KlyEntity kids[5];
+    for (int i = 0; i < 5; ++i) {
+        kids[i] = kly_entity_new(ecs);
+        kly_set(ecs, kids[i], Pos, { (float)i, 0 });
+        if (i % 2) kly_set(ecs, kids[i], Vel, { 1, (float)i });
+        kly_add_id(ecs, kids[i], kly_pair(KLY_ID(ChildOf), t));
+        Likes lk = { (float)i * 0.5f, t };
+        kly_set_id(ecs, kids[i], kly_pair(KLY_ID(Likes), t), &lk);
+        kly_set(ecs, kids[i], Owner, { .who = t, .other = other, .n = i });
+        kly_set(ecs, kids[i], Watch, { t });
+    }
+    KlyEntity moved = kly_entity_relocate(ecs, t);
+    KLY_REQUIRE(moved && moved != t && kly_entity_index(moved) != kly_entity_index(t));
+    KLY_EXPECT(!kly_entity_alive(ecs, t) && kly_entity_alive(ecs, moved));
+    KLY_EXPECT(kly_get(ecs, moved, Pos)->x == 7);
+    KLY_EXPECT(kly_has_id(ecs, moved, kly_pair(KLY_ID(Likes), moved)));
+    for (int i = 0; i < 5; ++i) {
+        KlyEntity k = kids[i];
+        KLY_EXPECT(kly_entity_alive(ecs, k));
+        KLY_EXPECT_EQ_U64(kly_target(ecs, k, KLY_ID(ChildOf), 0), moved);
+        KLY_EXPECT(!kly_has_id(ecs, k, kly_pair(KLY_ID(ChildOf), t)));
+        const Likes *lk = kly_get_id(ecs, k, kly_pair(KLY_ID(Likes), moved));
+        KLY_REQUIRE(lk);
+        KLY_EXPECT(lk->amount == (float)i * 0.5f);
+        KLY_EXPECT_EQ_U64(lk->via, moved);
+        KLY_EXPECT(kly_get(ecs, k, Pos)->x == (float)i);
+        KLY_EXPECT(kly_has(ecs, k, Vel) == (i % 2 == 1));
+        const Owner *o = kly_get(ecs, k, Owner);
+        KLY_EXPECT_EQ_U64(o->who, moved);
+        KLY_EXPECT_EQ_U64(o->other, other);
+        KLY_EXPECT_EQ_INT(o->n, i);
+        KLY_EXPECT_EQ_U64(kly_get(ecs, k, Watch)->target, moved);
+    }
+    KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { kly_pair(KLY_ID(ChildOf), moved), KLY_ACCESS_NONE } } });
+    KlyQuery *wild = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { kly_pair_wildcard(KLY_ID(ChildOf)), KLY_ACCESS_NONE } } });
+    KlyEntity got[8];
+    KLY_EXPECT_EQ_INT(query_order(ecs, q, got, 8), 5);
+    KLY_EXPECT_EQ_INT(query_order(ecs, wild, got, 8), 5);
+    KLY_EXPECT_EQ_INT(log.n, 2);
+    KLY_EXPECT(log.order[0] == 1 && log.order[1] == 2);
+    KLY_EXPECT(log.from[0] == t && log.to[0] == moved && log.from[1] == t && log.to[1] == moved);
+    /* a cascade through the renamed pairs */
+    kly_entity_delete(ecs, moved);
+    for (int i = 0; i < 5; ++i) KLY_EXPECT(!kly_entity_alive(ecs, kids[i]));
+    KLY_EXPECT(kly_entity_alive(ecs, other));
+    /* the old index, reused, isn't a target of anything */
+    KlyEntity reuse = kly_entity_new(ecs);
+    KlyEntity holder = kly_entity_new(ecs);
+    kly_add_id(ecs, holder, kly_pair(KLY_ID(ChildOf), reuse));
+    kly_entity_delete(ecs, reuse);
+    KLY_EXPECT(!kly_entity_alive(ecs, holder));
+    kly_ecs_remove_relocate_hook(ecs, reloc_first, &log);
+    KlyEntity plain = kly_entity_new(ecs);
+    KLY_REQUIRE(kly_entity_relocate(ecs, plain));
+    KLY_EXPECT_EQ_INT(log.n, 3);
+    KLY_EXPECT(log.order[2] == 2);
+    kly_query_free(ecs, wild);
+    kly_query_free(ecs, q);
+    kly_ecs_destroy(ecs);
 }
 
 #define MARKED_FIELDS(F) F(uint64_t, tick, KLY_NONE) F(uint64_t, check, KLY_NONE)

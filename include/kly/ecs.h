@@ -120,14 +120,25 @@ KlyEntity kly_entity_new(KlyEcs *ecs);
  * the call returns whether the index is free now, and if another command
  * takes the index first, the queued creation is dropped with an error. */
 bool kly_entity_new_at(KlyEcs *ecs, KlyEntity e);
-/* Moves a live entity to a fresh index: the same components, values, table
- * row and GUID under a new handle, which is returned; the old handle goes
- * stale (its index is freed with an advanced generation). No observers run,
- * and nothing outside the ECS that keeps the old handle is told, so it is
- * meant for entities nothing else has seen yet (a save rollback moves
- * entities a failed load made off the indices saved entities take back).
- * Returns 0 while deferred or if the entity is a live pair target. */
+/* Moves a live entity to a fresh index: the same components, values and
+ * GUID under a new handle, which is returned; the old handle goes stale (its
+ * index is freed with an advanced generation). Everything in the ECS that
+ * names the entity follows it: pairs with it as their target are renamed
+ * (each holder moves, values and all, to the archetype with the new
+ * target), and KlyEntity fields holding the old handle (in any component,
+ * nested structs and vectors included) get the new one. No observers run
+ * (no component is added or removed); modules that key state by handle
+ * outside the ECS are told through relocate hooks. A save rollback uses it
+ * to move entities a failed load made off the indices saved entities take
+ * back. Returns 0 while deferred. */
 KlyEntity kly_entity_relocate(KlyEcs *ecs, KlyEntity e);
+/* Called after kly_entity_relocate moved `from` to `to` (everything in the
+ * ECS already follows), in the order the hooks were added. Physics bodies,
+ * animation state and other per-handle tables re-key themselves here. Adding
+ * the same (fn, user) twice adds it once. */
+typedef void (*KlyRelocateHook)(KlyEcs *ecs, KlyEntity from, KlyEntity to, void *user);
+void kly_ecs_add_relocate_hook(KlyEcs *ecs, KlyRelocateHook fn, void *user);
+void kly_ecs_remove_relocate_hook(KlyEcs *ecs, KlyRelocateHook fn, void *user);
 void kly_entity_delete(KlyEcs *ecs, KlyEntity e);
 bool kly_entity_alive(const KlyEcs *ecs, KlyEntity e);
 /* Resolves an entity index (as stored in a pair) to the live entity. */
@@ -290,8 +301,9 @@ void kly_systems_remove_module(KlyEcs *ecs, uint32_t module);
 void kly_ecs_run_phase(KlyEcs *ecs, KlyPhase phase, float dt);
 /* One simulation tick: every phase except EditorUpdate (unless editor).
  * Every KLY_ECS_TABLE_IDLE_TICKS ticks it also frees archetype tables that
- * have been empty for that long (their slots are reused; query iteration
- * order stays creation order). */
+ * have been empty for that long (their slots are reused; queries visit
+ * tables in creation order, and a table made again for a collected
+ * archetype is a new one, visited last). */
 void kly_ecs_progress(KlyEcs *ecs, float dt);
 uint64_t kly_ecs_tick(const KlyEcs *ecs);
 #define KLY_ECS_TABLE_IDLE_TICKS 64

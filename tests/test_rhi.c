@@ -581,6 +581,67 @@ KLY_TEST(rhi_subresource_uploads_keep_other_mips_and_layers) {
     gpu_done(rhi);
 }
 
+/* A blit converts between colour formats the way the runtime's present
+ * path relies on: RGBA into BGRA swaps red and blue byte for byte (UNORM
+ * to UNORM, and sRGB to sRGB, whose decode and re-encode cancel), and an
+ * 8-bit UNORM into RGB10A2 keeps each value. */
+KLY_TEST(rhi_blit_converts_colour_formats) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { W = 16, H = 4 };
+    uint8_t px[W * H * 4], back[W * H * 4];
+    for (uint32_t i = 0; i < W * H; i++)
+        px[i * 4 + 0] = (uint8_t)(i * 4), px[i * 4 + 1] = (uint8_t)(255 - i), px[i * 4 + 2] = (uint8_t)(i * 3 + 1),
+        px[i * 4 + 3] = (uint8_t)(i * 2 + 7);
+    struct { KlyFormat from, to; } cases[] = { { KLY_FORMAT_RGBA8_UNORM, KLY_FORMAT_BGRA8_UNORM },
+                                               { KLY_FORMAT_RGBA8_SRGB, KLY_FORMAT_BGRA8_SRGB },
+                                               { KLY_FORMAT_RGBA8_UNORM, KLY_FORMAT_RGB10A2_UNORM } };
+    for (int c = 0; c < 3; c++) {
+        if (!kly_rhi_format_blits(rhi, cases[c].from, false) || !kly_rhi_format_blits(rhi, cases[c].to, true)) {
+            fprintf(stderr, "    note: format pair %d can't blit here, skipped\n", c);
+            continue;
+        }
+        uint32_t usage = KLY_TEXTURE_SAMPLED | KLY_TEXTURE_TRANSFER_SRC | KLY_TEXTURE_TRANSFER_DST; /* views need SAMPLED */
+        KlyTexture src = kly_rhi_texture_create(rhi, &(KlyTextureDesc){ .format = cases[c].from, .width = W, .height = H,
+                                                                       .usage = usage, .name = "blit-src" });
+        KlyTexture dst = kly_rhi_texture_create(rhi, &(KlyTextureDesc){ .format = cases[c].to, .width = W, .height = H,
+                                                                       .usage = usage, .name = "blit-dst" });
+        KLY_REQUIRE(src.id && dst.id);
+        KLY_REQUIRE(kly_rhi_upload_texture_now(rhi, src, 0, 0, px, sizeof px, KLY_RHI_ACCESS_TRANSFER_READ));
+        kly_rhi_frame_begin(rhi);
+        KlyCmd *cmd = kly_rhi_cmd_begin(rhi, KLY_QUEUE_GRAPHICS);
+        KlyBarrier b = { .texture = dst, .before = KLY_RHI_ACCESS_NONE, .after = KLY_RHI_ACCESS_TRANSFER_WRITE, .discard = true };
+        kly_cmd_barriers(cmd, &b, 1);
+        kly_cmd_blit_texture(cmd, src, dst);
+        b = (KlyBarrier){ .texture = dst, .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_TRANSFER_READ };
+        kly_cmd_barriers(cmd, &b, 1);
+        KlySyncPoint sp = kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1 });
+        kly_rhi_frame_end(rhi);
+        kly_rhi_sync_wait(rhi, sp);
+        KLY_REQUIRE(kly_rhi_readback_texture_now(rhi, dst, 0, 0, KLY_RHI_ACCESS_TRANSFER_READ, back, sizeof back));
+        uint32_t bad = 0;
+        for (uint32_t i = 0; i < W * H; i++) {
+            const uint8_t *p = &px[i * 4];
+            if (cases[c].to == KLY_FORMAT_RGB10A2_UNORM) {
+                uint32_t v;
+                memcpy(&v, &back[i * 4], 4);
+                uint32_t r = v & 1023, g = (v >> 10) & 1023, bl = (v >> 20) & 1023;
+                /* 8 to 10 bits: x * 1023 / 255, within a step of rounding */
+                int er = (int)r - (int)((p[0] * 1023 + 127) / 255), eg = (int)g - (int)((p[1] * 1023 + 127) / 255),
+                    eb = (int)bl - (int)((p[2] * 1023 + 127) / 255);
+                bad += er < -1 || er > 1 || eg < -1 || eg > 1 || eb < -1 || eb > 1;
+            } else {
+                const uint8_t *q = &back[i * 4];
+                bad += q[0] != p[2] || q[1] != p[1] || q[2] != p[0] || q[3] != p[3];
+            }
+        }
+        KLY_EXPECT_EQ_INT(bad, 0);
+        kly_rhi_texture_destroy(rhi, src);
+        kly_rhi_texture_destroy(rhi, dst);
+    }
+    gpu_done(rhi);
+}
+
 /* Many cross-queue waits and many barriers in one call: nothing is
  * truncated (waits collapse to one per queue, barriers are flushed). */
 KLY_TEST(rhi_many_waits_and_barriers) {

@@ -12,7 +12,11 @@
  *   drivers      the driven channel (path + index), the expression with a
  *                live compile error, its variables (name, type, the paths
  *                they read, index / transform channel / space);
- *   splines      the library splines follow-path constraints index.
+ *   splines      the library splines follow-path constraints index, picked
+ *                by name (their .kspline paths);
+ *   targets      the names of the external targets (an entity picked in
+ *                the scene is named by its GUID, "@0x.."; a descendant path
+ *                works too); constraints pick their slot by that name.
  *
  * Every edit goes to the editor's animation library at once (as text, so
  * the setup keeps resolving by bone name when the skeleton is re-imported),
@@ -25,7 +29,8 @@
  * rig.con.<i>.<field>, rig.con.<i>.remove, rig.add_drv, rig.drv.<i>.path,
  * rig.drv.<i>.expr, rig.drv.<i>.error, rig.drv.<i>.add_var,
  * rig.drv.<i>.var.<j>.<field>, rig.drv.<i>.remove, rig.add_spline,
- * rig.spline.<i>. */
+ * rig.spline.<i>, rig.add_target, rig.target.<i>, rig.target.<i>.entity,
+ * rig.target.<i>.remove. */
 #include "ed_anim.h"
 #include "ed_imgui.h"
 #include "kly/editor_undo.h"
@@ -412,7 +417,74 @@ static void track_edit(EdAnim *a, bool changed, const char *label) {
     if (igIsItemDeactivated()) edit_end(a);
 }
 
-static bool target_ui_rows(EdAnim *a, const char *an, KlyConTarget *t, const KlySkeleton *skel, uint32_t target_count) {
+/* What a target name names in the editor's scene ("@<guid>" or a
+ * descendant path of the rig's entity), for display. */
+static KlyEntity target_entity(EdAnim *a, const char *name) {
+    KlyEcs *ecs = a->ed->ecs;
+    if (!ecs || !name || !name[0]) return KLY_ENTITY_NULL;
+    if (name[0] == '@') {
+        uint64_t g = strtoull(name + 1, NULL, 0);
+        return g ? kly_entity_by_guid(ecs, g) : KLY_ENTITY_NULL;
+    }
+    KlyEntity e = a->rig.entity;
+    const char *s = name;
+    while (*s && e) {
+        const char *slash = strchr(s, '/');
+        size_t n = slash ? (size_t)(slash - s) : strlen(s);
+        KlyEntity found = KLY_ENTITY_NULL;
+        KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyName), KLY_ACCESS_READ } } });
+        for (KlyIter it = kly_query_iter(ecs, q); kly_query_next(&it);)
+            for (uint32_t i = 0; i < it.count; i++) {
+                const char *nm = kly_field(&it, KlyName, 0)[i].name;
+                if (nm && strlen(nm) == n && memcmp(nm, s, n) == 0 &&
+                    kly_target(ecs, it.entities[i], KLY_ID(ChildOf), 0) == e && (!found || it.entities[i] < found))
+                    found = it.entities[i];
+            }
+        kly_query_free(ecs, q);
+        e = found;
+        s += n + (slash ? 1 : 0);
+    }
+    return e;
+}
+
+/* "<index>  <name>" of an external target slot. */
+static void target_label(EdAnim *a, uint32_t i, char *out, size_t cap) {
+    const KlyRigSetup *w = &a->rig.work;
+    const char *nm = i < w->targets.len ? w->targets.data[i] : NULL;
+    KlyEntity e = target_entity(a, nm);
+    const char *en = e ? kly_entity_name(a->ed->ecs, e) : NULL;
+    if (!nm || !nm[0]) snprintf(out, cap, "%u  (set by game code)", i);
+    else if (en && en[0] && nm[0] == '@') snprintf(out, cap, "%u  %s", i, en);
+    else snprintf(out, cap, "%u  %s%s", i, nm, e ? "" : " (not found)");
+}
+
+/* A spline of the library by name (its .kspline path), else its id. */
+static void spline_label(EdAnim *a, uint64_t id, char *out, size_t cap) {
+    const char *nm = kly_anim_library_spline_name(a->lib, id);
+    if (nm) snprintf(out, cap, "%s", nm);
+    else if (id) snprintf(out, cap, "0x%llx%s", (unsigned long long)id, kly_anim_library_spline(a->lib, id) ? "" : " (missing)");
+    else snprintf(out, cap, "(none)");
+}
+
+/* Sets target slot `index` to name entity e of the editor's scene (by its
+ * GUID; 0 clears the name), adding slots up to it. */
+static bool target_pick(EdAnim *a, uint32_t index, KlyEntity e) {
+    KlyRigSetup *w = &a->rig.work;
+    uint64_t g = e ? kly_entity_guid(a->ed->ecs, e) : 0;
+    if (e && !g) {
+        snprintf(a->rig.status, sizeof a->rig.status, "That entity has no GUID to refer to it by");
+        return false;
+    }
+    while (w->targets.len <= index) kly_vec_push(&w->targets, kly_strdup(""));
+    char name[40];
+    if (g) snprintf(name, sizeof name, "@0x%llx", (unsigned long long)g);
+    else name[0] = 0;
+    kly_free(w->targets.data[index]);
+    w->targets.data[index] = kly_strdup(name);
+    return true;
+}
+
+static bool target_ui_rows(EdAnim *a, const char *an, KlyConTarget *t, const KlySkeleton *skel) {
     char key[128];
     int kind = !t->valid ? 0 : t->bone >= 0 ? 1 : t->external >= 0 ? 2 : 3;
     bool changed = false;
@@ -432,12 +504,34 @@ static bool target_ui_rows(EdAnim *a, const char *an, KlyConTarget *t, const Kly
         bool c = float_field(key, &t->head_tail, 0.01f, 0, 1);
         track_edit(a, c, "Edit constraint target");
     } else if (kind == 2) {
-        row("  slot");
-        int ex = t->external;
+        /* the setup's external targets by name, or a new one */
+        row("  target");
         snprintf(key, sizeof key, "%s.external", an);
-        bool c = int_field(key, &ex, 0, (int)KLY_MAX(target_count, 1u) + 7);
-        if (c) t->external = ex;
-        track_edit(a, c, "Edit constraint target");
+        uint32_t n = a->rig.work.targets.len;
+        char cur[200], id[160];
+        target_label(a, (uint32_t)t->external, cur, sizeof cur);
+        snprintf(id, sizeof id, "##%s", key);
+        if (igBeginCombo(id, cur, ImGuiComboFlags_HeightLargest)) {
+            for (uint32_t i = 0; i < n || i <= (uint32_t)t->external; i++) {
+                char lb[200], item[160];
+                target_label(a, i, lb, sizeof lb);
+                if (igSelectable_Bool(lb, (int32_t)i == t->external, 0, ed_v2(0, 0)) && (int32_t)i != t->external)
+                    t->external = (int32_t)i, changed = true;
+                snprintf(item, sizeof item, "%s.%u", key, i);
+                ed_kui_anchor(item);
+            }
+            uint32_t next = n; /* a slot after the named ones */
+            if (igSelectable_Bool("(new target)", false, 0, ed_v2(0, 0))) {
+                while (a->rig.work.targets.len < next + 1) kly_vec_push(&a->rig.work.targets, kly_strdup(""));
+                t->external = (int32_t)next;
+                changed = true;
+            }
+            char item[160];
+            snprintf(item, sizeof item, "%s.new", key);
+            ed_kui_anchor(item);
+            igEndCombo();
+        }
+        ed_kui_anchor(key);
     } else if (kind == 3) {
         row("  point");
         snprintf(key, sizeof key, "%s.point", an);
@@ -493,13 +587,13 @@ static void constraint_ui(EdAnim *a, uint32_t ci, const KlySkeleton *skel, int *
             if (c->space == KLY_SPACE_CUSTOM) {
                 row("space frame");
                 snprintf(key, sizeof key, "rig.con.%u.space_target", ci);
-                if (target_ui_rows(a, key, &c->space_target, skel, r->work.targets.len)) edit_once(a, "Change constraint space");
+                if (target_ui_rows(a, key, &c->space_target, skel)) edit_once(a, "Change constraint space");
             }
         }
         if (uses_target(c->type)) {
             row("target");
             snprintf(key, sizeof key, "rig.con.%u.target", ci);
-            if (target_ui_rows(a, key, &c->target, skel, r->work.targets.len)) edit_once(a, "Change constraint target");
+            if (target_ui_rows(a, key, &c->target, skel)) edit_once(a, "Change constraint target");
         }
         switch (c->type) {
         case KLY_CON_IK: {
@@ -521,7 +615,7 @@ static void constraint_ui(EdAnim *a, uint32_t ci, const KlySkeleton *skel, int *
             if (combo(key, &so, solver_ui, 4)) c->ik.solver = (uint32_t)so, edit_once(a, "Change IK solver");
             row("pole");
             snprintf(key, sizeof key, "rig.con.%u.pole", ci);
-            if (target_ui_rows(a, key, &c->pole, skel, r->work.targets.len)) edit_once(a, "Change IK pole");
+            if (target_ui_rows(a, key, &c->pole, skel)) edit_once(a, "Change IK pole");
             row("pole angle");
             snprintf(key, sizeof key, "rig.con.%u.pole_angle", ci);
             track_edit(a, float_field(key, &c->ik.pole_angle, 0.01f, 0, 0), "Edit IK pole angle");
@@ -627,12 +721,30 @@ static void constraint_ui(EdAnim *a, uint32_t ci, const KlySkeleton *skel, int *
             break;
         }
         case KLY_CON_FOLLOW_PATH: {
-            row("spline (setup index)");
-            int sp = (int)c->path.spline;
+            row("spline");
             snprintf(key, sizeof key, "rig.con.%u.spline", ci);
-            bool ch = int_field(key, &sp, 0, (int)KLY_MAX(r->work.splines.len, 1u) - 1);
-            if (ch) c->path.spline = (uint32_t)sp;
-            track_edit(a, ch, "Edit follow path");
+            {
+                char cur[200], id[160];
+                if (c->path.spline < r->work.splines.len) spline_label(a, r->work.splines.data[c->path.spline], cur, sizeof cur);
+                else snprintf(cur, sizeof cur, "(setup spline %u missing)", c->path.spline);
+                snprintf(id, sizeof id, "##%s", key);
+                if (igBeginCombo(id, cur, ImGuiComboFlags_HeightLargest)) {
+                    for (uint32_t i = 0; i < r->work.splines.len; i++) {
+                        char lb[220], item[240];
+                        spline_label(a, r->work.splines.data[i], lb, sizeof lb);
+                        snprintf(item, sizeof item, "%s##%u", lb, i);
+                        if (igSelectable_Bool(item, i == c->path.spline, 0, ed_v2(0, 0)) && i != c->path.spline) {
+                            c->path.spline = i;
+                            edit_once(a, "Edit follow path");
+                        }
+                        snprintf(item, sizeof item, "%s.%u", key, i);
+                        ed_kui_anchor(item);
+                    }
+                    if (!r->work.splines.len) kui_text_dim("Add splines below (Follow-path splines).");
+                    igEndCombo();
+                }
+                ed_kui_anchor(key);
+            }
             row("offset");
             snprintf(key, sizeof key, "rig.con.%u.offset", ci);
             track_edit(a, float_field(key, &c->path.offset, 0.005f, 0, 1), "Edit follow path");
@@ -882,12 +994,24 @@ void ed_anim_rig_panel(KlyEditor *ed, void *user) {
             const KlySpline *sp = kly_anim_library_spline(a->lib, id);
             char key[64];
             snprintf(key, sizeof key, "rig.spline.%u", i);
-            char buf[32];
-            snprintf(buf, sizeof buf, "0x%llx", (unsigned long long)id);
-            igSetNextItemWidth(200);
-            if (igInputText("##spl", buf, sizeof buf, ImGuiInputTextFlags_EnterReturnsTrue, NULL, NULL)) {
-                r->work.splines.data[i] = strtoull(buf, NULL, 0);
-                edit_once(a, "Change follow-path spline");
+            char cur[200];
+            spline_label(a, id, cur, sizeof cur);
+            igSetNextItemWidth(260);
+            if (igBeginCombo("##spl", cur, ImGuiComboFlags_HeightLargest)) {
+                for (uint32_t k = 0; k < kly_anim_library_spline_count(a->lib); k++) {
+                    uint64_t lid = kly_anim_library_spline_id_at(a->lib, k);
+                    char lb[220], item[240];
+                    spline_label(a, lid, lb, sizeof lb);
+                    snprintf(item, sizeof item, "%s##%u", lb, k);
+                    if (igSelectable_Bool(item, lid == id, 0, ed_v2(0, 0)) && lid != id) {
+                        r->work.splines.data[i] = lid;
+                        edit_once(a, "Change follow-path spline");
+                    }
+                    snprintf(item, sizeof item, "%s.%u", key, k);
+                    ed_kui_anchor(item);
+                }
+                if (!kly_anim_library_spline_count(a->lib)) kui_text_dim("No .kspline in the project's assets.");
+                igEndCombo();
             }
             ed_kui_anchor(key);
             kui_same_line();
@@ -912,11 +1036,75 @@ void ed_anim_rig_panel(KlyEditor *ed, void *user) {
         }
         ed_kui_anchor("rig.add_spline");
     }
+    /* external targets: the names constraints' external slots read */
+    if (igCollapsingHeader_TreeNodeFlags("External targets", ImGuiTreeNodeFlags_DefaultOpen)) {
+        kui_text_dim("A named target follows that entity; an unnamed one is set by game code (kly_anim_set_target).");
+        if (kui_props_begin("rig.targets")) {
+            for (uint32_t i = 0; i < r->work.targets.len; i++) {
+                igPushID_Int((int)i + 7000);
+                char key[64], label[32];
+                snprintf(label, sizeof label, "target %u", i);
+                row(label);
+                snprintf(key, sizeof key, "rig.target.%u", i);
+                bool c = text_field(key, &r->work.targets.data[i], 200);
+                track_edit(a, c, "Edit target name");
+                uint64_t pick = target_entity(a, r->work.targets.data[i]);
+                snprintf(key, sizeof key, "rig.target.%u.entity", i);
+                if (kui_prop_entity("  entity", &pick, NULL) && target_pick(a, i, (KlyEntity)pick)) edit_once(a, "Pick target entity");
+                ed_kui_anchor(key);
+                kui_prop_label("", NULL);
+                snprintf(key, sizeof key, "rig.target.%u.remove", i);
+                bool drop = igSmallButton("Remove target");
+                ed_kui_anchor(key);
+                igPopID();
+                if (drop) {
+                    /* later slots move down, so constraints follow them */
+                    edit_begin(a, "Remove external target");
+                    kly_free(r->work.targets.data[i]);
+                    kly_vec_remove_at(&r->work.targets, i);
+                    kly_vec_foreach(KlyConstraint, cc, &r->work.constraints) {
+                        KlyConTarget *ts[3] = { &cc->target, &cc->space_target, &cc->pole };
+                        for (int k = 0; k < 3; k++) {
+                            if (ts[k]->external > (int32_t)i) ts[k]->external--;
+                            else if (ts[k]->external == (int32_t)i) ts[k]->valid = false, ts[k]->external = -1;
+                        }
+                    }
+                    edit_apply(a);
+                    edit_end(a);
+                    break;
+                }
+            }
+            kui_props_end();
+        }
+        if (kui_button("Add target")) {
+            edit_begin(a, "Add external target");
+            kly_vec_push(&r->work.targets, kly_strdup(""));
+            edit_apply(a);
+            edit_end(a);
+        }
+        ed_kui_anchor("rig.add_target");
+    }
     /* a drag released outside the widget that started it */
     if (r->before && !igIsAnyItemActive()) edit_end(a);
 }
 
 /* ---- headless API (tests, scripts) ---- */
+
+bool ed_anim_rig_pick_target(KlyEditor *ed, uint32_t index, KlyEntity e) {
+    EdAnim *a = ed_anim(ed);
+    if (!a || !a->rig.have) return false;
+    edit_begin(a, "Pick target entity");
+    bool ok = target_pick(a, index, e);
+    if (ok) edit_apply(a);
+    edit_end(a);
+    return ok;
+}
+
+KlyEntity ed_anim_rig_target_entity(KlyEditor *ed, uint32_t index) {
+    EdAnim *a = ed_anim(ed);
+    if (!a || !a->rig.have || index >= a->rig.work.targets.len) return KLY_ENTITY_NULL;
+    return target_entity(a, a->rig.work.targets.data[index]);
+}
 
 bool ed_anim_rig_edit(KlyEditor *ed, const char *label, bool (*fn)(KlyRigSetup *s, void *user), void *user) {
     EdAnim *a = ed_anim(ed);

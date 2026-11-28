@@ -14,6 +14,7 @@
 #include "kly/editor_ext.h"
 #include "kly/editor_undo.h"
 #include "kly/graph.h"
+#include "kly/physics.h"
 #include "kly/timeline.h"
 #include "kly/world.h"
 #include "test_editor_util.h"
@@ -1108,6 +1109,71 @@ KLY_TEST(editor_anim_rig_setup_panel) {
     edt_fini(&t);
 }
 
+/* The Rig Setup panel's named pickers: an external target slot picked by
+ * name ("(new target)"), its entity picked in the scene (named by GUID),
+ * and the preview resolving it from the scene as Anim.tick does (the
+ * owner copies the door's location, following it when it moves); a
+ * follow-path spline picked from the library by its .kspline name. */
+KLY_TEST(editor_anim_rig_named_pickers) {
+    EdT t;
+    edt_init(&t, "anim_rig_pick", 1600, 1400, true);
+    char root[700];
+    jac_root(&t, root, sizeof root);
+    KlyEntity g = open_jac(&t, root);
+    KLY_REQUIRE(g);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    EdAnim *a = ed_anim(t.ed);
+    open_panels(&t, "Rig Setup", NULL);
+    KLY_REQUIRE(click(&t, "rig.new"));
+    KLY_REQUIRE(greeter_setup(&t));
+    /* copy location, target: external, a new named slot */
+    KLY_REQUIRE(pick(&t, "rig.add_con_type", "rig.add_con_type.1"));
+    KLY_REQUIRE(click(&t, "rig.add_con"));
+    KLY_REQUIRE(greeter_setup(&t)->constraints.len == 1);
+    KLY_REQUIRE(pick(&t, "rig.con.0.target.kind", "rig.con.0.target.kind.2"));
+    KLY_REQUIRE(pick(&t, "rig.con.0.target.external", "rig.con.0.target.external.new"));
+    KLY_REQUIRE(greeter_setup(&t)->targets.len == 1);
+    KLY_EXPECT_EQ_INT(greeter_setup(&t)->constraints.data[0].target.external, 0);
+    KlyEntity door = kly_entity_by_guid(ecs, DOOR_GUID);
+    KLY_REQUIRE(door);
+    KLY_REQUIRE(ed_anim_rig_pick_target(t.ed, 0, door));
+    edt_frames(&t, 2);
+    char want_name[40];
+    snprintf(want_name, sizeof want_name, "@0x%llx", (unsigned long long)DOOR_GUID);
+    KLY_EXPECT_STR(greeter_setup(&t)->targets.data[0], want_name);
+    KLY_EXPECT_EQ_U64(ed_anim_rig_target_entity(t.ed, 0), door);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "rig.target.0.entity", NULL));
+    /* the preview reads the door from the scene */
+    EdAnimPreview *p = ed_anim_preview(a);
+    KLY_REQUIRE(p && p->setup);
+    uint32_t owner = greeter_setup(&t)->constraints.data[0].owner;
+    const KlyTransform *gt = kly_get(ecs, g, KlyTransform);
+    KlyVec3 dp = kly_get(ecs, door, KlyTransform)->pos;
+    KlyVec3 want = kly_mat4_mul_point(kly_mat4_inverse(kly_transform_matrix(*gt)), dp);
+    KlyMat4 om = p->models[owner];
+    KLY_EXPECT(kly_v3_near(kly_v3(om.m[12], om.m[13], om.m[14]), want, 1e-3f));
+    kly_get_mut(ecs, door, KlyTransform)->pos.x = dp.x + 1.5f;
+    edt_frames(&t, 2);
+    p = ed_anim_preview(a);
+    want = kly_mat4_mul_point(kly_mat4_inverse(kly_transform_matrix(*gt)), kly_get(ecs, door, KlyTransform)->pos);
+    om = p->models[owner];
+    KLY_EXPECT(kly_v3_near(kly_v3(om.m[12], om.m[13], om.m[14]), want, 1e-3f));
+    kly_get_mut(ecs, door, KlyTransform)->pos.x = dp.x;
+    /* a spline by name */
+    uint32_t k = UINT32_MAX;
+    for (uint32_t i = 0; i < kly_anim_library_spline_count(a->lib); i++)
+        if (kly_anim_library_spline_id_at(a->lib, i) == DOLLY_SPLINE) k = i;
+    KLY_REQUIRE(k != UINT32_MAX);
+    KLY_EXPECT(kly_anim_library_spline_name(a->lib, DOLLY_SPLINE) != NULL);
+    KLY_REQUIRE(click(&t, "rig.add_spline"));
+    char item[64];
+    snprintf(item, sizeof item, "rig.spline.0.%u", k);
+    KLY_REQUIRE(pick(&t, "rig.spline.0", item));
+    KLY_REQUIRE(greeter_setup(&t)->splines.len == 1);
+    KLY_EXPECT_EQ_U64(greeter_setup(&t)->splines.data[0], DOLLY_SPLINE);
+    edt_fini(&t);
+}
+
 /* Clip-local property curves are drawn where they play: inside each of the
  * track's clips (from clip_in, at the clip's speed, every loop pass). */
 static bool add_local_track(KlyTimeline *tl, void *user) {
@@ -1203,6 +1269,30 @@ KLY_TEST(editor_anim_camera_gizmos_deoccluder_and_group) {
     /* 4 yaw steps each way, plus the rising pitch steps */
     KLY_EXPECT(a->cam.deo_probes >= 8 && a->cam.deo_probes <= 12);
     KLY_EXPECT_EQ_INT(a->cam.group_boxes, 1);
+    KLY_EXPECT_EQ_INT(a->cam.deo_blocked, 0);
+    /* a wall (a static body) between the camera and its target: occluded,
+     * and some probes around it blocked; as a sensor it doesn't count */
+    KlyEntity greeter = kly_entity_by_guid(ecs, GREETER_GUID);
+    KLY_REQUIRE(greeter);
+    KlyVec3 gp = kly_get(ecs, greeter, KlyTransform)->pos;
+    KlyVec3 mid = kly_v3_scale(kly_v3_add(kly_v3(gp.x, gp.y + 1.2f, gp.z), kly_v3(14, 2, 20)), 0.5f);
+    KlyEntity wall = kly_editor_create_entity(t.ed, "wall", mid);
+    KlyRigidBody rb = kly_rigid_body_default(KLY_MOTION_STATIC);
+    kly_set_id(ecs, wall, KLY_ID(KlyRigidBody), &rb);
+    /* a quarter of the span each way: both ends stay outside, the first probes pass through it */
+    float qd = 0.25f * kly_v3_dist(kly_v3(gp.x, gp.y + 1.2f, gp.z), kly_v3(14, 2, 20));
+    kly_set(ecs, wall, KlyCollider, { .type = KLY_SHAPE_BOX, .half_extents = { qd, qd, qd } });
+    edt_frames(&t, 2);
+    KLY_EXPECT_EQ_INT(a->cam.deo_blocked, 1);
+    KLY_EXPECT(a->cam.deo_probes_clear < a->cam.deo_probes);
+    edt_shot(&t, "anim_camera_deoccluder_blocked");
+    kly_get_mut(ecs, wall, KlyRigidBody)->sensor = true;
+    edt_frames(&t, 2);
+    KLY_EXPECT_EQ_INT(a->cam.deo_blocked, 0);
+    kly_get_mut(ecs, wall, KlyRigidBody)->sensor = false;
+    kly_get_mut(ecs, wall, KlyTransform)->pos.y += 50.0f;
+    edt_frames(&t, 2);
+    KLY_EXPECT_EQ_INT(a->cam.deo_blocked, 0);
     edt_shot(&t, "anim_camera_deoccluder_group");
     /* pull forward probes nothing around */
     kly_get_mut(ecs, cam, KlyCamDeoccluder)->strategy = KLY_CAM_DEOCCLUDE_PULL_FORWARD;

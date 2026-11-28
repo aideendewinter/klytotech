@@ -63,7 +63,12 @@ struct RtRender {
     uint32_t presented;
     bool bgra;                /* the renderer draws in a B, G, R, A format */
     KlyFormat renderer_format;
-    bool wait_next;           /* rt_render_wait_resident: the next frame waits for its own uploads */
+    /* A swapchain in another format than the renderer's (present_route):
+     * frames go through this texture and are blitted into the image. */
+    KlyFormat convert_format;  /* UNDEFINED = frames are copied as they are */
+    KlyTexture convert;
+    uint32_t convert_w, convert_h;
+    bool wait_next;          /* rt_render_wait_resident: the next frame waits for its own uploads */
 };
 
 /* ---- lifecycle ---- */
@@ -341,6 +346,7 @@ void rt_render_destroy(RtRender *r) {
     if (!r) return;
     kly_rhi_wait_idle(r->rhi);
     if (r->swapchain) kly_rhi_swapchain_destroy(r->rhi, r->swapchain);
+    if (r->convert.id) kly_rhi_texture_destroy(r->rhi, r->convert);
     if (r->readback.id) kly_rhi_buffer_destroy(r->rhi, r->readback);
     kly_rg_destroy(r->graph);
     kly_portal_renderer_destroy(r->portals);
@@ -635,13 +641,39 @@ bool rt_render_offscreen(RtRender *r, const RtFrame *f, uint8_t *rgba) {
 
 void rt_render_detach_window(RtRender *r) {
     if (!r) return;
-    if (r->swapchain) {
-        kly_rhi_wait_idle(r->rhi);
-        kly_rhi_swapchain_destroy(r->rhi, r->swapchain);
-    }
+    if (r->swapchain || r->convert.id) kly_rhi_wait_idle(r->rhi);
+    if (r->swapchain) kly_rhi_swapchain_destroy(r->rhi, r->swapchain);
+    if (r->convert.id) kly_rhi_texture_destroy(r->rhi, r->convert);
+    r->convert = (KlyTexture){ 0 };
+    r->convert_format = KLY_FORMAT_UNDEFINED;
+    r->convert_w = r->convert_h = 0;
     r->swapchain = NULL;
     r->window = NULL;
     r->sc_width = r->sc_height = 0;
+}
+
+static bool format_bgra(KlyFormat f) { return f == KLY_FORMAT_BGRA8_UNORM || f == KLY_FORMAT_BGRA8_SRGB; }
+static bool format_srgb(KlyFormat f) { return f == KLY_FORMAT_RGBA8_SRGB || f == KLY_FORMAT_BGRA8_SRGB; }
+static bool format_8bit(KlyFormat f) {
+    return f == KLY_FORMAT_RGBA8_UNORM || f == KLY_FORMAT_RGBA8_SRGB || format_bgra(f);
+}
+
+/* How frames in the renderer's format `from` reach a swapchain in `to`:
+ * the bytes as they are (the same channel order: an sRGB and a UNORM
+ * format of it hold the same encoded bytes, which the display shows
+ * alike), or through a texture in the renderer's channel order and the
+ * swapchain's encoding, blitted into the image (a blit converts channel
+ * order and bit depth, and its sRGB decode and re-encode cancel).
+ * *via = UNDEFINED: copied as they are. False when neither works. */
+static bool present_route(KlyRhi *rhi, KlyFormat from, KlyFormat to, KlyFormat *via) {
+    *via = KLY_FORMAT_UNDEFINED;
+    if (from == to || (format_8bit(from) && format_8bit(to) && format_bgra(from) == format_bgra(to))) return true;
+    if (!format_8bit(from) || (!format_8bit(to) && to != KLY_FORMAT_RGB10A2_UNORM)) return false;
+    KlyFormat mid = format_bgra(from) ? (format_srgb(to) ? KLY_FORMAT_BGRA8_SRGB : KLY_FORMAT_BGRA8_UNORM)
+                                      : (format_srgb(to) ? KLY_FORMAT_RGBA8_SRGB : KLY_FORMAT_RGBA8_UNORM);
+    if (!kly_rhi_format_blits(rhi, mid, false) || !kly_rhi_format_blits(rhi, to, true)) return false;
+    *via = mid;
+    return true;
 }
 
 bool rt_render_attach_window(RtRender *r, KlyWindow *window) {
@@ -659,15 +691,20 @@ bool rt_render_attach_window(RtRender *r, KlyWindow *window) {
     /* Swapchain images are usually BGRA: render in the swapchain's format so
      * the copy below needs no conversion (only before zones exist). */
     KlyFormat fmt = kly_rhi_swapchain_format(r->swapchain);
-    if (fmt != r->renderer_format && (r->live_zones || r->attached)) {
-        /* a later window (after a reconnect) in another format: frames are
-         * copied as they are, so it can't take them */
-        kly_log_error("runtime: the new window's swapchain format differs from the renderer's");
-        rt_render_detach_window(r);
-        return false;
+    bool keep = fmt != r->renderer_format && (r->live_zones || r->attached);
+    if (keep) {
+        /* A later window (after a reconnect) in another format, or zones
+         * already made for the renderer's: the renderer and its pipelines
+         * stay, frames are converted on their way to the swapchain. */
+        if (!present_route(r->rhi, r->renderer_format, fmt, &r->convert_format)) {
+            kly_log_error("runtime: the new window's swapchain format can't take the renderer's frames");
+            rt_render_detach_window(r);
+            return false;
+        }
+        if (r->convert_format) kly_log_info("runtime: frames are converted to the new window's swapchain format");
     }
     r->attached = true;
-    if (fmt != r->renderer_format && !r->live_zones) {
+    if (fmt != r->renderer_format && !keep) {
         kly_view_history_destroy(r->renderer, r->history);
         kly_renderer_destroy(r->renderer);
         r->renderer = kly_renderer_create(r->rhi, &(KlyRendererDesc){ .color_format = fmt, .texture_streaming = true });
@@ -689,6 +726,18 @@ bool rt_render_present(RtRender *r, const RtFrame *frame) {
         r->sc_width = (uint32_t)w;
         r->sc_height = (uint32_t)h;
     }
+    if (r->convert_format && (!r->convert.id || r->convert_w != r->sc_width || r->convert_h != r->sc_height)) {
+        if (r->convert.id) {
+            kly_rhi_wait_idle(r->rhi); /* earlier frames read it */
+            kly_rhi_texture_destroy(r->rhi, r->convert);
+        }
+        r->convert = kly_rhi_texture_create(r->rhi, &(KlyTextureDesc){
+            .format = r->convert_format, .width = r->sc_width, .height = r->sc_height,
+            .usage = KLY_TEXTURE_SAMPLED | KLY_TEXTURE_TRANSFER_SRC | KLY_TEXTURE_TRANSFER_DST, .name = "present-convert" });
+        if (!r->convert.id) return false;
+        r->convert_w = r->sc_width;
+        r->convert_h = r->sc_height;
+    }
     double vsync = 1;
     if (frame->settings) kly_setting_applied(frame->settings, "display.vsync", &vsync);
     kly_rhi_swapchain_set_vsync(r->rhi, r->swapchain, vsync != 0); /* rebuilds only on a change */
@@ -707,8 +756,20 @@ bool rt_render_present(RtRender *r, const RtFrame *frame) {
     /* the graph's readback copy (same queue, submitted earlier) before this read */
     KlyBarrier pre[2] = { { .texture = img, .before = KLY_RHI_ACCESS_NONE, .after = KLY_RHI_ACCESS_TRANSFER_WRITE, .discard = true },
                           { .buffer = r->readback, .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_TRANSFER_READ } };
-    kly_cmd_barriers(cmd, pre, 2);
-    kly_cmd_copy_buffer_to_texture(cmd, r->readback, 0, img, 0, 0);
+    if (r->convert_format) {
+        /* the bytes into a texture of the renderer's layout, then a blit
+         * converts them into the swapchain's format */
+        pre[0].texture = r->convert;
+        kly_cmd_barriers(cmd, pre, 2);
+        kly_cmd_copy_buffer_to_texture(cmd, r->readback, 0, r->convert, 0, 0);
+        KlyBarrier mid[2] = { { .texture = r->convert, .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_TRANSFER_READ },
+                              { .texture = img, .before = KLY_RHI_ACCESS_NONE, .after = KLY_RHI_ACCESS_TRANSFER_WRITE, .discard = true } };
+        kly_cmd_barriers(cmd, mid, 2);
+        kly_cmd_blit_texture(cmd, r->convert, img);
+    } else {
+        kly_cmd_barriers(cmd, pre, 2);
+        kly_cmd_copy_buffer_to_texture(cmd, r->readback, 0, img, 0, 0);
+    }
     KlyBarrier to_present = { .texture = img, .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_PRESENT };
     kly_cmd_barriers(cmd, &to_present, 1);
     kly_rhi_submit(r->rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1, .swapchain = r->swapchain });

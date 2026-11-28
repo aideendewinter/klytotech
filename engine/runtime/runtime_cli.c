@@ -14,7 +14,7 @@ typedef struct PlayerArgs {
     uint32_t workers;
     const char *record, *replay, *load, *save;
     bool verify, bench, quiet;
-    bool modules, hot_reload, no_ui;
+    bool modules, hot_reload, no_ui, tick_while_lost;
     const char *fonts[4];
     uint32_t font_count;
 } PlayerArgs;
@@ -23,11 +23,14 @@ static void usage(void) {
     fprintf(stderr,
             "usage: klyto-player [PROJECT] [--headless] [--ticks N] [--workers N]\n"
             "                    [--record FILE | --replay FILE [--verify]] [--load SAVE] [--save SAVE]\n"
-            "                    [--modules [--hot-reload]] [--no-ui] [--font FILE]... [--bench] [--quiet]\n"
+            "                    [--modules [--hot-reload]] [--no-ui] [--font FILE]... [--tick-while-lost]\n"
+            "                    [--bench] [--quiet]\n"
             "  A replay must start like its recording did: a new game, or the same --load.\n"
             "  --modules builds the project's game modules with zig cc ($ZIG; engine headers from\n"
             "  $KLY_INCLUDE_DIR); --hot-reload rebuilds them when their sources change. The game UI\n"
-            "  runs with a window; --font gives it font files (else the project's ui/fonts).\n");
+            "  runs with a window; --font gives it font files (else the project's ui/fonts).\n"
+            "  --tick-while-lost (or KLY_RECONNECT_TICK=1) keeps the game ticking while a lost display\n"
+            "  reconnects (up to KLY_RECONNECT_SECONDS, default 30); otherwise it pauses.\n");
 }
 
 static bool parse_u64(const char *s, uint64_t *out) {
@@ -51,6 +54,7 @@ static bool parse_args(int argc, char **argv, PlayerArgs *a) {
         else if (strcmp(s, "--modules") == 0) a->modules = true;
         else if (strcmp(s, "--hot-reload") == 0) a->modules = a->hot_reload = true;
         else if (strcmp(s, "--no-ui") == 0) a->no_ui = true;
+        else if (strcmp(s, "--tick-while-lost") == 0) a->tick_while_lost = true;
         else if (strcmp(s, "--font") == 0 && next && a->font_count < 4) a->fonts[a->font_count++] = next, ++i;
         else if (strcmp(s, "--ticks") == 0 && next && parse_u64(next, &v)) a->ticks = v, a->ticks_set = true, ++i;
         else if (strcmp(s, "--workers") == 0 && next && parse_u64(next, &v)) a->workers = v ? (uint32_t)v : KLY_RUNTIME_NO_THREADS, ++i;
@@ -77,20 +81,33 @@ static bool parse_args(int argc, char **argv, PlayerArgs *a) {
 
 static const KlyWindowDesc g_window_desc = { .title = "Klytotech", .vulkan = true, .resizable = true, .high_dpi = true };
 
-/* The display server went away (kly_platform_display_lost): the game stays
- * paused in this process (no ticks run) while the platform reconnects, for
- * up to KLY_RECONNECT_SECONDS (default 30; 0 = quit at once), then
- * presents into a new window. NULL when no display came back. */
-static KlyWindow *reconnect(KlyPlatform *platform, KlyRuntime *rt, KlyWindow *window) {
+/* The display server went away (kly_platform_display_lost): while the
+ * platform reconnects, for up to KLY_RECONNECT_SECONDS (default 30; 0 =
+ * quit at once), the game stays paused (no ticks) or, with
+ * kly_runtime_tick_while_lost, keeps ticking without a window
+ * (kly_runtime_outage_frame); then it presents into a new window. NULL
+ * when no display came back. *ticks counts the ticks run meanwhile. */
+static KlyWindow *reconnect(KlyPlatform *platform, KlyRuntime *rt, KlyWindow *window, uint64_t *ticks) {
     kly_runtime_set_window(rt, NULL);
     kly_window_destroy(window);
     const char *env = getenv("KLY_RECONNECT_SECONDS");
     double limit = env && env[0] ? atof(env) : 30.0;
-    fprintf(stderr, "klyto-player: the display was lost; reconnecting (up to %.0f s)\n", limit);
-    uint64_t start = kly_time_ns(); // determinism: waiting for a display only; no ticks run
-    while (!kly_platform_reconnect(platform)) {
-        if ((double)(kly_time_ns() - start) * 1e-9 >= limit) return NULL; // determinism: as above
-        kly_thread_sleep_ms(250);
+    bool tick = kly_runtime_tick_while_lost(rt);
+    fprintf(stderr, "klyto-player: the display was lost; reconnecting (up to %.0f s, %s)\n", limit,
+            tick ? "still ticking" : "paused");
+    uint64_t start = kly_time_ns(); // determinism: waiting for a display only; ticks are fixed steps
+    uint64_t last = start, last_try = 0;
+    uint32_t step_ms = tick ? KLY_MAX(1u, (uint32_t)(kly_runtime_dt(rt) * 1000.0f)) : 250;
+    for (;;) {
+        uint64_t now = kly_time_ns(); // determinism: as above (frame pacing of the outage)
+        if (tick) *ticks += kly_runtime_outage_frame(rt, (double)(now - last) * 1e-9);
+        last = now;
+        if (!last_try || now - last_try >= 250000000ull) {
+            last_try = now;
+            if (kly_platform_reconnect(platform)) break;
+            if ((double)(now - start) * 1e-9 >= limit) return NULL;
+        }
+        kly_thread_sleep_ms(step_ms);
     }
     KlyWindow *w = kly_window_create(platform, &g_window_desc);
     if (w && kly_runtime_set_window(rt, w)) {
@@ -145,6 +162,9 @@ static int run(const PlayerArgs *a) {
     }
     if (!status && a->record && !kly_runtime_record_start(rt, a->record, KLY_DIGEST_ALL)) status = 1;
     if (!status && a->replay && !kly_runtime_replay_start(rt, a->replay, a->verify)) status = 1;
+    const char *tick_env = getenv("KLY_RECONNECT_TICK");
+    if (a->tick_while_lost || (tick_env && tick_env[0] && strcmp(tick_env, "0") != 0))
+        kly_runtime_set_tick_while_lost(rt, true);
 
     uint64_t ticks = 0;
     uint64_t t0 = kly_time_ns(); // determinism: reporting only (--bench)
@@ -171,7 +191,7 @@ static int run(const PlayerArgs *a) {
             }
             if (lost) {
                 kly_input_release_all(kly_runtime_input(rt));
-                window = reconnect(platform, rt, window);
+                window = reconnect(platform, rt, window, &ticks);
                 if (!window) {
                     fprintf(stderr, "klyto-player: no display came back; quitting\n");
                     break;
