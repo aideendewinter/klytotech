@@ -315,6 +315,7 @@ typedef struct EdSceneSkin {
     const EdSceneSkinTexture *textures;
     uint32_t texture_count;
     const int8_t *mat_texture;
+    KlyMat4 object;        /* the entity's transform in its zone (the palette's) */
 } EdSceneSkin;
 typedef struct EdSceneZone {
     KlyZoneKey key;
@@ -340,6 +341,12 @@ typedef struct EdScene {
     uint32_t tint_full;    /* Full neighbours' tint, 0xRRGGBBAA */
     KlyTerrain *terrain;   /* the active world's terrain (may be NULL) */
     KlyDVec3 cam_world;    /* camera position in that world, metres */
+    /* a panel's view of one of the viewport's skins (ed_scene_gpu_add_panel):
+     * that skin's key, and the camera in the skin's object space (eye,
+     * target, up); view/proj/cam_pos and skins are the panel's own scene,
+     * drawn when the viewport doesn't draw that skin this frame */
+    uint64_t share_key;
+    KlyVec3 share_eye, share_target, share_up;
 } EdScene;
 
 /* ---- GPU (ed_gpu.c) ---- */
@@ -351,8 +358,10 @@ void ed_gpu_textures(EdGpu *g, ImDrawData *dd);
 /* ImTextureID of the viewport scene image for this frame (drawn into the
  * same render graph); 0 without a GPU. */
 uint64_t ed_gpu_scene_texture(EdGpu *g, const EdScene *scene);
-/* The same for a panel's own scene (one per frame, its own renderer and
- * caches: the Character panel's preview); 0 without a GPU. */
+/* The same for a panel's scene (one per frame: the Character panel's
+ * preview), drawn by the viewport's scene renderer as a second view (its
+ * own view history); a skin it shares with the viewport (share_key) is the
+ * viewport's GPU instance seen from the panel's camera. 0 without a GPU. */
 uint64_t ed_gpu_panel_scene_texture(EdGpu *g, const EdScene *scene);
 /* The Character panel's front view scene (NULL until the panel drew with a
  * GPU), and a character entity's viewport pose (posed, hair and legs
@@ -391,6 +400,11 @@ EdSceneGpu *ed_scene_gpu_create(KlyRhi *rhi);
 void ed_scene_gpu_destroy(EdSceneGpu *s);
 /* Adds the scene's passes; returns the colour graph texture id (0 = none). */
 uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene);
+/* A panel's scene through the same renderer, after the main scene (which
+ * may be NULL) of the frame: a view of its own (own history); the skin
+ * the panel shares with the main scene is that scene's instance, else the
+ * panel's skins get instances of their own (kept while drawn). */
+uint32_t ed_scene_gpu_add_panel(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *panel, const EdScene *main);
 /* Local bounds of a model's mesh from the project's cooked assets (picking). */
 bool ed_scene_gpu_mesh_bounds(EdSceneGpu *s, uint64_t model, uint32_t mesh, KlyAabb *out);
 void ed_scene_gpu_set_assets(EdSceneGpu *s, KlyAssetDb *db, uint64_t generation);
@@ -415,6 +429,10 @@ int ed_scene_gpu_thumbnail(EdSceneGpu *s, KlyRenderGraph *g, uint64_t guid, uint
 typedef struct EdSceneGpuStats {
     uint32_t meshes, proxies; /* last frame: mesh instances drawn, boxes drawn */
     uint32_t skinned;         /* skinned meshes drawn */
+    uint32_t panel_skinned;   /* a panel's skins drawn with instances of their own */
+    bool panel_shared;        /* the panel drew the viewport's instance */
+    uint32_t skin_instances;  /* GPU skinning instances held (viewport and panel) */
+    uint64_t rebake_bytes;    /* re-baked mesh contents uploaded to instances kept in place */
     uint32_t tinted_zones;    /* Full / LOD zones the tier pass covered */
     uint32_t textures;        /* resident GPU textures */
     uint32_t models;          /* cooked models known */
@@ -614,6 +632,7 @@ struct KlyEditor {
     KlyVec(uint64_t) asset_guids;
     uint64_t asset_scan_frame;
     uint64_t frame_index;
+    float frame_dt;        /* this frame's real elapsed seconds (previews step by it) */
 
     /* test anchors: label hash -> index into anchor_rects */
     KlyMap anchors;

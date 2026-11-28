@@ -82,6 +82,7 @@ typedef struct SkinInst {
     uint32_t tex_count;
     bool used;
 } SkinInst;
+typedef KlyVec(SkinInst) SkinInstVec;
 
 /* A terrain layer's (or foliage type's) shader-graph material. */
 typedef struct EdTerrainMat {
@@ -137,7 +138,13 @@ struct EdSceneGpu {
     /* skinned meshes */
     KlySkinGpu *skin;
     bool skin_failed;
-    KlyVec(SkinInst) skins;
+    SkinInstVec skins;
+    /* a panel's view (the Character panel's preview): its history, and its
+     * skins' own instances when the viewport doesn't draw them */
+    KlyViewHistory *panel_history;
+    SkinInstVec panel_skins;
+    KlyVec3 panel_prev_cam;
+    bool panel_had_prev, panel_was_shared;
     /* shader-graph materials (live edits) */
     uint64_t mat_gen;
     KlyVec(uint64_t) mat_layouts; /* (key, layout hash) pairs: a change recooks zones */
@@ -252,6 +259,8 @@ static void skin_inst_free(EdSceneGpu *s, SkinInst *k) {
 static void skins_free(EdSceneGpu *s) {
     kly_vec_foreach(SkinInst, k, &s->skins) skin_inst_free(s, k);
     kly_vec_clear(&s->skins);
+    kly_vec_foreach(SkinInst, k, &s->panel_skins) skin_inst_free(s, k);
+    kly_vec_clear(&s->panel_skins);
 }
 
 /* Zones hold texture references from the library: drop them before it. */
@@ -306,8 +315,10 @@ void ed_scene_gpu_destroy(EdSceneGpu *s) {
     kly_vec_free(&s->terrain_mats);
     skins_free(s);
     kly_vec_free(&s->skins);
+    kly_vec_free(&s->panel_skins);
     kly_skin_gpu_destroy(s->skin);
     if (s->renderer) {
+        if (s->panel_history) kly_view_history_destroy(s->renderer, s->panel_history);
         kly_view_history_destroy(s->renderer, s->history);
         kly_renderer_destroy(s->renderer);
     }
@@ -326,6 +337,8 @@ bool ed_scene_gpu_mesh_bounds(EdSceneGpu *s, uint64_t model, uint32_t mesh, KlyA
 
 EdSceneGpuStats ed_scene_gpu_stats(const EdSceneGpu *s) {
     EdSceneGpuStats st = s ? s->stats : (EdSceneGpuStats){ 0 };
+    if (s) st.skin_instances = s->skins.len + s->panel_skins.len;
+    if (s) st.rebake_bytes = kly_skin_gpu_rebake_bytes(s->skin);
     if (s && s->renderer) st.textures = kly_renderer_texture_count(s->renderer);
     if (s) st.models = kly_scene_assets_model_count(s->lib);
     return st;
@@ -725,10 +738,11 @@ static uint32_t skin_materials(EdSceneGpu *s, uint64_t model, KlyMaterialDesc *o
 typedef KlyVec(KlyViewZone) ViewZoneVec;
 
 /* Skins the scene's animated meshes (one submission, before the view runs)
- * and adds their zones; selected ones also go to `sel` for the outline. */
-static void add_skins(EdSceneGpu *s, const EdScene *scene, ViewZoneVec *vz, ViewZoneVec *sel) {
-    s->stats.skinned = 0;
-    kly_vec_foreach(SkinInst, k, &s->skins) k->used = false;
+ * and adds their zones; selected ones also go to `sel` for the outline.
+ * `list`: the instances (the main scene's, or a panel's own). */
+static uint32_t add_skins_in(EdSceneGpu *s, SkinInstVec *list, const EdScene *scene, ViewZoneVec *vz, ViewZoneVec *sel) {
+    uint32_t drawn = 0;
+    kly_vec_foreach(SkinInst, k, list) k->used = false;
     if (scene->skins.len && !s->skin && !s->skin_failed) {
         s->skin = kly_skin_gpu_create(s->renderer);
         s->skin_failed = s->skin == NULL;
@@ -736,11 +750,11 @@ static void add_skins(EdSceneGpu *s, const EdScene *scene, ViewZoneVec *vz, View
     if (s->skin) {
         kly_vec_foreach(EdSceneSkin, sk, &scene->skins) {
             SkinInst *k = NULL;
-            kly_vec_foreach(SkinInst, it, &s->skins) if (it->key == sk->key) k = it;
+            kly_vec_foreach(SkinInst, it, list) if (it->key == sk->key) k = it;
             if (k && k->mesh_gen != sk->mesh_gen) skin_inst_free(s, k);
             if (!k) {
-                kly_vec_push(&s->skins, ((SkinInst){ .key = sk->key }));
-                k = &kly_vec_last(&s->skins);
+                kly_vec_push(list, ((SkinInst){ .key = sk->key }));
+                k = &kly_vec_last(list);
             }
             if (!k->inst) {
                 KlyMaterialDesc mats[32];
@@ -779,20 +793,25 @@ static void add_skins(EdSceneGpu *s, const EdScene *scene, ViewZoneVec *vz, View
             KlyVec3 off = kly_v3_sub(scene->zones.data[sk->zone].offset, scene->cam_pos);
             KlyViewZone z = { kly_skin_instance_zone(k->inst), off };
             kly_vec_push(vz, z);
-            if (sk->selected) kly_vec_push(sel, z);
-            s->stats.skinned++;
+            if (sk->selected && sel) kly_vec_push(sel, z);
+            drawn++;
         }
         if (s->wait_next) kly_renderer_wait_resident(s->renderer); /* a capture: new instances skin and draw now */
         kly_skin_gpu_execute(s->skin);
     }
-    for (uint32_t i = 0; i < s->skins.len;) {
-        if (!s->skins.data[i].used) {
-            skin_inst_free(s, &s->skins.data[i]);
-            kly_vec_swap_remove(&s->skins, i);
+    for (uint32_t i = 0; i < list->len;) {
+        if (!list->data[i].used) {
+            skin_inst_free(s, &list->data[i]);
+            kly_vec_swap_remove(list, i);
         } else {
             i++;
         }
     }
+    return drawn;
+}
+
+static void add_skins(EdSceneGpu *s, const EdScene *scene, ViewZoneVec *vz, ViewZoneVec *sel) {
+    s->stats.skinned = add_skins_in(s, &s->skins, scene, vz, sel);
 }
 
 uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene) {
@@ -912,6 +931,67 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
     }
     kly_vec_free(&sel_skins);
     return color.id;
+}
+
+/* ---- a panel's view ---- */
+
+static KlyVec3 m4_dir(KlyMat4 m, KlyVec3 v) {
+    return kly_v3(m.m[0] * v.x + m.m[4] * v.y + m.m[8] * v.z, m.m[1] * v.x + m.m[5] * v.y + m.m[9] * v.z,
+                  m.m[2] * v.x + m.m[6] * v.y + m.m[10] * v.z);
+}
+
+uint32_t ed_scene_gpu_add_panel(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *panel, const EdScene *main) {
+    if (!s || !s->renderer || !panel->width || !panel->height) return 0;
+    if (!s->panel_history) s->panel_history = kly_view_history_create(s->renderer);
+    ViewZoneVec vz = { 0 };
+    KlyMat4 view = panel->view;
+    KlyVec3 cam = panel->cam_pos;
+    s->stats.panel_shared = false;
+    s->stats.panel_skinned = 0;
+    /* the viewport's instance of the shared skin, already skinned this
+     * frame: seen from the panel's camera in that skin's zone */
+    const EdSceneSkin *shared = NULL;
+    const SkinInst *inst = NULL;
+    if (main && panel->share_key) {
+        kly_vec_foreach(EdSceneSkin, sk, &main->skins) if (sk->key == panel->share_key) shared = sk;
+        kly_vec_foreach(SkinInst, k, &s->skins) if (shared && k->key == shared->key && k->used && k->inst && k->mesh_gen == shared->mesh_gen) inst = k;
+    }
+    if (inst) {
+        KlyVec3 eye = kly_mat4_mul_point(shared->object, panel->share_eye);
+        KlyVec3 at = kly_mat4_mul_point(shared->object, panel->share_target);
+        KlyVec3 up = kly_v3_norm(m4_dir(shared->object, panel->share_up));
+        view = kly_mat4_look_at(kly_v3(0, 0, 0), kly_v3_sub(at, eye), up);
+        cam = eye;
+        kly_vec_push(&vz, ((KlyViewZone){ kly_skin_instance_zone(inst->inst), kly_v3_neg(eye) }));
+        s->stats.panel_shared = true;
+        /* the panel's own instances aren't needed meanwhile */
+        kly_vec_foreach(SkinInst, k, &s->panel_skins) skin_inst_free(s, k);
+        kly_vec_clear(&s->panel_skins);
+    } else {
+        /* camera-relative like the main view */
+        view.m[12] = view.m[13] = view.m[14] = 0.0f;
+        s->stats.panel_skinned = add_skins_in(s, &s->panel_skins, panel, &vz, NULL);
+    }
+    /* (a shared skin's camera moves with the entity: nothing to reproject) */
+    KlyVec3 motion = inst ? kly_v3(0, 0, 0) : kly_v3_sub(cam, s->panel_prev_cam);
+    if (!s->panel_had_prev || kly_v3_len(kly_v3_sub(cam, s->panel_prev_cam)) > 25.0f || (inst != NULL) != s->panel_was_shared) {
+        kly_view_history_reset(s->panel_history);
+        motion = kly_v3(0, 0, 0);
+    }
+    s->panel_was_shared = inst != NULL;
+    s->panel_prev_cam = cam;
+    s->panel_had_prev = true;
+    KlyRenderView rv = {
+        .view = view, .proj = panel->proj, .width = panel->width, .height = panel->height,
+        .clear_color = rgba_v4(panel->clear), .sun_direction = kly_v3_norm(kly_v3(0.35f, 1.0f, 0.55f)),
+        .sun_color = kly_v3(1.9f, 1.8f, 1.65f), .ambient = kly_v3(0.55f, 0.58f, 0.65f),
+        .ground_ambient = kly_v3(0.3f, 0.26f, 0.22f),
+        .zones = vz.data, .zone_count = vz.len, .cull_flags = KLY_CULL_FRUSTUM | KLY_CULL_CONE | KLY_CULL_HIZ,
+        .path = KLY_RENDER_PATH_FULL, .flags = KLY_VIEW_NO_SKY, .history = s->panel_history, .camera_motion = motion,
+    };
+    KlyViewOutputs vo = kly_render_add_view(g, s->renderer, &rv, "editor/panel scene");
+    kly_vec_free(&vz);
+    return vo.color.id;
 }
 
 /* ---- thumbnails ---- */
