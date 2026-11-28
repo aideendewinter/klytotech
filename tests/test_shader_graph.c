@@ -744,7 +744,7 @@ KLY_TEST(shader_graph_previews_a_subgraph_with_its_instance_inputs) {
     KLY_REQUIRE(sg_link(s, add, "out", po, "value"));
     /* instance A: a constant; instance B: a parameter */
     KlyGraphId k = sg_add(g, "const.vec2", 0, 0);
-    KLY_REQUIRE(sg_set4(&e, g, k, "value", 0.375f, 0.625f, 0, 0));
+    KLY_REQUIRE(sg_set(&e, g, k, "value", (float[]){ 0.375f, 0.625f }, 2, NULL));
     KlyGraphId ia = kly_graph_add_node(g, KLY_GRAPH_NODE_SUBGRAPH, kly_v2(400, 0));
     kly_graph_set_props(g, ia, &(KlyGraphSubgraphRef){ sid });
     KLY_REQUIRE(sg_link(g, k, "out", ia, "x"));
@@ -798,7 +798,7 @@ KLY_TEST(shader_graph_previews_a_subgraph_with_its_instance_inputs) {
     kly_graph_set_props(os, oout, &(KlyGraphPort){ yn, v2 });
     KLY_REQUIRE(sg_link(os, inner, "y", oout, "value"));
     KlyGraphId k2 = sg_add(g, "const.vec2", 0, 400);
-    KLY_REQUIRE(sg_set4(&e, g, k2, "value", 0.8125f, 0.1875f, 0, 0));
+    KLY_REQUIRE(sg_set(&e, g, k2, "value", (float[]){ 0.8125f, 0.1875f }, 2, NULL));
     KlyGraphId io = kly_graph_add_node(g, KLY_GRAPH_NODE_SUBGRAPH, kly_v2(400, 400));
     kly_graph_set_props(g, io, &(KlyGraphSubgraphRef){ oid });
     KLY_REQUIRE(sg_link(g, k2, "out", io, "x"));
