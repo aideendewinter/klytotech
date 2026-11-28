@@ -105,6 +105,11 @@ uint64_t kly_anim_library_generation(const KlyAnimLibrary *lib);
 /* The library takes ownership; an existing id is replaced. */
 void kly_anim_library_add_skeleton(KlyAnimLibrary *lib, uint64_t id, KlySkeleton *s);
 void kly_anim_library_add_mesh(KlyAnimLibrary *lib, uint64_t id, KlyAnimMesh *m);
+/* A re-bake of the mesh under id: assigned to the one there in place when
+ * the topology allows (kly_anim_mesh_assign: the same address, no new
+ * generation, so no rig rebinds), else added (replacing it). The library
+ * takes m either way. Returns true when it was assigned in place. */
+bool kly_anim_library_update_mesh(KlyAnimLibrary *lib, uint64_t id, KlyAnimMesh *m);
 void kly_anim_library_add_spline(KlyAnimLibrary *lib, uint64_t id, KlySpline *s);
 void kly_anim_library_add_setup(KlyAnimLibrary *lib, uint64_t id, KlyRigSetup *setup); /* moved in */
 /* A rig setup as text (a `rig` node, bone names unresolved) for a library

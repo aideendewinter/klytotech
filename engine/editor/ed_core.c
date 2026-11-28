@@ -752,6 +752,7 @@ bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height) 
     ImGuiIO *io = igGetIO_Nil();
     io->DisplaySize = ed_v2((float)width, (float)height);
     io->DeltaTime = dt > 0 ? dt : 1.0f / 60.0f;
+    ed->frame_dt = io->DeltaTime;
     ed->width = width;
     ed->height = height;
     for (uint32_t i = 0; i < ed->queued.len; i++)

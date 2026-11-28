@@ -343,7 +343,11 @@ typedef struct KlyCharGates KlyCharGates;
 const KlyCharBase *kly_runtime_char_base(KlyRuntime *rt);
 bool kly_runtime_char_gates(const KlyRuntime *rt, KlyCharGates *out);
 /* The bake last applied to an entity's character (the stand-in while the
- * base generates), NULL if none yet. */
+ * base generates), NULL if none yet. With workers bakes are interactive
+ * and their refinement lands in the background (runtime_char.c): the
+ * live shapes' morph deltas are then presentation data (what a tick sees
+ * of them depends on thread timing); everything else is the same at any
+ * time. */
 const KlyCharBake *kly_runtime_char_bake(const KlyRuntime *rt, KlyEntity e);
 typedef struct KlyRuntimeCharStats {
     uint32_t characters;      /* entities with a KlyCharacter */
@@ -352,6 +356,9 @@ typedef struct KlyRuntimeCharStats {
     bool base_loaded;
     bool base_generating;     /* the base is being generated in the background */
     uint32_t stand_ins;       /* characters showing a stand-in until it is ready */
+    uint32_t refined;         /* background refinements landed (meshes re-baked in place) */
+    uint32_t in_place;        /* bakes whose mesh was re-baked in place (same topology) */
+    uint32_t refining;        /* characters whose interactive bake isn't refined yet */
 } KlyRuntimeCharStats;
 KlyRuntimeCharStats kly_runtime_char_stats(const KlyRuntime *rt);
 /* Hot reload of assets: scan, cook and collect (the frame boundary does

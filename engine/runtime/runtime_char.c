@@ -37,6 +37,24 @@
  * exactly that tick (waiting for its own generation then, or generating
  * in place), so sessions without cooked bases replay tick for tick.
  *
+ * Interactive bakes. With a job system the bakers run their parallel
+ * stages on the runtime's workers and bake interactively
+ * (KlyCharBakeOptions.interactive): an in-game creator's slider re-bakes
+ * in a fraction of a full bake, and lands, like any bake, at the next
+ * tick start. What an interactive bake leaves out (the live shapes' crease
+ * push-out of garments) is refined in the background once a tick ends
+ * without a new edit of the character (kly_char_baker_refine, a low
+ * priority job); the refined morphs land at the first tick start after it
+ * finished, and the mesh is re-baked in place (kly_anim_mesh_assign: no
+ * new library entry, so no rig rebinds). Only presentation depends on
+ * when that is: the refinement changes nothing but the mesh's live shape
+ * morph deltas, while the skeleton, colliders, strand rig and the live
+ * shapes' rig and collider deltas (all the simulation reads) are the
+ * interactive bake's own bytes, which are the full bake's. So ticks are
+ * the same on any number of workers and in replays whether or not (and
+ * whenever) a refinement has landed; kly_runtime_char_bake's morph deltas
+ * are presentation data. Without a job system bakes are full ones.
+ *
  * Saves store KlyCharacter (parameters), never meshes: after a load the
  * characters bake again (at once, like a loading screen). The hair's
  * simulation state is simulation state: the "CHRS" chunk keeps it per
@@ -67,6 +85,11 @@ typedef struct RtCharSlot {
     KlyAnimMesh *mesh;         /* job output (moved into the library when applied) */
     KlySkeleton *skel;
     bool busy, ready, seen;
+    /* the background refinement of an interactive bake: running in the
+     * baker, then its mesh made on a job (rmesh), then re-baked in place */
+    uint8_t refine;            /* RT_REFINE_* */
+    KlyAnimMesh *rmesh;
+    KlyJobCounter rcounter;    /* the refined mesh's job */
     uint8_t rest;              /* KlyCharRest of the skeleton and mesh last built */
     KlyCharProxy *proxy;       /* the stand-in while the base is generated */
     const KlyCharBake *proxy_bake; /* set while the stand-in is what is (to be) applied */
@@ -93,6 +116,8 @@ typedef struct RtCharState {
     KlyVec(uint8_t) bytes;
 } RtCharState;
 
+enum { RT_REFINE_NONE, RT_REFINE_RUNNING, RT_REFINE_MESH };
+
 struct RtChar {
     KlyRuntime *rt;
     KlyCharBase *base;
@@ -104,7 +129,7 @@ struct RtChar {
     KlyQuery *q_char, *q_asset;
     KlyVec(RtCharSlot *) slots; /* sorted by entity */
     KlyJobCounter counter;
-    uint32_t bakes, uploads;
+    uint32_t bakes, uploads, refined, in_place;
     KlyMap recooked;           /* character assets re-cooked since the last tick (hot reload) */
     /* hair state from a loaded save, until its character's secondary exists */
     KlyVec(RtCharState) loaded;
@@ -271,7 +296,22 @@ static void live_clear(RtCharSlot *s) {
     s->live_rig = NULL;
 }
 
+/* The refined mesh's job done (it reads the baker's result). */
+static void refine_mesh_wait(KlyRuntime *rt, RtCharSlot *s) {
+    if (rt->jobs && s->refine == RT_REFINE_MESH) kly_job_wait(rt->jobs, &s->rcounter);
+}
+
+/* A refinement in flight dropped (the baker drops its own with the next
+ * update). */
+static void refine_drop(KlyRuntime *rt, RtCharSlot *s) {
+    refine_mesh_wait(rt, s);
+    kly_anim_mesh_destroy(s->rmesh);
+    s->rmesh = NULL;
+    s->refine = RT_REFINE_NONE;
+}
+
 static void slot_free(KlyRuntime *rt, RtCharSlot *s) {
+    refine_drop(rt, s);
     live_clear(s);
     kly_vec_free(&s->live_name);
     kly_vec_free(&s->live_morph);
@@ -287,6 +327,12 @@ static void slot_free(KlyRuntime *rt, RtCharSlot *s) {
 }
 
 /* ---- jobs ---- */
+
+static void refine_mesh_job(void *arg) {
+    RtCharSlot *s = arg;
+    const KlyCharBake *b = kly_char_baker_result(s->baker);
+    s->rmesh = b ? kly_char_bake_anim_mesh_ex(b, "character", lib_id(s, "char.mesh"), (KlyCharRest)s->rest) : NULL;
+}
 
 static void bake_job(void *arg) {
     RtCharSlot *s = arg;
@@ -376,7 +422,11 @@ static void apply(KlyRuntime *rt, RtChar *c, RtCharSlot *s) {
     if (s->skel) kly_anim_library_add_skeleton(lib, skel_id, s->skel);
     if (s->mesh) {
         if (s->dirty & (KLY_CHAR_DIRTY_MATERIALS | KLY_CHAR_DIRTY_TEXTURES) || !s->applied_hash) apply_materials(rt, c, s, b);
-        kly_anim_library_add_mesh(lib, mesh_id, s->mesh);
+        /* the same topology: re-baked in place (the library entry, the
+         * animation bindings and the GPU instance stay; only what changed
+         * is uploaded) */
+        if (s->proxy_bake) kly_anim_library_add_mesh(lib, mesh_id, s->mesh);
+        else if (kly_anim_library_update_mesh(lib, mesh_id, s->mesh)) c->in_place++;
     }
     s->skel = NULL, s->mesh = NULL;
     /* the entity animates with the character's skeleton and draws its mesh */
@@ -394,9 +444,41 @@ static void apply(KlyRuntime *rt, RtChar *c, RtCharSlot *s) {
     if (!s->proxy_bake) c->bakes++;
 }
 
+/* Refinements that finished: the refined bake's mesh is made on a job,
+ * then re-baked into the library's in place (presentation only: see the
+ * top of the file). */
+static void refine_poll(KlyRuntime *rt, RtChar *c) {
+    KlyAnimLibrary *lib = kly_runtime_anim_library(rt);
+    kly_vec_foreach(RtCharSlot *, sp, &c->slots) {
+        RtCharSlot *s = *sp;
+        if (s->busy || !s->refine) continue;
+        if (s->refine == RT_REFINE_RUNNING) {
+            uint32_t d = kly_char_baker_refine(s->baker, false);
+            if (kly_char_baker_pending(s->baker)) continue;
+            s->refine = RT_REFINE_NONE;
+            if (!(d & KLY_CHAR_DIRTY_MORPHS)) continue;
+            s->refine = RT_REFINE_MESH;
+            s->rcounter = (KlyJobCounter){ 0 };
+            kly_job_submit(rt->jobs, refine_mesh_job, s, KLY_JOB_LOW, &s->rcounter);
+            continue;
+        }
+        if (atomic_load(&s->rcounter.pending) > 0) continue;
+        /* (always in place: a refinement changes only morphs) */
+        if (s->rmesh && kly_anim_library_mesh(lib, lib_id(s, "char.mesh"))) {
+            if (kly_anim_library_update_mesh(lib, lib_id(s, "char.mesh"), s->rmesh)) c->refined++;
+            else kly_log_warn("runtime: a refined character mesh changed its topology");
+        } else {
+            kly_anim_mesh_destroy(s->rmesh);
+        }
+        s->rmesh = NULL;
+        s->refine = RT_REFINE_NONE;
+    }
+}
+
 void rt_char_apply(KlyRuntime *rt) {
     RtChar *c = rt->char_bakes;
     if (!c) return;
+    if (rt->jobs) refine_poll(rt, c);
     bool any = false;
     kly_vec_foreach(RtCharSlot *, sp, &c->slots) any = any || (*sp)->busy;
     if (!any) return;
@@ -630,10 +712,20 @@ void rt_char_schedule(KlyRuntime *rt) {
                 const KlyCharBake *b = kly_char_baker_result(s->baker);
                 if (b) apply_slots(rt, s, b);
             }
-            KlyCharBakeOptions opt = { .gates = g, .texture_size = rt->render ? 512 : 64, .no_textures = !rt->render };
+            /* interactive with workers (the refinement runs on them) */
+            KlyCharBakeOptions opt = { .gates = g, .texture_size = rt->render ? 512 : 64, .no_textures = !rt->render,
+                                       .interactive = rt->jobs != NULL };
             uint64_t h = kly_hash_combine(kly_char_hash(&ch[i]), kly_hash_bytes(&opt.gates, sizeof opt.gates, 0x9a7e));
             h = kly_hash_combine(h, ((uint64_t)opt.texture_size << 1) | opt.no_textures);
-            if (h == s->want_hash) continue;
+            if (h == s->want_hash) {
+                /* a tick without an edit after an interactive bake: its
+                 * refinement starts in the background */
+                if (s->baker && !s->proxy_bake && s->applied_hash == h && !s->refine && kly_char_baker_pending(s->baker)) {
+                    kly_char_baker_refine(s->baker, false);
+                    s->refine = RT_REFINE_RUNNING;
+                }
+                continue;
+            }
             bool pending;
             KlyCharBase *base = load_base_ex(rt, c, replay && !hold, &pending);
             if (hold) pending = true; /* (started generating, or loaded: not visible yet) */
@@ -660,8 +752,11 @@ void rt_char_schedule(KlyRuntime *rt) {
             rt_session_mark_char_base(rt);
             /* anatomy targets once a body uses chest form or detail */
             if (kly_char_is_adult(&ch[i]) && (ch[i].anatomy.chest_size > 0 || kly_char_nudity_allowed(&ch[i], &g))) need_anatomy(rt, c);
+            /* a refinement in flight goes (the update drops the baker's) */
+            refine_drop(rt, s);
             if (!s->baker) {
                 s->baker = kly_char_baker_create(c->base);
+                kly_char_baker_set_jobs(s->baker, rt->jobs);
                 uint64_t guid = kly_entity_guid(rt->ecs, e);
                 s->key = guid ? guid : kly_hash_u64(e);
                 s->rest = 0xff; /* after a stand-in: build the skeleton and mesh */
@@ -710,6 +805,7 @@ void rt_char_destroy(KlyRuntime *rt, RtChar *c) {
     if (!c) return;
     if (rt->jobs) kly_job_wait(rt->jobs, &c->counter);
     if (c->generating) kly_job_wait(rt->jobs, &c->gen_counter);
+    kly_vec_foreach(RtCharSlot *, sp, &c->slots) refine_mesh_wait(rt, *sp);
     kly_char_base_free(c->generated);
     kly_vec_foreach(RtCharSlot *, sp, &c->slots) slot_free(rt, *sp);
     kly_vec_free(&c->slots);
@@ -746,9 +842,14 @@ KlyRuntimeCharStats kly_runtime_char_stats(const KlyRuntime *rt) {
     if (!rt->char_bakes) return st;
     st.characters = rt->char_bakes->slots.len;
     st.bakes = rt->char_bakes->bakes;
+    st.refined = rt->char_bakes->refined;
+    st.in_place = rt->char_bakes->in_place;
     st.texture_uploads = rt->char_bakes->uploads;
     st.base_loaded = rt->char_bakes->base != NULL;
     st.base_generating = rt->char_bakes->generating;
-    kly_vec_foreach(RtCharSlot *, sp, &rt->char_bakes->slots) st.stand_ins += (*sp)->proxy_bake != NULL;
+    kly_vec_foreach(RtCharSlot *, sp, &rt->char_bakes->slots) {
+        st.stand_ins += (*sp)->proxy_bake != NULL;
+        st.refining += (*sp)->refine != RT_REFINE_NONE || ((*sp)->baker && !(*sp)->busy && kly_char_baker_pending((*sp)->baker));
+    }
     return st;
 }
