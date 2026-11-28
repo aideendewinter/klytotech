@@ -347,7 +347,7 @@ struct KlyAnimMesh {
     KlyMorphTarget *morphs;
     uint32_t *morph_offsets;   /* vertex_count + 1 */
     KlyMorphEntry *morph_entries;
-    uint64_t hash;
+    uint64_t hash, hash_rest;  /* hash_rest: all but the positions */
     KlyAnimMeshRevision rev;   /* kly_anim_mesh_assign */
 };
 
@@ -667,13 +667,15 @@ KlyAnimMesh *kly_anim_mesh_create(const KlyAnimMeshDesc *desc) {
     kly_free(dp);
     kly_free(rp);
     kly_free(counts);
-    uint64_t h = kly_hash_bytes(m->positions, sizeof(KlyVec3) * vc, m->id);
-    h = kly_hash_bytes(m->indices, sizeof(uint32_t) * m->index_count, h);
+    /* everything but the positions, then the positions on top (an in-place
+     * edit of positions hashes them again: kly_anim_mesh_set_positions) */
+    uint64_t h = kly_hash_bytes(m->indices, sizeof(uint32_t) * m->index_count, m->id);
     if (m->skin) h = kly_hash_bytes(m->skin, sizeof(KlyVertexSkin) * vc, h);
     if (m->skin2) h = kly_hash_bytes(m->skin2, sizeof(KlyVertexSkin) * vc, h);
     if (total) h = kly_hash_bytes(m->morph_entries, sizeof(KlyMorphEntry) * total, h);
     for (uint32_t j = 0; j < m->joint_count; j++) h = kly_hash_combine(h, kly_hash_cstr(m->joint_names[j]));
-    m->hash = h;
+    m->hash_rest = h;
+    m->hash = kly_hash_bytes(m->positions, sizeof(KlyVec3) * vc, h);
     return m;
 }
 
@@ -739,6 +741,7 @@ uint32_t kly_anim_mesh_assign(KlyAnimMesh *m, KlyAnimMesh *src) {
     m->morph_count = src->morph_count, src->morph_count = mc;
     m->rest_bounds = src->rest_bounds;
     m->hash = src->hash;
+    m->hash_rest = src->hash_rest;
     if (changed) {
         m->rev.all++;
         if (changed & KLY_ANIM_MESH_CHANGED_REST) m->rev.rest++;
@@ -750,6 +753,33 @@ uint32_t kly_anim_mesh_assign(KlyAnimMesh *m, KlyAnimMesh *src) {
 }
 
 KlyAnimMeshRevision kly_anim_mesh_revision(const KlyAnimMesh *m) { return m ? m->rev : (KlyAnimMeshRevision){ 0 }; }
+
+bool kly_anim_mesh_set_positions(KlyAnimMesh *m, const uint32_t *indices, const KlyVec3 *positions, uint32_t count) {
+    if (!m || (count && (!indices || !positions))) return false;
+    for (uint32_t i = 0; i < count; i++)
+        if (indices[i] >= m->vertex_count) return false;
+    bool changed = false;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t v = indices[i];
+        if (!memcmp(&m->positions[v], &positions[i], sizeof(KlyVec3))) continue;
+        m->positions[v] = positions[i];
+        changed = true;
+        kly_aabb_expand(&m->rest_bounds, positions[i]);
+        /* the joints it is weighted to hold it */
+        for (int s = 0; s < 2; s++) {
+            const KlyVertexSkin *sk = s ? m->skin2 : m->skin;
+            if (!sk) continue;
+            for (int k = 0; k < 4; k++)
+                if (sk[v].weights[k] > 0 && sk[v].joints[k] < m->joint_count) kly_aabb_expand(&m->joint_bounds[sk[v].joints[k]], positions[i]);
+        }
+        if (!m->skin && m->joint_bounds) kly_aabb_expand(&m->joint_bounds[0], positions[i]);
+    }
+    if (!changed) return true;
+    m->hash = kly_hash_bytes(m->positions, sizeof(KlyVec3) * m->vertex_count, m->hash_rest);
+    m->rev.all++;
+    m->rev.rest++;
+    return true;
+}
 
 uint64_t kly_anim_mesh_key(const KlyAnimMesh *m) { return m->id; }
 const char *kly_anim_mesh_name(const KlyAnimMesh *m) { return m->name; }
