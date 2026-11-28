@@ -195,17 +195,18 @@ KLY_TEST(runtime_tile_edits_rebuild_only_the_chunks_they_touch) {
 
 enum { SAVE_DIGEST = KLY_DIGEST_PORTABLE | KLY_DIGEST_PHYSICS };
 
-/* The example's intro cutscene plays to its end first: a property track's
- * rest value isn't saved (see known issues), and these tests are about
- * physics. */
-static void finish_intro(KlyRuntime *rt) {
-    for (int i = 0; i < 600; ++i) {
-        KlyEntity d = rf_by_guid(rt, 5350631499571922435ull);
-        const KlyDirector *dir = d ? kly_get(kly_runtime_ecs(rt), d, KlyDirector) : NULL;
-        if (!dir || dir->finished) break;
-        kly_runtime_tick(rt);
-    }
-    kly_runtime_run_ticks(rt, 5);
+#define INTRO_DIRECTOR_GUID 5350631499571922435ull
+#define INTRO_CAMERA_GUID 5350631499571922434ull
+#define GREETER_GUID 5350631499571922176ull
+#define MAIN_CAMERA_GUID 5350631499571922432ull
+
+/* The example's intro cutscene is still playing (its dolly track, an
+ * overlay on the intro camera's KlyCamDolly.position, and its camera track
+ * on the main camera's brain). */
+static bool intro_playing(KlyRuntime *rt) {
+    KlyEntity d = rf_by_guid(rt, INTRO_DIRECTOR_GUID);
+    const KlyDirector *dir = d ? kly_get(kly_runtime_ecs(rt), d, KlyDirector) : NULL;
+    return dir && !dir->finished && dir->time > 0.0f;
 }
 
 /* Ticks run, digests compared with expect: mismatches (the first named). */
@@ -222,7 +223,8 @@ static int digests_differ(const KlyStateDigest *expect, const KlyStateDigest *go
  * state and body ids included (tile chunk bodies are made again with their
  * saved ids, the character controller with its contacts), in every world:
  * Outdoors, resident only through the hall's portal, comes back with its
- * state at the load's settle. */
+ * state at the load's settle. It saves during the intro cutscene, whose
+ * tracks blend from rest values the save carries. */
 KLY_TEST(runtime_save_continues_tile_physics_exactly) {
     char root[512];
     KlyRuntime *a = example_runtime("tile-save", root, sizeof root);
@@ -231,9 +233,9 @@ KLY_TEST(runtime_save_continues_tile_physics_exactly) {
     KLY_REQUIRE(p);
     remove_doors(a);
     kly_runtime_run_ticks(a, 20);
-    finish_intro(a);
     rf_key(a, KLY_KEY_A, true);
     kly_runtime_run_ticks(a, 30);
+    KLY_EXPECT(intro_playing(a));
     KLY_EXPECT(kly_runtime_physics_stats(a).tile_bodies >= 8);
     KlyWorld *outdoors = kly_runtime_world(a, "Outdoors");
     KLY_REQUIRE(outdoors);
@@ -300,8 +302,7 @@ static KlyEntity ghost_scene(KlyRuntime *rt) {
     KlyTransform *pt = kly_get_mut(ecs, kly_entity_by_guid(ecs, KLY_RUNTIME_PLAYER_GUID), KlyTransform);
     pt->pos = kly_v3(10, 0.2f, 25); /* the portal is at (10, 0.2, 20), facing +Z */
     pt->rot = kly_quat_identity();
-    kly_runtime_run_ticks(rt, 10);
-    finish_intro(rt);
+    kly_runtime_run_ticks(rt, 10); /* the intro plays on: these save during it */
     KlyWorld *main_w = kly_runtime_world(rt, "Main");
     KlyEntity c = kly_entity_new(ecs);
     kly_entity_set_guid(ecs, c, GHOST_CRATE_GUID);
@@ -357,6 +358,7 @@ KLY_TEST(runtime_save_continues_portal_ghosts_exactly) {
     KlyWorld *gw = NULL;
     KlyBodyId gb = KLY_BODY_NONE;
     KLY_REQUIRE(kly_portal_ghost(ps, c, &gw, &gb));
+    KLY_EXPECT(intro_playing(a));
     KlyWorld *outdoors = kly_runtime_world(a, "Outdoors");
     KLY_EXPECT(gw == outdoors);
     KLY_EXPECT(kly_target(kly_runtime_ecs(a), c, KLY_ID(InWorld), 0) == kly_world_entity(kly_runtime_world(a, "Main")));
@@ -395,6 +397,187 @@ KLY_TEST(runtime_save_continues_portal_ghosts_exactly) {
     }
     for (int i = 0; i < GHOST_TICKS; ++i) kly_digest_free(&expect[i]);
     kly_bin_free(&save);
+}
+
+/* ---- cutscenes, camera blends and animator transitions in saves ---- */
+
+/* A save point of the example: ticks of a new game, an optional change,
+ * more ticks, the save; then `ticks` ticks compared, with `drive` making
+ * the same changes after the save in every run. */
+typedef struct SaveCase {
+    const char *name;
+    int before;
+    void (*setup)(KlyRuntime *rt);
+    int after;
+    bool (*check)(KlyRuntime *rt);   /* at the save: in the state it is about */
+    void (*drive)(KlyRuntime *rt, int tick);
+    int ticks;
+} SaveCase;
+
+static int case_compare(KlyRuntime *rt, const SaveCase *c, const KlyStateDigest *expect, const char *what) {
+    KlyStateDigest got = { 0 };
+    int mismatches = 0;
+    for (int i = 0; i < c->ticks; ++i) {
+        if (c->drive) c->drive(rt, i);
+        kly_runtime_tick(rt);
+        kly_runtime_digest(rt, SAVE_DIGEST, &got);
+        if (got.hash != expect[i].hash && mismatches++ == 0) digests_differ(&expect[i], &got, i, what);
+    }
+    kly_digest_free(&got);
+    return mismatches;
+}
+
+/* Saves at the case's point, then loads over the running game (far past
+ * it) and into fresh runtimes on 0, 1 and 4 workers: every one continues
+ * exactly like the uninterrupted run. The fresh runtimes' ECS ticks are at
+ * another phase of the table collection (every KLY_ECS_TABLE_IDLE_TICKS)
+ * than the saving run's, and one collects every empty table right after
+ * the load: collection only reorders recreated archetypes, which nothing
+ * the simulation does depends on, so it needn't be saved. */
+static void run_save_case(const SaveCase *c) {
+    char root[512];
+    rf_copy_example(rf_dir(c->name, root, sizeof root));
+    KlyRuntime *a = ghost_runtime(root, 4);
+    KLY_REQUIRE(a != NULL);
+    KLY_REQUIRE(kly_runtime_new_game(a));
+    kly_runtime_run_ticks(a, (uint64_t)c->before);
+    if (c->setup) c->setup(a);
+    kly_runtime_run_ticks(a, (uint64_t)c->after);
+    if (c->check) KLY_EXPECT(c->check(a));
+    KlyBinWriter save = { 0 };
+    kly_runtime_save_mem(a, &save);
+    uint64_t phase = kly_ecs_tick(kly_runtime_ecs(a)) % KLY_ECS_TABLE_IDLE_TICKS;
+    KlyStateDigest *expect = KLY_NEW_ARRAY(KlyStateDigest, (size_t)c->ticks);
+    for (int i = 0; i < c->ticks; ++i) {
+        if (c->drive) c->drive(a, i);
+        kly_runtime_tick(a);
+        kly_runtime_digest(a, SAVE_DIGEST, &expect[i]);
+    }
+    KLY_REQUIRE(kly_runtime_load_mem(a, save.bytes.data, save.bytes.len, NULL));
+    KLY_EXPECT_EQ_INT(case_compare(a, c, expect, "over the running game"), 0);
+    kly_runtime_destroy(a); /* one runtime at a time (physics) */
+    uint32_t workers[] = { KLY_RUNTIME_NO_THREADS, 1, 4 };
+    for (size_t k = 0; k < KLY_ARRAY_COUNT(workers); ++k) {
+        KlyRuntime *b = ghost_runtime(root, workers[k]);
+        KLY_REQUIRE(b != NULL);
+        KLY_REQUIRE(kly_runtime_load_mem(b, save.bytes.data, save.bytes.len, NULL));
+        KLY_EXPECT(kly_ecs_tick(kly_runtime_ecs(b)) % KLY_ECS_TABLE_IDLE_TICKS != phase);
+        if (k == 1) kly_ecs_collect_tables(kly_runtime_ecs(b));
+        char what[64];
+        snprintf(what, sizeof what, "fresh runtime, %u workers", workers[k] == KLY_RUNTIME_NO_THREADS ? 0 : workers[k]);
+        KLY_EXPECT_EQ_INT(case_compare(b, c, expect, what), 0);
+        kly_runtime_destroy(b);
+    }
+    for (int i = 0; i < c->ticks; ++i) kly_digest_free(&expect[i]);
+    kly_free(expect);
+    kly_bin_free(&save);
+}
+
+static const KlyDirector *intro_director(KlyRuntime *rt) {
+    KlyEntity d = rf_by_guid(rt, INTRO_DIRECTOR_GUID);
+    return d ? kly_get(kly_runtime_ecs(rt), d, KlyDirector) : NULL;
+}
+
+/* 0.67 s into the intro: the dolly track moving the intro camera, the
+ * brain overridden by the camera track, the greeter's wave easing in. */
+static bool mid_intro(KlyRuntime *rt) {
+    const KlyDirector *d = intro_director(rt);
+    return d && d->time > 0.5f && d->time < 0.8f;
+}
+
+KLY_TEST(runtime_save_mid_intro_continues_exactly) {
+    run_save_case(&(SaveCase){ .name = "save-intro", .before = 40, .check = mid_intro, .ticks = 360 });
+}
+
+/* 4.2 s in: the camera track easing out (the main camera blends from the
+ * intro camera back to its brain's own), the dolly at its end. */
+static bool intro_fading(KlyRuntime *rt) {
+    const KlyDirector *d = intro_director(rt);
+    return d && d->time > 3.6f && d->time < 4.9f && !d->finished;
+}
+
+KLY_TEST(runtime_save_mid_intro_fade_continues_exactly) {
+    run_save_case(&(SaveCase){ .name = "save-fade", .before = 250, .check = intro_fading, .ticks = 150 });
+}
+
+/* The greeter's animator: `near` starts its 0.3 s transition to the wave
+ * state; saved during it. After the save it is cleared again (the way
+ * back waits for the exit time). */
+static void greeter_near(KlyRuntime *rt) {
+    KLY_CHECK(kly_animator_set_bool(kly_runtime_ecs(rt), rf_by_guid(rt, GREETER_GUID), "near", true));
+}
+
+static bool greeter_transitioning(KlyRuntime *rt) {
+    const KlyAnimator *an = kly_get(kly_runtime_ecs(rt), rf_by_guid(rt, GREETER_GUID), KlyAnimator);
+    return an && an->layers.len && an->layers.data[0].transition >= 0;
+}
+
+static void greeter_far(KlyRuntime *rt, int tick) {
+    if (tick == 30) KLY_CHECK(kly_animator_set_bool(kly_runtime_ecs(rt), rf_by_guid(rt, GREETER_GUID), "near", false));
+}
+
+KLY_TEST(runtime_save_mid_animator_transition_continues_exactly) {
+    run_save_case(&(SaveCase){ .name = "save-transition", .before = 100, .setup = greeter_near, .after = 8,
+                               .check = greeter_transitioning, .drive = greeter_far, .ticks = 240 });
+}
+
+/* After the intro: the intro camera taken live again (a higher priority),
+ * so the main camera's brain blends to it over a second; saved half way,
+ * and right after the save the camera goes again, interrupting the blend in
+ * the first tick: it continues from a snapshot of the blended view, whose
+ * FOV is the brain's output of the tick before the save (the camera
+ * chunk's). */
+static void intro_camera_live(KlyRuntime *rt) {
+    KlyVirtualCamera *vc = kly_get_mut(kly_runtime_ecs(rt), rf_by_guid(rt, INTRO_CAMERA_GUID), KlyVirtualCamera);
+    KLY_CHECK(vc != NULL);
+    vc->enabled = true;
+    vc->priority = 20;
+}
+
+static bool brain_blending(KlyRuntime *rt) {
+    const KlyCameraBrain *b = kly_get(kly_runtime_ecs(rt), rf_by_guid(rt, MAIN_CAMERA_GUID), KlyCameraBrain);
+    const KlyDirector *d = intro_director(rt);
+    return b && d && d->finished && b->live == INTRO_CAMERA_GUID && b->from && b->elapsed < b->duration;
+}
+
+static void intro_camera_gone(KlyRuntime *rt, int tick) {
+    if (tick != 0) return;
+    KlyVirtualCamera *vc = kly_get_mut(kly_runtime_ecs(rt), rf_by_guid(rt, INTRO_CAMERA_GUID), KlyVirtualCamera);
+    if (vc) vc->enabled = false;
+}
+
+KLY_TEST(runtime_save_mid_camera_blend_continues_exactly) {
+    run_save_case(&(SaveCase){ .name = "save-blend", .before = 330, .setup = intro_camera_live, .after = 25,
+                               .check = brain_blending, .drive = intro_camera_gone, .ticks = 180 });
+}
+
+/* Skipped mid-intro, then saved before the next tick: the retroactive
+ * "intro_done" the skip fired comes out of the next tick in every run (the
+ * timeline chunk carries it). */
+static int skip_signals;
+
+static void skip_intro(KlyRuntime *rt) {
+    KLY_CHECK(kly_director_skip(kly_runtime_timeline(rt), rf_by_guid(rt, INTRO_DIRECTOR_GUID)));
+}
+
+static bool intro_skipped(KlyRuntime *rt) {
+    const KlyDirector *d = intro_director(rt);
+    return d && d->finished && d->released;
+}
+
+static void count_skip_signals(KlyRuntime *rt, int tick) {
+    if (tick != 1) return; /* after the first tick */
+    uint32_t n;
+    const KlyTimelineEvent *ev = kly_timeline_events(kly_runtime_timeline(rt), &n);
+    for (uint32_t i = 0; i < n; ++i)
+        if (strcmp(ev[i].name, "intro_done") == 0 && ev[i].director == rf_by_guid(rt, INTRO_DIRECTOR_GUID)) skip_signals++;
+}
+
+KLY_TEST(runtime_save_after_a_cutscene_skip_keeps_its_signals) {
+    skip_signals = 0;
+    run_save_case(&(SaveCase){ .name = "save-skip", .before = 40, .setup = skip_intro, .check = intro_skipped,
+                               .drive = count_skip_signals, .ticks = 60 });
+    KLY_EXPECT_EQ_INT(skip_signals, 5); /* the run that saved, over it, three fresh runtimes */
 }
 
 /* ---- asset-backed colliders ---- */
