@@ -546,13 +546,19 @@ KLY_TEST(terrain_runtime_windowed_reconnects_after_a_lost_display) {
 
 /* The terrain project with layer 0 drawn by the "bump" graph (0.5 m plus
  * noise times amp = 2, and an animated ripple) from a cooked .kmat. */
-static void offset_project(const char *root) {
+static void offset_project_ex(const char *root, bool texture) {
     kly_shader_graph_register_importers();
     SgEnv e = sg_env();
-    KlyGraph *g = sg_graph_bump(&e, true, false);
+    KlyGraph *g = sg_graph_bump(&e, true, texture);
     char path[1024];
     snprintf(path, sizeof path, "%s/assets/materials", root);
     KLY_CHECK(kly_fs_mkdirs(path));
+    if (texture) { /* the "mask" its static part samples: a black 4x4 TGA (uncompressed, 32-bit) */
+        uint8_t tga[18 + 4 * 4 * 4] = { 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 4, 0, 32, 8 };
+        for (int i = 0; i < 16; i++) tga[18 + i * 4 + 3] = 255;
+        snprintf(path, sizeof path, "%s/assets/materials/mask.tga", root);
+        KLY_CHECK(kly_fs_write(path, tga, sizeof tga));
+    }
     snprintf(path, sizeof path, "%s/assets/materials/bump.kgraph", root);
     KLY_CHECK(kly_graph_save_file(g, path));
     kly_graph_destroy(g);
@@ -564,6 +570,11 @@ static void offset_project(const char *root) {
     m.shader = kly_assets_find(db, "materials/bump.kgraph");
     KLY_CHECK(m.shader);
     kly_material_file_set(&m, "amp", (float[]){ 2 }, 1);
+    if (texture) {
+        uint64_t mask = kly_assets_find(db, "materials/mask.tga");
+        KLY_CHECK(mask);
+        kly_material_file_set_texture(&m, "mask", mask);
+    }
     KlyStrBuf text = { 0 };
     kly_material_file_write(&m, &text);
     snprintf(path, sizeof path, "%s/assets/materials/bump.kmat", root);
@@ -602,6 +613,8 @@ static void offset_project(const char *root) {
     snprintf(zt, sizeof zt, crate, (unsigned long long)CRATE_BUMP);
     rf_write(root, "worlds/Outdoors/zones/x+0000.y+0000.z+0000.kzone", zt);
 }
+
+static void offset_project(const char *root) { offset_project_ex(root, false); }
 
 /* Physics collides with the static part of the layer material's offset
  * (evaluated on the CPU from the cooked graph), not the animated ripple,
@@ -715,5 +728,30 @@ KLY_TEST(terrain_runtime_hot_reload_moves_physics_to_new_static_offsets) {
     }
     fprintf(stderr, "    hot reload: mean lift %.3f -> %.3f m\n", (double)(lift[0] / 36), (double)(lift[1] / 36));
     KLY_EXPECT(lift[1] > lift[0] + 36 * 0.05f); /* twice the noise */
+    kly_runtime_destroy(rt);
+}
+
+/* A texture in the static part is sampled on the CPU from the cooked
+ * image: the mask is black, so the noise is masked out and every sample
+ * is lifted by exactly the 0.5 m constant, drawn and collided alike. */
+KLY_TEST(terrain_runtime_static_offsets_sample_cooked_textures) {
+    char root[512];
+    offset_project_ex(rf_dir("terrain-rt-offsets-tex", root, sizeof root), true);
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .cook_assets = true });
+    KLY_REQUIRE(rt != NULL);
+    KlyTerrain *t = kly_runtime_terrain(rt, kly_runtime_world(rt, "Outdoors"));
+    KLY_REQUIRE(t != NULL);
+    KLY_EXPECT_EQ_INT(kly_terrain_offsets_layers(kly_terrain_offsets(t)), 1);
+    KLY_REQUIRE(kly_runtime_spawn_player(rt, &(KlyPlayerDesc){ .world = "Outdoors", .pos = { 10, 20, 10 }, .no_body = true }));
+    KLY_REQUIRE(kly_runtime_settle(rt, 0));
+    uint32_t off = 0, n = 0;
+    for (int gz = 0; gz < 8; ++gz)
+        for (int gx = 0; gx < 8; ++gx, ++n) {
+            float x = 2.0f + (float)gx * 8.0f, z = 2.0f + (float)gz * 8.0f, raw, surf;
+            KLY_REQUIRE(kly_terrain_sculpted_height_at(t, x, z, &raw) && kly_terrain_height_at(t, x, z, &surf));
+            off += fabsf((surf - raw) - 0.5f) > 1e-4f;
+        }
+    KLY_EXPECT_EQ_INT(off, 0);
     kly_runtime_destroy(rt);
 }

@@ -844,7 +844,8 @@ static bool layer_images(TerrainLayerOffset *lo, const KlyMaterialShaderData *sh
         for (uint32_t k = 0; k < sh->param_count && !p; k++)
             if (sh->params[k].type == KLY_MPARAM_TEXTURE && sh->params[k].offset == params[i]) p = &sh->params[k];
         uint64_t guid = 0;
-        if (p) kly_material_param_value(sh, mat, p->name, NULL, &guid);
+        float unused[4];
+        if (p) kly_material_param_value(sh, mat, p->name, unused, &guid);
         if (!p || !guid) continue; /* unset: the parameter's default colour */
         KlyShaderOffsetImage *im = &lo->images[lo->image_count];
         memset(im, 0, sizeof *im);
