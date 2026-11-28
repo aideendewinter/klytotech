@@ -129,8 +129,11 @@ static void hint_destination(KlyShiftSystem *sys, ShiftRec *r, KlyZoneRef dz) {
     release_hint(sys, r);
     r->dest_zone = key;
     /* Empty cells have nothing to load. */
-    if (key && sys->desc.streamer)
+    if (key && sys->desc.streamer) {
         r->hint = kly_stream_hint_zone_key(sys->desc.streamer, key, (KlyHintDesc){ .tier = KLY_TIER_FULL, .priority = KLY_HINT_HIGH });
+        /* the shift chunk resumes the shift, which hints again after a load */
+        if (r->hint) kly_stream_hint_set_saved(sys->desc.streamer, r->hint, false);
+    }
 }
 
 KlyShift kly_shift_begin(KlyShiftSystem *sys, KlyEntity e, const KlyShiftDesc *desc) {

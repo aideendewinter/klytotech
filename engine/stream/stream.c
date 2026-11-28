@@ -296,6 +296,102 @@ void kly_stream_hint_release(KlyStreamer *s, KlyStreamHint id) {
         }
 }
 
+void kly_stream_hint_set_saved(KlyStreamer *s, KlyStreamHint id, bool saved) {
+    kly_vec_foreach(Hint, h, &s->hints) if (h->id == id) h->unsaved = !saved;
+}
+
+/* ---- hints in saves ----
+ * A hint is simulation input (a Full hint instantiates its zones), held by
+ * game code across ticks, so saves carry them: id, tier and each zone (by
+ * world key and zone key, with its deadline-derived priority, which is in
+ * absolute simulation time). A load brings them back with their ids, so the
+ * handles game code kept stay valid. */
+
+#define HINTS_SAVE_VERSION 1u
+
+void kly_stream_hints_write(const KlyStreamer *s, KlyBinWriter *w) {
+    uint32_t n = 0;
+    kly_vec_foreach(const Hint, h, &s->hints) n += !h->unsaved;
+    kly_bin_varu(w, HINTS_SAVE_VERSION);
+    kly_bin_varu(w, s->next_hint);
+    kly_bin_varu(w, n);
+    kly_vec_foreach(const Hint, h, &s->hints) {
+        if (h->unsaved) continue;
+        kly_bin_varu(w, h->id);
+        kly_bin_varu(w, (uint64_t)h->tier);
+        kly_bin_varu(w, h->zones.len);
+        kly_vec_foreach(const HintZone, z, &h->zones) {
+            kly_bin_str(w, z->ref.world ? kly_world_key(z->ref.world) : "");
+            kly_bin_u64(w, z->ref.key);
+            kly_bin_vari(w, z->ref.anchor.x);
+            kly_bin_vari(w, z->ref.anchor.y);
+            kly_bin_vari(w, z->ref.anchor.z);
+            kly_bin_u8(w, z->ref.implicit);
+            kly_bin_vari(w, z->sub);
+        }
+    }
+}
+
+bool kly_stream_hints_read(KlyStreamer *s, KlyBinReader *r) {
+    if (kly_bin_read_varu(r) != HINTS_SAVE_VERSION) return false;
+    uint64_t next = kly_bin_read_varu(r), n = kly_bin_read_varu(r);
+    if (r->failed || n > kly_bin_remaining(r) || next > UINT32_MAX) return false;
+    HintVec read = { 0 };
+    uint64_t prev = 0;
+    for (uint64_t i = 0; i < n && !r->failed; ++i) {
+        Hint h = { 0 };
+        uint64_t id = kly_bin_read_varu(r), tier = kly_bin_read_varu(r), nz = kly_bin_read_varu(r);
+        /* ids grow in creation order and stay below the counter */
+        if (!id || id <= prev || id >= next || tier >= KLY_TIER_COUNT || nz > kly_bin_remaining(r)) {
+            r->failed = true;
+            break;
+        }
+        prev = id;
+        h.id = (KlyStreamHint)id, h.tier = (KlyTier)tier;
+        for (uint64_t k = 0; k < nz && !r->failed; ++k) {
+            KlyStr wk = kly_bin_read_str(r);
+            HintZone z = { 0 };
+            z.ref.key = kly_bin_read_u64(r);
+            z.ref.anchor.x = (int32_t)kly_bin_read_vari(r);
+            z.ref.anchor.y = (int32_t)kly_bin_read_vari(r);
+            z.ref.anchor.z = (int32_t)kly_bin_read_vari(r);
+            z.ref.implicit = kly_bin_read_u8(r) != 0;
+            z.sub = kly_bin_read_vari(r);
+            if (!s || r->failed) continue;
+            char key[KLY_WORLD_KEY_MAX + 1] = { 0 };
+            memcpy(key, wk.ptr, KLY_MIN(wk.len, (size_t)KLY_WORLD_KEY_MAX));
+            z.ref.world = kly_project_world(s->project, key);
+            if (z.ref.world) kly_vec_push(&h.zones, z); /* a world the project lost: that zone goes */
+        }
+        if (s) kly_vec_push(&read, h);
+        else kly_vec_free(&h.zones);
+    }
+    bool ok = !r->failed;
+    if (!ok || !s) {
+        kly_vec_foreach(Hint, h, &read) kly_vec_free(&h->zones);
+        kly_vec_free(&read);
+        return ok;
+    }
+    /* the saved hints replace the running game's; unsaved ones (their
+     * owners release and make them again) stay */
+    uint32_t keep = 0;
+    KlyStreamHint top = 0;
+    for (uint32_t i = 0; i < s->hints.len; ++i) {
+        Hint *h = &s->hints.data[i];
+        if (!h->unsaved) {
+            kly_vec_free(&h->zones);
+            continue;
+        }
+        top = KLY_MAX(top, h->id);
+        s->hints.data[keep++] = *h;
+    }
+    s->hints.len = keep;
+    kly_vec_foreach(Hint, h, &read) kly_vec_push(&s->hints, *h);
+    kly_vec_free(&read);
+    s->next_hint = KLY_MAX((KlyStreamHint)next, top + 1);
+    return true;
+}
+
 /* ---- tick ---- */
 
 void kly_stream_tick(KlyStreamer *s, double sim_time_s) {
