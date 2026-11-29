@@ -1181,44 +1181,116 @@ static uint16_t *vertex_flags(const CharBase *b) {
     return fl;
 }
 
-/* Worst crossing (metres, > 0 = through) of one lip through the other: each
- * lip vertex against the other lip's seam, a polyline through the lowest
- * upper-lip (highest lower-lip) point of each 0.5 mm column. */
-static void lip_line(const CharBase *b, const uint16_t *fl, const KlyVec3 *d, bool upper, float *env, int nb) {
-    for (int i = 0; i < nb; ++i) env[i] = upper ? 1e9f : -1e9f;
+/* The lips' seams as continuous curves: per lip the envelope of its mesh
+ * edges seen from the front (at any x the lowest point of the upper lip's
+ * edges spanning it, the highest of the lower lip's). The worst crossing
+ * (metres, > 0 = through) of one lip through the other is each lip vertex
+ * against the other lip's seam: between the vertices the difference of
+ * the two piecewise linear envelopes is convex, so its maximum is at one
+ * of them. Vertices beyond 0.85 of the mouth's half width (the corners,
+ * where the lips meet) are not checked. */
+typedef struct LipSeams {
+    const CharBase *b;
+    U32Vec v[2], e[2]; /* upper, lower: the vertices, the edges (two each) */
+} LipSeams;
+static LipSeams g_lip_seams;
+
+static int cmp_u64_asc(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+static const LipSeams *lip_seams(const CharBase *b, const uint16_t *fl) {
+    LipSeams *s = &g_lip_seams;
+    if (s->b == b) return s;
+    for (int k = 0; k < 2; ++k) kly_vec_clear(&s->v[k]), kly_vec_clear(&s->e[k]);
+    s->b = b;
+    const CharBody *bd = &b->body0;
+    float half = 0.85f * (bd->land[L_MOUTH_L].x - bd->land[L_MOUTH].x);
     for (uint32_t v = 0; v < b->nv; ++v) {
         bool up = (fl[v] & FL_LIP_UPPER) && !(fl[v] & FL_LIP_LOWER), lo = (fl[v] & FL_LIP_LOWER) && !(fl[v] & FL_LIP_UPPER);
-        if (upper ? !up : !lo) continue;
-        KlyVec3 p = kly_v3_add(b->v0[v], d[v]);
-        int c = (int)floorf((p.x + 0.05f) / 0.00025f);
-        if (c >= 0 && c < nb) env[c] = upper ? fminf(env[c], p.y) : fmaxf(env[c], p.y);
+        if ((up || lo) && fabsf(b->v0[v].x) <= half) kly_vec_push(&s->v[up ? 0 : 1], v);
     }
-    int last = -1;
-    for (int i = 0; i < nb; ++i) {
-        if (upper ? env[i] > 1e8f : env[i] < -1e8f) continue;
-        if (last >= 0)
-            for (int k = last + 1; k < i; ++k) env[k] = env[last] + (env[i] - env[last]) * (float)(k - last) / (float)(i - last);
-        last = i;
+    KlyVec(uint64_t) keys[2] = { { 0 }, { 0 } };
+    for (uint32_t f = 0; f < b->nf; ++f)
+        for (int c = 0; c < 4; ++c) {
+            uint32_t a = b->quads[4 * f + c], e = b->quads[4 * f + (c + 1) % 4];
+            for (int k = 0; k < 2; ++k) {
+                uint16_t mine = k ? FL_LIP_LOWER : FL_LIP_UPPER, other = k ? FL_LIP_UPPER : FL_LIP_LOWER;
+                if ((fl[a] & mine) && !(fl[a] & other) && (fl[e] & mine) && !(fl[e] & other))
+                    kly_vec_push(&keys[k], a < e ? (uint64_t)a << 32 | e : (uint64_t)e << 32 | a);
+            }
+        }
+    for (int k = 0; k < 2; ++k) {
+        qsort(keys[k].data, keys[k].len, sizeof(uint64_t), cmp_u64_asc);
+        for (uint32_t i = 0; i < keys[k].len; ++i) {
+            if (i && keys[k].data[i] == keys[k].data[i - 1]) continue;
+            kly_vec_push(&s->e[k], (uint32_t)(keys[k].data[i] >> 32));
+            kly_vec_push(&s->e[k], (uint32_t)keys[k].data[i]);
+        }
+        kly_vec_free(&keys[k]);
     }
+    return s;
+}
+
+typedef struct SeamSeg {
+    float x0, y0, x1, y1;
+} SeamSeg;
+
+static int cmp_seam_seg(const void *a, const void *b) {
+    float x = ((const SeamSeg *)a)->x0, y = ((const SeamSeg *)b)->x0;
+    return x < y ? -1 : x > y;
 }
 
 static float lip_overlap(const CharBase *b, const uint16_t *fl, const KlyVec3 *d) {
-    const CharBody *bd = &b->body0;
-    float half = 0.85f * (bd->land[L_MOUTH_L].x - bd->land[L_MOUTH].x);
-    enum { NB = 400 };
-    float up[NB], lo[NB], worst = -1e9f;
-    lip_line(b, fl, d, true, up, NB);
-    lip_line(b, fl, d, false, lo, NB);
-    for (uint32_t v = 0; v < b->nv; ++v) {
-        bool u = (fl[v] & FL_LIP_UPPER) && !(fl[v] & FL_LIP_LOWER), l = (fl[v] & FL_LIP_LOWER) && !(fl[v] & FL_LIP_UPPER);
-        if ((!u && !l) || fabsf(b->v0[v].x) > half) continue;
-        KlyVec3 p = kly_v3_add(b->v0[v], d[v]);
-        int c = (int)floorf((p.x + 0.05f) / 0.00025f);
-        if (c < 0 || c >= NB) continue;
-        float other = u ? lo[c] : up[c];
-        if (fabsf(other) > 1e8f) continue;
-        worst = fmaxf(worst, u ? other - p.y : p.y - other);
+    const LipSeams *s = lip_seams(b, fl);
+    SeamSeg *seg[2];
+    float span[2] = { 0, 0 };
+    for (int k = 0; k < 2; ++k) {
+        uint32_t n = s->e[k].len / 2;
+        seg[k] = kly_alloc(sizeof(SeamSeg) * (n ? n : 1));
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t va = s->e[k].data[2 * i], vb = s->e[k].data[2 * i + 1];
+            KlyVec3 pa = kly_v3_add(b->v0[va], d[va]), pb = kly_v3_add(b->v0[vb], d[vb]);
+            if (pb.x < pa.x) {
+                KlyVec3 t = pa;
+                pa = pb, pb = t;
+            }
+            seg[k][i] = (SeamSeg){ pa.x, pa.y, pb.x, pb.y };
+            span[k] = fmaxf(span[k], pb.x - pa.x);
+        }
+        qsort(seg[k], n, sizeof(SeamSeg), cmp_seam_seg);
     }
+    float worst = -1e9f;
+    for (int k = 0; k < 2; ++k) {
+        const SeamSeg *o = seg[1 - k];
+        uint32_t no = s->e[1 - k].len / 2;
+        bool other_upper = k == 1;
+        for (uint32_t i = 0; i < s->v[k].len; ++i) {
+            uint32_t v = s->v[k].data[i];
+            KlyVec3 p = kly_v3_add(b->v0[v], d[v]);
+            /* the other lip's segments starting at or left of p.x, back as far as the longest reaches */
+            uint32_t lo = 0, hi = no;
+            while (lo < hi) {
+                uint32_t mid = (lo + hi) / 2;
+                if (o[mid].x0 <= p.x) lo = mid + 1;
+                else hi = mid;
+            }
+            float best = other_upper ? 1e9f : -1e9f;
+            bool any = false;
+            for (uint32_t j = lo; j-- > 0 && o[j].x0 >= p.x - span[1 - k];) {
+                const SeamSeg *g = &o[j];
+                if (p.x > g->x1) continue;
+                float y = g->x1 > g->x0 ? g->y0 + (g->y1 - g->y0) * ((p.x - g->x0) / (g->x1 - g->x0)) : other_upper ? fminf(g->y0, g->y1) : fmaxf(g->y0, g->y1);
+                best = other_upper ? fminf(best, y) : fmaxf(best, y);
+                any = true;
+            }
+            if (!any) continue;
+            worst = fmaxf(worst, k == 0 ? best - p.y : p.y - best);
+        }
+    }
+    kly_free(seg[0]);
+    kly_free(seg[1]);
     return worst;
 }
 
@@ -1618,47 +1690,8 @@ static void shape_sum(ShapeSum *s, const U32Vec *targets, const int *e, const fl
     }
 }
 
-/* lip_overlap over the lip vertices only (the same value). */
-static float shape_lip_overlap(const ShapeSum *s) {
-    const CharBase *b = s->b;
-    const CharBody *bd = &b->body0;
-    float half = 0.85f * (bd->land[L_MOUTH_L].x - bd->land[L_MOUTH].x);
-    enum { NB = 400 };
-    float up[NB], lo[NB], worst = -1e9f;
-    for (int i = 0; i < NB; ++i) up[i] = 1e9f, lo[i] = -1e9f;
-    for (uint32_t i = 0; i < s->lips.len; ++i) {
-        uint32_t v = s->lips.data[i];
-        bool u = (s->fl[v] & FL_LIP_UPPER) != 0;
-        KlyVec3 p = kly_v3_add(b->v0[v], s->d[v]);
-        int c = (int)floorf((p.x + 0.05f) / 0.00025f);
-        if (c >= 0 && c < NB) {
-            if (u) up[c] = fminf(up[c], p.y);
-            else lo[c] = fmaxf(lo[c], p.y);
-        }
-    }
-    for (int side = 0; side < 2; ++side) {
-        float *env = side ? lo : up;
-        int last = -1;
-        for (int i = 0; i < NB; ++i) {
-            if (side ? env[i] < -1e8f : env[i] > 1e8f) continue;
-            if (last >= 0)
-                for (int k = last + 1; k < i; ++k) env[k] = env[last] + (env[i] - env[last]) * (float)(k - last) / (float)(i - last);
-            last = i;
-        }
-    }
-    for (uint32_t i = 0; i < s->lips.len; ++i) {
-        uint32_t v = s->lips.data[i];
-        bool u = (s->fl[v] & FL_LIP_UPPER) != 0;
-        if (fabsf(b->v0[v].x) > half) continue;
-        KlyVec3 p = kly_v3_add(b->v0[v], s->d[v]);
-        int c = (int)floorf((p.x + 0.05f) / 0.00025f);
-        if (c < 0 || c >= NB) continue;
-        float other = u ? lo[c] : up[c];
-        if (fabsf(other) > 1e8f) continue;
-        worst = fmaxf(worst, u ? other - p.y : p.y - other);
-    }
-    return worst;
-}
+/* lip_overlap of the sum (the same value). */
+static float shape_lip_overlap(const ShapeSum *s) { return lip_overlap(s->b, s->fl, s->d); }
 
 /* lid_overlap over the left eye's lid vertices only (the same values). */
 static float shape_lid_overlap(const ShapeSum *s, float *closest) {
@@ -1692,12 +1725,13 @@ static float shape_lid_overlap(const ShapeSum *s, float *closest) {
  * weights (tenths of both, mouthClose never above jawOpen): with the
  * correctives no lid pair crosses between its nodes or sinks into the
  * eyeball (their nodes cover the quarter lattice, eighths where the lids'
- * turns bend away from it). The lips' pairs: those shifting the mouth
- * sideways (the jaw's and the mouth's sideways shapes, the smile's
- * corners with a funnel, pucker or stretch) still cross between nodes by
- * up to a millimetre: their crossings come and go as the shift carries
- * the seam's vertices from column to column (no finer lattice settles
- * them: known-issues). */
+ * turns bend away from it), and no lip pair crosses either, those that
+ * shift the mouth sideways (the jaw's and the mouth's sideways shapes, the
+ * smile's corners with a funnel, pucker or stretch) included: the guard
+ * compares the seams as continuous curves, so its correction follows the
+ * shift instead of jumping as a vertex crosses from one column of x to
+ * the next (lip_overlap measures the same way: with the column guard 59
+ * pairs crossed between their nodes, by up to 1.1 mm). */
 KLY_TEST(character_expressions_pairs_between_nodes) {
     const CharBase *b = (const CharBase *)shared_base();
     uint16_t *fl = vertex_flags(b);
@@ -1753,7 +1787,8 @@ KLY_TEST(character_expressions_pairs_between_nodes) {
             bad_lid);
     KLY_EXPECT(bad_lid_sum > 0);
     KLY_EXPECT_EQ_INT(bad_lid, 0);
-    KLY_EXPECT(bad <= 12 && worst_lip < 0.001f);
+    KLY_EXPECT_EQ_INT(bad, 0);
+    KLY_EXPECT(worst_lip <= 0.0002f);
     kly_vec_free(&targets);
     shape_sum_free(&s);
     kly_free(fl);

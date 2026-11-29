@@ -94,18 +94,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   cap out again (`KlyCharBake.crease_rest`): about 2 ms on one thread and
   1.2 on four workers for 1900 garment vertices, 0.9-1 ms for the long
   hair's cap alone, and writing them into the mesh 0.04 ms.
-- Expressions: the lips' pairs that shift the mouth sideways (jawLeft and
-  jawRight, mouthLeft and mouthRight with a smile; the smile's corners with
-  a funnel, pucker or stretch: 12 pairs) still cross between their nodes
-  by up to 0.84 mm on a dense grid of weights
-  (`character_expressions_pairs_between_nodes`; the lids' pairs never do).
-  The crossing comes and goes as the shift carries the seam's vertices
-  from one 0.25 mm column of the guard to the next, so no finer lattice of
-  nodes settles it (eighths were tried: no better); a guard that compares
-  the lips as continuous curves rather than per column would.
-- The stand-in switch is deterministic for recorded sessions (the switch
-  tick is in the digest stream, version 3); streams recorded before that
-  replay as before.
 
 **Platforms**
 - macOS (MoltenVK) builds but is untested.
