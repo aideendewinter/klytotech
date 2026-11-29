@@ -254,9 +254,11 @@ KlyPipeline kly_renderer_foliage_pipeline(KlyRenderer *r, uint32_t handle) {
     if (!s->foliage.id) {
         char name[96];
         snprintf(name, sizeof name, "%s:foliage", s->name);
-        /* both faces (thin shapes); depth from the terrain's pre-pass (same positions), written for what follows */
+        /* front faces: thin shapes carry a triangle per side (kly_foliage_shape_mesh),
+         * and a card's far-side triangle must not cover its near side; depth
+         * from the terrain's pre-pass (same positions), written for what follows */
         s->foliage = kly_rhi_graphics_pipeline_create(r->rhi, &(KlyGraphicsPipelineDesc){
-            .vs = { s->spirv, s->size, "vs_foliage" }, .fs = { s->spirv, s->size, "fs_lit" }, .cull = KLY_CULL_NONE,
+            .vs = { s->spirv, s->size, "vs_foliage" }, .fs = { s->spirv, s->size, "fs_lit" }, .cull = KLY_CULL_BACK,
             .depth_compare = KLY_COMPARE_LESS_EQUAL, .depth_write = true, .color_count = 1,
             .color_formats = { RENDER_HDR_FORMAT }, .depth_format = r->depth_format, .name = name });
         if (!s->foliage.id) kly_log_error("render: foliage pipeline of \"%s\" failed", s->name);
