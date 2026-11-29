@@ -788,7 +788,10 @@ vertices and report what changed; an expression or corrective whose inputs
 (the scale, the bindings, the vertices it reads) are bit for bit the last
 bake's keeps its last output, and the others are made from a plan of the
 output vertices they move kept per bind index, so a skeletal slider remakes
-no face shape. Given a job system, a bake pushes
+no face shape; the face's live shapes likewise keep their morphs and their
+strand rig and collider deltas while every input they read (the face's
+body, landmarks and parts, the hair colliders, the guides, the stature) is
+bit for bit the last bake's. Given a job system, a bake pushes
 garments out, builds morph targets and hashes its output on the workers
 (the same bytes as on one thread); interactive bakes (a slider being
 dragged) leave the live shapes' garment push-out in creases to a
