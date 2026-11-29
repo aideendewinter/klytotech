@@ -12,12 +12,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   the spatial path, not more.
 
 **Animation** (`engine/anim/`, `include/kly/anim*.h`, `engine/editor/ed_anim_*.c`)
-- Blender: the add-on's bpy side and the headless `.blend` export are
-  tested against Blender 4.2 (`tools/blender/tests/test_bpy.py` and
-  `module_blend_export_through_blender`, both skipped without
-  `KLY_BLENDER`); 4.4's layered actions (channel bags) haven't been run.
-  The editor exports a changed `.blend` on its asset poll, on the main
-  thread (Blender takes a few seconds; the UI waits).
 - Camera gizmos test occlusion against the scene's primitive colliders
   (spheres and capsules exact, boxes grown by the cast's radius, cylinders
   as capsules); mesh colliders and terrain don't occlude in the editor.

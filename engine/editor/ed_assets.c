@@ -13,6 +13,17 @@
  * old one goes when the last zone using it does. Nothing needs the project
  * reopened.
  *
+ * .blend files (kly_module_export_blends: Blender run headless, seconds per
+ * changed file) are exported on a thread of their own, so the editor never
+ * waits for Blender: after the database opens, and at each poll when no
+ * export is running, one starts (it returns at once when nothing changed).
+ * While it runs the polls only collect cooks and leave the scan for later,
+ * because Blender writes the export folders as it goes; the first poll
+ * after it ends scans them complete. Cooks therefore see exactly what a
+ * synchronous export would have left (never a half-written folder), and
+ * kly_editor_assets_poll / _wait (play start, tests) wait for a running
+ * export before they scan.
+ *
  * Assets panel. A folder view of assets/: breadcrumb, sub-folders, then
  * tiles with thumbnails (models and images rendered through the renderer
  * into small textures, cached by GUID and cook key, see ed_gpu.c), cook
@@ -53,9 +64,16 @@ typedef struct FailedCook {
     uint64_t frame;
 } FailedCook;
 
+enum { BLEND_IDLE, BLEND_RUNNING, BLEND_DONE };
+
 struct EdAssets {
     KlyAssetDb *db;
     KlyJobSystem *jobs;
+    /* the .blend export in the background (see above) */
+    KlyThread blend_thread;
+    _Atomic int blend_state;   /* BLEND_*: DONE = finished, not joined yet */
+    char *root;
+    uint32_t blend_runs;       /* exports finished */
     uint64_t generation;   /* bumped when a cooked model or image changes */
     uint64_t list_generation; /* bumped when assets are added, moved or removed */
     uint64_t last_poll;
@@ -73,6 +91,42 @@ struct EdAssets {
 
 /* ---- database ---- */
 
+static void blend_export_run(void *arg) {
+    EdAssets *a = arg;
+    kly_module_export_blends(a->root, NULL, NULL); /* logs what it exported and what failed */
+    atomic_store(&a->blend_state, BLEND_DONE);
+}
+
+/* Waits for the export in flight, if any. */
+static void blend_join(EdAssets *a) {
+    if (atomic_load(&a->blend_state) == BLEND_IDLE) return;
+    kly_thread_join(&a->blend_thread);
+    atomic_store(&a->blend_state, BLEND_IDLE);
+    a->blend_runs++;
+}
+
+/* Is an export running? A finished one is joined. */
+static bool blend_busy(EdAssets *a) {
+    int st = atomic_load(&a->blend_state);
+    if (st == BLEND_DONE) blend_join(a);
+    return st == BLEND_RUNNING;
+}
+
+static void blend_start(EdAssets *a) {
+    if (blend_busy(a)) return;
+    atomic_store(&a->blend_state, BLEND_RUNNING);
+    if (!kly_thread_start(&a->blend_thread, "editor-blend", blend_export_run, a, KLY_THREAD_PRIORITY_LOW)) {
+        atomic_store(&a->blend_state, BLEND_IDLE);
+        kly_log_warn("editor: no thread for the .blend export; exporting now");
+        kly_module_export_blends(a->root, NULL, NULL);
+    }
+}
+
+uint32_t ed_asset_blend_exports(const KlyEditor *ed) { return ed->assets ? ed->assets->blend_runs : 0; }
+bool ed_asset_blend_exporting(const KlyEditor *ed) {
+    return ed->assets && atomic_load(&ed->assets->blend_state) == BLEND_RUNNING;
+}
+
 EdAssets *ed_asset_db_open(KlyEditor *ed) {
     EdAssets *a = KLY_NEW(EdAssets);
     a->jobs = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 2, .name = "editor-cook",
@@ -87,7 +141,7 @@ EdAssets *ed_asset_db_open(KlyEditor *ed) {
     kly_path_join(&shaders, ed->root, "shaders/compiled");
     kly_shader_graph_set_shipped_dir(kly_sb_cstr(&shaders)); /* committed with the project */
     kly_sb_free(&shaders);
-    kly_module_export_blends(ed->root, NULL, NULL); /* .blend files through Blender, before the scan */
+    a->root = kly_strdup(ed->root);
     a->db = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = ed->root, .jobs = a->jobs });
     if (a->db) {
         while (kly_assets_next_event(a->db, &(KlyAssetEvent){ 0 })) {
@@ -98,11 +152,14 @@ EdAssets *ed_asset_db_open(KlyEditor *ed) {
     }
     a->generation = 1;
     a->list_generation = 1;
+    if (a->db) blend_start(a); /* .blend files through Blender: picked up by a later poll */
     return a;
 }
 
 void ed_asset_db_close(EdAssets *a) {
     if (!a) return;
+    blend_join(a);
+    kly_free(a->root);
     if (a->db) kly_assets_close(a->db); /* waits for cooks in flight */
     kly_jobs_destroy(a->jobs);
     kly_vec_free(&a->failed);
@@ -167,10 +224,12 @@ static uint32_t drain_events(KlyEditor *ed) {
 void ed_asset_db_update(KlyEditor *ed) {
     EdAssets *a = ed->assets;
     if (!a || !a->db) return;
-    if (ed->frame_index - a->last_poll >= ED_ASSET_POLL_FRAMES || !a->last_poll) {
+    if ((ed->frame_index - a->last_poll >= ED_ASSET_POLL_FRAMES || !a->last_poll) && !blend_busy(a)) {
+        /* the scan sees the finished export complete; then the next one
+         * starts (a saved .blend: its new export, seen by a later poll) */
         a->last_poll = ed->frame_index ? ed->frame_index : 1;
-        kly_module_export_blends(ed->root, NULL, NULL); /* a saved .blend: its export changes, the poll sees it */
         kly_assets_poll(a->db);
+        blend_start(a);
     } else {
         kly_assets_update(a->db); /* collect finished cooks */
     }
@@ -181,6 +240,7 @@ void ed_asset_db_update(KlyEditor *ed) {
 uint32_t kly_editor_assets_poll(KlyEditor *ed) {
     EdAssets *a = ed->assets;
     if (!a || !a->db) return 0;
+    blend_join(a); /* never scan a half-written export */
     kly_assets_poll(a->db);
     uint32_t n = drain_events(ed);
     ed_gpu_set_assets(ed->gpu, a->db, a->generation);
@@ -203,6 +263,10 @@ uint32_t ed_asset_cooking(const KlyEditor *ed) {
 void kly_editor_assets_wait(KlyEditor *ed) {
     EdAssets *a = ed->assets;
     if (!a || !a->db) return;
+    /* everything cooked: the export in flight, then one of what changed since */
+    blend_join(a);
+    blend_start(a);
+    blend_join(a);
     kly_assets_poll(a->db);
     kly_assets_wait(a->db);
     drain_events(ed);
