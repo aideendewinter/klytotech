@@ -75,8 +75,8 @@
             .hash = "N-V-__8AAGJsqgDtM-7hGxs3GiSanZStnUfFiuHmioYRK3hN",
         },
         .harfbuzz = .{
-            .url = "https://github.com/harfbuzz/harfbuzz/archive/refs/tags/15.2.0.tar.gz",
-            .hash = "N-V-__8AANisaQY0zU3ZylNKXQ9tQH9GPWeJfF6INwFvGiPX",
+            .url = "https://github.com/harfbuzz/harfbuzz/archive/refs/tags/13.2.1.tar.gz",
+            .hash = "N-V-__8AANG11wWTWAv2adhyXdbeBwNxCsePTkGuyWTjAh-T",
         },
         .sheenbidi = .{
             .url = "https://github.com/Tehreer/SheenBidi/archive/refs/tags/v3.0.0.tar.gz",
