@@ -63,8 +63,14 @@
  * motion, its player or animator) runs steps 2-3 after that rig has
  * written, so a chain of drivers across entities settles within one tick.
  * Dependencies are per field (a variable reading a lamp's colour doesn't
- * wait for a rig writing its intensity; transform slots and root motion
- * count as writing the whole transform, Euler slots its rotation). Rigs
+ * wait for a rig writing its intensity). What a rig writes is known before
+ * sampling from its clips' channel lists: the player's clip, every clip of
+ * an animator's graph (the union over its states, conservatively), this
+ * tick's overlays and its drivers' targets; a transform slot writes the
+ * position and scale floats and the rotation those key (a clip keying only
+ * a rotation doesn't make readers of the position wait), an Euler slot the
+ * rotation, root motion the position and rotation, a driven rig (game code
+ * sets its pose) everything its slots name. Rigs
  * run in dependency levels (a topological order of that graph, ties in
  * entity order), each level one parallel pass; the next level reads its
  * inputs after it (follow-path entities are placed between levels).

@@ -22,10 +22,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   `KLY_BLENDER`); 4.4's layered actions (channel bags) haven't been run.
   The editor exports a changed `.blend` on its asset poll, on the main
   thread (Blender takes a few seconds; the UI waits).
-- Driver chains: transform slots and root motion count as writing the
-  whole transform (which of its channels a clip keys is only known after
-  sampling), so a reader of a transform channel another rig doesn't key
-  still waits for that rig.
 - Camera gizmos test occlusion against the scene's primitive colliders
   (spheres and capsules exact, boxes grown by the cast's radius, cylinders
   as capsules); mesh colliders and terrain don't occlude in the editor.

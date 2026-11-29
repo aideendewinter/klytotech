@@ -133,6 +133,10 @@ typedef struct AccessKey {
     KlyId comp;
     uint32_t off, len;
     uint32_t state;
+    /* writes: bytes the rig doesn't write but reads while it writes (root
+     * motion's scale): they order the rig's ECS writes against other rigs'
+     * writes of its level, not readers */
+    bool conflict;
 } AccessKey;
 #define ACCESS_ALL UINT32_MAX
 typedef KlyVec(AccessKey) AccessVec;
@@ -176,6 +180,14 @@ typedef struct RigState {
     uint32_t morph_override_count;
     SlotTarget *slots;
     uint32_t slot_cap;
+    /* driver chains: the props this rig's clip or graph and its drivers
+     * write (cached until a rebind or the props grow), and this tick's
+     * (those plus its overlays'; NULL for a driven rig: any) */
+    uint8_t *wbase, *wtick;
+    uint32_t wbase_len, wtick_cap;
+    bool wbase_ok;
+    const uint8_t *wmask;
+    uint32_t wmask_len;
     bool driven, fresh, seen;
     bool snap_prev;          /* restored from a save: presentation starts from this tick's pose */
     /* animator (KlyAnimator), replacing the player's clip */
@@ -336,6 +348,8 @@ static void state_free(RigState *s) {
     kly_free(s->dents);
     kly_free(s->morph_override);
     kly_free(s->slots);
+    kly_free(s->wbase);
+    kly_free(s->wtick);
     kly_vec_free(&s->events);
     kly_vec_free(&s->out_events);
     kly_free(s);
@@ -505,6 +519,7 @@ static void capture_rest(KlyAnim *a, RigState *s, uint32_t from) {
 
 static void rebind(KlyAnim *a, RigState *s, const KlyAnimRig *rc, const KlyAnimPlayer *pc) {
     state_free_binding(s);
+    s->wbase_ok = false;
     uint64_t skel_id = rc ? rc->skeleton : 0;
     const KlySkeleton *skel = skel_id ? kly_anim_library_skeleton(a->lib, skel_id) : NULL;
     if (skel != s->skel || !s->rig) {
@@ -979,7 +994,7 @@ static KlyId path_access(KlyAnim *a, const KlyPathInfo *pi, const char *prop, ui
 }
 
 static void push_access(AccessVec *v, KlyEntity e, KlyId comp, uint32_t off, uint32_t len, uint32_t si) {
-    if (e && comp) kly_vec_push(v, ((AccessKey){ e, comp, off, len, si }));
+    if (e && comp) kly_vec_push(v, ((AccessKey){ e, comp, off, len, si, false }));
 }
 
 static void path_prop(const KlyPathInfo *pi, char *prop, size_t cap) {
@@ -1223,10 +1238,12 @@ static void sample_range(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk
  * ECS, so a chain of drivers across entities settles within one tick.
  * Dependencies are per field: what a variable reads (one float of a
  * transform, all of its rotation, a property's primitive) against what a
- * slot writes (a property's primitive, the rotation of an Euler slot, a
- * whole transform for transform slots and root motion, the whole player or
- * animator), so a rig writing one field of a component doesn't order the
- * readers of its other fields. Rigs are grouped in levels (a rig's level
+ * slot writes (a property's primitive, the rotation of an Euler slot, the
+ * position and scale floats and the rotation a transform slot's clips key,
+ * root motion's position and rotation, the whole player or animator; what
+ * the clips key is their channel lists, known before sampling:
+ * written_props), so a rig writing one field of a component doesn't order
+ * the readers of its other fields. Rigs are grouped in levels (a rig's level
  * is one more than the deepest rig it reads from). A level runs as one
  * parallel pass in which each rig reads its inputs, samples and writes the
  * ECS: nothing a rig of a level reads is written in the same level (that
@@ -1402,29 +1419,104 @@ static void break_cycles(KlyAnim *a, EdgeVec *edges, uint32_t n) {
     kly_free(size);
 }
 
+/* The rig props a rig's sampling may write this tick (mask[prop] = 1), or
+ * NULL when it may write any (a driven rig: game code sets its pose). What
+ * a clip keys is its channel list, known before sampling: the player's
+ * clip, every clip of an animator's graph (conservatively: the union over
+ * its states), this tick's overlays' clips and the setup's driver targets.
+ * Slots write only the props sampling wrote (apply_state), so a transform
+ * slot of a clip keying only a rotation leaves the position and scale to
+ * whoever else writes them, and readers of those don't wait for it. */
+static const uint8_t *written_props(RigState *s) {
+    if (s->driven || !s->rig) return NULL;
+    uint32_t n = kly_rig_prop_count(s->rig);
+    if (!s->wbase_ok || s->wbase_len != n) {
+        s->wbase = kly_realloc(s->wbase, n ? n : 1);
+        memset(s->wbase, 0, n ? n : 1);
+        if (s->animator) animator_mark_props(s->animator, s->wbase, n);
+        else if (s->binding) anim_binding_mark_props(s->binding, s->wbase, n);
+        if (s->setup)
+            kly_vec_foreach(const KlyDriver, d, &s->setup->drivers) {
+                int32_t p = anim_rig_channel_prop(s->rig, d->path, d->index);
+                if (p >= 0 && (uint32_t)p < n) s->wbase[p] = 1;
+            }
+        s->wbase_len = n;
+        s->wbase_ok = true;
+    }
+    if (!s->overlays.len) return s->wbase;
+    if (s->wtick_cap < n) {
+        s->wtick = kly_realloc(s->wtick, n ? n : 1);
+        s->wtick_cap = n;
+    }
+    memcpy(s->wtick, s->wbase, n);
+    kly_vec_foreach(const Overlay, ov, &s->overlays) for (uint32_t i = 0; i < ov->count; i++) {
+        const OverlayBind *ob = overlay_bind(s, ov->clips[i].clip);
+        if (ob) anim_binding_mark_props(ob->b, s->wtick, n);
+    }
+    return s->wtick;
+}
+
+/* Bytes of a transform a slot writes given the props it may write (`w`:
+ * its ten, NULL = all): each position and scale float alone, the rotation
+ * whole (apply_state normalises it). */
+static void push_transform_writes(AccessVec *v, KlyEntity te, const uint8_t *w, uint32_t si) {
+    KlyId t = (KlyId)KlyTransform__kly_type;
+    if (!w) {
+        push_access(v, te, t, 0, ACCESS_ALL, si);
+        return;
+    }
+    for (uint32_t k = 0; k < 3; k++)
+        if (w[k]) push_access(v, te, t, (uint32_t)offsetof(KlyTransform, pos) + k * 4u, 4, si);
+    if (w[3] || w[4] || w[5] || w[6]) push_access(v, te, t, (uint32_t)offsetof(KlyTransform, rot), sizeof(KlyQuat), si);
+    for (uint32_t k = 0; k < 3; k++)
+        if (w[7 + k]) push_access(v, te, t, (uint32_t)offsetof(KlyTransform, scale) + k * 4u, 4, si);
+}
+
 /* What every rig writes this tick (a->writes, sorted); a rig that may add
  * a component (a visibility or flipbook slot on an entity without one)
- * applies on the main thread. */
+ * applies on the main thread. A slot none of whose props the rig may
+ * write this tick (written_props) writes nothing. */
 static void collect_writes(KlyAnim *a) {
     for (uint32_t i = 0; i < a->states.len; i++) {
         RigState *s = a->states.data[i];
         if (!s->rig) continue;
         ensure_slots(s);
+        const uint8_t *mask = written_props(s);
+        uint32_t np = kly_rig_prop_count(s->rig);
+        s->wmask = mask;
+        s->wmask_len = np;
         for (uint32_t k = 0; k < kly_rig_slot_count(s->rig) && k < s->slot_cap; k++) {
             const KlySlot *sl = kly_rig_slot(s->rig, k);
             SlotTarget *st = &s->slots[k];
+            const uint8_t *w = mask && sl->first + sl->width <= np ? mask + sl->first : NULL;
+            if (w) {
+                bool any = false;
+                for (uint32_t c = 0; c < sl->width; c++) any |= w[c] != 0;
+                if (!any) continue;
+            }
             KlyEntity te = st->entity && kly_entity_alive(a->ecs, st->entity) ? st->entity
                                                                               : resolve_entity(a, s->e, sl->entity_path);
             if (!te) continue;
-            uint32_t off, len;
-            KlyId c = slot_access(a, sl, st, &off, &len);
-            push_access(&a->writes, te, c, off, len, i);
+            if (sl->kind == KLY_SLOT_TRANSFORM) {
+                push_transform_writes(&a->writes, te, w, i);
+            } else {
+                uint32_t off, len;
+                KlyId c = slot_access(a, sl, st, &off, &len);
+                push_access(&a->writes, te, c, off, len, i);
+            }
             if ((sl->kind == KLY_SLOT_VISIBLE && !kly_has(a->ecs, te, KlyVisibility)) ||
                 (sl->kind == KLY_SLOT_FLIPBOOK && !kly_has(a->ecs, te, KlyFlipbook)))
                 s->apply_main = true;
         }
-        /* root motion reads the rotation and scale it writes the position with */
-        if (s->has_root) push_access(&a->writes, s->e, (KlyId)KlyTransform__kly_type, 0, ACCESS_ALL, i);
+        /* root motion writes the position and rotation; it reads the
+         * rotation and scale it moves by when it applies, so its scale
+         * orders it against other rigs' writes of its level (not readers) */
+        if (s->has_root) {
+            KlyId t = (KlyId)KlyTransform__kly_type;
+            push_access(&a->writes, s->e, t, (uint32_t)offsetof(KlyTransform, pos), sizeof(KlyVec3), i);
+            push_access(&a->writes, s->e, t, (uint32_t)offsetof(KlyTransform, rot), sizeof(KlyQuat), i);
+            kly_vec_push(&a->writes, ((AccessKey){ s->e, t, (uint32_t)offsetof(KlyTransform, scale), sizeof(KlyVec3), i, true }));
+        }
         push_access(&a->writes, s->e, s->animator ? KLY_ID(KlyAnimator) : KLY_ID(KlyAnimPlayer), 0, ACCESS_ALL, i);
     }
     if (a->writes.len > 1) qsort(a->writes.data, a->writes.len, sizeof(AccessKey), cmp_access);
@@ -1432,7 +1524,7 @@ static void collect_writes(KlyAnim *a) {
 
 /* First write of entity e's component comp (writes sorted). */
 static uint32_t writes_lower(const KlyAnim *a, KlyEntity e, KlyId comp) {
-    AccessKey key = { e, comp, 0, 0, 0 };
+    AccessKey key = { e, comp, 0, 0, 0, false };
     uint32_t lo = 0, hi = a->writes.len;
     while (lo < hi) {
         uint32_t mid = (lo + hi) / 2;
@@ -1472,6 +1564,7 @@ static void build_order(KlyAnim *a) {
         RigState *s = a->states.data[i];
         s->level = 0;
         s->apply_main = s->inputs_main = false;
+        s->wmask = NULL;
         if (s->setup && s->dinput_count) driver_reads(a, s, i);
         if (s->setup && s->target_count) target_reads(a, s, i);
     }
@@ -1501,7 +1594,7 @@ static void build_order(KlyAnim *a) {
     kly_vec_foreach(const AccessKey, r, &a->reads) {
         for (uint32_t w = writes_lower(a, r->e, r->comp);
              w < a->writes.len && a->writes.data[w].e == r->e && a->writes.data[w].comp == r->comp; w++)
-            if (a->writes.data[w].state != r->state && access_overlap(&a->writes.data[w], r))
+            if (a->writes.data[w].state != r->state && !a->writes.data[w].conflict && access_overlap(&a->writes.data[w], r))
                 kly_vec_push(&edges, ((uint64_t)r->state << 32) | a->writes.data[w].state);
     }
     if (edges.len > 1) qsort(edges.data, edges.len, sizeof(uint64_t), cmp_u64);
@@ -1605,6 +1698,11 @@ static void apply_state(KlyAnim *a, RigState *s) {
         bool any = false;
         for (uint32_t k = 0; k < sl->width; k++) any |= s->pose.written[base + sl->first + k] != 0;
         if (!any) continue;
+#ifndef NDEBUG
+        /* the driver-chain order (collect_writes) covers what was sampled */
+        if (s->wmask && sl->first + sl->width <= s->wmask_len)
+            for (uint32_t k = 0; k < sl->width; k++) KLY_ASSERT(!s->pose.written[base + sl->first + k] || s->wmask[sl->first + k]);
+#endif
         if (!st->entity || !kly_entity_alive(a->ecs, st->entity)) {
             st->entity = resolve_entity(a, s->e, sl->entity_path);
             if (!st->entity) continue;

@@ -589,6 +589,14 @@ void kly_clip_binding_destroy(KlyClipBinding *b) {
     kly_free(b);
 }
 
+/* The rig props (slot floats) the binding's channels write: mask[prop] = 1.
+ * What a clip keys is its channel list, so this is known before sampling. */
+void anim_binding_mark_props(const KlyClipBinding *b, uint8_t *mask, uint32_t count) {
+    if (!b) return;
+    for (uint32_t i = 0; i < b->count; i++)
+        if (b->entries[i].kind == E_PROP && b->entries[i].target < count) mask[b->entries[i].target] = 1;
+}
+
 const KlyClip *kly_clip_binding_clip(const KlyClipBinding *b) { return b->clip; }
 uint32_t kly_clip_binding_unresolved(const KlyClipBinding *b) { return b->unresolved; }
 uint32_t kly_clip_binding_channel_count(const KlyClipBinding *b) { return b->count; }
@@ -795,6 +803,25 @@ static bool locate(KlyRig *rig, const KlyPose *p, const char *path, uint32_t ind
     *out = &p->props[s->first + off];
     *flag = p->bone_count + p->morph_count + s->first + off;
     return true;
+}
+
+int32_t anim_rig_channel_prop(const KlyRig *r, const char *path, uint32_t index) {
+    KlyPathInfo pi;
+    if (!kly_anim_path_parse(path, &pi) || pi.kind == KLY_PATH_BONE || pi.kind == KLY_PATH_MORPH) return -1;
+    uint32_t kind = pi.kind == KLY_PATH_TRANSFORM ? KLY_SLOT_TRANSFORM
+                    : pi.kind == KLY_PATH_EULER    ? KLY_SLOT_EULER
+                    : pi.kind == KLY_PATH_VISIBLE  ? KLY_SLOT_VISIBLE
+                    : pi.kind == KLY_PATH_FLIPBOOK ? KLY_SLOT_FLIPBOOK
+                                                   : KLY_SLOT_PROPERTY;
+    uint64_t key = kly_hash_combine(kly_hash_str(pi.entity), kind);
+    if (kind == KLY_SLOT_PROPERTY) key = kly_hash_combine(kly_hash_combine(key, kly_hash_str(pi.name)), index);
+    uint64_t v;
+    if (!kly_map_get(&r->slot_by_key, key, &v)) return -1;
+    const KlySlot *s = &r->slots.data[v - 1];
+    uint32_t off = s->kind == KLY_SLOT_TRANSFORM ? (pi.bone_prop == 0 ? 0 : pi.bone_prop == 1 ? 3 : 7) + index
+                   : s->kind == KLY_SLOT_PROPERTY ? 0
+                                                  : index;
+    return off < s->width ? (int32_t)(s->first + off) : -1;
 }
 
 bool anim_pose_read_written(const KlyRig *r, const KlyPose *p, const char *path, uint32_t index, float *out) {

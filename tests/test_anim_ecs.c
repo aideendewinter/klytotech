@@ -4,6 +4,7 @@
  * sampling benchmark (1000 characters x 60 bones). */
 #include "kly_test.h"
 #include "kly/anim.h"
+#include "kly/anim_graph.h"
 #include "kly/log.h"
 #include "kly/mem.h"
 #include "kly/thread.h"
@@ -642,6 +643,190 @@ KLY_TEST(anim_ecs_level_writes_match_a_sequential_pass) {
     /* the parent (later in entity order) has the last word on the kid's x:
      * its channel's 0..2, not the kid's spawn position */
     for (int i = 0; i < 20; i++) KLY_EXPECT(x0[i].pos.x >= 0.0f && x0[i].pos.x <= 2.0f);
+}
+
+/* ---- transform channels known from the clips ---- */
+
+#define CLIP_TURN 0xc31ull  /* keys "Lamp:rot" only (y and w): the child turns about +Y */
+#define CLIP_SCALE 0xc32ull /* keys "Lamp:scale" x only */
+#define GRAPH_TURN 0x9a1ull /* an animator whose two states play those two clips */
+
+static void add_turn_clips(World *w) {
+    KlyClip c;
+    kly_clip_init(&c, "turn");
+    c.guid = CLIP_TURN, c.start = 0, c.end = 1;
+    linear(&kly_clip_channel(&c, "Lamp:rot", 1)->curve, 0, 0, 1, 0.7071f);
+    linear(&kly_clip_channel(&c, "Lamp:rot", 3)->curve, 0, 1, 1, 0.7071f);
+    kly_anim_library_add_clip(w->lib, &c);
+    kly_clip_free(&c);
+    kly_clip_init(&c, "grow");
+    c.guid = CLIP_SCALE, c.start = 0, c.end = 1;
+    linear(&kly_clip_channel(&c, "Lamp:scale", 0)->curve, 0, 1, 1, 3);
+    kly_anim_library_add_clip(w->lib, &c);
+    kly_clip_free(&c);
+    KlyAnimGraph *g = kly_anim_graph_create("turn");
+    uint32_t grow = kly_anim_graph_add_param(g, "grow", KLY_ANIM_PARAM_BOOL, 0);
+    uint32_t l = kly_anim_graph_add_layer(g, "Base", KLY_LAYER_OVERRIDE, 1);
+    uint32_t m = kly_anim_graph_layer_machine(g, l);
+    uint32_t st = kly_anim_graph_add_state(g, m, "turn", kly_anim_graph_add_clip(g, CLIP_TURN, true, 1));
+    uint32_t sg = kly_anim_graph_add_state(g, m, "grow", kly_anim_graph_add_clip(g, CLIP_SCALE, true, 1));
+    uint32_t t = kly_anim_graph_add_transition(g, l, st, sg, &(KlyAnimTransitionDesc){ .duration = 0.1f, .fixed_duration = true });
+    kly_anim_graph_add_condition(g, t, grow, KLY_COND_IF, 0);
+    KLY_CHECK(kly_anim_graph_finish(g, NULL));
+    kly_anim_library_add_graph(w->lib, GRAPH_TURN, g);
+}
+
+/* A bone-less rig whose child "Lamp" (GUID lamp_guid, at y = 1) its clip
+ * (or graph) animates; clip 0 = an animator on GRAPH_TURN. */
+static KlyEntity turner(World *w, uint64_t guid, uint64_t lamp_guid, uint64_t clip) {
+    KlyEntity e = kly_entity_new(w->ecs);
+    kly_entity_set_guid(w->ecs, e, guid);
+    kly_set(w->ecs, e, KlyTransform, { { 0, 0, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } });
+    kly_set(w->ecs, e, KlyAnimRig, { 0, 0 });
+    if (clip) {
+        KlyAnimPlayer *p = kly_ensure(w->ecs, e, KlyAnimPlayer);
+        p->clip = clip;
+        p->speed = 1.0f;
+        p->loop = true;
+        p->playing = true;
+    } else {
+        kly_ensure(w->ecs, e, KlyAnimator)->graph = GRAPH_TURN;
+    }
+    KlyEntity child = kly_entity_new(w->ecs);
+    kly_entity_set_guid(w->ecs, child, lamp_guid);
+    kly_entity_set_name(w->ecs, child, "Lamp");
+    kly_add_id(w->ecs, child, kly_pair(ChildOf__kly_type, e));
+    kly_set(w->ecs, child, KlyTransform, { { 0, 1, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1 } });
+    return e;
+}
+
+/* A rig whose driver writes its lamp's intensity from one transform
+ * float of another entity: `src` + 1. */
+static KlyEntity xf_reader(World *w, uint64_t guid, uint64_t setup_id, uint64_t src, const char *prop, uint32_t index) {
+    KlyRigSetup st;
+    kly_rig_setup_init(&st);
+    KlyDriver d;
+    kly_driver_init(&d, "TestLamp.intensity", 0, "src + 1");
+    char path[64];
+    snprintf(path, sizeof path, "@0x%llx:%s", (unsigned long long)src, prop);
+    kly_driver_add_var(&d, "src", KLY_DVAR_SINGLE, path, NULL, index, 0);
+    KLY_CHECK(kly_driver_compile(&d, NULL));
+    kly_vec_push(&st.drivers, d);
+    kly_anim_library_add_setup(w->lib, setup_id, &st);
+    KlyEntity e = kly_entity_new(w->ecs);
+    kly_entity_set_guid(w->ecs, e, guid);
+    kly_set(w->ecs, e, KlyAnimRig, { 0, setup_id });
+    kly_set(w->ecs, e, TestLamp, { { 0, 0, 0 }, 0.0f, 0 });
+    return e;
+}
+
+/* A transform slot writes the channels its clip keys, known from the
+ * clip before sampling: a reader of the position of an entity whose
+ * rotation a clip turns runs in the same level (it doesn't wait), a
+ * reader of its rotation waits; the same for an animator (the union of
+ * its graph's clips: rotation and scale x, not the position), and root
+ * motion writes the position and rotation, not the scale. */
+KLY_TEST(anim_ecs_transform_slots_write_their_keyed_channels) {
+    World w;
+    world_init(&w, 0);
+    add_turn_clips(&w);
+    turner(&w, 0x8000, 0x8001, CLIP_TURN);
+    KlyEntity pos_reader = xf_reader(&w, 0x8010, 0x7401, 0x8001, "loc", 1);
+    kly_anim_tick(w.anim, 0.5f);
+    KLY_EXPECT_EQ_INT(kly_anim_driver_levels(w.anim), 1);
+    KLY_EXPECT_NEAR(lamp(&w, pos_reader), 2.0f, 0); /* y = 1, untouched */
+    KlyEntity rot_reader = xf_reader(&w, 0x8011, 0x7402, 0x8001, "rot", 1);
+    kly_anim_tick(w.anim, 0.25f);
+    KLY_EXPECT_EQ_INT(kly_anim_driver_levels(w.anim), 2);
+    KlyEntity lamp_e = kly_entity_by_guid(w.ecs, 0x8001);
+    KLY_EXPECT_NEAR(lamp(&w, rot_reader), kly_get(w.ecs, lamp_e, KlyTransform)->rot.y + 1.0f, 0); /* this tick's */
+    KLY_EXPECT(kly_get(w.ecs, lamp_e, KlyTransform)->rot.y > 0.3f);
+    world_free(&w);
+
+    /* an animator: rotation and scale x (both states' clips) */
+    world_init(&w, 0);
+    add_turn_clips(&w);
+    turner(&w, 0x8100, 0x8101, 0);
+    xf_reader(&w, 0x8110, 0x7411, 0x8101, "loc", 0);
+    xf_reader(&w, 0x8111, 0x7412, 0x8101, "scale", 1);
+    kly_anim_tick(w.anim, 1.0f / 60.0f);
+    KLY_EXPECT_EQ_INT(kly_anim_driver_levels(w.anim), 1);
+    xf_reader(&w, 0x8112, 0x7413, 0x8101, "scale", 0); /* grow's channel: waits though "turn" plays now */
+    kly_anim_tick(w.anim, 1.0f / 60.0f);
+    KLY_EXPECT_EQ_INT(kly_anim_driver_levels(w.anim), 2);
+    world_free(&w);
+
+    /* root motion: position and rotation, not the scale */
+    world_init(&w, 0);
+    spawn(&w, 0, true); /* GUID 0x1000, root motion XZ */
+    xf_reader(&w, 0x8210, 0x7421, 0x1000, "scale", 1);
+    kly_anim_tick(w.anim, 1.0f / 60.0f);
+    KLY_EXPECT_EQ_INT(kly_anim_driver_levels(w.anim), 1);
+    xf_reader(&w, 0x8211, 0x7422, 0x1000, "loc", 2);
+    kly_anim_tick(w.anim, 1.0f / 60.0f);
+    KLY_EXPECT_EQ_INT(kly_anim_driver_levels(w.anim), 2);
+    world_free(&w);
+}
+
+/* Turners (players and animators), readers of their entities' unkeyed and
+ * keyed channels, root-motion rigs with readers of their scale and
+ * position, and overlays adding channels, on 0, 1 and 4 workers: the same
+ * hashes, values and transforms every tick. */
+enum { TURN_GROUPS = 16 };
+
+static void turn_run(uint32_t workers, uint64_t *hashes, float *values, KlyTransform *xf, uint32_t ticks) {
+    World w;
+    world_init(&w, workers);
+    add_turn_clips(&w);
+    KlyEntity readers[TURN_GROUPS * 4], lamps[TURN_GROUPS], turners[TURN_GROUPS];
+    for (uint32_t g = 0; g < TURN_GROUPS; g++) {
+        uint64_t base = 0x40000 + (uint64_t)g * 16;
+        /* readers first: lower in entity order than what they read */
+        readers[g * 4 + 0] = xf_reader(&w, base + 2, 0x50000 + g * 16 + 2, base + 1, "loc", 1);
+        readers[g * 4 + 1] = xf_reader(&w, base + 3, 0x50000 + g * 16 + 3, base + 1, "rot", 1);
+        readers[g * 4 + 2] = xf_reader(&w, base + 4, 0x50000 + g * 16 + 4, 0x1000 + g, g % 2 ? "scale" : "loc", 0);
+        readers[g * 4 + 3] = xf_reader(&w, base + 5, 0x50000 + g * 16 + 5, base + 1, "scale", 0);
+        turners[g] = turner(&w, base, base + 1, g % 3 == 2 ? 0 : g % 3 == 1 ? CLIP_SCALE : CLIP_TURN);
+        lamps[g] = kly_entity_by_guid(w.ecs, base + 1);
+        spawn(&w, g, true);
+    }
+    for (uint32_t t = 0; t < ticks; t++) {
+        for (uint32_t g = 0; g < TURN_GROUPS; g++) {
+            if (g % 3 == 2) kly_animator_set_bool(w.ecs, turners[g], "grow", (t + g) % 9 > 4);
+            if (g % 4 == 0 && t % 5 < 3) { /* an overlay keying the scale of a turning lamp */
+                KlyAnimOverlayClip oc = { CLIP_SCALE, 0.1f * (float)t, 1.0f };
+                kly_anim_set_overlay(w.anim, turners[g], 0, 0.5f, false, &oc, 1);
+            }
+        }
+        kly_anim_tick(w.anim, 1.0f / 60.0f);
+        uint64_t h = kly_anim_state_hash(w.anim);
+        for (uint32_t g = 0; g < TURN_GROUPS; g++) {
+            h = kly_hash_bytes(kly_get(w.ecs, lamps[g], KlyTransform), sizeof(KlyTransform), h);
+            for (uint32_t k = 0; k < 4; k++) h = kly_hash_bytes(&kly_get(w.ecs, readers[g * 4 + k], TestLamp)->intensity, 4, h);
+        }
+        hashes[t] = h;
+    }
+    for (uint32_t i = 0; i < TURN_GROUPS * 4; i++) values[i] = lamp(&w, readers[i]);
+    for (uint32_t g = 0; g < TURN_GROUPS; g++) xf[g] = *kly_get(w.ecs, lamps[g], KlyTransform);
+    world_free(&w);
+}
+
+KLY_TEST(anim_ecs_keyed_channel_order_deterministic_across_threads) {
+    enum { TICKS = 30 };
+    uint64_t h0[TICKS], h1[TICKS], h4[TICKS];
+    float v0[TURN_GROUPS * 4], v1[TURN_GROUPS * 4], v4[TURN_GROUPS * 4];
+    KlyTransform x0[TURN_GROUPS], x1[TURN_GROUPS], x4[TURN_GROUPS];
+    turn_run(0, h0, v0, x0, TICKS);
+    turn_run(1, h1, v1, x1, TICKS);
+    turn_run(4, h4, v4, x4, TICKS);
+    for (int t = 0; t < TICKS; t++) {
+        KLY_EXPECT_EQ_U64(h0[t], h1[t]);
+        KLY_EXPECT_EQ_U64(h0[t], h4[t]);
+    }
+    KLY_EXPECT(memcmp(v0, v1, sizeof v0) == 0 && memcmp(v0, v4, sizeof v0) == 0);
+    KLY_EXPECT(memcmp(x0, x1, sizeof x0) == 0 && memcmp(x0, x4, sizeof x0) == 0);
+    /* the readers of unkeyed channels saw this tick's values: y = 1 */
+    for (int g = 0; g < TURN_GROUPS; g++) KLY_EXPECT_NEAR(v0[g * 4], 2.0f, 0);
 }
 
 /* A named external target follows its entity: b2 copies the location of

@@ -669,6 +669,11 @@ entity by GUID). Rigs whose drivers read what other rigs write this tick
 are evaluated after them (dependency levels, ties in entity order, cycles
 broken at their lowest entity), so chains of drivers across entities
 settle within one tick and results never depend on the thread count.
+Dependencies are per field and known before sampling: a clip's keyed
+channels are its channel list, so a transform slot writes only the
+position and scale floats and the rotation its clips key (an animator: the
+union over its graph's clips), root motion the position and rotation, and
+a reader of a channel no rig keys doesn't wait.
 
 **Determinism.** Animation that affects simulation (root motion, events,
 curves that drive gameplay, camera logic read by gameplay) is evaluated in
