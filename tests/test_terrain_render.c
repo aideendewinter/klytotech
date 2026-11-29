@@ -196,3 +196,38 @@ KLY_TEST(terrain_gpu_draws_foliage) {
     kly_terrain_destroy(t);
     gpu_done(rhi);
 }
+
+/* Grass cards are two crossed quads with a triangle per side, both with
+ * normals up (lit like the ground). Seen from either side, the sun from
+ * above lights the whole card: the side facing away from the camera must
+ * not be drawn as well, with its normal flipped down, over the lit one
+ * (cards drawn as dark blocks). */
+KLY_TEST(terrain_gpu_grass_cards_lit_from_both_sides) {
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyTerrain *t = make_terrain();
+    KlyTerrainSettings s = *kly_terrain_settings(t);
+    s.foliage[0].shape = KLY_FOLIAGE_GRASS;
+    kly_terrain_set_settings(t, &s);
+    KlyFoliageInstance inst[1] = { { { 64, 0, 64 }, 0.35f, 1, 0 } };
+    kly_terrain_set_foliage(t, 0, inst, 1);
+    KlyTerrainRenderer *tr = kly_terrain_renderer_create(rhi, 0, 0);
+    uint8_t *img = kly_alloc(W * H * 4);
+    for (int side = 0; side < 2; ++side) {
+        float dz = side ? -1.0f : 1.0f;
+        render(rhi, tr, t, kly_dv3(64, 3, 64 + 9 * dz), kly_v3_norm(kly_v3(0, -0.15f, -dz)), kly_v3(0, 1, 0), img);
+        uint32_t lit = 0, dark = 0;
+        for (int i = 0; i < W * H; ++i) {
+            const uint8_t *p = &img[i * 4];
+            lit += p[0] > 150 && p[1] > 150 && p[2] < 90;                 /* the yellow card, lit from above */
+            dark += p[0] > p[2] + 10 && p[0] < 90 && p[1] < 90;          /* the card, unlit */
+        }
+        if (dark) fprintf(stderr, "    side %d: %u lit, %u dark card pixels\n", side, lit, dark);
+        KLY_EXPECT(lit > 200);
+        KLY_EXPECT_EQ_INT(dark, 0);
+    }
+    kly_free(img);
+    kly_terrain_renderer_destroy(tr);
+    kly_terrain_destroy(t);
+    gpu_done(rhi);
+}

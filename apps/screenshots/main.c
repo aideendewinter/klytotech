@@ -1,0 +1,467 @@
+/* klyto-screenshots: renders the README's screenshots offscreen.
+ *
+ *   klyto-screenshots OUT_DIR [--example DIR] [--only NAME] [--slangc=PATH]
+ *
+ * Everything is drawn by the engine itself, headless (a Vulkan device
+ * without a window; lavapipe works): the example project (examples/jac,
+ * copied to a temporary directory first, so its caches never land in the
+ * repository) in the runtime and in the editor, and a lineup of characters
+ * from the character creator. Fixed cameras, seeds and tick counts, so a
+ * rerun gives the same pictures. `zig build screenshots` writes them to
+ * docs/images; tools/screenshots.sh does that and recompresses them.
+ *
+ * The editor shots set the viewport camera directly (editor internals):
+ * this is a developer tool, built beside the tests. */
+#include "editor/ed_internal.h"
+#include "kly/anim.h"
+#include "kly/char_creator.h"
+#include "kly/character.h"
+#include "kly/editor.h"
+#include "kly/editor_anim.h"
+#include "kly/editor_shader.h"
+#include "kly/fs.h"
+#include "kly/log.h"
+#include "kly/mem.h"
+#include "kly/runtime.h"
+#include "kly/settings.h"
+#include "kly/world.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct Ctx {
+    const char *out;      /* output directory */
+    const char *only;     /* one shot by name, NULL = all */
+    char example[1024];   /* the example's copy */
+    int failed;
+} Ctx;
+
+static bool wanted(const Ctx *c, const char *name) { return !c->only || strcmp(c->only, name) == 0; }
+
+static void save(Ctx *c, const char *name, const uint8_t *px, uint32_t w, uint32_t h) {
+    char path[1200];
+    snprintf(path, sizeof path, "%s/%s.png", c->out, name);
+    /* opaque: the engine's alpha channel is not meant for display */
+    uint8_t *rgb = kly_alloc((size_t)w * h * 4);
+    memcpy(rgb, px, (size_t)w * h * 4);
+    for (size_t i = 0; i < (size_t)w * h; ++i) rgb[i * 4 + 3] = 255;
+    bool ok = kly_editor_write_png(path, rgb, w, h);
+    kly_free(rgb);
+    printf("%s %s\n", ok ? "wrote" : "FAILED", path);
+    if (!ok) c->failed++;
+}
+
+static void copy_tree(const char *src, const char *dst) {
+    kly_fs_mkdirs(dst);
+    KlyPathList names = { 0 };
+    if (!kly_fs_list(src, &names)) return;
+    kly_vec_foreach(char *, n, &names) {
+        if (strcmp(*n, ".klyto") == 0 || strcmp(*n, "settings.user") == 0) continue;
+        KlyStrBuf s = { 0 }, d = { 0 };
+        kly_path_join(&s, src, *n);
+        kly_path_join(&d, dst, *n);
+        if (kly_fs_is_dir(kly_sb_cstr(&s))) {
+            copy_tree(kly_sb_cstr(&s), kly_sb_cstr(&d));
+        } else {
+            size_t size;
+            char *data = kly_fs_read(kly_sb_cstr(&s), &size);
+            if (data) kly_fs_write(kly_sb_cstr(&d), data, size);
+            kly_free(data);
+        }
+        kly_sb_free(&s);
+        kly_sb_free(&d);
+    }
+    kly_fs_list_free(&names);
+}
+
+/* ---- the runtime ---------------------------------------------------------------- */
+
+static KlyRuntime *runtime(Ctx *c) {
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = c->example, .workers = 3, .settings_path = "",
+                                                           .renderer = true, .cook_assets = true });
+    if (rt && !kly_runtime_renderer(rt)) {
+        fprintf(stderr, "klyto-screenshots: no Vulkan device\n");
+        kly_runtime_destroy(rt);
+        return NULL;
+    }
+    /* the options screen's top preset, distant zones in full detail longer */
+    KlySettings *s = rt ? kly_runtime_settings(rt) : NULL;
+    if (s) {
+        kly_settings_apply_preset(s, "ultra");
+        kly_setting_set_float(s, "render.hlod.distance", 4.0);
+        kly_setting_set_float(s, "render.foliage.density", 1.0);
+    }
+    return rt;
+}
+
+/* An entity in zone `cell` of `world` (zone-local position). */
+static KlyEntity place(KlyRuntime *rt, const char *world, KlyIVec3 cell, KlyVec3 pos, KlyQuat rot) {
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyWorld *w = kly_runtime_world(rt, world);
+    KlyEntity e = kly_entity_new(ecs);
+    kly_add_id(ecs, e, kly_pair(KLY_ID(InZone), kly_world_zone_entity(w, kly_world_zone_at_cell(w, cell))));
+    kly_add_id(ecs, e, kly_pair(KLY_ID(InWorld), kly_world_entity(w)));
+    kly_set(ecs, e, KlyTransform, { pos, rot, { 1, 1, 1 } });
+    return e;
+}
+
+/* View 0 looks from `eye` at `at` (zone-local, both in that zone). */
+static void look(KlyRuntime *rt, const char *world, KlyIVec3 cell, const char *name, KlyVec3 eye, KlyVec3 at, float fov) {
+    KlyQuat rot = kly_quat_look_rotation(kly_v3_norm(kly_v3_sub(at, eye)), kly_v3(0, 1, 0));
+    KlyEntity e = place(rt, world, cell, eye, rot);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    kly_entity_set_name(ecs, e, name);
+    kly_set(ecs, e, KlyCamera, { fov, 0.05f, 2000.0f });
+    kly_runtime_view_follow_camera(rt, 0, name);
+}
+
+/* Starts in `world` (the player has no body and stays out of the way). */
+static void start(KlyRuntime *rt, const char *world, KlyVec3 pos) {
+    kly_runtime_spawn_player(rt, &(KlyPlayerDesc){ .world = world, .zone = kly_zone_key(world, kly_iv3(0, 0, 0)), .pos = pos,
+                                                  .no_body = true });
+    kly_runtime_settle(rt, 0);
+}
+
+/* Ticks, waits for streaming, shaders and uploads, then renders a few
+ * seconds of frames (HLOD bakes land, LOD cross-fades finish). */
+static void capture(Ctx *c, KlyRuntime *rt, const char *name, uint32_t w, uint32_t h, int ticks) {
+    uint8_t *px = kly_alloc((size_t)w * h * 4);
+    kly_runtime_run_ticks(rt, (uint64_t)ticks);
+    kly_runtime_settle(rt, 0);
+    kly_runtime_wait_shaders(rt);
+    bool ok = true;
+    for (int f = 0; f < 12 && ok; ++f) {
+        kly_runtime_run_ticks(rt, 20);
+        kly_runtime_wait_resident(rt);
+        ok = kly_runtime_render_offscreen(rt, w, h, px);
+    }
+    if (ok) save(c, name, px, w, h);
+    else c->failed++;
+    kly_free(px);
+}
+
+/* The Meadow's portal up close and at an angle, so the Entrance Hall (a
+ * room of another world: walls, a window, sunlight on the floor) reads
+ * through it; terrain layers, the path, foliage and the hills around. */
+static void shot_meadow(Ctx *c) {
+    KlyRuntime *rt = runtime(c);
+    if (!rt) { c->failed++; return; }
+    start(rt, "Outdoors", kly_v3(40, 0.2f, 60));
+    look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(29.2f, 1.7f, 43.8f), kly_v3(33.0f, 1.35f, 39.6f), 70.0f);
+    capture(c, rt, "meadow", 1280, 720, 30);
+    kly_runtime_destroy(rt);
+}
+
+/* ---- characters ---------------------------------------------------------------- */
+
+typedef struct Person {
+    float presentation, height, age, muscle, fat, tone, freckles, vitiligo;
+    int undertone, hair, facial;
+    float melanin, redness, gray, length;
+    int glasses, hearing, limb, limb_cut;
+    bool prosthetic, dyed;
+    KlyVec3 dye;
+    int garments[4];
+    KlyVec3 colors[4];
+} Person;
+
+#define G(k) (KLY_CHAR_GARMENT_##k + 1)
+
+/* Adults across the presentation continuum, skin tones from very light to
+ * very dark, hair types, ages, builds and limb differences. */
+static const Person people[] = {
+    { -0.8f, 1.63f, 27, 0.3f, 0.25f, 0.12f, 0.7f, 0, KLY_CHAR_UNDERTONE_COOL, KLY_CHAR_HAIR_LONG, KLY_CHAR_FACIAL_NONE,
+      0.22f, 0.95f, 0, 0.7f, KLY_CHAR_GLASSES_NONE, KLY_CHAR_HEARING_LEFT, 0, 0, false, false, { 0 },
+      { G(TSHIRT), G(SKIRT), G(SHOES) }, { { 0.30f, 0.55f, 0.45f }, { 0.45f, 0.18f, 0.35f }, { 0.15f, 0.12f, 0.1f } } },
+    { 0.85f, 1.80f, 68, 0.3f, 0.6f, 0.55f, 0, 0, KLY_CHAR_UNDERTONE_OLIVE, KLY_CHAR_HAIR_SHORT, KLY_CHAR_FACIAL_FULL_BEARD,
+      0.5f, 0.15f, 0.75f, 0.5f, KLY_CHAR_GLASSES_RECT, KLY_CHAR_HEARING_NONE, KLY_CHAR_LEG_LEFT, KLY_CHAR_LIMB_MIDDLE, true,
+      false, { 0 }, { G(LONGSLEEVE), G(SHORTS), G(SHOES) },
+      { { 0.55f, 0.15f, 0.12f }, { 0.35f, 0.32f, 0.25f }, { 0.25f, 0.2f, 0.15f } } },
+    { -0.2f, 1.76f, 31, 0.85f, 0.2f, 0.97f, 0, 0.55f, KLY_CHAR_UNDERTONE_NEUTRAL, KLY_CHAR_HAIR_BRAIDS, KLY_CHAR_FACIAL_NONE,
+      1.0f, 0.1f, 0, 0.6f, KLY_CHAR_GLASSES_NONE, KLY_CHAR_HEARING_NONE, KLY_CHAR_ARM_RIGHT, KLY_CHAR_LIMB_MIDDLE, false,
+      false, { 0 }, { G(TOP), G(PANTS), G(SHOES) },
+      { { 0.95f, 0.85f, 0.3f }, { 0.12f, 0.12f, 0.16f }, { 0.9f, 0.9f, 0.88f } } },
+    { 0.1f, 1.70f, 24, 0.35f, 0.3f, 0.86f, 0, 0, KLY_CHAR_UNDERTONE_WARM, KLY_CHAR_HAIR_COILY, KLY_CHAR_FACIAL_NONE,
+      0.95f, 0.1f, 0, 0.5f, KLY_CHAR_GLASSES_ROUND, KLY_CHAR_HEARING_NONE, 0, 0, false, false, { 0 },
+      { G(TSHIRT), G(PANTS), G(SHOES) }, { { 0.85f, 0.55f, 0.15f }, { 0.15f, 0.20f, 0.35f }, { 0.9f, 0.9f, 0.88f } } },
+    { -0.55f, 1.66f, 45, 0.2f, 0.65f, 0.38f, 0, 0, KLY_CHAR_UNDERTONE_WARM, KLY_CHAR_HAIR_BUN, KLY_CHAR_FACIAL_NONE,
+      0.8f, 0.2f, 0.15f, 0.5f, KLY_CHAR_GLASSES_NONE, KLY_CHAR_HEARING_NONE, 0, 0, false, false, { 0 },
+      { G(LONGSLEEVE), G(PANTS), G(COAT), G(SHOES) },
+      { { 0.9f, 0.88f, 0.8f }, { 0.25f, 0.22f, 0.2f }, { 0.20f, 0.35f, 0.55f }, { 0.3f, 0.18f, 0.12f } } },
+    { 0.7f, 1.90f, 35, 0.6f, 0.2f, 0.72f, 0, 0, KLY_CHAR_UNDERTONE_NEUTRAL, KLY_CHAR_HAIR_LOCS, KLY_CHAR_FACIAL_SHORT_BEARD,
+      0.95f, 0.1f, 0, 0.6f, KLY_CHAR_GLASSES_NONE, KLY_CHAR_HEARING_NONE, 0, 0, false, false, { 0 },
+      { G(TSHIRT), G(PANTS), G(SHOES) }, { { 0.25f, 0.45f, 0.70f }, { 0.65f, 0.55f, 0.40f }, { 0.2f, 0.2f, 0.2f } } },
+    { 0.0f, 1.68f, 22, 0.3f, 0.2f, 0.25f, 0.2f, 0, KLY_CHAR_UNDERTONE_OLIVE, KLY_CHAR_HAIR_PONYTAIL, KLY_CHAR_FACIAL_NONE,
+      0.6f, 0.2f, 0, 0.6f, KLY_CHAR_GLASSES_NONE, KLY_CHAR_HEARING_BOTH, 0, 0, false, true, { 0.15f, 0.65f, 0.6f },
+      { G(TSHIRT), G(SHORTS), G(SHOES) }, { { 0.95f, 0.95f, 0.95f }, { 0.2f, 0.45f, 0.25f }, { 0.8f, 0.2f, 0.2f } } },
+};
+#define PEOPLE ((int)(sizeof people / sizeof people[0]))
+
+static void person(int i, KlyCharacter *c) {
+    const Person *p = &people[i];
+    kly_char_init(c);
+    c->seed = 0x7265616dull + (uint64_t)i;
+    c->shape.presentation = p->presentation;
+    c->shape.height = p->height;
+    c->shape.age = p->age;
+    c->shape.muscle = p->muscle;
+    c->shape.fat = p->fat;
+    c->skin.tone = p->tone;
+    c->skin.freckles = p->freckles;
+    c->skin.vitiligo = p->vitiligo;
+    c->skin.undertone = p->undertone;
+    c->hair.style = p->hair;
+    c->hair.facial = p->facial;
+    c->hair.melanin = p->melanin;
+    c->hair.redness = p->redness;
+    c->hair.gray = p->gray;
+    c->hair.length = p->length;
+    c->hair.dyed = p->dyed;
+    c->hair.dye = p->dye;
+    c->accessories.glasses = p->glasses;
+    c->accessories.glasses_color = kly_v3(0.12f, 0.1f, 0.1f);
+    c->accessories.hearing_aids = p->hearing;
+    c->accessories.hearing_aid_color = kly_v3(0.75f, 0.7f, 0.65f);
+    if (p->limb_cut) {
+        c->limbs[p->limb].cut = p->limb_cut;
+        c->limbs[p->limb].prosthetic = p->prosthetic;
+        c->limbs[p->limb].color = kly_v3(0.3f, 0.32f, 0.35f);
+    }
+    for (int g = 0; g < 4 && p->garments[g]; ++g) kly_char_add_garment(c, (KlyCharGarmentKind)(p->garments[g] - 1), p->colors[g]);
+}
+
+/* A relaxed stance for the lineup: the creator's idle (breathing, a weight
+ * shift) with the arms lowered from the rest pose's A-shape. Keyed like the
+ * creator's pose clips (character frame, identity rests). */
+#define STAND_CLIP_ID 0x7374616e64ull
+
+static void rot_key(KlyClip *c, const char *bone, float t, KlyVec3 axis, float angle) {
+    char path[96];
+    snprintf(path, sizeof path, "bone:%s.rot", bone);
+    KlyQuat q = kly_quat_axis_angle(kly_v3_norm(axis), angle);
+    float v[4] = { q.x, q.y, q.z, q.w };
+    for (uint32_t i = 0; i < 4; ++i) kly_fcurve_insert(&kly_clip_channel(c, path, i)->curve, kly_keyframe(t, v[i]));
+}
+
+static void stand_clip(KlyClip *out) {
+    kly_clip_init(out, "stand");
+    out->guid = STAND_CLIP_ID;
+    out->flags = KLY_CLIP_LOOP | KLY_CLIP_IDENTITY_REST;
+    out->start = 0;
+    out->end = 4;
+    for (int k = 0; k <= 4; ++k) {
+        float t = (float)k, s = (k % 2) ? 1.0f : 0.0f;
+        rot_key(out, "Spine1", t, kly_v3(1, 0, 0), -0.025f * s);
+        rot_key(out, "Hips", t, kly_v3(0, 0, 1), k == 1 ? 0.02f : k == 3 ? -0.02f : 0.0f);
+        rot_key(out, "LeftArm", t, kly_v3(0, 0, 1), -0.62f - 0.02f * s);
+        rot_key(out, "RightArm", t, kly_v3(0, 0, 1), 0.62f + 0.02f * s);
+        rot_key(out, "Head", t, kly_v3(0, 1, 0), k == 1 ? 0.05f : k == 3 ? -0.05f : 0.0f);
+    }
+    kly_clip_finish(out);
+}
+
+static KlyEntity character(KlyRuntime *rt, int i, KlyVec3 pos, float yaw, uint64_t clip, float t) {
+    KlyEntity e = place(rt, "Outdoors", kly_iv3(0, 0, 0), pos, kly_quat_axis_angle(kly_v3(0, 1, 0), yaw));
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyCharacter ch;
+    person(i, &ch);
+    kly_char_copy(kly_ensure(ecs, e, KlyCharacter), &ch);
+    kly_char_fini(&ch);
+    KlyAnimPlayer *pl = kly_ensure(ecs, e, KlyAnimPlayer);
+    pl->clip = clip;
+    pl->speed = 1, pl->playing = true, pl->loop = true, pl->root_bone = -1;
+    pl->time = t;
+    return e;
+}
+
+static void pose_clips(KlyRuntime *rt) {
+    KlyAnimLibrary *lib = kly_runtime_anim_library(rt);
+    for (int k = 0; k < KLY_CHAR_POSE_COUNT; ++k) {
+        KlyClip clip;
+        kly_char_pose_clip((KlyCharPose)k, &clip);
+        kly_anim_library_add_clip(lib, &clip);
+        kly_clip_free(&clip);
+    }
+    KlyClip stand;
+    stand_clip(&stand);
+    kly_anim_library_add_clip(lib, &stand);
+    kly_clip_free(&stand);
+}
+
+/* The lineup in the Meadow. */
+static void shot_characters(Ctx *c) {
+    KlyRuntime *rt = runtime(c);
+    if (!rt) { c->failed++; return; }
+    start(rt, "Outdoors", kly_v3(32, 0.2f, 34));
+    pose_clips(rt);
+    for (int i = 0; i < PEOPLE; ++i) {
+        float x = 32.0f + ((float)i - (PEOPLE - 1) * 0.5f) * 0.95f;
+        character(rt, i, kly_v3(x, 0.0f, 30.0f), KLY_PI + 0.08f * ((float)i - 3.0f), i == 3 ? kly_char_pose_clip_id(KLY_CHAR_POSE_WAVE) : STAND_CLIP_ID,
+                  0.13f * (float)i);
+    }
+    look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(32.0f, 1.6f, 35.6f), kly_v3(32.0f, 1.0f, 30.0f), 42.0f);
+    capture(c, rt, "characters", 1280, 720, 40);
+    kly_runtime_destroy(rt);
+}
+
+/* ---- the editor ---------------------------------------------------------------- */
+
+typedef struct Ed { KlyRhi *rhi; KlyEditor *ed; uint32_t w, h; char cfg[1200]; } Ed;
+
+static bool editor_open(Ctx *c, Ed *e, const char *name, uint32_t w, uint32_t h) {
+    memset(e, 0, sizeof *e);
+    e->w = w, e->h = h;
+    e->rhi = kly_editor_rhi_create(0, false);
+    if (!e->rhi) {
+        fprintf(stderr, "klyto-screenshots: no Vulkan device\n");
+        return false;
+    }
+    snprintf(e->cfg, sizeof e->cfg, "%s/.klyto/screenshots-%s", c->example, name); /* default layout */
+    kly_fs_mkdirs(e->cfg);
+    e->ed = kly_editor_create(&(KlyEditorDesc){ .config_dir = e->cfg, .rhi = e->rhi });
+    if (!kly_editor_open_project(e->ed, c->example)) return false;
+    kly_editor_assets_wait(e->ed);
+    kly_editor_show_panel(e->ed, "Viewport", true); /* the project keeps the layout of the shot before */
+    return true;
+}
+
+static void editor_frames(Ed *e, int n) {
+    for (int i = 0; i < n; ++i) kly_editor_frame(e->ed, 1.0f / 60.0f, e->w, e->h);
+}
+
+static void editor_capture(Ctx *c, Ed *e, const char *name) {
+    editor_frames(e, 4);
+    kly_editor_wait_resident(e->ed);
+    editor_frames(e, 2);
+    kly_editor_wait_resident(e->ed);
+    uint8_t *px = kly_alloc((size_t)e->w * e->h * 4);
+    if (kly_editor_render_offscreen(e->ed, px)) save(c, name, px, e->w, e->h);
+    else c->failed++;
+    kly_free(px);
+}
+
+static void editor_close(Ed *e) {
+    if (e->ed) kly_editor_destroy(e->ed);
+    if (e->rhi) kly_editor_rhi_destroy(e->rhi);
+}
+
+/* Clicks a widget by its label (after a frame drew it). */
+static bool click(Ed *e, const char *label) {
+    KlyEditorRect r;
+    if (!kly_editor_ui_find(e->ed, label, &r)) return false;
+    kly_editor_ui_click(e->ed, r.x + r.w * 0.5f, r.y + r.h * 0.5f, false);
+    editor_frames(e, 3);
+    return true;
+}
+
+static void cam(Ed *e, KlyVec3 pos, float yaw, float pitch) {
+    e->ed->vp.cam.pos = pos;
+    e->ed->vp.cam.yaw = yaw;
+    e->ed->vp.cam.pitch = pitch;
+}
+
+#define GREETER_GUID 0x4a41430000000500ull /* examples/jac/gen_jac.c */
+
+/* The editor in the Entrance Hall: viewport, outliner, inspector, the
+ * tilemap Build panel and the Zone Map. */
+static void shot_editor(Ctx *c) {
+    Ed e;
+    if (!editor_open(c, &e, "editor", 1600, 900)) { c->failed++; editor_close(&e); return; }
+    kly_editor_set_active_zone(e.ed, "Main", kly_iv3(0, 0, 0));
+    editor_frames(&e, 2);
+    KlyEntity g = kly_entity_by_guid(kly_editor_ecs(e.ed), GREETER_GUID);
+    if (g) kly_editor_select(e.ed, g);
+    kly_editor_show_panel(e.ed, "Inspector", true);
+    kly_editor_show_panel(e.ed, "Build", true);
+    cam(&e, kly_v3(12.0f, 2.0f, 26.0f), 0.3f, -0.08f);
+    editor_capture(c, &e, "editor");
+    editor_close(&e);
+}
+
+/* The portal glow shader graph: node previews and the material preview. */
+static void shot_shader_graph(Ctx *c) {
+    Ed e;
+    if (!editor_open(c, &e, "shader-graph", 1600, 900)) { c->failed++; editor_close(&e); return; }
+    kly_editor_set_active_zone(e.ed, "Main", kly_iv3(0, 0, 0));
+    editor_frames(&e, 2);
+    if (!kly_editor_shader_graph_open(e.ed, "materials/portal_glow.kgraph")) c->failed++;
+    kly_editor_show_panel(e.ed, "Shader Graph", true);
+    kly_editor_show_panel(e.ed, "Graph", true);
+    kly_editor_show_panel(e.ed, "Viewport", false); /* the Graph tab shares its dock */
+    editor_frames(&e, 4);
+    if (getenv("KLY_SLANGC")) kly_editor_shader_graph_compile(e.ed);
+    kly_editor_shader_graph_wait(e.ed);
+    kly_editor_shader_graph_previews_wait(e.ed);
+    editor_frames(&e, 6);
+    kly_editor_shader_graph_previews_wait(e.ed);
+    editor_capture(c, &e, "shader-graph");
+    editor_close(&e);
+}
+
+#define INTRO_DIRECTOR 5350631499571922435ull
+
+/* The intro cutscene's timeline, with its cameras in the viewport. */
+static void shot_timeline(Ctx *c) {
+    Ed e;
+    if (!editor_open(c, &e, "timeline", 1600, 900)) { c->failed++; editor_close(&e); return; }
+    kly_editor_set_active_zone(e.ed, "Main", kly_iv3(0, 0, 0));
+    editor_frames(&e, 2);
+    KlyEntity d = kly_entity_by_guid(kly_editor_ecs(e.ed), INTRO_DIRECTOR);
+    if (d) kly_editor_select(e.ed, d);
+    kly_editor_show_panel(e.ed, "Timeline", true);
+    editor_frames(&e, 4);
+    kly_editor_anim_set_time(e.ed, 1.6f);
+    click(&e, "tl.preview_cameras"); /* the viewport looks through the shot's camera */
+    editor_capture(c, &e, "timeline");
+    editor_close(&e);
+}
+
+int main(int argc, char **argv) {
+    Ctx c = { 0 };
+    const char *example = "examples/jac";
+    for (int i = 1; i < argc; i++) {
+        if (strncmp(argv[i], "--slangc=", 9) == 0) {
+#if defined(_WIN32)
+            _putenv_s("KLY_SLANGC", argv[i] + 9);
+#else
+            setenv("KLY_SLANGC", argv[i] + 9, 1);
+#endif
+        } else if (strcmp(argv[i], "--example") == 0 && i + 1 < argc) {
+            example = argv[++i];
+        } else if (strcmp(argv[i], "--only") == 0 && i + 1 < argc) {
+            c.only = argv[++i];
+        } else if (!c.out && argv[i][0] != '-') {
+            c.out = argv[i];
+        } else {
+            c.out = NULL;
+            break;
+        }
+    }
+    if (!c.out) {
+        fprintf(stderr, "usage: klyto-screenshots OUT_DIR [--example DIR] [--only NAME] [--slangc=PATH]\n");
+        return 2;
+    }
+    kly_fs_mkdirs(c.out);
+    /* a private copy of the example */
+    const char *tmp = getenv("TMPDIR");
+#if defined(_WIN32)
+    if (!tmp) tmp = getenv("TEMP");
+#endif
+    snprintf(c.example, sizeof c.example, "%s/klyto-screenshots", tmp && tmp[0] ? tmp : "/tmp");
+    kly_fs_remove_tree(c.example);
+    copy_tree(example, c.example);
+    if (!kly_fs_exists(c.example)) {
+        fprintf(stderr, "klyto-screenshots: cannot copy %s\n", example);
+        return 1;
+    }
+    static const struct { const char *name; void (*fn)(Ctx *); } shots[] = {
+        { "meadow", shot_meadow },             { "characters", shot_characters }, { "editor", shot_editor },
+        { "shader-graph", shot_shader_graph }, { "timeline", shot_timeline },
+    };
+    for (size_t i = 0; i < sizeof shots / sizeof shots[0]; ++i)
+        if (wanted(&c, shots[i].name)) shots[i].fn(&c);
+    kly_fs_remove_tree(c.example);
+    return c.failed ? 1 : 0;
+}

@@ -195,9 +195,14 @@ KlyTerrainRenderer *kly_terrain_renderer_create(KlyRhi *rhi, KlyFormat color_for
         .vs = kly_shader_embedded("terrain.vs_terrain"), .fs = kly_shader_embedded("terrain.fs_terrain"),
         .cull = KLY_CULL_BACK, .depth_compare = KLY_COMPARE_LESS_EQUAL, .depth_write = true, .color_count = 1,
         .color_formats = { color_format }, .depth_format = depth_format, .name = "terrain" });
+    /* Foliage shapes carry every face they show: closed shapes, and thin cards
+     * with a triangle per side (kly_foliage_shape_mesh). Colour passes cull
+     * back faces, or a card's far-side triangle (same depth, its normal
+     * flipped by the shaders' two-sided lighting) would cover the near side;
+     * depth and shadows draw both. */
     r->foliage = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
         .vs = kly_shader_embedded("terrain.vs_foliage"), .fs = kly_shader_embedded("terrain.fs_foliage"),
-        .cull = KLY_CULL_NONE, .depth_compare = KLY_COMPARE_LESS_EQUAL, .depth_write = true, .color_count = 1,
+        .cull = KLY_CULL_BACK, .depth_compare = KLY_COMPARE_LESS_EQUAL, .depth_write = true, .color_count = 1,
         .color_formats = { color_format }, .depth_format = depth_format, .name = "foliage" });
     r->terrain_lit = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
         .vs = kly_shader_embedded("terrain.vs_terrain"), .fs = kly_shader_embedded("terrain.fs_terrain_lit"),
@@ -205,7 +210,7 @@ KlyTerrainRenderer *kly_terrain_renderer_create(KlyRhi *rhi, KlyFormat color_for
         .color_formats = { color_format }, .depth_format = depth_format, .name = "terrain lit" });
     r->foliage_lit = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
         .vs = kly_shader_embedded("terrain.vs_foliage"), .fs = kly_shader_embedded("terrain.fs_foliage_lit"),
-        .cull = KLY_CULL_NONE, .depth_compare = KLY_COMPARE_LESS_EQUAL, .depth_write = true, .color_count = 1,
+        .cull = KLY_CULL_BACK, .depth_compare = KLY_COMPARE_LESS_EQUAL, .depth_write = true, .color_count = 1,
         .color_formats = { color_format }, .depth_format = depth_format, .name = "foliage lit" });
     r->terrain_lit_blend = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
         .vs = kly_shader_embedded("terrain.vs_terrain"), .fs = kly_shader_embedded("terrain.fs_terrain_lit_blend"),
