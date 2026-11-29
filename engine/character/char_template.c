@@ -267,6 +267,12 @@ void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyV
     KlyVec3 *n0v = kly_alloc(sizeof(KlyVec3) * b->nv);
     char_vertex_normals(b->nv, b->v0, b->nf, b->quads, n0v);
     uint32_t *mk = vertex_masks(b);
+    /* the toes are smoothed again only where the fit moved the feet (the
+     * reference's are smoothed already: smoothing them twice would give
+     * every target that leaves the feet alone a delta on the toes) */
+    const uint32_t feet = GB(G_FOOT_L) | GB(G_FOOT_R);
+    bool feet_fit = !ref || memcmp(&b->body0.land[L_TOETIP_L], &to->land[L_TOETIP_L], sizeof(KlyVec3)) != 0 ||
+                    memcmp(&b->body0.land[L_TOETIP_R], &to->land[L_TOETIP_R], sizeof(KlyVec3)) != 0;
     for (uint32_t v = 0; v < b->nv; ++v) {
         if (b->vfixed[v]) {
             out[v] = (ref && fixed_same) ? ref[v] : fixed_place(&b->body0, to, fixed_region(b, v, b->v0[v]), b->v0[v]);
@@ -284,6 +290,7 @@ void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyV
             }
         }
         KlyVec3 p, n;
+        feet_fit = feet_fit || (mk[v] & feet) != 0;
         deform(b, x, v, b->v0[v], n0v[v], &p, &n);
         Cands c;
         cands_for(to, p, mk[v], 0.05f, &c);
@@ -295,7 +302,7 @@ void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyV
     }
     kly_free(mk);
     kly_free(n0v);
-    smooth_toes(b, to, out);
+    if (feet_fit) smooth_toes(b, to, out);
 }
 
 void base_fit(const CharBase *b, const CharBody *to, KlyVec3 *out) { base_fit_ex(b, to, NULL, out); }

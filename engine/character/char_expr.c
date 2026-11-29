@@ -27,6 +27,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 const char *const char_expression_names[KLY_CHAR_EXPRESSION_COUNT] = {
     "eyeBlinkLeft", "eyeLookDownLeft", "eyeLookInLeft", "eyeLookOutLeft", "eyeLookUpLeft", "eyeSquintLeft",
@@ -105,6 +106,10 @@ typedef struct ExprCtx {
     bool probe;
     KlyVec3 probe_c, probe_r;
     const float *geo;
+    /* the lips' vertices (upper only, lower only) and their mesh edges
+     * (two vertices each): the seams lip_guard_n keeps apart */
+    uint32_t *lip_v[2], lip_nv[2];
+    uint32_t *lip_e[2], lip_ne[2];
 } ExprCtx;
 #define LID_BINS 16
 
@@ -557,8 +562,9 @@ static bool symmetric(int e) {
 
 /* ---- lip contact ---- */
 
-/* Envelope of a lip's seam: per 0.25 mm column of x, the lowest upper-lip
- * (or highest lower-lip) point, missing columns interpolated. */
+/* A lip's vertices per 0.25 mm column of x: the lowest upper-lip (or
+ * highest lower-lip) point, missing columns interpolated (the seal's gap
+ * along the seam, lip_gaps). */
 #define LIP_COLS 400
 #define LIP_X0 (-0.05f)
 #define LIP_DX 0.00025f
@@ -584,36 +590,141 @@ static void lip_envelope(const ExprCtx *x, const KlyVec3 *d, bool upper, float *
     }
 }
 
-static float lip_env_at(const float *env, float px) {
-    int c = (int)floorf((px - LIP_X0) / LIP_DX);
-    return c < 0 || c >= LIP_COLS ? NAN : env[c];
+/* The seam as a continuous curve: per lip, the lower (upper lip) or upper
+ * (lower lip) envelope of its mesh edges seen from the front, at any x the
+ * lowest (highest) point of the lip's edges spanning it. It moves with the
+ * vertices continuously, so a shape that shifts the mouth sideways moves
+ * it only as far as it moves the lip (columns of a fixed width gain or
+ * lose a vertex as the shift carries it across them, and the guard's
+ * correction jumped with it). Two such piecewise linear envelopes are
+ * furthest through each other at one of their vertices' x (between those
+ * the difference of the upper's minimum and the lower's maximum of lines
+ * is convex), so checking every lip vertex against the other lip's
+ * envelope finds every crossing. The edges are listed per 0.25 mm column
+ * of x for the queries only (an edge in every column it spans: exact). */
+typedef struct LipSeam {
+    uint32_t start[LIP_COLS + 1];
+    uint32_t *col;   /* per column the edges spanning it */
+    float (*seg)[4]; /* per edge: its ends' x and y, left end first */
+    uint32_t cap;
+} LipSeam;
+
+static int lip_col(float px) { return (int)floorf((px - LIP_X0) / LIP_DX); }
+
+static int cmp_u64_asc(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* Each lip's vertices (upper only, lower only, ascending) and the edges of
+ * its faces between two of them (each once, ascending). */
+static void lip_seams_init(ExprCtx *x) {
+    const CharBase *b = x->b;
+    for (int k = 0; k < 2; ++k) {
+        KlyVec(uint32_t) vs = { 0 };
+        KlyVec(uint64_t) keys = { 0 };
+        for (uint32_t v = 0; v < b->nv; ++v)
+            if (k ? lip_lower(x, v) : lip_upper(x, v)) kly_vec_push(&vs, v);
+        for (uint32_t f = 0; f < b->nf; ++f)
+            for (int c = 0; c < 4; ++c) {
+                uint32_t p = b->quads[4 * f + c], q = b->quads[4 * f + (c + 1) % 4];
+                bool in = k ? lip_lower(x, p) && lip_lower(x, q) : lip_upper(x, p) && lip_upper(x, q);
+                if (in && p != q) kly_vec_push(&keys, p < q ? (uint64_t)p << 32 | q : (uint64_t)q << 32 | p);
+            }
+        if (keys.len > 1) qsort(keys.data, keys.len, sizeof(uint64_t), cmp_u64_asc);
+        x->lip_e[k] = kly_alloc(sizeof(uint32_t) * 2 * (keys.len ? keys.len : 1));
+        x->lip_ne[k] = 0;
+        for (uint32_t i = 0; i < keys.len; ++i) {
+            if (i && keys.data[i] == keys.data[i - 1]) continue;
+            x->lip_e[k][2 * x->lip_ne[k]] = (uint32_t)(keys.data[i] >> 32);
+            x->lip_e[k][2 * x->lip_ne[k] + 1] = (uint32_t)keys.data[i];
+            x->lip_ne[k]++;
+        }
+        x->lip_v[k] = vs.data, x->lip_nv[k] = vs.len;
+        kly_vec_free(&keys);
+    }
+}
+
+/* lip k's (0 upper, 1 lower) seam at displacement d */
+static void lip_seam_build(const ExprCtx *x, const KlyVec3 *d, int k, LipSeam *s) {
+    const KlyVec3 *v0 = x->b->v0;
+    const uint32_t *e = x->lip_e[k];
+    uint32_t ne = x->lip_ne[k], fill[LIP_COLS];
+    if (!s->seg) s->seg = kly_alloc(sizeof(float[4]) * (ne ? ne : 1));
+    memset(s->start, 0, sizeof s->start);
+    for (uint32_t i = 0; i < ne; ++i) {
+        KlyVec3 pa = kly_v3_add(v0[e[2 * i]], d[e[2 * i]]), pb = kly_v3_add(v0[e[2 * i + 1]], d[e[2 * i + 1]]);
+        if (pb.x < pa.x) {
+            KlyVec3 t = pa;
+            pa = pb, pb = t;
+        }
+        s->seg[i][0] = pa.x, s->seg[i][1] = pa.y, s->seg[i][2] = pb.x, s->seg[i][3] = pb.y;
+        int c0 = lip_col(pa.x), c1 = lip_col(pb.x);
+        if (c1 < 0 || c0 >= LIP_COLS) continue;
+        c0 = c0 < 0 ? 0 : c0, c1 = c1 >= LIP_COLS ? LIP_COLS - 1 : c1;
+        for (int c = c0; c <= c1; ++c) s->start[c + 1]++;
+    }
+    for (int c = 0; c < LIP_COLS; ++c) s->start[c + 1] += s->start[c], fill[c] = s->start[c];
+    if (s->cap < s->start[LIP_COLS]) {
+        kly_free(s->col);
+        s->cap = s->start[LIP_COLS];
+        s->col = kly_alloc(sizeof(uint32_t) * s->cap);
+    }
+    for (uint32_t i = 0; i < ne; ++i) {
+        int c0 = lip_col(s->seg[i][0]), c1 = lip_col(s->seg[i][2]);
+        if (c1 < 0 || c0 >= LIP_COLS) continue;
+        c0 = c0 < 0 ? 0 : c0, c1 = c1 >= LIP_COLS ? LIP_COLS - 1 : c1;
+        for (int c = c0; c <= c1; ++c) s->col[fill[c]++] = i;
+    }
+}
+
+static void lip_seam_free(LipSeam *s) {
+    kly_free(s->col);
+    kly_free(s->seg);
+}
+
+/* The seam's height at px (NAN where no edge of the lip spans px). */
+static float lip_seam_at(const LipSeam *s, bool upper, float px) {
+    int c = lip_col(px);
+    if (c < 0 || c >= LIP_COLS || s->start[c] == s->start[c + 1]) return NAN;
+    float best = upper ? INFINITY : -INFINITY;
+    bool any = false;
+    for (uint32_t j = s->start[c]; j < s->start[c + 1]; ++j) {
+        const float *g = s->seg[s->col[j]];
+        if (px < g[0] || px > g[2]) continue;
+        float y = g[2] > g[0] ? g[1] + (g[3] - g[1]) * ((px - g[0]) / (g[2] - g[0])) : upper ? fminf(g[1], g[3]) : fmaxf(g[1], g[3]);
+        best = upper ? fminf(best, y) : fmaxf(best, y);
+        any = true;
+    }
+    return any ? best : NAN;
 }
 
 /* A shape may not push one lip through the other: where a lip vertex
- * crosses the other lip's seam, both meet halfway (a few passes; only the
- * crossing vertices move). */
+ * crosses the other lip's seam, both meet halfway (a few passes, each
+ * against the seams at its start; only the crossing vertices move). */
 static void lip_guard_n(const ExprCtx *x, KlyVec3 *d, int passes) {
     const CharBase *b = x->b;
-    float *up = kly_alloc(sizeof(float) * LIP_COLS), *lo = kly_alloc(sizeof(float) * LIP_COLS);
+    LipSeam seam[2];
+    memset(seam, 0, sizeof seam);
     for (int pass = 0; pass < passes; ++pass) {
-        lip_envelope(x, d, true, up);
-        lip_envelope(x, d, false, lo);
+        lip_seam_build(x, d, 0, &seam[0]);
+        lip_seam_build(x, d, 1, &seam[1]);
         bool any = false;
-        for (uint32_t v = 0; v < b->nv; ++v) {
-            bool u = lip_upper(x, v), l = lip_lower(x, v);
-            if (!u && !l) continue;
-            KlyVec3 p = kly_v3_add(b->v0[v], d[v]);
-            float other = lip_env_at(u ? lo : up, p.x);
-            if (isnan(other) || fabsf(other) > 1e8f) continue;
-            float over = u ? other - p.y : p.y - other;
-            if (over <= 0) continue;
-            d[v].y += (u ? 0.5f : -0.5f) * over + (u ? 1e-5f : -1e-5f);
-            any = true;
-        }
+        for (int k = 0; k < 2; ++k)
+            for (uint32_t i = 0; i < x->lip_nv[k]; ++i) {
+                uint32_t v = x->lip_v[k][i];
+                KlyVec3 p = kly_v3_add(b->v0[v], d[v]);
+                float other = lip_seam_at(&seam[1 - k], k == 1, p.x);
+                if (isnan(other)) continue;
+                float over = k == 0 ? other - p.y : p.y - other;
+                if (over <= 0) continue;
+                d[v].y += k == 0 ? 0.5f * over + 1e-5f : -0.5f * over - 1e-5f;
+                any = true;
+            }
         if (!any) break;
     }
-    kly_free(up);
-    kly_free(lo);
+    lip_seam_free(&seam[0]);
+    lip_seam_free(&seam[1]);
 }
 
 static void lip_guard(const ExprCtx *x, KlyVec3 *d) { lip_guard_n(x, d, 6); }
@@ -1050,9 +1161,9 @@ static void pair_correctives(ExprCtx *x, CharBase *b, KlyVec3 *const *full, KlyV
             for (int q = 0; q < 12; ++q) {
                 float wa = lattice_pts[q][0], wb = lattice_pts[q][1];
                 /* the lips' pairs at the four points off both axes' half
-                 * knots (the lattice's others gain them nothing: between the
-                 * points their crossings come and go with the columns a
-                 * sideways shift moves the seam across) */
+                 * knots (with the seams compared as curves, lip_guard_n,
+                 * that keeps every pair from crossing between its nodes:
+                 * character_expressions_pairs_between_nodes) */
                 bool inner = (wa == 0.25f || wa == 0.75f) && (wb == 0.25f || wb == 0.75f);
                 if (!seal && !inner) continue;
                 expr_full(x, la, -1, wa, qa, dl);
@@ -1293,6 +1404,7 @@ void base_build_expressions(CharBase *b) {
         for (int k = 0; k < 4; ++k)
             if (b->sj[v][k] == J_JAW) x.jaw[v] += b->sw[v][k];
     lid_rims(&x);
+    lip_seams_init(&x);
     /* the action-unit masks, once per vertex: each unit's surface distance
      * first (its centre and radii probed on a head vertex) */
     x.mask = kly_calloc((size_t)b->nv * AU_COUNT, sizeof(float));
@@ -1407,4 +1519,5 @@ void base_build_expressions(CharBase *b) {
     kly_free(x.jaw);
     kly_free(x.mask);
     kly_free(x.mask_sym);
+    for (int k = 0; k < 2; ++k) kly_free(x.lip_v[k]), kly_free(x.lip_e[k]);
 }

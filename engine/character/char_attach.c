@@ -192,7 +192,7 @@ static bool grid_nearest_q(const TriGrid *g, uint32_t *stamp, uint32_t stamp_n, 
         *query = 1;
     }
     uint32_t qid = *query;
-    float best = within ? reach * reach : 1e30f;
+    float best = within ? reach * reach : 1e30f, best_r = sqrtf(best); /* best_r: sqrtf(best) */
     bool found = false;
     for (int ring = 0; ring <= r; ++ring) {
         for (int z = cz - ring; z <= cz + ring; ++z)
@@ -207,7 +207,7 @@ static bool grid_nearest_q(const TriGrid *g, uint32_t *stamp, uint32_t stamp_n, 
                         stamp[qi] = qid;
                         if (within) {
                             const KlyVec4 *sp = &g->sphere.data[qi];
-                            float dx = p.x - sp->x, dy = p.y - sp->y, dz = p.z - sp->z, rr = sqrtf(best) + sp->w;
+                            float dx = p.x - sp->x, dy = p.y - sp->y, dz = p.z - sp->z, rr = best_r + sp->w;
                             if (dx * dx + dy * dy + dz * dz > rr * rr) continue;
                         }
                         for (uint32_t t = 2 * qi; t < 2 * qi + 2; ++t) {
@@ -217,6 +217,7 @@ static bool grid_nearest_q(const TriGrid *g, uint32_t *stamp, uint32_t stamp_n, 
                             float d = kly_v3_len2(kly_v3_sub(p, c));
                             if (d < best || (found && d == best && t < *tri)) {
                                 best = d, *tri = t, *q = c, *u = uu, *v = vv;
+                                best_r = sqrtf(best);
                                 found = true;
                             }
                         }
@@ -224,7 +225,7 @@ static bool grid_nearest_q(const TriGrid *g, uint32_t *stamp, uint32_t stamp_n, 
                 }
         /* anything outside the searched cube is at least this far */
         float outside = (float)ring * g->cell + m0;
-        if (found && sqrtf(best) < outside) break;
+        if (found && best_r < outside) break;
         if (within && !found && outside >= reach) break;
     }
     return found;

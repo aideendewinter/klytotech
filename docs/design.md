@@ -771,7 +771,9 @@ over gradually from the straight-line distance where the way round grows,
 gated by the lip, lid and jaw labels; painted masks are art content, which
 the generated base carries none of: artists' bases bring their own shapes)
 with a displacement per unit; lids turn about
-the eyeball and stop at the other lid, lips never cross each other;
+the eyeball and stop at the other lid, lips never cross each other (the
+guard compares their seams as continuous curves: the envelope of each
+lip's mesh edges seen from the front, checked at every lip vertex);
 correctives keep partial and combined shapes right (in-betweens of the
 blink and the jaw, combinations of the blink with the other lid shapes, the
 jaw with mouthClose and mouthFunnel, the smile with cheekSquint, and every
@@ -791,7 +793,10 @@ vertices and report what changed; an expression or corrective whose inputs
 (the scale, the bindings, the vertices it reads) are bit for bit the last
 bake's keeps its last output, and the others are made from a plan of the
 output vertices they move kept per bind index, so a skeletal slider remakes
-no face shape. Given a job system, a bake pushes
+no face shape; the face's live shapes likewise keep their morphs and their
+strand rig and collider deltas while every input they read (the face's
+body, landmarks and parts, the hair colliders, the guides, the stature) is
+bit for bit the last bake's. Given a job system, a bake pushes
 garments out, builds morph targets and hashes its output on the workers
 (the same bytes as on one thread); interactive bakes (a slider being
 dragged) leave the live shapes' garment push-out in creases to a
@@ -876,7 +881,8 @@ bake's own, the full bake's bytes, so ticks are the same on any number of
 workers and in replays (`runtime_char_interactive_bakes_refine_without_touching_the_simulation`); `.kchar` files are assets and the base files are cooked with the
 project (without them the base generates on a job while characters show
 stand-in mannequins; a recorded session notes the tick of the switch and
-replays make it there). The hair's simulation state is saved with the game
+replays make it there: recordings from version 3 of the replay format on;
+older recordings carry no such tick and replay as they did). The hair's simulation state is saved with the game
 and carried over from bake to bake. Gates come from the project (`content nudity=#true` in
 `project.kproj`) and the player (`content.nudity`). The embeddable creator
 (`kly/char_creator.h`) is generated from the parameter metadata for any
