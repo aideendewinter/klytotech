@@ -815,9 +815,11 @@ typedef struct KlyRuntimeRenderStats {
      * out (saved with the game) */
     uint32_t hlod_hidden_statics;
     /* Presentation into KlyRuntimeDesc.window (all 0 without a swapchain):
-     * its size and whether it presents with vsync (FIFO). */
+     * its size, whether it presents with vsync (FIFO) and whether the
+     * surface can present without (display.vsync off has no effect when
+     * it cannot). */
     bool swapchain;
-    bool vsync;
+    bool vsync, vsync_optional;
     uint32_t present_width, present_height;
     uint32_t presented;         /* frames presented so far */
 } KlyRuntimeRenderStats;

@@ -803,9 +803,11 @@ bool rt_render_present(RtRender *r, const RtFrame *frame) {
     return shown;
 }
 
-bool rt_render_present_info(const RtRender *r, bool *vsync, uint32_t *width, uint32_t *height, uint32_t *presented) {
+bool rt_render_present_info(const RtRender *r, bool *vsync, bool *vsync_optional, uint32_t *width, uint32_t *height,
+                            uint32_t *presented) {
     if (!r || !r->swapchain) return false;
     *vsync = kly_rhi_swapchain_vsync(r->swapchain);
+    *vsync_optional = kly_rhi_swapchain_vsync_optional(r->swapchain);
     *width = r->sc_width;
     *height = r->sc_height;
     *presented = r->presented;
