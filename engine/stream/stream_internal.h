@@ -94,6 +94,7 @@ typedef struct Hint {
     KlyStreamHint id;
     KlyTier tier;
     HintZoneVec zones;
+    bool unsaved;             /* kly_stream_hint_set_saved: its owner makes it again after a load */
 } Hint;
 typedef KlyVec(Hint) HintVec;
 

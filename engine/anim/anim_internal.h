@@ -18,6 +18,11 @@ float anim_bezier_segment(const KlyKeyframe *k0, const KlyKeyframe *k1, float t)
 /* A rig slot's value only when this pose wrote it (never adds a slot). */
 bool anim_pose_read_written(const KlyRig *r, const KlyPose *p, const char *path, uint32_t index, float *out);
 
+/* A saved property slot made again with its flags (anim_ecs.c's saves);
+ * the slot index, or -1. */
+int32_t anim_rig_slot_restore(KlyRig *r, uint32_t kind, const char *entity_path, const char *property, uint32_t index,
+                              uint32_t rotation_mode, bool discrete);
+
 /* ---- animators (anim_animator.c), driven by the ECS layer ---- */
 
 #include "kly/anim_graph.h"

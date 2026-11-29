@@ -13,12 +13,22 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 source "$root/tools/zig-env.sh"
+source "$root/tools/caches.sh"
 cc="${CC:-cc}"
 cxx="${CXX:-c++}"
 # Object cache, unique per checkout so separate worktrees never share objects.
-root_key="$(printf '%s' "$root" | cksum | cut -d' ' -f1)"
-out="${KLY_SANITIZE_OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/klytotech-sanitize/$root_key}"
-mkdir -p "$out"
+# The caches of checkouts that are gone or unused for a while are deleted
+# here (tools/caches.sh); a KLY_SANITIZE_OUT of your own is left alone.
+root_key="$(kly_cache_key "$root")"
+if [[ -n "${KLY_SANITIZE_OUT:-}" ]]; then
+    out="$KLY_SANITIZE_OUT"
+    mkdir -p "$out"
+else
+    out="$kly_cache_home/klytotech-sanitize/$root_key"
+    kly_sanitize_caches "$out" "$root"
+fi
+zig_cache="$kly_cache_home/klytotech-zig"
+kly_zig_cache "$zig_cache"
 filter="${1:-}"
 
 # Engine sources and suites: the same lists build.zig reads (module.zig files
@@ -39,7 +49,7 @@ kly_dep_includes=(); kly_dep_defines=(); kly_dep_c=(); kly_dep_cxx=(); kly_dep_l
 kly_prep="$out/prep" # deps.sh names installed files relative to this
 if [[ $uses_deps == 1 ]]; then
     "$ZIG" build sanitize-prep --prefix "$out/prep" \
-        --cache-dir "${XDG_CACHE_HOME:-$HOME/.cache}/klytotech-zig" >/dev/null
+        --cache-dir "$zig_cache" >/dev/null
     # shellcheck source=/dev/null
     kly_prep="$out/prep" source "$out/prep/deps.sh"
     kly_dep_includes+=("$out/prep/shaders")
@@ -60,7 +70,7 @@ cxxflags=(-std=c++17 -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined
 # theirs. Headers are installed next to the libraries.
 tp="$out/third-party"
 "$ZIG" build third-party --build-file "$root/build.zig" -Doptimize=ReleaseFast --prefix "$tp" \
-    --cache-dir "${XDG_CACHE_HOME:-$HOME/.cache}/klytotech-zig" >/dev/null
+    --cache-dir "$zig_cache" >/dev/null
 flags+=(-I"$tp/include")
 mapfile -t tp_macros < <(grep -oE '\.\{ "MA_[A-Z_]+", "1" \}' "$root/third_party/deps.zig" | grep -oE 'MA_[A-Z_]+')
 for m in "${tp_macros[@]}"; do flags+=(-D"$m=1"); done

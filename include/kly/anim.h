@@ -76,7 +76,15 @@
  * round trip, the same on any number of threads.
  * Everything in 1-3 is simulation state: deterministic for any number of
  * threads (kly_anim_state_hash), saved through the reflected components
- * (player time, loops); poses are derived from them.
+ * (player time, loops, animator layers, first-evaluation captures); poses
+ * are derived from them. What a rig keeps outside its components goes in
+ * the save's animation chunk (kly_anim_attach_save): its property slots
+ * with their rest values (what overlays blend from and leave behind,
+ * captured from the entity's values when a slot first binds), whether it
+ * has been evaluated yet, game code's settings (driven, morph overrides,
+ * targets, a driven rig's pose) and the overlays queued for the next tick.
+ * A load drops every rig state and applies the saved ones as the rigs bind
+ * again in the next tick, so a game saved mid-cutscene continues exactly.
  *
  * Presentation. kly_anim_present(alpha) interpolates every rig's pose
  * between the previous and the current tick (render frames between ticks)
@@ -97,6 +105,7 @@
 #include "assets.h"
 #include "ecs.h"
 #include "job.h"
+#include "save.h"
 
 KLY_EXTERN_C_BEGIN
 
@@ -260,6 +269,12 @@ typedef struct KlyAnimDesc {
 KlyAnim *kly_anim_create(const KlyAnimDesc *desc);
 void kly_anim_destroy(KlyAnim *a);
 void kly_anim_register_components(KlyEcs *ecs);
+
+/* Registers the save's KLY_SAVE_CHUNK_ANIM chunk (rig state outside the
+ * components, see above; a file without it drops the rig states, like a
+ * fresh runtime). NULL detaches (before destroying the save). */
+#define KLY_SAVE_CHUNK_ANIM KLY_SAVE_FOURCC('A', 'N', 'I', 'M')
+bool kly_anim_attach_save(KlyAnim *a, KlySave *save);
 KlyAnimLibrary *kly_anim_library(const KlyAnim *a);
 
 /* One simulation step (what Anim.tick runs). */

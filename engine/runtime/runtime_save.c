@@ -33,12 +33,25 @@
  * records; their bodies are keyed like any other, and the load makes them
  * again before the restores finish (kly_portal_ghosts_restore). Each
  * portal's frame at the last step, which the next step sweeps moving
- * portals from, is saved too. */
+ * portals from, is saved too.
+ *
+ * Stream hints (version 5). Hints game code holds are simulation input (a
+ * Full hint keeps its zones instantiated), so they are saved with their ids
+ * (kly_stream_hints_write) and are back before the load's settle, which
+ * then instantiates the hinted zones like the run that saved had them. A
+ * world shift's hint is left to the shift chunk (the shift hints again).
+ *
+ * Not saved: the ECS's own tick counter, which only times the collection
+ * of empty archetype tables (every KLY_ECS_TABLE_IDLE_TICKS). Collection
+ * only changes the order queries visit a recreated archetype's rows in, and
+ * a load recreates every table in an order of its own anyway; nothing in
+ * the simulation depends on that order (systems sort by GUID or entity),
+ * which the save tests check by loading at other collection phases. */
 #include "runtime_internal.h"
 
 /* 2: each view's first-person body setting; 3: each world's physics state;
- * 4: the portal stream input and the portal ghosts */
-#define RT_CHUNK_VERSION 4u
+ * 4: the portal stream input and the portal ghosts; 5: the stream hints */
+#define RT_CHUNK_VERSION 5u
 
 static void write_pos(KlyBinWriter *w, KlyGlobalPos p) {
     kly_bin_vari(w, p.cell.x);
@@ -234,6 +247,7 @@ static void chunk_write(void *user, KlyBinWriter *w) {
         kly_free(state);
     }
     write_portals(rt, w);
+    kly_stream_hints_write(rt->stream, w);
 }
 
 /* The chunk's structure, without touching anything: the reader must not
@@ -277,6 +291,10 @@ static bool chunk_validate(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
         }
     }
     if (version >= 4) read_portals(NULL, r);
+    if (version >= 5 && !kly_stream_hints_read(NULL, r)) {
+        kly_sb_appendf(warnings, "runtime chunk: stream hints are corrupt\n");
+        return false;
+    }
     if (r->failed) {
         kly_sb_appendf(warnings, "runtime chunk is truncated\n");
         return false;
@@ -372,6 +390,7 @@ static bool chunk_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
     kly_vec_clear(&rt->load_ghosts);
     rt->load_portals = version >= 4;
     if (rt->load_portals) read_portals(rt, r);
+    if (version >= 5 && !kly_stream_hints_read(rt->stream, r)) r->failed = true;
     if (r->failed) {
         kly_sb_appendf(warnings, "runtime chunk is truncated\n");
         return false;

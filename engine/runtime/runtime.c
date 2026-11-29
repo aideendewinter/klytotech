@@ -3,6 +3,7 @@
  * player controller. */
 #include "runtime_internal.h"
 #include "kly/module.h"
+#include "kly/timeline.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1496,6 +1497,10 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
                                                                 .load_effect = shift_effect, .user = rt });
     kly_shift_set_current(rt->shifts);
     kly_shift_attach_save(rt->shifts, rt->save); /* shifts in flight resume after a load */
+    /* rig state outside the components (overlay rests), skipped signals, the cameras' last outputs */
+    if (kly_runtime_anim(rt)) kly_anim_attach_save(kly_runtime_anim(rt), rt->save);
+    if (kly_runtime_timeline(rt)) kly_timeline_attach_save(kly_runtime_timeline(rt), rt->save);
+    if (rt->cams) kly_camera_attach_save(rt->cams, rt->save);
 
     rt->q_dynamic = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = {
         { KLY_ID(KlyDynamic), KLY_ACCESS_NONE, KLY_OPER_AND }, { KLY_ID(KlyTransform), KLY_ACCESS_READ, KLY_OPER_AND } } });
@@ -1568,6 +1573,10 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     }
     kly_vec_free(&rt->worlds);
     kly_agents_destroy(rt->agents);
+    /* the chunks of systems that outlive the save */
+    if (kly_runtime_anim(rt)) kly_anim_attach_save(kly_runtime_anim(rt), NULL);
+    if (kly_runtime_timeline(rt)) kly_timeline_attach_save(kly_runtime_timeline(rt), NULL);
+    if (rt->cams) kly_camera_attach_save(rt->cams, NULL);
     kly_save_destroy(rt->save);
     if (rt->q_dynamic) kly_query_free(rt->ecs, rt->q_dynamic);
     if (rt->q_agents) kly_query_free(rt->ecs, rt->q_agents);

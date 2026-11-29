@@ -106,6 +106,36 @@ Module dependency order (a module may only include headers of modules to its lef
 - Determinism tests compare `kly_ecs_state_hash` or module-specific hashes across
   thread counts and runs.
 
+## Build caches
+
+The tools keep their caches under `~/.cache` (`$XDG_CACHE_HOME`) and prune
+them themselves (`tools/caches.sh`), so many checkouts (worktrees) don't
+fill the disk; what they remove is printed (`caches: ...`).
+
+- `klytotech-sanitize/<key>`: `tools/sanitize.sh`'s objects, one per
+  checkout (key = `cksum` of its path; `checkout` names the path,
+  `last-used` is touched every run). Each sanitize run first deletes the
+  caches whose checkout no longer exists and those unused for
+  `KLY_CACHE_MAX_AGE_DAYS` (default 14). Caches from before `checkout` files
+  learn their path from their objects' debug info (only when it hashes to
+  their key; otherwise age alone decides). `KLY_SANITIZE_OUT` (a directory of
+  your own) is never pruned. `tools/check-symbols.sh` reads the checkout's
+  objects there.
+- `klytotech-zig`: zig's cache, shared by every checkout (`tools/test.sh`,
+  `tools/test-windows.sh`, `tools/xvfb-test.sh` through test.sh, and
+  sanitize.sh's zig steps). Zig can't lose single entries (a manifest whose
+  output is gone fails the build until the manifest goes too), so the cache
+  is wiped whole: when its disk has less than `KLY_CACHE_MIN_FREE_GB` free
+  (default 40), when it is larger than `KLY_ZIG_CACHE_MAX_GB` (default 150;
+  measured with `du` in the background at most every six hours, acted on by
+  the next run) or when it wasn't used for `KLY_CACHE_MAX_AGE_DAYS`. Every
+  run holds a shared `flock` on `klytotech-zig.lock`, and a wipe happens
+  only when no other run holds it (it renames the cache away and deletes it
+  in the background, so the run goes on at once with an empty cache). Run
+  zig on that cache directory only through the tools: a bare
+  `zig build --cache-dir ~/.cache/klytotech-zig` takes no lock.
+- 0 turns a limit off; `KLY_CACHE_PRUNE=0` turns pruning off altogether.
+
 ## Commits
 
 Brief, descriptive subject line in the imperative ("Add zone streaming tiers");
