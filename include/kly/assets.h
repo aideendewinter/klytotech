@@ -561,6 +561,9 @@ void kly_cooked_mesh_triangles(const KlyModelView *v, uint32_t mesh, KlyMat4 xf,
                                KlyModelIndices *indices);
 void kly_cooked_model_triangles(const KlyModelView *v, KlyMat4 xf, bool flip, KlyModelPoints *verts,
                                 KlyModelIndices *indices);
+/* A mesh's local bounds: its submeshes' boxes, portal faces left out.
+ * False for a mesh out of range or with no such submesh. */
+bool kly_cooked_mesh_bounds(const KlyModelView *v, uint32_t mesh, KlyAabb *out);
 /* The DATA payload of a registered importer's cooked file of `kind`. */
 bool kly_cooked_data_view(const void *data, size_t size, uint32_t kind, const void **payload, size_t *payload_size);
 static inline const char *kly_cooked_str(const KlyModelView *v, uint32_t offset) {

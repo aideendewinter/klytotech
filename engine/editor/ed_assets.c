@@ -517,6 +517,18 @@ static KlyVec3 drop_point(KlyEditor *ed, KlyVec3 ro, KlyVec3 rd) {
     return kly_v3_add(ro, kly_v3_scale(rd, best));
 }
 
+bool ed_mesh_bounds(KlyEditor *ed, uint64_t model, uint32_t mesh, KlyAabb *out) {
+    if (ed_scene_gpu_mesh_bounds(ed_gpu_scene(ed->gpu), model, mesh, out)) return true;
+    /* No GPU scene (or the model not loaded there yet): the cooked file. */
+    EdAssets *a = ed->assets;
+    KlyMappedFile f;
+    if (!a || !a->db || !model || !kly_assets_map(a->db, model, &f)) return false;
+    KlyModelView v;
+    bool ok = kly_cooked_model_view(f.data, f.size, &v) && kly_cooked_mesh_bounds(&v, mesh, out);
+    kly_cooked_unmap(&f);
+    return ok;
+}
+
 KlyEntity kly_editor_place_asset(KlyEditor *ed, uint64_t guid, KlyVec3 local_pos) {
     EdAssets *a = ed->assets;
     KlyAssetInfo info;
@@ -526,7 +538,7 @@ KlyEntity kly_editor_place_asset(KlyEditor *ed, uint64_t guid, KlyVec3 local_pos
     /* Stand the mesh on the point: its bounds' bottom at local_pos.y. */
     KlyAabb mb;
     KlyVec3 pos = local_pos;
-    if (ed_scene_gpu_mesh_bounds(ed_gpu_scene(ed->gpu), guid, 0, &mb)) pos.y -= mb.min.y;
+    if (ed_mesh_bounds(ed, guid, 0, &mb)) pos.y -= mb.min.y;
     KlyStr stem = kly_path_stem(kly_str(info.path));
     char name[96];
     snprintf(name, sizeof name, "%.*s", KLY_STR_ARG(stem));
