@@ -546,6 +546,21 @@ typedef struct KlyAudioView {
 bool kly_cooked_model_view(const void *data, size_t size, KlyModelView *out);
 bool kly_cooked_image_view(const void *data, size_t size, KlyImageView *out);
 bool kly_cooked_audio_view(const void *data, size_t size, KlyAudioView *out);
+/* A cooked model's collision triangles, the ones physics makes mesh,
+ * hull and heightfield colliders of (the runtime) and the editor tests
+ * camera occlusion against: a mesh's submeshes (portal faces left out: a
+ * portal is a hole, not a wall) placed by `xf` (winding flipped with
+ * `flip`), appended to verts and indices (three per triangle,
+ * counter-clockwise fronts); a whole model's meshes placed by its nodes
+ * (meshes as they are when it has no nodes). kly_cooked_node_world is a
+ * node's model-space matrix. */
+typedef KlyVec(KlyVec3) KlyModelPoints;
+typedef KlyVec(uint32_t) KlyModelIndices;
+KlyMat4 kly_cooked_node_world(const KlyModelView *v, int32_t node);
+void kly_cooked_mesh_triangles(const KlyModelView *v, uint32_t mesh, KlyMat4 xf, bool flip, KlyModelPoints *verts,
+                               KlyModelIndices *indices);
+void kly_cooked_model_triangles(const KlyModelView *v, KlyMat4 xf, bool flip, KlyModelPoints *verts,
+                                KlyModelIndices *indices);
 /* The DATA payload of a registered importer's cooked file of `kind`. */
 bool kly_cooked_data_view(const void *data, size_t size, uint32_t kind, const void **payload, size_t *payload_size);
 static inline const char *kly_cooked_str(const KlyModelView *v, uint32_t offset) {

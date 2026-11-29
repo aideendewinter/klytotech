@@ -7,6 +7,7 @@
  * re-import and a reopen, Make editable, the inspector's key-this-field,
  * shape keys and onion skins. Every edit is undone and redone. */
 #include "editor/ed_anim.h"
+#include "fixtures/asset_fixtures.h"
 #include "kly/assets.h"
 #include "kly/ecs.h"
 #include "kly/anim_graph.h"
@@ -15,6 +16,7 @@
 #include "kly/editor_undo.h"
 #include "kly/graph.h"
 #include "kly/physics.h"
+#include "kly/terrain.h"
 #include "kly/timeline.h"
 #include "kly/world.h"
 #include "test_editor_util.h"
@@ -1231,6 +1233,79 @@ KLY_TEST(editor_anim_timeline_draws_clip_local_keys_where_they_play) {
     }
     KLY_EXPECT_EQ_INT(found, 7); /* key 0 three times in a; key 0.5 three times in a and once in b */
     edt_shot(&t, "anim_timeline_local_keys");
+    edt_fini(&t);
+}
+
+/* Camera gizmos' occlusion also tests mesh colliders (their model's
+ * triangles through a BVH, in the body's frame) and the terrain (its
+ * height samples' triangles): a sphere cast through a 2 m cube's mesh
+ * collider stops where the sphere touches its face, turned 45 degrees
+ * where it touches the edge, and a cast starting inside it passes (back
+ * faces don't count); a ray through a terrain ridge stops where the
+ * terrain's own raycast does, a sphere earlier, and one above it passes. */
+KLY_TEST(editor_anim_camera_occlusion_meshes_and_terrain) {
+    EdT t;
+    edt_init(&t, "anim_cam_occl", 640, 480, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Occl", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char dir[700];
+    snprintf(dir, sizeof dir, "%s/assets", kly_editor_project_root(t.ed));
+    GPrim prim = { fx_cube_pos, fx_cube_nrm, fx_cube_uv, 24, fx_cube_idx, 36, 0, NULL, NULL, NULL };
+    GMesh mesh = { "Cube", &prim, 1, NULL };
+    GMat mat = { "Paint", { 1, 1, 1, 1 }, 0.0f, 0.8f, NULL, NULL, 0 };
+    GNode node = { "Root", 0, { 0 }, 0, { 0, 0, 0 }, NULL };
+    GModel model = { &mesh, 1, &mat, 1, &node, 1 };
+    KLY_REQUIRE(fx_write_gltf(dir, "wall", &model));
+    kly_editor_assets_wait(t.ed);
+    KlyAssetRef wall_asset = kly_assets_find(kly_editor_assets(t.ed), "wall.gltf");
+    KLY_REQUIRE(wall_asset);
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    EdAnim *a = ed_anim(t.ed);
+    KlyEntity wall = kly_editor_create_entity(t.ed, "wall", kly_v3(64, 20, 64));
+    KlyRigidBody rb = kly_rigid_body_default(KLY_MOTION_STATIC);
+    kly_set_id(ecs, wall, KLY_ID(KlyRigidBody), &rb);
+    kly_set(ecs, wall, KlyCollider, { .type = KLY_SHAPE_MESH, .asset = wall_asset });
+    KlyCamDeoccluder d = { .radius = 0.25f };
+    KlyVec3 tgt = kly_v3(59, 20, 64), cam = kly_v3(69, 20, 64);
+    float f = ed_anim_camera_clearance(t.ed, a, 0, tgt, cam, &d);
+    fprintf(stderr, "    mesh collider: clear to %.5f (the face at 0.375)\n", (double)f);
+    KLY_EXPECT_NEAR(f, 0.375f, 1e-4f);
+    kly_get_mut(ecs, wall, KlyTransform)->rot = kly_quat_axis_angle(kly_v3(0, 1, 0), KLY_PI * 0.25f);
+    f = ed_anim_camera_clearance(t.ed, a, 0, tgt, cam, &d);
+    float edge = (5.0f - sqrtf(2.0f) - 0.25f) / 10.0f;
+    fprintf(stderr, "    turned: clear to %.5f (the edge at %.5f)\n", (double)f, (double)edge);
+    KLY_EXPECT_NEAR(f, edge, 1e-4f);
+    KLY_EXPECT_NEAR(ed_anim_camera_clearance(t.ed, a, 0, kly_v3(64, 20, 64), cam, &d), 1.0f, 0); /* from inside */
+    KLY_EXPECT_NEAR(ed_anim_camera_clearance(t.ed, a, wall, tgt, cam, &d), 1.0f, 0);        /* the target's own */
+    /* a sensor or a mask without its layer: no occlusion */
+    d.ignore_layers = KLY_LAYER_BIT(KLY_LAYER_STATIC);
+    KLY_EXPECT_NEAR(ed_anim_camera_clearance(t.ed, a, 0, tgt, cam, &d), 1.0f, 0);
+    d.ignore_layers = 0;
+    kly_entity_delete(ecs, wall);
+    /* the terrain: a flat tile with a 6 m ridge along z = 64 */
+    KlyTerrain *ter = kly_editor_terrain(t.ed);
+    KLY_REQUIRE(ter);
+    kly_terrain_tile_create(ter, kly_terrain_column(0, 0), 0.0);
+    int64_t gx, gz0, gz1, gxx;
+    kly_terrain_sample_of(ter, 64, 60, &gx, &gz0);
+    kly_terrain_sample_of(ter, 64, 68, &gxx, &gz1);
+    for (int64_t gz = gz0; gz <= gz1; gz++)
+        for (int64_t x = gx - 20; x <= gx + 20; x++) kly_terrain_set_height(ter, x, gz, 6.0);
+    KlyDVec3 org = ed_active_origin(t.ed);
+    KlyVec3 lt = kly_v3((float)(50 - org.x), (float)(3 - org.y), (float)(40 - org.z));
+    KlyVec3 lp = kly_v3((float)(50 - org.x), (float)(3 - org.y), (float)(88 - org.z));
+    KlyTerrainHit hit;
+    KlyVec3 ray = kly_v3_norm(kly_v3_sub(lp, lt));
+    KLY_REQUIRE(kly_terrain_raycast(ter, kly_dv3(50, 3, 40), ray, 48.0, &hit));
+    d.radius = 0;
+    f = ed_anim_camera_clearance(t.ed, a, 0, lt, lp, &d);
+    fprintf(stderr, "    terrain: ray clear to %.5f (raycast %.5f)\n", (double)f, hit.distance / 48.0);
+    KLY_EXPECT_NEAR(f, (float)(hit.distance / 48.0), 2e-4f);
+    d.radius = 0.5f;
+    float fs = ed_anim_camera_clearance(t.ed, a, 0, lt, lp, &d);
+    KLY_EXPECT(fs < f && fs > f - 0.05f); /* the sphere touches the slope first */
+    /* above the ridge: clear */
+    lt.y = lp.y = (float)(7.5 - org.y);
+    KLY_EXPECT_NEAR(ed_anim_camera_clearance(t.ed, a, 0, lt, lp, &d), 1.0f, 0);
     edt_fini(&t);
 }
 

@@ -239,6 +239,7 @@ static void preview_free(EdAnimPreview *p) {
 
 void ed_anim_destroy(EdAnim *a) {
     if (!a) return;
+    ed_anim_camera_free(a);
     ed_anim_graph_preview_free(a);
     ed_anim_timeline_free(a);
     ed_anim_rig_free(a);
