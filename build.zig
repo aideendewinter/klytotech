@@ -244,6 +244,10 @@ pub fn build(b: *std.Build) void {
             // Suites that compile project shaders at runtime (custom shift
             // composites) get the build's slangc (tests/test_main.c sets KLY_SLANGC).
             if (deps.slangc(b)) |sc| run.addPrefixedFileArg("--slangc=", sc);
+            // Suites that build game modules (and the story module) find
+            // zig through $ZIG: default it to the zig running this build so
+            // they run rather than skip under a plain `zig build test`.
+            if (b.graph.environ_map.get("ZIG") == null) run.setEnvironmentVariable("ZIG", b.graph.zig_exe);
             // Editor suites load the example extension from <prefix>/extensions.
             if (is_editor) for (ext_installs.items) |s| {
                 run.step.dependOn(s);
