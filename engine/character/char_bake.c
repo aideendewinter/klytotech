@@ -37,6 +37,7 @@
 #include <stdlib.h>
 
 typedef KlyVec(KlyVec3) V3Vec;
+typedef KlyVec(uint8_t) KeyBytes;
 typedef KlyVec(KlyCharMorph) MorphVec;
 /* A crease vertex on the rest body: where the crease push starts (u0:
  * where its binding puts it before the push-out for the hair cap and
@@ -237,6 +238,17 @@ struct KlyCharBaker {
     uint32_t bind_gen; /* +1 whenever an attachment's or the strand rig's bindings are made again */
     RigidGen rgen[RIGID_GEN_MAX];
     uint32_t nrgen;
+    /* face live shapes kept across re-bakes (face_key): per target whether
+     * it is one (face_t, for face_n targets), the face region's vertices
+     * (face_v), this bake's morph and rig keys and the last ones, their
+     * generations (+1 whenever a key changes) and whether no vertex of the
+     * region (or a guide's root) moved since the last update (head_still) */
+    uint8_t *face_t;
+    uint32_t face_n;
+    U32Vec face_v;
+    KeyBytes fk, fk_prev, rk, rk_prev;
+    uint32_t fk_gen, rk_gen;
+    bool head_still;
 };
 
 static void live_rig_free(KlyCharBaker *bk);
@@ -284,6 +296,22 @@ typedef struct MorphCache {
     uint64_t c_bind;
     uint32_t c_scale, c_gen;
     bool c_valid;
+    /* a face live shape's (face_t) last morph before its crease
+     * corrections (f_idx with f_pos, f_nrm: the output vertices marked and
+     * their deltas), under face key generation f_gen and bind index f_bind,
+     * with the body vertices it read (f_reads: the ring's normals, the
+     * bound vertices' bindings) and the bound vertices' places it read
+     * (f_bo, f_bpos: their pushed-out rest, live_push); and its strand rig
+     * and collider deltas (r_*: a LiveRig's, under generation r_gen) */
+    KlyVec(uint32_t) f_idx, f_reads, f_bo;
+    KlyVec(KlyVec3) f_pos, f_nrm, f_bpos;
+    uint64_t f_bind;
+    uint32_t f_gen;
+    bool f_valid;
+    KlyVec(KlyVec3) r_joints, r_strand;
+    KlyVec(KlyCharCollider) r_cols;
+    uint32_t r_gen;
+    bool r_valid, r_any_joint, r_any_col, r_strands;
 } MorphCache;
 
 static void morph_chunk_free(MorphChunk *c) {
@@ -317,6 +345,15 @@ static void morph_cache_free(KlyCharBaker *bk) {
         kly_vec_free(&bk->mcache[i].c_reads);
         kly_vec_free(&bk->mcache[i].c_pos);
         kly_vec_free(&bk->mcache[i].c_nrm);
+        kly_vec_free(&bk->mcache[i].f_idx);
+        kly_vec_free(&bk->mcache[i].f_reads);
+        kly_vec_free(&bk->mcache[i].f_bo);
+        kly_vec_free(&bk->mcache[i].f_pos);
+        kly_vec_free(&bk->mcache[i].f_nrm);
+        kly_vec_free(&bk->mcache[i].f_bpos);
+        kly_vec_free(&bk->mcache[i].r_joints);
+        kly_vec_free(&bk->mcache[i].r_strand);
+        kly_vec_free(&bk->mcache[i].r_cols);
     }
     kly_free(bk->mcache);
     bk->mcache = NULL;
@@ -551,6 +588,12 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     kly_vec_free(&bk->rp_d);
     kly_vec_free(&bk->rp_rest);
     morph_cache_free(bk);
+    kly_free(bk->face_t);
+    kly_vec_free(&bk->face_v);
+    kly_vec_free(&bk->fk);
+    kly_vec_free(&bk->fk_prev);
+    kly_vec_free(&bk->rk);
+    kly_vec_free(&bk->rk_prev);
     kly_free(bk->live_prev);
     kly_vec_free(&bk->morph_target);
     kly_vec_free(&bk->o_pos);
@@ -1495,6 +1538,126 @@ static bool crease_repush(KlyCharBaker *bk) {
     return true;
 }
 
+/* ---- face live shapes across re-bakes ----
+ *
+ * A live shape of the face (its support on the head and neck, moving
+ * only the face's landmarks and no joint) reads nothing a skeletal slider
+ * of the body moves unless the head, the hair or the stature moves too.
+ * Its morph reads the body around its support, the bindings and
+ * pushed-out places of the bound vertices on it, the parts placed from
+ * the face's landmarks and the eyes, and (moving the strand rig) its rig
+ * deltas; those read the head and neck, the face's landmarks, the hair
+ * colliders, the guides and the strands at rest. Two keys hold every one
+ * of those inputs that isn't a body vertex: the morph's (the scale, the
+ * eyeballs, the face's landmarks, the eyes' joints, the parts placed from
+ * the face, the layout of the parts, the bindings' generation) and the
+ * rig's (the scale, the head's joints, the face's landmarks, the hair
+ * colliders, the guides, the strands). While its key is bit for bit the
+ * last bake's and so are the body vertices it read (the morph: its own
+ * list; the rig: the face region and the guides' roots), a shape's morph
+ * (before its crease corrections, made per bake) or its rig deltas are
+ * the last bake's, kept per target like the expressions'
+ * (morph_cache_take); a morph that moves the strands is kept only with
+ * its rig deltas. Every live target is made or taken in every update, so
+ * what one keeps never misses a change (a target that isn't live drops
+ * it). */
+static bool face_group(uint8_t g) {
+    return g == G_NECK || g == G_HEAD || g == G_NOSE || g == G_EAR_L || g == G_EAR_R || g == G_MOUTH || g == G_EYE;
+}
+static bool face_landmark(int l) { return l <= L_BROW || l == L_JAW_L || l == L_JAW_R; }
+
+static bool target_can_be_live(const CharTarget *t);
+static uint32_t f32_bits(float f);
+
+/* Which live targets are the face's, and the face region's vertices. */
+static void face_init(KlyCharBaker *bk) {
+    const CharBase *b = bk->b;
+    kly_free(bk->face_t);
+    bk->face_t = kly_calloc(bk->ntt + 1, 1);
+    bk->face_n = bk->ntt;
+    for (uint32_t t = 0; t < bk->ntt; ++t) {
+        const CharTarget *tg = &b->targets[t];
+        if (!target_can_be_live(tg) || !tg->count) continue;
+        bool ok = true;
+        for (uint32_t i = 0; i < tg->count && ok; ++i) {
+            uint32_t v = b->t_idx.data[tg->first + i];
+            ok = face_group(bk->vpart[v]) && !bk->leg_side[v];
+        }
+        for (int l = 0; l < L_COUNT && ok; ++l) ok = face_landmark(l) || (tg->dl[l].x == 0 && tg->dl[l].y == 0 && tg->dl[l].z == 0);
+        for (int j = 0; j < J_COUNT && ok; ++j) ok = tg->dj[j].x == 0 && tg->dj[j].y == 0 && tg->dj[j].z == 0;
+        bk->face_t[t] = (uint8_t)ok;
+    }
+    kly_vec_clear(&bk->face_v);
+    for (uint32_t v = 0; v < b->nv; ++v)
+        if (face_group(bk->vpart[v])) kly_vec_push(&bk->face_v, v);
+}
+
+static void key_put(KeyBytes *k, const void *p, size_t n) {
+    uint32_t at = k->len;
+    kly_vec_resize(k, at + (uint32_t)n);
+    if (n) memcpy(k->data + at, p, n);
+}
+
+/* A key's generation: +1 when it isn't the last bake's. */
+static void key_land(KeyBytes *k, KeyBytes *prev, uint32_t *gen) {
+    if (k->len == prev->len && (!k->len || memcmp(k->data, prev->data, k->len) == 0)) return;
+    (*gen)++;
+    kly_vec_resize(prev, k->len);
+    if (k->len) memcpy(prev->data, k->data, k->len);
+}
+
+/* This bake's keys (the inputs listed above), their generations and
+ * whether the face region and the guides' roots stood still. */
+static void face_key(KlyCharBaker *bk) {
+    KeyBytes *fk = &bk->fk, *rk = &bk->rk;
+    kly_vec_clear(fk);
+    kly_vec_clear(rk);
+    uint32_t s = f32_bits(bk->scale);
+    uint32_t u[5] = { s, f32_bits(bk->eu), bk->bind_gen, bk->parts.len, bk->strand_part_first };
+    key_put(fk, u, sizeof u);
+    key_put(fk, &bk->jw[J_EYE_L], sizeof(KlyVec3) * 2);
+    for (int l = 0; l < L_COUNT; ++l)
+        if (face_landmark(l)) key_put(fk, &bk->lw[l], sizeof(KlyVec3)), key_put(rk, &bk->lw[l], sizeof(KlyVec3));
+    for (uint32_t i = 0; i < bk->parts.len; ++i) {
+        const CharPart *p = &bk->parts.data[i];
+        uint32_t pk[3] = { p->kind, p->material, p->p.len };
+        key_put(fk, pk, sizeof pk);
+    }
+    for (uint32_t gi = 0; gi < bk->nrgen; ++gi) {
+        const RigidGen *g = &bk->rgen[gi];
+        uint32_t gk[7] = { g->kind, (uint32_t)(int32_t)g->limb, (uint32_t)(int32_t)g->cut, (uint32_t)g->arg, f32_bits(g->farg), g->first,
+                           g->count };
+        key_put(fk, gk, sizeof gk);
+        if (g->kind == RG_CAP || g->kind == RG_PROSTHESIS || g->kind == RG_GENITAL) continue; /* placed from no face landmark */
+        for (uint32_t k = 0; k < g->count; ++k) {
+            const CharPart *p = &bk->parts.data[g->first + k];
+            key_put(fk, p->p.data, sizeof(KlyVec3) * p->p.len);
+            key_put(fk, p->n.data, sizeof(KlyVec3) * p->n.len);
+        }
+    }
+    uint32_t r[7] = { s, bk->bind_gen, bk->ncol, bk->joint_count, bk->nstrand, bk->rig_ok, bk->strand_vn };
+    key_put(rk, r, sizeof r);
+    key_put(rk, &bk->jw[J_NECK], sizeof(KlyVec3) * (J_EYE_R - J_NECK + 1));
+    for (uint32_t c = 0; c < bk->ncol; ++c)
+        if (bk->o_col[c].kind == KLY_CHAR_COLLIDER_HAIR) key_put(rk, &bk->o_col[c], sizeof(KlyCharCollider));
+    key_put(rk, bk->hj, sizeof(HairJoint) * (bk->joint_count - J_COUNT));
+    if (bk->rig_ok) key_put(rk, bk->gp, sizeof(KlyVec3) * HAIR_PTS * bk->rig.guides.len);
+    for (uint32_t k = 0; k < bk->strand_part_count; ++k) {
+        const CharPart *p = &bk->parts.data[bk->strand_part_first + k];
+        key_put(rk, p->p.data, sizeof(KlyVec3) * p->p.len);
+        key_put(rk, p->n.data, sizeof(KlyVec3) * p->n.len);
+    }
+    key_land(fk, &bk->fk_prev, &bk->fk_gen);
+    key_land(rk, &bk->rk_prev, &bk->rk_gen);
+    bool still = !bk->mn_all;
+    for (uint32_t i = 0; i < bk->face_v.len && still; ++i) still = !bk->mn_moved[bk->face_v.data[i]];
+    for (uint32_t g = 0; bk->rig_ok && g < bk->rig.guides.len && still; ++g) {
+        const CharBind *rt = &bk->rig.guides.data[g].root;
+        still = !bk->mn_moved[rt->a] && !bk->mn_moved[rt->b] && !bk->mn_moved[rt->c];
+    }
+    bk->head_still = still;
+}
+
 /* ---- live shapes and the hair rig ----
  *
  * A live shape morph moves the body's vertices on the GPU, never its
@@ -1516,6 +1679,7 @@ typedef struct LiveRig {
     KlyVec3 *strand_v;          /* the strand parts' vertices' deltas (when `strands`) */
     uint32_t joint_cap, col_cap, strand_cap;
     bool any_joint, any_col, strands;
+    bool taken; /* this bake's are the last one's (a face shape's, face_key) */
 } LiveRig;
 
 typedef struct LiveRigScratch {
@@ -1551,6 +1715,25 @@ static void live_rig_target(KlyCharBaker *bk, LiveRigScratch *x, uint32_t t, Liv
     const CharTarget *tg = &b->targets[t];
     float S = bk->scale;
     uint32_t nj = bk->joint_count, ncol = bk->ncol;
+    MorphCache *mc = &bk->mcache[t];
+    bool face = bk->face_t[t];
+    lr->taken = false;
+    if (face && mc->r_valid && mc->r_gen == bk->rk_gen && bk->head_still) {
+        /* a face shape with nothing it reads changed: the last bake's */
+        memcpy(lr->joints, mc->r_joints.data, sizeof(KlyVec3) * 2 * nj);
+        memcpy(lr->colliders, mc->r_cols.data, sizeof(KlyCharCollider) * ncol);
+        lr->any_joint = mc->r_any_joint, lr->any_col = mc->r_any_col, lr->strands = mc->r_strands;
+        if (lr->strands) {
+            if (lr->strand_cap < strand_vn || !lr->strand_v) {
+                kly_free(lr->strand_v);
+                lr->strand_cap = strand_vn ? strand_vn : 1;
+                lr->strand_v = kly_alloc(sizeof(KlyVec3) * lr->strand_cap);
+            }
+            memcpy(lr->strand_v, mc->r_strand.data, sizeof(KlyVec3) * strand_vn);
+        }
+        lr->taken = true;
+        return;
+    }
     memset(lr->joints, 0, sizeof(KlyVec3) * 2 * nj);
     memset(lr->colliders, 0, sizeof(KlyCharCollider) * ncol);
     lr->any_joint = lr->any_col = lr->strands = false;
@@ -1611,6 +1794,20 @@ static void live_rig_target(KlyCharBaker *bk, LiveRigScratch *x, uint32_t t, Liv
     for (uint32_t i = 0; i < tg->count; ++i) {
         uint32_t v = b->t_idx.data[tg->first + i];
         x->pos[v] = bk->pw[v];
+    }
+    /* kept for the next bake (not while the stature changes: the scale
+     * moves everything) */
+    mc->r_valid = false;
+    if (face && (bk->scale_same || !bk->baked)) {
+        kly_vec_resize(&mc->r_joints, 2 * nj);
+        memcpy(mc->r_joints.data, lr->joints, sizeof(KlyVec3) * 2 * nj);
+        kly_vec_resize(&mc->r_cols, ncol);
+        if (ncol) memcpy(mc->r_cols.data, lr->colliders, sizeof(KlyCharCollider) * ncol);
+        kly_vec_resize(&mc->r_strand, lr->strands ? strand_vn : 0);
+        if (lr->strands && strand_vn) memcpy(mc->r_strand.data, lr->strand_v, sizeof(KlyVec3) * strand_vn);
+        mc->r_any_joint = lr->any_joint, mc->r_any_col = lr->any_col, mc->r_strands = lr->strands;
+        mc->r_gen = bk->rk_gen;
+        mc->r_valid = true;
     }
 }
 
@@ -2004,13 +2201,78 @@ static void live_rigid(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, 
     kly_vec_free(&tmp);
 }
 
+/* A face live shape's last morph before its crease corrections (marked,
+ * with its deltas) when nothing it reads changed (face_key). */
+static bool face_take(KlyCharBaker *bk, MorphScratch *ms) {
+    int32_t t = ms->tindex;
+    if (t < 0 || ms->cg || !bk->face_t[t]) return false;
+    const MorphCache *mc = &bk->mcache[t];
+    if (!mc->f_valid || bk->mn_all || mc->f_gen != bk->fk_gen || mc->f_bind != ms->bind_key) return false;
+    /* one that moves the strands as its rig deltas do: only with those the last bake's */
+    const LiveRig *lr = bk->lrig_of && bk->lrig_of[t] >= 0 ? &bk->lrig[bk->lrig_of[t]] : NULL;
+    if (lr && lr->strands && !lr->taken) return false;
+    for (uint32_t i = 0; i < mc->f_reads.len; ++i)
+        if (bk->mn_moved[mc->f_reads.data[i]]) return false;
+    for (uint32_t i = 0; i < mc->f_bo.len; ++i)
+        if (memcmp(&bk->o_pos.data[mc->f_bo.data[i]], &mc->f_bpos.data[i], sizeof(KlyVec3)) != 0) return false;
+    for (uint32_t i = 0; i < mc->f_idx.len; ++i) {
+        uint32_t o = mc->f_idx.data[i];
+        ms->rm[o] = 1;
+        kly_vec_push(&ms->marked, o);
+        ms->ro[o] = mc->f_pos.data[i];
+        ms->rn[o] = mc->f_nrm.data[i];
+    }
+    return true;
+}
+
+/* ... and kept: the marked output vertices with their deltas, the body
+ * vertices read and the bound vertices' places read (ms->touched). */
+static void face_keep(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_first) {
+    int32_t t = ms->tindex;
+    if (t < 0 || !bk->face_t[t]) return;
+    MorphCache *mc = &bk->mcache[t];
+    mc->f_valid = false;
+    if (!bk->scale_same && bk->baked) return; /* the stature changes: so does everything */
+    uint32_t n = ms->marked.len;
+    kly_vec_resize(&mc->f_idx, n);
+    kly_vec_resize(&mc->f_pos, n);
+    kly_vec_resize(&mc->f_nrm, n);
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t o = ms->marked.data[i];
+        mc->f_idx.data[i] = o, mc->f_pos.data[i] = ms->ro[o], mc->f_nrm.data[i] = ms->rn[o];
+    }
+    kly_vec_clear(&mc->f_reads);
+    for (uint32_t i = 0; i < mc->ring2.len; ++i) kly_vec_push(&mc->f_reads, mc->ring2.data[i]);
+    kly_vec_resize(&mc->f_bo, ms->touched.len);
+    kly_vec_resize(&mc->f_bpos, ms->touched.len);
+    for (uint32_t i = 0; i < ms->touched.len; ++i) {
+        uint32_t o = ms->touched.data[i], pi = ms->part_of[o];
+        mc->f_bo.data[i] = o, mc->f_bpos.data[i] = bk->o_pos.data[o];
+        const CharBind *bd = &bk->parts.data[pi].bind.data[o - part_first[pi]];
+        kly_vec_push(&mc->f_reads, bd->a);
+        if (bd->kind != 0) {
+            kly_vec_push(&mc->f_reads, bd->b);
+            kly_vec_push(&mc->f_reads, bd->c);
+        }
+    }
+    mc->f_gen = bk->fk_gen;
+    mc->f_bind = ms->bind_key;
+    mc->f_valid = true;
+}
+
+static void morph_finish(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, int expr, const uint32_t *part_first,
+                         uint32_t out_nv, KlyCharMorphKind kind, float weight);
+
 static void build_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, int expr, uint32_t body_nr,
                         const uint32_t *part_first, uint32_t out_nv, KlyCharMorphKind kind, float weight) {
     const CharBase *b = bk->b;
-    float S = bk->scale;
     if (kind != KLY_CHAR_MORPH_SHAPE && expr != EXPR_JAW_OPEN && expr != EXPR_JAW_FORWARD && expr != EXPR_JAW_LEFT &&
         expr != EXPR_JAW_RIGHT && expr != EXPR_TONGUE_OUT) {
         plan_morph(bk, ms, t, part_first, kind, weight);
+        return;
+    }
+    if (kind == KLY_CHAR_MORPH_SHAPE && face_take(bk, ms)) {
+        morph_finish(bk, ms, t, expr, part_first, out_nv, kind, weight);
         return;
     }
     support_begin(bk, ms, t, kind);
@@ -2115,7 +2377,19 @@ static void build_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t,
         ms->rm[o] = 1;
         ms->ro[o] = d;
     }
-    if (kind == KLY_CHAR_MORPH_SHAPE) live_rigid(bk, ms, t, part_first);
+    if (kind == KLY_CHAR_MORPH_SHAPE) {
+        live_rigid(bk, ms, t, part_first);
+        face_keep(bk, ms, part_first);
+    }
+    morph_finish(bk, ms, t, expr, part_first, out_nv, kind, weight);
+    support_end(ms);
+}
+
+/* A morph's crease corrections (a live shape's), the jaw's parts and its
+ * output. */
+static void morph_finish(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t, int expr, const uint32_t *part_first,
+                         uint32_t out_nv, KlyCharMorphKind kind, float weight) {
+    float S = bk->scale;
     if (kind == KLY_CHAR_MORPH_SHAPE && ms->cg) {
         if (ms->rec) kly_vec_clear(&ms->rec[ms->tindex].idx), kly_vec_clear(&ms->rec[ms->tindex].d);
         crease_correct(bk, ms, part_first);
@@ -2162,7 +2436,6 @@ static void build_morph(KlyCharBaker *bk, MorphScratch *ms, const CharTarget *t,
         }
     }
     emit_morph(bk, ms, t->name, kind, kind == KLY_CHAR_MORPH_SHAPE ? t->param : -1, weight, out_nv);
-    support_end(ms);
 }
 
 /* creases (crotch, armpits, under the chest): a garment vertex the
@@ -2980,6 +3253,17 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     for (int l = 0; l < L_COUNT; ++l) bk->lw[l] = kly_v3_scale(bk->lu[l], S);
     char_vertex_normals(b->nv, bk->pw, b->nf, b->quads, bk->nw);
     CharPose ps = { b, bk->pw, bk->nw, bk->jw, bk->lw, bk->eu * S, S };
+    /* the body vertices that moved since the last update (what the morph
+     * stage and the live shapes' rigs keep reads) */
+    if (!bk->pw_mn) {
+        bk->pw_mn = kly_alloc(sizeof(KlyVec3) * b->nv);
+        bk->mn_moved = kly_alloc(b->nv ? b->nv : 1);
+        bk->mn_all = true;
+    } else {
+        bk->mn_all = false;
+        for (uint32_t v = 0; v < b->nv; ++v) bk->mn_moved[v] = memcmp(&bk->pw_mn[v], &bk->pw[v], sizeof(KlyVec3)) != 0;
+    }
+    memcpy(bk->pw_mn, bk->pw, sizeof(KlyVec3) * b->nv);
 
     /* 4. limb differences */
     memset(bk->face_removed, 0, b->nf);
@@ -3101,6 +3385,14 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     /* bound parts stay outside the body (on every worker: the stages after
      * it wait for it first) */
     attach_push_out(&bk->parts, &ps, bk->face_removed, &bk->push, bk->jobs);
+    if (any_live) {
+        if (!bk->face_t || bk->face_n != bk->ntt) face_init(bk);
+        face_key(bk);
+        /* a target that isn't live this bake drops what it kept */
+        for (uint32_t t = 0; t < bk->ntt; ++t)
+            if (!bk->live[t]) bk->mcache[t].f_valid = bk->mcache[t].r_valid = false;
+    } else if (bk->face_t)
+        for (uint32_t t = 0; t < bk->ntt; ++t) bk->mcache[t].f_valid = bk->mcache[t].r_valid = false;
     if (any_live && bk->jobs) {
         kly_job_submit(bk->jobs, live_rigs_job, bk, KLY_JOB_NORMAL, &lrc);
         kly_job_submit(bk->jobs, live_push_job, bk, KLY_JOB_NORMAL, &lpc);
@@ -3218,15 +3510,6 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     }
 
     /* 8. morph targets (normal deltas follow the body where it moved) */
-    if (!bk->pw_mn) {
-        bk->pw_mn = kly_alloc(sizeof(KlyVec3) * b->nv);
-        bk->mn_moved = kly_alloc(b->nv ? b->nv : 1);
-        bk->mn_all = true;
-    } else {
-        bk->mn_all = false;
-        for (uint32_t v = 0; v < b->nv; ++v) bk->mn_moved[v] = memcmp(&bk->pw_mn[v], &bk->pw[v], sizeof(KlyVec3)) != 0;
-    }
-    memcpy(bk->pw_mn, bk->pw, sizeof(KlyVec3) * b->nv);
     kly_vec_clear(&bk->o_morph);
     kly_vec_clear(&bk->o_midx);
     kly_vec_clear(&bk->o_mpos);

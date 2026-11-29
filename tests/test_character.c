@@ -643,6 +643,96 @@ KLY_TEST(character_bake_same_on_any_worker_count) {
     kly_jobs_destroy(four);
 }
 
+/* A face's live shapes (nose, lips, jaw, ears...) keep their morphs and
+ * rig deltas across edits that change nothing they read (a hip width
+ * drag) and make them again for everything that does: the head or the
+ * neck moving (shoulder width), the stature, the hair, facial hair,
+ * glasses and hearing aids, live morphs turned off and on; their own
+ * sliders (weights only) between. After every other edit the bake is a
+ * fresh bake's bytes: full bakes (bald, no garments: no crease push-out,
+ * so every live shape is taken or made in the update itself), and
+ * interactive ones with long hair (the strand rig deltas kept) once
+ * refined, and before that the same as a baker that baked the edit's
+ * predecessor in full; on the calling thread and on four workers. */
+KLY_TEST(character_face_live_shapes_kept_across_edits) {
+    const KlyCharBase *base = shared_base();
+    KlyJobSystem *four = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 4, .name = "char-face-4" });
+    KlyCharBakeOptions o = bake_opts(false), oi = o;
+    oi.interactive = true;
+    enum { SLIDER, WEIGHTS, ACCESSORIES, FACIAL, HAIR, LIVE_OFF };
+    static const struct { int kind; const char *param; float v; } edits[] = {
+        { SLIDER, "hip_width", 0.3f }, { SLIDER, "hip_width", -0.2f }, { WEIGHTS, "nose_width", 0.6f }, { SLIDER, "hip_width", 0.1f },
+        { SLIDER, "shoulder_width", 0.4f }, { SLIDER, "hip_width", 0.4f }, { SLIDER, "leg_length", 0.3f }, { SLIDER, "hip_width", -0.1f },
+        { WEIGHTS, "jaw_width", -0.5f }, { SLIDER, "hip_width", 0.05f }, { ACCESSORIES, NULL, 0 }, { SLIDER, "hip_width", 0.2f },
+        { FACIAL, NULL, 0 }, { SLIDER, "hip_width", 0.0f }, { HAIR, NULL, 0 }, { SLIDER, "hip_width", 0.25f }, { LIVE_OFF, NULL, 0 },
+        { SLIDER, "hip_width", 0.15f },
+    };
+    uint32_t compared = 0, weights = 0;
+    for (int hair = 0; hair < 2; ++hair)
+        for (int w = 0; w < 2; ++w) {
+            KlyCharacter c, prev;
+            kly_char_init(&c);
+            kly_char_init(&prev);
+            c.live_morphs = true;
+            c.hair.style = hair ? KLY_CHAR_HAIR_LONG : KLY_CHAR_HAIR_BALD;
+            c.hair.length = 1.0f;
+            c.shape.nose_width = 0.3f, c.shape.lip_upper = 0.4f, c.shape.cheek_fullness = 0.3f, c.shape.fat = 0.2f;
+            c.accessories.glasses = KLY_CHAR_GLASSES_ROUND;
+            if (hair) kly_char_add_garment(&c, KLY_CHAR_GARMENT_TSHIRT, kly_v3(0.3f, 0.3f, 0.4f));
+            KlyCharBaker *bk = kly_char_baker_create(base);
+            kly_char_baker_set_jobs(bk, w ? four : NULL);
+            kly_char_baker_update(bk, &c, &o);
+            for (size_t e = 0; e < KLY_ARRAY_COUNT(edits); ++e) {
+                kly_char_copy(&prev, &c);
+                int kind = edits[e].kind;
+                if (kind == SLIDER || kind == WEIGHTS) kly_char_set(&c, (uint32_t)kly_char_param_find(edits[e].param), edits[e].v, &o.gates);
+                else if (kind == ACCESSORIES) c.accessories.hearing_aids = KLY_CHAR_HEARING_BOTH, c.accessories.glasses = KLY_CHAR_GLASSES_RECT;
+                else if (kind == FACIAL) c.hair.facial = KLY_CHAR_FACIAL_GOATEE;
+                else if (kind == HAIR) c.hair.style = hair ? KLY_CHAR_HAIR_PONYTAIL : KLY_CHAR_HAIR_BUZZ;
+                else {
+                    /* off for a bake, then on again */
+                    c.live_morphs = false;
+                    kly_char_baker_update(bk, &c, &o);
+                    kly_char_copy(&prev, &c);
+                    c.live_morphs = true;
+                }
+                if (kind == WEIGHTS) {
+                    /* the live shapes' weights only: nothing is made again */
+                    KLY_EXPECT_EQ_INT(kly_char_baker_update(bk, &c, hair ? &oi : &o) & ~(uint32_t)KLY_CHAR_DIRTY_CREASES,
+                                      KLY_CHAR_DIRTY_MORPH_WEIGHTS);
+                    weights++;
+                    continue;
+                }
+                KlyCharBaker *fresh = kly_char_baker_create(base);
+                kly_char_baker_update(fresh, &c, &o);
+                uint64_t want = kly_char_bake_hash(kly_char_baker_result(fresh));
+                kly_char_baker_destroy(fresh);
+                if (!hair) {
+                    kly_char_baker_update(bk, &c, &o);
+                    KLY_EXPECT(!kly_char_baker_pending(bk));
+                } else {
+                    kly_char_baker_update(bk, &c, &oi);
+                    /* before the refinement: a baker that baked the predecessor in full */
+                    KlyCharBaker *ref = kly_char_baker_create(base);
+                    kly_char_baker_update(ref, &prev, &o);
+                    kly_char_baker_update(ref, &c, &oi);
+                    KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(bk)), kly_char_bake_hash(kly_char_baker_result(ref)));
+                    kly_char_baker_destroy(ref);
+                    KLY_EXPECT(kly_char_baker_pending(bk));
+                    kly_char_baker_refine(bk, true);
+                }
+                KLY_EXPECT_EQ_U64(kly_char_bake_hash(kly_char_baker_result(bk)), want);
+                compared++;
+            }
+            kly_char_baker_destroy(bk);
+            kly_char_fini(&c);
+            kly_char_fini(&prev);
+        }
+    KLY_EXPECT_EQ_INT(compared + weights, 4 * KLY_ARRAY_COUNT(edits));
+    KLY_EXPECT_EQ_INT(weights, 8);
+    kly_jobs_destroy(four);
+}
+
 KLY_TEST(character_bake_stature_and_age) {
     KlyCharBaker *bk = kly_char_baker_create(shared_base());
     KlyCharBakeOptions o = bake_opts(false);
