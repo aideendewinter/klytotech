@@ -133,6 +133,10 @@ typedef struct AccessKey {
     KlyId comp;
     uint32_t off, len;
     uint32_t state;
+    /* writes: bytes the rig doesn't write but reads while it writes (root
+     * motion's scale): they order the rig's ECS writes against other rigs'
+     * writes of its level, not readers */
+    bool conflict;
 } AccessKey;
 #define ACCESS_ALL UINT32_MAX
 typedef KlyVec(AccessKey) AccessVec;
@@ -176,8 +180,17 @@ typedef struct RigState {
     uint32_t morph_override_count;
     SlotTarget *slots;
     uint32_t slot_cap;
+    /* driver chains: the props this rig's clip or graph and its drivers
+     * write (cached until a rebind or the props grow), and this tick's
+     * (those plus its overlays'; NULL for a driven rig: any) */
+    uint8_t *wbase, *wtick;
+    uint32_t wbase_len, wtick_cap;
+    bool wbase_ok;
+    const uint8_t *wmask;
+    uint32_t wmask_len;
     bool driven, fresh, seen;
-    bool snap_prev;          /* restored from a save: presentation starts from this tick's pose */
+    bool snap_prev;          /* restored from a save without its poses: presentation starts from this tick's pose */
+    bool pose_restored;      /* restored from a save with its poses (until the tick ends) */
     /* animator (KlyAnimator), replacing the player's clip */
     Animator *animator;
     uint64_t graph_id;
@@ -223,16 +236,28 @@ typedef struct SavedMorph {
 
 typedef struct RigRecord {
     uint64_t guid;
-    bool fresh, driven, has_pose;
+    bool fresh, driven, has_pose, has_prev;
     KlyVec(SavedSlot) slots;
     KlyVec(SavedMorph) morphs;
     KlyVec(KlyMat4) targets;
-    /* a driven rig's pose (game code sets it; sampling leaves it alone) */
+    /* the rig's pose: a driven rig's is what game code set (sampling
+     * leaves it alone, model matrices too); every rig's is what the frames
+     * until its next tick present (version 2), with the previous tick's
+     * (has_prev) and the rig's morph names (presentation maps meshes by
+     * them) */
     uint32_t bones, morph_count, props, models;
     KlyTransform *local;
     float *mvals, *pvals;
     uint8_t *written;
     KlyMat4 *model;
+    KlyTransform *plocal;
+    float *pmvals, *ppvals;
+    uint8_t *pwritten;
+    const char **morph_names; /* interned, morph_count (NULL: unknown) */
+    /* presentation between the load and the rig's first tick (scratch) */
+    KlyPose present;
+    KlyMat4 *present_model;
+    uint32_t present_bones;
 } RigRecord;
 typedef KlyVec(RigRecord) RigRecordVec;
 
@@ -242,7 +267,9 @@ typedef struct SavedOverlay {
 } SavedOverlay;
 typedef KlyVec(SavedOverlay) SavedOverlayVec;
 
-#define ANIM_SAVE_VERSION 1u
+/* 1: a driven rig's pose; 2: every rig's pose, the previous tick's and the
+ * morph names (presentation after a load) */
+#define ANIM_SAVE_VERSION 2u
 
 typedef struct MeshState {
     KlyEntity e;
@@ -336,6 +363,8 @@ static void state_free(RigState *s) {
     kly_free(s->dents);
     kly_free(s->morph_override);
     kly_free(s->slots);
+    kly_free(s->wbase);
+    kly_free(s->wtick);
     kly_vec_free(&s->events);
     kly_vec_free(&s->out_events);
     kly_free(s);
@@ -505,6 +534,7 @@ static void capture_rest(KlyAnim *a, RigState *s, uint32_t from) {
 
 static void rebind(KlyAnim *a, RigState *s, const KlyAnimRig *rc, const KlyAnimPlayer *pc) {
     state_free_binding(s);
+    s->wbase_ok = false;
     uint64_t skel_id = rc ? rc->skeleton : 0;
     const KlySkeleton *skel = skel_id ? kly_anim_library_skeleton(a->lib, skel_id) : NULL;
     if (skel != s->skel || !s->rig) {
@@ -979,7 +1009,7 @@ static KlyId path_access(KlyAnim *a, const KlyPathInfo *pi, const char *prop, ui
 }
 
 static void push_access(AccessVec *v, KlyEntity e, KlyId comp, uint32_t off, uint32_t len, uint32_t si) {
-    if (e && comp) kly_vec_push(v, ((AccessKey){ e, comp, off, len, si }));
+    if (e && comp) kly_vec_push(v, ((AccessKey){ e, comp, off, len, si, false }));
 }
 
 static void path_prop(const KlyPathInfo *pi, char *prop, size_t cap) {
@@ -1223,10 +1253,12 @@ static void sample_range(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk
  * ECS, so a chain of drivers across entities settles within one tick.
  * Dependencies are per field: what a variable reads (one float of a
  * transform, all of its rotation, a property's primitive) against what a
- * slot writes (a property's primitive, the rotation of an Euler slot, a
- * whole transform for transform slots and root motion, the whole player or
- * animator), so a rig writing one field of a component doesn't order the
- * readers of its other fields. Rigs are grouped in levels (a rig's level
+ * slot writes (a property's primitive, the rotation of an Euler slot, the
+ * position and scale floats and the rotation a transform slot's clips key,
+ * root motion's position and rotation, the whole player or animator; what
+ * the clips key is their channel lists, known before sampling:
+ * written_props), so a rig writing one field of a component doesn't order
+ * the readers of its other fields. Rigs are grouped in levels (a rig's level
  * is one more than the deepest rig it reads from). A level runs as one
  * parallel pass in which each rig reads its inputs, samples and writes the
  * ECS: nothing a rig of a level reads is written in the same level (that
@@ -1402,29 +1434,104 @@ static void break_cycles(KlyAnim *a, EdgeVec *edges, uint32_t n) {
     kly_free(size);
 }
 
+/* The rig props a rig's sampling may write this tick (mask[prop] = 1), or
+ * NULL when it may write any (a driven rig: game code sets its pose). What
+ * a clip keys is its channel list, known before sampling: the player's
+ * clip, every clip of an animator's graph (conservatively: the union over
+ * its states), this tick's overlays' clips and the setup's driver targets.
+ * Slots write only the props sampling wrote (apply_state), so a transform
+ * slot of a clip keying only a rotation leaves the position and scale to
+ * whoever else writes them, and readers of those don't wait for it. */
+static const uint8_t *written_props(RigState *s) {
+    if (s->driven || !s->rig) return NULL;
+    uint32_t n = kly_rig_prop_count(s->rig);
+    if (!s->wbase_ok || s->wbase_len != n) {
+        s->wbase = kly_realloc(s->wbase, n ? n : 1);
+        memset(s->wbase, 0, n ? n : 1);
+        if (s->animator) animator_mark_props(s->animator, s->wbase, n);
+        else if (s->binding) anim_binding_mark_props(s->binding, s->wbase, n);
+        if (s->setup)
+            kly_vec_foreach(const KlyDriver, d, &s->setup->drivers) {
+                int32_t p = anim_rig_channel_prop(s->rig, d->path, d->index);
+                if (p >= 0 && (uint32_t)p < n) s->wbase[p] = 1;
+            }
+        s->wbase_len = n;
+        s->wbase_ok = true;
+    }
+    if (!s->overlays.len) return s->wbase;
+    if (s->wtick_cap < n || !s->wtick) {
+        s->wtick = kly_realloc(s->wtick, n ? n : 1);
+        s->wtick_cap = n;
+    }
+    if (n) memcpy(s->wtick, s->wbase, n);
+    kly_vec_foreach(const Overlay, ov, &s->overlays) for (uint32_t i = 0; i < ov->count; i++) {
+        const OverlayBind *ob = overlay_bind(s, ov->clips[i].clip);
+        if (ob) anim_binding_mark_props(ob->b, s->wtick, n);
+    }
+    return s->wtick;
+}
+
+/* Bytes of a transform a slot writes given the props it may write (`w`:
+ * its ten, NULL = all): each position and scale float alone, the rotation
+ * whole (apply_state normalises it). */
+static void push_transform_writes(AccessVec *v, KlyEntity te, const uint8_t *w, uint32_t si) {
+    KlyId t = (KlyId)KlyTransform__kly_type;
+    if (!w) {
+        push_access(v, te, t, 0, ACCESS_ALL, si);
+        return;
+    }
+    for (uint32_t k = 0; k < 3; k++)
+        if (w[k]) push_access(v, te, t, (uint32_t)offsetof(KlyTransform, pos) + k * 4u, 4, si);
+    if (w[3] || w[4] || w[5] || w[6]) push_access(v, te, t, (uint32_t)offsetof(KlyTransform, rot), sizeof(KlyQuat), si);
+    for (uint32_t k = 0; k < 3; k++)
+        if (w[7 + k]) push_access(v, te, t, (uint32_t)offsetof(KlyTransform, scale) + k * 4u, 4, si);
+}
+
 /* What every rig writes this tick (a->writes, sorted); a rig that may add
  * a component (a visibility or flipbook slot on an entity without one)
- * applies on the main thread. */
+ * applies on the main thread. A slot none of whose props the rig may
+ * write this tick (written_props) writes nothing. */
 static void collect_writes(KlyAnim *a) {
     for (uint32_t i = 0; i < a->states.len; i++) {
         RigState *s = a->states.data[i];
         if (!s->rig) continue;
         ensure_slots(s);
+        const uint8_t *mask = written_props(s);
+        uint32_t np = kly_rig_prop_count(s->rig);
+        s->wmask = mask;
+        s->wmask_len = np;
         for (uint32_t k = 0; k < kly_rig_slot_count(s->rig) && k < s->slot_cap; k++) {
             const KlySlot *sl = kly_rig_slot(s->rig, k);
             SlotTarget *st = &s->slots[k];
+            const uint8_t *w = mask && sl->first + sl->width <= np ? mask + sl->first : NULL;
+            if (w) {
+                bool any = false;
+                for (uint32_t c = 0; c < sl->width; c++) any |= w[c] != 0;
+                if (!any) continue;
+            }
             KlyEntity te = st->entity && kly_entity_alive(a->ecs, st->entity) ? st->entity
                                                                               : resolve_entity(a, s->e, sl->entity_path);
             if (!te) continue;
-            uint32_t off, len;
-            KlyId c = slot_access(a, sl, st, &off, &len);
-            push_access(&a->writes, te, c, off, len, i);
+            if (sl->kind == KLY_SLOT_TRANSFORM) {
+                push_transform_writes(&a->writes, te, w, i);
+            } else {
+                uint32_t off, len;
+                KlyId c = slot_access(a, sl, st, &off, &len);
+                push_access(&a->writes, te, c, off, len, i);
+            }
             if ((sl->kind == KLY_SLOT_VISIBLE && !kly_has(a->ecs, te, KlyVisibility)) ||
                 (sl->kind == KLY_SLOT_FLIPBOOK && !kly_has(a->ecs, te, KlyFlipbook)))
                 s->apply_main = true;
         }
-        /* root motion reads the rotation and scale it writes the position with */
-        if (s->has_root) push_access(&a->writes, s->e, (KlyId)KlyTransform__kly_type, 0, ACCESS_ALL, i);
+        /* root motion writes the position and rotation; it reads the
+         * rotation and scale it moves by when it applies, so its scale
+         * orders it against other rigs' writes of its level (not readers) */
+        if (s->has_root) {
+            KlyId t = (KlyId)KlyTransform__kly_type;
+            push_access(&a->writes, s->e, t, (uint32_t)offsetof(KlyTransform, pos), sizeof(KlyVec3), i);
+            push_access(&a->writes, s->e, t, (uint32_t)offsetof(KlyTransform, rot), sizeof(KlyQuat), i);
+            kly_vec_push(&a->writes, ((AccessKey){ s->e, t, (uint32_t)offsetof(KlyTransform, scale), sizeof(KlyVec3), i, true }));
+        }
         push_access(&a->writes, s->e, s->animator ? KLY_ID(KlyAnimator) : KLY_ID(KlyAnimPlayer), 0, ACCESS_ALL, i);
     }
     if (a->writes.len > 1) qsort(a->writes.data, a->writes.len, sizeof(AccessKey), cmp_access);
@@ -1432,7 +1539,7 @@ static void collect_writes(KlyAnim *a) {
 
 /* First write of entity e's component comp (writes sorted). */
 static uint32_t writes_lower(const KlyAnim *a, KlyEntity e, KlyId comp) {
-    AccessKey key = { e, comp, 0, 0, 0 };
+    AccessKey key = { e, comp, 0, 0, 0, false };
     uint32_t lo = 0, hi = a->writes.len;
     while (lo < hi) {
         uint32_t mid = (lo + hi) / 2;
@@ -1472,6 +1579,7 @@ static void build_order(KlyAnim *a) {
         RigState *s = a->states.data[i];
         s->level = 0;
         s->apply_main = s->inputs_main = false;
+        s->wmask = NULL;
         if (s->setup && s->dinput_count) driver_reads(a, s, i);
         if (s->setup && s->target_count) target_reads(a, s, i);
     }
@@ -1501,7 +1609,7 @@ static void build_order(KlyAnim *a) {
     kly_vec_foreach(const AccessKey, r, &a->reads) {
         for (uint32_t w = writes_lower(a, r->e, r->comp);
              w < a->writes.len && a->writes.data[w].e == r->e && a->writes.data[w].comp == r->comp; w++)
-            if (a->writes.data[w].state != r->state && access_overlap(&a->writes.data[w], r))
+            if (a->writes.data[w].state != r->state && !a->writes.data[w].conflict && access_overlap(&a->writes.data[w], r))
                 kly_vec_push(&edges, ((uint64_t)r->state << 32) | a->writes.data[w].state);
     }
     if (edges.len > 1) qsort(edges.data, edges.len, sizeof(uint64_t), cmp_u64);
@@ -1605,6 +1713,11 @@ static void apply_state(KlyAnim *a, RigState *s) {
         bool any = false;
         for (uint32_t k = 0; k < sl->width; k++) any |= s->pose.written[base + sl->first + k] != 0;
         if (!any) continue;
+#ifndef NDEBUG
+        /* the driver-chain order (collect_writes) covers what was sampled */
+        if (s->wmask && sl->first + sl->width <= s->wmask_len)
+            for (uint32_t k = 0; k < sl->width; k++) KLY_ASSERT(!s->pose.written[base + sl->first + k] || s->wmask[sl->first + k]);
+#endif
         if (!st->entity || !kly_entity_alive(a->ecs, st->entity)) {
             st->entity = resolve_entity(a, s->e, sl->entity_path);
             if (!st->entity) continue;
@@ -1676,6 +1789,7 @@ static void apply_state(KlyAnim *a, RigState *s) {
     }
     s->fresh = false;
     s->snap_prev = false;
+    s->pose_restored = false;
 }
 
 /* Follow-path entities (no rig needed): placed after the players so an
@@ -1981,6 +2095,13 @@ static void record_free(RigRecord *r) {
     kly_free(r->pvals);
     kly_free(r->written);
     kly_free(r->model);
+    kly_free(r->plocal);
+    kly_free(r->pmvals);
+    kly_free(r->ppvals);
+    kly_free(r->pwritten);
+    kly_free(r->morph_names);
+    kly_pose_free(&r->present);
+    kly_free(r->present_model);
 }
 
 static void records_free(RigRecordVec *v) {
@@ -2035,7 +2156,6 @@ static void restore_rig(KlyAnim *a, RigState *s, const RigRecord *rec) {
         memcpy(s->targets, rec->targets.data, sizeof(KlyMat4) * s->target_count);
     s->driven = rec->driven;
     s->fresh = rec->fresh;
-    s->snap_prev = true;
     KlyPose *p = &s->pose;
     if (rec->has_pose && p->bone_count == rec->bones && p->morph_count == rec->morph_count && p->prop_count == rec->props) {
         memcpy(p->local, rec->local, sizeof(KlyTransform) * rec->bones);
@@ -2043,6 +2163,18 @@ static void restore_rig(KlyAnim *a, RigState *s, const RigRecord *rec) {
         memcpy(p->props, rec->pvals, sizeof(float) * rec->props);
         memcpy(p->written, rec->written, (size_t)rec->bones + rec->morph_count + rec->props);
         if (rec->models == kly_skeleton_bone_count(s->skel) && rec->models) memcpy(s->model, rec->model, sizeof(KlyMat4) * rec->models);
+        /* the next tick's frames blend from this pose, as without the load */
+        s->pose_restored = true;
+        s->snap_prev = false;
+        if (rec->has_prev && s->prev.bone_count == rec->bones && s->prev.morph_count == rec->morph_count &&
+            s->prev.prop_count == rec->props) {
+            memcpy(s->prev.local, rec->plocal, sizeof(KlyTransform) * rec->bones);
+            memcpy(s->prev.morphs, rec->pmvals, sizeof(float) * rec->morph_count);
+            memcpy(s->prev.props, rec->ppvals, sizeof(float) * rec->props);
+            memcpy(s->prev.written, rec->pwritten, (size_t)rec->bones + rec->morph_count + rec->props);
+        }
+    } else if (!s->pose_restored) {
+        s->snap_prev = true; /* no pose to blend from: the first tick's frames show its pose */
     }
 }
 
@@ -2067,8 +2199,10 @@ static void write_f32s(KlyBinWriter *w, const float *v, uint32_t n) {
 }
 
 static void write_record(KlyBinWriter *w, const RigRecord *r) {
+    bool names = r->has_pose && r->morph_count && r->morph_names;
     kly_bin_u64(w, r->guid);
-    kly_bin_u8(w, (uint8_t)((r->fresh ? 1u : 0u) | (r->driven ? 2u : 0u) | (r->has_pose ? 4u : 0u)));
+    kly_bin_u8(w, (uint8_t)((r->fresh ? 1u : 0u) | (r->driven ? 2u : 0u) | (r->has_pose ? 4u : 0u) |
+                            (r->has_pose && r->has_prev ? 8u : 0u) | (names ? 16u : 0u)));
     kly_bin_varu(w, r->slots.len);
     kly_vec_foreach(const SavedSlot, ss, &r->slots) {
         kly_bin_u8(w, (uint8_t)ss->kind);
@@ -2097,6 +2231,14 @@ static void write_record(KlyBinWriter *w, const RigRecord *r) {
     kly_bin_bytes(w, r->written, (size_t)r->bones + r->morph_count + r->props);
     kly_bin_varu(w, r->models);
     write_f32s(w, (const float *)r->model, r->models * 16u);
+    if (r->has_prev) {
+        write_f32s(w, (const float *)r->plocal, r->bones * 10u);
+        write_f32s(w, r->pmvals, r->morph_count);
+        write_f32s(w, r->ppvals, r->props);
+        kly_bin_bytes(w, r->pwritten, (size_t)r->bones + r->morph_count + r->props);
+    }
+    if (names)
+        for (uint32_t i = 0; i < r->morph_count; i++) kly_bin_str(w, r->morph_names[i] ? r->morph_names[i] : "");
 }
 
 /* A live rig as the record a load would apply (borrowing its arrays). */
@@ -2117,12 +2259,22 @@ static RigRecord record_from(const KlyAnim *a, const RigState *s) {
     for (uint32_t i = 0; s->rig && i < s->morph_override_count && i < kly_rig_morph_count(s->rig); i++)
         if (!isnan(s->morph_override[i])) kly_vec_push(&r.morphs, ((SavedMorph){ kly_rig_morph_name(s->rig, i), s->morph_override[i] }));
     for (uint32_t i = 0; i < s->target_count; i++) kly_vec_push(&r.targets, s->targets[i]);
-    if (s->driven && s->rig) {
+    if (s->rig) {
+        /* every rig's pose and the previous tick's (what frames until the
+         * next tick present); a driven rig's model matrices too (game
+         * code set them; a sampled rig's come from its next tick) */
         r.has_pose = true;
         r.bones = s->pose.bone_count, r.morph_count = s->pose.morph_count, r.props = s->pose.prop_count;
         r.local = s->pose.local, r.mvals = s->pose.morphs, r.pvals = s->pose.props, r.written = s->pose.written;
-        r.models = kly_skeleton_bone_count(s->skel);
+        r.models = s->driven ? kly_skeleton_bone_count(s->skel) : 0;
         r.model = s->model;
+        r.has_prev = s->prev.bone_count == r.bones && s->prev.morph_count == r.morph_count && s->prev.prop_count == r.props;
+        r.plocal = s->prev.local, r.pmvals = s->prev.morphs, r.ppvals = s->prev.props, r.pwritten = s->prev.written;
+        if (r.morph_count) {
+            r.morph_names = KLY_NEW_ARRAY(const char *, r.morph_count);
+            for (uint32_t i = 0; i < r.morph_count; i++)
+                r.morph_names[i] = i < kly_rig_morph_count(s->rig) ? kly_rig_morph_name(s->rig, i) : "";
+        }
     }
     return r;
 }
@@ -2164,6 +2316,7 @@ static void anim_chunk_write(void *user, KlyBinWriter *w) {
         kly_vec_free(&r.slots);
         kly_vec_free(&r.morphs);
         kly_vec_free(&r.targets);
+        kly_free(r.morph_names);
     }
     kly_vec_free(&refs);
     uint32_t n = 0;
@@ -2194,7 +2347,8 @@ static uint32_t slot_width(uint32_t kind) { return kind == KLY_SLOT_TRANSFORM ? 
 /* The payload into records (validated: counts against the bytes left,
  * slot kinds and widths); false if malformed. */
 static bool anim_parse(KlyBinReader *r, RigRecordVec *out, SavedOverlayVec *ovs) {
-    if (kly_bin_read_varu(r) != ANIM_SAVE_VERSION) return false;
+    uint64_t version = kly_bin_read_varu(r);
+    if (version < 1 || version > ANIM_SAVE_VERSION) return false;
     uint64_t n = kly_bin_read_varu(r);
     if (r->failed || n > kly_bin_remaining(r)) return false;
     for (uint64_t i = 0; i < n && !r->failed; i++) {
@@ -2202,8 +2356,11 @@ static bool anim_parse(KlyBinReader *r, RigRecordVec *out, SavedOverlayVec *ovs)
         rec.guid = kly_bin_read_u64(r);
         uint8_t flags = kly_bin_read_u8(r);
         rec.fresh = flags & 1u, rec.driven = (flags & 2u) != 0, rec.has_pose = (flags & 4u) != 0;
+        rec.has_prev = (flags & 8u) != 0;
+        bool names = (flags & 16u) != 0;
         uint64_t ns = kly_bin_read_varu(r);
-        if (flags > 7u || ns > kly_bin_remaining(r)) r->failed = true;
+        if (flags > (version == 1 ? 7u : 31u) || ((rec.has_prev || names) && !rec.has_pose) || ns > kly_bin_remaining(r))
+            r->failed = true;
         for (uint64_t k = 0; k < ns && !r->failed; k++) {
             SavedSlot ss = { 0 };
             ss.kind = kly_bin_read_u8(r);
@@ -2256,6 +2413,21 @@ static bool anim_parse(KlyBinReader *r, RigRecordVec *out, SavedOverlayVec *ovs)
                     rec.models = (uint32_t)nmod;
                     rec.model = KLY_NEW_ARRAY(KlyMat4, nmod ? nmod : 1);
                     read_f32s(r, (float *)rec.model, rec.models * 16u);
+                }
+                if (rec.has_prev && !r->failed) {
+                    rec.plocal = KLY_NEW_ARRAY(KlyTransform, nb ? nb : 1);
+                    rec.pmvals = KLY_NEW_ARRAY(float, nmo ? nmo : 1);
+                    rec.ppvals = KLY_NEW_ARRAY(float, np ? np : 1);
+                    rec.pwritten = KLY_NEW_ARRAY(uint8_t, nb + nmo + np + 1);
+                    read_f32s(r, (float *)rec.plocal, rec.bones * 10u);
+                    read_f32s(r, rec.pmvals, rec.morph_count);
+                    read_f32s(r, rec.ppvals, rec.props);
+                    const void *pw = kly_bin_read_bytes(r, (size_t)(nb + nmo + np));
+                    if (pw) memcpy(rec.pwritten, pw, (size_t)(nb + nmo + np));
+                }
+                if (names && !r->failed) {
+                    rec.morph_names = KLY_NEW_ARRAY(const char *, nmo ? nmo : 1);
+                    for (uint64_t k = 0; k < nmo && !r->failed; k++) rec.morph_names[k] = kly_intern(kly_bin_read_str(r));
                 }
             }
         }
@@ -2422,6 +2594,58 @@ static void present_range(void *ctx, uint32_t begin, uint32_t end, uint32_t chun
     }
 }
 
+/* Between a load and a rig's first tick (it binds again then) its frames
+ * come from its saved poses: the previous and the current tick's blended
+ * at alpha into model matrices, then the mesh's palette and morph weights
+ * as present_range and kly_anim_present make them from a live rig, so a
+ * frame drawn before the first tick shows what it would have without the
+ * load. Presentation only: the record's scratch, never simulation state. */
+static void present_record(KlyAnim *a, MeshState *m, RigRecord *rec) {
+    const KlyAnimRig *rc = kly_get(a->ecs, m->rig, KlyAnimRig);
+    const KlySkeleton *skel = rc && rc->skeleton ? kly_anim_library_skeleton(a->lib, rc->skeleton) : NULL;
+    uint32_t nb = kly_skeleton_bone_count(skel);
+    if (!rec->has_pose || rec->bones != nb) return;
+    KlyPose cur = { rec->bones, rec->morph_count, rec->props, rec->local, rec->mvals, rec->pvals, rec->written };
+    KlyPose prev = rec->has_prev ? (KlyPose){ rec->bones, rec->morph_count, rec->props, rec->plocal, rec->pmvals, rec->ppvals,
+                                              rec->pwritten }
+                                 : cur;
+    if (rec->present.bone_count != nb || rec->present.morph_count != rec->morph_count || rec->present.prop_count != rec->props) {
+        kly_pose_free(&rec->present);
+        rec->present = (KlyPose){ nb, rec->morph_count, rec->props, KLY_NEW_ARRAY(KlyTransform, nb ? nb : 1),
+                                  KLY_NEW_ARRAY(float, rec->morph_count ? rec->morph_count : 1),
+                                  KLY_NEW_ARRAY(float, rec->props ? rec->props : 1),
+                                  KLY_NEW_ARRAY(uint8_t, nb + rec->morph_count + rec->props + 1) };
+    }
+    if (rec->present_bones != nb) {
+        kly_free(rec->present_model);
+        rec->present_model = KLY_NEW_ARRAY(KlyMat4, nb ? nb : 1);
+        rec->present_bones = nb;
+    }
+    kly_pose_blend(&rec->present, &prev, &cur, a->alpha, NULL);
+    if (skel) {
+        kly_pose_model(skel, &rec->present, rec->present_model);
+        kly_anim_mesh_bind_joints(m->mesh, skel, m->joint_bones);
+        const KlyBone *bones = kly_skeleton_bones(skel);
+        uint32_t jc = kly_anim_mesh_joint_count(m->mesh);
+        const KlyMat4 *ibm = kly_anim_mesh_inverse_binds(m->mesh);
+        for (uint32_t j = 0; j < jc; j++) {
+            uint32_t b = m->joint_bones[j];
+            m->palette[j] = kly_mat4_mul(rec->present_model[b], ibm ? ibm[j] : bones[b].rest_model_inverse);
+        }
+        if (!jc) m->palette[0] = kly_mat4_identity();
+    } else {
+        m->palette[0] = kly_mat4_identity();
+    }
+    for (uint32_t k = 0; k < m->morph_count; k++) {
+        const char *name = kly_anim_mesh_morph(m->mesh, k)->name;
+        int32_t ri = -1;
+        for (uint32_t q = 0; rec->morph_names && q < rec->morph_count && ri < 0; q++)
+            if (rec->morph_names[q] && name && strcmp(rec->morph_names[q], name) == 0) ri = (int32_t)q;
+        bool w = ri >= 0 && rec->present.written[rec->present.bone_count + (uint32_t)ri];
+        m->weights[k] = w ? rec->present.morphs[ri] : kly_anim_mesh_morph(m->mesh, k)->default_weight;
+    }
+}
+
 void kly_anim_present(KlyAnim *a, float alpha) {
     a->alpha = alpha < 0 ? 0 : alpha > 1 ? 1 : alpha;
     a->present_gen = kly_anim_library_generation(a->lib);
@@ -2431,6 +2655,11 @@ void kly_anim_present(KlyAnim *a, float alpha) {
     for (uint32_t i = 0; i < a->meshes.len; i++) {
         MeshState *m = a->meshes.data[i];
         const RigState *rs = state_of(a, m->rig);
+        if (m->mesh && !rs && a->restoring) {
+            const RigRecord *rec = record_of(a, m->rig);
+            if (rec) present_record(a, m, (RigRecord *)rec);
+            continue;
+        }
         if (!m->mesh || !rs || rs->lib_gen != a->present_gen) continue;
         if (rs->skel) {
             const KlyBone *bones = kly_skeleton_bones(rs->skel);

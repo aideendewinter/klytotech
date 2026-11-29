@@ -102,6 +102,10 @@ typedef struct KlyFoliageMaterial {
     KlyPipeline pipeline;     /* 0 = the type's colour */
     uint32_t materials, material, sampler, textures; /* as KlyTerrainLayerMaterial */
     KlyPipeline depth_pipeline, shadow_pipeline; /* 0 = the plain shapes */
+    /* motion vectors of an animated offset (wind; kly_renderer_foliage_
+     * velocity_pipeline), drawn by kly_terrain_render_add_velocity; 0 =
+     * none (the shapes move with the camera only) */
+    KlyPipeline velocity_pipeline;
 } KlyFoliageMaterial;
 
 typedef struct KlyTerrainView {
@@ -130,6 +134,11 @@ typedef struct KlyTerrainView {
     const KlyFoliageMaterial *foliage_materials;
     uint32_t foliage_material_count;
     uint32_t frame;           /* frame number for the materials (dither, noise) */
+    /* The renderer's previous-frame constants (KlyRenderHookContext.
+     * prev_view_constants, VELOCITY stage): last frame's time, camera, eye
+     * and view, what kly_terrain_render_add_velocity evaluates the
+     * previous end of animated offsets with. 0 = none. */
+    KlyRgBuffer prev_view_constants;
 } KlyTerrainView;
 
 #define KLY_TERRAIN_SHADOW_VIEWS 16u
@@ -161,6 +170,19 @@ void kly_terrain_render_add_depth(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyT
  * them). */
 void kly_terrain_render_add_shadows(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrainView *v,
                                     const KlyTerrainShadowView *s, const char *scope);
+
+/* Motion vectors of what moves on its own (the renderer's VELOCITY hook
+ * stage, kly/render.h): chunks of tiles whose material layers have an
+ * animated offset (waves; KlyTerrainLayerMaterial.animated_offset), drawn
+ * with this frame's offsets and the same layers evaluated with the
+ * previous frame's inputs (v->prev_view_constants), and foliage types
+ * with a velocity_pipeline (wind), into `velocity` (RG16F, previous minus
+ * current NDC through v->view_constants' unjittered and previous view-
+ * projections; loaded) where they are the visible surface of `depth`
+ * (read as a texture). Nothing animated: no passes (camera motion from
+ * depth covers still geometry exactly). */
+void kly_terrain_render_add_velocity(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrainView *v,
+                                     KlyRgTexture velocity, KlyRgTexture depth, const char *scope);
 
 typedef struct KlyTerrainRenderStats {
     uint32_t tiles;           /* GPU tiles alive */

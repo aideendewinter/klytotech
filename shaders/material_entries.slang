@@ -10,7 +10,8 @@
 //   fs_mask      selection mask (kly_render_add_outline)
 //   vs_velocity  motion vectors of moving zones and of animated vertex
 //   fs_velocity  offsets: the previous end evaluates the offset on last
-//                frame's vertex and instance at last frame's time
+//                frame's vertex and instance with last frame's inputs
+//                (time, camera, eye, view: VIEW_PREV)
 
 [[vk::push_constant]] ConstantBuffer<DrawPush> pc;
 
@@ -59,10 +60,38 @@ SgMaterial sg_draw_material() {
 
 float3 sg_camera_ws() { return asfloat(buf(pc.view).Load3(VIEW_CAMERA)); }
 
-// The graph's vertex offset of an object-space vertex on an instance at a
-// given time; `world` is its camera-relative position without the offset.
-// Returns the offset in object space (os) or world space (ws).
-void sg_offset(Vertex v, VertexAttr va, Instance inst, float3 world, float time, out float3 off_os, out float3 off_ws) {
+// A vertex's frame inputs (time, the view, camera, eye) for a
+// camera-relative position `world` (relative to this frame's camera):
+// this frame's, or with `prev` the previous frame's (velocity passes): its
+// view constants (VIEW_PREV: time, camera, eye and view of last frame), so
+// time-, camera- and view-dependent offsets are evaluated as last frame
+// drew them; without them (no history) last frame's time with this
+// frame's camera.
+void sg_vertex_frame(inout SgVertex sv, float3 world, bool prev) {
+    sv.m.time = asfloat(buf(pc.view).Load(VIEW_TIME));
+    sv.pos_cs = world;
+    sv.camera_ws = sg_camera_ws();
+    sv.pos_ws = world + sv.camera_ws;
+    sv.view_dir = normalize(asfloat(buf(pc.view).Load3(VIEW_EYE)) - world);
+    if (!prev) return;
+    uint pv = buf(pc.view).Load(VIEW_PREV);
+    if (pv == 0u) {
+        sv.m.time = asfloat(buf(pc.view).Load(VIEW_TIME + 4));
+        return;
+    }
+    uint vc = pv - 1u;
+    sv.m.view = vc;
+    sv.m.time = asfloat(buf(vc).Load(VIEW_TIME));
+    sv.camera_ws = asfloat(buf(vc).Load3(VIEW_CAMERA));
+    sv.pos_cs = sv.pos_ws - sv.camera_ws; // relative to last frame's camera (the same wrap)
+    sv.view_dir = normalize(asfloat(buf(vc).Load3(VIEW_EYE)) - sv.pos_cs);
+}
+
+// The graph's vertex offset of an object-space vertex on an instance, with
+// this frame's inputs or (`prev`) last frame's (sg_vertex_frame); `world`
+// is its camera-relative position without the offset. Returns the offset
+// in object space (os) or world space (ws).
+void sg_offset(Vertex v, VertexAttr va, Instance inst, float3 world, bool prev, out float3 off_os, out float3 off_ws) {
     off_os = float3(0, 0, 0);
     off_ws = float3(0, 0, 0);
     if (!SG_VERTEX_OFFSET) return;
@@ -72,7 +101,6 @@ void sg_offset(Vertex v, VertexAttr va, Instance inst, float3 world, float time,
     float tsign = det < 0.0 ? -v.tangent_sign : v.tangent_sign;
     SgVertex sv;
     sv.m = sg_draw_material();
-    sv.m.time = time;
     sv.pos_os = v.pos;
     sv.normal_os = v.normal;
     sv.tangent_os = v.tangent;
@@ -80,10 +108,7 @@ void sg_offset(Vertex v, VertexAttr va, Instance inst, float3 world, float time,
     sv.uv = v.uv;
     sv.uv1 = va.uv1;
     sv.color = va.color;
-    sv.pos_cs = world;
-    sv.camera_ws = sg_camera_ws();
-    sv.pos_ws = world + sv.camera_ws;
-    sv.view_dir = normalize(asfloat(buf(pc.view).Load3(VIEW_EYE)) - world);
+    sg_vertex_frame(sv, world, prev);
     sv.normal_ws = normal;
     sv.tangent_ws = tangent;
     sv.bitangent_ws = cross(normal, tangent) * tsign;
@@ -105,7 +130,7 @@ SgVsOut sg_vertex(uint vid, uint iid, Instance inst, out float3 off_os, out floa
     // A mirroring instance flips the handedness of the tangent frame.
     float det = dot(inst.r0.xyz, cross(inst.r1.xyz, inst.r2.xyz));
     float tsign = det < 0.0 ? -v.tangent_sign : v.tangent_sign;
-    sg_offset(v, va, inst, world, asfloat(buf(pc.view).Load(VIEW_TIME)), off_os, off_ws);
+    sg_offset(v, va, inst, world, false, off_os, off_ws);
     world += off_ws + place_dir(pl, instance_dir(inst, off_os));
     pos += off_os;
     SgVsOut o;
@@ -259,15 +284,14 @@ SgVelOut vs_velocity(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID)
     Instance inst = load_instance(pc.instances, iid);
     float3 off_os, off_ws;
     SgVsOut c = sg_vertex(vid, iid, inst, off_os, off_ws);
-    // last frame: its vertex (skinning) on its instance, offset at its time
+    // last frame: its vertex (skinning) on its instance, offset with its inputs
     Vertex pv = morph_vertex(load_vertex(pc.vertices, vid), pc.morph, pc.morph_t, vid);
     if (pc.prev_positions != 0xffffffffu) pv.pos = asfloat(buf(pc.prev_positions).Load3(vid * 16));
     Instance pi = pc.prev_instances != 0xffffffffu ? load_instance(pc.prev_instances, iid) : inst;
     Placement pl = load_prev_placement(pc.placements, pc.placement);
     float3 prev_world = place_point(pl, instance_point(pi, pv.pos)) + pc.zone_offset;
     float3 poff_os, poff_ws;
-    sg_offset(pv, load_vertex_attr(pc.attrs, vid, pv.uv), pi, prev_world, asfloat(buf(pc.view).Load(VIEW_TIME + 4)), poff_os,
-              poff_ws);
+    sg_offset(pv, load_vertex_attr(pc.attrs, vid, pv.uv), pi, prev_world, true, poff_os, poff_ws);
     prev_world += poff_ws + place_dir(pl, instance_dir(pi, poff_os));
     SgVelOut o;
     o.clip = c.clip;
@@ -290,7 +314,8 @@ SgVelOut vs_velocity(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID)
 float2 fs_velocity(SgVelOut i, bool front: SV_IsFrontFace) : SV_Target {
     float scene = tex(pc.depth).Load(int3(int2(i.pos.xy), 0)).r;
     if (i.pos.z > scene + 2.0 * fwidth(i.pos.z) + 1e-6) discard; // behind the visible surface
-    if (SG_ALPHA_CLIP) {
+    bool foliage = (pc.draw_flags & FOLIAGE_COVERAGE) != 0;
+    if (SG_ALPHA_CLIP || foliage) {
         SgVsOut v;
         v.pos = i.pos;
         v.world = i.world;
@@ -305,6 +330,7 @@ float2 fs_velocity(SgVelOut i, bool front: SV_IsFrontFace) : SV_Target {
         v.clip = 1.0;
         SgSurface s = sg_surface(sg_pixel(v, front, sg_draw_material()));
         if (sg_alpha_clipped(s, i.pos.xy)) discard;
+        if (foliage_cut(s, i.pos.xy)) discard;
     }
     float2 cur = i.cur.xy / max(i.cur.w, 1e-6), prev = i.prev.xy / max(i.prev.w, 1e-6);
     return prev - cur;
@@ -458,8 +484,11 @@ TerrainSurfaceOut fs_terrain_surface(SgTerrainOut i, bool front: SV_IsFrontFace)
 // (object and world space only differ by the tile's origin). With
 // TERRAIN_STATIC_BAKED in draw_flags the CPU has already added this
 // layer's static part to the vertices (the heights physics collides with,
-// kly/terrain.h): only the animated part is added here.
+// kly/terrain.h): only the animated part is added here. With
+// TERRAIN_PREV_FRAME the offset is the previous frame's (sg_vertex_frame:
+// the terrain's velocity pass reads both).
 static const uint TERRAIN_STATIC_BAKED = 16;
+static const uint TERRAIN_PREV_FRAME = 64;
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -482,10 +511,7 @@ void cs_terrain_offset(uint3 id: SV_DispatchThreadID) {
     sv.uv = p.xz / t.size;
     sv.uv1 = sv.uv;
     sv.color = float4(1, 1, 1, 1);
-    sv.pos_cs = p + pc.zone_offset;
-    sv.camera_ws = sg_camera_ws();
-    sv.pos_ws = sv.pos_cs + sv.camera_ws;
-    sv.view_dir = normalize(asfloat(buf(pc.view).Load3(VIEW_EYE)) - sv.pos_cs);
+    sg_vertex_frame(sv, p + pc.zone_offset, (pc.draw_flags & TERRAIN_PREV_FRAME) != 0);
     sv.normal_ws = n;
     sv.tangent_ws = tangent;
     sv.bitangent_ws = cross(n, tangent);
@@ -517,8 +543,9 @@ float foliage_hash(uint i) {
     return float(h >> 8) / 16777216.0;
 }
 
-[shader("vertex")]
-SgVsOut vs_foliage(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
+// A foliage instance's shape vertex placed (camera-relative world), with the
+// material's offset for this frame's or (`prev`) last frame's inputs.
+SgVsOut foliage_vertex(uint vid, uint iid, bool prev) {
     uint4 a = buf(pc.vertices).Load4(vid * 16);
     float3 p = asfloat(a.xyz);
     float3 n = oct_decode(a.w);
@@ -543,10 +570,7 @@ SgVsOut vs_foliage(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
         sv.uv = uv;
         sv.uv1 = uv;
         sv.color = float4(1, 1, 1, 1);
-        sv.pos_cs = o.world;
-        sv.camera_ws = sg_camera_ws();
-        sv.pos_ws = o.world + sv.camera_ws;
-        sv.view_dir = normalize(asfloat(buf(pc.view).Load3(VIEW_EYE)) - o.world);
+        sg_vertex_frame(sv, o.world, prev);
         sv.normal_ws = rn;
         sv.tangent_ws = rt;
         sv.bitangent_ws = cross(rn, rt);
@@ -570,6 +594,33 @@ SgVsOut vs_foliage(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
     o.pos_os = pos_os;
     o.normal_os = n;
     o.clip = 1.0;
+    return o;
+}
+
+[shader("vertex")]
+SgVsOut vs_foliage(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) { return foliage_vertex(vid, iid, false); }
+
+// Motion vectors of foliage whose material animates its offset (wind): the
+// shape now and as last frame's inputs placed it (instances don't move);
+// fs_velocity, which cuts by coverage like the depth pass.
+[shader("vertex")]
+SgVelOut vs_foliage_velocity(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
+    SgVsOut c = foliage_vertex(vid, iid, false);
+    SgVsOut p = foliage_vertex(vid, iid, true);
+    SgVelOut o;
+    o.clip = 1.0;
+    o.pos = c.pos;
+    o.world = c.world;
+    o.normal = c.normal;
+    o.tangent = c.tangent;
+    o.tangent_sign = c.tangent_sign;
+    o.uv = c.uv;
+    o.uv1 = c.uv1;
+    o.color = c.color;
+    o.pos_os = c.pos_os;
+    o.normal_os = c.normal_os;
+    o.cur = mat_point(load_mat(pc.view, VIEW_UNJIT_VP), c.world);
+    o.prev = mat_point(load_mat(pc.view, VIEW_PREV_VP), p.world);
     return o;
 }
 

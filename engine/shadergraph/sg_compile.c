@@ -18,7 +18,7 @@ static const char *const g_entries[][2] = {
     { "vs_main", "vertex" },   { "fs_lit", "fragment" },      { "fs_basic", "fragment" },   { "fs_depth", "fragment" },
     { "fs_mask", "fragment" }, { "vs_velocity", "vertex" },   { "fs_velocity", "fragment" },
     { "vs_terrain_layer", "vertex" }, { "fs_terrain_surface", "fragment" }, { "cs_terrain_offset", "compute" },
-    { "vs_foliage", "vertex" }, { "vs_bake", "vertex" }, { "fs_bake", "fragment" },
+    { "vs_foliage", "vertex" }, { "vs_foliage_velocity", "vertex" }, { "vs_bake", "vertex" }, { "fs_bake", "fragment" },
 };
 #define SLANGC_FLAGS "-target spirv -fvk-use-entrypoint-name -O2 -matrix-layout-column-major"
 
@@ -285,7 +285,7 @@ bool kly_shader_graph_compile_spirv(KlyShaderGraphOutput *out, const KlyShaderCo
         snprintf(inc, sizeof inc, "-I%s", sgdir);
         snprintf(tmp, sizeof tmp, "%s.%u.tmp", spv, atomic_fetch_add(&g_tmp_counter, 1));
         if (!kly_fs_write(src, out->source, strlen(out->source))) return false;
-        const char *argv[64];
+        const char *argv[16 + 4 * KLY_ARRAY_COUNT(g_entries)];
         uint32_t n = 0;
         argv[n++] = slangc;
         argv[n++] = src;

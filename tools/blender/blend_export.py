@@ -7,7 +7,9 @@ Writes into OUT_DIR:
 
 - one ``<action>.kanim`` per action (klytotech_kanim's conversion, +Y up),
   read as played on the object that uses it (else the first armature, else
-  no object);
+  no object); a layered action (Blender 4.4+) with several slots gives one
+  ``<action>_<slot>.kanim`` per slot with curves, each read on the object
+  using that slot (blender_export.action_clips);
 - ``<file>.glb``: the scene's meshes, armatures and skins through Blender's
   own glTF exporter (+Y up, the engine's model format), without animation
   (clips come as .kanim); left out when the scene has nothing to export;
@@ -28,19 +30,14 @@ import bpy  # noqa: E402
 from klytotech_kanim import blender_export, convert  # noqa: E402
 
 
-def _owner(action):
-    for obj in bpy.data.objects:
-        ad = obj.animation_data
-        if ad is not None and ad.action == action:
-            return obj
+def _owner(action, slot):
+    users = blender_export.slot_users(action, slot)
+    if users:
+        return users[0]
     for obj in bpy.data.objects:
         if obj.type == "ARMATURE":
             return obj
     return None
-
-
-def _safe(name):
-    return "".join(c if c.isalnum() or c in "-_." else "_" for c in name) or "action"
 
 
 def main(argv):
@@ -53,14 +50,16 @@ def main(argv):
     written, warnings = [], []
     opts = convert.Options("Y", None)
     for action in bpy.data.actions:
-        text = convert.export_clip(blender_export.read_action(action, _owner(action), scene), opts, warnings)
-        path = os.path.join(out, _safe(action.name) + ".kanim")
-        with open(path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-        written.append(os.path.basename(path))
+        for name, slot in blender_export.action_clips(action):
+            clip = blender_export.read_action(action, _owner(action, slot), scene, slot, name)
+            text = convert.export_clip(clip, opts, warnings)
+            path = os.path.join(out, blender_export.safe_name(name) + ".kanim")
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            written.append(os.path.basename(path))
     if any(o.type in ("MESH", "ARMATURE") for o in scene.objects):
         stem = os.path.splitext(os.path.basename(bpy.data.filepath or "scene"))[0] or "scene"
-        glb = os.path.join(out, _safe(stem) + ".glb")
+        glb = os.path.join(out, blender_export.safe_name(stem) + ".glb")
         bpy.ops.export_scene.gltf(filepath=glb, export_format="GLB", export_yup=True, export_animations=False,
                                   use_selection=False)
         written.append(os.path.basename(glb))

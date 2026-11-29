@@ -317,9 +317,11 @@ bool kly_module_run_process(const char *const *argv, KlyStrBuf *output, int *exi
  * .glb of its meshes and armatures and one .kanim per action, which the
  * asset database and the animation library then import like any source.
  * A stamp there (size, mtime, content hash, the script's hash) skips files
- * exported before. The runtime (KlyRuntimeDesc.cook_assets) and the editor
- * run this before cooking. Blender: KlyBlendExport.blender, $KLY_BLENDER,
- * else "blender" on PATH; the script: .script, $KLY_BLENDER_SCRIPT, else
+ * exported before. The runtime (KlyRuntimeDesc.cook_assets) runs this
+ * before cooking; the editor on a thread of its own, its asset scan held
+ * back while an export runs (cooks see only finished exports). Blender:
+ * KlyBlendExport.blender, $KLY_BLENDER, else "blender" on PATH; the
+ * script: .script, $KLY_BLENDER_SCRIPT, else
  * tools/blender/blend_export.py under the project or the working directory
  * (or up to three levels above it). */
 typedef struct KlyBlendExport {

@@ -56,22 +56,65 @@ def _rest(bone):
     return convert.Transform(tuple(loc), (rot.x, rot.y, rot.z, rot.w), tuple(scale))
 
 
-def action_fcurves(action):
-    # Blender 4.4+ layered actions keep curves in channel bags; older ones on the action
-    if hasattr(action, "layers") and len(getattr(action, "layers", ())):
+def action_slots(action):
+    """The slots of a layered action (Blender 4.4+), in the action's order;
+    an empty list for legacy actions (curves on the action itself)."""
+    if not getattr(action, "is_action_layered", False):
+        return []
+    return list(getattr(action, "slots", ()))
+
+
+def action_fcurves(action, slot=None):
+    """The curves of one slot of a layered action (Blender 4.4+: channel
+    bags, one per slot per strip; every layer and strip in order), or the
+    action's own curves for a legacy action. With slot None a layered
+    action's curves are those of its first slot (what Blender's own
+    single-slot API shows)."""
+    slots = action_slots(action)
+    if slots:
+        if slot is None:
+            slot = slots[0]
         out = []
-        for layer in action.layers:
+        for layer in getattr(action, "layers", ()):
             for strip in layer.strips:
                 for bag in getattr(strip, "channelbags", ()):
-                    out += list(bag.fcurves)
-        if out:
-            return out
+                    if bag.slot == slot:
+                        out += list(bag.fcurves)
+        return out
     return list(action.fcurves)
 
 
-def read_action(action, obj, scene):
-    """The convert.Action of `action` as played on `obj` (an armature gives
-    the bone rests and rotation modes)."""
+def slot_users(action, slot):
+    """Objects playing the action through this slot (any slot when the action
+    has at most one: a legacy action), in bpy.data order."""
+    out = []
+    shared = len(action_slots(action)) > 1
+    for obj in bpy.data.objects:
+        ad = obj.animation_data
+        if ad is None or ad.action != action:
+            continue
+        if shared and getattr(ad, "action_slot", None) != slot:
+            continue
+        out.append(obj)
+    return out
+
+
+def action_clips(action):
+    """The clips an action exports as: (clip name, slot) pairs. A legacy
+    action or one with a single slot is one clip named after the action; an
+    action with several slots (one action animating several data-blocks)
+    is one clip per slot that holds curves, named "<action>_<slot name>",
+    in slot order."""
+    slots = action_slots(action)
+    if len(slots) <= 1:
+        return [(action.name, slots[0] if slots else None)]
+    return [(action.name + "_" + s.name_display, s) for s in slots if action_fcurves(action, s)]
+
+
+def read_action(action, obj, scene, slot=None, name=None):
+    """The convert.Action of `action` (its `slot` for a layered action) as
+    played on `obj` (an armature gives the bone rests and rotation modes),
+    named `name` (default: the action's)."""
     fps = scene.render.fps / scene.render.fps_base
     start, end = action.frame_range
     rests, modes = {}, {}
@@ -83,21 +126,46 @@ def read_action(action, obj, scene):
     guid = action.get("kly_guid") if hasattr(action, "get") else None
     if isinstance(guid, str):
         guid = int(guid, 0)
+    clip_name = action.name if name is None else name
+    if clip_name != action.name:
+        guid = None  # one action, several clips: each its own name's guid
     markers = [(m.frame, m.name) for m in getattr(action, "pose_markers", ())]
-    return convert.Action(action.name, [_fcurve(fc) for fc in action_fcurves(action)], start, end, fps, markers,
+    return convert.Action(clip_name, [_fcurve(fc) for fc in action_fcurves(action, slot)], start, end, fps, markers,
                           rests, modes, obj.rotation_mode if obj is not None else "XYZ", guid,
                           bool(getattr(action, "use_cyclic", False)))
 
 
+def object_clip(obj):
+    """(action, slot, clip name) an object plays, or None."""
+    ad = obj.animation_data if obj is not None else None
+    if ad is None or ad.action is None:
+        return None
+    action = ad.action
+    slot = getattr(ad, "action_slot", None) if action_slots(action) else None
+    for name, s in action_clips(action):
+        if s == slot or slot is None:
+            return action, s, name
+    return action, slot, action.name
+
+
+def safe_name(name):
+    return "".join(c if c.isalnum() or c in "-_." else "_" for c in name) or "action"
+
+
 def export_actions(actions, obj, scene, directory, opts):
-    """Writes one .kanim per action into directory; returns (paths, warnings)."""
+    """Writes each action's clips (action_clips: one per action, one per
+    slot for an action with several) into directory, one .kanim each
+    (named after the clip); returns (paths, warnings)."""
     os.makedirs(directory, exist_ok=True)
     paths, warnings = [], []
     for action in actions:
-        text = convert.export_clip(read_action(action, obj, scene), opts, warnings)
-        name = "".join(c if c.isalnum() or c in "-_." else "_" for c in action.name) or "action"
-        path = os.path.join(directory, name + ".kanim")
-        with open(path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-        paths.append(path)
+        for name, slot in action_clips(action):
+            # a clip of one slot among several is read on the object using that slot
+            users = slot_users(action, slot) if name != action.name else []
+            text = convert.export_clip(read_action(action, users[0] if users else obj, scene, slot, name), opts,
+                                       warnings)
+            path = os.path.join(directory, safe_name(name) + ".kanim")
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            paths.append(path)
     return paths, warnings

@@ -746,6 +746,10 @@ bool ed_ext_viewport_input(KlyEditor *ed, KlyVec3 origin, KlyVec3 dir, bool pres
 /* Asset database and Assets panel (ed_assets.c). */
 EdAssets *ed_asset_db_open(KlyEditor *ed);
 void ed_asset_db_close(EdAssets *a);
+/* The background .blend export (ed_assets.c): exports finished so far, and
+ * whether one is running now (tests). */
+uint32_t ed_asset_blend_exports(const KlyEditor *ed);
+bool ed_asset_blend_exporting(const KlyEditor *ed);
 void ed_asset_db_update(KlyEditor *ed);
 uint64_t ed_asset_generation(const KlyEditor *ed);
 uint32_t ed_asset_cooking(const KlyEditor *ed);

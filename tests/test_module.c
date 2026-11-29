@@ -685,7 +685,9 @@ KLY_TEST(module_blend_export_without_blender) {
 
 /* With Blender ($KLY_BLENDER; skipped otherwise): a .blend made by Blender
  * exports its actions and meshes, and an unchanged file isn't exported
- * again. */
+ * again. On Blender 4.4+ (layered actions) one action animating two
+ * objects through two slots exports one clip per slot, each with only its
+ * object's channels. */
 KLY_TEST(module_blend_export_through_blender) {
     const char *b = getenv("KLY_BLENDER");
     if (!b || !b[0] || !kly_fs_exists(b)) {
@@ -698,7 +700,9 @@ KLY_TEST(module_blend_export_through_blender) {
     KLY_REQUIRE(kly_fs_mkdirs(dir));
     snprintf(blend, sizeof blend, "%s/crate.blend", dir);
     snprintf(py, sizeof py, "%s/make.py", proj);
-    char src[2600];
+    char src[4000], marker[1400];
+    snprintf(marker, sizeof marker, "%s/layered", proj);
+    remove(marker);
     int n = snprintf(src, sizeof src,
                      "import bpy\n"
                      "bpy.ops.mesh.primitive_cube_add(size=1.0)\n"
@@ -706,8 +710,19 @@ KLY_TEST(module_blend_export_through_blender) {
                      "o.location = (0, 0, 0); o.keyframe_insert('location', frame=1)\n"
                      "o.location = (0, 0, 2); o.keyframe_insert('location', frame=25)\n"
                      "o.animation_data.action.name = 'bob'\n"
+                     "if hasattr(bpy.types, 'ActionSlot'):\n"
+                     "    bpy.ops.mesh.primitive_cube_add(size=0.5); l = bpy.context.active_object; l.name = 'Lamp'\n"
+                     "    l.location = (0, 0, 0); l.keyframe_insert('location', frame=1)\n"
+                     "    l.location = (1, 0, 0); l.keyframe_insert('location', frame=13)\n"
+                     "    act = l.animation_data.action; act.name = 'duo'\n"
+                     "    bpy.ops.mesh.primitive_cube_add(size=0.5); d = bpy.context.active_object; d.name = 'Door'\n"
+                     "    d.animation_data_create(); d.animation_data.action = act\n"
+                     "    d.animation_data.action_slot = act.slots.new(id_type='OBJECT', name='Door')\n"
+                     "    d.scale = (1, 1, 1); d.keyframe_insert('scale', frame=1)\n"
+                     "    d.scale = (2, 2, 2); d.keyframe_insert('scale', frame=7)\n"
+                     "    open(r'%s', 'w').write('layered')\n"
                      "bpy.ops.wm.save_as_mainfile(filepath=r'%s')\n",
-                     blend);
+                     marker, blend);
     KLY_REQUIRE(kly_fs_write(py, src, (size_t)n));
     const char *argv[] = { b, "--background", "--factory-startup", "--python-exit-code", "1", "--python", py, NULL };
     KlyStrBuf output = { 0 };
@@ -729,6 +744,20 @@ KLY_TEST(module_blend_export_through_blender) {
     kly_free(text);
     snprintf(p, sizeof p, "%s.export/crate.glb", blend);
     KLY_EXPECT(kly_fs_exists(p));
+    if (kly_fs_exists(marker)) { /* layered actions: one clip per slot */
+        snprintf(p, sizeof p, "%s.export/duo_Lamp.kanim", blend);
+        text = kly_fs_read(p, &len);
+        KLY_REQUIRE(text);
+        KLY_EXPECT(strstr(text, "name=\"duo_Lamp\"") && strstr(text, "channel \"loc\"") && !strstr(text, "channel \"scale\""));
+        kly_free(text);
+        snprintf(p, sizeof p, "%s.export/duo_Door.kanim", blend);
+        text = kly_fs_read(p, &len);
+        KLY_REQUIRE(text);
+        KLY_EXPECT(strstr(text, "name=\"duo_Door\"") && strstr(text, "channel \"scale\"") && !strstr(text, "channel \"loc\""));
+        kly_free(text);
+    } else {
+        fprintf(stderr, "    note: Blender before 4.4: no layered actions\n");
+    }
     KLY_EXPECT_EQ_INT(kly_module_export_blends(proj, &opt, &failed), 0); /* unchanged: cached */
     KLY_EXPECT_EQ_INT(failed, 0);
 }

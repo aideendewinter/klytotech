@@ -47,8 +47,8 @@ if bpy is not None:
             if self.all_actions:
                 actions = list(bpy.data.actions)
             else:
-                ad = obj.animation_data if obj is not None else None
-                actions = [ad.action] if ad is not None and ad.action is not None else []
+                played = blender_export.object_clip(obj)  # its action, through its slot
+                actions = [played[0]] if played is not None else []
             if not actions:
                 self.report({"ERROR"}, "No action to export")
                 return {"CANCELLED"}
@@ -59,7 +59,9 @@ if bpy is not None:
                 paths, warnings = blender_export.export_actions(actions, obj, context.scene, directory, opts)
             else:
                 warnings = []
-                text = convert.export_clip(blender_export.read_action(actions[0], obj, context.scene), opts, warnings)
+                action, slot, name = played
+                text = convert.export_clip(blender_export.read_action(action, obj, context.scene, slot, name), opts,
+                                           warnings)
                 with open(self.filepath, "w", encoding="utf-8", newline="\n") as f:
                     f.write(text)
                 paths = [self.filepath]

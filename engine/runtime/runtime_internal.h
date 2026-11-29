@@ -118,8 +118,8 @@ typedef struct RtBlob {
 
 /* ---- physics content (runtime_physics.c) ---- */
 
-typedef KlyVec(KlyVec3) RtVec3Vec;
-typedef KlyVec(uint32_t) RtU32Vec;
+typedef KlyModelPoints RtVec3Vec; /* kly_cooked_model_triangles' */
+typedef KlyModelIndices RtU32Vec;
 
 /* Static collider of up to 8 x 8 tile columns of one zone. */
 typedef struct RtTileChunk {

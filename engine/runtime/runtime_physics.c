@@ -59,47 +59,16 @@ static const KlyModelView *model_view(KlyRuntime *rt, uint64_t guid) {
 }
 
 static KlyMat4 node_world(const KlyModelView *v, int32_t i, uint32_t depth) {
-    KlyMat4 local;
-    memcpy(local.m, v->nodes[i].local, sizeof local.m);
-    int32_t p = v->nodes[i].parent;
-    if (p < 0 || (uint32_t)p >= v->node_count || depth > 64) return local;
-    return kly_mat4_mul(node_world(v, p, depth + 1), local);
+    KLY_UNUSED(depth);
+    return kly_cooked_node_world(v, i);
 }
 
 static void mesh_tris(const KlyModelView *v, uint32_t mesh, KlyMat4 xf, bool flip, RtVec3Vec *verts, RtU32Vec *idx) {
-    const KlyCookedMesh *m = &v->meshes[mesh];
-    for (uint32_t s = m->first_submesh; s < m->first_submesh + m->submesh_count && s < v->submesh_count; ++s) {
-        const KlyCookedSubmesh *sm = &v->submeshes[s];
-        if (sm->flags & KLY_SUBMESH_PORTAL) continue; /* a portal face is a hole, not a wall */
-        if (sm->base_vertex + sm->vertex_count > v->vertex_count || sm->first_index + sm->index_count > v->index_count)
-            continue;
-        uint32_t base = verts->len;
-        for (uint32_t k = 0; k < sm->vertex_count; ++k) {
-            const float *p = v->vertices[sm->base_vertex + k].position;
-            kly_vec_push(verts, kly_mat4_mul_point(xf, kly_v3(p[0], p[1], p[2])));
-        }
-        for (uint32_t t = 0; t + 2 < sm->index_count; t += 3) {
-            const uint32_t *ix = &v->indices[sm->first_index + t];
-            if (ix[0] >= sm->vertex_count || ix[1] >= sm->vertex_count || ix[2] >= sm->vertex_count) continue;
-            kly_vec_push(idx, base + ix[0]);
-            kly_vec_push(idx, base + (flip ? ix[2] : ix[1]));
-            kly_vec_push(idx, base + (flip ? ix[1] : ix[2]));
-        }
-    }
+    kly_cooked_mesh_triangles(v, mesh, xf, flip, verts, idx);
 }
 
-/* Every mesh of the model, placed by its nodes (meshes no node uses are
- * taken as they are when the model has no nodes at all). */
 static void model_tris(const KlyModelView *v, KlyMat4 xf, bool flip, RtVec3Vec *verts, RtU32Vec *idx) {
-    if (!v->node_count) {
-        for (uint32_t m = 0; m < v->mesh_count; ++m) mesh_tris(v, m, xf, flip, verts, idx);
-        return;
-    }
-    for (uint32_t n = 0; n < v->node_count; ++n) {
-        int32_t m = v->nodes[n].mesh;
-        if (m < 0 || (uint32_t)m >= v->mesh_count) continue;
-        mesh_tris(v, (uint32_t)m, kly_mat4_mul(xf, node_world(v, (int32_t)n, 0)), flip, verts, idx);
-    }
+    kly_cooked_model_triangles(v, xf, flip, verts, idx);
 }
 
 /* ---- asset colliders ---- */

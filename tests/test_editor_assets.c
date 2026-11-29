@@ -7,6 +7,7 @@
 #include "fixtures/asset_fixtures.h"
 #include "kly/assets.h"
 #include "kly/ecs.h"
+#include "kly/module.h"
 #include "kly/runtime.h"
 #include "kly/world.h"
 #include "test_editor_util.h"
@@ -390,4 +391,74 @@ KLY_TEST(editor_assets_move_gltf_with_its_files) {
     KLY_EXPECT(kly_editor_asset_move(t.ed, cube, "props/crate2.gltf"));
     KLY_EXPECT_EQ_U64(kly_assets_find(db, "props/cube.bin"), bin);
     edt_fini(&t);
+}
+
+/* A .blend is exported in the background: with a stand-in for Blender
+ * that takes over a second (it writes the export folder only at its end,
+ * as Blender would after its work), editor frames don't wait for it; the
+ * export folder's contents come in with a poll after the export finished,
+ * whole, and cook. */
+KLY_TEST(editor_assets_blend_export_runs_in_the_background) {
+#ifdef _WIN32
+    fprintf(stderr, "    note: the stand-in Blender is a shell script, skipped on Windows\n");
+#else
+    EdT t;
+    edt_init(&t, "assets_blend", 640, 480, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Blends", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    char dir[700], fake[700], script[700], png[700], blend[760];
+    assets_dir(&t, dir, sizeof dir);
+    snprintf(png, sizeof png, "%s/look_src.png", t.dir);
+    write_png(t.dir, "look_src.png", 0x40c060ff);
+    snprintf(script, sizeof script, "%s/blend_export.py", t.dir);
+    KLY_REQUIRE(kly_fs_write(script, "# stand-in\n", 11));
+    snprintf(fake, sizeof fake, "%s/fake-blender", t.dir);
+    char src[1200];
+    int n = snprintf(src, sizeof src,
+                     "#!/bin/sh\n"
+                     "for a in \"$@\"; do out=\"$a\"; done\n" /* the last argument: the export folder */
+                     "sleep 1.5\n"
+                     "mkdir -p \"$out\"\n"
+                     "cp '%s' \"$out/look.png\"\n"
+                     "printf 'look.png\\nok\\n' > \"$out/.manifest\"\n",
+                     png);
+    KLY_REQUIRE(kly_fs_write(fake, src, (size_t)n));
+    const char *chmod_argv[] = { "chmod", "+x", fake, NULL };
+    KlyStrBuf out = { 0 };
+    int code = -1;
+    KLY_REQUIRE(kly_module_run_process(chmod_argv, &out, &code) && code == 0);
+    kly_sb_free(&out);
+    setenv("KLY_BLENDER", fake, 1);
+    setenv("KLY_BLENDER_SCRIPT", script, 1);
+    kly_editor_assets_wait(t.ed); /* the export the database opened with is done */
+    uint32_t runs0 = ed_asset_blend_exports(t.ed);
+    snprintf(blend, sizeof blend, "%s/thing.blend", dir);
+    KLY_REQUIRE(kly_fs_write(blend, "BLENDER-v405", 12));
+    KlyAssetDb *db = kly_editor_assets(t.ed);
+    KLY_REQUIRE(db);
+    uint64_t worst = 0, t0 = kly_time_ns();
+    bool seen_running = false, early = false;
+    while (kly_time_ns() - t0 < 20000000000ull) {
+        uint64_t f0 = kly_time_ns();
+        kly_editor_frame(t.ed, 1.0f / 60.0f, t.w, t.h);
+        uint64_t ft = kly_time_ns() - f0;
+        worst = ft > worst ? ft : worst;
+        bool running = ed_asset_blend_exporting(t.ed);
+        seen_running |= running;
+        bool have = kly_assets_find(db, "thing.blend.export/look.png") != 0;
+        if (have && ed_asset_blend_exports(t.ed) == runs0) early = true; /* scanned before the export ended */
+        if (have && ed_asset_blend_exports(t.ed) > runs0) break;
+        kly_thread_sleep_ms(5);
+    }
+    fprintf(stderr, "    blend export: slowest frame %.0f ms while exporting\n", (double)worst / 1e6);
+    KLY_EXPECT(seen_running);
+    KLY_EXPECT(!early);
+    KLY_EXPECT(worst < 1000000000ull); /* the stand-in takes 1.5 s: no frame waited for it */
+    KlyAssetRef look = kly_assets_find(db, "thing.blend.export/look.png");
+    KLY_REQUIRE(look);
+    kly_editor_assets_wait(t.ed);
+    KLY_EXPECT_EQ_INT(cook_state(db, look), KLY_COOK_READY);
+    unsetenv("KLY_BLENDER");
+    unsetenv("KLY_BLENDER_SCRIPT");
+    edt_fini(&t);
+#endif
 }

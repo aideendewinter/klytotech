@@ -18,6 +18,12 @@ float anim_bezier_segment(const KlyKeyframe *k0, const KlyKeyframe *k1, float t)
 /* A rig slot's value only when this pose wrote it (never adds a slot). */
 bool anim_pose_read_written(const KlyRig *r, const KlyPose *p, const char *path, uint32_t index, float *out);
 
+/* Driver chains (anim_ecs.c): the rig props a binding's channels write
+ * (mask[prop] = 1), and the prop a channel path names on the rig (-1 when
+ * the rig has no such slot; never adds one). */
+void anim_binding_mark_props(const KlyClipBinding *b, uint8_t *mask, uint32_t count);
+int32_t anim_rig_channel_prop(const KlyRig *r, const char *path, uint32_t index);
+
 /* A saved property slot made again with its flags (anim_ecs.c's saves);
  * the slot index, or -1. */
 int32_t anim_rig_slot_restore(KlyRig *r, uint32_t kind, const char *entity_path, const char *property, uint32_t index,
@@ -49,6 +55,9 @@ void animator_push(const Animator *an, KlyAnimator *c);
  * rest by the caller), root motion delta and events. */
 void animator_eval(Animator *an, float dt, KlyPose *out, KlyTransform *root_delta);
 const AnimatorEvent *animator_events(const Animator *an, uint32_t *count);
+/* The rig props any clip of the bound graph writes (mask[prop] = 1): a
+ * conservative union over every state's clips, known before evaluation. */
+void animator_mark_props(const Animator *an, uint8_t *mask, uint32_t count);
 bool animator_has_root_motion(const Animator *an);
 const float *animator_motion_weights(const Animator *an, uint32_t *count);
 /* Initialises a component's params and layers for g (keeps parameter
