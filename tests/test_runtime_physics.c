@@ -580,6 +580,119 @@ KLY_TEST(runtime_save_after_a_cutscene_skip_keeps_its_signals) {
     KLY_EXPECT_EQ_INT(skip_signals, 5); /* the run that saved, over it, three fresh runtimes */
 }
 
+/* A timeline override set between ticks for the next one (game code, or
+ * kly_director_evaluate: override_* are transient fields) after the intro:
+ * the save keeps it, and every run's next tick blends the main camera's
+ * brain towards the intro camera alike. */
+static void override_brain(KlyRuntime *rt) {
+    KLY_CHECK(kly_camera_brain_override(kly_runtime_ecs(rt), rf_by_guid(rt, MAIN_CAMERA_GUID), INTRO_CAMERA_GUID, 0, 0, 0.7f));
+}
+
+static bool brain_overridden(KlyRuntime *rt) {
+    const KlyCameraBrain *b = kly_get(kly_runtime_ecs(rt), rf_by_guid(rt, MAIN_CAMERA_GUID), KlyCameraBrain);
+    const KlyDirector *d = intro_director(rt);
+    KlyCameraState cs;
+    return b && b->override_weight > 0 && d && d->released &&
+           kly_camera_state(kly_runtime_cameras(rt), rf_by_guid(rt, INTRO_CAMERA_GUID), &cs);
+}
+
+KLY_TEST(runtime_save_keeps_a_camera_override_set_between_ticks) {
+    run_save_case(&(SaveCase){ .name = "save-override", .before = 360, .setup = override_brain, .check = brain_overridden,
+                               .ticks = 40 });
+}
+
+/* ---- presentation after a load ---- */
+
+/* What frames show of the simulation between ticks, as bytes: every
+ * skinned mesh's palette and morph weights (GUID order) and the main
+ * camera brain's interpolated view, at `alpha`. */
+static void presentation(KlyRuntime *rt, float alpha, KlyBinWriter *out) {
+    kly_bin_free(out);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyAnim *anim = kly_runtime_anim(rt);
+    kly_anim_present(anim, alpha);
+    KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlySkinnedMesh), KLY_ACCESS_READ } } });
+    KlyVec(uint64_t) guids = { 0 };
+    for (KlyIter it = kly_query_iter(ecs, q); kly_query_next(&it);)
+        for (uint32_t i = 0; i < it.count; i++) kly_vec_push(&guids, kly_entity_guid(ecs, it.entities[i]));
+    kly_query_free(ecs, q);
+    for (uint32_t i = 1; i < guids.len; i++) /* insertion sort: a handful */
+        for (uint32_t j = i; j > 0 && guids.data[j - 1] > guids.data[j]; j--) {
+            uint64_t t = guids.data[j];
+            guids.data[j] = guids.data[j - 1], guids.data[j - 1] = t;
+        }
+    kly_vec_foreach(const uint64_t, g, &guids) {
+        KlyEntity e = kly_entity_by_guid(ecs, *g);
+        uint32_t nj = 0, nm = 0;
+        const KlyMat4 *pal = kly_anim_palette_of(anim, e, &nj);
+        const float *mw = kly_anim_morphs_of(anim, e, &nm);
+        kly_bin_u64(out, *g);
+        kly_bin_varu(out, nj);
+        if (pal) kly_bin_bytes(out, pal, sizeof(KlyMat4) * nj);
+        kly_bin_varu(out, nm);
+        if (mw) kly_bin_bytes(out, mw, sizeof(float) * nm);
+    }
+    kly_vec_free(&guids);
+    KlyCameraState cs;
+    bool have = kly_camera_brain_present(kly_runtime_cameras(rt), rf_by_guid(rt, MAIN_CAMERA_GUID), alpha, &cs);
+    kly_bin_u8(out, have);
+    if (have) kly_bin_bytes(out, &cs, sizeof cs);
+}
+
+static bool same_bytes(const KlyBinWriter *a, const KlyBinWriter *b) {
+    return a->bytes.len == b->bytes.len && memcmp(a->bytes.data, b->bytes.data, a->bytes.len) == 0;
+}
+
+/* Mid-intro (the camera track overriding the main camera's brain, the
+ * greeter waving): what a frame shows between a load and the first tick
+ * after it, and between that tick and the next, is what the run that
+ * saved shows at the same points, byte for byte: the rigs' saved poses
+ * (this tick's and the one before) and the brain's presentation history
+ * come back with the save. A load into a fresh runtime and over the
+ * running game. */
+KLY_TEST(runtime_load_presents_like_the_uninterrupted_run) {
+    char root[512];
+    rf_copy_example(rf_dir("save-present", root, sizeof root));
+    KlyRuntime *a = ghost_runtime(root, 4);
+    KLY_REQUIRE(a != NULL);
+    KLY_REQUIRE(kly_runtime_new_game(a));
+    kly_runtime_run_ticks(a, 40);
+    KLY_EXPECT(mid_intro(a));
+    KlyBinWriter save = { 0 };
+    kly_runtime_save_mem(a, &save);
+    enum { STEPS = 3 };
+    const float alphas[STEPS] = { 0.0f, 0.35f, 1.0f };
+    KlyBinWriter want[2][STEPS], got = { 0 };
+    memset(want, 0, sizeof want);
+    for (int t = 0; t < 2; t++) {
+        for (int k = 0; k < STEPS; k++) presentation(a, alphas[k], &want[t][k]);
+        kly_runtime_tick(a);
+    }
+    KLY_EXPECT(want[0][0].bytes.len > 100); /* palettes were there to compare */
+    KLY_EXPECT(!same_bytes(&want[0][0], &want[0][2])); /* and they move between ticks */
+    kly_runtime_run_ticks(a, 30);
+    for (int run = 0; run < 2; run++) {
+        KlyRuntime *b = run == 0 ? a : ghost_runtime(root, 2); /* (a is gone by then: one at a time) */
+        KLY_REQUIRE(b != NULL);
+        KLY_REQUIRE(kly_runtime_load_mem(b, save.bytes.data, save.bytes.len, NULL));
+        for (int t = 0; t < 2; t++) {
+            for (int k = 0; k < STEPS; k++) {
+                presentation(b, alphas[k], &got);
+                if (!same_bytes(&want[t][k], &got))
+                    fprintf(stderr, "    %s: tick %d after the load, alpha %.2f differs\n",
+                            run == 0 ? "over the running game" : "fresh runtime", t, (double)alphas[k]);
+                KLY_EXPECT(same_bytes(&want[t][k], &got));
+            }
+            kly_runtime_tick(b);
+        }
+        kly_runtime_destroy(b);
+    }
+    for (int t = 0; t < 2; t++)
+        for (int k = 0; k < STEPS; k++) kly_bin_free(&want[t][k]);
+    kly_bin_free(&got);
+    kly_bin_free(&save);
+}
+
 /* ---- asset-backed colliders ---- */
 
 KLY_TEST(runtime_asset_colliders_are_built_from_cooked_meshes_and_cached) {

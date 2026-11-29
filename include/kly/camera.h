@@ -541,8 +541,12 @@ KlyCameraSystem *kly_camera_create(const KlyCameraDesc *desc);
 void kly_camera_destroy(KlyCameraSystem *s);
 /* Registers the save's KLY_SAVE_CHUNK_CAMERA chunk: every camera's output
  * of the last tick (by GUID), which the next tick reads before making it
- * again (a brain's lens, a blend's snapshot FOV). NULL detaches (before
- * destroying the save). */
+ * again (a brain's lens, a blend's snapshot FOV); each brain's presentation
+ * history (its last two ticks' outputs), so kly_camera_brain_present after
+ * a load interpolates as the run that saved did; and a brain's timeline
+ * override set between ticks for the next one (kly_camera_brain_override,
+ * kly_director_evaluate), applied after the load unless the brain gets a
+ * fresh one first. NULL detaches (before destroying the save). */
 #define KLY_SAVE_CHUNK_CAMERA KLY_SAVE_FOURCC('C', 'A', 'M', 'S')
 bool kly_camera_attach_save(KlyCameraSystem *s, KlySave *save);
 void kly_camera_register_components(KlyEcs *ecs);

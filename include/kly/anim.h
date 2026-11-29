@@ -91,6 +91,10 @@
  * targets, a driven rig's pose) and the overlays queued for the next tick.
  * A load drops every rig state and applies the saved ones as the rigs bind
  * again in the next tick, so a game saved mid-cutscene continues exactly.
+ * The chunk also keeps every rig's pose and the previous tick's
+ * (presentation): frames drawn between the load and that tick present the
+ * skinned meshes from them (kly_anim_present), and the tick's frames blend
+ * from the saved pose, the same bytes the run that saved would show.
  *
  * Presentation. kly_anim_present(alpha) interpolates every rig's pose
  * between the previous and the current tick (render frames between ticks)
