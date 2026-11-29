@@ -35,77 +35,74 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   workers (`kly_char_baker_set_jobs`: the editor's bakers have a job
   system of their own, the runtime's use its workers when it has some).
   `character_bake_timings`, ReleaseFast on a 4-core VM shared with other
-  builds, mean (best) per slider (hip width / shoulder width / leg length)
-  over six runs: on the calling thread alone t-shirt and pants 5.5 (4.9) /
-  6.6 (6.1) / 7.7 (7.1) ms, coat over a long-sleeved top 6.8 (6.2) / 7.7
-  (7.2) / 9.5 (8.5) ms, skirt over pants 6.9 (6.5) / 6.8 (6.4) / 8.2 (7.8)
-  ms; four workers 5.0 (3.6) / 4.8 (4.0) / 5.1 (4.3), 5.4 (4.1) / 5.1
-  (4.7) / 5.7 (4.8), 4.5 (3.9) / 4.7 (4.2) / 5.7 (4.5) ms. Hip and shoulder
-  width keep every face shape (expressions and correctives) from the bake
-  before; leg length changes the stature, which rescales every morph. The
-  coat's leg length misses the goal on one thread: its push-out (3.6-3.9
-  ms, about 40%) redoes every garment vertex when the stature changes, and
-  that can't be reused exactly. Dividing the stature's scale out (pushing
-  in the unscaled space and scaling after) isn't enough: leg length also
-  moves the unscaled body above the knees, whose rest is the template plus
-  the weighted target deltas summed per vertex, so even where the move is
-  a translation the moved region's coordinates change in their low bits;
-  and a garment vertex's evaluation (its binding to body triangles plus an
-  offset along their normal) and push (nearest-triangle searches within a
-  few centimetres) near the knees, crotch or a hem read triangles of both
-  regions, so no frame local to one region gives both sides the same bits.
-  Reuse would need the binding, the push and the body all computed per
-  region in such frames with the translation added last, which changes
-  what a fresh bake computes everywhere near a region boundary; the push
-  cache keeps exact results only where the body's coordinates didn't
-  change. The same goes for the face shapes' normal deltas under leg
-  length (the head's coordinates move in their low bits too). A query that
-  leaves the partial grid near what moved builds the full body grid for
-  one or two vertices (about 0.7 ms on one thread; with workers it is
-  built meanwhile).
+  builds, mean per slider (hip width / shoulder width / leg length) over
+  six edits, two runs: on the calling thread alone t-shirt and pants
+  5.0-5.1 / 6.0 / 6.8-6.9 ms, coat over a long-sleeved top 6.0-6.1 /
+  6.9-7.1 / 8.3-8.4 ms, skirt over pants 6.3-7.0 / 6.2-6.3 / 7.5-7.6 ms;
+  four workers 4.3-4.4 / 4.2-5.9 / 4.2-4.8, 4.6 / 4.7 / 5.1-5.3, 3.9 /
+  4.3-4.4 / 4.7-4.8 ms (the same as before the live shapes placed the
+  body's parts and the pair correctives gained normals and nodes: the
+  pair correctives' template normal deltas take a plan of their own). Hip and shoulder width keep every face shape
+  (expressions and correctives) from the bake before; leg length changes
+  the stature, which rescales every morph. The coat's leg length misses
+  the goal on one thread; its stages (ms): the push-out 4.3 (the full body
+  grid 0.7, then 9400 garment and hair vertices: 7000 shells that stay at
+  their offset 0.5, 1200 short searches 0.8, 1200 full pushes of about
+  three steps 2.3), the expressions and correctives 1.1, the geometry 1.0
+  (tangents 0.6), the rest positions 0.5, the parts 0.6, the output hashes
+  0.35, the rest under 0.6. The push-out redoes every vertex when the
+  stature changes, and that can't be reused exactly: dividing the stature's
+  scale out (pushing in the unscaled space and scaling after) isn't
+  enough: leg length also moves the unscaled body above the knees, whose
+  rest is the template plus the weighted target deltas summed per vertex,
+  so even where the move is a translation the moved region's coordinates
+  change in their low bits; and a garment vertex's evaluation (its binding
+  to body triangles plus an offset along their normal) and push
+  (nearest-triangle searches within a few centimetres) near the knees,
+  crotch or a hem read triangles of both regions, so no frame local to one
+  region gives both sides the same bits. Reuse would need the binding, the
+  push and the body all computed per region in such frames with the
+  translation added last, which changes what a fresh bake computes
+  everywhere near a region boundary. The same goes for the face shapes'
+  normal deltas (the head's coordinates move in their low bits too),
+  which is why every expression's normals are made again. Searching from
+  the binding's own faces first or a finer grid don't speed the push up
+  (measured: the searches are a minority of its time).
 - With live shape morphs (the editor's bakes and the in-game creators')
   a skeletal re-bake also builds the live shapes' targets, their strand
-  rig and collider deltas, the garment corrective and, per target, the
-  garment push-out in creases; that last part is most of the time (about
-  100 of the 120 ms of a full re-bake on one thread). The editor's and,
-  with workers, the runtime's bakes are interactive
+  rig and collider deltas, the garment and hair corrective and, per
+  target, the push-out in creases; that last part is most of the time
+  (about 80 of the 100 ms of a full re-bake on one thread). The editor's
+  and, with workers, the runtime's bakes are interactive
   (`KlyCharBakeOptions.interactive`): they leave the creases to
   `kly_char_baker_refine`, which runs in the background after a frame (a
   tick) that changes nothing and lands later, byte for byte the full bake.
   The same timings with live shapes (a designed body and face: muscle,
   fat, waist, thighs, nose, jaw, cheeks; the three outfits), four workers:
-  interactive 9.5-12 ms (best 8.2-10.1), its refinement 31-36 ms, a full
-  re-bake 36-44 ms; one thread: interactive 20-27 ms, refinement 100-120
-  ms, full 116-138 ms. With live shapes interactive bakes still miss the 8
-  ms goal: the push-out (2.0-2.5 ms on four workers), the live shapes'
-  morphs (2.3-3.0 ms: per target its support, normal deltas and garment
-  deltas against the displaced skin) and the serial stages (about 2.5 ms:
-  the body, parts, geometry, the result's hashes) are most of it. A weight
-  edit (a live shape slider) now pushes the garments in creases out again
-  (`KlyCharBake.crease_rest`): about 2 ms on one thread and 1.3-2 on four
-  workers for 1900 garment vertices (the body at the new weights and its
-  normals are most of it), and writing them into the mesh 0.04 ms.
-- Live shapes don't move the mouth's rigid parts (teeth, tongue: placed
-  from the face's landmarks at the bake) or the hair cap the way a re-bake
-  does: a full face length leaves the teeth 4.3 mm from a re-bake's, a
-  fuller body and face the hair cap 3.2 mm (`character_live_shapes_keep_the_stature`;
-  the skin and garments stay within 0.6 mm, the strand rig and colliders
-  within 0.01).
-- Expressions: pair correctives are found by testing every pair of lip
-  shapes, of one eye's lid shapes, of a lid shape with the brows, cheeks
-  and sneer, and of a lip shape with the cheeks and sneer (571 pairs at
-  full, half, uneven and quarter weights; `character_expressions_every_pair`:
-  23 pairs cross summed alone, 9 of them across regions (the blink with the
-  brows, cheek squints and sneers), none with the correctives; lids stay
-  1.03 eyeball radii from its centre); between the half, quarter and full
-  nodes a pair's correction interpolates, and the pair correctives carry
-  no normal deltas (positions only). ARKit's mouthClose is only guarded
-  with jawOpen, up to jawOpen's weight. The action-unit masks are
-  procedural (the ellipsoid's falloff where the skin between is smooth, a
-  geodesic one where it goes round a gap or fold), not painted: painted
-  masks are art content, and the base is generated with no external art
-  (design.md, "Content"); artists' bases with the same topology can bring
-  their own shapes.
+  interactive 8.5-10.6 ms (best 8.0-9.9), its refinement 24-28 ms, a full
+  re-bake 30-37 ms; one thread: interactive 19-25 ms, refinement 83-95
+  ms, full 98-112 ms. With live shapes interactive bakes still miss the 8
+  ms goal on four workers: the push-out (2.0-2.5 ms), the live shapes'
+  morphs and their strand rig and collider deltas (4-5 ms: per target its
+  support, normal deltas, garment and hair deltas against the displaced
+  skin, the parts placed from its landmarks, the strand rig on its body)
+  and the serial stages (about 2.5 ms: the body, parts, geometry, the
+  result's hashes) are most of it; a skeletal slider makes every live
+  shape again (unlike the expressions, whose inputs are checked and kept),
+  though the face's shapes read nothing a hip or shoulder moves. A weight
+  edit (a live shape slider) pushes the garments in creases and the hair
+  cap out again (`KlyCharBake.crease_rest`): about 2 ms on one thread and
+  1.2 on four workers for 1900 garment vertices, 0.9-1 ms for the long
+  hair's cap alone, and writing them into the mesh 0.04 ms.
+- Expressions: the lips' pairs that shift the mouth sideways (jawLeft and
+  jawRight, mouthLeft and mouthRight with a smile; the smile's corners with
+  a funnel, pucker or stretch: 12 pairs) still cross between their nodes
+  by up to 0.84 mm on a dense grid of weights
+  (`character_expressions_pairs_between_nodes`; the lids' pairs never do).
+  The crossing comes and goes as the shift carries the seam's vertices
+  from one 0.25 mm column of the guard to the next, so no finer lattice of
+  nodes settles it (eighths were tried: no better); a guard that compares
+  the lips as continuous curves rather than per column would.
 - The stand-in switch is deterministic for recorded sessions (the switch
   tick is in the digest stream, version 3); streams recorded before that
   replay as before.

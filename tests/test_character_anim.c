@@ -2128,7 +2128,8 @@ KLY_TEST(character_hair_follows_live_shapes) {
         c.shape.fat_arms = slider[k][4];
         KlyCharBakeOptions o = { .gates = kly_char_gates_default(), .no_textures = true };
         o.gates.young_ages = true;
-        KLY_EXPECT_EQ_INT(kly_char_baker_update(bk, &c, &o), KLY_CHAR_DIRTY_MORPH_WEIGHTS);
+        /* (the hair cap pushed out again at the new weights: KLY_CHAR_DIRTY_CREASES) */
+        KLY_EXPECT_EQ_INT(kly_char_baker_update(bk, &c, &o), KLY_CHAR_DIRTY_MORPH_WEIGHTS | KLY_CHAR_DIRTY_CREASES);
         const KlyCharBake *b = kly_char_baker_result(bk);
         KLY_REQUIRE(b->strand_count > 0);
         uint32_t moving = 0;

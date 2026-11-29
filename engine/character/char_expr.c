@@ -127,10 +127,14 @@ static float au_bump(ExprCtx *x, uint32_t v, KlyVec3 p, KlyVec3 c, KlyVec3 r) {
     }
     if (!x->geo) return bump(p, c, r);
     /* the straight-line distance, unless the way round over the skin is
-     * much longer (a gap or a fold between): then the way round */
+     * much longer (a gap or a fold between): then the way round, taking
+     * over gradually as the way round grows (the mask stays continuous on
+     * any base, where a threshold would cut a step into it wherever the
+     * ratio crosses it between neighbouring vertices) */
     float dx = (p.x - c.x) / r.x, dy = (p.y - c.y) / r.y, dz = (p.z - c.z) / r.z;
     float e = sqrtf(dx * dx + dy * dy + dz * dz), g = x->geo[v];
-    float d = g > 1.5f * e + 0.1f ? g : e;
+    float k = g >= 1e8f ? 1.0f : cm_smoothstep(1.3f * e + 0.06f, 1.7f * e + 0.14f, g);
+    float d = k >= 1.0f ? g : e + k * (g - e);
     if (d >= 1.0f) return 0.0f;
     float t = 1.0f - d * d;
     return t * t;
@@ -715,7 +719,8 @@ static void expr_full(const ExprCtx *x, int e, int e2, float f, KlyVec3 *d, KlyV
 
 /* Lids of the left eye kept apart (upper above lower in each column
  * across the eye, a little gap) and off the eyeball (never nearer its
- * centre than 1.03 radii). */
+ * centre than 1.045 radii: a margin the chords between a pair's nodes
+ * may use, lid_trouble). */
 static void lid_guard(const ExprCtx *x, KlyVec3 *d) {
     const CharBase *b = x->b;
     KlyVec3 e = x->bd->joint[J_EYE_L];
@@ -752,10 +757,10 @@ static void lid_guard(const ExprCtx *x, KlyVec3 *d) {
                     if (lo && p.y > up_min[bin] - gap) d[v].y -= 0.5f * (p.y - up_min[bin] + gap), any = true;
                 }
             }
-            /* off the eyeball: never nearer its centre than 1.03 radii (or
+            /* off the eyeball: never nearer its centre than 1.045 radii (or
              * than at rest, where that was nearer) */
             p = kly_v3_add(p0, d[v]), q = kly_v3_sub(p, e);
-            float rl = kly_v3_len(q), keep = fminf(r0, 1.03f * r);
+            float rl = kly_v3_len(q), keep = fminf(r0, 1.045f * r);
             if (rl < keep - 1e-6f && rl > 1e-6f) {
                 d[v] = kly_v3_sub(kly_v3_add(e, kly_v3_scale(q, keep / rl)), p0);
                 any = true;
@@ -766,6 +771,36 @@ static void lid_guard(const ExprCtx *x, KlyVec3 *d) {
 }
 
 static bool lid_shape(int e) { return e >= E_BLINK && e <= E_WIDE + 7; }
+
+/* Whether the left eye's lids cross (by more than 0.1 mm) or a lid vertex
+ * comes nearer the eyeball's centre than its radius (or than at rest,
+ * where that was nearer): what lid_guard's margin of 1.045 radii keeps
+ * clear of. */
+static bool lid_trouble(const ExprCtx *x, const KlyVec3 *d) {
+    const CharBase *b = x->b;
+    KlyVec3 e = x->bd->joint[J_EYE_L];
+    float r = x->bd->eye_radius;
+    enum { NB = 24 };
+    float lo_max[NB], up_min[NB];
+    for (int i = 0; i < NB; ++i) lo_max[i] = -1e9f, up_min[i] = 1e9f;
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        uint16_t fl = x->vflags[v];
+        bool up = (fl & FL_LID_UPPER) && !(fl & FL_LID_LOWER), lo = (fl & FL_LID_LOWER) && !(fl & FL_LID_UPPER);
+        if ((!up && !lo) || b->v0[v].x <= 0) continue;
+        KlyVec3 p0 = b->v0[v], p = kly_v3_add(p0, d[v]), q = kly_v3_sub(p, e);
+        float r0 = kly_v3_len(kly_v3_sub(p0, e));
+        if (r0 > 1.6f * r || q.z < 0) continue;
+        if (kly_v3_len(q) < fminf(r0, r) - 1e-4f * r) return true;
+        if (fabsf(q.x) > 0.8f * r) continue;
+        int bin = (int)floorf((q.x / r + 0.8f) / 1.6f * NB);
+        if (bin < 0 || bin >= NB) continue;
+        if (up) up_min[bin] = fminf(up_min[bin], p.y);
+        else lo_max[bin] = fmaxf(lo_max[bin], p.y);
+    }
+    for (int i = 0; i < NB; ++i)
+        if (up_min[i] < 1e8f && lo_max[i] > -1e8f && lo_max[i] - up_min[i] > 1e-4f) return true;
+    return false;
+}
 
 /* Shapes of other regions that reach the lids (the brows pull the upper
  * lid, the cheeks and the sneer push the lower one up) or the lips (the
@@ -799,43 +834,75 @@ static float field_max(const CharBase *b, const KlyVec3 *d) {
     return m;
 }
 
-/* The guard's correction of fa + fb (lips, or the left eye's lids). */
-static void pair_guard(const ExprCtx *x, bool lids, const KlyVec3 *fa, const KlyVec3 *fb, KlyVec3 *sum, KlyVec3 *out) {
+static void seal_guard(const ExprCtx *x, KlyVec3 *d, const float *allowed);
+static void lip_gaps(const ExprCtx *x, const KlyVec3 *d, float *gap);
+
+/* The guard's correction of fa + fb (lips, or the left eye's lids); with
+ * seal (the seam's gap per column it may open to), the lips also brought
+ * together where they open wider. */
+static void pair_guard(const ExprCtx *x, bool lids, const KlyVec3 *fa, const KlyVec3 *fb, KlyVec3 *sum, KlyVec3 *out, const float *seal) {
     const CharBase *b = x->b;
     for (uint32_t v = 0; v < b->nv; ++v) sum[v] = kly_v3_add(fa[v], fb[v]);
     memcpy(out, sum, sizeof(KlyVec3) * b->nv);
     if (lids) lid_guard(x, out);
+    else if (seal) seal_guard(x, out, seal);
     else lip_guard_n(x, out, 32); /* pairs cross further than one shape: more passes to settle */
     for (uint32_t v = 0; v < b->nv; ++v) out[v] = kly_v3_sub(out[v], sum[v]);
+}
+
+/* A pair's corrective node as a target: its moves under 0.02 mm dropped
+ * (a fiftieth of the crossings it is there to undo; the bake builds a
+ * morph entry for each vertex it keeps). */
+static CharTarget *add_corrective(CharBase *b, const char *name, KlyVec3 *d) {
+    for (uint32_t v = 0; v < b->nv; ++v)
+        if (fabsf(d[v].x) < 2e-5f && fabsf(d[v].y) < 2e-5f && fabsf(d[v].z) < 2e-5f) d[v] = kly_v3(0, 0, 0);
+    return base_add_target(b, name, -1, 0, TK_CORRECTIVE, 1, d, NULL, NULL);
 }
 
 /* A pair's corrective at weights (wa, wb): named with the node ('*' both
  * full: linear drivers, the product weight; '&' both half, '<' a half and
  * c full, '>' a full and c half: hats over the half and full knots, which
- * vanish at the other nodes; '-', '=', '[', ']' the quarter nodes, hats a
- * quarter wide). The bake makes them without normal deltas (small
- * corrections of the positions; char_bake.c, pair_flat). */
-static void add_pair_target(CharBase *b, int a, int c, float wa, float wb, const KlyVec3 *d) {
+ * vanish at the other nodes). With `lattice`, a node of the quarter
+ * lattice instead ("a~c@ij", i and j the quarters of wa and wb): hats a
+ * quarter wide on both, which vanish at every other lattice point. The
+ * bake gives them the template's normal deltas (char_bake.c, pair_small). */
+static void add_pair_target(CharBase *b, int a, int c, float wa, float wb, KlyVec3 *d, bool lattice) {
     if (a > c) {
         int t = a;
         a = c, c = t;
         float tw = wa;
         wa = wb, wb = tw;
     }
-    bool full = wa == 1.0f && wb == 1.0f;
-    bool quarter = wa == 0.25f || wa == 0.75f;
-    char sep = full ? '*' : quarter ? (wa == wb ? (wa < 0.5f ? '-' : '=') : wa < wb ? '[' : ']') : wa == wb ? '&' : wa < wb ? '<' : '>';
-    char name[40];
-    snprintf(name, sizeof name, "%s%c%s", char_expression_names[a], sep, char_expression_names[c]);
-    CharTarget *t = base_add_target(b, name, -1, 0, TK_CORRECTIVE, 1, d, NULL, NULL);
+    bool full = !lattice && wa == 1.0f && wb == 1.0f;
+    char name[48];
+    if (lattice)
+        snprintf(name, sizeof name, "%s~%s@%d%d", char_expression_names[a], char_expression_names[c], (int)(wa * 4.0f + 0.5f),
+                 (int)(wb * 4.0f + 0.5f));
+    else
+        snprintf(name, sizeof name, "%s%c%s", char_expression_names[a], full ? '*' : wa == wb ? '&' : wa < wb ? '<' : '>',
+                 char_expression_names[c]);
+    CharTarget *t = add_corrective(b, name, d);
     t->drv_n = 2, t->drv[0] = (int8_t)a, t->drv[1] = (int8_t)c;
     for (int k = 0; k < 2 && !full; ++k) {
         float w = k ? wb : wa;
-        if (quarter) t->drv_lo[k] = w - 0.25f, t->drv_peak[k] = w, t->drv_hi[k] = w + 0.25f;
+        if (lattice) t->drv_lo[k] = w - 0.25f, t->drv_peak[k] = w, t->drv_hi[k] = w + 0.25f;
         else if (w < 1.0f) t->drv_lo[k] = 0.0f, t->drv_peak[k] = 0.5f, t->drv_hi[k] = 1.0f;
         else t->drv_lo[k] = 0.5f, t->drv_peak[k] = 1.0f, t->drv_hi[k] = 2.0f;
     }
 }
+
+/* The quarter lattice's points that are not one of the four main nodes
+ * (full, half, half and full): where a pair's interpolated correction is
+ * checked against the guard and the residual becomes a lattice node (the
+ * four off the half knots for every pair, all of them for the sealed
+ * jawOpen and mouthClose). Between the points the shapes and their
+ * correctives interpolate bilinearly (the in-betweens and every node's
+ * hats are linear between quarters); where that bends away from what the
+ * guard wants, pair_refine adds eighths. */
+static const float lattice_pts[12][2] = {
+    { 0.25f, 0.25f }, { 0.25f, 0.5f }, { 0.25f, 0.75f }, { 0.25f, 1.0f }, { 0.5f, 0.25f }, { 0.5f, 0.75f },
+    { 0.75f, 0.25f }, { 0.75f, 0.5f }, { 0.75f, 0.75f }, { 0.75f, 1.0f }, { 1.0f, 0.25f }, { 1.0f, 0.75f },
+};
 
 /* The half and full nodes' hats at weight w (node weight n: 0.5 or 1). */
 static float node_hat(float n, float w) {
@@ -850,6 +917,75 @@ static void symmetrize(const CharBase *b, KlyVec3 *d, KlyVec3 *tmp) {
         if (b->mirror[v] == v) d[v].x = 0;
 }
 
+static void expr_sum(const CharBase *b, const int8_t *texpr, const int *e, const float *w, int n, KlyVec3 *out);
+
+/* Between the quarter lattice's points: at each point of the eighth
+ * lattice off it, the pair as the mesh sums it (the shapes with their
+ * in-betweens and the pair's correctives so far) checked against the
+ * guard, and where it still corrects, the residual made a node there
+ * (hats an eighth wide, zero at every quarter and every other eighth
+ * point): nodes only where the interpolation between the quarters bends
+ * away from what the guard wants (a lid's chord into the eyeball, the
+ * product weight of a combination curving the lower lip's path, a lip
+ * crossing that starts between the quarters). Left pairs' residuals are
+ * mirrored for the right ones. */
+static void pair_refine(ExprCtx *x, CharBase *b, int la, int lc, bool lids, bool self, const float *seal, KlyVec3 *sum, KlyVec3 *res,
+                        KlyVec3 *tmp, KlyVec3 *mf) {
+    uint32_t nv = b->nv;
+    int8_t *texpr = kly_alloc(b->nt ? b->nt : 1);
+    for (uint32_t t = 0; t < b->nt; ++t)
+        texpr[t] = (int8_t)(b->targets[t].kind == TK_EXPRESSION ? kly_char_expression_find(b->targets[t].name) : -1);
+    typedef struct EighthNode {
+        int i, j;
+        KlyVec3 *d;
+    } EighthNode;
+    KlyVec(EighthNode) found = { 0 };
+    int e[2] = { la, lc };
+    for (int i = 1; i <= 8; ++i)
+        for (int j = 1; j <= 8; ++j) {
+            if (!(i & 1) && !(j & 1)) continue; /* a quarter point */
+            if (la == E_JAW_OPEN && lc == E_MOUTH_CLOSE && j > i) continue; /* mouthClose never exceeds jawOpen */
+            float w[2] = { 0.125f * (float)i, 0.125f * (float)j };
+            expr_sum(b, texpr, e, w, 2, sum);
+            if (lids && !lid_trouble(x, sum)) continue; /* the guard keeps a margin the chords may use */
+            memcpy(res, sum, sizeof(KlyVec3) * nv);
+            if (lids) lid_guard(x, res);
+            else if (seal && i == j) seal_guard(x, res, seal);
+            else lip_guard_n(x, res, 32);
+            for (uint32_t v = 0; v < nv; ++v) res[v] = kly_v3_sub(res[v], sum[v]);
+            if (self) symmetrize(b, res, tmp);
+            if (field_max(b, res) <= 1e-4f) continue;
+            EighthNode nd = { i, j, kly_alloc(sizeof(KlyVec3) * nv) };
+            memcpy(nd.d, res, sizeof(KlyVec3) * nv);
+            kly_vec_push(&found, nd);
+        }
+    for (uint32_t k = 0; k < found.len; ++k) {
+        const EighthNode *nd = &found.data[k];
+        for (int side = 0; side < (self ? 1 : 2); ++side) {
+            int a = side ? expr_mirror(la) : la, c = side ? expr_mirror(lc) : lc;
+            float wa = 0.125f * (float)nd->i, wb = 0.125f * (float)nd->j;
+            if (side) mirror_field(b, nd->d, mf);
+            KlyVec3 *d = side ? mf : nd->d;
+            if (a > c) {
+                int t = a;
+                a = c, c = t;
+                float tw = wa;
+                wa = wb, wb = tw;
+            }
+            char name[48];
+            snprintf(name, sizeof name, "%s^%s@%d%d", char_expression_names[a], char_expression_names[c], (int)(wa * 8.0f + 0.5f),
+                     (int)(wb * 8.0f + 0.5f));
+            CharTarget *t = add_corrective(b, name, d);
+            t->drv_n = 2, t->drv[0] = (int8_t)a, t->drv[1] = (int8_t)c;
+            t->drv_lo[0] = wa - 0.125f, t->drv_peak[0] = wa, t->drv_hi[0] = wa + 0.125f;
+            t->drv_lo[1] = wb - 0.125f, t->drv_peak[1] = wb, t->drv_hi[1] = wb + 0.125f;
+        }
+        kly_free(nd->d);
+    }
+    kly_vec_free(&found);
+    kly_free(texpr);
+}
+
 /* full, half: per expression its shape at full and half weight (the
  * half as the mesh makes it: the in-betweens' arc where there is one);
  * known: the pairs with combination correctives of their own (their full
@@ -859,15 +995,20 @@ static void pair_correctives(ExprCtx *x, CharBase *b, KlyVec3 *const *full, KlyV
     uint32_t nv = b->nv;
     KlyVec3 *qa = kly_alloc(sizeof(KlyVec3) * nv), *qb = kly_alloc(sizeof(KlyVec3) * nv), *dl = kly_alloc(sizeof(KlyVec3) * nv);
     KlyVec3 *res = kly_alloc(sizeof(KlyVec3) * nv);
-    static const float qw[4][2] = { { 0.25f, 0.75f }, { 0.75f, 0.25f }, { 0.75f, 0.75f }, { 0.25f, 0.25f } };
     KlyVec3 *sum = kly_alloc(sizeof(KlyVec3) * nv), *tmp = kly_alloc(sizeof(KlyVec3) * nv), *mf = kly_alloc(sizeof(KlyVec3) * nv);
     KlyVec3 *node[4];
     for (int k = 0; k < 4; ++k) node[k] = kly_alloc(sizeof(KlyVec3) * nv);
     static const float nw[4][2] = { { 1, 1 }, { 0.5f, 0.5f }, { 0.5f, 1 }, { 1, 0.5f } };
     uint8_t done[KLY_CHAR_EXPRESSION_COUNT][KLY_CHAR_EXPRESSION_COUNT];
     memset(done, 0, sizeof done);
+    /* mouthClose at jawOpen's weight seals the lips (ARKit): their pair's
+     * nodes on the diagonal leave the seam no wider than at rest */
+    float *rest_gap = kly_alloc(sizeof(float) * LIP_COLS);
+    memset(res, 0, sizeof(KlyVec3) * nv);
+    lip_gaps(x, res, rest_gap);
     for (int a = 0; a < KLY_CHAR_EXPRESSION_COUNT; ++a)
         for (int c = a + 1; c < KLY_CHAR_EXPRESSION_COUNT; ++c) {
+            uint32_t nt_pair = b->nt;
             bool lips = (lip_shape(a) && lip_shape(c)) || (lip_shape(a) && lip_reach(c)) || (lip_reach(a) && lip_shape(c));
             bool lids = (lid_shape(a) && lid_shape(c)) || (lid_shape(a) && lid_reach(c)) || (lid_reach(a) && lid_shape(c));
             if ((!lips && !lids) || done[a][c]) continue;
@@ -885,13 +1026,15 @@ static void pair_correctives(ExprCtx *x, CharBase *b, KlyVec3 *const *full, KlyV
             const KlyVec3 *kd = NULL;
             for (size_t k = 0; k < nknown && !kd; ++k)
                 if ((known[k][0] == la && known[k][1] == lc) || (known[k][0] == lc && known[k][1] == la)) kd = known_d[k];
+            bool seal = la == E_JAW_OPEN && lc == E_MOUTH_CLOSE;
             /* the full node: the guard's correction (a known pair: its own) */
             if (kd) memcpy(node[0], kd, sizeof(KlyVec3) * nv);
-            else pair_guard(x, lids, full[la], full[lc], sum, node[0]);
+            else pair_guard(x, lids, full[la], full[lc], sum, node[0], NULL);
             /* the others: what the guard wants there less what the full
              * corrective gives (its product weight) */
             for (int k = 1; k < 4; ++k) {
-                pair_guard(x, lids, nw[k][0] < 1 ? half[la] : full[la], nw[k][1] < 1 ? half[lc] : full[lc], sum, node[k]);
+                pair_guard(x, lids, nw[k][0] < 1 ? half[la] : full[la], nw[k][1] < 1 ? half[lc] : full[lc], sum, node[k],
+                           seal && nw[k][0] == nw[k][1] ? rest_gap : NULL);
                 float pw = nw[k][0] * nw[k][1];
                 for (uint32_t v = 0; v < nv; ++v) node[k][v] = kly_v3_sub(node[k][v], kly_v3_scale(node[0][v], pw));
             }
@@ -901,14 +1044,20 @@ static void pair_correctives(ExprCtx *x, CharBase *b, KlyVec3 *const *full, KlyV
                 else if (self) symmetrize(b, node[k], tmp);
             }
             /* where the four nodes' interpolation still leaves the guard
-             * work at a quarter point, a residual there too (hats a quarter
-             * wide: zero at every node) */
-            KlyVec3 *quart[4] = { NULL, NULL, NULL, NULL };
-            for (int q = 0; q < 4; ++q) {
-                float wa = qw[q][0], wb = qw[q][1];
+             * work at a point of the quarter lattice, a residual there too
+             * (hats a quarter wide: zero at every other lattice point) */
+            KlyVec3 *quart[12] = { NULL };
+            for (int q = 0; q < 12; ++q) {
+                float wa = lattice_pts[q][0], wb = lattice_pts[q][1];
+                /* the lips' pairs at the four points off both axes' half
+                 * knots (the lattice's others gain them nothing: between the
+                 * points their crossings come and go with the columns a
+                 * sideways shift moves the seam across) */
+                bool inner = (wa == 0.25f || wa == 0.75f) && (wb == 0.25f || wb == 0.75f);
+                if (!seal && !inner) continue;
                 expr_full(x, la, -1, wa, qa, dl);
                 expr_full(x, lc, -1, wb, qb, dl);
-                pair_guard(x, lids, qa, qb, sum, res);
+                pair_guard(x, lids, qa, qb, sum, res, seal && wa == wb ? rest_gap : NULL);
                 for (int k = 0; k < 4; ++k) {
                     float h = k == 0 ? wa * wb : node_hat(nw[k][0], wa) * node_hat(nw[k][1], wb);
                     if (h == 0) continue;
@@ -917,16 +1066,28 @@ static void pair_correctives(ExprCtx *x, CharBase *b, KlyVec3 *const *full, KlyV
                 if (field_max(b, res) <= 1e-4f) continue;
                 quart[q] = kly_alloc(sizeof(KlyVec3) * nv);
                 memcpy(quart[q], res, sizeof(KlyVec3) * nv);
+                if (self) symmetrize(b, quart[q], tmp);
             }
-            for (int q = 0; q < 4; ++q) {
+            /* the sealed pair (jawOpen, mouthClose): at full weight what the
+             * seal adds to the known combination (a lattice node at the full
+             * corner) */
+            if (seal && kd) {
+                KlyVec3 *corner = kly_calloc(nv, sizeof(KlyVec3));
+                for (uint32_t v = 0; v < nv; ++v) qa[v] = kly_v3_add(full[la][v], kd[v]);
+                pair_guard(x, false, qa, full[lc], sum, corner, rest_gap);
+                symmetrize(b, corner, tmp);
+                bool have_corner = field_max(b, corner) > 1e-4f;
+                if (have_corner) add_pair_target(b, la, lc, 1.0f, 1.0f, corner, true);
+                kly_free(corner);
+            }
+            for (int q = 0; q < 12; ++q) {
                 if (!quart[q]) continue;
                 if (self) {
-                    symmetrize(b, quart[q], tmp);
-                    add_pair_target(b, la, lc, qw[q][0], qw[q][1], quart[q]);
+                    add_pair_target(b, la, lc, lattice_pts[q][0], lattice_pts[q][1], quart[q], true);
                 } else {
-                    add_pair_target(b, la, lc, qw[q][0], qw[q][1], quart[q]);
+                    add_pair_target(b, la, lc, lattice_pts[q][0], lattice_pts[q][1], quart[q], true);
                     mirror_field(b, quart[q], mf);
-                    add_pair_target(b, expr_mirror(la), expr_mirror(lc), qw[q][0], qw[q][1], mf);
+                    add_pair_target(b, expr_mirror(la), expr_mirror(lc), lattice_pts[q][0], lattice_pts[q][1], mf, true);
                 }
                 kly_free(quart[q]);
             }
@@ -934,15 +1095,17 @@ static void pair_correctives(ExprCtx *x, CharBase *b, KlyVec3 *const *full, KlyV
                 if (field_max(b, node[k]) <= 1e-4f) continue;
                 if (self) {
                     symmetrize(b, node[k], tmp);
-                    add_pair_target(b, la, lc, nw[k][0], nw[k][1], node[k]);
+                    add_pair_target(b, la, lc, nw[k][0], nw[k][1], node[k], false);
                     continue;
                 }
-                add_pair_target(b, la, lc, nw[k][0], nw[k][1], node[k]);
+                add_pair_target(b, la, lc, nw[k][0], nw[k][1], node[k], false);
                 mirror_field(b, node[k], mf);
-                add_pair_target(b, expr_mirror(la), expr_mirror(lc), nw[k][0], nw[k][1], mf);
+                add_pair_target(b, expr_mirror(la), expr_mirror(lc), nw[k][0], nw[k][1], mf, false);
             }
+            if (b->nt > nt_pair && (lids || seal)) pair_refine(x, b, la, lc, lids, self, seal ? rest_gap : NULL, sum, res, tmp, mf);
         }
     for (int k = 0; k < 4; ++k) kly_free(node[k]);
+    kly_free(rest_gap);
     kly_free(sum);
     kly_free(tmp);
     kly_free(mf);
@@ -950,6 +1113,166 @@ static void pair_correctives(ExprCtx *x, CharBase *b, KlyVec3 *const *full, KlyV
     kly_free(qb);
     kly_free(dl);
     kly_free(res);
+}
+
+/* ---- mouthClose with the other lip shapes ----
+ *
+ * ARKit's mouthClose seals the lips over an open jaw (it never exceeds
+ * jawOpen): at the jaw's weight the lips are together as on a closed
+ * mouth. With another lip shape on top (a funnel, a pucker, the rolls,
+ * shrugs and presses) the sum of the jaw, the close, that shape and the
+ * correctives they already drive can cross the lips or leave the mouth
+ * open (the shape's lip moves were authored on a closed jaw, the close's
+ * on a bare one). A corrective driven by mouthClose and the shape puts
+ * that right on the quarter lattice of their weights, made with the jaw
+ * at the close's weight: there the lips are where the guard puts them
+ * (not crossed, and no further apart in any column than the shape alone
+ * leaves them on a closed jaw, or than at rest). Lattice nodes as for the
+ * pairs (hats a quarter wide): exact at every lattice point. */
+
+/* The base's expressions e[0..n) at weights w with every corrective they
+ * drive (correctives whose drivers are all among them), as the mesh sums
+ * them. */
+static void expr_sum(const CharBase *b, const int8_t *texpr, const int *e, const float *w, int n, KlyVec3 *out) {
+    memset(out, 0, sizeof(KlyVec3) * b->nv);
+    for (uint32_t t = 0; t < b->nt; ++t) {
+        const CharTarget *tg = &b->targets[t];
+        float wt = 0;
+        if (tg->kind == TK_EXPRESSION) {
+            for (int k = 0; k < n; ++k) wt += texpr[t] == e[k] ? w[k] : 0.0f;
+        } else if (tg->kind == TK_CORRECTIVE && tg->drv_n > 0) {
+            wt = 1;
+            for (uint32_t k = 0; k < tg->drv_n && wt != 0; ++k) {
+                float xw = 0;
+                bool in = false;
+                for (int q = 0; q < n; ++q)
+                    if (tg->drv[k] == e[q]) xw += w[q], in = true;
+                if (!in) {
+                    wt = 0;
+                    break;
+                }
+                xw = cm_saturate(xw);
+                float lo = tg->drv_lo[k], pk = tg->drv_peak[k], hi = tg->drv_hi[k] > 0 ? tg->drv_hi[k] : 1.0f;
+                if (pk != 0) xw = xw <= lo || xw >= hi ? 0 : xw < pk ? (xw - lo) / (pk - lo) : (hi - xw) / (hi - pk);
+                wt *= xw;
+            }
+        }
+        if (wt == 0) continue;
+        for (uint32_t i = 0; i < tg->count; ++i) {
+            uint32_t v = b->t_idx.data[tg->first + i];
+            out[v] = kly_v3_add(out[v], kly_v3_scale(b->t_d.data[tg->first + i], wt));
+        }
+    }
+}
+
+/* The gap between the lips along the seam, per column of lip_envelope's:
+ * the upper lip's lowest point less the lower lip's highest within
+ * SEAL_REACH columns either side (2.5 mm: a vertex of the seam, where a
+ * column of its own may only see the lip above or below it), NAN outside
+ * either lip. */
+#define SEAL_REACH 10
+static void lip_gaps(const ExprCtx *x, const KlyVec3 *d, float *gap) {
+    float *up = kly_alloc(sizeof(float) * LIP_COLS), *lo = kly_alloc(sizeof(float) * LIP_COLS);
+    lip_envelope(x, d, true, up);
+    lip_envelope(x, d, false, lo);
+    for (int c = 0; c < LIP_COLS; ++c) {
+        float u = 1e9f, l = -1e9f;
+        for (int k = c - SEAL_REACH; k <= c + SEAL_REACH; ++k)
+            if (k >= 0 && k < LIP_COLS) u = fminf(u, up[k]), l = fmaxf(l, lo[k]);
+        gap[c] = up[c] < 1e8f && lo[c] > -1e8f ? u - l : NAN;
+    }
+    kly_free(up);
+    kly_free(lo);
+}
+
+/* The lips brought together where the seam opens wider than allowed (per
+ * column; each lip half the excess, every vertex of the column alike),
+ * then kept from crossing. */
+static void seal_guard(const ExprCtx *x, KlyVec3 *d, const float *allowed) {
+    const CharBase *b = x->b;
+    float *gap = kly_alloc(sizeof(float) * LIP_COLS);
+    for (int pass = 0; pass < 4; ++pass) {
+        lip_gaps(x, d, gap);
+        bool any = false;
+        for (uint32_t v = 0; v < b->nv; ++v) {
+            bool u = lip_upper(x, v), l = lip_lower(x, v);
+            if (!u && !l) continue;
+            KlyVec3 p = kly_v3_add(b->v0[v], d[v]);
+            int c = (int)floorf((p.x - LIP_X0) / LIP_DX);
+            if (c < 0 || c >= LIP_COLS || isnan(gap[c]) || isnan(allowed[c])) continue;
+            float over = gap[c] - allowed[c];
+            if (over <= 5e-5f) continue;
+            d[v].y += (u ? -0.5f : 0.5f) * over;
+            any = true;
+        }
+        if (!any) break;
+    }
+    kly_free(gap);
+    lip_guard_n(x, d, 32);
+}
+
+static void close_correctives(ExprCtx *x, CharBase *b) {
+    uint32_t nv = b->nv;
+    int8_t *texpr = kly_alloc(b->nt ? b->nt : 1);
+    for (uint32_t t = 0; t < b->nt; ++t)
+        texpr[t] = (int8_t)(b->targets[t].kind == TK_EXPRESSION ? kly_char_expression_find(b->targets[t].name) : -1);
+    /* the shapes whose sum with the sealed jaw needs it (the others stay
+     * sealed and uncrossed: character_expressions_mouth_close_with_others) */
+    static const int others[] = { E_FUNNEL, E_SMILE_L };
+    KlyVec3 *sum = kly_alloc(sizeof(KlyVec3) * nv), *alone = kly_alloc(sizeof(KlyVec3) * nv), *fix = kly_alloc(sizeof(KlyVec3) * nv);
+    KlyVec3 *tmp = kly_alloc(sizeof(KlyVec3) * nv), *mf = kly_alloc(sizeof(KlyVec3) * nv);
+    float *allowed = kly_alloc(sizeof(float) * LIP_COLS), *g0 = kly_alloc(sizeof(float) * LIP_COLS);
+    memset(tmp, 0, sizeof(KlyVec3) * nv);
+    lip_gaps(x, tmp, g0); /* at rest */
+    /* the nodes are made from the sums before any of them is added (the
+     * evaluation reads the base's targets as they are) */
+    typedef struct CloseNode {
+        int e;
+        float wc, wx;
+        KlyVec3 *d;
+    } CloseNode;
+    KlyVec(CloseNode) nodes = { 0 };
+    for (size_t k = 0; k < KLY_ARRAY_COUNT(others); ++k) {
+        int e = others[k];
+        bool self = symmetric(e);
+        for (int i = 1; i <= 4; ++i)
+            for (int j = 1; j <= 4; ++j) {
+                float wc = 0.25f * (float)i, wx = 0.25f * (float)j;
+                int ex[3] = { E_JAW_OPEN, E_MOUTH_CLOSE, e };
+                float w3[3] = { wc, wc, wx };
+                expr_sum(b, texpr, ex + 2, w3 + 2, 1, alone);
+                lip_gaps(x, alone, allowed);
+                for (int c = 0; c < LIP_COLS; ++c)
+                    if (!isnan(g0[c]) && (isnan(allowed[c]) || g0[c] > allowed[c])) allowed[c] = g0[c];
+                expr_sum(b, texpr, ex, w3, 3, sum);
+                memcpy(fix, sum, sizeof(KlyVec3) * nv);
+                seal_guard(x, fix, allowed);
+                for (uint32_t v = 0; v < nv; ++v) fix[v] = kly_v3_sub(fix[v], sum[v]);
+                if (self) symmetrize(b, fix, tmp);
+                if (field_max(b, fix) <= 1e-4f) continue;
+                CloseNode nd = { e, wc, wx, kly_alloc(sizeof(KlyVec3) * nv) };
+                memcpy(nd.d, fix, sizeof(KlyVec3) * nv);
+                kly_vec_push(&nodes, nd);
+            }
+    }
+    for (uint32_t i = 0; i < nodes.len; ++i) {
+        CloseNode *nd = &nodes.data[i];
+        add_pair_target(b, E_MOUTH_CLOSE, nd->e, nd->wc, nd->wx, nd->d, true);
+        if (!symmetric(nd->e)) {
+            mirror_field(b, nd->d, mf);
+            add_pair_target(b, E_MOUTH_CLOSE, expr_mirror(nd->e), nd->wc, nd->wx, mf, true);
+        }
+        kly_free(nd->d);
+    }
+    kly_vec_free(&nodes);
+    kly_free(texpr);
+    kly_free(sum);
+    kly_free(alone);
+    kly_free(fix);
+    kly_free(tmp);
+    kly_free(mf);
+    kly_free(allowed);
+    kly_free(g0);
 }
 
 void base_build_expressions(CharBase *b) {
@@ -1036,7 +1359,7 @@ void base_build_expressions(CharBase *b) {
             float f = inb[i].at[k], step = n > 1 ? 0.25f : 0.5f;
             expr_full(&x, e, -1, f, d, dl);
             for (uint32_t v = 0; v < b->nv; ++v) d[v] = kly_v3_sub(d[v], kly_v3_scale(da[v], f));
-            char name[40];
+            char name[48];
             snprintf(name, sizeof name, "%s@%.2f", char_expression_names[e], (double)f);
             CharTarget *t = base_add_target(b, name, -1, 0, TK_CORRECTIVE, f, d, NULL, NULL);
             t->drv_n = 1, t->drv[0] = (int8_t)e;
@@ -1058,7 +1381,7 @@ void base_build_expressions(CharBase *b) {
         for (uint32_t v = 0; v < b->nv; ++v) d[v] = kly_v3_sub(d[v], kly_v3_add(da[v], db[v]));
         known_d[i] = kly_alloc(sizeof(KlyVec3) * b->nv);
         memcpy(known_d[i], d, sizeof(KlyVec3) * b->nv);
-        char name[40];
+        char name[48];
         snprintf(name, sizeof name, "%s+%s", char_expression_names[a], char_expression_names[c]);
         CharTarget *t = base_add_target(b, name, -1, 0, TK_CORRECTIVE, 1, d, NULL, NULL);
         t->drv_n = 2, t->drv[0] = (int8_t)a, t->drv[1] = (int8_t)c;
@@ -1072,6 +1395,7 @@ void base_build_expressions(CharBase *b) {
         expr_full(&x, e, -1, 0.5f, half[e], dl);
     }
     pair_correctives(&x, b, full, half, pairs, known_d, KLY_ARRAY_COUNT(pairs));
+    close_correctives(&x, b);
     for (int e = 0; e < KLY_CHAR_EXPRESSION_COUNT; ++e) kly_free(full[e]), kly_free(half[e]);
     for (size_t i = 0; i < KLY_ARRAY_COUNT(pairs); ++i) kly_free(known_d[i]);
     kly_free(da);
