@@ -198,7 +198,7 @@ KlyAabb ed_entity_box(KlyEditor *ed, KlyEntity e, const KlyTransform *t) {
     KlyAabb box = { kly_v3(-0.5f, -0.5f, -0.5f), kly_v3(0.5f, 0.5f, 0.5f) };
     const KlyStaticMesh *sm = kly_get(ed->ecs, e, KlyStaticMesh);
     KlyAabb mb;
-    if (sm && sm->asset && ed_scene_gpu_mesh_bounds(ed_gpu_scene(ed->gpu), sm->asset, sm->mesh, &mb)) box = mb;
+    if (sm && sm->asset && ed_mesh_bounds(ed, sm->asset, sm->mesh, &mb)) box = mb;
     return kly_aabb_transform(box, kly_transform_matrix(*t));
 }
 

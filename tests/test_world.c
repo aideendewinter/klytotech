@@ -272,8 +272,11 @@ static void reader_thread(void *arg) {
     kly_thread_sleep_ms(60);
     rc->during = kly_world_zone_count(rc->w);
     kly_world_read_unlock(rc->w);
-    kly_world_read_unlock(rc->w);
+    /* Done before the last unlock: the edit can return as soon as the lock
+     * is free, so a store after it could still be pending when the test
+     * looks. */
     atomic_store(&rc->stage, 2);
+    kly_world_read_unlock(rc->w);
 }
 
 KLY_TEST(world_reader_lock_excludes_edits) {
@@ -312,8 +315,8 @@ static void extras_reader_thread(void *arg) {
     kly_thread_sleep_ms(60);
     rc->extras_during = kly_world_extras(rc->w)->root.child_count;
     rc->edge_during = kly_project_edge_level(p, rc->a, rc->b);
+    atomic_store(&rc->stage, 2); /* before the unlock, as above */
     kly_world_read_unlock(rc->w);
-    atomic_store(&rc->stage, 2);
 }
 
 KLY_TEST(world_reader_lock_covers_edges_and_extras) {

@@ -1,0 +1,18 @@
+# Text is checked out with LF everywhere, Windows included: the engine's
+# text formats (KDL, Slang, glTF, ...) are read byte for byte, and tests
+# compare generated sources against golden files.
+* text=auto eol=lf
+
+# Binary formats, never converted or diffed as text.
+*.spv binary
+*.kterr binary
+*.png binary
+*.jpg binary
+*.ktx2 binary
+*.bin binary
+*.glb binary
+*.otf binary
+*.ttf binary
+*.wav binary
+*.ogg binary
+*.blend binary

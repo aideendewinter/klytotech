@@ -449,6 +449,21 @@ void kly_cooked_mesh_triangles(const KlyModelView *v, uint32_t mesh, KlyMat4 xf,
     }
 }
 
+bool kly_cooked_mesh_bounds(const KlyModelView *v, uint32_t mesh, KlyAabb *out) {
+    if (mesh >= v->mesh_count) return false;
+    const KlyCookedMesh *m = &v->meshes[mesh];
+    KlyAabb b = kly_aabb_empty();
+    for (uint32_t s = m->first_submesh; s < m->first_submesh + m->submesh_count && s < v->submesh_count; ++s) {
+        const KlyCookedSubmesh *sm = &v->submeshes[s];
+        if (sm->flags & KLY_SUBMESH_PORTAL) continue;
+        kly_aabb_expand(&b, kly_v3(sm->aabb_min[0], sm->aabb_min[1], sm->aabb_min[2]));
+        kly_aabb_expand(&b, kly_v3(sm->aabb_max[0], sm->aabb_max[1], sm->aabb_max[2]));
+    }
+    if (b.min.x > b.max.x) return false;
+    *out = b;
+    return true;
+}
+
 void kly_cooked_model_triangles(const KlyModelView *v, KlyMat4 xf, bool flip, KlyModelPoints *verts, KlyModelIndices *idx) {
     if (!v->node_count) {
         for (uint32_t m = 0; m < v->mesh_count; ++m) kly_cooked_mesh_triangles(v, m, xf, flip, verts, idx);

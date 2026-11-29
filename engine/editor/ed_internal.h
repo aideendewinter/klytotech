@@ -407,6 +407,9 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
 uint32_t ed_scene_gpu_add_panel(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *panel, const EdScene *main);
 /* Local bounds of a model's mesh from the project's cooked assets (picking). */
 bool ed_scene_gpu_mesh_bounds(EdSceneGpu *s, uint64_t model, uint32_t mesh, KlyAabb *out);
+/* The same bounds for placement, also without a GPU (headless editor):
+ * the GPU scene's copy, else read from the cooked file. */
+bool ed_mesh_bounds(KlyEditor *ed, uint64_t model, uint32_t mesh, KlyAabb *out);
 void ed_scene_gpu_set_assets(EdSceneGpu *s, KlyAssetDb *db, uint64_t generation);
 /* Ages released zones and textures (end of every frame). */
 void ed_scene_gpu_frame_end(EdSceneGpu *s);

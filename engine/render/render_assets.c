@@ -453,18 +453,7 @@ uint32_t kly_scene_assets_model_count(const KlySceneAssets *a) { return a && a->
 
 bool kly_scene_assets_mesh_bounds(const KlySceneAssets *a, uint64_t guid, uint32_t mesh, KlyAabb *out) {
     const SceneModel *m = a ? model(a, guid) : NULL;
-    if (!m || mesh >= m->view.mesh_count) return false;
-    const KlyCookedMesh *cm = &m->view.meshes[mesh];
-    KlyAabb b = kly_aabb_empty();
-    for (uint32_t s = cm->first_submesh; s < cm->first_submesh + cm->submesh_count && s < m->view.submesh_count; ++s) {
-        const KlyCookedSubmesh *sm = &m->view.submeshes[s];
-        if (sm->flags & KLY_SUBMESH_PORTAL) continue;
-        kly_aabb_expand(&b, kly_v3(sm->aabb_min[0], sm->aabb_min[1], sm->aabb_min[2]));
-        kly_aabb_expand(&b, kly_v3(sm->aabb_max[0], sm->aabb_max[1], sm->aabb_max[2]));
-    }
-    if (b.min.x > b.max.x) return false;
-    *out = b;
-    return true;
+    return m && kly_cooked_mesh_bounds(&m->view, mesh, out);
 }
 
 /* ---- materials ---- */
