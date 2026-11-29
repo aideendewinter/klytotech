@@ -74,6 +74,9 @@
             .url = "https://github.com/freetype/freetype/archive/refs/tags/VER-2-14-3.tar.gz",
             .hash = "N-V-__8AAGJsqgDtM-7hGxs3GiSanZStnUfFiuHmioYRK3hN",
         },
+        // Held at 13.2.1: the tarballs of 14.0 and later hold a symlink,
+        // which Windows unpacks only with admin rights or Developer Mode
+        // (tools/check-deps.sh catches that in CI).
         .harfbuzz = .{
             .url = "https://github.com/harfbuzz/harfbuzz/archive/refs/tags/13.2.1.tar.gz",
             .hash = "N-V-__8AANG11wWTWAv2adhyXdbeBwNxCsePTkGuyWTjAh-T",
