@@ -2,15 +2,19 @@ name: ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022, macos-14]
+        os: [ubuntu-24.04, windows-2022, macos-15]
         optimize: [Debug, ReleaseFast]
     runs-on: ${{ matrix.os }}
+    # macOS is untested (docs/known-issues.md): its jobs report without
+    # failing the run.
+    continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
     steps:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2

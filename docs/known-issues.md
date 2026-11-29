@@ -82,7 +82,9 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   for the long hair's cap alone, and writing them into the mesh 0.04 ms.
 
 **Platforms**
-- macOS (MoltenVK) builds but is untested.
+- macOS (MoltenVK) builds but is untested. CI runs the macOS test jobs
+  without letting them fail the run (`continue-on-error`), so they report
+  but don't block.
 - WSLg (WSL2's Weston + Xwayland): a real X11 full-screen switch makes
   Weston's RDP rail shell crash (`/mnt/wslg/stderr.log`: weston "terminated
   with signal 11"), which drops every X client. The platform emulates full
