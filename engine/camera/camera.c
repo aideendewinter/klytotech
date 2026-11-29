@@ -144,7 +144,21 @@ typedef struct SavedOut {
 } SavedOut;
 typedef KlyVec(SavedOut) SavedOutVec;
 
-#define CAMERA_SAVE_VERSION 1u
+/* A brain's presentation history a load read (by GUID), and a timeline
+ * override set for the next tick (kly_camera_brain_override between ticks). */
+typedef struct SavedPresent {
+    uint64_t guid;
+    BrainPresent p;
+} SavedPresent;
+typedef struct SavedOverride {
+    uint64_t guid, a, b;
+    float t, weight;
+} SavedOverride;
+typedef KlyVec(SavedPresent) SavedPresentVec;
+typedef KlyVec(SavedOverride) SavedOverrideVec;
+
+/* 1: outputs; 2: also brains' presentation history and pending overrides */
+#define CAMERA_SAVE_VERSION 2u
 
 struct KlyCameraSystem {
     KlyEcs *ecs;
@@ -161,6 +175,8 @@ struct KlyCameraSystem {
     float dt;
     KlySave *save;
     SavedOutVec restore;
+    SavedPresentVec restore_presents;
+    SavedOverrideVec restore_overrides;
 };
 
 static void tick_system(KlyIter *it) { kly_camera_tick((KlyCameraSystem *)it->ctx, it->dt); }
@@ -209,6 +225,8 @@ void kly_camera_destroy(KlyCameraSystem *s) {
     kly_vec_free(&s->spheres);
     if (s->save) kly_save_unregister_chunk(s->save, KLY_SAVE_CHUNK_CAMERA);
     kly_vec_free(&s->restore);
+    kly_vec_free(&s->restore_presents);
+    kly_vec_free(&s->restore_overrides);
     kly_free(s);
 }
 
@@ -335,9 +353,13 @@ static bool locate(const KlyCameraSystem *s, KlyEntity e, KlyEntity frame, KlyTr
 }
 
 static void place_restored(KlyCameraSystem *s);
+static BrainPresent *present_of(KlyCameraSystem *s, KlyEntity e, bool create);
+static bool restore_pending(const KlyCameraSystem *s) {
+    return s->restore.len || s->restore_presents.len || s->restore_overrides.len;
+}
 
 static CamOut *out_of(KlyCameraSystem *s, KlyEntity e, bool create) {
-    if (s->restore.len) place_restored(s);
+    if (restore_pending(s)) place_restored(s);
     uint32_t lo = 0, hi = s->outs.len;
     while (lo < hi) {
         uint32_t mid = (lo + hi) / 2;
@@ -358,7 +380,20 @@ static const CamOut *out_of_c(const KlyCameraSystem *s, KlyEntity e) { return ou
  * tick and by a blend interrupted this tick (the snapshot's FOV), a
  * state-driven camera's while its live child can't be placed. The camera
  * chunk saves every output (by GUID); a load places them at the first
- * query after it. Everything else is in the components. */
+ * query after it. Everything else is in the components, except two more
+ * things the chunk keeps (version 2):
+ *
+ * - each brain's presentation history (its last two ticks' outputs and
+ *   their zone + cut keys), so frames drawn after a load interpolate as
+ *   they would have without it (kly_camera_brain_present);
+ * - a timeline override set for the next tick (kly_camera_brain_override
+ *   or kly_director_evaluate between ticks: override_* are transient
+ *   fields, not saved or digested with the component). Like the
+ *   animation overlays queued for the next tick, a save keeps it: placed
+ *   at the first query or tick after the load onto a brain that has no
+ *   override of its own by then (the timeline, which evaluates every
+ *   director each tick before Camera.tick, sets a fresh one where it would
+ *   have replaced it). */
 
 static void place_restored(KlyCameraSystem *s) {
     SavedOutVec saved = s->restore;
@@ -371,11 +406,45 @@ static void place_restored(KlyCameraSystem *s) {
         o->valid = true;
     }
     kly_vec_free(&saved);
+    SavedPresentVec pres = s->restore_presents;
+    memset(&s->restore_presents, 0, sizeof s->restore_presents);
+    kly_vec_foreach(const SavedPresent, sp, &pres) {
+        KlyEntity e = kly_entity_by_guid(s->ecs, sp->guid);
+        if (!e) continue;
+        BrainPresent *bp = present_of(s, e, true);
+        *bp = sp->p;
+        bp->e = e;
+    }
+    kly_vec_free(&pres);
+    SavedOverrideVec ovs = s->restore_overrides;
+    memset(&s->restore_overrides, 0, sizeof s->restore_overrides);
+    kly_vec_foreach(const SavedOverride, so, &ovs) {
+        KlyEntity e = kly_entity_by_guid(s->ecs, so->guid);
+        KlyCameraBrain *b = e ? kly_get_mut(s->ecs, e, KlyCameraBrain) : NULL;
+        if (!b || (b->override_weight > 0 && b->override_a)) continue; /* none, or a fresh one of its own */
+        b->override_a = so->a, b->override_b = so->b, b->override_t = so->t, b->override_weight = so->weight;
+    }
+    kly_vec_free(&ovs);
+}
+
+static void write_state(KlyBinWriter *w, KlyCameraState st) {
+    const float f[10] = { st.pos.x, st.pos.y, st.pos.z, st.rot.x, st.rot.y, st.rot.z, st.rot.w, st.fov_deg, st.near_m, st.far_m };
+    for (int i = 0; i < 10; i++) kly_bin_f32(w, f[i]);
+}
+
+static KlyCameraState read_state(KlyBinReader *r) {
+    float f[10];
+    for (int k = 0; k < 10; k++) f[k] = kly_bin_read_f32(r);
+    KlyCameraState st;
+    st.pos = kly_v3(f[0], f[1], f[2]);
+    st.rot = (KlyQuat){ f[3], f[4], f[5], f[6] };
+    st.fov_deg = f[7], st.near_m = f[8], st.far_m = f[9];
+    return st;
 }
 
 static void camera_chunk_write(void *user, KlyBinWriter *w) {
     KlyCameraSystem *s = user;
-    if (s->restore.len) place_restored(s);
+    if (restore_pending(s)) place_restored(s);
     KlyVec(SavedOut) outs = { 0 };
     kly_vec_foreach(const CamOut, o, &s->outs) {
         uint64_t g = o->valid && kly_entity_alive(s->ecs, o->e) ? kly_entity_guid(s->ecs, o->e) : 0;
@@ -385,32 +454,87 @@ static void camera_chunk_write(void *user, KlyBinWriter *w) {
     kly_bin_varu(w, outs.len);
     kly_vec_foreach(const SavedOut, so, &outs) {
         kly_bin_u64(w, so->guid);
-        const float f[10] = { so->state.pos.x, so->state.pos.y, so->state.pos.z, so->state.rot.x, so->state.rot.y,
-                              so->state.rot.z, so->state.rot.w, so->state.fov_deg, so->state.near_m, so->state.far_m };
-        for (int i = 0; i < 10; i++) kly_bin_f32(w, f[i]);
+        write_state(w, so->state);
     }
     kly_vec_free(&outs);
+    /* brains' presentation history, by GUID */
+    KlyVec(SavedPresent) pres = { 0 };
+    kly_vec_foreach(const BrainPresent, bp, &s->presents) {
+        uint64_t g = bp->cur_key && kly_entity_alive(s->ecs, bp->e) ? kly_entity_guid(s->ecs, bp->e) : 0;
+        if (g) kly_vec_push(&pres, ((SavedPresent){ g, *bp }));
+    }
+    kly_bin_varu(w, pres.len);
+    kly_vec_foreach(const SavedPresent, sp, &pres) {
+        kly_bin_u64(w, sp->guid);
+        kly_bin_u8(w, sp->p.has_prev);
+        kly_bin_u64(w, sp->p.prev_key);
+        kly_bin_u64(w, sp->p.cur_key);
+        write_state(w, sp->p.prev);
+        write_state(w, sp->p.cur);
+    }
+    kly_vec_free(&pres);
+    /* overrides set for the next tick */
+    KlyVec(SavedOverride) ovs = { 0 };
+    for (KlyIter it = kly_query_iter(s->ecs, s->q_brain); kly_query_next(&it);) {
+        const KlyCameraBrain *b = kly_field(&it, KlyCameraBrain, 0);
+        for (uint32_t i = 0; i < it.count; i++) {
+            uint64_t g = kly_entity_guid(s->ecs, it.entities[i]);
+            if (g && b[i].override_weight > 0 && b[i].override_a)
+                kly_vec_push(&ovs, ((SavedOverride){ g, b[i].override_a, b[i].override_b, b[i].override_t, b[i].override_weight }));
+        }
+    }
+    kly_bin_varu(w, ovs.len);
+    kly_vec_foreach(const SavedOverride, so, &ovs) {
+        kly_bin_u64(w, so->guid);
+        kly_bin_u64(w, so->a);
+        kly_bin_u64(w, so->b);
+        kly_bin_f32(w, so->t);
+        kly_bin_f32(w, so->weight);
+    }
+    kly_vec_free(&ovs);
 }
 
-static bool camera_parse(KlyBinReader *r, SavedOutVec *out) {
-    if (kly_bin_read_varu(r) != CAMERA_SAVE_VERSION) return false;
+static bool camera_parse(KlyBinReader *r, SavedOutVec *out, SavedPresentVec *pres, SavedOverrideVec *ovs) {
+    uint64_t version = kly_bin_read_varu(r);
+    if (version < 1 || version > CAMERA_SAVE_VERSION) return false;
     uint64_t n = kly_bin_read_varu(r);
     if (r->failed || n > kly_bin_remaining(r) / 48u) return false;
     for (uint64_t i = 0; i < n && !r->failed; i++) {
         SavedOut so = { kly_bin_read_u64(r), { { 0, 0, 0 }, { 0, 0, 0, 1 }, 0, 0, 0 } };
-        float f[10];
-        for (int k = 0; k < 10; k++) f[k] = kly_bin_read_f32(r);
-        so.state.pos = kly_v3(f[0], f[1], f[2]);
-        so.state.rot = (KlyQuat){ f[3], f[4], f[5], f[6] };
-        so.state.fov_deg = f[7], so.state.near_m = f[8], so.state.far_m = f[9];
+        so.state = read_state(r);
         if (out) kly_vec_push(out, so);
+    }
+    if (version >= 2 && !r->failed) {
+        uint64_t np = kly_bin_read_varu(r);
+        if (np > kly_bin_remaining(r) / 105u) return false;
+        for (uint64_t i = 0; i < np && !r->failed; i++) {
+            SavedPresent sp = { 0 };
+            sp.guid = kly_bin_read_u64(r);
+            sp.p.has_prev = kly_bin_read_u8(r) != 0;
+            sp.p.prev_key = kly_bin_read_u64(r);
+            sp.p.cur_key = kly_bin_read_u64(r);
+            sp.p.prev = read_state(r);
+            sp.p.cur = read_state(r);
+            if (pres) kly_vec_push(pres, sp);
+        }
+        uint64_t no = r->failed ? 0 : kly_bin_read_varu(r);
+        if (no > kly_bin_remaining(r) / 32u) return false;
+        for (uint64_t i = 0; i < no && !r->failed; i++) {
+            SavedOverride so;
+            so.guid = kly_bin_read_u64(r);
+            so.a = kly_bin_read_u64(r);
+            so.b = kly_bin_read_u64(r);
+            so.t = kly_bin_read_f32(r);
+            so.weight = kly_bin_read_f32(r);
+            if (ovs) kly_vec_push(ovs, so);
+        }
     }
     return !r->failed && r->p == r->end;
 }
 
 static bool camera_chunk_validate(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
     KLY_UNUSED(user);
-    bool ok = camera_parse(r, NULL);
+    bool ok = camera_parse(r, NULL, NULL, NULL);
     if (!ok) kly_sb_append_c(warnings, "camera chunk is corrupt\n");
     return ok;
 }
@@ -421,19 +545,29 @@ static void camera_chunk_clear(void *user) {
     kly_vec_clear(&s->outs);
     kly_vec_clear(&s->presents);
     kly_vec_clear(&s->restore);
+    kly_vec_clear(&s->restore_presents);
+    kly_vec_clear(&s->restore_overrides);
 }
 
 static bool camera_chunk_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
     KlyCameraSystem *s = user;
     SavedOutVec outs = { 0 };
-    if (!camera_parse(r, &outs)) {
+    SavedPresentVec pres = { 0 };
+    SavedOverrideVec ovs = { 0 };
+    if (!camera_parse(r, &outs, &pres, &ovs)) {
         kly_sb_append_c(warnings, "camera chunk is corrupt\n");
         kly_vec_free(&outs);
+        kly_vec_free(&pres);
+        kly_vec_free(&ovs);
         return false;
     }
     camera_chunk_clear(s);
     kly_vec_free(&s->restore);
+    kly_vec_free(&s->restore_presents);
+    kly_vec_free(&s->restore_overrides);
     s->restore = outs;
+    s->restore_presents = pres;
+    s->restore_overrides = ovs;
     return true;
 }
 
@@ -1478,7 +1612,7 @@ static void update_brain(KlyCameraSystem *s, KlyEntity e, float dt) {
 void kly_camera_tick(KlyCameraSystem *s, float dt) {
     s->dt = dt;
     KlyEcs *ecs = s->ecs;
-    if (s->restore.len) place_restored(s);
+    if (restore_pending(s)) place_restored(s);
     collect_sorted(s, s->q_vcam, &s->vcams);
     collect_sorted(s, s->q_brain, &s->brains);
     /* drop outputs of cameras that went away */
@@ -1526,6 +1660,7 @@ bool kly_camera_state(const KlyCameraSystem *s, KlyEntity camera, KlyCameraState
 }
 
 bool kly_camera_brain_present(const KlyCameraSystem *s, KlyEntity brain, float alpha, KlyCameraState *out) {
+    if (restore_pending(s)) place_restored((KlyCameraSystem *)s); /* a load's history, before its first tick */
     const BrainPresent *p = NULL;
     kly_vec_foreach(const BrainPresent, bp, &s->presents) if (bp->e == brain) p = bp;
     if (!p || !p->cur_key) return false;

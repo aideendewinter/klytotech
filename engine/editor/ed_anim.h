@@ -263,6 +263,8 @@ typedef struct EdTimelineState {
 
 /* ---- cameras (ed_anim_camera.c) ---- */
 
+typedef struct EdOcclCache EdOcclCache; /* mesh colliders' triangles and BVHs, by asset */
+
 typedef struct EdCameraState {
     KlyEntity look_through; /* the viewport shows this virtual camera's view, 0 = free */
     bool show_gizmos;
@@ -272,6 +274,7 @@ typedef struct EdCameraState {
     KlyVec3 saved_pos;     /* the free camera to return to */
     float saved_yaw, saved_pitch, saved_fov;
     bool saved;
+    EdOcclCache *occl;
 } EdCameraState;
 
 /* ---- rig setups (ed_anim_rig.c) ---- */
@@ -361,6 +364,13 @@ typedef struct EdAnim {
 
 EdAnim *ed_anim_create(KlyEditor *ed);
 void ed_anim_destroy(EdAnim *a);
+void ed_anim_camera_free(EdAnim *a);
+/* Fraction of target -> p a deoccluder sees clear (1 = clear), as the
+ * camera gizmos test it (positions in the active zone's frame): the
+ * scene's primitive and mesh colliders and the terrain; `ignore` is the
+ * target's own entity. Display only. */
+float ed_anim_camera_clearance(KlyEditor *ed, EdAnim *a, KlyEntity ignore, KlyVec3 target, KlyVec3 p,
+                               const struct KlyCamDeoccluder *d);
 /* Per frame, before panels: library refresh on recooks, playback. */
 void ed_anim_update(KlyEditor *ed, float dt);
 bool ed_anim_save(KlyEditor *ed);

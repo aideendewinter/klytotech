@@ -10,25 +10,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   and reprojects portal and world-shift composites with the main view's
   depth and motion; in the test scenes it resolves about as much detail as
   the spatial path, not more.
-- The animated part of terrain layers' and foliage materials' vertex
-  offsets has no motion vectors (the terrain draws no velocity pass):
-  under temporal AA and motion blur those vertices move with the camera's
-  motion only, so fast waves or wind can smear.
-
-**Animation** (`engine/anim/`, `include/kly/anim*.h`, `engine/editor/ed_anim_*.c`)
-- Blender: the add-on's bpy side and the headless `.blend` export are
-  tested against Blender 4.2 (`tools/blender/tests/test_bpy.py` and
-  `module_blend_export_through_blender`, both skipped without
-  `KLY_BLENDER`); 4.4's layered actions (channel bags) haven't been run.
-  The editor exports a changed `.blend` on its asset poll, on the main
-  thread (Blender takes a few seconds; the UI waits).
-- Driver chains: transform slots and root motion count as writing the
-  whole transform (which of its channels a clip keys is only known after
-  sampling), so a reader of a transform channel another rig doesn't key
-  still waits for that rig.
-- Camera gizmos test occlusion against the scene's primitive colliders
-  (spheres and capsules exact, boxes grown by the cast's radius, cylinders
-  as capsules); mesh colliders and terrain don't occlude in the editor.
 
 **Character creator** (`engine/character/`, `engine/charui/`, `runtime_char.c`, `ed_char.c`)
 - Skeletal slider re-bakes with long hair meet the 8 ms goal only with

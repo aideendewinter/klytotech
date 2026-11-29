@@ -210,6 +210,47 @@ void fs_terrain_depth(VsOut i) {
     if (terrain_hole(i.local)) discard;
 }
 
+// Motion vectors of the terrain where material layers animate its
+// vertices (waves): the velocity pass draws each visible chunk with this
+// frame's offsets (pc.offsets) and last frame's (pc.surface.x: the same
+// layers evaluated with last frame's inputs, cs_terrain_offset with
+// TERRAIN_PREV_FRAME), rasterised like the depth pass, and writes
+// previous minus current NDC through the renderer's view constants
+// (pc.light_view: VIEW_UNJIT_VP, VIEW_PREV_VP, which folds the camera's
+// motion in) where the terrain is the visible surface (pc.surface.y: the
+// view's depth).
+struct VelOut {
+    float4 pos : SV_Position;
+    float2 local;
+    float4 cur;
+    float4 prev;
+};
+
+[shader("vertex")]
+VelOut vs_terrain_velocity(uint vid: SV_VulkanVertexID) {
+    uint4 a = buf(pc.vertices).Load4(vid * 16);
+    float3 p = asfloat(a.xyz), now = p, before = p;
+    View v = load_tview(pc.view);
+    if (pc.offsets != 0xffffffffu) now += asfloat(buf(pc.offsets).Load3((pc.off_base + vid) * 16));
+    if (pc.surface.x != 0xffffffffu) before += asfloat(buf(pc.surface.x).Load3((pc.off_base + vid) * 16));
+    float3 rel = now + pc.offset;
+    VelOut o;
+    o.pos = v.c0 * rel.x + v.c1 * rel.y + v.c2 * rel.z + v.c3;
+    o.local = p.xz;
+    o.cur = mat_point(load_mat(pc.light_view, VIEW_UNJIT_VP), rel);
+    o.prev = mat_point(load_mat(pc.light_view, VIEW_PREV_VP), before + pc.offset);
+    return o;
+}
+
+[shader("fragment")]
+float2 fs_terrain_velocity(VelOut i) : SV_Target {
+    if (terrain_hole(i.local)) discard;
+    float scene = tex(pc.surface.y).Load(int3(int2(i.pos.xy), 0)).r;
+    if (i.pos.z > scene + 2.0 * fwidth(i.pos.z) + 1e-6) discard; // behind the visible surface
+    float2 cur = i.cur.xy / max(i.cur.w, 1e-6), prev = i.prev.xy / max(i.prev.w, 1e-6);
+    return prev - cur;
+}
+
 // ---- foliage ----
 
 struct FoliagePush {

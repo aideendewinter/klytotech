@@ -66,6 +66,25 @@ bpy.context.view_layer.objects.active = rig
 rig.select_set(True)
 res = bpy.ops.export_anim.klytotech_kanim(filepath=os.path.join(OUT, "op_wave.kanim"))
 print("OPERATOR", res)
+# Blender 4.4+: one layered action with two slots, animating two objects
+if hasattr(bpy.types, "ActionSlot"):
+    lamp = bpy.data.objects.new("Lamp", None); scene.collection.objects.link(lamp)
+    door = bpy.data.objects.new("Door", None); scene.collection.objects.link(door)
+    lamp.location = (0, 0, 0); lamp.keyframe_insert("location", frame=1)
+    lamp.location = (1, 0, 0); lamp.keyframe_insert("location", frame=13)
+    duo = lamp.animation_data.action
+    duo.name = "duo"
+    door.animation_data_create()
+    door.animation_data.action = duo
+    door.animation_data.action_slot = duo.slots.new(id_type="OBJECT", name="Door")
+    door.scale = (1, 1, 1); door.keyframe_insert("scale", frame=1)
+    door.scale = (1, 1, 2); door.keyframe_insert("scale", frame=7)
+    print("SLOTS", len(duo.slots), [s.name_display for s in duo.slots])
+    for o in scene.objects: o.select_set(False)
+    bpy.context.view_layer.objects.active = door
+    door.select_set(True)
+    print("OPERATOR2", bpy.ops.export_anim.klytotech_kanim(filepath=os.path.join(OUT, "op_door.kanim")))
+    bpy.context.view_layer.objects.active = rig
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(OUT, "scene.blend"))
 '''
 
@@ -133,6 +152,31 @@ class BlenderTests(unittest.TestCase):
         self.assertIn('channel "morph:Smile" index=0 {', self.read(os.path.join("scene.blend.export", "smile.kanim")))
         with open(os.path.join(out, "scene.glb"), "rb") as f:
             self.assertEqual(f.read(4), b"glTF")
+        if "SLOTS" in self.build.stdout:  # Blender 4.4+: one clip per slot of the two-slot action
+            self.assertNotIn("duo.kanim", manifest)
+            lamp = self.read(os.path.join("scene.blend.export", "duo_Lamp.kanim"))
+            door = self.read(os.path.join("scene.blend.export", "duo_Door.kanim"))
+            self.assertIn('name="duo_Lamp"', lamp)
+            self.assertIn('channel "loc"', lamp)
+            self.assertNotIn('channel "scale"', lamp)
+            self.assertIn('name="duo_Door"', door)
+            self.assertIn('channel "scale"', door)
+            self.assertNotIn('channel "loc"', door)
+            guid = lambda t: t.split("guid=", 1)[1].split()[0]
+            self.assertNotEqual(guid(lamp), guid(door))
+
+    def test_layered_action_slots(self):
+        """Blender 4.4+ layered actions: the operator exports the channel bag
+        of the slot the active object plays, not every slot's curves."""
+        self.assertEqual(self.build.returncode, 0, self.build.stdout + self.build.stderr)
+        if "SLOTS" not in self.build.stdout:
+            self.skipTest("Blender before 4.4 has no layered actions (action slots)")
+        self.assertIn("SLOTS 2 ['Lamp', 'Door']", self.build.stdout)
+        self.assertIn("OPERATOR2 {'FINISHED'}", self.build.stdout)
+        text = self.read("op_door.kanim")
+        self.assertIn('name="duo_Door"', text)
+        self.assertIn('channel "scale" index=2', text)
+        self.assertNotIn('channel "loc"', text)
 
 
 if __name__ == "__main__":

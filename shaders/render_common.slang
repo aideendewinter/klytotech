@@ -181,7 +181,8 @@ public static const uint VIEW_AO = 1088;          // radius (m), power, AO textu
 public static const uint VIEW_SHADOW_OFFSET = 1104;
 public static const uint VIEW_TIME = 1120;        // presentation seconds, the previous frame's (= now without history), frame, temporal AA (1/0)
 public static const uint VIEW_CAMERA = 1136;      // xyz: the camera's world position relative to the view's anchor (doubles folded)
-public static const uint VIEW_SIZE = 1152;
+public static const uint VIEW_PREV = 1152;        // x: the previous frame's view constants (bindless) + 1, 0 = none (velocity passes)
+public static const uint VIEW_SIZE = 1168;
 
 public static const uint VIEW_FX_AO = 1;
 public static const uint VIEW_FX_FOG = 2;

@@ -846,6 +846,14 @@ KlyPipeline kly_renderer_foliage_pipeline(KlyRenderer *r, uint32_t shader);
  * KlyRenderHookShadow.view_constants). 0 for opaque materials without a
  * vertex offset (their plain shapes cast the same) or while unavailable. */
 KlyPipeline kly_renderer_foliage_depth_pipeline(KlyRenderer *r, uint32_t shader, bool shadow);
+/* Its motion vectors (vs_foliage_velocity + fs_velocity: the shapes with
+ * this frame's offset and last frame's, the previous frame's inputs from
+ * the view constants' VIEW_PREV; coverage cut as in the depth pass) into
+ * the velocity target (RG16F, no depth attachment: the fragment shader
+ * tests the view's depth, DrawPush.depth), for the hook's VELOCITY stage.
+ * 0 unless the material's offset is animated (time, camera, view), or
+ * while unavailable. */
+KlyPipeline kly_renderer_foliage_velocity_pipeline(KlyRenderer *r, uint32_t shader);
 /* With async uploads (kly_renderer_set_async_uploads) the table, and the
  * parameter blocks still waiting for a zone, are staged and copied with
  * the next zone uploads (the next frame's first view,
@@ -1083,6 +1091,18 @@ typedef enum KlyRenderHookStage {
     /* after the point/spot shadow atlas: draw depth into `shadow->atlas`,
      * one viewport per tile (perspective `view_proj`), like SHADOW */
     KLY_RENDER_HOOK_LOCAL_SHADOW,
+    /* after the view's velocity pass, when the view has a history, motion
+     * vectors are wanted (temporal AA or upscaling, motion blur) and
+     * KlyRenderView.hook_motion asks for it: draw motion vectors of
+     * geometry that moves on its own (animated vertex offsets) into
+     * `color` (RG16F, previous minus current NDC, unjittered; loaded,
+     * no depth attachment) where it is the visible surface of `depth`
+     * (read it as a texture); `view_constants` (VIEW_UNJIT_VP, VIEW_PREV_VP
+     * with the camera's motion folded in) and `prev_view_constants` (the
+     * previous frame's time, camera, eye and view: what last frame's
+     * offsets were evaluated with) are read. Texels nothing writes take
+     * the camera's motion from depth. */
+    KLY_RENDER_HOOK_VELOCITY,
 } KlyRenderHookStage;
 
 /* Shadow views of one atlas: the sun cascades (SHADOW) or the tiles of
@@ -1112,6 +1132,8 @@ typedef struct KlyRenderHookContext {
     KlyRgBuffer view_constants;
     KlyRgBuffer lights, cluster_counts, cluster_indices, shadow_tiles;
     KlyRgTexture sun_shadows, local_shadows, ao;
+    /* VELOCITY: the previous frame's constants (see the stage) */
+    KlyRgBuffer prev_view_constants;
 } KlyRenderHookContext;
 
 typedef void (*KlyRenderHook)(void *user, KlyRenderGraph *g, const KlyRenderHookContext *ctx);
@@ -1192,6 +1214,9 @@ typedef struct KlyRenderView {
     void *draw_user;
     KlyRenderHook hook;       /* optional, see above; called before draw_hook */
     void *hook_user;
+    /* The hook draws motion vectors (KLY_RENDER_HOOK_VELOCITY): its
+     * geometry animates vertices (terrain waves, wind in foliage). */
+    bool hook_motion;
     KlyRenderFog fog;
     KlyRenderFocus focus;
     /* Sun cascades of another view (the main camera) used instead of
@@ -1216,7 +1241,7 @@ typedef struct KlyViewOutputs {
     KlyRgTexture shadow_atlas; /* sun cascades (FULL with shadows), for inspection */
     KlyRgTexture ao;           /* ambient occlusion (half resolution, R = visibility), when computed */
     KlyRgBuffer exposure;      /* auto exposure: float exposure, float average luminance */
-    KlyRgTexture velocity;     /* moving zones' screen motion (RG16F, NDC: previous - current; 0 = none drawn) */
+    KlyRgTexture velocity;     /* moving zones' (and the hook's) screen motion (RG16F, NDC: previous - current; 0 = none drawn) */
     KlyRgBuffer view_constants; /* the view's constants (VIEW_*), for passes after it (temporal upscaling) */
     KlyVec2 jitter_px;          /* the sub-pixel jitter it was drawn with */
     bool temporal;              /* drawn for temporal upscaling (jittered, no TAA) */

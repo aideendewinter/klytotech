@@ -13,8 +13,8 @@ documented Python API and file behaviour, not copied from Blender.
 
 Zip the `klytotech_kanim` folder (or symlink it into Blender's
 `scripts/addons`), then *Edit > Preferences > Add-ons > Install* and enable
-"Klytotech Animation (.kanim)". Blender 3.6 or newer; 4.4's layered actions
-are read too.
+"Klytotech Animation (.kanim)". Blender 3.6 or newer (tested with 4.2 LTS
+and 4.5 LTS); 4.4's layered actions are read too (see "Layered actions").
 
 *File > Export > Klytotech Animation (.kanim)* exports the active object's
 action, or with *All Actions* every action into the chosen folder (one file
@@ -76,17 +76,40 @@ own evaluation). A bone's rest is its rest matrix relative to its parent's
 (armature space for root bones). `kly_clip_convert_rest(clip, skeleton,
 false, ...)` turns such a clip back into rest-relative channels.
 
+### Layered actions
+
+Blender 4.4 made actions layered: an action's curves live in channel bags,
+one per *slot*, and one action can animate several data-blocks, each
+through its own slot (`animation_data.action_slot`). A clip is one slot's
+curves (its channel bags over every layer and strip, in order), never a
+mix of slots:
+
+- a legacy action (before 4.4) or one with a single slot is one clip named
+  after the action, exactly as before;
+- an action with several slots is one clip per slot that has curves, named
+  `<action>_<slot name>` (the slot's display name, e.g. `duo_Door`), in
+  slot order, read on the object using that slot (its bone rests and
+  rotation mode); `kly_guid` names a clip only when the action is one clip,
+  the others take the hash of their clip name;
+- the operator (one clip) exports the slot the active object plays.
+
+Each clip keeps the action's frame range (Blender plays every slot over
+it).
+
 ## .blend files in a project
 
 A `.blend` under a project's `assets/` is exported by Blender, headless,
 when the runtime cooks assets or the editor opens or polls the project
-(`kly_module_export_blends`, `include/kly/module.h`):
+(`kly_module_export_blends`, `include/kly/module.h`; the editor runs
+Blender on a thread of its own and picks the export up with a later poll,
+so its UI never waits):
 
     blender --background --factory-startup FILE.blend --python-exit-code 1 \
             --python tools/blender/blend_export.py -- FILE.blend.export
 
-writes `FILE.blend.export/` beside it: one `.kanim` per action (this
-add-on's conversion, +Y up, played on the object using the action) and
+writes `FILE.blend.export/` beside it: one `.kanim` per clip (this
+add-on's conversion, +Y up, played on the object using the action; one
+per slot for a layered action with several, see "Layered actions") and
 `FILE.glb` (Blender's own glTF exporter: meshes, materials, armatures and
 skins, +Y up, no animation), which the asset database and the animation
 library import like any other source. A `.stamp` there (size, mtime,
@@ -107,8 +130,10 @@ under the project or the working directory (or up to three levels above).
 - `tests/test_bpy.py`: the bpy side against a real Blender (`$KLY_BLENDER`
   or `blender` on PATH; skipped without): a scene with keyed bones, a shape
   key, an object property, markers and a `kly_guid`, exported through the
-  operator and through `blend_export.py`. Run against Blender 4.2 LTS (the
-  official portable tarball needs no install).
+  operator and through `blend_export.py`; on 4.4 and later also an action
+  with two slots animating two objects (one clip per slot, each with only
+  its object's channels; skipped before 4.4). Run against Blender 4.2 LTS
+  and 4.5 LTS (the official portable tarballs need no install).
 - `tests/test_convert.py`: `python3 -m unittest discover -s tools/blender/tests`
   runs without Blender (`tools/test.sh` runs it when python3 is there). Its sample action's output is the engine fixture
   `tests/fixtures/blender/wave_kanim.h` (`KLY_REGEN_FIXTURE=1` rewrites it),

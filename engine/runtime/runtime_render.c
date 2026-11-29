@@ -236,7 +236,8 @@ static uint32_t terrain_foliage_materials(RtRender *r, KlyRenderGraph *g, const 
                                          .sampler = kly_renderer_draw_sampler(r->renderer),
                                          .textures = kly_renderer_residency_table(r->renderer),
                                          .depth_pipeline = kly_renderer_foliage_depth_pipeline(r->renderer, m->desc.shader, false),
-                                         .shadow_pipeline = kly_renderer_foliage_depth_pipeline(r->renderer, m->desc.shader, true) };
+                                         .shadow_pipeline = kly_renderer_foliage_depth_pipeline(r->renderer, m->desc.shader, true),
+                                         .velocity_pipeline = kly_renderer_foliage_velocity_pipeline(r->renderer, m->desc.shader) };
     }
     return n;
 }
@@ -275,6 +276,10 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
                                        c->stage == KLY_RENDER_HOOK_SHADOW ? "terrain shadows" : "terrain local shadows");
         break;
     }
+    case KLY_RENDER_HOOK_VELOCITY:
+        tv.prev_view_constants = c->prev_view_constants;
+        kly_terrain_render_add_velocity(g, t->r->terrain, t->f->terrain, &tv, c->color, c->depth, "terrain velocity");
+        break;
     case KLY_RENDER_HOOK_OPAQUE: {
         KlyTerrainLighting l = { c->view_constants, c->lights, c->cluster_counts, c->cluster_indices, c->shadow_tiles,
                                  c->sun_shadows, c->local_shadows, c->ao };
@@ -283,6 +288,15 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
         break;
     }
     }
+}
+
+/* Whether the terrain's layer or foliage materials (those uploaded so far)
+ * animate their vertex offsets: the hook draws motion vectors then. */
+static bool terrain_animates(const RtRender *r, const KlyTerrain *t) {
+    kly_vec_foreach(const RtTerrainMat, m, &r->terrain_mats) if (m->terrain == t && m->desc.shader &&
+                                                                (kly_renderer_material_shader_flags(r->renderer, m->desc.shader) &
+                                                                 KLY_MATERIAL_SHADER_ANIMATED_OFFSET)) return true;
+    return false;
 }
 
 void rt_render_terrain_release(RtRender *r, const KlyTerrain *t) {
@@ -554,6 +568,7 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
     if (f->terrain && r->terrain) {
         view.hook = terrain_hook;
         view.hook_user = &td;
+        view.hook_motion = terrain_animates(r, f->terrain);
     }
     KlyViewOutputs vo = kly_render_add_view(r->graph, r->renderer, &view, "main");
     r->main_shadows = vo.sun_shadows;

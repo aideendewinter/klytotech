@@ -143,6 +143,10 @@ void animator_destroy(Animator *an) {
 }
 
 const KlyAnimGraph *animator_graph(const Animator *an) { return an->g; }
+
+void animator_mark_props(const Animator *an, uint8_t *mask, uint32_t count) {
+    for (uint32_t i = 0; i < an->bind_count; i++) anim_binding_mark_props(an->binds[i].b, mask, count);
+}
 bool animator_has_root_motion(const Animator *an) { return an->g && an->root_flags && an->root_bone >= 0; }
 const AnimatorEvent *animator_events(const Animator *an, uint32_t *count) {
     *count = an->events.len;

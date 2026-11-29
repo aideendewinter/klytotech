@@ -547,6 +547,15 @@ static EdTerrainMat *terrain_mat(EdSceneGpu *s, KlyRenderGraph *g, const KlyTerr
     return m->table.id && m->desc.shader && kly_renderer_material_table_ready(s->renderer, m->table, g) ? m : NULL;
 }
 
+/* Whether the terrain's materials (those uploaded so far) animate their
+ * vertex offsets: the hook draws motion vectors then. */
+static bool terrain_animates(const EdSceneGpu *s, const KlyTerrain *t) {
+    kly_vec_foreach(const EdTerrainMat, m, &s->terrain_mats) if (m->terrain == t && m->desc.shader &&
+                                                                 (kly_renderer_material_shader_flags(s->renderer, m->desc.shader) &
+                                                                  KLY_MATERIAL_SHADER_ANIMATED_OFFSET)) return true;
+    return false;
+}
+
 static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookContext *c) {
     const EdTerrainDraw *t = user;
     EdSceneGpu *s = t->s;
@@ -575,7 +584,8 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
                                                 .sampler = kly_renderer_draw_sampler(s->renderer),
                                                 .textures = kly_renderer_residency_table(s->renderer),
                                                 .depth_pipeline = kly_renderer_foliage_depth_pipeline(s->renderer, m->desc.shader, false),
-                                                .shadow_pipeline = kly_renderer_foliage_depth_pipeline(s->renderer, m->desc.shader, true) };
+                                                .shadow_pipeline = kly_renderer_foliage_depth_pipeline(s->renderer, m->desc.shader, true),
+                                                .velocity_pipeline = kly_renderer_foliage_velocity_pipeline(s->renderer, m->desc.shader) };
     }
     tv.layer_materials = lm;
     tv.layer_material_count = nl;
@@ -583,6 +593,10 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
     tv.foliage_material_count = nf;
     switch (c->stage) {
     case KLY_RENDER_HOOK_DEPTH: kly_terrain_render_add_depth(g, s->terrain, terrain, &tv, c->depth, "terrain depth"); break;
+    case KLY_RENDER_HOOK_VELOCITY:
+        tv.prev_view_constants = c->prev_view_constants;
+        kly_terrain_render_add_velocity(g, s->terrain, terrain, &tv, c->color, c->depth, "terrain velocity");
+        break;
     case KLY_RENDER_HOOK_SHADOW:
     case KLY_RENDER_HOOK_LOCAL_SHADOW: {
         KlyTerrainShadowView sv = { .atlas = c->shadow->atlas, .cascade_count = c->shadow->cascade_count,
@@ -912,6 +926,7 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
     if (scene->terrain && s->terrain) {
         rv.hook = terrain_hook;
         rv.hook_user = &td;
+        rv.hook_motion = terrain_animates(s, scene->terrain);
     }
     KlyViewOutputs vo = kly_render_add_view(g, s->renderer, &rv, "editor/scene");
     kly_vec_free(&vz);

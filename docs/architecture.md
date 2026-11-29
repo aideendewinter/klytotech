@@ -89,7 +89,9 @@ Everything that animates is driven in the tick, in this order:
 All of it is reflected component state (animator layers, director time,
 camera angles and blends), so saves and digests carry it with no extra
 chunks. Rendering interpolates poses (`kly_anim_present`) and brain views
-(`kly_camera_brain_present`) between the last two ticks.
+(`kly_camera_brain_present`) between the last two ticks; the animation and
+camera chunks keep those two ticks' poses and brain outputs (presentation),
+so the frames after a load are the ones the run that saved would draw.
 
 Cameras relate their targets through the runtime's frames: zone anchors
 within a world, the portal link of the last crossing across worlds (a

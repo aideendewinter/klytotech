@@ -107,6 +107,60 @@ KLY_TEST(example_plays_headless_from_the_entrance_hall_into_the_gallery) {
     kly_runtime_destroy(rt);
 }
 
+/* Frames after a load are the uninterrupted run's, pixel for pixel
+ * (lavapipe): mid-intro (the camera track on the main camera's brain, the
+ * greeter waving), the frame drawn between the load and its first tick
+ * (half a tick accumulated) and the frame after that tick. Each runtime's
+ * renderer draws its first frames here, so presentation history the
+ * renderer keeps (temporal AA, exposure) starts alike in both. */
+static void load_frames(KlyRuntime *rt, uint32_t w, uint32_t h, uint8_t *px0, uint8_t *px1) {
+    double dt = (double)kly_runtime_dt(rt);
+    kly_runtime_frame(rt, dt * 0.5); /* no tick: alpha 0.5 */
+    kly_runtime_wait_shaders(rt);
+    kly_runtime_wait_resident(rt);
+    KLY_EXPECT(kly_runtime_render_offscreen(rt, w, h, px0));
+    kly_runtime_frame(rt, dt); /* one tick, alpha 0.5 again */
+    kly_runtime_wait_resident(rt);
+    KLY_EXPECT(kly_runtime_render_offscreen(rt, w, h, px1));
+}
+
+KLY_TEST(example_frames_after_a_load_match_the_uninterrupted_run) {
+    char root[512];
+    rf_copy_example(rf_dir("jac-load-frames", root, sizeof root));
+    KlyRuntimeDesc desc = { .project_path = root, .workers = 2, .settings_path = "", .renderer = true, .cook_assets = true };
+    KlyRuntime *a = kly_runtime_create(&desc);
+    KLY_REQUIRE(a != NULL);
+    if (!kly_runtime_renderer(a)) {
+        fprintf(stderr, "    note: no Vulkan device, load frames test skipped\n");
+        kly_runtime_destroy(a);
+        return;
+    }
+    KLY_REQUIRE(kly_runtime_new_game(a));
+    kly_runtime_run_ticks(a, 40);
+    KlyBinWriter save = { 0 };
+    kly_runtime_save_mem(a, &save);
+    enum { W = 160, H = 90 };
+    uint8_t *want0 = kly_alloc(W * H * 4), *want1 = kly_alloc(W * H * 4), *got0 = kly_alloc(W * H * 4),
+            *got1 = kly_alloc(W * H * 4);
+    load_frames(a, W, H, want0, want1);
+    kly_runtime_destroy(a);
+    KlyRuntime *b = kly_runtime_create(&desc);
+    KLY_REQUIRE(b != NULL);
+    KLY_REQUIRE(kly_runtime_load_mem(b, save.bytes.data, save.bytes.len, NULL));
+    load_frames(b, W, H, got0, got1);
+    uint32_t d0 = 0, d1 = 0;
+    for (uint32_t i = 0; i < W * H * 4; i++) d0 += want0[i] != got0[i], d1 += want1[i] != got1[i];
+    fprintf(stderr, "    frames after the load: %u and %u bytes differ\n", d0, d1);
+    KLY_EXPECT_EQ_INT(d0, 0);
+    KLY_EXPECT_EQ_INT(d1, 0);
+    kly_runtime_destroy(b);
+    kly_free(want0);
+    kly_free(want1);
+    kly_free(got0);
+    kly_free(got1);
+    kly_bin_free(&save);
+}
+
 KLY_TEST(example_renders_offscreen) {
     char root[512];
     rf_copy_example(rf_dir("jac-render", root, sizeof root));
