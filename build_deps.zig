@@ -264,7 +264,12 @@ pub const ThirdParty = struct {
         src.appendSlice(a, test_fonts_prelude) catch @panic("OOM");
         for (test_fonts) |f| {
             const root = lazyDepRoot(b, f.dep) orelse return null;
-            appendf(&src, a, "KLY_FONT({s}, \"{s}\");\n", .{ f.sym, b.pathJoin(&.{ root, f.file }) });
+            // Forward slashes: the path sits in a C string and then in the
+            // assembler's .incbin string, where a Windows backslash would be
+            // read as an escape by both.
+            const path = b.pathJoin(&.{ root, f.file });
+            std.mem.replaceScalar(u8, path, '\\', '/');
+            appendf(&src, a, "KLY_FONT({s}, \"{s}\");\n", .{ f.sym, path });
         }
         const wf = b.addWriteFiles();
         tp.test_fonts = wf.add("kly_test_fonts.c", src.items);
