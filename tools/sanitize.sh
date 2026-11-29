@@ -152,6 +152,11 @@ for suite in "${suites[@]}"; do
     "$cc" "${flags[@]}" "$root/tests/test_$suite.c" "$root/tests/test_main.c" "${objs[@]}" \
         "${tp_libs[@]}" -o "$exe" "${libs[@]}"
     echo "== $suite"
-    ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1 kly_capped "$exe" || status=1
+    # The Vulkan loader unloads the drivers at vkDestroyInstance; memory a
+    # driver still points at from its own globals then looks leaked
+    # (indirect leaks with unknown-module stacks, seen with Mesa's drivers).
+    # Keeping them loaded lets LeakSanitizer see those roots.
+    VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1 ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1 \
+        kly_capped "$exe" || status=1
 done
 exit $status
