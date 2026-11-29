@@ -69,12 +69,16 @@ zig build -Doptimize=ReleaseFast  # optimised build
 zig build test                    # run every test suite
 ```
 
-The first build downloads the dependencies (about 600 MB, into `zig-pkg/`
-in the checkout and Zig's global cache) and compiles Jolt Physics and the
-rest; that takes several minutes, more on a small machine. Later builds are
-incremental. Executables land in `zig-out/bin/`.
+The first build downloads the dependencies (about 700 MB unpacked into
+`zig-pkg/` in the checkout, 200 MB more in Zig's global cache) and compiles
+Jolt Physics and the rest; the first `zig build test` takes from several
+minutes on a fast machine to most of an hour on four cores. Later builds are
+incremental. With the build cache (`.zig-cache/`, about 4 GB after a Debug
+build and test run), plan for 5 GB of free disk. Executables land in
+`zig-out/bin/`.
 
-If a download fails (`invalid HTTP response`, `connection reset`, ...),
+If a download fails (`invalid HTTP response: HttpConnectionClosing`,
+`unable to create fetch stream`, ...: GitHub sometimes drops a connection),
 run the same command again: what was already fetched is kept.
 
 Cross-compiling: `zig build -Dtarget=x86_64-windows-gnu` on Linux builds
