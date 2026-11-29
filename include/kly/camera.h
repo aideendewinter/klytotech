@@ -83,7 +83,9 @@
  * traversal (a camera that crossed a portal moves worlds in the same
  * tick): virtual cameras in GUID order (state-driven ones after the
  * others), then brains in GUID order. Everything is simulation state in
- * components (deterministic, saved, digested). Rendering may interpolate a
+ * components (deterministic, saved, digested), except the outputs of the
+ * last tick, which the save's camera chunk carries (kly_camera_attach_save:
+ * the next tick reads them before making them again). Rendering may interpolate a
  * brain's output between the last two ticks (kly_camera_brain_present). */
 #ifndef KLY_CAMERA_H
 #define KLY_CAMERA_H
@@ -92,6 +94,7 @@
 #include "ecs.h"
 #include "physics.h"
 #include "portal_types.h"
+#include "save.h"
 
 KLY_EXTERN_C_BEGIN
 
@@ -536,6 +539,12 @@ typedef struct KlyCameraDesc {
 /* Registers the components (idempotent) and Camera.tick (PreRender). */
 KlyCameraSystem *kly_camera_create(const KlyCameraDesc *desc);
 void kly_camera_destroy(KlyCameraSystem *s);
+/* Registers the save's KLY_SAVE_CHUNK_CAMERA chunk: every camera's output
+ * of the last tick (by GUID), which the next tick reads before making it
+ * again (a brain's lens, a blend's snapshot FOV). NULL detaches (before
+ * destroying the save). */
+#define KLY_SAVE_CHUNK_CAMERA KLY_SAVE_FOURCC('C', 'A', 'M', 'S')
+bool kly_camera_attach_save(KlyCameraSystem *s, KlySave *save);
 void kly_camera_register_components(KlyEcs *ecs);
 void kly_camera_set_env(KlyCameraSystem *s, const KlyCameraEnv *env);
 /* One simulation step (what Camera.tick runs). */

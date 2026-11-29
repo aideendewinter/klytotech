@@ -29,15 +29,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
 - Camera gizmos test occlusion against the scene's primitive colliders
   (spheres and capsules exact, boxes grown by the cast's radius, cylinders
   as capsules); mesh colliders and terrain don't occlude in the editor.
-- Saves: a property overlay's rest value (what a timeline's property track
-  blends from and leaves behind, `capture_rest` in `anim_ecs.c`) isn't
-  saved; a load captures it again from the current, overlaid value. A game
-  saved during the example's intro (its dolly track on
-  `KlyCamDolly.position`) parts from the uninterrupted run when the track
-  ends: the dolly returns to the overlaid value instead of the authored
-  one, and the cameras following it move differently (the save tests in
-  `test_runtime_physics.c` let the intro finish first). Overlays queued for
-  the next tick (`kly_anim_set_overlay`) aren't saved either.
 
 **Character creator** (`engine/character/`, `engine/charui/`, `runtime_char.c`, `ed_char.c`)
 - Skeletal slider re-bakes with long hair meet the 8 ms goal only with

@@ -161,6 +161,28 @@ int32_t kly_rig_slot_for(KlyRig *r, const char *path, uint32_t index, uint32_t r
     return (int32_t)r->slots.len - 1;
 }
 
+/* A saved slot made again (saves: kly_anim_attach_save) with the flags its
+ * clips had given it. Returns the slot, or -1. */
+int32_t anim_rig_slot_restore(KlyRig *r, uint32_t kind, const char *entity_path, const char *property, uint32_t index,
+                              uint32_t rotation_mode, bool discrete) {
+    const char *prop = kind == KLY_SLOT_TRANSFORM ? "loc"
+                       : kind == KLY_SLOT_EULER   ? "euler"
+                       : kind == KLY_SLOT_VISIBLE ? "visible"
+                       : kind == KLY_SLOT_FLIPBOOK ? "flipbook"
+                                                   : property;
+    if (kind > KLY_SLOT_FLIPBOOK || !prop || !prop[0]) return -1;
+    KlyStrBuf path = { 0 };
+    if (entity_path && entity_path[0]) kly_sb_appendf(&path, "%s:", entity_path);
+    kly_sb_append_c(&path, prop);
+    int32_t si = kly_rig_slot_for(r, kly_sb_cstr(&path), kind == KLY_SLOT_PROPERTY ? index : 0, rotation_mode);
+    kly_sb_free(&path);
+    if (si < 0 || r->slots.data[si].kind != kind) return -1;
+    KlySlot *s = &r->slots.data[si];
+    s->discrete = discrete;
+    if (kind == KLY_SLOT_EULER && rotation_mode) s->rotation_mode = rotation_mode;
+    return si;
+}
+
 /* ---- poses ---- */
 
 static void pose_alloc(KlyPose *p, uint32_t bones, uint32_t morphs, uint32_t props) {

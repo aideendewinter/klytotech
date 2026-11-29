@@ -136,6 +136,16 @@ typedef struct SphereShape {
     KlyShape *shape;
 } SphereShape;
 
+/* An output a load read (by GUID: its entity may come back with a zone
+ * the load's settle loads); placed at the first query. */
+typedef struct SavedOut {
+    uint64_t guid;
+    KlyCameraState state;
+} SavedOut;
+typedef KlyVec(SavedOut) SavedOutVec;
+
+#define CAMERA_SAVE_VERSION 1u
+
 struct KlyCameraSystem {
     KlyEcs *ecs;
     const KlyAnimLibrary *lib;
@@ -149,6 +159,8 @@ struct KlyCameraSystem {
     KlyVec(SphereShape) spheres;
     KlySystemId system;
     float dt;
+    KlySave *save;
+    SavedOutVec restore;
 };
 
 static void tick_system(KlyIter *it) { kly_camera_tick((KlyCameraSystem *)it->ctx, it->dt); }
@@ -195,6 +207,8 @@ void kly_camera_destroy(KlyCameraSystem *s) {
     kly_vec_free(&s->presents);
     kly_vec_foreach(SphereShape, sp, &s->spheres) kly_physics_shape_release(sp->shape);
     kly_vec_free(&s->spheres);
+    if (s->save) kly_save_unregister_chunk(s->save, KLY_SAVE_CHUNK_CAMERA);
+    kly_vec_free(&s->restore);
     kly_free(s);
 }
 
@@ -320,7 +334,10 @@ static bool locate(const KlyCameraSystem *s, KlyEntity e, KlyEntity frame, KlyTr
     return true;
 }
 
+static void place_restored(KlyCameraSystem *s);
+
 static CamOut *out_of(KlyCameraSystem *s, KlyEntity e, bool create) {
+    if (s->restore.len) place_restored(s);
     uint32_t lo = 0, hi = s->outs.len;
     while (lo < hi) {
         uint32_t mid = (lo + hi) / 2;
@@ -334,6 +351,101 @@ static CamOut *out_of(KlyCameraSystem *s, KlyEntity e, bool create) {
 }
 
 static const CamOut *out_of_c(const KlyCameraSystem *s, KlyEntity e) { return out_of((KlyCameraSystem *)s, e, false); }
+
+/* ---- saves ----
+ * Outputs of the last tick are read before this tick makes them again: a
+ * brain's (its lens) by the runtime's portal streaming at the start of the
+ * tick and by a blend interrupted this tick (the snapshot's FOV), a
+ * state-driven camera's while its live child can't be placed. The camera
+ * chunk saves every output (by GUID); a load places them at the first
+ * query after it. Everything else is in the components. */
+
+static void place_restored(KlyCameraSystem *s) {
+    SavedOutVec saved = s->restore;
+    memset(&s->restore, 0, sizeof s->restore);
+    kly_vec_foreach(const SavedOut, so, &saved) {
+        KlyEntity e = kly_entity_by_guid(s->ecs, so->guid);
+        if (!e) continue;
+        CamOut *o = out_of(s, e, true);
+        o->state = so->state;
+        o->valid = true;
+    }
+    kly_vec_free(&saved);
+}
+
+static void camera_chunk_write(void *user, KlyBinWriter *w) {
+    KlyCameraSystem *s = user;
+    if (s->restore.len) place_restored(s);
+    KlyVec(SavedOut) outs = { 0 };
+    kly_vec_foreach(const CamOut, o, &s->outs) {
+        uint64_t g = o->valid && kly_entity_alive(s->ecs, o->e) ? kly_entity_guid(s->ecs, o->e) : 0;
+        if (g) kly_vec_push(&outs, ((SavedOut){ g, o->state }));
+    }
+    kly_bin_varu(w, CAMERA_SAVE_VERSION);
+    kly_bin_varu(w, outs.len);
+    kly_vec_foreach(const SavedOut, so, &outs) {
+        kly_bin_u64(w, so->guid);
+        const float f[10] = { so->state.pos.x, so->state.pos.y, so->state.pos.z, so->state.rot.x, so->state.rot.y,
+                              so->state.rot.z, so->state.rot.w, so->state.fov_deg, so->state.near_m, so->state.far_m };
+        for (int i = 0; i < 10; i++) kly_bin_f32(w, f[i]);
+    }
+    kly_vec_free(&outs);
+}
+
+static bool camera_parse(KlyBinReader *r, SavedOutVec *out) {
+    if (kly_bin_read_varu(r) != CAMERA_SAVE_VERSION) return false;
+    uint64_t n = kly_bin_read_varu(r);
+    if (r->failed || n > kly_bin_remaining(r) / 48u) return false;
+    for (uint64_t i = 0; i < n && !r->failed; i++) {
+        SavedOut so = { kly_bin_read_u64(r), { { 0, 0, 0 }, { 0, 0, 0, 1 }, 0, 0, 0 } };
+        float f[10];
+        for (int k = 0; k < 10; k++) f[k] = kly_bin_read_f32(r);
+        so.state.pos = kly_v3(f[0], f[1], f[2]);
+        so.state.rot = (KlyQuat){ f[3], f[4], f[5], f[6] };
+        so.state.fov_deg = f[7], so.state.near_m = f[8], so.state.far_m = f[9];
+        if (out) kly_vec_push(out, so);
+    }
+    return !r->failed && r->p == r->end;
+}
+
+static bool camera_chunk_validate(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
+    KLY_UNUSED(user);
+    bool ok = camera_parse(r, NULL);
+    if (!ok) kly_sb_append_c(warnings, "camera chunk is corrupt\n");
+    return ok;
+}
+
+/* The running game's outputs and presentation history go either way. */
+static void camera_chunk_clear(void *user) {
+    KlyCameraSystem *s = user;
+    kly_vec_clear(&s->outs);
+    kly_vec_clear(&s->presents);
+    kly_vec_clear(&s->restore);
+}
+
+static bool camera_chunk_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
+    KlyCameraSystem *s = user;
+    SavedOutVec outs = { 0 };
+    if (!camera_parse(r, &outs)) {
+        kly_sb_append_c(warnings, "camera chunk is corrupt\n");
+        kly_vec_free(&outs);
+        return false;
+    }
+    camera_chunk_clear(s);
+    kly_vec_free(&s->restore);
+    s->restore = outs;
+    return true;
+}
+
+bool kly_camera_attach_save(KlyCameraSystem *s, KlySave *save) {
+    if (s->save) kly_save_unregister_chunk(s->save, KLY_SAVE_CHUNK_CAMERA);
+    s->save = save;
+    if (!save) return true;
+    return kly_save_register_chunk(save, &(KlySaveChunkDesc){ .id = KLY_SAVE_CHUNK_CAMERA, .name = "cameras",
+                                                               .write = camera_chunk_write, .read = camera_chunk_read,
+                                                               .clear = camera_chunk_clear, .user = s,
+                                                               .validate = camera_chunk_validate });
+}
 
 static KlyCameraState blend_state(KlyCameraState a, KlyCameraState b, float t) {
     KlyCameraState r = b;
@@ -1366,6 +1478,7 @@ static void update_brain(KlyCameraSystem *s, KlyEntity e, float dt) {
 void kly_camera_tick(KlyCameraSystem *s, float dt) {
     s->dt = dt;
     KlyEcs *ecs = s->ecs;
+    if (s->restore.len) place_restored(s);
     collect_sorted(s, s->q_vcam, &s->vcams);
     collect_sorted(s, s->q_brain, &s->brains);
     /* drop outputs of cameras that went away */

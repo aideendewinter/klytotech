@@ -36,6 +36,7 @@
 #include "base.h"
 #include "job.h"
 #include "math.h"
+#include "serial.h"
 #include "world.h"
 
 KLY_EXTERN_C_BEGIN
@@ -189,6 +190,16 @@ KlyStreamHint kly_stream_hint_path(KlyStreamer *s, KlyWorld *w, const KlyGlobalP
 /* Every hinted zone has the data its tier needs (applied at a tick). */
 bool kly_stream_hint_ready(const KlyStreamer *s, KlyStreamHint h);
 void kly_stream_hint_release(KlyStreamer *s, KlyStreamHint h);
+/* Hints are simulation input and saves carry them (the runtime's chunk),
+ * ids included, so a handle kept across a load stays valid. A hint whose
+ * owner makes it again after a load (a world shift's) is marked unsaved: a
+ * load leaves it to its owner. */
+void kly_stream_hint_set_saved(KlyStreamer *s, KlyStreamHint h, bool saved);
+/* The saved hints (creation order) and the id counter. */
+void kly_stream_hints_write(const KlyStreamer *s, KlyBinWriter *w);
+/* Replaces the saved hints with those read (unsaved ones stay); false if
+ * malformed, changing nothing. s NULL: only checks the payload. */
+bool kly_stream_hints_read(KlyStreamer *s, KlyBinReader *r);
 
 /* ---- ticking ---- */
 

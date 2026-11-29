@@ -396,6 +396,55 @@ KLY_TEST(stream_hints_deadlines_ready_release) {
     scene_fini(&sc);
 }
 
+/* Saves carry hints with their ids (an unsaved one, a world shift's, stays
+ * with its owner); a malformed payload changes nothing. */
+KLY_TEST(stream_hints_save_and_load_with_their_ids) {
+    Scene sc;
+    scene_world(&sc);
+    make_zone(sc.w, C(0, 0, 0));
+    KlyZoneKey far = make_zone(sc.w, C(50, 0, 0)), other = make_zone(sc.w, C(60, 0, 0));
+    scene_start(&sc, (KlyStreamDesc){ .view_distance_m = 1 });
+    KlyStreamView v = view_at(sc.w, 64, 10, 64);
+    kly_stream_set_view(sc.s, 0, &v);
+    KlyStreamHint h = kly_stream_hint_zone_key(sc.s, far, (KlyHintDesc){ .tier = KLY_TIER_FULL, .deadline_s = 5 });
+    KlyStreamHint owned = kly_stream_hint_zone_key(sc.s, other, (KlyHintDesc){ .tier = KLY_TIER_PREFETCH });
+    kly_stream_hint_set_saved(sc.s, owned, false);
+    settle(sc.s, &sc.f, 0);
+    KLY_EXPECT(kly_stream_zone_state(sc.s, far).instantiated);
+    KlyBinWriter w = { 0 };
+    kly_stream_hints_write(sc.s, &w);
+    /* the running game moves on: the saved hint goes, another comes */
+    kly_stream_hint_release(sc.s, h);
+    KlyStreamHint later = kly_stream_hint_zone_key(sc.s, other, (KlyHintDesc){ .tier = KLY_TIER_FULL });
+    settle(sc.s, &sc.f, 0);
+    KLY_EXPECT(!kly_stream_zone_state(sc.s, far).instantiated);
+    /* a truncated payload: refused, nothing changes */
+    KlyBinReader bad = kly_bin_reader(w.bytes.data, w.bytes.len - 1);
+    KLY_EXPECT(!kly_stream_hints_read(NULL, &bad));
+    bad = kly_bin_reader(w.bytes.data, w.bytes.len - 1);
+    KLY_EXPECT(!kly_stream_hints_read(sc.s, &bad));
+    KLY_EXPECT(kly_stream_hint_ready(sc.s, later));
+    KlyBinReader r = kly_bin_reader(w.bytes.data, w.bytes.len);
+    KLY_EXPECT(kly_stream_hints_read(NULL, &r));
+    r = kly_bin_reader(w.bytes.data, w.bytes.len);
+    KLY_REQUIRE(kly_stream_hints_read(sc.s, &r));
+    settle(sc.s, &sc.f, 0);
+    KLY_EXPECT(kly_stream_zone_state(sc.s, far).instantiated); /* the saved hint, under its id */
+    KLY_EXPECT(kly_stream_hint_ready(sc.s, h));
+    KLY_EXPECT(!kly_stream_hint_ready(sc.s, later));            /* the running game's: gone */
+    KLY_EXPECT(!kly_stream_zone_state(sc.s, other).instantiated);
+    KLY_EXPECT(kly_stream_hint_ready(sc.s, owned)); /* left to its owner */
+    kly_stream_hint_release(sc.s, owned);
+    /* the next id is the one the run that saved would have handed out */
+    KlyStreamHint next = kly_stream_hint_zone_key(sc.s, other, (KlyHintDesc){ .tier = KLY_TIER_PREFETCH });
+    KLY_EXPECT_EQ_U64(next, later);
+    kly_stream_hint_release(sc.s, h);
+    settle(sc.s, &sc.f, 1);
+    KLY_EXPECT(!kly_stream_zone_state(sc.s, far).instantiated);
+    kly_bin_free(&w);
+    scene_fini(&sc);
+}
+
 KLY_TEST(stream_velocity_prediction) {
     Scene sc;
     scene_world(&sc);

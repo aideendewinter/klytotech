@@ -483,6 +483,65 @@ KLY_TEST(runtime_saves_continue_awake_physics_exactly) {
     kly_bin_free(&save);
 }
 
+/* Ticks of the hint test: game code releases its hint at tick 20. */
+static int hint_compare(KlyRuntime *rt, KlyStreamHint h, const uint64_t *expect, int n, const char *what) {
+    int mismatches = 0;
+    KlyStateDigest d = { 0 };
+    for (int i = 0; i < n; ++i) {
+        if (i == 20) kly_stream_hint_release(kly_runtime_streamer(rt), h);
+        kly_runtime_tick(rt);
+        kly_runtime_digest(rt, PS_DIGEST, &d);
+        if (d.hash != expect[i] && mismatches++ == 0) fprintf(stderr, "    %s: tick %d after the save differs\n", what, i);
+    }
+    KLY_EXPECT(!zone_instantiated(rt, RF_FAR_ZONE)); /* released: it went */
+    kly_digest_free(&d);
+    return mismatches;
+}
+
+/* A stream hint game code holds is simulation input: a Full hint keeps the
+ * far zone (no view near it) instantiated. Saves carry hints with their
+ * ids: a load over the running game and fresh runtimes have the zone back
+ * at the load's settle, the kept handle still names the hint, and
+ * releasing it unloads the zone at the same tick as in the run that saved. */
+KLY_TEST(runtime_saves_continue_stream_hints_exactly) {
+    char root[512];
+    KlyRuntime *a = line_rt("hint-save", root, sizeof root, 2);
+    KLY_REQUIRE(a != NULL);
+    KLY_REQUIRE(kly_runtime_new_game(a));
+    KlyStreamHint h = kly_stream_hint_zone_key(kly_runtime_streamer(a), rf_zone(RF_FAR_ZONE), (KlyHintDesc){ .tier = KLY_TIER_FULL });
+    KLY_REQUIRE(h != 0);
+    for (int i = 0; i < 120 && !zone_instantiated(a, RF_FAR_ZONE); ++i) kly_runtime_tick(a);
+    KLY_REQUIRE(zone_instantiated(a, RF_FAR_ZONE));
+    kly_runtime_run_ticks(a, 5);
+    KlyBinWriter save = { 0 };
+    kly_runtime_save_mem(a, &save);
+    enum { N = 60 };
+    uint64_t expect[N];
+    KlyStateDigest d = { 0 };
+    for (int i = 0; i < N; ++i) {
+        if (i == 20) kly_stream_hint_release(kly_runtime_streamer(a), h);
+        kly_runtime_tick(a);
+        kly_runtime_digest(a, PS_DIGEST, &d);
+        expect[i] = d.hash;
+    }
+    kly_digest_free(&d);
+    KLY_REQUIRE(!zone_instantiated(a, RF_FAR_ZONE));
+    KLY_REQUIRE(kly_runtime_load_mem(a, save.bytes.data, save.bytes.len, NULL));
+    KLY_EXPECT(zone_instantiated(a, RF_FAR_ZONE) && kly_stream_hint_ready(kly_runtime_streamer(a), h));
+    KLY_EXPECT_EQ_INT(hint_compare(a, h, expect, N, "over the running game"), 0);
+    kly_runtime_destroy(a);
+    uint32_t workers[] = { KLY_RUNTIME_NO_THREADS, 1, 4 };
+    for (size_t k = 0; k < KLY_ARRAY_COUNT(workers); ++k) {
+        KlyRuntime *b = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = workers[k], .settings_path = "" });
+        KLY_REQUIRE(b != NULL);
+        KLY_REQUIRE(kly_runtime_load_mem(b, save.bytes.data, save.bytes.len, NULL));
+        KLY_EXPECT(zone_instantiated(b, RF_FAR_ZONE) && kly_stream_hint_ready(kly_runtime_streamer(b), h));
+        KLY_EXPECT_EQ_INT(hint_compare(b, h, expect, N, "fresh runtime"), 0);
+        kly_runtime_destroy(b);
+    }
+    kly_bin_free(&save);
+}
+
 /* A module chunk whose reader fails after the save committed. */
 static void fail_write(void *user, KlyBinWriter *w) {
     KLY_UNUSED(user);

@@ -53,6 +53,17 @@ typedef struct Playing {
     bool seen;
 } Playing;
 
+/* A signal a skip fired for the next tick, as a load read it (the
+ * director by GUID: it may come back with a zone the load's settle loads;
+ * name and payload point into the library). */
+typedef struct SavedEvent {
+    uint64_t director;
+    KlyTimelineEvent ev;
+} SavedEvent;
+typedef KlyVec(SavedEvent) SavedEventVec;
+
+#define TIMELINE_SAVE_VERSION 1u
+
 struct KlyTimelineSystem {
     KlyEcs *ecs;
     KlyAnim *anim;
@@ -65,7 +76,12 @@ struct KlyTimelineSystem {
     KlyVec(KlyTimelineAudioCue) cues;
     KlyVec(Playing) playing;         /* audio clips playing (presentation) */
     KlySystemId system;
+    KlySave *save;
+    SavedEventVec restore;           /* a load's pending signals, placed at the next tick or skip */
+    KlyVec(KlyTimelineAudioCue) stops; /* sounds a load stopped: cued at the next tick */
 };
+
+static void take_restored(KlyTimelineSystem *s);
 
 static void tick_system(KlyIter *it) { kly_timeline_tick((KlyTimelineSystem *)it->ctx, it->dt); }
 
@@ -107,6 +123,9 @@ void kly_timeline_destroy(KlyTimelineSystem *s) {
     kly_vec_free(&s->pending);
     kly_vec_free(&s->cues);
     kly_vec_free(&s->playing);
+    if (s->save) kly_save_unregister_chunk(s->save, KLY_SAVE_CHUNK_TIMELINE);
+    kly_vec_free(&s->restore);
+    kly_vec_free(&s->stops);
     kly_free(s);
 }
 
@@ -480,10 +499,13 @@ static void sorted_directors(KlyTimelineSystem *s) {
 void kly_timeline_tick(KlyTimelineSystem *s, float dt) {
     /* deferred: activation adds KlyVisibility without moving directors */
     kly_ecs_defer_begin(s->ecs);
+    take_restored(s);
     kly_vec_clear(&s->events);
     kly_vec_foreach(KlyTimelineEvent, e, &s->pending) kly_vec_push(&s->events, *e);
     kly_vec_clear(&s->pending);
     kly_vec_clear(&s->cues);
+    kly_vec_foreach(KlyTimelineAudioCue, c, &s->stops) kly_vec_push(&s->cues, *c);
+    kly_vec_clear(&s->stops);
     sorted_directors(s);
     kly_vec_foreach(KlyEntity, ep, &s->dirs) {
         KlyEntity e = *ep;
@@ -621,6 +643,7 @@ bool kly_director_skip(KlyTimelineSystem *s, KlyEntity e) {
     KlyDirector *d = kly_get_mut(s->ecs, e, KlyDirector);
     const KlyTimeline *tl = d ? kly_timeline_get(s, d->timeline) : NULL;
     if (!tl) return false;
+    take_restored(s);
     Eval ev = { s, e, d, kly_entity_guid(s->ecs, e), false };
     fire_signals(&ev, tl, d->time, tl->duration, !d->evaluated, true, 0, &s->pending);
     d->evaluated = true;
@@ -640,6 +663,124 @@ bool kly_director_skip(KlyTimelineSystem *s, KlyEntity e) {
         d->released = true;
     }
     return true;
+}
+
+/* ---- saves ----
+ * Director state is in KlyDirector (saved with its entity). Outside it: the
+ * retroactive signals a skip fired for the next tick (kly_director_skip
+ * between ticks) and, for presentation, the sounds playing (a load stops
+ * them; the next tick cues them again at their offsets). */
+
+static void take_restored(KlyTimelineSystem *s) {
+    if (!s->restore.len) return;
+    EventVec later = s->pending;
+    memset(&s->pending, 0, sizeof s->pending);
+    kly_vec_foreach(const SavedEvent, se, &s->restore) {
+        KlyTimelineEvent ev = se->ev;
+        ev.director = kly_entity_by_guid(s->ecs, se->director);
+        if (ev.director) kly_vec_push(&s->pending, ev);
+    }
+    kly_vec_clear(&s->restore);
+    kly_vec_foreach(const KlyTimelineEvent, e, &later) kly_vec_push(&s->pending, *e);
+    kly_vec_free(&later);
+}
+
+/* The library's signal of a timeline (nested ones are timelines of their
+ * own) with this name and time, else NULL. */
+static const KlyTimelineSignal *find_signal(const KlyTimelineSystem *s, uint64_t timeline, KlyStr name, float time) {
+    const KlyTimeline *tl = kly_timeline_get(s, timeline);
+    if (!tl) return NULL;
+    kly_vec_foreach(const KlyTimelineTrack, tr, &tl->tracks) {
+        if (tr->type != KLY_TRACK_SIGNAL) continue;
+        kly_vec_foreach(const KlyTimelineSignal, sg, &tr->signals) if (sg->time == time && sg->name &&
+                                                                        strlen(sg->name) == name.len &&
+                                                                        memcmp(sg->name, name.ptr, name.len) == 0) return sg;
+    }
+    return NULL;
+}
+
+static void timeline_chunk_write(void *user, KlyBinWriter *w) {
+    KlyTimelineSystem *s = user;
+    take_restored(s);
+    uint32_t n = 0;
+    kly_vec_foreach(const KlyTimelineEvent, e, &s->pending) n += kly_entity_guid(s->ecs, e->director) != 0;
+    kly_bin_varu(w, TIMELINE_SAVE_VERSION);
+    kly_bin_varu(w, n);
+    kly_vec_foreach(const KlyTimelineEvent, e, &s->pending) {
+        uint64_t g = kly_entity_guid(s->ecs, e->director);
+        if (!g) continue;
+        kly_bin_u64(w, g);
+        kly_bin_u64(w, e->timeline);
+        kly_bin_str(w, e->name ? e->name : "");
+        kly_bin_f32(w, e->time);
+    }
+}
+
+/* Parses the payload; with s, the signals found in the library go into
+ * out (others are dropped with a warning). */
+static bool timeline_parse(KlyTimelineSystem *s, KlyBinReader *r, SavedEventVec *out, KlyStrBuf *warnings) {
+    if (kly_bin_read_varu(r) != TIMELINE_SAVE_VERSION) return false;
+    uint64_t n = kly_bin_read_varu(r);
+    if (r->failed || n > kly_bin_remaining(r)) return false;
+    for (uint64_t i = 0; i < n && !r->failed; i++) {
+        uint64_t dir = kly_bin_read_u64(r), tl = kly_bin_read_u64(r);
+        KlyStr name = kly_bin_read_str(r);
+        float time = kly_bin_read_f32(r);
+        if (r->failed || !s) continue;
+        const KlyTimelineSignal *sg = find_signal(s, tl, name, time);
+        if (!sg) {
+            if (warnings)
+                kly_sb_appendf(warnings, "timeline %016llx: skipped signal \"%.*s\" is gone; dropped\n", (unsigned long long)tl,
+                               (int)name.len, name.ptr);
+            continue;
+        }
+        kly_vec_push(out, ((SavedEvent){ dir, { KLY_ENTITY_NULL, tl, sg->name, sg->payload, sg->value, sg->time } }));
+    }
+    return !r->failed && r->p == r->end;
+}
+
+static bool timeline_chunk_validate(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
+    KLY_UNUSED(user);
+    bool ok = timeline_parse(NULL, r, NULL, NULL);
+    if (!ok) kly_sb_append_c(warnings, "timeline chunk is corrupt\n");
+    return ok;
+}
+
+/* A load replaces the pending signals and stops the running game's sounds. */
+static void timeline_chunk_clear(void *user) {
+    KlyTimelineSystem *s = user;
+    kly_vec_clear(&s->pending);
+    kly_vec_clear(&s->restore);
+    kly_vec_foreach(const Playing, p, &s->playing) {
+        KlyTimelineAudioCue stop = p->cue;
+        stop.stop = true;
+        kly_vec_push(&s->stops, stop);
+    }
+    kly_vec_clear(&s->playing);
+}
+
+static bool timeline_chunk_read(void *user, KlyBinReader *r, KlyStrBuf *warnings) {
+    KlyTimelineSystem *s = user;
+    SavedEventVec evs = { 0 };
+    if (!timeline_parse(s, r, &evs, warnings)) {
+        kly_sb_append_c(warnings, "timeline chunk is corrupt\n");
+        kly_vec_free(&evs);
+        return false;
+    }
+    timeline_chunk_clear(s);
+    kly_vec_free(&s->restore);
+    s->restore = evs;
+    return true;
+}
+
+bool kly_timeline_attach_save(KlyTimelineSystem *s, KlySave *save) {
+    if (s->save) kly_save_unregister_chunk(s->save, KLY_SAVE_CHUNK_TIMELINE);
+    s->save = save;
+    if (!save) return true;
+    return kly_save_register_chunk(save, &(KlySaveChunkDesc){ .id = KLY_SAVE_CHUNK_TIMELINE, .name = "timelines",
+                                                               .write = timeline_chunk_write, .read = timeline_chunk_read,
+                                                               .clear = timeline_chunk_clear, .user = s,
+                                                               .validate = timeline_chunk_validate });
 }
 
 bool kly_director_bind(KlyEcs *ecs, KlyEntity director, const char *role, uint64_t guid) {
