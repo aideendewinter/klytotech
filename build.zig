@@ -258,8 +258,12 @@ pub fn build(b: *std.Build) void {
             const exe = b.addExecutable(.{ .name = b.fmt("test_{s}", .{suite}), .root_module = mod });
             const install = b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "tests" } } });
             test_bins_step.dependOn(&install.step);
-            const run = b.addRunArtifact(exe);
-            run.step.dependOn(&install.step);
+            // Run the compiler's own output, not the installed copy: the
+            // build runner writes installed copies itself, and a test it
+            // starts meanwhile can inherit that write handle, so starting
+            // the copy fails with ETXTBSY ("FileBusy") on Linux.
+            const run = std.Build.Step.Run.create(b, b.fmt("run test_{s}", .{suite}));
+            run.addFileArg(exe.getEmittedBin());
             if (test_filter) |tf| run.addArg(tf);
             // Suites that compile project shaders at runtime (custom shift
             // composites) get the build's slangc (tests/test_main.c sets KLY_SLANGC).
