@@ -142,14 +142,14 @@ static void capture(Ctx *c, KlyRuntime *rt, const char *name, uint32_t w, uint32
     kly_free(px);
 }
 
-/* The Meadow with the sun behind the camera (it shines from +X +Z): the
- * pond, the portal with the Entrance Hall (another world) through it, the
- * flowers, terrain layers and foliage, the hills further out. */
+/* The Meadow's portal up close and at an angle, so the Entrance Hall (a
+ * room of another world: walls, a window, sunlight on the floor) reads
+ * through it; terrain layers, the path, foliage and the hills around. */
 static void shot_meadow(Ctx *c) {
     KlyRuntime *rt = runtime(c);
     if (!rt) { c->failed++; return; }
     start(rt, "Outdoors", kly_v3(40, 0.2f, 60));
-    look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(40.0f, 2.4f, 59.0f), kly_v3(30.5f, 1.0f, 36.0f), 60.0f);
+    look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(29.2f, 1.7f, 43.8f), kly_v3(33.0f, 1.35f, 39.6f), 70.0f);
     capture(c, rt, "meadow", 1280, 720, 30);
     kly_runtime_destroy(rt);
 }
@@ -232,7 +232,37 @@ static void person(int i, KlyCharacter *c) {
     for (int g = 0; g < 4 && p->garments[g]; ++g) kly_char_add_garment(c, (KlyCharGarmentKind)(p->garments[g] - 1), p->colors[g]);
 }
 
-static KlyEntity character(KlyRuntime *rt, int i, KlyVec3 pos, float yaw, KlyCharPose pose, float t) {
+/* A relaxed stance for the lineup: the creator's idle (breathing, a weight
+ * shift) with the arms lowered from the rest pose's A-shape. Keyed like the
+ * creator's pose clips (character frame, identity rests). */
+#define STAND_CLIP_ID 0x7374616e64ull
+
+static void rot_key(KlyClip *c, const char *bone, float t, KlyVec3 axis, float angle) {
+    char path[96];
+    snprintf(path, sizeof path, "bone:%s.rot", bone);
+    KlyQuat q = kly_quat_axis_angle(kly_v3_norm(axis), angle);
+    float v[4] = { q.x, q.y, q.z, q.w };
+    for (uint32_t i = 0; i < 4; ++i) kly_fcurve_insert(&kly_clip_channel(c, path, i)->curve, kly_keyframe(t, v[i]));
+}
+
+static void stand_clip(KlyClip *out) {
+    kly_clip_init(out, "stand");
+    out->guid = STAND_CLIP_ID;
+    out->flags = KLY_CLIP_LOOP | KLY_CLIP_IDENTITY_REST;
+    out->start = 0;
+    out->end = 4;
+    for (int k = 0; k <= 4; ++k) {
+        float t = (float)k, s = (k % 2) ? 1.0f : 0.0f;
+        rot_key(out, "Spine1", t, kly_v3(1, 0, 0), -0.025f * s);
+        rot_key(out, "Hips", t, kly_v3(0, 0, 1), k == 1 ? 0.02f : k == 3 ? -0.02f : 0.0f);
+        rot_key(out, "LeftArm", t, kly_v3(0, 0, 1), -0.62f - 0.02f * s);
+        rot_key(out, "RightArm", t, kly_v3(0, 0, 1), 0.62f + 0.02f * s);
+        rot_key(out, "Head", t, kly_v3(0, 1, 0), k == 1 ? 0.05f : k == 3 ? -0.05f : 0.0f);
+    }
+    kly_clip_finish(out);
+}
+
+static KlyEntity character(KlyRuntime *rt, int i, KlyVec3 pos, float yaw, uint64_t clip, float t) {
     KlyEntity e = place(rt, "Outdoors", kly_iv3(0, 0, 0), pos, kly_quat_axis_angle(kly_v3(0, 1, 0), yaw));
     KlyEcs *ecs = kly_runtime_ecs(rt);
     KlyCharacter ch;
@@ -240,7 +270,7 @@ static KlyEntity character(KlyRuntime *rt, int i, KlyVec3 pos, float yaw, KlyCha
     kly_char_copy(kly_ensure(ecs, e, KlyCharacter), &ch);
     kly_char_fini(&ch);
     KlyAnimPlayer *pl = kly_ensure(ecs, e, KlyAnimPlayer);
-    pl->clip = kly_char_pose_clip_id(pose);
+    pl->clip = clip;
     pl->speed = 1, pl->playing = true, pl->loop = true, pl->root_bone = -1;
     pl->time = t;
     return e;
@@ -254,6 +284,10 @@ static void pose_clips(KlyRuntime *rt) {
         kly_anim_library_add_clip(lib, &clip);
         kly_clip_free(&clip);
     }
+    KlyClip stand;
+    stand_clip(&stand);
+    kly_anim_library_add_clip(lib, &stand);
+    kly_clip_free(&stand);
 }
 
 /* The lineup in the Meadow. */
@@ -264,10 +298,10 @@ static void shot_characters(Ctx *c) {
     pose_clips(rt);
     for (int i = 0; i < PEOPLE; ++i) {
         float x = 32.0f + ((float)i - (PEOPLE - 1) * 0.5f) * 0.95f;
-        character(rt, i, kly_v3(x, 0.0f, 30.0f), KLY_PI + 0.08f * ((float)i - 3.0f), i == 3 ? KLY_CHAR_POSE_WAVE : KLY_CHAR_POSE_IDLE,
+        character(rt, i, kly_v3(x, 0.0f, 30.0f), KLY_PI + 0.08f * ((float)i - 3.0f), i == 3 ? kly_char_pose_clip_id(KLY_CHAR_POSE_WAVE) : STAND_CLIP_ID,
                   0.13f * (float)i);
     }
-    look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(32.0f, 1.3f, 35.4f), kly_v3(32.0f, 0.95f, 30.0f), 42.0f);
+    look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(32.0f, 1.6f, 35.6f), kly_v3(32.0f, 1.0f, 30.0f), 42.0f);
     capture(c, rt, "characters", 1280, 720, 40);
     kly_runtime_destroy(rt);
 }

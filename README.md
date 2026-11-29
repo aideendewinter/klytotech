@@ -1,6 +1,6 @@
 # Klytotech
 
-![The Meadow of the example project: a pond, a portal showing the Entrance Hall of another world, terrain layers and foliage](docs/images/meadow.png)
+![The Meadow of the example project: a portal showing the Entrance Hall, a room in another world, among terrain, foliage and hills](docs/images/meadow.png)
 
 **An open-world game engine for indie developers.** Klytotech is a 3D engine
 in C17 on Vulkan 1.3, built around **zones in a world** rather than scenes:
