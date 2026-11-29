@@ -178,6 +178,26 @@ pub fn build(b: *std.Build) void {
         b.installArtifact(b.addExecutable(.{ .name = app[0], .root_module = mod }));
     }
 
+    // ---- README screenshots: rendered offscreen into docs/images ----
+    const shots_step = b.step("screenshots", "Render the README screenshots into docs/images (tools/screenshots.sh also recompresses them)");
+    {
+        const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+        mod.addIncludePath(b.path("include"));
+        mod.addIncludePath(b.path("engine")); // the editor's viewport camera
+        mod.addCSourceFiles(.{ .files = &.{"apps/screenshots/main.c"}, .flags = cflags });
+        mod.linkLibrary(editor);
+        mod.linkLibrary(engine);
+        media.use(mod);
+        const exe = b.addExecutable(.{ .name = "klyto-screenshots", .root_module = mod });
+        const run = b.addRunArtifact(exe);
+        run.setCwd(b.path("."));
+        run.addArg(b.option([]const u8, "shots-dir", "Where `zig build screenshots` writes (default: docs/images)") orelse "docs/images");
+        if (b.option([]const u8, "shot", "Only this screenshot (`zig build screenshots`)")) |only| run.addArgs(&.{ "--only", only });
+        if (deps.slangc(b)) |sc| run.addPrefixedFileArg("--slangc=", sc);
+        run.has_side_effects = true;
+        shots_step.dependOn(&run.step);
+    }
+
     // ---- benchmarks: bench/bench_<name>.c ----
     const bench_step = b.step("bench", "Run benchmarks (use -Doptimize=ReleaseFast)");
     inline for (.{"ecs"}) |name| {
