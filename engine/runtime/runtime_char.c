@@ -234,6 +234,11 @@ static KlyCharBase *load_base_ex(KlyRuntime *rt, RtChar *c, bool wait, bool *pen
 static void need_anatomy(KlyRuntime *rt, RtChar *c) {
     if (!c->base || kly_char_base_has_anatomy(c->base) || c->anatomy_tried) return;
     c->anatomy_tried = true;
+    /* loading adds targets to the base every baker reads: the bakes on the
+     * workers finish first and background refinements stop (the next poll
+     * starts them again; they are presentation only) */
+    if (rt->jobs) kly_job_wait(rt->jobs, &c->counter);
+    kly_vec_foreach(RtCharSlot *, sp, &c->slots) if ((*sp)->baker) kly_char_baker_set_jobs((*sp)->baker, rt->jobs);
     KlyStrBuf core = { 0 }, anat = { 0 };
     base_paths(rt, &core, &anat);
     const char *path = kly_sb_cstr(&anat);
