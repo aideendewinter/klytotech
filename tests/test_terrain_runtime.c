@@ -351,13 +351,20 @@ KLY_TEST(terrain_runtime_windowed_display_settings) {
     KLY_REQUIRE(kly_runtime_settle(rt, 0));
     KlySettings *set = kly_runtime_settings(rt);
 
-    /* vsync: FIFO on, another present mode off (lavapipe offers IMMEDIATE) */
+    /* vsync: FIFO on, another present mode off (lavapipe offers IMMEDIATE
+     * through X11; GDI presentation on Windows has FIFO only, and the
+     * setting then keeps FIFO) */
     KLY_REQUIRE(kly_setting_set_bool(set, "display.vsync", true));
     KLY_EXPECT(present_frames(p, rt, 3) >= 2);
     KLY_EXPECT(kly_runtime_render_stats(rt).vsync);
     KLY_REQUIRE(kly_setting_set_bool(set, "display.vsync", false));
     KLY_EXPECT(present_frames(p, rt, 3) >= 2);
-    KLY_EXPECT(!kly_runtime_render_stats(rt).vsync);
+    if (kly_runtime_render_stats(rt).vsync_optional) {
+        KLY_EXPECT(!kly_runtime_render_stats(rt).vsync);
+    } else {
+        fprintf(stderr, "    note: the surface presents with FIFO only; vsync stays on\n");
+        KLY_EXPECT(kly_runtime_render_stats(rt).vsync);
+    }
     KLY_REQUIRE(kly_setting_set_bool(set, "display.vsync", true));
     present_frames(p, rt, 2);
     KLY_EXPECT(kly_runtime_render_stats(rt).vsync);

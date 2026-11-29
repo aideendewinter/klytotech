@@ -120,6 +120,7 @@ struct KlySwapchain {
     uint32_t current;
     uint32_t acquire_slot;
     VkPresentModeKHR present_mode;
+    bool vsync_optional; /* the surface offers MAILBOX or IMMEDIATE */
     bool acquired, submitted;
 };
 
@@ -150,13 +151,12 @@ static bool build(KlySwapchain *sc, uint32_t width, uint32_t height) {
     vkGetPhysicalDeviceSurfacePresentModesKHR(rhi->phys, sc->surface, &np, NULL);
     np = KLY_MIN(np, 16u);
     vkGetPhysicalDeviceSurfacePresentModesKHR(rhi->phys, sc->surface, &np, modes);
-    VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR; /* always available */
-    if (!sc->desc.vsync) {
-        for (uint32_t i = 0; i < np; i++) {
-            if (modes[i] == VK_PRESENT_MODE_MAILBOX_KHR) mode = modes[i];
-            if (modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR && mode != VK_PRESENT_MODE_MAILBOX_KHR) mode = modes[i];
-        }
+    VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR, unsynced = VK_PRESENT_MODE_FIFO_KHR; /* FIFO: always available */
+    for (uint32_t i = 0; i < np; i++) {
+        if (modes[i] == VK_PRESENT_MODE_MAILBOX_KHR) unsynced = modes[i];
+        if (modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR && unsynced != VK_PRESENT_MODE_MAILBOX_KHR) unsynced = modes[i];
     }
+    if (!sc->desc.vsync) mode = unsynced;
     VkExtent2D ext = caps.currentExtent;
     if (ext.width == UINT32_MAX) {
         ext.width = KLY_CLAMP(width, caps.minImageExtent.width, caps.maxImageExtent.width);
@@ -212,6 +212,7 @@ static bool build(KlySwapchain *sc, uint32_t width, uint32_t height) {
     }
     sc->swapchain = fresh;
     sc->present_mode = mode;
+    sc->vsync_optional = unsynced != VK_PRESENT_MODE_FIFO_KHR;
     sc->vk_format = chosen.format;
     sc->format = vk_format_from_vk(chosen.format);
     sc->width = ext.width;
@@ -283,6 +284,8 @@ bool kly_rhi_swapchain_set_vsync(KlyRhi *rhi, KlySwapchain *sc, bool vsync) {
 }
 
 bool kly_rhi_swapchain_vsync(const KlySwapchain *sc) { return sc->present_mode == VK_PRESENT_MODE_FIFO_KHR; }
+
+bool kly_rhi_swapchain_vsync_optional(const KlySwapchain *sc) { return sc->vsync_optional; }
 
 KlyFormat kly_rhi_swapchain_format(const KlySwapchain *sc) { return sc->format; }
 

@@ -2,20 +2,30 @@ name: ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022, macos-14]
+        os: [ubuntu-24.04, windows-2022, macos-15]
         optimize: [Debug, ReleaseFast]
     runs-on: ${{ matrix.os }}
+    # macOS is untested (docs/known-issues.md): its jobs report without
+    # failing the run.
+    continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
     steps:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
+      # Packages come from GitHub archives and release downloads, which
+      # sometimes drop a connection; a retry here keeps that from failing
+      # the build.
+      - name: Fetch dependencies (retried)
+        shell: bash
+        run: for i in 1 2 3; do zig build --fetch && exit 0; sleep 20; done; exit 1
       - name: Install lavapipe (headless Vulkan)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev
@@ -29,6 +39,9 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
+      - name: Fetch dependencies (retried)
+        shell: bash
+        run: for i in 1 2 3; do zig build --fetch && exit 0; sleep 20; done; exit 1
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev
       - name: ASan + UBSan
         run: ZIG=zig tools/sanitize.sh
@@ -50,6 +63,9 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
+      - name: Fetch dependencies (retried)
+        shell: bash
+        run: for i in 1 2 3; do zig build --fetch && exit 0; sleep 20; done; exit 1
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev xvfb x11-utils evilwm
       - name: Windowed tests on Xvfb with a window manager
         env:
@@ -69,6 +85,9 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
+      - name: Fetch dependencies (retried)
+        shell: bash
+        run: for i in 1 2 3; do zig build --fetch && exit 0; sleep 20; done; exit 1
       - name: Vulkan loader and lavapipe
         uses: jakoch/install-vulkan-sdk-action@v1
         with:

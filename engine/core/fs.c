@@ -1,4 +1,5 @@
 #include "kly/fs.h"
+#include "kly/log.h"
 #include "kly/rng.h"
 
 #include <stdio.h>
@@ -8,6 +9,8 @@
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <direct.h>
+#include <fcntl.h>
+#include <io.h>
 #include <windows.h>
 #define kly_mkdir(p) _mkdir(p)
 #else
@@ -16,8 +19,29 @@
 #define kly_mkdir(p) mkdir(p, 0755)
 #endif
 
+/* Opens for reading. On Windows with every sharing mode, delete included,
+ * so a reader on another thread never makes kly_fs_write's replace (a
+ * rename over the file) fail; fopen's handles don't share delete. */
+static FILE *open_read(const char *path) {
+#if defined(_WIN32)
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    int fd = _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY);
+    if (fd < 0) {
+        CloseHandle(h);
+        return NULL;
+    }
+    FILE *f = _fdopen(fd, "rb");
+    if (!f) _close(fd);
+    return f;
+#else
+    return fopen(path, "rb");
+#endif
+}
+
 char *kly_fs_read(const char *path, size_t *out_size) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = open_read(path);
     if (!f) return NULL;
     if (fseek(f, 0, SEEK_END) != 0) {
         fclose(f);
@@ -139,7 +163,17 @@ bool kly_fs_remove_tree(const char *path) {
 
 bool kly_fs_rename(const char *from, const char *to) {
 #if defined(_WIN32)
-    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) != 0;
+    /* Another process (a virus scanner, an indexer, an editor) may hold the
+     * target open without sharing delete for a moment: retry those briefly. */
+    for (uint32_t attempt = 0;; ++attempt) {
+        if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING)) return true;
+        DWORD err = GetLastError();
+        if ((err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION) || attempt == 20) {
+            kly_log_warn("fs: cannot replace %s (Windows error %lu)", to, (unsigned long)err);
+            return false;
+        }
+        Sleep(5 + attempt * 5);
+    }
 #else
     return rename(from, to) == 0;
 #endif

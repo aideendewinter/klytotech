@@ -673,9 +673,12 @@ void kly_rhi_swapchain_destroy(KlyRhi *rhi, KlySwapchain *sc);
 bool kly_rhi_swapchain_resize(KlyRhi *rhi, KlySwapchain *sc, uint32_t width, uint32_t height);
 /* Present mode: vsync = FIFO; otherwise MAILBOX, else IMMEDIATE when the
  * surface has them. Rebuilds the swapchain when it changes (state kept on
- * failure, like a resize). kly_rhi_swapchain_vsync reports the mode in use. */
+ * failure, like a resize). kly_rhi_swapchain_vsync reports the mode in use;
+ * kly_rhi_swapchain_vsync_optional whether the surface has a mode without
+ * vsync at all (some, like GDI presentation on Windows, only have FIFO). */
 bool kly_rhi_swapchain_set_vsync(KlyRhi *rhi, KlySwapchain *sc, bool vsync);
 bool kly_rhi_swapchain_vsync(const KlySwapchain *sc);
+bool kly_rhi_swapchain_vsync_optional(const KlySwapchain *sc);
 KlyFormat kly_rhi_swapchain_format(const KlySwapchain *sc);
 /* The image to render this frame, in access NONE (contents undefined); null
  * when the swapchain is out of date (resize and retry). */
