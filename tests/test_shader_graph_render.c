@@ -1084,6 +1084,245 @@ KLY_TEST(shader_graph_terrain_layers_blend_surfaces) {
     gpu_done(rhi);
 }
 
+/* ---- motion vectors of terrain layers' and foliage's animated offsets ---- */
+
+typedef struct VelHook {
+    KlyTerrainRenderer *tr;
+    KlyTerrain *t;
+    KlyDVec3 eye;
+    const KlyTerrainLayerMaterial *lm;
+    uint32_t lm_count;
+    const KlyFoliageMaterial *fm;
+    uint32_t fm_count;
+    uint32_t velocity_calls;
+} VelHook;
+
+static void vel_hook(void *user, KlyRenderGraph *g, const KlyRenderHookContext *c) {
+    VelHook *h = user;
+    KlyTerrainView tv = { .view = c->view, .proj = c->proj, .camera = h->eye, .layer_materials = h->lm,
+                          .layer_material_count = h->lm_count, .view_constants = c->view_constants,
+                          .foliage_materials = h->fm, .foliage_material_count = h->fm_count };
+    if (c->stage == KLY_RENDER_HOOK_DEPTH) kly_terrain_render_add_depth(g, h->tr, h->t, &tv, c->depth, "terrain depth");
+    if (c->stage == KLY_RENDER_HOOK_VELOCITY) {
+        tv.prev_view_constants = c->prev_view_constants;
+        kly_terrain_render_add_velocity(g, h->tr, h->t, &tv, c->color, c->depth, "terrain velocity");
+        h->velocity_calls++;
+    }
+    if (c->stage == KLY_RENDER_HOOK_OPAQUE && c->view_constants.id) {
+        KlyTerrainLighting l = { c->view_constants, c->lights, c->cluster_counts, c->cluster_indices, c->shadow_tiles,
+                                 c->sun_shadows, c->local_shadows, c->ao };
+        tv.lighting = &l;
+        kly_terrain_render_add(g, h->tr, h->t, &tv, c->color, c->depth, "terrain");
+    }
+}
+
+/* Three frames under TAA with the camera at eye(f) looking along `dir`,
+ * presentation time 0.1 s apart; the last frame's motion vectors (RG16F,
+ * W x H) into vel, or false when the view drew none. */
+static bool render_velocity(KlyRhi *rhi, KlyRenderer *r, VelHook *h, KlyDVec3 eye0, KlyVec3 step, KlyVec3 dir, uint16_t *vel) {
+    KlyViewHistory *hist = kly_view_history_create(r);
+    KlyBuffer buf = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = W * H * 4, .memory = KLY_MEMORY_READBACK, .name = "vel" });
+    bool drawn = false;
+    for (int f = 0; f < 3; f++) {
+        h->eye = kly_dv3(eye0.x + step.x * f, eye0.y + step.y * f, eye0.z + step.z * f);
+        KlyRenderGraph *rg = kly_rg_create(rhi);
+        kly_rhi_frame_begin(rhi);
+        KlyRenderView v = {
+            .view = kly_mat4_look_at(kly_v3(0, 0, 0), dir, kly_v3(0, 1, 0)),
+            .proj = kly_mat4_perspective(50 * KLY_DEG2RAD, (float)W / H, 0.1f, 300.0f),
+            .width = W, .height = H, .clear_color = { 0.4f, 0.55f, 0.75f, 1 }, .sun_direction = { 0, 1, 0 },
+            .sun_color = { 1, 1, 1 }, .ambient = { 0.3f, 0.3f, 0.3f }, .path = KLY_RENDER_PATH_FULL,
+            .camera_position = h->eye, .camera_motion = f ? step : kly_v3(0, 0, 0), .time_s = 0.1f * (float)f,
+            .history = hist, .flags = KLY_VIEW_NO_BLOOM | KLY_VIEW_NO_SHADOWS, .hook = vel_hook, .hook_user = h,
+            .hook_motion = true,
+        };
+        KlyViewOutputs vo = kly_render_add_view(rg, r, &v, "main");
+        if (f == 2 && vo.velocity.id) {
+            drawn = true;
+            CopyTex d = { vo.velocity, kly_rg_import_buffer(rg, "readback", buf, 0, KLY_RHI_ACCESS_HOST_READ, KLY_RHI_ACCESS_HOST_READ) };
+            KlyRgPass p = kly_rg_add_pass(rg, "readback", KLY_QUEUE_GRAPHICS, exec_copy_tex, &d, sizeof d);
+            kly_rg_use_texture(rg, p, vo.velocity, KLY_RHI_ACCESS_TRANSFER_READ);
+            kly_rg_use_buffer(rg, p, d.dst, KLY_RHI_ACCESS_TRANSFER_WRITE);
+        }
+        KlySyncPoint sp = kly_rg_execute(rg);
+        kly_rhi_frame_end(rhi);
+        kly_rhi_sync_wait(rhi, sp);
+        kly_rg_destroy(rg);
+    }
+    if (drawn) memcpy(vel, kly_rhi_buffer_map(rhi, buf), W * H * 4);
+    kly_rhi_buffer_destroy(rhi, buf);
+    kly_view_history_destroy(r, hist);
+    return drawn;
+}
+
+/* NDC xy of a camera-relative point. */
+static KlyVec2 ndc_of(KlyMat4 vp, KlyVec3 p) {
+    KlyVec4 c = kly_mat4_mul_v4(vp, kly_v4(p.x, p.y, p.z, 1));
+    return kly_v2(c.x / c.w, c.y / c.w);
+}
+
+/* A terrain layer whose offset bobs with time and follows the camera
+ * (y = 0.5 sin(time) + 0.05 camera.x) gets motion vectors: at a pixel the
+ * terrain point moved from where last frame's time and camera put it,
+ * matching the projection of the two (and not what this frame's camera
+ * would give); a still layer writes none. Foliage whose material sways it
+ * with time (wind) moves on screen the way it sways. Validation clean. */
+KLY_TEST(shader_graph_terrain_and_foliage_offsets_motion_vectors) {
+    if (!have_slangc()) return;
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    KlyRenderSettings rs = *kly_renderer_settings(r);
+    rs.aa = KLY_AA_TAA;
+    kly_renderer_set_settings(r, &rs);
+    SgEnv e = sg_env();
+    const float grey[4] = { 0.6f, 0.6f, 0.6f, 1 };
+    /* the wave: y = 0.5 sin(time) + 0.05 camera.x */
+    KlyGraph *g = sg_graph_pbr_constant(&e, grey, 0.0f, 0.8f);
+    KlyGraphId out = kly_graph_node_at(g, 0).id;
+    KlyGraphId tm = sg_add(g, "input.time", 0, 300), cam = sg_add(g, "input.camera", 0, 400);
+    KlyGraphId ka = sg_add(g, "const.float", 0, 500), kb = sg_add(g, "const.float", 0, 600);
+    KLY_REQUIRE(sg_setf(&e, g, ka, "value", 0.5f) && sg_setf(&e, g, kb, "value", 0.05f));
+    KlyGraphId sw = sg_add(g, "math.swizzle", 100, 400);
+    KLY_REQUIRE(sg_sets(&e, g, sw, "mask", "x"));
+    KlyGraphId m1 = sg_add(g, "math.multiply", 200, 300), m2 = sg_add(g, "math.multiply", 200, 400);
+    KlyGraphId ad = sg_add(g, "math.add", 300, 300), cb = sg_add(g, "math.combine", 400, 300);
+    KLY_REQUIRE(sg_link(g, tm, "sin", m1, "a") && sg_link(g, ka, "out", m1, "b"));
+    KLY_REQUIRE(sg_link(g, cam, "position", sw, "in") && sg_link(g, sw, "out", m2, "a") && sg_link(g, kb, "out", m2, "b"));
+    KLY_REQUIRE(sg_link(g, m1, "out", ad, "a") && sg_link(g, m2, "out", ad, "b"));
+    KLY_REQUIRE(sg_link(g, ad, "out", cb, "y") && sg_link(g, cb, "xyz", out, "vertex_offset"));
+    Compiled c;
+    KLY_REQUIRE(compile_graph(r, g, 980, &c));
+    KLY_EXPECT(c.out.data.flags & KLY_MATERIAL_SHADER_ANIMATED_OFFSET);
+    KlyBuffer table;
+    {
+        KlyMaterialDesc d = graph_desc(rhi, &c);
+        table = kly_renderer_material_table(r, &d, 1);
+    }
+    /* wind: the shape slides along +X by 2 m per second */
+    KlyGraph *wg = sg_graph_pbr_constant(&e, grey, 0.0f, 0.8f);
+    KlyGraphId wout = kly_graph_node_at(wg, 0).id;
+    KlyGraphId wt = sg_add(wg, "input.time", 0, 300), wk = sg_add(wg, "const.float", 0, 400);
+    KLY_REQUIRE(sg_setf(&e, wg, wk, "value", 2.0f));
+    KlyGraphId wm = sg_add(wg, "math.multiply", 200, 300), wc = sg_add(wg, "math.combine", 300, 300);
+    KLY_REQUIRE(sg_link(wg, wt, "time", wm, "a") && sg_link(wg, wk, "out", wm, "b"));
+    KLY_REQUIRE(sg_link(wg, wm, "out", wc, "x") && sg_link(wg, wc, "xyz", wout, "vertex_offset"));
+    Compiled wcomp;
+    KLY_REQUIRE(compile_graph(r, wg, 981, &wcomp));
+    KlyBuffer wtable;
+    {
+        KlyMaterialDesc d = graph_desc(rhi, &wcomp);
+        wtable = kly_renderer_material_table(r, &d, 1);
+    }
+    KLY_EXPECT(kly_renderer_foliage_velocity_pipeline(r, wcomp.handle).id != 0);
+    KLY_EXPECT(kly_renderer_foliage_velocity_pipeline(r, c.handle).id != 0); /* camera and time: animated too */
+    /* a flat 128 m column at height 0, one layer */
+    KlyTerrainSettings s = kly_terrain_settings_default();
+    s.resolution = 65;
+    s.layer_count = 1;
+    s.layers[0].color = kly_v4(0.6f, 0.6f, 0.6f, 1);
+    s.layers[0].detail = 0;
+    KlyTerrain *t = kly_terrain_create(&(KlyTerrainDesc){ .settings = &s });
+    kly_terrain_tile_create(t, kly_terrain_column(0, 0), 0.0);
+    KlyTerrainRenderer *tr = kly_terrain_renderer_create(rhi, KLY_RENDER_HDR_FORMAT, 0);
+    KLY_REQUIRE(tr != NULL);
+    KlyTerrainLayerMaterial lm = { .layer = 0, .pipeline = kly_renderer_terrain_layer_pipeline(r, c.handle),
+                                   .offset_pipeline = kly_renderer_terrain_offset_pipeline(r, c.handle),
+                                   .animated_offset = true, .materials = kly_rhi_buffer_bindless(rhi, table),
+                                   .sampler = kly_renderer_draw_sampler(r), .textures = KLY_BINDLESS_NONE };
+    KLY_REQUIRE(lm.pipeline.id && lm.offset_pipeline.id);
+    VelHook h = { tr, t, { 0, 0, 0 }, &lm, 1, NULL, 0, 0 };
+    uint16_t *vel = KLY_NEW_ARRAY(uint16_t, W * H * 2);
+    /* from x = 64, 30 m up and 50 m south, looking 50 m north and down; 5 m east per frame */
+    KlyDVec3 eye0 = kly_dv3(64, 30, 110);
+    KlyVec3 step = kly_v3(5, 0, 0), dir = kly_v3(0, -30, -50);
+    KLY_REQUIRE(render_velocity(rhi, r, &h, eye0, step, dir, vel));
+    KLY_EXPECT(h.velocity_calls == 2); /* frames with a history */
+    /* the centre pixel's point: on the plane y = 0.5 sin(0.2) + 0.05 * 74 (this frame's camera x) */
+    KlyMat4 vp = kly_mat4_mul(kly_mat4_perspective(50 * KLY_DEG2RAD, (float)W / H, 0.1f, 300.0f),
+                              kly_mat4_look_at(kly_v3(0, 0, 0), dir, kly_v3(0, 1, 0)));
+    KlyMat4 inv = kly_mat4_inverse(vp);
+    int px = W / 2, py = H / 2;
+    float nx = ((float)px + 0.5f) / W * 2 - 1, ny = ((float)py + 0.5f) / H * 2 - 1;
+    KlyVec4 a4 = kly_mat4_mul_v4(inv, kly_v4(nx, ny, 0.2f, 1)), b4 = kly_mat4_mul_v4(inv, kly_v4(nx, ny, 0.9f, 1));
+    KlyVec3 ra = kly_v3_scale(kly_v3(a4.x, a4.y, a4.z), 1.0f / a4.w), rb = kly_v3_scale(kly_v3(b4.x, b4.y, b4.z), 1.0f / b4.w);
+    double cam1x = eye0.x + 2 * step.x, cam0x = eye0.x + step.x;
+    float y1 = 0.5f * sinf(0.2f) + 0.05f * (float)cam1x, y0 = 0.5f * sinf(0.1f) + 0.05f * (float)cam0x;
+    float plane = y1 - (float)eye0.y; /* camera-relative */
+    float k = (plane - ra.y) / (rb.y - ra.y);
+    KlyVec3 pc1 = kly_v3_add(ra, kly_v3_scale(kly_v3_sub(rb, ra), k)); /* this frame, camera-relative */
+    /* last frame: the same terrain point at last frame's height, relative to last frame's camera */
+    KlyVec3 pc0 = kly_v3(pc1.x + step.x, pc1.y - (y1 - y0), pc1.z);
+    KlyVec2 n1 = ndc_of(vp, pc1), n0 = ndc_of(vp, pc0);
+    KlyVec2 want = kly_v2(n0.x - n1.x, n0.y - n1.y);
+    /* with this frame's camera for last frame's offset the height would move by the bob alone */
+    KlyVec2 nw = ndc_of(vp, kly_v3(pc1.x + step.x, pc1.y - 0.5f * (sinf(0.2f) - sinf(0.1f)), pc1.z));
+    KlyVec2 wrong = kly_v2(nw.x - n1.x, nw.y - n1.y);
+    const uint16_t *m = &vel[(py * W + px) * 2];
+    KlyVec2 got = kly_v2(sg_half(m[0]), sg_half(m[1]));
+    fprintf(stderr, "    terrain wave: motion (%.5f, %.5f), expected (%.5f, %.5f), with this frame's camera (%.5f, %.5f)\n",
+            (double)got.x, (double)got.y, (double)want.x, (double)want.y, (double)wrong.x, (double)wrong.y);
+    KLY_EXPECT(fabsf(got.x - want.x) < 0.1f * fabsf(want.x) + 2e-4f);
+    KLY_EXPECT(fabsf(got.y - want.y) < 0.1f * fabsf(want.y) + 2e-4f);
+    KLY_EXPECT(fabsf(want.y - wrong.y) > 4.0f * (fabsf(got.y - want.y) + 1e-4f)); /* the check tells them apart */
+    /* every terrain pixel of the lower half has a motion vector */
+    uint32_t written = 0, terrain_px = 0;
+    for (int y = H / 2; y < H - 2; y++)
+        for (int x = 2; x < W - 2; x++) {
+            terrain_px++;
+            written += sg_half(vel[(y * W + x) * 2]) < 30000.0f;
+        }
+    KLY_EXPECT_EQ_INT(written, terrain_px);
+    /* a layer whose offset doesn't animate: no motion vectors of its own */
+    lm.animated_offset = false;
+    lm.offset_pipeline = (KlyPipeline){ 0 };
+    KLY_REQUIRE(render_velocity(rhi, r, &h, eye0, step, dir, vel));
+    KLY_EXPECT(sg_half(vel[(py * W + px) * 2]) > 30000.0f);
+    /* wind: posts sway +X; seen from the south, their previous place is to the left */
+    KlyTerrainSettings fs = *kly_terrain_settings(t);
+    fs.foliage_count = 1;
+    fs.foliage[0] = (KlyFoliageType){ .name = "post", .layer = 0, .density = 0, .max_slope_deg = 90, .min_height = -999,
+                                      .max_height = 999, .min_scale = 1, .max_scale = 1, .size = 8, .shape = KLY_FOLIAGE_TREE,
+                                      .color = { 0.95f, 0.85f, 0.05f, 1 } };
+    kly_terrain_set_settings(t, &fs);
+    KlyFoliageInstance inst[3] = { { { 60, 0, 64 }, 0, 1, 0 }, { { 64, 0, 64 }, 0.5f, 1, 0 }, { { 68, 0, 64 }, 1, 1, 0 } };
+    kly_terrain_set_foliage(t, 0, inst, 3);
+    KlyFoliageMaterial fm = { .type = 0, .pipeline = kly_renderer_foliage_pipeline(r, wcomp.handle),
+                              .materials = kly_rhi_buffer_bindless(rhi, wtable), .sampler = kly_renderer_draw_sampler(r),
+                              .textures = KLY_BINDLESS_NONE,
+                              .depth_pipeline = kly_renderer_foliage_depth_pipeline(r, wcomp.handle, false),
+                              .velocity_pipeline = kly_renderer_foliage_velocity_pipeline(r, wcomp.handle) };
+    h.fm = &fm;
+    h.fm_count = 1;
+    h.lm_count = 0;
+    KlyDVec3 side = kly_dv3(64, 6, 90);
+    KLY_REQUIRE(render_velocity(rhi, r, &h, side, kly_v3(0, 0, 0), kly_v3(0, -0.15f, -1), vel));
+    uint32_t swaying = 0, other = 0;
+    for (int i = 0; i < W * H; i++) {
+        float vx = sg_half(vel[i * 2]), vy = sg_half(vel[i * 2 + 1]);
+        if (vx > 30000.0f) continue;
+        if (vx < -0.002f && fabsf(vy) < fabsf(vx)) swaying++;
+        else other++;
+    }
+    fprintf(stderr, "    foliage wind: %u pixels moving left, %u other written\n", swaying, other);
+    KLY_EXPECT(swaying > 20);
+    KLY_EXPECT_EQ_INT(other, 0);
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(rhi), 0);
+    kly_free(vel);
+    kly_terrain_renderer_release(tr, t);
+    kly_terrain_renderer_destroy(tr);
+    kly_terrain_destroy(t);
+    kly_rhi_buffer_destroy(rhi, table);
+    kly_rhi_buffer_destroy(rhi, wtable);
+    compiled_free(rhi, &c);
+    compiled_free(rhi, &wcomp);
+    kly_graph_destroy(g);
+    kly_graph_destroy(wg);
+    sg_env_free(&e);
+    kly_renderer_destroy(r);
+    gpu_done(rhi);
+}
+
 /* ---- HLOD atlases ---- */
 
 /* A one-quad HLOD (1 m, facing up, uv = xz, uv1 = (0.75, 0.5) everywhere,

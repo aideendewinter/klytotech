@@ -140,6 +140,8 @@ static void mat_shader_drop_pipelines(KlyRenderer *r, RenderMatShader *s) {
     kly_rhi_pipeline_destroy(r->rhi, s->foliage_depth[0]);
     kly_rhi_pipeline_destroy(r->rhi, s->foliage_depth[1]);
     s->foliage_depth[0] = s->foliage_depth[1] = (KlyPipeline){ 0 };
+    kly_rhi_pipeline_destroy(r->rhi, s->foliage_velocity);
+    s->foliage_velocity = (KlyPipeline){ 0 };
     kly_rhi_pipeline_destroy(r->rhi, s->bake);
     s->terrain_layer = s->terrain_offset = s->foliage = s->bake = (KlyPipeline){ 0 };
     for (uint32_t k = 0; k < RP_COUNT; k++)
@@ -281,6 +283,21 @@ KlyPipeline kly_renderer_foliage_depth_pipeline(KlyRenderer *r, uint32_t handle,
         if (!p->id) kly_log_error("render: foliage %s pipeline of \"%s\" failed", shadow ? "shadow" : "depth", s->name);
     }
     return *p;
+}
+
+KlyPipeline kly_renderer_foliage_velocity_pipeline(KlyRenderer *r, uint32_t handle) {
+    if (!r || !handle || handle > r->mat_shaders.len) return (KlyPipeline){ 0 };
+    RenderMatShader *s = &r->mat_shaders.data[handle - 1];
+    if (!s->spirv || s->failed || !(s->flags & KLY_MATERIAL_SHADER_ANIMATED_OFFSET)) return (KlyPipeline){ 0 };
+    if (!s->foliage_velocity.id) {
+        char name[96];
+        snprintf(name, sizeof name, "%s:foliage velocity", s->name);
+        s->foliage_velocity = kly_rhi_graphics_pipeline_create(r->rhi, &(KlyGraphicsPipelineDesc){
+            .vs = { s->spirv, s->size, "vs_foliage_velocity" }, .fs = { s->spirv, s->size, "fs_velocity" },
+            .cull = KLY_CULL_NONE, .color_count = 1, .color_formats = { RENDER_VELOCITY_FORMAT }, .name = name });
+        if (!s->foliage_velocity.id) kly_log_error("render: foliage velocity pipeline of \"%s\" failed", s->name);
+    }
+    return s->foliage_velocity;
 }
 
 KlyPipeline kly_renderer_terrain_offset_pipeline(KlyRenderer *r, uint32_t handle) {

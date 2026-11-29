@@ -110,6 +110,8 @@ typedef struct SetupPass {
     KlyRenderer *r;
     RenderGpuView main;
     KlyRgBuffer main_buf;
+    RenderGpuView prev;         /* last frame's inputs of vertex offsets (velocity passes; prev_buf 0 = none) */
+    KlyRgBuffer prev_buf;
     KlyRgBuffer lights, cluster_counts, cluster_indices, tiles;
     KlyRgTexture sun_atlas, local_atlas;
     KlyRgTexture ao;            /* -> effects[0] */
@@ -189,6 +191,10 @@ static void exec_setup(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
         v.shadow[2] = kly_rhi_texture_bindless(rhi, kly_rg_get_texture(ctx, d->local_atlas));
         v.shadow[3] = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->tiles));
         kly_cmd_upload_buffer(cmd, kly_rg_get_buffer(ctx, d->tiles), 0, d->tile_data, sizeof(RenderGpuShadowTile) * d->tile_count);
+    }
+    if (d->prev_buf.id) {
+        v.prev[0] = kly_rhi_buffer_bindless(rhi, kly_rg_get_buffer(ctx, d->prev_buf)) + 1u;
+        kly_cmd_upload_buffer(cmd, kly_rg_get_buffer(ctx, d->prev_buf), 0, &d->prev, sizeof d->prev);
     }
     kly_cmd_upload_buffer(cmd, kly_rg_get_buffer(ctx, d->main_buf), 0, &v, sizeof v);
     /* shadow-tile views: the main view with their own matrices (vertex
@@ -923,8 +929,22 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     }
 
     setup->main_buf = small_buffer(g, "view constants", sizeof(RenderGpuView));
+    /* where motion vectors are drawn: last frame's time, camera, eye and
+     * view for the previous end of animated vertex offsets */
+    bool want_velocity = full && have_prev && (want_taa || (rs->motion_blur && !reduced) || temporal_up);
+    if (want_velocity) {
+        setup->prev = setup->main;
+        RenderGpuView *pv = &setup->prev;
+        pv->time[0] = h->prev_time_s;
+        pv->time[1] = h->prev_time_s;
+        for (int i = 0; i < 3; i++) pv->camera[i] = gv->camera[i] - (&v->camera_motion.x)[i]; /* this frame's wrap */
+        put_mat(pv->view, h->prev_view);
+        memcpy(pv->eye, &h->prev_eye, sizeof h->prev_eye);
+        setup->prev_buf = small_buffer(g, "previous view constants", sizeof(RenderGpuView));
+    }
     KlyRgPass sp = kly_rg_add_pass(g, "setup", KLY_QUEUE_GRAPHICS, exec_setup, setup, sizeof *setup);
     kly_rg_use_buffer(g, sp, setup->main_buf, KLY_RHI_ACCESS_TRANSFER_WRITE);
+    if (setup->prev_buf.id) kly_rg_use_buffer(g, sp, setup->prev_buf, KLY_RHI_ACCESS_TRANSFER_WRITE);
     if (setup->lights.id) kly_rg_use_buffer(g, sp, setup->lights, KLY_RHI_ACCESS_TRANSFER_WRITE);
     if (setup->tiles.id) kly_rg_use_buffer(g, sp, setup->tiles, KLY_RHI_ACCESS_TRANSFER_WRITE);
     for (uint32_t i = 0; i < setup->extra_count; i++) kly_rg_use_buffer(g, sp, setup->extra_bufs[i], KLY_RHI_ACCESS_TRANSFER_WRITE);
@@ -999,7 +1019,9 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
                 moving[nm++].animated_only = true;
             }
         }
-        if (nm) {
+        /* the hook's geometry (terrain) draws its own animated offsets' */
+        bool hook_motion = v->hook && v->hook_motion;
+        if (nm || hook_motion) {
             out.velocity = kly_rg_texture(g, "velocity", &(KlyRgTextureDesc){ .format = RENDER_VELOCITY_FORMAT, .width = w,
                                                                               .height = hh });
             MeshDesc vd = { .kind = RP_VELOCITY, .which = MP_OPAQUE, .view_buf = view_buf, .frame = frame, .depth = out.depth };
@@ -1007,7 +1029,19 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
             float none[4] = { RENDER_VELOCITY_NONE, RENDER_VELOCITY_NONE, 0, 0 };
             kly_rg_color(g, vp_pass, 0, out.velocity, KLY_LOAD_CLEAR, none);
             kly_rg_use_texture(g, vp_pass, out.depth, KLY_RHI_ACCESS_SHADER_READ);
+            if (setup->prev_buf.id) kly_rg_use_buffer(g, vp_pass, setup->prev_buf, KLY_RHI_ACCESS_SHADER_READ);
             use_material_textures(g, vp_pass, v);
+            if (hook_motion) {
+                hook.stage = KLY_RENDER_HOOK_VELOCITY;
+                hook.color = out.velocity;
+                hook.depth = out.depth;
+                hook.view_constants = view_buf;
+                hook.prev_view_constants = setup->prev_buf;
+                call_hook(v, g, &hook);
+                hook.view_constants = (KlyRgBuffer){ 0 };
+                hook.prev_view_constants = (KlyRgBuffer){ 0 };
+                hook.color = (KlyRgTexture){ 0 };
+            }
         }
         kly_free(moving);
     }
@@ -1171,6 +1205,8 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
         h->prev_vp_unjit = vp_unjit;
         h->prev_jitter_ndc = jit;
         h->prev_time_s = v->time_s;
+        h->prev_view = v->view;
+        h->prev_eye = eye;
         h->valid = true;
         h->frames++;
         h->sequence++;

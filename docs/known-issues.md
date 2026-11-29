@@ -10,10 +10,6 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   and reprojects portal and world-shift composites with the main view's
   depth and motion; in the test scenes it resolves about as much detail as
   the spatial path, not more.
-- The animated part of terrain layers' and foliage materials' vertex
-  offsets has no motion vectors (the terrain draws no velocity pass):
-  under temporal AA and motion blur those vertices move with the camera's
-  motion only, so fast waves or wind can smear.
 
 **Animation** (`engine/anim/`, `include/kly/anim*.h`, `engine/editor/ed_anim_*.c`)
 - Blender: the add-on's bpy side and the headless `.blend` export are

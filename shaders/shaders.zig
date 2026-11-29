@@ -38,6 +38,7 @@ pub const entries = [_]Entry{
     .{ .file = "material_default", .entry = "fs_terrain_surface", .stage = .fragment },
     .{ .file = "material_default", .entry = "cs_terrain_offset", .stage = .compute },
     .{ .file = "material_default", .entry = "vs_foliage", .stage = .vertex },
+    .{ .file = "material_default", .entry = "vs_foliage_velocity", .stage = .vertex },
     .{ .file = "material_default", .entry = "vs_bake", .stage = .vertex },
     .{ .file = "material_default", .entry = "fs_bake", .stage = .fragment },
     .{ .file = "clusters", .entry = "cs_clusters", .stage = .compute },
@@ -80,5 +81,7 @@ pub const entries = [_]Entry{
     .{ .file = "terrain", .entry = "fs_terrain_lit", .stage = .fragment },
     .{ .file = "terrain", .entry = "fs_terrain_lit_blend", .stage = .fragment },
     .{ .file = "terrain", .entry = "fs_terrain_depth", .stage = .fragment },
+    .{ .file = "terrain", .entry = "vs_terrain_velocity", .stage = .vertex },
+    .{ .file = "terrain", .entry = "fs_terrain_velocity", .stage = .fragment },
     .{ .file = "terrain", .entry = "fs_foliage_lit", .stage = .fragment },
 };

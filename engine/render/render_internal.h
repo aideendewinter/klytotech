@@ -91,6 +91,10 @@ typedef struct RenderGpuView {
     float shadow_offset[4]; /* xyz: this view's camera in the shared cascades' space */
     float time[4];          /* presentation seconds, the previous frame's (= now without history), frame (as float), temporal AA (1/0) */
     float camera[4];        /* the camera's absolute position, wrapped every RENDER_WORLD_WRAP m */
+    /* the previous frame's constants (bindless index + 1, 0 = none): its
+     * time, camera (this frame's wrap), eye and view, what velocity passes
+     * evaluate last frame's vertex offsets with */
+    uint32_t prev[4];
 } RenderGpuView;
 #define RENDER_WORLD_WRAP 4096.0
 _Static_assert(offsetof(RenderGpuView, ground) == 208, "view layout is shared with shaders");
@@ -101,7 +105,8 @@ _Static_assert(offsetof(RenderGpuView, eye) == 912, "view layout is shared with 
 _Static_assert(offsetof(RenderGpuView, effects) == 1008, "view layout is shared with shaders");
 _Static_assert(offsetof(RenderGpuView, shadow_offset) == 1104, "view layout is shared with shaders");
 _Static_assert(offsetof(RenderGpuView, time) == 1120, "view layout is shared with shaders");
-_Static_assert(sizeof(RenderGpuView) == 1152, "view layout is shared with shaders");
+_Static_assert(offsetof(RenderGpuView, prev) == 1152, "view layout is shared with shaders");
+_Static_assert(sizeof(RenderGpuView) == 1168, "view layout is shared with shaders");
 enum { VIEW_FX_AO = 1, VIEW_FX_FOG = 2, VIEW_FX_SHARED_CASCADES = 4, VIEW_FX_AUTO_EXPOSURE = 8 };
 
 typedef struct RenderGpuLight {
@@ -260,6 +265,7 @@ typedef struct RenderMatShader {
     KlyPipeline terrain_offset; /* kly_renderer_terrain_offset_pipeline */
     KlyPipeline foliage;        /* kly_renderer_foliage_pipeline */
     KlyPipeline foliage_depth[2]; /* kly_renderer_foliage_depth_pipeline: depth, shadow */
+    KlyPipeline foliage_velocity; /* kly_renderer_foliage_velocity_pipeline */
     KlyPipeline bake;           /* kly_hlod_atlas_bake_gpu */
 } RenderMatShader;
 
@@ -432,6 +438,8 @@ struct KlyViewHistory {
     KlyMat4 prev_vp_jit, prev_vp_unjit;
     KlyVec2 prev_jitter_ndc;
     float prev_time_s; /* presentation time of the previous frame (animated vertex offsets) */
+    KlyMat4 prev_view; /* its view matrix and eye (camera-relative): last frame's offsets */
+    KlyVec3 prev_eye;
     KlyTexture taa[2];
     uint32_t taa_cur;
     bool taa_valid;
