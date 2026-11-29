@@ -198,8 +198,12 @@ void parts_mouth(const CharPose *ps, CharPartVec *out) {
 
 void parts_glasses(const CharPose *ps, int style, CharPartVec *out) {
     float S = ps->scale;
-    CharPart *fr = new_part(out, MAT_GLASSES_FRAME, PART_RIGID);
-    CharPart *ln = new_part(out, MAT_GLASSES_LENS, PART_RIGID);
+    /* both parts first: the second push may move the vector (a pointer
+     * to the first taken before it would write into the old storage) */
+    uint32_t first = out->len;
+    new_part(out, MAT_GLASSES_FRAME, PART_RIGID);
+    new_part(out, MAT_GLASSES_LENS, PART_RIGID);
+    CharPart *fr = &out->data[first], *ln = &out->data[first + 1];
     float zf = fmaxf(ps->land[L_NOSE_BRIDGE].z, ps->joint[J_EYE_L].z + ps->eye_radius) + 0.009f * S;
     enum { N = 28 };
     KlyVec3 inner[2], outer[2];
