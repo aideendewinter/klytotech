@@ -117,3 +117,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: tools/lint-determinism.sh
+
+  # Every package in build.zig.zon (lazy ones and their own dependencies
+  # included) must unpack for a normal user on every host: no symlinks
+  # (Windows needs admin rights or Developer Mode for them; the hosted
+  # Windows runners are admin, so the test jobs would not notice), no
+  # Windows-reserved names or characters, no paths differing only by case.
+  dependencies:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: tools/check-deps.sh
