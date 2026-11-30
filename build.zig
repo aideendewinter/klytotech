@@ -4,6 +4,7 @@
 //!   zig build test                     build and run every test suite
 //!   zig build test -Dfilter=ecs        suites whose name contains "ecs"
 //!   zig build test -Dtest-filter=map   test cases whose name contains "map"
+//!   zig build test -Dsuites=ecs,world  exactly these suites (tools/test.sh --changed)
 //!   zig build -Doptimize=ReleaseFast   optimised build
 //!   zig build charbase                 generate the character base files
 //!
@@ -88,9 +89,15 @@ pub fn build(b: *std.Build) void {
     const werror = b.option(bool, "werror", "Treat warnings as errors (default: true)") orelse true;
     const filter = b.option([]const u8, "filter", "Only run test suites whose name contains this");
     const test_filter = b.option([]const u8, "test-filter", "Only run test cases whose name contains this");
+    const suites = b.option([]const u8, "suites", "Only these test suites (comma-separated names)");
     // Jolt at -O0 makes even small test scenes slow; it is third-party code
     // built with fixed determinism flags, so default it to ReleaseFast.
     const jolt_optimize = b.option(std.builtin.OptimizeMode, "jolt-optimize", "Optimisation mode for Jolt (default: fast)") orelse .fast;
+    // The other third-party libraries (SDL3, cgltf/stb/miniaudio, volk,
+    // meshoptimizer, Dear ImGui; the text stack is always optimised) aren't
+    // what we debug either: optimised they make Debug tests faster, and one
+    // build of them serves every -Doptimize mode and tools/sanitize.sh.
+    const deps_optimize = b.option(std.builtin.OptimizeMode, "deps-optimize", "Optimisation mode for SDL3, media, Vulkan loader, meshoptimizer and ImGui (default: fast)") orelse .fast;
 
     var flags: std.ArrayList([]const u8) = .empty;
     flags.appendSlice(b.allocator, &c_flags_common) catch @panic("OOM");
@@ -98,7 +105,7 @@ pub fn build(b: *std.Build) void {
     const cflags = flags.items;
 
     // ---- SDL3 and media libraries (third_party/deps.zig) ----
-    const media = media_build.add(b, target, optimize);
+    const media = media_build.add(b, target, deps_optimize);
     // Installs the prebuilt archives; tools/sanitize.sh links them into its
     // system-compiler builds.
     const tp_step = b.step("third-party", "Install SDL3 and media static libraries");
@@ -109,7 +116,7 @@ pub fn build(b: *std.Build) void {
     const engine_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
     engine_mod.addIncludePath(b.path("include"));
     engine_mod.addIncludePath(b.path("engine"));
-    var third_party = deps.ThirdParty.init(b, target, optimize);
+    var third_party = deps.ThirdParty.init(b, target, deps_optimize);
     inline for (modules) |m| {
         engine_mod.addCSourceFiles(.{ .files = &m.files, .flags = cflags });
         if (@hasDecl(m, "cxx_files")) engine_mod.addCSourceFiles(.{ .files = &m.cxx_files, .flags = &deps.cxx_flags });
@@ -222,7 +229,7 @@ pub fn build(b: *std.Build) void {
 
     // ---- generated character base: files written at build time, never committed ----
     const charbase_step = b.step("charbase", "Generate the character base files into <prefix>/share/klytotech/character");
-    {
+    const charbase_dir = blk: {
         const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
         mod.addIncludePath(b.path("include"));
         mod.addCSourceFiles(.{ .files = &.{"apps/charbase/main.c"}, .flags = cflags });
@@ -234,7 +241,8 @@ pub fn build(b: *std.Build) void {
         const dir = run.addOutputDirectoryArg("character");
         const inst = b.addInstallDirectory(.{ .source_dir = dir, .install_dir = .prefix, .install_subdir = "share/klytotech/character" });
         charbase_step.dependOn(&inst.step);
-    }
+        break :blk dir;
+    };
 
     // ---- tests: tests/test_<suite>.c, one executable per suite ----
     const test_step = b.step("test", "Run all test suites");
@@ -243,6 +251,7 @@ pub fn build(b: *std.Build) void {
         const is_editor = @hasDecl(m, "extensions");
         for (m.tests) |suite| {
             if (filter) |f| if (std.mem.indexOf(u8, suite, f) == null) continue;
+            if (suites) |list| if (!listed(list, suite)) continue;
             const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
             mod.addIncludePath(b.path("include"));
             mod.addIncludePath(b.path("engine"));
@@ -258,26 +267,75 @@ pub fn build(b: *std.Build) void {
             const exe = b.addExecutable(.{ .name = b.fmt("test_{s}", .{suite}), .root_module = mod });
             const install = b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "tests" } } });
             test_bins_step.dependOn(&install.step);
-            // Run the compiler's own output, not the installed copy: the
-            // build runner writes installed copies itself, and a test it
-            // starts meanwhile can inherit that write handle, so starting
-            // the copy fails with ETXTBSY ("FileBusy") on Linux.
-            const run = std.Build.Step.Run.create(b, b.fmt("run test_{s}", .{suite}));
-            run.addFileArg(exe.getEmittedBin());
-            if (test_filter) |tf| run.addArg(tf);
-            // Suites that compile project shaders at runtime (custom shift
-            // composites) get the build's slangc (tests/test_main.c sets KLY_SLANGC).
-            if (deps.slangc(b)) |sc| run.addPrefixedFileArg("--slangc=", sc);
-            // Suites that build game modules (and the story module) find
-            // zig through $ZIG: default it to the zig running this build so
-            // they run rather than skip under a plain `zig build test`.
-            if (b.graph.environ_map.get("ZIG") == null) run.setEnvironmentVariable("ZIG", b.graph.zig_exe);
-            // Editor suites load the example extension from <prefix>/extensions.
-            if (is_editor) for (ext_installs.items) |s| {
-                run.step.dependOn(s);
-                test_bins_step.dependOn(s);
-            };
-            test_step.dependOn(&run.step);
+            // The longest suites run as several processes at once, each
+            // with a share of the cases (tests/test_main.c --shard).
+            const shards = shardCount(suite);
+            for (0..shards) |k| {
+                // Run the compiler's own output, not the installed copy: the
+                // build runner writes installed copies itself, and a test it
+                // starts meanwhile can inherit that write handle, so starting
+                // the copy fails with ETXTBSY ("FileBusy") on Linux.
+                const run = if (shards > 1)
+                    std.Build.Step.Run.create(b, b.fmt("run test_{s} {d}/{d}", .{ suite, k + 1, shards }))
+                else
+                    std.Build.Step.Run.create(b, b.fmt("run test_{s}", .{suite}));
+                run.addFileArg(exe.getEmittedBin());
+                // Output captured rather than inherited: a Run step inheriting
+                // stdio holds a global lock, so the suites would run one at a
+                // time whatever -j says. Zig prints a suite's captured output
+                // under its step name (as "failed command" even when it
+                // passed); with KLY_TEST_REPORT set they write it to
+                // <dir>/<suite>.log instead and tools/test-times.sh shows the
+                // logs of the suites that failed. Side effects: always run,
+                // never answered from the cache.
+                run.expectExitCode(0);
+                run.has_side_effects = true;
+                run.addArg("--log-to-report");
+                if (shards > 1) run.addArg(b.fmt("--shard={d}/{d}", .{ k, shards }));
+                if (test_filter) |tf| run.addArg(tf);
+                // Suites that compile project shaders at runtime (custom shift
+                // composites) get the build's slangc (tests/test_main.c sets KLY_SLANGC).
+                if (deps.slangc(b)) |sc| run.addPrefixedFileArg("--slangc=", sc);
+                // Suites that read the generated character base get the charbase
+                // step's output, made once per build instead of in each suite
+                // (tests/char_base.h).
+                if (listed(char_base_suites, suite)) run.addPrefixedDirectoryArg("--char-base=", charbase_dir);
+                // Suites that build game modules (and the story module) find
+                // zig through $ZIG: default it to the zig running this build so
+                // they run rather than skip under a plain `zig build test`.
+                if (b.graph.environ_map.get("ZIG") == null) run.setEnvironmentVariable("ZIG", b.graph.zig_exe);
+                // Editor suites load the example extension from <prefix>/extensions.
+                if (is_editor) for (ext_installs.items) |s| {
+                    run.step.dependOn(s);
+                    test_bins_step.dependOn(s);
+                };
+                test_step.dependOn(&run.step);
+            }
         }
     }
+}
+
+/// Suites run as several processes, each with a share of the cases (the
+/// slow ones dealt out separately), so a long suite doesn't keep the run
+/// going on one core after everything else has finished.
+const test_shards = .{
+    .{ "character", 3 },
+    .{ "runtime_example", 2 },
+    .{ "editor_anim", 2 },
+    .{ "character_anim", 2 },
+};
+
+fn shardCount(suite: []const u8) usize {
+    inline for (test_shards) |t| if (std.mem.eql(u8, t[0], suite)) return t[1];
+    return 1;
+}
+
+/// Test suites that read the build's generated character base (tests/char_base.h).
+const char_base_suites = "character_anim,character_render,editor_char,runtime_char,runtime_example,runtime_physics,story";
+
+/// Whether `name` is one of the comma-separated names in `list`.
+fn listed(list: []const u8, name: []const u8) bool {
+    var it = std.mem.tokenizeScalar(u8, list, ',');
+    while (it.next()) |item| if (std.mem.eql(u8, std.mem.trim(u8, item, " "), name)) return true;
+    return false;
 }

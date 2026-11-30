@@ -578,7 +578,7 @@ static uint32_t refine_in_background(KlyCharBaker *bk) {
  * through a sequence of edits (live shapes, a limb difference, layered
  * garments, several hair styles); so do interactive bakes once refined
  * (in the background, also after a refinement dropped by the next edit). */
-KLY_TEST(character_bake_same_on_any_worker_count) {
+KLY_TEST_SLOW(character_bake_same_on_any_worker_count) {
     const KlyCharBase *base = shared_base();
     KlyJobSystem *one = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 1, .name = "char-bake-1" });
     KlyJobSystem *four = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 4, .name = "char-bake-4" });
@@ -655,7 +655,7 @@ KLY_TEST(character_bake_same_on_any_worker_count) {
  * interactive ones with long hair (the strand rig deltas kept) once
  * refined, and before that the same as a baker that baked the edit's
  * predecessor in full; on the calling thread and on four workers. */
-KLY_TEST(character_face_live_shapes_kept_across_edits) {
+KLY_TEST_SLOW(character_face_live_shapes_kept_across_edits) {
     const KlyCharBase *base = shared_base();
     KlyJobSystem *four = kly_jobs_create(&(KlyJobSystemDesc){ .worker_count = 4, .name = "char-face-4" });
     KlyCharBakeOptions o = bake_opts(false), oi = o;
@@ -1135,7 +1135,7 @@ KLY_TEST(character_base_files_round_trip_and_reject_corruption) {
 }
 
 /* Same seed and version, same bytes; the seed only matters with variation. */
-KLY_TEST(character_base_generation_is_deterministic) {
+KLY_TEST_SLOW(character_base_generation_is_deterministic) {
     KlyCharBase *a = kly_char_base_generate(&(KlyCharBaseDesc){ .seed = 7, .variation = 0.8f });
     KlyCharBase *b = kly_char_base_generate(&(KlyCharBaseDesc){ .seed = 7, .variation = 0.8f });
     KlyCharBase *c = kly_char_base_generate(&(KlyCharBaseDesc){ .seed = 8, .variation = 0.8f });
@@ -1256,7 +1256,7 @@ static bool inside_skin(const KlyCharBake *r, const int32_t *mats, int nm, KlyVe
     return (hits & 1) != 0;
 }
 
-KLY_TEST(character_clothing_fits_every_body) {
+KLY_TEST_SLOW(character_clothing_fits_every_body) {
     KlyCharBaker *bk = kly_char_baker_create(shared_base());
     KlyCharBakeOptions o = bake_opts(false);
     KlyRng rng = kly_rng_seed(42, 1);
@@ -1972,7 +1972,7 @@ static float shape_lid_overlap(const ShapeSum *s, float *closest) {
  * shift instead of jumping as a vertex crosses from one column of x to
  * the next (lip_overlap measures the same way: with the column guard 59
  * pairs crossed between their nodes, by up to 1.1 mm). */
-KLY_TEST(character_expressions_pairs_between_nodes) {
+KLY_TEST_SLOW(character_expressions_pairs_between_nodes) {
     const CharBase *b = (const CharBase *)shared_base();
     uint16_t *fl = vertex_flags(b);
     ShapeSum s;
@@ -3093,7 +3093,7 @@ KLY_TEST(character_interactive_bakes_carry_the_crease_push) {
 
 /* ---- performance ---- */
 
-KLY_TEST(character_bake_timings) {
+KLY_TEST_SLOW(character_bake_timings) {
     const KlyCharBase *base = shared_base();
     KlyCharBaker *bk = kly_char_baker_create(base);
     KlyCharBakeOptions o = bake_opts(true);

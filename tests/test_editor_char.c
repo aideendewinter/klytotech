@@ -3,6 +3,7 @@
  * randomize, presets saved as .kchar assets, and the baked preview.
  * Screenshots (KLY_EDITOR_SCREENSHOTS) of the panel. */
 #include "test_editor_util.h"
+#include "char_base.h"
 #include "editor/ed_internal.h"
 #include "kly/anim.h"
 #include "kly/assets.h"
@@ -23,18 +24,10 @@ const KlyCharBake *ed_char_view_bake(const KlyEditor *ed, KlyEntity e, bool *pen
 /* its hair simulation's steps so far and the re-bakes assigned to its mesh in place */
 uint64_t ed_char_view_stats(const KlyEditor *ed, KlyEntity e, uint32_t *in_place);
 
-/* One generated base for the process, installed as the project's cooked base. */
+/* One generated base for the process (tests/char_base.h), installed as the
+ * project's cooked base. */
 static void shared_base(void) {
-    kly_test_allow_leaks();
-    if (g_base_dir[0]) return;
-    snprintf(g_base_dir, sizeof g_base_dir, "%s/ed_char_base", kly_test_tmpdir());
-    kly_fs_mkdirs(g_base_dir);
-    char core[600], anat[600];
-    snprintf(core, sizeof core, "%s/humanoid.kcbase", g_base_dir);
-    snprintf(anat, sizeof anat, "%s/humanoid_anatomy.kcbase", g_base_dir);
-    KlyCharBase *b = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
-    KLY_CHECK(b && kly_char_base_write(b, core, anat));
-    kly_char_base_free(b);
+    if (!g_base_dir[0]) snprintf(g_base_dir, sizeof g_base_dir, "%s", test_char_base_dir());
 }
 
 /* The shared base as the project's cooked base files (what a shipped game reads). */

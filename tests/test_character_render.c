@@ -5,6 +5,7 @@
  *
  * Set KLY_TEST_SHOTS=<dir> to write the images there (PNG). */
 #include "kly_test.h"
+#include "char_base.h"
 #include "character_gallery.h"
 #include "kly/character.h"
 #include "kly/mem.h"
@@ -78,7 +79,7 @@ KLY_TEST(character_render_lineup) {
         return;
     }
     kly_test_allow_leaks();
-    KlyCharBase *base = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
+    const KlyCharBase *base = test_char_base();
     KLY_REQUIRE(base != NULL);
     KlyRenderer *r = kly_renderer_create(rhi, NULL);
     KLY_REQUIRE(r != NULL);
@@ -188,7 +189,6 @@ KLY_TEST(character_render_lineup) {
         kly_free(sc.subs[i]);
     }
     kly_vec_free(&sc.mats);
-    kly_char_base_free(base);
 }
 
 /* Expression shapes on one face (morphs applied on the CPU, positions and
@@ -201,7 +201,7 @@ KLY_TEST(character_render_expressions) {
         return;
     }
     kly_test_allow_leaks();
-    KlyCharBase *base = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
+    const KlyCharBase *base = test_char_base();
     KlyRenderer *r = kly_renderer_create(rhi, NULL);
     KLY_REQUIRE(base && r);
     KlyCharacter c;
@@ -323,5 +323,4 @@ KLY_TEST(character_render_expressions) {
     kly_free(w);
     kly_char_baker_destroy(bk);
     kly_char_fini(&c);
-    kly_char_base_free(base);
 }
