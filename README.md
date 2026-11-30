@@ -119,11 +119,14 @@ regenerates them.
 
 ## Building
 
-Requires [Zig 0.17.1](https://ziglang.org/download/), used as the build system
-and C/C++ toolchain, and a Vulkan 1.3 driver to render. Third-party libraries
-are fetched by the build.
+Requires Git, [Zig 0.17.1](https://ziglang.org/download/), used as the build
+system and C/C++ toolchain, and a Vulkan 1.3 driver to render. Third-party
+libraries are fetched by the build; no system compiler, Vulkan SDK or admin
+rights are needed. [docs/getting-started.md](docs/getting-started.md) has
+step-by-step instructions for Linux and Windows.
 
 ```sh
+git clone https://github.com/aideendewinter/klytotech && cd klytotech
 zig build                          # engine, klyto-player, klyto-editor
 zig build test                     # every test suite
 zig build test -Dfilter=ecs        # suites whose name contains "ecs"
@@ -132,19 +135,21 @@ zig build bench -Doptimize=ReleaseFast
 zig build screenshots              # the README's images, into docs/images
 ```
 
-Developer scripts:
+Developer scripts (bash, for Linux and WSL; `zig build` itself needs
+none of them):
 
 ```sh
-tools/test.sh                  # zig build test with the cache on the Linux filesystem
-tools/sanitize.sh [suite]      # tests under AddressSanitizer + UBSan (system cc)
+tools/test.sh                  # zig build test with the cache in ~/.cache (see below)
+tools/sanitize.sh [suite]      # tests under AddressSanitizer + UBSan (Linux, system cc)
 tools/check-symbols.sh         # duplicate symbols, public header list
 tools/lint-determinism.sh      # no wall-clock reads or unseeded randomness in engine code
-tools/test-windows.sh          # WSL: cross-compile tests for Windows, run them natively
+tools/check-deps.sh            # dependencies unpack everywhere: no symlinks, reserved names, case clashes
+tools/test-windows.sh          # WSL only: cross-compile tests for Windows, run them natively
 tools/screenshots.sh           # zig build screenshots, then recompress the PNGs
 ```
 
-On WSL with the repository on a Windows drive (`/mnt/c`, `/mnt/b`, ...), keep
-Zig's cache on the Linux filesystem, because directory renames fail on
+WSL only: with the repository on a Windows drive (`/mnt/c`, `/mnt/b`, ...),
+keep Zig's cache on the Linux filesystem, because directory renames fail on
 Windows mounts (`tools/test.sh` does this for you):
 
 ```sh
@@ -155,8 +160,10 @@ The tools also keep that cache (shared by every checkout) and the sanitizer's
 per-checkout object caches from filling the disk; see "Build caches" in
 `docs/conventions.md`.
 
-Platforms: Windows and Linux first-class, macOS through MoltenVK. Tests run
-headless on Mesa's lavapipe and skip GPU cases when no device is present.
+Platforms: Windows and Linux (x86_64) first-class; macOS is untested and
+needs a `slangc` on `PATH` (see [getting started](docs/getting-started.md)).
+Tests run headless on Mesa's lavapipe and skip GPU cases when no device is
+present.
 
 ## Layout
 
