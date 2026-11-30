@@ -24,6 +24,15 @@
 #include <math.h>
 #include <stdlib.h>
 
+/* A foliage type drawn from a model (KlyFoliageType.mesh): the texture
+ * references its slots hold. */
+typedef struct RtFoliageMesh {
+    const KlyTerrain *terrain;
+    uint32_t type;
+    uint64_t key;
+    uint64_t tex_keys[KLY_FOLIAGE_MESH_SLOTS];
+} RtFoliageMesh;
+
 /* A terrain layer's shader-graph material, resolved for drawing. */
 typedef struct RtTerrainMat {
     const KlyTerrain *terrain;
@@ -47,6 +56,7 @@ struct RtRender {
     KlyRenderSharedShadows main_shadows; /* the main view's cascades, this frame */
     KlyVec(KlyViewZone) scene_zones; /* reused per view: kly_render_add_view copies the list */
     KlyVec(RtTerrainMat) terrain_mats;
+    KlyVec(RtFoliageMesh) foliage_meshes;
     uint32_t live_zones;
     bool attached; /* a window was attached once: the renderer's format stays */
     KlyBuffer readback;
@@ -400,9 +410,158 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
     }
 }
 
+static void foliage_mesh_release(RtRender *r, RtFoliageMesh *m) {
+    for (uint32_t k = 0; k < KLY_FOLIAGE_MESH_SLOTS; ++k)
+        if (m->tex_keys[k]) kly_renderer_texture_release(r->renderer, m->tex_keys[k]);
+    memset(m->tex_keys, 0, sizeof m->tex_keys);
+}
+
+typedef KlyVec(KlyVec3) RtV3Vec;
+typedef KlyVec(KlyVec2) RtV2Vec;
+typedef KlyVec(uint8_t) RtU8Vec;
+typedef KlyVec(uint32_t) RtU32Vec;
+
+typedef struct FoliageModel {
+    const KlyModelView *v;
+    RtV3Vec pos, nrm;
+    RtV2Vec uv;
+    RtU8Vec slot;
+    RtU32Vec idx;
+    int32_t mats[KLY_FOLIAGE_MESH_SLOTS];
+    uint32_t mat_count;
+} FoliageModel;
+
+/* A mesh's submeshes placed by xf, each under the slot of its material
+ * (the first four materials met get one each; any more share the last). */
+static void foliage_model_place(FoliageModel *fm, uint32_t mesh, KlyMat4 xf) {
+    const KlyModelView *v = fm->v;
+    const KlyCookedMesh *cm = &v->meshes[mesh];
+    for (uint32_t si = 0; si < cm->submesh_count; ++si) {
+        const KlyCookedSubmesh *sm = &v->submeshes[cm->first_submesh + si];
+        if (sm->flags & KLY_SUBMESH_PORTAL) continue;
+        uint32_t slot = KLY_FOLIAGE_MESH_SLOTS;
+        for (uint32_t k = 0; k < fm->mat_count; ++k)
+            if (fm->mats[k] == sm->material) slot = k;
+        if (slot == KLY_FOLIAGE_MESH_SLOTS) {
+            slot = fm->mat_count < KLY_FOLIAGE_MESH_SLOTS ? fm->mat_count++ : KLY_FOLIAGE_MESH_SLOTS - 1;
+            fm->mats[slot] = sm->material;
+        }
+        uint32_t base = fm->pos.len;
+        for (uint32_t i = 0; i < sm->vertex_count; ++i) {
+            const KlyCookedVertex *cv = &v->vertices[sm->base_vertex + i];
+            const float *m = xf.m;
+            KlyVec3 p = kly_v3(cv->position[0], cv->position[1], cv->position[2]);
+            KlyVec3 n = kly_v3(cv->normal[0], cv->normal[1], cv->normal[2]);
+            kly_vec_push(&fm->pos, kly_v3(m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12], m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13],
+                                          m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14]));
+            kly_vec_push(&fm->nrm, kly_v3_norm(kly_v3(m[0] * n.x + m[4] * n.y + m[8] * n.z, m[1] * n.x + m[5] * n.y + m[9] * n.z,
+                                                      m[2] * n.x + m[6] * n.y + m[10] * n.z)));
+            kly_vec_push(&fm->uv, kly_v2(cv->uv[0], cv->uv[1]));
+            kly_vec_push(&fm->slot, (uint8_t)slot);
+        }
+        for (uint32_t i = 0; i < sm->index_count; ++i) kly_vec_push(&fm->idx, base + v->indices[sm->first_index + i]);
+    }
+}
+
+/* A foliage type's model (main thread): the cooked model's meshes placed
+ * by its nodes, simplified into levels of detail, its materials' base
+ * colours and colour textures. False when the model can't be read. */
+static bool foliage_mesh_build(RtRender *r, const KlyTerrain *t, uint32_t type, uint64_t model, uint64_t key, RtFoliageMesh *out) {
+    KlyMappedFile f;
+    if (!r->assets || !kly_assets_map(r->assets, model, &f)) return false;
+    KlyModelView v;
+    if (!kly_cooked_model_view(f.data, f.size, &v)) {
+        kly_cooked_unmap(&f);
+        return false;
+    }
+    FoliageModel fm = { .v = &v };
+    bool any = false;
+    for (uint32_t n = 0; n < v.node_count; ++n)
+        if (v.nodes[n].mesh >= 0 && (uint32_t)v.nodes[n].mesh < v.mesh_count) {
+            foliage_model_place(&fm, (uint32_t)v.nodes[n].mesh, kly_cooked_node_world(&v, (int32_t)n));
+            any = true;
+        }
+    if (!any)
+        for (uint32_t m = 0; m < v.mesh_count; ++m) foliage_model_place(&fm, m, kly_mat4_identity());
+    KlyFoliageMesh desc = { .key = key };
+    RtU32Vec lods[KLY_FOLIAGE_LODS] = { { 0 } };
+    if (fm.idx.len) {
+        desc.lods[0] = (KlyFoliageMeshLod){ fm.pos.data, fm.nrm.data, fm.uv.data, fm.slot.data, fm.pos.len, fm.idx.data, fm.idx.len };
+        desc.lod_count = 1;
+        /* simplified levels: about a half and a sixth of the triangles */
+        static const uint32_t div[KLY_FOLIAGE_LODS] = { 1, 2, 6 };
+        uint32_t prev = fm.idx.len;
+        for (uint32_t l = 1; l < KLY_FOLIAGE_LODS; ++l) {
+            kly_vec_resize(&lods[l], fm.idx.len);
+            uint32_t n = kly_mesh_simplify(fm.pos.data, fm.pos.len, fm.idx.data, fm.idx.len, fm.idx.len / div[l] / 3 * 3, l == 2,
+                                           lods[l].data);
+            if (!n || n > prev * 85u / 100u) break;
+            desc.lods[l] = desc.lods[0];
+            desc.lods[l].indices = lods[l].data;
+            desc.lods[l].index_count = n;
+            desc.lod_count = l + 1;
+            prev = n;
+        }
+    }
+    desc.slot_count = KLY_MAX(fm.mat_count, 1u);
+    for (uint32_t k = 0; k < desc.slot_count; ++k) {
+        desc.slots[k] = (KlyFoliageMeshSlot){ KLY_BINDLESS_NONE, kly_v4(1, 1, 1, 1) };
+        int32_t mi = k < fm.mat_count ? fm.mats[k] : -1;
+        if (mi < 0 || (uint32_t)mi >= v.material_count) continue;
+        const KlyCookedMaterial *cm = &v.materials[mi];
+        desc.slots[k].color = kly_v4(cm->base_color[0], cm->base_color[1], cm->base_color[2], cm->base_color[3]);
+        if (cm->base_color_tex.image_guid && r->scene)
+            desc.slots[k].texture = kly_scene_assets_texture(r->scene, r->renderer, cm->base_color_tex.image_guid, false,
+                                                              &out->tex_keys[k]);
+    }
+    kly_terrain_renderer_set_foliage_mesh(r->terrain, t, type, &desc);
+    for (uint32_t l = 0; l < KLY_FOLIAGE_LODS; ++l) kly_vec_free(&lods[l]);
+    kly_vec_free(&fm.pos);
+    kly_vec_free(&fm.nrm);
+    kly_vec_free(&fm.uv);
+    kly_vec_free(&fm.slot);
+    kly_vec_free(&fm.idx);
+    kly_cooked_unmap(&f);
+    return true;
+}
+
+/* Keeps the terrain renderer's foliage models in step with the settings
+ * and the cooked models (a recook changes the key: built again). */
+static void terrain_foliage_meshes(RtRender *r, const KlyTerrain *t) {
+    const KlyTerrainSettings *s = kly_terrain_settings(t);
+    for (uint32_t f = 0; f < KLY_TERRAIN_MAX_FOLIAGE; ++f) {
+        RtFoliageMesh *have = NULL;
+        kly_vec_foreach(RtFoliageMesh, it, &r->foliage_meshes) if (it->terrain == t && it->type == f) have = it;
+        uint64_t model = f < s->foliage_count ? s->foliage[f].mesh : 0;
+        KlyAssetInfo info;
+        uint64_t key = 0;
+        if (model && r->assets && kly_assets_info(r->assets, model, &info) && info.cook_state == KLY_COOK_READY && info.cook_key)
+            key = kly_hash_combine(model, info.cook_key);
+        if (!key) {
+            if (have) {
+                kly_terrain_renderer_set_foliage_mesh(r->terrain, t, f, NULL);
+                foliage_mesh_release(r, have);
+                kly_vec_swap_remove(&r->foliage_meshes, (uint32_t)(have - r->foliage_meshes.data));
+            }
+            continue;
+        }
+        if (have && have->key == key && kly_terrain_renderer_has_foliage_mesh(r->terrain, t, f, key)) continue;
+        if (!have) {
+            have = kly_vec_push_zero(&r->foliage_meshes);
+            have->terrain = t;
+            have->type = f;
+        }
+        foliage_mesh_release(r, have);
+        have->key = key;
+        if (!foliage_mesh_build(r, t, f, model, key, have)) kly_log_warn("terrain: foliage \"%s\": its model can't be read", s->foliage[f].name);
+    }
+}
+
 /* Whether the terrain's layer or foliage materials (those uploaded so far)
- * animate their vertex offsets: the hook draws motion vectors then. */
+ * animate their vertex offsets, or its foliage sways in the wind: the hook
+ * draws motion vectors then. */
 static bool terrain_animates(const RtRender *r, const KlyTerrain *t) {
+    if (kly_terrain_foliage_sways(t)) return true;
     kly_vec_foreach(const RtTerrainMat, m, &r->terrain_mats) if (m->terrain == t && m->desc.shader &&
                                                                 (kly_renderer_material_shader_flags(r->renderer, m->desc.shader) &
                                                                  KLY_MATERIAL_SHADER_ANIMATED_OFFSET)) return true;
@@ -412,6 +571,14 @@ static bool terrain_animates(const RtRender *r, const KlyTerrain *t) {
 void rt_render_terrain_release(RtRender *r, const KlyTerrain *t) {
     if (!r) return;
     kly_terrain_renderer_release(r->terrain, t);
+    for (uint32_t i = 0; i < r->foliage_meshes.len;) {
+        if (r->foliage_meshes.data[i].terrain == t) {
+            foliage_mesh_release(r, &r->foliage_meshes.data[i]);
+            kly_vec_swap_remove(&r->foliage_meshes, i);
+        } else {
+            i++;
+        }
+    }
     for (uint32_t i = 0; i < r->terrain_mats.len;) {
         if (r->terrain_mats.data[i].terrain == t) {
             terrain_mat_free(r, &r->terrain_mats.data[i]);
@@ -483,6 +650,8 @@ void rt_render_destroy(RtRender *r) {
     kly_map_free(&r->luts); /* the renderer destroys the textures */
     kly_vec_foreach(RtTerrainMat, m, &r->terrain_mats) terrain_mat_free(r, m);
     kly_vec_free(&r->terrain_mats);
+    kly_vec_foreach(RtFoliageMesh, m, &r->foliage_meshes) foliage_mesh_release(r, m);
+    kly_vec_free(&r->foliage_meshes);
     kly_terrain_renderer_destroy(r->terrain);
     kly_ui_renderer_destroy(r->ui);
     kly_skin_gpu_destroy(r->skin);
@@ -681,6 +850,7 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
     view.zones = r->scene_zones.data;
     TerrainDraw td = { r, f, &view };
     if (f->terrain && r->terrain) {
+        terrain_foliage_meshes(r, f->terrain);
         view.hook = terrain_hook;
         view.hook_user = &td;
         view.hook_motion = terrain_animates(r, f->terrain);

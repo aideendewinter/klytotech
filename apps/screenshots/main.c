@@ -24,6 +24,7 @@
 #include "kly/mem.h"
 #include "kly/runtime.h"
 #include "kly/settings.h"
+#include "kly/thread.h"
 #include "kly/world.h"
 
 #include <math.h>
@@ -140,6 +141,20 @@ static void capture(Ctx *c, KlyRuntime *rt, const char *name, uint32_t w, uint32
     }
     if (ok) save(c, name, px, w, h);
     else c->failed++;
+    /* KLY_SHOT_FRAMES=n: the mean time of n more frames (rendered and read
+     * back, ticks not counted), for comparing changes */
+    const char *frames = getenv("KLY_SHOT_FRAMES");
+    int n = frames ? atoi(frames) : 0;
+    if (ok && n > 0) {
+        uint64_t total = 0;
+        for (int f = 0; f < n && ok; ++f) {
+            kly_runtime_run_ticks(rt, 1);
+            uint64_t t0 = kly_time_ns();
+            ok = kly_runtime_render_offscreen(rt, w, h, px);
+            total += kly_time_ns() - t0;
+        }
+        printf("%s: %.2f ms per frame (%d frames at %ux%u)\n", name, (double)total / 1e6 / n, n, w, h);
+    }
     kly_free(px);
 }
 
@@ -152,6 +167,17 @@ static void shot_meadow(Ctx *c) {
     start(rt, "Outdoors", kly_v3(40, 0.2f, 60));
     look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(29.2f, 1.7f, 43.8f), kly_v3(33.0f, 1.35f, 39.6f), 70.0f);
     capture(c, rt, "meadow", 1280, 720, 30);
+    kly_runtime_destroy(rt);
+}
+
+/* Nature: grass and flowers of the meadow, bushes, broadleaf trees and
+ * pines on the hills behind (a long lens). */
+static void shot_nature(Ctx *c) {
+    KlyRuntime *rt = runtime(c);
+    if (!rt) { c->failed++; return; }
+    start(rt, "Outdoors", kly_v3(40, 0.2f, 60));
+    look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(36.0f, 1.1f, 30.0f), kly_v3(60.0f, 4.0f, 8.0f), 32.0f);
+    capture(c, rt, "nature", 1280, 720, 30);
     kly_runtime_destroy(rt);
 }
 
@@ -481,7 +507,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     static const struct { const char *name; void (*fn)(Ctx *); } shots[] = {
-        { "meadow", shot_meadow },             { "hall", shot_hall },  { "sky", shot_sky },                { "characters", shot_characters }, { "editor", shot_editor },
+        { "meadow", shot_meadow },             { "nature", shot_nature },             { "hall", shot_hall },  { "sky", shot_sky },                { "characters", shot_characters }, { "editor", shot_editor },
         { "shader-graph", shot_shader_graph }, { "timeline", shot_timeline },
     };
     for (size_t i = 0; i < sizeof shots / sizeof shots[0]; ++i)

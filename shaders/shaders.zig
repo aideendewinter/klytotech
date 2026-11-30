@@ -84,4 +84,7 @@ pub const entries = [_]Entry{
     .{ .file = "terrain", .entry = "vs_terrain_velocity", .stage = .vertex },
     .{ .file = "terrain", .entry = "fs_terrain_velocity", .stage = .fragment },
     .{ .file = "terrain", .entry = "fs_foliage_lit", .stage = .fragment },
+    .{ .file = "terrain", .entry = "fs_foliage_depth", .stage = .fragment },
+    .{ .file = "terrain", .entry = "vs_foliage_velocity", .stage = .vertex },
+    .{ .file = "terrain", .entry = "fs_foliage_velocity", .stage = .fragment },
 };

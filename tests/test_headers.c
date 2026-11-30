@@ -40,6 +40,7 @@
 #include "kly/portal.h"
 #include "kly/portal_render.h"
 #include "kly/portal_types.h"
+#include "kly/procgen.h"
 #include "kly/reflect.h"
 #include "kly/render.h"
 #include "kly/render_assets.h"

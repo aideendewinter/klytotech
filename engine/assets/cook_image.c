@@ -10,6 +10,7 @@
 
 #include "kly/fs.h"
 #include "kly/log.h"
+#include "kly/procgen.h"
 
 #include <stb_image.h>
 
@@ -24,20 +25,6 @@ static bool ext_is(const char *path, const char *ext) {
         if (c != ext[i]) return false;
     }
     return true;
-}
-
-static void halve_rgba8(const uint8_t *src, uint32_t w, uint32_t h, uint8_t *dst, uint32_t dw, uint32_t dh) {
-    for (uint32_t y = 0; y < dh; ++y) {
-        uint32_t y0 = KLY_MIN(y * 2, h - 1), y1 = KLY_MIN(y * 2 + 1, h - 1);
-        for (uint32_t x = 0; x < dw; ++x) {
-            uint32_t x0 = KLY_MIN(x * 2, w - 1), x1 = KLY_MIN(x * 2 + 1, w - 1);
-            for (uint32_t c = 0; c < 4; ++c) {
-                uint32_t s = src[(y0 * w + x0) * 4 + c] + src[(y0 * w + x1) * 4 + c] +
-                             src[(y1 * w + x0) * 4 + c] + src[(y1 * w + x1) * 4 + c];
-                dst[(y * dw + x) * 4 + c] = (uint8_t)((s + 2) >> 2);
-            }
-        }
-    }
 }
 
 static void halve_rgba32f(const float *src, uint32_t w, uint32_t h, float *dst, uint32_t dw, uint32_t dh) {
@@ -144,7 +131,7 @@ bool cook_image(const CookInput *in, CookOutput *out) {
         kly_vec_resize(&pixels, at + dw * dh * bpp);
         const uint8_t *src = pixels.data + prev->offset;
         if (hdr) halve_rgba32f((const float *)(const void *)src, mw, mh, (float *)(void *)(pixels.data + at), dw, dh);
-        else halve_rgba8(src, mw, mh, pixels.data + at, dw, dh);
+        else kly_procgen_halve_rgba8(src, mw, mh, pixels.data + at, dw, dh);
         mips[info.mip_count++] = (KlyCookedMip){ dw, dh, at, (uint64_t)dw * dh * bpp };
         mw = dw;
         mh = dh;
