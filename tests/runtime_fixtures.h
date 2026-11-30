@@ -4,6 +4,7 @@
 #define KLY_TEST_RUNTIME_FIXTURES_H
 
 #include "kly_test.h"
+#include "char_base.h"
 #include "kly/fs.h"
 #include "kly/log.h"
 #include "kly/runtime.h"
@@ -216,6 +217,24 @@ static inline void rf_copy_example(const char *dst) {
         kly_free(d);
     }
     rf_free_list(&files);
+    /* The build's generated character base as the copy's cooked base (what a
+     * shipped game reads), so each runtime doesn't generate it again for the
+     * example's characters (tens of seconds in Debug). Without one the
+     * runtime generates it, as before; runtime_char tests that path. */
+    const char *base = test_char_base_prebuilt();
+    if (base) {
+        static const char *const names[2] = { "humanoid.kcbase", "humanoid_anatomy.kcbase" };
+        for (int i = 0; i < 2; ++i) {
+            char from[700], to[160];
+            snprintf(from, sizeof from, "%s/%s", base, names[i]);
+            snprintf(to, sizeof to, ".klyto/cooked/character/%s", names[i]);
+            size_t n = 0;
+            char *d = kly_fs_read(from, &n);
+            KLY_CHECK(d);
+            rf_write_n(dst, to, d, n);
+            kly_free(d);
+        }
+    }
 }
 
 

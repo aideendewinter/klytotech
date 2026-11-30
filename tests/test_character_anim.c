@@ -3,6 +3,7 @@
  * rest poses, and the example's greeter wave playing on a baked character
  * through the ECS layer (CPU deformation reference). */
 #include "kly_test.h"
+#include "char_base.h"
 #include "character_gallery.h"
 #include "kly/anim.h"
 #include "kly/anim_chain.h"
@@ -20,13 +21,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static KlyCharBase *g_base;
-
-static const KlyCharBase *shared_base(void) {
-    kly_test_allow_leaks();
-    if (!g_base) g_base = kly_char_base_generate(&(KlyCharBaseDesc){ .anatomy = true });
-    return g_base;
-}
+static const KlyCharBase *shared_base(void) { return test_char_base(); }
 
 static KlyCharBaker *bake(const KlyCharacter *c) {
     KlyCharBaker *bk = kly_char_baker_create(shared_base());
@@ -2004,7 +1999,7 @@ KLY_TEST(character_contact_ik_at_play_time) {
  * pushes the blended styled shape out of the blended colliders again (as
  * a bake pushes its guides), so the hair settles where a re-bake's does.
  * Each pair at full weights and at full and half. */
-KLY_TEST(character_hair_follows_live_shape_pairs) {
+KLY_TEST_SLOW(character_hair_follows_live_shape_pairs) {
     KlyCharacter c;
     kly_char_init(&c);
     c.hair.style = KLY_CHAR_HAIR_LONG;
