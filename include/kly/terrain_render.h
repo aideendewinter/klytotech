@@ -11,9 +11,21 @@
  * - Chunked LOD (kly_terrain_select_lods) with stitched edges: crack-free
  *   between levels and across tiles; chunks are frustum culled.
  * - The Slang shader (shaders/terrain.slang) blends up to eight splat
- *   layers with procedural detail and discards fragments over hole
- *   triangles, by the same rule as the physics heightfield.
- * - Foliage is drawn as instanced low meshes per zone.
+ *   layers, each painted in its style (KlyTerrainStyle: a procedural
+ *   painterly texture and normal map tinted by its colour) or plain, and
+ *   discards fragments over hole triangles, by the same rule as the
+ *   physics heightfield.
+ * - Foliage is drawn instanced per zone, type, variant and level of
+ *   detail: the built-in shapes are procedural plants (kly/procgen.h)
+ *   with painterly cut-out cards, or a type's model (KlyFoliageMesh).
+ *   Instances are culled in 16 m runs; each level keeps the instances in
+ *   its distance band, neighbouring levels cross-fade dithered (resolved
+ *   by temporal AA), and the far end fades out the same way. Plants sway
+ *   in the terrain's wind (KlyTerrainWind; presentation time, a pure
+ *   function of it: two draws at the same time are the same bytes) in
+ *   every pass, so depth, shadows and colour agree, and the velocity pass
+ *   writes their motion. Generated textures and shapes are made once per
+ *   renderer (deterministic).
  * - Lighting: on its own the terrain is lit by a plain sun and ambient.
  *   Inside the renderer's FULL path (its view hook, kly/render.h) it takes
  *   part in the lighting pipeline instead: kly_terrain_render_add_depth in
@@ -139,6 +151,9 @@ typedef struct KlyTerrainView {
      * and view, what kly_terrain_render_add_velocity evaluates the
      * previous end of animated offsets with. 0 = none. */
     KlyRgBuffer prev_view_constants;
+    /* Presentation seconds (wind) when there are no view constants (the
+     * renderer's carry their own time: VIEW_TIME). */
+    float time;
 } KlyTerrainView;
 
 #define KLY_TERRAIN_SHADOW_VIEWS 16u
@@ -191,9 +206,46 @@ typedef struct KlyTerrainRenderStats {
     uint64_t triangles;
     uint32_t chunk_uploads;   /* chunk vertex grids uploaded so far */
     uint32_t texture_uploads;
-    uint32_t foliage_instances;
+    uint32_t foliage_instances;   /* in runs drawn (each counted once whatever its levels) */
+    uint32_t foliage_draws;       /* instanced foliage draws */
 } KlyTerrainRenderStats;
 KlyTerrainRenderStats kly_terrain_render_stats(const KlyTerrainRenderer *r);
+
+/* ---- foliage from models ---------------------------------------------------------- */
+
+/* A foliage type drawn from a model (KlyFoliageType.mesh): its levels of
+ * detail (positions with feet at y = 0, at the size `KlyFoliageType.size`
+ * scales; level 0 the full mesh) and up to four material slots (a vertex's
+ * slot index picks one). The renderer copies the geometry; textures are
+ * the caller's bindless indices (sRGB views of base colour images) and must
+ * stay alive while set. Wind sways each vertex by its height over the
+ * model's (y / top, rigid at the feet). Main thread. */
+#define KLY_FOLIAGE_MESH_SLOTS 4u
+typedef struct KlyFoliageMeshLod {
+    const KlyVec3 *positions, *normals; /* normals may be NULL (up) */
+    const KlyVec2 *uvs;       /* may be NULL */
+    const uint8_t *slots;     /* per vertex, < KLY_FOLIAGE_MESH_SLOTS; NULL = slot 0 */
+    uint32_t vertex_count;
+    const uint32_t *indices;
+    uint32_t index_count;
+} KlyFoliageMeshLod;
+typedef struct KlyFoliageMeshSlot {
+    uint32_t texture;         /* bindless base colour (sRGB view), KLY_BINDLESS_NONE = none */
+    KlyVec4 color;            /* linear base colour factor (w unused) */
+} KlyFoliageMeshSlot;
+typedef struct KlyFoliageMesh {
+    uint64_t key;             /* identifies the geometry (model GUID and cook); the same key keeps the upload */
+    uint32_t lod_count;       /* 1..KLY_FOLIAGE_LODS */
+    KlyFoliageMeshLod lods[KLY_FOLIAGE_LODS];
+    uint32_t slot_count;
+    KlyFoliageMeshSlot slots[KLY_FOLIAGE_MESH_SLOTS];
+} KlyFoliageMesh;
+/* Sets (or with NULL clears) the model of a foliage type of `t`. Until a
+ * type with a mesh in its settings has one here, it draws nothing. Cut-out
+ * where the texture's alpha is below one half. */
+void kly_terrain_renderer_set_foliage_mesh(KlyTerrainRenderer *r, const KlyTerrain *t, uint32_t type, const KlyFoliageMesh *m);
+/* Whether type `type` of `t` has a model with this key. */
+bool kly_terrain_renderer_has_foliage_mesh(const KlyTerrainRenderer *r, const KlyTerrain *t, uint32_t type, uint64_t key);
 
 KLY_EXTERN_C_END
 

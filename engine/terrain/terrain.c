@@ -64,11 +64,12 @@ bool kly_terrain_column_parse(KlyStr s, KlyTerrainColumn *out) {
 
 /* ---- settings ---- */
 
-static void layer_set(KlyTerrainLayer *l, const char *name, float r, float g, float b, float detail) {
+static void layer_set(KlyTerrainLayer *l, const char *name, float r, float g, float b, float detail, KlyTerrainStyle style) {
     memset(l, 0, sizeof *l);
     snprintf(l->name, sizeof l->name, "%s", name);
     l->color = kly_v4(r, g, b, 1.0f);
     l->detail = detail;
+    l->style = style;
 }
 
 KlyTerrainSettings kly_terrain_settings_default(void) {
@@ -78,10 +79,11 @@ KlyTerrainSettings kly_terrain_settings_default(void) {
     s.height_min = -256.0f;
     s.height_max = 768.0f;
     s.layer_count = 4;
-    layer_set(&s.layers[0], "grass", 0.20f, 0.36f, 0.10f, 0.35f);
-    layer_set(&s.layers[1], "dirt", 0.36f, 0.26f, 0.16f, 0.30f);
-    layer_set(&s.layers[2], "rock", 0.42f, 0.41f, 0.40f, 0.50f);
-    layer_set(&s.layers[3], "sand", 0.74f, 0.66f, 0.46f, 0.20f);
+    layer_set(&s.layers[0], "grass", 0.20f, 0.36f, 0.10f, 0.35f, KLY_TERRAIN_STYLE_GRASS);
+    layer_set(&s.layers[1], "dirt", 0.36f, 0.26f, 0.16f, 0.30f, KLY_TERRAIN_STYLE_DIRT);
+    layer_set(&s.layers[2], "rock", 0.42f, 0.41f, 0.40f, 0.50f, KLY_TERRAIN_STYLE_ROCK);
+    layer_set(&s.layers[3], "sand", 0.74f, 0.66f, 0.46f, 0.20f, KLY_TERRAIN_STYLE_SAND);
+    s.wind = (KlyTerrainWind){ 1.0f, 0.0f };
     return s;
 }
 
@@ -111,15 +113,23 @@ bool kly_terrain_settings_valid(const KlyTerrainSettings *s, KlyStrBuf *err) {
     for (uint32_t i = 0; i < s->foliage_count; ++i) {
         const KlyFoliageType *f = &s->foliage[i];
         if (f->layer >= s->layer_count || !(f->density >= 0) || f->density > 100 || f->shape >= KLY_FOLIAGE_SHAPE_COUNT ||
-            !(f->min_scale > 0) || f->max_scale < f->min_scale || !(f->size > 0)) {
+            !(f->min_scale > 0) || f->max_scale < f->min_scale || !(f->size > 0) || !(f->lod_distance[0] >= 0) ||
+            !(f->lod_distance[1] >= 0) || !(f->max_distance >= 0) || !(f->wind > -1e9f)) {
             if (err) kly_sb_appendf(err, "foliage \"%s\" is invalid", f->name);
             return false;
         }
     }
+    for (uint32_t i = 0; i < s->layer_count; ++i)
+        if (s->layers[i].style >= KLY_TERRAIN_STYLE_COUNT) {
+            if (err) kly_sb_appendf(err, "layer \"%s\" has no style %u", s->layers[i].name, s->layers[i].style);
+            return false;
+        }
+    if (!(s->wind.strength >= 0) || !(s->wind.strength <= 100) || !(fabsf(s->wind.direction_deg) <= 1e6f)) {
+        if (err) kly_sb_appendf(err, "wind strength %g is invalid", (double)s->wind.strength);
+        return false;
+    }
     return true;
 }
-
-static const char *shape_names[KLY_FOLIAGE_SHAPE_COUNT] = { "grass", "bush", "tree", "rock" };
 
 /* Floats are written through their shortest float text, so 0.22f reads
  * "0.22" rather than its exact double expansion. */
@@ -137,6 +147,14 @@ static void color_node(KlyKdlDoc *doc, KlyKdlNode *parent, KlyVec4 c) {
     kly_kdl_arg(doc, n, fval(c.w));
 }
 
+static void stem_node(KlyKdlDoc *doc, KlyKdlNode *parent, KlyVec4 c) {
+    KlyKdlNode *n = kly_kdl_add(doc, parent, "stem-color");
+    kly_kdl_arg(doc, n, fval(c.x));
+    kly_kdl_arg(doc, n, fval(c.y));
+    kly_kdl_arg(doc, n, fval(c.z));
+    kly_kdl_arg(doc, n, fval(c.w));
+}
+
 void kly_terrain_settings_write(const KlyTerrainSettings *s, KlyKdlDoc *doc, KlyKdlNode *parent) {
     KlyKdlNode *n = kly_kdl_add(doc, parent, "terrain");
     kly_kdl_prop(doc, n, "resolution", kly_kdl_int(s->resolution));
@@ -146,6 +164,8 @@ void kly_terrain_settings_write(const KlyTerrainSettings *s, KlyKdlDoc *doc, Kly
         KlyKdlNode *l = kly_kdl_add(doc, n, "layer");
         kly_kdl_arg(doc, l, kly_kdl_str(doc, s->layers[i].name));
         kly_kdl_prop(doc, l, "detail", fval(s->layers[i].detail));
+        if (s->layers[i].style)
+            kly_kdl_prop(doc, l, "style", kly_kdl_str(doc, kly_terrain_style_name((KlyTerrainStyle)s->layers[i].style)));
         if (s->layers[i].material) kly_kdl_prop(doc, l, "material", kly_kdl_uint(s->layers[i].material));
         color_node(doc, l, s->layers[i].color);
     }
@@ -153,7 +173,7 @@ void kly_terrain_settings_write(const KlyTerrainSettings *s, KlyKdlDoc *doc, Kly
         const KlyFoliageType *f = &s->foliage[i];
         KlyKdlNode *l = kly_kdl_add(doc, n, "foliage");
         kly_kdl_arg(doc, l, kly_kdl_str(doc, f->name));
-        kly_kdl_prop(doc, l, "shape", kly_kdl_str(doc, shape_names[f->shape < KLY_FOLIAGE_SHAPE_COUNT ? f->shape : 0]));
+        kly_kdl_prop(doc, l, "shape", kly_kdl_str(doc, kly_foliage_shape_name((KlyFoliageShape)f->shape)));
         kly_kdl_prop(doc, l, "layer", kly_kdl_int(f->layer));
         kly_kdl_prop(doc, l, "density", fval(f->density));
         kly_kdl_prop(doc, l, "min-slope", fval(f->min_slope_deg));
@@ -165,12 +185,24 @@ void kly_terrain_settings_write(const KlyTerrainSettings *s, KlyKdlDoc *doc, Kly
         kly_kdl_prop(doc, l, "size", fval(f->size));
         kly_kdl_prop(doc, l, "hlod", kly_kdl_bool(f->hlod));
         if (f->material) kly_kdl_prop(doc, l, "material", kly_kdl_uint(f->material));
+        if (f->mesh) kly_kdl_prop(doc, l, "mesh", kly_kdl_uint(f->mesh));
+        if (f->wind != 0) kly_kdl_prop(doc, l, "wind", fval(f->wind));
+        if (f->lod_distance[0] > 0) kly_kdl_prop(doc, l, "lod1", fval(f->lod_distance[0]));
+        if (f->lod_distance[1] > 0) kly_kdl_prop(doc, l, "lod2", fval(f->lod_distance[1]));
+        if (f->max_distance > 0) kly_kdl_prop(doc, l, "distance", fval(f->max_distance));
         color_node(doc, l, f->color);
+        if (f->stem_color.w > 0) stem_node(doc, l, f->stem_color);
+    }
+    KlyTerrainWind dw = kly_terrain_settings_default().wind;
+    if (s->wind.strength != dw.strength || s->wind.direction_deg != dw.direction_deg) {
+        KlyKdlNode *w = kly_kdl_add(doc, n, "wind");
+        kly_kdl_prop(doc, w, "strength", fval(s->wind.strength));
+        kly_kdl_prop(doc, w, "direction", fval(s->wind.direction_deg));
     }
 }
 
-static KlyVec4 read_color(const KlyKdlNode *n, KlyVec4 dflt) {
-    const KlyKdlNode *c = kly_kdl_child(n, "color");
+static KlyVec4 read_color(const KlyKdlNode *n, const char *name, KlyVec4 dflt) {
+    const KlyKdlNode *c = kly_kdl_child(n, name);
     if (!c) return dflt;
     return kly_v4((float)kly_kdl_as_float(kly_kdl_get_arg(c, 0), dflt.x), (float)kly_kdl_as_float(kly_kdl_get_arg(c, 1), dflt.y),
                   (float)kly_kdl_as_float(kly_kdl_get_arg(c, 2), dflt.z), (float)kly_kdl_as_float(kly_kdl_get_arg(c, 3), dflt.w));
@@ -197,7 +229,11 @@ bool kly_terrain_settings_read(KlyTerrainSettings *out, const KlyKdlNode *node, 
             snprintf(l->name, sizeof l->name, "%s", kly_kdl_as_str(kly_kdl_get_arg(c, 0), ""));
             l->detail = prop_f(c, "detail", 0.3f);
             l->material = kly_kdl_as_uint(kly_kdl_get_prop(c, "material"), 0);
-            l->color = read_color(c, kly_v4(0.5f, 0.5f, 0.5f, 1.0f));
+            l->color = read_color(c, "color", kly_v4(0.5f, 0.5f, 0.5f, 1.0f));
+            const char *style = kly_kdl_as_str(kly_kdl_get_prop(c, "style"), "plain");
+            l->style = KLY_TERRAIN_STYLE_COUNT;
+            for (uint32_t k = 0; k < KLY_TERRAIN_STYLE_COUNT; ++k)
+                if (strcmp(style, kly_terrain_style_name((KlyTerrainStyle)k)) == 0) l->style = k;
         } else if (strcmp(c->name, "foliage") == 0) {
             if (foliage == KLY_TERRAIN_MAX_FOLIAGE) {
                 if (err) kly_sb_appendf(err, "line %u: more than %u foliage types", c->line, KLY_TERRAIN_MAX_FOLIAGE);
@@ -209,7 +245,7 @@ bool kly_terrain_settings_read(KlyTerrainSettings *out, const KlyKdlNode *node, 
             const char *shape = kly_kdl_as_str(kly_kdl_get_prop(c, "shape"), "grass");
             f->shape = KLY_FOLIAGE_SHAPE_COUNT;
             for (uint32_t k = 0; k < KLY_FOLIAGE_SHAPE_COUNT; ++k)
-                if (strcmp(shape, shape_names[k]) == 0) f->shape = k;
+                if (strcmp(shape, kly_foliage_shape_name((KlyFoliageShape)k)) == 0) f->shape = k;
             f->layer = (uint32_t)kly_kdl_as_int(kly_kdl_get_prop(c, "layer"), 0);
             f->density = prop_f(c, "density", 0.1f);
             f->min_slope_deg = prop_f(c, "min-slope", 0);
@@ -221,7 +257,16 @@ bool kly_terrain_settings_read(KlyTerrainSettings *out, const KlyKdlNode *node, 
             f->max_scale = prop_f(c, "max-scale", 1);
             f->size = prop_f(c, "size", 1);
             f->hlod = kly_kdl_as_bool(kly_kdl_get_prop(c, "hlod"), false);
-            f->color = read_color(c, kly_v4(0.3f, 0.5f, 0.2f, 1.0f));
+            f->color = read_color(c, "color", kly_v4(0.3f, 0.5f, 0.2f, 1.0f));
+            f->stem_color = read_color(c, "stem-color", kly_v4(0, 0, 0, 0));
+            f->mesh = kly_kdl_as_uint(kly_kdl_get_prop(c, "mesh"), 0);
+            f->wind = prop_f(c, "wind", 0);
+            f->lod_distance[0] = prop_f(c, "lod1", 0);
+            f->lod_distance[1] = prop_f(c, "lod2", 0);
+            f->max_distance = prop_f(c, "distance", 0);
+        } else if (strcmp(c->name, "wind") == 0) {
+            s.wind.strength = prop_f(c, "strength", s.wind.strength);
+            s.wind.direction_deg = prop_f(c, "direction", s.wind.direction_deg);
         }
     }
     if (layers) s.layer_count = layers;

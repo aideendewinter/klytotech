@@ -7,13 +7,15 @@
  *   terrain_brush.c    brushes, strokes and undo records
  *   terrain_physics.c  heightfield bodies
  *   terrain_foliage.c  scatter rules, per-zone instances, the zone section
- *   terrain_mesh.c     chunk LOD indices, vertices, LOD selection, HLOD meshes
+ *   terrain_mesh.c     chunk LOD indices, vertices, LOD selection, foliage
+ *                      shapes (procgen plants) and defaults, HLOD meshes
  *   terrain_offset.c   the layer materials' static vertex offsets (CPU)
  *   terrain_render.c   GPU tiles, the splat shader pass (no ECS headers) */
 #ifndef KLY_TERRAIN_INTERNAL_H
 #define KLY_TERRAIN_INTERNAL_H
 
 #include "kly/log.h"
+#include "kly/procgen.h"
 #include "kly/terrain.h"
 #include "kly/thread.h"
 
@@ -104,6 +106,10 @@ static inline void terrain_hole_put(uint8_t *bits, uint32_t i, bool v) {
     else bits[i >> 3] &= (uint8_t)~(1u << (i & 7));
 }
 static inline size_t terrain_hole_bytes(uint32_t res) { return ((size_t)res * res + 7) / 8; }
+
+/* ---- terrain_mesh.c ---- */
+/* The procedural plant a built-in foliage shape is made of. */
+KlyProcPlant terrain_shape_plant(uint32_t shape);
 
 /* ---- terrain_physics.c ---- */
 void terrain_physics_add(KlyTerrain *t, KlyTerrainTile *tile);

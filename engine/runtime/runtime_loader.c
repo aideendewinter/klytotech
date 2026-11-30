@@ -759,6 +759,32 @@ static bool ld_bake_hlod(void *user, KlyHlodKey node, uint64_t seed) { /* [job] 
                                                     tm->indices.data + first, end - first, th.colors[m] };
                 }
             }
+            /* foliage drawn from models: the model's meshes placed by its nodes */
+            if (terrain && th.models.len && rt->assets) {
+                uint64_t mapped = 0;
+                KlyMappedFile mf = { 0 };
+                KlyModelView mv;
+                bool ok = false;
+                kly_vec_foreach(KlyTerrainHlodModel, hm, &th.models) {
+                    if (hm->model != mapped) {
+                        if (mapped) kly_cooked_unmap(&mf);
+                        mapped = hm->model;
+                        ok = kly_assets_map(rt->assets, hm->model, &mf) && kly_cooked_model_view(mf.data, mf.size, &mv);
+                        if (!ok) memset(&mf, 0, sizeof mf);
+                    }
+                    if (!ok) continue;
+                    bool nodes = false;
+                    for (uint32_t n = 0; n < mv.node_count; ++n)
+                        if (mv.nodes[n].mesh >= 0) {
+                            kly_vec_push(&inst, (RtStaticInstance){ .model = hm->model, .mesh = (uint32_t)mv.nodes[n].mesh,
+                                                                    .transform = kly_mat4_mul(hm->transform, kly_cooked_node_world(&mv, (int32_t)n)) });
+                            nodes = true;
+                        }
+                    for (uint32_t m = 0; !nodes && m < mv.mesh_count; ++m)
+                        kly_vec_push(&inst, (RtStaticInstance){ .model = hm->model, .mesh = m, .transform = hm->transform });
+                }
+                if (mapped && mf.data) kly_cooked_unmap(&mf);
+            }
             if (inst.len || np) mesh = rt_render_hlod_bake_parts(rt->render, inst.data, inst.len, parts, np);
             kly_terrain_hlod_free(&th);
             kly_vec_free(&inst);

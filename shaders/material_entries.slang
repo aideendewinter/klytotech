@@ -524,17 +524,23 @@ void cs_terrain_offset(uint3 id: SV_DispatchThreadID) {
 
 // ---- foliage ---------------------------------------------------------------------------
 // Terrain foliage drawn with this material (kly/terrain_render.h): vs_foliage
-// places the foliage shape's vertices (16 bytes: position, octahedral normal)
-// on the instances (32 bytes: position, yaw, scale), like shaders/terrain.slang
-// does, and the lit pass is fs_lit. pc.vertices = the shapes, pc.instances =
-// the zone's instances, pc.zone_offset = the zone's camera-relative origin,
-// pc.morph_t = the type's size (metres at scale 1), pc.layer = the fraction of
-// instances not drawn (render.foliage.density, float bits; pc.fade stays 1:
-// no cross-fade dither). UV runs 0..1 up the shape;
+// places the foliage shape's vertices (24 bytes: position, octahedral normal,
+// uv as two halves, slot and weights) on the instances (32 bytes: position,
+// yaw, scale, a random number), like shaders/terrain.slang does, and the lit
+// pass is fs_lit. pc.vertices = the shapes, pc.instances = the zone's
+// instances, pc.zone_offset = the zone's camera-relative origin, pc.morph_t =
+// the type's size (metres at scale 1), pc.layer = the fraction of instances
+// not drawn (render.foliage.density, float bits; pc.fade stays 1: no
+// cross-fade dither), pc.attrs = the terrain's materials buffer and
+// pc.placement = the type | the draw's level of detail << 8: an instance is
+// drawn by the level whose distance band holds it (switched at the band's
+// start, no cross-fade here) and shrinks away over the last fifth of the
+// type's far distance. UV is the shape's own (cards 0..1, root to tip);
 // "object" space is the shape's (scaled). The material's vertex offset
 // moves the shape as it would a mesh instanced there (in every pass: the
 // depth and shadow passes draw vs_foliage too), alpha is coverage
-// (foliage_cut).
+// (foliage_cut). Built-in wind does not move material-drawn foliage: its
+// offset does.
 
 float foliage_hash(uint i) {
     uint h = i * 0x9e3779b1u;
@@ -545,19 +551,36 @@ float foliage_hash(uint i) {
 
 // A foliage instance's shape vertex placed (camera-relative world), with the
 // material's offset for this frame's or (`prev`) last frame's inputs.
+// The level band of an instance at camera distance d: 0 = not this
+// draw's level, else the scale it is drawn at (shrinking at the far end).
+// The terrain's materials buffer holds each type's level starts, far
+// distance and level count at 304 + type * 128 + 32 (terrain_render.c).
+float foliage_band(float d) {
+    if (pc.attrs == 0xffffffffu) return 1.0;
+    uint type = pc.placement & 0xffu, lod = (pc.placement >> 8) & 0xffu;
+    float4 l = asfloat(buf(pc.attrs).Load4(304 + type * 128 + 32));
+    uint levels = uint(l.w);
+    float start = lod == 0 ? 0.0 : lod == 1 ? l.x : l.y;
+    float next = lod + 1 >= levels ? 1e30 : lod == 0 ? l.x : l.y;
+    if (d < start || d >= next) return 0.0;
+    return saturate((l.z - d) / max(0.2 * l.z, 1e-3));
+}
+
 SgVsOut foliage_vertex(uint vid, uint iid, bool prev) {
-    uint4 a = buf(pc.vertices).Load4(vid * 16);
-    float3 p = asfloat(a.xyz);
-    float3 n = oct_decode(a.w);
+    RWByteAddressBuffer vb = buf(pc.vertices);
+    uint3 va = vb.Load3(vid * 24), vq = vb.Load3(vid * 24 + 12);
+    float3 p = asfloat(va);
+    float3 n = oct_decode(vq.x);
+    float2 uv = float2(f16tof32(vq.y & 0xffffu), f16tof32(vq.y >> 16));
     RWByteAddressBuffer ib = buf(pc.instances);
     float4 ia = asfloat(ib.Load4(iid * 32));
-    float scale = asfloat(ib.Load(iid * 32 + 16)) * pc.morph_t;
+    float band = foliage_band(length(ia.xyz + pc.zone_offset));
+    float scale = asfloat(ib.Load(iid * 32 + 16)) * pc.morph_t * band;
     float cy = cos(ia.w), sy = sin(ia.w);
     float3 rp = float3(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy) * scale;
     float3 rn = float3(n.x * cy + n.z * sy, n.y, -n.x * sy + n.z * cy);
     float3 rt = normalize(float3(cy, 0, -sy));
     float3 pos_os = p * scale;
-    float2 uv = float2(0.5, saturate(p.y));
     SgVsOut o;
     o.world = ia.xyz + rp + pc.zone_offset;
     if (SG_VERTEX_OFFSET) { // the material's offset, as on a mesh instanced where the foliage stands
@@ -584,7 +607,7 @@ SgVsOut foliage_vertex(uint vid, uint iid, bool prev) {
     }
     o.pos = view_project(load_view(pc.view), o.world);
     float skip = asfloat(pc.layer);
-    if (skip > 0.0 && foliage_hash(iid) < skip) o.pos = float4(2.0, 2.0, 2.0, 1.0); // thinned out
+    if ((skip > 0.0 && foliage_hash(iid) < skip) || band <= 0.0) o.pos = float4(2.0, 2.0, 2.0, 1.0); // thinned out, or not this level
     o.normal = rn;
     o.tangent = rt;
     o.tangent_sign = 1.0;
