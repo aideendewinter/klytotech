@@ -12,6 +12,12 @@
  * `portal_tolerance` (metres, default 0.001); otherwise it is reported as
  * an importer warning and left out of PRTL.
  *
+ * Detail: a primitive whose material, primitive or mesh extras contain
+ * `"kly_detail": true` (trims, mouldings, fixtures) is drawn but left out
+ * of the collision triangles (KLY_SUBMESH_DETAIL), so dressing a kit piece
+ * doesn't change how things collide with it. KHR_materials_emissive_strength
+ * scales the emissive factor.
+ *
  * Nodes are written in depth-first order from the roots, so a node's parent
  * always precedes it. Extras are copied through as JSON text (see
  * kly_assets_json_to_kdl). Embedded images (GLB buffer views, data URIs)
@@ -317,6 +323,8 @@ static void build_materials(ModelBuild *b) {
             cm.roughness = 1.0f;
         }
         memcpy(cm.emissive, m->emissive_factor, sizeof cm.emissive);
+        if (m->has_emissive_strength)
+            for (int c = 0; c < 3; ++c) cm.emissive[c] *= m->emissive_strength.emissive_strength;
         cm.normal_tex = tex_ref(b, &m->normal_texture, m->normal_texture.scale);
         cm.occlusion_tex = tex_ref(b, &m->occlusion_texture, m->occlusion_texture.scale);
         cm.emissive_tex = tex_ref(b, &m->emissive_texture, 1.0f);
@@ -529,6 +537,9 @@ static void read_primitive(ModelBuild *b, uint32_t mesh_index, const cgltf_mesh 
     bool portal = is_portal_material(b->data, p->material) || extras_flag(b->data, &p->extras, "kly_portal") ||
                   extras_flag(b->data, &mesh->extras, "kly_portal");
     if (portal) flags |= KLY_SUBMESH_PORTAL;
+    if ((p->material && extras_flag(b->data, &p->material->extras, "kly_detail")) ||
+        extras_flag(b->data, &p->extras, "kly_detail") || extras_flag(b->data, &mesh->extras, "kly_detail"))
+        flags |= KLY_SUBMESH_DETAIL;
 
     KlyCookedSubmesh sm = { b->indices.len, ic, b->verts.len, vc,
                             p->material ? (int32_t)cgltf_material_index(b->data, p->material) : -1,
