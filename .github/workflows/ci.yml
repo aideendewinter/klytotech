@@ -142,7 +142,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$KLY_TEST_REPORT"
-          zig build test -Doptimize=${{ matrix.optimize }} --summary line
+          zig build test -Doptimize=${{ matrix.optimize }} --summary new # what was not cached
       - name: Test times
         if: ${{ !cancelled() }}
         shell: bash
