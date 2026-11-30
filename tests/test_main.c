@@ -86,6 +86,7 @@ static void write_report(const char *suite, const CaseTime *times, int n, int sk
 int main(int argc, char **argv) {
     const char *filter = NULL;
     int shard = 0, shards = 1;
+    bool log_to_report = false;
     char suite[256];
     suite_name(argc > 0 ? argv[0] : "test", suite, sizeof suite);
     /* Quick runs skip the cases marked KLY_TEST_SLOW (tools/test.sh --quick). */
@@ -106,6 +107,8 @@ int main(int argc, char **argv) {
 #else
             setenv("KLY_TEST_CHAR_BASE", argv[i] + 12, 1);
 #endif
+        } else if (strcmp(argv[i], "--log-to-report") == 0) {
+            log_to_report = true;
         } else if (strcmp(argv[i], "--quick") == 0) {
             quick = true;
         } else if (strncmp(argv[i], "--shard=", 8) == 0) {
@@ -124,6 +127,17 @@ int main(int argc, char **argv) {
     if (shards > 1) {
         size_t n = strlen(suite);
         snprintf(suite + n, sizeof suite - n, "#%d", shard + 1);
+    }
+    /* --log-to-report (zig build test): with a report directory the suite's
+     * output goes to <dir>/<suite>.log (tools/test-times.sh prints the logs
+     * of suites that failed), so passing suites stay quiet under zig build,
+     * which shows a suite's captured output as a "failed command". */
+    const char *report = getenv("KLY_TEST_REPORT");
+    if (log_to_report && report && report[0]) {
+        char log_path[1024];
+        snprintf(log_path, sizeof log_path, "%s/%s.log", report, suite);
+        if (!freopen(log_path, "w", stderr)) return 2;
+        setvbuf(stderr, NULL, _IONBF, 0);
     }
     int run = 0, failed = 0, skipped = 0, ncases = 0, dealt[2] = { 0, 0 };
     for (KlyTestCase *tc = g_head; tc; tc = tc->next) ncases++;

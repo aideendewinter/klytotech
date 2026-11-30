@@ -1,13 +1,29 @@
 #!/usr/bin/env bash
 # Prints the per-suite timing summary of a test run from the reports the
 # suites write when KLY_TEST_REPORT=<dir> is set (tests/test_main.c):
-# every suite by run time, then the slowest cases.
+# the output of suites that failed (under zig build test it goes to
+# <dir>/<suite>.log), every suite by run time, then the slowest cases.
 #
 #   tools/test-times.sh DIR [CASES]     CASES: how many slow cases (default 15)
 set -euo pipefail
 dir="${1:?usage: test-times.sh DIR [CASES]}"
 ncases="${2:-15}"
 shopt -s nullglob
+# The suites' output (<suite>.log): shown for those that failed a case or
+# didn't finish (no report: crashed, killed or timed out).
+for log in "$dir"/*.log; do
+    suite="$(basename "$log" .log)"
+    tsv="$dir/$suite.tsv"
+    if [[ ! -f "$tsv" ]]; then
+        echo "==== $suite did not finish; its output:"
+    elif ! head -1 "$tsv" | awk -F'\t' '{ exit !($5 > 0) }'; then
+        continue
+    else
+        echo "==== $suite failed; its output:"
+    fi
+    cat "$log"
+    echo
+done
 files=("$dir"/*.tsv)
 if [[ ${#files[@]} -eq 0 ]]; then
     echo "test times: no suite reports in $dir"

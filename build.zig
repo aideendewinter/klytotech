@@ -280,6 +280,17 @@ pub fn build(b: *std.Build) void {
                 else
                     std.Build.Step.Run.create(b, b.fmt("run test_{s}", .{suite}));
                 run.addFileArg(exe.getEmittedBin());
+                // Output captured rather than inherited: a Run step inheriting
+                // stdio holds a global lock, so the suites would run one at a
+                // time whatever -j says. Zig prints a suite's captured output
+                // under its step name (as "failed command" even when it
+                // passed); with KLY_TEST_REPORT set they write it to
+                // <dir>/<suite>.log instead and tools/test-times.sh shows the
+                // logs of the suites that failed. Side effects: always run,
+                // never answered from the cache.
+                run.expectExitCode(0);
+                run.has_side_effects = true;
+                run.addArg("--log-to-report");
                 if (shards > 1) run.addArg(b.fmt("--shard={d}/{d}", .{ k, shards }));
                 if (test_filter) |tf| run.addArg(tf);
                 // Suites that compile project shaders at runtime (custom shift
