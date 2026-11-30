@@ -154,6 +154,11 @@ typedef struct KlyTerrainView {
     /* Presentation seconds (wind) when there are no view constants (the
      * renderer's carry their own time: VIEW_TIME). */
     float time;
+    /* The renderer's streamed-texture residency table
+     * (kly_renderer_residency_table), which model foliage's textures
+     * (KlyFoliageMeshSlot.texture, streamed indices) resolve through; 0 or
+     * NONE = none (they draw their base colour only). */
+    uint32_t textures;
 } KlyTerrainView;
 
 #define KLY_TERRAIN_SHADOW_VIEWS 16u

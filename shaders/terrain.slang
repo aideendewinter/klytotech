@@ -346,7 +346,7 @@ struct FoliagePush {
     uint frame;
     float2 origin;      // zone origin xz, wrapped every 4096 m (wind gusts)
     uint depth;         // velocity: the view's depth texture
-    uint pad;
+    uint textures;      // the renderer's residency table (models' streamed textures); NONE = none
 };
 [[vk::push_constant]] ConstantBuffer<FoliagePush> fp;
 
@@ -518,7 +518,7 @@ float4 foliage_albedo(FsIn i, float3 n) {
         uint at = M_TYPES + fp.type * M_TYPE_SIZE;
         uint t = m.Load(at + 48 + k * 4);
         float4 f = asfloat(m.Load4(at + 64 + k * 16));
-        float4 c = t != NONE ? tex(t).Sample(ws, i.uv) : float4(1, 1, 1, 1);
+        float4 c = t != NONE ? material_sample(fp.textures, t, ws, i.uv, float4(1, 1, 1, 1)) : float4(1, 1, 1, 1);
         float jit = 0.92 + 0.16 * rnd;
         return float4(c.rgb * f.rgb * jit * i.ao, c.a);
     }
