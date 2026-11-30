@@ -308,7 +308,8 @@ pub fn build(b: *std.Build) void {
 /// slow ones dealt out separately), so a long suite doesn't keep the run
 /// going on one core after everything else has finished.
 const test_shards = .{
-    .{ "character", 4 },
+    .{ "character", 3 },
+    .{ "runtime_example", 2 },
     .{ "editor_anim", 2 },
     .{ "character_anim", 2 },
 };
