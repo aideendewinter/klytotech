@@ -202,13 +202,19 @@ static inline char *rf_read_rel(const char *dir, const char *rel, size_t *size) 
     return d;
 }
 
-static inline void rf_copy_example(const char *dst) {
+/* The example's art packs (`zig build example-assets -Dfetch-art`) are
+ * left out of copies unless asked for: the example runs without them, and
+ * cooking them in every test that copies it would be slow. */
+#define RF_EXAMPLE_ART "assets/thirdparty/"
+
+static inline void rf_copy_example_with(const char *dst, bool art) {
     char src[512];
     rf_example_dir(src, sizeof src);
     RfNameList files = { 0 };
     rf_list_files(src, "", &files);
     KLY_CHECK(files.len > 0);
     kly_vec_foreach(char *, f, &files) {
+        if (!art && strncmp(*f, RF_EXAMPLE_ART, strlen(RF_EXAMPLE_ART)) == 0) continue;
         size_t n;
         char *d = rf_read_rel(src, *f, &n);
         KLY_CHECK(d);
@@ -216,6 +222,19 @@ static inline void rf_copy_example(const char *dst) {
         kly_free(d);
     }
     rf_free_list(&files);
+}
+
+static inline void rf_copy_example(const char *dst) { rf_copy_example_with(dst, false); }
+
+/* Whether the art packs are installed in examples/jac. */
+static inline bool rf_example_has_art(void) {
+    char src[512];
+    rf_example_dir(src, sizeof src);
+    KlyStrBuf p = { 0 };
+    kly_path_join(&p, src, RF_EXAMPLE_ART);
+    bool ok = kly_fs_is_dir(kly_sb_cstr(&p));
+    kly_sb_free(&p);
+    return ok;
 }
 
 

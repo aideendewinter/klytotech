@@ -105,6 +105,16 @@ world built from a tileset, an outdoor world, a portal between them and a
 world shift to a spirit world. It is plain text (KDL), regenerated with
 `zig-out/bin/klyto-example-jac`.
 
+Its rooms and the Meadow are dressed with furniture and props from CC0 art
+packs ([CREDITS.md](../CREDITS.md)), which aren't in the repository. One
+command fetches them into `examples/jac/assets/thirdparty/` (ignored by git);
+without them the example runs the same, with its generated architecture,
+lamps and paintings only:
+
+```sh
+zig build example-assets -Dfetch-art
+```
+
 ```sh
 zig-out/bin/klyto-editor --project examples/jac   # open it in the editor
 zig-out/bin/klyto-player examples/jac             # play it in a window

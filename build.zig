@@ -218,7 +218,9 @@ pub fn build(b: *std.Build) void {
         mod.addCSourceFiles(.{ .files = &app[1], .flags = cflags });
         mod.linkLibrary(engine);
         media.use(mod);
-        b.installArtifact(b.addExecutable(.{ .name = app[0], .root_module = mod }));
+        const exe = b.addExecutable(.{ .name = app[0], .root_module = mod });
+        b.installArtifact(exe);
+        if (comptime std.mem.eql(u8, app[0], "klyto-example-jac")) addExampleAssets(b, exe);
     }
 
     // ---- generated character base: files written at build time, never committed ----
@@ -281,4 +283,33 @@ pub fn build(b: *std.Build) void {
             test_step.dependOn(&run.step);
         }
     }
+}
+
+/// `zig build example-assets -Dfetch-art`: fetches the example's art packs
+/// (the lazy dependencies art_*) and installs the files the example uses
+/// into examples/jac/assets/thirdparty (ignored by git), with .kmeta
+/// sidecars and the packs' licenses. The example runs without them.
+///
+/// The option is what keeps the packs lazy: a build script can't tell which
+/// steps were asked for, and asking for a lazy dependency fetches it, so
+/// without the option no build fetches them.
+fn addExampleAssets(b: *std.Build, exe: *std.Build.Step.Compile) void {
+    const step = b.step("example-assets", "Fetch the example's art packs into examples/jac/assets/thirdparty (with -Dfetch-art; see CREDITS.md)");
+    const fetch = b.option(bool, "fetch-art", "Fetch the example's art packs (`zig build example-assets`)") orelse false;
+    if (!fetch) {
+        step.dependOn(&b.addFail("the example's art packs are fetched only when asked: zig build example-assets -Dfetch-art").step);
+        return;
+    }
+    const packs = .{ "art_kaykit_furniture_bits", "art_kaykit_medieval_hexagon" };
+    const run = b.addRunArtifact(exe);
+    run.setCwd(b.path("."));
+    run.addArgs(&.{ "--art", "examples/jac" });
+    var all = true;
+    inline for (packs) |name| {
+        if (b.lazyDependency(name, .{})) |dep| {
+            run.addPrefixedDirectoryArg(name ++ "=", dep.path(""));
+        } else all = false;
+    }
+    run.has_side_effects = true;
+    if (all) step.dependOn(&run.step);
 }

@@ -14,6 +14,25 @@
 
 #include "../examples/jac/gen_jac.c"
 
+/* Renders until the textures in view are on the GPU: with texture
+ * streaming a texture samples as its material's constant (white) until its
+ * first mips land, which takes a frame to ask for them and a loader thread
+ * to copy them. */
+static void render_textured(KlyRuntime *rt, uint32_t w, uint32_t h, uint8_t *px) {
+    KlyRenderer *r = kly_runtime_renderer(rt);
+    bool ready = false;
+    for (int i = 0; i < 400 && !ready; ++i) {
+        kly_runtime_wait_resident(rt);
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, w, h, px));
+        uint64_t resident, uploading;
+        kly_renderer_texture_memory(r, &resident, &uploading);
+        ready = i >= 3 && uploading == 0 && resident > 0;
+        if (!ready) kly_thread_sleep_ms(5);
+    }
+    KLY_EXPECT(ready);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, w, h, px));
+}
+
 KLY_TEST(example_matches_its_generator) {
     char src[512], out[512];
     rf_example_dir(src, sizeof src);
@@ -30,8 +49,10 @@ KLY_TEST(example_matches_its_generator) {
     bool shaders = kly_shader_graph_slangc_available();
     uint32_t i = 0, j = 0, differ = 0;
     while (i < want.len || j < have.len) {
-        /* the game module's sources (src/) are written by hand, not generated */
-        if (j < have.len && (strncmp(have.data[j], "src/", 4) == 0 || (!shaders && strncmp(have.data[j], "shaders/compiled/", 17) == 0))) {
+        /* the game module's sources (src/) are written by hand, not generated;
+         * the art packs are fetched (zig build example-assets), not generated */
+        if (j < have.len && (strncmp(have.data[j], "src/", 4) == 0 || strncmp(have.data[j], RF_EXAMPLE_ART, strlen(RF_EXAMPLE_ART)) == 0 ||
+                             (!shaders && strncmp(have.data[j], "shaders/compiled/", 17) == 0))) {
             j++;
             continue;
         }
@@ -187,8 +208,18 @@ KLY_TEST(example_renders_offscreen) {
     KLY_EXPECT(st.gpu_zones >= 2); /* hall and gallery cooked and uploaded */
     enum { W = 160, H = 90 };
     uint8_t *px = kly_alloc(W * H * 4);
-    kly_runtime_wait_resident(rt); /* captures show what is loaded */
-    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+    render_textured(rt, W, H, px);
+    const char *shots = getenv("KLY_TEST_SHOTS");
+    if (shots) {
+        char path[700];
+        snprintf(path, sizeof path, "%s/example_render.ppm", shots);
+        FILE *fp = fopen(path, "wb");
+        if (fp) {
+            fprintf(fp, "P6 %d %d 255\n", W, H);
+            for (uint32_t i = 0; i < W * H; i++) fwrite(&px[i * 4], 1, 3, fp);
+            fclose(fp);
+        }
+    }
     /* Walls fill the view (the clear colour is sky blue). */
     uint32_t sky = 0;
     for (uint32_t i = 0; i < W * H; ++i) {
@@ -319,17 +350,18 @@ KLY_TEST(example_draws_shader_graph_materials) {
     kly_runtime_run_ticks(rt, 20);
     enum { W = 192, H = 108 };
     uint8_t *px = kly_alloc(W * H * 4);
-    kly_runtime_wait_resident(rt); /* captures show what is loaded */
-    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+    render_textured(rt, W, H, px);
     uint32_t h = kly_renderer_material_shader_find(r, asset_guid("materials/portal_glow.kgraph"));
     KLY_EXPECT(h != 0); /* the hall's zone registered the graph's shader */
     /* the shipped cache (shaders/compiled) has it: drawn from the first frame, with or without slangc */
     KLY_EXPECT(kly_renderer_material_shader_ready(r, h));
-    /* the frame's glow: bands of pale blue light, brighter than the sky beyond the portal */
+    /* the frame's glow: bands of pale blue light, bluer than the sky beyond
+     * the portal (the hall's wood floor and beams expose them a little
+     * darker than the plain kit did) */
     uint32_t glow = 0;
     for (uint32_t i = 0; i < W * H; ++i) {
         const uint8_t *p = &px[i * 4];
-        glow += p[2] > 215 && p[1] > 165 && p[0] < p[2] - 40;
+        glow += p[2] > 195 && p[1] > 145 && p[0] < p[2] - 40;
     }
     const char *shots = getenv("KLY_TEST_SHOTS");
     if (shots) {
@@ -966,9 +998,11 @@ static void restyle_worlds(const char *root) {
     kly_project_destroy(p);
 }
 
+static bool with_art; /* walk_digests copies the art packs too */
+
 static void walk_digests(const char *name, uint32_t workers, bool renderer, int every, int frames, uint64_t *out, int ticks) {
     char root[512];
-    rf_copy_example(rf_dir(name, root, sizeof root));
+    rf_copy_example_with(rf_dir(name, root, sizeof root), with_art);
     if (restyle) restyle_worlds(root);
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = workers, .settings_path = "",
                                                            .renderer = renderer, .cook_assets = true });
@@ -1055,8 +1089,7 @@ KLY_TEST(example_lamps_light_the_hall) {
     kly_runtime_run_ticks(rt, 10);
     enum { W = 128, H = 72 };
     uint8_t *lit = kly_alloc(W * H * 4), *dark = kly_alloc(W * H * 4);
-    kly_runtime_wait_resident(rt);
-    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, lit));
+    render_textured(rt, W, H, lit);
     KlyEcs *ecs = kly_runtime_ecs(rt);
     uint32_t lamps = 0;
     for (uint64_t i = 0; i < 3; ++i) {
@@ -1089,6 +1122,277 @@ KLY_TEST(example_sky_and_grade_leave_the_simulation_alone) {
     restyle = true;
     walk_digests("jac-sky-restyled", 2, true, 2, 1, b, T);
     restyle = false;
+    int first = -1;
+    for (int t = 0; t < T; ++t)
+        if (first < 0 && a[t] != b[t]) first = t;
+    KLY_EXPECT_EQ_INT(first, -1);
+    kly_free(a);
+    kly_free(b);
+}
+
+/* ---- the architecture kit and the art packs ---- */
+
+typedef KlyVec(float) TriVec; /* x0 y0 z0 x1 y1 z1 x2 y2 z2 per triangle */
+
+typedef struct SealCtx {
+    const KlyTileset *ts;
+    TriVec *cols;              /* horizontal-ish triangles per cell column */
+    int32_t x0, z0, nx, nz;
+    TriVec piece[KLY_ARRAY_COUNT(kit_pieces)];
+    bool built[KLY_ARRAY_COUNT(kit_pieces)];
+} SealCtx;
+
+/* A kit piece's triangles that face up or down (all parts, dressing too:
+ * what is drawn). */
+static const TriVec *piece_tris(SealCtx *c, const char *mesh) {
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(kit_pieces); ++i) {
+        char rel[96];
+        snprintf(rel, sizeof rel, "kit/%s.gltf", kit_pieces[i].name);
+        if (strcmp(rel, mesh) != 0) continue;
+        if (!c->built[i]) {
+            KitMesh m = { 0 };
+            kit_pieces[i].build(&m);
+            for (int mat = 0; mat < MAT_COUNT; ++mat)
+                for (int d = 0; d < 2; ++d) {
+                    const KitPart *k = &m.part[mat][d];
+                    for (uint32_t t = 0; t + 2 < k->idx.len; t += 3) {
+                        const float *a = &k->pos.data[k->idx.data[t] * 3], *b = &k->pos.data[k->idx.data[t + 1] * 3],
+                                    *e = &k->pos.data[k->idx.data[t + 2] * 3];
+                        float u[3], v[3], n[3];
+                        v3sub(u, b, a);
+                        v3sub(v, e, a);
+                        v3cross(n, u, v);
+                        float len = sqrtf(v3dot(n, n));
+                        if (len <= 0 || fabsf(n[1]) < 0.5f * len) continue;
+                        for (int q = 0; q < 3; ++q) kly_vec_push(&c->piece[i], a[q]);
+                        for (int q = 0; q < 3; ++q) kly_vec_push(&c->piece[i], b[q]);
+                        for (int q = 0; q < 3; ++q) kly_vec_push(&c->piece[i], e[q]);
+                    }
+                }
+            kit_mesh_free(&m);
+            c->built[i] = true;
+        }
+        return &c->piece[i];
+    }
+    return NULL;
+}
+
+static void seal_tile(void *user, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell cell) {
+    SealCtx *c = user;
+    if (layer != KLY_TILE_LAYER_STRUCTURE || cell.tile >= c->ts->tiles.len || !c->ts->tiles.data[cell.tile].mesh) return;
+    const TriVec *tris = piece_tris(c, c->ts->tiles.data[cell.tile].mesh);
+    KLY_REQUIRE(tris != NULL);
+    /* placed like the runtime places tiles (rt_zone_static_instances) */
+    const double *g = c->ts->grid;
+    uint8_t xf = cell.xform & KLY_XFORM_MASK;
+    KlyMat4 m = kly_mat4_trs(kly_v3((float)((x + 0.5) * g[0]), (float)(y * g[1]), (float)((z + 0.5) * g[2])),
+                             kly_quat_axis_angle(kly_v3(0, 1, 0), (float)(xf & KLY_XFORM_ROT_MASK) * (KLY_PI * 0.5f)),
+                             kly_v3((xf & KLY_XFORM_MIRROR) ? -1.0f : 1.0f, 1, 1));
+    TriVec *col = &c->cols[(z - c->z0) * c->nx + (x - c->x0)];
+    for (uint32_t i = 0; i < tris->len; i += 3) {
+        KlyVec3 p = kly_mat4_mul_point(m, kly_v3(tris->data[i], tris->data[i + 1], tris->data[i + 2]));
+        kly_vec_push(col, p.x);
+        kly_vec_push(col, p.y);
+        kly_vec_push(col, p.z);
+    }
+}
+
+/* Heights of the surfaces straight above / below (x, from_y, z) in the
+ * columns around cell (cx, cz): the nearest above and below, or +-1e9. */
+static void vertical_hits(const SealCtx *c, int32_t cx, int32_t cz, float x, float y, float z, float *up, float *down) {
+    *up = 1e9f, *down = -1e9f;
+    for (int32_t dz = -1; dz <= 1; ++dz)
+        for (int32_t dx = -1; dx <= 1; ++dx) {
+            int32_t ix = cx + dx - c->x0, iz = cz + dz - c->z0;
+            if (ix < 0 || iz < 0 || ix >= c->nx || iz >= c->nz) continue;
+            const TriVec *col = &c->cols[iz * c->nx + ix];
+            for (uint32_t t = 0; t + 8 < col->len; t += 9) {
+                const float *a = &col->data[t], *b = &col->data[t + 3], *e = &col->data[t + 6];
+                float d = (b[0] - a[0]) * (e[2] - a[2]) - (e[0] - a[0]) * (b[2] - a[2]);
+                if (fabsf(d) < 1e-9f) continue;
+                float l1 = ((x - a[0]) * (e[2] - a[2]) - (e[0] - a[0]) * (z - a[2])) / d;
+                float l2 = ((b[0] - a[0]) * (z - a[2]) - (x - a[0]) * (b[2] - a[2])) / d;
+                if (l1 < -1e-5f || l2 < -1e-5f || l1 + l2 > 1.0f + 1e-5f) continue;
+                float h = a[1] + l1 * (b[1] - a[1]) + l2 * (e[1] - a[1]);
+                if (h > y && h < *up) *up = h;
+                if (h < y && h > *down) *down = h;
+            }
+        }
+}
+
+/* The rooms are closed: from anywhere inside one, up to the walls' faces
+ * (walls stand in the middle of their cells, 0.4 m thick), straight up is
+ * a ceiling and straight down a floor. The kit's floors and ceilings once
+ * covered only their own cells, so a 0.8 m strip along every wall was
+ * open: the sky showed as bright lines where walls met the ceiling. */
+KLY_TEST(example_rooms_are_closed_up_to_their_walls) {
+    KlyTileset ts;
+    KLY_REQUIRE(interior_tileset(&ts));
+    KlyTileGrid *g = kly_tile_grid_create();
+    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 2026 });
+    KLY_REQUIRE(example_rooms(b));
+    KlyCellBox box;
+    KLY_REQUIRE(kly_tile_grid_bounds(g, &box));
+    SealCtx c = { .ts = &ts, .x0 = box.min[0], .z0 = box.min[2], .nx = box.max[0] - box.min[0], .nz = box.max[2] - box.min[2] };
+    c.cols = kly_alloc(sizeof(TriVec) * (size_t)(c.nx * c.nz));
+    memset(c.cols, 0, sizeof(TriVec) * (size_t)(c.nx * c.nz));
+    kly_tile_grid_visit(g, box, seal_tile, &c);
+    int32_t floor_tile = kly_tileset_find_tile(&ts, "floor");
+    KLY_REQUIRE(floor_tile >= 0);
+    const double *gs = ts.grid;
+    uint32_t points = 0, open_up = 0, open_down = 0;
+    for (int32_t z = box.min[2]; z < box.max[2]; ++z)
+        for (int32_t x = box.min[0]; x < box.max[0]; ++x) {
+            if (kly_tile_grid_get(g, x, 0, z, KLY_TILE_LAYER_STRUCTURE).tile != (uint16_t)floor_tile) continue;
+            /* the floor cell and 0.75 m around it: short of the faces of
+             * the walls in the cells next to it */
+            for (int i = 0; i <= 14; ++i)
+                for (int j = 0; j <= 14; ++j) {
+                    float px = (float)((x + 0.5) * gs[0]) - 1.75f + 0.25f * (float)i;
+                    float pz = (float)((z + 0.5) * gs[2]) - 1.75f + 0.25f * (float)j;
+                    float up, down;
+                    vertical_hits(&c, x, z, px, 1.0f, pz, &up, &down);
+                    points++;
+                    if (up > 8.0f) {
+                        if (open_up < 5) fprintf(stderr, "    open above %.2f %.2f\n", (double)px, (double)pz);
+                        open_up++;
+                    }
+                    if (down < -0.5f || down > 0.25f) {
+                        if (open_down < 5) fprintf(stderr, "    no floor under %.2f %.2f (%.2f)\n", (double)px, (double)pz, (double)down);
+                        open_down++;
+                    }
+                }
+        }
+    KLY_EXPECT(points > 10000);
+    KLY_EXPECT_EQ_INT(open_up, 0);
+    KLY_EXPECT_EQ_INT(open_down, 0);
+    for (int32_t i = 0; i < c.nx * c.nz; ++i) kly_vec_free(&c.cols[i]);
+    kly_free(c.cols);
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(kit_pieces); ++i) kly_vec_free(&c.piece[i]);
+    kly_tile_build_destroy(b);
+    kly_tile_grid_destroy(g);
+    kly_tileset_free(&ts);
+}
+
+/* The kit's textures are the generator's own PNGs, small (the image
+ * importer decodes them: example_runs_without_its_art_packs). */
+KLY_TEST(example_kit_textures_are_small_pngs) {
+    size_t total = 0;
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(textures); ++i) {
+        ByteVec png = { 0 };
+        texture_png(&textures[i], &png);
+        KLY_EXPECT(png.len > 1000 && png.len < 64 * 1024);
+        total += png.len;
+        kly_vec_free(&png);
+    }
+    fprintf(stderr, "    kit textures: %zu bytes\n", total);
+    KLY_EXPECT(total < 160 * 1024);
+}
+
+static uint32_t art_entities(KlyRuntime *rt, uint64_t first, uint32_t n, uint32_t *with_collider) {
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    uint32_t found = 0;
+    for (uint64_t i = 0; i < n; ++i) {
+        KlyEntity e = kly_entity_by_guid(ecs, first + i);
+        if (!e) continue;
+        found++;
+        if (kly_get(ecs, e, KlyCollider) || kly_get(ecs, e, KlyRigidBody)) (*with_collider)++;
+    }
+    return found;
+}
+
+/* Without the art packs (the repository as cloned) the example loads,
+ * cooks its own kit and places the dressing, whose pack models are simply
+ * missing; nothing dressing places collides. */
+KLY_TEST(example_runs_without_its_art_packs) {
+    char root[512];
+    rf_copy_example(rf_dir("jac-no-art", root, sizeof root));
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .assets = true, .cook_assets = true });
+    KLY_REQUIRE(rt != NULL);
+    KlyAssetDb *db = kly_runtime_assets(rt);
+    KLY_REQUIRE(db != NULL);
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(kit_pieces); ++i) {
+        char rel[96];
+        snprintf(rel, sizeof rel, "kit/%s.gltf", kit_pieces[i].name);
+        KLY_EXPECT(kly_assets_find(db, rel) == asset_guid(rel));
+    }
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(art_models); ++i) KLY_EXPECT(kly_assets_by_guid(db, art_guid(base_name(art_models[i].src))) == 0);
+    KLY_REQUIRE(kly_runtime_new_game(rt));
+    KLY_EXPECT(kly_runtime_settle(rt, 3));
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(textures); ++i) { /* the generator's PNGs decode */
+        char rel[96];
+        snprintf(rel, sizeof rel, "kit/textures/%s.png", textures[i].name);
+        KlyAssetInfo info;
+        KLY_EXPECT(kly_assets_info(db, asset_guid(rel), &info) && info.cook_state == KLY_COOK_READY && info.warnings == 0);
+    }
+    KLY_EXPECT(kly_runtime_settle(rt, 3));
+    uint32_t colliders = 0;
+    KLY_EXPECT(art_entities(rt, DRESS_HALL_GUID, 64, &colliders) >= 10);
+    KLY_EXPECT(art_entities(rt, DRESS_GALLERY_GUID, 64, &colliders) >= 10);
+    KLY_EXPECT_EQ_INT(colliders, 0);
+    kly_runtime_destroy(rt);
+}
+
+/* With the art packs installed (zig build example-assets -Dfetch-art), the
+ * example cooks every pack model under the GUID its zones name, draws them
+ * (the hall's sitting corner looks different with them), and plays tick
+ * for tick as without them. Skipped when the packs aren't installed. */
+KLY_TEST(example_draws_its_art_packs_and_plays_the_same) {
+    if (!rf_example_has_art()) {
+        fprintf(stderr, "    note: art packs not installed (zig build example-assets -Dfetch-art), test skipped\n");
+        return;
+    }
+    char root[512];
+    uint8_t *px[2] = { NULL, NULL };
+    enum { W = 128, H = 72 };
+    for (int art = 0; art < 2; ++art) {
+        rf_copy_example_with(rf_dir(art ? "jac-art" : "jac-art-none", root, sizeof root), art == 1);
+        KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                               .renderer = true, .assets = true, .cook_assets = true });
+        KLY_REQUIRE(rt != NULL);
+        KlyAssetDb *db = kly_runtime_assets(rt);
+        KLY_REQUIRE(db != NULL);
+        for (size_t i = 0; art && i < KLY_ARRAY_COUNT(art_models); ++i) {
+            char rel[160];
+            art_rel(&art_models[i], rel, sizeof rel);
+            KlyAssetInfo info;
+            KLY_EXPECT(kly_assets_find(db, rel) == asset_guid(rel));
+            KLY_EXPECT(kly_assets_info(db, asset_guid(rel), &info) && info.cook_state != KLY_COOK_FAILED);
+        }
+        if (!kly_runtime_renderer(rt)) {
+            fprintf(stderr, "    note: no Vulkan device, art pack render skipped\n");
+            kly_runtime_destroy(rt);
+            break;
+        }
+        kly_setting_set_bool(kly_runtime_settings(rt), "render.post.auto_exposure", false);
+        KLY_REQUIRE(kly_runtime_new_game(rt));
+        KLY_EXPECT(kly_runtime_settle(rt, 3));
+        hall_camera(rt, kly_v3(18.0f, 1.8f, 19.0f), kly_v3(23.4f, 0.6f, 24.5f));
+        kly_runtime_run_ticks(rt, 10);
+        px[art] = kly_alloc(W * H * 4);
+        render_textured(rt, W, H, px[art]);
+        kly_runtime_destroy(rt);
+    }
+    if (px[0] && px[1]) {
+        uint32_t differ = 0;
+        for (uint32_t i = 0; i < W * H; ++i) {
+            int d = 0;
+            for (int c = 0; c < 3; ++c) d += abs((int)px[0][i * 4 + c] - (int)px[1][i * 4 + c]);
+            differ += d > 24;
+        }
+        fprintf(stderr, "    sitting corner: %u of %u pixels differ with the packs\n", differ, W * H);
+        KLY_EXPECT(differ > W * H / 50);
+    }
+    kly_free(px[0]);
+    kly_free(px[1]);
+    /* the game: the same digests with and without */
+    enum { T = 120 };
+    uint64_t *a = kly_alloc(sizeof(uint64_t) * T), *b = kly_alloc(sizeof(uint64_t) * T);
+    walk_digests("jac-art-walk-none", 2, false, 1, 0, a, T);
+    with_art = true;
+    walk_digests("jac-art-walk", 2, false, 1, 0, b, T);
+    with_art = false;
     int first = -1;
     for (int t = 0; t < T; ++t)
         if (first < 0 && a[t] != b[t]) first = t;

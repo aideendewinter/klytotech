@@ -172,7 +172,7 @@ present.
 | `include/kly/` | Public C API, one header per module |
 | `engine/<module>/` | Module implementation (`module.zig` lists its sources and tests) |
 | `apps/` | `klyto-player`, `klyto-editor`, example and screenshot generators |
-| `examples/jac/` | Example project following the design's user story |
+| `examples/jac/` | Example project following the design's user story (its art: [CREDITS.md](CREDITS.md)) |
 | `shaders/` | Engine shaders (Slang) |
 | `tests/` | Test suites (`test_<suite>.c`) and the test harness |
 | `third_party/` | Build helpers for fetched dependencies |
@@ -191,3 +191,6 @@ with Klytotech under any license, closed source included. Your game's code
 and content stay yours; the engine itself, including any changes you make to
 it, stays under the GPL, so its source must be available when you distribute
 it.
+
+Third-party content (the example project's art packs, the editor's fonts) is
+credited, with its licenses, in [CREDITS.md](CREDITS.md).
