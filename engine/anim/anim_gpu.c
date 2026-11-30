@@ -337,9 +337,16 @@ uint32_t kly_skin_gpu_execute(KlySkinGpu *g) {
         KlySkinInstance *in = g->instances.data[i];
         if (!in->due) continue;
         if (in->mode == KLY_SKINNING_DUAL_QUATERNION) {
-            KlyDualQuat *dq = (KlyDualQuat *)kly_alloc(sizeof(KlyDualQuat) * in->joint_count);
-            for (uint32_t j = 0; j < in->joint_count; j++) dq[j] = kly_dual_quat_from_mat4(in->pal[j]);
-            kly_cmd_upload_buffer(cmd, in->palette, 0, dq, sizeof(KlyDualQuat) * in->joint_count);
+            /* real, dual, (scale, 0, 0, 0): 48 B per joint (skin.slang) */
+            float *dq = (float *)kly_alloc(sizeof(float) * 12 * in->joint_count);
+            for (uint32_t j = 0; j < in->joint_count; j++) {
+                KlyDualQuat d = kly_dual_quat_from_mat4(in->pal[j]);
+                float *o = dq + 12 * j;
+                o[0] = d.real.x, o[1] = d.real.y, o[2] = d.real.z, o[3] = d.real.w;
+                o[4] = d.dual.x, o[5] = d.dual.y, o[6] = d.dual.z, o[7] = d.dual.w;
+                o[8] = kly_mat4_uniform_scale(in->pal[j]), o[9] = o[10] = o[11] = 0.0f;
+            }
+            kly_cmd_upload_buffer(cmd, in->palette, 0, dq, sizeof(float) * 12 * in->joint_count);
             kly_free(dq);
         } else {
             kly_cmd_upload_buffer(cmd, in->palette, 0, in->pal, sizeof(KlyMat4) * in->joint_count);
