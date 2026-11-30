@@ -15,6 +15,12 @@
 # zig-pkg/<hash>/ under a typical Windows checkout, passes 260 characters.
 # Zig unpacks those (checked with 268), but other Windows tools may not.
 #
+# Content packs (art, models, textures, sounds: dependencies named art_*)
+# also need a row in the license table below, and fail unless it names a
+# license we accept for content (CC0 or CC-BY: never share-alike,
+# non-commercial or no-derivatives, never unknown) and the package's own
+# license file says so. Each is credited in CREDITS.md.
+#
 # Packages fetched only on hosts that create symlinks freely (the Linux Slang
 # release) may hold symlinks; see `host_only` below.
 #
@@ -51,6 +57,40 @@ RESERVED |= {f"{d}{i}" for d in ("COM", "LPT") for i in list("0123456789") + ["\
 BAD_CHARS = set('<>:"|?*\\') | {chr(c) for c in range(32)}
 # Packages build_deps.zig fetches only on one kind of host, and that host.
 host_only = {"slang_linux_x86_64": "linux"}
+
+# Content packs: license (SPDX), the page it was checked on when the pack
+# was added, the package's license file and text that file must contain.
+CONTENT_LICENSES = {
+    "art_kaykit_furniture_bits": ("CC0-1.0", "https://kaylousberg.itch.io/furniture-bits",
+                                  "addons/kaykit_furniture_bits/Assets/LICENSE.txt", "publicdomain/zero/1.0"),
+    "art_kaykit_medieval_hexagon": ("CC0-1.0", "https://kaylousberg.itch.io/kaykit-medieval-hexagon",
+                                    "addons/kaykit_medieval_hexagon_pack/LICENSE.txt", "publicdomain/zero/1.0"),
+}
+ACCEPTED = {"CC0-1.0", "CC-BY-3.0", "CC-BY-4.0"}
+REFUSED_TEXT = ("sharealike", "share-alike", "noncommercial", "non-commercial", "noderivatives", "-sa/", "-nc/", "-nd/")
+
+def license_check(name, path):
+    """Problems with a content pack's license; none for other packages."""
+    if not name.startswith("art_"):
+        return []
+    row = CONTENT_LICENSES.get(name)
+    if not row:
+        return ["content pack without a row in the license table (tools/check-deps.sh)"]
+    spdx, page, file, phrase = row
+    out = []
+    if spdx not in ACCEPTED:
+        out.append(f"license {spdx} is not accepted for content (only {', '.join(sorted(ACCEPTED))})")
+    text = read_member(path, file) if path else None
+    if text is None:
+        out.append(f"license file {file} not found in the package")
+    else:
+        low = text.lower().replace(" ", "")
+        if phrase.lower() not in low:
+            out.append(f"{file} does not say {phrase!r}")
+        for bad in REFUSED_TEXT:
+            if bad in low:
+                out.append(f"{file} mentions {bad!r}")
+    return out
 
 def deps_of(zon_text):
     """(name, url) of each dependency in a build.zig.zon."""
@@ -162,14 +202,20 @@ while queue:
         entries, d = entries_git(url)
         sub = subprocess.run(["git", "-C", d, "show", "FETCH_HEAD:build.zig.zon"],
                              capture_output=True).stdout.decode() or None
+        path = None
     else:
         path = download(url)
         entries = entries_archive(path)
         sub = read_member(path, "build.zig.zon") if ("build.zig.zon", "file") in entries else None
     problems, warnings = check(name, entries)
+    problems += license_check(name, path)
+    if name in CONTENT_LICENSES:
+        note_license = f", content: {CONTENT_LICENSES[name][0]}"
+    else:
+        note_license = ""
     via = "" if parent == "build.zig.zon" else f" (via {parent})"
     note = f", fetched on {host_only[name]} hosts only" if name in host_only else ""
-    print(f"{'FAIL' if problems else 'ok  '} {name}{via}: {len(entries)} entries{note}")
+    print(f"{'FAIL' if problems else 'ok  '} {name}{via}: {len(entries)} entries{note}{note_license}")
     for p in problems:
         print(f"       {p}")
     if warnings:

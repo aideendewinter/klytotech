@@ -393,6 +393,60 @@ KLY_TEST(import_gltf_portal_faces) {
     cooked_done(&c);
 }
 
+/* Detail primitives (extras kly_detail on the primitive, mesh or
+ * material) are drawn but left out of the collision triangles;
+ * KHR_materials_emissive_strength scales the emissive factor. */
+KLY_TEST(import_gltf_detail_and_emissive_strength) {
+    new_project("detail");
+    static const float quad[12] = { -1, 0, -1, 1, 0, -1, 1, 0, 1, -1, 0, 1 };
+    static const uint32_t qi[6] = { 0, 2, 1, 0, 3, 2 };
+    GPrim prims[3] = { { fx_cube_pos, fx_cube_nrm, NULL, 24, fx_cube_idx, 36, 0, NULL },
+                       { quad, NULL, NULL, 4, qi, 6, 0, "{\"kly_detail\": true}" },
+                       { fx_cube_pos, fx_cube_nrm, NULL, 24, fx_cube_idx, 36, 1, NULL } };
+    GMesh mesh = { "Piece", prims, 3, NULL };
+    GMat mats[2] = { { "Wall", { 1, 1, 1, 1 }, 0, 1, NULL, NULL, 0 },
+                     { "Glow", { 1, 1, 1, 1 }, 0, 1, NULL, "{\"kly_detail\": true}", 0 } };
+    GModel m = { &mesh, 1, mats, 2, NULL, 0 };
+    KLY_REQUIRE(fx_write_gltf(assets_dir(), "piece", &m));
+    /* the glow material emits, five times its factor */
+    char path[1024];
+    snprintf(path, sizeof path, "%s/piece.gltf", assets_dir());
+    size_t n;
+    char *text = kly_fs_read(path, &n);
+    KLY_REQUIRE(text);
+    const char *glow = "{\"name\":\"Glow\",";
+    char *at = strstr(text, glow);
+    KLY_REQUIRE(at);
+    KlyStrBuf sb = { 0 };
+    kly_sb_append(&sb, (KlyStr){ text, (size_t)(at - text) + strlen(glow) });
+    kly_sb_append_c(&sb, "\"emissiveFactor\":[1,0.5,0.25],\"extensions\":{\"KHR_materials_emissive_strength\":"
+                         "{\"emissiveStrength\":5}},");
+    kly_sb_append_c(&sb, at + strlen(glow));
+    KLY_REQUIRE(kly_fs_write(path, sb.data, sb.len));
+    kly_sb_free(&sb);
+    kly_free(text);
+
+    Cooked c;
+    KLY_REQUIRE(cook_one(&c, "piece.gltf"));
+    KlyModelView v;
+    KLY_REQUIRE(kly_cooked_model_view(c.file.data, c.file.size, &v));
+    KLY_REQUIRE(v.submesh_count == 3);
+    KLY_EXPECT(!(v.submeshes[0].flags & KLY_SUBMESH_DETAIL));
+    KLY_EXPECT(v.submeshes[1].flags & KLY_SUBMESH_DETAIL); /* primitive extras */
+    KLY_EXPECT(v.submeshes[2].flags & KLY_SUBMESH_DETAIL); /* material extras */
+    KLY_EXPECT_NEAR(v.materials[1].emissive[0], 5.0, 1e-5);
+    KLY_EXPECT_NEAR(v.materials[1].emissive[1], 2.5, 1e-5);
+    KLY_EXPECT_NEAR(v.materials[0].emissive[0], 0.0, 1e-6);
+    /* collision: the first cube's 12 triangles only */
+    KlyModelPoints pts = { 0 };
+    KlyModelIndices idx = { 0 };
+    kly_cooked_model_triangles(&v, kly_mat4_identity(), false, &pts, &idx);
+    KLY_EXPECT_EQ_INT(idx.len, 36);
+    kly_vec_free(&pts);
+    kly_vec_free(&idx);
+    cooked_done(&c);
+}
+
 /* ---- images ---- */
 
 KLY_TEST(import_png_mips_and_srgb) {

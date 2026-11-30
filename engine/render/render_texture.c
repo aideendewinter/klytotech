@@ -450,7 +450,7 @@ void render_stream_update(KlyRenderer *r, KlyRenderGraph *g) {
     /* publish finished uploads */
     for (uint32_t i = 0; i < r->textures.len; i++) {
         RenderTexture *t = &r->textures.data[i];
-        t->need = t->need_next;
+        t->need = KLY_MAX(t->need_next, t->need_floor);
         t->need_next = 0;
         if (!t->streamed || !t->pending.id || !kly_rhi_sync_done(rhi, t->pending_sync)) continue;
         kly_rhi_texture_destroy(rhi, t->tex);
@@ -639,6 +639,11 @@ void kly_renderer_texture_memory(const KlyRenderer *r, uint64_t *resident, uint6
     }
     if (resident) *resident = a;
     if (uploading) *uploading = b;
+}
+
+void kly_renderer_texture_set_need_floor(KlyRenderer *r, uint64_t key, float px) {
+    uint64_t at = kly_map_get_or(&r->texture_index, key, 0);
+    if (at) r->textures.data[at - 1].need_floor = px;
 }
 
 void kly_renderer_set_texture_budget(KlyRenderer *r, uint64_t bytes) { r->texture_budget = bytes ? bytes : 512ull << 20; }

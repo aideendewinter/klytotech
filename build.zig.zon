@@ -100,6 +100,26 @@
             .hash = "N-V-__8AACgjPQAs8er3PDxe4Siud09BV1GCjLJSCLK_BwnJ",
             .lazy = true,
         },
+        // Art for the example project (examples/jac), fetched only by
+        // `zig build example-assets`. Content packs are named art_*: each
+        // has a row in the license table of tools/check-deps.sh (CC0 or
+        // CC-BY only, never share-alike or non-commercial) and an entry in
+        // CREDITS.md.
+        // KayKit Furniture Bits 1.0 by Kay Lousberg, CC0 1.0
+        // (https://creativecommons.org/publicdomain/zero/1.0/), at the
+        // commit the Godot Asset Library lists for it (asset 2125).
+        .art_kaykit_furniture_bits = .{
+            .url = "https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0/archive/96d5930a8dbdb363409bbc2d3341718b00e17c9c.tar.gz",
+            .hash = "N-V-__8AAG_HHwCDucTjQltJi7h6zik4B5xThG-JGyJEOSmJ",
+            .lazy = true,
+        },
+        // KayKit Medieval Hexagon Pack 1.0 by Kay Lousberg, CC0 1.0, at
+        // the commit the Godot Asset Library lists for it (asset 2900).
+        .art_kaykit_medieval_hexagon = .{
+            .url = "https://github.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0/archive/84fa4e91af6a88989be7c99e0891cede11f2ca38.tar.gz",
+            .hash = "N-V-__8AAFXZxwGoUZNjBVhp7yULLt21O4hOW2mGCJya5P35",
+            .lazy = true,
+        },
     },
     .paths = .{
         "build.zig",

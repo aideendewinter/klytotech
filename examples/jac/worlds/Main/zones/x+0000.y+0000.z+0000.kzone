@@ -74,16 +74,159 @@ entity 5350631499571922688 {
     KlyName name="hall_lamp_0"
     KlyTransform { pos 9.0 3.2 9.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
     KlyLight type=0 intensity=12.0 range=12.0 shadows=#false { color 1.0 0.7 0.42; }
+    KlyStaticMesh asset=7302461922082001717 mesh=0
 }
 entity 5350631499571922689 {
     KlyName name="hall_lamp_1"
     KlyTransform { pos 25.0 3.2 9.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
     KlyLight type=0 intensity=12.0 range=12.0 shadows=#false { color 1.0 0.7 0.42; }
+    KlyStaticMesh asset=7302461922082001717 mesh=0
 }
 entity 5350631499571922690 {
     KlyName name="hall_lamp_2"
     KlyTransform { pos 17.0 4.2 24.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
     KlyLight type=0 intensity=22.0 range=16.0 shadows=#true { color 1.0 0.7 0.42; }
+    KlyStaticMesh asset=7302461922082001717 mesh=0
+}
+entity 5350631499571922944 {
+    KlyName name="rug_oval_B"
+    KlyTransform { pos 23.40 0.180 23.90; rot 0.0 0.00000000 0.0 1.00000000; scale 0.950 0.400 0.950; }
+    KlyStaticMesh asset=1766610800866723827 mesh=0
+}
+entity 5350631499571922945 {
+    KlyName name="couch_pillows"
+    KlyTransform { pos 23.40 0.200 26.05; rot 0.0 1.00000000 0.0 0.00000000; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=2862504339222296229 mesh=0
+}
+entity 5350631499571922946 {
+    KlyName name="armchair_pillows"
+    KlyTransform { pos 19.90 0.200 23.70; rot 0.0 0.70710678 0.0 0.70710678; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=11991783075395731303 mesh=0
+}
+entity 5350631499571922947 {
+    KlyName name="armchair_pillows"
+    KlyTransform { pos 26.90 0.200 23.50; rot 0.0 0.70710678 0.0 -0.70710678; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=11991783075395731303 mesh=0
+}
+entity 5350631499571922948 {
+    KlyName name="table_low"
+    KlyTransform { pos 23.40 0.200 23.60; rot 0.0 0.00000000 0.0 1.00000000; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=6179405458990276267 mesh=0
+}
+entity 5350631499571922949 {
+    KlyName name="lamp_standing"
+    KlyTransform { pos 28.00 0.200 26.20; rot 0.0 0.00000000 0.0 1.00000000; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=13013623003292475845 mesh=0
+}
+entity 5350631499571922950 {
+    KlyName name="cactus_medium_A"
+    KlyTransform { pos 19.90 0.200 26.10; rot 0.0 0.38268343 0.0 0.92387953; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=15978013685262089621 mesh=0
+}
+entity 5350631499571922951 {
+    KlyName name="table_medium_long"
+    KlyTransform { pos 17.00 0.200 6.05; rot 0.0 0.00000000 0.0 1.00000000; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=4502402981971147687 mesh=0
+}
+entity 5350631499571922952 {
+    KlyName name="lamp_table"
+    KlyTransform { pos 18.30 1.050 5.90; rot 0.0 0.00000000 0.0 1.00000000; scale 0.500 0.500 0.500; }
+    KlyStaticMesh asset=14544393164150402361 mesh=0
+}
+entity 5350631499571922953 {
+    KlyName name="book_set"
+    KlyTransform { pos 15.90 1.200 5.90; rot 0.0 0.38268343 0.0 0.92387953; scale 0.600 0.600 0.600; }
+    KlyStaticMesh asset=13361979008432210449 mesh=0
+}
+entity 5350631499571922954 {
+    KlyName name="chair_A_wood"
+    KlyTransform { pos 16.00 0.200 7.60; rot 0.0 1.00000000 0.0 0.00000000; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=2676645152898836341 mesh=0
+}
+entity 5350631499571922955 {
+    KlyName name="chair_A_wood"
+    KlyTransform { pos 18.20 0.200 7.60; rot 0.0 1.00000000 0.0 0.00000000; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=2676645152898836341 mesh=0
+}
+entity 5350631499571922956 {
+    KlyName name="cabinet_small_decorated"
+    KlyTransform { pos 12.40 0.200 5.70; rot 0.0 0.00000000 0.0 1.00000000; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=15118428234224505487 mesh=0
+}
+entity 5350631499571922957 {
+    KlyName name="cabinet_small_decorated"
+    KlyTransform { pos 21.60 0.200 5.70; rot 0.0 0.00000000 0.0 1.00000000; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=15118428234224505487 mesh=0
+}
+entity 5350631499571922958 {
+    KlyName name="cabinet_medium_decorated"
+    KlyTransform { pos 5.65 0.200 24.00; rot 0.0 0.70710678 0.0 0.70710678; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=6082154591339429397 mesh=0
+}
+entity 5350631499571922959 {
+    KlyName name="shelf_B_large_decorated"
+    KlyTransform { pos 5.20 2.000 24.00; rot 0.0 0.70710678 0.0 0.70710678; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=9208272357939210765 mesh=0
+}
+entity 5350631499571922960 {
+    KlyName name="shelf_B_large_decorated"
+    KlyTransform { pos 28.80 1.700 10.00; rot 0.0 0.70710678 0.0 -0.70710678; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=9208272357939210765 mesh=0
+}
+entity 5350631499571922961 {
+    KlyName name="cabinet_small_decorated"
+    KlyTransform { pos 28.25 0.200 6.40; rot 0.0 0.70710678 0.0 -0.70710678; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=15118428234224505487 mesh=0
+}
+entity 5350631499571922962 {
+    KlyName name="bench"
+    KlyTransform { pos 8.60 0.200 26.20; rot 0.0 1.00000000 0.0 0.00000000; scale 1.000 1.000 1.000; }
+    KlyStaticMesh asset=4719415025796635641 mesh=0
+}
+entity 5350631499571922963 {
+    KlyName name="bench"
+    KlyTransform { pos 28.20 0.200 13.00; rot 0.0 0.70710678 0.0 0.70710678; scale 1.000 1.000 1.000; }
+    KlyStaticMesh asset=4719415025796635641 mesh=0
+}
+entity 5350631499571922964 {
+    KlyName name="plinth"
+    KlyTransform { pos 6.20 0.200 6.20; rot 0.0 0.00000000 0.0 1.00000000; scale 1.000 1.000 1.000; }
+    KlyStaticMesh asset=15935606598913477169 mesh=0
+}
+entity 5350631499571922965 {
+    KlyName name="cactus_small_B"
+    KlyTransform { pos 6.20 1.200 6.20; rot 0.0 0.00000000 0.0 1.00000000; scale 0.700 0.700 0.700; }
+    KlyStaticMesh asset=14684308927213539697 mesh=0
+}
+entity 5350631499571922966 {
+    KlyName name="cactus_medium_A"
+    KlyTransform { pos 6.00 0.200 20.80; rot 0.0 0.92387953 0.0 0.38268343; scale 0.800 0.800 0.800; }
+    KlyStaticMesh asset=15978013685262089621 mesh=0
+}
+entity 5350631499571922967 {
+    KlyName name="rug_rectangle_stripes_A"
+    KlyTransform { pos 21.50 0.180 17.00; rot 0.0 0.70710678 0.0 0.70710678; scale 1.400 0.400 1.400; }
+    KlyStaticMesh asset=1209223442653383019 mesh=0
+}
+entity 5350631499571923072 {
+    KlyName name="painting_hills"
+    KlyTransform { pos 19.00 2.600 5.20; rot 0.0 0.00000000 0.0 1.00000000; scale 1.350 1.350 1.350; }
+    KlyStaticMesh asset=9199888278058099019 mesh=0
+}
+entity 5350631499571923073 {
+    KlyName name="painting_sea"
+    KlyTransform { pos 23.00 2.600 26.80; rot 0.0 1.00000000 0.0 0.00000000; scale 1.350 1.350 1.350; }
+    KlyStaticMesh asset=12331620283266171211 mesh=0
+}
+entity 5350631499571923074 {
+    KlyName name="painting_sea"
+    KlyTransform { pos 5.20 2.600 17.00; rot 0.0 0.70710678 0.0 0.70710678; scale 1.350 1.350 1.350; }
+    KlyStaticMesh asset=12331620283266171211 mesh=0
+}
+entity 5350631499571923075 {
+    KlyName name="painting_hills"
+    KlyTransform { pos 28.80 2.600 23.00; rot 0.0 0.70710678 0.0 -0.70710678; scale 1.350 1.350 1.350; }
+    KlyStaticMesh asset=9199888278058099019 mesh=0
 }
 entity 5350631499571921680 {
     KlyName name="door"
@@ -105,47 +248,33 @@ section "tiles" {
     tiles tileset="interior" version=1 {
         layer "structure" {
             row x=1 y=0 z=1 "outside*15"
-            row x=1 y=0 z=2 "outside" "wall_corner" "wall*2" "wall_window" "wall*2" "wall_window" "wall*5" "wall_corner@3" "outside"
+            row x=1 y=0 z=2 "outside" "wall_corner" "wall*2" "wall_window" "wall" "wall_window*2" "wall*4" "wall_window" "wall_corner@3" "outside"
             row x=1 y=0 z=3 "outside" "wall@1" "floor*11" "wall_t@1" "wall"
             row x=1 y=0 z=4 "outside" "wall_window@1" "floor*11" "wall@1" "floor"
             row x=1 y=0 z=5 "outside" "wall@1" "floor*11" "wall@1" "floor"
-            row x=1 y=0 z=6 "outside" "wall@1" "floor*11" "wall@1" "floor"
-            row x=1 y=0 z=7 "outside" "wall_window@1" "floor*11" "wall@1" "floor"
+            row x=1 y=0 z=6 "outside" "wall_window@1" "floor*11" "wall@1" "floor"
+            row x=1 y=0 z=7 "outside" "wall@1" "floor*11" "wall@1" "floor"
             row x=1 y=0 z=8 "outside" "wall@1" "floor*11" "wall_door@1" "floor"
             row x=1 y=0 z=9 "outside" "wall@1" "floor*11" "wall@1" "floor"
-            row x=1 y=0 z=10 "outside" "wall@1" "floor*11" "wall@1" "floor"
-            row x=1 y=0 z=11 "outside" "wall@1" "floor*11" "wall@1" "floor"
-            row x=1 y=0 z=12 "outside" "wall@1" "floor*11" "wall_t@1" "wall_window"
-            row x=1 y=0 z=13 "outside" "wall_corner@1" "wall_window" "wall*4" "wall_window*2" "wall*4" "wall_corner@2" "outside"
+            row x=1 y=0 z=10 "outside" "wall_window@1" "floor*11" "wall@1" "floor"
+            row x=1 y=0 z=11 "outside" "wall_window@1" "floor*11" "wall@1" "floor"
+            row x=1 y=0 z=12 "outside" "wall@1" "floor*11" "wall_t@1" "wall"
+            row x=1 y=0 z=13 "outside" "wall_corner@1" "wall_window" "wall*4" "wall_window" "wall*3" "wall_window" "wall" "wall_corner@2" "outside"
             row x=1 y=0 z=14 "outside*15"
             row x=1 y=1 z=1 "outside*15"
-            row x=1 y=1 z=2 "outside" "wall_corner" "wall*5" "wall_window" "wall*5" "wall_corner@3" "outside"
-            row x=1 y=1 z=3 "outside" "wall@1" "air*11" "wall_t@1" "wall"
-            row x=1 y=1 z=4 "outside" "wall_window@1" "air*11" "wall@1" "air"
-            row x=1 y=1 z=5 "outside" "wall_window@1" "air*11" "wall@1" "air"
-            row x=1 y=1 z=6 "outside" "wall@1" "air*11" "wall@1" "air"
-            row x=1 y=1 z=7 "outside" "wall@1" "air*11" "wall@1" "air"
-            row x=1 y=1 z=8 "outside" "wall@1" "air*11" "wall@1" "air"
-            row x=1 y=1 z=9 "outside" "wall_window@1" "air*11" "wall@1" "air"
-            row x=1 y=1 z=10 "outside" "wall@1" "air*11" "wall@1" "air"
-            row x=1 y=1 z=11 "outside" "wall_window@1" "air*11" "wall@1" "air"
-            row x=1 y=1 z=12 "outside" "wall@1" "air*11" "wall_t@1" "wall"
-            row x=1 y=1 z=13 "outside" "wall_corner@1" "wall" "wall_window*2" "wall*8" "wall_corner@2" "outside"
+            row x=1 y=1 z=2 "outside" "wall_corner" "wall*3" "wall_window" "wall*3" "wall_window" "wall*3" "wall_corner@3" "outside"
+            row x=1 y=1 z=3 "outside" "wall@1" "ceiling*11" "wall_t@1" "wall"
+            row x=1 y=1 z=4 "outside" "wall@1" "ceiling*11" "wall@1" "ceiling"
+            row x=1 y=1 z=5 "outside" "wall@1" "ceiling*11" "wall@1" "ceiling"
+            row x=1 y=1 z=6 "outside" "wall@1" "ceiling*11" "wall@1" "ceiling"
+            row x=1 y=1 z=7 "outside" "wall@1" "ceiling*11" "wall@1" "ceiling"
+            row x=1 y=1 z=8 "outside" "wall@1" "ceiling*11" "wall@1" "ceiling"
+            row x=1 y=1 z=9 "outside" "wall@1" "ceiling*11" "wall@1" "ceiling"
+            row x=1 y=1 z=10 "outside" "wall@1" "ceiling*11" "wall@1" "ceiling"
+            row x=1 y=1 z=11 "outside" "wall@1" "ceiling*11" "wall@1" "ceiling"
+            row x=1 y=1 z=12 "outside" "wall@1" "ceiling*11" "wall_t@1" "wall"
+            row x=1 y=1 z=13 "outside" "wall_corner@1" "wall" "wall_window" "wall*7" "wall_window*2" "wall_corner@2" "outside"
             row x=1 y=1 z=14 "outside*15"
-            row x=1 y=2 z=1 "outside*15"
-            row x=1 y=2 z=2 "outside" "wall_corner" "wall*5" "wall_window" "wall*5" "wall_corner@3" "outside"
-            row x=1 y=2 z=3 "outside" "wall_window@1" "ceiling*11" "wall_t@1" "wall"
-            row x=1 y=2 z=4 "outside" "wall@1" "ceiling*11" "wall@1" "ceiling"
-            row x=1 y=2 z=5 "outside" "wall@1" "ceiling*11" "wall@1" "ceiling"
-            row x=1 y=2 z=6 "outside" "wall@1" "ceiling*11" "wall@1" "ceiling"
-            row x=1 y=2 z=7 "outside" "wall_window@1" "ceiling*11" "wall@1" "ceiling"
-            row x=1 y=2 z=8 "outside" "wall_window@1" "ceiling*11" "wall@1" "ceiling"
-            row x=1 y=2 z=9 "outside" "wall@1" "ceiling*11" "wall@1" "ceiling"
-            row x=1 y=2 z=10 "outside" "wall_window@1" "ceiling*11" "wall@1" "ceiling"
-            row x=1 y=2 z=11 "outside" "wall@1" "ceiling*11" "wall@1" "ceiling"
-            row x=1 y=2 z=12 "outside" "wall@1" "ceiling*11" "wall_t@1" "wall_window"
-            row x=1 y=2 z=13 "outside" "wall_corner@1" "wall" "wall_window" "wall*3" "wall_window*2" "wall*2" "wall_window*2" "wall_corner@2" "outside"
-            row x=1 y=2 z=14 "outside*15"
         }
         layer "opening" {
             row x=14 y=0 z=8 "door@1"

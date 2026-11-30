@@ -1,0 +1,44 @@
+# Credits
+
+Klytotech's own code, shaders, procedural art and the example project's
+architecture kit are its authors' work, under the [license](LICENSE). This
+file credits the third-party content the engine and its example use. CC0
+content asks for no attribution; we give it anyway.
+
+Content dependencies are fetched by `zig build` from `build.zig.zon`, never
+committed. Art packs are named `art_*` there, and `tools/check-deps.sh`
+holds a table of their licenses: it fails a pack that has no row, or whose
+license is anything but CC0 or CC-BY (never share-alike, non-commercial or
+no-derivatives), or whose own license file says otherwise.
+
+## Example project art
+
+[`examples/jac`](examples/jac) dresses its rooms and the Meadow with models
+from these packs, fetched only on request:
+
+```sh
+zig build example-assets -Dfetch-art
+```
+
+installs the models it uses into `examples/jac/assets/thirdparty/` (ignored
+by git). The example runs without them: its architecture, lamps, paintings,
+plinths and benches are generated (`examples/jac/gen_jac.c`), and the packs'
+props are drawn only, never collided with. The example ships its own
+[credits](examples/jac/CREDITS.md), so games started from it keep them.
+
+| Pack | Author | License | What we use |
+| --- | --- | --- | --- |
+| [KayKit Furniture Bits 1.0](https://kaylousberg.itch.io/furniture-bits) ([source](https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0), commit `96d5930`) | [Kay Lousberg](https://www.kaylousberg.com) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | Couch, armchairs, tables, chairs, lamps, rugs, cabinets, shelves, books, cacti and a standing picture frame in the Entrance Hall and the Gallery |
+| [KayKit Medieval Hexagon Pack 1.0](https://kaylousberg.itch.io/kaykit-medieval-hexagon) ([source](https://github.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0), commit `84fa4e9`) | [Kay Lousberg](https://www.kaylousberg.com) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | Barrel, crates, sack, bucket, wheelbarrow, lumber, rocks, stumps and trees around the Meadow; its pines and stones also scattered over the Outdoors as model foliage |
+
+## Fonts
+
+Built into the editor, or used by tests only.
+
+| Font | Author | License | Used for |
+| --- | --- | --- | --- |
+| [Inter 4.1](https://github.com/rsms/inter) | The Inter Project Authors | [SIL OFL 1.1](https://openfontlicense.org) | The editor's text |
+| [JetBrains Mono 2.304](https://github.com/JetBrains/JetBrainsMono) | The JetBrains Mono Project Authors | [SIL OFL 1.1](https://openfontlicense.org) | Code and numbers in the editor |
+| [Font Awesome Free 6.7.2](https://fontawesome.com) | Fonticons, Inc. | Icons [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), font [SIL OFL 1.1](https://openfontlicense.org) | Editor icons (the solid style) |
+| [Source Sans 3](https://github.com/adobe-fonts/source-sans) | Adobe | [SIL OFL 1.1](https://openfontlicense.org) | Text tests |
+| [Noto Sans Arabic, Noto Sans Hebrew](https://github.com/notofonts) | The Noto Project Authors | [SIL OFL 1.1](https://openfontlicense.org) | Right-to-left text tests |

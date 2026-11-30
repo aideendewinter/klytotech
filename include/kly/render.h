@@ -753,6 +753,11 @@ bool kly_renderer_texture_residency(const KlyRenderer *r, uint64_t guid, KlyText
 /* Resident bytes of every streamed texture, and of those still uploading. */
 void kly_renderer_texture_memory(const KlyRenderer *r, uint64_t *resident, uint64_t *uploading);
 void kly_renderer_set_texture_budget(KlyRenderer *r, uint64_t bytes);
+/* The least on-screen size (pixels) streaming keeps texture `key` at, for
+ * a texture drawn by something other than zones (whose views give zone
+ * textures their need): model foliage, instanced across a terrain. 0 =
+ * only what zones need. The budget still applies. */
+void kly_renderer_texture_set_need_floor(KlyRenderer *r, uint64_t key, float px);
 
 /* Takes a reference and returns the bindless index (streamed index with
  * streaming). A resident GUID ignores desc; otherwise the texture is

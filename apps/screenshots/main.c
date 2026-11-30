@@ -1,6 +1,11 @@
 /* klyto-screenshots: renders the README's screenshots offscreen.
  *
  *   klyto-screenshots OUT_DIR [--example DIR] [--only NAME] [--slangc=PATH]
+ *                     [--look "WORLD CELL_X EX EY EZ AX AY AZ"]
+ *
+ * --look renders one extra view instead of the README's: from the eye at
+ * the target (zone-local metres in the zone at cell (CELL_X, 0, 0)), saved
+ * as NAME.png (--only) or look.png; for reviewing art.
  *
  * Everything is drawn by the engine itself, headless (a Vulkan device
  * without a window; lavapipe works): the example project (examples/jac,
@@ -34,6 +39,7 @@
 
 typedef struct Ctx {
     const char *out;      /* output directory */
+    const char *look;     /* --look: one custom view */
     const char *only;     /* one shot by name, NULL = all */
     char example[1024];   /* the example's copy */
     int failed;
@@ -120,11 +126,13 @@ static KlyEntity look(KlyRuntime *rt, const char *world, KlyIVec3 cell, const ch
 }
 
 /* Starts in `world` (the player has no body and stays out of the way). */
-static void start(KlyRuntime *rt, const char *world, KlyVec3 pos) {
-    kly_runtime_spawn_player(rt, &(KlyPlayerDesc){ .world = world, .zone = kly_zone_key(world, kly_iv3(0, 0, 0)), .pos = pos,
+static void start_in(KlyRuntime *rt, const char *world, KlyIVec3 cell, KlyVec3 pos) {
+    kly_runtime_spawn_player(rt, &(KlyPlayerDesc){ .world = world, .zone = kly_zone_key(world, cell), .pos = pos,
                                                   .no_body = true });
     kly_runtime_settle(rt, 0);
 }
+
+static void start(KlyRuntime *rt, const char *world, KlyVec3 pos) { start_in(rt, world, kly_iv3(0, 0, 0), pos); }
 
 /* Ticks, waits for streaming, shaders and uploads, then renders a few
  * seconds of frames (HLOD bakes land, LOD cross-fades finish). */
@@ -189,6 +197,24 @@ static void shot_hall(Ctx *c) {
     start(rt, "Main", kly_v3(17, 0.2f, 17));
     look(rt, "Main", kly_iv3(0, 0, 0), "shot_cam", kly_v3(24.0f, 2.2f, 25.0f), kly_v3(10.0f, 1.6f, 11.0f), 70.0f);
     capture(c, rt, "hall", 1280, 720, 30);
+    kly_runtime_destroy(rt);
+}
+
+/* --look: one view for reviewing art */
+static void shot_look(Ctx *c) {
+    char world[64];
+    int cx = 0;
+    float e[3], a[3];
+    if (sscanf(c->look, "%63s %d %f %f %f %f %f %f", world, &cx, &e[0], &e[1], &e[2], &a[0], &a[1], &a[2]) != 8) {
+        fprintf(stderr, "klyto-screenshots: --look wants \"WORLD CELL_X EX EY EZ AX AY AZ\"\n");
+        c->failed++;
+        return;
+    }
+    KlyRuntime *rt = runtime(c);
+    if (!rt) { c->failed++; return; }
+    start_in(rt, world, kly_iv3(cx, 0, 0), kly_v3(e[0], e[1], e[2]));
+    look(rt, world, kly_iv3(cx, 0, 0), "shot_cam", kly_v3(e[0], e[1], e[2]), kly_v3(a[0], a[1], a[2]), 70.0f);
+    capture(c, rt, c->only ? c->only : "look", 1280, 720, 30);
     kly_runtime_destroy(rt);
 }
 
@@ -498,6 +524,8 @@ int main(int argc, char **argv) {
 #endif
         } else if (strcmp(argv[i], "--example") == 0 && i + 1 < argc) {
             example = argv[++i];
+        } else if (strcmp(argv[i], "--look") == 0 && i + 1 < argc) {
+            c.look = argv[++i];
         } else if (strcmp(argv[i], "--only") == 0 && i + 1 < argc) {
             c.only = argv[++i];
         } else if (!c.out && argv[i][0] != '-') {
@@ -508,7 +536,7 @@ int main(int argc, char **argv) {
         }
     }
     if (!c.out) {
-        fprintf(stderr, "usage: klyto-screenshots OUT_DIR [--example DIR] [--only NAME] [--slangc=PATH]\n");
+        fprintf(stderr, "usage: klyto-screenshots OUT_DIR [--example DIR] [--only NAME] [--slangc=PATH] [--look VIEW]\n");
         return 2;
     }
     kly_fs_mkdirs(c.out);
@@ -528,7 +556,8 @@ int main(int argc, char **argv) {
         { "meadow", shot_meadow },             { "nature", shot_nature },             { "hall", shot_hall },  { "sky", shot_sky },                { "characters", shot_characters }, { "editor", shot_editor },
         { "shader-graph", shot_shader_graph }, { "timeline", shot_timeline },
     };
-    for (size_t i = 0; i < sizeof shots / sizeof shots[0]; ++i)
+    if (c.look) shot_look(&c);
+    for (size_t i = 0; i < sizeof shots / sizeof shots[0] && !c.look; ++i)
         if (wanted(&c, shots[i].name)) shots[i].fn(&c);
     kly_fs_remove_tree(c.example);
     return c.failed ? 1 : 0;

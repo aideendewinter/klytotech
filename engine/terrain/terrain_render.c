@@ -203,7 +203,8 @@ typedef struct FoliagePush {
     float offset[3];
     uint32_t frame;
     float origin[2]; /* zone origin xz, wrapped every 4096 m */
-    uint32_t depth, pad;
+    uint32_t depth;
+    uint32_t textures; /* the renderer's residency table: models' streamed textures resolve through it */
 } FoliagePush;
 _Static_assert(sizeof(FoliagePush) == 64, "layout shared with shaders/terrain.slang");
 
@@ -1235,7 +1236,8 @@ static DrawVec *build_list(KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrai
                                                .instances = kly_rhi_buffer_bindless(rhi, z->inst), .type = f,
                                                .skip = KLY_CLAMP(v->foliage_skip, 0.0f, 1.0f), .lod = l,
                                                .offset = { off.x, off.y, off.z }, .origin = { origin[0], origin[1] },
-                                               .light_view = KLY_BINDLESS_NONE, .depth = KLY_BINDLESS_NONE };
+                                               .light_view = KLY_BINDLESS_NONE, .depth = KLY_BINDLESS_NONE,
+                                               .textures = v->textures ? v->textures : KLY_BINDLESS_NONE };
                             DrawCmd c = { .foliage = true, .ib = mesh ? mesh->ib : r->shape_ib, .first_index = ranges[l].first,
                                           .index_count = ranges[l].count, .vertex_offset = ranges[l].base,
                                           .first_instance = pend_first[l], .instance_count = pend_count[l] };

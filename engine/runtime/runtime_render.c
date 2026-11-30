@@ -369,7 +369,8 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
     const TerrainDraw *t = user;
     KlyTerrainView tv = { .view = t->view->view, .proj = c->proj, .camera = t->f->camera_world,
                           .sun_direction = t->view->sun_direction, .sun_color = t->view->sun_color,
-                          .ambient = t->view->ambient, .foliage_skip = 1.0f - KLY_CLAMP(t->f->foliage_density, 0.0f, 1.0f) };
+                          .ambient = t->view->ambient, .foliage_skip = 1.0f - KLY_CLAMP(t->f->foliage_density, 0.0f, 1.0f),
+                          .textures = kly_renderer_residency_table(t->r->renderer) };
     /* every stage lists the layer materials: vertex offsets move the terrain in all of them */
     KlyTerrainLayerMaterial lm[KLY_TERRAIN_MAX_LAYERS];
     tv.layer_material_count = terrain_layer_materials(t->r, g, t->f->terrain, lm);
@@ -510,9 +511,14 @@ static bool foliage_mesh_build(RtRender *r, const KlyTerrain *t, uint32_t type, 
         if (mi < 0 || (uint32_t)mi >= v.material_count) continue;
         const KlyCookedMaterial *cm = &v.materials[mi];
         desc.slots[k].color = kly_v4(cm->base_color[0], cm->base_color[1], cm->base_color[2], cm->base_color[3]);
-        if (cm->base_color_tex.image_guid && r->scene)
+        if (cm->base_color_tex.image_guid && r->scene) {
             desc.slots[k].texture = kly_scene_assets_texture(r->scene, r->renderer, cm->base_color_tex.image_guid, false,
                                                               &out->tex_keys[k]);
+            /* no zone draws it, so no view gives it a need: without one it
+             * would stay at its smallest mips (a palette atlas, as packs'
+             * low-poly models use, blurs into one colour there) */
+            if (out->tex_keys[k]) kly_renderer_texture_set_need_floor(r->renderer, out->tex_keys[k], 1024.0f);
+        }
     }
     kly_terrain_renderer_set_foliage_mesh(r->terrain, t, type, &desc);
     for (uint32_t l = 0; l < KLY_FOLIAGE_LODS; ++l) kly_vec_free(&lods[l]);

@@ -1,16 +1,27 @@
 /* Generates examples/jac: Jac's first session as far as the engine goes
- * today. Everything is text (KDL, and glTF with embedded base64 buffers),
- * and the output is a pure function of this file, so regenerating gives
- * the same bytes.
+ * today. Everything is text (KDL, and glTF with embedded base64 buffers)
+ * but the kit's few small PNG textures, and the output is a pure function
+ * of this file, so regenerating gives the same bytes.
  *
  *   project.kproj        "Jac's First Session": worlds Main and Outdoors
  *   input.kdl            move_x / move_y / move_z / jump
+ *   CREDITS.md           who made what (the art packs below)
  *   tilesets/            interior kit (Room tool: walls, doors, floors,
  *                        ceilings) and a terrain kit
- *   assets/kit/          one glTF mesh per tile, plus a crate; .kmeta sidecars
+ *   assets/kit/          one glTF mesh per tile (UVs, chamfers, skirting,
+ *                        casings, sills, window frames, ceiling beams), the
+ *                        crate, pendant lamps, paintings, plinths and
+ *                        benches; .kmeta sidecars
+ *   assets/kit/textures/ painterly plaster, floorboards, trim wood, stone
+ *                        and two small landscapes, painted procedurally
+ *   assets/thirdparty/   not written here: CC0 furniture and props that
+ *                        `zig build example-assets -Dfetch-art` installs
+ *                        (kly_example_jac_install_art); the zones place
+ *                        them, and without them they are simply not drawn
  *   worlds/Main          32 x 16 x 32 m interior cells: "Entrance Hall",
- *                        "Gallery" and "Library", three rooms painted with
- *                        the Room tool and joined by doors
+ *                        "Gallery" and "Library", three rooms two storeys
+ *                        high painted with the Room tool and joined by
+ *                        doors; the hall and the Gallery dressed
  *   worlds/Outdoors      64 x 32 x 64 m cells: a 3 x 3 grid of zones with
  *                        one heightfield terrain tile per zone footprint
  *                        (terrain/<column>.kterr): a level meadow in a bowl of
@@ -18,7 +29,7 @@
  *                        foliage scattered into the zones it stands in
  *   Both worlds' .kworld carry an `environment`: an afternoon sky with
  *   drifting clouds and the painterly grade (and a light haze outdoors);
- *   warm lamps (KlyLight) light the Entrance Hall.
+ *   warm pendant lamps (KlyLight) light the Entrance Hall and the Gallery.
  *
  * Steps 9 and 10:
  *   assets/kit/portal    a frame with a KLY_PORTAL face; one portal in the
@@ -30,7 +41,7 @@
  *                        player controller, the doors (one entity per door
  *                        tile of the solve) and the death trigger by the
  *                        Meadow's pond, which shifts Jac to the Spirit world
- *   ui/hud.kui           the HUD, bound to the player's JacVitals
+ *   ui/hud.kui           the HUD, bound to the player's JacVitals, and a credits line
  *   assets/characters/jac.kchar  Jac, made in the character creator; the
  *                        game module gives the player this look
  *                        (KlyCharacterAsset), the runtime bakes it
@@ -82,12 +93,14 @@
 #include "kly/kdl.h"
 #include "kly/log.h"
 #include "kly/material.h"
+#include "kly/procgen.h"
 #include "kly/render.h"
 #include "kly/shader_graph.h"
 #include "kly/terrain.h"
 #include "kly/tilebuild.h"
 #include "kly/world.h"
 
+#include <math.h>
 #include <stdio.h>
 
 bool kly_example_jac_generate(const char *dir);
@@ -111,7 +124,7 @@ static bool put_sb(const char *root, const char *rel, const KlyStrBuf *sb) {
     return put(root, rel, kly_sb_cstr(sb), sb->len);
 }
 
-/* ---- glTF boxes ---- */
+/* ---- glTF boxes (the terrain kit and the portal frame) ---- */
 
 typedef struct Box {
     float x0, y0, z0, x1, y1, z1;
@@ -130,26 +143,10 @@ typedef struct Kit {
 static const float portal_face[4][3] = { { -1, -0.3f, 0 }, { 1, -0.3f, 0 }, { 1, 2.8f, 0 }, { -1, 2.8f, 0 } };
 
 static const Kit kits[] = {
-    { "wall", { 0.85f, 0.8f, 0.7f }, { { -1, 0, -0.2f, 1, 4, 0.2f } }, 1 },
-    { "wall_window", { 0.85f, 0.8f, 0.7f },
-      { { -1, 0, -0.2f, 1, 1.2f, 0.2f }, { -1, 2.6f, -0.2f, 1, 4, 0.2f }, { -1, 1.2f, -0.2f, -0.6f, 2.6f, 0.2f },
-        { 0.6f, 1.2f, -0.2f, 1, 2.6f, 0.2f } }, 4 },
-    { "wall_corner", { 0.85f, 0.8f, 0.7f }, { { -0.2f, 0, -0.2f, 1, 4, 0.2f }, { -0.2f, 0, 0.2f, 0.2f, 4, 1 } }, 2 },
-    { "wall_t", { 0.85f, 0.8f, 0.7f }, { { -1, 0, -0.2f, 1, 4, 0.2f }, { -0.2f, 0, 0.2f, 0.2f, 4, 1 } }, 2 },
-    { "wall_x", { 0.85f, 0.8f, 0.7f },
-      { { -1, 0, -0.2f, 1, 4, 0.2f }, { -0.2f, 0, -1, 0.2f, 4, -0.2f }, { -0.2f, 0, 0.2f, 0.2f, 4, 1 } }, 3 },
-    { "wall_end", { 0.85f, 0.8f, 0.7f }, { { -0.2f, 0, -0.2f, 1, 4, 0.2f } }, 1 },
-    { "pillar", { 0.75f, 0.72f, 0.65f }, { { -0.3f, 0, -0.3f, 0.3f, 4, 0.3f } }, 1 },
-    { "wall_door", { 0.85f, 0.8f, 0.7f },
-      { { -1, 0, -0.2f, -0.5f, 4, 0.2f }, { 0.5f, 0, -0.2f, 1, 4, 0.2f }, { -0.5f, 2.6f, -0.2f, 0.5f, 4, 0.2f } }, 3 },
-    { "floor", { 0.55f, 0.38f, 0.22f }, { { -1, 0, -1, 1, 0.2f, 1 } }, 1 },
-    { "ceiling", { 0.95f, 0.95f, 0.92f }, { { -1, 3.8f, -1, 1, 4, 1 } }, 1 },
-    { "door", { 0.4f, 0.25f, 0.12f }, { { -0.5f, 0, -0.05f, 0.5f, 2.6f, 0.05f } }, 1 },
     { "grass", { 0.3f, 0.6f, 0.25f }, { { -2, -0.5f, -2, 2, 0, 2 } }, 1 },
     { "flowers", { 0.35f, 0.62f, 0.3f },
       { { -2, -0.5f, -2, 2, 0, 2 }, { -1, 0, -1, -0.8f, 0.3f, -0.8f }, { 0.6f, 0, 0.4f, 0.8f, 0.3f, 0.6f } }, 3 },
     { "pond", { 0.2f, 0.4f, 0.7f }, { { -2, -0.6f, -2, 2, -0.2f, 2 } }, 1 },
-    { "crate", { 0.6f, 0.45f, 0.25f }, { { -0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f } }, 1 },
     { "portal", { 0.35f, 0.3f, 0.45f },
       { { -1.25f, 0, -0.1f, -1.05f, 3, 0.1f }, { 1.05f, 0, -0.1f, 1.25f, 3, 0.1f }, { -1.25f, 2.8f, -0.1f, 1.25f, 3, 0.1f } },
       3, true },
@@ -322,6 +319,901 @@ static void gl_finish(Gltf *g, KlyStrBuf *out) {
     kly_vec_free(&g->bin);
     kly_sb_free(&g->acc);
     kly_sb_free(&g->views);
+}
+
+/* ---- painterly textures ----
+ *
+ * The kit's materials sample small tileable textures the generator paints:
+ * plaster, floor planks, dark trim wood and stone. Soft value noise
+ * (procgen's fractal noise, and a stretched lattice of its own for strokes),
+ * slanted brush strokes and a few quantised tones give them a painted look
+ * rather than a photographic one. Integer hashing and float arithmetic only
+ * (no libm), so every platform writes the same bytes; PNG with a small
+ * deflate (fixed Huffman codes, LZ77). */
+
+static uint32_t ihash(uint32_t x) {
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+
+static float hash01(uint32_t a, uint32_t b, uint32_t seed) {
+    return (float)(ihash(a * 0x9e3779b1u ^ ihash(b + 0x632be5abu * seed)) >> 8) * (1.0f / 16777216.0f);
+}
+
+static int32_t wrap(int32_t i, int32_t n) { return ((i % n) + n) % n; }
+
+/* Value noise on a lattice that repeats every px by py cells. */
+static float vnoise(float x, float y, int32_t px, int32_t py, uint32_t seed) {
+    float fx = (float)(int32_t)x, fy = (float)(int32_t)y;
+    if (fx > x) fx -= 1.0f;
+    if (fy > y) fy -= 1.0f;
+    int32_t ix = (int32_t)fx, iy = (int32_t)fy;
+    float tx = x - fx, ty = y - fy;
+    tx = tx * tx * (3.0f - 2.0f * tx);
+    ty = ty * ty * (3.0f - 2.0f * ty);
+    uint32_t x0 = (uint32_t)wrap(ix, px), x1 = (uint32_t)wrap(ix + 1, px);
+    uint32_t y0 = (uint32_t)wrap(iy, py), y1 = (uint32_t)wrap(iy + 1, py);
+    float a = hash01(x0, y0, seed), b = hash01(x1, y0, seed), c = hash01(x0, y1, seed), d = hash01(x1, y1, seed);
+    return (a + (b - a) * tx) + ((c + (d - c) * tx) - (a + (b - a) * tx)) * ty;
+}
+
+/* Fractal noise over texture coordinates u, v in [0, 1): `period` cells at
+ * the first octave, doubling (kly/procgen.h, tileable). */
+static float fbm(float u, float v, int32_t period, int octaves, uint32_t seed) {
+    return kly_procgen_fbm2(u * (float)period, v * (float)period, (uint32_t)period, (uint32_t)octaves, seed);
+}
+
+/* Brush strokes: noise stretched along the direction (2, 1) of the texture
+ * (lattice periods that keep it tileable), long along, `across` thin. */
+static float strokes(float u, float v, int32_t along, int32_t across, uint32_t seed) {
+    float a = (2.0f * u + v) * (float)along, b = (-u + 2.0f * v) * (float)across;
+    return vnoise(a, b, along, across, seed) * 0.65f + vnoise(a * 2.0f, b * 2.0f, along * 2, across * 2, seed + 1u) * 0.35f;
+}
+
+/* A few tones: the painted look (and smaller files). */
+static float tones(float x, float steps) {
+    float q = (float)(int32_t)(x * steps + 0.5f) / steps;
+    return q * 0.6f + x * 0.4f;
+}
+
+static float clamp01(float x) { return x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x; }
+
+typedef struct Texture {
+    const char *name;
+    uint32_t size;
+    void (*paint)(float u, float v, float rgb[3]);
+} Texture;
+
+static void mix3(float *o, const float *a, const float *b, float t) {
+    for (int i = 0; i < 3; ++i) o[i] = a[i] + (b[i] - a[i]) * t;
+}
+
+/* Warm lime plaster: broad mottling, soft diagonal strokes. */
+static void paint_plaster(float u, float v, float rgb[3]) {
+    static const float warm[3] = { 0.96f, 0.9f, 0.79f }, cool[3] = { 0.88f, 0.85f, 0.79f }, blush[3] = { 0.97f, 0.86f, 0.76f };
+    float m = tones(fbm(u, v, 2, 4, 11u), 4.0f), s = strokes(u, v, 2, 7, 12u), b = fbm(u, v, 2, 2, 13u);
+    mix3(rgb, cool, warm, m);
+    float t[3];
+    mix3(t, rgb, blush, clamp01((b - 0.45f) * 2.5f) * 0.45f);
+    float k = 0.95f + 0.07f * s;
+    for (int i = 0; i < 3; ++i) rgb[i] = t[i] * k;
+}
+
+/* Honey-coloured floorboards: eight per tile (a quarter metre wide),
+ * staggered joints, a tint per board, soft long grain, dark seams. */
+static void paint_planks(float u, float v, float rgb[3]) {
+    static const float light[3] = { 0.8f, 0.6f, 0.4f }, dark[3] = { 0.52f, 0.35f, 0.22f };
+    const float rows = 8.0f, px = 256.0f;
+    float rv = v * rows;
+    int32_t row = (int32_t)rv;
+    float fv = rv - (float)row;
+    float shifted = u + (float)(ihash((uint32_t)row * 31u + 7u) % 4u) * 0.25f + 0.125f;
+    int32_t board = (int32_t)shifted;
+    float fu = shifted - (float)board;
+    float tint = hash01((uint32_t)wrap(board, 2), (uint32_t)row, 21u);
+    float grain = vnoise(u * 4.0f, v * 96.0f, 4, 96, 22u) * 0.6f + vnoise(u * 8.0f, v * 48.0f, 8, 48, 23u) * 0.4f;
+    float g = tones(clamp01(0.32f + 0.36f * tint + 0.22f * (grain - 0.5f)), 5.0f);
+    mix3(rgb, dark, light, g);
+    /* seams along the boards and joints across them, about two pixels */
+    float dv = (fv < 0.5f ? fv : 1.0f - fv) * px / rows, du = (fu < 0.5f ? fu : 1.0f - fu) * px;
+    float d = dv < du ? dv : du;
+    float k = d < 1.0f ? 0.6f : d < 2.5f ? 0.86f : 1.0f;
+    float lift = 0.97f + 0.06f * fbm(u, v, 2, 2, 24u);
+    for (int i = 0; i < 3; ++i) rgb[i] *= k * lift;
+}
+
+/* Dark trim wood: walnut with grain along U. */
+static void paint_wood(float u, float v, float rgb[3]) {
+    static const float light[3] = { 0.52f, 0.34f, 0.2f }, dark[3] = { 0.3f, 0.18f, 0.1f };
+    float grain = vnoise(u * 4.0f, v * 48.0f, 4, 48, 31u) * 0.7f + vnoise(u * 8.0f, v * 96.0f, 8, 96, 32u) * 0.3f;
+    float g = tones(clamp01(0.3f + 0.55f * grain + 0.2f * (fbm(u, v, 2, 3, 33u) - 0.5f)), 5.0f);
+    mix3(rgb, dark, light, g);
+}
+
+/* Soft sandstone blocks, half a metre by a quarter, mortar between. */
+static void paint_stone(float u, float v, float rgb[3]) {
+    static const float light[3] = { 0.84f, 0.77f, 0.64f }, dark[3] = { 0.64f, 0.58f, 0.5f },
+                       mortar[3] = { 0.74f, 0.7f, 0.62f };
+    float rv = v * 4.0f;
+    int32_t row = (int32_t)rv;
+    float fv = rv - (float)row, su = u * 2.0f + (row & 1 ? 0.5f : 0.0f);
+    int32_t col = (int32_t)su;
+    float fu = su - (float)col;
+    float tint = hash01((uint32_t)wrap(col, 2), (uint32_t)row, 41u);
+    float m = tones(clamp01(0.2f + 0.6f * tint + 0.4f * (fbm(u, v, 4, 4, 42u) - 0.5f)), 5.0f);
+    mix3(rgb, dark, light, m);
+    float eu = (fu < 0.5f ? fu : 1.0f - fu) * 64.0f, ev = (fv < 0.5f ? fv : 1.0f - fv) * 32.0f;
+    float e = eu < ev ? eu : ev;
+    if (e < 1.5f) mix3(rgb, rgb, mortar, 1.0f);
+    else if (e < 3.5f)
+        for (int i = 0; i < 3; ++i) rgb[i] *= 0.9f + 0.05f * (e - 1.5f);
+}
+
+/* Two small landscapes for the Gallery's walls: a sky graded to a warm
+ * horizon, a low sun, and layered hills (or a sea under cliffs) whose
+ * edges wander, flat painted bands with soft strokes. */
+static float ridge(float u, float base, float amp, int32_t period, uint32_t seed) {
+    return base + amp * (fbm(u, 0.37f, period, 3, seed) - 0.5f);
+}
+
+static void paint_sky(float u, float v, float rgb[3], float sun_u, float sun_v) {
+    static const float top[3] = { 0.42f, 0.6f, 0.82f }, horizon[3] = { 0.98f, 0.84f, 0.62f };
+    mix3(rgb, top, horizon, tones(clamp01(v * 1.6f), 5.0f));
+    float du = (u - sun_u) * 1.33f, dv = v - sun_v, d2 = du * du + dv * dv;
+    static const float sun[3] = { 1.0f, 0.95f, 0.78f };
+    if (d2 < 0.0049f) mix3(rgb, rgb, sun, 1.0f);
+    else if (d2 < 0.02f) mix3(rgb, rgb, sun, (0.02f - d2) / 0.0151f * 0.5f);
+    float cloud = strokes(u, v, 2, 10, 51u);
+    if (v < 0.4f && cloud > 0.62f) mix3(rgb, rgb, (const float[3]){ 1.0f, 0.96f, 0.9f }, (cloud - 0.62f) * 3.0f);
+}
+
+static void paint_hills(float u, float v, float rgb[3]) {
+    paint_sky(u, v, rgb, 0.7f, 0.42f);
+    static const float far[3] = { 0.55f, 0.62f, 0.7f }, mid[3] = { 0.45f, 0.62f, 0.38f }, near[3] = { 0.32f, 0.5f, 0.24f },
+                       field[3] = { 0.78f, 0.7f, 0.36f };
+    const float *layers[4] = { far, mid, field, near };
+    const float base[4] = { 0.5f, 0.6f, 0.72f, 0.82f }, amp[4] = { 0.12f, 0.1f, 0.06f, 0.12f };
+    for (int i = 0; i < 4; ++i)
+        if (v > ridge(u, base[i], amp[i], 3 + i, 60u + (uint32_t)i)) {
+            float s = 0.94f + 0.1f * strokes(u, v, 2, 14, 70u + (uint32_t)i);
+            for (int c = 0; c < 3; ++c) rgb[c] = layers[i][c] * s;
+        }
+}
+
+static void paint_sea(float u, float v, float rgb[3]) {
+    paint_sky(u, v, rgb, 0.3f, 0.5f);
+    static const float sea[3] = { 0.24f, 0.46f, 0.6f }, glint[3] = { 0.95f, 0.86f, 0.66f }, cliff[3] = { 0.62f, 0.52f, 0.42f },
+                       grass[3] = { 0.42f, 0.56f, 0.3f };
+    if (v > 0.56f) {
+        mix3(rgb, sea, (const float[3]){ 0.16f, 0.32f, 0.46f }, clamp01((v - 0.56f) * 2.2f));
+        float w = strokes(u, v * 3.0f, 3, 6, 80u);
+        if (w > 0.66f && u > 0.18f && u < 0.42f) mix3(rgb, rgb, glint, (w - 0.66f) * 2.5f);
+    }
+    float edge = 0.62f + 0.18f * u + 0.06f * (fbm(u, v, 4, 3, 81u) - 0.5f); /* cliffs from the right */
+    if (u > edge - 0.3f * (1.0f - v)) {
+        float s = 0.9f + 0.15f * strokes(u, v, 2, 12, 82u);
+        for (int c = 0; c < 3; ++c) rgb[c] = cliff[c] * s;
+        if (v < ridge(u, 0.4f, 0.08f, 3, 83u) + 0.06f) mix3(rgb, rgb, grass, 1.0f);
+    }
+}
+
+static const Texture textures[] = {
+    { "plaster", 128, paint_plaster },
+    { "planks", 256, paint_planks },
+    { "wood", 128, paint_wood },
+    { "stone", 128, paint_stone },
+    { "painting_hills", 128, paint_hills },
+    { "painting_sea", 128, paint_sea },
+};
+
+/* -- PNG -- */
+
+static uint32_t crc32_update(uint32_t c, const uint8_t *d, size_t n) {
+    c = ~c;
+    for (size_t i = 0; i < n; ++i) {
+        c ^= d[i];
+        for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+typedef struct BitW {
+    ByteVec *out;
+    uint32_t acc, n;
+} BitW;
+
+static void bits(BitW *w, uint32_t v, uint32_t n) {
+    w->acc |= v << w->n;
+    w->n += n;
+    while (w->n >= 8) {
+        kly_vec_push(w->out, (uint8_t)w->acc);
+        w->acc >>= 8;
+        w->n -= 8;
+    }
+}
+
+/* A Huffman code: most significant bit first. */
+static void code(BitW *w, uint32_t c, uint32_t len) {
+    uint32_t r = 0;
+    for (uint32_t i = 0; i < len; ++i) r |= ((c >> i) & 1u) << (len - 1 - i);
+    bits(w, r, len);
+}
+
+static void literal(BitW *w, uint32_t v) { /* the fixed literal / length code */
+    if (v < 144) code(w, 0x30 + v, 8);
+    else if (v < 256) code(w, 0x190 + v - 144, 9);
+    else if (v < 280) code(w, v - 256, 7);
+    else code(w, 0xc0 + v - 280, 8);
+}
+
+static void match(BitW *w, uint32_t len, uint32_t dist) {
+    static const uint16_t lbase[29] = { 3,  4,  5,  6,  7,  8,  9,  10, 11,  13,  15,  17,  19,  23, 27,
+                                        31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258 };
+    static const uint8_t lext[29] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
+    static const uint16_t dbase[30] = { 1,   2,   3,   4,   5,   7,    9,    13,   17,   25,   33,   49,   65,    97,    129,
+                                        193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577 };
+    static const uint8_t dext[30] = { 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13 };
+    uint32_t i = 28;
+    while (lbase[i] > len) --i;
+    literal(w, 257 + i);
+    bits(w, len - lbase[i], lext[i]);
+    uint32_t j = 29;
+    while (dbase[j] > dist) --j;
+    code(w, j, 5);
+    bits(w, dist - dbase[j], dext[j]);
+}
+
+/* zlib stream of one fixed-Huffman deflate block, greedy LZ77 over a 32 KiB
+ * window (hash chains, bounded search). */
+static void zlib_compress(const uint8_t *d, uint32_t n, ByteVec *out) {
+    enum { HBITS = 15, WIN = 32768, MAXLEN = 258, CHAIN = 48 };
+    kly_vec_push(out, 0x78);
+    kly_vec_push(out, 0x01);
+    BitW w = { out, 0, 0 };
+    bits(&w, 1, 1); /* final block */
+    bits(&w, 1, 2); /* fixed codes */
+    int32_t *head = kly_alloc(sizeof(int32_t) << HBITS), *prev = kly_alloc(sizeof(int32_t) * (n ? n : 1));
+    for (uint32_t i = 0; i < (1u << HBITS); ++i) head[i] = -1;
+    uint32_t i = 0;
+#define JAC_HASH3(p) ((((uint32_t)d[p] << 10) ^ ((uint32_t)d[(p) + 1] << 5) ^ d[(p) + 2]) & ((1u << HBITS) - 1))
+    while (i < n) {
+        uint32_t best = 0, dist = 0;
+        if (i + 2 < n) {
+            uint32_t h = JAC_HASH3(i);
+            int32_t c = head[h];
+            for (int k = 0; k < CHAIN && c >= 0 && i - (uint32_t)c <= WIN; ++k, c = prev[c]) {
+                uint32_t l = 0, lim = n - i < MAXLEN ? n - i : MAXLEN;
+                while (l < lim && d[(uint32_t)c + l] == d[i + l]) ++l;
+                if (l > best) best = l, dist = i - (uint32_t)c;
+                if (l == lim) break;
+            }
+        }
+        uint32_t step = best >= 3 ? best : 1;
+        if (best >= 3) match(&w, best, dist);
+        else literal(&w, d[i]);
+        for (uint32_t k = 0; k < step; ++k, ++i)
+            if (i + 2 < n) {
+                uint32_t h = JAC_HASH3(i);
+                prev[i] = head[h];
+                head[h] = (int32_t)i;
+            }
+    }
+#undef JAC_HASH3
+    literal(&w, 256);
+    if (w.n) bits(&w, 0, 8 - w.n);
+    kly_free(head);
+    kly_free(prev);
+    uint32_t a = 1, b = 0;
+    for (uint32_t k = 0; k < n; ++k) a = (a + d[k]) % 65521u, b = (b + a) % 65521u;
+    uint32_t adler = b << 16 | a;
+    for (int k = 3; k >= 0; --k) kly_vec_push(out, (uint8_t)(adler >> (8 * k)));
+}
+
+static void be32(ByteVec *b, uint32_t v) {
+    for (int k = 3; k >= 0; --k) kly_vec_push(b, (uint8_t)(v >> (8 * k)));
+}
+
+static void png_chunk(ByteVec *out, const char *type, const uint8_t *d, uint32_t n) {
+    be32(out, n);
+    uint32_t at = out->len;
+    for (int k = 0; k < 4; ++k) kly_vec_push(out, (uint8_t)type[k]);
+    for (uint32_t k = 0; k < n; ++k) kly_vec_push(out, d[k]);
+    be32(out, crc32_update(0, out->data + at, n + 4));
+}
+
+/* RGB, 8 bits; each row filtered with whichever of none / sub / up / paeth
+ * leaves the smallest residuals. */
+static void png_rgb(const uint8_t *rgb, uint32_t w, uint32_t h, ByteVec *out) {
+    static const uint8_t sig[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
+    for (int k = 0; k < 8; ++k) kly_vec_push(out, sig[k]);
+    uint8_t ihdr[13] = { 0 };
+    for (int k = 0; k < 4; ++k) ihdr[k] = (uint8_t)(w >> (24 - 8 * k)), ihdr[4 + k] = (uint8_t)(h >> (24 - 8 * k));
+    ihdr[8] = 8, ihdr[9] = 2;
+    png_chunk(out, "IHDR", ihdr, 13);
+    uint32_t stride = w * 3;
+    ByteVec raw = { 0 };
+    uint8_t *row = kly_alloc(stride);
+    for (uint32_t y = 0; y < h; ++y) {
+        const uint8_t *cur = rgb + (size_t)y * stride, *up = y ? cur - stride : NULL;
+        uint32_t best_cost = ~0u;
+        uint8_t best = 0;
+        for (uint8_t f = 0; f < 5; ++f) {
+            if (f == 3) continue;
+            uint32_t cost = 0;
+            for (uint32_t x = 0; x < stride; ++x) {
+                int a = x >= 3 ? cur[x - 3] : 0, b = up ? up[x] : 0, c = x >= 3 && up ? up[x - 3] : 0;
+                int p = f == 0 ? 0 : f == 1 ? a : f == 2 ? b : 0;
+                if (f == 4) {
+                    int pp = a + b - c, pa = pp > a ? pp - a : a - pp, pb = pp > b ? pp - b : b - pp, pc = pp > c ? pp - c : c - pp;
+                    p = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+                }
+                int r = (int8_t)(uint8_t)(cur[x] - p);
+                cost += (uint32_t)(r < 0 ? -r : r);
+            }
+            if (cost < best_cost) best_cost = cost, best = f;
+        }
+        kly_vec_push(&raw, best);
+        for (uint32_t x = 0; x < stride; ++x) {
+            int a = x >= 3 ? cur[x - 3] : 0, b = up ? up[x] : 0, c = x >= 3 && up ? up[x - 3] : 0;
+            int p = best == 0 ? 0 : best == 1 ? a : best == 2 ? b : 0;
+            if (best == 4) {
+                int pp = a + b - c, pa = pp > a ? pp - a : a - pp, pb = pp > b ? pp - b : b - pp, pc = pp > c ? pp - c : c - pp;
+                p = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+            }
+            kly_vec_push(&raw, (uint8_t)(cur[x] - p));
+        }
+    }
+    kly_free(row);
+    ByteVec z = { 0 };
+    zlib_compress(raw.data, raw.len, &z);
+    png_chunk(out, "IDAT", z.data, z.len);
+    png_chunk(out, "IEND", NULL, 0);
+    kly_vec_free(&raw);
+    kly_vec_free(&z);
+}
+
+static void texture_png(const Texture *t, ByteVec *out) {
+    uint32_t n = t->size;
+    uint8_t *px = kly_alloc((size_t)n * n * 3);
+    for (uint32_t y = 0; y < n; ++y)
+        for (uint32_t x = 0; x < n; ++x) {
+            float rgb[3];
+            t->paint(((float)x + 0.5f) / (float)n, ((float)y + 0.5f) / (float)n, rgb);
+            for (int c = 0; c < 3; ++c) px[((size_t)y * n + x) * 3 + (size_t)c] = (uint8_t)(clamp01(rgb[c]) * 255.0f + 0.5f);
+        }
+    png_rgb(px, n, n, out);
+    kly_free(px);
+}
+
+/* ---- the architecture kit ----
+ *
+ * Tile meshes (2 x 4 x 2 m cells, origin on the cell's floor at its centre)
+ * and props built from chamfered boxes and lathed shapes, with UVs mapped
+ * from tile-local positions so neighbouring tiles' textures line up (every
+ * texture repeats a whole number of times per 2 m). Each piece is split by
+ * material, and the dressing (skirting, rails, casings, sills, frames,
+ * beams) is marked kly_detail: it is drawn but adds no collision, so tiles
+ * collide as plain walls, floors and ceilings.
+ *
+ * Floors and ceilings reach 0.85 m past their cell on every side, under and
+ * over the walls next to them: walls stand in the middle of their cells
+ * (0.4 m thick), so a cell-sized ceiling stopped 0.8 m short of the wall
+ * and the sky showed through the strip between them (the light that leaked
+ * along the hall's ceiling). Overlapping neighbours are coplanar with the
+ * same texture at the same place, so the overlap doesn't show. */
+
+enum {
+    MAT_WALL, MAT_CEILING, MAT_FLOOR, MAT_TRIM, MAT_STONE, MAT_IRON, MAT_GLOW, MAT_SHADE, MAT_DOOR, MAT_CRATE, MAT_HILLS, MAT_SEA,
+    MAT_COUNT
+};
+
+typedef struct KitMaterial {
+    const char *name;
+    const char *texture;       /* textures[] name, or NULL */
+    float color[3];
+    float metallic, roughness;
+    float emissive[3];
+    float strength;            /* KHR_materials_emissive_strength */
+    float metres;              /* one texture repeat, metres (along U) */
+    float metres_v;            /* along V, when not the same */
+    float offset[2];           /* added to the UVs */
+} KitMaterial;
+
+static const KitMaterial kit_materials[MAT_COUNT] = {
+    [MAT_WALL] = { "plaster", "plaster", { 0.98f, 0.92f, 0.82f }, 0.0f, 0.92f, { 0 }, 0, 2.0f },
+    [MAT_CEILING] = { "ceiling", "plaster", { 1.0f, 0.98f, 0.95f }, 0.0f, 0.95f, { 0 }, 0, 2.0f },
+    [MAT_FLOOR] = { "floorboards", "planks", { 0.95f, 0.92f, 0.9f }, 0.0f, 0.74f, { 0 }, 0, 2.0f },
+    [MAT_TRIM] = { "trim", "wood", { 1.0f, 1.0f, 1.0f }, 0.0f, 0.78f, { 0 }, 0, 1.0f },
+    [MAT_STONE] = { "stone", "stone", { 1.0f, 1.0f, 1.0f }, 0.0f, 0.85f, { 0 }, 0, 1.0f },
+    [MAT_IRON] = { "iron", NULL, { 0.16f, 0.15f, 0.14f }, 0.6f, 0.48f, { 0 }, 0, 1.0f },
+    [MAT_GLOW] = { "lamp_glow", NULL, { 1.0f, 0.86f, 0.62f }, 0.0f, 0.5f, { 1.0f, 0.72f, 0.42f }, 12.0f, 1.0f },
+    [MAT_SHADE] = { "lamp_shade", NULL, { 0.95f, 0.8f, 0.55f }, 0.0f, 0.7f, { 1.0f, 0.7f, 0.4f }, 1.5f, 1.0f },
+    [MAT_DOOR] = { "door_boards", "planks", { 0.72f, 0.62f, 0.56f }, 0.0f, 0.6f, { 0 }, 0, 2.0f },
+    [MAT_CRATE] = { "crate_boards", "planks", { 0.95f, 0.88f, 0.76f }, 0.0f, 0.7f, { 0 }, 0, 1.0f },
+    /* the canvases: one picture over 1.2 x 0.9 m, centred */
+    [MAT_HILLS] = { "canvas_hills", "painting_hills", { 1.0f, 1.0f, 1.0f }, 0.0f, 0.9f, { 0 }, 0, 1.2f, 0.9f, { 0.5f, 0.5f } },
+    [MAT_SEA] = { "canvas_sea", "painting_sea", { 1.0f, 1.0f, 1.0f }, 0.0f, 0.9f, { 0 }, 0, 1.2f, 0.9f, { 0.5f, 0.5f } },
+};
+
+typedef KlyVec(float) FloatVec;
+typedef KlyVec(uint32_t) IndexVec;
+
+typedef struct KitPart {
+    FloatVec pos, nrm, uv;
+    IndexVec idx;
+    KlyMap seen;               /* vertex hash -> index */
+} KitPart;
+
+typedef struct KitMesh {
+    KitPart part[MAT_COUNT][2];  /* [material][detail] */
+    bool detail;                 /* what's added now is dressing */
+    bool swap_uv;                /* planks run along Y (doors) */
+} KitMesh;
+
+static void kit_mesh_free(KitMesh *m) {
+    for (int i = 0; i < MAT_COUNT; ++i)
+        for (int d = 0; d < 2; ++d) {
+            KitPart *p = &m->part[i][d];
+            kly_vec_free(&p->pos);
+            kly_vec_free(&p->nrm);
+            kly_vec_free(&p->uv);
+            kly_vec_free(&p->idx);
+            kly_map_free(&p->seen);
+        }
+}
+
+static void v3sub(float *o, const float *a, const float *b) { o[0] = a[0] - b[0], o[1] = a[1] - b[1], o[2] = a[2] - b[2]; }
+static void v3cross(float *o, const float *a, const float *b) {
+    o[0] = a[1] * b[2] - a[2] * b[1], o[1] = a[2] * b[0] - a[0] * b[2], o[2] = a[0] * b[1] - a[1] * b[0];
+}
+static float v3dot(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+/* Planar UVs by the dominant axis of `dir`: walls U along the wall, V down;
+ * floors and ceilings X and Z. */
+static void kit_uv(const KitMesh *m, int mat, const float *p, const float *dir, float *uv) {
+    float ax = dir[0] < 0 ? -dir[0] : dir[0], ay = dir[1] < 0 ? -dir[1] : dir[1], az = dir[2] < 0 ? -dir[2] : dir[2];
+    float s = 1.0f / kit_materials[mat].metres;
+    float u, v;
+    if (ay >= ax && ay >= az) u = p[0], v = p[2];
+    else if (ax >= az) u = p[2], v = -p[1];
+    else u = p[0], v = -p[1];
+    if (m->swap_uv) {
+        float t = u;
+        u = v, v = t;
+    }
+    const KitMaterial *km = &kit_materials[mat];
+    float sv = km->metres_v > 0 ? 1.0f / km->metres_v : s;
+    uv[0] = u * s + km->offset[0], uv[1] = v * sv + km->offset[1];
+}
+
+/* A vertex of the part being built, shared with an identical one already
+ * there (smaller files). */
+static uint32_t kit_vertex(KitMesh *m, int mat, const float *p, const float *n, const float *dir) {
+    KitPart *k = &m->part[mat][m->detail];
+    float v[8];
+    memcpy(v, p, 12);
+    memcpy(v + 3, n, 12);
+    kit_uv(m, mat, p, dir, v + 6);
+    for (int i = 0; i < 8; ++i) v[i] += 0.0f; /* -0 is 0 */
+    uint64_t key = kly_hash_bytes(v, sizeof v, 0x6b6974u) | 1u, at;
+    while (kly_map_get(&k->seen, key, &at)) {
+        uint32_t i = (uint32_t)at;
+        if (memcmp(&k->pos.data[i * 3], v, 12) == 0 && memcmp(&k->nrm.data[i * 3], v + 3, 12) == 0 &&
+            memcmp(&k->uv.data[i * 2], v + 6, 8) == 0)
+            return i;
+        key = kly_hash_bytes(&key, sizeof key, 1) | 1u; /* a collision: probe on */
+    }
+    uint32_t i = k->pos.len / 3;
+    for (int a = 0; a < 3; ++a) {
+        kly_vec_push(&k->pos, v[a]);
+        kly_vec_push(&k->nrm, v[3 + a]);
+    }
+    kly_vec_push(&k->uv, v[6]);
+    kly_vec_push(&k->uv, v[7]);
+    kly_map_set(&k->seen, key, i);
+    return i;
+}
+
+/* A polygon (3 or 4 corners, convex), wound to face `dir`; per-corner normals. */
+static void kit_poly(KitMesh *m, int mat, const float (*p)[3], const float (*n)[3], int count, const float *dir) {
+    float e1[3], e2[3], c[3];
+    v3sub(e1, p[1], p[0]);
+    v3sub(e2, p[2], p[0]);
+    v3cross(c, e1, e2);
+    if (v3dot(c, c) < 1e-12f && count == 4) { /* first three corners in a line */
+        v3sub(e2, p[3], p[0]);
+        v3cross(c, e1, e2);
+    }
+    if (v3dot(c, c) < 1e-12f) return;
+    bool flip = v3dot(c, dir) < 0.0f;
+    uint32_t v[4];
+    for (int i = 0; i < count; ++i) v[i] = kit_vertex(m, mat, p[i], n[i], dir);
+    KitPart *k = &m->part[mat][m->detail];
+    for (int t = 0; t + 2 < count; ++t) {
+        uint32_t a = v[0], b = v[t + 1], d = v[t + 2];
+        kly_vec_push(&k->idx, a);
+        kly_vec_push(&k->idx, flip ? d : b);
+        kly_vec_push(&k->idx, flip ? b : d);
+    }
+}
+
+/* A box from lo to hi with its edges chamfered by r[axis] (0: that axis's
+ * faces stay sharp-edged): a smaller box grown by an octahedron. The
+ * chamfers take the normals of the faces they join, so they shade round. */
+static void kit_box(KitMesh *m, int mat, const float lo[3], const float hi[3], const float r[3]) {
+    float in_lo[3], in_hi[3];
+    for (int a = 0; a < 3; ++a) in_lo[a] = lo[a] + r[a], in_hi[a] = hi[a] - r[a];
+    for (int a = 0; a < 3; ++a)
+        for (int s = 0; s < 2; ++s) { /* faces */
+            int b = (a + 1) % 3, c = (a + 2) % 3;
+            if (in_hi[b] - in_lo[b] < 1e-6f || in_hi[c] - in_lo[c] < 1e-6f) continue;
+            float p[4][3], n[4][3] = { { 0 } }, dir[3] = { 0 };
+            dir[a] = s ? 1.0f : -1.0f;
+            for (int i = 0; i < 4; ++i) {
+                p[i][a] = s ? hi[a] : lo[a];
+                p[i][b] = (i == 1 || i == 2) ? in_hi[b] : in_lo[b];
+                p[i][c] = (i >= 2) ? in_hi[c] : in_lo[c];
+                n[i][a] = dir[a];
+            }
+            kit_poly(m, mat, (const float(*)[3])p, (const float(*)[3])n, 4, dir);
+        }
+    for (int a = 0; a < 3; ++a) /* edges along axis c between faces a and b */
+        for (int b = a + 1; b < 3; ++b) {
+            int c = 3 - a - b;
+            if ((r[a] == 0.0f && r[b] == 0.0f) || in_hi[c] - in_lo[c] < 1e-6f) continue;
+            for (int sa = 0; sa < 2; ++sa)
+                for (int sb = 0; sb < 2; ++sb) {
+                    float p[4][3], n[4][3] = { { 0 } }, dir[3] = { 0 }, na[3] = { 0 }, nb[3] = { 0 };
+                    na[a] = sa ? 1.0f : -1.0f, nb[b] = sb ? 1.0f : -1.0f;
+                    dir[a] = na[a], dir[b] = nb[b];
+                    for (int i = 0; i < 4; ++i) {
+                        bool on_a = i < 2; /* corners 0, 1 on face a's edge, 2, 3 on face b's */
+                        p[i][a] = on_a ? (sa ? hi[a] : lo[a]) : (sa ? in_hi[a] : in_lo[a]);
+                        p[i][b] = on_a ? (sb ? in_hi[b] : in_lo[b]) : (sb ? hi[b] : lo[b]);
+                        p[i][c] = (i == 1 || i == 2) ? in_hi[c] : in_lo[c];
+                        const float *nn = r[a] == 0.0f ? na : r[b] == 0.0f ? nb : on_a ? na : nb;
+                        memcpy(n[i], nn, sizeof n[i]);
+                    }
+                    kit_poly(m, mat, (const float(*)[3])p, (const float(*)[3])n, 4, dir);
+                }
+        }
+    int zeros = (r[0] == 0.0f) + (r[1] == 0.0f) + (r[2] == 0.0f);
+    if (zeros >= 2) return;
+    for (int corner = 0; corner < 8; ++corner) { /* corner triangles */
+        float p[3][3], n[3][3] = { { 0 } }, dir[3];
+        for (int a = 0; a < 3; ++a) dir[a] = (corner >> a) & 1 ? 1.0f : -1.0f;
+        for (int f = 0; f < 3; ++f) {
+            for (int a = 0; a < 3; ++a) p[f][a] = a == f ? (dir[a] > 0 ? hi[a] : lo[a]) : (dir[a] > 0 ? in_hi[a] : in_lo[a]);
+            int na = zeros ? (r[0] == 0.0f ? 0 : r[1] == 0.0f ? 1 : 2) : f;
+            n[f][na] = dir[na];
+        }
+        kit_poly(m, mat, (const float(*)[3])p, (const float(*)[3])n, 3, dir);
+    }
+}
+
+static void kbox(KitMesh *m, int mat, float x0, float y0, float z0, float x1, float y1, float z1, float rx, float ry, float rz) {
+    kit_box(m, mat, (const float[3]){ x0, y0, z0 }, (const float[3]){ x1, y1, z1 }, (const float[3]){ rx, ry, rz });
+}
+
+/* Twelve directions around Y (30 degrees apart), written out so no sinf is
+ * involved. */
+static const float ring12[12][2] = { { 1, 0 },           { 0.8660254f, 0.5f },   { 0.5f, 0.8660254f },   { 0, 1 },
+                                     { -0.5f, 0.8660254f }, { -0.8660254f, 0.5f }, { -1, 0 },             { -0.8660254f, -0.5f },
+                                     { -0.5f, -0.8660254f }, { 0, -1 },            { 0.5f, -0.8660254f }, { 0.8660254f, -0.5f } };
+
+/* A surface of revolution about Y through (x, z): profile points (radius,
+ * height) from top to bottom, smooth normals; `inside` faces the axis. */
+static void kit_lathe(KitMesh *m, int mat, float x, float z, const float (*prof)[2], int count, bool inside) {
+    for (int i = 0; i + 1 < count; ++i)
+        for (int s = 0; s < 12; ++s) {
+            int t = (s + 1) % 12;
+            float p[4][3], n[4][3], dir[3];
+            const int at[4][2] = { { i, s }, { i, t }, { i + 1, t }, { i + 1, s } };
+            for (int k = 0; k < 4; ++k) {
+                int j = at[k][0];
+                const float *d = ring12[at[k][1]];
+                p[k][0] = x + d[0] * prof[j][0], p[k][1] = prof[j][1], p[k][2] = z + d[1] * prof[j][0];
+                /* the profile's normal at j: averaged over its segments */
+                float nr = 0, ny = 0;
+                for (int q = j - 1; q <= j; ++q) {
+                    if (q < 0 || q + 1 >= count) continue;
+                    float dr = prof[q + 1][0] - prof[q][0], dy = prof[q + 1][1] - prof[q][1];
+                    float l = sqrtf(dr * dr + dy * dy);
+                    if (l > 0) nr += -dy / l, ny += dr / l;
+                }
+                float l = sqrtf(nr * nr + ny * ny);
+                if (l > 0) nr /= l, ny /= l;
+                if (inside) nr = -nr, ny = -ny;
+                n[k][0] = d[0] * nr, n[k][1] = ny, n[k][2] = d[1] * nr;
+            }
+            for (int a = 0; a < 3; ++a) dir[a] = n[0][a] + n[1][a] + n[2][a] + n[3][a];
+            if (prof[i][0] < 1e-6f) { /* a cone tip: one triangle */
+                const float tp[3][3] = { { p[0][0], p[0][1], p[0][2] }, { p[2][0], p[2][1], p[2][2] }, { p[3][0], p[3][1], p[3][2] } };
+                const float tn[3][3] = { { n[0][0], n[0][1], n[0][2] }, { n[2][0], n[2][1], n[2][2] }, { n[3][0], n[3][1], n[3][2] } };
+                kit_poly(m, mat, tp, tn, 3, dir);
+            } else if (prof[i + 1][0] < 1e-6f) {
+                kit_poly(m, mat, (const float(*)[3])p, (const float(*)[3])n, 3, dir);
+            } else {
+                kit_poly(m, mat, (const float(*)[3])p, (const float(*)[3])n, 4, dir);
+            }
+        }
+}
+
+/* -- walls -- */
+
+#define WALL_T 0.2f      /* half thickness */
+#define SKIRT_H 0.36f    /* skirting top (the floor is 0.2 thick) */
+#define SKIRT_P 0.025f   /* how far skirting stands off the wall */
+
+enum { RUN_EXT_LO = 1, RUN_EXT_HI = 2 }; /* trims wrap round the run's free ends */
+
+/* A straight run of wall (plaster, collides) from lo to hi, its thin axis X
+ * or Z, with skirting along its foot when it stands on the storey's floor
+ * (in upper storeys that is a band at each storey's height). */
+static void wall_run(KitMesh *m, float x0, float y0, float z0, float x1, float y1, float z1, int ext) {
+    kbox(m, MAT_WALL, x0, y0, z0, x1, y1, z1, 0, 0, 0);
+    if (y0 > 0.0f) return;
+    bool along_x = x1 - x0 >= z1 - z0;
+    int run = along_x ? 0 : 2, thin = along_x ? 2 : 0;
+    float lo[3] = { x0, 0.0f, z0 }, hi[3] = { x1, SKIRT_H, z1 }, r[3] = { 0.01f, 0.0f, 0.01f };
+    lo[thin] -= SKIRT_P, hi[thin] += SKIRT_P;
+    if (ext & RUN_EXT_LO) lo[run] -= SKIRT_P;
+    if (ext & RUN_EXT_HI) hi[run] += SKIRT_P;
+    r[run] = 0.0f; /* joins its neighbours' skirting flush */
+    m->detail = true;
+    kit_box(m, MAT_TRIM, lo, hi, r);
+    m->detail = false;
+}
+
+/* Casing round an opening on both faces: two jambs and a head. */
+static void casing(KitMesh *m, float half_w, float y0, float y1, float width) {
+    m->detail = true;
+    for (int s = -1; s <= 1; s += 2) {
+        float z0 = s < 0 ? -WALL_T - 0.035f : WALL_T, z1 = s < 0 ? -WALL_T : WALL_T + 0.035f;
+        kbox(m, MAT_TRIM, -half_w - width, y0, z0, -half_w, y1 + width, z1, 0.012f, 0, 0.012f);
+        kbox(m, MAT_TRIM, half_w, y0, z0, half_w + width, y1 + width, z1, 0.012f, 0, 0.012f);
+        kbox(m, MAT_TRIM, -half_w - width, y1, z0, half_w + width, y1 + width, z1, 0, 0.012f, 0.012f);
+    }
+    m->detail = false;
+}
+
+static void kit_wall(KitMesh *m) { wall_run(m, -1, 0, -WALL_T, 1, 4, WALL_T, 0); }
+
+static void kit_wall_window(KitMesh *m) {
+    wall_run(m, -1, 0, -WALL_T, 1, 1.2f, WALL_T, 0);
+    wall_run(m, -1, 2.6f, -WALL_T, 1, 4, WALL_T, 0);
+    wall_run(m, -1, 1.2f, -WALL_T, -0.6f, 2.6f, WALL_T, 0);
+    wall_run(m, 0.6f, 1.2f, -WALL_T, 1, 2.6f, WALL_T, 0);
+    casing(m, 0.6f, 1.2f, 2.6f, 0.09f);
+    m->detail = true;
+    kbox(m, MAT_STONE, -0.74f, 1.1f, -WALL_T - 0.09f, 0.74f, 1.2f, WALL_T + 0.09f, 0.015f, 0.015f, 0.015f); /* sill */
+    /* the window's frame, mullion and transom in the wall's middle */
+    kbox(m, MAT_TRIM, -0.6f, 1.2f, -0.04f, -0.54f, 2.6f, 0.04f, 0, 0, 0);
+    kbox(m, MAT_TRIM, 0.54f, 1.2f, -0.04f, 0.6f, 2.6f, 0.04f, 0, 0, 0);
+    kbox(m, MAT_TRIM, -0.54f, 2.54f, -0.04f, 0.54f, 2.6f, 0.04f, 0, 0, 0);
+    kbox(m, MAT_TRIM, -0.54f, 1.2f, -0.04f, 0.54f, 1.26f, 0.04f, 0, 0, 0);
+    kbox(m, MAT_TRIM, -0.025f, 1.26f, -0.03f, 0.025f, 2.54f, 0.03f, 0.01f, 0, 0.01f);
+    kbox(m, MAT_TRIM, -0.54f, 1.96f, -0.03f, 0.54f, 2.01f, 0.03f, 0, 0.01f, 0.01f);
+    m->detail = false;
+}
+
+static void kit_wall_corner(KitMesh *m) {
+    wall_run(m, -WALL_T, 0, -WALL_T, 1, 4, WALL_T, RUN_EXT_LO);
+    wall_run(m, -WALL_T, 0, WALL_T, WALL_T, 4, 1, 0);
+}
+
+static void kit_wall_t(KitMesh *m) {
+    wall_run(m, -1, 0, -WALL_T, 1, 4, WALL_T, 0);
+    wall_run(m, -WALL_T, 0, WALL_T, WALL_T, 4, 1, 0);
+}
+
+static void kit_wall_x(KitMesh *m) {
+    wall_run(m, -1, 0, -WALL_T, 1, 4, WALL_T, 0);
+    wall_run(m, -WALL_T, 0, -1, WALL_T, 4, -WALL_T, 0);
+    wall_run(m, -WALL_T, 0, WALL_T, WALL_T, 4, 1, 0);
+}
+
+static void kit_wall_end(KitMesh *m) { wall_run(m, -WALL_T, 0, -WALL_T, 1, 4, WALL_T, RUN_EXT_LO); }
+
+static void kit_pillar(KitMesh *m) {
+    kbox(m, MAT_STONE, -0.3f, 0, -0.3f, 0.3f, 4, 0.3f, 0.03f, 0, 0.03f);
+    m->detail = true;
+    kbox(m, MAT_STONE, -0.37f, 0, -0.37f, 0.37f, 0.4f, 0.37f, 0.025f, 0.02f, 0.025f);
+    kbox(m, MAT_STONE, -0.36f, 3.62f, -0.36f, 0.36f, 3.8f, 0.36f, 0.025f, 0.02f, 0.025f);
+    m->detail = false;
+}
+
+static void kit_wall_door(KitMesh *m) {
+    wall_run(m, -1, 0, -WALL_T, -0.5f, 4, WALL_T, 0);
+    wall_run(m, 0.5f, 0, -WALL_T, 1, 4, WALL_T, 0);
+    wall_run(m, -0.5f, 2.6f, -WALL_T, 0.5f, 4, WALL_T, 0);
+    /* the threshold: the floors on either side reach 0.15 m short of the
+     * door's middle line */
+    kbox(m, MAT_STONE, -0.5f, 0, -0.152f, 0.5f, 0.2f, 0.152f, 0, 0, 0);
+    casing(m, 0.5f, 0, 2.6f, 0.12f);
+}
+
+static void kit_floor(KitMesh *m) { kbox(m, MAT_FLOOR, -1.85f, 0, -1.85f, 1.85f, 0.2f, 1.85f, 0, 0, 0); }
+
+static void kit_ceiling(KitMesh *m) {
+    kbox(m, MAT_CEILING, -1.85f, 3.8f, -1.85f, 1.85f, 4, 1.85f, 0, 0, 0);
+    m->detail = true; /* a beam across every cell */
+    kbox(m, MAT_TRIM, -1.85f, 3.52f, -0.13f, 1.85f, 3.8f, 0.13f, 0, 0.03f, 0.03f);
+    m->detail = false;
+}
+
+/* A plank door: boards, two battens and an iron ring each side. */
+static void kit_door(KitMesh *m) {
+    m->swap_uv = true;
+    kbox(m, MAT_DOOR, -0.5f, 0, -0.05f, 0.5f, 2.6f, 0.05f, 0.012f, 0.012f, 0.012f);
+    m->swap_uv = false;
+    m->detail = true;
+    for (int s = -1; s <= 1; s += 2) {
+        float z0 = s < 0 ? -0.075f : 0.05f, z1 = s < 0 ? -0.05f : 0.075f;
+        kbox(m, MAT_TRIM, -0.44f, 0.35f, z0, 0.44f, 0.5f, z1, 0.01f, 0.01f, 0.008f);
+        kbox(m, MAT_TRIM, -0.44f, 2.05f, z0, 0.44f, 2.2f, z1, 0.01f, 0.01f, 0.008f);
+        float hz0 = s < 0 ? -0.1f : 0.075f, hz1 = s < 0 ? -0.075f : 0.1f;
+        kbox(m, MAT_IRON, 0.3f, 1.0f, hz0, 0.36f, 1.12f, hz1, 0.01f, 0.01f, 0.01f);
+    }
+    m->detail = false;
+}
+
+/* The pushable crate: boards inside a frame, within the 1 m cube its
+ * collider is. The frame is its outside, not dressing: a collider made
+ * from the mesh is that cube. */
+static void kit_crate(KitMesh *m) {
+    kbox(m, MAT_CRATE, -0.47f, -0.47f, -0.47f, 0.47f, 0.47f, 0.47f, 0.02f, 0.02f, 0.02f);
+    for (int a = 0; a < 3; ++a) /* twelve edge battens */
+        for (int s = 0; s < 4; ++s) {
+            float lo[3], hi[3], r[3] = { 0.01f, 0.01f, 0.01f };
+            int b = (a + 1) % 3, c = (a + 2) % 3;
+            lo[a] = -0.5f, hi[a] = 0.5f;
+            lo[b] = s & 1 ? 0.38f : -0.5f, hi[b] = s & 1 ? 0.5f : -0.38f;
+            lo[c] = s & 2 ? 0.38f : -0.5f, hi[c] = s & 2 ? 0.5f : -0.38f;
+            if (a != 1) lo[a] += 0.12f, hi[a] -= 0.12f; /* the uprights run the whole height */
+            kit_box(m, MAT_TRIM, lo, hi, r);
+        }
+}
+
+/* A pendant lamp, its light at the origin: a chain up to the ceiling, an
+ * iron cap, a warm shade open below and a glowing bulb above the light (so
+ * a shadow-casting light inside isn't shut in by its own lamp). */
+static void kit_lamp(KitMesh *m) {
+    m->detail = true;
+    kbox(m, MAT_IRON, -0.015f, 0.42f, -0.015f, 0.015f, 9.0f, 0.015f, 0.005f, 0, 0.005f);
+    static const float cap[4][2] = { { 0.0f, 0.5f }, { 0.06f, 0.48f }, { 0.07f, 0.4f }, { 0.05f, 0.36f } };
+    kit_lathe(m, MAT_IRON, 0, 0, cap, 4, false);
+    static const float shade[5][2] = { { 0.06f, 0.37f }, { 0.12f, 0.33f }, { 0.27f, 0.16f }, { 0.34f, 0.06f }, { 0.35f, 0.03f } };
+    kit_lathe(m, MAT_SHADE, 0, 0, shade, 5, false);
+    static const float under[5][2] = { { 0.055f, 0.36f }, { 0.11f, 0.32f }, { 0.26f, 0.155f }, { 0.33f, 0.06f }, { 0.34f, 0.03f } };
+    kit_lathe(m, MAT_GLOW, 0, 0, under, 5, true);
+    static const float bulb[6][2] = { { 0.0f, 0.26f }, { 0.04f, 0.25f }, { 0.07f, 0.2f }, { 0.07f, 0.15f }, { 0.04f, 0.1f }, { 0.0f, 0.09f } };
+    kit_lathe(m, MAT_GLOW, 0, 0, bulb, 6, false);
+    m->detail = false;
+}
+
+/* A framed painting, its back on the wall at z = 0, facing +Z, centred
+ * on the origin. */
+static void painting(KitMesh *m, int canvas) {
+    m->detail = true;
+    kbox(m, canvas, -0.6f, -0.45f, 0.0f, 0.6f, 0.45f, 0.04f, 0, 0, 0);
+    kbox(m, MAT_TRIM, -0.72f, -0.57f, 0.0f, -0.6f, 0.57f, 0.07f, 0.015f, 0, 0.015f);
+    kbox(m, MAT_TRIM, 0.6f, -0.57f, 0.0f, 0.72f, 0.57f, 0.07f, 0.015f, 0, 0.015f);
+    kbox(m, MAT_TRIM, -0.6f, -0.57f, 0.0f, 0.6f, -0.45f, 0.07f, 0, 0.015f, 0.015f);
+    kbox(m, MAT_TRIM, -0.6f, 0.45f, 0.0f, 0.6f, 0.57f, 0.07f, 0, 0.015f, 0.015f);
+    m->detail = false;
+}
+static void kit_painting_hills(KitMesh *m) { painting(m, MAT_HILLS); }
+static void kit_painting_sea(KitMesh *m) { painting(m, MAT_SEA); }
+
+/* A stone plinth for something to stand on, 1 m tall. */
+static void kit_plinth(KitMesh *m) {
+    m->detail = true;
+    kbox(m, MAT_STONE, -0.32f, 0, -0.32f, 0.32f, 0.12f, 0.32f, 0.02f, 0.02f, 0.02f);
+    kbox(m, MAT_STONE, -0.26f, 0.12f, -0.26f, 0.26f, 0.9f, 0.26f, 0.02f, 0, 0.02f);
+    kbox(m, MAT_STONE, -0.31f, 0.9f, -0.31f, 0.31f, 1.0f, 0.31f, 0.02f, 0.02f, 0.02f);
+    m->detail = false;
+}
+
+/* A wooden bench, 2 m long along X. */
+static void kit_bench(KitMesh *m) {
+    m->detail = true;
+    kbox(m, MAT_CRATE, -1.0f, 0.42f, -0.22f, 1.0f, 0.5f, 0.22f, 0.015f, 0.015f, 0.015f);
+    for (int s = -1; s <= 1; s += 2) {
+        float x = 0.8f * (float)s;
+        kbox(m, MAT_TRIM, x - 0.06f, 0, -0.18f, x + 0.06f, 0.42f, 0.18f, 0.012f, 0, 0.012f);
+    }
+    kbox(m, MAT_TRIM, -0.8f, 0.12f, -0.03f, 0.8f, 0.2f, 0.03f, 0, 0.01f, 0.01f);
+    m->detail = false;
+}
+
+typedef struct KitPiece {
+    const char *name;
+    void (*build)(KitMesh *m);
+} KitPiece;
+
+static const KitPiece kit_pieces[] = {
+    { "wall", kit_wall },     { "wall_window", kit_wall_window }, { "wall_corner", kit_wall_corner }, { "wall_t", kit_wall_t },
+    { "wall_x", kit_wall_x }, { "wall_end", kit_wall_end },       { "pillar", kit_pillar },           { "wall_door", kit_wall_door },
+    { "floor", kit_floor },   { "ceiling", kit_ceiling },         { "door", kit_door },               { "crate", kit_crate },
+    { "lamp", kit_lamp },     { "painting_hills", kit_painting_hills }, { "painting_sea", kit_painting_sea },
+    { "plinth", kit_plinth }, { "bench", kit_bench },
+};
+
+/* The glTF of a kit piece: one primitive per material and detail, its
+ * textures (assets/kit/textures/) referenced by relative URI. */
+static void kit_piece_gltf(const KitPiece *piece, KlyStrBuf *out) {
+    KitMesh m = { 0 };
+    piece->build(&m);
+    Gltf g = { 0 };
+    KlyStrBuf prims = { 0 }, mats = { 0 }, texs = { 0 }, imgs = { 0 };
+    int mat_index[MAT_COUNT], tex_index[KLY_ARRAY_COUNT(textures)];
+    for (int i = 0; i < MAT_COUNT; ++i) mat_index[i] = -1;
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(textures); ++i) tex_index[i] = -1;
+    int nmat = 0, ntex = 0, nprim = 0;
+    bool emissive_ext = false;
+    for (int i = 0; i < MAT_COUNT; ++i)
+        for (int d = 0; d < 2; ++d) {
+            KitPart *k = &m.part[i][d];
+            if (!k->idx.len) continue;
+            const KitMaterial *km = &kit_materials[i];
+            if (mat_index[i] < 0) {
+                int t = -1;
+                for (size_t j = 0; km->texture && j < KLY_ARRAY_COUNT(textures); ++j)
+                    if (strcmp(textures[j].name, km->texture) == 0) t = (int)j;
+                if (t >= 0 && tex_index[t] < 0) {
+                    tex_index[t] = ntex++;
+                    kly_sb_appendf(&imgs, "%s{\"uri\": \"textures/%s.png\"}", tex_index[t] ? ", " : "", textures[t].name);
+                    kly_sb_appendf(&texs, "%s{\"source\": %d}", tex_index[t] ? ", " : "", tex_index[t]);
+                }
+                mat_index[i] = nmat++;
+                kly_sb_appendf(&mats, "%s    {\"name\": \"%s\", \"pbrMetallicRoughness\": {\"baseColorFactor\": [", nmat > 1 ? ",\n" : "",
+                               km->name);
+                for (int c = 0; c < 3; ++c) fmt(&mats, km->color[c]), kly_sb_append_c(&mats, ", ");
+                kly_sb_append_c(&mats, "1.0]");
+                if (t >= 0) kly_sb_appendf(&mats, ", \"baseColorTexture\": {\"index\": %d}", tex_index[t]);
+                kly_sb_append_c(&mats, ", \"metallicFactor\": ");
+                fmt(&mats, km->metallic);
+                kly_sb_append_c(&mats, ", \"roughnessFactor\": ");
+                fmt(&mats, km->roughness);
+                kly_sb_append_c(&mats, "}");
+                if (km->strength > 0) {
+                    kly_sb_append_c(&mats, ", \"emissiveFactor\": [");
+                    for (int c = 0; c < 3; ++c) fmt(&mats, km->emissive[c]), kly_sb_append_c(&mats, c < 2 ? ", " : "]");
+                    kly_sb_append_c(&mats, ", \"extensions\": {\"KHR_materials_emissive_strength\": {\"emissiveStrength\": ");
+                    fmt(&mats, km->strength);
+                    kly_sb_append_c(&mats, "}}");
+                    emissive_ext = true;
+                }
+                kly_sb_append_c(&mats, "}");
+            }
+            uint32_t vc = k->pos.len / 3;
+            uint32_t a_p = gl_positions(&g, k->pos.data, vc), a_n = gl_floats(&g, k->nrm.data, vc, 3);
+            uint32_t a_t = gl_floats(&g, k->uv.data, vc, 2);
+            uint32_t a_i = gl_accessor(&g, k->idx.data, k->idx.len * 4, k->idx.len, 5125, "SCALAR", NULL);
+            kly_sb_appendf(&prims, "%s{\"attributes\": {\"POSITION\": %u, \"NORMAL\": %u, \"TEXCOORD_0\": %u}, \"indices\": %u, \"material\": %d%s}",
+                           nprim++ ? ", " : "", a_p, a_n, a_t, a_i, mat_index[i], d ? ", \"extras\": {\"kly_detail\": true}" : "");
+        }
+    kly_sb_append_c(out, "{\n  \"asset\": {\"version\": \"2.0\", \"generator\": \"klyto-example-jac\"},\n");
+    if (emissive_ext) kly_sb_append_c(out, "  \"extensionsUsed\": [\"KHR_materials_emissive_strength\"],\n");
+    kly_sb_append_c(out, "  \"scene\": 0,\n  \"scenes\": [{\"nodes\": [0]}],\n");
+    kly_sb_appendf(out, "  \"nodes\": [{\"name\": \"%s\", \"mesh\": 0}],\n", piece->name);
+    kly_sb_appendf(out, "  \"meshes\": [{\"name\": \"%s\", \"primitives\": [%s]}],\n", piece->name, kly_sb_cstr(&prims));
+    kly_sb_appendf(out, "  \"materials\": [\n%s\n  ],\n", kly_sb_cstr(&mats));
+    if (ntex) {
+        kly_sb_appendf(out, "  \"textures\": [%s],\n", kly_sb_cstr(&texs));
+        kly_sb_appendf(out, "  \"images\": [%s],\n", kly_sb_cstr(&imgs));
+    }
+    gl_finish(&g, out);
+    kly_sb_free(&prims);
+    kly_sb_free(&mats);
+    kly_sb_free(&texs);
+    kly_sb_free(&imgs);
+    kit_mesh_free(&m);
 }
 
 /* Appends a box (24 vertices, outward normals) to pos / nrm / idx arrays. */
@@ -504,6 +1396,30 @@ static bool write_assets(const char *root) {
         snprintf(rel, sizeof rel, "assets/kit/%s.gltf.kmeta", kits[i].name);
         ok = ok && put(root, rel, meta, strlen(meta));
     }
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(kit_pieces); ++i) {
+        char rel[96], meta[160];
+        snprintf(rel, sizeof rel, "assets/kit/%s.gltf", kit_pieces[i].name);
+        KlyStrBuf sb = { 0 };
+        kit_piece_gltf(&kit_pieces[i], &sb);
+        ok = ok && put_sb(root, rel, &sb);
+        kly_sb_free(&sb);
+        snprintf(meta, sizeof meta, "asset version=1 guid=%llu type=\"model\" hash=0\n",
+                 (unsigned long long)asset_guid(rel + strlen("assets/")));
+        snprintf(rel, sizeof rel, "assets/kit/%s.gltf.kmeta", kit_pieces[i].name);
+        ok = ok && put(root, rel, meta, strlen(meta));
+    }
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(textures); ++i) {
+        char rel[96], meta[160];
+        snprintf(rel, sizeof rel, "assets/kit/textures/%s.png", textures[i].name);
+        ByteVec png = { 0 };
+        texture_png(&textures[i], &png);
+        ok = ok && put(root, rel, (const char *)png.data, png.len);
+        kly_vec_free(&png);
+        snprintf(meta, sizeof meta, "asset version=1 guid=%llu type=\"image\" hash=0\n",
+                 (unsigned long long)asset_guid(rel + strlen("assets/")));
+        snprintf(rel, sizeof rel, "assets/kit/textures/%s.png.kmeta", textures[i].name);
+        ok = ok && put(root, rel, meta, strlen(meta));
+    }
     static const char *const animated[2] = { "kit/greeter.gltf", "kit/swing_door.gltf" };
     for (int i = 0; i < 2; ++i) {
         char rel[96], meta[160];
@@ -519,6 +1435,424 @@ static bool write_assets(const char *root) {
         ok = ok && put(root, rel, meta, strlen(meta));
     }
     return ok;
+}
+
+/* ---- third-party art (assets/thirdparty, not committed) ----
+ *
+ * Models from CC0 packs dress the rooms and the Meadow. `zig build
+ * example-assets -Dfetch-art` fetches the packs (build.zig.zon, art_*)
+ * and kly_example_jac_install_art copies the files listed here into
+ * assets/thirdparty/<pack>/ with .kmeta sidecars whose GUIDs the zones
+ * name. Without them those entities have no model and draw nothing; they
+ * never have colliders, so the game plays the same either way. CREDITS.md
+ * (written below) credits every pack. */
+
+typedef struct ArtPack {
+    const char *dep;           /* build.zig.zon dependency */
+    const char *dir;           /* under assets/thirdparty */
+    const char *models;        /* the package's glTF directory */
+    const char *texture;       /* the atlas every model samples */
+    const char *license_file;  /* in the package */
+    const char *title, *author, *url, *license, *license_url, *source;
+} ArtPack;
+
+static const ArtPack art_packs[] = {
+    { "art_kaykit_furniture_bits", "kaykit_furniture", "addons/kaykit_furniture_bits/Assets/gltf", "furniturebits_texture.png",
+      "addons/kaykit_furniture_bits/Assets/LICENSE.txt", "KayKit Furniture Bits 1.0", "Kay Lousberg",
+      "https://kaylousberg.itch.io/furniture-bits", "CC0 1.0", "https://creativecommons.org/publicdomain/zero/1.0/",
+      "https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0" },
+    { "art_kaykit_medieval_hexagon", "kaykit_medieval", "addons/kaykit_medieval_hexagon_pack/Assets/gltf",
+      "decoration/props/hexagons_medieval.png", "addons/kaykit_medieval_hexagon_pack/LICENSE.txt",
+      "KayKit Medieval Hexagon Pack 1.0", "Kay Lousberg", "https://kaylousberg.itch.io/kaykit-medieval-hexagon", "CC0 1.0",
+      "https://creativecommons.org/publicdomain/zero/1.0/", "https://github.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0" },
+};
+
+enum { ART_FURNITURE, ART_MEDIEVAL };
+
+typedef struct ArtModel {
+    uint8_t pack;
+    const char *src;           /* under the pack's glTF directory, no extension */
+} ArtModel;
+
+static const ArtModel art_models[] = {
+    { ART_FURNITURE, "armchair_pillows" },
+    { ART_FURNITURE, "couch_pillows" },
+    { ART_FURNITURE, "table_low" },
+    { ART_FURNITURE, "table_medium_long" },
+    { ART_FURNITURE, "chair_A_wood" },
+    { ART_FURNITURE, "lamp_standing" },
+    { ART_FURNITURE, "lamp_table" },
+    { ART_FURNITURE, "rug_oval_B" },
+    { ART_FURNITURE, "rug_rectangle_stripes_A" },
+    { ART_FURNITURE, "cabinet_medium_decorated" },
+    { ART_FURNITURE, "cabinet_small_decorated" },
+    { ART_FURNITURE, "shelf_B_large_decorated" },
+    { ART_FURNITURE, "book_set" },
+    { ART_FURNITURE, "cactus_medium_A" },
+    { ART_FURNITURE, "cactus_small_B" },
+    { ART_FURNITURE, "pictureframe_standing_A" },
+    { ART_MEDIEVAL, "decoration/props/barrel" },
+    { ART_MEDIEVAL, "decoration/props/crate_A_big" },
+    { ART_MEDIEVAL, "decoration/props/crate_B_small" },
+    { ART_MEDIEVAL, "decoration/props/sack" },
+    { ART_MEDIEVAL, "decoration/props/wheelbarrow" },
+    { ART_MEDIEVAL, "decoration/props/resource_lumber" },
+    { ART_MEDIEVAL, "decoration/props/bucket_water" },
+    { ART_MEDIEVAL, "decoration/nature/rock_single_C" },
+    { ART_MEDIEVAL, "decoration/nature/rock_single_E" },
+    { ART_MEDIEVAL, "decoration/nature/tree_single_B" },
+    { ART_MEDIEVAL, "decoration/nature/tree_single_A_cut" },
+};
+
+static const char *base_name(const char *path) {
+    const char *s = strrchr(path, '/');
+    return s ? s + 1 : path;
+}
+
+/* "thirdparty/<pack>/<name>.gltf", the asset path of a pack model. */
+static void art_rel(const ArtModel *m, char *out, size_t cap) {
+    snprintf(out, cap, "thirdparty/%s/%s.gltf", art_packs[m->pack].dir, base_name(m->src));
+}
+
+static uint64_t art_guid(const char *name) {
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(art_models); ++i)
+        if (strcmp(base_name(art_models[i].src), name) == 0) {
+            char rel[160];
+            art_rel(&art_models[i], rel, sizeof rel);
+            return asset_guid(rel);
+        }
+    KLY_CHECK(!"art_guid: no such model");
+    return 0;
+}
+
+static bool copy_file(const char *from, const char *to) {
+    size_t n;
+    char *d = kly_fs_read(from, &n);
+    if (!d) {
+        kly_log_error("example art: can't read %s", from);
+        return false;
+    }
+    KlyStr dir = kly_path_dirname(kly_str(to));
+    char *ds = kly_strndup(dir.ptr, dir.len);
+    kly_fs_mkdirs(ds);
+    kly_free(ds);
+    bool ok = kly_fs_write(to, d, n);
+    if (!ok) kly_log_error("example art: can't write %s", to);
+    kly_free(d);
+    return ok;
+}
+
+static bool art_meta(const char *root, const char *rel, const char *type) {
+    char meta[200], path[200];
+    snprintf(meta, sizeof meta, "asset version=1 guid=%llu type=\"%s\" hash=0\n", (unsigned long long)asset_guid(rel), type);
+    snprintf(path, sizeof path, "assets/%s.kmeta", rel);
+    return put(root, path, meta, strlen(meta));
+}
+
+bool kly_example_jac_install_art(const char *root, const char *dep, const char *pkg);
+
+/* Copies pack `dep`'s models (each glTF, its .bin and the atlas), its
+ * license and the sidecars from the fetched package at `pkg` into the
+ * example at `root`. */
+bool kly_example_jac_install_art(const char *root, const char *dep, const char *pkg) {
+    int pack = -1;
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(art_packs); ++i)
+        if (strcmp(art_packs[i].dep, dep) == 0) pack = (int)i;
+    if (pack < 0) {
+        kly_log_error("example art: unknown pack %s", dep);
+        return false;
+    }
+    const ArtPack *p = &art_packs[pack];
+    char from[1024], to[1024], rel[200];
+    bool ok = true;
+    snprintf(from, sizeof from, "%s/%s", pkg, p->license_file);
+    snprintf(to, sizeof to, "%s/assets/thirdparty/%s/LICENSE.txt", root, p->dir);
+    ok = ok && copy_file(from, to);
+    snprintf(from, sizeof from, "%s/%s/%s", pkg, p->models, p->texture);
+    snprintf(rel, sizeof rel, "thirdparty/%s/%s", p->dir, base_name(p->texture));
+    snprintf(to, sizeof to, "%s/assets/%s", root, rel);
+    ok = ok && copy_file(from, to) && art_meta(root, rel, "image");
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(art_models) && ok; ++i) {
+        const ArtModel *m = &art_models[i];
+        if (m->pack != pack) continue;
+        for (int k = 0; k < 2 && ok; ++k) {
+            const char *ext = k ? "bin" : "gltf";
+            snprintf(from, sizeof from, "%s/%s/%s.%s", pkg, p->models, m->src, ext);
+            snprintf(to, sizeof to, "%s/assets/thirdparty/%s/%s.%s", root, p->dir, base_name(m->src), ext);
+            ok = copy_file(from, to);
+        }
+        art_rel(m, rel, sizeof rel);
+        ok = ok && art_meta(root, rel, "model");
+    }
+    return ok;
+}
+
+/* The project's credits: the packs, and the kit the generator paints. */
+static void credits_md(KlyStrBuf *sb) {
+    kly_sb_append_c(sb, "# Credits\n\n"
+                        "Jac's First Session is the Klytotech example project. Its architecture kit\n"
+                        "(walls, floors, ceilings, doors, the crate, the lamps, the paintings and their\n"
+                        "textures under `assets/kit/`) is made by its generator, `gen_jac.c`, and shares\n"
+                        "Klytotech's license.\n\n"
+                        "The furniture and props come from these packs. `zig build example-assets\n"
+                        "-Dfetch-art` fetches them into `assets/thirdparty/` (not committed); the\n"
+                        "project runs without them. Their authors ask for no attribution, and we give it\n"
+                        "anyway: when you ship something made from this project, keep these credits.\n\n"
+                        "| Pack | Author | License | What we use |\n"
+                        "| --- | --- | --- | --- |\n");
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(art_packs); ++i) {
+        const ArtPack *p = &art_packs[i];
+        kly_sb_appendf(sb, "| [%s](%s) ([source](%s)) | %s | [%s](%s) | ", p->title, p->url, p->source, p->author, p->license,
+                       p->license_url);
+        bool first = true;
+        for (size_t j = 0; j < KLY_ARRAY_COUNT(art_models); ++j) {
+            if (art_models[j].pack != i) continue;
+            kly_sb_appendf(sb, "%s`%s`", first ? "" : ", ", base_name(art_models[j].src));
+            first = false;
+        }
+        kly_sb_append_c(sb, " |\n");
+    }
+}
+
+/* ---- dressing: lamps, paintings, furniture, props ----
+ *
+ * Everything here is drawn only: static meshes without colliders (the
+ * pack models may be missing), placed by hand in zone-local metres. */
+
+#define DRESS_HALL_GUID 0x4a41430000000800ull
+#define DRESS_GALLERY_GUID 0x4a41430000000900ull
+#define DRESS_MEADOW_GUID 0x4a41430000000a00ull
+#define DRESS_LIBRARY_GUID 0x4a41430000000b00ull
+#define GALLERY_LAMP_GUID 0x4a41430000000710ull
+
+typedef struct Prop {
+    const char *model;         /* kit/<model>.gltf, or a pack model's name */
+    float x, y, z;
+    int yaw8;                  /* eighths of a turn about +Y */
+    float scale;
+    float sy;                  /* height scale when not `scale` (rugs) */
+} Prop;
+
+static bool is_kit(const char *model) {
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(kit_pieces); ++i)
+        if (strcmp(kit_pieces[i].name, model) == 0) return true;
+    return false;
+}
+
+static void props(KlyStrBuf *sb, uint64_t first_guid, const Prop *p, uint32_t n) {
+    /* (0, sin(a / 2), 0, cos(a / 2)) for a = yaw8 * 45 degrees, as literals */
+    static const double half[8][2] = { { 0.0, 1.0 },
+                                       { 0.38268343236508977, 0.92387953251128674 },
+                                       { 0.70710678118654752, 0.70710678118654752 },
+                                       { 0.92387953251128674, 0.38268343236508977 },
+                                       { 1.0, 0.0 },
+                                       { 0.92387953251128674, -0.38268343236508977 },
+                                       { 0.70710678118654752, -0.70710678118654752 },
+                                       { 0.38268343236508977, -0.92387953251128674 } };
+    for (uint32_t i = 0; i < n; ++i) {
+        char rel[96];
+        uint64_t model;
+        if (is_kit(p[i].model)) {
+            snprintf(rel, sizeof rel, "kit/%s.gltf", p[i].model);
+            model = asset_guid(rel);
+        } else {
+            model = art_guid(p[i].model);
+        }
+        int r = ((p[i].yaw8 % 8) + 8) % 8;
+        float s = p[i].scale > 0 ? p[i].scale : 1.0f, sy = p[i].sy > 0 ? p[i].sy : s;
+        kly_sb_appendf(sb,
+                       "entity %llu {\n"
+                       "    KlyName name=\"%s\"\n"
+                       "    KlyTransform { pos %.2f %.3f %.2f; rot 0.0 %.8f 0.0 %.8f; scale %.3f %.3f %.3f; }\n"
+                       "    KlyStaticMesh asset=%llu mesh=0\n"
+                       "}\n",
+                       (unsigned long long)(first_guid + i), p[i].model, (double)p[i].x, (double)p[i].y, (double)p[i].z,
+                       half[r][0], half[r][1], (double)s, (double)sy, (double)s, (unsigned long long)model);
+    }
+}
+
+/* A warm pendant lamp (KlyLight and kit/lamp.gltf), its light at pos. */
+static void lamp_entity(KlyStrBuf *sb, uint64_t guid, const char *name, float x, float y, float z, float intensity,
+                        float range, bool shadows) {
+    kly_sb_appendf(sb,
+                   "entity %llu {\n"
+                   "    KlyName name=\"%s\"\n"
+                   "    KlyTransform { pos %.1f %.1f %.1f; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
+                   "    KlyLight type=0 intensity=%.1f range=%.1f shadows=%s { color 1.0 0.7 0.42; }\n"
+                   "    KlyStaticMesh asset=%llu mesh=0\n"
+                   "}\n",
+                   (unsigned long long)guid, name, (double)x, (double)y, (double)z, (double)intensity, (double)range,
+                   shadows ? "#true" : "#false", (unsigned long long)asset_guid("kit/lamp.gltf"));
+}
+
+/* Paintings go on plain wall (no window) in the ground storey: the solver
+ * picks where windows go, so each painting takes the plain wall cell
+ * nearest where it is wanted. A wall is a line of cells: `along` X (a
+ * north or south wall) or Z, at cell `line` across, the room on its
+ * `side` (+1: towards +Z or +X). */
+typedef struct Painting {
+    const char *model;
+    bool along_x;
+    int32_t line, side;
+    float want;                /* world metres along the wall */
+    float y, out, scale;       /* other than a painting's: height, off the wall's face, scale */
+} Painting;
+
+static void paintings(KlyStrBuf *sb, uint64_t first_guid, const KlyTileGrid *g, const KlyTileset *ts, float origin_x,
+                      const Painting *p, uint32_t n) {
+    int32_t plain = kly_tileset_find_tile(ts, "wall");
+    for (uint32_t i = 0; i < n; ++i) {
+        int32_t want = (int32_t)(p[i].want / 2.0f), best = INT32_MAX;
+        for (int32_t d = 0; d <= 3 && best == INT32_MAX; ++d)
+            for (int s = -1; s <= 1; s += 2) {
+                int32_t c = want + d * s;
+                KlyTileCell t = p[i].along_x ? kly_tile_grid_get(g, c, 0, p[i].line, KLY_TILE_LAYER_STRUCTURE)
+                                             : kly_tile_grid_get(g, p[i].line, 0, c, KLY_TILE_LAYER_STRUCTURE);
+                if (best == INT32_MAX && t.tile == (uint16_t)plain) best = c;
+            }
+        if (best == INT32_MAX) continue;
+        float along = ((float)best + 0.5f) * 2.0f, face = ((float)p[i].line + 0.5f) * 2.0f + WALL_T * (float)p[i].side;
+        face += p[i].out * (float)p[i].side;
+        Prop q = { p[i].model, p[i].along_x ? along - origin_x : face - origin_x, p[i].y > 0 ? p[i].y : 2.6f,
+                   p[i].along_x ? face : along, p[i].along_x ? (p[i].side > 0 ? 0 : 4) : (p[i].side > 0 ? 2 : 6),
+                   p[i].scale > 0 ? p[i].scale : 1.35f, 0 };
+        props(sb, first_guid + i, &q, 1);
+    }
+}
+
+/* The Entrance Hall (walls' inner faces at x = 5.2 / 28.8, z = 5.2 / 26.8)
+ * around what plays there (the start, the crate, the greeter, the swing
+ * door, the portal, the way east to the Gallery's door): a sitting corner
+ * by the south wall, a writing table under a painting on the north wall,
+ * cabinets, shelves, benches, plants and a long rug. Pack furniture at
+ * 0.85 scale (KayKit's tables are a metre high). */
+static void hall_dressing(KlyStrBuf *sb, const KlyTileGrid *g, const KlyTileset *ts) {
+    static const Prop p[] = {
+        /* the sitting corner */
+        { "rug_oval_B", 23.4f, 0.18f, 23.9f, 0, 0.95f, 0.4f },
+        { "couch_pillows", 23.4f, 0.2f, 26.05f, 4, 0.85f },
+        { "armchair_pillows", 19.9f, 0.2f, 23.7f, 2, 0.85f },
+        { "armchair_pillows", 26.9f, 0.2f, 23.5f, 6, 0.85f },
+        { "table_low", 23.4f, 0.2f, 23.6f, 0, 0.85f },
+        { "lamp_standing", 28.0f, 0.2f, 26.2f, 0, 0.85f },
+        { "cactus_medium_A", 19.9f, 0.2f, 26.1f, 1, 0.85f },
+        /* the writing table */
+        { "table_medium_long", 17.0f, 0.2f, 6.05f, 0, 0.85f },
+        { "lamp_table", 18.3f, 1.05f, 5.9f, 0, 0.5f },
+        { "book_set", 15.9f, 1.2f, 5.9f, 1, 0.6f },
+        { "chair_A_wood", 16.0f, 0.2f, 7.6f, 4, 0.85f },
+        { "chair_A_wood", 18.2f, 0.2f, 7.6f, 4, 0.85f },
+        { "cabinet_small_decorated", 12.4f, 0.2f, 5.7f, 0, 0.85f },
+        { "cabinet_small_decorated", 21.6f, 0.2f, 5.7f, 0, 0.85f },
+        /* the walls */
+        { "cabinet_medium_decorated", 5.65f, 0.2f, 24.0f, 2, 0.85f },
+        { "shelf_B_large_decorated", 5.2f, 2.0f, 24.0f, 2, 0.85f },
+        { "shelf_B_large_decorated", 28.8f, 1.7f, 10.0f, 6, 0.85f },
+        { "cabinet_small_decorated", 28.25f, 0.2f, 6.4f, 6, 0.85f },
+        { "bench", 8.6f, 0.2f, 26.2f, 4, 1 },
+        { "bench", 28.2f, 0.2f, 13.0f, 2, 1 },
+        { "plinth", 6.2f, 0.2f, 6.2f, 0, 1 },
+        { "cactus_small_B", 6.2f, 1.2f, 6.2f, 0, 0.7f },
+        { "cactus_medium_A", 6.0f, 0.2f, 20.8f, 3, 0.8f },
+        /* the long rug down the middle, to the Gallery's door */
+        { "rug_rectangle_stripes_A", 21.5f, 0.18f, 17.0f, 2, 1.4f, 0.4f },
+    };
+    props(sb, DRESS_HALL_GUID, p, KLY_ARRAY_COUNT(p));
+    static const Painting art[] = {
+        { "painting_hills", true, 2, 1, 17.0f },  /* over the writing table */
+        { "painting_sea", true, 13, -1, 23.4f },  /* over the couch */
+        { "painting_sea", false, 2, 1, 17.5f },   /* the west wall */
+        { "painting_hills", false, 14, -1, 23.0f }, /* the east wall */
+    };
+    paintings(sb, DRESS_HALL_GUID + 0x80, g, ts, 0.0f, art, KLY_ARRAY_COUNT(art));
+}
+
+/* The Gallery (its zone's walls: inner faces at x = -2.8 / 28.8, z = 7.2 /
+ * 24.8; the way through at z = 17 stays clear): paintings on both long
+ * walls, plinths with things on them, benches, two lamps. */
+static void gallery_dressing(KlyStrBuf *sb, const KlyTileGrid *g, const KlyTileset *ts) {
+    static const Prop p[] = {
+        { "plinth", 6.0f, 0.2f, 11.0f, 0, 1 },          { "plinth", 14.0f, 0.2f, 11.0f, 0, 1 },
+        { "plinth", 22.0f, 0.2f, 11.0f, 0, 1 },         { "plinth", 10.0f, 0.2f, 21.5f, 0, 1 },
+        { "plinth", 18.0f, 0.2f, 21.5f, 0, 1 },         { "bench", 10.0f, 0.2f, 12.6f, 0, 1 },
+        { "bench", 18.0f, 0.2f, 20.0f, 4, 1 },          { "cactus_small_B", 6.0f, 1.2f, 11.0f, 0, 0.7f },
+        { "pictureframe_standing_A", 14.0f, 1.2f, 11.0f, 1, 0.8f }, { "book_set", 22.0f, 1.38f, 11.0f, 2, 0.7f },
+        { "cactus_medium_A", 10.0f, 1.2f, 21.5f, 3, 0.55f }, { "lamp_table", 18.0f, 1.2f, 21.5f, 0, 0.5f },
+        { "cabinet_small_decorated", 28.25f, 0.2f, 9.4f, 6, 0.85f }, { "lamp_standing", 28.1f, 0.2f, 24.1f, 0, 0.85f },
+    };
+    props(sb, DRESS_GALLERY_GUID, p, KLY_ARRAY_COUNT(p));
+    /* the Gallery's walls: cells z = 3 and 12, x = 14 to 30 (world) */
+    static const Painting art[] = {
+        { "painting_hills", true, 3, 1, 34.0f },  { "painting_sea", true, 3, 1, 42.0f },
+        { "painting_hills", true, 3, 1, 50.0f },  { "painting_sea", true, 3, 1, 58.0f },
+        { "painting_sea", true, 12, -1, 38.0f },  { "painting_hills", true, 12, -1, 46.0f },
+        { "painting_sea", true, 12, -1, 54.0f },
+    };
+    paintings(sb, DRESS_GALLERY_GUID + 0x80, g, ts, 32.0f, art, KLY_ARRAY_COUNT(art));
+    lamp_entity(sb, GALLERY_LAMP_GUID, "gallery_lamp_0", 8.0f, 4.2f, 16.0f, 14.0f, 14.0f, false);
+    lamp_entity(sb, GALLERY_LAMP_GUID + 1, "gallery_lamp_1", 22.0f, 4.2f, 16.0f, 14.0f, 14.0f, false);
+}
+
+/* The Library (its zone's walls: cells x = 30 / 45, z = 2 / 13, world):
+ * shelves on its plain walls, cabinets, a reading table, two lamps. */
+static void library_dressing(KlyStrBuf *sb, const KlyTileGrid *g, const KlyTileset *ts) {
+    static const Prop p[] = {
+        { "rug_oval_B", 12.0f, 0.18f, 16.0f, 0, 1.2f, 0.4f },
+        { "table_medium_long", 12.0f, 0.2f, 16.0f, 2, 0.85f },
+        { "chair_A_wood", 10.6f, 0.2f, 15.2f, 2, 0.85f },
+        { "chair_A_wood", 13.4f, 0.2f, 16.8f, 6, 0.85f },
+        { "lamp_table", 12.0f, 1.05f, 15.4f, 0, 0.5f },
+        { "book_set", 12.1f, 1.2f, 16.8f, 3, 0.6f },
+        { "armchair_pillows", 22.0f, 0.2f, 22.5f, 7, 0.85f },
+        { "lamp_standing", 23.6f, 0.2f, 24.6f, 0, 0.85f },
+    };
+    props(sb, DRESS_LIBRARY_GUID, p, KLY_ARRAY_COUNT(p));
+    static const Painting shelves[] = {
+        { "cabinet_medium_decorated", true, 2, 1, 66.0f, 0.2f, 0.45f, 0.85f },
+        { "cabinet_medium_decorated", true, 2, 1, 72.0f, 0.2f, 0.45f, 0.85f },
+        { "cabinet_medium_decorated", true, 2, 1, 80.0f, 0.2f, 0.45f, 0.85f },
+        { "cabinet_medium_decorated", true, 13, -1, 70.0f, 0.2f, 0.45f, 0.85f },
+        { "cabinet_medium_decorated", true, 13, -1, 78.0f, 0.2f, 0.45f, 0.85f },
+        { "shelf_B_large_decorated", true, 2, 1, 76.0f, 1.9f, 0.0f, 0.85f },
+        { "shelf_B_large_decorated", true, 13, -1, 74.0f, 1.9f, 0.0f, 0.85f },
+        { "shelf_B_large_decorated", false, 45, -1, 12.0f, 1.9f, 0.0f, 0.85f },
+        { "painting_sea", false, 45, -1, 20.0f, 0, 0, 0 },
+        { "painting_hills", true, 13, -1, 84.0f, 0, 0, 0 },
+    };
+    paintings(sb, DRESS_LIBRARY_GUID + 0x80, g, ts, 64.0f, shelves, KLY_ARRAY_COUNT(shelves));
+    lamp_entity(sb, GALLERY_LAMP_GUID + 2, "library_lamp_0", 8.0f, 4.2f, 12.0f, 14.0f, 14.0f, false);
+    lamp_entity(sb, GALLERY_LAMP_GUID + 3, "library_lamp_1", 18.0f, 4.2f, 20.0f, 14.0f, 14.0f, false);
+}
+
+/* Props round the Meadow (zone 0, 0, 0): by the portal and the pond, along
+ * the edges of the level ground, set on the terrain. KayKit's medieval
+ * pieces are hexagon-board sized: 4.5 x makes a barrel about a metre. */
+static void meadow_dressing(KlyStrBuf *sb, const KlyTerrain *t) {
+    static const Prop p[] = {
+        { "barrel", 35.2f, 0, 41.6f, 0, 4.5f },
+        { "crate_A_big", 36.4f, 0, 40.2f, 1, 4.5f },
+        { "crate_B_small", 36.0f, 0, 42.6f, 3, 4.5f },
+        { "sack", 34.4f, 0, 42.8f, 2, 4.5f },
+        { "bucket_water", 36.6f, 0, 50.4f, 0, 4.5f },
+        { "wheelbarrow", 41.0f, 0, 28.5f, 3, 4.5f },
+        { "resource_lumber", 19.5f, 0, 31.0f, 2, 4.5f },
+        { "tree_single_A_cut", 17.5f, 0, 35.5f, 0, 4.5f },
+        { "tree_single_A_cut", 21.0f, 0, 26.5f, 5, 4.0f },
+        { "rock_single_E", 15.0f, 0, 24.0f, 1, 6.0f },
+        { "rock_single_C", 46.5f, 0, 22.0f, 3, 6.0f },
+        { "rock_single_C", 27.0f, 0, 55.5f, 6, 5.0f },
+        { "rock_single_E", 44.0f, 0, 48.0f, 2, 5.0f },
+        { "tree_single_B", 11.0f, 0, 30.0f, 0, 4.5f },
+        { "tree_single_B", 50.0f, 0, 16.0f, 3, 4.0f },
+        { "tree_single_B", 14.0f, 0, 46.0f, 5, 4.2f },
+    };
+    Prop placed[KLY_ARRAY_COUNT(p)];
+    for (uint32_t i = 0; i < KLY_ARRAY_COUNT(p); ++i) {
+        placed[i] = p[i];
+        float h = 0.0f;
+        if (kly_terrain_height_at(t, (double)p[i].x, (double)p[i].z, &h)) placed[i].y = h - 0.03f;
+    }
+    props(sb, DRESS_MEADOW_GUID, placed, KLY_ARRAY_COUNT(placed));
 }
 
 /* ---- tilesets ---- */
@@ -1194,22 +2528,20 @@ static void world_sky(KlyWorld *w, bool outside) {
 }
 
 /* Warm lamps of the Entrance Hall (KlyLight): two by the walls, one over
- * the middle that casts shadows. */
+ * the middle that casts shadows. Each hangs from the ceiling as a pendant
+ * (kit/lamp.gltf, its light just under the bulb). */
 static void hall_lamps(KlyStrBuf *sb) {
     static const struct { float x, y, z, intensity, range; bool shadows; } lamps[] = {
         { 9.0f, 3.2f, 9.0f, 12.0f, 12.0f, false },
         { 25.0f, 3.2f, 9.0f, 12.0f, 12.0f, false },
         { 17.0f, 4.2f, 24.0f, 22.0f, 16.0f, true },
     };
-    for (uint32_t i = 0; i < sizeof lamps / sizeof lamps[0]; ++i)
-        kly_sb_appendf(sb,
-                       "entity %llu {\n"
-                       "    KlyName name=\"hall_lamp_%u\"\n"
-                       "    KlyTransform { pos %.1f %.1f %.1f; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
-                       "    KlyLight type=0 intensity=%.1f range=%.1f shadows=%s { color 1.0 0.7 0.42; }\n"
-                       "}\n",
-                       (unsigned long long)(HALL_LAMP_GUID + i), i, (double)lamps[i].x, (double)lamps[i].y, (double)lamps[i].z,
-                       (double)lamps[i].intensity, (double)lamps[i].range, lamps[i].shadows ? "#true" : "#false");
+    for (uint32_t i = 0; i < sizeof lamps / sizeof lamps[0]; ++i) {
+        char name[32];
+        snprintf(name, sizeof name, "hall_lamp_%u", i);
+        lamp_entity(sb, HALL_LAMP_GUID + i, name, lamps[i].x, lamps[i].y, lamps[i].z, lamps[i].intensity, lamps[i].range,
+                    lamps[i].shadows);
+    }
 }
 
 /* A static slab under a zone so dynamic props have something to land on. */
@@ -1259,6 +2591,15 @@ static void animated_entities(KlyStrBuf *sb) {
                    (unsigned long long)(SWING_DOOR_GUID + 1), (unsigned long long)door);
 }
 
+/* Steps 5 and 6 on a build: the three rooms, two storeys (7.6 m clear)
+ * each, solved, with the doors that join them. */
+static bool example_rooms(KlyTileBuild *b) {
+    kly_tile_room_add(b, kly_cell_box(2, 0, 2, 15, 2, 14), NULL);  /* Entrance Hall */
+    kly_tile_room_add(b, kly_cell_box(14, 0, 3, 31, 2, 13), NULL); /* Gallery, through the hall's east wall */
+    kly_tile_room_add(b, kly_cell_box(30, 0, 2, 46, 2, 14), NULL); /* Library */
+    return kly_tile_build_solve(b, NULL) && kly_tile_room_doors(b, NULL) >= 2 && kly_tile_room_unreachable(b) == 0;
+}
+
 static bool interior(const char *root, KlyProject *p) {
     KlyWorld *w = kly_project_world_create(p, &(KlyWorldDesc){ .key = "Main", .display_name = "Main",
                                                               .cell_size = { 32, 16, 32 }, .overlap_m = 4, .seed = 1 });
@@ -1286,11 +2627,7 @@ static bool interior(const char *root, KlyProject *p) {
      * tiles per cell. */
     KlyTileGrid *g = kly_tile_grid_create();
     KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 2026 });
-    kly_tile_room_add(b, kly_cell_box(2, 0, 2, 15, 3, 14), NULL);  /* Entrance Hall */
-    kly_tile_room_add(b, kly_cell_box(14, 0, 3, 31, 3, 13), NULL); /* Gallery, through the hall's east wall */
-    kly_tile_room_add(b, kly_cell_box(30, 0, 2, 46, 3, 14), NULL); /* Library */
-    ok = ok && kly_tile_build_solve(b, NULL);
-    ok = ok && kly_tile_room_doors(b, NULL) >= 2 && kly_tile_room_unreachable(b) == 0;
+    ok = ok && example_rooms(b);
     if (!ok) kly_log_error("example: the rooms did not solve");
     int32_t per[3] = { 16, 4, 16 };
     uint32_t doors = 0;
@@ -1314,7 +2651,9 @@ static bool interior(const char *root, KlyProject *p) {
                            "}\n",
                            (unsigned long long)asset_guid("kit/crate.gltf"));
         }
-        if (i == 0) animated_entities(&e), cine_entities(&e), hall_lamps(&e);
+        if (i == 0) animated_entities(&e), cine_entities(&e), hall_lamps(&e), hall_dressing(&e, g, &ts);
+        if (i == 1) gallery_dressing(&e, g, &ts);
+        if (i == 2) library_dressing(&e, g, &ts);
         door_entities(g, &ts, w, keys[i], per, &doors, &e);
         ok = write_zone(root, w, keys[i], kly_sb_cstr(&e), g, &ts, per);
         kly_sb_free(&e);
@@ -1364,6 +2703,15 @@ static KlyTerrainSettings outdoor_settings(void) {
     s.foliage[5] = foliage("oak", KLY_FOLIAGE_TREE, 0, 0.0007f, 25, 2, 8.0f, 0.22f, 0.42f, 0.12f, true);
     s.foliage[6] = foliage("meadow grass", KLY_FOLIAGE_GRASS, 3, 0.16f, 25, -32, 0.45f, 0.36f, 0.54f, 0.14f, false);
     s.foliage[7] = foliage("bluebell", KLY_FOLIAGE_FLOWER, 3, 0.02f, 25, -32, 0.4f, 0.45f, 0.48f, 0.95f, false);
+    /* model foliage from the art packs (KlyFoliageType.mesh): KayKit's
+     * round pines among the built-in ones, its stones on the rock; their
+     * size multiplies the hexagon-board-sized models. Without the packs
+     * (zig build example-assets -Dfetch-art) these types draw nothing. */
+    s.foliage_count = 10;
+    s.foliage[8] = foliage("kaykit pine", KLY_FOLIAGE_PINE, 0, 0.0008f, 30, 3, 4.5f, 1, 1, 1, true);
+    s.foliage[8].mesh = art_guid("tree_single_B");
+    s.foliage[9] = foliage("kaykit stone", KLY_FOLIAGE_ROCK, 2, 0.002f, 60, -32, 6.0f, 1, 1, 1, true);
+    s.foliage[9].mesh = art_guid("rock_single_E");
     return s;
 }
 
@@ -1455,6 +2803,7 @@ static bool write_outdoor_zone(const char *root, KlyWorld *w, KlyZoneKey key, co
     KlyStrBuf text = { 0 };
     kly_sb_appendf(&text, "zone \"%s\" world=\"%s\"\n", id, kly_world_key(w));
     story_entities(w, key, &text); /* the Meadow's portal and the death trigger */
+    if (a.x == 0 && a.y == 0 && a.z == 0) meadow_dressing(&text, t);
     KlyKdlDoc doc;
     kly_kdl_init(&doc);
     KlyKdlNode *sec = kly_kdl_add(&doc, NULL, "section");
@@ -1578,6 +2927,8 @@ static const char hud_kui[] =
     "box id=\"hud\" position=\"absolute\" left=16 top=16 padding=8 gap=4 direction=\"column\" {\n"
     "    text id=\"health\" bind=\"player.JacVitals.health\" format=\"Health {0:.0}\"\n"
     "    text id=\"deaths\" bind=\"player.JacVitals.deaths\" format=\"Deaths {0}\"\n"
+    "    text \"Furniture and props: KayKit by Kay Lousberg (CC0), see CREDITS.md\" id=\"credits\" font-size=11 "
+    "color=\"#e8e0d0b0\"\n"
     "}\n";
 
 /* Jac as the creator saves them: a .kchar of parameters (no meshes). */
@@ -1705,7 +3056,12 @@ bool kly_example_jac_generate(const char *root) {
     bool ok = write_assets(root) && interior(root, p) && outdoors(root, p) && spirit(root, p) && story_files(root, p);
     ok = ok && kly_project_save(p, root);
     ok = ok && put(root, "input.kdl", input_text, strlen(input_text));
-    ok = ok && put(root, ".gitignore", ".klyto/\nsettings.user\n", strlen(".klyto/\nsettings.user\n"));
+    static const char ignore[] = ".klyto/\nsettings.user\nassets/thirdparty/\n";
+    ok = ok && put(root, ".gitignore", ignore, strlen(ignore));
+    KlyStrBuf credits = { 0 };
+    credits_md(&credits);
+    ok = ok && put_sb(root, "CREDITS.md", &credits);
+    kly_sb_free(&credits);
     ok = ok && shipped_shaders(root);
     kly_project_destroy(p);
     /* Let the asset database settle the sidecars (content hashes); it keeps

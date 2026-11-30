@@ -309,6 +309,7 @@ enum {
     KLY_SUBMESH_PORTAL = 1u << 3,        /* this primitive is a portal face */
     KLY_SUBMESH_HAS_UV1 = 1u << 4,       /* TEXCOORD_1 (UVS1) */
     KLY_SUBMESH_HAS_COLOR = 1u << 5,     /* COLOR_0 (COLR) */
+    KLY_SUBMESH_DETAIL = 1u << 6,        /* extras kly_detail: drawn, no collision */
 };
 
 typedef struct KlyCookedMesh {
@@ -549,7 +550,7 @@ bool kly_cooked_audio_view(const void *data, size_t size, KlyAudioView *out);
 /* A cooked model's collision triangles, the ones physics makes mesh,
  * hull and heightfield colliders of (the runtime) and the editor tests
  * camera occlusion against: a mesh's submeshes (portal faces left out: a
- * portal is a hole, not a wall) placed by `xf` (winding flipped with
+ * portal is a hole, not a wall; detail submeshes too: dressing, not walls) placed by `xf` (winding flipped with
  * `flip`), appended to verts and indices (three per triangle,
  * counter-clockwise fronts); a whole model's meshes placed by its nodes
  * (meshes as they are when it has no nodes). kly_cooked_node_world is a

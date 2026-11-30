@@ -20,6 +20,86 @@ entity 5350631499571921667 {
     KlyTransform { pos 32.0 0.06 52.0; rot 0.0 0.0 0.0 1.0; scale 1.5 0.1 1.5; }
     KlyStaticMesh asset=6295463499912750307 mesh=0 material=16386356422501305671
 }
+entity 5350631499571923456 {
+    KlyName name="barrel"
+    KlyTransform { pos 35.20 -0.030 41.60; rot 0.0 0.00000000 0.0 1.00000000; scale 4.500 4.500 4.500; }
+    KlyStaticMesh asset=3833086961978326385 mesh=0
+}
+entity 5350631499571923457 {
+    KlyName name="crate_A_big"
+    KlyTransform { pos 36.40 -0.030 40.20; rot 0.0 0.38268343 0.0 0.92387953; scale 4.500 4.500 4.500; }
+    KlyStaticMesh asset=3385487394886776995 mesh=0
+}
+entity 5350631499571923458 {
+    KlyName name="crate_B_small"
+    KlyTransform { pos 36.00 -0.030 42.60; rot 0.0 0.92387953 0.0 0.38268343; scale 4.500 4.500 4.500; }
+    KlyStaticMesh asset=3099430842676611163 mesh=0
+}
+entity 5350631499571923459 {
+    KlyName name="sack"
+    KlyTransform { pos 34.40 -0.030 42.80; rot 0.0 0.70710678 0.0 0.70710678; scale 4.500 4.500 4.500; }
+    KlyStaticMesh asset=13198138722676318393 mesh=0
+}
+entity 5350631499571923460 {
+    KlyName name="bucket_water"
+    KlyTransform { pos 36.60 -0.030 50.40; rot 0.0 0.00000000 0.0 1.00000000; scale 4.500 4.500 4.500; }
+    KlyStaticMesh asset=10717384142131993067 mesh=0
+}
+entity 5350631499571923461 {
+    KlyName name="wheelbarrow"
+    KlyTransform { pos 41.00 -0.030 28.50; rot 0.0 0.92387953 0.0 0.38268343; scale 4.500 4.500 4.500; }
+    KlyStaticMesh asset=17827857359381651621 mesh=0
+}
+entity 5350631499571923462 {
+    KlyName name="resource_lumber"
+    KlyTransform { pos 19.50 -0.030 31.00; rot 0.0 0.70710678 0.0 0.70710678; scale 4.500 4.500 4.500; }
+    KlyStaticMesh asset=3998995767432110437 mesh=0
+}
+entity 5350631499571923463 {
+    KlyName name="tree_single_A_cut"
+    KlyTransform { pos 17.50 -0.030 35.50; rot 0.0 0.00000000 0.0 1.00000000; scale 4.500 4.500 4.500; }
+    KlyStaticMesh asset=7977804534115392415 mesh=0
+}
+entity 5350631499571923464 {
+    KlyName name="tree_single_A_cut"
+    KlyTransform { pos 21.00 -0.030 26.50; rot 0.0 0.92387953 0.0 -0.38268343; scale 4.000 4.000 4.000; }
+    KlyStaticMesh asset=7977804534115392415 mesh=0
+}
+entity 5350631499571923465 {
+    KlyName name="rock_single_E"
+    KlyTransform { pos 15.00 -0.028 24.00; rot 0.0 0.38268343 0.0 0.92387953; scale 6.000 6.000 6.000; }
+    KlyStaticMesh asset=15045886345244223577 mesh=0
+}
+entity 5350631499571923466 {
+    KlyName name="rock_single_C"
+    KlyTransform { pos 46.50 -0.030 22.00; rot 0.0 0.92387953 0.0 0.38268343; scale 6.000 6.000 6.000; }
+    KlyStaticMesh asset=5397092576728725733 mesh=0
+}
+entity 5350631499571923467 {
+    KlyName name="rock_single_C"
+    KlyTransform { pos 27.00 -0.030 55.50; rot 0.0 0.70710678 0.0 -0.70710678; scale 5.000 5.000 5.000; }
+    KlyStaticMesh asset=5397092576728725733 mesh=0
+}
+entity 5350631499571923468 {
+    KlyName name="rock_single_E"
+    KlyTransform { pos 44.00 -0.022 48.00; rot 0.0 0.70710678 0.0 0.70710678; scale 5.000 5.000 5.000; }
+    KlyStaticMesh asset=15045886345244223577 mesh=0
+}
+entity 5350631499571923469 {
+    KlyName name="tree_single_B"
+    KlyTransform { pos 11.00 -0.033 30.00; rot 0.0 0.00000000 0.0 1.00000000; scale 4.500 4.500 4.500; }
+    KlyStaticMesh asset=6555235800323794489 mesh=0
+}
+entity 5350631499571923470 {
+    KlyName name="tree_single_B"
+    KlyTransform { pos 50.00 -0.030 16.00; rot 0.0 0.92387953 0.0 0.38268343; scale 4.000 4.000 4.000; }
+    KlyStaticMesh asset=6555235800323794489 mesh=0
+}
+entity 5350631499571923471 {
+    KlyName name="tree_single_B"
+    KlyTransform { pos 14.00 -0.030 46.00; rot 0.0 0.92387953 0.0 -0.38268343; scale 4.200 4.200 4.200; }
+    KlyStaticMesh asset=6555235800323794489 mesh=0
+}
 section "foliage" {
     foliage version=1 {
         type "tuft" {
