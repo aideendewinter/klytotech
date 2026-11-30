@@ -1334,10 +1334,43 @@ KLY_TEST(example_runs_without_its_art_packs) {
     kly_runtime_destroy(rt);
 }
 
+/* The Outdoors world scatters two foliage types drawn from pack models
+ * (KlyFoliageType.mesh): the settings name the models' GUIDs and the
+ * zones hold instances of them, packs or not (without them they draw
+ * nothing). */
+KLY_TEST(example_scatters_model_foliage_from_the_art_packs) {
+    KlyTerrainSettings s = outdoor_settings();
+    uint32_t model_types = 0;
+    for (uint32_t i = 0; i < s.foliage_count; ++i) {
+        if (!s.foliage[i].mesh) continue;
+        model_types++;
+        bool known = false;
+        for (size_t m = 0; m < KLY_ARRAY_COUNT(art_models); ++m) known |= art_guid(base_name(art_models[m].src)) == s.foliage[i].mesh;
+        KLY_EXPECT(known);
+    }
+    KLY_EXPECT_EQ_INT(model_types, 2);
+    char src[512];
+    rf_example_dir(src, sizeof src);
+    RfNameList files = { 0 };
+    rf_list_files(src, "worlds/Outdoors/zones", &files);
+    uint32_t pines = 0, stones = 0;
+    kly_vec_foreach(char *, f, &files) {
+        size_t n;
+        char *text = rf_read_rel(src, *f, &n);
+        if (!text) continue;
+        pines += strstr(text, "type \"kaykit pine\"") != NULL;
+        stones += strstr(text, "type \"kaykit stone\"") != NULL;
+        kly_free(text);
+    }
+    rf_free_list(&files);
+    KLY_EXPECT(pines > 0 && stones > 0);
+}
+
 /* With the art packs installed (zig build example-assets -Dfetch-art), the
- * example cooks every pack model under the GUID its zones name, draws them
- * (the hall's sitting corner looks different with them), and plays tick
- * for tick as without them. Skipped when the packs aren't installed. */
+ * example cooks every pack model under the GUID its zones and foliage
+ * types name, draws them (the hall's sitting corner looks different with
+ * them), and plays tick for tick as without them. Skipped when the packs
+ * aren't installed. */
 KLY_TEST(example_draws_its_art_packs_and_plays_the_same) {
     if (!rf_example_has_art()) {
         fprintf(stderr, "    note: art packs not installed (zig build example-assets -Dfetch-art), test skipped\n");

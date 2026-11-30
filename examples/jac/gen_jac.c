@@ -93,6 +93,7 @@
 #include "kly/kdl.h"
 #include "kly/log.h"
 #include "kly/material.h"
+#include "kly/procgen.h"
 #include "kly/render.h"
 #include "kly/shader_graph.h"
 #include "kly/terrain.h"
@@ -323,7 +324,8 @@ static void gl_finish(Gltf *g, KlyStrBuf *out) {
 /* ---- painterly textures ----
  *
  * The kit's materials sample small tileable textures the generator paints:
- * plaster, floor planks, dark trim wood and stone. Soft value noise,
+ * plaster, floor planks, dark trim wood and stone. Soft value noise
+ * (procgen's fractal noise, and a stretched lattice of its own for strokes),
  * slanted brush strokes and a few quantised tones give them a painted look
  * rather than a photographic one. Integer hashing and float arithmetic only
  * (no libm), so every platform writes the same bytes; PNG with a small
@@ -360,16 +362,9 @@ static float vnoise(float x, float y, int32_t px, int32_t py, uint32_t seed) {
 }
 
 /* Fractal noise over texture coordinates u, v in [0, 1): `period` cells at
- * the first octave, doubling. */
+ * the first octave, doubling (kly/procgen.h, tileable). */
 static float fbm(float u, float v, int32_t period, int octaves, uint32_t seed) {
-    float sum = 0.0f, amp = 0.5f, norm = 0.0f;
-    for (int o = 0; o < octaves; ++o) {
-        sum += amp * vnoise(u * (float)period, v * (float)period, period, period, seed + (uint32_t)o * 7919u);
-        norm += amp;
-        amp *= 0.5f;
-        period *= 2;
-    }
-    return sum / norm;
+    return kly_procgen_fbm2(u * (float)period, v * (float)period, (uint32_t)period, (uint32_t)octaves, seed);
 }
 
 /* Brush strokes: noise stretched along the direction (2, 1) of the texture
@@ -2708,6 +2703,15 @@ static KlyTerrainSettings outdoor_settings(void) {
     s.foliage[5] = foliage("oak", KLY_FOLIAGE_TREE, 0, 0.0007f, 25, 2, 8.0f, 0.22f, 0.42f, 0.12f, true);
     s.foliage[6] = foliage("meadow grass", KLY_FOLIAGE_GRASS, 3, 0.16f, 25, -32, 0.45f, 0.36f, 0.54f, 0.14f, false);
     s.foliage[7] = foliage("bluebell", KLY_FOLIAGE_FLOWER, 3, 0.02f, 25, -32, 0.4f, 0.45f, 0.48f, 0.95f, false);
+    /* model foliage from the art packs (KlyFoliageType.mesh): KayKit's
+     * round pines among the built-in ones, its stones on the rock; their
+     * size multiplies the hexagon-board-sized models. Without the packs
+     * (zig build example-assets -Dfetch-art) these types draw nothing. */
+    s.foliage_count = 10;
+    s.foliage[8] = foliage("kaykit pine", KLY_FOLIAGE_PINE, 0, 0.0008f, 30, 3, 4.5f, 1, 1, 1, true);
+    s.foliage[8].mesh = art_guid("tree_single_B");
+    s.foliage[9] = foliage("kaykit stone", KLY_FOLIAGE_ROCK, 2, 0.002f, 60, -32, 6.0f, 1, 1, 1, true);
+    s.foliage[9].mesh = art_guid("rock_single_E");
     return s;
 }
 
