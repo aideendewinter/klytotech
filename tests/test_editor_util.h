@@ -104,6 +104,21 @@ static inline uint32_t edt_count(const EdT *t, float x, float y, float w, float 
     return n;
 }
 
+/* Pixels of a day sky in a rectangle: clearly blue (the procedural sky's
+ * gradient varies, so no single colour). */
+static inline uint32_t edt_count_sky(const EdT *t, float x, float y, float w, float h) {
+    if (!t->px) return 0;
+    uint32_t n = 0;
+    int x0 = (int)KLY_MAX(x, 0.0f), y0 = (int)KLY_MAX(y, 0.0f);
+    int x1 = (int)KLY_MIN(x + w, (float)t->w), y1 = (int)KLY_MIN(y + h, (float)t->h);
+    for (int yy = y0; yy < y1; yy++)
+        for (int xx = x0; xx < x1; xx++) {
+            const uint8_t *p = &t->px[((size_t)yy * t->w + (size_t)xx) * 4];
+            if (p[2] > 110 && p[2] > p[0] + 35 && p[2] >= p[1]) n++;
+        }
+    return n;
+}
+
 /* Distinct "ink" pixels (differing from the dominant background by more
  * than tol) in a rectangle: a cheap "text was rendered here" check. */
 static inline uint32_t edt_ink(const EdT *t, float x, float y, float w, float h, int tol) {

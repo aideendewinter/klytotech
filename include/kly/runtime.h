@@ -203,18 +203,19 @@ KLY_COMPONENT(KlyCamera, KLY_CAMERA_FIELDS)
 KLY_COMPONENT(KlyCameraFocus, KLY_CAMERA_FOCUS_FIELDS)
 
 /* The lighting environment of a world, overriding its world file's
- * `environment` node (.kworld extras, below) while the entity is in the
- * world a view renders; with several, the highest priority wins (ties: the
- * lowest GUID). Fog: density per metre at base_height (absolute height,
- * metres), falling off per metre above it, Henyey-Greenstein anisotropy,
- * scattering albedo (0 = 0.9 grey) and froxel range (0 = 120 m); density
- * 0 = no fog. exposure is the view's exposure compensation (0 = 1).
- *
- * The world file form (extras of the .kworld):
- *   environment {
- *       fog density=0.02 height_falloff=0.05 base_height=0 anisotropy=0.6 distance=150 { albedo 0.9 0.9 1.0 }
- *       exposure 1.2
- *   } */
+ * `environment` node (.kworld extras; the format is KlyEnvironmentDesc's
+ * in render.h) while the entity is in the world a view renders; with
+ * several, the highest priority wins (ties: the lowest GUID). Fog replaces
+ * the file's: density per metre at base_height (absolute height, metres),
+ * falling off per metre above it, Henyey-Greenstein anisotropy, scattering
+ * albedo (0 = 0.9 grey) and froxel range (0 = 120 m); density 0 = no fog.
+ * exposure is the view's exposure compensation (0 = 1). The sky and grade
+ * fields override the file's where they are not 0 (0 keeps the world's):
+ * time_of_day in hours (use 24 for midnight), sun_direction (towards the
+ * sun; wins over any time of day), turbidity, sun_intensity and sun_tint,
+ * ambient (strength), cloud_coverage (below 0 = a clear sky), fog_color
+ * (the ambient the fog scatters), grade saturation, contrast and
+ * temperature (below 0 = cooler). Presentation only. */
 #define KLY_ENVIRONMENT_FIELDS(F)                                       \
     F(int32_t, priority, KLY_NONE)                                      \
     F(float, fog_density, KLY_RANGE(0.0, 1.0) KLY_UNITS("1/m"))         \
@@ -223,8 +224,37 @@ KLY_COMPONENT(KlyCameraFocus, KLY_CAMERA_FOCUS_FIELDS)
     F(float, fog_anisotropy, KLY_RANGE(-0.9, 0.9))                      \
     F(KlyVec3, fog_albedo, KLY_NONE)                                    \
     F(float, fog_distance, KLY_RANGE(0.0, 10000.0) KLY_UNITS("m"))      \
-    F(float, exposure, KLY_RANGE(0.0, 16.0))
+    F(float, exposure, KLY_RANGE(0.0, 16.0))                            \
+    F(float, time_of_day, KLY_RANGE(0.0, 24.0) KLY_UNITS("h"))          \
+    F(KlyVec3, sun_direction, KLY_NONE)                                 \
+    F(float, turbidity, KLY_RANGE(0.0, 10.0))                           \
+    F(float, sun_intensity, KLY_RANGE(0.0, 16.0))                       \
+    F(KlyVec3, sun_tint, KLY_COLOR)                                     \
+    F(float, ambient, KLY_RANGE(0.0, 16.0))                             \
+    F(float, cloud_coverage, KLY_RANGE(-1.0, 1.0))                      \
+    F(KlyVec3, fog_color, KLY_COLOR)                                    \
+    F(float, grade_saturation, KLY_RANGE(0.0, 4.0))                     \
+    F(float, grade_contrast, KLY_RANGE(0.0, 4.0))                       \
+    F(float, grade_temperature, KLY_RANGE(-1.0, 1.0))
 KLY_COMPONENT(KlyEnvironment, KLY_ENVIRONMENT_FIELDS)
+
+/* A point or spot light (type 0 / 1) at the entity, a spot pointing along
+ * its -Z: linear colour (0 = white) times intensity is the radiance at 1 m
+ * (inverse-square falloff, fading to nothing at range metres; 0 = 10), spot
+ * cone half-angles in degrees (0 = 25 / 40), shadows from the point/spot
+ * shadow atlas. Views draw the lights of their world nearest first, up to
+ * KLY_RUNTIME_MAX_LIGHTS whose range reaches within 250 m of the camera.
+ * Presentation only. */
+#define KLY_LIGHT_FIELDS(F)                                     \
+    F(uint32_t, type, KLY_RANGE(0.0, 1.0))                      \
+    F(KlyVec3, color, KLY_COLOR)                                \
+    F(float, intensity, KLY_RANGE(0.0, 100000.0))               \
+    F(float, range, KLY_RANGE(0.0, 1000.0) KLY_UNITS("m"))      \
+    F(float, inner_angle, KLY_RANGE(0.0, 89.0) KLY_UNITS("deg")) \
+    F(float, outer_angle, KLY_RANGE(0.0, 89.0) KLY_UNITS("deg")) \
+    F(bool, shadows, KLY_NONE)
+KLY_COMPONENT(KlyLight, KLY_LIGHT_FIELDS)
+#define KLY_RUNTIME_MAX_LIGHTS 64u
 
 /* ---- creation ---------------------------------------------------------------- */
 
@@ -740,6 +770,9 @@ typedef struct KlyRuntimeEnvironment {
     float focus_range, focus_max_blur;
 } KlyRuntimeEnvironment;
 bool kly_runtime_environment(KlyRuntime *rt, uint32_t view, KlyRuntimeEnvironment *out);
+/* The same environment in full (sky and grade too; render.h). */
+struct KlyEnvironmentDesc;
+bool kly_runtime_environment_desc(KlyRuntime *rt, uint32_t view, struct KlyEnvironmentDesc *out);
 
 /* Camera of a view (from its camera entity, else the focus): this tick's,
  * or for a camera brain its output interpolated by kly_runtime_alpha

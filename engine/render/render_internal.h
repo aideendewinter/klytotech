@@ -95,6 +95,24 @@ typedef struct RenderGpuView {
      * time, camera (this frame's wrap), eye and view, what velocity passes
      * evaluate last frame's vertex offsets with */
     uint32_t prev[4];
+    /* the procedural sky (KlySkyModel, lighting.slang sky_*); sky_zenith.w
+     * = 1 with a model, 0 for the plain sky of `sky` and the hemisphere */
+    float sky_zenith[4];    /* rgb, model flag */
+    float sky_horizon[4];   /* rgb, haze exponent */
+    float sky_ground[4];    /* rgb, cos of the sun disc's radius */
+    float sky_sun[4];       /* disc radiance rgb, glow sharpness */
+    float sky_glow[4];      /* glow rgb, cloud coverage */
+    float cloud_lit[4];     /* rgb, cloud scale */
+    float cloud_shade[4];   /* rgb, 0 */
+    float cloud_offset[4];  /* drift of the cloud noise (wrapped at its period), 0, 0 */
+    float sky_sh[9][4];     /* ambient harmonics (rgb; KlySkyModel.sh) */
+    float fog_color[4];     /* the fog's ambient in-scattering, rgb */
+    /* colour grading (post.slang fs_tonemap); grade_wb.w = 1 when on */
+    float grade_wb[4];      /* white balance multipliers rgb, on */
+    float grade_lift[4];    /* rgb, saturation */
+    float grade_gamma[4];   /* 1 / gamma rgb, contrast */
+    float grade_gain[4];    /* rgb, LUT strength */
+    uint32_t grade_lut[4];  /* LUT texture (bindless, NONE = none), cells per side, 0, 0 */
 } RenderGpuView;
 #define RENDER_WORLD_WRAP 4096.0
 _Static_assert(offsetof(RenderGpuView, ground) == 208, "view layout is shared with shaders");
@@ -106,7 +124,11 @@ _Static_assert(offsetof(RenderGpuView, effects) == 1008, "view layout is shared 
 _Static_assert(offsetof(RenderGpuView, shadow_offset) == 1104, "view layout is shared with shaders");
 _Static_assert(offsetof(RenderGpuView, time) == 1120, "view layout is shared with shaders");
 _Static_assert(offsetof(RenderGpuView, prev) == 1152, "view layout is shared with shaders");
-_Static_assert(sizeof(RenderGpuView) == 1168, "view layout is shared with shaders");
+_Static_assert(offsetof(RenderGpuView, sky_zenith) == 1168, "view layout is shared with shaders");
+_Static_assert(offsetof(RenderGpuView, sky_sh) == 1296, "view layout is shared with shaders");
+_Static_assert(offsetof(RenderGpuView, fog_color) == 1440, "view layout is shared with shaders");
+_Static_assert(offsetof(RenderGpuView, grade_wb) == 1456, "view layout is shared with shaders");
+_Static_assert(sizeof(RenderGpuView) == 1536, "view layout is shared with shaders");
 enum { VIEW_FX_AO = 1, VIEW_FX_FOG = 2, VIEW_FX_SHARED_CASCADES = 4, VIEW_FX_AUTO_EXPOSURE = 8 };
 
 typedef struct RenderGpuLight {
@@ -294,6 +316,7 @@ struct KlyRenderer {
     KlyVec(RenderTexture) textures;
     KlyMap texture_index; /* guid -> index + 1 */
     KlyVec(uint32_t) free_textures;
+    KlyVec(KlyTexture) luts; /* colour grading LUTs (kly_renderer_lut_create) */
     uint32_t texture_live;
     bool warned_bc;
     bool bc_native;

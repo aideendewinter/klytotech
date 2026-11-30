@@ -21,6 +21,59 @@ static void render_view_time(RenderGpuView *gv, const KlyRenderView *v, uint32_t
     for (int i = 0; i < 3; i++) gv->camera[i] = (float)(c[i] - floor(c[i] / RENDER_WORLD_WRAP) * RENDER_WORLD_WRAP);
 }
 
+static void put3(float *dst, KlyVec3 v, float w) {
+    dst[0] = v.x;
+    dst[1] = v.y;
+    dst[2] = v.z;
+    dst[3] = w;
+}
+
+/* The sky model, the fog's ambient colour and the colour grade of a view.
+ * Without a model the fog scatters the hemisphere's average, as before
+ * there was a sky. */
+static void render_view_sky(RenderGpuView *gv, const KlyRenderView *v, const KlyRenderSettings *rs, KlyVec3 ground) {
+    const KlySkyModel *m = v->sky;
+    KlyVec3 fog = kly_v3_scale(kly_v3_add(v->ambient, ground), 0.5f);
+    if (m) {
+        put3(gv->sky_zenith, m->zenith, 1.0f);
+        put3(gv->sky_horizon, m->horizon, m->haze);
+        put3(gv->sky_ground, m->ground, m->sun_cos);
+        put3(gv->sky_sun, m->sun_disc, m->glow_g);
+        put3(gv->sky_glow, m->glow, m->cloud_coverage);
+        float scale = m->cloud_scale > 0 ? m->cloud_scale : 1.0f;
+        put3(gv->cloud_lit, m->cloud_lit, scale);
+        put3(gv->cloud_shade, m->cloud_shade, 0.0f);
+        /* drift: cloud-plane units (a kilometre up, 1.5 noise cells per
+         * kilometre at scale 1) per second, wrapped at the noise's period */
+        double rate = (double)m->cloud_speed / 1000.0 * 1.5 / scale * (double)v->time_s;
+        double dir = (double)m->cloud_direction * (KLY_PI / 180.0);
+        double ox = fmod(rate * cos(dir), 256.0), oz = fmod(rate * sin(dir), 256.0);
+        gv->cloud_offset[0] = (float)(ox < 0 ? ox + 256.0 : ox);
+        gv->cloud_offset[1] = (float)(oz < 0 ? oz + 256.0 : oz);
+        for (int i = 0; i < 9; i++) put3(gv->sky_sh[i], m->sh[i], 0.0f);
+        fog = m->fog;
+    }
+    if (kly_v3_len2(v->fog.color) > 0) fog = v->fog.color;
+    put3(gv->fog_color, fog, 0.0f);
+    gv->grade_lut[0] = KLY_BINDLESS_NONE;
+    const KlyRenderGrade *gr = v->grade;
+    if (!gr || rs->grading == KLY_GRADING_OFF) return;
+    /* white balance: warm/cool along blue-orange, tint along green-magenta,
+     * normalised to keep the luminance */
+    float t = KLY_CLAMP(gr->temperature, -1.0f, 1.0f), n = KLY_CLAMP(gr->tint, -1.0f, 1.0f);
+    KlyVec3 wb = kly_v3(1.0f + 0.10f * t + 0.03f * n, 1.0f - 0.06f * n, 1.0f - 0.14f * t + 0.03f * n);
+    float l = 0.2126f * wb.x + 0.7152f * wb.y + 0.0722f * wb.z;
+    put3(gv->grade_wb, kly_v3_scale(wb, 1.0f / l), 1.0f);
+    put3(gv->grade_lift, gr->lift, KLY_MAX(gr->saturation, 0.0f));
+    KlyVec3 gm = gr->gamma;
+    put3(gv->grade_gamma, kly_v3(1.0f / KLY_MAX(gm.x, 0.01f), 1.0f / KLY_MAX(gm.y, 0.01f), 1.0f / KLY_MAX(gm.z, 0.01f)),
+         KLY_MAX(gr->contrast, 0.01f));
+    bool lut = rs->grading >= KLY_GRADING_FULL && gr->lut != KLY_BINDLESS_NONE && gr->lut_size >= 2 && gr->lut_strength > 0;
+    put3(gv->grade_gain, gr->gain, lut ? KLY_MIN(gr->lut_strength, 1.0f) : 0.0f);
+    gv->grade_lut[0] = lut ? gr->lut : KLY_BINDLESS_NONE;
+    gv->grade_lut[1] = lut ? gr->lut_size : 0;
+}
+
 typedef struct ZoneDraw {
     KlyRenderZone *z;
     float offset[3];
@@ -746,6 +799,7 @@ KlyViewOutputs kly_render_add_view(KlyRenderGraph *g, KlyRenderer *r, const KlyR
     gv->sky[1] = srgb_to_linear(v->clear_color.y) * 1.4f;
     gv->sky[2] = srgb_to_linear(v->clear_color.z) * 1.4f;
     memcpy(gv->clear, &v->clear_color, sizeof gv->clear);
+    render_view_sky(gv, v, rs, ground);
     KlyVec3 eye = kly_mat4_mul_point(kly_mat4_inverse(v->view), kly_v3(0, 0, 0));
     memcpy(gv->eye, &eye, sizeof eye);
     render_view_time(gv, v, frame);

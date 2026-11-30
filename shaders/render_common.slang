@@ -182,7 +182,22 @@ public static const uint VIEW_SHADOW_OFFSET = 1104;
 public static const uint VIEW_TIME = 1120;        // presentation seconds, the previous frame's (= now without history), frame, temporal AA (1/0)
 public static const uint VIEW_CAMERA = 1136;      // xyz: the camera's world position relative to the view's anchor (doubles folded)
 public static const uint VIEW_PREV = 1152;        // x: the previous frame's view constants (bindless) + 1, 0 = none (velocity passes)
-public static const uint VIEW_SIZE = 1168;
+public static const uint VIEW_SKY_ZENITH = 1168;  // rgb, 1 = procedural sky model (0 = the plain sky of VIEW_SKY and the hemisphere)
+public static const uint VIEW_SKY_HORIZON = 1184; // rgb, haze exponent
+public static const uint VIEW_SKY_GROUND = 1200;  // rgb, cos of the sun disc's radius
+public static const uint VIEW_SKY_SUN = 1216;     // disc radiance rgb, glow sharpness
+public static const uint VIEW_SKY_GLOW = 1232;    // glow rgb, cloud coverage
+public static const uint VIEW_CLOUD_LIT = 1248;   // rgb, cloud scale
+public static const uint VIEW_CLOUD_SHADE = 1264; // rgb
+public static const uint VIEW_CLOUD_OFFSET = 1280; // xy: drift of the cloud noise
+public static const uint VIEW_SKY_SH = 1296;      // 9 x float4: ambient harmonics (rgb)
+public static const uint VIEW_FOG_COLOR = 1440;   // the fog's ambient in-scattering
+public static const uint VIEW_GRADE_WB = 1456;    // white balance rgb, 1 = grading on
+public static const uint VIEW_GRADE_LIFT = 1472;  // rgb, saturation
+public static const uint VIEW_GRADE_GAMMA = 1488; // 1 / gamma rgb, contrast
+public static const uint VIEW_GRADE_GAIN = 1504;  // rgb, LUT strength
+public static const uint VIEW_GRADE_LUT = 1520;   // LUT texture (NONE = none), cells per side
+public static const uint VIEW_SIZE = 1536;
 
 public static const uint VIEW_FX_AO = 1;
 public static const uint VIEW_FX_FOG = 2;

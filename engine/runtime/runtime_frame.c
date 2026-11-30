@@ -56,29 +56,88 @@ bool kly_runtime_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uin
 
 /* ---- environment and focus (presentation only) ---- */
 
-static KlyVec3 kdl_v3(const KlyKdlNode *n, KlyVec3 dflt) {
-    if (!n) return dflt;
-    return kly_v3((float)kly_kdl_as_float(kly_kdl_get_arg(n, 0), dflt.x), (float)kly_kdl_as_float(kly_kdl_get_arg(n, 1), dflt.y),
-                  (float)kly_kdl_as_float(kly_kdl_get_arg(n, 2), dflt.z));
+/* Hot reload: a .kworld that changed on disk gives its world a new
+ * environment node (the rest of the file needs a restart). The first poll
+ * only notes the files' times. */
+void rt_poll_world_environments(KlyRuntime *rt) {
+    rt->world_polls = 0;
+    if (!rt->project_path) return;
+    kly_vec_foreach(RtWorld *, rwp, &rt->worlds) {
+        RtWorld *rw = *rwp;
+        KlyStrBuf path = { 0 };
+        kly_project_world_path(rw->world, rt->project_path, &path);
+        uint64_t mtime = kly_fs_mtime(kly_sb_cstr(&path));
+        if (mtime && rw->env_mtime && mtime != rw->env_mtime) {
+            KlyKdlDoc *doc = KLY_NEW(KlyKdlDoc);
+            kly_kdl_init(doc);
+            if (kly_kdl_parse_file(doc, kly_sb_cstr(&path))) {
+                if (rw->env_file) kly_kdl_free(rw->env_file);
+                kly_free(rw->env_file);
+                rw->env_file = doc;
+                kly_log_info("runtime: reloaded the environment of %s", kly_world_key(rw->world));
+            } else {
+                kly_log_warn("runtime: %s: %s (environment kept)", kly_sb_cstr(&path), doc->error);
+                kly_kdl_free(doc);
+                kly_free(doc);
+            }
+        }
+        if (mtime) rw->env_mtime = mtime;
+        kly_sb_free(&path);
+    }
 }
 
-/* The world file's `environment` node (see KlyEnvironment in runtime.h). */
-static void world_environment(KlyWorld *w, RtEnvironment *out) {
+/* The world file's `environment` node (KlyEnvironmentDesc in render.h),
+ * from the file as reloaded when it changed. */
+static void world_environment(KlyRuntime *rt, KlyWorld *w, RtEnvironment *out) {
     memset(out, 0, sizeof *out);
     out->world = w;
-    const KlyKdlNode *env = kly_kdl_child(&kly_world_extras(w)->root, "environment");
-    if (!env) return;
-    const KlyKdlNode *fog = kly_kdl_child(env, "fog");
-    if (fog) {
-        out->fog.density = (float)kly_kdl_as_float(kly_kdl_get_prop(fog, "density"), 0);
-        out->fog.height_falloff = (float)kly_kdl_as_float(kly_kdl_get_prop(fog, "height_falloff"), 0);
-        out->fog.base_height = (float)kly_kdl_as_float(kly_kdl_get_prop(fog, "base_height"), 0);
-        out->fog.anisotropy = (float)kly_kdl_as_float(kly_kdl_get_prop(fog, "anisotropy"), 0.6);
-        out->fog.distance = (float)kly_kdl_as_float(kly_kdl_get_prop(fog, "distance"), 0);
-        out->fog.albedo = kdl_v3(kly_kdl_child(fog, "albedo"), kly_v3(0, 0, 0));
+    RtWorld *rw = rt_world(rt, w);
+    const KlyKdlNode *root = rw && rw->env_file ? &rw->env_file->root : &kly_world_extras(w)->root;
+    kly_environment_read(kly_kdl_child(root, "environment"), &out->desc);
+}
+
+/* A KlyEnvironment over the world file's environment: fog and exposure
+ * replace it, the sky and grade fields override where they are not 0. */
+static void environment_override(KlyEnvironmentDesc *d, const KlyEnvironment *ev) {
+    d->fog = (KlyRenderFog){ .density = ev->fog_density, .height_falloff = ev->fog_height_falloff,
+                             .base_height = ev->fog_base_height, .anisotropy = ev->fog_anisotropy,
+                             .albedo = ev->fog_albedo, .distance = ev->fog_distance, .color = d->fog.color };
+    d->exposure = ev->exposure;
+    KlySkyDesc *s = &d->sky;
+    if (ev->time_of_day > 0) s->time_of_day = ev->time_of_day;
+    if (kly_v3_len2(ev->sun_direction) > 0) {
+        s->time_of_day = -1.0f;
+        s->sun_direction = ev->sun_direction;
     }
-    const KlyKdlNode *ex = kly_kdl_child(env, "exposure");
-    if (ex) out->exposure = (float)kly_kdl_as_float(kly_kdl_get_arg(ex, 0), 0);
+    if (ev->turbidity > 0) s->turbidity = ev->turbidity;
+    if (ev->sun_intensity > 0) s->sun_intensity = ev->sun_intensity;
+    if (kly_v3_len2(ev->sun_tint) > 0) s->sun_tint = ev->sun_tint;
+    if (ev->ambient > 0) s->ambient = ev->ambient;
+    if (ev->cloud_coverage != 0) s->cloud_coverage = KLY_MAX(ev->cloud_coverage, 0.0f);
+    if (kly_v3_len2(ev->fog_color) > 0) d->fog.color = ev->fog_color;
+    if (ev->grade_saturation > 0) d->grade.saturation = ev->grade_saturation;
+    if (ev->grade_contrast > 0) d->grade.contrast = ev->grade_contrast;
+    if (ev->grade_temperature != 0) d->grade.temperature = ev->grade_temperature;
+}
+
+/* The sky model of a desc: kly_sky_model runs only for settings not seen
+ * lately (a few worlds' skies are kept). */
+static void sky_model(KlyRuntime *rt, const KlySkyDesc *d, KlySkyModel *out) {
+    uint64_t frame = ++rt->sky_uses;
+    RtSkyCache *oldest = NULL;
+    kly_vec_foreach(RtSkyCache, c, &rt->sky_cache) {
+        if (memcmp(&c->desc, d, sizeof *d) == 0) {
+            c->used = frame;
+            *out = c->model;
+            return;
+        }
+        if (!oldest || c->used < oldest->used) oldest = c;
+    }
+    RtSkyCache *c = rt->sky_cache.len < 8 ? kly_vec_push_zero(&rt->sky_cache) : oldest;
+    c->desc = *d;
+    c->used = frame;
+    kly_sky_model(d, &c->model);
+    *out = c->model;
 }
 
 /* World file defaults, overridden by the winning KlyEnvironment component
@@ -91,14 +150,13 @@ static void collect_environments(KlyRuntime *rt, RtFrame *f) {
         bool have = false;
         kly_vec_foreach(RtEnvironment, e, &rt->s_envs) have |= e->world == w;
         if (!w || have) continue;
-        RtEnvironment env;
-        world_environment(w, &env);
-        kly_vec_push(&rt->s_envs, env);
+        RtEnvironment *env = kly_vec_push_zero(&rt->s_envs);
+        world_environment(rt, w, env);
     }
     uint32_t n = rt->s_envs.len;
     int32_t *prio = KLY_NEW_ARRAY(int32_t, n ? n : 1);
     uint64_t *guid = KLY_NEW_ARRAY(uint64_t, n ? n : 1);
-    bool *set = KLY_NEW_ARRAY(bool, n ? n : 1);
+    const KlyEnvironment **win = KLY_NEW_ARRAY(const KlyEnvironment *, n ? n : 1);
     KlyIter it = kly_query_iter(rt->ecs, rt->q_env);
     while (kly_query_next(&it)) {
         const KlyEnvironment *ev = kly_field(&it, KlyEnvironment, 0);
@@ -109,23 +167,59 @@ static void collect_environments(KlyRuntime *rt, RtFrame *f) {
             uint64_t id = kly_entity_guid(rt->ecs, it.entities[r]);
             for (uint32_t k = 0; k < n; ++k) {
                 if (rt->s_envs.data[k].world != w) continue;
-                if (set[k] && (ev[r].priority < prio[k] || (ev[r].priority == prio[k] && id >= guid[k]))) continue;
-                set[k] = true;
+                if (win[k] && (ev[r].priority < prio[k] || (ev[r].priority == prio[k] && id >= guid[k]))) continue;
+                win[k] = &ev[r];
                 prio[k] = ev[r].priority;
                 guid[k] = id;
-                RtEnvironment *e = &rt->s_envs.data[k];
-                e->fog = (KlyRenderFog){ .density = ev[r].fog_density, .height_falloff = ev[r].fog_height_falloff,
-                                         .base_height = ev[r].fog_base_height, .anisotropy = ev[r].fog_anisotropy,
-                                         .albedo = ev[r].fog_albedo, .distance = ev[r].fog_distance };
-                e->exposure = ev[r].exposure;
             }
         }
     }
+    for (uint32_t k = 0; k < n; ++k) {
+        RtEnvironment *e = &rt->s_envs.data[k];
+        if (win[k]) environment_override(&e->desc, win[k]);
+        sky_model(rt, &e->desc.sky, &e->sky);
+    }
     kly_free(prio);
     kly_free(guid);
-    kly_free(set);
+    kly_free(win);
     f->environments = rt->s_envs.data;
     f->environment_count = rt->s_envs.len;
+}
+
+/* Every KlyLight of a resident world, by GUID (presentation only). */
+static int light_guid_cmp(const void *a, const void *b) {
+    uint64_t x = ((const RtLight *)a)->guid, y = ((const RtLight *)b)->guid;
+    return x < y ? -1 : x > y;
+}
+
+static void collect_lights(KlyRuntime *rt, RtFrame *f) {
+    kly_vec_clear(&rt->s_lights);
+    KlyIter it = kly_query_iter(rt->ecs, rt->q_lights);
+    while (kly_query_next(&it)) {
+        const KlyLight *l = kly_field(&it, KlyLight, 0);
+        for (uint32_t r = 0; r < it.count; ++r) {
+            KlyWorld *w;
+            KlyGlobalPos g;
+            if (l[r].intensity <= 0 || !kly_runtime_entity_global(rt, it.entities[r], &w, &g)) continue;
+            const KlyTransform *t = kly_get(rt->ecs, it.entities[r], KlyTransform);
+            KlyQuat q = t ? kly_quat_norm(t->rot) : kly_quat_identity();
+            KlyVec3 col = kly_v3_len2(l[r].color) > 0 ? l[r].color : kly_v3(1, 1, 1);
+            float inner = l[r].inner_angle > 0 ? l[r].inner_angle : 25.0f;
+            float outer = l[r].outer_angle > 0 ? l[r].outer_angle : 40.0f;
+            RtLight *o = kly_vec_push_zero(&rt->s_lights);
+            o->world = w;
+            o->guid = kly_entity_guid(rt->ecs, it.entities[r]);
+            o->pos = kly_world_pos_to_d(w, g);
+            o->light = (KlyRenderLight){ .type = l[r].type == 1 ? KLY_LIGHT_SPOT : KLY_LIGHT_POINT,
+                                         .direction = kly_quat_rotate(q, kly_v3(0, 0, -1)), .color = col,
+                                         .intensity = l[r].intensity, .range = l[r].range > 0 ? l[r].range : 10.0f,
+                                         .inner_angle = KLY_MIN(inner, outer) * KLY_DEG2RAD,
+                                         .outer_angle = outer * KLY_DEG2RAD, .shadows = l[r].shadows };
+        }
+    }
+    if (rt->s_lights.len > 1) qsort(rt->s_lights.data, rt->s_lights.len, sizeof(RtLight), light_guid_cmp);
+    f->lights = rt->s_lights.data;
+    f->light_count = rt->s_lights.len;
 }
 
 static KlyRenderFocus camera_focus(const KlyRuntime *rt, uint32_t view);
@@ -139,14 +233,24 @@ bool kly_runtime_environment(KlyRuntime *rt, uint32_t view, KlyRuntimeEnvironmen
     const RtEnvironment *e = f.environment_count ? &f.environments[0] : NULL;
     *out = (KlyRuntimeEnvironment){ .focus_distance = focus.distance, .focus_range = focus.range, .focus_max_blur = focus.max_blur };
     if (e) {
-        out->fog_density = e->fog.density;
-        out->fog_height_falloff = e->fog.height_falloff;
-        out->fog_base_height = e->fog.base_height;
-        out->fog_anisotropy = e->fog.anisotropy;
-        out->fog_albedo = e->fog.albedo;
-        out->fog_distance = e->fog.distance;
-        out->exposure = e->exposure;
+        out->fog_density = e->desc.fog.density;
+        out->fog_height_falloff = e->desc.fog.height_falloff;
+        out->fog_base_height = e->desc.fog.base_height;
+        out->fog_anisotropy = e->desc.fog.anisotropy;
+        out->fog_albedo = e->desc.fog.albedo;
+        out->fog_distance = e->desc.fog.distance;
+        out->exposure = e->desc.exposure;
     }
+    return true;
+}
+
+bool kly_runtime_environment_desc(KlyRuntime *rt, uint32_t view, KlyEnvironmentDesc *out) {
+    KlyRuntimeFrameView cv;
+    if (!kly_runtime_camera(rt, view, 16, 16, &cv)) return false;
+    RtFrame f = { .world = cv.world };
+    collect_environments(rt, &f);
+    if (f.environment_count) *out = f.environments[0].desc;
+    else kly_environment_default(out);
     return true;
 }
 
@@ -311,6 +415,7 @@ static bool frame_for(KlyRuntime *rt, uint32_t width, uint32_t height, KlyRuntim
     memset(f, 0, sizeof *f);
     collect_zones(rt, cv, f);
     collect_environments(rt, f);
+    collect_lights(rt, f);
     f->focus = camera_focus(rt, 0);
     double v;
     f->foliage_density = kly_setting_applied(rt->settings, "render.foliage.density", &v) ? (float)KLY_CLAMP(v, 0.0, 1.0) : 1.0f;
