@@ -25,7 +25,7 @@ jobs:
       # the build.
       - name: Fetch dependencies (retried)
         shell: bash
-        run: for i in 1 2 3; do zig build --fetch && exit 0; sleep 20; done; exit 1
+        run: for i in 1 2 3; do zig build --fetch=all && exit 0; sleep 20; done; exit 1
       - name: Install lavapipe (headless Vulkan)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev
@@ -41,7 +41,7 @@ jobs:
           version: 0.17.1
       - name: Fetch dependencies (retried)
         shell: bash
-        run: for i in 1 2 3; do zig build --fetch && exit 0; sleep 20; done; exit 1
+        run: for i in 1 2 3; do zig build --fetch=all && exit 0; sleep 20; done; exit 1
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev
       - name: ASan + UBSan
         run: ZIG=zig tools/sanitize.sh
@@ -65,7 +65,7 @@ jobs:
           version: 0.17.1
       - name: Fetch dependencies (retried)
         shell: bash
-        run: for i in 1 2 3; do zig build --fetch && exit 0; sleep 20; done; exit 1
+        run: for i in 1 2 3; do zig build --fetch=all && exit 0; sleep 20; done; exit 1
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev xvfb x11-utils evilwm
       - name: Windowed tests on Xvfb with a window manager
         env:
@@ -87,9 +87,13 @@ jobs:
           version: 0.17.1
       - name: Fetch dependencies (retried)
         shell: bash
-        run: for i in 1 2 3; do zig build --fetch && exit 0; sleep 20; done; exit 1
+        run: for i in 1 2 3; do zig build --fetch=all && exit 0; sleep 20; done; exit 1
       - name: Vulkan loader and lavapipe
         uses: jakoch/install-vulkan-sdk-action@v1
+        # Authenticated GitHub API calls, so the shared runner IP's
+        # anonymous rate limit can't fail the job.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           vulkan_version: 1.3.296.0
           install_runtime: true
