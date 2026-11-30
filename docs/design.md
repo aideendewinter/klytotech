@@ -828,7 +828,32 @@ bending the joint 90 degrees with the GPU's skinning and moving the skin
 back to its rest distance from the limb's axis, bent round an arc at the
 joint, garments following), so a bent elbow or knee keeps its sections
 across and either side of the bend within 12% of rest.
-Skin uses two material parameters (`KlyMaterialDesc.wrap`, `.toon`). Long hair, locs, braids and ponytails
+Skin uses two material parameters (`KlyMaterialDesc.wrap`, `.toon`).
+Textures are painted on the template's atlas per texel from the template
+position (so features land on the body, not the layout), in a stylized,
+painterly look: the skin (1024 square by default) with soft value dabs,
+warmer cheeks, nose, ears, knuckles, elbows and knees, cooler under the
+eyes, and creases darker and richer, all shifts in L*a*b* from the tone
+itself so the lightest and the deepest tones keep their colour; a
+normal map (pores on the face, creases at the knuckles, elbows and
+knees, lip lines, nails, painted toes, the lid fold, raised scars) and
+an ORM map (oilier T-zone and lips, the wetline) go with it
+(`KlyCharMaterial.normal_texture`, `.orm_texture`;
+`kly_char_material_desc` binds them). The eyes' normal map carries a
+cornea bulge over the iris (its highlight, and the iris's depth), a soft
+limbus and lid shadow. The clothes share one texture (the outermost
+garment where layers overlap; the skirt's and coat's flares and the
+hair's tubes and bun in free strips of the atlas, their rings mapped
+round and back so they close without a seam): each garment's fabric
+(`KlyCharGarment.fabric`: knit, weave, denim, leather or linen, the
+kind's own by default) in its colour, seams, hems, waistbands and a
+coat's buttons painted and stitched, with normal and ORM maps. Hair
+shells and tubes carry a strand texture (clumps and strokes along the
+growth direction, curls for curly and coily hair), and hair shades with
+a stylized anisotropic highlight along the strands
+(`KLY_RENDER_MATERIAL_HAIR`: two shifted Kajiya-Kay lobes from the sun
+and a softer one from the sky); cards' normals blend the hair volume's
+with their own and roll across each card. Long hair, locs, braids and ponytails
 are guide strands with a strand rig (bone chains under Head) and the
 geometry that follows them: alpha-tested cards with a procedural strand
 texture (coverage-preserving mips; dithered under temporal AA) for loose hair, tubes for braids and
