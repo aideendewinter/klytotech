@@ -220,6 +220,8 @@ static void extract(KlyEditor *ed) {
     s->clear = th(ed)->colors[ED_COL_VIEWPORT_BG];
     s->accent = th(ed)->colors[ED_COL_ACCENT];
     s->tint_full = th(ed)->colors[ED_COL_TIER_FULL];
+    s->environment = NULL;
+    s->sky = ed->vp.show_sky;
     EdSceneGpu *sg = ed_gpu_scene(ed->gpu);
     KlyWorld *w = ed->zones.world;
     if (!w || !ed->ecs) return;
@@ -304,6 +306,8 @@ static void extract(KlyEditor *ed) {
     }
     ed_build_scene(ed, s);
     s->terrain = ed_terrain_current(ed);
+    s->environment = kly_kdl_child(&kly_world_extras(w)->root, "environment");
+    s->sky = ed->vp.show_sky;
     KlyDVec3 o = ed_active_origin(ed);
     s->cam_world = kly_dv3(o.x + s->cam_pos.x, o.y + s->cam_pos.y, o.z + s->cam_pos.z);
 }
@@ -575,6 +579,50 @@ static void overlays(KlyEditor *ed, ImDrawList *dl) {
             if (ed->vp.blocked_faces & (1u << f))
                 face3(ed, dl, ed->vp.blocked_box, f, ed_alpha(tc(ed, ED_COL_BLOCKED), 0.28f), tc(ed, ED_COL_BLOCKED));
     }
+    /* Lights (KlyLight): a small star in their colour; the selected one's
+     * range as three circles, a spot's cone as four edges. */
+    kly_vec_foreach(Pickable, p, &g_pick) {
+        const KlyLight *l = kly_get(ed->ecs, p->e, KlyLight);
+        if (!l) continue;
+        KlyVec3 c = kly_v3(p->model.m[12], p->model.m[13], p->model.m[14]);
+        KlyVec3 lc = kly_v3_len2(l->color) > 0 ? l->color : kly_v3(1, 1, 1);
+        float mx = fmaxf(fmaxf(lc.x, lc.y), fmaxf(lc.z, 1e-3f));
+        ImU32 col = ed_rgba((uint32_t)(lc.x / mx * 255.0f) << 24 | (uint32_t)(lc.y / mx * 255.0f) << 16 |
+                            (uint32_t)(lc.z / mx * 255.0f) << 8 | 0xe6u);
+        static const KlyVec3 axes[3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+        for (int a = 0; a < 3; a++)
+            line3(ed, dl, kly_v3_sub(c, kly_v3_scale(axes[a], 0.3f)), kly_v3_add(c, kly_v3_scale(axes[a], 0.3f)), col, 2.0f, 0);
+        if (p->e != ed->selected) continue;
+        float range = l->range > 0 ? l->range : 10.0f;
+        ImU32 rc = ed_alpha(col, 0.5f);
+        KlyVec3 fwd = kly_v3_norm(kly_v3(-p->model.m[8], -p->model.m[9], -p->model.m[10]));
+        if (l->type == 1 && kly_v3_len2(fwd) > 0) {
+            float outer = (l->outer_angle > 0 ? l->outer_angle : 40.0f) * KLY_DEG2RAD;
+            KlyVec3 u = kly_v3_norm(kly_v3_cross(fwd, fabsf(fwd.y) < 0.9f ? kly_v3(0, 1, 0) : kly_v3(1, 0, 0)));
+            KlyVec3 v = kly_v3_cross(fwd, u);
+            KlyVec3 tip = kly_v3_add(c, kly_v3_scale(fwd, range * cosf(outer)));
+            float rr = range * sinf(outer);
+            KlyVec3 prev = kly_v3_add(tip, kly_v3_scale(u, rr));
+            for (int k = 1; k <= 32; k++) {
+                float t = 2.0f * KLY_PI * (float)k / 32.0f;
+                KlyVec3 q = kly_v3_add(tip, kly_v3_add(kly_v3_scale(u, rr * cosf(t)), kly_v3_scale(v, rr * sinf(t))));
+                line3(ed, dl, prev, q, rc, 1.0f, 0);
+                if (k % 8 == 0) line3(ed, dl, c, q, rc, 1.0f, 0);
+                prev = q;
+            }
+        } else {
+            for (int a = 0; a < 3; a++) {
+                KlyVec3 u = axes[a], v = axes[(a + 1) % 3];
+                KlyVec3 prev = kly_v3_add(c, kly_v3_scale(u, range));
+                for (int k = 1; k <= 48; k++) {
+                    float t = 2.0f * KLY_PI * (float)k / 48.0f;
+                    KlyVec3 q = kly_v3_add(c, kly_v3_add(kly_v3_scale(u, range * cosf(t)), kly_v3_scale(v, range * sinf(t))));
+                    line3(ed, dl, prev, q, rc, 1.0f, 4.0f);
+                    prev = q;
+                }
+            }
+        }
+    }
     /* Selection outline and gizmo. */
     if (ed->selected && kly_entity_alive(ed->ecs, ed->selected)) {
         kly_vec_foreach(Pickable, p, &g_pick) {
@@ -648,6 +696,9 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
     }
     igSameLine(0, 4);
     if (kui_icon_button(KUI_ICON_MAGNET, "Align to surface", vp->snap.surface_align)) vp->snap.surface_align = !vp->snap.surface_align;
+    igSameLine(0, 4);
+    if (kui_icon_button(KUI_ICON_GLOBE, "Sky preview (the world's sky behind the scene)", vp->show_sky)) vp->show_sky = !vp->show_sky;
+    ed_kui_anchor("viewport.sky");
     igPopStyleVar(1);
     ed_ext_viewport_tools(ed);
 
