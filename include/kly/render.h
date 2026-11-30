@@ -107,6 +107,13 @@ typedef enum KlyRenderMaterialFlags {
      * coverage does with MSAA, which the renderer doesn't use); without
      * temporal AA the plain alpha test. Not pipeline state. */
     KLY_RENDER_MATERIAL_ALPHA_DITHER = 1u << 4,
+    /* Hair (the built-in shader): a stylized anisotropic highlight along
+     * the strands, which run along the bitangent (+v), instead of the
+     * round one, two lobes (a whitish one shifted to the root, a tinted
+     * one to the tip), lit by the sun and the sky; double-sided hair
+     * keeps its shading normal on back faces (cards shade as the volume
+     * they are part of). Not pipeline state. */
+    KLY_RENDER_MATERIAL_HAIR = 1u << 5,
 } KlyRenderMaterialFlags;
 /* Material flags that select a pipeline variant. */
 #define KLY_RENDER_MATERIAL_PIPELINE_MASK                                                          \

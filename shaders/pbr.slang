@@ -11,6 +11,43 @@ import lighting;
 
 [[vk::push_constant]] ConstantBuffer<DrawPush> pc;
 
+// KLY_RENDER_MATERIAL_HAIR (render.h): the built-in shader's own flag, so
+// the shader-graph contract (render_common, lighting) is unchanged.
+static const uint MAT_HAIR = 32;
+
+// Kajiya-Kay's strand term: the sine between the strand and the half
+// vector, sharpened, faded where the light comes from behind the strand.
+float strand_spec(float3 t, float3 h, float e) {
+    float th = dot(t, h);
+    float s = sqrt(saturate(1.0 - th * th));
+    return pow(s, e) * smoothstep(-1.0, 0.0, th);
+}
+
+// A stylized hair highlight added to the lit colour: two lobes along the
+// strands (t, root to tip), a whitish one shifted towards the root and a
+// tinted one towards the tip, from the sun (shadowed) and, softer, from
+// the sky above; painterly bands rather than a round sheen.
+float3 hair_highlight(uint view, float3 base, float3 n, float3 ng, float3 t, float3 world, float2 frag, float roughness) {
+    ViewData v = load_view(view);
+    float3 eye = asfloat(buf(view).Load3(VIEW_EYE));
+    float3 vdir = normalize(eye - world);
+    float3 l = v.sun_dir.xyz;
+    float view_depth = -mat_point(load_mat(view, VIEW_VIEW), world).z;
+    float soft = saturate(dot(n, l) * 0.6 + 0.4); // the strands catch light past the terminator
+    float shadow = dot(ng, l) > -0.4 ? sun_shadow(view, world, ng, view_depth) : 0.0;
+    float e1 = lerp(140.0, 40.0, saturate(roughness)), e2 = e1 * 0.35;
+    float3 t1 = normalize(t - n * 0.10), t2 = normalize(t + n * 0.18);
+    float3 h = normalize(l + vdir);
+    float3 tint = lerp(float3(1, 1, 1), base / max(max(base.r, max(base.g, base.b)), 1e-3), 0.85);
+    float3 sun = (strand_spec(t1, h, e1) * 0.22 * float3(1.0, 0.97, 0.92) + strand_spec(t2, h, e2) * 0.30 * tint * base) * soft *
+                 shadow * v.sun_color.rgb;
+    // the sky's sheen: light from above, its colour from the sky's ambient
+    float3 up = float3(0, 1, 0);
+    float3 hs = normalize(normalize(up + vdir * 0.2) + vdir);
+    float3 sky = strand_spec(t1, hs, e1 * 0.5) * 0.10 * sky_ambient(view, up) * saturate(n.y * 0.5 + 0.6) * screen_ao(view, frag);
+    return sun + sky;
+}
+
 [shader("fragment")]
 float4 fs_pbr(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     if (dither_discard(pc, i.pos.xy)) discard;
@@ -41,7 +78,10 @@ float4 fs_pbr(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     if (m.occlusion_tex != 0xffffffffu)
         ls.occlusion = lerp(1.0, material_sample(pc.textures, m.occlusion_tex, s, i.uv, float4(1, 1, 1, 1)).r, m.occlusion_strength);
 
-    float side = front ? 1.0 : -1.0;
+    // hair keeps its shading normal on back faces: two-sided cards shade
+    // as the volume they belong to
+    bool hair = (m.flags & MAT_HAIR) != 0;
+    float side = front || hair ? 1.0 : -1.0;
     float3 ng = normalize(i.normal) * side;
     float3 n = ng;
     if (m.normal_tex != 0xffffffffu) {
@@ -59,5 +99,16 @@ float4 fs_pbr(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     ls.ng = ng;
     ls.wrap = m.wrap;
     ls.toon = m.toon;
+    if (hair) {
+        // the strands run along the bitangent (+v); their highlight
+        // replaces the round one (the surface lit as fully rough)
+        float3 t = i.tangent - ng * dot(ng, i.tangent);
+        float3 strand = length(t) > 1e-5 ? normalize(cross(ng, normalize(t)) * i.tangent_sign) : float3(0, -1, 0);
+        ls.roughness = 1.0;
+        ls.wrap = max(ls.wrap, 0.25);
+        float3 c = lit_color(pc.view, ls, i.world, i.pos.xy);
+        if (m.toon < 2.0) c += hair_highlight(pc.view, base.rgb, n, ng, strand, i.world, i.pos.xy, roughness) * ls.occlusion;
+        return float4(c, base.a);
+    }
     return float4(lit_color(pc.view, ls, i.world, i.pos.xy), base.a);
 }

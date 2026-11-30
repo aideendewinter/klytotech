@@ -77,6 +77,16 @@ static void dump_bake(const char *name, const KlyCharBake *r, const float *weigh
     fclose(f);
     kly_free(pos);
     kly_free(col);
+    /* the textures' top levels as PPM (RGB) */
+    for (uint32_t t = 0; t < r->texture_count; ++t) {
+        const KlyCharTexture *tx = &r->textures[t];
+        snprintf(path, sizeof path, "%s/%s.%s.ppm", dir, name, tx->name);
+        FILE *g = fopen(path, "wb");
+        if (!g) continue;
+        fprintf(g, "P6\n%u %u\n255\n", tx->width, tx->height);
+        for (size_t i = 0; i < (size_t)tx->width * tx->height; ++i) fwrite(&tx->pixels[4 * i], 1, 3, g);
+        fclose(g);
+    }
 }
 
 /* ---- parameters ---- */
@@ -418,12 +428,21 @@ KLY_TEST(character_template_lies_on_the_field) {
 
 /* ---- bakes ---- */
 
+static int32_t find_texture(const KlyCharBake *r, const char *name) {
+    for (uint32_t t = 0; t < r->texture_count; ++t)
+        if (strcmp(r->textures[t].name, name) == 0) return (int32_t)t;
+    return -1;
+}
+
 static KlyCharBakeOptions bake_opts(bool textures) {
     KlyCharBakeOptions o;
     memset(&o, 0, sizeof o);
     o.gates = kly_char_gates_default();
     o.texture_size = 256;
     o.no_textures = !textures;
+    /* KLY_CHAR_DUMP_SIZE: bigger textures for looking at the dumps */
+    const char *ds = getenv("KLY_CHAR_DUMP_SIZE");
+    if (ds && getenv("KLY_CHAR_DUMP")) o.texture_size = (uint32_t)atoi(ds);
     return o;
 }
 
@@ -484,8 +503,22 @@ KLY_TEST(character_bake_default) {
     }
     KLY_EXPECT(kly_char_bake_find_material(r, "skin") >= 0 && kly_char_bake_find_material(r, "eyes") >= 0);
     KLY_EXPECT(kly_char_bake_find_material(r, "hair") >= 0 && kly_char_bake_find_material(r, "teeth") >= 0);
-    KLY_EXPECT_EQ_INT(r->texture_count, 2);
+    /* skin and eyes with normal and ORM maps (linear data), the hair's
+     * strands (no garments: no clothes) */
+    static const char *const tex_names[] = { "skin", "skin.normal", "skin.orm", "eyes", "eyes.normal", "eyes.orm", "hair.strands" };
+    KLY_EXPECT_EQ_INT(r->texture_count, (int)KLY_ARRAY_COUNT(tex_names));
+    for (uint32_t t = 0; t < KLY_ARRAY_COUNT(tex_names); ++t) {
+        int32_t i = find_texture(r, tex_names[t]);
+        KLY_EXPECT(i >= 0);
+        if (i >= 0) KLY_EXPECT(r->textures[i].linear == (strchr(tex_names[t], '.') && strcmp(tex_names[t], "hair.strands") != 0));
+    }
+    KLY_EXPECT(find_texture(r, "clothes") < 0);
     KLY_EXPECT(r->textures[0].width == 256 && r->textures[0].mip_count == 9);
+    int32_t skin = kly_char_bake_find_material(r, "skin");
+    KLY_REQUIRE(skin >= 0);
+    const KlyCharMaterial *sm = &r->materials[skin];
+    KLY_EXPECT(sm->texture == find_texture(r, "skin") && sm->normal_texture == find_texture(r, "skin.normal") &&
+               sm->orm_texture == find_texture(r, "skin.orm"));
     /* the same input again changes nothing */
     KLY_EXPECT_EQ_INT(kly_char_baker_update(bk, &c, &o), 0);
     kly_char_baker_destroy(bk);
@@ -2781,7 +2814,7 @@ KLY_TEST(character_hair_cards_and_strand_rig) {
                 cap ? 100.0 * on_rig / cap : 0.0);
         KLY_EXPECT(r->strand_count == (shells[k] == KLY_CHAR_HAIR_BUN ? 1u : 9u));
         KLY_EXPECT(on_rig > 0 && on_rig < cap);
-        KLY_EXPECT(kly_char_bake_find_material(r, "hair.cards") < 0 && r->texture_count == 2);
+        KLY_EXPECT(kly_char_bake_find_material(r, "hair.cards") < 0 && find_texture(r, "hair") < 0 && find_texture(r, "hair.strands") >= 0);
     }
     /* every gallery body with a strand style gets its strands (a child too) */
     static const int with_strands[3] = { 1, 3, 4 };

@@ -52,7 +52,7 @@ typedef struct Scene {
     KlyCookMesh meshes[GALLERY_COUNT];
     KlyCookInstance inst[GALLERY_COUNT];
     KlyVec(KlyMaterialDesc) mats;
-    uint64_t tex_guid[GALLERY_COUNT * 3];
+    uint64_t tex_guid[GALLERY_COUNT * KLY_CHAR_MAX_TEXTURES];
     uint32_t tex_count;
     KlyZoneBatch batch;
 } Scene;
@@ -68,7 +68,7 @@ static uint32_t upload_texture(KlyRenderer *r, const KlyCharTexture *t, uint64_t
         w = w > 1 ? w / 2 : 1;
         h = h > 1 ? h / 2 : 1;
     }
-    KlyRenderTextureDesc d = { KLY_FORMAT_RGBA8_SRGB, t->width, t->height, t->mip_count, mips, t->name };
+    KlyRenderTextureDesc d = { t->linear ? KLY_FORMAT_RGBA8_UNORM : KLY_FORMAT_RGBA8_SRGB, t->width, t->height, t->mip_count, mips, t->name };
     return kly_renderer_texture_acquire(r, guid, &d);
 }
 
@@ -97,17 +97,13 @@ KLY_TEST(character_render_lineup) {
         sc.bakers[i] = kly_char_baker_create(base);
         kly_char_baker_update(sc.bakers[i], &c, &o);
         const KlyCharBake *b = kly_char_baker_result(sc.bakers[i]);
-        uint32_t first_mat = sc.mats.len;
-        for (uint32_t m = 0; m < b->material_count; ++m) {
-            KlyMaterialDesc d = b->materials[m].desc;
-            int32_t t = b->materials[m].texture;
-            if (t >= 0) {
-                uint64_t guid = 0xc4a40000ull + (uint64_t)i * 4 + (uint64_t)t;
-                d.base_color_texture = upload_texture(r, &b->textures[t], guid);
-                sc.tex_guid[sc.tex_count++] = guid;
-            }
-            kly_vec_push(&sc.mats, d);
+        uint32_t first_mat = sc.mats.len, bind[KLY_CHAR_MAX_TEXTURES];
+        for (uint32_t t = 0; t < b->texture_count; ++t) {
+            uint64_t guid = 0xc4a40000ull + (uint64_t)i * KLY_CHAR_MAX_TEXTURES + (uint64_t)t;
+            bind[t] = upload_texture(r, &b->textures[t], guid);
+            sc.tex_guid[sc.tex_count++] = guid;
         }
+        for (uint32_t m = 0; m < b->material_count; ++m) kly_vec_push(&sc.mats, kly_char_material_desc(&b->materials[m], bind, b->texture_count));
         sc.subs[i] = kly_alloc(sizeof(KlySubmesh) * b->submesh_count);
         for (uint32_t s = 0; s < b->submesh_count; ++s) {
             sc.subs[i][s] = b->submeshes[s];
@@ -243,20 +239,13 @@ KLY_TEST(character_render_expressions) {
         }
         for (uint32_t v = 0; v < b->vertex_count; ++v) nrm[v] = kly_v3_norm(nrm[v]);
         KlyVec(KlyMaterialDesc) mats = { 0 };
-        uint64_t tex[3];
-        uint32_t ntex = 0;
-        for (uint32_t m = 0; m < b->material_count; ++m) {
-            KlyMaterialDesc d = b->materials[m].desc;
-            int32_t t = b->materials[m].texture;
-            if (t >= 0) {
-                uint64_t guid = 0xe5e00000ull + (uint64_t)si * 4 + (uint64_t)t;
-                d.base_color_texture = upload_texture(r, &b->textures[t], guid);
-                bool have = false;
-                for (uint32_t i = 0; i < ntex; ++i) have = have || tex[i] == guid;
-                if (!have) tex[ntex++] = guid;
-            }
-            kly_vec_push(&mats, d);
+        uint64_t tex[KLY_CHAR_MAX_TEXTURES];
+        uint32_t ntex = b->texture_count, bind[KLY_CHAR_MAX_TEXTURES];
+        for (uint32_t t = 0; t < ntex; ++t) {
+            tex[t] = 0xe5e00000ull + (uint64_t)si * KLY_CHAR_MAX_TEXTURES + (uint64_t)t;
+            bind[t] = upload_texture(r, &b->textures[t], tex[t]);
         }
+        for (uint32_t m = 0; m < b->material_count; ++m) kly_vec_push(&mats, kly_char_material_desc(&b->materials[m], bind, ntex));
         KlyMeshData md = kly_char_bake_mesh(b);
         md.positions = pos;
         md.normals = nrm;

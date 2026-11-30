@@ -1080,11 +1080,11 @@ bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out) {
             KlyVec3 c = kly_v3_add(root, kly_v3_scale(kly_v3_norm(kly_v3(0, 0.5f, -1)), r * 0.7f));
             CharPart tmp = { 0 };
             part_sphere(&tmp, c, kly_v3(1, 0, 0), kly_v3(0, 1, 0), kly_v3(0, 0, 1), kly_v3(r * 1.1f, r * 0.9f, r), 8, 12, 0,
-                        kly_v2(0, 0), kly_v2(1, 1));
+                        kly_v2(CHAR_UV_STRANDS[0], CHAR_UV_STRANDS[1]), kly_v2(CHAR_UV_STRANDS[2], CHAR_UV_STRANDS[3]));
             uint32_t base = out->p.len;
             for (uint32_t i = 0; i < tmp.p.len; ++i) {
                 kly_vec_push(&out->p, tmp.p.data[i]);
-                kly_vec_push(&out->uv, kly_v2(0, 0));
+                kly_vec_push(&out->uv, tmp.uv.data[i]);
                 CharBind bdg = { 0 };
                 bdg.kind = 1;
                 kly_vec_push(&out->bind, bdg);
@@ -1166,12 +1166,14 @@ typedef struct GarmentCtx {
 
 static float garment_field(const CharBase *b, uint32_t f, KlyVec3 c, const void *ctx) {
     const GarmentCtx *g = ctx;
-    const CharBody *bd = g->bd;
-    const FaceTag *t = &b->ftag[f];
+    return char_garment_field(g->bd, g->kind, b->ftag[f].part, c);
+}
+
+float char_garment_field(const CharBody *bd, KlyCharGarmentKind kind, int part, KlyVec3 c) {
     float hips = bd->joint[J_HIPS].y, waist = bd->joint[J_SPINE].y, chest = bd->joint[J_SPINE2].y, neck = bd->joint[J_NECK].y;
     float pub = bd->land[L_PUBIS].y, upleg = bd->joint[J_UPLEG_L].y, knee = bd->joint[J_LEG_L].y, ankle = bd->joint[J_FOOT_L].y;
-    bool torso = t->part == G_TORSO, arm = t->part == G_ARM_L || t->part == G_ARM_R;
-    bool leg = t->part == G_LEG_L || t->part == G_LEG_R, foot = t->part == G_FOOT_L || t->part == G_FOOT_R;
+    bool torso = part == G_TORSO, arm = part == G_ARM_L || part == G_ARM_R;
+    bool leg = part == G_LEG_L || part == G_LEG_R, foot = part == G_FOOT_L || part == G_FOOT_R;
     /* neckline: a scoop at the front */
     float scoop = c.z > 0 ? 0.035f * cm_saturate(1.0f - fabsf(c.x) / 0.08f) : 0.0f;
     float necklimit = (neck - 0.035f - scoop) - c.y;
@@ -1179,7 +1181,7 @@ static float garment_field(const CharBase *b, uint32_t f, KlyVec3 c, const void 
     int o = c.x >= 0 ? 0 : J_SIDE_OFFSET;
     KlyVec3 sh = bd->joint[J_ARM_L + o], wr = bd->joint[J_HAND_L + o];
     float alen = kly_v3_dist(sh, wr), along = kly_v3_dot(kly_v3_sub(c, sh), kly_v3_scale(kly_v3_sub(wr, sh), 1.0f / alen)) / alen;
-    switch (g->kind) {
+    switch (kind) {
     case KLY_CHAR_GARMENT_BRIEFS:
         if (torso) return fminf(hips + 0.005f - c.y, c.y - (pub - 0.08f));
         if (leg) return c.y - (upleg - 0.055f);
@@ -1191,7 +1193,7 @@ static float garment_field(const CharBase *b, uint32_t f, KlyVec3 c, const void 
         return -1;
     case KLY_CHAR_GARMENT_LONGSLEEVE:
     case KLY_CHAR_GARMENT_COAT:
-        if (torso) return fminf(c.y - (hips - (g->kind == KLY_CHAR_GARMENT_COAT ? 0.05f : 0.02f)), necklimit);
+        if (torso) return fminf(c.y - (hips - (kind == KLY_CHAR_GARMENT_COAT ? 0.05f : 0.02f)), necklimit);
         if (arm) return 0.985f - along;
         return -1;
     case KLY_CHAR_GARMENT_SHORTS:
@@ -1228,7 +1230,7 @@ static float outer_extent(const CharBody *bd, KlyVec3 c, KlyVec3 d, uint32_t mas
 }
 
 /* A flared skirt surface from y0 down to y1. */
-static void flare(const CharBody *bd, CharAttach *a, float y0, float y1, float gap, float flare_amount) {
+static void flare(const CharBody *bd, CharAttach *a, int which, float y0, float y1, float gap, float flare_amount) {
     enum { SEG = 32, RINGS = 9 };
     uint32_t mask = GB(G_TORSO) | GB(G_LEG_L) | GB(G_LEG_R) | GB(G_ARM_L) | GB(G_ARM_R) | GB(G_HAND_L) | GB(G_HAND_R);
     uint32_t base = a->p.len;
@@ -1246,7 +1248,11 @@ static void flare(const CharBody *bd, CharAttach *a, float y0, float y1, float g
             rmax[s] = fmaxf(rmax[s], e);
             float rr = rmax[s] + gap + flare_amount * t * t;
             kly_vec_push(&a->p, kly_v3(d.x * rr, y, -0.012f + d.z * rr));
-            kly_vec_push(&a->uv, kly_v2((float)s / SEG, t));
+            /* the UVs run front to back on either side (mirrored: the ring closes
+             * without a seam), in the atlas strip of this flare */
+            KlyVec2 uv;
+            char_flare_uv(which, 1.0f - fabsf(2.0f * (float)s / (float)SEG - 1.0f), t, &uv);
+            kly_vec_push(&a->uv, uv);
             CharBind bdg = { 0 };
             bdg.kind = 1;
             kly_vec_push(&a->bind, bdg);
@@ -1275,9 +1281,9 @@ bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, C
     shell(b, out, garment_field, garment_off, &ctx);
     const CharBody *bd = &b->body0;
     if (kind == KLY_CHAR_GARMENT_SKIRT)
-        flare(bd, out, bd->joint[J_HIPS].y - 0.03f, bd->joint[J_LEG_L].y + 0.07f, off, 0.07f);
+        flare(bd, out, 0, bd->joint[J_HIPS].y - 0.03f, bd->joint[J_LEG_L].y + 0.07f, off, 0.07f);
     if (kind == KLY_CHAR_GARMENT_COAT)
-        flare(bd, out, bd->joint[J_HIPS].y - 0.04f, bd->joint[J_UPLEG_L].y - 0.24f, off, 0.04f);
+        flare(bd, out, 1, bd->joint[J_HIPS].y - 0.04f, bd->joint[J_UPLEG_L].y - 0.24f, off, 0.04f);
     attach_bind(b, out, GB(G_TORSO) | GB(G_LEG_L) | GB(G_LEG_R) | GB(G_ARM_L) | GB(G_ARM_R) | GB(G_FOOT_L) | GB(G_FOOT_R));
     return out->p.len > 0;
 }

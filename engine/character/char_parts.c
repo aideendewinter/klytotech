@@ -92,7 +92,7 @@ void part_sphere(CharPart *p, KlyVec3 c, KlyVec3 ax, KlyVec3 ay, KlyVec3 az, Kly
 /* Tube along a polyline; the cross-section is an ellipse, `flatten` times
  * thinner across `flat_axis` (projected off the tangent). */
 static void tube_impl(CharPart *p, const KlyVec3 *pts, const float *radius, uint32_t n, int sides, float flatten,
-                      KlyVec3 flat_axis, bool caps, bool closed, int bone, KlyVec2 uv0, KlyVec2 uv1) {
+                      KlyVec3 flat_axis, bool caps, bool closed, bool mirror, int bone, KlyVec2 uv0, KlyVec2 uv1) {
     if (n < 2) return;
     uint32_t first = p->p.len;
     KlyVec3 prev_u = kly_v3(0, 0, 0);
@@ -110,7 +110,9 @@ static void tube_impl(CharPart *p, const KlyVec3 *pts, const float *radius, uint
         for (int s = 0; s < sides; ++s) {
             float a = 2.0f * KLY_PI * (float)s / (float)sides;
             KlyVec3 off = kly_v3_add(kly_v3_scale(u, cm_cos(a) * radius[i]), kly_v3_scale(v, cm_sin(a) * radius[i] * flatten));
-            KlyVec2 uv = kly_v2(uv0.x + (uv1.x - uv0.x) * (float)s / (float)sides, uv0.y + (uv1.y - uv0.y) * (float)i / (float)(n - 1));
+            float us = (float)s / (float)sides;
+            if (mirror) us = 1.0f - fabsf(2.0f * us - 1.0f); /* round and back: no seam where the ring closes */
+            KlyVec2 uv = kly_v2(uv0.x + (uv1.x - uv0.x) * us, uv0.y + (uv1.y - uv0.y) * (float)i / (float)(n - 1));
             part_vertex(p, kly_v3_add(pts[i], off), uv, bone);
         }
     }
@@ -137,7 +139,12 @@ static void tube_impl(CharPart *p, const KlyVec3 *pts, const float *radius, uint
 
 void part_tube(CharPart *p, const KlyVec3 *pts, const float *radius, uint32_t n, int sides, float flatten,
                KlyVec3 flat_axis, bool caps, int bone, KlyVec2 uv0, KlyVec2 uv1) {
-    tube_impl(p, pts, radius, n, sides, flatten, flat_axis, caps, false, bone, uv0, uv1);
+    tube_impl(p, pts, radius, n, sides, flatten, flat_axis, caps, false, false, bone, uv0, uv1);
+}
+
+void part_tube_mirrored(CharPart *p, const KlyVec3 *pts, const float *radius, uint32_t n, int sides, float flatten,
+                        KlyVec3 flat_axis, bool caps, int bone, KlyVec2 uv0, KlyVec2 uv1) {
+    tube_impl(p, pts, radius, n, sides, flatten, flat_axis, caps, false, true, bone, uv0, uv1);
 }
 
 static CharPart *new_part(CharPartVec *out, int material, int kind) {
@@ -226,7 +233,7 @@ void parts_glasses(const CharPose *ps, int style, CharPartVec *out) {
             rad[i] = 0.0015f * S;
         }
         rad[N] = rad[0];
-        tube_impl(fr, loop, rad, N, 6, 1.0f, kly_v3(0, 0, 1), false, true, J_HEAD, kly_v2(0, 0), kly_v2(1, 1));
+        tube_impl(fr, loop, rad, N, 6, 1.0f, kly_v3(0, 0, 1), false, true, false, J_HEAD, kly_v2(0, 0), kly_v2(1, 1));
         /* lens: a fan inside the frame */
         uint32_t ci = part_vertex(ln, kly_v3(c.x, c.y, c.z + 0.001f * S), kly_v2(0.5f, 0.5f), J_HEAD);
         for (int i = 0; i < N; ++i) part_vertex(ln, loop[i], kly_v2(0.5f, 0.5f), J_HEAD);

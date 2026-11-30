@@ -172,7 +172,7 @@ const KlyCharBake *kly_char_proxy_update(KlyCharProxy *p, const KlyCharacter *c_
     kly_free(body);
     /* one flat skin-coloured material */
     KlyVec3 skin = char_srgb_to_linear3(kly_char_skin_srgb(c.skin.tone, (KlyCharUndertone)c.skin.undertone, c.skin.undertone_strength));
-    p->mat = (KlyCharMaterial){ .name = "skin", .texture = -1 };
+    p->mat = (KlyCharMaterial){ .name = "skin", .texture = -1, .normal_texture = -1, .orm_texture = -1 };
     p->mat.desc.base_color = kly_v4(skin.x, skin.y, skin.z, 1);
     p->mat.desc.roughness = 0.6f;
     p->mat.desc.wrap = 0.45f;

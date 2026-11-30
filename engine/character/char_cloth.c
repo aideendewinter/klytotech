@@ -1,0 +1,491 @@
+/* Clothes and hair textures on the body's atlas.
+ *
+ * Garment shells and the hair's shells (the scalp cap, facial hair) carry
+ * the body's UVs, so they are painted like the skin: per texel of the
+ * G-buffer, as a function of the template position. Clothes: every worn
+ * garment in one texture, the outermost one where several cover a texel
+ * (what shows; an inner layer shows past the outer one's hem, where it is
+ * painted); the flares of skirts and coats, and the hair's tubes and bun,
+ * map to free strips of the atlas (their UVs run round and back, so
+ * their rings close without seams).
+ *
+ * Fabrics are stylized and painterly rather than woven thread by thread
+ * (a texel is a few millimetres on the body): soft dabs of value and
+ * temperature, the fabric's grain at the scale it reads at (knit ribs at
+ * hems and cuffs, denim's twill and its fades, leather's grain and
+ * scuffs, linen's slubs, a plain weave's crosshatch), seams down the
+ * sides and limbs and hems as painted, stitched lines with a soft
+ * shadow, in colour (the garment's, tinted per texel) with normal and ORM
+ * maps. Hair: strands (clumps, finer strokes, curls for curly and coily
+ * hair) as a grey multiplier of the hair colour, lighter towards the tips. */
+#include "character_internal.h"
+
+#include <math.h>
+
+const float CHAR_UV_FLARE[2][4] = { { 0.505f, 0.845f, 0.995f, 0.918f }, { 0.505f, 0.922f, 0.995f, 0.995f } };
+const float CHAR_UV_STRANDS[4] = { 0.405f, 0.805f, 0.635f, 0.895f };
+
+void char_flare_uv(int which, float s, float t, KlyVec2 *uv) {
+    const float *r = CHAR_UV_FLARE[which ? 1 : 0];
+    *uv = kly_v2(r[0] + (r[2] - r[0]) * cm_saturate(s), r[1] + (r[3] - r[1]) * cm_saturate(t));
+}
+
+KlyCharFabric char_garment_fabric(const KlyCharGarment *g) {
+    if (g->fabric > KLY_CHAR_FABRIC_DEFAULT && g->fabric < KLY_CHAR_FABRIC_COUNT) return (KlyCharFabric)g->fabric;
+    switch (g->kind) {
+    case KLY_CHAR_GARMENT_PANTS: return KLY_CHAR_FABRIC_DENIM;
+    case KLY_CHAR_GARMENT_SHORTS:
+    case KLY_CHAR_GARMENT_COAT: return KLY_CHAR_FABRIC_WEAVE;
+    case KLY_CHAR_GARMENT_SKIRT: return KLY_CHAR_FABRIC_LINEN;
+    case KLY_CHAR_GARMENT_SHOES: return KLY_CHAR_FABRIC_LEATHER;
+    default: return KLY_CHAR_FABRIC_KNIT;
+    }
+}
+
+static float gauss1(float d, float w) { return cm_exp(-(d / w) * (d / w)); }
+
+/* A groove of width w at distance d (no narrower than a texel and a bit). */
+static float line(float d, float w, float tx) {
+    float we = fmaxf(w, 1.2f * tx);
+    return gauss1(d, we) * (w / we);
+}
+
+/* ---- clothes ---- */
+
+typedef struct ClothCtx {
+    const CharBody *bd;
+    const CharTexel *g;
+    uint32_t gsize, stride, size;
+    int n;
+    int kind[KLY_CHAR_GARMENT_COUNT]; /* worn garments, outermost first */
+    int fabric[KLY_CHAR_GARMENT_COUNT];
+    KlyVec3 col[KLY_CHAR_GARMENT_COUNT]; /* linear */
+    uint32_t seed;
+    PaintCoarse coarse; /* the dabs and the broad variation */
+} ClothCtx;
+
+static void cloth_coarse(const void *ctxp, KlyVec3 p, float *out) {
+    const ClothCtx *cx = ctxp;
+    out[0] = paint_dabs(kly_v3_scale(p, 16.0f), cx->seed ^ 0xc10u, 4);
+    out[1] = cm_fbm3(kly_v3_scale(p, 4.0f), cx->seed ^ 0xc11u, 2);
+}
+
+/* Where on a garment a texel is: its place, coordinates along the cloth's
+ * warp and round its weft (metres), the distance to its hem (metres, < 0
+ * none) and to the nearest seam. */
+typedef struct ClothAt {
+    KlyVec3 p;
+    float along, around, hem, seam, waist, front;
+    bool foot, sole, flare;
+    float dab, broad; /* the painterly variation there */
+} ClothAt;
+
+static float ang_dist(float a, float b) {
+    float d = fabsf(a - b);
+    while (d > KLY_PI) d = fabsf(d - 2.0f * KLY_PI);
+    return d;
+}
+
+static void paint_fabric(const ClothCtx *cx, int gi, const ClothAt *at, float tx, PaintTexel *o) {
+    int fab = cx->fabric[gi];
+    KlyVec3 base = cx->col[gi], p = at->p;
+    uint32_t seed = cx->seed + (uint32_t)cx->kind[gi] * 7919u;
+    float lum = 0.2126f * base.x + 0.7152f * base.y + 0.0722f * base.z;
+    /* painterly dabs of value and temperature */
+    float dab = at->dab, broad = at->broad;
+    float v = 1.0f + 0.07f * dab + 0.06f * broad;
+    KlyVec3 warm = kly_v3(1.04f, 1.0f, 0.95f), cool = kly_v3(0.96f, 0.99f, 1.05f);
+    KlyVec3 tint = kly_v3_lerp(cool, warm, cm_saturate(0.5f + 0.9f * broad)); /* lighter dabs lean warm, darker cool */
+    KlyVec3 col = kly_v3(base.x * tint.x * v, base.y * tint.y * v, base.z * tint.z * v);
+    float h = 0, rough = 0.88f, ao = 1.0f;
+    /* stitch colour: a lighter or darker thread of the garment's own hue
+     * (contrast gold on denim) */
+    KlyVec3 thread = lum < 0.18f ? kly_v3_add(kly_v3_scale(base, 1.35f), kly_v3(0.025f, 0.025f, 0.025f)) : kly_v3_scale(base, 0.6f);
+    float hem_w = 0.018f;
+    switch (fab) {
+    case KLY_CHAR_FABRIC_KNIT: {
+        /* jersey: fine stitch columns, barely there; ribbed bands at hems */
+        float colw = 2.0f * KLY_PI / 0.0045f;
+        float fine = cm_smoothstep(0.0022f, 0.0010f, tx);
+        h += 0.00004f * fine * cm_sin(at->around * colw);
+        float rib = at->hem >= 0 ? cm_smoothstep(hem_w, hem_w * 0.8f, at->hem) : 0;
+        float ribw = 2.0f * KLY_PI / 0.006f;
+        float ribs = cm_sin(at->around * ribw) * cm_smoothstep(0.0028f, 0.0014f, tx);
+        h += 0.00012f * rib * ribs;
+        col = kly_v3_scale(col, 1.0f - 0.06f * rib * (0.5f - 0.5f * ribs));
+        /* heather: a slightly speckled yarn */
+        col = kly_v3_scale(col, 1.0f + 0.05f * cm_noise3(kly_v3(at->around * 900.0f, at->along * 300.0f, 0.5f), seed ^ 0xc13u));
+        rough = 0.92f;
+        hem_w = 0.0f; /* ribbed instead of a sewn hem */
+        break;
+    }
+    case KLY_CHAR_FABRIC_WEAVE: {
+        float pw = 2.0f * KLY_PI / 0.004f, fine = cm_smoothstep(0.0022f, 0.0010f, tx);
+        h += 0.00003f * fine * (cm_sin(at->along * pw) + cm_sin(at->around * pw));
+        float slub = cm_fbm3(kly_v3(at->around * 60.0f, at->along * 220.0f, 0.0f), seed ^ 0xc14u, 2);
+        col = kly_v3_scale(col, 1.0f + 0.05f * slub);
+        rough = 0.86f;
+        break;
+    }
+    case KLY_CHAR_FABRIC_DENIM: {
+        /* twill diagonals, the white weft showing through more where the
+         * cloth wears: thigh fronts, knees, the seat */
+        float pw = 2.0f * KLY_PI / 0.005f, fine = cm_smoothstep(0.0026f, 0.0012f, tx);
+        float tw = cm_sin((at->along + at->around) * pw);
+        h += 0.00005f * fine * tw;
+        float wear = 0;
+        const CharBody *bd = cx->bd;
+        for (int s = 0; s < 2; ++s) {
+            int lo = s ? J_LEG_OFFSET : 0;
+            KlyVec3 kn = kly_v3_add(bd->joint[J_LEG_L + lo], kly_v3(0, 0.0f, 0.05f));
+            KlyVec3 th = kly_v3_add(kly_v3_lerp(bd->joint[J_UPLEG_L + lo], bd->joint[J_LEG_L + lo], 0.45f), kly_v3(0, 0, 0.07f));
+            KlyVec3 dk = kly_v3_sub(p, kn), dt = kly_v3_sub(p, th);
+            dk.y *= 0.5f, dt.y *= 0.45f; /* worn in long patches down the leg */
+            wear = fmaxf(wear, 0.7f * cm_exp(-kly_v3_len2(dk) / (0.04f * 0.04f)));
+            wear = fmaxf(wear, 0.55f * cm_exp(-kly_v3_len2(dt) / (0.06f * 0.06f)));
+        }
+        /* broken up in vertical streaks, as washed denim fades */
+        wear *= cm_saturate(0.45f + 0.9f * cm_fbm3(kly_v3(p.x * 90.0f, p.y * 14.0f, p.z * 90.0f), seed ^ 0xc15u, 3));
+        KlyVec3 faded = kly_v3_lerp(col, kly_v3(0.55f, 0.62f, 0.72f), 0.25f);
+        col = kly_v3_lerp(col, faded, cm_saturate(wear * 0.8f + 0.12f * (0.5f + 0.5f * tw) * fine));
+        /* whiskers fanning from the crotch */
+        KlyVec3 crotch = bd->land[L_PUBIS];
+        float dy = p.y - (crotch.y - 0.03f), ax = fabsf(p.x);
+        if (p.z > 0.0f && dy < 0.04f && dy > -0.10f && ax > 0.02f && ax < 0.13f) {
+            float wk = cm_pos(cm_sin((dy + 0.25f * (ax - 0.02f)) * 2.0f * KLY_PI / 0.022f));
+            wk = wk * wk * wk * cm_smoothstep(0.13f, 0.05f, ax) * cm_smoothstep(-0.10f, -0.02f, dy);
+            col = kly_v3_lerp(col, faded, 0.35f * wk);
+        }
+        thread = kly_v3(0.62f, 0.38f, 0.10f);
+        rough = 0.8f;
+        break;
+    }
+    case KLY_CHAR_FABRIC_LEATHER: {
+        uint32_t ch;
+        float cell = cm_cells3(kly_v3_scale(p, 420.0f), seed ^ 0xc16u, &ch);
+        float grain = cm_smoothstep(0.0f, 0.5f, cell) * cm_smoothstep(0.0018f, 0.0008f, tx);
+        h += 0.00003f * grain;
+        /* creases over the toes, lighter scuffs at the toe and heel, a
+         * darker sole */
+        float crease = 0;
+        if (at->foot) {
+            float s = cm_sin(p.z * 2.0f * KLY_PI / 0.012f + 2.0f * cm_noise3(kly_v3_scale(p, 60.0f), seed ^ 0xc17u));
+            crease = cm_pos(s) * cm_pos(s) * cm_smoothstep(0.03f, 0.05f, p.z - cx->bd->joint[J_FOOT_L].z) * cm_smoothstep(0.012f, 0.03f, p.y);
+            h -= 0.00008f * crease;
+        }
+        float scuff = cm_pos(cm_fbm3(kly_v3_scale(p, 40.0f), seed ^ 0xc18u, 3)) * 0.4f;
+        col = kly_v3_scale(col, (1.0f - 0.15f * crease) * (1.0f + 0.25f * scuff) * (0.94f + 0.06f * grain));
+        rough = 0.42f + 0.25f * scuff;
+        if (at->sole) {
+            col = kly_v3_scale(kly_v3_lerp(col, kly_v3(0.05f, 0.04f, 0.035f), 0.75f), 1.0f);
+            rough = 0.7f;
+        }
+        thread = kly_v3_scale(base, 0.45f);
+        hem_w = 0.0f;
+        break;
+    }
+    case KLY_CHAR_FABRIC_LINEN:
+    default: {
+        float slub = cm_fbm3(kly_v3(at->around * 25.0f, at->along * 260.0f, 0.3f), seed ^ 0xc19u, 3);
+        float slub2 = cm_fbm3(kly_v3(at->around * 260.0f, at->along * 25.0f, 0.7f), seed ^ 0xc1au, 2);
+        col = kly_v3_scale(col, 1.0f + 0.06f * slub + 0.04f * slub2);
+        h += 0.00004f * (slub + slub2) * cm_smoothstep(0.0026f, 0.0012f, tx);
+        rough = 0.9f;
+        break;
+    }
+    }
+    /* seams: a groove with a soft shadow, a stitched line beside it */
+    if (at->seam >= 0 && at->seam < 0.012f) {
+        float g = line(at->seam, 0.0009f, tx);
+        h -= 0.00006f * g;
+        ao -= 0.25f * g;
+        col = kly_v3_scale(col, 1.0f - 0.25f * g);
+        float st = line(fabsf(at->seam - 0.0045f), 0.0006f, tx);
+        float dash = cm_smoothstep(-0.2f, 0.3f, cm_sin(at->along * 2.0f * KLY_PI / 0.0065f));
+        col = kly_v3_lerp(col, thread, 0.65f * st * dash);
+        h += 0.00003f * st * dash;
+    }
+    /* hems: folded over (a soft shadow under the fold), a stitched line */
+    if (hem_w > 0 && at->hem >= 0 && at->hem < hem_w + 0.004f) {
+        float fold = line(at->hem - hem_w, 0.0012f, tx);
+        h -= 0.0001f * fold;
+        col = kly_v3_scale(col, 1.0f - 0.15f * fold);
+        float edge = cm_smoothstep(0.004f, 0.0f, at->hem);
+        ao -= 0.2f * edge;
+        float st = line(fabsf(at->hem - (hem_w - 0.004f)), 0.0006f, tx);
+        float dash = cm_smoothstep(-0.2f, 0.3f, cm_sin(at->around * 2.0f * KLY_PI / 0.0065f));
+        col = kly_v3_lerp(col, thread, 0.6f * st * dash);
+    }
+    /* trousers' and shorts' waistband */
+    if (at->waist >= 0 && at->waist < 0.04f) {
+        float band = cm_smoothstep(0.036f, 0.032f, at->waist);
+        col = kly_v3_scale(col, 1.0f - 0.06f * band);
+        float fold = line(at->waist - 0.034f, 0.0012f, tx);
+        h -= 0.0001f * fold;
+        ao -= 0.15f * fold;
+        float st = line(fabsf(at->waist - 0.029f), 0.0006f, tx) + line(fabsf(at->waist - 0.005f), 0.0006f, tx);
+        float dash = cm_smoothstep(-0.2f, 0.3f, cm_sin(at->around * 2.0f * KLY_PI / 0.0065f));
+        col = kly_v3_lerp(col, thread, 0.55f * cm_saturate(st) * dash);
+    }
+    /* a coat's front: the opening's edge and buttons down it */
+    if (at->front >= 0 && at->front < 0.03f) {
+        float edge = line(at->front, 0.0012f, tx);
+        h -= 0.0001f * edge;
+        ao -= 0.3f * edge;
+        col = kly_v3_scale(col, 1.0f - 0.3f * edge);
+        float st = line(fabsf(at->front - 0.012f), 0.0006f, tx);
+        float dash = cm_smoothstep(-0.2f, 0.3f, cm_sin(at->along * 2.0f * KLY_PI / 0.0065f));
+        col = kly_v3_lerp(col, thread, 0.5f * st * dash);
+        float by = fmodf(at->along + 10.0f, 0.085f) - 0.0425f, bx = at->front - 0.02f;
+        float bd2 = sqrtf(by * by + bx * bx);
+        if (bd2 < 0.0085f) {
+            float b = cm_smoothstep(0.0085f, 0.0065f, bd2);
+            col = kly_v3_lerp(col, kly_v3_scale(base, 0.35f), b);
+            h += 0.0003f * b * cm_saturate(1.0f - bd2 / 0.0085f);
+            rough = cm_lerp(rough, 0.35f, b);
+        }
+    }
+    o->col = col;
+    o->h = h;
+    o->rough = cm_clamp(rough, 0.05f, 1.0f);
+    o->ao = cm_saturate(ao);
+}
+
+static bool cloth_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o) {
+    const ClothCtx *cx = ctxp;
+    const CharBody *bd = cx->bd;
+    float u = ((float)x + 0.5f) / (float)cx->size, v = ((float)y + 0.5f) / (float)cx->size;
+    float tx = 1.0f / (float)cx->size * 1.2f; /* about a texel's size on the body (metres per atlas unit ~1.2) */
+    /* flares: their strips */
+    for (int k = 0; k < 2; ++k) {
+        const float *r = CHAR_UV_FLARE[k];
+        if (u < r[0] || u > r[2] || v < r[1] || v > r[3]) continue;
+        int want = k ? KLY_CHAR_GARMENT_COAT : KLY_CHAR_GARMENT_SKIRT;
+        for (int i = 0; i < cx->n; ++i) {
+            if (cx->kind[i] != want) continue;
+            float s = (u - r[0]) / (r[2] - r[0]), t = (v - r[1]) / (r[3] - r[1]);
+            float y0 = k ? bd->joint[J_HIPS].y - 0.04f : bd->joint[J_HIPS].y - 0.03f;
+            float y1 = k ? bd->joint[J_UPLEG_L].y - 0.24f : bd->joint[J_LEG_L].y + 0.07f;
+            float len = y0 - y1, r0 = k ? 0.2f : 0.19f;
+            /* s runs front (0) to back (1) round either side */
+            float ang = s * KLY_PI;
+            ClothAt at = { kly_v3(cm_sin(ang) * r0, cm_lerp(y0, y1, t), cm_cos(ang) * r0), cm_lerp(y0, y1, t), ang * r0 * (1.0f + 0.3f * t),
+                           (1.0f - t) * len, fabsf(s - 0.5f) * KLY_PI * r0, -1, k ? s * KLY_PI * r0 : -1, false, false, true };
+            tx = (KLY_PI * r0) / ((r[2] - r[0]) * (float)cx->size);
+            float fields[PAINT_COARSE_VALUES];
+            cloth_coarse(cx, at.p, fields);
+            at.dab = fields[0], at.broad = fields[1];
+            paint_fabric(cx, i, &at, tx, o);
+            return true;
+        }
+        return false;
+    }
+    uint32_t gx = x * cx->stride, gy = y * cx->stride;
+    const CharTexel *t = &cx->g[(size_t)gy * cx->gsize + gx];
+    if (!t->set || (t->flags & FL_ANALYTIC)) return false;
+    tx = paint_texel_size(cx->g, cx->gsize, gx, gy) * (float)cx->stride;
+    KlyVec3 p = t->p;
+    int part = t->part;
+    /* the outermost garment covering the texel; just past every hem, the
+     * nearest one (a hem's texels filter in its own colour, not the
+     * background's) */
+    int pick = -1;
+    float pf = -0.04f;
+    for (int i = 0; i < cx->n; ++i) {
+        float f = char_garment_field(bd, (KlyCharGarmentKind)cx->kind[i], part, p);
+        if (f > 0) {
+            pick = i, pf = f;
+            break;
+        }
+        if (f > pf) pick = i, pf = f;
+    }
+    for (int i = pick < 0 ? cx->n : pick; i < cx->n && i == pick; ++i) {
+        float f = fmaxf(pf, 0.0f);
+        ClothAt at = { p, p.y, 0, -1, -1, -1, -1, false, false, false };
+        bool arm = part == G_ARM_L || part == G_ARM_R, leg = part == G_LEG_L || part == G_LEG_R;
+        bool foot = part == G_FOOT_L || part == G_FOOT_R;
+        int kind = cx->kind[i];
+        if (arm) {
+            int so = p.x >= 0 ? 0 : J_SIDE_OFFSET;
+            KlyVec3 sh = bd->joint[J_ARM_L + so], wr = bd->joint[J_HAND_L + so];
+            KlyVec3 ax = kly_v3_norm(kly_v3_sub(wr, sh));
+            KlyVec3 d = kly_v3_sub(p, sh);
+            at.along = kly_v3_dot(d, ax);
+            KlyVec3 rad = kly_v3_sub(d, kly_v3_scale(ax, at.along));
+            KlyVec3 e1 = kly_v3_norm(kly_v3_sub(kly_v3(0, 0, 1), kly_v3_scale(ax, ax.z))), e2 = kly_v3_cross(ax, e1);
+            float a = cm_atan2(kly_v3_dot(rad, e2), kly_v3_dot(rad, e1));
+            at.around = a * 0.045f;
+            /* the seam under the arm */
+            KlyVec3 inw = kly_v3(p.x >= 0 ? -1.0f : 1.0f, -0.3f, -0.2f); /* towards the body: the inner arm */
+            float under = cm_atan2(kly_v3_dot(inw, e2), kly_v3_dot(inw, e1));
+            at.seam = ang_dist(a, under) * 0.045f;
+            at.hem = f * kly_v3_dist(sh, wr);
+        } else if (leg || foot) {
+            int lo = p.x >= 0 ? 0 : J_LEG_OFFSET;
+            KlyVec3 c = kly_v3_lerp(bd->joint[J_UPLEG_L + lo], bd->joint[J_FOOT_L + lo],
+                                    cm_saturate((bd->joint[J_UPLEG_L + lo].y - p.y) / (bd->joint[J_UPLEG_L + lo].y - bd->joint[J_FOOT_L + lo].y)));
+            float a = cm_atan2(p.x - c.x, p.z - c.z);
+            at.around = a * 0.06f;
+            /* seams down the outside and the inside of the leg */
+            float out = p.x >= 0 ? 0.5f * KLY_PI : -0.5f * KLY_PI;
+            at.seam = fminf(ang_dist(a, out), ang_dist(a, -out)) * 0.06f;
+            at.hem = f;
+            at.foot = foot;
+            at.sole = foot && p.y < 0.014f;
+            if (kind == KLY_CHAR_GARMENT_SHOES) {
+                at.hem = foot ? -1 : f;
+                at.seam = foot ? fabsf(p.y - 0.02f) : -1; /* the welt round the sole */
+            }
+        } else {
+            float a = cm_atan2(p.x, p.z + 0.012f);
+            at.around = a * 0.14f;
+            /* side seams, from the armpits down */
+            if (p.y < bd->joint[J_SPINE2].y - 0.02f) at.seam = fminf(ang_dist(a, 0.5f * KLY_PI), ang_dist(a, -0.5f * KLY_PI)) * 0.14f;
+            at.hem = f;
+            if (kind == KLY_CHAR_GARMENT_COAT) at.front = fabsf(a) * 0.14f;
+        }
+        if (kind == KLY_CHAR_GARMENT_PANTS || kind == KLY_CHAR_GARMENT_SHORTS || kind == KLY_CHAR_GARMENT_SKIRT) {
+            float w = bd->joint[J_SPINE].y + (kind == KLY_CHAR_GARMENT_SKIRT ? 0.01f : 0.0f) - p.y;
+            if (part == G_TORSO && w >= 0) at.waist = w, at.hem = kind == KLY_CHAR_GARMENT_SKIRT ? -1 : at.hem;
+            if (part == G_TORSO && kind != KLY_CHAR_GARMENT_SKIRT) at.hem = -1;
+        }
+        /* the skirt's hem is on its flare */
+        if (kind == KLY_CHAR_GARMENT_SKIRT || (kind == KLY_CHAR_GARMENT_COAT && part == G_TORSO && p.y < bd->joint[J_HIPS].y))
+            at.hem = -1;
+        float fields[PAINT_COARSE_VALUES];
+        if (!paint_coarse_sample(&cx->coarse, x, y, t->chart, fields)) cloth_coarse(cx, p, fields);
+        at.dab = fields[0], at.broad = fields[1];
+        paint_fabric(cx, i, &at, tx, o);
+        return true;
+    }
+    return false;
+}
+
+void cloth_texture(const CharBase *b, const CharTexel *g, uint32_t gsize, uint32_t size, const KlyCharacter *c, const bool *wear,
+                   KlyJobSystem *jobs, CharMaps *out) {
+    ClothCtx cx;
+    memset(&cx, 0, sizeof cx);
+    cx.bd = &b->body0, cx.g = g, cx.gsize = gsize, cx.size = size, cx.stride = gsize / size;
+    cx.seed = (uint32_t)(c->seed ^ (c->seed >> 32)) * 2246822519u + 0x5eedu;
+    /* outermost first: the reverse of the bake's ranks (layers, then kinds) */
+    for (int layer = 2; layer >= 0; --layer)
+        for (int k = KLY_CHAR_GARMENT_COUNT - 1; k >= 0; --k) {
+            if (!wear[k] || (int)kly_char_garment_layer((KlyCharGarmentKind)k) != layer) continue;
+            KlyCharGarment gm = { k, kly_v3(0.82f, 0.80f, 0.78f), KLY_CHAR_FABRIC_DEFAULT }; /* the cover layer */
+            for (uint32_t i = 0; i < c->garments.len; ++i)
+                if (c->garments.data[i].kind == k) gm = c->garments.data[i];
+            cx.kind[cx.n] = k;
+            cx.fabric[cx.n] = char_garment_fabric(&gm);
+            cx.col[cx.n] = char_srgb_to_linear3(gm.color);
+            cx.n++;
+        }
+    CharPainter p = { .w = size, .h = size, .fn = cloth_paint, .ctx = &cx, .background = cx.n ? cx.col[0] : kly_v3(0.5f, 0.5f, 0.5f),
+                      .rough_default = 0.85f, .g = g, .gsize = gsize, .stride = cx.stride, .rough_max = CHAR_CLOTH_ROUGH,
+                      .dilate = 8, .maps = true, .relief = 3.0f };
+    paint_coarse_build(&cx.coarse, g, gsize, cx.stride, size, size, size >= 256 ? 4 : 2, cloth_coarse, &cx, jobs);
+    char_paint(&p, jobs, out);
+    paint_coarse_free(&cx.coarse);
+}
+
+/* ---- hair ---- */
+
+typedef struct HairCtx2 {
+    const CharBody *bd;
+    const CharTexel *g;
+    uint32_t gsize, stride, size;
+    int style, facial;
+    uint32_t seed;
+} HairCtx2;
+
+/* Strands along `dir` (unit, on the surface with normal n) at p: clumps,
+ * finer strokes; [0, 1]-ish value. */
+static float strands(KlyVec3 p, KlyVec3 n, KlyVec3 dir, uint32_t seed, float tx) {
+    KlyVec3 across = kly_v3_norm(kly_v3_cross(n, dir));
+    float a = kly_v3_dot(p, across), l = kly_v3_dot(p, dir);
+    float clump = cm_noise3(kly_v3(a * 160.0f, l * 18.0f, 0.5f), seed);
+    float fine = cm_noise3(kly_v3(a * 520.0f, l * 45.0f, 1.5f), seed ^ 0x77u) * cm_smoothstep(0.003f, 0.0012f, tx);
+    return 0.74f + 0.3f * clump + 0.16f * fine;
+}
+
+static bool hair_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o) {
+    const HairCtx2 *hc = ctxp;
+    const CharBody *bd = hc->bd;
+    float u = ((float)x + 0.5f) / (float)hc->size, v = ((float)y + 0.5f) / (float)hc->size;
+    const float *r = CHAR_UV_STRANDS;
+    if (u >= r[0] - 0.004f && u <= r[2] + 0.004f && v >= r[1] - 0.004f && v <= r[3] + 0.004f) {
+        /* tubes (u round and back, v root to tip) and the bun (a disk) */
+        float s = cm_saturate((u - r[0]) / (r[2] - r[0])), t = cm_saturate((v - r[1]) / (r[3] - r[1]));
+        float val;
+        if (hc->style == KLY_CHAR_HAIR_BUN) {
+            float dx = s * 2.0f - 1.0f, dy = t * 2.0f - 1.0f, rr = sqrtf(dx * dx + dy * dy), an = cm_atan2(dy, dx);
+            /* a coil: strands winding round its middle */
+            float sw = cm_sin(an * 3.0f + rr * 18.0f);
+            val = 0.82f + 0.1f * sw + 0.06f * cm_noise3(kly_v3(an * 20.0f, rr * 3.0f, 0.2f), hc->seed ^ 0xb0u);
+        } else if (hc->style == KLY_CHAR_HAIR_BRAIDS) {
+            /* plaits: chevrons down the braid */
+            float ch = (t * 26.0f + fabsf(s - 0.5f) * 3.0f);
+            float f = ch - floorf(ch);
+            val = 0.72f + 0.26f * cm_smoothstep(0.0f, 0.45f, f) * cm_smoothstep(1.0f, 0.55f, f);
+            val += 0.05f * cm_noise3(kly_v3(s * 60.0f, t * 200.0f, 0.4f), hc->seed ^ 0xb1u);
+        } else {
+            /* locs and other tubes: coarse strands along them, lumps */
+            val = 0.8f + 0.1f * cm_noise3(kly_v3(s * 40.0f, t * 8.0f, 0.1f), hc->seed ^ 0xb2u) +
+                  0.08f * cm_noise3(kly_v3(s * 9.0f, t * 30.0f, 0.9f), hc->seed ^ 0xb3u);
+        }
+        val *= 0.9f + 0.12f * t; /* lighter towards the tips */
+        o->col = kly_v3(val, val * 0.99f, val * 0.97f);
+        return true;
+    }
+    uint32_t gx = x * hc->stride, gy = y * hc->stride;
+    const CharTexel *t = &hc->g[(size_t)gy * hc->gsize + gx];
+    if (!t->set || (t->part != G_HEAD && t->part != G_NECK) || (t->flags & FL_ANALYTIC)) return false;
+    float tx = paint_texel_size(hc->g, hc->gsize, gx, gy) * (float)hc->stride;
+    KlyVec3 p = t->p, ctr = bd->land[L_HEAD_CENTER];
+    KlyVec3 n = kly_v3_norm(kly_v3_sub(p, ctr));
+    bool face = p.y < bd->land[L_NOSE_TIP].y + 0.005f && p.z > bd->land[L_EAR_L].z;
+    /* only where hair grows: the scalp above (a little below) the hairline,
+     * the lower face and the neck for facial hair */
+    {
+        float a = cm_atan2(p.x - ctr.x, p.z - ctr.z), ca = cm_cos(a);
+        float front = bd->land[L_BROW].y + 0.024f, side = bd->land[L_EAR_L].y + 0.030f, back = bd->land[L_JAW_L].y - 0.004f;
+        float hl = ca > 0 ? cm_lerp(side, front, ca * ca) : cm_lerp(side, back, sqrtf(-ca));
+        bool scalp = t->part == G_HEAD && p.y > hl - 0.02f;
+        bool beard = hc->facial != KLY_CHAR_FACIAL_NONE && (face || t->part == G_NECK);
+        if (!scalp && !beard) return false;
+    }
+    KlyVec3 dir;
+    if (face || t->part == G_NECK) {
+        /* facial hair grows down and a little out */
+        dir = kly_v3(0, -1, 0);
+    } else {
+        /* scalp: away from the crown, then down */
+        KlyVec3 crown = kly_v3_add(ctr, kly_v3(0, 0.07f, -0.035f));
+        dir = kly_v3_add(kly_v3_norm(kly_v3_sub(p, crown)), kly_v3(0, -0.6f, 0));
+    }
+    dir = kly_v3_sub(dir, kly_v3_scale(n, kly_v3_dot(dir, n)));
+    dir = kly_v3_len2(dir) > 1e-10f ? kly_v3_norm(dir) : cm_perp(n);
+    float val;
+    int st = face ? -1 : hc->style;
+    if (st == KLY_CHAR_HAIR_CURLY || st == KLY_CHAR_HAIR_COILY) {
+        /* curls: rings in cells, darker gaps between them */
+        float scale = st == KLY_CHAR_HAIR_CURLY ? 120.0f : 190.0f;
+        uint32_t ch;
+        KlyVec3 q = kly_v3_scale(p, scale);
+        float d = cm_cells3(q, hc->seed ^ 0xc0u, &ch);
+        float ring = cm_cos(d * 2.0f * KLY_PI * 1.6f + cm_hash_f(ch) * 6.0f);
+        val = 0.8f + 0.12f * ring * cm_smoothstep(0.0025f, 0.001f, tx) - 0.16f * cm_smoothstep(0.45f, 0.75f, d);
+        val += 0.06f * cm_noise3(kly_v3_scale(p, 40.0f), hc->seed ^ 0xc1u);
+    } else {
+        val = strands(p, n, dir, hc->seed ^ 0xc2u, tx);
+    }
+    o->col = kly_v3(val, val * 0.99f, val * 0.97f);
+    return true;
+}
+
+void hair_atlas_texture(const CharBase *b, const CharTexel *g, uint32_t gsize, uint32_t size, const KlyCharacter *c,
+                        KlyJobSystem *jobs, CharMaps *out) {
+    HairCtx2 hc = { &b->body0, g, gsize, gsize / size, size, c->hair.style, c->hair.facial, 0x4a1du };
+    CharPainter p = { .w = size, .h = size, .fn = hair_paint, .ctx = &hc, .background = kly_v3(0.8f, 0.8f, 0.8f),
+                      .rough_default = 0.5f, .g = g, .gsize = gsize, .stride = hc.stride, .rough_max = 1.0f, .dilate = 3 };
+    char_paint(&p, jobs, out);
+}

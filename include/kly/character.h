@@ -260,6 +260,15 @@ typedef enum KlyCharGarmentKind {
     KLY_CHAR_GARMENT_COAT, KLY_CHAR_GARMENT_COUNT,
 } KlyCharGarmentKind;
 
+/* What a garment is made of (its texture, tinted by its colour). DEFAULT
+ * is the kind's own: knit for tops and underwear, denim for trousers, a
+ * plain weave for shorts and the coat, linen for skirts, leather for
+ * shoes. */
+typedef enum KlyCharFabric {
+    KLY_CHAR_FABRIC_DEFAULT, KLY_CHAR_FABRIC_KNIT, KLY_CHAR_FABRIC_WEAVE, KLY_CHAR_FABRIC_DENIM, KLY_CHAR_FABRIC_LEATHER,
+    KLY_CHAR_FABRIC_LINEN, KLY_CHAR_FABRIC_COUNT,
+} KlyCharFabric;
+
 typedef enum KlyCharShading { KLY_CHAR_SHADING_SOFT, KLY_CHAR_SHADING_TOON, KLY_CHAR_SHADING_COUNT } KlyCharShading;
 
 /* What covers the body when anatomy is not baked. */
@@ -308,6 +317,7 @@ typedef struct KlyCharAccessories {
 typedef struct KlyCharGarment {
     int32_t kind;  /* KlyCharGarmentKind */
     KlyVec3 color; /* sRGB */
+    int32_t fabric; /* KlyCharFabric */
 } KlyCharGarment;
 
 typedef KlyVec(KlyCharGarment) KlyCharGarmentVec;
@@ -538,7 +548,7 @@ int32_t kly_char_joint_find(const char *name);
 
 typedef struct KlyCharBakeOptions {
     KlyCharGates gates;
-    uint32_t texture_size;    /* skin texture side, power of two; 0 = 512 */
+    uint32_t texture_size;    /* skin texture side, power of two; 0 = 1024 */
     bool no_textures;         /* skip textures (materials keep flat colours) */
     /* A bake while a slider is dragged: with live shape morphs, their
      * garment push-out in creases (the per-target crease corrections) is
@@ -597,22 +607,37 @@ typedef struct KlyCharMorph {
     const struct KlyCharCollider *collider_deltas;
 } KlyCharMorph;
 
+/* The most textures a bake carries (KlyCharBake.texture_count). */
+#define KLY_CHAR_MAX_TEXTURES 16
+
 typedef struct KlyCharTexture {
     const char *name;
     uint32_t width, height, mip_count;
-    const uint8_t *pixels;     /* RGBA8 sRGB, all mips largest first, tightly packed */
+    const uint8_t *pixels;     /* RGBA8, all mips largest first, tightly packed */
     uint64_t size;
     uint64_t hash;             /* content hash: re-upload only when it changes */
+    bool linear;               /* data (a normal or ORM map: upload as UNORM), not sRGB colour */
 } KlyCharTexture;
 
-/* A renderer material plus the texture it samples (index into textures,
- * -1 = none). desc.base_color_texture is KLY_BINDLESS_NONE: the uploader
- * sets it from the uploaded texture. */
+/* A renderer material plus the textures it samples (indices into
+ * textures, -1 = none): base colour (sRGB), a tangent-space normal map
+ * (xyz * 0.5 + 0.5, x along u, y along v) and an ORM map (R occlusion, G
+ * roughness and B metallic, multiplying desc.roughness and desc.metallic,
+ * glTF's channels). desc's texture indices are KLY_BINDLESS_NONE: the
+ * uploader sets them (kly_char_material_desc). */
 typedef struct KlyCharMaterial {
     const char *name;          /* "skin", "eyes", "mouth", "hair", "hair.cards", "garment.pants", ... */
     KlyMaterialDesc desc;
     int32_t texture;
+    int32_t normal_texture, orm_texture;
 } KlyCharMaterial;
+
+/* m's renderer material with the bake's textures bound: bindless[i] is
+ * texture i's bindless index (KLY_BINDLESS_NONE: not uploaded), count the
+ * entries. Sets the base colour, normal, metal-rough and occlusion
+ * textures and their texture_mask bits; a material whose base colour
+ * texture isn't there draws a neutral colour instead. */
+KlyMaterialDesc kly_char_material_desc(const KlyCharMaterial *m, const uint32_t *bindless, uint32_t count);
 
 /* A strand of the hair rig (long styles): joints [first_joint,
  * first_joint + joint_count), each the parent of the next, the first a

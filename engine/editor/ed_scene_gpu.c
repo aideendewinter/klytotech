@@ -53,6 +53,7 @@
 #include "ed_internal.h"
 #include "kly/anim_gpu.h"
 #include "kly/assets.h"
+#include "kly/character.h"
 #include "kly/log.h"
 #include "kly/material.h"
 #include "kly/render.h"
@@ -83,7 +84,7 @@ typedef struct Retired {
 typedef struct SkinInst {
     uint64_t key, mesh_gen;
     KlySkinInstance *inst;
-    uint64_t tex_keys[4];
+    uint64_t tex_keys[KLY_CHAR_MAX_TEXTURES];
     uint32_t tex_count;
     bool used;
 } SkinInst;
@@ -787,8 +788,9 @@ static uint32_t add_skins_in(EdSceneGpu *s, SkinInstVec *list, const EdScene *sc
                 uint32_t mc = sk->mat_count ? (sk->mat_count < 32 ? sk->mat_count : 32) : skin_materials(s, sk->model, mats, 16);
                 if (sk->mat_count) memcpy(mats, sk->mats, sizeof(KlyMaterialDesc) * mc);
                 /* the materials' textures (characters' baked ones) */
-                uint32_t bind[4] = { KLY_BINDLESS_NONE, KLY_BINDLESS_NONE, KLY_BINDLESS_NONE, KLY_BINDLESS_NONE };
-                for (uint32_t t = 0; t < sk->texture_count && t < 4; ++t) {
+                uint32_t bind[KLY_CHAR_MAX_TEXTURES], nbind = sk->texture_count < KLY_CHAR_MAX_TEXTURES ? sk->texture_count : KLY_CHAR_MAX_TEXTURES;
+                for (uint32_t t = 0; t < KLY_CHAR_MAX_TEXTURES; ++t) bind[t] = KLY_BINDLESS_NONE;
+                for (uint32_t t = 0; t < nbind; ++t) {
                     const EdSceneSkinTexture *tx = &sk->textures[t];
                     KlyTextureMip mips[16];
                     uint64_t off = 0;
@@ -800,14 +802,15 @@ static uint32_t add_skins_in(EdSceneGpu *s, SkinInstVec *list, const EdScene *sc
                         w = w > 1 ? w / 2 : 1;
                         h = h > 1 ? h / 2 : 1;
                     }
-                    KlyRenderTextureDesc d = { .format = KLY_FORMAT_RGBA8_SRGB, .width = tx->width, .height = tx->height,
+                    KlyRenderTextureDesc d = { .format = tx->linear ? KLY_FORMAT_RGBA8_UNORM : KLY_FORMAT_RGBA8_SRGB, .width = tx->width, .height = tx->height,
                                                .mip_count = nm, .mips = mips, .name = "editor.character" };
                     bind[t] = kly_renderer_texture_acquire(s->renderer, tx->key, &d);
                     if (bind[t] != KLY_BINDLESS_NONE) k->tex_keys[k->tex_count++] = tx->key;
                 }
                 for (uint32_t m = 0; sk->mat_texture && m < mc; ++m) {
-                    int t = sk->mat_texture[m];
-                    if (t >= 0 && t < 4) mats[m].base_color_texture = bind[t];
+                    KlyCharMaterial cm = { .desc = mats[m], .texture = sk->mat_texture[m][0], .normal_texture = sk->mat_texture[m][1],
+                                           .orm_texture = sk->mat_texture[m][2] };
+                    mats[m] = kly_char_material_desc(&cm, bind, nbind);
                 }
                 k->inst = kly_skin_instance_create(s->skin, sk->mesh, mats, mc,
                                                    sk->dual_quaternion ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR);

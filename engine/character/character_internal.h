@@ -396,6 +396,10 @@ void part_sphere(CharPart *p, KlyVec3 c, KlyVec3 ax, KlyVec3 ay, KlyVec3 az, Kly
                  KlyVec2 uv0, KlyVec2 uv1);
 void part_tube(CharPart *p, const KlyVec3 *pts, const float *radius, uint32_t n, int sides, float flatten,
                KlyVec3 flat_axis, bool caps, int bone, KlyVec2 uv0, KlyVec2 uv1);
+/* The same with u round the tube and back (0 -> 1 -> 0), so the ring
+ * closes without a UV seam (textures painted symmetric in u). */
+void part_tube_mirrored(CharPart *p, const KlyVec3 *pts, const float *radius, uint32_t n, int sides, float flatten,
+                        KlyVec3 flat_axis, bool caps, int bone, KlyVec2 uv0, KlyVec2 uv1);
 
 /* Evaluated body for parts and attachments. */
 typedef struct CharPose {
@@ -424,6 +428,12 @@ void attach_bind(const CharBase *b, CharAttach *a, uint32_t part_mask);
 bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out);
 bool attach_facial_hair(const CharBase *b, int facial, CharAttach *out);
 bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, CharAttach *out);
+/* Where a garment covers the template (> 0) at c on body part `part`
+ * (G_*); about metres from its hem (along an arm: arm lengths). */
+float char_garment_field(const CharBody *bd, KlyCharGarmentKind kind, int part, KlyVec3 c);
+/* The free strips of the atlas a skirt's and a coat's flares (index 0, 1)
+ * map to. */
+void char_flare_uv(int which, float s, float t, KlyVec2 *uv);
 /* Evaluates an attachment on a posed body into a bound part. */
 void attach_eval(const CharAttach *a, const CharPose *ps, CharPart *out);
 /* Vertex i's position as attach_eval places it. */
@@ -577,7 +587,7 @@ void parts_hearing_aids(const CharPose *ps, int which, CharPartVec *out);
 void parts_prosthesis(const CharPose *ps, int limb, int cut, CharPartVec *out);
 void parts_genital(const CharPose *ps, int variant, float size, CharPartVec *out);
 
-/* Textures (char_skin.c). */
+/* Textures (char_skin.c, char_cloth.c; painted by char_paint.c). */
 typedef struct CharTexel {
     KlyVec3 p;       /* template position */
     uint8_t part, chart, island;
@@ -585,9 +595,91 @@ typedef struct CharTexel {
     bool set;
 } CharTexel;
 CharTexel *skin_gbuffer(const CharBase *b, uint32_t size);
+
+/* A painted texel: linear colour and alpha, height above the surface
+ * (metres: the normal map's source), roughness and ambient occlusion. */
+typedef struct PaintTexel {
+    KlyVec3 col;
+    float a, h, rough, ao;
+} PaintTexel;
+/* Paints texel (x, y) (t holds the defaults); false: not on anything. */
+typedef bool (*PaintFn)(const void *ctx, uint32_t x, uint32_t y, PaintTexel *t);
+typedef struct CharPainter {
+    uint32_t w, h;
+    PaintFn fn;
+    const void *ctx;
+    KlyVec3 background;
+    float rough_default;
+    /* metres per texel: texel (x, y) is G-buffer texel (x, y) * stride
+     * (atlas textures), or `step` everywhere (g NULL) */
+    const CharTexel *g;
+    uint32_t gsize, stride;
+    float step;
+    float rough_max; /* ORM green = roughness / rough_max (the material's roughness) */
+    int dilate;      /* texels grown across chart borders */
+    bool alpha;      /* alpha is coverage (mips keep it at the 0.5 cut-off); else opaque */
+    bool maps;       /* also the normal and ORM maps */
+    float relief;    /* the heights' slopes scaled (stylized relief); 0 = 1 */
+} CharPainter;
+/* A painted texture: RGBA8 levels, largest first (normal and orm empty
+ * without maps). */
+typedef struct CharMaps {
+    KlyCharBytes albedo, normal, orm;
+    uint32_t w, h, mips;
+} CharMaps;
+void char_paint(const CharPainter *p, KlyJobSystem *jobs, CharMaps *out);
+void char_maps_free(CharMaps *m);
+/* The template size of G-buffer texel (gx, gy) (metres). */
+float paint_texel_size(const CharTexel *g, uint32_t gsize, uint32_t gx, uint32_t gy);
+/* Soft posterised fbm (brush dabs), [-1, 1]. */
+float paint_dabs(KlyVec3 p, uint32_t seed, int levels);
+/* Smooth fields (the painterly variation) evaluated on a coarse grid of
+ * an atlas image (every step texels, at the template positions there)
+ * and interpolated within each chart: a few noise evaluations per many
+ * texels instead of per texel. */
+#define PAINT_COARSE_VALUES 2
+typedef void (*PaintCoarseFn)(const void *ctx, KlyVec3 p, float *out);
+typedef struct PaintCoarse {
+    uint32_t cw, ch, step;
+    float *v;
+    uint8_t *chart;
+} PaintCoarse;
+void paint_coarse_build(PaintCoarse *pc, const CharTexel *g, uint32_t gsize, uint32_t gstride, uint32_t w, uint32_t h, uint32_t step,
+                        PaintCoarseFn fn, const void *ctx, KlyJobSystem *jobs);
+void paint_coarse_free(PaintCoarse *pc);
+/* False where no coarse sample on the texel's chart is near (evaluate the
+ * fields there directly). */
+bool paint_coarse_sample(const PaintCoarse *pc, uint32_t x, uint32_t y, uint8_t chart, float *out);
+
+/* Skin: colour (painterly, warm and cool zones, every skin feature), a
+ * normal map (pores, creases, lip lines, nails) and ORM (oilier lips,
+ * nose and eyes). Roughness is relative to CHAR_SKIN_ROUGH. */
+#define CHAR_SKIN_ROUGH 0.7f
+#define CHAR_EYE_ROUGH 0.3f
+#define CHAR_CLOTH_ROUGH 1.0f
 void skin_texture(const CharBase *b, const CharTexel *g, uint32_t size, const KlyCharacter *c, bool nudity, bool chest,
-                  KlyCharBytes *pixels, uint32_t *mips);
-void eye_texture(const KlyCharEyes *e, KlyCharBytes *pixels, uint32_t *w, uint32_t *h, uint32_t *mips);
+                  KlyJobSystem *jobs, CharMaps *out);
+/* Eyes: iris and sclera, a cornea bulge in the normal map (its highlight
+ * and the iris's depth) and roughness. */
+void eye_texture(const KlyCharEyes *e, KlyJobSystem *jobs, CharMaps *out);
+/* The clothes' texture: every garment of c painted on the atlas (each on
+ * the template where it covers the body, the outer layer where two do;
+ * the skirt's and the coat's flares in free strips of the atlas,
+ * CHAR_UV_FLARE), fabric detail as a multiplier of the garment's colour,
+ * seams and hems painted, with normal and ORM maps. */
+void cloth_texture(const CharBase *b, const CharTexel *g, uint32_t gsize, uint32_t size, const KlyCharacter *c, const bool *wear,
+                   KlyJobSystem *jobs,
+                   CharMaps *out);
+/* The hair's texture (shells: the scalp and facial hair on the atlas;
+ * tubes and the bun in a free strip, CHAR_UV_STRANDS): strands as a
+ * multiplier of the hair colour; alpha is the fringe's coverage. */
+void hair_atlas_texture(const CharBase *b, const CharTexel *g, uint32_t gsize, uint32_t size, const KlyCharacter *c,
+                        KlyJobSystem *jobs, CharMaps *out);
+/* Free rectangles of the atlas (u0, v0, u1, v1). */
+extern const float CHAR_UV_FLARE[2][4]; /* the skirt's, the coat's */
+extern const float CHAR_UV_STRANDS[4];
+/* A garment's fabric (its own, or its kind's default). */
+KlyCharFabric char_garment_fabric(const KlyCharGarment *g);
 KlyVec3 char_srgb_to_linear3(KlyVec3 s);
 KlyVec3 char_linear_to_srgb3(KlyVec3 c);
 

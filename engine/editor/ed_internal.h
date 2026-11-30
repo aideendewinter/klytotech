@@ -293,12 +293,14 @@ typedef struct EdSceneMesh {
  * to zone space; the GPU skins it like the runtime does (kly/anim_gpu.h). */
 typedef struct KlyAnimMesh KlyAnimMesh;
 typedef struct KlyMaterialDesc KlyMaterialDesc;
-/* An RGBA8 sRGB texture (all mips, largest first) a skin's materials
- * sample; key identifies the content (uploaded once per key). */
+/* An RGBA8 texture (all mips, largest first) a skin's materials sample,
+ * sRGB colour or linear data; key identifies the content (uploaded once
+ * per key). */
 typedef struct EdSceneSkinTexture {
     uint64_t key;
     const uint8_t *pixels;
     uint32_t width, height, mip_count;
+    bool linear;
 } EdSceneSkinTexture;
 typedef struct EdSceneSkin {
     uint64_t key;          /* instance cache key (the entity) */
@@ -313,11 +315,12 @@ typedef struct EdSceneSkin {
     /* materials (characters: the bake's), valid for the frame; NULL = the model's */
     const KlyMaterialDesc *mats;
     uint32_t mat_count;
-    /* textures of those materials (characters' baked skin, eyes and hair):
-     * mat_texture[m] indexes textures, -1 none */
+    /* textures of those materials (characters' baked skin, eyes, hair and
+     * clothes): mat_texture[m] indexes textures for its base colour,
+     * normal and ORM maps (KlyCharMaterial's), -1 none */
     const EdSceneSkinTexture *textures;
     uint32_t texture_count;
-    const int8_t *mat_texture;
+    const int8_t (*mat_texture)[3];
     KlyMat4 object;        /* the entity's transform in its zone (the palette's) */
 } EdSceneSkin;
 typedef struct EdSceneZone {
