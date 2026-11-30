@@ -161,6 +161,7 @@ static void flower(Mesh *m, uint32_t seed, uint32_t lod) {
         /* the tip: the middle of the strip's last row */
         uint32_t last = m->verts.len;
         KLY_ASSERT(last - first >= 4);
+        (void)first; /* only the assertion reads it (compiled out in ReleaseFast) */
         KlyVec3 tip = kly_v3_scale(add(m->verts.data[last - 1].pos, m->verts.data[last - 2].pos), 0.5f);
         KlyVec3 below = kly_v3_scale(add(m->verts.data[last - 4].pos, m->verts.data[last - 3].pos), 0.5f);
         KlyVec3 dir = norm(sub(tip, below));
