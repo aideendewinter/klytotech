@@ -199,8 +199,7 @@ void cs_fog_inject(uint3 id: SV_DispatchThreadID) {
         float3 vd = normalize(world);
         float sun_vis = sun_shadow(pc.view, world, float3(0, 0, 0), d);
         L += v.sun_color.rgb * sun_vis * hg_phase(dot(vd, v.sun_dir.xyz), fog.w);
-        float4 ground = asfloat(vb.Load4(VIEW_GROUND));
-        L += (v.ambient.rgb + ground.rgb) * 0.5;
+        L += asfloat(vb.Load3(VIEW_FOG_COLOR)); // the sky's horizon, or the hemisphere's average
         uint cluster = light_cluster(pc.view, frag, d);
         if (cluster != 0xffffffffu) {
             uint4 lb = vb.Load4(VIEW_LIGHTS);

@@ -15,6 +15,7 @@ KLY_COMPONENT_IMPL(KlyStaticMesh, KLY_STATIC_MESH_FIELDS)
 KLY_COMPONENT_IMPL(KlyCamera, KLY_CAMERA_FIELDS)
 KLY_COMPONENT_IMPL(KlyCameraFocus, KLY_CAMERA_FOCUS_FIELDS)
 KLY_COMPONENT_IMPL(KlyEnvironment, KLY_ENVIRONMENT_FIELDS)
+KLY_COMPONENT_IMPL(KlyLight, KLY_LIGHT_FIELDS)
 
 /* Used when the project has no input.kdl. */
 static const char default_input[] =
@@ -1039,6 +1040,7 @@ void kly_runtime_frame_boundary(KlyRuntime *rt) {
     else kly_module_host_apply_pending(rt->modules);
     if (rt->assets) kly_assets_update(rt->assets);
     if (rt->assets && rt->desc.hot_reload && ++rt->asset_polls >= 30) kly_runtime_poll_assets(rt);
+    if (rt->desc.hot_reload && ++rt->world_polls >= 30) rt_poll_world_environments(rt);
     rt_shaders_poll(rt);
     if (rt->audio) kly_audio_update(rt->audio);
 }
@@ -1388,6 +1390,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     kly_register(rt->ecs, KlyCamera);
     kly_register(rt->ecs, KlyCameraFocus);
     kly_register(rt->ecs, KlyEnvironment);
+    kly_register(rt->ecs, KlyLight);
     rt->anim = rt_anim_create(rt); /* animation components and Anim.tick (PreUpdate) */
     rt_physics_content_init(rt);
 
@@ -1509,6 +1512,8 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
         { KLY_ID(KlyDynamic), KLY_ACCESS_NONE, KLY_OPER_NOT } } });
     rt->q_env = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = {
         { KLY_ID(KlyEnvironment), KLY_ACCESS_READ, KLY_OPER_AND } } });
+    rt->q_lights = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = {
+        { KLY_ID(KlyLight), KLY_ACCESS_READ, KLY_OPER_AND } } });
     rt->q_needs_world = kly_query_new(rt->ecs, &(KlyQueryDesc){ .terms = {
         { kly_pair_wildcard(KLY_ID(InZone)), KLY_ACCESS_NONE, KLY_OPER_AND },
         { kly_pair_wildcard(KLY_ID(InWorld)), KLY_ACCESS_NONE, KLY_OPER_NOT } } });
@@ -1569,6 +1574,8 @@ void kly_runtime_destroy(KlyRuntime *rt) {
         kly_vec_free(&rw->zones);
         kly_map_free(&rw->zone_slot);
         kly_tile_grid_destroy(rw->tiles);
+        if (rw->env_file) kly_kdl_free(rw->env_file);
+        kly_free(rw->env_file);
         kly_free(rw);
     }
     kly_vec_free(&rt->worlds);
@@ -1582,6 +1589,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     if (rt->q_agents) kly_query_free(rt->ecs, rt->q_agents);
     if (rt->q_needs_world) kly_query_free(rt->ecs, rt->q_needs_world);
     if (rt->q_env) kly_query_free(rt->ecs, rt->q_env);
+    if (rt->q_lights) kly_query_free(rt->ecs, rt->q_lights);
     rt_cine_destroy(rt); /* sphere shapes (physics), voices (audio), queries (ECS) */
     kly_physics_destroy(rt->physics);
     kly_zone_gen_registry_destroy(rt->zonegen);
@@ -1634,6 +1642,8 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     kly_vec_free(&rt->s_tiers);
     kly_vec_free(&rt->s_draw);
     kly_vec_free(&rt->s_envs);
+    kly_vec_free(&rt->s_lights);
+    kly_vec_free(&rt->sky_cache);
     kly_map_free(&rt->render_targets);
     kly_vec_free(&rt->s_hlod);
     kly_vec_free(&rt->hlod_drawn);

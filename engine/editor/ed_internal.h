@@ -242,6 +242,7 @@ typedef struct EdViewport {
     KlyZoneKey locked_zone;
     uint32_t image_w, image_h; /* scene image size */
     bool show_grid;
+    bool show_sky;             /* the world's sky behind the scene instead of the theme's background */
 } EdViewport;
 
 void ed_viewport_init(KlyEditor *ed);
@@ -343,6 +344,10 @@ typedef struct EdScene {
     uint32_t tint_full;    /* Full neighbours' tint, 0xRRGGBBAA */
     KlyTerrain *terrain;   /* the active world's terrain (may be NULL) */
     KlyDVec3 cam_world;    /* camera position in that world, metres */
+    /* the active world's `environment` node (lighting, grade; NULL = the
+     * defaults) and whether its sky is drawn behind the scene */
+    const KlyKdlNode *environment;
+    bool sky;
     /* a panel's view of one of the viewport's skins (ed_scene_gpu_add_panel):
      * that skin's key, and the camera in the skin's object space (eye,
      * target, up); view/proj/cam_pos and skins are the panel's own scene,

@@ -33,7 +33,7 @@
  *      froxel light lists built on compute, cascaded sun shadows and a
  *      point/spot shadow atlas, the opaque PBR pass (metallic-roughness,
  *      normal maps; AO darkens the ambient term) into an HDR target, the
- *      sky, volumetric fog (froxels lit by the sun through its cascades and
+ *      sky (procedural with a KlySkyModel), volumetric fog (froxels lit by the sun through its cascades and
  *      by the clustered lights, integrated front to back on compute, then
  *      applied by depth), then transparent groups sorted back to front
  *      (each fogged by the froxels in front of it).
@@ -44,8 +44,8 @@
  *      motion blur (per-pixel motion: moving zones' motion vectors, camera motion
  *      from depth elsewhere), auto exposure
  *      (log-luminance histogram on compute, adapted over presentation
- *      time), bloom, tonemapping (ACES) with chromatic aberration, film
- *      grain and sharpening, optional FXAA, into the renderer's colour
+ *      time), bloom, tonemapping (ACES) with colour grading, chromatic
+ *      aberration, film grain and sharpening, optional FXAA, into the renderer's colour
  *      format. Game UI is drawn after all of this (kly_render_add_ui).
  *
  * Draw groups are keyed by (pipeline state, material). Pipeline state
@@ -581,7 +581,10 @@ typedef struct KlyRenderSettings {
     float render_scale;       /* display.render_scale: 3D resolution / output (kly_render_internal_size) */
     uint32_t upscaler;        /* render.aa.upscaler: KLY_UPSCALER_* (kly_render_add_upscale) */
     float mesh_lod_bias;      /* render.mesh_lod_bias: log2 scale of the mesh LOD error threshold (> 0 coarser) */
+    uint32_t grading;         /* render.post.grading: KLY_GRADING_* (views with a KlyRenderGrade) */
 } KlyRenderSettings;
+
+enum { KLY_GRADING_OFF, KLY_GRADING_BASIC /* no LUT */, KLY_GRADING_FULL };
 
 enum { KLY_AO_OFF, KLY_AO_SSAO, KLY_AO_GTAO };
 /* render.aa.upscaler options, all the engine's own code (vendor SDKs such
@@ -746,6 +749,13 @@ uint32_t kly_renderer_texture_acquire(KlyRenderer *r, uint64_t guid, const KlyRe
 void kly_renderer_texture_release(KlyRenderer *r, uint64_t guid);
 /* Bindless index of a resident texture (no reference taken), or NONE. */
 uint32_t kly_renderer_texture_find(const KlyRenderer *r, uint64_t guid);
+/* A colour grading LUT (KlyRenderGrade.lut) from a 2D strip: `size` slices
+ * of size x size side by side (blue picks the slice, red runs along x, green
+ * down y), RGBA8 display values, size*size*size*4 bytes. Uploaded at once
+ * (blocking); the bindless index is valid until kly_renderer_lut_destroy or
+ * the renderer goes. KLY_BINDLESS_NONE for a size outside 2..64. */
+uint32_t kly_renderer_lut_create(KlyRenderer *r, const uint8_t *rgba, uint32_t size);
+void kly_renderer_lut_destroy(KlyRenderer *r, uint32_t lut);
 uint32_t kly_renderer_texture_count(const KlyRenderer *r);
 /* Decodes BC1/BC3/BC4/BC5 (UNORM or sRGB) to RGBA8 (width*height*4 bytes).
  * False for other formats. */
@@ -1057,6 +1067,108 @@ typedef struct KlyRenderLight {
 
 #define KLY_RENDER_MAX_LIGHTS 256u
 
+/* ---- Sky, environment lighting and colour grading ----------------------------------
+ * A stylized procedural atmosphere: a zenith-to-horizon gradient with
+ * Rayleigh- and Mie-flavoured colours, a sun disc with a soft glow, horizon
+ * haze and a painterly cloud layer (two octaves of value-noise fbm with soft
+ * edges, drifting with presentation time). The sun's position comes from a
+ * time of day or a direction; its elevation drives every colour (midday,
+ * golden hour, dusk, night).
+ *
+ * kly_sky_model derives everything a view lights with from one KlySkyDesc,
+ * on the CPU, once when the settings change: the sun's radiance (sunlight
+ * through the air mass of its elevation), the gradient's colours, the
+ * clouds' lit and shaded colours, and the diffuse ambient as second-order
+ * spherical harmonics projected from the same sky function (clouds by their
+ * average cover), so the ambient matches the sky that is drawn. The sky pass,
+ * the specular reflections of mesh materials and terrain, and the volumetric
+ * fog's ambient (the horizon colour unless KlyRenderFog.color says
+ * otherwise) all read the model through the view constants. Plain float
+ * math in a fixed order: the same desc gives the same model on a platform.
+ * Presentation only. */
+
+typedef struct KlySkyDesc {
+    /* The sun: time_of_day (hours, 0..24, 12 = noon) moves it along a day
+     * arc rising in the east (+X turned by sun_azimuth degrees about +Y),
+     * culminating at sun_elevation degrees above the horizon towards +Z
+     * (turned likewise) and setting in the west; a negative time_of_day
+     * uses sun_direction (towards the sun) instead. */
+    float time_of_day;
+    float sun_azimuth;
+    float sun_elevation;
+    KlyVec3 sun_direction;
+    float turbidity;          /* haze: 1 clear .. 10 milky; whiter horizon, wider sun glow */
+    KlyVec3 zenith_tint;      /* multipliers on the derived colours */
+    KlyVec3 horizon_tint;
+    KlyVec3 ground_albedo;    /* the ground below the horizon (it bounces sun and sky) */
+    KlyVec3 sun_tint;
+    float sun_intensity;      /* multiplier on the sun's radiance */
+    float ambient;            /* multiplier on the diffuse ambient */
+    float cloud_coverage;     /* 0 clear .. 1 overcast */
+    float cloud_scale;        /* size of the cloud shapes (1 = default, larger = bigger clouds) */
+    float cloud_speed;        /* drift in m/s at cloud height (presentation time) */
+    float cloud_direction;    /* drift heading, degrees about +Y from +X */
+} KlySkyDesc;
+
+/* What a view lights with (kly_sky_model); KlyRenderView.sky. */
+typedef struct KlySkyModel {
+    KlyVec3 sun_direction;    /* towards the sun, unit */
+    KlyVec3 sun_radiance;     /* the sun as a light (shading units, see lighting.slang) */
+    KlyVec3 sun_disc;         /* radiance of the drawn disc */
+    float sun_cos;            /* cosine of the disc's angular radius */
+    KlyVec3 zenith, horizon;  /* gradient radiance */
+    KlyVec3 ground;           /* radiance of the ground below the horizon */
+    KlyVec3 glow;             /* Mie glow around the sun (peak radiance) */
+    float glow_g;             /* its Henyey-Greenstein-like sharpness, 0..1 */
+    float haze;               /* exponent of the horizon blend (lower = more haze up the sky) */
+    KlyVec3 cloud_lit, cloud_shade; /* cloud colours on the sun side and in their shadow */
+    float cloud_coverage, cloud_scale, cloud_speed, cloud_direction;
+    float cloud_mean;         /* average cover over the sky (what the ambient sees) */
+    /* Diffuse ambient: a white Lambertian surface facing n reflects
+     * sum_i sh[i] * basis_i(n) (cosine-convolved, ambient strength folded
+     * in; basis 1, y, z, x, xy, yz, 3z^2 - 1, xz, x^2 - y^2). */
+    KlyVec3 sh[9];
+    KlyVec3 fog;              /* fog's ambient in-scattering: the average horizon */
+} KlySkyModel;
+
+/* Painterly defaults: mid-afternoon (15.5 h), noon sun at 58 degrees, light
+ * haze, a few soft clouds. */
+void kly_sky_desc_default(KlySkyDesc *out);
+/* The sun direction a desc places (towards the sun, unit). */
+KlyVec3 kly_sky_sun_direction(const KlySkyDesc *d);
+void kly_sky_model(const KlySkyDesc *d, KlySkyModel *out);
+/* Radiance of the sky towards a direction as the CPU sees it: what the sky
+ * pass draws with the clouds replaced by their average cover and without
+ * the sun disc (what the ambient is projected from). */
+KlyVec3 kly_sky_radiance(const KlySkyModel *m, KlyVec3 dir);
+/* The ambient a white Lambertian surface facing n reflects (sh). */
+KlyVec3 kly_sky_ambient(const KlySkyModel *m, KlyVec3 n);
+
+/* Colour grading of a view (KlyRenderView.grade), applied in the tonemap
+ * pass: white balance (temperature, tint), saturation and contrast (about
+ * mid grey, in log space) on the exposed scene colour before the filmic
+ * curve; lift, gamma and gain on the display values after it; then an
+ * optional 3D LUT (render.post.grading = full). */
+typedef struct KlyRenderGrade {
+    KlyVec3 lift;             /* added to the shadows (0 = none) */
+    KlyVec3 gamma;            /* midtones: display value ^ (1 / gamma) (1 = none) */
+    KlyVec3 gain;             /* multiplier (1 = none) */
+    float saturation;         /* 1 = unchanged, 0 = grey */
+    float contrast;           /* 1 = unchanged */
+    float temperature;        /* -1 cool .. 1 warm (0 = neutral) */
+    float tint;               /* -1 green .. 1 magenta (0 = neutral) */
+    /* A LUT from kly_renderer_lut_create, KLY_BINDLESS_NONE = none: display
+     * values in, display values out, blended by lut_strength. */
+    uint32_t lut;
+    uint32_t lut_size;        /* cells per side */
+    float lut_strength;       /* 0..1 */
+} KlyRenderGrade;
+
+/* No change (the LUT off). */
+void kly_render_grade_identity(KlyRenderGrade *out);
+/* The painterly default: slightly warm, soft contrast, gentle saturation. */
+void kly_render_grade_default(KlyRenderGrade *out);
+
 /* The FULL path's lit image (what KlyRenderView.draw_hook draws into). */
 #define KLY_RENDER_HDR_FORMAT KLY_FORMAT_RGBA16_FLOAT
 
@@ -1146,7 +1258,57 @@ typedef struct KlyRenderFog {
     float anisotropy;     /* Henyey-Greenstein g, -0.9..0.9 (0.6: forward scattering) */
     KlyVec3 albedo;       /* scattering colour; 0 = (0.9, 0.9, 0.9) */
     float distance;       /* froxel range in metres; 0 = 120 */
+    /* Ambient light the fog scatters (before albedo); 0 = the sky's
+     * horizon (KlySkyModel.fog), without a sky the hemisphere ambient. */
+    KlyVec3 color;
 } KlyRenderFog;
+
+/* The lighting environment of a world as authored: the `environment` node
+ * of its .kworld (kly_environment_read / _write), which KlyEnvironment
+ * components may override (runtime.h):
+ *
+ *   environment {
+ *       exposure 1.0
+ *       fog density=0.004 height_falloff=0.05 base_height=0 anisotropy=0.6 distance=150 {
+ *           albedo 0.9 0.9 1.0
+ *           color 0.8 0.85 0.9           // ambient it scatters; absent = the sky's horizon
+ *       }
+ *       sky time_of_day=15.5 sun_azimuth=0 sun_elevation=58 turbidity=2.5 sun_intensity=1 ambient=1 {
+ *           sun_direction 0.35 1 0.55    // used with time_of_day=-1
+ *           sun_tint 1 1 1
+ *           zenith 1 1 1                 // tints
+ *           horizon 1 1 1
+ *           ground 0.15 0.14 0.11        // albedo
+ *           clouds coverage=0.35 scale=1 speed=4 direction=30
+ *       }
+ *       grade preset="painterly" saturation=1.06 contrast=0.9 temperature=0.12 tint=0.02 lut=0x... lut_strength=1 {
+ *           lift 0.012 0.01 0.016
+ *           gamma 1 1 1
+ *           gain 1 0.99 0.97
+ *       }
+ *   }
+ *
+ * Everything is optional: a missing value keeps the default (the sky of
+ * kly_sky_desc_default, the painterly grade; preset="neutral" starts the
+ * grade from no change instead, `grade off=#true` turns it off). The LUT
+ * is an image asset (a 2D strip, see kly_renderer_lut_create). */
+typedef struct KlyEnvironmentDesc {
+    KlyRenderFog fog;
+    float exposure;        /* 0 = 1 */
+    KlySkyDesc sky;
+    bool grading;          /* false: no grade */
+    KlyRenderGrade grade;  /* lut stays KLY_BINDLESS_NONE: grade_lut names it */
+    uint64_t grade_lut;    /* image asset GUID, 0 = none */
+} KlyEnvironmentDesc;
+
+struct KlyKdlDoc;
+struct KlyKdlNode;
+void kly_environment_default(KlyEnvironmentDesc *out);
+/* Fills out from an `environment` node (NULL: the defaults). */
+void kly_environment_read(const struct KlyKdlNode *env, KlyEnvironmentDesc *out);
+/* Appends an `environment` node with every value to parent (NULL = the
+ * document's root); reading it back gives the same desc. */
+struct KlyKdlNode *kly_environment_write(const KlyEnvironmentDesc *e, struct KlyKdlDoc *doc, struct KlyKdlNode *parent);
 
 /* Depth of field of a view (render.post.depth_of_field). Distance 0 = none. */
 typedef struct KlyRenderFocus {
@@ -1228,6 +1390,15 @@ typedef struct KlyRenderView {
      * passes declare reads of them so the graph orders and transitions them. */
     const KlyRgTexture *material_textures;
     uint32_t material_texture_count;
+    /* The procedural sky (kly_sky_model): drawn behind everything (unless
+     * KLY_VIEW_NO_SKY), the specular environment of every lit surface and
+     * the source of the diffuse ambient (sh) and fog colour. The view's
+     * sun_direction and sun_color still light it (set them from the model).
+     * NULL = the plain sky: a gradient from clear_color, hemisphere ambient
+     * from ambient and ground_ambient. */
+    const KlySkyModel *sky;
+    /* Colour grading (render.post.grading); NULL = none. */
+    const KlyRenderGrade *grade;
 } KlyRenderView;
 
 typedef struct KlyViewOutputs {

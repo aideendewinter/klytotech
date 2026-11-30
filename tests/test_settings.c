@@ -31,7 +31,7 @@ KLY_TEST(settings_engine_table_is_complete) {
         "render.shadows.quality", "render.shadows.cascades", "render.shadows.distance", "render.ao",
         "render.volumetric_fog", "render.post.bloom", "render.post.motion_blur", "render.post.auto_exposure",
         "render.post.depth_of_field",
-        "render.post.chromatic_aberration", "render.post.film_grain", "render.portal.quality",
+        "render.post.chromatic_aberration", "render.post.film_grain", "render.post.grading", "render.portal.quality",
         "render.portal.recursion_depth", "render.portal.views_per_frame", "render.portal.resolution_scale",
         "render.shift.quality",
     };

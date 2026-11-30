@@ -312,7 +312,9 @@ KLY_TEST(story_jac_first_session_end_to_end) {
                 KLY_EXPECT(kly_runtime_render_offscreen(rt, W, H, px));
                 /* the portal fills the middle: the Meadow (grass, sky), not the hall's beige */
                 const uint8_t *c = &px[((H / 2) * W + W / 2) * 4];
-                KLY_EXPECT(!(c[0] > c[1] && c[1] > c[2] && c[0] > 120));
+                bool beige = c[0] > c[1] && c[1] > c[2] && c[0] > 120 && c[0] > c[2] + 40; /* (a cloud is near white) */
+                if (beige) fprintf(stderr, "    through the portal: %u %u %u\n", c[0], c[1], c[2]);
+                KLY_EXPECT(!beige);
                 rendered_portal = true;
             }
             KlyShiftBlend blend;

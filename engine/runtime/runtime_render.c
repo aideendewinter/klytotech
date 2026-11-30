@@ -69,6 +69,12 @@ struct RtRender {
     KlyTexture convert;
     uint32_t convert_w, convert_h;
     bool wait_next;          /* rt_render_wait_resident: the next frame waits for its own uploads */
+    KlyAssetDb *assets;      /* grading LUTs are image assets */
+    KlyMap luts;             /* image GUID -> (cells per side << 32 | bindless LUT) + 1 */
+    KlyVec(void *) frame_allocs; /* what the frame's views point at, freed at the next */
+    KlyEnvironmentDesc default_env; /* for a world without a collected environment */
+    KlySkyModel default_sky;
+    bool have_default_env;
 };
 
 /* ---- lifecycle ---- */
@@ -108,29 +114,133 @@ static uint32_t scene_zones(RtRender *r, const RtFrame *f, KlyWorld *world, KlyI
     return r->scene_zones.len;
 }
 
-/* Sun, sky and ambient of every view (HDR radiance, see shaders/lighting.slang). */
+/* What every view of the frame shares. */
 static void lighting(KlyRenderView *v, const RtFrame *f) {
     v->clear_color = f->clear_color;
-    v->sun_direction = kly_v3_norm(kly_v3(0.35f, 1.0f, 0.55f));
-    v->sun_color = kly_v3(1.9f, 1.8f, 1.65f);
-    v->ambient = kly_v3(0.55f, 0.58f, 0.65f);
-    v->ground_ambient = kly_v3(0.3f, 0.26f, 0.22f);
     v->cull_flags = KLY_CULL_FRUSTUM | KLY_CULL_CONE;
     v->path = KLY_RENDER_PATH_FULL;
-    v->flags = KLY_VIEW_NO_SKY; /* the game's clear colour is its sky */
+    v->flags = 0;
     v->time_s = f->time_s;
 }
 
-/* Fog, exposure and the settings' view flags (auto exposure) of a view
- * into world `w`. */
-static void environment(const RtRender *r, KlyRenderView *v, const RtFrame *f, const KlyWorld *w) {
-    v->fog = (KlyRenderFog){ 0 };
-    v->exposure = 0;
-    for (uint32_t i = 0; i < f->environment_count; ++i) {
-        if (f->environments[i].world != w) continue;
-        v->fog = f->environments[i].fog;
-        v->exposure = f->environments[i].exposure;
+/* Memory a view keeps until the frame is built (lights, its grade). */
+static void *frame_alloc(RtRender *r, size_t size) {
+    void *p = kly_alloc(size);
+    memset(p, 0, size);
+    kly_vec_push(&r->frame_allocs, p);
+    return p;
+}
+
+static void frame_allocs_free(RtRender *r) {
+    kly_vec_foreach(void *, p, &r->frame_allocs) kly_free(*p);
+    kly_vec_clear(&r->frame_allocs);
+}
+
+/* The grading LUT of an image asset (a 2D strip of RGBA8 display values),
+ * loaded once; NONE (logged once) when it can't be. */
+static uint32_t grade_lut(RtRender *r, uint64_t guid, uint32_t *size) {
+    *size = 0;
+    if (!guid || !r->assets) return KLY_BINDLESS_NONE;
+    uint64_t at = kly_map_get_or(&r->luts, guid, 0);
+    if (!at) {
+        uint32_t lut = KLY_BINDLESS_NONE, n = 0;
+        KlyMappedFile mf;
+        KlyImageView iv;
+        KlyAssetRef ref = kly_assets_by_guid(r->assets, guid);
+        if (ref && kly_assets_map(r->assets, ref, &mf)) {
+            if (kly_cooked_image_view(mf.data, mf.size, &iv) && iv.info->mip_count &&
+                (iv.info->format == KLY_PIXEL_RGBA8_UNORM || iv.info->format == KLY_PIXEL_RGBA8_SRGB)) {
+                n = iv.info->height;
+                if (n >= 2 && iv.info->width == n * n && iv.mips[0].size >= (uint64_t)n * n * n * 4)
+                    lut = kly_renderer_lut_create(r->renderer, iv.pixels + iv.mips[0].offset, n);
+            }
+            kly_cooked_unmap(&mf);
+        }
+        if (lut == KLY_BINDLESS_NONE) kly_log_warn("runtime: grading LUT %016llx is not an RGBA8 strip of n*n x n", (unsigned long long)guid);
+        at = ((uint64_t)n << 32 | lut) + 1;
+        kly_map_set(&r->luts, guid, at);
     }
+    *size = (uint32_t)((at - 1) >> 32);
+    return (uint32_t)(at - 1);
+}
+
+static int light_near_cmp(const void *a, const void *b) {
+    const float *x = a, *y = b; /* distance, then the light's index in the frame (GUID order) */
+    if (x[0] != y[0]) return x[0] < y[0] ? -1 : 1;
+    return x[1] < y[1] ? -1 : x[1] > y[1];
+}
+
+static int light_index_cmp(const void *a, const void *b) {
+    const float *x = a, *y = b;
+    return x[1] < y[1] ? -1 : x[1] > y[1];
+}
+
+/* The KlyLights of world `w` a camera at `cam` (absolute) sees: those whose
+ * range reaches within RT_LIGHT_DISTANCE, the nearest RT_MAX_LIGHTS,
+ * drawn in GUID order (deterministic whatever the camera does). */
+#define RT_LIGHT_DISTANCE 250.0
+#define RT_MAX_LIGHTS 64u /* KLY_RUNTIME_MAX_LIGHTS */
+static void view_lights(RtRender *r, KlyRenderView *v, const RtFrame *f, const KlyWorld *w, KlyDVec3 cam) {
+    v->lights = NULL;
+    v->light_count = 0;
+    float (*pick)[2] = NULL;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < f->light_count; ++i) {
+        const RtLight *l = &f->lights[i];
+        if (l->world != w) continue;
+        double dx = l->pos.x - cam.x, dy = l->pos.y - cam.y, dz = l->pos.z - cam.z;
+        double d = sqrt(dx * dx + dy * dy + dz * dz);
+        if (d - l->light.range > RT_LIGHT_DISTANCE) continue;
+        if (!pick) pick = frame_alloc(r, sizeof(float[2]) * f->light_count);
+        pick[n][0] = (float)d;
+        pick[n][1] = (float)i;
+        n++;
+    }
+    if (!n) return;
+    if (n > RT_MAX_LIGHTS) {
+        qsort(pick, n, sizeof pick[0], light_near_cmp);
+        n = RT_MAX_LIGHTS;
+        qsort(pick, n, sizeof pick[0], light_index_cmp);
+    }
+    KlyRenderLight *out = frame_alloc(r, sizeof(KlyRenderLight) * n);
+    for (uint32_t k = 0; k < n; ++k) {
+        const RtLight *l = &f->lights[(uint32_t)pick[k][1]];
+        out[k] = l->light;
+        out[k].position = kly_v3((float)(l->pos.x - cam.x), (float)(l->pos.y - cam.y), (float)(l->pos.z - cam.z));
+    }
+    v->lights = out;
+    v->light_count = n;
+}
+
+/* Sky, sun, ambient, fog, exposure, grade, lights and the settings' view
+ * flags (auto exposure) of a view into world `w` from a camera at `cam`
+ * (absolute): the world's environment (runtime_frame.c). */
+static void environment(RtRender *r, KlyRenderView *v, const RtFrame *f, const KlyWorld *w, KlyDVec3 cam) {
+    const RtEnvironment *env = NULL;
+    for (uint32_t i = 0; i < f->environment_count; ++i)
+        if (f->environments[i].world == w) env = &f->environments[i];
+    if (!env && !r->have_default_env) { /* a world nothing collected (none should be): the defaults */
+        kly_environment_default(&r->default_env);
+        kly_sky_model(&r->default_env.sky, &r->default_sky);
+        r->have_default_env = true;
+    }
+    const KlyEnvironmentDesc *d = env ? &env->desc : &r->default_env;
+    const KlySkyModel *sky = env ? &env->sky : &r->default_sky;
+    v->sky = sky;
+    v->sun_direction = sky->sun_direction;
+    v->sun_color = sky->sun_radiance;
+    v->ambient = kly_sky_ambient(sky, kly_v3(0, 1, 0));
+    v->ground_ambient = kly_sky_ambient(sky, kly_v3(0, -1, 0));
+    v->fog = d->fog;
+    v->exposure = d->exposure;
+    v->grade = NULL;
+    if (d->grading) {
+        KlyRenderGrade *g = frame_alloc(r, sizeof *g);
+        *g = d->grade;
+        g->lut = grade_lut(r, d->grade_lut, &g->lut_size);
+        v->grade = g;
+    }
+    view_lights(r, v, f, w, cam);
     v->flags |= kly_render_view_flags(r->renderer);
 }
 
@@ -141,10 +251,10 @@ static bool portal_scene(void *user, const KlyPortalSceneRequest *req, KlyRender
     if (!r->frame) return false;
     const RtFrame *f = r->frame;
     lighting(view, f);
-    environment(r, view, f, req->world);
     view->camera_position = kly_dv3(req->camera_cell.x * f->cell_size.x + req->camera_local.x,
                                     req->camera_cell.y * f->cell_size.y + req->camera_local.y,
                                     req->camera_cell.z * f->cell_size.z + req->camera_local.z);
+    environment(r, view, f, req->world, view->camera_position);
     if (req->reduced) {
         view->flags |= KLY_VIEW_REDUCED;
         /* the same sun over the same world: sample the main view's cascades */
@@ -338,6 +448,7 @@ RtRender *rt_render_create(KlyAssetDb *assets, KlyWindow *window) {
     }
     RtRender *r = KLY_NEW(RtRender);
     r->rhi = rhi;
+    r->assets = assets;
     r->renderer = kly_renderer_create(rhi, &(KlyRendererDesc){ .texture_streaming = true });
     r->renderer_format = KLY_FORMAT_RGBA8_UNORM;
     r->graph = kly_rg_create(rhi);
@@ -367,6 +478,9 @@ void rt_render_destroy(RtRender *r) {
     kly_rg_destroy(r->graph);
     kly_portal_renderer_destroy(r->portals);
     if (r->renderer) kly_view_history_destroy(r->renderer, r->history);
+    frame_allocs_free(r);
+    kly_vec_free(&r->frame_allocs);
+    kly_map_free(&r->luts); /* the renderer destroys the textures */
     kly_vec_foreach(RtTerrainMat, m, &r->terrain_mats) terrain_mat_free(r, m);
     kly_vec_free(&r->terrain_mats);
     kly_terrain_renderer_destroy(r->terrain);
@@ -537,6 +651,7 @@ static void camera_motion(RtRender *r, const RtFrame *f, KlyRenderView *view) {
 static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
     if (!f->width || !f->height || (!target.id && !ensure_readback(r, (uint64_t)f->width * f->height * 4))) return false;
     r->frame = f;
+    frame_allocs_free(r); /* the last frame's graph is built and submitted */
     if (f->settings) {
         KlyRenderSettings rs;
         kly_render_settings_from(f->settings, &rs);
@@ -556,11 +671,11 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
     kly_render_internal_size(r->renderer, f->width, f->height, &iw, &ih);
     KlyRenderView view = { .view = f->view, .proj = f->proj, .width = iw, .height = ih };
     lighting(&view, f);
-    environment(r, &view, f, f->world);
+    camera_motion(r, f, &view);
+    environment(r, &view, f, f->world, view.camera_position);
     view.focus = f->focus;
     view.cull_flags |= KLY_CULL_HIZ; /* two-phase occlusion with the main view's history */
     view.history = r->history;
-    camera_motion(r, f, &view);
     float morph_t = f->shifting ? KLY_CLAMP(f->blend.t, 0.0f, 1.0f) : 0.0f;
     view.zone_count = scene_zones(r, f, f->world, f->camera_cell, f->camera_local, f->shifting ? 1.0f - morph_t : 0.0f, false);
     view.zones = r->scene_zones.data;
@@ -586,8 +701,8 @@ static bool build_frame(RtRender *r, const RtFrame *f, KlyTexture target) {
         from_view.cull_flags &= ~(uint32_t)KLY_CULL_HIZ;
         from_view.zone_count = scene_zones(r, f, f->blend.from, f->camera_cell, f->camera_local, morph_t, false);
         from_view.zones = r->scene_zones.data;
-        from_view.flags = KLY_VIEW_NO_SKY;
-        environment(r, &from_view, f, f->blend.from);
+        from_view.flags = 0;
+        environment(r, &from_view, f, f->blend.from, view.camera_position);
         KlyViewOutputs from = kly_render_add_view(r->graph, r->renderer, &from_view, "shift_from");
         KlyViewOutputs to = vo;
         to.color = color;

@@ -1,6 +1,7 @@
 /* Runtime: generated zones, empty cells (implicit zones) and settings. */
 #include "runtime_fixtures.h"
 #include "kly/anim.h"
+#include "kly/render.h"
 
 /* ---- generated zones ---- */
 
@@ -875,5 +876,82 @@ KLY_TEST(runtime_frame_cap_and_hlod_distance) {
     kly_runtime_frame_boundary(rt);
     double v = 0;
     KLY_EXPECT(kly_setting_applied(s, "render.hlod.distance", &v) && v == 2.0);
+    kly_runtime_destroy(rt);
+}
+
+/* The sky and grade: the world file's environment node with defaults for
+ * what it leaves out, a KlyEnvironment overriding the fields it sets (0
+ * keeps the world's), and a changed .kworld read again while the game
+ * runs (hot reload). */
+KLY_TEST(runtime_environment_sky_and_hot_reload) {
+    char root[512];
+    rf_line_project(rf_dir("environment-sky", root, sizeof root));
+    {
+        KlyProject *p = kly_project_load(root, NULL, NULL);
+        KLY_REQUIRE(p != NULL);
+        KlyWorld *w = kly_project_world(p, "Main");
+        KLY_REQUIRE(w != NULL);
+        KlyEnvironmentDesc e;
+        kly_environment_default(&e);
+        e.sky.time_of_day = 9.5f;
+        e.sky.cloud_coverage = 0.6f;
+        e.grade.saturation = 0.8f;
+        kly_environment_write(&e, kly_world_extras(w), NULL);
+        KLY_REQUIRE(kly_project_save(p, root));
+        kly_project_destroy(p);
+    }
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = KLY_RUNTIME_NO_THREADS,
+                                                           .settings_path = "", .hot_reload = true });
+    KLY_REQUIRE(rt != NULL);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyEntity player = kly_runtime_new_game(rt);
+    KLY_REQUIRE(player);
+    kly_runtime_tick(rt);
+    KlyEnvironmentDesc d, dflt;
+    kly_environment_default(&dflt);
+    KLY_REQUIRE(kly_runtime_environment_desc(rt, 0, &d));
+    KLY_EXPECT_NEAR(d.sky.time_of_day, 9.5, 1e-6);
+    KLY_EXPECT_NEAR(d.sky.cloud_coverage, 0.6, 1e-6);
+    KLY_EXPECT_NEAR(d.sky.turbidity, dflt.sky.turbidity, 0);
+    KLY_EXPECT_NEAR(d.grade.saturation, 0.8, 1e-6);
+    KLY_EXPECT(d.grading);
+    /* a component overrides what it sets */
+    KlyEnvironment ev = { .time_of_day = 18.5f, .cloud_coverage = -1.0f, .grade_temperature = -0.4f, .exposure = 1.2f };
+    kly_set_id(ecs, player, KLY_ID(KlyEnvironment), &ev);
+    KLY_REQUIRE(kly_runtime_environment_desc(rt, 0, &d));
+    KLY_EXPECT_NEAR(d.sky.time_of_day, 18.5, 1e-6);
+    KLY_EXPECT_NEAR(d.sky.cloud_coverage, 0.0, 0); /* below 0: clear */
+    KLY_EXPECT_NEAR(d.grade.temperature, -0.4, 1e-6);
+    KLY_EXPECT_NEAR(d.grade.saturation, 0.8, 1e-6); /* kept */
+    KLY_EXPECT_NEAR(d.exposure, 1.2, 1e-6);
+    kly_get_mut(ecs, player, KlyEnvironment)->sun_direction = kly_v3(0, 1, 0);
+    KLY_REQUIRE(kly_runtime_environment_desc(rt, 0, &d));
+    KLY_EXPECT(d.sky.time_of_day < 0);
+    kly_remove(ecs, player, KlyEnvironment);
+    /* hot reload: the first poll notes the file, an edit is read at the next */
+    for (int i = 0; i < 31; ++i) kly_runtime_frame_boundary(rt);
+    KlyStrBuf path = { 0 };
+    kly_project_world_path(kly_runtime_world(rt, "Main"), root, &path);
+    size_t size;
+    char *text = kly_fs_read(kly_sb_cstr(&path), &size);
+    KLY_REQUIRE(text != NULL);
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    KLY_REQUIRE(kly_kdl_parse(&doc, (KlyStr){ text, size }));
+    kly_free(text);
+    for (KlyKdlNode *c = doc.root.first_child; c; c = c->next)
+        if (strcmp(c->name, "environment") == 0) c->name = "environment_before";
+    KlyEnvironmentDesc e;
+    kly_environment_default(&e);
+    e.sky.time_of_day = 13.0f;
+    kly_environment_write(&e, &doc, NULL);
+    KLY_REQUIRE(kly_kdl_write_file(&doc, kly_sb_cstr(&path)));
+    kly_kdl_free(&doc);
+    KLY_REQUIRE(kly_runtime_environment_desc(rt, 0, &d));
+    KLY_EXPECT_NEAR(d.sky.time_of_day, 9.5, 1e-6); /* not polled yet */
+    for (int i = 0; i < 31; ++i) kly_runtime_frame_boundary(rt);
+    KLY_REQUIRE(kly_runtime_environment_desc(rt, 0, &d));
+    KLY_EXPECT_NEAR(d.sky.time_of_day, 13.0, 1e-6);
+    kly_sb_free(&path);
     kly_runtime_destroy(rt);
 }

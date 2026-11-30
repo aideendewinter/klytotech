@@ -10,6 +10,15 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   and reprojects portal and world-shift composites with the main view's
   depth and motion; in the test scenes it resolves about as much detail as
   the spatial path, not more.
+- The procedural sky has no light probes: interiors take the sky's ambient
+  through their walls (only screen-space AO and the lamps tell a room from
+  the outside), and reflections show the sky indoors too. Clouds cast no
+  shadows on the ground, and the night sky has no stars or moon.
+- Auto exposure meters the sky with the scene (the 40th to 95th
+  percentile of the whole image), so a bright sky darkens the ground; the
+  example's worlds compensate with their environment's exposure.
+- The editor previews a world's grade without its LUT (the game's LUT
+  images are loaded by the runtime only).
 
 **Character creator** (`engine/character/`, `engine/charui/`, `runtime_char.c`, `ed_char.c`)
 - Skeletal slider re-bakes with long hair meet the 8 ms goal only with

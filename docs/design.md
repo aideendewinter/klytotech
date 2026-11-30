@@ -554,9 +554,11 @@ Dynamic and skinned meshes use the same indirect path, without merging.
 | Anti-aliasing | AA mode (off, FXAA, TAA), sharpening, upscaler (spatial FSR 1 style, temporal FSR 2 style, or a game's plugin) |
 | Detail | Texture quality, anisotropic filtering, mesh LOD bias, HLOD distance, view distance, foliage density |
 | Lighting | Shadow quality, cascade count, shadow distance, ambient occlusion, volumetric fog |
-| Post-process | Bloom, motion blur, depth of field, chromatic aberration, film grain |
+| Post-process | Bloom, motion blur, depth of field, chromatic aberration, film grain, colour grading (off, basic without the LUT, full) |
 | Portals | `render.portal.quality` (full or reduced), recursion depth, views per frame, view resolution scale |
 | World shifts | Effect quality (full or simplified composite) |
+
+**Sky, environment and grading.** The look is stylized and painterly: soft, warm and clean. Every world has a lighting environment, the `environment` node of its `.kworld` (fog, exposure, `sky`, `grade`; a `KlyEnvironment` component in the world overrides it), read again when the file changes while a game runs with hot reload. The sky is procedural (no HDRI): a zenith-to-horizon gradient with Rayleigh- and Mie-flavoured colours, a sun disc with a soft glow, horizon haze and a painterly cloud layer (two octaves of value-noise fbm with soft edges, drifting with presentation time). The sun is placed by a time of day (sunrise in the east, a noon elevation, sunset in the west) or a direction, and its elevation drives every colour: sunlight through the air mass of its elevation, a deeper blue and warm horizon at golden hour, a purple band at dusk, a dark night. Lighting comes from the same model (`kly_sky_model`, computed on the CPU only when the settings change): the sun's colour and intensity, the diffuse ambient as second-order spherical harmonics projected from the sky (clouds by their average cover), the specular environment of mesh materials, terrain and foliage (the sky along the reflection, its clouds fading with roughness), and the fog's ambient colour (the horizon unless the fog names one). Game and portal views draw the sky; the editor lights its viewport with the world's environment and shows its sky on request (otherwise the theme's background). Colour grading runs in the tonemap pass: white balance, saturation and contrast before the filmic curve, lift, gamma and gain after it, then an optional 3D LUT (an image asset, a 2D strip of slices); the default grade is slightly warm with soft contrast and gentle saturation. Point and spot lights are `KlyLight` components; each view draws its world's lights whose range reaches near the camera, the nearest 64, in GUID order. All of it is presentation: none of it is simulation state or changes a digest.
 
 **Portal quality.** *Full* renders the destination with its complete post-process stack. *Reduced* renders at half resolution, skips ambient occlusion, volumetrics, motion blur and depth of field, and reuses the main view's shadow cascades. A per-portal override forces full quality where it matters, such as a story moment.
 
@@ -1100,7 +1102,7 @@ MyGame/
 | File | Format | Contents |
 | --- | --- | --- |
 | `.kproj` | Text (KDL key/value tree) | Name, version, worlds, pairs, modules, platform settings |
-| `.kworld` | Text | World key and display name, cell size, overlap default, world seed, generator regions, environment, zone entries (ID, display name, cells, aliases), edge overrides, links within the world |
+| `.kworld` | Text | World key and display name, cell size, overlap default, world seed, generator regions, environment (fog, exposure, sky, grade), zone entries (ID, display name, cells, aliases), edge overrides, links within the world |
 | `.kzone` | Text, with optional binary sidecar | Entities and components through the type registry, sorted by stable GUID for clean diffs; tile grid (tile index, rotation, pinned flag); generator seed and version for generated zones |
 | `.ktiles` | Text | Tiles, sockets, compatibility table, layers, constraints, corner rules, weights |
 | `.kterr` | Binary | Height (16-bit), splat weights, holes for one zone column |

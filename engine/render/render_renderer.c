@@ -620,6 +620,8 @@ void kly_renderer_destroy(KlyRenderer *r) {
     render_stream_destroy(r);
     kly_vec_free(&r->pending_zones);
     for (uint32_t i = 0; i < KLY_MAX_FRAMES_IN_FLIGHT; i++) kly_rhi_buffer_destroy(rhi, r->placement_bufs[i]);
+    kly_vec_foreach(KlyTexture, t, &r->luts) kly_rhi_texture_destroy(rhi, *t);
+    kly_vec_free(&r->luts);
     kly_vec_free(&r->textures);
     kly_vec_free(&r->free_textures);
     kly_map_free(&r->texture_index);
@@ -635,7 +637,7 @@ void kly_render_settings_default(KlyRenderSettings *s) {
         .shadow_quality = 3, .shadow_cascades = 3, .shadow_distance = 150.0f, .aa = KLY_AA_TAA,
         .sharpening = 0.3f, .bloom = true, .brightness = 1.0f, .anisotropy = 8, .texture_quality = 2,
         .ambient_occlusion = KLY_AO_GTAO, .volumetric_fog = 2, .depth_of_field = true, .view_distance = 2000.0f,
-        .auto_exposure = true, .render_scale = 1.0f,
+        .auto_exposure = true, .render_scale = 1.0f, .grading = KLY_GRADING_FULL,
     };
 }
 
@@ -667,6 +669,7 @@ void kly_render_settings_from(const KlySettings *s, KlyRenderSettings *o) {
     o->render_scale = (float)KLY_CLAMP(applied(s, "display.render_scale", o->render_scale), 0.25, 2.0);
     o->upscaler = (uint32_t)KLY_CLAMP(applied(s, "render.aa.upscaler", o->upscaler), 0.0, 3.0);
     o->mesh_lod_bias = (float)KLY_CLAMP(applied(s, "render.mesh_lod_bias", o->mesh_lod_bias), -4.0, 4.0);
+    o->grading = (uint32_t)KLY_CLAMP(applied(s, "render.post.grading", o->grading), 0.0, 2.0);
 }
 
 void kly_render_internal_size(const KlyRenderer *r, uint32_t ow, uint32_t oh, uint32_t *w, uint32_t *h) {

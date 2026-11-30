@@ -42,6 +42,8 @@ float4 fs_sky(FullscreenOut i) : SV_Target {
     float3 v = normalize(p.xyz / p.w);
     // inverse rotation of the (rigid) view matrix
     float3 dir = normalize(float3(dot(vm[0].xyz, v), dot(vm[1].xyz, v), dot(vm[2].xyz, v)));
+    Sky s = load_sky(pc.view);
+    if (s.model) return float4(sky_eval(s, dir, true, 1.0), 1.0);
     ViewData view = load_view(pc.view);
     float4 sky = asfloat(vb.Load4(VIEW_SKY));
     float4 ground = asfloat(vb.Load4(VIEW_GROUND));
@@ -189,6 +191,19 @@ float3 aces(float3 x) {
     return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
 }
 
+// A 2D strip LUT (kly_renderer_lut_create): `size` slices of size x size
+// side by side, blue picking the slice; trilinear from two bilinear taps.
+float3 lut_sample(uint lut, uint size, float3 e) {
+    float n = float(size);
+    float3 s = saturate(e) * (n - 1.0);
+    float b0 = floor(s.b), fb = s.b - b0, b1 = min(b0 + 1.0, n - 1.0);
+    float2 uv = float2((s.r + 0.5) / (n * n), (s.g + 0.5) / n);
+    Texture2D t = tex(lut);
+    float3 a = t.SampleLevel(smp(pc.sampler), float2(uv.x + b0 / n, uv.y), 0).rgb;
+    float3 b = t.SampleLevel(smp(pc.sampler), float2(uv.x + b1 / n, uv.y), 0).rgb;
+    return lerp(a, b, fb);
+}
+
 [shader("fragment")]
 float4 fs_tonemap(FullscreenOut i) : SV_Target {
     int2 px = int2(i.pos.xy);
@@ -215,7 +230,36 @@ float4 fs_tonemap(FullscreenOut i) : SV_Target {
     } else {
         c += bloom;
     }
-    c = aces(c * exposure);
+    c *= exposure;
+    // colour grading (KlyRenderGrade): white balance, saturation and
+    // contrast on the exposed scene colour, lift / gamma / gain and the LUT
+    // on display values
+    bool grade = false;
+    float4 lift = float4(0, 0, 0, 1), gam = float4(1, 1, 1, 1), gain = float4(1, 1, 1, 0);
+    if (pc.view != 0xffffffffu) {
+        RWByteAddressBuffer vb = buf(pc.view);
+        float4 wb = asfloat(vb.Load4(VIEW_GRADE_WB));
+        grade = wb.w > 0.5;
+        if (grade) {
+            lift = asfloat(vb.Load4(VIEW_GRADE_LIFT));
+            gam = asfloat(vb.Load4(VIEW_GRADE_GAMMA));
+            gain = asfloat(vb.Load4(VIEW_GRADE_GAIN));
+            c *= wb.rgb;
+            float y = luminance(c);
+            c = max(y + (c - y) * lift.w, 0.0);
+            c = 0.18 * pow(max(c, 1e-7) / 0.18, gam.w);
+        }
+    }
+    c = aces(c);
+    if (grade) {
+        c = saturate(c * gain.rgb + lift.rgb * (1.0 - c));
+        c = pow(c, gam.rgb);
+        uint4 lut = buf(pc.view).Load4(VIEW_GRADE_LUT);
+        if (lut.x != 0xffffffffu && gain.w > 0.0) {
+            float3 e = srgb_encode(c);
+            c = srgb_decode(lerp(e, lut_sample(lut.x, lut.y, e), gain.w));
+        }
+    }
     if ((pc.flags & TM_GRAIN) != 0) c += (dither_noise(uint2(px), pc.frame) - 0.5) * 0.04;
     if ((pc.flags & TM_SRGB) != 0) c = srgb_encode(c);
     return float4(saturate(c), 1.0);

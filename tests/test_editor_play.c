@@ -152,8 +152,8 @@ KLY_TEST(editor_play_runs_in_a_child_process) {
         edt_frames(&t, 3);
         KlyEditorRect r;
         KLY_EXPECT(kly_editor_ui_find(t.ed, "viewport.play", &r));
-        /* The runtime's sky colour shows inside the viewport. */
-        KLY_EXPECT(edt_count(&t, r.x, r.y, r.w, r.h, 0x7299ccff, 8) > 500);
+        /* The runtime's sky shows inside the viewport. */
+        KLY_EXPECT(edt_count_sky(&t, r.x, r.y, r.w, r.h) > 500);
         edt_shot(&t, "play_mode");
         /* with external memory (lavapipe has it) the frames came through
          * shared textures, not pixels in shared memory */
