@@ -193,6 +193,7 @@ pub fn build(b: *std.Build) void {
         run.setCwd(b.path("."));
         run.addArg(b.option([]const u8, "shots-dir", "Where `zig build screenshots` writes (default: docs/images)") orelse "docs/images");
         if (b.option([]const u8, "shot", "Only this screenshot (`zig build screenshots`)")) |only| run.addArgs(&.{ "--only", only });
+        if (b.option([]const u8, "shot-look", "Render one view instead: \"WORLD CELL_X EX EY EZ AX AY AZ\" (`zig build screenshots`)")) |v| run.addArgs(&.{ "--look", v });
         if (deps.slangc(b)) |sc| run.addPrefixedFileArg("--slangc=", sc);
         run.has_side_effects = true;
         shots_step.dependOn(&run.step);
