@@ -112,7 +112,7 @@ static void paint_fabric(const ClothCtx *cx, int gi, const ClothAt *at, float tx
         float ribw = 2.0f * KLY_PI / 0.006f;
         float ribs = cm_sin(at->around * ribw) * cm_smoothstep(0.0028f, 0.0014f, tx);
         h += 0.00012f * rib * ribs;
-        col = kly_v3_scale(col, 1.0f - 0.06f * rib * (0.5f - 0.5f * ribs));
+        col = kly_v3_scale(col, 1.0f - 0.14f * rib * (0.5f - 0.5f * ribs));
         /* heather: a slightly speckled yarn */
         col = kly_v3_scale(col, 1.0f + 0.05f * cm_noise3(kly_v3(at->around * 900.0f, at->along * 300.0f, 0.5f), seed ^ 0xc13u));
         rough = 0.92f;
@@ -196,34 +196,34 @@ static void paint_fabric(const ClothCtx *cx, int gi, const ClothAt *at, float tx
     }
     /* seams: a groove with a soft shadow, a stitched line beside it */
     if (at->seam >= 0 && at->seam < 0.012f) {
-        float g = line(at->seam, 0.0009f, tx);
+        float g = line(at->seam, 0.0016f, tx);
         h -= 0.00006f * g;
         ao -= 0.25f * g;
-        col = kly_v3_scale(col, 1.0f - 0.25f * g);
-        float st = line(fabsf(at->seam - 0.0045f), 0.0006f, tx);
+        col = kly_v3_scale(col, 1.0f - 0.4f * g);
+        float st = line(fabsf(at->seam - 0.005f), 0.0011f, tx);
         float dash = cm_smoothstep(-0.2f, 0.3f, cm_sin(at->along * 2.0f * KLY_PI / 0.0065f));
-        col = kly_v3_lerp(col, thread, 0.65f * st * dash);
+        col = kly_v3_lerp(col, thread, 0.85f * st * dash);
         h += 0.00003f * st * dash;
     }
     /* hems: folded over (a soft shadow under the fold), a stitched line */
     if (hem_w > 0 && at->hem >= 0 && at->hem < hem_w + 0.004f) {
-        float fold = line(at->hem - hem_w, 0.0012f, tx);
+        float fold = line(at->hem - hem_w, 0.002f, tx);
         h -= 0.0001f * fold;
-        col = kly_v3_scale(col, 1.0f - 0.15f * fold);
+        col = kly_v3_scale(col, 1.0f - 0.3f * fold);
         float edge = cm_smoothstep(0.004f, 0.0f, at->hem);
         ao -= 0.2f * edge;
-        float st = line(fabsf(at->hem - (hem_w - 0.004f)), 0.0006f, tx);
+        float st = line(fabsf(at->hem - (hem_w - 0.004f)), 0.0011f, tx);
         float dash = cm_smoothstep(-0.2f, 0.3f, cm_sin(at->around * 2.0f * KLY_PI / 0.0065f));
-        col = kly_v3_lerp(col, thread, 0.6f * st * dash);
+        col = kly_v3_lerp(col, thread, 0.85f * st * dash);
     }
     /* trousers' and shorts' waistband */
     if (at->waist >= 0 && at->waist < 0.04f) {
         float band = cm_smoothstep(0.036f, 0.032f, at->waist);
         col = kly_v3_scale(col, 1.0f - 0.06f * band);
-        float fold = line(at->waist - 0.034f, 0.0012f, tx);
+        float fold = line(at->waist - 0.034f, 0.002f, tx);
         h -= 0.0001f * fold;
         ao -= 0.15f * fold;
-        float st = line(fabsf(at->waist - 0.029f), 0.0006f, tx) + line(fabsf(at->waist - 0.005f), 0.0006f, tx);
+        float st = line(fabsf(at->waist - 0.029f), 0.0011f, tx) + line(fabsf(at->waist - 0.005f), 0.0011f, tx);
         float dash = cm_smoothstep(-0.2f, 0.3f, cm_sin(at->around * 2.0f * KLY_PI / 0.0065f));
         col = kly_v3_lerp(col, thread, 0.55f * cm_saturate(st) * dash);
     }
@@ -290,7 +290,7 @@ static bool cloth_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o)
      * nearest one (a hem's texels filter in its own colour, not the
      * background's) */
     int pick = -1;
-    float pf = -0.04f;
+    float pf = -0.12f; /* hem vertices sample their template corner, up to a face beyond the hem */
     for (int i = 0; i < cx->n; ++i) {
         float f = char_garment_field(bd, (KlyCharGarmentKind)cx->kind[i], part, p);
         if (f > 0) {
@@ -404,7 +404,8 @@ static float strands(KlyVec3 p, KlyVec3 n, KlyVec3 dir, uint32_t seed, float tx)
     float a = kly_v3_dot(p, across), l = kly_v3_dot(p, dir);
     float clump = cm_noise3(kly_v3(a * 160.0f, l * 18.0f, 0.5f), seed);
     float fine = cm_noise3(kly_v3(a * 520.0f, l * 45.0f, 1.5f), seed ^ 0x77u) * cm_smoothstep(0.003f, 0.0012f, tx);
-    return 0.74f + 0.3f * clump + 0.16f * fine;
+    float c2 = cm_clamp(clump * 1.8f, -1.0f, 1.0f); /* clumps with edges, painted */
+    return 0.66f + 0.38f * c2 + 0.22f * fine;
 }
 
 static bool hair_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o) {
@@ -449,7 +450,7 @@ static bool hair_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o) 
         float a = cm_atan2(p.x - ctr.x, p.z - ctr.z), ca = cm_cos(a);
         float front = bd->land[L_BROW].y + 0.024f, side = bd->land[L_EAR_L].y + 0.030f, back = bd->land[L_JAW_L].y - 0.004f;
         float hl = ca > 0 ? cm_lerp(side, front, ca * ca) : cm_lerp(side, back, sqrtf(-ca));
-        bool scalp = t->part == G_HEAD && p.y > hl - 0.02f;
+        bool scalp = t->part == G_HEAD && p.y > hl - 0.05f;
         bool beard = hc->facial != KLY_CHAR_FACIAL_NONE && (face || t->part == G_NECK);
         if (!scalp && !beard) return false;
     }

@@ -337,7 +337,7 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
         KlyVec3 tip = bd->land[L_NOSE_TIP], brow = bd->land[L_BROW];
         float tz = fmaxf(gauss(kly_v3_len2(kly_v3_sub(p, tip)), 0.02f), 0.7f * gauss(p.x * p.x, 0.022f) * cm_smoothstep(tip.y, brow.y + 0.01f, p.y) *
                                                                        cm_smoothstep(brow.y + 0.07f, brow.y + 0.02f, p.y));
-        if (p.z > bd->land[L_HEAD_CENTER].z) rough = cm_lerp(rough, 0.42f, tz);
+        if (p.z > bd->land[L_HEAD_CENTER].z) rough = cm_lerp(rough, 0.48f, tz);
         /* pores on the face, more on the nose and cheeks; band-limited by
          * the texel size */
         float pf = cm_smoothstep(0.0024f, 0.0012f, tx);
@@ -590,7 +590,7 @@ void skin_texture(const CharBase *b, const CharTexel *g, uint32_t size, const Kl
     /* the painterly shifts: in L*a*b* from the tone, so deep tones darken
      * into richer browns and light ones flush pink, neither greys */
     s.d_warm = kly_v3_sub(lab_lin(kly_v3(L - 2.5f + 0.8f * deep, lab.y + 7.5f - 2.0f * deep, lab.z + 2.5f)), s.base);
-    s.d_cool = kly_v3_sub(lab_lin(kly_v3(L - 2.0f - 1.0f * deep, lab.y + 2.0f, lab.z - 4.5f + 1.5f * deep)), s.base);
+    s.d_cool = kly_v3_sub(lab_lin(kly_v3(L - 2.0f - 1.0f * deep, lab.y + 3.0f, lab.z - 3.0f + 1.0f * deep)), s.base); /* towards violet, never green */
     s.d_light = kly_v3_sub(lab_lin(kly_v3(L + 3.0f + 1.0f * deep, lab.y - 0.5f, lab.z + 0.8f)), s.base);
     s.d_dark = kly_v3_sub(lab_lin(kly_v3(L - 3.5f - 1.0f * deep, lab.y + 1.8f + 1.0f * deep, lab.z + 2.8f + 1.0f * deep)), s.base);
     s.crease = lab_lin(kly_v3(L - 11.0f + 2.0f * deep, lab.y + 6.0f + 2.0f * deep, lab.z + 4.0f + 3.0f * deep));

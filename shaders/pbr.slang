@@ -39,12 +39,12 @@ float3 hair_highlight(uint view, float3 base, float3 n, float3 ng, float3 t, flo
     float3 t1 = normalize(t - n * 0.10), t2 = normalize(t + n * 0.18);
     float3 h = normalize(l + vdir);
     float3 tint = lerp(float3(1, 1, 1), base / max(max(base.r, max(base.g, base.b)), 1e-3), 0.85);
-    float3 sun = (strand_spec(t1, h, e1) * 0.22 * float3(1.0, 0.97, 0.92) + strand_spec(t2, h, e2) * 0.30 * tint * base) * soft *
+    float3 sun = (strand_spec(t1, h, e1) * 0.32 * float3(1.0, 0.97, 0.92) + strand_spec(t2, h, e2) * 0.40 * tint * base) * soft *
                  shadow * v.sun_color.rgb;
     // the sky's sheen: light from above, its colour from the sky's ambient
     float3 up = float3(0, 1, 0);
     float3 hs = normalize(normalize(up + vdir * 0.2) + vdir);
-    float3 sky = strand_spec(t1, hs, e1 * 0.5) * 0.10 * sky_ambient(view, up) * saturate(n.y * 0.5 + 0.6) * screen_ao(view, frag);
+    float3 sky = strand_spec(t1, hs, e1 * 0.5) * 0.18 * sky_ambient(view, up) * saturate(n.y * 0.5 + 0.6) * screen_ao(view, frag);
     return sun + sky;
 }
 

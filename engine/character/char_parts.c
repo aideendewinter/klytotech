@@ -15,6 +15,7 @@ void part_free(CharPart *p) {
     kly_vec_free(&p->tri);
     kly_vec_free(&p->bind);
     kly_vec_free(&p->pushed);
+    kly_vec_free(&p->weld);
 }
 
 void part_clear(CharPart *p) {
@@ -25,6 +26,7 @@ void part_clear(CharPart *p) {
     kly_vec_clear(&p->tri);
     kly_vec_clear(&p->bind);
     kly_vec_clear(&p->pushed);
+    kly_vec_clear(&p->weld);
 }
 
 uint32_t part_vertex(CharPart *p, KlyVec3 pos, KlyVec2 uv, int bone) {
@@ -50,6 +52,13 @@ void part_normals(CharPart *p) {
         p->n.data[a] = kly_v3_add(p->n.data[a], fn);
         p->n.data[b] = kly_v3_add(p->n.data[b], fn);
         p->n.data[c] = kly_v3_add(p->n.data[c], fn);
+    }
+    /* copies split at UV seams share one normal (their first copy's) */
+    if (p->weld.len == p->n.len) {
+        for (uint32_t i = 0; i < p->n.len; ++i)
+            if (p->weld.data[i] != i) p->n.data[p->weld.data[i]] = kly_v3_add(p->n.data[p->weld.data[i]], p->n.data[i]);
+        for (uint32_t i = 0; i < p->n.len; ++i)
+            if (p->weld.data[i] != i) p->n.data[i] = p->n.data[p->weld.data[i]];
     }
     for (uint32_t i = 0; i < p->n.len; ++i) {
         KlyVec3 n = kly_v3_norm(p->n.data[i]);

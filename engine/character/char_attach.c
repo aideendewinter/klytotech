@@ -22,6 +22,7 @@ void attach_free(CharAttach *a) {
     kly_vec_free(&a->uv);
     kly_vec_free(&a->tri);
     kly_vec_free(&a->bind);
+    kly_vec_free(&a->weld);
     memset(a, 0, sizeof *a);
 }
 
@@ -341,6 +342,8 @@ void attach_eval(const CharAttach *a, const CharPose *ps, CharPart *out) {
         kly_vec_push(&out->bind, *bd);
     }
     for (uint32_t i = 0; i < a->tri.len; ++i) kly_vec_push(&out->tri, a->tri.data[i]);
+    if (a->weld.len == a->p.len)
+        for (uint32_t i = 0; i < a->weld.len; ++i) kly_vec_push(&out->weld, a->weld.data[i]);
     part_normals(out);
 }
 
@@ -950,14 +953,32 @@ static void shell(const CharBase *b, CharAttach *a, VertField field, OffsetFn of
     kly_vec_free(&front);
     KlyVec3 *n = kly_alloc(sizeof(KlyVec3) * b->nv);
     char_vertex_normals(b->nv, b->v0, b->nf, b->quads, n);
-    uint32_t *remap = kly_alloc(sizeof(uint32_t) * b->nv);
+    /* one vertex per corner of the atlas (render vertex): a template
+     * vertex on a UV seam gets a copy per side, the same in everything but
+     * its UV (and sharing its normal: weld) */
+    uint32_t *remap = kly_alloc(sizeof(uint32_t) * b->nv), *rremap = kly_alloc(sizeof(uint32_t) * (b->nr ? b->nr : 1));
     for (uint32_t v = 0; v < b->nv; ++v) remap[v] = UINT32_MAX;
+    for (uint32_t r = 0; r < b->nr; ++r) rremap[r] = UINT32_MAX;
     for (uint32_t f = 0; f < b->nf; ++f) {
         if (!sel[f]) continue;
         uint32_t id[4];
         for (int k = 0; k < 4; ++k) {
-            uint32_t v = b->quads[4 * f + k];
-            if (remap[v] == UINT32_MAX) {
+            uint32_t v = b->quads[4 * f + k], rv = b->corner_r[4 * f + k];
+            if (rremap[rv] != UINT32_MAX) {
+                id[k] = rremap[rv];
+                continue;
+            }
+            if (remap[v] != UINT32_MAX) {
+                uint32_t first = remap[v];
+                rremap[rv] = a->p.len;
+                kly_vec_push(&a->p, a->p.data[first]);
+                kly_vec_push(&a->uv, b->r_uv[rv]);
+                kly_vec_push(&a->bind, a->bind.data[first]);
+                kly_vec_push(&a->weld, first);
+                id[k] = rremap[rv];
+                continue;
+            }
+            {
                 bool hem = !inside[v];
                 KlyVec3 p = hem && cnt[v] ? kly_v3_scale(acc[v], 1.0f / (float)cnt[v]) : b->v0[v];
                 float h = off(b, v, p, depth[v] < 0 ? 64 : depth[v], ctx);
@@ -972,10 +993,11 @@ static void shell(const CharBase *b, CharAttach *a, VertField field, OffsetFn of
                     if (d >= 0.6f * h * t) break;
                 }
                 h *= crease;
-                remap[v] = a->p.len;
+                remap[v] = rremap[rv] = a->p.len;
+                kly_vec_push(&a->weld, a->p.len);
                 kly_vec_push(&a->p, kly_v3_add(p, kly_v3_scale(n[v], h)));
                 /* UVs follow the body's */
-                kly_vec_push(&a->uv, b->r_uv[b->corner_r[4 * f + k]]);
+                kly_vec_push(&a->uv, b->r_uv[rv]);
                 CharBind bd = { 0 };
                 bd.kind = hem ? 1u : 0u; /* hem vertices bind to the nearest triangle */
                 /* off.y: clearance factor; off.z: another body region is
@@ -995,6 +1017,7 @@ static void shell(const CharBase *b, CharAttach *a, VertField field, OffsetFn of
         kly_vec_push(&a->tri, id[3]);
     }
     kly_free(remap);
+    kly_free(rremap);
     kly_free(n);
     kly_free(depth);
     kly_free(acc);
@@ -1083,6 +1106,7 @@ bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out) {
                         kly_v2(CHAR_UV_STRANDS[0], CHAR_UV_STRANDS[1]), kly_v2(CHAR_UV_STRANDS[2], CHAR_UV_STRANDS[3]));
             uint32_t base = out->p.len;
             for (uint32_t i = 0; i < tmp.p.len; ++i) {
+                kly_vec_push(&out->weld, out->p.len);
                 kly_vec_push(&out->p, tmp.p.data[i]);
                 kly_vec_push(&out->uv, tmp.uv.data[i]);
                 CharBind bdg = { 0 };
@@ -1247,6 +1271,7 @@ static void flare(const CharBody *bd, CharAttach *a, int which, float y0, float 
             /* a skirt never narrows below its widest point */
             rmax[s] = fmaxf(rmax[s], e);
             float rr = rmax[s] + gap + flare_amount * t * t;
+            kly_vec_push(&a->weld, a->p.len);
             kly_vec_push(&a->p, kly_v3(d.x * rr, y, -0.012f + d.z * rr));
             /* the UVs run front to back on either side (mirrored: the ring closes
              * without a seam), in the atlas strip of this flare */

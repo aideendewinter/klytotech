@@ -72,8 +72,12 @@ static void dump_bake(const char *name, const KlyCharBake *r, const float *weigh
     }
     for (uint32_t v = 0; v < r->vertex_count; ++v)
         fprintf(f, "v %.5f %.5f %.5f %.3f %.3f %.3f\n", pos[v].x, pos[v].y, pos[v].z, col[v].x, col[v].y, col[v].z);
-    for (uint32_t i = 0; i + 2 < r->index_count; i += 3)
-        fprintf(f, "f %u %u %u\n", r->indices[i] + 1, r->indices[i + 1] + 1, r->indices[i + 2] + 1);
+    for (uint32_t s = 0; s < r->submesh_count; ++s) {
+        const KlySubmesh *sm = &r->submeshes[s];
+        fprintf(f, "usemtl %s\n", r->materials[sm->material].name);
+        for (uint32_t i = sm->first_index; i + 2 < sm->first_index + sm->index_count; i += 3)
+            fprintf(f, "f %u %u %u\n", r->indices[i] + 1, r->indices[i + 1] + 1, r->indices[i + 2] + 1);
+    }
     fclose(f);
     kly_free(pos);
     kly_free(col);

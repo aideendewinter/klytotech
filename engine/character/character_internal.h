@@ -381,6 +381,10 @@ typedef struct CharPart {
     KlyVec(uint32_t) tri;
     KlyVec(CharBind) bind; /* PART_BOUND: one per vertex */
     KlyVec(uint8_t) pushed; /* PART_BOUND: the push-out moved this vertex */
+    /* Shells split at the atlas's UV seams: each vertex's first copy (its
+     * own index when it is the first), whose normal they share. Empty:
+     * no copies. */
+    KlyVec(uint32_t) weld;
 } CharPart;
 
 typedef KlyVec(CharPart) CharPartVec;
@@ -419,6 +423,7 @@ typedef struct CharAttach {
     KlyVec(KlyVec2) uv;
     KlyVec(uint32_t) tri;
     KlyVec(CharBind) bind;
+    KlyVec(uint32_t) weld; /* CharPart.weld (empty or one per vertex) */
 } CharAttach;
 
 void attach_free(CharAttach *a);
