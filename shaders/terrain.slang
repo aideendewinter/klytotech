@@ -538,7 +538,7 @@ float4 foliage_albedo(FsIn i, float3 n) {
     float3 tint = i.slot == SLOT_STEM || i.slot == SLOT_BARK ? ty.stem : i.slot == SLOT_CENTRE ? float3(0.95, 0.6, 0.12) : ty.color;
     float3 a = tint * c.rgb * 2.0;
     if (i.slot == SLOT_BLADE || i.slot == SLOT_STEM) // darker, cooler at the root, light and warm at the tip
-        a *= lerp(float3(0.58, 0.66, 0.6), float3(1.06, 1.1, 0.94), saturate(i.uv.y));
+        a *= lerp(float3(0.62, 0.72, 0.62), float3(1.0, 1.12, 0.92), saturate(i.uv.y));
     if (i.slot == SLOT_CANOPY || i.slot == SLOT_NEEDLE_FILL) // the mass under the cards: darker, softly mottled
         a *= 0.72 * (0.86 + 0.28 * value_noise(i.obj.xz * 9.0 + i.obj.y * 6.0 + rnd * 31.0));
     if (i.slot == SLOT_LEAF_CARD || i.slot == SLOT_NEEDLE_CARD) a *= 1.05;
