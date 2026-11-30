@@ -117,6 +117,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: tools/lint-determinism.sh
+      # Checkouts on Windows drives don't record the executable bit, so a
+      # new script can land without it: every tracked script with a shebang
+      # must be committed as 100755.
+      - name: Scripts are executable
+        run: |
+          bad=$(git ls-files -s -- '*.sh' | while read -r mode _ _ path; do
+            [ "$mode" = 100755 ] || ! head -c2 "$path" | grep -q '#!' || echo "$path"; done)
+          [ -z "$bad" ] || { echo "not executable in git (git update-index --chmod=+x):"; echo "$bad"; exit 1; }
 
   # Every package in build.zig.zon (lazy ones and their own dependencies
   # included) must unpack for a normal user on every host: no symlinks
