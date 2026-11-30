@@ -1356,13 +1356,13 @@ static KlyTerrainSettings outdoor_settings(void) {
     /* the built-in procedural plants: grass clumps, flowers, bushes,
      * pines on the hills, a few broadleaf trees, boulders on the rock */
     s.foliage_count = 8;
-    s.foliage[0] = foliage("tuft", KLY_FOLIAGE_GRASS, 0, 0.18f, 30, -32, 0.55f, 0.27f, 0.50f, 0.13f, false);
+    s.foliage[0] = foliage("tuft", KLY_FOLIAGE_GRASS, 0, 0.12f, 30, -32, 0.55f, 0.27f, 0.50f, 0.13f, false);
     s.foliage[1] = foliage("flower", KLY_FOLIAGE_FLOWER, 3, 0.08f, 25, -32, 0.5f, 0.95f, 0.78f, 0.22f, false);
     s.foliage[2] = foliage("bush", KLY_FOLIAGE_BUSH, 0, 0.002f, 25, -32, 1.3f, 0.20f, 0.40f, 0.13f, true);
     s.foliage[3] = foliage("pine", KLY_FOLIAGE_PINE, 0, 0.0015f, 35, 5, 9.0f, 0.10f, 0.26f, 0.13f, true);
     s.foliage[4] = foliage("boulder", KLY_FOLIAGE_ROCK, 2, 0.004f, 60, -32, 1.2f, 0.52f, 0.50f, 0.47f, true);
     s.foliage[5] = foliage("oak", KLY_FOLIAGE_TREE, 0, 0.0007f, 25, 2, 8.0f, 0.22f, 0.42f, 0.12f, true);
-    s.foliage[6] = foliage("meadow grass", KLY_FOLIAGE_GRASS, 3, 0.25f, 25, -32, 0.45f, 0.36f, 0.54f, 0.14f, false);
+    s.foliage[6] = foliage("meadow grass", KLY_FOLIAGE_GRASS, 3, 0.16f, 25, -32, 0.45f, 0.36f, 0.54f, 0.14f, false);
     s.foliage[7] = foliage("bluebell", KLY_FOLIAGE_FLOWER, 3, 0.02f, 25, -32, 0.4f, 0.45f, 0.48f, 0.95f, false);
     return s;
 }

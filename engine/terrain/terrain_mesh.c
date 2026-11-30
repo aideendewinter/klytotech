@@ -313,11 +313,11 @@ typedef struct ShapeDefaults {
 } ShapeDefaults;
 
 static const ShapeDefaults shape_defaults[KLY_FOLIAGE_SHAPE_COUNT] = {
-    { 0.7f, 16.0f, 0.0f, 60.0f, { 0.20f, 0.34f, 0.10f, 1 } },   /* grass */
+    { 0.7f, 14.0f, 0.0f, 45.0f, { 0.20f, 0.34f, 0.10f, 1 } },   /* grass */
     { 1.4f, 22.0f, 60.0f, 220.0f, { 0.30f, 0.22f, 0.13f, 1 } }, /* bush */
     { 8.0f, 40.0f, 120.0f, 600.0f, { 0.34f, 0.24f, 0.15f, 1 } },/* tree */
     { 1.2f, 25.0f, 80.0f, 300.0f, { 0.22f, 0.30f, 0.10f, 1 } }, /* rock: moss */
-    { 0.45f, 14.0f, 0.0f, 50.0f, { 0.18f, 0.36f, 0.10f, 1 } }, /* flower */
+    { 0.45f, 12.0f, 0.0f, 40.0f, { 0.18f, 0.36f, 0.10f, 1 } }, /* flower */
     { 9.0f, 40.0f, 120.0f, 600.0f, { 0.30f, 0.20f, 0.13f, 1 } },/* pine */
 };
 

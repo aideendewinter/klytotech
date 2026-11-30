@@ -193,7 +193,7 @@ TerrainSurf terrain_surface(float3 local, float3 ng) {
         float k = 1.0 / style_scale(style);
         float4 a;
         float3 nn;
-        if (style == 3) { // rock: three projections, the top one with its normal map
+        if (style == 3 && ng.y < 0.85) { // steep rock: three projections, the top one with its normal map
             float3 bw = pow(abs(ng), float3(4, 4, 4));
             bw /= bw.x + bw.y + bw.z;
             float3 pw = float3(wp.x, local.y, wp.y) * k;

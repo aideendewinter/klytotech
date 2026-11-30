@@ -1103,8 +1103,13 @@ static KlyMat4 view_proj(const KlyTerrainView *v) {
 
 /* Draws of the visible chunks (culled by `cull_vp`, LODs from the camera)
  * and the foliage in range. Stats are counted for the main pass only. */
+/* Which pass a list is for: shadows and motion vectors draw small plants
+ * (grass, flowers) only near the camera, in their first level, where
+ * their shadows and motion can be seen; other plants their first two. */
+enum { LIST_MAIN, LIST_SHADOW, LIST_VELOCITY };
+
 static DrawVec *build_list(KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrainView *v, const FoliageSet *fs,
-                           KlyMat4 cull_vp, bool stats) {
+                           KlyMat4 cull_vp, bool stats, uint32_t pass) {
     KlyRhi *rhi = r->rhi;
     const KlyTerrainSettings *s = kly_terrain_settings(t);
     KlyVec2 spacing = kly_terrain_spacing(t), tsize = kly_terrain_tile_size(t);
@@ -1183,6 +1188,9 @@ static DrawVec *build_list(KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrai
             uint32_t nlods = kly_foliage_type_distances(ft, dist);
             if (mesh) nlods = mesh->lods;
             float far = KLY_MIN(dist[2], view_far);
+            bool small = !mesh && (shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER);
+            uint32_t pass_lods = pass == LIST_MAIN ? nlods : KLY_MIN(nlods, small ? 1u : 2u);
+            if (pass_lods < nlods) far = KLY_MIN(far, dist[pass_lods - 1]);
             float sz = ft->size * ft->max_scale;
             float reach = (mesh ? mesh->reach : r->shape_reach[shape]) * sz, top = (mesh ? mesh->top : r->shape_top[shape]) * sz;
             float bottom = (mesh ? mesh->bottom : r->shape_bottom[shape]) * sz;
@@ -1208,7 +1216,7 @@ static DrawVec *build_list(KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrai
                             float dmin = sqrtf(lo2), dmax = sqrtf(hi2);
                             if (dmin <= far) {
                                 if (stats) r->stats.foliage_instances += run->count - (uint32_t)((float)run->count * KLY_CLAMP(v->foliage_skip, 0.0f, 1.0f));
-                                for (uint32_t l = 0; l < nlods; ++l) {
+                                for (uint32_t l = 0; l < pass_lods; ++l) {
                                     float band_lo = l == 0 ? 0.0f : dist[l - 1] * (1.0f - 0.15f);
                                     float band_hi = l + 1 >= nlods ? far : dist[l];
                                     want[l] = dmax >= band_lo && dmin <= band_hi;
@@ -1216,7 +1224,7 @@ static DrawVec *build_list(KlyTerrainRenderer *r, KlyTerrain *t, const KlyTerrai
                             }
                         }
                     }
-                    for (uint32_t l = 0; l < nlods; ++l) {
+                    for (uint32_t l = 0; l < pass_lods; ++l) {
                         /* extend this level's pending draw with the run, or flush it */
                         if (want[l] && pend_count[l] && pend_first[l] + pend_count[l] == run->first) {
                             pend_count[l] += run->count;
@@ -1418,7 +1426,7 @@ void kly_terrain_render_add(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyTerrain
     FoliageSet *fs;
     bool any = sync(r, t, &fs);
     KlyMat4 vp = view_proj(v);
-    const DrawVec *list = build_list(r, t, v, fs, vp, true);
+    const DrawVec *list = build_list(r, t, v, fs, vp, true, LIST_MAIN);
     if (!any) return; /* nothing to draw: no passes */
     const KlyTerrainLighting *l = v->lighting;
     kly_rg_push_scope(g, scope ? scope : "terrain");
@@ -1498,7 +1506,7 @@ void kly_terrain_render_add_depth(KlyRenderGraph *g, KlyTerrainRenderer *r, KlyT
     FoliageSet *fs;
     if (!sync(r, t, &fs)) return;
     KlyMat4 vp = view_proj(v);
-    const DrawVec *list = build_list(r, t, v, fs, vp, false);
+    const DrawVec *list = build_list(r, t, v, fs, vp, false, LIST_MAIN);
     kly_rg_push_scope(g, scope ? scope : "terrain depth");
     KlyRgBuffer offs = frame_offsets(g, r, t, v, false);
     SetupData sd = setup_pass(g, r, t, v, &vp, 1);
@@ -1539,7 +1547,7 @@ void kly_terrain_render_add_shadows(KlyRenderGraph *g, KlyTerrainRenderer *r, Kl
     uint32_t n = KLY_MIN(s->cascade_count, KLY_TERRAIN_SHADOW_VIEWS);
     DrawData dd = { .r = r, .mode = MODE_SHADOW, .view_count = n };
     for (uint32_t i = 0; i < n; ++i) {
-        dd.lists[i] = build_list(r, t, v, fs, s->view_proj[i], false);
+        dd.lists[i] = build_list(r, t, v, fs, s->view_proj[i], false, LIST_SHADOW);
         dd.rects[i] = s->rect[i];
     }
     kly_rg_push_scope(g, scope ? scope : "terrain shadows");
@@ -1606,7 +1614,7 @@ void kly_terrain_render_add_velocity(KlyRenderGraph *g, KlyTerrainRenderer *r, K
         }
     }
     KlyMat4 vp = view_proj(v);
-    dd.lists[0] = build_list(r, t, v, fs, vp, false);
+    dd.lists[0] = build_list(r, t, v, fs, vp, false, LIST_VELOCITY);
     dd.chunks = chunks;
     for (uint32_t f = 0; f < ts->foliage_count && f < KLY_TERRAIN_MAX_FOLIAGE; ++f) dd.foliage_size[f] = ts->foliage[f].size;
     kly_rg_push_scope(g, scope ? scope : "terrain velocity");
