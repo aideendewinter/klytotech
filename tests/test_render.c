@@ -5,6 +5,7 @@
 #include "kly/log.h"
 #include "kly/mem.h"
 #include "kly/render.h"
+#include "kly/thread.h"
 #include "kly/render_view.h"
 
 #include <math.h>
@@ -1501,6 +1502,22 @@ KLY_TEST(render_texture_streaming_by_screen_need) {
     uint64_t resident, uploading;
     kly_renderer_texture_memory(r, &resident, &uploading);
     KLY_EXPECT(resident > 0 && uploading == 0);
+    /* a need floor (a texture drawn by something other than zones) keeps
+     * its mips while the zone is far away or out of every view */
+    kly_renderer_set_texture_budget(r, 0);
+    kly_renderer_texture_set_need_floor(r, guid, (float)TS);
+    for (int f = 0; f < 400; f++) { /* no zone in the view */
+        KlyRenderView v = { .view = kly_mat4_identity(), .proj = proj, .width = W, .height = H, .clear_color = { 0, 0, 0, 1 } };
+        kly_rhi_frame_begin(rhi);
+        kly_rg_reset(g);
+        KlyViewOutputs vo = kly_render_add_view(g, r, &v, "main");
+        readback_tex(g, vo.color, px);
+        run_graph(rhi, g);
+        KLY_REQUIRE(kly_renderer_texture_residency(r, guid, &res));
+        if (res.resident_mip == 0) break;
+        kly_thread_sleep_ms(2);
+    }
+    KLY_EXPECT_EQ_INT(res.resident_mip, 0);
     kly_rg_destroy(g);
     kly_rhi_buffer_destroy(rhi, px);
     kly_renderer_zone_destroy(r, z);

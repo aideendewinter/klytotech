@@ -567,7 +567,8 @@ static void terrain_hook(void *user, KlyRenderGraph *g, const KlyRenderHookConte
     KlyTerrain *terrain = t->scene->terrain;
     KlyTerrainView tv = { .view = t->view->view, .proj = c->proj, .camera = t->scene->cam_world,
                           .sun_direction = t->view->sun_direction, .sun_color = t->view->sun_color,
-                          .ambient = t->view->ambient, .view_constants = c->view_constants };
+                          .ambient = t->view->ambient, .view_constants = c->view_constants,
+                          .textures = kly_renderer_residency_table(t->s->renderer) };
     const KlyTerrainSettings *ts = kly_terrain_settings(terrain);
     KlyTerrainLayerMaterial lm[KLY_TERRAIN_MAX_LAYERS];
     KlyFoliageMaterial fm[KLY_TERRAIN_MAX_FOLIAGE];

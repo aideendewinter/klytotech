@@ -112,6 +112,17 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   side) have none, and the shoulder and hip correctives keep the limb's
   side of the joint only, not the torso's.
 
+**Example project** (`examples/jac`)
+- The furniture and props from the art packs (`zig build example-assets
+  -Dfetch-art`) are drawn only: they have no colliders, so Jac walks
+  through the couch. A collider that exists only when a pack is fetched
+  would make the game play differently with and without it; colliders
+  authored by the generator for every prop (packs or not) would change
+  where Jac and the crate can go, and the story's tests with them.
+- The kit's walls know nothing of the storey they stand in, so the
+  skirting at every wall's foot is also a band at each upper storey's
+  floor, and walls have no cornice under the ceiling.
+
 **Platforms**
 - macOS (MoltenVK) builds but is untested. CI runs the macOS test jobs
   without letting them fail the run (`continue-on-error`), so they report

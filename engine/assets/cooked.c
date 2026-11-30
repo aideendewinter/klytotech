@@ -431,7 +431,7 @@ void kly_cooked_mesh_triangles(const KlyModelView *v, uint32_t mesh, KlyMat4 xf,
     const KlyCookedMesh *m = &v->meshes[mesh];
     for (uint32_t s = m->first_submesh; s < m->first_submesh + m->submesh_count && s < v->submesh_count; ++s) {
         const KlyCookedSubmesh *sm = &v->submeshes[s];
-        if (sm->flags & KLY_SUBMESH_PORTAL) continue; /* a portal face is a hole, not a wall */
+        if (sm->flags & (KLY_SUBMESH_PORTAL | KLY_SUBMESH_DETAIL)) continue; /* a portal face is a hole, detail no wall */
         if (sm->base_vertex + sm->vertex_count > v->vertex_count || sm->first_index + sm->index_count > v->index_count)
             continue;
         uint32_t base = verts->len;

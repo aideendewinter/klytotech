@@ -330,6 +330,7 @@ Structures are built on a 3D tile grid that a wave function collapse (WFC) solve
 - **Contradictions:** bounded backtracking, then a local restart over a growing radius. If that fails, the cell is highlighted in the editor and reported to scripts.
 - **Incremental:** solves any region with its boundary cells held fixed. Editor and runtime use the same C API.
 - **Output:** each cell stores a tile index and rotation (3 bytes), with the authoring state in two spare bits. Meshes are derived at load and go through the normal instancing and merge path.
+- **Kit meshes:** a tile's mesh is placed on its cell's floor, centred in X and Z, and its triangles (all but portal faces and *detail*) are also the tile's collision. Dressing that shouldn't collide (skirting, casings, sills, beams) goes in primitives, meshes or materials whose glTF extras say `"kly_detail": true`: drawn, left out of collision and camera occlusion. A wall standing in the middle of its cell leaves half a cell to its sides, so floors and ceilings reach past their own cell, under and over the walls next to them (the example's reach 0.85 m, to just inside a 0.4 m wall), with UVs mapped from cell-local positions so overlapping neighbours draw the same texels.
 
 **Across zone boundaries.** The tile grid is continuous across the world, but tile data is stored per zone: each tile belongs to the zone that owns its cell.
 

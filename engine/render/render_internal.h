@@ -265,6 +265,7 @@ typedef struct RenderTexture {
     StreamLoad *load;              /* mips being read on the loader thread */
     KlyBuffer load_buf;
     float need, need_next;         /* on-screen size (px): last frame's, this frame's so far */
+    float need_floor;              /* kly_renderer_texture_set_need_floor */
 } RenderTexture;
 
 typedef struct RenderShiftShader {
