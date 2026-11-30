@@ -1068,10 +1068,10 @@ static void kit_door(KitMesh *m) {
 }
 
 /* The pushable crate: boards inside a frame, within the 1 m cube its
- * collider is. */
+ * collider is. The frame is its outside, not dressing: a collider made
+ * from the mesh is that cube. */
 static void kit_crate(KitMesh *m) {
     kbox(m, MAT_CRATE, -0.47f, -0.47f, -0.47f, 0.47f, 0.47f, 0.47f, 0.02f, 0.02f, 0.02f);
-    m->detail = true;
     for (int a = 0; a < 3; ++a) /* twelve edge battens */
         for (int s = 0; s < 4; ++s) {
             float lo[3], hi[3], r[3] = { 0.01f, 0.01f, 0.01f };
@@ -1082,7 +1082,6 @@ static void kit_crate(KitMesh *m) {
             if (a != 1) lo[a] += 0.12f, hi[a] -= 0.12f; /* the uprights run the whole height */
             kit_box(m, MAT_TRIM, lo, hi, r);
         }
-    m->detail = false;
 }
 
 /* A pendant lamp, its light at the origin: a chain up to the ceiling, an
