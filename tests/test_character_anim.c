@@ -1396,7 +1396,7 @@ static float leg_penetration(const KlyCharBake *b, const KlyAnimMesh *m, const K
     int32_t skin = kly_char_bake_find_material(b, "skin");
     uint8_t *side = kly_calloc(nv, 1);
     int32_t upl = kly_char_joint_find("LeftUpLeg"), ll = kly_char_joint_find("LeftLeg"), upr = kly_char_joint_find("RightUpLeg"),
-            lr = kly_char_joint_find("RightLeg");
+            lr = kly_char_joint_find("RightLeg"), utl = kly_char_joint_find("LeftUpLegTwist"), utr = kly_char_joint_find("RightUpLegTwist");
     for (uint32_t sm = 0; sm < b->submesh_count; ++sm) {
         if ((int32_t)b->submeshes[sm].material != skin) continue;
         for (uint32_t i = b->submeshes[sm].first_index; i < b->submeshes[sm].first_index + b->submeshes[sm].index_count; ++i) {
@@ -1404,8 +1404,8 @@ static float leg_penetration(const KlyCharBake *b, const KlyAnimMesh *m, const K
             float wl = 0, wr = 0;
             for (int k = 0; k < 4; ++k) {
                 int j = b->joints[v][k];
-                if (j == upl || j == ll) wl += b->weights[v][k];
-                if (j == upr || j == lr) wr += b->weights[v][k];
+                if (j == upl || j == ll || j == utl) wl += b->weights[v][k];
+                if (j == upr || j == lr || j == utr) wr += b->weights[v][k];
             }
             side[v] = wl > 0.9f ? 1 : wr > 0.9f ? 2 : 0;
         }
@@ -1529,8 +1529,8 @@ KLY_TEST(character_legs_stay_apart_when_crossed) {
     KLY_EXPECT(feet_after < 0.003f);
     /* crossed shins over planted feet: the knees swing past each other, the ankles stay */
     static const BoneTurn shins[] = {
-        { "LeftUpLeg", { 0, 0, 1 }, -0.10f }, { "LeftUpLeg", { 1, 0, 0 }, -0.22f }, { "LeftLeg", { 1, 0, 0 }, 0.22f },
-        { "RightUpLeg", { 0, 0, 1 }, 0.08f }, { "RightUpLeg", { 1, 0, 0 }, 0.10f }, { "RightLeg", { 1, 0, 0 }, 0.12f },
+        { "LeftUpLeg", { 0, 0, 1 }, -0.13f }, { "LeftUpLeg", { 1, 0, 0 }, -0.22f }, { "LeftLeg", { 1, 0, 0 }, 0.22f },
+        { "RightUpLeg", { 0, 0, 1 }, 0.10f }, { "RightUpLeg", { 1, 0, 0 }, 0.10f }, { "RightLeg", { 1, 0, 0 }, 0.12f },
     };
     posed_models(s, shins, (int)KLY_ARRAY_COUNT(shins), a);
     cl = p_of(a[fl]), cr = p_of(a[fr]);
@@ -1641,6 +1641,191 @@ static void run_hair_posed(const KlyCharBake *b, const KlySkeleton *s, const Bon
 static void run_hair(const KlyCharBake *b, const KlySkeleton *s, KlyMat4 *out, float *lag, float *settle, float *stretch,
                      float *inside) {
     run_hair_posed(b, s, NULL, 0, out, lag, settle, stretch, inside);
+}
+
+/* ---- bends and twists keep the limbs' volume ---- */
+
+/* Area of the skin's section by the plane through c with normal a (unit),
+ * within reach of c; the boundary runs counter-clockwise about a. */
+static int top_joint(const KlyCharBake *r, uint32_t v) {
+    int best = 0;
+    for (int k = 1; k < 4; ++k)
+        if (r->weights[v][k] > r->weights[v][best]) best = k;
+    return r->joints[v][best];
+}
+
+/* (only triangles with a vertex whose strongest bone is one of `bones`,
+ * -1 ended: the limb measured, not another one nearby) */
+static float skin_section(const KlyCharBake *r, const KlyVec3 *pos, KlyVec3 c, KlyVec3 a, float reach, const int *bones) {
+    int32_t skin = kly_char_bake_find_material(r, "skin");
+    double area = 0;
+    for (uint32_t s = 0; s < r->submesh_count; ++s) {
+        if ((int32_t)r->submeshes[s].material != skin) continue;
+        const uint32_t *ix = r->indices + r->submeshes[s].first_index;
+        for (uint32_t t = 0; t + 2 < r->submeshes[s].index_count; t += 3) {
+            KlyVec3 p[3];
+            float d[3];
+            for (int k = 0; k < 3; ++k) p[k] = pos[ix[t + k]], d[k] = kly_v3_dot(kly_v3_sub(p[k], c), a);
+            KlyVec3 x[2];
+            int n = 0;
+            for (int k = 0; k < 3 && n < 2; ++k) {
+                float d0 = d[k], d1 = d[(k + 1) % 3];
+                if ((d0 < 0) == (d1 < 0)) continue;
+                x[n++] = kly_v3_lerp(p[k], p[(k + 1) % 3], d0 / (d0 - d1));
+            }
+            if (n < 2 || kly_v3_dist(x[0], c) > reach || kly_v3_dist(x[1], c) > reach) continue;
+            bool mine = false;
+            for (int k = 0; k < 3 && !mine; ++k)
+                for (const int *bb = bones; *bb >= 0 && !mine; ++bb) mine = top_joint(r, ix[t + k]) == *bb;
+            if (!mine) continue;
+            KlyVec3 nf = kly_v3_cross(kly_v3_sub(p[1], p[0]), kly_v3_sub(p[2], p[0]));
+            KlyVec3 seg = kly_v3_sub(x[1], x[0]);
+            if (kly_v3_dot(seg, kly_v3_cross(a, nf)) < 0) seg = kly_v3_neg(seg), x[0] = x[1];
+            area += 0.5 * kly_v3_dot(a, kly_v3_cross(kly_v3_sub(x[0], c), seg));
+        }
+    }
+    return (float)fabs(area); /* loops share one orientation (the winding's) */
+}
+
+/* The skin in a pose (CPU reference of the GPU skinning): the secondary
+ * motion run once (twist bones, bend weights) unless `raw`, its pose
+ * correctives set unless `raw`. */
+static void skin_posed(const KlyCharBake *b, const KlyAnimMesh *m, const KlySkeleton *s, const BoneTurn *turns, int n, bool raw,
+                       KlySkinningMode mode, KlyVec3 *out, KlyMat4 *models, float *bends) {
+    uint32_t nb = kly_skeleton_bone_count(s), jb[KLY_CHAR_JOINT_MAX];
+    posed_models(s, turns, n, models);
+    float *w = kly_calloc(b->morph_count + 1, sizeof(float));
+    kly_char_bake_morph_weights(b, w);
+    if (!raw) {
+        KlyCharSecondary *sec = kly_char_secondary_create(b, KLY_CHAR_REST_IDENTITY, &(KlyCharSecondaryDesc){ .no_legs = true });
+        kly_char_secondary_step(sec, models, nb, kly_mat4_identity(), 1.0f / 60.0f);
+        float bw[KLY_CHAR_JOINT_BEND_COUNT];
+        kly_char_secondary_bend_weights(sec, bw, KLY_CHAR_JOINT_BEND_COUNT);
+        for (uint32_t r = 0; r < KLY_CHAR_JOINT_BEND_COUNT; ++r) {
+            int32_t mi = kly_char_bake_find_morph(b, kly_char_joint_bend_name(r));
+            if (mi >= 0) w[mi] = bw[r];
+            if (bends) bends[r] = bw[r];
+        }
+        kly_char_secondary_destroy(sec);
+    }
+    kly_anim_mesh_bind_joints(m, s, jb);
+    KlyMat4 *inv = kly_alloc(sizeof(KlyMat4) * nb), *pal = kly_alloc(sizeof(KlyMat4) * nb);
+    for (uint32_t j = 0; j < nb; ++j) inv[j] = kly_skeleton_bone(s, j)->rest_model_inverse;
+    kly_anim_palette(m, jb, models, inv, kly_mat4_identity(), pal);
+    kly_anim_deform(m, w, pal, mode, &(KlyDeformOut){ out, NULL, NULL });
+    kly_free(inv);
+    kly_free(pal);
+    kly_free(w);
+}
+
+static KlyVec3 model_pos(const KlyMat4 *m, int32_t j) { return kly_v3(m[j].m[12], m[j].m[13], m[j].m[14]); }
+
+/* Bent to 90 degrees, the elbow's and the knee's sections across the bend
+ * (the plane bisecting the bones) keep their rest area, and so do the
+ * limb's sections either side; a hand twisted 90 degrees about the
+ * forearm leaves the forearm's and the wrist's sections whole (no candy
+ * wrapper). Measured on bodies across the extremes, against plain linear
+ * blend skinning without twist bones or correctives. */
+KLY_TEST(character_bends_and_twists_keep_volume) {
+    static const struct { const char *p; float v; } bodies[][2] = {
+        { { NULL, 0 } }, { { "fat", 1 }, { "fat_arms", 1 } }, { { "muscle", 1 }, { "presentation", 1 } }, { { "presentation", -1 }, { "fat", 0 } },
+    };
+    float worst_bend = 0, worst_twist = 0, lbs_bend = 0, lbs_twist = 0;
+    for (size_t bi = 0; bi < KLY_ARRAY_COUNT(bodies); ++bi) {
+        KlyCharacter c;
+        kly_char_init(&c);
+        c.hair.style = KLY_CHAR_HAIR_BALD;
+        KlyCharGates g = kly_char_gates_default();
+        for (int k = 0; k < 2 && bodies[bi][k].p; ++k) kly_char_set(&c, (uint32_t)kly_char_param_find(bodies[bi][k].p), bodies[bi][k].v, &g);
+        KlyCharBaker *bk = bake(&c);
+        const KlyCharBake *b = kly_char_baker_result(bk);
+        KlySkeleton *s = kly_char_bake_skeleton(b);
+        KlyAnimMesh *m = kly_char_bake_anim_mesh(b, "c", 1);
+        uint32_t nb = kly_skeleton_bone_count(s), nv = b->vertex_count;
+        KlyVec3 *rest = kly_alloc(sizeof(KlyVec3) * nv), *pp = kly_alloc(sizeof(KlyVec3) * nv);
+        KlyMat4 *mr = kly_alloc(sizeof(KlyMat4) * nb), *mp = kly_alloc(sizeof(KlyMat4) * nb);
+        skin_posed(b, m, s, NULL, 0, false, KLY_SKINNING_DUAL_QUATERNION, rest, mr, NULL);
+        /* elbow and knee: (bone turned, its parent, its child), the bend's direction (bake frame) */
+        /* (the twist bones of the bone above and the bone turned, -1 none) */
+        static const struct { const char *name, *bone, *up, *down, *up_twist, *twist; KlyVec3 toward; float reach; } bends[] = {
+            { "elbow", "LeftForeArm", "LeftArm", "LeftHand", "LeftArmTwist", "LeftForeArmTwist", { 0, 0, 1 }, 0.11f },
+            { "knee", "LeftLeg", "LeftUpLeg", "LeftFoot", "LeftUpLegTwist", "", { 0, 0, -1 }, 0.16f },
+        };
+        for (size_t k = 0; k < KLY_ARRAY_COUNT(bends); ++k) {
+            int32_t jt = kly_char_joint_find(bends[k].bone), ju = kly_char_joint_find(bends[k].up), jd = kly_char_joint_find(bends[k].down);
+            int ut = kly_char_joint_find(bends[k].up_twist), dt = kly_char_joint_find(bends[k].twist);
+            /* each section measures its own limb's skin (a bent limb's other
+             * half crosses the plane further out) */
+            const int bones[] = { jt, ju, ut, dt, -1 }, upper[] = { ju, ut, -1 }, lower[] = { jt, dt, -1 };
+            KlyVec3 bj = b->joints_desc[jt].position, be = b->joints_desc[jd].position;
+            KlyVec3 h = kly_v3_norm(kly_v3_cross(kly_v3_norm(kly_v3_sub(be, bj)), bends[k].toward));
+            BoneTurn t = { bends[k].bone, h, 0.5f * KLY_PI };
+            /* rest: the sections at the joint and a fifth of each bone away */
+            KlyVec3 a0 = model_pos(mr, ju), j0 = model_pos(mr, jt), e0 = model_pos(mr, jd);
+            KlyVec3 u0 = kly_v3_norm(kly_v3_sub(j0, a0)), w0 = kly_v3_norm(kly_v3_sub(e0, j0));
+            float lu = kly_v3_dist(a0, j0), lw = kly_v3_dist(j0, e0);
+            float r_j = skin_section(b, rest, j0, kly_v3_norm(kly_v3_add(u0, w0)), bends[k].reach, bones);
+            float r_u = skin_section(b, rest, kly_v3_sub(j0, kly_v3_scale(u0, 0.2f * lu)), u0, bends[k].reach, upper);
+            float r_d = skin_section(b, rest, kly_v3_add(j0, kly_v3_scale(w0, 0.2f * lw)), w0, bends[k].reach, lower);
+            for (int mode = 0; mode < 2; ++mode) {
+                float bw[KLY_CHAR_JOINT_BEND_COUNT] = { 0 };
+                skin_posed(b, m, s, &t, 1, mode == 0, mode ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR, pp, mp, bw);
+                KlyVec3 a1 = model_pos(mp, ju), j1 = model_pos(mp, jt), e1 = model_pos(mp, jd);
+                KlyVec3 u1 = kly_v3_norm(kly_v3_sub(j1, a1)), w1 = kly_v3_norm(kly_v3_sub(e1, j1));
+                float q_j = skin_section(b, pp, j1, kly_v3_norm(kly_v3_add(u1, w1)), bends[k].reach, bones) / r_j;
+                float q_u = skin_section(b, pp, kly_v3_sub(j1, kly_v3_scale(u1, 0.2f * lu)), u1, bends[k].reach, upper) / r_u;
+                float q_d = skin_section(b, pp, kly_v3_add(j1, kly_v3_scale(w1, 0.2f * lw)), w1, bends[k].reach, lower) / r_d;
+                float worst = fmaxf(fabsf(q_j - 1), fmaxf(fabsf(q_u - 1), fabsf(q_d - 1)));
+                fprintf(stderr, "    note: body %u %s at 90 deg (%s): section across the bend %.3f of rest, either side %.3f / %.3f%s\n",
+                        (unsigned)bi, bends[k].name, mode ? "dual quaternions, twist bones, correctives" : "linear blend alone", q_j, q_u,
+                        q_d, mode ? "" : "");
+                if (mode) {
+                    worst_bend = fmaxf(worst_bend, worst);
+                    KLY_EXPECT(worst < 0.12f);
+                    KLY_EXPECT(bw[k] > 0.99f); /* the corrective is driven fully */
+                } else {
+                    lbs_bend = fmaxf(lbs_bend, worst);
+                }
+            }
+        }
+        /* the hand twisted 90 degrees about the forearm */
+        {
+            int32_t jf = kly_char_joint_find("LeftForeArm"), jh = kly_char_joint_find("LeftHand");
+            KlyVec3 ax = kly_v3_sub(b->joints_desc[jh].position, b->joints_desc[jf].position);
+            BoneTurn t = { "LeftHand", ax, 0.5f * KLY_PI };
+            KlyVec3 f0 = model_pos(mr, jf), h0 = model_pos(mr, jh), d = kly_v3_norm(kly_v3_sub(h0, f0));
+            float len = kly_v3_dist(f0, h0);
+            static const float at[3] = { 0.5f, 0.75f, 0.92f };
+            const int bones[] = { jf, jh, kly_char_joint_find("LeftForeArmTwist"), -1 };
+            for (int mode = 0; mode < 2; ++mode) {
+                skin_posed(b, m, s, &t, 1, mode == 0, mode ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR, pp, mp, NULL);
+                float worst = 0, q[3];
+                for (int i = 0; i < 3; ++i) {
+                    KlyVec3 c0 = kly_v3_add(f0, kly_v3_scale(d, at[i] * len));
+                    q[i] = skin_section(b, pp, c0, d, 0.06f, bones) / skin_section(b, rest, c0, d, 0.06f, bones);
+                    worst = fmaxf(worst, fabsf(q[i] - 1));
+                }
+                fprintf(stderr, "    note: body %u hand twisted 90 deg (%s): forearm sections at 50 / 75 / 92%% %.3f / %.3f / %.3f of rest\n",
+                        (unsigned)bi, mode ? "dual quaternions, twist bones" : "linear blend alone", q[0], q[1], q[2]);
+                if (mode) {
+                    worst_twist = fmaxf(worst_twist, worst);
+                    KLY_EXPECT(worst < 0.03f);
+                } else {
+                    lbs_twist = fmaxf(lbs_twist, worst);
+                }
+            }
+        }
+        kly_free(rest);
+        kly_free(pp);
+        kly_free(mr);
+        kly_free(mp);
+        kly_anim_mesh_destroy(m);
+        kly_skeleton_destroy(s);
+        kly_char_baker_destroy(bk);
+        kly_char_fini(&c);
+    }
+    fprintf(stderr, "    note: worst section change: bends %.3f (linear blend alone %.3f), twist %.3f (%.3f)\n", worst_bend, lbs_bend,
+            worst_twist, lbs_twist);
 }
 
 KLY_TEST(character_hair_strands_simulate) {

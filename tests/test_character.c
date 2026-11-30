@@ -356,7 +356,8 @@ KLY_TEST(character_skin_weights_are_sane) {
         for (int k = 0; k < 4; ++k) {
             uint32_t v = b->quads[4 * f + k];
             for (int i = 0; i < 4; ++i)
-                if (b->sw[v][i] > 0) KLY_EXPECT(b->sj[v][i] >= J_SHOULDER_L && b->sj[v][i] < J_SHOULDER_R);
+                if (b->sw[v][i] > 0)
+                    KLY_EXPECT((b->sj[v][i] >= J_SHOULDER_L && b->sj[v][i] < J_SHOULDER_R) || b->sj[v][i] == J_FOREARM_TWIST_L);
         }
     }
 }

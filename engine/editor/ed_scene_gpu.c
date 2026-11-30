@@ -804,7 +804,8 @@ static uint32_t add_skins_in(EdSceneGpu *s, SkinInstVec *list, const EdScene *sc
                     int t = sk->mat_texture[m];
                     if (t >= 0 && t < 4) mats[m].base_color_texture = bind[t];
                 }
-                k->inst = kly_skin_instance_create(s->skin, sk->mesh, mats, mc, KLY_SKINNING_LINEAR);
+                k->inst = kly_skin_instance_create(s->skin, sk->mesh, mats, mc,
+                                                   sk->dual_quaternion ? KLY_SKINNING_DUAL_QUATERNION : KLY_SKINNING_LINEAR);
                 k->mesh_gen = sk->mesh_gen;
             }
             k->used = true;

@@ -26,6 +26,8 @@ const int8_t char_joint_parent[J_COUNT] = {
 #undef ARM_PARENTS_
     [J_UPLEG_L] = J_HIPS, [J_LEG_L] = J_UPLEG_L, [J_FOOT_L] = J_LEG_L, [J_TOE_L] = J_FOOT_L,
     [J_UPLEG_R] = J_HIPS, [J_LEG_R] = J_UPLEG_R, [J_FOOT_R] = J_LEG_R, [J_TOE_R] = J_FOOT_R,
+    [J_ARM_TWIST_L] = J_ARM_L, [J_FOREARM_TWIST_L] = J_FOREARM_L, [J_ARM_TWIST_R] = J_ARM_R,
+    [J_FOREARM_TWIST_R] = J_FOREARM_R, [J_UPLEG_TWIST_L] = J_UPLEG_L, [J_UPLEG_TWIST_R] = J_UPLEG_R,
 };
 
 const char *const char_joint_names[J_COUNT] = {
@@ -37,6 +39,7 @@ const char *const char_joint_names[J_COUNT] = {
     ARM_NAMES_("Left") ARM_NAMES_("Right")
 #undef ARM_NAMES_
     "LeftUpLeg", "LeftLeg", "LeftFoot", "LeftToeBase", "RightUpLeg", "RightLeg", "RightFoot", "RightToeBase",
+    "LeftArmTwist", "LeftForeArmTwist", "RightArmTwist", "RightForeArmTwist", "LeftUpLegTwist", "RightUpLegTwist",
 };
 
 int32_t char_joint_mirror(int32_t j) {
@@ -45,8 +48,39 @@ int32_t char_joint_mirror(int32_t j) {
     if (j >= J_SHOULDER_L && j < J_SHOULDER_R) return j + J_SIDE_OFFSET;
     if (j >= J_SHOULDER_R && j < J_UPLEG_L) return j - J_SIDE_OFFSET;
     if (j >= J_UPLEG_L && j < J_UPLEG_R) return j + J_LEG_OFFSET;
-    if (j >= J_UPLEG_R && j < J_COUNT) return j - J_LEG_OFFSET;
+    if (j >= J_UPLEG_R && j <= J_TOE_R) return j - J_LEG_OFFSET;
+    if (j == J_ARM_TWIST_L || j == J_FOREARM_TWIST_L) return j + 2;
+    if (j == J_ARM_TWIST_R || j == J_FOREARM_TWIST_R) return j - 2;
+    if (j == J_UPLEG_TWIST_L) return J_UPLEG_TWIST_R;
+    if (j == J_UPLEG_TWIST_R) return J_UPLEG_TWIST_L;
     return j;
+}
+
+bool char_joint_below(int32_t bone, int32_t root) {
+    for (int32_t j = bone; j >= 0 && j < J_COUNT; j = char_joint_parent[j])
+        if (j == root) return true;
+    return false;
+}
+
+void char_bend(uint32_t i, CharBend *out) {
+    static const CharBend left[4] = {
+        { J_FOREARM_L, J_ARM_L, J_ARM_L, J_FOREARM_L, J_HAND_L, { 0, 0, 1 }, 0.042f },  /* elbow: the forearm forward */
+        { J_LEG_L, J_UPLEG_L, J_UPLEG_L, J_LEG_L, J_FOOT_L, { 0, 0, -1 }, 0.058f },     /* knee: the shin back */
+        { J_ARM_L, J_SHOULDER_L, -1, J_ARM_L, J_FOREARM_L, { 0, 1, 0 }, 0.060f },        /* shoulder: the arm raised */
+        { J_UPLEG_L, J_HIPS, -1, J_UPLEG_L, J_LEG_L, { 0, 0, 1 }, 0.090f },              /* hip: the thigh forward */
+    };
+    CharBend b = left[i % 4];
+    if (i >= 4) {
+        b.root = (int8_t)char_joint_mirror(b.root), b.frame = (int8_t)char_joint_mirror(b.frame);
+        b.a = (int8_t)(b.a >= 0 ? char_joint_mirror(b.a) : -1), b.j = (int8_t)char_joint_mirror(b.j);
+        b.e = (int8_t)char_joint_mirror(b.e);
+        b.toward.x = -b.toward.x;
+    }
+    *out = b;
+}
+
+KlyVec3 char_bend_hinge(const CharBend *bd, KlyVec3 j, KlyVec3 e) {
+    return kly_v3_norm(kly_v3_cross(kly_v3_norm(kly_v3_sub(e, j)), bd->toward));
 }
 
 uint32_t kly_char_joint_count(void) { return J_COUNT; }
@@ -170,7 +204,8 @@ static void mirror_prims(CharBody *b, uint32_t first) {
  * 4 head. Bones below Spine1 don't move. */
 static int posture_level(int bone) {
     if (bone == J_SPINE1) return 1;
-    if (bone == J_SPINE2 || (bone >= J_SHOULDER_L && bone < J_UPLEG_L)) return 2;
+    if (bone == J_SPINE2 || (bone >= J_SHOULDER_L && bone < J_UPLEG_L) || (bone >= J_ARM_TWIST_L && bone <= J_FOREARM_TWIST_R))
+        return 2;
     if (bone == J_NECK) return 3;
     if (bone == J_HEAD || bone == J_JAW || bone == J_EYE_L || bone == J_EYE_R) return 4;
     return 0;
@@ -334,6 +369,15 @@ void body_eval(const float *sp, CharBody *out) {
     T[J_LEG_L] = an;
     T[J_FOOT_L] = toe;
     T[J_TOE_L] = toetip;
+    /* twist bones: along their limb from its joint (each stretches with
+     * its limb from the same head, so refits agree), the upper arm's and
+     * the thigh's to halfway */
+    J[J_ARM_TWIST_L] = sh, T[J_ARM_TWIST_L] = kly_v3_lerp(sh, el, 0.5f);
+    J[J_FOREARM_TWIST_L] = el, T[J_FOREARM_TWIST_L] = wr;
+    J[J_UPLEG_TWIST_L] = hipj, T[J_UPLEG_TWIST_L] = kly_v3_lerp(hipj, kn, 0.5f);
+    J[J_ARM_TWIST_R] = mx(J[J_ARM_TWIST_L]), T[J_ARM_TWIST_R] = mx(T[J_ARM_TWIST_L]);
+    J[J_FOREARM_TWIST_R] = mx(J[J_FOREARM_TWIST_L]), T[J_FOREARM_TWIST_R] = mx(T[J_FOREARM_TWIST_L]);
+    J[J_UPLEG_TWIST_R] = mx(J[J_UPLEG_TWIST_L]), T[J_UPLEG_TWIST_R] = mx(T[J_UPLEG_TWIST_L]);
     /* right side mirrors the left */
     for (int j = J_SHOULDER_L; j < J_SHOULDER_R; ++j) {
         J[j + J_SIDE_OFFSET] = mx(J[j]);
