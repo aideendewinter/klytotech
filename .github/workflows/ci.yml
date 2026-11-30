@@ -100,12 +100,19 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: false # the caches below, per job and build mode
-      # zig's global and local caches in one directory, cached below
-      - name: Zig cache directories
+      # zig's global and local caches in one directory, cached below; zig
+      # itself copied to a fixed path: setup-zig unpacks it into a new
+      # temporary directory each run, and cache entries built from its lib
+      # directory (the build runner, libc++, compiler-rt) are keyed on that path.
+      - name: Zig cache directories, zig at a fixed path
         shell: bash
         run: |
           echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
           echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          dst="$RUNNER_TEMP/zig-$ZIG_VERSION"
+          cp -r "$(dirname "$(command -v zig)")" "$dst"
+          if command -v cygpath > /dev/null; then dst="$(cygpath -w "$dst")"; fi
+          echo "$dst" >> "$GITHUB_PATH"
       # Fetched packages (unpacked into zig-pkg/), keyed on build.zig.zon only.
       - name: Zig packages cache
         id: pkg
@@ -187,11 +194,19 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: false
-      - name: Zig cache directories
+      # zig's global and local caches in one directory, cached below; zig
+      # itself copied to a fixed path: setup-zig unpacks it into a new
+      # temporary directory each run, and cache entries built from its lib
+      # directory (the build runner, libc++, compiler-rt) are keyed on that path.
+      - name: Zig cache directories, zig at a fixed path
         shell: bash
         run: |
           echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
           echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          dst="$RUNNER_TEMP/zig-$ZIG_VERSION"
+          cp -r "$(dirname "$(command -v zig)")" "$dst"
+          if command -v cygpath > /dev/null; then dst="$(cygpath -w "$dst")"; fi
+          echo "$dst" >> "$GITHUB_PATH"
       - name: Zig packages cache
         id: pkg
         uses: actions/cache@v4
@@ -256,11 +271,19 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: false
-      - name: Zig cache directories
+      # zig's global and local caches in one directory, cached below; zig
+      # itself copied to a fixed path: setup-zig unpacks it into a new
+      # temporary directory each run, and cache entries built from its lib
+      # directory (the build runner, libc++, compiler-rt) are keyed on that path.
+      - name: Zig cache directories, zig at a fixed path
         shell: bash
         run: |
           echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
           echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          dst="$RUNNER_TEMP/zig-$ZIG_VERSION"
+          cp -r "$(dirname "$(command -v zig)")" "$dst"
+          if command -v cygpath > /dev/null; then dst="$(cygpath -w "$dst")"; fi
+          echo "$dst" >> "$GITHUB_PATH"
       - name: Zig packages cache
         id: pkg
         uses: actions/cache@v4
@@ -329,11 +352,19 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: false
-      - name: Zig cache directories
+      # zig's global and local caches in one directory, cached below; zig
+      # itself copied to a fixed path: setup-zig unpacks it into a new
+      # temporary directory each run, and cache entries built from its lib
+      # directory (the build runner, libc++, compiler-rt) are keyed on that path.
+      - name: Zig cache directories, zig at a fixed path
         shell: bash
         run: |
           echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
           echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          dst="$RUNNER_TEMP/zig-$ZIG_VERSION"
+          cp -r "$(dirname "$(command -v zig)")" "$dst"
+          if command -v cygpath > /dev/null; then dst="$(cygpath -w "$dst")"; fi
+          echo "$dst" >> "$GITHUB_PATH"
       - name: Zig packages cache
         id: pkg
         uses: actions/cache@v4
