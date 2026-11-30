@@ -200,7 +200,9 @@ KLY_TEST(example_renders_offscreen) {
     /* the far wall (in shade) in the middle, the wooden floor below */
     KLY_EXPECT(c[0] > 10 && c[0] >= c[2]);
     const uint8_t *f = &px[((H - 4) * W + W / 2) * 4];
-    KLY_EXPECT(f[0] > 60 && f[0] > f[2] + 30);
+    /* (the sky's blue ambient softens the wood's warmth) */
+    if (!(f[0] > 60 && f[0] > f[2] + 15)) fprintf(stderr, "    floor %u %u %u, wall %u %u %u\n", f[0], f[1], f[2], c[0], c[1], c[2]);
+    KLY_EXPECT(f[0] > 60 && f[0] > f[2] + 15);
     kly_free(px);
     KLY_EXPECT(st.hlod_baked > 0); /* far zones baked in the background */
     kly_runtime_destroy(rt);
@@ -936,9 +938,38 @@ KLY_TEST(example_renders_the_same_bytes_in_two_runtimes) {
  * walk from the hall into the gallery (zones streaming in and out, HLOD
  * fades) are the same without a renderer, drawing every other tick, and
  * drawing twice every third tick, on 0, 1 and 4 workers. */
+/* walk_digests: give every world another sky (dusk, overcast, hazy), a
+ * cold, flat grade and another exposure first. */
+static bool restyle;
+
+static void restyle_worlds(const char *root) {
+    KlyProject *p = kly_project_load(root, NULL, NULL);
+    KLY_REQUIRE(p != NULL);
+    const char *worlds[] = { "Main", "Outdoors" };
+    for (int i = 0; i < 2; ++i) {
+        KlyWorld *w = kly_project_world(p, worlds[i]);
+        KLY_REQUIRE(w != NULL);
+        KlyKdlDoc *x = kly_world_extras(w);
+        KlyEnvironmentDesc e;
+        kly_environment_read(kly_kdl_child(&x->root, "environment"), &e);
+        e.sky.time_of_day = 19.2f;
+        e.sky.turbidity = 7.0f;
+        e.sky.cloud_coverage = 0.9f;
+        e.grade.saturation = 0.4f;
+        e.grade.temperature = -0.8f;
+        e.exposure = 2.0f;
+        for (KlyKdlNode *c = x->root.first_child; c; c = c->next)
+            if (strcmp(c->name, "environment") == 0) c->name = "environment_shipped";
+        kly_environment_write(&e, x, NULL);
+    }
+    KLY_REQUIRE(kly_project_save(p, root));
+    kly_project_destroy(p);
+}
+
 static void walk_digests(const char *name, uint32_t workers, bool renderer, int every, int frames, uint64_t *out, int ticks) {
     char root[512];
     rf_copy_example(rf_dir(name, root, sizeof root));
+    if (restyle) restyle_worlds(root);
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = workers, .settings_path = "",
                                                            .renderer = renderer, .cook_assets = true });
     KLY_REQUIRE(rt != NULL);
@@ -976,4 +1007,92 @@ KLY_TEST(example_rendering_leaves_the_simulation_alone) {
     kly_free(a);
     kly_free(b);
     kly_free(c);
+}
+
+/* ---- environment and lights ---- */
+
+/* View 0 follows a camera of its own in the hall (zone-local eye and target). */
+static void hall_camera(KlyRuntime *rt, KlyVec3 eye, KlyVec3 at) {
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    KlyWorld *w = kly_runtime_world(rt, "Main");
+    KlyEntity e = kly_entity_new(ecs);
+    kly_add_id(ecs, e, kly_pair(KLY_ID(InZone), kly_world_zone_entity(w, kly_world_zone_at_cell(w, kly_iv3(0, 0, 0)))));
+    kly_add_id(ecs, e, kly_pair(KLY_ID(InWorld), kly_world_entity(w)));
+    kly_set(ecs, e, KlyTransform, { eye, kly_quat_look_rotation(kly_v3_norm(kly_v3_sub(at, eye)), kly_v3(0, 1, 0)), { 1, 1, 1 } });
+    kly_entity_set_name(ecs, e, "test_cam");
+    kly_set(ecs, e, KlyCamera, { 70.0f, 0.05f, 500.0f });
+    kly_runtime_view_follow_camera(rt, 0, "test_cam");
+}
+
+static void image_stats(const uint8_t *px, uint32_t n, double *lum, double *warm) {
+    double l = 0, wm = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        l += 0.2126 * px[i * 4] + 0.7152 * px[i * 4 + 1] + 0.0722 * px[i * 4 + 2];
+        wm += (double)px[i * 4] - (double)px[i * 4 + 2];
+    }
+    *lum = l / n;
+    *warm = wm / n;
+}
+
+/* The hall's KlyLights reach the renderer: with them the room is brighter
+ * and warmer than with their intensity at 0. */
+KLY_TEST(example_lamps_light_the_hall) {
+    char root[512];
+    rf_copy_example(rf_dir("jac-lamps", root, sizeof root));
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .renderer = true, .cook_assets = true });
+    KLY_REQUIRE(rt != NULL);
+    if (!kly_runtime_renderer(rt)) {
+        fprintf(stderr, "    note: no Vulkan device, lamp test skipped\n");
+        kly_runtime_destroy(rt);
+        return;
+    }
+    KlySettings *s = kly_runtime_settings(rt);
+    kly_setting_set_bool(s, "render.post.auto_exposure", false); /* the same exposure both times */
+    KLY_REQUIRE(kly_runtime_new_game(rt));
+    KLY_EXPECT(kly_runtime_settle(rt, 3));
+    hall_camera(rt, kly_v3(17.0f, 2.0f, 16.0f), kly_v3(9.0f, 0.5f, 9.0f));
+    kly_runtime_run_ticks(rt, 10);
+    enum { W = 128, H = 72 };
+    uint8_t *lit = kly_alloc(W * H * 4), *dark = kly_alloc(W * H * 4);
+    kly_runtime_wait_resident(rt);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, lit));
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    uint32_t lamps = 0;
+    for (uint64_t i = 0; i < 3; ++i) {
+        KlyEntity e = kly_entity_by_guid(ecs, HALL_LAMP_GUID + i);
+        KlyLight *l = e ? kly_get_mut(ecs, e, KlyLight) : NULL;
+        if (!l) continue;
+        l->intensity = 0;
+        lamps++;
+    }
+    KLY_EXPECT_EQ_INT(lamps, 3);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, dark));
+    double ll, lw, dl, dw;
+    image_stats(lit, W * H, &ll, &lw);
+    image_stats(dark, W * H, &dl, &dw);
+    fprintf(stderr, "    hall: lamps on lum %.1f warm %.1f, off lum %.1f warm %.1f\n", ll, lw, dl, dw);
+    KLY_EXPECT(ll > dl + 3.0);
+    KLY_EXPECT(lw > dw + 1.0);
+    kly_free(lit);
+    kly_free(dark);
+    kly_runtime_destroy(rt);
+}
+
+/* Sky, grade and exposure are presentation: worlds with another sky,
+ * clouds and grade simulate tick for tick like the shipped ones while they
+ * render. */
+KLY_TEST(example_sky_and_grade_leave_the_simulation_alone) {
+    enum { T = 90 };
+    uint64_t *a = kly_alloc(sizeof(uint64_t) * T), *b = kly_alloc(sizeof(uint64_t) * T);
+    walk_digests("jac-sky-shipped", 2, true, 2, 1, a, T);
+    restyle = true;
+    walk_digests("jac-sky-restyled", 2, true, 2, 1, b, T);
+    restyle = false;
+    int first = -1;
+    for (int t = 0; t < T; ++t)
+        if (first < 0 && a[t] != b[t]) first = t;
+    KLY_EXPECT_EQ_INT(first, -1);
+    kly_free(a);
+    kly_free(b);
 }

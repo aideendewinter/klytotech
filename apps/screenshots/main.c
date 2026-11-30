@@ -108,13 +108,14 @@ static KlyEntity place(KlyRuntime *rt, const char *world, KlyIVec3 cell, KlyVec3
 }
 
 /* View 0 looks from `eye` at `at` (zone-local, both in that zone). */
-static void look(KlyRuntime *rt, const char *world, KlyIVec3 cell, const char *name, KlyVec3 eye, KlyVec3 at, float fov) {
+static KlyEntity look(KlyRuntime *rt, const char *world, KlyIVec3 cell, const char *name, KlyVec3 eye, KlyVec3 at, float fov) {
     KlyQuat rot = kly_quat_look_rotation(kly_v3_norm(kly_v3_sub(at, eye)), kly_v3(0, 1, 0));
     KlyEntity e = place(rt, world, cell, eye, rot);
     KlyEcs *ecs = kly_runtime_ecs(rt);
     kly_entity_set_name(ecs, e, name);
     kly_set(ecs, e, KlyCamera, { fov, 0.05f, 2000.0f });
     kly_runtime_view_follow_camera(rt, 0, name);
+    return e;
 }
 
 /* Starts in `world` (the player has no body and stays out of the way). */
@@ -151,6 +152,29 @@ static void shot_meadow(Ctx *c) {
     start(rt, "Outdoors", kly_v3(40, 0.2f, 60));
     look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(29.2f, 1.7f, 43.8f), kly_v3(33.0f, 1.35f, 39.6f), 70.0f);
     capture(c, rt, "meadow", 1280, 720, 30);
+    kly_runtime_destroy(rt);
+}
+
+/* The Entrance Hall from its south-east corner: warm lamps, the window's
+ * daylight, the portal to the Meadow and the greeter. */
+static void shot_hall(Ctx *c) {
+    KlyRuntime *rt = runtime(c);
+    if (!rt) { c->failed++; return; }
+    start(rt, "Main", kly_v3(17, 0.2f, 17));
+    look(rt, "Main", kly_iv3(0, 0, 0), "shot_cam", kly_v3(24.0f, 2.2f, 25.0f), kly_v3(10.0f, 1.6f, 11.0f), 70.0f);
+    capture(c, rt, "hall", 1280, 720, 30);
+    kly_runtime_destroy(rt);
+}
+
+/* The Meadow at golden hour, looking into the low sun: the environment's
+ * time of day moved by a KlyEnvironment on the camera. */
+static void shot_sky(Ctx *c) {
+    KlyRuntime *rt = runtime(c);
+    if (!rt) { c->failed++; return; }
+    start(rt, "Outdoors", kly_v3(40, 0.2f, 60));
+    KlyEntity cam = look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(36.0f, 2.2f, 30.0f), kly_v3(26.0f, 4.2f, 33.5f), 75.0f);
+    kly_set(kly_runtime_ecs(rt), cam, KlyEnvironment, { .priority = 1, .time_of_day = 17.4f, .exposure = 1.3f });
+    capture(c, rt, "sky", 1280, 720, 30);
     kly_runtime_destroy(rt);
 }
 
@@ -457,7 +481,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     static const struct { const char *name; void (*fn)(Ctx *); } shots[] = {
-        { "meadow", shot_meadow },             { "characters", shot_characters }, { "editor", shot_editor },
+        { "meadow", shot_meadow },             { "hall", shot_hall },  { "sky", shot_sky },                { "characters", shot_characters }, { "editor", shot_editor },
         { "shader-graph", shot_shader_graph }, { "timeline", shot_timeline },
     };
     for (size_t i = 0; i < sizeof shots / sizeof shots[0]; ++i)

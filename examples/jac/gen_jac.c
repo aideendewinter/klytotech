@@ -16,6 +16,9 @@
  *                        (terrain/<column>.kterr): a level meadow in a bowl of
  *                        rolling hills, a dirt path, rocky slopes, and
  *                        foliage scattered into the zones it stands in
+ *   Both worlds' .kworld carry an `environment`: an afternoon sky with
+ *   drifting clouds and the painterly grade (and a light haze outdoors);
+ *   warm lamps (KlyLight) light the Entrance Hall.
  *
  * Steps 9 and 10:
  *   assets/kit/portal    a frame with a KLY_PORTAL face; one portal in the
@@ -79,6 +82,7 @@
 #include "kly/kdl.h"
 #include "kly/log.h"
 #include "kly/material.h"
+#include "kly/render.h"
 #include "kly/shader_graph.h"
 #include "kly/terrain.h"
 #include "kly/tilebuild.h"
@@ -582,6 +586,7 @@ static uint64_t owner(void *user, int32_t x, int32_t y, int32_t z) {
 #define PLAYER_CAMERA_GUID 0x4a41430000000601ull
 #define INTRO_CAMERA_GUID 0x4a41430000000602ull
 #define INTRO_DIRECTOR_GUID 0x4a41430000000603ull
+#define HALL_LAMP_GUID 0x4a41430000000700ull
 #define JAC_GUID 0x706c617965720001ull /* KLY_RUNTIME_PLAYER_GUID */
 
 /* ---- animation graphs, timelines, cameras ---- */
@@ -1165,6 +1170,48 @@ static bool write_zone(const char *root, KlyWorld *w, KlyZoneKey key, const char
     return ok;
 }
 
+/* The lighting environment of a world (its .kworld's environment node,
+ * KlyEnvironmentDesc in kly/render.h): the sky, sun and clouds, the
+ * painterly grade. Both worlds share the afternoon: the Meadow lit from
+ * behind its portal's camera, the hall's windows by the same sun. */
+static void world_sky(KlyWorld *w, bool outside) {
+    KlyEnvironmentDesc e;
+    kly_environment_default(&e);
+    e.sky.time_of_day = 16.0f;
+    e.sky.sun_azimuth = 20.0f;
+    e.sky.sun_elevation = 55.0f;
+    e.sky.turbidity = 2.8f;
+    e.sky.cloud_coverage = 0.32f;
+    e.sky.cloud_scale = 0.75f;
+    e.sky.cloud_speed = 6.0f;
+    e.sky.ground_albedo = outside ? kly_v3(0.16f, 0.21f, 0.1f) : kly_v3(0.22f, 0.2f, 0.17f);
+    e.exposure = outside ? 1.45f : 1.25f; /* a high key: the bright sky would meter the scene down */
+    if (outside) { /* a light haze over the hills */
+        e.fog = (KlyRenderFog){ .density = 0.002f, .height_falloff = 0.05f, .base_height = 0.0f, .anisotropy = 0.6f,
+                                .distance = 160.0f };
+    }
+    kly_environment_write(&e, kly_world_extras(w), NULL);
+}
+
+/* Warm lamps of the Entrance Hall (KlyLight): two by the walls, one over
+ * the middle that casts shadows. */
+static void hall_lamps(KlyStrBuf *sb) {
+    static const struct { float x, y, z, intensity, range; bool shadows; } lamps[] = {
+        { 9.0f, 3.2f, 9.0f, 12.0f, 12.0f, false },
+        { 25.0f, 3.2f, 9.0f, 12.0f, 12.0f, false },
+        { 17.0f, 4.2f, 24.0f, 22.0f, 16.0f, true },
+    };
+    for (uint32_t i = 0; i < sizeof lamps / sizeof lamps[0]; ++i)
+        kly_sb_appendf(sb,
+                       "entity %llu {\n"
+                       "    KlyName name=\"hall_lamp_%u\"\n"
+                       "    KlyTransform { pos %.1f %.1f %.1f; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }\n"
+                       "    KlyLight type=0 intensity=%.1f range=%.1f shadows=%s { color 1.0 0.7 0.42; }\n"
+                       "}\n",
+                       (unsigned long long)(HALL_LAMP_GUID + i), i, (double)lamps[i].x, (double)lamps[i].y, (double)lamps[i].z,
+                       (double)lamps[i].intensity, (double)lamps[i].range, lamps[i].shadows ? "#true" : "#false");
+}
+
 /* A static slab under a zone so dynamic props have something to land on. */
 static void ground_entity(KlyStrBuf *sb, uint64_t guid, float hx, float y, float hz) {
     kly_sb_appendf(sb,
@@ -1226,6 +1273,7 @@ static bool interior(const char *root, KlyProject *p) {
     kly_project_set_start_zone(p, keys[0]);
     kly_kdl_add(kly_world_extras(w), NULL, "tileset");
     kly_kdl_arg(kly_world_extras(w), kly_world_extras(w)->root.last_child, kly_kdl_str(kly_world_extras(w), "interior"));
+    world_sky(w, false);
 
     KlyTileset ts;
     if (!interior_tileset(&ts)) return false;
@@ -1266,7 +1314,7 @@ static bool interior(const char *root, KlyProject *p) {
                            "}\n",
                            (unsigned long long)asset_guid("kit/crate.gltf"));
         }
-        if (i == 0) animated_entities(&e), cine_entities(&e);
+        if (i == 0) animated_entities(&e), cine_entities(&e), hall_lamps(&e);
         door_entities(g, &ts, w, keys[i], per, &doors, &e);
         ok = write_zone(root, w, keys[i], kly_sb_cstr(&e), g, &ts, per);
         kly_sb_free(&e);
@@ -1426,6 +1474,7 @@ static bool outdoors(const char *root, KlyProject *p) {
                                                               .cell_size = { 64, 32, 64 }, .seed = 8 });
     kly_kdl_add(kly_world_extras(w), NULL, "tileset");
     kly_kdl_arg(kly_world_extras(w), kly_world_extras(w)->root.last_child, kly_kdl_str(kly_world_extras(w), "terrain"));
+    world_sky(w, true);
     KlyTileset ts;
     KlyTilesetError err;
     if (!kly_tileset_parse(&ts, KLY_STR(terrain_text), &err)) {
