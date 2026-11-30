@@ -145,7 +145,7 @@ static void load_frames(KlyRuntime *rt, uint32_t w, uint32_t h, uint8_t *px0, ui
     KLY_EXPECT(kly_runtime_render_offscreen(rt, w, h, px1));
 }
 
-KLY_TEST(example_frames_after_a_load_match_the_uninterrupted_run) {
+KLY_TEST_SLOW(example_frames_after_a_load_match_the_uninterrupted_run) {
     char root[512];
     rf_copy_example(rf_dir("jac-load-frames", root, sizeof root));
     KlyRuntimeDesc desc = { .project_path = root, .workers = 2, .settings_path = "", .renderer = true, .cook_assets = true };

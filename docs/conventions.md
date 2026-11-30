@@ -101,10 +101,90 @@ Module dependency order (a module may only include headers of modules to its lef
   emulated, see known-issues). On
   Windows run the test executables from a desktop session: processes started
   through WSL interop may land in session 0, which has no visible desktop.
-- `tools/test.sh` (zig build test) and `tools/sanitize.sh` (ASan + UBSan, system
-  compiler) must both pass before committing.
 - Determinism tests compare `kly_ecs_state_hash` or module-specific hashes across
   thread counts and runs.
+- `KLY_TEST_SLOW(name)` marks a case that is expensive by nature (long
+  simulations and replays, timing runs, exhaustive sweeps over edits,
+  bodies or worker counts). Quick runs skip it; full runs, and every CI
+  tier, run it. A slow fixture is not a reason to mark a case slow: make the
+  fixture smaller or share it across the suite (the character base comes
+  from the build, `tests/char_base.h`).
+
+## Running tests
+
+| Command | What runs |
+| --- | --- |
+| `tools/test.sh -j2` | every suite, every case (Debug): the full run |
+| `tools/test.sh -j2 --quick` | every suite, slow cases skipped |
+| `tools/test.sh -j2 --changed [BASE]` | the suites the changes since `BASE` (default `main`; committed, staged, unstaged and untracked files) can reach, every case |
+| `tools/test.sh -j2 --changed --quick` | both |
+| `tools/test.sh -Dfilter=ecs -Dtest-filter=map` | suites / cases by name |
+| `tools/sanitize.sh -j2 [suite]` | every suite under ASan + UBSan (system compiler) |
+| `tools/test-windows.sh -j2 [--quick] [--changed]` | the suites cross-compiled for Windows, run through WSL interop |
+| `tools/xvfb-test.sh` | the windowed tests on a private Xvfb |
+
+`--changed` follows the includes (`tools/affected-suites.sh`): a suite is
+affected when the changed file is in what its test file includes,
+transitively, a module's header pulling in all of that module's sources.
+Engine sources, test files and test-only helper headers narrow the run;
+docs, Markdown and `.github/` change nothing; anything else (public and
+engine headers, shaders, build files, `module.zig`, `tests/test_main.c`,
+`tests/kly_test.h`, fixtures, `third_party/`, `tools/`, `examples/`,
+`apps/`, new or deleted files no module lists) runs every suite. Every run
+ends with a table of the suites' times and the slowest cases
+(`tools/test-times.sh`; the suites write them when `KLY_TEST_REPORT=<dir>`
+is set).
+
+When each is due:
+
+- **While working**: `--changed`, `--quick` or both, or a filter. Neither
+  is enough to merge.
+- **Before every merge into main**: the full `tools/test.sh -j2` (no
+  `--quick`, no `--changed`) and `tools/lint-determinism.sh` pass.
+- **`tools/sanitize.sh -j2`, then `tools/check-symbols.sh`**, before merging
+  when the change touches C or C++ that allocates, frees, owns, resizes or
+  indexes memory, parses or writes files or serialized data (loaders,
+  cookers, save files, `.kchar`/`.kcbase`, KDL, glTF), runs on several
+  threads or jobs, or calls third-party code (Jolt, VMA, HarfBuzz/FreeType,
+  SDL, miniaudio); also after adding or renaming engine sources or public
+  symbols (check-symbols), and after a dependency bump. Changes only to
+  tests' expectations, docs, shaders or build scripts don't need it.
+- **`tools/test-windows.sh -j2`**, before merging when the change touches
+  `engine/platform`, `engine/core` (fs, thread, job, mem), `engine/module`
+  (processes, dynamic libraries), the editor's play mode, anything under
+  `#if defined(_WIN32)`, paths, file I/O or process handling, the build
+  files or a dependency.
+- **`tools/xvfb-test.sh`**, before merging when the change touches the
+  swapchain, window or display settings (`engine/platform`, `engine/rhi`'s
+  swapchain, the runtime's display settings).
+
+CI runs all of these again (below): pull requests into main and pushes to
+main get sanitize and the Windows windowed tests, every push gets Linux
+(ReleaseSafe), Windows (ReleaseFast) and the Xvfb windowed tests, the
+nightly run adds Debug on both and macOS. Merging straight to main without
+a pull request means sanitize first runs after the push, so the local
+requirements above are what keeps main green.
+
+## CI tiers
+
+`.github/workflows/ci.yml` (tests) and `checks.yml` (cheap checks):
+
+| Tier | When | Jobs |
+| --- | --- | --- |
+| checks | every push and pull request, docs-only included; nightly | determinism lint, executable scripts, dependencies unpack (`tools/check-deps.sh`) |
+| fast | every push and pull request (not docs-only) | Linux ReleaseSafe and Windows ReleaseFast: every suite, every case; windowed tests on Xvfb |
+| main | pushes to main, pull requests into main | fast, plus ASan + UBSan with check-symbols, windowed tests on Windows |
+| full | nightly (03:23 UTC), manual runs (`gh workflow run ci.yml`, tier selectable) | main, plus Debug on Linux and Windows, ReleaseFast on Linux, macOS Debug and ReleaseFast (non-blocking) |
+
+A pull request from a branch of this repository runs only what its tier
+adds (its branch's push run has the fast tier). A newer push cancels the
+older run of the same branch. Each job restores zig's caches from the
+newest run of the same job and mode (`actions/cache`, keyed on the OS, the
+mode, the Zig version and `build.zig.zon`) and saves them trimmed by
+`tools/ci-prune-zig-cache.sh` (third-party libraries, Jolt, shaders and
+engine objects kept; test executables and the engine libraries, which every
+commit rebuilds, dropped); fetched packages are cached on `build.zig.zon`
+alone.
 
 ## Build caches
 

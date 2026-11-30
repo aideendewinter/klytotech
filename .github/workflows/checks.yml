@@ -1,0 +1,42 @@
+name: checks
+# The cheap checks, for every push and pull request (docs-only ones too,
+# which skip ci.yml) and nightly: determinism lint, executable scripts and
+# whether every dependency unpacks everywhere.
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  determinism-lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: tools/lint-determinism.sh
+      # Checkouts on Windows drives don't record the executable bit, so a
+      # new script can land without it: every tracked script with a shebang
+      # must be committed as 100755.
+      - name: Scripts are executable
+        run: |
+          bad=$(git ls-files -s -- '*.sh' | while read -r mode _ _ path; do
+            [ "$mode" = 100755 ] || ! head -c2 "$path" | grep -q '#!' || echo "$path"; done)
+          [ -z "$bad" ] || { echo "not executable in git (git update-index --chmod=+x):"; echo "$bad"; exit 1; }
+
+  # Every package in build.zig.zon (lazy ones and their own dependencies
+  # included) must unpack for a normal user on every host: no symlinks
+  # (Windows needs admin rights or Developer Mode for them; the hosted
+  # Windows runners are admin, so the test jobs would not notice), no
+  # Windows-reserved names or characters, no paths differing only by case.
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: tools/check-deps.sh

@@ -57,8 +57,10 @@ bool kly_runtime_camera(const KlyRuntime *rt, uint32_t view, uint32_t width, uin
 /* ---- environment and focus (presentation only) ---- */
 
 /* Hot reload: a .kworld that changed on disk gives its world a new
- * environment node (the rest of the file needs a restart). The first poll
- * only notes the files' times. */
+ * environment node (the rest of the file needs a restart). Changes are
+ * found by content, not modification time: file times can stay equal
+ * across a quick rewrite (Windows advances them in ~15 ms steps). The first
+ * poll only notes the files' contents. */
 void rt_poll_world_environments(KlyRuntime *rt) {
     rt->world_polls = 0;
     if (!rt->project_path) return;
@@ -66,22 +68,27 @@ void rt_poll_world_environments(KlyRuntime *rt) {
         RtWorld *rw = *rwp;
         KlyStrBuf path = { 0 };
         kly_project_world_path(rw->world, rt->project_path, &path);
-        uint64_t mtime = kly_fs_mtime(kly_sb_cstr(&path));
-        if (mtime && rw->env_mtime && mtime != rw->env_mtime) {
-            KlyKdlDoc *doc = KLY_NEW(KlyKdlDoc);
-            kly_kdl_init(doc);
-            if (kly_kdl_parse_file(doc, kly_sb_cstr(&path))) {
-                if (rw->env_file) kly_kdl_free(rw->env_file);
-                kly_free(rw->env_file);
-                rw->env_file = doc;
-                kly_log_info("runtime: reloaded the environment of %s", kly_world_key(rw->world));
-            } else {
-                kly_log_warn("runtime: %s: %s (environment kept)", kly_sb_cstr(&path), doc->error);
-                kly_kdl_free(doc);
-                kly_free(doc);
+        size_t size = 0;
+        char *text = kly_fs_read(kly_sb_cstr(&path), &size);
+        if (text) {
+            uint64_t hash = kly_hash_bytes(text, size, 0x6b6c7977u) | 1u;
+            if (rw->env_hash && hash != rw->env_hash) {
+                KlyKdlDoc *doc = KLY_NEW(KlyKdlDoc);
+                kly_kdl_init(doc);
+                if (kly_kdl_parse(doc, (KlyStr){ text, size })) {
+                    if (rw->env_file) kly_kdl_free(rw->env_file);
+                    kly_free(rw->env_file);
+                    rw->env_file = doc;
+                    kly_log_info("runtime: reloaded the environment of %s", kly_world_key(rw->world));
+                } else {
+                    kly_log_warn("runtime: %s: %s (environment kept)", kly_sb_cstr(&path), doc->error);
+                    kly_kdl_free(doc);
+                    kly_free(doc);
+                }
             }
+            rw->env_hash = hash;
+            kly_free(text);
         }
-        if (mtime) rw->env_mtime = mtime;
         kly_sb_free(&path);
     }
 }

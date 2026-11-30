@@ -1,10 +1,17 @@
 /* Klytotech — minimal test harness.
  *
  *   KLY_TEST(name) { KLY_EXPECT(x == 1); KLY_EXPECT_EQ_INT(a, b); }
+ *   KLY_TEST_SLOW(name) { ... }   skipped by quick runs (KLY_TEST_QUICK=1)
  *
  * Tests self-register. Each test file links with tests/test_main.c, which
  * runs everything (or tests whose names contain argv[1]) and checks for
- * leaked allocations per test. */
+ * leaked allocations per test.
+ *
+ * Slow cases are the inherently expensive ones (long simulations, timing
+ * runs, exhaustive sweeps) whose ground the quick cases of the suite cover
+ * in part; full runs (the default, and every CI tier before merging) still
+ * run them. Don't mark a case slow to hide a slow fixture: make the fixture
+ * cheaper or share it across the suite. */
 #ifndef KLY_TEST_H
 #define KLY_TEST_H
 
@@ -20,7 +27,10 @@ typedef struct KlyTestCase {
     const char *file;
     KlyTestFn fn;
     struct KlyTestCase *next;
+    unsigned flags; /* KLY_TEST_FLAG_* */
 } KlyTestCase;
+
+#define KLY_TEST_FLAG_SLOW 1u
 
 void kly_test_register(KlyTestCase *tc);
 void kly_test_fail(const char *file, int line, const char *fmt, ...) KLY_PRINTF(3, 4);
@@ -39,10 +49,18 @@ const char *kly_test_tmpdir(void);
 #define KLY_TEST_CTOR(fn) __attribute__((constructor)) static void fn(void)
 #endif
 
-#define KLY_TEST(name)                                                                 \
-    static void kly_test_fn_##name(void);                                              \
-    static KlyTestCase kly_test_case_##name = { #name, __FILE__, kly_test_fn_##name, 0 }; \
-    KLY_TEST_CTOR(kly_test_reg_##name) { kly_test_register(&kly_test_case_##name); }   \
+#define KLY_TEST(name)                                                                        \
+    static void kly_test_fn_##name(void);                                                     \
+    static KlyTestCase kly_test_case_##name = { #name, __FILE__, kly_test_fn_##name, 0, 0u }; \
+    KLY_TEST_CTOR(kly_test_reg_##name) { kly_test_register(&kly_test_case_##name); }          \
+    static void kly_test_fn_##name(void)
+
+/* (Separate bodies, not one macro calling another: a name passed on would be
+ * macro-expanded before pasting.) */
+#define KLY_TEST_SLOW(name)                                                                                   \
+    static void kly_test_fn_##name(void);                                                                     \
+    static KlyTestCase kly_test_case_##name = { #name, __FILE__, kly_test_fn_##name, 0, KLY_TEST_FLAG_SLOW }; \
+    KLY_TEST_CTOR(kly_test_reg_##name) { kly_test_register(&kly_test_case_##name); }                          \
     static void kly_test_fn_##name(void)
 
 #define KLY_EXPECT(cond)                                                               \

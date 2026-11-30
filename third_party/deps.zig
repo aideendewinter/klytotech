@@ -11,6 +11,8 @@
 //! Everything except SDL is compiled into one static library,
 //! `kly_third_party`, with relaxed warnings and no sanitizer instrumentation
 //! (it isn't our code). The engine and every test executable link both.
+//! Both are built in `optimize`, build.zig's -Ddeps-optimize (default
+//! ReleaseFast), whatever mode the engine is built in.
 const std = @import("std");
 
 /// Defines that must match between miniaudio_impl.c and engine/audio.

@@ -115,6 +115,8 @@ const meshopt_sources = [_][]const u8{
 pub const ThirdParty = struct {
     b: *std.Build,
     target: std.Build.ResolvedTarget,
+    /// The mode the third-party static libraries are built in (build.zig's
+    /// -Ddeps-optimize), whatever the engine's.
     optimize: std.builtin.OptimizeMode,
     vulkan: ?*std.Build.Step.Compile = null,
     meshopt: ?*std.Build.Step.Compile = null,
@@ -319,7 +321,9 @@ pub const ThirdParty = struct {
 
     fn staticLib(tp: *ThirdParty, name: []const u8) *std.Build.Step.Compile {
         const b = tp.b;
-        const mod = b.createModule(.{ .target = tp.target, .optimize = tp.optimize, .link_libc = true });
+        // Third-party: not instrumented (like the text stack and the media
+        // libraries).
+        const mod = b.createModule(.{ .target = tp.target, .optimize = tp.optimize, .link_libc = true, .sanitize_c = .off });
         return b.addLibrary(.{ .name = name, .root_module = mod });
     }
 
