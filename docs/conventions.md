@@ -140,7 +140,10 @@ When each is due:
 - **While working**: `--changed`, `--quick` or both, or a filter. Neither
   is enough to merge.
 - **Before every merge into main**: the full `tools/test.sh -j2` (no
-  `--quick`, no `--changed`) and `tools/lint-determinism.sh` pass.
+  `--quick`, no `--changed`) and `tools/lint-determinism.sh` pass, and
+  `zig build test-bins -Doptimize=ReleaseFast` compiles: tests build in
+  Debug, where `KLY_ASSERT` is live, so a variable only an assertion reads
+  becomes an unused-variable error only in release builds.
 - **`tools/sanitize.sh -j2`, then `tools/check-symbols.sh`**, before merging
   when the change touches C or C++ that allocates, frees, owns, resizes or
   indexes memory, parses or writes files or serialized data (loaders,
