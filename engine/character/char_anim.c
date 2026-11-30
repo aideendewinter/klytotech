@@ -222,7 +222,9 @@ static const char *joint_name_static(const char *n) {
 
 const char *kly_char_retarget_bone(const char *src) {
     if (!src || !src[0]) return NULL;
-    if (kly_char_joint_find(src) >= 0) return joint_name_static(src);
+    int32_t own = kly_char_joint_find(src);
+    /* the twist bones are driven by the secondary motion, never keyed */
+    if (own >= 0) return J_IS_TWIST(own) ? NULL : joint_name_static(src);
     /* drop namespaces ("mixamorig:", "Armature|") and Rigify layers */
     const char *s = src;
     for (const char *p = src; *p; ++p)

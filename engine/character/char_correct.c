@@ -83,6 +83,12 @@ struct KlyCharSecondary {
     float ankle_rest_y, scale;
     float press;           /* last step: how hard the legs pressed (0..1) */
     float press_region[KLY_CHAR_LEGS_PRESS_COUNT]; /* last step: per side and region of the leg */
+    /* twist bones and the bend correctives: bind-space joint positions,
+     * the twist bones' bind matrices, each bend's hinge and rest direction */
+    KlyVec3 bpos[J_COUNT];
+    KlyMat4 tw_bind[J_COUNT - J_TWIST_FIRST];
+    KlyVec3 bend_h[CHAR_BEND_COUNT], bend_d[CHAR_BEND_COUNT];
+    float bend[CHAR_BEND_COUNT]; /* last step's bend weights */
     /* the animated ankles' world positions last step (planted feet are
      * low and slow), with whether they are known */
     KlyVec3 ankle_prev[2];
@@ -244,6 +250,14 @@ KlyCharSecondary *kly_char_secondary_create(const KlyCharBake *b, KlyCharRest re
         }
     }
     blend(s);
+    for (int j = 0; j < J_COUNT; ++j) s->bpos[j] = b->joints_desc[j].position;
+    for (int j = J_TWIST_FIRST; j < J_COUNT; ++j) s->tw_bind[j - J_TWIST_FIRST] = kly_mat4_inverse(s->ib[j]);
+    for (uint32_t c = 0; c < CHAR_BEND_COUNT; ++c) {
+        CharBend bd;
+        char_bend(c, &bd);
+        s->bend_h[c] = char_bend_hinge(&bd, s->bpos[bd.j], s->bpos[bd.e]);
+        s->bend_d[c] = kly_v3_norm(kly_v3_sub(s->bpos[bd.e], s->bpos[bd.j]));
+    }
     s->ankle_rest_y = b->joints_desc[J_FOOT_L].position.y;
     s->scale = kly_v3_len(kly_v3_sub(b->joints_desc[J_HEAD].position, b->joints_desc[J_FOOT_L].position));
     return s;
@@ -284,6 +298,20 @@ uint32_t kly_char_secondary_press_weights(const KlyCharSecondary *s, float *out,
     uint32_t n = cap < KLY_CHAR_LEGS_PRESS_COUNT ? cap : KLY_CHAR_LEGS_PRESS_COUNT;
     for (uint32_t i = 0; out && i < n; ++i) out[i] = s ? s->press_region[i] : 0.0f;
     return n;
+}
+
+uint32_t kly_char_secondary_bend_weights(const KlyCharSecondary *s, float *out, uint32_t cap) {
+    uint32_t n = cap < KLY_CHAR_JOINT_BEND_COUNT ? cap : KLY_CHAR_JOINT_BEND_COUNT;
+    for (uint32_t i = 0; out && i < n; ++i) out[i] = s ? s->bend[i] : 0.0f;
+    return n;
+}
+
+const char *kly_char_joint_bend_name(uint32_t i) {
+    static const char *const names[KLY_CHAR_JOINT_BEND_COUNT] = {
+        "jointBend.L.elbow", "jointBend.L.knee", "jointBend.L.shoulder", "jointBend.L.hip",
+        "jointBend.R.elbow", "jointBend.R.knee", "jointBend.R.shoulder", "jointBend.R.hip",
+    };
+    return i < KLY_CHAR_JOINT_BEND_COUNT ? names[i] : NULL;
 }
 
 const char *kly_char_legs_press_name(uint32_t i) {
@@ -697,6 +725,67 @@ static void press_weights(KlyCharSecondary *s, const KlyMat4 *models) {
         }
 }
 
+/* ---- twist and bends ---- */
+
+/* The rotation a bone gives the skin (bind space to model space). */
+static KlyQuat skin_rot(const KlyCharSecondary *s, const KlyMat4 *models, int j) {
+    return kly_quat_norm(kly_quat_from_mat4(kly_mat4_mul(models[j], s->ib[j])));
+}
+
+/* The twist of q about the unit axis a (q = swing * twist). */
+static KlyQuat twist_about(KlyQuat q, KlyVec3 a) {
+    float d = q.x * a.x + q.y * a.y + q.z * a.z;
+    KlyQuat t = { a.x * d, a.y * d, a.z * d, q.w };
+    float l = sqrtf(t.x * t.x + t.y * t.y + t.z * t.z + t.w * t.w);
+    if (l < 1e-8f) return kly_quat_identity();
+    return (KlyQuat){ t.x / l, t.y / l, t.z / l, t.w / l };
+}
+
+/* Each twist bone onto its limb's twist (kly/char_anim.h): the forearm's
+ * takes the hand's twist about the forearm, the upper arm's and the
+ * thigh's undo their bone's twist against the shoulder or the hips, each
+ * about the limb's axis through its joint. */
+static uint32_t drive_twists(const KlyCharSecondary *s, KlyMat4 *models) {
+    /* twist bone, limb bone, the bone it twists against, the limb's far joint */
+    static const int8_t tw[6][4] = {
+        { J_FOREARM_TWIST_L, J_FOREARM_L, J_HAND_L, J_HAND_L }, { J_ARM_TWIST_L, J_ARM_L, J_SHOULDER_L, J_FOREARM_L },
+        { J_UPLEG_TWIST_L, J_UPLEG_L, J_HIPS, J_LEG_L },        { J_FOREARM_TWIST_R, J_FOREARM_R, J_HAND_R, J_HAND_R },
+        { J_ARM_TWIST_R, J_ARM_R, J_SHOULDER_R, J_FOREARM_R },  { J_UPLEG_TWIST_R, J_UPLEG_R, J_HIPS, J_LEG_R },
+    };
+    uint32_t changed = 0;
+    for (int i = 0; i < 6; ++i) {
+        int t = tw[i][0], limb = tw[i][1], ref = tw[i][2], far = tw[i][3];
+        bool fore = limb == J_FOREARM_L || limb == J_FOREARM_R;
+        KlyQuat ql = skin_rot(s, models, limb), qr = skin_rot(s, models, ref);
+        KlyQuat rel = fore ? kly_quat_mul(kly_quat_conj(ql), qr) : kly_quat_mul(kly_quat_conj(qr), ql);
+        KlyQuat q = twist_about(rel, kly_v3_norm(kly_v3_sub(s->bpos[far], s->bpos[limb])));
+        if (q.w < 0) q = (KlyQuat){ -q.x, -q.y, -q.z, -q.w };
+        if (!fore) q = kly_quat_conj(q);
+        KlyVec3 pv = s->bpos[limb];
+        KlyMat4 m = kly_mat4_mul(kly_mat4_translate(pv), kly_mat4_mul(kly_mat4_from_quat(q), kly_mat4_translate(kly_v3_neg(pv))));
+        KlyMat4 out = kly_mat4_mul(kly_mat4_mul(kly_mat4_mul(models[limb], s->ib[limb]), m), s->tw_bind[t - J_TWIST_FIRST]);
+        if (memcmp(&out, &models[t], sizeof out) != 0) changed = KLY_CHAR_SECONDARY_TWIST;
+        models[t] = out;
+    }
+    return changed;
+}
+
+/* Each bend corrective's weight: the turn of its bone against the one
+ * above about the joint's hinge (the bone's rest direction turned by the
+ * pose, in the plane across the hinge), over the bend the corrective was
+ * made at. */
+static void bend_weights(KlyCharSecondary *s, const KlyMat4 *models) {
+    for (uint32_t c = 0; c < CHAR_BEND_COUNT; ++c) {
+        CharBend bd;
+        char_bend(c, &bd);
+        KlyQuat rel = kly_quat_mul(kly_quat_conj(skin_rot(s, models, bd.frame)), skin_rot(s, models, bd.root));
+        KlyVec3 h = s->bend_h[c], d0 = s->bend_d[c], d1 = kly_quat_rotate(rel, d0);
+        d1 = kly_v3_sub(d1, kly_v3_scale(h, kly_v3_dot(h, d1)));
+        float ang = cm_atan2(kly_v3_dot(kly_v3_cross(d0, d1), h), kly_v3_dot(d0, d1));
+        s->bend[c] = cm_saturate(ang / CHAR_BEND_ANGLE);
+    }
+}
+
 /* ---- hair ---- */
 
 static KlyVec3 xform(KlyMat4 m, KlyVec3 p) { return kly_mat4_mul_point(m, p); }
@@ -715,6 +804,8 @@ uint32_t kly_char_secondary_step(KlyCharSecondary *s, KlyMat4 *models, uint32_t 
         if (s->press > 0) press_weights(s, models);
         if (separate_planted(s, models, n, allow, planted)) changed |= KLY_CHAR_SECONDARY_LEGS;
     }
+    changed |= drive_twists(s, models);
+    bend_weights(s, models);
     if (s->desc.no_hair || !s->strand_count) return changed;
     /* colliders in world space, moved by their bones */
     float wscale = kly_v3_len(kly_v3(world.m[0], world.m[1], world.m[2]));

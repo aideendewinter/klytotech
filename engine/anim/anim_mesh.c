@@ -845,8 +845,15 @@ void kly_anim_palette(const KlyAnimMesh *m, const uint32_t *joint_bones, const K
 
 /* ---- deformation ---- */
 
+float kly_mat4_uniform_scale(KlyMat4 m) {
+    float sx = kly_v3_len(kly_v3(m.m[0], m.m[1], m.m[2])), sy = kly_v3_len(kly_v3(m.m[4], m.m[5], m.m[6]));
+    float sz = kly_v3_len(kly_v3(m.m[8], m.m[9], m.m[10]));
+    return (sx + sy + sz) / 3.0f;
+}
+
 KlyDualQuat kly_dual_quat_from_mat4(KlyMat4 m) {
-    KlyQuat r = kly_quat_from_mat4(m);
+    /* a collapsed matrix (scale 0) has no rotation: identity */
+    KlyQuat r = kly_mat4_uniform_scale(m) > 1e-12f ? kly_quat_from_mat4(m) : kly_quat_identity();
     KlyVec3 t = kly_v3(m.m[12], m.m[13], m.m[14]);
     /* dual = 0.5 * (t, 0) * r */
     KlyQuat tq = { t.x, t.y, t.z, 0.0f };
@@ -898,10 +905,12 @@ void kly_anim_deform(const KlyAnimMesh *m, const float *weights, const KlyMat4 *
     float *w = m->morph_count <= 64 ? wbuf : (float *)kly_alloc(sizeof(float) * m->morph_count);
     kly_anim_mesh_resolve_weights(m, weights, w);
     KlyDualQuat *dqs = NULL;
+    float *dsc = NULL;
     uint32_t jc = KLY_MAX(m->joint_count, 1u);
     if (palette && mode == KLY_SKINNING_DUAL_QUATERNION) {
         dqs = (KlyDualQuat *)kly_alloc(sizeof(KlyDualQuat) * jc);
-        for (uint32_t j = 0; j < jc; j++) dqs[j] = kly_dual_quat_from_mat4(palette[j]);
+        dsc = (float *)kly_alloc(sizeof(float) * jc);
+        for (uint32_t j = 0; j < jc; j++) dqs[j] = kly_dual_quat_from_mat4(palette[j]), dsc[j] = kly_mat4_uniform_scale(palette[j]);
     }
     for (uint32_t v = 0; v < m->vertex_count; v++) {
         KlyVec3 p = m->positions[v], n = m->normals[v];
@@ -918,12 +927,14 @@ void kly_anim_deform(const KlyAnimMesh *m, const float *weights, const KlyMat4 *
         if (palette) {
             if (dqs) {
                 KlyDualQuat b = { { 0, 0, 0, 0 }, { 0, 0, 0, 0 } };
+                float sc = 0.0f;
                 KlyQuat pivot = dqs[m->skin ? m->skin[v].joints[0] : 0].real;
                 for (int k = 0; k < 8; k++) {
                     uint32_t jk;
                     float wk = influence(m, v, k, &jk);
                     if (wk == 0.0f) continue;
                     KlyDualQuat d = dqs[jk];
+                    sc += dsc[jk] * wk;
                     if (kly_quat_dot(d.real, pivot) < 0.0f) wk = -wk;
                     b.real.x += d.real.x * wk, b.real.y += d.real.y * wk, b.real.z += d.real.z * wk, b.real.w += d.real.w * wk;
                     b.dual.x += d.dual.x * wk, b.dual.y += d.dual.y * wk, b.dual.z += d.dual.z * wk, b.dual.w += d.dual.w * wk;
@@ -932,7 +943,7 @@ void kly_anim_deform(const KlyAnimMesh *m, const float *weights, const KlyMat4 *
                 float inv = len > 0 ? 1.0f / len : 0.0f;
                 b.real = (KlyQuat){ b.real.x * inv, b.real.y * inv, b.real.z * inv, b.real.w * inv };
                 b.dual = (KlyQuat){ b.dual.x * inv, b.dual.y * inv, b.dual.z * inv, b.dual.w * inv };
-                p = kly_dual_quat_transform(b, p);
+                p = kly_dual_quat_transform(b, kly_v3_scale(p, sc));
                 n = kly_quat_rotate(b.real, n);
                 t = kly_quat_rotate(b.real, t);
             } else {
@@ -957,6 +968,7 @@ void kly_anim_deform(const KlyAnimMesh *m, const float *weights, const KlyMat4 *
         }
     }
     kly_free(dqs);
+    kly_free(dsc);
     if (w != wbuf) kly_free(w);
 }
 

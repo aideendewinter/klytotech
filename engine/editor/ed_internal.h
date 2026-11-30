@@ -275,6 +275,7 @@ typedef struct EdSceneBox {
     uint32_t color;        /* 0xRRGGBBAA */
     uint32_t zone;         /* index into EdScene.zones */
     bool selected;
+    bool dual_quaternion;  /* skinning mode (characters: dual quaternions) */
 } EdSceneBox;
 typedef struct EdSceneMesh {
     uint64_t model;        /* model asset GUID, or 0: resolve `path` */
@@ -308,6 +309,7 @@ typedef struct EdSceneSkin {
     uint32_t first_weight, morph_count; /* EdScene.skin_weights (0: the mesh's defaults) */
     uint32_t zone;         /* index into EdScene.zones */
     bool selected;
+    bool dual_quaternion;  /* skinning mode (characters: dual quaternions) */
     /* materials (characters: the bake's), valid for the frame; NULL = the model's */
     const KlyMaterialDesc *mats;
     uint32_t mat_count;

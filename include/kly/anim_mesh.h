@@ -274,7 +274,10 @@ uint32_t kly_anim_mesh_bind_joints(const KlyAnimMesh *m, const KlySkeleton *s, u
 
 typedef enum KlySkinningMode {
     KLY_SKINNING_LINEAR,          /* linear blend skinning */
-    KLY_SKINNING_DUAL_QUATERNION, /* rigid parts of the palette (scale is ignored) */
+    /* rigid parts of the palette blended as dual quaternions, each joint's
+     * uniform scale (kly_mat4_uniform_scale) blended linearly and applied
+     * first (shear and non-uniform scale are dropped) */
+    KLY_SKINNING_DUAL_QUATERNION,
 } KlySkinningMode;
 
 /* Skinning palette: one matrix per joint, from mesh space to the output
@@ -308,8 +311,11 @@ typedef struct KlyDualQuat {
     KlyQuat real, dual;
 } KlyDualQuat;
 
-/* Rotation + translation of a matrix (scale and shear dropped). */
+/* Rotation + translation of a matrix (scale and shear dropped; identity
+ * rotation for a collapsed matrix). */
 KlyDualQuat kly_dual_quat_from_mat4(KlyMat4 m);
+/* Mean length of a matrix's basis columns (dual quaternion skinning's scale). */
+float kly_mat4_uniform_scale(KlyMat4 m);
 KlyVec3 kly_dual_quat_transform(KlyDualQuat dq, KlyVec3 p);
 
 /* ---- small math shared by the animation modules -------------------------------- */

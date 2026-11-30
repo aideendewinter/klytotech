@@ -560,6 +560,18 @@ static void push_skin(KlyEditor *ed, EdScene *s, EdCharView *v, uint64_t key, Kl
     sk.morph_count = mc;
     for (uint32_t m = 0; m < mc; ++m) kly_vec_push(&s->skin_weights, 0.0f);
     kly_char_bake_morph_weights(b, &s->skin_weights.data[sk.first_weight]);
+    /* the pose correctives the secondary motion drives (as the runtime does) */
+    if (v->sec) {
+        float pw[KLY_CHAR_LEGS_PRESS_COUNT + KLY_CHAR_JOINT_BEND_COUNT];
+        kly_char_secondary_press_weights(v->sec, pw, KLY_CHAR_LEGS_PRESS_COUNT);
+        kly_char_secondary_bend_weights(v->sec, pw + KLY_CHAR_LEGS_PRESS_COUNT, KLY_CHAR_JOINT_BEND_COUNT);
+        for (uint32_t r = 0; r < KLY_CHAR_LEGS_PRESS_COUNT + KLY_CHAR_JOINT_BEND_COUNT; ++r) {
+            const char *name = r < KLY_CHAR_LEGS_PRESS_COUNT ? kly_char_legs_press_name(r) : kly_char_joint_bend_name(r - KLY_CHAR_LEGS_PRESS_COUNT);
+            int32_t m = kly_char_bake_find_morph(b, name);
+            if (m >= 0 && (uint32_t)m < mc) s->skin_weights.data[sk.first_weight + (uint32_t)m] = pw[r];
+        }
+    }
+    sk.dual_quaternion = true;
     kly_vec_push(&s->skins, sk);
 }
 

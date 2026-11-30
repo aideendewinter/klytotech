@@ -146,6 +146,16 @@ void kly_char_bake_morph_weights(const KlyCharBake *b, float *out);
  *   they pressed drives the regional "legsPress" pose correctives
  *   (kly_char_secondary_press_weights). Deterministic: a function of the
  *   pose and the ankles' last positions (saved with the hair's state).
+ * - Twist: the twist bones (LeftArmTwist, LeftForeArmTwist,
+ *   LeftUpLegTwist and the right side's; clips never key them, and
+ *   kly_char_retarget_bone maps nothing onto them) take their limb's
+ *   twist: the forearm's turns by the hand's twist about the forearm (the
+ *   skin's share of it grows from the elbow to the wrist), the upper
+ *   arm's and the thigh's undo their bone's twist against the shoulder or
+ *   the hips (their share grows towards the top), so a twisted limb turns
+ *   evenly along its length instead of pinching at one joint. Then the
+ *   joints' bends drive the "jointBend" pose correctives
+ *   (kly_char_secondary_bend_weights). Both are functions of the pose.
  * - Hair: each strand (KlyCharStrand) is a verlet chain (kly/anim_chain.h)
  *   in world space, hanging from the head with gravity, damping and a pull
  *   back to its styled shape, kept out of the body's hair capsules (head,
@@ -168,7 +178,12 @@ typedef struct KlyCharSecondaryDesc {
     float stiffness; /* pull to the styled shape per step, 0 = 0.06 */
     float leg_allow; /* overlap the legs may keep (soft contact), metres; 0 = 2 mm */
 } KlyCharSecondaryDesc;
-enum { KLY_CHAR_SECONDARY_LEGS = 1u << 0, KLY_CHAR_SECONDARY_HAIR = 1u << 1, KLY_CHAR_SECONDARY_CONTACTS = 1u << 2 };
+enum {
+    KLY_CHAR_SECONDARY_LEGS = 1u << 0,
+    KLY_CHAR_SECONDARY_HAIR = 1u << 1,
+    KLY_CHAR_SECONDARY_CONTACTS = 1u << 2,
+    KLY_CHAR_SECONDARY_TWIST = 1u << 3,
+};
 KlyCharSecondary *kly_char_secondary_create(const KlyCharBake *b, KlyCharRest rest, const KlyCharSecondaryDesc *desc);
 void kly_char_secondary_destroy(KlyCharSecondary *s);
 /* The next step puts the hair at rest on the current pose. */
@@ -247,6 +262,20 @@ uint32_t kly_char_secondary_press_weights(const KlyCharSecondary *s, float *out,
 /* "legsPress.L.thigh", "legsPress.L.knee", "legsPress.L.shin", then R;
  * NULL past the count. */
 const char *kly_char_legs_press_name(uint32_t i);
+/* The joints' bends: the weights of the bake's bend pose correctives
+ * (kly_char_joint_bend_name), each the bend of its joint in the last
+ * step's pose (the bone below the joint against the one above, the angle
+ * about the joint's hinge that the bend takes: the forearm forward, the
+ * shin back, the arm up, the thigh forward) over 90 degrees, 0..1. The
+ * correctives keep the limb's distance from its axis around the bent
+ * joint (its volume), the inside of the bend meeting in a soft crease.
+ * Returns the count written (KLY_CHAR_JOINT_BEND_COUNT at most). The
+ * runtime sets them every tick. */
+#define KLY_CHAR_JOINT_BEND_COUNT 8u
+uint32_t kly_char_secondary_bend_weights(const KlyCharSecondary *s, float *out, uint32_t cap);
+/* "jointBend.L.elbow", "jointBend.L.knee", "jointBend.L.shoulder",
+ * "jointBend.L.hip", then R; NULL past the count. */
+const char *kly_char_joint_bend_name(uint32_t i);
 
 /* ---- retargeting ---- */
 

@@ -783,6 +783,30 @@ static void build_weights(CharBase *b) {
             w[J_HEAD] = head * (1.0f - jw);
             w[J_JAW] += head * jw;
         }
+        /* the twist bones take a share of their limb bone's weight by the
+         * vertex's place along it: the forearm's grows from the elbow to the
+         * wrist, the upper arm's and the thigh's from the far end to the
+         * top (each twist bone turns by its limb's whole twist, so the twist
+         * spreads evenly along the limb) */
+        for (int k = 0; k < 6; ++k) {
+            static const int8_t limb[6] = { J_ARM_L, J_FOREARM_L, J_UPLEG_L, J_ARM_R, J_FOREARM_R, J_UPLEG_R };
+            static const int8_t twist[6] = { J_ARM_TWIST_L, J_FOREARM_TWIST_L, J_UPLEG_TWIST_L,
+                                             J_ARM_TWIST_R, J_FOREARM_TWIST_R, J_UPLEG_TWIST_R };
+            int j = limb[k];
+            if (w[j] <= 0) continue;
+            KlyVec3 a = bd->joint[j], ab = kly_v3_sub(bd->tail[j], a);
+            float t = cm_saturate(kly_v3_dot(kly_v3_sub(b->v0[v], a), ab) / fmaxf(kly_v3_len2(ab), 1e-9f));
+            float share = j == J_FOREARM_L || j == J_FOREARM_R ? t : 1.0f - t;
+            if (j == J_UPLEG_L || j == J_UPLEG_R) {
+                /* the inner thigh stays on the thigh bone: the legs' contact
+                 * cones are fitted to it there (kly/char_anim.h) */
+                KlyVec3 r = kly_v3_sub(b->v0[v], kly_v3_add(a, kly_v3_scale(ab, t)));
+                float rl = kly_v3_len(r), side = j == J_UPLEG_L ? 1.0f : -1.0f;
+                if (rl > 1e-6f) share *= 1.0f - cm_smoothstep(0.0f, 0.6f, -side * r.x / rl);
+            }
+            w[twist[k]] += w[j] * share;
+            w[j] *= 1.0f - share;
+        }
         /* top four, normalised */
         int top[4] = { 0, 0, 0, 0 };
         float tw[4] = { -1, -1, -1, -1 };
