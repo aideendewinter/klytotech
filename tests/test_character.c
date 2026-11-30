@@ -831,6 +831,155 @@ KLY_TEST(character_bake_gallery) {
     kly_char_baker_destroy(bk);
 }
 
+/* ---- joints ---- */
+
+/* Area of the skin's section by the plane through c with normal a, within
+ * reach of c (pos: the skin's vertex positions, NULL for the rest). The
+ * section's boundary runs counter-clockwise about a (each triangle's
+ * segment oriented by its outward normal), so loops around c add their
+ * area. */
+static int top_joint(const KlyCharBake *r, uint32_t v) {
+    int best = 0;
+    for (int k = 1; k < 4; ++k)
+        if (r->weights[v][k] > r->weights[v][best]) best = k;
+    return r->joints[v][best];
+}
+
+/* (bones: only triangles with a vertex whose strongest bone is one of
+ * them, so a finger's section leaves its neighbours out; NULL = any) */
+static float section_area(const KlyCharBake *r, const KlyVec3 *pos, KlyVec3 c, KlyVec3 a, float reach, const int *bones) {
+    if (!pos) pos = r->positions;
+    int32_t skin = kly_char_bake_find_material(r, "skin");
+    double area = 0;
+    for (uint32_t s = 0; s < r->submesh_count; ++s) {
+        if ((int32_t)r->submeshes[s].material != skin) continue;
+        const uint32_t *ix = r->indices + r->submeshes[s].first_index;
+        for (uint32_t t = 0; t + 2 < r->submeshes[s].index_count; t += 3) {
+            KlyVec3 p[3];
+            float d[3];
+            for (int k = 0; k < 3; ++k) p[k] = pos[ix[t + k]], d[k] = kly_v3_dot(kly_v3_sub(p[k], c), a);
+            KlyVec3 x[2];
+            int n = 0;
+            for (int k = 0; k < 3 && n < 2; ++k) {
+                float d0 = d[k], d1 = d[(k + 1) % 3];
+                if ((d0 < 0) == (d1 < 0)) continue;
+                x[n++] = kly_v3_lerp(p[k], p[(k + 1) % 3], d0 / (d0 - d1));
+            }
+            if (n < 2 || kly_v3_dist(x[0], c) > reach || kly_v3_dist(x[1], c) > reach) continue;
+            bool mine = !bones;
+            for (int k = 0; k < 3 && !mine; ++k)
+                for (const int *bb = bones; *bb >= 0 && !mine; ++bb) mine = top_joint(r, ix[t + k]) == *bb;
+            if (!mine) continue;
+            KlyVec3 nf = kly_v3_cross(kly_v3_sub(p[1], p[0]), kly_v3_sub(p[2], p[0]));
+            KlyVec3 seg = kly_v3_sub(x[1], x[0]);
+            if (kly_v3_dot(seg, kly_v3_cross(a, nf)) < 0) seg = kly_v3_neg(seg), x[0] = x[1];
+            area += 0.5 * kly_v3_dot(a, kly_v3_cross(kly_v3_sub(x[0], c), seg));
+        }
+    }
+    return (float)fabs(area); /* loops share one orientation (the winding's) */
+}
+
+static float ring_radius(const KlyCharBake *r, const KlyVec3 *pos, KlyVec3 c, KlyVec3 a, float reach, const int *bones) {
+    float ar = section_area(r, pos, c, kly_v3_norm(a), reach, bones);
+    return ar > 0 ? sqrtf(ar / KLY_PI) : 0.0f;
+}
+
+/* A joint between two bones (from -> at -> to, joint indices; to < 0: the
+ * bone's tail) and how far either side its neighbouring rings are, as a
+ * fraction of each bone's length. */
+typedef struct JointRing {
+    const char *name;
+    int from, at, to;
+    float near, reach;
+    float lo, hi; /* the ratio's bounds */
+    int bones[6]; /* the skin measured: these bones', -1 ended */
+} JointRing;
+
+static KlyVec3 bake_joint(const KlyCharBake *r, int j) { return r->joints_desc[j].position; }
+static KlyVec3 bake_tail(const KlyCharBake *r, int j) {
+    return kly_v3_add(r->joints_desc[j].position, r->joints_desc[j].tail);
+}
+
+/* The ring at the joint (in the plane bisecting the two bones) over the
+ * mean of its neighbours' (perpendicular to each bone, `near` of its
+ * length away); radii out. */
+static float joint_ring_ratio(const KlyCharBake *r, const KlyVec3 *pos, const JointRing *jr, float out[3]) {
+    KlyVec3 a = bake_joint(r, jr->from), j = bake_joint(r, jr->at), b = jr->to >= 0 ? bake_joint(r, jr->to) : bake_tail(r, jr->at);
+    KlyVec3 u = kly_v3_norm(kly_v3_sub(j, a)), w = kly_v3_norm(kly_v3_sub(b, j));
+    float lu = kly_v3_dist(a, j), lw = kly_v3_dist(j, b);
+    float r0 = ring_radius(r, pos, kly_v3_sub(j, kly_v3_scale(u, jr->near * lu)), u, jr->reach, jr->bones);
+    float r1 = ring_radius(r, pos, j, kly_v3_add(u, w), jr->reach, jr->bones);
+    float r2 = ring_radius(r, pos, kly_v3_add(j, kly_v3_scale(w, jr->near * lw)), w, jr->reach, jr->bones);
+    if (out) out[0] = r0, out[1] = r1, out[2] = r2;
+    return r1 / (0.5f * (r0 + r2));
+}
+
+/* Within 5% of the neighbours, except: a knee may sit up to 8% under
+ * them where a full thigh tapers into it (a waist, not a knob), and the
+ * finger knuckles may stand up to 8% proud (a landmark). */
+static const JointRing joint_rings[] = {
+    { "elbow", J_ARM_L, J_FOREARM_L, J_HAND_L, 0.2f, 0.08f, 0.95f, 1.05f, { J_ARM_L, J_ARM_TWIST_L, J_FOREARM_L, J_FOREARM_TWIST_L, -1 } },
+    { "wrist", J_FOREARM_L, J_HAND_L, -1, 0.2f, 0.06f, 0.95f, 1.05f, { J_FOREARM_L, J_FOREARM_TWIST_L, J_HAND_L, -1 } },
+    { "knee", J_UPLEG_L, J_LEG_L, J_FOOT_L, 0.2f, 0.10f, 0.92f, 1.05f, { J_UPLEG_L, J_UPLEG_TWIST_L, J_LEG_L, -1 } },
+    { "index knuckle", J_INDEX1_L, J_INDEX2_L, J_INDEX3_L, 0.35f, 0.014f, 0.95f, 1.08f, { J_INDEX1_L, J_INDEX2_L, J_INDEX3_L, -1 } },
+    { "middle knuckle", J_MIDDLE1_L, J_MIDDLE2_L, J_MIDDLE3_L, 0.35f, 0.014f, 0.95f, 1.08f, { J_MIDDLE1_L, J_MIDDLE2_L, J_MIDDLE3_L, -1 } },
+    { "ring knuckle", J_RING1_L, J_RING2_L, J_RING3_L, 0.35f, 0.013f, 0.95f, 1.08f, { J_RING1_L, J_RING2_L, J_RING3_L, -1 } },
+    { "pinky knuckle", J_PINKY1_L, J_PINKY2_L, J_PINKY3_L, 0.35f, 0.012f, 0.95f, 1.08f, { J_PINKY1_L, J_PINKY2_L, J_PINKY3_L, -1 } },
+};
+
+/* Bodies across the extremes of the parameters that move the limbs. */
+static void ring_body(int i, KlyCharacter *c, const KlyCharGates *g) {
+    kly_char_init(c);
+    c->hair.style = KLY_CHAR_HAIR_BALD;
+    static const struct { const char *p; float v; } set[][3] = {
+        { { NULL, 0 } },
+        { { "presentation", -1 } },
+        { { "presentation", 1 } },
+        { { "muscle", 1 } },
+        { { "muscle", 0 } },
+        { { "fat", 1 } },
+        { { "fat", 0 } },
+        { { "age", 90 } },
+        { { "age", 8 } },
+        { { "presentation", 1 }, { "muscle", 1 }, { "fat", 0.6f } },
+        { { "presentation", -1 }, { "fat", 1 }, { "fat_arms", 1 } },
+        { { "presentation", -1 }, { "muscle", 0.1f }, { "fat", 0 } },
+    };
+    for (int k = 0; k < 3 && set[i][k].p; ++k) kly_char_set(c, (uint32_t)kly_char_param_find(set[i][k].p), set[i][k].v, g);
+}
+#define RING_BODIES 12
+
+/* Joints don't bulge: at rest the ring at each elbow, wrist, knee and
+ * finger knuckle is within 5% of its neighbours' mean, on bodies across
+ * the extremes (smooth limbs; the kneecap and the elbow point are small
+ * features to one side). Area-equivalent radii of the skin's sections. */
+KLY_TEST(character_joint_rings_are_smooth) {
+    KlyCharBaker *bk = kly_char_baker_create(shared_base());
+    KlyCharBakeOptions o = bake_opts(false);
+    o.gates.young_ages = true;
+    float worst[KLY_ARRAY_COUNT(joint_rings)];
+    for (size_t k = 0; k < KLY_ARRAY_COUNT(joint_rings); ++k) worst[k] = 1.0f;
+    for (int i = 0; i < RING_BODIES; ++i) {
+        KlyCharacter c;
+        ring_body(i, &c, &o.gates);
+        kly_char_baker_update(bk, &c, &o);
+        const KlyCharBake *r = kly_char_baker_result(bk);
+        for (size_t k = 0; k < KLY_ARRAY_COUNT(joint_rings); ++k) {
+            float rr[3];
+            float q = joint_ring_ratio(r, NULL, &joint_rings[k], rr);
+            if (getenv("KLY_CHAR_RINGS"))
+                fprintf(stderr, "    body %d %-15s %.1f / %.1f / %.1f mm  ratio %.3f\n", i, joint_rings[k].name, rr[0] * 1000, rr[1] * 1000,
+                        rr[2] * 1000, q);
+            if (fabsf(q - 1) > fabsf(worst[k] - 1)) worst[k] = q;
+            KLY_EXPECT(q >= joint_rings[k].lo && q <= joint_rings[k].hi);
+        }
+        kly_char_fini(&c);
+    }
+    for (size_t k = 0; k < KLY_ARRAY_COUNT(joint_rings); ++k)
+        fprintf(stderr, "    note: %s ring over its neighbours', worst of %d bodies: %.3f\n", joint_rings[k].name, RING_BODIES, worst[k]);
+    kly_char_baker_destroy(bk);
+}
+
 /* ---- .kchar files, components, saves ---- */
 
 KLY_TEST(character_kchar_round_trip) {

@@ -763,7 +763,13 @@ keys), saved in save games and edited in the inspector.
 **Implementation (v1).** `include/kly/character.h`, `engine/character/`. The
 base is a two-level Catmull-Clark subdivision of a ring cage swept along the
 skeleton, fitted to a smooth-union field of round cones, ellipsoids and
-rounded boxes; every parameter's range ends are refitted on the same topology
+rounded boxes (each limb one continuous sweep: its bones' round cones meet
+at the joints with matching radii and join without a smooth blend, which
+would inflate the concentric ends, and the elbow point and kneecap are
+small offset features; at rest every elbow and wrist ring is within 5% of
+its neighbours' on bodies across the extremes, a knee at most 8% under a
+full thigh tapering into it, a finger knuckle at most 8% proud); every
+parameter's range ends are refitted on the same topology
 into sparse morph targets (with joint and landmark deltas), plus the 52
 ARKit-named expressions, each authored as FACS action units (region masks
 of compact support on the template over the distance along the skin from

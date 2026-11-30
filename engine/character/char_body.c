@@ -558,15 +558,21 @@ void body_eval(const float *sp, CharBody *out) {
     first = b->prim_count;
     ellipsoid(b, J_SHOULDER_L, G_ARM_L, kly_v3_add(sh, kly_v3(0.006f, -0.006f, 0)),
               kly_v3_scale(kly_v3(0.050f, 0.050f, 0.052f), mus * (1.0f - 0.1f * child + 0.08f * masc)), 0.035f);
-    cone(b, J_ARM_L, G_ARM_L, sh, el, 0.044f * agf, 0.036f * agf, 0.03f);
+    /* Each limb is one continuous sweep: its bones' round cones meet at
+     * the joint with the same radius and join as a plain union (k 0), which
+     * is smooth there; a smooth union of the concentric ends would inflate
+     * the joint by up to k/4 per blend. Joint landmarks (the elbow point,
+     * the kneecap) are small features offset to their side. */
+    float elr = 0.036f * (1.0f + 0.5f * (agf - 1.0f)) * (0.95f + 0.05f * ff);
+    cone(b, J_ARM_L, G_ARM_L, sh, el, 0.044f * agf, elr, 0.03f);
     ellipsoid_along(b, J_ARM_L, G_ARM_L, kly_v3_add(kly_v3_lerp(sh, el, 0.48f), kly_v3(0, 0, 0.012f)), adir, kly_v3(0, 0, 1),
                     kly_v3(0.024f + 0.012f * cm_pos(mm), 0.075f, 0.022f + 0.014f * cm_pos(mm + 0.2f)), 0.02f);
     ellipsoid_along(b, J_ARM_L, G_ARM_L, kly_v3_add(kly_v3_lerp(sh, el, 0.42f), kly_v3(0, 0, -0.014f)), adir, kly_v3(0, 0, -1),
                     kly_v3(0.026f, 0.085f, 0.020f + 0.012f * cm_pos(mm + 0.2f) + 0.02f * cm_pos(P(fat_arms)) + 0.015f * cm_pos(fatr)),
                     0.02f);
-    ellipsoid(b, J_FOREARM_L, G_ARM_L, el, kly_v3(0.031f, 0.031f, 0.031f), 0.02f);
-    cone(b, J_FOREARM_L, G_ARM_L, el, wr, 0.038f * (0.9f + 0.1f * ff), 0.025f * (0.95f + 0.05f * ff) * (1.0f + 0.05f * masc),
-         0.03f);
+    cone(b, J_FOREARM_L, G_ARM_L, el, wr, elr, 0.025f * (0.95f + 0.05f * ff) * (1.0f + 0.05f * masc) * (1.0f + 0.3f * (agf - 1.0f)), 0.0f);
+    /* the elbow point (olecranon), at the back */
+    ellipsoid(b, J_FOREARM_L, G_ARM_L, kly_v3_add(el, kly_v3(0, 0.002f, -(elr - 0.007f))), kly_v3(0.011f, 0.013f, 0.008f), 0.008f);
     ellipsoid_along(b, J_FOREARM_L, G_ARM_L, kly_v3_add(kly_v3_lerp(el, wr, 0.27f), kly_v3_scale(hdo, 0.008f)), adir, hdo,
                     kly_v3(0.026f * mus, 0.065f, 0.024f * mus), 0.02f);
     /* hand */
@@ -580,16 +586,17 @@ void body_eval(const float *sp, CharBody *out) {
         int g = G_INDEX_L + f, j1 = J_INDEX1_L + 3 * f;
         float r0 = fr[0] * radf[f] * hz;
         cone(b, j1, g, kly_v3_sub(fj[f][0], kly_v3_scale(hax, 0.016f * hz)), fj[f][1], r0, fr[1] * radf[f] * hz, 0.003f);
-        cone(b, j1 + 1, g, fj[f][1], fj[f][2], fr[1] * radf[f] * hz, fr[2] * radf[f] * hz, 0.003f);
-        cone(b, j1 + 2, g, fj[f][2], fj[f][3], fr[2] * radf[f] * hz, fr[3] * radf[f] * hz, 0.003f);
+        cone(b, j1 + 1, g, fj[f][1], fj[f][2], fr[1] * radf[f] * hz, fr[2] * radf[f] * hz, 0.0f);
+        cone(b, j1 + 2, g, fj[f][2], fj[f][3], fr[2] * radf[f] * hz, fr[3] * radf[f] * hz, 0.0f);
     }
     cone(b, J_THUMB1_L, G_THUMB_L, tj[0], tj[1], 0.0135f * hz, 0.0112f * hz, 0.006f);
-    cone(b, J_THUMB2_L, G_THUMB_L, tj[1], tj[2], 0.0112f * hz, 0.0098f * hz, 0.003f);
-    cone(b, J_THUMB3_L, G_THUMB_L, tj[2], tj[3], 0.0098f * hz, 0.0085f * hz, 0.003f);
+    cone(b, J_THUMB2_L, G_THUMB_L, tj[1], tj[2], 0.0112f * hz, 0.0098f * hz, 0.0f);
+    cone(b, J_THUMB3_L, G_THUMB_L, tj[2], tj[3], 0.0098f * hz, 0.0085f * hz, 0.0f);
 
     /* leg (left) */
     float tg = ff * (1.0f + 0.15f * P(fat_thighs)) - 0.06f * child;
-    cone(b, J_UPLEG_L, G_LEG_L, kly_v3_add(hipj, kly_v3(0, 0.02f, -0.005f)), kn, 0.086f * tg, 0.053f, 0.03f);
+    float knr = 0.053f * (0.92f + 0.08f * ff);
+    cone(b, J_UPLEG_L, G_LEG_L, kly_v3_add(hipj, kly_v3(0, 0.02f, -0.005f)), kn, 0.086f * tg, knr, 0.03f);
     ellipsoid_along(b, J_UPLEG_L, G_LEG_L, kly_v3_add(kly_v3_lerp(hipj, kn, 0.45f), kly_v3(0.004f, 0, 0.028f)),
                     kly_v3_sub(hipj, kn), kly_v3(0, 0, 1),
                     kly_v3(0.046f + 0.012f * cm_pos(mm), 0.13f, 0.040f + 0.016f * cm_pos(mm + 0.2f)), 0.03f);
@@ -599,8 +606,9 @@ void body_eval(const float *sp, CharBody *out) {
     ellipsoid_along(b, J_UPLEG_L, G_LEG_L, kly_v3_add(kly_v3_lerp(hipj, kn, 0.35f), kly_v3(-0.03f, 0, 0)),
                     kly_v3_sub(hipj, kn), kly_v3(-1, 0, 0),
                     kly_v3(0.05f, 0.11f, 0.018f + 0.02f * cm_pos(P(fat_thighs)) + 0.02f * cm_pos(fatr)), 0.04f);
-    ellipsoid(b, J_LEG_L, G_LEG_L, kly_v3_add(kn, kly_v3(0, 0, 0.008f)), kly_v3(0.046f, 0.05f, 0.046f), 0.03f);
-    cone(b, J_LEG_L, G_LEG_L, kn, kly_v3_add(an, kly_v3(0, 0.025f, 0)), 0.050f * (0.9f + 0.1f * ff), 0.031f, 0.03f);
+    cone(b, J_LEG_L, G_LEG_L, kn, kly_v3_add(an, kly_v3(0, 0.025f, 0)), knr, 0.031f, 0.0f);
+    /* the kneecap, in front */
+    ellipsoid(b, J_LEG_L, G_LEG_L, kly_v3_add(kn, kly_v3(0, 0.006f, knr - 0.010f)), kly_v3(0.021f, 0.025f, 0.011f), 0.010f);
     ellipsoid_along(b, J_LEG_L, G_LEG_L, kly_v3_add(kly_v3_lerp(kn, an, 0.28f), kly_v3(0.002f, 0, -0.026f)),
                     kly_v3_sub(kn, an), kly_v3(0, 0, -1),
                     kly_v3(0.036f + 0.01f * cm_pos(mm), 0.10f, 0.032f + 0.012f * cm_pos(mm + 0.2f) + 0.01f * cm_pos(fatr)), 0.03f);
