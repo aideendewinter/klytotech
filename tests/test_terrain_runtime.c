@@ -185,7 +185,7 @@ KLY_TEST(terrain_runtime_jac_outdoors_has_terrain_under_every_zone) {
     KLY_REQUIRE(t != NULL);
     const KlyTerrainSettings *s = kly_terrain_settings(t);
     KLY_EXPECT_EQ_INT(s->resolution, 65);
-    KLY_EXPECT_EQ_INT(s->foliage_count, 8);
+    KLY_EXPECT_EQ_INT(s->foliage_count, 10); /* eight built-in types, two from the art packs' models */
     /* stand in the Meadow: it and its eight Full neighbours bring every tile */
     KlyZoneKey meadow = kly_world_zone_at_cell(w, kly_iv3(0, 0, 0));
     KLY_EXPECT_STR(kly_world_zone_display_name(w, meadow), "Meadow");
