@@ -1,52 +1,177 @@
 name: ci
+# Builds and tests in three tiers (docs/conventions.md, "CI tiers"):
+#
+#   fast  every push and pull request: Linux tests in ReleaseSafe (safety
+#         checks on), Windows tests in ReleaseFast, the windowed tests on
+#         Xvfb. Lint and the dependency check run for every push and pull
+#         request too, docs-only ones included (checks.yml).
+#   main  pushes to main and pull requests into main: fast, plus ASan +
+#         UBSan (tools/sanitize.sh) and the windowed tests on Windows.
+#   full  nightly and manual runs: main, plus Debug on Linux and Windows,
+#         ReleaseFast on Linux and macOS (macOS doesn't fail the run,
+#         docs/known-issues.md).
+#
+# A pull request from a branch of this repository runs only what its tier
+# adds over fast: that branch's push run has the fast tier already.
+# Docs-only changes skip this workflow.
 on:
   push:
+    paths-ignore: ["docs/**", "**.md", "docs/images/**"]
   pull_request:
+    paths-ignore: ["docs/**", "**.md", "docs/images/**"]
+  schedule:
+    - cron: "23 3 * * *"
   workflow_dispatch:
+    inputs:
+      tier:
+        description: "Which tier to run"
+        type: choice
+        options: [full, main, fast]
+        default: full
+
+# A newer push to the same branch (or pull request) cancels the older run.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  ZIG_VERSION: 0.17.1
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      tier: ${{ steps.plan.outputs.tier }}
+      fast: ${{ steps.plan.outputs.fast }}
+      main: ${{ steps.plan.outputs.main }}
+      tests: ${{ steps.plan.outputs.tests }}
+    steps:
+      - id: plan
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BASE: ${{ github.base_ref }}
+          INPUT_TIER: ${{ inputs.tier }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          case "$EVENT" in
+            schedule) tier=full ;;
+            workflow_dispatch) tier="${INPUT_TIER:-full}" ;;
+            push) if [[ "$REF" == refs/heads/main ]]; then tier=main; else tier=fast; fi ;;
+            pull_request) if [[ "$BASE" == main ]]; then tier=main; else tier=fast; fi ;;
+            *) tier=fast ;;
+          esac
+          fast=true
+          [[ "$EVENT" == pull_request && "$SAME_REPO" == true ]] && fast=false
+          main=false
+          [[ "$tier" != fast ]] && main=true
+          tests=()
+          if [[ "$fast" == true ]]; then
+            tests+=('{"os":"ubuntu-24.04","optimize":"ReleaseSafe"}' '{"os":"windows-2022","optimize":"ReleaseFast"}')
+          fi
+          if [[ "$tier" == full ]]; then
+            tests+=('{"os":"ubuntu-24.04","optimize":"Debug"}' '{"os":"windows-2022","optimize":"Debug"}'
+                    '{"os":"ubuntu-24.04","optimize":"ReleaseFast"}'
+                    '{"os":"macos-15","optimize":"Debug"}' '{"os":"macos-15","optimize":"ReleaseFast"}')
+          fi
+          json="[$(IFS=,; echo "${tests[*]}")]"
+          echo "tier $tier (fast jobs: $fast, main jobs: $main); tests: $json"
+          { echo "tier=$tier"; echo "fast=$fast"; echo "main=$main"; echo "tests=$json"; } >> "$GITHUB_OUTPUT"
+
   test:
+    needs: plan
+    if: needs.plan.outputs.tests != '[]'
+    name: test (${{ matrix.os }}, ${{ matrix.optimize }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022, macos-15]
-        optimize: [Debug, ReleaseFast]
+        include: ${{ fromJSON(needs.plan.outputs.tests) }}
     runs-on: ${{ matrix.os }}
     # macOS is untested (docs/known-issues.md): its jobs report without
     # failing the run.
     continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
+    timeout-minutes: 90
+    env:
+      KLY_TEST_REPORT: ${{ github.workspace }}/.test-report
     steps:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.1
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: false # the caches below, per job and build mode
+      # zig's global and local caches in one directory, cached below; zig
+      # itself copied to a fixed path: setup-zig unpacks it into a new
+      # temporary directory each run, and cache entries built from its lib
+      # directory (the build runner, libc++, compiler-rt) are keyed on that path.
+      - name: Zig cache directories, zig at a fixed path
+        shell: bash
+        run: |
+          echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          dst="$RUNNER_TEMP/zig-$ZIG_VERSION"
+          cp -r "$(dirname "$(command -v zig)")" "$dst"
+          if command -v cygpath > /dev/null; then dst="$(cygpath -w "$dst")"; fi
+          echo "$dst" >> "$GITHUB_PATH"
+      # Fetched packages (unpacked into zig-pkg/), keyed on build.zig.zon only.
+      - name: Zig packages cache
+        id: pkg
+        uses: actions/cache@v4
+        with:
+          path: zig-pkg
+          key: zig-pkg-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
+      # The build cache: restored from the newest run of this job and mode
+      # (any build.zig.zon if need be: zig's cache is content-addressed, so
+      # a stale entry is only unused), saved trimmed after the tests
+      # (tools/ci-prune-zig-cache.sh).
+      - name: Zig build cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .zig-cache
+            !.zig-cache/tmp
+          key: zig-build-v2-${{ runner.os }}-${{ matrix.optimize }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            zig-build-v2-${{ runner.os }}-${{ matrix.optimize }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-
+            zig-build-v2-${{ runner.os }}-${{ matrix.optimize }}-${{ env.ZIG_VERSION }}-
       # Packages come from GitHub archives and release downloads, which
       # sometimes drop a connection; a retry here keeps that from failing
       # the build.
       - name: Fetch dependencies (retried)
+        if: steps.pkg.outputs.cache-hit != 'true'
         shell: bash
         run: for i in 1 2 3; do zig build --fetch=all && exit 0; sleep 20; done; exit 1
+      # A cache from a run whose trim went wrong would fail every build
+      # (an entry without its output): start clean instead.
+      - name: Check the restored cache
+        shell: bash
+        run: |
+          zig build -l > /dev/null || { echo "restored zig cache unusable: starting without it"; rm -rf .zig-cache; }
       - name: Install lavapipe (headless Vulkan)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev
       - name: Test
-        run: zig build test -Doptimize=${{ matrix.optimize }}
-
-  sanitize:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.1
-      - name: Fetch dependencies (retried)
         shell: bash
-        run: for i in 1 2 3; do zig build --fetch=all && exit 0; sleep 20; done; exit 1
-      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev
-      - name: ASan + UBSan
-        run: ZIG=zig tools/sanitize.sh
-      - name: Duplicate symbols
-        run: tools/check-symbols.sh
+        run: |
+          mkdir -p "$KLY_TEST_REPORT"
+          zig build test -Doptimize=${{ matrix.optimize }} --summary line
+      - name: Test times
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: tools/test-times.sh "$KLY_TEST_REPORT"
+      - name: Trim the build cache
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: tools/ci-prune-zig-cache.sh .zig-cache
+      - name: Save the build cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .zig-cache
+            !.zig-cache/tmp
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # Windowed presentation: the other jobs have no display, so the window
   # tests skip there. Here they run against Xvfb with lavapipe presenting
@@ -57,15 +182,60 @@ jobs:
   # mode switches with the full-screen size, vsync as the swapchain's
   # present mode, foliage density measured in a render).
   windowed:
+    needs: plan
+    if: needs.plan.outputs.fast == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      KLY_CACHE_PRUNE: 0 # the CI cache is trimmed below instead
     steps:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.1
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: false
+      # zig's global and local caches in one directory, cached below; zig
+      # itself copied to a fixed path: setup-zig unpacks it into a new
+      # temporary directory each run, and cache entries built from its lib
+      # directory (the build runner, libc++, compiler-rt) are keyed on that path.
+      - name: Zig cache directories, zig at a fixed path
+        shell: bash
+        run: |
+          echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          dst="$RUNNER_TEMP/zig-$ZIG_VERSION"
+          cp -r "$(dirname "$(command -v zig)")" "$dst"
+          if command -v cygpath > /dev/null; then dst="$(cygpath -w "$dst")"; fi
+          echo "$dst" >> "$GITHUB_PATH"
+      - name: Zig packages cache
+        id: pkg
+        uses: actions/cache@v4
+        with:
+          path: zig-pkg
+          key: zig-pkg-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
+      # tools/test.sh builds in ~/.cache/klytotech-zig
+      - name: Zig build cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/klytotech-zig
+            .zig-cache
+            !.zig-cache/tmp
+          key: zig-build-v2-windowed-${{ runner.os }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            zig-build-v2-windowed-${{ runner.os }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-
+            zig-build-v2-windowed-${{ runner.os }}-${{ env.ZIG_VERSION }}-
       - name: Fetch dependencies (retried)
+        if: steps.pkg.outputs.cache-hit != 'true'
         shell: bash
         run: for i in 1 2 3; do zig build --fetch=all && exit 0; sleep 20; done; exit 1
+      # A cache from a run whose trim went wrong would fail every build
+      # (an entry without its output): start clean instead.
+      - name: Check the restored cache
+        shell: bash
+        run: |
+          zig build -l --cache-dir ~/.cache/klytotech-zig > /dev/null || { echo "restored zig cache unusable: starting without it"; rm -rf ~/.cache/klytotech-zig .zig-cache; }
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev xvfb x11-utils evilwm
       - name: Windowed tests on Xvfb with a window manager
         env:
@@ -73,21 +243,155 @@ jobs:
           KLY_TEST_WM_CMD: evilwm
           KLY_TEST_MEMORY_MAX: 0
         run: tools/xvfb-test.sh
+      - name: Trim the build cache
+        if: ${{ !cancelled() }}
+        run: |
+          tools/ci-prune-zig-cache.sh ~/.cache/klytotech-zig
+          tools/ci-prune-zig-cache.sh .zig-cache
+      - name: Save the build cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/klytotech-zig
+            .zig-cache
+            !.zig-cache/tmp
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  sanitize:
+    needs: plan
+    if: needs.plan.outputs.main == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      KLY_CACHE_PRUNE: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: false
+      # zig's global and local caches in one directory, cached below; zig
+      # itself copied to a fixed path: setup-zig unpacks it into a new
+      # temporary directory each run, and cache entries built from its lib
+      # directory (the build runner, libc++, compiler-rt) are keyed on that path.
+      - name: Zig cache directories, zig at a fixed path
+        shell: bash
+        run: |
+          echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          dst="$RUNNER_TEMP/zig-$ZIG_VERSION"
+          cp -r "$(dirname "$(command -v zig)")" "$dst"
+          if command -v cygpath > /dev/null; then dst="$(cygpath -w "$dst")"; fi
+          echo "$dst" >> "$GITHUB_PATH"
+      - name: Zig packages cache
+        id: pkg
+        uses: actions/cache@v4
+        with:
+          path: zig-pkg
+          key: zig-pkg-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
+      # zig's cache (third-party libraries, shaders) and Jolt's objects from
+      # the system compiler; the engine's sanitized objects are rebuilt
+      # (a fresh checkout's sources are all newer than any cached object).
+      - name: Build cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/klytotech-zig
+            ~/.cache/klytotech-sanitize/*/jolt-*
+            .zig-cache
+            !.zig-cache/tmp
+          key: zig-build-v2-sanitize-${{ runner.os }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            zig-build-v2-sanitize-${{ runner.os }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-
+            zig-build-v2-sanitize-${{ runner.os }}-${{ env.ZIG_VERSION }}-
+      - name: Fetch dependencies (retried)
+        if: steps.pkg.outputs.cache-hit != 'true'
+        shell: bash
+        run: for i in 1 2 3; do zig build --fetch=all && exit 0; sleep 20; done; exit 1
+      # A cache from a run whose trim went wrong would fail every build
+      # (an entry without its output): start clean instead.
+      - name: Check the restored cache
+        shell: bash
+        run: |
+          zig build -l --cache-dir ~/.cache/klytotech-zig > /dev/null || { echo "restored zig cache unusable: starting without it"; rm -rf ~/.cache/klytotech-zig .zig-cache; }
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev
+      - name: ASan + UBSan
+        run: ZIG=zig tools/sanitize.sh -j"$(nproc)"
+      - name: Duplicate symbols
+        run: tools/check-symbols.sh
+      - name: Trim the build cache
+        if: ${{ !cancelled() }}
+        run: |
+          tools/ci-prune-zig-cache.sh ~/.cache/klytotech-zig
+          tools/ci-prune-zig-cache.sh .zig-cache
+      - name: Save the build cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/klytotech-zig
+            ~/.cache/klytotech-sanitize/*/jolt-*
+            .zig-cache
+            !.zig-cache/tmp
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # The same windowed tests on Windows: the hosted runner has a desktop
   # session but no GPU, so Mesa's lavapipe (software Vulkan with Win32
   # presentation) is installed along with the Vulkan loader. Skipping is
   # not allowed here either.
   windowed-windows:
+    needs: plan
+    if: needs.plan.outputs.main == 'true'
     runs-on: windows-2022
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.1
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: false
+      # zig's global and local caches in one directory, cached below; zig
+      # itself copied to a fixed path: setup-zig unpacks it into a new
+      # temporary directory each run, and cache entries built from its lib
+      # directory (the build runner, libc++, compiler-rt) are keyed on that path.
+      - name: Zig cache directories, zig at a fixed path
+        shell: bash
+        run: |
+          echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          dst="$RUNNER_TEMP/zig-$ZIG_VERSION"
+          cp -r "$(dirname "$(command -v zig)")" "$dst"
+          if command -v cygpath > /dev/null; then dst="$(cygpath -w "$dst")"; fi
+          echo "$dst" >> "$GITHUB_PATH"
+      - name: Zig packages cache
+        id: pkg
+        uses: actions/cache@v4
+        with:
+          path: zig-pkg
+          key: zig-pkg-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
+      - name: Zig build cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .zig-cache
+            !.zig-cache/tmp
+          key: zig-build-v2-windowed-${{ runner.os }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            zig-build-v2-windowed-${{ runner.os }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-
+            zig-build-v2-windowed-${{ runner.os }}-${{ env.ZIG_VERSION }}-
       - name: Fetch dependencies (retried)
+        if: steps.pkg.outputs.cache-hit != 'true'
         shell: bash
         run: for i in 1 2 3; do zig build --fetch=all && exit 0; sleep 20; done; exit 1
+      # A cache from a run whose trim went wrong would fail every build
+      # (an entry without its output): start clean instead.
+      - name: Check the restored cache
+        shell: bash
+        run: |
+          zig build -l > /dev/null || { echo "restored zig cache unusable: starting without it"; rm -rf .zig-cache; }
       - name: Vulkan loader and lavapipe
         uses: jakoch/install-vulkan-sdk-action@v1
         # Authenticated GitHub API calls, so the shared runner IP's
@@ -115,28 +419,15 @@ jobs:
         run: |
           zig build test -Dfilter=rhi -Dtest-filter=windowed
           zig build test -Dfilter=terrain_runtime -Dtest-filter=windowed
-
-  determinism-lint:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - run: tools/lint-determinism.sh
-      # Checkouts on Windows drives don't record the executable bit, so a
-      # new script can land without it: every tracked script with a shebang
-      # must be committed as 100755.
-      - name: Scripts are executable
-        run: |
-          bad=$(git ls-files -s -- '*.sh' | while read -r mode _ _ path; do
-            [ "$mode" = 100755 ] || ! head -c2 "$path" | grep -q '#!' || echo "$path"; done)
-          [ -z "$bad" ] || { echo "not executable in git (git update-index --chmod=+x):"; echo "$bad"; exit 1; }
-
-  # Every package in build.zig.zon (lazy ones and their own dependencies
-  # included) must unpack for a normal user on every host: no symlinks
-  # (Windows needs admin rights or Developer Mode for them; the hosted
-  # Windows runners are admin, so the test jobs would not notice), no
-  # Windows-reserved names or characters, no paths differing only by case.
-  dependencies:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - run: tools/check-deps.sh
+      - name: Trim the build cache
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: tools/ci-prune-zig-cache.sh .zig-cache
+      - name: Save the build cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .zig-cache
+            !.zig-cache/tmp
+          key: ${{ steps.cache.outputs.cache-primary-key }}

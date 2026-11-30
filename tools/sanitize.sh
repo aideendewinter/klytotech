@@ -5,6 +5,12 @@
 #
 #   tools/sanitize.sh            all suites
 #   tools/sanitize.sh ecs        suites whose name contains "ecs"
+#   tools/sanitize.sh -j4 [ecs]  4 compiles / suites at a time (default 2;
+#                                each running suite may use up to
+#                                KLY_TEST_MEMORY_MAX, default 4G)
+#
+# Suites build and run in parallel; each one's output is printed whole when
+# it finishes, then the timing summary (tools/test-times.sh).
 #
 # Modules with third-party dependencies (`pub const uses` in module.zig) need
 # zig once to fetch them and compile shaders: `zig build sanitize-prep`
@@ -29,7 +35,37 @@ else
 fi
 zig_cache="$kly_cache_home/klytotech-zig"
 kly_zig_cache "$zig_cache"
-filter="${1:-}"
+filter=""
+jobs=2
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -j) jobs="$2"; shift ;;
+        -j*) jobs="${1#-j}" ;;
+        *) filter="$1" ;;
+    esac
+    shift
+done
+[[ "$jobs" =~ ^[1-9][0-9]*$ ]] || { echo "sanitize: bad -j value '$jobs'" >&2; exit 2; }
+
+# A pool of at most $jobs background jobs (only its own children are
+# waited for: kly_zig_cache leaves a background size measurement running).
+declare -A pool_pids=()
+pool_failed=0
+pool_reap() {
+    local done_pid=""
+    wait -n -p done_pid "${!pool_pids[@]}" || pool_failed=1
+    [[ -n "$done_pid" ]] && unset "pool_pids[$done_pid]"
+    return 0
+}
+pool_run() {
+    while (( ${#pool_pids[@]} >= jobs )); do pool_reap; done
+    "$@" &
+    pool_pids[$!]=1
+}
+pool_drain() {
+    while (( ${#pool_pids[@]} > 0 )); do pool_reap; done
+    if [[ $pool_failed != 0 ]]; then echo "sanitize: compiling failed" >&2; exit 1; fi
+}
 
 # Engine sources and suites: the same lists build.zig reads (module.zig files
 # that build.zig imports).
@@ -86,13 +122,20 @@ fi
 touch "$stamp"
 
 objs=()
-compile() { # source (absolute), object
-    if [[ ! -f "$2" || "$1" -nt "$2" ]]; then
-        mkdir -p "$(dirname "$2")"
-        if [[ "$1" == *.cpp ]]; then "$cxx" "${cxxflags[@]}" -c "$1" -o "$2"
-        else "$cc" "${flags[@]}" -c "$1" -o "$2"; fi
-    fi
+compile_one() { # source, object, c|cxx|jolt
+    mkdir -p "$(dirname "$2")"
+    case "$3" in
+        cxx) "$cxx" "${cxxflags[@]}" -c "$1" -o "$2.tmp" ;;
+        jolt) "$cxx" "${xflags[@]}" -c "$1" -o "$2.tmp" ;;
+        *) "$cc" "${flags[@]}" -c "$1" -o "$2.tmp" ;;
+    esac && mv "$2.tmp" "$2"
+}
+compile() { # source (absolute), object[, kind]: queued in the pool when stale
     objs+=("$2")
+    [[ -f "$2" && ! "$1" -nt "$2" ]] && return 0
+    local kind="${3:-c}"
+    [[ "$kind" == c && "$1" == *.cpp ]] && kind=cxx
+    pool_run compile_one "$1" "$2" "$kind"
 }
 for s in "${srcs[@]}"; do compile "$root/$s" "$out/obj/${s//\//_}.o"; done
 for s in "${kly_dep_c[@]}" "${kly_dep_cxx[@]}"; do compile "$s" "$out/obj/deps/$(basename "$s").o"; done
@@ -124,7 +167,7 @@ if [[ ${#jolt_srcs[@]} -gt 0 ]]; then
     done
     if [[ ${#todo[@]} -gt 0 ]]; then
         echo "building Jolt (${#todo[@]} files, cached in $jout)"
-        printf '%s\n' "${todo[@]}" | xargs -P "$(nproc)" -I{} sh -c \
+        printf '%s\n' "${todo[@]}" | xargs -P "$jobs" -I{} sh -c \
             'f="$1"; shift; o="$0/$(echo "$f" | tr / _).o"; "$@" -c "'"$jolt"'/$f" -o "$o.tmp" && mv "$o.tmp" "$o"' \
             "$jout" {} "$cxx" "${jflags[@]}" -O2 -w
     fi
@@ -133,30 +176,46 @@ if [[ ${#jolt_srcs[@]} -gt 0 ]]; then
             -fno-exceptions -fno-rtti -ffp-contract=off -fno-strict-aliasing "${jdefs[@]}"
             -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
             -I"$root/include" -I"$root/engine" -I"$jolt")
-    for s in "${jolt_srcs[@]}"; do
-        o="$out/obj/${s//\//_}.o"
-        mkdir -p "$(dirname "$o")"
-        if [[ ! -f "$o" || "$root/$s" -nt "$o" ]]; then
-            "$cxx" "${xflags[@]}" -c "$root/$s" -o "$o"
-        fi
-        objs+=("$o")
-    done
+    for s in "${jolt_srcs[@]}"; do compile "$root/$s" "$out/obj/${s//\//_}.o" jolt; done
 fi
+pool_drain
 
 libs=(-lpthread -lm -ldl -lstdc++)
 
-status=0
+report="$(mktemp -d)"
+logs="$out/logs"
+rm -rf "$logs"
+mkdir -p "$logs"
+run_suite() { # suite: build, run, then print its output whole
+    local suite="$1" exe="$out/test_$1" log="$logs/$1.log" st=0
+    {
+        "$cc" "${flags[@]}" "$root/tests/test_$suite.c" "$root/tests/test_main.c" "${objs[@]}" \
+            "${tp_libs[@]}" -o "$exe" "${libs[@]}" &&
+        # The Vulkan loader unloads the drivers at vkDestroyInstance; memory a
+        # driver still points at from its own globals then looks leaked
+        # (indirect leaks with unknown-module stacks, seen with Mesa's drivers).
+        # Keeping them loaded lets LeakSanitizer see those roots.
+        VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1 ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1 \
+            KLY_TEST_REPORT="$report" kly_capped "$exe"
+    } > "$log" 2>&1 || st=$?
+    {
+        flock 8 2>/dev/null || true
+        echo "== $suite"
+        cat "$log"
+        [[ $st == 0 ]] || echo "$suite" >> "$logs/failed"
+    } 8>>"$logs/.print.lock"
+    return $st
+}
 for suite in "${suites[@]}"; do
     [[ -n "$filter" && "$suite" != *"$filter"* ]] && continue
-    exe="$out/test_$suite"
-    "$cc" "${flags[@]}" "$root/tests/test_$suite.c" "$root/tests/test_main.c" "${objs[@]}" \
-        "${tp_libs[@]}" -o "$exe" "${libs[@]}"
-    echo "== $suite"
-    # The Vulkan loader unloads the drivers at vkDestroyInstance; memory a
-    # driver still points at from its own globals then looks leaked
-    # (indirect leaks with unknown-module stacks, seen with Mesa's drivers).
-    # Keeping them loaded lets LeakSanitizer see those roots.
-    VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1 ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1 \
-        kly_capped "$exe" || status=1
+    pool_run run_suite "$suite"
 done
-exit $status
+while (( ${#pool_pids[@]} > 0 )); do pool_reap; done
+echo
+"$root/tools/test-times.sh" "$report" 10
+rm -rf "$report"
+if [[ -s "$logs/failed" ]]; then
+    echo "sanitize: failed: $(sort "$logs/failed" | paste -sd' ' -)"
+    exit 1
+fi
+exit 0
