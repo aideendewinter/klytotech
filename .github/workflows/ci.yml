@@ -305,7 +305,6 @@ jobs:
     if: needs.plan.outputs.main == 'true'
     runs-on: windows-2022
     timeout-minutes: 45
-    env:
     steps:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
