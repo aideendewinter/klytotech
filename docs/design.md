@@ -682,7 +682,8 @@ curves that drive gameplay, camera logic read by gameplay) is evaluated in
 simulation ticks on simulation time and is part of the state hash. Pure
 presentation (bone matrices for rendering) may interpolate between ticks.
 
-**Rendering.** Skinning (linear blend, optional dual quaternion) and sparse
+**Rendering.** Skinning (linear blend, optional dual quaternion with each
+joint's uniform scale blended linearly) and sparse
 morph targets run in compute and feed the normal mesh path. Animated meshes are
 excluded from static batching and HLOD merging. Static meshes an activation
 track may hide are cooked as instances of their own (detected from the
@@ -764,7 +765,13 @@ keys), saved in save games and edited in the inspector.
 **Implementation (v1).** `include/kly/character.h`, `engine/character/`. The
 base is a two-level Catmull-Clark subdivision of a ring cage swept along the
 skeleton, fitted to a smooth-union field of round cones, ellipsoids and
-rounded boxes; every parameter's range ends are refitted on the same topology
+rounded boxes (each limb one continuous sweep: its bones' round cones meet
+at the joints with matching radii and join without a smooth blend, which
+would inflate the concentric ends, and the elbow point and kneecap are
+small offset features; at rest every elbow and wrist ring is within 5% of
+its neighbours' on bodies across the extremes, a knee at most 8% under a
+full thigh tapering into it, a finger knuckle at most 8% proud); every
+parameter's range ends are refitted on the same topology
 into sparse morph targets (with joint and landmark deltas), plus the 52
 ARKit-named expressions, each authored as FACS action units (region masks
 of compact support on the template over the distance along the skin from
@@ -809,6 +816,18 @@ re-bake of the same topology updates the animated mesh in place
 its GPU skinning instance uploads only what changed. Waits on the job
 system help only their own job tree, so one character's background
 refinement never runs inline in another's bake.
+Characters skin with dual quaternions (`KlySkinnedMesh.dual_quaternion`),
+and the skeleton has twist bones for the upper arms, forearms and thighs
+(appended after the standard joints, so those keep their indices; never
+keyed: the secondary motion turns each onto its limb's twist, the skin's
+share of it growing along the limb, the inner thigh's excepted, so a 90
+degree twist of the hand keeps every forearm section within 3% of its rest
+area). The joints' bends drive pose
+correctives (elbow, knee, shoulder raise, hip flexion; made by the bake by
+bending the joint 90 degrees with the GPU's skinning and moving the skin
+back to its rest distance from the limb's axis, bent round an arc at the
+joint, garments following), so a bent elbow or knee keeps its sections
+across and either side of the bend within 12% of rest.
 Skin uses two material parameters (`KlyMaterialDesc.wrap`, `.toon`). Long hair, locs, braids and ponytails
 are guide strands with a strand rig (bone chains under Head) and the
 geometry that follows them: alpha-tested cards with a procedural strand

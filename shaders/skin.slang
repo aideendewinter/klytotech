@@ -12,7 +12,7 @@ struct SkinPush {
     uint offsets;     // uint per vertex + 1
     uint entries;     // KlyMorphEntry, 40 B
     uint weights;     // float per morph target
-    uint palette;     // LBS: float4x4 column-major (64 B); DQ: real, dual (32 B)
+    uint palette;     // LBS: float4x4 column-major (64 B); DQ: real, dual, (scale, 0, 0, 0) (48 B)
     uint output;      // KlyGpuVertex, 32 B
     uint prev;        // float4 per vertex (kly_renderer_zone_prev_positions)
     uint vertex_count;
@@ -96,13 +96,15 @@ void cs_skin(uint3 id: SV_DispatchThreadID) {
     }
     if (pc.mode == 1) {
         RWByteAddressBuffer pal = buf(pc.palette);
-        float4 pivot = asfloat(pal.Load4(joints.x * 32));
+        float4 pivot = asfloat(pal.Load4(joints.x * 48));
         float4 br = float4(0, 0, 0, 0), bd = float4(0, 0, 0, 0);
+        float sc = 0.0;
         for (uint k = 0; k < 8; k++) {
             float wk = k < 4 ? wts[k] : wts2[k - 4];
             uint jk = k < 4 ? joints[k] : joints2[k - 4];
             if (wk == 0.0) continue;
-            float4 r = asfloat(pal.Load4(jk * 32)), d = asfloat(pal.Load4(jk * 32 + 16));
+            float4 r = asfloat(pal.Load4(jk * 48)), d = asfloat(pal.Load4(jk * 48 + 16));
+            sc += asfloat(pal.Load(jk * 48 + 32)) * wk;
             if (dot(r, pivot) < 0.0) wk = -wk;
             br += r * wk;
             bd += d * wk;
@@ -112,7 +114,7 @@ void cs_skin(uint3 id: SV_DispatchThreadID) {
         br *= inv;
         bd *= inv;
         float3 tr = 2.0 * (br.w * bd.xyz - bd.w * br.xyz + cross(br.xyz, bd.xyz));
-        p = qrot(br, p) + tr;
+        p = qrot(br, p * sc) + tr;
         n = qrot(br, n);
         t = qrot(br, t);
     } else {

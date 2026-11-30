@@ -90,7 +90,8 @@ bool ed_anim_scene_skin(KlyEditor *ed, KlyEntity e, KlyMat4 object, uint32_t zon
     uint32_t jc = kly_anim_mesh_joint_count(mesh), mc = kly_anim_mesh_morph_count(mesh);
     EdScene *s = &ed->scene;
     EdSceneSkin sk = { .key = e, .mesh = mesh, .mesh_gen = kly_anim_library_generation(a->lib) ^ (uint64_t)(uintptr_t)mesh,
-                       .first_matrix = s->skin_matrices.len, .joint_count = KLY_MAX(jc, 1u), .zone = zone, .selected = selected };
+                       .first_matrix = s->skin_matrices.len, .joint_count = KLY_MAX(jc, 1u), .zone = zone, .selected = selected,
+                       .dual_quaternion = sm->dual_quaternion };
     uint64_t model = 0;
     kly_map_get(&a->mesh_model, sm->mesh, &model);
     sk.model = model;

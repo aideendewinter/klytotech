@@ -98,6 +98,19 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   and the hair cap out again (`KlyCharBake.crease_rest`): about 2 ms on
   one thread and 1.2 on four workers for 1900 garment vertices, 0.9-1 ms
   for the long hair's cap alone, and writing them into the mesh 0.04 ms.
+- Twist and bends (`char_correct.c`, `joint_bend_morphs` in `char_bake.c`):
+  the forearm's twist bone takes the hand's twist about the forearm, so a
+  clip that keys pronation on the forearm bone itself (some do) still
+  turns the whole forearm against the upper arm at the elbow (dual
+  quaternions keep that from collapsing, but it isn't spread). The inner
+  thigh takes none of the thigh's twist (the legs' contact cones are
+  fitted to it, and a twisted inner thigh would cross the other leg
+  where the cones don't). Each bend corrective is made at 90 degrees and
+  weighted linearly with the bend (sections within about 8% of rest at
+  90 degrees, less exact in between and beyond, clamped at 90); bends
+  in other directions (the arm forward or back, the thigh out to the
+  side) have none, and the shoulder and hip correctives keep the limb's
+  side of the joint only, not the torso's.
 
 **Platforms**
 - macOS (MoltenVK) builds but is untested. CI runs the macOS test jobs

@@ -98,6 +98,7 @@ typedef struct RtCharSlot {
     uint64_t slots_hash;       /* KlyCharacterMaterials applied last */
     KlyCharSecondary *sec;     /* legs and hair on the applied bake */
     float press[KLY_CHAR_LEGS_PRESS_COUNT]; /* the regional legsPress weights last set */
+    float bend[KLY_CHAR_JOINT_BEND_COUNT];  /* the jointBend weights last set */
     uint64_t sec_hash;         /* applied_hash it was built for */
     /* the live shapes that move the hair and colliders: the bake's weights,
      * and per morph its name and slot in the rig (-1 = none), refound when
@@ -443,7 +444,8 @@ static void apply(KlyRuntime *rt, RtChar *c, RtCharSlot *s) {
     if (!rig) kly_set(rt->ecs, s->e, KlyAnimRig, { skel_id, 0 });
     else if (rig->skeleton != skel_id) rig->skeleton = skel_id;
     KlySkinnedMesh *sm = kly_get_mut(rt->ecs, s->e, KlySkinnedMesh);
-    if (!sm) kly_set(rt->ecs, s->e, KlySkinnedMesh, { mesh_id, 0, false });
+    /* dual quaternions: bent and twisted joints keep their volume */
+    if (!sm) kly_set(rt->ecs, s->e, KlySkinnedMesh, { mesh_id, 0, true });
     else if (sm->mesh != mesh_id) sm->mesh = mesh_id;
     /* live shape weights: overrides on the rig (no new mesh) */
     KlyAnim *anim = kly_runtime_anim(rt);
@@ -648,6 +650,14 @@ void rt_char_secondary(KlyRuntime *rt) {
             if (press[r] != s->press[r]) {
                 kly_anim_set_morph(anim, s->e, kly_char_legs_press_name(r), press[r]);
                 s->press[r] = press[r];
+            }
+        /* the joints' bends: their volume-keeping correctives */
+        float bend[KLY_CHAR_JOINT_BEND_COUNT];
+        kly_char_secondary_bend_weights(s->sec, bend, KLY_CHAR_JOINT_BEND_COUNT);
+        for (uint32_t r = 0; r < KLY_CHAR_JOINT_BEND_COUNT; ++r)
+            if (bend[r] != s->bend[r]) {
+                kly_anim_set_morph(anim, s->e, kly_char_joint_bend_name(r), bend[r]);
+                s->bend[r] = bend[r];
             }
         if (!moved) continue;
         /* parents first: each set recomputes the bones below, then they get theirs */

@@ -57,10 +57,33 @@ enum {
     J_MIDDLE3_R, J_RING1_R, J_RING2_R, J_RING3_R, J_PINKY1_R, J_PINKY2_R, J_PINKY3_R,
     J_UPLEG_L, J_LEG_L, J_FOOT_L, J_TOE_L,
     J_UPLEG_R, J_LEG_R, J_FOOT_R, J_TOE_R,
+    /* twist bones (appended: the joints above keep their indices), driven
+     * by the secondary motion from the limb's twist (char_correct.c) */
+    J_ARM_TWIST_L, J_FOREARM_TWIST_L, J_ARM_TWIST_R, J_FOREARM_TWIST_R, J_UPLEG_TWIST_L, J_UPLEG_TWIST_R,
     J_COUNT
 };
+#define J_TWIST_FIRST J_ARM_TWIST_L
+#define J_IS_TWIST(j) ((j) >= J_TWIST_FIRST && (j) < J_COUNT)
 #define J_SIDE_OFFSET (J_SHOULDER_R - J_SHOULDER_L) /* left arm joint + this = right */
 #define J_LEG_OFFSET (J_UPLEG_R - J_UPLEG_L)
+/* The joint bend pose correctives (kly_char_joint_bend_name: elbow, knee,
+ * shoulder, hip, left then right): the bone that turns (root, with every
+ * bone below it), the bone it turns against (frame), the limb's axis
+ * (a -> j -> e: joints; a < 0 for the shoulder and hip, whose axis is the
+ * limb alone), the direction the bend takes the bone towards at rest
+ * (bake space, +Z front) and the region's radius (metres at 1.72 m). The
+ * hinge is char_bend_hinge(rest j, rest e). */
+typedef struct CharBend {
+    int8_t root, frame, a, j, e;
+    KlyVec3 toward;
+    float radius;
+} CharBend;
+#define CHAR_BEND_COUNT 8
+#define CHAR_BEND_ANGLE (0.5f * KLY_PI) /* the bend each corrective is made at (weight 1) */
+void char_bend(uint32_t i, CharBend *out);
+KlyVec3 char_bend_hinge(const CharBend *bd, KlyVec3 j, KlyVec3 e);
+/* Whether bone `bone` is `root` or below it. */
+bool char_joint_below(int32_t bone, int32_t root);
 extern const int8_t char_joint_parent[J_COUNT];
 extern const char *const char_joint_names[J_COUNT];
 int32_t char_joint_mirror(int32_t j);
