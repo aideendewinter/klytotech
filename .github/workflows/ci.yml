@@ -102,11 +102,11 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: false # the caches below, per job and build mode
-      # Packages (compressed, as fetched), keyed on build.zig.zon only.
+      # Fetched packages (unpacked into zig-pkg/), keyed on build.zig.zon only.
       - name: Zig packages cache
         uses: actions/cache@v4
         with:
-          path: .zig-global/p
+          path: zig-pkg
           key: zig-pkg-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
       # The build cache: restored from the newest run of this job and mode
       # (any build.zig.zon if need be: zig's cache is content-addressed, so
@@ -119,7 +119,6 @@ jobs:
           path: |
             .zig-cache
             .zig-global
-            !.zig-global/p
             !.zig-global/tmp
           key: zig-build-${{ runner.os }}-${{ matrix.optimize }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
@@ -154,7 +153,6 @@ jobs:
           path: |
             .zig-cache
             .zig-global
-            !.zig-global/p
             !.zig-global/tmp
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
@@ -183,7 +181,7 @@ jobs:
       - name: Zig packages cache
         uses: actions/cache@v4
         with:
-          path: .zig-global/p
+          path: zig-pkg
           key: zig-pkg-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
       # tools/test.sh builds in ~/.cache/klytotech-zig
       - name: Zig build cache
@@ -193,7 +191,6 @@ jobs:
           path: |
             ~/.cache/klytotech-zig
             .zig-global
-            !.zig-global/p
             !.zig-global/tmp
           key: zig-build-windowed-${{ runner.os }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
@@ -219,7 +216,6 @@ jobs:
           path: |
             ~/.cache/klytotech-zig
             .zig-global
-            !.zig-global/p
             !.zig-global/tmp
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
@@ -240,7 +236,7 @@ jobs:
       - name: Zig packages cache
         uses: actions/cache@v4
         with:
-          path: .zig-global/p
+          path: zig-pkg
           key: zig-pkg-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
       # zig's cache (third-party libraries, shaders) and Jolt's objects from
       # the system compiler; the engine's sanitized objects are rebuilt
@@ -253,7 +249,6 @@ jobs:
             ~/.cache/klytotech-zig
             ~/.cache/klytotech-sanitize/*/jolt-*
             .zig-global
-            !.zig-global/p
             !.zig-global/tmp
           key: zig-build-sanitize-${{ runner.os }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
@@ -278,7 +273,6 @@ jobs:
             ~/.cache/klytotech-zig
             ~/.cache/klytotech-sanitize/*/jolt-*
             .zig-global
-            !.zig-global/p
             !.zig-global/tmp
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
@@ -303,7 +297,7 @@ jobs:
       - name: Zig packages cache
         uses: actions/cache@v4
         with:
-          path: .zig-global/p
+          path: zig-pkg
           key: zig-pkg-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
       - name: Zig build cache
         id: cache
@@ -312,7 +306,6 @@ jobs:
           path: |
             .zig-cache
             .zig-global
-            !.zig-global/p
             !.zig-global/tmp
           key: zig-build-windowed-${{ runner.os }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
@@ -359,6 +352,5 @@ jobs:
           path: |
             .zig-cache
             .zig-global
-            !.zig-global/p
             !.zig-global/tmp
           key: ${{ steps.cache.outputs.cache-primary-key }}
