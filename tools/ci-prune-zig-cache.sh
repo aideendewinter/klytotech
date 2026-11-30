@@ -14,7 +14,7 @@
 # an apps/ source (the example extension) or two or more engine .c files
 # (the engine and editor libraries themselves; a C object's manifest names
 # one source), and output directories holding test executables, the engine
-# libraries or shared libraries. Removing a manifest alone only costs a
+# libraries, the extension or the apps. Removing a manifest alone only costs a
 # rebuild of that entry. When the result is still larger than MAX_MB
 # (default 3000), the whole cache is removed so stale entries can't pile up
 # across dependency bumps.
@@ -37,14 +37,11 @@ if [[ -d "$cache/h" ]]; then
         while IFS= read -r f; do rm -f "$cache/h/$f"; done
 fi
 if [[ -d "$cache/o" ]]; then
-    for d in "$cache"/o/*/; do
-        [[ -d "$d" ]] || continue
-        if find "$d" -maxdepth 1 -type f \( \( -name 'test_*' ! -name '*.o' ! -name '*.obj' \) \
-            -o -name 'libklytotech*' -o -name 'klytotech*' -o -name '*.so' -o -name '*.dll' -o -name '*.pdb' \
-            -o -name 'klyto-*' \) | grep -q .; then
-            rm -rf "$d"
-        fi
-    done
+    # one find over every output directory (a process per directory is slow
+    # on Windows); by name only: on Windows every library has a .pdb beside it
+    find "$cache/o" -mindepth 2 -maxdepth 2 -type f \( \( -name 'test_*' ! -name '*.o' ! -name '*.obj' \) \
+        -o -name 'libklytotech*' -o -name 'klytotech*' -o -name '*kly_ext_*' -o -name 'klyto-*' \) -printf '%h\n' |
+        sort -u | while IFS= read -r d; do rm -rf "$d"; done
 fi
 
 after="$(du -sm "$cache" | cut -f1)"
