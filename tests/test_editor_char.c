@@ -176,7 +176,7 @@ KLY_TEST(editor_char_viewport_draws_the_mesh) {
         textured += sk->mat_texture[m][0] >= 0;
         mapped += sk->mat_texture[m][1] >= 0 && sk->mat_texture[m][2] >= 0;
     }
-    for (uint32_t t = 0; t < sk->texture_count; ++t) linear += sk->textures[t].linear;
+    for (uint32_t ti = 0; ti < sk->texture_count; ++ti) linear += sk->textures[ti].linear;
     KLY_EXPECT(textured >= 3 && mapped >= 2 && linear >= 4);
     uint64_t gen = sk->mesh_gen;
     bool boxed = false;
