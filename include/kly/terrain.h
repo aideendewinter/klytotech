@@ -86,10 +86,25 @@ bool kly_terrain_column_parse(KlyStr s, KlyTerrainColumn *out);
 
 /* ---- settings (the .kworld `terrain` node) ------------------------------- */
 
+/* How a layer without a material is painted: a procedural painterly
+ * texture tinted by the layer's colour (albedo and a normal map, kly/
+ * procgen.h), or the plain colour with value noise. Settings text:
+ * `style="grass"` (no style = plain). */
+typedef enum KlyTerrainStyle {
+    KLY_TERRAIN_STYLE_PLAIN,  /* the colour with soft value noise */
+    KLY_TERRAIN_STYLE_GRASS,  /* short blade strokes over soft patches */
+    KLY_TERRAIN_STYLE_DIRT,   /* blotchy soil with painted pebbles */
+    KLY_TERRAIN_STYLE_ROCK,   /* faceted stone with cracks; projected on three axes where it is steep */
+    KLY_TERRAIN_STYLE_SAND,   /* wind ripples, speckles */
+    KLY_TERRAIN_STYLE_COUNT,
+} KlyTerrainStyle;
+const char *kly_terrain_style_name(KlyTerrainStyle s);
+
 typedef struct KlyTerrainLayer {
     char name[KLY_TERRAIN_NAME_MAX];
-    KlyVec4 color;            /* linear albedo */
-    float detail;             /* 0..1 strength of the procedural detail variation */
+    KlyVec4 color;            /* linear albedo (the style's tint) */
+    float detail;             /* 0..1 strength of the procedural detail variation (large patches) */
+    uint32_t style;           /* KlyTerrainStyle */
     /* A shader-graph material (.kmat asset GUID, kly/material.h) the layer
      * is drawn with in lit views, weighted by its splat weight; 0 = the
      * colour and detail above (also the fallback until its shader is
@@ -97,13 +112,24 @@ typedef struct KlyTerrainLayer {
     uint64_t material;
 } KlyTerrainLayer;
 
+/* Built-in foliage shapes: procedural meshes (kly/procgen.h) with a few
+ * variants each (picked per instance) and levels of detail, textured with
+ * painterly cut-out cards, swaying in the wind. */
 typedef enum KlyFoliageShape {
-    KLY_FOLIAGE_GRASS,        /* two crossed quads */
-    KLY_FOLIAGE_BUSH,         /* a low dome */
-    KLY_FOLIAGE_TREE,         /* trunk and crown */
-    KLY_FOLIAGE_ROCK,
+    KLY_FOLIAGE_GRASS,        /* a clump of curved blades */
+    KLY_FOLIAGE_BUSH,         /* a dome of leafy puffs */
+    KLY_FOLIAGE_TREE,         /* a broadleaf: branching trunk, crown of leafy puffs */
+    KLY_FOLIAGE_ROCK,         /* a rounded boulder (no wind), mossy on top */
+    KLY_FOLIAGE_FLOWER,       /* stems and leaves with flower heads (the colour is the petals') */
+    KLY_FOLIAGE_PINE,         /* a conifer of drooping needle tiers */
     KLY_FOLIAGE_SHAPE_COUNT,
 } KlyFoliageShape;
+const char *kly_foliage_shape_name(KlyFoliageShape s);
+/* Variants of each built-in shape (instances pick one by their position). */
+#define KLY_FOLIAGE_VARIANTS 3u
+/* Levels of detail a foliage type can have (built-in shapes: grass and
+ * flowers 2, the others 3; meshes up to this). */
+#define KLY_FOLIAGE_LODS 3u
 
 /* A scatter rule: instances appear where `layer` is painted, `density`
  * per square metre at full weight, within the slope and height limits. */
@@ -122,7 +148,38 @@ typedef struct KlyFoliageType {
      * lit views; 0 = the colour above (also the fallback until its shader
      * is available). Settings text: `material=<guid>`. */
     uint64_t material;
+    /* Colour of stems, trunks and branches (rock: its moss); w = 0: the
+     * shape's own. Settings text: a `stem-color` child like `color`. */
+    KlyVec4 stem_color;
+    /* How much the wind sways it: 0 = the shape's default (1, rocks 0),
+     * negative = not at all. Settings text: `wind=`. */
+    float wind;
+    /* Distances (metres from the camera) where levels of detail 1 and 2
+     * take over, and beyond which the type fades out; 0 = the shape's
+     * defaults (scaled by the type's size), always within the view's
+     * foliage distance. Neighbouring levels cross-fade (dithered) over the
+     * last 15 % before each switch, the last level over the last 20 %
+     * before the far distance. Settings text: `lod1= lod2= distance=`. */
+    float lod_distance[2];
+    float max_distance;
+    /* A model asset (glTF, its GUID) drawn instead of the built-in shape:
+     * every mesh of the model placed by its nodes, at the model's own
+     * size times `size` (1 = as authored) and the instance's scale, with
+     * its materials' base colours and textures (cut-out where the
+     * material is masked), swaying with the wind from its feet (y = 0)
+     * up. Levels of detail come from simplifying it (kly/terrain_render.h
+     * KlyFoliageMesh); HLOD bakes place the model itself. 0 = the shape.
+     * Settings text: `mesh=<guid>`. */
+    uint64_t mesh;
 } KlyFoliageType;
+
+/* The wind foliage sways in (presentation only: it never moves anything
+ * physics or the simulation sees). Gusts roll across the terrain along
+ * the direction; each plant sways from its root, leaves flutter. */
+typedef struct KlyTerrainWind {
+    float strength;           /* 0 = still; 1 = a breeze (the default) */
+    float direction_deg;      /* where it blows towards, degrees from +X towards +Z */
+} KlyTerrainWind;
 
 typedef struct KlyTerrainSettings {
     uint32_t resolution;      /* samples per tile side: 2^n + 1 in [17, 1025] */
@@ -131,10 +188,11 @@ typedef struct KlyTerrainSettings {
     KlyTerrainLayer layers[KLY_TERRAIN_MAX_LAYERS];
     uint32_t foliage_count;
     KlyFoliageType foliage[KLY_TERRAIN_MAX_FOLIAGE];
+    KlyTerrainWind wind;      /* settings text: a `wind strength= direction=` child (written when not the default) */
 } KlyTerrainSettings;
 
-/* Resolution 129, heights -256..768 m, layers grass / dirt / rock / sand,
- * no foliage. */
+/* Resolution 129, heights -256..768 m, layers grass / dirt / rock / sand
+ * (with those styles), no foliage, a breeze towards +X. */
 KlyTerrainSettings kly_terrain_settings_default(void);
 bool kly_terrain_settings_valid(const KlyTerrainSettings *s, KlyStrBuf *err);
 /* `terrain resolution=129 height-min=.. height-max=.. { layer ..; foliage .. }` */
@@ -501,6 +559,9 @@ void kly_terrain_set_foliage(KlyTerrain *t, KlyZoneKey zone, const KlyFoliageIns
 /* Zones with foliage, sorted by key. */
 uint32_t kly_terrain_foliage_zones(const KlyTerrain *t, KlyZoneKey *out, uint32_t cap);
 uint32_t kly_terrain_foliage_revision(const KlyTerrain *t);
+/* Whether foliage of this terrain sways (a wind blowing, a type with a
+ * wind weight, instances stored): views draw its motion vectors then. */
+bool kly_terrain_foliage_sways(const KlyTerrain *t);
 /* The "foliage" zone section (registered on the world's project). */
 void kly_terrain_foliage_write(const KlyFoliageInstance *inst, uint32_t count, const KlyTerrainSettings *s,
                                KlyKdlDoc *doc, KlyKdlNode *section);
@@ -577,8 +638,18 @@ typedef struct KlyTerrainMesh {
 void kly_terrain_mesh_from_data(const KlyTerrainTileData *d, KlyVec2 spacing, uint32_t step_log2, KlyVec3 origin,
                                 KlyTerrainMesh *out);
 void kly_terrain_mesh_free(KlyTerrainMesh *m);
-/* The low mesh of a foliage shape (unit height, base at y = 0). */
+/* The low mesh of a foliage shape (unit height, base at y = 0): its first
+ * variant's last level of detail, what HLOD bakes place. */
 void kly_foliage_shape_mesh(KlyFoliageShape shape, KlyTerrainMesh *out);
+/* Effective distances of a foliage type (KlyFoliageType.lod_distance,
+ * max_distance, or the shape's defaults for its size): out[0], out[1] =
+ * where levels 1 and 2 start, out[2] = the far distance. Returns how many
+ * levels of detail its built-in shape has. */
+uint32_t kly_foliage_type_distances(const KlyFoliageType *f, float out[3]);
+/* The type's wind weight (KlyFoliageType.wind with the shape's default). */
+float kly_foliage_type_wind(const KlyFoliageType *f);
+/* The type's stem colour (KlyFoliageType.stem_color or the shape's). */
+KlyVec4 kly_foliage_type_stem_color(const KlyFoliageType *f);
 
 /* ---- HLOD (zone bakes, any thread) -------------------------------------------- */
 
@@ -591,13 +662,23 @@ KlyZoneKey kly_terrain_column_hlod_zone(KlyWorld *w, KlyTerrainColumn c, double 
  * columns read from files (they may not be resident), the zone text's
  * foliage section. Terrain heights include the static vertex offsets
  * (offsets may be NULL). Materials: one per splat layer, then one per
- * foliage type. Returns false when there is nothing to add. */
+ * foliage type (built-in shapes as their last level of detail, in the
+ * type's colour); types drawn from a model are listed in `models` instead.
+ * Returns false when there is nothing to add. */
+/* An instance of a foliage type drawn from a model, for the caller to
+ * bake as that model placed by `transform` (zone space; the model's own
+ * nodes on top). */
+typedef struct KlyTerrainHlodModel {
+    uint64_t model;
+    KlyMat4 transform;
+} KlyTerrainHlodModel;
 typedef struct KlyTerrainHlod {
     KlyTerrainMesh terrain;                 /* materials 0..layer_count-1 */
     KlyTerrainMesh foliage;                 /* indices of type k: foliage_ranges[k]..[k+1] */
     uint32_t foliage_ranges[KLY_TERRAIN_MAX_FOLIAGE + 1];
     KlyVec4 colors[KLY_TERRAIN_MAX_LAYERS + KLY_TERRAIN_MAX_FOLIAGE];
     uint32_t material_count;
+    KlyVec(KlyTerrainHlodModel) models;     /* instances of types with a mesh (and hlod), in type then stored order */
 } KlyTerrainHlod;
 bool kly_terrain_hlod_zone(KlyWorld *w, const KlyTerrainSettings *s, const char *root, KlyZoneKey zone,
                            const char *zone_text, size_t zone_len, const KlyTerrainOffsets *offsets,

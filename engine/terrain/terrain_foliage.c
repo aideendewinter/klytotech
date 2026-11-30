@@ -342,3 +342,10 @@ bool kly_terrain_register_foliage_section(KlyProject *p, const KlyTerrainSection
         .name = "foliage", .write = section_write, .read = section_read, .user = (void *)hook,
         .discard = section_discard });
 }
+
+bool kly_terrain_foliage_sways(const KlyTerrain *t) {
+    if (!t || t->s.wind.strength <= 0 || !t->foliage.len) return false;
+    for (uint32_t f = 0; f < t->s.foliage_count; ++f)
+        if (kly_foliage_type_wind(&t->s.foliage[f]) > 0) return true;
+    return false;
+}

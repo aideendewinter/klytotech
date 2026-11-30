@@ -846,3 +846,15 @@ uint64_t kly_zone_batch_pick(const KlyZoneBatch *b, uint32_t instance, uint32_t 
     }
     return 0;
 }
+
+uint32_t kly_mesh_simplify(const KlyVec3 *positions, uint32_t vertex_count, const uint32_t *indices, uint32_t index_count,
+                           uint32_t target, bool sloppy, uint32_t *out) {
+    if (!positions || !indices || index_count < 3 || !vertex_count) return 0;
+    target = KLY_MAX(target / 3 * 3, 3u);
+    float err = 0;
+    size_t n = sloppy ? meshopt_simplifySloppy(out, indices, index_count, &positions[0].x, vertex_count, sizeof(KlyVec3), NULL,
+                                               target, 0.05f, &err)
+                      : meshopt_simplify(out, indices, index_count, &positions[0].x, vertex_count, sizeof(KlyVec3), target, 0.02f,
+                                         0, &err);
+    return (uint32_t)n;
+}

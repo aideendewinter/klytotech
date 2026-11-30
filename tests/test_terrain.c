@@ -988,6 +988,112 @@ KLY_TEST(terrain_hlod_meshes_drop_holes_and_split_by_layer) {
     }
 }
 
+/* Layer styles, the new foliage shapes and their stem colour, wind
+ * weight, distances and model, and the terrain's wind survive the world
+ * file; defaults are not written. */
+KLY_TEST(terrain_settings_round_trip_styles_foliage_art_and_wind) {
+    Fix f;
+    fix_init(&f, 65);
+    KlyTerrainSettings s;
+    KLY_REQUIRE(kly_terrain_settings_from_world(f.w, &s));
+    KLY_EXPECT_EQ_INT(s.layers[0].style, KLY_TERRAIN_STYLE_GRASS); /* the defaults are styled */
+    KLY_EXPECT_EQ_INT(s.layers[2].style, KLY_TERRAIN_STYLE_ROCK);
+    KLY_EXPECT(s.wind.strength == 1.0f);
+    s.layers[1].style = KLY_TERRAIN_STYLE_SAND;
+    s.layers[3].style = KLY_TERRAIN_STYLE_PLAIN;
+    s.wind = (KlyTerrainWind){ 2.5f, 135.0f };
+    s.foliage_count = 3;
+    s.foliage[0] = (KlyFoliageType){ .name = "daisy", .layer = 0, .density = 0.4f, .max_slope_deg = 30, .min_height = -10,
+                                     .max_height = 50, .min_scale = 0.8f, .max_scale = 1.2f, .size = 0.5f,
+                                     .shape = KLY_FOLIAGE_FLOWER, .color = { 0.9f, 0.9f, 0.95f, 1 },
+                                     .stem_color = { 0.1f, 0.4f, 0.1f, 1 }, .wind = 1.5f };
+    s.foliage[1] = (KlyFoliageType){ .name = "fir", .layer = 0, .density = 0.01f, .max_slope_deg = 30, .min_height = -10,
+                                     .max_height = 50, .min_scale = 1, .max_scale = 1, .size = 9, .shape = KLY_FOLIAGE_PINE,
+                                     .color = { 0.1f, 0.3f, 0.1f, 1 }, .lod_distance = { 30, 90 }, .max_distance = 450,
+                                     .hlod = true };
+    s.foliage[2] = (KlyFoliageType){ .name = "stump", .layer = 0, .density = 0.01f, .max_slope_deg = 30, .min_height = -10,
+                                     .max_height = 50, .min_scale = 1, .max_scale = 1, .size = 1, .shape = KLY_FOLIAGE_ROCK,
+                                     .color = { 0.5f, 0.4f, 0.3f, 1 }, .mesh = 0x1234567890abcdefull, .wind = -1 };
+    kly_terrain_settings_to_world(f.w, &s);
+    KlyStrBuf text = { 0 };
+    kly_world_write_kworld(f.w, &text);
+    const char *t = kly_sb_cstr(&text);
+    KLY_EXPECT(strstr(t, "style=\"sand\"") != NULL && strstr(t, "style=\"plain\"") == NULL);
+    KLY_EXPECT(strstr(t, "shape=\"flower\"") != NULL && strstr(t, "shape=\"pine\"") != NULL);
+    KLY_EXPECT(strstr(t, "wind strength=2.5 direction=135") != NULL);
+    KLY_EXPECT(strstr(t, "stem-color 0.1 0.4 0.1 1.0") != NULL);
+    KlyProject *p2 = kly_project_create(&(KlyProjectDesc){ .name = "T2" });
+    KlyWorld *w2 = kly_project_world_create(p2, &(KlyWorldDesc){ .key = "Outdoors" });
+    KlyStrBuf err = { 0 };
+    KLY_REQUIRE(kly_world_read_kworld(w2, kly_sb_str(&text), "Outdoors.kworld", &err));
+    KlyTerrainSettings r;
+    KLY_REQUIRE(kly_terrain_settings_from_world(w2, &r));
+    KLY_EXPECT_EQ_INT(r.layers[0].style, KLY_TERRAIN_STYLE_GRASS);
+    KLY_EXPECT_EQ_INT(r.layers[1].style, KLY_TERRAIN_STYLE_SAND);
+    KLY_EXPECT_EQ_INT(r.layers[3].style, KLY_TERRAIN_STYLE_PLAIN);
+    KLY_EXPECT(r.wind.strength == 2.5f && r.wind.direction_deg == 135.0f);
+    KLY_EXPECT_EQ_INT(r.foliage_count, 3);
+    KLY_EXPECT(r.foliage[0].shape == KLY_FOLIAGE_FLOWER && r.foliage[0].wind == 1.5f && r.foliage[0].stem_color.y == 0.4f);
+    KLY_EXPECT(r.foliage[1].shape == KLY_FOLIAGE_PINE && r.foliage[1].lod_distance[0] == 30 && r.foliage[1].lod_distance[1] == 90 &&
+               r.foliage[1].max_distance == 450 && r.foliage[1].stem_color.w == 0);
+    KLY_EXPECT(r.foliage[2].mesh == 0x1234567890abcdefull && r.foliage[2].wind == -1);
+    /* effective values: the type's own, else the shape's (scaled by size) */
+    float d[3];
+    KLY_EXPECT_EQ_INT(kly_foliage_type_distances(&r.foliage[1], d), 3);
+    KLY_EXPECT(d[0] == 30 && d[1] == 90 && d[2] == 450);
+    KLY_EXPECT_EQ_INT(kly_foliage_type_distances(&r.foliage[0], d), 2);
+    KLY_EXPECT(d[0] > 0 && d[2] > d[0]);
+    KLY_EXPECT(kly_foliage_type_wind(&r.foliage[0]) == 1.5f && kly_foliage_type_wind(&r.foliage[2]) == 0.0f);
+    KLY_EXPECT(kly_foliage_type_wind(&r.foliage[1]) == 1.0f);
+    KLY_EXPECT(kly_foliage_type_stem_color(&r.foliage[1]).w > 0); /* the pine's own bark */
+    /* unknown styles and negative distances are rejected */
+    KlyTerrainSettings bad = r;
+    bad.layers[0].style = KLY_TERRAIN_STYLE_COUNT;
+    KLY_EXPECT(!kly_terrain_settings_valid(&bad, NULL));
+    bad = r;
+    bad.foliage[1].lod_distance[0] = -1;
+    KLY_EXPECT(!kly_terrain_settings_valid(&bad, NULL));
+    kly_sb_free(&err);
+    kly_sb_free(&text);
+    kly_project_destroy(p2);
+    fix_free(&f);
+}
+
+/* HLOD bakes place a type's model, not its shape. */
+KLY_TEST(terrain_hlod_lists_model_foliage_instead_of_shapes) {
+    Fix f;
+    fix_init(&f, 65);
+    KlyTerrainSettings s;
+    KLY_REQUIRE(kly_terrain_settings_from_world(f.w, &s));
+    s.foliage_count = 2;
+    for (int i = 0; i < 2; ++i)
+        s.foliage[i] = (KlyFoliageType){ .name = { 't', 'r', 'e', 'e', (char)('0' + i) }, .layer = 0, .density = 0.01f, .max_slope_deg = 30, .min_height = -64,
+                                         .max_height = 192, .min_scale = 1, .max_scale = 1, .size = 2, .shape = KLY_FOLIAGE_TREE,
+                                         .color = { 0.2f, 0.4f, 0.1f, 1 }, .hlod = true, .mesh = i ? 77u : 0u };
+    kly_terrain_settings_to_world(f.w, &s);
+    KlyFoliageInstance inst[2] = { { { 3, 0, 4 }, 0, 1, 0 }, { { 5, 1, 6 }, 1.0f, 1.5f, 1 } };
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    KlyKdlNode *sec = kly_kdl_add(&doc, NULL, "section");
+    kly_kdl_arg(&doc, sec, kly_kdl_str(&doc, "foliage"));
+    kly_terrain_foliage_write(inst, 2, &s, &doc, sec);
+    KlyStrBuf text = { 0 };
+    kly_kdl_write(&doc.root, &text);
+    KlyTerrainHlod h;
+    KLY_REQUIRE(kly_terrain_hlod_zone(f.w, &s, NULL, f.zones[1][1], kly_sb_cstr(&text), text.len, NULL, &h));
+    KLY_EXPECT(h.foliage_ranges[1] > h.foliage_ranges[0]);          /* the shape */
+    KLY_EXPECT_EQ_INT(h.foliage_ranges[2] - h.foliage_ranges[1], 0); /* not the model's type */
+    KLY_REQUIRE(h.models.len == 1);
+    KLY_EXPECT(h.models.data[0].model == 77u);
+    KLY_EXPECT(fabsf(h.models.data[0].transform.m[12] - 5) < 1e-4f && fabsf(h.models.data[0].transform.m[13] - 1) < 1e-4f);
+    KLY_EXPECT(fabsf(kly_v3_len(kly_v3(h.models.data[0].transform.m[0], h.models.data[0].transform.m[1],
+                                       h.models.data[0].transform.m[2])) - 3.0f) < 1e-4f); /* scale x size */
+    kly_terrain_hlod_free(&h);
+    kly_sb_free(&text);
+    kly_kdl_free(&doc);
+    fix_free(&f);
+}
+
 /* ---- foliage ------------------------------------------------------------------------------------- */
 
 static void add_foliage_rules(Fix *f) {

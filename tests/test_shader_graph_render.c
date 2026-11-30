@@ -1844,7 +1844,8 @@ KLY_TEST(shader_graph_foliage_clips_in_depth_and_shadows) {
     s.layers[0].detail = 0;
     s.foliage_count = 1;
     s.foliage[0] = (KlyFoliageType){ .name = "card", .layer = 0, .density = 0, .max_slope_deg = 90, .min_height = -999,
-                                     .max_height = 999, .min_scale = 1, .max_scale = 1, .size = 8, .shape = KLY_FOLIAGE_GRASS,
+                                     .max_height = 999, .min_scale = 1, .max_scale = 1, .size = 16, .shape = KLY_FOLIAGE_GRASS,
+                                     .wind = -1, .lod_distance = { 200, 0 }, /* a big still clump of blade cards */
                                      .color = { 0.9f, 0.9f, 0.9f, 1 } };
     KlyTerrain *t = kly_terrain_create(&(KlyTerrainDesc){ .settings = &s });
     kly_terrain_tile_create(t, kly_terrain_column(0, 0), 0.0);

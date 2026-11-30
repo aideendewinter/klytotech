@@ -363,6 +363,12 @@ bool kly_hlod_bake_parent(const KlyHlodMesh *children, uint32_t count, const Kly
 KlyMeshData kly_hlod_mesh_view(const KlyHlodMesh *m);
 void kly_hlod_mesh_free(KlyHlodMesh *m);
 uint64_t kly_hlod_mesh_hash(const KlyHlodMesh *m);
+/* Simplifies a triangle list towards `target` indices (meshoptimizer):
+ * keeping the borders of open surfaces, or with `sloppy` merging freely
+ * (many small disjoint parts, like leaves). Writes up to index_count
+ * indices into out; returns how many (0 = failed). Deterministic. */
+uint32_t kly_mesh_simplify(const KlyVec3 *positions, uint32_t vertex_count, const uint32_t *indices, uint32_t index_count,
+                           uint32_t target, bool sloppy, uint32_t *out);
 /* ---- HLOD material atlases ------------------------------------------------------
  * kly_hlod_bake_atlas re-parameterises an HLOD mesh into one atlas (charts
  * by dominant axis and connectivity, projected flat, shelf-packed at the
