@@ -2,21 +2,101 @@
 
 ## 1. Build
 
-Install [Zig 0.17.1](https://ziglang.org/download/) and a Vulkan 1.3 driver.
-Everything else (SDL3, Jolt, ImGui, FreeType, HarfBuzz, Slang, ...) is fetched
-and built by Zig.
+You need [Git](https://git-scm.com/), [Zig 0.17.1](https://ziglang.org/download/)
+(exactly 0.17.x: Zig's build API changes between minor versions) and, to
+render, a Vulkan 1.3 driver. Zig is the build system and the C/C++ compiler;
+everything else (SDL3, Jolt, ImGui, FreeType, HarfBuzz, Slang, fonts, ...) is
+downloaded and built by `zig build`, so no system compiler, CMake, Python or
+Vulkan SDK is needed. Admin rights aren't needed either, on any platform.
+
+| Host | Status |
+| --- | --- |
+| Linux x86_64 | Supported, tested in CI |
+| Windows x86_64 | Supported, tested in CI |
+| macOS | Untested: there is no prebuilt Slang for macOS in the build, so `zig build` stops unless a `slangc` from [Slang's releases](https://github.com/shader-slang/slang/releases) is on `PATH`, and nothing has been run there yet (MoltenVK is the intended Vulkan driver) |
+| Linux or Windows on arm64 | Untested: needs `slangc` on `PATH` the same way |
+
+### Linux
+
+Install Zig from the official tarball (any directory works; this uses
+`~/.local/zig`) and put it on `PATH`:
 
 ```sh
+mkdir -p ~/.local/zig && cd ~/.local/zig
+curl -LO https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+tar -xf zig-x86_64-linux-0.17.1.tar.xz
+export PATH="$HOME/.local/zig/zig-x86_64-linux-0.17.1:$PATH"  # add to ~/.profile to keep it
+zig version                                                   # 0.17.1
+```
+
+For rendering and for the GPU tests you need the Vulkan loader and a driver:
+your GPU vendor's, or Mesa's (`lavapipe` renders on the CPU, so it works
+without a GPU, in containers and over SSH). On Debian or Ubuntu:
+
+```sh
+sudo apt install libvulkan1 mesa-vulkan-drivers
+```
+
+Without them everything still builds, and the tests skip their GPU cases.
+
+### Windows
+
+In PowerShell (no admin rights needed), download Zig, unpack it and put it
+on `PATH` for this session. To keep it there, add the folder to your user
+`Path` (Start menu: *Edit environment variables for your account*).
+
+```powershell
+mkdir $env:LOCALAPPDATA\zig-0.17.1; cd $env:LOCALAPPDATA\zig-0.17.1
+$ProgressPreference = 'SilentlyContinue'  # much faster downloads in Windows PowerShell
+Invoke-WebRequest https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip -OutFile zig.zip
+tar -xf zig.zip
+$env:Path = "$env:LOCALAPPDATA\zig-0.17.1\zig-x86_64-windows-0.17.1;$env:Path"
+zig version
+```
+
+The Vulkan runtime (`vulkan-1.dll`) comes with current NVIDIA, AMD and Intel
+graphics drivers; nothing else is needed. Run the commands below from
+PowerShell or cmd in the checkout (`zig-out\bin\klyto-player.exe` and so on;
+forward slashes work too).
+
+### Build and test
+
+```sh
+git clone https://github.com/aideendewinter/klytotech
+cd klytotech
 zig build                         # Debug build of the engine, player and editor
 zig build -Doptimize=ReleaseFast  # optimised build
 zig build test                    # run every test suite
 ```
 
-The first build compiles Jolt Physics and the other dependencies and takes a
-few minutes; later builds are incremental. Executables land in `zig-out/bin/`.
+The first build downloads the dependencies (about 700 MB unpacked into
+`zig-pkg/` in the checkout, 200 MB more in Zig's global cache) and compiles
+Jolt Physics and the rest; the first `zig build test` takes from several
+minutes on a fast machine to most of an hour on four cores. Later builds are
+incremental. With the build cache (`.zig-cache/`, about 4 GB after a Debug
+build and test run), plan for 5 GB of free disk. Executables land in
+`zig-out/bin/`.
 
-Cross-compiling works from any host: `zig build -Dtarget=x86_64-windows-gnu`,
-`-Dtarget=aarch64-macos`, `-Dtarget=x86_64-linux-gnu`.
+If a download fails (`invalid HTTP response: HttpConnectionClosing`,
+`unable to create fetch stream`, ...: GitHub sometimes drops a connection),
+run the same command again: what was already fetched is kept.
+
+Cross-compiling: `zig build -Dtarget=x86_64-windows-gnu` on Linux builds
+for Windows (`tools/test-windows.sh` uses it).
+
+### WSL only: a checkout on a Windows drive
+
+In WSL with the checkout on a Windows drive (`/mnt/c/...`), Zig's cache can't
+live in the checkout (directory renames fail on those mounts). Keep it on the
+Linux filesystem with `--cache-dir`, which `tools/test.sh` and the other
+scripts do for you:
+
+```sh
+zig build test --cache-dir ~/.cache/klytotech-zig
+```
+
+A checkout on the Linux filesystem (`~/...`), and native Windows and Linux,
+need nothing of the kind.
 
 ## 2. Run the example project
 
@@ -29,6 +109,20 @@ world shift to a spirit world. It is plain text (KDL), regenerated with
 zig-out/bin/klyto-editor --project examples/jac   # open it in the editor
 zig-out/bin/klyto-player examples/jac             # play it in a window
 zig-out/bin/klyto-player examples/jac --headless --ticks 600
+```
+
+The player runs the project's game code (doors, the greeter, the death
+zone) only with `--modules`, which compiles `examples/jac/src` with `zig cc`
+(the `zig` on `PATH`, or `$ZIG`) against the engine headers named by
+`KLY_INCLUDE_DIR`. Without it the zones warn `skipping unknown component`
+for those components and play without them:
+
+```sh
+KLY_INCLUDE_DIR=include zig-out/bin/klyto-player examples/jac --modules
+```
+
+```powershell
+$env:KLY_INCLUDE_DIR = "include"; zig-out\bin\klyto-player.exe examples\jac --modules
 ```
 
 ### Recording and verifying a session
@@ -101,6 +195,11 @@ comes from named streams (`kly_rng_stream("loot.chest")`) so simulation stays
 deterministic.
 
 ## 6. Check your work
+
+The scripts in `tools/` are bash and run on Linux and in WSL (on Windows
+without WSL, `zig build test` is the test run). `tools/sanitize.sh` builds
+with the system C and C++ compilers (`cc`, `c++`: GCC or Clang with
+AddressSanitizer, e.g. Debian's `build-essential`).
 
 ```sh
 tools/test.sh                # tests

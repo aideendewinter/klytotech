@@ -136,6 +136,27 @@ fill the disk; what they remove is printed (`caches: ...`).
   `zig build --cache-dir ~/.cache/klytotech-zig` takes no lock.
 - 0 turns a limit off; `KLY_CACHE_PRUNE=0` turns pruning off altogether.
 
+## Dependencies
+
+Fetched dependencies are pinned in `build.zig.zon` by URL and hash.
+
+- Every package must unpack for a normal user on Windows, Linux and macOS:
+  no symlinks (Windows needs admin rights or Developer Mode to create them;
+  CI's Windows runners are admin, so the test jobs would not notice), no
+  Windows-reserved names (`CON`, `aux.c`, ...) or characters, no paths that
+  differ only by case. `tools/check-deps.sh` downloads every package, lazy
+  and transitive ones included, and checks that; it runs in CI. A package
+  fetched only on Linux hosts (the Linux Slang release) may hold symlinks
+  and is listed in the script.
+- To bump one, change its URL, delete its `.hash` line, run
+  `zig build --fetch=all` and copy the hash it expects from the error (a stale
+  hash would just reuse the old package). Don't take it from a standalone
+  `zig fetch URL`: in Zig 0.17.1 that prints the right hash but caches the
+  package with its archive's top directory kept, and later builds then
+  unpack that copy and fail with a hash mismatch (delete
+  `<global cache>/p/<hash>.tar.gz` to recover).
+- Then run `tools/check-deps.sh` and the full test run.
+
 ## Commits
 
 Brief, descriptive subject line in the imperative ("Add zone streaming tiers");
