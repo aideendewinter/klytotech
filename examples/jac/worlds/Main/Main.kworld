@@ -3,6 +3,22 @@ cell-size 32 16 32
 overlap 4.0
 hlod-levels 4
 tileset "interior"
+environment {
+    exposure 1.25
+    sky time_of_day=16.0 sun_azimuth=20.0 sun_elevation=55.0 turbidity=2.8 sun_intensity=1.0 ambient=0.7 {
+        sun_direction 0.35 1.0 0.55
+        sun_tint 1.0 1.0 1.0
+        zenith 1.0 1.0 1.0
+        horizon 1.0 1.0 1.0
+        ground 0.22 0.2 0.17
+        clouds coverage=0.32 scale=0.75 speed=6.0 direction=30.0
+    }
+    grade preset="neutral" saturation=1.06 contrast=0.9 temperature=0.12 tint=0.02 lut_strength=1.0 {
+        lift 0.012 0.01 0.016
+        gamma 1.0 1.0 1.0
+        gain 1.0 0.99 0.97
+    }
+}
 zone "x+0000.y+0000.z+0000" name="Entrance Hall" {
     cell 0 0 0
 }

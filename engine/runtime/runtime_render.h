@@ -140,12 +140,22 @@ KlySkinGpu *rt_render_skin(RtRender *r);
 
 typedef void (*RtViewsHook)(void *user, KlyRenderGraph *g);
 
-/* The lighting environment of a world this frame (world file + components). */
+/* The lighting environment of a world this frame (world file + components):
+ * fog, exposure, sky and grade as authored, and the sky's model. */
 typedef struct RtEnvironment {
     KlyWorld *world;
-    KlyRenderFog fog;
-    float exposure;          /* exposure compensation; 0 = 1 */
+    KlyEnvironmentDesc desc;
+    KlySkyModel sky;
 } RtEnvironment;
+
+/* A KlyLight this frame: absolute position in its world (metres), the
+ * light with a world-space direction (position filled per view). */
+typedef struct RtLight {
+    KlyWorld *world;
+    uint64_t guid;
+    KlyDVec3 pos;
+    KlyRenderLight light;
+} RtLight;
 
 typedef struct RtFrame {
     KlyWorld *world;         /* the camera's world; zones of other worlds are for portal views */
@@ -179,6 +189,8 @@ typedef struct RtFrame {
      * destinations); a world without one has no fog. */
     const RtEnvironment *environments;
     uint32_t environment_count;
+    const RtLight *lights;   /* every world's, by GUID */
+    uint32_t light_count;
     KlyRenderFocus focus;            /* the camera's depth of field (distance 0 = none) */
     float foliage_density;           /* render.foliage.density: fraction of foliage drawn */
     bool shift_simplified;           /* render.shift.quality = simplified */

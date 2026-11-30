@@ -120,6 +120,11 @@ typedef struct NodePreviewZone {
 } NodePreviewZone;
 
 struct EdSceneGpu {
+    /* the active world's environment as last read, and its sky model */
+    KlyEnvironmentDesc env;
+    KlySkyModel sky;
+    KlyRenderGrade grade;
+    bool have_env;
     KlyRhi *rhi;
     KlyRenderer *renderer;
     KlyViewHistory *history;
@@ -835,6 +840,21 @@ static void add_skins(EdSceneGpu *s, const EdScene *scene, ViewZoneVec *vz, View
     s->stats.skinned = add_skins_in(s, &s->skins, scene, vz, sel);
 }
 
+/* The world's environment (sky model and grade), remade when it changed. */
+static void scene_environment(EdSceneGpu *s, const KlyKdlNode *env) {
+    KlyEnvironmentDesc d;
+    kly_environment_read(env, &d);
+    if (s->have_env && memcmp(&d.sky, &s->env.sky, sizeof d.sky) == 0) {
+        s->env = d;
+    } else {
+        s->env = d;
+        kly_sky_model(&d.sky, &s->sky);
+        s->have_env = true;
+    }
+    s->grade = d.grade;
+    s->grade.lut = KLY_BINDLESS_NONE; /* the game's LUTs aren't previewed */
+}
+
 uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene) {
     if (!s || !s->renderer || !scene->width || !scene->height) return 0;
     s->stats.tinted_zones = 0;
@@ -913,14 +933,16 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
     }
     s->prev_cam = scene->cam_pos;
     s->have_prev = true;
-    /* Lit like the runtime (runtime_render.c); the theme colour is the sky. */
+    /* Lit like the runtime (runtime_render.c) by the world's environment;
+     * the theme colour is the background unless the sky is previewed. */
+    scene_environment(s, scene->environment);
     KlyRenderView rv = {
         .view = view, .proj = scene->proj, .width = scene->width, .height = scene->height,
-        .clear_color = rgba_v4(scene->clear), .sun_direction = kly_v3_norm(kly_v3(0.35f, 1.0f, 0.55f)),
-        .sun_color = kly_v3(1.9f, 1.8f, 1.65f), .ambient = kly_v3(0.55f, 0.58f, 0.65f),
-        .ground_ambient = kly_v3(0.3f, 0.26f, 0.22f),
+        .clear_color = rgba_v4(scene->clear), .sun_direction = s->sky.sun_direction, .sun_color = s->sky.sun_radiance,
+        .ambient = kly_sky_ambient(&s->sky, kly_v3(0, 1, 0)), .ground_ambient = kly_sky_ambient(&s->sky, kly_v3(0, -1, 0)),
         .zones = vz.data, .zone_count = vz.len, .cull_flags = KLY_CULL_FRUSTUM | KLY_CULL_CONE | KLY_CULL_HIZ,
-        .path = KLY_RENDER_PATH_FULL, .flags = KLY_VIEW_NO_SKY, .history = s->history, .camera_motion = motion,
+        .path = KLY_RENDER_PATH_FULL, .flags = scene->sky ? 0u : (uint32_t)KLY_VIEW_NO_SKY, .history = s->history,
+        .camera_motion = motion, .sky = &s->sky, .grade = s->env.grading ? &s->grade : NULL, .exposure = s->env.exposure,
     };
     EdTerrainDraw td = { s, scene, &rv };
     if (scene->terrain && s->terrain) {

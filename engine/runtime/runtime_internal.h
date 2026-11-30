@@ -48,6 +48,12 @@ typedef struct RtZoneOffset {
     KlyIVec3 anchor;
 } RtZoneOffset;
 
+typedef struct RtSkyCache {
+    KlySkyDesc desc;
+    KlySkyModel model;
+    uint64_t used;            /* frame it was last used in */
+} RtSkyCache;
+
 typedef struct RtWorld {
     KlyWorld *world;
     KlyEntity entity;
@@ -65,6 +71,11 @@ typedef struct RtWorld {
     KlyTerrain *terrain;      /* tiles of columns with an instantiated zone (NULL if unusable) */
     KlyTerrainOffsets *offsets_next; /* recooked layer materials' offsets, for the next tick */
     bool offsets_pending;
+    /* hot reload (KlyRuntimeDesc.hot_reload): the .kworld's environment
+     * node as last read from disk, replacing the loaded one once the file
+     * changed (presentation only) */
+    KlyKdlDoc *env_file;
+    uint64_t env_mtime;
 } RtWorld;
 typedef KlyVec(RtWorld *) RtWorldVec;
 
@@ -264,6 +275,9 @@ struct KlyRuntime {
     /* queries */
     KlyQuery *q_dynamic, *q_agents, *q_needs_world, *q_camera;
     KlyQuery *q_env; /* KlyEnvironment (runtime_frame.c) */
+    KlyQuery *q_lights; /* KlyLight (runtime_frame.c) */
+    uint64_t sky_uses;    /* sky model lookups (sky_cache ages) */
+    uint32_t world_polls; /* frames since the .kworld environments were checked (hot reload) */
     KlyMap render_targets; /* texture ids kly_runtime_render_to_texture has written */
     double hlod_sse_base; /* the stream's HLOD error threshold before render.hlod.distance */
 
@@ -308,6 +322,10 @@ struct KlyRuntime {
     KlyVec(KlyTier) s_tiers;
     RtDrawZoneVec s_draw;
     KlyVec(RtEnvironment) s_envs;
+    KlyVec(RtLight) s_lights;
+    /* sky models of the environments seen lately (kly_sky_model runs only
+     * when a world's sky settings change) */
+    KlyVec(RtSkyCache) sky_cache;
     KlyVec(KlyHlodKey) s_hlod;
     /* HLOD cross-fades (runtime_frame.c): nodes drawn last frame, so a
      * replaced node keeps fading out while its replacement fades in */
@@ -323,6 +341,9 @@ struct KlyRuntime {
 
 /* runtime.c */
 RtWorld *rt_world(const KlyRuntime *rt, const KlyWorld *w);
+/* Hot reload: re-reads the environment node of every .kworld that changed
+ * on disk (runtime_frame.c). */
+void rt_poll_world_environments(KlyRuntime *rt);
 RtWorld *rt_world_of_entity(const KlyRuntime *rt, KlyEntity world_entity);
 /* World and zone ref of a zone entity (real or implicit). */
 bool rt_zone_of_entity(const KlyRuntime *rt, KlyEntity zone_entity, RtWorld **rw, KlyZoneRef *ref);

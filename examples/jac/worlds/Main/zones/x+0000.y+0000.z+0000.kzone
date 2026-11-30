@@ -70,6 +70,21 @@ entity 5350631499571922435 {
     }
     SaveProfile kind="ZoneLocal"
 }
+entity 5350631499571922688 {
+    KlyName name="hall_lamp_0"
+    KlyTransform { pos 9.0 3.2 9.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyLight type=0 intensity=12.0 range=12.0 shadows=#false { color 1.0 0.7 0.42; }
+}
+entity 5350631499571922689 {
+    KlyName name="hall_lamp_1"
+    KlyTransform { pos 25.0 3.2 9.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyLight type=0 intensity=12.0 range=12.0 shadows=#false { color 1.0 0.7 0.42; }
+}
+entity 5350631499571922690 {
+    KlyName name="hall_lamp_2"
+    KlyTransform { pos 17.0 4.2 24.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyLight type=0 intensity=22.0 range=16.0 shadows=#true { color 1.0 0.7 0.42; }
+}
 entity 5350631499571921680 {
     KlyName name="door"
     KlyTransform { pos 29.00 1.50 17.00; rot 0.0 0.70710678 0.0 0.70710678; scale 1.0 1.0 1.0; }

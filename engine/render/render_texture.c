@@ -708,3 +708,24 @@ uint32_t kly_renderer_texture_find(const KlyRenderer *r, uint64_t guid) {
 }
 
 uint32_t kly_renderer_texture_count(const KlyRenderer *r) { return r->texture_live; }
+
+/* ---- colour grading LUTs ---- */
+
+uint32_t kly_renderer_lut_create(KlyRenderer *r, const uint8_t *rgba, uint32_t size) {
+    if (!rgba || size < 2 || size > 64) return KLY_BINDLESS_NONE;
+    const void *data[1] = { rgba };
+    uint64_t bytes[1] = { (uint64_t)size * size * size * 4 };
+    KlyTexture t = create_upload(r, KLY_FORMAT_RGBA8_UNORM, size * size, size, 1, data, bytes, "grading lut");
+    if (!t.id) return KLY_BINDLESS_NONE;
+    kly_vec_push(&r->luts, t);
+    return kly_rhi_texture_bindless(r->rhi, t);
+}
+
+void kly_renderer_lut_destroy(KlyRenderer *r, uint32_t lut) {
+    for (uint32_t i = 0; i < r->luts.len; i++) {
+        if (kly_rhi_texture_bindless(r->rhi, r->luts.data[i]) != lut) continue;
+        kly_rhi_texture_destroy(r->rhi, r->luts.data[i]); /* deferred past the frames using it */
+        kly_vec_swap_remove(&r->luts, i);
+        return;
+    }
+}

@@ -1,7 +1,7 @@
 // Lighting shared by the FULL path: lights, PBR BRDF (GGX + Smith +
 // Schlick, Lambert diffuse), cascaded sun shadows and the point/spot shadow
 // atlas (PCF built from gathers, so no comparison samplers are needed),
-// and the procedural sky also used for the ambient term.
+// and the procedural sky the ambient and reflections come from.
 //
 // Light units: colours are radiance scaled so that a white Lambertian
 // surface facing a light of colour c reflects c (the 1/pi of the BRDF is
@@ -124,7 +124,8 @@ public float3 env_brdf(float3 f0, float roughness, float ndv) {
 
 // ---- Sky ----
 
-// Zenith colour, horizon brightening, ground below, sun disk and glow.
+// The plain sky of a view without a sky model: zenith colour, horizon
+// brightening, ground below, sun disk and glow.
 public float3 sky_radiance(float3 dir, float3 zenith, float3 ground, float3 sun_dir, float3 sun_color) {
     float3 horizon = lerp(zenith, float3(1.0, 1.0, 1.0) * max(luminance(zenith), 0.05) * 1.6, 0.35);
     float3 c;
@@ -134,6 +135,145 @@ public float3 sky_radiance(float3 dir, float3 zenith, float3 ground, float3 sun_
     c += sun_color * (pow(saturate(cd), 256.0) * 0.6 + pow(saturate(cd), 8.0) * 0.08);
     if (cd > 0.99995) c += sun_color * 40.0;
     return c;
+}
+
+// The procedural sky (KlySkyModel; engine/render/render_sky.c keeps a CPU
+// copy of sky_gradient and of the cloud noise, which the ambient harmonics
+// are projected from).
+public struct Sky {
+    public bool model;      // false: the plain sky (sky_radiance) and hemisphere ambient
+    public float3 zenith, horizon, ground, disc, glow, sun;
+    public float haze, sun_cos, glow_g, coverage, scale;
+    public float3 cloud_lit, cloud_shade;
+    public float2 offset;
+};
+
+public Sky load_sky(uint view) {
+    RWByteAddressBuffer b = buf(view);
+    Sky s;
+    float4 z = asfloat(b.Load4(VIEW_SKY_ZENITH)), h = asfloat(b.Load4(VIEW_SKY_HORIZON));
+    float4 g = asfloat(b.Load4(VIEW_SKY_GROUND)), d = asfloat(b.Load4(VIEW_SKY_SUN));
+    float4 gl = asfloat(b.Load4(VIEW_SKY_GLOW)), cl = asfloat(b.Load4(VIEW_CLOUD_LIT));
+    s.model = z.w > 0.5;
+    s.zenith = z.rgb;
+    s.horizon = h.rgb;
+    s.haze = h.w;
+    s.ground = g.rgb;
+    s.sun_cos = g.w;
+    s.disc = d.rgb;
+    s.glow_g = d.w;
+    s.glow = gl.rgb;
+    s.coverage = gl.w;
+    s.cloud_lit = cl.rgb;
+    s.scale = max(cl.w, 1e-3);
+    s.cloud_shade = asfloat(b.Load3(VIEW_CLOUD_SHADE));
+    s.offset = asfloat(b.Load2(VIEW_CLOUD_OFFSET));
+    s.sun = load_view(view).sun_dir.xyz;
+    return s;
+}
+
+// Normalised Henyey-Greenstein-like lobe: 1 towards the sun.
+float glow_lobe(float g, float mu) {
+    float d = 1.0 + g * g - 2.0 * g * mu;
+    return (1.0 - g) * (1.0 - g) * (1.0 - g) / (d * sqrt(d));
+}
+
+// Zenith-to-horizon gradient, Rayleigh-like brightening along the sun's
+// axis, the Mie glow around the sun (strongest low in the sky) and the
+// ground below the horizon.
+public float3 sky_gradient(Sky s, float3 dir) {
+    float h = max(dir.y, 0.0);
+    float t = pow(1.0 - h, s.haze);
+    float3 c = lerp(s.zenith, s.horizon, t);
+    float mu = dot(dir, s.sun);
+    c *= 0.85 + 0.15 * mu * mu;
+    c += s.glow * (glow_lobe(s.glow_g, mu) * (0.35 + 0.65 * t));
+    return lerp(c, s.ground, smoothstep(0.0, 0.12, -dir.y));
+}
+
+// Value noise with a 256-cell period (the drift wraps at it).
+float sky_hash(int2 p) {
+    uint h = uint(p.x & 255) * 0x8da6b343u ^ uint(p.y & 255) * 0xd8163841u;
+    h = (h ^ (h >> 15)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12)) * 0x297a2d39u;
+    return float(h >> 8) / 16777216.0;
+}
+
+float sky_noise(float2 p) {
+    float2 i = floor(p), f = p - i;
+    f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    int2 c = int2(i);
+    float a = sky_hash(c), b = sky_hash(c + int2(1, 0)), d = sky_hash(c + int2(0, 1)), e = sky_hash(c + int2(1, 1));
+    return lerp(lerp(a, b, f.x), lerp(d, e, f.x), f.y);
+}
+
+float sky_fbm(float2 p) { return 0.65 * sky_noise(p) + 0.35 * sky_noise(p * 2.03 + float2(17.0, 31.0)); }
+
+float sky_cover(float n, float coverage) {
+    float th = 0.78 - 0.56 * coverage;
+    return smoothstep(th - 0.10, th + 0.16, n) * saturate(coverage * 4.0);
+}
+
+// The painterly cloud layer over `behind` (the gradient): rgb colour, a
+// cover. Lit from the sun's side (the noise a little towards the sun is
+// thinner there), thin edges glow when the sun is behind them, far clouds
+// melt into the haze.
+public float4 sky_clouds(Sky s, float3 dir, float3 behind) {
+    if (s.coverage <= 0.0 || dir.y <= 0.0) return float4(0, 0, 0, 0);
+    float k = 1.5 / s.scale;
+    float2 p = dir.xz / (dir.y + 0.12) * k + s.offset;
+    float n = sky_fbm(p);
+    float a = sky_cover(n, s.coverage) * smoothstep(0.0, 0.2, dir.y);
+    if (a <= 0.0) return float4(0, 0, 0, 0);
+    float n2 = sky_fbm(p + s.sun.xz * (0.35 * k));
+    float lit = saturate(0.55 + (n - n2) * 3.0);
+    float3 c = lerp(s.cloud_shade, s.cloud_lit, lit);
+    c += s.glow * (glow_lobe(s.glow_g, dot(dir, s.sun)) * (1.0 - a) * 0.6);
+    c = lerp(c, behind, pow(1.0 - dir.y, s.haze) * 0.5);
+    return float4(c, a);
+}
+
+// The sky towards `dir`: the gradient, clouds weighted by `clouds` (0..1)
+// and optionally the sun disc (dimmed behind clouds).
+public float3 sky_eval(Sky s, float3 dir, bool disc, float clouds) {
+    float3 c = sky_gradient(s, dir);
+    float cover = 0.0;
+    if (clouds > 0.0) {
+        float4 cl = sky_clouds(s, dir, c);
+        cover = cl.a * clouds;
+        c = lerp(c, cl.rgb, cover);
+    }
+    if (disc) {
+        float mu = dot(dir, s.sun);
+        if (mu > s.sun_cos) c += s.disc * (smoothstep(s.sun_cos, lerp(s.sun_cos, 1.0, 0.35), mu) * (1.0 - cover * 0.92));
+    }
+    return c;
+}
+
+// Diffuse ambient a white Lambertian surface facing n reflects: the sky
+// model's harmonics, or the hemisphere between ground and ambient.
+public float3 sky_ambient(uint view, float3 n) {
+    RWByteAddressBuffer b = buf(view);
+    if (asfloat(b.Load(VIEW_SKY_ZENITH + 12)) > 0.5) {
+        float x = n.x, y = n.y, z = n.z;
+        float bs[9] = { 1.0, y, z, x, x * y, y * z, 3.0 * z * z - 1.0, x * z, x * x - y * y };
+        float3 r = float3(0, 0, 0);
+        for (uint i = 0; i < 9; i++) r += asfloat(b.Load3(VIEW_SKY_SH + i * 16)) * bs[i];
+        return max(r, 0.0);
+    }
+    float4 ground = asfloat(b.Load4(VIEW_GROUND));
+    return lerp(ground.rgb, load_view(view).ambient.rgb, n.y * 0.5 + 0.5);
+}
+
+// Specular environment along the reflection r: the sky (its clouds fading
+// out with roughness) towards smooth, the ambient towards rough. `hemi` is
+// the surface's diffuse ambient (the plain sky's rough end).
+public float3 sky_specular(uint view, float3 r, float roughness, float3 hemi) {
+    Sky s = load_sky(view);
+    if (s.model) return lerp(sky_ambient(view, r), sky_eval(s, r, false, saturate(1.0 - 2.0 * roughness)), 1.0 - roughness);
+    float4 ground = asfloat(buf(view).Load4(VIEW_GROUND));
+    float4 sky = asfloat(buf(view).Load4(VIEW_SKY));
+    return lerp(hemi, sky_radiance(r, sky.rgb, ground.rgb, s.sun, float3(0, 0, 0)), 1.0 - roughness);
 }
 
 // ---- Shadows ----
@@ -392,7 +532,6 @@ public float3 lit_color(uint view, LitSurface m, float3 world, float2 frag) {
     float ao = m.occlusion;
     float3 n = m.n;
     RWByteAddressBuffer vb = buf(view);
-    ViewData v = load_view(view);
     float3 eye = asfloat(vb.Load3(VIEW_EYE));
     Surface surf;
     surf.albedo = m.base * (1.0 - metallic);
@@ -409,18 +548,15 @@ public float3 lit_color(uint view, LitSurface m, float3 world, float2 frag) {
     float view_depth = -mat_point(vm, world).z;
 
     float3 color = direct_lighting(view, surf, world, m.ng, frag, view_depth);
-    float3 l = v.sun_dir.xyz;
     // screen-space AO describes the opaque surface (transparent ones are not in the depth buffer)
     if (!m.blend) ao *= screen_ao(view, frag);
 
-    // ambient: hemisphere irradiance for diffuse, the sky along the
+    // ambient: the sky's irradiance for diffuse, the sky along the
     // reflection for specular
-    float4 ground = asfloat(vb.Load4(VIEW_GROUND));
-    float4 sky = asfloat(vb.Load4(VIEW_SKY));
-    float3 hemi = lerp(ground.rgb, v.ambient.rgb, n.y * 0.5 + 0.5);
+    float3 hemi = sky_ambient(view, n);
     float ndv = max(dot(n, surf.v), 1e-4);
     float3 r = reflect(-surf.v, n);
-    float3 env = lerp(hemi, sky_radiance(r, sky.rgb, ground.rgb, l, float3(0, 0, 0)), 1.0 - roughness);
+    float3 env = sky_specular(view, r, roughness, hemi);
     color += (surf.albedo * hemi + env_brdf(surf.f0, roughness, ndv) * env) * ao;
     color += m.emissive;
     // Transparent surfaces are drawn over the fogged opaque image, so they

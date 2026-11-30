@@ -79,11 +79,10 @@ struct VsOut {
     float3 world;       // camera-relative position
 };
 
-// Shading with the renderer's lights: rough dielectric, hemisphere ambient
-// darkened by screen-space AO.
+// Shading with the renderer's lights: rough dielectric, the sky's ambient
+// and its reflection, darkened by screen-space AO.
 float3 lit_full(uint lv, float3 albedo, float3 n, float3 world, float2 frag, float roughness) {
     RWByteAddressBuffer vb = buf(lv);
-    ViewData view = load_view(lv);
     Surface s;
     s.albedo = albedo;
     s.f0 = float3(0.04, 0.04, 0.04);
@@ -96,9 +95,10 @@ float3 lit_full(uint lv, float3 albedo, float3 n, float3 world, float2 frag, flo
     s.ramp_sampler = 0;
     float view_depth = -mat_point(load_mat(lv, VIEW_VIEW), world).z;
     float3 c = direct_lighting(lv, s, world, n, frag, view_depth);
-    float4 ground = asfloat(vb.Load4(VIEW_GROUND));
-    float3 hemi = lerp(ground.rgb, view.ambient.rgb, n.y * 0.5 + 0.5);
-    return c + albedo * hemi * screen_ao(lv, frag);
+    float3 hemi = sky_ambient(lv, n);
+    float ndv = max(dot(n, s.v), 1e-4);
+    float3 env = sky_specular(lv, reflect(-s.v, n), roughness, hemi);
+    return c + (albedo * hemi + env_brdf(s.f0, roughness, ndv) * env) * screen_ao(lv, frag);
 }
 
 [shader("vertex")]

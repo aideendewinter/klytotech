@@ -25,6 +25,7 @@ static const KlySettingOption shadow_q[] = { { "off", "Off", NULL },       { "lo
 static const KlySettingOption ao_modes[] = { { "off", "Off", NULL }, { "ssao", "SSAO", NULL }, { "gtao", "GTAO", NULL } };
 static const KlySettingOption fog_q[] = { { "off", "Off", NULL }, { "low", "Low", NULL }, { "high", "High", NULL } };
 static const KlySettingOption portal_q[] = { { "full", "Full", NULL }, { "reduced", "Reduced", NULL } };
+static const KlySettingOption grading_q[] = { { "off", "Off", NULL }, { "basic", "Basic", NULL }, { "full", "Full", NULL } };
 static const KlySettingOption shift_q[] = { { "full", "Full", NULL }, { "simplified", "Simplified", NULL } };
 
 #define OPTS(a) .options = (a), .option_count = KLY_ARRAY_COUNT(a)
@@ -122,6 +123,9 @@ static const KlySettingDesc g_engine_settings[] = {
       .description = "Colour fringing at the edges of the image." },
     { .key = "render.post.film_grain", .label = "Film grain", .category = "Post-process", .type = KLY_SETTING_BOOL,
       .default_value = 0, .apply = KLY_APPLY_NEXT_FRAME, .description = "Subtle animated noise." },
+    { .key = "render.post.grading", .label = "Colour grading", .category = "Post-process", .type = KLY_SETTING_ENUM,
+      OPTS(grading_q), .default_value = 2, PRESETS(1, 2, 2, 2), .apply = KLY_APPLY_NEXT_FRAME,
+      .description = "The world's colour grade. Basic skips its lookup table." },
 
     /* ---- Portals ---- */
     { .key = "render.portal.quality", .label = "Portal quality", .category = "Portals", .type = KLY_SETTING_ENUM,
