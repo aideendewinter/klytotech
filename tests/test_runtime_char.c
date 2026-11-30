@@ -622,7 +622,9 @@ KLY_TEST_SLOW(runtime_char_stand_in_switch_replays) {
     unsetenv("KLY_CHAR_BASE_DIR");
 #endif
     snprintf(path, sizeof path, "%s/session.krec", root);
-    enum { CAP = 4000 };
+    /* ticks recorded at most while the base generates (5 ms apart): in
+     * Debug on a busy machine generation has taken over 3600 of them */
+    enum { CAP = 16000 };
     uint64_t *want = kly_alloc(sizeof(uint64_t) * CAP), *got = kly_alloc(sizeof(uint64_t) * CAP);
     uint32_t switch_tick = 0, n = record_switch(root, path, want, CAP, &switch_tick);
     KLY_REQUIRE(switch_tick > 1 && n > switch_tick);
