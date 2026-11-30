@@ -168,11 +168,16 @@ KLY_TEST(editor_char_viewport_draws_the_mesh) {
     kly_vec_foreach(EdSceneSkin, s, &ed->scene.skins) if (s->mat_count) sk = s;
     KLY_REQUIRE(sk != NULL);
     KLY_EXPECT(kly_anim_mesh_morph_count(sk->mesh) > 52); /* the expressions and the live shape targets */
-    /* the baked textures go with the materials: skin, eyes and the hair cards' strands */
-    KLY_EXPECT(sk->texture_count == 3 && sk->mat_texture != NULL);
-    uint32_t textured = 0;
-    for (uint32_t m = 0; sk->mat_texture && m < sk->mat_count; ++m) textured += sk->mat_texture[m] >= 0;
-    KLY_EXPECT(textured >= 3);
+    /* the baked textures go with the materials: skin and eyes (with normal
+     * and ORM maps), the clothes, the hair's strands and the cards' */
+    KLY_EXPECT(sk->texture_count >= 8 && sk->mat_texture != NULL);
+    uint32_t textured = 0, mapped = 0, linear = 0;
+    for (uint32_t m = 0; sk->mat_texture && m < sk->mat_count; ++m) {
+        textured += sk->mat_texture[m][0] >= 0;
+        mapped += sk->mat_texture[m][1] >= 0 && sk->mat_texture[m][2] >= 0;
+    }
+    for (uint32_t t = 0; t < sk->texture_count; ++t) linear += sk->textures[t].linear;
+    KLY_EXPECT(textured >= 3 && mapped >= 2 && linear >= 4);
     uint64_t gen = sk->mesh_gen;
     bool boxed = false;
     kly_vec_foreach(EdSceneBox, b, &ed->scene.boxes) boxed = boxed || b->selected;

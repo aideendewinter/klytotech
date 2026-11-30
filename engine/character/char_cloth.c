@@ -93,7 +93,7 @@ static void paint_fabric(const ClothCtx *cx, int gi, const ClothAt *at, float tx
     float lum = 0.2126f * base.x + 0.7152f * base.y + 0.0722f * base.z;
     /* painterly dabs of value and temperature */
     float dab = at->dab, broad = at->broad;
-    float v = 1.0f + 0.07f * dab + 0.06f * broad;
+    float v = 1.0f + 0.11f * dab + 0.08f * broad;
     KlyVec3 warm = kly_v3(1.04f, 1.0f, 0.95f), cool = kly_v3(0.96f, 0.99f, 1.05f);
     KlyVec3 tint = kly_v3_lerp(cool, warm, cm_saturate(0.5f + 0.9f * broad)); /* lighter dabs lean warm, darker cool */
     KlyVec3 col = kly_v3(base.x * tint.x * v, base.y * tint.y * v, base.z * tint.z * v);
@@ -123,7 +123,7 @@ static void paint_fabric(const ClothCtx *cx, int gi, const ClothAt *at, float tx
         float pw = 2.0f * KLY_PI / 0.004f, fine = cm_smoothstep(0.0022f, 0.0010f, tx);
         h += 0.00003f * fine * (cm_sin(at->along * pw) + cm_sin(at->around * pw));
         float slub = cm_fbm3(kly_v3(at->around * 60.0f, at->along * 220.0f, 0.0f), seed ^ 0xc14u, 2);
-        col = kly_v3_scale(col, 1.0f + 0.05f * slub);
+        col = kly_v3_scale(col, 1.0f + 0.1f * slub);
         rough = 0.86f;
         break;
     }
@@ -188,7 +188,7 @@ static void paint_fabric(const ClothCtx *cx, int gi, const ClothAt *at, float tx
     default: {
         float slub = cm_fbm3(kly_v3(at->around * 25.0f, at->along * 260.0f, 0.3f), seed ^ 0xc19u, 3);
         float slub2 = cm_fbm3(kly_v3(at->around * 260.0f, at->along * 25.0f, 0.7f), seed ^ 0xc1au, 2);
-        col = kly_v3_scale(col, 1.0f + 0.06f * slub + 0.04f * slub2);
+        col = kly_v3_scale(col, 1.0f + 0.12f * slub + 0.08f * slub2);
         h += 0.00004f * (slub + slub2) * cm_smoothstep(0.0026f, 0.0012f, tx);
         rough = 0.9f;
         break;
