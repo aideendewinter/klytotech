@@ -113,7 +113,13 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   rounded front (grooves, nails); the template's triangle budget (24,000
   of 25,000 used) leaves no room for modelled toes. Changing a
   garment's colour repaints the clothes' texture (tens of milliseconds
-  on the workers), as a skin edit repaints the skin's.
+  on the workers), as a skin edit repaints the skin's. Painting is most
+  of a first bake: `character_bake_timings`' full bake (512 square
+  textures, one thread, ReleaseFast) went from 58 to 127 ms with the
+  normal and ORM maps, the clothes and the hair's strands (the rows run
+  on the workers when the baker has some; skeletal re-bakes keep the
+  textures and stayed within a few percent, the live shapes'
+  refinements within about 10%: the shells' copies at UV seams).
 - Twist and bends (`char_correct.c`, `joint_bend_morphs` in `char_bake.c`):
   the forearm's twist bone takes the hand's twist about the forearm, so a
   clip that keys pronation on the forearm bone itself (some do) still

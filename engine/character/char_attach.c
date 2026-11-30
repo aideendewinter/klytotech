@@ -667,6 +667,7 @@ void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face
         kly_vec_resize(&part->pushed, part->p.len);
         for (uint32_t i = 0; i < part->p.len; ++i) {
             KlyVec3 p = part->p.data[i];
+            if (part->weld.len == part->p.len && part->weld.data[i] != i) continue; /* copies at UV seams: their first's */
             if (old[pi] && memcmp(&old[pi]->in.data[i], &p, sizeof p) == 0 && !dirty_has(&dirty, p) &&
                 !dirty_has(&dirty, old[pi]->out.data[i]))
                 continue;
@@ -763,7 +764,8 @@ void attach_push_out(CharPartVec *parts, const CharPose *ps, const uint8_t *face
         bool moved = false;
         for (uint32_t i = 0; i < part->p.len; ++i) {
             KlyVec3 p = part->p.data[i], r;
-            if (k < ntodo && todo_part[k] == pi && todo_index[k] == i) r = res[k++];
+            if (part->weld.len == part->p.len && part->weld.data[i] != i) r = part->p.data[part->weld.data[i]]; /* a copy: its first's push */
+            else if (k < ntodo && todo_part[k] == pi && todo_index[k] == i) r = res[k++];
             else r = old[pi]->out.data[i];
             part->pushed.data[i] = memcmp(&r, &p, sizeof p) != 0;
             moved = moved || part->pushed.data[i];

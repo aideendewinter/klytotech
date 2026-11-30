@@ -2719,9 +2719,24 @@ static void crease_correct(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *p
         CharPose ps = { b, bk->pw, bk->nw, bk->jw, bk->lw, bk->eu * S, S };
         MorphDisp md = { ms->dw, ms->dn, ms->in_s, ms->in_r, reach };
         bool begun = false;
+        /* a shell's copies at UV seams (weld) push as their first copy does:
+         * when that one is in the list too, they take its result */
+        KlyMap at = { 0 };
+        KlyVec(uint32_t) copies = { 0 };
+        for (uint32_t i = 0; i < ms->creases.len; ++i) kly_map_set(&at, ms->creases.data[i], (uint64_t)i + 1);
+        uint8_t *done = kly_calloc(ms->creases.len + 1, 1);
         for (uint32_t i = 0; i < ms->creases.len; ++i) {
             if (ms->cancel && !(i & 63) && atomic_load(ms->cancel)) break;
             uint32_t o = ms->creases.data[i];
+            {
+                const CharPart *wp = &bk->parts.data[ms->part_of[o]];
+                uint32_t local = o - part_first[ms->part_of[o]];
+                if (wp->weld.len == wp->p.len && wp->weld.data[local] != local &&
+                    kly_map_get_or(&at, part_first[ms->part_of[o]] + wp->weld.data[local], 0)) {
+                    kly_vec_push(&copies, i);
+                    continue;
+                }
+            }
             KlyVec3 base = bk->o_pos.data[o];
             if (base.x < box.min.x || base.y < box.min.y || base.z < box.min.z || base.x > box.max.x || base.y > box.max.y ||
                 base.z > box.max.z)
@@ -2769,11 +2784,30 @@ static void crease_correct(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *p
             if (!ms->rm[o]) kly_vec_push(&ms->marked, o);
             ms->rm[o] = 1;
             ms->ro[o] = total;
+            done[i] = 1;
             if (ms->rec) {
                 kly_vec_push(&ms->rec[ms->tindex].idx, o);
                 kly_vec_push(&ms->rec[ms->tindex].d, c);
             }
         }
+        for (uint32_t k = 0; k < copies.len; ++k) {
+            uint32_t i = copies.data[k], o = ms->creases.data[i];
+            const CharPart *wp = &bk->parts.data[ms->part_of[o]];
+            uint32_t first = part_first[ms->part_of[o]] + wp->weld.data[o - part_first[ms->part_of[o]]];
+            uint32_t fi = (uint32_t)kly_map_get_or(&at, first, 0) - 1;
+            if (!done[fi]) continue;
+            KlyVec3 d = ms->rm[o] ? ms->ro[o] : kly_v3(0, 0, 0);
+            if (!ms->rm[o]) kly_vec_push(&ms->marked, o);
+            ms->rm[o] = 1;
+            ms->ro[o] = ms->ro[first];
+            if (ms->rec) {
+                kly_vec_push(&ms->rec[ms->tindex].idx, o);
+                kly_vec_push(&ms->rec[ms->tindex].d, kly_v3_sub(ms->ro[first], d));
+            }
+        }
+        kly_free(done);
+        kly_vec_free(&copies);
+        kly_map_free(&at);
         if (begun) crease_disp_end(ms->cd);
     }
 }
