@@ -75,7 +75,7 @@ typedef struct RtWorld {
      * node as last read from disk, replacing the loaded one once the file
      * changed (presentation only) */
     KlyKdlDoc *env_file;
-    uint64_t env_mtime;
+    uint64_t env_hash; /* content of the world file at the last poll (0: not polled) */
 } RtWorld;
 typedef KlyVec(RtWorld *) RtWorldVec;
 
