@@ -93,8 +93,6 @@ jobs:
     continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
     timeout-minutes: 90
     env:
-      ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-global
-      ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
       KLY_TEST_REPORT: ${{ github.workspace }}/.test-report
     steps:
       - uses: actions/checkout@v4
@@ -102,8 +100,15 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: false # the caches below, per job and build mode
+      # zig's global and local caches in one directory, cached below
+      - name: Zig cache directories
+        shell: bash
+        run: |
+          echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
       # Fetched packages (unpacked into zig-pkg/), keyed on build.zig.zon only.
       - name: Zig packages cache
+        id: pkg
         uses: actions/cache@v4
         with:
           path: zig-pkg
@@ -118,8 +123,7 @@ jobs:
         with:
           path: |
             .zig-cache
-            .zig-global
-            !.zig-global/tmp
+            !.zig-cache/tmp
           key: zig-build-${{ runner.os }}-${{ matrix.optimize }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             zig-build-${{ runner.os }}-${{ matrix.optimize }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-
@@ -128,6 +132,7 @@ jobs:
       # sometimes drop a connection; a retry here keeps that from failing
       # the build.
       - name: Fetch dependencies (retried)
+        if: steps.pkg.outputs.cache-hit != 'true'
         shell: bash
         run: for i in 1 2 3; do zig build --fetch=all && exit 0; sleep 20; done; exit 1
       - name: Install lavapipe (headless Vulkan)
@@ -152,8 +157,7 @@ jobs:
         with:
           path: |
             .zig-cache
-            .zig-global
-            !.zig-global/tmp
+            !.zig-cache/tmp
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # Windowed presentation: the other jobs have no display, so the window
@@ -170,7 +174,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-global
       KLY_CACHE_PRUNE: 0 # the CI cache is trimmed below instead
     steps:
       - uses: actions/checkout@v4
@@ -178,7 +181,13 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: false
+      - name: Zig cache directories
+        shell: bash
+        run: |
+          echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
       - name: Zig packages cache
+        id: pkg
         uses: actions/cache@v4
         with:
           path: zig-pkg
@@ -190,13 +199,14 @@ jobs:
         with:
           path: |
             ~/.cache/klytotech-zig
-            .zig-global
-            !.zig-global/tmp
+            .zig-cache
+            !.zig-cache/tmp
           key: zig-build-windowed-${{ runner.os }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             zig-build-windowed-${{ runner.os }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-
             zig-build-windowed-${{ runner.os }}-${{ env.ZIG_VERSION }}-
       - name: Fetch dependencies (retried)
+        if: steps.pkg.outputs.cache-hit != 'true'
         shell: bash
         run: for i in 1 2 3; do zig build --fetch=all && exit 0; sleep 20; done; exit 1
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev xvfb x11-utils evilwm
@@ -208,15 +218,17 @@ jobs:
         run: tools/xvfb-test.sh
       - name: Trim the build cache
         if: ${{ !cancelled() }}
-        run: tools/ci-prune-zig-cache.sh ~/.cache/klytotech-zig
+        run: |
+          tools/ci-prune-zig-cache.sh ~/.cache/klytotech-zig
+          tools/ci-prune-zig-cache.sh .zig-cache
       - name: Save the build cache
         if: ${{ !cancelled() }}
         uses: actions/cache/save@v4
         with:
           path: |
             ~/.cache/klytotech-zig
-            .zig-global
-            !.zig-global/tmp
+            .zig-cache
+            !.zig-cache/tmp
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   sanitize:
@@ -225,7 +237,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-global
       KLY_CACHE_PRUNE: 0
     steps:
       - uses: actions/checkout@v4
@@ -233,7 +244,13 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: false
+      - name: Zig cache directories
+        shell: bash
+        run: |
+          echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
       - name: Zig packages cache
+        id: pkg
         uses: actions/cache@v4
         with:
           path: zig-pkg
@@ -248,13 +265,14 @@ jobs:
           path: |
             ~/.cache/klytotech-zig
             ~/.cache/klytotech-sanitize/*/jolt-*
-            .zig-global
-            !.zig-global/tmp
+            .zig-cache
+            !.zig-cache/tmp
           key: zig-build-sanitize-${{ runner.os }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             zig-build-sanitize-${{ runner.os }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-
             zig-build-sanitize-${{ runner.os }}-${{ env.ZIG_VERSION }}-
       - name: Fetch dependencies (retried)
+        if: steps.pkg.outputs.cache-hit != 'true'
         shell: bash
         run: for i in 1 2 3; do zig build --fetch=all && exit 0; sleep 20; done; exit 1
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev
@@ -264,7 +282,9 @@ jobs:
         run: tools/check-symbols.sh
       - name: Trim the build cache
         if: ${{ !cancelled() }}
-        run: tools/ci-prune-zig-cache.sh ~/.cache/klytotech-zig
+        run: |
+          tools/ci-prune-zig-cache.sh ~/.cache/klytotech-zig
+          tools/ci-prune-zig-cache.sh .zig-cache
       - name: Save the build cache
         if: ${{ !cancelled() }}
         uses: actions/cache/save@v4
@@ -272,8 +292,8 @@ jobs:
           path: |
             ~/.cache/klytotech-zig
             ~/.cache/klytotech-sanitize/*/jolt-*
-            .zig-global
-            !.zig-global/tmp
+            .zig-cache
+            !.zig-cache/tmp
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # The same windowed tests on Windows: the hosted runner has a desktop
@@ -286,15 +306,19 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 45
     env:
-      ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-global
-      ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
     steps:
       - uses: actions/checkout@v4
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
           use-cache: false
+      - name: Zig cache directories
+        shell: bash
+        run: |
+          echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
+          echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
       - name: Zig packages cache
+        id: pkg
         uses: actions/cache@v4
         with:
           path: zig-pkg
@@ -305,13 +329,13 @@ jobs:
         with:
           path: |
             .zig-cache
-            .zig-global
-            !.zig-global/tmp
+            !.zig-cache/tmp
           key: zig-build-windowed-${{ runner.os }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             zig-build-windowed-${{ runner.os }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig.zon') }}-
             zig-build-windowed-${{ runner.os }}-${{ env.ZIG_VERSION }}-
       - name: Fetch dependencies (retried)
+        if: steps.pkg.outputs.cache-hit != 'true'
         shell: bash
         run: for i in 1 2 3; do zig build --fetch=all && exit 0; sleep 20; done; exit 1
       - name: Vulkan loader and lavapipe
@@ -351,6 +375,5 @@ jobs:
         with:
           path: |
             .zig-cache
-            .zig-global
-            !.zig-global/tmp
+            !.zig-cache/tmp
           key: ${{ steps.cache.outputs.cache-primary-key }}

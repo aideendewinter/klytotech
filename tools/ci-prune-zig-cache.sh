@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
 # Trims a zig cache directory before CI saves it (.github/workflows/ci.yml):
 # keeps what later commits can reuse (third-party libraries, Jolt, compiled
-# shaders, the C objects of engine sources) and drops what every commit
-# rebuilds anyway (test executables, the engine and editor libraries, the
-# example extension), which is most of its size.
+# shaders, the C objects of engine and test sources, zig's own builds) and
+# drops what every commit links again anyway (test executables, the engine
+# and editor libraries, the example extension), which is most of its size.
 #
 #   tools/ci-prune-zig-cache.sh CACHE_DIR [MAX_MB]
 #
 # An entry is a manifest h/<key> plus its output directory o/<digest>, and
 # zig fails a build whose manifest hits but whose output is gone, so outputs
 # are only removed together with every manifest that could name them:
-# manifests mentioning a test source (tests/test_*.c), an apps/ source or
-# two or more engine .c files (the engine and editor libraries; an engine C
-# object's manifest names one), and output directories holding test
-# executables, the engine libraries or shared libraries. Removing a manifest
-# alone only costs a rebuild of that entry. When the result is still larger
-# than MAX_MB (default 3000), the whole cache is removed so stale entries
-# can't pile up across dependency bumps.
+# manifests naming the engine library as an input (executables linking it),
+# an apps/ source (the example extension) or two or more engine .c files
+# (the engine and editor libraries themselves; a C object's manifest names
+# one source), and output directories holding test executables, the engine
+# libraries or shared libraries. Removing a manifest alone only costs a
+# rebuild of that entry. When the result is still larger than MAX_MB
+# (default 3000), the whole cache is removed so stale entries can't pile up
+# across dependency bumps.
 set -euo pipefail
 cache="${1:?usage: ci-prune-zig-cache.sh CACHE_DIR [MAX_MB]}"
 max_mb="${2:-3000}"
@@ -26,10 +27,11 @@ before="$(du -sm "$cache" | cut -f1)"
 if [[ -d "$cache/h" ]]; then
     # one pass over every manifest: file name and each path it mentions
     # (relative names: a Windows path's drive colon would confuse the split)
-    (cd "$cache/h" && grep -raoE '(tests[/\\]test_[a-z0-9_]+\.c|apps[/\\][^[:cntrl:][:space:]]+|engine[/\\][A-Za-z0-9_/\\]+\.c)' . 2>/dev/null || true) |
+    pattern='(libklytotech[a-z_]*\.a|klytotech[a-z_]*\.lib|apps[/\\][^[:cntrl:][:space:]]+|engine[/\\][A-Za-z0-9_/\\]+\.c)'
+    (cd "$cache/h" && grep -raoE "$pattern" . 2>/dev/null || true) |
         awk -F: '{
             f = $1; m = substr($0, length(f) + 2)
-            if (m ~ /^tests/ || m ~ /^apps/) drop[f] = 1
+            if (m !~ /^engine/) drop[f] = 1
             else if (!((f, m) in seen)) { seen[f, m] = 1; if (++n[f] >= 2) drop[f] = 1 }
         } END { for (f in drop) print f }' |
         while IFS= read -r f; do rm -f "$cache/h/$f"; done
@@ -37,8 +39,9 @@ fi
 if [[ -d "$cache/o" ]]; then
     for d in "$cache"/o/*/; do
         [[ -d "$d" ]] || continue
-        if find "$d" -maxdepth 1 -type f \( -name 'test_*' -o -name 'libklytotech*' -o -name 'klytotech*' \
-            -o -name '*.so' -o -name '*.dll' -o -name '*.pdb' -o -name 'klyto-*' \) | grep -q .; then
+        if find "$d" -maxdepth 1 -type f \( \( -name 'test_*' ! -name '*.o' ! -name '*.obj' \) \
+            -o -name 'libklytotech*' -o -name 'klytotech*' -o -name '*.so' -o -name '*.dll' -o -name '*.pdb' \
+            -o -name 'klyto-*' \) | grep -q .; then
             rm -rf "$d"
         fi
     done
