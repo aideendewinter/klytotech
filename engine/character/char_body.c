@@ -594,7 +594,7 @@ void body_eval(const float *sp, CharBody *out) {
     ellipsoid_along(b, J_ARM_L, G_ARM_L, kly_v3_add(kly_v3_lerp(sh, el, 0.42f), kly_v3(0, 0, -0.014f)), adir, kly_v3(0, 0, -1),
                     kly_v3(0.026f, 0.085f, 0.020f + 0.012f * cm_pos(mm + 0.2f) + 0.02f * cm_pos(P(fat_arms)) + 0.015f * cm_pos(fatr)),
                     0.02f);
-    cone(b, J_FOREARM_L, G_ARM_L, el, wr, elr, 0.0256f * (0.95f + 0.05f * ff) * (1.0f + 0.05f * masc) * (1.0f + 0.3f * (agf - 1.0f)), 0.0f);
+    cone(b, J_FOREARM_L, G_ARM_L, el, wr, elr, 0.0270f * (0.95f + 0.05f * ff) * (1.0f + 0.05f * masc) * (1.0f + 0.3f * (agf - 1.0f)), 0.0f);
     /* the elbow point (olecranon), at the back */
     ellipsoid(b, J_FOREARM_L, G_ARM_L, kly_v3_add(el, kly_v3(0, 0.002f, -(elr - 0.007f))), kly_v3(0.011f, 0.013f, 0.008f), 0.008f);
     ellipsoid_along(b, J_FOREARM_L, G_ARM_L, kly_v3_add(kly_v3_lerp(el, wr, 0.27f), kly_v3_scale(hdo, 0.008f)), adir, hdo,
@@ -620,9 +620,12 @@ void body_eval(const float *sp, CharBody *out) {
         ellipsoid_along(b, j1 + 2, g, kly_v3_add(kly_v3_lerp(fj[f][2], fj[f][3], 0.62f), kly_v3_scale(hpn, 0.0022f * radf[f] * hz)),
                         kly_v3_sub(fj[f][3], fj[f][2]), hpn, kly_v3_scale(kly_v3(0.0066f, 0.0085f, 0.0056f), radf[f] * hz), 0.003f);
     }
-    cone(b, J_THUMB1_L, G_THUMB_L, tj[0], tj[1], 0.0112f * hz, 0.0104f * hz, 0.008f);
-    cone(b, J_THUMB2_L, G_THUMB_L, tj[1], tj[2], 0.0104f * hz, 0.0096f * hz, 0.0f);
-    cone(b, J_THUMB3_L, G_THUMB_L, tj[2], tj[3], 0.0098f * hz, 0.0085f * hz, 0.0f);
+    /* (tapering a little faster than it did: a thumb as thick as the
+     * index finger's root along its length reads blobby, and its side
+     * folds where it leaves the palm) */
+    cone(b, J_THUMB1_L, G_THUMB_L, tj[0], tj[1], 0.0112f * hz, 0.0100f * hz, 0.008f);
+    cone(b, J_THUMB2_L, G_THUMB_L, tj[1], tj[2], 0.0100f * hz, 0.0090f * hz, 0.0f);
+    cone(b, J_THUMB3_L, G_THUMB_L, tj[2], tj[3], 0.0092f * hz, 0.0082f * hz, 0.0f);
     /* the thumb's pad, on its palm side */
     ellipsoid_along(b, J_THUMB3_L, G_THUMB_L, kly_v3_add(kly_v3_lerp(tj[2], tj[3], 0.55f), kly_v3_scale(hpn, 0.0028f * hz)),
                     kly_v3_sub(tj[3], tj[2]), hpn, kly_v3(0.0082f * hz, 0.0105f * hz, 0.0068f * hz), 0.004f);

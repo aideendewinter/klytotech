@@ -115,9 +115,10 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   the hair's strand texture as well as the skin's. The thumb's root,
   where its tube leaves the palm's side face, keeps a small crease up
   close, and the skin's painted value still steps a little where the
-  hand's back and palm charts meet on the thumb; the thumb is the same
-  thickness as before (a slimmer one leaves more of its smoothed root
-  off the field than the template's fit allows). The face's lids, nose and lips
+  hand's back and palm charts meet on the thumb. The thumb's smoothed
+  root leaves about 2.2% of the template's fitted vertices more than 1 mm
+  off the field (the fit test allows 2.5%; it was 1.9% with the thicker
+  thumb, which folded at its side). The face's lids, nose and lips
   are fitted from a 16-column head cage, so the lid crease, the
   philtrum and the cupid's bow are painted rather than modelled; a
   half-closed upper lid shows the cage's facets up close. Toes are
