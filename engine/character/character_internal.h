@@ -594,6 +594,12 @@ void body_parts_build(const CharBase *b, const uint8_t *vpart, BodyParts *bp);
 uint32_t body_colliders(const CharBase *b, const CharPose *ps, const BodyParts *bp, uint32_t parts, const KlyCharCollider *base,
                         KlyCharCollider *out, uint32_t cap);
 void hair_texture(KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips);
+/* Colours a grey strand texture (RGBA8 sRGB, every mip; alpha kept) in the
+ * hair's colour (sRGB): lighter strands lighter and warmer, darker ones
+ * deeper and cooler, the steps in L*a*b* larger the darker the hair, so
+ * strands read on black hair as on blond (a grey multiplier of dark hair
+ * stays near black). */
+void hair_colorize(uint8_t *px, size_t texels, KlyVec3 hair_srgb);
 
 /* Parts made at bake time from the pose. */
 void parts_eyes(const CharPose *ps, CharPartVec *out);
