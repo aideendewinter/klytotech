@@ -192,7 +192,11 @@ void kly_terrain_scatter_column(const KlyTerrain *t, KlyTerrainColumn c, KlyFoli
                 KlyFoliageInstance fi = {
                     .pos = kly_v3((float)px, h, (float)pz),
                     .yaw = r3 * 2.0f * KLY_PI,
-                    .scale = ft->min_scale + (ft->max_scale - ft->min_scale) * r4,
+                    /* trees: mostly mature, a tail of young ones */
+                    .scale = ft->min_scale + (ft->max_scale - ft->min_scale) *
+                                                 (kly_foliage_shape_is_tree((KlyFoliageShape)ft->shape) && !ft->mesh
+                                                      ? 1.0f - (1.0f - r4) * (1.0f - r4)
+                                                      : r4),
                     .type = f,
                 };
                 kly_vec_push(out, fi);

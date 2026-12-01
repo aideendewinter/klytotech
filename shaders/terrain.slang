@@ -351,7 +351,7 @@ struct FoliagePush {
 [[vk::push_constant]] ConstantBuffer<FoliagePush> fp;
 
 static const uint SLOT_BLADE = 0, SLOT_STEM = 1, SLOT_PETAL = 2, SLOT_CENTRE = 3, SLOT_LEAF_CARD = 4, SLOT_CANOPY = 5,
-                  SLOT_NEEDLE_CARD = 6, SLOT_NEEDLE_FILL = 7, SLOT_BARK = 8, SLOT_STONE = 9, SLOT_MESH = 16;
+                  SLOT_NEEDLE_CARD = 6, SLOT_NEEDLE_FILL = 7, SLOT_BARK = 8, SLOT_STONE = 9, SLOT_PALE_BARK = 10, SLOT_MESH = 16;
 static const uint VERTEX_CARD = 1, VERTEX_TRIPLANAR = 2;
 static const float LOD_FADE = 0.15;  // share of a level's start distance it fades in over
 static const float FAR_FADE = 0.2;   // share of the far distance the last level fades out over
@@ -535,7 +535,7 @@ float4 foliage_albedo(FsIn i, float3 n) {
             c = tex(ti).Sample(ws, i.uv);
         }
     }
-    float3 tint = i.slot == SLOT_STEM || i.slot == SLOT_BARK ? ty.stem : i.slot == SLOT_CENTRE ? float3(0.95, 0.6, 0.12) : ty.color;
+    float3 tint = i.slot == SLOT_STEM || i.slot == SLOT_BARK || i.slot == SLOT_PALE_BARK ? ty.stem : i.slot == SLOT_CENTRE ? float3(0.95, 0.6, 0.12) : ty.color;
     float3 a = tint * c.rgb * 2.0;
     if (i.slot == SLOT_BLADE || i.slot == SLOT_STEM) // darker, cooler at the root, light and warm at the tip
         a *= lerp(float3(0.62, 0.72, 0.62), float3(1.0, 1.12, 0.92), saturate(i.uv.y));
@@ -577,8 +577,8 @@ float foliage_alpha(FsIn i) {
     return foliage_albedo(i, i.normal).a;
 }
 
-float foliage_roughness(uint slot) { return slot == SLOT_STONE || slot == SLOT_BARK ? 0.85 : 0.7; }
-float foliage_wrap(FsIn i) { return (i.flags & VERTEX_CARD) != 0 ? 0.45 : i.slot == SLOT_STONE || i.slot == SLOT_BARK ? 0.1 : 0.3; }
+float foliage_roughness(uint slot) { return slot == SLOT_STONE || slot == SLOT_BARK || slot == SLOT_PALE_BARK ? 0.85 : 0.7; }
+float foliage_wrap(FsIn i) { return (i.flags & VERTEX_CARD) != 0 ? 0.45 : i.slot == SLOT_STONE || i.slot == SLOT_BARK || i.slot == SLOT_PALE_BARK ? 0.1 : 0.3; }
 
 [shader("fragment")]
 float4 fs_foliage(FsIn i) : SV_Target {

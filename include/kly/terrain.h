@@ -112,21 +112,33 @@ typedef struct KlyTerrainLayer {
     uint64_t material;
 } KlyTerrainLayer;
 
-/* Built-in foliage shapes: procedural meshes (kly/procgen.h) with a few
+/* Built-in foliage shapes: procedural meshes (kly/procgen.h) with several
  * variants each (picked per instance) and levels of detail, textured with
- * painterly cut-out cards, swaying in the wind. */
+ * painterly cut-out cards, swaying in the wind. The trees are species
+ * presets: settings text `shape="birch"` and so on. */
 typedef enum KlyFoliageShape {
     KLY_FOLIAGE_GRASS,        /* a clump of curved blades */
     KLY_FOLIAGE_BUSH,         /* a dome of leafy puffs */
-    KLY_FOLIAGE_TREE,         /* a broadleaf: branching trunk, crown of leafy puffs */
+    KLY_FOLIAGE_TREE,         /* an oak-like broadleaf: curved trunk, limbs, a round crown of leafy clumps */
     KLY_FOLIAGE_ROCK,         /* a rounded boulder (no wind), mossy on top */
     KLY_FOLIAGE_FLOWER,       /* stems and leaves with flower heads (the colour is the petals') */
-    KLY_FOLIAGE_PINE,         /* a conifer of drooping needle tiers */
+    KLY_FOLIAGE_PINE,         /* an open conifer: irregular whorls of needle pads, a soft leader */
+    KLY_FOLIAGE_BIRCH,        /* "birch": tall and slender, pale bark, an airy crown */
+    KLY_FOLIAGE_ROUND_TREE,   /* "round-tree": a small bushy tree with a rounded crown */
+    KLY_FOLIAGE_SPRUCE,       /* "spruce": a dense conical conifer of overlapping skirts */
+    KLY_FOLIAGE_DEAD_TREE,    /* "dead-tree": bare trunk and forked limbs */
     KLY_FOLIAGE_SHAPE_COUNT,
 } KlyFoliageShape;
 const char *kly_foliage_shape_name(KlyFoliageShape s);
-/* Variants of each built-in shape (instances pick one by their position). */
-#define KLY_FOLIAGE_VARIANTS 3u
+/* Variants a built-in shape has (at most KLY_FOLIAGE_VARIANTS): trees
+ * KLY_FOLIAGE_VARIANTS, the last KLY_FOLIAGE_YOUNG_VARIANTS of them young
+ * (slimmer, with smaller crowns), the other shapes 3. */
+#define KLY_FOLIAGE_VARIANTS 8u
+#define KLY_FOLIAGE_YOUNG_VARIANTS 2u
+uint32_t kly_foliage_shape_variants(KlyFoliageShape s);
+/* Whether a shape is a tree (variants by age, scatter scales skewed
+ * towards mature). */
+bool kly_foliage_shape_is_tree(KlyFoliageShape s);
 /* Levels of detail a foliage type can have (built-in shapes: grass and
  * flowers 2, the others 3; meshes up to this). */
 #define KLY_FOLIAGE_LODS 3u
@@ -642,8 +654,17 @@ void kly_terrain_mesh_from_data(const KlyTerrainTileData *d, KlyVec2 spacing, ui
                                 KlyTerrainMesh *out);
 void kly_terrain_mesh_free(KlyTerrainMesh *m);
 /* The low mesh of a foliage shape (unit height, base at y = 0): its first
- * variant's last level of detail, what HLOD bakes place. */
+ * variant's last level of detail. */
 void kly_foliage_shape_mesh(KlyFoliageShape shape, KlyTerrainMesh *out);
+/* The same of one variant: what HLOD bakes place for an instance of it. */
+void kly_foliage_shape_variant_mesh(KlyFoliageShape shape, uint32_t variant, KlyTerrainMesh *out);
+/* The variant an instance of a type draws (0 for a type with a model): a
+ * hash of its quantised position picks one, among a tree's young variants
+ * when its scale is in the lowest fifth of the type's range, else among
+ * the mature ones. The renderer and HLOD bakes agree on it. */
+uint32_t kly_foliage_instance_variant(const KlyFoliageType *f, const KlyFoliageInstance *in);
+/* The instance's random number in [0, 1) (hue and value jitter, sway phase). */
+float kly_foliage_instance_random(const KlyFoliageInstance *in);
 /* Effective distances of a foliage type (KlyFoliageType.lod_distance,
  * max_distance, or the shape's defaults for its size): out[0], out[1] =
  * where levels 1 and 2 start, out[2] = the far distance. Returns how many

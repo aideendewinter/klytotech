@@ -277,10 +277,13 @@ static void build_shapes(KlyTerrainRenderer *r) {
         KlyProcPlant plant = terrain_shape_plant(s);
         r->shape_lods[s] = KLY_MIN(kly_procgen_plant_lods(plant), KLY_FOLIAGE_LODS);
         float reach = 0, top = 0, bottom = 0;
-        for (uint32_t v = 0; v < KLY_FOLIAGE_VARIANTS; ++v)
+        for (uint32_t v = 0; v < kly_foliage_shape_variants((KlyFoliageShape)s); ++v)
             for (uint32_t l = 0; l < r->shape_lods[s]; ++l) {
+                uint32_t seed;
+                float age;
+                terrain_variant_plant(s, v, &seed, &age);
                 KlyProcMesh m;
-                kly_procgen_plant(plant, v, l, &m);
+                kly_procgen_plant_aged(plant, seed, age, l, &m);
                 r->shape[s][v][l] = (ShapeRange){ idx.len, m.indices.len, (int32_t)verts.len };
                 kly_vec_foreach(KlyProcVertex, pv, &m.verts) {
                     kly_vec_push(&verts, foliage_vertex(pv->pos, pv->normal, pv->uv, pv->slot, pv->bend, pv->ao, pv->flags));
@@ -322,7 +325,7 @@ static KlyTexture upload_image(KlyRhi *rhi, const KlyProcImage *im, const char *
  * their normal maps (generated once per renderer: deterministic). */
 static bool build_textures(KlyTerrainRenderer *r) {
     for (uint32_t t = 0; t < KLY_PROC_TEX_COUNT; ++t) {
-        uint32_t size = t >= KLY_PROC_TEX_GROUND_GRASS ? GROUND_TEX_SIZE : FOLIAGE_TEX_SIZE;
+        uint32_t size = t >= KLY_PROC_TEX_GROUND_GRASS && t <= KLY_PROC_TEX_GROUND_SAND ? GROUND_TEX_SIZE : FOLIAGE_TEX_SIZE;
         for (int nm = 0; nm < 2; ++nm) {
             KlyProcImage im;
             if (!kly_procgen_texture((KlyProcTexture)t, size, TEX_SEED + t, nm == 1, NULL, &im)) continue;
@@ -623,14 +626,8 @@ static MeshFoliage *mesh_of(KlyTerrainRenderer *r, const KlyTerrain *t, uint32_t
 }
 
 /* Variants a type's instances spread over: the built-in shape's, one mesh. */
-static uint32_t type_variants(const KlyFoliageType *f) { return f->mesh ? 1u : KLY_FOLIAGE_VARIANTS; }
-
-/* An instance's variant and random number: from its (quantised, exact)
- * position, so they never depend on order or on other instances. */
-static uint64_t instance_bits(const KlyFoliageInstance *in) {
-    int64_t q[3] = { (int64_t)floorf(in->pos.x * 100.0f + 0.5f), (int64_t)floorf(in->pos.y * 100.0f + 0.5f),
-                     (int64_t)floorf(in->pos.z * 100.0f + 0.5f) };
-    return kly_hash_bytes(q, sizeof q, 0x466f6c69u);
+static uint32_t type_variants(const KlyFoliageType *f) {
+    return f->mesh ? 1u : kly_foliage_shape_variants((KlyFoliageShape)(f->shape < KLY_FOLIAGE_SHAPE_COUNT ? f->shape : 0));
 }
 
 static int u64_cmp(const void *a, const void *b) {
@@ -648,7 +645,12 @@ static void sync_foliage(KlyTerrainRenderer *r, const KlyTerrain *t, FoliageSet 
     *out = fs;
     const KlyTerrainSettings *ts = kly_terrain_settings(t);
     uint64_t types_key = 0;
-    for (uint32_t f = 0; f < ts->foliage_count; ++f) types_key = kly_hash_combine(types_key, type_variants(&ts->foliage[f]) + f * 16u);
+    for (uint32_t f = 0; f < ts->foliage_count; ++f) {
+        const KlyFoliageType *ft = &ts->foliage[f];
+        /* the variants (shape, model, scale range for young trees) */
+        types_key = kly_hash_combine(types_key, type_variants(ft) + f * 16u + ft->shape * 4096u);
+        types_key = kly_hash_combine(types_key, kly_hash_bytes(&ft->min_scale, sizeof ft->min_scale * 2, 0));
+    }
     if (fs->rev == kly_terrain_foliage_revision(t) && fs->types_key == types_key) return;
     foliage_set_clear(r, fs);
     fs->rev = kly_terrain_foliage_revision(t);
@@ -670,7 +672,7 @@ static void sync_foliage(KlyTerrainRenderer *r, const KlyTerrain *t, FoliageSet 
             uint32_t nv = type_variants(&ts->foliage[f]), nk = 0;
             for (uint32_t i = 0; i < n; ++i) {
                 if (inst[i].type != f) continue;
-                uint64_t v = instance_bits(&inst[i]) % nv;
+                uint64_t v = kly_foliage_instance_variant(&ts->foliage[f], &inst[i]) % nv;
                 uint64_t bx = (uint64_t)((int64_t)floorf(inst[i].pos.x / FOLIAGE_BUCKET) + 2048) & 0xfffu;
                 uint64_t bz = (uint64_t)((int64_t)floorf(inst[i].pos.z / FOLIAGE_BUCKET) + 2048) & 0xfffu;
                 keys[nk++] = v << 56 | bz << 44 | bx << 32 | i;
@@ -684,9 +686,8 @@ static void sync_foliage(KlyTerrainRenderer *r, const KlyTerrain *t, FoliageSet 
                     FoliageRun run = { .first = k, .lo = { 1e30f, 1e30f, 1e30f }, .hi = { -1e30f, -1e30f, -1e30f } };
                     for (; at < nk && (keys[at] >> 32) == bucket; ++at) {
                         const KlyFoliageInstance *in = &inst[keys[at] & 0xffffffffu];
-                        uint64_t bits = instance_bits(in);
                         gi[k++] = (FoliageGpuInstance){ { in->pos.x, in->pos.y, in->pos.z }, in->yaw, in->scale,
-                                                        (float)((bits >> 40) & 0xffffffu) / 16777216.0f, { 0, 0 } };
+                                                        kly_foliage_instance_random(in), { 0, 0 } };
                         const float p[3] = { in->pos.x, in->pos.y, in->pos.z };
                         for (int c = 0; c < 3; ++c) run.lo[c] = KLY_MIN(run.lo[c], p[c]), run.hi[c] = KLY_MAX(run.hi[c], p[c]);
                     }
@@ -1042,7 +1043,7 @@ static void fill_materials(const KlyTerrainRenderer *r, const KlyTerrain *t, con
     }
     static const int slot_tex[KLY_PROC_SLOT_COUNT] = { KLY_PROC_TEX_BLADE, KLY_PROC_TEX_BLADE, KLY_PROC_TEX_FLOWER,
                                                        KLY_PROC_TEX_FLOWER, KLY_PROC_TEX_LEAVES, -1, KLY_PROC_TEX_NEEDLES,
-                                                       -1, KLY_PROC_TEX_BARK, KLY_PROC_TEX_STONE };
+                                                       -1, KLY_PROC_TEX_BARK, KLY_PROC_TEX_STONE, KLY_PROC_TEX_BIRCH_BARK };
     for (uint32_t k = 0; k < 16; ++k) m->slot_tex[k] = KLY_BINDLESS_NONE;
     for (uint32_t k = 0; k < KLY_PROC_SLOT_COUNT; ++k)
         if (slot_tex[k] >= 0) m->slot_tex[k] = kly_rhi_texture_bindless(rhi, r->tex[slot_tex[k]]);
