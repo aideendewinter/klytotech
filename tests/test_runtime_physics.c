@@ -101,16 +101,16 @@ static KlyRuntime *example_runtime(const char *name, char *root, size_t cap) {
 }
 
 /* A door between the Entrance Hall and the Gallery: the shared wall is the
- * tile column x = 14; returns the door's centre (zone-local metres). */
+ * tile column x = 11; returns the door's centre (zone-local metres). */
 static bool hall_door(KlyRuntime *rt, KlyVec3 *out) {
     KlyWorld *w = kly_runtime_world(rt, "Main");
     const KlyTileset *ts = kly_runtime_tileset(rt, "interior");
     KlyTileGrid *g = kly_runtime_tiles(rt, w);
     int32_t wd = kly_tileset_find_tile(ts, "wall_door"), door = kly_tileset_find_tile(ts, "door");
     for (int32_t z = 0; z < 16; ++z)
-        if (kly_tile_grid_get(g, 14, 0, z, KLY_TILE_LAYER_STRUCTURE).tile == (uint16_t)wd &&
-            kly_tile_grid_get(g, 14, 0, z, KLY_TILE_LAYER_OPENING).tile == (uint16_t)door) {
-            *out = kly_v3(14.5f * 2.0f, 0.2f, ((float)z + 0.5f) * 2.0f);
+        if (kly_tile_grid_get(g, 11, 0, z, KLY_TILE_LAYER_STRUCTURE).tile == (uint16_t)wd &&
+            kly_tile_grid_get(g, 11, 0, z, KLY_TILE_LAYER_OPENING).tile == (uint16_t)door) {
+            *out = kly_v3(11.5f * 2.0f, 0.2f, ((float)z + 0.5f) * 2.0f);
             return true;
         }
     return false;

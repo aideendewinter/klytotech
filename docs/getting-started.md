@@ -109,7 +109,7 @@ Its rooms and the Meadow are dressed with furniture and props from CC0 art
 packs ([CREDITS.md](../CREDITS.md)), which aren't in the repository. One
 command fetches them into `examples/jac/assets/thirdparty/` (ignored by git);
 without them the example runs the same, with its generated architecture,
-lamps and paintings only:
+lamps, paintings, screens, bookcases, terrain and plants only:
 
 ```sh
 zig build example-assets -Dfetch-art

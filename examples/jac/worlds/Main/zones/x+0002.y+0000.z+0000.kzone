@@ -4,139 +4,125 @@ entity 5350631499571921154 {
     KlyRigidBody motion=0 friction=0.6 gravity_factor=1.0 allow_sleeping=#true
     KlyCollider type=1 { half_extents 16.0 0.5 16.0; }
 }
-entity 5350631499571923712 {
+entity 5350631499571923716 {
     KlyName name="rug_oval_B"
-    KlyTransform { pos 12.00 0.180 16.00; rot 0.0 0.00000000 0.0 1.00000000; scale 1.200 0.400 1.200; }
+    KlyTransform { pos 5.00 0.180 17.00; rot 0.0 0.00000000 0.0 1.00000000; scale 1.200 0.400 1.200; }
     KlyStaticMesh asset=1766610800866723827 mesh=0
 }
-entity 5350631499571923713 {
+entity 5350631499571923717 {
     KlyName name="table_medium_long"
-    KlyTransform { pos 12.00 0.200 16.00; rot 0.0 0.70710678 0.0 0.70710678; scale 0.850 0.850 0.850; }
+    KlyTransform { pos 5.00 0.200 17.00; rot 0.0 0.70710678 0.0 0.70710678; scale 0.850 0.850 0.850; }
     KlyStaticMesh asset=4502402981971147687 mesh=0
 }
-entity 5350631499571923714 {
-    KlyName name="chair_A_wood"
-    KlyTransform { pos 10.60 0.200 15.20; rot 0.0 0.70710678 0.0 0.70710678; scale 0.850 0.850 0.850; }
-    KlyStaticMesh asset=2676645152898836341 mesh=0
-}
-entity 5350631499571923715 {
-    KlyName name="chair_A_wood"
-    KlyTransform { pos 13.40 0.200 16.80; rot 0.0 0.70710678 0.0 -0.70710678; scale 0.850 0.850 0.850; }
-    KlyStaticMesh asset=2676645152898836341 mesh=0
-}
-entity 5350631499571923716 {
-    KlyName name="lamp_table"
-    KlyTransform { pos 12.00 1.050 15.40; rot 0.0 0.00000000 0.0 1.00000000; scale 0.500 0.500 0.500; }
-    KlyStaticMesh asset=14544393164150402361 mesh=0
-}
-entity 5350631499571923717 {
-    KlyName name="book_set"
-    KlyTransform { pos 12.10 1.200 16.80; rot 0.0 0.92387953 0.0 0.38268343; scale 0.600 0.600 0.600; }
-    KlyStaticMesh asset=13361979008432210449 mesh=0
-}
 entity 5350631499571923718 {
-    KlyName name="armchair_pillows"
-    KlyTransform { pos 22.00 0.200 22.50; rot 0.0 0.38268343 0.0 -0.92387953; scale 0.850 0.850 0.850; }
-    KlyStaticMesh asset=11991783075395731303 mesh=0
+    KlyName name="chair_A_wood"
+    KlyTransform { pos 3.60 0.200 16.20; rot 0.0 0.70710678 0.0 0.70710678; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=2676645152898836341 mesh=0
 }
 entity 5350631499571923719 {
+    KlyName name="chair_A_wood"
+    KlyTransform { pos 6.40 0.200 17.80; rot 0.0 0.70710678 0.0 -0.70710678; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=2676645152898836341 mesh=0
+}
+entity 5350631499571923720 {
+    KlyName name="lamp_table"
+    KlyTransform { pos 5.00 1.050 16.40; rot 0.0 0.00000000 0.0 1.00000000; scale 0.500 0.500 0.500; }
+    KlyStaticMesh asset=14544393164150402361 mesh=0
+}
+entity 5350631499571923721 {
+    KlyName name="book_set"
+    KlyTransform { pos 5.10 1.200 17.80; rot 0.0 0.92387953 0.0 0.38268343; scale 0.600 0.600 0.600; }
+    KlyStaticMesh asset=13361979008432210449 mesh=0
+}
+entity 5350631499571923722 {
+    KlyName name="screen"
+    KlyTransform { pos 10.60 0.200 20.80; rot 0.0 0.70710678 0.0 0.70710678; scale 1.000 1.000 1.000; }
+    KlyStaticMesh asset=15957082666524045763 mesh=0
+}
+entity 5350631499571923723 {
+    KlyName name="rug_oval_B"
+    KlyTransform { pos 13.00 0.180 20.60; rot 0.0 0.00000000 0.0 1.00000000; scale 0.800 0.400 0.800; }
+    KlyStaticMesh asset=1766610800866723827 mesh=0
+}
+entity 5350631499571923724 {
+    KlyName name="armchair_pillows"
+    KlyTransform { pos 13.20 0.200 21.60; rot 0.0 0.38268343 0.0 -0.92387953; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=11991783075395731303 mesh=0
+}
+entity 5350631499571923725 {
     KlyName name="lamp_standing"
-    KlyTransform { pos 23.60 0.200 24.60; rot 0.0 0.00000000 0.0 1.00000000; scale 0.850 0.850 0.850; }
+    KlyTransform { pos 14.20 0.200 22.30; rot 0.0 0.00000000 0.0 1.00000000; scale 0.850 0.850 0.850; }
     KlyStaticMesh asset=13013623003292475845 mesh=0
 }
-entity 5350631499571923840 {
-    KlyName name="cabinet_medium_decorated"
-    KlyTransform { pos 3.00 0.200 5.65; rot 0.0 0.00000000 0.0 1.00000000; scale 0.850 0.850 0.850; }
-    KlyStaticMesh asset=6082154591339429397 mesh=0
-}
-entity 5350631499571923841 {
-    KlyName name="cabinet_medium_decorated"
-    KlyTransform { pos 9.00 0.200 5.65; rot 0.0 0.00000000 0.0 1.00000000; scale 0.850 0.850 0.850; }
-    KlyStaticMesh asset=6082154591339429397 mesh=0
-}
-entity 5350631499571923842 {
-    KlyName name="cabinet_medium_decorated"
-    KlyTransform { pos 17.00 0.200 5.65; rot 0.0 0.00000000 0.0 1.00000000; scale 0.850 0.850 0.850; }
-    KlyStaticMesh asset=6082154591339429397 mesh=0
-}
 entity 5350631499571923843 {
-    KlyName name="cabinet_medium_decorated"
-    KlyTransform { pos 7.00 0.200 26.35; rot 0.0 1.00000000 0.0 0.00000000; scale 0.850 0.850 0.850; }
-    KlyStaticMesh asset=6082154591339429397 mesh=0
+    KlyName name="bookcase"
+    KlyTransform { pos 3.00 0.200 22.80; rot 0.0 1.00000000 0.0 0.00000000; scale 1.000 1.000 1.000; }
+    KlyStaticMesh asset=3426193812546485141 mesh=0
 }
 entity 5350631499571923844 {
-    KlyName name="cabinet_medium_decorated"
-    KlyTransform { pos 15.00 0.200 26.35; rot 0.0 1.00000000 0.0 0.00000000; scale 0.850 0.850 0.850; }
-    KlyStaticMesh asset=6082154591339429397 mesh=0
+    KlyName name="bookcase"
+    KlyTransform { pos 7.00 0.200 22.80; rot 0.0 1.00000000 0.0 0.00000000; scale 1.000 1.000 1.000; }
+    KlyStaticMesh asset=3426193812546485141 mesh=0
 }
 entity 5350631499571923845 {
-    KlyName name="shelf_B_large_decorated"
-    KlyTransform { pos 13.00 1.900 5.20; rot 0.0 0.00000000 0.0 1.00000000; scale 0.850 0.850 0.850; }
-    KlyStaticMesh asset=9208272357939210765 mesh=0
+    KlyName name="bookcase"
+    KlyTransform { pos 9.00 0.200 22.80; rot 0.0 1.00000000 0.0 0.00000000; scale 1.000 1.000 1.000; }
+    KlyStaticMesh asset=3426193812546485141 mesh=0
 }
 entity 5350631499571923846 {
-    KlyName name="shelf_B_large_decorated"
-    KlyTransform { pos 11.00 1.900 26.80; rot 0.0 1.00000000 0.0 0.00000000; scale 0.850 0.850 0.850; }
-    KlyStaticMesh asset=9208272357939210765 mesh=0
+    KlyName name="bookcase"
+    KlyTransform { pos 3.00 0.200 11.20; rot 0.0 0.00000000 0.0 1.00000000; scale 1.000 1.000 1.000; }
+    KlyStaticMesh asset=3426193812546485141 mesh=0
 }
 entity 5350631499571923847 {
-    KlyName name="shelf_B_large_decorated"
-    KlyTransform { pos 26.80 1.900 13.00; rot 0.0 0.70710678 0.0 -0.70710678; scale 0.850 0.850 0.850; }
-    KlyStaticMesh asset=9208272357939210765 mesh=0
+    KlyName name="bookcase"
+    KlyTransform { pos 5.00 0.200 11.20; rot 0.0 0.00000000 0.0 1.00000000; scale 1.000 1.000 1.000; }
+    KlyStaticMesh asset=3426193812546485141 mesh=0
 }
 entity 5350631499571923848 {
-    KlyName name="painting_sea"
-    KlyTransform { pos 26.80 2.600 21.00; rot 0.0 0.70710678 0.0 -0.70710678; scale 1.350 1.350 1.350; }
-    KlyStaticMesh asset=12331620283266171211 mesh=0
+    KlyName name="bookcase"
+    KlyTransform { pos 9.00 0.200 11.20; rot 0.0 0.00000000 0.0 1.00000000; scale 1.000 1.000 1.000; }
+    KlyStaticMesh asset=3426193812546485141 mesh=0
 }
 entity 5350631499571923849 {
+    KlyName name="bookcase"
+    KlyTransform { pos 14.80 0.200 15.00; rot 0.0 0.70710678 0.0 -0.70710678; scale 1.000 1.000 1.000; }
+    KlyStaticMesh asset=3426193812546485141 mesh=0
+}
+entity 5350631499571923850 {
+    KlyName name="shelf_B_large_decorated"
+    KlyTransform { pos 7.00 1.900 11.20; rot 0.0 0.00000000 0.0 1.00000000; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=9208272357939210765 mesh=0
+}
+entity 5350631499571923853 {
     KlyName name="painting_hills"
-    KlyTransform { pos 21.00 2.600 26.80; rot 0.0 1.00000000 0.0 0.00000000; scale 1.350 1.350 1.350; }
+    KlyTransform { pos 14.80 2.200 19.00; rot 0.0 0.70710678 0.0 -0.70710678; scale 1.200 1.200 1.200; }
     KlyStaticMesh asset=9199888278058099019 mesh=0
 }
-entity 5350631499571922706 {
+entity 5350631499571922708 {
     KlyName name="library_lamp_0"
-    KlyTransform { pos 8.0 4.2 12.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
-    KlyLight type=0 intensity=14.0 range=14.0 shadows=#false { color 1.0 0.7 0.42; }
+    KlyTransform { pos 2.0 2.9 15.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyLight type=0 intensity=10.0 range=10.0 shadows=#false { color 1.0 0.7 0.42; }
     KlyStaticMesh asset=7302461922082001717 mesh=0
 }
-entity 5350631499571922707 {
+entity 5350631499571922709 {
     KlyName name="library_lamp_1"
-    KlyTransform { pos 18.0 4.2 20.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
-    KlyLight type=0 intensity=14.0 range=14.0 shadows=#false { color 1.0 0.7 0.42; }
+    KlyTransform { pos 10.0 2.9 19.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
+    KlyLight type=0 intensity=10.0 range=10.0 shadows=#false { color 1.0 0.7 0.42; }
     KlyStaticMesh asset=7302461922082001717 mesh=0
 }
 section "tiles" {
     tiles tileset="interior" version=1 {
         layer "structure" {
-            row x=32 y=0 z=1 "outside*15"
-            row x=32 y=0 z=2 "wall*13" "wall_corner@3" "outside"
-            row x=32 y=0 z=3 "floor*13" "wall@1" "outside"
-            row x=32 y=0 z=4 "floor*13" "wall@1" "outside"
-            row x=32 y=0 z=5 "floor*13" "wall@1" "outside"
-            row x=32 y=0 z=6 "floor*13" "wall@1" "outside"
-            row x=32 y=0 z=7 "floor*13" "wall@1" "outside"
-            row x=32 y=0 z=8 "floor*13" "wall@1" "outside"
-            row x=32 y=0 z=9 "floor*13" "wall@1" "outside"
-            row x=32 y=0 z=10 "floor*13" "wall@1" "outside"
-            row x=32 y=0 z=11 "floor*13" "wall_window@1" "outside"
-            row x=32 y=0 z=12 "floor*13" "wall@1" "outside"
-            row x=32 y=0 z=13 "wall" "wall_window*2" "wall*3" "wall_window" "wall*6" "wall_corner@2" "outside"
-            row x=32 y=0 z=14 "outside*15"
-            row x=32 y=1 z=1 "outside*15"
-            row x=32 y=1 z=2 "wall_window*3" "wall" "wall_window*2" "wall*4" "wall_window" "wall" "wall_window" "wall_corner@3" "outside"
-            row x=32 y=1 z=3 "ceiling*13" "wall@1" "outside"
-            row x=32 y=1 z=4 "ceiling*13" "wall_window@1" "outside"
-            row x=32 y=1 z=5 "ceiling*13" "wall@1" "outside"
-            row x=32 y=1 z=6 "ceiling*13" "wall_window@1" "outside"
-            row x=32 y=1 z=7 "ceiling*13" "wall@1" "outside"
-            row x=32 y=1 z=8 "ceiling*13" "wall@1" "outside"
-            row x=32 y=1 z=9 "ceiling*13" "wall_window@1" "outside"
-            row x=32 y=1 z=10 "ceiling*13" "wall@1" "outside"
-            row x=32 y=1 z=11 "ceiling*13" "wall@1" "outside"
-            row x=32 y=1 z=12 "ceiling*13" "wall@1" "outside"
-            row x=32 y=1 z=13 "wall*3" "wall_window" "wall*2" "wall_window" "wall*2" "wall_window*2" "wall*2" "wall_corner@2" "outside"
-            row x=32 y=1 z=14 "outside*15"
+            row x=32 y=0 z=4 "outside*9"
+            row x=32 y=0 z=5 "wall_window" "wall*4" "wall_window*2" "wall_corner@3" "outside"
+            row x=32 y=0 z=6 "floor*7" "wall_window@1" "outside"
+            row x=32 y=0 z=7 "floor*7" "wall@1" "outside"
+            row x=32 y=0 z=8 "floor*7" "wall_window@1" "outside"
+            row x=32 y=0 z=9 "floor*7" "wall@1" "outside"
+            row x=32 y=0 z=10 "floor*7" "wall@1" "outside"
+            row x=32 y=0 z=11 "wall*6" "wall_window" "wall_corner@2" "outside"
+            row x=32 y=0 z=12 "outside*9"
         }
     }
 }

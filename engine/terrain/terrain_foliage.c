@@ -218,8 +218,13 @@ uint32_t kly_terrain_scatter_zone(KlyTerrain *t, KlyZoneKey zone) {
         KlyDVec3 co = kly_terrain_column_origin(t, cols[i]);
         kly_vec_foreach(KlyFoliageInstance, fi, &all) {
             double wx = co.x + fi->pos.x, wy = fi->pos.y, wz = co.z + fi->pos.z;
+            /* the zone of the cell it stands in; below a column's lowest
+             * zone or above its highest (a hollow under the ground floor),
+             * the column's nearest, as for the column's HLOD */
             KlyIVec3 cell = kly_iv3(cols[i].x, (int32_t)floor(wy / cs.y), cols[i].z);
-            if (kly_world_zone_at_cell(w, cell) != zone) continue;
+            KlyZoneKey at = kly_world_zone_at_cell(w, cell);
+            if (!at) at = kly_terrain_column_hlod_zone(w, cols[i], wy);
+            if (at != zone) continue;
             KlyFoliageInstance z = *fi;
             z.pos = kly_v3((float)(wx - zo.x), (float)(wy - zo.y), (float)(wz - zo.z));
             kly_vec_push(&mine, z);
