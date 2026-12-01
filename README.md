@@ -70,8 +70,10 @@ is the authority; this table is a summary.
   grading (lift, gamma, gain, saturation, warmth, an optional LUT); point
   and spot lights with shadows; temporal anti-aliasing and auto exposure.
 - **Nature that is procedural by default**: textured grass clumps and
-  flowers swaying in the wind, broadleaf trees, pines, bushes and rocks
-  generated from a seed, and painterly terrain layers (grass strokes,
+  flowers swaying in the wind, bushes, rocks and tree species (oak,
+  birch, a small round tree, pine, spruce, a dead tree) in many
+  variants from young to mature, crowns shaded as soft painterly masses
+  that glow against the sun, and painterly terrain layers (grass strokes,
   soil, faceted rock projected on steep slopes, sand). Any glTF model can
   be scattered as foliage too.
 - **Character shading**: painted skin with normal and roughness maps for
