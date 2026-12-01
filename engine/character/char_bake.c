@@ -4035,8 +4035,13 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) any_cloth = any_cloth || mat_n[MAT_GARMENT + g];
         uint32_t half = tex_size >= 128 ? tex_size / 2 : tex_size;
         uint64_t key[TEX_COUNT];
-        key[TEX_SKIN] = kly_hash_combine(kly_hash_bytes(&c.skin, sizeof c.skin, c.seed),
-                                         kly_hash_bytes(&c.hair, offsetof(KlyCharHair, dye) + sizeof(KlyVec3), 7));
+        /* the skin reads the hair's colour, style, facial hair and brows,
+         * not its shape (a hair length drag repaints no skin) */
+        KlyVec3 hair_srgb = kly_char_hair_srgb(&c.hair);
+        uint64_t hk_skin = kly_hash_combine(kly_hash_bytes(&hair_srgb, sizeof hair_srgb, 7),
+                                            ((uint64_t)(uint32_t)c.hair.style << 32) | (uint32_t)c.hair.facial);
+        hk_skin = kly_hash_combine(hk_skin, (uint64_t)(int64_t)(c.hair.brows * 1e6f));
+        key[TEX_SKIN] = kly_hash_combine(kly_hash_bytes(&c.skin, sizeof c.skin, c.seed), hk_skin);
         key[TEX_SKIN] = kly_hash_combine(key[TEX_SKIN], ((uint64_t)nudity << 1) | (uint64_t)chest);
         key[TEX_SKIN] = kly_hash_combine(key[TEX_SKIN], kly_hash_bytes(&c.anatomy, sizeof c.anatomy, 3));
         key[TEX_EYES] = kly_hash_bytes(&c.eyes, sizeof c.eyes, 11);
@@ -4045,7 +4050,9 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
             key[TEX_CLOTH] = kly_hash_combine(key[TEX_CLOTH], kly_hash_bytes(&c.garments.data[i], sizeof(KlyCharGarment), i));
         KlyVec3 hair_col = kly_char_hair_srgb(&c.hair);
         key[TEX_HAIR] = kly_hash_combine(kly_hash_u64((uint64_t)c.hair.style + 1), (uint64_t)c.hair.facial + 1);
-        key[TEX_HAIR] = kly_hash_combine(key[TEX_HAIR], hair_key(&c.hair)); /* the volume's shape: its hairline, sections */
+        /* what the hair's painting reads of its volume: coils and sections */
+        key[TEX_HAIR] = kly_hash_combine(key[TEX_HAIR], (uint64_t)(int64_t)(c.hair.coil * 1e6f));
+        key[TEX_HAIR] = kly_hash_combine(key[TEX_HAIR], (uint64_t)(int64_t)(c.hair.clump * 1e6f));
         key[TEX_HAIR] = kly_hash_combine(key[TEX_HAIR], kly_hash_bytes(&hair_col, sizeof hair_col, 5));
         bool want[TEX_COUNT] = { true, true, any_cloth, mat_n[MAT_HAIR] > 0 };
         for (int t = 0; t < TEX_COUNT; ++t) {

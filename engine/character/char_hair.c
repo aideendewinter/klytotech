@@ -996,7 +996,7 @@ static void paint_lock(StrandCanvas *c, uint32_t x0, uint32_t cw, uint32_t seed)
             float end = 0.70f + 0.30f * hfrand(hs, 4);
             float tone = gtone * (0.94f + 0.12f * hfrand(hs, 5));
             bool stray = hfrand(hs, 6) < 0.06f;
-            for (float y = start * H; y < end * H; y += 0.5f) {
+            for (float y = start * H; y < end * H; y += 1.0f) {
                 float v = y / H;
                 float taper = 1.0f - cm_smoothstep(end - 0.25f, end, v);
                 float in = cm_smoothstep(start, start + 0.08f, v);
@@ -1048,7 +1048,7 @@ static void paint_coils(StrandCanvas *c, uint32_t x0, uint32_t cw, uint32_t seed
             float th_prev = 0, x_prev = 0;
             bool in_skip = false;
             float th = gph + own;
-            for (float y = start * H; y < end * H; y += 0.35f) {
+            for (float y = start * H; y < end * H; y += 0.7f) {
                 float v = y / H;
                 /* phase locking: strong at the root, easing off to the tips (picked-out hair less) */
                 float lock = cm_lerp(0.55f, 0.95f, defined) * (1.0f - 0.75f * cm_smoothstep(0.15f, 0.95f, v));
@@ -1056,7 +1056,7 @@ static void paint_coils(StrandCanvas *c, uint32_t x0, uint32_t cw, uint32_t seed
                 float dir = 1.0f;
                 for (int k = 0; k < nsw; ++k)
                     if (v > sw[k]) dir = -dir;
-                float dth = 6.2832f / (P * H) * 0.35f * dir;
+                float dth = 6.2832f / (P * H) * 0.7f * dir;
                 th += dth;
                 float phase = th - own * lock;
                 float x, z;
