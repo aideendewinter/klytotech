@@ -197,17 +197,37 @@ static void build_arm(Cage *cg, int side, const uint32_t *socket) {
         int j1 = J_THUMB1_L + o;
         KlyVec3 t1 = b->joint[j1], t2 = b->joint[j1 + 1], t3 = b->joint[j1 + 2], tip = b->tail[j1 + 2];
         uint32_t base[4] = { P[0][9], P[0][0], P[1][0], P[1][9] };
-        Tube th = { .nrings = 3, .mask = GB(G_THUMB_L + go), .part = (uint8_t)(G_THUMB_L + go), .band0 = 0,
-                    .even = 0.6f, .tmax = 0.05f, .about_base = true };
-        th.c[0] = t2;
-        th.c[1] = t3;
-        th.c[2] = kly_v3_lerp(t3, tip, 0.65f);
-        th.axis[0] = kly_v3_norm(kly_v3_sub(t3, t1));
-        th.axis[1] = kly_v3_norm(kly_v3_sub(tip, t2));
-        th.axis[2] = kly_v3_norm(kly_v3_sub(tip, t3));
-        uint32_t R[3][MAXR];
-        tube(cg, base, 4, &th, R);
-        cap(cg, R[2], 4, th.part, 3, 0);
+        /* rings along it to a round tip: the knuckle, between it and the
+         * joint, the joint and near the end (a short square end would read
+         * as a wedge) */
+        /* first a ring turning from the side of the palm (the base face's
+         * normal) towards the thumb's own direction: straight from the
+         * slanted base to the knuckle, the tube's first band shears and the
+         * fitted skin folds on the back of the hand */
+        KlyVec3 nb = kly_v3_norm(kly_v3_cross(kly_v3_sub(vp(cg, base[2]), vp(cg, base[0])), kly_v3_sub(vp(cg, base[3]), vp(cg, base[1]))));
+        KlyVec3 bc = kly_v3_scale(kly_v3_add(kly_v3_add(vp(cg, base[0]), vp(cg, base[1])), kly_v3_add(vp(cg, base[2]), vp(cg, base[3]))), 0.25f);
+        if (kly_v3_dot(nb, kly_v3_sub(t2, bc)) < 0) nb = kly_v3_neg(nb);
+        /* the root's ring between the base and the knuckle, cast onto the
+         * hand and thumb together (the thumb's cones start inside the
+         * palm: a ring on them alone would fold the skin in), a short reach */
+        Tube th = { .nrings = 1, .mask = GB(G_THUMB_L + go) | GB(hp), .part = (uint8_t)(G_THUMB_L + go), .band0 = 0,
+                    .even = 0.6f, .tmax = 0.022f, .about_base = true };
+        th.c[0] = kly_v3_lerp(bc, t2, 0.45f);
+        th.axis[0] = kly_v3_norm(kly_v3_add(nb, kly_v3_norm(kly_v3_sub(t2, t1))));
+        uint32_t Q[1][MAXR], R[4][MAXR];
+        tube(cg, base, 4, &th, Q);
+        Tube td = { .nrings = 4, .mask = GB(G_THUMB_L + go), .part = (uint8_t)(G_THUMB_L + go), .band0 = 1,
+                    .even = 0.6f, .tmax = 0.05f };
+        td.c[0] = t2;
+        td.c[1] = kly_v3_lerp(t2, t3, 0.55f);
+        td.c[2] = t3;
+        td.c[3] = kly_v3_lerp(t3, tip, 0.72f);
+        td.axis[0] = kly_v3_norm(kly_v3_sub(t3, t1));
+        td.axis[1] = kly_v3_norm(kly_v3_sub(t3, t2));
+        td.axis[2] = kly_v3_norm(kly_v3_sub(tip, t2));
+        td.axis[3] = kly_v3_norm(kly_v3_sub(tip, t3));
+        tube(cg, Q[0], 4, &td, R);
+        cap(cg, R[3], 4, th.part, 5, 0);
     }
     /* fingers from the knuckle ring */
     for (int f = 0; f < 4; ++f) {
@@ -290,6 +310,25 @@ static void build_leg(Cage *cg, int side, const uint32_t *base) {
 
 /* ---- face insets ---- */
 
+KlyVec3 char_eye_rim_dir(float phi) {
+    const float D = KLY_DEG2RAD;
+    float c = cm_cos(phi), s = cm_sin(phi);
+    /* the corners: the outer one a little higher than the inner (a gentle
+     * upward tilt), the inner reaching a little further round towards the
+     * nose */
+    float az_c = c >= 0 ? 61.0f * D : 64.0f * D;
+    float el_c = (c >= 0 ? 3.0f : -1.5f) * D * c * c;
+    float w = 1.0f - c * c; /* 0 at the corners, 1 across the middle */
+    float el;
+    if (s >= 0) /* the upper lid: an arc peaking a little to the inside, over the iris's top */
+        el = el_c + 30.0f * D * cm_pow(w, 0.62f) * (1.0f - 0.12f * c);
+    else /* the lower lid: flatter, lowest a little to the outside, at the iris's bottom */
+        el = el_c - 40.0f * D * cm_pow(w, 0.80f) * (1.0f + 0.08f * c);
+    float az = c * az_c;
+    float ce = cm_cos(el);
+    return kly_v3(ce * cm_sin(az), cm_sin(el), ce * cm_cos(az));
+}
+
 static void build_eye(Cage *cg, int side, const uint32_t *outer) {
     const CharBody *b = cg->b;
     KlyVec3 e = b->joint[side ? J_EYE_R : J_EYE_L];
@@ -300,13 +339,13 @@ static void build_eye(Cage *cg, int side, const uint32_t *outer) {
     for (int i = 0; i < 8; ++i) {
         float ph = phi_deg[i] * KLY_DEG2RAD;
         float c = cm_cos(ph), s = cm_sin(ph);
-        float a0 = 60.0f * KLY_DEG2RAD * sqrtf(c * c + 0.40f * s * s);
         float a1 = 95.0f * KLY_DEG2RAD, a2 = 135.0f * KLY_DEG2RAD;
         KlyVec3 dp = kly_v3_add(kly_v3_scale(xo, c), kly_v3_scale(yu, s));
-        KlyVec3 d0 = kly_v3_add(kly_v3_scale(dp, cm_sin(a0)), kly_v3_scale(zf, cm_cos(a0)));
+        KlyVec3 rd = char_eye_rim_dir(ph);
+        KlyVec3 d0 = kly_v3_add(kly_v3_add(kly_v3_scale(xo, rd.x), kly_v3_scale(yu, rd.y)), kly_v3_scale(zf, rd.z));
         KlyVec3 d1 = kly_v3_add(kly_v3_scale(dp, cm_sin(a1)), kly_v3_scale(zf, cm_cos(a1)));
         KlyVec3 d2 = kly_v3_add(kly_v3_scale(dp, cm_sin(a2)), kly_v3_scale(zf, cm_cos(a2)));
-        rim[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(d0, r * 1.07f)), true);
+        rim[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(d0, r * CHAR_LID_RIM)), true);
         s1[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(d1, r * 1.10f)), true);
         s2[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(d2, r * 1.04f)), true);
     }
@@ -488,7 +527,7 @@ void cage_build(const CharBody *b, CageOut *out) {
     KlyVec3 hc = b->land[L_HEAD_CENTER];
     float yc = b->land[L_CHIN].y, ym = b->land[L_MOUTH].y, yn = b->land[L_NOSE_TIP].y - 0.010f, ye = b->joint[J_EYE_L].y;
     float ytop = b->land[L_HEAD_TOP].y;
-    float hy[HR] = { yc + 0.008f, ym - 0.013f, ym, ym + 0.011f, yn, ye - 0.013f, ye, ye + 0.013f, ye + 0.032f,
+    float hy[HR] = { yc + 0.008f, ym - 0.013f, ym, ym + 0.011f, yn, ye - 0.017f, ye, ye + 0.017f, ye + 0.034f,
                      ytop - 0.042f };
     uint32_t H[HR][MAXR];
     for (int k = 0; k < HR; ++k) {

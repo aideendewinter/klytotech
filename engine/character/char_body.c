@@ -277,7 +277,7 @@ void body_eval(const float *sp, CharBody *out) {
     J[J_JAW] = HP(0, -0.042f, 0.002f);
     float eye_sp = 1.0f + 0.10f * P(eye_spacing);
     float eye_r = 0.0135f * (1.0f + 0.12f * P(eye_size) + 0.10f * child) * hs;
-    KlyVec3 eye = HP(0.032f * eye_sp, -0.005f + 0.007f * P(eye_height) + 0.006f * child, 0.071f);
+    KlyVec3 eye = HP(0.032f * eye_sp, -0.005f + 0.007f * P(eye_height) + 0.006f * child, 0.068f);
     J[J_EYE_L] = eye;
     J[J_EYE_R] = mx(eye);
     b->eye_radius = eye_r;
@@ -488,7 +488,7 @@ void body_eval(const float *sp, CharBody *out) {
     ellipsoid(b, J_HEAD, G_HEAD, HP(0, -0.052f * fl, 0.030f), kly_v3(0.062f * fw * hs, 0.050f * fl * hs, 0.064f * hs), 0.04f);
     ellipsoid(b, J_HEAD, G_HEAD, HP(0, -0.083f * fl, 0.028f),
               kly_v3(0.056f * jw * hs, 0.032f * hs, 0.058f * hs * (1.0f - 0.08f * child)), 0.03f);
-    ellipsoid(b, J_HEAD, G_HEAD, HP(0, chin_y + 0.004f, 0.071f), kly_v3(0.020f * cw * hs, 0.017f * hs, 0.016f * hs), 0.025f);
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0, chin_y + 0.004f, 0.073f), kly_v3(0.020f * cw * hs, 0.017f * hs, 0.016f * hs), 0.025f);
     ellipsoid(b, J_HEAD, G_HEAD, HP(0, 0.022f + 0.006f * P(brow_height), 0.082f),
               kly_v3(0.050f * hs, 0.016f * hs,
                      0.0075f * hs * cm_clamp(1.0f + 0.6f * P(brow_ridge) + 0.8f * masc - 0.4f * fem - 0.6f * child, 0.2f, 3.0f)),
@@ -502,9 +502,16 @@ void body_eval(const float *sp, CharBody *out) {
                   kly_v3(1.6f * eye_r, 1.15f * eye_r, 0.9f * eye_r), 0.016f);
         b->prims[b->prim_count - 1].op = 1;
         mirror_prims(b, first);
-        float lr = eye_r * 1.07f;
-        ellipsoid(b, J_HEAD, G_HEAD, eye, kly_v3(lr, lr, lr), 0.006f);
-        ellipsoid(b, J_HEAD, G_HEAD, mx(eye), kly_v3(lr, lr, lr), 0.006f);
+        float lr = eye_r * CHAR_LID_OUTER;
+        ellipsoid(b, J_HEAD, G_HEAD, eye, kly_v3(lr, lr, lr), 0.010f);
+        ellipsoid(b, J_HEAD, G_HEAD, mx(eye), kly_v3(lr, lr, lr), 0.010f);
+        /* the brow's arch over each eye: a soft shelf the upper lid tucks
+         * under, more or less of it with the brow ridge */
+        float bf = cm_clamp(1.0f + 0.5f * P(brow_ridge) + 0.35f * masc - 0.15f * fem - 0.4f * child, 0.4f, 2.2f);
+        first = b->prim_count;
+        ellipsoid(b, J_HEAD, G_HEAD, HP(0.035f * eye_sp, 0.024f + 0.006f * P(brow_height), 0.061f),
+                  kly_v3(0.021f * hs, 0.0080f * hs, 0.011f * hs * bf), 0.018f);
+        mirror_prims(b, first);
         /* upper lid fold: fuller (smooth) or receding (creased) */
         float fold = cm_clamp(1.0f - 0.6f * P(eyelid), 0.3f, 1.8f);
         first = b->prim_count;
@@ -516,16 +523,16 @@ void body_eval(const float *sp, CharBody *out) {
     float nwid = 1.0f + 0.2f * P(nose_width) + 0.05f * masc - 0.1f * child;
     KlyVec3 tip = Lm[L_NOSE_TIP];
     cone(b, J_HEAD, G_NOSE, HP(0, 0.004f, 0.080f + 0.004f * P(nose_bridge)),
-         kly_v3_add(tip, kly_v3(0, 0.006f * hs, -0.005f * hs)), 0.0055f * hs * nwid, 0.0085f * hs * nwid, 0.010f);
+         kly_v3_add(tip, kly_v3(0, 0.006f * hs, -0.005f * hs)), 0.0050f * hs * nwid, 0.0080f * hs * nwid, 0.010f);
     ellipsoid(b, J_HEAD, G_NOSE, kly_v3_add(tip, kly_v3(0, 0, -0.008f * hs)),
-              kly_v3(0.0115f * nwid * hs, 0.0100f * hs, 0.0100f * hs), 0.008f);
+              kly_v3(0.0105f * nwid * hs, 0.0092f * hs, 0.0095f * hs), 0.008f);
     first = b->prim_count;
     ellipsoid(b, J_HEAD, G_NOSE, kly_v3_add(tip, kly_v3(0.0125f * nwid * hs, -0.004f * hs, -0.017f * hs)),
               kly_v3(0.0085f * hs, 0.0070f * hs, 0.0085f * hs), 0.006f);
     /* cheeks */
     float chk = 1.0f + 0.4f * P(cheek_fullness) + 0.4f * P(fat_face) + 0.25f * child - 0.2f * old;
-    ellipsoid(b, J_HEAD, G_HEAD, HP(0.050f, -0.022f, 0.056f),
-              kly_v3_scale(kly_v3(0.018f, 0.013f, 0.018f), (1.0f + 0.3f * P(cheekbones)) * hs), 0.02f);
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0.047f, -0.025f, 0.059f),
+              kly_v3_scale(kly_v3(0.019f, 0.012f, 0.017f), (1.0f + 0.3f * P(cheekbones)) * hs), 0.02f);
     ellipsoid(b, J_HEAD, G_HEAD, HP(0.045f, -0.055f * fl, 0.056f),
               kly_v3_scale(kly_v3(0.022f, 0.022f, 0.016f), cm_clamp(chk, 0.3f, 2.5f) * hs), 0.025f);
     mirror_prims(b, first);
@@ -594,9 +601,12 @@ void body_eval(const float *sp, CharBody *out) {
         cone(b, j1 + 1, g, fj[f][1], fj[f][2], fr[1] * radf[f] * hz, fr[2] * radf[f] * hz, 0.0f);
         cone(b, j1 + 2, g, fj[f][2], fj[f][3], fr[2] * radf[f] * hz, fr[3] * radf[f] * hz, 0.0f);
     }
-    cone(b, J_THUMB1_L, G_THUMB_L, tj[0], tj[1], 0.0125f * hz, 0.0112f * hz, 0.008f);
-    cone(b, J_THUMB2_L, G_THUMB_L, tj[1], tj[2], 0.0112f * hz, 0.0098f * hz, 0.0f);
+    cone(b, J_THUMB1_L, G_THUMB_L, tj[0], tj[1], 0.0112f * hz, 0.0104f * hz, 0.008f);
+    cone(b, J_THUMB2_L, G_THUMB_L, tj[1], tj[2], 0.0104f * hz, 0.0096f * hz, 0.0f);
     cone(b, J_THUMB3_L, G_THUMB_L, tj[2], tj[3], 0.0098f * hz, 0.0085f * hz, 0.0f);
+    /* the thumb's pad, on its palm side */
+    ellipsoid_along(b, J_THUMB3_L, G_THUMB_L, kly_v3_add(kly_v3_lerp(tj[2], tj[3], 0.55f), kly_v3_scale(hpn, 0.0028f * hz)),
+                    kly_v3_sub(tj[3], tj[2]), hpn, kly_v3(0.0082f * hz, 0.0105f * hz, 0.0068f * hz), 0.004f);
 
     /* leg (left) */
     float tg = ff * (1.0f + 0.15f * P(fat_thighs)) - 0.06f * child;

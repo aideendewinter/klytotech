@@ -774,8 +774,8 @@ void hair_rig_delta(const HairRig *rig, const CharPose *ps, const KlyCharCollide
 
 /* Alpha-tested strands: four clumps side by side (u quarters), each a few
  * dozen strands running from the root (v = 0) to tapered tips at uneven
- * lengths, lighter and darker strands for depth. Grey (the material colour
- * tints it); alpha covers the strands. Mips keep the alpha coverage of the
+ * lengths, lighter and darker strands for depth. Grey (the bake colours a
+ * copy in the hair's colour, hair_colorize); alpha covers the strands. Mips keep the alpha coverage of the
  * top level at the 0.5 cut-off, so cards don't thin out with distance. */
 void hair_texture(KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips) {
     const uint32_t W = 256, H = 512;

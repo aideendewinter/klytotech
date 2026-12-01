@@ -323,9 +323,13 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
                 KlyVec3 ec = bd->joint[sd ? J_EYE_R : J_EYE_L];
                 float d = kly_v3_dist(p, ec) / bd->eye_radius;
                 if (d < 1.45f && p.y > ec.y - 0.3f * bd->eye_radius) {
-                    float k = cm_smoothstep(1.45f, 1.08f, d);
-                    col = mixc(col, kly_v3_scale(s->hair, 0.35f), 0.75f * k);
-                    rough = cm_lerp(rough, 0.3f, k);
+                    /* the lashes: dark on the margin (whatever the hair's colour), a soft line above it */
+                    float k = cm_smoothstep(1.45f, 1.12f, d), margin = cm_smoothstep(1.22f, 1.10f, d);
+                    KlyVec3 lash = kly_v3_scale(s->hair, 0.3f);
+                    lash = kly_v3(fminf(lash.x, 0.035f), fminf(lash.y, 0.025f), fminf(lash.z, 0.02f));
+                    col = mixc(col, lash, 0.55f * k + 0.4f * margin);
+                    rough = cm_lerp(rough, 0.6f, margin);
+                    ao -= 0.35f * margin;
                 }
             }
         /* the wetline: the lower lid's inner margin, pink and wet */
@@ -334,9 +338,9 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
                 KlyVec3 ec = bd->joint[sd ? J_EYE_R : J_EYE_L];
                 float d = kly_v3_dist(p, ec) / bd->eye_radius;
                 if (d < 1.3f && p.y < ec.y) {
-                    float k = cm_smoothstep(1.3f, 1.06f, d);
+                    float k = cm_smoothstep(1.22f, 1.08f, d);
                     col = mixc(col, s->wet, 0.6f * k);
-                    rough = cm_lerp(rough, 0.12f, k);
+                    rough = cm_lerp(rough, 0.3f, k);
                 }
             }
         /* the upper lid's fold: a soft crease above the eye */
@@ -348,8 +352,8 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
             float w = fmaxf(0.12f, 1.3f * tx / bd->eye_radius);
             float fold = cm_exp(-((r - 1.42f) / w) * ((r - 1.42f) / w)) * cm_smoothstep(1.2f, 0.5f, fabsf(d.x) / bd->eye_radius);
             h -= 0.00010f * fold * (0.12f / w);
-            cr += 0.35f * fold;
-            ao -= 0.15f * fold;
+            cr += 0.2f * fold;
+            ao -= 0.08f * fold;
         }
         if (p.z > m.z - 0.012f && fabsf(dy) < 0.0016f && e < 0.9f) {
             float k = cm_smoothstep(0.0016f, 0.0004f, fabsf(dy)) * cm_smoothstep(0.9f, 0.5f, e);
@@ -608,7 +612,8 @@ void skin_texture(const CharBase *b, const CharTexel *g, uint32_t size, const Kl
     s.hair = char_srgb_to_linear3(kly_char_hair_srgb(&c->hair));
     s.areola = lab_lin(kly_v3(L - 9.0f + 3.0f * deep, lab.y + 7.0f, lab.z + 2.0f));
     s.inner = kly_v3(0.10f, 0.025f, 0.025f);
-    s.socket = kly_v3(0.02f, 0.015f, 0.015f);
+    /* the socket behind the lids' margins: the wet lining's colour in shade, not a black gap */
+    s.socket = kly_v3_scale(lab_lin(kly_v3(L * 0.5f + 30.0f, lab.y + 16.0f, lab.z + 4.0f)), 0.35f);
     s.wet = lab_lin(kly_v3(L * 0.5f + 30.0f, lab.y + 16.0f, lab.z + 4.0f));
     /* the painterly shifts: in L*a*b* from the tone, so deep tones darken
      * into richer browns and light ones flush pink, neither greys */
@@ -680,7 +685,7 @@ static bool eye_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out)
     float rr = sqrtf(dx * dx + dy * dy), th = rr * KLY_PI;
     float ang = cm_atan2(dy, dx);
     KlyVec3 col;
-    const float pupil = 0.30f, iris_r = 0.84f; /* a large iris reads at game distances */
+    const float pupil = 0.27f, iris_r = 0.74f; /* a large iris reads at game distances; the lids frame it */
     float rough = 0.12f;
     if (th < iris_r + 0.06f) {
         float t = cm_saturate((th - pupil) / (iris_r - pupil));
