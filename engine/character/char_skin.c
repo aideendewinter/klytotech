@@ -106,12 +106,7 @@ static float seg_d(KlyVec3 p, KlyVec3 a, KlyVec3 b) {
     return kly_v3_dist(p, kly_v3_add(a, kly_v3_scale(ab, t)));
 }
 
-static float hairline_y(const CharBody *bd, KlyVec3 p) {
-    KlyVec3 hc = bd->land[L_HEAD_CENTER];
-    float a = cm_atan2(p.x - hc.x, p.z - hc.z), ca = cm_cos(a);
-    float front = bd->land[L_BROW].y + 0.024f, side = bd->land[L_EAR_L].y + 0.030f, back = bd->land[L_JAW_L].y - 0.004f;
-    return ca > 0 ? cm_lerp(side, front, ca * ca) : cm_lerp(side, back, sqrtf(-ca));
-}
+static float hairline_y(const CharBody *bd, KlyVec3 p) { return char_hairline(bd, p); }
 
 /* Lines across a bone at a joint: a sum of narrow grooves at the given
  * offsets along the axis (metres), within `reach` of the axis and on the
@@ -549,10 +544,18 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
         }
         /* scalp under hair, buzz cuts and stubble */
         int style = c->hair.style;
-        if (style != KLY_CHAR_HAIR_BALD && p.y > hairline_y(bd, p) - 0.004f) {
-            float k = style == KLY_CHAR_HAIR_BUZZ ? 0.8f : 0.55f;
+        if (style != KLY_CHAR_HAIR_BALD && p.y > hairline_y(bd, p) - 0.02f) {
+            /* the scalp under the hair takes its colour, densest well
+             * inside the hairline (the hair's irregular one) and thinning
+             * out in short hairs past it, so the gaps between locks and
+             * the cap's feathered edge read as hair, not skin */
+            HairVol hv = { .bd = bd, .hc = bd->land[L_HEAD_CENTER], .seed = 0x4a1du };
+            float e = p.y - hair_vol_hairline(&hv, p);
+            float k = style == KLY_CHAR_HAIR_BUZZ ? 0.8f : 0.7f;
             float n = 0.75f + 0.25f * cm_noise3(kly_v3_scale(p, 800.0f), s->seed ^ 3u);
-            col = mixc(col, s->hair, k * n * cm_smoothstep(-0.004f, 0.004f, p.y - hairline_y(bd, p)));
+            float dots = cm_smoothstep(-0.2f, 0.5f, cm_noise3(kly_v3_scale(p, 1300.0f), s->seed ^ 5u));
+            float dense = cm_smoothstep(-0.003f, 0.006f, e), fringe = cm_smoothstep(-0.012f, -0.002f, e) * dots;
+            col = mixc(col, s->hair, k * n * fmaxf(dense, 0.8f * fringe));
         }
         int fac = c->hair.facial;
         if (fac != KLY_CHAR_FACIAL_NONE) {

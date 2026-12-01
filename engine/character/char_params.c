@@ -138,7 +138,9 @@ static const KlyCharChoiceOption o_genitals[] = { { "none", "None" }, { "vulva",
 static const KlyCharChoiceOption o_variant[] = { { "a", "Form 1" }, { "b", "Form 2" }, { "c", "Form 3" } };
 static const KlyCharChoiceOption o_hair[] = {
     { "bald", "Bald" }, { "buzz", "Buzz cut" }, { "short", "Short" }, { "long", "Long" }, { "curly", "Curly" },
-    { "coily", "Coily" }, { "braids", "Braids" }, { "locs", "Locs" }, { "ponytail", "Ponytail" }, { "bun", "Bun" } };
+    { "coily", "Coily" }, { "braids", "Braids" }, { "locs", "Locs" }, { "ponytail", "Ponytail" }, { "bun", "Bun" },
+    { "box_braids", "Box braids" }, { "cornrows", "Cornrows" }, { "twists", "Twists" }, { "bantu_knots", "Bantu knots" },
+    { "puffs", "Afro puffs" } };
 static const KlyCharChoiceOption o_facial[] = {
     { "none", "None" }, { "stubble", "Stubble" }, { "mustache", "Mustache" }, { "goatee", "Goatee" },
     { "short_beard", "Short beard" }, { "full_beard", "Full beard" } };

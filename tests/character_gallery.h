@@ -63,7 +63,7 @@ static inline void gallery_character(int i, KlyCharacter *c) {
         c->shape.shoulder_width = 0.4f;
         c->skin.tone = 0.97f;
         c->skin.vitiligo = 0.55f;
-        c->hair.style = KLY_CHAR_HAIR_BRAIDS;
+        c->hair.style = KLY_CHAR_HAIR_BOX_BRAIDS;
         c->hair.melanin = 1.0f;
         c->hair.length = 0.6f;
         c->limbs[KLY_CHAR_ARM_RIGHT].cut = KLY_CHAR_LIMB_MIDDLE;

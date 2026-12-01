@@ -396,17 +396,132 @@ typedef struct HairCtx2 {
     uint32_t gsize, stride, size;
     int style, facial;
     uint32_t seed;
+    HairVol vol;
 } HairCtx2;
 
-/* Strands along `dir` (unit, on the surface with normal n) at p: clumps,
- * finer strokes; [0, 1]-ish value. */
+/* Strands along `dir` (unit, on the surface with normal n) at p, painted
+ * in value groups: broad locks of one tone each (the painterly look), a
+ * few clumps' edges within them, finer strokes only where a texel is
+ * small enough to hold them; [0, 1]-ish value. */
 static float strands(KlyVec3 p, KlyVec3 n, KlyVec3 dir, uint32_t seed, float tx) {
     KlyVec3 across = kly_v3_norm(kly_v3_cross(n, dir));
     float a = kly_v3_dot(p, across), l = kly_v3_dot(p, dir);
+    float group = cm_noise3(kly_v3(a * 55.0f, l * 9.0f, 0.5f), seed ^ 0x5u);
     float clump = cm_noise3(kly_v3(a * 160.0f, l * 18.0f, 0.5f), seed);
     float fine = cm_noise3(kly_v3(a * 520.0f, l * 45.0f, 1.5f), seed ^ 0x77u) * cm_smoothstep(0.003f, 0.0012f, tx);
-    float c2 = cm_clamp(clump * 1.8f, -1.0f, 1.0f); /* clumps with edges, painted */
-    return 0.66f + 0.38f * c2 + 0.22f * fine;
+    float g2 = cm_clamp(group * 2.2f, -1.0f, 1.0f), c2 = cm_clamp(clump * 1.8f, -1.0f, 1.0f); /* edges, painted */
+    return 0.70f + 0.16f * g2 + 0.20f * c2 + 0.14f * fine;
+}
+
+/* Coils seen end on (the scalp's under-layer of curly and coily hair): a
+ * coil per cell, turns as rings shaded front to back, the cells' gaps
+ * dark; defined coils larger and cleaner, picked-out ones finer and
+ * fuzzier. */
+static float coils_end_on(const HairCtx2 *hc, KlyVec3 p, float tx, float scale) {
+    const HairVol *v = &hc->vol;
+    uint32_t ch;
+    float d = cm_cells3(kly_v3_scale(p, scale), hc->seed ^ 0xc0u, &ch);
+    float turns = cm_lerp(2.2f, 1.4f, v->coil);
+    float ring = cm_cos(d * 2.0f * KLY_PI * turns + cm_hash_f(ch) * 6.0f);
+    float val = 0.82f + 0.09f * ring * cm_smoothstep(0.0025f, 0.001f, tx) - cm_lerp(0.06f, 0.14f, v->coil) * cm_smoothstep(0.45f, 0.75f, d);
+    val += (0.04f + 0.06f * (1.0f - v->coil)) * cm_noise3(kly_v3_scale(p, 300.0f), hc->seed ^ 0xc1u);
+    return val;
+}
+
+/* The tubes' and knots' strip (u round and back, v root to tip; knots a disk). */
+static float strip_paint(const HairCtx2 *hc, float s, float t) {
+    float val;
+    switch (hc->style) {
+    case KLY_CHAR_HAIR_BUN:
+    case KLY_CHAR_HAIR_BANTU_KNOTS: {
+        /* a coil: strands winding round its middle */
+        float dx = s * 2.0f - 1.0f, dy = t * 2.0f - 1.0f, rr = sqrtf(dx * dx + dy * dy), an = cm_atan2(dy, dx);
+        float sw = cm_sin(an * (hc->style == KLY_CHAR_HAIR_BUN ? 3.0f : 2.0f) + rr * 18.0f);
+        val = 0.82f + 0.1f * sw + 0.06f * cm_noise3(kly_v3(an * 20.0f, rr * 3.0f, 0.2f), hc->seed ^ 0xb0u);
+        break;
+    }
+    case KLY_CHAR_HAIR_PUFFS: {
+        /* coils end on, over the puff */
+        uint32_t ch;
+        float d = cm_cells3(kly_v3(s * 26.0f, t * 26.0f, 0.5f), hc->seed ^ 0xb4u, &ch);
+        float ring = cm_cos(d * 2.0f * KLY_PI * 1.6f + cm_hash_f(ch) * 6.0f);
+        val = 0.8f + 0.12f * ring - 0.18f * cm_smoothstep(0.45f, 0.75f, d);
+        break;
+    }
+    case KLY_CHAR_HAIR_BRAIDS:
+    case KLY_CHAR_HAIR_BOX_BRAIDS:
+    case KLY_CHAR_HAIR_CORNROWS: {
+        /* plaits: chevrons down the braid, a crease between them */
+        float ch = (t * (hc->style == KLY_CHAR_HAIR_BRAIDS ? 26.0f : 60.0f) + fabsf(s - 0.5f) * 3.0f);
+        float f = ch - floorf(ch);
+        val = 0.66f + 0.32f * cm_smoothstep(0.0f, 0.45f, f) * cm_smoothstep(1.0f, 0.55f, f);
+        val += 0.05f * cm_noise3(kly_v3(s * 60.0f, t * 200.0f, 0.4f), hc->seed ^ 0xb1u);
+        break;
+    }
+    case KLY_CHAR_HAIR_TWISTS: {
+        /* two strands twisted round each other: diagonal plies */
+        float ch = t * 40.0f + s * 2.0f;
+        float f = ch - floorf(ch);
+        val = 0.68f + 0.30f * cm_sin(f * KLY_PI);
+        val += 0.05f * cm_noise3(kly_v3(s * 50.0f, t * 160.0f, 0.6f), hc->seed ^ 0xb5u);
+        break;
+    }
+    default:
+        /* locs and other tubes: coarse strands along them, lumps, a fuzz */
+        val = 0.8f + 0.1f * cm_noise3(kly_v3(s * 40.0f, t * 8.0f, 0.1f), hc->seed ^ 0xb2u) +
+              0.08f * cm_noise3(kly_v3(s * 9.0f, t * 30.0f, 0.9f), hc->seed ^ 0xb3u) +
+              0.05f * cm_noise3(kly_v3(s * 160.0f, t * 220.0f, 0.3f), hc->seed ^ 0xb6u);
+        break;
+    }
+    return val * (0.9f + 0.12f * t); /* lighter towards the tips */
+}
+
+/* Distance to the border between two cells of jittered points (the
+ * second nearest point's distance less the nearest's), cell size 1. */
+static float cells_edge(KlyVec3 q, uint32_t seed) {
+    int ix = (int)floorf(q.x), iy = (int)floorf(q.y), iz = (int)floorf(q.z);
+    float f1 = 1e9f, f2 = 1e9f;
+    for (int dz = -1; dz <= 1; ++dz)
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                uint32_t h = cm_hash3(ix + dx, iy + dy, iz + dz, seed);
+                KlyVec3 f = kly_v3((float)(ix + dx) + 0.15f + 0.7f * cm_hash_f(h), (float)(iy + dy) + 0.15f + 0.7f * cm_hash_f(cm_hash_u32(h + 1)),
+                                   (float)(iz + dz) + 0.15f + 0.7f * cm_hash_f(cm_hash_u32(h + 2)));
+                float d = kly_v3_dist(q, f);
+                if (d < f1) f2 = f1, f1 = d;
+                else if (d < f2) f2 = d;
+            }
+    return f2 - f1;
+}
+
+/* The scalp's parting lines (cornrows, box braids, knots): bare skin
+ * between the sections; 0 on a parting, 1 elsewhere. */
+static float partings(const HairCtx2 *hc, KlyVec3 p) {
+    const HairVol *v = &hc->vol;
+    KlyVec3 c = v->hc;
+    switch (hc->style) {
+    case KLY_CHAR_HAIR_CORNROWS: {
+        int rows = 7 + (int)(4.0f * (1.0f - v->clump));
+        float gap = 0.105f / (float)rows;
+        float fan = 1.0f + 0.25f * cm_saturate((c.z - p.z) / 0.09f);
+        float x = (p.x - c.x) / fan / gap + 0.5f * (float)(rows - 1);
+        float f = x - floorf(x);
+        float d = fabsf(f - 0.5f) * gap; /* metres from the middle between two rows */
+        return cm_smoothstep(0.0006f, 0.0018f, d);
+    }
+    case KLY_CHAR_HAIR_BOX_BRAIDS:
+    case KLY_CHAR_HAIR_BANTU_KNOTS:
+    case KLY_CHAR_HAIR_TWISTS:
+    case KLY_CHAR_HAIR_LOCS: {
+        /* sections: the cells' borders (larger for knots) */
+        float sc = hc->style == KLY_CHAR_HAIR_BANTU_KNOTS ? 16.0f : 38.0f / (0.8f + 0.4f * v->clump);
+        float edge = cells_edge(kly_v3_scale(p, sc), hc->seed ^ 0xd0u);
+        /* a thin line of scalp between sections (knots' sections show more) */
+        float line = hc->style == KLY_CHAR_HAIR_BANTU_KNOTS ? cm_smoothstep(0.0f, 0.08f, edge) : cm_smoothstep(0.0f, 0.045f, edge);
+        return hc->style == KLY_CHAR_HAIR_LOCS ? 0.6f + 0.4f * line : line;
+    }
+    default: return 1.0f;
+    }
 }
 
 static bool hair_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o) {
@@ -414,27 +529,10 @@ static bool hair_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o) 
     const CharBody *bd = hc->bd;
     float u = ((float)x + 0.5f) / (float)hc->size, v = ((float)y + 0.5f) / (float)hc->size;
     const float *r = CHAR_UV_STRANDS;
+    o->a = 1.0f;
     if (u >= r[0] - 0.004f && u <= r[2] + 0.004f && v >= r[1] - 0.004f && v <= r[3] + 0.004f) {
-        /* tubes (u round and back, v root to tip) and the bun (a disk) */
         float s = cm_saturate((u - r[0]) / (r[2] - r[0])), t = cm_saturate((v - r[1]) / (r[3] - r[1]));
-        float val;
-        if (hc->style == KLY_CHAR_HAIR_BUN) {
-            float dx = s * 2.0f - 1.0f, dy = t * 2.0f - 1.0f, rr = sqrtf(dx * dx + dy * dy), an = cm_atan2(dy, dx);
-            /* a coil: strands winding round its middle */
-            float sw = cm_sin(an * 3.0f + rr * 18.0f);
-            val = 0.82f + 0.1f * sw + 0.06f * cm_noise3(kly_v3(an * 20.0f, rr * 3.0f, 0.2f), hc->seed ^ 0xb0u);
-        } else if (hc->style == KLY_CHAR_HAIR_BRAIDS) {
-            /* plaits: chevrons down the braid */
-            float ch = (t * 26.0f + fabsf(s - 0.5f) * 3.0f);
-            float f = ch - floorf(ch);
-            val = 0.72f + 0.26f * cm_smoothstep(0.0f, 0.45f, f) * cm_smoothstep(1.0f, 0.55f, f);
-            val += 0.05f * cm_noise3(kly_v3(s * 60.0f, t * 200.0f, 0.4f), hc->seed ^ 0xb1u);
-        } else {
-            /* locs and other tubes: coarse strands along them, lumps */
-            val = 0.8f + 0.1f * cm_noise3(kly_v3(s * 40.0f, t * 8.0f, 0.1f), hc->seed ^ 0xb2u) +
-                  0.08f * cm_noise3(kly_v3(s * 9.0f, t * 30.0f, 0.9f), hc->seed ^ 0xb3u);
-        }
-        val *= 0.9f + 0.12f * t; /* lighter towards the tips */
+        float val = strip_paint(hc, s, t);
         o->col = kly_v3(val, val * 0.99f, val * 0.97f);
         return true;
     }
@@ -445,42 +543,40 @@ static bool hair_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o) 
     KlyVec3 p = t->p, ctr = bd->land[L_HEAD_CENTER];
     KlyVec3 n = kly_v3_norm(kly_v3_sub(p, ctr));
     bool face = p.y < bd->land[L_NOSE_TIP].y + 0.005f && p.z > bd->land[L_EAR_L].z;
-    /* only where hair grows: the scalp above (a little below) the hairline,
-     * the lower face and the neck for facial hair */
-    {
-        float a = cm_atan2(p.x - ctr.x, p.z - ctr.z), ca = cm_cos(a);
-        float front = bd->land[L_BROW].y + 0.024f, side = bd->land[L_EAR_L].y + 0.030f, back = bd->land[L_JAW_L].y - 0.004f;
-        float hl = ca > 0 ? cm_lerp(side, front, ca * ca) : cm_lerp(side, back, sqrtf(-ca));
-        bool scalp = t->part == G_HEAD && p.y > hl - 0.05f;
-        bool beard = hc->facial != KLY_CHAR_FACIAL_NONE && (face || t->part == G_NECK);
-        if (!scalp && !beard) return false;
-    }
+    /* facial hair where it grows (its density feathered at its edges),
+     * the scalp's under-layer above the hairline (feathered there) */
+    float beard = -1.0f;
+    if (hc->facial != KLY_CHAR_FACIAL_NONE && hc->facial != KLY_CHAR_FACIAL_STUBBLE && (face || t->part == G_NECK))
+        beard = char_beard_field(bd, p, hc->facial, t->part == G_NECK);
+    bool scalp = t->part == G_HEAD && !face && p.y > hair_vol_hairline(&hc->vol, p) - 0.02f;
+    if (beard < -0.004f && !scalp) return false;
     KlyVec3 dir;
-    if (face || t->part == G_NECK) {
+    float val, alpha;
+    if (beard >= -0.004f) {
         /* facial hair grows down and a little out */
-        dir = kly_v3(0, -1, 0);
+        dir = kly_v3(0, -1, 0.2f);
+        dir = kly_v3_sub(dir, kly_v3_scale(n, kly_v3_dot(dir, n)));
+        dir = kly_v3_len2(dir) > 1e-10f ? kly_v3_norm(dir) : cm_perp(n);
+        val = strands(p, n, dir, hc->seed ^ 0xc3u, tx) * 0.9f; /* the under-layer: deeper than its locks */
+        KlyVec3 across = kly_v3_norm(kly_v3_cross(n, dir));
+        float sn = cm_noise3(kly_v3(kly_v3_dot(p, across) * 420.0f, kly_v3_dot(p, dir) * 40.0f, 3.5f), hc->seed ^ 0xc4u);
+        alpha = cm_smoothstep(0.0f, 1.0f, beard / 0.006f + 0.5f * sn);
     } else {
-        /* scalp: away from the crown, then down */
-        KlyVec3 crown = kly_v3_add(ctr, kly_v3(0, 0.07f, -0.035f));
-        dir = kly_v3_add(kly_v3_norm(kly_v3_sub(p, crown)), kly_v3(0, -0.6f, 0));
-    }
-    dir = kly_v3_sub(dir, kly_v3_scale(n, kly_v3_dot(dir, n)));
-    dir = kly_v3_len2(dir) > 1e-10f ? kly_v3_norm(dir) : cm_perp(n);
-    float val;
-    int st = face ? -1 : hc->style;
-    if (st == KLY_CHAR_HAIR_CURLY || st == KLY_CHAR_HAIR_COILY) {
-        /* curls: rings in cells, darker gaps between them */
-        float scale = st == KLY_CHAR_HAIR_CURLY ? 120.0f : 190.0f;
-        uint32_t ch;
-        KlyVec3 q = kly_v3_scale(p, scale);
-        float d = cm_cells3(q, hc->seed ^ 0xc0u, &ch);
-        float ring = cm_cos(d * 2.0f * KLY_PI * 1.6f + cm_hash_f(ch) * 6.0f);
-        val = 0.8f + 0.12f * ring * cm_smoothstep(0.0025f, 0.001f, tx) - 0.16f * cm_smoothstep(0.45f, 0.75f, d);
-        val += 0.06f * cm_noise3(kly_v3_scale(p, 40.0f), hc->seed ^ 0xc1u);
-    } else {
-        val = strands(p, n, dir, hc->seed ^ 0xc2u, tx);
+        dir = hair_vol_growth(&hc->vol, p, n);
+        int st = hc->style;
+        if (st == KLY_CHAR_HAIR_COILY || st == KLY_CHAR_HAIR_PUFFS) val = coils_end_on(hc, p, tx, cm_lerp(230.0f, 150.0f, hc->vol.clump));
+        else if (st == KLY_CHAR_HAIR_CURLY) val = coils_end_on(hc, p, tx, cm_lerp(150.0f, 100.0f, hc->vol.clump));
+        else val = strands(p, n, dir, hc->seed ^ 0xc2u, tx);
+        /* the under-layer is the volume's deepest: a value darker than
+         * the locks over it (depth into the volume, after deep opacity
+         * maps' darkening with depth) */
+        val *= 0.92f;
+        alpha = hair_vol_density(&hc->vol, p, dir);
+        /* parted sections: the scalp shows between them */
+        alpha *= partings(hc, p);
     }
     o->col = kly_v3(val, val * 0.99f, val * 0.97f);
+    o->a = alpha;
     return true;
 }
 
@@ -513,8 +609,10 @@ void hair_colorize(uint8_t *px, size_t texels, KlyVec3 hair_srgb) {
 
 void hair_atlas_texture(const CharBase *b, const CharTexel *g, uint32_t gsize, uint32_t size, const KlyCharacter *c,
                         KlyJobSystem *jobs, CharMaps *out) {
-    HairCtx2 hc = { &b->body0, g, gsize, gsize / size, size, c->hair.style, c->hair.facial, 0x4a1du };
+    HairCtx2 hc = { &b->body0, g, gsize, gsize / size, size, c->hair.style, c->hair.facial, 0x4a1du, { 0 } };
+    hair_vol_init(&hc.vol, &b->body0, &c->hair);
     CharPainter p = { .w = size, .h = size, .fn = hair_paint, .ctx = &hc, .background = kly_v3(0.8f, 0.8f, 0.8f),
-                      .rough_default = 0.5f, .g = g, .gsize = gsize, .stride = hc.stride, .rough_max = 1.0f, .dilate = 3 };
+                      .rough_default = 0.5f, .g = g, .gsize = gsize, .stride = hc.stride, .rough_max = 1.0f, .dilate = 3,
+                      .alpha = true };
     char_paint(&p, jobs, out);
 }

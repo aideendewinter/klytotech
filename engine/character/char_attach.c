@@ -1031,27 +1031,16 @@ static void shell(const CharBase *b, CharAttach *a, VertField field, OffsetFn of
 
 /* ---- hair ---- */
 
-typedef struct HairCtx {
-    const CharBody *bd;
-    int style;
-    float length, volume;
-    uint32_t seed;
-} HairCtx;
-
-/* Height of the hairline around the head (front: forehead, sides: above
- * the ears, back: the nape). */
-static float hairline(const CharBody *bd, KlyVec3 p) {
-    KlyVec3 hc = bd->land[L_HEAD_CENTER];
-    float a = cm_atan2(p.x - hc.x, p.z - hc.z), ca = cm_cos(a);
-    float front = bd->land[L_BROW].y + 0.024f, side = bd->land[L_EAR_L].y + 0.030f, back = bd->land[L_JAW_L].y - 0.004f;
-    return ca > 0 ? cm_lerp(side, front, ca * ca) : cm_lerp(side, back, sqrtf(-ca));
-}
+/* The cap reaches this far past the hairline: its edge is feathered by
+ * the scalp's density map (hair_vol_density, the texture's alpha), so it
+ * never ends in a hard line. */
+#define HAIR_CAP_REACH 0.009f
 
 static float scalp_field(const CharBase *b, uint32_t f, KlyVec3 p, const void *ctx) {
-    const HairCtx *h = ctx;
+    const HairVol *h = ctx;
     if (b->ftag[f].part != G_HEAD) return -1;
     if (b->ftag[f].flags & (FL_LID_UPPER | FL_LID_LOWER | FL_LIP_UPPER | FL_LIP_LOWER)) return -1;
-    float v = p.y - hairline(h->bd, p);
+    float v = p.y - (hair_vol_hairline(h, p) - HAIR_CAP_REACH);
     /* keep the ears clear */
     if (p.y < h->bd->land[L_EAR_L].y + 0.030f)
         for (int s = 0; s < 2; ++s) v = fminf(v, kly_v3_dist(p, h->bd->land[s ? L_EAR_R : L_EAR_L]) - 0.026f);
@@ -1059,31 +1048,12 @@ static float scalp_field(const CharBase *b, uint32_t f, KlyVec3 p, const void *c
 }
 
 static float scalp_off(const CharBase *b, uint32_t v, KlyVec3 p, int depth, const void *ctx) {
-    const HairCtx *h = ctx;
-    KlyVec3 hc = h->bd->land[L_HEAD_CENTER];
-    float top = cm_saturate((p.y - (hc.y - 0.06f)) / 0.15f);
-    float base, taper_rings = 3;
-    switch (h->style) {
-    case KLY_CHAR_HAIR_SHORT: base = (0.005f + 0.014f * h->volume) * (0.55f + 0.45f * top); break;
-    case KLY_CHAR_HAIR_CURLY: {
-        float bump = 0.5f + 0.5f * cm_fbm3(kly_v3_scale(p, 60.0f), h->seed, 3);
-        base = (0.012f + 0.028f * h->volume) * (0.6f + 0.4f * top) * (0.75f + 0.5f * bump);
-        taper_rings = 4;
-        break;
-    }
-    case KLY_CHAR_HAIR_COILY: {
-        uint32_t ch;
-        float cell = cm_cells3(kly_v3_scale(p, 55.0f), h->seed, &ch);
-        base = (0.030f + 0.050f * h->volume) * (0.70f + 0.30f * top) * (1.0f - 0.12f * cm_saturate(cell));
-        taper_rings = 6;
-        break;
-    }
-    default: base = (0.003f + 0.006f * h->volume) * (0.6f + 0.4f * top); break; /* sleek cap under long styles */
-    }
+    const HairVol *h = ctx;
+    float taper_rings = h->style == KLY_CHAR_HAIR_CURLY ? 4.0f : h->style == KLY_CHAR_HAIR_COILY ? 6.0f : 3.0f;
     float taper = cm_smoothstep(0.0f, taper_rings, (float)depth);
     KLY_UNUSED(b);
     KLY_UNUSED(v);
-    return 0.0012f + base * taper;
+    return 0.0012f + hair_vol_cap(h, p) * taper;
 }
 
 bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out) {
@@ -1091,37 +1061,13 @@ bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out) {
     out->material = MAT_HAIR;
     out->min_gap = 0.0015f;
     if (h->style == KLY_CHAR_HAIR_BALD || h->style == KLY_CHAR_HAIR_BUZZ) return false;
-    HairCtx ctx = { &b->body0, h->style, cm_saturate(h->length), cm_saturate(h->volume), 0x4a1du };
-    shell(b, out, scalp_field, scalp_off, &ctx);
+    HairVol vol;
+    hair_vol_init(&vol, &b->body0, h);
+    shell(b, out, scalp_field, scalp_off, &vol);
     /* long hair, locs, braids and ponytails: the strand rig (char_hair.c)
-     * on top of the cap; a bun is a rigid knot on the scalp */
-    const CharBody *bd = &b->body0;
-    KlyVec3 hc = bd->land[L_HEAD_CENTER];
-    switch (h->style) {
-    case KLY_CHAR_HAIR_BUN: {
-        KlyVec3 o = kly_v3(hc.x, hc.y + 0.04f, hc.z), root;
-        if (body_ray(bd, o, kly_v3_norm(kly_v3(0, 0.5f, -1)), GB(G_HEAD), 0.2f, &root)) {
-            float r = 0.030f + 0.014f * ctx.volume;
-            KlyVec3 c = kly_v3_add(root, kly_v3_scale(kly_v3_norm(kly_v3(0, 0.5f, -1)), r * 0.7f));
-            CharPart tmp = { 0 };
-            part_sphere(&tmp, c, kly_v3(1, 0, 0), kly_v3(0, 1, 0), kly_v3(0, 0, 1), kly_v3(r * 1.1f, r * 0.9f, r), 8, 12, 0,
-                        kly_v2(CHAR_UV_STRANDS[0], CHAR_UV_STRANDS[1]), kly_v2(CHAR_UV_STRANDS[2], CHAR_UV_STRANDS[3]));
-            uint32_t base = out->p.len;
-            for (uint32_t i = 0; i < tmp.p.len; ++i) {
-                kly_vec_push(&out->weld, out->p.len);
-                kly_vec_push(&out->p, tmp.p.data[i]);
-                kly_vec_push(&out->uv, tmp.uv.data[i]);
-                CharBind bdg = { 0 };
-                bdg.kind = 1;
-                kly_vec_push(&out->bind, bdg);
-            }
-            for (uint32_t i = 0; i < tmp.tri.len; ++i) kly_vec_push(&out->tri, base + tmp.tri.data[i]);
-            part_free(&tmp);
-        }
-        break;
-    }
-    default: break;
-    }
+     * on top of the cap; the scalp's own braids, knots, buns and puffs on
+     * it (char_locks.c) */
+    hair_scalp_extras(b, &vol, out);
     attach_bind(b, out, GB(G_HEAD) | GB(G_NECK) | GB(G_TORSO) | GB(G_ARM_L) | GB(G_ARM_R));
     return out->p.len > 0;
 }
@@ -1135,7 +1081,7 @@ typedef struct FacialCtx {
 
 static float box3(float a, float b, float c, float d) { return fminf(fminf(a, b), fminf(c, d)); }
 
-static float beard_field(const CharBody *bd, KlyVec3 c, int kind, bool neck) {
+float char_beard_field(const CharBody *bd, KlyVec3 c, int kind, bool neck) {
     KlyVec3 m = bd->land[L_MOUTH], tip = bd->land[L_NOSE_TIP], ear = bd->land[L_EAR_L];
     float hw = bd->land[L_MOUTH_L].x;
     float ax = fabsf(c.x);
@@ -1156,8 +1102,8 @@ static float facial_field(const CharBase *b, uint32_t f, KlyVec3 c, const void *
     const FacialCtx *fc = ctx;
     uint8_t part = b->ftag[f].part;
     if (b->ftag[f].flags & (FL_LIP_UPPER | FL_LIP_LOWER | FL_LID_UPPER | FL_LID_LOWER)) return -1;
-    if (part == G_HEAD) return beard_field(fc->bd, c, fc->kind, false);
-    if (part == G_NECK) return beard_field(fc->bd, c, fc->kind, true);
+    if (part == G_HEAD) return char_beard_field(fc->bd, c, fc->kind, false);
+    if (part == G_NECK) return char_beard_field(fc->bd, c, fc->kind, true);
     return -1;
 }
 
