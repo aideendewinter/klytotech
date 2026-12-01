@@ -366,6 +366,51 @@ static void stand_clip(KlyClip *out) {
     kly_clip_finish(out);
 }
 
+/* KLY_SHOT_POSE: every person of the lineup in one review pose instead
+ * (zone-local, the arms' rest 45 degrees below horizontal): "side" the
+ * left arm raised to the side (90 degrees), the right forward (90);
+ * "over" both arms overhead (170); "wave" the creator's wave. */
+#define REVIEW_CLIP_ID 0x7265766965ull
+
+static void quat_key(KlyClip *c, const char *bone, float t, KlyQuat q) {
+    char path[96];
+    snprintf(path, sizeof path, "bone:%s.rot", bone);
+    float v[4] = { q.x, q.y, q.z, q.w };
+    for (uint32_t i = 0; i < 4; ++i) kly_fcurve_insert(&kly_clip_channel(c, path, i)->curve, kly_keyframe(t, v[i]));
+}
+
+/* The arm turned from its rest direction onto dir (character frame). */
+static KlyQuat arm_onto(bool left, KlyVec3 dir) {
+    KlyVec3 rest = kly_v3_norm(kly_v3(left ? 1.0f : -1.0f, -1.0f, 0.0f));
+    return kly_quat_from_to(rest, kly_v3_norm(dir));
+}
+
+static bool review_clip(const char *pose, KlyClip *out) {
+    kly_clip_init(out, "review");
+    out->guid = REVIEW_CLIP_ID;
+    out->flags = KLY_CLIP_LOOP | KLY_CLIP_IDENTITY_REST;
+    out->start = 0;
+    out->end = 1;
+    float s10 = 0.17365f, c10 = 0.98481f;
+    KlyQuat l, r;
+    if (strcmp(pose, "side") == 0) {
+        l = arm_onto(true, kly_v3(1, 0, 0));
+        r = arm_onto(false, kly_v3(-0.1f, 0, 1));
+    } else if (strcmp(pose, "over") == 0) {
+        l = arm_onto(true, kly_v3(s10, c10, 0));
+        r = arm_onto(false, kly_v3(-s10, c10, 0));
+    } else {
+        kly_clip_free(out);
+        return false;
+    }
+    for (int k = 0; k <= 1; ++k) {
+        quat_key(out, "LeftArm", (float)k, l);
+        quat_key(out, "RightArm", (float)k, r);
+    }
+    kly_clip_finish(out);
+    return true;
+}
+
 static KlyEntity character(KlyRuntime *rt, int i, KlyVec3 pos, float yaw, uint64_t clip, float t) {
     KlyEntity e = place(rt, "Outdoors", kly_iv3(0, 0, 0), pos, kly_quat_axis_angle(kly_v3(0, 1, 0), yaw));
     KlyEcs *ecs = kly_runtime_ecs(rt);
@@ -392,6 +437,12 @@ static void pose_clips(KlyRuntime *rt) {
     stand_clip(&stand);
     kly_anim_library_add_clip(lib, &stand);
     kly_clip_free(&stand);
+    const char *pose = getenv("KLY_SHOT_POSE");
+    KlyClip review;
+    if (pose && review_clip(pose, &review)) {
+        kly_anim_library_add_clip(lib, &review);
+        kly_clip_free(&review);
+    }
 }
 
 /* The lineup in the Meadow. */
@@ -400,10 +451,12 @@ static void shot_characters(Ctx *c) {
     if (!rt) { c->failed++; return; }
     start(rt, "Outdoors", kly_v3(32, 0.2f, 34));
     pose_clips(rt);
+    const char *pose = getenv("KLY_SHOT_POSE");
     for (int i = 0; i < PEOPLE; ++i) {
         float x = 32.0f + ((float)i - (PEOPLE - 1) * 0.5f) * 0.95f;
-        character(rt, i, kly_v3(x, 0.0f, 30.0f), KLY_PI + 0.08f * ((float)i - 3.0f), i == 3 ? kly_char_pose_clip_id(KLY_CHAR_POSE_WAVE) : STAND_CLIP_ID,
-                  0.13f * (float)i);
+        uint64_t clip = i == 3 ? kly_char_pose_clip_id(KLY_CHAR_POSE_WAVE) : STAND_CLIP_ID;
+        if (pose) clip = strcmp(pose, "wave") == 0 ? kly_char_pose_clip_id(KLY_CHAR_POSE_WAVE) : REVIEW_CLIP_ID;
+        character(rt, i, kly_v3(x, 0.0f, 30.0f), KLY_PI + 0.08f * ((float)i - 3.0f), clip, 0.13f * (float)i);
     }
     /* The character base is generated in the background the first time
      * (seconds); until it is in, characters bake as stand-ins. Waiting for
