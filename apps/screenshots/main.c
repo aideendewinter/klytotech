@@ -12,8 +12,9 @@
  * copied to a temporary directory first, so its caches never land in the
  * repository) in the runtime and in the editor, and a lineup of characters
  * from the character creator. Fixed cameras, seeds and tick counts, so a
- * rerun gives the same pictures. `zig build screenshots` writes them to
- * docs/images; tools/screenshots.sh does that and recompresses them.
+ * rerun gives the same pictures (up to the frames texture streaming
+ * takes). `zig build screenshots` writes them to docs/images;
+ * tools/screenshots.sh does that and keeps them small.
  *
  * The editor shots set the viewport camera directly (editor internals):
  * this is a developer tool, built beside the tests. */
@@ -27,6 +28,7 @@
 #include "kly/fs.h"
 #include "kly/log.h"
 #include "kly/mem.h"
+#include "kly/render.h"
 #include "kly/runtime.h"
 #include "kly/settings.h"
 #include "kly/thread.h"
@@ -147,6 +149,20 @@ static void capture(Ctx *c, KlyRuntime *rt, const char *name, uint32_t w, uint32
         kly_runtime_wait_resident(rt);
         ok = kly_runtime_render_offscreen(rt, w, h, px);
     }
+    /* then frames (no ticks) until texture streaming has brought in all it
+     * wants: a scene with many textures (the art packs, seven characters'
+     * maps) needs more frames than the ticks above give it */
+    KlyRenderer *r = kly_runtime_renderer(rt);
+    uint64_t last = UINT64_MAX;
+    for (int f = 0, still = 0; f < 400 && ok && still < 6; ++f) {
+        kly_runtime_wait_resident(rt);
+        ok = kly_runtime_render_offscreen(rt, w, h, px);
+        uint64_t resident, uploading;
+        kly_renderer_texture_memory(r, &resident, &uploading);
+        still = uploading == 0 && resident == last ? still + 1 : 0;
+        last = resident;
+        if (!still) kly_thread_sleep_ms(5);
+    }
     if (ok) save(c, name, px, w, h);
     else c->failed++;
     /* KLY_SHOT_FRAMES=n: the mean time of n more frames (rendered and read
@@ -178,24 +194,36 @@ static void shot_meadow(Ctx *c) {
     kly_runtime_destroy(rt);
 }
 
-/* Nature: grass and flowers of the meadow, bushes, broadleaf trees and
- * pines on the hills behind (a long lens). */
+/* Nature: grass and flowers of the meadow up close, a grove of broadleaf
+ * trees, bushes and a pine on the rise behind. */
 static void shot_nature(Ctx *c) {
     KlyRuntime *rt = runtime(c);
     if (!rt) { c->failed++; return; }
     start(rt, "Outdoors", kly_v3(40, 0.2f, 60));
-    look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(36.0f, 1.1f, 30.0f), kly_v3(60.0f, 4.0f, 8.0f), 32.0f);
+    look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(39.5f, 0.85f, 28.5f), kly_v3(50.0f, 2.4f, 17.0f), 45.0f);
     capture(c, rt, "nature", 1280, 720, 30);
     kly_runtime_destroy(rt);
 }
 
-/* The Entrance Hall from its south-east corner: warm lamps, the window's
- * daylight, the portal to the Meadow and the greeter. */
+/* The Meadow's pond from its south bank, across the water towards the
+ * portal: reeds and stones on the muddy shore, the copse to the left. */
+static void shot_pond(Ctx *c) {
+    KlyRuntime *rt = runtime(c);
+    if (!rt) { c->failed++; return; }
+    start(rt, "Outdoors", kly_v3(40, 0.2f, 60));
+    look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(30.5f, 1.4f, 60.5f), kly_v3(33.0f, -0.1f, 49.0f), 60.0f);
+    capture(c, rt, "pond", 1280, 720, 30);
+    kly_runtime_destroy(rt);
+}
+
+/* The Entrance Hall from the sitting room in its north-east corner: warm
+ * lamps, the screen, the hall beyond with its portal and the window's
+ * daylight. */
 static void shot_hall(Ctx *c) {
     KlyRuntime *rt = runtime(c);
     if (!rt) { c->failed++; return; }
     start(rt, "Main", kly_v3(17, 0.2f, 17));
-    look(rt, "Main", kly_iv3(0, 0, 0), "shot_cam", kly_v3(24.0f, 2.2f, 25.0f), kly_v3(10.0f, 1.6f, 11.0f), 70.0f);
+    look(rt, "Main", kly_iv3(0, 0, 0), "shot_cam", kly_v3(21.6f, 1.6f, 25.8f), kly_v3(12.0f, 1.0f, 14.0f), 70.0f);
     capture(c, rt, "hall", 1280, 720, 30);
     kly_runtime_destroy(rt);
 }
@@ -224,8 +252,8 @@ static void shot_sky(Ctx *c) {
     KlyRuntime *rt = runtime(c);
     if (!rt) { c->failed++; return; }
     start(rt, "Outdoors", kly_v3(40, 0.2f, 60));
-    KlyEntity cam = look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(36.0f, 2.2f, 30.0f), kly_v3(26.0f, 4.2f, 33.5f), 75.0f);
-    kly_set(kly_runtime_ecs(rt), cam, KlyEnvironment, { .priority = 1, .time_of_day = 17.4f, .exposure = 1.3f });
+    KlyEntity cam = look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(36.0f, 1.6f, 24.0f), kly_v3(26.6f, 2.6f, 27.2f), 65.0f);
+    kly_set(kly_runtime_ecs(rt), cam, KlyEnvironment, { .priority = 1, .time_of_day = 17.0f, .exposure = 1.55f });
     capture(c, rt, "sky", 1280, 720, 30);
     kly_runtime_destroy(rt);
 }
@@ -376,6 +404,17 @@ static void shot_characters(Ctx *c) {
         float x = 32.0f + ((float)i - (PEOPLE - 1) * 0.5f) * 0.95f;
         character(rt, i, kly_v3(x, 0.0f, 30.0f), KLY_PI + 0.08f * ((float)i - 3.0f), i == 3 ? kly_char_pose_clip_id(KLY_CHAR_POSE_WAVE) : STAND_CLIP_ID,
                   0.13f * (float)i);
+    }
+    /* The character base is generated in the background the first time
+     * (seconds); until it is in, characters bake as stand-ins. Waiting for
+     * it before the ticks that bake them keeps the picture independent of
+     * the machine's speed and load (bakes land on ticks, whatever the
+     * thread timing). */
+    kly_runtime_tick(rt);
+    for (int i = 0; i < 12000; ++i) {
+        KlyRuntimeCharStats st = kly_runtime_char_stats(rt);
+        if (st.base_loaded && !st.base_generating) break;
+        kly_thread_sleep_ms(10);
     }
     KlyEntity cam = look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(32.0f, 1.6f, 35.6f), kly_v3(32.0f, 1.0f, 30.0f), 42.0f);
     capture(c, rt, "characters", 1280, 720, 40);
@@ -553,7 +592,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     static const struct { const char *name; void (*fn)(Ctx *); } shots[] = {
-        { "meadow", shot_meadow },             { "nature", shot_nature },             { "hall", shot_hall },  { "sky", shot_sky },                { "characters", shot_characters }, { "editor", shot_editor },
+        { "meadow", shot_meadow },             { "nature", shot_nature },             { "hall", shot_hall },  { "sky", shot_sky },  { "pond", shot_pond },                { "characters", shot_characters }, { "editor", shot_editor },
         { "shader-graph", shot_shader_graph }, { "timeline", shot_timeline },
     };
     if (c.look) shot_look(&c);
