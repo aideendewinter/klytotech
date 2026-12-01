@@ -149,9 +149,16 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   would make the game play differently with and without it; colliders
   authored by the generator for every prop (packs or not) would change
   where Jac and the crate can go, and the story's tests with them.
-- The kit's walls know nothing of the storey they stand in, so the
-  skirting at every wall's foot is also a band at each upper storey's
-  floor, and walls have no cornice under the ceiling.
+- The kit is made for one-storey rooms: its floor tile carries the
+  storey's ceiling, and its walls their skirting and cornice, so a room
+  painted taller in the editor gets a closed storey under its top (the
+  Room tool tags a one-storey room's cells "floor" only, and the solver
+  can't tell a tile which storey it is in).
+- The Meadow's pond is a transparent sheet over a basin in the terrain:
+  no refraction, depth tint or foam at the shore; its reeds are the
+  built-in grass clump drawn tall. The hand-placed groves and stones are
+  written with the Meadow's scattered foliage, so rescattering the zone
+  in the editor drops them.
 
 **Platforms**
 - macOS (MoltenVK) builds but is untested. CI runs the macOS test jobs

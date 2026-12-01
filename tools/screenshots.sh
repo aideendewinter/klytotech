@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Renders the README screenshots into docs/images (zig build screenshots:
-# offscreen, no window; lavapipe works) and recompresses them with optipng
-# when it is installed. Extra args go to zig build, e.g. -Dshot=meadow.
+# offscreen, no window; lavapipe works) and keeps them small (below). Extra
+# args go to zig build, e.g. -Dshot=meadow or -Doptimize=ReleaseFast.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 source "$root/tools/zig-env.sh"
@@ -11,6 +11,22 @@ kly_zig_cache "$kly_cache_home/klytotech-zig" # shared by every checkout; wiped 
 # Never a window: an inherited DISPLAY or WAYLAND_DISPLAY plays no part.
 env -u DISPLAY -u WAYLAND_DISPLAY "$ZIG" build screenshots \
     --cache-dir "$kly_cache_home/klytotech-zig" "$@"
+# Images over 400 KB (the README's budget) are reduced to 256 colours,
+# dithered, when Python's Pillow is installed (with libimagequant, as
+# pngquant does; else median cut); then optipng recompresses them all when
+# it is installed.
+if command -v python3 >/dev/null 2>&1 && python3 -I -c 'import PIL' >/dev/null 2>&1; then
+    python3 -I - docs/images/*.png <<'PY'
+import os, sys
+from PIL import Image, features
+method = Image.Quantize.LIBIMAGEQUANT if features.check_feature("libimagequant") else Image.Quantize.MEDIANCUT
+for path in sys.argv[1:]:
+    if os.path.getsize(path) <= 400 * 1024:
+        continue
+    im = Image.open(path).convert("RGB")
+    im.quantize(colors=256, method=method, dither=Image.Dither.FLOYDSTEINBERG).save(path, optimize=True)
+PY
+fi
 if command -v optipng >/dev/null 2>&1; then
     optipng -quiet -o5 -strip all docs/images/*.png
 fi

@@ -1,6 +1,6 @@
 # Klytotech
 
-![The Meadow of the example project: a portal showing the Entrance Hall, a room in another world, among terrain, foliage and hills](docs/images/meadow.png)
+![The Meadow of the example project: a portal showing the Entrance Hall, a room in another world, among grass, flowers, trees and hills under a painted sky](docs/images/meadow.png)
 
 **An open-world game engine for indie developers.** Klytotech is a 3D engine
 in C17 on Vulkan 1.3, built around **zones in a world** rather than scenes:
@@ -62,6 +62,25 @@ is the authority; this table is a summary.
   drawn with shader-graph materials (their vertex offsets move the terrain,
   its physics and foliage alike), holes, and scattered foliage.
 
+**Look**
+
+- **A stylized, painterly look out of the box**, set per world: a
+  procedural sky (sun, haze, drifting painterly clouds) with a time of
+  day, whose light drives the sun, the ambient and the fog; colour
+  grading (lift, gamma, gain, saturation, warmth, an optional LUT); point
+  and spot lights with shadows; temporal anti-aliasing and auto exposure.
+- **Nature that is procedural by default**: textured grass clumps and
+  flowers swaying in the wind, broadleaf trees, pines, bushes and rocks
+  generated from a seed, and painterly terrain layers (grass strokes,
+  soil, faceted rock projected on steep slopes, sand). Any glTF model can
+  be scattered as foliage too.
+- **Character shading**: painted skin with normal and roughness maps for
+  every skin tone, eyes with a cornea and wet highlights, hair strands
+  with an anisotropic highlight, procedural fabrics.
+- **A procgen module** (`kly/procgen.h`): noise, painterly textures and
+  plant and rock meshes, the same bytes on every platform and any number
+  of workers.
+
 **Procedural content**
 
 - **3D tilemaps** solved with wave function collapse, Townscaper-style
@@ -106,12 +125,17 @@ See [docs/design.md](docs/design.md) for the full design and
 ## Gallery
 
 All images are rendered by the engine itself (headless, on Mesa's lavapipe)
-in the example project, [`examples/jac`](examples/jac), by
+in the example project, [`examples/jac`](examples/jac), with its art packs
+fetched (`zig build example-assets -Dfetch-art`), by
 [`apps/screenshots`](apps/screenshots/main.c); `tools/screenshots.sh`
 regenerates them.
 
 | | |
 | --- | --- |
+| ![The Entrance Hall from its sitting room: armchairs round a low table under a warm pendant lamp, a timber screen and the hall beyond](docs/images/hall.png) | ![The Meadow at golden hour, looking into the low sun over the hills, long shadows on the path](docs/images/sky.png) |
+| The Entrance Hall: rooms from the Room tool, warm lamps, CC0 furniture | Golden hour: sky, sun and ambient from the time of day |
+| ![Grass, flowers, bushes and broadleaf trees on a rise of the Meadow](docs/images/nature.png) | ![The Meadow's pond: reeds and stones round a basin in the terrain](docs/images/pond.png) |
+| Procedural grass, flowers, bushes and trees, swaying in the wind | The pond: a basin in the terrain, reeds on its muddy bank, a shader-graph water surface |
 | ![A lineup of seven characters from the character creator in the Meadow](docs/images/characters.png) | ![The editor in the Entrance Hall: viewport, outliner, inspector, Zone Map and the tilemap Build panel](docs/images/editor.png) |
 | Characters from the creator: presentation, age, build, skin tone, hair, limb differences | The editor: outliner, inspector, Zone Map and the tilemap Build panel |
 | ![The shader graph editor with the portal glow graph and its node previews](docs/images/shader-graph.png) | ![The timeline editor with the intro cutscene, the viewport looking through its camera](docs/images/timeline.png) |
@@ -172,7 +196,7 @@ present.
 | `include/kly/` | Public C API, one header per module |
 | `engine/<module>/` | Module implementation (`module.zig` lists its sources and tests) |
 | `apps/` | `klyto-player`, `klyto-editor`, example and screenshot generators |
-| `examples/jac/` | Example project following the design's user story (its art: [CREDITS.md](CREDITS.md)) |
+| `examples/jac/` | Example project following the design's user story; its CC0 art packs are fetched with `zig build example-assets -Dfetch-art` and credited in [CREDITS.md](CREDITS.md) |
 | `shaders/` | Engine shaders (Slang) |
 | `tests/` | Test suites (`test_<suite>.c`) and the test harness |
 | `third_party/` | Build helpers for fetched dependencies |

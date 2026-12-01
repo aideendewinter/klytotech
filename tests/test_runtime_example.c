@@ -1253,7 +1253,7 @@ KLY_TEST(example_rooms_are_closed_up_to_their_walls) {
                     float up, down;
                     vertical_hits(&c, x, z, px, 1.0f, pz, &up, &down);
                     points++;
-                    if (up > 8.0f) {
+                    if (up > 4.5f) { /* one storey: the ceiling at 4 m */
                         if (open_up < 5) fprintf(stderr, "    open above %.2f %.2f\n", (double)px, (double)pz);
                         open_up++;
                     }
@@ -1401,7 +1401,7 @@ KLY_TEST(example_draws_its_art_packs_and_plays_the_same) {
         kly_setting_set_bool(kly_runtime_settings(rt), "render.post.auto_exposure", false);
         KLY_REQUIRE(kly_runtime_new_game(rt));
         KLY_EXPECT(kly_runtime_settle(rt, 3));
-        hall_camera(rt, kly_v3(18.0f, 1.8f, 19.0f), kly_v3(23.4f, 0.6f, 24.5f));
+        hall_camera(rt, kly_v3(16.2f, 1.7f, 21.3f), kly_v3(20.5f, 0.6f, 25.0f));
         kly_runtime_run_ticks(rt, 10);
         px[art] = kly_alloc(W * H * 4);
         render_textured(rt, W, H, px[art]);

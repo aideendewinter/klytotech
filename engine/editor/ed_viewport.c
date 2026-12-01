@@ -539,6 +539,9 @@ static void camera_input(KlyEditor *ed, float dt) {
 
 /* ---- panel ---- */
 
+/* A colour channel 0..255 from v (clamped; not a number is 0). */
+static uint32_t light_channel(float v) { return v > 0.0f ? (v < 1.0f ? (uint32_t)(v * 255.0f) : 255u) : 0u; }
+
 static void overlays(KlyEditor *ed, ImDrawList *dl) {
     KlyWorld *w = ed->zones.world;
     if (!w) return;
@@ -587,8 +590,7 @@ static void overlays(KlyEditor *ed, ImDrawList *dl) {
         KlyVec3 c = kly_v3(p->model.m[12], p->model.m[13], p->model.m[14]);
         KlyVec3 lc = kly_v3_len2(l->color) > 0 ? l->color : kly_v3(1, 1, 1);
         float mx = fmaxf(fmaxf(lc.x, lc.y), fmaxf(lc.z, 1e-3f));
-        ImU32 col = ed_rgba((uint32_t)(lc.x / mx * 255.0f) << 24 | (uint32_t)(lc.y / mx * 255.0f) << 16 |
-                            (uint32_t)(lc.z / mx * 255.0f) << 8 | 0xe6u);
+        ImU32 col = ed_rgba(light_channel(lc.x / mx) << 24 | light_channel(lc.y / mx) << 16 | light_channel(lc.z / mx) << 8 | 0xe6u);
         static const KlyVec3 axes[3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
         for (int a = 0; a < 3; a++)
             line3(ed, dl, kly_v3_sub(c, kly_v3_scale(axes[a], 0.3f)), kly_v3_add(c, kly_v3_scale(axes[a], 0.3f)), col, 2.0f, 0);

@@ -1149,6 +1149,29 @@ KLY_TEST(terrain_foliage_scatter_is_deterministic_and_follows_the_rules) {
     fix_free(&f);
 }
 
+/* Ground below the lowest zone of its column (a hollow under a zone at
+ * y = 0: cell y = -1 has no zone) is still scattered, into that zone. */
+KLY_TEST(terrain_foliage_scatters_into_hollows_below_the_zone) {
+    Fix f;
+    fix_init(&f, 65);
+    add_foliage_rules(&f);
+    KlyTerrain *t = terrain_new(&f, NULL);
+    kly_terrain_tile_create(t, kly_terrain_column(0, 0), 2.0);
+    for (int i = 0; i < 4; ++i)
+        kly_terrain_apply(t, &(KlyTerrainBrush){ .tool = KLY_TERRAIN_FLATTEN, .falloff = KLY_FALLOFF_SMOOTH, .radius = 14,
+                                                 .strength = 1, .hardness = 0.6f, .target_height = -3.0f },
+                          32, 32, NULL);
+    float h = 0;
+    KLY_REQUIRE(kly_terrain_height_at(t, 32, 32, &h) && h < -2.5f);
+    kly_terrain_scatter_zone(t, f.zones[1][1]);
+    uint32_t n, below = 0;
+    const KlyFoliageInstance *inst = kly_terrain_foliage(t, f.zones[1][1], &n);
+    for (uint32_t i = 0; i < n; ++i) below += inst[i].pos.y < -1.0f;
+    KLY_EXPECT(below > 20);
+    kly_terrain_destroy(t);
+    fix_free(&f);
+}
+
 static KlyTerrain *g_section_terrain;
 static KlyTerrain *section_lookup(void *user, KlyWorld *w) {
     KLY_UNUSED(user), KLY_UNUSED(w);

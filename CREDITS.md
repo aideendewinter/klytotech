@@ -22,13 +22,14 @@ zig build example-assets -Dfetch-art
 
 installs the models it uses into `examples/jac/assets/thirdparty/` (ignored
 by git). The example runs without them: its architecture, lamps, paintings,
-plinths and benches are generated (`examples/jac/gen_jac.c`), and the packs'
-props are drawn only, never collided with. The example ships its own
+plinths, benches, screens and bookcases, its terrain and its plants are
+generated (`examples/jac/gen_jac.c`), and the packs' props are drawn only,
+never collided with. The example ships its own
 [credits](examples/jac/CREDITS.md), so games started from it keep them.
 
 | Pack | Author | License | What we use |
 | --- | --- | --- | --- |
-| [KayKit Furniture Bits 1.0](https://kaylousberg.itch.io/furniture-bits) ([source](https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0), commit `96d5930`) | [Kay Lousberg](https://www.kaylousberg.com) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | Couch, armchairs, tables, chairs, lamps, rugs, cabinets, shelves, books, cacti and a standing picture frame in the Entrance Hall and the Gallery |
+| [KayKit Furniture Bits 1.0](https://kaylousberg.itch.io/furniture-bits) ([source](https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0), commit `96d5930`) | [Kay Lousberg](https://www.kaylousberg.com) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | Couch, armchairs, tables, chairs, lamps, rugs, cabinets, shelves, books, cacti and a standing picture frame in the Entrance Hall, the Gallery and the Library |
 | [KayKit Medieval Hexagon Pack 1.0](https://kaylousberg.itch.io/kaykit-medieval-hexagon) ([source](https://github.com/KayKit-Game-Assets/KayKit-Medieval-Hexagon-Pack-1.0), commit `84fa4e9`) | [Kay Lousberg](https://www.kaylousberg.com) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | Barrel, crates, sack, bucket, wheelbarrow, lumber, rocks, stumps and trees around the Meadow; its pines and stones also scattered over the Outdoors as model foliage |
 
 ## Fonts
