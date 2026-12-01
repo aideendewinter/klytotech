@@ -87,6 +87,10 @@ enum {
     AU_COUNT
 };
 
+#define LID_BINS 16
+#define LID_LO 25
+#define LID_LO_MIN (-0.66f)
+#define LID_LO_MAX 0.30f
 typedef struct ExprCtx {
     const CharBase *b;
     const CharBody *bd;
@@ -95,11 +99,18 @@ typedef struct ExprCtx {
     float *jaw;       /* jaw skin weight */
     float *mask;      /* AU_COUNT per vertex, left side */
     float *mask_sym;  /* AU_COUNT per vertex, folded (both sides) */
-    /* the left lower lid's rim by x across the eye (LID_BINS bins over
-     * [-1.2r, 1.2r]): the elevation angle (about the eye's x axis, from +Z
-     * towards +Y) of its highest vertex and that vertex's lid weight, so a
-     * closing upper lid stops at it */
-    float rim_lo[16], rim_lo_w[16];
+    /* the left lower lid's top by x across the eye (LID_BINS bins over
+     * [-1.2r, 1.2r]) after the lower lid's own turn by an angle (LID_LO
+     * steps over [LID_LO_MIN, LID_LO_MAX]): the highest elevation angle
+     * (about the eye's x axis, from +Z towards +Y) any of its vertices
+     * there turns to, so a closing upper lid stops at it (the lid has a
+     * thickness: its outer vertices turn by other weights than its rim's,
+     * and any of them may come out highest) */
+    float rim_lo[LID_LO][LID_BINS];
+    /* the upper lid's lowest elevation by x at rest: a rising lower lid
+     * stops short of it (a squint's lower lid where the almond's corners
+     * leave the lids close) */
+    float rim_up[LID_BINS];
     /* geodesic masks: while probing, the bump a unit asks for is recorded
      * (its centre and radii); while evaluating, a vertex's bump reads its
      * surface distance (geo, per vertex; NULL: straight-line) */
@@ -111,7 +122,6 @@ typedef struct ExprCtx {
     uint32_t *lip_v[2], lip_nv[2];
     uint32_t *lip_e[2], lip_ne[2];
 } ExprCtx;
-#define LID_BINS 16
 
 /* Smooth bump of compact support: 1 at the centre, 0 at and beyond the
  * ellipsoid with radii r (C1, so shapes have no visible edge). */
@@ -255,12 +265,30 @@ static float lid_bin_at(const float *t, float dx, float r) {
     return cm_lerp(t[i], t[i + 1], f - (float)i);
 }
 
+/* A lower lid vertex's turn (radians, negative = up) at elevation th
+ * and x offset dx: a rise stops a little under the upper lid's rest. */
+static float lid_lo_turn(const ExprCtx *x, float dx, float r, float th, float ang) {
+    if (ang >= 0) return ang;
+    float cap = lid_bin_at(x->rim_up, dx, r) - 0.06f;
+    return fmaxf(ang, fminf(0.0f, th - cap));
+}
+
+/* The lower lid's top at dx after its turn by lo_ang (linear between the
+ * table's steps: the top is convex in the angle, so that errs high). */
+static float lid_lo_top(const ExprCtx *x, float dx, float r, float lo_ang) {
+    float f = (lo_ang - LID_LO_MIN) / (LID_LO_MAX - LID_LO_MIN) * (float)(LID_LO - 1);
+    f = cm_clamp(f, 0.0f, (float)(LID_LO - 1));
+    int i = (int)f;
+    if (i >= LID_LO - 1) return lid_bin_at(x->rim_lo[LID_LO - 1], dx, r);
+    return cm_lerp(lid_bin_at(x->rim_lo[i], dx, r), lid_bin_at(x->rim_lo[i + 1], dx, r), f - (float)i);
+}
+
 /* Lid opening for the left eye: upper and lower lid angles (radians,
  * positive = downwards) and a yaw (positive = outwards). Rotations are
  * about the eyeball centre, so lids slide over the eye; a closing upper
  * lid turns at most until its rim meets the lower rim (after the lower
  * lid's own turn), less a small gap. */
-static KlyVec3 lid(const ExprCtx *x, uint32_t v, float up_ang, float lo_ang, float yaw) {
+static KlyVec3 lid_ex(const ExprCtx *x, uint32_t v, float up_ang, float lo_ang, float yaw, float close) {
     KlyVec3 p = x->b->v0[v], e = x->bd->joint[J_EYE_L];
     float r = x->bd->eye_radius, w, u, l;
     if (!lid_weights(x, p, &w, &u, &l)) return kly_v3(0, 0, 0);
@@ -271,16 +299,18 @@ static KlyVec3 lid(const ExprCtx *x, uint32_t v, float up_ang, float lo_ang, flo
         float a = up_ang * cm_smoothstep(1.9f * r, 1.2f * r, kly_v3_dist(p, e)) * u;
         if (a > 0) {
             float dx = p.x - e.x;
-            float lo_final = lid_bin_at(x->rim_lo, dx, r) - lo_ang * lid_bin_at(x->rim_lo_w, dx, r);
+            float lo_final = lid_lo_top(x, dx, r, lo_ang);
             float room = cm_atan2(p.y - e.y, p.z - e.z) - lo_final - 0.03f;
-            a = fminf(a, fmaxf(room, 0.0f));
+            a = fminf(a, fmaxf(room, 0.0f)) * close;
         }
         q = rot_about(q, e, kly_v3(1, 0, 0), a);
     }
-    if (l > 0 && lo_ang != 0) q = rot_about(q, e, kly_v3(1, 0, 0), lo_ang * w * l);
+    if (l > 0 && lo_ang != 0)
+        q = rot_about(q, e, kly_v3(1, 0, 0), lid_lo_turn(x, p.x - e.x, r, cm_atan2(p.y - e.y, p.z - e.z), lo_ang * w * l));
     if (yaw != 0) q = rot_about(q, e, kly_v3(0, 1, 0), yaw * w * (u + l) * 0.5f);
     return kly_v3_sub(q, p);
 }
+static KlyVec3 lid(const ExprCtx *x, uint32_t v, float up_ang, float lo_ang, float yaw) { return lid_ex(x, v, up_ang, lo_ang, yaw, 1.0f); }
 
 /* Fills the lower rim table from the template's lid vertices: per bin, the
  * highest lower-lid vertex and its lid weight, widened to its neighbours
@@ -289,7 +319,34 @@ static void lid_rims(ExprCtx *x) {
     const CharBase *b = x->b;
     KlyVec3 e = x->bd->joint[J_EYE_L];
     float r = x->bd->eye_radius;
-    for (int i = 0; i < LID_BINS; ++i) x->rim_lo[i] = -1e9f, x->rim_lo_w[i] = 0;
+    for (int i = 0; i < LID_BINS; ++i) x->rim_up[i] = 1e9f;
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        uint16_t fl = x->vflags[v];
+        if (!(fl & FL_LID_UPPER) || (fl & FL_LID_LOWER)) continue;
+        KlyVec3 d = kly_v3_sub(b->v0[v], e);
+        if (b->v0[v].x <= 0 || kly_v3_len(d) > 1.6f * r || d.z < 0) continue;
+        int bin = (int)((d.x / (1.2f * r) * 0.5f + 0.5f) * (float)(LID_BINS - 1) + 0.5f);
+        if (bin < 0 || bin >= LID_BINS) continue;
+        x->rim_up[bin] = fminf(x->rim_up[bin], cm_atan2(d.y, d.z));
+    }
+    {
+        float *t = x->rim_up;
+        for (int pass = 0; pass < LID_BINS; ++pass)
+            for (int i = 0; i < LID_BINS; ++i) {
+                int n = i < LID_BINS / 2 ? i + 1 : i - 1;
+                if (t[i] > 1e8f && t[n] < 1e8f) t[i] = t[n];
+            }
+        for (int i = 0; i < LID_BINS; ++i)
+            if (t[i] > 1e8f) t[i] = 0.6f;
+        float tl[LID_BINS];
+        for (int i = 0; i < LID_BINS; ++i) {
+            int a = i ? i - 1 : i, c = i + 1 < LID_BINS ? i + 1 : i;
+            tl[i] = fminf(t[a], fminf(t[i], t[c]));
+        }
+        memcpy(t, tl, sizeof tl);
+    }
+    for (int k = 0; k < LID_LO; ++k)
+        for (int i = 0; i < LID_BINS; ++i) x->rim_lo[k][i] = -1e9f;
     for (uint32_t v = 0; v < b->nv; ++v) {
         uint16_t fl = x->vflags[v];
         if (!(fl & FL_LID_LOWER) || (fl & FL_LID_UPPER)) continue;
@@ -298,22 +355,30 @@ static void lid_rims(ExprCtx *x) {
         int bin = (int)((d.x / (1.2f * r) * 0.5f + 0.5f) * (float)(LID_BINS - 1) + 0.5f);
         if (bin < 0 || bin >= LID_BINS) continue;
         float th = cm_atan2(d.y, d.z), w, uu, ll;
-        if (lid_weights(x, b->v0[v], &w, &uu, &ll) && th > x->rim_lo[bin]) x->rim_lo[bin] = th, x->rim_lo_w[bin] = w * ll;
-    }
-    /* empty bins take their neighbours' values (towards the centre) */
-    for (int pass = 0; pass < LID_BINS; ++pass)
-        for (int i = 0; i < LID_BINS; ++i) {
-            int n = i < LID_BINS / 2 ? i + 1 : i - 1;
-            if (x->rim_lo[i] < -1e8f && x->rim_lo[n] > -1e8f) x->rim_lo[i] = x->rim_lo[n], x->rim_lo_w[i] = x->rim_lo_w[n];
+        if (!lid_weights(x, b->v0[v], &w, &uu, &ll)) continue;
+        for (int k = 0; k < LID_LO; ++k) {
+            float lo = LID_LO_MIN + (LID_LO_MAX - LID_LO_MIN) * (float)k / (float)(LID_LO - 1);
+            x->rim_lo[k][bin] = fmaxf(x->rim_lo[k][bin], th - lid_lo_turn(x, d.x, r, th, lo * w * ll));
         }
-    for (int i = 0; i < LID_BINS; ++i)
-        if (x->rim_lo[i] < -1e8f) x->rim_lo[i] = -0.6f;
-    float tl[LID_BINS];
-    for (int i = 0; i < LID_BINS; ++i) {
-        int a = i ? i - 1 : i, c = i + 1 < LID_BINS ? i + 1 : i;
-        tl[i] = fmaxf(x->rim_lo[a], fmaxf(x->rim_lo[i], x->rim_lo[c]));
     }
-    memcpy(x->rim_lo, tl, sizeof tl);
+    for (int k = 0; k < LID_LO; ++k) {
+        float *t = x->rim_lo[k];
+        /* empty bins take their neighbours' values (towards the centre) */
+        for (int pass = 0; pass < LID_BINS; ++pass)
+            for (int i = 0; i < LID_BINS; ++i) {
+                int n = i < LID_BINS / 2 ? i + 1 : i - 1;
+                if (t[i] < -1e8f && t[n] > -1e8f) t[i] = t[n];
+            }
+        for (int i = 0; i < LID_BINS; ++i)
+            if (t[i] < -1e8f) t[i] = -0.6f;
+        /* widened to the neighbours (a closing upper lid must clear all of it) */
+        float tl[LID_BINS];
+        for (int i = 0; i < LID_BINS; ++i) {
+            int a = i ? i - 1 : i, c = i + 1 < LID_BINS ? i + 1 : i;
+            tl[i] = fmaxf(t[a], fmaxf(t[i], t[c]));
+        }
+        memcpy(t, tl, sizeof tl);
+    }
 }
 
 /* ---- geodesic masks ----
@@ -743,7 +808,10 @@ static KlyVec3 expr_left_at(const ExprCtx *x, int e, int e2, float f, uint32_t v
     const CharBody *bd = x->bd;
     if (e2 < 0) {
         switch (e) {
-        case E_BLINK: return lid(x, v, 1.75f * f, -0.16f * f, 0);
+        /* each vertex of the upper lid the same share of its way down to the
+         * lower lid (a turn by a share of the full angle would close the
+         * almond's opening well before the end) */
+        case E_BLINK: return lid_ex(x, v, 1.75f, -0.16f * f, 0, f);
         case E_JAW_OPEN: {
             float jw = x->jaw[v];
             if (jw <= 0) return kly_v3(0, 0, 0);
@@ -851,6 +919,19 @@ static void lid_guard(const ExprCtx *x, KlyVec3 *d) {
             if (up) up_min[bin] = fminf(up_min[bin], p.y);
             else lo_max[bin] = fmaxf(lo_max[bin], p.y);
         }
+        /* each column against its neighbours too (the lids slope across
+         * the almond's ends: a vertex and the other lid's nearest one may
+         * fall in neighbouring columns) */
+        {
+            float um[NB], lm[NB];
+            for (int i = 0; i < NB; ++i) {
+                um[i] = up_min[i], lm[i] = lo_max[i];
+                if (i > 0) um[i] = fminf(um[i], up_min[i - 1]), lm[i] = fmaxf(lm[i], lo_max[i - 1]);
+                if (i + 1 < NB) um[i] = fminf(um[i], up_min[i + 1]), lm[i] = fmaxf(lm[i], lo_max[i + 1]);
+            }
+            memcpy(up_min, um, sizeof um);
+            memcpy(lo_max, lm, sizeof lm);
+        }
         bool any = false;
         const float gap = 0.0001f;
         for (uint32_t v = 0; v < b->nv; ++v) {
@@ -884,9 +965,10 @@ static void lid_guard(const ExprCtx *x, KlyVec3 *d) {
 static bool lid_shape(int e) { return e >= E_BLINK && e <= E_WIDE + 7; }
 
 /* Whether the left eye's lids cross (by more than 0.1 mm) or a lid vertex
- * comes nearer the eyeball's centre than its radius (or than at rest,
+ * comes nearer the eyeball's centre than 1.012 radii (or than at rest,
  * where that was nearer): what lid_guard's margin of 1.045 radii keeps
- * clear of. */
+ * clear of, with room for the chords between the eighths that sag
+ * further. */
 static bool lid_trouble(const ExprCtx *x, const KlyVec3 *d) {
     const CharBase *b = x->b;
     KlyVec3 e = x->bd->joint[J_EYE_L];
@@ -901,7 +983,7 @@ static bool lid_trouble(const ExprCtx *x, const KlyVec3 *d) {
         KlyVec3 p0 = b->v0[v], p = kly_v3_add(p0, d[v]), q = kly_v3_sub(p, e);
         float r0 = kly_v3_len(kly_v3_sub(p0, e));
         if (r0 > 1.6f * r || q.z < 0) continue;
-        if (kly_v3_len(q) < fminf(r0, r) - 1e-4f * r) return true;
+        if (kly_v3_len(q) < fminf(r0, 1.012f * r)) return true;
         if (fabsf(q.x) > 0.8f * r) continue;
         int bin = (int)floorf((q.x / r + 0.8f) / 1.6f * NB);
         if (bin < 0 || bin >= NB) continue;

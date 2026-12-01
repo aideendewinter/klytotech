@@ -928,6 +928,11 @@ void base_build_template(CharBase *b, const KlyCharBaseDesc *desc) {
     uint32_t *mk = vertex_masks(b);
     KlyVec3 *n = kly_alloc(sizeof(KlyVec3) * b->nv);
     char_vertex_normals(b->nv, b->v0, b->nf, b->quads, n);
+    /* the lids' margins: fixed vertices on a lid face */
+    uint8_t *rim = kly_calloc(b->nv, 1);
+    for (uint32_t f = 0; f < b->nf; ++f)
+        if (b->ftag[f].flags & (FL_LID_UPPER | FL_LID_LOWER))
+            for (int k = 0; k < 4; ++k) rim[b->quads[4 * f + k]] = 1;
     for (uint32_t v = 0; v < b->nv; ++v) {
         KlyVec3 p = b->v0[v];
         if (b->vfixed[v]) {
@@ -935,8 +940,15 @@ void base_build_template(CharBase *b, const KlyCharBaseDesc *desc) {
             if (r == 1 || r == 2) {
                 KlyVec3 e = b->body0.joint[r == 1 ? J_EYE_L : J_EYE_R];
                 KlyVec3 d = kly_v3_sub(p, e);
-                float len = kly_v3_len(d);
-                if (len > 1e-6f) b->v0[v] = kly_v3_add(e, kly_v3_scale(d, b->body0.eye_radius * 1.07f / len));
+                float len = kly_v3_len(d), er = b->body0.eye_radius;
+                if (rim[v]) {
+                    /* on the lid curve, by its angle about the eye */
+                    float sx = r == 1 ? 1.0f : -1.0f;
+                    KlyVec3 rd = char_eye_rim_dir(cm_atan2(d.y, sx * d.x));
+                    b->v0[v] = kly_v3_add(e, kly_v3_scale(kly_v3(sx * rd.x, rd.y, rd.z), er * CHAR_LID_RIM));
+                } else if (len > 1e-6f) {
+                    b->v0[v] = kly_v3_add(e, kly_v3_scale(d, er * CHAR_LID_RIM / len));
+                }
             }
             continue;
         }
@@ -945,6 +957,7 @@ void base_build_template(CharBase *b, const KlyCharBaseDesc *desc) {
         KlyVec3 q;
         if (project(&b->body0, &c, p, n[v], &q)) b->v0[v] = q;
     }
+    kly_free(rim);
     symmetrize_positions(b, b->v0);
     relax(b, mk, 4);
     smooth_toes(b, &b->body0, b->v0);

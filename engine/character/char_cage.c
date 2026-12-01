@@ -290,6 +290,25 @@ static void build_leg(Cage *cg, int side, const uint32_t *base) {
 
 /* ---- face insets ---- */
 
+KlyVec3 char_eye_rim_dir(float phi) {
+    const float D = KLY_DEG2RAD;
+    float c = cm_cos(phi), s = cm_sin(phi);
+    /* the corners: the outer one a little higher than the inner (a gentle
+     * upward tilt), the inner reaching a little further round towards the
+     * nose */
+    float az_c = c >= 0 ? 61.0f * D : 64.0f * D;
+    float el_c = (c >= 0 ? 3.0f : -1.5f) * D * c * c;
+    float w = 1.0f - c * c; /* 0 at the corners, 1 across the middle */
+    float el;
+    if (s >= 0) /* the upper lid: an arc peaking a little to the inside, over the iris's top */
+        el = el_c + 30.0f * D * cm_pow(w, 0.62f) * (1.0f - 0.12f * c);
+    else /* the lower lid: flatter, lowest a little to the outside, at the iris's bottom */
+        el = el_c - 40.0f * D * cm_pow(w, 0.80f) * (1.0f + 0.08f * c);
+    float az = c * az_c;
+    float ce = cm_cos(el);
+    return kly_v3(ce * cm_sin(az), cm_sin(el), ce * cm_cos(az));
+}
+
 static void build_eye(Cage *cg, int side, const uint32_t *outer) {
     const CharBody *b = cg->b;
     KlyVec3 e = b->joint[side ? J_EYE_R : J_EYE_L];
@@ -300,13 +319,13 @@ static void build_eye(Cage *cg, int side, const uint32_t *outer) {
     for (int i = 0; i < 8; ++i) {
         float ph = phi_deg[i] * KLY_DEG2RAD;
         float c = cm_cos(ph), s = cm_sin(ph);
-        float a0 = 60.0f * KLY_DEG2RAD * sqrtf(c * c + 0.40f * s * s);
         float a1 = 95.0f * KLY_DEG2RAD, a2 = 135.0f * KLY_DEG2RAD;
         KlyVec3 dp = kly_v3_add(kly_v3_scale(xo, c), kly_v3_scale(yu, s));
-        KlyVec3 d0 = kly_v3_add(kly_v3_scale(dp, cm_sin(a0)), kly_v3_scale(zf, cm_cos(a0)));
+        KlyVec3 rd = char_eye_rim_dir(ph);
+        KlyVec3 d0 = kly_v3_add(kly_v3_add(kly_v3_scale(xo, rd.x), kly_v3_scale(yu, rd.y)), kly_v3_scale(zf, rd.z));
         KlyVec3 d1 = kly_v3_add(kly_v3_scale(dp, cm_sin(a1)), kly_v3_scale(zf, cm_cos(a1)));
         KlyVec3 d2 = kly_v3_add(kly_v3_scale(dp, cm_sin(a2)), kly_v3_scale(zf, cm_cos(a2)));
-        rim[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(d0, r * 1.07f)), true);
+        rim[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(d0, r * CHAR_LID_RIM)), true);
         s1[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(d1, r * 1.10f)), true);
         s2[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(d2, r * 1.04f)), true);
     }
@@ -488,7 +507,7 @@ void cage_build(const CharBody *b, CageOut *out) {
     KlyVec3 hc = b->land[L_HEAD_CENTER];
     float yc = b->land[L_CHIN].y, ym = b->land[L_MOUTH].y, yn = b->land[L_NOSE_TIP].y - 0.010f, ye = b->joint[J_EYE_L].y;
     float ytop = b->land[L_HEAD_TOP].y;
-    float hy[HR] = { yc + 0.008f, ym - 0.013f, ym, ym + 0.011f, yn, ye - 0.013f, ye, ye + 0.013f, ye + 0.032f,
+    float hy[HR] = { yc + 0.008f, ym - 0.013f, ym, ym + 0.011f, yn, ye - 0.017f, ye, ye + 0.017f, ye + 0.034f,
                      ytop - 0.042f };
     uint32_t H[HR][MAXR];
     for (int k = 0; k < HR; ++k) {

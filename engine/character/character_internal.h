@@ -218,6 +218,17 @@ typedef struct CageOut {
 
 void cage_build(const CharBody *b, CageOut *out);
 void cage_free(CageOut *c);
+/* The lid margin of an eye: the unit direction from the eye's centre to
+ * its rim at polar angle phi about the eye seen from the front (0 towards
+ * the outer corner, pi/2 up), in the left eye's frame (x outwards; mirror
+ * x for the right eye). An almond: pointed corners, the upper lid over
+ * the top of the iris, the lower lid at its bottom. The rim lies on a
+ * sphere of CHAR_LID_RIM eye radii, the lids' outer surface (the field's
+ * lid sphere) on one of CHAR_LID_OUTER, so the margin has a thickness. */
+#define CHAR_LID_RIM 1.05f
+#define CHAR_LID_OUTER 1.15f
+#define CHAR_EYEBALL_SCALE 1.025f /* the eyeball part's radius over the eye's */
+KlyVec3 char_eye_rim_dir(float phi);
 
 /* ---- the base ----------------------------------------------------------------- */
 
