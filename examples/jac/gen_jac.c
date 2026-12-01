@@ -3023,7 +3023,7 @@ static const Planting meadow_plants[] = {
     { PLANT_BUSH, 48.6f, 17.2f, 4.8f, 0.8f, 0 },     { PLANT_BUSH, 52.5f, 21.5f, 0.6f, 0.9f, 0 },
     { PLANT_BUSH, 44.5f, 16.5f, 3.1f, 0.7f, 0 },
     /* west, beside the evening sun */
-    { PLANT_OAK, 24.0f, 23.7f, 2.7f, 1.1f, 0 },      { PLANT_PINE, 17.5f, 24.5f, 1.5f, 0.85f, 0 },
+    { PLANT_OAK, 17.5f, 23.5f, 2.7f, 1.1f, 0 },      { PLANT_PINE, 16.0f, 27.5f, 1.5f, 0.85f, 0 },
     { PLANT_BUSH, 25.5f, 36.0f, 3.9f, 0.9f, 0 },
     /* stones on the pond's shore */
     { PLANT_BOULDER, 36.9f, 52.8f, 0.3f, 0.45f, 0.1f }, { PLANT_BOULDER, 37.3f, 51.4f, 1.9f, 0.3f, 0.06f },
