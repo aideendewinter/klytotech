@@ -892,6 +892,14 @@ KLY_TEST(runtime_char_first_person_body_on_the_gpu) {
     KlyCharacter c2;
     kly_char_init(&c2);
     kly_char_copy(&c2, &c);
+    /* against the same body bald (a coily style's locks spring on guides
+     * that may hang behind the neck too) */
+    c2.hair.style = KLY_CHAR_HAIR_BALD;
+    set_character(rt, p, &c2);
+    kly_runtime_run_ticks(rt, 3);
+    kly_runtime_wait_resident(rt);
+    KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+    st[3] = kly_runtime_render_stats(rt);
     c2.hair.style = KLY_CHAR_HAIR_LONG;
     c2.hair.length = 1.0f;
     set_character(rt, p, &c2);
