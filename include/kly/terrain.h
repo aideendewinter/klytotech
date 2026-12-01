@@ -551,7 +551,10 @@ typedef KlyVec(KlyFoliageInstance) KlyFoliageVec;
  * (kly_terrain_surface_height_at). Deterministic. */
 void kly_terrain_scatter_column(const KlyTerrain *t, KlyTerrainColumn c, KlyFoliageVec *out);
 /* Rescatters the zone's foliage from its columns: instances whose cell
- * belongs to the zone are kept (zone-local). Returns the count. */
+ * belongs to the zone are kept (zone-local); where no zone owns the cell
+ * (ground below a column's lowest zone, a pond under the floor of a zone
+ * at y = 0), the column's nearest zone takes them, as its HLOD does
+ * (kly_terrain_column_hlod_zone). Returns the count. */
 uint32_t kly_terrain_scatter_zone(KlyTerrain *t, KlyZoneKey zone);
 /* Instances stored for a zone (resident zones and zones read from files). */
 const KlyFoliageInstance *kly_terrain_foliage(const KlyTerrain *t, KlyZoneKey zone, uint32_t *count);
