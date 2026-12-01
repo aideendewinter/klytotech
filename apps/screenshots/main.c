@@ -377,8 +377,26 @@ static void shot_characters(Ctx *c) {
         character(rt, i, kly_v3(x, 0.0f, 30.0f), KLY_PI + 0.08f * ((float)i - 3.0f), i == 3 ? kly_char_pose_clip_id(KLY_CHAR_POSE_WAVE) : STAND_CLIP_ID,
                   0.13f * (float)i);
     }
-    look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(32.0f, 1.6f, 35.6f), kly_v3(32.0f, 1.0f, 30.0f), 42.0f);
+    KlyEntity cam = look(rt, "Outdoors", kly_iv3(0, 0, 0), "shot_cam", kly_v3(32.0f, 1.6f, 35.6f), kly_v3(32.0f, 1.0f, 30.0f), 42.0f);
     capture(c, rt, "characters", 1280, 720, 40);
+    /* KLY_SHOT_VIEWS="name:ex,ey,ez,ax,ay,az,fov;...": more pictures of the
+     * same lineup from other cameras, for reviewing art changes up close
+     * (zone-local positions: person i stands at x = 32 + (i - 3) * 0.95,
+     * z = 30, facing +z) */
+    const char *views = getenv("KLY_SHOT_VIEWS");
+    while (views && *views) {
+        char name[64];
+        float v[7];
+        int used = 0;
+        if (sscanf(views, " %63[^:]:%f,%f,%f,%f,%f,%f,%f%n", name, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &used) != 8) break;
+        KlyVec3 eye = kly_v3(v[0], v[1], v[2]), at = kly_v3(v[3], v[4], v[5]);
+        KlyEcs *ecs = kly_runtime_ecs(rt);
+        kly_set(ecs, cam, KlyTransform, { eye, kly_quat_look_rotation(kly_v3_norm(kly_v3_sub(at, eye)), kly_v3(0, 1, 0)), { 1, 1, 1 } });
+        kly_set(ecs, cam, KlyCamera, { v[6], 0.02f, 2000.0f });
+        capture(c, rt, name, 960, 960, 2);
+        views += used;
+        while (*views == ';' || *views == ' ') views++;
+    }
     kly_runtime_destroy(rt);
 }
 

@@ -4,8 +4,17 @@
  * G-buffer of template positions and face labels), so every feature is a
  * function of the position on the body, never of UV layout: noise is
  * continuous across seams and features land where they should whatever
- * the body's shape. Colours are mixed in linear light from a few colours
- * derived from the skin tone in CIELAB, then encoded with a lookup table.
+ * the body's shape. Colours are made in CIELAB from the skin tone and
+ * mixed in linear light, then encoded with a lookup table.
+ *
+ * The look is stylized and painterly: soft value dabs, warmer cheeks,
+ * nose, ears, knuckles, elbows and knees, cooler under the eyes, creases
+ * darker and richer rather than greyer (shifts in L*a*b* from the tone
+ * itself, so the deepest and the lightest tones keep their colour). The
+ * normal map carries stylized relief at low strength (pores on the face,
+ * creases at the knuckles, elbows and knees, lip lines, nails, the lid
+ * fold, raised scars) and the ORM map an oilier T-zone, lips and lid
+ * margins (the wetline).
  *
  * Layers: tone, lips, palms and soles, nails, blush, freckles, vitiligo,
  * birthmarks, scars, stretch marks, body hair by region, eyebrows, scalp
@@ -57,58 +66,9 @@ CharTexel *skin_gbuffer(const CharBase *b, uint32_t size) {
 
 /* ---- colour helpers ---- */
 
-/* sRGB encode/decode tables (built per texture: no shared state, so bakes
- * can run on any thread) */
-typedef struct Luts {
-    uint8_t enc[4096];
-    float dec[256];
-} Luts;
-
-static void luts_init(Luts *l) {
-    for (int i = 0; i < 4096; ++i) {
-        KlyVec3 s = char_linear_to_srgb3(kly_v3((float)i / 4095.0f, 0, 0));
-        int v = (int)(s.x * 255.0f + 0.5f);
-        l->enc[i] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
-    }
-    for (int i = 0; i < 256; ++i) l->dec[i] = char_srgb_to_linear3(kly_v3((float)i / 255.0f, 0, 0)).x;
-}
-
-static uint8_t enc(const Luts *l, float lin) {
-    int i = (int)(cm_saturate(lin) * 4095.0f + 0.5f);
-    return l->enc[i];
-}
-
 static KlyVec3 lab_lin(KlyVec3 lab) { return char_srgb_to_linear3(kly_char_lab_to_srgb(lab)); }
 static KlyVec3 mixc(KlyVec3 a, KlyVec3 b, float t) { return kly_v3_lerp(a, b, cm_saturate(t)); }
-
-/* Box-filtered mips in linear light, appended after level 0. */
-static uint32_t build_mips(const Luts *l, KlyCharBytes *px, uint32_t w, uint32_t h) {
-    uint32_t levels = 1, cw = w, ch = h;
-    size_t off = 0;
-    while (cw > 1 || ch > 1) {
-        uint32_t nw = cw > 1 ? cw / 2 : 1, nh = ch > 1 ? ch / 2 : 1;
-        size_t at = px->len;
-        kly_vec_resize(px, (uint32_t)(at + (size_t)nw * nh * 4));
-        const uint8_t *src = px->data + off;
-        uint8_t *dst = px->data + at;
-        for (uint32_t y = 0; y < nh; ++y)
-            for (uint32_t x = 0; x < nw; ++x)
-                for (int c = 0; c < 4; ++c) {
-                    float s = 0;
-                    for (int k = 0; k < 4; ++k) {
-                        uint32_t sx = KLY_MIN(2 * x + (uint32_t)(k & 1), cw - 1), sy = KLY_MIN(2 * y + (uint32_t)(k >> 1), ch - 1);
-                        uint8_t v = src[((size_t)sy * cw + sx) * 4 + (size_t)c];
-                        s += c == 3 ? (float)v / 255.0f : l->dec[v];
-                    }
-                    s *= 0.25f;
-                    dst[((size_t)y * nw + x) * 4 + (size_t)c] = c == 3 ? (uint8_t)(s * 255.0f + 0.5f) : enc(l, s);
-                }
-        off = at;
-        cw = nw, ch = nh;
-        levels++;
-    }
-    return levels;
-}
+static float gauss(float d2, float r) { return cm_exp(-d2 / (r * r)); }
 
 /* ---- skin ---- */
 
@@ -116,16 +76,29 @@ typedef struct SkinCtx {
     const CharBase *b;
     const CharBody *bd;
     const KlyCharacter *c;
+    const CharTexel *g;
+    uint32_t size;
     bool nudity, chest;
     uint32_t seed;
+    float deep;
     KlyVec3 base, lip, palm, nail, blush, freckle, vitiligo, cafe, wine, mole, scar, stretch, hair, areola, inner, socket;
+    /* painterly shifts of the tone (linear colour minus base): flushed,
+     * cool, lighter and deeper dabs, creases, the wetline */
+    KlyVec3 d_warm, d_cool, d_light, d_dark, crease, wet;
     KlyVec3 marks[8];
     float mark_r[8];
     int mark_kind[8], nmarks;
     KlyVec3 scar_a[8], scar_b[8];
     float scar_w[8];
     int nscars;
+    PaintCoarse coarse; /* the dabs and the broad variation */
 } SkinCtx;
+
+static void skin_coarse(const void *ctxp, KlyVec3 p, float *out) {
+    const SkinCtx *s = ctxp;
+    out[0] = paint_dabs(kly_v3_scale(p, 26.0f), s->seed ^ 0xd4bu, 4);
+    out[1] = cm_fbm3(kly_v3_scale(p, 6.0f), s->seed ^ 0xb40u, 2);
+}
 
 static float seg_d(KlyVec3 p, KlyVec3 a, KlyVec3 b) {
     KlyVec3 ab = kly_v3_sub(b, a);
@@ -140,95 +113,335 @@ static float hairline_y(const CharBody *bd, KlyVec3 p) {
     return ca > 0 ? cm_lerp(side, front, ca * ca) : cm_lerp(side, back, sqrtf(-ca));
 }
 
-static KlyVec3 skin_texel(const SkinCtx *s, const CharTexel *t) {
+/* Lines across a bone at a joint: a sum of narrow grooves at the given
+ * offsets along the axis (metres), within `reach` of the axis and on the
+ * side `side` faces (dot > lo). The width never drops under a texel and a
+ * bit, so the grooves don't alias; their depth scales with it. */
+static float creases(KlyVec3 p, KlyVec3 j, KlyVec3 axis, KlyVec3 side, float lo, const float *at, int n, float width, float reach,
+                     float tx) {
+    KlyVec3 d = kly_v3_sub(p, j);
+    float along = kly_v3_dot(d, axis);
+    KlyVec3 radial = kly_v3_sub(d, kly_v3_scale(axis, along));
+    float r = kly_v3_len(radial);
+    if (r > reach) return 0;
+    float facing = r > 1e-6f ? kly_v3_dot(radial, side) / r : 0;
+    float m = cm_smoothstep(lo, lo + 0.35f, facing);
+    if (m <= 0) return 0;
+    float w = fmaxf(width, 1.3f * tx), k = width / w, s = 0;
+    for (int i = 0; i < n; ++i) {
+        float t = (along - at[i]) / w;
+        s += cm_exp(-t * t);
+    }
+    return s * m * k;
+}
+
+/* A soft groove of width w at signed distance d, never narrower than a
+ * texel and a bit (its depth scales down instead). */
+static float line_soft(float d, float w, float tx) {
+    float we = fmaxf(w, 1.3f * tx);
+    return cm_exp(-(d / we) * (d / we)) * (w / we);
+}
+
+static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out) {
+    const SkinCtx *s = ctxp;
+    const CharTexel *t = &s->g[(size_t)y * s->size + x];
+    if (!t->set) return false;
     const CharBody *bd = s->bd;
     const KlyCharacter *c = s->c;
     KlyVec3 p = t->p, col = s->base;
-    if (t->flags & FL_EYE_SOCKET) return s->socket;
-    if (t->flags & FL_MOUTH_IN) return s->inner;
-    bool head = t->part == G_HEAD, torso = t->part == G_TORSO;
+    float tx = paint_texel_size(s->g, s->size, x, y);
+    float h = 0, rough = 0.6f, ao = 1.0f, cr = 0; /* cr: crease amount (colour) */
+    if (t->flags & FL_EYE_SOCKET) {
+        out->col = s->socket, out->rough = 0.35f;
+        return true;
+    }
+    if (t->flags & FL_MOUTH_IN) {
+        out->col = s->inner, out->rough = 0.25f, out->ao = 0.6f;
+        return true;
+    }
+    bool head = t->part == G_HEAD || t->part == G_NOSE, ear = t->part == G_EAR_L || t->part == G_EAR_R;
+    bool torso = t->part == G_TORSO;
     bool arm = t->part == G_ARM_L || t->part == G_ARM_R, leg = t->part == G_LEG_L || t->part == G_LEG_R;
     bool hand = (t->part >= G_HAND_L && t->part <= G_PINKY_L) || (t->part >= G_HAND_R && t->part <= G_PINKY_R);
     bool finger = hand && t->part != G_HAND_L && t->part != G_HAND_R;
+    bool top = t->chart == CH_HAND_L_TOP || t->chart == CH_HAND_R_TOP;
     bool foot = t->part == G_FOOT_L || t->part == G_FOOT_R;
     KlyVec3 m = bd->land[L_MOUTH];
     float ax = fabsf(p.x);
+    KlyVec3 pl = kly_v3(ax, p.y, p.z); /* the left side's place (symmetric features) */
+    int so = p.x >= 0 ? 0 : J_SIDE_OFFSET, lo = p.x >= 0 ? 0 : J_LEG_OFFSET;
+
+    /* ---- painterly variation and warm and cool zones (weights of the
+     * shifts, applied as a ratio after the colour layers) ---- */
+    float wwarm = 0, wcool = 0;
+    float fields[PAINT_COARSE_VALUES];
+    if (!paint_coarse_sample(&s->coarse, x, y, t->chart, fields)) skin_coarse(s, p, fields);
+    float dab = fields[0], broad = fields[1];
+    float wlight = cm_pos(dab) * 0.8f + cm_pos(broad) * 0.45f, wdark = cm_neg(dab) * 0.8f + cm_neg(broad) * 0.45f;
+    wwarm += 0.3f * broad * (0.5f - 0.5f * dab); /* the broad variation leans warm where the dabs are deeper */
+    if (head || ear) {
+        KlyVec3 cheek = kly_v3_add(bd->joint[J_EYE_L], kly_v3(0.012f, -0.032f, 0.0f));
+        wwarm += 0.55f * gauss(kly_v3_len2(kly_v3_sub(pl, cheek)), 0.026f);
+        wwarm += 0.65f * gauss(kly_v3_len2(kly_v3_sub(p, bd->land[L_NOSE_TIP])), 0.016f);
+        wwarm += 0.25f * gauss(kly_v3_len2(kly_v3_sub(p, bd->land[L_CHIN])), 0.02f);
+        if (ear) wwarm += 0.6f;
+        KlyVec3 under = kly_v3_add(bd->joint[J_EYE_L], kly_v3(0.002f, -0.015f, 0.008f));
+        wcool += 0.45f * gauss(kly_v3_len2(kly_v3_sub(pl, under)), 0.011f);
+        KlyVec3 temple = kly_v3_add(bd->joint[J_EYE_L], kly_v3(0.035f, 0.012f, -0.02f));
+        wcool += 0.2f * gauss(kly_v3_len2(kly_v3_sub(pl, temple)), 0.02f);
+    }
+    if (hand) {
+        for (int f = 0; f < 5; ++f) {
+            int j1 = (f == 0 ? J_THUMB1_L : J_INDEX1_L + 3 * (f - 1)) + so;
+            for (int k = 0; k < 3; ++k) wwarm += 0.4f * gauss(kly_v3_len2(kly_v3_sub(p, bd->joint[j1 + k])), 0.009f);
+            wwarm += 0.45f * gauss(kly_v3_len2(kly_v3_sub(p, bd->tail[j1 + 2])), 0.012f);
+        }
+        wwarm += 0.1f;
+    }
+    if (arm) {
+        KlyVec3 el = kly_v3_add(bd->joint[J_FOREARM_L + so], kly_v3(0, 0, -0.03f));
+        wwarm += 0.45f * gauss(kly_v3_len2(kly_v3_sub(p, el)), 0.035f);
+    }
+    if (leg) {
+        KlyVec3 kn = kly_v3_add(bd->joint[J_LEG_L + lo], kly_v3(0, 0, 0.04f));
+        wwarm += 0.45f * gauss(kly_v3_len2(kly_v3_sub(p, kn)), 0.05f);
+    }
+    if (foot) wwarm += 0.3f;
+
+    /* ---- colour layers ---- */
     /* vitiligo first: depigmentation lightens everything over it */
     if (c->skin.vitiligo > 0) {
         float bias = 0;
-        if (head) bias += 0.12f * cm_saturate(1.0f - kly_v3_dist(kly_v3(ax, p.y, p.z), bd->joint[J_EYE_L]) / 0.05f);
+        if (head) bias += 0.12f * cm_saturate(1.0f - kly_v3_dist(pl, bd->joint[J_EYE_L]) / 0.05f);
         if (hand) bias += 0.10f;
-        float v = 0.5f + 0.5f * cm_fbm3(kly_v3_scale(kly_v3(p.x, p.y, p.z), 5.5f), s->seed ^ 0x71u, 4) + bias;
+        float v = 0.5f + 0.5f * cm_fbm3(kly_v3_scale(p, 5.5f), s->seed ^ 0x71u, 4) + bias;
         float th = 1.0f - 0.62f * c->skin.vitiligo;
         float k = cm_smoothstep(th, th + 0.035f, v);
         col = mixc(col, s->vitiligo, k);
     }
     /* palms and soles are lighter at every tone; nails pinker */
-    if (t->chart == CH_HAND_L_BOT || t->chart == CH_HAND_R_BOT) col = mixc(col, s->palm, 0.75f);
-    if (foot && p.y < 0.012f) col = mixc(col, s->palm, 0.7f);
-    if (finger && (t->chart == CH_HAND_L_TOP || t->chart == CH_HAND_R_TOP)) {
-        for (int sd = 0; sd < 2; ++sd)
-            for (int f = 0; f < 5; ++f) {
-                int j = (f == 0 ? J_THUMB3_L : J_INDEX3_L + 3 * (f - 1)) + (sd ? J_SIDE_OFFSET : 0);
-                float d = kly_v3_dist(p, bd->tail[j]);
-                if (d < 0.012f) col = mixc(col, s->nail, 0.8f * cm_smoothstep(0.012f, 0.008f, d));
+    if (hand) {
+        /* palm or back by the side of the hand's mid-plane the texel is on, softly
+         * (the atlas's split between them zigzags round the thumb's root) */
+        KlyVec3 wr = bd->joint[J_HAND_L + so], hax = kly_v3_norm(kly_v3_sub(wr, bd->joint[J_FOREARM_L + so]));
+        KlyVec3 hw = kly_v3_norm(kly_v3_sub(kly_v3(0, 0, 1), kly_v3_scale(hax, hax.z)));
+        KlyVec3 hpn = kly_v3_norm(kly_v3_cross(hw, hax));
+        if (kly_v3_dot(hpn, kly_v3(p.x >= 0 ? -1.0f : 1.0f, -1.0f, 0)) < 0) hpn = kly_v3_neg(hpn);
+        KlyVec3 at = wr;
+        if (finger) { /* a finger: about its own bones (they curl towards the palm) */
+            int f = t->part - (p.x >= 0 ? G_THUMB_L : G_THUMB_R);
+            int j1 = (f == 0 ? J_THUMB1_L : J_INDEX1_L + 3 * (f - 1)) + so;
+            float best = 1e9f;
+            for (int k = 0; k < 3; ++k) {
+                KlyVec3 a = bd->joint[j1 + k], b2 = bd->tail[j1 + k], ab = kly_v3_sub(b2, a);
+                float u = cm_saturate(kly_v3_dot(kly_v3_sub(p, a), ab) / fmaxf(kly_v3_len2(ab), 1e-10f));
+                KlyVec3 q = kly_v3_add(a, kly_v3_scale(ab, u));
+                float d = kly_v3_dist(p, q);
+                if (d < best) best = d, at = q;
             }
+        }
+        float palm = cm_smoothstep(-0.003f, 0.004f, kly_v3_dot(kly_v3_sub(p, at), hpn));
+        col = mixc(col, s->palm, 0.75f * palm);
+        rough = cm_lerp(rough, 0.62f, palm);
+    }
+    if (foot && p.y < 0.012f) col = mixc(col, s->palm, 0.7f), rough = 0.66f;
+    if (finger && top) {
+        for (int f = 0; f < 5; ++f) {
+            int j = (f == 0 ? J_THUMB3_L : J_INDEX3_L + 3 * (f - 1)) + so;
+            KlyVec3 tip = bd->tail[j], axis = kly_v3_norm(kly_v3_sub(tip, bd->joint[j]));
+            /* the plate: from the tip back along the last segment */
+            KlyVec3 nc = kly_v3_sub(tip, kly_v3_scale(axis, 0.0065f));
+            KlyVec3 d = kly_v3_sub(p, nc);
+            float along = kly_v3_dot(d, axis), across = kly_v3_len(kly_v3_sub(d, kly_v3_scale(axis, along)));
+            float e = (along / 0.0068f) * (along / 0.0068f) + (across / 0.0062f) * (across / 0.0062f);
+            if (e < 1.6f) {
+                float plate = cm_smoothstep(1.0f, 0.75f, e);
+                col = mixc(col, s->nail, 0.8f * plate);
+                /* the free edge whiter, the cuticle a soft groove */
+                col = mixc(col, kly_v3_add(s->nail, kly_v3(0.08f, 0.07f, 0.06f)), plate * cm_smoothstep(0.002f, 0.006f, along) * 0.5f);
+                float cut = cm_exp(-((along + 0.0060f) / 0.0012f) * ((along + 0.0060f) / 0.0012f)) * cm_smoothstep(1.4f, 0.6f, e);
+                h += 0.00012f * plate - 0.00008f * cut;
+                rough = cm_lerp(rough, 0.25f, plate);
+                cr += 0.4f * cut;
+            }
+        }
+    }
+    if (foot && p.y > 0.003f) {
+        /* toes, painted on the foot's one rounded front: grooves between
+         * them, the big toe on the inside, nails on top */
+        KlyVec3 tip = bd->tail[J_TOE_L + lo], ball = bd->joint[J_TOE_L + lo];
+        float in = p.x >= 0 ? 1.0f : -1.0f; /* +x is outward on the left foot */
+        float lat = (p.x - tip.x) * in, fwd = p.z - ball.z;
+        static const float gap[4] = { -0.010f, 0.004f, 0.015f, 0.024f };
+        static const float ctr[5] = { -0.021f, -0.003f, 0.0095f, 0.0195f, 0.029f }, wid[5] = { 0.011f, 0.007f, 0.0055f, 0.005f, 0.0045f };
+        float reach = tip.z - ball.z;
+        if (fwd > -0.01f) {
+            for (int k = 0; k < 4; ++k) {
+                /* each groove runs back from the toes' front to about the ball */
+                float tipz = reach - 0.006f - 0.12f * cm_pos(gap[k] + 0.005f);
+                float along = cm_smoothstep(-0.004f, 0.012f, fwd) * cm_smoothstep(tipz + 0.006f, tipz - 0.004f, fwd);
+                float g = line_soft(lat - gap[k], 0.0011f, tx) * along;
+                h -= 0.00025f * g;
+                cr += 0.45f * g;
+                ao -= 0.35f * g;
+            }
+            for (int k = 0; k < 5; ++k) {
+                float tipz = reach - 0.003f - 0.12f * cm_pos(ctr[k] + 0.004f);
+                float nz = (fwd - (tipz - 0.006f)) / (0.0055f + 0.002f * (k == 0)), nx = (lat - ctr[k]) / (wid[k] * 0.7f);
+                float e = nx * nx + nz * nz;
+                if (e < 1.5f && p.y > 0.012f) {
+                    float plate = cm_smoothstep(1.0f, 0.7f, e);
+                    col = mixc(col, s->nail, 0.7f * plate);
+                    h += 0.00008f * plate;
+                    rough = cm_lerp(rough, 0.3f, plate);
+                }
+            }
+        }
     }
     if (head) {
-        /* lips */
+        /* lips: a little darker at the seam, glossier */
         float hw = bd->land[L_MOUTH_L].x;
         float dy = p.y - m.y, ry = dy > 0 ? 0.0088f : 0.0098f;
         float e = (p.x / hw) * (p.x / hw) + (dy / ry) * (dy / ry);
-        if (p.z > m.z - 0.012f && e < 1.3f) col = mixc(col, s->lip, cm_smoothstep(1.3f, 0.85f, e));
+        if (p.z > m.z - 0.012f && e < 1.3f) {
+            float k = cm_smoothstep(1.3f, 0.85f, e);
+            col = mixc(col, s->lip, k);
+            rough = cm_lerp(rough, 0.33f, k);
+            /* fine vertical lines, fanning to the corners */
+            float u = p.x / (1.0f + 0.6f * fabsf(dy) / ry) * 1400.0f;
+            float line = cm_pos(cm_cos(u * 2.0f * KLY_PI * 0.5f));
+            line = line * line * line * line;
+            float wob = 0.6f + 0.4f * cm_noise3(kly_v3_scale(p, 900.0f), s->seed ^ 0x11u);
+            h -= 0.00002f * k * line * wob * cm_smoothstep(0.0012f, 0.0006f, tx);
+            /* a soft highlight along the lower lip's middle (painted) */
+            if (dy < 0) col = mixc(col, kly_v3_scale(s->lip, 1.25f), 0.25f * k * gauss((dy + 0.5f * ry) * (dy + 0.5f * ry), 0.3f * ry));
+        }
         /* readability at a distance: a soft lash line along the upper lid
          * margin and a darker line between the lips */
         if (t->flags & FL_LID_UPPER)
             for (int sd = 0; sd < 2; ++sd) {
                 KlyVec3 ec = bd->joint[sd ? J_EYE_R : J_EYE_L];
                 float d = kly_v3_dist(p, ec) / bd->eye_radius;
-                if (d < 1.45f && p.y > ec.y - 0.3f * bd->eye_radius)
-                    col = mixc(col, kly_v3_scale(s->hair, 0.35f), 0.75f * cm_smoothstep(1.45f, 1.08f, d));
+                if (d < 1.45f && p.y > ec.y - 0.3f * bd->eye_radius) {
+                    float k = cm_smoothstep(1.45f, 1.08f, d);
+                    col = mixc(col, kly_v3_scale(s->hair, 0.35f), 0.75f * k);
+                    rough = cm_lerp(rough, 0.3f, k);
+                }
             }
-        if (p.z > m.z - 0.012f && fabsf(dy) < 0.0016f && e < 0.9f)
-            col = mixc(col, kly_v3_scale(s->lip, 0.45f), 0.6f * cm_smoothstep(0.0016f, 0.0004f, fabsf(dy)) * cm_smoothstep(0.9f, 0.5f, e));
+        /* the wetline: the lower lid's inner margin, pink and wet */
+        if (t->flags & FL_LID_LOWER)
+            for (int sd = 0; sd < 2; ++sd) {
+                KlyVec3 ec = bd->joint[sd ? J_EYE_R : J_EYE_L];
+                float d = kly_v3_dist(p, ec) / bd->eye_radius;
+                if (d < 1.3f && p.y < ec.y) {
+                    float k = cm_smoothstep(1.3f, 1.06f, d);
+                    col = mixc(col, s->wet, 0.6f * k);
+                    rough = cm_lerp(rough, 0.12f, k);
+                }
+            }
+        /* the upper lid's fold: a soft crease above the eye */
+        for (int sd = 0; sd < 2; ++sd) {
+            KlyVec3 ec = bd->joint[sd ? J_EYE_R : J_EYE_L];
+            KlyVec3 d = kly_v3_sub(p, ec);
+            if (d.y < 0.2f * bd->eye_radius || d.z < -0.2f * bd->eye_radius) continue;
+            float r = sqrtf(d.x * d.x + d.y * d.y) / bd->eye_radius;
+            float w = fmaxf(0.12f, 1.3f * tx / bd->eye_radius);
+            float fold = cm_exp(-((r - 1.42f) / w) * ((r - 1.42f) / w)) * cm_smoothstep(1.2f, 0.5f, fabsf(d.x) / bd->eye_radius);
+            h -= 0.00010f * fold * (0.12f / w);
+            cr += 0.35f * fold;
+            ao -= 0.15f * fold;
+        }
+        if (p.z > m.z - 0.012f && fabsf(dy) < 0.0016f && e < 0.9f) {
+            float k = cm_smoothstep(0.0016f, 0.0004f, fabsf(dy)) * cm_smoothstep(0.9f, 0.5f, e);
+            col = mixc(col, kly_v3_scale(s->lip, 0.45f), 0.6f * k);
+            ao -= 0.3f * k;
+        }
+        /* an oilier T-zone, nose most */
+        KlyVec3 tip = bd->land[L_NOSE_TIP], brow = bd->land[L_BROW];
+        float tz = fmaxf(gauss(kly_v3_len2(kly_v3_sub(p, tip)), 0.02f), 0.7f * gauss(p.x * p.x, 0.022f) * cm_smoothstep(tip.y, brow.y + 0.01f, p.y) *
+                                                                       cm_smoothstep(brow.y + 0.07f, brow.y + 0.02f, p.y));
+        if (p.z > bd->land[L_HEAD_CENTER].z) rough = cm_lerp(rough, 0.48f, tz);
+        /* pores on the face, more on the nose and cheeks; band-limited by
+         * the texel size */
+        float pf = cm_smoothstep(0.0024f, 0.0012f, tx);
+        if (pf > 0 && p.z > bd->land[L_EAR_L].z && p.y < hairline_y(bd, p)) {
+            uint32_t ph;
+            float cell = cm_cells3(kly_v3_scale(p, 520.0f), s->seed ^ 0x90e5u, &ph);
+            float pore = cm_smoothstep(0.42f, 0.12f, cell) * (0.5f + 0.5f * cm_hash_f(ph));
+            float where = 0.45f + 0.55f * fmaxf(tz, gauss(kly_v3_len2(kly_v3_sub(pl, kly_v3_add(bd->joint[J_EYE_L], kly_v3(0.012f, -0.032f, 0.0f)))), 0.03f));
+            h -= 0.000022f * pore * where * pf;
+        }
         /* blush on the cheeks */
         if (c->skin.blush > 0) {
             KlyVec3 ck = kly_v3_add(bd->joint[J_EYE_L], kly_v3(0.010f, -0.030f, -0.004f));
-            float g = cm_exp(-kly_v3_len2(kly_v3_sub(kly_v3(ax, p.y, p.z), ck)) / (0.018f * 0.018f));
+            float g = cm_exp(-kly_v3_len2(kly_v3_sub(pl, ck)) / (0.018f * 0.018f));
             col = mixc(col, s->blush, 0.55f * c->skin.blush * g);
         }
-        /* eyebrows */
-        for (int sd = 0; sd < 2; ++sd) {
-            KlyVec3 e2 = bd->joint[sd ? J_EYE_R : J_EYE_L];
-            float tx = (p.x - e2.x) / 0.022f * (sd ? -1.0f : 1.0f);
-            if (fabsf(tx) > 1.15f || p.z < e2.z - 0.004f) continue;
-            float yc = e2.y + 0.017f + 0.004f * (1.0f - tx * tx) - 0.002f * tx;
-            float th = (0.0022f + 0.0035f * c->hair.brows) * (1.0f - 0.45f * cm_saturate(tx));
-            float d = fabsf(p.y - yc);
-            if (d < th) {
-                float strokes = 0.6f + 0.4f * cm_noise3(kly_v3(p.x * 900.0f, p.y * 300.0f, p.z * 600.0f), s->seed);
-                col = mixc(col, s->hair, (0.55f + 0.4f * c->hair.brows) * cm_smoothstep(th, th * 0.4f, d) *
-                                              cm_smoothstep(1.15f, 0.8f, fabsf(tx)) * strokes);
+    }
+    if (ear) {
+        /* inside the ear: shaded */
+        KlyVec3 el = bd->land[p.x >= 0 ? L_EAR_L : L_EAR_R];
+        float inner = cm_smoothstep(0.004f, -0.002f, ax - fabsf(el.x)) * gauss(kly_v3_len2(kly_v3_sub(p, el)), 0.02f);
+        ao -= 0.35f * inner;
+        cr += 0.3f * inner;
+    }
+    /* knuckles, elbows and knees: creases across the joint */
+    if (hand) {
+        for (int f = 0; f < 5; ++f) {
+            int j1 = (f == 0 ? J_THUMB1_L : J_INDEX1_L + 3 * (f - 1)) + so;
+            for (int k = f == 0 ? 2 : 0; k < 3; ++k) { /* the thumb: its last joint only (the root is the web) */
+                int j = j1 + k;
+                /* only on its own finger (the knuckles: the back of the hand too) */
+                int fpart = (p.x >= 0 ? G_THUMB_L : G_THUMB_R) + f;
+                if (t->part != fpart && !(k == 0 && (t->part == G_HAND_L || t->part == G_HAND_R))) continue;
+                KlyVec3 axis = kly_v3_norm(kly_v3_sub(bd->tail[j], bd->joint[j]));
+                KlyVec3 jt = bd->joint[j];
+                if (top) {
+                    static const float pip[3] = { -0.0016f, 0.0f, 0.0016f }, dip[2] = { -0.0008f, 0.0008f };
+                    const float *at = k == 1 ? pip : dip;
+                    int n = k == 1 ? 3 : 2;
+                    float w = creases(p, jt, axis, kly_v3(0, 1, 0), -2.0f, at, n, 0.00045f, 0.014f, tx);
+                    if (k == 0) w *= 0.5f;
+                    h -= 0.00007f * w;
+                    cr += 0.35f * cm_saturate(w);
+                } else {
+                    static const float one[1] = { 0.0f };
+                    float w = creases(p, jt, axis, kly_v3(0, 1, 0), -2.0f, one, 1, 0.0006f, 0.014f, tx);
+                    h -= 0.00012f * w;
+                    cr += 0.5f * cm_saturate(w);
+                    ao -= 0.25f * cm_saturate(w);
+                }
             }
         }
-        /* scalp under hair, buzz cuts and stubble */
-        int style = c->hair.style;
-        if (style != KLY_CHAR_HAIR_BALD && p.y > hairline_y(bd, p) - 0.004f) {
-            float k = style == KLY_CHAR_HAIR_BUZZ ? 0.8f : 0.55f;
-            float n = 0.75f + 0.25f * cm_noise3(kly_v3_scale(p, 800.0f), s->seed ^ 3u);
-            col = mixc(col, s->hair, k * n * cm_smoothstep(-0.004f, 0.004f, p.y - hairline_y(bd, p)));
-        }
-        int fac = c->hair.facial;
-        if (fac != KLY_CHAR_FACIAL_NONE) {
-            KlyVec3 tip = bd->land[L_NOSE_TIP], ear = bd->land[L_EAR_L];
-            float side = cm_saturate((ax - 0.02f) / 0.05f);
-            float limit = cm_lerp(tip.y - 0.012f, ear.y - 0.012f, side);
-            bool lips = e < 1.1f && p.z > m.z - 0.012f;
-            if (p.y < limit && p.z > ear.z + 0.006f && !lips) {
-                float dots = cm_noise3(kly_v3_scale(p, 1100.0f), s->seed ^ 9u);
-                col = mixc(col, s->hair, (fac == KLY_CHAR_FACIAL_STUBBLE ? 0.45f : 0.6f) * cm_smoothstep(-0.2f, 0.4f, dots));
-            }
-        }
+    }
+    if (arm) {
+        static const float el[4] = { -0.010f, -0.003f, 0.004f, 0.011f };
+        KlyVec3 j = bd->joint[J_FOREARM_L + so];
+        KlyVec3 axis = kly_v3_norm(kly_v3_sub(bd->joint[J_HAND_L + so], bd->joint[J_ARM_L + so]));
+        float w = creases(p, j, axis, kly_v3(0, 0, -1), 0.2f, el, 4, 0.0012f, 0.06f, tx);
+        h -= 0.00009f * w;
+        cr += 0.25f * cm_saturate(w);
+        float inner = creases(p, j, axis, kly_v3(0, 0, 1), 0.3f, el + 1, 2, 0.0015f, 0.06f, tx);
+        h -= 0.00008f * inner;
+        cr += 0.2f * cm_saturate(inner);
+    }
+    if (leg) {
+        static const float kn[3] = { -0.016f, -0.008f, 0.012f };
+        KlyVec3 j = bd->joint[J_LEG_L + lo];
+        KlyVec3 axis = kly_v3_norm(kly_v3_sub(bd->joint[J_FOOT_L + lo], bd->joint[J_UPLEG_L + lo]));
+        float w = creases(p, j, axis, kly_v3(0, 0, 1), 0.3f, kn, 3, 0.0016f, 0.09f, tx);
+        h -= 0.00008f * w;
+        cr += 0.2f * cm_saturate(w);
+        float back = creases(p, j, axis, kly_v3(0, 0, -1), 0.4f, kn + 1, 1, 0.002f, 0.09f, tx);
+        h -= 0.0001f * back;
+        cr += 0.3f * cm_saturate(back);
+        rough = cm_lerp(rough, 0.68f, gauss(kly_v3_len2(kly_v3_sub(p, kly_v3_add(j, kly_v3(0, 0, 0.04f)))), 0.05f));
+    }
+    if (arm) rough = cm_lerp(rough, 0.68f, gauss(kly_v3_len2(kly_v3_sub(p, kly_v3_add(bd->joint[J_FOREARM_L + so], kly_v3(0, 0, -0.03f)))), 0.035f));
+    /* fine grain on the body (where texels are small enough) */
+    {
+        float gk = cm_smoothstep(0.0025f, 0.0012f, tx);
+        if (gk > 0 && !head) h += 0.000012f * gk * cm_fbm3(kly_v3_scale(p, 320.0f), s->seed ^ 0x6a1u, 2);
     }
     /* freckles: sun-exposed face, shoulders and arms */
     if (c->skin.freckles > 0) {
@@ -237,11 +450,14 @@ static KlyVec3 skin_texel(const SkinCtx *s, const CharTexel *t) {
         if (torso && p.y > bd->joint[J_SPINE2].y) region = 0.7f;
         if (arm) region = 0.6f;
         if (region > 0) {
-            uint32_t h;
-            float d = cm_cells3(kly_v3_scale(p, 240.0f), s->seed ^ 0xf1u, &h);
-            float size = 0.12f + 0.22f * cm_hash_f(h);
-            bool on = cm_hash_f(cm_hash_u32(h)) < c->skin.freckles * region;
-            if (on) col = mixc(col, s->freckle, cm_smoothstep(size, size * 0.6f, d) * (0.6f + 0.4f * cm_hash_f(h ^ 77u)));
+            uint32_t hh;
+            KlyVec3 q = kly_v3_add(kly_v3_scale(p, 240.0f), kly_v3_scale(kly_v3(cm_noise3(kly_v3_scale(p, 80.0f), s->seed ^ 0xf3u),
+                                                                                     cm_noise3(kly_v3_scale(p, 80.0f), s->seed ^ 0xf4u), 0),
+                                                                             0.35f));
+            float d = cm_cells3(q, s->seed ^ 0xf1u, &hh);
+            float size = 0.12f + 0.22f * cm_hash_f(hh);
+            bool on = cm_hash_f(cm_hash_u32(hh)) < c->skin.freckles * region;
+            if (on) col = mixc(col, s->freckle, cm_smoothstep(size, size * 0.45f, d) * (0.5f + 0.4f * cm_hash_f(hh ^ 77u)));
         }
     }
     /* birthmarks */
@@ -250,12 +466,20 @@ static KlyVec3 skin_texel(const SkinCtx *s, const CharTexel *t) {
         if (d > s->mark_r[i] * 1.4f) continue;
         float edge = s->mark_r[i] * (0.85f + 0.3f * cm_noise3(kly_v3_scale(p, 300.0f), s->seed + (uint32_t)i));
         KlyVec3 mc = s->mark_kind[i] == 0 ? s->cafe : s->mark_kind[i] == 1 ? s->wine : s->mole;
-        col = mixc(col, mc, (s->mark_kind[i] == 2 ? 0.9f : 0.6f) * cm_smoothstep(edge, edge * 0.7f, d));
+        float k = (s->mark_kind[i] == 2 ? 0.9f : 0.6f) * cm_smoothstep(edge, edge * 0.7f, d);
+        col = mixc(col, mc, k);
+        if (s->mark_kind[i] == 2) h += 0.00006f * k;
     }
-    /* scars */
+    /* scars: lighter, raised a little, smoother */
     for (int i = 0; i < s->nscars; ++i) {
         float d = seg_d(p, s->scar_a[i], s->scar_b[i]);
-        if (d < s->scar_w[i]) col = mixc(col, s->scar, 0.7f * cm_smoothstep(s->scar_w[i], s->scar_w[i] * 0.3f, d));
+        if (d < s->scar_w[i] * 1.6f) {
+            float k = cm_smoothstep(s->scar_w[i], s->scar_w[i] * 0.3f, d);
+            col = mixc(col, s->scar, 0.7f * k);
+            float w = fmaxf(s->scar_w[i], 1.5f * tx);
+            h += 0.00010f * cm_exp(-(d / w) * (d / w)) * (s->scar_w[i] / w);
+            rough = cm_lerp(rough, 0.42f, k);
+        }
     }
     /* stretch marks: hips, thighs, abdomen sides, upper arms */
     if (c->skin.stretch_marks > 0) {
@@ -267,21 +491,10 @@ static KlyVec3 skin_texel(const SkinCtx *s, const CharTexel *t) {
             float wob = cm_fbm3(kly_v3_scale(p, 9.0f), s->seed ^ 0x5au, 2);
             float st = cm_sin((p.y + 0.3f * ax) * 420.0f + wob * 8.0f);
             float patch = cm_smoothstep(0.1f, 0.35f, cm_fbm3(kly_v3_scale(p, 7.0f), s->seed ^ 0x33u, 2) * 0.5f + 0.5f - 0.5f + 0.3f * c->skin.stretch_marks);
-            col = mixc(col, s->stretch, 0.55f * region * patch * cm_smoothstep(0.75f, 0.95f, st) * c->skin.stretch_marks * 1.5f);
+            float k = 0.55f * region * patch * cm_smoothstep(0.75f, 0.95f, st) * c->skin.stretch_marks * 1.5f;
+            col = mixc(col, s->stretch, k);
+            h -= 0.00003f * cm_saturate(k);
         }
-    }
-    /* body hair by region */
-    float density = 0;
-    float chest_y = bd->joint[J_SPINE2].y, neck_y = bd->joint[J_NECK].y;
-    if (arm || (hand && (t->chart == CH_HAND_L_TOP || t->chart == CH_HAND_R_TOP) && !finger)) density = c->skin.hair_arms;
-    else if (leg || (foot && p.y > 0.03f)) density = c->skin.hair_legs;
-    else if (torso && p.z > 0 && p.y > chest_y - 0.07f && p.y < neck_y - 0.04f) density = c->skin.hair_chest;
-    else if (torso && p.z > 0 && p.y <= chest_y - 0.07f) density = c->skin.hair_abdomen;
-    else if (torso && p.z <= 0 && p.y > bd->joint[J_HIPS].y) density = c->skin.hair_back;
-    else if (head && p.y < bd->joint[J_EYE_L].y - 0.01f) density = 0.35f * c->skin.hair_face;
-    if (density > 0) {
-        float n = cm_noise3(kly_v3(p.x * 700.0f, p.y * 260.0f, p.z * 700.0f), s->seed ^ 0xa1u);
-        col = mixc(col, s->hair, 0.6f * cm_smoothstep(0.55f - 0.6f * density, 0.75f - 0.6f * density, n));
     }
     /* anatomy detail, only when allowed */
     if (s->nudity && torso) {
@@ -297,19 +510,89 @@ static KlyVec3 skin_texel(const SkinCtx *s, const CharTexel *t) {
                 col = mixc(col, s->areola, 0.35f * cm_smoothstep(0.0025f, 0.0005f, fabsf(p.x)));
         }
     }
-    return col;
+    /* the painterly shifts, as a ratio of the tone, so they sit on every
+     * layer below (vitiligo, palms, marks) in proportion; creases deepen
+     * the colour (darker and richer, never grey) */
+    {
+        KlyVec3 v = s->base;
+        v = kly_v3_add(v, kly_v3_scale(s->d_warm, cm_clamp(wwarm, -0.3f, 1.0f)));
+        v = kly_v3_add(v, kly_v3_scale(s->d_cool, cm_saturate(wcool)));
+        v = kly_v3_add(v, kly_v3_scale(s->d_light, wlight));
+        v = kly_v3_add(v, kly_v3_scale(s->d_dark, wdark));
+        v = kly_v3_add(v, kly_v3_scale(kly_v3_sub(s->crease, s->base), cm_saturate(cr)));
+        col = kly_v3(col.x * v.x / s->base.x, col.y * v.y / s->base.y, col.z * v.z / s->base.z);
+    }
+    /* hair over the skin: brows, scalp, stubble, body hair */
+    if (head) {
+        /* eyebrows: short strokes along the brow */
+        for (int sd = 0; sd < 2; ++sd) {
+            KlyVec3 e2 = bd->joint[sd ? J_EYE_R : J_EYE_L];
+            float tx2 = (p.x - e2.x) / 0.022f * (sd ? -1.0f : 1.0f);
+            if (fabsf(tx2) > 1.15f || p.z < e2.z - 0.004f) continue;
+            float yc = e2.y + 0.017f + 0.004f * (1.0f - tx2 * tx2) - 0.002f * tx2;
+            float th = (0.0022f + 0.0035f * c->hair.brows) * (1.0f - 0.45f * cm_saturate(tx2));
+            float d = fabsf(p.y - yc);
+            if (d < th * 1.3f) {
+                /* strokes slant up and out from the inner end */
+                float u = (p.x * (sd ? -1.0f : 1.0f)) * 1.0f + (p.y - yc) * (0.6f - 0.9f * cm_saturate(tx2 + 0.5f));
+                float strokes = 0.55f + 0.45f * cm_noise3(kly_v3(u * 1500.0f, p.y * 280.0f, p.z * 300.0f), s->seed);
+                float k = (0.55f + 0.4f * c->hair.brows) * cm_smoothstep(th * 1.3f, th * 0.35f, d) * cm_smoothstep(1.15f, 0.75f, fabsf(tx2)) *
+                          strokes;
+                col = mixc(col, s->hair, k);
+                h += 0.00003f * k;
+                rough = cm_lerp(rough, 0.6f, k);
+            }
+        }
+        /* scalp under hair, buzz cuts and stubble */
+        int style = c->hair.style;
+        if (style != KLY_CHAR_HAIR_BALD && p.y > hairline_y(bd, p) - 0.004f) {
+            float k = style == KLY_CHAR_HAIR_BUZZ ? 0.8f : 0.55f;
+            float n = 0.75f + 0.25f * cm_noise3(kly_v3_scale(p, 800.0f), s->seed ^ 3u);
+            col = mixc(col, s->hair, k * n * cm_smoothstep(-0.004f, 0.004f, p.y - hairline_y(bd, p)));
+        }
+        int fac = c->hair.facial;
+        if (fac != KLY_CHAR_FACIAL_NONE) {
+            KlyVec3 tip = bd->land[L_NOSE_TIP], ear2 = bd->land[L_EAR_L];
+            float side = cm_saturate((ax - 0.02f) / 0.05f);
+            float limit = cm_lerp(tip.y - 0.012f, ear2.y - 0.012f, side);
+            float hw = bd->land[L_MOUTH_L].x, dy = p.y - m.y, ry = dy > 0 ? 0.0088f : 0.0098f;
+            float e = (p.x / hw) * (p.x / hw) + (dy / ry) * (dy / ry);
+            bool lips = e < 1.1f && p.z > m.z - 0.012f;
+            if (p.y < limit && p.z > ear2.z + 0.006f && !lips) {
+                float dots = cm_noise3(kly_v3_scale(p, 1100.0f), s->seed ^ 9u);
+                float k = (fac == KLY_CHAR_FACIAL_STUBBLE ? 0.45f : 0.6f) * cm_smoothstep(-0.2f, 0.4f, dots);
+                col = mixc(col, s->hair, k * cm_smoothstep(limit, limit - 0.006f, p.y));
+            }
+        }
+    }
+    float density = 0;
+    float chest_y = bd->joint[J_SPINE2].y, neck_y = bd->joint[J_NECK].y;
+    if (arm || (hand && top && !finger)) density = c->skin.hair_arms;
+    else if (leg || (foot && p.y > 0.03f)) density = c->skin.hair_legs;
+    else if (torso && p.z > 0 && p.y > chest_y - 0.07f && p.y < neck_y - 0.04f) density = c->skin.hair_chest;
+    else if (torso && p.z > 0 && p.y <= chest_y - 0.07f) density = c->skin.hair_abdomen;
+    else if (torso && p.z <= 0 && p.y > bd->joint[J_HIPS].y) density = c->skin.hair_back;
+    else if (head && p.y < bd->joint[J_EYE_L].y - 0.01f) density = 0.35f * c->skin.hair_face;
+    if (density > 0) {
+        float n = cm_noise3(kly_v3(p.x * 700.0f, p.y * 260.0f, p.z * 700.0f), s->seed ^ 0xa1u);
+        col = mixc(col, s->hair, 0.55f * cm_smoothstep(0.55f - 0.6f * density, 0.75f - 0.6f * density, n));
+    }
+    out->col = col;
+    out->h = h;
+    out->rough = cm_clamp(rough, 0.05f, CHAR_SKIN_ROUGH);
+    out->ao = cm_saturate(ao);
+    return true;
 }
 
 void skin_texture(const CharBase *b, const CharTexel *g, uint32_t size, const KlyCharacter *c, bool nudity, bool chest,
-                  KlyCharBytes *pixels, uint32_t *mips) {
-    Luts *lt = kly_alloc(sizeof(Luts));
-    luts_init(lt);
+                  KlyJobSystem *jobs, CharMaps *out) {
     SkinCtx s;
     memset(&s, 0, sizeof s);
-    s.b = b, s.bd = &b->body0, s.c = c, s.nudity = nudity, s.chest = chest;
+    s.b = b, s.bd = &b->body0, s.c = c, s.g = g, s.size = size, s.nudity = nudity, s.chest = chest;
     s.seed = (uint32_t)(c->seed ^ (c->seed >> 32)) * 2654435761u + 17u;
     KlyVec3 lab = kly_char_skin_lab(c->skin.tone, (KlyCharUndertone)c->skin.undertone, c->skin.undertone_strength);
     float L = lab.x, deep = cm_saturate((70.0f - L) / 46.0f);
+    s.deep = deep;
     s.base = lab_lin(lab);
     s.lip = lab_lin(kly_v3(L - 10.0f + 3.0f * deep, lab.y + 12.0f - 4.0f * deep, lab.z + 1.0f));
     s.palm = lab_lin(kly_v3(L + 4.0f + 16.0f * deep, lab.y + 1.0f, lab.z - 2.0f * deep));
@@ -326,6 +609,14 @@ void skin_texture(const CharBase *b, const CharTexel *g, uint32_t size, const Kl
     s.areola = lab_lin(kly_v3(L - 9.0f + 3.0f * deep, lab.y + 7.0f, lab.z + 2.0f));
     s.inner = kly_v3(0.10f, 0.025f, 0.025f);
     s.socket = kly_v3(0.02f, 0.015f, 0.015f);
+    s.wet = lab_lin(kly_v3(L * 0.5f + 30.0f, lab.y + 16.0f, lab.z + 4.0f));
+    /* the painterly shifts: in L*a*b* from the tone, so deep tones darken
+     * into richer browns and light ones flush pink, neither greys */
+    s.d_warm = kly_v3_sub(lab_lin(kly_v3(L - 2.5f + 0.8f * deep, lab.y + 7.5f - 2.0f * deep, lab.z + 2.5f)), s.base);
+    s.d_cool = kly_v3_sub(lab_lin(kly_v3(L - 2.0f - 1.0f * deep, lab.y + 3.0f, lab.z - 3.0f + 1.0f * deep)), s.base); /* towards violet, never green */
+    s.d_light = kly_v3_sub(lab_lin(kly_v3(L + 3.0f + 1.0f * deep, lab.y - 0.5f, lab.z + 0.8f)), s.base);
+    s.d_dark = kly_v3_sub(lab_lin(kly_v3(L - 3.5f - 1.0f * deep, lab.y + 1.8f + 1.0f * deep, lab.z + 2.8f + 1.0f * deep)), s.base);
+    s.crease = lab_lin(kly_v3(L - 11.0f + 2.0f * deep, lab.y + 6.0f + 2.0f * deep, lab.z + 4.0f + 3.0f * deep));
     /* birthmarks and scars at seeded places on the surface */
     KlyRng rng = kly_rng_seed(c->seed ^ 0x62697274686d6b73ull, 1);
     s.nmarks = (int)(c->skin.birthmarks * 6.0f + 0.5f);
@@ -354,88 +645,82 @@ void skin_texture(const CharBase *b, const CharTexel *g, uint32_t size, const Kl
         s.scar_b[i] = kly_v3_add(b->v0[v], kly_v3_scale(t, half));
         s.scar_w[i] = 0.0012f + 0.0016f * kly_rng_f32(&rng);
     }
-    size_t n = (size_t)size * size;
-    kly_vec_resize(pixels, (uint32_t)(n * 4));
-    KlyVec3 *lin = kly_alloc(sizeof(KlyVec3) * n);
-    uint8_t *set = kly_alloc(n);
-    for (size_t i = 0; i < n; ++i) {
-        set[i] = g[i].set;
-        lin[i] = g[i].set ? skin_texel(&s, &g[i]) : s.base;
-    }
-    /* dilate a few texels across chart borders so filtering never mixes in
-     * the background */
-    for (int pass = 0; pass < 4; ++pass) {
-        uint8_t *nset = kly_alloc(n);
-        memcpy(nset, set, n);
-        for (uint32_t y = 0; y < size; ++y)
-            for (uint32_t x = 0; x < size; ++x) {
-                size_t i = (size_t)y * size + x;
-                if (set[i]) continue;
-                KlyVec3 acc = kly_v3(0, 0, 0);
-                int cnt = 0;
-                for (int dy = -1; dy <= 1; ++dy)
-                    for (int dx = -1; dx <= 1; ++dx) {
-                        int xx = (int)x + dx, yy = (int)y + dy;
-                        if (xx < 0 || yy < 0 || xx >= (int)size || yy >= (int)size) continue;
-                        size_t j = (size_t)yy * size + (size_t)xx;
-                        if (set[j]) acc = kly_v3_add(acc, lin[j]), cnt++;
-                    }
-                if (cnt) {
-                    lin[i] = kly_v3_scale(acc, 1.0f / (float)cnt);
-                    nset[i] = 1;
-                }
-            }
-        kly_free(set);
-        set = nset;
-    }
-    for (size_t i = 0; i < n; ++i) {
-        pixels->data[4 * i + 0] = enc(lt, lin[i].x);
-        pixels->data[4 * i + 1] = enc(lt, lin[i].y);
-        pixels->data[4 * i + 2] = enc(lt, lin[i].z);
-        pixels->data[4 * i + 3] = 255;
-    }
-    kly_free(lin);
-    kly_free(set);
-    *mips = build_mips(lt, pixels, size, size);
-    kly_free(lt);
+    CharPainter p = { .w = size, .h = size, .fn = skin_paint, .ctx = &s, .background = s.base, .rough_default = 0.6f,
+                      .g = g, .gsize = size, .stride = 1, .rough_max = CHAR_SKIN_ROUGH, .dilate = 4, .maps = true, .relief = 4.0f };
+    /* the dabs are a few centimetres across: every 4th texel is plenty */
+    paint_coarse_build(&s.coarse, g, size, 1, size, size, size >= 256 ? 4 : 2, skin_coarse, &s, jobs);
+    char_paint(&p, jobs, out);
+    paint_coarse_free(&s.coarse);
 }
 
 /* ---- eyes ---- */
 
-void eye_texture(const KlyCharEyes *e, KlyCharBytes *pixels, uint32_t *w, uint32_t *h, uint32_t *mips) {
-    Luts *lt = kly_alloc(sizeof(Luts));
-    luts_init(lt);
-    const uint32_t W = 256, H = 128;
-    *w = W, *h = H;
-    kly_vec_resize(pixels, W * H * 4);
-    KlyVec3 sclera = kly_v3(0.70f, 0.67f, 0.62f); /* not paper-white: the eyes read as eyes, not stares */
-    for (uint32_t y = 0; y < H; ++y)
-        for (uint32_t x = 0; x < W; ++x) {
-            int side = x >= H;
-            KlyVec3 iris = char_srgb_to_linear3(side && e->heterochromia ? e->iris_right : e->iris);
-            float dx = ((float)(x - (uint32_t)side * H) + 0.5f) / (float)H * 2.0f - 1.0f;
-            float dy = ((float)y + 0.5f) / (float)H * 2.0f - 1.0f;
-            float rr = sqrtf(dx * dx + dy * dy), th = rr * KLY_PI;
-            float ang = cm_atan2(dy, dx);
-            KlyVec3 col;
-            const float pupil = 0.26f, iris_r = 0.70f; /* a large iris reads at game distances */
-            if (th < pupil) col = kly_v3(0.008f, 0.008f, 0.01f);
-            else if (th < iris_r) {
-                float t = (th - pupil) / (iris_r - pupil);
-                float streak = 0.75f + 0.35f * cm_noise3(kly_v3(cm_cos(ang) * 6.0f, cm_sin(ang) * 6.0f, t * 3.0f), 5u + (uint32_t)side);
-                col = kly_v3_scale(iris, streak * (1.15f - 0.55f * t * t));
-                col = kly_v3_lerp(col, kly_v3_scale(iris, 0.35f), cm_smoothstep(0.82f, 1.0f, t)); /* limbal ring */
-                col = kly_v3_lerp(col, kly_v3_scale(iris, 1.4f), 0.25f * cm_smoothstep(0.2f, 0.0f, t)); /* collarette */
-            } else {
-                col = sclera;
-                col = kly_v3_lerp(col, kly_v3(0.55f, 0.35f, 0.32f), 0.5f * cm_smoothstep(1.6f, 2.8f, th));
-            }
-            size_t i = ((size_t)y * W + x) * 4;
-            pixels->data[i] = enc(lt, col.x);
-            pixels->data[i + 1] = enc(lt, col.y);
-            pixels->data[i + 2] = enc(lt, col.z);
-            pixels->data[i + 3] = 255;
-        }
-    *mips = build_mips(lt, pixels, W, H);
-    kly_free(lt);
+typedef struct EyeCtx {
+    KlyVec3 iris[2], sclera;
+    uint32_t w, h;
+} EyeCtx;
+
+/* The cornea's bulge over the iris (metres on a 12 mm eye): its normals
+ * turn faster than the eyeball's, so the highlight sits on the iris and
+ * slides over it as the eye turns; the iris below it reads as depth. */
+static float cornea(float th) {
+    const float edge = 0.98f, R = 0.012f;
+    if (th >= edge) return 0;
+    float t = th / edge;
+    return 0.0006f * R / 0.012f * (1.0f - t * t) * (1.0f - t * t) * 1.6f;
+}
+
+static bool eye_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out) {
+    const EyeCtx *e = ctxp;
+    uint32_t H = e->h;
+    int side = x >= H;
+    KlyVec3 iris = e->iris[side];
+    float dx = ((float)(x - (uint32_t)side * H) + 0.5f) / (float)H * 2.0f - 1.0f;
+    float dy = ((float)y + 0.5f) / (float)H * 2.0f - 1.0f;
+    float rr = sqrtf(dx * dx + dy * dy), th = rr * KLY_PI;
+    float ang = cm_atan2(dy, dx);
+    KlyVec3 col;
+    const float pupil = 0.30f, iris_r = 0.84f; /* a large iris reads at game distances */
+    float rough = 0.12f;
+    if (th < iris_r + 0.06f) {
+        float t = cm_saturate((th - pupil) / (iris_r - pupil));
+        /* fibres radiating out, brighter near the pupil's collarette, a
+         * darker soft limbal ring; painted, not photographic */
+        float streak = 0.78f + 0.3f * cm_noise3(kly_v3(cm_cos(ang) * 7.0f, cm_sin(ang) * 7.0f, t * 3.0f), 5u + (uint32_t)side);
+        float dabs = 0.92f + 0.12f * cm_noise3(kly_v3(cm_cos(ang) * 2.5f, cm_sin(ang) * 2.5f, t * 1.5f), 9u + (uint32_t)side);
+        col = kly_v3_scale(iris, streak * dabs * (1.18f - 0.5f * t * t));
+        col = kly_v3_lerp(col, kly_v3_scale(iris, 1.5f), 0.3f * cm_smoothstep(0.25f, 0.0f, t)); /* collarette */
+        col = kly_v3_lerp(col, kly_v3_scale(iris, 0.5f), 0.7f * cm_smoothstep(0.7f, 1.0f, t));       /* limbal ring */
+        /* the upper lid's shadow on the iris: depth under the cornea */
+        col = kly_v3_scale(col, 1.0f - 0.2f * cm_smoothstep(-0.1f, 0.55f, dy / (iris_r / KLY_PI)) * cm_smoothstep(1.05f, 0.3f, t));
+        if (th < pupil) col = kly_v3(0.008f, 0.008f, 0.01f);
+        else col = kly_v3_lerp(kly_v3(0.008f, 0.008f, 0.01f), col, cm_smoothstep(pupil, pupil + 0.025f, th));
+        /* soft limbus: the iris fades into the sclera */
+        col = kly_v3_lerp(col, e->sclera, cm_smoothstep(iris_r - 0.01f, iris_r + 0.06f, th));
+        rough = 0.16f;
+    } else {
+        col = e->sclera;
+        /* warmer towards the corners, a hint of shade at the top */
+        col = kly_v3_lerp(col, kly_v3(0.55f, 0.36f, 0.32f), 0.45f * cm_smoothstep(1.5f, 2.8f, th));
+        /* the upper lid's shadow and shade towards the corners: off-white, never a bright ring */
+        col = kly_v3_scale(col, (1.0f - 0.4f * cm_smoothstep(-0.1f, 0.7f, dy)) * (1.0f - 0.25f * cm_smoothstep(1.0f, 2.2f, th)));
+        rough = cm_lerp(0.2f, 0.28f, cm_smoothstep(iris_r, 1.4f, th));
+    }
+    out->col = col;
+    out->h = cornea(th);
+    out->rough = rough;
+    out->ao = 1.0f - 0.2f * cm_smoothstep(1.8f, 2.9f, th);
+    return true;
+}
+
+void eye_texture(const KlyCharEyes *e, KlyJobSystem *jobs, CharMaps *out) {
+    EyeCtx ctx;
+    ctx.w = 256, ctx.h = 128;
+    ctx.iris[0] = char_srgb_to_linear3(e->iris);
+    ctx.iris[1] = char_srgb_to_linear3(e->heterochromia ? e->iris_right : e->iris);
+    ctx.sclera = kly_v3(0.50f, 0.465f, 0.42f); /* not paper-white: the eyes read as eyes, not stares */
+    /* a disk spans pi radians of the eyeball over half the height */
+    CharPainter p = { .w = ctx.w, .h = ctx.h, .fn = eye_paint, .ctx = &ctx, .background = ctx.sclera, .rough_default = 0.12f,
+                      .step = 0.012f * KLY_PI / ((float)ctx.h * 0.5f), .rough_max = CHAR_EYE_ROUGH, .maps = true };
+    char_paint(&p, jobs, out);
 }

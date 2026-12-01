@@ -50,8 +50,8 @@ typedef struct EdCharView {
     KlyAnimMesh *mesh;
     KlySkeleton *skel;
     KlyMaterialDesc mats[32];
-    int8_t mat_texture[32];
-    EdSceneSkinTexture tex[4];
+    int8_t mat_texture[32][3];
+    EdSceneSkinTexture tex[KLY_CHAR_MAX_TEXTURES];
     uint32_t mat_count, tex_count;
     uint64_t gen;          /* of the mesh's GPU instance (a new mesh, or new materials) */
     uint64_t bake_gen;     /* of the bake the mesh, skeleton and hair are of */
@@ -418,14 +418,16 @@ static EdCharView *view_update(KlyEditor *ed, KlyEntity e) {
             v->mat_count = b->material_count < 32 ? b->material_count : 32;
             for (uint32_t m = 0; m < v->mat_count; ++m) {
                 v->mats[m] = b->materials[m].desc;
-                v->mat_texture[m] = (int8_t)(b->materials[m].texture < 4 ? b->materials[m].texture : -1);
+                const KlyCharMaterial *cm = &b->materials[m];
+                int32_t t3[3] = { cm->texture, cm->normal_texture, cm->orm_texture };
+                for (int k = 0; k < 3; ++k) v->mat_texture[m][k] = (int8_t)(t3[k] < KLY_CHAR_MAX_TEXTURES ? t3[k] : -1);
             }
             /* the baked textures (skin, eyes, hair), uploaded with the instance */
-            v->tex_count = b->texture_count < 4 ? b->texture_count : 4;
+            v->tex_count = b->texture_count < KLY_CHAR_MAX_TEXTURES ? b->texture_count : KLY_CHAR_MAX_TEXTURES;
             for (uint32_t t = 0; t < v->tex_count; ++t) {
                 const KlyCharTexture *tx = &b->textures[t];
                 v->tex[t] = (EdSceneSkinTexture){ kly_hash_combine(kly_hash_combine(kly_hash_u64(e), tx->hash), t) | 1u, tx->pixels,
-                                                  tx->width, tx->height, tx->mip_count };
+                                                  tx->width, tx->height, tx->mip_count, tx->linear };
             }
         }
         v->hash = h;

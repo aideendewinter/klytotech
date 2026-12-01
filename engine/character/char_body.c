@@ -300,12 +300,13 @@ void body_eval(const float *sp, CharBody *out) {
     KlyVec3 hdo = kly_v3_neg(hpn);
     float hz = handf;
     static const float kn_along[4] = { 0.092f, 0.097f, 0.092f, 0.084f };
-    static const float kn_w[4] = { 0.024f, 0.008f, -0.008f, -0.023f };
-    static const float splay[4] = { 0.08f, 0.02f, -0.04f, -0.10f };
+    /* knuckles far enough apart (and the fingers splayed a little) that each finger keeps a gap to the next */
+    static const float kn_w[4] = { 0.027f, 0.009f, -0.009f, -0.026f };
+    static const float splay[4] = { 0.10f, 0.03f, -0.05f, -0.13f };
     static const float lenf[4] = { 0.96f, 1.0f, 0.95f, 0.78f };
     static const float radf[4] = { 1.0f, 1.0f, 0.96f, 0.86f };
     static const float seg[3] = { 0.044f, 0.026f, 0.021f };
-    static const float fr[4] = { 0.0098f, 0.0088f, 0.0078f, 0.0068f };
+    static const float fr[4] = { 0.0090f, 0.0081f, 0.0072f, 0.0063f };
     KlyVec3 fj[4][4]; /* per finger: joints 1..3 and tip */
     for (int f = 0; f < 4; ++f) {
         KlyVec3 k = kly_v3_add(wr, kly_v3_add(kly_v3_scale(hax, kn_along[f] * hz), kly_v3_scale(hw, kn_w[f] * hz)));
@@ -322,15 +323,19 @@ void body_eval(const float *sp, CharBody *out) {
         }
     }
     KlyVec3 tj[4];
-    tj[0] = kly_v3_add(wr, kly_v3_add(kly_v3_add(kly_v3_scale(hax, 0.020f * hz), kly_v3_scale(hw, 0.020f * hz)),
+    /* the thumb leaves the base of the palm (its metacarpal in the thenar
+     * pad) angled forward along the hand and towards the palm, and curls a
+     * little towards the fingers: short of the index knuckle, a web
+     * between them */
+    tj[0] = kly_v3_add(wr, kly_v3_add(kly_v3_add(kly_v3_scale(hax, 0.028f * hz), kly_v3_scale(hw, 0.015f * hz)),
                                       kly_v3_scale(hpn, 0.010f * hz)));
     {
-        KlyVec3 d = kly_v3_norm(kly_v3_add(kly_v3_add(kly_v3_scale(hax, 0.55f), kly_v3_scale(hw, 0.65f)),
-                                           kly_v3_scale(hpn, 0.45f)));
-        static const float tseg[3] = { 0.042f, 0.032f, 0.026f };
+        KlyVec3 d = kly_v3_norm(kly_v3_add(kly_v3_add(kly_v3_scale(hax, 0.85f), kly_v3_scale(hw, 0.45f)),
+                                           kly_v3_scale(hpn, 0.08f)));
+        static const float tseg[3] = { 0.033f, 0.026f, 0.021f };
         for (int s = 0; s < 3; ++s) {
             tj[s + 1] = kly_v3_add(tj[s], kly_v3_scale(d, tseg[s] * hz));
-            d = kly_v3_norm(kly_v3_add(d, kly_v3_scale(hpn, 0.10f)));
+            d = kly_v3_norm(kly_v3_add(d, kly_v3_add(kly_v3_scale(hpn, 0.08f), kly_v3_scale(hw, -0.06f))));
         }
         for (int s = 0; s < 3; ++s) {
             J[J_THUMB1_L + s] = tj[s];
@@ -570,7 +575,7 @@ void body_eval(const float *sp, CharBody *out) {
     ellipsoid_along(b, J_ARM_L, G_ARM_L, kly_v3_add(kly_v3_lerp(sh, el, 0.42f), kly_v3(0, 0, -0.014f)), adir, kly_v3(0, 0, -1),
                     kly_v3(0.026f, 0.085f, 0.020f + 0.012f * cm_pos(mm + 0.2f) + 0.02f * cm_pos(P(fat_arms)) + 0.015f * cm_pos(fatr)),
                     0.02f);
-    cone(b, J_FOREARM_L, G_ARM_L, el, wr, elr, 0.025f * (0.95f + 0.05f * ff) * (1.0f + 0.05f * masc) * (1.0f + 0.3f * (agf - 1.0f)), 0.0f);
+    cone(b, J_FOREARM_L, G_ARM_L, el, wr, elr, 0.0256f * (0.95f + 0.05f * ff) * (1.0f + 0.05f * masc) * (1.0f + 0.3f * (agf - 1.0f)), 0.0f);
     /* the elbow point (olecranon), at the back */
     ellipsoid(b, J_FOREARM_L, G_ARM_L, kly_v3_add(el, kly_v3(0, 0.002f, -(elr - 0.007f))), kly_v3(0.011f, 0.013f, 0.008f), 0.008f);
     ellipsoid_along(b, J_FOREARM_L, G_ARM_L, kly_v3_add(kly_v3_lerp(el, wr, 0.27f), kly_v3_scale(hdo, 0.008f)), adir, hdo,
@@ -589,7 +594,7 @@ void body_eval(const float *sp, CharBody *out) {
         cone(b, j1 + 1, g, fj[f][1], fj[f][2], fr[1] * radf[f] * hz, fr[2] * radf[f] * hz, 0.0f);
         cone(b, j1 + 2, g, fj[f][2], fj[f][3], fr[2] * radf[f] * hz, fr[3] * radf[f] * hz, 0.0f);
     }
-    cone(b, J_THUMB1_L, G_THUMB_L, tj[0], tj[1], 0.0135f * hz, 0.0112f * hz, 0.006f);
+    cone(b, J_THUMB1_L, G_THUMB_L, tj[0], tj[1], 0.0125f * hz, 0.0112f * hz, 0.008f);
     cone(b, J_THUMB2_L, G_THUMB_L, tj[1], tj[2], 0.0112f * hz, 0.0098f * hz, 0.0f);
     cone(b, J_THUMB3_L, G_THUMB_L, tj[2], tj[3], 0.0098f * hz, 0.0085f * hz, 0.0f);
 

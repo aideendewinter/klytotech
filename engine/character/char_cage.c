@@ -66,13 +66,34 @@ typedef struct Tube {
     uint32_t mask;
     uint8_t part, band0;
     float even, tmax;
+    /* the rings' directions about the base loop's own centre rather than
+     * the first ring's (a tube that leaves its base at a slant, far from
+     * it: the thumb; about c[0] its loop's corners can fall on one side,
+     * out of order, and the tube comes out twisted and inside out) */
+    bool about_base;
 } Tube;
 
 /* Sweeps rings from a base loop; rings[k][i] receives the vertex ids. */
 static void tube(Cage *cg, const uint32_t *base, uint32_t n, const Tube *t, uint32_t rings[][MAXR]) {
     KlyVec3 a0 = kly_v3_norm(t->axis[0]);
-    KlyVec3 d[MAXR];
-    for (uint32_t i = 0; i < n; ++i) d[i] = perp_dir(kly_v3_sub(vp(cg, base[i]), t->c[0]), a0);
+    KlyVec3 d[MAXR], o = t->c[0];
+    if (t->about_base) {
+        o = kly_v3(0, 0, 0);
+        for (uint32_t i = 0; i < n; ++i) o = kly_v3_add(o, vp(cg, base[i]));
+        o = kly_v3_scale(o, 1.0f / (float)n);
+        /* about the base face's own normal (out towards the tube): seen
+         * along a tube that leaves at a slant its corners can line up edge
+         * on, and their order (so the tube's winding) is lost */
+        if (n == 4) {
+            KlyVec3 nb = kly_v3_cross(kly_v3_sub(vp(cg, base[2]), vp(cg, base[0])), kly_v3_sub(vp(cg, base[3]), vp(cg, base[1])));
+            if (kly_v3_len2(nb) > 1e-14f) {
+                nb = kly_v3_norm(nb);
+                if (kly_v3_dot(nb, kly_v3_sub(t->c[0], o)) < 0) nb = kly_v3_neg(nb);
+                a0 = nb;
+            }
+        }
+    }
+    for (uint32_t i = 0; i < n; ++i) d[i] = perp_dir(kly_v3_sub(vp(cg, base[i]), o), a0);
     /* even out the angular spacing, keeping the order */
     KlyVec3 u = d[0], w = kly_v3_cross(a0, u);
     float ang[MAXR], acc = 0;
@@ -89,7 +110,10 @@ static void tube(Cage *cg, const uint32_t *base, uint32_t n, const Tube *t, uint
     for (uint32_t i = 0; i < n; ++i) {
         float e = sgn * 2.0f * KLY_PI * (float)i / (float)n;
         float a = cm_lerp(ang[i], e, t->even);
-        d[i] = kly_v3_add(kly_v3_scale(u, cm_cos(a)), kly_v3_scale(w, cm_sin(a)));
+        /* about the base's normal its corners turn the other way round than the
+         * rings must (seen along the tube): mirrored, or the tube comes out
+         * turned inside out */
+        d[i] = kly_v3_add(kly_v3_scale(u, cm_cos(a)), kly_v3_scale(w, (t->about_base ? -1.0f : 1.0f) * cm_sin(a)));
     }
     for (uint32_t k = 0; k < t->nrings; ++k) {
         KlyQuat q = cm_quat_between(a0, kly_v3_norm(t->axis[k]));
@@ -174,7 +198,7 @@ static void build_arm(Cage *cg, int side, const uint32_t *socket) {
         KlyVec3 t1 = b->joint[j1], t2 = b->joint[j1 + 1], t3 = b->joint[j1 + 2], tip = b->tail[j1 + 2];
         uint32_t base[4] = { P[0][9], P[0][0], P[1][0], P[1][9] };
         Tube th = { .nrings = 3, .mask = GB(G_THUMB_L + go), .part = (uint8_t)(G_THUMB_L + go), .band0 = 0,
-                    .even = 0.8f, .tmax = 0.05f };
+                    .even = 0.6f, .tmax = 0.05f, .about_base = true };
         th.c[0] = t2;
         th.c[1] = t3;
         th.c[2] = kly_v3_lerp(t3, tip, 0.65f);

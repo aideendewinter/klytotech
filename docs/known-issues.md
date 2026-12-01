@@ -98,6 +98,30 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   and the hair cap out again (`KlyCharBake.crease_rest`): about 2 ms on
   one thread and 1.2 on four workers for 1900 garment vertices, 0.9-1 ms
   for the long hair's cap alone, and writing them into the mesh 0.04 ms.
+- Shading and textures (`char_skin.c`, `char_cloth.c`, `char_paint.c`):
+  the face gets a small part of the atlas (about 200 by 100 texels of
+  the 1024 square skin), so its pores and fine lines are band-limited
+  away and read as soft relief only up close; the clothes' texture is
+  half the skin's size (a texel is about 4 mm), so fabrics are painted
+  at the scale they read at (ribs at hems and cuffs, twill, slubs,
+  grain), not thread by thread. Short, curly and coily hair are textured
+  shells with the strand highlight, but their silhouettes are still the
+  shells' (no alpha fringe or fins), their strands read only up close
+  (a grey multiplier of the hair colour: faint on dark hair), and the
+  shells' highlight runs along the atlas's v, which is only roughly the
+  strands' direction. The thumb's root, where its tube leaves the
+  palm's side face, still shows a few small folds up close. Toes are
+  painted on the foot's one
+  rounded front (grooves, nails); the template's triangle budget (24,000
+  of 25,000 used) leaves no room for modelled toes. Changing a
+  garment's colour repaints the clothes' texture (tens of milliseconds
+  on the workers), as a skin edit repaints the skin's. Painting is most
+  of a first bake: `character_bake_timings`' full bake (512 square
+  textures, one thread, ReleaseFast) went from 58 to 127 ms with the
+  normal and ORM maps, the clothes and the hair's strands (the rows run
+  on the workers when the baker has some; skeletal re-bakes keep the
+  textures and stayed within a few percent, the live shapes'
+  refinements within about 10%: the shells' copies at UV seams).
 - Twist and bends (`char_correct.c`, `joint_bend_morphs` in `char_bake.c`):
   the forearm's twist bone takes the hand's twist about the forearm, so a
   clip that keys pronation on the forearm bone itself (some do) still

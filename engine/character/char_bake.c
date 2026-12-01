@@ -103,6 +103,10 @@ typedef struct RigidGen {
 #define BAKE_COLLIDER_MAX 32
 #define BAKE_STRAND_MAX ((BAKE_JOINT_MAX - J_COUNT) / HAIR_BONES)
 
+/* Painted textures: skin, eyes, clothes (every garment), hair (shells,
+ * tubes, the bun). */
+enum { TEX_SKIN, TEX_EYES, TEX_CLOTH, TEX_HAIR, TEX_COUNT };
+
 struct KlyCharBaker {
     const CharBase *b;
     bool baked;
@@ -151,12 +155,17 @@ struct KlyCharBaker {
     int32_t follow_part[KLY_CHAR_GARMENT_COUNT + 2];
     CharTexel *gbuf;
     uint32_t gbuf_size;
-    KlyCharBytes skin_px, eye_px, hair_px;
+    KlyCharBytes hair_px;
     bool hair_tex_valid;
     uint32_t hair_w, hair_h, hair_mips;
-    uint64_t skin_key, eye_key, skin_hash, eye_hash, hair_hash;
-    bool skin_valid, eye_valid;
-    uint32_t skin_size, skin_mips, eye_w, eye_h, eye_mips;
+    uint64_t hair_hash;
+    /* the painted textures (TEX_*), each kept while its inputs (key) are
+     * the last bake's; hashes of the base colour, normal and ORM levels */
+    CharMaps tex[TEX_COUNT];
+    uint64_t tex_key[TEX_COUNT], tex_hash[TEX_COUNT][3];
+    bool tex_valid[TEX_COUNT];
+    /* the output textures' indices by material map (-1 = none) */
+    int32_t ti[TEX_COUNT][3], ti_cards;
     CharPartVec parts;
     PushCache push;
     /* each morph target's ring (the vertices whose normals it changes) and
@@ -201,7 +210,7 @@ struct KlyCharBaker {
     KlyVec(uint64_t) morder; /* the morph tasks by cost */
     KlyCharMaterial o_mat[MAT_COUNT];
     char mat_names[MAT_COUNT][32];
-    KlyCharTexture o_tex[3];
+    KlyCharTexture o_tex[KLY_CHAR_MAX_TEXTURES];
     KlyCharBake out;
     uint64_t h[6];
     uint64_t h3_arrays;          /* morph hash without the weights */
@@ -618,8 +627,7 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     attach_free(&bk->facial);
     for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) attach_free(&bk->garment[g]);
     kly_free(bk->gbuf);
-    kly_vec_free(&bk->skin_px);
-    kly_vec_free(&bk->eye_px);
+    for (int t = 0; t < TEX_COUNT; ++t) char_maps_free(&bk->tex[t]);
     for (uint32_t i = 0; i < bk->parts.len; ++i) part_free(&bk->parts.data[i]);
     kly_vec_free(&bk->parts);
     for (uint32_t i = 0; i < RIGID_GEN_MAX; ++i) kly_vec_free(&bk->rgen[i].far);
@@ -2711,9 +2719,24 @@ static void crease_correct(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *p
         CharPose ps = { b, bk->pw, bk->nw, bk->jw, bk->lw, bk->eu * S, S };
         MorphDisp md = { ms->dw, ms->dn, ms->in_s, ms->in_r, reach };
         bool begun = false;
+        /* a shell's copies at UV seams (weld) push as their first copy does:
+         * when that one is in the list too, they take its result */
+        KlyMap at = { 0 };
+        KlyVec(uint32_t) copies = { 0 };
+        for (uint32_t i = 0; i < ms->creases.len; ++i) kly_map_set(&at, ms->creases.data[i], (uint64_t)i + 1);
+        uint8_t *done = kly_calloc(ms->creases.len + 1, 1);
         for (uint32_t i = 0; i < ms->creases.len; ++i) {
             if (ms->cancel && !(i & 63) && atomic_load(ms->cancel)) break;
             uint32_t o = ms->creases.data[i];
+            {
+                const CharPart *wp = &bk->parts.data[ms->part_of[o]];
+                uint32_t local = o - part_first[ms->part_of[o]];
+                if (wp->weld.len == wp->p.len && wp->weld.data[local] != local &&
+                    kly_map_get_or(&at, part_first[ms->part_of[o]] + wp->weld.data[local], 0)) {
+                    kly_vec_push(&copies, i);
+                    continue;
+                }
+            }
             KlyVec3 base = bk->o_pos.data[o];
             if (base.x < box.min.x || base.y < box.min.y || base.z < box.min.z || base.x > box.max.x || base.y > box.max.y ||
                 base.z > box.max.z)
@@ -2761,11 +2784,30 @@ static void crease_correct(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *p
             if (!ms->rm[o]) kly_vec_push(&ms->marked, o);
             ms->rm[o] = 1;
             ms->ro[o] = total;
+            done[i] = 1;
             if (ms->rec) {
                 kly_vec_push(&ms->rec[ms->tindex].idx, o);
                 kly_vec_push(&ms->rec[ms->tindex].d, c);
             }
         }
+        for (uint32_t k = 0; k < copies.len; ++k) {
+            uint32_t i = copies.data[k], o = ms->creases.data[i];
+            const CharPart *wp = &bk->parts.data[ms->part_of[o]];
+            uint32_t first = part_first[ms->part_of[o]] + wp->weld.data[o - part_first[ms->part_of[o]]];
+            uint32_t fi = (uint32_t)kly_map_get_or(&at, first, 0) - 1;
+            if (!done[fi]) continue;
+            KlyVec3 d = ms->rm[o] ? ms->ro[o] : kly_v3(0, 0, 0);
+            if (!ms->rm[o]) kly_vec_push(&ms->marked, o);
+            ms->rm[o] = 1;
+            ms->ro[o] = ms->ro[first];
+            if (ms->rec) {
+                kly_vec_push(&ms->rec[ms->tindex].idx, o);
+                kly_vec_push(&ms->rec[ms->tindex].d, kly_v3_sub(ms->ro[first], d));
+            }
+        }
+        kly_free(done);
+        kly_vec_free(&copies);
+        kly_map_free(&at);
         if (begun) crease_disp_end(ms->cd);
     }
 }
@@ -2783,17 +2825,26 @@ static void material_for(KlyCharBaker *bk, int slot, const KlyCharacter *c, bool
     d->base_color = kly_v4(1, 1, 1, 1);
     d->roughness = 0.5f;
     d->base_color_texture = KLY_BINDLESS_NONE;
-    m->texture = -1;
+    d->normal_texture = d->metal_rough_texture = d->occlusion_texture = d->emissive_texture = KLY_BINDLESS_NONE;
+    m->texture = m->normal_texture = m->orm_texture = -1;
     char *name = bk->mat_names[slot];
     bool toon = c->shading == KLY_CHAR_SHADING_TOON;
+    /* the painted maps of a texture (TEX_*) */
+#define USE_TEX_(t)                                                                                                    \
+    (m->texture = bk->ti[t][0], m->normal_texture = bk->ti[t][1], m->orm_texture = bk->ti[t][2])
     switch (slot) {
     case MAT_SKIN:
         snprintf(name, 32, "skin");
         d->roughness = 0.52f;
         d->wrap = 0.45f;
         d->toon = toon ? 3.0f : 0.0f;
-        if (textures) m->texture = 0;
-        else d->base_color = lin4(kly_char_skin_srgb(c->skin.tone, (KlyCharUndertone)c->skin.undertone, c->skin.undertone_strength), 1);
+        if (textures) {
+            USE_TEX_(TEX_SKIN);
+            d->roughness = CHAR_SKIN_ROUGH; /* the ORM map's roughness is relative to it */
+            d->normal_scale = 1.0f;
+        } else {
+            d->base_color = lin4(kly_char_skin_srgb(c->skin.tone, (KlyCharUndertone)c->skin.undertone, c->skin.undertone_strength), 1);
+        }
         break;
     case MAT_INNER:
         snprintf(name, 32, "mouth");
@@ -2804,8 +2855,12 @@ static void material_for(KlyCharBaker *bk, int slot, const KlyCharacter *c, bool
         snprintf(name, 32, "eyes");
         d->roughness = 0.12f;
         d->toon = toon ? 2.0f : 0.0f;
-        if (textures) m->texture = 1;
-        else d->base_color = lin4(c->eyes.iris, 1);
+        if (textures) {
+            USE_TEX_(TEX_EYES);
+            d->roughness = CHAR_EYE_ROUGH;
+        } else {
+            d->base_color = lin4(c->eyes.iris, 1);
+        }
         break;
     case MAT_TEETH:
         snprintf(name, 32, "teeth");
@@ -2818,21 +2873,29 @@ static void material_for(KlyCharBaker *bk, int slot, const KlyCharacter *c, bool
         d->roughness = 0.45f;
         d->wrap = 0.3f;
         break;
-    case MAT_HAIR:
+    case MAT_HAIR: {
         snprintf(name, 32, "hair");
-        d->base_color = lin4(kly_char_hair_srgb(&c->hair), 1);
+        KlyVec4 hc = lin4(kly_char_hair_srgb(&c->hair), 1);
+        d->base_color = hc;
         d->roughness = 0.55f;
-        d->flags = KLY_RENDER_MATERIAL_DOUBLE_SIDED;
+        d->flags = KLY_RENDER_MATERIAL_DOUBLE_SIDED | KLY_RENDER_MATERIAL_HAIR;
         d->toon = toon ? 3.0f : 0.0f;
+        if (textures && bk->ti[TEX_HAIR][0] >= 0) {
+            m->texture = bk->ti[TEX_HAIR][0];
+            /* the strands texture is a multiplier about 0.85 on average */
+            d->base_color = kly_v4(fminf(hc.x * 1.15f, 1.0f), fminf(hc.y * 1.15f, 1.0f), fminf(hc.z * 1.15f, 1.0f), 1);
+        }
         break;
+    }
     case MAT_HAIR_CARDS:
         snprintf(name, 32, "hair.cards");
         d->base_color = lin4(kly_char_hair_srgb(&c->hair), 1);
         d->roughness = 0.5f;
-        d->flags = KLY_RENDER_MATERIAL_DOUBLE_SIDED | (textures ? KLY_RENDER_MATERIAL_ALPHA_MASK | KLY_RENDER_MATERIAL_ALPHA_DITHER : 0);
+        d->flags = KLY_RENDER_MATERIAL_DOUBLE_SIDED | KLY_RENDER_MATERIAL_HAIR |
+                   (textures ? KLY_RENDER_MATERIAL_ALPHA_MASK | KLY_RENDER_MATERIAL_ALPHA_DITHER : 0);
         d->alpha_cutoff = 0.5f;
         d->toon = toon ? 3.0f : 0.0f;
-        if (textures) m->texture = 2;
+        if (textures) m->texture = bk->ti_cards;
         break;
     case MAT_GLASSES_FRAME:
         snprintf(name, 32, "glasses_frame");
@@ -2873,9 +2936,18 @@ static void material_for(KlyCharBaker *bk, int slot, const KlyCharacter *c, bool
             d->roughness = 0.8f;
             d->flags = KLY_RENDER_MATERIAL_DOUBLE_SIDED;
             d->toon = toon ? 3.0f : 0.0f;
+            if (textures && bk->ti[TEX_CLOTH][0] >= 0) {
+                /* the clothes' texture carries the colour, the fabric's
+                 * roughness and its relief */
+                USE_TEX_(TEX_CLOTH);
+                d->base_color = kly_v4(1, 1, 1, 1);
+                d->roughness = CHAR_CLOTH_ROUGH;
+                d->wrap = 0.2f;
+            }
         }
         break;
     }
+#undef USE_TEX_
     m->name = name;
 }
 
@@ -3436,8 +3508,8 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     refine_stop(bk);
     const CharBase *b = bk->b;
     KlyCharBakeOptions opt = opt_in ? *opt_in : (KlyCharBakeOptions){ .gates = kly_char_gates_default() };
-    uint32_t tex_size = opt.texture_size ? opt.texture_size : 512;
-    if (tex_size < 64 || tex_size > 4096 || (tex_size & (tex_size - 1))) tex_size = 512;
+    uint32_t tex_size = opt.texture_size ? opt.texture_size : 1024;
+    if (tex_size < 64 || tex_size > 4096 || (tex_size & (tex_size - 1))) tex_size = 1024;
     if (bk->ntt != b->nt + b->nt_anatomy) build_transposed(bk);
 
     KlyCharacter c;
@@ -3872,44 +3944,66 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     /* 9. textures */
     bool textures = !opt.no_textures;
     uint32_t ntex = 0;
+    for (int t = 0; t < TEX_COUNT; ++t) bk->ti[t][0] = bk->ti[t][1] = bk->ti[t][2] = -1;
+    bk->ti_cards = -1;
     if (textures) {
         if (!bk->gbuf || bk->gbuf_size != tex_size) {
             kly_free(bk->gbuf);
             bk->gbuf = skin_gbuffer(b, tex_size);
             bk->gbuf_size = tex_size;
-            bk->skin_valid = false;
+            for (int t = 0; t < TEX_COUNT; ++t) bk->tex_valid[t] = false;
         }
-        uint64_t sk = kly_hash_combine(kly_hash_bytes(&c.skin, sizeof c.skin, c.seed), kly_hash_bytes(&c.hair, offsetof(KlyCharHair, dye) + sizeof(KlyVec3), 7));
-        sk = kly_hash_combine(sk, ((uint64_t)nudity << 1) | (uint64_t)chest);
-        sk = kly_hash_combine(sk, kly_hash_bytes(&c.anatomy, sizeof c.anatomy, 3));
-        if (!bk->skin_valid || bk->skin_key != sk || bk->skin_size != tex_size) {
-            skin_texture(b, bk->gbuf, tex_size, &c, nudity, chest, &bk->skin_px, &bk->skin_mips);
-            bk->skin_hash = kly_hash_bytes(bk->skin_px.data, bk->skin_px.len, 0);
-            bk->skin_key = sk;
-            bk->skin_size = tex_size;
-            bk->skin_valid = true;
+        /* each texture's inputs; the clothes at half the skin's size (painted at
+         * the scale fabrics read at; much of it is under other layers) */
+        bool any_cloth = false;
+        for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) any_cloth = any_cloth || mat_n[MAT_GARMENT + g];
+        uint32_t half = tex_size >= 128 ? tex_size / 2 : tex_size;
+        uint64_t key[TEX_COUNT];
+        key[TEX_SKIN] = kly_hash_combine(kly_hash_bytes(&c.skin, sizeof c.skin, c.seed),
+                                         kly_hash_bytes(&c.hair, offsetof(KlyCharHair, dye) + sizeof(KlyVec3), 7));
+        key[TEX_SKIN] = kly_hash_combine(key[TEX_SKIN], ((uint64_t)nudity << 1) | (uint64_t)chest);
+        key[TEX_SKIN] = kly_hash_combine(key[TEX_SKIN], kly_hash_bytes(&c.anatomy, sizeof c.anatomy, 3));
+        key[TEX_EYES] = kly_hash_bytes(&c.eyes, sizeof c.eyes, 11);
+        key[TEX_CLOTH] = kly_hash_combine(kly_hash_bytes(wear, sizeof wear, c.seed), c.garments.len);
+        for (uint32_t i = 0; i < c.garments.len; ++i)
+            key[TEX_CLOTH] = kly_hash_combine(key[TEX_CLOTH], kly_hash_bytes(&c.garments.data[i], sizeof(KlyCharGarment), i));
+        key[TEX_HAIR] = kly_hash_combine(kly_hash_u64((uint64_t)c.hair.style + 1), (uint64_t)c.hair.facial + 1);
+        bool want[TEX_COUNT] = { true, true, any_cloth, mat_n[MAT_HAIR] > 0 };
+        for (int t = 0; t < TEX_COUNT; ++t) {
+            if (!want[t]) continue;
+            if (!bk->tex_valid[t] || bk->tex_key[t] != key[t]) {
+                CharMaps *m = &bk->tex[t];
+                if (t == TEX_SKIN) skin_texture(b, bk->gbuf, tex_size, &c, nudity, chest, bk->jobs, m);
+                else if (t == TEX_EYES) eye_texture(&c.eyes, bk->jobs, m);
+                else if (t == TEX_CLOTH) cloth_texture(b, bk->gbuf, tex_size, half, &c, wear, bk->jobs, m);
+                else hair_atlas_texture(b, bk->gbuf, tex_size, tex_size, &c, bk->jobs, m);
+                bk->tex_hash[t][0] = kly_hash_bytes(m->albedo.data, m->albedo.len, 0);
+                bk->tex_hash[t][1] = m->normal.len ? kly_hash_bytes(m->normal.data, m->normal.len, 1) : 0;
+                bk->tex_hash[t][2] = m->orm.len ? kly_hash_bytes(m->orm.data, m->orm.len, 2) : 0;
+                bk->tex_key[t] = key[t];
+                bk->tex_valid[t] = true;
+            }
+            static const char *const names[TEX_COUNT][3] = { { "skin", "skin.normal", "skin.orm" },
+                                                             { "eyes", "eyes.normal", "eyes.orm" },
+                                                             { "clothes", "clothes.normal", "clothes.orm" },
+                                                             { "hair.strands", NULL, NULL } };
+            const CharMaps *m = &bk->tex[t];
+            const KlyCharBytes *px[3] = { &m->albedo, &m->normal, &m->orm };
+            for (int k = 0; k < 3; ++k) {
+                if (!px[k]->len) continue;
+                bk->ti[t][k] = (int32_t)ntex;
+                bk->o_tex[ntex++] = (KlyCharTexture){ names[t][k], m->w, m->h, m->mips, px[k]->data, px[k]->len, bk->tex_hash[t][k], k > 0 };
+            }
         }
-        uint64_t ek = kly_hash_bytes(&c.eyes, sizeof c.eyes, 11);
-        if (!bk->eye_valid || bk->eye_key != ek) {
-            eye_texture(&c.eyes, &bk->eye_px, &bk->eye_w, &bk->eye_h, &bk->eye_mips);
-            bk->eye_hash = kly_hash_bytes(bk->eye_px.data, bk->eye_px.len, 0);
-            bk->eye_key = ek;
-            bk->eye_valid = true;
-        }
-        bk->o_tex[0] = (KlyCharTexture){ "skin", tex_size, tex_size, bk->skin_mips, bk->skin_px.data, bk->skin_px.len,
-                                         bk->skin_hash };
-        bk->o_tex[1] = (KlyCharTexture){ "eyes", bk->eye_w, bk->eye_h, bk->eye_mips, bk->eye_px.data, bk->eye_px.len,
-                                         bk->eye_hash };
-        ntex = 2;
         if (mat_n[MAT_HAIR_CARDS]) {
             if (!bk->hair_tex_valid) {
                 hair_texture(&bk->hair_px, &bk->hair_w, &bk->hair_h, &bk->hair_mips);
                 bk->hair_hash = kly_hash_bytes(bk->hair_px.data, bk->hair_px.len, 0);
                 bk->hair_tex_valid = true;
             }
-            bk->o_tex[2] = (KlyCharTexture){ "hair", bk->hair_w, bk->hair_h, bk->hair_mips, bk->hair_px.data, bk->hair_px.len,
-                                             bk->hair_hash };
-            ntex = 3;
+            bk->ti_cards = (int32_t)ntex;
+            bk->o_tex[ntex++] = (KlyCharTexture){ "hair", bk->hair_w, bk->hair_h, bk->hair_mips, bk->hair_px.data, bk->hair_px.len,
+                                                  bk->hair_hash, false };
         }
     }
     for (int m = 0; m < MAT_COUNT; ++m) {
@@ -3984,9 +4078,10 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         h[4] = hash_bytes(h[4], &bk->o_mat[m].desc, sizeof(KlyMaterialDesc));
         h[4] = kly_hash_combine(h[4], kly_hash_cstr(bk->o_mat[m].name));
         h[4] = kly_hash_combine(h[4], (uint64_t)(int64_t)bk->o_mat[m].texture);
+        h[4] = kly_hash_combine(h[4], ((uint64_t)(uint32_t)bk->o_mat[m].normal_texture << 32) | (uint32_t)bk->o_mat[m].orm_texture);
     }
     h[5] = ntex;
-    for (uint32_t t = 0; t < ntex; ++t) h[5] = kly_hash_combine(h[5], bk->o_tex[t].hash);
+    for (uint32_t t = 0; t < ntex; ++t) h[5] = kly_hash_combine(kly_hash_combine(h[5], bk->o_tex[t].hash), bk->o_tex[t].linear);
     uint32_t dirty = 0;
     if (!bk->baked) dirty = KLY_CHAR_DIRTY_POSITIONS | KLY_CHAR_DIRTY_TOPOLOGY | KLY_CHAR_DIRTY_SKELETON | KLY_CHAR_DIRTY_MORPHS |
                             KLY_CHAR_DIRTY_MATERIALS | KLY_CHAR_DIRTY_TEXTURES;

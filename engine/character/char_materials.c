@@ -26,3 +26,23 @@ uint64_t kly_char_material_slot(const KlyCharacterMaterials *m, const char *mate
     if (starts_with(material, "garment")) return m->garments;
     return m->accessories; /* glasses, jewellery and whatever else the bake adds */
 }
+
+static uint32_t bound(int32_t t, const uint32_t *bindless, uint32_t count) {
+    return t >= 0 && (uint32_t)t < count && bindless ? bindless[t] : KLY_BINDLESS_NONE;
+}
+
+KlyMaterialDesc kly_char_material_desc(const KlyCharMaterial *m, const uint32_t *bindless, uint32_t count) {
+    KlyMaterialDesc d = m->desc;
+    d.base_color_texture = bound(m->texture, bindless, count);
+    if (d.base_color_texture == KLY_BINDLESS_NONE && m->texture >= 0) d.base_color = kly_v4(0.75f, 0.6f, 0.5f, 1);
+    uint32_t n = bound(m->normal_texture, bindless, count), orm = bound(m->orm_texture, bindless, count);
+    if (n != KLY_BINDLESS_NONE) {
+        d.normal_texture = n;
+        d.texture_mask |= KLY_MATERIAL_TEX_NORMAL;
+    }
+    if (orm != KLY_BINDLESS_NONE) {
+        d.metal_rough_texture = d.occlusion_texture = orm;
+        d.texture_mask |= KLY_MATERIAL_TEX_METAL_ROUGH | KLY_MATERIAL_TEX_OCCLUSION;
+    }
+    return d;
+}

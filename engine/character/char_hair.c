@@ -660,10 +660,20 @@ static void strip_eval(const HairRig *rig, const HairStrip *s, const KlyVec3 *gp
             prev_side = side;
             float v = (float)i / (float)(HAIR_PTS - 1), w = s->width[i] * S;
             CharSkinW sk = strip_skin(s, first_joint, i);
+            /* shading normals: the hair's volume (out from a line down
+             * through the head, so hair hanging below it faces out, not
+             * down), the card's own facing and a roll across it (each card
+             * shades as a rounded lock, not a flat plane) */
+            KlyVec3 axis = kly_v3(hc.x, cm_clamp(P[i].y, hc.y - 0.40f * S, hc.y - 0.02f * S), hc.z - 0.01f * S);
+            KlyVec3 vol = kly_v3_sub(P[i], axis);
+            vol = kly_v3_sub(vol, kly_v3_scale(t, kly_v3_dot(vol, t)));
+            vol = kly_v3_len2(vol) > 1e-12f ? kly_v3_norm(vol) : o;
+            KlyVec3 facing = kly_v3_dot(o, vol) < 0 ? kly_v3_neg(o) : o;
+            KlyVec3 nb = kly_v3_add(kly_v3_scale(vol, 0.6f), kly_v3_scale(facing, 0.4f));
             for (int e = 0; e < 2; ++e) {
                 uint32_t id = part_vertex(p, kly_v3_add(P[i], kly_v3_scale(side, e ? w : -w)), kly_v2(e ? s->u1 : s->u0, v), 0);
                 p->skin.data[id] = sk;
-                p->n.data[id] = o;
+                p->n.data[id] = kly_v3_norm(kly_v3_add(nb, kly_v3_scale(side, e ? 0.45f : -0.45f)));
                 kly_vec_push(&p->bind, *root);
             }
         }
@@ -675,7 +685,8 @@ static void strip_eval(const HairRig *rig, const HairStrip *s, const KlyVec3 *gp
     } else {
         float rad[HAIR_PTS];
         for (int i = 0; i < HAIR_PTS; ++i) rad[i] = s->width[i] * S;
-        part_tube(p, P, rad, HAIR_PTS, s->sides, s->flatten, s->flat, true, 0, kly_v2(0, 0), kly_v2(1, 1));
+        part_tube_mirrored(p, P, rad, HAIR_PTS, s->sides, s->flatten, s->flat, true, 0, kly_v2(CHAR_UV_STRANDS[0], CHAR_UV_STRANDS[1]),
+                           kly_v2(CHAR_UV_STRANDS[2], CHAR_UV_STRANDS[3]));
         /* skin: ring i belongs to point i; the caps to the ends */
         uint32_t ring = (uint32_t)s->sides;
         for (uint32_t k = first; k < p->p.len; ++k) {
@@ -711,7 +722,7 @@ void hair_rig_eval(const HairRig *rig, const CharPose *ps, const KlyCharCollider
         }
         strip_eval(rig, s, gp, ps, cc, ncc, prm.radius, first_joint, *pp);
     }
-    /* tubes get smooth normals; cards keep theirs (facing out from the head) */
+    /* tubes get smooth normals; cards keep theirs (the hair volume's, rolled across each card) */
     if (tubes) part_normals(tubes);
     if (!gp_out) kly_free(gp);
 }
@@ -797,16 +808,26 @@ void hair_texture(KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips) {
                     size_t at = (size_t)y * W + x0 + (uint32_t)xi;
                     if (a > alpha[at]) {
                         alpha[at] = a;
-                        val[at] = tone * (0.55f + 0.45f * cm_smoothstep(0.0f, 0.3f, v)) * (1.0f - 0.25f * cm_saturate(d / (hw + 0.5f)));
+                        /* painterly clumps: a lit middle, darker sides
+                         * (each card reads as a lock with volume), darker
+                         * roots, lighter tips */
+                        float rel = ((float)xi + 0.5f - (float)cw * 0.5f) / ((float)cw * 0.5f);
+                        float vol = 1.0f - 0.32f * rel * rel;
+                        float root = 0.6f + 0.4f * cm_smoothstep(0.0f, 0.3f, v);
+                        float tip = 1.0f + 0.12f * cm_smoothstep(0.45f, 0.95f, v);
+                        val[at] = tone * vol * root * tip * (1.0f - 0.22f * cm_saturate(d / (hw + 0.5f)));
                     }
                 }
             }
         }
     }
     for (uint32_t i = 0; i < W * H; ++i) {
-        float s = char_linear_to_srgb3(kly_v3(val[i], 0, 0)).x;
-        uint8_t g = (uint8_t)(cm_saturate(s) * 255.0f + 0.5f);
-        px->data[4 * i] = px->data[4 * i + 1] = px->data[4 * i + 2] = g;
+        /* the tips a touch warmer (sun-bleached), as a tint of the colour */
+        float tip = cm_smoothstep(0.5f, 0.98f, ((float)(i / W) + 0.5f) / (float)H);
+        KlyVec3 s = char_linear_to_srgb3(kly_v3(val[i], val[i] * (1.0f - 0.04f * tip), val[i] * (1.0f - 0.12f * tip)));
+        px->data[4 * i] = (uint8_t)(cm_saturate(s.x) * 255.0f + 0.5f);
+        px->data[4 * i + 1] = (uint8_t)(cm_saturate(s.y) * 255.0f + 0.5f);
+        px->data[4 * i + 2] = (uint8_t)(cm_saturate(s.z) * 255.0f + 0.5f);
         px->data[4 * i + 3] = (uint8_t)(cm_saturate(alpha[i]) * 255.0f + 0.5f);
     }
     kly_free(val);
@@ -827,17 +848,17 @@ void hair_texture(KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips) {
         uint8_t *dst = px->data + at;
         for (uint32_t y = 0; y < nh; ++y)
             for (uint32_t x = 0; x < nw; ++x) {
-                float cs = 0, as = 0;
+                float cs[3] = { 0, 0, 0 }, as = 0;
                 for (int k = 0; k < 4; ++k) {
                     uint32_t sx = KLY_MIN(2 * x + (uint32_t)(k & 1), cw - 1), sy = KLY_MIN(2 * y + (uint32_t)(k >> 1), ch - 1);
                     const uint8_t *s = &src[((size_t)sy * cw + sx) * 4];
                     float al = (float)s[3] / 255.0f;
-                    cs += (float)s[0] * al;
+                    for (int c = 0; c < 3; ++c) cs[c] += (float)s[c] * al;
                     as += al;
                 }
-                uint8_t g = as > 0 ? (uint8_t)(cs / as + 0.5f) : src[((size_t)KLY_MIN(2 * y, ch - 1) * cw + KLY_MIN(2 * x, cw - 1)) * 4];
                 uint8_t *d = &dst[((size_t)y * nw + x) * 4];
-                d[0] = d[1] = d[2] = g;
+                const uint8_t *first = &src[((size_t)KLY_MIN(2 * y, ch - 1) * cw + KLY_MIN(2 * x, cw - 1)) * 4];
+                for (int c = 0; c < 3; ++c) d[c] = as > 0 ? (uint8_t)(cs[c] / as + 0.5f) : first[c];
                 a[(size_t)y * nw + x] = as * 0.25f;
             }
         /* the scale that gives the top level's coverage (bisection) */

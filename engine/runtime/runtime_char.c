@@ -93,7 +93,7 @@ typedef struct RtCharSlot {
     uint8_t rest;              /* KlyCharRest of the skeleton and mesh last built */
     KlyCharProxy *proxy;       /* the stand-in while the base is generated */
     const KlyCharBake *proxy_bake; /* set while the stand-in is what is (to be) applied */
-    uint64_t tex_guid[3];
+    uint64_t tex_guid[KLY_CHAR_MAX_TEXTURES];
     uint32_t tex_count;
     uint64_t slots_hash;       /* KlyCharacterMaterials applied last */
     KlyCharSecondary *sec;     /* legs and hair on the applied bake */
@@ -369,7 +369,7 @@ static uint32_t upload_texture(KlyRenderer *r, const KlyCharTexture *t, uint64_t
         w = w > 1 ? w / 2 : 1;
         h = h > 1 ? h / 2 : 1;
     }
-    KlyRenderTextureDesc d = { KLY_FORMAT_RGBA8_SRGB, t->width, t->height, t->mip_count < 16 ? t->mip_count : 16, mips, t->name,
+    KlyRenderTextureDesc d = { t->linear ? KLY_FORMAT_RGBA8_UNORM : KLY_FORMAT_RGBA8_SRGB, t->width, t->height, t->mip_count < 16 ? t->mip_count : 16, mips, t->name,
                                NULL };
     return kly_renderer_texture_acquire(r, guid, &d);
 }
@@ -394,22 +394,18 @@ static void apply_materials(KlyRuntime *rt, RtChar *c, RtCharSlot *s, const KlyC
     KlyRenderer *r = kly_runtime_renderer(rt);
     KlyMaterialDesc mats[64];
     uint32_t n = b->material_count < 64 ? b->material_count : 64;
-    uint32_t tex[3] = { KLY_BINDLESS_NONE, KLY_BINDLESS_NONE, KLY_BINDLESS_NONE };
+    uint32_t tex[KLY_CHAR_MAX_TEXTURES], ntex = b->texture_count < KLY_CHAR_MAX_TEXTURES ? b->texture_count : KLY_CHAR_MAX_TEXTURES;
+    for (uint32_t t = 0; t < KLY_CHAR_MAX_TEXTURES; ++t) tex[t] = KLY_BINDLESS_NONE;
     if (r) {
         release_textures(rt, s);
-        for (uint32_t t = 0; t < b->texture_count && t < 3; ++t) {
+        for (uint32_t t = 0; t < ntex; ++t) {
             uint64_t guid = kly_hash_combine(lib_id(s, b->textures[t].name), b->textures[t].hash) | 1u;
             tex[t] = upload_texture(r, &b->textures[t], guid);
             s->tex_guid[s->tex_count++] = guid;
             c->uploads++;
         }
     }
-    for (uint32_t m = 0; m < n; ++m) {
-        mats[m] = b->materials[m].desc;
-        int32_t t = b->materials[m].texture;
-        if (t >= 0 && t < 3) mats[m].base_color_texture = tex[t];
-        if (mats[m].base_color_texture == KLY_BINDLESS_NONE && t >= 0) mats[m].base_color = kly_v4(0.75f, 0.6f, 0.5f, 1);
-    }
+    for (uint32_t m = 0; m < n; ++m) mats[m] = kly_char_material_desc(&b->materials[m], tex, ntex);
     rt_anim_set_materials(rt, lib_id(s, "char.mesh"), mats, n, s->tex_guid, s->tex_count);
     apply_slots(rt, s, b);
 }
@@ -736,7 +732,7 @@ void rt_char_schedule(KlyRuntime *rt) {
                 if (b) apply_slots(rt, s, b);
             }
             /* interactive with workers (the refinement runs on them) */
-            KlyCharBakeOptions opt = { .gates = g, .texture_size = rt->render ? 512 : 64, .no_textures = !rt->render,
+            KlyCharBakeOptions opt = { .gates = g, .texture_size = rt->render ? 1024 : 64, .no_textures = !rt->render,
                                        .interactive = rt->jobs != NULL };
             uint64_t h = kly_hash_combine(kly_char_hash(&ch[i]), kly_hash_bytes(&opt.gates, sizeof opt.gates, 0x9a7e));
             h = kly_hash_combine(h, ((uint64_t)opt.texture_size << 1) | opt.no_textures);

@@ -291,7 +291,7 @@ uint32_t kly_char_garment_layer(KlyCharGarmentKind k) { return (unsigned)k < KLY
 
 void kly_char_add_garment(KlyCharacter *c, KlyCharGarmentKind k, KlyVec3 color) {
     if ((unsigned)k >= KLY_CHAR_GARMENT_COUNT) return;
-    kly_vec_push(&c->garments, (KlyCharGarment){ (int32_t)k, color });
+    kly_vec_push(&c->garments, (KlyCharGarment){ (int32_t)k, color, KLY_CHAR_FABRIC_DEFAULT });
 }
 
 /* ---- defaults, copy, sanitising ---- */
@@ -339,6 +339,7 @@ static uint64_t hash_fields(const KlyCharacter *c) {
     for (uint32_t i = 0; i < c->garments.len; ++i) {
         h = kly_hash_combine(h, (uint32_t)c->garments.data[i].kind);
         h = kly_hash_combine(h, kly_hash_bytes(&c->garments.data[i].color, sizeof(KlyVec3), 0));
+        h = kly_hash_combine(h, (uint32_t)c->garments.data[i].fabric);
     }
     return h;
 }
@@ -357,7 +358,7 @@ bool kly_char_equal(const KlyCharacter *a, const KlyCharacter *b) {
         if (memcmp((const char *)a + g_colors[i].offset, (const char *)b + g_colors[i].offset, sizeof(KlyVec3)))
             return false;
     for (uint32_t i = 0; i < a->garments.len; ++i)
-        if (a->garments.data[i].kind != b->garments.data[i].kind ||
+        if (a->garments.data[i].kind != b->garments.data[i].kind || a->garments.data[i].fabric != b->garments.data[i].fabric ||
             memcmp(&a->garments.data[i].color, &b->garments.data[i].color, sizeof(KlyVec3)))
             return false;
     return true;
@@ -421,6 +422,10 @@ uint32_t kly_char_sanitize(KlyCharacter *c, const KlyCharGates *g) {
             continue;
         }
         fixes += fix_color(&gm->color, kly_v3(0.5f, 0.5f, 0.5f));
+        if (gm->fabric < 0 || gm->fabric >= KLY_CHAR_FABRIC_COUNT) {
+            gm->fabric = KLY_CHAR_FABRIC_DEFAULT;
+            fixes++;
+        }
         i++;
     }
     if (was_young || !kly_char_is_adult(c)) {
@@ -509,7 +514,14 @@ static const KlyTypeDesc g_char_desc = {
 static void register_nested(KlyTypeRegistry *t) {
     if (kly_types_find(t, "KlyCharGarment")) return;
     static KlyEnumConst e_under[4], e_gen[3], e_hair[KLY_CHAR_HAIR_COUNT], e_fac[KLY_CHAR_FACIAL_COUNT], e_cut[4],
-        e_gl[3], e_he[4], e_sh[2], e_gk[KLY_CHAR_GARMENT_COUNT];
+        e_gl[3], e_he[4], e_sh[2], e_gk[KLY_CHAR_GARMENT_COUNT], e_fab[KLY_CHAR_FABRIC_COUNT];
+    static const char *const fabric_ids[KLY_CHAR_FABRIC_COUNT] = { "default", "knit", "weave", "denim", "leather", "linen" };
+    if (!kly_types_find(t, "KlyCharFabric")) {
+        for (uint32_t i = 0; i < KLY_CHAR_FABRIC_COUNT; ++i) e_fab[i] = (KlyEnumConst){ fabric_ids[i], (int64_t)i };
+        kly_types_register(t, &(KlyTypeDesc){ .name = "KlyCharFabric", .kind = KLY_KIND_ENUM, .size = sizeof(int32_t),
+                                              .align = _Alignof(int32_t), .constants = e_fab,
+                                              .constant_count = KLY_CHAR_FABRIC_COUNT, .underlying = KLY_TYPE_I32 });
+    }
     reg_enum(t, "KlyCharUndertone", o_undertone, 4, e_under);
     reg_enum(t, "KlyCharGenitals", o_genitals, 3, e_gen);
     reg_enum(t, "KlyCharHairStyle", o_hair, KLY_CHAR_HAIR_COUNT, e_hair);
@@ -565,6 +577,7 @@ static void register_nested(KlyTypeRegistry *t) {
     static const KlyFieldDesc garment_f[] = {
         { .name = "kind", .type_name = "KlyCharGarmentKind", .offset = offsetof(KlyCharGarment, kind) },
         { .name = "color", .type = KLY_TYPE_VEC3, .offset = offsetof(KlyCharGarment, color), .color = true },
+        { .name = "fabric", .type_name = "KlyCharFabric", .offset = offsetof(KlyCharGarment, fabric) },
     };
 #define REG_STRUCT_(nm, T, fl)                                                                          \
     kly_types_register(t, &(KlyTypeDesc){ .name = nm, .kind = KLY_KIND_STRUCT, .size = sizeof(T),            \

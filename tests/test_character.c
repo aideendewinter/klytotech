@@ -72,11 +72,25 @@ static void dump_bake(const char *name, const KlyCharBake *r, const float *weigh
     }
     for (uint32_t v = 0; v < r->vertex_count; ++v)
         fprintf(f, "v %.5f %.5f %.5f %.3f %.3f %.3f\n", pos[v].x, pos[v].y, pos[v].z, col[v].x, col[v].y, col[v].z);
-    for (uint32_t i = 0; i + 2 < r->index_count; i += 3)
-        fprintf(f, "f %u %u %u\n", r->indices[i] + 1, r->indices[i + 1] + 1, r->indices[i + 2] + 1);
+    for (uint32_t s = 0; s < r->submesh_count; ++s) {
+        const KlySubmesh *sm = &r->submeshes[s];
+        fprintf(f, "usemtl %s\n", r->materials[sm->material].name);
+        for (uint32_t i = sm->first_index; i + 2 < sm->first_index + sm->index_count; i += 3)
+            fprintf(f, "f %u %u %u\n", r->indices[i] + 1, r->indices[i + 1] + 1, r->indices[i + 2] + 1);
+    }
     fclose(f);
     kly_free(pos);
     kly_free(col);
+    /* the textures' top levels as PPM (RGB) */
+    for (uint32_t t = 0; t < r->texture_count; ++t) {
+        const KlyCharTexture *tx = &r->textures[t];
+        snprintf(path, sizeof path, "%s/%s.%s.ppm", dir, name, tx->name);
+        FILE *g = fopen(path, "wb");
+        if (!g) continue;
+        fprintf(g, "P6\n%u %u\n255\n", tx->width, tx->height);
+        for (size_t i = 0; i < (size_t)tx->width * tx->height; ++i) fwrite(&tx->pixels[4 * i], 1, 3, g);
+        fclose(g);
+    }
 }
 
 /* ---- parameters ---- */
@@ -418,12 +432,21 @@ KLY_TEST(character_template_lies_on_the_field) {
 
 /* ---- bakes ---- */
 
+static int32_t find_texture(const KlyCharBake *r, const char *name) {
+    for (uint32_t t = 0; t < r->texture_count; ++t)
+        if (strcmp(r->textures[t].name, name) == 0) return (int32_t)t;
+    return -1;
+}
+
 static KlyCharBakeOptions bake_opts(bool textures) {
     KlyCharBakeOptions o;
     memset(&o, 0, sizeof o);
     o.gates = kly_char_gates_default();
     o.texture_size = 256;
     o.no_textures = !textures;
+    /* KLY_CHAR_DUMP_SIZE: bigger textures for looking at the dumps */
+    const char *ds = getenv("KLY_CHAR_DUMP_SIZE");
+    if (ds && getenv("KLY_CHAR_DUMP")) o.texture_size = (uint32_t)atoi(ds);
     return o;
 }
 
@@ -484,8 +507,22 @@ KLY_TEST(character_bake_default) {
     }
     KLY_EXPECT(kly_char_bake_find_material(r, "skin") >= 0 && kly_char_bake_find_material(r, "eyes") >= 0);
     KLY_EXPECT(kly_char_bake_find_material(r, "hair") >= 0 && kly_char_bake_find_material(r, "teeth") >= 0);
-    KLY_EXPECT_EQ_INT(r->texture_count, 2);
+    /* skin and eyes with normal and ORM maps (linear data), the hair's
+     * strands (no garments: no clothes) */
+    static const char *const tex_names[] = { "skin", "skin.normal", "skin.orm", "eyes", "eyes.normal", "eyes.orm", "hair.strands" };
+    KLY_EXPECT_EQ_INT(r->texture_count, (int)KLY_ARRAY_COUNT(tex_names));
+    for (uint32_t t = 0; t < KLY_ARRAY_COUNT(tex_names); ++t) {
+        int32_t i = find_texture(r, tex_names[t]);
+        KLY_EXPECT(i >= 0);
+        if (i >= 0) KLY_EXPECT(r->textures[i].linear == (strchr(tex_names[t], '.') && strcmp(tex_names[t], "hair.strands") != 0));
+    }
+    KLY_EXPECT(find_texture(r, "clothes") < 0);
     KLY_EXPECT(r->textures[0].width == 256 && r->textures[0].mip_count == 9);
+    int32_t skin = kly_char_bake_find_material(r, "skin");
+    KLY_REQUIRE(skin >= 0);
+    const KlyCharMaterial *sm = &r->materials[skin];
+    KLY_EXPECT(sm->texture == find_texture(r, "skin") && sm->normal_texture == find_texture(r, "skin.normal") &&
+               sm->orm_texture == find_texture(r, "skin.orm"));
     /* the same input again changes nothing */
     KLY_EXPECT_EQ_INT(kly_char_baker_update(bk, &c, &o), 0);
     kly_char_baker_destroy(bk);
@@ -810,6 +847,72 @@ KLY_TEST(character_bake_gating) {
     kly_char_baker_update(bk, &c, &o);
     KLY_EXPECT(!kly_char_baker_result(bk)->chest_form);
     kly_char_fini(&c);
+    kly_char_baker_destroy(bk);
+}
+
+/* Hands read as hands on every body: the thumb leaves the base of the palm
+ * angled along the hand (its tip short of the index finger's middle
+ * knuckle, not sticking out sideways past the index knuckle, near the
+ * palm's plane), and each finger keeps a gap to the next along its
+ * middle segment. Both hands, gallery bodies (a child among them). */
+static float farthest_on_bone(const KlyCharBake *r, int32_t j, KlyVec3 *far_out, KlyVec3 from) {
+    float best = -1;
+    for (uint32_t v = 0; v < r->vertex_count; ++v) {
+        if (r->joints[v][0] != j || r->weights[v][0] < 0.9f) continue;
+        float d = kly_v3_dist(r->positions[v], from);
+        if (d > best) best = d, *far_out = r->positions[v];
+    }
+    return best;
+}
+
+KLY_TEST(character_hands_thumb_and_finger_gaps) {
+    KlyCharBaker *bk = kly_char_baker_create(shared_base());
+    KlyCharBakeOptions o = bake_opts(false);
+    o.gates.young_ages = true;
+    for (int i = 0; i < GALLERY_COUNT; ++i) {
+        KlyCharacter c;
+        gallery_character(i, &c);
+        kly_char_baker_update(bk, &c, &o);
+        const KlyCharBake *r = kly_char_baker_result(bk);
+        for (int side = 0; side < 2; ++side) {
+            int o2 = side ? J_SIDE_OFFSET : 0;
+            if (c.limbs[side ? KLY_CHAR_ARM_RIGHT : KLY_CHAR_ARM_LEFT].cut) continue; /* no hand */
+            KlyVec3 wr = r->joints_desc[J_HAND_L + o2].position, k1 = r->joints_desc[J_INDEX1_L + o2].position;
+            KlyVec3 k2 = r->joints_desc[J_INDEX2_L + o2].position, kp = r->joints_desc[J_PINKY1_L + o2].position;
+            KlyVec3 hax = kly_v3_norm(kly_v3_sub(r->joints_desc[J_MIDDLE1_L + o2].position, wr));
+            KlyVec3 across = kly_v3_sub(k1, kp);
+            across = kly_v3_norm(kly_v3_sub(across, kly_v3_scale(hax, kly_v3_dot(across, hax))));
+            KlyVec3 normal = kly_v3_cross(hax, across);
+            KlyVec3 tip;
+            KLY_REQUIRE(farthest_on_bone(r, J_THUMB3_L + o2, &tip, wr) > 0);
+            KlyVec3 t = kly_v3_sub(tip, wr);
+            float along = kly_v3_dot(t, hax), side_out = kly_v3_dot(t, across) - kly_v3_dot(kly_v3_sub(k1, wr), across);
+            float off_plane = fabsf(kly_v3_dot(t, normal));
+            float hand_len = kly_v3_dist(r->joints_desc[J_MIDDLE1_L + o2].position, wr);
+            KLY_EXPECT(along > 0.4f * hand_len && along < kly_v3_dot(kly_v3_sub(k2, wr), hax) + 0.004f);
+            KLY_EXPECT(side_out < 0.45f * hand_len);
+            KLY_EXPECT(off_plane < 0.6f * hand_len);
+            if (!(along > 0.4f * hand_len && along < kly_v3_dot(kly_v3_sub(k2, wr), hax) + 0.004f) || !(side_out < 0.45f * hand_len) ||
+                !(off_plane < 0.6f * hand_len))
+                fprintf(stderr, "    gallery %d side %d: thumb tip along %.3f (index PIP %.3f) out %.3f off plane %.3f, hand %.3f\n", i,
+                        side, along, kly_v3_dot(kly_v3_sub(k2, wr), hax), side_out, off_plane, hand_len);
+            /* gaps between neighbouring fingers' middle segments */
+            for (int f = 0; f < 3; ++f) {
+                int ja = J_INDEX2_L + o2 + 3 * f, jb = ja + 3;
+                float gap = 1e9f;
+                for (uint32_t v = 0; v < r->vertex_count; ++v) {
+                    if (r->joints[v][0] != ja || r->weights[v][0] < 0.9f) continue;
+                    for (uint32_t u = 0; u < r->vertex_count; ++u) {
+                        if (r->joints[u][0] != jb || r->weights[u][0] < 0.9f) continue;
+                        gap = fminf(gap, kly_v3_dist(r->positions[v], r->positions[u]));
+                    }
+                }
+                KLY_EXPECT(gap > 0.0015f);
+                if (!(gap > 0.0015f)) fprintf(stderr, "    gallery %d side %d fingers %d-%d: gap %.4f m\n", i, side, f, f + 1, gap);
+            }
+        }
+        kly_char_fini(&c);
+    }
     kly_char_baker_destroy(bk);
 }
 
@@ -2781,7 +2884,7 @@ KLY_TEST(character_hair_cards_and_strand_rig) {
                 cap ? 100.0 * on_rig / cap : 0.0);
         KLY_EXPECT(r->strand_count == (shells[k] == KLY_CHAR_HAIR_BUN ? 1u : 9u));
         KLY_EXPECT(on_rig > 0 && on_rig < cap);
-        KLY_EXPECT(kly_char_bake_find_material(r, "hair.cards") < 0 && r->texture_count == 2);
+        KLY_EXPECT(kly_char_bake_find_material(r, "hair.cards") < 0 && find_texture(r, "hair") < 0 && find_texture(r, "hair.strands") >= 0);
     }
     /* every gallery body with a strand style gets its strands (a child too) */
     static const int with_strands[3] = { 1, 3, 4 };
