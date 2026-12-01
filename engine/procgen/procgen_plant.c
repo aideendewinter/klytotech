@@ -466,6 +466,8 @@ static void leaf_card(Mesh *m, KlyVec3 c, KlyVec3 facing, float spin, float h, c
  * from its triangles' (area-weighted) normal is bent back towards it, so
  * no solid face is lit as if it faced away (back faces are culled). */
 static void settle_normals(Mesh *m) {
+    /* nothing below the ground: low clumps and pads rest on it */
+    kly_vec_foreach(KlyProcVertex, v, &m->verts) v->pos.y = KLY_MAX(v->pos.y, 0.0f);
     KlyVec(KlyVec3) acc = { 0 };
     kly_vec_resize(&acc, m->verts.len);
     memset(acc.data, 0, sizeof(KlyVec3) * acc.len);
