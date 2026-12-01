@@ -2858,7 +2858,7 @@ static KlyTerrainSettings outdoor_settings(void) {
     s.foliage[0] = foliage("tuft", KLY_FOLIAGE_GRASS, 0, 0.3f, 30, -32, 0.55f, 0.27f, 0.50f, 0.13f, false);
     s.foliage[1] = foliage("flower", KLY_FOLIAGE_FLOWER, 3, 0.2f, 25, -32, 0.5f, 0.95f, 0.78f, 0.22f, false);
     s.foliage[2] = foliage("bush", KLY_FOLIAGE_BUSH, 0, 0.002f, 25, -32, 1.3f, 0.20f, 0.40f, 0.13f, true);
-    s.foliage[3] = foliage("pine", KLY_FOLIAGE_PINE, 0, 0.001f, 35, 5, 10.0f, 0.12f, 0.27f, 0.12f, true);
+    s.foliage[3] = foliage("pine", KLY_FOLIAGE_PINE, 0, 0.0009f, 35, 5, 10.0f, 0.12f, 0.27f, 0.12f, true);
     s.foliage[3].min_scale = 0.5f, s.foliage[3].max_scale = 1.2f;
     s.foliage[4] = foliage("boulder", KLY_FOLIAGE_ROCK, 2, 0.004f, 60, -32, 1.2f, 0.52f, 0.50f, 0.47f, true);
     s.foliage[5] = foliage("oak", KLY_FOLIAGE_TREE, 0, 0.0007f, 25, 2, 8.5f, 0.22f, 0.42f, 0.12f, true);
@@ -2867,7 +2867,7 @@ static KlyTerrainSettings outdoor_settings(void) {
     s.foliage[7] = foliage("bluebell", KLY_FOLIAGE_FLOWER, 3, 0.08f, 25, -32, 0.4f, 0.45f, 0.48f, 0.95f, false);
     /* spruces higher up among the pines */
     s.foliage_count = 10;
-    s.foliage[8] = foliage("spruce", KLY_FOLIAGE_SPRUCE, 0, 0.0008f, 30, 8, 11.0f, 0.09f, 0.22f, 0.13f, true);
+    s.foliage[8] = foliage("spruce", KLY_FOLIAGE_SPRUCE, 0, 0.0006f, 30, 8, 11.0f, 0.09f, 0.22f, 0.13f, true);
     s.foliage[8].min_scale = 0.5f, s.foliage[8].max_scale = 1.2f;
     /* model foliage from the art packs (KlyFoliageType.mesh): KayKit's
      * stones on the rock; their size multiplies the hexagon-board-sized
@@ -2886,9 +2886,9 @@ static KlyTerrainSettings outdoor_settings(void) {
     /* lighter broadleaves on the lower meadow: birches and small round
      * trees (planted in the Meadow's groves too), the odd dead tree */
     s.foliage_count = 15;
-    s.foliage[12] = foliage("birch", KLY_FOLIAGE_BIRCH, 0, 0.0004f, 25, 1, 10.0f, 0.36f, 0.54f, 0.16f, true);
+    s.foliage[12] = foliage("birch", KLY_FOLIAGE_BIRCH, 0, 0.00025f, 25, 1, 10.0f, 0.36f, 0.54f, 0.16f, true);
     s.foliage[12].min_scale = 0.6f, s.foliage[12].max_scale = 1.2f;
-    s.foliage[13] = foliage("hawthorn", KLY_FOLIAGE_ROUND_TREE, 0, 0.0004f, 25, 1, 5.0f, 0.25f, 0.44f, 0.12f, true);
+    s.foliage[13] = foliage("hawthorn", KLY_FOLIAGE_ROUND_TREE, 0, 0.00025f, 25, 1, 5.0f, 0.25f, 0.44f, 0.12f, true);
     s.foliage[13].min_scale = 0.6f, s.foliage[13].max_scale = 1.2f;
     s.foliage[14] = foliage("snag", KLY_FOLIAGE_DEAD_TREE, 0, 0.00008f, 30, 3, 7.0f, 0.4f, 0.36f, 0.3f, true);
     s.foliage[14].min_scale = 0.7f, s.foliage[14].max_scale = 1.1f;

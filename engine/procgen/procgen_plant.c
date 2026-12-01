@@ -647,7 +647,7 @@ static void broadleaf(Mesh *m, const Broadleaf *sp, uint32_t seed, float age, ui
             for (uint32_t i = 0; i < nc; ++i) {
                 Puff p = clumps[i];
                 float rel = p.r / 0.185f;
-                uint32_t count = (uint32_t)(sp->cards * 30.0f * rel * rel * (lod == 0 ? 1.0f : 0.4f)) + (lod == 0 ? 6u : 3u);
+                uint32_t count = (uint32_t)(sp->cards * 20.0f * rel * rel * (lod == 0 ? 1.0f : 0.35f)) + (lod == 0 ? 5u : 2u);
                 KlyVec3 away = norm_or(sub(p.c, k.c), v3(0, 1, 0));
                 for (uint32_t c = 0; c < count; ++c) {
                     KlyVec3 d = rand_dir(&cst);

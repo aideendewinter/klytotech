@@ -603,21 +603,18 @@ float4 fs_foliage(FsIn i) : SV_Target {
 // Sunlight through leaves and needles seen against the sun: a soft,
 // warm-green glow strongest at the crown's rim (where the normals turn
 // from the eye), shadowed like the sun (a crown's own leaves block it
-// inside), thinner cards glowing more than the solid masses under them.
+// inside); only the sprays glow, the masses under them stay dark.
 float3 foliage_transmit(FsIn i, float3 albedo, float3 n) {
-    bool leafy = i.slot == SLOT_LEAF_CARD || i.slot == SLOT_NEEDLE_CARD || i.slot == SLOT_CANOPY || i.slot == SLOT_NEEDLE_FILL ||
-                 i.slot == SLOT_BLADE;
-    if (!leafy) return float3(0, 0, 0);
+    if (i.slot != SLOT_LEAF_CARD && i.slot != SLOT_NEEDLE_CARD) return float3(0, 0, 0); // the sprays at a crown's edge
     ViewData v = load_view(fp.light_view);
     float3 l = v.sun_dir.xyz;
     float3 e = normalize(asfloat(buf(fp.light_view).Load3(VIEW_EYE)) - i.world);
     float back = pow(saturate(dot(-e, l)), 3.0);
     if (back <= 1e-3) return float3(0, 0, 0);
-    float thin = (i.flags & VERTEX_CARD) != 0 ? 1.0 : 0.4;
     float rim = 0.3 + 0.7 * saturate(1.0 - abs(dot(n, e)));
     float view_depth = -mat_point(load_mat(fp.light_view, VIEW_VIEW), i.world).z;
     float sh = sun_shadow(fp.light_view, i.world, n, view_depth);
-    return albedo * float3(1.05, 1.15, 0.6) * v.sun_color.rgb * (back * thin * rim * (0.2 + 0.8 * sh) * 0.6);
+    return albedo * float3(1.05, 1.15, 0.6) * v.sun_color.rgb * (back * rim * (0.2 + 0.8 * sh) * 0.6);
 }
 
 [shader("fragment")]
