@@ -63,14 +63,15 @@ bool char_joint_below(int32_t bone, int32_t root) {
 }
 
 void char_bend(uint32_t i, CharBend *out) {
-    static const CharBend left[4] = {
-        { J_FOREARM_L, J_ARM_L, J_ARM_L, J_FOREARM_L, J_HAND_L, { 0, 0, 1 }, 0.042f },  /* elbow: the forearm forward */
-        { J_LEG_L, J_UPLEG_L, J_UPLEG_L, J_LEG_L, J_FOOT_L, { 0, 0, -1 }, 0.058f },     /* knee: the shin back */
-        { J_ARM_L, J_SHOULDER_L, -1, J_ARM_L, J_FOREARM_L, { 0, 1, 0 }, 0.060f },        /* shoulder: the arm raised */
-        { J_UPLEG_L, J_HIPS, -1, J_UPLEG_L, J_LEG_L, { 0, 0, 1 }, 0.090f },              /* hip: the thigh forward */
+    static const CharBend left[CHAR_BEND_SIDE] = {
+        { J_FOREARM_L, J_ARM_L, J_ARM_L, J_FOREARM_L, J_HAND_L, { 0, 0, 1 }, 0.042f, false }, /* elbow: the forearm forward */
+        { J_LEG_L, J_UPLEG_L, J_UPLEG_L, J_LEG_L, J_FOOT_L, { 0, 0, -1 }, 0.058f, false },    /* knee: the shin back */
+        { J_ARM_L, J_SHOULDER_L, -1, J_ARM_L, J_FOREARM_L, { 0, 1, 0 }, 0.060f, true },        /* shoulder: the arm raised to the side */
+        { J_UPLEG_L, J_HIPS, -1, J_UPLEG_L, J_LEG_L, { 0, 0, 1 }, 0.090f, false },             /* hip: the thigh forward */
+        { J_ARM_L, J_SHOULDER_L, -1, J_ARM_L, J_FOREARM_L, { 0, 0, 1 }, 0.060f, true },        /* shoulder: the arm raised forward */
     };
-    CharBend b = left[i % 4];
-    if (i >= 4) {
+    CharBend b = left[i % CHAR_BEND_SIDE];
+    if (i >= CHAR_BEND_SIDE) {
         b.root = (int8_t)char_joint_mirror(b.root), b.frame = (int8_t)char_joint_mirror(b.frame);
         b.a = (int8_t)(b.a >= 0 ? char_joint_mirror(b.a) : -1), b.j = (int8_t)char_joint_mirror(b.j);
         b.e = (int8_t)char_joint_mirror(b.e);
