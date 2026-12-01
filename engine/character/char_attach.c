@@ -247,7 +247,7 @@ void attach_bind(const CharBase *b, CharAttach *a, uint32_t part_mask) {
     grid_build(&g, b, b->v0, part_mask, NULL, 0.03f);
     for (uint32_t i = 0; i < a->p.len; ++i) {
         CharBind *bd = &a->bind.data[i];
-        if (bd->kind == 0) continue;
+        if (bd->kind != 1) continue;
         uint32_t t = 0;
         KlyVec3 q;
         float u, v;
@@ -265,6 +265,40 @@ void attach_bind(const CharBase *b, CharAttach *a, uint32_t part_mask) {
         bd->off = kly_v3(kly_v3_dot(d, n), kly_v3_dot(d, t1), kly_v3_dot(d, t2));
     }
     grid_free(&g);
+}
+
+void attach_bind_near(const CharBase *b, CharAttach *a, uint32_t part_mask, float reach) {
+    /* a finer grid, and the search bounded (its quads culled by their
+     * bounding spheres): thousands of lock vertices bind in milliseconds */
+    TriGrid g;
+    grid_build(&g, b, b->v0, part_mask, NULL, 0.012f);
+    bool rest = false;
+    for (uint32_t i = 0; i < a->p.len; ++i) {
+        CharBind *bd = &a->bind.data[i];
+        if (bd->kind == 0) continue;
+        uint32_t t = 0;
+        KlyVec3 q;
+        float u, v;
+        if (!grid_nearest_q(&g, g.stamp, g.tri.len / 6, &g.query, a->p.data[i], reach, true, &t, &q, &u, &v)) {
+            rest = true; /* farther: the general search below */
+            continue;
+        }
+        const uint32_t *ti = &g.tri.data[3 * t];
+        KlyVec3 n, t1, t2;
+        tri_frame(b->v0[ti[0]], b->v0[ti[1]], b->v0[ti[2]], &n, &t1, &t2);
+        KlyVec3 d = kly_v3_sub(a->p.data[i], q);
+        bd->kind = 2; /* bound here; attach_bind skips it (set back to 1 below) */
+        bd->a = ti[0], bd->b = ti[1], bd->c = ti[2];
+        bd->u = u, bd->v = v;
+        bd->off = kly_v3(kly_v3_dot(d, n), kly_v3_dot(d, t1), kly_v3_dot(d, t2));
+    }
+    grid_free(&g);
+    if (rest) {
+        /* attach_bind binds kind 1 vertices: the others wait as kind 2 */
+        attach_bind(b, a, part_mask);
+    }
+    for (uint32_t i = 0; i < a->p.len; ++i)
+        if (a->bind.data[i].kind == 2) a->bind.data[i].kind = 1;
 }
 
 /* ---- evaluation ---- */

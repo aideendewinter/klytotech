@@ -3698,7 +3698,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     /* the lock cards over the cap (springing with it on shell styles) */
     if (!bk->locks_valid || bk->locks_key != hk) {
         attach_free(&bk->locks);
-        bk->locks_ok = attach_hair_locks(b, &c.hair, &bk->locks);
+        bk->locks_ok = attach_hair_locks(b, &c.hair, bk->jobs, &bk->locks);
         bk->locks_key = hk;
         bk->locks_valid = true;
         bk->bind_gen++;
@@ -4086,7 +4086,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         }
         if (mat_n[MAT_HAIR_CARDS] || mat_n[MAT_HAIR_LOCKS]) {
             if (!bk->hair_tex_valid) {
-                hair_texture(&bk->hair_px, &bk->hair_w, &bk->hair_h, &bk->hair_mips);
+                hair_texture(&bk->hair_px, &bk->hair_w, &bk->hair_h, &bk->hair_mips, bk->jobs);
                 bk->hair_hash = kly_hash_bytes(bk->hair_px.data, bk->hair_px.len, 0);
                 bk->hair_tex_valid = true;
             }

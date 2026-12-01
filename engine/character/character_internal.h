@@ -441,6 +441,9 @@ void attach_free(CharAttach *a);
 /* Binds every vertex of `a` to the template (vertex binding where the
  * vertex came from one, else the nearest triangle among `part_mask`). */
 void attach_bind(const CharBase *b, CharAttach *a, uint32_t part_mask);
+/* The same for vertices near the body (within reach, metres; the rest as
+ * attach_bind binds them), faster. */
+void attach_bind_near(const CharBase *b, CharAttach *a, uint32_t part_mask, float reach);
 bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out);
 bool attach_facial_hair(const CharBase *b, int facial, CharAttach *out);
 bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, CharAttach *out);
@@ -644,7 +647,7 @@ void hair_scalp_extras(const CharBase *b, const HairVol *v, CharAttach *cap);
 void hair_strand_dirs(const CharBase *b, const KlyCharHair *h, const CharAttach *a, void *out_vec);
 /* Lock cards over the scalp (and the hairline's fringe) as a bound
  * attachment in the cards' material; false when the style has none. */
-bool attach_hair_locks(const CharBase *b, const KlyCharHair *h, CharAttach *out);
+bool attach_hair_locks(const CharBase *b, const KlyCharHair *h, struct KlyJobSystem *jobs, CharAttach *out);
 /* Facial hair's lock cards over its shell. */
 bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out);
 /* Where facial hair of `kind` grows on the template (> 0 inside, about
@@ -652,7 +655,7 @@ bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out);
 float char_beard_field(const CharBody *bd, KlyVec3 c, int kind, bool neck);
 /* Strand texture columns: four straight, four curly (u in eighths). */
 #define HAIR_TEX_COLS 8
-void hair_texture(KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips);
+void hair_texture(KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips, struct KlyJobSystem *jobs);
 /* Colours a grey strand texture (RGBA8 sRGB, every mip; alpha kept) in the
  * hair's colour (sRGB): lighter strands lighter and warmer, darker ones
  * deeper and cooler, the steps in L*a*b* larger the darker the hair, so

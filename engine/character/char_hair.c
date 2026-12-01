@@ -21,6 +21,7 @@
  * shins on their inner side (leg contact, char_correct.c). */
 #include "character_internal.h"
 #include "kly/anim_chain.h"
+#include "kly/job.h"
 
 #include <math.h>
 
@@ -954,8 +955,8 @@ typedef struct StrandCanvas {
 /* A round dab of half width hw at (x, y) texels, at depth z (higher is
  * nearer: a nearer dab paints over a farther one), value `tone`. */
 static void dab(StrandCanvas *c, uint32_t x0, uint32_t cw, float x, float y, float hw, float a0, float z, float tone) {
-    int xa = (int)floorf(x - hw - 1.0f), xb = (int)ceilf(x + hw + 1.0f);
-    int ya = (int)floorf(y - hw - 1.0f), yb = (int)ceilf(y + hw + 1.0f);
+    int xa = (int)floorf(x - hw - 1.0f) + 1, xb = (int)ceilf(x + hw) - 1;
+    int ya = (int)floorf(y - hw - 1.0f) + 1, yb = (int)ceilf(y + hw) - 1;
     for (int yi = ya; yi <= yb; ++yi) {
         if (yi < 0 || yi >= (int)c->H) continue;
         for (int xi = xa; xi <= xb; ++xi) {
@@ -1028,7 +1029,7 @@ static void paint_coils(StrandCanvas *c, uint32_t x0, uint32_t cw, uint32_t seed
     int nsw = 1 + (int)(2.0f * hfrand(seed, 4));
     for (int k = 0; k < nsw; ++k) sw[k] = 0.25f + 0.6f * ((float)k + hfrand(seed, 5 + (uint32_t)k)) / (float)nsw;
     int clumps = defined > 0.5f ? 2 : 3;
-    int strands = (int)cm_lerp(34.0f, 22.0f, defined);
+    int strands = (int)cm_lerp(24.0f, 16.0f, defined);
     for (int g = 0; g < clumps; ++g) {
         uint32_t hg = cm_hash_u32(seed * 17u + (uint32_t)g * 101u + 5u);
         float gc = fw * (0.5f + (clumps > 1 ? 0.62f * (((float)g + 0.5f) / (float)clumps - 0.5f) * 2.0f * (clumps > 2 ? 0.75f : 0.65f) : 0.0f));
@@ -1048,7 +1049,7 @@ static void paint_coils(StrandCanvas *c, uint32_t x0, uint32_t cw, uint32_t seed
             float th_prev = 0, x_prev = 0;
             bool in_skip = false;
             float th = gph + own;
-            for (float y = start * H; y < end * H; y += 0.7f) {
+            for (float y = start * H; y < end * H; y += 0.35f) {
                 float v = y / H;
                 /* phase locking: strong at the root, easing off to the tips (picked-out hair less) */
                 float lock = cm_lerp(0.55f, 0.95f, defined) * (1.0f - 0.75f * cm_smoothstep(0.15f, 0.95f, v));
@@ -1056,7 +1057,7 @@ static void paint_coils(StrandCanvas *c, uint32_t x0, uint32_t cw, uint32_t seed
                 float dir = 1.0f;
                 for (int k = 0; k < nsw; ++k)
                     if (v > sw[k]) dir = -dir;
-                float dth = 6.2832f / (P * H) * 0.7f * dir;
+                float dth = 6.2832f / (P * H) * 0.35f * dir;
                 th += dth;
                 float phase = th - own * lock;
                 float x, z;
@@ -1085,18 +1086,25 @@ static void paint_coils(StrandCanvas *c, uint32_t x0, uint32_t cw, uint32_t seed
     }
 }
 
-void hair_texture(KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips) {
-    const uint32_t W = 64 * HAIR_TEX_COLS, H = 512;
+/* Each column paints only its own texels: the columns on the workers. */
+static void column_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    KLY_UNUSED(chunk);
+    StrandCanvas *cv = ctx;
+    for (uint32_t col = begin; col < end; ++col) {
+        uint32_t x0 = col * 64u, seed = cm_hash_u32(col * 7919u + 17u);
+        if (col < 4) paint_lock(cv, x0, 64, seed);
+        else paint_coils(cv, x0, 64, seed, col < 6 ? 1.0f : 0.0f);
+    }
+}
+
+void hair_texture(KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips, KlyJobSystem *jobs) {
+    const uint32_t W = 64 * HAIR_TEX_COLS, H = 256;
     *w = W, *h = H;
     kly_vec_resize(px, W * H * 4);
     StrandCanvas cv = { W, H, kly_calloc((size_t)W * H, sizeof(float)), kly_calloc((size_t)W * H, sizeof(float)),
                         kly_alloc(sizeof(float) * W * H) };
     for (size_t i = 0; i < (size_t)W * H; ++i) cv.depth[i] = -2.0f;
-    for (int col = 0; col < HAIR_TEX_COLS; ++col) {
-        uint32_t x0 = (uint32_t)col * 64u, seed = cm_hash_u32((uint32_t)col * 7919u + 17u);
-        if (col < 4) paint_lock(&cv, x0, 64, seed);
-        else paint_coils(&cv, x0, 64, seed, col < 6 ? 1.0f : 0.0f);
-    }
+    kly_job_parallel_for(jobs, HAIR_TEX_COLS, 1, column_chunk, &cv);
     float *val = cv.val, *alpha = cv.alpha;
     kly_free(cv.depth);
     for (uint32_t i = 0; i < W * H; ++i) {

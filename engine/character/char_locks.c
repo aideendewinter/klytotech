@@ -31,6 +31,8 @@
 
 #include <math.h>
 
+#include "kly/job.h"
+
 /* Appends a generated part's triangles to an attachment, every vertex to
  * be bound to the nearest triangle (attach_bind). */
 static void append_part(CharAttach *a, const CharPart *p) {
@@ -45,6 +47,51 @@ static void append_part(CharAttach *a, const CharPart *p) {
         kly_vec_push(&a->bind, bd);
     }
     for (uint32_t i = 0; i < p->tri.len; ++i) kly_vec_push(&a->tri, base + p->tri.data[i]);
+}
+
+/* The root each lock vertex grew from (one per vertex of the part being
+ * built): a lock binds to the body where its root is. */
+typedef KlyVec(KlyVec3) RootVec;
+
+static void own_fill(RootVec *own, uint32_t upto, KlyVec3 root) {
+    while (own->len < upto) kly_vec_push(own, root);
+}
+
+/* Binds an attachment's vertices (own: each one's root) to the template
+ * triangle nearest their lock's root, each with its own offset in that
+ * triangle's frame: a lock follows the skin under its root, whole (one
+ * nearest-triangle search per lock, not per vertex). */
+static void bind_by_roots(const CharBase *b, CharAttach *a, const RootVec *own, uint32_t mask) {
+    CharAttach r = { 0 };
+    KlyVec(uint32_t) run = { 0 }; /* the first vertex of each run of one root */
+    for (uint32_t i = 0; i < a->p.len; ++i) {
+        if (i && !memcmp(&own->data[i], &own->data[i - 1], sizeof(KlyVec3))) continue;
+        kly_vec_push(&run, i);
+        kly_vec_push(&r.p, own->data[i]);
+        kly_vec_push(&r.uv, kly_v2(0, 0));
+        CharBind bd = { 0 };
+        bd.kind = 1;
+        kly_vec_push(&r.bind, bd);
+    }
+    attach_bind_near(b, &r, mask, 0.03f);
+    for (uint32_t k = 0; k < run.len; ++k) {
+        uint32_t end = k + 1 < run.len ? run.data[k + 1] : a->p.len;
+        CharBind bd = r.bind.data[k];
+        for (uint32_t i = run.data[k]; i < end; ++i) {
+            CharBind o = bd;
+            if (bd.kind == 1) {
+                KlyVec3 pa = b->v0[bd.a], pb = b->v0[bd.b], pc = b->v0[bd.c];
+                KlyVec3 q = kly_v3_add(kly_v3_add(kly_v3_scale(pa, 1.0f - bd.u - bd.v), kly_v3_scale(pb, bd.u)), kly_v3_scale(pc, bd.v));
+                KlyVec3 n = kly_v3_norm(kly_v3_cross(kly_v3_sub(pb, pa), kly_v3_sub(pc, pa)));
+                KlyVec3 t1 = kly_v3_norm(kly_v3_sub(pb, pa)), t2 = kly_v3_cross(n, t1);
+                KlyVec3 d = kly_v3_sub(a->p.data[i], q);
+                o.off = kly_v3(kly_v3_dot(d, n), kly_v3_dot(d, t1), kly_v3_dot(d, t2));
+            }
+            a->bind.data[i] = o;
+        }
+    }
+    kly_vec_free(&run);
+    attach_free(&r);
 }
 
 static float lhash(uint32_t h, uint32_t k) { return cm_hash_f(cm_hash_u32(h * 0x2545f491u + k * 0x9e3779b9u + 1u)); }
@@ -213,22 +260,44 @@ static void lock_widths(const LockSpec *ls, float *hw) {
 
 /* Roots over the scalp: directions out of the head centre on a Fibonacci
  * sphere (deterministic, even), kept where the hair grows at least `in`
- * inside the hairline. Returns the count. */
-static uint32_t scalp_roots(const HairVol *v, uint32_t n_dirs, float in, KlyVec3 *out, uint32_t cap) {
+ * inside the hairline, in the directions' order (each found on the
+ * workers when there are some). Returns the count. */
+typedef struct RootJob {
+    const HairVol *v;
+    uint32_t n_dirs;
+    float in;
+    KlyVec3 *pt;
+    uint8_t *ok;
+} RootJob;
+
+static void root_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    KLY_UNUSED(chunk);
+    const RootJob *j = ctx;
+    const HairVol *v = j->v;
     const CharBody *bd = v->bd;
     KlyVec3 o = kly_v3(v->hc.x, v->hc.y - 0.01f, v->hc.z - 0.01f);
-    uint32_t k = 0;
-    for (uint32_t i = 0; i < n_dirs && k < cap; ++i) {
-        float y = 1.0f - 2.0f * ((float)i + 0.5f) / (float)n_dirs;
+    for (uint32_t i = begin; i < end; ++i) {
+        j->ok[i] = 0;
+        float y = 1.0f - 2.0f * ((float)i + 0.5f) / (float)j->n_dirs;
         if (y < -0.45f) continue;
         float r = sqrtf(fmaxf(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
         KlyVec3 d = kly_v3(r * cm_cos(a), y, r * cm_sin(a)), p;
         if (!fast_ray(bd, o, d, GB(G_HEAD), 0.25f, &p)) continue;
-        if (p.y < hair_vol_hairline(v, p) + in) continue;
+        if (p.y < hair_vol_hairline(v, p) + j->in) continue;
         /* nothing on the ears or the face */
         if (kly_v3_dist(p, bd->land[L_EAR_L]) < 0.03f || kly_v3_dist(p, bd->land[L_EAR_R]) < 0.03f) continue;
-        out[k++] = p;
+        j->pt[i] = p, j->ok[i] = 1;
     }
+}
+
+static uint32_t scalp_roots(const HairVol *v, uint32_t n_dirs, float in, KlyJobSystem *jobs, KlyVec3 *out, uint32_t cap) {
+    RootJob j = { v, n_dirs, in, kly_alloc(sizeof(KlyVec3) * (n_dirs ? n_dirs : 1)), kly_alloc(n_dirs ? n_dirs : 1) };
+    kly_job_parallel_for(jobs, n_dirs, 64, root_chunk, &j);
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < n_dirs && k < cap; ++i)
+        if (j.ok[i]) out[k++] = j.pt[i];
+    kly_free(j.pt);
+    kly_free(j.ok);
     return k;
 }
 
@@ -299,7 +368,7 @@ void hair_scalp_extras(const CharBase *b, const HairVol *v0, CharAttach *cap) {
         float r = v->style == KLY_CHAR_HAIR_LOCS ? 0.0055f : v->style == KLY_CHAR_HAIR_TWISTS ? 0.0062f : 0.0045f;
         r *= 0.8f + 0.4f * v->clump;
         KlyVec3 roots[64];
-        uint32_t nr = scalp_roots(v, v->style == KLY_CHAR_HAIR_BOX_BRAIDS ? 150 : 110, 0.004f, roots, 64);
+        uint32_t nr = scalp_roots(v, v->style == KLY_CHAR_HAIR_BOX_BRAIDS ? 150 : 110, 0.004f, NULL, roots, 64);
         LockSpec ls = { .len = 0.16f, .h0 = 0.0012f + 0.7f * r, .h1 = 0.0012f + 0.8f * r, .pts = 10, .fall_y = -1e9f };
         for (uint32_t k = 0; k < nr; ++k) {
             if (roots[k].y < hc.y + 0.03f) continue; /* the band's strands start there */
@@ -353,18 +422,54 @@ static void lock_column(const HairVol *v, bool curly, uint32_t h, float *u0, flo
     *u0 = (float)col / HAIR_TEX_COLS, *u1 = (float)(col + 1) / HAIR_TEX_COLS;
 }
 
-static void emit_lock(CharPart *out, const HairVol *v, KlyVec3 root, LockSpec ls, bool curly, uint32_t h, uint32_t mask) {
+/* A lock grown on a worker: its centre line, normals and widths. */
+typedef struct LockOut {
     KlyVec3 P[16], N[16];
     float hw[16];
-    if (ls.pts > 16) ls.pts = 16;
-    lock_column(v, curly, h, &ls.u0, &ls.u1);
-    int n = lock_path(v, root, &ls, mask, P, N);
-    ls.pts = n;
-    lock_widths(&ls, hw);
-    ribbon(out, P, N, n, hw, 0.35f, ls.u0, ls.u1);
+    int n;
+    float u0, u1;
+} LockOut;
+
+typedef struct LockJob {
+    const HairVol *v;
+    const KlyVec3 *roots;
+    const LockSpec *spec; /* per lock (pts 0: none) */
+    LockOut *out;
+    uint32_t mask;
+} LockJob;
+
+static void lock_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
+    KLY_UNUSED(chunk);
+    const LockJob *j = ctx;
+    for (uint32_t i = begin; i < end; ++i) {
+        LockSpec ls = j->spec[i];
+        LockOut *o = &j->out[i];
+        o->n = 0;
+        if (ls.pts < 2) continue;
+        if (ls.pts > 16) ls.pts = 16;
+        o->n = lock_path(j->v, j->roots[i], &ls, j->mask, o->P, o->N);
+        ls.pts = o->n;
+        lock_widths(&ls, o->hw);
+        o->u0 = ls.u0, o->u1 = ls.u1;
+    }
 }
 
-bool attach_hair_locks(const CharBase *b, const KlyCharHair *h, CharAttach *out) {
+/* Grows locks from roots with their specs on the workers, then appends
+ * their ribbons in order (the same bytes on any number of workers). */
+static void grow_locks(CharPart *part, RootVec *own, const HairVol *v, const KlyVec3 *roots, const LockSpec *spec, uint32_t n,
+                       uint32_t mask, KlyJobSystem *jobs) {
+    LockOut *out = kly_alloc(sizeof(LockOut) * (n ? n : 1));
+    LockJob j = { v, roots, spec, out, mask };
+    kly_job_parallel_for(jobs, n, 16, lock_chunk, &j);
+    for (uint32_t i = 0; i < n; ++i)
+        if (out[i].n >= 2) {
+            ribbon(part, out[i].P, out[i].N, out[i].n, out[i].hw, 0.35f, out[i].u0, out[i].u1);
+            own_fill(own, part->p.len, roots[i]);
+        }
+    kly_free(out);
+}
+
+bool attach_hair_locks(const CharBase *b, const KlyCharHair *h, KlyJobSystem *jobs, CharAttach *out) {
     memset(out, 0, sizeof *out);
     out->material = MAT_HAIR_LOCKS;
     out->min_gap = 0.0f; /* over the cap, which is pushed out */
@@ -375,8 +480,10 @@ bool attach_hair_locks(const CharBase *b, const KlyCharHair *h, CharAttach *out)
     const CharBody *bd = &b->body0;
     KlyVec3 hc = v.hc;
     CharPart part = { 0 };
+    RootVec own = { 0 };
     float clump = 0.75f + 0.5f * v.clump; /* lock size */
-    KlyVec3 roots[512];
+    KlyVec3 *roots = kly_alloc(sizeof(KlyVec3) * 1024);
+    LockSpec *specs = kly_alloc(sizeof(LockSpec) * 1024);
     /* the layers over the scalp */
     LockSpec ls = { .pts = 7, .fall_y = -1e9f };
     uint32_t dirs = 0;
@@ -413,7 +520,7 @@ bool attach_hair_locks(const CharBase *b, const KlyCharHair *h, CharAttach *out)
         break;
     default: break; /* cornrows, knots, braids and locs: the scalp shows its parts */
     }
-    uint32_t nr = dirs ? scalp_roots(&v, dirs, h->style == KLY_CHAR_HAIR_LONG ? 0.012f : 0.004f, roots, 512) : 0;
+    uint32_t nr = dirs ? scalp_roots(&v, dirs, h->style == KLY_CHAR_HAIR_LONG ? 0.012f : 0.004f, jobs, roots, 1024) : 0;
     for (uint32_t k = 0; k < nr; ++k) {
         uint32_t hk = cm_hash_u32(k * 2654435761u + 0x51u);
         LockSpec l = ls;
@@ -421,14 +528,16 @@ bool attach_hair_locks(const CharBase *b, const KlyCharHair *h, CharAttach *out)
         l.h1 = layer[lay], l.h0 = fminf(0.0012f, l.h1);
         l.len *= 0.8f + 0.4f * lhash(hk, 2);
         l.hw *= 0.8f + 0.4f * lhash(hk, 3);
+        lock_column(&v, curly, hk, &l.u0, &l.u1);
         if (h->style == KLY_CHAR_HAIR_PUFFS && v.ties) {
             /* inside a puff: none (the puff's own coils cover it) */
             bool inside = false;
             for (int t = 0; t < v.ties; ++t) inside = inside || kly_v3_dist(roots[k], v.tie[t]) < v.tie_r * 0.7f;
-            if (inside) continue;
+            if (inside) l.pts = 0;
         }
-        emit_lock(&part, &v, roots[k], l, curly, hk, GB(G_HEAD));
+        specs[k] = l;
     }
+    grow_locks(&part, &own, &v, roots, specs, nr, GB(G_HEAD), jobs);
     /* afro puffs: coils over each puff, tilted out of it */
     if (h->style == KLY_CHAR_HAIR_PUFFS)
         for (int t = 0; t < v.ties; ++t) {
@@ -460,12 +569,14 @@ bool attach_hair_locks(const CharBase *b, const KlyCharHair *h, CharAttach *out)
                 lock_column(&v, true, hk, &l.u0, &l.u1);
                 lock_widths(&l, hw);
                 ribbon(&part, P, N, 6, hw, 0.35f, l.u0, l.u1);
+                own_fill(&own, part.p.len, kly_v3_add(c, kly_v3_scale(out_d, v.tie_r * 0.97f)));
             }
         }
     /* the hairline's fringe: fine short locks just inside and outside it;
      * laid edges (coiled, swept along the hairline) on textured hair */
     {
         bool edges = afro_textured(h->style);
+        uint32_t nf = 0;
         for (int k = 0; k < 64; ++k) {
             uint32_t hk = cm_hash_u32((uint32_t)k * 7349u + 0x77u);
             float a = (-0.62f + 1.24f * ((float)k + lhash(hk, 1)) / 64.0f) * KLY_PI; /* front +-110 degrees */
@@ -479,16 +590,22 @@ bool attach_hair_locks(const CharBase *b, const KlyCharHair *h, CharAttach *out)
             l.hw = (edges ? 0.0032f : 0.0040f) * (0.8f + 0.4f * lhash(hk, 4));
             l.h0 = 0.0004f, l.h1 = 0.0009f;
             if (edges) l.bend = (lhash(hk, 5) < 0.5f ? -1.0f : 1.0f) * (0.9f + 0.6f * lhash(hk, 6));
-            emit_lock(&part, &v, p, l, edges, hk, GB(G_HEAD));
+            lock_column(&v, edges, hk, &l.u0, &l.u1);
+            roots[nf] = p, specs[nf] = l, nf++;
         }
+        grow_locks(&part, &own, &v, roots, specs, nf, GB(G_HEAD), jobs);
     }
+    kly_free(roots);
+    kly_free(specs);
     if (!part.p.len) {
         part_free(&part);
+        kly_vec_free(&own);
         return false;
     }
     append_part(out, &part);
     part_free(&part);
-    attach_bind(b, out, GB(G_HEAD) | GB(G_NECK) | GB(G_TORSO));
+    bind_by_roots(b, out, &own, GB(G_HEAD));
+    kly_vec_free(&own);
     return true;
 }
 
@@ -502,6 +619,7 @@ bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out) {
     const CharBody *bd = &b->body0;
     KlyVec3 m = bd->land[L_MOUTH];
     CharPart part = { 0 };
+    RootVec own = { 0 };
     HairVol hv;
     memset(&hv, 0, sizeof hv);
     hv.bd = bd, hv.hc = bd->land[L_HEAD_CENTER];
@@ -553,13 +671,16 @@ bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out) {
         }
         int col = (int)(lhash(hk, 4) * 4.0f) & 3;
         ribbon(&part, P, N, 6, w, 0.35f, (float)col / HAIR_TEX_COLS, (float)(col + 1) / HAIR_TEX_COLS);
+        own_fill(&own, part.p.len, p);
     }
     if (!part.p.len) {
         part_free(&part);
+        kly_vec_free(&own);
         return false;
     }
     append_part(out, &part);
     part_free(&part);
-    attach_bind(b, out, GB(G_HEAD) | GB(G_NECK));
+    bind_by_roots(b, out, &own, GB(G_HEAD) | GB(G_NECK));
+    kly_vec_free(&own);
     return true;
 }
