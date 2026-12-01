@@ -2014,9 +2014,6 @@ static void meadow_dressing(KlyStrBuf *sb, const KlyTerrain *t) {
         { "rock_single_C", 44.0f, 0, 58.0f, 3, 6.0f },
         { "rock_single_C", 26.4f, 0, 54.6f, 6, 3.5f },
         { "rock_single_E", 37.8f, 0, 54.4f, 2, 3.5f },
-        { "tree_single_B", 11.0f, 0, 30.0f, 0, 4.5f },
-        { "tree_single_B", 50.0f, 0, 16.0f, 3, 4.0f },
-        { "tree_single_B", 14.0f, 0, 46.0f, 5, 4.2f },
     };
     Prop placed[KLY_ARRAY_COUNT(p)];
     for (uint32_t i = 0; i < KLY_ARRAY_COUNT(p); ++i) {
@@ -2855,23 +2852,27 @@ static KlyTerrainSettings outdoor_settings(void) {
     s.layers[3] = layer("meadow", 0.36f, 0.47f, 0.15f, 0.40f, KLY_TERRAIN_STYLE_GRASS);
     s.layers[4] = layer("mud", 0.33f, 0.2f, 0.09f, 0.30f, KLY_TERRAIN_STYLE_DIRT);
     /* the built-in procedural plants: grass clumps, flowers, bushes,
-     * pines on the hills, a few broadleaf trees, boulders on the rock */
+     * pines and spruces on the hills, a few oaks, birches and small round
+     * trees, boulders on the rock; trees from young to mature */
     s.foliage_count = 8;
     s.foliage[0] = foliage("tuft", KLY_FOLIAGE_GRASS, 0, 0.3f, 30, -32, 0.55f, 0.27f, 0.50f, 0.13f, false);
     s.foliage[1] = foliage("flower", KLY_FOLIAGE_FLOWER, 3, 0.2f, 25, -32, 0.5f, 0.95f, 0.78f, 0.22f, false);
     s.foliage[2] = foliage("bush", KLY_FOLIAGE_BUSH, 0, 0.002f, 25, -32, 1.3f, 0.20f, 0.40f, 0.13f, true);
-    s.foliage[3] = foliage("pine", KLY_FOLIAGE_PINE, 0, 0.0015f, 35, 5, 9.0f, 0.10f, 0.26f, 0.13f, true);
+    s.foliage[3] = foliage("pine", KLY_FOLIAGE_PINE, 0, 0.001f, 35, 5, 10.0f, 0.12f, 0.27f, 0.12f, true);
+    s.foliage[3].min_scale = 0.5f, s.foliage[3].max_scale = 1.2f;
     s.foliage[4] = foliage("boulder", KLY_FOLIAGE_ROCK, 2, 0.004f, 60, -32, 1.2f, 0.52f, 0.50f, 0.47f, true);
-    s.foliage[5] = foliage("oak", KLY_FOLIAGE_TREE, 0, 0.0007f, 25, 2, 8.0f, 0.22f, 0.42f, 0.12f, true);
+    s.foliage[5] = foliage("oak", KLY_FOLIAGE_TREE, 0, 0.0007f, 25, 2, 8.5f, 0.22f, 0.42f, 0.12f, true);
+    s.foliage[5].min_scale = 0.55f, s.foliage[5].max_scale = 1.25f;
     s.foliage[6] = foliage("meadow grass", KLY_FOLIAGE_GRASS, 3, 0.4f, 25, -32, 0.45f, 0.36f, 0.54f, 0.14f, false);
     s.foliage[7] = foliage("bluebell", KLY_FOLIAGE_FLOWER, 3, 0.08f, 25, -32, 0.4f, 0.45f, 0.48f, 0.95f, false);
-    /* model foliage from the art packs (KlyFoliageType.mesh): KayKit's
-     * round pines among the built-in ones, its stones on the rock; their
-     * size multiplies the hexagon-board-sized models. Without the packs
-     * (zig build example-assets -Dfetch-art) these types draw nothing. */
+    /* spruces higher up among the pines */
     s.foliage_count = 10;
-    s.foliage[8] = foliage("kaykit pine", KLY_FOLIAGE_PINE, 0, 0.0008f, 30, 3, 4.5f, 1, 1, 1, true);
-    s.foliage[8].mesh = art_guid("tree_single_B");
+    s.foliage[8] = foliage("spruce", KLY_FOLIAGE_SPRUCE, 0, 0.0008f, 30, 8, 11.0f, 0.09f, 0.22f, 0.13f, true);
+    s.foliage[8].min_scale = 0.5f, s.foliage[8].max_scale = 1.2f;
+    /* model foliage from the art packs (KlyFoliageType.mesh): KayKit's
+     * stones on the rock; their size multiplies the hexagon-board-sized
+     * models. Without the packs (zig build example-assets -Dfetch-art)
+     * this type draws nothing. */
     s.foliage[9] = foliage("kaykit stone", KLY_FOLIAGE_ROCK, 2, 0.002f, 60, -32, 6.0f, 1, 1, 1, true);
     s.foliage[9].mesh = art_guid("rock_single_E");
     /* the pond: reeds in its shallows and on the wet bank below the
@@ -2882,6 +2883,15 @@ static KlyTerrainSettings outdoor_settings(void) {
     s.foliage[10].min_scale = 0.6f;
     s.foliage[11] = foliage("marsh marigold", KLY_FOLIAGE_FLOWER, 4, 0.12f, 40, -0.2f, 0.4f, 0.98f, 0.8f, 0.12f, false);
     s.foliage[11].max_height = 0.02f;
+    /* lighter broadleaves on the lower meadow: birches and small round
+     * trees (planted in the Meadow's groves too), the odd dead tree */
+    s.foliage_count = 15;
+    s.foliage[12] = foliage("birch", KLY_FOLIAGE_BIRCH, 0, 0.0004f, 25, 1, 10.0f, 0.36f, 0.54f, 0.16f, true);
+    s.foliage[12].min_scale = 0.6f, s.foliage[12].max_scale = 1.2f;
+    s.foliage[13] = foliage("hawthorn", KLY_FOLIAGE_ROUND_TREE, 0, 0.0004f, 25, 1, 5.0f, 0.25f, 0.44f, 0.12f, true);
+    s.foliage[13].min_scale = 0.6f, s.foliage[13].max_scale = 1.2f;
+    s.foliage[14] = foliage("snag", KLY_FOLIAGE_DEAD_TREE, 0, 0.00008f, 30, 3, 7.0f, 0.4f, 0.36f, 0.3f, true);
+    s.foliage[14].min_scale = 0.7f, s.foliage[14].max_scale = 1.1f;
     return s;
 }
 
@@ -2995,7 +3005,10 @@ static void outdoor_shape(KlyTerrain *t) {
 }
 
 /* Foliage types of outdoor_settings placed by hand below. */
-enum { PLANT_BUSH = 2, PLANT_PINE = 3, PLANT_BOULDER = 4, PLANT_OAK = 5, PLANT_REED = 10, PLANT_MARIGOLD = 11 };
+enum {
+    PLANT_BUSH = 2, PLANT_PINE = 3, PLANT_BOULDER = 4, PLANT_OAK = 5, PLANT_SPRUCE = 8, PLANT_REED = 10, PLANT_MARIGOLD = 11,
+    PLANT_BIRCH = 12, PLANT_HAWTHORN = 13,
+};
 
 typedef struct Planting {
     uint32_t type;
@@ -3007,24 +3020,28 @@ typedef struct Planting {
  * north-east, a tall oak against the evening sun) and stones round the
  * pond's shore. */
 static const Planting meadow_plants[] = {
-    /* the copse west of the pond */
-    { PLANT_OAK, 21.5f, 55.0f, 0.4f, 1.05f, 0 },     { PLANT_OAK, 18.0f, 50.5f, 2.1f, 0.9f, 0 },
-    { PLANT_OAK, 23.5f, 60.5f, 4.0f, 1.15f, 0 },     { PLANT_BUSH, 24.2f, 53.0f, 1.0f, 1.1f, 0 },
-    { PLANT_BUSH, 20.0f, 58.0f, 2.5f, 0.9f, 0 },     { PLANT_BUSH, 25.2f, 57.6f, 5.0f, 0.8f, 0 },
-    { PLANT_BUSH, 17.0f, 54.0f, 3.3f, 1.0f, 0 },
-    /* behind the portal */
-    { PLANT_OAK, 39.0f, 32.5f, 1.3f, 1.0f, 0 },      { PLANT_OAK, 43.0f, 36.0f, 3.6f, 0.85f, 0 },
-    { PLANT_PINE, 46.0f, 30.5f, 0.7f, 0.9f, 0 },     { PLANT_BUSH, 37.2f, 36.6f, 0.2f, 1.0f, 0 },
-    { PLANT_BUSH, 40.8f, 38.4f, 2.9f, 0.85f, 0 },    { PLANT_BUSH, 41.0f, 44.5f, 4.4f, 0.9f, 0 },
-    { PLANT_BUSH, 43.4f, 47.2f, 1.7f, 0.75f, 0 },
-    /* a grove on the rise to the north-east */
-    { PLANT_OAK, 50.0f, 14.0f, 5.2f, 1.0f, 0 },      { PLANT_OAK, 55.5f, 19.5f, 0.9f, 0.9f, 0 },
-    { PLANT_PINE, 57.0f, 10.5f, 2.0f, 0.8f, 0 },     { PLANT_BUSH, 46.0f, 19.5f, 2.2f, 1.0f, 0 },
-    { PLANT_BUSH, 48.6f, 17.2f, 4.8f, 0.8f, 0 },     { PLANT_BUSH, 52.5f, 21.5f, 0.6f, 0.9f, 0 },
+    /* the copse west of the pond: oaks, a birch at its edge, a young oak,
+     * hawthorns and bushes under them */
+    { PLANT_OAK, 21.5f, 55.0f, 0.4f, 1.05f, 0 },      { PLANT_OAK, 17.5f, 50.0f, 2.1f, 0.95f, 0 },
+    { PLANT_BIRCH, 24.5f, 60.5f, 4.0f, 1.0f, 0 },     { PLANT_OAK, 19.5f, 61.0f, 1.2f, 0.6f, 0 },
+    { PLANT_HAWTHORN, 24.6f, 52.6f, 1.0f, 0.95f, 0 }, { PLANT_BUSH, 20.0f, 58.0f, 2.5f, 0.9f, 0 },
+    { PLANT_BUSH, 25.2f, 57.6f, 5.0f, 0.8f, 0 },      { PLANT_BUSH, 17.0f, 54.0f, 3.3f, 1.0f, 0 },
+    /* behind the portal: an oak, a pair of birches, a spruce, hawthorns */
+    { PLANT_OAK, 39.0f, 32.5f, 1.3f, 1.0f, 0 },       { PLANT_BIRCH, 43.0f, 36.0f, 3.6f, 0.95f, 0 },
+    { PLANT_BIRCH, 44.8f, 34.2f, 0.4f, 0.75f, 0 },    { PLANT_SPRUCE, 46.5f, 30.0f, 0.7f, 0.85f, 0 },
+    { PLANT_HAWTHORN, 37.2f, 36.6f, 0.2f, 0.85f, 0 }, { PLANT_BUSH, 40.8f, 38.4f, 2.9f, 0.85f, 0 },
+    { PLANT_BUSH, 41.0f, 44.5f, 4.4f, 0.9f, 0 },      { PLANT_BUSH, 43.4f, 47.2f, 1.7f, 0.75f, 0 },
+    /* a grove on the rise to the north-east: oaks, a pine and a spruce
+     * behind them, a young pine, hawthorns and bushes in front */
+    { PLANT_OAK, 50.0f, 14.0f, 5.2f, 1.1f, 0 },       { PLANT_OAK, 55.5f, 19.5f, 0.9f, 0.85f, 0 },
+    { PLANT_PINE, 57.5f, 10.0f, 2.0f, 0.95f, 0 },     { PLANT_SPRUCE, 53.0f, 8.5f, 4.1f, 1.0f, 0 },
+    { PLANT_PINE, 59.5f, 15.0f, 1.1f, 0.55f, 0 },     { PLANT_HAWTHORN, 46.0f, 19.5f, 2.2f, 1.0f, 0 },
+    { PLANT_BUSH, 48.6f, 17.2f, 4.8f, 0.8f, 0 },      { PLANT_BUSH, 52.5f, 21.5f, 0.6f, 0.9f, 0 },
     { PLANT_BUSH, 44.5f, 16.5f, 3.1f, 0.7f, 0 },
-    /* west, beside the evening sun */
-    { PLANT_OAK, 17.5f, 23.5f, 2.7f, 1.1f, 0 },      { PLANT_PINE, 16.0f, 27.5f, 1.5f, 0.85f, 0 },
-    { PLANT_BUSH, 25.5f, 36.0f, 3.9f, 0.9f, 0 },
+    /* west, beside the evening sun: an oak, a pine, birches */
+    { PLANT_OAK, 17.5f, 23.5f, 2.7f, 1.15f, 0 },      { PLANT_PINE, 15.5f, 28.0f, 1.5f, 1.0f, 0 },
+    { PLANT_BIRCH, 12.0f, 31.0f, 0.3f, 1.05f, 0 },    { PLANT_BIRCH, 13.5f, 45.5f, 5.1f, 0.9f, 0 },
+    { PLANT_HAWTHORN, 25.5f, 36.0f, 3.9f, 0.9f, 0 },
     /* stones on the pond's shore */
     { PLANT_BOULDER, 36.9f, 52.8f, 0.3f, 0.45f, 0.1f }, { PLANT_BOULDER, 37.3f, 51.4f, 1.9f, 0.3f, 0.06f },
     { PLANT_BOULDER, 27.0f, 55.8f, 4.1f, 0.5f, 0.1f },  { PLANT_BOULDER, 28.1f, 56.9f, 2.2f, 0.3f, 0.06f },

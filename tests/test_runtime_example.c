@@ -1334,36 +1334,41 @@ KLY_TEST(example_runs_without_its_art_packs) {
     kly_runtime_destroy(rt);
 }
 
-/* The Outdoors world scatters two foliage types drawn from pack models
- * (KlyFoliageType.mesh): the settings name the models' GUIDs and the
- * zones hold instances of them, packs or not (without them they draw
- * nothing). */
+/* The Outdoors world scatters a foliage type drawn from a pack model
+ * (KlyFoliageType.mesh, KayKit's stones): the settings name the model's
+ * GUID and the zones hold instances of it, packs or not (without them it
+ * draws nothing). Its trees are the built-in species, every one of them
+ * scattered somewhere. */
 KLY_TEST(example_scatters_model_foliage_from_the_art_packs) {
     KlyTerrainSettings s = outdoor_settings();
-    uint32_t model_types = 0;
+    uint32_t model_types = 0, species = 0;
     for (uint32_t i = 0; i < s.foliage_count; ++i) {
+        if (kly_foliage_shape_is_tree((KlyFoliageShape)s.foliage[i].shape) && !s.foliage[i].mesh) species |= 1u << s.foliage[i].shape;
         if (!s.foliage[i].mesh) continue;
         model_types++;
         bool known = false;
         for (size_t m = 0; m < KLY_ARRAY_COUNT(art_models); ++m) known |= art_guid(base_name(art_models[m].src)) == s.foliage[i].mesh;
         KLY_EXPECT(known);
     }
-    KLY_EXPECT_EQ_INT(model_types, 2);
+    KLY_EXPECT_EQ_INT(model_types, 1);
+    KLY_EXPECT_EQ_INT(species, (1u << KLY_FOLIAGE_TREE) | (1u << KLY_FOLIAGE_PINE) | (1u << KLY_FOLIAGE_BIRCH) | (1u << KLY_FOLIAGE_ROUND_TREE) |
+                                   (1u << KLY_FOLIAGE_SPRUCE) | (1u << KLY_FOLIAGE_DEAD_TREE));
     char src[512];
     rf_example_dir(src, sizeof src);
     RfNameList files = { 0 };
     rf_list_files(src, "worlds/Outdoors/zones", &files);
-    uint32_t pines = 0, stones = 0;
+    uint32_t stones = 0, spruces = 0, birches = 0;
     kly_vec_foreach(char *, f, &files) {
         size_t n;
         char *text = rf_read_rel(src, *f, &n);
         if (!text) continue;
-        pines += strstr(text, "type \"kaykit pine\"") != NULL;
         stones += strstr(text, "type \"kaykit stone\"") != NULL;
+        spruces += strstr(text, "type \"spruce\"") != NULL;
+        birches += strstr(text, "type \"birch\"") != NULL;
         kly_free(text);
     }
     rf_free_list(&files);
-    KLY_EXPECT(pines > 0 && stones > 0);
+    KLY_EXPECT(stones > 0 && spruces > 0 && birches > 0);
 }
 
 /* With the art packs installed (zig build example-assets -Dfetch-art), the
