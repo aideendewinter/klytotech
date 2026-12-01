@@ -214,37 +214,43 @@ static void build_arm(Cage *cg, int side, const uint32_t *socket) {
                     .even = 0.6f, .tmax = 0.022f, .about_base = true };
         th.c[0] = kly_v3_lerp(bc, t2, 0.45f);
         th.axis[0] = kly_v3_norm(kly_v3_add(nb, kly_v3_norm(kly_v3_sub(t2, t1))));
-        uint32_t Q[1][MAXR], R[4][MAXR];
+        uint32_t Q[1][MAXR], R[5][MAXR];
         tube(cg, base, 4, &th, Q);
-        Tube td = { .nrings = 4, .mask = GB(G_THUMB_L + go), .part = (uint8_t)(G_THUMB_L + go), .band0 = 1,
+        Tube td = { .nrings = 5, .mask = GB(G_THUMB_L + go), .part = (uint8_t)(G_THUMB_L + go), .band0 = 1,
                     .even = 0.6f, .tmax = 0.05f };
         td.c[0] = t2;
         td.c[1] = kly_v3_lerp(t2, t3, 0.55f);
         td.c[2] = t3;
-        td.c[3] = kly_v3_lerp(t3, tip, 0.72f);
+        td.c[3] = kly_v3_lerp(t3, tip, 0.62f);
+        td.c[4] = kly_v3_lerp(t3, tip, 0.92f);
         td.axis[0] = kly_v3_norm(kly_v3_sub(t3, t1));
         td.axis[1] = kly_v3_norm(kly_v3_sub(t3, t2));
         td.axis[2] = kly_v3_norm(kly_v3_sub(tip, t2));
-        td.axis[3] = kly_v3_norm(kly_v3_sub(tip, t3));
+        td.axis[3] = td.axis[4] = kly_v3_norm(kly_v3_sub(tip, t3));
         tube(cg, Q[0], 4, &td, R);
-        cap(cg, R[3], 4, th.part, 5, 0);
+        /* the last ring close to the end, so the small cap is the tip's
+         * round dome (a cap reaching back along the tip reads as a wedge) */
+        cap(cg, R[4], 4, th.part, 6, 0);
     }
     /* fingers from the knuckle ring */
     for (int f = 0; f < 4; ++f) {
         int j1 = J_INDEX1_L + o + 3 * f;
         KlyVec3 f1 = b->joint[j1], f2 = b->joint[j1 + 1], f3 = b->joint[j1 + 2], tip = b->tail[j1 + 2];
         uint32_t base[4] = { P[2][f], P[2][f + 1], P[2][8 - f], P[2][9 - f] };
-        Tube ft = { .nrings = 3, .mask = GB(G_INDEX_L + go + f), .part = (uint8_t)(G_INDEX_L + go + f), .band0 = 0,
+        Tube ft = { .nrings = 4, .mask = GB(G_INDEX_L + go + f), .part = (uint8_t)(G_INDEX_L + go + f), .band0 = 0,
                     .even = 0.8f, .tmax = 0.04f };
         ft.c[0] = f2;
         ft.c[1] = f3;
-        ft.c[2] = kly_v3_lerp(f3, tip, 0.62f);
+        ft.c[2] = kly_v3_lerp(f3, tip, 0.55f);
+        ft.c[3] = kly_v3_lerp(f3, tip, 0.92f);
         ft.axis[0] = kly_v3_norm(kly_v3_sub(f3, f1));
         ft.axis[1] = kly_v3_norm(kly_v3_sub(tip, f2));
-        ft.axis[2] = kly_v3_norm(kly_v3_sub(tip, f3));
-        uint32_t R[3][MAXR];
+        ft.axis[2] = ft.axis[3] = kly_v3_norm(kly_v3_sub(tip, f3));
+        uint32_t R[4][MAXR];
         tube(cg, base, 4, &ft, R);
-        cap(cg, R[2], 4, ft.part, 3, 0);
+        /* the last ring close to the end: the cap is the fingertip's round
+         * dome, not a wedge */
+        cap(cg, R[3], 4, ft.part, 4, 0);
     }
 }
 

@@ -307,7 +307,7 @@ void body_eval(const float *sp, CharBody *out) {
     static const float lenf[4] = { 0.96f, 1.0f, 0.95f, 0.78f };
     static const float radf[4] = { 1.0f, 1.0f, 0.96f, 0.86f };
     static const float seg[3] = { 0.044f, 0.026f, 0.021f };
-    static const float fr[4] = { 0.0090f, 0.0081f, 0.0072f, 0.0063f };
+    static const float fr[4] = { 0.0090f, 0.0081f, 0.0075f, 0.0070f }; /* a round fingertip, as wide as its joint */
     KlyVec3 fj[4][4]; /* per finger: joints 1..3 and tip */
     for (int f = 0; f < 4; ++f) {
         KlyVec3 k = kly_v3_add(wr, kly_v3_add(kly_v3_scale(hax, kn_along[f] * hz), kly_v3_scale(hw, kn_w[f] * hz)));
@@ -525,11 +525,15 @@ void body_eval(const float *sp, CharBody *out) {
     KlyVec3 tip = Lm[L_NOSE_TIP];
     cone(b, J_HEAD, G_NOSE, HP(0, 0.004f, 0.080f + 0.004f * P(nose_bridge)),
          kly_v3_add(tip, kly_v3(0, 0.006f * hs, -0.005f * hs)), 0.0050f * hs * nwid, 0.0080f * hs * nwid, 0.010f);
-    ellipsoid(b, J_HEAD, G_NOSE, kly_v3_add(tip, kly_v3(0, 0, -0.008f * hs)),
-              kly_v3(0.0105f * nwid * hs, 0.0092f * hs, 0.0095f * hs), 0.008f);
+    /* the tip: a soft wedge (narrower than deep, the lobule a little
+     * below its point) rather than a ball, so it reads defined in three
+     * quarter */
+    ellipsoid(b, J_HEAD, G_NOSE, kly_v3_add(tip, kly_v3(0, -0.0005f * hs, -0.0075f * hs)),
+              kly_v3(0.0084f * nwid * hs, 0.0078f * hs, 0.0088f * hs), 0.007f);
     first = b->prim_count;
-    ellipsoid(b, J_HEAD, G_NOSE, kly_v3_add(tip, kly_v3(0.0125f * nwid * hs, -0.004f * hs, -0.017f * hs)),
-              kly_v3(0.0085f * hs, 0.0070f * hs, 0.0085f * hs), 0.006f);
+    /* the wings (alae): flatter and further back, tucked into the cheek */
+    ellipsoid_along(b, J_HEAD, G_NOSE, kly_v3_add(tip, kly_v3(0.0118f * nwid * hs, -0.0045f * hs, -0.0185f * hs)),
+                    kly_v3(0.35f, 0.2f, 1.0f), kly_v3(1, 0, 0), kly_v3(0.0062f * hs, 0.0088f * hs, 0.0058f * hs), 0.006f);
     /* cheeks */
     float chk = 1.0f + 0.4f * P(cheek_fullness) + 0.4f * P(fat_face) + 0.25f * child - 0.2f * old;
     ellipsoid(b, J_HEAD, G_HEAD, HP(0.047f, -0.025f, 0.059f),
@@ -569,8 +573,15 @@ void body_eval(const float *sp, CharBody *out) {
     float agf = 1.0f + 0.15f * P(fat_arms) + 0.30f * fatr - 0.08f * child;
     float mus = cm_clamp(1.0f + 0.35f * mm, 0.6f, 1.6f);
     first = b->prim_count;
-    ellipsoid(b, J_SHOULDER_L, G_ARM_L, kly_v3_add(sh, kly_v3(0.006f, -0.006f, 0)),
-              kly_v3_scale(kly_v3(0.050f, 0.050f, 0.052f), mus * (1.0f - 0.1f * child + 0.08f * masc)), 0.035f);
+    float shf = mus * (1.0f - 0.1f * child + 0.08f * masc);
+    ellipsoid(b, J_SHOULDER_L, G_ARM_L, kly_v3_add(sh, kly_v3(0.004f, -0.005f, 0)), kly_v3_scale(kly_v3(0.046f, 0.046f, 0.049f), shf),
+              0.035f);
+    /* the deltoid: a rounded cap over the joint that tapers down the
+     * outside of the upper arm into its V (about 40% of the way to the
+     * elbow), broad front to back */
+    KlyVec3 lat = kly_v3(S2, S2, 0); /* outwards from the arm, in the A-pose's plane */
+    ellipsoid_along(b, J_ARM_L, G_ARM_L, kly_v3_add(kly_v3_lerp(sh, el, 0.17f), kly_v3_scale(lat, 0.012f)), adir, lat,
+                    kly_v3(0.040f * shf, 0.088f, (0.026f + 0.010f * cm_pos(mm)) * (1.0f - 0.1f * child)), 0.03f);
     /* Each limb is one continuous sweep: its bones' round cones meet at
      * the joint with the same radius and join as a plain union (k 0), which
      * is smooth there; a smooth union of the concentric ends would inflate
@@ -588,6 +599,10 @@ void body_eval(const float *sp, CharBody *out) {
     ellipsoid(b, J_FOREARM_L, G_ARM_L, kly_v3_add(el, kly_v3(0, 0.002f, -(elr - 0.007f))), kly_v3(0.011f, 0.013f, 0.008f), 0.008f);
     ellipsoid_along(b, J_FOREARM_L, G_ARM_L, kly_v3_add(kly_v3_lerp(el, wr, 0.27f), kly_v3_scale(hdo, 0.008f)), adir, hdo,
                     kly_v3(0.026f * mus, 0.065f, 0.024f * mus), 0.02f);
+    /* the flexors: the forearm fuller on its palm side below the elbow,
+     * tapering into a narrow wrist */
+    ellipsoid_along(b, J_FOREARM_L, G_ARM_L, kly_v3_add(kly_v3_lerp(el, wr, 0.28f), kly_v3_scale(hpn, 0.009f)), adir, hpn,
+                    kly_v3(0.022f * mus, 0.054f, 0.018f * mus), 0.015f);
     /* hand */
     box(b, J_HAND_L, G_HAND_L, kly_v3_add(wr, kly_v3_scale(hax, 0.048f * hz)), hax, hw, hdo,
         kly_v3(0.040f * hz, 0.038f * hz, 0.011f * hz), 0.010f * hz, 0.012f);
@@ -601,6 +616,9 @@ void body_eval(const float *sp, CharBody *out) {
         cone(b, j1, g, kly_v3_sub(fj[f][0], kly_v3_scale(hax, 0.016f * hz)), fj[f][1], r0, fr[1] * radf[f] * hz, 0.003f);
         cone(b, j1 + 1, g, fj[f][1], fj[f][2], fr[1] * radf[f] * hz, fr[2] * radf[f] * hz, 0.0f);
         cone(b, j1 + 2, g, fj[f][2], fj[f][3], fr[2] * radf[f] * hz, fr[3] * radf[f] * hz, 0.0f);
+        /* the fingertip's pad, on its palm side */
+        ellipsoid_along(b, j1 + 2, g, kly_v3_add(kly_v3_lerp(fj[f][2], fj[f][3], 0.62f), kly_v3_scale(hpn, 0.0022f * radf[f] * hz)),
+                        kly_v3_sub(fj[f][3], fj[f][2]), hpn, kly_v3_scale(kly_v3(0.0066f, 0.0085f, 0.0056f), radf[f] * hz), 0.003f);
     }
     cone(b, J_THUMB1_L, G_THUMB_L, tj[0], tj[1], 0.0112f * hz, 0.0104f * hz, 0.008f);
     cone(b, J_THUMB2_L, G_THUMB_L, tj[1], tj[2], 0.0104f * hz, 0.0096f * hz, 0.0f);

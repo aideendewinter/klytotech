@@ -293,7 +293,7 @@ KLY_TEST(character_base_topology_and_skeleton) {
     kly_char_base_info((const KlyCharBase *)b, &info);
     fprintf(stderr, "    note: template %u vertices, %u quads (%u triangles), %u targets + %u anatomy\n", info.vertex_count,
             info.face_count, info.triangle_count, info.target_count, info.anatomy_target_count);
-    KLY_EXPECT(info.triangle_count >= 10000 && info.triangle_count <= 25000);
+    KLY_EXPECT(info.triangle_count >= 10000 && info.triangle_count <= 28000);
     dump_obj("template", b->v0, b->nv, b->quads, b->nf);
     /* closed, consistently oriented 2-manifold */
     PolyMesh pm;
