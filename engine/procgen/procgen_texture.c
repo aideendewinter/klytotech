@@ -277,33 +277,40 @@ static void ground_grass(const Gen *g, float u, float v, Texel *tx) {
 static void ground_dirt(const Gen *g, float u, float v, Texel *tx) {
     tx->r = tx->g = tx->b = 1.0f;
     patches(tx, u, v, 3, 0.16f, 0.06f, g->seed);
+    /* packed dirt: broad soft dabs of value laid flat, then finer
+     * scuffed strokes, a few small pebbles (no pits: nothing round is
+     * cut into it, the relief stays low) */
     float n = kly_procgen_fbm2(u * 12.0f, v * 12.0f, 12, 3, g->seed + 4u);
-    tx->h = n * 0.4f;
-    StrokeLayer scratch = { .cells = 14, .chance = 0.7f, .len = { 0.3f, 0.48f }, .wid = { 0.06f, 0.12f }, .angle = 0.2f,
-                            .spread = 1.4f, .value = { 0.8f, 1.15f }, .warm = 0.08f, .opacity = 0.5f, .height = 0.1f,
+    tx->h = n * 0.15f;
+    StrokeLayer packed = { .cells = 6, .chance = 0.9f, .len = { 0.35f, 0.5f }, .wid = { 0.18f, 0.3f }, .angle = 0.1f,
+                           .spread = 0.6f, .value = { 0.88f, 1.1f }, .warm = 0.05f, .opacity = 0.45f, .height = 0.05f,
+                           .seed = g->seed + 5u };
+    strokes(&packed, u, v, tx);
+    StrokeLayer scratch = { .cells = 14, .chance = 0.6f, .len = { 0.3f, 0.48f }, .wid = { 0.05f, 0.1f }, .angle = 0.2f,
+                            .spread = 1.4f, .value = { 0.85f, 1.12f }, .warm = 0.06f, .opacity = 0.4f, .height = 0.05f,
                             .seed = g->seed + 7u };
     strokes(&scratch, u, v, tx);
-    /* pebbles: round dabs, lit on top, a dark rim below */
+    /* pebbles: small, sparse, lit on top, a soft shade below */
     for (uint32_t k = 0; k < 2; ++k) {
-        uint32_t cells = 18u + 10u * k;
+        uint32_t cells = 24u + 12u * k;
         float px = u * (float)cells, py = v * (float)cells;
         int32_t x0 = (int32_t)floorf(px - 0.5f), y0 = (int32_t)floorf(py - 0.5f);
         for (int c = 0; c < 4; ++c) {
             int32_t ix = x0 + (c & 1), iy = y0 + (c >> 1);
             int32_t wx = ((ix % (int32_t)cells) + (int32_t)cells) % (int32_t)cells, wy = ((iy % (int32_t)cells) + (int32_t)cells) % (int32_t)cells;
             uint32_t st = kly_procgen_hash(wx, wy, 41 + (int32_t)k, g->seed);
-            if (kly_procgen_unit(st) > 0.45f) continue;
-            float rad = pg_rand(&st, 0.14f, 0.32f);
+            if (kly_procgen_unit(st) > 0.1f) continue;
+            float rad = pg_rand(&st, 0.08f, 0.17f);
             float cx = (float)ix + pg_rand(&st, rad + 0.02f, 0.98f - rad), cy = (float)iy + pg_rand(&st, rad + 0.02f, 0.98f - rad);
-            float val = pg_rand(&st, 0.8f, 1.35f);
+            float val = pg_rand(&st, 0.95f, 1.3f);
             float dx = (px - cx) / rad, dy = (py - cy) / (rad * 0.8f), d = sqrtf(dx * dx + dy * dy);
             if (d >= 1.0f) continue;
-            float cover = pg_smooth(1.0f, 0.8f, d);
-            float m = val * (1.0f - 0.35f * pg_smooth(0.5f, 1.0f, d) + 0.18f * pg_smooth(0.3f, -0.6f, dy));
+            float cover = pg_smooth(1.0f, 0.75f, d) * 0.85f;
+            float m = val * (1.0f - 0.12f * pg_smooth(0.6f, 1.0f, d) + 0.12f * pg_smooth(0.3f, -0.6f, dy));
             tx->r = pg_lerp(tx->r, m * 0.98f, cover);
             tx->g = pg_lerp(tx->g, m * 0.98f, cover);
             tx->b = pg_lerp(tx->b, m * 1.02f, cover);
-            tx->h += cover * sqrtf(pg_clamp01(1.0f - d * d)) * 0.8f;
+            tx->h += cover * sqrtf(pg_clamp01(1.0f - d * d)) * 0.12f;
         }
     }
     tx->a = 1.0f;
