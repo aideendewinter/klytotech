@@ -17,7 +17,8 @@
  * sides and limbs and hems as painted, stitched lines with a soft
  * shadow, in colour (the garment's, tinted per texel) with normal and ORM
  * maps. Hair: strands (clumps, finer strokes, curls for curly and coily
- * hair) as a grey multiplier of the hair colour, lighter towards the tips. */
+ * hair), lighter towards the tips, painted grey and then coloured in the
+ * hair's colour (hair_colorize). */
 #include "character_internal.h"
 
 #include <math.h>
@@ -481,6 +482,33 @@ static bool hair_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o) 
     }
     o->col = kly_v3(val, val * 0.99f, val * 0.97f);
     return true;
+}
+
+void hair_colorize(uint8_t *px, size_t texels, KlyVec3 hair_srgb) {
+    KlyVec3 lab = kly_char_srgb_to_lab(hair_srgb);
+    float L0 = lab.x, dark = cm_saturate((60.0f - L0) / 50.0f);
+    float k = 20.0f + 16.0f * dark; /* L* per unit of relative strand value */
+    uint8_t lut[256][3];
+    for (int i = 0; i < 256; ++i) {
+        /* the painted value (linear, about 0.82 on average) relative to the mean */
+        float v = char_srgb_to_linear3(kly_v3((float)i / 255.0f, 0, 0)).x;
+        float rel = cm_clamp(v / 0.82f - 1.0f, -1.0f, 0.6f);
+        KlyVec3 o = kly_v3(cm_clamp(L0 + k * rel, 1.0f, 96.0f), lab.y + 3.0f * rel, lab.z + (5.0f + 5.0f * dark) * rel);
+        /* the deepest values keep a little of the hair's chroma, not grey */
+        KlyVec3 s = kly_char_lab_to_srgb(o);
+        for (int c = 0; c < 3; ++c) lut[i][c] = (uint8_t)(cm_saturate((&s.x)[c]) * 255.0f + 0.5f);
+    }
+    for (size_t t = 0; t < texels; ++t) {
+        uint8_t *p = px + 4 * t;
+        /* the red channel carries the value; the others' tint (warmer tips) as offsets */
+        int r = p[0], g = p[1], bl = p[2];
+        const uint8_t *q = lut[r];
+        int dg = g - r, db = bl - r;
+        int og = q[1] + dg, ob = q[2] + db;
+        p[0] = q[0];
+        p[1] = (uint8_t)(og < 0 ? 0 : og > 255 ? 255 : og);
+        p[2] = (uint8_t)(ob < 0 ? 0 : ob > 255 ? 255 : ob);
+    }
 }
 
 void hair_atlas_texture(const CharBase *b, const CharTexel *g, uint32_t gsize, uint32_t size, const KlyCharacter *c,

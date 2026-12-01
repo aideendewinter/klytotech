@@ -180,9 +180,13 @@ void parts_eyes(const CharPose *ps, CharPartVec *out) {
     for (int s = 0; s < 2; ++s) {
         int j = s ? J_EYE_R : J_EYE_L;
         float r = ps->eye_radius;
-        /* set a little back into the socket: the lids sit over the eyeball, not
-         * behind a bulge */
-        part_sphere(p, kly_v3_add(ps->joint[j], kly_v3(0, 0, -0.04f * r)), kly_v3(1, 0, 0), kly_v3(0, 1, 0), kly_v3(0, 0, 1), kly_v3(r, r, r), 12, 18, j,
+        /* centred on its joint, as the lids turn about it (the joint sits
+         * back in the socket), a little over the eye's radius so the lids'
+         * margins (a few hundredths of it further out, the room their turns
+         * need) sit on it without a gap; fine enough that the iris's
+         * outline is round */
+        float re = r * CHAR_EYEBALL_SCALE;
+        part_sphere(p, ps->joint[j], kly_v3(1, 0, 0), kly_v3(0, 1, 0), kly_v3(0, 0, 1), kly_v3(re, re, re), 16, 24, j,
                     kly_v2(s ? 0.5f : 0.0f, 0), kly_v2(s ? 1.0f : 0.5f, 1));
     }
     part_normals(p);

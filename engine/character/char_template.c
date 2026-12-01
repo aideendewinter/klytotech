@@ -245,6 +245,7 @@ static bool bone_same(const CharBody *a, const CharBody *b, int j) {
 }
 
 static void smooth_toes(const CharBase *b, const CharBody *bd, KlyVec3 *P);
+static void smooth_thumbs(const CharBase *b, const CharBody *bd, KlyVec3 *P);
 
 void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyVec3 *out) {
     BoneXf x[J_COUNT];
@@ -273,6 +274,10 @@ void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyV
     const uint32_t feet = GB(G_FOOT_L) | GB(G_FOOT_R);
     bool feet_fit = !ref || memcmp(&b->body0.land[L_TOETIP_L], &to->land[L_TOETIP_L], sizeof(KlyVec3)) != 0 ||
                     memcmp(&b->body0.land[L_TOETIP_R], &to->land[L_TOETIP_R], sizeof(KlyVec3)) != 0;
+    /* the thumbs' roots likewise */
+    const uint32_t hands = GB(G_HAND_L) | GB(G_HAND_R) | GB(G_THUMB_L) | GB(G_THUMB_R);
+    bool hands_fit = !ref || memcmp(&b->body0.joint[J_THUMB1_L], &to->joint[J_THUMB1_L], sizeof(KlyVec3)) != 0 ||
+                     memcmp(&b->body0.joint[J_THUMB1_R], &to->joint[J_THUMB1_R], sizeof(KlyVec3)) != 0;
     for (uint32_t v = 0; v < b->nv; ++v) {
         if (b->vfixed[v]) {
             out[v] = (ref && fixed_same) ? ref[v] : fixed_place(&b->body0, to, fixed_region(b, v, b->v0[v]), b->v0[v]);
@@ -291,6 +296,7 @@ void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyV
         }
         KlyVec3 p, n;
         feet_fit = feet_fit || (mk[v] & feet) != 0;
+        hands_fit = hands_fit || (mk[v] & hands) != 0;
         deform(b, x, v, b->v0[v], n0v[v], &p, &n);
         Cands c;
         cands_for(to, p, mk[v], 0.05f, &c);
@@ -303,6 +309,7 @@ void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyV
     kly_free(mk);
     kly_free(n0v);
     if (feet_fit) smooth_toes(b, to, out);
+    if (hands_fit) smooth_thumbs(b, to, out);
 }
 
 void base_fit(const CharBase *b, const CharBody *to, KlyVec3 *out) { base_fit_ex(b, to, NULL, out); }
@@ -360,6 +367,15 @@ void char_smooth_near(const CharBase *b, KlyVec3 *P, const KlyVec3 *centers, int
 static void smooth_toes(const CharBase *b, const CharBody *bd, KlyVec3 *P) {
     KlyVec3 c[2] = { bd->land[L_TOETIP_L], bd->land[L_TOETIP_R] };
     char_smooth_near(b, P, c, 2, 0.065f, 4, GB(G_FOOT_L) | GB(G_FOOT_R), -0.53f);
+}
+
+/* The thumbs' roots: the thumb leaves the side of the palm at a slant,
+ * and where its tube meets the hand's the fitted surface crumples into
+ * small folds on the back of the hand; smoothing around the root irons
+ * them out (a template-wide rule, so every target agrees). */
+static void smooth_thumbs(const CharBase *b, const CharBody *bd, KlyVec3 *P) {
+    KlyVec3 c[4] = { bd->joint[J_THUMB1_L], bd->joint[J_THUMB1_R], bd->joint[J_THUMB2_L], bd->joint[J_THUMB2_R] };
+    char_smooth_near(b, P, c, 4, 0.045f, 10, GB(G_HAND_L) | GB(G_HAND_R) | GB(G_THUMB_L) | GB(G_THUMB_R), -0.45f);
 }
 
 /* ---- symmetry ---- */
@@ -847,7 +863,9 @@ static void build_weights(CharBase *b) {
 
 /* ---- the template ---- */
 
-static void relax(CharBase *b, const uint32_t *mk, int iters) {
+/* Tangential relaxation, each step projected back onto the field; only
+ * within `radius` of the centres when there are some (nc > 0). */
+static void relax_near(CharBase *b, const uint32_t *mk, int iters, const KlyVec3 *centers, int nc, float radius) {
     Adj adj;
     adj_build(b->nv, b->nf, b->quads, &adj);
     KlyVec3 *n = kly_alloc(sizeof(KlyVec3) * b->nv), *np = kly_alloc(sizeof(KlyVec3) * b->nv);
@@ -857,6 +875,11 @@ static void relax(CharBase *b, const uint32_t *mk, int iters) {
         for (uint32_t v = 0; v < b->nv; ++v) {
             np[v] = b->v0[v];
             if (b->vfixed[v]) continue;
+            if (nc > 0) {
+                bool near = false;
+                for (int c = 0; c < nc && !near; ++c) near = kly_v3_dist(b->v0[v], centers[c]) < radius;
+                if (!near) continue;
+            }
             uint32_t s = adj.start[v], e = adj.start[v + 1];
             KlyVec3 avg = kly_v3(0, 0, 0);
             for (uint32_t i = s; i < e; ++i) avg = kly_v3_add(avg, b->v0[adj.list[i]]);
@@ -928,6 +951,11 @@ void base_build_template(CharBase *b, const KlyCharBaseDesc *desc) {
     uint32_t *mk = vertex_masks(b);
     KlyVec3 *n = kly_alloc(sizeof(KlyVec3) * b->nv);
     char_vertex_normals(b->nv, b->v0, b->nf, b->quads, n);
+    /* the lids' margins: fixed vertices on a lid face */
+    uint8_t *rim = kly_calloc(b->nv, 1);
+    for (uint32_t f = 0; f < b->nf; ++f)
+        if (b->ftag[f].flags & (FL_LID_UPPER | FL_LID_LOWER))
+            for (int k = 0; k < 4; ++k) rim[b->quads[4 * f + k]] = 1;
     for (uint32_t v = 0; v < b->nv; ++v) {
         KlyVec3 p = b->v0[v];
         if (b->vfixed[v]) {
@@ -935,8 +963,15 @@ void base_build_template(CharBase *b, const KlyCharBaseDesc *desc) {
             if (r == 1 || r == 2) {
                 KlyVec3 e = b->body0.joint[r == 1 ? J_EYE_L : J_EYE_R];
                 KlyVec3 d = kly_v3_sub(p, e);
-                float len = kly_v3_len(d);
-                if (len > 1e-6f) b->v0[v] = kly_v3_add(e, kly_v3_scale(d, b->body0.eye_radius * 1.07f / len));
+                float len = kly_v3_len(d), er = b->body0.eye_radius;
+                if (rim[v]) {
+                    /* on the lid curve, by its angle about the eye */
+                    float sx = r == 1 ? 1.0f : -1.0f;
+                    KlyVec3 rd = char_eye_rim_dir(cm_atan2(d.y, sx * d.x));
+                    b->v0[v] = kly_v3_add(e, kly_v3_scale(kly_v3(sx * rd.x, rd.y, rd.z), er * CHAR_LID_RIM));
+                } else if (len > 1e-6f) {
+                    b->v0[v] = kly_v3_add(e, kly_v3_scale(d, er * CHAR_LID_RIM / len));
+                }
             }
             continue;
         }
@@ -945,9 +980,18 @@ void base_build_template(CharBase *b, const KlyCharBaseDesc *desc) {
         KlyVec3 q;
         if (project(&b->body0, &c, p, n[v], &q)) b->v0[v] = q;
     }
+    kly_free(rim);
     symmetrize_positions(b, b->v0);
-    relax(b, mk, 4);
+    relax_near(b, mk, 4, NULL, 0, 0);
+    /* the thumbs' roots, where the thumb leaves the palm at a slant and
+     * the projected grid crumples: relaxed until it lies flat */
+    {
+        const CharBody *bd = &b->body0;
+        KlyVec3 c[4] = { bd->joint[J_THUMB1_L], bd->joint[J_THUMB1_R], bd->joint[J_THUMB2_L], bd->joint[J_THUMB2_R] };
+        relax_near(b, mk, 24, c, 4, 0.035f);
+    }
     smooth_toes(b, &b->body0, b->v0);
+    smooth_thumbs(b, &b->body0, b->v0);
     kly_free(n);
     kly_free(mk);
     build_mirror(b); /* positions moved: refresh the pairing */

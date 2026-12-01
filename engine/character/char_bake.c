@@ -155,8 +155,9 @@ struct KlyCharBaker {
     int32_t follow_part[KLY_CHAR_GARMENT_COUNT + 2];
     CharTexel *gbuf;
     uint32_t gbuf_size;
-    KlyCharBytes hair_px;
+    KlyCharBytes hair_px, hair_col_px; /* the cards' strands: grey, and in the hair's colour */
     bool hair_tex_valid;
+    uint64_t hair_col_key, hair_col_hash;
     uint32_t hair_w, hair_h, hair_mips;
     uint64_t hair_hash;
     /* the painted textures (TEX_*), each kept while its inputs (key) are
@@ -623,6 +624,7 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     hair_rig_free(&bk->rig);
     live_rig_free(bk);
     kly_vec_free(&bk->hair_px);
+    kly_vec_free(&bk->hair_col_px);
     attach_free(&bk->hair);
     attach_free(&bk->facial);
     for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) attach_free(&bk->garment[g]);
@@ -2882,8 +2884,8 @@ static void material_for(KlyCharBaker *bk, int slot, const KlyCharacter *c, bool
         d->toon = toon ? 3.0f : 0.0f;
         if (textures && bk->ti[TEX_HAIR][0] >= 0) {
             m->texture = bk->ti[TEX_HAIR][0];
-            /* the strands texture is a multiplier about 0.85 on average */
-            d->base_color = kly_v4(fminf(hc.x * 1.15f, 1.0f), fminf(hc.y * 1.15f, 1.0f), fminf(hc.z * 1.15f, 1.0f), 1);
+            /* the strands texture is painted in the hair's colour */
+            d->base_color = kly_v4(1, 1, 1, 1);
         }
         break;
     }
@@ -2895,7 +2897,7 @@ static void material_for(KlyCharBaker *bk, int slot, const KlyCharacter *c, bool
                    (textures ? KLY_RENDER_MATERIAL_ALPHA_MASK | KLY_RENDER_MATERIAL_ALPHA_DITHER : 0);
         d->alpha_cutoff = 0.5f;
         d->toon = toon ? 3.0f : 0.0f;
-        if (textures) m->texture = bk->ti_cards;
+        if (textures) m->texture = bk->ti_cards, d->base_color = kly_v4(1, 1, 1, 1);
         break;
     case MAT_GLASSES_FRAME:
         snprintf(name, 32, "glasses_frame");
@@ -3967,7 +3969,9 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         key[TEX_CLOTH] = kly_hash_combine(kly_hash_bytes(wear, sizeof wear, c.seed), c.garments.len);
         for (uint32_t i = 0; i < c.garments.len; ++i)
             key[TEX_CLOTH] = kly_hash_combine(key[TEX_CLOTH], kly_hash_bytes(&c.garments.data[i], sizeof(KlyCharGarment), i));
+        KlyVec3 hair_col = kly_char_hair_srgb(&c.hair);
         key[TEX_HAIR] = kly_hash_combine(kly_hash_u64((uint64_t)c.hair.style + 1), (uint64_t)c.hair.facial + 1);
+        key[TEX_HAIR] = kly_hash_combine(key[TEX_HAIR], kly_hash_bytes(&hair_col, sizeof hair_col, 5));
         bool want[TEX_COUNT] = { true, true, any_cloth, mat_n[MAT_HAIR] > 0 };
         for (int t = 0; t < TEX_COUNT; ++t) {
             if (!want[t]) continue;
@@ -3976,7 +3980,10 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
                 if (t == TEX_SKIN) skin_texture(b, bk->gbuf, tex_size, &c, nudity, chest, bk->jobs, m);
                 else if (t == TEX_EYES) eye_texture(&c.eyes, bk->jobs, m);
                 else if (t == TEX_CLOTH) cloth_texture(b, bk->gbuf, tex_size, half, &c, wear, bk->jobs, m);
-                else hair_atlas_texture(b, bk->gbuf, tex_size, tex_size, &c, bk->jobs, m);
+                else {
+                    hair_atlas_texture(b, bk->gbuf, tex_size, tex_size, &c, bk->jobs, m);
+                    hair_colorize(m->albedo.data, m->albedo.len / 4, hair_col);
+                }
                 bk->tex_hash[t][0] = kly_hash_bytes(m->albedo.data, m->albedo.len, 0);
                 bk->tex_hash[t][1] = m->normal.len ? kly_hash_bytes(m->normal.data, m->normal.len, 1) : 0;
                 bk->tex_hash[t][2] = m->orm.len ? kly_hash_bytes(m->orm.data, m->orm.len, 2) : 0;
@@ -4001,9 +4008,18 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
                 bk->hair_hash = kly_hash_bytes(bk->hair_px.data, bk->hair_px.len, 0);
                 bk->hair_tex_valid = true;
             }
+            KlyVec3 hc = kly_char_hair_srgb(&c.hair);
+            uint64_t ck = kly_hash_combine(bk->hair_hash, kly_hash_bytes(&hc, sizeof hc, 5));
+            if (bk->hair_col_px.len != bk->hair_px.len || bk->hair_col_key != ck) {
+                kly_vec_resize(&bk->hair_col_px, bk->hair_px.len);
+                memcpy(bk->hair_col_px.data, bk->hair_px.data, bk->hair_px.len);
+                hair_colorize(bk->hair_col_px.data, bk->hair_px.len / 4, hc);
+                bk->hair_col_hash = kly_hash_bytes(bk->hair_col_px.data, bk->hair_col_px.len, 0);
+                bk->hair_col_key = ck;
+            }
             bk->ti_cards = (int32_t)ntex;
-            bk->o_tex[ntex++] = (KlyCharTexture){ "hair", bk->hair_w, bk->hair_h, bk->hair_mips, bk->hair_px.data, bk->hair_px.len,
-                                                  bk->hair_hash, false };
+            bk->o_tex[ntex++] = (KlyCharTexture){ "hair", bk->hair_w, bk->hair_h, bk->hair_mips, bk->hair_col_px.data,
+                                                  bk->hair_col_px.len, bk->hair_col_hash, false };
         }
     }
     for (int m = 0; m < MAT_COUNT; ++m) {
