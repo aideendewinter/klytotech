@@ -308,8 +308,8 @@ uint32_t kly_char_secondary_bend_weights(const KlyCharSecondary *s, float *out, 
 
 const char *kly_char_joint_bend_name(uint32_t i) {
     static const char *const names[KLY_CHAR_JOINT_BEND_COUNT] = {
-        "jointBend.L.elbow", "jointBend.L.knee", "jointBend.L.shoulder", "jointBend.L.hip",
-        "jointBend.R.elbow", "jointBend.R.knee", "jointBend.R.shoulder", "jointBend.R.hip",
+        "jointBend.L.elbow", "jointBend.L.knee", "jointBend.L.shoulder", "jointBend.L.hip", "jointBend.L.shoulderFront",
+        "jointBend.R.elbow", "jointBend.R.knee", "jointBend.R.shoulder", "jointBend.R.hip", "jointBend.R.shoulderFront",
     };
     return i < KLY_CHAR_JOINT_BEND_COUNT ? names[i] : NULL;
 }
@@ -770,6 +770,58 @@ static uint32_t drive_twists(const KlyCharSecondary *s, KlyMat4 *models) {
     return changed;
 }
 
+/* The shoulder girdle follows the arm (the scapulohumeral rhythm): the
+ * arm's elevation e in its spine's frame (0 hanging, pi overhead) raises
+ * the clavicle by char_shoulder_rise(e), less what the pose already raised
+ * it, and an arm reaching forward turns it forward too; the arm keeps its
+ * direction, carried (with everything below it) by the clavicle's turn of
+ * its joint. A function of the pose. */
+float char_shoulder_rise(float e) {
+    /* nothing up to the rest pose's 45 degrees, then a soft knee into a
+     * third of the further elevation */
+    const float e0 = 0.25f * KLY_PI, w = 0.5236f, k = 0.27f;
+    float x = e - e0;
+    if (x <= 0) return 0;
+    return k * (x < w ? x * x / (2.0f * w) : x - 0.5f * w);
+}
+
+static uint32_t shoulder_rhythm(const KlyCharSecondary *s, KlyMat4 *models, uint32_t n) {
+    uint32_t changed = 0;
+    KlyQuat qp = skin_rot(s, models, J_SPINE2), qpi = kly_quat_conj(qp);
+    for (int side = 0; side < 2; ++side) {
+        int o = side ? J_SIDE_OFFSET : 0, sh = J_SHOULDER_L + o, arm = J_ARM_L + o, fore = J_FOREARM_L + o;
+        KlyVec3 d0 = kly_v3_norm(kly_v3_sub(s->bpos[fore], s->bpos[arm])), c0 = kly_v3_norm(kly_v3_sub(s->bpos[arm], s->bpos[sh]));
+        KlyVec3 d = kly_quat_rotate(qpi, kly_quat_rotate(skin_rot(s, models, arm), d0));
+        KlyVec3 c = kly_quat_rotate(qpi, kly_quat_rotate(skin_rot(s, models, sh), c0));
+        /* the elevation over the bind pose's (45 degrees, give or take
+         * the posture), from 45 */
+        float e = cm_acos(cm_clamp(-d.y, -1.0f, 1.0f)) - cm_acos(cm_clamp(-d0.y, -1.0f, 1.0f)) + 0.25f * KLY_PI;
+        /* the clavicle's own elevation in the pose, above its rest's */
+        float hc = sqrtf(c.x * c.x + c.z * c.z), hc0 = sqrtf(c0.x * c0.x + c0.z * c0.z);
+        float have = cm_atan2(c.y, hc) - cm_atan2(c0.y, hc0);
+        float up = char_shoulder_rise(e) - cm_pos(have);
+        float fwd = 0.22f * cm_pos(d.z - d0.z) * cm_smoothstep(0.25f * KLY_PI, 0.6f * KLY_PI, e);
+        /* (the ramp starts smoothly at the rest pose: a turn of a hundred
+         * thousandth of a radian is none) */
+        if (up <= 1e-5f && fwd <= 1e-5f) continue;
+        KlyVec3 ae = kly_v3_cross(c, kly_v3(0, 1, 0)), ap = kly_v3_cross(c, kly_v3(0, 0, 1));
+        float le = kly_v3_len(ae), lp = kly_v3_len(ap);
+        KlyQuat q = kly_quat_identity();
+        if (up > 0 && le > 1e-5f) q = cm_quat_axis_angle(kly_v3_scale(ae, 1.0f / le), up);
+        if (fwd > 0 && lp > 1e-5f) q = kly_quat_mul(cm_quat_axis_angle(kly_v3_scale(ap, 1.0f / lp), fwd), q);
+        /* into the model frame (the spine's turn) */
+        KlyQuat qm = kly_quat_norm(kly_quat_mul(qp, kly_quat_mul(q, qpi)));
+        KlyVec3 pivot = mat_pos(models[sh]), pa = mat_pos(models[arm]);
+        models[sh] = kly_mat4_mul(about(pivot, qm), models[sh]);
+        KlyVec3 delta = kly_v3_sub(kly_v3_add(pivot, kly_quat_rotate(qm, kly_v3_sub(pa, pivot))), pa);
+        KlyMat4 t = kly_mat4_translate(delta);
+        for (uint32_t j = (uint32_t)arm; j < n; ++j)
+            if (descends(s, j, (uint32_t)arm)) models[j] = kly_mat4_mul(t, models[j]);
+        changed = KLY_CHAR_SECONDARY_SHOULDERS;
+    }
+    return changed;
+}
+
 /* Each bend corrective's weight: the turn of its bone against the one
  * above about the joint's hinge (the bone's rest direction turned by the
  * pose, in the plane across the hinge), over the bend the corrective was
@@ -782,7 +834,11 @@ static void bend_weights(KlyCharSecondary *s, const KlyMat4 *models) {
         KlyVec3 h = s->bend_h[c], d0 = s->bend_d[c], d1 = kly_quat_rotate(rel, d0);
         d1 = kly_v3_sub(d1, kly_v3_scale(h, kly_v3_dot(h, d1)));
         float ang = cm_atan2(kly_v3_dot(kly_v3_cross(d0, d1), h), kly_v3_dot(d0, d1));
-        s->bend[c] = cm_saturate(ang / CHAR_BEND_ANGLE);
+        float w = cm_saturate(ang / CHAR_BEND_ANGLE);
+        /* the forward raise fades as the arm goes on overhead (the side
+         * raise's corrective, saturated there, takes over) */
+        if (c % CHAR_BEND_SIDE == 4 && ang > CHAR_BEND_ANGLE) w = cm_saturate((2.6f - ang) / (2.6f - CHAR_BEND_ANGLE));
+        s->bend[c] = w;
     }
 }
 
@@ -805,6 +861,7 @@ uint32_t kly_char_secondary_step(KlyCharSecondary *s, KlyMat4 *models, uint32_t 
         if (separate_planted(s, models, n, allow, planted)) changed |= KLY_CHAR_SECONDARY_LEGS;
     }
     changed |= drive_twists(s, models);
+    if (!s->desc.no_shoulders) changed |= shoulder_rhythm(s, models, n);
     bend_weights(s, models);
     if (s->desc.no_hair || !s->strand_count) return changed;
     /* colliders in world space, moved by their bones */

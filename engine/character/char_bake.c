@@ -1412,6 +1412,10 @@ static void joint_bend_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t
             float f = 1.0f - cm_smoothstep(1.0f * R, 2.2f * R, kly_v3_dist(p, pj));
             /* the shoulder and the hip: the limb's side of the joint only */
             if (bd.a < 0) f *= cm_smoothstep(-0.6f * R, 0.0f, kly_v3_dot(kly_v3_sub(p, pj), dl));
+            /* the shoulder: the torso round the joint keeps its own shape
+             * (pushed out from the arm's axis it would swell the armpit
+             * and the chest): the push takes the arm's share of the skin */
+            if (bd.keep_torso) f *= cm_smoothstep(0.15f, 0.75f, bk->bend_w[i]);
             if (f <= 0) continue;
             /* the blended turn of the bent skin about the hinge */
             /* (the dual quaternions' blend of the rest and the turn about

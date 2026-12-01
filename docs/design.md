@@ -827,12 +827,23 @@ and the skeleton has twist bones for the upper arms, forearms and thighs
 keyed: the secondary motion turns each onto its limb's twist, the skin's
 share of it growing along the limb, the inner thigh's excepted, so a 90
 degree twist of the hand keeps every forearm section within 3% of its rest
-area). The joints' bends drive pose
-correctives (elbow, knee, shoulder raise, hip flexion; made by the bake by
+area). A raised arm takes its shoulder girdle with it (the scapulohumeral
+rhythm, in the same secondary step for any clip): past the bind pose's 45
+degrees the clavicle rises by about a quarter of the arm's further
+elevation (8 degrees with the arm out to the side, 30 overhead) and turns
+forward with an arm reaching forward, less what the clip already raised
+it, the arm keeping the direction the pose gave it. The joints' bends drive pose
+correctives (elbow, knee, the shoulder raised to the side and forward, hip
+flexion; made by the bake by
 bending the joint 90 degrees with the GPU's skinning and moving the skin
 back to its rest distance from the limb's axis, bent round an arc at the
-joint, garments following), so a bent elbow or knee keeps its sections
-across and either side of the bend within 12% of rest.
+joint, garments following; at the shoulder only the arm's share of the
+skin, the torso round the joint keeping its own shape; the forward raise's
+fades again as the arm goes on overhead, where the side raise's takes
+over), so a bent elbow or knee keeps its sections
+across and either side of the bend within 12% of rest, and an arm raised
+to the side, forward or overhead keeps the upper arm's sections within
+15%, the body's volume within 3%, and its skin out of the torso's.
 Skin uses two material parameters (`KlyMaterialDesc.wrap`, `.toon`).
 Textures are painted on the template's atlas per texel from the template
 position (so features land on the body, not the layout), in a stylized,
@@ -856,7 +867,15 @@ a dark lash line, the lower one a wet lining), and the eyeball sits on
 its joint a little back in the socket, under a soft brow arch. The thumb
 leaves the palm through a ring on the hand and thumb together (its
 cones start inside the palm), with a pad and a round tip, and the
-template's grid is relaxed at its root. The clothes share one texture (the outermost
+template's grid is relaxed at its root; every finger and the thumb end in
+a ring close to the tip, so the cap is the tip's round dome, and each
+fingertip is as wide as its last joint, with a pad on its palm side. The
+arm's field is muscled, not a tube: a deltoid capping the shoulder that
+tapers into its V down the outside of the upper arm, biceps and triceps,
+the forearm fuller below the elbow (the flexors on the palm side, the
+extensors on the back) narrowing into the wrist, all following the muscle
+and fat parameters. The nose's tip is a soft wedge rather than a ball,
+its wings flatter and tucked back into the cheek. The clothes share one texture (the outermost
 garment where layers overlap; the skirt's and coat's flares and the
 hair's tubes and bun in free strips of the atlas, their rings mapped
 round and back so they close without a seam): each garment's fabric

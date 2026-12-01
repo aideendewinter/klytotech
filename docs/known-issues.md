@@ -125,15 +125,18 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   and hanging cards alone still reading as hair). Changing the hair's colour repaints
   the hair's strand texture as well as the skin's. The thumb's root,
   where its tube leaves the palm's side face, keeps a small crease up
-  close; the fingers end in a four-sided cap that reads a little
-  pointed (the thumb has two more rings to its round tip; the
-  fingers' would cost 512 triangles). The face's lids, nose and lips
+  close, and the skin's painted value still steps a little where the
+  hand's back and palm charts meet on the thumb. The thumb's smoothed
+  root leaves about 2.2% of the template's fitted vertices more than 1 mm
+  off the field (the fit test allows 2.5%; it was 1.9% with the thicker
+  thumb, which folded at its side). The face's lids, nose and lips
   are fitted from a 16-column head cage, so the lid crease, the
   philtrum and the cupid's bow are painted rather than modelled; a
   half-closed upper lid shows the cage's facets up close. Toes are
   painted on the foot's one
-  rounded front (grooves, nails); the template's triangle budget (24,832
-  of 25,000 used) leaves no room for modelled toes. Changing a
+  rounded front (grooves, nails); the template's triangle budget (26,112
+  of 28,000 used: the fingertips' and thumbs' last rings took 1,280)
+  leaves little room for modelled toes. Changing a
   garment's colour repaints the clothes' texture (tens of milliseconds
   on the workers), as a skin edit repaints the skin's. Painting is most
   of a first bake: `character_bake_timings`' full bake (512 square
@@ -170,9 +173,17 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   where the cones don't). Each bend corrective is made at 90 degrees and
   weighted linearly with the bend (sections within about 8% of rest at
   90 degrees, less exact in between and beyond, clamped at 90); bends
-  in other directions (the arm forward or back, the thigh out to the
-  side) have none, and the shoulder and hip correctives keep the limb's
-  side of the joint only, not the torso's.
+  in other directions (the arm back, the thigh out to the side) have
+  none, and the hip's keeps the limb's side of the joint only, not the
+  torso's. The shoulder has two (the arm to the side, which also covers
+  overhead, and forward) and pushes only the arm's share of the skin, so
+  the armpit is the skinning's smooth web between chest and arm: no
+  modelled hollow or pectoral and latissimus folds. The shoulder rhythm
+  (the clavicle rising with the arm) adds some volume: the skin round
+  the clavicle stretches up with it (the body's volume 0.7% over rest
+  with an arm out to the side, 2.4% overhead). It runs after contact IK,
+  so a hand held by `KlyCharContacts` on a raised arm ends where the
+  risen shoulder carries it (a few centimetres higher).
 
 **Example project** (`examples/jac`)
 - The furniture and props from the art packs (`zig build example-assets
