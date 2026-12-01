@@ -142,6 +142,24 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   on the workers when the baker has some; skeletal re-bakes keep the
   textures and stayed within a few percent, the live shapes'
   refinements within about 10%: the shells' copies at UV seams).
+- Hair (`char_hair.c`, `char_locks.c`): the lock cards cost bake time and
+  triangles. `character_bake_timings`, ReleaseFast, the same busy 4-core
+  VM, before the hair volume / with it: a hair length drag (the cap, the
+  strand rig and the locks made again; hair shape edits no longer repaint
+  the skin) 60 / 23 ms for long hair, 60 / 31 short, 59 / 27 coily, 60
+  (locs) / 24 (box braids) on one thread, about the same on four workers
+  (the VM was loaded by other builds); a first full bake 129 / 208 ms
+  (the cards' strand texture, most of the difference, is painted once per
+  baker; the hair's atlas texture with its feathered edges); skeletal
+  slider re-bakes with long hair a few percent slower on one thread (hip
+  width 6.3 / 6.6 ms, leg length 8.2 / 8.7) and live shapes' interactive
+  ones about 10% (16.8 / 18.7 ms): the locks are vertices every morph
+  and live target carries. Triangles per style (cap and the scalp's
+  tubes / locks / hanging cards): short 2.5k / 12.7k / 0, long 2.5k /
+  5.1k / 1.2k, coily 2.5k / 7.4k / 0, afro puffs 3.0k / 9.6k / 0, box
+  braids 13.0k (tubes) / 0.9k (edges) / 0, against the body's 25k
+  (`character_hair_volume_styles_and_locks` prints them all). There is
+  no level of detail for them yet.
 - Twist and bends (`char_correct.c`, `joint_bend_morphs` in `char_bake.c`):
   the forearm's twist bone takes the hand's twist about the forearm, so a
   clip that keys pronation on the forearm bone itself (some do) still
