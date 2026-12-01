@@ -87,6 +87,7 @@ typedef enum KlyProcTexture {
     KLY_PROC_TEX_GROUND_DIRT,
     KLY_PROC_TEX_GROUND_ROCK,
     KLY_PROC_TEX_GROUND_SAND,
+    KLY_PROC_TEX_BIRCH_BARK,  /* tiles: pale bark with dark lenticels and patches */
     KLY_PROC_TEX_COUNT,
 } KlyProcTexture;
 
@@ -94,7 +95,7 @@ typedef enum KlyProcTexture {
 #define KLY_PROCGEN_ALPHA_CUTOFF 0.5f
 
 /* Generates a texture (tint multipliers and coverage, or with `normal_map`
- * its normal map; only the ground styles, bark and stone have one) at
+ * its normal map; only the ground styles, barks and stone have one) at
  * size x size with every mip. Rows run on `jobs` when given (NULL = the
  * calling thread): the same bytes either way. False for a normal map of a
  * texture without one or a size that isn't a power of two in [16, 4096]. */
@@ -116,6 +117,7 @@ typedef enum KlyProcSlot {
     KLY_PROC_SLOT_NEEDLE_FILL,/* the solid tiers under them (NEEDLES, opaque), darkened */
     KLY_PROC_SLOT_BARK,       /* trunks and branches (BARK), the stem colour */
     KLY_PROC_SLOT_STONE,      /* rock (STONE, projected in object space), the plant's colour, moss of the stem colour on top */
+    KLY_PROC_SLOT_PALE_BARK,  /* birch trunks and branches (BIRCH_BARK), the stem colour */
     KLY_PROC_SLOT_COUNT,
 } KlyProcSlot;
 
@@ -144,9 +146,13 @@ typedef enum KlyProcPlant {
     KLY_PROC_GRASS,           /* a clump of 5-9 curved blades */
     KLY_PROC_FLOWER,          /* a few stems and leaves with flower heads */
     KLY_PROC_BUSH,            /* a dome of canopy blobs and leaf sprays */
-    KLY_PROC_TREE,            /* a broadleaf: branching trunk, canopy puffs with leaf sprays */
-    KLY_PROC_PINE,            /* a conifer: tall trunk, drooping tiers of needle sprays */
+    KLY_PROC_TREE,            /* an oak-like broadleaf: curved trunk, limbs, a round crown of leafy clumps */
+    KLY_PROC_PINE,            /* a conifer of open, irregular whorls of branches ending in needle pads */
     KLY_PROC_ROCK,            /* a noise-displaced rounded boulder */
+    KLY_PROC_BIRCH,           /* a tall slender broadleaf: pale trunk, airy narrow crown of small clumps */
+    KLY_PROC_ROUND_TREE,      /* a small bushy tree: short trunk, wide rounded crown */
+    KLY_PROC_SPRUCE,          /* a dense conical conifer: overlapping skirts of needle sprays */
+    KLY_PROC_DEAD_TREE,       /* a bare tree: trunk, forked limbs and twigs */
     KLY_PROC_PLANT_COUNT,
 } KlyProcPlant;
 
@@ -158,8 +164,17 @@ uint32_t kly_procgen_plant_lods(KlyProcPlant kind);
  * last level of trees, bushes and rocks is closed solid shapes without
  * cards, what HLODs bake). `seed` picks the variant: the same seed gives
  * the same plant at every level. Unit height (rocks: about 1 across, sunk
- * a little), standing on the origin, +Y up. */
+ * a little), standing on the origin, +Y up. Trees vary by seed in their
+ * proportions, crown asymmetry, lean, trunk curve, limbs and tiers. */
 void kly_procgen_plant(KlyProcPlant kind, uint32_t seed, uint32_t lod, KlyProcMesh *out);
+/* The same at an age in (0, 1]: 1 = mature (kly_procgen_plant); younger
+ * trees are slimmer, with a smaller, sparser crown (fewer tiers on a
+ * conifer). Other plants ignore it. */
+void kly_procgen_plant_aged(KlyProcPlant kind, uint32_t seed, float age, uint32_t lod, KlyProcMesh *out);
+/* Trees: the kinds that take an age (broadleaves, conifers, the dead tree). */
+static inline bool kly_procgen_plant_is_tree(KlyProcPlant kind) {
+    return kind == KLY_PROC_TREE || kind == KLY_PROC_PINE || kind >= KLY_PROC_BIRCH;
+}
 const char *kly_procgen_plant_name(KlyProcPlant kind);
 
 KLY_EXTERN_C_END

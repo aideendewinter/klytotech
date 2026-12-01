@@ -10,7 +10,7 @@
  *   four nearest cells and a tile wraps seamlessly);
  * - edge darkening: shapes (blades, petals, leaves, rock facets) are
  *   darker towards their outlines, as a painter rims them.
- * The ground styles, bark and stone also make a height field, whose
+ * The ground styles, barks and stone also make a height field, whose
  * slopes give their normal maps. */
 #include "procgen_internal.h"
 
@@ -184,35 +184,67 @@ static void leaves(const Gen *g, float u, float v, Texel *tx) {
     }
 }
 
-/* A pine spray: a twig up the middle, needles drooping off both sides. */
+/* A conifer spray: a twig up the middle with side twigs, each fringed by
+ * short needles angled forwards. Inside the fringe the needles close into
+ * a solid body (the spray reads as a mass from afar), the edge stays
+ * ragged; darker inside and towards the root, lighter at the needles'
+ * tips (new growth). */
+typedef struct Twig {
+    float x0, y0, dx, dy, len, reach;
+} Twig;
+
 static void needles(const Gen *g, float u, float v, Texel *tx) {
     tx->r = tx->g = tx->b = 0.5f;
     tx->a = 0.0f;
-    float twig = fabsf(u - 0.5f - 0.03f * sinf(v * 4.0f));
-    if (v > 0.03f && v < 0.95f && twig < 0.012f) {
-        tx->a = 1.0f;
-        tx->r = 0.75f, tx->g = 0.55f, tx->b = 0.45f;
-    }
+    Twig tw[9];
+    int n = 0;
     uint32_t st = g->seed * 747796405u + 3u;
-    for (int i = 0; i < 46; ++i) {
-        float t0 = pg_rand(&st, 0.04f, 0.9f), side = (i & 1) ? 1.0f : -1.0f;
-        float ang = side * pg_rand(&st, 0.55f, 1.15f) - 0.25f * side * t0; /* from vertical */
-        float len = pg_rand(&st, 0.22f, 0.36f) * (1.0f - 0.45f * t0);
-        float val = pg_rand(&st, 0.78f, 1.2f);
-        float bx = 0.5f + 0.03f * sinf(t0 * 4.0f), by = t0;
-        float dx = sinf(ang), dy = cosf(ang) * 0.6f + 0.12f; /* a little up the twig, then out */
-        float dl = sqrtf(dx * dx + dy * dy);
-        dx /= dl, dy /= dl;
-        float rx = u - bx, ry = v - by;
-        float s = (rx * dx + ry * dy) / len, t = (-rx * dy + ry * dx);
-        if (s <= 0.0f || s >= 1.0f) continue;
-        float w = 0.011f * (1.0f - s * 0.7f);
-        float cover = pg_smooth(w, w * 0.4f, fabsf(t));
-        if (cover <= 0) continue;
-        float m = val * (0.85f + 0.3f * s);
-        tx->r = pg_lerp(tx->r, m, cover);
+    for (int i = 0; i < 8; ++i) {
+        float t0 = 0.12f + 0.095f * (float)i + pg_rand(&st, -0.02f, 0.02f), side = (i & 1) ? 1.0f : -1.0f;
+        float ang = side * pg_rand(&st, 0.85f, 1.05f);
+        float len = 0.44f * (1.0f - 0.55f * t0) * pg_rand(&st, 0.85f, 1.1f);
+        tw[n++] = (Twig){ 0.5f, t0, sinf(ang), cosf(ang), len, 0.09f * (1.0f - 0.3f * t0) };
+    }
+    tw[n++] = (Twig){ 0.5f, 0.02f, 0.0f, 1.0f, 0.92f, 0.13f };
+    const float sn = 0.77f, cs = 0.64f; /* needles leave their twig at 50 degrees, forwards */
+    for (int i = 0; i < n; ++i) {
+        const Twig *w = &tw[i];
+        float rx = u - w->x0, ry = v - w->y0;
+        float along = rx * w->dx + ry * w->dy, across = -rx * w->dy + ry * w->dx;
+        float s = along / w->len;
+        if (s < -0.05f || s > 1.15f) continue;
+        float d = fabsf(across);
+        float reach = w->reach * (1.0f - 0.55f * pg_clamp01(s)) * (s > 1.0f ? pg_clamp01(1.0f - (s - 1.0f) / 0.15f) : 1.0f);
+        if (d > reach) continue;
+        /* the twig itself */
+        float cover = 0.0f, m = 0.0f;
+        if (d < 0.009f && s > 0.0f && s < 1.0f) cover = 1.0f, m = 0.7f;
+        /* the solid body inside the fringe */
+        float body = pg_smooth(0.62f, 0.4f, d / KLY_MAX(reach, 1e-4f)) * pg_smooth(-0.05f, 0.05f, s);
+        if (body > cover) cover = body, m = 0.68f + 0.12f * kly_procgen_noise2(u * 40.0f, v * 40.0f, 0, g->seed + 7u);
+        /* the needle through this texel */
+        float base = along - d * (cs / sn);
+        float spacing = 0.017f;
+        float k = floorf(base / spacing + 0.5f);
+        uint32_t h = kly_procgen_hash((int32_t)k, i, 5, g->seed);
+        float len = reach / sn * (0.7f + 0.4f * kly_procgen_unit(h));
+        float sn_t = d / sn / KLY_MAX(len, 1e-4f);
+        if (sn_t < 1.0f) {
+            float dist = fabsf(base - k * spacing) * sn;
+            float wid = 0.0095f * (1.0f - 0.5f * sn_t);
+            float c = pg_smooth(wid, wid * 0.35f, dist);
+            if (c > 0.0f) {
+                float val = 0.78f + 0.4f * kly_procgen_unit(h * 2654435761u + 1u);
+                float nm = val * (0.82f + 0.42f * sn_t);
+                m = pg_lerp(m, nm, c * (cover > 0 ? 0.85f : 1.0f));
+                cover = KLY_MAX(cover, c);
+            }
+        }
+        if (cover <= 0.0f) continue;
+        m *= 0.84f + 0.24f * v; /* darker at the root */
+        tx->r = pg_lerp(tx->r, m * 1.02f, cover);
         tx->g = pg_lerp(tx->g, m, cover);
-        tx->b = pg_lerp(tx->b, m * 0.92f, cover);
+        tx->b = pg_lerp(tx->b, m * 0.9f, cover);
         tx->a = tx->a + (1.0f - tx->a) * cover;
     }
 }
@@ -233,6 +265,27 @@ static void bark(const Gen *g, float u, float v, Texel *tx) {
                       .spread = 0.15f, .value = { 0.75f, 1.2f }, .warm = 0.06f, .opacity = 0.35f, .height = 0.05f,
                       .seed = g->seed + 21u };
     strokes(&L, u, v, tx);
+    tx->a = 1.0f;
+}
+
+/* Birch: pale, smooth bark with dark horizontal lenticels and a few dark
+ * patches, u round the trunk, v up. */
+static void birch_bark(const Gen *g, float u, float v, Texel *tx) {
+    float n = kly_procgen_fbm2(u * 3.0f, v * 2.0f, 3, 3, g->seed);
+    float m = 1.0f + 0.12f * (n - 0.5f);
+    float patch = pg_smooth(0.64f, 0.74f, kly_procgen_fbm2(u * 4.0f, v * 3.0f, 4, 3, g->seed + 5u));
+    tx->r = m, tx->g = m * 0.99f, tx->b = m * 0.96f;
+    StrokeLayer L = { .cells = 9, .chance = 0.6f, .len = { 0.28f, 0.48f }, .wid = { 0.07f, 0.13f }, .angle = 0.0f,
+                      .spread = 0.1f, .value = { 0.22f, 0.4f }, .warm = 0.04f, .opacity = 0.9f, .height = -0.4f,
+                      .seed = g->seed + 11u };
+    tx->h = 0.5f;
+    strokes(&L, u, v, tx);
+    StrokeLayer fine = { .cells = 17, .chance = 0.45f, .len = { 0.2f, 0.4f }, .wid = { 0.04f, 0.07f }, .angle = 0.0f,
+                         .spread = 0.15f, .value = { 0.45f, 0.65f }, .warm = 0.03f, .opacity = 0.7f, .height = -0.2f,
+                         .seed = g->seed + 13u };
+    strokes(&fine, u, v, tx);
+    scale_rgb(tx, 1.0f - 0.62f * patch);
+    tx->h -= 0.3f * patch;
     tx->a = 1.0f;
 }
 
@@ -388,6 +441,7 @@ static void texel(const Gen *g, float u, float v, Texel *tx) {
     case KLY_PROC_TEX_GROUND_DIRT: ground_dirt(g, u, v, tx); break;
     case KLY_PROC_TEX_GROUND_ROCK: ground_rock(g, u, v, tx); break;
     case KLY_PROC_TEX_GROUND_SAND: ground_sand(g, u, v, tx); break;
+    case KLY_PROC_TEX_BIRCH_BARK: birch_bark(g, u, v, tx); break;
     default: break;
     }
 }
@@ -445,6 +499,6 @@ bool kly_procgen_texture(KlyProcTexture which, uint32_t size, uint32_t seed, boo
 
 const char *kly_procgen_texture_name(KlyProcTexture which) {
     static const char *const names[KLY_PROC_TEX_COUNT] = { "blade", "flower", "leaves", "needles", "bark",
-                                                           "stone", "ground-grass", "ground-dirt", "ground-rock", "ground-sand" };
+                                                           "stone", "ground-grass", "ground-dirt", "ground-rock", "ground-sand", "birch-bark" };
     return (uint32_t)which < KLY_PROC_TEX_COUNT ? names[which] : "?";
 }

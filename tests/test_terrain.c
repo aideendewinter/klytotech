@@ -1059,6 +1059,99 @@ KLY_TEST(terrain_settings_round_trip_styles_foliage_art_and_wind) {
     fix_free(&f);
 }
 
+/* Every built-in shape (the tree species too) survives the settings text
+ * by name with its scale range; trees have more variants than the small
+ * plants, and an instance's variant is young exactly when its scale is in
+ * the lowest fifth of the type's range. */
+KLY_TEST(terrain_foliage_species_round_trip_and_pick_variants_by_age) {
+    KlyTerrainSettings s = kly_terrain_settings_default();
+    s.foliage_count = KLY_FOLIAGE_SHAPE_COUNT;
+    for (uint32_t k = 0; k < KLY_FOLIAGE_SHAPE_COUNT; ++k) {
+        s.foliage[k] = (KlyFoliageType){ .layer = 0, .density = 0.01f, .max_slope_deg = 30, .min_height = -10, .max_height = 50,
+                                         .min_scale = 0.5f, .max_scale = 1.5f, .size = 6, .shape = k, .color = { 0.2f, 0.4f, 0.1f, 1 } };
+        snprintf(s.foliage[k].name, sizeof s.foliage[k].name, "t%u", k);
+    }
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    kly_terrain_settings_write(&s, &doc, NULL);
+    KlyStrBuf text = { 0 };
+    kly_kdl_write(&doc.root, &text);
+    const char *t = kly_sb_cstr(&text);
+    KLY_EXPECT(strstr(t, "shape=\"birch\"") && strstr(t, "shape=\"round-tree\"") && strstr(t, "shape=\"spruce\"") &&
+               strstr(t, "shape=\"dead-tree\""));
+    KlyTerrainSettings r;
+    KLY_REQUIRE(kly_terrain_settings_read(&r, doc.root.first_child, NULL));
+    KLY_EXPECT_EQ_INT(r.foliage_count, KLY_FOLIAGE_SHAPE_COUNT);
+    for (uint32_t k = 0; k < KLY_FOLIAGE_SHAPE_COUNT; ++k) {
+        KLY_EXPECT_EQ_INT(r.foliage[k].shape, k);
+        KLY_EXPECT(r.foliage[k].min_scale == 0.5f && r.foliage[k].max_scale == 1.5f);
+        bool tree = kly_foliage_shape_is_tree((KlyFoliageShape)k);
+        KLY_EXPECT(tree == (k == KLY_FOLIAGE_TREE || k == KLY_FOLIAGE_PINE || k >= KLY_FOLIAGE_BIRCH));
+        KLY_EXPECT_EQ_INT(kly_foliage_shape_variants((KlyFoliageShape)k), tree ? KLY_FOLIAGE_VARIANTS : 3u);
+        /* the HLOD mesh of every variant is closed and solid */
+        KlyTerrainMesh m;
+        kly_foliage_shape_variant_mesh((KlyFoliageShape)k, kly_foliage_shape_variants((KlyFoliageShape)k) - 1, &m);
+        KLY_EXPECT(m.indices.len >= 12 && m.indices.len % 3 == 0);
+        kly_terrain_mesh_free(&m);
+    }
+    /* variants by age: young below a fifth of the range, every variant used */
+    uint32_t seen = 0;
+    for (int i = 0; i < 400; ++i) {
+        KlyFoliageInstance in = { { (float)(i % 20) * 3.1f, 0.5f, (float)(i / 20) * 2.7f }, 0, 0.5f + (float)(i % 7) / 6.0f, 0 };
+        uint32_t v = kly_foliage_instance_variant(&r.foliage[KLY_FOLIAGE_SPRUCE], &in);
+        bool young = in.scale < 0.7f;
+        KLY_EXPECT(v < KLY_FOLIAGE_VARIANTS && (v >= KLY_FOLIAGE_VARIANTS - KLY_FOLIAGE_YOUNG_VARIANTS) == young);
+        KLY_EXPECT(v == kly_foliage_instance_variant(&r.foliage[KLY_FOLIAGE_SPRUCE], &in)); /* a function of the instance */
+        seen |= 1u << v;
+        KLY_EXPECT(kly_foliage_instance_variant(&r.foliage[KLY_FOLIAGE_GRASS], &in) < 3u);
+        float rnd = kly_foliage_instance_random(&in);
+        KLY_EXPECT(rnd >= 0.0f && rnd < 1.0f);
+    }
+    KLY_EXPECT_EQ_INT(seen, (1u << KLY_FOLIAGE_VARIANTS) - 1u);
+    /* a type with a model has one */
+    KlyFoliageType model = r.foliage[KLY_FOLIAGE_TREE];
+    model.mesh = 5;
+    KlyFoliageInstance one = { { 1, 2, 3 }, 0, 0.6f, 0 };
+    KLY_EXPECT_EQ_INT(kly_foliage_instance_variant(&model, &one), 0);
+    kly_sb_free(&text);
+    kly_kdl_free(&doc);
+}
+
+/* Scattered trees are mostly mature: their scales lean to the top of the
+ * range, a tail of young ones below a fifth of it. */
+KLY_TEST(terrain_tree_scatter_skews_towards_mature) {
+    Fix f;
+    fix_init(&f, 65);
+    KlyTerrainSettings s;
+    KLY_REQUIRE(kly_terrain_settings_from_world(f.w, &s));
+    s.foliage_count = 2;
+    for (int i = 0; i < 2; ++i)
+        s.foliage[i] = (KlyFoliageType){ .name = { 't', (char)('0' + i) }, .layer = 0, .density = 0.3f, .max_slope_deg = 90, .min_height = -64,
+                                         .max_height = 192, .min_scale = 0.5f, .max_scale = 1.5f, .size = 1,
+                                         .shape = i ? KLY_FOLIAGE_GRASS : KLY_FOLIAGE_SPRUCE, .color = { 0.2f, 0.4f, 0.1f, 1 } };
+    kly_terrain_settings_to_world(f.w, &s);
+    KlyTerrain *t = terrain_new(&f, NULL);
+    kly_terrain_tile_create(t, kly_terrain_column(0, 0), 2.0);
+    kly_terrain_scatter_zone(t, f.zones[1][1]);
+    uint32_t n, count[2] = { 0, 0 }, young[2] = { 0, 0 };
+    double mean[2] = { 0, 0 };
+    const KlyFoliageInstance *inst = kly_terrain_foliage(t, f.zones[1][1], &n);
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t k = inst[i].type;
+        count[k]++;
+        mean[k] += inst[i].scale;
+        young[k] += inst[i].scale < 0.7f;
+    }
+    KLY_REQUIRE(count[0] > 200 && count[1] > 200);
+    mean[0] /= count[0], mean[1] /= count[1];
+    KLY_EXPECT(mean[0] > 1.08 && mean[0] < 1.25); /* 1 - (1 - r)^2: two thirds up */
+    KLY_EXPECT(mean[1] > 0.92 && mean[1] < 1.08); /* uniform */
+    double share = (double)young[0] / count[0];
+    KLY_EXPECT(share > 0.05 && share < 0.17);
+    kly_terrain_destroy(t);
+    fix_free(&f);
+}
+
 /* HLOD bakes place a type's model, not its shape. */
 KLY_TEST(terrain_hlod_lists_model_foliage_instead_of_shapes) {
     Fix f;

@@ -110,6 +110,8 @@ static inline size_t terrain_hole_bytes(uint32_t res) { return ((size_t)res * re
 /* ---- terrain_mesh.c ---- */
 /* The procedural plant a built-in foliage shape is made of. */
 KlyProcPlant terrain_shape_plant(uint32_t shape);
+/* The procgen seed and age of a built-in shape's variant. */
+void terrain_variant_plant(uint32_t shape, uint32_t variant, uint32_t *seed, float *age);
 
 /* ---- terrain_physics.c ---- */
 void terrain_physics_add(KlyTerrain *t, KlyTerrainTile *tile);

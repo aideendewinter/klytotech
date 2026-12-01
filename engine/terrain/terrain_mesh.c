@@ -290,8 +290,46 @@ void kly_terrain_mesh_from_data(const KlyTerrainTileData *d, KlyVec2 spacing, ui
 /* ---- foliage shapes ---- */
 
 const char *kly_foliage_shape_name(KlyFoliageShape s) {
-    static const char *const names[KLY_FOLIAGE_SHAPE_COUNT] = { "grass", "bush", "tree", "rock", "flower", "pine" };
+    static const char *const names[KLY_FOLIAGE_SHAPE_COUNT] = { "grass", "bush",  "tree",       "rock",   "flower",
+                                                                 "pine",  "birch", "round-tree", "spruce", "dead-tree" };
     return (uint32_t)s < KLY_FOLIAGE_SHAPE_COUNT ? names[s] : "grass";
+}
+
+bool kly_foliage_shape_is_tree(KlyFoliageShape s) {
+    return (uint32_t)s < KLY_FOLIAGE_SHAPE_COUNT && kly_procgen_plant_is_tree(terrain_shape_plant(s));
+}
+
+uint32_t kly_foliage_shape_variants(KlyFoliageShape s) { return kly_foliage_shape_is_tree(s) ? KLY_FOLIAGE_VARIANTS : 3u; }
+
+void terrain_variant_plant(uint32_t shape, uint32_t variant, uint32_t *seed, float *age) {
+    uint32_t n = kly_foliage_shape_variants((KlyFoliageShape)shape);
+    *seed = variant;
+    *age = 1.0f;
+    if (n == KLY_FOLIAGE_VARIANTS && variant >= KLY_FOLIAGE_VARIANTS - KLY_FOLIAGE_YOUNG_VARIANTS)
+        *age = variant + 1 == KLY_FOLIAGE_VARIANTS ? 0.35f : 0.5f;
+}
+
+/* The instance's bits: a hash of its quantised position, so they never
+ * depend on order or on other instances. */
+static uint64_t instance_bits(const KlyFoliageInstance *in) {
+    int64_t q[3] = { (int64_t)floorf(in->pos.x * 100.0f + 0.5f), (int64_t)floorf(in->pos.y * 100.0f + 0.5f),
+                     (int64_t)floorf(in->pos.z * 100.0f + 0.5f) };
+    return kly_hash_bytes(q, sizeof q, 0x466f6c69u);
+}
+
+uint32_t kly_foliage_instance_variant(const KlyFoliageType *f, const KlyFoliageInstance *in) {
+    if (f->mesh) return 0;
+    uint32_t n = kly_foliage_shape_variants((KlyFoliageShape)f->shape);
+    uint64_t bits = instance_bits(in);
+    if (n != KLY_FOLIAGE_VARIANTS) return (uint32_t)(bits % n);
+    uint32_t mature = KLY_FOLIAGE_VARIANTS - KLY_FOLIAGE_YOUNG_VARIANTS;
+    float range = f->max_scale - f->min_scale;
+    bool young = range > 1e-4f && (in->scale - f->min_scale) < 0.2f * range;
+    return young ? mature + (uint32_t)(bits % KLY_FOLIAGE_YOUNG_VARIANTS) : (uint32_t)(bits % mature);
+}
+
+float kly_foliage_instance_random(const KlyFoliageInstance *in) {
+    return (float)((instance_bits(in) >> 40) & 0xffffffu) / 16777216.0f;
 }
 
 const char *kly_terrain_style_name(KlyTerrainStyle s) {
@@ -300,8 +338,10 @@ const char *kly_terrain_style_name(KlyTerrainStyle s) {
 }
 
 KlyProcPlant terrain_shape_plant(uint32_t shape) {
-    static const KlyProcPlant plants[KLY_FOLIAGE_SHAPE_COUNT] = { KLY_PROC_GRASS, KLY_PROC_BUSH, KLY_PROC_TREE,
-                                                                  KLY_PROC_ROCK, KLY_PROC_FLOWER, KLY_PROC_PINE };
+    static const KlyProcPlant plants[KLY_FOLIAGE_SHAPE_COUNT] = { KLY_PROC_GRASS,  KLY_PROC_BUSH,       KLY_PROC_TREE,
+                                                                  KLY_PROC_ROCK,   KLY_PROC_FLOWER,     KLY_PROC_PINE,
+                                                                  KLY_PROC_BIRCH,  KLY_PROC_ROUND_TREE, KLY_PROC_SPRUCE,
+                                                                  KLY_PROC_DEAD_TREE };
     return shape < KLY_FOLIAGE_SHAPE_COUNT ? plants[shape] : KLY_PROC_GRASS;
 }
 
@@ -319,6 +359,10 @@ static const ShapeDefaults shape_defaults[KLY_FOLIAGE_SHAPE_COUNT] = {
     { 1.2f, 25.0f, 80.0f, 300.0f, { 0.22f, 0.30f, 0.10f, 1 } }, /* rock: moss */
     { 0.45f, 12.0f, 0.0f, 40.0f, { 0.18f, 0.36f, 0.10f, 1 } }, /* flower */
     { 9.0f, 40.0f, 120.0f, 600.0f, { 0.30f, 0.20f, 0.13f, 1 } },/* pine */
+    { 10.0f, 40.0f, 120.0f, 600.0f, { 0.80f, 0.78f, 0.72f, 1 } },/* birch */
+    { 5.0f, 32.0f, 100.0f, 450.0f, { 0.32f, 0.22f, 0.14f, 1 } }, /* round tree */
+    { 11.0f, 40.0f, 120.0f, 600.0f, { 0.28f, 0.19f, 0.12f, 1 } },/* spruce */
+    { 7.0f, 40.0f, 120.0f, 500.0f, { 0.42f, 0.38f, 0.33f, 1 } }, /* dead tree */
 };
 
 uint32_t kly_foliage_type_distances(const KlyFoliageType *f, float out[3]) {
@@ -343,11 +387,16 @@ KlyVec4 kly_foliage_type_stem_color(const KlyFoliageType *f) {
     return f->stem_color.w > 0 ? f->stem_color : shape_defaults[f->shape < KLY_FOLIAGE_SHAPE_COUNT ? f->shape : 0].stem;
 }
 
-void kly_foliage_shape_mesh(KlyFoliageShape shape, KlyTerrainMesh *out) {
+void kly_foliage_shape_mesh(KlyFoliageShape shape, KlyTerrainMesh *out) { kly_foliage_shape_variant_mesh(shape, 0, out); }
+
+void kly_foliage_shape_variant_mesh(KlyFoliageShape shape, uint32_t variant, KlyTerrainMesh *out) {
     memset(out, 0, sizeof *out);
     KlyProcPlant plant = terrain_shape_plant(shape);
+    uint32_t seed;
+    float age;
+    terrain_variant_plant(shape, variant % kly_foliage_shape_variants(shape), &seed, &age);
     KlyProcMesh m;
-    kly_procgen_plant(plant, 0, kly_procgen_plant_lods(plant) - 1, &m);
+    kly_procgen_plant_aged(plant, seed, age, kly_procgen_plant_lods(plant) - 1, &m);
     kly_vec_foreach(KlyProcVertex, v, &m.verts) {
         kly_vec_push(&out->positions, v->pos);
         kly_vec_push(&out->normals, v->normal);
@@ -455,8 +504,9 @@ bool kly_terrain_hlod_zone(KlyWorld *w, const KlyTerrainSettings *s, const char 
     /* foliage marked for HLOD, as low meshes, grouped by type */
     KlyFoliageVec inst = { 0 };
     if (text && F) kly_terrain_foliage_from_zone_text(text, len, s, &inst);
-    KlyTerrainMesh shapes[KLY_FOLIAGE_SHAPE_COUNT];
-    for (uint32_t k = 0; k < KLY_FOLIAGE_SHAPE_COUNT; ++k) kly_foliage_shape_mesh((KlyFoliageShape)k, &shapes[k]);
+    /* each (shape, variant) low mesh made once, when an instance needs it */
+    KlyTerrainMesh shapes[KLY_FOLIAGE_SHAPE_COUNT][KLY_FOLIAGE_VARIANTS];
+    bool made[KLY_FOLIAGE_SHAPE_COUNT][KLY_FOLIAGE_VARIANTS] = { { false } };
     for (uint32_t f = 0; f < F; ++f) {
         out->foliage_ranges[f] = out->foliage.indices.len;
         if (!s->foliage[f].hlod) continue;
@@ -469,9 +519,15 @@ bool kly_terrain_hlod_zone(KlyWorld *w, const KlyTerrainSettings *s, const char 
             }
             continue;
         }
-        const KlyTerrainMesh *sm = &shapes[s->foliage[f].shape < KLY_FOLIAGE_SHAPE_COUNT ? s->foliage[f].shape : 0];
+        uint32_t sh = s->foliage[f].shape < KLY_FOLIAGE_SHAPE_COUNT ? s->foliage[f].shape : 0;
         kly_vec_foreach(KlyFoliageInstance, fi, &inst) {
             if (fi->type != f) continue;
+            uint32_t var = kly_foliage_instance_variant(&s->foliage[f], fi);
+            if (!made[sh][var]) {
+                kly_foliage_shape_variant_mesh((KlyFoliageShape)sh, var, &shapes[sh][var]);
+                made[sh][var] = true;
+            }
+            const KlyTerrainMesh *sm = &shapes[sh][var];
             float sc = fi->scale * s->foliage[f].size, c = cosf(fi->yaw), sn = sinf(fi->yaw);
             uint32_t base = out->foliage.positions.len;
             for (uint32_t v = 0; v < sm->positions.len; ++v) {
@@ -485,7 +541,9 @@ bool kly_terrain_hlod_zone(KlyWorld *w, const KlyTerrainSettings *s, const char 
         }
     }
     for (uint32_t f = F; f <= KLY_TERRAIN_MAX_FOLIAGE; ++f) out->foliage_ranges[f] = out->foliage.indices.len;
-    for (uint32_t k = 0; k < KLY_FOLIAGE_SHAPE_COUNT; ++k) kly_terrain_mesh_free(&shapes[k]);
+    for (uint32_t k = 0; k < KLY_FOLIAGE_SHAPE_COUNT; ++k)
+        for (uint32_t v = 0; v < KLY_FOLIAGE_VARIANTS; ++v)
+            if (made[k][v]) kly_terrain_mesh_free(&shapes[k][v]);
     kly_vec_free(&inst);
     return out->terrain.indices.len || out->foliage.indices.len || out->models.len;
 }

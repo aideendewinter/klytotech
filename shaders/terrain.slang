@@ -351,7 +351,7 @@ struct FoliagePush {
 [[vk::push_constant]] ConstantBuffer<FoliagePush> fp;
 
 static const uint SLOT_BLADE = 0, SLOT_STEM = 1, SLOT_PETAL = 2, SLOT_CENTRE = 3, SLOT_LEAF_CARD = 4, SLOT_CANOPY = 5,
-                  SLOT_NEEDLE_CARD = 6, SLOT_NEEDLE_FILL = 7, SLOT_BARK = 8, SLOT_STONE = 9, SLOT_MESH = 16;
+                  SLOT_NEEDLE_CARD = 6, SLOT_NEEDLE_FILL = 7, SLOT_BARK = 8, SLOT_STONE = 9, SLOT_PALE_BARK = 10, SLOT_MESH = 16;
 static const uint VERTEX_CARD = 1, VERTEX_TRIPLANAR = 2;
 static const float LOD_FADE = 0.15;  // share of a level's start distance it fades in over
 static const float FAR_FADE = 0.2;   // share of the far distance the last level fades out over
@@ -523,19 +523,21 @@ float4 foliage_albedo(FsIn i, float3 n) {
         return float4(c.rgb * f.rgb * jit * i.ao, c.a);
     }
     uint ti = m.Load(M_SLOT_TEX + i.slot * 4);
+    bool mass = i.slot == SLOT_CANOPY || i.slot == SLOT_NEEDLE_FILL;
+    if (mass && (i.flags & VERTEX_TRIPLANAR) == 0) ti = NONE; // bushes' blobs: untextured
     float4 c = float4(0.5, 0.5, 0.5, 1.0);
     if (ti != NONE) {
         if ((i.flags & VERTEX_TRIPLANAR) != 0) {
             float3 bw = pow(abs(i.nobj), float3(4, 4, 4));
             bw /= bw.x + bw.y + bw.z;
-            float3 q = i.obj * 1.3 + rnd * 7.0;
+            float3 q = i.obj * (mass ? 6.0 : 1.3) + rnd * 7.0; // tree masses: leaves or needles painted round them
             Texture2D tt = tex(ti);
             c = tt.Sample(ws, q.zy) * bw.x + tt.Sample(ws, q.xz) * bw.y + tt.Sample(ws, q.xy) * bw.z;
         } else {
             c = tex(ti).Sample(ws, i.uv);
         }
     }
-    float3 tint = i.slot == SLOT_STEM || i.slot == SLOT_BARK ? ty.stem : i.slot == SLOT_CENTRE ? float3(0.95, 0.6, 0.12) : ty.color;
+    float3 tint = i.slot == SLOT_STEM || i.slot == SLOT_BARK || i.slot == SLOT_PALE_BARK ? ty.stem : i.slot == SLOT_CENTRE ? float3(0.95, 0.6, 0.12) : ty.color;
     float3 a = tint * c.rgb * 2.0;
     if (i.slot == SLOT_BLADE || i.slot == SLOT_STEM) // darker, cooler at the root, light and warm at the tip
         a *= lerp(float3(0.62, 0.72, 0.62), float3(1.0, 1.12, 0.92), saturate(i.uv.y));
@@ -556,7 +558,12 @@ float4 foliage_albedo(FsIn i, float3 n) {
 }
 
 // Level cross-fade, far fade and card cut-out (dithered under temporal AA).
+// Leaf sprays seen edge-on thin out (their cut-off rises as the
+// card's own plane turns from the eye), so no card reads as a sliver or
+// a stick against the sky; the plane comes from the position's
+// derivatives (the shading normal is the crown's, bent).
 bool foliage_cut(FsIn i, float alpha) {
+    float3 plane = cross(ddx(i.world), ddy(i.world)); // in uniform control flow
     bool taa = foliage_taa();
     uint frame = taa ? fp.frame : 0u;
     uint2 px = uint2(i.pos.xy);
@@ -565,6 +572,11 @@ bool foliage_cut(FsIn i, float alpha) {
     if (i.inst.w < 1.0 && dither_noise(px.yx + uint2(17, 5), frame) >= i.inst.w) return true;
     if ((i.flags & VERTEX_CARD) != 0 || i.slot >= SLOT_MESH) {
         float cut = 0.5;
+        if (i.slot == SLOT_LEAF_CARD) {
+            float pl = length(plane), dl = length(i.world);
+            float facing = pl > 1e-12 && dl > 1e-6 ? abs(dot(plane, i.world)) / (pl * dl) : 1.0;
+            cut += (1.0 - smoothstep(0.1, 0.4, facing)) * 0.42;
+        }
         if (taa) cut += (dither_noise(px + uint2(3, 11), frame) - 0.5) * 0.45;
         if (alpha < cut) return true;
     }
@@ -577,8 +589,8 @@ float foliage_alpha(FsIn i) {
     return foliage_albedo(i, i.normal).a;
 }
 
-float foliage_roughness(uint slot) { return slot == SLOT_STONE || slot == SLOT_BARK ? 0.85 : 0.7; }
-float foliage_wrap(FsIn i) { return (i.flags & VERTEX_CARD) != 0 ? 0.45 : i.slot == SLOT_STONE || i.slot == SLOT_BARK ? 0.1 : 0.3; }
+float foliage_roughness(uint slot) { return slot == SLOT_STONE || slot == SLOT_BARK || slot == SLOT_PALE_BARK ? 0.85 : 0.7; }
+float foliage_wrap(FsIn i) { return (i.flags & VERTEX_CARD) != 0 ? 0.45 : i.slot == SLOT_STONE || i.slot == SLOT_BARK || i.slot == SLOT_PALE_BARK ? 0.1 : 0.3; }
 
 [shader("fragment")]
 float4 fs_foliage(FsIn i) : SV_Target {
@@ -588,12 +600,30 @@ float4 fs_foliage(FsIn i) : SV_Target {
     return float4(lit_wrap(load_tview(fp.view), a.rgb, n, foliage_wrap(i)), 1.0);
 }
 
+// Sunlight through leaves and needles seen against the sun: a soft,
+// warm-green glow strongest at the crown's rim (where the normals turn
+// from the eye), shadowed like the sun (a crown's own leaves block it
+// inside); only the sprays glow, the masses under them stay dark.
+float3 foliage_transmit(FsIn i, float3 albedo, float3 n) {
+    if (i.slot != SLOT_LEAF_CARD && i.slot != SLOT_NEEDLE_CARD) return float3(0, 0, 0); // the sprays at a crown's edge
+    ViewData v = load_view(fp.light_view);
+    float3 l = v.sun_dir.xyz;
+    float3 e = normalize(asfloat(buf(fp.light_view).Load3(VIEW_EYE)) - i.world);
+    float back = pow(saturate(dot(-e, l)), 3.0);
+    if (back <= 1e-3) return float3(0, 0, 0);
+    float rim = 0.3 + 0.7 * saturate(1.0 - abs(dot(n, e)));
+    float view_depth = -mat_point(load_mat(fp.light_view, VIEW_VIEW), i.world).z;
+    float sh = sun_shadow(fp.light_view, i.world, n, view_depth);
+    return albedo * float3(1.05, 1.15, 0.6) * v.sun_color.rgb * (back * rim * (0.2 + 0.8 * sh) * 0.6);
+}
+
 [shader("fragment")]
 float4 fs_foliage_lit(FsIn i) : SV_Target {
     float3 n = normalize(i.normal);
     float4 a = foliage_albedo(i, n);
     if (foliage_cut(i, a.a)) discard;
-    return float4(lit_full(fp.light_view, a.rgb, n, i.world, i.pos.xy, foliage_roughness(i.slot), foliage_wrap(i), 0.3), 1.0);
+    float3 c = lit_full(fp.light_view, a.rgb, n, i.world, i.pos.xy, foliage_roughness(i.slot), foliage_wrap(i), 0.3);
+    return float4(c + foliage_transmit(i, a.rgb, n), 1.0);
 }
 
 [shader("fragment")]

@@ -136,12 +136,12 @@ KLY_TEST(procgen_plants_are_deterministic_sane_and_lighter_with_lod) {
                 kly_vec_foreach(uint32_t, i, &a.indices) KLY_EXPECT(*i < a.verts.len);
                 bool sane = k == KLY_PROC_ROCK ? top > 0.2f && top < 0.9f && bottom < 0.0f && reach > 0.3f && reach < 0.8f
                                                : fabsf(top - 1.0f) < 1e-4f && bottom > (k == KLY_PROC_BUSH ? -0.15f : -0.01f) &&
-                                                     reach < (k == KLY_PROC_TREE || k == KLY_PROC_PINE ? 0.85f : 1.0f);
+                                                     reach < (kly_procgen_plant_is_tree((KlyProcPlant)k) ? 0.85f : 1.0f);
                 if (!sane) fprintf(stderr, "    %s %u lod %u: top %.3f bottom %.3f reach %.3f\n", kly_procgen_plant_name((KlyProcPlant)k), seed, l, top, bottom, reach);
                 KLY_EXPECT(sane);
                 /* the last level of solid plants has no cards (HLOD bakes) */
-                if (l == lods - 1 && (k == KLY_PROC_TREE || k == KLY_PROC_BUSH || k == KLY_PROC_PINE || k == KLY_PROC_ROCK)) KLY_EXPECT(!cards);
-                if (l == 0 && k != KLY_PROC_ROCK) KLY_EXPECT(cards);
+                if (l == lods - 1 && (kly_procgen_plant_is_tree((KlyProcPlant)k) || k == KLY_PROC_BUSH || k == KLY_PROC_ROCK)) KLY_EXPECT(!cards);
+                if (l == 0) KLY_EXPECT(cards == (k != KLY_PROC_ROCK && k != KLY_PROC_DEAD_TREE));
                 kly_procgen_mesh_free(&a);
                 kly_procgen_mesh_free(&b);
             }
@@ -154,6 +154,55 @@ KLY_TEST(procgen_plants_are_deterministic_sane_and_lighter_with_lod) {
         KLY_EXPECT(kly_procgen_mesh_hash(&a) != kly_procgen_mesh_hash(&b));
         kly_procgen_mesh_free(&a);
         kly_procgen_mesh_free(&b);
+    }
+}
+
+/* Trees: many distinct variants per species (each the same on every call),
+ * young ones lighter and slimmer than mature ones, the levels of detail
+ * of a variant standing where the full one does (the same crown and
+ * reach), the conifers' tops made of needles (no bare wood above the
+ * highest needle), wind weights rising from a rigid foot. */
+KLY_TEST(procgen_tree_species_vary_by_seed_and_age) {
+    for (uint32_t k = 0; k < KLY_PROC_PLANT_COUNT; ++k) {
+        if (!kly_procgen_plant_is_tree((KlyProcPlant)k)) continue;
+        uint64_t hashes[8];
+        uint32_t lod0[8];
+        for (uint32_t s = 0; s < 8; ++s) {
+            KlyProcMesh a, b;
+            kly_procgen_plant_aged((KlyProcPlant)k, s, 1.0f, 0, &a);
+            kly_procgen_plant_aged((KlyProcPlant)k, s, 1.0f, 0, &b);
+            hashes[s] = kly_procgen_mesh_hash(&a);
+            KLY_EXPECT(hashes[s] == kly_procgen_mesh_hash(&b));
+            lod0[s] = a.indices.len / 3;
+            for (uint32_t i = 0; i < s; ++i) KLY_EXPECT(hashes[i] != hashes[s]);
+            /* the far level spans about what the full one does */
+            float reach0 = 0, reach2 = 0, wood_top = 0, leaf_top = 0;
+            kly_vec_foreach(KlyProcVertex, v, &a.verts) {
+                reach0 = KLY_MAX(reach0, sqrtf(v->pos.x * v->pos.x + v->pos.z * v->pos.z));
+                bool wood = v->slot == KLY_PROC_SLOT_BARK || v->slot == KLY_PROC_SLOT_PALE_BARK;
+                if (wood) wood_top = KLY_MAX(wood_top, v->pos.y);
+                else leaf_top = KLY_MAX(leaf_top, v->pos.y);
+                if (wood && v->pos.y < 0.02f) KLY_EXPECT(v->bend == 0);
+            }
+            if (k == KLY_PROC_PINE || k == KLY_PROC_SPRUCE) KLY_EXPECT(wood_top < leaf_top - 0.05f); /* no stick at the top */
+            KlyProcMesh far;
+            kly_procgen_plant_aged((KlyProcPlant)k, s, 1.0f, KLY_PROCGEN_LODS - 1, &far);
+            kly_vec_foreach(KlyProcVertex, v, &far.verts) reach2 = KLY_MAX(reach2, sqrtf(v->pos.x * v->pos.x + v->pos.z * v->pos.z));
+            if (fabsf(reach2 - reach0) > 0.3f * reach0)
+                fprintf(stderr, "    %s %u: reach %.3f full, %.3f far\n", kly_procgen_plant_name((KlyProcPlant)k), s, reach0, reach2);
+            KLY_EXPECT(fabsf(reach2 - reach0) <= 0.3f * reach0);
+            kly_procgen_mesh_free(&a);
+            kly_procgen_mesh_free(&b);
+            kly_procgen_mesh_free(&far);
+        }
+        /* young: fewer triangles than the mature tree of the same seed, and another shape */
+        for (uint32_t s = 0; s < 4; ++s) {
+            KlyProcMesh y;
+            kly_procgen_plant_aged((KlyProcPlant)k, s, 0.4f, 0, &y);
+            KLY_EXPECT(y.indices.len / 3 < lod0[s]);
+            KLY_EXPECT(kly_procgen_mesh_hash(&y) != hashes[s]);
+            kly_procgen_mesh_free(&y);
+        }
     }
 }
 
