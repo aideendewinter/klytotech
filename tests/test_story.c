@@ -151,13 +151,13 @@ static void pilot_step(KlyRuntime *rt, Pilot *p) {
         if (t - p->phase_tick >= 30 && vitals(rt)) p->phase++;
         break;
     case PH_TO_DOOR: /* line up with the door (its opening is 1 m wide) */
-        if (steer(rt, p, "Main", 25.0, p->door_z, 0.06)) p->phase++;
+        if (steer(rt, p, "Main", 19.0, p->door_z, 0.06)) p->phase++;
         break;
     case PH_INTO_GALLERY:
         if (steer(rt, p, "Main", 35.0, p->door_z, 0.06)) p->phase++;
         break;
     case PH_BACK_TO_DOOR:
-        if (steer(rt, p, "Main", 25.0, p->door_z, 0.06)) p->phase++;
+        if (steer(rt, p, "Main", 19.0, p->door_z, 0.06)) p->phase++;
         break;
     case PH_TO_PORTAL: /* in front of the hall's portal (it faces +Z at z = 20) */
         if (steer(rt, p, "Main", 10.0, 24.0, 0.06)) p->phase++;
@@ -241,13 +241,13 @@ static void pilot_step(KlyRuntime *rt, Pilot *p) {
     }
 }
 
-/* The hall / gallery door: a door tile on the hall's east wall (x = 14). */
+/* The hall / gallery door: a door tile on the hall's east wall (x = 11). */
 static bool find_door(KlyRuntime *rt, float *z) {
     const KlyTileset *ts = kly_runtime_tileset(rt, "interior");
     KlyTileGrid *g = kly_runtime_tiles(rt, kly_runtime_world(rt, "Main"));
     int32_t door = kly_tileset_find_tile(ts, "door");
     for (int32_t tz = 0; tz < 16; ++tz)
-        if (kly_tile_grid_get(g, 14, 0, tz, KLY_TILE_LAYER_OPENING).tile == (uint16_t)door) {
+        if (kly_tile_grid_get(g, 11, 0, tz, KLY_TILE_LAYER_OPENING).tile == (uint16_t)door) {
             *z = ((float)tz + 0.5f) * 2.0f;
             return true;
         }

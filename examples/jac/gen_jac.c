@@ -9,9 +9,10 @@
  *   tilesets/            interior kit (Room tool: walls, doors, floors,
  *                        ceilings) and a terrain kit
  *   assets/kit/          one glTF mesh per tile (UVs, chamfers, skirting,
- *                        casings, sills, window frames, ceiling beams), the
- *                        crate, pendant lamps, paintings, plinths and
- *                        benches; .kmeta sidecars
+ *                        cornices, casings, sills, window frames, ceiling
+ *                        beams), the crate, pendant lamps, paintings,
+ *                        plinths, benches, timber screens and bookcases;
+ *                        .kmeta sidecars
  *   assets/kit/textures/ painterly plaster, floorboards, trim wood, stone
  *                        and two small landscapes, painted procedurally
  *   assets/thirdparty/   not written here: CC0 furniture and props that
@@ -19,17 +20,19 @@
  *                        (kly_example_jac_install_art); the zones place
  *                        them, and without them they are simply not drawn
  *   worlds/Main          32 x 16 x 32 m interior cells: "Entrance Hall",
- *                        "Gallery" and "Library", three rooms two storeys
- *                        high painted with the Room tool and joined by
- *                        doors; the hall and the Gallery dressed
+ *                        "Gallery" and "Library", four one-storey rooms
+ *                        (the hall, the Gallery, a passage and the
+ *                        Library) painted with the Room tool and joined by
+ *                        doors, dressed and lit
  *   worlds/Outdoors      64 x 32 x 64 m cells: a 3 x 3 grid of zones with
  *                        one heightfield terrain tile per zone footprint
  *                        (terrain/<column>.kterr): a level meadow in a bowl of
- *                        rolling hills, a dirt path, rocky slopes, and
- *                        foliage scattered into the zones it stands in
+ *                        rolling hills, a dirt path, rocky slopes, a pond
+ *                        in a reedy basin, foliage scattered into the
+ *                        zones it stands in and groves planted by hand
  *   Both worlds' .kworld carry an `environment`: an afternoon sky with
  *   drifting clouds and the painterly grade (and a light haze outdoors);
- *   warm pendant lamps (KlyLight) light the Entrance Hall and the Gallery.
+ *   warm pendant lamps (KlyLight) light the rooms.
  *
  * Steps 9 and 10:
  *   assets/kit/portal    a frame with a KLY_PORTAL face; one portal in the
@@ -708,7 +711,7 @@ static void texture_png(const Texture *t, ByteVec *out) {
 
 enum {
     MAT_WALL, MAT_CEILING, MAT_FLOOR, MAT_TRIM, MAT_STONE, MAT_IRON, MAT_GLOW, MAT_SHADE, MAT_DOOR, MAT_CRATE, MAT_HILLS, MAT_SEA,
-    MAT_COUNT
+    MAT_BOOK_RED, MAT_BOOK_GREEN, MAT_BOOK_BLUE, MAT_BOOK_OCHRE, MAT_COUNT
 };
 
 typedef struct KitMaterial {
@@ -737,6 +740,11 @@ static const KitMaterial kit_materials[MAT_COUNT] = {
     /* the canvases: one picture over 1.2 x 0.9 m, centred */
     [MAT_HILLS] = { "canvas_hills", "painting_hills", { 1.0f, 1.0f, 1.0f }, 0.0f, 0.9f, { 0 }, 0, 1.2f, 0.9f, { 0.5f, 0.5f } },
     [MAT_SEA] = { "canvas_sea", "painting_sea", { 1.0f, 1.0f, 1.0f }, 0.0f, 0.9f, { 0 }, 0, 1.2f, 0.9f, { 0.5f, 0.5f } },
+    /* book bindings, over the wood texture's grain */
+    [MAT_BOOK_RED] = { "binding_red", "wood", { 0.78f, 0.3f, 0.24f }, 0.0f, 0.7f, { 0 }, 0, 1.0f },
+    [MAT_BOOK_GREEN] = { "binding_green", "wood", { 0.36f, 0.56f, 0.38f }, 0.0f, 0.7f, { 0 }, 0, 1.0f },
+    [MAT_BOOK_BLUE] = { "binding_blue", "wood", { 0.32f, 0.42f, 0.66f }, 0.0f, 0.7f, { 0 }, 0, 1.0f },
+    [MAT_BOOK_OCHRE] = { "binding_ochre", "wood", { 0.95f, 0.78f, 0.44f }, 0.0f, 0.7f, { 0 }, 0, 1.0f },
 };
 
 typedef KlyVec(float) FloatVec;
@@ -948,25 +956,36 @@ static void kit_lathe(KitMesh *m, int mat, float x, float z, const float (*prof)
 #define WALL_T 0.2f      /* half thickness */
 #define SKIRT_H 0.36f    /* skirting top (the floor is 0.2 thick) */
 #define SKIRT_P 0.025f   /* how far skirting stands off the wall */
+#define CEIL_Y 3.8f      /* the storey's ceiling (its underside) */
 
 enum { RUN_EXT_LO = 1, RUN_EXT_HI = 2 }; /* trims wrap round the run's free ends */
 
-/* A straight run of wall (plaster, collides) from lo to hi, its thin axis X
- * or Z, with skirting along its foot when it stands on the storey's floor
- * (in upper storeys that is a band at each storey's height). */
-static void wall_run(KitMesh *m, float x0, float y0, float z0, float x1, float y1, float z1, int ext) {
-    kbox(m, MAT_WALL, x0, y0, z0, x1, y1, z1, 0, 0, 0);
-    if (y0 > 0.0f) return;
+/* A trim band along a run of wall, `proud` off both faces, from y0 to y1. */
+static void wall_band(KitMesh *m, int mat, float x0, float z0, float x1, float z1, float y0, float y1, float proud, int ext) {
     bool along_x = x1 - x0 >= z1 - z0;
     int run = along_x ? 0 : 2, thin = along_x ? 2 : 0;
-    float lo[3] = { x0, 0.0f, z0 }, hi[3] = { x1, SKIRT_H, z1 }, r[3] = { 0.01f, 0.0f, 0.01f };
-    lo[thin] -= SKIRT_P, hi[thin] += SKIRT_P;
-    if (ext & RUN_EXT_LO) lo[run] -= SKIRT_P;
-    if (ext & RUN_EXT_HI) hi[run] += SKIRT_P;
-    r[run] = 0.0f; /* joins its neighbours' skirting flush */
+    float lo[3] = { x0, y0, z0 }, hi[3] = { x1, y1, z1 }, r[3] = { 0.01f, 0.0f, 0.01f };
+    lo[thin] -= proud, hi[thin] += proud;
+    if (ext & RUN_EXT_LO) lo[run] -= proud;
+    if (ext & RUN_EXT_HI) hi[run] += proud;
+    r[run] = 0.0f; /* joins its neighbours' band flush */
     m->detail = true;
-    kit_box(m, MAT_TRIM, lo, hi, r);
+    kit_box(m, mat, lo, hi, r);
     m->detail = false;
+}
+
+/* A straight run of wall (plaster, collides) from lo to hi, its thin axis X
+ * or Z: skirting along its foot when it stands on the floor, a stepped
+ * cornice under the ceiling when it reaches it. Every storey of the kit is
+ * a room's (the floor tile carries its ceiling), so the bands are where a
+ * room's floor and ceiling are. */
+static void wall_run(KitMesh *m, float x0, float y0, float z0, float x1, float y1, float z1, int ext) {
+    kbox(m, MAT_WALL, x0, y0, z0, x1, y1, z1, 0, 0, 0);
+    if (y0 <= 0.0f) wall_band(m, MAT_TRIM, x0, z0, x1, z1, 0.0f, SKIRT_H, SKIRT_P, ext);
+    if (y1 >= CEIL_Y) {
+        wall_band(m, MAT_TRIM, x0, z0, x1, z1, CEIL_Y - 0.2f, CEIL_Y - 0.11f, 0.03f, ext);
+        wall_band(m, MAT_TRIM, x0, z0, x1, z1, CEIL_Y - 0.11f, CEIL_Y, 0.065f, ext);
+    }
 }
 
 /* Casing round an opening on both faces: two jambs and a head. */
@@ -1037,13 +1056,20 @@ static void kit_wall_door(KitMesh *m) {
     casing(m, 0.5f, 0, 2.6f, 0.12f);
 }
 
-static void kit_floor(KitMesh *m) { kbox(m, MAT_FLOOR, -1.85f, 0, -1.85f, 1.85f, 0.2f, 1.85f, 0, 0, 0); }
-
 static void kit_ceiling(KitMesh *m) {
-    kbox(m, MAT_CEILING, -1.85f, 3.8f, -1.85f, 1.85f, 4, 1.85f, 0, 0, 0);
+    kbox(m, MAT_CEILING, -1.85f, CEIL_Y, -1.85f, 1.85f, 4, 1.85f, 0, 0, 0);
     m->detail = true; /* a beam across every cell */
-    kbox(m, MAT_TRIM, -1.85f, 3.52f, -0.13f, 1.85f, 3.8f, 0.13f, 0, 0.03f, 0.03f);
+    kbox(m, MAT_TRIM, -1.85f, CEIL_Y - 0.28f, -0.13f, 1.85f, CEIL_Y, 0.13f, 0, 0.03f, 0.03f);
     m->detail = false;
+}
+
+/* A room's floor with its ceiling over it, 3.6 m clear: the example's
+ * rooms are one storey tall, and the Room tool tags a one-storey room's
+ * cells "floor" only. (A taller room gets a ceiling tile at its top too,
+ * over a closed storey.) */
+static void kit_floor(KitMesh *m) {
+    kbox(m, MAT_FLOOR, -1.85f, 0, -1.85f, 1.85f, 0.2f, 1.85f, 0, 0, 0);
+    kit_ceiling(m);
 }
 
 /* A plank door: boards, two battens and an iron ring each side. */
@@ -1131,6 +1157,60 @@ static void kit_bench(KitMesh *m) {
     m->detail = false;
 }
 
+/* A timber-framed screen, 2 m along X, its foot on the floor at y = 0: a
+ * panelled dado, a rail of spindles above it, and posts at both ends up to
+ * a head beam under the ceiling (3.6 m). It divides a room into corners
+ * without closing them off; screens set end to end share their posts. */
+static void kit_screen(KitMesh *m) {
+    const float top = CEIL_Y - 0.2f;
+    m->detail = true;
+    kbox(m, MAT_WALL, -1.0f, 0.0f, -0.06f, 1.0f, 0.95f, 0.06f, 0, 0, 0);
+    kbox(m, MAT_TRIM, -1.0f, 0.0f, -0.085f, 1.0f, 0.16f, 0.085f, 0, 0.01f, 0.01f);   /* skirting */
+    kbox(m, MAT_TRIM, -1.0f, 0.95f, -0.095f, 1.0f, 1.03f, 0.095f, 0, 0.015f, 0.015f); /* dado rail */
+    kbox(m, MAT_TRIM, -1.0f, 1.78f, -0.05f, 1.0f, 1.84f, 0.05f, 0, 0.01f, 0.01f);     /* top rail */
+    for (int i = 1; i < 8; ++i) { /* spindles */
+        float x = -1.0f + 0.25f * (float)i;
+        kbox(m, MAT_TRIM, x - 0.018f, 1.03f, -0.018f, x + 0.018f, 1.78f, 0.018f, 0.006f, 0, 0.006f);
+    }
+    for (int s = -1; s <= 1; s += 2) /* posts */
+        kbox(m, MAT_TRIM, (float)s - 0.065f, 0.0f, -0.075f, (float)s + 0.065f, top, 0.075f, 0.012f, 0, 0.012f);
+    kbox(m, MAT_TRIM, -1.0f, top - 0.26f, -0.1f, 1.0f, top, 0.1f, 0, 0.025f, 0.025f); /* head beam */
+    m->detail = false;
+}
+
+/* A bookcase 2 m wide, its back on the wall at z = 0, facing +Z: four
+ * shelves of books in four bindings, their widths, heights and gaps from
+ * a hash (the same books every time). */
+static void kit_bookcase(KitMesh *m) {
+    static const int bindings[4] = { MAT_BOOK_RED, MAT_BOOK_GREEN, MAT_BOOK_BLUE, MAT_BOOK_OCHRE };
+    m->detail = true;
+    for (int s = -1; s <= 1; s += 2)
+        kbox(m, MAT_TRIM, s < 0 ? -1.0f : 0.95f, 0.0f, 0.0f, s < 0 ? -0.95f : 1.0f, 2.26f, 0.4f, 0.008f, 0, 0.008f);
+    kbox(m, MAT_TRIM, -1.03f, 2.26f, 0.0f, 1.03f, 2.34f, 0.43f, 0.01f, 0.01f, 0.01f); /* top */
+    kbox(m, MAT_TRIM, -0.95f, 0.0f, 0.03f, 0.95f, 0.1f, 0.4f, 0, 0, 0.008f);           /* plinth */
+    m->swap_uv = true;
+    kbox(m, MAT_DOOR, -0.95f, 0.1f, 0.0f, 0.95f, 2.26f, 0.02f, 0, 0, 0); /* back boards */
+    m->swap_uv = false;
+    static const float shelf[4] = { 0.1f, 0.62f, 1.14f, 1.66f };
+    for (int k = 0; k < 4; ++k) {
+        if (k) kbox(m, MAT_TRIM, -0.95f, shelf[k] - 0.035f, 0.02f, 0.95f, shelf[k], 0.39f, 0, 0.006f, 0.006f);
+        float x = -0.93f;
+        for (uint32_t b = 0; x < 0.9f; ++b) {
+            uint32_t h = ihash(((uint32_t)k << 8) ^ b ^ 0x626f6f6bu);
+            float w = 0.03f + 0.045f * (float)(h & 0xff) / 255.0f, tall = 0.26f + 0.16f * (float)((h >> 8) & 0xff) / 255.0f;
+            float deep = 0.22f + 0.08f * (float)((h >> 16) & 0xff) / 255.0f;
+            if (((h >> 24) & 15) == 0) { /* a gap */
+                x += 0.08f + w;
+                continue;
+            }
+            if (x + w > 0.93f) break;
+            kbox(m, bindings[(h >> 28) & 3], x, shelf[k], 0.04f, x + w, shelf[k] + tall, 0.04f + deep, 0.004f, 0.004f, 0);
+            x += w + 0.002f;
+        }
+    }
+    m->detail = false;
+}
+
 typedef struct KitPiece {
     const char *name;
     void (*build)(KitMesh *m);
@@ -1141,7 +1221,7 @@ static const KitPiece kit_pieces[] = {
     { "wall_x", kit_wall_x }, { "wall_end", kit_wall_end },       { "pillar", kit_pillar },           { "wall_door", kit_wall_door },
     { "floor", kit_floor },   { "ceiling", kit_ceiling },         { "door", kit_door },               { "crate", kit_crate },
     { "lamp", kit_lamp },     { "painting_hills", kit_painting_hills }, { "painting_sea", kit_painting_sea },
-    { "plinth", kit_plinth }, { "bench", kit_bench },
+    { "plinth", kit_plinth }, { "bench", kit_bench }, { "screen", kit_screen }, { "bookcase", kit_bookcase },
 };
 
 /* The glTF of a kit piece: one primitive per material and detail, its
@@ -1623,6 +1703,7 @@ static void credits_md(KlyStrBuf *sb) {
 #define DRESS_GALLERY_GUID 0x4a41430000000900ull
 #define DRESS_MEADOW_GUID 0x4a41430000000a00ull
 #define DRESS_LIBRARY_GUID 0x4a41430000000b00ull
+#define HALL_LAMP_GUID 0x4a41430000000700ull
 #define GALLERY_LAMP_GUID 0x4a41430000000710ull
 
 typedef struct Prop {
@@ -1685,11 +1766,37 @@ static void lamp_entity(KlyStrBuf *sb, uint64_t guid, const char *name, float x,
                    shadows ? "#true" : "#false", (unsigned long long)asset_guid("kit/lamp.gltf"));
 }
 
-/* Paintings go on plain wall (no window) in the ground storey: the solver
- * picks where windows go, so each painting takes the plain wall cell
- * nearest where it is wanted. A wall is a line of cells: `along` X (a
- * north or south wall) or Z, at cell `line` across, the room on its
- * `side` (+1: towards +Z or +X). */
+/* The Main world's dressing is laid out in world metres over its three
+ * zones (32 m apart along X; the rooms straddle their borders), and each
+ * piece goes into the file of the zone it stands in. */
+typedef struct Dress {
+    KlyStrBuf *zone[3];
+} Dress;
+
+static int dress_zone(float x) {
+    int z = (int)floorf(x / 32.0f);
+    return z < 0 ? 0 : z > 2 ? 2 : z;
+}
+
+static void dress_props(Dress *d, uint64_t first_guid, const Prop *p, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) {
+        int z = dress_zone(p[i].x);
+        Prop q = p[i];
+        q.x -= 32.0f * (float)z;
+        props(d->zone[z], first_guid + i, &q, 1);
+    }
+}
+
+static void dress_lamp(Dress *d, uint64_t guid, const char *name, float x, float z, float intensity, float range, bool shadows) {
+    int k = dress_zone(x);
+    lamp_entity(d->zone[k], guid, name, x - 32.0f * (float)k, 2.9f, z, intensity, range, shadows);
+}
+
+/* Pictures and furniture go on plain wall (no window): the solver picks
+ * where windows go, so each takes the free plain wall cell nearest where
+ * it is wanted. A wall is a line of cells: `along` X (a north or south
+ * wall) or Z, at cell `line` across, the room on its `side` (+1: towards
+ * +Z or +X). */
 typedef struct Painting {
     const char *model;
     bool along_x;
@@ -1698,133 +1805,198 @@ typedef struct Painting {
     float y, out, scale;       /* other than a painting's: height, off the wall's face, scale */
 } Painting;
 
-static void paintings(KlyStrBuf *sb, uint64_t first_guid, const KlyTileGrid *g, const KlyTileset *ts, float origin_x,
-                      const Painting *p, uint32_t n) {
+static void paintings(Dress *d, uint64_t first_guid, const KlyTileGrid *g, const KlyTileset *ts, const Painting *p, uint32_t n) {
     int32_t plain = kly_tileset_find_tile(ts, "wall");
+    int32_t used[64][2];
+    uint32_t nused = 0;
     for (uint32_t i = 0; i < n; ++i) {
-        int32_t want = (int32_t)(p[i].want / 2.0f), best = INT32_MAX;
-        for (int32_t d = 0; d <= 3 && best == INT32_MAX; ++d)
+        int32_t want = (int32_t)floorf(p[i].want / 2.0f), best = INT32_MAX;
+        for (int32_t dist = 0; dist <= 3 && best == INT32_MAX; ++dist)
             for (int s = -1; s <= 1; s += 2) {
-                int32_t c = want + d * s;
+                int32_t c = want + dist * s;
                 KlyTileCell t = p[i].along_x ? kly_tile_grid_get(g, c, 0, p[i].line, KLY_TILE_LAYER_STRUCTURE)
                                              : kly_tile_grid_get(g, p[i].line, 0, c, KLY_TILE_LAYER_STRUCTURE);
-                if (best == INT32_MAX && t.tile == (uint16_t)plain) best = c;
+                bool taken = false;
+                for (uint32_t u = 0; u < nused; ++u) taken |= used[u][0] == p[i].line * 2 + p[i].side && used[u][1] == c;
+                if (best == INT32_MAX && !taken && t.tile == (uint16_t)plain) best = c;
             }
         if (best == INT32_MAX) continue;
+        if (nused < 64) used[nused][0] = p[i].line * 2 + p[i].side, used[nused++][1] = best;
         float along = ((float)best + 0.5f) * 2.0f, face = ((float)p[i].line + 0.5f) * 2.0f + WALL_T * (float)p[i].side;
         face += p[i].out * (float)p[i].side;
-        Prop q = { p[i].model, p[i].along_x ? along - origin_x : face - origin_x, p[i].y > 0 ? p[i].y : 2.6f,
-                   p[i].along_x ? face : along, p[i].along_x ? (p[i].side > 0 ? 0 : 4) : (p[i].side > 0 ? 2 : 6),
-                   p[i].scale > 0 ? p[i].scale : 1.35f, 0 };
-        props(sb, first_guid + i, &q, 1);
+        Prop q = { p[i].model, p[i].along_x ? along : face, p[i].y > 0 ? p[i].y : 2.2f, p[i].along_x ? face : along,
+                   p[i].along_x ? (p[i].side > 0 ? 0 : 4) : (p[i].side > 0 ? 2 : 6), p[i].scale > 0 ? p[i].scale : 1.2f, 0 };
+        dress_props(d, first_guid + i, &q, 1);
     }
 }
 
-/* The Entrance Hall (walls' inner faces at x = 5.2 / 28.8, z = 5.2 / 26.8)
- * around what plays there (the start, the crate, the greeter, the swing
- * door, the portal, the way east to the Gallery's door): a sitting corner
- * by the south wall, a writing table under a painting on the north wall,
- * cabinets, shelves, benches, plants and a long rug. Pack furniture at
+/* The rooms (inner wall faces, world metres; one storey, 3.6 m clear):
+ *
+ *   Entrance Hall  x 5.2 .. 22.8, z 5.2 .. 26.8
+ *   Gallery        x 23.2 .. 44.8, z 11.2 .. 22.8 (through the hall's east wall at z = 17)
+ *   passage        x 45.2 .. 60.8, z 15.2 .. 18.8
+ *   Library        x 61.2 .. 78.8, z 11.2 .. 22.8
+ *
+ * The way through at z = 17 stays clear in every room. Pack furniture at
  * 0.85 scale (KayKit's tables are a metre high). */
-static void hall_dressing(KlyStrBuf *sb, const KlyTileGrid *g, const KlyTileset *ts) {
+
+/* The Entrance Hall, around what plays there (the start, the crate, the
+ * greeter, the swing door, the portal facing +Z at (10, 20) and the floor
+ * behind it the Meadow sees through it): a sitting room behind a screen in
+ * the north-east corner, a writing corner behind another in the south, a
+ * reading nook by the portal, bookcases, crates and a long rug to the
+ * Gallery's door. */
+static void hall_dressing(Dress *d, const KlyTileGrid *g, const KlyTileset *ts) {
     static const Prop p[] = {
-        /* the sitting corner */
-        { "rug_oval_B", 23.4f, 0.18f, 23.9f, 0, 0.95f, 0.4f },
-        { "couch_pillows", 23.4f, 0.2f, 26.05f, 4, 0.85f },
-        { "armchair_pillows", 19.9f, 0.2f, 23.7f, 2, 0.85f },
-        { "armchair_pillows", 26.9f, 0.2f, 23.5f, 6, 0.85f },
-        { "table_low", 23.4f, 0.2f, 23.6f, 0, 0.85f },
-        { "lamp_standing", 28.0f, 0.2f, 26.2f, 0, 0.85f },
-        { "cactus_medium_A", 19.9f, 0.2f, 26.1f, 1, 0.85f },
-        /* the writing table */
+        /* the sitting room */
+        { "screen", 18.0f, 0.2f, 20.6f, 0, 1 },
+        { "screen", 20.0f, 0.2f, 20.6f, 0, 1 },
+        { "screen", 22.0f, 0.2f, 20.6f, 0, 1 },
+        { "rug_oval_B", 19.5f, 0.18f, 23.8f, 0, 0.9f, 0.4f },
+        { "couch_pillows", 19.5f, 0.2f, 26.05f, 4, 0.85f },
+        { "armchair_pillows", 16.6f, 0.2f, 23.6f, 2, 0.85f },
+        { "armchair_pillows", 22.0f, 0.2f, 23.4f, 6, 0.85f },
+        { "table_low", 19.5f, 0.2f, 23.6f, 0, 0.85f },
+        { "lamp_standing", 22.2f, 0.2f, 26.2f, 0, 0.85f },
+        { "bookcase", 15.7f, 0.2f, 26.78f, 4, 1 },
+        { "cactus_medium_A", 22.2f, 0.2f, 21.4f, 1, 0.8f },
+        { "book_set", 19.4f, 0.62f, 23.6f, 1, 0.5f },
+        /* the writing corner */
+        { "screen", 12.6f, 0.2f, 6.2f, 2, 1 },
+        { "screen", 12.6f, 0.2f, 8.2f, 2, 1 },
         { "table_medium_long", 17.0f, 0.2f, 6.05f, 0, 0.85f },
         { "lamp_table", 18.3f, 1.05f, 5.9f, 0, 0.5f },
         { "book_set", 15.9f, 1.2f, 5.9f, 1, 0.6f },
         { "chair_A_wood", 16.0f, 0.2f, 7.6f, 4, 0.85f },
         { "chair_A_wood", 18.2f, 0.2f, 7.6f, 4, 0.85f },
-        { "cabinet_small_decorated", 12.4f, 0.2f, 5.7f, 0, 0.85f },
-        { "cabinet_small_decorated", 21.6f, 0.2f, 5.7f, 0, 0.85f },
-        /* the walls */
-        { "cabinet_medium_decorated", 5.65f, 0.2f, 24.0f, 2, 0.85f },
-        { "shelf_B_large_decorated", 5.2f, 2.0f, 24.0f, 2, 0.85f },
-        { "shelf_B_large_decorated", 28.8f, 1.7f, 10.0f, 6, 0.85f },
-        { "cabinet_small_decorated", 28.25f, 0.2f, 6.4f, 6, 0.85f },
-        { "bench", 8.6f, 0.2f, 26.2f, 4, 1 },
-        { "bench", 28.2f, 0.2f, 13.0f, 2, 1 },
+        { "cabinet_small_decorated", 13.6f, 0.2f, 5.7f, 0, 0.85f },
+        { "cabinet_small_decorated", 21.9f, 0.2f, 5.7f, 0, 0.85f },
+        { "cactus_small_B", 21.9f, 1.05f, 5.7f, 0, 0.6f },
+        /* the west wall: a bookcase, crates by the swing door */
+        { "bookcase", 5.22f, 0.2f, 8.6f, 2, 1 },
+        { "crate", 6.0f, 0.7f, 11.0f, 0, 1 },
+        { "crate", 6.1f, 0.7f, 12.05f, 0, 0.9f },
+        { "crate", 6.05f, 1.66f, 11.4f, 1, 0.8f },
         { "plinth", 6.2f, 0.2f, 6.2f, 0, 1 },
         { "cactus_small_B", 6.2f, 1.2f, 6.2f, 0, 0.7f },
+        /* the reading nook west of the portal */
+        { "cabinet_medium_decorated", 5.65f, 0.2f, 24.0f, 2, 0.85f },
+        { "shelf_B_large_decorated", 5.2f, 2.0f, 24.0f, 2, 0.85f },
+        { "bench", 8.6f, 0.2f, 26.2f, 4, 1 },
         { "cactus_medium_A", 6.0f, 0.2f, 20.8f, 3, 0.8f },
-        /* the long rug down the middle, to the Gallery's door */
-        { "rug_rectangle_stripes_A", 21.5f, 0.18f, 17.0f, 2, 1.4f, 0.4f },
+        { "lamp_standing", 6.0f, 0.2f, 26.2f, 0, 0.85f },
+        /* a table in the middle of the hall's south half */
+        { "rug_oval_B", 18.4f, 0.18f, 12.2f, 2, 1.0f, 0.4f },
+        { "table_medium_long", 18.4f, 0.2f, 12.2f, 2, 0.85f },
+        { "chair_A_wood", 17.2f, 0.2f, 11.6f, 2, 0.85f },
+        { "chair_A_wood", 19.6f, 0.2f, 12.8f, 6, 0.85f },
+        { "lamp_table", 18.4f, 1.05f, 11.4f, 0, 0.5f },
+        { "cactus_small_B", 18.5f, 1.05f, 13.0f, 0, 0.6f },
+        /* the east wall, and the long rug down the middle to the Gallery's door */
+        { "bench", 22.2f, 0.2f, 12.5f, 6, 1 },
+        { "rug_rectangle_stripes_A", 18.0f, 0.18f, 17.0f, 2, 1.4f, 0.4f },
+        { "rug_rectangle_stripes_A", 10.0f, 0.18f, 11.5f, 0, 1.2f, 0.4f },
     };
-    props(sb, DRESS_HALL_GUID, p, KLY_ARRAY_COUNT(p));
+    dress_props(d, DRESS_HALL_GUID, p, KLY_ARRAY_COUNT(p));
     static const Painting art[] = {
-        { "painting_hills", true, 2, 1, 17.0f },  /* over the writing table */
-        { "painting_sea", true, 13, -1, 23.4f },  /* over the couch */
-        { "painting_sea", false, 2, 1, 17.5f },   /* the west wall */
-        { "painting_hills", false, 14, -1, 23.0f }, /* the east wall */
+        { "painting_hills", true, 2, 1, 17.0f },    /* over the writing table */
+        { "painting_sea", true, 13, -1, 19.5f },    /* over the couch */
+        { "painting_sea", false, 2, 1, 17.5f },     /* the west wall */
+        { "painting_hills", false, 11, -1, 9.0f },  /* the east wall */
+        { "painting_hills", true, 13, -1, 12.0f },  /* the reading nook */
     };
-    paintings(sb, DRESS_HALL_GUID + 0x80, g, ts, 0.0f, art, KLY_ARRAY_COUNT(art));
+    paintings(d, DRESS_HALL_GUID + 0x80, g, ts, art, KLY_ARRAY_COUNT(art));
+    /* warm lamps: by the crate, over the writing corner, and one in the
+     * sitting room that casts shadows */
+    dress_lamp(d, HALL_LAMP_GUID, "hall_lamp_0", 9.0f, 10.0f, 10.0f, 10.0f, false);
+    dress_lamp(d, HALL_LAMP_GUID + 1, "hall_lamp_1", 17.0f, 9.0f, 9.0f, 9.0f, false);
+    dress_lamp(d, HALL_LAMP_GUID + 2, "hall_lamp_2", 19.5f, 23.6f, 14.0f, 10.0f, true);
 }
 
-/* The Gallery (its zone's walls: inner faces at x = -2.8 / 28.8, z = 7.2 /
- * 24.8; the way through at z = 17 stays clear): paintings on both long
- * walls, plinths with things on them, benches, two lamps. */
-static void gallery_dressing(KlyStrBuf *sb, const KlyTileGrid *g, const KlyTileset *ts) {
+/* The Gallery: screens from both long walls make three bays a side, each
+ * with a picture, a plinth and something on it; benches, a runner, three
+ * lamps over the way through. */
+static void gallery_dressing(Dress *d, const KlyTileGrid *g, const KlyTileset *ts) {
     static const Prop p[] = {
-        { "plinth", 6.0f, 0.2f, 11.0f, 0, 1 },          { "plinth", 14.0f, 0.2f, 11.0f, 0, 1 },
-        { "plinth", 22.0f, 0.2f, 11.0f, 0, 1 },         { "plinth", 10.0f, 0.2f, 21.5f, 0, 1 },
-        { "plinth", 18.0f, 0.2f, 21.5f, 0, 1 },         { "bench", 10.0f, 0.2f, 12.6f, 0, 1 },
-        { "bench", 18.0f, 0.2f, 20.0f, 4, 1 },          { "cactus_small_B", 6.0f, 1.2f, 11.0f, 0, 0.7f },
-        { "pictureframe_standing_A", 14.0f, 1.2f, 11.0f, 1, 0.8f }, { "book_set", 22.0f, 1.38f, 11.0f, 2, 0.7f },
-        { "cactus_medium_A", 10.0f, 1.2f, 21.5f, 3, 0.55f }, { "lamp_table", 18.0f, 1.2f, 21.5f, 0, 0.5f },
-        { "cabinet_small_decorated", 28.25f, 0.2f, 9.4f, 6, 0.85f }, { "lamp_standing", 28.1f, 0.2f, 24.1f, 0, 0.85f },
+        { "screen", 30.5f, 0.2f, 12.2f, 2, 1 },  { "screen", 30.5f, 0.2f, 14.2f, 2, 1 },
+        { "screen", 37.5f, 0.2f, 12.2f, 2, 1 },  { "screen", 37.5f, 0.2f, 14.2f, 2, 1 },
+        { "screen", 30.5f, 0.2f, 19.8f, 2, 1 },  { "screen", 30.5f, 0.2f, 21.8f, 2, 1 },
+        { "screen", 37.5f, 0.2f, 19.8f, 2, 1 },  { "screen", 37.5f, 0.2f, 21.8f, 2, 1 },
+        { "plinth", 27.0f, 0.2f, 13.6f, 0, 1 },  { "plinth", 34.0f, 0.2f, 13.6f, 0, 1 },
+        { "plinth", 41.0f, 0.2f, 13.6f, 0, 1 },  { "plinth", 27.0f, 0.2f, 20.4f, 0, 1 },
+        { "plinth", 34.0f, 0.2f, 20.4f, 0, 1 },  { "plinth", 41.0f, 0.2f, 20.4f, 0, 1 },
+        { "cactus_small_B", 27.0f, 1.2f, 13.6f, 0, 0.7f },
+        { "pictureframe_standing_A", 34.0f, 1.2f, 13.6f, 1, 0.8f },
+        { "book_set", 41.0f, 1.38f, 13.6f, 2, 0.7f },
+        { "cactus_medium_A", 27.0f, 1.2f, 20.4f, 3, 0.55f },
+        { "lamp_table", 34.0f, 1.2f, 20.4f, 0, 0.5f },
+        { "pictureframe_standing_A", 41.0f, 1.2f, 20.4f, 5, 0.8f },
+        { "bench", 27.5f, 0.2f, 15.0f, 0, 1 },   { "bench", 40.5f, 0.2f, 19.0f, 4, 1 },
+        { "rug_rectangle_stripes_A", 34.0f, 0.18f, 17.0f, 2, 1.6f, 0.4f },
+        { "cabinet_small_decorated", 24.0f, 0.2f, 21.8f, 2, 0.85f },
+        { "lamp_standing", 24.0f, 0.2f, 12.2f, 0, 0.85f },
+        { "cabinet_small_decorated", 44.1f, 0.2f, 12.6f, 6, 0.85f },
+        { "cabinet_small_decorated", 44.1f, 0.2f, 21.4f, 6, 0.85f },
     };
-    props(sb, DRESS_GALLERY_GUID, p, KLY_ARRAY_COUNT(p));
-    /* the Gallery's walls: cells z = 3 and 12, x = 14 to 30 (world) */
+    dress_props(d, DRESS_GALLERY_GUID, p, KLY_ARRAY_COUNT(p));
     static const Painting art[] = {
-        { "painting_hills", true, 3, 1, 34.0f },  { "painting_sea", true, 3, 1, 42.0f },
-        { "painting_hills", true, 3, 1, 50.0f },  { "painting_sea", true, 3, 1, 58.0f },
-        { "painting_sea", true, 12, -1, 38.0f },  { "painting_hills", true, 12, -1, 46.0f },
-        { "painting_sea", true, 12, -1, 54.0f },
+        { "painting_hills", true, 5, 1, 27.0f },  { "painting_sea", true, 5, 1, 34.0f },
+        { "painting_hills", true, 5, 1, 41.0f },  { "painting_sea", true, 11, -1, 27.0f },
+        { "painting_hills", true, 11, -1, 34.0f }, { "painting_sea", true, 11, -1, 41.0f },
     };
-    paintings(sb, DRESS_GALLERY_GUID + 0x80, g, ts, 32.0f, art, KLY_ARRAY_COUNT(art));
-    lamp_entity(sb, GALLERY_LAMP_GUID, "gallery_lamp_0", 8.0f, 4.2f, 16.0f, 14.0f, 14.0f, false);
-    lamp_entity(sb, GALLERY_LAMP_GUID + 1, "gallery_lamp_1", 22.0f, 4.2f, 16.0f, 14.0f, 14.0f, false);
+    paintings(d, DRESS_GALLERY_GUID + 0x80, g, ts, art, KLY_ARRAY_COUNT(art));
+    dress_lamp(d, GALLERY_LAMP_GUID, "gallery_lamp_0", 27.0f, 17.0f, 9.0f, 9.0f, false);
+    dress_lamp(d, GALLERY_LAMP_GUID + 1, "gallery_lamp_1", 34.0f, 17.0f, 9.0f, 9.0f, false);
+    dress_lamp(d, GALLERY_LAMP_GUID + 2, "gallery_lamp_2", 41.0f, 17.0f, 9.0f, 9.0f, false);
 }
 
-/* The Library (its zone's walls: cells x = 30 / 45, z = 2 / 13, world):
- * shelves on its plain walls, cabinets, a reading table, two lamps. */
-static void library_dressing(KlyStrBuf *sb, const KlyTileGrid *g, const KlyTileset *ts) {
+/* The passage to the Library and the Library: bookcases on its plain
+ * walls, a reading table, an armchair corner, two lamps. */
+static void library_dressing(Dress *d, const KlyTileGrid *g, const KlyTileset *ts) {
     static const Prop p[] = {
-        { "rug_oval_B", 12.0f, 0.18f, 16.0f, 0, 1.2f, 0.4f },
-        { "table_medium_long", 12.0f, 0.2f, 16.0f, 2, 0.85f },
-        { "chair_A_wood", 10.6f, 0.2f, 15.2f, 2, 0.85f },
-        { "chair_A_wood", 13.4f, 0.2f, 16.8f, 6, 0.85f },
-        { "lamp_table", 12.0f, 1.05f, 15.4f, 0, 0.5f },
-        { "book_set", 12.1f, 1.2f, 16.8f, 3, 0.6f },
-        { "armchair_pillows", 22.0f, 0.2f, 22.5f, 7, 0.85f },
-        { "lamp_standing", 23.6f, 0.2f, 24.6f, 0, 0.85f },
+        /* the passage */
+        { "bench", 50.0f, 0.2f, 15.6f, 0, 1 },
+        { "cactus_medium_A", 57.0f, 0.2f, 15.7f, 2, 0.8f },
+        { "cactus_small_B", 47.2f, 0.2f, 18.3f, 0, 0.9f },
+        { "rug_rectangle_stripes_A", 53.0f, 0.18f, 17.0f, 2, 1.5f, 0.4f },
+        /* the Library */
+        { "rug_oval_B", 69.0f, 0.18f, 17.0f, 0, 1.2f, 0.4f },
+        { "table_medium_long", 69.0f, 0.2f, 17.0f, 2, 0.85f },
+        { "chair_A_wood", 67.6f, 0.2f, 16.2f, 2, 0.85f },
+        { "chair_A_wood", 70.4f, 0.2f, 17.8f, 6, 0.85f },
+        { "lamp_table", 69.0f, 1.05f, 16.4f, 0, 0.5f },
+        { "book_set", 69.1f, 1.2f, 17.8f, 3, 0.6f },
+        { "screen", 74.6f, 0.2f, 20.8f, 2, 1 },
+        { "rug_oval_B", 77.0f, 0.18f, 20.6f, 0, 0.8f, 0.4f },
+        { "armchair_pillows", 77.2f, 0.2f, 21.6f, 7, 0.85f },
+        { "lamp_standing", 78.2f, 0.2f, 22.3f, 0, 0.85f },
+        { "plinth", 62.2f, 0.2f, 12.2f, 0, 1 },
+        { "cactus_medium_A", 62.2f, 1.2f, 12.2f, 1, 0.55f },
     };
-    props(sb, DRESS_LIBRARY_GUID, p, KLY_ARRAY_COUNT(p));
-    static const Painting shelves[] = {
-        { "cabinet_medium_decorated", true, 2, 1, 66.0f, 0.2f, 0.45f, 0.85f },
-        { "cabinet_medium_decorated", true, 2, 1, 72.0f, 0.2f, 0.45f, 0.85f },
-        { "cabinet_medium_decorated", true, 2, 1, 80.0f, 0.2f, 0.45f, 0.85f },
-        { "cabinet_medium_decorated", true, 13, -1, 70.0f, 0.2f, 0.45f, 0.85f },
-        { "cabinet_medium_decorated", true, 13, -1, 78.0f, 0.2f, 0.45f, 0.85f },
-        { "shelf_B_large_decorated", true, 2, 1, 76.0f, 1.9f, 0.0f, 0.85f },
-        { "shelf_B_large_decorated", true, 13, -1, 74.0f, 1.9f, 0.0f, 0.85f },
-        { "shelf_B_large_decorated", false, 45, -1, 12.0f, 1.9f, 0.0f, 0.85f },
-        { "painting_sea", false, 45, -1, 20.0f, 0, 0, 0 },
-        { "painting_hills", true, 13, -1, 84.0f, 0, 0, 0 },
+    dress_props(d, DRESS_LIBRARY_GUID, p, KLY_ARRAY_COUNT(p));
+    static const Painting walls[] = {
+        { "painting_hills", true, 9, -1, 49.0f },   /* the passage */
+        { "painting_sea", true, 9, -1, 56.0f },
+        { "painting_hills", true, 7, 1, 53.0f },
+        { "bookcase", true, 11, -1, 66.0f, 0.2f, 0.0f, 1.0f },
+        { "bookcase", true, 11, -1, 70.0f, 0.2f, 0.0f, 1.0f },
+        { "bookcase", true, 11, -1, 72.0f, 0.2f, 0.0f, 1.0f },
+        { "bookcase", true, 5, 1, 66.0f, 0.2f, 0.0f, 1.0f },
+        { "bookcase", true, 5, 1, 68.0f, 0.2f, 0.0f, 1.0f },
+        { "bookcase", true, 5, 1, 72.0f, 0.2f, 0.0f, 1.0f },
+        { "bookcase", false, 39, -1, 14.0f, 0.2f, 0.0f, 1.0f },
+        { "shelf_B_large_decorated", true, 5, 1, 76.0f, 1.9f, 0.0f, 0.85f },
+        { "cabinet_medium_decorated", true, 5, 1, 76.0f, 0.2f, 0.45f, 0.85f },
+        { "painting_sea", false, 30, 1, 13.0f },
+        { "painting_hills", false, 39, -1, 19.0f },
     };
-    paintings(sb, DRESS_LIBRARY_GUID + 0x80, g, ts, 64.0f, shelves, KLY_ARRAY_COUNT(shelves));
-    lamp_entity(sb, GALLERY_LAMP_GUID + 2, "library_lamp_0", 8.0f, 4.2f, 12.0f, 14.0f, 14.0f, false);
-    lamp_entity(sb, GALLERY_LAMP_GUID + 3, "library_lamp_1", 18.0f, 4.2f, 20.0f, 14.0f, 14.0f, false);
+    paintings(d, DRESS_LIBRARY_GUID + 0x80, g, ts, walls, KLY_ARRAY_COUNT(walls));
+    dress_lamp(d, GALLERY_LAMP_GUID + 3, "passage_lamp", 53.0f, 17.0f, 8.0f, 8.0f, false);
+    dress_lamp(d, GALLERY_LAMP_GUID + 4, "library_lamp_0", 66.0f, 15.0f, 10.0f, 10.0f, false);
+    dress_lamp(d, GALLERY_LAMP_GUID + 5, "library_lamp_1", 74.0f, 19.0f, 10.0f, 10.0f, false);
 }
 
-/* Props round the Meadow (zone 0, 0, 0): by the portal and the pond, along
+/* Props round the Meadow (zone 0, 0, 0): by the portal and on the pond's shore, along
  * the edges of the level ground, set on the terrain. KayKit's medieval
  * pieces are hexagon-board sized: 4.5 x makes a barrel about a metre. */
 static void meadow_dressing(KlyStrBuf *sb, const KlyTerrain *t) {
@@ -1833,15 +2005,15 @@ static void meadow_dressing(KlyStrBuf *sb, const KlyTerrain *t) {
         { "crate_A_big", 36.4f, 0, 40.2f, 1, 4.5f },
         { "crate_B_small", 36.0f, 0, 42.6f, 3, 4.5f },
         { "sack", 34.4f, 0, 42.8f, 2, 4.5f },
-        { "bucket_water", 36.6f, 0, 50.4f, 0, 4.5f },
-        { "wheelbarrow", 41.0f, 0, 28.5f, 3, 4.5f },
+        { "bucket_water", 38.4f, 0, 47.4f, 0, 4.5f },
+        { "wheelbarrow", 24.5f, 0, 40.5f, 3, 4.5f },
         { "resource_lumber", 19.5f, 0, 31.0f, 2, 4.5f },
         { "tree_single_A_cut", 17.5f, 0, 35.5f, 0, 4.5f },
         { "tree_single_A_cut", 21.0f, 0, 26.5f, 5, 4.0f },
         { "rock_single_E", 15.0f, 0, 24.0f, 1, 6.0f },
-        { "rock_single_C", 46.5f, 0, 22.0f, 3, 6.0f },
-        { "rock_single_C", 27.0f, 0, 55.5f, 6, 5.0f },
-        { "rock_single_E", 44.0f, 0, 48.0f, 2, 5.0f },
+        { "rock_single_C", 44.0f, 0, 58.0f, 3, 6.0f },
+        { "rock_single_C", 26.4f, 0, 54.6f, 6, 3.5f },
+        { "rock_single_E", 37.8f, 0, 54.4f, 2, 3.5f },
         { "tree_single_B", 11.0f, 0, 30.0f, 0, 4.5f },
         { "tree_single_B", 50.0f, 0, 16.0f, 3, 4.0f },
         { "tree_single_B", 14.0f, 0, 46.0f, 5, 4.2f },
@@ -1920,7 +2092,6 @@ static uint64_t owner(void *user, int32_t x, int32_t y, int32_t z) {
 #define PLAYER_CAMERA_GUID 0x4a41430000000601ull
 #define INTRO_CAMERA_GUID 0x4a41430000000602ull
 #define INTRO_DIRECTOR_GUID 0x4a41430000000603ull
-#define HALL_LAMP_GUID 0x4a41430000000700ull
 #define JAC_GUID 0x706c617965720001ull /* KLY_RUNTIME_PLAYER_GUID */
 
 /* ---- animation graphs, timelines, cameras ---- */
@@ -2419,12 +2590,14 @@ static void story_entities(KlyWorld *w, KlyZoneKey key, KlyStrBuf *sb) {
                        "}\n",
                        (unsigned long long)DEATH_ZONE_GUID, (unsigned long long)kly_zone_key("Spirit", kly_iv3(0, 0, 0)),
                        (unsigned long long)asset_guid("fx/shift_death.kfx"));
-        /* its water: the pond kit piece flattened into a 6 x 6 m surface
-         * just above the ground, drawn with the pond_water material */
+        /* its water: the pond kit piece flattened into a 14 x 14 m sheet
+         * whose top is at y = -0.2, in the basin outdoor_shape digs (the
+         * ground round the basin hides the rest), drawn with the
+         * pond_water material */
         kly_sb_appendf(sb,
                        "entity %llu {\n"
                        "    KlyName name=\"pond_water\"\n"
-                       "    KlyTransform { pos 32.0 0.06 52.0; rot 0.0 0.0 0.0 1.0; scale 1.5 0.1 1.5; }\n"
+                       "    KlyTransform { pos 32.0 -0.18 52.0; rot 0.0 0.0 0.0 1.0; scale 3.5 0.1 3.5; }\n"
                        "    KlyStaticMesh asset=%llu mesh=0 material=%llu\n"
                        "}\n",
                        (unsigned long long)POND_WATER_GUID, (unsigned long long)asset_guid("kit/pond.gltf"),
@@ -2527,23 +2700,6 @@ static void world_sky(KlyWorld *w, bool outside) {
     kly_environment_write(&e, kly_world_extras(w), NULL);
 }
 
-/* Warm lamps of the Entrance Hall (KlyLight): two by the walls, one over
- * the middle that casts shadows. Each hangs from the ceiling as a pendant
- * (kit/lamp.gltf, its light just under the bulb). */
-static void hall_lamps(KlyStrBuf *sb) {
-    static const struct { float x, y, z, intensity, range; bool shadows; } lamps[] = {
-        { 9.0f, 3.2f, 9.0f, 12.0f, 12.0f, false },
-        { 25.0f, 3.2f, 9.0f, 12.0f, 12.0f, false },
-        { 17.0f, 4.2f, 24.0f, 22.0f, 16.0f, true },
-    };
-    for (uint32_t i = 0; i < sizeof lamps / sizeof lamps[0]; ++i) {
-        char name[32];
-        snprintf(name, sizeof name, "hall_lamp_%u", i);
-        lamp_entity(sb, HALL_LAMP_GUID + i, name, lamps[i].x, lamps[i].y, lamps[i].z, lamps[i].intensity, lamps[i].range,
-                    lamps[i].shadows);
-    }
-}
-
 /* A static slab under a zone so dynamic props have something to land on. */
 static void ground_entity(KlyStrBuf *sb, uint64_t guid, float hx, float y, float hz) {
     kly_sb_appendf(sb,
@@ -2591,13 +2747,15 @@ static void animated_entities(KlyStrBuf *sb) {
                    (unsigned long long)(SWING_DOOR_GUID + 1), (unsigned long long)door);
 }
 
-/* Steps 5 and 6 on a build: the three rooms, two storeys (7.6 m clear)
- * each, solved, with the doors that join them. */
+/* Steps 5 and 6 on a build: the rooms, one storey (3.6 m clear) each,
+ * solved, with the doors that join them: the Entrance Hall, the Gallery
+ * through its east wall, a passage and the Library. */
 static bool example_rooms(KlyTileBuild *b) {
-    kly_tile_room_add(b, kly_cell_box(2, 0, 2, 15, 2, 14), NULL);  /* Entrance Hall */
-    kly_tile_room_add(b, kly_cell_box(14, 0, 3, 31, 2, 13), NULL); /* Gallery, through the hall's east wall */
-    kly_tile_room_add(b, kly_cell_box(30, 0, 2, 46, 2, 14), NULL); /* Library */
-    return kly_tile_build_solve(b, NULL) && kly_tile_room_doors(b, NULL) >= 2 && kly_tile_room_unreachable(b) == 0;
+    kly_tile_room_add(b, kly_cell_box(2, 0, 2, 12, 1, 14), NULL);  /* Entrance Hall */
+    kly_tile_room_add(b, kly_cell_box(11, 0, 5, 23, 1, 12), NULL); /* Gallery */
+    kly_tile_room_add(b, kly_cell_box(22, 0, 7, 31, 1, 10), NULL); /* the passage */
+    kly_tile_room_add(b, kly_cell_box(30, 0, 5, 40, 1, 12), NULL); /* Library */
+    return kly_tile_build_solve(b, NULL) && kly_tile_room_doors(b, NULL) >= 3 && kly_tile_room_unreachable(b) == 0;
 }
 
 static bool interior(const char *root, KlyProject *p) {
@@ -2631,6 +2789,9 @@ static bool interior(const char *root, KlyProject *p) {
     if (!ok) kly_log_error("example: the rooms did not solve");
     int32_t per[3] = { 16, 4, 16 };
     uint32_t doors = 0;
+    KlyStrBuf zones[3] = { { 0 } };
+    Dress dress = { { &zones[0], &zones[1], &zones[2] } };
+    if (ok) hall_dressing(&dress, g, &ts), gallery_dressing(&dress, g, &ts), library_dressing(&dress, g, &ts);
     for (int i = 0; i < 3 && ok; ++i) {
         KlyStrBuf e = { 0 };
         ground_entity(&e, 0x4a41430000000100ull + (uint64_t)i, 16.0f, 0.2f, 16.0f);
@@ -2651,13 +2812,13 @@ static bool interior(const char *root, KlyProject *p) {
                            "}\n",
                            (unsigned long long)asset_guid("kit/crate.gltf"));
         }
-        if (i == 0) animated_entities(&e), cine_entities(&e), hall_lamps(&e), hall_dressing(&e, g, &ts);
-        if (i == 1) gallery_dressing(&e, g, &ts);
-        if (i == 2) library_dressing(&e, g, &ts);
+        if (i == 0) animated_entities(&e), cine_entities(&e);
+        kly_sb_append(&e, kly_sb_str(&zones[i]));
         door_entities(g, &ts, w, keys[i], per, &doors, &e);
         ok = write_zone(root, w, keys[i], kly_sb_cstr(&e), g, &ts, per);
         kly_sb_free(&e);
     }
+    for (int i = 0; i < 3; ++i) kly_sb_free(&zones[i]);
     kly_tile_build_destroy(b);
     kly_tile_grid_destroy(g);
     kly_tileset_free(&ts);
@@ -2686,23 +2847,24 @@ static KlyTerrainSettings outdoor_settings(void) {
     s.resolution = 65; /* 1 m samples over 64 m cells */
     s.height_min = -32.0f;
     s.height_max = 96.0f;
-    s.layer_count = 4;
+    s.layer_count = 5;
     /* painterly styles tinted by the colours (kly/procgen.h) */
     s.layers[0] = layer("grass", 0.22f, 0.40f, 0.11f, 0.35f, KLY_TERRAIN_STYLE_GRASS);
     s.layers[1] = layer("dirt", 0.40f, 0.30f, 0.18f, 0.30f, KLY_TERRAIN_STYLE_DIRT);
     s.layers[2] = layer("rock", 0.45f, 0.44f, 0.42f, 0.50f, KLY_TERRAIN_STYLE_ROCK);
     s.layers[3] = layer("meadow", 0.36f, 0.47f, 0.15f, 0.40f, KLY_TERRAIN_STYLE_GRASS);
+    s.layers[4] = layer("mud", 0.33f, 0.2f, 0.09f, 0.30f, KLY_TERRAIN_STYLE_DIRT);
     /* the built-in procedural plants: grass clumps, flowers, bushes,
      * pines on the hills, a few broadleaf trees, boulders on the rock */
     s.foliage_count = 8;
-    s.foliage[0] = foliage("tuft", KLY_FOLIAGE_GRASS, 0, 0.12f, 30, -32, 0.55f, 0.27f, 0.50f, 0.13f, false);
-    s.foliage[1] = foliage("flower", KLY_FOLIAGE_FLOWER, 3, 0.08f, 25, -32, 0.5f, 0.95f, 0.78f, 0.22f, false);
+    s.foliage[0] = foliage("tuft", KLY_FOLIAGE_GRASS, 0, 0.3f, 30, -32, 0.55f, 0.27f, 0.50f, 0.13f, false);
+    s.foliage[1] = foliage("flower", KLY_FOLIAGE_FLOWER, 3, 0.2f, 25, -32, 0.5f, 0.95f, 0.78f, 0.22f, false);
     s.foliage[2] = foliage("bush", KLY_FOLIAGE_BUSH, 0, 0.002f, 25, -32, 1.3f, 0.20f, 0.40f, 0.13f, true);
     s.foliage[3] = foliage("pine", KLY_FOLIAGE_PINE, 0, 0.0015f, 35, 5, 9.0f, 0.10f, 0.26f, 0.13f, true);
     s.foliage[4] = foliage("boulder", KLY_FOLIAGE_ROCK, 2, 0.004f, 60, -32, 1.2f, 0.52f, 0.50f, 0.47f, true);
     s.foliage[5] = foliage("oak", KLY_FOLIAGE_TREE, 0, 0.0007f, 25, 2, 8.0f, 0.22f, 0.42f, 0.12f, true);
-    s.foliage[6] = foliage("meadow grass", KLY_FOLIAGE_GRASS, 3, 0.16f, 25, -32, 0.45f, 0.36f, 0.54f, 0.14f, false);
-    s.foliage[7] = foliage("bluebell", KLY_FOLIAGE_FLOWER, 3, 0.02f, 25, -32, 0.4f, 0.45f, 0.48f, 0.95f, false);
+    s.foliage[6] = foliage("meadow grass", KLY_FOLIAGE_GRASS, 3, 0.4f, 25, -32, 0.45f, 0.36f, 0.54f, 0.14f, false);
+    s.foliage[7] = foliage("bluebell", KLY_FOLIAGE_FLOWER, 3, 0.08f, 25, -32, 0.4f, 0.45f, 0.48f, 0.95f, false);
     /* model foliage from the art packs (KlyFoliageType.mesh): KayKit's
      * round pines among the built-in ones, its stones on the rock; their
      * size multiplies the hexagon-board-sized models. Without the packs
@@ -2712,6 +2874,14 @@ static KlyTerrainSettings outdoor_settings(void) {
     s.foliage[8].mesh = art_guid("tree_single_B");
     s.foliage[9] = foliage("kaykit stone", KLY_FOLIAGE_ROCK, 2, 0.002f, 60, -32, 6.0f, 1, 1, 1, true);
     s.foliage[9].mesh = art_guid("rock_single_E");
+    /* the pond: reeds in its shallows and on the wet bank below the
+     * meadow's level, marsh marigolds among them */
+    s.foliage_count = 12;
+    s.foliage[10] = foliage("reed", KLY_FOLIAGE_GRASS, 4, 1.4f, 40, -0.5f, 1.2f, 0.36f, 0.43f, 0.15f, false);
+    s.foliage[10].max_height = -0.04f;
+    s.foliage[10].min_scale = 0.6f;
+    s.foliage[11] = foliage("marsh marigold", KLY_FOLIAGE_FLOWER, 4, 0.12f, 40, -0.2f, 0.4f, 0.98f, 0.8f, 0.12f, false);
+    s.foliage[11].max_height = 0.02f;
     return s;
 }
 
@@ -2720,6 +2890,14 @@ static double smooth01(double e0, double e1, double x) {
     u = u < 0 ? 0 : u > 1 ? 1 : u;
     return u * u * (3 - 2 * u);
 }
+
+/* The pond's hollows: centre x, z, radius, depth at the centre
+ * (zone-local metres in the Meadow; smooth, so the water's edge is at
+ * about two thirds of the radius). */
+static const double pond_lobes[][4] = {
+    { 32.0, 52.0, 6.2, 1.0 }, { 29.0, 54.2, 4.4, 0.7 }, { 35.0, 50.2, 4.4, 0.75 },
+    { 33.6, 55.8, 3.8, 0.6 }, { 29.8, 49.6, 3.6, 0.55 },
+};
 
 /* A flat meadow (centred on the "Meadow" zone) in a bowl of rolling hills,
  * a dirt path out of it, rock on the steep slopes. Only brushes, seeded
@@ -2760,10 +2938,31 @@ static void outdoor_shape(KlyTerrain *t) {
             kly_terrain_apply(t, &(KlyTerrainBrush){ .tool = KLY_TERRAIN_FLATTEN, .falloff = KLY_FALLOFF_SMOOTH, .radius = 10,
                                                      .strength = 1, .hardness = 0.6f, .target_height = 0.0f },
                               32, z, NULL);
-    /* the pond's muddy bank around the trigger */
-    kly_terrain_apply(t, &(KlyTerrainBrush){ .tool = KLY_TERRAIN_PAINT, .falloff = KLY_FALLOFF_SMOOTH, .radius = 5,
-                                             .strength = 1, .hardness = 0.5f, .layer = 1 },
-                      32, 52, NULL);
+    /* the pond: a basin of overlapping round hollows (an irregular shore
+     * where the water, at y = -0.2, meets it) round the death trigger, the
+     * deepest hollow at each sample, with a muddy bank; the side facing the
+     * portal, where Jac walks in, stays grassy */
+    for (int64_t gz = 40; gz <= 64; ++gz)
+        for (int64_t gx = 20; gx <= 44; ++gx) {
+            double deep = 0.0;
+            for (size_t i = 0; i < KLY_ARRAY_COUNT(pond_lobes); ++i) {
+                double dx = (double)gx - pond_lobes[i][0], dz = (double)gz - pond_lobes[i][1];
+                double d = sqrt(dx * dx + dz * dz) / pond_lobes[i][2];
+                if (d < 1.0) deep = fmax(deep, pond_lobes[i][3] * (1.0 - d * d * (3.0 - 2.0 * d)));
+            }
+            if (deep > 0.0) kly_terrain_set_height(t, gx, gz, -deep);
+        }
+    kly_terrain_apply(t, &(KlyTerrainBrush){ .tool = KLY_TERRAIN_PAINT, .falloff = KLY_FALLOFF_SMOOTH, .radius = 6.5f,
+                                             .strength = 1, .hardness = 0.65f, .layer = 4 },
+                      32, 52.5, NULL);
+    kly_terrain_apply(t, &(KlyTerrainBrush){ .tool = KLY_TERRAIN_PAINT, .falloff = KLY_FALLOFF_SMOOTH, .radius = 8.0f,
+                                             .strength = 0.6f, .hardness = 0.3f, .layer = 4 },
+                      31.5, 53.0, NULL);
+    static const double grassy[][3] = { { 31.5, 46.8, 2.6 }, { 35.4, 47.6, 1.6 }, { 26.8, 51.6, 1.4 } };
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(grassy); ++i)
+        kly_terrain_apply(t, &(KlyTerrainBrush){ .tool = KLY_TERRAIN_PAINT, .falloff = KLY_FALLOFF_SMOOTH,
+                                                 .radius = (float)grassy[i][2], .strength = 0.9f, .hardness = 0.4f, .layer = 3 },
+                          grassy[i][0], grassy[i][1], NULL);
     /* splat: meadow flowers in the middle, a dirt path east and north */
     kly_terrain_apply(t, &(KlyTerrainBrush){ .tool = KLY_TERRAIN_PAINT, .falloff = KLY_FALLOFF_SMOOTH, .radius = 18,
                                              .strength = 0.85f, .hardness = 0.4f, .layer = 3 },
@@ -2793,6 +2992,75 @@ static void outdoor_shape(KlyTerrain *t) {
             w[2] = (uint8_t)(w[2] > rock ? w[2] : rock);
             kly_terrain_set_splat(t, gx, gz, w);
         }
+}
+
+/* Foliage types of outdoor_settings placed by hand below. */
+enum { PLANT_BUSH = 2, PLANT_PINE = 3, PLANT_BOULDER = 4, PLANT_OAK = 5, PLANT_REED = 10, PLANT_MARIGOLD = 11 };
+
+typedef struct Planting {
+    uint32_t type;
+    float x, z, yaw, scale, sink; /* zone-local metres, radians; sink: below the ground */
+} Planting;
+
+/* Groves that frame the Meadow's views (a copse west of the pond, oaks
+ * and a pine behind the portal, oaks and bushes on the rise to the
+ * north-east, a tall oak against the evening sun) and stones round the
+ * pond's shore. */
+static const Planting meadow_plants[] = {
+    /* the copse west of the pond */
+    { PLANT_OAK, 21.5f, 55.0f, 0.4f, 1.05f, 0 },     { PLANT_OAK, 18.0f, 50.5f, 2.1f, 0.9f, 0 },
+    { PLANT_OAK, 23.5f, 60.5f, 4.0f, 1.15f, 0 },     { PLANT_BUSH, 24.2f, 53.0f, 1.0f, 1.1f, 0 },
+    { PLANT_BUSH, 20.0f, 58.0f, 2.5f, 0.9f, 0 },     { PLANT_BUSH, 25.2f, 57.6f, 5.0f, 0.8f, 0 },
+    { PLANT_BUSH, 17.0f, 54.0f, 3.3f, 1.0f, 0 },
+    /* behind the portal */
+    { PLANT_OAK, 39.0f, 32.5f, 1.3f, 1.0f, 0 },      { PLANT_OAK, 43.0f, 36.0f, 3.6f, 0.85f, 0 },
+    { PLANT_PINE, 46.0f, 30.5f, 0.7f, 0.9f, 0 },     { PLANT_BUSH, 37.2f, 36.6f, 0.2f, 1.0f, 0 },
+    { PLANT_BUSH, 40.8f, 38.4f, 2.9f, 0.85f, 0 },    { PLANT_BUSH, 41.0f, 44.5f, 4.4f, 0.9f, 0 },
+    { PLANT_BUSH, 43.4f, 47.2f, 1.7f, 0.75f, 0 },
+    /* a grove on the rise to the north-east */
+    { PLANT_OAK, 50.0f, 14.0f, 5.2f, 1.0f, 0 },      { PLANT_OAK, 55.5f, 19.5f, 0.9f, 0.9f, 0 },
+    { PLANT_PINE, 57.0f, 10.5f, 2.0f, 0.8f, 0 },     { PLANT_BUSH, 46.0f, 19.5f, 2.2f, 1.0f, 0 },
+    { PLANT_BUSH, 48.6f, 17.2f, 4.8f, 0.8f, 0 },     { PLANT_BUSH, 52.5f, 21.5f, 0.6f, 0.9f, 0 },
+    { PLANT_BUSH, 44.5f, 16.5f, 3.1f, 0.7f, 0 },
+    /* west, beside the evening sun */
+    { PLANT_OAK, 24.0f, 23.7f, 2.7f, 1.1f, 0 },      { PLANT_PINE, 17.5f, 24.5f, 1.5f, 0.85f, 0 },
+    { PLANT_BUSH, 25.5f, 36.0f, 3.9f, 0.9f, 0 },
+    /* stones on the pond's shore */
+    { PLANT_BOULDER, 36.9f, 52.8f, 0.3f, 0.45f, 0.1f }, { PLANT_BOULDER, 37.3f, 51.4f, 1.9f, 0.3f, 0.06f },
+    { PLANT_BOULDER, 27.0f, 55.8f, 4.1f, 0.5f, 0.1f },  { PLANT_BOULDER, 28.1f, 56.9f, 2.2f, 0.3f, 0.06f },
+    { PLANT_BOULDER, 33.8f, 58.3f, 5.5f, 0.4f, 0.1f },  { PLANT_BOULDER, 35.9f, 56.1f, 0.8f, 0.35f, 0.08f },
+    { PLANT_BOULDER, 26.3f, 52.4f, 3.0f, 0.3f, 0.06f }, { PLANT_BOULDER, 28.8f, 47.9f, 1.2f, 0.35f, 0.08f },
+};
+
+/* The Meadow's foliage: the scatter without what would stand in the pond
+ * (only reeds and marigolds grow there) or crowd the planted trees (its
+ * trees, bushes and rocks within 6 m of one), and the plantings above. */
+static void meadow_foliage(KlyTerrain *t, KlyZoneKey zone) {
+    uint32_t n;
+    const KlyFoliageInstance *have = kly_terrain_foliage(t, zone, &n);
+    KlyFoliageVec all = { 0 };
+    for (uint32_t i = 0; i < n; ++i) {
+        const KlyFoliageInstance *f = &have[i];
+        if (f->pos.y <= -0.1f && f->type != PLANT_REED && f->type != PLANT_MARIGOLD) continue;
+        bool crowded = false;
+        const KlyFoliageType *ft = &kly_terrain_settings(t)->foliage[f->type];
+        bool big = ft->shape != KLY_FOLIAGE_GRASS && ft->shape != KLY_FOLIAGE_FLOWER;
+        for (size_t k = 0; big && k < KLY_ARRAY_COUNT(meadow_plants); ++k) {
+            const Planting *p = &meadow_plants[k];
+            float dx = f->pos.x - p->x, dz = f->pos.z - p->z;
+            crowded |= p->type != PLANT_BOULDER && dx * dx + dz * dz < 36.0f;
+        }
+        if (!crowded) kly_vec_push(&all, *f);
+    }
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(meadow_plants); ++i) {
+        const Planting *p = &meadow_plants[i];
+        float h;
+        if (!kly_terrain_height_at(t, (double)p->x, (double)p->z, &h)) continue;
+        KlyFoliageInstance fi = { kly_v3(p->x, h - p->sink, p->z), p->yaw, p->scale, p->type };
+        kly_vec_push(&all, fi);
+    }
+    kly_terrain_set_foliage(t, zone, all.data, all.len);
+    kly_vec_free(&all);
 }
 
 /* A zone file of the Outdoors world: its foliage section. */
@@ -2858,6 +3126,7 @@ static bool outdoors(const char *root, KlyProject *p) {
         ok = kly_terrain_save(t);
         for (uint32_t i = 0; i < n && ok; ++i) {
             kly_terrain_scatter_zone(t, keys[i]);
+            if (keys[i] == kly_world_zone_at_cell(w, kly_iv3(0, 0, 0))) meadow_foliage(t, keys[i]);
             ok = write_outdoor_zone(root, w, keys[i], t);
         }
     }
