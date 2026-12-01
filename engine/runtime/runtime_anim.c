@@ -39,7 +39,7 @@ typedef struct RtMeshMats {
     uint64_t mesh_id, rev;
     KlyMaterialDesc *mats;
     uint32_t count;
-    uint64_t textures[4];   /* renderer textures the materials sample (instances hold references) */
+    uint64_t textures[16];  /* renderer textures the materials sample (instances hold references; a character's: up to KLY_CHAR_MAX_TEXTURES) */
     uint32_t texture_count;
     uint64_t *kmats;        /* per material: a shader-graph material drawn instead (0 = none); NULL = none */
 } RtMeshMats;
@@ -157,7 +157,7 @@ void rt_anim_set_materials(KlyRuntime *rt, uint64_t mesh_id, const KlyMaterialDe
     memcpy(m->mats, mats, sizeof(KlyMaterialDesc) * count);
     m->count = count;
     m->rev = ++a->mat_rev;
-    m->texture_count = texture_count < 4 ? texture_count : 4;
+    m->texture_count = texture_count < 16 ? texture_count : 16;
     for (uint32_t t = 0; t < m->texture_count; ++t) m->textures[t] = textures[t];
 }
 
