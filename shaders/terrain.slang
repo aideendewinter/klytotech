@@ -556,7 +556,12 @@ float4 foliage_albedo(FsIn i, float3 n) {
 }
 
 // Level cross-fade, far fade and card cut-out (dithered under temporal AA).
+// Leaf sprays seen edge-on thin out (their cut-off rises as the
+// card's own plane turns from the eye), so no card reads as a sliver or
+// a stick against the sky; the plane comes from the position's
+// derivatives (the shading normal is the crown's, bent).
 bool foliage_cut(FsIn i, float alpha) {
+    float3 plane = cross(ddx(i.world), ddy(i.world)); // in uniform control flow
     bool taa = foliage_taa();
     uint frame = taa ? fp.frame : 0u;
     uint2 px = uint2(i.pos.xy);
@@ -565,6 +570,11 @@ bool foliage_cut(FsIn i, float alpha) {
     if (i.inst.w < 1.0 && dither_noise(px.yx + uint2(17, 5), frame) >= i.inst.w) return true;
     if ((i.flags & VERTEX_CARD) != 0 || i.slot >= SLOT_MESH) {
         float cut = 0.5;
+        if (i.slot == SLOT_LEAF_CARD) {
+            float pl = length(plane), dl = length(i.world);
+            float facing = pl > 1e-12 && dl > 1e-6 ? abs(dot(plane, i.world)) / (pl * dl) : 1.0;
+            cut += (1.0 - smoothstep(0.1, 0.4, facing)) * 0.42;
+        }
         if (taa) cut += (dither_noise(px + uint2(3, 11), frame) - 0.5) * 0.45;
         if (alpha < cut) return true;
     }
@@ -588,12 +598,33 @@ float4 fs_foliage(FsIn i) : SV_Target {
     return float4(lit_wrap(load_tview(fp.view), a.rgb, n, foliage_wrap(i)), 1.0);
 }
 
+// Sunlight through leaves and needles seen against the sun: a soft,
+// warm-green glow strongest at the crown's rim (where the normals turn
+// from the eye), shadowed like the sun (a crown's own leaves block it
+// inside), thinner cards glowing more than the solid masses under them.
+float3 foliage_transmit(FsIn i, float3 albedo, float3 n) {
+    bool leafy = i.slot == SLOT_LEAF_CARD || i.slot == SLOT_NEEDLE_CARD || i.slot == SLOT_CANOPY || i.slot == SLOT_NEEDLE_FILL ||
+                 i.slot == SLOT_BLADE;
+    if (!leafy) return float3(0, 0, 0);
+    ViewData v = load_view(fp.light_view);
+    float3 l = v.sun_dir.xyz;
+    float3 e = normalize(asfloat(buf(fp.light_view).Load3(VIEW_EYE)) - i.world);
+    float back = pow(saturate(dot(-e, l)), 3.0);
+    if (back <= 1e-3) return float3(0, 0, 0);
+    float thin = (i.flags & VERTEX_CARD) != 0 ? 1.0 : 0.4;
+    float rim = 0.3 + 0.7 * saturate(1.0 - abs(dot(n, e)));
+    float view_depth = -mat_point(load_mat(fp.light_view, VIEW_VIEW), i.world).z;
+    float sh = sun_shadow(fp.light_view, i.world, n, view_depth);
+    return albedo * float3(1.05, 1.15, 0.6) * v.sun_color.rgb * (back * thin * rim * (0.2 + 0.8 * sh) * 0.6);
+}
+
 [shader("fragment")]
 float4 fs_foliage_lit(FsIn i) : SV_Target {
     float3 n = normalize(i.normal);
     float4 a = foliage_albedo(i, n);
     if (foliage_cut(i, a.a)) discard;
-    return float4(lit_full(fp.light_view, a.rgb, n, i.world, i.pos.xy, foliage_roughness(i.slot), foliage_wrap(i), 0.3), 1.0);
+    float3 c = lit_full(fp.light_view, a.rgb, n, i.world, i.pos.xy, foliage_roughness(i.slot), foliage_wrap(i), 0.3);
+    return float4(c + foliage_transmit(i, a.rgb, n), 1.0);
 }
 
 [shader("fragment")]

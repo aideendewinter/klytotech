@@ -351,8 +351,12 @@ KlyTerrainRenderer *kly_terrain_renderer_create(KlyRhi *rhi, KlyFormat color_for
     /* Foliage shapes carry every face they show: closed shapes, and thin cards
      * with a triangle per side (kly_foliage_shape_mesh). Colour passes cull
      * back faces, or a card's far-side triangle (same depth, its normal
-     * flipped by the shaders' two-sided lighting) would cover the near side;
-     * depth and shadows draw both. */
+     * flipped by the shaders' two-sided lighting) would cover the near side.
+     * The depth pre-pass culls them too: the far-side triangle's depth can
+     * come out a hair nearer than the near side's (the same plane set up
+     * from another vertex order), and the colour pass, testing against it,
+     * would leave a lattice of unshaded pixels on the card. Shadows draw
+     * both. */
     r->foliage = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
         .vs = kly_shader_embedded("terrain.vs_foliage"), .fs = kly_shader_embedded("terrain.fs_foliage"),
         .cull = KLY_CULL_BACK, .depth_compare = KLY_COMPARE_LESS_EQUAL, .depth_write = true, .color_count = 1,
@@ -375,7 +379,7 @@ KlyTerrainRenderer *kly_terrain_renderer_create(KlyRhi *rhi, KlyFormat color_for
         .name = "terrain depth" });
     r->foliage_depth = kly_rhi_graphics_pipeline_create(rhi, &(KlyGraphicsPipelineDesc){
         .vs = kly_shader_embedded("terrain.vs_foliage"), .fs = kly_shader_embedded("terrain.fs_foliage_depth"),
-        .cull = KLY_CULL_NONE, .depth_compare = KLY_COMPARE_LESS, .depth_write = true, .depth_format = depth_format,
+        .cull = KLY_CULL_BACK, .depth_compare = KLY_COMPARE_LESS, .depth_write = true, .depth_format = depth_format,
         .name = "foliage depth" });
     r->depth_format = depth_format;
     r->clamp = kly_rhi_sampler_create(rhi, &(KlySamplerDesc){ .address_u = KLY_ADDRESS_CLAMP, .address_v = KLY_ADDRESS_CLAMP,
@@ -1534,7 +1538,7 @@ static bool shadow_pipelines(KlyTerrainRenderer *r, float bias, float slope) {
         .depth_bias_slope = slope, .depth_format = r->depth_format, .name = "terrain shadow" });
     r->foliage_shadow = kly_rhi_graphics_pipeline_create(r->rhi, &(KlyGraphicsPipelineDesc){
         .vs = kly_shader_embedded("terrain.vs_foliage"), .fs = kly_shader_embedded("terrain.fs_foliage_depth"),
-        .cull = KLY_CULL_NONE, .depth_compare = KLY_COMPARE_LESS,
+        .cull = KLY_CULL_BACK, .depth_compare = KLY_COMPARE_LESS,
         .depth_write = true, .depth_bias = bias, .depth_bias_slope = slope, .depth_format = r->depth_format,
         .name = "foliage shadow" });
     r->shadow_bias[0] = bias;
