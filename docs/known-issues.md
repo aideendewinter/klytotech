@@ -109,7 +109,9 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   shells' (no alpha fringe or fins), their strands read only up close
   (a grey multiplier of the hair colour: faint on dark hair), and the
   shells' highlight runs along the atlas's v, which is only roughly the
-  strands' direction. Toes are painted on the foot's one
+  strands' direction. The thumb's root, where its tube leaves the
+  palm's side face, still shows a few small folds up close. Toes are
+  painted on the foot's one
   rounded front (grooves, nails); the template's triangle budget (24,000
   of 25,000 used) leaves no room for modelled toes. Changing a
   garment's colour repaints the clothes' texture (tens of milliseconds

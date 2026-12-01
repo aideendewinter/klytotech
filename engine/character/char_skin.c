@@ -220,7 +220,30 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
         col = mixc(col, s->vitiligo, k);
     }
     /* palms and soles are lighter at every tone; nails pinker */
-    if (t->chart == CH_HAND_L_BOT || t->chart == CH_HAND_R_BOT) col = mixc(col, s->palm, 0.75f), rough = 0.62f;
+    if (hand) {
+        /* palm or back by the side of the hand's mid-plane the texel is on, softly
+         * (the atlas's split between them zigzags round the thumb's root) */
+        KlyVec3 wr = bd->joint[J_HAND_L + so], hax = kly_v3_norm(kly_v3_sub(wr, bd->joint[J_FOREARM_L + so]));
+        KlyVec3 hw = kly_v3_norm(kly_v3_sub(kly_v3(0, 0, 1), kly_v3_scale(hax, hax.z)));
+        KlyVec3 hpn = kly_v3_norm(kly_v3_cross(hw, hax));
+        if (kly_v3_dot(hpn, kly_v3(p.x >= 0 ? -1.0f : 1.0f, -1.0f, 0)) < 0) hpn = kly_v3_neg(hpn);
+        KlyVec3 at = wr;
+        if (finger) { /* a finger: about its own bones (they curl towards the palm) */
+            int f = t->part - (p.x >= 0 ? G_THUMB_L : G_THUMB_R);
+            int j1 = (f == 0 ? J_THUMB1_L : J_INDEX1_L + 3 * (f - 1)) + so;
+            float best = 1e9f;
+            for (int k = 0; k < 3; ++k) {
+                KlyVec3 a = bd->joint[j1 + k], b2 = bd->tail[j1 + k], ab = kly_v3_sub(b2, a);
+                float u = cm_saturate(kly_v3_dot(kly_v3_sub(p, a), ab) / fmaxf(kly_v3_len2(ab), 1e-10f));
+                KlyVec3 q = kly_v3_add(a, kly_v3_scale(ab, u));
+                float d = kly_v3_dist(p, q);
+                if (d < best) best = d, at = q;
+            }
+        }
+        float palm = cm_smoothstep(-0.003f, 0.004f, kly_v3_dot(kly_v3_sub(p, at), hpn));
+        col = mixc(col, s->palm, 0.75f * palm);
+        rough = cm_lerp(rough, 0.62f, palm);
+    }
     if (foot && p.y < 0.012f) col = mixc(col, s->palm, 0.7f), rough = 0.66f;
     if (finger && top) {
         for (int f = 0; f < 5; ++f) {
@@ -366,7 +389,7 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
     if (hand) {
         for (int f = 0; f < 5; ++f) {
             int j1 = (f == 0 ? J_THUMB1_L : J_INDEX1_L + 3 * (f - 1)) + so;
-            for (int k = f == 0 ? 1 : 0; k < 3; ++k) {
+            for (int k = f == 0 ? 2 : 0; k < 3; ++k) { /* the thumb: its last joint only (the root is the web) */
                 int j = j1 + k;
                 /* only on its own finger (the knuckles: the back of the hand too) */
                 int fpart = (p.x >= 0 ? G_THUMB_L : G_THUMB_R) + f;
@@ -641,10 +664,10 @@ typedef struct EyeCtx {
  * turn faster than the eyeball's, so the highlight sits on the iris and
  * slides over it as the eye turns; the iris below it reads as depth. */
 static float cornea(float th) {
-    const float edge = 0.80f, R = 0.012f;
+    const float edge = 0.98f, R = 0.012f;
     if (th >= edge) return 0;
     float t = th / edge;
-    return 0.0011f * R / 0.012f * (1.0f - t * t) * (1.0f - t * t) * 1.6f;
+    return 0.0006f * R / 0.012f * (1.0f - t * t) * (1.0f - t * t) * 1.6f;
 }
 
 static bool eye_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out) {
@@ -657,7 +680,7 @@ static bool eye_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out)
     float rr = sqrtf(dx * dx + dy * dy), th = rr * KLY_PI;
     float ang = cm_atan2(dy, dx);
     KlyVec3 col;
-    const float pupil = 0.26f, iris_r = 0.70f; /* a large iris reads at game distances */
+    const float pupil = 0.30f, iris_r = 0.84f; /* a large iris reads at game distances */
     float rough = 0.12f;
     if (th < iris_r + 0.06f) {
         float t = cm_saturate((th - pupil) / (iris_r - pupil));
@@ -667,20 +690,21 @@ static bool eye_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out)
         float dabs = 0.92f + 0.12f * cm_noise3(kly_v3(cm_cos(ang) * 2.5f, cm_sin(ang) * 2.5f, t * 1.5f), 9u + (uint32_t)side);
         col = kly_v3_scale(iris, streak * dabs * (1.18f - 0.5f * t * t));
         col = kly_v3_lerp(col, kly_v3_scale(iris, 1.5f), 0.3f * cm_smoothstep(0.25f, 0.0f, t)); /* collarette */
-        col = kly_v3_lerp(col, kly_v3_scale(iris, 0.32f), cm_smoothstep(0.72f, 1.0f, t));       /* limbal ring */
+        col = kly_v3_lerp(col, kly_v3_scale(iris, 0.5f), 0.7f * cm_smoothstep(0.7f, 1.0f, t));       /* limbal ring */
         /* the upper lid's shadow on the iris: depth under the cornea */
         col = kly_v3_scale(col, 1.0f - 0.2f * cm_smoothstep(-0.1f, 0.55f, dy / (iris_r / KLY_PI)) * cm_smoothstep(1.05f, 0.3f, t));
         if (th < pupil) col = kly_v3(0.008f, 0.008f, 0.01f);
         else col = kly_v3_lerp(kly_v3(0.008f, 0.008f, 0.01f), col, cm_smoothstep(pupil, pupil + 0.025f, th));
         /* soft limbus: the iris fades into the sclera */
         col = kly_v3_lerp(col, e->sclera, cm_smoothstep(iris_r - 0.01f, iris_r + 0.06f, th));
-        rough = 0.04f;
+        rough = 0.16f;
     } else {
         col = e->sclera;
         /* warmer towards the corners, a hint of shade at the top */
         col = kly_v3_lerp(col, kly_v3(0.55f, 0.36f, 0.32f), 0.45f * cm_smoothstep(1.5f, 2.8f, th));
-        col = kly_v3_scale(col, 1.0f - 0.12f * cm_smoothstep(0.2f, 0.9f, dy) * cm_smoothstep(2.6f, 1.2f, th));
-        rough = cm_lerp(0.06f, 0.14f, cm_smoothstep(iris_r, 1.4f, th));
+        /* the upper lid's shadow and shade towards the corners: off-white, never a bright ring */
+        col = kly_v3_scale(col, (1.0f - 0.4f * cm_smoothstep(-0.1f, 0.7f, dy)) * (1.0f - 0.25f * cm_smoothstep(1.0f, 2.2f, th)));
+        rough = cm_lerp(0.2f, 0.28f, cm_smoothstep(iris_r, 1.4f, th));
     }
     out->col = col;
     out->h = cornea(th);
@@ -694,7 +718,7 @@ void eye_texture(const KlyCharEyes *e, KlyJobSystem *jobs, CharMaps *out) {
     ctx.w = 256, ctx.h = 128;
     ctx.iris[0] = char_srgb_to_linear3(e->iris);
     ctx.iris[1] = char_srgb_to_linear3(e->heterochromia ? e->iris_right : e->iris);
-    ctx.sclera = kly_v3(0.70f, 0.67f, 0.62f); /* not paper-white: the eyes read as eyes, not stares */
+    ctx.sclera = kly_v3(0.50f, 0.465f, 0.42f); /* not paper-white: the eyes read as eyes, not stares */
     /* a disk spans pi radians of the eyeball over half the height */
     CharPainter p = { .w = ctx.w, .h = ctx.h, .fn = eye_paint, .ctx = &ctx, .background = ctx.sclera, .rough_default = 0.12f,
                       .step = 0.012f * KLY_PI / ((float)ctx.h * 0.5f), .rough_max = CHAR_EYE_ROUGH, .maps = true };

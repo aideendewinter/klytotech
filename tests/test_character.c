@@ -850,6 +850,72 @@ KLY_TEST(character_bake_gating) {
     kly_char_baker_destroy(bk);
 }
 
+/* Hands read as hands on every body: the thumb leaves the base of the palm
+ * angled along the hand (its tip short of the index finger's middle
+ * knuckle, not sticking out sideways past the index knuckle, near the
+ * palm's plane), and each finger keeps a gap to the next along its
+ * middle segment. Both hands, gallery bodies (a child among them). */
+static float farthest_on_bone(const KlyCharBake *r, int32_t j, KlyVec3 *far_out, KlyVec3 from) {
+    float best = -1;
+    for (uint32_t v = 0; v < r->vertex_count; ++v) {
+        if (r->joints[v][0] != j || r->weights[v][0] < 0.9f) continue;
+        float d = kly_v3_dist(r->positions[v], from);
+        if (d > best) best = d, *far_out = r->positions[v];
+    }
+    return best;
+}
+
+KLY_TEST(character_hands_thumb_and_finger_gaps) {
+    KlyCharBaker *bk = kly_char_baker_create(shared_base());
+    KlyCharBakeOptions o = bake_opts(false);
+    o.gates.young_ages = true;
+    for (int i = 0; i < GALLERY_COUNT; ++i) {
+        KlyCharacter c;
+        gallery_character(i, &c);
+        kly_char_baker_update(bk, &c, &o);
+        const KlyCharBake *r = kly_char_baker_result(bk);
+        for (int side = 0; side < 2; ++side) {
+            int o2 = side ? J_SIDE_OFFSET : 0;
+            if (c.limbs[side ? KLY_CHAR_ARM_RIGHT : KLY_CHAR_ARM_LEFT].cut) continue; /* no hand */
+            KlyVec3 wr = r->joints_desc[J_HAND_L + o2].position, k1 = r->joints_desc[J_INDEX1_L + o2].position;
+            KlyVec3 k2 = r->joints_desc[J_INDEX2_L + o2].position, kp = r->joints_desc[J_PINKY1_L + o2].position;
+            KlyVec3 hax = kly_v3_norm(kly_v3_sub(r->joints_desc[J_MIDDLE1_L + o2].position, wr));
+            KlyVec3 across = kly_v3_sub(k1, kp);
+            across = kly_v3_norm(kly_v3_sub(across, kly_v3_scale(hax, kly_v3_dot(across, hax))));
+            KlyVec3 normal = kly_v3_cross(hax, across);
+            KlyVec3 tip;
+            KLY_REQUIRE(farthest_on_bone(r, J_THUMB3_L + o2, &tip, wr) > 0);
+            KlyVec3 t = kly_v3_sub(tip, wr);
+            float along = kly_v3_dot(t, hax), side_out = kly_v3_dot(t, across) - kly_v3_dot(kly_v3_sub(k1, wr), across);
+            float off_plane = fabsf(kly_v3_dot(t, normal));
+            float hand_len = kly_v3_dist(r->joints_desc[J_MIDDLE1_L + o2].position, wr);
+            KLY_EXPECT(along > 0.4f * hand_len && along < kly_v3_dot(kly_v3_sub(k2, wr), hax) + 0.004f);
+            KLY_EXPECT(side_out < 0.45f * hand_len);
+            KLY_EXPECT(off_plane < 0.6f * hand_len);
+            if (!(along > 0.4f * hand_len && along < kly_v3_dot(kly_v3_sub(k2, wr), hax) + 0.004f) || !(side_out < 0.45f * hand_len) ||
+                !(off_plane < 0.6f * hand_len))
+                fprintf(stderr, "    gallery %d side %d: thumb tip along %.3f (index PIP %.3f) out %.3f off plane %.3f, hand %.3f\n", i,
+                        side, along, kly_v3_dot(kly_v3_sub(k2, wr), hax), side_out, off_plane, hand_len);
+            /* gaps between neighbouring fingers' middle segments */
+            for (int f = 0; f < 3; ++f) {
+                int ja = J_INDEX2_L + o2 + 3 * f, jb = ja + 3;
+                float gap = 1e9f;
+                for (uint32_t v = 0; v < r->vertex_count; ++v) {
+                    if (r->joints[v][0] != ja || r->weights[v][0] < 0.9f) continue;
+                    for (uint32_t u = 0; u < r->vertex_count; ++u) {
+                        if (r->joints[u][0] != jb || r->weights[u][0] < 0.9f) continue;
+                        gap = fminf(gap, kly_v3_dist(r->positions[v], r->positions[u]));
+                    }
+                }
+                KLY_EXPECT(gap > 0.0015f);
+                if (!(gap > 0.0015f)) fprintf(stderr, "    gallery %d side %d fingers %d-%d: gap %.4f m\n", i, side, f, f + 1, gap);
+            }
+        }
+        kly_char_fini(&c);
+    }
+    kly_char_baker_destroy(bk);
+}
+
 KLY_TEST(character_bake_gallery) {
     KlyCharBaker *bk = kly_char_baker_create(shared_base());
     KlyCharBakeOptions o = bake_opts(true);

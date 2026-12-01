@@ -842,7 +842,9 @@ an ORM map (oilier T-zone and lips, the wetline) go with it
 (`KlyCharMaterial.normal_texture`, `.orm_texture`;
 `kly_char_material_desc` binds them). The eyes' normal map carries a
 cornea bulge over the iris (its highlight, and the iris's depth), a soft
-limbus and lid shadow. The clothes share one texture (the outermost
+limbus, an off-white sclera shaded under the upper lid and towards the
+corners, and a large iris the lids just cover at rest (the eyeballs a
+little back in their sockets). The clothes share one texture (the outermost
 garment where layers overlap; the skirt's and coat's flares and the
 hair's tubes and bun in free strips of the atlas, their rings mapped
 round and back so they close without a seam): each garment's fabric
