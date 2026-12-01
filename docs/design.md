@@ -781,7 +781,11 @@ over gradually from the straight-line distance where the way round grows,
 gated by the lip, lid and jaw labels; painted masks are art content, which
 the generated base carries none of: artists' bases bring their own shapes)
 with a displacement per unit; lids turn about
-the eyeball and stop at the other lid, lips never cross each other (the
+the eyeball and stop at the other lid (a rising lower lid short of the
+upper's rest, a closing upper lid at the lower lid's top after its own
+turn, whichever of its vertices, rim or outer surface, ends highest; a
+partial blink takes each upper lid vertex the same share of its way
+down), lips never cross each other (the
 guard compares their seams as continuous curves: the envelope of each
 lip's mesh edges seen from the front, checked at every lip vertex);
 correctives keep partial and combined shapes right (in-betweens of the
@@ -843,8 +847,16 @@ an ORM map (oilier T-zone and lips, the wetline) go with it
 `kly_char_material_desc` binds them). The eyes' normal map carries a
 cornea bulge over the iris (its highlight, and the iris's depth), a soft
 limbus, an off-white sclera shaded under the upper lid and towards the
-corners, and a large iris the lids just cover at rest (the eyeballs a
-little back in their sockets). The clothes share one texture (the outermost
+corners, and a large iris framed by the lids. The lids' margins follow
+an almond (pointed corners, the outer a little higher than the inner,
+the upper lid's arc over the top of the iris, the lower lid at its
+bottom) on a sphere a few hundredths of the eye's radius out, the lids'
+outer surface on one about a seventh out (the margin has a thickness and
+a dark lash line, the lower one a wet lining), and the eyeball sits on
+its joint a little back in the socket, under a soft brow arch. The thumb
+leaves the palm through a ring on the hand and thumb together (its
+cones start inside the palm), with a pad and a round tip, and the
+template's grid is relaxed at its root. The clothes share one texture (the outermost
 garment where layers overlap; the skirt's and coat's flares and the
 hair's tubes and bun in free strips of the atlas, their rings mapped
 round and back so they close without a seam): each garment's fabric
@@ -852,7 +864,10 @@ round and back so they close without a seam): each garment's fabric
 kind's own by default) in its colour, seams, hems, waistbands and a
 coat's buttons painted and stitched, with normal and ORM maps. Hair
 shells and tubes carry a strand texture (clumps and strokes along the
-growth direction, curls for curly and coily hair), and hair shades with
+growth direction, curls for curly and coily hair) painted, as the cards'
+strands are, in the hair's colour with the strands' value and hue shifts
+in L*a*b* (larger on dark hair, so strands read on black hair as on
+blond; `hair_colorize`), and hair shades with
 a stylized anisotropic highlight along the strands
 (`KLY_RENDER_MATERIAL_HAIR`: two shifted Kajiya-Kay lobes from the sun
 and a softer one from the sky); cards' normals blend the hair volume's

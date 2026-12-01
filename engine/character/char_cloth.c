@@ -17,7 +17,8 @@
  * sides and limbs and hems as painted, stitched lines with a soft
  * shadow, in colour (the garment's, tinted per texel) with normal and ORM
  * maps. Hair: strands (clumps, finer strokes, curls for curly and coily
- * hair) as a grey multiplier of the hair colour, lighter towards the tips. */
+ * hair), lighter towards the tips, painted grey and then coloured in the
+ * hair's colour (hair_colorize). */
 #include "character_internal.h"
 
 #include <math.h>

@@ -287,7 +287,8 @@ static float lid_lo_top(const ExprCtx *x, float dx, float r, float lo_ang) {
  * positive = downwards) and a yaw (positive = outwards). Rotations are
  * about the eyeball centre, so lids slide over the eye; a closing upper
  * lid turns at most until its rim meets the lower rim (after the lower
- * lid's own turn), less a small gap. */
+ * lid's own turn), less a small gap, and then by the share `close` of
+ * that turn (a partial blink). */
 static KlyVec3 lid_ex(const ExprCtx *x, uint32_t v, float up_ang, float lo_ang, float yaw, float close) {
     KlyVec3 p = x->b->v0[v], e = x->bd->joint[J_EYE_L];
     float r = x->bd->eye_radius, w, u, l;

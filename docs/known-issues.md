@@ -106,13 +106,19 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   at the scale they read at (ribs at hems and cuffs, twill, slubs,
   grain), not thread by thread. Short, curly and coily hair are textured
   shells with the strand highlight, but their silhouettes are still the
-  shells' (no alpha fringe or fins), their strands read only up close
-  (a grey multiplier of the hair colour: faint on dark hair), and the
-  shells' highlight runs along the atlas's v, which is only roughly the
-  strands' direction. The thumb's root, where its tube leaves the
-  palm's side face, still shows a few small folds up close. Toes are
+  shells' (no alpha fringe or fins), their strands read only up close,
+  and the shells' highlight runs along the atlas's v, which is only
+  roughly the strands' direction. Changing the hair's colour repaints
+  the hair's strand texture as well as the skin's. The thumb's root,
+  where its tube leaves the palm's side face, keeps a small crease up
+  close; the fingers end in a four-sided cap that reads a little
+  pointed (the thumb has two more rings to its round tip; the
+  fingers' would cost 512 triangles). The face's lids, nose and lips
+  are fitted from a 16-column head cage, so the lid crease, the
+  philtrum and the cupid's bow are painted rather than modelled; a
+  half-closed upper lid shows the cage's facets up close. Toes are
   painted on the foot's one
-  rounded front (grooves, nails); the template's triangle budget (24,000
+  rounded front (grooves, nails); the template's triangle budget (24,832
   of 25,000 used) leaves no room for modelled toes. Changing a
   garment's colour repaints the clothes' texture (tens of milliseconds
   on the workers), as a skin edit repaints the skin's. Painting is most
