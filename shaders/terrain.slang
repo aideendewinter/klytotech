@@ -523,12 +523,14 @@ float4 foliage_albedo(FsIn i, float3 n) {
         return float4(c.rgb * f.rgb * jit * i.ao, c.a);
     }
     uint ti = m.Load(M_SLOT_TEX + i.slot * 4);
+    bool mass = i.slot == SLOT_CANOPY || i.slot == SLOT_NEEDLE_FILL;
+    if (mass && (i.flags & VERTEX_TRIPLANAR) == 0) ti = NONE; // bushes' blobs: untextured
     float4 c = float4(0.5, 0.5, 0.5, 1.0);
     if (ti != NONE) {
         if ((i.flags & VERTEX_TRIPLANAR) != 0) {
             float3 bw = pow(abs(i.nobj), float3(4, 4, 4));
             bw /= bw.x + bw.y + bw.z;
-            float3 q = i.obj * 1.3 + rnd * 7.0;
+            float3 q = i.obj * (mass ? 6.0 : 1.3) + rnd * 7.0; // tree masses: leaves or needles painted round them
             Texture2D tt = tex(ti);
             c = tt.Sample(ws, q.zy) * bw.x + tt.Sample(ws, q.xz) * bw.y + tt.Sample(ws, q.xy) * bw.z;
         } else {

@@ -1046,8 +1046,8 @@ static void fill_materials(const KlyTerrainRenderer *r, const KlyTerrain *t, con
         m->style_tex[k * 2 + 1] = kly_rhi_texture_bindless(rhi, r->nrm[styles[k]]);
     }
     static const int slot_tex[KLY_PROC_SLOT_COUNT] = { KLY_PROC_TEX_BLADE, KLY_PROC_TEX_BLADE, KLY_PROC_TEX_FLOWER,
-                                                       KLY_PROC_TEX_FLOWER, KLY_PROC_TEX_LEAVES, -1, KLY_PROC_TEX_NEEDLES,
-                                                       -1, KLY_PROC_TEX_BARK, KLY_PROC_TEX_STONE, KLY_PROC_TEX_BIRCH_BARK };
+                                                       KLY_PROC_TEX_FLOWER, KLY_PROC_TEX_LEAVES, KLY_PROC_TEX_LEAVES, KLY_PROC_TEX_NEEDLES,
+                                                       KLY_PROC_TEX_NEEDLES, KLY_PROC_TEX_BARK, KLY_PROC_TEX_STONE, KLY_PROC_TEX_BIRCH_BARK };
     for (uint32_t k = 0; k < 16; ++k) m->slot_tex[k] = KLY_BINDLESS_NONE;
     for (uint32_t k = 0; k < KLY_PROC_SLOT_COUNT; ++k)
         if (slot_tex[k] >= 0) m->slot_tex[k] = kly_rhi_texture_bindless(rhi, r->tex[slot_tex[k]]);

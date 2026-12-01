@@ -416,7 +416,7 @@ static void mass(Mesh *m, Ico *ico, uint32_t level, KlyVec3 c, KlyVec3 ax, KlyVe
         float nd = kly_v3_dot(n, sn);
         if (nd < 0.3f) n = norm(add(n, mul(sn, (0.3f - nd) * 2.0f)));
         float h = k->cone ? pg_clamp01(pos.y) : pg_clamp01((pos.y - (k->c.y - k->r.y)) / (2.0f * k->r.y));
-        vtx(m, pos, n, kly_v2(d.x * 0.5f + 0.5f, d.y * 0.5f + 0.5f), slot, pg_lerp(bend_lo, bend_hi, h), ao * ao_scale, 0);
+        vtx(m, pos, n, kly_v2(d.x * 0.5f + 0.5f, d.y * 0.5f + 0.5f), slot, pg_lerp(bend_lo, bend_hi, h), ao * ao_scale, KLY_PROC_VERTEX_TRIPLANAR);
     }
     for (uint32_t i = 0; i < idx->len; ++i) kly_vec_push(&m->indices, base + idx->data[i]);
 }
@@ -637,7 +637,7 @@ static void broadleaf(Mesh *m, const Broadleaf *sp, uint32_t seed, float age, ui
         for (uint32_t i = 0; i < nc; ++i) {
             float r = clumps[i].r * (lod == 2 ? 1.08f : 0.84f); /* under the sprays, which make the outline */
             mass(m, &ico, lv, clumps[i].c, v3(r, 0, 0), v3(0, r * 0.86f, 0), v3(0, 0, r), &k, KLY_PROC_SLOT_CANOPY, bend_lo, bend_hi,
-                 0.92f);
+                 0.8f);
         }
         /* leaf sprays over the clumps, mostly on their outer, upper side */
         if (lod < 2) {
@@ -645,11 +645,11 @@ static void broadleaf(Mesh *m, const Broadleaf *sp, uint32_t seed, float age, ui
             for (uint32_t i = 0; i < nc; ++i) {
                 Puff p = clumps[i];
                 float rel = p.r / 0.185f;
-                uint32_t count = (uint32_t)(sp->cards * 24.0f * rel * rel * (lod == 0 ? 1.0f : 0.4f)) + (lod == 0 ? 6u : 3u);
+                uint32_t count = (uint32_t)(sp->cards * 30.0f * rel * rel * (lod == 0 ? 1.0f : 0.4f)) + (lod == 0 ? 6u : 3u);
                 KlyVec3 away = norm_or(sub(p.c, k.c), v3(0, 1, 0));
                 for (uint32_t c = 0; c < count; ++c) {
                     KlyVec3 d = rand_dir(&cst);
-                    KlyVec3 bias = add(away, v3(0, 0.6f - 1.1f * sp->hang, 0));
+                    KlyVec3 bias = add(away, v3(0, 0.3f - 1.0f * sp->hang, 0));
                     d = norm(add(d, mul(bias, 0.75f)));
                     KlyVec3 at = add(p.c, mul(d, p.r * pg_rand(&cst, 0.85f, 1.12f)));
                     float h = p.r * sp->card * pg_rand(&cst, 0.8f, 1.15f) * (lod == 0 ? 1.0f : 1.4f);
@@ -737,8 +737,8 @@ static void pine_tree(Mesh *m, uint32_t seed, float age, uint32_t lod) {
     float spin = pg_rand(&st, 0, 6.2831f);
     for (uint32_t t = 0; t < tiers; ++t) {
         float f = (float)t / (float)(tiers - 1);
-        float y = k.base + span * powf(f, 0.92f) + (t && t + 1 < tiers ? pg_rand(&st, -0.35f, 0.35f) * span / (float)tiers * sp->irregular : 0);
-        float r = cone_radius(&k, y) * pg_rand(&st, 0.85f, 1.1f);
+        float y = k.base + span * (1.0f - powf(1.0f - f, 1.35f)) + (t && t + 1 < tiers ? pg_rand(&st, -0.35f, 0.35f) * span / (float)tiers * sp->irregular : 0);
+        float r = KLY_MAX(cone_radius(&k, y) * pg_rand(&st, 0.85f, 1.1f), 0.075f); /* the top whorls hide the trunk */
         KlyVec3 axis = add(mul(k.lean, y), v3(0, y, 0));
         uint32_t nb = 3u + (uint32_t)(r / k.width * 3.0f) + (kly_procgen_hash((int32_t)t, 1, 2, seed) & 1u);
         float tw = spin + (float)t * 2.1f;
