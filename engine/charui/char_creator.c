@@ -821,14 +821,32 @@ void kly_char_pose_clip(KlyCharPose pose, KlyClip *out) {
             rot_key(out, "Head", t, kly_v3(0, 1, 0), k == 1 ? 0.06f : k == 3 ? -0.06f : 0.0f);
         }
     } else if (pose == KLY_CHAR_POSE_WAVE) {
-        /* the left arm up, the forearm waving, 2 s */
+        /* the left hand raised in a wave, 2 s: the upper arm a little above
+         * horizontal and a little forward of the side (the shoulder's own
+         * plane), turned out so the bent elbow (some 80 degrees) holds the
+         * forearm upright with the palm forward; the elbow waves the hand
+         * side to side (bending and opening by some 18 degrees), the wrist
+         * a little back; the other arm hangs relaxed (lowered from the rest
+         * pose's A-shape), as the waving one does between waves */
         out->end = 2;
+        const float S2 = 0.70710678f;
+        KlyVec3 rest = kly_v3(S2, -S2, 0), hinge = kly_v3(-S2, -S2, 0); /* the elbow's hinge: the forearm forward */
+        KlyVec3 up_dir = kly_v3(0.8925f, 0.1736f, 0.4162f);            /* 10 degrees up, 25 forward */
+        KlyQuat raised = kly_quat_mul(kly_quat_axis_angle(up_dir, -1.4224f), kly_quat_from_to(rest, up_dir));
         for (int k = 0; k <= 8; ++k) {
             float t = 0.25f * (float)k;
             float up = k == 0 || k == 8 ? 0.0f : 1.0f;
-            rot_key(out, "LeftArm", t, kly_v3(0.2f, 0, 1), 1.9f * up);
-            rot_key(out, "LeftForeArm", t, kly_v3(0, 0, 1), up * ((k % 2) ? 0.45f : -0.25f) + up * 0.6f);
+            float swing = (k % 2) ? 1.0f : -1.0f;
+            KlyQuat lowered = kly_quat_axis_angle(kly_v3(0, 0, 1), -0.55f);
+            KlyQuat arm = up > 0 ? raised : lowered;
+            KlyQuat fore = kly_quat_axis_angle(hinge, up * (1.40f + 0.31f * swing));
+            KlyQuat hand = kly_quat_axis_angle(kly_v3(0, 0, 1), up * 0.15f);
+            float a[3][4] = { { arm.x, arm.y, arm.z, arm.w }, { fore.x, fore.y, fore.z, fore.w }, { hand.x, hand.y, hand.z, hand.w } };
+            static const char *const bones[3] = { "bone:LeftArm.rot", "bone:LeftForeArm.rot", "bone:LeftHand.rot" };
+            for (int b = 0; b < 3; ++b)
+                for (uint32_t i = 0; i < 4; ++i) kly_fcurve_insert(&kly_clip_channel(out, bones[b], i)->curve, kly_keyframe(t, a[b][i]));
             rot_key(out, "Head", t, kly_v3(0, 0, 1), 0.06f * up);
+            rot_key(out, "RightArm", t, kly_v3(0, 0, 1), 0.55f);
         }
     } else {
         out->end = 1;
