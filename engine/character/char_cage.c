@@ -197,17 +197,36 @@ static void build_arm(Cage *cg, int side, const uint32_t *socket) {
         int j1 = J_THUMB1_L + o;
         KlyVec3 t1 = b->joint[j1], t2 = b->joint[j1 + 1], t3 = b->joint[j1 + 2], tip = b->tail[j1 + 2];
         uint32_t base[4] = { P[0][9], P[0][0], P[1][0], P[1][9] };
-        Tube th = { .nrings = 3, .mask = GB(G_THUMB_L + go), .part = (uint8_t)(G_THUMB_L + go), .band0 = 0,
-                    .even = 0.6f, .tmax = 0.05f, .about_base = true };
-        th.c[0] = t2;
-        th.c[1] = t3;
-        th.c[2] = kly_v3_lerp(t3, tip, 0.65f);
-        th.axis[0] = kly_v3_norm(kly_v3_sub(t3, t1));
-        th.axis[1] = kly_v3_norm(kly_v3_sub(tip, t2));
-        th.axis[2] = kly_v3_norm(kly_v3_sub(tip, t3));
-        uint32_t R[3][MAXR];
-        tube(cg, base, 4, &th, R);
-        cap(cg, R[2], 4, th.part, 3, 0);
+        /* rings along it to a round tip: the knuckle, the joint, the pad's
+         * middle and close to the end (a short square end would read as a
+         * wedge) */
+        /* first a ring turning from the side of the palm (the base face's
+         * normal) towards the thumb's own direction: straight from the
+         * slanted base to the knuckle, the tube's first band shears and the
+         * fitted skin folds on the back of the hand */
+        KlyVec3 nb = kly_v3_norm(kly_v3_cross(kly_v3_sub(vp(cg, base[2]), vp(cg, base[0])), kly_v3_sub(vp(cg, base[3]), vp(cg, base[1]))));
+        KlyVec3 bc = kly_v3_scale(kly_v3_add(kly_v3_add(vp(cg, base[0]), vp(cg, base[1])), kly_v3_add(vp(cg, base[2]), vp(cg, base[3]))), 0.25f);
+        if (kly_v3_dot(nb, kly_v3_sub(t2, bc)) < 0) nb = kly_v3_neg(nb);
+        /* the root's ring between the base and the knuckle, cast onto the
+         * hand and thumb together (the thumb's cones start inside the
+         * palm: a ring on them alone would fold the skin in), a short reach */
+        Tube th = { .nrings = 1, .mask = GB(G_THUMB_L + go) | GB(hp), .part = (uint8_t)(G_THUMB_L + go), .band0 = 0,
+                    .even = 0.6f, .tmax = 0.022f, .about_base = true };
+        th.c[0] = kly_v3_lerp(bc, t2, 0.45f);
+        th.axis[0] = kly_v3_norm(kly_v3_add(nb, kly_v3_norm(kly_v3_sub(t2, t1))));
+        uint32_t Q[1][MAXR], R[4][MAXR];
+        tube(cg, base, 4, &th, Q);
+        Tube td = { .nrings = 4, .mask = GB(G_THUMB_L + go), .part = (uint8_t)(G_THUMB_L + go), .band0 = 1,
+                    .even = 0.6f, .tmax = 0.05f };
+        td.c[0] = t2;
+        td.c[1] = t3;
+        td.c[2] = kly_v3_lerp(t3, tip, 0.45f);
+        td.c[3] = kly_v3_lerp(t3, tip, 0.80f);
+        td.axis[0] = kly_v3_norm(kly_v3_sub(t3, t1));
+        td.axis[1] = kly_v3_norm(kly_v3_sub(tip, t2));
+        td.axis[2] = td.axis[3] = kly_v3_norm(kly_v3_sub(tip, t3));
+        tube(cg, Q[0], 4, &td, R);
+        cap(cg, R[3], 4, th.part, 5, 0);
     }
     /* fingers from the knuckle ring */
     for (int f = 0; f < 4; ++f) {

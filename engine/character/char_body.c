@@ -604,6 +604,9 @@ void body_eval(const float *sp, CharBody *out) {
     cone(b, J_THUMB1_L, G_THUMB_L, tj[0], tj[1], 0.0125f * hz, 0.0112f * hz, 0.008f);
     cone(b, J_THUMB2_L, G_THUMB_L, tj[1], tj[2], 0.0112f * hz, 0.0098f * hz, 0.0f);
     cone(b, J_THUMB3_L, G_THUMB_L, tj[2], tj[3], 0.0098f * hz, 0.0085f * hz, 0.0f);
+    /* the thumb's pad, on its palm side */
+    ellipsoid_along(b, J_THUMB3_L, G_THUMB_L, kly_v3_add(kly_v3_lerp(tj[2], tj[3], 0.55f), kly_v3_scale(hpn, 0.0028f * hz)),
+                    kly_v3_sub(tj[3], tj[2]), hpn, kly_v3(0.0082f * hz, 0.0105f * hz, 0.0068f * hz), 0.004f);
 
     /* leg (left) */
     float tg = ff * (1.0f + 0.15f * P(fat_thighs)) - 0.06f * child;
