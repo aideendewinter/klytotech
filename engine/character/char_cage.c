@@ -197,9 +197,9 @@ static void build_arm(Cage *cg, int side, const uint32_t *socket) {
         int j1 = J_THUMB1_L + o;
         KlyVec3 t1 = b->joint[j1], t2 = b->joint[j1 + 1], t3 = b->joint[j1 + 2], tip = b->tail[j1 + 2];
         uint32_t base[4] = { P[0][9], P[0][0], P[1][0], P[1][9] };
-        /* rings along it to a round tip: the knuckle, the joint, the pad's
-         * middle and close to the end (a short square end would read as a
-         * wedge) */
+        /* rings along it to a round tip: the knuckle, between it and the
+         * joint, the joint and near the end (a short square end would read
+         * as a wedge) */
         /* first a ring turning from the side of the palm (the base face's
          * normal) towards the thumb's own direction: straight from the
          * slanted base to the knuckle, the tube's first band shears and the
@@ -219,12 +219,13 @@ static void build_arm(Cage *cg, int side, const uint32_t *socket) {
         Tube td = { .nrings = 4, .mask = GB(G_THUMB_L + go), .part = (uint8_t)(G_THUMB_L + go), .band0 = 1,
                     .even = 0.6f, .tmax = 0.05f };
         td.c[0] = t2;
-        td.c[1] = t3;
-        td.c[2] = kly_v3_lerp(t3, tip, 0.45f);
-        td.c[3] = kly_v3_lerp(t3, tip, 0.80f);
+        td.c[1] = kly_v3_lerp(t2, t3, 0.55f);
+        td.c[2] = t3;
+        td.c[3] = kly_v3_lerp(t3, tip, 0.72f);
         td.axis[0] = kly_v3_norm(kly_v3_sub(t3, t1));
-        td.axis[1] = kly_v3_norm(kly_v3_sub(tip, t2));
-        td.axis[2] = td.axis[3] = kly_v3_norm(kly_v3_sub(tip, t3));
+        td.axis[1] = kly_v3_norm(kly_v3_sub(t3, t2));
+        td.axis[2] = kly_v3_norm(kly_v3_sub(tip, t2));
+        td.axis[3] = kly_v3_norm(kly_v3_sub(tip, t3));
         tube(cg, Q[0], 4, &td, R);
         cap(cg, R[3], 4, th.part, 5, 0);
     }

@@ -601,8 +601,8 @@ void body_eval(const float *sp, CharBody *out) {
         cone(b, j1 + 1, g, fj[f][1], fj[f][2], fr[1] * radf[f] * hz, fr[2] * radf[f] * hz, 0.0f);
         cone(b, j1 + 2, g, fj[f][2], fj[f][3], fr[2] * radf[f] * hz, fr[3] * radf[f] * hz, 0.0f);
     }
-    cone(b, J_THUMB1_L, G_THUMB_L, tj[0], tj[1], 0.0125f * hz, 0.0112f * hz, 0.008f);
-    cone(b, J_THUMB2_L, G_THUMB_L, tj[1], tj[2], 0.0112f * hz, 0.0098f * hz, 0.0f);
+    cone(b, J_THUMB1_L, G_THUMB_L, tj[0], tj[1], 0.0112f * hz, 0.0104f * hz, 0.008f);
+    cone(b, J_THUMB2_L, G_THUMB_L, tj[1], tj[2], 0.0104f * hz, 0.0096f * hz, 0.0f);
     cone(b, J_THUMB3_L, G_THUMB_L, tj[2], tj[3], 0.0098f * hz, 0.0085f * hz, 0.0f);
     /* the thumb's pad, on its palm side */
     ellipsoid_along(b, J_THUMB3_L, G_THUMB_L, kly_v3_add(kly_v3_lerp(tj[2], tj[3], 0.55f), kly_v3_scale(hpn, 0.0028f * hz)),
