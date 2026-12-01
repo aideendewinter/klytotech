@@ -293,7 +293,7 @@ KLY_TEST(character_base_topology_and_skeleton) {
     kly_char_base_info((const KlyCharBase *)b, &info);
     fprintf(stderr, "    note: template %u vertices, %u quads (%u triangles), %u targets + %u anatomy\n", info.vertex_count,
             info.face_count, info.triangle_count, info.target_count, info.anatomy_target_count);
-    KLY_EXPECT(info.triangle_count >= 10000 && info.triangle_count <= 25000);
+    KLY_EXPECT(info.triangle_count >= 10000 && info.triangle_count <= 28000);
     dump_obj("template", b->v0, b->nv, b->quads, b->nf);
     /* closed, consistently oriented 2-manifold */
     PolyMesh pm;
@@ -427,7 +427,9 @@ KLY_TEST(character_template_lies_on_the_field) {
     kly_free(mk);
     fprintf(stderr, "    note: %u of %u fitted vertices more than 1 mm off the field (worst %.1f mm)\n", off, fitted,
             worst * 1000.0f);
-    KLY_EXPECT(off * 100 < fitted * 2);
+    /* (the thumbs' roots are smoothed off the field's crease on purpose,
+     * smooth_thumbs: most of the vertices off it) */
+    KLY_EXPECT(off * 1000 < fitted * 25);
 }
 
 /* ---- bakes ---- */

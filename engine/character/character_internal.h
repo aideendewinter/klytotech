@@ -67,7 +67,8 @@ enum {
 #define J_SIDE_OFFSET (J_SHOULDER_R - J_SHOULDER_L) /* left arm joint + this = right */
 #define J_LEG_OFFSET (J_UPLEG_R - J_UPLEG_L)
 /* The joint bend pose correctives (kly_char_joint_bend_name: elbow, knee,
- * shoulder, hip, left then right): the bone that turns (root, with every
+ * shoulder (the arm raised to the side), hip, the shoulder with the arm
+ * raised forward, left then right): the bone that turns (root, with every
  * bone below it), the bone it turns against (frame), the limb's axis
  * (a -> j -> e: joints; a < 0 for the shoulder and hip, whose axis is the
  * limb alone), the direction the bend takes the bone towards at rest
@@ -77,10 +78,15 @@ typedef struct CharBend {
     int8_t root, frame, a, j, e;
     KlyVec3 toward;
     float radius;
+    bool keep_torso; /* the push restores only the limb's share of the skin (not the torso's round the joint) */
 } CharBend;
-#define CHAR_BEND_COUNT 8
+#define CHAR_BEND_SIDE 5 /* bends per side */
+#define CHAR_BEND_COUNT (2 * CHAR_BEND_SIDE)
 #define CHAR_BEND_ANGLE (0.5f * KLY_PI) /* the bend each corrective is made at (weight 1) */
 void char_bend(uint32_t i, CharBend *out);
+/* The clavicle's rise (radians) for an arm at elevation e (radians from
+ * hanging, in its spine's frame): the secondary motion's shoulder rhythm. */
+float char_shoulder_rise(float e);
 KlyVec3 char_bend_hinge(const CharBend *bd, KlyVec3 j, KlyVec3 e);
 /* Whether bone `bone` is `root` or below it. */
 bool char_joint_below(int32_t bone, int32_t root);
