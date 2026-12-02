@@ -109,9 +109,11 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   at the scale they read at (ribs at hems and cuffs, twill, slubs,
   grain), not thread by thread. Hair (`char_hair.c`, `char_locks.c`):
   lock cards are flat ribbons, so a lock seen edge on thins to a line
-  (its camber rounds its shading, not its silhouette), and the long
-  styles' hanging cards are the guide strands' wide cards, which read as
-  planks seen edge on near the face; the locks over the scalp are bound
+  (its camber rounds its shading, not its silhouette); cards and locks
+  thin out seen edge on (`KLY_RENDER_MATERIAL_CARD_FADE`), so the long
+  styles' wide hanging cards no longer read as planks by the cheek, but a
+  card turning edge on fades rather than bending away, which shows as a
+  thinner patch of hair on a slow turn; the locks over the scalp are bound
   to the head, not to the strand rig, so on long hair only the hanging
   cards swing (the locks' tails overlap them a few centimetres below the
   scalp); afro puffs and bantu knots are rigid on the head (no guides of
@@ -119,10 +121,11 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   their tangents at rest (live shapes don't turn it); coils are a
   texture on ribbons and shells (Curly-Cue's helices painted, not
   modelled), so a coily silhouette is the locks' outline, a soft halo
-  rather than single coils; and there is no level of detail: at a
-  distance a character draws every lock (the locks are their own
-  submesh, `hair.locks`, which a renderer could drop far away, the cap
-  and hanging cards alone still reading as hair). Changing the hair's colour repaints
+  rather than single coils. The level of detail is one step: the runtime
+  leaves the `hair.locks` submesh out (every pass) while the head covers
+  under 2% of the view's height (`rt_anim_set_material_lod`, with a 15%
+  margin back), so the locks pop rather than fade, and the editor's
+  viewport (its own skinned instances) always draws them. Changing the hair's colour repaints
   the hair's strand texture as well as the skin's. The thumb's root,
   where its tube leaves the palm's side face, keeps a small crease up
   close, and the skin's painted value still steps a little where the
