@@ -15,6 +15,22 @@ import lighting;
 // the shader-graph contract (render_common, lighting) is unchanged.
 static const uint MAT_HAIR = 32;
 
+static const uint MAT_CARD_FADE = 64;
+
+// KLY_RENDER_MATERIAL_CARD_FADE (render.h): what a card's cut-off rises by
+// as its own plane (the position's derivatives, taken before any discard)
+// turns from the eye (camera-relative `world`), so a card seen edge on
+// thins out rather than reading as a plank; 0 for other materials. The same
+// in forward.slang and pbr.slang (kept out of render_common, the
+// shader-graph contract).
+float card_fade_cut(uint flags, float3 world) {
+    float3 plane = cross(ddx(world), ddy(world)); // in uniform control flow
+    if ((flags & MAT_CARD_FADE) == 0) return 0.0;
+    float pl = length(plane), dl = length(world);
+    float facing = pl > 1e-14 && dl > 1e-6 ? abs(dot(plane, world)) / (pl * dl) : 1.0;
+    return (1.0 - smoothstep(0.12, 0.45, facing)) * 0.45;
+}
+
 // Kajiya-Kay's strand term: the sine between the strand and the half
 // vector, sharpened, faded where the light comes from behind the strand.
 float strand_spec(float3 t, float3 h, float e) {
