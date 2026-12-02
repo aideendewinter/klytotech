@@ -128,8 +128,10 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   thumb posed away from the palm stretches the web's few rings; a few
   square millimetres of skin stay folded in the crease on the palm's
   side of the web (`character_thumb_root_has_no_folds` allows 12), and
-  the skin's painted value still steps a little where the hand's back and
-  palm charts meet on the thumb. The thumb's smoothed root leaves about
+  the skin's painted value steps where the hand's back and palm charts
+  meet on the thumb, which now covers the hand's side from the wrist: on
+  mid tones a lighter patch with stepped edges shows on the back of the
+  hand by the thumb's root (each chart's coarse value field is its own). The thumb's smoothed root leaves about
   1.5% of the template's fitted vertices more than 1 mm off the field
   (the fit test allows 2.5%). The face's lids, nose and lips
   are fitted from a 16-column head cage, so the lid crease, the
