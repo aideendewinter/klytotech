@@ -51,7 +51,7 @@ static void append_part(CharAttach *a, const CharPart *p) {
 
 /* The root each lock vertex grew from (one per vertex of the part being
  * built): a lock binds to the body where its root is. */
-typedef KlyVec(KlyVec3) RootVec;
+typedef Vec3Vec RootVec;
 
 static void own_fill(RootVec *own, uint32_t upto, KlyVec3 root) {
     while (own->len < upto) kly_vec_push(own, root);
@@ -410,10 +410,11 @@ bool attach_hair_locks(const CharBase *b, const HairSculpt *sc, bool tips, CharA
     out->min_gap = 0.0f; /* over the cap, which is pushed out */
     if (!sc || !sc->mass.p.len) return false;
     if (!tips) {
-        /* the mass: each vertex bound to the skin under it */
+        /* the mass: each vertex bound to the skin under it (found from its
+         * point on the scalp, near the skin: quick) */
         CharAttach mass = { 0 };
         append_part(&mass, &sc->mass);
-        attach_bind_near(b, &mass, GB(G_HEAD), 0.12f);
+        bind_by_roots(b, &mass, &sc->mass_root, GB(G_HEAD));
         for (uint32_t i = 0; i < mass.p.len; ++i) {
             kly_vec_push(&out->p, mass.p.data[i]);
             kly_vec_push(&out->uv, mass.uv.data[i]);

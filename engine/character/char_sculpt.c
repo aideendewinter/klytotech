@@ -548,7 +548,58 @@ typedef struct MassCtx {
     uint32_t nr;
     const Bump *bumps;
     uint32_t nb;
+    /* the bumps by cell of the disc (BUMP_GRID square; each cell's list
+     * ascending: the same result as a pass over them all) */
+    const uint32_t *bstart, *blist;
 } MassCtx;
+
+#define BUMP_GRID 24
+
+static int bump_cell_xy(const ScalpGrid *g, float x, float y, int *cx, int *cy) {
+    float span = g->psi * 1.06f;
+    *cx = (int)floorf((x + span) / (2.0f * span) * BUMP_GRID), *cy = (int)floorf((y + span) / (2.0f * span) * BUMP_GRID);
+    *cx = *cx < 0 ? 0 : *cx >= BUMP_GRID ? BUMP_GRID - 1 : *cx;
+    *cy = *cy < 0 ? 0 : *cy >= BUMP_GRID ? BUMP_GRID - 1 : *cy;
+    return *cy * BUMP_GRID + *cx;
+}
+
+static int bump_cell(const ScalpGrid *g, float x, float y) {
+    int cx, cy;
+    return bump_cell_xy(g, x, y, &cx, &cy);
+}
+
+/* Buckets the bumps by the cells of the disc their reach can touch
+ * (conservatively: their angle from the cloud's least radius, the disc's
+ * stretch away from its pole). */
+
+static void bump_buckets(const ScalpGrid *g, const Bump *b, uint32_t nb, U32Vec *start, U32Vec *list) {
+    enum { NC = BUMP_GRID * BUMP_GRID };
+    kly_vec_resize(start, NC + 1);
+    memset(start->data, 0, sizeof(uint32_t) * (NC + 1));
+    for (int pass = 0; pass < 2; ++pass) {
+        uint32_t *fill = NULL;
+        if (pass) {
+            for (int c = 0; c < NC; ++c) start->data[c + 1] += start->data[c];
+            kly_vec_resize(list, start->data[NC]);
+            fill = kly_calloc(NC, sizeof(uint32_t));
+        }
+        for (uint32_t k = 0; k < nb; ++k) {
+            float x, y;
+            sg_param(g, kly_v3_add(g->o, b[k].d), &x, &y);
+            float reach = b[k].r / 0.07f * 2.6f;
+            int x0, y0, x1, y1;
+            bump_cell_xy(g, x - reach, y - reach, &x0, &y0);
+            bump_cell_xy(g, x + reach, y + reach, &x1, &y1);
+            for (int cy = y0; cy <= y1; ++cy)
+                for (int cx = x0; cx <= x1; ++cx) {
+                    int c = cy * BUMP_GRID + cx;
+                    if (!pass) start->data[c + 1]++;
+                    else list->data[start->data[c] + fill[c]++] = k;
+                }
+        }
+        kly_free(fill);
+    }
+}
 
 /* The mass over scalp point s (ray d; e: how far inside the hair). */
 static MassAt mass_at(const MassCtx *m, KlyVec3 s, KlyVec3 d, float e) {
@@ -581,7 +632,11 @@ static MassAt mass_at(const MassCtx *m, KlyVec3 s, KlyVec3 d, float e) {
             base = fmaxf(t - kly_v3_dist(s, m->g->o), 0.004f);
         }
         float rad = kly_v3_dist(s, m->g->o) + base;
-        for (uint32_t k = 0; k < m->nb; ++k) {
+        float px, py;
+        sg_param(m->g, s, &px, &py);
+        int cell = bump_cell(m->g, px, py);
+        for (uint32_t bi = m->bstart[cell]; bi < m->bstart[cell + 1]; ++bi) {
+            uint32_t k = m->blist[bi];
             const Bump *b = &m->bumps[k];
             float c = kly_v3_dot(d, b->d);
             if (c < 0.9f) continue;
@@ -673,7 +728,7 @@ static void mass_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) 
         if (j->mv[i].out >= 0) j->at[i] = mass_at(j->m, j->mv[i].s, j->mv[i].d, j->mv[i].e);
 }
 
-static void build_mass(const MassCtx *m, KlyJobSystem *jobs, CharPart *out) {
+static void build_mass(const MassCtx *m, KlyJobSystem *jobs, CharPart *out, Vec3Vec *root) {
     const ScalpGrid *g = m->g;
     const HairVol *v = m->v;
     const int N = m->sp->grid;
@@ -760,6 +815,7 @@ static void build_mass(const MassCtx *m, KlyJobSystem *jobs, CharPart *out) {
         const MassAt *a = &at[i];
         KlyVec3 p = kly_v3_add(q->s, kly_v3_scale(q->d, a->H));
         part_vertex(out, p, kly_v2(0.5f + 0.5f * q->x / span, 0.5f + 0.5f * q->y / span), 0);
+        kly_vec_push(root, q->s);
         /* occlusion: open on a lock's crown, dark in the grooves */
         float ao = cm_lerp(m->sp->hfac < 0.25f && !m->sp->bumps ? 0.8f : 0.6f, 1.0f, cm_smoothstep(0.05f, 0.8f, a->dome));
         float cov = cm_smoothstep(0.0f, m->sp->band, q->e);
@@ -1000,7 +1056,9 @@ static void puff_cloud(CharPart *out, KlyVec3 c, KlyVec3 n, float r, const HairV
 }
 
 void hair_sculpt_free(HairSculpt *s) {
+    kly_free(s->grid);
     part_free(&s->mass);
+    kly_vec_free(&s->mass_root);
     kly_vec_free(&s->locks);
     kly_vec_free(&s->tips);
     kly_vec_free(&s->hanging);
@@ -1008,25 +1066,38 @@ void hair_sculpt_free(HairSculpt *s) {
 }
 
 bool hair_sculpt_build(const CharBase *b, const KlyCharHair *h, KlyJobSystem *jobs, HairSculpt *out) {
-    memset(out, 0, sizeof *out);
+    ScalpGrid *g = out->grid_base == b ? out->grid : NULL;
+    if (!g) kly_free(out->grid);
+    out->grid = NULL;
+    hair_sculpt_free(out);
     HairVol v;
     hair_vol_init(&v, &b->body0, h);
     SculptSpec sp;
-    if (!sculpt_spec(&v, &sp)) return false;
-    hair_vol_bias(&v, b);
-    ScalpGrid *g = kly_alloc(sizeof *g);
-    sg_build(g, &v, b, jobs);
+    if (!sculpt_spec(&v, &sp)) {
+        out->grid = g, out->grid_base = g ? b : NULL;
+        return false;
+    }
+    if (!g) {
+        hair_vol_bias(&v, b);
+        g = kly_alloc(sizeof *g);
+        sg_build(g, &v, b, jobs);
+        g->v = NULL; /* (read while it was built only) */
+    }
+    out->grid = g, out->grid_base = b;
     RidgeVec rs = { 0 };
     BumpVec bumps = { 0 };
     if (sp.bumps) make_bumps(g, &v, &sp, &bumps);
     else trace_ridges(g, &v, &sp, &rs);
-    MassCtx m = { g, &v, &sp, rs.data, rs.len, bumps.data, bumps.len };
-    build_mass(&m, jobs, &out->mass);
+    U32Vec bstart = { 0 }, blist = { 0 };
+    if (sp.bumps) bump_buckets(g, bumps.data, bumps.len, &bstart, &blist);
+    MassCtx m = { g, &v, &sp, rs.data, rs.len, bumps.data, bumps.len, bstart.data, blist.data };
+    build_mass(&m, jobs, &out->mass, &out->mass_root);
     if (v.style == KLY_CHAR_HAIR_PUFFS)
         for (int k = 0; k < v.ties; ++k) {
             KlyVec3 n = kly_v3_norm(body_sdf_grad(v.bd, v.tie[k], GB(G_HEAD)));
             float r = v.tie_r;
             puff_cloud(&out->mass, kly_v3_add(v.tie[k], kly_v3_scale(n, 0.72f * r)), n, r, &v, 0x9ffu + (uint32_t)k);
+            while (out->mass_root.len < out->mass.p.len) kly_vec_push(&out->mass_root, v.tie[k]);
         }
     out->fall_y = v.hc.y - 0.035f;
     uint32_t head = GB(G_HEAD) | GB(G_NECK) | GB(G_EAR_L) | GB(G_EAR_R) | GB(G_NOSE);
@@ -1075,7 +1146,8 @@ bool hair_sculpt_build(const CharBase *b, const KlyCharHair *h, KlyJobSystem *jo
     }
     kly_vec_free(&rs);
     kly_vec_free(&bumps);
-    kly_free(g);
+    kly_vec_free(&bstart);
+    kly_vec_free(&blist);
     return out->mass.p.len > 0;
 }
 

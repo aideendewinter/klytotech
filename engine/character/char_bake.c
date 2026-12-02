@@ -3751,7 +3751,6 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     }
     /* the sculpted hair (the locks over the cap and the strand rig's) */
     if (!bk->sculpt_valid || bk->sculpt_key != hk) {
-        hair_sculpt_free(&bk->sculpt);
         hair_sculpt_build(b, &c.hair, bk->jobs, &bk->sculpt);
         bk->sculpt_key = hk;
         bk->sculpt_valid = true;

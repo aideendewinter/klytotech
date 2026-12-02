@@ -206,6 +206,7 @@ bool poly_is_closed_manifold(const PolyMesh *m, uint32_t *bad_edges);
 
 /* An ordered vertex loop (limb cut rings). */
 typedef KlyVec(uint32_t) U32Vec;
+typedef KlyVec(KlyVec3) Vec3Vec;
 
 /* One Catmull-Clark level; loops are refined in place (each edge gains its
  * edge point). */
@@ -554,7 +555,7 @@ KlyVec3 crease_push_disp(CreaseDisp *cd, const CharPose *ps, const MorphDisp *md
  * Every vertex carries the hair shader's data (CharPart.col) and the
  * strands' direction (CharPart.dir). */
 #define SCULPT_PTS 28
-#define SCULPT_SIDES 10
+#define SCULPT_SIDES 8
 typedef struct SculptLock {
     int n;                                /* rings, root first */
     KlyVec3 P[SCULPT_PTS], U[SCULPT_PTS]; /* centre line; out of the hair's mass (template) */
@@ -741,13 +742,19 @@ void hair_colorize(uint8_t *px, size_t texels, KlyVec3 hair_srgb);
 
 struct HairSculpt {
     CharPart mass;         /* the scalp's mass and the scalp's own forms (template; col, dir) */
+    Vec3Vec mass_root;     /* each mass vertex's point on the scalp (it binds there) */
     SculptLockVec locks;   /* free locks on the head */
     SculptLockVec tips;    /* small ones (tips, lifted ends: "hair.tips", left out far away) */
     SculptLockVec hanging; /* long hair's hanging locks (the strand rig follows them) */
     float fall_y;          /* where long hair leaves the scalp */
+    /* the scalp's rays (they depend on the base alone): kept from build to
+     * build of the same base */
+    struct ScalpGrid *grid;
+    const CharBase *grid_base;
 };
 void hair_sculpt_free(HairSculpt *s);
-/* The sculpted hair of a style on the template; false when it has none. */
+/* The sculpted hair of a style on the template, replacing out's (a
+ * zeroed or earlier built one); false when it has none. */
 bool hair_sculpt_build(const CharBase *b, const KlyCharHair *h, struct KlyJobSystem *jobs, HairSculpt *out);
 
 /* Parts made at bake time from the pose. */
