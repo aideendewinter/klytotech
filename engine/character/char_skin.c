@@ -223,6 +223,7 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
         KlyVec3 hpn = kly_v3_norm(kly_v3_cross(hw, hax));
         if (kly_v3_dot(hpn, kly_v3(p.x >= 0 ? -1.0f : 1.0f, -1.0f, 0)) < 0) hpn = kly_v3_neg(hpn);
         KlyVec3 at = wr;
+        float own = 1; /* how far the texel goes by its finger's bones rather than the hand's plane */
         if (finger) { /* a finger: about its own bones (they curl towards the palm) */
             int f = t->part - (p.x >= 0 ? G_THUMB_L : G_THUMB_R);
             int j1 = (f == 0 ? J_THUMB1_L : J_INDEX1_L + 3 * (f - 1)) + so;
@@ -234,8 +235,16 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
                 float d = kly_v3_dist(p, q);
                 if (d < best) best = d, at = q;
             }
+            /* the thumb grows from the hand's whole outer side: its root
+             * is the hand's, palm and back by the hand's plane, going over
+             * to the thumb's own from its knuckle out */
+            if (f == 0) {
+                KlyVec3 t1 = bd->joint[j1], ta = kly_v3_sub(bd->joint[j1 + 1], t1);
+                own = cm_smoothstep(0.7f, 1.2f, kly_v3_dot(kly_v3_sub(p, t1), ta) / fmaxf(kly_v3_len2(ta), 1e-10f));
+            }
         }
-        float palm = cm_smoothstep(-0.003f, 0.004f, kly_v3_dot(kly_v3_sub(p, at), hpn));
+        float side = cm_lerp(kly_v3_dot(kly_v3_sub(p, wr), hpn), kly_v3_dot(kly_v3_sub(p, at), hpn), own);
+        float palm = cm_smoothstep(-0.003f, 0.004f, side);
         col = mixc(col, s->palm, 0.75f * palm);
         rough = cm_lerp(rough, 0.62f, palm);
     }

@@ -231,9 +231,10 @@ uint32_t kly_char_secondary_step(KlyCharSecondary *s, KlyMat4 *models, uint32_t 
  * that limb's tip (ankle or wrist) is held where it was in the world when
  * the weight rose from 0, pulled there by the weight with two-bone IK
  * (the bend plane and the tip's orientation kept, the toes and fingers
- * riding along), in each simulation tick after the pose and before the
- * secondary motion. So a planted foot stays put in the world however the
- * entity itself moves under it (physics, a steering root), which keys in
+ * riding along), in each simulation tick after the pose and the shoulder
+ * rhythm, before the rest of the secondary motion
+ * (kly_char_secondary_step_contacts). So a planted foot or a held hand
+ * stays put in the world however the entity itself moves under it (physics, a steering root), which keys in
  * the clip's model space can't do. The held places are part of the
  * component (saved with it), so the result is a function of the pose, the
  * entity's transform and the component: deterministic. */
@@ -255,6 +256,14 @@ KlyId kly_char_contacts_register(KlyEcs *ecs);
  * limb moved. */
 uint32_t kly_char_secondary_contacts(const KlyCharSecondary *s, KlyCharContacts *c, KlyMat4 *models, uint32_t bone_count,
                                      KlyMat4 world);
+/* One tick of the secondary motion with the contact IK in its place:
+ * the shoulder rhythm (a function of the pose's arms) first, then the
+ * contact IK, then the rest of kly_char_secondary_step. A hand held on a
+ * raised arm stays where it is held: the IK reaches from the risen
+ * shoulder (contact IK before the step would let the rhythm carry the
+ * held hand up with the clavicle). What the runtime runs each tick. */
+uint32_t kly_char_secondary_step_contacts(KlyCharSecondary *s, KlyCharContacts *c, KlyMat4 *models, uint32_t bone_count, KlyMat4 world,
+                                          float dt);
 /* Deepest overlap of the two legs' cones in a pose (metres, 0 = apart). */
 float kly_char_leg_overlap(const KlyCharSecondary *s, const KlyMat4 *models, uint32_t bone_count);
 /* How hard the legs pressed together in the last step's pose (0..1, the
@@ -281,13 +290,16 @@ const char *kly_char_legs_press_name(uint32_t i);
  * the arm goes on overhead, where the side raise's takes over). The
  * correctives keep the limb's distance from its axis around the bent
  * joint (its volume), the inside of the bend meeting in a soft crease.
- * Returns the count written (KLY_CHAR_JOINT_BEND_COUNT at most). The
- * runtime sets them every tick. */
-#define KLY_CHAR_JOINT_BEND_COUNT 10u
+ * The armpit's ("axilla") is driven by the arm's elevation however it is
+ * raised (none at the rest pose's 45 degrees, full from 105): its hollow
+ * between the pectoral and latissimus folds. Returns the count written
+ * (KLY_CHAR_JOINT_BEND_COUNT at most). The runtime sets them every
+ * tick. */
+#define KLY_CHAR_JOINT_BEND_COUNT 12u
 uint32_t kly_char_secondary_bend_weights(const KlyCharSecondary *s, float *out, uint32_t cap);
 /* "jointBend.L.elbow", "jointBend.L.knee", "jointBend.L.shoulder",
- * "jointBend.L.hip", "jointBend.L.shoulderFront", then R; NULL past the
- * count. */
+ * "jointBend.L.hip", "jointBend.L.shoulderFront", "jointBend.L.axilla",
+ * then R; NULL past the count. */
 const char *kly_char_joint_bend_name(uint32_t i);
 
 /* ---- retargeting ---- */

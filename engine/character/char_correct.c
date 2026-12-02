@@ -308,8 +308,8 @@ uint32_t kly_char_secondary_bend_weights(const KlyCharSecondary *s, float *out, 
 
 const char *kly_char_joint_bend_name(uint32_t i) {
     static const char *const names[KLY_CHAR_JOINT_BEND_COUNT] = {
-        "jointBend.L.elbow", "jointBend.L.knee", "jointBend.L.shoulder", "jointBend.L.hip", "jointBend.L.shoulderFront",
-        "jointBend.R.elbow", "jointBend.R.knee", "jointBend.R.shoulder", "jointBend.R.hip", "jointBend.R.shoulderFront",
+        "jointBend.L.elbow", "jointBend.L.knee", "jointBend.L.shoulder", "jointBend.L.hip", "jointBend.L.shoulderFront", "jointBend.L.axilla",
+        "jointBend.R.elbow", "jointBend.R.knee", "jointBend.R.shoulder", "jointBend.R.hip", "jointBend.R.shoulderFront", "jointBend.R.axilla",
     };
     return i < KLY_CHAR_JOINT_BEND_COUNT ? names[i] : NULL;
 }
@@ -826,8 +826,28 @@ static uint32_t shoulder_rhythm(const KlyCharSecondary *s, KlyMat4 *models, uint
  * above about the joint's hinge (the bone's rest direction turned by the
  * pose, in the plane across the hinge), over the bend the corrective was
  * made at. */
+float char_axilla_weight(float e) {
+    /* none at the rest pose's 45 degrees, full from 105 (the arm out to
+     * the side at 90 has most of it) */
+    return cm_smoothstep(0.25f * KLY_PI, 0.5833f * KLY_PI, e);
+}
+
+/* The arm's elevation (0 hanging, pi overhead) in its spine's frame, as
+ * the shoulder rhythm measures it. */
+static float arm_elevation(const KlyCharSecondary *s, const KlyMat4 *models, int side) {
+    int o = side ? J_SIDE_OFFSET : 0, arm = J_ARM_L + o, fore = J_FOREARM_L + o;
+    KlyQuat qpi = kly_quat_conj(skin_rot(s, models, J_SPINE2));
+    KlyVec3 d0 = kly_v3_norm(kly_v3_sub(s->bpos[fore], s->bpos[arm]));
+    KlyVec3 d = kly_quat_rotate(qpi, kly_quat_rotate(skin_rot(s, models, arm), d0));
+    return cm_acos(cm_clamp(-d.y, -1.0f, 1.0f)) - cm_acos(cm_clamp(-d0.y, -1.0f, 1.0f)) + 0.25f * KLY_PI;
+}
+
 static void bend_weights(KlyCharSecondary *s, const KlyMat4 *models) {
     for (uint32_t c = 0; c < CHAR_BEND_COUNT; ++c) {
+        if (c % CHAR_BEND_SIDE == CHAR_BEND_AXILLA) {
+            s->bend[c] = char_axilla_weight(arm_elevation(s, models, c >= CHAR_BEND_SIDE));
+            continue;
+        }
         CharBend bd;
         char_bend(c, &bd);
         KlyQuat rel = kly_quat_mul(kly_quat_conj(skin_rot(s, models, bd.frame)), skin_rot(s, models, bd.root));
@@ -846,12 +866,19 @@ static void bend_weights(KlyCharSecondary *s, const KlyMat4 *models) {
 
 static KlyVec3 xform(KlyMat4 m, KlyVec3 p) { return kly_mat4_mul_point(m, p); }
 
-uint32_t kly_char_secondary_step(KlyCharSecondary *s, KlyMat4 *models, uint32_t bone_count, KlyMat4 world, float dt) {
+/* One tick: the shoulder rhythm first (a function of the pose's arms),
+ * then the contact IK (so a held hand is held where the risen shoulder
+ * reaches from, and stays put), the legs, the twists, the bends' weights
+ * and the hair. */
+static uint32_t secondary_step(KlyCharSecondary *s, KlyCharContacts *contacts, KlyMat4 *models, uint32_t bone_count, KlyMat4 world,
+                               float dt) {
     if (!s || !models || bone_count < s->joint_count) return 0;
     uint32_t n = s->joint_count, changed = 0;
     float allow = s->desc.leg_allow > 0 ? s->desc.leg_allow : 0.002f;
     s->press = 0;
     memset(s->press_region, 0, sizeof s->press_region);
+    if (!s->desc.no_shoulders) changed |= shoulder_rhythm(s, models, n);
+    if (contacts) changed |= kly_char_secondary_contacts(s, contacts, models, n, world);
     if (s->legs && !s->desc.no_legs) {
         bool planted[2];
         planted_feet(s, models, world, dt, planted);
@@ -861,7 +888,6 @@ uint32_t kly_char_secondary_step(KlyCharSecondary *s, KlyMat4 *models, uint32_t 
         if (separate_planted(s, models, n, allow, planted)) changed |= KLY_CHAR_SECONDARY_LEGS;
     }
     changed |= drive_twists(s, models);
-    if (!s->desc.no_shoulders) changed |= shoulder_rhythm(s, models, n);
     bend_weights(s, models);
     if (s->desc.no_hair || !s->strand_count) return changed;
     /* colliders in world space, moved by their bones */
@@ -924,6 +950,15 @@ uint32_t kly_char_secondary_step(KlyCharSecondary *s, KlyMat4 *models, uint32_t 
     s->started = true;
     s->reseat = false;
     return changed;
+}
+
+uint32_t kly_char_secondary_step(KlyCharSecondary *s, KlyMat4 *models, uint32_t bone_count, KlyMat4 world, float dt) {
+    return secondary_step(s, NULL, models, bone_count, world, dt);
+}
+
+uint32_t kly_char_secondary_step_contacts(KlyCharSecondary *s, KlyCharContacts *c, KlyMat4 *models, uint32_t bone_count, KlyMat4 world,
+                                          float dt) {
+    return secondary_step(s, c, models, bone_count, world, dt);
 }
 
 uint32_t kly_char_secondary_contacts(const KlyCharSecondary *s, KlyCharContacts *c, KlyMat4 *models, uint32_t n, KlyMat4 world) {

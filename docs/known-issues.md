@@ -123,20 +123,24 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   distance a character draws every lock (the locks are their own
   submesh, `hair.locks`, which a renderer could drop far away, the cap
   and hanging cards alone still reading as hair). Changing the hair's colour repaints
-  the hair's strand texture as well as the skin's. The thumb's root,
-  where its tube leaves the palm's side face, keeps a small crease up
-  close, and the skin's painted value still steps a little where the
-  hand's back and palm charts meet on the thumb. The thumb's smoothed
-  root leaves about 2.2% of the template's fitted vertices more than 1 mm
-  off the field (the fit test allows 2.5%; it was 1.9% with the thicker
-  thumb, which folded at its side). The face's lids, nose and lips
+  the hair's strand texture as well as the skin's. The thumb is
+  adducted along the hand's side (it grows from the whole side), so a
+  thumb posed away from the palm stretches the web's few rings; a few
+  square millimetres of skin stay folded in the crease on the palm's
+  side of the web (`character_thumb_root_has_no_folds` allows 12), and
+  the skin's painted value steps where the hand's back and palm charts
+  meet on the thumb, which now covers the hand's side from the wrist: on
+  mid tones a lighter patch with stepped edges shows on the back of the
+  hand by the thumb's root (each chart's coarse value field is its own). The thumb's smoothed root leaves about
+  1.5% of the template's fitted vertices more than 1 mm off the field
+  (the fit test allows 2.5%). The face's lids, nose and lips
   are fitted from a 16-column head cage, so the lid crease, the
   philtrum and the cupid's bow are painted rather than modelled; a
   half-closed upper lid shows the cage's facets up close. Toes are
   painted on the foot's one
-  rounded front (grooves, nails); the template's triangle budget (26,112
-  of 28,000 used: the fingertips' and thumbs' last rings took 1,280)
-  leaves little room for modelled toes. Changing a
+  rounded front (grooves, nails); the template's triangle budget (26,208
+  of 28,000 used: the fingertips' and thumbs' last rings took 1,280, the
+  thumbs grown from the hand's whole side 96) leaves little room for modelled toes. Changing a
   garment's colour repaints the clothes' texture (tens of milliseconds
   on the workers), as a skin edit repaints the skin's. Painting is most
   of a first bake: `character_bake_timings`' full bake (512 square
@@ -176,14 +180,14 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   in other directions (the arm back, the thigh out to the side) have
   none, and the hip's keeps the limb's side of the joint only, not the
   torso's. The shoulder has two (the arm to the side, which also covers
-  overhead, and forward) and pushes only the arm's share of the skin, so
-  the armpit is the skinning's smooth web between chest and arm: no
-  modelled hollow or pectoral and latissimus folds. The shoulder rhythm
+  overhead, and forward) and pushes only the arm's share of the skin; the
+  armpit's hollow is a third, made with the arm to the side and driven by
+  the elevation alone, so an arm raised forward gets the side raise's
+  hollow (turned with the arm's share of the skin), and the folds are the
+  hollow's edges rather than modelled muscle. The shoulder rhythm
   (the clavicle rising with the arm) adds some volume: the skin round
   the clavicle stretches up with it (the body's volume 0.7% over rest
-  with an arm out to the side, 2.4% overhead). It runs after contact IK,
-  so a hand held by `KlyCharContacts` on a raised arm ends where the
-  risen shoulder carries it (a few centimetres higher).
+  with an arm out to the side, 2.4% overhead).
 
 **Example project** (`examples/jac`)
 - The furniture and props from the art packs (`zig build example-assets

@@ -66,33 +66,12 @@ typedef struct Tube {
     uint32_t mask;
     uint8_t part, band0;
     float even, tmax;
-    /* the rings' directions about the base loop's own centre rather than
-     * the first ring's (a tube that leaves its base at a slant, far from
-     * it: the thumb; about c[0] its loop's corners can fall on one side,
-     * out of order, and the tube comes out twisted and inside out) */
-    bool about_base;
 } Tube;
 
 /* Sweeps rings from a base loop; rings[k][i] receives the vertex ids. */
 static void tube(Cage *cg, const uint32_t *base, uint32_t n, const Tube *t, uint32_t rings[][MAXR]) {
     KlyVec3 a0 = kly_v3_norm(t->axis[0]);
     KlyVec3 d[MAXR], o = t->c[0];
-    if (t->about_base) {
-        o = kly_v3(0, 0, 0);
-        for (uint32_t i = 0; i < n; ++i) o = kly_v3_add(o, vp(cg, base[i]));
-        o = kly_v3_scale(o, 1.0f / (float)n);
-        /* about the base face's own normal (out towards the tube): seen
-         * along a tube that leaves at a slant its corners can line up edge
-         * on, and their order (so the tube's winding) is lost */
-        if (n == 4) {
-            KlyVec3 nb = kly_v3_cross(kly_v3_sub(vp(cg, base[2]), vp(cg, base[0])), kly_v3_sub(vp(cg, base[3]), vp(cg, base[1])));
-            if (kly_v3_len2(nb) > 1e-14f) {
-                nb = kly_v3_norm(nb);
-                if (kly_v3_dot(nb, kly_v3_sub(t->c[0], o)) < 0) nb = kly_v3_neg(nb);
-                a0 = nb;
-            }
-        }
-    }
     for (uint32_t i = 0; i < n; ++i) d[i] = perp_dir(kly_v3_sub(vp(cg, base[i]), o), a0);
     /* even out the angular spacing, keeping the order */
     KlyVec3 u = d[0], w = kly_v3_cross(a0, u);
@@ -110,10 +89,7 @@ static void tube(Cage *cg, const uint32_t *base, uint32_t n, const Tube *t, uint
     for (uint32_t i = 0; i < n; ++i) {
         float e = sgn * 2.0f * KLY_PI * (float)i / (float)n;
         float a = cm_lerp(ang[i], e, t->even);
-        /* about the base's normal its corners turn the other way round than the
-         * rings must (seen along the tube): mirrored, or the tube comes out
-         * turned inside out */
-        d[i] = kly_v3_add(kly_v3_scale(u, cm_cos(a)), kly_v3_scale(w, (t->about_base ? -1.0f : 1.0f) * cm_sin(a)));
+        d[i] = kly_v3_add(kly_v3_scale(u, cm_cos(a)), kly_v3_scale(w, cm_sin(a)));
     }
     for (uint32_t k = 0; k < t->nrings; ++k) {
         KlyQuat q = cm_quat_between(a0, kly_v3_norm(t->axis[k]));
@@ -185,10 +161,10 @@ static void build_arm(Cage *cg, int side, const uint32_t *socket) {
         }
     }
     bridge(cg, A[6], 6, P[0], 10, hp, 0, FL_PALM);
-    /* palm sides; the +w face between P0 and P1 grows the thumb */
+    /* palm sides; the +w side from P0 to P2 grows the thumb */
     for (int k = 0; k < 2; ++k)
         for (int i = 0; i < 10; ++i) {
-            if (k == 0 && i == 9) continue;
+            if (i == 9) continue;
             uint32_t q[4] = { P[k][i], P[k][(i + 1) % 10], P[k + 1][(i + 1) % 10], P[k + 1][i] };
             face(cg, q, 4, hp, (uint8_t)(k + 1), FL_PALM);
         }
@@ -196,41 +172,79 @@ static void build_arm(Cage *cg, int side, const uint32_t *socket) {
     {
         int j1 = J_THUMB1_L + o;
         KlyVec3 t1 = b->joint[j1], t2 = b->joint[j1 + 1], t3 = b->joint[j1 + 2], tip = b->tail[j1 + 2];
-        uint32_t base[4] = { P[0][9], P[0][0], P[1][0], P[1][9] };
-        /* rings along it to a round tip: the knuckle, between it and the
-         * joint, the joint and near the end (a short square end would read
-         * as a wedge) */
-        /* first a ring turning from the side of the palm (the base face's
-         * normal) towards the thumb's own direction: straight from the
-         * slanted base to the knuckle, the tube's first band shears and the
-         * fitted skin folds on the back of the hand */
-        KlyVec3 nb = kly_v3_norm(kly_v3_cross(kly_v3_sub(vp(cg, base[2]), vp(cg, base[0])), kly_v3_sub(vp(cg, base[3]), vp(cg, base[1]))));
-        KlyVec3 bc = kly_v3_scale(kly_v3_add(kly_v3_add(vp(cg, base[0]), vp(cg, base[1])), kly_v3_add(vp(cg, base[2]), vp(cg, base[3]))), 0.25f);
-        if (kly_v3_dot(nb, kly_v3_sub(t2, bc)) < 0) nb = kly_v3_neg(nb);
-        /* the root's ring between the base and the knuckle, cast onto the
-         * hand and thumb together (the thumb's cones start inside the
-         * palm: a ring on them alone would fold the skin in), a short reach */
-        Tube th = { .nrings = 1, .mask = GB(G_THUMB_L + go) | GB(hp), .part = (uint8_t)(G_THUMB_L + go), .band0 = 0,
-                    .even = 0.6f, .tmax = 0.022f, .about_base = true };
-        th.c[0] = kly_v3_lerp(bc, t2, 0.45f);
-        th.axis[0] = kly_v3_norm(kly_v3_add(nb, kly_v3_norm(kly_v3_sub(t2, t1))));
-        uint32_t Q[1][MAXR], R[5][MAXR];
-        tube(cg, base, 4, &th, Q);
-        Tube td = { .nrings = 5, .mask = GB(G_THUMB_L + go), .part = (uint8_t)(G_THUMB_L + go), .band0 = 1,
-                    .even = 0.6f, .tmax = 0.05f };
-        td.c[0] = t2;
-        td.c[1] = kly_v3_lerp(t2, t3, 0.55f);
-        td.c[2] = t3;
-        td.c[3] = kly_v3_lerp(t3, tip, 0.62f);
-        td.c[4] = kly_v3_lerp(t3, tip, 0.92f);
-        td.axis[0] = kly_v3_norm(kly_v3_sub(t3, t1));
-        td.axis[1] = kly_v3_norm(kly_v3_sub(t3, t2));
-        td.axis[2] = kly_v3_norm(kly_v3_sub(tip, t2));
-        td.axis[3] = td.axis[4] = kly_v3_norm(kly_v3_sub(tip, t3));
-        tube(cg, Q[0], 4, &td, R);
+        /* The thumb grows from the whole outer side of the hand, wrist to
+         * knuckles (it lies along it: grown from the side's first face
+         * alone, its root's ring and the side's next face cross, and the
+         * fitted root folds into a spike by the thumb), the side's far edge
+         * the web to the index finger's root. Corners: P0 back, P0 palm,
+         * P1 palm, P2 palm, P2 back, P1 back. */
+        uint32_t base[6] = { P[0][9], P[0][0], P[1][0], P[2][0], P[2][9], P[1][9] };
+        uint8_t tp = (uint8_t)(G_THUMB_L + go);
+        /* the rings along it to a round tip: the knuckle, between it and
+         * the joint, the joint and near the end (a short square end would
+         * read as a wedge); each ring's corners on its diagonals between
+         * the back of the hand and the palm and between the web (towards
+         * the index finger) and the outside of the thumb */
+        KlyVec3 c[6], axis[6];
+        c[1] = t2;
+        c[2] = kly_v3_lerp(t2, t3, 0.55f);
+        c[3] = t3;
+        c[4] = kly_v3_lerp(t3, tip, 0.62f);
+        c[5] = kly_v3_lerp(t3, tip, 0.92f);
+        axis[1] = kly_v3_norm(kly_v3_sub(t3, t1));
+        axis[2] = kly_v3_norm(kly_v3_sub(t3, t2));
+        axis[3] = kly_v3_norm(kly_v3_sub(tip, t2));
+        axis[4] = axis[5] = kly_v3_norm(kly_v3_sub(tip, t3));
+        uint32_t R[6][MAXR];
+        float web_sign = 0;
+        KlyVec3 dir1[6];
+        for (int k = 1; k < 6; ++k) {
+            KlyVec3 dors = perp_dir(hdo, axis[k]), web = kly_v3_norm(kly_v3_cross(axis[k], dors));
+            if (k == 1) web_sign = kly_v3_dot(web, kly_v3_sub(b->joint[J_INDEX1_L + o], t2)) >= 0 ? 1.0f : -1.0f;
+            web = kly_v3_scale(web, web_sign);
+            /* (corners: outside back, outside palm, web palm, web back) */
+            const float sw[4] = { -1, -1, 1, 1 }, sd[4] = { 1, -1, -1, 1 };
+            for (int i = 0; i < 4; ++i) {
+                KlyVec3 dir = kly_v3_norm(kly_v3_add(kly_v3_scale(web, sw[i]), kly_v3_scale(dors, sd[i])));
+                R[k][i] = vtx(cg, surf(cg, c[k], dir, GB(tp), 0.05f), false);
+            }
+            if (k == 1) {
+                /* the base's corners' places round the knuckle: the
+                 * middle ones straight to the palm and the back */
+                const float bw[6] = { -1, -1, 0, 1, 1, 0 }, bd[6] = { 1, -1, -1, -1, 1, 1 };
+                for (int i = 0; i < 6; ++i) dir1[i] = kly_v3_norm(kly_v3_add(kly_v3_scale(web, bw[i]), kly_v3_scale(dors, bd[i])));
+            }
+        }
+        /* The root's ring halfway from each base corner to its place round
+         * the knuckle, on the hand and thumb together (the nearest point of
+         * their surface; the thumb's cones start inside the palm). */
+        uint32_t Q[6];
+        for (int i = 0; i < 6; ++i) {
+            KlyVec3 x = kly_v3_lerp(vp(cg, base[i]), surf(cg, t2, dir1[i], GB(tp), 0.05f), 0.5f);
+            for (int it = 0; it < 24; ++it) {
+                float f = body_sdf(b, x, GB(tp) | GB(hp));
+                if (fabsf(f) < 1e-5f) break;
+                KlyVec3 g = body_sdf_grad(b, x, GB(tp) | GB(hp));
+                float gl = kly_v3_len(g);
+                if (gl < 1e-9f) break;
+                x = kly_v3_sub(x, kly_v3_scale(g, f / gl));
+            }
+            Q[i] = vtx(cg, x, false);
+        }
+        band_quads(cg, base, Q, 6, tp, 0, 0);
+        /* six round the root to four round the knuckle */
+        {
+            uint32_t f0[4] = { Q[0], Q[1], R[1][1], R[1][0] }, f1[4] = { Q[1], Q[2], R[1][2], R[1][1] };
+            uint32_t f2[5] = { Q[2], Q[3], Q[4], R[1][3], R[1][2] }, f3[5] = { Q[4], Q[5], Q[0], R[1][0], R[1][3] };
+            face(cg, f0, 4, tp, 1, 0);
+            face(cg, f1, 4, tp, 1, 0);
+            face(cg, f2, 5, tp, 1, 0);
+            face(cg, f3, 5, tp, 1, 0);
+        }
+        for (int k = 2; k < 6; ++k) band_quads(cg, R[k - 1], R[k], 4, tp, (uint8_t)k, 0);
         /* the last ring close to the end, so the small cap is the tip's
          * round dome (a cap reaching back along the tip reads as a wedge) */
-        cap(cg, R[4], 4, th.part, 6, 0);
+        cap(cg, R[5], 4, tp, 6, 0);
     }
     /* fingers from the knuckle ring */
     for (int f = 0; f < 4; ++f) {
