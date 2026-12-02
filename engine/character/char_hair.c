@@ -348,6 +348,9 @@ static void add_tail(const CharBase *b, HairRig *r, uint32_t g, float R0) {
             KlyVec3 dir = kly_v3_add(kly_v3_scale(x, cm_cos(a)), kly_v3_scale(y, cm_sin(a)));
             /* the locks splay a little towards their tips */
             L->P[i] = kly_v3_add(c, kly_v3_scale(dir, 0.55f * R * (1.0f + 0.7f * cm_smoothstep(0.55f, 1.0f, t))));
+            /* the tail's calm S (the locks together), their tips curling */
+            L->P[i] = kly_v3_add(L->P[i], kly_v3_scale(x, 0.010f * cm_sin(4.5f * t) * cm_smoothstep(0.0f, 0.3f, t)));
+            L->P[i] = kly_v3_add(L->P[i], kly_v3_scale(dir, 0.006f * cm_sin(6.0f * cm_smoothstep(0.75f, 1.0f, t))));
             L->U[i] = dir;
             float prof = 1.0f - cm_smoothstep(0.62f, 1.0f, t) * 0.93f;
             L->hw[i] = 0.70f * R * prof + 0.0003f;

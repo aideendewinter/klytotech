@@ -60,7 +60,23 @@ float3 hair_value(float3 c, float v) {
 // coloured sheen, not grey); a softer sheen from the sky; a rim of sky
 // light along the silhouette; and the sun through the hair where it is
 // behind it (its colour, deeper and warmer).
-float3 hair_highlight(uint view, float3 base, float3 n, float3 ng, float3 t, float shift, float3 world, float2 frag, float roughness) {
+// Fine painted highlights along the locks of sculpted hair (uv: u across
+// its lock, v along it), as Botticelli paints them with gold in The Birth
+// of Venus and Primavera: a few thin lines along each lock (shift turns
+// them per lock), broken now and then along it, lit where the strands
+// catch the light (a broad strand lobe) and faintly everywhere (painted,
+// not a reflection). 0..1 of the lines' colour.
+float hair_lines(float2 uv, float shift, float catchl) {
+    float a = uv.x * 6.2831853 * 2.5 + shift * 5.0;
+    float c = 0.5 + 0.5 * cos(a);
+    float w = min(fwidth(a) * 0.25, 0.3); // (thin lines fade, not alias, far away)
+    float line = smoothstep(0.86 - w, 0.97, c) * (1.0 - w * 2.0);
+    float brk = smoothstep(-0.2, 0.4, sin(uv.y * 3.1 + shift * 11.0) + 0.6 * sin(uv.y * 7.3 + uv.x * 3.0));
+    return line * brk * (0.3 + 0.7 * catchl);
+}
+
+float3 hair_highlight(uint view, float3 base, float3 n, float3 ng, float3 t, float shift, float3 world, float2 frag, float roughness,
+                      bool painted, float2 uv) {
     ViewData v = load_view(view);
     float3 eye = asfloat(buf(view).Load3(VIEW_EYE));
     float3 vdir = normalize(eye - world);
@@ -78,8 +94,15 @@ float3 hair_highlight(uint view, float3 base, float3 n, float3 ng, float3 t, flo
     float dark = saturate(1.0 - peak * 6.0);
     float3 band_col = lerp(lerp(float3(1.0, 0.97, 0.92), hue, 0.30), lerp(float3(1, 1, 1), hue, 0.75) * 0.6, dark);
     float band = smoothstep(0.42, 0.72, strand_spec(t1, h, e1));
-    float3 sun = (band * 0.34 * band_col + smoothstep(0.2, 0.9, strand_spec(t2, h, e2)) * 0.28 * tint * base) * soft * lit *
-                 v.sun_color.rgb;
+    float3 sun = (band * (painted ? 0.10 : 0.34) * band_col + smoothstep(0.2, 0.9, strand_spec(t2, h, e2)) * 0.28 * tint * base) *
+                 soft * lit * v.sun_color.rgb;
+    if (painted) {
+        // its fine lines: gold on fair and red hair, the hair's own hue
+        // lifted on dark hair (a sheen, not grey)
+        float catchl = strand_spec(t1, h, 6.0) * soft * lit;
+        float3 gold = lerp(float3(1.0, 0.90, 0.62), lerp(float3(1, 1, 1), hue, 0.7) * 0.75, dark);
+        sun += hair_lines(uv, shift, catchl) * gold * (0.06 + 0.30 * v.sun_color.rgb * catchl + 0.22 * peak);
+    }
     // the sky's sheen: light from above, its colour from the sky's ambient
     float3 up = float3(0, 1, 0);
     float3 hs = normalize(normalize(up + vdir * 0.2) + vdir);
@@ -160,7 +183,9 @@ float4 fs_pbr(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
         ls.wrap = max(ls.wrap, 0.25);
         float3 c = lit_color(pc.view, ls, i.world, i.pos.xy);
         if (m.toon < 2.0)
-            c += hair_highlight(pc.view, ls.base, n, ng, strand, i.color.b * 2.0 - 1.0, i.world, i.pos.xy, roughness) * ls.occlusion;
+            c += hair_highlight(pc.view, ls.base, n, ng, strand, i.color.b * 2.0 - 1.0, i.world, i.pos.xy, roughness,
+                                m.base_tex == 0xffffffffu, i.uv) *
+                 ls.occlusion;
         return float4(c, base.a);
     }
     return float4(lit_color(pc.view, ls, i.world, i.pos.xy), base.a);

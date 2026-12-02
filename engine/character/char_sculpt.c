@@ -814,10 +814,16 @@ static void build_mass(const MassCtx *m, KlyJobSystem *jobs, CharPart *out, Vec3
         if (q->out < 0) continue;
         const MassAt *a = &at[i];
         KlyVec3 p = kly_v3_add(q->s, kly_v3_scale(q->d, a->H));
-        part_vertex(out, p, kly_v2(0.5f + 0.5f * q->x / span, 0.5f + 0.5f * q->y / span), 0);
+        /* u across its lock (-1..1), v along it (decimetres): the hair
+         * shader paints its fine highlights along the locks from them */
+        KLY_UNUSED(span);
+        /* (a cloud's: round each clump, its lines rings of coils) */
+        float uacross = m->sp->bumps ? 0.1f + 0.4f * (1.0f - a->dome) : a->ridge >= 0 ? 0.5f + 0.5f * a->side : 0.5f;
+        part_vertex(out, p, kly_v2(uacross, 10.0f * a->along), 0);
         kly_vec_push(root, q->s);
         /* occlusion: open on a lock's crown, dark in the grooves */
-        float ao = cm_lerp(m->sp->hfac < 0.25f && !m->sp->bumps ? 0.8f : 0.6f, 1.0f, cm_smoothstep(0.05f, 0.8f, a->dome));
+        /* (soft values: tempera-like modelling, not deep crevices) */
+        float ao = cm_lerp(m->sp->hfac < 0.25f && !m->sp->bumps ? 0.82f : 0.68f, 1.0f, cm_smoothstep(0.05f, 0.8f, a->dome));
         float cov = cm_smoothstep(0.0f, m->sp->band, q->e);
         ao = cm_lerp(0.85f, ao, cov);
         float val = -0.15f;
@@ -935,14 +941,26 @@ static bool lock_from_ridge(const MassCtx *m, const Ridge *r, float len, float g
     }
     L->n = nin + nfree;
     if (hang) {
-        /* a gentle S along the fall, its own phase per lock */
-        float ph = 6.2831853f * shash(r->seed, 13);
+        /* the calm rhythm of Botticelli's hair (The Birth of Venus,
+         * Primavera): every lock an S along its fall, the phase turning
+         * slowly round the head so neighbours flow together, and its tip
+         * turning into a gentle spiral */
+        KlyVec3 e = L->P[nin - 1], hc = m->v->hc;
+        float ph = 2.0f * cm_atan2(e.x - hc.x, -(e.z - hc.z)) + 0.6f * shash(r->seed, 13);
+        float spin = shash(r->seed, 14) < 0.5f ? -1.0f : 1.0f;
         for (int i = nin; i < L->n; ++i) {
             float t = (float)(i - nin + 1) / (float)nfree;
             KlyVec3 T = kly_v3_sub(L->P[i + 1 < L->n ? i + 1 : i], L->P[i - 1]);
             KlyVec3 side = kly_v3_cross(L->U[i], T);
             if (kly_v3_len2(side) < 1e-12f) continue;
-            L->P[i] = kly_v3_add(L->P[i], kly_v3_scale(kly_v3_norm(side), 0.007f * cm_sin(ph + 4.0f * t) * cm_smoothstep(0.0f, 0.25f, t)));
+            side = kly_v3_norm(side);
+            KlyVec3 off = kly_v3_scale(side, 0.012f * cm_sin(ph + 5.0f * t) * cm_smoothstep(0.0f, 0.3f, t));
+            float sp = cm_smoothstep(0.7f, 1.0f, t);
+            if (sp > 0) {
+                float th = spin * 4.2f * sp, R = 0.010f * (1.0f - 0.4f * sp);
+                off = kly_v3_add(off, kly_v3_add(kly_v3_scale(side, R * (1.0f - cm_cos(th))), kly_v3_scale(L->U[i], R * cm_sin(th) * spin)));
+            }
+            L->P[i] = kly_v3_add(L->P[i], off);
         }
     }
     L->flat = 0.55f;
@@ -1110,7 +1128,7 @@ bool hair_sculpt_build(const CharBase *b, const KlyCharHair *h, KlyJobSystem *jo
         bool forehead = end.z > v.hc.z + 0.04f && end.y > v.bd->land[L_BROW].y;
         if (r->end == END_EXIT && sp.hang && !forehead) {
             float len = sp.hang_len * (0.85f + 0.3f * rnd);
-            if (lock_from_ridge(&m, r, len, 0.55f, 0.0f, 13, 0.003f + 0.006f * v.volume, 0.95f, body, &L)) {
+            if (lock_from_ridge(&m, r, len, 0.55f, 0.0f, 16, 0.003f + 0.006f * v.volume, 0.95f, body, &L)) {
                 kly_vec_push(&out->hanging, L);
                 /* an inner layer under it, between it and its neighbour,
                  * a little shorter and deeper in tone: no gaps between
