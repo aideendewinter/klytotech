@@ -623,9 +623,9 @@ typedef struct HairVol {
     bool sleek;           /* pulled tight to the scalp (ties, braids, knots) */
     float coil, clump, shrinkage; /* KlyCharHair's: 0..1 */
     /* how far the template's head mesh lies outside the body field (by
-     * bearing from the head centre: 12 bands of elevation, 24 of azimuth),
+     * bearing from the head centre: 24 bands of elevation, 48 of azimuth),
      * so what is grown on the field sits on the mesh's cap (char_locks.c) */
-    float bias[12][24];
+    float bias[24][48];
     bool biased;
     uint32_t seed;
 } HairVol;

@@ -168,8 +168,10 @@ float hair_vol_density(const HairVol *v, KlyVec3 p, KlyVec3 dir) {
     float e = p.y - hair_vol_hairline(v, p);
     /* strands along the growth direction break the edge up */
     KlyVec3 across = kly_v3_norm(kly_v3_cross(kly_v3_norm(kly_v3_sub(p, v->hc)), dir));
-    float s = cm_noise3(kly_v3(kly_v3_dot(p, across) * 420.0f, kly_v3_dot(p, dir) * 40.0f, 2.5f), v->seed ^ 0x43u);
-    float x = (e + v->feather * 0.55f) / v->feather + 0.45f * s;
+    /* (broad: the cap's texels on the forehead are millimetres, and finer
+     * noise aliased into flecks past the hairline) */
+    float s = cm_noise3(kly_v3(kly_v3_dot(p, across) * 150.0f, kly_v3_dot(p, dir) * 20.0f, 2.5f), v->seed ^ 0x43u);
+    float x = (e + v->feather * 0.45f) / v->feather + 0.3f * s;
     return cm_smoothstep(0.0f, 1.0f, x);
 }
 

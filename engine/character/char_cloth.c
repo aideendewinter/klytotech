@@ -441,11 +441,17 @@ static float strip_paint(const HairCtx2 *hc, float s, float t) {
         break;
     }
     case KLY_CHAR_HAIR_PUFFS: {
-        /* coils end on, over the puff */
+        /* coils end on, over the puff: clumps of uneven size (the cells'
+         * places warped), soft gaps, broad value groups over them, so no
+         * regular scales show */
         uint32_t ch;
-        float d = cm_cells3(kly_v3(s * 26.0f, t * 26.0f, 0.5f), hc->seed ^ 0xb4u, &ch);
-        float ring = cm_cos(d * 2.0f * KLY_PI * 1.6f + cm_hash_f(ch) * 6.0f);
-        val = 0.8f + 0.12f * ring - 0.18f * cm_smoothstep(0.45f, 0.75f, d);
+        KlyVec3 q = kly_v3(s * 30.0f, t * 30.0f, 0.5f);
+        q = kly_v3_add(q, kly_v3(1.2f * cm_noise3(kly_v3_scale(q, 0.35f), hc->seed ^ 0xb7u),
+                                 1.2f * cm_noise3(kly_v3_scale(q, 0.35f), hc->seed ^ 0xb8u), 0.0f));
+        float d = cm_cells3(q, hc->seed ^ 0xb4u, &ch);
+        float ring = cm_cos(d * 2.0f * KLY_PI * 1.4f + cm_hash_f(ch) * 6.0f);
+        float group = cm_noise3(kly_v3(s * 6.0f, t * 6.0f, 2.5f), hc->seed ^ 0xb9u);
+        val = 0.8f + 0.10f * ring - 0.10f * cm_smoothstep(0.5f, 0.85f, d) + 0.08f * group + 0.05f * (cm_hash_f(ch) - 0.5f);
         break;
     }
     case KLY_CHAR_HAIR_BRAIDS:
@@ -507,7 +513,10 @@ static float partings(const HairCtx2 *hc, KlyVec3 p) {
         float x = (p.x - c.x) / fan / gap + 0.5f * (float)(rows - 1);
         float f = x - floorf(x);
         float d = fabsf(f - 0.5f) * gap; /* metres from the middle between two rows */
-        return cm_smoothstep(0.0006f, 0.0018f, d);
+        /* the under-layer only under the rows (their roots); clean scalp
+         * between them */
+        float r = 0.0042f + 0.0028f * v->clump;
+        return cm_smoothstep(0.5f * gap - 1.1f * r, 0.5f * gap - 0.6f * r, d);
     }
     case KLY_CHAR_HAIR_BOX_BRAIDS:
     case KLY_CHAR_HAIR_BANTU_KNOTS:
@@ -517,7 +526,7 @@ static float partings(const HairCtx2 *hc, KlyVec3 p) {
         float sc = hc->style == KLY_CHAR_HAIR_BANTU_KNOTS ? 16.0f : 38.0f / (0.8f + 0.4f * v->clump);
         float edge = cells_edge(kly_v3_scale(p, sc), hc->seed ^ 0xd0u);
         /* a thin line of scalp between sections (knots' sections show more) */
-        float line = hc->style == KLY_CHAR_HAIR_BANTU_KNOTS ? cm_smoothstep(0.0f, 0.08f, edge) : cm_smoothstep(0.0f, 0.045f, edge);
+        float line = hc->style == KLY_CHAR_HAIR_BANTU_KNOTS ? cm_smoothstep(0.03f, 0.16f, edge) : cm_smoothstep(0.02f, 0.09f, edge);
         return hc->style == KLY_CHAR_HAIR_LOCS ? 0.6f + 0.4f * line : line;
     }
     default: return 1.0f;
@@ -557,10 +566,11 @@ static bool hair_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o) 
         dir = kly_v3(0, -1, 0.2f);
         dir = kly_v3_sub(dir, kly_v3_scale(n, kly_v3_dot(dir, n)));
         dir = kly_v3_len2(dir) > 1e-10f ? kly_v3_norm(dir) : cm_perp(n);
-        val = strands(p, n, dir, hc->seed ^ 0xc3u, tx) * 0.9f; /* the under-layer: deeper than its locks */
+        val = strands(p, n, dir, hc->seed ^ 0xc3u, tx) * 0.96f; /* the under-layer: a little deeper than its locks */
         KlyVec3 across = kly_v3_norm(kly_v3_cross(n, dir));
-        float sn = cm_noise3(kly_v3(kly_v3_dot(p, across) * 420.0f, kly_v3_dot(p, dir) * 40.0f, 3.5f), hc->seed ^ 0xc4u);
-        alpha = cm_smoothstep(0.0f, 1.0f, beard / 0.006f + 0.5f * sn);
+        /* a broad, soft edge (fine noise aliased into a dotted one) */
+        float sn = cm_noise3(kly_v3(kly_v3_dot(p, across) * 150.0f, kly_v3_dot(p, dir) * 25.0f, 3.5f), hc->seed ^ 0xc4u);
+        alpha = cm_smoothstep(0.0f, 1.0f, beard / 0.007f + 0.45f + 0.3f * sn);
     } else {
         dir = hair_vol_growth(&hc->vol, p, n);
         int st = hc->style;
@@ -570,7 +580,7 @@ static bool hair_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o) 
         /* the under-layer is the volume's deepest: a value darker than
          * the locks over it (depth into the volume, after deep opacity
          * maps' darkening with depth) */
-        val *= 0.92f;
+        val *= 0.95f;
         alpha = hair_vol_density(&hc->vol, p, dir);
         /* parted sections: the scalp shows between them */
         alpha *= partings(hc, p);
