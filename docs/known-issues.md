@@ -136,9 +136,9 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   philtrum and the cupid's bow are painted rather than modelled; a
   half-closed upper lid shows the cage's facets up close. Toes are
   painted on the foot's one
-  rounded front (grooves, nails); the template's triangle budget (26,112
-  of 28,000 used: the fingertips' and thumbs' last rings took 1,280)
-  leaves little room for modelled toes. Changing a
+  rounded front (grooves, nails); the template's triangle budget (26,208
+  of 28,000 used: the fingertips' and thumbs' last rings took 1,280, the
+  thumbs grown from the hand's whole side 96) leaves little room for modelled toes. Changing a
   garment's colour repaints the clothes' texture (tens of milliseconds
   on the workers), as a skin edit repaints the skin's. Painting is most
   of a first bake: `character_bake_timings`' full bake (512 square
