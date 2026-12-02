@@ -642,11 +642,10 @@ void rt_char_secondary(KlyRuntime *rt) {
         memcpy(orig, m, sizeof(KlyMat4) * n);
         const KlyTransform *t = kly_get(rt->ecs, s->e, KlyTransform);
         KlyMat4 world = t ? kly_transform_matrix(*t) : kly_mat4_identity();
-        /* contact IK first (feet held in the world), then the legs and hair */
-        uint32_t moved = 0;
+        /* the shoulder rhythm, contact IK (held hands and feet stay put in
+         * the world), then the legs and hair */
         KlyCharContacts *cn = kly_get_mut(rt->ecs, s->e, KlyCharContacts);
-        if (cn) moved |= kly_char_secondary_contacts(s->sec, cn, local, n, world);
-        moved |= kly_char_secondary_step(s->sec, local, n, world, rt->dt);
+        uint32_t moved = kly_char_secondary_step_contacts(s->sec, cn, local, n, world, rt->dt);
         /* the legs pressed together: their flattening corrective */
         float press[KLY_CHAR_LEGS_PRESS_COUNT];
         kly_char_secondary_press_weights(s->sec, press, KLY_CHAR_LEGS_PRESS_COUNT);

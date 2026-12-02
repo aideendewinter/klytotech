@@ -840,10 +840,16 @@ back to its rest distance from the limb's axis, bent round an arc at the
 joint, garments following; at the shoulder only the arm's share of the
 skin, the torso round the joint keeping its own shape; the forward raise's
 fades again as the arm goes on overhead, where the side raise's takes
-over), so a bent elbow or knee keeps its sections
+over; and the armpit's hollow, driven by the arm's elevation however it
+is raised, none at the rest pose's 45 degrees and full from 105: made
+with the arm raised to the side, the skin under the joint drawn up into
+the armpit between the pectoral fold in front and the latissimus fold
+behind, the chest and back beyond them left alone), so a bent elbow or knee keeps its sections
 across and either side of the bend within 12% of rest, and an arm raised
 to the side, forward or overhead keeps the upper arm's sections within
-15%, the body's volume within 3%, and its skin out of the torso's.
+15%, the body's volume within 3%, its skin out of the torso's, and an
+armpit at least 3.5 mm deep (4 overhead) where the skinning alone leaves
+a smooth web.
 Skin uses two material parameters (`KlyMaterialDesc.wrap`, `.toon`).
 Textures are painted on the template's atlas per texel from the template
 position (so features land on the body, not the layout), in a stylized,
@@ -865,9 +871,15 @@ bottom) on a sphere a few hundredths of the eye's radius out, the lids'
 outer surface on one about a seventh out (the margin has a thickness and
 a dark lash line, the lower one a wet lining), and the eyeball sits on
 its joint a little back in the socket, under a soft brow arch. The thumb
-leaves the palm through a ring on the hand and thumb together (its
-cones start inside the palm), with a pad and a round tip, and the
-template's grid is relaxed at its root; every finger and the thumb end in
+grows from the hand's whole outer side, wrist to knuckles (it lies along
+it, adducted; the side's far edge is the web to the index finger's
+root), through a ring on the hand and thumb together halfway to its
+knuckle (its cones start inside the palm), its rings' corners on the
+diagonals between the back and the palm and between the web and its
+outside; with a pad and a round tip, and the template's grid relaxed at
+its root, where the fit projects onto the nearest surface rather than
+along the normal through the hand (no skin by the root folded over or
+stretched across the hand on any body); every finger and the thumb end in
 a ring close to the tip, so the cap is the tip's round dome, and each
 fingertip is as wide as its last joint, with a pad on its palm side. The
 arm's field is muscled, not a tube: a deltoid capping the shoulder that
@@ -1022,7 +1034,9 @@ detected on the source, or on scene geometry through a contact query, or
 authored as `contact:<joint>` channels; a hand also has to hold its pose;
 written as channels of `KlyCharContacts` on request, an optional component
 the runtime turns into contact IK at play time, holding each contact where
-it began in the world, in the simulation ticks; sampled four times as often where
+it began in the world, in the simulation ticks (after the shoulder rhythm,
+`kly_char_secondary_step_contacts`, so a held hand on a raised arm stays
+put); sampled four times as often where
 held). The runtime bakes
 `KlyCharacter` components on the job system and applies results at tick
 boundaries; with workers the bakes are interactive and their

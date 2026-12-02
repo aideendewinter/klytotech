@@ -40,6 +40,8 @@ static void adj_free(Adj *a) {
 
 /* ---- vertex masks ---- */
 
+#define HAND_MASK (GB(G_HAND_L) | GB(G_HAND_R))
+
 static uint32_t part_mask(int part) {
     switch (part) {
     case G_TORSO: return GB(G_TORSO) | GB(G_NECK) | GB(G_ARM_L) | GB(G_ARM_R) | GB(G_LEG_L) | GB(G_LEG_R);
@@ -130,10 +132,16 @@ static float cand_sdf(const CharBody *bd, const Cands *c, KlyVec3 p) {
     return d;
 }
 
-/* Moves p along n onto the zero set; false if no root nearby. */
-static bool project(const CharBody *bd, const Cands *c, KlyVec3 p, KlyVec3 n, KlyVec3 *out) {
+/* Moves p along n onto the zero set; false if no root nearby. `local`:
+ * the root along the normal only when it is about as near as the field's
+ * distance says the surface is, else the nearest surface point (the
+ * hands: a vertex deep in the palm, where the thumb's tube leaves the
+ * side of the hand and the subdivided root sinks into it, has a normal
+ * along the palm, and the root along it is the hand's far side, centimetres
+ * away: the fitted root folded through the hand). */
+static bool project(const CharBody *bd, const Cands *c, KlyVec3 p, KlyVec3 n, bool local, KlyVec3 *out) {
     if (!c->n) return false;
-    float t0 = 0, f0 = cand_sdf(bd, c, p);
+    float t0 = 0, f0 = cand_sdf(bd, c, p), depth = fabsf(f0);
     if (fabsf(f0) < 1e-6f) {
         *out = p;
         return true;
@@ -149,7 +157,7 @@ static bool project(const CharBody *bd, const Cands *c, KlyVec3 p, KlyVec3 n, Kl
         t1 = t1 + step;
         f1 = cand_sdf(bd, c, kly_v3_add(p, kly_v3_scale(n, t1)));
     }
-    if (fabsf(f1) <= 5e-4f && fabsf(t1) <= 0.06f) {
+    if (fabsf(f1) <= 5e-4f && fabsf(t1) <= 0.06f && (!local || fabsf(t1) <= 2.0f * depth + 0.003f)) {
         *out = kly_v3_add(p, kly_v3_scale(n, t1));
         return true;
     }
@@ -301,7 +309,7 @@ void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyV
         Cands c;
         cands_for(to, p, mk[v], 0.05f, &c);
         KlyVec3 q;
-        out[v] = project(to, &c, p, n, &q) ? q : p;
+        out[v] = project(to, &c, p, n, (mk[v] & HAND_MASK) != 0, &q) ? q : p;
         /* the legs touch at the mid-plane rather than pass through each other */
         bool l = (mk[v] & GB(G_LEG_L)) != 0, r = (mk[v] & GB(G_LEG_R)) != 0;
         if (l != r) out[v].x = leg_contact_x(out[v].x, l ? 1 : -1, 1.0f);
@@ -375,7 +383,7 @@ static void smooth_toes(const CharBase *b, const CharBody *bd, KlyVec3 *P) {
  * them out (a template-wide rule, so every target agrees). */
 static void smooth_thumbs(const CharBase *b, const CharBody *bd, KlyVec3 *P) {
     KlyVec3 c[4] = { bd->joint[J_THUMB1_L], bd->joint[J_THUMB1_R], bd->joint[J_THUMB2_L], bd->joint[J_THUMB2_R] };
-    char_smooth_near(b, P, c, 4, 0.045f, 10, GB(G_HAND_L) | GB(G_HAND_R) | GB(G_THUMB_L) | GB(G_THUMB_R), -0.45f);
+    char_smooth_near(b, P, c, 4, 0.045f, 20, GB(G_HAND_L) | GB(G_HAND_R) | GB(G_THUMB_L) | GB(G_THUMB_R), -0.45f);
 }
 
 /* ---- symmetry ---- */
@@ -890,7 +898,7 @@ static void relax_near(CharBase *b, const uint32_t *mk, int iters, const KlyVec3
             Cands c;
             cands_for(bd, p, mk[v], 0.05f, &c);
             KlyVec3 q;
-            np[v] = project(bd, &c, p, n[v], &q) ? q : p;
+            np[v] = project(bd, &c, p, n[v], (mk[v] & HAND_MASK) != 0, &q) ? q : p;
         }
         KlyVec3 *t = b->v0;
         b->v0 = np;
@@ -901,6 +909,7 @@ static void relax_near(CharBase *b, const uint32_t *mk, int iters, const KlyVec3
     kly_free(np);
     adj_free(&adj);
 }
+
 
 void base_build_template(CharBase *b, const KlyCharBaseDesc *desc) {
     b->seed = desc ? desc->seed : 0;
@@ -978,7 +987,7 @@ void base_build_template(CharBase *b, const KlyCharBaseDesc *desc) {
         Cands c;
         cands_for(&b->body0, p, mk[v], 0.06f, &c);
         KlyVec3 q;
-        if (project(&b->body0, &c, p, n[v], &q)) b->v0[v] = q;
+        if (project(&b->body0, &c, p, n[v], (mk[v] & HAND_MASK) != 0, &q)) b->v0[v] = q;
     }
     kly_free(rim);
     symmetrize_positions(b, b->v0);

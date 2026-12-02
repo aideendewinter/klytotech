@@ -919,6 +919,103 @@ KLY_TEST(character_hands_thumb_and_finger_gaps) {
     kly_char_baker_destroy(bk);
 }
 
+/* The thumb's root lies flat on every body: next to no skin near it is
+ * folded over (a fold shows as a dark spike by the thumb, the inside of
+ * the hand seen through the folded skin; a point half a millimetre out
+ * along a folded triangle's normal is inside the body: the generalised
+ * winding number of the skin round the hand there is 1 or -1, not 0),
+ * and no triangle there is stretched across the hand (the fit projecting
+ * the root through the palm onto its far side left edges of several
+ * centimetres and sheets of folded skin, tens of square centimetres,
+ * through the hand). A few square millimetres stay folded in the crease
+ * on the palm's side of the web. Both hands, the gallery (a child among
+ * them) and the extremes. */
+static double solid_angle(KlyVec3 a, KlyVec3 b, KlyVec3 c) {
+    double la = kly_v3_len(a), lb = kly_v3_len(b), lc = kly_v3_len(c);
+    double det = kly_v3_dot(a, kly_v3_cross(b, c));
+    double den = la * lb * lc + kly_v3_dot(a, b) * lc + kly_v3_dot(b, c) * la + kly_v3_dot(c, a) * lb;
+    return 2.0 * atan2(det, den);
+}
+
+KLY_TEST(character_thumb_root_has_no_folds) {
+    static const struct { const char *p; float v; } extremes[][2] = {
+        { { "fat", 1 }, { "fat_arms", 1 } }, { { "muscle", 1 }, { "presentation", 1 } }, { { "presentation", -1 }, { "fat", 0 } },
+        { { "presentation", 1 }, { "fat", 1 } },
+    };
+    KlyCharBaker *bk = kly_char_baker_create(shared_base());
+    KlyCharBakeOptions o = bake_opts(false);
+    o.gates.young_ages = true;
+    int nbodies = GALLERY_COUNT + (int)KLY_ARRAY_COUNT(extremes);
+    float worst_folded = 0;
+    float worst_edge = 0;
+    for (int i = 0; i < nbodies; ++i) {
+        KlyCharacter c;
+        KlyCharGates g = kly_char_gates_default();
+        if (i < GALLERY_COUNT) {
+            gallery_character(i, &c);
+        } else {
+            kly_char_init(&c);
+            for (int k = 0; k < 2; ++k)
+                kly_char_set(&c, (uint32_t)kly_char_param_find(extremes[i - GALLERY_COUNT][k].p), extremes[i - GALLERY_COUNT][k].v, &g);
+        }
+        c.garments.len = 0;
+        kly_char_baker_update(bk, &c, &o);
+        const KlyCharBake *r = kly_char_baker_result(bk);
+        int32_t skin = kly_char_bake_find_material(r, "skin");
+        for (int side = 0; side < 2; ++side) {
+            int o2 = side ? J_SIDE_OFFSET : 0;
+            if (c.limbs[side ? KLY_CHAR_ARM_RIGHT : KLY_CHAR_ARM_LEFT].cut) continue;
+            KlyVec3 t1 = r->joints_desc[J_THUMB1_L + o2].position;
+            float hand = kly_v3_dist(r->joints_desc[J_MIDDLE1_L + o2].position, r->joints_desc[J_HAND_L + o2].position);
+            /* the skin round the hand (a cut far up the arm leaves a
+             * hole whose solid angle from the hand is negligible) */
+            KlyVec(uint32_t) tris = { 0 }, near = { 0 };
+            for (uint32_t s = 0; s < r->submesh_count; ++s) {
+                if ((int32_t)r->submeshes[s].material != skin) continue;
+                for (uint32_t t = r->submeshes[s].first_index; t + 2 < r->submeshes[s].first_index + r->submeshes[s].index_count; t += 3) {
+                    KlyVec3 m = kly_v3_scale(kly_v3_add(kly_v3_add(r->positions[r->indices[t]], r->positions[r->indices[t + 1]]),
+                                                        r->positions[r->indices[t + 2]]),
+                                             1.0f / 3.0f);
+                    float d = kly_v3_dist(m, t1);
+                    if (d < 5.0f * hand) kly_vec_push(&tris, t);
+                    if (d < 0.4f * hand) kly_vec_push(&near, t);
+                }
+            }
+            float folded = 0; /* m^2 */
+            float edge = 0;
+            for (uint32_t k = 0; k < near.len; ++k) {
+                const uint32_t *ix = &r->indices[near.data[k]];
+                KlyVec3 a = r->positions[ix[0]], b = r->positions[ix[1]], cc = r->positions[ix[2]];
+                edge = fmaxf(edge, fmaxf(kly_v3_dist(a, b), fmaxf(kly_v3_dist(b, cc), kly_v3_dist(cc, a))));
+                KlyVec3 n = kly_v3_cross(kly_v3_sub(b, a), kly_v3_sub(cc, a));
+                if (kly_v3_len2(n) < 1e-14f) continue;
+                KlyVec3 q = kly_v3_add(kly_v3_scale(kly_v3_add(kly_v3_add(a, b), cc), 1.0f / 3.0f), kly_v3_scale(kly_v3_norm(n), 0.0005f));
+                double w = 0;
+                for (uint32_t u = 0; u < tris.len; ++u) {
+                    const uint32_t *jx = &r->indices[tris.data[u]];
+                    w += solid_angle(kly_v3_sub(r->positions[jx[0]], q), kly_v3_sub(r->positions[jx[1]], q), kly_v3_sub(r->positions[jx[2]], q));
+                }
+                if (fabs(w / (4.0 * KLY_PI)) > 0.5) folded += 0.5f * kly_v3_len(n);
+            }
+            /* (12 square millimetres on a hand 97 mm long) */
+            float allow = 12e-6f * (hand / 0.097f) * (hand / 0.097f);
+            if (folded > allow || edge > 0.25f * hand)
+                fprintf(stderr, "    body %d side %d: %.1f mm2 by the thumb's root folded over, longest edge %.1f mm (hand %.1f mm)\n", i, side,
+                        (double)folded * 1e6, (double)edge * 1e3, (double)hand * 1e3);
+            KLY_EXPECT(folded <= allow);
+            KLY_EXPECT(edge < 0.25f * hand);
+            worst_folded = fmaxf(worst_folded, folded);
+            worst_edge = fmaxf(worst_edge, edge / hand);
+            kly_vec_free(&tris);
+            kly_vec_free(&near);
+        }
+        kly_char_fini(&c);
+    }
+    fprintf(stderr, "    note: thumb roots: at most %.1f mm2 folded, longest edge %.2f of the hand's length\n", (double)worst_folded * 1e6,
+            (double)worst_edge);
+    kly_char_baker_destroy(bk);
+}
+
 KLY_TEST(character_bake_gallery) {
     KlyCharBaker *bk = kly_char_baker_create(shared_base());
     KlyCharBakeOptions o = bake_opts(true);
@@ -3451,5 +3548,3 @@ KLY_TEST_SLOW(character_bake_timings) {
     kly_char_fini(&c);
     kly_char_baker_destroy(bk);
 }
-
-

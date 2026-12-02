@@ -333,7 +333,16 @@ static void person(int i, KlyCharacter *c) {
         c->limbs[p->limb].prosthetic = p->prosthetic;
         c->limbs[p->limb].color = kly_v3(0.3f, 0.32f, 0.35f);
     }
-    for (int g = 0; g < 4 && p->garments[g]; ++g) kly_char_add_garment(c, (KlyCharGarmentKind)(p->garments[g] - 1), p->colors[g]);
+    /* KLY_SHOT_BARE=1: no tops or coats (for reviewing the body: arms,
+     * armpits, hands) */
+    const char *bare = getenv("KLY_SHOT_BARE");
+    for (int g = 0; g < 4 && p->garments[g]; ++g) {
+        KlyCharGarmentKind k = (KlyCharGarmentKind)(p->garments[g] - 1);
+        if (bare && bare[0] == '1' && (k == KLY_CHAR_GARMENT_TSHIRT || k == KLY_CHAR_GARMENT_LONGSLEEVE || k == KLY_CHAR_GARMENT_TOP ||
+                                      k == KLY_CHAR_GARMENT_COAT))
+            continue;
+        kly_char_add_garment(c, k, p->colors[g]);
+    }
     /* KLY_SHOT_HAIR="style,facial;style,facial;...": other hair for the
      * lineup's people, in order (for reviewing every style across skin
      * tones; -1 keeps a person's own) */

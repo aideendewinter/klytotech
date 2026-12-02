@@ -1364,6 +1364,73 @@ static KlyVec3 seg_closest(KlyVec3 p, KlyVec3 a, KlyVec3 b) {
     return kly_v3_add(a, kly_v3_scale(ab, t));
 }
 
+static void bend_emit(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_first, uint32_t c);
+
+/* A bend corrective's delta d (bind space) on template vertex v. */
+static void bend_record(KlyCharBaker *bk, MorphScratch *ms, uint32_t v, KlyVec3 d) {
+    ms->dw[v] = d;
+    ms->in_s[v] = 1;
+    kly_vec_push(&ms->sup, v);
+    for (uint32_t r = bk->gr_start[v]; r < bk->gr_start[v + 1]; ++r) {
+        uint32_t o = bk->gr_list[r];
+        if (!ms->rm[o]) kly_vec_push(&ms->marked, o);
+        ms->rm[o] = 1;
+        ms->ro[o] = d;
+    }
+}
+
+/* The axilla's corrective (kly_char_joint_bend_name "jointBend.L.axilla"):
+ * an arm raised from the side takes the skin between the chest and the
+ * arm with it as a smooth web; the corrective models the armpit's hollow
+ * between its two folds, the pectoral's in front and the latissimus's
+ * behind. Made with the arm raised to the side as the shoulder's
+ * corrective is (the joint bent by CHAR_BEND_ANGLE about its hinge, the
+ * skin turned by its arm share as the dual quaternions blend it): the
+ * skin under the joint, between the folds, is drawn up into the armpit
+ * (towards the joint), most along the line between the folds and less
+ * towards them and out along the arm and down the side, so the folds
+ * stand as the edges of the hollow; the chest and the back beyond the
+ * folds keep their shape. The secondary motion drives it by the arm's
+ * elevation however it is raised (char_axilla_weight). */
+static void axilla_morph(KlyCharBaker *bk, MorphScratch *ms, uint32_t c) {
+    const CharBase *b = bk->b;
+    CharBend bd;
+    char_bend(c, &bd);
+    float S = bk->scale, R = bd.radius * S;
+    KlyVec3 pj = bk->jw[bd.j], pe = bk->jw[bd.e];
+    KlyVec3 h = char_bend_hinge(&bd, pj, pe);
+    float sx = pj.x >= 0 ? 1.0f : -1.0f;
+    const float th = CHAR_BEND_ANGLE, ch = cm_cos(0.5f * th), sh = cm_sin(0.5f * th);
+    /* the hollow's centre in the raised pose: under the joint, a little in */
+    KlyVec3 hc = kly_v3_add(pj, kly_v3(-0.25f * R * sx, -0.95f * R, -0.05f * R));
+    kly_vec_clear(&ms->sup);
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        if (b->vfixed[v]) continue;
+        KlyVec3 p = bk->pw[v];
+        if (kly_v3_dist(p, pj) > 3.0f * R) continue;
+        float W1 = 0;
+        for (int k = 0; k < 4; ++k)
+            if (b->sw[v][k] > 0 && char_joint_below(b->sj[v][k], bd.root)) W1 += b->sw[v][k];
+        W1 = cm_saturate(W1);
+        float qx = (1.0f - W1) + W1 * ch, qy = W1 * sh, qn = sqrtf(qx * qx + qy * qy);
+        KlyQuat qv = { h.x * qy / qn, h.y * qy / qn, h.z * qy / qn, qx / qn };
+        KlyVec3 pp = kly_v3_add(pj, kly_quat_rotate(qv, kly_v3_sub(p, pj)));
+        KlyVec3 r = kly_v3_sub(pp, hc);
+        /* across the hollow (front to back) narrow, between the folds;
+         * round it (out along the arm, down the side) broader */
+        float az = r.z / (0.42f * R), axy = (r.x * r.x + r.y * r.y) / (0.85f * R * 0.85f * R);
+        float g = cm_exp(-az * az) * cm_exp(-axy);
+        if (g < 1e-3f) continue;
+        KlyVec3 dir = kly_v3_sub(pj, pp);
+        float dl = kly_v3_len(dir);
+        if (dl < 1e-6f) continue;
+        KlyVec3 dpos = kly_v3_scale(dir, 0.38f * R * g / dl);
+        KlyVec3 d = kly_quat_rotate(kly_quat_conj(qv), dpos);
+        if (kly_v3_len2(d) < 1e-12f * S * S) continue;
+        bend_record(bk, ms, v, d);
+    }
+}
+
 /* Pose correctives of the joints' bends (kly_char_joint_bend_name: elbow,
  * knee, shoulder and hip of each side; the secondary motion drives each
  * by its bend, weight 1 at CHAR_BEND_ANGLE). Each is made by bending the
@@ -1382,6 +1449,12 @@ static KlyVec3 seg_closest(KlyVec3 p, KlyVec3 a, KlyVec3 b) {
 static void joint_bend_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_first) {
     float S = bk->scale;
     for (uint32_t c = 0; c < CHAR_BEND_COUNT; ++c) {
+        if (c % CHAR_BEND_SIDE == CHAR_BEND_AXILLA) {
+            kly_vec_clear(&ms->sup);
+            axilla_morph(bk, ms, c);
+            bend_emit(bk, ms, part_first, c);
+            continue;
+        }
         CharBend bd;
         char_bend(c, &bd);
         KlyVec3 pj = bk->jw[bd.j], pe = bk->jw[bd.e], pa = bd.a >= 0 ? bk->jw[bd.a] : pj;
@@ -1450,44 +1523,42 @@ static void joint_bend_morphs(KlyCharBaker *bk, MorphScratch *ms, const uint32_t
             if (dl2 > 0.7f * R) dpos = kly_v3_scale(dpos, 0.7f * R / dl2);
             KlyVec3 d = kly_quat_rotate(kly_quat_conj(qv), dpos);
             if (kly_v3_len2(d) < 1e-12f * S * S) continue;
-            ms->dw[v] = d;
-            ms->in_s[v] = 1;
-            kly_vec_push(&ms->sup, v);
-            for (uint32_t r = bk->gr_start[v]; r < bk->gr_start[v + 1]; ++r) {
-                uint32_t o = bk->gr_list[r];
-                if (!ms->rm[o]) kly_vec_push(&ms->marked, o);
-                ms->rm[o] = 1;
-                ms->ro[o] = d;
-            }
+            bend_record(bk, ms, v, d);
         }
-        /* bound parts on that skin follow it */
-        kly_vec_clear(&ms->touched);
-        for (uint32_t i = 0; i < ms->sup.len; ++i) {
-            uint32_t v = ms->sup.data[i];
-            for (uint32_t k = ms->bind_start[v]; k < ms->bind_start[v + 1]; ++k) {
-                uint32_t o = ms->bind_list[k];
-                if (ms->bmark[o]) continue;
-                ms->bmark[o] = 1;
-                kly_vec_push(&ms->touched, o);
-            }
-        }
-        for (uint32_t i = 0; i < ms->touched.len; ++i) {
-            uint32_t o = ms->touched.data[i];
-            ms->bmark[o] = 0;
-            if (o - bk->strand_v0 < bk->strand_vn) continue;
-            const CharPart *bp = &bk->parts.data[ms->part_of[o]];
-            KlyVec3 d = bound_delta(bk, ms, &bp->bind.data[o - part_first[ms->part_of[o]]], false);
-            if (d.x == 0 && d.y == 0 && d.z == 0) continue;
-            if (!ms->rm[o]) kly_vec_push(&ms->marked, o);
-            ms->rm[o] = 1;
-            ms->ro[o] = d;
-        }
-        for (uint32_t i = 0; i < ms->sup.len; ++i) ms->in_s[ms->sup.data[i]] = 0, ms->dw[ms->sup.data[i]] = kly_v3(0, 0, 0);
-        kly_vec_clear(&ms->sup);
-        if (!ms->marked.len) continue;
-        emit_morph(bk, ms, kly_char_joint_bend_name(c), KLY_CHAR_MORPH_POSE, -1, 0.0f, 0);
-        kly_vec_push(ms->otarget, UINT32_MAX);
+        bend_emit(bk, ms, part_first, c);
     }
+}
+
+/* A bend corrective's end: the bound parts on the skin it moved follow
+ * it, and it is emitted when it moves anything. */
+static void bend_emit(KlyCharBaker *bk, MorphScratch *ms, const uint32_t *part_first, uint32_t c) {
+    /* bound parts on that skin follow it */
+    kly_vec_clear(&ms->touched);
+    for (uint32_t i = 0; i < ms->sup.len; ++i) {
+        uint32_t v = ms->sup.data[i];
+        for (uint32_t k = ms->bind_start[v]; k < ms->bind_start[v + 1]; ++k) {
+            uint32_t o = ms->bind_list[k];
+            if (ms->bmark[o]) continue;
+            ms->bmark[o] = 1;
+            kly_vec_push(&ms->touched, o);
+        }
+    }
+    for (uint32_t i = 0; i < ms->touched.len; ++i) {
+        uint32_t o = ms->touched.data[i];
+        ms->bmark[o] = 0;
+        if (o - bk->strand_v0 < bk->strand_vn) continue;
+        const CharPart *bp = &bk->parts.data[ms->part_of[o]];
+        KlyVec3 d = bound_delta(bk, ms, &bp->bind.data[o - part_first[ms->part_of[o]]], false);
+        if (d.x == 0 && d.y == 0 && d.z == 0) continue;
+        if (!ms->rm[o]) kly_vec_push(&ms->marked, o);
+        ms->rm[o] = 1;
+        ms->ro[o] = d;
+    }
+    for (uint32_t i = 0; i < ms->sup.len; ++i) ms->in_s[ms->sup.data[i]] = 0, ms->dw[ms->sup.data[i]] = kly_v3(0, 0, 0);
+    kly_vec_clear(&ms->sup);
+    if (!ms->marked.len) return;
+    emit_morph(bk, ms, kly_char_joint_bend_name(c), KLY_CHAR_MORPH_POSE, -1, 0.0f, 0);
+    kly_vec_push(ms->otarget, UINT32_MAX);
 }
 
 /* The corrective's re-bake: the garments, the hair cap and facial hair
