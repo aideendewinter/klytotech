@@ -715,10 +715,8 @@ bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out) {
         /* each a little off the growth (no rows of parallel strokes) */
         g = kly_v3_add(g, kly_v3(0.5f * (lhash(hk, 11) - 0.5f), 0, 0));
         /* none under the chin's turn (they pointed down into its shadow
-         * as dark tufts) or at a moustache's lip edge (their tips lay on
-         * the lip as specks): the shell is the hair there */
+         * as dark tufts): the shell is the hair there */
         if (!neck && nrm.y < -0.55f) continue;
-        if (stache && f < 0.004f) continue;
         if (facial == KLY_CHAR_FACIAL_SHORT_BEARD && f > 0.008f && lhash(hk, 9) < 0.5f) continue; /* inside: mostly the shell */
         /* a soft mass: thin cards lying close along the growth, their
          * roots tucked into the shell; near its edge they take the
@@ -731,8 +729,8 @@ bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out) {
         len *= (0.8f + 0.4f * lhash(hk, 1)) * (neck ? 0.6f : 1.0f);
         /* ending inside the shell (a full beard's a little past it): its
          * feathered edge is the hair's edge, no cards hang over the skin */
-        len = fminf(len, (full ? 1.5f : 0.9f) * f);
-        if (len < 0.0075f) continue; /* (shorter ones read as thorns, not strokes) */
+        len = fminf(len, (full ? 1.5f : 1.2f) * f);
+        if (len < 0.006f) continue; /* (shorter ones read as thorns, not strokes) */
         float base = full ? 0.012f + 0.012f * cm_saturate((m.y - p.y) / 0.06f)
                      : facial == KLY_CHAR_FACIAL_SHORT_BEARD ? 0.0045f : 0.0035f;
         float hw = (full ? 0.0024f : 0.0018f) * (0.8f + 0.4f * lhash(hk, 2));
