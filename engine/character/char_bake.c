@@ -97,7 +97,9 @@ typedef struct RigidGen {
  * garments by kind, then the hair cap and facial hair). */
 #define FOLLOW_HAIR KLY_CHAR_GARMENT_COUNT
 #define FOLLOW_FACIAL (KLY_CHAR_GARMENT_COUNT + 1)
-#define FOLLOW_COUNT (KLY_CHAR_GARMENT_COUNT + 2)
+#define FOLLOW_LOCKS (KLY_CHAR_GARMENT_COUNT + 2)        /* the hair's lock cards (bound, not pushed out) */
+#define FOLLOW_FACIAL_LOCKS (KLY_CHAR_GARMENT_COUNT + 3) /* facial hair's */
+#define FOLLOW_COUNT (KLY_CHAR_GARMENT_COUNT + 4)
 
 #define BAKE_JOINT_MAX 128 /* the standard skeleton and the hair rig (KLY_CHAR_JOINT_MAX) */
 #define BAKE_COLLIDER_MAX 32
@@ -146,13 +148,24 @@ struct KlyCharBaker {
     CharAttach facial;
     int facial_key;
     bool facial_ok, facial_valid;
+    CharAttach locks, flocks; /* lock cards: the hair's (key hair_key), facial hair's (facial_key) */
+    /* the growth direction (template) of each vertex of the hair cap and
+     * facial hair (zero: none, the atlas strip's tubes and knots), and
+     * this bake's first output vertex of their parts (UINT32_MAX: none):
+     * their tangents run along it (compute_tangents) */
+    KlyVec(KlyVec3) strand_dir[2];
+    uint32_t strand_dir_o0[2];
+    uint64_t locks_key;
+    int flocks_key;
+    bool locks_ok, locks_valid, flocks_ok, flocks_valid;
     CharAttach garment[KLY_CHAR_GARMENT_COUNT];
     uint32_t garment_rank[KLY_CHAR_GARMENT_COUNT];
     bool garment_valid[KLY_CHAR_GARMENT_COUNT], garment_ok[KLY_CHAR_GARMENT_COUNT];
     int32_t garment_part[KLY_CHAR_GARMENT_COUNT]; /* index in parts this bake, -1 = not worn */
     /* the attachments that follow live shapes pushed out of the body (the
-     * garments, the hair cap, facial hair; FOLLOW_*): their part this bake */
-    int32_t follow_part[KLY_CHAR_GARMENT_COUNT + 2];
+     * garments, the hair cap, facial hair, their locks; FOLLOW_*): their
+     * part this bake */
+    int32_t follow_part[FOLLOW_COUNT];
     CharTexel *gbuf;
     uint32_t gbuf_size;
     KlyCharBytes hair_px, hair_col_px; /* the cards' strands: grey, and in the hair's colour */
@@ -230,7 +243,7 @@ struct KlyCharBaker {
     /* the live garment corrective's pushed garments, for these weights */
     CharPartVec lp_parts;
     PushCache lp_push; /* its push-out's (what didn't move since keeps its result) */
-    int32_t lp_of[KLY_CHAR_GARMENT_COUNT + 2];
+    int32_t lp_of[FOLLOW_COUNT];
     KlyVec(float) lp_w;
     bool lp_valid, lp_any;
     MorphVec r_morph;
@@ -283,7 +296,11 @@ struct KlyCharBaker {
 static void live_rig_free(KlyCharBaker *bk);
 
 static const CharAttach *follow_attach(const KlyCharBaker *bk, int a) {
-    return a < KLY_CHAR_GARMENT_COUNT ? &bk->garment[a] : a == FOLLOW_HAIR ? &bk->hair : &bk->facial;
+    return a < KLY_CHAR_GARMENT_COUNT ? &bk->garment[a]
+           : a == FOLLOW_HAIR         ? &bk->hair
+           : a == FOLLOW_FACIAL       ? &bk->facial
+           : a == FOLLOW_LOCKS        ? &bk->locks
+                                      : &bk->flocks;
 }
 
 /* The attachment a bound part of this bake was evaluated from (NULL: none). */
@@ -627,6 +644,10 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     kly_vec_free(&bk->hair_col_px);
     attach_free(&bk->hair);
     attach_free(&bk->facial);
+    attach_free(&bk->locks);
+    attach_free(&bk->flocks);
+    kly_vec_free(&bk->strand_dir[0]);
+    kly_vec_free(&bk->strand_dir[1]);
     for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) attach_free(&bk->garment[g]);
     kly_free(bk->gbuf);
     for (int t = 0; t < TEX_COUNT; ++t) char_maps_free(&bk->tex[t]);
@@ -1036,6 +1057,21 @@ static void compute_tangents(KlyCharBaker *bk) {
         t = kly_v3_norm(t);
         float w = kly_v3_dot(kly_v3_cross(n, t), t2[v]) < 0 ? -1.0f : 1.0f;
         bk->o_tan.data[v] = kly_v4(t.x, t.y, t.z, w);
+    }
+    /* the hair cap's and facial hair's strands run along their growth
+     * direction, not the atlas's v: the bitangent (the hair shader's
+     * strand, n x t) is the direction in the tangent plane */
+    for (int k = 0; k < 2; ++k) {
+        if (bk->strand_dir_o0[k] == UINT32_MAX) continue;
+        for (uint32_t i = 0; i < bk->strand_dir[k].len && bk->strand_dir_o0[k] + i < nv; ++i) {
+            uint32_t v = bk->strand_dir_o0[k] + i;
+            KlyVec3 g = bk->strand_dir[k].data[i], n = bk->o_nrm.data[v];
+            if (g.x == 0 && g.y == 0 && g.z == 0) continue;
+            g = kly_v3_sub(g, kly_v3_scale(n, kly_v3_dot(n, g)));
+            if (kly_v3_len2(g) < 1e-8f) continue;
+            KlyVec3 t = kly_v3_norm(kly_v3_cross(kly_v3_norm(g), n));
+            bk->o_tan.data[v] = kly_v4(t.x, t.y, t.z, 1.0f);
+        }
     }
 }
 
@@ -2888,13 +2924,17 @@ static void material_for(KlyCharBaker *bk, int slot, const KlyCharacter *c, bool
         d->toon = toon ? 3.0f : 0.0f;
         if (textures && bk->ti[TEX_HAIR][0] >= 0) {
             m->texture = bk->ti[TEX_HAIR][0];
-            /* the strands texture is painted in the hair's colour */
+            /* the strands texture is painted in the hair's colour; its
+             * alpha feathers the hairline and the beard's edges */
             d->base_color = kly_v4(1, 1, 1, 1);
+            d->flags |= KLY_RENDER_MATERIAL_ALPHA_MASK | KLY_RENDER_MATERIAL_ALPHA_DITHER;
+            d->alpha_cutoff = 0.5f;
         }
         break;
     }
     case MAT_HAIR_CARDS:
-        snprintf(name, 32, "hair.cards");
+    case MAT_HAIR_LOCKS: /* the same texture: lock cards bound to the body, over the scalp and the beard */
+        snprintf(name, 32, slot == MAT_HAIR_CARDS ? "hair.cards" : "hair.locks");
         d->base_color = lin4(kly_char_hair_srgb(&c->hair), 1);
         d->roughness = 0.5f;
         d->flags = KLY_RENDER_MATERIAL_DOUBLE_SIDED | KLY_RENDER_MATERIAL_HAIR |
@@ -2963,6 +3003,9 @@ static uint64_t hair_key(const KlyCharHair *h) {
     uint64_t k = kly_hash_u64((uint64_t)h->style + 1);
     k = kly_hash_combine(k, (uint64_t)(int64_t)(h->length * 1000.0f));
     k = kly_hash_combine(k, (uint64_t)(int64_t)(h->volume * 1000.0f));
+    k = kly_hash_combine(k, (uint64_t)(int64_t)(h->coil * 1000.0f));
+    k = kly_hash_combine(k, (uint64_t)(int64_t)(h->clump * 1000.0f));
+    k = kly_hash_combine(k, (uint64_t)(int64_t)(h->shrinkage * 1000.0f));
     return k;
 }
 
@@ -3626,6 +3669,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         attach_free(&bk->hair);
         bk->hair_ok = attach_hair(b, &c.hair, &bk->hair);
         bk->hair_key = hk;
+        hair_strand_dirs(b, &c.hair, &bk->hair, &bk->strand_dir[0]);
         bk->hair_valid = true;
         bk->bind_gen++;
     }
@@ -3655,10 +3699,26 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         bk->joint_count = J_COUNT + bk->rig.guides.len * HAIR_BONES;
     }
     bk->strand_part_count = bk->parts.len - bk->strand_part_first;
+    /* the lock cards over the cap (springing with it on shell styles) */
+    if (!bk->locks_valid || bk->locks_key != hk) {
+        attach_free(&bk->locks);
+        bk->locks_ok = attach_hair_locks(b, &c.hair, bk->jobs, &bk->locks);
+        bk->locks_key = hk;
+        bk->locks_valid = true;
+        bk->bind_gen++;
+    }
+    bk->follow_part[FOLLOW_LOCKS] = -1;
+    if (bk->locks_ok) {
+        CharPart *lp = kly_vec_push_zero(&bk->parts);
+        attach_eval(&bk->locks, &ps, lp);
+        bk->follow_part[FOLLOW_LOCKS] = (int32_t)(bk->parts.len - 1);
+        if (bk->rig_ok) hair_shell_skin(&bk->rig, bk->locks.p.data, bk->locks.bind.data, J_COUNT, lp);
+    }
     if (!bk->facial_valid || bk->facial_key != c.hair.facial) {
         attach_free(&bk->facial);
         bk->facial_ok = attach_facial_hair(b, c.hair.facial, &bk->facial);
         bk->facial_key = c.hair.facial;
+        hair_strand_dirs(b, NULL, &bk->facial, &bk->strand_dir[1]);
         bk->facial_valid = true;
         bk->bind_gen++;
     }
@@ -3667,6 +3727,18 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     if (bk->facial_ok) {
         attach_eval(&bk->facial, &ps, kly_vec_push_zero(&bk->parts));
         bk->follow_part[FOLLOW_FACIAL] = (int32_t)(bk->parts.len - 1);
+    }
+    if (!bk->flocks_valid || bk->flocks_key != c.hair.facial) {
+        attach_free(&bk->flocks);
+        bk->flocks_ok = attach_facial_locks(b, c.hair.facial, &bk->flocks);
+        bk->flocks_key = c.hair.facial;
+        bk->flocks_valid = true;
+        bk->bind_gen++;
+    }
+    bk->follow_part[FOLLOW_FACIAL_LOCKS] = -1;
+    if (bk->flocks_ok) {
+        attach_eval(&bk->flocks, &ps, kly_vec_push_zero(&bk->parts));
+        bk->follow_part[FOLLOW_FACIAL_LOCKS] = (int32_t)(bk->parts.len - 1);
     }
     /* garments, inner layers first; the cover layer where anatomy isn't baked */
     bool wear[KLY_CHAR_GARMENT_COUNT] = { 0 };
@@ -3790,6 +3862,8 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         kly_vec_push(&bk->o_sub, sm);
         nmat++;
     }
+    bk->strand_dir_o0[0] = bk->follow_part[FOLLOW_HAIR] >= 0 ? part_first[bk->follow_part[FOLLOW_HAIR]] : UINT32_MAX;
+    bk->strand_dir_o0[1] = bk->follow_part[FOLLOW_FACIAL] >= 0 ? part_first[bk->follow_part[FOLLOW_FACIAL]] : UINT32_MAX;
     /* tangents on a worker while the skeleton and the morphs are made
      * (which don't read them); the result takes them at the end */
     KlyJobCounter tanc = { 0 };
@@ -3965,8 +4039,13 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         for (int g = 0; g < KLY_CHAR_GARMENT_COUNT; ++g) any_cloth = any_cloth || mat_n[MAT_GARMENT + g];
         uint32_t half = tex_size >= 128 ? tex_size / 2 : tex_size;
         uint64_t key[TEX_COUNT];
-        key[TEX_SKIN] = kly_hash_combine(kly_hash_bytes(&c.skin, sizeof c.skin, c.seed),
-                                         kly_hash_bytes(&c.hair, offsetof(KlyCharHair, dye) + sizeof(KlyVec3), 7));
+        /* the skin reads the hair's colour, style, facial hair and brows,
+         * not its shape (a hair length drag repaints no skin) */
+        KlyVec3 hair_srgb = kly_char_hair_srgb(&c.hair);
+        uint64_t hk_skin = kly_hash_combine(kly_hash_bytes(&hair_srgb, sizeof hair_srgb, 7),
+                                            ((uint64_t)(uint32_t)c.hair.style << 32) | (uint32_t)c.hair.facial);
+        hk_skin = kly_hash_combine(hk_skin, (uint64_t)(int64_t)(c.hair.brows * 1e6f));
+        key[TEX_SKIN] = kly_hash_combine(kly_hash_bytes(&c.skin, sizeof c.skin, c.seed), hk_skin);
         key[TEX_SKIN] = kly_hash_combine(key[TEX_SKIN], ((uint64_t)nudity << 1) | (uint64_t)chest);
         key[TEX_SKIN] = kly_hash_combine(key[TEX_SKIN], kly_hash_bytes(&c.anatomy, sizeof c.anatomy, 3));
         key[TEX_EYES] = kly_hash_bytes(&c.eyes, sizeof c.eyes, 11);
@@ -3975,6 +4054,9 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
             key[TEX_CLOTH] = kly_hash_combine(key[TEX_CLOTH], kly_hash_bytes(&c.garments.data[i], sizeof(KlyCharGarment), i));
         KlyVec3 hair_col = kly_char_hair_srgb(&c.hair);
         key[TEX_HAIR] = kly_hash_combine(kly_hash_u64((uint64_t)c.hair.style + 1), (uint64_t)c.hair.facial + 1);
+        /* what the hair's painting reads of its volume: coils and sections */
+        key[TEX_HAIR] = kly_hash_combine(key[TEX_HAIR], (uint64_t)(int64_t)(c.hair.coil * 1e6f));
+        key[TEX_HAIR] = kly_hash_combine(key[TEX_HAIR], (uint64_t)(int64_t)(c.hair.clump * 1e6f));
         key[TEX_HAIR] = kly_hash_combine(key[TEX_HAIR], kly_hash_bytes(&hair_col, sizeof hair_col, 5));
         bool want[TEX_COUNT] = { true, true, any_cloth, mat_n[MAT_HAIR] > 0 };
         for (int t = 0; t < TEX_COUNT; ++t) {
@@ -4006,9 +4088,9 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
                 bk->o_tex[ntex++] = (KlyCharTexture){ names[t][k], m->w, m->h, m->mips, px[k]->data, px[k]->len, bk->tex_hash[t][k], k > 0 };
             }
         }
-        if (mat_n[MAT_HAIR_CARDS]) {
+        if (mat_n[MAT_HAIR_CARDS] || mat_n[MAT_HAIR_LOCKS]) {
             if (!bk->hair_tex_valid) {
-                hair_texture(&bk->hair_px, &bk->hair_w, &bk->hair_h, &bk->hair_mips);
+                hair_texture(&bk->hair_px, &bk->hair_w, &bk->hair_h, &bk->hair_mips, bk->jobs);
                 bk->hair_hash = kly_hash_bytes(bk->hair_px.data, bk->hair_px.len, 0);
                 bk->hair_tex_valid = true;
             }

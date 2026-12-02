@@ -283,7 +283,7 @@ static const Person people[] = {
       0.5f, 0.15f, 0.75f, 0.5f, KLY_CHAR_GLASSES_RECT, KLY_CHAR_HEARING_NONE, KLY_CHAR_LEG_LEFT, KLY_CHAR_LIMB_MIDDLE, true,
       false, { 0 }, { G(LONGSLEEVE), G(SHORTS), G(SHOES) },
       { { 0.55f, 0.15f, 0.12f }, { 0.35f, 0.32f, 0.25f }, { 0.25f, 0.2f, 0.15f } } },
-    { -0.2f, 1.76f, 31, 0.85f, 0.2f, 0.97f, 0, 0.55f, KLY_CHAR_UNDERTONE_NEUTRAL, KLY_CHAR_HAIR_BRAIDS, KLY_CHAR_FACIAL_NONE,
+    { -0.2f, 1.76f, 31, 0.85f, 0.2f, 0.97f, 0, 0.55f, KLY_CHAR_UNDERTONE_NEUTRAL, KLY_CHAR_HAIR_BOX_BRAIDS, KLY_CHAR_FACIAL_NONE,
       1.0f, 0.1f, 0, 0.6f, KLY_CHAR_GLASSES_NONE, KLY_CHAR_HEARING_NONE, KLY_CHAR_ARM_RIGHT, KLY_CHAR_LIMB_MIDDLE, false,
       false, { 0 }, { G(TOP), G(PANTS), G(SHOES) },
       { { 0.95f, 0.85f, 0.3f }, { 0.12f, 0.12f, 0.16f }, { 0.9f, 0.9f, 0.88f } } },
@@ -334,6 +334,20 @@ static void person(int i, KlyCharacter *c) {
         c->limbs[p->limb].color = kly_v3(0.3f, 0.32f, 0.35f);
     }
     for (int g = 0; g < 4 && p->garments[g]; ++g) kly_char_add_garment(c, (KlyCharGarmentKind)(p->garments[g] - 1), p->colors[g]);
+    /* KLY_SHOT_HAIR="style,facial;style,facial;...": other hair for the
+     * lineup's people, in order (for reviewing every style across skin
+     * tones; -1 keeps a person's own) */
+    const char *ov = getenv("KLY_SHOT_HAIR");
+    for (int k = 0; ov && *ov && k <= i; ++k) {
+        int st = -1, fa = -1, used = 0;
+        if (sscanf(ov, " %d,%d%n", &st, &fa, &used) != 2) break;
+        if (k == i) {
+            if (st >= 0 && st < KLY_CHAR_HAIR_COUNT) c->hair.style = st;
+            if (fa >= 0 && fa < KLY_CHAR_FACIAL_COUNT) c->hair.facial = fa;
+        }
+        ov += used;
+        while (*ov == ';' || *ov == ' ') ov++;
+    }
 }
 
 /* A relaxed stance for the lineup: the creator's idle (breathing, a weight
@@ -476,6 +490,12 @@ static void shot_characters(Ctx *c) {
      * (zone-local positions: person i stands at x = 32 + (i - 3) * 0.95,
      * z = 30, facing +z) */
     const char *views = getenv("KLY_SHOT_VIEWS");
+    /* KLY_SHOT_SUN="x,y,z": those views with the sun from that direction
+     * (towards -z from behind the lineup: backlit) */
+    const char *sun = getenv("KLY_SHOT_SUN");
+    float sd[3];
+    if (views && sun && sscanf(sun, "%f,%f,%f", &sd[0], &sd[1], &sd[2]) == 3)
+        kly_set(kly_runtime_ecs(rt), cam, KlyEnvironment, { .priority = 1, .exposure = 1.45f, .sun_direction = kly_v3(sd[0], sd[1], sd[2]) });
     while (views && *views) {
         char name[64];
         float v[7];

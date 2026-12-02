@@ -23,10 +23,20 @@ float strand_spec(float3 t, float3 h, float e) {
     return pow(s, e) * smoothstep(-1.0, 0.0, th);
 }
 
+// Painterly bands: a lobe's falloff gathered into a soft-edged band (the
+// stylized cartoon hair highlight of Shin, Haller and Mukundan, "A
+// Stylized Cartoon Hair Renderer", 2006), keeping a little of the
+// gradient so it doesn't read as a sticker.
+float hair_band(float x) { return smoothstep(0.35, 0.6, x) * 0.65 + x * 0.35; }
+
 // A stylized hair highlight added to the lit colour: two lobes along the
-// strands (t, root to tip), a whitish one shifted towards the root and a
-// tinted one towards the tip, from the sun (shadowed) and, softer, from
-// the sky above; painterly bands rather than a round sheen.
+// strands (t, root to tip; Kajiya and Kay's strand term with Marschner's
+// two shifted lobes, as Scheuermann's card hair shading mixes them:
+// "Practical Real-Time Hair Rendering and Shading", 2004), a whitish one
+// shifted towards the root and a tinted one towards the tip, banded, from
+// the sun (shadowed) and, softer, from the sky above; and the sun through
+// the hair where it is behind it (a rim along the silhouette, the hair's
+// colour, deeper and warmer).
 float3 hair_highlight(uint view, float3 base, float3 n, float3 ng, float3 t, float3 world, float2 frag, float roughness) {
     ViewData v = load_view(view);
     float3 eye = asfloat(buf(view).Load3(VIEW_EYE));
@@ -34,18 +44,27 @@ float3 hair_highlight(uint view, float3 base, float3 n, float3 ng, float3 t, flo
     float3 l = v.sun_dir.xyz;
     float view_depth = -mat_point(load_mat(view, VIEW_VIEW), world).z;
     float soft = saturate(dot(n, l) * 0.6 + 0.4); // the strands catch light past the terminator
-    float shadow = dot(ng, l) > -0.4 ? sun_shadow(view, world, ng, view_depth) : 0.0;
+    float shadow = sun_shadow(view, world, ng, view_depth);
+    float lit = dot(ng, l) > -0.4 ? shadow : 0.0;
     float e1 = lerp(140.0, 40.0, saturate(roughness)), e2 = e1 * 0.35;
     float3 t1 = normalize(t - n * 0.10), t2 = normalize(t + n * 0.18);
     float3 h = normalize(l + vdir);
-    float3 tint = lerp(float3(1, 1, 1), base / max(max(base.r, max(base.g, base.b)), 1e-3), 0.85);
-    float3 sun = (strand_spec(t1, h, e1) * 0.32 * float3(1.0, 0.97, 0.92) + strand_spec(t2, h, e2) * 0.40 * tint * base) * soft *
-                 shadow * v.sun_color.rgb;
+    float3 hue = base / max(max(base.r, max(base.g, base.b)), 1e-3);
+    float3 tint = lerp(float3(1, 1, 1), hue, 0.85);
+    // dark hair's primary lobe keeps a little of its hue (a sheen, not grey)
+    float dark = saturate(1.0 - max(base.r, max(base.g, base.b)) * 6.0);
+    float3 white = lerp(float3(1.0, 0.97, 0.92), lerp(float3(1, 1, 1), hue, 0.35), dark);
+    float3 sun = (hair_band(strand_spec(t1, h, e1)) * 0.18 * white + hair_band(strand_spec(t2, h, e2)) * 0.30 * tint * base) * soft *
+                 lit * v.sun_color.rgb;
     // the sky's sheen: light from above, its colour from the sky's ambient
     float3 up = float3(0, 1, 0);
     float3 hs = normalize(normalize(up + vdir * 0.2) + vdir);
     float3 sky = strand_spec(t1, hs, e1 * 0.5) * 0.18 * sky_ambient(view, up) * saturate(n.y * 0.5 + 0.6) * screen_ao(view, frag);
-    return sun + sky;
+    // backlight: light scattered through the hair's edges
+    float behind = pow(saturate(dot(-l, vdir)), 2.0);
+    float edge = 1.0 - saturate(abs(dot(n, vdir)));
+    float3 through = base * hue * v.sun_color.rgb * behind * (0.15 + 0.85 * edge * edge) * 0.55 * max(shadow, 0.3);
+    return sun + sky + through;
 }
 
 [shader("fragment")]

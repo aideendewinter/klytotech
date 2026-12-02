@@ -107,11 +107,22 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   away and read as soft relief only up close; the clothes' texture is
   half the skin's size (a texel is about 4 mm), so fabrics are painted
   at the scale they read at (ribs at hems and cuffs, twill, slubs,
-  grain), not thread by thread. Short, curly and coily hair are textured
-  shells with the strand highlight, but their silhouettes are still the
-  shells' (no alpha fringe or fins), their strands read only up close,
-  and the shells' highlight runs along the atlas's v, which is only
-  roughly the strands' direction. Changing the hair's colour repaints
+  grain), not thread by thread. Hair (`char_hair.c`, `char_locks.c`):
+  lock cards are flat ribbons, so a lock seen edge on thins to a line
+  (its camber rounds its shading, not its silhouette), and the long
+  styles' hanging cards are the guide strands' wide cards, which read as
+  planks seen edge on near the face; the locks over the scalp are bound
+  to the head, not to the strand rig, so on long hair only the hanging
+  cards swing (the locks' tails overlap them a few centimetres below the
+  scalp); afro puffs and bantu knots are rigid on the head (no guides of
+  their own); the cap's and facial hair's growth direction is baked into
+  their tangents at rest (live shapes don't turn it); coils are a
+  texture on ribbons and shells (Curly-Cue's helices painted, not
+  modelled), so a coily silhouette is the locks' outline, a soft halo
+  rather than single coils; and there is no level of detail: at a
+  distance a character draws every lock (the locks are their own
+  submesh, `hair.locks`, which a renderer could drop far away, the cap
+  and hanging cards alone still reading as hair). Changing the hair's colour repaints
   the hair's strand texture as well as the skin's. The thumb's root,
   where its tube leaves the palm's side face, keeps a small crease up
   close, and the skin's painted value still steps a little where the
@@ -134,6 +145,24 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   on the workers when the baker has some; skeletal re-bakes keep the
   textures and stayed within a few percent, the live shapes'
   refinements within about 10%: the shells' copies at UV seams).
+- Hair (`char_hair.c`, `char_locks.c`): the lock cards cost bake time and
+  triangles. `character_bake_timings`, ReleaseFast, the same busy 4-core
+  VM, before the hair volume / with it: a hair length drag (the cap, the
+  strand rig and the locks made again; hair shape edits no longer repaint
+  the skin) 60 / 23 ms for long hair, 60 / 31 short, 59 / 27 coily, 60
+  (locs) / 24 (box braids) on one thread, about the same on four workers
+  (the VM was loaded by other builds); a first full bake 129 / 208 ms
+  (the cards' strand texture, most of the difference, is painted once per
+  baker; the hair's atlas texture with its feathered edges); skeletal
+  slider re-bakes with long hair a few percent slower on one thread (hip
+  width 6.3 / 6.6 ms, leg length 8.2 / 8.7) and live shapes' interactive
+  ones about 10% (16.8 / 18.7 ms): the locks are vertices every morph
+  and live target carries. Triangles per style (cap and the scalp's
+  tubes / locks / hanging cards): short 2.5k / 12.7k / 0, long 2.5k /
+  5.1k / 1.2k, coily 2.5k / 7.4k / 0, afro puffs 3.0k / 9.6k / 0, box
+  braids 13.0k (tubes) / 0.9k (edges) / 0, against the body's 25k
+  (`character_hair_volume_styles_and_locks` prints them all). There is
+  no level of detail for them yet.
 - Twist and bends (`char_correct.c`, `joint_bend_morphs` in `char_bake.c`):
   the forearm's twist bone takes the hand's twist about the forearm, so a
   clip that keys pronation on the forearm bone itself (some do) still

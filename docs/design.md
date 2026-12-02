@@ -882,21 +882,74 @@ round and back so they close without a seam): each garment's fabric
 (`KlyCharGarment.fabric`: knit, weave, denim, leather or linen, the
 kind's own by default) in its colour, seams, hems, waistbands and a
 coat's buttons painted and stitched, with normal and ORM maps. Hair
-shells and tubes carry a strand texture (clumps and strokes along the
-growth direction, curls for curly and coily hair) painted, as the cards'
+is grown from a hair volume per style (`HairVol`, `char_hair.c`; a
+procedural take on the sculpted volumes of Bhokare, Montalvo, Diaz and
+Yuksel, "Real-Time Hair Rendering with Hair Meshes", SIGGRAPH 2024): an
+irregular hairline (the temples receding a little, a wander of a few
+millimetres), a growth direction over the scalp (away from a parting
+and the crown on top, down the sides and back, to a tie for ponytails,
+buns, puffs and knots, straight back along cornrows), the volume's lift
+and the locks' size (`clump`), coil definition (`coil`, picked out to
+defined) and shrinkage. What is grown from it agrees: the scalp's
+under-layer (the cap shell, painted with strands or coils along the
+same field, a value darker than the locks over it: deeper in the
+volume; its edge feathered by a density map, the texture's alpha,
+alpha-tested and dithered, so it never ends in a hard line, over skin
+painted in the hair's colour thinning into short hairs past the
+hairline), lock cards in two layers over it (`char_locks.c`, material
+`hair.locks`: ribbons grown from roots on the scalp along the growth
+field, rising from the under-layer at the root so they tuck in, three
+vertices across with the middle raised so they shade as rounded locks,
+bound to the body like the cap and not pushed out), the hairline's
+fringe (fine short locks across it; laid edges, coiled and swept along
+it, on textured hair), and for long styles the guide strands' cards
+hanging below where the locks leave the scalp. The cards' strand texture
+has four straight columns painted in value groups (two or three
+sub-clumps of one tone each, darker tucked roots, uneven tapered tips, a
+stray strand) and four coiled ones after Curly-Cue (Wu, Shi, Darke and
+Kim, "Curly-Cue: Geometric Methods for Highly Coiled Hair", SIGGRAPH Asia
+2024): each strand a tight helix seen side on, its turns' fronts lighter
+than their backs, the strands of a lock phase locked into one coalesced
+curl near the root and coming apart towards the tips, single strands
+skipping a period (a straight run across a turn) and the helices
+switching back (a perversion, the kink of coiled hair); two columns
+defined, two picked out (finer, looser, a fuzz of ends), chosen per lock
+by the coil definition. Coily hair is a puffed shell (its size the
+length shrunk by its shrinkage) with coils end on, under coil locks
+tilted out of it, so its silhouette is a halo of coils; afro puffs are
+two such puffs tied high, the scalp sleek between them. The protective
+styles (after Darke, Olander and Kim, "More Than Killmonger Locs: A
+Style Guide for Black Hair (in Computer Graphics)", 2024, and Dove and
+Unilever's "Code My Crown", 2022) are their own: cornrows (braided tubes
+on the scalp along their parting lines, the scalp showing between
+them), box braids, locs and twists (tubes from parted sections over the
+crown down to where the rig's tubes hang, plaited, lumpy or two-ply),
+bantu knots (coiled knots on their sections); every one with its edges.
+Facial hair is a shell (feathered at its edges by its texture's alpha)
+under lock cards that grow down the jaw and chin and out from the
+philtrum, bound to the face so they follow the jaw and every expression.
+Shells and tubes carry their strand texture painted, as the cards'
 strands are, in the hair's colour with the strands' value and hue shifts
 in L*a*b* (larger on dark hair, so strands read on black hair as on
-blond; `hair_colorize`), and hair shades with
-a stylized anisotropic highlight along the strands
-(`KLY_RENDER_MATERIAL_HAIR`: two shifted Kajiya-Kay lobes from the sun
-and a softer one from the sky); cards' normals blend the hair volume's
-with their own and roll across each card. Long hair, locs, braids and ponytails
-are guide strands with a strand rig (bone chains under Head) and the
-geometry that follows them: alpha-tested cards with a procedural strand
-texture (coverage-preserving mips; dithered under temporal AA) for loose hair, tubes for braids and
-locs; short, curly and coily styles are shells on short stiff guides
-(the cap's outer layer springs with them), a bun a knot on a guide of its
-own. Bakes also measure the
+blond; `hair_colorize`); the cap's and facial hair's tangents run along
+their growth direction, so their highlight follows the strands. Hair
+shades with a stylized anisotropic highlight
+(`KLY_RENDER_MATERIAL_HAIR`: two shifted Kajiya-Kay lobes from the sun,
+as Scheuermann's card hair shading mixes them ("Practical Real-Time Hair
+Rendering and Shading", 2004), gathered into soft painterly bands after
+Shin, Haller and Mukundan's "A Stylized Cartoon Hair Renderer", 2006; on
+dark hair the primary lobe keeps some of the hair's hue, a sheen rather
+than grey; a softer lobe from the sky) and the sun through the hair
+where it is behind it (a rim in the hair's colour along the silhouette);
+hanging cards' normals blend the hair volume's with their own and roll
+across each card. Long hair, locs, box braids, twists, braids and
+ponytails are guide strands with a strand rig (bone chains under Head)
+and the geometry that follows them: alpha-tested cards with a
+procedural strand texture (coverage-preserving mips; dithered under
+temporal AA) for loose hair, tubes for braids, locs and twists; short,
+curly and coily styles are shells on short stiff guides (the cap's outer
+layer and the locks over it spring with them), a bun a knot on a guide
+of its own. Bakes also measure the
 body's capsules (head, neck, shoulders, upper back for hair; thighs and
 shins, feet and toes for leg contact; arms and hands for hair too). In the runtime, after animation, crossed legs are
 turned apart at the hip or knee (planted feet, low and slow in the world,

@@ -198,6 +198,9 @@ typedef enum KlyCharParamFlags {
 #define KLY_CHAR_HAIR_PARAMS(X)                                                                           \
     X(length, "Length", HAIR, 0, 1, 0.5, KLY_CHAR_PARAM_ATTACHMENT, "Short", "Long")                      \
     X(volume, "Volume", HAIR, 0, 1, 0.5, KLY_CHAR_PARAM_ATTACHMENT, "Flat", "Full")                       \
+    X(coil, "Coil definition", HAIR, 0, 1, 0.6, KLY_CHAR_PARAM_ATTACHMENT, "Picked out", "Defined")       \
+    X(clump, "Clump size", HAIR, 0, 1, 0.5, KLY_CHAR_PARAM_ATTACHMENT, "Fine", "Chunky")                  \
+    X(shrinkage, "Shrinkage", HAIR, 0, 1, 0.5, KLY_CHAR_PARAM_ATTACHMENT, "Stretched", "Shrunk")          \
     X(melanin, "Hair darkness", HAIR, 0, 1, 0.6, KLY_CHAR_MAT, "Light", "Dark")                           \
     X(redness, "Hair warmth", HAIR, 0, 1, 0.15, KLY_CHAR_MAT, "Ash", "Red")                               \
     X(gray, "Gray", HAIR, 0, 1, 0, KLY_CHAR_MAT, "None", "White")                                         \
@@ -220,6 +223,7 @@ typedef enum KlyCharGenitals {
 typedef enum KlyCharHairStyle {
     KLY_CHAR_HAIR_BALD, KLY_CHAR_HAIR_BUZZ, KLY_CHAR_HAIR_SHORT, KLY_CHAR_HAIR_LONG, KLY_CHAR_HAIR_CURLY,
     KLY_CHAR_HAIR_COILY, KLY_CHAR_HAIR_BRAIDS, KLY_CHAR_HAIR_LOCS, KLY_CHAR_HAIR_PONYTAIL, KLY_CHAR_HAIR_BUN,
+    KLY_CHAR_HAIR_BOX_BRAIDS, KLY_CHAR_HAIR_CORNROWS, KLY_CHAR_HAIR_TWISTS, KLY_CHAR_HAIR_BANTU_KNOTS, KLY_CHAR_HAIR_PUFFS,
     KLY_CHAR_HAIR_COUNT,
 } KlyCharHairStyle;
 
@@ -626,7 +630,7 @@ typedef struct KlyCharTexture {
  * glTF's channels). desc's texture indices are KLY_BINDLESS_NONE: the
  * uploader sets them (kly_char_material_desc). */
 typedef struct KlyCharMaterial {
-    const char *name;          /* "skin", "eyes", "mouth", "hair", "hair.cards", "garment.pants", ... */
+    const char *name;          /* "skin", "eyes", "mouth", "hair", "hair.cards", "hair.locks", "garment.pants", ... */
     KlyMaterialDesc desc;
     int32_t texture;
     int32_t normal_texture, orm_texture;

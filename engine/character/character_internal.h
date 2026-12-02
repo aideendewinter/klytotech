@@ -362,7 +362,7 @@ enum { EXPR_JAW_FORWARD = 14, EXPR_JAW_LEFT = 15, EXPR_JAW_RIGHT = 16, EXPR_JAW_
 
 /* Material slots; the bake emits the used ones in this order. */
 enum {
-    MAT_SKIN, MAT_INNER, MAT_EYES, MAT_TEETH, MAT_TONGUE, MAT_HAIR, MAT_HAIR_CARDS, MAT_GLASSES_FRAME, MAT_GLASSES_LENS,
+    MAT_SKIN, MAT_INNER, MAT_EYES, MAT_TEETH, MAT_TONGUE, MAT_HAIR, MAT_HAIR_CARDS, MAT_HAIR_LOCKS, MAT_GLASSES_FRAME, MAT_GLASSES_LENS,
     MAT_HEARING, MAT_PROSTHETIC, /* + limb (4) */
     MAT_GARMENT = MAT_PROSTHETIC + KLY_CHAR_LIMB_COUNT, /* + garment kind */
     MAT_COUNT = MAT_GARMENT + KLY_CHAR_GARMENT_COUNT
@@ -447,6 +447,9 @@ void attach_free(CharAttach *a);
 /* Binds every vertex of `a` to the template (vertex binding where the
  * vertex came from one, else the nearest triangle among `part_mask`). */
 void attach_bind(const CharBase *b, CharAttach *a, uint32_t part_mask);
+/* The same for vertices near the body (within reach, metres; the rest as
+ * attach_bind binds them), faster. */
+void attach_bind_near(const CharBase *b, CharAttach *a, uint32_t part_mask, float reach);
 bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out);
 bool attach_facial_hair(const CharBase *b, int facial, CharAttach *out);
 bool attach_garment(const CharBase *b, KlyCharGarmentKind kind, uint32_t rank, CharAttach *out);
@@ -599,7 +602,66 @@ void body_parts_build(const CharBase *b, const uint8_t *vpart, BodyParts *bp);
  * are copied from it: the same values a full measure gives. */
 uint32_t body_colliders(const CharBase *b, const CharPose *ps, const BodyParts *bp, uint32_t parts, const KlyCharCollider *base,
                         KlyCharCollider *out, uint32_t cap);
-void hair_texture(KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips);
+/* The hair volume of a style on the template (char_hair.c): what every
+ * layer of the hair (the scalp's under-layer, the lock cards over it, the
+ * hairline's fringe, the texture's strands) is grown from, so they agree:
+ * the hairline (irregular, feathered), the growth direction over the
+ * scalp (away from the parting and the crown, down, or towards a tie),
+ * the volume's lift over the scalp, the locks' size and their curl. */
+typedef struct HairVol {
+    const CharBody *bd;
+    int style;
+    float length, volume; /* 0..1 */
+    KlyVec3 hc, crown;    /* head centre; the whorl at the back of the crown */
+    float part_x;         /* the parting's x (template metres) */
+    KlyVec3 tie[12];      /* ponytail, bun, braids, knots, puffs: where the hair is pulled to */
+    float tie_r;          /* knots, puffs: their radius */
+    int ties;
+    float lift;           /* the volume's outer surface over the scalp (metres) */
+    float feather;        /* the hairline's soft band (metres) */
+    bool curl;            /* curly and coily locks */
+    bool sleek;           /* pulled tight to the scalp (ties, braids, knots) */
+    float coil, clump, shrinkage; /* KlyCharHair's: 0..1 */
+    /* how far the template's head mesh lies outside the body field (by
+     * bearing from the head centre: 12 bands of elevation, 24 of azimuth),
+     * so what is grown on the field sits on the mesh's cap (char_locks.c) */
+    float bias[12][24];
+    bool biased;
+    uint32_t seed;
+} HairVol;
+void hair_vol_init(HairVol *v, const CharBody *bd, const KlyCharHair *h);
+/* The hairline's height at p's bearing around the head: the plain one
+ * (char_hairline: brow, temples, above the ears, the nape) with the
+ * temples' recession and an irregular wander. */
+float char_hairline(const CharBody *bd, KlyVec3 p);
+float hair_vol_hairline(const HairVol *v, KlyVec3 p);
+/* The scalp's under-layer (the cap shell) at p: its offset over the
+ * scalp away from its hem (template metres). */
+float hair_vol_cap(const HairVol *v, KlyVec3 p);
+/* Unit growth direction at scalp point p (normal n), in the tangent plane. */
+KlyVec3 hair_vol_growth(const HairVol *v, KlyVec3 p, KlyVec3 n);
+/* The scalp's coverage at p (0 bare skin .. 1 dense hair): 1 above the
+ * hairline, fading over the feather band in strands along the growth
+ * direction (dir), so the edge is soft and irregular, never a hard line. */
+float hair_vol_density(const HairVol *v, KlyVec3 p, KlyVec3 dir);
+/* The scalp's own braids (cornrows, the roots of box braids, locs and
+ * twists), knots, buns and puffs, appended to the cap (atlas strip UVs,
+ * bound like it). */
+void hair_scalp_extras(const CharBase *b, const HairVol *v, CharAttach *cap);
+/* The growth direction (template) of each vertex of a hair cap (h) or of
+ * facial hair (h NULL): zero where the atlas strip's tubes and knots are. */
+void hair_strand_dirs(const CharBase *b, const KlyCharHair *h, const CharAttach *a, void *out_vec);
+/* Lock cards over the scalp (and the hairline's fringe) as a bound
+ * attachment in the cards' material; false when the style has none. */
+bool attach_hair_locks(const CharBase *b, const KlyCharHair *h, struct KlyJobSystem *jobs, CharAttach *out);
+/* Facial hair's lock cards over its shell. */
+bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out);
+/* Where facial hair of `kind` grows on the template (> 0 inside, about
+ * metres from its edge); neck: on the neck. */
+float char_beard_field(const CharBody *bd, KlyVec3 c, int kind, bool neck);
+/* Strand texture columns: four straight, four curly (u in eighths). */
+#define HAIR_TEX_COLS 8
+void hair_texture(KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips, struct KlyJobSystem *jobs);
 /* Colours a grey strand texture (RGBA8 sRGB, every mip; alpha kept) in the
  * hair's colour (sRGB): lighter strands lighter and warmer, darker ones
  * deeper and cooler, the steps in L*a*b* larger the darker the hair, so
