@@ -69,6 +69,7 @@ void char_bend(uint32_t i, CharBend *out) {
         { J_ARM_L, J_SHOULDER_L, -1, J_ARM_L, J_FOREARM_L, { 0, 1, 0 }, 0.060f, true },        /* shoulder: the arm raised to the side */
         { J_UPLEG_L, J_HIPS, -1, J_UPLEG_L, J_LEG_L, { 0, 0, 1 }, 0.090f, false },             /* hip: the thigh forward */
         { J_ARM_L, J_SHOULDER_L, -1, J_ARM_L, J_FOREARM_L, { 0, 0, 1 }, 0.060f, true },        /* shoulder: the arm raised forward */
+        { J_ARM_L, J_SHOULDER_L, -1, J_ARM_L, J_FOREARM_L, { 0, 1, 0 }, 0.060f, true },        /* the armpit (made raised to the side) */
     };
     CharBend b = left[i % CHAR_BEND_SIDE];
     if (i >= CHAR_BEND_SIDE) {

@@ -1682,6 +1682,10 @@ static float skin_section(const KlyCharBake *r, const KlyVec3 *pos, KlyVec3 c, K
     return (float)fabs(area); /* loops share one orientation (the winding's) */
 }
 
+/* skin_posed leaves the axilla correctives out (its hollow measured
+ * against the pose without it) */
+static bool g_no_axilla;
+
 /* The skin in a pose (CPU reference of the GPU skinning): the secondary
  * motion run once (twist bones, bend weights) unless `raw`, its pose
  * correctives set unless `raw`. */
@@ -1698,6 +1702,7 @@ static void skin_posed(const KlyCharBake *b, const KlyAnimMesh *m, const KlySkel
         kly_char_secondary_bend_weights(sec, bw, KLY_CHAR_JOINT_BEND_COUNT);
         for (uint32_t r = 0; r < KLY_CHAR_JOINT_BEND_COUNT; ++r) {
             int32_t mi = kly_char_bake_find_morph(b, kly_char_joint_bend_name(r));
+            if (g_no_axilla && strstr(kly_char_joint_bend_name(r), "axilla")) bw[r] = 0;
             if (mi >= 0) w[mi] = bw[r];
             if (bends) bends[r] = bw[r];
         }
@@ -1890,7 +1895,11 @@ static double body_volume(const KlyCharBake *b, const KlyVec3 *p, KlyVec3 o) {
  * shoulder rhythm: none at rest or lowered, some 8 degrees at 90, some 30
  * overhead), the arm keeps the direction the pose gave it, its skin stays
  * out of the torso's at the armpit, the body keeps its volume and the
- * upper arm its sections (no collapsing shoulder, no candy wrapper). */
+ * upper arm its sections (no collapsing shoulder, no candy wrapper). The
+ * armpit is a hollow between its folds, not the skinning's smooth web:
+ * the axilla corrective draws its skin into the armpit (deepest at least
+ * 3.5 mm at 90 degrees, 4 overhead, on a child too), and leaves the chest and the back
+ * beyond the folds alone. */
 KLY_TEST(character_raised_arms_keep_the_shoulder) {
     static const struct { const char *p; float v; } extremes[][2] = {
         { { "fat", 1 }, { "fat_arms", 1 } }, { { "muscle", 1 }, { "presentation", 1 } }, { { "presentation", -1 }, { "shoulder_width", 1 } },
@@ -1900,7 +1909,7 @@ KLY_TEST(character_raised_arms_keep_the_shoulder) {
         { "front 90", { 0, 0, 1 }, 5, 20 },
         { "overhead 170", { 0.17365f, 0.98481f, 0 }, 25, 40 },
     };
-    float worst_pen = 0, worst_vol = 0, worst_sec = 0;
+    float worst_pen = 0, worst_vol = 0, worst_sec = 0, worst_hollow = 1;
     int nbodies = GALLERY_COUNT + (int)KLY_ARRAY_COUNT(extremes);
     for (int bi = 0; bi < nbodies; ++bi) {
         KlyCharacter c;
@@ -1967,6 +1976,29 @@ KLY_TEST(character_raised_arms_keep_the_shoulder) {
             KLY_EXPECT(pen < 0.004f);
             KLY_EXPECT(fabsf(vr - 1.0f) < 0.03f);
             KLY_EXPECT(fabsf(sec[0] - 1.0f) < 0.15f && fabsf(sec[1] - 1.0f) < 0.15f);
+            /* the hollow: how far the axilla corrective draws the skin in
+             * (along the skin's normal without it), and how far from the
+             * joint it reaches */
+            {
+                KlyVec3 *pw = kly_alloc(sizeof(KlyVec3) * nv), *nw = kly_alloc(sizeof(KlyVec3) * nv);
+                g_no_axilla = true;
+                skin_posed(b, m, s, &t, 1, false, KLY_SKINNING_DUAL_QUATERNION, pw, mp, NULL, nw);
+                g_no_axilla = false;
+                KlyVec3 pj = model_pos(mp, jarm);
+                float deep = 0, far = 0;
+                for (uint32_t v = 0; v < nv; ++v) {
+                    float in = kly_v3_dot(kly_v3_sub(pw[v], pp[v]), nw[v]);
+                    if (in > deep) deep = in;
+                    if (kly_v3_dist(pw[v], pp[v]) > 0.0005f) far = fmaxf(far, kly_v3_dist(pw[v], pj));
+                }
+                fprintf(stderr, "    note: body %d arm %s: the armpit's hollow %.1f mm deep, reaching %.0f mm from the joint\n", bi,
+                        poses[pi].name, deep * 1e3f, far * 1e3f);
+                KLY_EXPECT(deep > (pi == 2 ? 0.004f : 0.0035f));
+                KLY_EXPECT(far < 0.26f);
+                worst_hollow = fminf(worst_hollow, deep);
+                kly_free(pw);
+                kly_free(nw);
+            }
             worst_pen = fmaxf(worst_pen, pen);
             worst_vol = fmaxf(worst_vol, fabsf(vr - 1.0f));
             worst_sec = fmaxf(worst_sec, fmaxf(fabsf(sec[0] - 1.0f), fabsf(sec[1] - 1.0f)));
@@ -1982,8 +2014,10 @@ KLY_TEST(character_raised_arms_keep_the_shoulder) {
         kly_char_baker_destroy(bk);
         kly_char_fini(&c);
     }
-    fprintf(stderr, "    note: raised arms, worst: arm in the torso %.2f mm, volume change %.2f%%, upper arm section change %.1f%%\n",
-            worst_pen * 1e3f, worst_vol * 100.0f, worst_sec * 100.0f);
+    fprintf(stderr,
+            "    note: raised arms, worst: arm in the torso %.2f mm, volume change %.2f%%, upper arm section change %.1f%%, the armpit's "
+            "hollow %.1f mm\n",
+            worst_pen * 1e3f, worst_vol * 100.0f, worst_sec * 100.0f, worst_hollow * 1e3f);
 }
 
 KLY_TEST(character_hair_strands_simulate) {
@@ -2336,6 +2370,81 @@ KLY_TEST(character_contact_ik_at_play_time) {
     kly_free(rest);
     kly_free(mm);
     kly_free(m2);
+    kly_skeleton_destroy(s);
+    kly_char_baker_destroy(bk);
+    kly_char_fini(&c);
+}
+
+/* A hand held by KlyCharContacts on a raised arm (to the side and
+ * overhead) stays where it is held while the entity moves: the shoulder
+ * rhythm runs before the contact IK (kly_char_secondary_step_contacts),
+ * so the risen clavicle no longer carries the held hand off its place
+ * (as the contact IK before the step did, by centimetres); the clavicle
+ * still rises. */
+KLY_TEST(character_held_hand_stays_with_the_shoulder_rhythm) {
+    KlyCharacter c;
+    kly_char_init(&c);
+    c.hair.style = KLY_CHAR_HAIR_BALD;
+    KlyCharBaker *bk = bake(&c);
+    const KlyCharBake *b = kly_char_baker_result(bk);
+    KlySkeleton *s = kly_char_bake_skeleton(b);
+    uint32_t nb = kly_skeleton_bone_count(s);
+    KlyMat4 *pose = kly_alloc(sizeof(KlyMat4) * nb), *mm = kly_alloc(sizeof(KlyMat4) * nb), *rest = kly_alloc(sizeof(KlyMat4) * nb);
+    posed_models(s, NULL, 0, rest);
+    int32_t jh = kly_char_joint_find("LeftHand"), jarm = kly_char_joint_find("LeftArm"), jfa = kly_char_joint_find("LeftForeArm");
+    int32_t jsh = kly_char_joint_find("LeftShoulder");
+    KlyVec3 d0 = kly_v3_norm(kly_v3_sub(b->joints_desc[jfa].position, b->joints_desc[jarm].position));
+    static const KlyVec3 dirs[2] = { { 1, 0, 0 }, { 0.17365f, 0.98481f, 0 } };
+    for (int pi = 0; pi < 2; ++pi) {
+        KlyVec3 d = kly_v3_norm(dirs[pi]);
+        /* (the elbow a little bent, so the held wrist stays in reach) */
+        BoneTurn t[2] = { { "LeftArm", kly_v3_norm(kly_v3_cross(d0, d)), acosf(fminf(fmaxf(kly_v3_dot(d0, d), -1.0f), 1.0f)) },
+                          { "LeftForeArm", kly_v3_norm(kly_v3_cross(d0, kly_v3(0, 0, 1))), 0.7f } };
+        posed_models(s, t, 2, pose);
+        float held = 0, old = 0, rise = 0;
+        for (int order = 0; order < 2; ++order) {
+            KlyCharSecondary *sec = kly_char_secondary_create(b, KLY_CHAR_REST_IDENTITY, &(KlyCharSecondaryDesc){ .no_hair = true, .no_legs = true });
+            KlyCharContacts cn = { 0 };
+            cn.left_hand = 1.0f;
+            KlyVec3 at0 = { 0 };
+            for (int tick = 0; tick < 20; ++tick) {
+                float tt = (float)tick / 20.0f;
+                KlyMat4 world = kly_mat4_trs(kly_v3(0.02f * tt, 0, -0.015f * tt), kly_quat_axis_angle(kly_v3(0, 1, 0), 0.05f * tt), kly_v3(1, 1, 1));
+                memcpy(mm, pose, sizeof(KlyMat4) * nb);
+                if (order == 0) {
+                    kly_char_secondary_step_contacts(sec, &cn, mm, nb, world, 1.0f / 60.0f);
+                } else { /* the old order: the contact IK, then the step (the rhythm after it) */
+                    kly_char_secondary_contacts(sec, &cn, mm, nb, world);
+                    kly_char_secondary_step(sec, mm, nb, world, 1.0f / 60.0f);
+                }
+                KlyVec3 at = kly_mat4_mul_point(world, kly_v3(mm[jh].m[12], mm[jh].m[13], mm[jh].m[14]));
+                if (!tick) {
+                    at0 = kly_mat4_mul_point(world, kly_v3(pose[jh].m[12], pose[jh].m[13], pose[jh].m[14]));
+                    if (order == 0) at0 = at; /* held where the risen shoulder put it */
+                }
+                float off = kly_v3_dist(at, at0);
+                if (order == 0) held = fmaxf(held, off);
+                else old = fmaxf(old, off);
+                if (order == 0 && tick == 19) {
+                    KlyVec3 c0 = kly_v3_sub(kly_v3(rest[jarm].m[12], rest[jarm].m[13], rest[jarm].m[14]),
+                                            kly_v3(rest[jsh].m[12], rest[jsh].m[13], rest[jsh].m[14]));
+                    KlyVec3 c1 = kly_v3_sub(kly_v3(mm[jarm].m[12], mm[jarm].m[13], mm[jarm].m[14]), kly_v3(mm[jsh].m[12], mm[jsh].m[13], mm[jsh].m[14]));
+                    rise = (atan2f(c1.y, sqrtf(c1.x * c1.x + c1.z * c1.z)) - atan2f(c0.y, sqrtf(c0.x * c0.x + c0.z * c0.z))) * (180.0f / KLY_PI);
+                }
+            }
+            kly_char_secondary_destroy(sec);
+        }
+        fprintf(stderr,
+                "    note: held hand, arm %s: %.3f mm off its place with the rhythm before the contact IK (the clavicle up %.1f deg), "
+                "%.1f mm off the pose's with the contact IK first\n",
+                pi ? "overhead 170" : "side 90", (double)held * 1e3, (double)rise, (double)old * 1e3);
+        KLY_EXPECT(held < 1e-4f);
+        KLY_EXPECT(rise > 5.0f);
+        KLY_EXPECT(old > 0.005f); /* what it fixes */
+    }
+    kly_free(pose);
+    kly_free(mm);
+    kly_free(rest);
     kly_skeleton_destroy(s);
     kly_char_baker_destroy(bk);
     kly_char_fini(&c);
