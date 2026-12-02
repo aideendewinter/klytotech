@@ -206,6 +206,7 @@ bool poly_is_closed_manifold(const PolyMesh *m, uint32_t *bad_edges);
 
 /* An ordered vertex loop (limb cut rings). */
 typedef KlyVec(uint32_t) U32Vec;
+typedef KlyVec(KlyVec3) Vec3Vec;
 
 /* One Catmull-Clark level; loops are refined in place (each edge gains its
  * edge point). */
@@ -365,7 +366,7 @@ enum { EXPR_JAW_FORWARD = 14, EXPR_JAW_LEFT = 15, EXPR_JAW_RIGHT = 16, EXPR_JAW_
 
 /* Material slots; the bake emits the used ones in this order. */
 enum {
-    MAT_SKIN, MAT_INNER, MAT_EYES, MAT_TEETH, MAT_TONGUE, MAT_HAIR, MAT_HAIR_CARDS, MAT_HAIR_LOCKS, MAT_GLASSES_FRAME, MAT_GLASSES_LENS,
+    MAT_SKIN, MAT_INNER, MAT_EYES, MAT_TEETH, MAT_TONGUE, MAT_HAIR, MAT_HAIR_CARDS, MAT_HAIR_LOCKS, MAT_HAIR_TIPS, MAT_GLASSES_FRAME, MAT_GLASSES_LENS,
     MAT_HEARING, MAT_PROSTHETIC, /* + limb (4) */
     MAT_GARMENT = MAT_PROSTHETIC + KLY_CHAR_LIMB_COUNT, /* + garment kind */
     MAT_COUNT = MAT_GARMENT + KLY_CHAR_GARMENT_COUNT
@@ -405,6 +406,12 @@ typedef struct CharPart {
      * own index when it is the first), whose normal they share. Empty:
      * no copies. */
     KlyVec(uint32_t) weld;
+    /* Hair (empty: none): per vertex the hair shader's data (r occlusion,
+     * g painted value, 0.5 neutral, b the highlight's shift, 0.5 neutral,
+     * a coverage; KlyCharBake.colors) and the strands' direction
+     * (template; zero: along the UVs' v) for the tangents. */
+    KlyVec(KlyVec4) col;
+    KlyVec(KlyVec3) dir;
 } CharPart;
 
 typedef KlyVec(CharPart) CharPartVec;
@@ -444,6 +451,8 @@ typedef struct CharAttach {
     KlyVec(uint32_t) tri;
     KlyVec(CharBind) bind;
     KlyVec(uint32_t) weld; /* CharPart.weld (empty or one per vertex) */
+    KlyVec(KlyVec4) col;   /* CharPart.col (empty or one per vertex) */
+    KlyVec(KlyVec3) dir;   /* CharPart.dir (empty or one per vertex) */
 } CharAttach;
 
 void attach_free(CharAttach *a);
@@ -537,6 +546,40 @@ bool crease_disp_near(const CreaseDisp *cd, KlyVec3 p, float reach);
  * against the rest grid with every triangle displaced). */
 KlyVec3 crease_push_disp(CreaseDisp *cd, const CharPose *ps, const MorphDisp *md, const CharBind *bd, float gap0, KlyVec3 p);
 
+/* ---- sculpted hair (char_sculpt.c) ----
+ *
+ * Hair as sculpted stylized forms: a mass over the scalp (one continuous
+ * surface, lock ridges carved into it along the growth field) and free
+ * locks (tapered sweeps with a flattened section) where the hair leaves
+ * the scalp: tips past the hairline, flyaways, long hair's hanging locks.
+ * Every vertex carries the hair shader's data (CharPart.col) and the
+ * strands' direction (CharPart.dir). */
+#define SCULPT_PTS 28
+#define SCULPT_SIDES 8
+typedef struct SculptLock {
+    int n;                                /* rings, root first */
+    KlyVec3 P[SCULPT_PTS], U[SCULPT_PTS]; /* centre line; out of the hair's mass (template) */
+    float hw[SCULPT_PTS], ht[SCULPT_PTS]; /* half width, half thickness */
+    float ao[SCULPT_PTS];                 /* occlusion of each ring (1 open) */
+    float twist;                          /* turn of the section over its length (radians) */
+    float flat;                           /* the underside's depth, of ht (1: as deep as the top) */
+    float value, shift;                   /* painted value, highlight shift: -1..1 */
+    uint32_t seed;
+} SculptLock;
+/* Vertices sculpt_lock_mesh appends for a lock (rings and two ends). */
+static inline uint32_t sculpt_lock_verts(const SculptLock *l) { return (uint32_t)l->n * SCULPT_SIDES + 2; }
+/* A lock's surface appended to out (bone 0, col and dir filled). */
+void sculpt_lock_mesh(CharPart *out, const SculptLock *l);
+typedef KlyVec(SculptLock) SculptLockVec;
+/* A tube's relief (part_tube_mirrored's rings from `first`, n rings of
+ * `sides` round pts): braids' lobes, twists' two ropes, locs' lumps, one
+ * lobe or turn per `period` along it; col: its vertices' colours too
+ * (from first; the part's earlier ones padded). */
+enum { HAIR_RELIEF_BRAID, HAIR_RELIEF_TWIST, HAIR_RELIEF_LOC };
+void hair_tube_relief(CharPart *p, uint32_t first, const KlyVec3 *pts, uint32_t n, int sides, int kind, float period, uint32_t seed,
+                      bool col);
+typedef struct HairSculpt HairSculpt;
+
 /* ---- hair rig (char_hair.c) ---- */
 
 #define HAIR_PTS 13  /* points along a guide and a strip */
@@ -555,10 +598,26 @@ typedef struct HairStrip {
     KlyVec3 off[HAIR_PTS];       /* template offset from the blended guide */
     float width[HAIR_PTS];       /* card half width / tube radius (template metres) */
     float u0, u1;                /* card texture columns */
+    uint8_t relief;              /* tubes: HAIR_RELIEF_* */
+    uint8_t rings;               /* tubes: rings along it (HAIR_PTS or more, resampled) */
+    float period;                /* tubes: the relief's lobe or turn length (template metres) */
 } HairStrip;
+/* A sculpted lock on the strand rig (long hair's hanging locks): its
+ * rings on the head where it starts in the mass, then following two
+ * guides (g0, g1, wg of g1) as far below where it leaves the scalp. */
+typedef struct HairLock {
+    SculptLock shape;        /* template */
+    uint8_t g0, g1;
+    float wg;
+    float gs[SCULPT_PTS];    /* each ring's place along the blended guide (its points, 0 .. HAIR_PTS - 1) */
+    KlyVec3 off[SCULPT_PTS]; /* the ring's template offset from the blended guide there */
+    float r[SCULPT_PTS];     /* the guides' share of the ring (0: on the head) */
+    CharBind root;           /* the root on the template's scalp */
+} HairLock;
 typedef struct HairRig {
     KlyVec(HairGuide) guides;
     KlyVec(HairStrip) strips;
+    KlyVec(HairLock) locks;
     float radius;                /* strand thickness against the colliders */
     /* shell styles (short, curly, coily, bun): the cap's outer layer is
      * skinned to short guides (a spring shell), a bun to its own guide */
@@ -577,7 +636,7 @@ typedef struct HairJoint {
     int32_t parent;
 } HairJoint;
 void hair_rig_free(HairRig *r);
-bool hair_rig_build(const CharBase *b, const KlyCharHair *h, HairRig *out);
+bool hair_rig_build(const CharBase *b, const KlyCharHair *h, const HairSculpt *sc, HairRig *out);
 /* Guides on the posed body (joints: guides * HAIR_BONES), strips appended
  * to parts (cards, tubes) skinned to joints from first_joint. */
 void hair_rig_eval(const HairRig *rig, const CharPose *ps, const KlyCharCollider *cols, uint32_t ncols, uint32_t first_joint,
@@ -633,6 +692,12 @@ typedef struct HairVol {
     uint32_t seed;
 } HairVol;
 void hair_vol_init(HairVol *v, const CharBody *bd, const KlyCharHair *h);
+/* The head mesh's offset from the body field by bearing (char_locks.c):
+ * fills v->bias; hair_vol_bias_at reads it at p (0 before). */
+void hair_vol_bias(HairVol *v, const CharBase *b);
+float hair_vol_bias_at(const HairVol *v, KlyVec3 p);
+/* body_ray for hair: sphere-traced by the field, bisected (char_locks.c). */
+bool hair_fast_ray(const CharBody *bd, KlyVec3 o, KlyVec3 d, uint32_t mask, float tmax, KlyVec3 *out);
 /* The hairline's height at p's bearing around the head: the plain one
  * (char_hairline: brow, temples, above the ears, the nape) with the
  * temples' recession and an irregular wander. */
@@ -641,6 +706,12 @@ float hair_vol_hairline(const HairVol *v, KlyVec3 p);
 /* The scalp's under-layer (the cap shell) at p: its offset over the
  * scalp away from its hem (template metres). */
 float hair_vol_cap(const HairVol *v, KlyVec3 p);
+/* Whether a style is sculpted over a mass (char_sculpt.c; the cap only its
+ * scalp's under-layer). */
+static inline bool hair_sculpted(int style) {
+    return style == KLY_CHAR_HAIR_SHORT || style == KLY_CHAR_HAIR_LONG || style == KLY_CHAR_HAIR_CURLY || style == KLY_CHAR_HAIR_COILY ||
+           style == KLY_CHAR_HAIR_PONYTAIL || style == KLY_CHAR_HAIR_BUN || style == KLY_CHAR_HAIR_BRAIDS || style == KLY_CHAR_HAIR_PUFFS;
+}
 /* Unit growth direction at scalp point p (normal n), in the tangent plane. */
 KlyVec3 hair_vol_growth(const HairVol *v, KlyVec3 p, KlyVec3 n);
 /* The scalp's coverage at p (0 bare skin .. 1 dense hair): 1 above the
@@ -654,23 +725,37 @@ void hair_scalp_extras(const CharBase *b, const HairVol *v, CharAttach *cap);
 /* The growth direction (template) of each vertex of a hair cap (h) or of
  * facial hair (h NULL): zero where the atlas strip's tubes and knots are. */
 void hair_strand_dirs(const CharBase *b, const KlyCharHair *h, const CharAttach *a, void *out_vec);
-/* Lock cards over the scalp (and the hairline's fringe) as a bound
- * attachment in the cards' material; false when the style has none. */
-bool attach_hair_locks(const CharBase *b, const KlyCharHair *h, struct KlyJobSystem *jobs, CharAttach *out);
+/* The sculpted hair's mass and free locks (char_sculpt.c) as a bound
+ * attachment in the locks' material; false when the style has none. */
+bool attach_hair_locks(const CharBase *b, const HairSculpt *sc, bool tips, CharAttach *out);
 /* Facial hair's lock cards over its shell. */
 bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out);
 /* Where facial hair of `kind` grows on the template (> 0 inside, about
  * metres from its edge); neck: on the neck. */
 float char_beard_field(const CharBody *bd, KlyVec3 c, int kind, bool neck);
-/* Strand texture columns: four straight, four curly (u in eighths). */
-#define HAIR_TEX_COLS 8
-void hair_texture(KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips, struct KlyJobSystem *jobs);
 /* Colours a grey strand texture (RGBA8 sRGB, every mip; alpha kept) in the
  * hair's colour (sRGB): lighter strands lighter and warmer, darker ones
  * deeper and cooler, the steps in L*a*b* larger the darker the hair, so
  * strands read on black hair as on blond (a grey multiplier of dark hair
  * stays near black). */
 void hair_colorize(uint8_t *px, size_t texels, KlyVec3 hair_srgb);
+
+struct HairSculpt {
+    CharPart mass;         /* the scalp's mass and the scalp's own forms (template; col, dir) */
+    Vec3Vec mass_root;     /* each mass vertex's point on the scalp (it binds there) */
+    SculptLockVec locks;   /* free locks on the head */
+    SculptLockVec tips;    /* small ones (tips, lifted ends: "hair.tips", left out far away) */
+    SculptLockVec hanging; /* long hair's hanging locks (the strand rig follows them) */
+    float fall_y;          /* where long hair leaves the scalp */
+    /* the scalp's rays (they depend on the base alone): kept from build to
+     * build of the same base */
+    struct ScalpGrid *grid;
+    const CharBase *grid_base;
+};
+void hair_sculpt_free(HairSculpt *s);
+/* The sculpted hair of a style on the template, replacing out's (a
+ * zeroed or earlier built one); false when it has none. */
+bool hair_sculpt_build(const CharBase *b, const KlyCharHair *h, struct KlyJobSystem *jobs, HairSculpt *out);
 
 /* Parts made at bake time from the pose. */
 void parts_eyes(const CharPose *ps, CharPartVec *out);

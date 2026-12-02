@@ -672,6 +672,10 @@ typedef struct KlyCharBake {
     const KlyVec3 *positions, *normals;
     const KlyVec4 *tangents;
     const KlyVec2 *uvs;
+    /* COLOR_0: white but on hair, where it is the hair shader's data (r
+     * occlusion, g painted value and b the highlight's shift, 0.5
+     * neutral, a coverage); NULL on stand-ins */
+    const KlyVec4 *colors;
     const uint16_t (*joints)[4];  /* JOINTS_0 */
     const float (*weights)[4];    /* WEIGHTS_0, sum 1 */
     uint32_t index_count;

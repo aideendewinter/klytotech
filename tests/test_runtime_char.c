@@ -847,9 +847,10 @@ KLY_TEST(runtime_char_creator_ui_on_the_gpu) {
 }
 
 /* The hair's level of detail: a character far away is drawn without its
- * lock cards (the cap still reads as hair), close by with them; it comes
- * back only once nearer again than where it went (no flicker). */
-KLY_TEST(runtime_char_hair_locks_dropped_far_away) {
+ * small locks (tips and lifted ends; the mass still reads as hair), close
+ * by with them; they come back only once nearer again than where they went
+ * (no flicker). */
+KLY_TEST(runtime_char_hair_tips_dropped_far_away) {
     char root[512];
     rf_line_project(rf_dir("char_hair_lod", root, sizeof root));
     install_base(root);
@@ -871,7 +872,7 @@ KLY_TEST(runtime_char_hair_locks_dropped_far_away) {
     kly_runtime_run_ticks(rt, 3);
     const KlyCharBake *b = kly_runtime_char_bake(rt, e);
     KLY_REQUIRE(b != NULL);
-    KLY_EXPECT(kly_char_bake_find_material(b, "hair.locks") >= 0);
+    KLY_EXPECT(kly_char_bake_find_material(b, "hair.locks") >= 0 && kly_char_bake_find_material(b, "hair.tips") >= 0);
     enum { W = 160, H = 90 };
     uint8_t *px = kly_alloc(W * H * 4);
     /* the camera 3, 40, 13 and then 6 m away (a 50 degree view: the head
@@ -954,7 +955,7 @@ KLY_TEST(runtime_char_first_person_body_on_the_gpu) {
     KlyRuntimeRenderStats sl = kly_runtime_render_stats(rt);
     const KlyCharBake *lb = kly_runtime_char_bake(rt, p);
     KLY_REQUIRE(lb != NULL);
-    int32_t hair = kly_char_bake_find_material(lb, "hair.cards");
+    int32_t hair = kly_char_bake_find_material(lb, "hair.hanging");
     float neck_y = lb->joints_desc[kly_char_joint_find("Neck")].position.y;
     uint32_t low_hair = 0, hair_tris = 0;
     for (uint32_t k = 0; k < lb->submesh_count; ++k) {

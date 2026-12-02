@@ -10,6 +10,7 @@ import render_common;
 
 [[vk::push_constant]] ConstantBuffer<DrawPush> pc;
 
+static const uint MAT_HAIR = 32; // KLY_RENDER_MATERIAL_HAIR
 static const uint MAT_CARD_FADE = 64;
 
 // KLY_RENDER_MATERIAL_CARD_FADE (render.h): what a card's cut-off rises by
@@ -51,7 +52,10 @@ float4 fs_main(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     Material m = load_material(pc.materials, pc.material);
     float fade_cut = card_fade_cut(m.flags, i.world); // before any discard
     if (dither_discard(pc, i.pos.xy)) discard;
-    float4 base = m.base_color * i.color;
+    // hair's vertex colour is its shader's data (pbr.slang): only its
+    // coverage and occlusion apply here
+    bool hair = (m.flags & MAT_HAIR) != 0;
+    float4 base = m.base_color * (hair ? float4(i.color.rrr, i.color.a) : i.color);
     if (m.base_tex != 0xffffffffu) base *= material_sample(pc.textures, m.base_tex, smp(pc.sampler), i.uv, float4(1, 1, 1, 1));
     if (alpha_rejected(m.flags, base.a, m.alpha_cutoff + fade_cut, pc.view, i.pos.xy, pc.frame)) discard;
     ViewData view = load_view(pc.view);
