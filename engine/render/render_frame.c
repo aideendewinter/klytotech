@@ -404,6 +404,7 @@ static void draw_group(Binder *b, const ZoneDraw *zd, uint32_t gi, uint32_t view
     const KlyRenderZone *z = zd->z;
     const KlyDrawGroup *g = &z->cpu_groups[gi];
     if (!g->item_count && !g->draw_count) return;
+    if (g->material < 64 && (z->hidden_materials >> g->material) & 1u) return; /* dropped (a level of detail) */
     /* shadow-only zones cast but aren't seen; others can opt out of casting */
     if ((zd->passes & KLY_VIEW_ZONE_SHADOW_ONLY) && b->kind != RP_SHADOW) return;
     if ((zd->passes & KLY_VIEW_ZONE_NO_SHADOW) && b->kind == RP_SHADOW) return;

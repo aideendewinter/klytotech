@@ -109,9 +109,11 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   at the scale they read at (ribs at hems and cuffs, twill, slubs,
   grain), not thread by thread. Hair (`char_hair.c`, `char_locks.c`):
   lock cards are flat ribbons, so a lock seen edge on thins to a line
-  (its camber rounds its shading, not its silhouette), and the long
-  styles' hanging cards are the guide strands' wide cards, which read as
-  planks seen edge on near the face; the locks over the scalp are bound
+  (its camber rounds its shading, not its silhouette); cards and locks
+  thin out seen edge on (`KLY_RENDER_MATERIAL_CARD_FADE`), so the long
+  styles' wide hanging cards no longer read as planks by the cheek, but a
+  card turning edge on fades rather than bending away, which shows as a
+  thinner patch of hair on a slow turn; the locks over the scalp are bound
   to the head, not to the strand rig, so on long hair only the hanging
   cards swing (the locks' tails overlap them a few centimetres below the
   scalp); afro puffs and bantu knots are rigid on the head (no guides of
@@ -119,10 +121,11 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   their tangents at rest (live shapes don't turn it); coils are a
   texture on ribbons and shells (Curly-Cue's helices painted, not
   modelled), so a coily silhouette is the locks' outline, a soft halo
-  rather than single coils; and there is no level of detail: at a
-  distance a character draws every lock (the locks are their own
-  submesh, `hair.locks`, which a renderer could drop far away, the cap
-  and hanging cards alone still reading as hair). Changing the hair's colour repaints
+  rather than single coils. The level of detail is one step: the runtime
+  leaves the `hair.locks` submesh out (every pass) while the head covers
+  under 2% of the view's height (`rt_anim_set_material_lod`, with a 15%
+  margin back), so the locks pop rather than fade, and the editor's
+  viewport (its own skinned instances) always draws them. Changing the hair's colour repaints
   the hair's strand texture as well as the skin's. The thumb is
   adducted along the hand's side (it grows from the whole side), so a
   thumb posed away from the palm stretches the web's few rings; a few
@@ -163,10 +166,12 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   ones about 10% (16.8 / 18.7 ms): the locks are vertices every morph
   and live target carries. Triangles per style (cap and the scalp's
   tubes / locks / hanging cards): short 2.5k / 12.7k / 0, long 2.5k /
-  5.1k / 1.2k, coily 2.5k / 7.4k / 0, afro puffs 3.0k / 9.6k / 0, box
+  5.1k / 1.2k, coily 2.5k / 7.1k / 0, afro puffs 3.4k / 13.2k / 0, box
   braids 13.0k (tubes) / 0.9k (edges) / 0, against the body's 25k
-  (`character_hair_volume_styles_and_locks` prints them all). There is
-  no level of detail for them yet.
+  (`character_hair_volume_styles_and_locks` prints them all); far away
+  the runtime leaves the locks out. The close-up pass (facial hair on its
+  mesh, the puffs' hashed coils, finer placement bins) left these timings
+  within noise.
 - Twist and bends (`char_correct.c`, `joint_bend_morphs` in `char_bake.c`):
   the forearm's twist bone takes the hand's twist about the forearm, so a
   clip that keys pronation on the forearm bone itself (some do) still

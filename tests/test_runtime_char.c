@@ -846,6 +846,51 @@ KLY_TEST(runtime_char_creator_ui_on_the_gpu) {
     kly_runtime_destroy(rt);
 }
 
+/* The hair's level of detail: a character far away is drawn without its
+ * lock cards (the cap still reads as hair), close by with them; it comes
+ * back only once nearer again than where it went (no flicker). */
+KLY_TEST(runtime_char_hair_locks_dropped_far_away) {
+    char root[512];
+    rf_line_project(rf_dir("char_hair_lod", root, sizeof root));
+    install_base(root);
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 3, .settings_path = "", .renderer = true });
+    KLY_REQUIRE(rt != NULL);
+    if (!kly_runtime_renderer(rt)) {
+        fprintf(stderr, "    note: no Vulkan device, GPU test skipped\n");
+        kly_runtime_destroy(rt);
+        return;
+    }
+    KlyEntity p = start(rt);
+    KlyVec3 o = kly_get(kly_runtime_ecs(rt), p, KlyTransform)->pos;
+    KlyCharacter c;
+    gallery_character(0, &c);
+    c.hair.style = KLY_CHAR_HAIR_SHORT;
+    KlyEntity e = place(rt, p, kly_v3(o.x, o.y, o.z - 3.0f), 0, &c);
+    kly_char_fini(&c);
+    KlyEntity cam = camera(rt, p, "lod_cam", kly_v3(o.x, o.y + 1.5f, o.z), kly_quat_identity());
+    kly_runtime_run_ticks(rt, 3);
+    const KlyCharBake *b = kly_runtime_char_bake(rt, e);
+    KLY_REQUIRE(b != NULL);
+    KLY_EXPECT(kly_char_bake_find_material(b, "hair.locks") >= 0);
+    enum { W = 160, H = 90 };
+    uint8_t *px = kly_alloc(W * H * 4);
+    /* the camera 3, 40, 13 and then 6 m away (a 50 degree view: the head
+     * covers 2% of it about 13.4 m away, coming back below 11.7) */
+    static const float dist[4] = { 3.0f, 40.0f, 13.0f, 6.0f };
+    static const uint32_t far[4] = { 0, 1, 1, 0 };
+    for (int k = 0; k < 4; ++k) {
+        kly_get_mut(kly_runtime_ecs(rt), cam, KlyTransform)->pos = kly_v3(o.x, o.y + 1.5f, o.z - 3.0f + dist[k]);
+        kly_runtime_tick(rt);
+        kly_runtime_wait_resident(rt);
+        KLY_REQUIRE(kly_runtime_render_offscreen(rt, W, H, px));
+        KlyRuntimeRenderStats st = kly_runtime_render_stats(rt);
+        KLY_EXPECT_EQ_INT(st.skinned, 1);
+        KLY_EXPECT_EQ_INT(st.skinned_far, far[k]);
+    }
+    kly_free(px);
+    kly_runtime_destroy(rt);
+}
+
 /* A first-person view's own body: hidden by default, its shadow only,
  * headless (fewer triangles, the head and what rides on it gone), or both. */
 KLY_TEST(runtime_char_first_person_body_on_the_gpu) {

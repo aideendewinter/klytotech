@@ -871,6 +871,10 @@ void kly_renderer_zone_set_hidden(KlyRenderZone *z, bool hidden) {
     if (z) z->hidden = hidden;
 }
 
+void kly_renderer_zone_set_materials_hidden(KlyRenderZone *z, uint64_t mask) {
+    if (z) z->hidden_materials = mask;
+}
+
 bool render_zone_ready(KlyRenderer *r, KlyRenderZone *z, KlyRenderGraph *g) {
     if (z->staged || z->hidden) return false;
     if (z->patch_sync.value) kly_rg_wait(g, z->patch_sync); /* merged entities hidden or shown */

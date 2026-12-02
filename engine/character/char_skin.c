@@ -560,11 +560,16 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
              * the cap's feathered edge read as hair, not skin */
             HairVol hv = { .bd = bd, .hc = bd->land[L_HEAD_CENTER], .seed = 0x4a1du };
             float e = p.y - hair_vol_hairline(&hv, p);
-            float k = style == KLY_CHAR_HAIR_BUZZ ? 0.8f : 0.7f;
-            float n = 0.75f + 0.25f * cm_noise3(kly_v3_scale(p, 800.0f), s->seed ^ 3u);
-            float dots = cm_smoothstep(-0.2f, 0.5f, cm_noise3(kly_v3_scale(p, 1300.0f), s->seed ^ 5u));
-            float dense = cm_smoothstep(-0.003f, 0.006f, e), fringe = cm_smoothstep(-0.012f, -0.002f, e) * dots;
-            col = mixc(col, s->hair, k * n * fmaxf(dense, 0.8f * fringe));
+            /* parted styles (the scalp shows between their sections): clean
+             * skin with a soft tint of the hair's colour at the roots */
+            bool parted = style == KLY_CHAR_HAIR_CORNROWS || style == KLY_CHAR_HAIR_BOX_BRAIDS || style == KLY_CHAR_HAIR_TWISTS ||
+                          style == KLY_CHAR_HAIR_LOCS || style == KLY_CHAR_HAIR_BANTU_KNOTS || style == KLY_CHAR_HAIR_PUFFS;
+            float k = style == KLY_CHAR_HAIR_BUZZ ? 0.8f : parted ? 0.32f : 0.6f;
+            /* broad and smooth (the face's texels are millimetres: fine
+             * noise there would alias into flecks) */
+            float n = 0.85f + 0.15f * cm_noise3(kly_v3_scale(p, 120.0f), s->seed ^ 3u);
+            float dense = cm_smoothstep(-0.002f, 0.010f, e), fringe = cm_smoothstep(-0.010f, 0.0f, e);
+            col = mixc(col, s->hair, k * n * fmaxf(dense, 0.35f * fringe));
         }
         int fac = c->hair.facial;
         if (fac != KLY_CHAR_FACIAL_NONE) {
@@ -575,8 +580,17 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
             float e = (p.x / hw) * (p.x / hw) + (dy / ry) * (dy / ry);
             bool lips = e < 1.1f && p.z > m.z - 0.012f;
             if (p.y < limit && p.z > ear2.z + 0.006f && !lips) {
-                float dots = cm_noise3(kly_v3_scale(p, 1100.0f), s->seed ^ 9u);
-                float k = (fac == KLY_CHAR_FACIAL_STUBBLE ? 0.45f : 0.6f) * cm_smoothstep(-0.2f, 0.4f, dots);
+                /* stubble dotted; under a beard, moustache or goatee an even
+                 * tint where it grows, fading out past its feathered edge
+                 * (dots there showed through as specks) */
+                float k;
+                if (fac == KLY_CHAR_FACIAL_STUBBLE) {
+                    float dots = cm_noise3(kly_v3_scale(p, 1100.0f), s->seed ^ 9u);
+                    k = 0.45f * cm_smoothstep(-0.2f, 0.4f, dots);
+                } else {
+                    float f = char_beard_field(bd, p, fac, false);
+                    k = 0.42f * (0.85f + 0.15f * cm_noise3(kly_v3_scale(p, 120.0f), s->seed ^ 9u)) * cm_smoothstep(-0.006f, 0.004f, f);
+                }
                 col = mixc(col, s->hair, k * cm_smoothstep(limit, limit - 0.006f, p.y));
             }
         }

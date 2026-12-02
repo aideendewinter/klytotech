@@ -15,6 +15,22 @@ import lighting;
 // the shader-graph contract (render_common, lighting) is unchanged.
 static const uint MAT_HAIR = 32;
 
+static const uint MAT_CARD_FADE = 64;
+
+// KLY_RENDER_MATERIAL_CARD_FADE (render.h): what a card's cut-off rises by
+// as its own plane (the position's derivatives, taken before any discard)
+// turns from the eye (camera-relative `world`), so a card seen edge on
+// thins out rather than reading as a plank; 0 for other materials. The same
+// in forward.slang and pbr.slang (kept out of render_common, the
+// shader-graph contract).
+float card_fade_cut(uint flags, float3 world) {
+    float3 plane = cross(ddx(world), ddy(world)); // in uniform control flow
+    if ((flags & MAT_CARD_FADE) == 0) return 0.0;
+    float pl = length(plane), dl = length(world);
+    float facing = pl > 1e-14 && dl > 1e-6 ? abs(dot(plane, world)) / (pl * dl) : 1.0;
+    return (1.0 - smoothstep(0.12, 0.45, facing)) * 0.45;
+}
+
 // Kajiya-Kay's strand term: the sine between the strand and the half
 // vector, sharpened, faded where the light comes from behind the strand.
 float strand_spec(float3 t, float3 h, float e) {
@@ -69,15 +85,16 @@ float3 hair_highlight(uint view, float3 base, float3 n, float3 ng, float3 t, flo
 
 [shader("fragment")]
 float4 fs_pbr(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
-    if (dither_discard(pc, i.pos.xy)) discard;
     Material m = load_material(pc.materials, pc.material);
+    float fade_cut = card_fade_cut(m.flags, i.world); // before any discard
+    if (dither_discard(pc, i.pos.xy)) discard;
     SamplerState s = smp(pc.sampler);
     float4 base = m.base_color * i.color;
     if (m.base_tex != 0xffffffffu) {
         float4 t = material_sample(pc.textures, m.base_tex, s, i.uv, float4(1, 1, 1, 1));
         base *= t;
     }
-    if (alpha_rejected(m.flags, base.a, m.alpha_cutoff, pc.view, i.pos.xy, pc.frame)) discard;
+    if (alpha_rejected(m.flags, base.a, m.alpha_cutoff + fade_cut, pc.view, i.pos.xy, pc.frame)) discard;
     LitSurface ls = lit_surface_default();
     ls.base = base.rgb;
     ls.emissive = m.emissive;

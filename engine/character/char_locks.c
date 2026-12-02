@@ -131,33 +131,42 @@ static bool fast_ray(const CharBody *bd, KlyVec3 o, KlyVec3 d, uint32_t mask, fl
 static void bias_bin(const HairVol *v, KlyVec3 p, int *e, int *a) {
     KlyVec3 d = kly_v3_norm(kly_v3_sub(p, v->hc));
     float el = cm_acos(cm_clamp(d.y, -1.0f, 1.0f)) / KLY_PI, az = (cm_atan2(d.x, d.z) / KLY_PI + 1.0f) * 0.5f;
-    *e = KLY_MIN((int)(el * 12.0f), 11), *a = KLY_MIN((int)(az * 24.0f), 23);
+    *e = KLY_MIN((int)(el * 24.0f), 23), *a = KLY_MIN((int)(az * 48.0f), 47);
 }
 
-/* The head mesh's offset from the body field by bearing: the largest at
- * the head's vertices in each bin (and its neighbours, filling gaps). */
+/* The head mesh's offset from the body field by bearing: between the
+ * mean and the largest at the head's vertices in each bin (fine bins:
+ * the largest over wide ones lifted what grows by the brow, the ears' sides
+ * and the nose off the mesh), empty bins from their neighbours. */
 static void vol_bias(HairVol *v, const CharBase *b) {
-    float raw[12][24];
-    for (int e = 0; e < 12; ++e)
-        for (int a = 0; a < 24; ++a) raw[e][a] = -1.0f;
+    enum { E = 24, A = 48 };
+    static const float none = -1.0f;
+    float mx[E][A], sum[E][A];
+    uint32_t cnt[E][A];
+    for (int e = 0; e < E; ++e)
+        for (int a = 0; a < A; ++a) mx[e][a] = none, sum[e][a] = 0, cnt[e][a] = 0;
     for (uint32_t f = 0; f < b->nf; ++f) {
         if (b->ftag[f].part != G_HEAD || (b->ftag[f].flags & FL_ANALYTIC)) continue;
         for (int k = 0; k < 4; ++k) {
             KlyVec3 p = b->v0[b->quads[4 * f + k]];
             int e, a;
             bias_bin(v, p, &e, &a);
-            raw[e][a] = fmaxf(raw[e][a], body_sdf(v->bd, p, GB(G_HEAD)));
+            float d = body_sdf(v->bd, p, GB(G_HEAD));
+            mx[e][a] = fmaxf(mx[e][a], d), sum[e][a] += d, cnt[e][a]++;
         }
     }
-    for (int e = 0; e < 12; ++e)
-        for (int a = 0; a < 24; ++a) {
-            float m = -1.0f;
-            for (int de = -1; de <= 1; ++de)
-                for (int da = -1; da <= 1; ++da) {
-                    int ee = e + de, aa = (a + da + 24) % 24;
-                    if (ee >= 0 && ee < 12) m = fmaxf(m, raw[ee][aa]);
-                }
-            v->bias[e][a] = cm_clamp(m, 0.0f, 0.02f);
+    for (int e = 0; e < E; ++e)
+        for (int a = 0; a < A; ++a) {
+            float val = none;
+            if (cnt[e][a]) val = 0.5f * (mx[e][a] + sum[e][a] / (float)cnt[e][a]);
+            else
+                for (int r = 1; r <= 2 && val == none; ++r)
+                    for (int de = -r; de <= r; ++de)
+                        for (int da = -r; da <= r; ++da) {
+                            int ee = e + de, aa = (a + da + A) % A;
+                            if (ee >= 0 && ee < E && cnt[ee][aa]) val = fmaxf(val, 0.5f * (mx[ee][aa] + sum[ee][aa] / (float)cnt[ee][aa]));
+                        }
+            v->bias[e][a] = cm_clamp(val, 0.0f, 0.02f);
         }
     v->biased = true;
 }
@@ -190,6 +199,8 @@ typedef struct LockSpec {
     float bend;        /* swing of the growth direction (radians; edges) */
     int pts;
     float u0, u1;      /* texture column */
+    float v0;          /* where along the column the lock starts (0 its root; later: finer, sparser strands) */
+    float camber;      /* the middle's rise, of the half width (0: 0.35) */
 } LockSpec;
 
 /* A lock grown from `root` along the growth field: its centre line and
@@ -226,8 +237,10 @@ static int lock_path(const HairVol *v, KlyVec3 root, const LockSpec *ls, uint32_
 }
 
 /* A ribbon along P (normals of the volume N): three vertices across (the
- * middle one raised by `camber` of the half width), half widths hw. */
-static void ribbon(CharPart *out, const KlyVec3 *P, const KlyVec3 *N, int n, const float *hw, float camber, float u0, float u1) {
+ * middle one raised by `camber` of the half width), half widths hw, the
+ * texture column [u0, u1] from v0 at its root to v1 at its tips. */
+static void ribbon(CharPart *out, const KlyVec3 *P, const KlyVec3 *N, int n, const float *hw, float camber, float u0, float u1,
+                   float v0, float v1) {
     uint32_t first = out->p.len;
     KlyVec3 prev_side = kly_v3(0, 0, 0);
     for (int i = 0; i < n; ++i) {
@@ -237,7 +250,7 @@ static void ribbon(CharPart *out, const KlyVec3 *P, const KlyVec3 *N, int n, con
         KlyVec3 side = kly_v3_norm(kly_v3_cross(up, t));
         if (i && kly_v3_dot(side, prev_side) < 0) side = kly_v3_neg(side);
         prev_side = side;
-        float vv = (float)i / (float)(n - 1);
+        float vv = v0 + (v1 - v0) * (float)i / (float)(n - 1);
         part_vertex(out, kly_v3_sub(P[i], kly_v3_scale(side, hw[i])), kly_v2(u0, vv), 0);
         part_vertex(out, kly_v3_add(P[i], kly_v3_scale(up, camber * hw[i])), kly_v2(0.5f * (u0 + u1), vv), 0);
         part_vertex(out, kly_v3_add(P[i], kly_v3_scale(side, hw[i])), kly_v2(u1, vv), 0);
@@ -254,7 +267,7 @@ static void ribbon(CharPart *out, const KlyVec3 *P, const KlyVec3 *N, int n, con
 static void lock_widths(const LockSpec *ls, float *hw) {
     for (int i = 0; i < ls->pts; ++i) {
         float t = (float)i / (float)(ls->pts - 1);
-        hw[i] = ls->hw * (0.75f + 0.25f * cm_smoothstep(0.0f, 0.25f, t)) * (1.0f - 0.3f * cm_smoothstep(0.6f, 1.0f, t));
+        hw[i] = ls->hw * (0.75f + 0.25f * cm_smoothstep(0.0f, 0.25f, t)) * (1.0f - 0.5f * cm_smoothstep(0.5f, 1.0f, t));
     }
 }
 
@@ -327,7 +340,19 @@ void hair_scalp_extras(const CharBase *b, const HairVol *v0, CharAttach *cap) {
             bool puff = v->style == KLY_CHAR_HAIR_PUFFS;
             KlyVec3 c = kly_v3_add(v->tie[k], kly_v3_scale(n, r * (puff ? 0.72f : 0.55f)));
             KlyVec3 ax = cm_perp(n), ay = kly_v3_cross(n, ax);
-            part_sphere(&tmp, c, ax, ay, n, kly_v3(r, r, r * (puff ? 0.95f : 0.85f)), puff ? 9 : 6, puff ? 16 : 10, 0, s0, s1);
+            uint32_t first = tmp.p.len;
+            part_sphere(&tmp, c, ax, ay, n, kly_v3(r, r, r * (puff ? 0.95f : 0.85f)), puff ? 12 : 6, puff ? 20 : 10, 0, s0, s1);
+            /* a puff is soft and lumpy, not a ball: clumps of coils bulge
+             * out of it here and there (broad, irregular) */
+            if (puff)
+                for (uint32_t i = first; i < tmp.p.len; ++i) {
+                    KlyVec3 d = kly_v3_sub(tmp.p.data[i], c);
+                    float l = kly_v3_len(d);
+                    if (l < 1e-6f) continue;
+                    KlyVec3 u = kly_v3_scale(d, 1.0f / l);
+                    float bump = cm_fbm3(kly_v3_add(kly_v3_scale(u, 2.2f), kly_v3((float)k * 7.1f, 0.3f, 1.7f)), v->seed ^ 0x9fu, 3);
+                    tmp.p.data[i] = kly_v3_add(c, kly_v3_scale(u, l * (1.0f + 0.16f * bump)));
+                }
         }
         break;
     case KLY_CHAR_HAIR_CORNROWS: {
@@ -427,7 +452,7 @@ typedef struct LockOut {
     KlyVec3 P[16], N[16];
     float hw[16];
     int n;
-    float u0, u1;
+    float u0, u1, v0, camber;
 } LockOut;
 
 typedef struct LockJob {
@@ -450,7 +475,7 @@ static void lock_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) 
         o->n = lock_path(j->v, j->roots[i], &ls, j->mask, o->P, o->N);
         ls.pts = o->n;
         lock_widths(&ls, o->hw);
-        o->u0 = ls.u0, o->u1 = ls.u1;
+        o->u0 = ls.u0, o->u1 = ls.u1, o->v0 = ls.v0, o->camber = ls.camber > 0 ? ls.camber : 0.35f;
     }
 }
 
@@ -463,7 +488,7 @@ static void grow_locks(CharPart *part, RootVec *own, const HairVol *v, const Kly
     kly_job_parallel_for(jobs, n, 16, lock_chunk, &j);
     for (uint32_t i = 0; i < n; ++i)
         if (out[i].n >= 2) {
-            ribbon(part, out[i].P, out[i].N, out[i].n, out[i].hw, 0.35f, out[i].u0, out[i].u1);
+            ribbon(part, out[i].P, out[i].N, out[i].n, out[i].hw, out[i].camber, out[i].u0, out[i].u1, out[i].v0, 1.0f);
             own_fill(own, part->p.len, roots[i]);
         }
     kly_free(out);
@@ -495,11 +520,17 @@ bool attach_hair_locks(const CharBase *b, const KlyCharHair *h, KlyJobSystem *jo
         layer[1] = 0.006f + 0.006f * v.volume;
         break;
     case KLY_CHAR_HAIR_SHORT:
-        ls.len = 0.045f + 0.05f * v.length, ls.hw = 0.0050f * clump, ls.pts = 7, ls.tip_lift = 0.0015f, dirs = 1100;
-        layer[1] = 0.004f + 0.4f * v.lift;
+        /* lying in the mass: flatter, the tips barely lifting, the dark
+         * roots of the texture left out (a card's root was a shingle's
+         * edge) */
+        ls.len = 0.045f + 0.05f * v.length, ls.hw = 0.0050f * clump, ls.pts = 7, ls.tip_lift = 0.0006f, dirs = 1100;
+        ls.v0 = 0.12f, ls.camber = 0.16f;
+        layer[0] = 0.002f;
+        layer[1] = 0.003f + 0.2f * v.lift;
         break;
     case KLY_CHAR_HAIR_CURLY:
-        ls.len = 0.035f + 0.03f * v.length, ls.hw = 0.011f * clump, ls.pts = 7, ls.tilt = 0.2f, dirs = 520;
+        ls.len = 0.035f + 0.03f * v.length, ls.hw = 0.011f * clump, ls.pts = 7, ls.tilt = 0.08f, dirs = 520;
+        ls.v0 = 0.08f, ls.camber = 0.2f;
         layer[0] = 0.0f, layer[1] = 0.003f;
         break;
     case KLY_CHAR_HAIR_COILY:
@@ -538,59 +569,72 @@ bool attach_hair_locks(const CharBase *b, const KlyCharHair *h, KlyJobSystem *jo
         specs[k] = l;
     }
     grow_locks(&part, &own, &v, roots, specs, nr, GB(G_HEAD), jobs);
-    /* afro puffs: coils over each puff, tilted out of it */
+    /* afro puffs: coils over each puff, standing out of it at their own
+     * irregular places, turns and lengths (no regular spiral of scales),
+     * clumped, so its silhouette is a soft picked-out halo */
     if (h->style == KLY_CHAR_HAIR_PUFFS)
         for (int t = 0; t < v.ties; ++t) {
             KlyVec3 n0 = kly_v3_norm(body_sdf_grad(bd, v.tie[t], GB(G_HEAD)));
             KlyVec3 c = kly_v3_add(v.tie[t], kly_v3_scale(n0, v.tie_r * 0.72f));
-            uint32_t m = (uint32_t)cm_lerp(260.0f, 170.0f, v.coil);
+            uint32_t m = (uint32_t)cm_lerp(680.0f, 540.0f, v.coil); /* (four points each: dense, small) */
             for (uint32_t i = 0; i < m; ++i) {
                 uint32_t hk = cm_hash_u32(i * 977u + (uint32_t)t * 7919u + 3u);
-                float y = 1.0f - 2.0f * ((float)i + 0.5f) / (float)m, r = sqrtf(fmaxf(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
+                /* a direction anywhere on the sphere (hashed, not a lattice) */
+                float y = 1.0f - 2.0f * lhash(hk, 5), r = sqrtf(fmaxf(0.0f, 1.0f - y * y)), a = 6.2831853f * lhash(hk, 6);
                 KlyVec3 d = kly_v3(r * cm_cos(a), y, r * cm_sin(a));
                 if (kly_v3_dot(d, n0) < -0.35f) continue; /* not into the head */
-                KlyVec3 out_d = d, tan = kly_v3_sub(kly_v3(0, -1, 0), kly_v3_scale(d, -d.y));
-                tan = kly_v3_len2(tan) > 1e-6f ? kly_v3_norm(tan) : cm_perp(d);
-                KlyVec3 P[6], N[6];
-                float hw[6];
-                float len = 0.022f * (0.8f + 0.4f * lhash(hk, 1));
-                LockSpec l = { .len = len, .hw = 0.007f * clump * (0.8f + 0.4f * lhash(hk, 2)), .pts = 6 };
-                KlyVec3 dir = kly_v3_norm(kly_v3_add(kly_v3_scale(out_d, 0.45f), tan));
-                for (int j = 0; j < 6; ++j) {
-                    float s = (float)j / 5.0f;
-                    KlyVec3 p = kly_v3_add(c, kly_v3_scale(out_d, v.tie_r * 0.97f));
-                    p = kly_v3_add(p, kly_v3_scale(dir, len * s));
-                    /* kept on the puff's surface, a little off it towards the tip */
+                /* the puff's lumpy surface there (as the shell's) */
+                float bump = cm_fbm3(kly_v3_add(kly_v3_scale(d, 2.2f), kly_v3((float)t * 7.1f, 0.3f, 1.7f)), v.seed ^ 0x9fu, 3);
+                float R = v.tie_r * (1.0f + 0.16f * bump) * (1.0f - 0.05f * fabsf(kly_v3_dot(d, n0)));
+                /* each coil leans its own way, out of the puff */
+                KlyVec3 tan = cm_rotate(cm_perp(d), d, 6.2831853f * lhash(hk, 7));
+                float stand = 0.12f + 0.4f * lhash(hk, 8);
+                KlyVec3 P[4], N[4];
+                float hw[4];
+                float len = 0.013f * (0.6f + 0.8f * lhash(hk, 1)) * (0.8f + 0.4f * cm_saturate(0.5f + bump));
+                LockSpec l = { .len = len, .hw = 0.0060f * clump * (0.7f + 0.6f * lhash(hk, 2)), .pts = 4 };
+                KlyVec3 dir = kly_v3_norm(kly_v3_add(kly_v3_scale(d, stand), tan));
+                for (int j = 0; j < 4; ++j) {
+                    float s = (float)j / 3.0f;
+                    KlyVec3 p = kly_v3_add(kly_v3_add(c, kly_v3_scale(d, R * 0.99f)), kly_v3_scale(dir, len * s));
+                    /* never into the puff (its lumps are broad: the
+                     * surface over the lock's root stands for it) */
                     KlyVec3 rp = kly_v3_sub(p, c);
-                    float rl = kly_v3_len(rp);
-                    P[j] = kly_v3_add(c, kly_v3_scale(rp, (v.tie_r * (0.97f + 0.12f * s)) / fmaxf(rl, 1e-6f)));
-                    N[j] = kly_v3_norm(rp);
+                    float rl = kly_v3_len(rp), want = R * (0.99f + 0.10f * s);
+                    if (rl < want) p = kly_v3_add(c, kly_v3_scale(rp, want / fmaxf(rl, 1e-6f)));
+                    P[j] = p;
+                    N[j] = kly_v3_norm(kly_v3_sub(p, c));
                 }
                 lock_column(&v, true, hk, &l.u0, &l.u1);
                 lock_widths(&l, hw);
-                ribbon(&part, P, N, 6, hw, 0.35f, l.u0, l.u1);
-                own_fill(&own, part.p.len, kly_v3_add(c, kly_v3_scale(out_d, v.tie_r * 0.97f)));
+                ribbon(&part, P, N, 4, hw, 0.25f, l.u0, l.u1, 0.1f, 1.0f);
+                own_fill(&own, part.p.len, kly_v3_add(c, kly_v3_scale(d, R * 0.99f)));
             }
         }
-    /* the hairline's fringe: fine short locks just inside and outside it;
-     * laid edges (coiled, swept along the hairline) on textured hair */
+    /* the hairline's fringe: fine short locks along it, mostly just inside
+     * it; laid edges (swept along the hairline) on textured hair. Both
+     * take the strands' finer, sparser part of the texture (its tips), so
+     * they are a few soft hairs at low coverage, not blots */
     {
         bool edges = afro_textured(h->style);
+        int count = edges ? 44 : 64;
         uint32_t nf = 0;
-        for (int k = 0; k < 64; ++k) {
+        for (int k = 0; k < count; ++k) {
             uint32_t hk = cm_hash_u32((uint32_t)k * 7349u + 0x77u);
-            float a = (-0.62f + 1.24f * ((float)k + lhash(hk, 1)) / 64.0f) * KLY_PI; /* front +-110 degrees */
+            float a = (-0.62f + 1.24f * ((float)k + lhash(hk, 1)) / (float)count) * KLY_PI; /* front +-110 degrees */
             KlyVec3 dir = kly_v3(cm_sin(a), 0, cm_cos(a)), p;
             KlyVec3 probe = kly_v3_add(hc, kly_v3_scale(dir, 0.2f));
-            float y = hair_vol_hairline(&v, probe) + (lhash(hk, 2) - 0.35f) * 0.008f;
+            float y = hair_vol_hairline(&v, probe) + (lhash(hk, 2) - 0.25f) * 0.006f;
             if (!fast_ray(bd, kly_v3(hc.x, y, hc.z - 0.01f), dir, GB(G_HEAD), 0.2f, &p)) continue;
             if (kly_v3_dist(p, bd->land[L_EAR_L]) < 0.028f || kly_v3_dist(p, bd->land[L_EAR_R]) < 0.028f) continue;
             LockSpec l = { .pts = 5, .fall_y = -1e9f };
-            l.len = (edges ? 0.010f : 0.014f) + 0.008f * lhash(hk, 3);
-            l.hw = (edges ? 0.0032f : 0.0040f) * (0.8f + 0.4f * lhash(hk, 4));
-            l.h0 = 0.0004f, l.h1 = 0.0009f;
+            l.len = (edges ? 0.009f : 0.013f) + 0.007f * lhash(hk, 3);
+            l.hw = (edges ? 0.0019f : 0.0030f) * (0.8f + 0.4f * lhash(hk, 4));
+            l.h0 = 0.0003f, l.h1 = 0.0006f;
+            l.v0 = edges ? 0.5f : 0.3f;
+            l.camber = 0.12f;
             if (edges) l.bend = (lhash(hk, 5) < 0.5f ? -1.0f : 1.0f) * (0.9f + 0.6f * lhash(hk, 6));
-            lock_column(&v, edges, hk, &l.u0, &l.u1);
+            lock_column(&v, false, hk, &l.u0, &l.u1);
             roots[nf] = p, specs[nf] = l, nf++;
         }
         grow_locks(&part, &own, &v, roots, specs, nf, GB(G_HEAD), jobs);
@@ -611,6 +655,24 @@ bool attach_hair_locks(const CharBase *b, const KlyCharHair *h, KlyJobSystem *jo
 
 /* ---- facial hair's locks ---- */
 
+/* The face mesh's own height over the body field at p along its normal n
+ * (the mean of the template's face vertices within a few millimetres of
+ * that line): the shell is there. The bins' bias is the largest offset
+ * in a wide bearing, the nose's by the lips, which floated cards there. */
+static float mesh_offset(const KlyVec3 *fv, uint32_t n_fv, KlyVec3 p, KlyVec3 n, float fallback) {
+    double sum = 0, wsum = 0;
+    for (uint32_t i = 0; i < n_fv; ++i) {
+        KlyVec3 d = kly_v3_sub(fv[i], p);
+        float along = kly_v3_dot(d, n);
+        if (along < -0.01f || along > 0.03f) continue;
+        float lat2 = kly_v3_len2(kly_v3_sub(d, kly_v3_scale(n, along)));
+        if (lat2 > 0.004f * 0.004f) continue;
+        float w = 1.0f - lat2 / (0.004f * 0.004f);
+        sum += (double)(w * along), wsum += w;
+    }
+    return wsum > 0 ? cm_clamp((float)(sum / wsum), 0.0f, 0.02f) : fallback;
+}
+
 bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out) {
     memset(out, 0, sizeof *out);
     out->material = MAT_HAIR_LOCKS;
@@ -624,6 +686,14 @@ bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out) {
     memset(&hv, 0, sizeof hv);
     hv.bd = bd, hv.hc = bd->land[L_HEAD_CENTER];
     vol_bias(&hv, b);
+    /* the face's and neck's mesh vertices below the nose (mesh_offset) */
+    KlyVec(KlyVec3) fv = { 0 };
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        if ((b->ftag[f].part != G_HEAD && b->ftag[f].part != G_NECK) || (b->ftag[f].flags & FL_ANALYTIC)) continue;
+        KlyVec3 q0 = b->v0[b->quads[4 * f]];
+        if (q0.y > bd->land[L_NOSE_TIP].y + 0.01f || q0.z < bd->land[L_EAR_L].z - 0.02f) continue;
+        for (int k = 0; k < 4; ++k) kly_vec_push(&fv, b->v0[b->quads[4 * f + k]]);
+    }
     /* roots over the beard: rays out of the jaw's middle */
     KlyVec3 o = kly_v3(m.x, m.y - 0.01f, m.z - 0.065f);
     uint32_t n_dirs = facial == KLY_CHAR_FACIAL_FULL_BEARD ? 1500 : facial == KLY_CHAR_FACIAL_SHORT_BEARD ? 1100 : 1600;
@@ -641,38 +711,69 @@ bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out) {
         /* growth: down and a little forward on the jaw and chin, out and
          * down from the philtrum on the moustache */
         KlyVec3 nrm = kly_v3_norm(body_sdf_grad(bd, p, GB(G_HEAD) | GB(G_NECK)));
-        KlyVec3 g = stache ? kly_v3((p.x - m.x) >= 0 ? 0.9f : -0.9f, -0.7f, 0.1f) : kly_v3(0, -1.0f, 0.25f);
-        if (facial == KLY_CHAR_FACIAL_SHORT_BEARD && f > 0.008f && lhash(hk, 9) < 0.8f) continue; /* inside: the shell */
-        float len = facial == KLY_CHAR_FACIAL_FULL_BEARD ? 0.032f + 0.022f * cm_saturate((m.y - p.y) / 0.05f)
-                    : facial == KLY_CHAR_FACIAL_SHORT_BEARD ? 0.012f
-                    : stache ? 0.018f : 0.024f;
-        len *= 0.8f + 0.4f * lhash(hk, 1);
-        float base = facial == KLY_CHAR_FACIAL_FULL_BEARD ? 0.012f + 0.012f * cm_saturate((m.y - p.y) / 0.06f)
+        KlyVec3 g = stache ? kly_v3((p.x - m.x) >= 0 ? 0.7f : -0.7f, -1.0f, 0.15f) : kly_v3(0, -1.0f, 0.25f);
+        /* each a little off the growth (no rows of parallel strokes) */
+        g = kly_v3_add(g, kly_v3(0.5f * (lhash(hk, 11) - 0.5f), 0, 0));
+        /* none under the chin's turn (they pointed down into its shadow
+         * as dark tufts): the shell is the hair there */
+        if (!neck && nrm.y < -0.55f) continue;
+        if (facial == KLY_CHAR_FACIAL_SHORT_BEARD && f > 0.008f && lhash(hk, 9) < 0.5f) continue; /* inside: mostly the shell */
+        /* a soft mass: thin cards lying close along the growth, their
+         * roots tucked into the shell; near its edge they take the
+         * strands' sparser tips, so the edge feathers into the skin */
+        bool full = facial == KLY_CHAR_FACIAL_FULL_BEARD;
+        float edge = 1.0f - cm_smoothstep(0.003f, 0.011f, f);
+        float len = stache ? 0.011f
+                    : full ? 0.020f + 0.014f * cm_saturate((m.y - p.y) / 0.05f)
+                    : facial == KLY_CHAR_FACIAL_SHORT_BEARD ? 0.011f : 0.013f;
+        len *= (0.8f + 0.4f * lhash(hk, 1)) * (neck ? 0.6f : 1.0f);
+        /* ending inside the shell (a full beard's a little past it): its
+         * feathered edge is the hair's edge, no cards hang over the skin */
+        len = fminf(len, (full ? 1.5f : 1.2f) * f);
+        if (len < 0.006f) continue; /* (shorter ones read as thorns, not strokes) */
+        float base = full ? 0.012f + 0.012f * cm_saturate((m.y - p.y) / 0.06f)
                      : facial == KLY_CHAR_FACIAL_SHORT_BEARD ? 0.0045f : 0.0035f;
-        float hw = (facial == KLY_CHAR_FACIAL_FULL_BEARD ? 0.0042f : 0.0028f) * (0.8f + 0.4f * lhash(hk, 2));
+        float hw = (full ? 0.0024f : 0.0018f) * (0.8f + 0.4f * lhash(hk, 2));
+        float rise0 = 0.0f, rise1 = full ? 0.05f : 0.03f;
         KlyVec3 P[6], N[6];
         float w[6];
         int be, ba;
         bias_bin(&hv, p, &be, &ba);
-        float bias = neck ? 0.0f : hv.bias[be][ba];
-        KlyVec3 q = kly_v3_add(p, kly_v3_scale(nrm, bias + 0.0008f + base * (0.85f + 0.25f * lhash(hk, 3))));
+        float bias = mesh_offset(fv.data, fv.len, p, nrm, neck ? 0.0f : hv.bias[be][ba]);
+        /* a full beard's cards mostly under the shell's surface (their tips
+         * come out of it); shorter facial hair's lie on it as strokes */
+        float sink = full ? 0.55f : 0.85f, rest = full ? 0.8f : 0.95f;
+        KlyVec3 q = kly_v3_add(p, kly_v3_scale(nrm, bias + 0.0008f + base * (sink + 0.3f * lhash(hk, 3))));
+        int np = 6;
+        float mw = bd->land[L_MOUTH_L].x - m.x + 0.004f;
         for (int j = 0; j < 6; ++j) {
             float t = (float)j / 5.0f;
             KlyVec3 dir = kly_v3_sub(g, kly_v3_scale(nrm, kly_v3_dot(g, nrm)));
-            dir = kly_v3_norm(kly_v3_add(kly_v3_norm(dir), kly_v3_scale(nrm, 0.15f + 0.25f * t)));
+            dir = kly_v3_norm(kly_v3_add(kly_v3_norm(dir), kly_v3_scale(nrm, rise0 + rise1 * t)));
+            /* a card ends where it would reach over the lips (the shell
+             * leaves them bare; its tips showed there as thorns) */
+            float ex = (q.x - m.x) / mw, ey = (q.y - m.y) / 0.0125f;
+            if (q.z > m.z - 0.015f && ex * ex + ey * ey < 1.0f) {
+                np = j;
+                break;
+            }
             P[j] = q, N[j] = nrm;
             q = kly_v3_add(q, kly_v3_scale(dir, len / 5.0f));
             /* stay over the face (and off the lips) */
             float dd = body_sdf(bd, q, GB(G_HEAD) | GB(G_NECK));
-            float want = bias + 0.0008f + 0.95f * base;
+            float want = bias + 0.0008f + rest * base;
             if (dd < want) q = kly_v3_add(q, kly_v3_scale(body_sdf_grad(bd, q, GB(G_HEAD) | GB(G_NECK)), want - dd));
             nrm = kly_v3_norm(body_sdf_grad(bd, q, GB(G_HEAD) | GB(G_NECK)));
-            w[j] = hw * (0.8f + 0.2f * cm_smoothstep(0.0f, 0.3f, t)) * (1.0f - 0.3f * cm_smoothstep(0.6f, 1.0f, t));
+            /* pointed tufts, not planks */
+            w[j] = hw * (0.8f + 0.2f * cm_smoothstep(0.0f, 0.3f, t)) * (1.0f - 0.4f * cm_smoothstep(0.5f, 1.0f, t));
         }
+        if (np < 4) continue;
         int col = (int)(lhash(hk, 4) * 4.0f) & 3;
-        ribbon(&part, P, N, 6, w, 0.35f, (float)col / HAIR_TEX_COLS, (float)(col + 1) / HAIR_TEX_COLS);
+        ribbon(&part, P, N, np, w, 0.05f, (float)col / HAIR_TEX_COLS, (float)(col + 1) / HAIR_TEX_COLS, 0.15f + 0.4f * edge,
+               0.84f); /* (short of the lighter tips, which showed as specks) */
         own_fill(&own, part.p.len, p);
     }
+    kly_vec_free(&fv);
     if (!part.p.len) {
         part_free(&part);
         kly_vec_free(&own);

@@ -368,8 +368,9 @@ bool rt_anim_activation_role(const KlyRuntime *rt, uint64_t timeline, const char
 /* Hot reload: a recooked animated model is re-imported, an animation graph
  * reloaded (from its cooked binary form). */
 void rt_anim_asset_cooked(KlyRuntime *rt, uint64_t ref);
-/* Presentation: interpolated poses -> skinning instances, appended as draw zones. */
-void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out);
+/* Presentation: interpolated poses -> skinning instances, appended as draw
+ * zones; f (the frame being built: its camera) picks levels of detail. */
+void rt_anim_draw_zones(KlyRuntime *rt, const RtFrame *f, RtDrawZoneVec *out);
 void rt_anim_render_stats(const KlyRuntime *rt, KlyRuntimeRenderStats *out);
 /* Materials of a library mesh instead of its cooked model's (count 0
  * removes them); instances using the mesh are recreated. */
@@ -379,6 +380,11 @@ void rt_anim_set_materials(KlyRuntime *rt, uint64_t mesh_id, const KlyMaterialDe
  * whose materials were set with rt_anim_set_materials (character slots);
  * instances using the mesh are recreated when they change. */
 void rt_anim_set_material_slots(KlyRuntime *rt, uint64_t mesh_id, const uint64_t *kmats, uint32_t count);
+/* A level of detail for a mesh whose materials were set with
+ * rt_anim_set_materials: the materials in `mask` (bit m) aren't drawn while
+ * `size` metres at the instance's middle cover less than `screen` of the
+ * view's height (a character's hair locks: the head). mask 0: none. */
+void rt_anim_set_material_lod(KlyRuntime *rt, uint64_t mesh_id, uint64_t mask, float size, float screen);
 /* Rebuilds the shader-graph materials of the skinned instances (hot reload). */
 void rt_anim_refresh_materials(KlyRuntime *rt);
 

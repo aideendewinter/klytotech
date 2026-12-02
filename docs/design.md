@@ -907,14 +907,18 @@ under-layer (the cap shell, painted with strands or coils along the
 same field, a value darker than the locks over it: deeper in the
 volume; its edge feathered by a density map, the texture's alpha,
 alpha-tested and dithered, so it never ends in a hard line, over skin
-painted in the hair's colour thinning into short hairs past the
-hairline), lock cards in two layers over it (`char_locks.c`, material
+tinted in the hair's colour fading out just past the hairline; the
+feather's noise and the tint are broad, since the forehead's texels are
+millimetres and finer noise aliases into flecks), lock cards in two layers over it (`char_locks.c`, material
 `hair.locks`: ribbons grown from roots on the scalp along the growth
 field, rising from the under-layer at the root so they tuck in, three
 vertices across with the middle raised so they shade as rounded locks,
-bound to the body like the cap and not pushed out), the hairline's
-fringe (fine short locks across it; laid edges, coiled and swept along
-it, on textured hair), and for long styles the guide strands' cards
+bound to the body like the cap and not pushed out; short and curly
+locks lie flat in the mass and start past the texture's dark roots, so no
+card's outline shows as a shingle), the hairline's
+fringe (fine short locks along it; laid edges swept along it on textured
+hair; both on the strands' sparser tips, a few soft hairs rather than
+blots), and for long styles the guide strands' cards
 hanging below where the locks leave the scalp. The cards' strand texture
 has four straight columns painted in value groups (two or three
 sub-clumps of one tone each, darker tucked roots, uneven tapered tips, a
@@ -929,7 +933,10 @@ defined, two picked out (finer, looser, a fuzz of ends), chosen per lock
 by the coil definition. Coily hair is a puffed shell (its size the
 length shrunk by its shrinkage) with coils end on, under coil locks
 tilted out of it, so its silhouette is a halo of coils; afro puffs are
-two such puffs tied high, the scalp sleek between them. The protective
+two such puffs tied high, the scalp sleek between them, each lumpy
+(clumps bulging out of it) under coils at hashed places, turns and
+lengths standing out of it, so it reads as a soft picked-out volume, not
+a regular pattern of scales. The protective
 styles (after Darke, Olander and Kim, "More Than Killmonger Locs: A
 Style Guide for Black Hair (in Computer Graphics)", 2024, and Dove and
 Unilever's "Code My Crown", 2022) are their own: cornrows (braided tubes
@@ -937,9 +944,14 @@ on the scalp along their parting lines, the scalp showing between
 them), box braids, locs and twists (tubes from parted sections over the
 crown down to where the rig's tubes hang, plaited, lumpy or two-ply),
 bantu knots (coiled knots on their sections); every one with its edges.
-Facial hair is a shell (feathered at its edges by its texture's alpha)
+Facial hair is a shell (feathered at its edges by its texture's alpha,
+over skin tinted where it grows)
 under lock cards that grow down the jaw and chin and out from the
-philtrum, bound to the face so they follow the jaw and every expression.
+philtrum, bound to the face so they follow the jaw and every expression:
+thin cards lying close to the face along the growth (placed on the face
+mesh's own height over the body field there, not a wide bearing's), their
+roots tucked into the shell, ending inside its feathered edge and short of
+the lips, so a beard is a soft mass that feathers into the skin.
 Shells and tubes carry their strand texture painted, as the cards'
 strands are, in the hair's colour with the strands' value and hue shifts
 in L*a*b* (larger on dark hair, so strands read on black hair as on
@@ -958,7 +970,12 @@ across each card. Long hair, locs, box braids, twists, braids and
 ponytails are guide strands with a strand rig (bone chains under Head)
 and the geometry that follows them: alpha-tested cards with a
 procedural strand texture (coverage-preserving mips; dithered under
-temporal AA) for loose hair, tubes for braids, locs and twists; short,
+temporal AA; cards and locks seen edge on thin out, their cut-off rising
+as their plane turns from the eye, as the terrain's leaf cards do:
+`KLY_RENDER_MATERIAL_CARD_FADE`, so none reads as a plank; far away, the
+head under 2% of the view's height, the runtime leaves the `hair.locks`
+submesh out, a level of detail) for loose
+hair, tubes for braids, locs and twists; short,
 curly and coily styles are shells on short stiff guides (the cap's outer
 layer and the locks over it spring with them), a bun a knot on a guide
 of its own. Bakes also measure the
