@@ -402,7 +402,7 @@ static void collect_zones(KlyRuntime *rt, const KlyRuntimeFrameView *cv, RtFrame
     f->camera_cell = cv->camera.cell;
     f->camera_local = cv->camera.local;
     f->cell_size = kly_dv3(cs.x, cs.y, cs.z);
-    rt_anim_draw_zones(rt, &rt->s_draw);
+    rt_anim_draw_zones(rt, f, &rt->s_draw);
     rt_movers_draw_zones(rt, &rt->s_draw);
     rt_placements_prev(rt, rt->s_draw.data, rt->s_draw.len, kly_runtime_time(rt));
     f->zones = rt->s_draw.data;

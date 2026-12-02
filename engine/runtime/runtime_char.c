@@ -407,6 +407,14 @@ static void apply_materials(KlyRuntime *rt, RtChar *c, RtCharSlot *s, const KlyC
     }
     for (uint32_t m = 0; m < n; ++m) mats[m] = kly_char_material_desc(&b->materials[m], tex, ntex);
     rt_anim_set_materials(rt, lib_id(s, "char.mesh"), mats, n, s->tex_guid, s->tex_count);
+    /* far away (the head under about 2% of the view's height) the hair's
+     * lock cards are left out: the cap, the hanging cards and the scalp's
+     * tubes and knots still read as hair, and short hair's twelve thousand
+     * lock triangles aren't drawn for a few pixels */
+    uint64_t far = 0;
+    for (uint32_t m = 0; m < n; ++m)
+        if (b->materials[m].name && strcmp(b->materials[m].name, "hair.locks") == 0) far |= 1ull << m;
+    rt_anim_set_material_lod(rt, lib_id(s, "char.mesh"), far, 0.25f, 0.02f);
     apply_slots(rt, s, b);
 }
 

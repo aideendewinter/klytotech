@@ -828,6 +828,9 @@ typedef struct KlyRuntimeRenderStats {
      * below the head, and how many of them this frame's pose brought
      * below the neck, so they showed) */
     uint32_t skinned;
+    /* of those, drawn at a lower level of detail (a character far away:
+     * without its hair's lock cards) */
+    uint32_t skinned_far;
     uint32_t own_shadow, own_headless, own_headless_triangles;
     uint32_t own_headless_hanging, own_headless_hanging_shown;
     /* static meshes that move (KlyDynamic, or a rigid body that isn't

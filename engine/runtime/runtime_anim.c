@@ -11,6 +11,7 @@
 #include "kly/shader_graph.h"
 #include "kly/render.h"
 #include "kly/render_assets.h"
+#include "kly/render_view.h"
 #include "kly/timeline.h"
 
 #include "runtime_internal.h"
@@ -31,6 +32,7 @@ typedef struct RtSkin {
     int32_t *fp_bone;
     uint32_t fp_count;
     int32_t fp_neck;
+    bool lod_far; /* the mesh's level of detail: its far materials dropped (last frame) */
 } RtSkin;
 
 /* Materials given for a library mesh (characters: baked materials with
@@ -42,6 +44,8 @@ typedef struct RtMeshMats {
     uint64_t textures[16];  /* renderer textures the materials sample (instances hold references; a character's: up to KLY_CHAR_MAX_TEXTURES) */
     uint32_t texture_count;
     uint64_t *kmats;        /* per material: a shader-graph material drawn instead (0 = none); NULL = none */
+    uint64_t lod_mask;      /* rt_anim_set_material_lod: materials dropped far away */
+    float lod_size, lod_screen;
 } RtMeshMats;
 
 struct RtAnim {
@@ -66,6 +70,7 @@ struct RtAnim {
     KlyVec(RtMeshMats) mesh_mats;
     uint64_t mat_rev;
     uint32_t n_skinned, n_own_shadow, n_own_headless, n_own_tris; /* last frame */
+    uint32_t n_far;                                              /* last frame: at a lower level of detail */
     uint32_t n_own_hanging, n_own_hanging_shown;                 /* last frame */
     uint32_t n_static_hidden_drawn; /* hidden static meshes whose instances were found (last frame) */
     uint32_t n_static_hidden_merged; /* and those hidden in merged geometry */
@@ -74,6 +79,7 @@ struct RtAnim {
 void rt_anim_render_stats(const KlyRuntime *rt, KlyRuntimeRenderStats *out) {
     if (!rt->anim) return;
     out->skinned = rt->anim->n_skinned;
+    out->skinned_far = rt->anim->n_far;
     out->own_shadow = rt->anim->n_own_shadow;
     out->own_headless = rt->anim->n_own_headless;
     out->own_headless_triangles = rt->anim->n_own_tris;
@@ -180,6 +186,31 @@ void rt_anim_set_material_slots(KlyRuntime *rt, uint64_t mesh_id, const uint64_t
         m->rev = ++a->mat_rev; /* instances using the mesh are recreated */
         return;
     }
+}
+
+void rt_anim_set_material_lod(KlyRuntime *rt, uint64_t mesh_id, uint64_t mask, float size, float screen) {
+    RtAnim *a = rt->anim;
+    if (!a) return;
+    kly_vec_foreach(RtMeshMats, m, &a->mesh_mats) {
+        if (m->mesh_id != mesh_id) continue;
+        m->lod_mask = mask, m->lod_size = size, m->lod_screen = screen;
+        return;
+    }
+}
+
+/* The materials a skinned instance leaves out this frame: its mesh's far
+ * ones while `size` at its middle covers less than `screen` of the view's
+ * height (with a margin, so it doesn't flicker at the threshold); none in
+ * another world than the camera's (portal views) or without a frame. */
+static uint64_t lod_hidden(RtSkin *s, const RtMeshMats *given, const RtFrame *f, const KlyWorld *world, KlyIVec3 anchor) {
+    if (!given || !given->lod_mask || !f || f->world != world || !(given->lod_screen > 0)) return s->lod_far = false, 0;
+    KlyAabb bb = kly_skin_instance_bounds(s->inst);
+    if (!(bb.min.x <= bb.max.x)) return s->lod_far = false, 0;
+    KlyVec3 off = kly_render_zone_offset(anchor, f->camera_cell, f->camera_local, f->cell_size);
+    float d = kly_v3_len(kly_v3_add(off, kly_aabb_center(bb)));
+    float cover = given->lod_size * fabsf(f->proj.m[5]) / (2.0f * fmaxf(d, 1e-3f)); /* (Vulkan's y is flipped) */
+    s->lod_far = cover < given->lod_screen * (s->lod_far ? 1.15f : 1.0f);
+    return s->lod_far ? given->lod_mask : 0;
 }
 
 static const RtMeshMats *mesh_mats_of(const RtAnim *a, uint64_t mesh_id) {
@@ -712,7 +743,7 @@ static void static_visibility(KlyRuntime *rt, RtAnim *a) {
     a->hidden_static = now;
 }
 
-void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
+void rt_anim_draw_zones(KlyRuntime *rt, const RtFrame *f, RtDrawZoneVec *out) {
     RtAnim *a = rt->anim;
     if (!a || !rt->render) return;
     static_visibility(rt, a);
@@ -720,7 +751,7 @@ void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
     if (!g) return;
     kly_anim_present(a->anim, kly_runtime_alpha(rt));
     kly_vec_foreach(RtSkin, s, &a->skins) s->seen = false;
-    a->n_skinned = a->n_own_shadow = a->n_own_headless = a->n_own_tris = 0;
+    a->n_skinned = a->n_own_shadow = a->n_own_headless = a->n_own_tris = a->n_far = 0;
     a->n_own_hanging = a->n_own_hanging_shown = 0;
     KlyIter it = kly_query_iter(rt->ecs, a->q_skinned);
     while (kly_query_next(&it)) {
@@ -779,6 +810,8 @@ void rt_anim_draw_zones(KlyRuntime *rt, RtDrawZoneVec *out) {
                 zp[0] = obj;
             }
             kly_skin_instance_update(s->inst, zp, w);
+            kly_renderer_zone_set_materials_hidden(kly_skin_instance_zone(s->inst), lod_hidden(s, given, f, rw->world, ref.anchor));
+            a->n_far += s->lod_far;
             /* first person: the whole body (shadow, portals) and the headless one */
             uint8_t own = RT_OWN_NONE;
             bool headless = body > 0 && (body & KLY_VIEW_BODY_HEADLESS);
