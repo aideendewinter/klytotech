@@ -32,11 +32,12 @@ MeshVsOut vs_main(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID) {
 
 [shader("fragment")]
 float4 fs_main(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
-    if (dither_discard(pc, i.pos.xy)) discard;
     Material m = load_material(pc.materials, pc.material);
+    float fade_cut = card_fade_cut(m.flags, i.world); // before any discard
+    if (dither_discard(pc, i.pos.xy)) discard;
     float4 base = m.base_color * i.color;
     if (m.base_tex != 0xffffffffu) base *= material_sample(pc.textures, m.base_tex, smp(pc.sampler), i.uv, float4(1, 1, 1, 1));
-    if (alpha_rejected(m.flags, base.a, m.alpha_cutoff, pc.view, i.pos.xy, pc.frame)) discard;
+    if (alpha_rejected(m.flags, base.a, m.alpha_cutoff + fade_cut, pc.view, i.pos.xy, pc.frame)) discard;
     ViewData view = load_view(pc.view);
     float3 n = normalize(i.normal) * (front ? 1.0 : -1.0);
     float ndl = max(dot(n, view.sun_dir.xyz), 0.0);
@@ -58,12 +59,13 @@ float4 fs_mask(MeshVsOut i) : SV_Target {
 // Depth-only passes of alpha-masked or cross-fading draws.
 [shader("fragment")]
 void fs_depth(MeshVsOut i) {
-    if (dither_discard(pc, i.pos.xy)) discard;
     Material m = load_material(pc.materials, pc.material);
+    float fade_cut = card_fade_cut(m.flags, i.world); // before any discard
+    if (dither_discard(pc, i.pos.xy)) discard;
     if ((m.flags & MAT_ALPHA_MASK) != 0) {
         float a = m.base_color.a * i.color.a;
         if (m.base_tex != 0xffffffffu) a *= material_sample(pc.textures, m.base_tex, smp(pc.sampler), i.uv, float4(1, 1, 1, 1)).a;
-        if (alpha_rejected(m.flags, a, m.alpha_cutoff, pc.view, i.pos.xy, pc.frame)) discard;
+        if (alpha_rejected(m.flags, a, m.alpha_cutoff + fade_cut, pc.view, i.pos.xy, pc.frame)) discard;
     }
 }
 
@@ -83,6 +85,7 @@ struct VelocityOut {
     float4 prev;
     float2 uv;
     float alpha; // vertex colour alpha (alpha mask)
+    float3 world; // camera-relative position (cards' edge-on fade)
     float clip : SV_ClipDistance;
 };
 
@@ -103,18 +106,20 @@ VelocityOut vs_velocity(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstance
     o.prev = mat_point(load_mat(pc.view, VIEW_PREV_VP), prev_world);
     o.uv = v.uv;
     o.alpha = load_vertex_attr(pc.attrs, vid, v.uv).color.a;
+    o.world = world;
     return o;
 }
 
 [shader("fragment")]
 float2 fs_velocity(VelocityOut i) : SV_Target {
+    Material m = load_material(pc.materials, pc.material);
+    float fade_cut = card_fade_cut(m.flags, i.world); // before any discard
     float scene = tex(pc.depth).Load(int3(int2(i.pos.xy), 0)).r;
     if (i.pos.z > scene + 2.0 * fwidth(i.pos.z) + 1e-6) discard; // behind the visible surface
-    Material m = load_material(pc.materials, pc.material);
     if ((m.flags & MAT_ALPHA_MASK) != 0) {
         float a = m.base_color.a * i.alpha;
         if (m.base_tex != 0xffffffffu) a *= material_sample(pc.textures, m.base_tex, smp(pc.sampler), i.uv, float4(1, 1, 1, 1)).a;
-        if (alpha_rejected(m.flags, a, m.alpha_cutoff, pc.view, i.pos.xy, pc.frame)) discard;
+        if (alpha_rejected(m.flags, a, m.alpha_cutoff + fade_cut, pc.view, i.pos.xy, pc.frame)) discard;
     }
     float2 cur = i.cur.xy / max(i.cur.w, 1e-6), prev = i.prev.xy / max(i.prev.w, 1e-6);
     return prev - cur;

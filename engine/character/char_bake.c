@@ -2937,8 +2937,9 @@ static void material_for(KlyCharBaker *bk, int slot, const KlyCharacter *c, bool
         snprintf(name, 32, slot == MAT_HAIR_CARDS ? "hair.cards" : "hair.locks");
         d->base_color = lin4(kly_char_hair_srgb(&c->hair), 1);
         d->roughness = 0.5f;
+        /* cards thin out seen edge on (no planks by the cheek) */
         d->flags = KLY_RENDER_MATERIAL_DOUBLE_SIDED | KLY_RENDER_MATERIAL_HAIR |
-                   (textures ? KLY_RENDER_MATERIAL_ALPHA_MASK | KLY_RENDER_MATERIAL_ALPHA_DITHER : 0);
+                   (textures ? KLY_RENDER_MATERIAL_ALPHA_MASK | KLY_RENDER_MATERIAL_ALPHA_DITHER | KLY_RENDER_MATERIAL_CARD_FADE : 0);
         d->alpha_cutoff = 0.5f;
         d->toon = toon ? 3.0f : 0.0f;
         if (textures) m->texture = bk->ti_cards, d->base_color = kly_v4(1, 1, 1, 1);

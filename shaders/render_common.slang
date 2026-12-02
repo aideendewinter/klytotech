@@ -225,6 +225,19 @@ public static const uint MAT_ALPHA_MASK = 2;
 public static const uint MAT_ALPHA_BLEND = 4;
 public static const uint MAT_UNLIT = 8;
 public static const uint MAT_ALPHA_DITHER = 16;
+public static const uint MAT_CARD_FADE = 64;
+
+// KLY_RENDER_MATERIAL_CARD_FADE: what a card's cut-off rises by as its own
+// plane (the position's derivatives, taken before any discard) turns from
+// the eye (camera-relative `world`), so a card seen edge on thins out
+// rather than reading as a plank; 0 for other materials.
+public float card_fade_cut(uint flags, float3 world) {
+    float3 plane = cross(ddx(world), ddy(world)); // in uniform control flow
+    if ((flags & MAT_CARD_FADE) == 0) return 0.0;
+    float pl = length(plane), dl = length(world);
+    float facing = pl > 1e-14 && dl > 1e-6 ? abs(dot(plane, world)) / (pl * dl) : 1.0;
+    return (1.0 - smoothstep(0.12, 0.45, facing)) * 0.45;
+}
 
 public struct Material {
     public float4 base_color;

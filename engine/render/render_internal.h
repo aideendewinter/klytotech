@@ -408,6 +408,7 @@ struct KlyRenderZone {
     RenderU64Vec *material_textures; /* per material: texture references its parameter block holds */
     KlyVec(KlyBuffer) owned_buffers; /* kly_renderer_zone_adopt_buffer */
     KlyAabb bounds;
+    uint64_t hidden_materials; /* kly_renderer_zone_set_materials_hidden: bit m, groups of material m not drawn */
     KlyVec(uint64_t) textures; /* adopted references */
     /* Motion (kly_renderer_zone_set_transforms, _prev_positions): a zone
      * whose instances move keeps CPU copies of this frame's and last

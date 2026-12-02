@@ -114,6 +114,12 @@ typedef enum KlyRenderMaterialFlags {
      * keeps its shading normal on back faces (cards shade as the volume
      * they are part of). Not pipeline state. */
     KLY_RENDER_MATERIAL_HAIR = 1u << 5,
+    /* With ALPHA_MASK: cards (hair cards and locks) thin out seen edge on,
+     * their cut-off rising as the card's own plane turns from the eye
+     * (as the terrain's leaf cards do), so a card never reads as a plank
+     * or a stick. The same test in the depth, shadow and lit passes. Not
+     * pipeline state. */
+    KLY_RENDER_MATERIAL_CARD_FADE = 1u << 6,
 } KlyRenderMaterialFlags;
 /* Material flags that select a pipeline variant. */
 #define KLY_RENDER_MATERIAL_PIPELINE_MASK                                                          \
@@ -924,6 +930,10 @@ void kly_renderer_submit_uploads(KlyRenderer *r);
 /* A hidden zone is skipped by every view (a skinned mesh until its first
  * skinning has written its vertices). */
 void kly_renderer_zone_set_hidden(KlyRenderZone *z, bool hidden);
+/* Groups of the zone's materials whose bit (1 << material, materials 0-63)
+ * is set aren't drawn by any pass: a level of detail that drops a part of
+ * a mesh (a character's hair locks) far away. 0 draws everything. */
+void kly_renderer_zone_set_materials_hidden(KlyRenderZone *z, uint64_t mask);
 /* Whether a zone's geometry is on the GPU (always, for blocking uploads). */
 bool kly_renderer_zone_resident(const KlyRenderZone *z);
 /* The zone takes over references the caller acquired (one per entry) and
