@@ -23,6 +23,8 @@ void attach_free(CharAttach *a) {
     kly_vec_free(&a->tri);
     kly_vec_free(&a->bind);
     kly_vec_free(&a->weld);
+    kly_vec_free(&a->col);
+    kly_vec_free(&a->dir);
     memset(a, 0, sizeof *a);
 }
 
@@ -378,6 +380,10 @@ void attach_eval(const CharAttach *a, const CharPose *ps, CharPart *out) {
     for (uint32_t i = 0; i < a->tri.len; ++i) kly_vec_push(&out->tri, a->tri.data[i]);
     if (a->weld.len == a->p.len)
         for (uint32_t i = 0; i < a->weld.len; ++i) kly_vec_push(&out->weld, a->weld.data[i]);
+    if (a->col.len == a->p.len)
+        for (uint32_t i = 0; i < a->col.len; ++i) kly_vec_push(&out->col, a->col.data[i]);
+    if (a->dir.len == a->p.len)
+        for (uint32_t i = 0; i < a->dir.len; ++i) kly_vec_push(&out->dir, a->dir.data[i]);
     part_normals(out);
 }
 
@@ -1087,13 +1093,15 @@ static float scalp_off(const CharBase *b, uint32_t v, KlyVec3 p, int depth, cons
     float taper = cm_smoothstep(0.0f, taper_rings, (float)depth);
     KLY_UNUSED(b);
     KLY_UNUSED(v);
-    return 0.0012f + hair_vol_cap(h, p) * taper;
+    /* (under a sculpted mass the cap lies close on the scalp, well under
+     * the mass's least height) */
+    return (hair_sculpted(h->style) ? 0.0005f : 0.0012f) + hair_vol_cap(h, p) * taper;
 }
 
 bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out) {
     memset(out, 0, sizeof *out);
     out->material = MAT_HAIR;
-    out->min_gap = 0.0015f;
+    out->min_gap = hair_sculpted(h->style) ? 0.0006f : 0.0015f;
     if (h->style == KLY_CHAR_HAIR_BALD || h->style == KLY_CHAR_HAIR_BUZZ) return false;
     HairVol vol;
     hair_vol_init(&vol, &b->body0, h);

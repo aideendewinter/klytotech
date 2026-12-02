@@ -584,6 +584,22 @@ static bool hair_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o) 
         alpha = hair_vol_density(&hc->vol, p, dir);
         /* parted sections: the scalp shows between them */
         alpha *= partings(hc, p);
+        /* laid edges on textured hair: the baby hairs brushed into waves
+         * along the front of the hairline, painted (a few broad swoops,
+         * the forehead's texels being a millimetre or so) */
+        bool textured = st == KLY_CHAR_HAIR_COILY || st == KLY_CHAR_HAIR_PUFFS || st == KLY_CHAR_HAIR_CORNROWS ||
+                        st == KLY_CHAR_HAIR_BOX_BRAIDS || st == KLY_CHAR_HAIR_TWISTS || st == KLY_CHAR_HAIR_LOCS ||
+                        st == KLY_CHAR_HAIR_BANTU_KNOTS || st == KLY_CHAR_HAIR_CURLY;
+        float e = p.y - hair_vol_hairline(&hc->vol, p);
+        if (textured && e > -0.009f && e < 0.003f && p.z > ctr.z) {
+            float along = cm_atan2(p.x - ctr.x, p.z - ctr.z) * 0.09f;
+            float wave = 0.0024f * cm_sin(along / 0.014f * 6.2831853f) * cm_smoothstep(0.0f, 0.02f, fabsf(along));
+            float f = (e - wave) / 0.0024f, fr = f - floorf(f);
+            float stroke = cm_smoothstep(0.42f, 0.18f, fabsf(fr - 0.5f));
+            float band = cm_smoothstep(-0.008f, -0.005f, e) * cm_smoothstep(0.003f, 0.0f, e);
+            float edge = stroke * band * (0.7f + 0.3f * cm_noise3(kly_v3_scale(p, 400.0f), hc->seed ^ 0xe1u));
+            if (edge > alpha) alpha = edge, val *= 0.92f;
+        }
     }
     o->col = kly_v3(val, val * 0.99f, val * 0.97f);
     o->a = alpha;
