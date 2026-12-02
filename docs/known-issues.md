@@ -175,10 +175,11 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   hanging locks and the mass are vertices every morph and live target
   carries. Triangles per style (cap and the scalp's tubes / mass and
   locks / hanging locks) are printed by
-  `character_hair_volume_styles_and_locks`: the sculpted styles stay under
-  15.5k in all (long hair about 2.5k / 5k / 5.8k), box braids, twists
-  and locs, whose relief is geometry, under 20k, against the body's 25k;
-  far away the runtime leaves the small locks out.
+  `character_hair_volume_styles_and_locks`: short 2.5k / 4.9k / 0, long
+  2.5k / 4.9k / 6.7k, curly 2.5k / 7.4k / 0, coily 2.5k / 9.9k / 0, afro
+  puffs 2.5k / 8.0k / 0, ponytail 2.5k / 4.9k / 1.5k, box braids 14.2k
+  (their relief is geometry) / 0 / 0, twists 13.2k, locs 12.1k, against
+  the body's 25k; far away the runtime leaves the small locks out.
 - Twist and bends (`char_correct.c`, `joint_bend_morphs` in `char_bake.c`):
   the forearm's twist bone takes the hand's twist about the forearm, so a
   clip that keys pronation on the forearm bone itself (some do) still
