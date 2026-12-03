@@ -116,11 +116,11 @@ typedef enum KlyCamHintPivot {
 } KlyCamHintPivot;
 
 #define KLY_CAM_BLEND_RULE_FIELDS(F)                                    \
-    F(uint64_t, from, KLY_NONE)                                         \
-    F(uint64_t, to, KLY_NONE)                                           \
+    F(uint64_t, from, KLY_ENTITY_GUID)                                  \
+    F(uint64_t, to, KLY_ENTITY_GUID)                                    \
     F(uint32_t, style, KLY_NONE)                                        \
     F(float, time, KLY_UNITS("s"))                                      \
-    F(uint64_t, curve, KLY_ASSET_REF)                                   \
+    F(uint64_t, curve, KLY_ASSET_REF_OF("@clip"))                       \
     F(uint32_t, hint, KLY_NONE)
 KLY_COMPONENT(KlyCamBlendRule, KLY_CAM_BLEND_RULE_FIELDS)
 
@@ -148,8 +148,8 @@ typedef enum KlyCamBlendStyle {
     F(float, far_m, KLY_RANGE(1.0, 1e7) KLY_UNITS("m"))                 \
     F(float, dutch_deg, KLY_UNITS("deg"))                               \
     F(float, aspect, KLY_RANGE(0.0, 10.0))                              \
-    F(uint64_t, follow, KLY_NONE)                                       \
-    F(uint64_t, look_at, KLY_NONE)                                      \
+    F(uint64_t, follow, KLY_ENTITY_GUID)                                \
+    F(uint64_t, look_at, KLY_ENTITY_GUID)                               \
     F(uint64_t, activated, KLY_READ_ONLY)                               \
     F(int32_t, prev_priority, KLY_HIDDEN)                               \
     F(bool, was_enabled, KLY_HIDDEN)                                    \
@@ -231,7 +231,7 @@ KLY_COMPONENT(KlyCamThirdPerson, KLY_CAM_THIRD_PERSON_FIELDS)
  * point of the path closest to the follow target (+ auto_offset), damped
  * (seconds); offset is in the path's frame (x right, y up, z back). */
 #define KLY_CAM_DOLLY_FIELDS(F)                                         \
-    F(uint64_t, path, KLY_ASSET_REF)                                    \
+    F(uint64_t, path, KLY_ASSET_REF_OF("kspline"))                      \
     F(float, position, KLY_RANGE(0.0, 1.0))                             \
     F(bool, auto_dolly, KLY_NONE)                                       \
     F(float, auto_offset, KLY_NONE)                                     \
@@ -309,7 +309,7 @@ typedef enum KlyCamGroupFit {
 KLY_COMPONENT(KlyCamGroupFraming, KLY_CAM_GROUP_FRAMING_FIELDS)
 
 #define KLY_CAM_GROUP_MEMBER_FIELDS(F)                                  \
-    F(uint64_t, guid, KLY_NONE)                                         \
+    F(uint64_t, guid, KLY_ENTITY_GUID)                                  \
     F(float, weight, KLY_NONE)                                          \
     F(float, radius, KLY_UNITS("m"))
 KLY_COMPONENT(KlyCamGroupMember, KLY_CAM_GROUP_MEMBER_FIELDS)
@@ -338,7 +338,7 @@ typedef enum KlyCamConfinerShape {
     F(uint32_t, shape, KLY_NONE)                                        \
     F(KlyVec3, min, KLY_UNITS("m"))                                     \
     F(KlyVec3, max, KLY_UNITS("m"))                                     \
-    F(uint64_t, volume, KLY_NONE)                                       \
+    F(uint64_t, volume, KLY_ENTITY_GUID)                                \
     F(KlyVec3, half_extents, KLY_UNITS("m"))                            \
     F(float, damping, KLY_UNITS("s"))
 KLY_COMPONENT(KlyCamConfiner, KLY_CAM_CONFINER_FIELDS)
@@ -438,7 +438,7 @@ KLY_COMPONENT(KlyCamDeoccluder, KLY_CAM_DEOCCLUDER_FIELDS)
 
 #define KLY_CAM_STATE_CAM_FIELDS(F)                                     \
     F(KlyString, state, KLY_NONE)                                       \
-    F(uint64_t, camera, KLY_NONE)
+    F(uint64_t, camera, KLY_ENTITY_GUID)
 KLY_COMPONENT(KlyCamStateCam, KLY_CAM_STATE_CAM_FIELDS)
 
 /* A virtual camera (with its own KlyVirtualCamera for priority) showing
@@ -446,10 +446,10 @@ KLY_COMPONENT(KlyCamStateCam, KLY_CAM_STATE_CAM_FIELDS)
  * destination state while a transition runs); default_camera otherwise.
  * Blends between them with blend_style / blend_time. */
 #define KLY_STATE_DRIVEN_CAMERA_FIELDS(F)                               \
-    F(uint64_t, animator, KLY_NONE)                                     \
+    F(uint64_t, animator, KLY_ENTITY_GUID)                              \
     F(uint32_t, layer, KLY_NONE)                                        \
     F(KlyVec(KlyCamStateCam), cameras, KLY_NONE)                        \
-    F(uint64_t, default_camera, KLY_NONE)                               \
+    F(uint64_t, default_camera, KLY_ENTITY_GUID)                        \
     F(uint32_t, blend_style, KLY_NONE)                                  \
     F(float, blend_time, KLY_UNITS("s"))                                \
     F(uint64_t, live, KLY_READ_ONLY)                                    \
@@ -469,7 +469,7 @@ KLY_COMPONENT(KlyStateDrivenCamera, KLY_STATE_DRIVEN_CAMERA_FIELDS)
     F(uint32_t, channel, KLY_NONE)                                      \
     F(uint32_t, default_style, KLY_NONE)                                \
     F(float, default_time, KLY_UNITS("s"))                              \
-    F(uint64_t, default_curve, KLY_ASSET_REF)                           \
+    F(uint64_t, default_curve, KLY_ASSET_REF_OF("@clip"))               \
     F(KlyVec(KlyCamBlendRule), blends, KLY_NONE)                        \
     F(uint64_t, live, KLY_READ_ONLY)                                    \
     F(uint64_t, from, KLY_READ_ONLY)                                    \

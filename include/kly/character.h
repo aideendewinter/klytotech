@@ -840,7 +840,7 @@ bool kly_char_read_cooked(KlyCharacter *c, const void *data, size_t size, const 
  * the one it loaded (`loaded` = kly_char_hash of that description; edits
  * made in game since, such as a player's changes, are kept). */
 #define KLY_CHARACTER_ASSET_FIELDS(F)       \
-    F(uint64_t, asset, KLY_ASSET_REF)       \
+    F(uint64_t, asset, KLY_ASSET_REF_OF("kchar")) \
     F(uint64_t, loaded, KLY_READ_ONLY)
 KLY_COMPONENT(KlyCharacterAsset, KLY_CHARACTER_ASSET_FIELDS)
 
@@ -854,14 +854,14 @@ KLY_COMPONENT(KlyCharacterAsset, KLY_CHARACTER_ASSET_FIELDS)
  * the slot's graph and parameter block, and swaps them live when the
  * component or the .kmat changes. */
 #define KLY_CHARACTER_MATERIALS_FIELDS(F)   \
-    F(uint64_t, skin, KLY_ASSET_REF)        \
-    F(uint64_t, eyes, KLY_ASSET_REF)        \
-    F(uint64_t, mouth, KLY_ASSET_REF)       \
-    F(uint64_t, teeth, KLY_ASSET_REF)       \
-    F(uint64_t, tongue, KLY_ASSET_REF)      \
-    F(uint64_t, hair, KLY_ASSET_REF)        \
-    F(uint64_t, garments, KLY_ASSET_REF)    \
-    F(uint64_t, accessories, KLY_ASSET_REF)
+    F(uint64_t, skin, KLY_ASSET_REF_OF("kmat")) \
+    F(uint64_t, eyes, KLY_ASSET_REF_OF("kmat")) \
+    F(uint64_t, mouth, KLY_ASSET_REF_OF("kmat")) \
+    F(uint64_t, teeth, KLY_ASSET_REF_OF("kmat")) \
+    F(uint64_t, tongue, KLY_ASSET_REF_OF("kmat")) \
+    F(uint64_t, hair, KLY_ASSET_REF_OF("kmat")) \
+    F(uint64_t, garments, KLY_ASSET_REF_OF("kmat")) \
+    F(uint64_t, accessories, KLY_ASSET_REF_OF("kmat"))
 KLY_COMPONENT(KlyCharacterMaterials, KLY_CHARACTER_MATERIALS_FIELDS)
 /* Registers KlyCharacterMaterials with an ECS (idempotent). */
 KlyId kly_char_materials_register(KlyEcs *ecs);

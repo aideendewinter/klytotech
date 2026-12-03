@@ -76,6 +76,10 @@ typedef struct KlyFieldDesc {
     bool hidden, read_only, color, asset_ref, entity_ref;
     bool transient;          /* never saved */
     bool editor_only;        /* stripped from cooked/game data */
+    /* References for the editor's pickers (see "References" below). */
+    bool entity_guid;        /* a uint64_t holding an entity's GUID (not a handle) */
+    bool zone_ref;           /* a uint64_t holding a zone key (KlyZoneKey) */
+    const char *asset_kind;  /* asset_ref: which assets fit ("model", "kmat", ...) */
     /* Set by the registry: the exact descriptor of `type` at registration
      * time, so old layouts stay readable during migration. */
     const struct KlyTypeDesc *type_desc;
@@ -185,6 +189,33 @@ uint32_t kly_prim_size(KlyTypeId t);
 #define KLY_COLOR .color = true,
 #define KLY_ASSET_REF .asset_ref = true,
 #define KLY_ENTITY_REF .entity_ref = true,
+/* References. Four kinds of 64-bit fields point at something else, and
+ * saying which lets the editor offer a picker instead of a raw number:
+ *
+ *   KLY_ENTITY_REF        an entity handle (KlyEntity). Saved as the
+ *                         target's GUID and remapped on load and on entity
+ *                         moves; the inspector picks from the outliner or
+ *                         the viewport.
+ *   KLY_ENTITY_GUID       an entity GUID kept as a plain number (the value
+ *                         is saved as it is: cameras' follow / look_at,
+ *                         timeline bindings). Same picker.
+ *   KLY_ASSET_REF_OF(k)   an asset GUID of the kinds k (KLY_ASSET_REF: any):
+ *                         space-separated names, each a file extension
+ *                         ("kmat", "ktimeline"), a group ("model" = gltf glb,
+ *                         "image", "audio"), "kgraph:<type>" for graph files
+ *                         of one graph type ("kgraph:animation"), or a
+ *                         library item ("@clip", "@skeleton", "@skinned_mesh").
+ *                         The picker lists those assets and takes drops from
+ *                         the Assets panel.
+ *   KLY_ZONE_REF          a zone key (KlyZoneKey); picked from a list of the
+ *                         project's zones or on the Zone Map.
+ *
+ * Only KLY_ENTITY_REF and KLY_ASSET_REF change how a value is stored;
+ * the others are hints and keep the type's layout hash. Game modules use
+ * them the same way as engine components. */
+#define KLY_ENTITY_GUID .entity_guid = true,
+#define KLY_ZONE_REF .zone_ref = true,
+#define KLY_ASSET_REF_OF(kinds) .asset_ref = true, .asset_kind = (kinds),
 #define KLY_TRANSIENT .transient = true,
 #define KLY_EDITOR_ONLY .editor_only = true,
 

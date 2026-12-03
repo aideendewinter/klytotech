@@ -205,13 +205,13 @@ typedef enum KlyDirectorWrap {
 
 #define KLY_TIMELINE_BINDING_FIELDS(F)                                  \
     F(KlyString, role, KLY_NONE)                                        \
-    F(uint64_t, guid, KLY_NONE)
+    F(uint64_t, guid, KLY_ENTITY_GUID)
 KLY_COMPONENT(KlyTimelineBinding, KLY_TIMELINE_BINDING_FIELDS)
 
 /* timeline: library id; bindings: role -> entity GUID. loops / finished
  * are read-only; `released` says the effect was released (wrap none). */
 #define KLY_DIRECTOR_FIELDS(F)                                          \
-    F(uint64_t, timeline, KLY_ASSET_REF)                                \
+    F(uint64_t, timeline, KLY_ASSET_REF_OF("ktimeline"))                \
     F(float, time, KLY_UNITS("s"))                                      \
     F(float, speed, KLY_RANGE(-100.0, 100.0))                           \
     F(bool, playing, KLY_NONE)                                          \

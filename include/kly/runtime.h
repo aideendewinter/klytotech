@@ -177,9 +177,9 @@ KLY_COMPONENT(KlyCharacterBody, KLY_CHARACTER_BODY_FIELDS)
  * asset, kly/material.h) draws every submesh with that shader-graph
  * material instead of the model's own materials; 0 keeps them. */
 #define KLY_STATIC_MESH_FIELDS(F)         \
-    F(uint64_t, asset, KLY_ASSET_REF)     \
+    F(uint64_t, asset, KLY_ASSET_REF_OF("model")) \
     F(uint32_t, mesh, KLY_NONE)           \
-    F(uint64_t, material, KLY_ASSET_REF)
+    F(uint64_t, material, KLY_ASSET_REF_OF("kmat"))
 KLY_COMPONENT(KlyStaticMesh, KLY_STATIC_MESH_FIELDS)
 
 /* A camera; a view can follow one by name. Looks down its local -Z. */

@@ -256,6 +256,7 @@ KlyTypeId kly_types_register(KlyTypeRegistry *reg, const KlyTypeDesc *in) {
             f.type = t;
             f.type_name = NULL;
             f.units = snap_str(s, f.units);
+            f.asset_kind = snap_str(s, f.asset_kind);
             f.elem_type_name = NULL;
             if (f.count == 0) f.count = 1;
             f.type_desc = kly_types_get(reg, t);
