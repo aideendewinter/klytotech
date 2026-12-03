@@ -301,6 +301,52 @@ const char *kly_platform_gamepad_name(const KlyPlatform *p, uint32_t device);
 bool kly_platform_gamepad_rumble(KlyPlatform *p, uint32_t device, float low, float high,
                                  uint32_t duration_ms);
 
+/* ---- Native file dialogs ----
+ * The OS's open-file, save-file and choose-folder dialogs (Windows common
+ * dialogs; on Linux the XDG desktop portal, else zenity). Asynchronous: the
+ * call returns at once and `fn` runs later on the main thread, from
+ * kly_platform_pump, with the chosen paths ('/' separators): count 0 when
+ * the user cancelled; error set (and no paths) when no dialog could be
+ * shown. Returns false if the request couldn't be made at all (no video,
+ * the display is lost); fn is then never called. */
+typedef enum KlyFileDialogKind {
+    KLY_FILE_DIALOG_OPEN_FILE,
+    KLY_FILE_DIALOG_SAVE_FILE,
+    KLY_FILE_DIALOG_OPEN_FOLDER,
+} KlyFileDialogKind;
+/* pattern: extensions separated by ';' ("png;jpg"), or "*" for any file. */
+typedef struct KlyFileDialogFilter {
+    const char *name;
+    const char *pattern;
+} KlyFileDialogFilter;
+typedef struct KlyFileDialogDesc {
+    KlyFileDialogKind kind;
+    KlyWindow *parent;               /* modal for this window (may be NULL) */
+    const char *title;               /* may be NULL */
+    const char *default_location;    /* folder (or file name to save as), may be NULL */
+    const KlyFileDialogFilter *filters; /* copied; ignored for folders */
+    uint32_t filter_count;
+    bool allow_many;
+} KlyFileDialogDesc;
+typedef void (*KlyFileDialogFn)(void *user, const char *const *paths, uint32_t count, const char *error);
+bool kly_platform_file_dialog(KlyPlatform *p, const KlyFileDialogDesc *desc, KlyFileDialogFn fn, void *user);
+/* Dialogs whose answer hasn't been delivered yet. */
+uint32_t kly_platform_file_dialogs_pending(const KlyPlatform *p);
+
+/* ---- Clipboard (UTF-8 text) ---- */
+bool kly_platform_clipboard_set(KlyPlatform *p, const char *utf8);
+/* NULL when empty; free with kly_free. */
+char *kly_platform_clipboard_get(KlyPlatform *p);
+
+/* ---- User folders ----
+ * Paths with '/' separators and no trailing separator; false if the OS
+ * has none. Callable without a platform. */
+typedef enum KlyUserFolder {
+    KLY_USER_FOLDER_HOME,
+    KLY_USER_FOLDER_DOCUMENTS,
+} KlyUserFolder;
+bool kly_platform_user_folder(KlyUserFolder folder, char *buf, size_t cap);
+
 /* ======================================================================
  * Input actions (no backend)
  * ====================================================================== */

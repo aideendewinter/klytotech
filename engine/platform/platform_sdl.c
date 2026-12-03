@@ -73,6 +73,7 @@ struct KlyAudioDevice {
 };
 
 static bool g_platform_live;
+static void dialogs_deliver(bool drop); /* file dialogs, at the end */
 
 /* ---- a lost X connection ----
  * Xlib's reaction to a dropped connection is to print "XIO: fatal IO
@@ -324,6 +325,7 @@ KlyPlatform *kly_platform_create(const KlyPlatformDesc *desc) {
 
 void kly_platform_destroy(KlyPlatform *p) {
     if (!p) return;
+    dialogs_deliver(true); /* answers nobody will pump for */
     kly_vec_foreach(OpenPad, op, &p->pads) SDL_CloseGamepad(op->pad);
     kly_vec_free(&p->pads);
     kly_vec_free(&p->queue);
@@ -548,6 +550,7 @@ static void translate(KlyPlatform *p, const SDL_Event *e) {
 void kly_platform_pump(KlyPlatform *p) {
     SDL_Event e;
     while (!DISPLAY_LOST() && !p->video_down && SDL_PollEvent(&e)) translate(p, &e);
+    dialogs_deliver(false); /* answers that came in while pumping too */
     if (atomic_load(&g_display_lost) && !p->lost_reported) {
         p->lost_reported = true;
         kly_platform_push_event(p, &(KlyEvent){ .type = KLY_EVENT_QUIT });
@@ -881,4 +884,165 @@ bool kly_platform_gamepad_rumble(KlyPlatform *p, uint32_t device, float low, flo
     Uint16 lo = (Uint16)(KLY_CLAMP(low, 0.0f, 1.0f) * 65535.0f);
     Uint16 hi = (Uint16)(KLY_CLAMP(high, 0.0f, 1.0f) * 65535.0f);
     return SDL_RumbleGamepad(pad, lo, hi, duration_ms);
+}
+
+/* ---- file dialogs ----
+ * SDL may answer on another thread (the portal's D-Bus thread, zenity's
+ * reader): answers are copied into a queue under a mutex and handed to the
+ * caller from kly_platform_pump on the main thread. A request outlives the
+ * platform if it must (an answer after kly_platform_destroy is dropped). */
+
+typedef struct DialogJob {
+    KlyFileDialogFn fn;
+    void *user;
+    SDL_DialogFileFilter *filters; /* kept until the answer (SDL's rule) */
+    char **filter_strings;
+    uint32_t filter_count;
+    /* the answer */
+    char **paths;
+    uint32_t path_count;
+    char *error;
+    struct DialogJob *next;
+} DialogJob;
+
+static SDL_Mutex *g_dialog_lock;
+static DialogJob *g_dialog_done;    /* answered, not delivered yet (newest first) */
+static _Atomic uint32_t g_dialog_pending;
+
+static char *dup_slashes(const char *s) {
+    char *d = kly_strdup(s ? s : "");
+    for (char *c = d; *c; c++)
+        if (*c == '\\') *c = '/';
+    return d;
+}
+
+static void dialog_job_free(DialogJob *j) {
+    for (uint32_t i = 0; i < j->path_count; i++) kly_free(j->paths[i]);
+    kly_free(j->paths);
+    for (uint32_t i = 0; i < j->filter_count * 2; i++) kly_free(j->filter_strings[i]);
+    kly_free(j->filter_strings);
+    kly_free(j->filters);
+    kly_free(j->error);
+    kly_free(j);
+}
+
+static void SDLCALL dialog_answer(void *userdata, const char *const *filelist, int filter) {
+    (void)filter;
+    DialogJob *j = userdata;
+    if (!filelist) {
+        const char *e = SDL_GetError();
+        j->error = kly_strdup(e && e[0] ? e : "no file dialog is available");
+    } else {
+        uint32_t n = 0;
+        while (filelist[n]) n++;
+        j->paths = n ? kly_alloc(sizeof(char *) * n) : NULL;
+        for (uint32_t i = 0; i < n; i++) j->paths[i] = dup_slashes(filelist[i]);
+        j->path_count = n;
+    }
+    SDL_LockMutex(g_dialog_lock);
+    j->next = g_dialog_done;
+    g_dialog_done = j;
+    SDL_UnlockMutex(g_dialog_lock);
+}
+
+bool kly_platform_file_dialog(KlyPlatform *p, const KlyFileDialogDesc *desc, KlyFileDialogFn fn, void *user) {
+    if (!desc || !fn || DISPLAY_LOST() || p->video_down) return false;
+    if (!g_dialog_lock && !(g_dialog_lock = SDL_CreateMutex())) return false;
+    DialogJob *j = KLY_NEW(DialogJob);
+    j->fn = fn;
+    j->user = user;
+    if (desc->kind != KLY_FILE_DIALOG_OPEN_FOLDER && desc->filter_count) {
+        j->filter_count = desc->filter_count;
+        j->filters = kly_alloc(sizeof(SDL_DialogFileFilter) * desc->filter_count);
+        j->filter_strings = kly_alloc(sizeof(char *) * desc->filter_count * 2);
+        for (uint32_t i = 0; i < desc->filter_count; i++) {
+            j->filter_strings[2 * i] = kly_strdup(desc->filters[i].name ? desc->filters[i].name : "");
+            j->filter_strings[2 * i + 1] = kly_strdup(desc->filters[i].pattern ? desc->filters[i].pattern : "*");
+            j->filters[i] = (SDL_DialogFileFilter){ j->filter_strings[2 * i], j->filter_strings[2 * i + 1] };
+        }
+    }
+    static const SDL_FileDialogType types[] = { SDL_FILEDIALOG_OPENFILE, SDL_FILEDIALOG_SAVEFILE, SDL_FILEDIALOG_OPENFOLDER };
+    SDL_PropertiesID props = SDL_CreateProperties();
+    if (j->filter_count) {
+        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, j->filters);
+        SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, j->filter_count);
+    }
+    if (desc->parent) SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, desc->parent->sdl);
+    if (desc->default_location && desc->default_location[0]) {
+#if defined(_WIN32)
+        char *loc = kly_strdup(desc->default_location);
+        for (char *c = loc; *c; c++)
+            if (*c == '/') *c = '\\';
+        SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_LOCATION_STRING, loc);
+        kly_free(loc);
+#else
+        SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_LOCATION_STRING, desc->default_location);
+#endif
+    }
+    if (desc->title) SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, desc->title);
+    SDL_SetBooleanProperty(props, SDL_PROP_FILE_DIALOG_MANY_BOOLEAN, desc->allow_many);
+    atomic_fetch_add(&g_dialog_pending, 1);
+    SDL_ShowFileDialogWithProperties(types[KLY_CLAMP((int)desc->kind, 0, 2)], dialog_answer, j, props);
+    SDL_DestroyProperties(props); /* SDL copied what it keeps */
+    (void)p;
+    return true;
+}
+
+uint32_t kly_platform_file_dialogs_pending(const KlyPlatform *p) {
+    (void)p;
+    return atomic_load(&g_dialog_pending);
+}
+
+/* Hands answered dialogs to their callbacks, oldest first (main thread). */
+static void dialogs_deliver(bool drop) {
+    if (!g_dialog_lock) return;
+    SDL_LockMutex(g_dialog_lock);
+    DialogJob *list = g_dialog_done;
+    g_dialog_done = NULL;
+    SDL_UnlockMutex(g_dialog_lock);
+    DialogJob *rev = NULL;
+    while (list) {
+        DialogJob *n = list->next;
+        list->next = rev;
+        rev = list;
+        list = n;
+    }
+    while (rev) {
+        DialogJob *n = rev->next;
+        atomic_fetch_sub(&g_dialog_pending, 1);
+        if (!drop) rev->fn(rev->user, (const char *const *)rev->paths, rev->path_count, rev->error);
+        dialog_job_free(rev);
+        rev = n;
+    }
+}
+
+/* ---- clipboard ---- */
+
+bool kly_platform_clipboard_set(KlyPlatform *p, const char *utf8) {
+    (void)p;
+    return !DISPLAY_LOST() && SDL_SetClipboardText(utf8 ? utf8 : "");
+}
+
+char *kly_platform_clipboard_get(KlyPlatform *p) {
+    (void)p;
+    if (DISPLAY_LOST() || !SDL_HasClipboardText()) return NULL;
+    char *t = SDL_GetClipboardText();
+    char *r = t && t[0] ? kly_strdup(t) : NULL;
+    SDL_free(t);
+    return r;
+}
+
+/* ---- user folders ---- */
+
+bool kly_platform_user_folder(KlyUserFolder folder, char *buf, size_t cap) {
+    if (!buf || !cap) return false;
+    buf[0] = 0;
+    const char *f = SDL_GetUserFolder(folder == KLY_USER_FOLDER_DOCUMENTS ? SDL_FOLDER_DOCUMENTS : SDL_FOLDER_HOME);
+    if (!f || !f[0]) return false;
+    snprintf(buf, cap, "%s", f);
+    size_t n = strlen(buf);
+    for (size_t i = 0; i < n; i++)
+        if (buf[i] == '\\') buf[i] = '/';
+    while (n > 1 && buf[n - 1] == '/' && !(n == 3 && buf[1] == ':')) buf[--n] = 0;
+    return true;
 }
