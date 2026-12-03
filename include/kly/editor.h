@@ -87,6 +87,9 @@ typedef struct KlyEditorDesc {
     /* Directories scanned for extensions (<dir>/<name>.so|.dll). */
     const char *const *extension_dirs;
     uint32_t extension_dir_count;
+    /* Don't build and host the project's game modules (kly/editor_modules.h);
+     * their components are then kept as written. Tests that don't need them. */
+    bool no_game_modules;
 } KlyEditorDesc;
 
 KlyEditor *kly_editor_create(const KlyEditorDesc *desc);
