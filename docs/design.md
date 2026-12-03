@@ -1038,8 +1038,10 @@ its ray, the head's and neck's quads rasterized into the grid, the
 columns closer together at the mouth), over a thin shell close on the
 skin (feathered by its texture's alpha, over skin tinted where it grows).
 Its thickness is designed over the face: thin by the mouth, where it
-wraps the lips (as the skin paints them) with a clearance of about 2 mm,
-so the lips show and no ring of skin round them; fuller down the cheeks
+wraps the lips (their red, the template's vermilion faces) with a
+clearance of about 2 mm, so the lips show and no ring of skin round them,
+and under the lower lip it fills the fold to the lip's reach rather than
+stepping down into it; fuller down the cheeks
 to the jaw and the chin; thinner back towards the ear, its cheek line a
 soft rounded edge feathered by coverage. Below the chin a full beard
 hangs, each column keeping the jaw's reach as it comes down over the

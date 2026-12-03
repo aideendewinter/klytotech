@@ -107,7 +107,9 @@ static void raster(struct BeardMass *g, const CharBase *b) {
         uint32_t fl = b->ftag[f].flags;
         if (part != G_HEAD && part != G_NECK) continue;
         if (fl & (FL_EYE_SOCKET | FL_LID_UPPER | FL_LID_LOWER)) continue;
-        bool lip = (fl & (FL_LIP_UPPER | FL_LIP_LOWER | FL_MOUTH_IN | FL_LIP_INNER)) != 0;
+        /* the lips' red as the skin paints it (from the lip line to where
+         * they meet) and the mouth's inside */
+        bool lip = (fl & (FL_VERMILION | FL_MOUTH_IN | FL_LIP_INNER)) != 0;
         const uint32_t *q = &b->quads[4 * f];
         KlyVec3 P[4];
         float cx[4], cy[4], rr[4];
@@ -227,21 +229,9 @@ struct BeardMass *beard_mass_build(const CharBase *b, int kind, CharPart *out, V
                 nd->r = 0.5f * (a->r + c->r);
                 nd->s = kly_v3(g->ax + dd.x * nd->r, yy, g->az + dd.z * nd->r);
                 nd->part = a->part == G_HEAD || c->part == G_HEAD ? G_HEAD : G_NECK;
+                nd->lip = a->lip && c->lip;
             }
         }
-    /* the lips as the skin paints them (an ellipse about the mouth, its
-     * corners at the mouth's), not the template's lip faces, which reach
-     * well past them: the nodes on them, for the clearance round them */
-    {
-        float hw = bd->land[L_MOUTH_L].x;
-        for (int i = 0; i < BW * BH; ++i) {
-            BNode *nd = &g->node[i];
-            if (nd->r <= 0) continue;
-            float dy = nd->s.y - m.y, ry = dy > 0 ? 0.0088f : 0.0098f;
-            float e = (nd->s.x / hw) * (nd->s.x / hw) + (dy / ry) * (dy / ry);
-            nd->lip = e < 1.0f && nd->s.z > m.z - 0.03f;
-        }
-    }
     /* the lips' nodes (their skin points), for the clearance round them */
     Vec3Vec lips = { 0 };
     for (int i = 0; i < BW * BH; ++i)
@@ -260,6 +250,7 @@ struct BeardMass *beard_mass_build(const CharBase *b, int kind, CharPart *out, V
     float *E = kly_calloc(BW * BH, sizeof(float)), *dome = kly_calloc(BW * BH, sizeof(float)), *sidev = kly_calloc(BW * BH, sizeof(float));
     int32_t *clump = kly_calloc(BW * BH, sizeof(int32_t));
     float *dmv = kly_calloc(BW * BH, sizeof(float)), *fieldv = kly_calloc(BW * BH, sizeof(float));
+    float *rb = kly_calloc(BW * BH, sizeof(float)); /* the mass's base: the skin, or the lower lip's fold filled */
     uint8_t *lim = kly_calloc(BW * BH, 1); /* what bounds it there: 0 the cheek line, 1 the mouth, 2 the bottom */
     for (int ix = 0; ix < BW; ++ix) {
         float th, yy;
@@ -271,6 +262,13 @@ struct BeardMass *beard_mass_build(const CharBase *b, int kind, CharPart *out, V
         float lobe = clump_lobe(th * g_bot, sp.dphi);
         float yb = cm_lerp(yb_front, yj[ix] + 0.003f, cm_smoothstep(0.35f, 1.05f, ath)) - sp.tip * lobe * (0.4f + 0.6f * fr);
         float Rjaw = 0, yjaw = yj[ix];
+        /* the lower lip's fullest reach in this column and its lowest node */
+        float rlip = 0, ylip = 1e9f;
+        for (int iy = 0; iy < BH; ++iy) {
+            const BNode *nd = &g->node[iy * BW + ix];
+            node_at(g, ix, iy, &th, &yy);
+            if (nd->r > 0 && nd->lip && yy < m.y) rlip = fmaxf(rlip, nd->r), ylip = fminf(ylip, yy);
+        }
         for (int iy = 0; iy < BH; ++iy) {
             int i = iy * BW + ix;
             BNode *nd = &g->node[i];
@@ -292,6 +290,15 @@ struct BeardMass *beard_mass_build(const CharBase *b, int kind, CharPart *out, V
             for (uint32_t k = 0; k < lips.len; ++k) dm = fminf(dm, kly_v3_dist(s, lips.data[k]));
             if (nd->lip) dm = 0;
             dmv[i] = dm, fieldv[i] = f;
+            /* under the lower lip the beard fills the fold below it (it
+             * grows out from a little inside the lip's reach, falling back
+             * to the skin over a centimetre from the lip), so it meets the
+             * lip's red rather than stepping down into the fold */
+            rb[i] = nd->r;
+            if (!nd->lip && rlip > 0 && yy < ylip) {
+                float fill = rlip - 0.0015f - 0.5f * dm;
+                if (fill > nd->r) rb[i] = nd->r + (fill - nd->r) * (1.0f - cm_smoothstep(0.004f, 0.012f, dm));
+            }
             /* the flow down and in towards the chin, and its clumps */
             float gy = 1.0f + sp.conv * cm_smoothstep(m.y + 0.02f, yb_front, yy);
             float phi = th * gy, sd;
@@ -311,7 +318,7 @@ struct BeardMass *beard_mass_build(const CharBase *b, int kind, CharPart *out, V
             float hgt = t * edge * rim;
             /* grooves between the clumps (shallower towards the edges) */
             hgt *= 1.0f - sp.groove * (1.0f - dn) * edge * rim;
-            float R = nd->r + hgt;
+            float R = rb[i] + hgt;
             float e = fminf(f, dm - sp.clear);
             lim[i] = f <= dm - sp.clear ? 0 : 1;
             /* below the jaw line: hanging from the jaw's reach, slanting in */
@@ -358,7 +365,7 @@ struct BeardMass *beard_mass_build(const CharBase *b, int kind, CharPart *out, V
             if (!used) continue;
             /* the node's place: inside, the mass; outside, slid onto the edge */
             KlyVec3 s = g->node[i].s;
-            float R = g->R[i], r = g->node[i].r;
+            float R = g->R[i], r = rb[i];
             float th, yy;
             node_at(g, ix, iy, &th, &yy);
             float alpha = 1.0f;
@@ -386,7 +393,7 @@ struct BeardMass *beard_mass_build(const CharBase *b, int kind, CharPart *out, V
                     const BNode *n00 = &g->node[y0 * BW + x0], *n10 = &g->node[y0 * BW + x0 + 1], *n01 = &g->node[(y0 + 1) * BW + x0],
                                 *n11 = &g->node[(y0 + 1) * BW + x0 + 1];
                     if (n00->r > 0 && n10->r > 0 && n01->r > 0 && n11->r > 0)
-                        r = cm_lerp(cm_lerp(n00->r, n10->r, tx), cm_lerp(n01->r, n11->r, tx), ty);
+                        r = cm_lerp(cm_lerp(rb[y0 * BW + x0], rb[y0 * BW + x0 + 1], tx), cm_lerp(rb[(y0 + 1) * BW + x0], rb[(y0 + 1) * BW + x0 + 1], tx), ty);
                     th = col_th(g, q->fx);
                     yy = g->y0 + (g->y1 - g->y0) * q->fy / (float)(BH - 1);
                     KlyVec3 d = ray_dir(th);
@@ -465,6 +472,7 @@ struct BeardMass *beard_mass_build(const CharBase *b, int kind, CharPart *out, V
     kly_free(sidev);
     kly_free(clump);
     kly_free(dmv);
+    kly_free(rb);
     kly_free(fieldv);
     kly_free(lim);
     return g;
