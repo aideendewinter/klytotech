@@ -123,9 +123,11 @@ zig-out/bin/klyto-player examples/jac --headless --ticks 600
 
 The player runs the project's game code (doors, the greeter, the death
 zone) only with `--modules`, which compiles `examples/jac/src` with `zig cc`
-(the `zig` on `PATH`, or `$ZIG`) against the engine headers named by
-`KLY_INCLUDE_DIR`. Without it the zones warn `skipping unknown component`
-for those components and play without them:
+(`$ZIG`, else a bundled `toolchain/zig` next to the install, else the `zig`
+on `PATH`) against the engine headers named by `KLY_INCLUDE_DIR` (else the
+`include` directory next to the install). Without it the zones warn that
+those components are kept as written, and play without them. The editor
+builds and loads the modules itself, for their component types:
 
 ```sh
 KLY_INCLUDE_DIR=include zig-out/bin/klyto-player examples/jac --modules
