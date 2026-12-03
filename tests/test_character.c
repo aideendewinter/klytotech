@@ -3147,8 +3147,11 @@ KLY_TEST(character_hair_volume_styles_and_locks) {
         KLY_EXPECT(moved[1] > 0 || f == KLY_CHAR_FACIAL_GOATEE);
         /* the lips' seam clear (a full moustache may cover the upper lip's
          * top): no part of the mass in front of the mouth's middle */
-        /* (the mouth about 3 cm below the jaw's joint and 9 cm in front) */
-        KlyVec3 mouth = kly_v3_add(r->joints_desc[J_JAW].position, kly_v3(0, -0.029f, 0.092f));
+        /* (the template's mouth, at the bake's scale: the head joint's
+         * height over the template's) */
+        const CharBase *tb = (const CharBase *)shared_base();
+        float sc = r->joints_desc[J_HEAD].position.y / tb->body0.joint[J_HEAD].y;
+        KlyVec3 mouth = kly_v3_scale(tb->body0.land[L_MOUTH], sc);
         uint32_t over = 0;
         for (uint32_t v = lo; v <= hi && lo <= hi; ++v) {
             KlyVec3 p = r->positions[v];
