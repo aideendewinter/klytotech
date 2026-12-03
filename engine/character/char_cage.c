@@ -341,9 +341,9 @@ KlyVec3 char_eye_rim_dir(float phi) {
     float w = 1.0f - c * c; /* 0 at the corners, 1 across the middle */
     float el;
     if (s >= 0) /* the upper lid: heavy, an arc peaking a little to the inside, over the iris's upper part */
-        el = el_c + 14.0f * D * cm_pow(w, 0.62f) * (1.0f - 0.12f * c);
+        el = el_c + 9.0f * D * cm_pow(w, 0.62f) * (1.0f - 0.12f * c);
     else /* the lower lid: flatter, lowest a little to the outside, at the iris's bottom */
-        el = el_c - 40.0f * D * cm_pow(w, 0.80f) * (1.0f + 0.08f * c);
+        el = el_c - 37.0f * D * cm_pow(w, 0.80f) * (1.0f + 0.08f * c);
     float az = c * az_c;
     float ce = cm_cos(el);
     return kly_v3(ce * cm_sin(az), cm_sin(el), ce * cm_cos(az));
@@ -381,7 +381,7 @@ KlyVec3 char_eye_fold_dir(float phi) {
     float c = cm_cos(phi), s = cm_sin(phi), w = 1.0f - c * c;
     float el = cm_atan2(rd.y, sqrtf(rd.x * rd.x + rd.z * rd.z)), az = cm_atan2(rd.x, rd.z);
     if (s >= 0) el += 24.0f * D * sqrtf(w) * (1.0f - 0.15f * c);
-    else el -= 8.0f * D * sqrtf(w);
+    else el -= 6.0f * D * sqrtf(w);
     az += (c >= 0 ? 8.0f : 6.0f) * D * c;
     float ce = cm_cos(el);
     return kly_v3(ce * cm_sin(az), cm_sin(el), ce * cm_cos(az));

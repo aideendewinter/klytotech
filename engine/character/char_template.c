@@ -300,6 +300,9 @@ static KlyVec3 lid_place(const CharBody *to, int region, KlyVec3 p, uint32_t mas
     float reach = 0.004f;
     KlyVec3 from = kly_v3_add(e, kly_v3_scale(u, fmaxf(len - reach, 0.0f)));
     if (body_sdf(to, from, mask) < 0 && body_ray(to, from, u, mask, 2.0f * reach, &o)) return o;
+    /* swallowed by a fuller cheek or brow: onto its surface, a little
+     * further along (the lid tucks under it), rather than left inside */
+    if (body_sdf(to, p, mask) < 0 && body_ray(to, p, u, mask, 0.012f, &o)) return o;
     return p;
 }
 
@@ -308,6 +311,7 @@ static bool bone_same(const CharBody *a, const CharBody *b, int j) {
 }
 
 static void smooth_toes(const CharBase *b, const CharBody *bd, KlyVec3 *P);
+static void smooth_lower_lids(const CharBase *b, const CharBody *bd, KlyVec3 *P);
 static void smooth_thumbs(const CharBase *b, const CharBody *bd, KlyVec3 *P);
 
 void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyVec3 *out) {
@@ -343,6 +347,7 @@ void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyV
      * reference's are smoothed already: smoothing them twice would give
      * every target that leaves the feet alone a delta on the toes) */
     const uint32_t feet = GB(G_FOOT_L) | GB(G_FOOT_R);
+    bool lids_fit = !ref;
     bool feet_fit = !ref || memcmp(&b->body0.land[L_TOETIP_L], &to->land[L_TOETIP_L], sizeof(KlyVec3)) != 0 ||
                     memcmp(&b->body0.land[L_TOETIP_R], &to->land[L_TOETIP_R], sizeof(KlyVec3)) != 0;
     /* the thumbs' roots likewise */
@@ -371,6 +376,7 @@ void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyV
         deform(b, x, v, b->v0[v], n0v[v], &p, &n);
         if (follow_w[v] > 0) p = kly_v3_lerp(p, fixed_place(&b->body0, to, follow[v] & 3, b->v0[v]), follow_w[v]);
         if (follow[v] & 4) {
+            lids_fit = true;
             /* a lid: out from the eye onto the surface, as the template's */
             out[v] = lid_place(to, follow[v] & 3, p, mk[v]);
             continue;
@@ -388,6 +394,7 @@ void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyV
     kly_free(mk);
     kly_free(n0v);
     if (feet_fit) smooth_toes(b, to, out);
+    if (lids_fit) smooth_lower_lids(b, to, out);
     if (hands_fit) smooth_thumbs(b, to, out);
 }
 
@@ -443,6 +450,18 @@ void char_smooth_near(const CharBase *b, KlyVec3 *P, const KlyVec3 *centers, int
 /* The toes: where the toe primitives meet the foot the field has creases
  * that leave small folds in the fitted surface; smoothing the front of the
  * feet removes them (a template-wide rule, so every target agrees). */
+/* Under the eyes: where the lower lid runs into the cheek, the lid's band
+ * (placed out from the eye) and the cheek's rings (projected along their
+ * normals) can meet at a small kink, more under a full cheek; smoothing
+ * there lets the lid roll softly into the cheek (a template-wide rule,
+ * so every target agrees; the fixed margins don't move). */
+static void smooth_lower_lids(const CharBase *b, const CharBody *bd, KlyVec3 *P) {
+    float r = bd->eye_radius;
+    KlyVec3 c[2];
+    for (int s = 0; s < 2; ++s) c[s] = kly_v3_add(bd->joint[s ? J_EYE_R : J_EYE_L], kly_v3(0, -1.45f * r, 0.75f * r));
+    char_smooth_near(b, P, c, 2, 1.1f * r, 6, GB(G_HEAD), -0.53f);
+}
+
 static void smooth_toes(const CharBase *b, const CharBody *bd, KlyVec3 *P) {
     KlyVec3 c[2] = { bd->land[L_TOETIP_L], bd->land[L_TOETIP_R] };
     char_smooth_near(b, P, c, 2, 0.065f, 4, GB(G_FOOT_L) | GB(G_FOOT_R), -0.53f);
@@ -1125,6 +1144,7 @@ void base_build_template(CharBase *b, const KlyCharBaseDesc *desc) {
         relax_near(b, mk, 24, &nape, 1, 0.045f);
     }
     smooth_toes(b, &b->body0, b->v0);
+    smooth_lower_lids(b, &b->body0, b->v0);
     smooth_thumbs(b, &b->body0, b->v0);
     kly_free(n);
     kly_free(mk);

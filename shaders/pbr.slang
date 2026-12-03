@@ -254,7 +254,7 @@ float4 fs_pbr(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
         float k = dot(n, load_view(pc.view).sun_dir.xyz);
         if (tempera > 0.0) {
             ls.base = tempera_base(ls.base, k, tempera);
-            ls.roughness = lerp(ls.roughness, max(ls.roughness, 0.62), 0.8 * tempera);
+            ls.roughness = lerp(ls.roughness, max(ls.roughness, 0.82), tempera); // a broad, low sheen
         }
         if (cwidth > 0.0 && front) {
             float3 col = float3(srgb_decode(float(ct.x & 255u) / 255.0), srgb_decode(float((ct.x >> 8) & 255u) / 255.0),

@@ -671,7 +671,7 @@ void skin_texture(const CharBase *b, const CharTexel *g, uint32_t size, const Kl
     s.areola = lab_lin(kly_v3(L - 9.0f + 3.0f * deep, lab.y + 7.0f, lab.z + 2.0f));
     s.inner = kly_v3(0.10f, 0.025f, 0.025f);
     /* the socket behind the lids' margins: the wet lining's colour in shade, not a black gap */
-    s.socket = kly_v3_scale(lab_lin(kly_v3(L * 0.5f + 30.0f, lab.y + 16.0f, lab.z + 4.0f)), 0.35f);
+    s.socket = kly_v3_scale(lab_lin(kly_v3(L * 0.5f + 30.0f, lab.y + 16.0f, lab.z + 4.0f)), 0.6f);
     s.wet = lab_lin(kly_v3(L * 0.5f + 30.0f, lab.y + 16.0f, lab.z + 4.0f));
     /* the painterly shifts: in L*a*b* from the tone, so deep tones darken
      * into richer browns and light ones flush pink, neither greys */
@@ -753,9 +753,9 @@ static bool eye_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out)
          * darker soft limbal ring; painted, not photographic */
         float streak = 0.86f + 0.18f * cm_noise3(kly_v3(cm_cos(ang) * 6.0f, cm_sin(ang) * 6.0f, t * 2.5f), 5u + (uint32_t)side);
         float dabs = 0.94f + 0.1f * cm_noise3(kly_v3(cm_cos(ang) * 2.5f, cm_sin(ang) * 2.5f, t * 1.5f), 9u + (uint32_t)side);
-        col = kly_v3_scale(iris, streak * dabs * (1.12f - 0.4f * t * t));
+        col = kly_v3_scale(iris, streak * dabs * (1.25f - 0.35f * t * t));
         col = kly_v3_lerp(col, kly_v3_scale(iris, 1.4f), 0.3f * cm_smoothstep(0.3f, 0.0f, t)); /* collarette */
-        col = kly_v3_lerp(col, kly_v3_scale(iris, 0.55f), 0.6f * cm_smoothstep(0.6f, 1.0f, t)); /* a soft limbal ring */
+        col = kly_v3_lerp(col, kly_v3_scale(iris, 0.75f), 0.5f * cm_smoothstep(0.6f, 1.0f, t)); /* a soft limbal ring */
         /* the upper lid's shadow on the iris: depth under the cornea */
         col = kly_v3_scale(col, 1.0f - 0.2f * cm_smoothstep(-0.1f, 0.55f, dy / (iris_r / KLY_PI)) * cm_smoothstep(1.05f, 0.3f, t));
         if (th < pupil) col = kly_v3(0.008f, 0.008f, 0.01f);
@@ -792,7 +792,7 @@ void eye_texture(const KlyCharEyes *e, KlyJobSystem *jobs, CharMaps *out) {
     ctx.w = 256, ctx.h = 128;
     ctx.iris[0] = char_srgb_to_linear3(e->iris);
     ctx.iris[1] = char_srgb_to_linear3(e->heterochromia ? e->iris_right : e->iris);
-    ctx.sclera = kly_v3(0.50f, 0.465f, 0.42f); /* not paper-white: the eyes read as eyes, not stares */
+    ctx.sclera = kly_v3(0.60f, 0.56f, 0.51f); /* not paper-white: the eyes read as eyes, not stares */
     /* a disk spans pi radians of the eyeball over half the height */
     CharPainter p = { .w = ctx.w, .h = ctx.h, .fn = eye_paint, .ctx = &ctx, .background = ctx.sclera, .rough_default = 0.12f,
                       .step = 0.012f * KLY_PI / ((float)ctx.h * 0.5f), .rough_max = CHAR_EYE_ROUGH, .maps = true };
