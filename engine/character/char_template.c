@@ -293,9 +293,14 @@ static KlyVec3 lid_place(const CharBody *to, int region, KlyVec3 p, uint32_t mas
     KlyVec3 d = kly_v3_sub(p, e);
     float len = kly_v3_len(d);
     if (len < 1e-6f) return p;
-    KlyVec3 o;
-    body_ray(to, e, kly_v3_scale(d, 1.0f / len), mask, 0.06f, &o);
-    return o;
+    /* the surface along the ray within a few millimetres of where the lid
+     * follows the eye to (a fuller cheek or brow further out along the ray
+     * is not the lid's) */
+    KlyVec3 u = kly_v3_scale(d, 1.0f / len), o;
+    float reach = 0.004f;
+    KlyVec3 from = kly_v3_add(e, kly_v3_scale(u, fmaxf(len - reach, 0.0f)));
+    if (body_sdf(to, from, mask) < 0 && body_ray(to, from, u, mask, 2.0f * reach, &o)) return o;
+    return p;
 }
 
 static bool bone_same(const CharBody *a, const CharBody *b, int j) {
