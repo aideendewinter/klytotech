@@ -1,0 +1,80 @@
+// The manual's navigation, in reading order (docs/manual/README.md).
+// section ID myth="..." plain="..." { page ID "Title in the sidebar" [source=PATH] }
+// A page's file is <section>/<page>.md unless source= names another.
+
+home "Documentation" source="index.md"
+
+section "start" myth="The Anvil" plain="Getting started" {
+    page "install" "Install and run the example"
+    page "editor-tour" "A tour of the editor"
+    page "new-project" "Make a new project"
+    page "concepts" "Worlds, zones and determinism"
+}
+
+section "walkthrough" myth="Jac's First Session" plain="The full walkthrough" {
+    page "index" "Overview"
+    page "project" "1. The project"
+    page "rooms" "2. Rooms from a tileset"
+    page "outdoors" "3. The Meadow outdoors"
+    page "portal" "4. A portal between worlds"
+    page "spirit" "5. Death and the Spirit world"
+    page "character" "6. Jac's character"
+    page "greeter" "7. A greeter that waves"
+    page "cutscene" "8. The intro cutscene"
+    page "glow" "9. A glowing portal material"
+    page "hud" "10. The HUD"
+    page "gameplay" "11. The gameplay module"
+}
+
+section "worlds" myth="Worldsmithing" plain="Worlds and zones" {
+    page "zones" "Make a world of zones"
+    page "terrain" "Sculpt and paint terrain"
+    page "foliage" "Scatter foliage"
+    page "rooms" "Build rooms with the tile tools"
+    page "generators" "Write a zone generator"
+    page "portals" "Link worlds with a portal"
+    page "shifts" "Author a world shift"
+}
+
+section "gameplay" myth="The Bellows" plain="Gameplay code" {
+    page "first-module" "Your first game module"
+    page "components" "Components and systems"
+    page "hot-reload" "Hot reload"
+    page "replays" "Deterministic replays"
+    page "saves" "Saves"
+    page "agents" "NPC agents"
+    page "extensions" "Editor extensions"
+}
+
+section "look" myth="Bronze and Gold" plain="Look and content" {
+    page "shader-graphs" "Shader-graph materials"
+    page "sky" "Sky, time of day and grading"
+    page "lights" "Lights and shadows"
+    page "characters" "The character creator"
+    page "blender" "Import from Blender"
+    page "anim-graphs" "Animation graphs"
+    page "cutscenes" "Cutscenes and cameras"
+    page "hud" "A HUD with kgui"
+}
+
+section "ship" myth="Out of the Forge" plain="Shipping" {
+    page "package" "Package your game"
+    page "license" "The license, explained"
+    page "credits" "Credits and attribution"
+    page "performance" "Settings and performance"
+}
+
+section "reference" myth="The Tablets" plain="Reference" {
+    page "api" "C API" generated="api"
+    page "cli" "Command line"
+    page "formats" "File formats"
+    page "build" "Build steps"
+    page "determinism" "Determinism rules"
+    page "known-issues" "Known issues" source="../known-issues.md"
+}
+
+section "contrib" myth="The Workshop" plain="Contributing" {
+    page "architecture" "Architecture" source="../architecture.md"
+    page "conventions" "Conventions" source="../conventions.md"
+    page "design" "Design document" source="../design.md"
+}
