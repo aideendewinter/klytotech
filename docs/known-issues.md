@@ -107,26 +107,32 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   away and read as soft relief only up close; the clothes' texture is
   half the skin's size (a texel is about 4 mm), so fabrics are painted
   at the scale they read at (ribs at hems and cuffs, twill, slubs,
-  grain), not thread by thread. Hair (`char_hair.c`, `char_locks.c`):
-  lock cards are flat ribbons, so a lock seen edge on thins to a line
-  (its camber rounds its shading, not its silhouette); cards and locks
-  thin out seen edge on (`KLY_RENDER_MATERIAL_CARD_FADE`), so the long
-  styles' wide hanging cards no longer read as planks by the cheek, but a
-  card turning edge on fades rather than bending away, which shows as a
-  thinner patch of hair on a slow turn; the locks over the scalp are bound
-  to the head, not to the strand rig, so on long hair only the hanging
-  cards swing (the locks' tails overlap them a few centimetres below the
-  scalp); afro puffs and bantu knots are rigid on the head (no guides of
-  their own); the cap's and facial hair's growth direction is baked into
-  their tangents at rest (live shapes don't turn it); coils are a
-  texture on ribbons and shells (Curly-Cue's helices painted, not
-  modelled), so a coily silhouette is the locks' outline, a soft halo
-  rather than single coils. The level of detail is one step: the runtime
-  leaves the `hair.locks` submesh out (every pass) while the head covers
-  under 2% of the view's height (`rt_anim_set_material_lod`, with a 15%
-  margin back), so the locks pop rather than fade, and the editor's
-  viewport (its own skinned instances) always draws them. Changing the hair's colour repaints
-  the hair's strand texture as well as the skin's. The thumb is
+  grain), not thread by thread. Hair (`char_sculpt.c`, `char_hair.c`, `char_locks.c`):
+  the sculpted mass is a height field over the scalp (along rays from
+  inside the head), so it can't overhang: a lock can't curl under
+  another, and what leaves the scalp (tips, long hair's hanging locks,
+  curls, a ponytail's tail) is a separate swept lock overlapping it, its
+  seam a crease rather than a merge; the mass's vertices are about 5 mm
+  apart, so its grooves are soft and its painted strokes (vertex colours)
+  broad; its locks are placed by the growth field's streamlines, not
+  designed one by one, so a style reads as a type (a side-parted short
+  cut, long straight hair) more than as an artist's particular haircut.
+  The free locks over the scalp are bound to the head; long hair's hanging
+  locks and a ponytail's tail follow the strand rig a few centimetres below
+  where they leave the mass; afro puffs and bantu knots are rigid on the
+  head (no guides of their own); the growth direction is baked into the
+  tangents at rest (live shapes don't turn it). Beards are their shell
+  (painted) with a sculpted moustache: sculpted clumps along the jaw read
+  as tabs, not hair, and were left out; coils are a texture on the cap
+  and the mass's clumps (Curly-Cue's helices painted, not modelled). The
+  level of detail is one step: the runtime leaves the `hair.tips`
+  submesh (the small locks) out (every pass) while the head covers under
+  2% of the view's height (`rt_anim_set_material_lod`, with a 15% margin
+  back), so they pop rather than fade, and the editor's viewport (its own
+  skinned instances) always draws them; the mass and the big locks have
+  one resolution. Changing the hair's colour repaints
+  the cap's texture as well as the skin's (the sculpted hair takes its
+  colour from its material). The thumb is
   adducted along the hand's side (it grows from the whole side), so a
   thumb posed away from the palm stretches the web's few rings; a few
   square millimetres of skin stay folded in the crease on the palm's
@@ -152,26 +158,28 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   on the workers when the baker has some; skeletal re-bakes keep the
   textures and stayed within a few percent, the live shapes'
   refinements within about 10%: the shells' copies at UV seams).
-- Hair (`char_hair.c`, `char_locks.c`): the lock cards cost bake time and
-  triangles. `character_bake_timings`, ReleaseFast, the same busy 4-core
-  VM, before the hair volume / with it: a hair length drag (the cap, the
-  strand rig and the locks made again; hair shape edits no longer repaint
-  the skin) 60 / 23 ms for long hair, 60 / 31 short, 59 / 27 coily, 60
-  (locs) / 24 (box braids) on one thread, about the same on four workers
-  (the VM was loaded by other builds); a first full bake 129 / 208 ms
-  (the cards' strand texture, most of the difference, is painted once per
-  baker; the hair's atlas texture with its feathered edges); skeletal
-  slider re-bakes with long hair a few percent slower on one thread (hip
-  width 6.3 / 6.6 ms, leg length 8.2 / 8.7) and live shapes' interactive
-  ones about 10% (16.8 / 18.7 ms): the locks are vertices every morph
-  and live target carries. Triangles per style (cap and the scalp's
-  tubes / locks / hanging cards): short 2.5k / 12.7k / 0, long 2.5k /
-  5.1k / 1.2k, coily 2.5k / 7.1k / 0, afro puffs 3.4k / 13.2k / 0, box
-  braids 13.0k (tubes) / 0.9k (edges) / 0, against the body's 25k
-  (`character_hair_volume_styles_and_locks` prints them all); far away
-  the runtime leaves the locks out. The close-up pass (facial hair on its
-  mesh, the puffs' hashed coils, finer placement bins) left these timings
-  within noise.
+- Hair (`char_sculpt.c`, `char_hair.c`, `char_locks.c`): the sculpted
+  hair's vertices cost live shapes' bakes. `character_bake_timings`,
+  ReleaseFast, the same busy 4-core VM, the lock cards before / the
+  sculpted hair now: a hair length drag (the mass, its locks, the strand
+  rig and the cap made again; the scalp's rays are kept per base) 23 / 26
+  ms for long hair, 31 / 24 short, 28 / 38 coily (its clouds of clumps),
+  26 / 22 box braids on one thread, 20 / 24, 24 / 22, 24 / 27 and 24 / 21
+  on four workers; a first full bake 232 / 184 ms (no strand texture to
+  paint); skeletal slider re-bakes with long hair about 10% slower (hip
+  width 7.4 / 8.0 ms on one thread) and live shapes' interactive ones
+  about 30-50% (hip width 19 / 25 ms on one thread, 10 / 12 on four
+  workers; shoulder width, which moves the hair's colliders and so every
+  hanging lock in every live target, 25 / 38 and 11 / 15), their
+  refinement 68 / 91 ms on one thread, 21 / 29 on four workers: the
+  hanging locks and the mass are vertices every morph and live target
+  carries. Triangles per style (cap and the scalp's tubes / mass and
+  locks / hanging locks) are printed by
+  `character_hair_volume_styles_and_locks`: short 2.5k / 4.9k / 0, long
+  2.5k / 4.9k / 6.7k, curly 2.5k / 7.4k / 0, coily 2.5k / 9.9k / 0, afro
+  puffs 2.5k / 8.0k / 0, ponytail 2.5k / 4.9k / 1.5k, box braids 14.2k
+  (their relief is geometry) / 0 / 0, twists 13.2k, locs 12.1k, against
+  the body's 25k; far away the runtime leaves the small locks out.
 - Twist and bends (`char_correct.c`, `joint_bend_morphs` in `char_bake.c`):
   the forearm's twist bone takes the hand's twist about the forearm, so a
   clip that keys pronation on the forearm bone itself (some do) still

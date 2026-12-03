@@ -2077,11 +2077,11 @@ KLY_TEST(character_hair_shells_spring) {
         KLY_EXPECT(settle < 0.01f);
         KLY_EXPECT(stretch < 0.01f);
         if (k == 1) {
-            /* the shell's vertices blend the nearest guides: neighbouring
-             * vertices' strand weights differ little (no seams between the
-             * guides' patches, where one vertex rode one guide fully and its
-             * neighbour another) */
-            int32_t hair = kly_char_bake_find_material(b, "hair");
+            /* the sculpted mass's vertices blend the nearest guides:
+             * neighbouring vertices' strand weights differ little (no seams
+             * between the guides' patches, where one vertex rode one guide
+             * fully and its neighbour another) */
+            int32_t hair = kly_char_bake_find_material(b, "hair.locks");
             KLY_REQUIRE(hair >= 0);
             float worst = 0;
             uint32_t blended = 0, shell = 0;
@@ -2278,7 +2278,7 @@ static float cards_off(const KlyCharBake *live, const KlyCharBake *ref, bool mor
     }
     float worst = 0;
     for (uint32_t s = 0; s < live->submesh_count; ++s) {
-        if (strcmp(live->materials[live->submeshes[s].material].name, "hair.cards") != 0) continue;
+        if (strcmp(live->materials[live->submeshes[s].material].name, "hair.hanging") != 0) continue;
         const KlySubmesh *sm = &live->submeshes[s];
         for (uint32_t i = 0; i < sm->index_count; ++i) {
             uint32_t v = live->indices[sm->first_index + i];

@@ -509,9 +509,9 @@ KLY_TEST(character_bake_default) {
     }
     KLY_EXPECT(kly_char_bake_find_material(r, "skin") >= 0 && kly_char_bake_find_material(r, "eyes") >= 0);
     KLY_EXPECT(kly_char_bake_find_material(r, "hair") >= 0 && kly_char_bake_find_material(r, "teeth") >= 0);
-    /* skin and eyes with normal and ORM maps (linear data), the hair's
-     * strands (no garments: no clothes) */
-    static const char *const tex_names[] = { "skin", "skin.normal", "skin.orm", "eyes", "eyes.normal", "eyes.orm", "hair.strands", "hair" };
+    /* skin and eyes with normal and ORM maps (linear data), the hair cap's
+     * strands (no garments: no clothes; the sculpted hair has no texture) */
+    static const char *const tex_names[] = { "skin", "skin.normal", "skin.orm", "eyes", "eyes.normal", "eyes.orm", "hair.strands" };
     KLY_EXPECT_EQ_INT(r->texture_count, (int)KLY_ARRAY_COUNT(tex_names));
     for (uint32_t t = 0; t < KLY_ARRAY_COUNT(tex_names); ++t) {
         int32_t i = find_texture(r, tex_names[t]);
@@ -2892,23 +2892,9 @@ KLY_TEST(character_pair_correctives_reshade) {
     kly_char_fini(&c);
     kly_char_baker_destroy(bk);
 }
-/* ---- hair cards and the strand rig ---- */
+/* ---- sculpted hair and the strand rig ---- */
 
-/* Fraction of texels at or above the alpha cut-off in mip level `level`. */
-static float alpha_coverage(const KlyCharTexture *t, uint32_t level) {
-    uint64_t off = 0;
-    uint32_t w = t->width, h = t->height;
-    for (uint32_t m = 0; m < level; ++m) {
-        off += (uint64_t)w * h * 4;
-        w = w > 1 ? w / 2 : 1;
-        h = h > 1 ? h / 2 : 1;
-    }
-    uint32_t c = 0;
-    for (uint32_t i = 0; i < w * h; ++i) c += t->pixels[off + 4 * i + 3] >= 128;
-    return (float)c / (float)(w * h);
-}
-
-KLY_TEST(character_hair_cards_and_strand_rig) {
+KLY_TEST(character_hair_sculpted_and_strand_rig) {
     KlyCharBaker *bk = kly_char_baker_create(shared_base()), *fresh = kly_char_baker_create(shared_base());
     KlyCharBakeOptions o = bake_opts(true);
     KlyCharacter c;
@@ -2919,20 +2905,14 @@ KLY_TEST(character_hair_cards_and_strand_rig) {
     kly_char_baker_update(bk, &c, &o);
     const KlyCharBake *r = kly_char_baker_result(bk);
     check_bake(r);
-    /* cards: alpha-tested, two-sided, sampling the strand texture */
-    int32_t cards = kly_char_bake_find_material(r, "hair.cards");
+    /* the sculpted hanging locks: closed forms shaded from their
+     * vertices' data (no texture, single-sided) */
+    int32_t cards = kly_char_bake_find_material(r, "hair.hanging");
     KLY_REQUIRE(cards >= 0);
     const KlyCharMaterial *cm = &r->materials[cards];
-    KLY_EXPECT((cm->desc.flags & KLY_RENDER_MATERIAL_ALPHA_MASK) && (cm->desc.flags & KLY_RENDER_MATERIAL_DOUBLE_SIDED));
-    KLY_REQUIRE(cm->texture >= 0 && (uint32_t)cm->texture < r->texture_count);
-    const KlyCharTexture *t = &r->textures[cm->texture];
-    KLY_EXPECT_STR(t->name, "hair");
-    float cov0 = alpha_coverage(t, 0);
-    KLY_EXPECT(cov0 > 0.2f && cov0 < 0.8f);
-    for (uint32_t m = 1; m + 3 < t->mip_count; ++m) {
-        float cv = alpha_coverage(t, m);
-        KLY_EXPECT(fabsf(cv - cov0) < 0.15f * cov0 + 0.02f);
-    }
+    KLY_EXPECT((cm->desc.flags & KLY_RENDER_MATERIAL_HAIR) && !(cm->desc.flags & KLY_RENDER_MATERIAL_DOUBLE_SIDED));
+    KLY_EXPECT(cm->texture < 0);
+    KLY_REQUIRE(r->colors != NULL);
     /* the rig: strands of chained joints under Head */
     KLY_EXPECT(r->strand_count >= 4);
     KLY_EXPECT_EQ_INT(r->joint_count, J_COUNT + r->strand_count * 4);
@@ -2954,18 +2934,26 @@ KLY_TEST(character_hair_cards_and_strand_rig) {
             }
         }
     }
-    /* card vertices follow the rig, never the body */
-    uint32_t card_verts = 0, off_rig = 0;
+    /* hanging lock vertices follow the head where they start and the rig
+     * below, never the body; dark under and between the locks, open on them */
+    uint32_t card_verts = 0, off_rig = 0, hang_rig = 0, dark = 0, open = 0;
     for (uint32_t s = 0; s < r->submesh_count; ++s) {
         if ((int32_t)r->submeshes[s].material != cards) continue;
         for (uint32_t i = r->submeshes[s].first_index; i < r->submeshes[s].first_index + r->submeshes[s].index_count; ++i) {
             uint32_t v = r->indices[i];
             card_verts++;
-            for (int k = 0; k < 4; ++k)
-                if (r->weights[v][k] > 0 && r->joints[v][k] < J_COUNT) off_rig++;
+            bool rig = false;
+            for (int k = 0; k < 4; ++k) {
+                if (r->weights[v][k] > 0 && r->joints[v][k] < J_COUNT && r->joints[v][k] != J_HEAD) off_rig++;
+                rig = rig || (r->weights[v][k] > 0.5f && r->joints[v][k] >= J_COUNT);
+            }
+            hang_rig += rig;
+            dark += r->colors[v].x < 0.7f;
+            open += r->colors[v].x > 0.95f;
         }
     }
-    KLY_EXPECT(card_verts > 500 && off_rig == 0);
+    KLY_EXPECT(card_verts > 500 && off_rig == 0 && hang_rig > card_verts / 3);
+    KLY_EXPECT(dark > 0 && open > 0);
     /* colliders: head, neck, shoulders, back; the arms and hands; thighs,
      * shins, feet and toes */
     uint32_t hair_c = 0, leg_c = 0, arm_c = 0;
@@ -2979,20 +2967,20 @@ KLY_TEST(character_hair_cards_and_strand_rig) {
     /* the same bytes as a fresh bake */
     kly_char_baker_update(fresh, &c, &o);
     KLY_EXPECT_EQ_U64(kly_char_bake_hash(r), kly_char_bake_hash(kly_char_baker_result(fresh)));
-    /* braids stay geometry (tubes) on the rig; short hair has no rig or cards */
+    /* braids stay geometry (tubes) on the rig */
     c.hair.style = KLY_CHAR_HAIR_BRAIDS;
     kly_char_baker_update(bk, &c, &o);
     r = kly_char_baker_result(bk);
     check_bake(r);
     KLY_EXPECT_EQ_INT(r->strand_count, 2);
-    KLY_EXPECT(kly_char_bake_find_material(r, "hair.cards") < 0);
-    /* a ponytail: one strand, crossed cards around it */
+    KLY_EXPECT(kly_char_bake_find_material(r, "hair.hanging") < 0);
+    /* a ponytail: one strand, its tail's locks bundled round it */
     c.hair.style = KLY_CHAR_HAIR_PONYTAIL;
     kly_char_baker_update(bk, &c, &o);
     r = kly_char_baker_result(bk);
     check_bake(r);
     KLY_EXPECT_EQ_INT(r->strand_count, 1);
-    KLY_EXPECT(kly_char_bake_find_material(r, "hair.cards") >= 0);
+    KLY_EXPECT(kly_char_bake_find_material(r, "hair.hanging") >= 0);
     /* shell styles: short guides with the cap's outer layer on them (a
      * spring shell); a bun on a guide of its own */
     static const int shells[4] = { KLY_CHAR_HAIR_SHORT, KLY_CHAR_HAIR_CURLY, KLY_CHAR_HAIR_COILY, KLY_CHAR_HAIR_BUN };
@@ -3018,9 +3006,9 @@ KLY_TEST(character_hair_cards_and_strand_rig) {
                 cap ? 100.0 * on_rig / cap : 0.0);
         KLY_EXPECT(r->strand_count == (shells[k] == KLY_CHAR_HAIR_BUN ? 1u : 9u));
         KLY_EXPECT(on_rig > 0 && on_rig < cap);
-        /* no hanging cards, but lock cards over the cap */
-        KLY_EXPECT(kly_char_bake_find_material(r, "hair.cards") < 0 && kly_char_bake_find_material(r, "hair.locks") >= 0 &&
-                   find_texture(r, "hair") >= 0 && find_texture(r, "hair.strands") >= 0);
+        /* no hanging locks, but the sculpted mass over the cap */
+        KLY_EXPECT(kly_char_bake_find_material(r, "hair.hanging") < 0 && kly_char_bake_find_material(r, "hair.locks") >= 0 &&
+                   find_texture(r, "hair.strands") >= 0);
     }
     /* every gallery body with a strand style gets its strands (a child too) */
     static const int with_strands[3] = { 1, 3, 4 };
@@ -3033,8 +3021,7 @@ KLY_TEST(character_hair_cards_and_strand_rig) {
         KLY_EXPECT(kly_char_baker_result(bk)->strand_count > 0);
         kly_char_fini(&gc);
     }
-    fprintf(stderr, "    note: long hair: %u card vertices, alpha coverage %.0f%%, %u colliders\n", card_verts, 100.0 * cov0,
-            r->collider_count);
+    fprintf(stderr, "    note: long hair: %u hanging lock corners (%u on the rig), %u colliders\n", card_verts, hang_rig, r->collider_count);
     kly_char_fini(&c);
     kly_char_baker_destroy(bk);
     kly_char_baker_destroy(fresh);
@@ -3056,6 +3043,18 @@ static uint32_t material_tris(const KlyCharBake *r, const char *name, uint32_t *
     return t;
 }
 
+/* The positions of the sculpted hair's vertices, hashed. */
+static uint64_t locks_hash(const KlyCharBake *r) {
+    int32_t m = kly_char_bake_find_material(r, "hair.locks");
+    uint64_t h = 0;
+    for (uint32_t s = 0; m >= 0 && s < r->submesh_count; ++s) {
+        if ((int32_t)r->submeshes[s].material != m) continue;
+        for (uint32_t i = r->submeshes[s].first_index; i < r->submeshes[s].first_index + r->submeshes[s].index_count; ++i)
+            h = kly_hash_combine(h, kly_hash_bytes(&r->positions[r->indices[i]], sizeof(KlyVec3), 0));
+    }
+    return h;
+}
+
 /* Every style grows from its hair volume: the cap's edge feathered (its
  * texture's alpha), lock cards over it where the style has locks, the
  * scalp's own braids, knots and puffs, facial hair's locks; the hair's
@@ -3073,13 +3072,16 @@ KLY_TEST(character_hair_volume_styles_and_locks) {
         check_bake(r);
         uint32_t cap_v = 0, lock_v = 0, card_v = 0;
         uint32_t cap_t = material_tris(r, "hair", &cap_v), lock_t = material_tris(r, "hair.locks", &lock_v),
-                 card_t = material_tris(r, "hair.cards", &card_v);
-        fprintf(stderr, "    note: %-12s cap %5u tris, locks %5u tris (%5u verts), hanging cards %5u tris, %2u strands\n",
+                 card_t = material_tris(r, "hair.hanging", &card_v);
+        fprintf(stderr, "    note: %-12s cap %5u tris, mass and locks %5u tris (%5u verts), hanging locks %5u tris, %2u strands\n",
                 kly_char_choice_info((uint32_t)kly_char_choice_find("hair_style"))->options[st].label, cap_t, lock_t, lock_v, card_t, r->strand_count);
         KLY_EXPECT(cap_t > 0);
         bool locks = st == KLY_CHAR_HAIR_SHORT || st == KLY_CHAR_HAIR_LONG || st == KLY_CHAR_HAIR_CURLY || st == KLY_CHAR_HAIR_COILY ||
                      st == KLY_CHAR_HAIR_PONYTAIL || st == KLY_CHAR_HAIR_BUN || st == KLY_CHAR_HAIR_PUFFS;
-        KLY_EXPECT(lock_t > (locks ? 1000u : 50u)); /* every style has its hairline's fringe or edges */
+        /* the sculpted styles' mass and locks (the protective styles are
+         * their own forms on the cap); within the budget */
+        KLY_EXPECT(locks ? lock_t > 1000u : true);
+        KLY_EXPECT(cap_t + lock_t + card_t < (locks ? 15500u : 20000u));
         /* the cap's texture feathers its edge: partly covered texels */
         int32_t ti = find_texture(r, "hair.strands");
         KLY_REQUIRE(ti >= 0);
@@ -3114,11 +3116,12 @@ KLY_TEST(character_hair_volume_styles_and_locks) {
         kly_char_baker_update(bk, &c, &o);
         const KlyCharBake *r = kly_char_baker_result(bk);
         check_bake(r);
+        /* (a moustache's masses on every kind; the beard's mass is its shell) */
         uint32_t lv = 0, lt = material_tris(r, "hair.locks", &lv);
         KLY_EXPECT(lt > 100);
         if (f == KLY_CHAR_FACIAL_FULL_BEARD) {
             uint32_t on_jaw = 0;
-            int32_t lm = kly_char_bake_find_material(r, "hair.locks");
+            int32_t lm = kly_char_bake_find_material(r, "hair");
             for (uint32_t s = 0; s < r->submesh_count; ++s) {
                 if ((int32_t)r->submeshes[s].material != lm) continue;
                 for (uint32_t i = r->submeshes[s].first_index; i < r->submeshes[s].first_index + r->submeshes[s].index_count; ++i)
@@ -3133,14 +3136,11 @@ KLY_TEST(character_hair_volume_styles_and_locks) {
     kly_char_baker_update(bk, &c, &o);
     const KlyCharBake *r = kly_char_baker_result(bk);
     uint64_t skin = r->textures[find_texture(r, "skin")].hash;
-    uint32_t v0 = 0;
-    material_tris(r, "hair.locks", &v0);
+    uint64_t h0 = locks_hash(r);
     c.hair.coil = 0.0f, c.hair.clump = 1.0f, c.hair.shrinkage = 0.0f;
     kly_char_baker_update(bk, &c, &o);
     r = kly_char_baker_result(bk);
-    uint32_t v1 = 0;
-    material_tris(r, "hair.locks", &v1);
-    KLY_EXPECT(v1 != v0);
+    KLY_EXPECT(locks_hash(r) != h0);
     KLY_EXPECT_EQ_U64(r->textures[find_texture(r, "skin")].hash, skin);
     kly_char_fini(&c);
     kly_char_baker_destroy(bk);

@@ -919,91 +919,106 @@ round and back so they close without a seam): each garment's fabric
 (`KlyCharGarment.fabric`: knit, weave, denim, leather or linen, the
 kind's own by default) in its colour, seams, hems, waistbands and a
 coat's buttons painted and stitched, with normal and ORM maps. Hair
-is grown from a hair volume per style (`HairVol`, `char_hair.c`; a
-procedural take on the sculpted volumes of Bhokare, Montalvo, Diaz and
-Yuksel, "Real-Time Hair Rendering with Hair Meshes", SIGGRAPH 2024): an
-irregular hairline (the temples receding a little, a wander of a few
-millimetres), a growth direction over the scalp (away from a parting
-and the crown on top, down the sides and back, to a tie for ponytails,
-buns, puffs and knots, straight back along cornrows), the volume's lift
-and the locks' size (`clump`), coil definition (`coil`, picked out to
-defined) and shrinkage. What is grown from it agrees: the scalp's
-under-layer (the cap shell, painted with strands or coils along the
-same field, a value darker than the locks over it: deeper in the
-volume; its edge feathered by a density map, the texture's alpha,
-alpha-tested and dithered, so it never ends in a hard line, over skin
-tinted in the hair's colour fading out just past the hairline; the
-feather's noise and the tint are broad, since the forehead's texels are
-millimetres and finer noise aliases into flecks), lock cards in two layers over it (`char_locks.c`, material
-`hair.locks`: ribbons grown from roots on the scalp along the growth
-field, rising from the under-layer at the root so they tuck in, three
-vertices across with the middle raised so they shade as rounded locks,
-bound to the body like the cap and not pushed out; short and curly
-locks lie flat in the mass and start past the texture's dark roots, so no
-card's outline shows as a shingle), the hairline's
-fringe (fine short locks along it; laid edges swept along it on textured
-hair; both on the strands' sparser tips, a few soft hairs rather than
-blots), and for long styles the guide strands' cards
-hanging below where the locks leave the scalp. The cards' strand texture
-has four straight columns painted in value groups (two or three
-sub-clumps of one tone each, darker tucked roots, uneven tapered tips, a
-stray strand) and four coiled ones after Curly-Cue (Wu, Shi, Darke and
-Kim, "Curly-Cue: Geometric Methods for Highly Coiled Hair", SIGGRAPH Asia
-2024): each strand a tight helix seen side on, its turns' fronts lighter
-than their backs, the strands of a lock phase locked into one coalesced
-curl near the root and coming apart towards the tips, single strands
-skipping a period (a straight run across a turn) and the helices
-switching back (a perversion, the kink of coiled hair); two columns
-defined, two picked out (finer, looser, a fuzz of ends), chosen per lock
-by the coil definition. Coily hair is a puffed shell (its size the
-length shrunk by its shrinkage) with coils end on, under coil locks
-tilted out of it, so its silhouette is a halo of coils; afro puffs are
-two such puffs tied high, the scalp sleek between them, each lumpy
-(clumps bulging out of it) under coils at hashed places, turns and
-lengths standing out of it, so it reads as a soft picked-out volume, not
-a regular pattern of scales. The protective
-styles (after Darke, Olander and Kim, "More Than Killmonger Locs: A
-Style Guide for Black Hair (in Computer Graphics)", 2024, and Dove and
-Unilever's "Code My Crown", 2022) are their own: cornrows (braided tubes
-on the scalp along their parting lines, the scalp showing between
-them), box braids, locs and twists (tubes from parted sections over the
-crown down to where the rig's tubes hang, plaited, lumpy or two-ply),
-bantu knots (coiled knots on their sections); every one with its edges.
-Facial hair is a shell (feathered at its edges by its texture's alpha,
-over skin tinted where it grows)
-under lock cards that grow down the jaw and chin and out from the
-philtrum, bound to the face so they follow the jaw and every expression:
-thin cards lying close to the face along the growth (placed on the face
-mesh's own height over the body field there, not a wide bearing's), their
-roots tucked into the shell, ending inside its feathered edge and short of
-the lips, so a beard is a soft mass that feathers into the skin.
-Shells and tubes carry their strand texture painted, as the cards'
-strands are, in the hair's colour with the strands' value and hue shifts
-in L*a*b* (larger on dark hair, so strands read on black hair as on
-blond; `hair_colorize`); the cap's and facial hair's tangents run along
-their growth direction, so their highlight follows the strands. Hair
-shades with a stylized anisotropic highlight
-(`KLY_RENDER_MATERIAL_HAIR`: two shifted Kajiya-Kay lobes from the sun,
-as Scheuermann's card hair shading mixes them ("Practical Real-Time Hair
-Rendering and Shading", 2004), gathered into soft painterly bands after
-Shin, Haller and Mukundan's "A Stylized Cartoon Hair Renderer", 2006; on
-dark hair the primary lobe keeps some of the hair's hue, a sheen rather
-than grey; a softer lobe from the sky) and the sun through the hair
-where it is behind it (a rim in the hair's colour along the silhouette);
-hanging cards' normals blend the hair volume's with their own and roll
-across each card. Long hair, locs, box braids, twists, braids and
-ponytails are guide strands with a strand rig (bone chains under Head)
-and the geometry that follows them: alpha-tested cards with a
-procedural strand texture (coverage-preserving mips; dithered under
-temporal AA; cards and locks seen edge on thin out, their cut-off rising
-as their plane turns from the eye, as the terrain's leaf cards do:
-`KLY_RENDER_MATERIAL_CARD_FADE`, so none reads as a plank; far away, the
-head under 2% of the view's height, the runtime leaves the `hair.locks`
-submesh out, a level of detail) for loose
-hair, tubes for braids, locs and twists; short,
-curly and coily styles are shells on short stiff guides (the cap's outer
-layer and the locks over it spring with them), a bun a knot on a guide
-of its own. Bakes also measure the
+is sculpted, the way stylized games and films make it: a few big,
+readable shapes rather than many strands (`char_sculpt.c`). Each style
+grows from a hair volume (`HairVol`, `char_hair.c`, a procedural take on
+the sculpted volumes of Bhokare, Montalvo, Diaz and Yuksel, "Real-Time
+Hair Rendering with Hair Meshes", SIGGRAPH 2024): an irregular hairline
+(the temples receding a little, a wander of a few millimetres), a growth
+direction over the scalp (away from a parting and the crown on top, down
+the sides and back, to a tie for ponytails, buns, puffs and knots,
+straight back along cornrows), the volume's lift and the locks' size
+(`clump`), coil definition (`coil`, picked out to defined) and shrinkage.
+What is sculpted from it:
+
+- *The mass*: one continuous surface over the scalp (`hair.locks`), a
+  height field along rays from inside the head over a disc of directions
+  (azimuthally equidistant about a pole tilted back over the crown). Its
+  locks are ridges along evenly spaced streamlines of the growth field
+  (Jobard and Lefer, "Creating Evenly-Spaced Streamlines of Arbitrary
+  Density", 1997): each a lock from its root (the parting, the crown, or
+  rising gently from between two locks that diverge) to where it leaves
+  the scalp or runs under its neighbours, a rounded dome across; their
+  union is a smooth maximum, so where two meet there is a groove, and the
+  mass reads as locks lying side by side over the skull with believable
+  thickness. It parts at the parting (the scalp's under-layer, the cap,
+  shows in a thin line), tapers to the hairline and feathers there by its
+  coverage (alpha-tested, dithered). The lock size is `clump`; volume its
+  thickness. Coily hair's mass is a cloud instead: a round volume over the
+  head (its size the length shrunk by its shrinkage) made of rounded
+  clumps with smaller ones over them, a lumpy silhouette of soft bumps
+  (bolder where the coils are defined), coming round to the forehead;
+  afro puffs are two such clouds tied high, the mass sleek between them.
+  A bun is the tail wound into a flat coil round its middle, a bantu
+  knot each section twisted and coiled into a cone.
+- *Free locks*: sweeps with a flattened lens section, their width,
+  thickness, twist and taper along their length (`SculptLock`), where the
+  hair leaves the scalp: long hair's hanging locks (two layers, the inner
+  one between the outer ones and deeper in tone, so the neck never shows
+  through; each starts inside the mass, fills out a little below it and
+  tapers to a point over its last third, at uneven lengths; they fall in
+  the calm rhythm of Botticelli's hair in *The Birth of Venus* and
+  *Primavera*: each an S along its fall, its phase turning slowly round
+  the head so neighbours flow together, its tip turning into a gentle
+  spiral), the
+  sideburns' and the nape's tips lying close on the skin, a few lifted
+  ends breaking the silhouette, curly hair's defined curls (each lock's
+  end winding once round an axis along it), a ponytail's tail (six locks
+  bundled round its guide, swelling below the tie and splaying a little
+  to their tips). The small ones (tips and lifted ends) are their own
+  material, `hair.tips`, which the runtime leaves out while the head
+  covers under 2% of the view's height (a level of detail: the mass and
+  big locks carry the shape at that size).
+- *The protective styles* (after Darke, Olander and Kim, "More Than
+  Killmonger Locs: A Style Guide for Black Hair (in Computer Graphics)",
+  2024, and Dove and Unilever's "Code My Crown", 2022) are their own forms
+  on the cap: cornrows (braided tubes on the scalp along their parting
+  lines, the scalp showing between them), box braids, locs and twists
+  (tubes from parted sections over the crown down to where the rig's
+  tubes hang), bantu knots (coiled knots on their sections), each with a
+  relief in its geometry: box braids and braids the classic stylized
+  braid's interlocking lobes (chevrons down it), twists two ropes wound
+  round each other, locs rope-like with an irregular thickness; laid
+  edges are painted in waves along the front of the hairline of every
+  textured style, and the cap's coils follow Curly-Cue's look (Wu, Shi,
+  Darke and Kim, "Curly-Cue: Geometric Methods for Highly Coiled Hair",
+  SIGGRAPH Asia 2024: tight helices seen end on, defined or picked out).
+
+Every sculpted vertex carries the hair shader's data in its colour
+(`KlyCharBake.colors`, white elsewhere): occlusion (dark in the grooves
+between locks, under them and where they emerge from the mass), a painted
+value (each lock its own tone, a few long strokes along it, the roots
+darker), the highlight's shift (per lock) and coverage; and the strands'
+direction for its tangent. Facial hair is a shell (feathered at its edges
+by its texture's alpha, over skin tinted where it grows) with sculpted
+forms over it: a moustache's two masses from the philtrum out over the
+lip and down past the corners, a full beard's and a goatee's clumps along
+the jaw and chin hugging the face, tapering to their points past the
+shell's edge; a short beard is its shell. Hair shades
+with a stylized highlight (`KLY_RENDER_MATERIAL_HAIR`): the painted value
+applied to the hair's colour (darker strokes deeper, lighter ones lifted
+and a little hued, so they read on black hair as on blond), a soft
+painterly band along the strands where Kajiya and Kay's strand term peaks
+(gathered into soft-edged bands after Shin, Haller and Mukundan's "A
+Stylized Cartoon Hair Renderer", 2006), shifted per lock along the
+strands as Scheuermann shifts it ("Practical Real-Time Hair Rendering
+and Shading", 2004), so the band across the crown (the "angel ring")
+breaks up lock by lock; on the sculpted hair the band is faint and the
+light is painted instead as Botticelli paints it, a few fine lines
+along each lock (gold on fair and red hair, the hair's own hue lifted on
+dark hair), broken here and there along it, brightest where the strands
+catch the sun, from the mass's and locks' coordinates across and along
+their locks (UVs; round each clump on coily hair); values stay soft
+(shallow occlusion in the grooves); a wider tinted lobe towards the tips; on dark
+hair the band keeps the hair's hue (a sheen, not grey); a softer sheen
+from the sky; a rim of sky light along the silhouette; the sun through
+the hair where it is behind it; occlusion on all of it. Long hair, locs,
+box braids, twists, braids and ponytails are guide strands with a strand
+rig (bone chains under Head) and the geometry that follows them: long
+hair's and the ponytail's sculpted locks (`hair.hanging`: on the head
+where they start, on their two guides a few centimetres below), tubes
+for braids, locs and twists; short, curly and coily styles' masses spring
+on short stiff guides, a bun is a knot on a guide of its own. Bakes also measure the
 body's capsules (head, neck, shoulders, upper back for hair; thighs and
 shins, feet and toes for leg contact; arms and hands for hair too). In the runtime, after animation, crossed legs are
 turned apart at the hip or knee (planted feet, low and slow in the world,
@@ -1038,7 +1053,7 @@ strand rig, rig and collider deltas) depends on it. The bake's scale (the
 height over the head joint's tip) is a function of the skeleton, which
 live shapes never move, so a live shape never rescales a re-bake. And the hair: each live
 target measures the colliders and the strand rig again on the body it
-displaces, and the differences move the strands' cards (morph deltas), the
+displaces, and the differences move the strands' locks and tubes (morph deltas), the
 strand rig's rest and every collider, blended with the live weights in the
 simulation ticks; there the styled shape is pushed out of the blended
 colliders again (as a bake pushes its guides), so shapes growing the same
@@ -1195,7 +1210,7 @@ Extensions use the `kui_` widget layer, so they match the Klytotech style. They 
 The built-in `shader` graph type (`include/kly/shader_graph.h`, `engine/shadergraph/`) describes a material and compiles to one Slang module.
 
 - **Pins:** float, vec2, vec3, vec4, colour (RGBA), bool, mat3, mat4, texture2D, sampler, and a dynamic *vector* that takes the widest of its connected inputs, so one Add node serves every width. Connecting two fixed types inserts a hidden conversion node (float splats, wider vectors truncate, narrower ones pad with 0 and alpha 1; colour and vec4 share data). Each type has its own pin colour.
-- **Node library** (117 nodes, a table in `sg_nodes.c`): inputs (UV, position, normal, tangent and bitangent in object, world, camera-relative or view space, view direction, vertex colour, presentation time, screen position, camera, front face); constants; parameters (float, vector, colour, bool, texture, each with a name, group, default and slider range; nodes sharing a name share the parameter); math (arithmetic, lerp, inverse lerp, clamp, saturate, step, smoothstep, pow, exp/log, trig, remap, dot, cross, normalize, length, distance, reflect, refract, swizzle, split, combine, derivatives); matrices (multiply, transpose, build, axis rotation, world/view transforms); textures (sample, sample at a level, sampler state, triplanar, normal unpack and blend, parallax offset); procedural (value, gradient and 3D noise, Voronoi, fractal noise, checker, four-stop gradient ramp); utility (fresnel, rim, hue/saturation/value, contrast, ten blend modes, posterize, ordered dither, luminance, HSV conversions, branch, compare, logic); outputs (*PBR* metallic-roughness: base colour, metallic, roughness, normal, emissive, occlusion, alpha and cutoff, vertex offset; *Toon*: the stylized wrap and band terms of the character skin plus a ramp texture; *Unlit*), each with blend mode (opaque, masked, transparent; a masked output may dither its alpha test under temporal AA like the hair cards, `alpha_dither`), double-sidedness, normal space (tangent or world) and vertex-offset space (object or world); subgraphs; and a *custom Slang* node with declared input and output pins (`float3 a, float b`) and inline code.
+- **Node library** (117 nodes, a table in `sg_nodes.c`): inputs (UV, position, normal, tangent and bitangent in object, world, camera-relative or view space, view direction, vertex colour, presentation time, screen position, camera, front face); constants; parameters (float, vector, colour, bool, texture, each with a name, group, default and slider range; nodes sharing a name share the parameter); math (arithmetic, lerp, inverse lerp, clamp, saturate, step, smoothstep, pow, exp/log, trig, remap, dot, cross, normalize, length, distance, reflect, refract, swizzle, split, combine, derivatives); matrices (multiply, transpose, build, axis rotation, world/view transforms); textures (sample, sample at a level, sampler state, triplanar, normal unpack and blend, parallax offset); procedural (value, gradient and 3D noise, Voronoi, fractal noise, checker, four-stop gradient ramp); utility (fresnel, rim, hue/saturation/value, contrast, ten blend modes, posterize, ordered dither, luminance, HSV conversions, branch, compare, logic); outputs (*PBR* metallic-roughness: base colour, metallic, roughness, normal, emissive, occlusion, alpha and cutoff, vertex offset; *Toon*: the stylized wrap and band terms of the character skin plus a ramp texture; *Unlit*), each with blend mode (opaque, masked, transparent; a masked output may dither its alpha test under temporal AA like the hair's feathered edges, `alpha_dither`), double-sidedness, normal space (tangent or world) and vertex-offset space (object or world); subgraphs; and a *custom Slang* node with declared input and output pins (`float3 a, float b`) and inline code.
 - **Validation** reports per node: missing, extra or misplaced outputs, mistyped links, bad swizzle masks and custom declarations, nameless or conflicting parameters, fragment-only inputs (screen position, derivatives, parallax) feeding the vertex stage, cycles (refused at connect).
 - **Code generation** is a pure function of graph content. Code is produced on demand from the output node, so nodes that don't reach it produce nothing; temporaries are named after node ids and numbers printed shortest-round-trip, so the same graph gives the same bytes (golden files in `tests/fixtures/shadergraph`). Exactly representable operations on constants are folded on the CPU (arithmetic, min/max, clamps, lerps, smoothstep, swizzles, vector building, sqrt); transcendental ones only at points where every implementation is exact (exp(0), exp2 of an integer, log2 of a power of two, pow of a power of two by an integer), the rest is left to slangc, so folded constants never depend on the host's libm. This is a deliberate decision, not a gap: neither host libm nor GPU transcendental instructions are correctly rounded (they differ by platform, driver and by a few ulps from each other), so folding exp(0.3) on the host would make the generated bytes, the shader cache key and the drawn result depend on the machine that compiled the graph, and would differ from the same graph evaluated unfolded on the GPU; the cost of leaving them to the GPU is a few instructions per pixel that slangc or the driver may still hoist. Partially constant expressions are simplified algebraically: identities (x + 0, x * 1, lerp at t = 0 or 1, clamp to 0..1 as saturate, branches on constant conditions) and constant parts computed once (a remap with constant ranges becomes one multiply-add). Subgraphs become Slang functions per stage; custom nodes become functions with their code under a `#line` directive naming the node.
 - **Static vertex offsets on the CPU:** generation splits the vertex offset into addends at Add and Subtract nodes (through reroutes and conversions). Addends that read time, the camera, the view direction or camera-relative / view-space inputs are animated and only drawn; the others are the static part, compiled into a program (`KlyMaterialShaderData.offset_program`, cooked with the graph) that `kly_shader_graph_static_offset` evaluates. CPU-evaluable nodes: constants, float / vector / colour / bool parameters (read from the material's parameter block), object- and world-space position and normal, UV sets, vertex colour, conversions, swizzles, split / combine, the exact math ops of constant folding plus round, fmod, rsqrt and reflect, value noise (2D and 3D), gradient and fractal noise 3D, Voronoi, checker, ramp, blend modes, hue / saturation, HSV conversions and rim; transcendental functions only at exact points of constant inputs; subgraphs are inlined. The transcendental functions (sin, cos, tan, their inverses, atan2, pow, exp, exp2, log, log2) and the noises built on them run too, through the module's own implementations: range reduction and polynomials in double from correctly rounded operations only, the same bits on every host (about an ulp of float from libm); unlike constant folding, which must agree with what the GPU computes for the same graph, the static program only has to agree with itself, because the drawn terrain takes its values. Texture samples (Sample Texture 2D and the LOD variant) of texture parameters read the material's cooked image on the CPU (RGBA8 sRGB or linear and float formats, bilinear within a level, linear between levels, the sampler's wrap); a block-compressed image can't be read there and leaves its layer without an offset (logged). What is left GPU-only, with a cook warning on the node, is a design decision rather than a gap: custom Slang code (compiled for the GPU only; there is no Slang on the CPU to run it), triplanar samples, matrices and tangents (inputs a terrain point doesn't carry). Like folding, this keeps host libm out of anything the simulation sees.

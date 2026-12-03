@@ -28,6 +28,7 @@
 void hair_rig_free(HairRig *r) {
     kly_vec_free(&r->guides);
     kly_vec_free(&r->strips);
+    kly_vec_free(&r->locks);
     memset(r, 0, sizeof *r);
 }
 
@@ -145,6 +146,14 @@ KlyVec3 hair_vol_growth(const HairVol *v, KlyVec3 p, KlyVec3 n) {
 
 float hair_vol_cap(const HairVol *v, KlyVec3 p) {
     float top = cm_saturate((p.y - (v->hc.y - 0.06f)) / 0.15f);
+    /* the sculpted styles' volume is their mass (char_sculpt.c): the cap
+     * is only the scalp's under-layer, showing at the parting */
+    switch (v->style) {
+    case KLY_CHAR_HAIR_SHORT: case KLY_CHAR_HAIR_LONG: case KLY_CHAR_HAIR_CURLY: case KLY_CHAR_HAIR_COILY:
+    case KLY_CHAR_HAIR_PONYTAIL: case KLY_CHAR_HAIR_BUN: case KLY_CHAR_HAIR_BRAIDS: case KLY_CHAR_HAIR_PUFFS:
+        return 0.0f;
+    default: break;
+    }
     switch (v->style) {
     case KLY_CHAR_HAIR_SHORT: return (0.005f + 0.014f * v->volume) * (0.55f + 0.45f * top);
     case KLY_CHAR_HAIR_CURLY: {
@@ -249,11 +258,120 @@ static void add_strip(HairRig *r, int kind, uint32_t g0, uint32_t g1, float wg, 
     s.flatten = 1.0f;
     s.flat = kly_v3(1, 0, 0);
     s.u0 = 0, s.u1 = 1;
+    s.rings = HAIR_PTS;
+    s.relief = HAIR_RELIEF_LOC;
+    s.period = 0.02f;
     kly_vec_push(&r->strips, s);
 }
 
 /* Guides and strips of a hair style; false when the style has none. */
-bool hair_rig_build(const CharBase *b, const KlyCharHair *h, HairRig *out) {
+/* The nearest place (in points, 0 .. HAIR_PTS - 1) on guide polyline G to p. */
+static float guide_param(const KlyVec3 *G, KlyVec3 p) {
+    float best = 1e9f, at = 0;
+    for (int i = 0; i + 1 < HAIR_PTS; ++i) {
+        KlyVec3 ab = kly_v3_sub(G[i + 1], G[i]);
+        float l2 = kly_v3_len2(ab), t = l2 > 0 ? cm_saturate(kly_v3_dot(kly_v3_sub(p, G[i]), ab) / l2) : 0;
+        float d = kly_v3_len2(kly_v3_sub(p, kly_v3_add(G[i], kly_v3_scale(ab, t))));
+        if (d < best) best = d, at = (float)i + t;
+    }
+    return at;
+}
+
+static KlyVec3 guide_at(const KlyVec3 *G, float s) {
+    int i = (int)s;
+    if (i >= HAIR_PTS - 1) return G[HAIR_PTS - 1];
+    return kly_v3_lerp(G[i], G[i + 1], s - (float)i);
+}
+
+/* Long hair's hanging locks (the sculpted hair's) on the guides around
+ * their bearing (ga: the guides' angles, gi: their indices). */
+static void add_locks(const CharBase *b, HairRig *r, const HairSculpt *sc, const float *ga, const uint32_t *gi, uint32_t ng) {
+    KlyVec3 hc = b->body0.land[L_HEAD_CENTER];
+    for (uint32_t k = 0; sc && k < sc->hanging.len; ++k) {
+        HairLock lk;
+        memset(&lk, 0, sizeof lk);
+        lk.shape = sc->hanging.data[k];
+        const SculptLock *L = &lk.shape;
+        /* where it leaves the scalp: its first ring below the fall line */
+        int exit = 0;
+        while (exit + 1 < L->n && L->P[exit].y > sc->fall_y) exit++;
+        KlyVec3 e = L->P[exit];
+        float a = cm_atan2(e.x - hc.x, -(e.z - hc.z));
+        uint32_t j = 0;
+        while (j + 2 < ng && ga[j + 1] < a) j++;
+        lk.g0 = (uint8_t)gi[j], lk.g1 = (uint8_t)gi[j + 1];
+        lk.wg = cm_saturate((a - ga[j]) / (ga[j + 1] - ga[j]));
+        KlyVec3 G[HAIR_PTS];
+        for (int i = 0; i < HAIR_PTS; ++i) G[i] = kly_v3_lerp(r->guides.data[lk.g0].p[i], r->guides.data[lk.g1].p[i], lk.wg);
+        float along = 0;
+        for (int i = 0; i < L->n; ++i) {
+            if (i > exit) along += kly_v3_dist(L->P[i], L->P[i - 1]);
+            lk.gs[i] = guide_param(G, L->P[i]);
+            lk.off[i] = kly_v3_sub(L->P[i], guide_at(G, lk.gs[i]));
+            /* on the head where it leaves the scalp, on the guides a few
+             * centimetres below */
+            lk.r[i] = i <= exit ? 0.0f : cm_smoothstep(0.0f, 0.07f, along);
+        }
+        bind_root(b, L->P[0], &lk.root);
+        kly_vec_push(&r->locks, lk);
+    }
+}
+
+/* A ponytail's tail on guide g: six sculpted locks bundled round it
+ * (radius R0 at its fullest), swelling below the tie and tapering to tips
+ * at uneven lengths, turning a little round each other. */
+static void add_tail(const CharBase *b, HairRig *r, uint32_t g, float R0) {
+    const HairGuide *gd = &r->guides.data[g];
+    enum { NL = 6 };
+    KlyVec3 T[HAIR_PTS], X[HAIR_PTS];
+    for (int i = 0; i < HAIR_PTS; ++i) {
+        KlyVec3 t = kly_v3_sub(gd->p[i + 1 < HAIR_PTS ? i + 1 : i], gd->p[i ? i - 1 : 0]);
+        T[i] = kly_v3_norm(t);
+        /* a frame carried along the guide */
+        KlyVec3 x = i ? X[i - 1] : cm_perp(T[0]);
+        x = kly_v3_sub(x, kly_v3_scale(T[i], kly_v3_dot(x, T[i])));
+        X[i] = kly_v3_len2(x) > 1e-12f ? kly_v3_norm(x) : cm_perp(T[i]);
+    }
+    for (int k = 0; k < NL; ++k) {
+        HairLock lk;
+        memset(&lk, 0, sizeof lk);
+        SculptLock *L = &lk.shape;
+        uint32_t seed = cm_hash_u32((uint32_t)k * 0x9e3779b9u + 0x7a11u);
+        float lenf = 0.78f + 0.22f * cm_hash_f(cm_hash_u32(seed + 1u));
+        L->n = 16;
+        for (int i = 0; i < L->n; ++i) {
+            float t = (float)i / (float)(L->n - 1), gs = t * lenf * (float)(HAIR_PTS - 1);
+            int gi = KLY_MIN((int)gs, HAIR_PTS - 1);
+            KlyVec3 c = guide_at(gd->p, gs), tt = T[gi], x = X[gi], y = kly_v3_cross(tt, x);
+            float R = R0 * (0.5f + 0.5f * cm_smoothstep(0.0f, 0.2f, t)) * (1.0f - 0.4f * cm_smoothstep(0.45f, 1.0f, t));
+            float a = 6.2831853f * (float)k / (float)NL + 0.9f * t;
+            KlyVec3 dir = kly_v3_add(kly_v3_scale(x, cm_cos(a)), kly_v3_scale(y, cm_sin(a)));
+            /* the locks splay a little towards their tips */
+            L->P[i] = kly_v3_add(c, kly_v3_scale(dir, 0.55f * R * (1.0f + 0.7f * cm_smoothstep(0.55f, 1.0f, t))));
+            /* the tail's calm S (the locks together), their tips curling */
+            L->P[i] = kly_v3_add(L->P[i], kly_v3_scale(x, 0.010f * cm_sin(4.5f * t) * cm_smoothstep(0.0f, 0.3f, t)));
+            L->P[i] = kly_v3_add(L->P[i], kly_v3_scale(dir, 0.006f * cm_sin(6.0f * cm_smoothstep(0.75f, 1.0f, t))));
+            L->U[i] = dir;
+            float prof = 1.0f - cm_smoothstep(0.62f, 1.0f, t) * 0.93f;
+            L->hw[i] = 0.70f * R * prof + 0.0003f;
+            L->ht[i] = 0.42f * R * prof + 0.0004f;
+            L->ao[i] = cm_lerp(0.55f, 1.0f, cm_smoothstep(0.0f, 0.15f, t));
+            lk.gs[i] = gs;
+            lk.off[i] = kly_v3_sub(L->P[i], c);
+            lk.r[i] = 1.0f;
+        }
+        L->flat = 0.7f;
+        L->value = (cm_hash_f(cm_hash_u32(seed + 2u)) - 0.5f) * 0.4f;
+        L->shift = (cm_hash_f(cm_hash_u32(seed + 3u)) - 0.5f) * 1.4f;
+        L->seed = seed;
+        lk.g0 = lk.g1 = (uint8_t)g;
+        lk.root = gd->root;
+        kly_vec_push(&r->locks, lk);
+    }
+    KLY_UNUSED(b);
+}
+
+bool hair_rig_build(const CharBase *b, const KlyCharHair *h, const HairSculpt *sc, HairRig *out) {
     memset(out, 0, sizeof *out);
     out->bun = -1;
     const CharBody *bd = &b->body0;
@@ -288,6 +406,12 @@ bool hair_rig_build(const CharBase *b, const KlyCharHair *h, HairRig *out) {
             gi[ng++] = add_guide(b, out, pts);
         }
         if (ng < 2) break;
+        if (!locs) {
+            /* long hair: the sculpted hair's hanging locks on them */
+            add_locks(b, out, sc, ga, gi, ng);
+            out->radius = 0.004f + 0.004f * volume;
+            break;
+        }
         /* strips: three rows of roots across the same band */
         int rows = 3, cols = !locs ? 17 : h->style == KLY_CHAR_HAIR_BOX_BRAIDS ? 18 : 14;
         if (locs) cols = (int)((float)cols / clump + 0.5f);
@@ -312,11 +436,16 @@ bool hair_rig_build(const CharBase *b, const KlyCharHair *h, HairRig *out) {
                 }
                 add_strip(out, locs ? HAIR_TUBE : HAIR_CARD, gi[k], gi[k + 1], wg, pts, width);
                 HairStrip *s = &kly_vec_last(&out->strips);
-                s->u0 = (1.0f / HAIR_TEX_COLS) * (float)((c + r) % 4);
-                s->u1 = s->u0 + 1.0f / HAIR_TEX_COLS;
                 if (locs) {
                     s->sides = 6;
                     s->flatten = 1.0f;
+                    s->relief = h->style == KLY_CHAR_HAIR_BOX_BRAIDS ? HAIR_RELIEF_BRAID
+                                : h->style == KLY_CHAR_HAIR_TWISTS  ? HAIR_RELIEF_TWIST
+                                                                     : HAIR_RELIEF_LOC;
+                    /* (box braids are many and thin: fewer sides) */
+                    s->sides = h->style == KLY_CHAR_HAIR_BOX_BRAIDS ? 5 : 6;
+                    s->rings = h->style == KLY_CHAR_HAIR_LOCS ? 16 : 18;
+                    s->period = h->style == KLY_CHAR_HAIR_TWISTS ? 0.024f : 0.020f;
                 }
             }
         out->radius = locs ? 0.006f : 0.004f + 0.004f * volume;
@@ -328,19 +457,8 @@ bool hair_rig_build(const CharBase *b, const KlyCharHair *h, HairRig *out) {
         root = kly_v3_add(root, kly_v3(0, 0, -0.012f));
         if (!grow_strand(bd, root, kly_v3(0, 0.2f, -1), 0.6f * L + 0.06f, 0.012f, pts)) break;
         uint32_t g = add_guide(b, out, pts);
-        /* a star of crossed cards around the tail */
-        for (int k = 0; k < 4; ++k) {
-            for (int i = 0; i < HAIR_PTS; ++i) {
-                float t = (float)i / (float)(HAIR_PTS - 1);
-                width[i] = (0.022f + 0.012f * volume) * (0.55f + 0.45f * cm_sin(KLY_PI * (0.15f + 0.85f * (1.0f - t)) * 0.6f + 0.6f)) *
-                           (1.0f - 0.5f * t);
-            }
-            add_strip(out, HAIR_CARD, g, g, 0, pts, width);
-            HairStrip *s = &kly_vec_last(&out->strips);
-            s->twist = (float)k * 0.25f * KLY_PI;
-            s->u0 = (1.0f / HAIR_TEX_COLS) * (float)k;
-            s->u1 = s->u0 + 1.0f / HAIR_TEX_COLS;
-        }
+        /* the tail: sculpted locks bundled round the guide */
+        add_tail(b, out, g, 0.016f + 0.010f * volume);
         out->radius = 0.012f;
         break;
     }
@@ -351,17 +469,18 @@ bool hair_rig_build(const CharBase *b, const KlyCharHair *h, HairRig *out) {
             KlyVec3 dir = kly_v3((side ? -0.2f : 0.2f), 0.0f, -0.6f);
             if (!grow_strand(bd, root, dir, 0.7f * L + 0.05f, 0.014f, pts)) continue;
             uint32_t g = add_guide(b, out, pts);
-            /* lumpy, slightly zig-zag plait */
-            KlyVec3 lumpy[HAIR_PTS];
+            /* a plait tapering to its tie (its lobes: the relief) */
             for (int i = 0; i < HAIR_PTS; ++i) {
-                float t = (float)i / (float)(HAIR_PTS - 1), ph = (float)i * 2.1f;
-                lumpy[i] = kly_v3_add(pts[i], kly_v3(0.003f * cm_sin(ph), 0, 0.003f * cm_cos(ph)));
-                width[i] = (0.011f + 0.004f * volume) * (0.8f + 0.25f * fabsf(cm_sin(ph))) * (1.0f - 0.35f * t);
+                float t = (float)i / (float)(HAIR_PTS - 1);
+                width[i] = (0.012f + 0.004f * volume) * (1.0f - 0.35f * t) * (1.0f - 0.45f * cm_smoothstep(0.86f, 1.0f, t));
             }
-            add_strip(out, HAIR_TUBE, g, g, 0, lumpy, width);
+            add_strip(out, HAIR_TUBE, g, g, 0, pts, width);
             HairStrip *s = &kly_vec_last(&out->strips);
-            s->sides = 7;
+            s->sides = 8;
             s->flatten = 0.9f;
+            s->relief = HAIR_RELIEF_BRAID;
+            s->rings = 40;
+            s->period = 2.2f * width[0];
         }
         out->radius = 0.012f;
         break;
@@ -407,7 +526,7 @@ bool hair_rig_build(const CharBase *b, const KlyCharHair *h, HairRig *out) {
     default: break;
     }
     KLY_UNUSED(head_out);
-    return out->guides.len > 0 && (out->strips.len > 0 || out->shell || out->bun >= 0);
+    return out->guides.len > 0 && (out->strips.len > 0 || out->locks.len > 0 || out->shell || out->bun >= 0);
 }
 
 void hair_shell_skin(const HairRig *rig, const KlyVec3 *tp, const CharBind *bind, uint32_t first_joint, CharPart *part) {
@@ -720,8 +839,8 @@ typedef struct JointW {
 } JointW;
 
 /* Skin of a strip point: two guides, two bones each (up to 4 weights). */
-static CharSkinW strip_skin(const HairStrip *s, uint32_t first_joint, int i) {
-    float f = (float)i / (float)HAIR_STEP;
+static CharSkinW strip_skin(const HairStrip *s, uint32_t first_joint, float i) {
+    float f = i / (float)HAIR_STEP;
     int k = (int)f;
     if (k > HAIR_BONES - 1) k = HAIR_BONES - 1;
     float t = f - (float)k;
@@ -811,7 +930,7 @@ static void strip_eval(const HairRig *rig, const HairStrip *s, const KlyVec3 *gp
             if (i && kly_v3_dot(side, prev_side) < 0) side = kly_v3_neg(side);
             prev_side = side;
             float v = (float)i / (float)(HAIR_PTS - 1), w = s->width[i] * S;
-            CharSkinW sk = strip_skin(s, first_joint, i);
+            CharSkinW sk = strip_skin(s, first_joint, (float)i);
             /* shading normals: the hair's volume (out from a line down
              * through the head, so hair hanging below it faces out, not
              * down), the card's own facing and a roll across it (each card
@@ -835,18 +954,109 @@ static void strip_eval(const HairRig *rig, const HairStrip *s, const KlyVec3 *gp
             part_tri(p, a, d, b);
         }
     } else {
-        float rad[HAIR_PTS];
-        for (int i = 0; i < HAIR_PTS; ++i) rad[i] = s->width[i] * S;
-        part_tube_mirrored(p, P, rad, HAIR_PTS, s->sides, s->flatten, s->flat, true, 0, kly_v2(CHAR_UV_STRANDS[0], CHAR_UV_STRANDS[1]),
+        /* resampled finer (Catmull-Rom through the points) for its relief */
+        enum { RMAX = 64 };
+        uint32_t nr = KLY_MIN((uint32_t)s->rings, (uint32_t)RMAX);
+        KlyVec3 Q[RMAX];
+        float rad[RMAX], at[RMAX];
+        for (uint32_t j = 0; j < nr; ++j) {
+            float f = (float)j * (float)(HAIR_PTS - 1) / (float)(nr - 1);
+            int k = KLY_MIN((int)f, HAIR_PTS - 2);
+            float u = f - (float)k, u2 = u * u, u3 = u2 * u;
+            KlyVec3 p0 = P[k ? k - 1 : 0], p1 = P[k], p2 = P[k + 1], p3 = P[k + 2 < HAIR_PTS ? k + 2 : HAIR_PTS - 1];
+            float w0 = -0.5f * u3 + u2 - 0.5f * u, w1 = 1.5f * u3 - 2.5f * u2 + 1.0f, w2 = -1.5f * u3 + 2.0f * u2 + 0.5f * u, w3 = 0.5f * u3 - 0.5f * u2;
+            Q[j] = kly_v3_add(kly_v3_add(kly_v3_scale(p0, w0), kly_v3_scale(p1, w1)), kly_v3_add(kly_v3_scale(p2, w2), kly_v3_scale(p3, w3)));
+            rad[j] = cm_lerp(s->width[k], s->width[k + 1], u) * S;
+            at[j] = f;
+        }
+        part_tube_mirrored(p, Q, rad, nr, s->sides, s->flatten, s->flat, true, 0, kly_v2(CHAR_UV_STRANDS[0], CHAR_UV_STRANDS[1]),
                            kly_v2(CHAR_UV_STRANDS[2], CHAR_UV_STRANDS[3]));
-        /* skin: ring i belongs to point i; the caps to the ends */
+        hair_tube_relief(p, first, Q, nr, s->sides, s->relief, s->period * S, (uint32_t)kly_hash_bytes(&s->off[0], sizeof(KlyVec3), s->g0),
+                         true);
+        /* skin: ring j at its place along the points; the caps to the ends */
         uint32_t ring = (uint32_t)s->sides;
         for (uint32_t k = first; k < p->p.len; ++k) {
             uint32_t rel = k - first;
-            int i = rel < HAIR_PTS * ring ? (int)(rel / ring) : (rel == HAIR_PTS * ring ? 0 : HAIR_PTS - 1);
+            float i = rel < nr * ring ? at[rel / ring] : (rel == nr * ring ? 0.0f : (float)(HAIR_PTS - 1));
             p->skin.data[k] = strip_skin(s, first_joint, i);
             kly_vec_push(&p->bind, *root);
         }
+    }
+}
+
+/* Skin of a hanging lock's ring: the head for 1 - r, its guides' bones
+ * at its place along them for r (the four largest kept). */
+static CharSkinW lock_skin(const HairLock *lk, uint32_t first_joint, int ring) {
+    float r = lk->r[ring], f = lk->gs[ring] / (float)HAIR_STEP;
+    int k = (int)f;
+    if (k > HAIR_BONES - 1) k = HAIR_BONES - 1;
+    float t = f - (float)k;
+    if (k + 1 >= HAIR_BONES) t = 0;
+    uint32_t k1 = (uint32_t)KLY_MIN(k + 1, HAIR_BONES - 1);
+    JointW in[5] = {
+        { (uint16_t)J_HEAD, 1.0f - r },
+        { (uint16_t)(first_joint + lk->g0 * HAIR_BONES + (uint32_t)k), r * (1.0f - lk->wg) * (1.0f - t) },
+        { (uint16_t)(first_joint + lk->g0 * HAIR_BONES + k1), r * (1.0f - lk->wg) * t },
+        { (uint16_t)(first_joint + lk->g1 * HAIR_BONES + (uint32_t)k), r * lk->wg * (1.0f - t) },
+        { (uint16_t)(first_joint + lk->g1 * HAIR_BONES + k1), r * lk->wg * t },
+    };
+    JointW u[5];
+    int m = 0;
+    for (int a = 0; a < 5; ++a) {
+        if (in[a].w <= 0) continue;
+        int at = -1;
+        for (int q = 0; q < m; ++q)
+            if (u[q].j == in[a].j) at = q;
+        if (at < 0) u[m++] = in[a];
+        else u[at].w += in[a].w;
+    }
+    for (int a = 0; a < m; ++a)
+        for (int q = a + 1; q < m; ++q)
+            if (u[q].w > u[a].w || (u[q].w == u[a].w && u[q].j < u[a].j)) {
+                JointW x = u[a];
+                u[a] = u[q], u[q] = x;
+            }
+    if (m > 4) m = 4;
+    float total = 0;
+    for (int a = 0; a < m; ++a) total += u[a].w;
+    CharSkinW w;
+    memset(&w, 0, sizeof w);
+    for (int a = 0; a < m; ++a) w.j[a] = u[a].j, w.w[a] = u[a].w / total;
+    if (!m) w.j[0] = (uint16_t)J_HEAD, w.w[0] = 1;
+    return w;
+}
+
+/* One hanging lock's vertices appended to p (its guides' points gp). */
+static void lock_eval(const HairLock *lk, const KlyVec3 *gp, const CharPose *ps, uint32_t first_joint, CharPart *p) {
+    float S = ps->scale;
+    SculptLock L = lk->shape;
+    KlyVec3 root = bind_point(ps, &lk->root);
+    for (int i = 0; i < L.n; ++i) {
+        KlyVec3 ph = kly_v3_add(root, kly_v3_scale(kly_v3_sub(lk->shape.P[i], lk->shape.P[0]), S));
+        KlyVec3 q = ph;
+        if (lk->r[i] > 0) {
+            KlyVec3 G[2];
+            for (int g = 0; g < 2; ++g) {
+                const KlyVec3 *pts = &gp[(g ? lk->g1 : lk->g0) * HAIR_PTS];
+                G[g] = guide_at(pts, lk->gs[i]);
+            }
+            KlyVec3 pg = kly_v3_add(kly_v3_lerp(G[0], G[1], lk->wg), kly_v3_scale(lk->off[i], S));
+            /* (not pushed out of the colliders itself: its guides are, and
+             * it keeps its place by them, so live shapes' sums of deltas
+             * stay what a re-bake gives) */
+            q = kly_v3_lerp(ph, pg, lk->r[i]);
+        }
+        L.P[i] = q;
+        L.hw[i] *= S, L.ht[i] *= S;
+    }
+    uint32_t first = p->p.len;
+    sculpt_lock_mesh(p, &L);
+    const CharBind *rb = &lk->root;
+    for (uint32_t v = first; v < p->p.len; ++v) {
+        uint32_t rel = v - first;
+        int ring = rel < (uint32_t)(L.n * SCULPT_SIDES) ? (int)(rel / SCULPT_SIDES) : rel == (uint32_t)(L.n * SCULPT_SIDES) ? 0 : L.n - 1;
+        p->skin.data[v] = lock_skin(lk, first_joint, ring);
+        kly_vec_push(&p->bind, *rb);
     }
 }
 
@@ -876,6 +1086,14 @@ void hair_rig_eval(const HairRig *rig, const CharPose *ps, const KlyCharCollider
     }
     /* tubes get smooth normals; cards keep theirs (the hair volume's, rolled across each card) */
     if (tubes) part_normals(tubes);
+    /* the sculpted hanging locks */
+    if (rig->locks.len) {
+        CharPart *lp = kly_vec_push_zero(parts);
+        lp->material = MAT_HAIR_CARDS;
+        lp->kind = PART_STRAND;
+        for (uint32_t k = 0; k < rig->locks.len; ++k) lock_eval(&rig->locks.data[k], gp, ps, first_joint, lp);
+        part_normals(lp);
+    }
     if (!gp_out) kly_free(gp);
 }
 
@@ -901,16 +1119,40 @@ void hair_rig_delta(const HairRig *rig, const CharPose *ps, const KlyCharCollide
         guide_eval(rig, g, ps, cc, ncc, &prm, first_joint, gp, joints);
     }
     for (uint32_t i = 0; i < nv; ++i) dv[i] = kly_v3(0, 0, 0);
-    if (!moved) return;
-    /* the strips on them, at their places among the strand parts' vertices
-     * (a part per kind, in the order the kinds first appear) */
+    /* the strand parts: a part per strip kind, in the order the kinds
+     * first appear, then the hanging locks' */
     int first_kind = rig->strips.len ? rig->strips.data[0].kind : HAIR_CARD;
-    uint32_t loc[2] = { 0, 0 }, off1 = nparts > 1 ? base_parts[0].p.len : 0;
+    uint32_t kinds = 0;
+    for (uint32_t si = 0; si < rig->strips.len && kinds < 2; ++si) kinds = rig->strips.data[si].kind == first_kind ? KLY_MAX(kinds, 1u) : 2;
+    uint32_t part_off[4] = { 0, 0, 0, 0 };
+    for (uint32_t k = 1; k < 4; ++k) part_off[k] = part_off[k - 1] + (k - 1 < nparts ? base_parts[k - 1].p.len : 0);
+    if (rig->locks.len && kinds < nparts) {
+        const CharPart *was = &base_parts[kinds];
+        uint32_t li = 0;
+        for (uint32_t k = 0; k < rig->locks.len; ++k) {
+            const HairLock *lk = &rig->locks.data[k];
+            uint32_t cnt = sculpt_lock_verts(&lk->shape);
+            const CharBind *r = &lk->root;
+            bool m = all || ((moved >> lk->g0) & 1) || ((moved >> lk->g1) & 1) || memcmp(&ps->p[r->a], &base_p[r->a], sizeof(KlyVec3)) ||
+                     memcmp(&ps->p[r->b], &base_p[r->b], sizeof(KlyVec3)) || memcmp(&ps->p[r->c], &base_p[r->c], sizeof(KlyVec3));
+            if (m) {
+                part_clear(scratch);
+                lock_eval(lk, gp, ps, first_joint, scratch);
+                uint32_t o = part_off[kinds] + li;
+                for (uint32_t i = 0; i < scratch->p.len && li + i < was->p.len && o + i < nv; ++i)
+                    dv[o + i] = kly_v3_sub(scratch->p.data[i], was->p.data[li + i]);
+            }
+            li += cnt;
+        }
+    }
+    if (!moved) return;
+    /* the strips on them, at their places among the strand parts' vertices */
+    uint32_t loc[2] = { 0, 0 }, off1 = part_off[1];
     for (uint32_t si = 0; si < rig->strips.len; ++si) {
         const HairStrip *s = &rig->strips.data[si];
         uint32_t k = s->kind == first_kind ? 0 : 1;
         uint32_t li = loc[k];
-        loc[k] += s->kind == HAIR_CARD ? 2 * HAIR_PTS : HAIR_PTS * (uint32_t)s->sides + 2;
+        loc[k] += s->kind == HAIR_CARD ? 2 * HAIR_PTS : (uint32_t)s->rings * (uint32_t)s->sides + 2;
         if (!((moved >> s->g0) & 1) && !((moved >> s->g1) & 1)) continue;
         if (k >= nparts) continue;
         part_clear(scratch);
@@ -920,250 +1162,4 @@ void hair_rig_delta(const HairRig *rig, const CharPose *ps, const KlyCharCollide
         for (uint32_t i = 0; i < scratch->p.len && li + i < was->p.len && o + i < nv; ++i)
             dv[o + i] = kly_v3_sub(scratch->p.data[i], was->p.data[li + i]);
     }
-}
-
-/* ---- the strand texture ---- */
-
-/* The cards' strand texture: HAIR_TEX_COLS columns side by side (u in
- * eighths), each one lock, v from its root (0) to its tips (1). Grey (the
- * bake colours a copy in the hair's colour, hair_colorize); alpha covers
- * the strands. Mips keep the alpha coverage of the top level at the 0.5
- * cut-off, so cards don't thin out with distance.
- *
- * Columns 0-3: straight and wavy locks, painted in value groups rather
- * than per strand (two or three sub-clumps per lock, each of one tone:
- * the painterly look), a lit middle and darker sides (a lock with
- * volume), the roots tucked in (fading in, darker) and tips tapering at
- * uneven lengths, with a stray strand or two.
- *
- * Columns 4-7: coils, after Curly-Cue (Wu, Shi, Darke and Kim, "Curly-Cue:
- * Geometric Methods for Highly Coiled Hair", SIGGRAPH Asia 2024): every
- * strand is a tight helix (seen side on: x = R cos th, its depth sin th
- * shading the front of each turn lighter than the back); the strands of a
- * lock are phase locked into one coalesced curl near the root (their
- * phases pulled to the clump's, the pull easing towards the tips, where
- * they come apart), single strands skip a period (leave the curl for a
- * turn, a straight run across it, and rejoin), and the helices switch
- * back (a perversion: the turning reverses, which makes the kink coiled
- * hair has). Columns 4 and 5 are defined coils (large, tightly locked
- * clumps), 6 and 7 picked out (finer, looser coils, more strands, a fuzz
- * of loose ends). */
-
-typedef struct StrandCanvas {
-    uint32_t W, H;
-    float *val, *alpha, *depth;
-} StrandCanvas;
-
-/* A round dab of half width hw at (x, y) texels, at depth z (higher is
- * nearer: a nearer dab paints over a farther one), value `tone`. */
-static void dab(StrandCanvas *c, uint32_t x0, uint32_t cw, float x, float y, float hw, float a0, float z, float tone) {
-    int xa = (int)floorf(x - hw - 1.0f) + 1, xb = (int)ceilf(x + hw) - 1;
-    int ya = (int)floorf(y - hw - 1.0f) + 1, yb = (int)ceilf(y + hw) - 1;
-    for (int yi = ya; yi <= yb; ++yi) {
-        if (yi < 0 || yi >= (int)c->H) continue;
-        for (int xi = xa; xi <= xb; ++xi) {
-            if (xi < 0 || xi >= (int)cw) continue;
-            float dx = ((float)xi + 0.5f) - x, dy = ((float)yi + 0.5f) - y, d = sqrtf(dx * dx + dy * dy);
-            float a = cm_saturate(hw + 0.5f - d) * a0;
-            if (a <= 0) continue;
-            size_t at = (size_t)yi * c->W + x0 + (uint32_t)xi;
-            float rim = 1.0f - 0.10f * cm_saturate(d / (hw + 0.5f));
-            if (z > c->depth[at] || c->alpha[at] < 0.5f * a) {
-                if (z >= c->depth[at] || a > c->alpha[at]) c->val[at] = tone * rim;
-                c->depth[at] = fmaxf(c->depth[at], z);
-            }
-            c->alpha[at] = fmaxf(c->alpha[at], a);
-        }
-    }
-}
-
-static float hfrand(uint32_t h, uint32_t k) { return cm_hash_f(cm_hash_u32(h + k * 0x9e3779b9u)); }
-
-/* One straight lock in column [x0, x0 + cw). */
-static void paint_lock(StrandCanvas *c, uint32_t x0, uint32_t cw, uint32_t seed) {
-    float fw = (float)cw, H = (float)c->H;
-    int groups = 2 + (int)(hfrand(seed, 1) * 2.0f);
-    for (int g = 0; g < groups; ++g) {
-        uint32_t hg = cm_hash_u32(seed * 31u + (uint32_t)g * 7u + 3u);
-        /* a sub-clump: its place across the lock, its tone, its wave */
-        float gc = fw * (0.14f + 0.72f * ((float)g + 0.5f) / (float)groups + 0.06f * (hfrand(hg, 2) - 0.5f));
-        float gtone = 0.70f + 0.30f * hfrand(hg, 3);
-        float gwave = 1.0f + 2.0f * hfrand(hg, 4), gph = 6.28f * hfrand(hg, 5), gfreq = 6.0f + 5.0f * hfrand(hg, 6);
-        float gspread = fw * (0.50f + 0.12f * hfrand(hg, 7)) / (float)groups;
-        int strands = 34 + (int)(14.0f * hfrand(hg, 8));
-        for (int s = 0; s < strands; ++s) {
-            uint32_t hs = cm_hash_u32(hg * 131u + (uint32_t)s * 977u + 11u);
-            float off = gspread * (2.0f * hfrand(hs, 1) - 1.0f);
-            float width = 1.4f + 1.8f * hfrand(hs, 2);
-            float start = 0.01f + 0.08f * hfrand(hs, 3);
-            float end = 0.70f + 0.30f * hfrand(hs, 4);
-            float tone = gtone * (0.94f + 0.12f * hfrand(hs, 5));
-            bool stray = hfrand(hs, 6) < 0.06f;
-            for (float y = start * H; y < end * H; y += 1.0f) {
-                float v = y / H;
-                float taper = 1.0f - cm_smoothstep(end - 0.25f, end, v);
-                float in = cm_smoothstep(start, start + 0.08f, v);
-                float x = gc + off * (1.0f - 0.35f * v) + gwave * cm_sin(v * gfreq + gph);
-                x = fw * 0.5f + (x - fw * 0.5f) * (1.0f - 0.10f * v); /* the lock narrows a little to its tips */
-                if (stray) x += (off >= 0 ? 1.0f : -1.0f) * 9.0f * cm_smoothstep(0.45f, 1.0f, v) * cm_smoothstep(0.45f, 1.0f, v);
-                float rel = (x - fw * 0.5f) / (fw * 0.5f);
-                float vol = 1.0f - 0.12f * rel * rel; /* soft: no outline round each lock */
-                float root = 0.72f + 0.28f * cm_smoothstep(0.0f, 0.35f, v);
-                float tip = 1.0f + 0.12f * cm_smoothstep(0.45f, 0.95f, v);
-                float hw = 0.5f * width * (0.35f + 0.65f * taper);
-                dab(c, x0, cw, x, y, hw, (0.6f + 0.4f * taper) * in, 0.0f, tone * vol * root * tip);
-            }
-        }
-    }
-}
-
-/* One coiled lock (Curly-Cue's helices, phase locking, period skipping
- * and switchbacks) in column [x0, x0 + cw). defined: 1 a defined coil, 0
- * picked out. */
-static void paint_coils(StrandCanvas *c, uint32_t x0, uint32_t cw, uint32_t seed, float defined) {
-    float fw = (float)cw, H = (float)c->H;
-    /* the coalesced curl: radius (texels), period (in v), its own phase */
-    float R = cm_lerp(6.5f, 10.0f, defined) * (0.9f + 0.2f * hfrand(seed, 1));
-    float P = cm_lerp(0.055f, 0.10f, defined) * (0.9f + 0.2f * hfrand(seed, 2));
-    float ph0 = 6.2832f * hfrand(seed, 3);
-    /* switchbacks along the lock: where the turning reverses */
-    float sw[3];
-    int nsw = 1 + (int)(2.0f * hfrand(seed, 4));
-    for (int k = 0; k < nsw; ++k) sw[k] = 0.25f + 0.6f * ((float)k + hfrand(seed, 5 + (uint32_t)k)) / (float)nsw;
-    int clumps = defined > 0.5f ? 2 : 3;
-    int strands = (int)cm_lerp(24.0f, 16.0f, defined);
-    for (int g = 0; g < clumps; ++g) {
-        uint32_t hg = cm_hash_u32(seed * 17u + (uint32_t)g * 101u + 5u);
-        float gc = fw * (0.5f + (clumps > 1 ? 0.62f * (((float)g + 0.5f) / (float)clumps - 0.5f) * 2.0f * (clumps > 2 ? 0.75f : 0.65f) : 0.0f));
-        float gph = ph0 + 1.7f * (float)g + 0.5f * hfrand(hg, 1);
-        float gtone = 0.74f + 0.26f * hfrand(hg, 2);
-        for (int s = 0; s < strands; ++s) {
-            uint32_t hs = cm_hash_u32(hg * 977u + (uint32_t)s * 131u + 3u);
-            float own = 6.2832f * (hfrand(hs, 1) - 0.5f);             /* the strand's own phase */
-            float r = R * (0.75f + 0.5f * hfrand(hs, 2));             /* and radius */
-            float dx = (hfrand(hs, 3) - 0.5f) * R * 0.7f;
-            float width = cm_lerp(0.9f, 1.3f, defined) + 0.8f * hfrand(hs, 4);
-            float start = 0.01f + 0.06f * hfrand(hs, 5), end = 0.72f + 0.28f * hfrand(hs, 6);
-            float tone = gtone * (0.94f + 0.12f * hfrand(hs, 7));
-            /* period skipping: a run of one period where the strand leaves the curl */
-            bool skips = hfrand(hs, 8) < cm_lerp(0.35f, 0.12f, defined);
-            float sk0 = 0.2f + 0.6f * hfrand(hs, 9), sk1 = sk0 + P;
-            float th_prev = 0, x_prev = 0;
-            bool in_skip = false;
-            float th = gph + own;
-            for (float y = start * H; y < end * H; y += 0.35f) {
-                float v = y / H;
-                /* phase locking: strong at the root, easing off to the tips (picked-out hair less) */
-                float lock = cm_lerp(0.55f, 0.95f, defined) * (1.0f - 0.75f * cm_smoothstep(0.15f, 0.95f, v));
-                /* the turning, reversed past each switchback */
-                float dir = 1.0f;
-                for (int k = 0; k < nsw; ++k)
-                    if (v > sw[k]) dir = -dir;
-                float dth = 6.2832f / (P * H) * 0.35f * dir;
-                th += dth;
-                float phase = th - own * lock;
-                float x, z;
-                if (skips && v > sk0 && v < sk1) {
-                    /* a straight run across the turn it skips */
-                    float t = (v - sk0) / P;
-                    if (!in_skip) th_prev = phase, x_prev = gc + dx + r * cm_cos(phase), in_skip = true;
-                    float x_end = gc + dx + r * cm_cos(th_prev + 6.2832f * dir);
-                    x = cm_lerp(x_prev, x_end, t) + r * 0.6f * cm_sin(t * 3.1416f) * (dx >= 0 ? 1.0f : -1.0f);
-                    z = 0.8f;
-                } else {
-                    x = gc + dx + r * cm_cos(phase);
-                    z = cm_sin(phase);
-                }
-                /* the loose ends of picked-out hair fan out */
-                x += (1.0f - defined) * 3.0f * cm_noise3(kly_v3(v * 40.0f, (float)s, (float)g), seed) * cm_smoothstep(0.5f, 1.0f, v);
-                float taper = 1.0f - cm_smoothstep(end - 0.2f, end, v);
-                float in = cm_smoothstep(start, start + 0.06f, v);
-                /* the front of a turn lighter than its back; darker roots */
-                float shade = 0.62f + 0.38f * (0.5f + 0.5f * z);
-                float root = 0.6f + 0.4f * cm_smoothstep(0.0f, 0.3f, v);
-                float hw = 0.5f * width * (0.4f + 0.6f * taper);
-                dab(c, x0, cw, x, y, hw, (0.65f + 0.35f * taper) * in, z, tone * shade * root);
-            }
-        }
-    }
-}
-
-/* Each column paints only its own texels: the columns on the workers. */
-static void column_chunk(void *ctx, uint32_t begin, uint32_t end, uint32_t chunk) {
-    KLY_UNUSED(chunk);
-    StrandCanvas *cv = ctx;
-    for (uint32_t col = begin; col < end; ++col) {
-        uint32_t x0 = col * 64u, seed = cm_hash_u32(col * 7919u + 17u);
-        if (col < 4) paint_lock(cv, x0, 64, seed);
-        else paint_coils(cv, x0, 64, seed, col < 6 ? 1.0f : 0.0f);
-    }
-}
-
-void hair_texture(KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips, KlyJobSystem *jobs) {
-    const uint32_t W = 64 * HAIR_TEX_COLS, H = 256;
-    *w = W, *h = H;
-    kly_vec_resize(px, W * H * 4);
-    StrandCanvas cv = { W, H, kly_calloc((size_t)W * H, sizeof(float)), kly_calloc((size_t)W * H, sizeof(float)),
-                        kly_alloc(sizeof(float) * W * H) };
-    for (size_t i = 0; i < (size_t)W * H; ++i) cv.depth[i] = -2.0f;
-    kly_job_parallel_for(jobs, HAIR_TEX_COLS, 1, column_chunk, &cv);
-    float *val = cv.val, *alpha = cv.alpha;
-    kly_free(cv.depth);
-    for (uint32_t i = 0; i < W * H; ++i) {
-        /* the tips a touch warmer (sun-bleached), as a tint of the colour */
-        float tip = cm_smoothstep(0.5f, 0.98f, ((float)(i / W) + 0.5f) / (float)H);
-        KlyVec3 s = char_linear_to_srgb3(kly_v3(val[i], val[i] * (1.0f - 0.04f * tip), val[i] * (1.0f - 0.12f * tip)));
-        px->data[4 * i] = (uint8_t)(cm_saturate(s.x) * 255.0f + 0.5f);
-        px->data[4 * i + 1] = (uint8_t)(cm_saturate(s.y) * 255.0f + 0.5f);
-        px->data[4 * i + 2] = (uint8_t)(cm_saturate(s.z) * 255.0f + 0.5f);
-        px->data[4 * i + 3] = (uint8_t)(cm_saturate(alpha[i]) * 255.0f + 0.5f);
-    }
-    kly_free(val);
-    kly_free(alpha);
-    /* mips: colour averaged where there is coverage, alpha rescaled to the
-     * top level's coverage */
-    uint32_t total0 = 0;
-    for (uint32_t i = 0; i < W * H; ++i) total0 += px->data[4 * i + 3] >= 128;
-    float cov0 = (float)total0 / (float)(W * H);
-    uint32_t levels = 1, cw = W, ch = H;
-    size_t off = 0;
-    float *a = kly_alloc(sizeof(float) * (W / 2) * (H / 2));
-    while (cw > 1 || ch > 1) {
-        uint32_t nw = cw > 1 ? cw / 2 : 1, nh = ch > 1 ? ch / 2 : 1;
-        size_t at = px->len;
-        kly_vec_resize(px, (uint32_t)(at + (size_t)nw * nh * 4));
-        const uint8_t *src = px->data + off;
-        uint8_t *dst = px->data + at;
-        for (uint32_t y = 0; y < nh; ++y)
-            for (uint32_t x = 0; x < nw; ++x) {
-                float cs[3] = { 0, 0, 0 }, as = 0;
-                for (int k = 0; k < 4; ++k) {
-                    uint32_t sx = KLY_MIN(2 * x + (uint32_t)(k & 1), cw - 1), sy = KLY_MIN(2 * y + (uint32_t)(k >> 1), ch - 1);
-                    const uint8_t *s = &src[((size_t)sy * cw + sx) * 4];
-                    float al = (float)s[3] / 255.0f;
-                    for (int c = 0; c < 3; ++c) cs[c] += (float)s[c] * al;
-                    as += al;
-                }
-                uint8_t *d = &dst[((size_t)y * nw + x) * 4];
-                const uint8_t *first = &src[((size_t)KLY_MIN(2 * y, ch - 1) * cw + KLY_MIN(2 * x, cw - 1)) * 4];
-                for (int c = 0; c < 3; ++c) d[c] = as > 0 ? (uint8_t)(cs[c] / as + 0.5f) : first[c];
-                a[(size_t)y * nw + x] = as * 0.25f;
-            }
-        /* the scale that gives the top level's coverage (bisection) */
-        float lo = 0.25f, hi = 8.0f;
-        for (int it = 0; it < 20; ++it) {
-            float mid = 0.5f * (lo + hi);
-            uint32_t c = 0;
-            for (uint32_t i = 0; i < nw * nh; ++i) c += a[i] * mid >= 0.5f;
-            if ((float)c / (float)(nw * nh) < cov0) lo = mid;
-            else hi = mid;
-        }
-        float scale = 0.5f * (lo + hi);
-        for (uint32_t i = 0; i < nw * nh; ++i) dst[4 * i + 3] = (uint8_t)(cm_saturate(a[i] * scale) * 255.0f + 0.5f);
-        off = at;
-        cw = nw, ch = nh;
-        levels++;
-    }
-    kly_free(a);
-    *mips = levels;
 }
