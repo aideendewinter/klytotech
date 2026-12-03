@@ -39,17 +39,31 @@ static float shash(uint32_t h, uint32_t k) { return cm_hash_f(cm_hash_u32(h * 0x
 
 /* ---- locks ---- */
 
-void sculpt_lock_mesh(CharPart *out, const SculptLock *l) {
+/* The section's corners round the lock: cos, sin and the lens's height
+ * (a full dome on top, a shallower one under it, fuller than an ellipse:
+ * no plank's edges). */
+static void lock_section(float *c, float *s, float *fs) {
+    for (int k = 0; k < SCULPT_SIDES; ++k) {
+        float th = 6.2831853f * (float)k / (float)SCULPT_SIDES;
+        c[k] = cm_cos(th), s[k] = cm_sin(th);
+        fs[k] = s[k] < 0 ? -cm_pow(-s[k], 0.75f) : cm_pow(s[k], 0.75f);
+    }
+}
+
+/* A lock's vertices' positions (sculpt_lock_verts of them, in
+ * sculpt_lock_mesh's order) and each ring's direction along it (T, n). */
+static void lock_points(const SculptLock *l, KlyVec3 *out, KlyVec3 *T_out) {
     const int S = SCULPT_SIDES, n = l->n;
-    uint32_t first = out->p.len;
+    float cs[SCULPT_SIDES], sn[SCULPT_SIDES], fs[SCULPT_SIDES];
+    lock_section(cs, sn, fs);
     KlyVec3 prev_side = kly_v3(0, 0, 0);
-    float phase = 6.2831853f * shash(l->seed, 1);
     KlyVec3 T0 = kly_v3(0, -1, 0), Tn = T0;
     for (int i = 0; i < n; ++i) {
         KlyVec3 T = kly_v3_sub(l->P[i + 1 < n ? i + 1 : i], l->P[i ? i - 1 : 0]);
         T = kly_v3_len2(T) > 1e-14f ? kly_v3_norm(T) : (i ? Tn : kly_v3(0, -1, 0));
         if (!i) T0 = T;
         Tn = T;
+        if (T_out) T_out[i] = T;
         KlyVec3 up = kly_v3_sub(l->U[i], kly_v3_scale(T, kly_v3_dot(l->U[i], T)));
         up = kly_v3_len2(up) > 1e-12f ? kly_v3_norm(up) : cm_perp(T);
         KlyVec3 side = kly_v3_norm(kly_v3_cross(up, T));
@@ -60,12 +74,33 @@ void sculpt_lock_mesh(CharPart *out, const SculptLock *l) {
         KlyVec3 sx = kly_v3_add(kly_v3_scale(side, ct), kly_v3_scale(up, st));
         KlyVec3 sy = kly_v3_sub(kly_v3_scale(up, ct), kly_v3_scale(side, st));
         for (int k = 0; k < S; ++k) {
-            float th = 6.2831853f * (float)k / (float)S, c = cm_cos(th), s = cm_sin(th);
-            /* a lens: a full dome on top, a shallower one under it, fuller
-             * than an ellipse (no plank's edges) */
-            float fs = s < 0 ? -cm_pow(-s, 0.75f) : cm_pow(s, 0.75f);
-            float x = c * l->hw[i], y = fs * l->ht[i] * (s < 0 ? l->flat : 1.0f);
-            KlyVec3 p = kly_v3_add(l->P[i], kly_v3_add(kly_v3_scale(sx, x), kly_v3_scale(sy, y)));
+            float x = cs[k] * l->hw[i], y = fs[k] * l->ht[i] * (sn[k] < 0 ? l->flat : 1.0f);
+            out[i * S + k] = kly_v3_add(l->P[i], kly_v3_add(kly_v3_scale(sx, x), kly_v3_scale(sy, y)));
+        }
+    }
+    /* the root closed inside the mass, the tip drawn to a point */
+    float tl = n > 1 ? fminf(l->hw[n - 1], l->ht[n - 1]) * 1.5f : 0.0f;
+    out[n * S] = kly_v3_sub(l->P[0], kly_v3_scale(T0, 0.3f * l->ht[0]));
+    out[n * S + 1] = kly_v3_add(l->P[n - 1], kly_v3_scale(Tn, tl));
+}
+
+void sculpt_lock_points(const SculptLock *l, KlyVec3 *out) { lock_points(l, out, NULL); }
+
+void sculpt_lock_mesh(CharPart *out, const SculptLock *l) {
+    const int S = SCULPT_SIDES, n = l->n;
+    uint32_t first = out->p.len;
+    float phase = 6.2831853f * shash(l->seed, 1);
+    KlyVec3 pts[SCULPT_PTS * SCULPT_SIDES + 2], Ts[SCULPT_PTS];
+    lock_points(l, pts, Ts);
+    float cs[SCULPT_SIDES], sn[SCULPT_SIDES], fs[SCULPT_SIDES];
+    lock_section(cs, sn, fs);
+    KlyVec3 T0 = n ? Ts[0] : kly_v3(0, -1, 0), Tn = n ? Ts[n - 1] : T0;
+    for (int i = 0; i < n; ++i) {
+        KlyVec3 T = Ts[i];
+        float t = n > 1 ? (float)i / (float)(n - 1) : 0.0f;
+        for (int k = 0; k < S; ++k) {
+            float th = 6.2831853f * (float)k / (float)S, s = sn[k];
+            KlyVec3 p = pts[i * S + k];
             float u = 1.0f - fabsf(2.0f * (float)k / (float)S - 1.0f);
             part_vertex(out, p, kly_v2(u, t), 0);
             /* a few long strokes along it (three value bands round the
@@ -78,11 +113,10 @@ void sculpt_lock_mesh(CharPart *out, const SculptLock *l) {
         }
     }
     /* the root closed inside the mass, the tip drawn to a point */
-    float tl = n > 1 ? fminf(l->hw[n - 1], l->ht[n - 1]) * 1.5f : 0.0f;
-    uint32_t root = part_vertex(out, kly_v3_sub(l->P[0], kly_v3_scale(T0, 0.3f * l->ht[0])), kly_v2(0.5f, 0), 0);
+    uint32_t root = part_vertex(out, pts[n * S], kly_v2(0.5f, 0), 0);
     kly_vec_push(&out->col, kly_v4(l->ao[0] * 0.6f, 0.3f, cm_saturate(0.5f + 0.5f * l->shift), 1));
     kly_vec_push(&out->dir, T0);
-    uint32_t tip = part_vertex(out, kly_v3_add(l->P[n - 1], kly_v3_scale(Tn, tl)), kly_v2(0.5f, 1), 0);
+    uint32_t tip = part_vertex(out, pts[n * S + 1], kly_v2(0.5f, 1), 0);
     kly_vec_push(&out->col, kly_v4(l->ao[n - 1], cm_saturate(0.5f + 0.5f * (l->value + 0.1f)), cm_saturate(0.5f + 0.5f * l->shift), 1));
     kly_vec_push(&out->dir, Tn);
     /* winding: outward (checked on the first band of quads) */

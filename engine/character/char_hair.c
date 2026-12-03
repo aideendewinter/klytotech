@@ -1026,8 +1026,8 @@ static CharSkinW lock_skin(const HairLock *lk, uint32_t first_joint, int ring) {
     return w;
 }
 
-/* One hanging lock's vertices appended to p (its guides' points gp). */
-static void lock_eval(const HairLock *lk, const KlyVec3 *gp, const CharPose *ps, uint32_t first_joint, CharPart *p) {
+/* A hanging lock's shape on the body (its guides' points gp). */
+static void lock_shape(const HairLock *lk, const KlyVec3 *gp, const CharPose *ps, SculptLock *out) {
     float S = ps->scale;
     SculptLock L = lk->shape;
     KlyVec3 root = bind_point(ps, &lk->root);
@@ -1049,6 +1049,13 @@ static void lock_eval(const HairLock *lk, const KlyVec3 *gp, const CharPose *ps,
         L.P[i] = q;
         L.hw[i] *= S, L.ht[i] *= S;
     }
+    *out = L;
+}
+
+/* One hanging lock's vertices appended to p (its guides' points gp). */
+static void lock_eval(const HairLock *lk, const KlyVec3 *gp, const CharPose *ps, uint32_t first_joint, CharPart *p) {
+    SculptLock L;
+    lock_shape(lk, gp, ps, &L);
     uint32_t first = p->p.len;
     sculpt_lock_mesh(p, &L);
     const CharBind *rb = &lk->root;
@@ -1115,8 +1122,10 @@ void hair_rig_delta(const HairRig *rig, const CharPose *ps, const KlyCharCollide
         bool m = all || memcmp(&ps->p[r->a], &base_p[r->a], sizeof(KlyVec3)) || memcmp(&ps->p[r->b], &base_p[r->b], sizeof(KlyVec3)) ||
                  memcmp(&ps->p[r->c], &base_p[r->c], sizeof(KlyVec3));
         if (!m) continue;
-        moved |= 1ull << g;
         guide_eval(rig, g, ps, cc, ncc, &prm, first_joint, gp, joints);
+        /* (what it rests on moved, but not where it lies: unchanged) */
+        if (!memcmp(&gp[g * HAIR_PTS], &base_gp[g * HAIR_PTS], sizeof(KlyVec3) * HAIR_PTS)) continue;
+        moved |= 1ull << g;
     }
     for (uint32_t i = 0; i < nv; ++i) dv[i] = kly_v3(0, 0, 0);
     /* the strand parts: a part per strip kind, in the order the kinds
@@ -1136,11 +1145,13 @@ void hair_rig_delta(const HairRig *rig, const CharPose *ps, const KlyCharCollide
             bool m = all || ((moved >> lk->g0) & 1) || ((moved >> lk->g1) & 1) || memcmp(&ps->p[r->a], &base_p[r->a], sizeof(KlyVec3)) ||
                      memcmp(&ps->p[r->b], &base_p[r->b], sizeof(KlyVec3)) || memcmp(&ps->p[r->c], &base_p[r->c], sizeof(KlyVec3));
             if (m) {
-                part_clear(scratch);
-                lock_eval(lk, gp, ps, first_joint, scratch);
+                /* (its positions alone) */
+                SculptLock L;
+                KlyVec3 pts[SCULPT_PTS * SCULPT_SIDES + 2];
+                lock_shape(lk, gp, ps, &L);
+                sculpt_lock_points(&L, pts);
                 uint32_t o = part_off[kinds] + li;
-                for (uint32_t i = 0; i < scratch->p.len && li + i < was->p.len && o + i < nv; ++i)
-                    dv[o + i] = kly_v3_sub(scratch->p.data[i], was->p.data[li + i]);
+                for (uint32_t i = 0; i < cnt && li + i < was->p.len && o + i < nv; ++i) dv[o + i] = kly_v3_sub(pts[i], was->p.data[li + i]);
             }
             li += cnt;
         }

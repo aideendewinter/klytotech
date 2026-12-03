@@ -1101,7 +1101,11 @@ static float scalp_off(const CharBase *b, uint32_t v, KlyVec3 p, int depth, cons
 bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out) {
     memset(out, 0, sizeof *out);
     out->material = MAT_HAIR;
-    out->min_gap = hair_sculpted(h->style) ? 0.0006f : 0.0015f;
+    /* (under a sculpted mass the cap lies 0.5 mm over the scalp, hidden
+     * but at the parting and the hairline: kept off the skin, but not so
+     * far that every vertex of it reads as sitting in a crease, which
+     * live shapes' refinement pushes out again target by target) */
+    out->min_gap = hair_sculpted(h->style) ? 0.0002f : 0.0015f;
     if (h->style == KLY_CHAR_HAIR_BALD || h->style == KLY_CHAR_HAIR_BUZZ) return false;
     HairVol vol;
     hair_vol_init(&vol, &b->body0, h);

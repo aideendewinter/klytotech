@@ -570,7 +570,14 @@ typedef struct SculptLock {
 static inline uint32_t sculpt_lock_verts(const SculptLock *l) { return (uint32_t)l->n * SCULPT_SIDES + 2; }
 /* A lock's surface appended to out (bone 0, col and dir filled). */
 void sculpt_lock_mesh(CharPart *out, const SculptLock *l);
+/* Its vertices' positions alone (sculpt_lock_verts of them, in the same
+ * order and bytes). */
+void sculpt_lock_points(const SculptLock *l, KlyVec3 *out);
 typedef KlyVec(SculptLock) SculptLockVec;
+/* A grid surface's coarser triangles (CharPart.tri_lod) over its nodes'
+ * vertices (idx from first, -1 none), its cells drawn (nx - 1 per row,
+ * stride nx), each node's outward direction (char_sculpt.c). */
+void grid_lod_tris(CharPart *out, uint32_t first, const int32_t *idx, const uint8_t *cell, const KlyVec3 *outw, int nx, int ny);
 /* A tube's relief (part_tube_mirrored's rings from `first`, n rings of
  * `sides` round pts): braids' lobes, twists' two ropes, locs' lumps, one
  * lobe or turn per `period` along it; col: its vertices' colours too
