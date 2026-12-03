@@ -113,8 +113,8 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   where a broad form turns slowly, and it fades out once a pixel covers
   more than about 12 mm. The tempera half-tones follow the sun alone
   (local lights shade without the hue's turn) and know no cast shadows.
-  The upper lids rest at 14 degrees above the eye's centre, the lower ones
-  stay at 40 below (a closing upper lid now stops where its own vertex
+  The upper lids rest at 9 degrees above the eye's centre, the lower ones
+  at 37 below (a closing upper lid now stops where its own vertex
   is as high as the lower lid's top, at its own distance from the eye,
   so the lid's thickness no longer crosses the lower margin). The lips' seam is a narrow gap at rest (about a
   millimetre, the cage's own); the teeth and tongue sit behind it, so it
@@ -173,10 +173,9 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   narrower skull shrank it and let the long hair's strands sink 6.7 mm
   into it under a raised arm, against the 4 mm the test allows), so the
   oval reads from the temples' hollows and the face's narrower planes
-  rather than a narrower skull. The lower lid is a wide band from
-  its margin to the cheek, so it reads as a pale rim under the eye in a
-  close up, and under full cheeks (`cheek_fullness`, `fat_face`) its
-  lowest vertices settle under the cheek with a small crumple. Toes are
+  rather than a narrower skull. Under full cheeks (`cheek_fullness`,
+  `fat_face`) the lower lid's lowest vertices are lifted onto the cheek
+  and smoothed into it, which leaves a slight bump there. Toes are
   painted on the foot's one
   rounded front (grooves, nails); the template's triangle budget (27,904
   of 28,000 used: the head's new rings took 1,696, the fingertips' and

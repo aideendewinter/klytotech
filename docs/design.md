@@ -908,8 +908,8 @@ corners, and a large, softly painted iris framed by the lids with a
 painted highlight (a spark that stays under any light). The lids'
 margins follow a heavy-lidded almond (pointed corners, the outer a
 little higher than the inner, the upper lid's arc over the iris's upper
-part, 14 degrees above the eye's centre, the lower lid at its bottom,
-40 below) on a sphere a few hundredths of the eye's radius out, the lids'
+part, 9 degrees above the eye's centre, covering its top third, the
+lower lid just over its bottom, 37 below) on a sphere a few hundredths of the eye's radius out, the lids'
 outer surface on one about a seventh out (the margin has a thickness and
 a dark lash line, the lower one a wet lining), and the eyeball sits on
 its joint a little back in the socket, under a soft brow arch. The thumb
