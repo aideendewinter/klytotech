@@ -731,6 +731,14 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
         }
         return;
     }
+    if (igIsMouseClicked_Bool(0, false) && ed_ref_picking_entity(ed)) {
+        /* An Inspector reference pick: the entity clicked is the value
+         * (any loaded zone's), the selection stays. */
+        KlyZoneKey zone = 0;
+        KlyEntity hit = pick(ed, ro, rd, &zone);
+        if (hit) ed_ref_pick_entity(ed, hit);
+        return;
+    }
     if (igIsMouseClicked_Bool(0, false)) {
         /* Gizmo first, then picking. */
         if (ed->selected && ed_entity_zone(ed, ed->selected) == ed->zones.active) {

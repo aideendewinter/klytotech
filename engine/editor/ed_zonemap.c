@@ -347,7 +347,12 @@ void ed_zonemap_panel(KlyEditor *ed, void *user) {
             if (inside && hovered) under = zk;
             if (linking && zk && zk == ed->zone_link_from && !(link_src.x || link_src.y))
                 link_src = ed_v2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
-            if (dbl && inside && !linking) kly_editor_set_active_zone(ed, kly_world_key(w), kly_iv3(x, ay, z));
+            if (clicked && inside && zk && ed_ref_picking_zone(ed)) {
+                ed_ref_pick_zone(ed, zk); /* an Inspector reference pick */
+                consumed = true;
+            } else if (dbl && inside && !linking) {
+                kly_editor_set_active_zone(ed, kly_world_key(w), kly_iv3(x, ay, z));
+            }
         }
     }
     /* Active outline (per cell of the active zone, outer borders only). */
@@ -555,6 +560,13 @@ void ed_zone_settings_panel(KlyEditor *ed, void *user) {
             ed_zones_mark_dirty(ed, z);
         }
         kui_prop_readonly("Location ID", "%s", id);
+        kui_copy_button("zone.location.copy", id);
+        char fq[KLY_ZONE_FQID_MAX];
+        kly_zone_fqid_format(kly_world_key(w), ed->zones.anchor, fq, sizeof fq);
+        kui_prop_readonly("Full ID", "%s", fq);
+        kui_copy_button("zone.fqid.copy", fq);
+        /* The number zone-reference fields hold (KLY_ZONE_REF). */
+        kui_prop_id("Zone key", z);
         uint32_t nc = 0;
         kly_world_zone_cells(w, z, &nc);
         kui_prop_readonly("Cells", "%u", nc);

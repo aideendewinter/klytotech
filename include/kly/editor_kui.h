@@ -74,6 +74,8 @@ KLY_EXTERN_C_BEGIN
 #define KUI_ICON_LINK "\xef\x83\x81"          /* f0c1 */
 #define KUI_ICON_TAG "\xef\x80\xab"           /* f02b */
 #define KUI_ICON_HAND "\xef\x89\x96"          /* f256 hand */
+#define KUI_ICON_COPY "\xef\x83\x85"          /* f0c5 copy */
+#define KUI_ICON_CROSSHAIRS "\xef\x81\x9b"    /* f05b crosshairs */
 
 /* ---- layout ---- */
 void kui_text(const char *fmt, ...) KLY_PRINTF(1, 2);
@@ -115,6 +117,11 @@ bool kui_prop_text(const char *label, char *buf, size_t cap);
 bool kui_prop_enum(const char *label, int64_t *v, const char *const *names, const int64_t *values, uint32_t count);
 bool kui_prop_flags(const char *label, int64_t *v, const char *const *names, const int64_t *values, uint32_t count);
 void kui_prop_readonly(const char *label, const char *fmt, ...) KLY_PRINTF(2, 3);
+/* A 64-bit id (GUID, zone key) shown the way files store it (decimal),
+ * with a Copy button (anchor "<label>.copy"). True when copied. */
+bool kui_prop_id(const char *label, uint64_t id);
+/* The Copy button alone, after the current item; copies text. */
+bool kui_copy_button(const char *anchor, const char *text);
 
 /* Candidates for pickers: a callback enumerating (name, id) pairs. */
 typedef struct KuiPickSource {

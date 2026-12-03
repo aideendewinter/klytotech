@@ -67,7 +67,9 @@ static void draw_node(KlyEditor *ed, const Tree *t, KlyEntity e, bool locked, in
         igSameLine(0, 6);
         igTextDisabled(KUI_ICON_LOCK);
     }
-    if (clicked) {
+    if (clicked && ed_ref_picking_entity(ed)) {
+        ed_ref_pick_entity(ed, e); /* an Inspector reference pick */
+    } else if (clicked) {
         if (locked) {
             KlyZoneKey z = ed_entity_zone(ed, e);
             char id[KLY_ZONE_ID_MAX];

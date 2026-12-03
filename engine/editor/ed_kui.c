@@ -398,6 +398,29 @@ void kui_prop_readonly(const char *label, const char *fmt, ...) {
     igPopStyleColor(1);
 }
 
+bool kui_copy_button(const char *anchor, const char *text) {
+    igSameLine(0, 4);
+    igPushID_Str(anchor);
+    bool r = igSmallButton(KUI_ICON_COPY);
+    igPopID();
+    ed_kui_anchor(anchor);
+    if (igIsItemHovered(0)) igSetTooltip("Copy %s", text);
+    if (r && ed_current) ed_copy_text(ed_current, text);
+    return r;
+}
+
+bool kui_prop_id(const char *label, uint64_t id) {
+    char v[32], an[160];
+    snprintf(v, sizeof v, "%llu", (unsigned long long)id);
+    kui_prop_label(label, NULL);
+    igPushStyleColor_Vec4(ImGuiCol_Text, tcol(ED_COL_TEXT_DIM));
+    igTextUnformatted(v, NULL);
+    igPopStyleColor(1);
+    ed_kui_anchor(label);
+    snprintf(an, sizeof an, "%s.copy", label);
+    return kui_copy_button(an, v);
+}
+
 static bool contains_ci(const char *hay, const char *needle) {
     if (!needle[0]) return true;
     for (const char *h = hay; *h; h++) {
@@ -414,6 +437,11 @@ static bool picker(const char *label, uint64_t *value, const KuiPickSource *src,
     uint32_t n = src->count(src->user);
     for (uint32_t i = 0; i < n; i++)
         if (src->id(src->user, i) == *value) preview = src->name(src->user, i);
+    char unknown[48];
+    if (*value && preview == none_name) { /* set, but not among the choices: never shown as "none" */
+        snprintf(unknown, sizeof unknown, "%llu (not found)", (unsigned long long)*value);
+        preview = unknown;
+    }
     char id[96];
     widget_id(id, sizeof id, label);
     bool changed = false;
@@ -451,7 +479,7 @@ bool kui_prop_asset(const char *label, uint64_t *guid, const KuiPickSource *src)
     if (label) kui_prop_label(label, NULL);
     if (!src) {
         char buf[32];
-        snprintf(buf, sizeof buf, "0x%016llx", (unsigned long long)*guid);
+        snprintf(buf, sizeof buf, "%llu", (unsigned long long)*guid);
         igTextUnformatted(*guid ? buf : "(none)", NULL);
         return false;
     }
