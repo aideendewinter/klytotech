@@ -339,7 +339,7 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
                     /* the lashes: dark on the margin (the lid's thickness,
                      * whatever the hair's colour), a soft line along its
                      * edge on the lid */
-                    float k = cm_smoothstep(1.26f, 1.15f, d), margin = cm_smoothstep(1.15f, 1.09f, d);
+                    float k = cm_smoothstep(1.30f, 1.17f, d), margin = cm_smoothstep(1.19f, 1.08f, d);
                     KlyVec3 lash = kly_v3_scale(s->hair, 0.3f);
                     lash = kly_v3(fminf(lash.x, 0.035f), fminf(lash.y, 0.025f), fminf(lash.z, 0.02f));
                     col = mixc(col, lash, 0.55f * k + 0.4f * margin);
@@ -356,6 +356,9 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
                     float k = cm_smoothstep(1.22f, 1.08f, d);
                     col = mixc(col, s->wet, 0.6f * k);
                     rough = cm_lerp(rough, 0.3f, k);
+                    /* the lid's thickness turned up to the light: a value
+                     * deeper, so the lower lid reads soft, not a pale rim */
+                    ao -= 0.18f * cm_smoothstep(1.32f, 1.12f, d);
                 }
             }
         /* the upper lid's crease: a soft line where the lid tucks under

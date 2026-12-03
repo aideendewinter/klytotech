@@ -608,7 +608,7 @@ void cage_build(const CharBody *b, CageOut *out) {
     float yc = b->land[L_CHIN].y, ym = b->land[L_MOUTH].y, ye = b->joint[J_EYE_L].y;
     float ytip = b->land[L_NOSE_TIP].y, ytop = b->land[L_HEAD_TOP].y;
     float hy[HR] = { yc + 0.008f, cm_lerp(yc, ym - 0.016f, 0.55f), ym - 0.016f, ym, ym + 0.013f, ytip - 0.010f, ytip + 0.004f,
-                     ye - 0.017f, ye, ye + 0.017f, ye + 0.034f, ytop - 0.042f };
+                     ye - 0.021f, ye, ye + 0.017f, ye + 0.034f, ytop - 0.042f };
     uint32_t H[HR][MAXR];
     for (int k = 0; k < HR; ++k) {
         KlyVec3 ctr = kly_v3(0, hy[k], hc.z - 0.01f);
