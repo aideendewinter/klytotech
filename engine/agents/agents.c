@@ -383,8 +383,8 @@ static void thread_main(void *arg) {
 
 /* ---- lifecycle ---- */
 
-static void register_ecs_types(KlyAgents *a) {
-    KlyId id = kly_component_lookup(a->ecs, "KlyAgent");
+KlyId kly_agents_register_components(KlyEcs *ecs) {
+    KlyId id = kly_component_lookup(ecs, "KlyAgent");
     if (!id) {
         static const KlyFieldDesc f[] = {
             { .name = "guid", .type = KLY_TYPE_U64, .offset = offsetof(KlyAgent, guid), .read_only = true },
@@ -392,8 +392,13 @@ static void register_ecs_types(KlyAgents *a) {
         };
         static const KlyTypeDesc d = { .name = "KlyAgent", .kind = KLY_KIND_STRUCT, .size = sizeof(KlyAgent),
                                        .align = _Alignof(KlyAgent), .fields = f, .field_count = 2 };
-        id = kly_component_register(a->ecs, &(KlyComponentDesc){ .type = &d });
+        id = kly_component_register(ecs, &(KlyComponentDesc){ .type = &d });
     }
+    return id;
+}
+
+static void register_ecs_types(KlyAgents *a) {
+    KlyId id = kly_agents_register_components(a->ecs);
     KlyAgent__kly_type = (KlyTypeId)id;
     a->profile_id = kly_component_lookup(a->ecs, "SaveProfile");
 }

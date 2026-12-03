@@ -167,6 +167,9 @@ typedef struct KlyAgentsDesc {
 } KlyAgentsDesc;
 
 KlyAgents *kly_agents_create(const KlyAgentsDesc *desc);
+/* Registers KlyAgent (what kly_agents_create does) without the system, for
+ * an ECS that only reads and writes zones (the editor). Returns its id. */
+KlyId kly_agents_register_components(KlyEcs *ecs);
 void kly_agents_destroy(KlyAgents *a);
 /* Registry for agent state types and the types they nest (register nested
  * types here before the agent type). */

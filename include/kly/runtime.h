@@ -316,6 +316,11 @@ typedef struct KlyRuntimeDesc {
 
 /* NULL (logged) if the project can't be loaded. */
 KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc);
+/* Every component type a runtime registers that a zone file can hold
+ * (engine components, not game modules'), into an ECS that runs no
+ * runtime: the editor's. The one list both share; registering again is a
+ * no-op. */
+void kly_runtime_register_components(KlyEcs *ecs);
 void kly_runtime_destroy(KlyRuntime *rt);
 
 /* ---- modules ----------------------------------------------------------------- */
