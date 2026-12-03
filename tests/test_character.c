@@ -1808,12 +1808,23 @@ KLY_TEST(character_expressions_facs) {
     const CharBody *bd = &b->body0;
     uint16_t *fl = vertex_flags(b);
     KlyVec3 *d = kly_alloc(sizeof(KlyVec3) * b->nv), *d2 = kly_alloc(sizeof(KlyVec3) * b->nv);
+    /* sparsity is measured by the skin's area (each vertex a quarter of
+     * its faces'), so a face modelled with more rings round the eyes and
+     * the lips counts as the same skin */
     uint32_t head = 0;
-    for (uint32_t f = 0; f < b->nf; ++f) head += b->ftag[f].part == G_HEAD; /* faces ~ vertices on a quad mesh */
+    double head_area = 0;
+    float *varea = kly_calloc(b->nv, sizeof(float));
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        const uint32_t *q = &b->quads[4 * f];
+        float a = 0.5f * kly_v3_len(kly_v3_cross(kly_v3_sub(b->v0[q[2]], b->v0[q[0]]), kly_v3_sub(b->v0[q[3]], b->v0[q[1]])));
+        for (int k = 0; k < 4; ++k) varea[q[k]] += 0.25f * a;
+        if (b->ftag[f].part == G_HEAD) head++, head_area += a;
+    }
     float er = bd->eye_radius;
     KlyVec3 eye = bd->joint[J_EYE_L];
     uint32_t worst_count = 0;
-    const char *worst_name = "";
+    double worst_share = 0;
+    const char *worst_name = "", *worst_share_name = "";
     const float one = 1.0f;
     for (uint32_t e = 0; e < KLY_CHAR_EXPRESSION_COUNT; ++e) {
         const char *name = kly_char_expression_name(e);
@@ -1857,9 +1868,14 @@ KLY_TEST(character_expressions_facs) {
         }
         if (outside) fprintf(stderr, "    %s: %u of %u vertices outside its region\n", name, outside, t->count);
         KLY_EXPECT_EQ_INT(outside, 0);
-        KLY_EXPECT(t->count < (strncmp(name, "jaw", 3) ? head / 6 : head / 3));
+        double area = 0;
+        for (uint32_t i = 0; i < t->count; ++i) area += varea[b->t_idx.data[t->first + i]];
+        if (area > worst_share * head_area) worst_share = area / head_area, worst_share_name = name;
+        KLY_EXPECT(area < (strncmp(name, "jaw", 3) ? head_area / 6 : head_area / 3));
     }
-    fprintf(stderr, "    note: largest expression support %s, %u vertices (head faces %u)\n", worst_name, worst_count, head);
+    fprintf(stderr, "    note: largest expression support %s, %u vertices (head faces %u); largest share of the head's skin %s, %.1f%%\n",
+            worst_name, worst_count, head, worst_share_name, worst_share * 100.0);
+    kly_free(varea);
     /* lips never cross, alone or in the usual combinations */
     static const ExprCombo lips[] = {
         { { "jawOpen", NULL }, { 1, 0 } },

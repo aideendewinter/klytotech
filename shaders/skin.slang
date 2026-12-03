@@ -62,8 +62,8 @@ void cs_skin(uint3 id: SV_DispatchThreadID) {
     uint v = id.x;
     if (v >= pc.vertex_count) return;
     RWByteAddressBuffer rest = buf(pc.rest);
-    float3 p = asfloat(rest.Load3(v * 48));
-    float3 n = asfloat(rest.Load3(v * 48 + 12));
+    float3 p = asfloat(load3(rest, v * 48));
+    float3 n = asfloat(load3(rest, v * 48 + 12));
     float4 t4 = asfloat(rest.Load4(v * 48 + 24));
     float2 uv = asfloat(rest.Load2(v * 48 + 40));
     float3 t = t4.xyz;
@@ -75,9 +75,9 @@ void cs_skin(uint3 id: SV_DispatchThreadID) {
             uint target = ent.Load(base);
             float wt = asfloat(w.Load(target * 4));
             if (wt == 0.0) continue;
-            p += asfloat(ent.Load3(base + 4)) * wt;
-            n += asfloat(ent.Load3(base + 16)) * wt;
-            t += asfloat(ent.Load3(base + 28)) * wt;
+            p += asfloat(load3(ent, base + 4)) * wt;
+            n += asfloat(load3(ent, base + 16)) * wt;
+            t += asfloat(load3(ent, base + 28)) * wt;
         }
     }
     uint4 joints = uint4(0, 0, 0, 0), joints2 = uint4(0, 0, 0, 0);
@@ -133,7 +133,7 @@ void cs_skin(uint3 id: SV_DispatchThreadID) {
     t = normalize(t);
     RWByteAddressBuffer o = buf(pc.output);
     RWByteAddressBuffer pr = buf(pc.prev);
-    float3 old = pc.first != 0 ? p : asfloat(o.Load3(v * 32));
+    float3 old = pc.first != 0 ? p : asfloat(load3(o, v * 32));
     pr.Store4(v * 16, uint4(asuint(old), asuint(1.0f)));
     o.Store4(v * 32, uint4(asuint(p), oct_encode(n)));
     o.Store4(v * 32 + 16, uint4(oct_encode(t), asuint(uv), t4.w < 0.0 ? 1u : 0u));

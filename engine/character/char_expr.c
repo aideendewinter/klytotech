@@ -101,11 +101,11 @@ typedef struct ExprCtx {
     float *mask_sym;  /* AU_COUNT per vertex, folded (both sides) */
     /* the left lower lid's top by x across the eye (LID_BINS bins over
      * [-1.2r, 1.2r]) after the lower lid's own turn by an angle (LID_LO
-     * steps over [LID_LO_MIN, LID_LO_MAX]): the highest elevation angle
-     * (about the eye's x axis, from +Z towards +Y) any of its vertices
-     * there turns to, so a closing upper lid stops at it (the lid has a
-     * thickness: its outer vertices turn by other weights than its rim's,
-     * and any of them may come out highest) */
+     * steps over [LID_LO_MIN, LID_LO_MAX]): the highest point (its
+     * height over the eye's centre) any of its vertices there turns to,
+     * so a closing upper lid stops at it (the lid has a thickness: its
+     * outer vertices turn by other weights than its rim's, and any of them
+     * may come out highest) */
     float rim_lo[LID_LO][LID_BINS];
     /* the upper lid's lowest elevation by x at rest: a rising lower lid
      * stops short of it (a squint's lower lid where the almond's corners
@@ -300,8 +300,15 @@ static KlyVec3 lid_ex(const ExprCtx *x, uint32_t v, float up_ang, float lo_ang, 
         float a = up_ang * cm_smoothstep(1.9f * r, 1.2f * r, kly_v3_dist(p, e)) * u;
         if (a > 0) {
             float dx = p.x - e.x;
-            float lo_final = lid_lo_top(x, dx, r, lo_ang);
-            float room = cm_atan2(p.y - e.y, p.z - e.z) - lo_final - 0.03f;
+            /* the lower lid's top (its highest point after its own turn,
+             * relative to the eye) less a small gap: the vertex turns down
+             * to where it is that high, at its own distance from the turn's
+             * axis (the lids have a thickness: an upper lid vertex further
+             * out than the lower lid's top turns to a lower angle) */
+            float lo_top = lid_lo_top(x, dx, r, lo_ang) + 0.03f * r;
+            float py = p.y - e.y, pz = p.z - e.z, rho = sqrtf(py * py + pz * pz);
+            float sn = cm_clamp(lo_top / fmaxf(rho, 1e-6f), -1.0f, 1.0f);
+            float room = cm_atan2(py, pz) - cm_atan2(sn, sqrtf(1.0f - sn * sn));
             a = fminf(a, fmaxf(room, 0.0f)) * close;
         }
         q = rot_about(q, e, kly_v3(1, 0, 0), a);
@@ -359,7 +366,8 @@ static void lid_rims(ExprCtx *x) {
         if (!lid_weights(x, b->v0[v], &w, &uu, &ll)) continue;
         for (int k = 0; k < LID_LO; ++k) {
             float lo = LID_LO_MIN + (LID_LO_MAX - LID_LO_MIN) * (float)k / (float)(LID_LO - 1);
-            x->rim_lo[k][bin] = fmaxf(x->rim_lo[k][bin], th - lid_lo_turn(x, d.x, r, th, lo * w * ll));
+            float rho = sqrtf(d.y * d.y + d.z * d.z);
+            x->rim_lo[k][bin] = fmaxf(x->rim_lo[k][bin], rho * cm_sin(th - lid_lo_turn(x, d.x, r, th, lo * w * ll)));
         }
     }
     for (int k = 0; k < LID_LO; ++k) {
@@ -371,7 +379,7 @@ static void lid_rims(ExprCtx *x) {
                 if (t[i] < -1e8f && t[n] > -1e8f) t[i] = t[n];
             }
         for (int i = 0; i < LID_BINS; ++i)
-            if (t[i] < -1e8f) t[i] = -0.6f;
+            if (t[i] < -1e8f) t[i] = -0.6f * r;
         /* widened to the neighbours (a closing upper lid must clear all of it) */
         float tl[LID_BINS];
         for (int i = 0; i < LID_BINS; ++i) {
@@ -1436,8 +1444,14 @@ static void close_correctives(ExprCtx *x, CharBase *b) {
                 float w3[3] = { wc, wc, wx };
                 expr_sum(b, texpr, ex + 2, w3 + 2, 1, alone);
                 lip_gaps(x, alone, allowed);
-                for (int c = 0; c < LIP_COLS; ++c)
+                /* (sealed a little closer than the shape alone opens them:
+                 * between the lattice's quarters the jaw's turn bows the
+                 * seam open further than the nodes' straight blend closes
+                 * it) */
+                for (int c = 0; c < LIP_COLS; ++c) {
+                    if (!isnan(allowed[c])) allowed[c] = fmaxf(0.85f * allowed[c], fminf(allowed[c], 0.0002f));
                     if (!isnan(g0[c]) && (isnan(allowed[c]) || g0[c] > allowed[c])) allowed[c] = g0[c];
+                }
                 expr_sum(b, texpr, ex, w3, 3, sum);
                 memcpy(fix, sum, sizeof(KlyVec3) * nv);
                 seal_guard(x, fix, allowed);

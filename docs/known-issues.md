@@ -113,11 +113,10 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   where a broad form turns slowly, and it fades out once a pixel covers
   more than about 12 mm. The tempera half-tones follow the sun alone
   (local lights shade without the hue's turn) and know no cast shadows.
-  The upper lids rest at 20 degrees above the eye's centre, the lower ones
-  stay at 40 below: raising the lower lid too (a narrower almond, nearer
-  the paintings) made a blink's upper lid, whose outer surface sits
-  further out than the lower lid's margin, cross it (0.3 mm at 31
-  degrees, 0.5 at 36). The lips' seam is a narrow gap at rest (about a
+  The upper lids rest at 9 degrees above the eye's centre, the lower ones
+  at 37 below (a closing upper lid now stops where its own vertex
+  is as high as the lower lid's top, at its own distance from the eye,
+  so the lid's thickness no longer crosses the lower margin). The lips' seam is a narrow gap at rest (about a
   millimetre, the cage's own); the teeth and tongue sit behind it, so it
   reads as a dark line, and open lips show the teeth a little less than
   before. Brows are painted with the hair (not arched by the face's
@@ -163,14 +162,25 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   mid tones a lighter patch with stepped edges shows on the back of the
   hand by the thumb's root (each chart's coarse value field is its own). The thumb's smoothed root leaves about
   1.5% of the template's fitted vertices more than 1 mm off the field
-  (the fit test allows 2.5%). The face's lids, nose and lips
-  are fitted from a 16-column head cage, so the lid crease, the
-  philtrum and the cupid's bow are painted rather than modelled; a
-  half-closed upper lid shows the cage's facets up close. Toes are
+  (the fit test allows 2.5%). The head's cage
+  models the lid crease, the lip line, the philtrum and the cupid's bow,
+  but still with 16 columns: the nose's wings and nostrils are the
+  field's forms over a few rings (no modelled nostril openings), the ears
+  are one ellipsoid's shell, and the lids' crease and the lip line are
+  a ring each (soft at a lineup's distance, a little faceted in close
+  ups of a half-closed lid). The skull stays as wide as before (the hair's
+  head collider is a sphere through the skull's back and top: a
+  narrower skull shrank it and let the long hair's strands sink 6.7 mm
+  into it under a raised arm, against the 4 mm the test allows), so the
+  oval reads from the temples' hollows and the face's narrower planes
+  rather than a narrower skull. Under full cheeks (`cheek_fullness`,
+  `fat_face`) the lower lid's lowest vertices are lifted onto the cheek
+  and smoothed into it, which leaves a slight bump there. Toes are
   painted on the foot's one
-  rounded front (grooves, nails); the template's triangle budget (26,208
-  of 28,000 used: the fingertips' and thumbs' last rings took 1,280, the
-  thumbs grown from the hand's whole side 96) leaves little room for modelled toes. Changing a
+  rounded front (grooves, nails); the template's triangle budget (27,904
+  of 28,000 used: the head's new rings took 1,696, the fingertips' and
+  thumbs' last rings 1,280, the thumbs grown from the hand's whole side
+  96) leaves no room for modelled toes. Changing a
   garment's colour repaints the clothes' texture (tens of milliseconds
   on the workers), as a skin edit repaints the skin's. Painting is most
   of a first bake: `character_bake_timings`' full bake (512 square

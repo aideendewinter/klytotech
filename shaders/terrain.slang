@@ -111,7 +111,7 @@ float3 lit_full(uint lv, float3 albedo, float3 n, float3 world, float2 frag, flo
     s.f0 = float3(0.04, 0.04, 0.04);
     s.alpha = roughness * roughness;
     s.n = n;
-    s.v = normalize(asfloat(vb.Load3(VIEW_EYE)) - world);
+    s.v = normalize(asfloat(load3(vb, VIEW_EYE)) - world);
     s.wrap = wrap;
     s.toon = 0.0;
     s.ramp = 0xffffffffu;
@@ -131,7 +131,7 @@ VsOut vs_terrain(uint vid: SV_VulkanVertexID) {
     View v = load_tview(pc.view);
     VsOut o;
     o.local = p;
-    if (pc.offsets != 0xffffffffu) p += asfloat(buf(pc.offsets).Load3((pc.off_base + vid) * 16)); // material layers' vertex offsets
+    if (pc.offsets != 0xffffffffu) p += asfloat(load3(buf(pc.offsets), (pc.off_base + vid) * 16)); // material layers' vertex offsets
     float3 rel = p + pc.offset;
     o.pos = v.c0 * rel.x + v.c1 * rel.y + v.c2 * rel.z + v.c3;
     o.normal = oct_decode(a.w);
@@ -180,7 +180,7 @@ TerrainSurf terrain_surface(float3 local, float3 ng) {
     float total = 0;
     for (uint l = 0; l < pc.layers; l++) {
         if (w[l] <= 0.002) continue;
-        float3 col = asfloat(m.Load3(l * 16));
+        float3 col = asfloat(load3(m, l * 16));
         float d = asfloat(m.Load(M_DETAIL + l * 4));
         uint style = m.Load(M_STYLE + l * 4);
         total += w[l];
@@ -301,8 +301,8 @@ VelOut vs_terrain_velocity(uint vid: SV_VulkanVertexID) {
     uint4 a = buf(pc.vertices).Load4(vid * 16);
     float3 p = asfloat(a.xyz), now = p, before = p;
     View v = load_tview(pc.view);
-    if (pc.offsets != 0xffffffffu) now += asfloat(buf(pc.offsets).Load3((pc.off_base + vid) * 16));
-    if (pc.surface.x != 0xffffffffu) before += asfloat(buf(pc.surface.x).Load3((pc.off_base + vid) * 16));
+    if (pc.offsets != 0xffffffffu) now += asfloat(load3(buf(pc.offsets), (pc.off_base + vid) * 16));
+    if (pc.surface.x != 0xffffffffu) before += asfloat(load3(buf(pc.surface.x), (pc.off_base + vid) * 16));
     float3 rel = now + pc.offset;
     VelOut o;
     o.pos = v.c0 * rel.x + v.c1 * rel.y + v.c2 * rel.z + v.c3;
@@ -374,7 +374,7 @@ struct FVert {
 
 FVert load_fvert(uint vid) {
     RWByteAddressBuffer b = buf(fp.vertices);
-    uint3 p = b.Load3(vid * 24), q = b.Load3(vid * 24 + 12);
+    uint3 p = load3(b, vid * 24), q = load3(b, vid * 24 + 12);
     FVert v;
     v.pos = asfloat(p);
     v.n = oct_decode(q.x);
@@ -608,7 +608,7 @@ float3 foliage_transmit(FsIn i, float3 albedo, float3 n) {
     if (i.slot != SLOT_LEAF_CARD && i.slot != SLOT_NEEDLE_CARD) return float3(0, 0, 0); // the sprays at a crown's edge
     ViewData v = load_view(fp.light_view);
     float3 l = v.sun_dir.xyz;
-    float3 e = normalize(asfloat(buf(fp.light_view).Load3(VIEW_EYE)) - i.world);
+    float3 e = normalize(asfloat(load3(buf(fp.light_view), VIEW_EYE)) - i.world);
     float back = pow(saturate(dot(-e, l)), 3.0);
     if (back <= 1e-3) return float3(0, 0, 0);
     float rim = 0.3 + 0.7 * saturate(1.0 - abs(dot(n, e)));

@@ -56,9 +56,9 @@ public Instance load_instance(uint buffer, uint index) {
     i.r0 = asfloat(b.Load4(base));
     i.r1 = asfloat(b.Load4(base + 16));
     i.r2 = asfloat(b.Load4(base + 32));
-    i.n0 = asfloat(b.Load3(base + 48));
-    i.n1 = asfloat(b.Load3(base + 60));
-    i.n2 = asfloat(b.Load3(base + 72));
+    i.n0 = asfloat(load3(b, base + 48));
+    i.n1 = asfloat(load3(b, base + 60));
+    i.n2 = asfloat(load3(b, base + 72));
     i.entity = b.Load(base + 84);
     i.max_scale = asfloat(b.Load(base + 88));
     i.flags = b.Load(base + 92);
@@ -324,9 +324,9 @@ public Placement load_placement(uint buffer, uint index) {
     p.r0 = asfloat(b.Load4(at));
     p.r1 = asfloat(b.Load4(at + 16));
     p.r2 = asfloat(b.Load4(at + 32));
-    p.n0 = asfloat(b.Load3(at + 48));
-    p.n1 = asfloat(b.Load3(at + 64));
-    p.n2 = asfloat(b.Load3(at + 80));
+    p.n0 = asfloat(load3(b, at + 48));
+    p.n1 = asfloat(load3(b, at + 64));
+    p.n2 = asfloat(load3(b, at + 80));
     p.plane = asfloat(b.Load4(at + 96));
     return p;
 }
