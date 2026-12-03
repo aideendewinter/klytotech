@@ -113,7 +113,33 @@ KlyAnimMesh *kly_char_bake_anim_mesh(const KlyCharBake *b, const char *name, uin
     return kly_char_bake_anim_mesh_ex(b, name, id, KLY_CHAR_REST_IDENTITY);
 }
 
+static KlyAnimMesh *anim_mesh(const KlyCharBake *b, const char *name, uint64_t id, KlyCharRest rest, bool lod);
+
 KlyAnimMesh *kly_char_bake_anim_mesh_ex(const KlyCharBake *b, const char *name, uint64_t id, KlyCharRest rest) {
+    return anim_mesh(b, name, id, rest, false);
+}
+
+KlyAnimMesh *kly_char_bake_anim_mesh_lod(const KlyCharBake *b, const char *name, uint64_t id, KlyCharRest rest) {
+    return anim_mesh(b, name, id, rest, true);
+}
+
+uint64_t kly_char_bake_lod_hidden(const KlyCharBake *b, uint32_t level) {
+    uint64_t hide = 0;
+    if (!b) return 0;
+    for (uint32_t i = 0; i < b->lod_submesh_count; ++i) {
+        const KlyCharLodSubmesh *l = &b->lod_submeshes[i];
+        uint32_t m = b->material_count + i;
+        if (m >= 64 || l->submesh.material >= 64) continue;
+        if (l->level != level) hide |= 1ull << m; /* another level's */
+        else hide |= 1ull << l->submesh.material; /* drawn instead of its material's own */
+    }
+    /* the small locks: not at the farthest level */
+    for (uint32_t m = 0; level == 2 && m < b->material_count && m < 64; ++m)
+        if (b->materials[m].name && strcmp(b->materials[m].name, "hair.tips") == 0) hide |= 1ull << m;
+    return hide;
+}
+
+static KlyAnimMesh *anim_mesh(const KlyCharBake *b, const char *name, uint64_t id, KlyCharRest rest, bool lod) {
     if (!b || !b->vertex_count) return NULL;
     KlyVertexSkin *skin = kly_alloc(sizeof(KlyVertexSkin) * b->vertex_count);
     for (uint32_t v = 0; v < b->vertex_count; ++v)
@@ -147,7 +173,25 @@ KlyAnimMesh *kly_char_bake_anim_mesh_ex(const KlyCharBake *b, const char *name, 
         if (!md[i].count) md[i].count = 1, md[i].indices = &zero_idx, md[i].positions = &zero_d, md[i].normals = &zero_d;
     KlyAnimMeshDesc d = { .name = name ? name : "character", .id = id, .geometry = kly_char_bake_mesh(b), .skin = skin,
                           .joints = { jc, jn, ib }, .morphs = md, .morph_count = b->morph_count };
+    KlySubmesh *subs = NULL;
+    if (lod && b->lod_submesh_count) {
+        /* the levels of detail after the bake's submeshes, their indices
+         * after theirs, each with a material of its own */
+        uint32_t n = b->submesh_count + b->lod_submesh_count, ni = b->index_count;
+        subs = kly_alloc(sizeof(KlySubmesh) * n);
+        memcpy(subs, b->submeshes, sizeof(KlySubmesh) * b->submesh_count);
+        for (uint32_t i = 0; i < b->lod_submesh_count; ++i) {
+            KlySubmesh sm = b->lod_submeshes[i].submesh;
+            sm.material = b->material_count + i;
+            subs[b->submesh_count + i] = sm;
+            if (sm.first_index + sm.index_count > ni) ni = sm.first_index + sm.index_count;
+        }
+        d.geometry.submeshes = subs;
+        d.geometry.submesh_count = n;
+        d.geometry.index_count = ni;
+    }
     KlyAnimMesh *m = kly_anim_mesh_create(&d);
+    kly_free(subs);
     kly_free(skin);
     kly_free(md);
     return m;

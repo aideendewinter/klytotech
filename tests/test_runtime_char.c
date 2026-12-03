@@ -850,7 +850,7 @@ KLY_TEST(runtime_char_creator_ui_on_the_gpu) {
  * small locks (tips and lifted ends; the mass still reads as hair), close
  * by with them; they come back only once nearer again than where they went
  * (no flicker). */
-KLY_TEST(runtime_char_hair_tips_dropped_far_away) {
+KLY_TEST(runtime_char_hair_levels_of_detail) {
     char root[512];
     rf_line_project(rf_dir("char_hair_lod", root, sizeof root));
     install_base(root);
@@ -873,13 +873,23 @@ KLY_TEST(runtime_char_hair_tips_dropped_far_away) {
     const KlyCharBake *b = kly_runtime_char_bake(rt, e);
     KLY_REQUIRE(b != NULL);
     KLY_EXPECT(kly_char_bake_find_material(b, "hair.locks") >= 0 && kly_char_bake_find_material(b, "hair.tips") >= 0);
+    /* coarser triangles of the mass and locks at levels 1 and 2 */
+    uint32_t lod_tris[3] = { 0, 0, 0 };
+    int32_t locks = kly_char_bake_find_material(b, "hair.locks");
+    for (uint32_t s = 0; s < b->submesh_count; ++s)
+        if ((int32_t)b->submeshes[s].material == locks) lod_tris[0] += b->submeshes[s].index_count / 3;
+    for (uint32_t i = 0; i < b->lod_submesh_count; ++i)
+        if ((int32_t)b->lod_submeshes[i].submesh.material == locks) lod_tris[b->lod_submeshes[i].level] += b->lod_submeshes[i].submesh.index_count / 3;
+    fprintf(stderr, "    note: short hair's mass and locks: %u / %u / %u triangles at levels 0 / 1 / 2\n", lod_tris[0], lod_tris[1], lod_tris[2]);
+    KLY_EXPECT(lod_tris[1] > 0 && lod_tris[1] < lod_tris[0] * 6 / 10 && lod_tris[2] > 0 && lod_tris[2] < lod_tris[1]);
     enum { W = 160, H = 90 };
     uint8_t *px = kly_alloc(W * H * 4);
-    /* the camera 3, 40, 13 and then 6 m away (a 50 degree view: the head
-     * covers 2% of it about 13.4 m away, coming back below 11.7) */
-    static const float dist[4] = { 3.0f, 40.0f, 13.0f, 6.0f };
-    static const uint32_t far[4] = { 0, 1, 1, 0 };
-    for (int k = 0; k < 4; ++k) {
+    /* the camera 3, 40, 13, 8 and then 4 m away (a 50 degree view: the head
+     * covers 5% of it about 5.4 m away and 2% about 13.4 m away, coming
+     * back below 4.7 and 11.7 m) */
+    static const float dist[5] = { 3.0f, 40.0f, 13.0f, 8.0f, 4.0f };
+    static const uint32_t far[5] = { 0, 1, 1, 1, 0 }, farthest[5] = { 0, 1, 1, 0, 0 };
+    for (int k = 0; k < 5; ++k) {
         kly_get_mut(kly_runtime_ecs(rt), cam, KlyTransform)->pos = kly_v3(o.x, o.y + 1.5f, o.z - 3.0f + dist[k]);
         kly_runtime_tick(rt);
         kly_runtime_wait_resident(rt);
@@ -887,6 +897,7 @@ KLY_TEST(runtime_char_hair_tips_dropped_far_away) {
         KlyRuntimeRenderStats st = kly_runtime_render_stats(rt);
         KLY_EXPECT_EQ_INT(st.skinned, 1);
         KLY_EXPECT_EQ_INT(st.skinned_far, far[k]);
+        KLY_EXPECT_EQ_INT(st.skinned_farthest, farthest[k]);
     }
     kly_free(px);
     kly_runtime_destroy(rt);

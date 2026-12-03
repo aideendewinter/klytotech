@@ -25,6 +25,8 @@ void attach_free(CharAttach *a) {
     kly_vec_free(&a->weld);
     kly_vec_free(&a->col);
     kly_vec_free(&a->dir);
+    kly_vec_free(&a->tri_lod[0]);
+    kly_vec_free(&a->tri_lod[1]);
     memset(a, 0, sizeof *a);
 }
 
@@ -378,6 +380,8 @@ void attach_eval(const CharAttach *a, const CharPose *ps, CharPart *out) {
         kly_vec_push(&out->bind, *bd);
     }
     for (uint32_t i = 0; i < a->tri.len; ++i) kly_vec_push(&out->tri, a->tri.data[i]);
+    for (int l = 0; l < 2; ++l)
+        for (uint32_t i = 0; i < a->tri_lod[l].len; ++i) kly_vec_push(&out->tri_lod[l], a->tri_lod[l].data[i]);
     if (a->weld.len == a->p.len)
         for (uint32_t i = 0; i < a->weld.len; ++i) kly_vec_push(&out->weld, a->weld.data[i]);
     if (a->col.len == a->p.len)

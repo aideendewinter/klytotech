@@ -143,6 +143,89 @@ void sculpt_lock_mesh(CharPart *out, const SculptLock *l) {
         TRI_(e, tip, f);
     }
 #undef TRI_
+    /* levels of detail over the same vertices: every second side, and
+     * every second ring (level 1) or fourth (level 2), the last kept */
+    for (int lv = 0; lv < 2; ++lv) {
+        U32Vec *t = &out->tri_lod[lv];
+        int step = lv ? 4 : 2;
+#define LTRI_(a_, b_, c_)                                                                                                                  \
+    do {                                                                                                                                   \
+        kly_vec_push(t, (a_));                                                                                                             \
+        kly_vec_push(t, flip ? (c_) : (b_));                                                                                               \
+        kly_vec_push(t, flip ? (b_) : (c_));                                                                                               \
+    } while (0)
+        for (int i = 0; i + 1 < n;) {
+            int j = KLY_MIN(i + step, n - 1);
+            for (int k = 0; k < S; k += 2) {
+                uint32_t a = first + (uint32_t)(i * S + k), b = first + (uint32_t)(j * S + k);
+                uint32_t c = first + (uint32_t)(j * S + (k + 2) % S), d = first + (uint32_t)(i * S + (k + 2) % S);
+                LTRI_(a, b, c);
+                LTRI_(a, c, d);
+            }
+            i = j;
+        }
+        for (int k = 0; k < S; k += 2) {
+            uint32_t a = first + (uint32_t)k, d = first + (uint32_t)((k + 2) % S);
+            LTRI_(root, a, d);
+            uint32_t e = first + (uint32_t)((n - 1) * S + k), f = first + (uint32_t)((n - 1) * S + (k + 2) % S);
+            LTRI_(e, tip, f);
+        }
+#undef LTRI_
+    }
+}
+
+/* ---- a grid surface's levels of detail ---- */
+
+static bool lod_block_full(const uint8_t *cell, int nx, int x, int y, int size) {
+    for (int cy = y; cy < y + size; ++cy)
+        for (int cx = x; cx < x + size; ++cx)
+            if (!cell[cy * nx + cx]) return false;
+    return true;
+}
+
+static void lod_quad(CharPart *out, U32Vec *t, uint32_t first, const int32_t *idx, const KlyVec3 *outw, int nx, int x0, int y0, int x1, int y1) {
+    int n4[4] = { y0 * nx + x0, y0 * nx + x1, y1 * nx + x1, y1 * nx + x0 };
+    uint32_t c[4];
+    for (int k = 0; k < 4; ++k) c[k] = first + (uint32_t)idx[n4[k]];
+    const KlyVec3 *P = out->p.data;
+    bool d02 = kly_v3_len2(kly_v3_sub(P[c[0]], P[c[2]])) <= kly_v3_len2(kly_v3_sub(P[c[1]], P[c[3]]));
+    uint32_t tr[6] = { c[0], c[1], c[2], c[0], c[2], c[3] };
+    if (!d02) tr[0] = c[0], tr[1] = c[1], tr[2] = c[3], tr[3] = c[1], tr[4] = c[2], tr[5] = c[3];
+    for (int k = 0; k < 6; k += 3) {
+        KlyVec3 fn = kly_v3_cross(kly_v3_sub(P[tr[k + 1]], P[tr[k]]), kly_v3_sub(P[tr[k + 2]], P[tr[k]]));
+        bool flip = kly_v3_dot(fn, outw[n4[0]]) < 0;
+        kly_vec_push(t, tr[k]);
+        kly_vec_push(t, flip ? tr[k + 2] : tr[k + 1]);
+        kly_vec_push(t, flip ? tr[k + 1] : tr[k + 2]);
+    }
+}
+
+static void lod_block(CharPart *out, U32Vec *t, uint32_t first, const int32_t *idx, const uint8_t *cell, const KlyVec3 *outw, int nx,
+                      int ny, int x, int y, int size) {
+    if (x >= nx - 1 || y >= ny - 1) return;
+    if (size == 1) {
+        if (cell[y * nx + x]) lod_quad(out, t, first, idx, outw, nx, x, y, x + 1, y + 1);
+        return;
+    }
+    if (x + size <= nx - 1 && y + size <= ny - 1 && lod_block_full(cell, nx, x, y, size)) {
+        lod_quad(out, t, first, idx, outw, nx, x, y, x + size, y + size);
+        return;
+    }
+    int h = size / 2;
+    for (int k = 0; k < 4; ++k) lod_block(out, t, first, idx, cell, outw, nx, ny, x + (k & 1) * h, y + (k >> 1) * h, h);
+}
+
+/* A grid surface's coarser triangles (out->tri_lod): its full blocks of
+ * cells as single quads (2 by 2 at level 1, 4 by 4 at level 2, the edges'
+ * partial blocks finer, down to the cells), over the same vertices (idx:
+ * each node's vertex from `first`, cell: the cells drawn, outw: each
+ * node's outward direction). */
+void grid_lod_tris(CharPart *out, uint32_t first, const int32_t *idx, const uint8_t *cell, const KlyVec3 *outw, int nx, int ny) {
+    for (int l = 0; l < 2; ++l) {
+        int size = l ? 4 : 2;
+        for (int y = 0; y < ny - 1; y += size)
+            for (int x = 0; x < nx - 1; x += size) lod_block(out, &out->tri_lod[l], first, idx, cell, outw, nx, ny, x, y, size);
+    }
 }
 
 /* ---- the scalp: rays from inside the head over a disc of directions ---- */
@@ -896,6 +979,14 @@ static void build_mass(const MassCtx *m, KlyJobSystem *jobs, CharPart *out, Vec3
                 if (flip) part_tri(out, t[k], t[k + 2], t[k + 1]);
                 else part_tri(out, t[k], t[k + 1], t[k + 2]);
         }
+    {
+        int32_t *idx = kly_alloc(sizeof(int32_t) * (size_t)N * N);
+        KlyVec3 *outw = kly_alloc(sizeof(KlyVec3) * (size_t)N * N);
+        for (int i = 0; i < N * N; ++i) idx[i] = slid[i].out, outw[i] = slid[i].d;
+        grid_lod_tris(out, first, idx, cell, outw, N, N);
+        kly_free(idx);
+        kly_free(outw);
+    }
     kly_free(at);
     kly_free(slid);
     kly_free(cell);
@@ -1148,7 +1239,10 @@ bool hair_sculpt_build(const CharBase *b, const KlyCharHair *h, KlyJobSystem *jo
         for (int k = 0; k < v.ties; ++k) {
             KlyVec3 n = kly_v3_norm(body_sdf_grad(v.bd, v.tie[k], GB(G_HEAD)));
             float r = v.tie_r;
+            uint32_t t0 = out->mass.tri.len;
             puff_cloud(&out->mass, kly_v3_add(v.tie[k], kly_v3_scale(n, 0.72f * r)), n, r, &v, 0x9ffu + (uint32_t)k);
+            for (int l = 0; l < 2; ++l)
+                for (uint32_t i = t0; i < out->mass.tri.len; ++i) kly_vec_push(&out->mass.tri_lod[l], out->mass.tri.data[i]);
             while (out->mass_root.len < out->mass.p.len) kly_vec_push(&out->mass_root, v.tie[k]);
         }
     out->fall_y = v.hc.y - 0.035f;

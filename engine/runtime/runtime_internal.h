@@ -380,11 +380,12 @@ void rt_anim_set_materials(KlyRuntime *rt, uint64_t mesh_id, const KlyMaterialDe
  * whose materials were set with rt_anim_set_materials (character slots);
  * instances using the mesh are recreated when they change. */
 void rt_anim_set_material_slots(KlyRuntime *rt, uint64_t mesh_id, const uint64_t *kmats, uint32_t count);
-/* A level of detail for a mesh whose materials were set with
- * rt_anim_set_materials: the materials in `mask` (bit m) aren't drawn while
- * `size` metres at the instance's middle cover less than `screen` of the
- * view's height (a character's hair locks: the head). mask 0: none. */
-void rt_anim_set_material_lod(KlyRuntime *rt, uint64_t mesh_id, uint64_t mask, float size, float screen);
+/* Levels of detail for a mesh whose materials were set with
+ * rt_anim_set_materials: the materials in hide[l] (bit m) aren't drawn at
+ * level l, level 1 while `size` metres at the instance's middle cover less
+ * than screen1 of the view's height and level 2 under screen2 (a
+ * character's hair: the head); level 0 elsewhere. hide NULL: none. */
+void rt_anim_set_material_lod(KlyRuntime *rt, uint64_t mesh_id, const uint64_t hide[3], float size, float screen1, float screen2);
 /* Rebuilds the shader-graph materials of the skinned instances (hot reload). */
 void rt_anim_refresh_materials(KlyRuntime *rt);
 

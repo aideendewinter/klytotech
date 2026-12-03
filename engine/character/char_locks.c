@@ -47,6 +47,10 @@ static void append_part(CharAttach *a, const CharPart *p) {
         kly_vec_push(&a->bind, bd);
     }
     for (uint32_t i = 0; i < p->tri.len; ++i) kly_vec_push(&a->tri, base + p->tri.data[i]);
+    /* its levels of detail (sculpted hair: every one of its triangles is
+     * in each level, coarser or as it is) */
+    for (int l = 0; l < 2; ++l)
+        for (uint32_t i = 0; i < p->tri_lod[l].len; ++i) kly_vec_push(&a->tri_lod[l], base + p->tri_lod[l].data[i]);
 }
 
 /* The root each lock vertex grew from (one per vertex of the part being
@@ -423,6 +427,8 @@ bool attach_hair_locks(const CharBase *b, const HairSculpt *sc, bool tips, CharA
             kly_vec_push(&out->dir, sc->mass.dir.data[i]);
         }
         for (uint32_t i = 0; i < mass.tri.len; ++i) kly_vec_push(&out->tri, mass.tri.data[i]);
+        for (int l = 0; l < 2; ++l)
+            for (uint32_t i = 0; i < mass.tri_lod[l].len; ++i) kly_vec_push(&out->tri_lod[l], mass.tri_lod[l].data[i]);
         attach_free(&mass);
     }
     /* the free locks, each bound whole where its root is */
@@ -446,6 +452,8 @@ bool attach_hair_locks(const CharBase *b, const HairSculpt *sc, bool tips, CharA
             kly_vec_push(&out->dir, lp.dir.data[i]);
         }
         for (uint32_t i = 0; i < la.tri.len; ++i) kly_vec_push(&out->tri, base + la.tri.data[i]);
+        for (int l = 0; l < 2; ++l)
+            for (uint32_t i = 0; i < la.tri_lod[l].len; ++i) kly_vec_push(&out->tri_lod[l], base + la.tri_lod[l].data[i]);
         attach_free(&la);
         part_free(&lp);
         kly_vec_free(&own);

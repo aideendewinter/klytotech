@@ -667,6 +667,13 @@ typedef struct KlyCharCollider {
     float ra, rb;
 } KlyCharCollider;
 
+/* A level of detail of a material's submesh: coarser triangles over the
+ * same vertices (KlyCharBake.lod_submeshes). */
+typedef struct KlyCharLodSubmesh {
+    KlySubmesh submesh; /* its indices (after index_count), its material */
+    uint32_t level;     /* 1 farther, 2 farthest */
+} KlyCharLodSubmesh;
+
 typedef struct KlyCharBake {
     uint32_t vertex_count;
     const KlyVec3 *positions, *normals;
@@ -709,6 +716,14 @@ typedef struct KlyCharBake {
     uint32_t crease_count;
     const uint32_t *crease_indices;
     const KlyVec3 *crease_rest;
+    /* Levels of detail of the sculpted hair (its mass and locks): at level
+     * 1 and 2 (the head small in the view, smaller) each listed submesh is
+     * drawn instead of its material's own one, and the hair's small locks
+     * ("hair.tips") not at all at level 2. Their indices follow the
+     * submeshes' in `indices` (index_count counts only those); consumers
+     * that ignore them draw full detail (kly_char_bake_anim_mesh_lod). */
+    const KlyCharLodSubmesh *lod_submeshes;
+    uint32_t lod_submesh_count;
 } KlyCharBake;
 
 /* What the last update changed (re-upload only those). */

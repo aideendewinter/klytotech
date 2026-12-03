@@ -412,6 +412,10 @@ typedef struct CharPart {
      * (template; zero: along the UVs' v) for the tangents. */
     KlyVec(KlyVec4) col;
     KlyVec(KlyVec3) dir;
+    /* Sculpted hair's levels of detail: coarser triangles over the same
+     * vertices (levels 1 and 2), drawn instead of `tri` farther away
+     * (empty: `tri` at every level). */
+    U32Vec tri_lod[2];
 } CharPart;
 
 typedef KlyVec(CharPart) CharPartVec;
@@ -453,6 +457,7 @@ typedef struct CharAttach {
     KlyVec(uint32_t) weld; /* CharPart.weld (empty or one per vertex) */
     KlyVec(KlyVec4) col;   /* CharPart.col (empty or one per vertex) */
     KlyVec(KlyVec3) dir;   /* CharPart.dir (empty or one per vertex) */
+    U32Vec tri_lod[2]; /* CharPart.tri_lod */
 } CharAttach;
 
 void attach_free(CharAttach *a);
