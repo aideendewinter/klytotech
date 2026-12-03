@@ -179,8 +179,12 @@ static void blob(CharPart *p, KlyVec3 c, KlyVec3 ax, KlyVec3 ay, KlyVec3 az, Kly
 
 /* ---- eyes, teeth, tongue ---- */
 
-void parts_eyes(const CharPose *ps, CharPartVec *out) {
+void parts_eyes(const CharPose *ps, float gaze, CharPartVec *out) {
     CharPart *p = new_part(out, MAT_EYES, PART_RIGID);
+    /* the resting gaze: the eyeball turned down about its joint (the
+     * texture's iris is on its +z pole), a calm lowered look */
+    float ga = gaze * CHAR_GAZE_DOWN;
+    KlyVec3 ay = kly_v3(0, cm_cos(ga), cm_sin(ga)), az = kly_v3(0, -cm_sin(ga), cm_cos(ga));
     for (int s = 0; s < 2; ++s) {
         int j = s ? J_EYE_R : J_EYE_L;
         float r = ps->eye_radius;
@@ -190,7 +194,7 @@ void parts_eyes(const CharPose *ps, CharPartVec *out) {
          * need) sit on it without a gap; fine enough that the iris's
          * outline is round */
         float re = r * CHAR_EYEBALL_SCALE;
-        part_sphere(p, ps->joint[j], kly_v3(1, 0, 0), kly_v3(0, 1, 0), kly_v3(0, 0, 1), kly_v3(re, re, re), 16, 24, j,
+        part_sphere(p, ps->joint[j], kly_v3(1, 0, 0), ay, az, kly_v3(re, re, re), 16, 24, j,
                     kly_v2(s ? 0.5f : 0.0f, 0), kly_v2(s ? 1.0f : 0.5f, 1));
     }
     part_normals(p);
@@ -207,7 +211,9 @@ void parts_mouth(const CharPose *ps, CharPartVec *out) {
         for (int i = 0; i < 9; ++i) {
             float a = (-1.15f + 2.3f * (float)i / 8.0f);
             float rx = 0.95f * hw, rz = 0.020f * S;
-            pts[i] = kly_v3(m.x + cm_sin(a) * rx, m.y + (lower ? -0.0045f : 0.0040f) * S,
+            /* their edges a little above and below the lips' seam, so a
+             * closed mouth shows a dark line between the lips, not teeth */
+            pts[i] = kly_v3(m.x + cm_sin(a) * rx, m.y + (lower ? -0.0066f : 0.0062f) * S,
                             m.z - 0.0085f * S + (cm_cos(a) - 1.0f) * rz);
             rad[i] = 0.0040f * S * (0.75f + 0.25f * cm_cos(a));
         }
@@ -215,7 +221,7 @@ void parts_mouth(const CharPose *ps, CharPartVec *out) {
         part_normals(p);
     }
     CharPart *t = new_part(out, MAT_TONGUE, PART_TONGUE);
-    blob(t, kly_v3_add(m, kly_v3(0, -0.0075f * S, -0.024f * S)), kly_v3(1, 0, 0), kly_v3(0, 1, 0), kly_v3(0, 0, 1),
+    blob(t, kly_v3_add(m, kly_v3(0, -0.0090f * S, -0.026f * S)), kly_v3(1, 0, 0), kly_v3(0, 1, 0), kly_v3(0, 0, 1),
          kly_v3(0.015f * S, 0.0055f * S, 0.021f * S), J_JAW);
     part_normals(t);
 }

@@ -65,7 +65,7 @@ KLY_EXTERN_C_BEGIN
 #define KLY_CHAR_MIN_AGE 6.0f   /* lowest age when KlyCharGates.young_ages is set */
 #define KLY_CHAR_MAX_AGE 90.0f
 #define KLY_CHAR_FILE_VERSION 1
-#define KLY_CHAR_BASE_VERSION 10 /* generator version: bump on any output change */
+#define KLY_CHAR_BASE_VERSION 11 /* generator version: bump on any output change */
 
 /* ---- parameters ------------------------------------------------------------
  * Continuous parameters, one float field each. The X-macro lists are the
@@ -112,7 +112,8 @@ typedef enum KlyCharParamFlags {
     KLY_CHAR_PARAM_AGE = 1u << 4,
     /* Changes only textures/materials (no geometry). */
     KLY_CHAR_PARAM_MATERIAL = 1u << 5,
-    /* Changes attachment geometry (hair, clothing, accessories). */
+    /* Changes attachment geometry (hair, clothing, accessories) or the
+     * placed parts (the eyes' rest). */
     KLY_CHAR_PARAM_ATTACHMENT = 1u << 6,
 } KlyCharParamFlags;
 
@@ -205,6 +206,11 @@ typedef enum KlyCharParamFlags {
     X(redness, "Hair warmth", HAIR, 0, 1, 0.15, KLY_CHAR_MAT, "Ash", "Red")                               \
     X(gray, "Gray", HAIR, 0, 1, 0, KLY_CHAR_MAT, "None", "White")                                         \
     X(brows, "Eyebrows", HAIR, 0, 1, 0.5, KLY_CHAR_MAT, "Sparse", "Thick")
+
+/* The eyes' rest: how far they look down from level when nothing turns
+ * them (a calm, lowered gaze; the eye expressions turn them from it). */
+#define KLY_CHAR_EYE_PARAMS(X)                                                                            \
+    X(gaze, "Resting gaze", EYES, 0, 1, 0.4, KLY_CHAR_PARAM_ATTACHMENT, "Level", "Lowered")
 
 #define KLY_CHAR_DECL_PARAM_(f, ...) float f;
 typedef struct KlyCharShape { KLY_CHAR_SHAPE_PARAMS(KLY_CHAR_DECL_PARAM_) } KlyCharShape;
@@ -300,6 +306,7 @@ typedef struct KlyCharHair {
 } KlyCharHair;
 
 typedef struct KlyCharEyes {
+    KLY_CHAR_EYE_PARAMS(KLY_CHAR_DECL_PARAM_)
     KlyVec3 iris;       /* sRGB */
     KlyVec3 iris_right; /* sRGB, used when heterochromia */
     bool heterochromia;

@@ -107,8 +107,11 @@ KLY_TEST(char_creator_layout_from_metadata) {
         kly_char_creator_select_tab(f.cc, t);
         kly_gui_update(f.gui, 0);
         float last_bottom = -1;
-        for (uint32_t i = 0; i < kly_char_param_count(); ++i) {
+        /* in the page's order: sections per group, rows in metadata order */
+        for (uint32_t k = 0; k < (uint32_t)KLY_CHAR_GROUP_COUNT * kly_char_param_count(); ++k) {
+            uint32_t i = k % kly_char_param_count();
             const KlyCharParamInfo *in = kly_char_param_info(i);
+            if ((uint32_t)in->group != k / kly_char_param_count()) continue;
             char id[96];
             snprintf(id, sizeof id, "cc-row-%s", in->id);
             KlyEntity row = node(&f, id);

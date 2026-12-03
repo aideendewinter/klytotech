@@ -890,9 +890,21 @@ bool render_zone_ready(KlyRenderer *r, KlyRenderZone *z, KlyRenderGraph *g) {
     return true;
 }
 
+static uint32_t unorm8(float v) { return (uint32_t)(fminf(fmaxf(v, 0.0f), 1.0f) * 255.0f + 0.5f); }
+
+static float linear_to_srgb(float v) {
+    v = fminf(fmaxf(v, 0.0f), 1.0f);
+    return v <= 0.0031308f ? v * 12.92f : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
+}
+
 static RenderGpuMaterial gpu_material(const KlyRenderer *r, const KlyMaterialDesc *d) {
     uint32_t mask = d->texture_mask;
+    float cw = d->contour_width > 0 && isfinite(d->contour_width) ? fminf(d->contour_width, 16.0f) : 0.0f;
+    uint32_t ct = unorm8(linear_to_srgb(d->contour_color.x)) | unorm8(linear_to_srgb(d->contour_color.y)) << 8 |
+                  unorm8(linear_to_srgb(d->contour_color.z)) << 16 | unorm8(isfinite(d->tempera) ? d->tempera : 0.0f) << 24;
     return (RenderGpuMaterial){
+        .contour_tempera = ct,
+        .contour_width = cw,
         .params = d->shader ? d->params : KLY_BINDLESS_NONE,
         .samplers = kly_rhi_buffer_bindless(r->rhi, r->sampler_table),
         .base_color = { d->base_color.x, d->base_color.y, d->base_color.z, d->base_color.w },

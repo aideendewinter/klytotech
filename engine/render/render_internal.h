@@ -52,7 +52,11 @@ typedef struct RenderGpuMaterial {
     float wrap, toon; /* stylized skin shading (KlyMaterialDesc) */
     uint32_t params;   /* shader-graph parameter block (NONE = defaults) */
     uint32_t samplers; /* the renderer's material sampler table */
-    uint32_t pad[2];
+    /* the built-in shader's own (pbr.slang; not in the shader-graph
+     * contract): the contour's colour multiplier (sRGB-encoded, unorm8 x 3) and the tempera
+     * amount (unorm8, top byte), the contour's width in pixels */
+    uint32_t contour_tempera;
+    float contour_width;
 } RenderGpuMaterial;
 _Static_assert(sizeof(RenderGpuMaterial) == 96, "material layout is shared with shaders");
 

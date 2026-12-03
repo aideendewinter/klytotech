@@ -357,6 +357,25 @@ static void person(int i, KlyCharacter *c) {
         ov += used;
         while (*ov == ';' || *ov == ' ') ov++;
     }
+    /* KLY_SHOT_SHAPE="person:param=value,param=value;person:...": other
+     * parameter values for the lineup's people (for reviewing faces across
+     * features: broad noses, full lips, smooth lids, round faces, ...) */
+    const char *sh = getenv("KLY_SHOT_SHAPE");
+    while (sh && *sh) {
+        int who = -1, used = 0;
+        if (sscanf(sh, " %d:%n", &who, &used) != 1 || !used) break;
+        sh += used;
+        char id[48];
+        float v;
+        while (sscanf(sh, " %47[a-z_]=%f%n", id, &v, &used) == 2) {
+            int32_t pi = kly_char_param_find(id);
+            if (who == i && pi >= 0) kly_char_set(c, (uint32_t)pi, v, NULL);
+            sh += used;
+            if (*sh == ',') sh++;
+        }
+        while (*sh && *sh != ';') sh++;
+        while (*sh == ';' || *sh == ' ') sh++;
+    }
 }
 
 /* A relaxed stance for the lineup: the creator's idle (breathing, a weight
