@@ -534,7 +534,9 @@ KLY_TEST(character_bake_default) {
 
 static void random_character(KlyRng *rng, KlyCharacter *c, const KlyCharGates *g) {
     kly_char_init(c);
+    int32_t gaze = kly_char_param_find("eye_gaze");
     for (uint32_t i = 0; i < kly_char_param_count(); ++i) {
+        if ((int32_t)i == gaze) continue; /* below: the bodies keep the sequence they had before the gaze */
         float lo, hi;
         kly_char_param_range(i, g, &lo, &hi);
         kly_char_set(c, i, lo + (hi - lo) * kly_rng_f32(rng), g);
@@ -543,6 +545,7 @@ static void random_character(KlyRng *rng, KlyCharacter *c, const KlyCharGates *g
     c->hair.facial = (int32_t)kly_rng_below(rng, KLY_CHAR_FACIAL_COUNT);
     c->skin.undertone = (int32_t)kly_rng_below(rng, 4);
     c->seed = kly_rng_u64(rng);
+    c->eyes.gaze = (float)(c->seed >> 40) / (float)(1u << 24);
 }
 
 /* Fresh bakes and bakes reached through a chain of edits give the same bytes. */
@@ -1181,6 +1184,36 @@ KLY_TEST(character_joint_rings_are_smooth) {
     for (size_t k = 0; k < KLY_ARRAY_COUNT(joint_rings); ++k)
         fprintf(stderr, "    note: %s ring over its neighbours', worst of %d bodies: %.3f\n", joint_rings[k].name, RING_BODIES, worst[k]);
     kly_char_baker_destroy(bk);
+}
+
+/* The resting gaze turns each eyeball down about its joint (the iris's
+ * pole lower by the gaze's share of CHAR_GAZE_DOWN), every vertex at the
+ * same distance from the joint, and nothing else. */
+KLY_TEST(character_resting_gaze_lowers_the_eyes) {
+    const CharBase *b = (const CharBase *)shared_base();
+    const CharBody *bd = &b->body0;
+    CharPose ps = { b, b->v0, NULL, bd->joint, bd->land, bd->eye_radius, 1.0f };
+    CharPartVec level = { 0 }, low = { 0 };
+    parts_eyes(&ps, 0.0f, &level);
+    parts_eyes(&ps, 1.0f, &low);
+    KLY_REQUIRE(level.len == 1 && low.len == 1);
+    const CharPart *a = &level.data[0], *c = &low.data[0];
+    KLY_REQUIRE(a->p.len == c->p.len && a->p.len > 0);
+    KlyVec3 e = bd->joint[J_EYE_L];
+    KlyVec3 pole_a = kly_v3_sub(a->p.data[0], e), pole_c = kly_v3_sub(c->p.data[0], e); /* the left eye's front pole */
+    float down = cm_atan2(-pole_c.y, pole_c.z) - cm_atan2(-pole_a.y, pole_a.z);
+    KLY_EXPECT(fabsf(down - CHAR_GAZE_DOWN) < 1e-3f);
+    KLY_EXPECT(fabsf(pole_c.x - pole_a.x) < 1e-6f);
+    float worst = 0;
+    for (uint32_t v = 0; v < a->p.len; ++v) {
+        KlyVec3 j = bd->joint[a->p.data[v].x >= 0 ? J_EYE_L : J_EYE_R];
+        worst = fmaxf(worst, fabsf(kly_v3_dist(a->p.data[v], j) - kly_v3_dist(c->p.data[v], j)));
+    }
+    KLY_EXPECT(worst < 1e-6f);
+    part_free(&level.data[0]);
+    part_free(&low.data[0]);
+    kly_vec_free(&level);
+    kly_vec_free(&low);
 }
 
 /* ---- .kchar files, components, saves ---- */

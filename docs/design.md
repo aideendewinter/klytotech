@@ -851,6 +851,29 @@ to the side, forward or overhead keeps the upper arm's sections within
 armpit at least 3.5 mm deep (4 overhead) where the skinning alone leaves
 a smooth web.
 Skin uses two material parameters (`KlyMaterialDesc.wrap`, `.toon`).
+Faces are drawn as painted faces, after the tempera portraits of
+Botticelli (a painting style applied to every face, not one face: each
+feature's range and the skin tones stay as wide as they were): a soft,
+warm contour line where the skin turns from the eye
+(`KlyMaterialDesc.contour_width`, `.contour_color`: the built-in
+shader's FULL path draws it from the smooth normal's turn, its width in
+pixels from that turn's screen derivative, heavier on the shadow side,
+fading far away; its colour a multiple of the surface's own,
+`.contour_color`, so the skin's is its own tone deeper and warmer and a
+garment's its colour deepened: the same drawn line on the lightest and
+the deepest tones, never black ink) with the lid crease, the lips'
+edges, the nose's wings and the mouth's corners drawn in the skin
+texture; tempera modelling (`KlyMaterialDesc.tempera`: the base colour's
+hue turned at the same Oklab chroma, towards green earth in the
+half-tones round the sun's terminator, towards rose in the lights and
+warm umber in the shadows, with a matte sheen and a wider wrap: soft
+gradations without grey); a painted flush across the cheeks, nose and
+lips; and gently elongated proportions (a high smooth forehead, a long
+straight nose with a fine bridge, heavy-lidded almond eyes, a small
+mouth with the upper lip finer than the lower, closed at rest over the
+teeth, a small round chin, a slender neck), with the eyes at rest looking a
+little down (`KlyCharEyes.gaze`, "Resting gaze", level to lowered by 14
+degrees; 0.4 by default).
 Textures are painted on the template's atlas per texel from the template
 position (so features land on the body, not the layout), in a stylized,
 painterly look: the skin (1024 square by default) with soft value dabs,
@@ -864,10 +887,12 @@ an ORM map (oilier T-zone and lips, the wetline) go with it
 `kly_char_material_desc` binds them). The eyes' normal map carries a
 cornea bulge over the iris (its highlight, and the iris's depth), a soft
 limbus, an off-white sclera shaded under the upper lid and towards the
-corners, and a large iris framed by the lids. The lids' margins follow
-an almond (pointed corners, the outer a little higher than the inner,
-the upper lid's arc over the top of the iris, the lower lid at its
-bottom) on a sphere a few hundredths of the eye's radius out, the lids'
+corners, and a large, softly painted iris framed by the lids with a
+painted highlight (a spark that stays under any light). The lids'
+margins follow a heavy-lidded almond (pointed corners, the outer a
+little higher than the inner, the upper lid's arc over the iris's upper
+part, 20 degrees above the eye's centre, the lower lid at its bottom,
+40 below) on a sphere a few hundredths of the eye's radius out, the lids'
 outer surface on one about a seventh out (the margin has a thickness and
 a dark lash line, the lower one a wet lining), and the eyeball sits on
 its joint a little back in the socket, under a soft brow arch. The thumb

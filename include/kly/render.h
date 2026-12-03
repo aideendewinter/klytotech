@@ -164,6 +164,22 @@ typedef struct KlyMaterialDesc {
      * shader draws with while the material's shader is unavailable. */
     uint32_t shader;
     uint32_t params;
+    /* A painted contour line (the built-in shader's FULL path; characters'
+     * skin and clothes): where the surface turns away from the eye
+     * (silhouettes and the folds that face away), about contour_width
+     * pixels wide (heavier on the side away from the sun, fading far
+     * away), in the base colour times contour_color (linear, 0..1: the
+     * line is the surface's own colour deepened, and shades with it); 0 =
+     * none. Under temporal AA it is averaged with
+     * the rest of the image like any edge. */
+    float contour_width;
+    KlyVec3 contour_color;
+    /* Tempera modelling (the built-in shader's FULL path, 0..1): the base
+     * colour's hue turns cooler (towards green earth) in the half-tones
+     * round the sun's terminator, warmer in the lights and deep shadows,
+     * at the same chroma (perceptual, Oklab), with a matte sheen (the
+     * roughness raised); 0 = plain. */
+    float tempera;
 } KlyMaterialDesc;
 
 /* ---- GPU data layouts (shared with shaders/render_common.slang) ---------- */

@@ -176,8 +176,11 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
     wwarm += 0.3f * broad * (0.5f - 0.5f * dab); /* the broad variation leans warm where the dabs are deeper */
     if (head || ear) {
         KlyVec3 cheek = kly_v3_add(bd->joint[J_EYE_L], kly_v3(0.012f, -0.032f, 0.0f));
-        wwarm += 0.55f * gauss(kly_v3_len2(kly_v3_sub(pl, cheek)), 0.026f);
-        wwarm += 0.65f * gauss(kly_v3_len2(kly_v3_sub(p, bd->land[L_NOSE_TIP])), 0.016f);
+        /* a painted flush (pink across the cheeks, the nose and the lips,
+         * as tempera painters laid it): soft-edged, broad */
+        wwarm += 0.75f * gauss(kly_v3_len2(kly_v3_sub(pl, cheek)), 0.024f);
+        wwarm += 0.75f * gauss(kly_v3_len2(kly_v3_sub(p, bd->land[L_NOSE_TIP])), 0.015f);
+        wwarm += 0.35f * gauss(kly_v3_len2(kly_v3_sub(p, bd->land[L_MOUTH])), 0.016f);
         wwarm += 0.25f * gauss(kly_v3_len2(kly_v3_sub(p, bd->land[L_CHIN])), 0.02f);
         if (ear) wwarm += 0.6f;
         KlyVec3 under = kly_v3_add(bd->joint[J_EYE_L], kly_v3(0.002f, -0.015f, 0.008f));
@@ -317,6 +320,10 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
             line = line * line * line * line;
             float wob = 0.6f + 0.4f * cm_noise3(kly_v3_scale(p, 900.0f), s->seed ^ 0x11u);
             h -= 0.00002f * k * line * wob * cm_smoothstep(0.0012f, 0.0006f, tx);
+            /* the upper lip a value darker than the lower (it faces down,
+             * away from the light), and a soft drawn edge round both */
+            if (dy > 0) col = mixc(col, kly_v3_scale(s->lip, 0.82f), 0.5f * k);
+            cr += 0.35f * k * gauss((e - 1.0f) * (e - 1.0f), 0.12f) * (dy > 0 ? 1.0f : 0.5f);
             /* a soft highlight along the lower lip's middle (painted) */
             if (dy < 0) col = mixc(col, kly_v3_scale(s->lip, 1.25f), 0.25f * k * gauss((dy + 0.5f * ry) * (dy + 0.5f * ry), 0.3f * ry));
         }
@@ -356,13 +363,26 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
             float w = fmaxf(0.12f, 1.3f * tx / bd->eye_radius);
             float fold = cm_exp(-((r - 1.42f) / w) * ((r - 1.42f) / w)) * cm_smoothstep(1.2f, 0.5f, fabsf(d.x) / bd->eye_radius);
             h -= 0.00010f * fold * (0.12f / w);
-            cr += 0.2f * fold;
+            cr += 0.8f * fold; /* drawn: the lid's contour line */
             ao -= 0.08f * fold;
         }
         if (p.z > m.z - 0.012f && fabsf(dy) < 0.0016f && e < 0.9f) {
             float k = cm_smoothstep(0.0016f, 0.0004f, fabsf(dy)) * cm_smoothstep(0.9f, 0.5f, e);
             col = mixc(col, kly_v3_scale(s->lip, 0.45f), 0.6f * k);
             ao -= 0.3f * k;
+        }
+        /* the mouth's corners: small soft hollows, a calm closed mouth */
+        cr += 0.45f * gauss(kly_v3_len2(kly_v3_sub(pl, bd->land[L_MOUTH_L])), 0.0028f);
+        /* the nose's wings: their crease into the cheek drawn as a line */
+        {
+            KlyVec3 tp = bd->land[L_NOSE_TIP];
+            float hs = bd->eye_radius / 0.0135f;
+            KlyVec3 al = kly_v3_add(kly_v3(fabsf(tp.x), tp.y, tp.z), kly_v3(0.0130f * hs, -0.0045f * hs, -0.0175f * hs));
+            KlyVec3 dd = kly_v3_sub(pl, al);
+            float rr = sqrtf(dd.x * dd.x + dd.y * dd.y) / (0.0072f * hs);
+            float wg = fmaxf(0.16f, 1.3f * tx / (0.0072f * hs));
+            if (dd.z > -0.006f * hs && dd.x > -0.002f * hs)
+                cr += 0.4f * cm_exp(-((rr - 1.0f) / wg) * ((rr - 1.0f) / wg)) * cm_smoothstep(0.004f * hs, -0.001f * hs, dd.y);
         }
         /* an oilier T-zone, nose most */
         KlyVec3 tip = bd->land[L_NOSE_TIP], brow = bd->land[L_BROW];
@@ -643,7 +663,7 @@ void skin_texture(const CharBase *b, const CharTexel *g, uint32_t size, const Kl
     s.wet = lab_lin(kly_v3(L * 0.5f + 30.0f, lab.y + 16.0f, lab.z + 4.0f));
     /* the painterly shifts: in L*a*b* from the tone, so deep tones darken
      * into richer browns and light ones flush pink, neither greys */
-    s.d_warm = kly_v3_sub(lab_lin(kly_v3(L - 2.5f + 0.8f * deep, lab.y + 7.5f - 2.0f * deep, lab.z + 2.5f)), s.base);
+    s.d_warm = kly_v3_sub(lab_lin(kly_v3(L - 2.5f + 0.8f * deep, lab.y + 8.5f - 2.0f * deep, lab.z + 1.5f)), s.base);
     s.d_cool = kly_v3_sub(lab_lin(kly_v3(L - 2.0f - 1.0f * deep, lab.y + 3.0f, lab.z - 3.0f + 1.0f * deep)), s.base); /* towards violet, never green */
     s.d_light = kly_v3_sub(lab_lin(kly_v3(L + 3.0f + 1.0f * deep, lab.y - 0.5f, lab.z + 0.8f)), s.base);
     s.d_dark = kly_v3_sub(lab_lin(kly_v3(L - 3.5f - 1.0f * deep, lab.y + 1.8f + 1.0f * deep, lab.z + 2.8f + 1.0f * deep)), s.base);
@@ -711,23 +731,34 @@ static bool eye_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out)
     float rr = sqrtf(dx * dx + dy * dy), th = rr * KLY_PI;
     float ang = cm_atan2(dy, dx);
     KlyVec3 col;
-    const float pupil = 0.27f, iris_r = 0.74f; /* a large iris reads at game distances; the lids frame it */
+    /* a large iris reads at game distances; the heavy lids frame it, the
+     * upper one over its top */
+    const float pupil = 0.23f, iris_r = 0.64f;
     float rough = 0.12f;
     if (th < iris_r + 0.06f) {
         float t = cm_saturate((th - pupil) / (iris_r - pupil));
         /* fibres radiating out, brighter near the pupil's collarette, a
          * darker soft limbal ring; painted, not photographic */
-        float streak = 0.78f + 0.3f * cm_noise3(kly_v3(cm_cos(ang) * 7.0f, cm_sin(ang) * 7.0f, t * 3.0f), 5u + (uint32_t)side);
-        float dabs = 0.92f + 0.12f * cm_noise3(kly_v3(cm_cos(ang) * 2.5f, cm_sin(ang) * 2.5f, t * 1.5f), 9u + (uint32_t)side);
-        col = kly_v3_scale(iris, streak * dabs * (1.18f - 0.5f * t * t));
-        col = kly_v3_lerp(col, kly_v3_scale(iris, 1.5f), 0.3f * cm_smoothstep(0.25f, 0.0f, t)); /* collarette */
-        col = kly_v3_lerp(col, kly_v3_scale(iris, 0.5f), 0.7f * cm_smoothstep(0.7f, 1.0f, t));       /* limbal ring */
+        float streak = 0.86f + 0.18f * cm_noise3(kly_v3(cm_cos(ang) * 6.0f, cm_sin(ang) * 6.0f, t * 2.5f), 5u + (uint32_t)side);
+        float dabs = 0.94f + 0.1f * cm_noise3(kly_v3(cm_cos(ang) * 2.5f, cm_sin(ang) * 2.5f, t * 1.5f), 9u + (uint32_t)side);
+        col = kly_v3_scale(iris, streak * dabs * (1.12f - 0.4f * t * t));
+        col = kly_v3_lerp(col, kly_v3_scale(iris, 1.4f), 0.3f * cm_smoothstep(0.3f, 0.0f, t)); /* collarette */
+        col = kly_v3_lerp(col, kly_v3_scale(iris, 0.55f), 0.6f * cm_smoothstep(0.6f, 1.0f, t)); /* a soft limbal ring */
         /* the upper lid's shadow on the iris: depth under the cornea */
         col = kly_v3_scale(col, 1.0f - 0.2f * cm_smoothstep(-0.1f, 0.55f, dy / (iris_r / KLY_PI)) * cm_smoothstep(1.05f, 0.3f, t));
         if (th < pupil) col = kly_v3(0.008f, 0.008f, 0.01f);
         else col = kly_v3_lerp(kly_v3(0.008f, 0.008f, 0.01f), col, cm_smoothstep(pupil, pupil + 0.025f, th));
+        /* a painted highlight: a soft window of light up and to one side
+         * on the iris (the same side in both eyes, as painters set it), so
+         * the eyes keep a living spark under any light */
+        {
+            float hx = 0.28f * iris_r, hy = 0.36f * iris_r; /* +dy is up the eye, +dx its +x */
+            float hd = ((th * cm_cos(ang) - hx) * (th * cm_cos(ang) - hx) + (th * cm_sin(ang) - hy) * (th * cm_sin(ang) - hy)) /
+                       (0.13f * iris_r * 0.13f * iris_r);
+            col = kly_v3_lerp(col, kly_v3(0.62f, 0.60f, 0.56f), 0.75f * cm_exp(-hd * hd));
+        }
         /* soft limbus: the iris fades into the sclera */
-        col = kly_v3_lerp(col, e->sclera, cm_smoothstep(iris_r - 0.01f, iris_r + 0.06f, th));
+        col = kly_v3_lerp(col, e->sclera, cm_smoothstep(iris_r - 0.02f, iris_r + 0.08f, th));
         rough = 0.16f;
     } else {
         col = e->sclera;

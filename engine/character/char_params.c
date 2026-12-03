@@ -30,9 +30,13 @@ KlyTypeId KlyCharacter__kly_type;
     { "hair_" #f, label, lmin, lmax, "hair." #f, P_GROUP_(g), (float)(lo), (float)(hi), (float)(def), (fl),   \
       (uint32_t)(offsetof(KlyCharacter, hair) + offsetof(KlyCharHair, f)) },
 
+#define P_EYES_(f, label, g, lo, hi, def, fl, lmin, lmax)                                                  \
+    { "eye_" #f, label, lmin, lmax, "eyes." #f, P_GROUP_(g), (float)(lo), (float)(hi), (float)(def), (fl),     \
+      (uint32_t)(offsetof(KlyCharacter, eyes) + offsetof(KlyCharEyes, f)) },
+
 static const KlyCharParamInfo g_params[] = {
     KLY_CHAR_SHAPE_PARAMS(P_SHAPE_) KLY_CHAR_ANATOMY_PARAMS(P_ANAT_) KLY_CHAR_SKIN_PARAMS(P_SKIN_)
-        KLY_CHAR_HAIR_PARAMS(P_HAIR_)
+        KLY_CHAR_HAIR_PARAMS(P_HAIR_) KLY_CHAR_EYE_PARAMS(P_EYES_)
 };
 #define PARAM_COUNT ((uint32_t)KLY_ARRAY_COUNT(g_params))
 
@@ -473,6 +477,7 @@ KlyCharGates kly_char_gates_from_settings(const KlySettings *s, bool project_nud
 #define R_ANAT_(f, l, g, lo, hi, ...) F_FLOAT_(KlyCharAnatomy, f, lo, hi),
 #define R_SKIN_(f, l, g, lo, hi, ...) F_FLOAT_(KlyCharSkin, f, lo, hi),
 #define R_HAIR_(f, l, g, lo, hi, ...) F_FLOAT_(KlyCharHair, f, lo, hi),
+#define R_EYES_(f, l, g, lo, hi, ...) F_FLOAT_(KlyCharEyes, f, lo, hi),
 
 static void char_ctor(void *ptr, uint32_t count, const KlyTypeDesc *type) {
     KlyCharacter *c = ptr;
@@ -558,6 +563,7 @@ static void register_nested(KlyTypeRegistry *t) {
         { .name = "dye", .type = KLY_TYPE_VEC3, .offset = offsetof(KlyCharHair, dye), .color = true },
     };
     static const KlyFieldDesc eyes_f[] = {
+        KLY_CHAR_EYE_PARAMS(R_EYES_)
         { .name = "iris", .type = KLY_TYPE_VEC3, .offset = offsetof(KlyCharEyes, iris), .color = true },
         { .name = "iris_right", .type = KLY_TYPE_VEC3, .offset = offsetof(KlyCharEyes, iris_right), .color = true },
         { .name = "heterochromia", .type = KLY_TYPE_BOOL, .offset = offsetof(KlyCharEyes, heterochromia) },

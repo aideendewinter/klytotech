@@ -101,6 +101,27 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   and the hair cap out again (`KlyCharBake.crease_rest`): about 2 ms on
   one thread and 1.2 on four workers for 1900 garment vertices, 0.9-1 ms
   for the long hair's cap alone, and writing them into the mesh 0.04 ms.
+- Painted faces (`pbr.slang`'s contour and tempera, `char_body.c`,
+  `char_skin.c`): the contour is drawn by the built-in shader's FULL path
+  only (the BASIC path and shader-graph materials draw none) from the
+  smooth normal's turn from the eye, so it follows silhouettes and the
+  folds that face away; creases seen face on (the lid crease, the lips'
+  edges, the nose's wings, the mouth's corners) are painted into the skin
+  instead, and where one form passes in front of another without turning
+  away (a cheek over the far nose wing in three quarter) there is no line.
+  Its width follows the turn's screen derivative, so it widens a little
+  where a broad form turns slowly, and it fades out once a pixel covers
+  more than about 12 mm. The tempera half-tones follow the sun alone
+  (local lights shade without the hue's turn) and know no cast shadows.
+  The upper lids rest at 20 degrees above the eye's centre, the lower ones
+  stay at 40 below: raising the lower lid too (a narrower almond, nearer
+  the paintings) made a blink's upper lid, whose outer surface sits
+  further out than the lower lid's margin, cross it (0.3 mm at 31
+  degrees, 0.5 at 36). The lips' seam is a narrow gap at rest (about a
+  millimetre, the cage's own); the teeth and tongue sit behind it, so it
+  reads as a dark line, and open lips show the teeth a little less than
+  before. Brows are painted with the hair (not arched by the face's
+  stylization).
 - Shading and textures (`char_skin.c`, `char_cloth.c`, `char_paint.c`):
   the face gets a small part of the atlas (about 200 by 100 texels of
   the 1024 square skin), so its pores and fine lines are band-limited
