@@ -237,6 +237,7 @@ void cage_free(CageOut *c);
 #define CHAR_LID_RIM 1.05f
 #define CHAR_LID_OUTER 1.15f
 #define CHAR_EYEBALL_SCALE 1.025f /* the eyeball part's radius over the eye's */
+#define CHAR_GAZE_DOWN (14.0f * KLY_DEG2RAD) /* the eyes' rest at KlyCharEyes.gaze 1 */
 KlyVec3 char_eye_rim_dir(float phi);
 
 /* ---- the base ----------------------------------------------------------------- */
@@ -673,7 +674,8 @@ void hair_texture(KlyCharBytes *px, uint32_t *w, uint32_t *h, uint32_t *mips, st
 void hair_colorize(uint8_t *px, size_t texels, KlyVec3 hair_srgb);
 
 /* Parts made at bake time from the pose. */
-void parts_eyes(const CharPose *ps, CharPartVec *out);
+/* gaze: KlyCharEyes.gaze (0 level .. 1 lowered by CHAR_GAZE_DOWN) */
+void parts_eyes(const CharPose *ps, float gaze, CharPartVec *out);
 void parts_mouth(const CharPose *ps, CharPartVec *out);
 void parts_glasses(const CharPose *ps, int style, CharPartVec *out);
 void parts_hearing_aids(const CharPose *ps, int which, CharPartVec *out);

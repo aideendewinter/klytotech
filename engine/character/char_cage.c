@@ -340,8 +340,8 @@ KlyVec3 char_eye_rim_dir(float phi) {
     float el_c = (c >= 0 ? 3.0f : -1.5f) * D * c * c;
     float w = 1.0f - c * c; /* 0 at the corners, 1 across the middle */
     float el;
-    if (s >= 0) /* the upper lid: an arc peaking a little to the inside, over the iris's top */
-        el = el_c + 30.0f * D * cm_pow(w, 0.62f) * (1.0f - 0.12f * c);
+    if (s >= 0) /* the upper lid: heavy, an arc peaking a little to the inside, over the iris's upper part */
+        el = el_c + 20.0f * D * cm_pow(w, 0.62f) * (1.0f - 0.12f * c);
     else /* the lower lid: flatter, lowest a little to the outside, at the iris's bottom */
         el = el_c - 40.0f * D * cm_pow(w, 0.80f) * (1.0f + 0.08f * c);
     float az = c * az_c;
@@ -387,7 +387,7 @@ static void build_mouth(Cage *cg, const uint32_t *outer) {
     /* loop order: lower-right, lower-mid, lower-left, left corner, upper-left, upper-mid, upper-right, right corner */
     static const float xs[8] = { -0.55f, 0, 0.55f, 1.0f, 0.55f, 0, -0.55f, -1.0f };
     static const float yv[8] = { -0.0095f, -0.0105f, -0.0095f, 0, 0.0080f, 0.0092f, 0.0080f, 0 };
-    static const float yc[8] = { -0.0008f, -0.0008f, -0.0008f, 0, 0.0008f, 0.0008f, 0.0008f, 0 };
+    static const float yc[8] = { -0.0004f, -0.0004f, -0.0004f, 0, 0.0004f, 0.0004f, 0.0004f, 0 }; /* nearly closed at rest */
     static const float yb[8] = { -0.012f, -0.014f, -0.012f, 0, 0.009f, 0.010f, 0.009f, 0 };
     uint32_t V[8], C[8], B[8];
     uint32_t mask = GB(G_HEAD);

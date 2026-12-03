@@ -929,7 +929,7 @@ static void cap_part(const CharBase *b, const KlyVec3 *pw, const KlyVec3 *dw, co
 static void rigid_gen_eval(const CharBase *b, const RigidGen *g, const CharPose *ps, const KlyVec3 *dw, const uint8_t *in_s,
                            CharPartVec *out) {
     switch (g->kind) {
-    case RG_EYES: parts_eyes(ps, out); break;
+    case RG_EYES: parts_eyes(ps, g->farg, out); break;
     case RG_MOUTH: parts_mouth(ps, out); break;
     case RG_CAP: {
         CharPart *cp = kly_vec_push_zero(out);
@@ -2932,6 +2932,16 @@ static KlyVec4 lin4(KlyVec3 srgb, float a) {
     return kly_v4(l.x, l.y, l.z, a);
 }
 
+/* The painted contour (KlyMaterialDesc.contour_*): a line in the
+ * surface's own colour, deeper and warmer (on skin a warm brown, as a
+ * tempera painter's limned contour, on the lightest and the deepest tones
+ * alike: a multiple of the texel's own colour, so no tone is baked into
+ * the material). */
+static void contour_for(KlyMaterialDesc *d, KlyVec3 mul, float width) {
+    d->contour_width = width;
+    d->contour_color = mul;
+}
+
 static void material_for(KlyCharBaker *bk, int slot, const KlyCharacter *c, bool textures, KlyCharMaterial *m) {
     memset(m, 0, sizeof *m);
     KlyMaterialDesc *d = &m->desc;
@@ -2949,8 +2959,10 @@ static void material_for(KlyCharBaker *bk, int slot, const KlyCharacter *c, bool
     case MAT_SKIN:
         snprintf(name, 32, "skin");
         d->roughness = 0.52f;
-        d->wrap = 0.45f;
+        d->wrap = toon ? 0.45f : 0.6f;
         d->toon = toon ? 3.0f : 0.0f;
+        contour_for(d, kly_v3(0.30f, 0.20f, 0.14f), 2.0f);
+        d->tempera = toon ? 0.0f : 1.0f; /* the painted look's modelling (toon has its bands) */
         if (textures) {
             USE_TEX_(TEX_SKIN);
             d->roughness = CHAR_SKIN_ROUGH; /* the ORM map's roughness is relative to it */
@@ -3062,6 +3074,7 @@ static void material_for(KlyCharBaker *bk, int slot, const KlyCharacter *c, bool
                 d->roughness = CHAR_CLOTH_ROUGH;
                 d->wrap = 0.2f;
             }
+            contour_for(d, kly_v3(0.36f, 0.30f, 0.26f), 1.6f);
         }
         break;
     }
@@ -3727,7 +3740,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     for (uint32_t i = 0; i < bk->parts.len; ++i) part_free(&bk->parts.data[i]);
     kly_vec_clear(&bk->parts);
     bk->nrgen = 0;
-    rigid_gen_add(bk, &ps, RG_EYES, 0, 0, 0, 0);
+    rigid_gen_add(bk, &ps, RG_EYES, 0, 0, 0, cm_saturate(c.eyes.gaze));
     rigid_gen_add(bk, &ps, RG_MOUTH, 0, 0, 0, 0);
     for (int l = 0; l < KLY_CHAR_LIMB_COUNT; ++l) {
         int cut = c.limbs[l].cut;

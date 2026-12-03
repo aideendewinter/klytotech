@@ -399,18 +399,18 @@ void body_eval(const float *sp, CharBody *out) {
     /* ---- landmarks (unposed) ---- */
     float fl = 1.0f + 0.06f * P(face_length) - 0.10f * child;
     float mw = 1.0f + 0.15f * P(mouth_width) - 0.08f * child;
-    float mouth_y = -0.071f * fl + 0.006f * P(mouth_height);
-    float chin_y = -0.115f * fl * (1.0f + 0.07f * P(chin_length));
+    float mouth_y = -0.073f * fl + 0.006f * P(mouth_height);
+    float chin_y = -0.119f * fl * (1.0f + 0.07f * P(chin_length));
     KlyVec3 *Lm = b->land;
     Lm[L_HEAD_TOP] = T[J_HEAD];
     Lm[L_HEAD_CENTER] = hc;
     Lm[L_HEAD_BACK] = HP(0, 0.0f, -0.098f);
     Lm[L_CHIN] = HP(0, chin_y - 0.004f, 0.078f);
     Lm[L_MOUTH] = HP(0, mouth_y, 0.094f);
-    Lm[L_MOUTH_L] = HP(0.024f * mw, mouth_y + 0.001f, 0.081f);
+    Lm[L_MOUTH_L] = HP(0.0222f * mw, mouth_y + 0.001f, 0.0815f);
     Lm[L_MOUTH_R] = mx(Lm[L_MOUTH_L]);
     float nl = 1.0f + 0.15f * P(nose_length) - 0.25f * child + 0.05f * old;
-    Lm[L_NOSE_TIP] = HP(0, -0.036f * nl + 0.004f * P(nose_tip), 0.114f + 0.006f * (nl - 1.0f) + 0.004f * P(nose_bridge));
+    Lm[L_NOSE_TIP] = HP(0, -0.0375f * nl + 0.004f * P(nose_tip), 0.114f + 0.006f * (nl - 1.0f) + 0.004f * P(nose_bridge));
     Lm[L_NOSE_BRIDGE] = HP(0, 0.0f, 0.084f + 0.004f * P(nose_bridge));
     float es = 1.0f + 0.15f * P(ear_size) + 0.08f * old;
     Lm[L_EAR_L] = HP(0.079f, -0.012f, -0.012f);
@@ -478,22 +478,22 @@ void body_eval(const float *sp, CharBody *out) {
 
     /* neck */
     float nw = 1.0f + 0.12f * P(neck_width) + 0.12f * masc - 0.08f * fem + 0.06f * mm + 0.05f * fatr - 0.08f * child;
-    cone(b, J_NECK, G_NECK, kly_v3(0, neck_y - 0.03f, -0.03f), kly_v3(0, headj_y + 0.025f, -0.006f), 0.052f * nw,
-         0.046f * nw, 0.03f);
+    cone(b, J_NECK, G_NECK, kly_v3(0, neck_y - 0.03f, -0.03f), kly_v3(0, headj_y + 0.025f, -0.006f), 0.051f * nw,
+         0.0435f * nw, 0.03f);
 
     /* head */
     float fw = 1.0f + 0.08f * P(face_width) + 0.05f * P(fat_face) + 0.04f * child;
     float jw = 1.0f + 0.12f * P(jaw_width) + 0.10f * masc - 0.07f * fem - 0.06f * child + 0.05f * P(fat_face);
     float cw = 1.0f + 0.25f * P(chin_width) + 0.15f * masc - 0.10f * fem;
-    ellipsoid(b, J_HEAD, G_HEAD, HP(0, 0.008f, -0.010f), kly_v3(0.077f * hs * (1.0f + 0.03f * P(face_width)), 0.092f * hs, 0.100f * hs),
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0, 0.010f, -0.010f), kly_v3(0.075f * hs * (1.0f + 0.03f * P(face_width)), 0.095f * hs, 0.100f * hs),
               0.03f);
-    ellipsoid(b, J_HEAD, G_HEAD, HP(0, -0.052f * fl, 0.030f), kly_v3(0.062f * fw * hs, 0.050f * fl * hs, 0.064f * hs), 0.04f);
-    ellipsoid(b, J_HEAD, G_HEAD, HP(0, -0.083f * fl, 0.028f),
-              kly_v3(0.056f * jw * hs, 0.032f * hs, 0.058f * hs * (1.0f - 0.08f * child)), 0.03f);
-    ellipsoid(b, J_HEAD, G_HEAD, HP(0, chin_y + 0.004f, 0.073f), kly_v3(0.020f * cw * hs, 0.017f * hs, 0.016f * hs), 0.025f);
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0, -0.054f * fl, 0.030f), kly_v3(0.059f * fw * hs, 0.054f * fl * hs, 0.064f * hs), 0.04f);
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0, -0.086f * fl, 0.028f),
+              kly_v3(0.054f * jw * hs, 0.032f * hs, 0.058f * hs * (1.0f - 0.08f * child)), 0.03f);
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0, chin_y + 0.0045f, 0.073f), kly_v3(0.018f * cw * hs, 0.0165f * hs, 0.016f * hs), 0.025f);
     ellipsoid(b, J_HEAD, G_HEAD, HP(0, 0.022f + 0.006f * P(brow_height), 0.082f),
               kly_v3(0.050f * hs, 0.016f * hs,
-                     0.0075f * hs * cm_clamp(1.0f + 0.6f * P(brow_ridge) + 0.8f * masc - 0.4f * fem - 0.6f * child, 0.2f, 3.0f)),
+                     0.0065f * hs * cm_clamp(1.0f + 0.6f * P(brow_ridge) + 0.8f * masc - 0.4f * fem - 0.6f * child, 0.2f, 3.0f)),
               0.022f);
     /* eyelids: the orbit is recessed, then the skin around each eyeball
      * hugs a sphere slightly larger than the eye (the mesh's lid rim opens
@@ -524,13 +524,13 @@ void body_eval(const float *sp, CharBody *out) {
     /* nose */
     float nwid = 1.0f + 0.2f * P(nose_width) + 0.05f * masc - 0.1f * child;
     KlyVec3 tip = Lm[L_NOSE_TIP];
-    cone(b, J_HEAD, G_NOSE, HP(0, 0.004f, 0.080f + 0.004f * P(nose_bridge)),
-         kly_v3_add(tip, kly_v3(0, 0.006f * hs, -0.005f * hs)), 0.0050f * hs * nwid, 0.0080f * hs * nwid, 0.010f);
+    cone(b, J_HEAD, G_NOSE, HP(0, 0.005f, 0.0795f + 0.004f * P(nose_bridge)),
+         kly_v3_add(tip, kly_v3(0, 0.005f * hs, -0.0050f * hs)), 0.0050f * hs * nwid, 0.0074f * hs * nwid, 0.014f);
     /* the tip: a soft wedge (narrower than deep, the lobule a little
      * below its point) rather than a ball, so it reads defined in three
      * quarter */
     ellipsoid(b, J_HEAD, G_NOSE, kly_v3_add(tip, kly_v3(0, -0.0005f * hs, -0.0075f * hs)),
-              kly_v3(0.0084f * nwid * hs, 0.0078f * hs, 0.0088f * hs), 0.007f);
+              kly_v3(0.0078f * nwid * hs, 0.0080f * hs, 0.0086f * hs), 0.007f);
     first = b->prim_count;
     /* the wings (alae): flatter and further back, tucked into the cheek */
     ellipsoid_along(b, J_HEAD, G_NOSE, kly_v3_add(tip, kly_v3(0.0118f * nwid * hs, -0.0045f * hs, -0.0185f * hs)),
@@ -544,10 +544,10 @@ void body_eval(const float *sp, CharBody *out) {
     mirror_prims(b, first);
     /* lips */
     float lu = 1.0f + 0.35f * P(lip_upper) + 0.10f * fem - 0.2f * old, ll = 1.0f + 0.35f * P(lip_lower) + 0.10f * fem - 0.2f * old;
-    ellipsoid(b, J_HEAD, G_HEAD, HP(0, mouth_y + 0.007f, 0.085f),
-              kly_v3(0.022f * mw * hs, 0.0065f * lu * hs, 0.0088f * lu * hs), 0.010f);
-    ellipsoid(b, J_HEAD, G_HEAD, HP(0, mouth_y - 0.008f, 0.083f),
-              kly_v3(0.019f * mw * hs, 0.0075f * ll * hs, 0.0090f * ll * hs), 0.010f);
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0, mouth_y + 0.0065f, 0.085f),
+              kly_v3(0.0205f * mw * hs, 0.0058f * lu * hs, 0.0084f * lu * hs), 0.010f);
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0, mouth_y - 0.0085f, 0.0838f),
+              kly_v3(0.0178f * mw * hs, 0.0083f * ll * hs, 0.0096f * ll * hs), 0.010f);
     /* the line where the lips meet */
     ellipsoid(b, J_HEAD, G_HEAD, kly_v3_add(Lm[L_MOUTH], kly_v3(0, 0, -0.004f * hs)),
               kly_v3(0.95f * (Lm[L_MOUTH_L].x), 0.0011f * hs, 0.0075f * hs), 0.0025f);
