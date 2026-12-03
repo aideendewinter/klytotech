@@ -188,12 +188,16 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   refinements within about 10%: the shells' copies at UV seams).
 - Hair (`char_sculpt.c`, `char_hair.c`, `char_locks.c`, `char_beard.c`):
   the sculpted hair's vertices cost live shapes' bakes, though less than
-  they did. `character_bake_timings`, ReleaseFast, a 4-core VM busy with
-  other builds (figures about a third above a quiet one's), with live
-  shapes and long hair, before / after the last changes: on one thread
-  an interactive hip width drag 28 / 21 ms, shoulder width 42 / 25, leg
-  length 51 / 27, their refinement 103 / 62 ms; the same with no hair 16
-  ms and 46 ms. Two things made the difference: a live target that moves
+  they did. `character_bake_timings`, ReleaseFast, the 4-core VM, with
+  live shapes, long hair and a t-shirt and pants, before / after the last
+  changes (in the same session; the face pass merged in between): on one
+  thread an interactive hip width drag 24.5 / 19.9 ms, shoulder width
+  37.0 / 23.3, leg length 39.2 / 25.9, their refinement 90 / 58 ms; on
+  four workers 11.9 / 10.7, 14.8 / 11.2, 15.0 / 11.6 and 27 / 19 ms
+  (below the lock cards' figures; with no hair, in a busier run than
+  these, hip width 16 ms and its refinement 46 on one thread). Hair
+  length drags and first bakes are unchanged (long 26.9, short 23.4,
+  coily 39.3 ms on one thread). Two things made the difference: a live target that moves
   the hair's colliders but not where a guide comes to rest leaves the
   guide and its hanging locks alone (they were made again, lock by lock,
   for every such target), and the sculpted styles' cap and beard shell
