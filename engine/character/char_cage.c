@@ -341,10 +341,48 @@ KlyVec3 char_eye_rim_dir(float phi) {
     float w = 1.0f - c * c; /* 0 at the corners, 1 across the middle */
     float el;
     if (s >= 0) /* the upper lid: heavy, an arc peaking a little to the inside, over the iris's upper part */
-        el = el_c + 20.0f * D * cm_pow(w, 0.62f) * (1.0f - 0.12f * c);
+        el = el_c + 14.0f * D * cm_pow(w, 0.62f) * (1.0f - 0.12f * c);
     else /* the lower lid: flatter, lowest a little to the outside, at the iris's bottom */
         el = el_c - 40.0f * D * cm_pow(w, 0.80f) * (1.0f + 0.08f * c);
     float az = c * az_c;
+    float ce = cm_cos(el);
+    return kly_v3(ce * cm_sin(az), cm_sin(el), ce * cm_cos(az));
+}
+
+float char_eye_rim_phi(KlyVec3 d) {
+    /* the closest point of the cage's margin polygon (its corners at
+     * phi = 0, 45, ..., 315 degrees on the rim), seen from the front;
+     * points whose closest is one of its corners spread round it by their
+     * direction from it (so no two nearby points share a place) */
+    float best = 1e9f, phi = 0, spread = 0;
+    for (int k = 0; k < 8; ++k) {
+        KlyVec3 a = char_eye_rim_dir((float)k * 0.25f * KLY_PI), c = char_eye_rim_dir((float)(k + 1) * 0.25f * KLY_PI);
+        float ex = c.x - a.x, ey = c.y - a.y, l2 = ex * ex + ey * ey;
+        float t = l2 > 0 ? ((d.x - a.x) * ex + (d.y - a.y) * ey) / l2 : 0;
+        float tc = cm_saturate(t);
+        float dx = a.x + ex * tc - d.x, dy = a.y + ey * tc - d.y, dd = dx * dx + dy * dy;
+        if (dd < best) {
+            best = dd, phi = ((float)k + tc) * 0.25f * KLY_PI;
+            /* past the segment's end: how far round the corner, as a share
+             * of the segment */
+            spread = l2 > 0 && (t < 0 || t > 1) ? 0.15f * (t < 0 ? t : t - 1.0f) : 0.0f;
+        }
+    }
+    return phi + cm_clamp(spread, -0.1f, 0.1f) * 0.25f * KLY_PI;
+}
+
+/* The lid crease ring's direction about the eye (the left eye's frame, as
+ * char_eye_rim_dir): above the upper lid the fold where the lid's
+ * thickness tucks under the orbit's skin, below the lower lid its soft
+ * junction with the cheek, a little wider than the corners. */
+KlyVec3 char_eye_fold_dir(float phi) {
+    const float D = KLY_DEG2RAD;
+    KlyVec3 rd = char_eye_rim_dir(phi);
+    float c = cm_cos(phi), s = cm_sin(phi), w = 1.0f - c * c;
+    float el = cm_atan2(rd.y, sqrtf(rd.x * rd.x + rd.z * rd.z)), az = cm_atan2(rd.x, rd.z);
+    if (s >= 0) el += 24.0f * D * sqrtf(w) * (1.0f - 0.15f * c);
+    else el -= 8.0f * D * sqrtf(w);
+    az += (c >= 0 ? 8.0f : 6.0f) * D * c;
     float ce = cm_cos(el);
     return kly_v3(ce * cm_sin(az), cm_sin(el), ce * cm_cos(az));
 }
@@ -355,62 +393,80 @@ static void build_eye(Cage *cg, int side, const uint32_t *outer) {
     float r = b->eye_radius;
     KlyVec3 xo = kly_v3(side ? -1.0f : 1.0f, 0, 0), yu = kly_v3(0, 1, 0), zf = kly_v3(0, 0, 1);
     static const float phi_deg[8] = { 225, 270, 315, 0, 45, 90, 135, 180 };
-    uint32_t rim[8], s1[8], s2[8];
+    uint32_t fold[8], rim[8], s1[8];
     for (int i = 0; i < 8; ++i) {
         float ph = phi_deg[i] * KLY_DEG2RAD;
         float c = cm_cos(ph), s = cm_sin(ph);
-        float a1 = 95.0f * KLY_DEG2RAD, a2 = 135.0f * KLY_DEG2RAD;
+        float a1 = 100.0f * KLY_DEG2RAD;
         KlyVec3 dp = kly_v3_add(kly_v3_scale(xo, c), kly_v3_scale(yu, s));
-        KlyVec3 rd = char_eye_rim_dir(ph);
+        KlyVec3 rd = char_eye_rim_dir(ph), fd = char_eye_fold_dir(ph);
         KlyVec3 d0 = kly_v3_add(kly_v3_add(kly_v3_scale(xo, rd.x), kly_v3_scale(yu, rd.y)), kly_v3_scale(zf, rd.z));
+        KlyVec3 df = kly_v3_add(kly_v3_add(kly_v3_scale(xo, fd.x), kly_v3_scale(yu, fd.y)), kly_v3_scale(zf, fd.z));
         KlyVec3 d1 = kly_v3_add(kly_v3_scale(dp, cm_sin(a1)), kly_v3_scale(zf, cm_cos(a1)));
-        KlyVec3 d2 = kly_v3_add(kly_v3_scale(dp, cm_sin(a2)), kly_v3_scale(zf, cm_cos(a2)));
+        /* the fold ring is fitted to the field (its crease); the margin
+         * and the socket behind it are placed on the eye */
+        fold[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(df, r * CHAR_LID_FOLD)), false);
         rim[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(d0, r * CHAR_LID_RIM)), true);
-        s1[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(d1, r * 1.10f)), true);
-        s2[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(d2, r * 1.04f)), true);
+        s1[i] = vtx(cg, kly_v3_add(e, kly_v3_scale(d1, r * 1.08f)), true);
     }
     for (int i = 0; i < 8; ++i) {
         int i1 = (i + 1) % 8;
         bool upper = phi_deg[i] <= 180 && phi_deg[i1] <= 180 && !(phi_deg[i] == 0 && phi_deg[i1] == 180);
-        uint32_t q[4] = { outer[i], outer[i1], rim[i1], rim[i] };
+        /* the orbit's skin round the lids (the brow's underside above, the
+         * cheek below), then the lid itself, crease to margin */
+        uint32_t q0[4] = { outer[i], outer[i1], fold[i1], fold[i] };
+        face(cg, q0, 4, G_HEAD, 0, 0);
+        uint32_t q[4] = { fold[i], fold[i1], rim[i1], rim[i] };
         face(cg, q, 4, G_HEAD, 0, upper ? FL_LID_UPPER : FL_LID_LOWER);
     }
     band_quads(cg, rim, s1, 8, G_HEAD, 0, FL_EYE_SOCKET);
-    band_quads(cg, s1, s2, 8, G_HEAD, 0, FL_EYE_SOCKET);
-    cap(cg, s2, 8, G_HEAD, 0, FL_EYE_SOCKET);
+    cap(cg, s1, 8, G_HEAD, 0, FL_EYE_SOCKET);
 }
 
+/* The mouth: a loop of 12 round the lips (the corners and five along each
+ * lip), and rings from the skin round the mouth in to the vermilion's
+ * border (the lip line: the cupid's bow above, peaks either side of the
+ * philtrum's dip, and the lower lip's fuller curve), the lips' fronts,
+ * the closed line between them and the mouth's interior. */
+#define MOUTH_N 12
 static void build_mouth(Cage *cg, const uint32_t *outer) {
     const CharBody *b = cg->b;
     KlyVec3 m = b->land[L_MOUTH], ml = b->land[L_MOUTH_L];
     float cx = ml.x;
-    /* loop order: lower-right, lower-mid, lower-left, left corner, upper-left, upper-mid, upper-right, right corner */
-    static const float xs[8] = { -0.55f, 0, 0.55f, 1.0f, 0.55f, 0, -0.55f, -1.0f };
-    static const float yv[8] = { -0.0095f, -0.0105f, -0.0095f, 0, 0.0080f, 0.0092f, 0.0080f, 0 };
-    static const float yc[8] = { -0.0004f, -0.0004f, -0.0004f, 0, 0.0004f, 0.0004f, 0.0004f, 0 }; /* nearly closed at rest */
-    static const float yb[8] = { -0.012f, -0.014f, -0.012f, 0, 0.009f, 0.010f, 0.009f, 0 };
-    uint32_t V[8], C[8], B[8];
+    /* loop order: the lower lip from the right to the left, the left
+     * corner, the upper lip from the left to the right, the right corner */
+    static const float xs[MOUTH_N] = { -0.70f, -0.36f, 0, 0.36f, 0.70f, 1.0f, 0.70f, 0.36f, 0, -0.36f, -0.70f, -1.0f };
+    static const float yw[MOUTH_N] = { -0.0070f, -0.0098f, -0.0106f, -0.0098f, -0.0070f, 0,
+                                       0.0060f, 0.0094f, 0.0068f, 0.0094f, 0.0060f, 0 };
+    static const float yv[MOUTH_N] = { -0.0034f, -0.0050f, -0.0054f, -0.0050f, -0.0034f, 0,
+                                       0.0026f, 0.0040f, 0.0040f, 0.0040f, 0.0026f, 0 };
+    static const float yb[MOUTH_N] = { -0.010f, -0.013f, -0.014f, -0.013f, -0.010f, 0, 0.007f, 0.009f, 0.010f, 0.009f, 0.007f, 0 };
+    uint32_t W[MOUTH_N], V[MOUTH_N], C[MOUTH_N], B[MOUTH_N];
     uint32_t mask = GB(G_HEAD);
-    for (int i = 0; i < 8; ++i) {
-        float x = xs[i] * cx, y = (i == 3 || i == 7) ? ml.y : m.y + yv[i];
-        KlyVec3 p = surf(cg, kly_v3(x, y, m.z - 0.05f), kly_v3(0, 0, 1), mask, 0.1f);
-        V[i] = vtx(cg, p, false);
-        float zc = (i == 3 || i == 7) ? ml.z - 0.002f : m.z - 0.003f;
-        C[i] = vtx(cg, kly_v3(xs[i] * cx * ((i == 3 || i == 7) ? 0.94f : 0.9f), (i == 3 || i == 7) ? ml.y : m.y + yc[i], zc), true);
-        B[i] = vtx(cg, kly_v3(xs[i] * cx * 0.85f, m.y + yb[i], m.z - 0.022f), true);
+    for (int i = 0; i < MOUTH_N; ++i) {
+        bool corner = i == 5 || i == 11;
+        float x = xs[i] * cx, y0 = corner ? ml.y : m.y;
+        W[i] = vtx(cg, surf(cg, kly_v3(x * (corner ? 1.12f : 1.0f), y0 + yw[i], m.z - 0.05f), kly_v3(0, 0, 1), mask, 0.1f), false);
+        V[i] = vtx(cg, surf(cg, kly_v3(x * (corner ? 0.97f : 0.92f), y0 + yv[i], m.z - 0.05f), kly_v3(0, 0, 1), mask, 0.1f), false);
+        float zc = corner ? ml.z - 0.002f : m.z - 0.003f;
+        float yc = corner ? 0 : (i > 5 ? 0.0004f : -0.0004f); /* nearly closed at rest */
+        C[i] = vtx(cg, kly_v3(x * (corner ? 0.94f : 0.9f), y0 + yc, zc), true);
+        B[i] = vtx(cg, kly_v3(x * 0.85f, m.y + yb[i], m.z - 0.022f), true);
     }
-    for (int i = 0; i < 8; ++i) {
-        int i1 = (i + 1) % 8;
-        bool upper = (i >= 3 && i <= 6);
+    for (int i = 0; i < MOUTH_N; ++i) {
+        int i1 = (i + 1) % MOUTH_N;
+        bool upper = i >= 5 && i <= 10;
         uint16_t lf = upper ? FL_LIP_UPPER : FL_LIP_LOWER;
-        uint32_t q0[4] = { outer[i], outer[i1], V[i1], V[i] };
+        uint32_t q0[4] = { outer[i], outer[i1], W[i1], W[i] };
         face(cg, q0, 4, G_HEAD, 0, lf);
+        uint32_t qw[4] = { W[i], W[i1], V[i1], V[i] };
+        face(cg, qw, 4, G_HEAD, 0, (uint16_t)(lf | FL_VERMILION));
         uint32_t q1[4] = { V[i], V[i1], C[i1], C[i] };
-        face(cg, q1, 4, G_HEAD, 0, lf);
+        face(cg, q1, 4, G_HEAD, 0, (uint16_t)(lf | FL_VERMILION));
         uint32_t q2[4] = { C[i], C[i1], B[i1], B[i] };
         face(cg, q2, 4, G_HEAD, 0, (uint16_t)(FL_MOUTH_IN | lf));
     }
-    cap(cg, B, 8, G_HEAD, 0, FL_MOUTH_IN);
+    cap(cg, B, MOUTH_N, G_HEAD, 0, FL_MOUTH_IN);
 }
 
 /* ---- orientation ---- */
@@ -542,41 +598,56 @@ void cage_build(const CharBody *b, CageOut *out) {
     uint32_t N[2][MAXR];
     tube(c, R[TR - 1], TN, &nt, N);
 
-    /* head rings: 16 directions */
-    enum { HN = 16, HR = 10 };
+    /* head rings: 16 directions, closer together over the face (the nose's
+     * bridge between the eyes, the eyes, the mouth's corners) than round
+     * the back of the skull; rings at the chin, the mentolabial fold, the
+     * lips, the nose's base and tip, the eyes, the brow and the forehead */
+    enum { HN = 16, HR = 12 };
+    static const float half_deg[HN / 2 + 1] = { 0, 8, 25, 43, 62, 85, 112, 145, 180 };
     KlyVec3 hc = b->land[L_HEAD_CENTER];
-    float yc = b->land[L_CHIN].y, ym = b->land[L_MOUTH].y, yn = b->land[L_NOSE_TIP].y - 0.010f, ye = b->joint[J_EYE_L].y;
-    float ytop = b->land[L_HEAD_TOP].y;
-    float hy[HR] = { yc + 0.008f, ym - 0.013f, ym, ym + 0.011f, yn, ye - 0.017f, ye, ye + 0.017f, ye + 0.034f,
-                     ytop - 0.042f };
+    float yc = b->land[L_CHIN].y, ym = b->land[L_MOUTH].y, ye = b->joint[J_EYE_L].y;
+    float ytip = b->land[L_NOSE_TIP].y, ytop = b->land[L_HEAD_TOP].y;
+    float hy[HR] = { yc + 0.008f, cm_lerp(yc, ym - 0.016f, 0.55f), ym - 0.016f, ym, ym + 0.013f, ytip - 0.010f, ytip + 0.004f,
+                     ye - 0.017f, ye, ye + 0.017f, ye + 0.034f, ytop - 0.042f };
     uint32_t H[HR][MAXR];
     for (int k = 0; k < HR; ++k) {
         KlyVec3 ctr = kly_v3(0, hy[k], hc.z - 0.01f);
         uint32_t mask = GB(G_HEAD) | (k <= 1 ? GB(G_NECK) : 0);
         for (int j = 0; j < HN; ++j) {
-            bool skip = (k == 2 && j == 0) || (k == 6 && (j == 1 || j == 15));
+            bool skip = (k == 3 && (j == 15 || j == 0 || j == 1)) || (k == 8 && (j == 2 || j == 14));
             if (skip) {
                 H[k][j] = UINT32_MAX;
                 continue;
             }
-            float a = (float)j * (2.0f * KLY_PI / HN);
-            H[k][j] = vtx(c, surf(c, ctr, kly_v3(cm_sin(a), 0, cm_cos(a)), mask, 0.2f), false);
+            /* (the ring under the chin evenly round, as the neck's it
+             * bridges to; the next halfway) */
+            float a = (j <= HN / 2 ? half_deg[j] : -half_deg[HN - j]) * KLY_DEG2RAD;
+            float even = (float)j * (2.0f * KLY_PI / HN);
+            if (even > KLY_PI) even -= 2.0f * KLY_PI;
+            if (k <= 1) a = cm_lerp(even, a, k == 0 ? 0.0f : 0.5f);
+            /* (the chin's ring rises towards the mouth's round the back,
+             * where the neck runs up into the skull: else the two lie on
+             * the neck together) */
+            KlyVec3 o = ctr;
+            if (k == 1) o.y = cm_lerp(hy[1], hy[2], 0.3f * (0.5f - 0.5f * cm_cos(a)));
+            H[k][j] = vtx(c, surf(c, o, kly_v3(cm_sin(a), 0, cm_cos(a)), mask, 0.2f), false);
         }
     }
     bridge(c, N[1], TN, H[0], HN, G_HEAD, 0, 0);
     for (int k = 0; k + 1 < HR; ++k)
         for (int j = 0; j < HN; ++j) {
-            bool mouth = (k == 1 || k == 2) && (j == 15 || j == 0);
-            bool eyeL = (k == 5 || k == 6) && (j == 0 || j == 1);
-            bool eyeR = (k == 5 || k == 6) && (j == 14 || j == 15);
+            bool mouth = (k == 2 || k == 3) && (j >= 14 || j <= 1);
+            bool eyeL = (k == 7 || k == 8) && (j == 1 || j == 2);
+            bool eyeR = (k == 7 || k == 8) && (j == 13 || j == 14);
             if (mouth || eyeL || eyeR) continue;
             uint32_t q[4] = { H[k][j], H[k][(j + 1) % HN], H[k + 1][(j + 1) % HN], H[k + 1][j] };
             face(c, q, 4, G_HEAD, (uint8_t)(k + 1), 0);
         }
-    uint32_t mo[8] = { H[1][15], H[1][0], H[1][1], H[2][1], H[3][1], H[3][0], H[3][15], H[2][15] };
+    uint32_t mo[MOUTH_N] = { H[2][14], H[2][15], H[2][0], H[2][1], H[2][2],  H[3][2],
+                             H[4][2],  H[4][1],  H[4][0], H[4][15], H[4][14], H[3][14] };
     build_mouth(c, mo);
-    uint32_t eL[8] = { H[5][0], H[5][1], H[5][2], H[6][2], H[7][2], H[7][1], H[7][0], H[6][0] };
-    uint32_t eR[8] = { H[5][0], H[5][15], H[5][14], H[6][14], H[7][14], H[7][15], H[7][0], H[6][0] };
+    uint32_t eL[8] = { H[7][1], H[7][2], H[7][3], H[8][3], H[9][3], H[9][2], H[9][1], H[8][1] };
+    uint32_t eR[8] = { H[7][15], H[7][14], H[7][13], H[8][13], H[9][13], H[9][14], H[9][15], H[8][15] };
     build_eye(c, 0, eL);
     build_eye(c, 1, eR);
     /* crown: 16 -> 8 -> cap */

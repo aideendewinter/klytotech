@@ -413,7 +413,7 @@ void body_eval(const float *sp, CharBody *out) {
     Lm[L_NOSE_TIP] = HP(0, -0.0375f * nl + 0.004f * P(nose_tip), 0.114f + 0.006f * (nl - 1.0f) + 0.004f * P(nose_bridge));
     Lm[L_NOSE_BRIDGE] = HP(0, 0.0f, 0.084f + 0.004f * P(nose_bridge));
     float es = 1.0f + 0.15f * P(ear_size) + 0.08f * old;
-    Lm[L_EAR_L] = HP(0.079f, -0.012f, -0.012f);
+    Lm[L_EAR_L] = HP(0.074f * (1.0f + 0.04f * P(face_width)), -0.012f, -0.012f);
     Lm[L_EAR_R] = mx(Lm[L_EAR_L]);
     Lm[L_BROW] = HP(0, 0.022f + 0.006f * P(brow_height), 0.088f);
     Lm[L_JAW_L] = HP(0.056f, -0.072f * fl, -0.004f);
@@ -478,30 +478,40 @@ void body_eval(const float *sp, CharBody *out) {
 
     /* neck */
     float nw = 1.0f + 0.12f * P(neck_width) + 0.12f * masc - 0.08f * fem + 0.06f * mm + 0.05f * fatr - 0.08f * child;
-    cone(b, J_NECK, G_NECK, kly_v3(0, neck_y - 0.03f, -0.03f), kly_v3(0, headj_y + 0.025f, -0.006f), 0.051f * nw,
-         0.0435f * nw, 0.03f);
+    /* (slender, rising long from the shoulders into the head) */
+    cone(b, J_NECK, G_NECK, kly_v3(0, neck_y - 0.03f, -0.03f), kly_v3(0, headj_y + 0.025f, -0.006f), 0.050f * nw,
+         0.0405f * nw, 0.03f);
 
-    /* head */
+    /* head: a long smooth oval after Botticelli (a stylization of every
+     * face: each feature's range stays as wide), the skull narrower than
+     * deep with a high rounded forehead and the temples gently hollowed,
+     * the face's front a lean plane turning softly into its sides under
+     * high cheekbones, an elegant jaw and a small round chin */
     float fw = 1.0f + 0.08f * P(face_width) + 0.05f * P(fat_face) + 0.04f * child;
     float jw = 1.0f + 0.12f * P(jaw_width) + 0.10f * masc - 0.07f * fem - 0.06f * child + 0.05f * P(fat_face);
     float cw = 1.0f + 0.25f * P(chin_width) + 0.15f * masc - 0.10f * fem;
-    ellipsoid(b, J_HEAD, G_HEAD, HP(0, 0.010f, -0.010f), kly_v3(0.075f * hs * (1.0f + 0.03f * P(face_width)), 0.095f * hs, 0.100f * hs),
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0, 0.011f, -0.010f), kly_v3(0.075f * hs * (1.0f + 0.04f * P(face_width)), 0.094f * hs, 0.100f * hs),
               0.03f);
-    ellipsoid(b, J_HEAD, G_HEAD, HP(0, -0.054f * fl, 0.030f), kly_v3(0.059f * fw * hs, 0.054f * fl * hs, 0.064f * hs), 0.04f);
-    ellipsoid(b, J_HEAD, G_HEAD, HP(0, -0.086f * fl, 0.028f),
-              kly_v3(0.054f * jw * hs, 0.032f * hs, 0.058f * hs * (1.0f - 0.08f * child)), 0.03f);
-    ellipsoid(b, J_HEAD, G_HEAD, HP(0, chin_y + 0.0045f, 0.073f), kly_v3(0.018f * cw * hs, 0.0165f * hs, 0.016f * hs), 0.025f);
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0, -0.056f * fl, 0.030f), kly_v3(0.054f * fw * hs, 0.057f * fl * hs, 0.064f * hs), 0.05f);
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0, -0.087f * fl, 0.026f),
+              kly_v3(0.045f * jw * hs, 0.035f * hs, 0.057f * hs * (1.0f - 0.08f * child)), 0.03f);
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0, chin_y + 0.0050f, 0.0745f), kly_v3(0.0185f * cw * hs, 0.0150f * hs, 0.0155f * hs), 0.022f);
     ellipsoid(b, J_HEAD, G_HEAD, HP(0, 0.022f + 0.006f * P(brow_height), 0.082f),
-              kly_v3(0.050f * hs, 0.016f * hs,
-                     0.0065f * hs * cm_clamp(1.0f + 0.6f * P(brow_ridge) + 0.8f * masc - 0.4f * fem - 0.6f * child, 0.2f, 3.0f)),
+              kly_v3(0.044f * hs, 0.016f * hs,
+                     0.0035f * hs * cm_clamp(1.0f + 0.6f * P(brow_ridge) + 0.8f * masc - 0.4f * fem - 0.6f * child, 0.2f, 3.0f)),
               0.022f);
+    /* the temples: a gentle hollow behind the brow's outer end */
+    first = b->prim_count;
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0.077f, 0.017f, 0.048f), kly_v3(0.011f * hs, 0.024f * hs, 0.022f * hs), 0.024f);
+    b->prims[b->prim_count - 1].op = 1;
+    mirror_prims(b, first);
     /* eyelids: the orbit is recessed, then the skin around each eyeball
      * hugs a sphere slightly larger than the eye (the mesh's lid rim opens
      * onto it) */
     {
         first = b->prim_count;
         ellipsoid(b, J_HEAD, G_HEAD, kly_v3_add(eye, kly_v3(-0.002f * hs, 0.001f * hs, 0.014f * hs)),
-                  kly_v3(1.6f * eye_r, 1.15f * eye_r, 0.9f * eye_r), 0.016f);
+                  kly_v3(1.6f * eye_r, 1.08f * eye_r, 0.85f * eye_r), 0.018f);
         b->prims[b->prim_count - 1].op = 1;
         mirror_prims(b, first);
         float lr = eye_r * CHAR_LID_OUTER;
@@ -512,7 +522,17 @@ void body_eval(const float *sp, CharBody *out) {
         float bf = cm_clamp(1.0f + 0.5f * P(brow_ridge) + 0.35f * masc - 0.15f * fem - 0.4f * child, 0.4f, 2.2f);
         first = b->prim_count;
         ellipsoid(b, J_HEAD, G_HEAD, HP(0.035f * eye_sp, 0.024f + 0.006f * P(brow_height), 0.061f),
-                  kly_v3(0.021f * hs, 0.0080f * hs, 0.011f * hs * bf), 0.018f);
+                  kly_v3(0.021f * hs, 0.0075f * hs, 0.0095f * hs * bf), 0.018f);
+        mirror_prims(b, first);
+        /* the upper lid's crease: a groove where the lid's thickness
+         * tucks under the orbit's skin, over the lid's middle and fading
+         * to the corners; none on a smooth lid (a monolid: the fold's
+         * skin comes down onto the lid), deeper on a creased one */
+        float crease = cm_clamp(0.55f + 0.45f * P(eyelid), 0.04f, 1.0f) * (1.0f - 0.5f * child);
+        first = b->prim_count;
+        ellipsoid(b, J_HEAD, G_HEAD, kly_v3_add(eye, kly_v3(0.0005f * hs, 0.84f * eye_r, 0.90f * eye_r)),
+                  kly_v3(0.95f * eye_r, 0.10f * eye_r * crease, 0.16f * eye_r * crease), 0.0025f);
+        b->prims[b->prim_count - 1].op = 1;
         mirror_prims(b, first);
         /* upper lid fold: fuller (smooth) or receding (creased) */
         float fold = cm_clamp(1.0f - 0.6f * P(eyelid), 0.3f, 1.8f);
@@ -521,42 +541,49 @@ void body_eval(const float *sp, CharBody *out) {
                   kly_v3(1.0f * eye_r, 0.30f * eye_r * fold, 0.50f * eye_r), 0.006f);
         mirror_prims(b, first);
     }
-    /* nose */
+    /* nose: a long straight bridge flowing from the brow, a refined tip,
+     * small wings tucked into the cheek */
     float nwid = 1.0f + 0.2f * P(nose_width) + 0.05f * masc - 0.1f * child;
     KlyVec3 tip = Lm[L_NOSE_TIP];
-    cone(b, J_HEAD, G_NOSE, HP(0, 0.005f, 0.0795f + 0.004f * P(nose_bridge)),
-         kly_v3_add(tip, kly_v3(0, 0.005f * hs, -0.0050f * hs)), 0.0050f * hs * nwid, 0.0074f * hs * nwid, 0.014f);
+    cone(b, J_HEAD, G_NOSE, HP(0, 0.014f, 0.0815f + 0.004f * P(nose_bridge)),
+         kly_v3_add(tip, kly_v3(0, 0.005f * hs, -0.0050f * hs)), 0.0046f * hs * nwid, 0.0068f * hs * nwid, 0.014f);
     /* the tip: a soft wedge (narrower than deep, the lobule a little
      * below its point) rather than a ball, so it reads defined in three
      * quarter */
     ellipsoid(b, J_HEAD, G_NOSE, kly_v3_add(tip, kly_v3(0, -0.0005f * hs, -0.0075f * hs)),
-              kly_v3(0.0078f * nwid * hs, 0.0080f * hs, 0.0086f * hs), 0.007f);
+              kly_v3(0.0072f * nwid * hs, 0.0076f * hs, 0.0084f * hs), 0.007f);
     first = b->prim_count;
     /* the wings (alae): flatter and further back, tucked into the cheek */
-    ellipsoid_along(b, J_HEAD, G_NOSE, kly_v3_add(tip, kly_v3(0.0118f * nwid * hs, -0.0045f * hs, -0.0185f * hs)),
-                    kly_v3(0.35f, 0.2f, 1.0f), kly_v3(1, 0, 0), kly_v3(0.0062f * hs, 0.0088f * hs, 0.0058f * hs), 0.006f);
-    /* cheeks */
+    ellipsoid_along(b, J_HEAD, G_NOSE, kly_v3_add(tip, kly_v3(0.0110f * nwid * hs, -0.0045f * hs, -0.0185f * hs)),
+                    kly_v3(0.35f, 0.2f, 1.0f), kly_v3(1, 0, 0), kly_v3(0.0056f * hs, 0.0082f * hs, 0.0054f * hs), 0.006f);
+    /* cheeks: high soft cheekbones, the cheek under them lean */
     float chk = 1.0f + 0.4f * P(cheek_fullness) + 0.4f * P(fat_face) + 0.25f * child - 0.2f * old;
-    ellipsoid(b, J_HEAD, G_HEAD, HP(0.047f, -0.025f, 0.059f),
-              kly_v3_scale(kly_v3(0.019f, 0.012f, 0.017f), (1.0f + 0.3f * P(cheekbones)) * hs), 0.02f);
-    ellipsoid(b, J_HEAD, G_HEAD, HP(0.045f, -0.055f * fl, 0.056f),
-              kly_v3_scale(kly_v3(0.022f, 0.022f, 0.016f), cm_clamp(chk, 0.3f, 2.5f) * hs), 0.025f);
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0.046f, -0.021f, 0.056f),
+              kly_v3_scale(kly_v3(0.015f, 0.010f, 0.014f), (1.0f + 0.3f * P(cheekbones)) * hs), 0.026f);
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0.042f, -0.054f * fl, 0.053f),
+              kly_v3_scale(kly_v3(0.017f, 0.019f, 0.012f), cm_clamp(chk, 0.3f, 2.5f) * hs), 0.03f);
+    /* the philtrum's columns, from under the nose to the cupid's bow */
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0.0040f * mw, mouth_y + 0.0135f, 0.0905f), kly_v3(0.0016f * hs, 0.0065f * hs, 0.0030f * hs), 0.004f);
     mirror_prims(b, first);
-    /* lips */
+    /* lips: small, the upper finer than the fuller lower, each a full roll
+     * whose tight blend into the skin draws the vermilion's border (the
+     * lip line); the mentolabial fold under the lower lip */
     float lu = 1.0f + 0.35f * P(lip_upper) + 0.10f * fem - 0.2f * old, ll = 1.0f + 0.35f * P(lip_lower) + 0.10f * fem - 0.2f * old;
-    ellipsoid(b, J_HEAD, G_HEAD, HP(0, mouth_y + 0.0065f, 0.085f),
-              kly_v3(0.0205f * mw * hs, 0.0058f * lu * hs, 0.0084f * lu * hs), 0.010f);
-    ellipsoid(b, J_HEAD, G_HEAD, HP(0, mouth_y - 0.0085f, 0.0838f),
-              kly_v3(0.0178f * mw * hs, 0.0083f * ll * hs, 0.0096f * ll * hs), 0.010f);
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0, mouth_y + 0.0055f, 0.0880f),
+              kly_v3(0.0195f * mw * hs, 0.0052f * lu * hs, 0.0080f * lu * hs), 0.0045f);
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0, mouth_y - 0.0078f, 0.0868f),
+              kly_v3(0.0170f * mw * hs, 0.0076f * ll * hs, 0.0092f * ll * hs), 0.0055f);
+    ellipsoid(b, J_HEAD, G_HEAD, HP(0, mouth_y - 0.0180f * cm_clamp(ll, 0.6f, 1.6f), 0.0905f), kly_v3(0.013f * hs, 0.0030f * hs, 0.0050f * hs), 0.006f);
+    b->prims[b->prim_count - 1].op = 1;
     /* the line where the lips meet */
     ellipsoid(b, J_HEAD, G_HEAD, kly_v3_add(Lm[L_MOUTH], kly_v3(0, 0, -0.004f * hs)),
-              kly_v3(0.95f * (Lm[L_MOUTH_L].x), 0.0011f * hs, 0.0075f * hs), 0.0025f);
+              kly_v3(0.95f * (Lm[L_MOUTH_L].x), 0.0013f * hs, 0.0075f * hs), 0.0025f);
     b->prims[b->prim_count - 1].op = 1;
     /* ears */
     first = b->prim_count;
     {
         float ang = 0.22f + 0.30f * P(ear_angle);
-        KlyVec3 ec = HP(0.074f, -0.012f, -0.012f);
+        KlyVec3 ec = HP(0.069f * (1.0f + 0.04f * P(face_width)), -0.012f, -0.012f);
         KlyVec3 nx = kly_v3(cm_cos(ang), 0, -cm_sin(ang)); /* ear plane normal: outwards, turned forward */
         KlyVec3 ny = kly_v3(0, 1, 0), nz = kly_v3_cross(nx, ny);
         ellipsoid_axes(b, J_HEAD, G_EAR_L, ec, nx, ny, nz, kly_v3(0.0065f * hs, 0.029f * es * hs, 0.018f * es * hs), 0.006f);
