@@ -83,10 +83,82 @@ float3 hair_highlight(uint view, float3 base, float3 n, float3 ng, float3 t, flo
     return sun + sky + through;
 }
 
+// ---- painted faces: the contour line and tempera modelling ----
+// KlyMaterialDesc.contour_* and .tempera: the built-in shader's own words
+// of the material (RenderGpuMaterial.contour_tempera, .contour_width), so
+// the shader-graph contract is unchanged.
+
+float srgb_decode(float v) { return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4); }
+
+// Björn Ottosson's Oklab (2020): a perceptual space where turning the hue
+// at a fixed lightness and chroma keeps a colour's value and richness.
+float3 oklab_from_linear(float3 c) {
+    float l = 0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b;
+    float m = 0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b;
+    float s = 0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b;
+    float3 q = pow(max(float3(l, m, s), 0.0), 1.0 / 3.0);
+    return float3(0.2104542553 * q.x + 0.7936177850 * q.y - 0.0040720468 * q.z,
+                  1.9779984951 * q.x - 2.4285922050 * q.y + 0.4505937099 * q.z,
+                  0.0259040371 * q.x + 0.7827717662 * q.y - 0.8086757660 * q.z);
+}
+
+float3 linear_from_oklab(float3 c) {
+    float l = c.x + 0.3963377774 * c.y + 0.2158037573 * c.z;
+    float m = c.x - 0.1055613458 * c.y - 0.0638541728 * c.z;
+    float s = c.x - 0.0894841775 * c.y - 1.2914855480 * c.z;
+    l = l * l * l;
+    m = m * m * m;
+    s = s * s * s;
+    return max(float3(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+                      -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+                      -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s), 0.0);
+}
+
+// The tempera painter's flesh: half-tones over a green-earth underlayer
+// (cooler, towards olive), lights in warm pinks, the deep shadows warm
+// umber. `k` is the sun's light on the surface (n.l with its shadow). The
+// hue turns at the same chroma, a little darker in the half-tones, so a
+// deep tone's half-tones are olive-brown, never ashy, and a light one's a
+// soft greenish pink.
+float3 tempera_base(float3 base, float k, float amount) {
+    float ht = smoothstep(-0.30, 0.12, k) * (1.0 - smoothstep(0.18, 0.62, k));
+    float lights = smoothstep(0.50, 0.95, k);
+    float deep = 1.0 - smoothstep(-0.45, -0.05, k);
+    float3 lab = oklab_from_linear(base);
+    float turn = (0.42 * ht - 0.12 * lights - 0.16 * deep) * amount; // radians, + towards yellow-green
+    float cs = cos(turn), sn = sin(turn);
+    float2 ab = float2(lab.y * cs - lab.z * sn, lab.y * sn + lab.z * cs);
+    ab *= 1.0 + (0.06 * lights + 0.14 * deep) * amount;
+    float L = lab.x * (1.0 - 0.05 * ht * amount + 0.025 * lights * amount);
+    return linear_from_oklab(float3(L, ab));
+}
+
+// How much of the contour line covers a fragment: where the smooth normal
+// turns from the eye (ndv towards 0) within about `width` pixels (ndv's
+// screen derivative turns the distance into pixels), only where the
+// surface really turns away (ndv under ~0.35), heavier away from the sun
+// (`lit` 0..1), fading as a pixel's footprint grows past a few
+// millimetres (far away a contour would only darken the figure).
+float contour_cover(float ndv, float fw, float width, float lit, float footprint) {
+    float w = width * lerp(1.35, 0.7, lit);
+    float px = ndv / max(fw, 1e-5);
+    float c = 1.0 - smoothstep(0.35 * w, 1.1 * w, px);
+    c *= 1.0 - smoothstep(0.18, 0.38, ndv);
+    return c * (1.0 - smoothstep(0.012, 0.03, footprint));
+}
+
 [shader("fragment")]
 float4 fs_pbr(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     Material m = load_material(pc.materials, pc.material);
     float fade_cut = card_fade_cut(m.flags, i.world); // before any discard
+    // the contour's screen derivatives, also in uniform control flow
+    uint2 ct = buf(pc.materials).Load2(pc.material * MAT_STRIDE + 88);
+    // (in view space, from the view matrix the depth is measured with)
+    float4x4 vm = load_mat(pc.view, VIEW_VIEW);
+    float3 pv = mat_point(vm, i.world).xyz, nv = mat_point(vm, i.world + normalize(i.normal)).xyz - pv;
+    float ndv_c = dot(normalize(nv), normalize(-pv));
+    float ndv_fw = fwidth(ndv_c);
+    float footprint = length(fwidth(i.world));
     if (dither_discard(pc, i.pos.xy)) discard;
     SamplerState s = smp(pc.sampler);
     float4 base = m.base_color * i.color;
@@ -135,6 +207,21 @@ float4 fs_pbr(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     ls.ng = ng;
     ls.wrap = m.wrap;
     ls.toon = m.toon;
+    float tempera = float(ct.x >> 24) / 255.0, cwidth = asfloat(ct.y);
+    if (!hair && (tempera > 0.0 || cwidth > 0.0)) {
+        // the form's turn from the sun alone: painted modelling, which
+        // knows no cast shadows (the lighting adds those)
+        float k = dot(n, load_view(pc.view).sun_dir.xyz);
+        if (tempera > 0.0) {
+            ls.base = tempera_base(ls.base, k, tempera);
+            ls.roughness = lerp(ls.roughness, max(ls.roughness, 0.62), 0.8 * tempera);
+        }
+        if (cwidth > 0.0 && front) {
+            float3 col = float3(srgb_decode(float(ct.x & 255u) / 255.0), srgb_decode(float((ct.x >> 8) & 255u) / 255.0),
+                                srgb_decode(float((ct.x >> 16) & 255u) / 255.0));
+            ls.base = lerp(ls.base, ls.base * col, contour_cover(ndv_c, ndv_fw, cwidth, saturate(k), footprint));
+        }
+    }
     if (hair) {
         // the strands run along the bitangent (+v); their highlight
         // replaces the round one (the surface lit as fully rough)
