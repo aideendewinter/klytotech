@@ -379,14 +379,31 @@ KLY_TEST(zone_file_roundtrip_entities_refs_sections) {
     fixture_fini(&f);
 }
 
-KLY_TEST(zone_file_keeps_unknown_sections_and_skips_unknown_components) {
+/* A type the zone's ECS learns late (a game module loading). */
+#define MYSTERY_FIELDS(F) F(int32_t, level, KLY_NONE) F(uint64_t, friend, KLY_ENTITY_REF)
+KLY_COMPONENT(Mystery, MYSTERY_FIELDS)
+KLY_COMPONENT_IMPL(Mystery, MYSTERY_FIELDS)
+
+KLY_TEST(zone_file_keeps_unknown_sections_and_components) {
     ZoneFixture f;
     fixture_init(&f);
+    /* written as kly_zone_write writes: unknown nodes in sorted places */
     const char *src =
         "zone \"x+0000.y+0000.z+0000\" world=\"Main\"\n"
         "entity 5 {\n"
+        "    Alpha {\n"
+        "        nested 1 2 3\n"
+        "    }\n"
         "    Health current=3.0 max=4.0\n"
-        "    Mystery level=9\n"
+        "    Mystery level=9 friend=6\n"
+        "    pair \"ChildOf\" 77\n"
+        "    pair \"Likes\" 6\n"
+        "}\n"
+        "entity 6 {\n"
+        "    Zeta\n"
+        "}\n"
+        "section \"tiles\" {\n"
+        "    tile 42\n"
         "}\n"
         "section \"terrain\" {\n"
         "    height 1 2 3\n"
@@ -398,9 +415,38 @@ KLY_TEST(zone_file_keeps_unknown_sections_and_skips_unknown_components) {
     KLY_REQUIRE(ok);
     KlyEntity e = kly_entity_by_guid(f.ecs, 5);
     KLY_EXPECT(e && kly_get(f.ecs, e, Health)->max == 4.0f);
-    kly_zone_write(f.w, f.zone, &out);
-    KLY_EXPECT(strstr(kly_sb_cstr(&out), "height 1 2 3") != NULL);
-    KLY_EXPECT(strstr(kly_sb_cstr(&out), "Mystery") == NULL);
+    KlyId raw = kly_zone_raw_component(f.ecs, false);
+    KLY_REQUIRE(raw != 0);
+    KLY_EXPECT(kly_has_id(f.ecs, e, raw));
+    KlyPathList names = { 0 };
+    KLY_EXPECT_EQ_INT(kly_zone_raw_names(f.ecs, e, &names), 4);
+    KLY_EXPECT(names.len == 4 && strcmp(names.data[0], "Alpha") == 0 && strcmp(names.data[1], "Mystery") == 0 &&
+               strcmp(names.data[2], "pair ChildOf") == 0 && strcmp(names.data[3], "pair Likes") == 0);
+    kly_fs_list_free(&names);
+    /* written back byte for byte: kept nodes where they were */
+    KLY_REQUIRE(kly_zone_write(f.w, f.zone, &out));
+    KLY_EXPECT_STR(kly_sb_cstr(&out), src);
+    /* the type arrives: the kept node becomes the component (its entity
+     * reference resolved), the rest stays kept and the file stays the same */
+    kly_register(f.ecs, Mystery);
+    KLY_EXPECT_EQ_INT(kly_zone_raw_resolve(f.ecs), 1);
+    const Mystery *m = kly_get(f.ecs, e, Mystery);
+    KLY_REQUIRE(m != NULL);
+    KLY_EXPECT_EQ_INT(m->level, 9);
+    KLY_EXPECT(m->friend == kly_entity_by_guid(f.ecs, 6));
+    kly_sb_clear(&out);
+    KLY_REQUIRE(kly_zone_write(f.w, f.zone, &out));
+    KLY_EXPECT_STR(kly_sb_cstr(&out), src);
+    /* an entity holding the real exclusive relationship drops the kept one */
+    KlyEntity parent = spawn(&f, 3);
+    kly_add_id(f.ecs, e, kly_pair(KLY_ID(ChildOf), parent));
+    kly_sb_clear(&out);
+    QUIET_BEGIN();
+    KLY_REQUIRE(kly_zone_write(f.w, f.zone, &out));
+    QUIET_END();
+    KLY_EXPECT(strstr(kly_sb_cstr(&out), "ChildOf\" 77") == NULL);
+    KLY_EXPECT(strstr(kly_sb_cstr(&out), "ChildOf\" 3") != NULL);
+    KLY_EXPECT(strstr(kly_sb_cstr(&out), "pair \"Likes\" 6") != NULL);
     kly_sb_free(&err);
     kly_sb_free(&out);
     fixture_fini(&f);
