@@ -185,14 +185,18 @@ float contour_cover(float ndv, float fw, float width, float lit, float footprint
 float4 fs_pbr(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
     Material m = load_material(pc.materials, pc.material);
     float fade_cut = card_fade_cut(m.flags, i.world); // before any discard
-    // the contour's screen derivatives, also in uniform control flow
+    // the contour's screen derivatives, also in uniform control flow (the
+    // material is the same for the whole draw), in view space, from the
+    // view matrix the depth is measured with
     uint2 ct = buf(pc.materials).Load2(pc.material * MAT_STRIDE + 88);
-    // (in view space, from the view matrix the depth is measured with)
-    float4x4 vm = load_mat(pc.view, VIEW_VIEW);
-    float3 pv = mat_point(vm, i.world).xyz, nv = mat_point(vm, i.world + normalize(i.normal)).xyz - pv;
-    float ndv_c = dot(normalize(nv), normalize(-pv));
-    float ndv_fw = fwidth(ndv_c);
-    float footprint = length(fwidth(i.world));
+    float ndv_c = 1.0, ndv_fw = 0.0, footprint = 0.0;
+    if (asfloat(ct.y) > 0.0) {
+        float4x4 vm = load_mat(pc.view, VIEW_VIEW);
+        float3 pv = mat_point(vm, i.world).xyz, nv = mat_point(vm, i.world + normalize(i.normal)).xyz - pv;
+        ndv_c = dot(normalize(nv), normalize(-pv));
+        ndv_fw = fwidth(ndv_c);
+        footprint = length(fwidth(i.world));
+    }
     if (dither_discard(pc, i.pos.xy)) discard;
     SamplerState s = smp(pc.sampler);
     // hair's vertex colour is its shader's data (KlyCharBake.colors):
