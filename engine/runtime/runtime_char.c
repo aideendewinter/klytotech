@@ -337,7 +337,7 @@ static void slot_free(KlyRuntime *rt, RtCharSlot *s) {
 static void refine_mesh_job(void *arg) {
     RtCharSlot *s = arg;
     const KlyCharBake *b = kly_char_baker_result(s->baker);
-    s->rmesh = b ? kly_char_bake_anim_mesh_ex(b, "character", lib_id(s, "char.mesh"), (KlyCharRest)s->rest) : NULL;
+    s->rmesh = b ? kly_char_bake_anim_mesh_lod(b, "character", lib_id(s, "char.mesh"), (KlyCharRest)s->rest) : NULL;
 }
 
 static void bake_job(void *arg) {
@@ -349,7 +349,7 @@ static void bake_job(void *arg) {
     if (b && ((s->dirty & ~(uint32_t)(KLY_CHAR_DIRTY_MORPH_WEIGHTS | KLY_CHAR_DIRTY_CREASES)) || rest_changed)) {
         if (rest_changed || (s->dirty & (KLY_CHAR_DIRTY_POSITIONS | KLY_CHAR_DIRTY_TOPOLOGY | KLY_CHAR_DIRTY_SKELETON |
                                          KLY_CHAR_DIRTY_MORPHS | KLY_CHAR_DIRTY_MATERIALS | KLY_CHAR_DIRTY_TEXTURES)))
-            s->mesh = kly_char_bake_anim_mesh_ex(b, "character", lib_id(s, "char.mesh"), rest);
+            s->mesh = kly_char_bake_anim_mesh_lod(b, "character", lib_id(s, "char.mesh"), rest);
         if (rest_changed || (s->dirty & KLY_CHAR_DIRTY_SKELETON)) s->skel = kly_char_bake_skeleton_ex(b, rest);
         s->rest = (uint8_t)rest;
     }
@@ -385,6 +385,8 @@ static void apply_slots(KlyRuntime *rt, RtCharSlot *s, const KlyCharBake *b) {
     uint64_t kmats[64] = { 0 };
     uint32_t n = b->material_count < 64 ? b->material_count : 64;
     for (uint32_t m = 0; m < n; ++m) kmats[m] = kly_char_material_slot(cm, b->materials[m].name);
+    /* the levels of detail: their materials' */
+    for (uint32_t i = 0; i < b->lod_submesh_count && n < 64; ++i) kmats[n++] = kmats[b->lod_submeshes[i].submesh.material];
     s->slots_hash = slots_hash(cm);
     rt_anim_set_material_slots(rt, lib_id(s, "char.mesh"), kmats, n);
 }
@@ -406,15 +408,17 @@ static void apply_materials(KlyRuntime *rt, RtChar *c, RtCharSlot *s, const KlyC
         }
     }
     for (uint32_t m = 0; m < n; ++m) mats[m] = kly_char_material_desc(&b->materials[m], tex, ntex);
+    /* the hair's levels of detail (kly_char_bake_anim_mesh_lod): each its
+     * material's */
+    for (uint32_t i = 0; i < b->lod_submesh_count && n < 64; ++i) mats[n++] = mats[b->lod_submeshes[i].submesh.material];
     rt_anim_set_materials(rt, lib_id(s, "char.mesh"), mats, n, s->tex_guid, s->tex_count);
-    /* far away (the head under about 2% of the view's height) the hair's
-     * small locks (tips, flyaways, facial hair's) are left out: its mass
-     * and big locks carry its shape, and their triangles aren't drawn for
-     * a few pixels */
-    uint64_t far = 0;
-    for (uint32_t m = 0; m < n; ++m)
-        if (b->materials[m].name && strcmp(b->materials[m].name, "hair.tips") == 0) far |= 1ull << m;
-    rt_anim_set_material_lod(rt, lib_id(s, "char.mesh"), far, 0.25f, 0.02f);
+    /* the hair's levels of detail: its mass and big locks coarser while the
+     * head covers under about 5% of the view's height, coarser again and
+     * its small locks (tips, flyaways, facial hair's) left out under 2%
+     * (their triangles aren't drawn for a few pixels) */
+    uint64_t hide[3];
+    for (uint32_t l = 0; l < 3; ++l) hide[l] = kly_char_bake_lod_hidden(b, l);
+    rt_anim_set_material_lod(rt, lib_id(s, "char.mesh"), hide, 0.25f, 0.05f, 0.02f);
     apply_slots(rt, s, b);
 }
 

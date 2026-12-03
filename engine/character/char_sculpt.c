@@ -39,17 +39,31 @@ static float shash(uint32_t h, uint32_t k) { return cm_hash_f(cm_hash_u32(h * 0x
 
 /* ---- locks ---- */
 
-void sculpt_lock_mesh(CharPart *out, const SculptLock *l) {
+/* The section's corners round the lock: cos, sin and the lens's height
+ * (a full dome on top, a shallower one under it, fuller than an ellipse:
+ * no plank's edges). */
+static void lock_section(float *c, float *s, float *fs) {
+    for (int k = 0; k < SCULPT_SIDES; ++k) {
+        float th = 6.2831853f * (float)k / (float)SCULPT_SIDES;
+        c[k] = cm_cos(th), s[k] = cm_sin(th);
+        fs[k] = s[k] < 0 ? -cm_pow(-s[k], 0.75f) : cm_pow(s[k], 0.75f);
+    }
+}
+
+/* A lock's vertices' positions (sculpt_lock_verts of them, in
+ * sculpt_lock_mesh's order) and each ring's direction along it (T, n). */
+static void lock_points(const SculptLock *l, KlyVec3 *out, KlyVec3 *T_out) {
     const int S = SCULPT_SIDES, n = l->n;
-    uint32_t first = out->p.len;
+    float cs[SCULPT_SIDES], sn[SCULPT_SIDES], fs[SCULPT_SIDES];
+    lock_section(cs, sn, fs);
     KlyVec3 prev_side = kly_v3(0, 0, 0);
-    float phase = 6.2831853f * shash(l->seed, 1);
     KlyVec3 T0 = kly_v3(0, -1, 0), Tn = T0;
     for (int i = 0; i < n; ++i) {
         KlyVec3 T = kly_v3_sub(l->P[i + 1 < n ? i + 1 : i], l->P[i ? i - 1 : 0]);
         T = kly_v3_len2(T) > 1e-14f ? kly_v3_norm(T) : (i ? Tn : kly_v3(0, -1, 0));
         if (!i) T0 = T;
         Tn = T;
+        if (T_out) T_out[i] = T;
         KlyVec3 up = kly_v3_sub(l->U[i], kly_v3_scale(T, kly_v3_dot(l->U[i], T)));
         up = kly_v3_len2(up) > 1e-12f ? kly_v3_norm(up) : cm_perp(T);
         KlyVec3 side = kly_v3_norm(kly_v3_cross(up, T));
@@ -60,12 +74,33 @@ void sculpt_lock_mesh(CharPart *out, const SculptLock *l) {
         KlyVec3 sx = kly_v3_add(kly_v3_scale(side, ct), kly_v3_scale(up, st));
         KlyVec3 sy = kly_v3_sub(kly_v3_scale(up, ct), kly_v3_scale(side, st));
         for (int k = 0; k < S; ++k) {
-            float th = 6.2831853f * (float)k / (float)S, c = cm_cos(th), s = cm_sin(th);
-            /* a lens: a full dome on top, a shallower one under it, fuller
-             * than an ellipse (no plank's edges) */
-            float fs = s < 0 ? -cm_pow(-s, 0.75f) : cm_pow(s, 0.75f);
-            float x = c * l->hw[i], y = fs * l->ht[i] * (s < 0 ? l->flat : 1.0f);
-            KlyVec3 p = kly_v3_add(l->P[i], kly_v3_add(kly_v3_scale(sx, x), kly_v3_scale(sy, y)));
+            float x = cs[k] * l->hw[i], y = fs[k] * l->ht[i] * (sn[k] < 0 ? l->flat : 1.0f);
+            out[i * S + k] = kly_v3_add(l->P[i], kly_v3_add(kly_v3_scale(sx, x), kly_v3_scale(sy, y)));
+        }
+    }
+    /* the root closed inside the mass, the tip drawn to a point */
+    float tl = n > 1 ? fminf(l->hw[n - 1], l->ht[n - 1]) * 1.5f : 0.0f;
+    out[n * S] = kly_v3_sub(l->P[0], kly_v3_scale(T0, 0.3f * l->ht[0]));
+    out[n * S + 1] = kly_v3_add(l->P[n - 1], kly_v3_scale(Tn, tl));
+}
+
+void sculpt_lock_points(const SculptLock *l, KlyVec3 *out) { lock_points(l, out, NULL); }
+
+void sculpt_lock_mesh(CharPart *out, const SculptLock *l) {
+    const int S = SCULPT_SIDES, n = l->n;
+    uint32_t first = out->p.len;
+    float phase = 6.2831853f * shash(l->seed, 1);
+    KlyVec3 pts[SCULPT_PTS * SCULPT_SIDES + 2], Ts[SCULPT_PTS];
+    lock_points(l, pts, Ts);
+    float cs[SCULPT_SIDES], sn[SCULPT_SIDES], fs[SCULPT_SIDES];
+    lock_section(cs, sn, fs);
+    KlyVec3 T0 = n ? Ts[0] : kly_v3(0, -1, 0), Tn = n ? Ts[n - 1] : T0;
+    for (int i = 0; i < n; ++i) {
+        KlyVec3 T = Ts[i];
+        float t = n > 1 ? (float)i / (float)(n - 1) : 0.0f;
+        for (int k = 0; k < S; ++k) {
+            float th = 6.2831853f * (float)k / (float)S, s = sn[k];
+            KlyVec3 p = pts[i * S + k];
             float u = 1.0f - fabsf(2.0f * (float)k / (float)S - 1.0f);
             part_vertex(out, p, kly_v2(u, t), 0);
             /* a few long strokes along it (three value bands round the
@@ -78,11 +113,10 @@ void sculpt_lock_mesh(CharPart *out, const SculptLock *l) {
         }
     }
     /* the root closed inside the mass, the tip drawn to a point */
-    float tl = n > 1 ? fminf(l->hw[n - 1], l->ht[n - 1]) * 1.5f : 0.0f;
-    uint32_t root = part_vertex(out, kly_v3_sub(l->P[0], kly_v3_scale(T0, 0.3f * l->ht[0])), kly_v2(0.5f, 0), 0);
+    uint32_t root = part_vertex(out, pts[n * S], kly_v2(0.5f, 0), 0);
     kly_vec_push(&out->col, kly_v4(l->ao[0] * 0.6f, 0.3f, cm_saturate(0.5f + 0.5f * l->shift), 1));
     kly_vec_push(&out->dir, T0);
-    uint32_t tip = part_vertex(out, kly_v3_add(l->P[n - 1], kly_v3_scale(Tn, tl)), kly_v2(0.5f, 1), 0);
+    uint32_t tip = part_vertex(out, pts[n * S + 1], kly_v2(0.5f, 1), 0);
     kly_vec_push(&out->col, kly_v4(l->ao[n - 1], cm_saturate(0.5f + 0.5f * (l->value + 0.1f)), cm_saturate(0.5f + 0.5f * l->shift), 1));
     kly_vec_push(&out->dir, Tn);
     /* winding: outward (checked on the first band of quads) */
@@ -109,6 +143,89 @@ void sculpt_lock_mesh(CharPart *out, const SculptLock *l) {
         TRI_(e, tip, f);
     }
 #undef TRI_
+    /* levels of detail over the same vertices: every second side, and
+     * every second ring (level 1) or fourth (level 2), the last kept */
+    for (int lv = 0; lv < 2; ++lv) {
+        U32Vec *t = &out->tri_lod[lv];
+        int step = lv ? 4 : 2;
+#define LTRI_(a_, b_, c_)                                                                                                                  \
+    do {                                                                                                                                   \
+        kly_vec_push(t, (a_));                                                                                                             \
+        kly_vec_push(t, flip ? (c_) : (b_));                                                                                               \
+        kly_vec_push(t, flip ? (b_) : (c_));                                                                                               \
+    } while (0)
+        for (int i = 0; i + 1 < n;) {
+            int j = KLY_MIN(i + step, n - 1);
+            for (int k = 0; k < S; k += 2) {
+                uint32_t a = first + (uint32_t)(i * S + k), b = first + (uint32_t)(j * S + k);
+                uint32_t c = first + (uint32_t)(j * S + (k + 2) % S), d = first + (uint32_t)(i * S + (k + 2) % S);
+                LTRI_(a, b, c);
+                LTRI_(a, c, d);
+            }
+            i = j;
+        }
+        for (int k = 0; k < S; k += 2) {
+            uint32_t a = first + (uint32_t)k, d = first + (uint32_t)((k + 2) % S);
+            LTRI_(root, a, d);
+            uint32_t e = first + (uint32_t)((n - 1) * S + k), f = first + (uint32_t)((n - 1) * S + (k + 2) % S);
+            LTRI_(e, tip, f);
+        }
+#undef LTRI_
+    }
+}
+
+/* ---- a grid surface's levels of detail ---- */
+
+static bool lod_block_full(const uint8_t *cell, int nx, int x, int y, int size) {
+    for (int cy = y; cy < y + size; ++cy)
+        for (int cx = x; cx < x + size; ++cx)
+            if (!cell[cy * nx + cx]) return false;
+    return true;
+}
+
+static void lod_quad(CharPart *out, U32Vec *t, uint32_t first, const int32_t *idx, const KlyVec3 *outw, int nx, int x0, int y0, int x1, int y1) {
+    int n4[4] = { y0 * nx + x0, y0 * nx + x1, y1 * nx + x1, y1 * nx + x0 };
+    uint32_t c[4];
+    for (int k = 0; k < 4; ++k) c[k] = first + (uint32_t)idx[n4[k]];
+    const KlyVec3 *P = out->p.data;
+    bool d02 = kly_v3_len2(kly_v3_sub(P[c[0]], P[c[2]])) <= kly_v3_len2(kly_v3_sub(P[c[1]], P[c[3]]));
+    uint32_t tr[6] = { c[0], c[1], c[2], c[0], c[2], c[3] };
+    if (!d02) tr[0] = c[0], tr[1] = c[1], tr[2] = c[3], tr[3] = c[1], tr[4] = c[2], tr[5] = c[3];
+    for (int k = 0; k < 6; k += 3) {
+        KlyVec3 fn = kly_v3_cross(kly_v3_sub(P[tr[k + 1]], P[tr[k]]), kly_v3_sub(P[tr[k + 2]], P[tr[k]]));
+        bool flip = kly_v3_dot(fn, outw[n4[0]]) < 0;
+        kly_vec_push(t, tr[k]);
+        kly_vec_push(t, flip ? tr[k + 2] : tr[k + 1]);
+        kly_vec_push(t, flip ? tr[k + 1] : tr[k + 2]);
+    }
+}
+
+static void lod_block(CharPart *out, U32Vec *t, uint32_t first, const int32_t *idx, const uint8_t *cell, const KlyVec3 *outw, int nx,
+                      int ny, int x, int y, int size) {
+    if (x >= nx - 1 || y >= ny - 1) return;
+    if (size == 1) {
+        if (cell[y * nx + x]) lod_quad(out, t, first, idx, outw, nx, x, y, x + 1, y + 1);
+        return;
+    }
+    if (x + size <= nx - 1 && y + size <= ny - 1 && lod_block_full(cell, nx, x, y, size)) {
+        lod_quad(out, t, first, idx, outw, nx, x, y, x + size, y + size);
+        return;
+    }
+    int h = size / 2;
+    for (int k = 0; k < 4; ++k) lod_block(out, t, first, idx, cell, outw, nx, ny, x + (k & 1) * h, y + (k >> 1) * h, h);
+}
+
+/* A grid surface's coarser triangles (out->tri_lod): its full blocks of
+ * cells as single quads (2 by 2 at level 1, 4 by 4 at level 2, the edges'
+ * partial blocks finer, down to the cells), over the same vertices (idx:
+ * each node's vertex from `first`, cell: the cells drawn, outw: each
+ * node's outward direction). */
+void grid_lod_tris(CharPart *out, uint32_t first, const int32_t *idx, const uint8_t *cell, const KlyVec3 *outw, int nx, int ny) {
+    for (int l = 0; l < 2; ++l) {
+        int size = l ? 4 : 2;
+        for (int y = 0; y < ny - 1; y += size)
+            for (int x = 0; x < nx - 1; x += size) lod_block(out, &out->tri_lod[l], first, idx, cell, outw, nx, ny, x, y, size);
+    }
 }
 
 /* ---- the scalp: rays from inside the head over a disc of directions ---- */
@@ -239,30 +356,51 @@ typedef struct SculptSpec {
     float lift0;      /* the mass's least height over the scalp */
     int grid;         /* the mass's vertices across the disc */
     float ext;        /* the mass reaches this far past the hairline (a cloud coming round onto the forehead) */
+    float dome_pow;   /* a ridge's section: lower is flatter on top, broader */
+    float min_len;    /* the shortest ridge kept */
+    bool no_whorl;    /* no mound at the crown (the locks' roots cover it) */
+    bool sink;        /* a ridge running under its neighbour sinks into the mass (rather than narrowing) */
+    int smooth;       /* the sculptor's soft passes over the mass */
+    float fringe_len; /* locks over the forehead (0: none) */
+    bool ringlets;    /* curly: helical locks hanging from the mass */
+    bool full_root;   /* locks full width from their roots (overlapping at the crown, no gap there) */
 } SculptSpec;
 
 static bool sculpt_spec(const HairVol *v, SculptSpec *sp) {
     memset(sp, 0, sizeof *sp);
     float clump = 0.8f + 0.4f * v->clump, vol = v->volume, len = v->length;
     sp->wfac = 0.62f, sp->side = 0.6f, sp->max_len = 0.30f, sp->lift0 = 0.0028f, sp->tip_gravity = 0.25f, sp->grid = 68;
+    sp->dome_pow = 0.7f, sp->min_len = 0.03f, sp->smooth = 2;
     switch (v->style) {
     case KLY_CHAR_HAIR_SHORT:
-        sp->dsep = 0.034f * clump, sp->hfac = 0.22f, sp->base = 0.004f + 0.007f * vol, sp->band = 0.012f;
-        sp->part_gap = 0.0025f, sp->tip_len = 0.007f + 0.008f * len, sp->tip_gravity = 0.5f, sp->tip_lift = 0.1f, sp->lift_prob = 0.25f;
+        /* a cut: a few broad locks swept from the parting and the crown,
+         * fuller on top, close at the sides and the nape; tips only at the
+         * fringe, the sideburns and a few at the nape */
+        sp->dsep = 0.052f * clump, sp->wfac = 0.74f, sp->hfac = 0.17f, sp->band = 0.010f;
+        sp->base = (0.004f + 0.008f * vol) * (1.0f + 0.3f * v->top), sp->side = 0.5f - 0.2f * v->top;
+        sp->part_gap = 0.0025f, sp->tip_len = 0.008f + 0.008f * len, sp->tip_gravity = 0.5f, sp->tip_lift = 0.05f;
+        sp->dome_pow = 0.45f, sp->min_len = 0.06f, sp->no_whorl = true, sp->sink = true, sp->smooth = 4, sp->full_root = true;
+        sp->fringe_len = (0.008f + 0.034f * v->fringe) * (1.0f + 0.5f * v->front) * (0.7f + 0.6f * len);
         return true;
     case KLY_CHAR_HAIR_LONG:
-        sp->dsep = 0.032f * clump, sp->hfac = 0.26f, sp->base = 0.005f + 0.009f * vol, sp->band = 0.012f, sp->side = 0.9f;
-        sp->part_gap = 0.003f, sp->tip_gravity = 0.6f, sp->tip_lift = 0.05f;
+        sp->dsep = 0.032f * clump, sp->hfac = 0.26f, sp->base = (0.005f + 0.009f * vol) * (1.0f + 0.3f * v->top), sp->band = 0.012f;
+        sp->side = 0.9f - 0.2f * v->top;
+        sp->part_gap = 0.003f, sp->tip_gravity = 0.6f, sp->tip_lift = 0.05f, sp->sink = true;
         sp->hang = true, sp->hang_len = 0.06f + 0.40f * len;
+        sp->fringe_len = v->fringe > 0.45f ? (0.02f + 0.06f * v->fringe) * (1.0f + 0.4f * v->front) : 0.0f;
         return true;
     case KLY_CHAR_HAIR_CURLY:
-        sp->dsep = 0.024f * clump, sp->hfac = 0.5f, sp->base = 0.010f + 0.016f * vol, sp->band = 0.016f, sp->side = 0.75f;
-        sp->tip_lift = 0.5f, sp->max_len = 0.12f;
+        /* a rounded mass of big soft clumps close round the head, and
+         * ringlets (char_sculpt's helices) hanging from its lower half */
+        sp->bumps = true, sp->bump_r = (0.013f + 0.008f * v->clump), sp->ringlets = true;
+        sp->base = (0.011f + 0.020f * vol) * (0.8f + 0.4f * len), sp->side = 0.8f, sp->band = 0.02f, sp->grid = 68;
         return true;
     case KLY_CHAR_HAIR_COILY: {
+        /* a cloud round the head, its size the length shrunk by the
+         * shrinkage; its clumps medium and rounded */
         float size = 0.7f + 0.6f * len * (1.0f - 0.5f * v->shrinkage);
-        sp->bumps = true, sp->bump_r = (0.011f + 0.010f * v->clump) * (0.85f + 0.3f * size);
-        sp->base = (0.026f + 0.045f * vol) * size, sp->side = 0.78f, sp->band = 0.034f, sp->grid = 96, sp->ext = 0.014f;
+        sp->bumps = true, sp->bump_r = (0.010f + 0.009f * v->clump) * (0.85f + 0.3f * size);
+        sp->base = (0.022f + 0.040f * vol) * size, sp->side = 0.78f, sp->band = 0.034f, sp->grid = 96, sp->ext = 0.006f;
         return true;
     }
     case KLY_CHAR_HAIR_PONYTAIL:
@@ -406,7 +544,7 @@ static bool add_line(Tracer *t, RidgeVec *rs, KlyVec3 seed) {
     int nu = trace(t, s, -1.0f, up, KLY_MIN(HALF, max / 2), &e_up);
     int nd = trace(t, s, 1.0f, dn, RIDGE_PTS - 1 - nu, &e_dn);
     int n = nu + 1 + nd;
-    if ((float)n * RIDGE_STEP < 0.03f) return false;
+    if ((float)n * RIDGE_STEP < t->sp->min_len) return false;
     Ridge r;
     memset(&r, 0, sizeof r);
     r.n = n;
@@ -431,11 +569,13 @@ static bool add_line(Tracer *t, RidgeVec *rs, KlyVec3 seed) {
     float root = fminf(emerges ? 0.045f : 0.022f, 0.4f * L), tipl = fminf(0.028f, 0.45f * L);
     r.lo = kly_v3(1e9f, 1e9f, 1e9f), r.hi = kly_v3(-1e9f, -1e9f, -1e9f);
     for (int i = 0; i < n; ++i) {
-        float tr = cm_smoothstep(0.0f, root, r.s[i]);
+        float tr = t->sp->full_root && !emerges ? 1.0f : cm_smoothstep(0.0f, root, r.s[i]);
         float w = W * ((emerges ? 0.3f : 0.55f) + (emerges ? 0.7f : 0.45f) * tr), h = H * ((emerges ? 0.15f : 0.55f) + (emerges ? 0.85f : 0.45f) * tr);
         if (r.end == END_TIP) {
             float tt = cm_smoothstep(0.0f, tipl, L - r.s[i]);
-            w *= 0.35f + 0.65f * tt, h *= 0.35f + 0.65f * tt;
+            /* (sinking: it runs on under its neighbour, no pinched end) */
+            if (t->sp->sink) w *= 0.75f + 0.25f * tt, h *= tt;
+            else w *= 0.35f + 0.65f * tt, h *= 0.35f + 0.65f * tt;
         }
         r.w[i] = w, r.h[i] = h;
         r.lo = kly_v3(fminf(r.lo.x, r.P[i].x), fminf(r.lo.y, r.P[i].y), fminf(r.lo.z, r.P[i].z));
@@ -509,7 +649,7 @@ static void make_bumps(const ScalpGrid *g, const HairVol *v, const SculptSpec *s
         sg_param(g, kly_v3_add(g->o, d), &x, &yy);
         if (!sg_scalp(g, x, yy, &s, &dd) || inside_hair(v, s) < -0.01f) continue;
         Bump b = { d, R * (0.75f + 0.5f * shash(hk, 4)), 0, false };
-        b.h = b.r * (0.65f + 0.3f * v->coil) * (0.75f + 0.5f * shash(hk, 5));
+        b.h = b.r * (0.45f + 0.25f * v->coil) * (0.75f + 0.5f * shash(hk, 5));
         kly_vec_push(out, b);
     }
     /* smaller clumps over them, more of them picked out (fuzzier) */
@@ -614,23 +754,41 @@ static MassAt mass_at(const MassCtx *m, KlyVec3 s, KlyVec3 d, float e) {
     float base = sp->base * cm_lerp(sp->side, 1.0f, top);
     if (sp->part_gap > 0) {
         /* the parting: a valley along it on top, the scalp showing */
-        float pd = fabsf(s.x - v->part_x), on = top * cm_smoothstep(v->crown.z - 0.01f, v->crown.z + 0.03f, s.z);
+        /* (ending in front of the crown, where the locks fan out: no
+         * patch of the valley's floor there) */
+        float pd = fabsf(s.x - v->part_x), on = top * cm_smoothstep(v->crown.z + 0.015f, v->crown.z + 0.05f, s.z);
         base *= cm_lerp(1.0f, 0.3f + 0.7f * cm_smoothstep(0.4f * sp->part_gap, 3.0f * sp->part_gap, pd), on);
     }
     float m1 = 0, m2 = 0, small = 0, small_dn = 0;
     if (sp->bumps) {
-        /* a cloud: its outer surface a round ellipsoid over the head (the
-         * height along each ray to it), not the skull's shape grown out */
-        KlyVec3 C = kly_v3_add(v->hc, kly_v3(0, 0.028f, -0.012f));
-        /* (shallower in front: it comes round to the forehead) */
-        KlyVec3 R = kly_v3(0.082f + 0.95f * sp->base, 0.086f + 0.7f * sp->base, d.z > 0 ? 0.096f + 0.5f * sp->base : 0.094f + 0.95f * sp->base);
+        /* a cloud: its outer surface a round ellipsoid about the head
+         * grown by the cloud's thickness (the height along each ray to it),
+         * not the skull's shape grown out; taller or wider by the volume's
+         * distribution, reaching further forward with the length in front */
+        const CharBody *bd = v->bd;
+        float T = sp->base, topd = bd->land[L_HEAD_TOP].y - v->hc.y, back = v->hc.z - bd->land[L_HEAD_BACK].z;
+        float hw = bd->land[L_EAR_L].x - v->hc.x, frontd = bd->land[L_BROW].z - v->hc.z;
+        KlyVec3 C = kly_v3_add(v->hc, kly_v3(0, 0.18f * topd, -0.12f * back));
+        KlyVec3 R = kly_v3((hw + 0.004f + 1.0f * T) * (1.0f - 0.06f * v->top), (0.82f * topd + 1.0f * T) * (1.0f + 0.10f * v->top),
+                           d.z > 0 ? frontd + 0.12f * back + (0.55f + 0.25f * v->front) * T : 0.88f * back + 1.0f * T);
         KlyVec3 oc = kly_v3_sub(m->g->o, C);
         KlyVec3 ea = kly_v3(d.x / R.x, d.y / R.y, d.z / R.z), eb = kly_v3(oc.x / R.x, oc.y / R.y, oc.z / R.z);
         float A = kly_v3_dot(ea, ea), Bq = kly_v3_dot(ea, eb), Cq = kly_v3_dot(eb, eb) - 1.0f, disc = Bq * Bq - A * Cq;
+        base = 0.004f;
         if (disc > 0) {
             float t = (-Bq + sqrtf(disc)) / A;
             base = fmaxf(t - kly_v3_dist(s, m->g->o), 0.004f);
         }
+        /* the edge over the forehead and temples a roll as deep as the
+         * cloud is thick there: it rises round from the hairline, framing
+         * the face (no brim, no wall); round the sides and the back the
+         * cloud keeps its width down to the hairline, its edge rounded
+         * over a short band (its underside, as the hair stands out there) */
+        float face = cm_smoothstep(v->hc.z - 0.01f, v->hc.z + 0.05f, s.z);
+        float xr = cm_saturate(e / fmaxf(cm_lerp(0.18f, 1.1f, face) * base, 0.006f));
+        /* (over the face it lifts off the hairline gradually, a soft slope
+         * rather than a visor) */
+        cov = cm_lerp(sqrtf(1.0f - (1.0f - xr) * (1.0f - xr)), cm_pow(cm_smoothstep(0.0f, 1.0f, xr), 0.8f), face);
         float rad = kly_v3_dist(s, m->g->o) + base;
         float px, py;
         sg_param(m->g, s, &px, &py);
@@ -667,7 +825,7 @@ static MassAt mass_at(const MassCtx *m, KlyVec3 s, KlyVec3 d, float e) {
             float w = cm_lerp(r->w[bi], r->w[bi + 1], bt), h = cm_lerp(r->h[bi], r->h[bi + 1], bt), dist = sqrtf(bd);
             if (dist >= w || h <= 0) continue;
             /* a rounded dome across, fuller than a circle's */
-            float x = dist / w, dn = cm_pow(1.0f - x * x, 0.7f), dome = h * dn;
+            float x = dist / w, dn = cm_pow(1.0f - x * x, sp->dome_pow), dome = h * dn;
             if (dome > m1) {
                 m2 = m1, m1 = dome;
                 o.dome = dn, o.ridge = (int32_t)k, best_h = h;
@@ -682,7 +840,7 @@ static MassAt mass_at(const MassCtx *m, KlyVec3 s, KlyVec3 d, float e) {
          * not a hole between their roots */
         KlyVec3 cd = kly_v3_norm(kly_v3_sub(v->crown, m->g->o));
         float ang = cm_acos(cm_clamp(kly_v3_dot(d, cd), -1.0f, 1.0f)) * kly_v3_dist(s, m->g->o), rc = 0.022f;
-        if (!v->ties && ang < rc) {
+        if (!v->ties && !sp->no_whorl && ang < rc) {
             float x = ang / rc, dome = 0.7f * sp->hfac * sp->wfac * sp->dsep * cm_pow(1.0f - x * x, 0.7f);
             if (dome > m1) {
                 m2 = m1, m1 = dome, o.dome = cm_pow(1.0f - x * x, 0.7f), o.ridge = -1;
@@ -694,7 +852,7 @@ static MassAt mass_at(const MassCtx *m, KlyVec3 s, KlyVec3 d, float e) {
     /* the union of the domes: a smooth maximum (a groove where two meet) */
     float k = fmaxf(0.0012f, 0.35f * m1), hdiff = m1 - m2, smax = m1 + (hdiff < k ? (k - hdiff) * (k - hdiff) / (4.0f * k) : 0.0f);
     /* (a cloud's clumps go on to its edge: a soft, lumpy front) */
-    o.H = sp->lift0 + cov * base + (sp->bumps ? cm_saturate(3.0f * cov) : cov) * (smax + small);
+    o.H = sp->lift0 + cov * base + (sp->bumps ? cm_smoothstep(0.2f, 0.9f, cov) : cov) * (smax + small);
     return o;
 }
 
@@ -791,7 +949,7 @@ static void build_mass(const MassCtx *m, KlyJobSystem *jobs, CharPart *out, Vec3
     /* the height smoothed a little over the grid (the domes' union creases
      * where locks cross at an angle; a sculptor's soft pass over it) */
     float *hs = kly_alloc(sizeof(float) * (size_t)N * N);
-    for (int it = 0; it < 2; ++it) {
+    for (int it = 0; it < m->sp->smooth; ++it) {
         for (int i = 0; i < N * N; ++i) hs[i] = at[i].H;
         for (int iy = 1; iy + 1 < N; ++iy)
             for (int ix = 1; ix + 1 < N; ++ix) {
@@ -836,7 +994,7 @@ static void build_mass(const MassCtx *m, KlyJobSystem *jobs, CharPart *out, Vec3
             shift = r->shift * a->dome; /* (fading into the grooves: no patchwork of bands) */
         } else if (a->ridge >= 0) {
             uint32_t hk = cm_hash_u32((uint32_t)a->ridge * 0x45d9f3bu + 1u);
-            val = (shash(hk, 1) - 0.5f) * 0.4f - 0.2f * (1.0f - a->dome);
+            val = (shash(hk, 1) - 0.5f) * 0.18f - 0.16f * (1.0f - a->dome);
             shift = (shash(hk, 2) - 0.5f) * 0.8f * a->dome;
         }
         /* coverage: feathered just above the hairline, broken by strands */
@@ -862,6 +1020,14 @@ static void build_mass(const MassCtx *m, KlyJobSystem *jobs, CharPart *out, Vec3
                 if (flip) part_tri(out, t[k], t[k + 2], t[k + 1]);
                 else part_tri(out, t[k], t[k + 1], t[k + 2]);
         }
+    {
+        int32_t *idx = kly_alloc(sizeof(int32_t) * (size_t)N * N);
+        KlyVec3 *outw = kly_alloc(sizeof(KlyVec3) * (size_t)N * N);
+        for (int i = 0; i < N * N; ++i) idx[i] = slid[i].out, outw[i] = slid[i].d;
+        grid_lod_tris(out, first, idx, cell, outw, N, N);
+        kly_free(idx);
+        kly_free(outw);
+    }
     kly_free(at);
     kly_free(slid);
     kly_free(cell);
@@ -894,25 +1060,33 @@ static void free_path(const CharBody *bd, KlyVec3 p, KlyVec3 dir, float len, flo
     }
 }
 
+/* A lock no wider than w (its section scaled down whole). */
+static void lock_cap_width(SculptLock *L, float w) {
+    float mx = 0;
+    for (int i = 0; i < L->n; ++i) mx = fmaxf(mx, L->hw[i]);
+    if (mx <= w) return;
+    for (int i = 0; i < L->n; ++i) L->hw[i] *= w / mx, L->ht[i] *= fminf(1.0f, 1.3f * w / mx);
+}
+
 /* A lock continuing a ridge past its end: its last few points in the
  * mass, then free for `len` (n free rings), tapering to a point. */
-static bool lock_from_ridge(const MassCtx *m, const Ridge *r, float len, float gravity, float lift, int nfree, float clear_extra,
+static bool lock_from_ridge(const MassCtx *m, const Ridge *r, bool hang, float len, float gravity, float lift, int nfree, float clear_extra,
                             float wfac, uint32_t mask, SculptLock *L) {
     memset(L, 0, sizeof *L);
     const ScalpGrid *g = m->g;
     float send = r->s[r->n - 1];
     int k0 = r->n - 1;
-    while (k0 > 0 && r->s[k0] > send - (gravity > 0.5f ? 0.03f : 0.016f)) k0--;
+    while (k0 > 0 && r->s[k0] > send - (hang ? 0.03f : 0.016f)) k0--;
     int nin = 0;
     float hw_end = 0.004f, ht_end = 0.002f;
     for (int k = k0; k < r->n && nin < 5; k += KLY_MAX(1, (r->n - 1 - k0) / 4)) {
         KlyVec3 s, d;
         if (!sg_onto(g, r->P[k], &s, &d)) continue;
         MassAt a = mass_at(m, s, d, fmaxf(inside_hair(m->v, s), 0.0f));
-        float H = fmaxf(a.H, 0.003f), ht = fmaxf(0.5f * H, gravity > 0.5f ? 0.36f * wfac * r->w[k] : 0.0015f);
+        float H = fmaxf(a.H, 0.003f), ht = hang ? fmaxf(0.5f * H, 0.36f * wfac * r->w[k]) : fmaxf(0.35f * H, 0.0012f);
         /* (never into the scalp: a hanging lock comes out from under the
          * mass's edge, over it) */
-        L->P[nin] = kly_v3_add(s, kly_v3_scale(d, gravity > 0.5f ? fmaxf(H - ht, ht + 0.0008f) : H - ht));
+        L->P[nin] = kly_v3_add(s, kly_v3_scale(d, hang ? fmaxf(H - ht, ht + 0.0008f) : H - ht));
         L->U[nin] = d;
         L->hw[nin] = hw_end = fmaxf(wfac * r->w[k], 0.003f);
         L->ht[nin] = ht_end = ht;
@@ -926,7 +1100,6 @@ static bool lock_from_ridge(const MassCtx *m, const Ridge *r, float len, float g
     KlyVec3 P[SCULPT_PTS], U[SCULPT_PTS];
     KlyVec3 dir = r->T[r->n - 1];
     free_path(m->v->bd, L->P[nin - 1], dir, len, ht_end + clear_extra, gravity, lift, mask, P, U, nfree + 1);
-    bool hang = gravity > 0.5f;
     for (int i = 1; i <= nfree; ++i) {
         float t = (float)i / (float)nfree;
         /* short tips taper all along; hanging locks fill out a little
@@ -971,38 +1144,75 @@ static bool lock_from_ridge(const MassCtx *m, const Ridge *r, float len, float g
     return true;
 }
 
-/* A defined curl at a ridge's end (curly hair): a lock leaving the mass
- * and winding once round an axis along it, its tip rounded off. */
-static bool curl_from_ridge(const MassCtx *m, const Ridge *r, float radius, float turns, SculptLock *L) {
-    memset(L, 0, sizeof *L);
-    KlyVec3 s, d;
-    int k = KLY_MAX(r->n - 4, 0);
-    if (!sg_onto(m->g, r->P[k], &s, &d)) return false;
-    MassAt a = mass_at(m, s, d, fmaxf(inside_hair(m->v, s), 0.0f));
-    KlyVec3 T = r->T[k];
-    KlyVec3 side = kly_v3_norm(kly_v3_cross(d, T));
-    float sgn = shash(r->seed, 21) < 0.5f ? -1.0f : 1.0f;
-    float hw = fmaxf(0.55f * r->w[k], 0.003f), ht = fmaxf(0.4f * hw, 0.002f);
-    /* the axis along the lock, tilted out of the mass */
-    KlyVec3 axis = kly_v3_norm(kly_v3_add(T, kly_v3_scale(d, 0.6f)));
-    KlyVec3 c0 = kly_v3_add(s, kly_v3_scale(d, a.H - 0.5f * ht));
-    L->n = 12;
-    for (int i = 0; i < L->n; ++i) {
-        float t = (float)i / (float)(L->n - 1), th = sgn * 6.2831853f * turns * t;
-        float R = radius * cm_smoothstep(0.0f, 0.25f, t);
-        KlyVec3 off = kly_v3_add(kly_v3_scale(d, -R * cm_cos(th) + R), kly_v3_scale(side, R * cm_sin(th)));
-        L->P[i] = kly_v3_add(kly_v3_add(c0, kly_v3_scale(axis, 1.6f * radius * t)), off);
-        L->U[i] = kly_v3_norm(kly_v3_sub(L->P[i], kly_v3_add(c0, kly_v3_add(kly_v3_scale(axis, 1.6f * radius * t), kly_v3_scale(d, R)))));
-        if (i == 0 || R < 1e-4f) L->U[i] = d;
-        float prof = 1.0f - 0.65f * cm_smoothstep(0.55f, 1.0f, t);
-        L->hw[i] = hw * prof, L->ht[i] = ht * prof;
-        L->ao[i] = cm_lerp(0.6f, 1.0f, cm_smoothstep(0.0f, 0.3f, t));
+/* Curly hair's ringlets: each a lock wound round an axis that leaves
+ * the mass and falls (kept clear of the body), a flattened ribbon facing
+ * out of its helix, the helix opening below the root and closing again
+ * into a spiral at its tip; their sizes and lengths varied. */
+static void make_ringlets(const MassCtx *m, const HairVol *v, SculptLockVec *big, SculptLockVec *small) {
+    const CharBody *bd = v->bd;
+    uint32_t mask = GB(G_HEAD) | GB(G_NECK) | GB(G_EAR_L) | GB(G_EAR_R) | GB(G_TORSO) | GB(G_CHEST);
+    enum { NC = 90 };
+    for (uint32_t i = 0; i < NC; ++i) {
+        uint32_t hk = cm_hash_u32(i * 0x9e3779b9u + 0xc0ffu);
+        float y = 1.0f - 2.0f * ((float)i + 0.5f) / (float)NC, rr = sqrtf(fmaxf(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
+        KlyVec3 dd = kly_v3_norm(kly_v3_add(kly_v3(rr * cm_cos(a), y, rr * cm_sin(a)),
+                                            kly_v3_scale(kly_v3(shash(hk, 1) - 0.5f, shash(hk, 2) - 0.5f, shash(hk, 3) - 0.5f), 0.25f)));
+        KlyVec3 s, d;
+        float x, yy;
+        sg_param(m->g, kly_v3_add(m->g->o, dd), &x, &yy);
+        if (!sg_scalp(m->g, x, yy, &s, &d)) continue;
+        float e = inside_hair(v, s);
+        if (e < 0.008f) continue;
+        bool front = s.z > v->hc.z + 0.045f && s.y > bd->land[L_BROW].y + 0.005f;
+        bool lower = s.y < v->hc.y + 0.055f && !front;
+        if (!lower && !(front && v->fringe > 0.3f && shash(hk, 9) < v->fringe)) continue;
+        /* (not every place: a ringlet here and there, more low down) */
+        if (shash(hk, 4) > (front ? 0.8f : 0.85f)) continue;
+        MassAt at = mass_at(m, s, d, e);
+        float rnd = shash(hk, 5), rnd2 = shash(hk, 6);
+        float L = (0.034f + 0.06f * v->length) * (0.65f + 0.7f * rnd) * (front ? 0.55f + 0.3f * v->front : 1.0f);
+        float R = (0.0068f + 0.0050f * v->clump) * (0.7f + 0.6f * rnd2);
+        float pitch = R * cm_lerp(3.2f, 2.3f, v->coil);
+        float turns = cm_clamp(L / pitch, 1.2f, 3.2f);
+        float hw0 = (0.0045f + 0.0025f * v->clump) * (0.85f + 0.3f * rnd2), ht0 = 0.45f * hw0;
+        /* the axis: out of the mass and down, clear of the body */
+        KlyVec3 root = kly_v3_add(s, kly_v3_scale(d, 0.55f * at.H));
+        KlyVec3 dir = kly_v3_norm(kly_v3_add(kly_v3_scale(d, front ? 0.5f : 0.7f), kly_v3(0, -1.0f, 0)));
+        enum { NA = 9 };
+        KlyVec3 AP[NA], AU[NA];
+        free_path(bd, root, dir, L, R + ht0 + 0.002f, 0.3f, 0.15f, mask, AP, AU, NA);
+        SculptLock lk;
+        memset(&lk, 0, sizeof lk);
+        int n = KLY_MIN(SCULPT_PTS, 8 + (int)(turns * 7.0f));
+        lk.n = n;
+        float th0 = 6.2831853f * shash(hk, 7), spin = shash(hk, 8) < 0.5f ? -1.0f : 1.0f;
+        for (int k = 0; k < n; ++k) {
+            float t = (float)k / (float)(n - 1);
+            float f = t * (float)(NA - 1);
+            int j = KLY_MIN((int)f, NA - 2);
+            float u = f - (float)j;
+            KlyVec3 c = kly_v3_lerp(AP[j], AP[j + 1], u);
+            KlyVec3 T = kly_v3_norm(kly_v3_sub(AP[j + 1], AP[j]));
+            KlyVec3 up = kly_v3_lerp(AU[j], AU[j + 1], u);
+            KlyVec3 e1 = kly_v3_sub(up, kly_v3_scale(T, kly_v3_dot(up, T)));
+            e1 = kly_v3_len2(e1) > 1e-10f ? kly_v3_norm(e1) : cm_perp(T);
+            KlyVec3 e2 = kly_v3_cross(T, e1);
+            float th = th0 + spin * 6.2831853f * turns * t;
+            /* opening below the root, closing into the tip's spiral */
+            float rad = R * cm_smoothstep(0.0f, 0.18f, t) * (1.0f - 0.5f * cm_smoothstep(0.65f, 1.0f, t));
+            KlyVec3 out = kly_v3_add(kly_v3_scale(e1, cm_cos(th)), kly_v3_scale(e2, cm_sin(th)));
+            lk.P[k] = kly_v3_add(c, kly_v3_scale(out, rad));
+            lk.U[k] = k == 0 ? d : out;
+            float prof = (1.0f - 0.75f * cm_smoothstep(0.6f, 1.0f, t)) * (0.7f + 0.3f * cm_smoothstep(0.0f, 0.15f, t));
+            lk.hw[k] = hw0 * prof + 0.0003f, lk.ht[k] = ht0 * prof + 0.0002f;
+            lk.ao[k] = cm_lerp(0.6f, 1.0f, cm_smoothstep(0.0f, 0.3f, t));
+        }
+        lk.flat = 0.7f;
+        lk.seed = hk;
+        lk.value = (shash(hk, 10) - 0.5f) * 0.2f;
+        lk.shift = (shash(hk, 11) - 0.5f) * 0.8f;
+        kly_vec_push(L > 0.035f ? big : small, lk);
     }
-    L->flat = 0.8f;
-    L->value = r->value;
-    L->shift = r->shift;
-    L->seed = r->seed;
-    return true;
 }
 
 /* An afro puff: a cloud of rounded coil clumps (smaller ones over the
@@ -1114,7 +1324,10 @@ bool hair_sculpt_build(const CharBase *b, const KlyCharHair *h, KlyJobSystem *jo
         for (int k = 0; k < v.ties; ++k) {
             KlyVec3 n = kly_v3_norm(body_sdf_grad(v.bd, v.tie[k], GB(G_HEAD)));
             float r = v.tie_r;
+            uint32_t t0 = out->mass.tri.len;
             puff_cloud(&out->mass, kly_v3_add(v.tie[k], kly_v3_scale(n, 0.72f * r)), n, r, &v, 0x9ffu + (uint32_t)k);
+            for (int l = 0; l < 2; ++l)
+                for (uint32_t i = t0; i < out->mass.tri.len; ++i) kly_vec_push(&out->mass.tri_lod[l], out->mass.tri.data[i]);
             while (out->mass_root.len < out->mass.p.len) kly_vec_push(&out->mass_root, v.tie[k]);
         }
     out->fall_y = v.hc.y - 0.035f;
@@ -1127,8 +1340,10 @@ bool hair_sculpt_build(const CharBase *b, const KlyCharHair *h, KlyJobSystem *jo
         KlyVec3 end = r->P[r->n - 1];
         bool forehead = end.z > v.hc.z + 0.04f && end.y > v.bd->land[L_BROW].y;
         if (r->end == END_EXIT && sp.hang && !forehead) {
-            float len = sp.hang_len * (0.85f + 0.3f * rnd);
-            if (lock_from_ridge(&m, r, len, 0.55f, 0.0f, 16, 0.003f + 0.006f * v.volume, 0.95f, body, &L)) {
+            /* (the face-framing locks longer or shorter than the back's) */
+            float fr = cm_smoothstep(v.hc.z - 0.04f, v.hc.z + 0.05f, end.z);
+            float len = sp.hang_len * (0.85f + 0.3f * rnd) * (1.0f + 0.35f * v.front * (2.0f * fr - 1.0f));
+            if (lock_from_ridge(&m, r, true, len, 0.55f, 0.0f, 16, 0.003f + 0.006f * v.volume, 0.95f, body, &L)) {
                 kly_vec_push(&out->hanging, L);
                 /* an inner layer under it, between it and its neighbour,
                  * a little shorter and deeper in tone: no gaps between
@@ -1146,22 +1361,35 @@ bool hair_sculpt_build(const CharBase *b, const KlyCharHair *h, KlyJobSystem *jo
                 in.seed = cm_hash_u32(in.seed + 77u);
                 kly_vec_push(&out->hanging, in);
             }
+        } else if (r->end == END_EXIT && forehead && sp.fringe_len > 0.012f) {
+            /* the fringe: locks over the forehead, their tips crisp */
+            float len = sp.fringe_len * (0.75f + 0.5f * rnd);
+            bool big = sp.hang;
+            if (lock_from_ridge(&m, r, false, len, big ? 0.45f : 0.3f, 0.0f, big ? 10 : 7, 0.0008f, big ? 0.8f : 0.5f, head, &L)) {
+                if (!big) lock_cap_width(&L, 0.0065f);
+                kly_vec_push(big ? &out->locks : &out->tips, L);
+            }
         } else if (r->end == END_EXIT && sp.tip_len > 0 && !forehead) {
-            /* tips past the hairline at the sideburns and the nape, lying
-             * close on the skin */
-            float len = sp.tip_len * (0.7f + 0.6f * rnd);
-            if (lock_from_ridge(&m, r, len, sp.tip_gravity, sp.tip_lift * 0.3f, 6, 0.0006f, 0.42f, head, &L)) kly_vec_push(&out->tips, L);
-        } else if (v.style == KLY_CHAR_HAIR_CURLY && !forehead) {
-            /* curly hair: each lock's end a defined curl */
-            float rad = (0.0045f + 0.0035f * shash(r->seed, 22)) * (0.8f + 0.4f * v.clump);
-            if (curl_from_ridge(&m, r, rad, cm_lerp(0.8f, 1.3f, v.coil), &L)) kly_vec_push(&out->locks, L);
+            /* tips past the hairline, lying close on the skin: one down
+             * each sideburn, a few at the nape, none over the ears */
+            KlyVec3 ear = v.bd->land[end.x > v.hc.x ? L_EAR_L : L_EAR_R];
+            bool sideburn = end.z > ear.z - 0.004f && end.y < ear.y + 0.03f;
+            bool nape = end.z < v.hc.z - 0.015f && end.y < v.hc.y - 0.02f;
+            float len = sp.tip_len * (0.7f + 0.6f * rnd) * (sideburn ? 1.0f : 1.0f - 0.3f * v.front);
+            if ((sideburn || (nape && rnd < 0.6f)) &&
+                lock_from_ridge(&m, r, false, len, sideburn ? 0.8f : sp.tip_gravity, 0.0f, 6, 0.0004f, sideburn ? 0.32f : 0.30f, head, &L)) {
+                /* (narrow: tips, not flaps) */
+                lock_cap_width(&L, 0.0040f);
+                kly_vec_push(&out->tips, L);
+            }
         } else if (r->end == END_TIP && rnd < sp.lift_prob && r->s[r->n - 1] > 0.04f && end.z < v.hc.z + 0.01f && end.y > v.hc.y) {
             /* a lock's end lifting a little out of the mass: the
              * silhouette breaks */
             float len = 0.008f + 0.008f * shash(r->seed, 12);
-            if (lock_from_ridge(&m, r, len, 0.1f, sp.tip_lift + 0.15f, 4, 0.001f, 0.45f, head, &L)) kly_vec_push(&out->tips, L);
+            if (lock_from_ridge(&m, r, false, len, 0.1f, sp.tip_lift + 0.15f, 4, 0.001f, 0.45f, head, &L)) kly_vec_push(&out->tips, L);
         }
     }
+    if (sp.ringlets) make_ringlets(&m, &v, &out->locks, &out->tips);
     kly_vec_free(&rs);
     kly_vec_free(&bumps);
     kly_vec_free(&bstart);
