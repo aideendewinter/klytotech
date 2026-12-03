@@ -136,8 +136,7 @@ KLY_TEST(character_render_lineup) {
     };
     KlyRenderGraph *g = kly_rg_create(rhi);
     /* the faces again without the painted contour (the skin's and the
-     * clothes' contour_width 0): what the line adds; and the view with no
-     * characters (where the background is) */
+     * clothes' contour_width 0): what the line adds */
     KlyVec(KlyMaterialDesc) plain = { 0 };
     for (uint32_t m = 0; m < sc.mats.len; ++m) {
         KlyMaterialDesc d = sc.mats.data[m];
@@ -146,8 +145,8 @@ KLY_TEST(character_render_lineup) {
     }
     KlyRenderZone *zp = kly_renderer_zone_create(r, &sc.batch, plain.data, plain.len);
     KLY_REQUIRE(zp != NULL);
-    Rgba8 *faces[3] = { NULL, NULL, NULL };
-    for (int vi = 0; vi < 4; ++vi) {
+    Rgba8 *faces[2] = { NULL, NULL };
+    for (int vi = 0; vi < 3; ++vi) {
         int vv = vi < 2 ? vi : 1;
         uint32_t W = views[vv].w, H = views[vv].h;
         KlyVec3 eye = views[vv].eye;
@@ -162,7 +161,7 @@ KLY_TEST(character_render_lineup) {
             .sun_color = { 2.2f, 2.1f, 1.95f },
             .ambient = { 0.38f, 0.40f, 0.46f },
             .zones = &vz,
-            .zone_count = vi < 3 ? 1 : 0,
+            .zone_count = 1,
             .cull_flags = KLY_CULL_FRUSTUM,
             .path = KLY_RENDER_PATH_FULL,
             .camera_position = { eye.x, eye.y, eye.z },
@@ -176,14 +175,10 @@ KLY_TEST(character_render_lineup) {
         kly_rhi_frame_end(rhi);
         kly_rhi_sync_wait(rhi, sp);
         const Rgba8 *img = kly_rhi_buffer_map(rhi, px);
-        if (vi < 3) shot(vi < 2 ? views[vi].name : "character_faces_plain", img, W, H);
+        shot(vi < 2 ? views[vi].name : "character_faces_plain", img, W, H);
         if (vv == 1) {
             faces[vi - 1] = kly_alloc(sizeof(Rgba8) * W * H);
             memcpy(faces[vi - 1], img, sizeof(Rgba8) * W * H);
-        }
-        if (vi == 3) {
-            kly_rhi_buffer_destroy(rhi, px);
-            continue;
         }
         /* characters cover a good part of the frame and differ from the background */
         uint32_t fg = 0;
@@ -196,10 +191,11 @@ KLY_TEST(character_render_lineup) {
         kly_rhi_buffer_destroy(rhi, px);
     }
     /* the contour darkens a thin line on the figures, mostly along their
-     * outlines (a pixel within 3 of the background), and nothing else */
+     * outlines (within 3 pixels of an edge of the plain image: the
+     * background, another figure or a garment's edge), and nothing else */
     {
         uint32_t W = views[1].w, H = views[1].h, changed = 0, darker = 0, by_outline = 0;
-        const Rgba8 *a = faces[0], *pl = faces[1], *bg = faces[2];
+        const Rgba8 *a = faces[0], *pl = faces[1];
         for (uint32_t y = 3; y + 3 < H; ++y)
             for (uint32_t x = 3; x + 3 < W; ++x) {
                 const Rgba8 *p = &a[y * W + x], *q = &pl[y * W + x];
@@ -210,8 +206,8 @@ KLY_TEST(character_render_lineup) {
                 bool near = false;
                 for (int dy = -3; dy <= 3 && !near; ++dy)
                     for (int dx = -3; dx <= 3 && !near; ++dx) {
-                        size_t k = (size_t)(y + (uint32_t)dy) * W + x + (uint32_t)dx;
-                        near = abs((int)pl[k].r - bg[k].r) + abs((int)pl[k].g - bg[k].g) + abs((int)pl[k].b - bg[k].b) <= 6;
+                        size_t k = (size_t)((int)y + dy) * W + (size_t)((int)x + dx);
+                        near = abs((int)pl[k].r - q->r) + abs((int)pl[k].g - q->g) + abs((int)pl[k].b - q->b) > 60;
                     }
                 by_outline += near;
             }
@@ -221,7 +217,7 @@ KLY_TEST(character_render_lineup) {
         KLY_EXPECT(darker * 10 >= changed * 9);
         KLY_EXPECT(by_outline * 2 >= changed);
     }
-    for (int k = 0; k < 3; ++k) kly_free(faces[k]);
+    for (int k = 0; k < 2; ++k) kly_free(faces[k]);
     kly_renderer_zone_destroy(r, zp);
     kly_vec_free(&plain);
     kly_rg_destroy(g);
