@@ -166,7 +166,7 @@ public Sky load_sky(uint view) {
     s.coverage = gl.w;
     s.cloud_lit = cl.rgb;
     s.scale = max(cl.w, 1e-3);
-    s.cloud_shade = asfloat(load3(b, VIEW_CLOUD_SHADE));
+    s.cloud_shade = asfloat(b.Load4(VIEW_CLOUD_SHADE).xyz);
     s.offset = asfloat(b.Load2(VIEW_CLOUD_OFFSET));
     s.sun = load_view(view).sun_dir.xyz;
     return s;
@@ -258,7 +258,7 @@ public float3 sky_ambient(uint view, float3 n) {
         float x = n.x, y = n.y, z = n.z;
         float bs[9] = { 1.0, y, z, x, x * y, y * z, 3.0 * z * z - 1.0, x * z, x * x - y * y };
         float3 r = float3(0, 0, 0);
-        for (uint i = 0; i < 9; i++) r += asfloat(load3(b, VIEW_SKY_SH + i * 16)) * bs[i];
+        for (uint i = 0; i < 9; i++) r += asfloat(b.Load4(VIEW_SKY_SH + i * 16).xyz) * bs[i];
         return max(r, 0.0);
     }
     float4 ground = asfloat(b.Load4(VIEW_GROUND));
@@ -532,7 +532,7 @@ public float3 lit_color(uint view, LitSurface m, float3 world, float2 frag) {
     float ao = m.occlusion;
     float3 n = m.n;
     RWByteAddressBuffer vb = buf(view);
-    float3 eye = asfloat(load3(vb, VIEW_EYE));
+    float3 eye = asfloat(vb.Load4(VIEW_EYE).xyz);
     Surface surf;
     surf.albedo = m.base * (1.0 - metallic);
     surf.f0 = lerp(float3(0.04, 0.04, 0.04), m.base, metallic);

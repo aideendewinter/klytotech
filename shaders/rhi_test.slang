@@ -23,6 +23,8 @@ void cs_fill(uint3 id: SV_DispatchThreadID) {
 // Twelve-byte reads (bindless.slang load3) at constant offsets that are
 // multiples of 12 (the view constants' eye at 912, the fog's colour at
 // 1440) and at one that isn't: dst[3 k .. 3 k + 2] = the words at each.
+// Then the view constants' way, Load4 of a 16-byte slot at the same
+// offsets and the sky harmonics' 1296: dst[9 + 4 k .. 9 + 4 k + 3].
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void cs_load3(uint3 id: SV_DispatchThreadID) {
@@ -33,6 +35,13 @@ void cs_load3(uint3 id: SV_DispatchThreadID) {
         d.Store(k * 12, r[k].x);
         d.Store(k * 12 + 4, r[k].y);
         d.Store(k * 12 + 8, r[k].z);
+    }
+    uint4 q[4] = { s.Load4(912), s.Load4(1440), s.Load4(1136), s.Load4(1296) };
+    for (uint k = 0; k < 4; k++) {
+        d.Store(36 + k * 16, q[k].x);
+        d.Store(36 + k * 16 + 4, q[k].y);
+        d.Store(36 + k * 16 + 8, q[k].z);
+        d.Store(36 + k * 16 + 12, q[k].w);
     }
 }
 
