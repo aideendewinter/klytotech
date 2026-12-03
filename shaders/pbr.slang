@@ -78,16 +78,10 @@ float hair_lines(float2 uv, float shift, float catchl) {
 float3 hair_highlight(uint view, float3 base, float3 n, float3 ng, float3 t, float shift, float3 world, float2 frag, float roughness,
                       bool painted, float2 uv) {
     ViewData v = load_view(view);
-    // the view direction from the view matrix the depth is measured with
-    // (as the contour takes it): the view-space position turned back to
-    // world space (the matrix's rotation transposed)
-    float4x4 vm = load_mat(view, VIEW_VIEW);
-    float3 pv = mat_point(vm, world).xyz;
-    float3 vdir = normalize(-float3(dot(mat_point(vm, world + float3(1, 0, 0)).xyz - pv, pv),
-                                    dot(mat_point(vm, world + float3(0, 1, 0)).xyz - pv, pv),
-                                    dot(mat_point(vm, world + float3(0, 0, 1)).xyz - pv, pv)));
+    float3 eye = asfloat(load3(buf(view), VIEW_EYE));
+    float3 vdir = normalize(eye - world);
     float3 l = v.sun_dir.xyz;
-    float view_depth = -pv.z;
+    float view_depth = -mat_point(load_mat(view, VIEW_VIEW), world).z;
     float soft = saturate(dot(n, l) * 0.6 + 0.4); // the strands catch light past the terminator
     float shadow = sun_shadow(view, world, ng, view_depth);
     float lit = dot(ng, l) > -0.4 ? shadow : 0.0;
@@ -260,7 +254,7 @@ float4 fs_pbr(MeshVsOut i, bool front: SV_IsFrontFace) : SV_Target {
         float k = dot(n, load_view(pc.view).sun_dir.xyz);
         if (tempera > 0.0) {
             ls.base = tempera_base(ls.base, k, tempera);
-            ls.roughness = lerp(ls.roughness, max(ls.roughness, 0.62), 0.8 * tempera);
+            ls.roughness = lerp(ls.roughness, max(ls.roughness, 0.82), tempera); // a broad, low sheen
         }
         if (cwidth > 0.0 && front) {
             float3 col = float3(srgb_decode(float(ct.x & 255u) / 255.0), srgb_decode(float((ct.x >> 8) & 255u) / 255.0),

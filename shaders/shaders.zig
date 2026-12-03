@@ -13,6 +13,7 @@ pub const sources = [_][]const u8{ "bindless", "render_common", "lighting", "kly
 
 pub const entries = [_]Entry{
     .{ .file = "rhi_test", .entry = "cs_fill", .stage = .compute },
+    .{ .file = "rhi_test", .entry = "cs_load3", .stage = .compute },
     .{ .file = "rhi_test", .entry = "vs_tri", .stage = .vertex },
     .{ .file = "rhi_test", .entry = "fs_tri", .stage = .fragment },
     .{ .file = "cull", .entry = "cs_cull", .stage = .compute },

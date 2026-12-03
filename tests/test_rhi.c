@@ -205,6 +205,70 @@ KLY_TEST(rhi_compute_bindless_dispatch) {
     gpu_done(rhi);
 }
 
+/* Twelve-byte reads from a storage buffer at constant offsets (the view
+ * constants' eye, VIEW_EYE 912, and the fog's colour, 1440, are multiples
+ * of 12): slangc -O2 turned RWByteAddressBuffer.Load3 there into a uint3
+ * array element of stride 16, reading the bytes at offset / 12 * 16 (the
+ * eye came back as the sky's sun disc, and every lit shader's view vector
+ * with it). bindless.slang's load3 reads the words one by one; no shader
+ * may use Load3. */
+KLY_TEST(rhi_twelve_byte_reads_at_their_offset) {
+    /* the shaders' sources: no Load3 left (the tests run from the repository's root) */
+    static const char *const files[] = { "bindless", "clusters", "cull", "effects", "forward", "hiz", "kly_material", "lighting", "material_default", "material_entries", "pbr", "portal", "post", "render_common", "rhi_test", "shift", "skin", "terrain", "ui", "upscale" };
+    uint32_t read = 0;
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(files); ++i) {
+        char path[128];
+        snprintf(path, sizeof path, "shaders/%s.slang", files[i]);
+        size_t n = 0;
+        char *text = kly_fs_read(path, &n);
+        if (!text) continue;
+        read++;
+        if (strstr(text, ".Load3(")) fprintf(stderr, "    %s uses Load3\n", path);
+        KLY_EXPECT(strstr(text, ".Load3(") == NULL);
+        kly_free(text);
+    }
+    if (!read) fprintf(stderr, "    note: shaders/ not found from here, sources not checked\n");
+    KlyRhi *rhi = gpu();
+    if (!rhi) return;
+    enum { N = 512 };
+    uint32_t *src = KLY_NEW_ARRAY(uint32_t, N);
+    for (uint32_t i = 0; i < N; i++) src[i] = 0x1000u + i;
+    KlyBuffer in = storage(rhi, N * 4, "in"), out = storage(rhi, 64, "out");
+    KlyPipeline p = kly_rhi_compute_pipeline_create(rhi, &(KlyComputePipelineDesc){
+        .cs = kly_shader_embedded("rhi_test.cs_load3"), .name = "load3" });
+    KLY_REQUIRE(p.id != 0);
+    kly_rhi_frame_begin(rhi);
+    KlyCmd *cmd = kly_rhi_cmd_begin(rhi, KLY_QUEUE_GRAPHICS);
+    KLY_EXPECT(kly_cmd_upload_buffer(cmd, in, 0, src, N * 4));
+    kly_cmd_fill_buffer(cmd, out, 0, UINT64_MAX, 0);
+    KlyBarrier bars[2] = {
+        { .buffer = in, .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_COMPUTE_READ },
+        { .buffer = out, .before = KLY_RHI_ACCESS_TRANSFER_WRITE, .after = KLY_RHI_ACCESS_COMPUTE_WRITE },
+    };
+    kly_cmd_barriers(cmd, bars, 2);
+    kly_cmd_bind_pipeline(cmd, p);
+    uint32_t push[4] = { kly_rhi_buffer_bindless(rhi, in), kly_rhi_buffer_bindless(rhi, out), 0, 0 };
+    kly_cmd_push_constants(cmd, push, sizeof push, 0);
+    kly_cmd_dispatch(cmd, 1, 1, 1);
+    KlySyncPoint sp = kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1 });
+    kly_rhi_frame_end(rhi);
+    kly_rhi_sync_wait(rhi, sp);
+    uint32_t res[9];
+    KLY_EXPECT(kly_rhi_readback_buffer_now(rhi, out, 0, res, sizeof res));
+    static const uint32_t at[3] = { 912, 1440, 1136 };
+    for (int k = 0; k < 3; ++k)
+        for (int c = 0; c < 3; ++c) {
+            uint32_t want = src[at[k] / 4 + (uint32_t)c];
+            if (res[3 * k + c] != want) fprintf(stderr, "    offset %u word %d: %08x, not %08x\n", at[k], c, res[3 * k + c], want);
+            KLY_EXPECT_EQ_INT(res[3 * k + c], want);
+        }
+    kly_free(src);
+    kly_rhi_pipeline_destroy(rhi, p);
+    kly_rhi_buffer_destroy(rhi, in);
+    kly_rhi_buffer_destroy(rhi, out);
+    gpu_done(rhi);
+}
+
 typedef struct Rgba8 { uint8_t r, g, b, a; } Rgba8;
 
 KLY_TEST(rhi_graphics_offscreen_triangle) {

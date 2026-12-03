@@ -177,6 +177,7 @@ enum {
     FL_EYE_SOCKET = 1u << 0, FL_MOUTH_IN = 1u << 1, FL_LID_UPPER = 1u << 2, FL_LID_LOWER = 1u << 3,
     FL_LIP_UPPER = 1u << 4, FL_LIP_LOWER = 1u << 5, FL_SIDE_R = 1u << 6, FL_SOLE = 1u << 7, FL_PALM = 1u << 8,
     FL_SCALP = 1u << 9, FL_EYE_RIM = 1u << 10, FL_LIP_INNER = 1u << 11,
+    FL_VERMILION = 1u << 12, /* the lips' red (from the border, the lip line, to the line where they meet) */
 };
 /* Faces whose vertices are placed analytically (never projected). */
 enum {
@@ -240,6 +241,17 @@ void cage_free(CageOut *c);
 #define CHAR_EYEBALL_SCALE 1.025f /* the eyeball part's radius over the eye's */
 #define CHAR_GAZE_DOWN (14.0f * KLY_DEG2RAD) /* the eyes' rest at KlyCharEyes.gaze 1 */
 KlyVec3 char_eye_rim_dir(float phi);
+/* The rim parameter phi of a point d near the margin (the left eye's
+ * frame, in rim radii): where it lies along the cage's margin polygon
+ * (its corners at phi = 0, 45, ... degrees), so the subdivided margin's
+ * vertices keep the cage's spacing along the curve. */
+float char_eye_rim_phi(KlyVec3 d);
+/* The lid's crease about the eye at phi (as char_eye_rim_dir), on a
+ * sphere of CHAR_LID_FOLD eye radii in the cage: above the upper lid where
+ * the lid's thickness tucks under the orbit's skin, below the lower lid
+ * its junction with the cheek. */
+#define CHAR_LID_FOLD 1.40f
+KlyVec3 char_eye_fold_dir(float phi);
 
 /* ---- the base ----------------------------------------------------------------- */
 

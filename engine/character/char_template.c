@@ -248,11 +248,70 @@ static KlyVec3 fixed_place(const CharBody *from, const CharBody *to, int region,
     return kly_v3_add(m1, q);
 }
 
+/* Which landmark the skin round the eyes and the mouth follows (1 the
+ * left eye, 2 the right, 3 the mouth; | 4 a lid's own vertex) and how much
+ * (1 on the lids and the lips' red, fading to 0 over the skin round them). */
+static void face_follow(const CharBase *b, uint8_t *follow, float *w) {
+    const CharBody *bd = &b->body0;
+    float er = bd->eye_radius, hw = bd->land[L_MOUTH_L].x - bd->land[L_MOUTH].x;
+    KlyVec3 m = bd->land[L_MOUTH];
+    uint8_t *head = kly_calloc(b->nv, 1);
+    for (uint32_t f = 0; f < b->nf; ++f) {
+        const FaceTag *t = &b->ftag[f];
+        bool hd = t->part == G_HEAD || t->part == G_NOSE;
+        for (int k = 0; k < 4; ++k) {
+            uint32_t v = b->quads[4 * f + k];
+            if (hd) head[v] = 1;
+            if (t->flags & (FL_LID_UPPER | FL_LID_LOWER)) follow[v] |= 4;
+        }
+    }
+    for (uint32_t v = 0; v < b->nv; ++v) {
+        if (!head[v]) {
+            follow[v] = 0;
+            continue;
+        }
+        KlyVec3 p = b->v0[v];
+        float dl = kly_v3_dist(p, bd->joint[J_EYE_L]), dr = kly_v3_dist(p, bd->joint[J_EYE_R]);
+        int side = dl < dr ? 1 : 2;
+        KlyVec3 e = bd->joint[side == 1 ? J_EYE_L : J_EYE_R];
+        float we = p.z > e.z - 0.6f * er ? cm_smoothstep(2.3f, 1.45f, fminf(dl, dr) / er) : 0.0f;
+        float dx = p.x / (1.15f * hw), dy = (p.y - m.y) / 0.012f;
+        float wm = p.z > m.z - 0.03f ? cm_smoothstep(2.2f, 1.0f, sqrtf(dx * dx + dy * dy)) : 0.0f;
+        if (follow[v] & 4) we = 1.0f;
+        if (we >= wm && we > 0) follow[v] = (uint8_t)((follow[v] & 4) | side), w[v] = we;
+        else if (wm > 0) follow[v] = 3, w[v] = wm;
+        else follow[v] = 0;
+    }
+    kly_free(head);
+}
+
+/* A lid vertex out from its eye (region 1 or 2) through p onto the
+ * surface of `to`: the lids lie round the eye, the margin a step in from
+ * the lid's sphere. */
+static KlyVec3 lid_place(const CharBody *to, int region, KlyVec3 p, uint32_t mask) {
+    KlyVec3 e = to->joint[region == 1 ? J_EYE_L : J_EYE_R];
+    KlyVec3 d = kly_v3_sub(p, e);
+    float len = kly_v3_len(d);
+    if (len < 1e-6f) return p;
+    /* the surface along the ray within a few millimetres of where the lid
+     * follows the eye to (a fuller cheek or brow further out along the ray
+     * is not the lid's) */
+    KlyVec3 u = kly_v3_scale(d, 1.0f / len), o;
+    float reach = 0.004f;
+    KlyVec3 from = kly_v3_add(e, kly_v3_scale(u, fmaxf(len - reach, 0.0f)));
+    if (body_sdf(to, from, mask) < 0 && body_ray(to, from, u, mask, 2.0f * reach, &o)) return o;
+    /* swallowed by a fuller cheek or brow: onto its surface, a little
+     * further along (the lid tucks under it), rather than left inside */
+    if (body_sdf(to, p, mask) < 0 && body_ray(to, p, u, mask, 0.012f, &o)) return o;
+    return p;
+}
+
 static bool bone_same(const CharBody *a, const CharBody *b, int j) {
     return !memcmp(&a->joint[j], &b->joint[j], sizeof(KlyVec3)) && !memcmp(&a->tail[j], &b->tail[j], sizeof(KlyVec3));
 }
 
 static void smooth_toes(const CharBase *b, const CharBody *bd, KlyVec3 *P);
+static void smooth_lower_lids(const CharBase *b, const CharBody *bd, KlyVec3 *P);
 static void smooth_thumbs(const CharBase *b, const CharBody *bd, KlyVec3 *P);
 
 void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyVec3 *out) {
@@ -273,6 +332,14 @@ void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyV
     }
     bool fixed_same = !memcmp(b->body0.joint, to->joint, sizeof to->joint) &&
                       !memcmp(b->body0.land, to->land, sizeof to->land) && b->body0.eye_radius == to->eye_radius;
+    /* the skin round the eyes and the mouth follows them (the lids and
+     * the lips wholly, fading out over the skin round them) before it is
+     * fitted: the eyes and the mouth move on the face, not with the head's
+     * bone, and the margins (the eye's rim, the line where the lips meet)
+     * are placed from them */
+    uint8_t *follow = kly_calloc(b->nv, 1);
+    float *follow_w = kly_calloc(b->nv, sizeof(float));
+    face_follow(b, follow, follow_w);
     KlyVec3 *n0v = kly_alloc(sizeof(KlyVec3) * b->nv);
     char_vertex_normals(b->nv, b->v0, b->nf, b->quads, n0v);
     uint32_t *mk = vertex_masks(b);
@@ -280,6 +347,7 @@ void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyV
      * reference's are smoothed already: smoothing them twice would give
      * every target that leaves the feet alone a delta on the toes) */
     const uint32_t feet = GB(G_FOOT_L) | GB(G_FOOT_R);
+    bool lids_fit = !ref;
     bool feet_fit = !ref || memcmp(&b->body0.land[L_TOETIP_L], &to->land[L_TOETIP_L], sizeof(KlyVec3)) != 0 ||
                     memcmp(&b->body0.land[L_TOETIP_R], &to->land[L_TOETIP_R], sizeof(KlyVec3)) != 0;
     /* the thumbs' roots likewise */
@@ -292,7 +360,7 @@ void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyV
             continue;
         }
         if (ref) {
-            bool affected = false;
+            bool affected = follow_w[v] > 0 && !fixed_same;
             for (int k = 0; k < 4 && !affected; ++k)
                 if (b->sw[v][k] > 0 && !same[b->sj[v][k]]) affected = true;
             for (uint32_t i = 0; i < nch && !affected; ++i)
@@ -306,6 +374,13 @@ void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyV
         feet_fit = feet_fit || (mk[v] & feet) != 0;
         hands_fit = hands_fit || (mk[v] & hands) != 0;
         deform(b, x, v, b->v0[v], n0v[v], &p, &n);
+        if (follow_w[v] > 0) p = kly_v3_lerp(p, fixed_place(&b->body0, to, follow[v] & 3, b->v0[v]), follow_w[v]);
+        if (follow[v] & 4) {
+            lids_fit = true;
+            /* a lid: out from the eye onto the surface, as the template's */
+            out[v] = lid_place(to, follow[v] & 3, p, mk[v]);
+            continue;
+        }
         Cands c;
         cands_for(to, p, mk[v], 0.05f, &c);
         KlyVec3 q;
@@ -314,9 +389,12 @@ void base_fit_ex(const CharBase *b, const CharBody *to, const KlyVec3 *ref, KlyV
         bool l = (mk[v] & GB(G_LEG_L)) != 0, r = (mk[v] & GB(G_LEG_R)) != 0;
         if (l != r) out[v].x = leg_contact_x(out[v].x, l ? 1 : -1, 1.0f);
     }
+    kly_free(follow);
+    kly_free(follow_w);
     kly_free(mk);
     kly_free(n0v);
     if (feet_fit) smooth_toes(b, to, out);
+    if (lids_fit) smooth_lower_lids(b, to, out);
     if (hands_fit) smooth_thumbs(b, to, out);
 }
 
@@ -372,6 +450,18 @@ void char_smooth_near(const CharBase *b, KlyVec3 *P, const KlyVec3 *centers, int
 /* The toes: where the toe primitives meet the foot the field has creases
  * that leave small folds in the fitted surface; smoothing the front of the
  * feet removes them (a template-wide rule, so every target agrees). */
+/* Under the eyes: where the lower lid runs into the cheek, the lid's band
+ * (placed out from the eye) and the cheek's rings (projected along their
+ * normals) can meet at a small kink, more under a full cheek; smoothing
+ * there lets the lid roll softly into the cheek (a template-wide rule,
+ * so every target agrees; the fixed margins don't move). */
+static void smooth_lower_lids(const CharBase *b, const CharBody *bd, KlyVec3 *P) {
+    float r = bd->eye_radius;
+    KlyVec3 c[2];
+    for (int s = 0; s < 2; ++s) c[s] = kly_v3_add(bd->joint[s ? J_EYE_R : J_EYE_L], kly_v3(0, -1.45f * r, 0.75f * r));
+    char_smooth_near(b, P, c, 2, 1.1f * r, 6, GB(G_HEAD), -0.53f);
+}
+
 static void smooth_toes(const CharBase *b, const CharBody *bd, KlyVec3 *P) {
     KlyVec3 c[2] = { bd->land[L_TOETIP_L], bd->land[L_TOETIP_R] };
     char_smooth_near(b, P, c, 2, 0.065f, 4, GB(G_FOOT_L) | GB(G_FOOT_R), -0.53f);
@@ -878,11 +968,19 @@ static void relax_near(CharBase *b, const uint32_t *mk, int iters, const KlyVec3
     adj_build(b->nv, b->nf, b->quads, &adj);
     KlyVec3 *n = kly_alloc(sizeof(KlyVec3) * b->nv), *np = kly_alloc(sizeof(KlyVec3) * b->nv);
     const CharBody *bd = &b->body0;
+    /* the lids and the lips keep their fitted places: thin bands round
+     * the eyes and the mouth from their fixed margins (the eye's rim, the
+     * line where the lips meet), which the neighbours' average would drag
+     * across the eye or crumple into the mouth's corners */
+    uint8_t *lidv = kly_calloc(b->nv, 1);
+    for (uint32_t f = 0; f < b->nf; ++f)
+        if (b->ftag[f].flags & (FL_LID_UPPER | FL_LID_LOWER | FL_VERMILION))
+            for (int k = 0; k < 4; ++k) lidv[b->quads[4 * f + k]] = 1;
     for (int it = 0; it < iters; ++it) {
         char_vertex_normals(b->nv, b->v0, b->nf, b->quads, n);
         for (uint32_t v = 0; v < b->nv; ++v) {
             np[v] = b->v0[v];
-            if (b->vfixed[v]) continue;
+            if (b->vfixed[v] || lidv[v]) continue;
             if (nc > 0) {
                 bool near = false;
                 for (int c = 0; c < nc && !near; ++c) near = kly_v3_dist(b->v0[v], centers[c]) < radius;
@@ -905,6 +1003,7 @@ static void relax_near(CharBase *b, const uint32_t *mk, int iters, const KlyVec3
         np = t;
         symmetrize_positions(b, b->v0);
     }
+    kly_free(lidv);
     kly_free(n);
     kly_free(np);
     adj_free(&adj);
@@ -964,9 +1063,37 @@ void base_build_template(CharBase *b, const KlyCharBaseDesc *desc) {
     uint8_t *rim = kly_calloc(b->nv, 1);
     for (uint32_t f = 0; f < b->nf; ++f)
         if (b->ftag[f].flags & (FL_LID_UPPER | FL_LID_LOWER))
-            for (int k = 0; k < 4; ++k) rim[b->quads[4 * f + k]] = 1;
+            for (int k = 0; k < 4; ++k) rim[b->quads[4 * f + k]] |= (b->ftag[f].flags & FL_LID_UPPER) ? 2 : 1;
     for (uint32_t v = 0; v < b->nv; ++v) {
         KlyVec3 p = b->v0[v];
+        if (rim[v] && !b->vfixed[v]) {
+            /* the lids from their margins to the crease, placed by where
+             * they lie between the two curves (the subdivided band's
+             * normals turn too fast to be projected along), out from the
+             * eye onto the surface: the lid's sphere a step out from the
+             * margin (the lid's thickness), the upper lid's crease where
+             * it tucks under the orbit's skin, the lower lid going into
+             * the cheek */
+            int r = kly_v3_dist(p, b->body0.joint[J_EYE_L]) < kly_v3_dist(p, b->body0.joint[J_EYE_R]) ? 1 : 2;
+            KlyVec3 e = b->body0.joint[r == 1 ? J_EYE_L : J_EYE_R];
+            float er = b->body0.eye_radius, sx = r == 1 ? 1.0f : -1.0f;
+            KlyVec3 d = kly_v3_sub(p, e);
+            KlyVec3 dl = kly_v3_scale(kly_v3(sx * d.x, d.y, d.z), 1.0f / (er * CHAR_LID_RIM));
+            float phi = char_eye_rim_phi(dl);
+            KlyVec3 rd = char_eye_rim_dir(phi), fd = char_eye_fold_dir(phi);
+            float rr = sqrtf(d.x * d.x + d.y * d.y) / er;
+            float r0 = CHAR_LID_RIM * sqrtf(rd.x * rd.x + rd.y * rd.y), r1 = CHAR_LID_FOLD * sqrtf(fd.x * fd.x + fd.y * fd.y);
+            /* (past the curves too: no two vertices land on one place) */
+            float t = cm_clamp((rr - r0) / fmaxf(r1 - r0, 1e-4f), -0.3f, 1.6f);
+            KlyVec3 u = kly_v3_norm(kly_v3_lerp(rd, fd, t));
+            /* (a share of the subdivided place's own direction keeps
+             * neighbours apart where the curves' corners pinch) */
+            u = kly_v3_norm(kly_v3_lerp(kly_v3(sx * u.x, u.y, u.z), kly_v3_scale(d, 1.0f / fmaxf(kly_v3_len(d), 1e-6f)), 0.3f));
+            KlyVec3 o;
+            body_ray(&b->body0, e, u, mk[v], 0.06f, &o);
+            b->v0[v] = o;
+            continue;
+        }
         if (b->vfixed[v]) {
             int r = fixed_region(b, v, p);
             if (r == 1 || r == 2) {
@@ -974,12 +1101,24 @@ void base_build_template(CharBase *b, const KlyCharBaseDesc *desc) {
                 KlyVec3 d = kly_v3_sub(p, e);
                 float len = kly_v3_len(d), er = b->body0.eye_radius;
                 if (rim[v]) {
-                    /* on the lid curve, by its angle about the eye */
+                    /* on the lid curve, where the subdivided margin lies
+                     * along the cage's */
                     float sx = r == 1 ? 1.0f : -1.0f;
-                    KlyVec3 rd = char_eye_rim_dir(cm_atan2(d.y, sx * d.x));
+                    KlyVec3 rd = char_eye_rim_dir(char_eye_rim_phi(kly_v3_scale(kly_v3(sx * d.x, d.y, d.z), 1.0f / (er * CHAR_LID_RIM))));
                     b->v0[v] = kly_v3_add(e, kly_v3_scale(kly_v3(sx * rd.x, rd.y, rd.z), er * CHAR_LID_RIM));
                 } else if (len > 1e-6f) {
-                    b->v0[v] = kly_v3_add(e, kly_v3_scale(d, er * CHAR_LID_RIM / len));
+                    /* the socket behind the margins, on the sphere behind
+                     * the eye's equator (the subdivided cup's floor comes
+                     * forward towards the eye's front: folded back in
+                     * order, so no two of its vertices meet) */
+                    KlyVec3 u = kly_v3_scale(d, 1.0f / len);
+                    if (u.z > -0.17f) {
+                        float z = -0.17f + 0.12f * (u.z + 0.17f) / 1.17f;
+                        float rr = sqrtf(u.x * u.x + u.y * u.y);
+                        float s = rr > 1e-6f ? sqrtf(1.0f - z * z) / rr : 0.0f;
+                        u = rr > 1e-6f ? kly_v3(u.x * s, u.y * s, z) : kly_v3(0, 0, -1);
+                    }
+                    b->v0[v] = kly_v3_add(e, kly_v3_scale(u, er * CHAR_LID_RIM));
                 }
             }
             continue;
@@ -998,8 +1137,14 @@ void base_build_template(CharBase *b, const KlyCharBaseDesc *desc) {
         const CharBody *bd = &b->body0;
         KlyVec3 c[4] = { bd->joint[J_THUMB1_L], bd->joint[J_THUMB1_R], bd->joint[J_THUMB2_L], bd->joint[J_THUMB2_R] };
         relax_near(b, mk, 24, c, 4, 0.035f);
+        /* the nape, where the neck runs up under the skull's overhang and
+         * the head's rings projected onto the corner between them bunch:
+         * relaxed until they lie evenly over it */
+        KlyVec3 nape = kly_v3_add(bd->joint[J_HEAD], kly_v3(0, 0.012f, -0.045f));
+        relax_near(b, mk, 24, &nape, 1, 0.045f);
     }
     smooth_toes(b, &b->body0, b->v0);
+    smooth_lower_lids(b, &b->body0, b->v0);
     smooth_thumbs(b, &b->body0, b->v0);
     kly_free(n);
     kly_free(mk);
