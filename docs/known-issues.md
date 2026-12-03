@@ -115,22 +115,29 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   seam a crease rather than a merge; the mass's vertices are about 5 mm
   apart, so its grooves are soft and its painted strokes (vertex colours)
   broad; its locks are placed by the growth field's streamlines, not
-  designed one by one, so a style reads as a type (a side-parted short
-  cut, long straight hair) more than as an artist's particular haircut.
+  designed one by one: the cut's recipe (parting, fringe, volume on top,
+  length in front) makes a style a particular cut, but within it the
+  locks' layout is the field's, not an artist's (a short cut's top still
+  reads a little lumpy up close).
   The free locks over the scalp are bound to the head; long hair's hanging
   locks and a ponytail's tail follow the strand rig a few centimetres below
   where they leave the mass; afro puffs and bantu knots are rigid on the
   head (no guides of their own); the growth direction is baked into the
-  tangents at rest (live shapes don't turn it). Beards are their shell
-  (painted) with a sculpted moustache: sculpted clumps along the jaw read
-  as tabs, not hair, and were left out; coils are a texture on the cap
-  and the mass's clumps (Curly-Cue's helices painted, not modelled). The
-  level of detail is one step: the runtime leaves the `hair.tips`
-  submesh (the small locks) out (every pass) while the head covers under
-  2% of the view's height (`rt_anim_set_material_lod`, with a 15% margin
-  back), so they pop rather than fade, and the editor's viewport (its own
-  skinned instances) always draws them; the mass and the big locks have
-  one resolution. Changing the hair's colour repaints
+  tangents at rest (live shapes don't turn it). A beard's mass is a
+  height field along horizontal rays round the lower face (`char_beard.c`),
+  so under the chin it is a single surface hanging over the neck (its
+  underside closes over a short band, not modelled from below), what
+  hangs below the jaw binds to the jaw (it swings with the jaw open and
+  doesn't press against the neck or chest); coils are a texture on the
+  cap and the mass's clumps (Curly-Cue's helices painted, not modelled;
+  curly hair's ringlets are modelled). The levels of detail switch
+  (coarser triangles while the head covers under 5% of the view's
+  height, coarser again and the `hair.tips` submesh out under 2%,
+  `rt_anim_set_material_lod`, with a 15% margin back), so they pop
+  rather than fade; the coarser levels' blocks meet the finer cells at
+  the mass's edges with T-junctions (hairline cracks a pixel wide at
+  most at that size); the editor's viewport (its own skinned instances)
+  always draws full detail. Changing the hair's colour repaints
   the cap's texture as well as the skin's (the sculpted hair takes its
   colour from its material). The thumb is
   adducted along the hand's side (it grows from the whole side), so a
@@ -158,28 +165,33 @@ fixed. Each item names where it lives. Fixed bugs are in the git history.
   on the workers when the baker has some; skeletal re-bakes keep the
   textures and stayed within a few percent, the live shapes'
   refinements within about 10%: the shells' copies at UV seams).
-- Hair (`char_sculpt.c`, `char_hair.c`, `char_locks.c`): the sculpted
-  hair's vertices cost live shapes' bakes. `character_bake_timings`,
-  ReleaseFast, the same busy 4-core VM, the lock cards before / the
-  sculpted hair now: a hair length drag (the mass, its locks, the strand
-  rig and the cap made again; the scalp's rays are kept per base) 23 / 26
-  ms for long hair, 31 / 24 short, 28 / 38 coily (its clouds of clumps),
-  26 / 22 box braids on one thread, 20 / 24, 24 / 22, 24 / 27 and 24 / 21
-  on four workers; a first full bake 232 / 184 ms (no strand texture to
-  paint); skeletal slider re-bakes with long hair about 10% slower (hip
-  width 7.4 / 8.0 ms on one thread) and live shapes' interactive ones
-  about 30-50% (hip width 19 / 25 ms on one thread, 10 / 12 on four
-  workers; shoulder width, which moves the hair's colliders and so every
-  hanging lock in every live target, 25 / 38 and 11 / 15), their
-  refinement 68 / 91 ms on one thread, 21 / 29 on four workers: the
-  hanging locks and the mass are vertices every morph and live target
-  carries. Triangles per style (cap and the scalp's tubes / mass and
-  locks / hanging locks) are printed by
+- Hair (`char_sculpt.c`, `char_hair.c`, `char_locks.c`, `char_beard.c`):
+  the sculpted hair's vertices cost live shapes' bakes, though less than
+  they did. `character_bake_timings`, ReleaseFast, a 4-core VM busy with
+  other builds (figures about a third above a quiet one's), with live
+  shapes and long hair, before / after the last changes: on one thread
+  an interactive hip width drag 28 / 21 ms, shoulder width 42 / 25, leg
+  length 51 / 27, their refinement 103 / 62 ms; the same with no hair 16
+  ms and 46 ms. Two things made the difference: a live target that moves
+  the hair's colliders but not where a guide comes to rest leaves the
+  guide and its hanging locks alone (they were made again, lock by lock,
+  for every such target), and the sculpted styles' cap and beard shell
+  lie close enough over the skin (0.5 mm) yet keep a smaller gap (0.2
+  mm), so they no longer read as sitting in a crease everywhere (each of
+  their vertices was pushed out again for every target in the
+  refinement). The hanging locks and the mass are still vertices that
+  head-moving targets (the face's width, length, fat, ears) carry. A hair
+  length drag remakes the mass, its locks, the strand rig and the cap
+  (the scalp's rays are kept per base). Triangles per style (cap and the
+  scalp's tubes / mass and locks / hanging locks) are printed by
   `character_hair_volume_styles_and_locks`: short 2.5k / 4.9k / 0, long
-  2.5k / 4.9k / 6.7k, curly 2.5k / 7.4k / 0, coily 2.5k / 9.9k / 0, afro
-  puffs 2.5k / 8.0k / 0, ponytail 2.5k / 4.9k / 1.5k, box braids 14.2k
-  (their relief is geometry) / 0 / 0, twists 13.2k, locs 12.1k, against
-  the body's 25k; far away the runtime leaves the small locks out.
+  2.5k / 4.9k / 6.0k, curly 2.5k / 12.0k / 0 (its ringlets), coily 2.5k /
+  9.8k / 0, afro puffs 2.5k / 8.0k / 0, ponytail 2.5k / 4.9k / 1.5k, box
+  braids 14.3k (their relief is geometry) / 0 / 0, twists 13.2k, locs
+  12.1k, against the body's 25k; facial hair's mass and locks: a
+  moustache 0.4k, a goatee 1.4k, a short beard 6.7k, a full beard 8.4k.
+  The levels of detail cut the mass and locks to about a third and an
+  eighth (short hair: 4.9k / 1.4k / 0.6k) without a vertex more.
 - Twist and bends (`char_correct.c`, `joint_bend_morphs` in `char_bake.c`):
   the forearm's twist bone takes the hand's twist about the forearm, so a
   clip that keys pronation on the forearm bone itself (some do) still
