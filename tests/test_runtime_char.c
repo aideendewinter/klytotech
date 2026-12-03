@@ -379,7 +379,8 @@ KLY_TEST(runtime_char_interactive_bakes_refine_without_touching_the_simulation) 
         const KlySkinnedMesh *sm = kly_get(kly_runtime_ecs(rt), p, KlySkinnedMesh);
         KLY_REQUIRE(sm != NULL);
         const KlyAnimMesh *mesh = kly_anim_library_mesh(kly_runtime_anim_library(rt), sm->mesh);
-        KlyAnimMesh *fresh = kly_char_bake_anim_mesh(rb, "character", kly_anim_mesh_key(mesh));
+        /* (as the runtime makes it: with the hair's levels of detail) */
+        KlyAnimMesh *fresh = kly_char_bake_anim_mesh_lod(rb, "character", kly_anim_mesh_key(mesh), KLY_CHAR_REST_IDENTITY);
         /* (with the garments in creases of the last weight edit when no
          * refinement came after it: full bakes) */
         if (rb->crease_count) KLY_EXPECT(kly_char_bake_apply_creases(rb, fresh));
