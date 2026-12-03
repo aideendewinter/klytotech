@@ -133,7 +133,7 @@ void cs_skin(uint3 id: SV_DispatchThreadID) {
     t = normalize(t);
     RWByteAddressBuffer o = buf(pc.output);
     RWByteAddressBuffer pr = buf(pc.prev);
-    float3 old = pc.first != 0 ? p : asfloat(load3(o, v * 32));
+    float3 old = pc.first != 0 ? p : asfloat(o.Load4(v * 32).xyz);
     pr.Store4(v * 16, uint4(asuint(old), asuint(1.0f)));
     o.Store4(v * 32, uint4(asuint(p), oct_encode(n)));
     o.Store4(v * 32 + 16, uint4(oct_encode(t), asuint(uv), t4.w < 0.0 ? 1u : 0u));

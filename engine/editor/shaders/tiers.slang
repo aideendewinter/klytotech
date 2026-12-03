@@ -51,9 +51,9 @@ float4 fs_tiers(VsOut i) : SV_Target {
     RWByteAddressBuffer zb = buf(pc.zones);
     uint tier = 0;
     for (uint z = 0; z < pc.zone_count; z++) {
-        float3 mn = asfloat(zb.Load3(z * 32));
+        float3 mn = asfloat(zb.Load4(z * 32).xyz);
         uint t = zb.Load(z * 32 + 12);
-        float3 mx = asfloat(zb.Load3(z * 32 + 16));
+        float3 mx = asfloat(zb.Load4(z * 32 + 16).xyz);
         if (all(p >= mn) && all(p <= mx)) {
             tier = t;
             break;

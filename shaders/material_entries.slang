@@ -58,7 +58,7 @@ SgMaterial sg_draw_material() {
     return m;
 }
 
-float3 sg_camera_ws() { return asfloat(load3(buf(pc.view), VIEW_CAMERA)); }
+float3 sg_camera_ws() { return asfloat(buf(pc.view).Load4(VIEW_CAMERA).xyz); }
 
 // A vertex's frame inputs (time, the view, camera, eye) for a
 // camera-relative position `world` (relative to this frame's camera):
@@ -72,7 +72,7 @@ void sg_vertex_frame(inout SgVertex sv, float3 world, bool prev) {
     sv.pos_cs = world;
     sv.camera_ws = sg_camera_ws();
     sv.pos_ws = world + sv.camera_ws;
-    sv.view_dir = normalize(asfloat(load3(buf(pc.view), VIEW_EYE)) - world);
+    sv.view_dir = normalize(asfloat(buf(pc.view).Load4(VIEW_EYE).xyz) - world);
     if (!prev) return;
     uint pv = buf(pc.view).Load(VIEW_PREV);
     if (pv == 0u) {
@@ -82,9 +82,9 @@ void sg_vertex_frame(inout SgVertex sv, float3 world, bool prev) {
     uint vc = pv - 1u;
     sv.m.view = vc;
     sv.m.time = asfloat(buf(vc).Load(VIEW_TIME));
-    sv.camera_ws = asfloat(load3(buf(vc), VIEW_CAMERA));
+    sv.camera_ws = asfloat(buf(vc).Load4(VIEW_CAMERA).xyz);
     sv.pos_cs = sv.pos_ws - sv.camera_ws; // relative to last frame's camera (the same wrap)
-    sv.view_dir = normalize(asfloat(load3(buf(vc), VIEW_EYE)) - sv.pos_cs);
+    sv.view_dir = normalize(asfloat(buf(vc).Load4(VIEW_EYE).xyz) - sv.pos_cs);
 }
 
 // The graph's vertex offset of an object-space vertex on an instance, with
@@ -167,7 +167,7 @@ SgPixel sg_pixel(SgVsOut i, bool front, SgMaterial m) {
     t = tl > 1e-5 ? t / tl : (abs(ng.y) < 0.99 ? normalize(cross(float3(0, 1, 0), ng)) : float3(1, 0, 0));
     p.tangent_ws = t;
     p.bitangent_ws = cross(ng, t) * i.tangent_sign * side;
-    float3 eye = asfloat(load3(buf(pc.view), VIEW_EYE));
+    float3 eye = asfloat(buf(pc.view).Load4(VIEW_EYE).xyz);
     p.view_dir = normalize(eye - i.world);
     p.frag = i.pos;
     float4 screen = asfloat(buf(pc.view).Load4(VIEW_SCREEN));
@@ -286,7 +286,7 @@ SgVelOut vs_velocity(uint vid: SV_VulkanVertexID, uint iid: SV_VulkanInstanceID)
     SgVsOut c = sg_vertex(vid, iid, inst, off_os, off_ws);
     // last frame: its vertex (skinning) on its instance, offset with its inputs
     Vertex pv = morph_vertex(load_vertex(pc.vertices, vid), pc.morph, pc.morph_t, vid);
-    if (pc.prev_positions != 0xffffffffu) pv.pos = asfloat(load3(buf(pc.prev_positions), vid * 16));
+    if (pc.prev_positions != 0xffffffffu) pv.pos = asfloat(buf(pc.prev_positions).Load4(vid * 16).xyz);
     Instance pi = pc.prev_instances != 0xffffffffu ? load_instance(pc.prev_instances, iid) : inst;
     Placement pl = load_prev_placement(pc.placements, pc.placement);
     float3 prev_world = place_point(pl, instance_point(pi, pv.pos)) + pc.zone_offset;
@@ -409,7 +409,7 @@ SgTerrainOut vs_terrain_layer(uint vid: SV_VulkanVertexID) {
     SgTerrainOut o;
     o.local = p.xz;
     o.pos_os = p;
-    if (pc.prev_positions != 0xffffffffu) p += asfloat(load3(buf(pc.prev_positions), (pc.morph + vid) * 16));
+    if (pc.prev_positions != 0xffffffffu) p += asfloat(buf(pc.prev_positions).Load4((pc.morph + vid) * 16).xyz);
     o.world = p + pc.zone_offset;
     o.pos = view_project(load_view(pc.view), o.world);
     o.normal = oct_decode(a.w);
@@ -519,7 +519,8 @@ void cs_terrain_offset(uint3 id: SV_DispatchThreadID) {
     float3 off = (baked ? sg_vertex_offset_animated(sv) : sg_vertex_offset(sv)) * weight;
     RWByteAddressBuffer ob = buf(pc.prev_positions);
     uint at = (pc.morph + vid) * 16;
-    ob.Store3(at, asuint(asfloat(load3(ob, at)) + off));
+    uint4 was = ob.Load4(at);
+    ob.Store4(at, uint4(asuint(asfloat(was.xyz) + off), was.w));
 }
 
 // ---- foliage ---------------------------------------------------------------------------
@@ -678,8 +679,9 @@ SgBakeOut vs_bake(uint vid: SV_VulkanVertexID) {
     float2 atlas = asfloat(b.Load2(at));
     SgBakeOut o;
     o.pos = float4(atlas * 2.0 - 1.0, 0.5, 1.0);
-    o.bary = asfloat(load3(b, at + 80));
-    o.tri = b.Load(at + 92);
+    uint4 bt = b.Load4(at + 80); // barycentrics, triangle
+    o.bary = asfloat(bt.xyz);
+    o.tri = bt.w;
     return o;
 }
 
@@ -701,13 +703,15 @@ SgBakeTargets fs_bake(SgBakeOut i) {
     float4 color = float4(0, 0, 0, 0);
     for (uint k = 0; k < 3; k++) {
         uint at = (i.tri + k) * SG_BAKE_STRIDE;
-        world += asfloat(load3(b, at + 8)) * c[k];
-        nrm += asfloat(load3(b, at + 20)) * c[k];
+        // words 2..7: world position, normal (read as aligned quads)
+        float4 q0 = asfloat(b.Load4(at)), q1 = asfloat(b.Load4(at + 16));
+        world += float3(q0.zw, q1.x) * c[k];
+        nrm += q1.yzw * c[k];
         uv += asfloat(b.Load2(at + 48)) * c[k];
         uv1 += asfloat(b.Load2(at + 56)) * c[k];
         color += asfloat(b.Load4(at + 64)) * c[k];
     }
-    float3 tangent = asfloat(load3(b, i.tri * SG_BAKE_STRIDE + 32)); // the chart's (one per triangle)
+    float3 tangent = asfloat(b.Load4(i.tri * SG_BAKE_STRIDE + 32).xyz); // the chart's (one per triangle)
     float3 ng = normalize(nrm);
     float3 tc = tangent - ng * dot(ng, tangent);
     float tl = length(tc);

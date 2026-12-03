@@ -210,11 +210,14 @@ KLY_TEST(rhi_compute_bindless_dispatch) {
  * of 12): slangc -O2 turned RWByteAddressBuffer.Load3 there into a uint3
  * array element of stride 16, reading the bytes at offset / 12 * 16 (the
  * eye came back as the sky's sun disc, and every lit shader's view vector
- * with it). bindless.slang's load3 reads the words one by one; no shader
- * may use Load3. */
+ * with it). Constant-style data keeps vectors in 16-byte slots read with
+ * Load4; the packed streams left use bindless.slang's load3, which reads
+ * the words one by one. No shader may use Load3, and no view constant is
+ * read with load3. */
 KLY_TEST(rhi_twelve_byte_reads_at_their_offset) {
     /* the shaders' sources: no Load3 left (the tests run from the repository's root) */
-    static const char *const files[] = { "bindless", "clusters", "cull", "effects", "forward", "hiz", "kly_material", "lighting", "material_default", "material_entries", "pbr", "portal", "post", "render_common", "rhi_test", "shift", "skin", "terrain", "ui", "upscale" };
+    static const char *const files[] = { "bindless", "clusters", "cull", "effects", "forward", "hiz", "kly_material", "lighting", "material_default", "material_entries", "pbr", "portal", "post", "render_common", "rhi_test", "shift", "skin", "terrain", "ui", "upscale",
+                                         "../engine/editor/shaders/imgui", "../engine/editor/shaders/tiers" };
     uint32_t read = 0;
     for (size_t i = 0; i < KLY_ARRAY_COUNT(files); ++i) {
         char path[128];
@@ -225,6 +228,14 @@ KLY_TEST(rhi_twelve_byte_reads_at_their_offset) {
         read++;
         if (strstr(text, ".Load3(")) fprintf(stderr, "    %s uses Load3\n", path);
         KLY_EXPECT(strstr(text, ".Load3(") == NULL);
+        /* view constants sit in 16-byte slots: Load4, never load3 */
+        for (const char *at = strstr(text, "load3("); at; at = strstr(at + 1, "load3(")) {
+            const char *end = strchr(at, ')');
+            const char *view = strstr(at, "VIEW_");
+            bool bad = view && end && view < end;
+            if (bad) fprintf(stderr, "    %s reads a view constant with load3\n", path);
+            KLY_EXPECT(!bad);
+        }
         kly_free(text);
     }
     if (!read) fprintf(stderr, "    note: shaders/ not found from here, sources not checked\n");
@@ -233,7 +244,7 @@ KLY_TEST(rhi_twelve_byte_reads_at_their_offset) {
     enum { N = 512 };
     uint32_t *src = KLY_NEW_ARRAY(uint32_t, N);
     for (uint32_t i = 0; i < N; i++) src[i] = 0x1000u + i;
-    KlyBuffer in = storage(rhi, N * 4, "in"), out = storage(rhi, 64, "out");
+    KlyBuffer in = storage(rhi, N * 4, "in"), out = storage(rhi, 128, "out");
     KlyPipeline p = kly_rhi_compute_pipeline_create(rhi, &(KlyComputePipelineDesc){
         .cs = kly_shader_embedded("rhi_test.cs_load3"), .name = "load3" });
     KLY_REQUIRE(p.id != 0);
@@ -253,7 +264,7 @@ KLY_TEST(rhi_twelve_byte_reads_at_their_offset) {
     KlySyncPoint sp = kly_rhi_submit(rhi, &(KlySubmitDesc){ .cmds = &cmd, .cmd_count = 1 });
     kly_rhi_frame_end(rhi);
     kly_rhi_sync_wait(rhi, sp);
-    uint32_t res[9];
+    uint32_t res[25];
     KLY_EXPECT(kly_rhi_readback_buffer_now(rhi, out, 0, res, sizeof res));
     static const uint32_t at[3] = { 912, 1440, 1136 };
     for (int k = 0; k < 3; ++k)
@@ -261,6 +272,14 @@ KLY_TEST(rhi_twelve_byte_reads_at_their_offset) {
             uint32_t want = src[at[k] / 4 + (uint32_t)c];
             if (res[3 * k + c] != want) fprintf(stderr, "    offset %u word %d: %08x, not %08x\n", at[k], c, res[3 * k + c], want);
             KLY_EXPECT_EQ_INT(res[3 * k + c], want);
+        }
+    /* Load4 of the 16-byte slots (sky harmonics at 1296 = 108 * 12) */
+    static const uint32_t at4[4] = { 912, 1440, 1136, 1296 };
+    for (int k = 0; k < 4; ++k)
+        for (int c = 0; c < 4; ++c) {
+            uint32_t want = src[at4[k] / 4 + (uint32_t)c], got = res[9 + 4 * k + c];
+            if (got != want) fprintf(stderr, "    Load4 offset %u word %d: %08x, not %08x\n", at4[k], c, got, want);
+            KLY_EXPECT_EQ_INT(got, want);
         }
     kly_free(src);
     kly_rhi_pipeline_destroy(rhi, p);
