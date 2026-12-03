@@ -868,10 +868,27 @@ hue turned at the same Oklab chroma, towards green earth in the
 half-tones round the sun's terminator, towards rose in the lights and
 warm umber in the shadows, with a matte sheen and a wider wrap: soft
 gradations without grey); a painted flush across the cheeks, nose and
-lips; and gently elongated proportions (a high smooth forehead, a long
-straight nose with a fine bridge, heavy-lidded almond eyes, a small
-mouth with the upper lip finer than the lower, closed at rest over the
-teeth, a small round chin, a slender neck), with the eyes at rest looking a
+lips; and the head modelled as the paintings' forms (a long smooth oval:
+the skull narrower than deep with a high rounded forehead and gently
+hollowed temples, high soft cheekbones over lean cheeks, an elegant jaw,
+a small round chin and a slender neck; a long straight nose with a fine
+bridge flowing from the brow; heavy-lidded almond eyes whose upper lid
+has a thickness and a modelled crease where it tucks under the orbit,
+the crease's depth following `eyelid` from none on a smooth lid, a
+monolid, to deep on a creased one; a small mouth with a modelled lip
+line, the vermilion's border with the cupid's bow and the philtrum's
+columns above it, the upper lip finer than the fuller lower one, closed
+at rest over the teeth, and a mentolabial fold under it). The head's
+cage has more rings where the face needs them: 16 columns spaced closer
+over the face than round the skull, rings at the chin, the mentolabial
+fold, the lips, the nose's base and tip, the eyes, the brow and the
+forehead, a crease ring round each eye between its margin and the
+orbit, and a mouth loop of 12 with a ring at the lip line (faces tagged
+`FL_VERMILION`, which the skin paints as the lips' red with a clean
+border); the lids are placed out from the eye between the margin and
+the crease (rather than projected along normals that turn too fast
+there), and the lids, the lips and the skin round them follow the eyes
+and the mouth in every target before they are fitted. With the eyes at rest looking a
 little down (`KlyCharEyes.gaze`, "Resting gaze", level to lowered by 14
 degrees; 0.4 by default).
 Textures are painted on the template's atlas per texel from the template
@@ -891,7 +908,7 @@ corners, and a large, softly painted iris framed by the lids with a
 painted highlight (a spark that stays under any light). The lids'
 margins follow a heavy-lidded almond (pointed corners, the outer a
 little higher than the inner, the upper lid's arc over the iris's upper
-part, 20 degrees above the eye's centre, the lower lid at its bottom,
+part, 14 degrees above the eye's centre, the lower lid at its bottom,
 40 below) on a sphere a few hundredths of the eye's radius out, the lids'
 outer surface on one about a seventh out (the margin has a thickness and
 a dark lash line, the lower one a wet lining), and the eyeball sits on
