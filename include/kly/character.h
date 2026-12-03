@@ -201,6 +201,10 @@ typedef enum KlyCharParamFlags {
     X(coil, "Coil definition", HAIR, 0, 1, 0.6, KLY_CHAR_PARAM_ATTACHMENT, "Picked out", "Defined")       \
     X(clump, "Clump size", HAIR, 0, 1, 0.5, KLY_CHAR_PARAM_ATTACHMENT, "Fine", "Chunky")                  \
     X(shrinkage, "Shrinkage", HAIR, 0, 1, 0.5, KLY_CHAR_PARAM_ATTACHMENT, "Stretched", "Shrunk")          \
+    X(part, "Parting", HAIR, -1, 1, 0.55, KLY_CHAR_PARAM_ATTACHMENT, "Right", "Left")                      \
+    X(fringe, "Fringe", HAIR, 0, 1, 0.35, KLY_CHAR_PARAM_ATTACHMENT, "Swept back", "Forward")             \
+    X(top, "Volume on top", HAIR, -1, 1, 0.2, KLY_CHAR_PARAM_ATTACHMENT, "Fuller sides", "Fuller top")    \
+    X(front, "Length in front", HAIR, -1, 1, 0, KLY_CHAR_PARAM_ATTACHMENT, "Shorter", "Longer")           \
     X(melanin, "Hair darkness", HAIR, 0, 1, 0.6, KLY_CHAR_MAT, "Light", "Dark")                           \
     X(redness, "Hair warmth", HAIR, 0, 1, 0.15, KLY_CHAR_MAT, "Ash", "Red")                               \
     X(gray, "Gray", HAIR, 0, 1, 0, KLY_CHAR_MAT, "None", "White")                                         \

@@ -696,6 +696,11 @@ typedef struct HairVol {
     bool curl;            /* curly and coily locks */
     bool sleek;           /* pulled tight to the scalp (ties, braids, knots) */
     float coil, clump, shrinkage; /* KlyCharHair's: 0..1 */
+    /* the cut's recipe (KlyCharHair's): the parting's side (-1 right .. 1
+     * left), the fringe (0 swept back .. 1 forward), the volume on top
+     * against the sides (-1 .. 1), the length in front against the back
+     * (-1 shorter .. 1 longer) */
+    float part, fringe, top, front;
     /* how far the template's head mesh lies outside the body field (by
      * bearing from the head centre: 24 bands of elevation, 48 of azimuth),
      * so what is grown on the field sits on the mesh's cap (char_locks.c) */

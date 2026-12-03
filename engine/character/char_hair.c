@@ -72,8 +72,11 @@ void hair_vol_init(HairVol *v, const CharBody *bd, const KlyCharHair *h) {
     v->seed = 0x4a1du;
     KlyVec3 hc = v->hc = bd->land[L_HEAD_CENTER];
     v->crown = kly_v3_add(hc, kly_v3(0.0f, 0.065f, -0.045f));
-    /* a parting a little to one side (long and short hair) */
-    v->part_x = hc.x + 0.018f;
+    v->part = cm_clamp(h->part, -1.0f, 1.0f), v->fringe = cm_saturate(h->fringe);
+    v->top = cm_clamp(h->top, -1.0f, 1.0f), v->front = cm_clamp(h->front, -1.0f, 1.0f);
+    /* the parting: to one side or in the middle (its side and how far
+     * from the middle the recipe's); braids part in the middle */
+    v->part_x = hc.x + (h->style == KLY_CHAR_HAIR_BRAIDS ? 0.008f : 0.034f) * v->part;
     v->feather = 0.009f;
     v->curl = h->style == KLY_CHAR_HAIR_CURLY || h->style == KLY_CHAR_HAIR_COILY || h->style == KLY_CHAR_HAIR_PUFFS;
     v->coil = cm_saturate(h->coil), v->clump = cm_saturate(h->clump), v->shrinkage = cm_saturate(h->shrinkage);
@@ -138,7 +141,9 @@ KlyVec3 hair_vol_growth(const HairVol *v, KlyVec3 p, KlyVec3 n) {
         d = kly_v3_add(d, kly_v3(0, -(v->style == KLY_CHAR_HAIR_SHORT ? 0.35f : 0.9f) * (1.0f - top), 0));
         /* the front on top sweeps back from the forehead */
         float front = cm_smoothstep(hc.z + 0.03f, hc.z + 0.08f, p.z) * top;
-        d = kly_v3_add(d, kly_v3(0, 0, (v->style == KLY_CHAR_HAIR_SHORT ? 0.3f : -0.4f) * front));
+        /* (forward over the forehead with a fringe, back without) */
+        float fw = v->style == KLY_CHAR_HAIR_SHORT ? cm_lerp(-0.2f, 0.8f, v->fringe) : cm_lerp(-0.6f, 0.5f, v->fringe);
+        d = kly_v3_add(d, kly_v3(0, 0, fw * front));
     }
     d = kly_v3_sub(d, kly_v3_scale(n, kly_v3_dot(d, n)));
     return kly_v3_len2(d) > 1e-12f ? kly_v3_norm(d) : cm_perp(n);

@@ -3080,6 +3080,11 @@ static uint64_t hair_key(const KlyCharHair *h) {
     k = kly_hash_combine(k, (uint64_t)(int64_t)(h->coil * 1000.0f));
     k = kly_hash_combine(k, (uint64_t)(int64_t)(h->clump * 1000.0f));
     k = kly_hash_combine(k, (uint64_t)(int64_t)(h->shrinkage * 1000.0f));
+    /* the cut's recipe */
+    k = kly_hash_combine(k, (uint64_t)(int64_t)(h->part * 1000.0f));
+    k = kly_hash_combine(k, (uint64_t)(int64_t)(h->fringe * 1000.0f));
+    k = kly_hash_combine(k, (uint64_t)(int64_t)(h->top * 1000.0f));
+    k = kly_hash_combine(k, (uint64_t)(int64_t)(h->front * 1000.0f));
     return k;
 }
 
@@ -4186,6 +4191,9 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         /* what the hair's painting reads of its volume: coils and sections */
         key[TEX_HAIR] = kly_hash_combine(key[TEX_HAIR], (uint64_t)(int64_t)(c.hair.coil * 1e6f));
         key[TEX_HAIR] = kly_hash_combine(key[TEX_HAIR], (uint64_t)(int64_t)(c.hair.clump * 1e6f));
+        /* and the growth direction (the parting, the fringe) */
+        key[TEX_HAIR] = kly_hash_combine(key[TEX_HAIR], (uint64_t)(int64_t)(c.hair.part * 1e6f));
+        key[TEX_HAIR] = kly_hash_combine(key[TEX_HAIR], (uint64_t)(int64_t)(c.hair.fringe * 1e6f));
         key[TEX_HAIR] = kly_hash_combine(key[TEX_HAIR], kly_hash_bytes(&hair_col, sizeof hair_col, 5));
         bool want[TEX_COUNT] = { true, true, any_cloth, mat_n[MAT_HAIR] > 0 };
         for (int t = 0; t < TEX_COUNT; ++t) {
