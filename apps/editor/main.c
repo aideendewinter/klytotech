@@ -59,6 +59,47 @@ static int screenshot(const Args *a, KlyEditorDesc *desc) {
     return ok ? 0 : 1;
 }
 
+/* ---- the host: the OS's file dialogs and clipboard for the editor ---- */
+
+typedef struct Host {
+    KlyPlatform *plat;
+    KlyWindow *win;
+    KlyEditor *ed;
+} Host;
+
+typedef struct DialogWait {
+    KlyEditor *ed;
+    uint32_t id;
+} DialogWait;
+
+static void dialog_done(void *user, const char *const *paths, uint32_t count, const char *error) {
+    DialogWait *w = user;
+    kly_editor_dialog_result(w->ed, w->id, paths, count, error);
+    kly_free(w);
+}
+
+static bool host_dialog(void *user, KlyEditor *ed, const KlyEditorDialogRequest *req) {
+    Host *h = user;
+    KlyFileDialogFilter filters[16];
+    uint32_t nf = req->filter_count < 16 ? req->filter_count : 16;
+    for (uint32_t i = 0; i < nf; i++) filters[i] = (KlyFileDialogFilter){ req->filters[i].name, req->filters[i].pattern };
+    static const KlyFileDialogKind kinds[] = { KLY_FILE_DIALOG_OPEN_FOLDER, KLY_FILE_DIALOG_OPEN_FILE, KLY_FILE_DIALOG_SAVE_FILE };
+    DialogWait *w = KLY_NEW(DialogWait);
+    w->ed = ed;
+    w->id = req->id;
+    KlyFileDialogDesc d = { .kind = kinds[req->kind], .parent = h->win, .title = req->title,
+                            .default_location = req->default_location, .filters = filters, .filter_count = nf,
+                            .allow_many = req->allow_many };
+    if (!kly_platform_file_dialog(h->plat, &d, dialog_done, w)) {
+        kly_free(w);
+        return false;
+    }
+    return true;
+}
+
+static void host_set_clipboard(void *user, const char *text) { kly_platform_clipboard_set(((Host *)user)->plat, text); }
+static char *host_get_clipboard(void *user) { return kly_platform_clipboard_get(((Host *)user)->plat); }
+
 static int windowed(const Args *a, KlyEditorDesc *desc) {
     KlyPlatform *plat = kly_platform_create(&(KlyPlatformDesc){ .app_name = "Klytotech Editor" });
     if (!plat) return 1;
@@ -78,7 +119,13 @@ static int windowed(const Args *a, KlyEditorDesc *desc) {
     if (!sc) fprintf(stderr, "klyto-editor: no swapchain for '%s'; running without presenting\n", hw.system);
     desc->rhi = rhi;
     desc->ui_scale = kly_window_display_scale(win);
+    Host host = { plat, win, NULL };
+    KlyEditorHost eh = { .user = &host, .show_dialog = host_dialog, .set_clipboard = host_set_clipboard,
+                         .get_clipboard = host_get_clipboard };
+    desc->host = &eh;
     KlyEditor *ed = kly_editor_create(desc);
+    host.ed = ed;
+    char title[256] = "";
     if (a->project) kly_editor_open_project(ed, a->project);
     uint64_t last = kly_time_ns(); // determinism: frame timing (presentation only)
     bool running = true, resize = false;
@@ -102,9 +149,15 @@ static int windowed(const Args *a, KlyEditorDesc *desc) {
             resize = false;
         }
         running = kly_editor_frame(ed, dt, (uint32_t)pw, (uint32_t)ph);
+        if (strcmp(title, kly_editor_window_title(ed)) != 0) { /* "Name* - Klytotech" while unsaved */
+            snprintf(title, sizeof title, "%s", kly_editor_window_title(ed));
+            kly_window_set_title(win, title);
+        }
         if (sc && !kly_editor_present(ed, sc)) resize = true;
         if (!sc) kly_thread_sleep_ms(16);
     }
+    /* Dialogs still open are answered nowhere: the platform drops their
+     * answers (it is no longer pumped for this editor). */
     kly_editor_destroy(ed);
     if (sc) kly_editor_swapchain_destroy(rhi, sc);
     if (rhi) kly_editor_rhi_destroy(rhi);

@@ -115,9 +115,20 @@ bool ed_platform_feed(KlyEditor *ed, const KlyEvent *ev) {
     return false;
 }
 
+/* The editor's copy of the clipboard, kept in step with the system's
+ * through the host (KlyEditorHost) when it has one. */
 static const char *get_clipboard(ImGuiContext *ctx) {
     (void)ctx;
-    return ed_current ? kly_sb_cstr(&ed_current->clipboard) : "";
+    if (!ed_current) return "";
+    if (ed_current->host.get_clipboard) {
+        char *t = ed_current->host.get_clipboard(ed_current->host.user);
+        if (t) {
+            kly_sb_clear(&ed_current->clipboard);
+            kly_sb_append_c(&ed_current->clipboard, t);
+            kly_free(t);
+        }
+    }
+    return kly_sb_cstr(&ed_current->clipboard);
 }
 
 static void set_clipboard(ImGuiContext *ctx, const char *text) {
@@ -125,6 +136,7 @@ static void set_clipboard(ImGuiContext *ctx, const char *text) {
     if (!ed_current) return;
     kly_sb_clear(&ed_current->clipboard);
     kly_sb_append_c(&ed_current->clipboard, text ? text : "");
+    if (ed_current->host.set_clipboard) ed_current->host.set_clipboard(ed_current->host.user, text ? text : "");
 }
 
 void ed_platform_init(KlyEditor *ed);

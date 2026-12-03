@@ -358,8 +358,10 @@ bool kly_editor_play_start(KlyEditor *ed) {
     kly_sb_clear(&p->snap);
     kly_sb_clear(&p->blob);
     snapshot(ed, p->include, &p->snap, &p->blob);
-    kly_project_save(ed->project, ed->root);
+    ed_terrain_apply_settings(ed);
+    ed_files_save_project(ed, NULL, NULL);   /* only the project files that changed */
     ed_anim_save(ed); /* edited clips and layers: the child's runtime loads .kanim files */
+    ed_files_adopt_all(ed);
     /* Cooks: whatever changed since the last poll is scheduled now. */
     kly_editor_assets_poll(ed);
     /* Game modules: built on a worker thread with the runtime's build. */

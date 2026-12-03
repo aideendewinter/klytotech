@@ -61,6 +61,41 @@ typedef enum KlyEditorTemplate {
 } KlyEditorTemplate;
 const char *kly_editor_template_name(KlyEditorTemplate t);
 
+/* ---- the host: native dialogs and the system clipboard ----
+ * Native file dialogs are asynchronous: the editor asks the host to show
+ * one (show_dialog) and the host answers later, from any frame on the main
+ * thread, with kly_editor_dialog_result. The klyto-editor executable shows
+ * the OS's dialogs (kly_platform_file_dialog); tests answer them
+ * themselves. Without show_dialog (or when it returns false, or a dialog
+ * fails), the editor asks for a typed path in a dialog of its own. */
+typedef enum KlyEditorDialogKind {
+    KLY_EDITOR_DIALOG_OPEN_FOLDER,
+    KLY_EDITOR_DIALOG_OPEN_FILE,
+    KLY_EDITOR_DIALOG_SAVE_FILE,
+} KlyEditorDialogKind;
+typedef struct KlyEditorDialogFilter {
+    const char *name;
+    const char *pattern;   /* "gltf;glb", "*" */
+} KlyEditorDialogFilter;
+typedef struct KlyEditorDialogRequest {
+    uint32_t id;           /* pass back to kly_editor_dialog_result */
+    KlyEditorDialogKind kind;
+    const char *title;
+    const char *default_location;
+    const KlyEditorDialogFilter *filters;
+    uint32_t filter_count;
+    bool allow_many;
+    const char *purpose;   /* "open_project", "new_project_location", "import_assets" */
+} KlyEditorDialogRequest;
+typedef struct KlyEditorHost {
+    void *user;
+    /* Strings in req are valid during the call only. */
+    bool (*show_dialog)(void *user, KlyEditor *ed, const KlyEditorDialogRequest *req);
+    void (*set_clipboard)(void *user, const char *utf8);
+    /* kly_alloc'd text (the editor frees it), NULL when empty. */
+    char *(*get_clipboard)(void *user);
+} KlyEditorHost;
+
 typedef struct KlyEditorDesc {
     /* Recent projects and editor preferences (editor.kdl). Required. */
     const char *config_dir;
@@ -87,6 +122,11 @@ typedef struct KlyEditorDesc {
     /* Directories scanned for extensions (<dir>/<name>.so|.dll). */
     const char *const *extension_dirs;
     uint32_t extension_dir_count;
+    /* Native dialogs and the clipboard (copied; may be NULL). */
+    const KlyEditorHost *host;
+    /* Where New Project suggests creating projects; NULL = the user's
+     * Documents folder + "/Klytotech Projects" (home if there is none). */
+    const char *projects_dir;
 } KlyEditorDesc;
 
 KlyEditor *kly_editor_create(const KlyEditorDesc *desc);
@@ -138,14 +178,74 @@ KlyEditorRecent kly_editor_recent(const KlyEditor *ed, uint32_t i); /* most rece
  * and x+0000.y+0000.z+0000 as the active zone. */
 bool kly_editor_new_project(KlyEditor *ed, const char *name, const char *location, KlyEditorTemplate t);
 bool kly_editor_open_project(KlyEditor *ed, const char *root);
-/* Saves zones, worlds and the layout. */
+/* Save All: everything with unsaved changes (zones, worlds, links, the
+ * project, terrain, clips, timelines, rigs, the open graph), and the
+ * layout. Only files whose content changed are written, and never a file
+ * that changed on disk since the editor read it (that waits for the
+ * external-change prompt). */
 bool kly_editor_save(KlyEditor *ed);
+bool kly_editor_save_all(KlyEditor *ed);
 void kly_editor_close_project(KlyEditor *ed);
 bool kly_editor_has_project(const KlyEditor *ed);
 const char *kly_editor_project_root(const KlyEditor *ed);
 KlyProject *kly_editor_project(const KlyEditor *ed);
 KlyEcs *kly_editor_ecs(const KlyEditor *ed);
 KlyUndoStack *kly_editor_undo_stack(const KlyEditor *ed);
+
+/* ---- unsaved changes, prompts, external edits ------------------------------
+ * The window title carries a '*' while anything is unsaved. Quitting,
+ * closing the window, Close Project and opening or creating another
+ * project ask first when there are unsaved changes: Save / Discard /
+ * Cancel. Project files are watched: a file changed on disk is reloaded
+ * when the editor has no unsaved changes to it, else a prompt offers
+ * Reload / Keep Mine / Show Both. */
+/* Unsaved changes now (re-serializing loaded zones); names: one
+ * project-relative path or document per line (may be NULL). */
+uint32_t kly_editor_unsaved(KlyEditor *ed, KlyStrBuf *names);
+/* "Name* - Klytotech" (the '*' while dirty); refreshed every few frames. */
+const char *kly_editor_window_title(const KlyEditor *ed);
+bool kly_editor_dirty(const KlyEditor *ed);
+/* Guarded actions: done at once (true) when nothing is unsaved, else the
+ * unsaved-changes prompt opens and the action runs on Save or Discard. */
+bool kly_editor_request_quit(KlyEditor *ed);
+bool kly_editor_request_close_project(KlyEditor *ed);
+/* root NULL: shows the Open Project folder dialog first. */
+bool kly_editor_request_open_project(KlyEditor *ed, const char *root);
+/* To the New Project form (the welcome screen). */
+bool kly_editor_request_new_project(KlyEditor *ed);
+typedef enum KlyEditorPrompt {
+    KLY_EDITOR_PROMPT_NONE,
+    KLY_EDITOR_PROMPT_UNSAVED,       /* Save / Discard / Cancel */
+    KLY_EDITOR_PROMPT_FILE_CHANGED,  /* Reload / Keep Mine / Show Both (/ Save Then Reload) */
+    KLY_EDITOR_PROMPT_PATH,          /* typed path (no native dialog) */
+} KlyEditorPrompt;
+typedef enum KlyEditorChoice {
+    KLY_EDITOR_CHOICE_SAVE,
+    KLY_EDITOR_CHOICE_DISCARD,
+    KLY_EDITOR_CHOICE_CANCEL,
+    KLY_EDITOR_CHOICE_RELOAD,
+    KLY_EDITOR_CHOICE_KEEP_MINE,
+    KLY_EDITOR_CHOICE_SHOW_BOTH,
+    KLY_EDITOR_CHOICE_SAVE_THEN_RELOAD,
+} KlyEditorChoice;
+KlyEditorPrompt kly_editor_prompt(const KlyEditor *ed);
+/* The prompt's subject: the changed file (FILE_CHANGED), "" otherwise. */
+const char *kly_editor_prompt_subject(const KlyEditor *ed);
+/* The same as clicking the prompt's button. */
+bool kly_editor_prompt_choose(KlyEditor *ed, KlyEditorChoice choice);
+/* Compares project files with the disk now (else every second and when
+ * the window gets focus); returns the changes handled. */
+uint32_t kly_editor_files_poll(KlyEditor *ed);
+/* A native dialog's answer: paths (count 0 = cancelled), or error when it
+ * couldn't be shown (the editor falls back to a typed path). */
+void kly_editor_dialog_result(KlyEditor *ed, uint32_t id, const char *const *paths, uint32_t count, const char *error);
+/* The dialog the editor is waiting for (0 = none) and its purpose. */
+uint32_t kly_editor_dialog_pending(const KlyEditor *ed, const char **purpose);
+/* Copies files into the project's assets/ (subdir may be NULL), a glTF with
+ * the buffers and images it names; the asset database picks them up. */
+uint32_t kly_editor_import_assets(KlyEditor *ed, const char *const *paths, uint32_t count, const char *subdir);
+/* Text the editor last copied (Copy buttons, Ctrl+C in text fields). */
+const char *kly_editor_clipboard(const KlyEditor *ed);
 
 /* ---- active zone ------------------------------------------------------------- */
 

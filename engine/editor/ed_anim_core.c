@@ -283,6 +283,10 @@ bool ed_anim_save(KlyEditor *ed) {
     bool ok = true;
     kly_vec_foreach(EdAnimDoc, d, &a->docs) {
         if (!d->dirty) continue;
+        if (ed_files_blocked(ed, d->path)) { /* changed on disk: waits for the prompt */
+            ok = false;
+            continue;
+        }
         if (d->removed) {
             if (d->on_disk) kly_fs_remove(d->path);
             d->on_disk = false;
@@ -1931,4 +1935,93 @@ bool kly_editor_anim_set_morph(KlyEditor *ed, const char *name, float weight) {
     if (a->auto_key) ed_anim_key_morph(a, (uint32_t)m);
     ed_anim_end(a);
     return true;
+}
+
+/* ---- unsaved documents and external changes (ed_files.c) ---- */
+
+static void unsaved_name(KlyEditor *ed, KlyStrBuf *names, const char *path) {
+    if (!names) return;
+    if (names->len) kly_sb_append_char(names, '\n');
+    kly_sb_append_c(names, ed_files_rel(ed, path));
+}
+
+uint32_t ed_anim_unsaved(KlyEditor *ed, KlyStrBuf *names) {
+    EdAnim *a = ed_anim(ed);
+    if (!a) return 0;
+    uint32_t n = 0;
+    kly_vec_foreach(EdAnimDoc, d, &a->docs) {
+        if (!d->dirty || (d->removed && !d->on_disk)) continue;
+        unsaved_name(ed, names, d->path);
+        n++;
+    }
+    kly_vec_foreach(EdTimelineDoc, d, &a->tl.docs) {
+        if (!d->dirty) continue;
+        unsaved_name(ed, names, d->path);
+        n++;
+    }
+    if (a->rig.dirty.len) {
+        if (names) {
+            if (names->len) kly_sb_append_char(names, '\n');
+            kly_sb_appendf(names, "Rig setups (%u)", a->rig.dirty.len);
+        }
+        n++;
+    }
+    return n;
+}
+
+static bool same_path(const char *a, const char *b) { return a && b && strcmp(a, b) == 0; }
+
+bool ed_anim_holds(KlyEditor *ed, const char *abs, bool *dirty) {
+    EdAnim *a = ed_anim(ed);
+    if (!a) return false;
+    kly_vec_foreach(EdAnimDoc, d, &a->docs) {
+        if (!same_path(d->path, abs)) continue;
+        if (dirty) *dirty = d->dirty;
+        return true;
+    }
+    kly_vec_foreach(EdTimelineDoc, d, &a->tl.docs) {
+        if (!same_path(d->path, abs)) continue;
+        if (dirty) *dirty = d->dirty;
+        return true;
+    }
+    return false;
+}
+
+bool ed_anim_reload_file(KlyEditor *ed, const char *abs) {
+    EdAnim *a = ed_anim(ed);
+    if (!a) return false;
+    kly_vec_foreach(EdAnimDoc, d, &a->docs) {
+        if (!same_path(d->path, abs)) continue;
+        KlyClip c;
+        if (!kly_clip_load(abs, &c)) return false;
+        kly_clip_free(&d->data);
+        d->data = c;
+        d->dirty = false;
+        d->removed = false;
+        d->on_disk = true;
+        d->revision++;
+        kly_anim_library_add_clip(a->lib, &d->data);
+        return true;
+    }
+    kly_vec_foreach(EdTimelineDoc, d, &a->tl.docs) {
+        if (!same_path(d->path, abs)) continue;
+        KlyTimeline t = { 0 };
+        if (!kly_timeline_load(abs, &t)) {
+            kly_timeline_free(&t);
+            return false;
+        }
+        kly_timeline_free(&d->tl);
+        d->tl = t;
+        d->dirty = false;
+        a->tl.sel_track = a->tl.sel_clip = a->tl.sel_signal = -1;
+        return true;
+    }
+    return false;
+}
+
+void ed_anim_mark_unsaved(KlyEditor *ed, const char *abs) {
+    EdAnim *a = ed_anim(ed);
+    if (!a) return;
+    kly_vec_foreach(EdAnimDoc, d, &a->docs) if (same_path(d->path, abs)) d->dirty = true;
+    kly_vec_foreach(EdTimelineDoc, d, &a->tl.docs) if (same_path(d->path, abs)) d->dirty = true;
 }

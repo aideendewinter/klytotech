@@ -1063,7 +1063,10 @@ bool ed_shader_save(KlyEditor *ed) {
     KlyGraph *g = kly_editor_open_graph(ed);
     const char *path = ed_graph_view_path(ed);
     if (!is_shader_graph(g) || !path || !path[0]) return true;
+    if (!ed_graph_view_unsaved(ed, NULL)) return true; /* unchanged */
+    if (ed_files_blocked(ed, path)) return false;  /* changed on disk: waits for the prompt */
     bool ok = kly_graph_save_file(g, path);
+    if (ok) ed_graph_view_mark_saved(ed);
     if (ok && kly_editor_assets(ed)) kly_assets_scan(kly_editor_assets(ed));
     return ok;
 }

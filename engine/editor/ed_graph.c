@@ -48,6 +48,7 @@ struct EdGraphView {
     bool focused;
     ImVec2 origin;
     char path[512];            /* file the graph came from ("" = none) */
+    uint64_t saved_hash;       /* content when opened or last saved (0 = unsaved) */
     const KlyGraphDebug *debug; /* live-debug state to draw (not owned) */
     const KlyGraphDiagList *extra; /* more diagnostics to badge (not owned) */
     EdGraphNodeHook hook;
@@ -189,6 +190,7 @@ void ed_graph_view_set(KlyEditor *ed, KlyGraph *g, const char *type, const char 
     v->g = g;
     snprintf(v->type, sizeof v->type, "%s", type);
     snprintf(v->path, sizeof v->path, "%s", path ? path : "");
+    ed_graph_view_mark_saved(ed);
     v->pan = kly_v2(40, 40);
     v->zoom = 0.8f;
     EdPanel *p = ed_find_panel(ed, "Graph");
@@ -678,4 +680,59 @@ void ed_graph_panel(KlyEditor *ed, void *user) {
             kly_graph_paste(v->cur, kly_sb_str(&ed->clipboard), kly_v2(30, 30), &v->sel);
         }
     }
+}
+
+/* ---- unsaved changes and external edits (ed_files.c) ---- */
+
+static uint64_t graph_hash(const KlyGraph *g) {
+    KlyStrBuf t = { 0 };
+    kly_graph_save(g, &t);
+    uint64_t h = kly_hash_bytes(t.data ? t.data : "", t.len, 0x67726170ull) | 1u;
+    kly_sb_free(&t);
+    return h;
+}
+
+void ed_graph_view_mark_saved(KlyEditor *ed) {
+    EdGraphView *v = ed->graph_view;
+    if (v && v->g) v->saved_hash = graph_hash(v->g);
+}
+
+uint32_t ed_graph_view_unsaved(KlyEditor *ed, KlyStrBuf *names) {
+    EdGraphView *v = ed->graph_view;
+    if (!v || !v->g || !v->path[0] || graph_hash(v->g) == v->saved_hash) return 0;
+    if (names) {
+        if (names->len) kly_sb_append_char(names, '\n');
+        kly_sb_append_c(names, ed_files_rel(ed, v->path));
+    }
+    return 1;
+}
+
+bool ed_graph_view_holds(KlyEditor *ed, const char *abs, bool *dirty) {
+    EdGraphView *v = ed->graph_view;
+    if (!v || !v->g || !v->path[0] || strcmp(v->path, abs) != 0) return false;
+    if (dirty) *dirty = ed_graph_view_unsaved(ed, NULL) != 0;
+    return true;
+}
+
+bool ed_graph_view_reload(KlyEditor *ed, const char *abs) {
+    EdGraphView *v = ed->graph_view;
+    if (!v || !v->g || strcmp(v->path, abs) != 0) return false;
+    KlyStrBuf err = { 0 };
+    KlyGraph *g = kly_graph_load_file(ed->graphs, abs, &err);
+    kly_sb_free(&err);
+    if (!g) return false;
+    char type[sizeof v->type], path[sizeof v->path];
+    snprintf(type, sizeof type, "%s", v->type);
+    snprintf(path, sizeof path, "%s", v->path);
+    KlyVec2 pan = v->pan;
+    float zoom = v->zoom;
+    ed_graph_view_set(ed, g, type, path);
+    v->pan = pan;
+    v->zoom = zoom;
+    return true;
+}
+
+void ed_graph_view_mark_unsaved(KlyEditor *ed, const char *abs) {
+    EdGraphView *v = ed->graph_view;
+    if (v && v->g && strcmp(v->path, abs) == 0) v->saved_hash = 0;
 }

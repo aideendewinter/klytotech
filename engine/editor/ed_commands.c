@@ -12,11 +12,32 @@
 
 int ed_imgui_key(int kly_key);
 
-static bool cmd_save(KlyEditor *ed, void *u) { (void)u; return kly_editor_save(ed); }
+/* Save: what the focused panel edits, else the scene; Save All: all. */
+static bool cmd_save(KlyEditor *ed, void *u) {
+    (void)u;
+    return ed->project && ed_save(ed, ed_save_scope_focused(ed));
+}
+static bool cmd_save_all(KlyEditor *ed, void *u) { (void)u; return kly_editor_save_all(ed); }
 static bool cmd_close(KlyEditor *ed, void *u) {
     (void)u;
     if (!ed->project) return false;
-    kly_editor_close_project(ed);
+    kly_editor_request_close_project(ed);
+    return true;
+}
+static bool cmd_new_project(KlyEditor *ed, void *u) {
+    (void)u;
+    kly_editor_request_new_project(ed);
+    return true;
+}
+static bool cmd_open_project(KlyEditor *ed, void *u) {
+    (void)u;
+    kly_editor_request_open_project(ed, NULL);
+    return true;
+}
+static bool cmd_import(KlyEditor *ed, void *u) {
+    (void)u;
+    if (!ed->project) return false;
+    ed_dialog_request(ed, ED_DIALOG_IMPORT_ASSETS);
     return true;
 }
 bool ed_graph_undo(KlyEditor *ed, bool redo);
@@ -72,7 +93,7 @@ static bool cmd_panel(KlyEditor *ed, void *u) {
 }
 static bool cmd_quit(KlyEditor *ed, void *u) {
     (void)u;
-    ed->quit = true;
+    kly_editor_request_quit(ed); /* asks first when anything is unsaved */
     return true;
 }
 static bool cmd_focus(KlyEditor *ed, void *u) {
@@ -107,7 +128,14 @@ void ed_play_commands(KlyEditor *ed);
 void ed_anim_commands(KlyEditor *ed);
 
 void ed_builtin_commands(KlyEditor *ed) {
+    reg(ed, "file.new_project", KUI_ICON_PLUS "  New Project...", "File", "Ctrl+Shift+N", cmd_new_project, NULL, KLY_KEY_N,
+        ImGuiMod_Ctrl | ImGuiMod_Shift);
+    reg(ed, "file.open_project", KUI_ICON_FOLDER_OPEN "  Open Project...", "File", "Ctrl+O", cmd_open_project, NULL, KLY_KEY_O,
+        ImGuiMod_Ctrl);
     reg(ed, "file.save", KUI_ICON_SAVE "  Save", "File", "Ctrl+S", cmd_save, NULL, KLY_KEY_S, ImGuiMod_Ctrl);
+    reg(ed, "file.save_all", KUI_ICON_SAVE "  Save All", "File", "Ctrl+Shift+S", cmd_save_all, NULL, KLY_KEY_S,
+        ImGuiMod_Ctrl | ImGuiMod_Shift);
+    reg(ed, "file.import_assets", KUI_ICON_FILE "  Import Assets...", "File", NULL, cmd_import, NULL, 0, 0);
     reg(ed, "file.close_project", KUI_ICON_FOLDER "  Close Project", "File", NULL, cmd_close, NULL, 0, 0);
     reg(ed, "file.quit", "Quit", "File", "Ctrl+Q", cmd_quit, NULL, KLY_KEY_Q, ImGuiMod_Ctrl);
     reg(ed, "edit.undo", KUI_ICON_UNDO "  Undo", "Edit", "Ctrl+Z", cmd_undo, NULL, KLY_KEY_Z, ImGuiMod_Ctrl);

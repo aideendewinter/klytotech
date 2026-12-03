@@ -96,6 +96,10 @@ bool ed_anim_timeline_save(EdAnim *a) {
     bool ok = true;
     kly_vec_foreach(EdTimelineDoc, d, &a->tl.docs) {
         if (!d->dirty) continue;
+        if (ed_files_blocked(a->ed, d->path)) { /* changed on disk: waits for the prompt */
+            ok = false;
+            continue;
+        }
         if (kly_timeline_save(&d->tl, d->path)) d->dirty = false;
         else ok = false;
     }
@@ -229,7 +233,7 @@ uint64_t ed_anim_timeline_camera(EdAnim *a) {
 /* ---- panel ---- */
 
 static void label_of(const KlyTimelineTrack *tr, char *out, size_t cap) {
-    if (tr->guid) snprintf(out, cap, "#%llx", (unsigned long long)(tr->guid & 0xffffff));
+    if (tr->guid) snprintf(out, cap, "#%llu", (unsigned long long)tr->guid);
     else if (tr->role) snprintf(out, cap, "@%s", tr->role);
     else snprintf(out, cap, "director");
 }
