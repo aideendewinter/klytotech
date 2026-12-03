@@ -20,6 +20,22 @@ void cs_fill(uint3 id: SV_DispatchThreadID) {
     buf(fill.dst).InterlockedAdd(0, 1, old);
 }
 
+// Twelve-byte reads (bindless.slang load3) at constant offsets that are
+// multiples of 12 (the view constants' eye at 912, the fog's colour at
+// 1440) and at one that isn't: dst[3 k .. 3 k + 2] = the words at each.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void cs_load3(uint3 id: SV_DispatchThreadID) {
+    RWByteAddressBuffer s = buf(fill.src), d = buf(fill.dst);
+    uint3 a = load3(s, 912), b = load3(s, 1440), c = load3(s, 1136);
+    uint3 r[3] = { a, b, c };
+    for (uint k = 0; k < 3; k++) {
+        d.Store(k * 12, r[k].x);
+        d.Store(k * 12 + 4, r[k].y);
+        d.Store(k * 12 + 8, r[k].z);
+    }
+}
+
 struct TriPush {
     float4 color;
     uint texture; // bindless texture, or 0xffffffff

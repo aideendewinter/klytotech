@@ -127,7 +127,7 @@ public float2 sg_param2(SgMaterial m, uint word, float2 d) {
     return m.params == SG_NONE ? d : asfloat(buf(m.params).Load2(word * 4));
 }
 public float3 sg_param3(SgMaterial m, uint word, float3 d) {
-    return m.params == SG_NONE ? d : asfloat(buf(m.params).Load3(word * 4));
+    return m.params == SG_NONE ? d : asfloat(load3(buf(m.params), word * 4));
 }
 public float4 sg_param4(SgMaterial m, uint word, float4 d) {
     return m.params == SG_NONE ? d : asfloat(buf(m.params).Load4(word * 4));

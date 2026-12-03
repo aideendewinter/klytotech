@@ -78,7 +78,7 @@ float hair_lines(float2 uv, float shift, float catchl) {
 float3 hair_highlight(uint view, float3 base, float3 n, float3 ng, float3 t, float shift, float3 world, float2 frag, float roughness,
                       bool painted, float2 uv) {
     ViewData v = load_view(view);
-    float3 eye = asfloat(buf(view).Load3(VIEW_EYE));
+    float3 eye = asfloat(load3(buf(view), VIEW_EYE));
     float3 vdir = normalize(eye - world);
     float3 l = v.sun_dir.xyz;
     float view_depth = -mat_point(load_mat(view, VIEW_VIEW), world).z;
