@@ -10,3 +10,9 @@ build/
 *.pdb
 zig-pkg/
 __pycache__/
+# Signing keys and secrets never belong in the repository.
+*.pfx
+*.p12
+*.key
+*.pem
+*-password.txt

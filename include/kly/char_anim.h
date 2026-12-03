@@ -120,6 +120,14 @@ KlyQuat kly_char_rest_rotation(const KlyCharBake *b, uint32_t joint, KlyCharRest
  * is the library id it will be stored under (kly_anim_mesh_key). */
 KlyAnimMesh *kly_char_bake_anim_mesh(const KlyCharBake *b, const char *name, uint64_t id);
 KlyAnimMesh *kly_char_bake_anim_mesh_ex(const KlyCharBake *b, const char *name, uint64_t id, KlyCharRest rest);
+/* The same with the hair's levels of detail (KlyCharBake.lod_submeshes)
+ * as submeshes after the bake's own, the i-th of them with material
+ * material_count + i (give it its material's description): a renderer
+ * draws one level of each (kly_char_bake_lod_hidden). */
+KlyAnimMesh *kly_char_bake_anim_mesh_lod(const KlyCharBake *b, const char *name, uint64_t id, KlyCharRest rest);
+/* The materials (bits, as kly_char_bake_anim_mesh_lod numbers them) left
+ * out at a level of detail (0 full, 1, 2 farthest). */
+uint64_t kly_char_bake_lod_hidden(const KlyCharBake *b, uint32_t level);
 /* The garments in creases at the bake's live weights (KlyCharBake.
  * crease_rest, after a KLY_CHAR_DIRTY_CREASES update) written into a mesh
  * made from the bake, in place (kly_anim_mesh_set_positions). False when

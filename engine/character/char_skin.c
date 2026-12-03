@@ -608,9 +608,8 @@ static bool skin_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *out
             KlyVec3 tip = bd->land[L_NOSE_TIP], ear2 = bd->land[L_EAR_L];
             float side = cm_saturate((ax - 0.02f) / 0.05f);
             float limit = cm_lerp(tip.y - 0.012f, ear2.y - 0.012f, side);
-            float hw = bd->land[L_MOUTH_L].x, dy = p.y - m.y, ry = dy > 0 ? 0.0088f : 0.0098f;
-            float e = (p.x / hw) * (p.x / hw) + (dy / ry) * (dy / ry);
-            bool lips = e < 1.1f && p.z > m.z - 0.012f;
+            /* (not on the lips' red, as painted above) */
+            bool lips = (t->flags & (FL_VERMILION | FL_MOUTH_IN)) != 0;
             if (p.y < limit && p.z > ear2.z + 0.006f && !lips) {
                 /* stubble dotted; under a beard, moustache or goatee an even
                  * tint where it grows, fading out past its feathered edge
