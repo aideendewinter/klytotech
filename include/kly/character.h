@@ -65,7 +65,7 @@ KLY_EXTERN_C_BEGIN
 #define KLY_CHAR_MIN_AGE 6.0f   /* lowest age when KlyCharGates.young_ages is set */
 #define KLY_CHAR_MAX_AGE 90.0f
 #define KLY_CHAR_FILE_VERSION 1
-#define KLY_CHAR_BASE_VERSION 12 /* generator version: bump on any output change */
+#define KLY_CHAR_BASE_VERSION 13 /* generator version: bump on any output change */
 
 /* ---- parameters ------------------------------------------------------------
  * Continuous parameters, one float field each. The X-macro lists are the
@@ -202,6 +202,10 @@ typedef enum KlyCharParamFlags {
     X(coil, "Coil definition", HAIR, 0, 1, 0.6, KLY_CHAR_PARAM_ATTACHMENT, "Picked out", "Defined")       \
     X(clump, "Clump size", HAIR, 0, 1, 0.5, KLY_CHAR_PARAM_ATTACHMENT, "Fine", "Chunky")                  \
     X(shrinkage, "Shrinkage", HAIR, 0, 1, 0.5, KLY_CHAR_PARAM_ATTACHMENT, "Stretched", "Shrunk")          \
+    X(part, "Parting", HAIR, -1, 1, 0.55, KLY_CHAR_PARAM_ATTACHMENT, "Right", "Left")                      \
+    X(fringe, "Fringe", HAIR, 0, 1, 0.35, KLY_CHAR_PARAM_ATTACHMENT, "Swept back", "Forward")             \
+    X(top, "Volume on top", HAIR, -1, 1, 0.2, KLY_CHAR_PARAM_ATTACHMENT, "Fuller sides", "Fuller top")    \
+    X(front, "Length in front", HAIR, -1, 1, 0, KLY_CHAR_PARAM_ATTACHMENT, "Shorter", "Longer")           \
     X(melanin, "Hair darkness", HAIR, 0, 1, 0.6, KLY_CHAR_MAT, "Light", "Dark")                           \
     X(redness, "Hair warmth", HAIR, 0, 1, 0.15, KLY_CHAR_MAT, "Ash", "Red")                               \
     X(gray, "Gray", HAIR, 0, 1, 0, KLY_CHAR_MAT, "None", "White")                                         \
@@ -674,6 +678,13 @@ typedef struct KlyCharCollider {
     float ra, rb;
 } KlyCharCollider;
 
+/* A level of detail of a material's submesh: coarser triangles over the
+ * same vertices (KlyCharBake.lod_submeshes). */
+typedef struct KlyCharLodSubmesh {
+    KlySubmesh submesh; /* its indices (after index_count), its material */
+    uint32_t level;     /* 1 farther, 2 farthest */
+} KlyCharLodSubmesh;
+
 typedef struct KlyCharBake {
     uint32_t vertex_count;
     const KlyVec3 *positions, *normals;
@@ -716,6 +727,14 @@ typedef struct KlyCharBake {
     uint32_t crease_count;
     const uint32_t *crease_indices;
     const KlyVec3 *crease_rest;
+    /* Levels of detail of the sculpted hair (its mass and locks): at level
+     * 1 and 2 (the head small in the view, smaller) each listed submesh is
+     * drawn instead of its material's own one, and the hair's small locks
+     * ("hair.tips") not at all at level 2. Their indices follow the
+     * submeshes' in `indices` (index_count counts only those); consumers
+     * that ignore them draw full detail (kly_char_bake_anim_mesh_lod). */
+    const KlyCharLodSubmesh *lod_submeshes;
+    uint32_t lod_submesh_count;
 } KlyCharBake;
 
 /* What the last update changed (re-upload only those). */

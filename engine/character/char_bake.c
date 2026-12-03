@@ -206,6 +206,8 @@ struct KlyCharBaker {
     uint32_t o_jcap;
     KlyVec(uint32_t) o_idx;
     KlyVec(KlySubmesh) o_sub;
+    KlyVec(KlyCharLodSubmesh) o_lod;
+    uint32_t o_nidx; /* the submeshes' indices (the levels of detail's follow) */
     KlyCharJoint o_joints[BAKE_JOINT_MAX];
     char joint_names[BAKE_JOINT_MAX - J_COUNT][24];
     HairJoint hj[BAKE_JOINT_MAX - J_COUNT];
@@ -686,6 +688,7 @@ void kly_char_baker_destroy(KlyCharBaker *bk) {
     kly_free(bk->o_w);
     kly_vec_free(&bk->o_idx);
     kly_vec_free(&bk->o_sub);
+    kly_vec_free(&bk->o_lod);
     kly_vec_free(&bk->o_morph);
     kly_vec_free(&bk->o_midx);
     kly_vec_free(&bk->o_mpos);
@@ -1009,7 +1012,7 @@ static void body_normals(KlyCharBaker *bk) {
 }
 
 static void compute_tangents(KlyCharBaker *bk) {
-    uint32_t nv = bk->o_pos.len, ni = bk->o_idx.len, nt = ni / 3;
+    uint32_t nv = bk->o_pos.len, ni = bk->o_nidx, nt = ni / 3;
     kly_vec_resize(&bk->o_tan, nv);
     /* the sums in buffers kept between bakes */
     kly_vec_resize(&bk->tan_sum, 2 * nv + 1);
@@ -3090,6 +3093,11 @@ static uint64_t hair_key(const KlyCharHair *h) {
     k = kly_hash_combine(k, (uint64_t)(int64_t)(h->coil * 1000.0f));
     k = kly_hash_combine(k, (uint64_t)(int64_t)(h->clump * 1000.0f));
     k = kly_hash_combine(k, (uint64_t)(int64_t)(h->shrinkage * 1000.0f));
+    /* the cut's recipe */
+    k = kly_hash_combine(k, (uint64_t)(int64_t)(h->part * 1000.0f));
+    k = kly_hash_combine(k, (uint64_t)(int64_t)(h->fringe * 1000.0f));
+    k = kly_hash_combine(k, (uint64_t)(int64_t)(h->top * 1000.0f));
+    k = kly_hash_combine(k, (uint64_t)(int64_t)(h->front * 1000.0f));
     return k;
 }
 
@@ -3979,6 +3987,31 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         kly_vec_push(&bk->o_sub, sm);
         nmat++;
     }
+    /* the sculpted hair's levels of detail: each part's coarser triangles
+     * (or its own where it has none), after the submeshes' indices; the
+     * small locks have none at level 2 (left out there) */
+    bk->o_nidx = total_idx;
+    kly_vec_clear(&bk->o_lod);
+    static const int lod_mat[3] = { MAT_HAIR_LOCKS, MAT_HAIR_CARDS, MAT_HAIR_TIPS };
+    for (uint32_t level = 1; level <= 2; ++level)
+        for (int k = 0; k < 3; ++k) {
+            int m = lod_mat[k];
+            if (!mat_n[m] || (m == MAT_HAIR_TIPS && level == 2)) continue;
+            bool any = false;
+            for (uint32_t i = 0; i < bk->parts.len && !any; ++i) any = bk->parts.data[i].material == m && bk->parts.data[i].tri_lod[level - 1].len;
+            if (!any) continue;
+            uint32_t at = bk->o_idx.len;
+            for (uint32_t i = 0; i < bk->parts.len; ++i) {
+                const CharPart *p = &bk->parts.data[i];
+                if (p->material != m) continue;
+                bool own = p->tri_lod[level - 1].len > 0;
+                const uint32_t *src = own ? p->tri_lod[level - 1].data : p->tri.data;
+                uint32_t cnt = own ? p->tri_lod[level - 1].len : p->tri.len;
+                for (uint32_t t = 0; t < cnt; ++t) kly_vec_push(&bk->o_idx, part_first[i] + src[t]);
+            }
+            KlyCharLodSubmesh ls = { { at, bk->o_idx.len - at, slot_to_mat[m] }, level };
+            kly_vec_push(&bk->o_lod, ls);
+        }
     /* tangents on a worker while the skeleton and the morphs are made
      * (which don't read them); the result takes them at the end */
     KlyJobCounter tanc = { 0 };
@@ -4171,6 +4204,9 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
         /* what the hair's painting reads of its volume: coils and sections */
         key[TEX_HAIR] = kly_hash_combine(key[TEX_HAIR], (uint64_t)(int64_t)(c.hair.coil * 1e6f));
         key[TEX_HAIR] = kly_hash_combine(key[TEX_HAIR], (uint64_t)(int64_t)(c.hair.clump * 1e6f));
+        /* and the growth direction (the parting, the fringe) */
+        key[TEX_HAIR] = kly_hash_combine(key[TEX_HAIR], (uint64_t)(int64_t)(c.hair.part * 1e6f));
+        key[TEX_HAIR] = kly_hash_combine(key[TEX_HAIR], (uint64_t)(int64_t)(c.hair.fringe * 1e6f));
         key[TEX_HAIR] = kly_hash_combine(key[TEX_HAIR], kly_hash_bytes(&hair_col, sizeof hair_col, 5));
         bool want[TEX_COUNT] = { true, true, any_cloth, mat_n[MAT_HAIR] > 0 };
         for (int t = 0; t < TEX_COUNT; ++t) {
@@ -4219,8 +4255,10 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     o->colors = bk->o_vcol.data;
     o->joints = (const uint16_t(*)[4])bk->o_j;
     o->weights = (const float(*)[4])bk->o_w;
-    o->index_count = bk->o_idx.len;
+    o->index_count = bk->o_nidx;
     o->indices = bk->o_idx.data;
+    o->lod_submeshes = bk->o_lod.data;
+    o->lod_submesh_count = bk->o_lod.len;
     o->submeshes = bk->o_sub.data;
     o->submesh_count = bk->o_sub.len;
     o->joints_desc = bk->o_joints;
@@ -4262,6 +4300,7 @@ uint32_t kly_char_baker_update(KlyCharBaker *bk, const KlyCharacter *c_in, const
     h[1] = kly_hash_combine(kly_hash_combine(kly_hash_combine(kly_hash_combine(out_nv, ah[3]), ah[4]), ah[5]), ah[6]);
     h[1] = kly_hash_combine(h[1], ah[10]);
     h[1] = hash_bytes(h[1], bk->o_sub.data, sizeof(KlySubmesh) * bk->o_sub.len);
+    h[1] = hash_bytes(h[1], bk->o_lod.data, sizeof(KlyCharLodSubmesh) * bk->o_lod.len);
     h[2] = 0;
     for (int j = 0; j < J_COUNT; ++j) h[2] = hash_bytes(h[2], &bk->jw[j], sizeof(KlyVec3));
     for (uint32_t j = J_COUNT; j < bk->joint_count; ++j) {
@@ -4314,6 +4353,11 @@ uint64_t kly_char_bake_hash(const KlyCharBake *o) {
     h = hash_bytes(h, o->weights, sizeof(*o->weights) * o->vertex_count);
     h = hash_bytes(h, o->indices, sizeof(uint32_t) * o->index_count);
     h = hash_bytes(h, o->submeshes, sizeof(KlySubmesh) * o->submesh_count);
+    for (uint32_t i = 0; i < o->lod_submesh_count; ++i) {
+        const KlyCharLodSubmesh *l = &o->lod_submeshes[i];
+        h = hash_bytes(h, l, sizeof *l);
+        h = hash_bytes(h, o->indices + l->submesh.first_index, sizeof(uint32_t) * l->submesh.index_count);
+    }
     for (uint32_t j = 0; j < o->joint_count; ++j) {
         h = hash_bytes(h, &o->joints_desc[j].position, sizeof(KlyVec3));
         h = hash_bytes(h, &o->joints_desc[j].inverse_bind, sizeof(KlyMat4));

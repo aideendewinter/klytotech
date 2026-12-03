@@ -425,6 +425,10 @@ typedef struct CharPart {
      * (template; zero: along the UVs' v) for the tangents. */
     KlyVec(KlyVec4) col;
     KlyVec(KlyVec3) dir;
+    /* Sculpted hair's levels of detail: coarser triangles over the same
+     * vertices (levels 1 and 2), drawn instead of `tri` farther away
+     * (empty: `tri` at every level). */
+    U32Vec tri_lod[2];
 } CharPart;
 
 typedef KlyVec(CharPart) CharPartVec;
@@ -466,6 +470,7 @@ typedef struct CharAttach {
     KlyVec(uint32_t) weld; /* CharPart.weld (empty or one per vertex) */
     KlyVec(KlyVec4) col;   /* CharPart.col (empty or one per vertex) */
     KlyVec(KlyVec3) dir;   /* CharPart.dir (empty or one per vertex) */
+    U32Vec tri_lod[2]; /* CharPart.tri_lod */
 } CharAttach;
 
 void attach_free(CharAttach *a);
@@ -583,7 +588,14 @@ typedef struct SculptLock {
 static inline uint32_t sculpt_lock_verts(const SculptLock *l) { return (uint32_t)l->n * SCULPT_SIDES + 2; }
 /* A lock's surface appended to out (bone 0, col and dir filled). */
 void sculpt_lock_mesh(CharPart *out, const SculptLock *l);
+/* Its vertices' positions alone (sculpt_lock_verts of them, in the same
+ * order and bytes). */
+void sculpt_lock_points(const SculptLock *l, KlyVec3 *out);
 typedef KlyVec(SculptLock) SculptLockVec;
+/* A grid surface's coarser triangles (CharPart.tri_lod) over its nodes'
+ * vertices (idx from first, -1 none), its cells drawn (nx - 1 per row,
+ * stride nx), each node's outward direction (char_sculpt.c). */
+void grid_lod_tris(CharPart *out, uint32_t first, const int32_t *idx, const uint8_t *cell, const KlyVec3 *outw, int nx, int ny);
 /* A tube's relief (part_tube_mirrored's rings from `first`, n rings of
  * `sides` round pts): braids' lobes, twists' two ropes, locs' lumps, one
  * lobe or turn per `period` along it; col: its vertices' colours too
@@ -697,6 +709,11 @@ typedef struct HairVol {
     bool curl;            /* curly and coily locks */
     bool sleek;           /* pulled tight to the scalp (ties, braids, knots) */
     float coil, clump, shrinkage; /* KlyCharHair's: 0..1 */
+    /* the cut's recipe (KlyCharHair's): the parting's side (-1 right .. 1
+     * left), the fringe (0 swept back .. 1 forward), the volume on top
+     * against the sides (-1 .. 1), the length in front against the back
+     * (-1 shorter .. 1 longer) */
+    float part, fringe, top, front;
     /* how far the template's head mesh lies outside the body field (by
      * bearing from the head centre: 24 bands of elevation, 48 of azimuth),
      * so what is grown on the field sits on the mesh's cap (char_locks.c) */
@@ -744,8 +761,17 @@ bool attach_hair_locks(const CharBase *b, const HairSculpt *sc, bool tips, CharA
 /* Facial hair's lock cards over its shell. */
 bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out);
 /* Where facial hair of `kind` grows on the template (> 0 inside, about
- * metres from its edge); neck: on the neck. */
+ * metres from its edge); neck: on the neck. The region alone leaves the
+ * lips in it. */
 float char_beard_field(const CharBody *bd, KlyVec3 c, int kind, bool neck);
+float char_beard_region(const CharBody *bd, KlyVec3 c, int kind, bool neck);
+/* A beard's sculpted mass (char_beard.c) appended to out (template; col,
+ * dir), each vertex's root on the skin (it binds there) in roots; NULL
+ * when the kind has none. Its height over the skin at p (0: none). */
+struct BeardMass;
+struct BeardMass *beard_mass_build(const CharBase *b, int kind, CharPart *out, Vec3Vec *roots);
+float beard_mass_height(const struct BeardMass *g, KlyVec3 p);
+void beard_mass_free(struct BeardMass *g);
 /* Colours a grey strand texture (RGBA8 sRGB, every mip; alpha kept) in the
  * hair's colour (sRGB): lighter strands lighter and warmer, darker ones
  * deeper and cooler, the steps in L*a*b* larger the darker the hair, so

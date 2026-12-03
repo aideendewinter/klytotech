@@ -25,6 +25,8 @@ void attach_free(CharAttach *a) {
     kly_vec_free(&a->weld);
     kly_vec_free(&a->col);
     kly_vec_free(&a->dir);
+    kly_vec_free(&a->tri_lod[0]);
+    kly_vec_free(&a->tri_lod[1]);
     memset(a, 0, sizeof *a);
 }
 
@@ -378,6 +380,8 @@ void attach_eval(const CharAttach *a, const CharPose *ps, CharPart *out) {
         kly_vec_push(&out->bind, *bd);
     }
     for (uint32_t i = 0; i < a->tri.len; ++i) kly_vec_push(&out->tri, a->tri.data[i]);
+    for (int l = 0; l < 2; ++l)
+        for (uint32_t i = 0; i < a->tri_lod[l].len; ++i) kly_vec_push(&out->tri_lod[l], a->tri_lod[l].data[i]);
     if (a->weld.len == a->p.len)
         for (uint32_t i = 0; i < a->weld.len; ++i) kly_vec_push(&out->weld, a->weld.data[i]);
     if (a->col.len == a->p.len)
@@ -1101,7 +1105,11 @@ static float scalp_off(const CharBase *b, uint32_t v, KlyVec3 p, int depth, cons
 bool attach_hair(const CharBase *b, const KlyCharHair *h, CharAttach *out) {
     memset(out, 0, sizeof *out);
     out->material = MAT_HAIR;
-    out->min_gap = hair_sculpted(h->style) ? 0.0006f : 0.0015f;
+    /* (under a sculpted mass the cap lies 0.5 mm over the scalp, hidden
+     * but at the parting and the hairline: kept off the skin, but not so
+     * far that every vertex of it reads as sitting in a crease, which
+     * live shapes' refinement pushes out again target by target) */
+    out->min_gap = hair_sculpted(h->style) ? 0.0002f : 0.0015f;
     if (h->style == KLY_CHAR_HAIR_BALD || h->style == KLY_CHAR_HAIR_BUZZ) return false;
     HairVol vol;
     hair_vol_init(&vol, &b->body0, h);
@@ -1123,11 +1131,24 @@ typedef struct FacialCtx {
 
 static float box3(float a, float b, float c, float d) { return fminf(fminf(a, b), fminf(c, d)); }
 
-float char_beard_field(const CharBody *bd, KlyVec3 c, int kind, bool neck) {
+float char_beard_region(const CharBody *bd, KlyVec3 c, int kind, bool neck) {
     KlyVec3 m = bd->land[L_MOUTH], tip = bd->land[L_NOSE_TIP], ear = bd->land[L_EAR_L];
     float hw = bd->land[L_MOUTH_L].x;
     float ax = fabsf(c.x);
-    float mustache = box3(c.y - (m.y + 0.0055f), (tip.y - 0.009f) - c.y, (hw + 0.010f) - ax, c.z - (m.z - 0.03f));
+    /* a moustache's region: along its curve (char_locks.c's masses), from
+     * the philtrum out over the upper lip and down past the corner */
+    float mustache;
+    {
+        const float px[4] = { 0.002f, 0.55f * hw, hw + 0.003f, hw + 0.006f }, py[4] = { 0.0150f, 0.0125f, 0.005f, -0.006f };
+        float d = 1.0f;
+        for (int k = 0; k < 3; ++k) {
+            float ex = px[k + 1] - px[k], ey = py[k + 1] - py[k], qx = ax - px[k], qy = (c.y - m.y) - py[k];
+            float t = cm_saturate((qx * ex + qy * ey) / (ex * ex + ey * ey));
+            float dx = qx - t * ex, dy = qy - t * ey;
+            d = fminf(d, sqrtf(dx * dx + dy * dy));
+        }
+        mustache = fminf(0.0065f - d, c.z - (m.z - 0.03f));
+    }
     float goatee = box3((m.y - 0.007f) - c.y, 0.022f - ax, c.z - (m.z - 0.05f), c.y - (bd->land[L_CHIN].y - 0.03f));
     if (kind == KLY_CHAR_FACIAL_MUSTACHE) return neck ? -1.0f : mustache;
     if (kind == KLY_CHAR_FACIAL_GOATEE) return neck ? -1.0f : fmaxf(goatee, fminf(mustache, hw + 0.004f - ax));
@@ -1135,15 +1156,27 @@ float char_beard_field(const CharBody *bd, KlyVec3 c, int kind, bool neck) {
     /* cheeks and jaw below a line from the nose to just under the ear */
     float side = cm_saturate((ax - 0.02f) / 0.05f);
     float limit = cm_lerp(tip.y - 0.012f, ear.y - 0.012f, side);
-    float ell = (c.x / hw) * (c.x / hw) + ((c.y - m.y) / 0.011f) * ((c.y - m.y) / 0.011f);
-    float lips = c.z > m.z - 0.015f ? (ell - 1.2f) * 0.01f : 1.0f; /* negative on the lips */
-    return fminf(fminf(limit - c.y, c.z - (ear.z + 0.006f)), lips);
+    return fminf(limit - c.y, c.z - (ear.z + 0.006f));
+}
+
+float char_beard_field(const CharBody *bd, KlyVec3 c, int kind, bool neck) {
+    float f = char_beard_region(bd, c, kind, neck);
+    if (neck) return f;
+    /* not on the lips: an ellipse just round them (the sculpted mass
+     * measures its own clearance from the lips' mesh) */
+    KlyVec3 m = bd->land[L_MOUTH];
+    float hw = bd->land[L_MOUTH_L].x + 0.002f, dy = c.y - m.y, hh = dy > 0 ? 0.0098f : 0.0108f;
+    float ell = (c.x / hw) * (c.x / hw) + (dy / hh) * (dy / hh);
+    float lips = c.z > m.z - 0.015f ? (sqrtf(ell) - 1.0f) * 0.008f : 1.0f; /* negative on the lips (as the skin paints them) */
+    return fminf(f, lips);
 }
 
 static float facial_field(const CharBase *b, uint32_t f, KlyVec3 c, const void *ctx) {
     const FacialCtx *fc = ctx;
     uint8_t part = b->ftag[f].part;
-    if (b->ftag[f].flags & (FL_LIP_UPPER | FL_LIP_LOWER | FL_LID_UPPER | FL_LID_LOWER)) return -1;
+    /* (the template's lip faces reach past the lips as they are painted:
+     * the field's ellipse keeps the lips clear) */
+    if (b->ftag[f].flags & (FL_LID_UPPER | FL_LID_LOWER | FL_ANALYTIC)) return -1;
     if (part == G_HEAD) return char_beard_field(fc->bd, c, fc->kind, false);
     if (part == G_NECK) return char_beard_field(fc->bd, c, fc->kind, true);
     return -1;
@@ -1151,18 +1184,19 @@ static float facial_field(const CharBase *b, uint32_t f, KlyVec3 c, const void *
 
 static float facial_off(const CharBase *b, uint32_t v, KlyVec3 p, int depth, const void *ctx) {
     const FacialCtx *fc = ctx;
-    float base = fc->kind == KLY_CHAR_FACIAL_FULL_BEARD ? 0.012f : fc->kind == KLY_CHAR_FACIAL_SHORT_BEARD ? 0.0045f : 0.0035f;
-    if (fc->kind == KLY_CHAR_FACIAL_FULL_BEARD)
-        base += 0.012f * cm_saturate((fc->bd->land[L_MOUTH].y - p.y) / 0.06f); /* fuller towards the chin */
+    /* the skin's tint and the feathered edge under the sculpted mass
+     * (char_beard.c), close on the skin */
+    KLY_UNUSED(fc);
     KLY_UNUSED(b);
     KLY_UNUSED(v);
-    return 0.0008f + base * cm_smoothstep(0.0f, 2.5f, (float)depth);
+    KLY_UNUSED(p);
+    return 0.0005f + 0.0002f * cm_smoothstep(0.0f, 2.5f, (float)depth);
 }
 
 bool attach_facial_hair(const CharBase *b, int facial, CharAttach *out) {
     memset(out, 0, sizeof *out);
     out->material = MAT_HAIR;
-    out->min_gap = 0.0006f;
+    out->min_gap = 0.0002f; /* (close under the mass, as the hair cap) */
     if (facial == KLY_CHAR_FACIAL_NONE || facial == KLY_CHAR_FACIAL_STUBBLE) return false;
     FacialCtx ctx = { &b->body0, facial };
     shell(b, out, facial_field, facial_off, &ctx);

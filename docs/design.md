@@ -945,7 +945,15 @@ Hair Rendering with Hair Meshes", SIGGRAPH 2024): an irregular hairline
 direction over the scalp (away from a parting and the crown on top, down
 the sides and back, to a tie for ponytails, buns, puffs and knots,
 straight back along cornrows), the volume's lift and the locks' size
-(`clump`), coil definition (`coil`, picked out to defined) and shrinkage.
+(`clump`), coil definition (`coil`, picked out to defined) and shrinkage,
+and the cut's recipe, so a style reads as a particular haircut rather
+than a type: the parting's side and how far off the middle it is
+(`part`), the fringe (`fringe`: the front swept back, or forward over the
+forehead with locks of its own), the volume on top against the sides
+(`top`) and the length in front against the back (`front`: a short cut's
+fringe against its nape, long hair's face-framing locks against the
+back's, a cloud reaching forward). Every style reads the ones that mean
+something for it (a cloud has no parting) and ignores the others.
 What is sculpted from it:
 
 - *The mass*: one continuous surface over the scalp (`hair.locks`), a
@@ -962,9 +970,16 @@ What is sculpted from it:
   shows in a thin line), tapers to the hairline and feathers there by its
   coverage (alpha-tested, dithered). The lock size is `clump`; volume its
   thickness. Coily hair's mass is a cloud instead: a round volume over the
-  head (its size the length shrunk by its shrinkage) made of rounded
-  clumps with smaller ones over them, a lumpy silhouette of soft bumps
-  (bolder where the coils are defined), coming round to the forehead;
+  head (an ellipsoid about the skull grown by the cloud's thickness, its
+  size the length shrunk by its shrinkage, taller or wider by the volume
+  on top, reaching forward with the length in front) made of medium
+  rounded clumps with smaller ones over them (softer where the coils are
+  picked out); over the face it lifts off the hairline gradually to its
+  full depth, framing the face (no brim), while round the sides and the
+  back it keeps its width down to the hairline (its edge rounded over a
+  short band, the hair standing out there). Curly
+  hair's mass is a smaller cloud of bigger, softer clumps close round the
+  head, with ringlets hanging from it (below);
   afro puffs are two such clouds tied high, the mass sleek between them.
   A bun is the tail wound into a flat coil round its middle, a bantu
   knot each section twisted and coiled into a cone.
@@ -978,14 +993,24 @@ What is sculpted from it:
   *Primavera*: each an S along its fall, its phase turning slowly round
   the head so neighbours flow together, its tip turning into a gentle
   spiral), the
-  sideburns' and the nape's tips lying close on the skin, a few lifted
-  ends breaking the silhouette, curly hair's defined curls (each lock's
-  end winding once round an axis along it), a ponytail's tail (six locks
+  short cut's tips (crisp, at the fringe, one down each sideburn and a
+  few at the nape, lying close on the skin; none over the ears), a
+  fringe's locks over the forehead, a few lifted ends breaking other
+  styles' silhouettes, curly hair's ringlets (ribbons wound round an axis
+  that leaves the mass and falls clear of the body, the helix opening
+  below the root and closing into a spiral at the tip, their sizes and
+  lengths varied, hanging from the lower half of the mass and, with a
+  fringe, over the forehead), a ponytail's tail (six locks
   bundled round its guide, swelling below the tie and splaying a little
   to their tips). The small ones (tips and lifted ends) are their own
-  material, `hair.tips`, which the runtime leaves out while the head
-  covers under 2% of the view's height (a level of detail: the mass and
-  big locks carry the shape at that size).
+  material, `hair.tips`. Levels of detail: the mass and the locks have
+  coarser triangles over the same vertices (`KlyCharBake.lod_submeshes`:
+  the mass's grid in blocks of 2 by 2 and 4 by 4 cells where whole, finer
+  at its edges; the locks with every second side and every second or
+  fourth ring), so they cost no vertex and no morph delta; the runtime
+  draws them while the head covers under 5% of the view's height, the
+  coarsest under 2%, and leaves the small locks out there (with a 15%
+  margin back).
 - *The protective styles* (after Darke, Olander and Kim, "More Than
   Killmonger Locs: A Style Guide for Black Hair (in Computer Graphics)",
   2024, and Dove and Unilever's "Code My Crown", 2022) are their own forms
@@ -1006,12 +1031,33 @@ Every sculpted vertex carries the hair shader's data in its colour
 between locks, under them and where they emerge from the mass), a painted
 value (each lock its own tone, a few long strokes along it, the roots
 darker), the highlight's shift (per lock) and coverage; and the strands'
-direction for its tangent. Facial hair is a shell (feathered at its edges
-by its texture's alpha, over skin tinted where it grows) with sculpted
-forms over it: a moustache's two masses from the philtrum out over the
-lip and down past the corners, a full beard's and a goatee's clumps along
-the jaw and chin hugging the face, tapering to their points past the
-shell's edge; a short beard is its shell. Hair shades
+direction for its tangent. Facial hair is sculpted the same way
+(`char_beard.c`): a mass over the lower face, a height field on a
+cylindrical grid round it (each node the template's outermost skin along
+its ray, the head's and neck's quads rasterized into the grid, the
+columns closer together at the mouth), over a thin shell close on the
+skin (feathered by its texture's alpha, over skin tinted where it grows).
+Its thickness is designed over the face: thin by the mouth, where it
+wraps the lips (their red, the template's vermilion faces) with a
+clearance of about 2 mm, so the lips show and no ring of skin round them,
+and under the lower lip it fills the fold to the lip's reach rather than
+stepping down into it; fuller down the cheeks
+to the jaw and the chin; thinner back towards the ear, its cheek line a
+soft rounded edge feathered by coverage. Below the chin a full beard
+hangs, each column keeping the jaw's reach as it comes down over the
+neck, slanting in, to a bottom that rises along the jaw towards the ears.
+Its locks follow the flow down and in towards the chin: big clumps as
+rounded ridges with grooves between them (a smooth maximum, as the
+scalp's locks meet), the bottom edge coming down to a tapered point under
+each clump, so the tips are the mass's own. A moustache's two flat masses
+lie on it, from the philtrum out over the upper lip and down past the
+corners into the beard; a goatee is a rounded mass about the chin below
+the mouth, a short beard all of it close to the skin, a moustache its two
+masses alone (each ring bound to the skin under it, so the ends follow
+the mouth's corners).
+Every vertex binds to the skin under it (what hangs below the chin to
+the jaw above it), so it follows the jaw, the expressions and live
+shapes. Hair shades
 with a stylized highlight (`KLY_RENDER_MATERIAL_HAIR`): the painted value
 applied to the hair's colour (darker strokes deeper, lighter ones lifted
 and a little hued, so they read on black hair as on blond), a soft
@@ -1035,7 +1081,8 @@ rig (bone chains under Head) and the geometry that follows them: long
 hair's and the ponytail's sculpted locks (`hair.hanging`: on the head
 where they start, on their two guides a few centimetres below), tubes
 for braids, locs and twists; short, curly and coily styles' masses spring
-on short stiff guides, a bun is a knot on a guide of its own. Bakes also measure the
+on short stiff guides (little by the guides' roots, so a guide turning
+there never swings the mass beside it into the scalp), a bun is a knot on a guide of its own. Bakes also measure the
 body's capsules (head, neck, shoulders, upper back for hair; thighs and
 shins, feet and toes for leg contact; arms and hands for hair too). In the runtime, after animation, crossed legs are
 turned apart at the hip or knee (planted feet, low and slow in the world,
