@@ -31,6 +31,15 @@
  * - The file watcher polls modification times at caller-supplied times, over
  *   a sorted path list, so its decisions and reported order are deterministic.
  *
+ * - Types first: load() registers its components before anything that needs
+ *   the game (ctx->host_user). An editor hosts modules for their types only
+ *   (KLY_MODULE_TYPES_ONLY in ctx->flags): host_user is NULL there, and
+ *   system_register records the system (name and phase, for display) but
+ *   never registers or runs it, returning KLY_MODULE_NO_SYSTEM. With the flag
+ *   set a module may go on to register its systems (so the editor lists
+ *   them) as long as nothing touches the game, or return once its types are
+ *   in (KLY_MODULE_TYPES_DONE below).
+ *
  * Module code may keep pointers to its own statics and to ctx for the
  * lifetime of one load; it must never keep pointers into engine memory (or
  * into its own previous instance) across a reload. */
@@ -53,8 +62,21 @@ KLY_EXTERN_C_BEGIN
  * ====================================================================== */
 
 /* Bumped on incompatible changes to KlyModuleApi or KlyModuleCtx. Fields are
- * only ever appended within a version, so `size` tells what a host provides. */
-#define KLY_MODULE_API_VERSION 1u
+ * only ever appended within a version, so `size` tells what a host provides.
+ * 2: KlyModuleCtx.flags (types-only hosts: register types before needing
+ * the game). */
+#define KLY_MODULE_API_VERSION 2u
+
+/* KlyModuleCtx.flags. */
+typedef enum KlyModuleCtxFlags {
+    /* The host wants the module's types only (the editor): no game behind
+     * host_user (NULL), and systems are recorded, never run. */
+    KLY_MODULE_TYPES_ONLY = 1u << 0,
+} KlyModuleCtxFlags;
+
+/* What system_register returns in a types-only host (system_set_enabled
+ * ignores it). */
+#define KLY_MODULE_NO_SYSTEM UINT32_MAX
 
 typedef struct KlyModuleCtx KlyModuleCtx;
 
@@ -107,7 +129,15 @@ struct KlyModuleCtx {
     /* For the module's own non-ECS resources during one load. Reset to NULL
      * before each load(): release whatever it points to in unload(). */
     void *module_user;
+    uint32_t flags;        /* KlyModuleCtxFlags */
 };
+
+/* In load(), after registering the module's types: returns when the host
+ * only wants types (nothing else in load() runs there). */
+#define KLY_MODULE_TYPES_DONE(ctx)                                                         \
+    do {                                                                                   \
+        if ((ctx)->flags & KLY_MODULE_TYPES_ONLY) return;                                  \
+    } while (0)
 
 typedef void (*KlyModuleEntryFn)(KlyModuleCtx *ctx);
 
@@ -179,6 +209,10 @@ typedef struct KlyModuleHostDesc {
      * doesn't collide with other users of system module tags. */
     uint32_t first_module_id;
     void *user;               /* exposed as ctx->host_user */
+    /* Types only (an editor): modules see KLY_MODULE_TYPES_ONLY, their
+     * systems are recorded (kly_module_host_system_info) but never
+     * registered with the ECS. */
+    bool types_only;
 } KlyModuleHostDesc;
 
 typedef enum KlyModuleEvent {
@@ -241,8 +275,20 @@ uint32_t kly_module_host_apply_pending(KlyModuleHost *host);
 uint32_t kly_module_host_find(const KlyModuleHost *host, const char *name);
 const KlyModuleCtx *kly_module_host_ctx(const KlyModuleHost *host, uint32_t module_id);
 const char *kly_module_host_library(const KlyModuleHost *host, uint32_t module_id);
-/* Systems the module's current load registered. */
+/* Systems the module's current load registered (in a types-only host:
+ * asked for). */
 uint32_t kly_module_host_system_count(const KlyModuleHost *host, uint32_t module_id);
+/* A system the module's current load asked for, i < system_count (name and
+ * phase only; strings owned by the host until the next load). */
+typedef struct KlyModuleSystemInfo {
+    const char *name;
+    KlyPhase phase;
+    bool main_thread;
+} KlyModuleSystemInfo;
+bool kly_module_host_system_info(const KlyModuleHost *host, uint32_t module_id, uint32_t i, KlyModuleSystemInfo *out);
+/* Components the module's current load registered, in order. */
+uint32_t kly_module_host_components(const KlyModuleHost *host, uint32_t module_id, const KlyId **ids);
+bool kly_module_host_types_only(const KlyModuleHost *host);
 
 /* Reports in the order they happened, since the last clear. */
 const KlyModuleReport *kly_module_host_reports(const KlyModuleHost *host, uint32_t *count);
@@ -257,7 +303,7 @@ void kly_module_host_report_build_failure(KlyModuleHost *host, uint32_t module_i
  * ====================================================================== */
 
 typedef enum KlyCompiler {
-    KLY_COMPILER_ZIG_CC,  /* `zig cc`; path defaults to $ZIG, then "zig" on PATH */
+    KLY_COMPILER_ZIG_CC,  /* `zig cc`; path defaults to kly_module_find_zig */
     KLY_COMPILER_CLANG,   /* path defaults to $CC if it names clang, then "clang" */
 } KlyCompiler;
 
@@ -308,6 +354,60 @@ void kly_module_argv_free(KlyArgv *argv);
  * stderr together. Returns false if it couldn't be started; otherwise
  * *exit_code is its exit status (-1 if it died from a signal). */
 bool kly_module_run_process(const char *const *argv, KlyStrBuf *output, int *exit_code);
+
+/* ---- toolchain and engine headers --------------------------------------
+ * One lookup for every host that builds game modules (editor, Play child,
+ * player), so an installed editor finds its bundled toolchain:
+ *   zig:     $ZIG, else <exe dir>/../toolchain/zig/zig (zig.exe on
+ *            Windows), else "zig" on PATH;
+ *   headers: $KLY_INCLUDE_DIR, else <exe dir>/../include.
+ * <exe dir> is the directory of this process's executable (an install puts
+ * it in <prefix>/bin). */
+bool kly_module_self_exe(char *buf, size_t cap);
+/* Writes the zig to run into out ("zig" when only PATH is left). Returns
+ * false in that last case. */
+bool kly_module_find_zig(char *out, size_t cap);
+/* Writes the engine include directory into out; false ("") if none. */
+bool kly_module_find_include(char *out, size_t cap);
+
+/* ---- a project's game modules ------------------------------------------
+ * Every host builds a module the same way, so the editor's build, the Play
+ * child's and the player's are one command (and zig cache hits): sources
+ * src/<name>/ *.c (sorted), else src/<name>.c; headers src/<name>/ *.h are
+ * watched; zig cc, debug, src/ and the engine headers on the include path,
+ * output in <project>/.klyto/bin. The struct points into itself: init it in
+ * place and don't copy it. */
+typedef struct KlyProjectModuleBuild {
+    KlyBuildDesc desc;      /* ready for kly_module_build or a KlyHotReloadDesc */
+    KlyArgv sources;
+    KlyArgv headers;
+    KlyStrBuf out_dir;
+    KlyStrBuf src_dir;
+    char zig[768];
+    char include[768];      /* "" when no engine headers were found */
+    const char *incs[2];
+} KlyProjectModuleBuild;
+/* compiler / include NULL: looked up as above. Returns false (desc unusable,
+ * still free it) when the module has no sources. */
+bool kly_module_project_build_init(KlyProjectModuleBuild *b, const char *project, const char *name,
+                                   const char *compiler, const char *include);
+void kly_module_project_build_free(KlyProjectModuleBuild *b);
+
+/* ---- compiler diagnostics ----------------------------------------------
+ * "file:line:col: error: message" lines from clang / zig cc output, for a
+ * Problems list; a line without a location (a linker error) has file ""
+ * and line 0. Notes attach to nothing: they are diagnostics of their own. */
+typedef enum KlyDiagSeverity { KLY_DIAG_NOTE, KLY_DIAG_WARNING, KLY_DIAG_ERROR } KlyDiagSeverity;
+typedef struct KlyModuleDiagnostic {
+    KlyDiagSeverity severity;
+    char *file;
+    uint32_t line, column;
+    char *message;
+} KlyModuleDiagnostic;
+typedef KlyVec(KlyModuleDiagnostic) KlyModuleDiagnostics;
+/* Appends what it finds; returns the number appended. */
+uint32_t kly_module_parse_diagnostics(const char *compiler_output, KlyModuleDiagnostics *out);
+void kly_module_diagnostics_free(KlyModuleDiagnostics *d);
 
 /* ---- .blend files, through Blender ------------------------------------
  * The engine doesn't parse .blend files (their struct dump changes with

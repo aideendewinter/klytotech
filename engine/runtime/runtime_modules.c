@@ -113,48 +113,6 @@ const KlyGameApi *kly_runtime_game_api(const KlyRuntime *rt) { return &rt->game_
 
 /* ---- project modules ---- */
 
-static int str_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
-
-/* Sources of a module: src/<name>/ *.c sorted, else src/<name>.c. Headers in
- * src/<name>/ are watched too. */
-static bool module_sources(const char *project, const char *name, KlyArgv *sources, KlyArgv *headers) {
-    KlyStrBuf dir = { 0 };
-    kly_sb_appendf(&dir, "%s/src/%s", project, name);
-    KlyPathList names = { 0 };
-    if (kly_fs_is_dir(kly_sb_cstr(&dir)) && kly_fs_list(kly_sb_cstr(&dir), &names)) {
-        kly_vec_foreach(char *, n, &names) {
-            KlyStr ext = kly_path_extension(kly_str(*n));
-            if (!kly_str_eq_c(ext, "c") && !kly_str_eq_c(ext, "h")) continue;
-            KlyStrBuf p = { 0 };
-            kly_path_join(&p, kly_sb_cstr(&dir), *n);
-            kly_vec_push(kly_str_eq_c(ext, "c") ? sources : headers, kly_strdup(kly_sb_cstr(&p)));
-            kly_sb_free(&p);
-        }
-    }
-    kly_fs_list_free(&names);
-    if (!sources->len) {
-        kly_sb_clear(&dir);
-        kly_sb_appendf(&dir, "%s/src/%s.c", project, name);
-        if (kly_fs_exists(kly_sb_cstr(&dir))) kly_vec_push(sources, kly_strdup(kly_sb_cstr(&dir)));
-    }
-    kly_sb_free(&dir);
-    if (sources->len > 1) qsort(sources->data, sources->len, sizeof(char *), str_cmp);
-    if (headers->len > 1) qsort(headers->data, headers->len, sizeof(char *), str_cmp);
-    return sources->len > 0;
-}
-
-static const char *engine_include(const KlyRuntime *rt) {
-    if (rt->desc.engine_include) return rt->desc.engine_include;
-    const char *env = getenv("KLY_INCLUDE_DIR");
-    return env && *env ? env : NULL;
-}
-
-static const char *compiler_path(const KlyRuntime *rt) {
-    if (rt->desc.compiler) return rt->desc.compiler;
-    const char *env = getenv("ZIG");
-    return env && *env ? env : NULL; /* NULL: "zig" on PATH */
-}
-
 static uint32_t open_static(KlyRuntime *rt, const char *name) {
     for (uint32_t i = 0; i < rt->desc.static_module_count; ++i) {
         const KlyStaticModule *sm = &rt->desc.static_modules[i];
@@ -164,44 +122,33 @@ static uint32_t open_static(KlyRuntime *rt, const char *name) {
     return 0;
 }
 
+/* The shared project build (kly_module_project_build_init): the same
+ * command as the editor's, so its libraries and the zig cache are shared. */
 static uint32_t build_and_open(KlyRuntime *rt, const char *name) {
     if (!rt->project_path) return 0;
-    KlyArgv sources = { 0 }, headers = { 0 };
-    if (!module_sources(rt->project_path, name, &sources, &headers)) {
+    KlyProjectModuleBuild pb;
+    if (!kly_module_project_build_init(&pb, rt->project_path, name, rt->desc.compiler, rt->desc.engine_include)) {
         kly_log_error("runtime: game module '%s' has no sources under src/", name);
-        kly_module_argv_free(&sources);
-        kly_module_argv_free(&headers);
+        kly_module_project_build_free(&pb);
         return 0;
     }
-    KlyStrBuf out = { 0 }, src = { 0 };
-    kly_sb_appendf(&out, "%s/.klyto/bin", rt->project_path);
-    kly_sb_appendf(&src, "%s/src", rt->project_path);
-    const char *inc = engine_include(rt);
-    const char *incs[2] = { kly_sb_cstr(&src), inc };
-    if (!inc) kly_log_warn("runtime: no engine include directory for module builds (set KLY_INCLUDE_DIR)");
-    KlyBuildDesc bd = { .compiler = KLY_COMPILER_ZIG_CC, .compiler_path = compiler_path(rt), .name = name,
-                        .out_dir = kly_sb_cstr(&out), .sources = (const char *const *)sources.data,
-                        .source_count = sources.len, .include_dirs = incs, .include_dir_count = inc ? 2 : 1,
-                        .debug = true };
+    if (!pb.include[0]) kly_log_warn("runtime: no engine include directory for module builds (set KLY_INCLUDE_DIR)");
     uint32_t id = 0;
     if (rt->desc.hot_reload) {
         KlyHotReload *hr = kly_module_hot_reload_create(&(KlyHotReloadDesc){
-            .host = rt->modules, .module_name = name, .build = bd, .debounce_ns = 50ull * 1000 * 1000,
-            .watch_extra = (const char *const *)headers.data, .watch_extra_count = headers.len });
+            .host = rt->modules, .module_name = name, .build = pb.desc, .debounce_ns = 50ull * 1000 * 1000,
+            .watch_extra = (const char *const *)pb.headers.data, .watch_extra_count = pb.headers.len });
         id = kly_module_hot_reload_start(hr);
         if (id) kly_vec_push(&rt->hot_reloads, hr);
         else kly_module_hot_reload_destroy(hr);
     } else {
         uint32_t build_number = 1;
         KlyBuildResult br;
-        if (kly_module_build(&bd, &build_number, &br)) id = kly_module_host_open(rt->modules, name, kly_sb_cstr(&br.output_path));
+        if (kly_module_build(&pb.desc, &build_number, &br)) id = kly_module_host_open(rt->modules, name, kly_sb_cstr(&br.output_path));
         else kly_log_error("runtime: game module '%s' failed to build:\n%s", name, kly_sb_cstr(&br.output));
         kly_module_build_result_free(&br);
     }
-    kly_sb_free(&out);
-    kly_sb_free(&src);
-    kly_module_argv_free(&sources);
-    kly_module_argv_free(&headers);
+    kly_module_project_build_free(&pb);
     return id;
 }
 

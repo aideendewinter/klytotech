@@ -105,23 +105,9 @@ static uint32_t start_timeout(const KlyEditor *ed) {
     return ed->desc.play_start_timeout_ms ? ed->desc.play_start_timeout_ms : ED_PLAY_START_TIMEOUT_MS;
 }
 
-/* Engine headers for game module builds, as the child resolves them too:
- * $KLY_INCLUDE_DIR, else the install tree next to the executable
- * (<prefix>/bin/.. /include). "" if neither exists. */
-static void engine_include(char *out, size_t cap) {
-    const char *env = getenv("KLY_INCLUDE_DIR");
-    out[0] = 0;
-    if (env && *env) {
-        snprintf(out, cap, "%s", env);
-        return;
-    }
-    char exe[700];
-    if (!ed_self_exe(exe, sizeof exe)) return;
-    KlyStr prefix = kly_path_dirname(kly_path_dirname(kly_str(exe)));
-    char cand[760];
-    snprintf(cand, sizeof cand, "%.*s/include", KLY_STR_ARG(prefix));
-    if (kly_fs_is_dir(cand)) snprintf(out, cap, "%s", cand);
-}
+/* Engine headers for game module builds, as every host resolves them
+ * (kly_module_find_include); "" if none. */
+static void engine_include(char *out, size_t cap) { kly_module_find_include(out, cap); }
 
 /* ---- snapshot ---- */
 
@@ -178,63 +164,38 @@ static void snapshot(KlyEditor *ed, const char *include, KlyStrBuf *out, KlyStrB
     kly_kdl_free(&doc);
 }
 
+bool kly_editor_play_snapshot(KlyEditor *ed, KlyStrBuf *out) {
+    if (!ed->project) return false;
+    char include[768];
+    engine_include(include, sizeof include);
+    KlyStrBuf blob = { 0 };
+    snapshot(ed, include, out, &blob);
+    kly_sb_free(&blob);
+    return true;
+}
+
 /* ---- module builds (worker thread) ---- */
 
-static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
-
-/* The runtime's module build (runtime_modules.c): sources src/<name>/ *.c
- * sorted, else src/<name>.c; zig cc, debug, the project's src/ and the
- * engine headers on the include path, into .klyto/bin. Identical inputs
- * make the child's own build of the same module a cache hit. */
+/* The shared project build (kly_module_project_build_init), the command
+ * the child's runtime runs too, so its build is a zig cache hit. */
 static void build_module(const BuildJob *job, ModuleBuild *m) {
-    KlyArgv sources = { 0 };
-    KlyStrBuf dir = { 0 };
-    kly_sb_appendf(&dir, "%s/src/%s", job->project, m->name);
-    KlyPathList names = { 0 };
-    if (kly_fs_is_dir(kly_sb_cstr(&dir)) && kly_fs_list(kly_sb_cstr(&dir), &names)) {
-        kly_vec_foreach(char *, n, &names) {
-            if (!kly_str_eq_c(kly_path_extension(kly_str(*n)), "c")) continue;
-            KlyStrBuf p = { 0 };
-            kly_path_join(&p, kly_sb_cstr(&dir), *n);
-            kly_vec_push(&sources, kly_strdup(kly_sb_cstr(&p)));
-            kly_sb_free(&p);
-        }
-    }
-    kly_fs_list_free(&names);
-    if (!sources.len) {
-        kly_sb_clear(&dir);
-        kly_sb_appendf(&dir, "%s/src/%s.c", job->project, m->name);
-        if (kly_fs_exists(kly_sb_cstr(&dir))) kly_vec_push(&sources, kly_strdup(kly_sb_cstr(&dir)));
-    }
-    kly_sb_free(&dir);
-    if (!sources.len) {
+    KlyProjectModuleBuild pb;
+    if (!kly_module_project_build_init(&pb, job->project, m->name, NULL, job->include)) {
         m->no_sources = true;
         kly_sb_appendf(&m->output, "no sources under src/%s/ or src/%s.c", m->name, m->name);
-        kly_module_argv_free(&sources);
+        kly_module_project_build_free(&pb);
         return;
     }
-    if (sources.len > 1) qsort(sources.data, sources.len, sizeof(char *), cmp_str);
-    KlyStrBuf out = { 0 }, src = { 0 };
-    kly_sb_appendf(&out, "%s/.klyto/bin", job->project);
-    kly_sb_appendf(&src, "%s/src", job->project);
-    const char *incs[2] = { kly_sb_cstr(&src), job->include };
-    const char *zig = getenv("ZIG");
-    KlyBuildDesc bd = { .compiler = KLY_COMPILER_ZIG_CC, .compiler_path = zig && *zig ? zig : NULL, .name = m->name,
-                        .out_dir = kly_sb_cstr(&out), .sources = (const char *const *)sources.data,
-                        .source_count = sources.len, .include_dirs = incs, .include_dir_count = job->include[0] ? 2 : 1,
-                        .debug = true };
     uint32_t number = 1;
     KlyBuildResult br;
-    m->ok = kly_module_build(&bd, &number, &br);
-    if (!job->include[0])
+    m->ok = kly_module_build(&pb.desc, &number, &br);
+    if (!pb.include[0])
         kly_sb_append_c(&m->output, "no engine include directory (set KLY_INCLUDE_DIR, or install the engine headers "
                                     "next to the editor)\n");
     kly_sb_append(&m->output, kly_sb_str(&br.output));
     m->ns = br.duration_ns;
     kly_module_build_result_free(&br);
-    kly_sb_free(&out);
-    kly_sb_free(&src);
-    kly_module_argv_free(&sources);
+    kly_module_project_build_free(&pb);
 }
 
 static void build_thread(void *arg) {

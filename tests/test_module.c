@@ -761,3 +761,126 @@ KLY_TEST(module_blend_export_through_blender) {
     KLY_EXPECT_EQ_INT(kly_module_export_blends(proj, &opt, &failed), 0); /* unchanged: cached */
     KLY_EXPECT_EQ_INT(failed, 0);
 }
+
+/* ---- types-only hosts (the editor) ---- */
+
+static int g_types_loads;
+
+static void types_load(KlyModuleCtx *ctx) {
+    KLY_MODULE_REGISTER(ctx, StaticTicks);
+    g_types_loads++;
+    KlySystemId s = ctx->api->system_register(ctx, &(KlySystemDesc){
+        .name = "static_tick", .phase = KLY_PHASE_UPDATE, .fn = static_tick, .main_thread = true,
+        .query = { .terms = { { KLY_ID(StaticTicks), KLY_ACCESS_WRITE, KLY_OPER_AND } } } });
+    if (ctx->flags & KLY_MODULE_TYPES_ONLY) KLY_EXPECT(s == KLY_MODULE_NO_SYSTEM);
+    ctx->api->system_set_enabled(ctx->ecs, s, false); /* harmless on the stand-in id */
+    KLY_MODULE_TYPES_DONE(ctx);
+    g_types_loads += 100; /* only where the game runs */
+}
+
+KLY_TEST(module_types_only_host_registers_types_and_lists_systems) {
+    KlyEcs *ecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
+    KlyModuleHost *h = kly_module_host_create(&(KlyModuleHostDesc){ .ecs = ecs, .types_only = true });
+    KLY_EXPECT(kly_module_host_types_only(h));
+    g_types_loads = 0;
+    uint32_t id = kly_module_host_open_static(h, "t", types_load, NULL);
+    KLY_REQUIRE(id != 0);
+    KLY_EXPECT_EQ_INT(g_types_loads, 1); /* returned after its types */
+    KLY_EXPECT(kly_module_host_ctx(h, id)->flags & KLY_MODULE_TYPES_ONLY);
+    KLY_EXPECT(kly_component_lookup(ecs, "StaticTicks") != 0);
+    const KlyId *ids;
+    KLY_EXPECT_EQ_INT(kly_module_host_components(h, id, &ids), 1);
+    KLY_EXPECT(ids[0] == kly_component_lookup(ecs, "StaticTicks"));
+    KLY_EXPECT_EQ_INT(kly_module_host_system_count(h, id), 1);
+    KlyModuleSystemInfo si;
+    KLY_REQUIRE(kly_module_host_system_info(h, id, 0, &si));
+    KLY_EXPECT_STR(si.name, "static_tick");
+    KLY_EXPECT(si.phase == KLY_PHASE_UPDATE && si.main_thread);
+    KLY_EXPECT(!kly_module_host_system_info(h, id, 1, &si));
+    /* nothing runs */
+    KLY_EXPECT_EQ_INT(update_system_count(ecs), 0);
+    KlyEntity e = kly_entity_new(ecs);
+    kly_set(ecs, e, StaticTicks, { 0 });
+    kly_ecs_progress(ecs, 1.0f / 60.0f);
+    KLY_EXPECT_EQ_INT(kly_get(ecs, e, StaticTicks)->n, 0);
+    kly_module_host_destroy(h);
+    /* a game host runs the whole load */
+    h = kly_module_host_create(&(KlyModuleHostDesc){ .ecs = ecs });
+    g_types_loads = 0;
+    id = kly_module_host_open_static(h, "t", types_load, NULL);
+    KLY_EXPECT_EQ_INT(g_types_loads, 101);
+    KLY_EXPECT_EQ_INT(kly_module_host_ctx(h, id)->flags, 0);
+    KLY_REQUIRE(kly_module_host_system_info(h, id, 0, &si));
+    KLY_EXPECT_STR(si.name, "static_tick");
+    kly_module_host_destroy(h);
+    kly_ecs_destroy(ecs);
+}
+
+/* ---- compiler diagnostics ---- */
+
+KLY_TEST(module_parse_diagnostics) {
+    const char *out =
+        "/p/src/game/a.c:12:5: error: use of undeclared identifier 'x'\n"
+        "   12 |     x = 1;\n"
+        "      |     ^\n"
+        "C:\\p\\src\\b.c:3:1: warning: unused variable 'y' [-Wunused-variable]\r\n"
+        "/p/src/game/a.h:7: note: declared here\n"
+        "ld.lld: error: undefined symbol: missing_fn\n"
+        "error: the following command failed with 1 compilation errors:\n"
+        "1 error generated.\n";
+    KlyModuleDiagnostics d = { 0 };
+    KLY_EXPECT_EQ_INT(kly_module_parse_diagnostics(out, &d), 5);
+    KLY_REQUIRE(d.len == 5);
+    KLY_EXPECT(d.data[0].severity == KLY_DIAG_ERROR);
+    KLY_EXPECT_STR(d.data[0].file, "/p/src/game/a.c");
+    KLY_EXPECT_EQ_INT(d.data[0].line, 12);
+    KLY_EXPECT_EQ_INT(d.data[0].column, 5);
+    KLY_EXPECT_STR(d.data[0].message, "use of undeclared identifier 'x'");
+    KLY_EXPECT_STR(d.data[1].file, "C:\\p\\src\\b.c");
+    KLY_EXPECT(d.data[1].severity == KLY_DIAG_WARNING && d.data[1].line == 3 && d.data[1].column == 1);
+    KLY_EXPECT_STR(d.data[1].message, "unused variable 'y' [-Wunused-variable]");
+    KLY_EXPECT(d.data[2].severity == KLY_DIAG_NOTE && d.data[2].line == 7 && d.data[2].column == 0);
+    KLY_EXPECT_STR(d.data[3].file, "");
+    KLY_EXPECT_STR(d.data[3].message, "undefined symbol: missing_fn");
+    KLY_EXPECT(d.data[4].severity == KLY_DIAG_ERROR && d.data[4].line == 0);
+    kly_module_diagnostics_free(&d);
+}
+
+/* ---- toolchain lookup and the project build ---- */
+
+KLY_TEST(module_toolchain_lookup_and_project_build) {
+    char buf[1024];
+    const char *zig = getenv("ZIG");
+    if (zig && *zig) {
+        KLY_EXPECT(kly_module_find_zig(buf, sizeof buf));
+        KLY_EXPECT_STR(buf, zig);
+    }
+    char exe[1024];
+    KLY_EXPECT(kly_module_self_exe(exe, sizeof exe));
+    KLY_EXPECT(kly_fs_exists(exe));
+    /* a project: src/<name>/ sources sorted, headers apart, .klyto/bin */
+    char proj[1024];
+    snprintf(proj, sizeof proj, "%s/modproj", kly_test_tmpdir());
+    char p[1200];
+    snprintf(p, sizeof p, "%s/src/game", proj);
+    KLY_REQUIRE(kly_fs_mkdirs(p));
+    const char *files[] = { "b.c", "a.c", "a.h", "notes.txt" };
+    for (uint32_t i = 0; i < 4; i++) {
+        snprintf(p, sizeof p, "%s/src/game/%s", proj, files[i]);
+        KLY_REQUIRE(kly_fs_write(p, "\n", 1));
+    }
+    KlyProjectModuleBuild b;
+    KLY_REQUIRE(kly_module_project_build_init(&b, proj, "game", "/opt/zig", "/opt/include"));
+    KLY_EXPECT_EQ_INT(b.desc.source_count, 2);
+    KLY_EXPECT(strstr(b.desc.sources[0], "src/game/a.c") && strstr(b.desc.sources[1], "src/game/b.c"));
+    KLY_EXPECT_EQ_INT(b.headers.len, 1);
+    KLY_EXPECT_STR(b.desc.compiler_path, "/opt/zig");
+    KLY_EXPECT_EQ_INT(b.desc.include_dir_count, 2);
+    KLY_EXPECT_STR(b.desc.include_dirs[1], "/opt/include");
+    KLY_EXPECT(strstr(b.desc.out_dir, "modproj/.klyto/bin") != NULL);
+    KLY_EXPECT(b.desc.debug);
+    kly_module_project_build_free(&b);
+    /* no sources */
+    KLY_EXPECT(!kly_module_project_build_init(&b, proj, "other", "/opt/zig", "/opt/include"));
+    kly_module_project_build_free(&b);
+}

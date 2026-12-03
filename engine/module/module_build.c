@@ -15,17 +15,18 @@ static void argf(KlyArgv *a, const char *prefix, const char *s) {
     kly_vec_push(a, sb.data); /* ownership moves into argv */
 }
 
-static const char *default_compiler(KlyCompiler c) {
+static const char *default_compiler(KlyCompiler c, char *buf, size_t cap) {
     if (c == KLY_COMPILER_ZIG_CC) {
-        const char *z = getenv("ZIG");
-        return z && *z ? z : "zig";
+        kly_module_find_zig(buf, cap);
+        return buf;
     }
     const char *cc = getenv("CC");
     return cc && strstr(cc, "clang") ? cc : "clang";
 }
 
 void kly_module_build_argv(const KlyBuildDesc *d, const char *output_path, KlyArgv *a) {
-    arg(a, d->compiler_path ? d->compiler_path : default_compiler(d->compiler));
+    char zig[768];
+    arg(a, d->compiler_path ? d->compiler_path : default_compiler(d->compiler, zig, sizeof zig));
     if (d->compiler == KLY_COMPILER_ZIG_CC) arg(a, "cc");
     arg(a, "-shared");
     arg(a, "-fPIC");

@@ -101,9 +101,14 @@ static KlyId api_component_lookup(KlyModuleCtx *ctx, const char *name) {
 }
 
 static KlySystemId api_system_register(KlyModuleCtx *ctx, const KlySystemDesc *desc) {
+    Module *m = mod_of(ctx);
+    ModSystemInfo si = { kly_strdup(desc->name ? desc->name : "(unnamed)"), desc->phase, desc->main_thread };
+    kly_vec_push(&m->loading_system_info, si);
+    m->loading_systems++;
+    /* gameplay never runs in a types-only host: recorded for display only */
+    if (m->host->types_only) return KLY_MODULE_NO_SYSTEM;
     KlySystemDesc d = *desc;
     d.module = ctx->module_id;
-    mod_of(ctx)->loading_systems++;
     return kly_system_register(ctx->ecs, &d);
 }
 
@@ -169,6 +174,7 @@ KlyModuleHost *kly_module_host_create(const KlyModuleHostDesc *desc) {
     h->ecs = desc->ecs;
     h->user = desc->user;
     h->first_id = desc->first_module_id ? desc->first_module_id : 1;
+    h->types_only = desc->types_only;
     return h;
 }
 
@@ -177,7 +183,16 @@ static Module *host_module(const KlyModuleHost *h, uint32_t id) {
     return h->modules.data[id - h->first_id];
 }
 
+static void system_infos_clear(ModSystemVec *v) {
+    kly_vec_foreach(ModSystemInfo, si, v) kly_free(si->name);
+    kly_vec_clear(v);
+}
+
 static void module_free(Module *m) {
+    system_infos_clear(&m->systems);
+    system_infos_clear(&m->loading_system_info);
+    kly_vec_free(&m->systems);
+    kly_vec_free(&m->loading_system_info);
     kly_free(m->name);
     kly_free(m->lib_path);
     kly_free(m->pending_path);
@@ -241,6 +256,7 @@ static void run_load(Module *m, KlyModuleEntryFn load_fn, KlyModuleReport *r) {
     m->ctx.generation++;
     m->ctx.module_user = NULL;
     kly_vec_clear(&m->loading_components);
+    system_infos_clear(&m->loading_system_info);
     m->loading_systems = 0;
     m->loading_migrated = 0;
     load_fn(&m->ctx);
@@ -261,6 +277,10 @@ static void run_load(Module *m, KlyModuleEntryFn load_fn, KlyModuleReport *r) {
     m->loading_components = tmp;
     kly_vec_clear(&m->loading_components);
     m->system_count = m->loading_systems;
+    ModSystemVec st = m->systems;
+    m->systems = m->loading_system_info;
+    m->loading_system_info = st;
+    system_infos_clear(&m->loading_system_info);
 }
 
 static void run_unload(Module *m, KlyModuleReport *r) {
@@ -304,6 +324,7 @@ static uint32_t open_module(KlyModuleHost *h, const char *name, const char *lib_
     m->ctx.module_id = h->first_id + h->modules.len;
     m->ctx.name = m->name;
     m->ctx.host_user = h->user;
+    m->ctx.flags = h->types_only ? KLY_MODULE_TYPES_ONLY : 0u;
     kly_vec_push(&h->modules, m);
     r.module_id = m->ctx.module_id;
 
@@ -437,6 +458,22 @@ uint32_t kly_module_host_system_count(const KlyModuleHost *h, uint32_t id) {
     const Module *m = host_module(h, id);
     return m ? m->system_count : 0;
 }
+
+bool kly_module_host_system_info(const KlyModuleHost *h, uint32_t id, uint32_t i, KlyModuleSystemInfo *out) {
+    const Module *m = host_module(h, id);
+    if (!m || i >= m->systems.len) return false;
+    const ModSystemInfo *si = &m->systems.data[i];
+    *out = (KlyModuleSystemInfo){ si->name, si->phase, si->main_thread };
+    return true;
+}
+
+uint32_t kly_module_host_components(const KlyModuleHost *h, uint32_t id, const KlyId **ids) {
+    const Module *m = host_module(h, id);
+    if (ids) *ids = m ? m->components.data : NULL;
+    return m ? m->components.len : 0;
+}
+
+bool kly_module_host_types_only(const KlyModuleHost *h) { return h->types_only; }
 
 const KlyModuleReport *kly_module_host_reports(const KlyModuleHost *h, uint32_t *count) {
     if (count) *count = h->reports.len;

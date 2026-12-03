@@ -6,6 +6,14 @@
 
 typedef KlyVec(KlyId) ModIdVec;
 
+/* A system a types-only load asked for (recorded, never registered). */
+typedef struct ModSystemInfo {
+    char *name;
+    KlyPhase phase;
+    bool main_thread;
+} ModSystemInfo;
+typedef KlyVec(ModSystemInfo) ModSystemVec;
+
 typedef struct Module {
     KlyModuleCtx ctx;           /* address is stable: modules hold &ctx */
     KlyModuleHost *host;
@@ -15,6 +23,8 @@ typedef struct Module {
     KlyModuleEntryFn load_fn, unload_fn;
     bool open;
     uint32_t system_count;      /* systems registered by the current load */
+    ModSystemVec systems;       /* types-only host: what the current load asked for */
+    ModSystemVec loading_system_info;
     ModIdVec components;        /* registered by the current load, in order */
     /* Bookkeeping of the load in progress (filled by the API wrappers). */
     ModIdVec loading_components;
@@ -34,6 +44,7 @@ struct KlyModuleHost {
     KlyEcs *ecs;
     void *user;
     uint32_t first_id;
+    bool types_only;
     ModulePtrVec modules;       /* index = module_id - first_id; NULL when closed */
     ModReportVec reports;
     KlyQuery *name_query;       /* lazily created, for entity_lookup */
