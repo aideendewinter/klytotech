@@ -3076,27 +3076,58 @@ KLY_TEST(character_hair_volume_styles_and_locks) {
         kly_char_baker_update(fresh, &c, &o);
         KLY_EXPECT_EQ_U64(kly_char_bake_hash(r), kly_char_bake_hash(kly_char_baker_result(fresh)));
     }
-    /* facial hair: lock cards over its shell, following the jaw */
+    /* facial hair: a sculpted mass over its shell (the moustache's masses
+     * on it), following the jaw and the mouth's shapes; a full beard's the
+     * biggest, hanging below the chin; the lips left clear */
     c.hair.style = KLY_CHAR_HAIR_BALD;
+    uint32_t mass_tris[KLY_CHAR_FACIAL_COUNT] = { 0 };
     for (int f = KLY_CHAR_FACIAL_MUSTACHE; f < KLY_CHAR_FACIAL_COUNT; ++f) {
         c.hair.facial = f;
         kly_char_baker_update(bk, &c, &o);
         const KlyCharBake *r = kly_char_baker_result(bk);
         check_bake(r);
-        /* (a moustache's masses on every kind; the beard's mass is its shell) */
         uint32_t lv = 0, lt = material_tris(r, "hair.locks", &lv);
-        KLY_EXPECT(lt > 100);
-        if (f == KLY_CHAR_FACIAL_FULL_BEARD) {
-            uint32_t on_jaw = 0;
-            int32_t lm = kly_char_bake_find_material(r, "hair");
-            for (uint32_t s = 0; s < r->submesh_count; ++s) {
-                if ((int32_t)r->submeshes[s].material != lm) continue;
-                for (uint32_t i = r->submeshes[s].first_index; i < r->submeshes[s].first_index + r->submeshes[s].index_count; ++i)
-                    for (int k = 0; k < 4; ++k) on_jaw += r->joints[r->indices[i]][k] == J_JAW && r->weights[r->indices[i]][k] > 0.5f;
+        mass_tris[f] = lt;
+        KLY_EXPECT(lt > 300);
+        /* on the jaw where it grows there, moved by the jaw's and the
+         * mouth's shapes */
+        int32_t lm = kly_char_bake_find_material(r, "hair.locks");
+        uint32_t lo = UINT32_MAX, hi = 0, on_jaw = 0;
+        for (uint32_t s = 0; s < r->submesh_count; ++s) {
+            if ((int32_t)r->submeshes[s].material != lm) continue;
+            for (uint32_t i = r->submeshes[s].first_index; i < r->submeshes[s].first_index + r->submeshes[s].index_count; ++i) {
+                uint32_t v = r->indices[i];
+                lo = KLY_MIN(lo, v), hi = KLY_MAX(hi, v);
+                for (int k = 0; k < 4; ++k) on_jaw += r->joints[v][k] == J_JAW && r->weights[v][k] > 0.5f;
             }
-            KLY_EXPECT(on_jaw > 0);
         }
+        if (f != KLY_CHAR_FACIAL_MUSTACHE) KLY_EXPECT(on_jaw > 0);
+        uint32_t moved[2] = { 0, 0 };
+        static const char *const shapes[2] = { "jawOpen", "mouthSmileLeft" };
+        for (int k = 0; k < 2; ++k) {
+            int32_t mi = kly_char_bake_find_morph(r, shapes[k]);
+            KLY_REQUIRE(mi >= 0);
+            for (uint32_t i = 0; i < r->morphs[mi].count; ++i) moved[k] += r->morphs[mi].indices[i] >= lo && r->morphs[mi].indices[i] <= hi;
+        }
+        /* (a moustache isn't on the jaw, a goatee not by the corners) */
+        KLY_EXPECT(moved[0] > 0 || f == KLY_CHAR_FACIAL_MUSTACHE);
+        KLY_EXPECT(moved[1] > 0 || f == KLY_CHAR_FACIAL_GOATEE);
+        /* the lips' seam clear (a full moustache may cover the upper lip's
+         * top): no part of the mass in front of the mouth's middle */
+        /* (the mouth about 3 cm below the jaw's joint and 9 cm in front) */
+        KlyVec3 mouth = kly_v3_add(r->joints_desc[J_JAW].position, kly_v3(0, -0.029f, 0.092f));
+        uint32_t over = 0;
+        for (uint32_t v = lo; v <= hi && lo <= hi; ++v) {
+            KlyVec3 p = r->positions[v];
+            over += fabsf(p.x) < 0.01f && fabsf(p.y - mouth.y) < 0.002f && p.z > mouth.z - 0.02f;
+        }
+        KLY_EXPECT_EQ_INT(over, 0);
     }
+    fprintf(stderr, "    note: facial hair's mass and locks: moustache %u, goatee %u, short beard %u, full beard %u triangles\n",
+            mass_tris[KLY_CHAR_FACIAL_MUSTACHE], mass_tris[KLY_CHAR_FACIAL_GOATEE], mass_tris[KLY_CHAR_FACIAL_SHORT_BEARD],
+            mass_tris[KLY_CHAR_FACIAL_FULL_BEARD]);
+    KLY_EXPECT(mass_tris[KLY_CHAR_FACIAL_FULL_BEARD] > mass_tris[KLY_CHAR_FACIAL_SHORT_BEARD] &&
+               mass_tris[KLY_CHAR_FACIAL_SHORT_BEARD] > mass_tris[KLY_CHAR_FACIAL_MUSTACHE]);
     /* independence: coil, clump and shrinkage change the hair and nothing else */
     c.hair.facial = KLY_CHAR_FACIAL_NONE;
     c.hair.style = KLY_CHAR_HAIR_COILY;

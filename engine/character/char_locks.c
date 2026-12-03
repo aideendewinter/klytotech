@@ -544,9 +544,10 @@ static void face_lock(const CharBody *bd, const KlyVec3 *fv, uint32_t nfv, const
     L->shift = (cm_hash_f(cm_hash_u32(seed + 2u)) - 0.5f) * 1.4f;
 }
 
-/* Facial hair's sculpted forms over its shell (its mass, painted): a
- * moustache's two masses from the philtrum out over the upper lip and
- * down past the corners. */
+/* Facial hair's sculpted forms over its shell: the beard's mass
+ * (char_beard.c; a moustache's own, the lip's part) and the moustache's
+ * two masses lying on it, from the philtrum out over the upper lip and
+ * down past the corners into the beard. */
 bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out) {
     memset(out, 0, sizeof *out);
     out->material = MAT_HAIR_LOCKS;
@@ -562,30 +563,52 @@ bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out) {
         if (q0.y > bd->land[L_NOSE_TIP].y + 0.01f || q0.z < bd->land[L_EAR_L].z - 0.02f) continue;
         for (int k = 0; k < 4; ++k) kly_vec_push(&fv, b->v0[b->quads[4 * f + k]]);
     }
+    CharPart part = { 0 };
+    RootVec own = { 0 };
+    /* the mass */
+    struct BeardMass *bm = beard_mass_build(b, facial, &part, &own);
     SculptLockVec locks = { 0 };
     SculptLock L;
     bool full = facial == KLY_CHAR_FACIAL_FULL_BEARD, shortb = facial == KLY_CHAR_FACIAL_SHORT_BEARD;
-    /* the moustache: two shaped masses */
+    /* the moustache: two shaped masses on the mass */
     {
-        float sz = full ? 1.15f : shortb ? 0.85f : facial == KLY_CHAR_FACIAL_GOATEE ? 0.85f : 1.0f;
+        float sz = full ? 1.15f : shortb ? 0.85f : facial == KLY_CHAR_FACIAL_GOATEE ? 0.9f : 1.0f;
         for (int s = 0; s < 2; ++s) {
             float sx = s ? -1.0f : 1.0f;
             /* from the philtrum out over the upper lip, down past the corner */
-            KlyVec3 C[4] = { kly_v3(m.x + sx * 0.002f, m.y + 0.0160f, m.z + 0.02f), kly_v3(m.x + sx * 0.55f * mw, m.y + 0.0140f, m.z + 0.02f),
-                             kly_v3(m.x + sx * (mw + 0.004f), m.y + 0.007f, m.z + 0.02f),
-                             kly_v3(m.x + sx * (mw + 0.007f), m.y - 0.004f * sz, m.z + 0.02f) };
-            float sh = full ? 0.0128f : shortb ? 0.0053f : 0.0043f, mt = 0.0022f * sz;
-            face_lock(bd, fv.data, fv.len, C, 4, 10, 0.0070f * sz, 0.0045f * sz, mt, 0.35f, sh, 1.0f, 0x5ac1u + (uint32_t)s, &L);
+            KlyVec3 C[4] = { kly_v3(m.x + sx * 0.002f, m.y + 0.0150f, m.z + 0.02f), kly_v3(m.x + sx * 0.55f * mw, m.y + 0.0125f, m.z + 0.02f),
+                             kly_v3(m.x + sx * (mw + 0.003f), m.y + 0.005f, m.z + 0.02f),
+                             kly_v3(m.x + sx * (mw + 0.006f), m.y - (full ? 0.010f : 0.005f) * sz, m.z + 0.02f) };
+            float mt = (bm ? 0.0017f : 0.0026f) * sz;
+            /* lying on the mass (its height where the moustache starts) */
+            KlyVec3 n_;
+            KlyVec3 on = face_onto(bd, fv.data, fv.len, C[1], 0.0f, &n_);
+            float sh = fmaxf(beard_mass_height(bm, on), 0.002f) + 0.4f * mt;
+            face_lock(bd, fv.data, fv.len, C, 4, 12, 0.0095f * sz, 0.0055f * sz, mt, 0.45f, sh, 1.0f, 0x5ac1u + (uint32_t)s, &L);
             kly_vec_push(&locks, L);
         }
     }
+    beard_mass_free(bm);
+    /* each ring bound to the skin under it (the moustache's ends follow the
+     * mouth's corners, not the philtrum) */
+    KlyVec(KlyVec3) ring_root = { 0 };
+    for (uint32_t k = 0; k < locks.len; ++k)
+        for (int i = 0; i < locks.data[k].n; ++i) {
+            KlyVec3 n_;
+            kly_vec_push(&ring_root, face_onto(bd, fv.data, fv.len, locks.data[k].P[i], 0.0f, &n_));
+        }
     kly_vec_free(&fv);
-    CharPart part = { 0 };
-    RootVec own = { 0 };
+    uint32_t rr = 0;
     for (uint32_t k = 0; k < locks.len; ++k) {
-        sculpt_lock_mesh(&part, &locks.data[k]);
-        own_fill(&own, part.p.len, locks.data[k].P[0]);
+        const SculptLock *lk = &locks.data[k];
+        sculpt_lock_mesh(&part, lk);
+        for (int i = 0; i < lk->n; ++i)
+            for (int q = 0; q < SCULPT_SIDES; ++q) kly_vec_push(&own, ring_root.data[rr + (uint32_t)i]);
+        kly_vec_push(&own, ring_root.data[rr]);                         /* its root's end */
+        kly_vec_push(&own, ring_root.data[rr + (uint32_t)lk->n - 1]); /* its tip */
+        rr += (uint32_t)lk->n;
     }
+    kly_vec_free(&ring_root);
     kly_vec_free(&locks);
     if (!part.p.len) {
         part_free(&part);

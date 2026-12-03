@@ -748,8 +748,17 @@ bool attach_hair_locks(const CharBase *b, const HairSculpt *sc, bool tips, CharA
 /* Facial hair's lock cards over its shell. */
 bool attach_facial_locks(const CharBase *b, int facial, CharAttach *out);
 /* Where facial hair of `kind` grows on the template (> 0 inside, about
- * metres from its edge); neck: on the neck. */
+ * metres from its edge); neck: on the neck. The region alone leaves the
+ * lips in it. */
 float char_beard_field(const CharBody *bd, KlyVec3 c, int kind, bool neck);
+float char_beard_region(const CharBody *bd, KlyVec3 c, int kind, bool neck);
+/* A beard's sculpted mass (char_beard.c) appended to out (template; col,
+ * dir), each vertex's root on the skin (it binds there) in roots; NULL
+ * when the kind has none. Its height over the skin at p (0: none). */
+struct BeardMass;
+struct BeardMass *beard_mass_build(const CharBase *b, int kind, CharPart *out, Vec3Vec *roots);
+float beard_mass_height(const struct BeardMass *g, KlyVec3 p);
+void beard_mass_free(struct BeardMass *g);
 /* Colours a grey strand texture (RGBA8 sRGB, every mip; alpha kept) in the
  * hair's colour (sRGB): lighter strands lighter and warmer, darker ones
  * deeper and cooler, the steps in L*a*b* larger the darker the hair, so

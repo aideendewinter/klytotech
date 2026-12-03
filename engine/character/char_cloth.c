@@ -570,7 +570,10 @@ static bool hair_paint(const void *ctxp, uint32_t x, uint32_t y, PaintTexel *o) 
         KlyVec3 across = kly_v3_norm(kly_v3_cross(n, dir));
         /* a broad, soft edge (fine noise aliased into a dotted one) */
         float sn = cm_noise3(kly_v3(kly_v3_dot(p, across) * 150.0f, kly_v3_dot(p, dir) * 25.0f, 3.5f), hc->seed ^ 0xc4u);
-        alpha = cm_smoothstep(0.0f, 1.0f, beard / 0.007f + 0.45f + 0.3f * sn);
+        /* (its edge a few millimetres inside where it grows: the sculpted
+         * mass over it feathers the edge, and this under-layer never shows
+         * past its thinning border as a flat painted band) */
+        alpha = cm_smoothstep(0.0f, 1.0f, (beard - 0.004f) / 0.006f + 0.45f + 0.3f * sn);
     } else {
         dir = hair_vol_growth(&hc->vol, p, n);
         int st = hc->style;
