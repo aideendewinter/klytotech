@@ -568,6 +568,10 @@ void hair_shell_skin(const HairRig *rig, const KlyVec3 *tp, const CharBind *bind
             float h = bind ? bind[i].off.x : 0.0f; /* over the scalp (vertex or triangle frame) */
             /* far from every guide (the face's edge): stays on the head */
             w = 0.85f * cm_saturate(h / fmaxf(rig->shell_depth, 1e-3f)) * cm_smoothstep(0.09f, 0.05f, sqrtf(bd[0]));
+            /* little by a guide's root: a guide turning there (sagging in the
+             * simulation) would swing what lies beside its root down into
+             * the scalp */
+            w *= 0.15f + 0.85f * cm_smoothstep(0.0f, 2.5f, (float)bp[0]);
             /* the three nearest guides blended: 1/d less 1/d of the fourth
              * (a guide's share fades to 0 as it stops being among the three
              * nearest, so neighbouring vertices bound to different guides
