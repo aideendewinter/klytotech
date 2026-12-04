@@ -246,6 +246,7 @@ static bool save_one(EdAnim *a, const EdRigDirty *dt) {
     if (kly_anim_library_setup_file(a->lib, dt->id, &path, &ordinal) && kly_kdl_parse_file(&d, path) && nth_rig(&d, ordinal)) {
         replace_children(&d, nth_rig(&d, ordinal), s, skel);
         ok = kly_kdl_write_file(&d, path);
+        if (ok) ed_files_synced(a->ed, path);
     } else {
         /* made here: a file of its own */
         kly_kdl_free(&d);
@@ -269,6 +270,7 @@ static bool save_one(EdAnim *a, const EdRigDirty *dt) {
         kly_fs_mkdirs(ds);
         kly_free(ds);
         ok = kly_kdl_write_file(&d, kly_sb_cstr(&p));
+        if (ok) ed_files_synced(a->ed, kly_sb_cstr(&p));
         kly_sb_free(&p);
     }
     kly_kdl_free(&d);
@@ -477,7 +479,7 @@ static bool target_pick(EdAnim *a, uint32_t index, KlyEntity e) {
     }
     while (w->targets.len <= index) kly_vec_push(&w->targets, kly_strdup(""));
     char name[40];
-    if (g) snprintf(name, sizeof name, "@%llu", (unsigned long long)g);
+    if (g) snprintf(name, sizeof name, "@0x%llx", (unsigned long long)g);
     else name[0] = 0;
     kly_free(w->targets.data[index]);
     w->targets.data[index] = kly_strdup(name);

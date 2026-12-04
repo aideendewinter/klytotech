@@ -768,6 +768,7 @@ bool kly_editor_character_save_preset(KlyEditor *ed, const char *name) {
     kly_fs_mkdirs(dir);
     snprintf(path, sizeof path, "%s/%s.kchar", dir, name);
     bool ok = kly_char_save(ch, path);
+    if (ok) ed_files_synced(ed, path);
     snprintf(c->status, sizeof c->status, ok ? "Saved assets/characters/%s.kchar" : "Could not write %s.kchar", name);
     if (ok) kly_editor_assets_poll(ed);
     return ok;

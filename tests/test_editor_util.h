@@ -47,6 +47,10 @@ static inline void edt_init_desc(EdT *t, const char *name, uint32_t w, uint32_t 
     snprintf(cfg, sizeof cfg, "%s/config", t->dir);
     desc->config_dir = cfg;
     desc->rhi = t->rhi;
+    /* New Project's default location stays in the test dir (not ~/Documents). */
+    static char projects[600];
+    snprintf(projects, sizeof projects, "%s/projects", t->dir);
+    desc->projects_dir = projects;
 }
 
 static inline void edt_init(EdT *t, const char *name, uint32_t w, uint32_t h, bool gpu) {

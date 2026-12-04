@@ -366,6 +366,7 @@ static bool ref_field(DrawCtx *c, const char *label, const KlyFieldDesc *f, uint
     ch |= kui_prop_asset(NULL, p, &ks);
     snprintf(an, sizeof an, "inspector.field.%s.%s%s", c->comp_name, c->where, label);
     ed_kui_anchor(an);
+    ed_kui_anchor(label); /* by the field's name too */
     if (kind == REF_ASSET && igBeginDragDropTarget()) {
         const ImGuiPayload *pl = igAcceptDragDropPayload("KLY_ASSET", 0);
         if (pl && pl->Delivery && pl->DataSize == (int)sizeof(uint64_t)) {

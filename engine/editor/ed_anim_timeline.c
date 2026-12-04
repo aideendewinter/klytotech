@@ -100,7 +100,10 @@ bool ed_anim_timeline_save(EdAnim *a) {
             ok = false;
             continue;
         }
-        if (kly_timeline_save(&d->tl, d->path)) d->dirty = false;
+        if (kly_timeline_save(&d->tl, d->path)) {
+            d->dirty = false;
+            ed_files_synced(a->ed, d->path);
+        }
         else ok = false;
     }
     return ok;

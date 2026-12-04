@@ -251,7 +251,7 @@ bool ed_anim_graphs_save(KlyEditor *ed) {
     if (!ed_graph_view_unsaved(ed, NULL)) return true; /* unchanged */
     if (ed_files_blocked(ed, path)) return false;  /* changed on disk: waits for the prompt */
     bool ok = kly_graph_save_file(g, path);
-    if (ok) ed_graph_view_mark_saved(ed);
+    if (ok) ed_graph_view_mark_saved(ed), ed_files_synced(ed, path);
     return ok;
 }
 

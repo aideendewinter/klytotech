@@ -560,8 +560,13 @@ uint32_t ed_files_poll(KlyEditor *ed, bool force) {
         FileRec *r = rec_find(f, *s);
         if (!r) {
             uint32_t idx = f->recs.len;
-            rec_get(f, *s); /* new file: nothing held it */
-            changed(ed, &f->recs.data[idx]);
+            rec_get(f, *s);
+            KlyStrBuf p = { 0 };
+            abs_path(ed, *s, &p);
+            bool held = ed_anim_holds(ed, kly_sb_cstr(&p), NULL) || ed_graph_view_holds(ed, kly_sb_cstr(&p), NULL);
+            kly_sb_free(&p);
+            if (held) adopt(ed, &f->recs.data[idx]); /* a new file the editor holds: one it just made */
+            else changed(ed, &f->recs.data[idx]);
             continue;
         }
         KlyStrBuf p = { 0 };

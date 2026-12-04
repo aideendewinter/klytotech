@@ -626,6 +626,7 @@ bool kly_editor_shader_graph_new(KlyEditor *ed, const char *rel_path) {
     kly_sb_append(&dir, kly_path_dirname(kly_sb_str(&full)));
     kly_fs_mkdirs(kly_sb_cstr(&dir));
     bool ok = kly_graph_save_file(g, kly_sb_cstr(&full));
+    if (ok) ed_files_synced(ed, kly_sb_cstr(&full)); /* the editor's own file, not an outside change */
     kly_graph_destroy(g);
     kly_sb_free(&dir);
     kly_sb_free(&full);
@@ -761,7 +762,7 @@ static void save_material(KlyEditor *ed, const char *rel, const KlyMaterialFile 
     KlyStrBuf full = { 0 }, text = { 0 };
     if (abs_asset(ed, rel, &full)) {
         kly_material_file_write(m, &text);
-        kly_fs_write(kly_sb_cstr(&full), text.data, text.len);
+        if (kly_fs_write(kly_sb_cstr(&full), text.data, text.len)) ed_files_synced(ed, kly_sb_cstr(&full));
     }
     kly_sb_free(&full);
     kly_sb_free(&text);
@@ -1066,7 +1067,7 @@ bool ed_shader_save(KlyEditor *ed) {
     if (!ed_graph_view_unsaved(ed, NULL)) return true; /* unchanged */
     if (ed_files_blocked(ed, path)) return false;  /* changed on disk: waits for the prompt */
     bool ok = kly_graph_save_file(g, path);
-    if (ok) ed_graph_view_mark_saved(ed);
+    if (ok) ed_graph_view_mark_saved(ed), ed_files_synced(ed, path);
     if (ok && kly_editor_assets(ed)) kly_assets_scan(kly_editor_assets(ed));
     return ok;
 }

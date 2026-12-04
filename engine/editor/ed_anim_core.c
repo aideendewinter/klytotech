@@ -297,6 +297,7 @@ bool ed_anim_save(KlyEditor *ed) {
             kly_free(ds);
             if (kly_clip_save(&d->data, d->path)) {
                 d->on_disk = true;
+                ed_files_synced(ed, d->path);
             } else {
                 kly_log_error("editor: could not write %s", d->path);
                 ok = false;
