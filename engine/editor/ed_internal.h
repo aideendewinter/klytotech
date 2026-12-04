@@ -307,6 +307,13 @@ bool ed_ref_picking_zone(const KlyEditor *ed);
 void ed_ref_pick_entity(KlyEditor *ed, KlyEntity e);
 void ed_ref_pick_zone(KlyEditor *ed, KlyZoneKey z);
 void ed_ref_pick_cancel(KlyEditor *ed);
+/* Pickers for panels editing data outside the ECS (ed_inspector.c): an
+ * entity GUID (named entities, the viewport / outliner pick button) and an
+ * asset of `kinds` (the Inspector's asset kinds, "@clip" for library
+ * clips). Inside a kui_props table; true when the value changed. */
+#define ED_REF_OWNER ((KlyEntity)0x7fffffffffffffffull) /* EdRefPick.entity of those pickers */
+bool ed_ref_guid_field(KlyEditor *ed, const char *scope, const char *label, uint64_t *guid);
+bool ed_ref_asset_field(KlyEditor *ed, const char *scope, const char *label, const char *kinds, uint64_t *guid);
 
 /* ---- saving, prompts, dialogs, the File menu (ed_prompt.c) ---- */
 
@@ -855,6 +862,7 @@ void ed_anim_shapes_panel(KlyEditor *ed, void *user);
 void ed_anim_timeline_panel(KlyEditor *ed, void *user);
 void ed_anim_graphs_panel(KlyEditor *ed, void *user);
 void ed_anim_cameras_panel(KlyEditor *ed, void *user);
+void ed_anim_splines_panel(KlyEditor *ed, void *user);
 void ed_anim_rig_panel(KlyEditor *ed, void *user);
 EdAnim *ed_anim_create(KlyEditor *ed);
 void ed_anim_destroy(EdAnim *a);

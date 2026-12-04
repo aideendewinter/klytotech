@@ -178,6 +178,7 @@ EdAnim *ed_anim_create(KlyEditor *ed) {
     load_docs(a, kly_sb_cstr(&dir), 0);
     kly_sb_free(&dir);
     ed_anim_timeline_load(a);
+    ed_anim_spline_load(a);
     a->cam.show_gizmos = true;
     return a;
 }
@@ -242,6 +243,7 @@ void ed_anim_destroy(EdAnim *a) {
     ed_anim_camera_free(a);
     ed_anim_graph_preview_free(a);
     ed_anim_timeline_free(a);
+    ed_anim_spline_free(a);
     ed_anim_rig_free(a);
     preview_free(&a->pv);
     overrides_free(&a->ovr);
@@ -307,6 +309,7 @@ bool ed_anim_save(KlyEditor *ed) {
         d->dirty = false;
     }
     ok &= ed_anim_timeline_save(a);
+    ok &= ed_anim_spline_save(a);
     ok &= ed_anim_graphs_save(a->ed);
     ok &= ed_anim_rig_save(a);
     settings_save(a);
@@ -1960,6 +1963,7 @@ uint32_t ed_anim_unsaved(KlyEditor *ed, KlyStrBuf *names) {
         unsaved_name(ed, names, d->path);
         n++;
     }
+    n += ed_anim_spline_unsaved(a, unsaved_name, names);
     if (a->rig.dirty.len) {
         if (names) {
             if (names->len) kly_sb_append_char(names, '\n');
@@ -1985,7 +1989,7 @@ bool ed_anim_holds(KlyEditor *ed, const char *abs, bool *dirty) {
         if (dirty) *dirty = d->dirty;
         return true;
     }
-    return false;
+    return ed_anim_spline_holds(a, abs, dirty);
 }
 
 bool ed_anim_reload_file(KlyEditor *ed, const char *abs) {
@@ -2014,10 +2018,10 @@ bool ed_anim_reload_file(KlyEditor *ed, const char *abs) {
         kly_timeline_free(&d->tl);
         d->tl = t;
         d->dirty = false;
-        a->tl.sel_track = a->tl.sel_clip = a->tl.sel_signal = -1;
+        a->tl.sel_track = a->tl.sel_clip = a->tl.sel_signal = a->tl.sel_channel = -1;
         return true;
     }
-    return false;
+    return ed_anim_spline_reload(a, abs);
 }
 
 void ed_anim_mark_unsaved(KlyEditor *ed, const char *abs) {
@@ -2025,4 +2029,5 @@ void ed_anim_mark_unsaved(KlyEditor *ed, const char *abs) {
     if (!a) return;
     kly_vec_foreach(EdAnimDoc, d, &a->docs) if (same_path(d->path, abs)) d->dirty = true;
     kly_vec_foreach(EdTimelineDoc, d, &a->tl.docs) if (same_path(d->path, abs)) d->dirty = true;
+    ed_anim_spline_mark_unsaved(a, abs);
 }

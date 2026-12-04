@@ -36,6 +36,9 @@
  * opens it in that type's editor. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
+#include "kly/anim.h"
+#include "kly/anim_graph.h"
+#include "kly/anim_mesh.h"
 #include "kly/character.h"
 #include "kly/assets.h"
 #include "kly/ecs.h"
@@ -497,6 +500,25 @@ bool kly_editor_asset_reimport(KlyEditor *ed, uint64_t guid) {
 
 /* Zone-local point under a viewport ray: the nearest object, the terrain, or
  * the active zone's floor. */
+bool ed_surface_ray(KlyEditor *ed, KlyVec3 ro, KlyVec3 rd, float *t_out);
+bool ed_surface_ray(KlyEditor *ed, KlyVec3 ro, KlyVec3 rd, float *t_out) {
+    float best = FLT_MAX;
+    kly_vec_foreach(EdPickable, p, &ed->vp.pick) {
+        float t;
+        if (kly_ray_box(ro, rd, p->model, &t) && t > 0 && t < best) best = t;
+    }
+    KlyTerrain *terr = ed_terrain_current(ed);
+    float t;
+    if (terr && ed_terrain_ray(ed, ro, rd, &t) && t > 0 && t < best) best = t;
+    KlyAabb core = ed->zones.implicit || !ed->zones.world
+                       ? (KlyAabb){ kly_v3(0, 0, 0), kly_v3(1, 1, 1) }
+                       : kly_world_zone_bounds(ed->zones.world, ed->zones.active, KLY_REGION_CORE);
+    if (kly_ray_plane(ro, rd, kly_v3(0, core.min.y, 0), kly_v3(0, 1, 0), &t) && t > 0 && t < best) best = t;
+    if (best == FLT_MAX || best > 2000.0f) return false;
+    *t_out = best;
+    return true;
+}
+
 static KlyVec3 drop_point(KlyEditor *ed, KlyVec3 ro, KlyVec3 rd) {
     float best = FLT_MAX;
     kly_vec_foreach(EdPickable, p, &ed->vp.pick) {
@@ -529,6 +551,27 @@ bool ed_mesh_bounds(KlyEditor *ed, uint64_t model, uint32_t mesh, KlyAabb *out) 
     return ok;
 }
 
+/* A skinned model's first skinned mesh (-1: none) and its animation count. */
+static int32_t skinned_mesh(EdAssets *a, uint64_t model, uint32_t *anims) {
+    KlyMappedFile f;
+    *anims = 0;
+    if (!kly_assets_map(a->db, model, &f)) return -1;
+    KlyModelView v;
+    int32_t found = -1;
+    if (kly_cooked_model_view(f.data, f.size, &v) && v.skin_count) {
+        *anims = v.anim_count;
+        for (uint32_t m = 0; m < v.mesh_count && found < 0; m++) {
+            const KlyCookedMesh *cm = &v.meshes[m];
+            for (uint32_t s = 0; s < cm->submesh_count; s++)
+                if (v.submeshes[cm->first_submesh + s].flags & KLY_SUBMESH_SKINNED) found = (int32_t)m;
+        }
+    }
+    kly_cooked_unmap(&f);
+    return found;
+}
+
+uint64_t ed_anim_default_graph(KlyEditor *ed, const char *model_path);
+
 KlyEntity kly_editor_place_asset(KlyEditor *ed, uint64_t guid, KlyVec3 local_pos) {
     EdAssets *a = ed->assets;
     KlyAssetInfo info;
@@ -547,9 +590,36 @@ KlyEntity kly_editor_place_asset(KlyEditor *ed, uint64_t guid, KlyVec3 local_pos
     kly_entity_set_guid(ed->ecs, e, kly_guid_random()); // determinism: editor authoring GUID
     kly_entity_set_name(ed->ecs, e, name);
     kly_ensure(ed->ecs, e, KlyTransform)->pos = pos;
-    KlyStaticMesh *sm = kly_ensure(ed->ecs, e, KlyStaticMesh);
-    sm->asset = guid;
-    sm->mesh = 0;
+    /* A skinned model becomes a rig, its skinned mesh and something to
+     * drive it: an animator with the project's graph for it, else a player
+     * looping its first clip, else an animator to give a graph. */
+    uint32_t anims = 0;
+    int32_t skinned = skinned_mesh(a, guid, &anims);
+    const char *drive = NULL;
+    if (skinned >= 0) {
+        kly_ensure(ed->ecs, e, KlyAnimRig)->skeleton = kly_anim_model_skeleton_id(guid);
+        KlySkinnedMesh *sk = kly_ensure(ed->ecs, e, KlySkinnedMesh);
+        sk->mesh = kly_anim_mesh_id(guid, (uint32_t)skinned);
+        sk->rig = 0;
+        uint64_t graph = ed_anim_default_graph(ed, info.path);
+        if (graph || !anims) {
+            KlyAnimator *an = kly_ensure(ed->ecs, e, KlyAnimator);
+            an->graph = graph;
+            an->speed = 1.0f;
+            an->playing = true;
+            drive = graph ? NULL : "give its KlyAnimator a graph (Anim Graphs > New Animation Graph)";
+        } else {
+            KlyAnimPlayer *pl = kly_ensure(ed->ecs, e, KlyAnimPlayer);
+            pl->clip = kly_anim_model_clip_id(guid, 0);
+            pl->speed = 1.0f;
+            pl->playing = true;
+            pl->loop = true;
+        }
+    } else {
+        KlyStaticMesh *sm = kly_ensure(ed->ecs, e, KlyStaticMesh);
+        sm->asset = guid;
+        sm->mesh = 0;
+    }
     kly_add_id(ed->ecs, e, kly_pair(KLY_ID(InZone), zent));
     bool blocked = false;
     ed_place_entity(ed, e, pos, &blocked);
@@ -558,6 +628,7 @@ KlyEntity kly_editor_place_asset(KlyEditor *ed, uint64_t guid, KlyVec3 local_pos
     ed_zones_mark_dirty(ed, z);
     ed->selected = e;
     if (blocked) ed_toast(ed, "Placed %s at the edge of the placement limit", name);
+    else if (drive) ed_toast(ed, "Placed skinned %s: %s", name, drive);
     return e;
 }
 

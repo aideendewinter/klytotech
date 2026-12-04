@@ -45,9 +45,11 @@ bool ed_graph_undo(KlyEditor *ed, bool redo);
 static bool cmd_undo(KlyEditor *ed, void *u) { (void)u; return ed_graph_undo(ed, false) || kly_editor_undo(ed); }
 static bool cmd_redo(KlyEditor *ed, void *u) { (void)u; return ed_graph_undo(ed, true) || kly_editor_redo(ed); }
 bool ed_anim_delete_focused(KlyEditor *ed);
+bool ed_anim_spline_delete_focused(KlyEditor *ed);
 static bool cmd_delete(KlyEditor *ed, void *u) {
     (void)u;
     if (ed_anim_delete_focused(ed)) return true; /* keys in the dope sheet / graph editor */
+    if (ed_anim_spline_delete_focused(ed)) return true; /* the selected spline point */
     if (!ed->selected || !ed->undo) return false;
     KlyZoneKey z = ed_entity_zone(ed, ed->selected);
     if (z != ed->zones.active) return false; /* other zones are locked */

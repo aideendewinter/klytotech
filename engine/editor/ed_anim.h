@@ -259,7 +259,42 @@ typedef struct EdTimelineState {
     bool fit_pending;
     bool preview_cameras;  /* the viewport looks through the camera track's camera */
     int add_type;          /* KlyTrackType for "Add track" */
+    int32_t sel_channel;   /* property track: the channel the inspector edits */
+    char new_name[64];     /* New Timeline */
+    bool new_director;
+    char chan_path[96];    /* property track: a channel typed by hand */
+    int chan_index;
 } EdTimelineState;
+
+/* ---- splines (ed_anim_spline.c) ---- */
+
+typedef struct EdSplineDoc {
+    uint64_t guid;
+    KlySplineData data;
+    char *path;            /* .kspline file (absolute) */
+    bool dirty;
+} EdSplineDoc;
+
+typedef enum EdSplDrag { ED_SPL_NONE, ED_SPL_POINT, ED_SPL_IN, ED_SPL_OUT } EdSplDrag;
+
+typedef struct EdSplineState {
+    KlyVec(EdSplineDoc) docs;
+    uint64_t open;         /* the spline being edited (guid), 0 = none */
+    int32_t sel;           /* selected anchor, -1 = none */
+    bool editing;          /* the viewport edits the open spline's points */
+    bool snap_surface;     /* points dragged / added land on the surface under the mouse */
+    float surface_offset;  /* metres above the surface */
+    bool show_all;         /* other splines drawn (dimmed) */
+    uint32_t drag;         /* EdSplDrag */
+    KlyVec3 drag_plane_p, drag_plane_n, drag_off;
+    bool has_before;
+    KlySplineData before;
+    char before_label[48];
+    char new_name[64];
+    char status[200];
+    bool point_picked;     /* the last viewport click picked a point: Delete removes it */
+    uint32_t drawn;        /* splines drawn last frame (tests) */
+} EdSplineState;
 
 /* ---- cameras (ed_anim_camera.c) ---- */
 
@@ -355,6 +390,7 @@ typedef struct EdAnim {
     KlyVec(char *) ref_names;
     KlyVec(uint64_t) ref_ids;
     EdTimelineState tl;
+    EdSplineState spl;
     EdCameraState cam;
     EdRigState rig;
     struct EdGraphPreview *gp; /* animation-graph preview world (ed_anim_graphed.c) */
@@ -523,6 +559,22 @@ bool ed_anim_rig_edit(KlyEditor *ed, const char *label, bool (*fn)(KlyRigSetup *
  * names in the scene (GUID or descendant path of the rig). */
 bool ed_anim_rig_pick_target(KlyEditor *ed, uint32_t index, KlyEntity e);
 KlyEntity ed_anim_rig_target_entity(KlyEditor *ed, uint32_t index);
+
+/* Splines (ed_anim_spline.c): .kspline documents edited in the viewport
+ * and the Splines panel, published to the library on every change. */
+void ed_anim_spline_load(EdAnim *a);
+void ed_anim_spline_free(EdAnim *a);
+bool ed_anim_spline_save(EdAnim *a);
+EdSplineDoc *ed_anim_spline_doc(EdAnim *a, uint64_t guid);
+void ed_anim_splines_panel(KlyEditor *ed, void *user);
+void ed_anim_spline_overlay(KlyEditor *ed, void *draw_list);
+/* Spline point editing on the viewport; true when it consumed the mouse. */
+bool ed_anim_spline_viewport_input(KlyEditor *ed, KlyVec3 ro, KlyVec3 rd, float mx, float my);
+bool ed_anim_spline_delete_focused(KlyEditor *ed);
+bool ed_anim_spline_holds(EdAnim *a, const char *abs, bool *dirty);
+bool ed_anim_spline_reload(EdAnim *a, const char *abs);
+uint32_t ed_anim_spline_unsaved(EdAnim *a, void (*name)(KlyEditor *, KlyStrBuf *, const char *), KlyStrBuf *names);
+void ed_anim_spline_mark_unsaved(EdAnim *a, const char *abs);
 
 /* Cameras (ed_anim_camera.c): gizmos for virtual cameras, look-through. */
 void ed_anim_camera_overlay(KlyEditor *ed, void *draw_list);
