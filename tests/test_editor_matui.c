@@ -88,6 +88,24 @@ KLY_TEST(editor_material_instances_edit_and_undo) {
         KLY_EXPECT(kly_editor_ui_find(t.ed, "material.reset.base_color", NULL));
         KLY_EXPECT(kly_editor_ui_find(t.ed, "material.graph", NULL));
         KLY_EXPECT(kly_editor_ui_find(t.ed, "material.new", NULL));
+        /* The preview: requested by the panel, drawn by the GPU after the
+         * frame's panels once its mesh is resident, shown the frame after.
+         * Each edt_frames is one GPU frame, so a few of them. */
+        KlyEditorRect pr = { 0 };
+        KLY_REQUIRE(kly_editor_ui_find(t.ed, "material.preview", &pr));
+        uint32_t lit = 0;
+        for (int i = 0; i < 10 && lit < 200; i++) {
+            edt_frames(&t, 1);
+            KLY_REQUIRE(kly_editor_ui_find(t.ed, "material.preview", &pr));
+            /* the sphere in the material's green, inside the preview */
+            lit = 0;
+            for (int y = (int)pr.y; y < (int)(pr.y + pr.h) && t.px; y++)
+                for (int x = (int)pr.x; x < (int)(pr.x + pr.w); x++) {
+                    const uint8_t *px = &t.px[((size_t)y * t.w + (size_t)x) * 4];
+                    lit += px[1] > 90 && px[1] > px[2] + 30 && px[1] > px[0];
+                }
+        }
+        KLY_EXPECT(lit >= 200);
     }
     edt_shot(&t, "material_panel");
     edt_fini(&t);
