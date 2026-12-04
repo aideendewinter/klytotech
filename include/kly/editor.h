@@ -157,6 +157,9 @@ void kly_editor_feed(KlyEditor *ed, const KlyEvent *ev);
 /* Builds one frame of UI for a display of width x height pixels. dt in
  * seconds (presentation only). Returns false once the user asked to quit. */
 bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height);
+/* Whether a text field or the code editor wants typed text (the host turns
+ * the window's text input on and off with it: kly_window_start_text_input). */
+bool kly_editor_wants_text_input(const KlyEditor *ed);
 /* Renders the last built frame into an offscreen RGBA8 image and reads it
  * back (width * height * 4 bytes). False without a GPU. */
 bool kly_editor_render_offscreen(KlyEditor *ed, uint8_t *rgba_out);

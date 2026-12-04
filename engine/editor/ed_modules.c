@@ -433,6 +433,36 @@ bool kly_editor_modules_wait(KlyEditor *ed, uint32_t timeout_ms) {
 
 KlyModuleHost *kly_editor_module_host(const KlyEditor *ed) { return ed->modules ? ed->modules->host : NULL; }
 
+/* Paths equal up to the kind of slash. */
+static bool path_eq(const char *a, const char *b) {
+    for (; *a && *b; a++, b++) {
+        char x = *a == '\\' ? '/' : *a, y = *b == '\\' ? '/' : *b;
+        if (x != y) return false;
+    }
+    return *a == *b;
+}
+
+void ed_modules_source_saved(KlyEditor *ed, const char *abs) {
+    EdModules *m = ed->modules;
+    if (!m) return;
+    const char *rel = ed_files_rel(ed, abs);
+    bool script = strncmp(rel, "scripts/", 8) == 0 || strncmp(rel, "scripts\\", 8) == 0;
+    bool any = false;
+    kly_vec_foreach(EdModule *, xp, &m->mods) {
+        EdModule *x = *xp;
+        bool uses = script && strcmp(x->name, KLY_SCRIPTS_MODULE) == 0;
+        kly_vec_foreach(KlyWatchEntry, w, &x->watch.entries) uses |= path_eq(w->path, abs);
+        if (!uses || x->due) continue;
+        x->due = true; /* one in flight builds again when it is done */
+        any = true;
+        console(ed, KLY_LOG_INFO, "[modules] %s saved: rebuilding %s", rel, x->name);
+    }
+    if (any) {
+        start_job(m);
+        m->revision++;
+    }
+}
+
 /* ---- scripts ---- */
 
 static void script_path(const KlyEditor *ed, const char *name, KlyStrBuf *out) {
@@ -469,6 +499,8 @@ bool kly_editor_new_script(KlyEditor *ed, const char *name, KlyEntity e, char *w
     }
 #undef FAIL
     console(ed, KLY_LOG_INFO, "[scripts] created %s: building", kly_sb_cstr(&p));
+    /* open it where the user writes code (the opener knows where) */
+    kly_editor_open_source(ed, kly_sb_cstr(&p), 0);
     kly_sb_free(&p);
     EdModules *m = ed->modules;
     if (m) {
@@ -555,6 +587,15 @@ void ed_problems_panel(KlyEditor *ed, void *user) {
     if (kly_editor_modules_busy(ed)) kui_text_dim("Building...");
     else if (!n) kui_text_dim("No problems: every module and script built.");
     else kui_text("%u error(s), %u warning(s)", errors, n - errors);
+    igSameLine(0, 12);
+    igBeginDisabled(kly_editor_modules_busy(ed));
+    if (igSmallButton(KUI_ICON_REDO " Rebuild")) kly_editor_modules_rebuild(ed);
+    igEndDisabled();
+    ed_kui_anchor("problems.rebuild");
+    if (n) {
+        igSameLine(0, 12);
+        kui_text_dim("click a problem to open it at its line");
+    }
     kui_separator();
     ed_gamebuild_problems(ed, &row);
     kly_vec_foreach(EdModule *, xp, &m->mods) {
@@ -573,6 +614,9 @@ void ed_problems_panel(KlyEditor *ed, void *user) {
             if (d->severity == KLY_DIAG_ERROR) igPushStyleColor_Vec4(ImGuiCol_Text, (ImVec4){ 1.0f, 0.5f, 0.45f, 1.0f });
             bool open = igSelectable_Bool(label, false, ImGuiSelectableFlags_AllowDoubleClick, (ImVec2){ 0, 0 });
             if (d->severity == KLY_DIAG_ERROR) igPopStyleColor(1);
+            char an[32];
+            snprintf(an, sizeof an, "problem.%d", row - 1);
+            ed_kui_anchor(an);
             if (open && d->file[0]) kly_editor_open_source(ed, d->file, d->line);
             if (igIsItemHovered(0)) igSetTooltip("%s (module %s): click to open", d->file[0] ? d->file : "link", x->name);
         }
