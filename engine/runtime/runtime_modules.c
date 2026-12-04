@@ -107,6 +107,7 @@ void rt_game_api_init(KlyRuntime *rt) {
         .director_play = api_director_play, .director_skip = api_director_skip, .timeline_signal = api_timeline_signal,
         .view_camera_rot = kly_runtime_view_camera_rot,
     };
+    rt_scripts_api_init(&rt->game_api);
 }
 
 const KlyGameApi *kly_runtime_game_api(const KlyRuntime *rt) { return &rt->game_api; }
@@ -137,7 +138,8 @@ static uint32_t build_and_open(KlyRuntime *rt, const char *name) {
     if (rt->desc.hot_reload) {
         KlyHotReload *hr = kly_module_hot_reload_create(&(KlyHotReloadDesc){
             .host = rt->modules, .module_name = name, .build = pb.desc, .debounce_ns = 50ull * 1000 * 1000,
-            .watch_extra = (const char *const *)pb.headers.data, .watch_extra_count = pb.headers.len });
+            .watch_extra = (const char *const *)pb.headers.data, .watch_extra_count = pb.headers.len,
+            .project = rt->project_path, .engine_include = pb.include });
         id = kly_module_hot_reload_start(hr);
         if (id) kly_vec_push(&rt->hot_reloads, hr);
         else kly_module_hot_reload_destroy(hr);
@@ -152,19 +154,29 @@ static uint32_t build_and_open(KlyRuntime *rt, const char *name) {
     return id;
 }
 
+static bool load_one(KlyRuntime *rt, const char *name) {
+    if (kly_module_host_find(rt->modules, name)) return true;
+    uint32_t id = open_static(rt, name);
+    if (!id && rt->desc.build_modules) id = build_and_open(rt, name);
+    if (!id) kly_log_warn("runtime: game module '%s' is not running", name);
+    return id != 0;
+}
+
+/* The listed modules, then the scripts module (scripts/, kly/script.h)
+ * when the project has scripts or a static one is given. */
 uint32_t kly_runtime_load_project_modules(KlyRuntime *rt) {
     uint32_t running = 0;
+    bool scripts_listed = false;
     for (uint32_t i = 0; i < kly_project_module_count(rt->project); ++i) {
         const char *name = kly_project_module(rt->project, i);
-        if (kly_module_host_find(rt->modules, name)) {
-            running++;
-            continue;
-        }
-        uint32_t id = open_static(rt, name);
-        if (!id && rt->desc.build_modules) id = build_and_open(rt, name);
-        if (id) running++;
-        else kly_log_warn("runtime: game module '%s' is not running", name);
+        scripts_listed |= strcmp(name, KLY_SCRIPTS_MODULE) == 0;
+        running += load_one(rt, name);
     }
+    bool static_scripts = false;
+    for (uint32_t i = 0; i < rt->desc.static_module_count; ++i)
+        static_scripts |= rt->desc.static_modules[i].name && strcmp(rt->desc.static_modules[i].name, KLY_SCRIPTS_MODULE) == 0;
+    if (!scripts_listed && (static_scripts || (rt->desc.build_modules && kly_module_project_has_scripts(rt->project_path))))
+        running += load_one(rt, KLY_SCRIPTS_MODULE);
     return running;
 }
 

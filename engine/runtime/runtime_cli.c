@@ -26,7 +26,7 @@ static void usage(void) {
             "                    [--modules [--hot-reload]] [--no-ui] [--font FILE]... [--tick-while-lost]\n"
             "                    [--bench] [--quiet]\n"
             "  A replay must start like its recording did: a new game, or the same --load.\n"
-            "  --modules builds the project's game modules with zig cc ($ZIG; engine headers from\n"
+            "  --modules builds the project's game modules and scripts/ with zig cc ($ZIG; engine headers from\n"
             "  $KLY_INCLUDE_DIR); --hot-reload rebuilds them when their sources change. The game UI\n"
             "  runs with a window; --font gives it font files (else the project's ui/fonts).\n"
             "  --tick-while-lost (or KLY_RECONNECT_TICK=1) keeps the game ticking while a lost display\n"

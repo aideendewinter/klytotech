@@ -376,22 +376,47 @@ bool kly_module_find_include(char *out, size_t cap);
  * src/<name>/ *.c (sorted), else src/<name>.c; headers src/<name>/ *.h are
  * watched; zig cc, debug, src/ and the engine headers on the include path,
  * output in <project>/.klyto/bin. The struct points into itself: init it in
- * place and don't copy it. */
+ * place and don't copy it.
+ *
+ * The scripts module (KLY_SCRIPTS_MODULE, kly/script.h) is the same with
+ * sources scripts/ *.c (sorted) plus generated glue,
+ * <project>/.klyto/gen/scripts_module.c, registering every script they
+ * declare (KLY_SCRIPT or KLY_SCRIPT_DEFINE(Name, ...) at the start
+ * of a line); it is written
+ * only when its content changes. scripts/ goes on the include path first,
+ * and the folder itself is watched (headers), so adding or removing a file
+ * rebuilds. */
 typedef struct KlyProjectModuleBuild {
     KlyBuildDesc desc;      /* ready for kly_module_build or a KlyHotReloadDesc */
     KlyArgv sources;
-    KlyArgv headers;
+    KlyArgv headers;        /* watched along with the sources */
     KlyStrBuf out_dir;
     KlyStrBuf src_dir;
+    KlyStrBuf scripts_dir;  /* the scripts module only */
     char zig[768];
     char include[768];      /* "" when no engine headers were found */
-    const char *incs[2];
+    const char *incs[3];
 } KlyProjectModuleBuild;
 /* compiler / include NULL: looked up as above. Returns false (desc unusable,
  * still free it) when the module has no sources. */
 bool kly_module_project_build_init(KlyProjectModuleBuild *b, const char *project, const char *name,
                                    const char *compiler, const char *include);
 void kly_module_project_build_free(KlyProjectModuleBuild *b);
+
+/* ---- a project's scripts ------------------------------------------------
+ * <project>/scripts/ *.c build into one module named KLY_SCRIPTS_MODULE,
+ * listed in project.kproj or not: every host that builds a project's
+ * modules (runtime, editor, Play) adds it when the folder has a source. */
+#define KLY_SCRIPTS_MODULE "scripts"
+bool kly_module_project_has_scripts(const char *project);
+/* The scripts the sources declare, as the glue registers them: names
+ * appended in source order (files sorted). Returns how many. */
+uint32_t kly_module_project_script_names(const char *project, KlyPathList *names);
+/* A new script's source (the editor's New Script): every callback stubbed.
+ * Owned by the caller (kly_free). */
+char *kly_module_script_template(const char *name);
+/* A script name is a C identifier that is not a reserved word. */
+bool kly_module_script_name_valid(const char *name);
 
 /* ---- compiler diagnostics ----------------------------------------------
  * "file:line:col: error: message" lines from clang / zig cc output, for a
@@ -492,6 +517,12 @@ typedef struct KlyHotReloadDesc {
      * automatically. */
     const char *const *watch_extra;
     uint32_t watch_extra_count;
+    /* Set: a project module (kly_module_project_build_init of module_name
+     * in this project, with build's compiler and engine_include): its
+     * sources are listed again before every rebuild, so files added to it
+     * (scripts/) join. */
+    const char *project;
+    const char *engine_include;
 } KlyHotReloadDesc;
 
 KlyHotReload *kly_module_hot_reload_create(const KlyHotReloadDesc *desc);

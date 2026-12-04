@@ -306,6 +306,7 @@ struct KlyRuntime {
     /* game modules */
     KlyGameApi game_api;      /* ctx->host_user of every module */
     KlyVec(KlyHotReload *) hot_reloads;
+    struct RtScripts *scripts; /* component scripts (runtime_scripts.c), NULL until one registers */
 
     /* record / replay */
     RtSession *session;
@@ -511,6 +512,10 @@ void rt_characters_restored(KlyRuntime *rt, RtWorld *rw);
 /* runtime_modules.c */
 void rt_game_api_init(KlyRuntime *rt);
 void rt_modules_fini(KlyRuntime *rt);
+/* runtime_scripts.c */
+void rt_scripts_api_init(KlyGameApi *g);
+void rt_scripts_shutdown(KlyRuntime *rt); /* no more callbacks (the runtime is going away) */
+void rt_scripts_destroy(KlyRuntime *rt);  /* after the module host */
 
 /* runtime_ui.c */
 RtUi *rt_ui_create(KlyRuntime *rt, const KlyRuntimeFont *fonts, uint32_t font_count);
