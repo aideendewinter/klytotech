@@ -266,6 +266,26 @@ void ed_zones_mark_dirty(KlyEditor *ed, KlyZoneKey key) {
     }
 }
 
+uint32_t ed_zones_adopt_raw(KlyEditor *ed) {
+    if (!ed->ecs) return 0;
+    uint32_t n = (uint32_t)ed->zones.resident.len;
+    bool *clean = n ? kly_calloc(n, sizeof *clean) : NULL;
+    for (uint32_t i = 0; i < n; i++) clean[i] = !ed_zone_unsaved(ed, &ed->zones.resident.data[i], true);
+    uint32_t adopted = kly_zone_raw_resolve(ed->ecs);
+    for (uint32_t i = 0; adopted && i < n; i++) {
+        EdResident *r = &ed->zones.resident.data[i];
+        KlyWorld *w = NULL;
+        if (!clean[i] || !r->loaded || !kly_project_zone_resolve(ed->project, r->key, &w) || !w) continue;
+        KlyStrBuf path = { 0 }, gen = { 0 };
+        kly_project_zone_path(w, r->anchor, ed->root, &path);
+        if (kly_zone_write(w, r->key, &gen)) ed_files_set_gen(ed, kly_sb_cstr(&path), ed_files_text_hash(&gen));
+        kly_sb_free(&gen);
+        kly_sb_free(&path);
+    }
+    kly_free(clean);
+    return adopted;
+}
+
 bool ed_zones_save_all(KlyEditor *ed) {
     bool ok = true;
     kly_vec_foreach(EdResident, r, &ed->zones.resident) {

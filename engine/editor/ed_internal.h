@@ -183,6 +183,10 @@ EdResident *ed_zones_find(KlyEditor *ed, KlyZoneKey key);
  * its key. */
 KlyZoneKey ed_zones_materialize_active(KlyEditor *ed);
 void ed_zones_mark_dirty(KlyEditor *ed, KlyZoneKey key);
+/* Hands kept (raw) components to the components that now read them; zones
+ * that had nothing unsaved before stay saved (their serialization moves,
+ * their content doesn't). Returns the number adopted. */
+uint32_t ed_zones_adopt_raw(KlyEditor *ed);
 bool ed_zones_save_all(KlyEditor *ed);
 /* Zone of an entity ((InZone, z) target's key), 0 if none. */
 KlyZoneKey ed_entity_zone(KlyEditor *ed, KlyEntity e);
