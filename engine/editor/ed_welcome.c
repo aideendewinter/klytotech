@@ -88,6 +88,7 @@ void ed_welcome_draw(KlyEditor *ed) {
     igSameLine(0, -1);
     if (kui_button(KUI_ICON_FOLDER " Browse...##open")) ed_dialog_request(ed, ED_DIALOG_OPEN_PROJECT);
     ed_kui_anchor("welcome.browse_open");
+    ed_dist_welcome(ed);
     igSpacing();
     igSeparator();
     igSpacing();
@@ -104,6 +105,7 @@ void ed_welcome_draw(KlyEditor *ed) {
             if (t) igSameLine(0, -1);
             if (kui_radio(kly_editor_template_name((KlyEditorTemplate)t), ed->new_template == t)) ed->new_template = t;
         }
+        ed_dist_new_project_packs(ed);
         kui_props_end();
     }
     static const char *desc[] = {
@@ -117,12 +119,15 @@ void ed_welcome_draw(KlyEditor *ed) {
         char name[128], loc[512];
         snprintf(name, sizeof name, "%s", ed->new_name);
         snprintf(loc, sizeof loc, "%s", ed->new_location);
-        kly_editor_new_project(ed, name, loc, (KlyEditorTemplate)ed->new_template);
+        if (kly_editor_new_project(ed, name, loc, (KlyEditorTemplate)ed->new_template)) ed_dist_after_new_project(ed);
     }
     if (ed->welcome_error[0]) kui_text_error(KUI_ICON_ERROR " %s", ed->welcome_error);
     igSpacing();
     igSpacing();
     kui_text_dim(ed->desc.safe_mode ? KUI_ICON_PLUG " Safe mode: extensions are disabled" : KUI_ICON_PLUG " Extensions enabled");
+    igSameLine(0, 16);
+    if (kui_button(KUI_ICON_FILE " About Klytotech")) kly_editor_show_about(ed, true);
+    ed_kui_anchor("welcome.about");
     igEndChild();
     igEnd();
 }
