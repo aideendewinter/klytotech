@@ -118,8 +118,9 @@ is the authority; this table is a summary.
 - **A visual shader editor**: shader graphs compiled with Slang, with node
   and material previews and live edits pushed into the running scene;
   materials reach meshes, tiles, terrain layers, foliage and characters.
-- **Hot-reloadable C game modules**: persistent state lives in ECS
-  components, so a reload never loses it.
+- **Component scripts in C**: one file per component with Unity-style
+  callbacks (`on_start`, `on_update`, `on_trigger_enter`, ...), hot-reloaded
+  as you save; state lives in ECS components, so a reload never loses it.
 
 See [docs/design.md](docs/design.md) for the full design and
 [docs/getting-started.md](docs/getting-started.md) to build and run it.
@@ -203,7 +204,7 @@ present.
 | `tests/` | Test suites (`test_<suite>.c`) and the test harness |
 | `third_party/` | Build helpers for fetched dependencies |
 | `tools/` | Developer scripts |
-| `docs/` | [design](docs/design.md), [architecture](docs/architecture.md), [getting started](docs/getting-started.md), [conventions](docs/conventions.md), [known issues](docs/known-issues.md); `images/` holds the README's screenshots |
+| `docs/` | [design](docs/design.md), [architecture](docs/architecture.md), [getting started](docs/getting-started.md), [scripting](docs/scripting.md), [conventions](docs/conventions.md), [known issues](docs/known-issues.md); `images/` holds the README's screenshots |
 
 ## License
 
