@@ -41,8 +41,8 @@
  *   worlds/Spirit        the spirit world, paired with Main (same cells)
  *   assets/fx/           shift_death.kfx, the death sequence's blend
  *   src/jac_game/        the game module (project.kproj lists it): the
- *                        player controller, the doors (one entity per door
- *                        tile of the solve) and the death trigger by the
+ *                        player controller, the doors (the entity every
+ *                        door tile spawns, from interior.ktiles) and the death trigger by the
  *                        Meadow's pond, which shifts Jac to the Spirit world
  *   ui/hud.kui           the HUD, bound to the player's JacVitals, and a credits line
  *   assets/characters/jac.kchar  Jac, made in the character creator; the
@@ -2046,6 +2046,21 @@ static bool interior_tileset(KlyTileset *ts) {
     bool ok = kly_tileset_parse(ts, kly_sb_str(&src), &err);
     if (!ok) kly_log_error("example: interior tileset line %u: %s", err.line, err.msg);
     kly_sb_free(&src);
+    /* Every door tile brings the gameplay door: a kinematic box across the
+     * doorway (the kit's door is 1 x 2.6 x 0.1 m, standing on the floor
+     * tile's top at 0.2 m) that the module's door system lifts. Door tiles
+     * are on the Opening layer, which gets no static collider. */
+    int32_t door = ok ? kly_tileset_find_tile(ts, "door") : -1;
+    if (door >= 0)
+        ts->tiles.data[door].spawn = kly_strdup("spawn name=\"door\" {\n"
+                                                "    offset 0.0 1.5 0.0\n"
+                                                "    KlyRigidBody motion=1 friction=0.5 gravity_factor=1.0\n"
+                                                "    KlyCollider type=1 {\n"
+                                                "        half_extents 0.5 1.3 0.1\n"
+                                                "    }\n"
+                                                "    JacDoor radius=3.0 open_height=2.7 speed=2.0\n"
+                                                "    SaveProfile kind=\"ZoneLocal\"\n"
+                                                "}\n");
     return ok;
 }
 
@@ -2081,7 +2096,6 @@ static uint64_t owner(void *user, int32_t x, int32_t y, int32_t z) {
 #define PORTAL_MEADOW_GUID 0x4a41430000000301ull
 #define DEATH_ZONE_GUID 0x4a41430000000302ull
 #define POND_WATER_GUID 0x4a41430000000303ull
-#define DOOR_GUID_BASE 0x4a41430000000310ull
 #define SPIRIT_GUID_BASE 0x4a41430000000400ull
 #define GREETER_GUID 0x4a41430000000500ull
 #define SWING_DOOR_GUID 0x4a41430000000510ull
@@ -2602,50 +2616,6 @@ static void story_entities(KlyWorld *w, KlyZoneKey key, KlyStrBuf *sb) {
     }
 }
 
-typedef struct DoorCtx {
-    const KlyTileset *ts;
-    KlyWorld *w;
-    KlyZoneKey zone;
-    int32_t per[3];
-    KlyStrBuf *sb;
-    uint32_t *next;
-} DoorCtx;
-
-static void door_tile(void *user, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell c) {
-    DoorCtx *d = user;
-    if (layer != KLY_TILE_LAYER_OPENING || c.tile != (uint16_t)kly_tileset_find_tile(d->ts, "door")) return;
-    KlyDVec3 o = kly_world_cell_origin(d->w, kly_world_zone_anchor(d->w, d->zone));
-    const double *g = d->ts->grid;
-    /* the door kit is 1 x 2.6 x 0.1 m on the cell's floor; turn it like the tile */
-    uint32_t rot = c.xform & KLY_XFORM_ROT_MASK;
-    char q[64], pos[96];
-    /* quarter turns about +Y: (0, sin(r * 45 deg), 0, cos(r * 45 deg)) */
-    double sy = rot == 0 ? 0.0 : rot == 1 ? 0.70710678118654752 : rot == 2 ? 1.0 : 0.70710678118654752;
-    double cw = rot == 0 ? 1.0 : rot == 1 ? 0.70710678118654752 : rot == 2 ? 0.0 : -0.70710678118654752;
-    snprintf(q, sizeof q, "0.0 %.8f 0.0 %.8f", sy, cw);
-    snprintf(pos, sizeof pos, "%.2f %.2f %.2f", (x + 0.5) * g[0] - o.x, y * g[1] - o.y + 0.2 + 1.3, (z + 0.5) * g[2] - o.z);
-    kly_sb_appendf(d->sb,
-                   "entity %llu {\n"
-                   "    KlyName name=\"door\"\n"
-                   "    KlyTransform { pos %s; rot %s; scale 1.0 1.0 1.0; }\n"
-                   "    KlyRigidBody motion=1 friction=0.5 gravity_factor=1.0\n"
-                   "    KlyCollider type=1 { half_extents 0.5 1.3 0.1; }\n"
-                   "    JacDoor radius=3.0 open_height=2.7 speed=2.0\n"
-                   "    SaveProfile kind=\"ZoneLocal\"\n"
-                   "}\n",
-                   (unsigned long long)(DOOR_GUID_BASE + (*d->next)++), pos, q);
-}
-
-/* One gameplay door (JacDoor, a kinematic box) per door tile the zone owns:
- * door tiles are on the Opening layer, which gets no static collider. */
-static void door_entities(const KlyTileGrid *g, const KlyTileset *ts, KlyWorld *w, KlyZoneKey zone,
-                          const int32_t per[3], uint32_t *next, KlyStrBuf *sb) {
-    KlyIVec3 a = kly_world_zone_anchor(w, zone);
-    DoorCtx d = { ts, w, zone, { per[0], per[1], per[2] }, sb, next };
-    kly_tile_grid_visit(g, kly_cell_box(a.x * per[0], a.y * per[1], a.z * per[2], (a.x + 1) * per[0],
-                                        (a.y + 1) * per[1], (a.z + 1) * per[2]), door_tile, &d);
-}
-
 /* Writes a zone file: hand-written entities, then the zone's tiles. */
 static bool write_zone(const char *root, KlyWorld *w, KlyZoneKey key, const char *entities, const KlyTileGrid *g,
                        const KlyTileset *ts, const int32_t per[3]) {
@@ -2785,7 +2755,6 @@ static bool interior(const char *root, KlyProject *p) {
     ok = ok && example_rooms(b);
     if (!ok) kly_log_error("example: the rooms did not solve");
     int32_t per[3] = { 16, 4, 16 };
-    uint32_t doors = 0;
     KlyStrBuf zones[3] = { { 0 } };
     Dress dress = { { &zones[0], &zones[1], &zones[2] } };
     if (ok) hall_dressing(&dress, g, &ts), gallery_dressing(&dress, g, &ts), library_dressing(&dress, g, &ts);
@@ -2811,7 +2780,6 @@ static bool interior(const char *root, KlyProject *p) {
         }
         if (i == 0) animated_entities(&e), cine_entities(&e);
         kly_sb_append(&e, kly_sb_str(&zones[i]));
-        door_entities(g, &ts, w, keys[i], per, &doors, &e);
         ok = write_zone(root, w, keys[i], kly_sb_cstr(&e), g, &ts, per);
         kly_sb_free(&e);
     }

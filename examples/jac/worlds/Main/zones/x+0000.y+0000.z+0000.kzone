@@ -394,14 +394,6 @@ entity 5350631499571922704 {
     KlyLight type=0 intensity=9.0 range=9.0 shadows=#false { color 1.0 0.7 0.42; }
     KlyStaticMesh asset=7302461922082001717 mesh=0
 }
-entity 5350631499571921680 {
-    KlyName name="door"
-    KlyTransform { pos 23.00 1.50 17.00; rot 0.0 0.70710678 0.0 0.70710678; scale 1.0 1.0 1.0; }
-    KlyRigidBody motion=1 friction=0.5 gravity_factor=1.0
-    KlyCollider type=1 { half_extents 0.5 1.3 0.1; }
-    JacDoor radius=3.0 open_height=2.7 speed=2.0
-    SaveProfile kind="ZoneLocal"
-}
 entity 5350631499571921664 {
     KlyName name="portal_to_meadow"
     KlyTransform { pos 10.0 0.2 20.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0; }
