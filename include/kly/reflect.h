@@ -84,6 +84,9 @@ typedef struct KlyFieldDesc {
     bool point;              /* a KlyVec3 position, zone-local metres */
     const char *point_zone;  /* point: the KLY_ZONE_REF field naming its zone (NULL = the entity's) */
     bool half_extents;       /* a KlyVec3 of box half sizes around the entity */
+    /* Names for an integer field's values (KLY_ENUM): a hint for the
+     * editor, the field stays a plain integer everywhere else. */
+    const char *enum_names;
     /* Set by the registry: the exact descriptor of `type` at registration
      * time, so old layouts stay readable during migration. */
     const struct KlyTypeDesc *type_desc;
@@ -174,6 +177,11 @@ void kly_value_migrate(const KlyTypeRegistry *reg, const KlyTypeDesc *old_desc,
 /* Enum helpers. */
 const char *kly_enum_name(const KlyTypeDesc *e, int64_t value);
 bool kly_enum_value(const KlyTypeDesc *e, KlyStr name, int64_t *out);
+/* A KLY_ENUM spec ("Static Kinematic Dynamic", "Auto Static User=6"):
+ * writes up to cap names (slices of spec) and values in order, returns how
+ * many it holds. kly_enum_spec_name: the name of a value. */
+uint32_t kly_enum_spec_parse(const char *spec, KlyStr *names, int64_t *values, uint32_t cap);
+bool kly_enum_spec_name(const char *spec, int64_t value, KlyStr *out);
 
 /* Reads/writes any integer, float or bool primitive as double / int64. */
 bool kly_prim_is_numeric(KlyTypeId t);
@@ -237,6 +245,16 @@ uint32_t kly_prim_size(KlyTypeId t);
 #define KLY_POINT .point = true,
 #define KLY_POINT_IN(zone_field) .point = true, .point_zone = (zone_field),
 #define KLY_HALF_EXTENTS .half_extents = true,
+/* Named values of an integer field, for the Inspector (a list to pick
+ * from instead of a number):
+ *
+ *   F(uint32_t, motion, KLY_ENUM("Static Kinematic Dynamic"))
+ *   F(int32_t, mood, KLY_ENUM("Calm Angry=5 Furious"))      // 0, 5, 6
+ *
+ * Names are separated by spaces; each is the previous value plus one (the
+ * first 0) unless it says `=value`. A hint like the ones above: the field
+ * keeps its integer type, layout hash and saved form (the number). */
+#define KLY_ENUM(names) .enum_names = (names),
 #define KLY_TRANSIENT .transient = true,
 #define KLY_EDITOR_ONLY .editor_only = true,
 

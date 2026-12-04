@@ -166,7 +166,7 @@ KLY_TAG(KlyDynamic)
     F(float, step_height, KLY_RANGE(0.0, 2.0) KLY_UNITS("m"))        \
     F(KlyVec3, move, KLY_UNITS("m/s"))                               \
     F(float, fall_speed, KLY_UNITS("m/s") KLY_READ_ONLY)             \
-    F(uint32_t, ground, KLY_READ_ONLY)
+    F(uint32_t, ground, KLY_READ_ONLY KLY_ENUM("OnGround OnSteepGround NotSupported InAir"))
 KLY_COMPONENT(KlyCharacterBody, KLY_CHARACTER_BODY_FIELDS)
 
 /* Static mesh: mesh `mesh` of a model asset, drawn at the entity's transform.
@@ -246,7 +246,7 @@ KLY_COMPONENT(KlyEnvironment, KLY_ENVIRONMENT_FIELDS)
  * KLY_RUNTIME_MAX_LIGHTS whose range reaches within 250 m of the camera.
  * Presentation only. */
 #define KLY_LIGHT_FIELDS(F)                                     \
-    F(uint32_t, type, KLY_RANGE(0.0, 1.0))                      \
+    F(uint32_t, type, KLY_ENUM("Point Spot"))                   \
     F(KlyVec3, color, KLY_COLOR)                                \
     F(float, intensity, KLY_RANGE(0.0, 100000.0))               \
     F(float, range, KLY_RANGE(0.0, 1000.0) KLY_UNITS("m"))      \
