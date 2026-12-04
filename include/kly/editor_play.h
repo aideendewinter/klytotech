@@ -88,6 +88,10 @@ void kly_editor_play_debug_crash(KlyEditor *ed);
  * world position ("height 3.2500"). */
 void kly_editor_play_request_component(KlyEditor *ed, uint64_t guid, const char *component);
 const char *kly_editor_play_component_text(const KlyEditor *ed, uint64_t guid, const char *component);
+/* The snapshot's text Play would send now (project, world, link and loaded
+ * zone files as the editor holds them, unsaved edits and game module
+ * components included; KDL). False without a project. */
+bool kly_editor_play_snapshot(KlyEditor *ed, KlyStrBuf *out);
 /* Sets reflected fields in the child from KDL text of the component's
  * fields ("pos 1.0 2.0 3.0"); fields not mentioned are untouched. */
 void kly_editor_play_write_fields(KlyEditor *ed, uint64_t guid, const char *component, const char *kdl_fields);

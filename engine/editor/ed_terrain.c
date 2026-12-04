@@ -181,13 +181,39 @@ void ed_terrain_destroy(EdTerrain *et) {
     kly_free(et);
 }
 
+static void settings_text(const KlyTerrainSettings *s, KlyStrBuf *out) {
+    KlyKdlDoc d;
+    kly_kdl_init(&d);
+    kly_terrain_settings_write(s, &d, NULL);
+    kly_kdl_write(&d.root, out);
+    kly_kdl_free(&d);
+}
+
+/* A world without terrain keeps its file as it was: the settings go in once
+ * it has a terrain node already, tiles, or settings other than the defaults
+ * (the terrain object exists as soon as the world was looked at). */
+static void settings_to_world(EdTerrainWorld *tw) {
+    const KlyTerrainSettings *s = kly_terrain_settings(tw->terrain);
+    if (!kly_kdl_child(&kly_world_extras(tw->world)->root, "terrain") && !kly_terrain_tile_count(tw->terrain)) {
+        KlyTerrainSettings def = kly_terrain_settings_default();
+        KlyStrBuf a = { 0 }, b = { 0 };
+        settings_text(s, &a);
+        settings_text(&def, &b);
+        bool same = a.len == b.len && memcmp(a.data, b.data, a.len) == 0;
+        kly_sb_free(&a);
+        kly_sb_free(&b);
+        if (same) return;
+    }
+    kly_terrain_settings_to_world(tw->world, s);
+}
+
 bool ed_terrain_save(KlyEditor *ed) {
     EdTerrain *et = ed->terrain;
     if (!et) return true;
     bool ok = true;
     kly_vec_foreach(EdTerrainWorld, tw, &et->worlds) {
         if (!tw->terrain) continue;
-        kly_terrain_settings_to_world(tw->world, kly_terrain_settings(tw->terrain));
+        settings_to_world(tw);
         ok &= kly_terrain_save(tw->terrain);
     }
     return ok;
@@ -202,7 +228,7 @@ uint32_t ed_terrain_snapshot(KlyEditor *ed, KlyKdlDoc *doc, KlyStrBuf *blob) {
     if (!et) return 0;
     kly_vec_foreach(EdTerrainWorld, tw, &et->worlds) {
         if (!tw->terrain) continue;
-        kly_terrain_settings_to_world(tw->world, kly_terrain_settings(tw->terrain));
+        settings_to_world(tw);
         for (uint32_t i = 0; i < kly_terrain_tile_count(tw->terrain); i++) {
             const KlyTerrainTile *tile = kly_terrain_tile_at(tw->terrain, i);
             if (!kly_terrain_tile_dirty(tile)) continue;

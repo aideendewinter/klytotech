@@ -175,3 +175,19 @@ bool kly_module_run_process(const char *const *argv, KlyStrBuf *output, int *exi
     return true;
 }
 #endif
+
+bool kly_module_self_exe(char *buf, size_t cap) {
+    if (!buf || cap < 2) return false;
+#if defined(_WIN32)
+    DWORD n = GetModuleFileNameA(NULL, buf, (DWORD)cap);
+    return n > 0 && n < cap;
+#elif defined(__APPLE__)
+    buf[0] = 0;
+    return false; /* not a supported host yet */
+#else
+    ssize_t n = readlink("/proc/self/exe", buf, cap - 1);
+    if (n <= 0) return false;
+    buf[n] = 0;
+    return true;
+#endif
+}

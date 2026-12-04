@@ -9,6 +9,12 @@
  *       pair "ChildOf" 9120
  *   }
  *   section "tiles" { ... }
+ *
+ * Nothing a file holds is lost by reading and writing it back: components
+ * and relationships this ECS can't read (an unregistered type, a pair
+ * whose target isn't loaded) stay on their entity as KDL (KlyZoneRaw) and
+ * are written back in their place; sections nobody registered stay with
+ * the zone.
  */
 #include "world_internal.h"
 
@@ -32,6 +38,68 @@ static const KlyZoneSectionDesc *find_section(const KlyProject *p, const char *n
 }
 
 typedef KlyVec(KlyEntity) EntityVec;
+
+/* ---- kept data (KlyZoneRaw) ---- */
+
+static const KlyFieldDesc raw_fields[] = { { .name = "kdl", .type = KLY_TYPE_STRING, .offset = 0, .read_only = true } };
+static const KlyTypeDesc raw_desc = { .name = "KlyZoneRaw", .kind = KLY_KIND_STRUCT, .size = sizeof(KlyZoneRaw),
+                                      .align = _Alignof(KlyZoneRaw), .fields = raw_fields, .field_count = 1 };
+
+KlyId kly_zone_raw_component(KlyEcs *ecs, bool create) {
+    KlyId id = kly_component_lookup(ecs, raw_desc.name);
+    if (!id && create) id = kly_component_register(ecs, &(KlyComponentDesc){ .type = &raw_desc });
+    return id;
+}
+
+static void node_text(const KlyKdlNode *n, KlyStrBuf *out) {
+    KlyKdlDoc tmp;
+    kly_kdl_init(&tmp);
+    kdl_copy_node(&tmp, NULL, n);
+    kly_kdl_write(&tmp.root, out);
+    kly_kdl_free(&tmp);
+}
+
+/* Parses e's kept nodes into doc; false if it has none. */
+static bool raw_parse(KlyEcs *ecs, KlyId raw_id, KlyEntity e, KlyKdlDoc *doc) {
+    const KlyZoneRaw *r = raw_id ? kly_get_id(ecs, e, raw_id) : NULL;
+    if (!r || !r->kdl || !r->kdl[0]) return false;
+    if (!kly_kdl_parse(doc, kly_str(r->kdl))) {
+        kly_log_error("zone file: kept data of entity %llu doesn't parse: %s",
+                      (unsigned long long)kly_entity_guid(ecs, e), doc->error);
+        return false;
+    }
+    return true;
+}
+
+static void raw_set(KlyEcs *ecs, KlyId raw_id, KlyEntity e, const KlyStrBuf *text) {
+    if (!text->len) {
+        if (kly_has_id(ecs, e, raw_id)) kly_remove_id(ecs, e, raw_id);
+        return;
+    }
+    KlyZoneRaw *r = kly_ensure_id(ecs, e, raw_id);
+    kly_free(r->kdl);
+    r->kdl = kly_strdup(kly_sb_cstr(text));
+}
+
+uint32_t kly_zone_raw_names(KlyEcs *ecs, KlyEntity e, KlyPathList *out) {
+    KlyId raw_id = kly_zone_raw_component(ecs, false);
+    KlyKdlDoc d;
+    kly_kdl_init(&d);
+    uint32_t n = 0;
+    if (raw_parse(ecs, raw_id, e, &d)) {
+        kly_kdl_foreach_child(&d.root, c) {
+            const char *rel;
+            KlyStrBuf name = { 0 };
+            if (strcmp(c->name, "pair") == 0 && kdl_str_arg(c, 0, &rel)) kly_sb_appendf(&name, "pair %s", rel);
+            else kly_sb_append_c(&name, c->name);
+            kly_vec_push(out, kly_strdup(kly_sb_cstr(&name)));
+            kly_sb_free(&name);
+            n++;
+        }
+    }
+    kly_kdl_free(&d);
+    return n;
+}
 
 /* Entities holding (InZone, zone_entity), in table order. */
 static void zone_members(KlyEcs *ecs, KlyEntity zone_entity, EntityVec *out) {
@@ -70,16 +138,17 @@ static int guid_cmp(const void *a, const void *b) {
 }
 
 typedef struct IdName {
-    KlyId id;
+    KlyId id;                 /* 0 for kept data */
     const char *name;         /* component or relation type name */
     uint64_t target_guid;     /* pairs */
+    bool pair;
+    const KlyKdlNode *raw;    /* kept data: the node to write back */
 } IdName;
 typedef KlyVec(IdName) IdNameVec;
 
 static int id_name_cmp(const void *a, const void *b) {
     const IdName *x = a, *y = b;
-    bool px = kly_id_is_pair(x->id), py = kly_id_is_pair(y->id);
-    if (px != py) return px ? 1 : -1;  /* components, then pairs */
+    if (x->pair != y->pair) return x->pair ? 1 : -1;  /* components, then pairs */
     int r = strcmp(x->name, y->name);
     if (r) return r;
     return x->target_guid < y->target_guid ? -1 : x->target_guid > y->target_guid;
@@ -88,12 +157,13 @@ static int id_name_cmp(const void *a, const void *b) {
 typedef struct CollectCtx {
     KlyEcs *ecs;
     IdNameVec *ids;
+    KlyId raw_id;
 } CollectCtx;
 
 static void collect_id(KlyId id, void *user) {
     CollectCtx *c = user;
     KlyEcs *ecs = c->ecs;
-    if (id == KLY_ID(KlyGuid)) return;
+    if (id == KLY_ID(KlyGuid) || (c->raw_id && id == c->raw_id)) return;
     if (kly_id_is_pair(id)) {
         KlyId rel = kly_pair_rel(id);
         if (rel == KLY_ID(InZone) || rel == KLY_ID(InWorld)) return;
@@ -104,11 +174,39 @@ static void collect_id(KlyId id, void *user) {
             kly_log_warn("zone file: dropping a relationship whose target has no GUID");
             return;
         }
-        kly_vec_push(c->ids, (IdName){ id, t->name, guid });
+        kly_vec_push(c->ids, (IdName){ id, t->name, guid, true, NULL });
         return;
     }
     const KlyTypeDesc *t = kly_component_type(ecs, id);
-    if (t) kly_vec_push(c->ids, (IdName){ id, t->name, 0 });
+    if (t) kly_vec_push(c->ids, (IdName){ id, t->name, 0, false, NULL });
+}
+
+/* Kept nodes go where the writer would have put them (the file they came
+ * from was sorted the same way), except where the entity holds the real
+ * thing now: a component of that name, or an exclusive relationship. */
+static void collect_raw(KlyEcs *ecs, KlyEntity e, const KlyKdlDoc *raw, IdNameVec *ids) {
+    kly_kdl_foreach_child(&raw->root, n) {
+        if (strcmp(n->name, "pair") == 0) {
+            const char *rel;
+            const KlyKdlValue *tv = kly_kdl_get_arg(n, 1);
+            if (!kdl_str_arg(n, 0, &rel)) continue;
+            KlyId rid = kly_component_lookup(ecs, rel);
+            if (rid && (kly_component_flags(ecs, rid) & KLY_COMPONENT_EXCLUSIVE) && kly_target(ecs, e, rid, 0)) {
+                kly_log_warn("zone file: entity %llu: kept pair \"%s\" replaced by the one it holds now",
+                             (unsigned long long)kly_entity_guid(ecs, e), rel);
+                continue;
+            }
+            kly_vec_push(ids, (IdName){ 0, rel, tv ? kly_kdl_as_uint(tv, 0) : 0, true, n });
+            continue;
+        }
+        KlyId cid = kly_component_lookup(ecs, n->name);
+        if (cid && kly_has_id(ecs, e, cid)) {
+            kly_log_warn("zone file: entity %llu: kept component \"%s\" replaced by the one it holds now",
+                         (unsigned long long)kly_entity_guid(ecs, e), n->name);
+            continue;
+        }
+        kly_vec_push(ids, (IdName){ 0, n->name, 0, false, n });
+    }
 }
 
 static uint64_t remap_to_guid(void *user, uint64_t e) {
@@ -119,10 +217,18 @@ static void write_entity(KlyEcs *ecs, const KlySerialCtx *ctx, KlyKdlDoc *d, Gui
     KlyKdlNode *n = kly_kdl_add(d, NULL, "entity");
     kly_kdl_arg(d, n, kly_kdl_uint(ge.guid));
     IdNameVec ids = { 0 };
-    CollectCtx cc = { ecs, &ids };
+    KlyId raw_id = kly_zone_raw_component(ecs, false);
+    CollectCtx cc = { ecs, &ids, raw_id };
     kly_entity_each_id(ecs, ge.e, collect_id, &cc);
+    KlyKdlDoc raw;
+    kly_kdl_init(&raw);
+    if (raw_parse(ecs, raw_id, ge.e, &raw)) collect_raw(ecs, ge.e, &raw, &ids);
     world_sort(ids.data, ids.len, sizeof(IdName), id_name_cmp);
     kly_vec_foreach(IdName, in, &ids) {
+        if (in->raw) {
+            kdl_copy_node(d, n, in->raw);
+            continue;
+        }
         const KlyTypeDesc *t = kly_component_type(ecs, kly_id_is_pair(in->id) ? kly_pair_rel(in->id) : in->id);
         KlyKdlNode *cn;
         if (kly_id_is_pair(in->id)) {
@@ -136,6 +242,7 @@ static void write_entity(KlyEcs *ecs, const KlySerialCtx *ctx, KlyKdlDoc *d, Gui
         if (data) kly_serial_write_kdl(ctx, t->id, data, NULL, d, cn);
     }
     kly_vec_free(&ids);
+    kly_kdl_free(&raw);
 }
 
 static void write_sections(KlyWorld *w, Zone *z, KlyKdlDoc *d) {
@@ -203,6 +310,7 @@ typedef struct LoadCtx {
     const char *file;
     KlyStrBuf *err;
     bool ok;
+    KlyStrBuf kept;           /* the entity being read: nodes kept as KDL */
 } LoadCtx;
 
 static KlyEntity guid_lookup(LoadCtx *lc, uint64_t guid) {
@@ -246,7 +354,9 @@ static void read_pair(LoadCtx *lc, KlyEntity e, const KlyKdlNode *c) {
     KlyId rel = kly_component_lookup(lc->ecs, rel_name);
     KlyEntity target = guid_lookup(lc, kly_kdl_as_uint(tv, 0));
     if (!rel || !target) {
-        kly_log_warn("%s:%u: skipping pair \"%s\" (unknown relation or target not loaded)", lc->file, c->line, rel_name);
+        kly_log_warn("%s:%u: pair \"%s\" kept as written (%s)", lc->file, c->line, rel_name,
+                     rel ? "its target is not loaded" : "unknown relation");
+        node_text(c, &lc->kept);
         return;
     }
     KlyId id = kly_pair(rel, target);
@@ -256,6 +366,7 @@ static void read_pair(LoadCtx *lc, KlyEntity e, const KlyKdlNode *c) {
 }
 
 static void read_entity_components(LoadCtx *lc, KlyEntity e, const KlyKdlNode *n) {
+    kly_sb_clear(&lc->kept);
     kly_kdl_foreach_child(n, c) {
         if (strcmp(c->name, "pair") == 0) {
             read_pair(lc, e, c);
@@ -263,13 +374,15 @@ static void read_entity_components(LoadCtx *lc, KlyEntity e, const KlyKdlNode *n
         }
         KlyId id = kly_component_lookup(lc->ecs, c->name);
         const KlyTypeDesc *t = id ? kly_component_type(lc->ecs, id) : NULL;
-        if (!t) {
-            kly_log_warn("%s:%u: skipping unknown component \"%s\"", lc->file, c->line, c->name);
+        if (!t || strcmp(c->name, raw_desc.name) == 0) {
+            kly_log_warn("%s:%u: unknown component \"%s\" kept as written", lc->file, c->line, c->name);
+            node_text(c, &lc->kept);
             continue;
         }
         if (t->size) read_value(lc, e, id, t, c);
         else kly_add_id(lc->ecs, e, id);
     }
+    if (lc->kept.len) raw_set(lc->ecs, kly_zone_raw_component(lc->ecs, true), e, &lc->kept);
 }
 
 /* Takes ownership of text: replaces the zone's section of that name or adds it. */
@@ -394,8 +507,83 @@ bool kly_zone_read(KlyWorld *w, KlyZoneKey key, KlyStr text, const char *file, K
     kly_vec_free(&unknown);
     kly_vec_free(&created);
     kly_map_free(&lc.local);
+    kly_sb_free(&lc.kept);
     kly_kdl_free(&d);
     return lc.ok;
+}
+
+/* ---- adopting kept data ---- */
+
+static uint64_t remap_loaded(void *user, uint64_t guid) {
+    return guid ? kly_entity_by_guid((KlyEcs *)user, guid) : 0;
+}
+
+/* One kept node onto e, if its type is registered (and a pair's target
+ * loaded) now. */
+static bool adopt_node(KlyEcs *ecs, KlyEntity e, const KlyKdlNode *c) {
+    KlyId id;
+    const KlyTypeDesc *t;
+    if (strcmp(c->name, "pair") == 0) {
+        const char *rel;
+        const KlyKdlValue *tv = kly_kdl_get_arg(c, 1);
+        if (!kdl_str_arg(c, 0, &rel) || !tv || tv->type != KLY_KDL_INT) return false;
+        KlyId rid = kly_component_lookup(ecs, rel);
+        KlyEntity target = kly_entity_by_guid(ecs, kly_kdl_as_uint(tv, 0));
+        if (!rid || !target) return false;
+        id = kly_pair(rid, target);
+        t = kly_component_type(ecs, rid);
+    } else {
+        if (strcmp(c->name, raw_desc.name) == 0) return false;
+        id = kly_component_lookup(ecs, c->name);
+        t = id ? kly_component_type(ecs, id) : NULL;
+        if (t && kly_has_id(ecs, e, id)) return false; /* the writer drops it in favour of the live one */
+    }
+    if (!t) return false;
+    if (!t->size) {
+        kly_add_id(ecs, e, id);
+        return true;
+    }
+    KlySerialCtx ctx = kly_serial_ctx(kly_ecs_types(ecs));
+    ctx.remap_entity = remap_loaded;
+    ctx.remap_user = ecs;
+    void *tmp = kly_alloc_aligned(t->size, t->align);
+    kly_value_init(ctx.types, t->id, tmp, 1);
+    bool ok = kly_serial_read_kdl(&ctx, t->id, tmp, c);
+    if (ok) kly_set_id(ecs, e, id, tmp);
+    else kly_log_warn("zone file: entity %llu: kept %s doesn't read as the registered type; still kept",
+                      (unsigned long long)kly_entity_guid(ecs, e), c->name);
+    kly_value_fini(ctx.types, t->id, tmp, 1);
+    kly_free_aligned(tmp);
+    return ok;
+}
+
+uint32_t kly_zone_raw_resolve(KlyEcs *ecs) {
+    KlyId raw_id = kly_zone_raw_component(ecs, false);
+    if (!raw_id) return 0;
+    EntityVec ents = { 0 };
+    KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { raw_id, KLY_ACCESS_NONE, KLY_OPER_AND } } });
+    for (KlyIter it = kly_query_iter(ecs, q); kly_query_next(&it);)
+        for (uint32_t i = 0; i < it.count; ++i) kly_vec_push(&ents, it.entities[i]);
+    kly_query_free(ecs, q);
+    uint32_t adopted = 0;
+    kly_vec_foreach(KlyEntity, e, &ents) {
+        KlyKdlDoc d;
+        kly_kdl_init(&d);
+        if (raw_parse(ecs, raw_id, *e, &d)) {
+            KlyStrBuf left = { 0 };
+            uint32_t n = 0;
+            kly_kdl_foreach_child(&d.root, c) {
+                if (adopt_node(ecs, *e, c)) n++;
+                else node_text(c, &left);
+            }
+            if (n) raw_set(ecs, raw_id, *e, &left);
+            adopted += n;
+            kly_sb_free(&left);
+        }
+        kly_kdl_free(&d);
+    }
+    kly_vec_free(&ents);
+    return adopted;
 }
 
 uint32_t kly_zone_despawn(KlyWorld *w, KlyZoneKey key) {

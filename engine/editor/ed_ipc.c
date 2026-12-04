@@ -1,5 +1,6 @@
 /* Klytotech editor — play-mode IPC (POSIX and Win32). See ed_ipc.h. */
 #include "ed_ipc.h"
+#include "kly/module.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -269,10 +270,6 @@ void ed_proc_free(EdProc *p) {
     kly_free(p);
 }
 
-bool ed_self_exe(char *buf, size_t cap) {
-    DWORD n = GetModuleFileNameA(NULL, buf, (DWORD)cap);
-    return n > 0 && n < cap;
-}
 uint32_t ed_self_pid(void) { return (uint32_t)GetCurrentProcessId(); }
 #else
 EdProc *ed_proc_spawn(const char *exe, const char *const *argv, const char *env_name, const char *env_value) {
@@ -363,12 +360,6 @@ void ed_proc_free(EdProc *p) {
     kly_free(p);
 }
 
-bool ed_self_exe(char *buf, size_t cap) {
-    ssize_t n = readlink("/proc/self/exe", buf, cap - 1);
-    if (n <= 0) return false;
-    buf[n] = 0;
-    return true;
-}
 uint32_t ed_self_pid(void) { return (uint32_t)getpid(); }
 #endif
 
@@ -451,3 +442,5 @@ void ed_crash_handlers_install(char *crash, size_t cap, _Atomic uint32_t *state)
     for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) sigaction(sigs[i], &sa, NULL);
 }
 #endif
+
+bool ed_self_exe(char *buf, size_t cap) { return kly_module_self_exe(buf, cap); }

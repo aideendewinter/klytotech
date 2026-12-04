@@ -36,21 +36,10 @@ void ed_register_types(KlyEcs *ecs) {
                          .align = _Alignof(KlyCameraMode), .constants = modes, .constant_count = 3,
                          .underlying = KLY_TYPE_I32 };
     if (!kly_types_find(kly_ecs_types(ecs), "KlyCameraMode")) kly_types_register(kly_ecs_types(ecs), &mode);
-    /* The runtime's components, in the runtime's order, so zone files the
+    /* Every runtime component (the runtime's own list), so zone files the
      * game reads open in the editor with every component (a runtime ECS
      * already has them). */
-    if (!kly_component_lookup(ecs, "KlyRigidBody")) {
-        kly_physics_ecs_register(ecs);
-        kly_save_register_types(ecs);
-        kly_register(ecs, KlyPlayer);
-        kly_register(ecs, KlyDynamic);
-        kly_register(ecs, KlyStaticMesh);
-        kly_register(ecs, KlyCamera);
-        kly_anim_register_components(ecs);
-        kly_timeline_register_components(ecs); /* directors and bindings */
-        kly_camera_register_components(ecs);   /* virtual cameras, brains, bodies and aims */
-    }
-    kly_char_register(ecs); /* KlyCharacter, KlyCharacterAsset */
+    kly_runtime_register_components(ecs);
     kly_register(ecs, KlyPlayerStart);
     kly_register(ecs, KlyCameraRig);
     kly_register(ecs, KlyEditorProxy);
@@ -244,7 +233,11 @@ static void apply_template(KlyEditor *ed, KlyEditorTemplate tpl) {
     const char *src =
         "/* Game module (hot-reloaded): register components and systems here. */\n"
         "#include \"kly/module.h\"\n\nKLY_MODULE_DECLARE()\n\n"
-        "KLY_EXPORT void kly_module_load(KlyModuleCtx *ctx) { (void)ctx; }\n"
+        "KLY_EXPORT void kly_module_load(KlyModuleCtx *ctx) {\n"
+        "    /* components first (KLY_MODULE_REGISTER): the editor loads the module for them */\n"
+        "    KLY_MODULE_TYPES_DONE(ctx);\n"
+        "    /* then systems and anything that needs the game (ctx->host_user) */\n"
+        "}\n"
         "KLY_EXPORT void kly_module_unload(KlyModuleCtx *ctx) { (void)ctx; }\n";
     kly_fs_write(kly_sb_cstr(&p), src, strlen(src));
     kly_sb_free(&p);
@@ -267,6 +260,7 @@ static void begin_project(KlyEditor *ed, const char *root) {
     ed->anim = ed_anim_create(ed);
     layout_load(ed);
     ed_recents_touch(ed, kly_project_name(ed->project), root);
+    ed->modules = ed_modules_create(ed); /* built in the background; zones keep their data meanwhile */
     KlyZoneKey start = kly_project_start_zone(ed->project);
     KlyWorld *w = NULL;
     if (start && kly_project_zone_resolve(ed->project, start, &w) && w) {
@@ -383,6 +377,8 @@ bool kly_editor_save(KlyEditor *ed) {
 void kly_editor_close_project(KlyEditor *ed) {
     if (!ed->project) return;
     ed_layout_save(ed);
+    ed_modules_destroy(ed->modules); /* joins a build in flight */
+    ed->modules = NULL;
     ed_build_destroy(ed->build);
     ed->build = NULL;
     ed_zones_fini(ed);

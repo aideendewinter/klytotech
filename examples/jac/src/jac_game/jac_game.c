@@ -263,28 +263,32 @@ static void death_system(KlyIter *it) {
 /* ---- module entry points ---- */
 
 KLY_EXPORT void kly_module_load(KlyModuleCtx *ctx) {
-    const KlyGameApi *g = ctx->host_user;
-    if (!g || g->version != KLY_GAME_API_VERSION || g->size < sizeof(KlyGameApi)) {
-        kly_mod_logf(ctx, KLY_LOG_ERROR, "jac_game needs the runtime's game API version %u", KLY_GAME_API_VERSION);
-        return;
-    }
-    const KlyModuleApi *api = ctx->api;
+    /* Types first: an editor loads the module for them alone. */
     KLY_MOD_LOOKUP(ctx, KlyTransform);
     KLY_MOD_LOOKUP(ctx, KlyPlayer);
     KLY_MOD_LOOKUP(ctx, KlyCharacterBody);
     KLY_MOD_LOOKUP(ctx, KlyPortalTraveller);
     KLY_MOD_LOOKUP(ctx, KlyCharacterAsset);
+    KLY_MOD_LOOKUP(ctx, KlyDirector);
     KLY_MODULE_REGISTER(ctx, JacController);
     KLY_MODULE_REGISTER(ctx, JacVitals);
     KLY_MODULE_REGISTER(ctx, JacDoor);
     KLY_MODULE_REGISTER(ctx, JacGreeter);
-    KLY_MOD_LOOKUP(ctx, KlyDirector);
     KLY_MODULE_REGISTER(ctx, JacDeathZone);
 
+    /* The game API, unless the host only wants types (the editor: it lists
+     * the systems below and never runs them). */
+    const KlyGameApi *g = ctx->host_user;
+    bool types_only = ctx->flags & KLY_MODULE_TYPES_ONLY;
+    if (!types_only && (!g || g->version != KLY_GAME_API_VERSION || g->size < sizeof(KlyGameApi))) {
+        kly_mod_logf(ctx, KLY_LOG_ERROR, "jac_game needs the runtime's game API version %u", KLY_GAME_API_VERSION);
+        return;
+    }
+    const KlyModuleApi *api = ctx->api;
     Jac *j = calloc(1, sizeof(Jac)); /* module-side memory: the engine allocator is not linked */
     if (!j) return;
     j->ctx = ctx;
-    j->g = g;
+    j->g = types_only ? NULL : g;
     j->players = api->query_new(ctx->ecs, &(KlyQueryDesc){ .terms = {
         { KLY_ID(KlyPlayer), KLY_ACCESS_WRITE, KLY_OPER_AND }, { KLY_ID(KlyTransform), KLY_ACCESS_WRITE, KLY_OPER_AND } } });
     j->doors = api->query_new(ctx->ecs, &(KlyQueryDesc){ .terms = {

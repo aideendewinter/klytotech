@@ -402,6 +402,7 @@ static void add_component_menu(KlyEditor *ed, KlyEntity e) {
             KlyId id = kly_component_lookup(ed->ecs, t->name);
             if (!id || kly_has_id(ed->ecs, e, id)) continue;
             if (id == KLY_ID(KlyGuid) || id == KLY_ID(KlyName)) continue;
+            if (id == kly_zone_raw_component(ed->ecs, false)) continue; /* kept zone data, not authored */
             if (igMenuItem_Bool(t->name, NULL, false, true)) {
                 kly_undo_add_component(ed->undo, e, id, NULL);
                 ed_zones_mark_dirty(ed, ed->zones.active);
@@ -412,7 +413,32 @@ static void add_component_menu(KlyEditor *ed, KlyEntity e) {
     }
 }
 
+/* Data a zone file holds that no registered type reads (KlyZoneRaw): one
+ * read-only header per kept node. It is saved unchanged, and becomes the
+ * real component once its game module loads. */
+static void draw_kept(KlyEditor *ed, KlyEntity e) {
+    KlyPathList names = { 0 };
+    kly_zone_raw_names(ed->ecs, e, &names);
+    kly_vec_foreach(char *, n, &names) {
+        char title[160];
+        snprintf(title, sizeof title, "%s (unknown, kept)", *n);
+        igPushID_Str(*n);
+        if (kui_component_header(title, KUI_ICON_WARNING, NULL)) {
+            kui_text_accent(KUI_ICON_WARNING " Unknown component %s: kept.", *n);
+            kui_text_dim("No loaded type reads it (is its game module built? see the Console). It is saved "
+                         "exactly as it was written.");
+        }
+        ed_kui_anchor(title);
+        igPopID();
+    }
+    kly_fs_list_free(&names);
+}
+
 static void draw_component(KlyEditor *ed, KlyEntity e, KlyId id, bool locked) {
+    if (id == kly_zone_raw_component(ed->ecs, false)) {
+        draw_kept(ed, e);
+        return;
+    }
     const KlyTypeDesc *t = kly_component_type(ed->ecs, id);
     if (!t) return;
     KlyTypeRegistry *reg = kly_ecs_types(ed->ecs);

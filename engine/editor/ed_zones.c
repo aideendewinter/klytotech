@@ -245,7 +245,7 @@ bool ed_zones_save_all(KlyEditor *ed) {
         if (!r->loaded) continue;
         KlyWorld *w = NULL;
         if (!kly_project_zone_resolve(ed->project, r->key, &w) || !w) continue;
-        if (r->dirty || r->tier >= KLY_EDITOR_TIER_FULL) ok &= save_zone(ed, w, r);
+        if (r->dirty) ok &= save_zone(ed, w, r); /* unedited zones keep their files as written */
     }
     ed_zones_refresh(ed); /* unloads saved zones that are no longer resident */
     uint32_t q = 0;

@@ -47,6 +47,8 @@ static inline void edt_init_desc(EdT *t, const char *name, uint32_t w, uint32_t 
     snprintf(cfg, sizeof cfg, "%s/config", t->dir);
     desc->config_dir = cfg;
     desc->rhi = t->rhi;
+    /* Game modules aren't built unless a test asks for them (editor_modules). */
+    desc->no_game_modules = true;
 }
 
 static inline void edt_init(EdT *t, const char *name, uint32_t w, uint32_t h, bool gpu) {

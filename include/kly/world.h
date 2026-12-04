@@ -39,6 +39,7 @@
 
 #include "base.h"
 #include "ecs.h"
+#include "fs.h"
 #include "kdl.h"
 #include "math.h"
 #include "mem.h"
@@ -495,8 +496,29 @@ bool kly_project_register_zone_section(KlyProject *p, const KlyZoneSectionDesc *
 bool kly_zone_write(KlyWorld *w, KlyZoneKey zone, KlyStrBuf *out);
 /* Instantiates a zone file: entities (GUIDs restored, references resolved
  * to entities in the file or already loaded), components by name, then
- * (InZone, zone) on each. Unknown components are skipped with a warning. */
+ * (InZone, zone) on each. What this ECS can't read is kept (KlyZoneRaw). */
 bool kly_zone_read(KlyWorld *w, KlyZoneKey zone, KlyStr text, const char *file, KlyStrBuf *err);
+
+/* Data kept from a zone file: an entity's components of unregistered types
+ * (a game module that isn't loaded, a type removed for now) and pairs whose
+ * relation is unknown or whose target isn't loaded, as the KDL nodes they
+ * were read from (with a warning). kly_zone_write writes them back where
+ * the writer would have put them, so a file read and written back keeps
+ * them byte for byte; one the entity holds for real by then (a component
+ * of that name, an exclusive relationship) wins over the kept node.
+ * Registered on first use under "KlyZoneRaw"; never written as itself. */
+typedef struct KlyZoneRaw {
+    char *kdl;        /* top-level nodes, as kly_kdl_write writes them */
+} KlyZoneRaw;
+/* The component's id; 0 if it isn't registered (create = false). */
+KlyId kly_zone_raw_component(KlyEcs *ecs, bool create);
+/* Reads kept nodes whose types are registered (and pairs whose targets are
+ * loaded) now into real components, e.g. once a game module has loaded.
+ * Returns the number of nodes adopted; ones that still don't read stay. */
+uint32_t kly_zone_raw_resolve(KlyEcs *ecs);
+/* Names of e's kept nodes ("JacDoor", "pair ChildOf"), appended to out
+ * (strings owned by out). Returns the count. */
+uint32_t kly_zone_raw_names(KlyEcs *ecs, KlyEntity e, KlyPathList *out);
 /* Deletes every entity with (InZone, zone). Returns the count. */
 uint32_t kly_zone_despawn(KlyWorld *w, KlyZoneKey zone);
 

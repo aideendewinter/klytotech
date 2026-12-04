@@ -2,7 +2,10 @@
  * tracking, physics worlds and rebasing, entity membership and the built-in
  * player controller. */
 #include "runtime_internal.h"
+#include "kly/agents.h"
+#include "kly/char_anim.h"
 #include "kly/module.h"
+#include "kly/portal.h"
 #include "kly/timeline.h"
 
 #include <math.h>
@@ -1349,6 +1352,34 @@ static void load_settings(KlyRuntime *rt) {
     for (int c = 0; c < KLY_APPLY_COUNT; ++c) kly_settings_apply_pending(rt->settings, (KlySettingApply)c);
 }
 
+/* The runtime's first registrations, in the order that fixes their ids. */
+static void register_core(KlyEcs *ecs) {
+    kly_physics_ecs_register(ecs);
+    kly_save_register_types(ecs);
+    kly_register(ecs, KlyPlayer);
+    kly_register(ecs, KlyDynamic);
+    kly_register(ecs, KlyStaticMesh);
+    kly_register(ecs, KlyCamera);
+    kly_register(ecs, KlyCameraFocus);
+    kly_register(ecs, KlyEnvironment);
+    kly_register(ecs, KlyLight);
+}
+
+void kly_runtime_register_components(KlyEcs *ecs) {
+    /* the order a runtime registers them in (creation, then its systems),
+     * so ids match a runtime's as far as they can */
+    if (!kly_component_lookup(ecs, "KlyRigidBody")) register_core(ecs);
+    kly_anim_register_components(ecs);          /* rt_anim_create */
+    if (!kly_component_lookup(ecs, "KlyCharacterBody")) kly_register(ecs, KlyCharacterBody); /* rt_physics_content_init */
+    kly_timeline_register_components(ecs);      /* directors and bindings (anim, camera) */
+    kly_camera_register_components(ecs);        /* virtual cameras, brains, bodies and aims */
+    kly_portal_register(ecs);                   /* portals, travellers, attachments */
+    kly_char_register(ecs);                     /* KlyCharacter, KlyCharacterAsset */
+    kly_char_materials_register(ecs);
+    kly_char_contacts_register(ecs);
+    kly_agents_register_components(ecs);        /* KlyAgent (route tags are runtime-only) */
+}
+
 KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     KlyRuntime *rt = KLY_NEW(KlyRuntime);
     rt->desc = desc ? *desc : (KlyRuntimeDesc){ 0 };
@@ -1382,15 +1413,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     }
     rt->ecs = kly_ecs_create(&(KlyEcsDesc){ .jobs = rt->jobs });
     /* Registration order fixes component ids: keep it stable. */
-    kly_physics_ecs_register(rt->ecs);
-    kly_save_register_types(rt->ecs);
-    kly_register(rt->ecs, KlyPlayer);
-    kly_register(rt->ecs, KlyDynamic);
-    kly_register(rt->ecs, KlyStaticMesh);
-    kly_register(rt->ecs, KlyCamera);
-    kly_register(rt->ecs, KlyCameraFocus);
-    kly_register(rt->ecs, KlyEnvironment);
-    kly_register(rt->ecs, KlyLight);
+    register_core(rt->ecs);
     rt->anim = rt_anim_create(rt); /* animation components and Anim.tick (PreUpdate) */
     rt_physics_content_init(rt);
 

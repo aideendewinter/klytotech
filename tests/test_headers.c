@@ -15,6 +15,7 @@
 #include "kly/editor_anim.h"
 #include "kly/editor_ext.h"
 #include "kly/editor_kui.h"
+#include "kly/editor_modules.h"
 #include "kly/editor_play.h"
 #include "kly/editor_shader.h"
 #include "kly/editor_tools.h"

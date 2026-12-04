@@ -52,6 +52,7 @@ typedef struct ImFont ImFont;
 typedef struct ImDrawData ImDrawData;
 typedef struct EdGpu EdGpu;
 typedef struct EdPlay EdPlay;
+typedef struct EdModules EdModules;
 typedef struct EdExtHost EdExtHost;
 typedef struct EdBuild EdBuild;
 typedef struct EdTerrain EdTerrain;
@@ -609,6 +610,7 @@ struct KlyEditor {
     EdBuild *build;
     EdTerrain *terrain;
     EdPlay *play;
+    EdModules *modules;             /* game modules hosted for their types (ed_modules.c) */
     EdExtHost *ext;
     EdAssets *assets;
     EdAnim *anim;                   /* animation tools (ed_anim.h) */
@@ -732,6 +734,11 @@ bool ed_terrain_tool_active(const KlyEditor *ed);
 bool ed_terrain_viewport_input(KlyEditor *ed, KlyVec3 origin, KlyVec3 dir, bool pressed, bool down, bool released);
 void ed_terrain_overlay(KlyEditor *ed, void *draw_list);
 void ed_terrain_panel(KlyEditor *ed, void *user);
+
+/* Game modules in the editor (ed_modules.c; kly/editor_modules.h). */
+EdModules *ed_modules_create(KlyEditor *ed);
+void ed_modules_destroy(EdModules *m);
+void ed_modules_update(KlyEditor *ed);
 
 /* Play mode (ed_play.c). */
 EdPlay *ed_play_create(KlyEditor *ed);

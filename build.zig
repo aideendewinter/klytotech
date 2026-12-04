@@ -335,7 +335,7 @@ fn shardCount(suite: []const u8) usize {
 }
 
 /// Test suites that read the build's generated character base (tests/char_base.h).
-const char_base_suites = "character_anim,character_render,editor_char,runtime_char,runtime_example,runtime_physics,story";
+const char_base_suites = "character_anim,character_render,editor_char,editor_modules,runtime_char,runtime_example,runtime_physics,story";
 
 /// Whether `name` is one of the comma-separated names in `list`.
 fn listed(list: []const u8, name: []const u8) bool {
