@@ -41,7 +41,7 @@ static void usage(void) {
             "  runs with a window; --font gives it font files (else the project's ui/fonts).\n"
             "  --tick-while-lost (or KLY_RECONNECT_TICK=1) keeps the game ticking while a lost display\n"
             "  reconnects (up to KLY_RECONNECT_SECONDS, default 30); otherwise it pauses.\n"
-            "  --digest prints the simulation's state digest at the end (\"digest <tick> <hash>\").\n");
+            "  --digest prints the simulation's portable state digest at the end (\"digest <tick> <hash>\").\n");
 }
 
 static bool parse_u64(const char *s, uint64_t *out) {
@@ -244,7 +244,7 @@ static int run(const PlayerArgs *a) {
     if (a->save && !status && !kly_runtime_save(rt, a->save)) status = 1;
     if (a->digest && !status) {
         KlyStateDigest d = { 0 };
-        kly_runtime_digest(rt, 0, &d);
+        kly_runtime_digest(rt, KLY_DIGEST_PORTABLE, &d);
         printf("digest %llu %016llx\n", (unsigned long long)kly_runtime_tick_index(rt), (unsigned long long)d.hash);
         kly_digest_free(&d);
     }

@@ -173,7 +173,7 @@ int self_test(const char *work) {
         if (rt && kly_runtime_new_game(rt)) {
             kly_runtime_run_ticks(rt, TICKS);
             KlyStateDigest d = { 0 };
-            kly_runtime_digest(rt, 0, &d);
+            kly_runtime_digest(rt, KLY_DIGEST_PORTABLE, &d);
             snprintf(want, sizeof want, "digest %d %016llx", TICKS, (unsigned long long)d.hash);
             kly_digest_free(&d);
         }
