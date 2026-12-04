@@ -330,19 +330,33 @@ static void push_event(KlyAssetDb *db, KlyAssetEventType type, uint64_t guid) {
 
 /* ---- open / close ---- */
 
+static bool read_index(KlyAssetDb *db, const char *path);
+
 KlyAssetDb *kly_assets_open(const KlyAssetDbDesc *desc) {
     if (!desc || !desc->project_dir) return NULL;
     KlyAssetDb *db = KLY_NEW(KlyAssetDb);
     db->project_dir = kly_strdup(desc->project_dir);
     db->assets_dir = path_join(desc->project_dir, "assets");
-    KlyStrBuf sb = { 0 };
-    kly_path_join(&sb, desc->project_dir, ".klyto/cooked");
-    db->cooked_dir = sb.data;
+    if (desc->cooked_dir) {
+        db->cooked_dir = kly_strdup(desc->cooked_dir);
+    } else {
+        KlyStrBuf sb = { 0 };
+        kly_path_join(&sb, desc->project_dir, ".klyto/cooked");
+        db->cooked_dir = sb.data;
+    }
     db->jobs = desc->jobs;
     kly_mutex_init(&db->done_lock);
-    kly_fs_mkdirs(db->assets_dir);
-    kly_fs_mkdirs(db->cooked_dir);
-    kly_assets_scan(db);
+    if (desc->index_path) {
+        db->indexed = true;
+        if (!read_index(db, desc->index_path)) {
+            kly_assets_close(db);
+            return NULL;
+        }
+    } else {
+        kly_fs_mkdirs(db->assets_dir);
+        kly_fs_mkdirs(db->cooked_dir);
+        kly_assets_scan(db);
+    }
     g_current = db;
     return db;
 }
@@ -410,7 +424,7 @@ const KlyKdlNode *kly_assets_settings(const KlyAssetDb *db, KlyAssetRef ref) {
 
 bool kly_assets_set_setting(KlyAssetDb *db, KlyAssetRef ref, const char *key, KlyKdlValue value) {
     Asset *a = find_guid(db, ref);
-    if (!a) return false;
+    if (!a || db->indexed) return false;
     if (value.type == KLY_KDL_STRING) value = kly_kdl_str(&a->meta, value.s);
     set_child_value(&a->meta, a->settings, key, value);
     return write_sidecar(db, a);
@@ -571,6 +585,7 @@ static void process_known(KlyAssetDb *db, PendingFile *pf) {
 }
 
 uint32_t kly_assets_scan(KlyAssetDb *db) {
+    if (db->indexed) return 0; /* a cooked build: its index is all there is */
     uint32_t events_before = db->events.len;
     SourceVec files = { 0 };
     CStrVec sidecars = { 0 };
@@ -855,6 +870,7 @@ static void run_cook(void *arg) {
 
 uint32_t kly_assets_cook(KlyAssetDb *db) {
     uint32_t scheduled = 0;
+    if (db->indexed) return 0;
     KlyStrBuf sb = { 0 };
     kly_vec_foreach(Asset *, ap, &db->assets) {
         Asset *a = *ap;
@@ -984,7 +1000,7 @@ uint32_t kly_assets_cooking(const KlyAssetDb *db) {
 
 bool kly_assets_reimport(KlyAssetDb *db, KlyAssetRef ref) {
     Asset *a = find_guid(db, ref);
-    if (!a) return false;
+    if (!a || db->indexed) return false;
     a->mtime = 0; /* rehash on the next scan */
     a->size = UINT64_MAX;
     a->meta_mtime = 0; /* re-read the sidecar */
@@ -999,3 +1015,101 @@ bool kly_assets_map(const KlyAssetDb *db, KlyAssetRef ref, KlyMappedFile *out) {
     kly_sb_free(&sb);
     return ok;
 }
+
+/* ---- cooked builds: the asset index ---- */
+
+#define KIDX_VERSION 1
+
+static KlyAssetType type_from_name(const char *name) {
+    if (strcmp(name, "model") == 0) return KLY_ASSET_MODEL;
+    if (strcmp(name, "image") == 0) return KLY_ASSET_IMAGE;
+    if (strcmp(name, "audio") == 0) return KLY_ASSET_AUDIO;
+    return kly_assets_registered_type(name);
+}
+
+bool kly_assets_write_index(const KlyAssetDb *db, const char *path, KlyAssetFilterFn keep, void *user, KlyStrBuf *err) {
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    KlyKdlNode *h = kly_kdl_add(&doc, &doc.root, "kidx");
+    kly_kdl_prop(&doc, h, "version", kly_kdl_int(KIDX_VERSION));
+    bool ok = true;
+    kly_vec_foreach(Asset *, ap, &db->assets) {
+        const Asset *a = *ap;
+        if (keep) {
+            KlyAssetInfo info;
+            fill_info(a, &info);
+            if (!keep(user, &info)) continue;
+        }
+        if (a->type != KLY_ASSET_UNKNOWN && (a->state != KLY_COOK_READY || !a->cooked_key)) {
+            if (err) kly_sb_appendf(err, "%s is not cooked%s%s\n", a->path, a->error ? ": " : "", a->error ? a->error : "");
+            ok = false;
+            continue;
+        }
+        KlyKdlNode *n = kly_kdl_add(&doc, &doc.root, "asset");
+        kly_kdl_arg(&doc, n, kly_kdl_uint(a->guid));
+        kly_kdl_prop(&doc, n, "type", kly_kdl_str(&doc, type_name(a->type)));
+        kly_kdl_prop(&doc, n, "path", kly_kdl_str(&doc, a->path));
+        kly_kdl_prop(&doc, n, "key", kly_kdl_uint(a->type == KLY_ASSET_UNKNOWN ? 0 : a->cooked_key));
+        kly_kdl_prop(&doc, n, "hash", kly_kdl_uint(a->content_hash));
+    }
+    if (ok && !kly_kdl_write_file(&doc, path)) {
+        if (err) kly_sb_appendf(err, "can't write %s\n", path);
+        ok = false;
+    }
+    kly_kdl_free(&doc);
+    return ok;
+}
+
+static bool read_index(KlyAssetDb *db, const char *path) {
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    if (!kly_kdl_parse_file(&doc, path)) {
+        kly_log_error("assets: can't read the asset index %s: %s", path, doc.error[0] ? doc.error : "missing");
+        kly_kdl_free(&doc);
+        return false;
+    }
+    const KlyKdlNode *h = kly_kdl_child(&doc.root, "kidx");
+    int64_t version = h ? kly_kdl_as_int(kly_kdl_get_prop(h, "version"), 0) : 0;
+    bool ok = version == KIDX_VERSION;
+    if (!ok) kly_log_error("assets: %s is not an asset index this engine reads (version %lld)", path, (long long)version);
+    KlyStrBuf cooked = { 0 };
+    uint32_t missing = 0;
+    kly_kdl_foreach_child(&doc.root, n) {
+        if (!ok) break;
+        if (strcmp(n->name, "asset") != 0) continue;
+        uint64_t guid = kly_kdl_as_uint(kly_kdl_get_arg(n, 0), 0);
+        const char *rel = kly_kdl_as_str(kly_kdl_get_prop(n, "path"), NULL);
+        if (!guid || !rel || find_guid(db, guid)) {
+            kly_log_error("assets: %s: line %u: a bad or repeated asset entry", path, n->line);
+            ok = false;
+            break;
+        }
+        Asset *a = asset_new(db, rel);
+        a->guid = guid;
+        a->type = type_from_name(kly_kdl_as_str(kly_kdl_get_prop(n, "type"), "unknown"));
+        a->content_hash = kly_kdl_as_uint(kly_kdl_get_prop(n, "hash"), 0);
+        a->cooked_key = kly_kdl_as_uint(kly_kdl_get_prop(n, "key"), 0);
+        a->state = a->cooked_key ? KLY_COOK_READY : KLY_COOK_NONE;
+        a->salt_known = true;
+        bind_settings(a);
+        if (a->cooked_key) {
+            kly_sb_clear(&cooked);
+            cooked_file_path(db, a->guid, a->cooked_key, &cooked);
+            if (!kly_fs_exists(kly_sb_cstr(&cooked))) {
+                if (missing++ < 8) kly_log_error("assets: %s: the cooked file of %s is missing", path, a->path);
+            }
+        }
+        install(db, a);
+    }
+    kly_sb_free(&cooked);
+    kly_kdl_free(&doc);
+    if (missing) {
+        kly_log_error("assets: %u cooked file(s) missing from %s", missing, db->cooked_dir);
+        ok = false;
+    }
+    if (ok && db->assets.len > 1) qsort(db->assets.data, db->assets.len, sizeof(Asset *), cmp_asset_path);
+    return ok;
+}
+
+bool kly_assets_indexed(const KlyAssetDb *db) { return db && db->indexed; }
+const char *kly_assets_cooked_dir(const KlyAssetDb *db) { return db ? db->cooked_dir : NULL; }

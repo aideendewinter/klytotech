@@ -326,6 +326,10 @@ typedef struct KlyBuildDesc {
     /* Debug only: also AddressSanitizer. The host must itself be an ASan
      * build, otherwise the library won't load. */
     bool asan;
+    /* zig cc only: cross-compile for this target triple
+     * ("x86_64-windows-gnu", "x86_64-linux-gnu"; NULL = the host). The
+     * output then has the target's library extension. */
+    const char *target;
 } KlyBuildDesc;
 
 typedef struct KlyBuildResult {
