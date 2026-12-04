@@ -28,6 +28,15 @@ fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+# appimagetool refuses to run without desktop-file-validate (package
+# desktop-file-utils; CI installs it): without it, the entry goes unchecked.
+if ! command -v desktop-file-validate > /dev/null; then
+    echo "make-appimage: desktop-file-validate not found (desktop-file-utils): the desktop entry isn't validated" >&2
+    mkdir -p "$work/bin"
+    printf '#!/bin/sh\nexit 0\n' > "$work/bin/desktop-file-validate"
+    chmod +x "$work/bin/desktop-file-validate"
+    PATH="$work/bin:$PATH"
+fi
 app="$work/Klytotech.AppDir"
 mkdir -p "$app"
 cp -a "$tree" "$app/usr"

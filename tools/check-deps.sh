@@ -24,6 +24,8 @@
 # Packages fetched only on hosts that create symlinks freely (the Linux Slang
 # release) may hold symlinks; see `host_only` below.
 #
+# Every package also needs its third-party notice (notice_check below).
+#
 # Exits 1 if any problem is found. Needs curl, git and python3.
 #
 #   tools/check-deps.sh [build.zig.zon]

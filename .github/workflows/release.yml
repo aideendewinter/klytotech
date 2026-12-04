@@ -111,7 +111,7 @@ jobs:
           echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
           echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache" >> "$GITHUB_ENV"
       - name: Tools (lavapipe, osslsigncode)
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev osslsigncode
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev osslsigncode desktop-file-utils
       - name: Install trees
         run: |
           for t in x86_64-linux x86_64-windows; do
