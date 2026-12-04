@@ -86,6 +86,7 @@ static int map_button(KlyMouseButton b) {
  * request. */
 bool ed_platform_feed(KlyEditor *ed, const KlyEvent *ev);
 bool ed_platform_feed(KlyEditor *ed, const KlyEvent *ev) {
+    if (ed_input_capture_event(ed, ev)) return false; /* the Input Map panel is capturing a binding */
     ImGuiIO *io = igGetIO_Nil();
     switch (ev->type) {
     case KLY_EVENT_QUIT:

@@ -22,8 +22,13 @@
  * panel's live debug: active states, transitions and motions glow,
  * parameter values and blend weights show on their nodes.
  *
+ * New Animation Graph writes assets/anim/<name>.kgraph (an empty animation
+ * graph) with its .kmeta, opens it, and gives it to the selected entity's
+ * KlyAnimator when that has none yet.
+ *
  * UI anchors: agraph.edit.<file>, agraph.compile, agraph.preview,
- * agraph.param.<name>, agraph.state.<layer>.<state>, agraph.fade.<layer>.<state>. */
+ * agraph.param.<name>, agraph.state.<layer>.<state>, agraph.fade.<layer>.<state>,
+ * agraph.name, agraph.new. */
 #include "ed_anim.h"
 #include "ed_imgui.h"
 #include "ed_types.h"
@@ -56,6 +61,7 @@ typedef struct EdGraphPreview {
     uint64_t files_frame;
     KlyGraphDiagList diags;
     char status[200];
+    char new_name[64];
 } EdGraphPreview;
 
 static EdGraphPreview *gp(EdAnim *a) {
@@ -283,6 +289,86 @@ const char *kly_editor_anim_graph_state(const KlyEditor *ed, uint32_t layer) {
     return layer < KLY_MIN(n, 8u) ? info[layer].state_name : NULL;
 }
 
+/* ---- new graphs ---- */
+
+bool ed_new_asset_path(KlyEditor *ed, const char *dir_rel, const char *name, const char *ext, KlyStrBuf *abs, KlyStrBuf *rel);
+bool ed_write_kmeta(const char *abs_path, uint64_t guid);
+uint64_t ed_fresh_asset_guid(KlyEditor *ed);
+
+static bool is_anim_graph_file(const char *abs) {
+    size_t n = 0;
+    char *t = kly_fs_read(abs, &n);
+    bool yes = t && strstr(t, "type=\"animation\"") && strstr(t, "type=\"animation\"") - t < 256;
+    kly_free(t);
+    return yes;
+}
+
+bool kly_editor_anim_graph_new(KlyEditor *ed, const char *name) {
+    EdAnim *a = ed_anim(ed);
+    if (!a || !ed->project) return false;
+    KlyEcs *ecs = ed->ecs;
+    KlyEntity e = ed->selected && kly_entity_alive(ecs, ed->selected) ? ed->selected : 0;
+    const char *en = e ? kly_entity_name(ecs, e) : NULL;
+    const char *nm = name && name[0] ? name : en && en[0] ? en : "graph";
+    KlyStrBuf abs = { 0 }, rel = { 0 };
+    bool ok = false;
+    uint64_t guid = 0;
+    if (ed_new_asset_path(ed, "anim", nm, "kgraph", &abs, &rel)) {
+        static const char text[] = "graph type=\"animation\" version=1\n";
+        KlyStr dir = kly_path_dirname(kly_sb_str(&abs));
+        char *ds = kly_strndup(dir.ptr, dir.len);
+        kly_fs_mkdirs(ds);
+        kly_free(ds);
+        guid = ed_fresh_asset_guid(ed);
+        ok = kly_fs_write(kly_sb_cstr(&abs), text, sizeof text - 1) && ed_write_kmeta(kly_sb_cstr(&abs), guid);
+        if (ok) {
+            ed_files_synced(ed, kly_sb_cstr(&abs));
+            kly_editor_assets_poll(ed);
+            gp(a)->files_frame = 0; /* the list rescans */
+            ok = kly_editor_anim_graph_open(ed, kly_sb_cstr(&rel));
+        } else {
+            snprintf(gp(a)->status, sizeof gp(a)->status, "Could not write %s", kly_sb_cstr(&rel));
+        }
+    }
+    /* the selected animator without a graph gets it */
+    const KlyAnimator *an = e ? kly_get(ecs, e, KlyAnimator) : NULL;
+    if (ok && an && !an->graph && ed->undo && ed_entity_zone(ed, e) == ed->zones.active) {
+        kly_undo_set_field(ed->undo, e, KLY_ID(KlyAnimator), "graph", &guid);
+        ed_zones_mark_dirty(ed, ed_entity_zone(ed, e));
+        snprintf(gp(a)->status, sizeof gp(a)->status, "Created %s for %s", kly_sb_cstr(&rel), en && en[0] ? en : "the selection");
+    } else if (ok) {
+        snprintf(gp(a)->status, sizeof gp(a)->status, "Created %s", kly_sb_cstr(&rel));
+    }
+    kly_sb_free(&abs);
+    kly_sb_free(&rel);
+    return ok;
+}
+
+/* The animation graph a newly placed model of `model_path` gets: the
+ * project's graph with the model's name (anim/greeter.kgraph for
+ * kit/greeter.gltf), else its only animation graph, else none. */
+uint64_t ed_anim_default_graph(KlyEditor *ed, const char *model_path);
+uint64_t ed_anim_default_graph(KlyEditor *ed, const char *model_path) {
+    KlyAssetDb *db = kly_editor_assets(ed);
+    if (!db) return 0;
+    KlyStr stem = kly_path_stem(kly_str(model_path));
+    uint64_t only = 0, named = 0;
+    uint32_t count = 0;
+    for (uint32_t i = 0, n = kly_assets_count(db); i < n; i++) {
+        KlyAssetInfo info;
+        if (!kly_assets_at(db, i, &info) || !kly_str_eq_c(kly_path_extension(kly_str(info.path)), "kgraph")) continue;
+        KlyStrBuf abs = { 0 };
+        kly_sb_appendf(&abs, "%s/assets/%s", ed->root, info.path);
+        bool anim = is_anim_graph_file(kly_sb_cstr(&abs));
+        kly_sb_free(&abs);
+        if (!anim) continue;
+        count++;
+        only = info.ref;
+        if (!named && kly_str_eq(kly_path_stem(kly_str(info.path)), stem)) named = info.ref;
+    }
+    return named ? named : count == 1 ? only : 0;
+}
+
 /* ---- panel ---- */
 
 void ed_anim_graphs_panel(KlyEditor *ed, void *user) {
@@ -291,6 +377,14 @@ void ed_anim_graphs_panel(KlyEditor *ed, void *user) {
     if (!a) return;
     EdGraphPreview *p = gp(a);
     refresh_files(a);
+    igSetNextItemWidth(160);
+    igInputTextWithHint("##agname", "name (default: the selection's)", p->new_name, sizeof p->new_name, 0, NULL, NULL);
+    ed_kui_anchor("agraph.name");
+    igSameLine(0, 4);
+    if (kui_button_primary(KUI_ICON_PLUS " New Animation Graph")) kly_editor_anim_graph_new(ed, p->new_name);
+    ed_kui_anchor("agraph.new");
+    kui_tooltip("Writes assets/anim/<name>.kgraph and opens it in the Graph panel; the selected entity's KlyAnimator "
+                "gets it when it has no graph yet");
     kui_heading("Animation graphs");
     kly_vec_foreach(char *, f, &p->files) {
         igPushID_Str(*f);

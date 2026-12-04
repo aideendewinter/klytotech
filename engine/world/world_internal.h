@@ -101,6 +101,8 @@ struct KlyProject {
     KlyProjectContent content;
     KlyVec(PairRec) pairs;
     KlyZoneKey start_zone;
+    uint64_t player_character;  /* .kchar asset GUID, 0 = none */
+    KlyKdlDoc extras;           /* project.kproj nodes kept verbatim */
     KlyZoneMergeFn merge_fn;
     void *merge_user;
     SectionDescVec sections;
@@ -175,5 +177,8 @@ void kdl_err(KlyStrBuf *err, const char *file, uint32_t line, const char *fmt, .
 /* Reads three integer arguments starting at index first. */
 bool kdl_ivec3_args(const KlyKdlNode *n, uint32_t first, KlyIVec3 *out);
 bool kdl_str_arg(const KlyKdlNode *n, uint32_t i, const char **out);
+/* Replaces a doc's top-level node `name` by a copy of node (NULL removes
+ * it), in its old place, else after the last of `after`, else first. */
+void kdl_set_top_node(KlyKdlDoc *doc, const char *name, const KlyKdlNode *node, const char *const *after, uint32_t after_count);
 
 #endif

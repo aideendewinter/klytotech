@@ -808,6 +808,10 @@ KlyEntity kly_runtime_spawn_player(KlyRuntime *rt, const KlyPlayerDesc *d) {
         kly_set(ecs, e, KlyCollider, { .type = KLY_SHAPE_CAPSULE, .radius = 0.4f, .half_height = 0.5f });
         if (desc.walk) kly_set(ecs, e, KlyCharacterBody, { .radius = 0.4f, .height = 1.8f, .step_height = 0.4f });
     }
+    /* The project's player character (project.kproj `player character=`):
+     * baked onto the player like any KlyCharacterAsset entity. */
+    uint64_t look = kly_project_player_character(rt->project);
+    if (look) kly_set(ecs, e, KlyCharacterAsset, { .asset = look });
     kly_runtime_view_follow(rt, desc.view, guid);
     return e;
 }

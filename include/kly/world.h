@@ -110,6 +110,9 @@ typedef struct KlyProjectDesc {
 KlyProject *kly_project_create(const KlyProjectDesc *desc);
 void kly_project_destroy(KlyProject *p);
 const char *kly_project_name(const KlyProject *p);
+/* The project's title (`project "<title>"` in project.kproj; the folder
+ * name stays). Empty or NULL = "Untitled". */
+void kly_project_set_name(KlyProject *p, const char *name);
 const char *kly_project_version(const KlyProject *p);
 void kly_project_set_version(KlyProject *p, const char *version);
 KlyEcs *kly_project_ecs(const KlyProject *p);
@@ -118,6 +121,10 @@ KlyEcs *kly_project_ecs(const KlyProject *p);
 void kly_project_add_module(KlyProject *p, const char *name);
 uint32_t kly_project_module_count(const KlyProject *p);
 const char *kly_project_module(const KlyProject *p, uint32_t i);
+bool kly_project_remove_module(KlyProject *p, uint32_t i);
+/* Renames module i (false: out of range, empty, or another module's name). */
+bool kly_project_set_module(KlyProject *p, uint32_t i, const char *name);
+bool kly_project_move_module(KlyProject *p, uint32_t from, uint32_t to);
 
 /* Project-level content permissions (`content nudity=#true young-ages=#true`
  * in project.kproj, written only when one is set). Both default to off:
@@ -135,6 +142,18 @@ KlyProjectContent kly_project_content(const KlyProject *p);
 void kly_project_set_start_zone(KlyProject *p, KlyZoneKey zone);
 KlyZoneKey kly_project_start_zone(const KlyProject *p);
 
+/* The player's character: a .kchar asset GUID (`player character=<guid>`
+ * in project.kproj), which the runtime puts on the player it spawns
+ * (KlyCharacterAsset); 0 = none. */
+void kly_project_set_player_character(KlyProject *p, uint64_t guid);
+uint64_t kly_project_player_character(const KlyProject *p);
+
+/* Top-level project.kproj nodes this module doesn't use, kept as read and
+ * written back after its own (other modules' and tools' settings). */
+KlyKdlDoc *kly_project_extras(KlyProject *p);
+/* Replaces the extras node `name` by a copy of node (NULL removes it). */
+void kly_project_extras_set(KlyProject *p, const char *name, const KlyKdlNode *node);
+
 /* ---- worlds ------------------------------------------------------------ */
 
 typedef struct KlyWorldDesc {
@@ -151,6 +170,19 @@ KlyWorld *kly_project_world_create(KlyProject *p, const KlyWorldDesc *desc);
 KlyWorld *kly_project_world(const KlyProject *p, const char *key);
 uint32_t kly_project_world_count(const KlyProject *p);
 KlyWorld *kly_project_world_at(const KlyProject *p, uint32_t i); /* creation order */
+/* Removes a world from the project: its zones (and their entities), its
+ * pair, edges and portal edges of other worlds' zones into it, and the
+ * start zone when it is in it. Files are the caller's business. */
+bool kly_project_world_remove(KlyProject *p, const char *key);
+/* The same, keeping the world (zones, settings, extras) for a later attach
+ * (an editor's undo): it is out of the project's lists and its entities
+ * are gone until then. Attach puts it back at position index (entities
+ * made again); destroy frees one that stayed detached. */
+KlyWorld *kly_project_world_detach(KlyProject *p, const char *key);
+bool kly_project_world_attach(KlyProject *p, KlyWorld *w, uint32_t index);
+void kly_world_destroy_detached(KlyWorld *w);
+/* Moves a world to position index of the list (project.kproj order). */
+bool kly_project_world_move(KlyProject *p, const char *key, uint32_t index);
 
 KlyProject *kly_world_project(const KlyWorld *w);
 const char *kly_world_key(const KlyWorld *w);
@@ -162,6 +194,15 @@ uint64_t kly_world_seed(const KlyWorld *w);
 uint32_t kly_world_hlod_levels(const KlyWorld *w);
 KlyEntity kly_world_entity(const KlyWorld *w);
 bool kly_world_cell_size_valid(KlyIVec3 size);
+/* World settings (under the write lock). False on an invalid value: cell
+ * sides powers of two that keep the overlap at most half the smallest one,
+ * the overlap within [0, half the smallest side], 1..16 HLOD levels. A new
+ * cell size keeps every zone's cells (their metres change); paired worlds
+ * must be given the same size by the caller. */
+bool kly_world_set_seed(KlyWorld *w, uint64_t seed);
+bool kly_world_set_cell_size(KlyWorld *w, KlyIVec3 size);
+bool kly_world_set_overlap(KlyWorld *w, float overlap_m);
+bool kly_world_set_hlod_levels(KlyWorld *w, uint32_t levels);
 
 /* Free-form top-level nodes written verbatim into the .kworld file, in
  * insertion order: generator regions ("generator"), the environment
@@ -169,6 +210,10 @@ bool kly_world_cell_size_valid(KlyIVec3 size);
  * module does not understand when reading. Owners edit this doc directly,
  * under kly_project_write_lock; job threads read it under the reader lock. */
 KlyKdlDoc *kly_world_extras(KlyWorld *w);
+/* Replaces the extras node `name` by a copy of node (NULL removes it),
+ * under the write lock: in its old place, else after the last node named
+ * in `after`, else first. */
+void kly_world_extras_set(KlyWorld *w, const char *name, const KlyKdlNode *node, const char *const *after, uint32_t after_count);
 
 /* Worlds paired for shifts (same cell size). mirror = tier the partner's
  * zone is kept at while the zone is Full: false = Prefetch, true = LOD. */
@@ -177,6 +222,8 @@ typedef struct KlyWorldPair {
     bool mirror_lod;
 } KlyWorldPair;
 bool kly_project_pair_worlds(KlyProject *p, const char *a, const char *b, bool mirror_lod);
+/* Removes the pair a world is in (false if it has none). */
+bool kly_project_unpair_world(KlyProject *p, const char *key);
 uint32_t kly_project_pair_count(const KlyProject *p);
 KlyWorldPair kly_project_pair(const KlyProject *p, uint32_t i);
 /* The world paired with w, or NULL. */

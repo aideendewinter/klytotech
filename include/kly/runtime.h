@@ -691,7 +691,8 @@ typedef struct KlyPlayerDesc {
 } KlyPlayerDesc;
 
 /* New game: spawns the player (Global save profile, KlyDynamic, KlyPlayer,
- * kinematic capsule) and makes the view follow it. */
+ * kinematic capsule, and the project's player character as a
+ * KlyCharacterAsset when it names one) and makes the view follow it. */
 KlyEntity kly_runtime_spawn_player(KlyRuntime *rt, const KlyPlayerDesc *desc);
 
 /* A new game: spawns the player in the start zone (at an entity named

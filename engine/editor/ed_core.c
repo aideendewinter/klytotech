@@ -288,12 +288,22 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_register_panel(ed, "Timeline", "\xef\x80\x88", ed_anim_timeline_panel, NULL, 0);    /* film */
     ed_register_panel(ed, "Anim Graphs", KUI_ICON_GRAPH, ed_anim_graphs_panel, NULL, 0);
     ed_register_panel(ed, "Cameras", "\xef\x80\xb0", ed_anim_cameras_panel, NULL, 0);       /* camera */
+    ed_register_panel(ed, "Splines", "\xef\x8c\x98", ed_anim_splines_panel, NULL, 0);    /* bezier-curve */
     ed_register_panel(ed, "Rig Setup", KUI_ICON_GEAR, ed_anim_rig_panel, NULL, 0);
     ed_register_panel(ed, "Dope Sheet", "\xef\x88\x99", ed_anim_dope_panel, NULL, 0);    /* diamond */
     ed_register_panel(ed, "Graph Editor", KUI_ICON_CHART, ed_anim_graph_panel, NULL, 0);
     ed_register_panel(ed, "Character", KUI_ICON_HAND, ed_char_panel, NULL, 0);
     ed_register_panel(ed, "Shader Graph", KUI_ICON_BRUSH, ed_shader_panel, NULL, 0);
+    ed_register_panel(ed, "Project Settings", KUI_ICON_GEAR, ed_settings_panel, NULL, 0);
+    ed_register_panel(ed, "World Settings", KUI_ICON_GLOBE, ed_world_settings_panel, NULL, 0);
+    ed_register_panel(ed, "Environment", KUI_ICON_EYE, ed_environment_panel, NULL, 0);
+    ed_register_panel(ed, "Input Map", KUI_ICON_HAND, ed_input_panel, NULL, 0);
     ed_find_panel(ed, "Viewport")->no_padding = true;
+    /* opened from the File and View menus and the world breadcrumb */
+    ed_find_panel(ed, "Project Settings")->open = false;
+    ed_find_panel(ed, "World Settings")->open = false;
+    ed_find_panel(ed, "Environment")->open = false;
+    ed_find_panel(ed, "Input Map")->open = false;
     ed_find_panel(ed, "Graph")->open = false;
     ed_find_panel(ed, "Character")->open = false; /* opened from the View menu or kly_editor_show_panel */
     ed_find_panel(ed, "Shader Graph")->open = false;
@@ -504,6 +514,13 @@ static void toolbar(KlyEditor *ed, float y, float w, float h) {
                 kly_editor_set_active_zone(ed, kly_world_key(wi), cell);
             }
         }
+        igSeparator();
+        if (igMenuItem_Bool(KUI_ICON_PLUS "  New World...", NULL, false, true)) kly_editor_run_command(ed, "file.new_world");
+        ed_kui_anchor("crumb.new_world");
+        if (igMenuItem_Bool(KUI_ICON_GEAR "  World Settings", NULL, false, true)) kly_editor_show_panel(ed, "World Settings", true);
+        ed_kui_anchor("crumb.world_settings");
+        if (igMenuItem_Bool(KUI_ICON_EYE "  Environment", NULL, false, true)) kly_editor_show_panel(ed, "Environment", true);
+        ed_kui_anchor("crumb.environment");
         igEndPopup();
     }
     if (igBeginPopup("crumb_zone", 0)) {
@@ -643,6 +660,11 @@ static void build_default_layout(KlyEditor *ed, ImGuiID dock, float w, float h) 
     igDockBuilderDockWindow("Anim Graphs", bottom);
     igDockBuilderDockWindow("Shader Graph", right);
     igDockBuilderDockWindow("Rig Setup", right);
+    igDockBuilderDockWindow("Project Settings", right);
+    igDockBuilderDockWindow("World Settings", right);
+    igDockBuilderDockWindow("Environment", right);
+    igDockBuilderDockWindow("Input Map", right);
+    igDockBuilderDockWindow("Splines", right);
     igDockBuilderDockWindow("Cameras", bottom);
     kly_vec_foreach(EdPanel, p, &ed->panels) if (p->owner) igDockBuilderDockWindow(p->name, bottom);
     igDockBuilderFinish(dock);

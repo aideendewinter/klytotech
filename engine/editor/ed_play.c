@@ -63,6 +63,7 @@ typedef struct BuildJob {
 
 struct EdPlay {
     KlyEditor *ed;
+    KlyZoneKey start_at;       /* Play from here: the zone the game starts in (0 = the project's) */
     KlyPlayState state;
     EdShm *shm;
     EdPlayShared *sh;
@@ -119,6 +120,15 @@ static void snapshot(KlyEditor *ed, const char *include, KlyStrBuf *out, KlyStrB
     kly_kdl_prop(&doc, h, "root", kly_kdl_str(&doc, ed->root));
     kly_kdl_prop(&doc, h, "world", kly_kdl_str(&doc, kly_world_key(ed->zones.world)));
     kly_kdl_prop(&doc, h, "engine_include", kly_kdl_str(&doc, include));
+    if (ed->play && ed->play->start_at) {
+        /* Play from here: the child starts the game in this zone */
+        KlyWorld *sw = NULL;
+        char fq[KLY_ZONE_FQID_MAX];
+        if (kly_project_zone_resolve(ed->project, ed->play->start_at, &sw) && sw) {
+            kly_world_zone_fqid(sw, ed->play->start_at, fq, sizeof fq);
+            kly_kdl_prop(&doc, h, "start", kly_kdl_str(&doc, fq));
+        }
+    }
     KlyKdlNode *a = kly_kdl_add(&doc, &doc.root, "active");
     kly_kdl_arg(&doc, a, kly_kdl_int(ed->zones.anchor.x));
     kly_kdl_arg(&doc, a, kly_kdl_int(ed->zones.anchor.y));
@@ -298,6 +308,16 @@ static void fail_start(EdPlay *p, const char *fmt, ...) {
         pp->open = true;
         pp->focus = 3;
     }
+}
+
+bool ed_play_start_at(KlyEditor *ed, KlyZoneKey zone);
+bool ed_play_start_at(KlyEditor *ed, KlyZoneKey zone) {
+    EdPlay *p = ed->play;
+    if (!p || !ed->project || ed_play_running(ed)) return false;
+    p->start_at = zone;
+    bool ok = kly_editor_play_start(ed);
+    p->start_at = 0;
+    return ok;
 }
 
 bool kly_editor_play_start(KlyEditor *ed) {

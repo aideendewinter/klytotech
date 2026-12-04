@@ -418,6 +418,21 @@ static bool ref_field(DrawCtx *c, const char *label, const KlyFieldDesc *f, uint
     return ch;
 }
 
+/* Reference pickers for panels that edit data outside the ECS (timeline
+ * inspectors): the same drop-down, pick button and Copy as the Inspector's,
+ * anchored inspector.field.<scope>.<label> / inspector.pick.<scope>.<label>.
+ * Inside a kui_props table. */
+bool ed_ref_guid_field(KlyEditor *ed, const char *scope, const char *label, uint64_t *guid) {
+    DrawCtx c = { .ed = ed, .reg = kly_ecs_types(ed->ecs), .comp_name = scope, .where = "", .entity = ED_REF_OWNER };
+    return ref_field(&c, label, NULL, guid, REF_GUID);
+}
+
+bool ed_ref_asset_field(KlyEditor *ed, const char *scope, const char *label, const char *kinds, uint64_t *guid) {
+    DrawCtx c = { .ed = ed, .reg = kly_ecs_types(ed->ecs), .comp_name = scope, .where = "" };
+    KlyFieldDesc f = { .name = label, .asset_kind = kinds, .asset_ref = true };
+    return ref_field(&c, label, &f, guid, REF_ASSET);
+}
+
 static bool draw_struct_fields(DrawCtx *c, const KlyTypeDesc *t, void *base) {
     bool changed = false;
     for (uint32_t i = 0; i < t->field_count; i++) {
@@ -881,7 +896,9 @@ void ed_inspector_panel(KlyEditor *ed, void *user) {
     }
     KlyEntity e = ed->selected;
     /* A pick ends with the selection it was armed for, or with Escape. */
-    if (ed->ref_pick.kind && (ed->ref_pick.entity != e || igIsKeyPressed_Bool(ImGuiKey_Escape, false))) ed_ref_pick_cancel(ed);
+    if (ed->ref_pick.kind && ((ed->ref_pick.entity != e && ed->ref_pick.entity != ED_REF_OWNER) ||
+                              igIsKeyPressed_Bool(ImGuiKey_Escape, false)))
+        ed_ref_pick_cancel(ed);
     if (ed->ref_pick.kind) kui_text_accent(KUI_ICON_CROSSHAIRS " %s", ed->ref_pick.kind == ED_PICK_ZONE ? "Click a zone on the Zone Map (Esc cancels)"
                                                                                             : "Click an entity in the viewport or the outliner (Esc cancels)");
     if (!e || !kly_entity_alive(ed->ecs, e)) {
