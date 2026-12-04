@@ -391,6 +391,27 @@ uint32_t kly_input_map_action_count(const KlyInputMap *m);
 const char *kly_input_map_action_name(const KlyInputMap *m, uint32_t action);
 KlyActionKind kly_input_map_action_kind(const KlyInputMap *m, uint32_t action);
 uint32_t kly_input_map_binding_count(const KlyInputMap *m, uint32_t action);
+bool kly_input_map_action_clamp(const KlyInputMap *m, uint32_t action);
+/* A binding as stored (scale and threshold normalised by bind). */
+KlyBinding kly_input_map_binding(const KlyInputMap *m, uint32_t action, uint32_t i);
+/* Editing (an editor's input map; a live KlyInput must not be sampling
+ * the map while actions are removed or reordered). */
+bool kly_input_map_set_binding(KlyInputMap *m, uint32_t action, uint32_t i, const KlyBinding *b);
+bool kly_input_map_remove_binding(KlyInputMap *m, uint32_t action, uint32_t i);
+bool kly_input_map_remove_action(KlyInputMap *m, uint32_t action);
+/* False when another action has the name (or it is empty). */
+bool kly_input_map_rename_action(KlyInputMap *m, uint32_t action, const char *name);
+void kly_input_map_set_kind(KlyInputMap *m, uint32_t action, KlyActionKind kind);
+bool kly_input_map_move_action(KlyInputMap *m, uint32_t from, uint32_t to);
+/* The KDL binding node of a source ("key", "mouse-axis", ...) and the name
+ * of a control ("Space", "left", "south", "left_x", "x"); "" if unnamed. */
+const char *kly_binding_source_name(KlyBindingSource src);
+const char *kly_binding_code_name(KlyBindingSource src, int32_t code);
+/* Parses a control name for a source; -1 if unknown. */
+int32_t kly_binding_code_from_name(KlyBindingSource src, const char *name);
+/* Number of named controls of a source and the i-th one's code (pickers). */
+uint32_t kly_binding_code_count(KlyBindingSource src);
+int32_t kly_binding_code_at(KlyBindingSource src, uint32_t i);
 /* Hash of action names, kinds and bindings (recordings store it). */
 uint64_t kly_input_map_hash(const KlyInputMap *m);
 

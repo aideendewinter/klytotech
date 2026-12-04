@@ -120,3 +120,28 @@ const char *input_pad_axis_name(int32_t code) {
     return code >= 0 && code < (int32_t)KLY_ARRAY_COUNT(pad_axis_names) ? pad_axis_names[code].name
                                                                           : "";
 }
+
+uint32_t kly_binding_code_count(KlyBindingSource src) {
+    switch (src) {
+    case KLY_BIND_KEY: return (uint32_t)KLY_ARRAY_COUNT(key_names);
+    case KLY_BIND_MOUSE_BUTTON: return (uint32_t)KLY_ARRAY_COUNT(mouse_names);
+    case KLY_BIND_MOUSE_AXIS:
+    case KLY_BIND_MOUSE_WHEEL: return 2;
+    case KLY_BIND_GAMEPAD_BUTTON: return (uint32_t)KLY_ARRAY_COUNT(pad_button_names);
+    case KLY_BIND_GAMEPAD_AXIS: return (uint32_t)KLY_ARRAY_COUNT(pad_axis_names);
+    }
+    return 0;
+}
+
+int32_t kly_binding_code_at(KlyBindingSource src, uint32_t i) {
+    if (i >= kly_binding_code_count(src)) return -1;
+    switch (src) {
+    case KLY_BIND_KEY: return key_names[i].code;
+    case KLY_BIND_MOUSE_BUTTON: return mouse_names[i].code;
+    case KLY_BIND_MOUSE_AXIS:
+    case KLY_BIND_MOUSE_WHEEL: return (int32_t)i;
+    case KLY_BIND_GAMEPAD_BUTTON: return pad_button_names[i].code;
+    case KLY_BIND_GAMEPAD_AXIS: return pad_axis_names[i].code;
+    }
+    return -1;
+}

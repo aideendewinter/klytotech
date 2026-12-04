@@ -30,7 +30,10 @@
  *   ed_assets.c     asset database, hot reload, Assets panel
  *   ed_console.c    console and log sink
  *   ed_anim_*.c     animation tools: Animation panel, Dope Sheet, Graph
- *                   Editor, pose mode (internals in ed_anim.h) */
+ *                   Editor, pose mode (internals in ed_anim.h)
+ *   ed_settings.c   Project Settings, World Settings, New World, pairs
+ *   ed_environment.c Environment panel (a world's sky, fog, grade)
+ *   ed_input.c      Input Map panel (input.kdl), live binding capture */
 #ifndef KLY_ED_INTERNAL_H
 #define KLY_ED_INTERNAL_H
 
@@ -62,6 +65,8 @@ typedef struct EdAssets EdAssets;
 typedef struct EdAnim EdAnim;
 typedef struct EdChar EdChar;
 typedef struct EdShader EdShader;
+typedef struct EdSettings EdSettings;
+typedef struct EdInput EdInput;
 typedef struct KlyAssetDb KlyAssetDb;
 typedef struct KlyMaterialShaderData KlyMaterialShaderData;
 typedef struct KlyMaterialFile KlyMaterialFile;
@@ -760,6 +765,8 @@ struct KlyEditor {
     EdAnim *anim;                   /* animation tools (ed_anim.h) */
     EdChar *chr;                    /* Character panel (ed_char.c) */
     EdShader *shader;               /* Shader Graph panel (ed_shader.c) */
+    EdSettings *settings;           /* Project / World Settings, Environment (ed_settings.c) */
+    EdInput *input;                 /* Input Map panel, input.kdl (ed_input.c) */
     KlyGraphRegistry *graphs;
     struct KlyTypeRegistry *graph_types;  /* props types of graph node sets */
     EdGraphView *graph_view;
@@ -866,6 +873,60 @@ typedef bool (*EdSectionReadFn)(void *user, KlyZoneKey zone, const KlyKdlNode *n
 typedef void (*EdSectionDiscardFn)(void *user, KlyZoneKey zone);
 void *ed_register_zone_section(KlyEditor *ed, const char *name, EdSectionWriteFn w, EdSectionReadFn r,
                                EdSectionDiscardFn discard, void *user);
+
+/* Project and world settings (ed_settings.c, ed_environment.c). */
+void ed_settings_panel(KlyEditor *ed, void *user);        /* "Project Settings" */
+void ed_world_settings_panel(KlyEditor *ed, void *user);  /* "World Settings" */
+void ed_environment_panel(KlyEditor *ed, void *user);     /* "Environment" */
+void ed_settings_free(KlyEditor *ed);
+EdSettings *ed_settings_state(KlyEditor *ed);
+/* A refusal's message (the panels show it; kly_editor_settings_error). */
+void ed_settings_fail(KlyEditor *ed, const char *fmt, ...) KLY_PRINTF(2, 3);
+/* The world the World Settings and Environment panels edit (the active
+ * one unless another was picked there). */
+KlyWorld *ed_settings_world(KlyEditor *ed);
+/* Moves the folders of worlds deleted since the last save to
+ * .klyto/trash (before the project files are written). */
+void ed_settings_flush_deleted(KlyEditor *ed);
+/* Worlds deleted since the last save (an unsaved change each). */
+uint32_t ed_settings_deleted_count(KlyEditor *ed, KlyStrBuf *names);
+/* Opens Project Settings on the New World form. */
+void ed_settings_new_world_form(KlyEditor *ed);
+/* The world picker of World Settings and Environment; an asset field
+ * listing the assets with one of the extensions. */
+void ed_settings_world_picker(KlyEditor *ed);
+bool ed_settings_asset_field(KlyEditor *ed, const char *label, uint64_t *guid, const char *const *exts, uint32_t n);
+/* A gesture's world edit: the worlds' settings before it, then one undo
+ * step when it ends if anything changed (ed_settings.c). */
+void ed_world_edit_begin(KlyEditor *ed, KlyWorld *w);
+bool ed_world_edit_active(const KlyEditor *ed);
+void ed_world_edit_end(KlyEditor *ed, const char *label);
+/* Writes an environment into a world's `environment` node (live: the
+ * viewport reads it); NULL removes the node. */
+struct KlyEnvironmentDesc;
+void ed_world_put_environment(KlyWorld *w, const struct KlyEnvironmentDesc *env);
+/* The world stops being shown or edited (deleted, undone): another world
+ * becomes active, its terrain is dropped. */
+void ed_world_leave(KlyEditor *ed, KlyWorld *w);
+void ed_terrain_forget_world(KlyEditor *ed, KlyWorld *w);
+
+/* Input map (ed_input.c): input.kdl as the editor holds it. */
+void ed_input_open(KlyEditor *ed);
+void ed_input_close(KlyEditor *ed);
+/* The editor's input.kdl (false: it holds none). */
+bool ed_input_text(KlyEditor *ed, KlyStrBuf *out);
+/* A platform event while a binding is being captured: consumed (true). */
+bool ed_input_capture_event(KlyEditor *ed, const KlyEvent *ev);
+void ed_input_panel(KlyEditor *ed, void *user);
+/* The default map new projects get (the walkthrough's actions). */
+const char *ed_input_default_text(void);
+
+/* Character documents (ed_char.c): a .kchar asset edited in the Character
+ * panel, saved with the documents. */
+uint32_t ed_char_doc_unsaved(KlyEditor *ed, KlyStrBuf *names);
+bool ed_char_doc_save(KlyEditor *ed);
+bool ed_char_doc_holds(KlyEditor *ed, const char *abs, bool *dirty);
+bool ed_char_doc_reload(KlyEditor *ed, const char *abs);
 
 /* Build panel (ed_build.c). */
 EdBuild *ed_build_create(KlyEditor *ed);

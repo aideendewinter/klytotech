@@ -153,6 +153,7 @@ KlyProject *kly_project_create(const KlyProjectDesc *desc) {
     p->version = kly_strdup(desc && desc->version ? desc->version : "0.1.0");
     p->ecs = desc ? desc->ecs : NULL;
     kly_kdl_init(&p->link_extras);
+    kly_kdl_init(&p->extras);
     return p;
 }
 
@@ -191,6 +192,7 @@ void kly_project_destroy(KlyProject *p) {
     kly_vec_free(&p->pairs);
     kly_vec_free(&p->sections);
     kly_kdl_free(&p->link_extras);
+    kly_kdl_free(&p->extras);
     kly_cond_destroy(&p->lock.c);
     kly_mutex_destroy(&p->lock.m);
     kly_free(p->name);
@@ -199,6 +201,10 @@ void kly_project_destroy(KlyProject *p) {
 }
 
 const char *kly_project_name(const KlyProject *p) { return p->name; }
+void kly_project_set_name(KlyProject *p, const char *name) {
+    kly_free(p->name);
+    p->name = kly_strdup(name && name[0] ? name : "Untitled");
+}
 const char *kly_project_version(const KlyProject *p) { return p->version; }
 void kly_project_set_version(KlyProject *p, const char *version) {
     kly_free(p->version);
@@ -210,6 +216,27 @@ void kly_project_add_module(KlyProject *p, const char *name) {
     kly_vec_foreach(char *, m, &p->modules) if (strcmp(*m, name) == 0) return;
     kly_vec_push(&p->modules, kly_strdup(name));
 }
+bool kly_project_remove_module(KlyProject *p, uint32_t i) {
+    if (i >= p->modules.len) return false;
+    kly_free(p->modules.data[i]);
+    kly_vec_remove_at(&p->modules, i);
+    return true;
+}
+bool kly_project_set_module(KlyProject *p, uint32_t i, const char *name) {
+    if (i >= p->modules.len || !name || !name[0]) return false;
+    for (uint32_t k = 0; k < p->modules.len; ++k)
+        if (k != i && strcmp(p->modules.data[k], name) == 0) return false;
+    kly_free(p->modules.data[i]);
+    p->modules.data[i] = kly_strdup(name);
+    return true;
+}
+bool kly_project_move_module(KlyProject *p, uint32_t from, uint32_t to) {
+    if (from >= p->modules.len || to >= p->modules.len) return false;
+    char *m = p->modules.data[from];
+    kly_vec_remove_at(&p->modules, from);
+    kly_vec_insert_at(&p->modules, to, m);
+    return true;
+}
 uint32_t kly_project_module_count(const KlyProject *p) { return p->modules.len; }
 const char *kly_project_module(const KlyProject *p, uint32_t i) {
     return i < p->modules.len ? p->modules.data[i] : NULL;
@@ -219,6 +246,9 @@ void kly_project_set_start_zone(KlyProject *p, KlyZoneKey zone) { p->start_zone 
 void kly_project_set_content(KlyProject *p, KlyProjectContent c) { p->content = c; }
 KlyProjectContent kly_project_content(const KlyProject *p) { return p->content; }
 KlyZoneKey kly_project_start_zone(const KlyProject *p) { return p->start_zone; }
+void kly_project_set_player_character(KlyProject *p, uint64_t guid) { p->player_character = guid; }
+uint64_t kly_project_player_character(const KlyProject *p) { return p->player_character; }
+KlyKdlDoc *kly_project_extras(KlyProject *p) { return &p->extras; }
 
 void kly_project_set_merge_hook(KlyProject *p, KlyZoneMergeFn fn, void *user) {
     p->merge_fn = fn;
@@ -285,6 +315,94 @@ KlyWorld *kly_project_world_create(KlyProject *p, const KlyWorldDesc *desc) {
     return w;
 }
 
+KlyWorld *kly_project_world_detach(KlyProject *p, const char *key) {
+    KlyWorld *w = kly_project_world(p, key);
+    if (!w) return NULL;
+    world_write_begin(p);
+    kly_project_unpair_world(p, key);
+    /* Edges of other worlds' zones into this one (authored and portal). */
+    kly_vec_foreach(KlyWorld *, ow, &p->worlds) {
+        if (*ow == w) continue;
+        kly_vec_foreach(Zone *, zp, &(*ow)->zones) {
+            Zone *z = *zp;
+            for (uint32_t i = 0; i < z->edges.len;) {
+                if (strcmp(z->edges.data[i].to_world, w->key) == 0) kly_vec_remove_at(&z->edges, i);
+                else i++;
+            }
+            for (uint32_t i = 0; i < z->portal_edges.len;) {
+                KlyWorld *tw = NULL;
+                if (project_zone(p, z->portal_edges.data[i].to, &tw) && tw == w) kly_vec_remove_at(&z->portal_edges, i);
+                else i++;
+            }
+        }
+    }
+    if (p->start_zone) {
+        KlyWorld *sw = NULL;
+        if (project_zone(p, p->start_zone, &sw) && sw == w) p->start_zone = 0;
+    }
+    for (uint32_t i = 0; i < p->worlds.len; ++i)
+        if (p->worlds.data[i] == w) {
+            kly_vec_remove_at(&p->worlds, i);
+            break;
+        }
+    if (p->ecs) {
+        kly_vec_foreach(Zone *, zp, &w->zones) {
+            if ((*zp)->entity && kly_entity_alive(p->ecs, (*zp)->entity)) kly_entity_delete(p->ecs, (*zp)->entity);
+            (*zp)->entity = KLY_ENTITY_NULL;
+        }
+        for (uint32_t i = 0; i < w->implicit.count; ++i) {
+            KlyEntity ie = kly_entity_by_guid(p->ecs, w->implicit.keys[i]);
+            if (ie) kly_entity_delete(p->ecs, ie);
+        }
+        kly_map_clear(&w->implicit);
+        if (w->entity && kly_entity_alive(p->ecs, w->entity)) kly_entity_delete(p->ecs, w->entity);
+        w->entity = KLY_ENTITY_NULL;
+    }
+    world_write_end(p);
+    return w;
+}
+
+bool kly_project_world_attach(KlyProject *p, KlyWorld *w, uint32_t index) {
+    if (!w || w->project != p || kly_project_world(p, w->key)) return false;
+    world_write_begin(p);
+    if (index > p->worlds.len) index = p->worlds.len;
+    kly_vec_insert_at(&p->worlds, index, w);
+    if (p->ecs) {
+        w->entity = kly_entity_new(p->ecs);
+        kly_entity_set_guid(p->ecs, w->entity, kly_world_guid(w->key));
+        kly_entity_set_name(p->ecs, w->entity, w->key);
+        kly_vec_foreach(Zone *, zp, &w->zones) (*zp)->entity = world_make_zone_entity(w, (*zp)->key);
+    }
+    w->topo_gen++;
+    world_write_end(p);
+    return true;
+}
+
+void kly_world_destroy_detached(KlyWorld *w) {
+    if (!w) return;
+    kly_vec_foreach(KlyWorld *, ow, &w->project->worlds) KLY_CHECK(*ow != w);
+    world_free(w);
+}
+
+bool kly_project_world_remove(KlyProject *p, const char *key) {
+    KlyWorld *w = kly_project_world_detach(p, key);
+    if (!w) return false;
+    world_free(w);
+    return true;
+}
+
+bool kly_project_world_move(KlyProject *p, const char *key, uint32_t index) {
+    KlyWorld *w = kly_project_world(p, key);
+    if (!w || index >= p->worlds.len) return false;
+    for (uint32_t i = 0; i < p->worlds.len; ++i)
+        if (p->worlds.data[i] == w) {
+            kly_vec_remove_at(&p->worlds, i);
+            break;
+        }
+    kly_vec_insert_at(&p->worlds, index, w);
+    return true;
+}
+
 KlyWorld *kly_project_world(const KlyProject *p, const char *key) {
     if (!key) return NULL;
     kly_vec_foreach(KlyWorld *, w, &p->worlds) if (strcmp((*w)->key, key) == 0) return *w;
@@ -309,6 +427,77 @@ uint32_t kly_world_hlod_levels(const KlyWorld *w) { return w->hlod_levels; }
 KlyEntity kly_world_entity(const KlyWorld *w) { return w->entity; }
 KlyKdlDoc *kly_world_extras(KlyWorld *w) { return &w->extras; }
 
+bool kly_world_set_seed(KlyWorld *w, uint64_t seed) {
+    world_write_begin(w->project);
+    w->seed = seed;
+    world_write_end(w->project);
+    return true;
+}
+
+bool kly_world_set_cell_size(KlyWorld *w, KlyIVec3 size) {
+    if (!kly_world_cell_size_valid(size) || !overlap_valid(size, w->overlap)) return false;
+    world_write_begin(w->project);
+    w->cell_size = size;
+    w->topo_gen++;
+    world_write_end(w->project);
+    return true;
+}
+
+bool kly_world_set_overlap(KlyWorld *w, float overlap_m) {
+    if (!(overlap_m == overlap_m) || !overlap_valid(w->cell_size, overlap_m)) return false;
+    world_write_begin(w->project);
+    w->overlap = overlap_m;
+    world_write_end(w->project);
+    return true;
+}
+
+bool kly_world_set_hlod_levels(KlyWorld *w, uint32_t levels) {
+    if (levels < 1 || levels > 16) return false;
+    world_write_begin(w->project);
+    w->hlod_levels = levels;
+    world_write_end(w->project);
+    return true;
+}
+
+/* Rebuilds a doc's top-level nodes into a fresh arena (an edit replacing a
+ * node over and over doesn't grow the old one). */
+void kdl_set_top_node(KlyKdlDoc *doc, const char *name, const KlyKdlNode *node, const char *const *after, uint32_t after_count) {
+    KlyKdlDoc fresh;
+    kly_kdl_init(&fresh);
+    /* where it goes: its old place, else after the last `after` node, else first */
+    int32_t at = -1, i = 0, last_after = -1;
+    kly_kdl_foreach_child(&doc->root, c) {
+        if (at < 0 && strcmp(c->name, name) == 0) at = i;
+        for (uint32_t k = 0; k < after_count; ++k)
+            if (strcmp(c->name, after[k]) == 0) last_after = i;
+        i++;
+    }
+    int32_t insert = at >= 0 ? at : last_after + 1;
+    i = 0;
+    bool placed = false;
+    kly_kdl_foreach_child(&doc->root, c) {
+        if (i == insert && node && !placed) {
+            kdl_copy_node(&fresh, NULL, node);
+            placed = true;
+        }
+        if (strcmp(c->name, name) != 0) kdl_copy_node(&fresh, NULL, c);
+        i++;
+    }
+    if (node && !placed) kdl_copy_node(&fresh, NULL, node);
+    kly_kdl_free(doc);
+    *doc = fresh;
+}
+
+void kly_world_extras_set(KlyWorld *w, const char *name, const KlyKdlNode *node, const char *const *after, uint32_t after_count) {
+    world_write_begin(w->project);
+    kdl_set_top_node(&w->extras, name, node, after, after_count);
+    world_write_end(w->project);
+}
+
+void kly_project_extras_set(KlyProject *p, const char *name, const KlyKdlNode *node) {
+    kdl_set_top_node(&p->extras, name, node, NULL, 0);
+}
+
 /* ---- pairs ---- */
 
 bool kly_project_pair_worlds(KlyProject *p, const char *a, const char *b, bool mirror_lod) {
@@ -327,6 +516,14 @@ bool kly_project_pair_worlds(KlyProject *p, const char *a, const char *b, bool m
     }
     kly_vec_push(&p->pairs, (PairRec){ kly_intern_c(wa->key), kly_intern_c(wb->key), mirror_lod });
     return true;
+}
+bool kly_project_unpair_world(KlyProject *p, const char *key) {
+    for (uint32_t i = 0; i < p->pairs.len; ++i)
+        if (strcmp(p->pairs.data[i].a, key) == 0 || strcmp(p->pairs.data[i].b, key) == 0) {
+            kly_vec_remove_at(&p->pairs, i);
+            return true;
+        }
+    return false;
 }
 uint32_t kly_project_pair_count(const KlyProject *p) { return p->pairs.len; }
 KlyWorldPair kly_project_pair(const KlyProject *p, uint32_t i) {
