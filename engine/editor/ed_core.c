@@ -819,6 +819,7 @@ bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height) 
     if (ed->project) ed_anim_update(ed, io->DeltaTime);
     ed_shader_update(ed);
 
+    if (ed->gpu) ed_gpu_frame_begin(ed->gpu);
     igNewFrame();
     ed_kui_begin_frame(ed);
     if (ed->screen == ED_SCREEN_WELCOME || !ed->project) {

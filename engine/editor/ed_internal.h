@@ -533,6 +533,9 @@ uint64_t ed_gpu_scene_texture(EdGpu *g, const EdScene *scene);
  * own view history); a skin it shares with the viewport (share_key) is the
  * viewport's GPU instance seen from the panel's camera. 0 without a GPU. */
 uint64_t ed_gpu_panel_scene_texture(EdGpu *g, const EdScene *scene);
+/* A new frame is being built: the scenes the last one showed aren't drawn
+ * unless it asks for them again (they may be stale by now). */
+void ed_gpu_frame_begin(EdGpu *g);
 /* The Character panel's front view scene (NULL until the panel drew with a
  * GPU), and a character entity's viewport pose (posed, hair and legs
  * simulated; bone models, NULL if not drawn). */
