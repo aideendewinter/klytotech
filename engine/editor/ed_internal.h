@@ -44,6 +44,7 @@
 #include "kly/kdl.h"
 #include "kly/math.h"
 #include "kly/mem.h"
+#include "kly/shift_fx.h"
 
 /* Forward declarations of engine types (see the note above). */
 typedef struct KlyTileset KlyTileset;
@@ -319,6 +320,58 @@ void ed_ref_pick_cancel(KlyEditor *ed);
 bool ed_ref_guid_field(KlyEditor *ed, const char *scope, const char *label, uint64_t *guid);
 bool ed_ref_asset_field(KlyEditor *ed, const char *scope, const char *label, const char *kinds, uint64_t *guid);
 
+/* ---- portals and links (ed_portals.c; kly/editor_links.h) ---- */
+
+typedef struct EdPortals EdPortals;
+typedef struct EdPortalLink {
+    uint64_t a, b;         /* portal GUIDs; a is the source of a one-way link */
+    KlyZoneKey za, zb;
+    bool one_way;
+} EdPortalLink;
+typedef KlyVec(EdPortalLink) EdPortalLinkVec;
+void ed_portals_free(KlyEditor *ed);
+/* Every portal link of the project (the worlds' and links.klinks' nodes). */
+void ed_portal_links(KlyEditor *ed, EdPortalLinkVec *out);
+/* "name (World / Zone)" of a portal of the project. */
+const char *ed_portal_label(KlyEditor *ed, uint64_t guid, char *buf, size_t cap);
+/* The link tool: armed, the next portal clicked is linked. */
+bool ed_portal_link_picking(const KlyEditor *ed);
+void ed_portal_link_pick(KlyEditor *ed, KlyEntity e);
+void ed_portal_overlay(KlyEditor *ed, void *draw_list);
+/* The Inspector's KlyPortal section: link picker, one-way, Look through. */
+void ed_portal_inspector(KlyEditor *ed, KlyEntity e, bool locked);
+void ed_portal_add_request(KlyEditor *ed);
+void ed_portals_frame(KlyEditor *ed);   /* the Add Portal dialog */
+void ed_links_panel(KlyEditor *ed, void *user);
+/* Zone-local point under a viewport ray: the nearest object, the terrain,
+ * or the active zone's floor (ed_assets.c). */
+KlyVec3 ed_surface_point(KlyEditor *ed, KlyVec3 ro, KlyVec3 rd);
+
+/* ---- places: KLY_POINT and KLY_HALF_EXTENTS fields (ed_fields.c) ---- */
+
+typedef struct EdFields EdFields;
+void ed_fields_free(KlyEditor *ed);
+/* The Inspector's pick button of a point field (key "<component>:<path>"). */
+void ed_fields_point_button(KlyEditor *ed, KlyEntity e, const char *component, const char *path, const char *zone_field);
+bool ed_fields_picking(const KlyEditor *ed);
+/* A viewport click while a point pick is armed (the point under the mouse). */
+void ed_fields_pick_click(KlyEditor *ed, KlyVec3 ro, KlyVec3 rd);
+void ed_fields_overlay(KlyEditor *ed, void *draw_list);
+/* Box handles of the selection: true when the click/drag is theirs. */
+bool ed_fields_viewport_input(KlyEditor *ed, KlyVec3 ro, KlyVec3 rd, float mx, float my, bool pressed, bool down);
+
+/* ---- shift effects: the Effects panel (ed_fx.c) ---- */
+
+typedef struct EdFx EdFx;
+typedef struct EdScene EdScene;
+void ed_fx_panel(KlyEditor *ed, void *user);
+void ed_fx_free(KlyEditor *ed);
+void ed_fx_update(KlyEditor *ed, float dt);
+bool ed_fx_save(KlyEditor *ed);
+uint32_t ed_fx_unsaved(KlyEditor *ed, KlyStrBuf *names);
+/* Fills the scene's preview blend (false: no preview this frame). */
+bool ed_fx_scene(KlyEditor *ed, EdScene *scene);
+
 /* ---- saving, prompts, dialogs, the File menu (ed_prompt.c) ---- */
 
 /* What a save covers. */
@@ -519,6 +572,10 @@ typedef struct EdScene {
      * drawn when the viewport doesn't draw that skin this frame */
     uint64_t share_key;
     KlyVec3 share_eye, share_target, share_up;
+    /* the Effects panel's preview: the scene blended into the empty sky
+     * with this blend (ed_fx.c) */
+    bool fx_preview;
+    KlyShiftBlend fx_blend;
 } EdScene;
 
 /* ---- GPU (ed_gpu.c) ---- */
@@ -840,6 +897,9 @@ struct KlyEditor {
     uint64_t dirty_frame;
     char title[256];
     EdRefPick ref_pick;             /* Inspector reference pick in progress */
+    EdPortals *portals;             /* portal index, link tool, Add Portal (ed_portals.c) */
+    EdFields *fields;               /* point picks and box handles (ed_fields.c) */
+    EdFx *fx;                       /* Effects panel (ed_fx.c) */
     KlyMap kgraph_types;            /* asset GUID -> hash of a .kgraph's graph type (pickers) */
     uint64_t kgraph_types_gen;      /* asset generation the cache is for */
 };

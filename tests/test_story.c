@@ -594,9 +594,16 @@ KLY_TEST(story_scripts_build_load_and_hot_reload_from_the_project) {
     KLY_REQUIRE(vit != 0);
     KLY_EXPECT(kly_get_id(ecs, p, vit) != NULL); /* the module's controller found the player */
     KLY_EXPECT(kly_has(ecs, p, KlyCharacterBody));
-    /* Doors from the zone files carry the module's component. */
+    /* Doors (the door tiles' spawns) carry the module's component. */
     KlyId door = kly_component_lookup(ecs, "JacDoor");
-    KLY_EXPECT(door && kly_get_id(ecs, rf_by_guid(rt, 0x4a41430000000310ull), door) != NULL);
+    uint32_t doors = 0;
+    for (uint32_t i = 1; door && i < kly_entity_count(ecs) + 4096; ++i) {
+        KlyEntity d = kly_entity_from_index(ecs, i);
+        if (d && kly_entity_alive(ecs, d) && kly_entity_name(ecs, d) && !strcmp(kly_entity_name(ecs, d), "door") &&
+            kly_get_id(ecs, d, door))
+            doors++;
+    }
+    KLY_EXPECT(doors >= 1);
     /* Edit the source: the next frame boundaries rebuild and swap it. */
     char src[700];
     snprintf(src, sizeof src, "%s/scripts/JacDoor.c", root);

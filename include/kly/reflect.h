@@ -80,6 +80,10 @@ typedef struct KlyFieldDesc {
     bool entity_guid;        /* a uint64_t holding an entity's GUID (not a handle) */
     bool zone_ref;           /* a uint64_t holding a zone key (KlyZoneKey) */
     const char *asset_kind;  /* asset_ref: which assets fit ("model", "kmat", ...) */
+    /* Geometry hints for the editor's viewport tools (see "Geometry" below). */
+    bool point;              /* a KlyVec3 position, zone-local metres */
+    const char *point_zone;  /* point: the KLY_ZONE_REF field naming its zone (NULL = the entity's) */
+    bool half_extents;       /* a KlyVec3 of box half sizes around the entity */
     /* Set by the registry: the exact descriptor of `type` at registration
      * time, so old layouts stay readable during migration. */
     const struct KlyTypeDesc *type_desc;
@@ -216,6 +220,23 @@ uint32_t kly_prim_size(KlyTypeId t);
 #define KLY_ENTITY_GUID .entity_guid = true,
 #define KLY_ZONE_REF .zone_ref = true,
 #define KLY_ASSET_REF_OF(kinds) .asset_ref = true, .asset_kind = (kinds),
+/* Geometry. Hints that let the editor edit a KlyVec3 field in the
+ * viewport (they change nothing else, and keep the layout hash):
+ *
+ *   KLY_POINT             a position in the entity's zone (zone-local
+ *                         metres): drawn as a marker, set by clicking in the
+ *                         viewport ("pick position").
+ *   KLY_POINT_IN(f)       a position in the zone that the KLY_ZONE_REF
+ *                         field f of the same component names (a respawn
+ *                         point in another world): picking makes that zone
+ *                         active, takes the click there, and comes back.
+ *   KLY_HALF_EXTENTS      half the size of a box centred on the entity and
+ *                         turned with it (a trigger volume, a box
+ *                         collider): drawn as a box with a handle on each
+ *                         face to drag. */
+#define KLY_POINT .point = true,
+#define KLY_POINT_IN(zone_field) .point = true, .point_zone = (zone_field),
+#define KLY_HALF_EXTENTS .half_extents = true,
 #define KLY_TRANSIENT .transient = true,
 #define KLY_EDITOR_ONLY .editor_only = true,
 

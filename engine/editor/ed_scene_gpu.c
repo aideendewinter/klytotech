@@ -51,6 +51,7 @@
  * renderer's texture cache. ed_gpu.c copies either into the tile. Their
  * temporary zones and textures are released a few frames later. */
 #include "ed_internal.h"
+#include "kly/shift_render.h"
 #include "kly/anim_gpu.h"
 #include "kly/assets.h"
 #include "kly/character.h"
@@ -957,6 +958,19 @@ uint32_t ed_scene_gpu_add(EdSceneGpu *s, KlyRenderGraph *g, const EdScene *scene
     }
     KlyViewOutputs vo = kly_render_add_view(g, s->renderer, &rv, "editor/scene");
     kly_vec_free(&vz);
+    if (scene->fx_preview) {
+        /* Effects preview: the scene is the world left, the empty sky the
+         * one arrived in, merged like the runtime's shifts. */
+        KlyRenderView ev = rv;
+        ev.zones = NULL;
+        ev.zone_count = 0;
+        ev.history = NULL;
+        ev.hook = NULL;
+        ev.flags = 0;
+        ev.cull_flags &= ~(uint32_t)KLY_CULL_HIZ;
+        KlyViewOutputs to = kly_render_add_view(g, s->renderer, &ev, "editor/fx preview");
+        vo.color = kly_shift_render(g, s->renderer, &scene->fx_blend, vo, to, kly_v2(0.5f, 0.5f), false);
+    }
     KlyRgTexture color = add_tiers(s, g, scene, view, vo.color, vo.depth);
     update_selection(s, scene);
     if (s->wait_next) kly_renderer_wait_resident(s->renderer);

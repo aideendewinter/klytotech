@@ -151,6 +151,10 @@ typedef enum KlyTileLayer {
     KLY_TILE_LAYER_DECOR,
 } KlyTileLayer;
 const char *kly_tile_layer_name(uint32_t layer);
+/* GUID of the entity a tile's spawn makes (KlyTileDef.spawn) at a tile cell
+ * of a world's grid, on a layer: a hash of the world key, the cell and the
+ * layer (never 0). Stable: saves and replays name these entities by it. */
+uint64_t kly_tile_spawn_guid(const char *world_key, int32_t x, int32_t y, int32_t z, uint32_t layer);
 
 #define KLY_TILE_NONE 0xFFFFu   /* no tile */
 #define KLY_TILE_SOLVE 0xFFFEu  /* solver input only: "fill this cell" */
@@ -274,6 +278,21 @@ typedef struct KlyTileDef {
     bool host_align;       /* host variant must have the same xform */
     KlyTileIndexList host;
     KlyTileIndexList not_host;
+    /* An entity every placed tile of this kind brings with it (a door's
+     * collision box and door component): the KDL text of the tile's
+     * `spawn` node, NULL = none. Not part of solving (the hash ignores it).
+     *
+     *   spawn name="door" {
+     *       offset 0.0 1.5 0.0          // from the tile's origin (bottom centre), turned with the tile
+     *       KlyRigidBody motion=1       // then components, as in a zone file
+     *       KlyCollider type=1 { half_extents 0.5 1.3 0.1; }
+     *       JacDoor radius=3.0          // a game module's component, when it is loaded
+     *   }
+     *
+     * The runtime spawns it when the tile's zone is instantiated (and
+     * despawns it with the zone): GUID from the world, the tile cell and
+     * the layer (kly_tile_spawn_guid), so saves and replays find it. */
+    char *spawn;
     uint32_t line;         /* source line when parsed, else 0 (for messages) */
 } KlyTileDef;
 

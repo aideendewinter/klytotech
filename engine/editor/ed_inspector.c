@@ -39,6 +39,7 @@ bool ed_anim_key_field(KlyEditor *ed, KlyEntity e, const char *comp, const char 
 #include "kly/assets.h"
 #include "kly/ecs.h"
 #include "kly/editor_undo.h"
+#include "kly/portal.h"
 #include "kly/fs.h"
 #include "kly/editor_modules.h"
 #include "kly/module.h"
@@ -542,6 +543,12 @@ static bool draw_value(DrawCtx *c, const char *label, const KlyFieldDesc *f, Kly
     case KLY_TYPE_VEC3:
         if (f && f->color) ch = kui_prop_color(label, p, false);
         else ch = kui_prop_vec(label, p, 3, 0.05f, (float)lo, (float)hi, units);
+        if (f && f->point && c->entity && !c->graph && !c->prefix[0] && !c->where[0]) {
+            /* KLY_POINT: "pick position in viewport" (ed_fields.c) */
+            igTableNextRow(0, 0);
+            igTableSetColumnIndex(1);
+            ed_fields_point_button(c->ed, c->entity, c->comp_name, f->name, f->point_zone);
+        }
         break;
     case KLY_TYPE_VEC4:
         if (f && f->color) ch = kui_prop_color(label, p, true);
@@ -819,6 +826,7 @@ static void draw_component(KlyEditor *ed, KlyEntity e, KlyId id, bool locked) {
         }
         kly_value_fini(reg, t->id, before, 1);
         kly_free(before);
+        if (id == KLY_ID(KlyPortal)) ed_portal_inspector(ed, e, locked); /* its link (ed_portals.c) */
     }
     igPopID();
 }

@@ -977,7 +977,7 @@ KLY_TEST(editor_anim_camera_gizmos_and_look_through) {
 
 /* ---- rig setups, clip-local timeline keys, deoccluder and group gizmos ---- */
 
-#define DOOR_GUID 5350631499571921680ull
+#define DOOR_GUID 5350631499571922192ull /* swing_door: an entity of the hall */
 #define DOLLY_SPLINE 669051733437656633ull
 
 static void type_text(EdT *t, const char *s) {

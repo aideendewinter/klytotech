@@ -69,6 +69,8 @@ static void draw_node(KlyEditor *ed, const Tree *t, KlyEntity e, bool locked, in
     }
     if (clicked && ed_ref_picking_entity(ed)) {
         ed_ref_pick_entity(ed, e); /* an Inspector reference pick */
+    } else if (clicked && ed_portal_link_picking(ed)) {
+        ed_portal_link_pick(ed, e); /* the link tool: any zone's portal */
     } else if (clicked) {
         if (locked) {
             KlyZoneKey z = ed_entity_zone(ed, e);

@@ -51,10 +51,13 @@ pub const files = [_][]const u8{
     "engine/editor/ed_settings.c",
     "engine/editor/ed_environment.c",
     "engine/editor/ed_input.c",
+    "engine/editor/ed_portals.c",
+    "engine/editor/ed_fields.c",
+    "engine/editor/ed_fx.c",
 };
 /// Third-party libraries and generated sources (build_deps.zig).
 pub const uses = [_][]const u8{ "imgui", "editor_shaders", "editor_fonts" };
-pub const tests = [_][]const u8{ "editor", "editor_files", "editor_undo", "editor_char", "editor_play", "editor_ext", "editor_assets", "editor_anim", "editor_cutscene", "editor_shader", "editor_modules", "editor_settings", "terrain_editor", "render_editor" };
+pub const tests = [_][]const u8{ "editor", "editor_files", "editor_undo", "editor_char", "editor_play", "editor_ext", "editor_assets", "editor_anim", "editor_cutscene", "editor_shader", "editor_modules", "editor_settings", "editor_links", "terrain_editor", "render_editor" };
 
 /// Editor extensions built as shared libraries next to the editor.
 pub const Extension = struct { name: []const u8, files: []const []const u8 };

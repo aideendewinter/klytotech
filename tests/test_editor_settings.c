@@ -599,8 +599,7 @@ KLY_TEST(editor_settings_recreate_jac_project_files) {
     KlyEditorWorldDesc s = world_desc("Spirit", 3, kly_iv3(32, 16, 32), 4.0f, NULL);
     KLY_EXPECT(kly_editor_new_world(t.ed, &s));
     KLY_EXPECT(kly_editor_pair_worlds(t.ed, "Main", "Spirit", false));
-    /* chapter 4: the game module */
-    KLY_EXPECT(kly_editor_add_module(t.ed, "jac_game"));
+    /* chapter 4's gameplay is scripts/: no module to list */
     KLY_EXPECT(kly_editor_save(t.ed));
     char *mine = read_text(root, "project.kproj"), *ex = example_text("project.kproj");
     KLY_EXPECT(mine && ex);
