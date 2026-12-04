@@ -231,4 +231,5 @@ tools/check-symbols.sh       # after sanitize.sh: duplicate symbols, header list
 
 See [conventions.md](conventions.md) for code style and
 [architecture.md](architecture.md) for how the modules fit together, and
-[scripting.md](scripting.md) to write gameplay as component scripts.
+[scripting.md](scripting.md) to write gameplay as component scripts, and
+[building.md](building.md) to build the game for players.
