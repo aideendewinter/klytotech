@@ -128,17 +128,30 @@ then `kly_find_with(s, Enemy)`).
 
 - **Add Component > New Script...**: type a name, press Enter. The editor
   writes `scripts/<Name>.c` from a template with every common callback
-  stubbed, builds the scripts module and adds the component to the selected
-  entity once it has loaded (undoable).
+  stubbed, opens it in the **Code** panel, builds the scripts module and adds
+  the component to the selected entity once it has loaded (undoable).
 - Scripts are listed first in Add Component (under *Scripts*) and as tiles at
-  the top of the **Assets** panel; double-click one to open it in your code
-  editor (the system's handler for `.c` files; `KlyEditorHost.open_file` or
-  `kly_editor_set_source_opener` take over).
+  the top of the **Assets** panel; double-click one, or press **Edit Script**
+  on its component in the Inspector, to open it in the Code panel.
+- The Code panel: tabs, line numbers, C highlighting, undo/redo, find and
+  replace (Ctrl+F, Ctrl+H; match case, whole word), go to line (Ctrl+G),
+  Tab/Shift+Tab indent a selection, Ctrl+/ comments it, Ctrl+Space completes
+  `kly_*` names and, after `self->`, the script's fields; the signature of
+  the call you are typing shows above it, hovering a name shows its
+  documentation, F12 opens its declaration in `kly/script.h`. **API Docs**
+  opens this page. Ctrl+S saves; closing a tab with unsaved text asks first,
+  and a file changed elsewhere reloads (or asks, when both changed).
+- To use another editor, the gear in the Code panel takes a command, e.g.
+  `code -g {file}:{line}` (`{file}`, `{line}`, `{column}` are filled in);
+  it is kept in the editor's settings. `KlyEditorHost.open_file` or
+  `kly_editor_set_source_opener` take over from both.
 - Saving a script rebuilds and reloads it; adding or removing a file in
-  `scripts/` does too. Values in the editor are kept.
-- Compile errors and warnings go to the **Problems** panel as `file:line`;
-  click one to open it there. A failed build keeps the version that is
-  loaded.
+  `scripts/` does too. Values in the editor are kept. The Code panel's header
+  shows the build's state.
+- Compile errors and warnings go to the **Problems** panel as `file:line`
+  and are marked in the Code panel (a squiggle, a dot in the gutter, the
+  message on hover); click a problem to open it there. A failed build keeps
+  the version that is loaded.
 - **Play** builds and runs the same module.
 
 ## Unity to Klytotech
