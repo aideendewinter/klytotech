@@ -93,6 +93,22 @@ static void reg(KlyEditor *ed, const char *name, const char *label, const char *
 }
 
 void ed_anim_commands(KlyEditor *ed);
+void ed_anim_camera_commands(KlyEditor *ed);
+static bool cmd_new_spline(KlyEditor *ed, void *u) {
+    (void)u;
+    EdAnim *a = ed_anim(ed);
+    return a && kly_editor_spline_new(ed, a->spl.new_name[0] ? a->spl.new_name : "spline") != 0;
+}
+static bool cmd_new_timeline(KlyEditor *ed, void *u) {
+    (void)u;
+    EdAnim *a = ed_anim(ed);
+    return a && kly_editor_timeline_new(ed, a->tl.new_name[0] ? a->tl.new_name : "cutscene", a->tl.new_director) != 0;
+}
+static bool cmd_new_graph(KlyEditor *ed, void *u) {
+    (void)u;
+    return kly_editor_anim_graph_new(ed, NULL);
+}
+
 void ed_anim_commands(KlyEditor *ed) {
     reg(ed, "anim.insert_keys", KUI_ICON_PLUS "  Insert Keyframes", "Tools", "I", cmd_insert, NULL, ImGuiKey_I, 0);
     reg(ed, "anim.play", KUI_ICON_PLAY "  Play / Pause Animation", "Tools", "Alt+A", cmd_play, NULL, ImGuiKey_A, ImGuiMod_Alt);
@@ -107,6 +123,11 @@ void ed_anim_commands(KlyEditor *ed) {
     reg(ed, "view.timeline", "Timeline", NULL, NULL, cmd_panel, (void *)"Timeline", 0, 0);
     reg(ed, "view.anim_graphs", "Anim Graphs", NULL, NULL, cmd_panel, (void *)"Anim Graphs", 0, 0);
     reg(ed, "view.cameras", "Cameras", NULL, NULL, cmd_panel, (void *)"Cameras", 0, 0);
+    reg(ed, "view.splines", "Splines", NULL, NULL, cmd_panel, (void *)"Splines", 0, 0);
+    reg(ed, "anim.new_spline", "New Spline", "Tools", NULL, cmd_new_spline, NULL, 0, 0);
+    reg(ed, "anim.new_timeline", "New Timeline", "Tools", NULL, cmd_new_timeline, NULL, 0, 0);
+    reg(ed, "anim.new_graph", "New Animation Graph", "Tools", NULL, cmd_new_graph, NULL, 0, 0);
+    ed_anim_camera_commands(ed);
 }
 
 /* ---- panel ---- */

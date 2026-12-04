@@ -467,6 +467,9 @@ static bool picker(const char *label, uint64_t *value, const KuiPickSource *src,
             }
             igPopID();
             ed_kui_anchor(name);
+            char pa[200]; /* unambiguous: only one picker is open at a time */
+            snprintf(pa, sizeof pa, "pick.%s", name);
+            ed_kui_anchor(pa);
         }
         igEndCombo();
     }
