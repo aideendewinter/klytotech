@@ -482,3 +482,79 @@ void *ed_register_zone_section(KlyEditor *ed, const char *name, EdSectionWriteFn
                                                                           .user = g, .discard = dfn ? glue_discard : NULL });
     return g;
 }
+
+/* ---- worlds and zones for the tile tools (ed_build.c can't include world.h) ---- */
+
+KlyWorld *ed_zone_world(KlyEditor *ed, KlyZoneKey zone) {
+    if (ed->zones.world && zone == ed->zones.active) return ed->zones.world;
+    KlyWorld *w = NULL;
+    if (!ed->project || !kly_project_zone_resolve(ed->project, zone, &w)) return NULL;
+    return w;
+}
+
+const char *ed_world_key_of(const KlyWorld *w) { return w ? kly_world_key(w) : ""; }
+uint64_t ed_world_seed_of(const KlyWorld *w) { return w ? kly_world_seed(w) : 0; }
+
+const char *ed_world_tileset_of(KlyWorld *w) {
+    if (!w) return NULL;
+    const KlyKdlNode *tn = kly_kdl_child(&kly_world_extras(w)->root, "tileset");
+    const char *name = tn ? kly_kdl_as_str(kly_kdl_get_arg(tn, 0), NULL) : NULL;
+    return name && name[0] ? name : NULL;
+}
+
+void ed_world_cell_size_of(const KlyWorld *w, double out[3]) {
+    KlyIVec3 c = w ? kly_world_cell_size(w) : kly_iv3(1, 1, 1);
+    out[0] = c.x, out[1] = c.y, out[2] = c.z;
+}
+
+KlyZoneKey ed_world_zone_at_point(const KlyWorld *w, KlyDVec3 p) {
+    return w ? kly_world_zone_at_cell(w, kly_world_cell_of(w, p)) : 0;
+}
+
+/* World-space core bounds of a zone in its own world (the implicit active
+ * zone: its empty cell). */
+bool ed_zone_world_bounds(KlyEditor *ed, KlyZoneKey zone, KlyDVec3 *min, KlyDVec3 *max) {
+    KlyWorld *w = ed_zone_world(ed, zone);
+    if (!w) return false;
+    KlyAabb core;
+    KlyDVec3 o;
+    if (zone == ed->zones.active && ed->zones.implicit) {
+        KlyIVec3 cs = kly_world_cell_size(w);
+        core = (KlyAabb){ kly_v3(0, 0, 0), kly_v3((float)cs.x, (float)cs.y, (float)cs.z) };
+        o = kly_world_cell_origin(w, ed->zones.anchor);
+    } else {
+        core = kly_world_zone_bounds(w, zone, KLY_REGION_CORE);
+        o = kly_world_cell_origin(w, kly_world_zone_anchor(w, zone));
+    }
+    *min = kly_dv3(o.x + core.min.x, o.y + core.min.y, o.z + core.min.z);
+    *max = kly_dv3(o.x + core.max.x, o.y + core.max.y, o.z + core.max.z);
+    return true;
+}
+
+/* The zone a tile tool may edit at a point of the active world: the active
+ * zone, a loaded zone, or another zone loaded now and held until saved (a
+ * stroke that reaches past the active zone's loaded neighbours). An empty
+ * cell becomes a zone when create is set (the implicit active one too).
+ * 0 when there is nothing to edit there. */
+KlyZoneKey ed_zones_edit_at(KlyEditor *ed, KlyDVec3 p, bool create) {
+    KlyWorld *w = ed->zones.world;
+    if (!w) return 0;
+    KlyIVec3 cell = kly_world_cell_of(w, p);
+    if (ed->zones.implicit && kly_iv3_eq(cell, ed->zones.anchor)) return create ? ed_zones_materialize_active(ed) : 0;
+    KlyZoneKey z = kly_world_zone_at_cell(w, cell);
+    if (z) {
+        EdResident *r = ed_zones_find(ed, z);
+        if (r && r->loaded) return z;
+        return ed_zones_hold(ed, z) ? z : 0;
+    }
+    if (!create || !kly_world_zone_create(w, &cell, 1, NULL, &z)) return 0;
+    kly_vec_push(&ed->zones.resident, (EdResident){ .key = z, .anchor = cell, .tier = KLY_EDITOR_TIER_NONE, .loaded = true,
+                                                    .dirty = true, .revision = 1 });
+    ed_zones_refresh(ed); /* a neighbour of the active zone becomes Full */
+    char id[KLY_ZONE_ID_MAX];
+    kly_zone_id_format(cell, id, sizeof id);
+    ed_toast(ed, "Created zone %s for the tiles reaching into it", id);
+    return z;
+}
+
+KlyWorld *ed_project_world(KlyEditor *ed, const char *key) { return ed->project && key ? kly_project_world(ed->project, key) : NULL; }

@@ -365,6 +365,7 @@ bool ed_fields_viewport_input(KlyEditor *ed, KlyVec3 ro, KlyVec3 rd, float mx, f
 /* ---- shift effects: the Effects panel (ed_fx.c) ---- */
 
 typedef struct EdFx EdFx;
+typedef struct EdTsPanel EdTsPanel;
 typedef struct EdScene EdScene;
 void ed_fx_panel(KlyEditor *ed, void *user);
 void ed_fx_free(KlyEditor *ed);
@@ -942,6 +943,7 @@ struct KlyEditor {
     EdPortals *portals;             /* portal index, link tool, Add Portal (ed_portals.c) */
     EdFields *fields;               /* point picks and box handles (ed_fields.c) */
     EdFx *fx;                       /* Effects panel (ed_fx.c) */
+    EdTsPanel *tsp;                 /* Tileset panel (ed_tileset.c) */
     KlyMap kgraph_types;            /* asset GUID -> hash of a .kgraph's graph type (pickers) */
     uint64_t kgraph_types_gen;      /* asset generation the cache is for */
 };
@@ -988,6 +990,16 @@ KlyDVec3 ed_zone_origin(KlyEditor *ed, KlyZoneKey zone);   /* anchor cell's min 
 KlyDVec3 ed_active_origin(KlyEditor *ed);
 KlyZoneKey ed_zone_at_point(KlyEditor *ed, KlyDVec3 world_pos); /* 0 = empty cell */
 KlyAabb ed_zone_core_local(KlyEditor *ed, KlyZoneKey zone);  /* zone-local core bounds */
+/* Worlds and zones for the tile tools, which can't include world.h. */
+KlyWorld *ed_zone_world(KlyEditor *ed, KlyZoneKey zone);
+const char *ed_world_key_of(const KlyWorld *w);
+KlyWorld *ed_project_world(KlyEditor *ed, const char *key);
+uint64_t ed_world_seed_of(const KlyWorld *w);
+const char *ed_world_tileset_of(KlyWorld *w); /* the `tileset` node's name, NULL = none */
+void ed_world_cell_size_of(const KlyWorld *w, double out[3]);
+KlyZoneKey ed_world_zone_at_point(const KlyWorld *w, KlyDVec3 world_pos);
+bool ed_zone_world_bounds(KlyEditor *ed, KlyZoneKey zone, KlyDVec3 *min, KlyDVec3 *max);
+KlyZoneKey ed_zones_edit_at(KlyEditor *ed, KlyDVec3 world_pos, bool create);
 typedef void (*EdSectionWriteFn)(void *user, KlyZoneKey zone, KlyKdlDoc *doc, KlyKdlNode *node);
 typedef bool (*EdSectionReadFn)(void *user, KlyZoneKey zone, const KlyKdlNode *node, KlyStrBuf *err);
 /* Undoes the last successful read of the zone (a later section of the same
@@ -1059,6 +1071,29 @@ void ed_build_scene(KlyEditor *ed, EdScene *scene);
 bool ed_build_viewport_input(KlyEditor *ed, KlyVec3 origin, KlyVec3 dir, bool pressed, bool down, bool released);
 void ed_build_overlay(KlyEditor *ed, void *draw_list);
 bool ed_build_tool_active(const KlyEditor *ed);
+/* The project's tilesets (every tilesets/<name>.ktiles, compiled), for the
+ * Tileset panel and World Settings. */
+uint32_t ed_build_tileset_count(KlyEditor *ed);
+const KlyTileset *ed_build_tileset_at(KlyEditor *ed, uint32_t i, const char **rel);
+const KlyTileset *ed_build_tileset_named(KlyEditor *ed, const char *name, const char **rel);
+bool ed_build_tileset_unsaved(KlyEditor *ed, const char *name);
+uint32_t ed_build_tilesets_unsaved(KlyEditor *ed, KlyStrBuf *names);
+bool ed_build_tilesets_save(KlyEditor *ed);
+/* A file just written to tilesets/ (rel "tilesets/x.ktiles"): loaded now. */
+bool ed_build_tileset_added(KlyEditor *ed, const char *rel, char *err, size_t cap);
+/* Replaces a tileset's definition as one undo step (label): the worlds that
+ * solve with it follow, tiles by name, and in Auto mode the tiles the new
+ * rules break are solved again (part of the step). False with err when it
+ * doesn't compile. */
+bool ed_build_tileset_commit(KlyEditor *ed, const char *name, const KlyTileset *def, const char *label, char *err, size_t cap);
+
+/* Tileset panel (ed_tileset.c). */
+
+void ed_tileset_panel(KlyEditor *ed, void *user);
+void ed_tileset_free(KlyEditor *ed);
+/* The Inspector's reflected widgets on a value outside the ECS (inside a
+ * kui_props table); *done when the edit gesture ended. */
+bool ed_reflect_fields(KlyEditor *ed, const char *scope, uint32_t type, void *value, bool *done);
 
 /* Terrain panel (ed_terrain.c). */
 EdTerrain *ed_terrain_create(KlyEditor *ed);

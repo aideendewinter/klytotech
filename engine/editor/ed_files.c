@@ -443,6 +443,7 @@ uint32_t ed_unsaved(KlyEditor *ed, KlyStrBuf *names, bool deep) {
     n += ed_anim_unsaved(ed, names);
     n += ed_graph_view_unsaved(ed, names);
     n += ed_fx_unsaved(ed, names);
+    n += ed_build_tilesets_unsaved(ed, names);
     n += ed_char_doc_unsaved(ed, names);
     if (ed->settings) {
         n += ed_settings_deleted_count(ed, names);

@@ -515,6 +515,19 @@ static bool draw_struct_fields(DrawCtx *c, const KlyTypeDesc *t, void *base) {
     return changed;
 }
 
+/* Reflected fields of a value outside the ECS (a tile spawn's components,
+ * ed_tileset.c), inside a kui_props table: the Inspector's widgets. True
+ * when a field changed; *done when the gesture ended (commit then). */
+bool ed_reflect_fields(KlyEditor *ed, const char *scope, uint32_t type, void *value, bool *done) {
+    const KlyTypeRegistry *reg = kly_ecs_types(ed->ecs);
+    const KlyTypeDesc *t = kly_types_get(reg, (KlyTypeId)type);
+    if (!t) return false;
+    DrawCtx c = { .ed = ed, .reg = reg, .comp_name = scope, .where = "" };
+    c.changed = draw_struct_fields(&c, t, value);
+    if (done) *done = c.finished || (c.changed && !igIsAnyItemActive());
+    return c.changed;
+}
+
 static bool draw_value(DrawCtx *c, const char *label, const KlyFieldDesc *f, KlyTypeId type, void *p) {
     bool ch = false;
     const char *units = f ? f->units : NULL;

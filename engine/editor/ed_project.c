@@ -437,6 +437,7 @@ void kly_editor_close_project(KlyEditor *ed) {
     ed_portals_free(ed);
     ed_fields_free(ed);
     ed_fx_free(ed);
+    ed_tileset_free(ed);
     ed_settings_free(ed); /* after the undo history (deleted worlds' commands) */
     ed_input_close(ed);
     ed_material_close(ed);

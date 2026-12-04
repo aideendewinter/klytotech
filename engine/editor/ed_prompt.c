@@ -64,7 +64,7 @@ static bool focused(const KlyEditor *ed, const char *panel) { return strcmp(ed->
 uint32_t ed_save_scope_focused(KlyEditor *ed) {
     if (focused(ed, "Graph") || focused(ed, "Shader Graph") || focused(ed, "Anim Graphs") || focused(ed, "Timeline") ||
         focused(ed, "Animation") || focused(ed, "Dope Sheet") || focused(ed, "Graph Editor") || focused(ed, "Rig Setup") ||
-        focused(ed, "Shape Keys") || focused(ed, "Character") || focused(ed, "Effects"))
+        focused(ed, "Shape Keys") || focused(ed, "Character") || focused(ed, "Effects") || focused(ed, "Tileset"))
         return ED_SAVE_DOCS;
     return ED_SAVE_SCENE;
 }
@@ -77,6 +77,7 @@ bool ed_save(KlyEditor *ed, uint32_t scope) {
     if (scope & ED_SAVE_SCENE) {
         if (ed_files_blocked_ext(ed, "kterr")) ok = false;
         else ok &= ed_terrain_save(ed);
+        ok &= ed_build_tilesets_save(ed); /* before the zones: their tiles name its tiles */
         ok &= ed_zones_save_all(ed);
         ok &= ed_files_save_project(ed, NULL, NULL);
     }
@@ -85,6 +86,7 @@ bool ed_save(KlyEditor *ed, uint32_t scope) {
         ok &= ed_shader_save(ed);
         ok &= ed_fx_save(ed);
         ok &= ed_char_doc_save(ed);
+        ok &= ed_build_tilesets_save(ed);
     }
     ed_layout_save(ed);
     ed_files_adopt_all(ed); /* what was just written is the new baseline */
@@ -266,10 +268,11 @@ static void open_path_prompt(KlyEditor *ed, EdDialogPurpose purpose, const char 
 void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose) {
     EdPrompt *p = pr(ed);
     static const KlyEditorDialogFilter import_filters[] = {
-        { "Models, images and audio", "gltf;glb;png;jpg;jpeg;tga;hdr;ktx2;wav;ogg;flac;mp3" },
+        { "Models, images, audio and tilesets", "gltf;glb;png;jpg;jpeg;tga;hdr;ktx2;wav;ogg;flac;mp3;ktiles" },
         { "glTF models", "gltf;glb" },
         { "Images", "png;jpg;jpeg;tga;hdr;ktx2" },
         { "Audio", "wav;ogg;flac;mp3" },
+        { "Tilesets", "ktiles" },
         { "All files", "*" },
     };
     static const KlyEditorDialogFilter heightmap_filters[] = {
@@ -427,6 +430,10 @@ uint32_t ed_import_assets(KlyEditor *ed, const char *const *paths, uint32_t coun
     kly_fs_mkdirs(kly_sb_cstr(&dir));
     uint32_t n = 0;
     for (uint32_t i = 0; i < count; i++) {
+        if (kly_str_eq_c(kly_path_extension(kly_str(paths[i])), "ktiles")) { /* tilesets go to tilesets/ */
+            n += kly_editor_import_tileset(ed, paths[i]);
+            continue;
+        }
         KlyStr name = kly_path_filename(kly_str(paths[i]));
         char nm[256];
         snprintf(nm, sizeof nm, "%.*s", KLY_STR_ARG(name));

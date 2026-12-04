@@ -871,6 +871,12 @@ bool kly_editor_play_from_here(KlyEditor *ed) {
 /* ---- pickers ---- */
 
 static void tilesets_scan(KlyEditor *ed, EdSettings *s) {
+    if (ed->build) { /* the tilesets the Build panel loaded (New Tileset, imports included) */
+        strs_free((void *)&s->tilesets);
+        for (uint32_t i = 0; i < ed_build_tileset_count(ed); i++)
+            kly_vec_push(&s->tilesets, kly_strdup(kly_editor_tileset_name(ed, i)));
+        return;
+    }
     if (s->tilesets_frame && ed->frame_index - s->tilesets_frame < 120) return;
     s->tilesets_frame = ed->frame_index ? ed->frame_index : 1;
     strs_free((void *)&s->tilesets);
