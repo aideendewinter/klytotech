@@ -357,6 +357,7 @@ pub const ThirdParty = struct {
         sh.appendSlice(a, "kly_dep_defines=(-DVK_NO_PROTOTYPES=1") catch @panic("OOM");
         for (text_macros) |m| appendf(&sh, a, " '-D{s}={s}'", .{ m[0], m[1] });
         for (imgui_defines) |d| appendf(&sh, a, " -D{s}=1", .{d});
+        appendf(&sh, a, " '-DKLY_VERSION_STRING=\"{s}\"'", .{@import("build.zig.zon").version});
         sh.appendSlice(a, ")\n") catch @panic("OOM");
         appendf(&sh, a, "kly_dep_c=(\"{s}/volk.c\" \"$kly_prep/text/kly_test_fonts.c\" \"$kly_prep/editor_shaders/{s}\" \"$kly_prep/editor_fonts/kly_editor_fonts.c\")\n", .{ volk_root, editor_shader_set.table });
         // Linked uninstrumented, like the media libraries.

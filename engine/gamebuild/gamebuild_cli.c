@@ -17,7 +17,8 @@ typedef struct Cli {
 
 static void usage(void) {
     fprintf(stderr,
-            "usage: klyto-build PROJECT [-o DIR] [--target linux|windows] [--debug] [--zip]\n"
+            "usage: klyto-build --version\n"
+            "       klyto-build PROJECT [-o DIR] [--target linux|windows] [--debug] [--zip]\n"
             "                   [--player FILE] [--workers N] [--log FILE] [--progress] [--quiet]\n"
             "  Builds the game for a target (default: this system) into DIR/<Game>-<version>-<target>/\n"
             "  (default DIR: PROJECT/builds): cooked data, compiled shaders and game modules, the player\n"
@@ -60,6 +61,10 @@ int kly_game_build_main(int argc, char **argv) {
     const char *log_path = NULL;
     for (int i = 1; i < argc; i++) {
         const char *s = argv[i], *next = i + 1 < argc ? argv[i + 1] : NULL;
+        if (strcmp(s, "--version") == 0) {
+            printf("klyto-build %s\n", kly_version());
+            return 0;
+        }
         if ((strcmp(s, "-o") == 0 || strcmp(s, "--output") == 0) && next) d.output_dir = next, ++i;
         else if (strcmp(s, "--target") == 0 && next) {
             if (!kly_build_target_parse(next, &d.target)) {

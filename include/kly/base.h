@@ -51,6 +51,10 @@
 
 KLY_EXTERN_C_BEGIN
 
+/* The engine's version, "MAJOR.MINOR.PATCH" (build.zig.zon's .version: one
+ * number for the engine, the editor, the player and klyto-build). */
+const char *kly_version(void);
+
 KLY_NORETURN void kly_panic_impl(const char *file, int line, const char *fmt, ...) KLY_PRINTF(3, 4);
 
 #define kly_panic(...) kly_panic_impl(__FILE__, __LINE__, __VA_ARGS__)

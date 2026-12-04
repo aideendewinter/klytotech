@@ -1,6 +1,6 @@
 .{
     .name = .klytotech,
-    .version = "0.1.0",
+    .version = "1.0.0",
     .fingerprint = 0xeaa26b9e544c3c9b,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
@@ -98,6 +98,18 @@
         .source_sans = .{
             .url = "https://github.com/adobe-fonts/source-sans/releases/download/3.052R/OTF-source-sans-3.052R.zip",
             .hash = "N-V-__8AACgjPQAs8er3PDxe4Siud09BV1GCjLJSCLK_BwnJ",
+            .lazy = true,
+        },
+        // The Zig toolchain the editor's install bundles (toolchain/zig),
+        // fetched only by `zig build dist -Ddist`.
+        .zig_x86_64_linux = .{
+            .url = "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
+            .hash = "N-V-__8AANUAURYFOLSr3_hHZ03930ELQN996v3R59CIPjQR",
+            .lazy = true,
+        },
+        .zig_x86_64_windows = .{
+            .url = "https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip",
+            .hash = "N-V-__8AAAaKlhZRceVssCLWWzbr8mkjKfdjwmTDDlgsGiMB",
             .lazy = true,
         },
         // Art for the example project (examples/jac), fetched only by
