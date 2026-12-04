@@ -226,14 +226,11 @@ KLY_TEST(editor_hosts_the_example_module_and_saves_an_edit) {
     modules_editor(&t, "edmod_host");
     KLY_REQUIRE(kly_editor_open_project(t.ed, root));
     KLY_REQUIRE(kly_editor_modules_wait(t.ed, MODULE_WAIT_MS));
-    KlyEditorModuleInfo mi = module_info(t.ed, "jac_game");
-    if (!mi.loaded) fprintf(stderr, "    jac_game didn't load:\n%s\n", mi.output);
+    KlyEditorModuleInfo mi = module_info(t.ed, KLY_SCRIPTS_MODULE);
+    if (!mi.loaded) fprintf(stderr, "    the scripts didn't load:\n%s\n", mi.output);
     KLY_REQUIRE(mi.loaded);
     KLY_EXPECT_EQ_INT(mi.components, 5);
-    KLY_EXPECT_EQ_INT(mi.systems, 4);
-    KlyModuleSystemInfo si;
-    KLY_EXPECT(kly_editor_module_system(t.ed, module_index(t.ed, "jac_game"), 0, &si) &&
-               strcmp(si.name, "jac.controller") == 0);
+    KLY_EXPECT_EQ_INT(mi.systems, 0); /* scripts' callbacks are dispatched by the runtime, not here */
     KlyEcs *ecs = kly_editor_ecs(t.ed);
     /* systems are listed, never registered with the editor's ECS */
     KlyModuleHost *host = kly_editor_module_host(t.ed);
@@ -243,7 +240,7 @@ KLY_TEST(editor_hosts_the_example_module_and_saves_an_edit) {
         uint32_t mods[64];
         uint32_t n = kly_ecs_phase_modules(ecs, (KlyPhase)ph, mods, 64);
         for (uint32_t i = 0; i < n && i < 64; i++)
-            KLY_EXPECT(mods[i] != kly_module_host_find(host, "jac_game"));
+            KLY_EXPECT(mods[i] != kly_module_host_find(host, KLY_SCRIPTS_MODULE));
     }
     KlyId greeter_id = kly_component_lookup(ecs, "JacGreeter");
     KLY_REQUIRE(greeter_id != 0);
@@ -376,7 +373,7 @@ static bool wait_loaded(EdT *t, const char *name, uint32_t generation) {
     return false;
 }
 
-#define JAC_SRC "src/jac_game/jac_game.c"
+#define JAC_SRC "scripts/JacDoor.c"
 
 /* A module that fails to compile: its components are kept, nothing is
  * lost on save, the errors are diagnostics; fixing the source loads it
@@ -387,18 +384,18 @@ KLY_TEST(editor_keeps_components_of_a_module_that_fails_to_build) {
     char src[512], root[512];
     rf_copy_example(rf_dir("edmod-fail-src", src, sizeof src));
     rf_copy_example(rf_dir("edmod-fail", root, sizeof root));
-    edit_file(root, JAC_SRC, "KLY_MODULE_DECLARE()", "KLY_MODULE_DECLARE()\nstatic int broken = undeclared_name;");
+    edit_file(root, JAC_SRC, "#include \"kly/script.h\"\n", "#include \"kly/script.h\"\nstatic int broken = undeclared_name;\n");
     EdT t;
     modules_editor(&t, "edmod_fail");
     KLY_REQUIRE(kly_editor_open_project(t.ed, root));
     KLY_REQUIRE(kly_editor_modules_wait(t.ed, MODULE_WAIT_MS));
-    KlyEditorModuleInfo mi = module_info(t.ed, "jac_game");
+    KlyEditorModuleInfo mi = module_info(t.ed, KLY_SCRIPTS_MODULE);
     KLY_EXPECT(!mi.loaded && mi.failed);
     const KlyModuleDiagnostic *diags;
-    uint32_t nd = kly_editor_module_diagnostics(t.ed, module_index(t.ed, "jac_game"), &diags);
+    uint32_t nd = kly_editor_module_diagnostics(t.ed, module_index(t.ed, KLY_SCRIPTS_MODULE), &diags);
     bool found = false;
     for (uint32_t i = 0; i < nd; i++)
-        if (diags[i].severity == KLY_DIAG_ERROR && strstr(diags[i].file, "jac_game.c") && diags[i].line > 0 &&
+        if (diags[i].severity == KLY_DIAG_ERROR && strstr(diags[i].file, "JacDoor.c") && diags[i].line > 0 &&
             strstr(diags[i].message, "undeclared_name"))
             found = true;
     if (!found) fprintf(stderr, "    no diagnostic for the error in:\n%s\n", mi.output);
@@ -413,9 +410,9 @@ KLY_TEST(editor_keeps_components_of_a_module_that_fails_to_build) {
     KLY_EXPECT_EQ_INT(changed, 1); /* the broken source; every project file as it was */
 
     /* fixed: the watcher rebuilds it and the kept components are adopted */
-    edit_file(root, JAC_SRC, "\nstatic int broken = undeclared_name;", "");
+    edit_file(root, JAC_SRC, "static int broken = undeclared_name;\n", "");
     edt_frames(&t, 1);
-    KLY_REQUIRE(wait_loaded(&t, "jac_game", 1));
+    KLY_REQUIRE(wait_loaded(&t, KLY_SCRIPTS_MODULE, 1));
     KlyId greeter_id = kly_component_lookup(ecs, "JacGreeter");
     KLY_REQUIRE(greeter_id != 0);
     KlyEntity greeter = first_with(ecs, greeter_id);
@@ -426,12 +423,134 @@ KLY_TEST(editor_keeps_components_of_a_module_that_fails_to_build) {
 
     /* a new field: the reload migrates the editor's greeter by field name */
     kly_thread_sleep_ms(20); /* a new modification time */
-    edit_file(root, JAC_SRC, "    F(bool, near, KLY_READ_ONLY)", "    F(bool, near, KLY_READ_ONLY)                              \\\n    F(float, creak, KLY_NONE)");
+    edit_file(root, "scripts/JacGreeter.c", "    F(bool, near, KLY_READ_ONLY)", "    F(bool, near, KLY_READ_ONLY)                              \\\n    F(float, creak, KLY_NONE)");
     edt_frames(&t, 1);
-    KLY_REQUIRE(wait_loaded(&t, "jac_game", 2));
+    KLY_REQUIRE(wait_loaded(&t, KLY_SCRIPTS_MODULE, 2));
     greeter = kly_entity_by_guid(ecs, kly_entity_guid(ecs, greeter));
     KLY_EXPECT_NEAR(field_f32(ecs, greeter, "JacGreeter", "radius"), 6.0, 0.0);
     KLY_EXPECT_NEAR(field_f32(ecs, greeter, "JacGreeter", "creak"), 0.0, 0.0);
     KLY_EXPECT(!kly_undo_can_undo(kly_editor_undo_stack(t.ed))); /* old-layout entries dropped */
     edt_fini(&t);
+}
+
+/* ---- component scripts: New Script ---- */
+
+/* Add Component > New Script... on an entity: scripts/<Name>.c from the
+ * template, built and hosted (the scripts module, unlisted), added to the
+ * entity as an edit; an edit to the source reloads it with the value kept;
+ * saved, Play's snapshot carries it and a runtime built from the files runs
+ * it (on_update moves the entity). */
+#define MARKER_GUID 7000u
+
+KLY_TEST(editor_new_script_is_built_attached_and_runs_in_play) {
+    REQUIRE_ZIG();
+    char root[512];
+    rf_line_project(rf_dir("edmod-script", root, sizeof root));
+    {   /* a plain entity for the script to move */
+        size_t zn;
+        char *z = rf_read_rel(root, "worlds/Main/zones/x+0000.y+0000.z+0000.kzone", &zn);
+        KLY_REQUIRE(z != NULL);
+        KlyStrBuf zb = { 0 };
+        kly_sb_append_c(&zb, z);
+        kly_sb_appendf(&zb, "entity %u {\n    KlyName name=\"marker\"\n"
+                            "    KlyTransform { pos 20.0 1.0 20.0; rot 0.0 0.0 0.0 1.0; scale 1.0 1.0 1.0 }\n}\n", MARKER_GUID);
+        rf_write(root, "worlds/Main/zones/x+0000.y+0000.z+0000.kzone", kly_sb_cstr(&zb));
+        kly_sb_free(&zb);
+        kly_free(z);
+    }
+    EdT t;
+    modules_editor(&t, "edmod_script");
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    KLY_REQUIRE(kly_editor_modules_wait(t.ed, MODULE_WAIT_MS));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity marker = kly_entity_by_guid(ecs, MARKER_GUID);
+    KLY_REQUIRE(marker != 0);
+    char why[160];
+    KLY_EXPECT(!kly_editor_new_script(t.ed, "9Lives", marker, why, sizeof why) && why[0]);
+    KLY_EXPECT(!kly_editor_new_script(t.ed, "KlyMover", marker, why, sizeof why));
+    KLY_EXPECT(!kly_editor_new_script(t.ed, "KlyTransform", marker, why, sizeof why));
+    KLY_REQUIRE(kly_editor_new_script(t.ed, "Mover", marker, why, sizeof why));
+    char file[700];
+    snprintf(file, sizeof file, "%s/scripts/Mover.c", root);
+    KLY_EXPECT(kly_fs_exists(file));
+    KLY_EXPECT_EQ_INT(kly_editor_scripts_pending(t.ed), 1);
+    KLY_EXPECT(!kly_editor_new_script(t.ed, "Mover", marker, why, sizeof why)); /* the file exists */
+    KLY_REQUIRE(wait_loaded(&t, KLY_SCRIPTS_MODULE, 1));
+    edt_frames(&t, 2);
+    KlyEditorModuleInfo mi = module_info(t.ed, KLY_SCRIPTS_MODULE);
+    if (!mi.loaded) fprintf(stderr, "    scripts didn't load:\n%s\n", mi.output);
+    KLY_EXPECT_EQ_INT(mi.components, 1);
+    KLY_EXPECT_EQ_INT(kly_editor_scripts_pending(t.ed), 0);
+    KlyId mover = kly_component_lookup(ecs, "Mover");
+    KLY_REQUIRE(mover != 0);
+    marker = kly_entity_by_guid(ecs, MARKER_GUID);
+    KLY_REQUIRE(kly_has_id(ecs, marker, mover));
+    KLY_EXPECT_NEAR(field_f32(ecs, marker, "Mover", "speed"), 1.0, 0.0); /* KLY_DEFAULTS */
+    KLY_EXPECT(kly_editor_unsaved(t.ed, NULL) > 0); /* the zone, with the new component */
+    KlyPathList names = { 0 };
+    KLY_EXPECT_EQ_INT(kly_editor_scripts(t.ed, &names), 1);
+    kly_fs_list_free(&names);
+    KLY_EXPECT_EQ_INT(kly_editor_problem_count(t.ed, NULL), 0);
+    /* undoable */
+    kly_undo_undo(kly_editor_undo_stack(t.ed));
+    KLY_EXPECT(!kly_has_id(ecs, kly_entity_by_guid(ecs, MARKER_GUID), mover));
+    kly_undo_redo(kly_editor_undo_stack(t.ed));
+    marker = kly_entity_by_guid(ecs, MARKER_GUID);
+    KLY_REQUIRE(kly_has_id(ecs, marker, mover));
+    float speed = 3.0f;
+    KLY_REQUIRE(kly_undo_set_field(kly_editor_undo_stack(t.ed), marker, mover, "speed", &speed));
+
+    /* a compile error is a problem at its file:line; the loaded version stays */
+    kly_thread_sleep_ms(20);
+    edit_file(root, "scripts/Mover.c", "    (void)s, (void)self, (void)dt;\n}\n\n/* Every tick, after",
+              "    (void)s, (void)self, (void)dt;\n    oops\n}\n\n/* Every tick, after");
+    for (int i = 0; i < 3000 && !kly_editor_problem_count(t.ed, NULL); i++) {
+        edt_frames(&t, 1);
+        kly_editor_modules_wait(t.ed, MODULE_WAIT_MS);
+        kly_thread_sleep_ms(10);
+    }
+    uint32_t errors = 0;
+    KLY_EXPECT(kly_editor_problem_count(t.ed, &errors) >= 1 && errors >= 1);
+    const KlyModuleDiagnostic *diags = NULL;
+    uint32_t nd = kly_editor_module_diagnostics(t.ed, module_index(t.ed, KLY_SCRIPTS_MODULE), &diags);
+    bool at_line = false;
+    for (uint32_t i = 0; i < nd; i++) at_line |= strstr(diags[i].file, "Mover.c") && diags[i].line > 0;
+    KLY_EXPECT(at_line);
+    KLY_EXPECT(module_info(t.ed, KLY_SCRIPTS_MODULE).loaded);
+
+    /* fixed with a real update: reloaded, the edited speed kept */
+    uint32_t gen = module_info(t.ed, KLY_SCRIPTS_MODULE).generation;
+    kly_thread_sleep_ms(20);
+    edit_file(root, "scripts/Mover.c", "    oops\n", "    kly_transform(s)->pos.x += self->speed * dt;\n");
+    KLY_REQUIRE(wait_loaded(&t, KLY_SCRIPTS_MODULE, gen + 1));
+    KLY_EXPECT_EQ_INT(kly_editor_problem_count(t.ed, NULL), 0);
+    marker = kly_entity_by_guid(ecs, MARKER_GUID);
+    KLY_EXPECT_NEAR(field_f32(ecs, marker, "Mover", "speed"), 3.0, 0.0);
+    float x0 = kly_get(ecs, marker, KlyTransform)->pos.x;
+    edt_frames(&t, 5); /* edit mode: nothing runs */
+    KLY_EXPECT_NEAR(kly_get(ecs, marker, KlyTransform)->pos.x, x0, 0.0);
+    KLY_REQUIRE(kly_editor_save(t.ed));
+    size_t n;
+    char *text = rf_read_rel(root, "worlds/Main/zones/x+0000.y+0000.z+0000.kzone", &n);
+    KLY_REQUIRE(text != NULL);
+    KLY_EXPECT(strstr(text, "Mover speed=3.0") != NULL);
+    kly_free(text);
+    KlyStrBuf snap = { 0 };
+    KLY_REQUIRE(kly_editor_play_snapshot(t.ed, &snap));
+    KLY_EXPECT(strstr(kly_sb_cstr(&snap), "Mover speed=3.0") != NULL);
+    kly_sb_free(&snap);
+    edt_fini(&t);
+
+    /* what Play runs: the runtime finds scripts/ unlisted, builds it, ticks it */
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "",
+                                                           .build_modules = true, .engine_include = engine_headers() });
+    KLY_REQUIRE(rt != NULL);
+    KLY_REQUIRE(kly_runtime_module(rt, KLY_SCRIPTS_MODULE) != 0);
+    kly_runtime_new_game(rt);
+    KlyEcs *pe = kly_runtime_ecs(rt);
+    float px0 = kly_get(pe, kly_entity_by_guid(pe, MARKER_GUID), KlyTransform)->pos.x;
+    kly_runtime_run_ticks(rt, 60);
+    float px1 = kly_get(pe, kly_entity_by_guid(pe, MARKER_GUID), KlyTransform)->pos.x;
+    KLY_EXPECT_NEAR(px1 - px0, 3.0, 1e-3); /* 3 m/s for a second */
+    kly_runtime_destroy(rt);
 }

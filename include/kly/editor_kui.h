@@ -76,6 +76,7 @@ KLY_EXTERN_C_BEGIN
 #define KUI_ICON_HAND "\xef\x89\x96"          /* f256 hand */
 #define KUI_ICON_COPY "\xef\x83\x85"          /* f0c5 copy */
 #define KUI_ICON_CROSSHAIRS "\xef\x81\x9b"    /* f05b crosshairs */
+#define KUI_ICON_CODE "\xef\x84\xa1"          /* f121 code */
 
 /* ---- layout ---- */
 void kui_text(const char *fmt, ...) KLY_PRINTF(1, 2);

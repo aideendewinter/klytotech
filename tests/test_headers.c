@@ -53,6 +53,7 @@
 #include "kly/rng.h"
 #include "kly/runtime.h"
 #include "kly/save.h"
+#include "kly/script.h"
 #include "kly/serial.h"
 #include "kly/settings.h"
 #include "kly/shader_graph.h"

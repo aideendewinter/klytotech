@@ -484,9 +484,11 @@ KlyTerrain *kly_runtime_terrain(const KlyRuntime *rt, const KlyWorld *w);
 uint32_t kly_runtime_load_module(KlyRuntime *rt, const char *name, const char *lib_path);
 
 /* ---- game modules -------------------------------------------------------------
- * project.kproj lists the game's modules (`module "jac_game"`). With
- * KlyRuntimeDesc.build_modules, creation builds and loads each of them,
- * before any zone loads (zone files use their components):
+ * project.kproj lists the game's modules (`module "game"`), and a project
+ * with sources in scripts/ has the scripts module too (KLY_SCRIPTS_MODULE,
+ * kly/script.h), listed or not. With KlyRuntimeDesc.build_modules,
+ * creation builds and loads each of them, before any zone loads (zone files
+ * use their components):
  *   sources  <project>/src/<name>/ *.c (sorted), else <project>/src/<name>.c
  *   build    zig cc (module.h: debug, UBSan in trap mode) into
  *            <project>/.klyto/bin/<name>.<n><ext>, with the engine headers
@@ -502,6 +504,16 @@ uint32_t kly_runtime_load_module(KlyRuntime *rt, const char *name, const char *l
  * table (and the ECS through ctx->api). Fields are only appended. */
 
 #define KLY_GAME_API_VERSION 1u
+
+typedef struct KlyScript KlyScript;       /* kly/script.h */
+typedef struct KlyScriptDef KlyScriptDef; /* kly/script.h */
+/* A physics query's hit, zone-local to the entity that asked. */
+typedef struct KlyGameHit {
+    KlyEntity entity;   /* the body's entity (0: tiles, terrain) */
+    KlyVec3 point;
+    KlyVec3 normal;
+    float distance;
+} KlyGameHit;
 
 typedef struct KlyGameApi {
     uint32_t size, version;
@@ -541,6 +553,24 @@ typedef struct KlyGameApi {
     bool (*timeline_signal)(const KlyRuntime *rt, uint32_t i, const char **name, KlyEntity *director);
     /* camera-relative input: kly_runtime_view_camera_rot */
     bool (*view_camera_rot)(const KlyRuntime *rt, KlyEntity e, KlyQuat *out);
+    /* ---- component scripts (kly/script.h) ----
+     * Registers a script's component (tagged with ctx's module) and runs
+     * its callbacks from then on; scripts_unload drops the module's
+     * callbacks (its components stay). */
+    bool (*script_register)(KlyRuntime *rt, KlyModuleCtx *ctx, const KlyScriptDef *def);
+    void (*scripts_unload)(KlyRuntime *rt, KlyModuleCtx *ctx);
+    /* Entities with component id, lowest GUID first (then by handle):
+     * writes up to cap, returns how many there are. */
+    uint32_t (*find_all)(const KlyRuntime *rt, KlyId id, KlyEntity *out, uint32_t cap);
+    /* A new entity (deferred while systems run) in near's zone at a
+     * zone-local position, copying original's components (0: empty),
+     * with a GUID from the ECS's deterministic sequence. */
+    KlyEntity (*spawn)(KlyRuntime *rt, KlyEntity original, KlyEntity near, KlyVec3 pos);
+    /* Physics queries in from's world, positions zone-local to from; from's
+     * own body is ignored. */
+    bool (*raycast)(const KlyRuntime *rt, KlyEntity from, KlyVec3 origin, KlyVec3 dir, float max_dist, KlyGameHit *hit);
+    uint32_t (*overlap_sphere)(const KlyRuntime *rt, KlyEntity from, KlyVec3 center, float radius, KlyEntity *out,
+                               uint32_t cap);
 } KlyGameApi;
 
 const KlyGameApi *kly_runtime_game_api(const KlyRuntime *rt);

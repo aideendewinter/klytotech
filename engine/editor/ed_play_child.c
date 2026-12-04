@@ -189,8 +189,11 @@ static bool start_runtime(Child *c, KlyStr text) {
     if (start && !sz) kly_log_warn("play: start zone %s is not in the saved world file", start);
     kly_kdl_free(&doc);
     KlyModuleHost *mh = kly_runtime_modules(c->rt);
-    for (uint32_t i = 0; mh && i < kly_project_module_count(p); i++) {
-        const char *name = kly_project_module(p, i);
+    uint32_t listed = kly_project_module_count(p);
+    bool scripts = mh && kly_module_host_find(mh, KLY_SCRIPTS_MODULE);
+    for (uint32_t i = 0; i < listed; i++) scripts &= strcmp(kly_project_module(p, i), KLY_SCRIPTS_MODULE) != 0;
+    for (uint32_t i = 0; mh && i < listed + scripts; i++) {
+        const char *name = i < listed ? kly_project_module(p, i) : KLY_SCRIPTS_MODULE;
         char msg[256];
         if (kly_module_host_find(mh, name)) snprintf(msg, sizeof msg, "%s loaded", name);
         else snprintf(msg, sizeof msg, "%s is not running (see the log)", name);

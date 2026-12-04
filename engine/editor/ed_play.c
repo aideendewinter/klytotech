@@ -353,6 +353,11 @@ bool kly_editor_play_start(KlyEditor *ed) {
         ModuleBuild *m = kly_vec_push_zero(&job->modules);
         snprintf(m->name, sizeof m->name, "%s", kly_project_module(ed->project, i));
     }
+    /* the scripts module (scripts/), built the same way: the runtime loads it unlisted */
+    bool scripts_listed = false;
+    kly_vec_foreach(ModuleBuild, m, &job->modules) scripts_listed |= strcmp(m->name, KLY_SCRIPTS_MODULE) == 0;
+    if (!scripts_listed && kly_module_project_has_scripts(ed->root))
+        snprintf(kly_vec_push_zero(&job->modules)->name, sizeof job->modules.data[0].name, "%s", KLY_SCRIPTS_MODULE);
     p->build = job;
     p->build_reported = false;
     if (!kly_thread_start(&p->build_thread, "play-build", build_thread, job, KLY_THREAD_PRIORITY_NORMAL)) {

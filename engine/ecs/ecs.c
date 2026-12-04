@@ -649,6 +649,8 @@ void ecs_remove_now(KlyEcs *ecs, KlyEntity e, KlyId id) {
     move_entity(ecs, e, r, table_without(ecs, r->table, id));
 }
 
+static void guid_index_set(KlyEcs *ecs, KlyEntity e, uint64_t old, uint64_t guid);
+
 void ecs_set_move_now(KlyEcs *ecs, KlyEntity e, KlyId id, void *staged) {
     const KlyTypeDesc *type = ecs_id_type(ecs, id);
     if (!ecs_record(ecs, e) || !type) {
@@ -661,8 +663,10 @@ void ecs_set_move_now(KlyEcs *ecs, KlyEntity e, KlyId id, void *staged) {
         fini_value(ecs, type, staged);
         return;
     }
+    uint64_t old_guid = id == KLY_ID(KlyGuid) ? ((const KlyGuid *)dst)->value : 0;
     fini_value(ecs, type, dst);
     memcpy(dst, staged, type->size);
+    if (id == KLY_ID(KlyGuid)) guid_index_set(ecs, e, old_guid, ((const KlyGuid *)dst)->value);
 }
 
 /* Collects entities holding a pair whose target index is `target`. */
@@ -1042,7 +1046,9 @@ void kly_set_id(KlyEcs *ecs, KlyEntity e, KlyId id, const void *value) {
     }
     void *dst = kly_get_mut_id(ecs, e, id);
     if (dst) {
+        uint64_t old_guid = id == KLY_ID(KlyGuid) ? ((const KlyGuid *)dst)->value : 0;
         kly_value_copy(ecs->types, type->id, dst, value, 1);
+        if (id == KLY_ID(KlyGuid)) guid_index_set(ecs, e, old_guid, ((const KlyGuid *)dst)->value);
         return;
     }
     if (!ecs_record(ecs, e)) return;
@@ -1075,6 +1081,15 @@ static void guid_on_remove(KlyEcs *ecs, KlyEntity e, KlyId id, void *data, void 
     const KlyGuid *g = data;
     uint64_t cur;
     if (g->value && kly_map_get(&ecs->guid_index, g->value, &cur) && cur == e) kly_map_remove(&ecs->guid_index, g->value);
+}
+
+/* A KlyGuid value set through kly_set (deferred too: spawning code gives
+ * new entities their GUID that way) keeps the index up to date. */
+static void guid_index_set(KlyEcs *ecs, KlyEntity e, uint64_t old, uint64_t guid) {
+    uint64_t cur;
+    if (old == guid) return;
+    if (old && kly_map_get(&ecs->guid_index, old, &cur) && cur == e) kly_map_remove(&ecs->guid_index, old);
+    if (guid) kly_map_set(&ecs->guid_index, guid, e);
 }
 
 void kly_entity_set_guid(KlyEcs *ecs, KlyEntity e, uint64_t guid) {
