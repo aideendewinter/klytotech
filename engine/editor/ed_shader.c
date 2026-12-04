@@ -18,6 +18,7 @@
  * shader.material.<file>. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
+#include "kly/anim.h"
 #include "kly/assets.h"
 #include "kly/ecs.h"
 #include "kly/editor_ext.h"
@@ -783,32 +784,11 @@ uint64_t kly_editor_material_new(KlyEditor *ed, const char *rel_path) {
     return kly_assets_find(db, rel_path);
 }
 
-bool kly_editor_material_set(KlyEditor *ed, uint64_t material, const char *name, const float *v, uint32_t count) {
-    KlyAssetDb *db = kly_editor_assets(ed);
-    KlyAssetInfo info;
-    if (!db || !kly_assets_info(db, material, &info)) return false;
-    KlyStrBuf full = { 0 };
-    abs_asset(ed, info.path, &full);
-    size_t n = 0;
-    char *text = kly_fs_read(kly_sb_cstr(&full), &n);
-    KlyMaterialFile m;
-    bool ok = text && kly_material_file_read(&m, (KlyStr){ text, n }, NULL);
-    if (ok) {
-        kly_material_file_set(&m, name, v, count);
-        save_material(ed, info.path, &m);
-        /* live: the viewport takes the new values before the recook */
-        EdSceneGpu *sg = ed->gpu ? ed_gpu_scene(ed->gpu) : NULL;
-        if (sg) ed_scene_gpu_material_file(sg, material, &m);
-    }
-    kly_material_file_free(&m);
-    kly_free(text);
-    kly_sb_free(&full);
-    return ok;
-}
-
 bool kly_editor_assign_material(KlyEditor *ed, KlyEntity e, uint64_t material) {
-    if (!e || !kly_get(ed->ecs, e, KlyStaticMesh)) return false;
-    bool ok = kly_undo_set_field(ed->undo, e, KLY_ID(KlyStaticMesh), "material", &material);
+    if (!e) return false;
+    KlyId comp = kly_get(ed->ecs, e, KlyStaticMesh) ? KLY_ID(KlyStaticMesh) : kly_get(ed->ecs, e, KlySkinnedMesh) ? KLY_ID(KlySkinnedMesh) : 0;
+    if (!comp) return false;
+    bool ok = kly_undo_set_field(ed->undo, e, comp, "material", &material);
     if (ok) {
         KlyZoneKey z = ed_entity_zone(ed, e);
         if (z) ed_zones_mark_dirty(ed, z);
@@ -823,7 +803,8 @@ KlyEntity kly_editor_drop_material(KlyEditor *ed, float x, float y, uint64_t mat
     KlyEntity hit = 0;
     kly_vec_foreach(EdPickable, p, &ed->vp.pick) {
         float t;
-        if (kly_get(ed->ecs, p->e, KlyStaticMesh) && kly_ray_box(ro, rd, p->model, &t) && t < best) best = t, hit = p->e;
+        bool mesh = kly_get(ed->ecs, p->e, KlyStaticMesh) || kly_get(ed->ecs, p->e, KlySkinnedMesh);
+        if (mesh && kly_ray_box(ro, rd, p->model, &t) && t < best) best = t, hit = p->e;
     }
     if (hit && kly_editor_assign_material(ed, hit, material)) {
         ed->selected = hit;
@@ -1070,4 +1051,15 @@ bool ed_shader_save(KlyEditor *ed) {
     if (ok) ed_graph_view_mark_saved(ed), ed_files_synced(ed, path);
     if (ok && kly_editor_assets(ed)) kly_assets_scan(kly_editor_assets(ed));
     return ok;
+}
+
+void ed_shader_files_changed(KlyEditor *ed) {
+    if (ed->shader) ed->shader->files_frame = 0;
+}
+
+bool ed_shader_is_shader_file(KlyEditor *ed, const char *rel) {
+    EdShader *s = sh(ed);
+    refresh_files(ed);
+    kly_vec_foreach(char *, f, &s->files) if (!strcmp(*f, rel)) return true;
+    return false;
 }

@@ -780,7 +780,12 @@ static bool asset_tile(KlyEditor *ed, const KlyAssetInfo *info, float size, bool
 static void open_asset(KlyEditor *ed, const KlyAssetInfo *info) {
     KlyStrBuf abs = { 0 };
     asset_abs(ed, info->path, &abs);
-    if (!kly_editor_open_asset(ed, kly_sb_cstr(&abs))) {
+    KlyStr ext = kly_path_extension(kly_str(info->path));
+    if (kly_str_eq_c(ext, "kmat")) {
+        kly_editor_material_open(ed, info->ref);
+    } else if (kly_str_eq_c(ext, "kgraph") && ed_shader_is_shader_file(ed, info->path)) {
+        kly_editor_shader_graph_open(ed, info->path);
+    } else if (!kly_editor_open_asset(ed, kly_sb_cstr(&abs))) {
         if (info->type == KLY_ASSET_MODEL) ed_toast(ed, "Drag %s onto the viewport to place it", base_name(info->path));
         else ed_toast(ed, "No editor is registered for %s", base_name(info->path));
     }

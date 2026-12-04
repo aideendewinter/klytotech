@@ -435,8 +435,24 @@ static bool picker(const char *label, uint64_t *value, const KuiPickSource *src,
     static char search[64];
     const char *preview = none_name;
     uint32_t n = src->count(src->user);
+    uint64_t cur_thumb = 0;
     for (uint32_t i = 0; i < n; i++)
-        if (src->id(src->user, i) == *value) preview = src->name(src->user, i);
+        if (src->id(src->user, i) == *value) {
+            preview = src->name(src->user, i);
+            if (src->thumb) cur_thumb = src->thumb(src->user, i);
+        }
+    if (src->thumb) { /* the chosen one's thumbnail before the field */
+        float s = igGetFrameHeight();
+        float w = igCalcItemWidth(); /* before the image: it consumes a SetNextItemWidth */
+        if (cur_thumb) {
+            ImTextureRef_c ref = { NULL, cur_thumb };
+            igImage(ref, ed_v2(s, s), ed_v2(0, 0), ed_v2(1, 1));
+        } else {
+            igDummy(ed_v2(s, s));
+        }
+        igSameLine(0, 4);
+        igSetNextItemWidth(KLY_MAX(w - s - 4, 40.0f));
+    }
     char unknown[48];
     if (*value && preview == none_name) { /* set, but not among the choices: never shown as "none" */
         snprintf(unknown, sizeof unknown, "%llu (not found)", (unsigned long long)*value);
@@ -461,6 +477,17 @@ static bool picker(const char *label, uint64_t *value, const KuiPickSource *src,
             if (!contains_ci(name, search)) continue;
             uint64_t vid = src->id(src->user, i);
             igPushID_Int((int)i);
+            if (src->thumb) {
+                uint64_t t = src->thumb(src->user, i);
+                float s = igGetTextLineHeight() * 1.6f;
+                if (t) {
+                    ImTextureRef_c ref = { NULL, t };
+                    igImage(ref, ed_v2(s, s), ed_v2(0, 0), ed_v2(1, 1));
+                } else {
+                    igDummy(ed_v2(s, s));
+                }
+                igSameLine(0, 6);
+            }
             if (igSelectable_Bool(name, vid == *value, 0, ed_v2(0, 0)) && vid != *value) {
                 *value = vid;
                 changed = true;
