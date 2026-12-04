@@ -107,8 +107,9 @@ bool item_drawn(uint i, Cluster c, Instance inst) {
             RWByteAddressBuffer lg = buf(pc.lod_groups);
             uint at = (lodw >> 2) * 32;
             float4 sphere = asfloat(lg.Load4(at));
-            float3 err = asfloat(load3(lg, at + 16));
-            uint levels = lg.Load(at + 28);
+            uint4 el = lg.Load4(at + 16); // errors of levels 1..3, level count
+            float3 err = asfloat(el.xyz);
+            uint levels = el.w;
             float dist = length(place_point(pl, instance_point(inst, sphere.xyz)) + pc.zone_offset) - sphere.w * inst.max_scale;
             uint sel = 0;
             if (pc.lod_scale > 0.0 && dist > 0.0) {

@@ -56,12 +56,15 @@ public Instance load_instance(uint buffer, uint index) {
     i.r0 = asfloat(b.Load4(base));
     i.r1 = asfloat(b.Load4(base + 16));
     i.r2 = asfloat(b.Load4(base + 32));
-    i.n0 = asfloat(load3(b, base + 48));
-    i.n1 = asfloat(load3(b, base + 60));
-    i.n2 = asfloat(load3(b, base + 72));
-    i.entity = b.Load(base + 84);
-    i.max_scale = asfloat(b.Load(base + 88));
-    i.flags = b.Load(base + 92);
+    // the normal rows are packed (48..84), then entity, max_scale, flags:
+    // read as three aligned quads
+    uint4 q0 = b.Load4(base + 48), q1 = b.Load4(base + 64), q2 = b.Load4(base + 80);
+    i.n0 = asfloat(q0.xyz);
+    i.n1 = asfloat(uint3(q0.w, q1.xy));
+    i.n2 = asfloat(uint3(q1.zw, q2.x));
+    i.entity = q2.y;
+    i.max_scale = asfloat(q2.z);
+    i.flags = q2.w;
     if ((i.flags & INSTANCE_HIDDEN) != 0) {
         // hidden: every vertex lands on one point, so passes that draw
         // without culling (static draws) rasterize nothing either
@@ -324,9 +327,9 @@ public Placement load_placement(uint buffer, uint index) {
     p.r0 = asfloat(b.Load4(at));
     p.r1 = asfloat(b.Load4(at + 16));
     p.r2 = asfloat(b.Load4(at + 32));
-    p.n0 = asfloat(load3(b, at + 48));
-    p.n1 = asfloat(load3(b, at + 64));
-    p.n2 = asfloat(load3(b, at + 80));
+    p.n0 = asfloat(b.Load4(at + 48).xyz);
+    p.n1 = asfloat(b.Load4(at + 64).xyz);
+    p.n2 = asfloat(b.Load4(at + 80).xyz);
     p.plane = asfloat(b.Load4(at + 96));
     return p;
 }
