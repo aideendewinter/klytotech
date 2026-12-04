@@ -14,6 +14,9 @@
 #include "kly/terrain.h"
 #include "kly/world.h"
 
+typedef struct KlyCharBake KlyCharBake;
+const KlyCharBake *ed_char_view_bake(const KlyEditor *ed, KlyEntity e, bool *pending, double *bake_ms, double *mesh_ms);
+
 /* ---- helpers ---- */
 
 static char *read_text(const char *root, const char *rel) {
@@ -646,7 +649,13 @@ KLY_TEST(editor_settings_panel_shots) {
     edt_frames(&t, 6);
     KLY_EXPECT(kly_editor_ui_find(t.ed, "cell.x", NULL));
     edt_shot(&t, "settings-world");
+    /* the environment live in the viewport: a stroke makes the Meadow's ground */
+    KlyTerrainBrush raise = { .tool = KLY_TERRAIN_RAISE, .falloff = KLY_FALLOFF_SMOOTH, .radius = 14, .strength = 3, .hardness = 0.3f };
+    KlyVec2 pts[2] = { { 20, 40 }, { 44, 30 } };
+    kly_editor_terrain_stroke(t.ed, &raise, pts, 2, NULL);
     KLY_EXPECT(kly_editor_show_panel(t.ed, "Environment", true));
+    edt_frames(&t, 2);
+    KLY_EXPECT(edt_click(&t, "Show the sky in the viewport", false));
     edt_frames(&t, 6);
     KLY_EXPECT(kly_editor_ui_find(t.ed, "Use defaults", NULL));
     edt_shot(&t, "settings-environment");
@@ -654,8 +663,17 @@ KLY_TEST(editor_settings_panel_shots) {
     edt_frames(&t, 4);
     edt_shot(&t, "settings-input-map");
     kly_editor_assets_wait(t.ed);
-    KLY_EXPECT(kly_editor_new_character(t.ed, "jac") != 0);
-    edt_frames(&t, 30);
+    uint64_t guid = kly_editor_new_character(t.ed, "jac");
+    KLY_EXPECT(guid != 0);
+    /* the panel's front view once the bake lands */
+    KlyEntity doc = kly_entity_by_guid(kly_editor_ecs(t.ed), kly_hash_combine(guid, 0x6b63686172ull));
+    KLY_EXPECT(doc != 0);
+    for (int i = 0; i < 600; i++) {
+        bool pending = true;
+        edt_frames(&t, 1);
+        if (ed_char_view_bake(t.ed, doc, &pending, NULL, NULL) && !pending) break;
+    }
+    edt_frames(&t, 4);
     edt_shot(&t, "settings-character-asset");
     edt_fini(&t);
 }

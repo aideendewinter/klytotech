@@ -1120,9 +1120,6 @@ void ed_settings_panel(KlyEditor *ed, void *user) {
             KlyWorld *partner = kly_project_world_partner(p, w, &mlod);
             kui_text("%s %s", w == ed->zones.world ? KUI_ICON_GLOBE : "  ", kly_world_display_name(w));
             kui_same_line();
-            kui_text_dim("%s, %d x %d x %d m, %u zone%s%s%s", kly_world_key(w), cs.x, cs.y, cs.z, kly_world_zone_count(w),
-                         kly_world_zone_count(w) == 1 ? "" : "s", partner ? ", paired with " : "", partner ? kly_world_key(partner) : "");
-            kui_same_line();
             char a[96];
             if (kui_button("Settings")) {
                 snprintf(s->world, sizeof s->world, "%s", kly_world_key(w));
@@ -1147,6 +1144,8 @@ void ed_settings_panel(KlyEditor *ed, void *user) {
             }
             snprintf(a, sizeof a, "world.%s.delete", kly_world_key(w));
             ed_kui_anchor(a);
+            kui_text_dim("    %s: %d x %d x %d m cells, %u zone%s%s%s", kly_world_key(w), cs.x, cs.y, cs.z, kly_world_zone_count(w),
+                         kly_world_zone_count(w) == 1 ? "" : "s", partner ? ", paired with " : "", partner ? kly_world_key(partner) : "");
             igPopID();
         }
         if (!s->nw_open) {
@@ -1182,6 +1181,8 @@ void ed_settings_panel(KlyEditor *ed, void *user) {
             names[n] = kly_world_key(kly_project_world_at(p, i));
             vals[n] = (int64_t)i;
         }
+        if (!s->pair_a[0] && n > 0) snprintf(s->pair_a, sizeof s->pair_a, "%s", names[0]);
+        if (!s->pair_b[0] && n > 1) snprintf(s->pair_b, sizeof s->pair_b, "%s", names[n - 1]);
         if (kui_props_begin("pair")) {
             int64_t ia = -1, ib = -1;
             for (uint32_t i = 0; i < n; i++) {
