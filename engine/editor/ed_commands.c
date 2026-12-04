@@ -5,6 +5,7 @@
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/ecs.h"
+#include "kly/editor_code.h"
 #include "kly/editor_undo.h"
 #include "kly/world.h"
 
@@ -15,6 +16,7 @@ int ed_imgui_key(int kly_key);
 /* Save: what the focused panel edits, else the scene; Save All: all. */
 static bool cmd_save(KlyEditor *ed, void *u) {
     (void)u;
+    if (!strcmp(ed->focused_panel, "Code") && kly_editor_code_current(ed) >= 0) return ed_code_save_current(ed);
     return ed->project && ed_save(ed, ed_save_scope_focused(ed));
 }
 static bool cmd_save_all(KlyEditor *ed, void *u) { (void)u; return kly_editor_save_all(ed); }
@@ -84,7 +86,7 @@ static bool cmd_layout_reset(KlyEditor *ed, void *u) {
     (void)u;
     ed->layout_built = false;
     ed->layout_loaded = false;
-    kly_vec_foreach(EdPanel, p, &ed->panels) p->open = strcmp(p->name, "Graph") != 0;
+    kly_vec_foreach(EdPanel, p, &ed->panels) p->open = strcmp(p->name, "Graph") != 0 && strcmp(p->name, "Code") != 0;
     return true;
 }
 static bool cmd_new_world(KlyEditor *ed, void *u) {
@@ -92,6 +94,11 @@ static bool cmd_new_world(KlyEditor *ed, void *u) {
     if (!ed->project) return false;
     ed_settings_new_world_form(ed);
     return true;
+}
+
+static bool cmd_script_docs(KlyEditor *ed, void *u) {
+    (void)u;
+    return kly_editor_code_open_docs(ed);
 }
 
 static bool cmd_show_panel(KlyEditor *ed, void *u) {
@@ -164,12 +171,14 @@ void ed_builtin_commands(KlyEditor *ed) {
     reg(ed, "tools.scale", KUI_ICON_SCALE "  Scale", "Tools", "R", cmd_gizmo, (void *)(intptr_t)ED_GIZMO_SCALE, KLY_KEY_R, 0);
     reg(ed, "view.toggle_theme", "Toggle Light / Dark", "Tools", NULL, cmd_theme, NULL, 0, 0);
     reg(ed, "view.reset_layout", "Reset Layout", "Tools", NULL, cmd_layout_reset, NULL, 0, 0);
+    reg(ed, "help.script_api", KUI_ICON_FILE "  Script API Docs", "Tools", NULL, cmd_script_docs, NULL, 0, 0);
     static const char *panels[][2] = {
         { "view.viewport", "Viewport" }, { "view.outliner", "Outliner" }, { "view.inspector", "Inspector" },
         { "view.zone_map", "Zone Map" }, { "view.zone_settings", "Zone Settings" }, { "view.build", "Build" },
         { "view.console", "Console" }, { "view.play", "Play" }, { "view.extensions", "Extensions" },
         { "view.graph", "Graph" }, { "view.shader_graph", "Shader Graph" }, { "view.project_settings", "Project Settings" },
         { "view.world_settings", "World Settings" }, { "view.environment", "Environment" }, { "view.input_map", "Input Map" },
+        { "view.code", "Code" },
     };
     for (uint32_t i = 0; i < KLY_ARRAY_COUNT(panels); i++)
         reg(ed, panels[i][0], panels[i][1], NULL, NULL, cmd_panel, (void *)panels[i][1], 0, 0);

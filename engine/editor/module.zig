@@ -49,6 +49,9 @@ pub const files = [_][]const u8{
     "engine/editor/ed_settings.c",
     "engine/editor/ed_environment.c",
     "engine/editor/ed_input.c",
+    "engine/editor/ed_code_doc.c",
+    "engine/editor/ed_code_help.c",
+    "engine/editor/ed_code.c",
 };
 /// Third-party libraries and generated sources (build_deps.zig).
 pub const uses = [_][]const u8{ "imgui", "editor_shaders", "editor_fonts" };

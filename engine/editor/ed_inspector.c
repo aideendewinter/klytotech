@@ -766,6 +766,13 @@ static void draw_kept(KlyEditor *ed, KlyEntity e) {
     kly_fs_list_free(&names);
 }
 
+/* A script component's source (scripts/<Name>.c), false for other components. */
+static bool script_source(const KlyEditor *ed, const char *name, char *out, size_t cap) {
+    if (!ed->root[0] || !name || !name[0] || !strncmp(name, "Kly", 3)) return false;
+    snprintf(out, cap, "%s/scripts/%s.c", ed->root, name);
+    return kly_fs_exists(out);
+}
+
 static void draw_component(KlyEditor *ed, KlyEntity e, KlyId id, bool locked) {
     if (id == kly_zone_raw_component(ed->ecs, false)) {
         draw_kept(ed, e);
@@ -777,6 +784,21 @@ static void draw_component(KlyEditor *ed, KlyEntity e, KlyId id, bool locked) {
     KuiHeaderAction act = KUI_HEADER_NONE;
     igPushID_Str(t->name);
     bool open = kui_component_header(t->name, NULL, locked ? NULL : &act);
+    char src[700];
+    if (script_source(ed, t->name, src, sizeof src)) {
+        /* Edit Script: the source in the code editor */
+        ImVec2 hmin = igGetItemRectMin(), hmax = igGetItemRectMax();
+        const char *label = KUI_ICON_CODE " Edit Script";
+        float bw = igCalcTextSize(label, NULL, false, -1).x + igGetStyle()->FramePadding.x * 2;
+        igSameLine(hmax.x - hmin.x - bw - 4, -1);
+        igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding, ed_v2(igGetStyle()->FramePadding.x, 1));
+        if (igSmallButton(label)) kly_editor_open_source(ed, src, 0);
+        igPopStyleVar(1);
+        char an[96];
+        snprintf(an, sizeof an, "edit_script.%s", t->name);
+        ed_kui_anchor(an);
+        if (igIsItemHovered(0)) igSetTooltip("Open scripts/%s.c in the code editor", t->name);
+    }
     if (act == KUI_HEADER_REMOVE) {
         kly_undo_remove_component(ed->undo, e, id);
         ed_zones_mark_dirty(ed, ed->zones.active);

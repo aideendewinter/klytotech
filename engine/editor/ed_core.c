@@ -298,6 +298,7 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_register_panel(ed, "World Settings", KUI_ICON_GLOBE, ed_world_settings_panel, NULL, 0);
     ed_register_panel(ed, "Environment", KUI_ICON_EYE, ed_environment_panel, NULL, 0);
     ed_register_panel(ed, "Input Map", KUI_ICON_HAND, ed_input_panel, NULL, 0);
+    ed_register_panel(ed, "Code", KUI_ICON_CODE, ed_code_panel, NULL, 0);
     ed_find_panel(ed, "Viewport")->no_padding = true;
     /* opened from the File and View menus and the world breadcrumb */
     ed_find_panel(ed, "Project Settings")->open = false;
@@ -307,6 +308,8 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_find_panel(ed, "Graph")->open = false;
     ed_find_panel(ed, "Character")->open = false; /* opened from the View menu or kly_editor_show_panel */
     ed_find_panel(ed, "Shader Graph")->open = false;
+    ed_find_panel(ed, "Code")->open = false; /* opens with the first script */
+    ed->open_source = ed_code_open_source;   /* kly_editor_set_source_opener replaces it */
     ed_builtin_commands(ed);
 
     ed->graph_types = kly_types_create();
@@ -328,6 +331,7 @@ void kly_editor_destroy(KlyEditor *ed) {
     ed->play = NULL;
     kly_editor_close_project(ed);
     ed_prompt_free(ed);
+    ed_code_free(ed);
     kly_fs_list_free(&ed->script_names);
     ed_ext_destroy(ed->ext);
     ed->ext = NULL;
@@ -640,6 +644,7 @@ static void build_default_layout(KlyEditor *ed, ImGuiID dock, float w, float h) 
     igDockBuilderSplitNode(left, ImGuiDir_Down, 0.5f, &left_bottom, &left);
     igDockBuilderDockWindow("Viewport", center);
     igDockBuilderDockWindow("Graph", center);
+    igDockBuilderDockWindow("Code", center);
     igDockBuilderDockWindow("Outliner", left);
     igDockBuilderDockWindow("Zone Settings", left_bottom);
     igDockBuilderDockWindow("Zone Map", left_bottom);
@@ -702,7 +707,7 @@ static void draw_panels(KlyEditor *ed) {
 
 static void shortcuts(KlyEditor *ed) {
     ImGuiIO *io = igGetIO_Nil();
-    if (io->WantTextInput) return;
+    if (io->WantTextInput || ed->code_keys) return; /* a text field or the code editor has the keys */
     for (uint32_t i = 0; i < ed->commands.len; i++) {
         EdCommand *c = &ed->commands.data[i];
         if (!c->key) continue;
@@ -803,6 +808,7 @@ bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height) 
     kly_vec_clear(&ed->queued);
     if (close_asked && !ed_prompt_open(ed)) kly_editor_request_quit(ed); /* asks first when anything is unsaved */
     ed->tooltip[0] = 0;
+    ed_code_frame_begin(ed);
 
     ed_ext_update(ed);
     ed_play_update(ed);
@@ -866,3 +872,12 @@ bool kly_editor_present(KlyEditor *ed, KlySwapchain *sc) {
 }
 
 KlyEditorFrameStats kly_editor_frame_stats(const KlyEditor *ed) { return ed->stats; }
+
+bool kly_editor_wants_text_input(const KlyEditor *ed) {
+    if (ed->code_keys) return true;
+    ImGuiContext *prev = igGetCurrentContext();
+    igSetCurrentContext(ed->imgui);
+    bool want = igGetIO_Nil()->WantTextInput;
+    igSetCurrentContext(prev);
+    return want;
+}

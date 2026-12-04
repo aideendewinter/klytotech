@@ -33,7 +33,8 @@
  *                   Editor, pose mode (internals in ed_anim.h)
  *   ed_settings.c   Project Settings, World Settings, New World, pairs
  *   ed_environment.c Environment panel (a world's sky, fog, grade)
- *   ed_input.c      Input Map panel (input.kdl), live binding capture */
+ *   ed_input.c      Input Map panel (input.kdl), live binding capture
+ *   ed_code*.c      the Code panel: a code editor for scripts (ed_code.h) */
 #ifndef KLY_ED_INTERNAL_H
 #define KLY_ED_INTERNAL_H
 
@@ -68,6 +69,7 @@ typedef struct EdChar EdChar;
 typedef struct EdShader EdShader;
 typedef struct EdSettings EdSettings;
 typedef struct EdInput EdInput;
+typedef struct EdCode EdCode;
 typedef struct KlyAssetDb KlyAssetDb;
 typedef struct KlyMaterialShaderData KlyMaterialShaderData;
 typedef struct KlyMaterialFile KlyMaterialFile;
@@ -827,8 +829,12 @@ struct KlyEditor {
     char new_script[64];
     char new_script_error[160];
     KlyPathList script_names;       /* scripts/ names, read as Add Component opens */
-    KlyEditorOpenSourceFn open_source; /* kly_editor_set_source_opener (a code editor panel) */
+    KlyEditorOpenSourceFn open_source; /* kly_editor_set_source_opener (default: the Code panel) */
     void *open_source_user;
+    EdCode *code;                   /* the Code panel (ed_code.c) */
+    char code_external[512];        /* external editor command ("" = the built-in one; editor.kdl) */
+    bool code_keys;                 /* the code editor owns the keyboard this frame */
+    bool code_keep_tabs;            /* a project reload: the Code panel's tabs stay */
     char projects_dir[512];
     char focused_panel[64];         /* the panel last focused (File > Save's scope) */
     struct EdPrompt *prompt;
@@ -943,6 +949,29 @@ uint32_t ed_char_doc_unsaved(KlyEditor *ed, KlyStrBuf *names);
 bool ed_char_doc_save(KlyEditor *ed);
 bool ed_char_doc_holds(KlyEditor *ed, const char *abs, bool *dirty);
 bool ed_char_doc_reload(KlyEditor *ed, const char *abs);
+
+/* The Code panel (ed_code.c; kly/editor_code.h). */
+void ed_code_panel(KlyEditor *ed, void *user);
+void ed_code_frame_begin(KlyEditor *ed);
+void ed_code_free(KlyEditor *ed);
+/* The default source opener: the Code panel, or the external editor the
+ * preference names. */
+bool ed_code_open_source(void *user, KlyEditor *ed, const char *path, uint32_t line);
+void ed_code_close_all(KlyEditor *ed);
+void ed_code_close_file(KlyEditor *ed, const char *abs);
+bool ed_code_save_current(KlyEditor *ed);
+bool ed_code_save_file(KlyEditor *ed, const char *abs);
+bool ed_code_save_all(KlyEditor *ed);
+/* Tabs as documents of the file ledger (ed_files.c). */
+uint32_t ed_code_unsaved(KlyEditor *ed, KlyStrBuf *names);
+bool ed_code_holds(KlyEditor *ed, const char *abs, bool *dirty);
+bool ed_code_reload(KlyEditor *ed, const char *abs);
+void ed_code_mark_unsaved(KlyEditor *ed, const char *abs);
+char *ed_code_text_of(KlyEditor *ed, const char *abs); /* kly_alloc'd, NULL if no tab holds it */
+/* Close a tab with unsaved text: the unsaved-changes prompt for it (ed_prompt.c). */
+void ed_prompt_close_code(KlyEditor *ed, const char *abs);
+/* A source was saved: modules built from it rebuild now (ed_modules.c). */
+void ed_modules_source_saved(KlyEditor *ed, const char *abs);
 
 /* Build panel (ed_build.c). */
 EdBuild *ed_build_create(KlyEditor *ed);

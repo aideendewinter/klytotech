@@ -128,7 +128,7 @@ static int windowed(const Args *a, KlyEditorDesc *desc) {
     char title[256] = "";
     if (a->project) kly_editor_open_project(ed, a->project);
     uint64_t last = kly_time_ns(); // determinism: frame timing (presentation only)
-    bool running = true, resize = false;
+    bool running = true, resize = false, text_input = false;
     while (running) {
         kly_platform_pump(plat);
         KlyEvent ev;
@@ -149,6 +149,12 @@ static int windowed(const Args *a, KlyEditorDesc *desc) {
             resize = false;
         }
         running = kly_editor_frame(ed, dt, (uint32_t)pw, (uint32_t)ph);
+        bool want_text = kly_editor_wants_text_input(ed); /* SDL sends text only while asked to */
+        if (want_text != text_input) {
+            if (want_text) kly_window_start_text_input(win);
+            else kly_window_stop_text_input(win);
+            text_input = want_text;
+        }
         if (strcmp(title, kly_editor_window_title(ed)) != 0) { /* "Name* - Klytotech" while unsaved */
             snprintf(title, sizeof title, "%s", kly_editor_window_title(ed));
             kly_window_set_title(win, title);
