@@ -21,6 +21,7 @@
  * are undoable. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
+#include "kly/editor_links.h"
 #include "kly/editor_undo.h"
 #include "kly/log.h"
 #include "kly/world.h"
@@ -423,6 +424,48 @@ void ed_zonemap_panel(KlyEditor *ed, void *user) {
             kly_vec_free(&v);
         }
     }
+    /* Portal links of the zones on this layer (ed_portals.c): arrows in the
+     * success colour (both heads for two-way links), stubs with the far
+     * zone's id for other worlds and layers. */
+    {
+        ImU32 pc = tc(ed, ED_COL_SUCCESS);
+        EdPortalLinkVec links = { 0 };
+        ed_portal_links(ed, &links);
+        kly_vec_foreach(EdPortalLink, l, &links) {
+            KlyWorld *wa = NULL, *wb = NULL;
+            kly_project_zone_resolve(ed->project, l->za, &wa);
+            kly_project_zone_resolve(ed->project, l->zb, &wb);
+            for (int side = 0; side < 2; side++) {
+                KlyWorld *ws = side ? wb : wa, *wo = side ? wa : wb;
+                KlyZoneKey zs = side ? l->zb : l->za, zo = side ? l->za : l->zb;
+                if (ws != w || !ws) continue;
+                KlyIVec3 an = kly_world_zone_anchor(w, zs);
+                if (an.y != ay) continue;
+                int acx = an.x, acz = an.z;
+                ImVec2 a = CELL_MIN(acx, acz);
+                ImVec2 from = ed_v2(a.x + cs * 0.5f, a.y + cs * 0.62f);
+                KlyIVec3 tn = wo ? kly_world_zone_anchor(wo, zo) : kly_iv3(0, 0, 0);
+                if (wo == w && tn.y == ay) {
+                    if (side) continue; /* drawn once, from a */
+                    int tcx = tn.x, tcz = tn.z;
+                    ImVec2 ta = CELL_MIN(tcx, tcz);
+                    ImVec2 to = ed_v2(ta.x + cs * 0.5f, ta.y + cs * 0.62f);
+                    if (zs == zo) to = ed_v2(from.x + cs * 0.3f, from.y);
+                    arrow(dl, from, to, pc, 2.0f);
+                    if (!l->one_way) arrow(dl, to, from, pc, 2.0f);
+                } else {
+                    ImVec2 to = ed_v2(from.x + cs * 0.9f, from.y + cs * 0.6f);
+                    if (side == 0 || !l->one_way) arrow(dl, from, to, pc, 2.0f);
+                    else arrow(dl, to, from, pc, 2.0f);
+                    char fq[KLY_ZONE_FQID_MAX];
+                    if (wo) kly_world_zone_fqid(wo, zo, fq, sizeof fq);
+                    else snprintf(fq, sizeof fq, "?");
+                    ImDrawList_AddText_Vec2(dl, ed_v2(to.x + 3, to.y), pc, fq, NULL);
+                }
+            }
+        }
+        kly_vec_free(&links);
+    }
     /* Link drag: press on a zone, release on another (or anywhere for the picker). */
     if (linking) {
         if (clicked && under && !consumed) {
@@ -449,9 +492,10 @@ void ed_zonemap_panel(KlyEditor *ed, void *user) {
 #undef CELL_MIN
     ImDrawList_PopClipRect(dl);
     /* Legend and explicit links of the active zone. */
-    ImU32 lc[4] = { tc(ed, ED_COL_ACCENT), tc(ed, ED_COL_TIER_FULL), tc(ed, ED_COL_TIER_LOD), tc(ed, ED_COL_EDGE_OVERRIDE) };
-    const char *ln[4] = { "Active", "Full", "LOD", "Override" };
-    for (int i = 0; i < 4; i++) {
+    ImU32 lc[5] = { tc(ed, ED_COL_ACCENT), tc(ed, ED_COL_TIER_FULL), tc(ed, ED_COL_TIER_LOD), tc(ed, ED_COL_EDGE_OVERRIDE),
+                    tc(ed, ED_COL_SUCCESS) };
+    const char *ln[5] = { "Active", "Full", "LOD", "Override", "Portal" };
+    for (int i = 0; i < 5; i++) {
         if (i) igSameLine(0, 10);
         ImVec2 p = igGetCursorScreenPos();
         float s = igGetTextLineHeight() * 0.7f;
@@ -493,6 +537,29 @@ void ed_zonemap_panel(KlyEditor *ed, void *user) {
             igPopID();
         }
         kly_vec_free(&v);
+        /* the active zone's portal links (edited in the Links panel and
+         * the portals' Inspector) */
+        EdPortalLinkVec links = { 0 };
+        ed_portal_links(ed, &links);
+        kly_vec_foreach(EdPortalLink, l, &links) {
+            if (l->za != ed->zones.active && l->zb != ed->zones.active) continue;
+            char la[200], lb[200], an[64];
+            igPushID_Int((int)(l->a ^ (l->a >> 32)));
+            if (igSmallButton(KUI_ICON_TRASH)) {
+                kly_editor_unlink_portal(ed, l->a);
+                igPopID();
+                break;
+            }
+            snprintf(an, sizeof an, "zonemap.portal.unlink.%llu", (unsigned long long)l->a);
+            ed_kui_anchor(an);
+            igSameLine(0, 8);
+            igPushStyleColor_U32(ImGuiCol_Text, tc(ed, ED_COL_SUCCESS));
+            kui_text(KUI_ICON_LINK " %s %s %s", ed_portal_label(ed, l->a, la, sizeof la), l->one_way ? "->" : "<->",
+                     ed_portal_label(ed, l->b, lb, sizeof lb));
+            igPopStyleColor(1);
+            igPopID();
+        }
+        kly_vec_free(&links);
     }
 }
 

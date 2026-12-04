@@ -524,7 +524,7 @@ bool ed_surface_ray(KlyEditor *ed, KlyVec3 ro, KlyVec3 rd, float *t_out) {
     return true;
 }
 
-static KlyVec3 drop_point(KlyEditor *ed, KlyVec3 ro, KlyVec3 rd) {
+KlyVec3 ed_surface_point(KlyEditor *ed, KlyVec3 ro, KlyVec3 rd) {
     float best = FLT_MAX;
     kly_vec_foreach(EdPickable, p, &ed->vp.pick) {
         float t;
@@ -656,7 +656,7 @@ void ed_asset_drop_target(KlyEditor *ed) {
         } else {
             KlyVec3 ro, rd;
             ed_viewport_ray(ed, m.x, m.y, &ro, &rd);
-            kly_editor_place_asset(ed, guid, drop_point(ed, ro, rd));
+            kly_editor_place_asset(ed, guid, ed_surface_point(ed, ro, rd));
         }
     }
     igEndDragDropTarget();

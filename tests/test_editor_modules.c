@@ -204,8 +204,8 @@ KLY_TEST(editor_saves_the_example_unchanged_without_its_module) {
     KlyEcs *ecs = kly_editor_ecs(t.ed);
     KlyId raw = kly_zone_raw_component(ecs, false);
     KLY_REQUIRE(raw != 0);
-    KLY_EXPECT(count_with(ecs, raw) >= 3); /* the hall's doors and the greeter */
-    KLY_EXPECT(kly_component_lookup(ecs, "JacDoor") == 0);
+    KLY_EXPECT(count_with(ecs, raw) >= 1); /* the greeter */
+    KLY_EXPECT(kly_component_lookup(ecs, "JacGreeter") == 0);
     KLY_REQUIRE(kly_editor_save(t.ed));
     KLY_EXPECT_EQ_INT(diff_trees(src, root, false), 0);
     edt_fini(&t);
@@ -215,7 +215,7 @@ KLY_TEST(editor_saves_the_example_unchanged_without_its_module) {
 
 /* The example's module loads into the editor: its components are real
  * there (kept data adopted), its systems are listed and never run, and an
- * edit to one door changes only that door's zone. Play's snapshot carries
+ * edit to the greeter changes only the greeter's zone. Play's snapshot carries
  * the module components, the same the player reads. */
 KLY_TEST(editor_hosts_the_example_module_and_saves_an_edit) {
     REQUIRE_ZIG();
@@ -242,30 +242,30 @@ KLY_TEST(editor_hosts_the_example_module_and_saves_an_edit) {
         for (uint32_t i = 0; i < n && i < 64; i++)
             KLY_EXPECT(mods[i] != kly_module_host_find(host, KLY_SCRIPTS_MODULE));
     }
-    KlyId door_id = kly_component_lookup(ecs, "JacDoor");
-    KLY_REQUIRE(door_id != 0);
-    KLY_EXPECT(count_with(ecs, door_id) >= 1);
+    KlyId greeter_id = kly_component_lookup(ecs, "JacGreeter");
+    KLY_REQUIRE(greeter_id != 0);
+    KLY_EXPECT(count_with(ecs, greeter_id) >= 1);
     KlyId raw = kly_zone_raw_component(ecs, false);
     KLY_EXPECT(!raw || count_with(ecs, raw) == 0); /* every kept node adopted */
-    KlyEntity door = first_with(ecs, door_id);
-    KLY_REQUIRE(door != 0);
-    uint64_t door_guid = kly_entity_guid(ecs, door);
-    KLY_EXPECT_NEAR(field_f32(ecs, door, "JacDoor", "radius"), 3.0, 1e-6);
-    /* edits stay put for a few frames: nothing runs the door system */
+    KlyEntity greeter = first_with(ecs, greeter_id);
+    KLY_REQUIRE(greeter != 0);
+    uint64_t greeter_guid = kly_entity_guid(ecs, greeter);
+    KLY_EXPECT_NEAR(field_f32(ecs, greeter, "JacGreeter", "radius"), 4.0, 1e-6);
+    /* state stays put for a few frames: nothing runs the greeter system */
     edt_frames(&t, 5);
-    KLY_EXPECT_NEAR(field_f32(ecs, door, "JacDoor", "openness"), 0.0, 0.0);
+    KLY_EXPECT_NEAR(field_f32(ecs, greeter, "JacGreeter", "radius"), 4.0, 1e-6);
     /* saving with nothing edited leaves every file as it was */
     KLY_REQUIRE(kly_editor_save(t.ed));
     KLY_EXPECT_EQ_INT(diff_trees(src, root, false), 0);
 
-    /* edit one field, save: only the door's zone changes */
+    /* edit one field, save: only the greeter's zone changes */
     float radius = 4.5f;
-    KLY_REQUIRE(kly_undo_set_field(kly_editor_undo_stack(t.ed), door, door_id, "radius", &radius));
+    KLY_REQUIRE(kly_undo_set_field(kly_editor_undo_stack(t.ed), greeter, greeter_id, "radius", &radius));
     edt_frames(&t, 2);
     KLY_REQUIRE(kly_editor_save(t.ed));
     KlyWorld *w = NULL;
     KlyProject *p = kly_editor_project(t.ed);
-    KlyEntity zent = kly_target(ecs, door, KLY_ID(InZone), 0);
+    KlyEntity zent = kly_target(ecs, greeter, KLY_ID(InZone), 0);
     KlyZoneKey zone = kly_project_zone_resolve(p, kly_entity_guid(ecs, zent), &w);
     KLY_REQUIRE(zone && w);
     KlyStrBuf zp = { 0 };
@@ -278,7 +278,7 @@ KLY_TEST(editor_hosts_the_example_module_and_saves_an_edit) {
     size_t n;
     char *text = rf_read_rel(root, zrel, &n);
     KLY_REQUIRE(text != NULL);
-    KLY_EXPECT(strstr(text, "JacDoor radius=4.5") != NULL);
+    KLY_EXPECT(strstr(text, "JacGreeter radius=4.5") != NULL);
     kly_free(text);
 
     /* Play's snapshot carries the module components; the player reads the
@@ -288,7 +288,7 @@ KLY_TEST(editor_hosts_the_example_module_and_saves_an_edit) {
     KlyKdlDoc sd;
     kly_kdl_init(&sd);
     KLY_REQUIRE(kly_kdl_parse(&sd, kly_sb_str(&snap)));
-    uint32_t snap_doors = 0, snap_jac = 0;
+    uint32_t snap_greeters = 0, snap_jac = 0;
     float snap_radius = -1;
     KlyVec(uint64_t) jac_guids = { 0 };
     KlyPathList jac_names = { 0 };
@@ -305,9 +305,9 @@ KLY_TEST(editor_hosts_the_example_module_and_saves_an_edit) {
                     kly_vec_push(&jac_guids, kly_kdl_as_uint(kly_kdl_get_arg(en, 0), 0));
                     kly_vec_push(&jac_names, kly_strdup(cn->name));
                 }
-                if (strcmp(cn->name, "JacDoor") != 0) continue;
-                snap_doors++;
-                if (kly_kdl_as_uint(kly_kdl_get_arg(en, 0), 0) == door_guid)
+                if (strcmp(cn->name, "JacGreeter") != 0) continue;
+                snap_greeters++;
+                if (kly_kdl_as_uint(kly_kdl_get_arg(en, 0), 0) == greeter_guid)
                     snap_radius = (float)kly_kdl_as_float(kly_kdl_get_prop(cn, "radius"), -1);
             }
         }
@@ -315,8 +315,8 @@ KLY_TEST(editor_hosts_the_example_module_and_saves_an_edit) {
     }
     kly_kdl_free(&sd);
     kly_sb_free(&snap);
-    KLY_EXPECT(snap_doors >= 1);
-    KLY_EXPECT(snap_jac >= snap_doors);
+    KLY_EXPECT(snap_greeters >= 1);
+    KLY_EXPECT(snap_jac >= snap_greeters);
     KLY_EXPECT_NEAR(snap_radius, 4.5, 1e-6);
     edt_fini(&t);
 
@@ -325,9 +325,9 @@ KLY_TEST(editor_hosts_the_example_module_and_saves_an_edit) {
     KLY_REQUIRE(rt != NULL);
     kly_runtime_new_game(rt);
     KlyEcs *pe = kly_runtime_ecs(rt);
-    KlyEntity pdoor = kly_entity_by_guid(pe, door_guid);
-    KLY_REQUIRE(pdoor != 0);
-    KLY_EXPECT_NEAR(field_f32(pe, pdoor, "JacDoor", "radius"), snap_radius, 0.0);
+    KlyEntity pgreeter = kly_entity_by_guid(pe, greeter_guid);
+    KLY_REQUIRE(pgreeter != 0);
+    KLY_EXPECT_NEAR(field_f32(pe, pgreeter, "JacGreeter", "radius"), snap_radius, 0.0);
     /* every module component the snapshot holds on an entity the player has
      * loaded, the player has too */
     uint32_t compared = 0;
@@ -338,7 +338,7 @@ KLY_TEST(editor_hosts_the_example_module_and_saves_an_edit) {
         KLY_EXPECT(cid && kly_has_id(pe, pe_e, cid));
         compared++;
     }
-    KLY_EXPECT(compared >= 2);
+    KLY_EXPECT(compared >= 1);
     kly_vec_free(&jac_guids);
     kly_fs_list_free(&jac_names);
     kly_runtime_destroy(rt);
@@ -403,7 +403,7 @@ KLY_TEST(editor_keeps_components_of_a_module_that_fails_to_build) {
     KlyEcs *ecs = kly_editor_ecs(t.ed);
     KlyId raw = kly_zone_raw_component(ecs, false);
     KLY_REQUIRE(raw != 0);
-    KLY_EXPECT(count_with(ecs, raw) >= 3);
+    KLY_EXPECT(count_with(ecs, raw) >= 1);
     KLY_REQUIRE(kly_editor_save(t.ed));
     uint32_t changed = diff_trees(src, root, true);
     if (changed != 1) diff_trees(src, root, false);
@@ -413,22 +413,22 @@ KLY_TEST(editor_keeps_components_of_a_module_that_fails_to_build) {
     edit_file(root, JAC_SRC, "static int broken = undeclared_name;\n", "");
     edt_frames(&t, 1);
     KLY_REQUIRE(wait_loaded(&t, KLY_SCRIPTS_MODULE, 1));
-    KlyId door_id = kly_component_lookup(ecs, "JacDoor");
-    KLY_REQUIRE(door_id != 0);
-    KlyEntity door = first_with(ecs, door_id);
-    KLY_REQUIRE(door != 0);
+    KlyId greeter_id = kly_component_lookup(ecs, "JacGreeter");
+    KLY_REQUIRE(greeter_id != 0);
+    KlyEntity greeter = first_with(ecs, greeter_id);
+    KLY_REQUIRE(greeter != 0);
     KLY_EXPECT_EQ_INT(count_with(ecs, raw), 0);
     float radius = 6.0f;
-    KLY_REQUIRE(kly_undo_set_field(kly_editor_undo_stack(t.ed), door, door_id, "radius", &radius));
+    KLY_REQUIRE(kly_undo_set_field(kly_editor_undo_stack(t.ed), greeter, greeter_id, "radius", &radius));
 
-    /* a new field: the reload migrates the editor's doors by field name */
+    /* a new field: the reload migrates the editor's greeter by field name */
     kly_thread_sleep_ms(20); /* a new modification time */
-    edit_file(root, JAC_SRC, "    F(float, closed_y, KLY_HIDDEN)", "    F(float, closed_y, KLY_HIDDEN)                            \\\n    F(float, creak, KLY_NONE)");
+    edit_file(root, "scripts/JacGreeter.c", "    F(bool, near, KLY_READ_ONLY)", "    F(bool, near, KLY_READ_ONLY)                              \\\n    F(float, creak, KLY_NONE)");
     edt_frames(&t, 1);
     KLY_REQUIRE(wait_loaded(&t, KLY_SCRIPTS_MODULE, 2));
-    door = kly_entity_by_guid(ecs, kly_entity_guid(ecs, door));
-    KLY_EXPECT_NEAR(field_f32(ecs, door, "JacDoor", "radius"), 6.0, 0.0);
-    KLY_EXPECT_NEAR(field_f32(ecs, door, "JacDoor", "creak"), 0.0, 0.0);
+    greeter = kly_entity_by_guid(ecs, kly_entity_guid(ecs, greeter));
+    KLY_EXPECT_NEAR(field_f32(ecs, greeter, "JacGreeter", "radius"), 6.0, 0.0);
+    KLY_EXPECT_NEAR(field_f32(ecs, greeter, "JacGreeter", "creak"), 0.0, 0.0);
     KLY_EXPECT(!kly_undo_can_undo(kly_editor_undo_stack(t.ed))); /* old-layout entries dropped */
     edt_fini(&t);
 }

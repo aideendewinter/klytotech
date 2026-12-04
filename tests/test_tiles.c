@@ -913,3 +913,70 @@ KLY_TEST(tiles_fuzz_sections) {
     kly_tile_grid_destroy(g);
     kly_tileset_free(&ts);
 }
+
+/* A tile's spawn: the entity every placed copy brings (a door's collider
+ * and logic), kept as written, outside the solve hash. */
+KLY_TEST(tiles_spawn_round_trip) {
+    const char *with = "tileset \"s\" version=3 {\n"
+                       "    grid 1.0 3.0 1.0\n"
+                       "    socket \"s\"\n    socket \"v\" vertical=#true\n"
+                       "    tile \"door\" {\n"
+                       "        faces sides=\"s\" top=\"v\" bottom=\"v\"\n"
+                       "        spawn name=\"door\" {\n"
+                       "            offset 0.0 1.5 0.0\n"
+                       "            KlyCollider type=1 {\n"
+                       "                half_extents 0.5 1.3 0.1\n"
+                       "            }\n"
+                       "        }\n"
+                       "    }\n"
+                       "}\n";
+    const char *without = "tileset \"s\" version=3 {\n"
+                          "    grid 1.0 3.0 1.0\n"
+                          "    socket \"s\"\n    socket \"v\" vertical=#true\n"
+                          "    tile \"door\" {\n"
+                          "        faces sides=\"s\" top=\"v\" bottom=\"v\"\n"
+                          "    }\n"
+                          "}\n";
+    KlyTileset a, b, c;
+    KlyTilesetError err;
+    bool ok = parse(&a, with, &err);
+    if (!ok) fprintf(stderr, "line %u: %s\n", err.line, err.msg);
+    KLY_REQUIRE(ok);
+    KLY_REQUIRE(a.tiles.data[0].spawn != NULL);
+    KLY_EXPECT(strstr(a.tiles.data[0].spawn, "half_extents 0.5 1.3 0.1") != NULL);
+    KlyStrBuf s1 = { 0 }, s2 = { 0 };
+    kly_tileset_write(&a, &s1);
+    KLY_REQUIRE(kly_tileset_parse(&b, kly_sb_str(&s1), &err));
+    kly_tileset_write(&b, &s2);
+    KLY_EXPECT_STR(kly_sb_cstr(&s1), kly_sb_cstr(&s2));
+    KLY_EXPECT(strstr(kly_sb_cstr(&s1), "spawn name=\"door\"") != NULL);
+    /* the solve doesn't see it */
+    KLY_REQUIRE(parse(&c, without, &err));
+    KLY_EXPECT_EQ_U64(kly_tileset_hash(&a), kly_tileset_hash(&c));
+    /* copies keep it */
+    KlyTileset d;
+    kly_tileset_copy(&d, &a);
+    KLY_EXPECT(d.tiles.data[0].spawn && !strcmp(d.tiles.data[0].spawn, a.tiles.data[0].spawn));
+    kly_tileset_free(&d);
+    /* errors: a bad offset, two spawns */
+    KlyTileset e;
+    const char *bad = "tileset \"s\" version=3 { socket \"s\"; socket \"v\" vertical=#true; tile \"t\" { faces sides=\"s\" top=\"v\" bottom=\"v\"\n"
+                      "    spawn { offset 1.0 2.0; }\n} }\n";
+    KLY_EXPECT(!kly_tileset_parse(&e, kly_str(bad), &err));
+    kly_tileset_free(&e);
+    const char *two = "tileset \"s\" version=3 { socket \"s\"; socket \"v\" vertical=#true; tile \"t\" { faces sides=\"s\" top=\"v\" bottom=\"v\"\n"
+                      "    spawn { offset 1.0 2.0 3.0; }\n    spawn { offset 1.0 2.0 3.0; }\n} }\n";
+    KLY_EXPECT(!kly_tileset_parse(&e, kly_str(two), &err));
+    kly_tileset_free(&e);
+    /* placed copies' GUIDs: stable, distinct, never 0 */
+    uint64_t g1 = kly_tile_spawn_guid("Main", 1, 0, 2, 0), g2 = kly_tile_spawn_guid("Main", 1, 0, 2, 0);
+    KLY_EXPECT_EQ_U64(g1, g2);
+    KLY_EXPECT(g1 != 0);
+    KLY_EXPECT(g1 != kly_tile_spawn_guid("Main", 2, 0, 1, 0));
+    KLY_EXPECT(g1 != kly_tile_spawn_guid("Spirit", 1, 0, 2, 0));
+    kly_sb_free(&s1);
+    kly_sb_free(&s2);
+    kly_tileset_free(&a);
+    kly_tileset_free(&b);
+    kly_tileset_free(&c);
+}
