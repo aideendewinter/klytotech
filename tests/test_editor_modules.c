@@ -226,14 +226,11 @@ KLY_TEST(editor_hosts_the_example_module_and_saves_an_edit) {
     modules_editor(&t, "edmod_host");
     KLY_REQUIRE(kly_editor_open_project(t.ed, root));
     KLY_REQUIRE(kly_editor_modules_wait(t.ed, MODULE_WAIT_MS));
-    KlyEditorModuleInfo mi = module_info(t.ed, "jac_game");
-    if (!mi.loaded) fprintf(stderr, "    jac_game didn't load:\n%s\n", mi.output);
+    KlyEditorModuleInfo mi = module_info(t.ed, KLY_SCRIPTS_MODULE);
+    if (!mi.loaded) fprintf(stderr, "    the scripts didn't load:\n%s\n", mi.output);
     KLY_REQUIRE(mi.loaded);
     KLY_EXPECT_EQ_INT(mi.components, 5);
-    KLY_EXPECT_EQ_INT(mi.systems, 4);
-    KlyModuleSystemInfo si;
-    KLY_EXPECT(kly_editor_module_system(t.ed, module_index(t.ed, "jac_game"), 0, &si) &&
-               strcmp(si.name, "jac.controller") == 0);
+    KLY_EXPECT_EQ_INT(mi.systems, 0); /* scripts' callbacks are dispatched by the runtime, not here */
     KlyEcs *ecs = kly_editor_ecs(t.ed);
     /* systems are listed, never registered with the editor's ECS */
     KlyModuleHost *host = kly_editor_module_host(t.ed);
@@ -243,7 +240,7 @@ KLY_TEST(editor_hosts_the_example_module_and_saves_an_edit) {
         uint32_t mods[64];
         uint32_t n = kly_ecs_phase_modules(ecs, (KlyPhase)ph, mods, 64);
         for (uint32_t i = 0; i < n && i < 64; i++)
-            KLY_EXPECT(mods[i] != kly_module_host_find(host, "jac_game"));
+            KLY_EXPECT(mods[i] != kly_module_host_find(host, KLY_SCRIPTS_MODULE));
     }
     KlyId door_id = kly_component_lookup(ecs, "JacDoor");
     KLY_REQUIRE(door_id != 0);
@@ -376,7 +373,7 @@ static bool wait_loaded(EdT *t, const char *name, uint32_t generation) {
     return false;
 }
 
-#define JAC_SRC "src/jac_game/jac_game.c"
+#define JAC_SRC "scripts/JacDoor.c"
 
 /* A module that fails to compile: its components are kept, nothing is
  * lost on save, the errors are diagnostics; fixing the source loads it
@@ -387,18 +384,18 @@ KLY_TEST(editor_keeps_components_of_a_module_that_fails_to_build) {
     char src[512], root[512];
     rf_copy_example(rf_dir("edmod-fail-src", src, sizeof src));
     rf_copy_example(rf_dir("edmod-fail", root, sizeof root));
-    edit_file(root, JAC_SRC, "KLY_MODULE_DECLARE()", "KLY_MODULE_DECLARE()\nstatic int broken = undeclared_name;");
+    edit_file(root, JAC_SRC, "#include \"kly/script.h\"\n", "#include \"kly/script.h\"\nstatic int broken = undeclared_name;\n");
     EdT t;
     modules_editor(&t, "edmod_fail");
     KLY_REQUIRE(kly_editor_open_project(t.ed, root));
     KLY_REQUIRE(kly_editor_modules_wait(t.ed, MODULE_WAIT_MS));
-    KlyEditorModuleInfo mi = module_info(t.ed, "jac_game");
+    KlyEditorModuleInfo mi = module_info(t.ed, KLY_SCRIPTS_MODULE);
     KLY_EXPECT(!mi.loaded && mi.failed);
     const KlyModuleDiagnostic *diags;
-    uint32_t nd = kly_editor_module_diagnostics(t.ed, module_index(t.ed, "jac_game"), &diags);
+    uint32_t nd = kly_editor_module_diagnostics(t.ed, module_index(t.ed, KLY_SCRIPTS_MODULE), &diags);
     bool found = false;
     for (uint32_t i = 0; i < nd; i++)
-        if (diags[i].severity == KLY_DIAG_ERROR && strstr(diags[i].file, "jac_game.c") && diags[i].line > 0 &&
+        if (diags[i].severity == KLY_DIAG_ERROR && strstr(diags[i].file, "JacDoor.c") && diags[i].line > 0 &&
             strstr(diags[i].message, "undeclared_name"))
             found = true;
     if (!found) fprintf(stderr, "    no diagnostic for the error in:\n%s\n", mi.output);
@@ -413,9 +410,9 @@ KLY_TEST(editor_keeps_components_of_a_module_that_fails_to_build) {
     KLY_EXPECT_EQ_INT(changed, 1); /* the broken source; every project file as it was */
 
     /* fixed: the watcher rebuilds it and the kept components are adopted */
-    edit_file(root, JAC_SRC, "\nstatic int broken = undeclared_name;", "");
+    edit_file(root, JAC_SRC, "static int broken = undeclared_name;\n", "");
     edt_frames(&t, 1);
-    KLY_REQUIRE(wait_loaded(&t, "jac_game", 1));
+    KLY_REQUIRE(wait_loaded(&t, KLY_SCRIPTS_MODULE, 1));
     KlyId door_id = kly_component_lookup(ecs, "JacDoor");
     KLY_REQUIRE(door_id != 0);
     KlyEntity door = first_with(ecs, door_id);
@@ -426,9 +423,9 @@ KLY_TEST(editor_keeps_components_of_a_module_that_fails_to_build) {
 
     /* a new field: the reload migrates the editor's doors by field name */
     kly_thread_sleep_ms(20); /* a new modification time */
-    edit_file(root, JAC_SRC, "    F(bool, ready, KLY_HIDDEN)", "    F(bool, ready, KLY_HIDDEN)                                \\\n    F(float, creak, KLY_NONE)");
+    edit_file(root, JAC_SRC, "    F(float, closed_y, KLY_HIDDEN)", "    F(float, closed_y, KLY_HIDDEN)                            \\\n    F(float, creak, KLY_NONE)");
     edt_frames(&t, 1);
-    KLY_REQUIRE(wait_loaded(&t, "jac_game", 2));
+    KLY_REQUIRE(wait_loaded(&t, KLY_SCRIPTS_MODULE, 2));
     door = kly_entity_by_guid(ecs, kly_entity_guid(ecs, door));
     KLY_EXPECT_NEAR(field_f32(ecs, door, "JacDoor", "radius"), 6.0, 0.0);
     KLY_EXPECT_NEAR(field_f32(ecs, door, "JacDoor", "creak"), 0.0, 0.0);

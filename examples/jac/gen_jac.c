@@ -40,13 +40,14 @@
  *                        worlds in links.klinks
  *   worlds/Spirit        the spirit world, paired with Main (same cells)
  *   assets/fx/           shift_death.kfx, the death sequence's blend
- *   src/jac_game/        the game module (project.kproj lists it): the
- *                        player controller, the doors (one entity per door
+ *   scripts/             the gameplay, one component script per file
+ *                        (docs/scripting.md): the player controller and
+ *                        vitals, the greeter, the doors (one entity per door
  *                        tile of the solve) and the death trigger by the
  *                        Meadow's pond, which shifts Jac to the Spirit world
  *   ui/hud.kui           the HUD, bound to the player's JacVitals, and a credits line
  *   assets/characters/jac.kchar  Jac, made in the character creator; the
- *                        game module gives the player this look
+ *                        JacController script gives the player this look
  *                        (KlyCharacterAsset), the runtime bakes it
  *
  * Animation:
@@ -61,8 +62,8 @@
  *
  * Animation graphs, timelines and cameras:
  *   assets/anim/greeter.kgraph  the greeter's animator (animation graph type):
- *                        idle <-> wave on the `near` parameter (the game
- *                        module sets it when Jac comes within 4 m), the wave
+ *                        idle <-> wave on the `near` parameter (the
+ *                        JacGreeter script sets it when Jac comes within 4 m), the wave
  *                        a 1D blend tree on `distance` between the full wave
  *                        and a small one (greeter_idle / greeter_wave_small
  *                        .kanim clips next to it)
@@ -73,7 +74,7 @@
  *                        the dolly's path position on a property track, and
  *                        "greet" / "intro_done" signals
  *   In the Entrance Hall: the main camera (a camera brain view 0 follows,
- *   once the game module takes over), the player's third-person camera
+ *   once the JacController script takes over), the player's third-person camera
  *   (collision with the walls, follows Jac through the portal), the intro's
  *   dolly camera and the director that plays the intro at the start.
  *
@@ -3243,7 +3244,6 @@ static void jac_character(KlyStrBuf *out) {
 
 static bool story_files(const char *root, KlyProject *p) {
     link_portals(p);
-    kly_project_add_module(p, "jac_game");
     char meta[160];
     snprintf(meta, sizeof meta, "asset version=1 guid=%llu type=\"unknown\" hash=0\n",
              (unsigned long long)asset_guid("fx/shift_death.kfx"));
