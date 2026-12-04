@@ -15,11 +15,15 @@
  * active nodes and shows their reported values. A subgraph opens on its
  * own (double-click an instance, or its context menu): the canvas then
  * edits the subgraph (its own undo stack, previews and badges) and a
- * breadcrumb leads back to the root graph. */
+ * breadcrumb leads back to the root graph. A node's context menu (or
+ * Ctrl+G) collapses the selection into a new subgraph with an instance in
+ * its place (ports typed by kly_shader_graph_pin_type for shader graphs),
+ * and the add-node search lists the graph's subgraphs to instantiate. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/graph.h"
 #include "kly/log.h"
+#include "kly/shader_graph.h"
 
 #include <float.h>
 #include <stdio.h>
@@ -177,6 +181,65 @@ static KlyGraphId instance_of(const KlyGraph *g, KlyGraphId node) {
     KlyGraphNode n;
     if (!kly_graph_node(g, node, &n) || strcmp(n.type, KLY_GRAPH_NODE_SUBGRAPH) != 0 || !n.props) return 0;
     return ((const KlyGraphSubgraphRef *)n.props)->subgraph;
+}
+
+/* Concrete port types for collapse: a shader graph's dynamic pins. */
+static const char *resolve_pin(void *user, const KlyGraph *g, KlyGraphId node, const char *pin) {
+    (void)user;
+    return kly_shader_graph_pin_type(g, node, pin);
+}
+
+void kly_editor_graph_select(KlyEditor *ed, const KlyGraphId *nodes, uint32_t count) {
+    EdGraphView *v = ed->graph_view;
+    if (!v || !v->g) return;
+    kly_vec_clear(&v->sel);
+    for (uint32_t i = 0; i < count; i++) kly_vec_push(&v->sel, nodes[i]);
+    ed->graph_sel_frame = ed->frame_index + 1;
+}
+
+uint32_t kly_editor_graph_selection(const KlyEditor *ed, const KlyGraphId **nodes) {
+    const EdGraphView *v = ed->graph_view;
+    if (nodes) *nodes = v ? v->sel.data : NULL;
+    return v ? v->sel.len : 0;
+}
+
+KlyGraphId kly_editor_graph_collapse(KlyEditor *ed, const char *name) {
+    EdGraphView *v = ed->graph_view;
+    KlyGraph *cur = v ? shown(v) : NULL;
+    if (!cur || !v->sel.len || v->moving || v->link_from) return 0;
+    char nm[64];
+    if (name && name[0]) {
+        snprintf(nm, sizeof nm, "%s", name);
+    } else { /* the first free "subgraph_N" */
+        KlyGraph *root = v->g;
+        for (uint32_t k = 1; k < 1000; k++) {
+            snprintf(nm, sizeof nm, "subgraph_%u", k);
+            bool taken = false;
+            for (uint32_t i = 0; i < kly_graph_subgraph_count(root) && !taken; i++)
+                taken = !strcmp(kly_graph_subgraph_name(kly_graph_subgraph_at(root, i)), nm);
+            if (!taken) break;
+        }
+    }
+    KlyGraphId inst = 0;
+    KlyGraphId sid = kly_graph_collapse(cur, v->sel.data, v->sel.len, nm, resolve_pin, NULL, &inst);
+    kly_vec_clear(&v->sel);
+    if (inst) kly_vec_push(&v->sel, inst);
+    ed->graph_sel_frame = ed->frame_index + 1;
+    if (sid) ed_toast(ed, "Collapsed into subgraph %s: double-click the instance to edit it", nm);
+    return sid;
+}
+
+KlyGraphId kly_editor_graph_add_instance(KlyEditor *ed, KlyGraphId subgraph, KlyVec2 pos) {
+    EdGraphView *v = ed->graph_view;
+    KlyGraph *cur = v ? shown(v) : NULL;
+    if (!cur || subgraph == kly_graph_subgraph_id(cur)) return 0; /* not inside itself */
+    KlyGraphId id = kly_graph_add_instance(cur, subgraph, pos);
+    if (id) {
+        kly_vec_clear(&v->sel);
+        kly_vec_push(&v->sel, id);
+        ed->graph_sel_frame = ed->frame_index + 1;
+    }
+    return id;
 }
 
 void ed_graph_view_set(KlyEditor *ed, KlyGraph *g, const char *type, const char *path);
@@ -349,8 +412,29 @@ static void search_popup(KlyEditor *ed, EdGraphView *v) {
         }
         ed_kui_anchor(title);
     }
+    /* instances of the graph's own subgraphs */
+    KlyGraph *root = v->g;
+    bool head = false;
+    for (uint32_t i = 0; i < kly_graph_subgraph_count(root); i++) {
+        KlyGraph *sg = kly_graph_subgraph_at(root, i);
+        if (sg == v->cur) continue; /* not inside itself */
+        char title[96];
+        snprintf(title, sizeof title, "%s (subgraph)", kly_graph_subgraph_name(sg));
+        bool match = !v->search[0];
+        for (const char *h = title; !match && *h; h++) {
+            const char *a = h, *b = v->search;
+            while (*a && *b && ((*a | 32) == (*b | 32))) a++, b++;
+            if (!*b) match = true;
+        }
+        if (!match) continue;
+        if (!head) kui_text_dim("Subgraphs of this graph");
+        head = true;
+        if (igSelectable_Bool(title, false, 0, ed_v2(0, 0))) kly_editor_graph_add_instance(ed, kly_graph_subgraph_id(sg), v->add_at);
+        char an[128];
+        snprintf(an, sizeof an, "graph.add_instance.%s", kly_graph_subgraph_name(sg));
+        ed_kui_anchor(an);
+    }
     igEndPopup();
-    (void)ed;
 }
 
 /* ---- panel ---- */
@@ -644,8 +728,13 @@ void ed_graph_panel(KlyEditor *ed, void *user) {
             kly_graph_end(v->cur);
         }
     }
-    if (hovered && igIsMouseClicked_Bool(1, false) && hit_node && instance_of(v->cur, hit_node)) {
-        v->menu_node = hit_node; /* a subgraph instance: its context menu */
+    if (hovered && igIsMouseClicked_Bool(1, false) && hit_node && !hit_pin) {
+        v->menu_node = hit_node; /* a node's context menu (on the selection it is in) */
+        if (!selected(v, hit_node)) {
+            kly_vec_clear(&v->sel);
+            kly_vec_push(&v->sel, hit_node);
+            ed->graph_sel_frame = ed->frame_index + 1;
+        }
         igOpenPopup_Str("graph_node_menu", 0);
     } else if ((hovered && igIsMouseClicked_Bool(1, false)) ||
                (v->focused && !io->WantTextInput && igIsKeyPressed_Bool(ImGuiKey_Space, false))) {
@@ -661,6 +750,10 @@ void ed_graph_panel(KlyEditor *ed, void *user) {
             return;
         }
         ed_kui_anchor("graph.menu.open");
+        char label[64];
+        snprintf(label, sizeof label, "Collapse to subgraph (%u node%s)", v->sel.len, v->sel.len == 1 ? "" : "s");
+        if (igMenuItem_Bool(label, NULL, false, v->sel.len > 0)) kly_editor_graph_collapse(ed, NULL);
+        ed_kui_anchor("graph.menu.collapse");
         igEndPopup();
     }
     /* Keys (panel focused). */
@@ -671,6 +764,7 @@ void ed_graph_panel(KlyEditor *ed, void *user) {
             kly_graph_end(v->cur);
             kly_vec_clear(&v->sel);
         }
+        if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_G) && v->sel.len) kly_editor_graph_collapse(ed, NULL);
         if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_C) && v->sel.len) {
             kly_sb_clear(&ed->clipboard);
             kly_graph_copy(v->cur, v->sel.data, v->sel.len, &ed->clipboard);

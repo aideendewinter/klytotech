@@ -69,6 +69,8 @@ typedef struct EdChar EdChar;
 typedef struct EdShader EdShader;
 typedef struct EdSettings EdSettings;
 typedef struct EdInput EdInput;
+typedef struct EdMaterial EdMaterial;
+typedef struct EdUi EdUi;
 typedef struct KlyAssetDb KlyAssetDb;
 typedef struct KlyMaterialShaderData KlyMaterialShaderData;
 typedef struct KlyMaterialFile KlyMaterialFile;
@@ -682,6 +684,12 @@ void ed_scene_gpu_material_file(EdSceneGpu *s, uint64_t material, const KlyMater
  * (key) and default parameters (d) into size x size; out->color. */
 int ed_scene_gpu_material_preview(EdSceneGpu *s, KlyRenderGraph *g, uint64_t key, const KlyMaterialShaderData *d,
                                   uint32_t shape, float yaw, uint64_t model, uint32_t size, uint32_t clear, EdThumbSource *out);
+/* Material previews: slot 0 the Shader Graph panel's, 1 the Material
+ * panel's; `mat` overrides the graph's parameter defaults (NULL: none). */
+#define ED_MATERIAL_PREVIEWS 2u
+int ed_scene_gpu_material_preview_in(EdSceneGpu *s, KlyRenderGraph *g, uint32_t slot, uint64_t key,
+                                     const KlyMaterialShaderData *d, const KlyMaterialFile *mat, uint32_t shape, float yaw,
+                                     uint64_t model, uint32_t size, uint32_t clear, EdThumbSource *out);
 /* A node preview: the preview module `d` (kly_shader_graph_preview_generate,
  * compiled) registered under `key` and drawn unlit over the unit square,
  * straight on (BASIC path: the value as it is, clamped), or with mesh set
@@ -707,6 +715,8 @@ int ed_scene_gpu_node_preview(EdSceneGpu *s, KlyRenderGraph *g, uint32_t slot, u
 /* shape 0 sphere, 1 plane, 2 cube, 3 the model asset `model` (its meshes, every material the preview's) */
 uint64_t ed_gpu_material_preview(EdGpu *g, uint64_t key, const KlyMaterialShaderData *d, uint32_t shape, float yaw,
                                  uint64_t model);
+uint64_t ed_gpu_material_preview_in(EdGpu *g, uint32_t slot, uint64_t key, const KlyMaterialShaderData *d,
+                                    const KlyMaterialFile *mat, uint32_t shape, float yaw, uint64_t model);
 /* Node previews (Shader Graph panel): the preview module `d` (with SPIR-V)
  * drawn over the unit square (or the preview mesh) into slot's
  * ED_NODE_PREVIEW_SIZE target, once per stamp and at most
@@ -749,6 +759,36 @@ void ed_shader_free(KlyEditor *ed);
 bool ed_shader_save(KlyEditor *ed);
 /* Picker of material assets for KlyStaticMesh.material (Inspector). */
 bool ed_shader_ref_source(KlyEditor *ed, const char *comp, const char *field, KuiPickSource *out);
+/* The shader-graph file list is stale (a graph or material was created). */
+void ed_shader_files_changed(KlyEditor *ed);
+/* Is assets/<rel> a .kgraph of type "shader"? (cached per path and size) */
+bool ed_shader_is_shader_file(KlyEditor *ed, const char *rel);
+/* A graph's compiled data in the viewport's scene library (cooked, or the
+ * open graph's live compile), registered with its renderer; NULL if none. */
+const KlyMaterialShaderData *ed_scene_gpu_shader(EdSceneGpu *s, uint64_t graph);
+
+/* ---- materials (ed_material.c) ---- */
+void ed_material_panel(KlyEditor *ed, void *user);
+void ed_material_free(KlyEditor *ed);
+void ed_material_close(KlyEditor *ed);
+/* Asset picker with thumbnails; kind: "kmat", "image", "graph" (shader
+ * graphs) or "source" (shader graphs and materials). */
+bool ed_material_picker(KlyEditor *ed, const char *label, const char *kind, uint64_t *guid);
+/* A material slot outside the ECS (tile pieces, terrain layers, foliage
+ * types): picker with thumbnails, drop target, Edit button. Inside a
+ * kui_props table; anchors material.slot.<scope>.<label> and
+ * material.edit.<scope>.<label>. */
+bool ed_material_slot_field(KlyEditor *ed, const char *scope, const char *label, uint64_t *guid);
+/* The Edit button after a material field (opens the Material panel). */
+void ed_material_edit_button(KlyEditor *ed, const char *scope, const char *label, uint64_t guid);
+bool ed_material_open_path(KlyEditor *ed, const char *rel);
+
+/* ---- UI layouts and styles (ed_ui.c) ---- */
+void ed_ui_panel(KlyEditor *ed, void *user);
+void ed_ui_preview_panel(KlyEditor *ed, void *user);
+void ed_ui_free(KlyEditor *ed);
+void ed_ui_close(KlyEditor *ed);
+bool ed_ui_open_path(KlyEditor *ed, const char *project_rel);
 
 /* ---- UI test anchors (ed_kui.c) ---- */
 
@@ -837,6 +877,8 @@ struct KlyEditor {
     EdShader *shader;               /* Shader Graph panel (ed_shader.c) */
     EdSettings *settings;           /* Project / World Settings, Environment (ed_settings.c) */
     EdInput *input;                 /* Input Map panel, input.kdl (ed_input.c) */
+    EdMaterial *material;           /* Material panel, the open .kmat (ed_material.c) */
+    EdUi *ui;                       /* UI Layout panel, .kui / .kstyle (ed_ui.c) */
     KlyGraphRegistry *graphs;
     struct KlyTypeRegistry *graph_types;  /* props types of graph node sets */
     EdGraphView *graph_view;

@@ -922,8 +922,10 @@ bool kly_runtime_set_window(KlyRuntime *rt, KlyWindow *window);
  *   text      text.h (FreeType, HarfBuzz, MSDF atlases) with desc.fonts (the
  *             first face first in the fallback chain), else the project's
  *             ui/fonts/ *.ttf|otf, else kgui's built-in font
- *   content   ui/hud.kui at creation (the HUD), then the project's .kstyle
- *             sheets in ui/ over a default look
+ *   content   the project's .kstyle sheets in ui/ over a default look,
+ *             then ui/hud.kui (the HUD), at creation; with
+ *             KlyRuntimeDesc.hot_reload they load again when any of them
+ *             changes (checked twice a second), or on kly_runtime_ui_reload
  *   input     kly_runtime_feed_event routes pointer, key, text and gamepad
  *             events to the UI. Escape or gamepad Start toggles the options
  *             screen; while it is open the game's input map gets no key,
@@ -946,6 +948,10 @@ typedef void (*KlyRuntimeUiEventFn)(void *user, const KlyGuiEvent *ev);
 void kly_runtime_ui_set_event_handler(KlyRuntime *rt, KlyRuntimeUiEventFn fn, void *user);
 KlyText *kly_runtime_text(const KlyRuntime *rt);           /* NULL: built-in font */
 KlyEntity kly_runtime_ui_hud(const KlyRuntime *rt);        /* root of ui/hud.kui, if any */
+/* Loads the project's style sheets and ui/hud.kui again (a new HUD root);
+ * false without ui. reloads: how many times (hot reload included). */
+bool kly_runtime_ui_reload(KlyRuntime *rt);
+uint32_t kly_runtime_ui_reloads(const KlyRuntime *rt);
 /* Opens (builds) or closes the options screen; false without ui. */
 bool kly_runtime_ui_options(KlyRuntime *rt, bool open);
 bool kly_runtime_ui_options_open(const KlyRuntime *rt);

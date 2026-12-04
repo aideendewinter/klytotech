@@ -192,6 +192,18 @@ bool kly_editor_graph_open_instance(KlyEditor *ed, KlyGraphId node);
 uint32_t kly_editor_graph_instance_path(const KlyEditor *ed, const KlyGraphId **path);
 /* The graph the panel shows: the root, or the subgraph opened on its own. */
 KlyGraph *kly_editor_graph_shown(const KlyEditor *ed);
+/* The Graph panel's node selection (of the shown graph). */
+void kly_editor_graph_select(KlyEditor *ed, const KlyGraphId *nodes, uint32_t count);
+uint32_t kly_editor_graph_selection(const KlyEditor *ed, const KlyGraphId **nodes);
+/* Collapse to subgraph (the node context menu, Ctrl+G): the selected nodes
+ * of the shown graph move into a new subgraph (`name`, NULL = the first
+ * free "subgraph_N") with an instance in their place wired the same way
+ * (kly_graph_collapse), which becomes the selection. One undo step. Returns
+ * the subgraph id, 0 when nothing was selected. */
+KlyGraphId kly_editor_graph_collapse(KlyEditor *ed, const char *name);
+/* Adds an instance of one of the open graph's subgraphs to the shown graph
+ * (the add-node search lists them as "<name> (subgraph)"). */
+KlyGraphId kly_editor_graph_add_instance(KlyEditor *ed, KlyGraphId subgraph, KlyVec2 pos);
 /* Opens an asset file through its registered asset type (double-click). */
 bool kly_editor_open_asset(KlyEditor *ed, const char *path);
 

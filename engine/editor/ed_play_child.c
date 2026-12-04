@@ -22,6 +22,7 @@
 #include "ed_types.h"
 #include "kly/ecs.h"
 #include "kly/fs.h"
+#include "kly/kgui.h"
 #include "kly/log.h"
 #include "kly/module.h"
 #include "kly/rhi.h"
@@ -157,7 +158,7 @@ static bool start_runtime(Child *c, KlyStr text) {
     atomic_store(&c->sh->stage, ED_STAGE_RUNTIME);
     uint64_t t0 = kly_time_ns(); // determinism: startup timing for the log (presentation only)
     c->rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = c->root, .renderer = true, .settings_path = "",
-                                                  .build_modules = true, .hot_reload = true,
+                                                  .build_modules = true, .hot_reload = true, .ui = true,
                                                   .engine_include = include_dir[0] ? include_dir : NULL });
     if (!c->rt) {
         kly_log_error("play: cannot start the runtime on %s", c->root);
@@ -222,17 +223,49 @@ static void terrain_query(Child *c, const char *q, KlyStrBuf *out) {
     else kly_sb_append_c(out, "(no terrain)");
 }
 
+/* "@ui": the game UI's HUD as the player shows it, one line per node in
+ * depth-first order: depth, kind, id, displayed text and rect ("1 text
+ * #health \"Health 100\" 24 24 80 16"). */
+static void ui_query(Child *c, KlyStrBuf *out) {
+    KlyGuiCtx *g = kly_runtime_gui(c->rt);
+    KlyEntity hud = kly_runtime_ui_hud(c->rt);
+    if (!g || !hud) {
+        kly_sb_append_c(out, g ? "(no hud)" : "(no ui)");
+        return;
+    }
+    KlyVec(KlyEntity) stack = { 0 };
+    KlyVec(uint32_t) depth = { 0 };
+    kly_vec_push(&stack, hud);
+    kly_vec_push(&depth, 0u);
+    while (stack.len) {
+        KlyEntity e = stack.data[--stack.len];
+        uint32_t d = depth.data[--depth.len];
+        const char *id = kly_gui_id(g, e), *text = kly_gui_text(g, e);
+        KlyGuiRect r = kly_gui_rect(g, e);
+        kly_sb_appendf(out, "%u %s #%s \"%s\" %.0f %.0f %.0f %.0f\n", d, kly_gui_kind_name(kly_gui_node_kind(g, e)),
+                       id ? id : "", text ? text : "", (double)r.x, (double)r.y, (double)r.w, (double)r.h);
+        for (uint32_t i = kly_gui_child_count(g, e); i-- > 0;) {
+            kly_vec_push(&stack, kly_gui_child(g, e, i));
+            kly_vec_push(&depth, d + 1);
+        }
+    }
+    kly_vec_free(&stack);
+    kly_vec_free(&depth);
+}
+
 static void answer_read(Child *c, const uint8_t *buf) {
     uint64_t guid;
     memcpy(&guid, buf, 8);
     const char *comp = (const char *)buf + 8;
-    bool terrain = strncmp(comp, "@terrain ", 9) == 0;
-    KlyEntity e = terrain ? 0 : kly_entity_by_guid(c->ecs, guid);
-    KlyId id = terrain ? 0 : kly_component_lookup(c->ecs, comp);
+    bool terrain = strncmp(comp, "@terrain ", 9) == 0, ui = strcmp(comp, "@ui") == 0;
+    KlyEntity e = terrain || ui ? 0 : kly_entity_by_guid(c->ecs, guid);
+    KlyId id = terrain || ui ? 0 : kly_component_lookup(c->ecs, comp);
     const void *v = e && id ? kly_get_id(c->ecs, e, id) : NULL;
     KlyStrBuf text = { 0 };
     if (terrain) {
         terrain_query(c, comp, &text);
+    } else if (ui) {
+        ui_query(c, &text);
     } else if (v) {
         KlyKdlDoc doc;
         kly_kdl_init(&doc);
@@ -379,6 +412,9 @@ int kly_editor_play_child_main(const char *shm_name) {
         }
         uint32_t w = KLY_CLAMP(atomic_load(&sh->want_w), 16u, ED_PLAY_MAX_W);
         uint32_t h = KLY_CLAMP(atomic_load(&sh->want_h), 16u, ED_PLAY_MAX_H);
+        /* the game UI (HUD, options screen) at the viewport's size, as
+         * kly_runtime_frame does in klyto-player; its files hot-reload */
+        kly_runtime_ui_update(c.rt, tick_s, w, h);
         /* Zero-copy into an exported texture the editor imports, else a CPU
          * readback into shared memory. Never into the buffer the editor is
          * copying (ext_reading). */

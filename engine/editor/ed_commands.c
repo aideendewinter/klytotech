@@ -184,6 +184,7 @@ void ed_builtin_commands(KlyEditor *ed) {
         { "view.console", "Console" }, { "view.play", "Play" }, { "view.extensions", "Extensions" },
         { "view.graph", "Graph" }, { "view.shader_graph", "Shader Graph" }, { "view.project_settings", "Project Settings" },
         { "view.world_settings", "World Settings" }, { "view.environment", "Environment" }, { "view.input_map", "Input Map" },
+        { "view.material", "Material" }, { "view.ui_layout", "UI Layout" }, { "view.ui_preview", "UI Preview" },
         { "view.links", "Links" }, { "view.effects", "Effects" },
     };
     for (uint32_t i = 0; i < KLY_ARRAY_COUNT(panels); i++)

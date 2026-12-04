@@ -204,7 +204,16 @@ void ed_ref_pick_zone(KlyEditor *ed, KlyZoneKey z) {
 typedef struct RefSrc {
     KlyVec(uint64_t) ids;
     KlyVec(char *) names;
+    KlyEditor *ed;          /* thumbnails: */
+    uint32_t thumb_kind;    /* ed_gpu_thumbnail kind (2 images, 3 materials), 0 = none */
 } RefSrc;
+static uint64_t rs_thumb(void *u, uint32_t i) {
+    RefSrc *s = u;
+    KlyAssetDb *db = s->ed ? kly_editor_assets(s->ed) : NULL;
+    KlyAssetInfo info;
+    if (!s->ed->gpu || !db || !kly_assets_info(db, s->ids.data[i], &info)) return 0;
+    return ed_gpu_thumbnail(s->ed->gpu, info.ref, info.cook_key, s->thumb_kind);
+}
 static uint32_t rs_count(void *u) { return ((RefSrc *)u)->ids.len; }
 static const char *rs_name(void *u, uint32_t i) { return ((RefSrc *)u)->names.data[i]; }
 static uint64_t rs_id(void *u, uint32_t i) { return ((RefSrc *)u)->ids.data[i]; }
@@ -365,7 +374,15 @@ static bool ref_field(DrawCtx *c, const char *label, const KlyFieldDesc *f, uint
     float bw = igGetFrameHeight();
     igSetNextItemWidth(-(bw + 6) * (pickable ? 2.0f : 1.0f));
     igPushID_Str(key);
-    KuiPickSource ks = { rs_count, rs_name, rs_id, &src };
+    KuiPickSource ks = { rs_count, rs_name, rs_id, &src, NULL };
+    const char *ak = kind == REF_ASSET && f ? f->asset_kind : NULL;
+    bool kmat = ak && !strcmp(ak, "kmat");
+    if (kmat || (ak && !strcmp(ak, "image"))) { /* materials and images show their thumbnails */
+        src.ed = ed;
+        src.thumb_kind = kmat ? 3u : 2u;
+        ks.thumb = rs_thumb;
+    }
+    if (kmat) igSetNextItemWidth(-(bw + 6) * 2.0f);
     ch |= kui_prop_asset(NULL, p, &ks);
     snprintf(an, sizeof an, "inspector.field.%s.%s%s", c->comp_name, c->where, label);
     ed_kui_anchor(an);
@@ -414,6 +431,7 @@ static bool ref_field(DrawCtx *c, const char *label, const KlyFieldDesc *f, uint
     snprintf(val, sizeof val, "%llu", (unsigned long long)shown);
     snprintf(an, sizeof an, "inspector.copy.%s.%s%s", c->comp_name, c->where, label);
     kui_copy_button(an, val);
+    if (kmat) ed_material_edit_button(ed, c->comp_name, label, *p);
     igPopID();
     rs_free(&src);
     return ch;

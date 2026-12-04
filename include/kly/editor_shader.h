@@ -23,12 +23,23 @@
  *     shader);
  *   - the exposed parameters, grouped, with their defaults, ranges and
  *     groups editable (each edit is one step of the graph's undo);
- *   - the graph's materials (.kmat files naming it): New material, and
- *     per-material parameter overrides.
+ *   - the graph's materials (.kmat files naming it): New material.
  *
- * Materials are assigned per mesh entity (KlyStaticMesh.material): in the
- * Inspector (a picker of the project's materials) or by dragging a
- * material from the Assets panel onto a mesh in the viewport. Both are
+ * The Material panel edits one material (.kmat) at a time: its shader
+ * graph, and every exposed parameter of the graph with the material's
+ * override or the graph's default (colours, vectors, scalars, booleans,
+ * textures through an image picker with thumbnails), a reset per override,
+ * a preview sphere (plane, cube) drawn with the graph's shader and the
+ * material's values, and live updates of every viewport mesh using it.
+ * Each finished edit is one undo step and writes the .kmat at once (its
+ * canonical text). New material starts from a shader graph or from another
+ * material (a variant with its overrides copied).
+ *
+ * Materials are assigned per mesh entity (KlyStaticMesh.material,
+ * KlySkinnedMesh.material, KlyCharacterMaterials' regions): in the
+ * Inspector (a picker of the project's materials with thumbnails and an
+ * Edit button) or by dragging a material from the Assets panel (or the
+ * Material panel's preview) onto a mesh in the viewport. Both are
  * undoable. Main-thread only. */
 #ifndef KLY_EDITOR_SHADER_H
 #define KLY_EDITOR_SHADER_H
@@ -91,9 +102,28 @@ void kly_editor_shader_graph_previews_wait(KlyEditor *ed);
 /* Creates assets/<rel_path> (.kmat) for the open graph; returns its GUID
  * once the database knows it (0 on failure). */
 uint64_t kly_editor_material_new(KlyEditor *ed, const char *rel_path);
-/* Sets a material's parameter override and saves the .kmat. */
+/* New material assets/<rel_path> from `from`: a shader graph's GUID (no
+ * overrides) or a material's (its graph and overrides copied). Opens it in
+ * the Material panel; returns its GUID (0: exists already or failed). */
+uint64_t kly_editor_material_create(KlyEditor *ed, const char *rel_path, uint64_t from);
+/* Opens a material in the Material panel. */
+bool kly_editor_material_open(KlyEditor *ed, uint64_t material);
+uint64_t kly_editor_material_current(const KlyEditor *ed);
+/* Edits of a material (opened if it isn't): each one undo step that
+ * writes the .kmat and updates the viewport. set: a float, vector, colour
+ * or bool override (count numbers); set_texture: a texture parameter's
+ * image (0 = the parameter's default); reset: drops the override (the
+ * graph's default again); set_shader: another shader graph. */
 bool kly_editor_material_set(KlyEditor *ed, uint64_t material, const char *name, const float *v, uint32_t count);
-/* Assigns a material to a mesh entity (KlyStaticMesh.material; undoable). */
+bool kly_editor_material_set_texture(KlyEditor *ed, uint64_t material, const char *name, uint64_t image);
+bool kly_editor_material_reset(KlyEditor *ed, uint64_t material, const char *name);
+bool kly_editor_material_set_shader(KlyEditor *ed, uint64_t material, uint64_t graph);
+/* A parameter's effective value in a material (override, else the graph's
+ * default); *overridden tells which. False when neither has it. */
+bool kly_editor_material_value(KlyEditor *ed, uint64_t material, const char *name, float out[4], uint64_t *texture,
+                               bool *overridden);
+/* Assigns a material to a mesh entity (KlyStaticMesh.material, else
+ * KlySkinnedMesh.material; undoable). */
 bool kly_editor_assign_material(KlyEditor *ed, KlyEntity e, uint64_t material);
 /* What dropping a material on the viewport at window pixel (x, y) does:
  * assigns it to the mesh entity under the cursor. Returns that entity. */

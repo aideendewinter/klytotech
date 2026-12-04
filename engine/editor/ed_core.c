@@ -301,6 +301,9 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_register_panel(ed, "World Settings", KUI_ICON_GLOBE, ed_world_settings_panel, NULL, 0);
     ed_register_panel(ed, "Environment", KUI_ICON_EYE, ed_environment_panel, NULL, 0);
     ed_register_panel(ed, "Input Map", KUI_ICON_HAND, ed_input_panel, NULL, 0);
+    ed_register_panel(ed, "Material", KUI_ICON_PALETTE, ed_material_panel, NULL, 0);
+    ed_register_panel(ed, "UI Layout", KUI_ICON_LAYOUT, ed_ui_panel, NULL, 0);
+    ed_register_panel(ed, "UI Preview", KUI_ICON_EYE, ed_ui_preview_panel, NULL, 0);
     ed_find_panel(ed, "Viewport")->no_padding = true;
     /* opened from the File and View menus and the world breadcrumb */
     ed_find_panel(ed, "Project Settings")->open = false;
@@ -308,6 +311,9 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_find_panel(ed, "Environment")->open = false;
     ed_find_panel(ed, "Foliage")->open = false;
     ed_find_panel(ed, "Input Map")->open = false;
+    ed_find_panel(ed, "Material")->open = false;
+    ed_find_panel(ed, "UI Layout")->open = false;
+    ed_find_panel(ed, "UI Preview")->open = false;
     ed_find_panel(ed, "Graph")->open = false;
     ed_find_panel(ed, "Character")->open = false; /* opened from the View menu or kly_editor_show_panel */
     ed_find_panel(ed, "Shader Graph")->open = false;
@@ -338,6 +344,8 @@ void kly_editor_destroy(KlyEditor *ed) {
     ed_ext_destroy(ed->ext);
     ed->ext = NULL;
     ed_shader_free(ed);
+    ed_material_free(ed);
+    ed_ui_free(ed);
     ed_graph_view_destroy(ed->graph_view);
     kly_graph_registry_destroy(ed->graphs);
     kly_types_destroy(ed->graph_types);
@@ -671,6 +679,9 @@ static void build_default_layout(KlyEditor *ed, ImGuiID dock, float w, float h) 
     igDockBuilderDockWindow("Foliage", right);
     igDockBuilderDockWindow("Environment", right);
     igDockBuilderDockWindow("Input Map", right);
+    igDockBuilderDockWindow("Material", right);
+    igDockBuilderDockWindow("UI Layout", right);
+    igDockBuilderDockWindow("UI Preview", center);
     igDockBuilderDockWindow("Splines", right);
     igDockBuilderDockWindow("Cameras", bottom);
     kly_vec_foreach(EdPanel, p, &ed->panels) if (p->owner) igDockBuilderDockWindow(p->name, bottom);

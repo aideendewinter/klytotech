@@ -42,7 +42,7 @@ const uint32_t *kly_editor_embedded_shader(const char *name, size_t *out_size);
 /* ImTextureID values below this are special. */
 #define ED_TEX_SCENE 1u
 #define ED_TEX_PANEL_SCENE 2u /* a panel's own scene (the Character panel's preview) */
-#define ED_CPU_SLOTS 4
+#define ED_CPU_SLOTS 6
 
 typedef struct ImguiPush {
     float scale[2];
@@ -108,14 +108,17 @@ struct EdGpu {
     uint64_t thumb_bytes, thumb_budget; /* textures held by thumbs; cap */
     uint64_t asset_gen;
     uint64_t frame;
-    /* material preview (Shader Graph panel) */
-    KlyTexture preview_tex;
-    bool preview_ready, preview_req;
-    uint64_t preview_key;
-    const KlyMaterialShaderData *preview_data; /* valid for the frame it was requested in */
-    uint32_t preview_shape;
-    float preview_yaw;
-    uint64_t preview_model; /* shape 3: a model asset */
+    /* material previews (Shader Graph and Material panels), one per slot */
+    struct MatPreview {
+        KlyTexture tex;
+        bool ready, req;
+        uint64_t key;
+        const KlyMaterialShaderData *data; /* valid for the frame it was requested in */
+        const KlyMaterialFile *mat;        /* overrides (NULL = defaults); likewise */
+        uint32_t shape;
+        float yaw;
+        uint64_t model; /* shape 3: a model asset */
+    } previews[ED_MATERIAL_PREVIEWS];
     /* node previews (Shader Graph panel): one small target per slot, at
      * most one rendered per frame (the others keep their last image) */
     KlyVec(NodePreviewSlot) node_previews;
@@ -189,7 +192,7 @@ void ed_gpu_destroy(EdGpu *g) {
     }
     kly_vec_foreach(Thumb, t, &g->thumbs) if (t->tex.id) kly_rhi_texture_destroy(g->rhi, t->tex);
     kly_vec_free(&g->thumbs);
-    kly_rhi_texture_destroy(g->rhi, g->preview_tex);
+    for (uint32_t i = 0; i < ED_MATERIAL_PREVIEWS; i++) kly_rhi_texture_destroy(g->rhi, g->previews[i].tex);
     kly_vec_foreach(NodePreviewSlot, np, &g->node_previews) kly_rhi_texture_destroy(g->rhi, np->tex);
     kly_vec_free(&g->node_previews);
     for (uint32_t i = 0; i < KLY_MAX_FRAMES_IN_FLIGHT; i++) {
@@ -343,14 +346,21 @@ static void thumbnails(EdGpu *g, KlyRenderGraph *rg, PipeEntry *pipes) {
 
 uint64_t ed_gpu_material_preview(EdGpu *g, uint64_t key, const KlyMaterialShaderData *d, uint32_t shape, float yaw,
                                  uint64_t model) {
-    if (!g || !g->scene_gpu || !d) return 0;
-    g->preview_req = true;
-    g->preview_key = key;
-    g->preview_data = d;
-    g->preview_shape = shape;
-    g->preview_yaw = yaw;
-    g->preview_model = model;
-    return g->preview_ready ? g->preview_tex.id : 0;
+    return ed_gpu_material_preview_in(g, 0, key, d, NULL, shape, yaw, model);
+}
+
+uint64_t ed_gpu_material_preview_in(EdGpu *g, uint32_t slot, uint64_t key, const KlyMaterialShaderData *d,
+                                    const KlyMaterialFile *mat, uint32_t shape, float yaw, uint64_t model) {
+    if (!g || !g->scene_gpu || !d || slot >= ED_MATERIAL_PREVIEWS) return 0;
+    struct MatPreview *mp = &g->previews[slot];
+    mp->req = true;
+    mp->key = key;
+    mp->data = d;
+    mp->mat = mat;
+    mp->shape = shape;
+    mp->yaw = yaw;
+    mp->model = model;
+    return mp->ready ? mp->tex.id : 0;
 }
 
 uint64_t ed_gpu_node_preview(EdGpu *g, uint32_t slot, uint64_t key, const KlyMaterialShaderData *d,
@@ -418,28 +428,31 @@ static void node_preview(EdGpu *g, KlyRenderGraph *rg, PipeEntry *pipes) {
 }
 
 static void material_preview(EdGpu *g, KlyRenderGraph *rg, PipeEntry *pipes) {
-    if (!g->preview_req) return;
-    g->preview_req = false;
-    if (!g->preview_tex.id) {
-        g->preview_tex = kly_rhi_texture_create(g->rhi, &(KlyTextureDesc){
-            .format = KLY_FORMAT_RGBA8_UNORM, .width = ED_PREVIEW_SIZE, .height = ED_PREVIEW_SIZE,
-            .usage = KLY_TEXTURE_COLOR_TARGET | KLY_TEXTURE_SAMPLED, .name = "editor.material_preview" });
-        if (!g->preview_tex.id) return;
+    for (uint32_t slot = 0; slot < ED_MATERIAL_PREVIEWS; slot++) {
+        struct MatPreview *mp = &g->previews[slot];
+        if (!mp->req) continue;
+        mp->req = false;
+        if (!mp->tex.id) {
+            mp->tex = kly_rhi_texture_create(g->rhi, &(KlyTextureDesc){
+                .format = KLY_FORMAT_RGBA8_UNORM, .width = ED_PREVIEW_SIZE, .height = ED_PREVIEW_SIZE,
+                .usage = KLY_TEXTURE_COLOR_TARGET | KLY_TEXTURE_SAMPLED, .name = "editor.material_preview" });
+            if (!mp->tex.id) continue;
+        }
+        EdThumbSource src;
+        if (ed_scene_gpu_material_preview_in(g->scene_gpu, rg, slot, mp->key, mp->data, mp->mat, mp->shape, mp->yaw,
+                                             mp->model, ED_PREVIEW_SIZE, 0x2a2f38ff, &src) != ED_GPU_DRAWN)
+            continue; /* the last image stays (a new zone draws once resident) */
+        KlyRgTextureDesc td = { .format = KLY_FORMAT_RGBA8_UNORM, .width = ED_PREVIEW_SIZE, .height = ED_PREVIEW_SIZE };
+        KlyRgTexture dst = kly_rg_import_texture(rg, slot ? "editor/material_preview_1" : "editor/material_preview", mp->tex,
+                                                 &td, mp->ready ? KLY_RHI_ACCESS_SHADER_READ : KLY_RHI_ACCESS_NONE,
+                                                 KLY_RHI_ACCESS_SHADER_READ);
+        ThumbPass tp = { pipes->thumb, { src.color }, src.bindless, kly_rhi_sampler_bindless(g->rhi, g->sampler) };
+        KlyRgPass p = kly_rg_add_pass(rg, "editor/material preview", KLY_QUEUE_GRAPHICS, exec_thumb, &tp, sizeof tp);
+        kly_rg_use_texture(rg, p, (KlyRgTexture){ src.color }, KLY_RHI_ACCESS_SHADER_READ);
+        kly_rg_color(rg, p, 0, dst, KLY_LOAD_DONT_CARE, NULL);
+        kly_rg_side_effect(rg, p);
+        mp->ready = true;
     }
-    EdThumbSource src;
-    if (ed_scene_gpu_material_preview(g->scene_gpu, rg, g->preview_key, g->preview_data, g->preview_shape, g->preview_yaw,
-                                      g->preview_model, ED_PREVIEW_SIZE, 0x2a2f38ff, &src) != ED_GPU_DRAWN)
-        return; /* the last image stays (a new zone draws once resident) */
-    KlyRgTextureDesc td = { .format = KLY_FORMAT_RGBA8_UNORM, .width = ED_PREVIEW_SIZE, .height = ED_PREVIEW_SIZE };
-    KlyRgTexture dst = kly_rg_import_texture(rg, "editor/material_preview", g->preview_tex, &td,
-                                             g->preview_ready ? KLY_RHI_ACCESS_SHADER_READ : KLY_RHI_ACCESS_NONE,
-                                             KLY_RHI_ACCESS_SHADER_READ);
-    ThumbPass tp = { pipes->thumb, { src.color }, src.bindless, kly_rhi_sampler_bindless(g->rhi, g->sampler) };
-    KlyRgPass p = kly_rg_add_pass(rg, "editor/material preview", KLY_QUEUE_GRAPHICS, exec_thumb, &tp, sizeof tp);
-    kly_rg_use_texture(rg, p, (KlyRgTexture){ src.color }, KLY_RHI_ACCESS_SHADER_READ);
-    kly_rg_color(rg, p, 0, dst, KLY_LOAD_DONT_CARE, NULL);
-    kly_rg_side_effect(rg, p);
-    g->preview_ready = true;
 }
 
 /* ---- textures ------------------------------------------------------------- */

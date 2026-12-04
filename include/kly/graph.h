@@ -303,6 +303,24 @@ bool kly_graph_set_node_group(KlyGraph *g, KlyGraphId node, KlyGraphId group);
 bool kly_graph_move_group(KlyGraph *g, KlyGraphId group, KlyVec2 delta);
 /* Adds an empty subgraph to the root graph; returns its id. */
 KlyGraphId kly_graph_add_subgraph(KlyGraph *g, const char *name);
+/* Adds an instance of a subgraph (a "graph.subgraph" node naming it). */
+KlyGraphId kly_graph_add_instance(KlyGraph *g, KlyGraphId subgraph, KlyVec2 pos);
+
+/* The concrete pin type of an output (a graph type's dynamic pins, e.g. a
+ * shader graph's "vector"); NULL or "" = the pin's declared type. */
+typedef const char *(*KlyGraphPinTypeFn)(void *user, const KlyGraph *g, KlyGraphId node, const char *pin);
+/* Collapse to subgraph: moves `nodes` of g (ports excepted) into a new
+ * subgraph of the root named `name` and puts an instance of it where they
+ * were. Every link that entered the selection becomes an input port (one
+ * per outside source pin) and every link that left it an output port (one
+ * per inside source pin); the instance is wired to the same outside pins,
+ * so the graph computes what it did. Port types are the sources' types
+ * (`resolve` gives concrete ones for dynamic pins; may be NULL). One undo
+ * step of g (when g is the root; inside a subgraph the new subgraph itself
+ * stays, unused, on undo). Returns the subgraph id (0: nothing to collapse);
+ * *out_instance gets the instance node. */
+KlyGraphId kly_graph_collapse(KlyGraph *g, const KlyGraphId *nodes, uint32_t count, const char *name,
+                              KlyGraphPinTypeFn resolve, void *user, KlyGraphId *out_instance);
 
 bool kly_graph_undo(KlyGraph *g);
 bool kly_graph_redo(KlyGraph *g);

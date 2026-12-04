@@ -76,6 +76,11 @@ KLY_EXTERN_C_BEGIN
 #define KUI_ICON_HAND "\xef\x89\x96"          /* f256 hand */
 #define KUI_ICON_COPY "\xef\x83\x85"          /* f0c5 copy */
 #define KUI_ICON_CROSSHAIRS "\xef\x81\x9b"    /* f05b crosshairs */
+#define KUI_ICON_PEN "\xef\x8c\x84"          /* f304 pen */
+#define KUI_ICON_PALETTE "\xef\x94\xbf"      /* f53f palette */
+#define KUI_ICON_LAYOUT "\xef\x83\x9b"       /* f0db table-columns */
+#define KUI_ICON_ARROW_UP "\xef\x81\xa2"     /* f062 arrow-up */
+#define KUI_ICON_ARROW_DOWN "\xef\x81\xa3"   /* f063 arrow-down */
 #define KUI_ICON_CODE "\xef\x84\xa1"          /* f121 code */
 
 /* ---- layout ---- */
@@ -130,6 +135,9 @@ typedef struct KuiPickSource {
     const char *(*name)(void *user, uint32_t i);
     uint64_t (*id)(void *user, uint32_t i);
     void *user;
+    /* Optional: a thumbnail (texture id, 0 = none yet) drawn before each
+     * candidate's name and before the chosen one's (materials, images). */
+    uint64_t (*thumb)(void *user, uint32_t i);
 } KuiPickSource;
 /* Asset field: shows the referenced asset's name; the drop-down lists the
  * source's assets with a search box. 0 = none. */
