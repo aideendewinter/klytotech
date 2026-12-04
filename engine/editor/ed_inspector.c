@@ -40,6 +40,8 @@ bool ed_anim_key_field(KlyEditor *ed, KlyEntity e, const char *comp, const char 
 #include "kly/ecs.h"
 #include "kly/editor_undo.h"
 #include "kly/fs.h"
+#include "kly/editor_modules.h"
+#include "kly/module.h"
 #include "kly/graph.h"
 #include "kly/world.h"
 
@@ -649,6 +651,49 @@ typedef struct IdList {
 } IdList;
 static void push_id(KlyId id, void *u) { kly_vec_push(&((IdList *)u)->ids, id); }
 
+static bool is_script_name(const KlyEditor *ed, const char *name) {
+    kly_vec_foreach(char *, n, &ed->script_names) if (strcmp(*n, name) == 0) return true;
+    return false;
+}
+
+/* "New Script...": a name, then scripts/<Name>.c from the template, built,
+ * and added to the entity once it has loaded. True while it takes the
+ * popup over. */
+static bool new_script_menu(KlyEditor *ed, KlyEntity e) {
+    if (!ed->new_script_mode) {
+        if (igMenuItem_Bool(KUI_ICON_PLUS " New Script...", NULL, false, ed->root[0] != 0)) {
+            ed->new_script_mode = true;
+            ed->new_script_error[0] = 0;
+            snprintf(ed->new_script, sizeof ed->new_script, "NewScript");
+        }
+        ed_kui_anchor("New Script...");
+        return false;
+    }
+    igTextUnformatted("New script", NULL);
+    igSetNextItemWidth(220);
+    if (!igIsAnyItemActive()) igSetKeyboardFocusHere(0);
+    bool enter = igInputText("##new_script", ed->new_script, sizeof ed->new_script, ImGuiInputTextFlags_EnterReturnsTrue,
+                             NULL, NULL);
+    ed_kui_anchor("new_script_name");
+    igTextDisabled("scripts/%s.c", ed->new_script);
+    bool create = kui_button("Create and Add") || enter;
+    ed_kui_anchor("Create and Add");
+    igSameLine(0, -1);
+    if (kui_button("Cancel")) {
+        ed->new_script_mode = false;
+        igCloseCurrentPopup();
+        return true;
+    }
+    if (create) {
+        if (kly_editor_new_script(ed, ed->new_script, e, ed->new_script_error, sizeof ed->new_script_error)) {
+            ed->new_script_mode = false;
+            igCloseCurrentPopup();
+        }
+    }
+    if (ed->new_script_error[0]) igTextColored((ImVec4){ 1.0f, 0.45f, 0.4f, 1.0f }, "%s", ed->new_script_error);
+    return true;
+}
+
 static void add_component_menu(KlyEditor *ed, KlyEntity e) {
     if (!kui_button(KUI_ICON_PLUS " Add Component")) {
         if (!igIsPopupOpen_Str("add_component", 0)) return;
@@ -656,12 +701,38 @@ static void add_component_menu(KlyEditor *ed, KlyEntity e) {
         igOpenPopup_Str("add_component", 0);
     }
     if (igBeginPopup("add_component", 0)) {
+        if (igIsWindowAppearing()) {
+            ed->new_script_mode = false;
+            kly_fs_list_free(&ed->script_names);
+            if (ed->root[0]) kly_module_project_script_names(ed->root, &ed->script_names);
+        }
+        if (new_script_menu(ed, e)) {
+            igEndPopup();
+            return;
+        }
+        /* the project's scripts first */
+        bool any_script = false;
+        kly_vec_foreach(char *, n, &ed->script_names) {
+            KlyId id = kly_component_lookup(ed->ecs, *n);
+            if (!id || kly_has_id(ed->ecs, e, id)) continue;
+            if (!any_script) igSeparatorText("Scripts");
+            any_script = true;
+            char label[96];
+            snprintf(label, sizeof label, KUI_ICON_CODE " %s", *n);
+            if (igMenuItem_Bool(label, NULL, false, true)) {
+                kly_undo_add_component(ed->undo, e, id, NULL);
+                ed_zones_mark_dirty(ed, ed->zones.active);
+            }
+            ed_kui_anchor(*n);
+        }
+        if (any_script) igSeparatorText("Components");
         KlyTypeRegistry *reg = kly_ecs_types(ed->ecs);
         for (uint32_t i = 0; i < kly_types_count(reg); i++) {
             const KlyTypeDesc *t = kly_types_get(reg, (KlyTypeId)i);
             if (!t || t->kind != KLY_KIND_STRUCT || !t->size) continue;
             KlyId id = kly_component_lookup(ed->ecs, t->name);
             if (!id || kly_has_id(ed->ecs, e, id)) continue;
+            if (is_script_name(ed, t->name)) continue;
             if (id == KLY_ID(KlyGuid) || id == KLY_ID(KlyName)) continue;
             if (id == kly_zone_raw_component(ed->ecs, false)) continue; /* kept zone data, not authored */
             if (igMenuItem_Bool(t->name, NULL, false, true)) {

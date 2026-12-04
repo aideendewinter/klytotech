@@ -279,6 +279,7 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_register_panel(ed, "Terrain", KUI_ICON_GLOBE, ed_terrain_panel, NULL, 0);
     ed_register_panel(ed, "Foliage", KUI_ICON_PIN, ed_foliage_panel, NULL, 0);
     ed_register_panel(ed, "Console", KUI_ICON_TERMINAL, ed_console_panel, NULL, 0);
+    ed_register_panel(ed, "Problems", KUI_ICON_WARNING, ed_problems_panel, NULL, 0);
     ed_register_panel(ed, "Play", KUI_ICON_PLAY, ed_play_panel, NULL, 0);
     ed_register_panel(ed, "Extensions", KUI_ICON_PLUG, ed_extensions_panel, NULL, 0);
     ed_register_panel(ed, "Graph", KUI_ICON_GRAPH, ed_graph_panel, NULL, 0);
@@ -328,6 +329,7 @@ void kly_editor_destroy(KlyEditor *ed) {
     ed->play = NULL;
     kly_editor_close_project(ed);
     ed_prompt_free(ed);
+    kly_fs_list_free(&ed->script_names);
     ed_ext_destroy(ed->ext);
     ed->ext = NULL;
     ed_shader_free(ed);
@@ -645,6 +647,7 @@ static void build_default_layout(KlyEditor *ed, ImGuiID dock, float w, float h) 
     igDockBuilderDockWindow("Inspector", right);
     igDockBuilderDockWindow("Character", right);
     igDockBuilderDockWindow("Console", bottom);
+    igDockBuilderDockWindow("Problems", bottom);
     igDockBuilderDockWindow("Play", bottom);
     igDockBuilderDockWindow("Extensions", bottom);
     igDockBuilderDockWindow("Build", bottom);

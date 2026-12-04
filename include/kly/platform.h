@@ -338,6 +338,10 @@ bool kly_platform_clipboard_set(KlyPlatform *p, const char *utf8);
 /* NULL when empty; free with kly_free. */
 char *kly_platform_clipboard_get(KlyPlatform *p);
 
+/* Opens a URL (file://, https://...) with the system's handler, without
+ * waiting for it. Callable without a platform. */
+bool kly_platform_open_url(const char *url);
+
 /* ---- User folders ----
  * Paths with '/' separators and no trailing separator; false if the OS
  * has none. Callable without a platform. */

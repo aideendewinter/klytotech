@@ -5,6 +5,7 @@
  *
  * Wall-clock reads here pace the file watcher (a development tool), never
  * anything that is simulated or saved. */
+#include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/ecs.h"
 #include "kly/editor_modules.h"
@@ -12,6 +13,7 @@
 #include "kly/fs.h"
 #include "kly/log.h"
 #include "kly/module.h"
+#include "kly/platform.h"
 #include "kly/thread.h"
 #include "kly/world.h"
 
@@ -54,10 +56,18 @@ typedef struct EdModule {
     KlyModuleDiagnostics diags;
 } EdModule;
 
+/* A component to add once its script's module has loaded (New Script). */
+typedef struct PendingAttach {
+    uint64_t guid;
+    char name[64];
+} PendingAttach;
+
 struct EdModules {
     KlyEditor *ed;
     KlyModuleHost *host;
     KlyVec(EdModule *) mods;
+    KlyVec(PendingAttach) attach;
+    uint32_t scripts_poll;      /* frames since scripts/ was looked at */
     KlyThread thread;
     bool threaded;              /* thread started (else the job ran inline) */
     ModJob *job;
@@ -109,6 +119,8 @@ static void job_free(ModJob *job) {
 
 /* ---- modules ---- */
 
+static void console(KlyEditor *ed, int level, const char *fmt, ...) KLY_PRINTF(3, 4);
+
 static EdModule *find_module(EdModules *m, const char *name) {
     kly_vec_foreach(EdModule *, x, &m->mods) if (strcmp((*x)->name, name) == 0) return *x;
     return NULL;
@@ -159,12 +171,38 @@ static void module_free(EdModule *x) {
     kly_free(x);
 }
 
-/* Modules the project lists now that the editor doesn't host yet. */
-static void sync_list(EdModules *m) {
+/* Modules the project lists now that the editor doesn't host yet, and
+ * the scripts module once scripts/ has a source (looked at every second
+ * or so, and right away after New Script). */
+static void sync_list(EdModules *m, bool scripts_now) {
     KlyProject *p = m->ed->project;
     for (uint32_t i = 0; i < kly_project_module_count(p); i++) {
         const char *name = kly_project_module(p, i);
         if (!find_module(m, name)) add_module(m, name);
+    }
+    if (find_module(m, KLY_SCRIPTS_MODULE)) return;
+    if (!scripts_now && ++m->scripts_poll < 60) return;
+    m->scripts_poll = 0;
+    if (kly_module_project_has_scripts(m->ed->root)) add_module(m, KLY_SCRIPTS_MODULE);
+}
+
+/* New Script's components, once their module has them. */
+static void attach_pending(EdModules *m) {
+    KlyEditor *ed = m->ed;
+    for (uint32_t i = 0; i < m->attach.len;) {
+        PendingAttach *pa = &m->attach.data[i];
+        KlyId id = kly_component_lookup(ed->ecs, pa->name);
+        if (!id) {
+            i++;
+            continue;
+        }
+        KlyEntity e = pa->guid ? kly_entity_by_guid(ed->ecs, pa->guid) : 0;
+        if (e && !kly_has_id(ed->ecs, e, id) && ed->undo) {
+            kly_undo_add_component(ed->undo, e, id, NULL);
+            ed_zones_mark_dirty(ed, ed_entity_zone(ed, e));
+            console(ed, KLY_LOG_INFO, "[scripts] %s added to %s", pa->name, kly_entity_name(ed->ecs, e) ? kly_entity_name(ed->ecs, e) : "the entity");
+        }
+        kly_vec_remove_at(&m->attach, i);
     }
 }
 
@@ -280,6 +318,7 @@ static void finish_job(EdModules *m) {
         kly_undo_clear(ed->undo); /* entries hold values of the old layouts */
         ed_console_add(ed, KLY_LOG_INFO, "[modules] undo history cleared: a component's layout changed");
     }
+    attach_pending(m);
     m->revision++;
 }
 
@@ -291,7 +330,7 @@ EdModules *ed_modules_create(KlyEditor *ed) {
     m->ed = ed;
     m->host = kly_module_host_create(&(KlyModuleHostDesc){ .ecs = ed->ecs, .first_module_id = ED_MODULE_BASE,
                                                            .types_only = true });
-    sync_list(m);
+    sync_list(m, true);
     start_job(m);
     return m;
 }
@@ -307,6 +346,7 @@ void ed_modules_destroy(EdModules *m) {
     kly_module_host_destroy(m->host);
     kly_vec_foreach(EdModule *, x, &m->mods) module_free(*x);
     kly_vec_free(&m->mods);
+    kly_vec_free(&m->attach);
     kly_free(m);
 }
 
@@ -314,7 +354,7 @@ void ed_modules_update(KlyEditor *ed) {
     EdModules *m = ed->modules;
     if (!m) return;
     if (m->job && atomic_load(&m->job->done)) finish_job(m);
-    sync_list(m);
+    sync_list(m, false);
     uint64_t now = now_ns();
     kly_vec_foreach(EdModule *, xp, &m->mods) {
         EdModule *x = *xp;
@@ -392,3 +432,144 @@ bool kly_editor_modules_wait(KlyEditor *ed, uint32_t timeout_ms) {
 }
 
 KlyModuleHost *kly_editor_module_host(const KlyEditor *ed) { return ed->modules ? ed->modules->host : NULL; }
+
+/* ---- scripts ---- */
+
+static void script_path(const KlyEditor *ed, const char *name, KlyStrBuf *out) {
+    kly_sb_appendf(out, "%s/scripts/%s.c", ed->root, name);
+}
+
+bool kly_editor_new_script(KlyEditor *ed, const char *name, KlyEntity e, char *why, size_t why_cap) {
+    if (why && why_cap) why[0] = 0;
+#define FAIL(...)                                                                                  \
+    do {                                                                                           \
+        if (why && why_cap) snprintf(why, why_cap, __VA_ARGS__);                                   \
+        return false;                                                                              \
+    } while (0)
+    if (!ed->project) FAIL("No project is open");
+    if (!kly_module_script_name_valid(name))
+        FAIL("A script name is a C identifier (letters, digits, _; not starting with a digit or Kly)");
+    if (ed->ecs && kly_component_lookup(ed->ecs, name)) FAIL("There is already a component named %s", name);
+    KlyStrBuf p = { 0 };
+    script_path(ed, name, &p);
+    if (kly_fs_exists(kly_sb_cstr(&p))) {
+        kly_sb_free(&p);
+        FAIL("scripts/%s.c already exists", name);
+    }
+    KlyStrBuf dir = { 0 };
+    kly_sb_appendf(&dir, "%s/scripts", ed->root);
+    kly_fs_mkdirs(kly_sb_cstr(&dir));
+    kly_sb_free(&dir);
+    char *src = kly_module_script_template(name);
+    bool ok = kly_fs_write(kly_sb_cstr(&p), src, strlen(src));
+    kly_free(src);
+    if (!ok) {
+        kly_sb_free(&p);
+        FAIL("Could not write scripts/%s.c", name);
+    }
+#undef FAIL
+    console(ed, KLY_LOG_INFO, "[scripts] created %s: building", kly_sb_cstr(&p));
+    kly_sb_free(&p);
+    EdModules *m = ed->modules;
+    if (m) {
+        PendingAttach pa = { .guid = e && ed->ecs ? kly_entity_guid(ed->ecs, e) : 0 };
+        snprintf(pa.name, sizeof pa.name, "%s", name);
+        if (pa.guid) kly_vec_push(&m->attach, pa);
+        sync_list(m, true);
+        EdModule *x = find_module(m, KLY_SCRIPTS_MODULE);
+        if (x) x->due = true;
+        start_job(m);
+        m->revision++;
+    }
+    ed_toast(ed, "Script %s created: compiling", name);
+    return true;
+}
+
+uint32_t kly_editor_scripts_pending(const KlyEditor *ed) { return ed->modules ? ed->modules->attach.len : 0; }
+
+uint32_t kly_editor_scripts(const KlyEditor *ed, KlyPathList *names) {
+    if (!ed->project) return 0;
+    KlyStrBuf dir = { 0 };
+    kly_sb_appendf(&dir, "%s/scripts", ed->root);
+    KlyPathList files = { 0 };
+    uint32_t n = 0;
+    if (kly_fs_is_dir(kly_sb_cstr(&dir)) && kly_fs_list(kly_sb_cstr(&dir), &files)) {
+        kly_vec_foreach(char *, f, &files) {
+            if (!kly_str_eq_c(kly_path_extension(kly_str(*f)), "c")) continue;
+            kly_vec_push(names, kly_strdup(*f));
+            n++;
+        }
+    }
+    kly_fs_list_free(&files);
+    kly_sb_free(&dir);
+    return n;
+}
+
+bool kly_editor_open_source(KlyEditor *ed, const char *path, uint32_t line) {
+    if (!path || !path[0]) return false;
+    char abs[1024];
+    if (path[0] == '/' || (path[0] && path[1] == ':')) snprintf(abs, sizeof abs, "%s", path);
+    else snprintf(abs, sizeof abs, "%s/%s", ed->root, path);
+    /* the hook a built-in code editor takes first, then the host's, then the system's */
+    if (ed->open_source && ed->open_source(ed->open_source_user, ed, abs, line)) return true;
+    if (ed->host.open_file && ed->host.open_file(ed->host.user, ed, abs, line)) return true;
+    char url[1100];
+    snprintf(url, sizeof url, "file://%s%s", abs[0] == '/' ? "" : "/", abs);
+    bool ok = kly_platform_open_url(url);
+    if (!ok) ed_toast(ed, "Could not open %s", abs);
+    return ok;
+}
+
+void kly_editor_set_source_opener(KlyEditor *ed, KlyEditorOpenSourceFn fn, void *user) {
+    ed->open_source = fn;
+    ed->open_source_user = user;
+}
+
+/* ---- the Problems panel: every module's last build diagnostics ---- */
+
+uint32_t kly_editor_problem_count(const KlyEditor *ed, uint32_t *errors) {
+    uint32_t n = 0, e = 0;
+    if (ed->modules)
+        kly_vec_foreach(EdModule *, x, &ed->modules->mods) kly_vec_foreach(KlyModuleDiagnostic, d, &(*x)->diags) {
+            if (d->severity == KLY_DIAG_NOTE) continue;
+            n++;
+            e += d->severity == KLY_DIAG_ERROR;
+        }
+    if (errors) *errors = e;
+    return n;
+}
+
+void ed_problems_panel(KlyEditor *ed, void *user) {
+    KLY_UNUSED(user);
+    EdModules *m = ed->modules;
+    uint32_t errors = 0, n = kly_editor_problem_count(ed, &errors);
+    if (!m || !m->mods.len) {
+        kui_text_dim("No game modules or scripts in this project.");
+        return;
+    }
+    if (kly_editor_modules_busy(ed)) kui_text_dim("Building...");
+    else if (!n) kui_text_dim("No problems: every module and script built.");
+    else kui_text("%u error(s), %u warning(s)", errors, n - errors);
+    kui_separator();
+    int row = 0;
+    kly_vec_foreach(EdModule *, xp, &m->mods) {
+        EdModule *x = *xp;
+        kly_vec_foreach(KlyModuleDiagnostic, d, &x->diags) {
+            const char *icon = d->severity == KLY_DIAG_ERROR     ? KUI_ICON_ERROR
+                               : d->severity == KLY_DIAG_WARNING ? KUI_ICON_WARNING
+                                                                 : " ";
+            /* paths relative to the project read better */
+            const char *file = d->file;
+            size_t rl = strlen(ed->root);
+            if (rl && strncmp(file, ed->root, rl) == 0 && (file[rl] == '/' || file[rl] == '\\')) file += rl + 1;
+            char label[1200];
+            if (d->line) snprintf(label, sizeof label, "%s %s:%u: %s##p%d", icon, file, d->line, d->message, row++);
+            else snprintf(label, sizeof label, "%s %s%s%s##p%d", icon, file, file[0] ? ": " : "", d->message, row++);
+            if (d->severity == KLY_DIAG_ERROR) igPushStyleColor_Vec4(ImGuiCol_Text, (ImVec4){ 1.0f, 0.5f, 0.45f, 1.0f });
+            bool open = igSelectable_Bool(label, false, ImGuiSelectableFlags_AllowDoubleClick, (ImVec2){ 0, 0 });
+            if (d->severity == KLY_DIAG_ERROR) igPopStyleColor(1);
+            if (open && d->file[0]) kly_editor_open_source(ed, d->file, d->line);
+            if (igIsItemHovered(0)) igSetTooltip("%s (module %s): click to open", d->file[0] ? d->file : "link", x->name);
+        }
+    }
+}

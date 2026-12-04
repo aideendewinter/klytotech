@@ -225,23 +225,35 @@ static void apply_template(KlyEditor *ed, KlyEditorTemplate tpl) {
         snprintf(nm, sizeof nm, "Crate %d", i + 1);
         spawn(ed, ze, nm, kly_v3(58.0f + 4.0f * (float)i, 0.5f + 0.5f, 70.0f), kly_v3(1, 1, 1));
     }
-    /* A starter game module source matching the template. */
+    /* A sample component script (scripts/, kly/script.h): Add Component
+     * lists it under Scripts once the editor has built it. */
+    static const char *spinner =
+        "/* A component script: add it to an entity (Add Component > Scripts) and\n"
+        " * press Play. Edit and save: it rebuilds and reloads, keeping its values.\n"
+        " * Callbacks and the API: docs/scripting.md, kly/script.h. */\n"
+        "#include \"kly/script.h\"\n\n"
+        "#define SPINNER_FIELDS(F)                                \\\n"
+        "    F(float, degrees_per_second, KLY_NONE)               \\\n"
+        "    F(float, bob_height, KLY_NONE)                       \\\n"
+        "    F(float, base_y, KLY_HIDDEN)\n"
+        "KLY_SCRIPT(Spinner, SPINNER_FIELDS, on_start, on_update)\n"
+        "KLY_DEFAULTS(Spinner, .degrees_per_second = 90.0f, .bob_height = 0.25f)\n\n"
+        "static void Spinner_on_start(KlyScript *s, Spinner *self) {\n"
+        "    self->base_y = kly_transform(s)->pos.y;\n"
+        "    kly_print(s, \"spinning at %.0f degrees per second\", self->degrees_per_second);\n"
+        "}\n\n"
+        "static void Spinner_on_update(KlyScript *s, Spinner *self, float dt) {\n"
+        "    KlyTransform *t = kly_transform(s);\n"
+        "    float turn = self->degrees_per_second * dt * 0.0174533f;\n"
+        "    t->rot = kly_quat_norm(kly_quat_mul(kly_quat_axis_angle(kly_v3(0, 1, 0), turn), t->rot));\n"
+        "    t->pos.y = self->base_y + self->bob_height * sinf((float)s->time * 2.0f);\n"
+        "}\n";
     KlyStrBuf p = { 0 };
-    kly_path_join(&p, ed->root, "src");
+    kly_path_join(&p, ed->root, "scripts");
     kly_fs_mkdirs(kly_sb_cstr(&p));
-    kly_sb_append_c(&p, "/game.c");
-    const char *src =
-        "/* Game module (hot-reloaded): register components and systems here. */\n"
-        "#include \"kly/module.h\"\n\nKLY_MODULE_DECLARE()\n\n"
-        "KLY_EXPORT void kly_module_load(KlyModuleCtx *ctx) {\n"
-        "    /* components first (KLY_MODULE_REGISTER): the editor loads the module for them */\n"
-        "    KLY_MODULE_TYPES_DONE(ctx);\n"
-        "    /* then systems and anything that needs the game (ctx->host_user) */\n"
-        "}\n"
-        "KLY_EXPORT void kly_module_unload(KlyModuleCtx *ctx) { (void)ctx; }\n";
-    kly_fs_write(kly_sb_cstr(&p), src, strlen(src));
+    kly_sb_append_c(&p, "/Spinner.c");
+    kly_fs_write(kly_sb_cstr(&p), spinner, strlen(spinner));
     kly_sb_free(&p);
-    kly_project_add_module(ed->project, "game");
 }
 
 /* ---- open / new / save / close ---- */
