@@ -97,6 +97,11 @@ struct EdChar {
     uint64_t rand_count;
     bool started, finished, changed;
     KlyJobSystem *jobs;    /* the bakes' workers (slider drags re-bake on the UI thread) */
+    /* a .kchar asset open in the panel: a zoneless entity holds it */
+    KlyEntity doc;
+    uint64_t doc_guid, doc_saved;  /* the asset; the hash of its text on disk */
+    char doc_path[700], doc_rel[256];
+    char new_name[64];
 };
 
 static void retired_free(EdChar *c);
@@ -743,6 +748,185 @@ static bool draw_garments(EdChar *c, KlyCharacter *ch) {
     return changed;
 }
 
+/* ---- character documents ---- */
+
+/* The entity the panel edits: the open .kchar, else the selection. */
+static KlyEntity target(KlyEditor *ed) {
+    EdChar *c = ed->chr;
+    if (c && c->doc && ed->ecs && kly_entity_alive(ed->ecs, c->doc)) return c->doc;
+    return ed->selected;
+}
+
+static uint64_t char_hash(const KlyCharacter *ch) {
+    KlyStrBuf t = { 0 };
+    kly_char_write_kdl(ch, &t);
+    uint64_t h = ed_files_text_hash(&t);
+    kly_sb_free(&t);
+    return h;
+}
+
+static const KlyCharacter *doc_char(KlyEditor *ed) {
+    EdChar *c = ed->chr;
+    if (!c || !c->doc || !ed->ecs || !kly_entity_alive(ed->ecs, c->doc)) return NULL;
+    return kly_get(ed->ecs, c->doc, KlyCharacter);
+}
+
+/* The entity stays (the undo history may point at it) and is reused when
+ * the asset opens again. */
+static void doc_close(KlyEditor *ed, EdChar *c) {
+    (void)ed;
+    c->doc = 0;
+    c->doc_guid = 0;
+    c->doc_path[0] = c->doc_rel[0] = 0;
+}
+
+bool kly_editor_character_open(KlyEditor *ed, uint64_t guid) {
+    EdChar *c = state_of(ed);
+    if (!guid) {
+        if (c->doc && ed_char_doc_unsaved(ed, NULL)) ed_char_doc_save(ed);
+        doc_close(ed, c);
+        return true;
+    }
+    KlyAssetDb *db = ed->project ? kly_editor_assets(ed) : NULL;
+    KlyAssetInfo info;
+    if (!db || !kly_assets_info(db, guid, &info) || !kly_str_eq_c(kly_path_extension(kly_str(info.path)), "kchar")) {
+        snprintf(c->status, sizeof c->status, "Not a character asset");
+        return false;
+    }
+    if (c->doc_guid == guid && doc_char(ed)) return true;
+    if (c->doc && ed_char_doc_unsaved(ed, NULL)) ed_char_doc_save(ed);
+    doc_close(ed, c);
+    char path[700];
+    snprintf(path, sizeof path, "%s/assets/%s", ed->root, info.path);
+    KlyCharacter tmp;
+    kly_char_init(&tmp);
+    KlyCharGates g = gates_of(ed);
+    if (!kly_char_load(&tmp, path, &g, NULL)) {
+        kly_char_fini(&tmp);
+        snprintf(c->status, sizeof c->status, "Could not read assets/%s", info.path);
+        return false;
+    }
+    /* A zoneless entity: in no zone file, the outliner or the play
+     * snapshot; its GUID follows from the asset's so undo finds it. */
+    uint64_t eg = kly_hash_combine(guid, 0x6b63686172ull);
+    KlyEntity e = kly_entity_by_guid(ed->ecs, eg);
+    if (!e) {
+        e = kly_entity_new(ed->ecs);
+        kly_entity_set_guid(ed->ecs, e, eg);
+        kly_entity_set_name(ed->ecs, e, info.path);
+    }
+    KlyCharacter *ch = kly_ensure(ed->ecs, e, KlyCharacter);
+    kly_char_copy(ch, &tmp);
+    kly_char_fini(&tmp);
+    c->doc = e;
+    c->doc_guid = guid;
+    c->doc_saved = char_hash(ch);
+    snprintf(c->doc_path, sizeof c->doc_path, "%s", path);
+    snprintf(c->doc_rel, sizeof c->doc_rel, "assets/%s", info.path);
+    c->status[0] = 0;
+    kly_editor_show_panel(ed, "Character", true);
+    return true;
+}
+
+uint64_t kly_editor_character_asset(const KlyEditor *ed) {
+    return ed->chr && ed->chr->doc && ed->ecs && kly_entity_alive(ed->ecs, ed->chr->doc) ? ed->chr->doc_guid : 0;
+}
+
+static bool valid_name(const char *s);
+static void preset_dir(KlyEditor *ed, char *buf, size_t cap);
+
+uint64_t kly_editor_new_character(KlyEditor *ed, const char *name) {
+    EdChar *c = state_of(ed);
+    if (!ed->project) return 0;
+    if (!valid_name(name)) {
+        snprintf(c->status, sizeof c->status, "Character names use letters, digits, spaces, - and _");
+        return 0;
+    }
+    char dir[600], path[700], rel[200];
+    preset_dir(ed, dir, sizeof dir);
+    snprintf(path, sizeof path, "%s/%s.kchar", dir, name);
+    snprintf(rel, sizeof rel, "characters/%s.kchar", name);
+    if (kly_fs_exists(path)) {
+        snprintf(c->status, sizeof c->status, "assets/%s already exists", rel);
+        return 0;
+    }
+    kly_fs_mkdirs(dir);
+    KlyCharacter def;
+    kly_char_init(&def);
+    def.seed = kly_hash_str(kly_str(name)) & 0xffffffull; /* a seed of its own, from the name: the same name gives the same details */
+    bool ok = kly_char_save(&def, path);
+    kly_char_fini(&def);
+    if (!ok) {
+        snprintf(c->status, sizeof c->status, "Could not write assets/%s", rel);
+        return 0;
+    }
+    ed_files_synced(ed, path);
+    kly_editor_assets_poll(ed);
+    uint64_t guid = kly_assets_find(kly_editor_assets(ed), rel);
+    if (!guid) {
+        snprintf(c->status, sizeof c->status, "Wrote assets/%s (the asset database hasn't listed it yet)", rel);
+        return 0;
+    }
+    kly_editor_character_open(ed, guid);
+    snprintf(c->status, sizeof c->status, "New character assets/%s", rel);
+    return guid;
+}
+
+uint32_t ed_char_doc_unsaved(KlyEditor *ed, KlyStrBuf *names) {
+    const KlyCharacter *ch = doc_char(ed);
+    if (!ch || char_hash(ch) == ed->chr->doc_saved) return 0;
+    if (names) {
+        if (names->len) kly_sb_append_char(names, '\n');
+        kly_sb_append_c(names, ed->chr->doc_rel);
+    }
+    return 1;
+}
+
+bool ed_char_doc_save(KlyEditor *ed) {
+    const KlyCharacter *ch = doc_char(ed);
+    if (!ch || char_hash(ch) == ed->chr->doc_saved) return true;
+    KlyStrBuf t = { 0 };
+    kly_char_write_kdl(ch, &t);
+    bool blocked = false;
+    bool ok = ed_files_write(ed, ed->chr->doc_path, t.data, t.len, &blocked);
+    if (ok) ed->chr->doc_saved = ed_files_text_hash(&t);
+    kly_sb_free(&t);
+    return ok;
+}
+
+bool ed_char_doc_holds(KlyEditor *ed, const char *abs, bool *dirty) {
+    if (!doc_char(ed) || strcmp(abs, ed->chr->doc_path) != 0) return false;
+    if (dirty) *dirty = ed_char_doc_unsaved(ed, NULL) != 0;
+    return true;
+}
+
+bool ed_char_doc_reload(KlyEditor *ed, const char *abs) {
+    if (!doc_char(ed) || strcmp(abs, ed->chr->doc_path) != 0) return false;
+    KlyCharacter tmp;
+    kly_char_init(&tmp);
+    KlyCharGates g = gates_of(ed);
+    bool ok = kly_char_load(&tmp, abs, &g, NULL);
+    if (ok) {
+        KlyCharacter *ch = kly_get_mut(ed->ecs, ed->chr->doc, KlyCharacter);
+        kly_char_copy(ch, &tmp);
+        ed->chr->doc_saved = char_hash(ch);
+    }
+    kly_char_fini(&tmp);
+    return ok;
+}
+
+bool kly_editor_character_set_seed(KlyEditor *ed, uint64_t seed) {
+    KlyEntity e = target(ed);
+    KlyCharacter *ch = e && ed->ecs && kly_entity_alive(ed->ecs, e) ? kly_get_mut(ed->ecs, e, KlyCharacter) : NULL;
+    if (!ch) return false;
+    if (ch->seed == seed) return true;
+    kly_undo_capture(ed->undo, e, KLY_ID(KlyCharacter));
+    kly_get_mut(ed->ecs, e, KlyCharacter)->seed = seed;
+    kly_undo_commit(ed->undo, e, KLY_ID(KlyCharacter), "Character seed");
+    ed_zones_mark_dirty(ed, ed_entity_zone(ed, e));
+    return true;
+}
+
 /* ---- presets ---- */
 
 static void preset_dir(KlyEditor *ed, char *buf, size_t cap) { snprintf(buf, cap, "%s/assets/characters", ed->root); }
@@ -756,7 +940,7 @@ static bool valid_name(const char *s) {
 }
 
 bool kly_editor_character_save_preset(KlyEditor *ed, const char *name) {
-    KlyEntity e = ed->selected;
+    KlyEntity e = target(ed);
     const KlyCharacter *ch = e && ed->ecs ? kly_get(ed->ecs, e, KlyCharacter) : NULL;
     EdChar *c = state_of(ed);
     if (!ch || !valid_name(name)) {
@@ -793,7 +977,7 @@ static bool load_preset(KlyEditor *ed, KlyEntity e, const char *file) {
 }
 
 bool kly_editor_character_randomize(KlyEditor *ed) {
-    KlyEntity e = ed->selected;
+    KlyEntity e = target(ed);
     KlyCharacter *ch = e && ed->ecs ? kly_get_mut(ed->ecs, e, KlyCharacter) : NULL;
     if (!ch) return false;
     EdChar *c = state_of(ed);
@@ -810,9 +994,34 @@ bool kly_editor_character_randomize(KlyEditor *ed) {
 void ed_char_panel(KlyEditor *ed, void *user) {
     KLY_UNUSED(user);
     EdChar *c = state_of(ed);
-    KlyEntity e = ed->selected;
+    KlyEntity e = target(ed);
+    /* the character assets: open one, or make a new one */
+    if (ed->project) {
+        static const char *const kchar[] = { "kchar" };
+        if (kui_props_begin("chardoc")) {
+            uint64_t cur = kly_editor_character_asset(ed);
+            if (ed_settings_asset_field(ed, "Character asset", &cur, kchar, 1)) kly_editor_character_open(ed, cur);
+            kui_props_end();
+        }
+        igSetNextItemWidth(160);
+        igInputTextWithHint("##newchar", "new character name", c->new_name, sizeof c->new_name, 0, NULL, NULL);
+        ed_kui_anchor("New character name");
+        kui_same_line();
+        if (kui_button(KUI_ICON_PLUS " New Character") && kly_editor_new_character(ed, c->new_name)) c->new_name[0] = 0;
+        ed_kui_anchor("New Character");
+        if (c->doc && e == c->doc) {
+            kui_same_line();
+            if (kui_button("Close")) {
+                kly_editor_character_open(ed, 0);
+                e = target(ed);
+            }
+            ed_kui_anchor("Close character");
+            if (e == c->doc) kui_text_dim("Editing %s%s (saved with the documents, Ctrl+Shift+S)", c->doc_rel, ed_char_doc_unsaved(ed, NULL) ? " *" : "");
+        }
+        kui_separator();
+    }
     if (!ed->ecs || !e || !kly_entity_alive(ed->ecs, e)) {
-        kui_text_dim("Select an entity to edit its character.");
+        kui_text_dim("Select an entity, or open a character asset, to edit its character.");
         return;
     }
     KlyCharacter *ch = kly_get_mut(ed->ecs, e, KlyCharacter);
@@ -880,6 +1089,16 @@ void ed_char_panel(KlyEditor *ed, void *user) {
     kly_char_init(&before);
     kly_char_copy(&before, ch);
     c->started = c->finished = c->changed = false;
+    /* the seed: where the small random details (freckles, pores) fall */
+    if (kui_props_begin("charseed")) {
+        int64_t seed = (int64_t)(ch->seed & 0x7fffffffffffffffull);
+        if (kui_prop_int("Seed", &seed, 0, INT64_MAX, NULL)) {
+            ch->seed = (uint64_t)seed;
+            c->changed = true;
+        }
+        track(c);
+        kui_props_end();
+    }
     for (uint32_t grp = 0; grp < KLY_CHAR_GROUP_COUNT; ++grp) {
         bool shown = false;
         for (uint32_t i = 0; i < kly_char_param_count() && !shown; ++i)

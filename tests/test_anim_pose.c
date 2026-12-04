@@ -576,6 +576,92 @@ KLY_TEST(anim_spline_and_follow_path) {
     kly_spline_destroy(sp);
 }
 
+/* The editable form: .kspline text round trips (bezier handles, tilt,
+ * handle modes, closed loops), builds the same curve as the reader, and auto
+ * handles follow the neighbours. */
+KLY_TEST(anim_spline_data_io_and_handles) {
+    static const char *cr_text = "kspline version=1 guid=77 type=\"catmull_rom\" closed=#false {\n"
+                                 "    point 21.0 2.6 22.0\n    point 19.0 2.2 19.5 tilt=0.1\n    point 16.8 1.9 17.2\n}\n";
+    KlyKdlDoc d;
+    kly_kdl_init(&d);
+    KLY_REQUIRE(kly_kdl_parse(&d, kly_str(cr_text)));
+    KlySplineData s;
+    KLY_REQUIRE(kly_spline_data_read_kdl(kly_kdl_child(&d.root, "kspline"), &s, NULL));
+    KLY_EXPECT_EQ_U64(s.guid, 77);
+    KLY_EXPECT_EQ_INT(s.points.len, 3);
+    KLY_EXPECT_NEAR(s.points.data[1].tilt, 0.1, 1e-6);
+    KlyStrBuf out = { 0 };
+    kly_spline_data_to_text(&s, &out);
+    KLY_EXPECT_STR(kly_sb_cstr(&out), cr_text); /* the example's spline: same bytes */
+    /* the curve equals the reader's */
+    uint64_t g = 0;
+    KlySpline *a = kly_spline_read_kdl(kly_kdl_child(&d.root, "kspline"), &g, NULL), *b = kly_spline_data_build(&s);
+    KLY_REQUIRE(a && b);
+    KLY_EXPECT_EQ_U64(g, 77);
+    KLY_EXPECT_NEAR(kly_spline_length(a), kly_spline_length(b), 1e-6);
+    KlyVec3 pa, pb;
+    kly_spline_eval(a, 0.3f, &pa, NULL, NULL);
+    kly_spline_eval(b, 0.3f, &pb, NULL, NULL);
+    KLY_EXPECT(v3_near(pa, pb, 1e-6f));
+    kly_spline_destroy(a);
+    kly_spline_destroy(b);
+    kly_kdl_free(&d);
+    /* bezier: auto handles through the neighbours, closed loop round trips */
+    kly_spline_data_free(&s);
+    kly_spline_data_init(&s, KLY_SPLINE_BEZIER);
+    s.guid = 5;
+    KlyVec3 sq[4] = { { 0, 0, 0 }, { 4, 0, 0 }, { 4, 0, 4 }, { 0, 0, 4 } };
+    for (int i = 0; i < 4; i++) kly_vec_push(&s.points, ((KlySplinePoint){ .pos = sq[i], .handle = KLY_SPLINE_HANDLE_AUTO }));
+    kly_spline_data_update(&s);
+    /* open: the middle anchor's handles lie along (next - prev) */
+    KLY_EXPECT(v3_near(kly_v3_norm(s.points.data[1].out), kly_v3_norm(kly_v3(4, 0, 4)), 1e-5f));
+    KLY_EXPECT(v3_near(kly_v3_add(s.points.data[1].out, s.points.data[1].in), kly_v3(0, 0, 0), 1e-5f));
+    KLY_EXPECT_NEAR(kly_v3_len(s.points.data[1].out), 4.0 / 3.0, 1e-5);
+    KLY_EXPECT(v3_near(kly_spline_data_eval_segment(&s, 1, 0.0f), sq[1], 1e-6f));
+    KLY_EXPECT(v3_near(kly_spline_data_eval_segment(&s, 1, 1.0f), sq[2], 1e-6f));
+    s.closed = true;
+    s.points.data[2].handle = KLY_SPLINE_HANDLE_ALIGNED;
+    s.points.data[2].out = kly_v3(0, 0, 2);
+    s.points.data[2].in = kly_v3(1, 0, 0);
+    s.points.data[3].handle = KLY_SPLINE_HANDLE_FREE;
+    s.points.data[3].out = kly_v3(0, 1, 0);
+    s.points.data[3].in = kly_v3(2, 0, 0);
+    s.points.data[0].tilt = 0.25f;
+    kly_spline_data_update(&s);
+    KLY_EXPECT(v3_near(s.points.data[2].in, kly_v3(0, 0, -1), 1e-6f)); /* aligned: opposite, its own length */
+    KLY_EXPECT(v3_near(s.points.data[3].in, kly_v3(2, 0, 0), 1e-6f));  /* free: untouched */
+    KLY_EXPECT_EQ_INT(kly_spline_data_segments(&s), 4);
+    kly_sb_clear(&out);
+    kly_spline_data_to_text(&s, &out);
+    kly_kdl_init(&d);
+    KLY_REQUIRE(kly_kdl_parse(&d, kly_sb_str(&out)));
+    KlySplineData back;
+    KLY_REQUIRE(kly_spline_data_read_kdl(kly_kdl_child(&d.root, "kspline"), &back, NULL));
+    KLY_EXPECT_EQ_INT(back.points.len, 4);
+    KLY_EXPECT(back.closed);
+    for (uint32_t i = 0; i < 4; i++) {
+        KLY_EXPECT(v3_near(back.points.data[i].pos, s.points.data[i].pos, 1e-6f));
+        KLY_EXPECT(v3_near(back.points.data[i].in, s.points.data[i].in, 1e-5f));
+        KLY_EXPECT(v3_near(back.points.data[i].out, s.points.data[i].out, 1e-5f));
+        KLY_EXPECT_EQ_INT(back.points.data[i].handle, s.points.data[i].handle);
+    }
+    KLY_EXPECT_NEAR(back.points.data[0].tilt, 0.25, 1e-6);
+    /* the reader's curve has the anchor's tilt (per anchor, not per point) */
+    KlySpline *c = kly_spline_read_kdl(kly_kdl_child(&d.root, "kspline"), NULL, NULL);
+    KLY_REQUIRE(c);
+    KlyVec3 up0;
+    kly_spline_eval(c, 0.0f, NULL, NULL, &up0);
+    KLY_EXPECT(fabsf(up0.y - 1.0f) > 1e-3f); /* tilted at anchor 0 */
+    kly_spline_destroy(c);
+    /* too few anchors build nothing */
+    kly_vec_resize(&back.points, 1);
+    KLY_EXPECT(kly_spline_data_build(&back) == NULL);
+    kly_spline_data_free(&back);
+    kly_spline_data_free(&s);
+    kly_sb_free(&out);
+    kly_kdl_free(&d);
+}
+
 /* ---- drivers ---- */
 
 static double ev(const char *src) {

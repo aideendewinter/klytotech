@@ -46,9 +46,11 @@ bool ed_graph_undo(KlyEditor *ed, bool redo);
 static bool cmd_undo(KlyEditor *ed, void *u) { (void)u; return ed_graph_undo(ed, false) || kly_editor_undo(ed); }
 static bool cmd_redo(KlyEditor *ed, void *u) { (void)u; return ed_graph_undo(ed, true) || kly_editor_redo(ed); }
 bool ed_anim_delete_focused(KlyEditor *ed);
+bool ed_anim_spline_delete_focused(KlyEditor *ed);
 static bool cmd_delete(KlyEditor *ed, void *u) {
     (void)u;
     if (ed_anim_delete_focused(ed)) return true; /* keys in the dope sheet / graph editor */
+    if (ed_anim_spline_delete_focused(ed)) return true; /* the selected spline point */
     if (!ed->selected || !ed->undo) return false;
     KlyZoneKey z = ed_entity_zone(ed, ed->selected);
     if (z != ed->zones.active) return false; /* other zones are locked */
@@ -86,6 +88,18 @@ static bool cmd_layout_reset(KlyEditor *ed, void *u) {
     kly_vec_foreach(EdPanel, p, &ed->panels) p->open = strcmp(p->name, "Graph") != 0;
     return true;
 }
+static bool cmd_new_world(KlyEditor *ed, void *u) {
+    (void)u;
+    if (!ed->project) return false;
+    ed_settings_new_world_form(ed);
+    return true;
+}
+
+static bool cmd_show_panel(KlyEditor *ed, void *u) {
+    kly_editor_show_panel(ed, (const char *)u, true);
+    return true;
+}
+
 static bool cmd_panel(KlyEditor *ed, void *u) {
     EdPanel *p = ed_find_panel(ed, (const char *)u);
     if (!p) return false;
@@ -148,6 +162,8 @@ void ed_builtin_commands(KlyEditor *ed) {
         ImGuiMod_Ctrl | ImGuiMod_Shift);
     reg(ed, "file.import_assets", KUI_ICON_FILE "  Import Assets...", "File", NULL, cmd_import, NULL, 0, 0);
     reg(ed, "file.close_project", KUI_ICON_FOLDER "  Close Project", "File", NULL, cmd_close, NULL, 0, 0);
+    reg(ed, "file.project_settings", KUI_ICON_GEAR "  Project Settings...", "File", NULL, cmd_show_panel, (void *)"Project Settings", 0, 0);
+    reg(ed, "file.new_world", KUI_ICON_GLOBE "  New World...", "File", NULL, cmd_new_world, NULL, 0, 0);
     reg(ed, "file.quit", "Quit", "File", "Ctrl+Q", cmd_quit, NULL, KLY_KEY_Q, ImGuiMod_Ctrl);
     reg(ed, "edit.undo", KUI_ICON_UNDO "  Undo", "Edit", "Ctrl+Z", cmd_undo, NULL, KLY_KEY_Z, ImGuiMod_Ctrl);
     reg(ed, "edit.redo", KUI_ICON_REDO "  Redo", "Edit", "Ctrl+Y", cmd_redo, NULL, KLY_KEY_Y, ImGuiMod_Ctrl);
@@ -166,8 +182,9 @@ void ed_builtin_commands(KlyEditor *ed) {
         { "view.viewport", "Viewport" }, { "view.outliner", "Outliner" }, { "view.inspector", "Inspector" },
         { "view.zone_map", "Zone Map" }, { "view.zone_settings", "Zone Settings" }, { "view.build", "Build" },
         { "view.console", "Console" }, { "view.play", "Play" }, { "view.extensions", "Extensions" },
-        { "view.graph", "Graph" }, { "view.shader_graph", "Shader Graph" }, { "view.links", "Links" },
-        { "view.effects", "Effects" },
+        { "view.graph", "Graph" }, { "view.shader_graph", "Shader Graph" }, { "view.project_settings", "Project Settings" },
+        { "view.world_settings", "World Settings" }, { "view.environment", "Environment" }, { "view.input_map", "Input Map" },
+        { "view.links", "Links" }, { "view.effects", "Effects" },
     };
     for (uint32_t i = 0; i < KLY_ARRAY_COUNT(panels); i++)
         reg(ed, panels[i][0], panels[i][1], NULL, NULL, cmd_panel, (void *)panels[i][1], 0, 0);

@@ -21,13 +21,33 @@
  * (bodies, aims, damping, blends) runs only in play mode: previews never
  * write the ECS.
  *
- * UI anchors: cam.gizmo.<name>, cam.look.<name>, cam.release, cam.gizmos. */
+ * Creating cameras (the Cameras panel's "+ Camera", Edit > Create ...
+ * Camera): one undo step each, in the active zone in front of the view,
+ * with the walkthrough's defaults:
+ *   brain         main_camera: KlyCamera + KlyCameraBrain (ease in-out,
+ *                 1 s), dynamic, portal traveller, saved globally
+ *   third person  player_camera: priority 10, follows the player (the
+ *                 runtime's player GUID), over the right shoulder, turned
+ *                 by the look_x action, colliding; dynamic, portal
+ *                 traveller, saved globally
+ *   dolly         dolly_camera: disabled (a timeline's shot), on the open
+ *                 spline (else the first), aimed with a hard look-at at the
+ *                 selected entity, 50 degrees
+ *   look at       look_at_camera: disabled, fixed where it is made, a hard
+ *                 look-at at the selected entity
+ *
+ * UI anchors: cam.gizmo.<name>, cam.look.<name>, cam.release, cam.gizmos,
+ * cam.create, cam.create.<brain|third_person|dolly|look_at>. */
 #include "ed_anim.h"
 #include "ed_imgui.h"
 #include "kly/assets.h"
 #include "kly/camera.h"
 #include "kly/physics.h"
 #include "kly/ecs.h"
+#include "kly/editor_undo.h"
+#include "kly/portal.h"
+#include "kly/runtime.h"
+#include "kly/save.h"
 #include "kly/terrain.h"
 #include "kly/world.h"
 
@@ -807,10 +827,135 @@ bool kly_editor_anim_look_through(KlyEditor *ed, uint64_t camera_guid) {
     return true;
 }
 
+/* ---- creating cameras ---- */
+
+static const char *const kind_names[4] = { "brain", "third_person", "dolly", "look_at" };
+static const char *const kind_labels[4] = { "Camera brain (main camera)", "Third-person camera", "Dolly camera",
+                                            "Look-at camera" };
+static const char *const kind_entity[4] = { "main_camera", "player_camera", "dolly_camera", "look_at_camera" };
+
+static bool name_used(KlyEcs *ecs, const char *name) {
+    bool used = false;
+    KlyQuery *q = kly_query_new(ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyName), KLY_ACCESS_READ } } });
+    for (KlyIter it = kly_query_iter(ecs, q); kly_query_next(&it) && !used;) {
+        const KlyName *n = kly_field(&it, KlyName, 0);
+        for (uint32_t i = 0; i < it.count; i++)
+            if (n[i].name && strcmp(n[i].name, name) == 0) used = true;
+    }
+    kly_query_free(ecs, q);
+    return used;
+}
+
+KlyEntity ed_anim_create_camera(KlyEditor *ed, int kind, uint64_t path);
+KlyEntity ed_anim_create_camera(KlyEditor *ed, int kind, uint64_t path) {
+    EdAnim *a = ed_anim(ed);
+    if (!a || !ed->project || !ed->undo || kind < 0 || kind > 3) return 0;
+    KlyZoneKey z = ed_zones_materialize_active(ed);
+    if (!z) return 0;
+    KlyEcs *ecs = ed->ecs;
+    /* the aim: the selected entity (when it isn't a camera) */
+    KlyEntity sel = ed->selected && kly_entity_alive(ecs, ed->selected) ? ed->selected : 0;
+    uint64_t target = sel && !kly_has(ecs, sel, KlyVirtualCamera) && !kly_has(ecs, sel, KlyCamera) ? kly_entity_guid(ecs, sel) : 0;
+    /* the dolly's track: the given spline, the open one, else the first */
+    const KlySpline *sp = NULL;
+    if (kind == 2) {
+        if (!path) path = a->spl.open;
+        if (!path && a->spl.docs.len) path = a->spl.docs.data[0].guid;
+        sp = path ? kly_anim_library_spline(a->lib, path) : NULL;
+    }
+    char name[64];
+    snprintf(name, sizeof name, "%s", kind_entity[kind]);
+    for (int i = 2; i < 100 && name_used(ecs, name); i++) snprintf(name, sizeof name, "%s_%d", kind_entity[kind], i);
+    const EdCamera *vc = &ed->vp.cam;
+    KlyVec3 fwd = kly_v3(-sinf(vc->yaw) * cosf(vc->pitch), sinf(vc->pitch), -cosf(vc->yaw) * cosf(vc->pitch));
+    KlyVec3 pos = kly_v3_add(vc->pos, kly_v3_scale(fwd, 3.0f));
+    if (sp) kly_spline_eval(sp, 0.0f, &pos, NULL, NULL);
+    KlyEntity zent = kly_world_zone_entity(ed->zones.world, z);
+    KlyEntity e = kly_entity_new(ecs);
+    kly_entity_set_guid(ecs, e, kly_guid_random()); // determinism: editor authoring GUID
+    kly_entity_set_name(ecs, e, name);
+    KlyTransform *t = kly_ensure(ecs, e, KlyTransform);
+    t->pos = pos;
+    t->rot = kly_quat_identity();
+    t->scale = kly_v3(1, 1, 1);
+    if (kind == 0) {
+        KlyCamera *c = kly_ensure(ecs, e, KlyCamera);
+        c->fov_deg = 60.0f, c->near_m = 0.1f, c->far_m = 4000.0f;
+        KlyCameraBrain *b = kly_ensure(ecs, e, KlyCameraBrain);
+        b->default_style = KLY_CAM_BLEND_EASE_IN_OUT;
+        b->default_time = 1.0f;
+    } else {
+        KlyVirtualCamera *v = kly_ensure(ecs, e, KlyVirtualCamera);
+        if (kind == 1) {
+            v->priority = 10;
+            v->follow = KLY_RUNTIME_PLAYER_GUID;
+            KlyCamThirdPerson *tp = kly_ensure(ecs, e, KlyCamThirdPerson);
+            tp->distance = 4.0f;
+            tp->radius = 0.25f;
+            tp->damping_out = 0.6f;
+            tp->speed_x = 120.0f;
+            kly_free(tp->input_x);
+            tp->input_x = kly_strdup("look_x");
+        } else {
+            v->enabled = false;
+            v->look_at = target;
+            v->fov_deg = kind == 2 ? 50.0f : 60.0f;
+            if (kind == 2) kly_ensure(ecs, e, KlyCamDolly)->path = path;
+            kly_ensure(ecs, e, KlyCamHardLookAt);
+        }
+    }
+    if (kind <= 1) {
+        kly_add(ecs, e, KlyDynamic);
+        kly_ensure(ecs, e, KlyPortalTraveller);
+        kly_save_set_profile(ecs, e, KLY_SAVE_GLOBAL);
+    }
+    kly_add_id(ecs, e, kly_pair(KLY_ID(InZone), zent));
+    kly_undo_record_created(ed->undo, e);
+    ed_zones_mark_dirty(ed, z);
+    ed->selected = e;
+    ed_toast(ed, "Created %s", name);
+    return e;
+}
+
+KlyEntity kly_editor_create_camera(KlyEditor *ed, KlyEditorCameraKind kind) { return ed_anim_create_camera(ed, (int)kind, 0); }
+
+static bool cmd_create_camera(KlyEditor *ed, void *u) { return ed_anim_create_camera(ed, (int)(intptr_t)u, 0) != 0; }
+
+void ed_anim_camera_commands(KlyEditor *ed);
+void ed_anim_camera_commands(KlyEditor *ed) {
+    static const char *const cmd[4] = { "edit.create_camera_brain", "edit.create_third_person_camera",
+                                        "edit.create_dolly_camera", "edit.create_look_at_camera" };
+    static const char *const label[4] = { KUI_ICON_PLUS "  Create Camera Brain", KUI_ICON_PLUS "  Create Third-Person Camera",
+                                          KUI_ICON_PLUS "  Create Dolly Camera", KUI_ICON_PLUS "  Create Look-At Camera" };
+    for (int i = 0; i < 4; i++) {
+        EdCommand c = { 0 };
+        snprintf(c.name, sizeof c.name, "%s", cmd[i]);
+        snprintf(c.label, sizeof c.label, "%s", label[i]);
+        snprintf(c.menu, sizeof c.menu, "Edit");
+        c.fn = cmd_create_camera;
+        c.user = (void *)(intptr_t)i;
+        ed_register_command(ed, &c);
+    }
+}
+
 void ed_anim_cameras_panel(KlyEditor *ed, void *user) {
     (void)user;
     EdAnim *a = ed_anim(ed);
     if (!a || !ed->ecs) return;
+    igSetNextItemWidth(130);
+    if (igBeginCombo("##newcam", KUI_ICON_PLUS " Camera", 0)) {
+        for (int i = 0; i < 4; i++) {
+            if (igSelectable_Bool(kind_labels[i], false, 0, ed_v2(0, 0))) ed_anim_create_camera(ed, i, 0);
+            char an[48];
+            snprintf(an, sizeof an, "cam.create.%s", kind_names[i]);
+            ed_kui_anchor(an);
+        }
+        igEndCombo();
+    }
+    ed_kui_anchor("cam.create");
+    kui_tooltip("Brain: the camera a view renders; third person: follows the player; dolly and look-at: cutscene shots "
+                "(disabled until a timeline's camera track uses them), aimed at the selected entity");
+    kui_same_line();
     kui_checkbox("Show camera gizmos", &a->cam.show_gizmos);
     ed_kui_anchor("cam.gizmos");
     kui_same_line();

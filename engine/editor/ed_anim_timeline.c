@@ -13,20 +13,41 @@
  * matching clip time. With "Preview cameras" the viewport looks through the
  * camera track's camera at the cursor (ed_anim_camera.c).
  *
+ * New (toolbar) writes assets/cutscenes/<name>.ktimeline with its .kmeta
+ * (the file's guid is the asset GUID) and opens it, optionally with a
+ * director entity playing it.
+ *
+ * The inspector column on the right edits what is selected: the timeline
+ * (name, duration, fps), a track (name, role or fixed GUID binding, weight,
+ * additive, post, clip-local curves; a property track's channels and keys:
+ * add a channel from the bound entity's fields, key it at the cursor, edit
+ * key times and values), a clip (name, start, duration, clip-in, speed,
+ * loop, ease in / out and their curves, the source asset, a camera clip's
+ * camera or role, volume) or a signal (name, time, payload, value,
+ * retroactive); below, the director's bindings of the timeline's roles,
+ * each an entity picker.
+ *
  * Every edit is one undo step (whole-timeline snapshots before / after; a
- * drag re-applies its total delta to the snapshot each frame). Edited
- * timelines are written by kly_editor_save.
+ * drag re-applies its total delta to the snapshot each frame; an inspector
+ * edit ends when its widget is released). Edited timelines are written by
+ * kly_editor_save.
  *
  * UI anchors: tl.track.<i>, tl.clip.<track>.<clip>, tl.clip_start.<t>.<c>,
  * tl.clip_end.<t>.<c>, tl.signal.<track>.<i>, tl.lanes, tl.ruler,
  * tl.timeline (picker), tl.add_track, tl.add_track.<type>, tl.add_clip,
- * tl.add_signal, tl.delete, tl.preview_cameras, tl.mute.<i>. */
+ * tl.add_signal, tl.delete, tl.preview_cameras, tl.mute.<i>, tl.new,
+ * tl.new.name, tl.new.director, tl.new.create; inspector: tl.insp.<field>,
+ * tl.chan.<i>, tl.chan.add, tl.chan.add.<path>[<index>], tl.key.add,
+ * tl.key.<i>, tl.key.del.<i>, and the pickers inspector.field.tl.<what>.<field>
+ * (tl.track.guid, tl.clip.camera, tl.clip.asset, tl.bind.<role>). */
 #include "ed_anim.h"
 #include "ed_imgui.h"
 #include "kly/ecs.h"
 #include "kly/editor_undo.h"
 #include "kly/fs.h"
 #include "kly/log.h"
+#include "kly/save.h"
+#include "kly/world.h"
 
 #include <float.h>
 #include <math.h>
@@ -36,6 +57,7 @@
 #define ROW_H 28.0f
 #define RULER_H 22.0f
 #define EDGE_PX 6.0f
+#define INSP_W 340.0f
 
 static const char *const type_names[KLY_TRACK_TYPE_COUNT] = { "animation", "activation", "property", "audio",
                                                               "camera",    "signal",     "nested" };
@@ -72,7 +94,7 @@ static void load_dir(EdAnim *a, const char *dir, int depth) {
 }
 
 void ed_anim_timeline_load(EdAnim *a) {
-    a->tl.sel_track = a->tl.sel_clip = a->tl.sel_signal = -1;
+    a->tl.sel_track = a->tl.sel_clip = a->tl.sel_signal = a->tl.sel_channel = -1;
     a->tl.snap = true;
     a->tl.tv.px_per_s = 80.0f;
     a->tl.tv.t0 = -0.25f;
@@ -235,6 +257,8 @@ uint64_t ed_anim_timeline_camera(EdAnim *a) {
 
 /* ---- panel ---- */
 
+static void inspector(KlyEditor *ed, EdAnim *a);
+
 static void label_of(const KlyTimelineTrack *tr, char *out, size_t cap) {
     if (tr->guid) snprintf(out, cap, "#%llu", (unsigned long long)tr->guid);
     else if (tr->role) snprintf(out, cap, "@%s", tr->role);
@@ -249,7 +273,7 @@ static void pick_timeline(EdAnim *a) {
     if (d && d->timeline && d->timeline != a->tl.open && ed_anim_timeline_doc(a, d->timeline)) {
         a->tl.open = d->timeline;
         a->tl.fit_pending = true;
-        a->tl.sel_track = a->tl.sel_clip = a->tl.sel_signal = -1;
+        a->tl.sel_track = a->tl.sel_clip = a->tl.sel_signal = a->tl.sel_channel = -1;
     }
     KlyTimeline *t = open_tl(a);
     igSetNextItemWidth(180);
@@ -258,7 +282,7 @@ static void pick_timeline(EdAnim *a) {
             if (igSelectable_Bool(doc->tl.name, doc->guid == a->tl.open, 0, ed_v2(0, 0))) {
                 a->tl.open = doc->guid;
                 a->tl.fit_pending = true;
-                a->tl.sel_track = a->tl.sel_clip = a->tl.sel_signal = -1;
+                a->tl.sel_track = a->tl.sel_clip = a->tl.sel_signal = a->tl.sel_channel = -1;
             }
             char an[160];
             snprintf(an, sizeof an, "tl.timeline.%s", doc->tl.name);
@@ -281,8 +305,29 @@ static void delete_selection(EdAnim *a) {
     s->sel_track = s->sel_clip = s->sel_signal = -1;
 }
 
+static void new_popup(KlyEditor *ed, EdAnim *a) {
+    EdTimelineState *s = &a->tl;
+    if (kui_button(KUI_ICON_PLUS " New")) igOpenPopup_Str("##tlnew", 0);
+    ed_kui_anchor("tl.new");
+    if (!igBeginPopup("##tlnew", 0)) return;
+    kui_text("New timeline (assets/cutscenes/<name>.ktimeline)");
+    igSetNextItemWidth(220);
+    igInputText("##tlnewname", s->new_name, sizeof s->new_name, 0, NULL, NULL);
+    ed_kui_anchor("tl.new.name");
+    kui_checkbox("With a director entity playing it", &s->new_director);
+    ed_kui_anchor("tl.new.director");
+    if (kui_button_primary("Create")) {
+        kly_editor_timeline_new(ed, s->new_name, s->new_director);
+        igCloseCurrentPopup();
+    }
+    ed_kui_anchor("tl.new.create");
+    igEndPopup();
+}
+
 static void toolbar(KlyEditor *ed, EdAnim *a) {
     EdTimelineState *s = &a->tl;
+    new_popup(ed, a);
+    igSameLine(0, 6);
     pick_timeline(a);
     KlyTimeline *t = open_tl(a);
     if (!t) return;
@@ -375,6 +420,9 @@ void ed_anim_timeline_panel(KlyEditor *ed, void *user) {
     }
     ImGuiIO *io = igGetIO_Nil();
     ImVec2 origin = igGetCursorScreenPos(), avail = igGetContentRegionAvail();
+    float full_w = avail.x;
+    bool side = full_w >= HEAD_W + 300.0f + INSP_W; /* the inspector beside the lanes, else below */
+    if (side) avail.x -= INSP_W;
     float lx = origin.x + HEAD_W, lw = KLY_MAX(avail.x - HEAD_W, 40.0f);
     if (s->fit_pending) {
         s->tv.w = lw;
@@ -562,6 +610,531 @@ void ed_anim_timeline_panel(KlyEditor *ed, void *user) {
                      (double)cl->start, (double)cl->duration, (double)cl->clip_in, (double)cl->ease_in, (double)cl->ease_out,
                      t->tracks.data[s->sel_track].type == KLY_TRACK_ANIMATION ? "  (double-click: edit the clip)" : "");
     }
+    /* the inspector */
+    if (side) {
+        igSetCursorScreenPos(ed_v2(origin.x + avail.x + 6, origin.y));
+        igBeginChild_Str("##tlinsp", ed_v2(INSP_W - 6, KLY_MAX(avail.y, 120.0f)), ImGuiChildFlags_Borders, 0);
+    } else {
+        kui_separator();
+    }
+    inspector(ed, a);
+    if (side) igEndChild();
+    /* an inspector edit ends when its widget is let go */
+    if (s->has_before && s->drag == ED_TL_NONE && !igIsAnyItemActive()) tl_end(a);
+}
+
+/* ---- inspector ---- */
+
+static const char *const ease_labels[KLY_TL_EASE_COUNT] = { "Linear", "Smooth", "Ease in", "Ease out" };
+static const int64_t ease_values[KLY_TL_EASE_COUNT] = { 0, 1, 2, 3 };
+static const char *const post_labels[3] = { "Keep", "Inactive", "Active" };
+static const int64_t post_values[3] = { 0, 1, 2 };
+
+static void set_str(char **dst, const char *v) {
+    kly_free(*dst);
+    *dst = v && v[0] ? kly_strdup(v) : NULL;
+}
+
+/* One inspector edit of the open timeline: snapshots first (the gesture
+ * ends when the widget is released), returns the live timeline. */
+static KlyTimeline *edit(EdAnim *a, const char *label) {
+    tl_begin(a, label);
+    return open_tl(a);
+}
+
+static void anchor(const char *field) {
+    char an[96];
+    snprintf(an, sizeof an, "tl.insp.%s", field);
+    ed_kui_anchor(an);
+}
+
+static bool text_row(const char *label, const char *value, char *buf, size_t cap) {
+    snprintf(buf, cap, "%s", value ? value : "");
+    bool ch = kui_prop_text(label, buf, cap);
+    anchor(label);
+    return ch;
+}
+
+static bool float_row(const char *label, float *v, double speed, double lo, double hi, const char *units) {
+    double d = *v;
+    bool ch = kui_prop_float(label, &d, speed, lo, hi, units);
+    anchor(label);
+    if (ch) *v = (float)d;
+    return ch;
+}
+
+/* Roles the timeline's tracks and camera clips bind. */
+static uint32_t roles_of(const KlyTimeline *t, const char **out, uint32_t cap) {
+    uint32_t n = 0;
+    kly_vec_foreach(const KlyTimelineTrack, tr, &t->tracks) {
+        const char *cand[64];
+        uint32_t nc = 0;
+        if (tr->role) cand[nc++] = tr->role;
+        kly_vec_foreach(const KlyTimelineClip, c, &tr->clips) if (c->role && nc < 64) cand[nc++] = c->role;
+        for (uint32_t i = 0; i < nc; i++) {
+            bool dup = false;
+            for (uint32_t k = 0; k < n; k++) dup |= strcmp(out[k], cand[i]) == 0;
+            if (!dup && n < cap) out[n++] = cand[i];
+        }
+    }
+    return n;
+}
+
+static void timeline_props(EdAnim *a, KlyTimeline *t) {
+    kui_heading("Timeline");
+    if (!kui_props_begin("tlprops")) return;
+    char buf[128];
+    if (text_row("name", t->name, buf, sizeof buf)) set_str(&edit(a, "Rename timeline")->name, buf[0] ? buf : "timeline");
+    float d = t->duration, fps = t->fps;
+    if (float_row("duration", &d, 0.05, 0.0, 36000.0, "s")) edit(a, "Timeline duration")->duration = KLY_MAX(d, 0.0f);
+    if (float_row("fps", &fps, 0.5, 1.0, 1000.0, NULL)) edit(a, "Timeline fps")->fps = KLY_CLAMP(fps, 1.0f, 1000.0f);
+    kui_prop_id("guid", t->guid);
+    kui_props_end();
+}
+
+/* The bound entity's keyable fields (property track channels). */
+typedef struct FieldList {
+    KlyEditor *ed;
+    KlyEntity e;
+    char paths[64][96];
+    uint32_t index[64];
+    uint32_t n;
+} FieldList;
+
+static void field_visit(KlyId id, void *user) {
+    FieldList *l = user;
+    KlyEcs *ecs = l->ed->ecs;
+    if (kly_id_is_pair(id)) return;
+    const KlyTypeDesc *t = kly_component_type(ecs, id);
+    if (!t || t->kind != KLY_KIND_STRUCT) return;
+    for (uint32_t i = 0; i < t->field_count && l->n < 64; i++) {
+        const KlyFieldDesc *f = &t->fields[i];
+        if (f->hidden || f->read_only || f->asset_ref || f->entity_ref || f->count > 1) continue;
+        uint32_t comps = f->type == KLY_TYPE_F32 || f->type == KLY_TYPE_BOOL ? 1 : f->type == KLY_TYPE_VEC3 ? 3 : 0;
+        for (uint32_t k = 0; k < comps && l->n < 64; k++) {
+            snprintf(l->paths[l->n], sizeof l->paths[l->n], "%s.%s", t->name, f->name);
+            l->index[l->n++] = k;
+        }
+    }
+}
+
+static void property_channels(KlyEditor *ed, EdAnim *a, uint32_t ti) {
+    EdTimelineState *s = &a->tl;
+    KlyTimeline *t = open_tl(a);
+    KlyTimelineTrack *tr = &t->tracks.data[ti];
+    kui_heading("Channels");
+    KlyEntity bound = track_entity(a, tr);
+    char an[200];
+    for (uint32_t i = 0; i < tr->curves.channels.len; i++) {
+        const KlyChannel *ch = &tr->curves.channels.data[i];
+        char lbl[160];
+        snprintf(lbl, sizeof lbl, "%s [%u]  (%u keys)", ch->path, ch->index, ch->curve.key_count);
+        if (kui_selectable(lbl, s->sel_channel == (int32_t)i)) s->sel_channel = (int32_t)i;
+        snprintf(an, sizeof an, "tl.chan.%u", i);
+        ed_kui_anchor(an);
+    }
+    /* add: the bound entity's fields, or a path typed by hand */
+    igSetNextItemWidth(-FLT_MIN);
+    if (igBeginCombo("##addchan", KUI_ICON_PLUS " Channel from the bound entity", 0)) {
+        FieldList *l = kly_alloc(sizeof *l);
+        memset(l, 0, sizeof *l);
+        l->ed = ed;
+        if (bound && kly_entity_alive(ed->ecs, bound)) kly_entity_each_id(ed->ecs, bound, field_visit, l);
+        if (!l->n) kui_text_dim(bound ? "No keyable fields" : "Bind the track first (role or GUID)");
+        for (uint32_t i = 0; i < l->n; i++) {
+            char lbl[128];
+            snprintf(lbl, sizeof lbl, "%s [%u]", l->paths[i], l->index[i]);
+            if (igSelectable_Bool(lbl, false, 0, ed_v2(0, 0))) {
+                t = edit(a, "Add channel");
+                tr = &t->tracks.data[ti];
+                kly_clip_channel(&tr->curves, l->paths[i], l->index[i]);
+                s->sel_channel = kly_clip_find_channel(&tr->curves, l->paths[i], l->index[i]);
+            }
+            snprintf(an, sizeof an, "tl.chan.add.%s[%u]", l->paths[i], l->index[i]);
+            ed_kui_anchor(an);
+        }
+        kly_free(l);
+        igEndCombo();
+    }
+    ed_kui_anchor("tl.chan.add");
+    igSetNextItemWidth(170);
+    igInputText("##chanpath", s->chan_path, sizeof s->chan_path, 0, NULL, NULL);
+    ed_kui_anchor("tl.chan.path");
+    igSameLine(0, 4);
+    igSetNextItemWidth(60);
+    igInputInt("##chanidx", &s->chan_index, 0, 0, 0);
+    igSameLine(0, 4);
+    if (kui_button("Add") && s->chan_path[0]) {
+        t = edit(a, "Add channel");
+        tr = &t->tracks.data[ti];
+        uint32_t idx = (uint32_t)KLY_MAX(s->chan_index, 0);
+        kly_clip_channel(&tr->curves, s->chan_path, idx);
+        s->sel_channel = kly_clip_find_channel(&tr->curves, s->chan_path, idx);
+    }
+    ed_kui_anchor("tl.chan.add_path");
+    t = open_tl(a);
+    tr = &t->tracks.data[ti];
+    if (s->sel_channel < 0 || (uint32_t)s->sel_channel >= tr->curves.channels.len) return;
+    uint32_t ci = (uint32_t)s->sel_channel;
+    const KlyChannel *ch = &tr->curves.channels.data[ci];
+    char path[128];
+    snprintf(path, sizeof path, "%s", ch->path);
+    uint32_t index = ch->index;
+    /* key at the cursor: the bound entity's current value, else the curve's */
+    if (kui_button(KUI_ICON_PLUS " Key at cursor")) {
+        float v = ch->curve.key_count ? kly_fcurve_eval(&ch->curve, a->t.time) : 0.0f;
+        const char *dot = strchr(path, '.');
+        if (bound && dot) {
+            char comp[64];
+            snprintf(comp, sizeof comp, "%.*s", (int)(dot - path), path);
+            float vals[4];
+            uint32_t n = ed_anim_read_field(ed, bound, comp, dot + 1, vals, 4, NULL);
+            if (index < n && !ch->curve.key_count) v = vals[index];
+        }
+        t = edit(a, "Insert key");
+        tr = &t->tracks.data[ti];
+        kly_fcurve_insert(&tr->curves.channels.data[ci].curve, kly_keyframe(a->t.time, v));
+    }
+    ed_kui_anchor("tl.key.add");
+    kui_same_line();
+    if (kui_button(KUI_ICON_TRASH " Channel")) {
+        t = edit(a, "Remove channel");
+        kly_clip_remove_channel(&t->tracks.data[ti].curves, ci);
+        s->sel_channel = -1;
+        return;
+    }
+    ed_kui_anchor("tl.chan.remove");
+    if (!kui_props_begin("tlkeys")) return;
+    t = open_tl(a);
+    ch = &t->tracks.data[ti].curves.channels.data[ci];
+    for (uint32_t k = 0; k < ch->curve.key_count; k++) {
+        char lbl[32];
+        snprintf(lbl, sizeof lbl, "key %u", k);
+        float tv[2] = { ch->curve.keys[k].time, ch->curve.keys[k].value };
+        igPushID_Int((int)k);
+        bool changed = kui_prop_vec(lbl, tv, 2, 0.01f, 0, 0, "s, value");
+        snprintf(an, sizeof an, "tl.key.%u", k);
+        ed_kui_anchor(an);
+        igSameLine(0, 4);
+        bool del = igSmallButton("x");
+        snprintf(an, sizeof an, "tl.key.del.%u", k);
+        ed_kui_anchor(an);
+        igPopID();
+        if (changed) {
+            t = edit(a, "Edit key");
+            KlyFCurve *c = &t->tracks.data[ti].curves.channels.data[ci].curve;
+            kly_fcurve_move(c, k, KLY_MAX(tv[0], 0.0f), tv[1]);
+        } else if (del) {
+            t = edit(a, "Delete key");
+            kly_fcurve_remove(&t->tracks.data[ti].curves.channels.data[ci].curve, k);
+            break;
+        }
+        t = open_tl(a);
+        ch = &t->tracks.data[ti].curves.channels.data[ci];
+    }
+    kui_props_end();
+}
+
+static void track_props(KlyEditor *ed, EdAnim *a, uint32_t ti) {
+    KlyTimeline *t = open_tl(a);
+    KlyTimelineTrack *tr = &t->tracks.data[ti];
+    char head[160];
+    snprintf(head, sizeof head, "Track: %s (%s)", tr->name ? tr->name : "", type_names[tr->type % KLY_TRACK_TYPE_COUNT]);
+    kui_heading(head);
+    if (!kui_props_begin("tltrack")) return;
+    char buf[128];
+    if (text_row("name", tr->name, buf, sizeof buf)) set_str(&edit(a, "Rename track")->tracks.data[ti].name, buf[0] ? buf : "track");
+    t = open_tl(a);
+    tr = &t->tracks.data[ti];
+    if (text_row("role", tr->role, buf, sizeof buf)) {
+        t = edit(a, "Track role");
+        set_str(&t->tracks.data[ti].role, buf);
+        if (buf[0]) t->tracks.data[ti].guid = 0; /* a role replaces a fixed binding */
+    }
+    t = open_tl(a);
+    tr = &t->tracks.data[ti];
+    uint64_t g = tr->guid;
+    if (ed_ref_guid_field(ed, "tl.track", "guid", &g)) {
+        t = edit(a, "Track binding");
+        t->tracks.data[ti].guid = g;
+        if (g) set_str(&t->tracks.data[ti].role, NULL); /* a fixed binding replaces the role */
+    }
+    t = open_tl(a);
+    tr = &t->tracks.data[ti];
+    if (!tr->role && !tr->guid) kui_prop_readonly("binds", "the director's own entity");
+    if (tr->type == KLY_TRACK_ANIMATION || tr->type == KLY_TRACK_PROPERTY) {
+        float w = tr->weight;
+        if (float_row("weight", &w, 0.01, 0.0, 1.0, NULL)) edit(a, "Track weight")->tracks.data[ti].weight = KLY_CLAMP(w, 0.0f, 1.0f);
+    }
+    t = open_tl(a);
+    tr = &t->tracks.data[ti];
+    if (tr->type == KLY_TRACK_ANIMATION) {
+        bool add = tr->additive;
+        if (kui_prop_bool("additive", &add)) edit(a, "Track additive")->tracks.data[ti].additive = add;
+        anchor("additive");
+    }
+    if (tr->type == KLY_TRACK_ACTIVATION) {
+        int64_t post = tr->post;
+        if (kui_prop_enum("post", &post, post_labels, post_values, 3)) edit(a, "Track post")->tracks.data[ti].post = (uint32_t)post;
+        anchor("post");
+    }
+    if (tr->type == KLY_TRACK_PROPERTY) {
+        bool local = tr->curves_local;
+        if (kui_prop_bool("clip-local curves", &local)) edit(a, "Clip-local curves")->tracks.data[ti].curves_local = local;
+        anchor("local");
+    }
+    kui_props_end();
+    t = open_tl(a);
+    if (t->tracks.data[ti].type == KLY_TRACK_PROPERTY) property_channels(ed, a, ti);
+}
+
+static void clip_props(KlyEditor *ed, EdAnim *a, uint32_t ti, uint32_t ci) {
+    EdTimelineState *s = &a->tl;
+    KlyTimeline *t = open_tl(a);
+    const KlyTimelineTrack *tr = &t->tracks.data[ti];
+    KlyTimelineClip c = tr->clips.data[ci];
+    uint32_t type = tr->type;
+    kui_heading("Clip");
+    if (!kui_props_begin("tlclip")) return;
+    char buf[128];
+#define CLIP(t_) (&(t_)->tracks.data[ti].clips.data[s->sel_clip])
+    if (text_row("name", c.name, buf, sizeof buf)) set_str(&CLIP(edit(a, "Rename clip"))->name, buf[0] ? buf : "clip");
+    float v = c.start;
+    if (float_row("start", &v, 0.01, 0.0, 36000.0, "s")) {
+        t = edit(a, "Move clip");
+        uint32_t k = kly_timeline_move_clip(t, ti, (uint32_t)s->sel_clip, KLY_MAX(v, 0.0f), ti);
+        if (k != UINT32_MAX) s->sel_clip = (int32_t)k;
+    }
+    v = c.duration;
+    if (float_row("duration", &v, 0.01, 0.0, 36000.0, "s")) {
+        t = edit(a, "Trim clip");
+        const KlyTimelineClip *cl = CLIP(t);
+        uint32_t k = kly_timeline_trim_clip(t, ti, (uint32_t)s->sel_clip, cl->start, cl->start + KLY_MAX(v, 1.0f / a->t.fps));
+        if (k != UINT32_MAX) s->sel_clip = (int32_t)k;
+    }
+    v = c.clip_in;
+    if (type != KLY_TRACK_CAMERA && type != KLY_TRACK_ACTIVATION && float_row("clip-in", &v, 0.01, 0.0, 36000.0, "s"))
+        CLIP(edit(a, "Clip-in"))->clip_in = KLY_MAX(v, 0.0f);
+    v = c.speed != 0 ? c.speed : 1.0f;
+    if ((type == KLY_TRACK_ANIMATION || type == KLY_TRACK_AUDIO || type == KLY_TRACK_NESTED || type == KLY_TRACK_PROPERTY) &&
+        float_row("speed", &v, 0.01, 0.01, 100.0, "x"))
+        CLIP(edit(a, "Clip speed"))->speed = KLY_MAX(v, 0.01f);
+    if (type == KLY_TRACK_ANIMATION || type == KLY_TRACK_AUDIO || type == KLY_TRACK_NESTED || type == KLY_TRACK_PROPERTY) {
+        bool loop = c.loop;
+        if (kui_prop_bool("loop", &loop)) CLIP(edit(a, "Clip loop"))->loop = loop;
+        anchor("loop");
+    }
+    v = c.ease_in;
+    if (float_row("ease in", &v, 0.01, 0.0, 36000.0, "s")) CLIP(edit(a, "Clip ease in"))->ease_in = KLY_CLAMP(v, 0.0f, c.duration);
+    int64_t e = c.ease_in_curve;
+    if (kui_prop_enum("ease in curve", &e, ease_labels, ease_values, KLY_TL_EASE_COUNT))
+        CLIP(edit(a, "Clip ease in curve"))->ease_in_curve = (uint32_t)e;
+    anchor("ease in curve");
+    v = c.ease_out;
+    if (float_row("ease out", &v, 0.01, 0.0, 36000.0, "s")) CLIP(edit(a, "Clip ease out"))->ease_out = KLY_CLAMP(v, 0.0f, c.duration);
+    e = c.ease_out_curve;
+    if (kui_prop_enum("ease out curve", &e, ease_labels, ease_values, KLY_TL_EASE_COUNT))
+        CLIP(edit(a, "Clip ease out curve"))->ease_out_curve = (uint32_t)e;
+    anchor("ease out curve");
+    uint64_t g = c.asset;
+    if (type == KLY_TRACK_ANIMATION && ed_ref_asset_field(ed, "tl.clip", "asset", "@clip", &g)) CLIP(edit(a, "Clip asset"))->asset = g;
+    if (type == KLY_TRACK_AUDIO && ed_ref_asset_field(ed, "tl.clip", "asset", "audio", &g)) CLIP(edit(a, "Clip asset"))->asset = g;
+    if (type == KLY_TRACK_NESTED && ed_ref_asset_field(ed, "tl.clip", "asset", "ktimeline", &g)) CLIP(edit(a, "Clip asset"))->asset = g;
+    if (type == KLY_TRACK_CAMERA) {
+        g = c.camera;
+        if (ed_ref_guid_field(ed, "tl.clip", "camera", &g)) {
+            t = edit(a, "Clip camera");
+            CLIP(t)->camera = g;
+            if (g) set_str(&CLIP(t)->role, NULL);
+        }
+        t = open_tl(a);
+        if (text_row("camera role", CLIP(t)->role, buf, sizeof buf)) {
+            t = edit(a, "Clip camera role");
+            set_str(&CLIP(t)->role, buf);
+            if (buf[0]) CLIP(t)->camera = 0;
+        }
+    }
+    if (type == KLY_TRACK_AUDIO) {
+        v = c.volume != 0 ? c.volume : 1.0f;
+        if (float_row("volume", &v, 0.01, 0.0, 4.0, NULL)) CLIP(edit(a, "Clip volume"))->volume = KLY_MAX(v, 0.0f);
+    }
+#undef CLIP
+    kui_props_end();
+}
+
+static void signal_props(EdAnim *a, uint32_t ti, uint32_t si) {
+    EdTimelineState *s = &a->tl;
+    KlyTimeline *t = open_tl(a);
+    KlyTimelineSignal sg = t->tracks.data[ti].signals.data[si];
+    kui_heading("Signal");
+    if (!kui_props_begin("tlsignal")) return;
+    char buf[160];
+#define SIG(t_) (&(t_)->tracks.data[ti].signals.data[s->sel_signal])
+    if (text_row("name", sg.name, buf, sizeof buf)) set_str(&SIG(edit(a, "Rename signal"))->name, buf[0] ? buf : "signal");
+    float v = sg.time;
+    if (float_row("time", &v, 0.01, 0.0, 36000.0, "s")) {
+        t = edit(a, "Move signal");
+        KlyTimelineSignal cur = *SIG(t);
+        char *name = kly_strdup(cur.name), *payload = cur.payload ? kly_strdup(cur.payload) : NULL;
+        kly_timeline_remove_signal(t, ti, (uint32_t)s->sel_signal);
+        uint32_t k = kly_timeline_add_signal(t, ti, KLY_MAX(v, 0.0f), name, payload, cur.value, cur.retroactive);
+        kly_free(name);
+        kly_free(payload);
+        if (k != UINT32_MAX) s->sel_signal = (int32_t)k;
+    }
+    t = open_tl(a);
+    if (text_row("payload", SIG(t)->payload, buf, sizeof buf)) set_str(&SIG(edit(a, "Signal payload"))->payload, buf);
+    t = open_tl(a);
+    v = SIG(t)->value;
+    if (float_row("value", &v, 0.01, 0, 0, NULL)) SIG(edit(a, "Signal value"))->value = v;
+    t = open_tl(a);
+    bool r = SIG(t)->retroactive;
+    if (kui_prop_bool("retroactive", &r)) SIG(edit(a, "Signal retroactive"))->retroactive = r;
+    anchor("retroactive");
+#undef SIG
+    kui_props_end();
+}
+
+static void bindings(KlyEditor *ed, EdAnim *a) {
+    KlyTimeline *t = open_tl(a);
+    const char *roles[32];
+    uint32_t n = roles_of(t, roles, 32);
+    kui_separator();
+    kui_heading("Director bindings");
+    KlyEntity dir = director_of(a);
+    if (!dir) {
+        kui_text_dim("No director plays this timeline. Select an entity and add a KlyDirector (timeline: this one), "
+                     "or create the timeline with New and \"With a director entity\".");
+        return;
+    }
+    const char *dn = kly_entity_name(ed->ecs, dir);
+    kui_text_dim("%s%s", dn ? dn : "director", n ? "" : ": no roles (give a track or camera clip a role)");
+    if (!n || !kui_props_begin("tlbind")) return;
+    for (uint32_t i = 0; i < n; i++) {
+        char role[64];
+        snprintf(role, sizeof role, "%s", roles[i]);
+        uint64_t g = 0;
+        const KlyDirector *d = kly_get(ed->ecs, dir, KlyDirector);
+        kly_vec_foreach(const KlyTimelineBinding, b, &d->bindings) if (b->role && !strcmp(b->role, role)) g = b->guid;
+        if (ed_ref_guid_field(ed, "tl.bind", role, &g)) kly_editor_timeline_bind(ed, role, g);
+    }
+    kui_props_end();
+}
+
+static void inspector(KlyEditor *ed, EdAnim *a) {
+    EdTimelineState *s = &a->tl;
+    KlyTimeline *t = open_tl(a);
+    if (!t) return;
+    bool tv = s->sel_track >= 0 && (uint32_t)s->sel_track < t->tracks.len;
+    const KlyTimelineTrack *tr = tv ? &t->tracks.data[s->sel_track] : NULL;
+    if (tr && s->sel_clip >= 0 && (uint32_t)s->sel_clip < tr->clips.len)
+        clip_props(ed, a, (uint32_t)s->sel_track, (uint32_t)s->sel_clip);
+    else if (tr && s->sel_signal >= 0 && (uint32_t)s->sel_signal < tr->signals.len)
+        signal_props(a, (uint32_t)s->sel_track, (uint32_t)s->sel_signal);
+    else if (tr)
+        track_props(ed, a, (uint32_t)s->sel_track);
+    else
+        timeline_props(a, t);
+    bindings(ed, a);
+}
+
+/* ---- creating ---- */
+
+bool ed_new_asset_path(KlyEditor *ed, const char *dir_rel, const char *name, const char *ext, KlyStrBuf *abs, KlyStrBuf *rel);
+bool ed_write_kmeta(const char *abs_path, uint64_t guid);
+uint64_t ed_fresh_asset_guid(KlyEditor *ed);
+
+uint64_t kly_editor_timeline_new(KlyEditor *ed, const char *name, bool director) {
+    EdAnim *a = ed_anim(ed);
+    if (!a || !ed->project) return 0;
+    const char *nm = name && name[0] ? name : "cutscene";
+    KlyStrBuf abs = { 0 }, rel = { 0 };
+    uint64_t guid = 0;
+    if (ed_new_asset_path(ed, "cutscenes", nm, "ktimeline", &abs, &rel)) {
+        EdTimelineDoc d = { 0 };
+        KlyStr stem = kly_path_stem(kly_sb_str(&rel));
+        char tn[96];
+        snprintf(tn, sizeof tn, "%.*s", KLY_STR_ARG(stem));
+        kly_timeline_init(&d.tl, tn);
+        d.tl.guid = guid = ed_fresh_asset_guid(ed);
+        d.tl.duration = 5.0f;
+        d.tl.fps = a->t.fps;
+        KlyStr dir = kly_path_dirname(kly_sb_str(&abs));
+        char *ds = kly_strndup(dir.ptr, dir.len);
+        kly_fs_mkdirs(ds);
+        kly_free(ds);
+        if (kly_timeline_save(&d.tl, kly_sb_cstr(&abs)) && ed_write_kmeta(kly_sb_cstr(&abs), guid)) {
+            d.guid = guid;
+            d.path = kly_strdup(kly_sb_cstr(&abs));
+            kly_vec_push(&a->tl.docs, d);
+            ed_files_synced(ed, d.path);
+            kly_editor_assets_poll(ed);
+            a->tl.open = guid;
+            a->tl.fit_pending = true;
+            a->tl.sel_track = a->tl.sel_clip = a->tl.sel_signal = a->tl.sel_channel = -1;
+            kly_editor_show_panel(ed, "Timeline", true);
+            ed_toast(ed, "Created %s", kly_sb_cstr(&rel));
+        } else {
+            kly_timeline_free(&d.tl);
+            guid = 0;
+            ed_toast(ed, "Could not write %s", kly_sb_cstr(&rel));
+        }
+    }
+    kly_sb_free(&abs);
+    kly_sb_free(&rel);
+    if (guid && director && ed->undo) {
+        KlyZoneKey z = ed_zones_materialize_active(ed);
+        if (z) {
+            KlyEcs *ecs = ed->ecs;
+            KlyEntity e = kly_entity_new(ecs);
+            kly_entity_set_guid(ecs, e, kly_guid_random()); // determinism: editor authoring GUID
+            kly_entity_set_name(ecs, e, open_tl(a)->name);
+            KlyDirector *dc = kly_ensure(ecs, e, KlyDirector);
+            dc->timeline = guid;
+            dc->speed = 1.0f;
+            dc->playing = true;
+            dc->wrap = KLY_WRAP_NONE;
+            kly_save_set_profile(ecs, e, KLY_SAVE_ZONE_LOCAL);
+            kly_add_id(ecs, e, kly_pair(KLY_ID(InZone), kly_world_zone_entity(ed->zones.world, z)));
+            kly_undo_record_created(ed->undo, e);
+            ed_zones_mark_dirty(ed, z);
+            ed->selected = e;
+        }
+    }
+    return guid;
+}
+
+bool kly_editor_timeline_bind(KlyEditor *ed, const char *role, uint64_t guid) {
+    EdAnim *a = ed_anim(ed);
+    KlyEntity dir = a && open_tl(a) && role && role[0] ? director_of(a) : 0;
+    if (!dir || !ed->undo) return false;
+    KlyEcs *ecs = ed->ecs;
+    kly_undo_capture(ed->undo, dir, KLY_ID(KlyDirector));
+    KlyDirector *d = kly_get_mut(ecs, dir, KlyDirector);
+    int32_t at = -1;
+    for (uint32_t i = 0; i < d->bindings.len; i++)
+        if (d->bindings.data[i].role && !strcmp(d->bindings.data[i].role, role)) at = (int32_t)i;
+    if (guid && at >= 0) {
+        d->bindings.data[at].guid = guid;
+    } else if (guid) {
+        KlyTimelineBinding b = { .role = kly_strdup(role), .guid = guid };
+        kly_vec_push(&d->bindings, b);
+    } else if (at >= 0) {
+        kly_free(d->bindings.data[at].role);
+        kly_vec_remove_at(&d->bindings, (uint32_t)at);
+    }
+    bool ok = kly_undo_commit(ed->undo, dir, KLY_ID(KlyDirector), "Bind role");
+    ed_zones_mark_dirty(ed, ed_entity_zone(ed, dir));
+    return ok;
+}
+
+void kly_editor_timeline_select(KlyEditor *ed, int32_t track, int32_t clip, int32_t signal) {
+    EdAnim *a = ed_anim(ed);
+    if (!a) return;
+    a->tl.sel_track = track;
+    a->tl.sel_clip = clip;
+    a->tl.sel_signal = signal;
+    a->tl.sel_channel = -1;
 }
 
 /* ---- public API ---- */

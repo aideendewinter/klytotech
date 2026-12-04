@@ -375,6 +375,91 @@ bool kly_editor_asset_reimport(KlyEditor *ed, uint64_t guid);
 bool kly_editor_character_randomize(KlyEditor *ed);   /* one undo step */
 /* Writes assets/characters/<name>.kchar (a character asset). */
 bool kly_editor_character_save_preset(KlyEditor *ed, const char *name);
+/* New Character: writes assets/characters/<name>.kchar with the default
+ * description and opens it in the Character panel; returns its GUID (0
+ * when refused or the asset database has no GUID for it). */
+uint64_t kly_editor_new_character(KlyEditor *ed, const char *name);
+/* Edits a .kchar asset in the Character panel instead of the selected
+ * entity (0 goes back to the selection); saved with the documents. */
+bool kly_editor_character_open(KlyEditor *ed, uint64_t kchar_guid);
+uint64_t kly_editor_character_asset(const KlyEditor *ed);
+/* The edited character's seed (where freckles and other small random
+ * details fall); one undo step. */
+bool kly_editor_character_set_seed(KlyEditor *ed, uint64_t seed);
+
+/* ---- project settings, worlds, environment ------------------------------------------------
+ * What the Project Settings, World Settings and Environment panels do, as
+ * calls: each is one undo step on the project in memory (the viewport
+ * shows it at once); Save writes project.kproj and the .kworld files that
+ * changed. A refused change returns false and leaves its reason in
+ * kly_editor_settings_error (the panels show it too). */
+const char *kly_editor_settings_error(const KlyEditor *ed);
+bool kly_editor_set_project_title(KlyEditor *ed, const char *title);
+bool kly_editor_set_project_version(KlyEditor *ed, const char *version);
+/* The zone a new game starts in (0 = none). */
+bool kly_editor_set_start_zone(KlyEditor *ed, KlyZoneKey zone);
+/* Game modules (src/<name>/ or src/ for the first one, built with zig). */
+bool kly_editor_add_module(KlyEditor *ed, const char *name);
+bool kly_editor_remove_module(KlyEditor *ed, const char *name);
+bool kly_editor_rename_module(KlyEditor *ed, const char *from, const char *to);
+/* The player's look: a .kchar asset the runtime puts on the player it
+ * spawns (0 = none). */
+bool kly_editor_set_player_character(KlyEditor *ed, uint64_t kchar_guid);
+/* Content the project allows (nudity, ages below adult). */
+bool kly_editor_set_project_content(KlyEditor *ed, bool nudity, bool young_ages);
+
+typedef struct KlyEditorWorldDesc {
+    const char *key;            /* New World: [A-Za-z][A-Za-z0-9_-]*, the folder and file name */
+    const char *name;           /* display name; NULL or "" = the key */
+    uint64_t seed;
+    KlyIVec3 cell_size;         /* metres, powers of two */
+    float overlap_m;            /* at most half the smallest cell side */
+    uint32_t hlod_levels;       /* 1..16 */
+    const char *tileset;        /* the name of a tileset in tilesets/; NULL or "" = none */
+} KlyEditorWorldDesc;
+/* 128 x 64 x 128 m cells, 16 m overlap, 4 HLOD levels, seed 0, no tileset. */
+void kly_editor_world_desc_default(KlyEditorWorldDesc *out);
+/* A world's settings now (strings valid until the next change). */
+bool kly_editor_world_desc(KlyEditor *ed, const char *key, KlyEditorWorldDesc *out);
+/* New World: lists it in the project (written with its folder on save) and
+ * makes its cell (0, 0, 0) active. */
+bool kly_editor_new_world(KlyEditor *ed, const KlyEditorWorldDesc *desc);
+/* World Settings: everything but the key. A paired world's partner gets
+ * the same cell size. */
+bool kly_editor_set_world(KlyEditor *ed, const char *key, const KlyEditorWorldDesc *desc);
+/* Out of the project (its pair, links into it); the folder moves to
+ * .klyto/trash on the next save (undo brings it back before that). */
+bool kly_editor_delete_world(KlyEditor *ed, const char *key);
+/* World pairs (same cell size; one partner each). */
+bool kly_editor_pair_worlds(KlyEditor *ed, const char *a, const char *b, bool mirror_lod);
+bool kly_editor_unpair_world(KlyEditor *ed, const char *key);
+/* A world's `environment` (kly/render.h); NULL = remove it (the defaults).
+ * kly_editor_environment fills out (the defaults without a node) and says
+ * whether the world has one. */
+typedef struct KlyEnvironmentDesc KlyEnvironmentDesc;
+bool kly_editor_set_environment(KlyEditor *ed, const char *world, const KlyEnvironmentDesc *env);
+bool kly_editor_environment(KlyEditor *ed, const char *world, KlyEnvironmentDesc *out);
+/* Play with the active zone as the start zone (the project's stays). */
+bool kly_editor_play_from_here(KlyEditor *ed);
+
+/* ---- input map (Input Map panel) ------------------------------------------------------------
+ * The project's input.kdl as the editor holds it (the runtime reads it at
+ * start): actions and their bindings, one undo step per call, written on
+ * save. New projects get a default map. */
+const KlyInputMap *kly_editor_input_map(const KlyEditor *ed);
+/* Returns the action's index, KLY_ACTION_NONE when the name is taken. */
+uint32_t kly_editor_input_add_action(KlyEditor *ed, const char *name, KlyActionKind kind);
+bool kly_editor_input_remove_action(KlyEditor *ed, uint32_t action);
+bool kly_editor_input_rename_action(KlyEditor *ed, uint32_t action, const char *name);
+bool kly_editor_input_set_action(KlyEditor *ed, uint32_t action, KlyActionKind kind, bool clamp);
+bool kly_editor_input_add_binding(KlyEditor *ed, uint32_t action, const KlyBinding *b);
+bool kly_editor_input_set_binding(KlyEditor *ed, uint32_t action, uint32_t i, const KlyBinding *b);
+bool kly_editor_input_remove_binding(KlyEditor *ed, uint32_t action, uint32_t i);
+/* Live capture: the next key, mouse button or wheel, or gamepad button or
+ * axis the editor is fed becomes binding i of the action (i = its binding
+ * count: a new binding), one undo step; Escape cancels. */
+bool kly_editor_input_capture(KlyEditor *ed, uint32_t action, uint32_t i);
+bool kly_editor_input_capturing(const KlyEditor *ed);
 
 /* ---- commands --------------------------------------------------------------------- */
 

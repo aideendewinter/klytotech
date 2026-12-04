@@ -198,10 +198,58 @@ bool kly_editor_anim_graph_param(KlyEditor *ed, const char *name, float value);
 bool kly_editor_anim_graph_play(KlyEditor *ed, uint32_t layer, const char *state, float fade_s);
 const char *kly_editor_anim_graph_state(const KlyEditor *ed, uint32_t layer);
 
+/* New Animation Graph: writes assets/anim/<name>.kgraph (an empty
+ * `animation` graph; NULL name: the selected entity's name, else "graph")
+ * with its .kmeta and opens it in the Graph panel; when the selected entity
+ * has a KlyAnimator without a graph, it gets this one (one undo step). */
+bool kly_editor_anim_graph_new(KlyEditor *ed, const char *name);
+
+/* ---- timelines: creating, inspectors, bindings ------------------------------------------------ */
+
+/* New Timeline: writes assets/cutscenes/<name>.ktimeline (5 s at the
+ * project fps, no tracks; its guid is its asset GUID) with its .kmeta and
+ * opens it; with `director`, an entity named after it in the active zone
+ * plays it (KlyDirector playing, wrap none, saved per zone; one undo step)
+ * and is selected. Returns the timeline's GUID, 0 on failure. */
+uint64_t kly_editor_timeline_new(KlyEditor *ed, const char *name, bool director);
+/* The Timeline panel's selection, which its inspector edits (-1 = none). */
+void kly_editor_timeline_select(KlyEditor *ed, int32_t track, int32_t clip, int32_t signal);
+/* Binds a role of the open timeline on its director (the selected one, or
+ * the first playing it) to an entity GUID (0 removes it): one undo step. */
+bool kly_editor_timeline_bind(KlyEditor *ed, const char *role, uint64_t guid);
+
+/* ---- splines ------------------------------------------------------------------------------- */
+
+typedef struct KlySplineData KlySplineData;
+/* New Spline: writes assets/anim/<name>.kspline (two points ahead of the
+ * view; guid = asset GUID) with its .kmeta and opens it for editing.
+ * Returns its GUID, 0 on failure. */
+uint64_t kly_editor_spline_new(KlyEditor *ed, const char *name);
+/* Opens a project spline (guid; 0 closes) in the Splines panel / viewport. */
+bool kly_editor_spline_open(KlyEditor *ed, uint64_t guid);
+const KlySplineData *kly_editor_spline(const KlyEditor *ed);
+int32_t kly_editor_spline_selected(const KlyEditor *ed);
+/* An edit of the open spline as one undo step (fn returns whether it
+ * changed it); auto handles are recomputed and the library updated. */
+bool kly_editor_spline_edit(KlyEditor *ed, const char *label, bool (*fn)(KlySplineData *s, void *user), void *user);
+
 /* ---- cameras ------------------------------------------------------------------------------ */
 
 /* The viewport looks through a virtual camera (entity GUID; 0 = free). */
 bool kly_editor_anim_look_through(KlyEditor *ed, uint64_t camera_guid);
+
+/* Creates a camera in the active zone with sensible defaults (one undo
+ * step; selected): the brain a view renders (main_camera), a third-person
+ * camera following the player (player_camera), a dolly camera on the open
+ * spline or a fixed hard look-at camera (cutscene shots: disabled, aimed
+ * at the selected entity). */
+typedef enum KlyEditorCameraKind {
+    KLY_EDITOR_CAMERA_BRAIN,
+    KLY_EDITOR_CAMERA_THIRD_PERSON,
+    KLY_EDITOR_CAMERA_DOLLY,
+    KLY_EDITOR_CAMERA_LOOK_AT,
+} KlyEditorCameraKind;
+KlyEntity kly_editor_create_camera(KlyEditor *ed, KlyEditorCameraKind kind);
 
 KLY_EXTERN_C_END
 

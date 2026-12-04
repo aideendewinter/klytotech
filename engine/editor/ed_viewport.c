@@ -636,6 +636,7 @@ static void overlays(KlyEditor *ed, ImDrawList *dl) {
         }
     }
     ed_anim_viewport_overlay(ed, dl);
+    ed_anim_spline_overlay(ed, dl);
     ed_build_overlay(ed, dl);
     ed_terrain_overlay(ed, dl);
     ed_portal_overlay(ed, dl);
@@ -709,7 +710,7 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
 
     /* Input. */
     EdAnim *anim = ed_anim(ed);
-    bool posing = anim && (anim->pose_dragging || anim->ik_dragging);
+    bool posing = anim && (anim->pose_dragging || anim->ik_dragging || anim->spl.drag);
     if ((!vp->hovered && !vp->dragging && !posing) || vp->drag_scripted) return;
     ImGuiIO *io = igGetIO_Nil();
     camera_input(ed, io->DeltaTime);
@@ -725,6 +726,7 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
         ed_terrain_viewport_input(ed, ro, rd, igIsMouseClicked_Bool(0, false), igIsMouseDown_Nil(0), igIsMouseReleased_Nil(0));
         return;
     }
+    if (!vp->dragging && ed_anim_spline_viewport_input(ed, ro, rd, mouse.x, mouse.y)) return; /* spline points */
     if (!vp->dragging && ed_anim_viewport_input(ed, ro, rd, mouse.x, mouse.y)) return; /* pose mode */
     if (vp->dragging) {
         if (igIsMouseDown_Nil(0)) {

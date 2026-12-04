@@ -97,6 +97,8 @@ void kly_project_write_kproj(const KlyProject *p, KlyStrBuf *out) {
         if (p->content.nudity) kly_kdl_prop(&d, cn, "nudity", kly_kdl_bool(true));
         if (p->content.young_ages) kly_kdl_prop(&d, cn, "young-ages", kly_kdl_bool(true));
     }
+    if (p->player_character) kly_kdl_prop(&d, kly_kdl_add(&d, NULL, "player"), "character", kly_kdl_uint(p->player_character));
+    kly_kdl_foreach_child(&p->extras.root, x) kdl_copy_node(&d, NULL, x);
     finish_doc(&d, out);
 }
 
@@ -168,8 +170,12 @@ bool kly_project_read_kproj(KlyProject *p, KlyStr text, const char *file, KlyStr
         } else if (strcmp(n->name, "content") == 0) {
             p->content.nudity = kly_kdl_as_bool(kly_kdl_get_prop(n, "nudity"), false);
             p->content.young_ages = kly_kdl_as_bool(kly_kdl_get_prop(n, "young-ages"), false);
+        } else if (strcmp(n->name, "player") == 0) {
+            p->player_character = kly_kdl_as_uint(kly_kdl_get_prop(n, "character"), 0);
+        } else {
+            /* Other nodes (platform settings) belong to other modules: kept. */
+            kdl_copy_node(&p->extras, NULL, n);
         }
-        /* Other nodes (platform settings) belong to other modules. */
     }
     if (!seen_project) {
         kdl_err(err, file, 1, "missing project node");

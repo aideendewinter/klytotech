@@ -261,6 +261,7 @@ static void begin_project(KlyEditor *ed, const char *root) {
     layout_load(ed);
     ed_recents_touch(ed, kly_project_name(ed->project), root);
     ed->modules = ed_modules_create(ed); /* built in the background; zones keep their data meanwhile */
+    ed_input_open(ed); /* before the ledger: input.kdl is one of the editor's files */
     ed_files_open(ed); /* the baseline zones are loaded against (ed_files.c) */
     KlyZoneKey start = kly_project_start_zone(ed->project);
     KlyWorld *w = NULL;
@@ -320,6 +321,16 @@ bool kly_editor_new_project(KlyEditor *ed, const char *name, const char *locatio
         kly_sb_free(&d);
     }
     apply_template(ed, tpl);
+    /* The editor's local state stays out of version control; the input
+     * map starts as the walkthrough's (move, jump, look). */
+    static const char gitignore[] = "# editor state and per-user settings\n.klyto/\nsettings.user\n";
+    KlyStrBuf gi = { 0 };
+    kly_path_join(&gi, kly_sb_cstr(&root), ".gitignore");
+    if (!kly_fs_exists(kly_sb_cstr(&gi))) kly_fs_write(kly_sb_cstr(&gi), gitignore, strlen(gitignore));
+    kly_sb_clear(&gi);
+    kly_path_join(&gi, kly_sb_cstr(&root), "input.kdl");
+    if (!kly_fs_exists(kly_sb_cstr(&gi))) kly_fs_write(kly_sb_cstr(&gi), ed_input_default_text(), strlen(ed_input_default_text()));
+    kly_sb_free(&gi);
     /* Template content goes straight into the start zone's file. */
     KlyWorld *w = kly_project_world(ed->project, "Main");
     KlyZoneKey z = kly_project_start_zone(ed->project);
@@ -414,6 +425,8 @@ void kly_editor_close_project(KlyEditor *ed) {
     ed_portals_free(ed);
     ed_fields_free(ed);
     ed_fx_free(ed);
+    ed_settings_free(ed); /* after the undo history (deleted worlds' commands) */
+    ed_input_close(ed);
     ed_gpu_set_assets(ed->gpu, NULL, 0); /* the renderer's zones go before the database */
     ed_asset_db_close(ed->assets);
     ed->assets = NULL;
