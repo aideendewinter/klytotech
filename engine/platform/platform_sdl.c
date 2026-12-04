@@ -1032,6 +1032,8 @@ char *kly_platform_clipboard_get(KlyPlatform *p) {
     return r;
 }
 
+bool kly_platform_open_url(const char *url) { return url && url[0] && SDL_OpenURL(url); }
+
 /* ---- user folders ---- */
 
 bool kly_platform_user_folder(KlyUserFolder folder, char *buf, size_t cap) {

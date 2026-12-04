@@ -16,16 +16,21 @@
  * thread counts, and with a Vulkan device (lavapipe in CI) key frames are
  * rendered: the portal showing the other world, a shift blend mid-frame.
  *
- * The game module is compiled into this test (KLY_MODULE_STATIC), so the
- * story runs where no compiler is installed; story_module_builds_* builds
- * the same source with zig cc through the project's module list. */
+ * The example's scripts (examples/jac/scripts) are compiled into this test
+ * as its scripts module (KLY_MODULE_STATIC), so the story runs where no
+ * compiler is installed; story_scripts_build_* builds the same files with
+ * zig cc, as the runtime finds them in the project's scripts/ folder. */
 #define KLY_MODULE_STATIC
 #include "runtime_fixtures.h"
 #include "kly/anim.h"
 
 #include "kly/timeline.h"
 
-#include "../examples/jac/src/jac_game/jac_game.c"
+#include "../examples/jac/scripts/JacController.c"
+#include "../examples/jac/scripts/JacDeathZone.c"
+#include "../examples/jac/scripts/JacDoor.c"
+#include "../examples/jac/scripts/JacGreeter.c"
+#include "../examples/jac/scripts/JacVitals.c"
 
 #define MAIN_CAMERA_GUID 0x4a41430000000600ull
 #define PLAYER_CAMERA_GUID 0x4a41430000000601ull
@@ -47,7 +52,12 @@ static KlyRouteGraph *story_routes(void) {
     return g;
 }
 
-static const KlyStaticModule jac_module = { "jac_game", kly_module_load, kly_module_unload };
+static const KlyScriptDef *const jac_scripts[] = { &JacController__kly_script, &JacDeathZone__kly_script,
+                                                   &JacDoor__kly_script, &JacGreeter__kly_script,
+                                                   &JacVitals__kly_script };
+static void jac_load(KlyModuleCtx *ctx) { kly_scripts_load(ctx, jac_scripts, KLY_ARRAY_COUNT(jac_scripts)); }
+static void jac_unload(KlyModuleCtx *ctx) { kly_scripts_unload(ctx); }
+static const KlyStaticModule jac_module = { KLY_SCRIPTS_MODULE, jac_load, jac_unload };
 
 static KlyRuntime *story_runtime(const char *root, uint32_t workers, bool renderer) {
     KlyRouteGraph *routes = story_routes();
@@ -278,7 +288,7 @@ KLY_TEST(story_jac_first_session_end_to_end) {
     KlyRuntime *rt = story_runtime(root, KLY_RUNTIME_NO_THREADS, gpu);
     KLY_REQUIRE(rt != NULL);
     KlyEcs *ecs = kly_runtime_ecs(rt);
-    KLY_EXPECT(kly_runtime_module(rt, "jac_game") != 0);
+    KLY_EXPECT(kly_runtime_module(rt, KLY_SCRIPTS_MODULE) != 0);
     KLY_EXPECT_EQ_INT(kly_project_pair_count(kly_runtime_project(rt)), 1);
     KLY_EXPECT_EQ_INT(kly_portal_link_count(kly_runtime_portals(rt)), 1); /* from links.klinks */
     Pilot p;
@@ -559,7 +569,7 @@ static const char *zig_path(void) {
     return z && *z && kly_fs_exists(z) ? z : NULL;
 }
 
-KLY_TEST(story_module_builds_loads_and_hot_reloads_from_the_project) {
+KLY_TEST(story_scripts_build_load_and_hot_reload_from_the_project) {
     if (!zig_path()) {
         fprintf(stderr, "    skip: zig not found (set ZIG)\n");
         return;
@@ -571,10 +581,10 @@ KLY_TEST(story_module_builds_loads_and_hot_reloads_from_the_project) {
         .build_modules = true, .hot_reload = true, .engine_include = repo_include(inc, sizeof inc),
         .compiler = zig_path() });
     KLY_REQUIRE(rt != NULL);
-    uint32_t id = kly_runtime_module(rt, "jac_game");
+    uint32_t id = kly_runtime_module(rt, KLY_SCRIPTS_MODULE);
     KLY_REQUIRE(id != 0);
     KlyModuleHost *host = kly_runtime_modules(rt);
-    KLY_EXPECT_EQ_INT(kly_module_host_system_count(host, id), 4);
+    KLY_EXPECT_EQ_INT(kly_module_host_system_count(host, id), 4); /* the script dispatch */
     KLY_EXPECT(kly_module_host_ctx(host, id)->host_user == kly_runtime_game_api(rt));
     KlyEntity p = kly_runtime_new_game(rt);
     KLY_REQUIRE(p);
@@ -589,7 +599,7 @@ KLY_TEST(story_module_builds_loads_and_hot_reloads_from_the_project) {
     KLY_EXPECT(door && kly_get_id(ecs, rf_by_guid(rt, 0x4a41430000000310ull), door) != NULL);
     /* Edit the source: the next frame boundaries rebuild and swap it. */
     char src[700];
-    snprintf(src, sizeof src, "%s/src/jac_game/jac_game.c", root);
+    snprintf(src, sizeof src, "%s/scripts/JacDoor.c", root);
     size_t n;
     char *text = kly_fs_read(src, &n);
     KLY_REQUIRE(text);

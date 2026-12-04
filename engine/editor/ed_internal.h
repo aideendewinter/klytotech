@@ -39,6 +39,7 @@
 
 #include "kly/editor.h"
 #include "kly/editor_kui.h"
+#include "kly/fs.h"
 #include "kly/graph.h"
 #include "kly/kdl.h"
 #include "kly/math.h"
@@ -754,6 +755,7 @@ void ed_console_init(KlyEditor *ed);
 void ed_console_fini(KlyEditor *ed);
 void ed_console_add(KlyEditor *ed, int level, const char *text);
 void ed_console_panel(KlyEditor *ed, void *user);
+void ed_problems_panel(KlyEditor *ed, void *user); /* ed_modules.c */
 
 /* ---- the editor ---- */
 
@@ -863,6 +865,12 @@ struct KlyEditor {
     /* project files, prompts, dialogs (ed_files.c, ed_prompt.c) */
     EdFiles *files;
     KlyEditorHost host;
+    bool new_script_mode;           /* Add Component's New Script name field (ed_inspector.c) */
+    char new_script[64];
+    char new_script_error[160];
+    KlyPathList script_names;       /* scripts/ names, read as Add Component opens */
+    KlyEditorOpenSourceFn open_source; /* kly_editor_set_source_opener (a code editor panel) */
+    void *open_source_user;
     char projects_dir[512];
     char focused_panel[64];         /* the panel last focused (File > Save's scope) */
     struct EdPrompt *prompt;

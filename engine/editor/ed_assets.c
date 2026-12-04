@@ -36,6 +36,7 @@
  * opens it in that type's editor. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
+#include "kly/editor_modules.h"
 #include "kly/anim.h"
 #include "kly/anim_graph.h"
 #include "kly/anim_mesh.h"
@@ -56,6 +57,7 @@
 #include <ctype.h>
 #include <float.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #define ED_ASSET_POLL_FRAMES 30
 #define ED_ASSET_PAYLOAD "KLY_ASSET"
@@ -82,6 +84,8 @@ struct EdAssets {
     uint64_t last_poll;
     uint32_t cooked_events, failed_events;
     KlyVec(FailedCook) failed;
+    KlyPathList scripts;       /* scripts/ *.c, sorted, looked at every second or so */
+    uint32_t scripts_poll;
     /* panel */
     char folder[256];
     char search[96];
@@ -166,6 +170,7 @@ void ed_asset_db_close(EdAssets *a) {
     if (a->db) kly_assets_close(a->db); /* waits for cooks in flight */
     kly_jobs_destroy(a->jobs);
     kly_vec_free(&a->failed);
+    kly_fs_list_free(&a->scripts);
     kly_free(a);
 }
 
@@ -702,6 +707,40 @@ static const char *base_name(const char *path) {
     return s ? s + 1 : path;
 }
 
+static int cmp_name(const void *x, const void *y) { return strcmp(*(char *const *)x, *(char *const *)y); }
+
+/* A script tile (scripts/<Name>.c): double-click opens it in the code
+ * editor (Add Component lists it under Scripts). */
+static void script_tile(KlyEditor *ed, const char *file, float size) {
+    const EdTheme *th = ed->light ? &ed->theme_light : &ed->theme_dark;
+    igPushID_Str(file);
+    ImVec2 p = igGetCursorScreenPos();
+    float text_h = igGetTextLineHeight();
+    igInvisibleButton("script", ed_v2(size, size + text_h + 4), 0);
+    bool hovered = igIsItemHovered(0);
+    char an[300];
+    snprintf(an, sizeof an, "assets.script.%s", file);
+    ed_kui_anchor(an);
+    ImDrawList *dl = igGetWindowDrawList();
+    ImVec2 q = ed_v2(p.x + size, p.y + size);
+    ImDrawList_AddRectFilled(dl, p, q, ed_rgba(th->colors[ED_COL_PANEL_ALT]), 4, 0);
+    ImVec2 ts = igCalcTextSize(KUI_ICON_CODE, NULL, false, -1);
+    ImDrawList_AddText_Vec2(dl, ed_v2(p.x + (size - ts.x) * 0.5f, p.y + (size - ts.y) * 0.5f),
+                            ed_rgba(th->colors[ED_COL_ACCENT]), KUI_ICON_CODE, NULL);
+    if (hovered) ImDrawList_AddRect(dl, p, q, ed_rgba(th->colors[ED_COL_ACCENT_HOVER]), 4, 1.0f, 0);
+    ImDrawList_PushClipRect(dl, ed_v2(p.x, q.y), ed_v2(q.x, q.y + text_h + 4), true);
+    ImVec2 ns = igCalcTextSize(file, NULL, false, -1);
+    ImDrawList_AddText_Vec2(dl, ed_v2(p.x + KLY_MAX((size - ns.x) * 0.5f, 0.0f), q.y + 2), ed_rgba(th->colors[ED_COL_TEXT]), file, NULL);
+    ImDrawList_PopClipRect(dl);
+    if (hovered) snprintf(ed->tooltip, sizeof ed->tooltip, "scripts/%s\nComponent script: double-click to edit", file);
+    if (hovered && igIsMouseDoubleClicked_Nil(0)) {
+        char rel[300];
+        snprintf(rel, sizeof rel, "scripts/%s", file);
+        kly_editor_open_source(ed, rel, 0);
+    }
+    igPopID();
+}
+
 /* A tile: thumbnail (or type colour), name, status badge. Returns true if
  * double-clicked. */
 static bool asset_tile(KlyEditor *ed, const KlyAssetInfo *info, float size, bool selected) {
@@ -979,6 +1018,19 @@ void ed_asset_browser_panel(KlyEditor *ed, void *user) {
         if (asset_tile(ed, &info, tile, a->selected == info.ref)) open_asset(ed, &info);
         NEXT_CELL();
     }
+    /* the project's scripts, at the top level */
+    if (a->scripts_poll++ % 60 == 0) {
+        kly_fs_list_free(&a->scripts);
+        kly_editor_scripts(ed, &a->scripts);
+        if (a->scripts.len) qsort(a->scripts.data, a->scripts.len, sizeof *a->scripts.data, cmp_name);
+    }
+    if ((!a->folder[0] && a->filter == FILTER_ALL) || searching)
+        kly_vec_foreach(char *, f, &a->scripts) {
+            if (searching && !contains_nocase(*f, a->search)) continue;
+            script_tile(ed, *f, tile);
+            shown++;
+            NEXT_CELL();
+        }
 #undef NEXT_CELL
     if (!shown && col == 0) kui_text_dim(searching ? "No assets match." : "No assets here. Put source files under assets/.");
     igEndChild();

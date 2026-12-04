@@ -1303,6 +1303,8 @@ Game UI is a separate retained-mode framework, `kgui`, built for players rather 
 
 Gameplay code is C, compiled into one or more **game modules** (shared libraries) that the engine loads and hot-reloads. Every piece of persistent state lives in ECS components the engine owns, so a reload never loses it.
 
+**Component scripts** (scripting.md, kly/script.h) are the everyday way in: one C file per component in `scripts/`, with Unity-style callbacks (`on_start`, `on_update`, `on_trigger_enter`, ...), built into one game module with generated glue. The module contract below is what they sit on.
+
 **Module contract**
 
 ```c
@@ -1350,6 +1352,7 @@ MyGame/
   ui/                        .kui layouts, .kstyle sheets
   fx/                        .kfx shift effects
   shaders/                   .slang (custom shift composites)
+  scripts/                   component scripts (one game module, kly/script.h)
   src/                       game module C sources, including zone generators
   .klyto/                    cooked data, HLODs, shader and pipeline caches (not committed)
 ```

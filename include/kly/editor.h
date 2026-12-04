@@ -94,7 +94,12 @@ typedef struct KlyEditorHost {
     void (*set_clipboard)(void *user, const char *utf8);
     /* kly_alloc'd text (the editor frees it), NULL when empty. */
     char *(*get_clipboard)(void *user);
+    /* Opens a source file at a line (1-based; 0: anywhere) in the user's
+     * code editor; false or NULL: the system's handler for the file. */
+    bool (*open_file)(void *user, KlyEditor *ed, const char *path, uint32_t line);
 } KlyEditorHost;
+/* Opens a source file at a line (kly_editor_set_source_opener, editor_modules.h). */
+typedef bool (*KlyEditorOpenSourceFn)(void *user, KlyEditor *ed, const char *path, uint32_t line);
 
 typedef struct KlyEditorDesc {
     /* Recent projects and editor preferences (editor.kdl). Required. */

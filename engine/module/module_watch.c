@@ -109,6 +109,7 @@ struct KlyHotReload {
     KlyBuildDesc build;
     /* Owned copies of the build description's strings. */
     char *compiler_path, *build_name, *out_dir;
+    char *project, *engine_include;  /* a project module: sources listed again per build */
     KlyArgv sources, include_dirs, defines, extra_flags;
     KlyFileWatcher watcher;
     uint32_t build_number;
@@ -136,6 +137,8 @@ KlyHotReload *kly_module_hot_reload_create(const KlyHotReloadDesc *d) {
     hr->build.include_dirs = copy_list(&hr->include_dirs, d->build.include_dirs, d->build.include_dir_count);
     hr->build.defines = copy_list(&hr->defines, d->build.defines, d->build.define_count);
     hr->build.extra_flags = copy_list(&hr->extra_flags, d->build.extra_flags, d->build.extra_flag_count);
+    hr->project = d->project ? kly_strdup(d->project) : NULL;
+    hr->engine_include = d->engine_include ? kly_strdup(d->engine_include) : NULL;
     kly_module_watcher_init(&hr->watcher, d->debounce_ns ? d->debounce_ns : 200ull * 1000 * 1000);
     for (uint32_t i = 0; i < d->build.source_count; ++i) kly_module_watcher_add(&hr->watcher, d->build.sources[i]);
     for (uint32_t i = 0; i < d->watch_extra_count; ++i) kly_module_watcher_add(&hr->watcher, d->watch_extra[i]);
@@ -150,6 +153,8 @@ void kly_module_hot_reload_destroy(KlyHotReload *hr) {
     kly_free(hr->compiler_path);
     kly_free(hr->build_name);
     kly_free(hr->out_dir);
+    kly_free(hr->project);
+    kly_free(hr->engine_include);
     kly_module_argv_free(&hr->sources);
     kly_module_argv_free(&hr->include_dirs);
     kly_module_argv_free(&hr->defines);
@@ -177,9 +182,26 @@ uint32_t kly_module_hot_reload_start(KlyHotReload *hr) {
     return hr->module_id;
 }
 
+/* A project module's sources, listed again (files added or removed), and
+ * the watcher re-armed on them. */
+static void relist(KlyHotReload *hr) {
+    KlyProjectModuleBuild pb;
+    kly_module_project_build_init(&pb, hr->project, hr->module_name, hr->compiler_path, hr->engine_include);
+    kly_module_argv_free(&hr->sources);
+    hr->build.sources = copy_list(&hr->sources, pb.desc.sources, pb.desc.source_count);
+    hr->build.source_count = pb.desc.source_count;
+    uint64_t debounce = hr->watcher.debounce_ns;
+    kly_module_watcher_free(&hr->watcher);
+    kly_module_watcher_init(&hr->watcher, debounce);
+    for (uint32_t i = 0; i < pb.sources.len; ++i) kly_module_watcher_add(&hr->watcher, pb.sources.data[i]);
+    for (uint32_t i = 0; i < pb.headers.len; ++i) kly_module_watcher_add(&hr->watcher, pb.headers.data[i]);
+    kly_module_project_build_free(&pb);
+}
+
 bool kly_module_hot_reload_poll(KlyHotReload *hr, uint64_t now_ns) {
     if (!kly_module_watcher_poll(&hr->watcher, now_ns)) return false;
     if (!hr->module_id || !kly_module_host_ctx(hr->host, hr->module_id)) return false;
+    if (hr->project) relist(hr);
     KlyBuildResult br;
     bool ok = kly_module_build(&hr->build, &hr->build_number, &br);
     if (ok)

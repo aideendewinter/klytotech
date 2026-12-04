@@ -357,7 +357,9 @@ void rt_physics_register_zone(KlyRuntime *rt, RtWorld *rw, KlyEntity zone, KlyIV
 }
 
 static void physics_create(KlyRuntime *rt, RtWorld *rw, KlyIVec3 origin) {
-    rw->physics = kly_physics_world_create(rt->physics, &(KlyPhysicsWorldDesc){ .fixed_dt = rt->dt });
+    rw->physics = kly_physics_world_create(rt->physics, &(KlyPhysicsWorldDesc){ .fixed_dt = rt->dt,
+                                                    /* scripts' on_*_stay */
+                                                    .report_persisted_contacts = true });
     KLY_CHECK(rw->physics);
     rw->origin = origin;
     rw->binding = kly_physics_ecs_bind(rt->ecs, &(KlyPhysicsEcsDesc){
@@ -1573,6 +1575,7 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
 
 void kly_runtime_destroy(KlyRuntime *rt) {
     if (!rt) return;
+    rt_scripts_shutdown(rt); /* zones unloading below don't call on_destroy */
     rt_ui_destroy(rt->ui); /* its bindings read the ECS */
     rt->ui = NULL;
     rt_session_free(rt);
@@ -1592,6 +1595,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     kly_portal_system_destroy(rt->portals);
     rt_modules_fini(rt);
     kly_module_host_destroy(rt->modules);
+    rt_scripts_destroy(rt);
     kly_vec_foreach(RtWorld *, rwp, &rt->worlds) {
         RtWorld *rw = *rwp;
         physics_release(rt, rw);
