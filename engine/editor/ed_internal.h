@@ -373,6 +373,10 @@ void ed_fx_free(KlyEditor *ed);
 void ed_fx_update(KlyEditor *ed, float dt);
 bool ed_fx_save(KlyEditor *ed);
 uint32_t ed_fx_unsaved(KlyEditor *ed, KlyStrBuf *names);
+/* Opens an effect in place of the open one, dropping its unsaved changes
+ * (after the unsaved-changes prompt, ed_prompt_open_effect). */
+bool ed_fx_open_replacing(KlyEditor *ed, const char *rel);
+void ed_prompt_open_effect(KlyEditor *ed, const char *rel);
 /* Fills the scene's preview blend (false: no preview this frame). */
 bool ed_fx_scene(KlyEditor *ed, EdScene *scene);
 

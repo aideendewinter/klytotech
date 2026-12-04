@@ -142,7 +142,7 @@ bool kly_editor_open_effect(KlyEditor *ed, uint64_t guid, const char *path) {
     if (!rel[0]) return false;
     EdFx *s = state(ed);
     if (s->open && strcmp(s->path, rel) != 0 && kly_editor_effect_unsaved(ed)) {
-        ed_toast(ed, "Save %s first (Ctrl+S in the Effects panel)", s->path);
+        ed_prompt_open_effect(ed, rel); /* Save / Discard / Cancel, then opens it */
         return false;
     }
     KlyStrBuf full = { 0 }, err = { 0 };
@@ -162,6 +162,12 @@ bool kly_editor_open_effect(KlyEditor *ed, uint64_t guid, const char *path) {
     kly_sb_free(&full);
     kly_sb_free(&err);
     return ok;
+}
+
+bool ed_fx_open_replacing(KlyEditor *ed, const char *rel) {
+    EdFx *s = state(ed);
+    s->open = false;
+    return kly_editor_open_effect(ed, 0, rel);
 }
 
 bool kly_editor_new_effect(KlyEditor *ed, const char *name, uint64_t *guid) {
