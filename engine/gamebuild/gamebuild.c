@@ -37,7 +37,7 @@
 static const struct {
     const char *name, *label, *triple, *exe, *lib, *os;
 } g_targets[KLY_BUILD_TARGET_COUNT] = {
-    [KLY_BUILD_LINUX_X64] = { "x86_64-linux", "Linux x86_64", "x86_64-linux-gnu", "", ".so", "linux" },
+    [KLY_BUILD_LINUX_X64] = { "x86_64-linux", "Linux x86_64", "x86_64-linux-gnu.2.28", "", ".so", "linux" },
     [KLY_BUILD_WINDOWS_X64] = { "x86_64-windows", "Windows x86_64", "x86_64-windows-gnu", ".exe", ".dll", "windows" },
 };
 
@@ -59,7 +59,8 @@ const char *kly_build_target_lib_ext(KlyBuildTarget t) { return g_targets[valid(
 bool kly_build_target_parse(const char *s, KlyBuildTarget *out) {
     for (uint32_t i = 0; s && i < KLY_BUILD_TARGET_COUNT; i++) {
         if (strcmp(s, g_targets[i].name) == 0 || strcmp(s, g_targets[i].label) == 0 || strcmp(s, g_targets[i].os) == 0 ||
-            strcmp(s, g_targets[i].triple) == 0) {
+            strcmp(s, g_targets[i].triple) == 0 || /* also without the glibc version */
+            (strncmp(s, g_targets[i].triple, strlen(s)) == 0 && g_targets[i].triple[strlen(s)] == '.')) {
             *out = (KlyBuildTarget)i;
             return true;
         }

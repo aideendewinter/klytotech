@@ -3,7 +3,10 @@
  * the same code. */
 #include "runtime_internal.h"
 
+#include "kly/fs.h"
 #include "kly/gamebuild.h"
+#include "kly/kdl.h"
+#include "kly/platform.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,13 +21,15 @@ typedef struct PlayerArgs {
     bool verify, bench, quiet, digest;
     bool modules, hot_reload, no_ui, tick_while_lost;
     bool cooked;               /* project is a cooked build's data folder (kly/gamebuild.h) */
+    const char *settings_path; /* NULL: <project>/settings.user */
     const char *fonts[4];
     uint32_t font_count;
 } PlayerArgs;
 
 static void usage(void) {
     fprintf(stderr,
-            "usage: klyto-player [PROJECT] [--headless] [--ticks N] [--workers N]\n"
+            "usage: klyto-player --version\n"
+            "       klyto-player [PROJECT] [--headless] [--ticks N] [--workers N]\n"
             "                    [--record FILE | --replay FILE [--verify]] [--load SAVE] [--save SAVE]\n"
             "                    [--modules [--hot-reload]] [--no-ui] [--font FILE]... [--tick-while-lost]\n"
             "                    [--bench] [--quiet] [--digest]\n"
@@ -150,7 +155,7 @@ static int run(const PlayerArgs *a) {
         .assets = true, .cook_assets = true, /* source projects: cook what's stale before playing */
         .cooked = a->cooked,                  /* a cooked build: nothing cooked or built (ignored) */
         .window = window, .build_modules = a->modules, .hot_reload = a->hot_reload,
-        .ui = !a->headless && !a->no_ui, .fonts = fonts, .font_count = a->font_count });
+        .ui = !a->headless && !a->no_ui, .fonts = fonts, .font_count = a->font_count, .settings_path = a->settings_path });
     for (uint32_t i = 0; i < a->font_count; ++i) kly_free(font_data[i]); /* the runtime copied them */
     if (!rt) {
         if (a->cooked && window) kly_platform_error_box("Can't start the game", "The game's data or code is damaged or incomplete. "
@@ -254,8 +259,31 @@ static int run(const PlayerArgs *a) {
     return status;
 }
 
+/* A cooked build's settings.user: in the user's config folder, under the
+ * game's name (build.kdl), never next to the game, whose folder may not be
+ * writable (Program Files, a read-only image). "" (none kept) when there is
+ * no config folder. */
+static void cooked_settings_path(const char *data_dir, KlyStrBuf *out) {
+    KlyKdlDoc d;
+    kly_kdl_init(&d);
+    KlyStrBuf p = { 0 };
+    kly_path_join(&p, data_dir, KLY_GAME_BUILD_MANIFEST);
+    const char *name = NULL;
+    if (kly_kdl_parse_file(&d, kly_sb_cstr(&p))) name = kly_kdl_as_str(kly_kdl_get_prop(kly_kdl_child(&d.root, "game"), "name"), NULL);
+    char base[1024];
+    if (name && name[0] && kly_platform_user_folder(KLY_USER_FOLDER_CONFIG, base, sizeof base)) {
+        kly_sb_appendf(out, "%s/%s/settings.user", base, name);
+    }
+    kly_sb_free(&p);
+    kly_kdl_free(&d);
+}
+
 int kly_player_main(int argc, char **argv) {
     PlayerArgs a;
+    if (argc == 2 && strcmp(argv[1], "--version") == 0) {
+        printf("klyto-player %s\n", kly_version());
+        return 0;
+    }
     if (!parse_args(argc, argv, &a)) {
         usage();
         return 1;
@@ -283,7 +311,13 @@ int kly_player_main(int argc, char **argv) {
         }
         kly_sb_free(&why);
     }
+    KlyStrBuf settings = { 0 };
+    if (a.cooked) {
+        cooked_settings_path(a.project, &settings);
+        a.settings_path = kly_sb_cstr(&settings);
+    }
     int status = run(&a);
+    kly_sb_free(&settings);
     kly_sb_free(&data);
     return status;
 }

@@ -70,8 +70,17 @@
 #include "kly/serial.h"
 
 #include "runtime_internal.h"
+#include "kly/module.h"
 
 #include <stdatomic.h>
+
+/* The generated character base when the project has none cooked:
+ * $KLY_CHAR_BASE_DIR, else the editor install's share/klytotech/character. */
+static const char *char_base_dir(char *buf, size_t cap) {
+    const char *env = getenv("KLY_CHAR_BASE_DIR");
+    if (env && env[0]) return env;
+    return kly_module_install_path("share/klytotech/character", true, buf, cap) ? buf : NULL;
+}
 
 typedef struct RtCharSlot {
     KlyEntity e;
@@ -200,8 +209,9 @@ static KlyCharBase *load_base_ex(KlyRuntime *rt, RtChar *c, bool wait, bool *pen
     KlyStrBuf core = { 0 }, anat = { 0 };
     base_paths(rt, &core, &anat);
     c->base = kly_fs_exists(kly_sb_cstr(&core)) ? kly_char_base_read(kly_sb_cstr(&core)) : NULL;
-    const char *env = getenv("KLY_CHAR_BASE_DIR");
-    if (!c->base && env && env[0]) {
+    char dirbuf[1024];
+    const char *env = char_base_dir(dirbuf, sizeof dirbuf);
+    if (!c->base && env) {
         KlyStrBuf p = { 0 };
         kly_path_join(&p, env, "humanoid.kcbase");
         c->base = kly_char_base_read(kly_sb_cstr(&p));
@@ -246,8 +256,9 @@ static void need_anatomy(KlyRuntime *rt, RtChar *c) {
     base_paths(rt, &core, &anat);
     const char *path = kly_sb_cstr(&anat);
     KlyStrBuf envp = { 0 };
-    if (!kly_fs_exists(path) && getenv("KLY_CHAR_BASE_DIR")) {
-        kly_path_join(&envp, getenv("KLY_CHAR_BASE_DIR"), "humanoid_anatomy.kcbase");
+    char dirbuf[1024];
+    if (!kly_fs_exists(path) && char_base_dir(dirbuf, sizeof dirbuf)) {
+        kly_path_join(&envp, char_base_dir(dirbuf, sizeof dirbuf), "humanoid_anatomy.kcbase");
         path = kly_sb_cstr(&envp);
     }
     size_t n = 0;

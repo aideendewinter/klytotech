@@ -186,9 +186,9 @@ static bool portal_face(void *user, KlyAssetRef mesh, uint32_t face, KlyPortalFa
  * compiled (no slangc and no shipped SPIR-V, or a Slang error) fails the
  * cook. */
 
-static const char *slangc_path(void) {
-    const char *e = getenv("KLY_SLANGC");
-    return e && *e ? e : "slangc";
+static const char *slangc_path(char *buf, size_t cap) {
+    kly_module_find_slangc(buf, cap);
+    return buf;
 }
 
 static bool find_composite(const KlyRuntime *rt, const char *name, const char *kfx_dir, KlyStrBuf *out) {
@@ -282,7 +282,8 @@ static bool compile_shift(KlyRuntime *rt, const char *name, const char *kfx_path
         KlyStrBuf inc = { 0 }, out = { 0 };
         kly_sb_appendf(&inc, "-I%s", kly_sb_cstr(&dir));
         kly_sb_appendf(&out, "%s.tmp", kly_sb_cstr(&spv));
-        const char *argv[] = { slangc_path(), kly_sb_cstr(&src), "-target", "spirv", "-entry", "fs_composite", "-stage",
+        char slangc[1024];
+        const char *argv[] = { slangc_path(slangc, sizeof slangc), kly_sb_cstr(&src), "-target", "spirv", "-entry", "fs_composite", "-stage",
                                "fragment", "-O2", "-matrix-layout-column-major", kly_sb_cstr(&inc), "-o", kly_sb_cstr(&out), NULL };
         int code = -1;
         bool ran = kly_module_run_process(argv, &log, &code); // determinism: tooling, outside the simulation

@@ -31,13 +31,17 @@ static bool ends_with(const char *s, const char *suffix) {
     return n >= m && strcmp(s + n - m, suffix) == 0;
 }
 
-/* The export script: the option, $KLY_BLENDER_SCRIPT, else
+/* The export script: the option, $KLY_BLENDER_SCRIPT, the editor install's
+ * share/klytotech/blender/blend_export.py, else
  * tools/blender/blend_export.py under the project, the working directory
  * or one of its three parents (an engine checkout). NULL if none. */
 static char *find_script(const char *project, const char *opt) {
     const char *env = getenv("KLY_BLENDER_SCRIPT");
     if (opt && opt[0]) return kly_fs_exists(opt) ? kly_strdup(opt) : NULL;
     if (env && env[0]) return kly_fs_exists(env) ? kly_strdup(env) : NULL;
+    char installed[1024];
+    if (kly_module_install_path("share/klytotech/blender/blend_export.py", false, installed, sizeof installed))
+        return kly_strdup(installed); /* the editor install's copy */
     const char *rel = "tools/blender/blend_export.py";
     KlyStrBuf p = { 0 };
     kly_path_join(&p, project, rel);

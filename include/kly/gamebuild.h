@@ -72,7 +72,8 @@ const char *kly_build_target_name(KlyBuildTarget t);
 const char *kly_build_target_label(KlyBuildTarget t);
 /* A name, a label or "linux" / "windows"; false if none matches. */
 bool kly_build_target_parse(const char *s, KlyBuildTarget *out);
-/* zig's target triple: "x86_64-linux-gnu", "x86_64-windows-gnu". */
+/* zig's target triple: "x86_64-linux-gnu.2.28" (the glibc floor the
+ * players are built for, build.zig), "x86_64-windows-gnu". */
 const char *kly_build_target_triple(KlyBuildTarget t);
 const char *kly_build_target_exe_ext(KlyBuildTarget t);  /* "" / ".exe" */
 const char *kly_build_target_lib_ext(KlyBuildTarget t);  /* ".so" / ".dll" */

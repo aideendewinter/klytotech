@@ -368,9 +368,19 @@ bool kly_module_run_process(const char *const *argv, KlyStrBuf *output, int *exi
  * <exe dir> is the directory of this process's executable (an install puts
  * it in <prefix>/bin). */
 bool kly_module_self_exe(char *buf, size_t cap);
+/* <install>/<rel>, where <install> is the folder above the executable's
+ * (<install>/bin/klyto-editor): writes it into out and returns true when it
+ * exists (as a directory when `dir`). Everything an installed editor ships
+ * is found this way (docs/install.md has the layout): toolchain/zig,
+ * toolchain/slang, include, players, examples, share/klytotech/... */
+bool kly_module_install_path(const char *rel, bool dir, char *out, size_t cap);
 /* Writes the zig to run into out ("zig" when only PATH is left). Returns
  * false in that last case. */
 bool kly_module_find_zig(char *out, size_t cap);
+/* Writes the slangc to run into out: $KLY_SLANGC, else the install's
+ * toolchain/slang/bin/slangc (slangc.exe), else "slangc" (PATH; returns
+ * false then). */
+bool kly_module_find_slangc(char *out, size_t cap);
 /* Writes the engine include directory into out; false ("") if none. */
 bool kly_module_find_include(char *out, size_t cap);
 
