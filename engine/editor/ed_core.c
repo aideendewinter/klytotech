@@ -277,6 +277,7 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_register_panel(ed, "Zone Settings", KUI_ICON_TAG, ed_zone_settings_panel, NULL, 0);
     ed_register_panel(ed, "Build", KUI_ICON_HAMMER, ed_build_panel, NULL, 0);
     ed_register_panel(ed, "Build Game", KUI_ICON_CUBES, ed_gamebuild_panel, NULL, 0);
+    ed_register_panel(ed, "Tileset", KUI_ICON_LAYERS, ed_tileset_panel, NULL, 0);
     ed_register_panel(ed, "Terrain", KUI_ICON_GLOBE, ed_terrain_panel, NULL, 0);
     ed_register_panel(ed, "Foliage", KUI_ICON_PIN, ed_foliage_panel, NULL, 0);
     ed_register_panel(ed, "Console", KUI_ICON_TERMINAL, ed_console_panel, NULL, 0);
@@ -321,6 +322,7 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_find_panel(ed, "Shader Graph")->open = false;
     ed_find_panel(ed, "Links")->open = false;   /* opened from the View menu, Edit > Link Portals... */
     ed_find_panel(ed, "Effects")->open = false;
+    ed_find_panel(ed, "Tileset")->open = false; /* the Build panel's pen, View > Tileset */
     ed_find_panel(ed, "Code")->open = false; /* opens with the first script */
     ed->open_source = ed_code_open_source;   /* kly_editor_set_source_opener replaces it */
     ed_find_panel(ed, "Build Game")->open = false; /* File > Build Game... */
@@ -685,6 +687,7 @@ static void build_default_layout(KlyEditor *ed, ImGuiID dock, float w, float h) 
     igDockBuilderDockWindow("Build Game", right);
     igDockBuilderDockWindow("World Settings", right);
     igDockBuilderDockWindow("Foliage", right);
+    igDockBuilderDockWindow("Tileset", right);
     igDockBuilderDockWindow("Environment", right);
     igDockBuilderDockWindow("Input Map", right);
     igDockBuilderDockWindow("Material", right);

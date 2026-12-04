@@ -331,6 +331,13 @@ void kly_tile_build_set_mode(KlyTileBuild *b, KlyTileBuildMode mode) {
 
 KlyTileBuildMode kly_tile_build_mode(const KlyTileBuild *b) { return b->mode; }
 
+void kly_tile_build_set_seed(KlyTileBuild *b, uint64_t seed) {
+    finish_pending(b, NULL);
+    b->d.seed = seed;
+}
+
+uint64_t kly_tile_build_seed(const KlyTileBuild *b) { return b->d.seed; }
+
 static void set_source_intent(KlyTileBuild *b, uint32_t src, int32_t x, int32_t y, int32_t z, const KlyTileIntent *in,
                               KlyTileChanges *ch) {
     KlyIVec3 key = kly_iv3(x, y, z);

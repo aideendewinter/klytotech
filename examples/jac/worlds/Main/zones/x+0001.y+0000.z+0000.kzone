@@ -148,12 +148,12 @@ entity 5350631499571923727 {
 }
 entity 5350631499571923840 {
     KlyName name="painting_hills"
-    KlyTransform { pos 19.00 2.200 18.80; rot 0.0 1.00000000 0.0 0.00000000; scale 1.200 1.200 1.200; }
+    KlyTransform { pos 17.00 2.200 18.80; rot 0.0 1.00000000 0.0 0.00000000; scale 1.200 1.200 1.200; }
     KlyStaticMesh asset=9199888278058099019 mesh=0
 }
 entity 5350631499571923841 {
     KlyName name="painting_sea"
-    KlyTransform { pos 23.00 2.200 18.80; rot 0.0 1.00000000 0.0 0.00000000; scale 1.200 1.200 1.200; }
+    KlyTransform { pos 25.00 2.200 18.80; rot 0.0 1.00000000 0.0 0.00000000; scale 1.200 1.200 1.200; }
     KlyStaticMesh asset=12331620283266171211 mesh=0
 }
 entity 5350631499571923842 {
@@ -172,21 +172,25 @@ section "tiles" {
         layer "structure" {
             row x=16 y=0 z=4 "outside*8"
             row x=29 y=0 z=4 "outside*3"
-            row x=16 y=0 z=5 "wall*3" "wall_window" "wall" "wall_window" "wall_corner@3" "outside"
-            row x=29 y=0 z=5 "outside" "wall_corner" "wall_window"
-            row x=16 y=0 z=6 "floor*6" "wall_window@1" "outside*7" "wall_window@1" "floor"
+            row x=16 y=0 z=5 "wall*6" "wall_corner@3" "outside"
+            row x=29 y=0 z=5 "outside" "wall_corner" "wall"
+            row x=16 y=0 z=6 "floor*6" "wall@1" "outside*7" "wall_window@1" "floor"
             row x=16 y=0 z=7 "floor*6" "wall_t@1" "wall*7" "wall_t@3" "floor"
             row x=16 y=0 z=8 "floor*6" "wall_door@1" "floor*7" "wall_door@1" "floor"
-            row x=16 y=0 z=9 "floor*6" "wall_t@1" "wall_window*2" "wall*3" "wall_window" "wall" "wall_t@3" "floor"
+            row x=16 y=0 z=9 "floor*6" "wall_t@1" "wall*2" "wall_window" "wall" "wall_window" "wall" "wall_window" "wall_t@3" "floor"
             row x=16 y=0 z=10 "floor*6" "wall@1" "outside*7" "wall@1" "floor"
-            row x=16 y=0 z=11 "wall_window" "wall" "wall_window" "wall*3" "wall_corner@2" "outside"
-            row x=29 y=0 z=11 "outside" "wall_corner@1" "wall"
+            row x=16 y=0 z=11 "wall*6" "wall_corner@2" "outside"
+            row x=29 y=0 z=11 "outside" "wall_corner@1" "wall_window"
             row x=16 y=0 z=12 "outside*8"
             row x=29 y=0 z=12 "outside*3"
         }
         layer "opening" {
             row x=22 y=0 z=8 "door@1"
             row x=30 y=0 z=8 "door@1"
+        }
+        intent seed=1 ground-y=0 mode="auto" next-room=5 {
+            room 3 22 0 7 31 1 10
+            room 4 30 0 5 40 1 12
         }
     }
 }

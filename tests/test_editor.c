@@ -219,10 +219,14 @@ KLY_TEST(editor_build_panel_tools_resolve_locally) {
     KLY_EXPECT(kly_editor_build_apply(t.ed, KLY_BUILD_PAINT, kly_iv3(2, 0, 2), kly_iv3(4, 0, 4)));
     s = kly_editor_build_status(t.ed);
     KLY_EXPECT(s.manual_mode && s.dirty_cells > 0);
-    /* Outside the active zone: refused. */
-    KLY_EXPECT(!kly_editor_build_apply(t.ed, KLY_BUILD_PLACE, kly_iv3(-3, 0, 2), kly_iv3(-3, 0, 2)));
-    /* Tiles are stored with the zone and come back without solving. */
-    uint64_t tiles = kly_editor_build_status(t.ed).tiles;
+    /* Outside the active zone: the neighbour cell becomes a zone that holds it. */
+    KLY_EXPECT(kly_editor_build_apply(t.ed, KLY_BUILD_PLACE, kly_iv3(-3, 0, 2), kly_iv3(-3, 0, 2)));
+    KLY_EXPECT_EQ_INT(kly_world_zone_count(kly_editor_world(t.ed)), 2);
+    /* Tiles and the intent still queued are stored with the zones and come
+     * back without solving. */
+    s = kly_editor_build_status(t.ed);
+    uint64_t tiles = s.tiles;
+    uint32_t queued = s.dirty_cells;
     KLY_EXPECT(kly_editor_save(t.ed));
     char root[600];
     snprintf(root, sizeof root, "%s", kly_editor_project_root(t.ed));
@@ -230,8 +234,11 @@ KLY_TEST(editor_build_panel_tools_resolve_locally) {
     KLY_REQUIRE(kly_editor_open_project(t.ed, root));
     s = kly_editor_build_status(t.ed);
     KLY_EXPECT_EQ_U64(s.tiles, tiles);
-    KLY_EXPECT_EQ_INT(s.manual_tiles, 1);
-    KLY_EXPECT_EQ_INT(s.dirty_cells, 0);
+    KLY_EXPECT_EQ_INT(s.manual_tiles, 2);
+    /* the painted cells come back queued; neighbour checks queued in cells
+     * that are no zone (below the ground) have no file to live in */
+    KLY_EXPECT(s.dirty_cells > 0 && s.dirty_cells <= queued);
+    KLY_EXPECT_EQ_INT(s.rooms, 2);
     kly_editor_show_panel(t.ed, "Build", true);
     edt_frames(&t, 3);
     KLY_EXPECT(kly_editor_ui_find(t.ed, "Room", NULL));

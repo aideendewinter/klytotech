@@ -330,15 +330,56 @@ typedef struct KlyEditorBuildStatus {
     uint32_t resolved_cells;  /* cells the last edit re-solved */
     uint32_t conflicts, override_conflicts, failures;
     double solve_ms;          /* last solve (presentation only) */
-    uint64_t seed;
+    uint64_t seed;            /* of the last solve's first region */
+    uint64_t world_seed;      /* the base seed of solves: the world's */
+    uint32_t rooms;           /* room volumes the world's build holds (saved with the zones) */
+    uint32_t kept_aside;      /* tiles the world's tileset has no tile for (kept for a switch back) */
+    uint32_t spawns_drawn;    /* tile spawn outlines the last frame drew (door boxes) */
     bool manual_mode;
-    char tileset[64];
+    char tileset[64];         /* the active world's tileset */
 } KlyEditorBuildStatus;
 
 bool kly_editor_build_apply(KlyEditor *ed, KlyEditorBuildTool tool, KlyIVec3 a, KlyIVec3 b);
 bool kly_editor_build_select_tile(KlyEditor *ed, const char *tile, uint32_t layer, uint32_t rotation, bool mirror);
 void kly_editor_build_set_manual(KlyEditor *ed, bool manual);
 KlyEditorBuildStatus kly_editor_build_status(const KlyEditor *ed);
+/* Room tool height in tiles (1..8; the panel's Room height) and the tile
+ * row the tools work on (Level). */
+void kly_editor_build_set_room_height(KlyEditor *ed, int32_t tiles);
+void kly_editor_build_set_level(KlyEditor *ed, int32_t y);
+/* The active world's tileset, by name (NULL or "" = none: the project's
+ * first), as World Settings sets it: one undo step. Each world solves with
+ * its own; tiles carry over by name. */
+bool kly_editor_build_set_tileset(KlyEditor *ed, const char *name);
+
+/* ---- tilesets (Tileset panel) ----------------------------------------------------
+ * Every tilesets/<name>.ktiles of the project is loaded when it opens. The panel
+ * edits one at a time: its grid, tags, sockets and compatible pairs, and
+ * its tiles (mesh, layer, weight, rotations, mirror, faces, tags, rules,
+ * material, and the spawn block a tile brings, edited with the Inspector's
+ * widgets). Every change is one undo step, and the worlds that solve with
+ * the tileset follow it live (in Auto mode the tiles its new rules break
+ * are solved again). Saved with the scene and with Save All, only when
+ * changed, in the canonical .ktiles text (comments are not kept). */
+typedef struct KlyTileset KlyTileset;
+uint32_t kly_editor_tileset_count(KlyEditor *ed);
+const char *kly_editor_tileset_name(KlyEditor *ed, uint32_t i);
+bool kly_editor_open_tileset(KlyEditor *ed, const char *name);
+/* tilesets/<name>.ktiles, written now and opened: an empty tileset (a grid,
+ * the Room tool's tags, an air tile) or the built-in interior kit. */
+bool kly_editor_new_tileset(KlyEditor *ed, const char *name, bool interior_kit);
+/* Copies a .ktiles file into tilesets/ (Import Assets does too) and opens it. */
+bool kly_editor_import_tileset(KlyEditor *ed, const char *path);
+/* The open tileset's definition (compiled), NULL when none is open. */
+const KlyTileset *kly_editor_tileset(KlyEditor *ed);
+/* Replaces the open tileset's definition (one undo step); false, with
+ * kly_editor_tileset_error, when it doesn't compile. */
+bool kly_editor_tileset_set(KlyEditor *ed, const KlyTileset *def);
+const char *kly_editor_tileset_error(KlyEditor *ed);
+bool kly_editor_tileset_unsaved(KlyEditor *ed);
+bool kly_editor_tileset_save(KlyEditor *ed);
+/* Selects a tile of the open tileset in the panel (scrolled into view). */
+bool kly_editor_tileset_select_tile(KlyEditor *ed, const char *tile);
 
 /* ---- terrain (Terrain panel) -------------------------------------------------------
  * Brushes edit only columns of the active zone and its Full neighbours
