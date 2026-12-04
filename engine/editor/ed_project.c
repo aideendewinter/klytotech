@@ -411,6 +411,9 @@ void kly_editor_close_project(KlyEditor *ed) {
     ed_terrain_destroy(ed->terrain);
     ed->terrain = NULL;
     ed_char_free(ed);
+    ed_portals_free(ed);
+    ed_fields_free(ed);
+    ed_fx_free(ed);
     ed_gpu_set_assets(ed->gpu, NULL, 0); /* the renderer's zones go before the database */
     ed_asset_db_close(ed->assets);
     ed->assets = NULL;

@@ -638,6 +638,8 @@ static void overlays(KlyEditor *ed, ImDrawList *dl) {
     ed_anim_viewport_overlay(ed, dl);
     ed_build_overlay(ed, dl);
     ed_terrain_overlay(ed, dl);
+    ed_portal_overlay(ed, dl);
+    ed_fields_overlay(ed, dl);
 }
 
 void ed_viewport_panel(KlyEditor *ed, void *user) {
@@ -656,6 +658,7 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
 
     uint64_t t0 = kly_time_ns(); // determinism: editor scene timing (presentation only)
     extract(ed);
+    ed_fx_scene(ed, &ed->scene); /* the Effects panel's preview */
     ed->scene.width = (uint32_t)vp->w;
     ed->scene.height = (uint32_t)vp->h;
     ed->stats.scene_ms = (double)(kly_time_ns() - t0) / 1e6; // determinism: presentation timing
@@ -731,6 +734,18 @@ void ed_viewport_panel(KlyEditor *ed, void *user) {
         }
         return;
     }
+    if (igIsMouseClicked_Bool(0, false) && ed_fields_picking(ed)) {
+        ed_fields_pick_click(ed, ro, rd); /* "pick position" of a point field */
+        return;
+    }
+    if (igIsMouseClicked_Bool(0, false) && ed_portal_link_picking(ed)) {
+        KlyZoneKey zone = 0;
+        KlyEntity hit = pick(ed, ro, rd, &zone);
+        if (hit) ed_portal_link_pick(ed, hit); /* the link tool: any loaded zone's portal */
+        return;
+    }
+    if (ed_fields_viewport_input(ed, ro, rd, mouse.x, mouse.y, igIsMouseClicked_Bool(0, false), igIsMouseDown_Nil(0)))
+        return; /* a box field's face handle */
     if (igIsMouseClicked_Bool(0, false) && ed_ref_picking_entity(ed)) {
         /* An Inspector reference pick: the entity clicked is the value
          * (any loaded zone's), the selection stays. */
