@@ -963,9 +963,11 @@ KLY_TEST(tiles_spawn_round_trip) {
     const char *bad = "tileset \"s\" version=3 { socket \"s\"; socket \"v\" vertical=#true; tile \"t\" { faces sides=\"s\" top=\"v\" bottom=\"v\"\n"
                       "    spawn { offset 1.0 2.0; }\n} }\n";
     KLY_EXPECT(!kly_tileset_parse(&e, kly_str(bad), &err));
+    kly_tileset_free(&e);
     const char *two = "tileset \"s\" version=3 { socket \"s\"; socket \"v\" vertical=#true; tile \"t\" { faces sides=\"s\" top=\"v\" bottom=\"v\"\n"
                       "    spawn { offset 1.0 2.0 3.0; }\n    spawn { offset 1.0 2.0 3.0; }\n} }\n";
     KLY_EXPECT(!kly_tileset_parse(&e, kly_str(two), &err));
+    kly_tileset_free(&e);
     /* placed copies' GUIDs: stable, distinct, never 0 */
     uint64_t g1 = kly_tile_spawn_guid("Main", 1, 0, 2, 0), g2 = kly_tile_spawn_guid("Main", 1, 0, 2, 0);
     KLY_EXPECT_EQ_U64(g1, g2);

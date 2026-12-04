@@ -116,12 +116,14 @@ static bool hall_door(KlyRuntime *rt, KlyVec3 *out) {
     return false;
 }
 
-/* The example's doors are gameplay entities (the game module opens them);
- * without the module they would stay shut. */
+/* The example's doors are gameplay entities that the door tiles spawn (the
+ * game module opens them); without the module they would stay shut. */
 static void remove_doors(KlyRuntime *rt) {
-    for (uint64_t g = 0x4a41430000000310ull; g < 0x4a41430000000320ull; ++g) {
-        KlyEntity d = rf_by_guid(rt, g);
-        if (d) kly_entity_delete(kly_runtime_ecs(rt), d);
+    KlyEcs *ecs = kly_runtime_ecs(rt);
+    for (uint32_t i = 1; i < kly_entity_count(ecs) + 4096; ++i) {
+        KlyEntity d = kly_entity_from_index(ecs, i);
+        if (d && kly_entity_alive(ecs, d) && kly_entity_name(ecs, d) && !strcmp(kly_entity_name(ecs, d), "door"))
+            kly_entity_delete(ecs, d);
     }
 }
 
