@@ -382,6 +382,39 @@ KLY_TEST(editor_links_effect_edits_round_trip) {
     if (t.px) KLY_EXPECT(edt_count_sky(&t, vr.x, vr.y, vr.w, vr.h) != sky0);
     kly_editor_effect_preview(t.ed, false, -1);
     KLY_EXPECT(!kly_editor_effect_preview_blend(t.ed, NULL, NULL));
+    /* Opening another effect over unsaved changes asks first (the
+     * unsaved-changes prompt): Cancel keeps the open one, Discard drops its
+     * changes, Save writes it; either then opens the other. */
+    char *death = read_text(root, "assets/fx/shift_death.kfx");
+    e = *kly_editor_effect(t.ed, NULL);
+    e.duration_s = 3.0f;
+    KLY_REQUIRE(kly_editor_effect_set(t.ed, &e));
+    KLY_EXPECT(!kly_editor_open_effect(t.ed, 0, "fx/door_whoosh.kfx"));
+    KLY_EXPECT_EQ_INT(kly_editor_prompt(t.ed), KLY_EDITOR_PROMPT_UNSAVED);
+    edt_frames(&t, 2);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "prompt.unsaved", NULL));
+    edt_shot(&t, "fx_open_unsaved_prompt");
+    KLY_EXPECT(kly_editor_prompt_choose(t.ed, KLY_EDITOR_CHOICE_CANCEL));
+    KLY_EXPECT(kly_editor_effect(t.ed, &path) && !strcmp(path, "fx/shift_death.kfx"));
+    KLY_EXPECT(kly_editor_effect_unsaved(t.ed));
+    KLY_EXPECT(!kly_editor_open_effect(t.ed, 0, "fx/door_whoosh.kfx"));
+    KLY_EXPECT(kly_editor_prompt_choose(t.ed, KLY_EDITOR_CHOICE_DISCARD));
+    KLY_EXPECT_EQ_INT(kly_editor_prompt(t.ed), KLY_EDITOR_PROMPT_NONE);
+    KLY_EXPECT(kly_editor_effect(t.ed, &path) && !strcmp(path, "fx/door_whoosh.kfx"));
+    now = read_text(root, "assets/fx/shift_death.kfx");
+    KLY_EXPECT_STR(now ? now : "", death ? death : "-"); /* discarded */
+    kly_free(now);
+    e = *kly_editor_effect(t.ed, NULL);
+    e.duration_s = 0.75f;
+    KLY_REQUIRE(kly_editor_effect_set(t.ed, &e));
+    KLY_EXPECT(!kly_editor_open_effect(t.ed, 0, "fx/shift_death.kfx"));
+    KLY_EXPECT(kly_editor_prompt_choose(t.ed, KLY_EDITOR_CHOICE_SAVE));
+    KLY_EXPECT(kly_editor_effect(t.ed, &path) && !strcmp(path, "fx/shift_death.kfx"));
+    KLY_EXPECT(!kly_editor_effect_unsaved(t.ed));
+    now = read_text(root, "assets/fx/door_whoosh.kfx");
+    KLY_EXPECT(now && strstr(now, "duration 0.75"));
+    kly_free(now);
+    kly_free(death);
     kly_free(orig);
     edt_fini(&t);
 }

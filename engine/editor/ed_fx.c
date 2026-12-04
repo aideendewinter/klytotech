@@ -9,9 +9,9 @@
  * Preview blends the viewport's scene into the empty sky with the effect
  * (ed_scene_gpu.c draws the second view and the composite): the effect's
  * composite at its "t" curve, looping over its duration or held at a
- * scrubbed time. The runtime applies the composite and curves only, so
- * that is what the preview shows; `post` settings and cues are edited and
- * saved but not previewed. */
+ * scrubbed time, with the `post` of the viewport's world on the scene and
+ * the post of another world (the first) on the sky it shifts into, as the
+ * runtime applies them. Cues are edited and saved but not previewed. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/assets.h"
@@ -142,7 +142,7 @@ bool kly_editor_open_effect(KlyEditor *ed, uint64_t guid, const char *path) {
     if (!rel[0]) return false;
     EdFx *s = state(ed);
     if (s->open && strcmp(s->path, rel) != 0 && kly_editor_effect_unsaved(ed)) {
-        ed_toast(ed, "Save %s first (Ctrl+S in the Effects panel)", s->path);
+        ed_prompt_open_effect(ed, rel); /* Save / Discard / Cancel, then opens it */
         return false;
     }
     KlyStrBuf full = { 0 }, err = { 0 };
@@ -162,6 +162,12 @@ bool kly_editor_open_effect(KlyEditor *ed, uint64_t guid, const char *path) {
     kly_sb_free(&full);
     kly_sb_free(&err);
     return ok;
+}
+
+bool ed_fx_open_replacing(KlyEditor *ed, const char *rel) {
+    EdFx *s = state(ed);
+    s->open = false;
+    return kly_editor_open_effect(ed, 0, rel);
 }
 
 bool kly_editor_new_effect(KlyEditor *ed, const char *name, uint64_t *guid) {
@@ -284,6 +290,17 @@ bool ed_fx_scene(KlyEditor *ed, EdScene *scene) {
     if (!s || !s->open || !s->preview || ed_play_running(ed)) return false;
     kly_shift_fx_blend(&s->fx, preview_u(s), &scene->fx_blend);
     scene->fx_blend.shader = s->fx.composite;
+    /* the scene is the viewport's world; the sky stands in for another */
+    const char *here = ed->zones.world ? kly_world_key(ed->zones.world) : "";
+    scene->fx_blend.from_post = scene->fx_blend.to_post = NULL;
+    for (uint32_t i = 0; i < s->fx.post_count; i++) {
+        const KlyFxPost *p = &s->fx.post[i];
+        if (!strcmp(p->world, here)) {
+            if (!scene->fx_blend.from_post) scene->fx_blend.from_post = p;
+        } else if (!scene->fx_blend.to_post) {
+            scene->fx_blend.to_post = p;
+        }
+    }
     scene->fx_preview = true;
     return true;
 }
@@ -441,7 +458,7 @@ void ed_fx_panel(KlyEditor *ed, void *user) {
     }
     if (s->preview) {
         float u = preview_u(s);
-        kui_text_dim("u %.2f   t %.2f   (post settings and cues aren't previewed)", u, kly_shift_fx_eval(&s->fx, "t", u, u));
+        kui_text_dim("u %.2f   t %.2f   (cues aren't previewed)", u, kly_shift_fx_eval(&s->fx, "t", u, u));
     }
     igSeparator();
 

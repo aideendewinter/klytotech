@@ -19,6 +19,7 @@
 #include "kly/editor_play.h"
 #include "kly/editor_undo.h"
 #include "kly/graph.h"
+#include "kly/portal.h"
 #include "kly/runtime.h"
 #include "kly/timeline.h"
 #include "test_editor_util.h"
@@ -456,6 +457,11 @@ KLY_TEST(editor_cutscene_timeline_inspectors_and_play) {
     tl = kly_editor_timeline(t.ed);
     KLY_REQUIRE(tl->tracks.len == 2);
     KLY_EXPECT_EQ_U64(tl->tracks.data[1].guid, cam_guid);
+    /* the row names the bound entity, not its GUID */
+    char lbl[64];
+    KLY_REQUIRE(kly_editor_timeline_track_label(t.ed, 1, lbl, sizeof lbl));
+    KLY_EXPECT_STR(lbl, kly_entity_name(ecs, cam));
+    KLY_EXPECT(lbl[0] != '#');
     /* the drop-down lists the bound entity's keyable fields; a path can be typed too */
     KLY_REQUIRE(click(&t, "tl.chan.add"));
     edt_frames(&t, 2);
@@ -551,6 +557,38 @@ KLY_TEST(editor_cutscene_timeline_inspectors_and_play) {
     KLY_EXPECT(wait_value(&t, dir_guid, "KlyDirector", "time", 0.5f));
     KLY_EXPECT(wait_value(&t, cam_guid, "KlyCamDolly", "position", 0.2f));
     kly_editor_play_stop(t.ed);
+    edt_fini(&t);
+}
+
+/* ---- cameras through save and reload ---- */
+
+/* The brain and the third-person camera that the camera commands make
+ * follow the player through portals (KlyPortalTraveller): a saved and
+ * reopened project still has the component on them. */
+KLY_TEST(editor_camera_commands_keep_portal_traveller_on_save) {
+    EdT t;
+    edt_init(&t, "camera_traveller", 1280, 800, false);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Cams", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity brain = kly_editor_create_camera(t.ed, KLY_EDITOR_CAMERA_BRAIN);
+    KlyEntity third = kly_editor_create_camera(t.ed, KLY_EDITOR_CAMERA_THIRD_PERSON);
+    KLY_REQUIRE(brain && third);
+    uint64_t gb = kly_entity_guid(ecs, brain), gt = kly_entity_guid(ecs, third);
+    KLY_EXPECT(kly_has(ecs, brain, KlyPortalTraveller));
+    KLY_EXPECT(kly_has(ecs, third, KlyPortalTraveller));
+    KLY_REQUIRE(kly_editor_save(t.ed));
+    char root[600];
+    snprintf(root, sizeof root, "%s", kly_editor_project_root(t.ed));
+    kly_editor_close_project(t.ed);
+    KLY_REQUIRE(kly_editor_open_project(t.ed, root));
+    ecs = kly_editor_ecs(t.ed);
+    brain = kly_entity_by_guid(ecs, gb);
+    third = kly_entity_by_guid(ecs, gt);
+    KLY_REQUIRE(brain && third);
+    KLY_EXPECT(kly_has(ecs, brain, KlyCameraBrain));
+    KLY_EXPECT(kly_has(ecs, brain, KlyPortalTraveller));
+    KLY_EXPECT(kly_has(ecs, third, KlyCamThirdPerson));
+    KLY_EXPECT(kly_has(ecs, third, KlyPortalTraveller));
     edt_fini(&t);
 }
 

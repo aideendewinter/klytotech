@@ -97,6 +97,79 @@ KLY_TEST(shift_render_composites_on_gpu) {
     kly_rhi_destroy(rhi);
 }
 
+/* The effect's per-world post scales with the blend: the source's by
+ * 1 - t, the destination's by t; none when simplified. */
+KLY_TEST(shift_composite_desc_scales_post) {
+    KlyFxPost spirit = { .world = "Spirit", .desaturate = 0.8f, .distortion = 0.2f, .tint = { 0.5f, 0.7f, 1.0f } };
+    KlyShiftBlend b = { .t = 0.25f, .composite = KLY_FX_CROSSFADE, .to_post = &spirit };
+    KlyViewOutputs from = { .color = { 1 } }, to = { .color = { 3 } };
+    KlyShiftComposite c = kly_shift_composite_desc(&b, from, to, kly_v2(0.5f, 0.5f), false);
+    KLY_EXPECT(c.post);
+    KLY_EXPECT_NEAR(c.from_post.desaturate, 0, 0);
+    KLY_EXPECT_NEAR(c.from_post.tint.x, 1, 0);
+    KLY_EXPECT_NEAR(c.to_post.desaturate, 0.2, 1e-6);
+    KLY_EXPECT_NEAR(c.to_post.tint.x, 0.875, 1e-6);
+    KLY_EXPECT_NEAR(c.to_post.tint.z, 1.0, 1e-6);
+    KLY_EXPECT_NEAR(c.to_post.distortion, 0.2 * 0.05 * 0.25, 1e-6);
+    b.from_post = &spirit; /* leaving the spirit world */
+    b.to_post = NULL;
+    c = kly_shift_composite_desc(&b, from, to, kly_v2(0.5f, 0.5f), false);
+    KLY_EXPECT_NEAR(c.from_post.desaturate, 0.6, 1e-6);
+    KLY_EXPECT_NEAR(c.to_post.desaturate, 0, 0);
+    KLY_EXPECT(!kly_shift_composite_desc(&b, from, to, kly_v2(0.5f, 0.5f), true).post);
+    b.from_post = NULL;
+    KLY_EXPECT(!kly_shift_composite_desc(&b, from, to, kly_v2(0.5f, 0.5f), false).post);
+}
+
+/* Post on the GPU: a fully desaturated source at t = 0 is grey (red's
+ * luminance), a tinted destination at t = 1 darkens by the tint, and a
+ * rippled view still covers the image with its colour. */
+KLY_TEST(shift_render_applies_post_on_gpu) {
+    KlyRhi *rhi = kly_rhi_create(&(KlyRhiDesc){ .app_name = "test_shift_render", .validation = KLY_RHI_VALIDATION_ON });
+    if (!rhi) {
+        fprintf(stderr, "    note: no Vulkan device, shift post test skipped\n");
+        return;
+    }
+    KlyRenderer *r = kly_renderer_create(rhi, NULL);
+    enum { N = 3 };
+    KlyBuffer px[N];
+    for (int i = 0; i < N; i++)
+        px[i] = kly_rhi_buffer_create(rhi, &(KlyBufferDesc){ .size = W * H * 4, .memory = KLY_MEMORY_READBACK, .name = "host" });
+    KlyRenderGraph *g = kly_rg_create(rhi);
+    kly_rhi_frame_begin(rhi);
+    KlyRenderView from = { .view = kly_mat4_identity(), .proj = kly_mat4_identity(), .width = W, .height = H,
+                           .clear_color = { 1, 0, 0, 1 } };
+    KlyRenderView to = from;
+    to.clear_color = kly_v4(0, 0, 1, 1);
+    KlyViewOutputs a = kly_render_add_view(g, r, &from, "material");
+    KlyViewOutputs b = kly_render_add_view(g, r, &to, "spirit");
+    KlyFxPost grey = { .world = "Main", .desaturate = 1.0f, .tint = { 1, 1, 1 } };
+    KlyFxPost dim = { .world = "Spirit", .tint = { 0.5f, 0.5f, 0.5f } };
+    KlyFxPost wavy = { .world = "Main", .distortion = 1.0f, .tint = { 1, 1, 1 } };
+    KlyShiftBlend cases[N] = {
+        { .t = 0.0f, .composite = KLY_FX_CROSSFADE, .from_post = &grey, .to_post = &dim },
+        { .t = 1.0f, .composite = KLY_FX_CROSSFADE, .from_post = &grey, .to_post = &dim },
+        { .t = 0.0f, .composite = KLY_FX_DISSOLVE, .from_post = &wavy },
+    };
+    for (int i = 0; i < N; i++) readback_tex(g, kly_shift_render(g, r, &cases[i], a, b, kly_v2(0.5f, 0.5f), false), px[i]);
+    KlySyncPoint sp = kly_rg_execute(g);
+    kly_rhi_frame_end(rhi);
+    kly_rhi_sync_wait(rhi, sp);
+    const Rgba8 *img[N];
+    for (int i = 0; i < N; i++) img[i] = kly_rhi_buffer_map(rhi, px[i]);
+    for (int k = 0; k < W * H; k += 89) {
+        KLY_EXPECT(abs(img[0][k].r - 54) <= 2 && abs(img[0][k].g - 54) <= 2 && abs(img[0][k].b - 54) <= 2);
+        KLY_EXPECT(img[1][k].r == 0 && abs(img[1][k].b - 128) <= 1);
+        KLY_EXPECT(img[2][k].r == 255 && img[2][k].b == 0);
+    }
+    kly_rg_destroy(g);
+    for (int i = 0; i < N; i++) kly_rhi_buffer_destroy(rhi, px[i]);
+    kly_renderer_destroy(r);
+    kly_rhi_wait_idle(rhi);
+    KLY_EXPECT_EQ_INT(kly_rhi_validation_errors(rhi), 0);
+    kly_rhi_destroy(rhi);
+}
+
 /* A custom composite compiled against the kly_shift module contract:
  * left half from the source, right half from the destination tinted by
  * the first extra curve; unregistered names draw a crossfade. */

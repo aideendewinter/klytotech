@@ -135,6 +135,7 @@ static const struct {
     { "KLY_HIDDEN", "KLY_HIDDEN", "Field attribute: not shown in the Inspector (still saved)." },
     { "KLY_READ_ONLY", "KLY_READ_ONLY", "Field attribute: shown, not editable." },
     { "KLY_TRANSIENT", "KLY_TRANSIENT", "Field attribute: never saved." },
+    { "KLY_ENUM", "KLY_ENUM(\"Idle Patrol Chase\")", "Field attribute: names for an integer field's values (0, 1, 2; \"Name=5\" sets one), a list in the Inspector." },
     { "KLY_COLOR", "KLY_COLOR", "Field attribute: a KlyVec3/KlyVec4 edited as a colour." },
     { "KLY_ENTITY_REF", "KLY_ENTITY_REF", "Field attribute: a KlyEntity picked in the editor, saved by GUID." },
     { "KLY_ENTITY_GUID", "KLY_ENTITY_GUID", "Field attribute: a uint64_t entity GUID with a picker." },

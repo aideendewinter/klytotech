@@ -76,6 +76,46 @@ KLY_TEST(runtime_ui_hud_binds_to_a_component_field) {
     kly_runtime_destroy(rt);
 }
 
+/* A project without fonts (none given, no ui/fonts) gets the engine's
+ * default face: real glyphs from the MSDF atlas, not blank cells. */
+KLY_TEST(runtime_ui_default_font_without_project_fonts) {
+    char root[512];
+    rf_line_project(rf_dir("ui-default-font", root, sizeof root));
+    rf_write(root, "ui/hud.kui", hud_kui);
+    KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){ .project_path = root, .workers = 2, .settings_path = "", .ui = true });
+    KLY_REQUIRE(rt != NULL);
+    KlyText *text = kly_runtime_text(rt);
+    KLY_REQUIRE(text != NULL);
+    KlyTextFaceInfo fi;
+    KLY_REQUIRE(kly_text_face_info(text, 0, &fi));
+    KLY_EXPECT_STR(fi.family, "Inter");
+    KLY_REQUIRE(kly_runtime_new_game(rt));
+    kly_runtime_ui_update(rt, 1.0f / 60, 640, 360);
+    const KlyGuiDrawList *dl = kly_runtime_ui_draw_list(rt);
+    KLY_REQUIRE(dl != NULL);
+    KLY_EXPECT_EQ_INT(text_runs_with(dl, "Speed 5.0"), 1);
+    bool atlas = false;
+    kly_vec_foreach(const KlyGuiBatch, b, &dl->batches) atlas = atlas || b->texture >= KLY_TEXT_TEXTURE_BASE;
+    KLY_EXPECT(atlas);
+    /* the glyphs have shape: some pixels in the text's rect are lit, some not */
+    KlyEntity speed = kly_gui_find(kly_runtime_gui(rt), kly_runtime_ui_hud(rt), "speed");
+    KlyGuiRect r = kly_gui_rect(kly_runtime_gui(rt), speed);
+    enum { W = 640, H = 360 };
+    uint8_t *px = kly_alloc(W * H * 4);
+    memset(px, 0, W * H * 4);
+    kly_runtime_ui_composite(rt, px, W, H, false);
+    uint32_t lit = 0, dark = 0;
+    for (int y = (int)r.y; y < (int)(r.y + r.h); ++y)
+        for (int x = (int)r.x; x < (int)(r.x + r.w); ++x) {
+            uint8_t v = px[(y * W + x) * 4];
+            lit += v > 200;
+            dark += v < 40;
+        }
+    KLY_EXPECT(lit > 30 && dark > lit);
+    kly_free(px);
+    kly_runtime_destroy(rt);
+}
+
 static void key(KlyRuntime *rt, KlyKey k, bool down) { rf_key(rt, k, down); }
 
 static KlyEntity find_any(KlyGuiCtx *gui, const char *id) {

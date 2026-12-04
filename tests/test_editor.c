@@ -2,6 +2,7 @@
 #include "test_editor_util.h"
 
 #include "kly/ecs.h"
+#include "kly/physics.h"
 #include "kly/rhi.h"
 #include "kly/world.h"
 
@@ -184,6 +185,45 @@ KLY_TEST(editor_inspector_generated_and_undoable) {
     jump = (const float *)((const uint8_t *)kly_get_id(ecs, player, id) + sizeof(float));
     KLY_EXPECT_NEAR(*jump, 1.2, 1e-4);
     KLY_EXPECT(kly_editor_redo(t.ed));
+    edt_fini(&t);
+}
+
+/* Integer fields with KLY_ENUM names show a list of the names (the
+ * collider's shape, the body's motion and layer), pick by name, undo like
+ * any edit, and keep the number in the component. */
+KLY_TEST(editor_inspector_enum_fields_by_name) {
+    EdT t;
+    edt_init(&t, "inspector_enums", 1280, 1000, true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Enums", t.dir, KLY_EDITOR_TEMPLATE_EMPTY));
+    KlyEcs *ecs = kly_editor_ecs(t.ed);
+    KlyEntity e = kly_editor_create_entity(t.ed, "Crate", kly_v3(4, 1, 4));
+    KLY_REQUIRE(e);
+    kly_ensure(ecs, e, KlyCollider)->type = KLY_SHAPE_MESH;
+    kly_ensure(ecs, e, KlyRigidBody)->motion = KLY_MOTION_STATIC;
+    kly_editor_select(t.ed, e);
+    kly_editor_show_panel(t.ed, "Inspector", true);
+    edt_frames(&t, 4);
+    if (!t.rhi) { /* no frames drawn without a GPU */
+        edt_fini(&t);
+        return;
+    }
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "inspector.field.KlyCollider.type", NULL));
+    KLY_REQUIRE(kly_editor_ui_find(t.ed, "inspector.field.KlyRigidBody.motion", NULL));
+    KLY_REQUIRE(edt_click(&t, "inspector.field.KlyRigidBody.motion", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "Kinematic", NULL));
+    KLY_REQUIRE(edt_click(&t, "Dynamic", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(kly_get(ecs, e, KlyRigidBody)->motion, KLY_MOTION_DYNAMIC);
+    KLY_REQUIRE(edt_click(&t, "inspector.field.KlyCollider.type", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT(kly_editor_ui_find(t.ed, "ConvexHull", NULL));
+    KLY_REQUIRE(edt_click(&t, "Box", false));
+    edt_frames(&t, 3);
+    KLY_EXPECT_EQ_INT(kly_get(ecs, e, KlyCollider)->type, KLY_SHAPE_BOX);
+    edt_shot(&t, "inspector_enums");
+    KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_EXPECT_EQ_INT(kly_get(ecs, e, KlyCollider)->type, KLY_SHAPE_MESH);
     edt_fini(&t);
 }
 

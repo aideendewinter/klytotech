@@ -106,6 +106,7 @@ typedef enum KlyCamBlendHint {
     KLY_CAM_HINT_SPHERICAL,     /* orbits the look-at targets: direction slerped, distance lerped */
     KLY_CAM_HINT_CYLINDRICAL,   /* the same about the vertical axis, height lerped */
 } KlyCamBlendHint;
+#define KLY_CAM_BLEND_HINT_NAMES "Linear Spherical Cylindrical" /* KLY_ENUM */
 
 /* What a spherical / cylindrical blend pivots on for a camera without a
  * look-at target (KlyCameraBrain.hint_pivot). */
@@ -115,13 +116,14 @@ typedef enum KlyCamHintPivot {
     KLY_CAM_PIVOT_FORWARD,         /* a point hint_distance along the camera's forward axis */
 } KlyCamHintPivot;
 
+#define KLY_CAM_BLEND_STYLE_NAMES "Cut Linear EaseInOut EaseIn EaseOut HardIn HardOut Custom" /* KlyCamBlendStyle */
 #define KLY_CAM_BLEND_RULE_FIELDS(F)                                    \
     F(uint64_t, from, KLY_ENTITY_GUID)                                  \
     F(uint64_t, to, KLY_ENTITY_GUID)                                    \
-    F(uint32_t, style, KLY_NONE)                                        \
+    F(uint32_t, style, KLY_ENUM(KLY_CAM_BLEND_STYLE_NAMES))             \
     F(float, time, KLY_UNITS("s"))                                      \
     F(uint64_t, curve, KLY_ASSET_REF_OF("@clip"))                       \
-    F(uint32_t, hint, KLY_NONE)
+    F(uint32_t, hint, KLY_ENUM(KLY_CAM_BLEND_HINT_NAMES))
 KLY_COMPONENT(KlyCamBlendRule, KLY_CAM_BLEND_RULE_FIELDS)
 
 typedef enum KlyCamBlendStyle {
@@ -170,7 +172,7 @@ typedef enum KlyCamBinding {
  * (seconds, in binding axes). */
 #define KLY_CAM_FOLLOW_FIELDS(F)                                        \
     F(KlyVec3, offset, KLY_UNITS("m"))                                  \
-    F(uint32_t, binding, KLY_NONE)                                      \
+    F(uint32_t, binding, KLY_ENUM("World Target TargetYaw"))            \
     F(KlyVec3, damping, KLY_UNITS("s"))
 KLY_COMPONENT(KlyCamFollow, KLY_CAM_FOLLOW_FIELDS)
 
@@ -261,7 +263,7 @@ typedef enum KlyCamFramingRotation {
     F(float, soft_w, KLY_RANGE(0.0, 2.0))                               \
     F(float, soft_h, KLY_RANGE(0.0, 2.0))                               \
     F(KlyVec3, damping, KLY_UNITS("s"))                                 \
-    F(uint32_t, rotation, KLY_NONE)                                     \
+    F(uint32_t, rotation, KLY_ENUM("Keep Fixed TargetYaw"))             \
     F(float, yaw, KLY_UNITS("deg"))                                     \
     F(float, pitch, KLY_RANGE(-89.0, 89.0) KLY_UNITS("deg"))            \
     F(float, rotation_damping, KLY_UNITS("s"))
@@ -298,14 +300,14 @@ typedef enum KlyCamGroupFit {
  * screen (fit). */
 #define KLY_CAM_GROUP_FRAMING_FIELDS(F)                                 \
     F(float, size, KLY_RANGE(0.01, 1.0))                                \
-    F(uint32_t, mode, KLY_NONE)                                         \
+    F(uint32_t, mode, KLY_ENUM("Zoom Dolly"))                           \
     F(float, min_fov, KLY_UNITS("deg"))                                 \
     F(float, max_fov, KLY_UNITS("deg"))                                 \
     F(float, min_distance, KLY_UNITS("m"))                              \
     F(float, max_distance, KLY_UNITS("m"))                              \
     F(float, damping, KLY_UNITS("s"))                                   \
     F(float, fov_now, KLY_READ_ONLY)                                    \
-    F(uint32_t, fit, KLY_NONE)
+    F(uint32_t, fit, KLY_ENUM("Sphere Box"))
 KLY_COMPONENT(KlyCamGroupFraming, KLY_CAM_GROUP_FRAMING_FIELDS)
 
 #define KLY_CAM_GROUP_MEMBER_FIELDS(F)                                  \
@@ -335,7 +337,7 @@ typedef enum KlyCamConfinerShape {
 } KlyCamConfinerShape;
 
 #define KLY_CAM_CONFINER_FIELDS(F)                                      \
-    F(uint32_t, shape, KLY_NONE)                                        \
+    F(uint32_t, shape, KLY_ENUM("Box Volume"))                          \
     F(KlyVec3, min, KLY_UNITS("m"))                                     \
     F(KlyVec3, max, KLY_UNITS("m"))                                     \
     F(uint64_t, volume, KLY_ENTITY_GUID)                                \
@@ -411,7 +413,7 @@ typedef enum KlyCamDeoccludeStrategy {
  *                       of the line of sight doesn't pump the camera);
  *   detect_only         report occlusion without moving the camera. */
 #define KLY_CAM_DEOCCLUDER_FIELDS(F)                                    \
-    F(uint32_t, strategy, KLY_NONE)                                     \
+    F(uint32_t, strategy, KLY_ENUM("PullForward PreserveHeight PreserveDistance")) \
     F(float, radius, KLY_RANGE(0.0, 10.0) KLY_UNITS("m"))               \
     F(uint32_t, layers, KLY_NONE)                                       \
     F(float, min_distance, KLY_UNITS("m"))                              \
@@ -450,13 +452,13 @@ KLY_COMPONENT(KlyCamStateCam, KLY_CAM_STATE_CAM_FIELDS)
     F(uint32_t, layer, KLY_NONE)                                        \
     F(KlyVec(KlyCamStateCam), cameras, KLY_NONE)                        \
     F(uint64_t, default_camera, KLY_ENTITY_GUID)                        \
-    F(uint32_t, blend_style, KLY_NONE)                                  \
+    F(uint32_t, blend_style, KLY_ENUM(KLY_CAM_BLEND_STYLE_NAMES))       \
     F(float, blend_time, KLY_UNITS("s"))                                \
     F(uint64_t, live, KLY_READ_ONLY)                                    \
     F(uint64_t, from, KLY_READ_ONLY)                                    \
     F(float, elapsed, KLY_READ_ONLY)                                    \
     F(KlyVec(KlyCamBlendRule), blends, KLY_NONE)                        \
-    F(uint32_t, style_now, KLY_READ_ONLY)                               \
+    F(uint32_t, style_now, KLY_READ_ONLY KLY_ENUM(KLY_CAM_BLEND_STYLE_NAMES)) \
     F(float, duration_now, KLY_READ_ONLY)                               \
     F(uint64_t, curve_now, KLY_READ_ONLY)
 KLY_COMPONENT(KlyStateDrivenCamera, KLY_STATE_DRIVEN_CAMERA_FIELDS)
@@ -467,7 +469,7 @@ KLY_COMPONENT(KlyStateDrivenCamera, KLY_STATE_DRIVEN_CAMERA_FIELDS)
  * one). override_*: the timeline's camera track for this tick (transient). */
 #define KLY_CAMERA_BRAIN_FIELDS(F)                                      \
     F(uint32_t, channel, KLY_NONE)                                      \
-    F(uint32_t, default_style, KLY_NONE)                                \
+    F(uint32_t, default_style, KLY_ENUM(KLY_CAM_BLEND_STYLE_NAMES))     \
     F(float, default_time, KLY_UNITS("s"))                              \
     F(uint64_t, default_curve, KLY_ASSET_REF_OF("@clip"))               \
     F(KlyVec(KlyCamBlendRule), blends, KLY_NONE)                        \
@@ -475,7 +477,7 @@ KLY_COMPONENT(KlyStateDrivenCamera, KLY_STATE_DRIVEN_CAMERA_FIELDS)
     F(uint64_t, from, KLY_READ_ONLY)                                    \
     F(float, elapsed, KLY_READ_ONLY)                                    \
     F(float, duration, KLY_READ_ONLY)                                   \
-    F(uint32_t, style, KLY_READ_ONLY)                                   \
+    F(uint32_t, style, KLY_READ_ONLY KLY_ENUM(KLY_CAM_BLEND_STYLE_NAMES)) \
     F(uint64_t, curve, KLY_READ_ONLY)                                   \
     F(bool, from_snapshot, KLY_READ_ONLY)                               \
     F(KlyVec3, snap_pos, KLY_HIDDEN)                                    \
@@ -487,10 +489,10 @@ KLY_COMPONENT(KlyStateDrivenCamera, KLY_STATE_DRIVEN_CAMERA_FIELDS)
     F(uint64_t, override_b, KLY_TRANSIENT)                              \
     F(float, override_t, KLY_TRANSIENT)                                 \
     F(float, override_weight, KLY_TRANSIENT)                            \
-    F(uint32_t, default_hint, KLY_NONE)                                 \
-    F(uint32_t, hint, KLY_READ_ONLY)                                    \
+    F(uint32_t, default_hint, KLY_ENUM(KLY_CAM_BLEND_HINT_NAMES))       \
+    F(uint32_t, hint, KLY_READ_ONLY KLY_ENUM(KLY_CAM_BLEND_HINT_NAMES)) \
     F(bool, relocate_blend, KLY_NONE)                                   \
-    F(uint32_t, hint_pivot, KLY_NONE)                                   \
+    F(uint32_t, hint_pivot, KLY_ENUM("PreviousTarget Forward"))         \
     F(float, hint_distance, KLY_UNITS("m"))                             \
     F(uint64_t, last_target, KLY_READ_ONLY)
 KLY_COMPONENT(KlyCameraBrain, KLY_CAMERA_BRAIN_FIELDS)

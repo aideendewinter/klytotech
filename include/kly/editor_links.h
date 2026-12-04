@@ -101,7 +101,10 @@ bool kly_editor_portal_look_through(KlyEditor *ed, uint64_t portal);
 /* New Effect: assets/fx/<name>.kfx (a dissolve), opened in the panel.
  * *guid (optional) is its asset GUID once the database has scanned it. */
 bool kly_editor_new_effect(KlyEditor *ed, const char *name, uint64_t *guid);
-/* Opens an effect by asset GUID or path relative to assets/ ("fx/x.kfx"). */
+/* Opens an effect by asset GUID or path relative to assets/ ("fx/x.kfx").
+ * While another one has unsaved changes it returns false and asks first
+ * (the unsaved-changes prompt, KLY_EDITOR_PROMPT_UNSAVED: Save writes that
+ * effect, Discard drops its changes; either then opens this one). */
 bool kly_editor_open_effect(KlyEditor *ed, uint64_t guid, const char *path);
 /* The open effect (NULL if none) and its path relative to assets/. */
 const KlyShiftFx *kly_editor_effect(const KlyEditor *ed, const char **path);

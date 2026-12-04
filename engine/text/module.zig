@@ -7,6 +7,6 @@ pub const files = [_][]const u8{
     "engine/text/msdf.c",
     "engine/text/atlas.c",
 };
-pub const uses = [_][]const u8{"text"};
+pub const uses = [_][]const u8{ "text", "ui_font" };
 pub const tests = [_][]const u8{"text"};
 pub const test_uses = [_][]const u8{ "test_fonts", "text_includes" };

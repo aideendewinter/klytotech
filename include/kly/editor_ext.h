@@ -195,12 +195,23 @@ KlyGraph *kly_editor_graph_shown(const KlyEditor *ed);
 /* The Graph panel's node selection (of the shown graph). */
 void kly_editor_graph_select(KlyEditor *ed, const KlyGraphId *nodes, uint32_t count);
 uint32_t kly_editor_graph_selection(const KlyEditor *ed, const KlyGraphId **nodes);
-/* Collapse to subgraph (the node context menu, Ctrl+G): the selected nodes
- * of the shown graph move into a new subgraph (`name`, NULL = the first
- * free "subgraph_N") with an instance in their place wired the same way
+/* Collapse to subgraph (the node context menu, Ctrl+G, after the name
+ * prompt): the selected nodes of the shown graph move into a new subgraph
+ * (`name`, NULL = the first free "subgraph_N"; 0 when another subgraph
+ * has the name) with an instance in their place wired the same way
  * (kly_graph_collapse), which becomes the selection. One undo step. Returns
  * the subgraph id, 0 when nothing was selected. */
 KlyGraphId kly_editor_graph_collapse(KlyEditor *ed, const char *name);
+/* Renames one of the open graph's subgraphs (undoable on the root graph).
+ * False for an empty name or one another subgraph has. */
+bool kly_editor_graph_rename_subgraph(KlyEditor *ed, KlyGraphId subgraph, const char *name);
+/* The panel's name prompt: subgraph 0 asks the name for Collapse to
+ * subgraph (the menu item and Ctrl+G open it, filled with the first free
+ * "subgraph_N"), else for renaming that subgraph (the breadcrumb's rename
+ * button, "Rename subgraph..." on an instance). Anchors
+ * graph.subgraph.name / .ok / .cancel. */
+void kly_editor_graph_name_prompt(KlyEditor *ed, KlyGraphId subgraph);
+bool kly_editor_graph_name_prompt_open(const KlyEditor *ed);
 /* Adds an instance of one of the open graph's subgraphs to the shown graph
  * (the add-node search lists them as "<name> (subgraph)"). */
 KlyGraphId kly_editor_graph_add_instance(KlyEditor *ed, KlyGraphId subgraph, KlyVec2 pos);

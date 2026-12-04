@@ -167,3 +167,38 @@ KLY_TEST(reflect_vector_of_structs) {
     kly_value_fini(reg, vid, &b, 1);
     kly_types_destroy(reg);
 }
+
+/* KLY_ENUM: names for an integer field, a hint only (same type and layout
+ * hash as without it), parsed with implicit and explicit values. */
+#define MOOD_FIELDS(F) F(uint32_t, mood, KLY_ENUM("Calm Angry=5 Furious"))
+KLY_COMPONENT(Mood, MOOD_FIELDS)
+KLY_COMPONENT_IMPL(Mood, MOOD_FIELDS)
+
+KLY_TEST(reflect_enum_names_hint) {
+    KlyStr names[8];
+    int64_t values[8];
+    KLY_REQUIRE(kly_enum_spec_parse("Calm Angry=5  Furious", names, values, 8) == 3);
+    KLY_EXPECT(kly_str_eq_c(names[0], "Calm") && values[0] == 0);
+    KLY_EXPECT(kly_str_eq_c(names[1], "Angry") && values[1] == 5);
+    KLY_EXPECT(kly_str_eq_c(names[2], "Furious") && values[2] == 6);
+    KLY_EXPECT_EQ_INT(kly_enum_spec_parse("", names, values, 8), 0);
+    KLY_EXPECT_EQ_INT(kly_enum_spec_parse("A B C D", names, values, 2), 4); /* the count, past cap */
+    KlyStr n;
+    KLY_EXPECT(kly_enum_spec_name("Static Kinematic Dynamic", 2, &n) && kly_str_eq_c(n, "Dynamic"));
+    KLY_EXPECT(!kly_enum_spec_name("Static Kinematic Dynamic", 3, &n));
+    KlyTypeRegistry *reg = kly_types_create();
+    KlyTypeId id = kly_types_register(reg, Mood__kly_desc());
+    KLY_REQUIRE(id);
+    const KlyTypeDesc *d = kly_types_get(reg, id);
+    KLY_EXPECT_EQ_INT(d->fields[0].type, KLY_TYPE_U32);
+    KLY_EXPECT_STR(d->fields[0].enum_names, "Calm Angry=5 Furious");
+    uint64_t with = d->layout_hash;
+    typedef struct MoodPlain { uint32_t mood; } MoodPlain;
+    static const KlyFieldDesc plain_fields[] = { { .name = "mood", .type = KLY_TYPE_U32, .offset = 0 } };
+    KlyTypeId pid = kly_types_register(reg, &(KlyTypeDesc){ .name = "MoodPlain", .kind = KLY_KIND_STRUCT, .size = sizeof(MoodPlain),
+                                                            .align = _Alignof(MoodPlain), .fields = plain_fields, .field_count = 1 });
+    KLY_REQUIRE(pid);
+    /* the hint isn't layout: the same field without it hashes the same */
+    KLY_EXPECT_EQ_U64(kly_types_get(reg, pid)->layout_hash, with);
+    kly_types_destroy(reg);
+}

@@ -5,8 +5,12 @@
  * the effect's composite at the blend's t (kly_shift_blend). Built-in
  * composites map onto the renderer's shift composite pass; a custom
  * composite draws with the shader registered under its name
- * (kly_renderer_shift_shader; a crossfade until it is). With
- * render.shift.quality = simplified every effect draws as a crossfade.
+ * (kly_renderer_shift_shader; a crossfade until it is). The effect's
+ * per-world `post` (desaturate, distortion, tint) applies to each view
+ * before the composite, scaled by the blend: the source's by 1 - t, the
+ * destination's by t (distortion 1 = a ripple of 5% of the screen). With
+ * render.shift.quality = simplified every effect draws as a crossfade
+ * without post.
  * Presentation only. Separate from shift.h because ecs.h cannot be mixed
  * with the renderer headers. */
 #ifndef KLY_SHIFT_RENDER_H

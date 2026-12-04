@@ -1523,6 +1523,15 @@ typedef enum KlyShiftEffect {
     KLY_SHIFT_HEAT_HAZE,   /* both views rippled (strongest mid-blend), cross-faded */
 } KlyShiftEffect;
 
+/* A world's post-process during a shift: desaturation (0..1), then a tint
+ * multiplier ((1, 1, 1) = none), read through a ripple of distortion
+ * (amplitude in uv, 0 = none). */
+typedef struct KlyShiftPost {
+    float desaturate;
+    float distortion;
+    KlyVec3 tint;
+} KlyShiftPost;
+
 typedef struct KlyShiftComposite {
     KlyRgTexture from_color, from_depth;
     KlyRgTexture to_color, to_depth;
@@ -1535,6 +1544,11 @@ typedef struct KlyShiftComposite {
     /* A custom composite registered with kly_renderer_shift_shader (NULL =
      * the built-in `effect`); one that isn't registered draws as a crossfade. */
     const char *custom;
+    /* Each world's post-process (a .kfx `post`, already scaled by the
+     * blend), applied to its view before the composite (custom composites
+     * get it through the module's colour reads); none unless post is set. */
+    bool post;
+    KlyShiftPost from_post, to_post;
 } KlyShiftComposite;
 
 /* World-shift blend of two views of the same camera into a new texture. */
@@ -1554,7 +1568,8 @@ KlyRgTexture kly_render_add_shift_composite(KlyRenderGraph *g, KlyRenderer *r, c
  * per output pixel (pos.xy = pixel centre) and returns the blended colour
  * in the renderer's colour format (display values, after post-processing).
  * The module gives it both views of the camera and the blend state:
- * from_color / to_color (texel loads, or bilinear by uv), from_depth /
+ * from_color / to_color (texel loads, or bilinear by uv; each world's
+ * post-process already applied), from_depth /
  * to_depth (1 = background), shift_t() (the "t" curve), shift_params()
  * (the effect's extra curves in file order), shift_center() (the player on
  * screen, uv) and shift_size() (pixels). Nothing else may be bound: every
