@@ -447,13 +447,15 @@ uint32_t kly_runtime_shader_error_count(const KlyRuntime *rt);
 const KlyGraphDiagList *kly_runtime_shader_error(const KlyRuntime *rt, uint32_t index, uint64_t *graph);
 /* Physics content the runtime builds itself: static colliders for solved
  * tiles (one triangle-mesh body per chunk of 8 x 8 tile columns of a zone,
- * Opening-layer tiles excluded: doors and windows are gameplay's), shapes
- * for asset-backed colliders (KlyCollider.asset, cached by asset GUID, cook
- * key and type) and character controllers. */
+ * Opening-layer tiles excluded: doors and windows are gameplay's, and a
+ * door tile brings its own collision box through its tileset's `spawn`,
+ * KlyTileDef.spawn), shapes for asset-backed colliders (KlyCollider.asset,
+ * cached by asset GUID, cook key and type) and character controllers. */
 typedef struct KlyRuntimePhysicsStats {
     uint32_t tile_chunks;       /* tile collider chunks of instantiated zones */
     uint32_t tile_bodies;       /* of which have a body (some are empty) */
     uint64_t tile_builds;       /* chunk meshes built so far */
+    uint64_t tile_spawns;       /* entities tiles' spawns made so far */
     uint32_t asset_shapes;      /* cached asset collider shapes */
     uint32_t characters;        /* live character controllers */
     /* The last load's physics restore, over every world: bodies,

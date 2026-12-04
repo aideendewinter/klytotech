@@ -4,6 +4,7 @@
  * command in one registry shared with extensions (kly/editor_ext.h). */
 #include "ed_imgui.h"
 #include "ed_internal.h"
+#include "kly/editor_links.h"
 #include "kly/ecs.h"
 #include "kly/editor_undo.h"
 #include "kly/world.h"
@@ -123,6 +124,16 @@ static bool cmd_focus(KlyEditor *ed, void *u) {
     return true;
 }
 
+static bool cmd_add_portal(KlyEditor *ed, void *u) {
+    (void)u;
+    if (!ed->project) return false;
+    ed_portal_add_request(ed);
+    return true;
+}
+static bool cmd_link_portal(KlyEditor *ed, void *u) {
+    return ed->project && kly_editor_portal_link_tool(ed, 0, u != NULL);
+}
+
 static void reg(KlyEditor *ed, const char *name, const char *label, const char *menu, const char *shortcut, EdCommandFn fn,
                 void *user, int key, uint32_t mods) {
     EdCommand c = { 0 };
@@ -159,6 +170,9 @@ void ed_builtin_commands(KlyEditor *ed) {
     reg(ed, "edit.delete", KUI_ICON_TRASH "  Delete", "Edit", "Del", cmd_delete, NULL, KLY_KEY_DELETE, 0);
     reg(ed, "edit.create_entity", KUI_ICON_PLUS "  Create Entity", "Edit", "Ctrl+N", cmd_create, NULL, KLY_KEY_N, ImGuiMod_Ctrl);
     reg(ed, "edit.focus", "Focus Selection", "Edit", "F", cmd_focus, NULL, KLY_KEY_F, 0);
+    reg(ed, "portal.add", KUI_ICON_PLUS "  Add Portal...", "Edit", NULL, cmd_add_portal, NULL, 0, 0);
+    reg(ed, "portal.link", KUI_ICON_LINK "  Link Portal To...", "Edit", NULL, cmd_link_portal, NULL, 0, 0);
+    reg(ed, "portal.link_one_way", KUI_ICON_LINK "  Link Portal One-Way To...", "Edit", NULL, cmd_link_portal, (void *)1, 0, 0);
     reg(ed, "tools.move", KUI_ICON_MOVE "  Move", "Tools", "W", cmd_gizmo, (void *)(intptr_t)ED_GIZMO_MOVE, KLY_KEY_W, 0);
     reg(ed, "tools.rotate", KUI_ICON_ROTATE "  Rotate", "Tools", "E", cmd_gizmo, (void *)(intptr_t)ED_GIZMO_ROTATE, KLY_KEY_E, 0);
     reg(ed, "tools.scale", KUI_ICON_SCALE "  Scale", "Tools", "R", cmd_gizmo, (void *)(intptr_t)ED_GIZMO_SCALE, KLY_KEY_R, 0);
@@ -171,6 +185,7 @@ void ed_builtin_commands(KlyEditor *ed) {
         { "view.graph", "Graph" }, { "view.shader_graph", "Shader Graph" }, { "view.project_settings", "Project Settings" },
         { "view.world_settings", "World Settings" }, { "view.environment", "Environment" }, { "view.input_map", "Input Map" },
         { "view.material", "Material" }, { "view.ui_layout", "UI Layout" }, { "view.ui_preview", "UI Preview" },
+        { "view.links", "Links" }, { "view.effects", "Effects" },
     };
     for (uint32_t i = 0; i < KLY_ARRAY_COUNT(panels); i++)
         reg(ed, panels[i][0], panels[i][1], NULL, NULL, cmd_panel, (void *)panels[i][1], 0, 0);

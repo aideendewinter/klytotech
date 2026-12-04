@@ -546,7 +546,7 @@ KLY_COMPONENT(KlyRigidBody, KLY_RIGID_BODY_FIELDS)
  * per mesh node). */
 #define KLY_COLLIDER_FIELDS(F)                                      \
     F(uint32_t, type, KLY_NONE)                                     \
-    F(KlyVec3, half_extents, KLY_UNITS("m"))                        \
+    F(KlyVec3, half_extents, KLY_UNITS("m") KLY_HALF_EXTENTS)       \
     F(float, radius, KLY_RANGE(0.0, 1e6) KLY_UNITS("m"))            \
     F(float, half_height, KLY_RANGE(0.0, 1e6) KLY_UNITS("m"))       \
     F(uint64_t, asset, KLY_ASSET_REF_OF("model"))
