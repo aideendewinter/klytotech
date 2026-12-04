@@ -442,7 +442,7 @@ KLY_COMPONENT(KlyAnimNodeState, KLY_ANIM_NODE_STATE_FIELDS)
     F(KlyString, conditions, KLY_NONE)
 KLY_COMPONENT(KlyAnimNodeTransition, KLY_ANIM_NODE_TRANSITION_FIELDS)
 #define KLY_ANIM_NODE_CLIP_FIELDS(F)                             \
-    F(uint64_t, clip, KLY_ASSET_REF)                             \
+    F(uint64_t, clip, KLY_ASSET_REF_OF("@clip"))                 \
     F(bool, loop, KLY_NONE)                                      \
     F(float, speed, KLY_NONE)
 KLY_COMPONENT(KlyAnimNodeClip, KLY_ANIM_NODE_CLIP_FIELDS)
@@ -523,7 +523,7 @@ KLY_COMPONENT(KlyAnimLayerState, KLY_ANIM_LAYER_STATE_FIELDS)
  * (synced by name when the graph changes). `layers[i].weight` may be set
  * by gameplay. ready: the state was initialised for this graph. */
 #define KLY_ANIMATOR_FIELDS(F)                                   \
-    F(uint64_t, graph, KLY_ASSET_REF)                            \
+    F(uint64_t, graph, KLY_ASSET_REF_OF("kgraph:animation"))     \
     F(float, speed, KLY_RANGE(-100.0, 100.0))                    \
     F(bool, playing, KLY_NONE)                                   \
     F(uint32_t, root_motion, KLY_NONE)                           \

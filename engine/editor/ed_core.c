@@ -226,6 +226,10 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     copy_strings((void *)&ed->play_args, desc->play_child_args, desc->play_child_arg_count);
     copy_strings((void *)&ed->ext_dirs, desc->extension_dirs, desc->extension_dir_count);
     ed->desc.play_child_exe = desc->play_child_exe ? kly_strdup(desc->play_child_exe) : NULL;
+    if (desc->host) ed->host = *desc->host;
+    ed->desc.host = NULL;
+    if (desc->projects_dir) snprintf(ed->projects_dir, sizeof ed->projects_dir, "%s", desc->projects_dir);
+    ed->desc.projects_dir = NULL;
     ed->light = desc->light_theme;
     ed->scale = desc->ui_scale > 0 ? desc->ui_scale : 1.0f;
     ed->first_frame = true;
@@ -312,6 +316,7 @@ void kly_editor_destroy(KlyEditor *ed) {
     ed_play_destroy(ed->play);
     ed->play = NULL;
     kly_editor_close_project(ed);
+    ed_prompt_free(ed);
     ed_ext_destroy(ed->ext);
     ed->ext = NULL;
     ed_shader_free(ed);
@@ -346,6 +351,7 @@ void kly_editor_destroy(KlyEditor *ed) {
     kly_vec_free(&ed->shadowed_panels);
     kly_vec_free(&ed->shadowed_commands);
     kly_map_free(&ed->anchors);
+    kly_map_free(&ed->kgraph_types);
     kly_vec_free(&ed->anchor_rects);
     kly_vec_free(&ed->queued);
     kly_vec_free(&ed->vp.pick);
@@ -422,13 +428,20 @@ static void menu_bar(KlyEditor *ed) {
             for (uint32_t i = 0; i < ed->commands.len; i++) {
                 EdCommand *c = &ed->commands.data[i];
                 if (strcmp(c->menu, menus[m]) != 0) continue;
-                if (igMenuItem_Bool(c->label, c->shortcut[0] ? c->shortcut : NULL, false, true)) {
+                bool enabled = ed->project || strncmp(c->name, "file.", 5) != 0 || !strcmp(c->name, "file.new_project") ||
+                               !strcmp(c->name, "file.open_project") || !strcmp(c->name, "file.quit");
+                if (igMenuItem_Bool(c->label, c->shortcut[0] ? c->shortcut : NULL, false, enabled)) {
                     char name[64];
                     snprintf(name, sizeof name, "%s", c->name);
                     kly_editor_run_command(ed, name);
                     break; /* the command list may have changed */
                 }
                 ed_kui_anchor(c->label);
+                ed_kui_anchor(c->name); /* "file.save": found by command name too */
+                if (strcmp(menus[m], "File") == 0) ed_file_menu_extra(ed, c->name);
+                if (!strcmp(c->name, "file.save_all") || !strcmp(c->name, "file.import_assets") ||
+                    !strcmp(c->name, "file.close_project"))
+                    igSeparator();
             }
             igEndMenu();
         } else {
@@ -475,7 +488,7 @@ static void toolbar(KlyEditor *ed, float y, float w, float h) {
     ed_kui_anchor("crumb.zone");
     igPopStyleColor(1);
     if (igBeginPopup("crumb_project", 0)) {
-        if (igMenuItem_Bool(KUI_ICON_SAVE "  Save", "Ctrl+S", false, true)) kly_editor_save(ed);
+        if (igMenuItem_Bool(KUI_ICON_SAVE "  Save All", "Ctrl+Shift+S", false, true)) kly_editor_save(ed);
         if (igMenuItem_Bool(KUI_ICON_FOLDER "  Close project", NULL, false, true)) kly_editor_run_command(ed, "file.close_project");
         igEndPopup();
     }
@@ -651,6 +664,7 @@ static void draw_panels(KlyEditor *ed) {
         }
         bool vis = igBegin(title, &p->open, ImGuiWindowFlags_NoCollapse);
         if (p->no_padding) igPopStyleVar(1);
+        if (igIsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) snprintf(ed->focused_panel, sizeof ed->focused_panel, "%s", p->name);
         ImVec2 pos = igGetWindowPos(), sz = igGetWindowSize();
         char an[96];
         snprintf(an, sizeof an, "panel.%s", p->name);
@@ -741,8 +755,9 @@ static void project_shell(KlyEditor *ed, float dt, float w, float h) {
             igEndPopup();
         }
     }
+    ed_prompt_draw(ed);
     toast_and_message(ed, dt, w, h);
-    shortcuts(ed);
+    if (!ed_prompt_open(ed)) shortcuts(ed);
 }
 
 bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height) {
@@ -755,23 +770,34 @@ bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height) 
     ed->frame_dt = io->DeltaTime;
     ed->width = width;
     ed->height = height;
-    for (uint32_t i = 0; i < ed->queued.len; i++)
-        if (ed_platform_feed(ed, &ed->queued.data[i])) ed->quit = true;
+    bool close_asked = false;
+    for (uint32_t i = 0; i < ed->queued.len; i++) {
+        if (ed->queued.data[i].type == KLY_EVENT_WINDOW_FOCUS_GAINED) ed_files_poll_soon(ed); /* back from another app */
+        if (ed_platform_feed(ed, &ed->queued.data[i])) close_asked = true;
+    }
     kly_vec_clear(&ed->queued);
+    if (close_asked && !ed_prompt_open(ed)) kly_editor_request_quit(ed); /* asks first when anything is unsaved */
     ed->tooltip[0] = 0;
 
     ed_ext_update(ed);
     ed_play_update(ed);
     ed_modules_update(ed);
     if (ed->project) ed_zones_update(ed);
+    if (ed->project && !ed_prompt_open(ed)) ed_files_update(ed);
     if (ed->project) ed_asset_db_update(ed);
     if (ed->project) ed_anim_update(ed, io->DeltaTime);
     ed_shader_update(ed);
 
     igNewFrame();
     ed_kui_begin_frame(ed);
-    if (ed->screen == ED_SCREEN_WELCOME || !ed->project) ed_welcome_draw(ed);
-    else project_shell(ed, io->DeltaTime, (float)width, (float)height);
+    if (ed->screen == ED_SCREEN_WELCOME || !ed->project) {
+        ed_welcome_draw(ed);
+        ed_prompt_draw(ed);
+        toast_and_message(ed, io->DeltaTime, (float)width, (float)height);
+    } else {
+        project_shell(ed, io->DeltaTime, (float)width, (float)height);
+    }
+    ed_title_update(ed);
     igRender();
     ed->draw_data = igGetDrawData();
     if (!ed->gpu && ed->draw_data && ed->draw_data->Textures) {

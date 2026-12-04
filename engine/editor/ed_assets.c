@@ -561,6 +561,8 @@ KlyEntity kly_editor_place_asset(KlyEditor *ed, uint64_t guid, KlyVec3 local_pos
     return e;
 }
 
+static const char *base_name(const char *path);
+
 /* Viewport drop target (called right after the viewport image item). */
 void ed_asset_drop_target(KlyEditor *ed) {
     if (!igBeginDragDropTarget()) return;
@@ -570,9 +572,11 @@ void ed_asset_drop_target(KlyEditor *ed) {
         memcpy(&guid, pl->Data, sizeof guid);
         ImVec2 m = igGetMousePos();
         KlyAssetInfo info;
-        if (ed->assets && ed->assets->db && kly_assets_info(ed->assets->db, guid, &info) &&
-            (int)info.type == kly_shader_graph_material_type()) {
+        bool known = ed->assets && ed->assets->db && kly_assets_info(ed->assets->db, guid, &info);
+        if (known && (int)info.type == kly_shader_graph_material_type()) {
             if (!kly_editor_drop_material(ed, m.x, m.y, guid)) ed_toast(ed, "Drop materials on a mesh");
+        } else if (known && info.type != KLY_ASSET_MODEL) {
+            ed_toast(ed, "Only models can be placed; drop %s on an Inspector field", base_name(info.path));
         } else {
             KlyVec3 ro, rd;
             ed_viewport_ray(ed, m.x, m.y, &ro, &rd);
@@ -643,11 +647,13 @@ static bool asset_tile(KlyEditor *ed, const KlyAssetInfo *info, float size, bool
     snprintf(an, sizeof an, "asset.%s", info->path);
     ed_kui_anchor(an);
     bool material = (int)info->type == kly_shader_graph_material_type();
-    if ((info->type == KLY_ASSET_MODEL || material) && igBeginDragDropSource(0)) {
+    if (igBeginDragDropSource(0)) { /* every asset: Inspector reference fields take them */
         igSetDragDropPayload(ED_ASSET_PAYLOAD, &info->ref, sizeof info->ref, 0);
-        kui_text("%s %s", material ? KUI_ICON_BRUSH : KUI_ICON_CUBE, base_name(info->path));
-        kui_text_dim(material ? "Drop on a mesh in the viewport to give it this material"
-                              : "Drop on the viewport to place it in the active zone");
+        kui_text("%s %s", material ? KUI_ICON_BRUSH : info->type == KLY_ASSET_MODEL ? KUI_ICON_CUBE : KUI_ICON_FILE,
+                 base_name(info->path));
+        kui_text_dim(material ? "Drop on a mesh in the viewport to give it this material, or on an Inspector field"
+                     : info->type == KLY_ASSET_MODEL ? "Drop on the viewport to place it in the active zone, or on an Inspector field"
+                                                     : "Drop on a matching field in the Inspector");
         igEndDragDropSource();
     }
     ImDrawList *dl = igGetWindowDrawList();
@@ -720,7 +726,7 @@ static void details(KlyEditor *ed) {
         a->rename_for = info.ref;
     }
     if (kui_props_begin("asset")) {
-        kui_prop_readonly("GUID", "0x%016llx", (unsigned long long)info.ref);
+        kui_prop_id("GUID", info.ref);
         kui_prop_readonly("Type", "%s", type_label(info.type));
         kui_prop_readonly("Cook", "%s%s", state_label(info.cook_state), info.warnings ? " (with warnings)" : "");
         ed_kui_anchor("asset.cook_state");

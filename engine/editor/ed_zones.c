@@ -71,21 +71,26 @@ static bool load_zone(KlyEditor *ed, KlyWorld *w, EdResident *r) {
         kly_free(text);
     }
     r->loaded = true;
+    /* What the editor would write for it now: unsaved once that changes. */
+    KlyStrBuf gen = { 0 };
+    if (ok && kly_zone_write(w, r->key, &gen)) /* no file yet: an empty zone is what it means */
+        ed_files_set_gen(ed, kly_sb_cstr(&path), ed_files_text_hash(&gen));
+    kly_sb_free(&gen);
     kly_sb_free(&path);
     kly_sb_free(&err);
     return ok;
 }
 
+/* Writes the zone's file if its content changed (ed_files_write skips
+ * identical bytes and refuses files changed on disk). */
 static bool save_zone(KlyEditor *ed, KlyWorld *w, EdResident *r) {
     KlyStrBuf text = { 0 }, path = { 0 };
     bool ok = kly_zone_write(w, r->key, &text);
     if (ok) {
         kly_project_zone_path(w, r->anchor, ed->root, &path);
-        KlyStr dir = kly_path_dirname(kly_sb_str(&path));
-        char d[600];
-        snprintf(d, sizeof d, "%.*s", KLY_STR_ARG(dir));
-        kly_fs_mkdirs(d);
-        ok = kly_fs_write(kly_sb_cstr(&path), text.data, text.len);
+        uint64_t h = ed_files_text_hash(&text);
+        ok = ed_files_write(ed, kly_sb_cstr(&path), text.data ? text.data : "", text.len, NULL);
+        if (ok) ed_files_set_gen(ed, kly_sb_cstr(&path), h);
     }
     if (ok && r->dirty) {
         r->dirty = false;
@@ -231,6 +236,28 @@ KlyZoneKey ed_zones_materialize_active(KlyEditor *ed) {
     return key;
 }
 
+bool ed_zones_reload(KlyEditor *ed, KlyZoneKey key) {
+    EdResident *r = ed_zones_find(ed, key);
+    KlyWorld *w = NULL;
+    if (!r || !r->loaded || !kly_project_zone_resolve(ed->project, key, &w) || !w) return false;
+    uint64_t sel = ed->selected && ed_entity_zone(ed, ed->selected) == key ? kly_entity_guid(ed->ecs, ed->selected) : 0;
+    kly_zone_despawn(w, key);
+    r->loaded = false;
+    r->dirty = false;
+    bool ok = load_zone(ed, w, r);
+    r->revision++;
+    r->hlod_stale = true;
+    if (ed->selected && !kly_entity_alive(ed->ecs, ed->selected)) ed->selected = 0;
+    if (sel) {
+        KlyEntity e = kly_entity_by_guid(ed->ecs, sel);
+        if (e) ed->selected = e;
+    }
+    /* Undo steps may point at entities that are gone: start a new history. */
+    if (ed->undo) kly_undo_clear(ed->undo);
+    ed->zones.undo_seen = ed->undo ? kly_undo_revision(ed->undo) : 0;
+    return ok;
+}
+
 void ed_zones_mark_dirty(KlyEditor *ed, KlyZoneKey key) {
     EdResident *r = ed_zones_find(ed, key);
     if (r) {
@@ -245,7 +272,9 @@ bool ed_zones_save_all(KlyEditor *ed) {
         if (!r->loaded) continue;
         KlyWorld *w = NULL;
         if (!kly_project_zone_resolve(ed->project, r->key, &w) || !w) continue;
-        if (r->dirty) ok &= save_zone(ed, w, r); /* unedited zones keep their files as written */
+        /* Only zones with changes: edited (dirty), or whose serialization
+         * moved away from what was loaded (an edit that missed the flag). */
+        if (ed_zone_unsaved(ed, r, true)) ok &= save_zone(ed, w, r);
     }
     ed_zones_refresh(ed); /* unloads saved zones that are no longer resident */
     uint32_t q = 0;

@@ -202,6 +202,25 @@ project files, take the snapshot, wait for asset cooks, build the game
 modules with the runtime's own build (so the child's build is a cache hit),
 then launch the child, which must reach its first tick within a timeout.
 
+The editor never loses or overwrites work silently. It keeps a ledger of
+the project files it reads and writes (content hash as last seen, and the
+hash of its own serialization of zones, worlds, links and the project), so
+Save writes only files whose content changed, the window title carries a
+`*` while anything is unsaved, and quitting, closing or switching projects
+asks Save / Discard / Cancel. The ledger is compared with the disk every
+second: a file changed outside the editor is reloaded when the editor has
+no unsaved changes to it, and otherwise prompted for (Reload, Keep Mine,
+Show Both); a file changed on disk is never written until that is decided.
+Native file dialogs come from the host (SDL3's, through the platform
+layer), with a typed path as the fallback.
+
+Reflected fields say what they reference (`KLY_ENTITY_REF`,
+`KLY_ENTITY_GUID`, `KLY_ZONE_REF`, `KLY_ASSET_REF_OF("kmat")`, see
+`kly/reflect.h`), and the Inspector gives them pickers: entities picked in
+the viewport or outliner, zones on the Zone Map, assets filtered by kind
+and dropped from the Assets panel. IDs are shown as the files store them
+(decimal), with Copy buttons.
+
 The editor owns the project's asset database and cooks in the background;
 it polls for changes every 30 frames, and recooked models and textures
 replace the old ones in the viewport (the renderer keys textures by GUID

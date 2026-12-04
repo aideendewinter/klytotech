@@ -212,7 +212,7 @@ uint32_t kly_anim_library_import_model(KlyAnimLibrary *lib, const KlyModelView *
  * stretch-to recorded on their first evaluation (NaN = none yet);
  * captured_setup: the setup they belong to (a new setup starts over). */
 #define KLY_ANIM_RIG_FIELDS(F)              \
-    F(uint64_t, skeleton, KLY_ASSET_REF)    \
+    F(uint64_t, skeleton, KLY_ASSET_REF_OF("@skeleton")) \
     F(uint64_t, setup, KLY_ASSET_REF)       \
     F(KlyVec(float), captured, KLY_READ_ONLY) \
     F(uint64_t, captured_setup, KLY_HIDDEN)
@@ -220,7 +220,7 @@ KLY_COMPONENT(KlyAnimRig, KLY_ANIM_RIG_FIELDS)
 
 
 #define KLY_ANIM_PLAYER_FIELDS(F)                                \
-    F(uint64_t, clip, KLY_ASSET_REF)                             \
+    F(uint64_t, clip, KLY_ASSET_REF_OF("@clip"))                 \
     F(float, time, KLY_UNITS("s"))                               \
     F(float, speed, KLY_RANGE(-100.0, 100.0))                    \
     F(bool, playing, KLY_NONE)                                   \
@@ -237,10 +237,10 @@ KLY_COMPONENT(KlyAnimPlayer, KLY_ANIM_PLAYER_FIELDS)
  * of the mesh's own (0 = the model's materials, or those its glTF
  * materials name in their extras). */
 #define KLY_SKINNED_MESH_FIELDS(F)          \
-    F(uint64_t, mesh, KLY_ASSET_REF)        \
+    F(uint64_t, mesh, KLY_ASSET_REF_OF("@skinned_mesh")) \
     F(uint64_t, rig, KLY_ENTITY_REF)        \
     F(bool, dual_quaternion, KLY_NONE)      \
-    F(uint64_t, material, KLY_ASSET_REF)
+    F(uint64_t, material, KLY_ASSET_REF_OF("kmat"))
 KLY_COMPONENT(KlySkinnedMesh, KLY_SKINNED_MESH_FIELDS)
 
 #define KLY_VISIBILITY_FIELDS(F) F(bool, visible, KLY_NONE)
@@ -248,17 +248,17 @@ KLY_COMPONENT(KlyVisibility, KLY_VISIBILITY_FIELDS)
 
 #define KLY_FLIPBOOK_FIELDS(F)              \
     F(uint32_t, frame, KLY_NONE)            \
-    F(uint64_t, model, KLY_ASSET_REF)       \
+    F(uint64_t, model, KLY_ASSET_REF_OF("model")) \
     F(uint32_t, mesh, KLY_NONE)             \
-    F(uint64_t, material, KLY_ASSET_REF)    \
-    F(uint64_t, image, KLY_ASSET_REF)
+    F(uint64_t, material, KLY_ASSET_REF_OF("kmat")) \
+    F(uint64_t, image, KLY_ASSET_REF_OF("image"))
 KLY_COMPONENT(KlyFlipbook, KLY_FLIPBOOK_FIELDS)
 
 /* offset in [0, 1] along the spline's length; follow: orient the entity's
  * -Z along the path with +Y towards the spline's up. Written to KlyTransform
  * each tick (spline points are in the entity's zone space). */
 #define KLY_FOLLOW_PATH_FIELDS(F)           \
-    F(uint64_t, spline, KLY_ASSET_REF)      \
+    F(uint64_t, spline, KLY_ASSET_REF_OF("kspline")) \
     F(float, offset, KLY_RANGE(0.0, 1.0))   \
     F(bool, follow, KLY_NONE)
 KLY_COMPONENT(KlyFollowPath, KLY_FOLLOW_PATH_FIELDS)

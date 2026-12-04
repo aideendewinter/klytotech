@@ -246,6 +246,7 @@ static bool save_one(EdAnim *a, const EdRigDirty *dt) {
     if (kly_anim_library_setup_file(a->lib, dt->id, &path, &ordinal) && kly_kdl_parse_file(&d, path) && nth_rig(&d, ordinal)) {
         replace_children(&d, nth_rig(&d, ordinal), s, skel);
         ok = kly_kdl_write_file(&d, path);
+        if (ok) ed_files_synced(a->ed, path);
     } else {
         /* made here: a file of its own */
         kly_kdl_free(&d);
@@ -269,10 +270,11 @@ static bool save_one(EdAnim *a, const EdRigDirty *dt) {
         kly_fs_mkdirs(ds);
         kly_free(ds);
         ok = kly_kdl_write_file(&d, kly_sb_cstr(&p));
+        if (ok) ed_files_synced(a->ed, kly_sb_cstr(&p));
         kly_sb_free(&p);
     }
     kly_kdl_free(&d);
-    if (!ok) kly_log_error("editor: could not write the rig setup %016llx", (unsigned long long)dt->id);
+    if (!ok) kly_log_error("editor: could not write the rig setup %llu", (unsigned long long)dt->id);
     return ok;
 }
 
@@ -462,7 +464,7 @@ static void target_label(EdAnim *a, uint32_t i, char *out, size_t cap) {
 static void spline_label(EdAnim *a, uint64_t id, char *out, size_t cap) {
     const char *nm = kly_anim_library_spline_name(a->lib, id);
     if (nm) snprintf(out, cap, "%s", nm);
-    else if (id) snprintf(out, cap, "0x%llx%s", (unsigned long long)id, kly_anim_library_spline(a->lib, id) ? "" : " (missing)");
+    else if (id) snprintf(out, cap, "%llu%s", (unsigned long long)id, kly_anim_library_spline(a->lib, id) ? "" : " (missing)");
     else snprintf(out, cap, "(none)");
 }
 
@@ -918,7 +920,7 @@ void ed_anim_rig_panel(KlyEditor *ed, void *user) {
         return;
     }
     if (!rc->setup || !kly_anim_library_setup(a->lib, rc->setup)) {
-        kui_text_dim(rc->setup ? "Rig setup %016llx isn't loaded." : "This rig has no setup.", (unsigned long long)rc->setup);
+        kui_text_dim(rc->setup ? "Rig setup %llu isn't loaded." : "This rig has no setup.", (unsigned long long)rc->setup);
         if (kui_button_primary("New rig setup")) new_setup(a, e, rc->skeleton);
         ed_kui_anchor("rig.new");
         return;
@@ -934,7 +936,7 @@ void ed_anim_rig_panel(KlyEditor *ed, void *user) {
     const char *nm = kly_entity_name(ed->ecs, e);
     kui_text("%s", nm ? nm : "entity");
     kui_same_line();
-    kui_text_dim("setup %016llx", (unsigned long long)r->id);
+    kui_text_dim("setup %llu", (unsigned long long)r->id);
     if (r->status[0]) kui_text_error("%s", r->status);
     int remove = -1;
     /* constraints */

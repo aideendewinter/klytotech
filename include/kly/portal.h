@@ -82,7 +82,7 @@ KLY_EXTERN_C_BEGIN
  * (KlyPortalSystemDesc.resolve_face) or set with kly_portal_set_face; the
  * link fields mirror the link registry. Both are transient. */
 #define KLY_PORTAL_FIELDS(F)                                       \
-    F(uint64_t, mesh, KLY_ASSET_REF)                               \
+    F(uint64_t, mesh, KLY_ASSET_REF_OF("model"))                   \
     F(uint32_t, face, KLY_NONE)                                    \
     F(uint64_t, guid, KLY_READ_ONLY)                               \
     F(uint32_t, quality, KLY_NONE)                                 \

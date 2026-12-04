@@ -86,9 +86,14 @@ void ed_terrain_shader_changed(KlyEditor *ed) {
 static KlyTerrain *terrain_for(EdTerrain *et, KlyWorld *w) {
     if (!w) return NULL;
     kly_vec_foreach(EdTerrainWorld, tw, &et->worlds) if (tw->world == w) return tw->terrain;
+    /* The world file gets the terrain's settings (defaults included) on
+     * save; that normalization alone isn't an unsaved change. */
+    bool clean = ed_files_world_clean(et->ed, w);
     KlyTerrain *t = kly_terrain_create(&(KlyTerrainDesc){ .world = w, .root = et->ed->root });
     terrain_offsets_refresh(et, t);
     kly_vec_push(&et->worlds, (EdTerrainWorld){ w, t });
+    kly_terrain_settings_to_world(w, kly_terrain_settings(t));
+    if (clean) ed_files_world_rebase(et->ed, w);
     return t;
 }
 
@@ -652,3 +657,29 @@ void ed_terrain_panel(KlyEditor *ed, void *user) {
         else kui_text_dim("%s", et->status);
     }
 }
+
+/* ---- unsaved changes (ed_files.c) ---- */
+
+void ed_terrain_apply_settings(KlyEditor *ed) {
+    EdTerrain *et = ed->terrain;
+    if (!et) return;
+    kly_vec_foreach(EdTerrainWorld, tw, &et->worlds) if (tw->terrain) kly_terrain_settings_to_world(tw->world, kly_terrain_settings(tw->terrain));
+}
+
+uint32_t ed_terrain_unsaved(KlyEditor *ed, KlyStrBuf *names) {
+    EdTerrain *et = ed->terrain;
+    if (!et) return 0;
+    uint32_t tiles = 0;
+    kly_vec_foreach(EdTerrainWorld, tw, &et->worlds) {
+        if (!tw->terrain) continue;
+        for (uint32_t i = 0; i < kly_terrain_tile_count(tw->terrain); i++)
+            tiles += kly_terrain_tile_dirty(kly_terrain_tile_at(tw->terrain, i));
+    }
+    if (tiles && names) {
+        if (names->len) kly_sb_append_char(names, '\n');
+        kly_sb_appendf(names, "Terrain (%u tile%s)", tiles, tiles == 1 ? "" : "s");
+    }
+    return tiles ? 1 : 0;
+}
+
+bool ed_terrain_holds(KlyEditor *ed) { return ed->terrain && ed->terrain->worlds.len; }

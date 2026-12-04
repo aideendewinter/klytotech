@@ -107,9 +107,6 @@ void ed_assets_scan(KlyEditor *ed) {
     kly_sb_free(&d);
 }
 
-static uint32_t asset_count(void *u) { return ((KlyEditor *)u)->asset_names.len; }
-static const char *asset_name(void *u, uint32_t i) { return ((KlyEditor *)u)->asset_names.data[i]; }
-static uint64_t asset_id(void *u, uint32_t i) { return ((KlyEditor *)u)->asset_guids.data[i]; }
 
 /* ---- euler helpers (degrees, yaw Y / pitch X / roll Z) ---- */
 
@@ -143,6 +140,7 @@ typedef struct DrawCtx {
     /* entity components: the field path so far ("a.b.") for key icons */
     KlyEntity entity;
     char prefix[128];
+    char where[160];       /* enclosing struct / vector / element labels ("bindings/[0]/") */
 } DrawCtx;
 
 /* The field the user asked to key this frame (applied after drawing). */
@@ -171,6 +169,252 @@ static void gather(DrawCtx *c) {
 }
 
 static bool draw_value(DrawCtx *c, const char *label, const KlyFieldDesc *f, KlyTypeId type, void *p);
+
+/* ---- reference pickers ----
+ * Fields that reference something (reflect.h, "References") get a
+ * drop-down of the things that fit, a pick button for entities (viewport,
+ * outliner) and zones (Zone Map), drops from the Assets panel for assets,
+ * and a Copy button for the value as files store it. */
+
+enum { REF_ASSET, REF_ENTITY, REF_GUID, REF_ZONE };
+
+bool ed_ref_picking_entity(const KlyEditor *ed) {
+    return ed->ref_pick.kind == ED_PICK_ENTITY || ed->ref_pick.kind == ED_PICK_GUID;
+}
+bool ed_ref_picking_zone(const KlyEditor *ed) { return ed->ref_pick.kind == ED_PICK_ZONE; }
+void ed_ref_pick_cancel(KlyEditor *ed) { memset(&ed->ref_pick, 0, sizeof ed->ref_pick); }
+
+void ed_ref_pick_entity(KlyEditor *ed, KlyEntity e) {
+    if (!ed_ref_picking_entity(ed) || !e) return;
+    ed->ref_pick.result = ed->ref_pick.kind == ED_PICK_GUID ? kly_entity_guid(ed->ecs, e) : e;
+    ed->ref_pick.has_result = true;
+    ed->ref_pick.kind = ED_PICK_NONE;
+}
+
+void ed_ref_pick_zone(KlyEditor *ed, KlyZoneKey z) {
+    if (!ed_ref_picking_zone(ed) || !z) return;
+    ed->ref_pick.result = z;
+    ed->ref_pick.has_result = true;
+    ed->ref_pick.kind = ED_PICK_NONE;
+}
+
+typedef struct RefSrc {
+    KlyVec(uint64_t) ids;
+    KlyVec(char *) names;
+} RefSrc;
+static uint32_t rs_count(void *u) { return ((RefSrc *)u)->ids.len; }
+static const char *rs_name(void *u, uint32_t i) { return ((RefSrc *)u)->names.data[i]; }
+static uint64_t rs_id(void *u, uint32_t i) { return ((RefSrc *)u)->ids.data[i]; }
+static void rs_push(RefSrc *s, uint64_t id, const char *name) {
+    kly_vec_push(&s->ids, id);
+    kly_vec_push(&s->names, kly_strdup(name));
+}
+static void rs_free(RefSrc *s) {
+    kly_vec_foreach(char *, n, &s->names) kly_free(*n);
+    kly_vec_free(&s->names);
+    kly_vec_free(&s->ids);
+}
+static bool rs_has(const RefSrc *s, uint64_t id) {
+    kly_vec_foreach(const uint64_t, x, &s->ids) if (*x == id) return true;
+    return false;
+}
+
+/* Named entities resident in the editor (handles or GUIDs). */
+static void entity_source(KlyEditor *ed, bool guid, RefSrc *out) {
+    KlyQuery *q = kly_query_new(ed->ecs, &(KlyQueryDesc){ .terms = { { KLY_ID(KlyName), KLY_ACCESS_READ } } });
+    for (KlyIter it = kly_query_iter(ed->ecs, q); kly_query_next(&it);) {
+        for (uint32_t i = 0; i < it.count; i++) {
+            const KlyName *nm = &kly_field(&it, KlyName, 0)[i];
+            if (!nm->name || !nm->name[0]) continue;
+            KlyEntity e = it.entities[i];
+            if (!ed_entity_zone(ed, e)) continue; /* zones and worlds themselves */
+            rs_push(out, guid ? kly_entity_guid(ed->ecs, e) : e, nm->name);
+        }
+    }
+    kly_query_free(ed->ecs, q);
+}
+
+/* Every zone of every world: "World / Name (x+0000.y+0000.z+0000)". */
+static void zone_source(KlyEditor *ed, RefSrc *out) {
+    for (uint32_t wi = 0; wi < kly_project_world_count(ed->project); wi++) {
+        KlyWorld *w = kly_project_world_at(ed->project, wi);
+        for (uint32_t i = 0; i < kly_world_zone_count(w); i++) {
+            KlyZoneKey z = kly_world_zone_at(w, i);
+            char id[KLY_ZONE_ID_MAX], name[256];
+            kly_zone_id_format(kly_world_zone_anchor(w, z), id, sizeof id);
+            const char *dn = kly_world_zone_display_name(w, z);
+            if (dn && dn[0]) snprintf(name, sizeof name, "%s / %s (%s)", kly_world_display_name(w), dn, id);
+            else snprintf(name, sizeof name, "%s / %s", kly_world_display_name(w), id);
+            rs_push(out, z, name);
+        }
+    }
+}
+
+/* The graph type a .kgraph file declares (its first line), cached by GUID
+ * per asset generation. */
+static bool kgraph_is(KlyEditor *ed, uint64_t guid, const char *path, KlyStr type) {
+    KlyMap *cache = &ed->kgraph_types;
+    if (ed->kgraph_types_gen != ed_asset_generation(ed) + 1) {
+        kly_map_clear(cache);
+        ed->kgraph_types_gen = ed_asset_generation(ed) + 1;
+    }
+    uint64_t h;
+    if (!kly_map_get(cache, guid, &h)) {
+        KlyStrBuf full = { 0 };
+        kly_sb_appendf(&full, "%s/assets/%s", ed->root, path);
+        size_t n = 0;
+        char *t = kly_fs_read(kly_sb_cstr(&full), &n);
+        kly_sb_free(&full);
+        h = 0;
+        const char *k = t ? strstr(t, "type=\"") : NULL;
+        if (k && k - t < 256) {
+            const char *e = strchr(k + 6, '"');
+            if (e) h = kly_hash_bytes(k + 6, (size_t)(e - k - 6), 0) | 1u;
+        }
+        kly_free(t);
+        kly_map_set(cache, guid, h);
+    }
+    return h == (kly_hash_bytes(type.ptr, type.len, 0) | 1u);
+}
+
+static bool ext_in(KlyStr ext, const char *list) {
+    for (const char *s = list; *s;) {
+        const char *e = strchr(s, ' ');
+        size_t n = e ? (size_t)(e - s) : strlen(s);
+        if (ext.len == n && !strncmp(ext.ptr, s, n)) return true;
+        if (!e) break;
+        s = e + 1;
+    }
+    return false;
+}
+
+/* Does an asset path fit one kind token? */
+static bool kind_fits(KlyEditor *ed, KlyStr tok, uint64_t guid, const char *path) {
+    KlyStr ext = kly_path_extension(kly_str(path));
+    char t[64];
+    snprintf(t, sizeof t, "%.*s", KLY_STR_ARG(tok));
+    if (!strcmp(t, "model")) return ext_in(ext, "gltf glb");
+    if (!strcmp(t, "image")) return ext_in(ext, "png jpg jpeg tga hdr ktx2");
+    if (!strcmp(t, "audio")) return ext_in(ext, "wav ogg flac mp3");
+    if (!strncmp(t, "kgraph:", 7))
+        return kly_str_eq_c(ext, "kgraph") && kgraph_is(ed, guid, path, (KlyStr){ tok.ptr + 7, tok.len - 7 });
+    return kly_str_eq(ext, tok);
+}
+
+static void asset_source(KlyEditor *ed, const char *kinds, const char *comp, const char *field, RefSrc *out) {
+    /* Library items (clips, skeletons, skinned meshes) and materials come
+     * from their tools; plain assets from the database. */
+    if (kinds && kinds[0] == '@') {
+        static const char *const lib[][3] = { { "@clip", "KlyAnimPlayer", "clip" },
+                                              { "@skeleton", "KlyAnimRig", "skeleton" },
+                                              { "@skinned_mesh", "KlySkinnedMesh", "mesh" } };
+        for (uint32_t i = 0; i < KLY_ARRAY_COUNT(lib); i++) {
+            KuiPickSource s;
+            if (strcmp(kinds, lib[i][0]) != 0 || !ed_anim_ref_source(ed, lib[i][1], lib[i][2], &s)) continue;
+            for (uint32_t k = 0; k < s.count(s.user); k++) rs_push(out, s.id(s.user, k), s.name(s.user, k));
+        }
+        return;
+    }
+    KuiPickSource s;
+    if (comp && field && !kinds && ed_anim_ref_source(ed, comp, field, &s)) {
+        for (uint32_t k = 0; k < s.count(s.user); k++) rs_push(out, s.id(s.user, k), s.name(s.user, k));
+        return;
+    }
+    ed_assets_scan(ed);
+    for (uint32_t i = 0; i < ed->asset_names.len; i++) {
+        const char *path = ed->asset_names.data[i];
+        uint64_t g = ed->asset_guids.data[i];
+        bool fits = !kinds || !kinds[0];
+        for (const char *k = kinds; k && *k && !fits;) {
+            const char *e = strchr(k, ' ');
+            size_t n = e ? (size_t)(e - k) : strlen(k);
+            fits = n && kind_fits(ed, (KlyStr){ k, n }, g, path);
+            if (!e) break;
+            k = e + 1;
+        }
+        if (fits) rs_push(out, g, path);
+    }
+}
+
+static bool ref_field(DrawCtx *c, const char *label, const KlyFieldDesc *f, uint64_t *p, int kind) {
+    KlyEditor *ed = c->ed;
+    char key[256], an[320], val[32];
+    snprintf(key, sizeof key, "%s:%s%s", c->comp_name, c->where, label);
+    bool ch = false;
+    EdRefPick *rp = &ed->ref_pick;
+    if (rp->has_result && c->entity && rp->entity == c->entity && !strcmp(rp->key, key)) {
+        if (*p != rp->result) {
+            *p = rp->result;
+            ch = true;
+            c->started = c->finished = true;
+        }
+        ed_ref_pick_cancel(ed);
+    }
+    RefSrc src = { 0 };
+    switch (kind) {
+    case REF_ENTITY: entity_source(ed, false, &src); break;
+    case REF_GUID: entity_source(ed, true, &src); break;
+    case REF_ZONE: zone_source(ed, &src); break;
+    default: asset_source(ed, f ? f->asset_kind : NULL, c->comp_name, f ? f->name : NULL, &src); break;
+    }
+    kui_prop_label(label, NULL);
+    bool pickable = kind != REF_ASSET && c->entity;
+    float bw = igGetFrameHeight();
+    igSetNextItemWidth(-(bw + 6) * (pickable ? 2.0f : 1.0f));
+    igPushID_Str(key);
+    KuiPickSource ks = { rs_count, rs_name, rs_id, &src };
+    ch |= kui_prop_asset(NULL, p, &ks);
+    snprintf(an, sizeof an, "inspector.field.%s.%s%s", c->comp_name, c->where, label);
+    ed_kui_anchor(an);
+    ed_kui_anchor(label); /* by the field's name too */
+    if (kind == REF_ASSET && igBeginDragDropTarget()) {
+        const ImGuiPayload *pl = igAcceptDragDropPayload("KLY_ASSET", 0);
+        if (pl && pl->Delivery && pl->DataSize == (int)sizeof(uint64_t)) {
+            uint64_t g;
+            memcpy(&g, pl->Data, sizeof g);
+            if (rs_has(&src, g) || !src.ids.len) {
+                if (*p != g) {
+                    *p = g;
+                    ch = true;
+                    c->started = c->finished = true;
+                }
+            } else {
+                ed_toast(ed, "That asset doesn't fit %s (%s)", label, f && f->asset_kind ? f->asset_kind : "asset");
+            }
+        }
+        igEndDragDropTarget();
+    }
+    if (pickable) {
+        bool armed = rp->kind != ED_PICK_NONE && rp->entity == c->entity && !strcmp(rp->key, key);
+        igSameLine(0, 4);
+        if (armed) igPushStyleColor_U32(ImGuiCol_Button, igGetColorU32_Col(ImGuiCol_ButtonActive, 1.0f));
+        bool click = igSmallButton(KUI_ICON_CROSSHAIRS);
+        if (armed) igPopStyleColor(1);
+        snprintf(an, sizeof an, "inspector.pick.%s.%s%s", c->comp_name, c->where, label);
+        ed_kui_anchor(an);
+        if (igIsItemHovered(0))
+            igSetTooltip(kind == REF_ZONE ? "Pick a zone on the Zone Map" : "Pick an entity in the viewport or the outliner");
+        if (click) {
+            if (armed) {
+                ed_ref_pick_cancel(ed);
+            } else {
+                memset(rp, 0, sizeof *rp);
+                rp->kind = kind == REF_ZONE ? ED_PICK_ZONE : kind == REF_GUID ? ED_PICK_GUID : ED_PICK_ENTITY;
+                rp->entity = c->entity;
+                snprintf(rp->key, sizeof rp->key, "%s", key);
+                if (kind == REF_ZONE) kly_editor_show_panel(ed, "Zone Map", true);
+            }
+        }
+    }
+    /* What files store: the target's GUID for entity handles. */
+    uint64_t shown = kind == REF_ENTITY && *p && kly_entity_alive(ed->ecs, *p) ? kly_entity_guid(ed->ecs, *p) : *p;
+    snprintf(val, sizeof val, "%llu", (unsigned long long)shown);
+    snprintf(an, sizeof an, "inspector.copy.%s.%s%s", c->comp_name, c->where, label);
+    kui_copy_button(an, val);
+    igPopID();
+    rs_free(&src);
+    return ch;
+}
 
 static bool draw_struct_fields(DrawCtx *c, const KlyTypeDesc *t, void *base) {
     bool changed = false;
@@ -246,11 +490,13 @@ static bool draw_value(DrawCtx *c, const char *label, const KlyFieldDesc *f, Kly
     case KLY_TYPE_I8: case KLY_TYPE_U8: case KLY_TYPE_I16: case KLY_TYPE_U16:
     case KLY_TYPE_I32: case KLY_TYPE_U32: case KLY_TYPE_I64: case KLY_TYPE_U64: {
         if (f && f->entity_ref && kly_prim_size(type) == 8) {
-            ch = kui_prop_entity(label, p, NULL);
+            ch = ref_field(c, label, f, p, REF_ENTITY);
+        } else if (f && f->entity_guid && kly_prim_size(type) == 8) {
+            ch = ref_field(c, label, f, p, REF_GUID);
+        } else if (f && f->zone_ref && kly_prim_size(type) == 8) {
+            ch = ref_field(c, label, f, p, REF_ZONE);
         } else if (f && f->asset_ref && kly_prim_size(type) == 8) {
-            KuiPickSource src = { asset_count, asset_name, asset_id, c->ed };
-            if (!ed_anim_ref_source(c->ed, c->comp_name, f->name, &src)) ed_assets_scan(c->ed); /* clips, skeletons, meshes */
-            ch = kui_prop_asset(label, p, &src);
+            ch = ref_field(c, label, f, p, REF_ASSET);
         } else {
             int64_t v = kly_prim_get_i64(type, p);
             int64_t mn = ranged ? (int64_t)lo : 0, mx = ranged ? (int64_t)hi : 0;
@@ -306,14 +552,8 @@ static bool draw_value(DrawCtx *c, const char *label, const KlyFieldDesc *f, Kly
         ch = igDragScalarN(id, ImGuiDataType_Double, p, 3, 0.05f, NULL, NULL, "%.3f", 0);
         break;
     }
-    case KLY_TYPE_ENTITY: ch = kui_prop_entity(label, p, NULL); break;
-    case KLY_TYPE_ASSET: {
-        KuiPickSource src = { asset_count, asset_name, asset_id, c->ed };
-        /* materials pick from the project's .kmat files */
-        if (!f || !ed_shader_ref_source(c->ed, c->comp_name, f->name, &src)) ed_assets_scan(c->ed);
-        ch = kui_prop_asset(label, p, &src);
-        break;
-    }
+    case KLY_TYPE_ENTITY: ch = ref_field(c, label, f, p, REF_ENTITY); break;
+    case KLY_TYPE_ASSET: ch = ref_field(c, label, f, p, REF_ASSET); break;
     default:
         if (!t) {
             kui_prop_readonly(label, "(unknown type %u)", type);
@@ -337,7 +577,10 @@ static bool draw_value(DrawCtx *c, const char *label, const KlyFieldDesc *f, Kly
             igSetNextItemOpen(true, ImGuiCond_Once);
             bool open = igTreeNodeEx_Str(label, ImGuiTreeNodeFlags_SpanAllColumns);
             if (open) {
+                size_t wl = strlen(c->where);
+                snprintf(c->where + wl, sizeof c->where - wl, "%s/", label);
                 ch = draw_struct_fields(c, t, p);
+                c->where[wl] = 0;
                 igTreePop();
             }
         } else if (t->kind == KLY_KIND_VECTOR) {
@@ -367,11 +610,14 @@ static bool draw_value(DrawCtx *c, const char *label, const KlyFieldDesc *f, Kly
             }
             igPopID();
             if (open) {
+                size_t wl = strlen(c->where);
+                snprintf(c->where + wl, sizeof c->where - wl, "%s/", label);
                 for (uint32_t i = 0; i < v->len && esz; i++) {
                     char el[64];
                     snprintf(el, sizeof el, "[%u]", i);
                     ch |= draw_value(c, el, NULL, et ? et->id : t->elem_type, (uint8_t *)v->data + (size_t)esz * i);
                 }
+                c->where[wl] = 0;
                 igTreePop();
             }
         }
@@ -563,6 +809,10 @@ void ed_inspector_panel(KlyEditor *ed, void *user) {
         ed->graph_props_gesture = false;
     }
     KlyEntity e = ed->selected;
+    /* A pick ends with the selection it was armed for, or with Escape. */
+    if (ed->ref_pick.kind && (ed->ref_pick.entity != e || igIsKeyPressed_Bool(ImGuiKey_Escape, false))) ed_ref_pick_cancel(ed);
+    if (ed->ref_pick.kind) kui_text_accent(KUI_ICON_CROSSHAIRS " %s", ed->ref_pick.kind == ED_PICK_ZONE ? "Click a zone on the Zone Map (Esc cancels)"
+                                                                                            : "Click an entity in the viewport or the outliner (Esc cancels)");
     if (!e || !kly_entity_alive(ed->ecs, e)) {
         kui_text_dim("Select an entity in the viewport or the outliner.");
         return;
@@ -590,7 +840,7 @@ void ed_inspector_panel(KlyEditor *ed, void *user) {
     char zid[KLY_ZONE_ID_MAX] = "-";
     if (zone && ed->zones.world) kly_zone_id_format(kly_world_zone_anchor(ed->zones.world, zone), zid, sizeof zid);
     if (kui_props_begin("entity")) {
-        kui_prop_readonly("GUID", "0x%016llx", (unsigned long long)kly_entity_guid(ed->ecs, e));
+        kui_prop_id("GUID", kly_entity_guid(ed->ecs, e));
         kui_prop_readonly("Zone", "%s", zid);
         KlyEntity parent = kly_target(ed->ecs, e, KLY_ID(ChildOf), 0);
         if (parent) kui_prop_readonly("Parent", "%s", kly_entity_name(ed->ecs, parent) ? kly_entity_name(ed->ecs, parent) : "?");

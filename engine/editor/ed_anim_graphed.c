@@ -239,7 +239,7 @@ bool kly_editor_anim_graph_compile(KlyEditor *ed) {
     }
     uint64_t id = path && path[0] ? graph_id(a, path) : kly_anim_asset_id("unsaved.kgraph");
     kly_anim_library_add_graph(a->lib, id, ag);
-    snprintf(p->status, sizeof p->status, "Compiled into graph %016llx", (unsigned long long)id);
+    snprintf(p->status, sizeof p->status, "Compiled into graph %llu", (unsigned long long)id);
     world_free(p); /* rebuilt with the new graph */
     return true;
 }
@@ -248,7 +248,11 @@ bool ed_anim_graphs_save(KlyEditor *ed) {
     KlyGraph *g = kly_editor_open_graph(ed);
     const char *path = ed_graph_view_path(ed);
     if (!g || !path || !path[0] || strcmp(kly_graph_type_name(kly_graph_get_type(g)), KLY_ANIM_GRAPH_TYPE) != 0) return true;
-    return kly_graph_save_file(g, path);
+    if (!ed_graph_view_unsaved(ed, NULL)) return true; /* unchanged */
+    if (ed_files_blocked(ed, path)) return false;  /* changed on disk: waits for the prompt */
+    bool ok = kly_graph_save_file(g, path);
+    if (ok) ed_graph_view_mark_saved(ed), ed_files_synced(ed, path);
+    return ok;
 }
 
 void kly_editor_anim_graph_preview(KlyEditor *ed, bool on) {

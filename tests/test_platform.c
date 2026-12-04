@@ -1,10 +1,12 @@
 /* SDL3 backend in headless mode (offscreen video, dummy audio): runs in CI
  * with no display. */
 #include "kly_test.h"
+#include "kly/mem.h"
 #include "kly/platform.h"
 #include "kly/thread.h"
 
 #include <stdatomic.h>
+#include <string.h>
 
 static KlyPlatform *headless(void) {
     KlyPlatform *p = kly_platform_create(&(KlyPlatformDesc){ .app_name = "kly-test", .headless = true });
@@ -136,6 +138,38 @@ KLY_TEST(platform_gamepads_and_vulkan_queries_are_safe) {
     uint32_t n = 0;
     const char *const *ext = kly_platform_vulkan_instance_extensions(p, &n);
     KLY_EXPECT((ext == NULL) == (n == 0) || n == 0);
+    kly_platform_destroy(p);
+}
+
+static void dialog_answer(void *user, const char *const *paths, uint32_t count, const char *error) {
+    (void)paths;
+    (void)count;
+    (void)error;
+    (*(int *)user)++;
+}
+
+KLY_TEST(platform_user_folders_clipboard_and_dialog_requests) {
+    char home[512];
+    KLY_REQUIRE(kly_platform_user_folder(KLY_USER_FOLDER_HOME, home, sizeof home));
+    KLY_EXPECT(home[0] != 0);
+    KLY_EXPECT(strchr(home, '\\') == NULL);
+    size_t n = strlen(home);
+    KLY_EXPECT(n == 1 || home[n - 1] != '/');
+    char docs[512];
+    if (kly_platform_user_folder(KLY_USER_FOLDER_DOCUMENTS, docs, sizeof docs)) KLY_EXPECT(strchr(docs, '\\') == NULL);
+    KLY_EXPECT(!kly_platform_user_folder(KLY_USER_FOLDER_HOME, NULL, 0));
+    KlyPlatform *p = headless();
+    KLY_REQUIRE(p);
+    /* The offscreen driver has no clipboard of note; the calls must be safe. */
+    kly_platform_clipboard_set(p, "klytotech");
+    char *clip = kly_platform_clipboard_get(p);
+    kly_free(clip);
+    /* No arguments, no request (and no callback). */
+    int calls = 0;
+    KLY_EXPECT(!kly_platform_file_dialog(p, NULL, dialog_answer, &calls));
+    KLY_EXPECT_EQ_INT(kly_platform_file_dialogs_pending(p), 0);
+    kly_platform_pump(p);
+    KLY_EXPECT_EQ_INT(calls, 0);
     kly_platform_destroy(p);
 }
 

@@ -549,7 +549,7 @@ KLY_COMPONENT(KlyRigidBody, KLY_RIGID_BODY_FIELDS)
     F(KlyVec3, half_extents, KLY_UNITS("m"))                        \
     F(float, radius, KLY_RANGE(0.0, 1e6) KLY_UNITS("m"))            \
     F(float, half_height, KLY_RANGE(0.0, 1e6) KLY_UNITS("m"))       \
-    F(uint64_t, asset, KLY_ASSET_REF)
+    F(uint64_t, asset, KLY_ASSET_REF_OF("model"))
 KLY_COMPONENT(KlyCollider, KLY_COLLIDER_FIELDS)
 
 /* Runtime link from an entity to its body. Never saved: every field is

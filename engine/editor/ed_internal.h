@@ -190,6 +190,146 @@ void ed_zones_rebake(KlyEditor *ed, KlyZoneKey key);
 /* Pumps background work (HLOD bake queue). */
 void ed_zones_update(KlyEditor *ed);
 
+/* ---- project files: baselines, unsaved changes, external edits (ed_files.c) ---- */
+
+typedef struct EdFiles EdFiles;
+typedef enum EdConflictKind {
+    ED_CONFLICT_ZONE,      /* a loaded zone's file */
+    ED_CONFLICT_PROJECT,   /* project.kproj, links.klinks, a .kworld */
+    ED_CONFLICT_DOC,       /* a clip, timeline or the open graph */
+    ED_CONFLICT_TERRAIN,   /* a terrain tile */
+} EdConflictKind;
+typedef struct EdConflict {
+    char *rel;             /* project-relative path */
+    EdConflictKind kind;
+    bool dirty;            /* the editor has unsaved changes to this file (else: elsewhere) */
+    KlyZoneKey zone;
+} EdConflict;
+typedef enum EdResolve {
+    ED_RESOLVE_RELOAD,           /* discard the editor's changes, read the disk */
+    ED_RESOLVE_KEEP_MINE,        /* keep the editor's version; the next save writes it */
+    ED_RESOLVE_SAVE_THEN_RELOAD, /* save the editor's other changes, then reload */
+    ED_RESOLVE_SHOW_BOTH,        /* fills the side-by-side texts (ed_files_show_both) */
+} EdResolve;
+typedef struct EdFilesStats {
+    uint32_t polls, changes, reloads, conflicts, writes;
+} EdFilesStats;
+
+void ed_files_open(KlyEditor *ed);
+void ed_files_close(KlyEditor *ed);
+/* Path relative to the project root (abs itself if outside). */
+const char *ed_files_rel(const KlyEditor *ed, const char *abs);
+/* The editor now holds this file's disk content (read or wrote it). */
+void ed_files_synced(KlyEditor *ed, const char *abs);
+/* Hash of the editor's serialization of a file when it last matched the
+ * disk (ed_files_text_hash); 0 = unsaved. */
+void ed_files_set_gen(KlyEditor *ed, const char *abs, uint64_t gen);
+uint64_t ed_files_gen(KlyEditor *ed, const char *abs);
+uint64_t ed_files_text_hash(const KlyStrBuf *text);
+/* A world file the editor's serialization still matches (no unsaved
+ * change), and taking its current serialization as the baseline. */
+bool ed_files_world_clean(KlyEditor *ed, KlyWorld *w);
+void ed_files_world_rebase(KlyEditor *ed, KlyWorld *w);
+/* Recomputes the gen of project.kproj, links.klinks and every world. */
+void ed_files_regen_project(KlyEditor *ed);
+/* False (and a conflict queued) when the file changed on disk since the
+ * editor last synced it and the user hasn't decided yet. */
+bool ed_files_may_write(KlyEditor *ed, const char *abs);
+bool ed_files_blocked(KlyEditor *ed, const char *abs);
+bool ed_files_blocked_ext(KlyEditor *ed, const char *ext);
+/* Writes unless the disk already holds exactly these bytes (or the write
+ * is blocked: *blocked); syncs the ledger. */
+bool ed_files_write(KlyEditor *ed, const char *abs, const void *data, size_t len, bool *blocked);
+/* Writes project.kproj, links.klinks and the worlds that changed. */
+bool ed_files_save_project(KlyEditor *ed, uint32_t *written, uint32_t *blocked);
+/* Unsaved changes, one name per line; deep also re-serializes loaded
+ * zones (edits that bypassed the dirty flags). */
+uint32_t ed_unsaved(KlyEditor *ed, KlyStrBuf *names, bool deep);
+bool ed_zone_unsaved(KlyEditor *ed, EdResident *r, bool deep);
+/* Compares the ledger with the disk (force: hash every file, not only
+ * those whose mtime moved) and handles what changed. */
+uint32_t ed_files_poll(KlyEditor *ed, bool force);
+void ed_files_poll_soon(KlyEditor *ed);
+/* After a save: what the editor just wrote becomes the baseline. */
+void ed_files_adopt_all(KlyEditor *ed);
+void ed_files_update(KlyEditor *ed);
+uint32_t ed_files_conflict_count(const KlyEditor *ed);
+const EdConflict *ed_files_conflict(const KlyEditor *ed); /* the one prompted for */
+bool ed_files_resolve(KlyEditor *ed, EdResolve how);
+bool ed_files_show_both(KlyEditor *ed, const char **disk, const char **mine);
+EdFilesStats ed_files_stats(const KlyEditor *ed);
+
+/* What subsystems hold and haven't saved (ed_anim_core.c, ed_graph.c,
+ * ed_terrain.c), and their in-place reloads. */
+uint32_t ed_anim_unsaved(KlyEditor *ed, KlyStrBuf *names);
+bool ed_anim_holds(KlyEditor *ed, const char *abs, bool *dirty);
+bool ed_anim_reload_file(KlyEditor *ed, const char *abs);
+void ed_anim_mark_unsaved(KlyEditor *ed, const char *abs);
+uint32_t ed_graph_view_unsaved(KlyEditor *ed, KlyStrBuf *names);
+bool ed_graph_view_holds(KlyEditor *ed, const char *abs, bool *dirty);
+bool ed_graph_view_reload(KlyEditor *ed, const char *abs);
+void ed_graph_view_mark_unsaved(KlyEditor *ed, const char *abs);
+void ed_graph_view_mark_saved(KlyEditor *ed);
+uint32_t ed_terrain_unsaved(KlyEditor *ed, KlyStrBuf *names);
+bool ed_terrain_holds(KlyEditor *ed);
+/* Writes the terrain panels' settings into their worlds (idempotent). */
+void ed_terrain_apply_settings(KlyEditor *ed);
+/* Reloads a zone from its file (its unsaved edits are dropped). */
+bool ed_zones_reload(KlyEditor *ed, KlyZoneKey key);
+/* Reopens the project from disk, keeping the view (active zone, camera,
+ * selection). Undo history and unsaved changes are dropped. */
+void ed_project_reload(KlyEditor *ed);
+
+/* ---- reference pickers (ed_inspector.c) ----
+ * An Inspector reference field's pick button arms a pick: the next click
+ * on an entity (viewport, outliner) or a zone (Zone Map) sets the field
+ * instead of selecting, through the Inspector's own undo path. */
+enum { ED_PICK_NONE, ED_PICK_ENTITY, ED_PICK_GUID, ED_PICK_ZONE };
+typedef struct EdRefPick {
+    uint8_t kind;
+    KlyEntity entity;      /* the entity being inspected */
+    char key[256];         /* the field: "<component>:<path>" */
+    bool has_result;
+    uint64_t result;
+} EdRefPick;
+/* An entity pick (ED_PICK_ENTITY or _GUID) or a zone pick is armed. */
+bool ed_ref_picking_entity(const KlyEditor *ed);
+bool ed_ref_picking_zone(const KlyEditor *ed);
+void ed_ref_pick_entity(KlyEditor *ed, KlyEntity e);
+void ed_ref_pick_zone(KlyEditor *ed, KlyZoneKey z);
+void ed_ref_pick_cancel(KlyEditor *ed);
+
+/* ---- saving, prompts, dialogs, the File menu (ed_prompt.c) ---- */
+
+/* What a save covers. */
+enum {
+    ED_SAVE_SCENE = 1 << 0,    /* zones, worlds, links, the project, terrain */
+    ED_SAVE_DOCS = 1 << 1,     /* clips, timelines, rigs, the open graph */
+    ED_SAVE_ALL = ED_SAVE_SCENE | ED_SAVE_DOCS,
+};
+bool ed_save(KlyEditor *ed, uint32_t scope);
+/* What File > Save covers: the document of the focused panel, else the scene. */
+uint32_t ed_save_scope_focused(KlyEditor *ed);
+void ed_prompt_draw(KlyEditor *ed);
+bool ed_prompt_open(const KlyEditor *ed);
+void ed_prompt_free(KlyEditor *ed);
+/* Dialog purposes. */
+typedef enum EdDialogPurpose {
+    ED_DIALOG_NONE,
+    ED_DIALOG_OPEN_PROJECT,
+    ED_DIALOG_NEW_LOCATION,
+    ED_DIALOG_IMPORT_ASSETS,
+} EdDialogPurpose;
+void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose);
+/* The default folder for new projects (Documents/Klytotech Projects). */
+const char *ed_projects_dir(KlyEditor *ed);
+/* Copies files into <project>/assets/<subdir> (a glTF with the buffers
+ * and images it names); returns how many were imported. */
+uint32_t ed_import_assets(KlyEditor *ed, const char *const *paths, uint32_t count, const char *subdir);
+void ed_file_menu_extra(KlyEditor *ed, const char *after_command);
+void ed_title_update(KlyEditor *ed);
+void ed_copy_text(KlyEditor *ed, const char *text);
+
 /* ---- viewport (ed_viewport.c) ---- */
 
 typedef enum EdGizmo { ED_GIZMO_MOVE, ED_GIZMO_ROTATE, ED_GIZMO_SCALE } EdGizmo;
@@ -659,6 +799,19 @@ struct KlyEditor {
     KlyMap anchors;
     KlyVec(KlyEditorRect) anchor_rects;
     KlyVec(KlyEvent) queued;        /* injected by kly_editor_ui_* */
+
+    /* project files, prompts, dialogs (ed_files.c, ed_prompt.c) */
+    EdFiles *files;
+    KlyEditorHost host;
+    char projects_dir[512];
+    char focused_panel[64];         /* the panel last focused (File > Save's scope) */
+    struct EdPrompt *prompt;
+    bool dirty;                     /* unsaved changes (title marker), refreshed every few frames */
+    uint64_t dirty_frame;
+    char title[256];
+    EdRefPick ref_pick;             /* Inspector reference pick in progress */
+    KlyMap kgraph_types;            /* asset GUID -> hash of a .kgraph's graph type (pickers) */
+    uint64_t kgraph_types_gen;      /* asset generation the cache is for */
 };
 
 /* Current editor while a frame is being built (kui pickers use it). */

@@ -81,15 +81,24 @@ void ed_welcome_draw(KlyEditor *ed) {
         kui_prop_text("Project folder", ed->open_path, sizeof ed->open_path);
         kui_props_end();
     }
-    if (kui_button(KUI_ICON_FOLDER_OPEN " Open Project") && ed->open_path[0]) kly_editor_open_project(ed, ed->open_path);
+    if (kui_button(KUI_ICON_FOLDER_OPEN " Open Project")) {
+        if (ed->open_path[0]) kly_editor_open_project(ed, ed->open_path);
+        else ed_dialog_request(ed, ED_DIALOG_OPEN_PROJECT);
+    }
+    igSameLine(0, -1);
+    if (kui_button(KUI_ICON_FOLDER " Browse...##open")) ed_dialog_request(ed, ED_DIALOG_OPEN_PROJECT);
+    ed_kui_anchor("welcome.browse_open");
     igSpacing();
     igSeparator();
     igSpacing();
     kui_heading(KUI_ICON_PLUS "  New Project");
-    if (!ed->new_location[0]) snprintf(ed->new_location, sizeof ed->new_location, "%s", ed->config_dir);
+    if (!ed->new_location[0]) snprintf(ed->new_location, sizeof ed->new_location, "%s", ed_projects_dir(ed));
     if (kui_props_begin("new")) {
         kui_prop_text("Project name", ed->new_name, sizeof ed->new_name);
         kui_prop_text("Location", ed->new_location, sizeof ed->new_location);
+        kui_prop_label("", NULL);
+        if (kui_button(KUI_ICON_FOLDER " Browse...##location")) ed_dialog_request(ed, ED_DIALOG_NEW_LOCATION);
+        ed_kui_anchor("welcome.browse_location");
         kui_prop_label("Template", NULL);
         for (int t = 0; t < KLY_EDITOR_TEMPLATE_COUNT; t++) {
             if (t) igSameLine(0, -1);

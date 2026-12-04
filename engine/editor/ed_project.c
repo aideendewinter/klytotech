@@ -261,6 +261,7 @@ static void begin_project(KlyEditor *ed, const char *root) {
     layout_load(ed);
     ed_recents_touch(ed, kly_project_name(ed->project), root);
     ed->modules = ed_modules_create(ed); /* built in the background; zones keep their data meanwhile */
+    ed_files_open(ed); /* the baseline zones are loaded against (ed_files.c) */
     KlyZoneKey start = kly_project_start_zone(ed->project);
     KlyWorld *w = NULL;
     if (start && kly_project_zone_resolve(ed->project, start, &w) && w) {
@@ -361,22 +362,43 @@ bool kly_editor_open_project(KlyEditor *ed, const char *root) {
     return true;
 }
 
-bool kly_editor_save(KlyEditor *ed) {
-    if (!ed->project) return false;
-    bool ok = ed_terrain_save(ed); /* settings go into the world files */
-    ok &= ed_zones_save_all(ed);
-    ok &= ed_anim_save(ed);
-    ok &= ed_shader_save(ed);
-    ok &= kly_project_save(ed->project, ed->root);
-    ed_layout_save(ed);
-    if (ok) ed_toast(ed, "Saved %s", kly_project_name(ed->project));
-    else ed_toast(ed, "Save failed (see the console)");
-    return ok;
+/* kly_editor_save is in ed_prompt.c (only what changed is written). */
+
+void ed_project_reload(KlyEditor *ed) {
+    if (!ed->project) return;
+    char root[512], world[64] = "";
+    snprintf(root, sizeof root, "%s", ed->root);
+    KlyIVec3 anchor = ed->zones.anchor;
+    if (ed->zones.world) snprintf(world, sizeof world, "%s", kly_world_key(ed->zones.world));
+    EdCamera cam = ed->vp.cam;
+    uint64_t sel = ed->selected && ed->ecs && kly_entity_alive(ed->ecs, ed->selected) ? kly_entity_guid(ed->ecs, ed->selected) : 0;
+    KlyStrBuf err = { 0 };
+    KlyEcs *ecs = new_ecs();
+    KlyProject *p = kly_project_load(root, ecs, &err);
+    if (!p) { /* broken on disk: keep what the editor has */
+        ed_toast(ed, "Could not reload: %s", kly_sb_cstr(&err));
+        kly_sb_free(&err);
+        kly_ecs_destroy(ecs);
+        if (ed->files) ed_files_adopt_all(ed);
+        return;
+    }
+    kly_sb_free(&err);
+    kly_editor_close_project(ed);
+    ed->ecs = ecs;
+    ed->project = p;
+    begin_project(ed, root);
+    if (world[0] && kly_project_world(ed->project, world)) kly_editor_set_active_zone(ed, world, anchor);
+    ed->vp.cam = cam;
+    if (sel) {
+        KlyEntity e = kly_entity_by_guid(ed->ecs, sel);
+        if (e) ed->selected = e;
+    }
 }
 
 void kly_editor_close_project(KlyEditor *ed) {
     if (!ed->project) return;
     ed_layout_save(ed);
+    ed_files_close(ed);
     ed_modules_destroy(ed->modules); /* joins a build in flight */
     ed->modules = NULL;
     ed_build_destroy(ed->build);
