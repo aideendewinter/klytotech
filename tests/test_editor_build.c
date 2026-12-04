@@ -6,6 +6,7 @@
  * and licences come from build.zig (--players=, --licenses=). */
 #include "test_editor_util.h"
 #include "runtime_fixtures.h"
+#include "kly/editor_kui.h"
 #include "kly/editor_modules.h"
 #include "kly/gamebuild.h"
 #include "kly/module.h"
@@ -102,8 +103,8 @@ KLY_TEST_SLOW(editor_builds_the_example_and_the_game_matches_the_source) {
     KLY_EXPECT_EQ_INT(s.errors, 0);
     KLY_EXPECT(kly_fs_exists(s.executable));
     KLY_EXPECT(strstr(s.log, "Cooking") != NULL);
-    KLY_EXPECT(kly_editor_ui_find(t.ed, "Open Output Folder", &r));
-    KLY_EXPECT(kly_editor_ui_find(t.ed, "Run", &r));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, KUI_ICON_FOLDER "  Open Output Folder", &r));
+    KLY_EXPECT(kly_editor_ui_find(t.ed, KUI_ICON_PLAY "  Run", &r));
     /* the settings are the project's */
     char settings[700];
     snprintf(settings, sizeof settings, "%s/.klyto/gamebuild.kdl", root);
