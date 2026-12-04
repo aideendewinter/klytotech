@@ -2617,9 +2617,11 @@ static void story_entities(KlyWorld *w, KlyZoneKey key, KlyStrBuf *sb) {
     }
 }
 
-/* Writes a zone file: hand-written entities, then the zone's tiles. */
-static bool write_zone(const char *root, KlyWorld *w, KlyZoneKey key, const char *entities, const KlyTileGrid *g,
-                       const KlyTileset *ts, const int32_t per[3]) {
+/* Writes a zone file: hand-written entities, then the zone's tiles with
+ * the rooms behind them (the editor's Build panel writes the same: an
+ * intent node only for a zone that holds some, kly/tilebuild.h). */
+static bool write_zone(const char *root, KlyWorld *w, KlyZoneKey key, const char *entities, const KlyTileBuild *b,
+                       const int32_t per[3]) {
     KlyIVec3 a = kly_world_zone_anchor(w, key);
     char id[KLY_ZONE_ID_MAX];
     kly_zone_id_format(a, id, sizeof id);
@@ -2634,7 +2636,15 @@ static bool write_zone(const char *root, KlyWorld *w, KlyZoneKey key, const char
     KlyTileSection s = { kly_cell_box(a.x * per[0], a.y * per[1], a.z * per[2], (a.x + 1) * per[0], (a.y + 1) * per[1],
                                       (a.z + 1) * per[2]),
                          owner, &o, key };
-    kly_tile_section_write_kdl(g, ts, &s, &doc, sec);
+    KlyKdlNode *t = kly_tile_build_section_write_kdl(b, &s, &doc, sec);
+    for (KlyKdlNode *prev = NULL, *c = t->first_child; c; prev = c, c = c->next) {
+        if (strcmp(c->name, "intent") != 0 || c->first_child) continue;
+        if (prev) prev->next = c->next;
+        else t->first_child = c->next;
+        if (t->last_child == c) t->last_child = prev;
+        t->child_count--;
+        break;
+    }
     kly_kdl_write(&doc.root, &text);
     kly_kdl_free(&doc);
     KlyStrBuf path = { 0 };
@@ -2716,14 +2726,23 @@ static void animated_entities(KlyStrBuf *sb) {
 }
 
 /* Steps 5 and 6 on a build: the rooms, one storey (3.6 m clear) each,
- * solved, with the doors that join them: the Entrance Hall, the Gallery
- * through its east wall, a passage and the Library. */
+ * with the doors that join them: the Entrance Hall, the Gallery through
+ * its east wall, a passage and the Library. Each is one drag of the Build
+ * panel's Room tool (Room height 1), solved as the editor solves it after
+ * the drag, so the editor makes these tiles again from the same drags. */
 static bool example_rooms(KlyTileBuild *b) {
-    kly_tile_room_add(b, kly_cell_box(2, 0, 2, 12, 1, 14), NULL);  /* Entrance Hall */
-    kly_tile_room_add(b, kly_cell_box(11, 0, 5, 23, 1, 12), NULL); /* Gallery */
-    kly_tile_room_add(b, kly_cell_box(22, 0, 7, 31, 1, 10), NULL); /* the passage */
-    kly_tile_room_add(b, kly_cell_box(30, 0, 5, 40, 1, 12), NULL); /* Library */
-    return kly_tile_build_solve(b, NULL) && kly_tile_room_doors(b, NULL) >= 3 && kly_tile_room_unreachable(b) == 0;
+    static const KlyCellBox rooms[] = {
+        { { 2, 0, 2 }, { 12, 1, 14 } },  /* Entrance Hall */
+        { { 11, 0, 5 }, { 23, 1, 12 } }, /* Gallery */
+        { { 22, 0, 7 }, { 31, 1, 10 } }, /* the passage */
+        { { 30, 0, 5 }, { 40, 1, 12 } }, /* Library */
+    };
+    bool ok = true;
+    for (uint32_t i = 0; i < KLY_ARRAY_COUNT(rooms); ++i) {
+        ok &= kly_tile_room_add(b, rooms[i], NULL) != 0;
+        ok &= kly_tile_build_solve(b, NULL);
+    }
+    return ok && kly_tile_room_doors(b, NULL) >= 3 && kly_tile_room_unreachable(b) == 0;
 }
 
 static bool interior(const char *root, KlyProject *p) {
@@ -2752,7 +2771,8 @@ static bool interior(const char *root, KlyProject *p) {
      * walls, floors, ceilings and the doors that join them. 16 x 4 x 16
      * tiles per cell. */
     KlyTileGrid *g = kly_tile_grid_create();
-    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = 2026 });
+    /* solved with the world's seed, as the editor's Build panel solves */
+    KlyTileBuild *b = kly_tile_build_create(&(KlyTileBuildDesc){ .ts = &ts, .grid = g, .seed = kly_world_seed(w) });
     ok = ok && example_rooms(b);
     if (!ok) kly_log_error("example: the rooms did not solve");
     int32_t per[3] = { 16, 4, 16 };
@@ -2781,7 +2801,7 @@ static bool interior(const char *root, KlyProject *p) {
         }
         if (i == 0) animated_entities(&e), cine_entities(&e);
         kly_sb_append(&e, kly_sb_str(&zones[i]));
-        ok = write_zone(root, w, keys[i], kly_sb_cstr(&e), g, &ts, per);
+        ok = write_zone(root, w, keys[i], kly_sb_cstr(&e), b, per);
         kly_sb_free(&e);
     }
     for (int i = 0; i < 3; ++i) kly_sb_free(&zones[i]);

@@ -66,12 +66,12 @@ entity 5350631499571923844 {
 }
 entity 5350631499571923845 {
     KlyName name="bookcase"
-    KlyTransform { pos 9.00 0.200 22.80; rot 0.0 1.00000000 0.0 0.00000000; scale 1.000 1.000 1.000; }
+    KlyTransform { pos 11.00 0.200 22.80; rot 0.0 1.00000000 0.0 0.00000000; scale 1.000 1.000 1.000; }
     KlyStaticMesh asset=3426193812546485141 mesh=0
 }
 entity 5350631499571923846 {
     KlyName name="bookcase"
-    KlyTransform { pos 3.00 0.200 11.20; rot 0.0 0.00000000 0.0 1.00000000; scale 1.000 1.000 1.000; }
+    KlyTransform { pos 1.00 0.200 11.20; rot 0.0 0.00000000 0.0 1.00000000; scale 1.000 1.000 1.000; }
     KlyStaticMesh asset=3426193812546485141 mesh=0
 }
 entity 5350631499571923847 {
@@ -91,8 +91,13 @@ entity 5350631499571923849 {
 }
 entity 5350631499571923850 {
     KlyName name="shelf_B_large_decorated"
-    KlyTransform { pos 7.00 1.900 11.20; rot 0.0 0.00000000 0.0 1.00000000; scale 0.850 0.850 0.850; }
+    KlyTransform { pos 13.00 1.900 11.20; rot 0.0 0.00000000 0.0 1.00000000; scale 0.850 0.850 0.850; }
     KlyStaticMesh asset=9208272357939210765 mesh=0
+}
+entity 5350631499571923851 {
+    KlyName name="cabinet_medium_decorated"
+    KlyTransform { pos 11.00 0.200 11.65; rot 0.0 0.00000000 0.0 1.00000000; scale 0.850 0.850 0.850; }
+    KlyStaticMesh asset=6082154591339429397 mesh=0
 }
 entity 5350631499571923853 {
     KlyName name="painting_hills"
@@ -115,13 +120,13 @@ section "tiles" {
     tiles tileset="interior" version=1 {
         layer "structure" {
             row x=32 y=0 z=4 "outside*9"
-            row x=32 y=0 z=5 "wall_window" "wall*4" "wall_window*2" "wall_corner@3" "outside"
-            row x=32 y=0 z=6 "floor*7" "wall_window@1" "outside"
+            row x=32 y=0 z=5 "wall" "wall_window" "wall*5" "wall_corner@3" "outside"
+            row x=32 y=0 z=6 "floor*7" "wall@1" "outside"
             row x=32 y=0 z=7 "floor*7" "wall@1" "outside"
-            row x=32 y=0 z=8 "floor*7" "wall_window@1" "outside"
+            row x=32 y=0 z=8 "floor*7" "wall@1" "outside"
             row x=32 y=0 z=9 "floor*7" "wall@1" "outside"
-            row x=32 y=0 z=10 "floor*7" "wall@1" "outside"
-            row x=32 y=0 z=11 "wall*6" "wall_window" "wall_corner@2" "outside"
+            row x=32 y=0 z=10 "floor*7" "wall_window@1" "outside"
+            row x=32 y=0 z=11 "wall_window" "wall" "wall_window" "wall" "wall_window" "wall*2" "wall_corner@2" "outside"
             row x=32 y=0 z=12 "outside*9"
         }
     }
