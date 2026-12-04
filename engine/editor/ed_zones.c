@@ -258,6 +258,21 @@ bool ed_zones_reload(KlyEditor *ed, KlyZoneKey key) {
     return ok;
 }
 
+bool ed_zones_hold(KlyEditor *ed, KlyZoneKey key) {
+    EdResident *r = ed_zones_find(ed, key);
+    KlyWorld *w = NULL;
+    if (!kly_project_zone_resolve(ed->project, key, &w) || !w) return false;
+    bool ok = true;
+    if (!r) {
+        kly_vec_push(&ed->zones.resident, (EdResident){ .key = key, .anchor = kly_world_zone_anchor(w, key), .tier = KLY_EDITOR_TIER_NONE });
+        r = &kly_vec_last(&ed->zones.resident);
+    }
+    if (!r->loaded) ok = load_zone(ed, w, r);
+    r->dirty = true;
+    r->revision++;
+    return ok;
+}
+
 void ed_zones_mark_dirty(KlyEditor *ed, KlyZoneKey key) {
     EdResident *r = ed_zones_find(ed, key);
     if (r) {

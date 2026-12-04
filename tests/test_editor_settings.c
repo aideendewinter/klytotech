@@ -623,6 +623,95 @@ KLY_TEST(editor_settings_recreate_jac_project_files) {
     edt_fini(&t);
 }
 
+/* ---- terrain settings and foliage types (the Outdoors chapter) ---- */
+
+static KlyTerrainLayer jac_layer(const char *name, float r, float g, float b, float detail, KlyTerrainStyle style) {
+    KlyTerrainLayer l = { .color = { r, g, b, 1.0f }, .detail = detail, .style = (uint32_t)style };
+    snprintf(l.name, sizeof l.name, "%s", name);
+    return l;
+}
+
+/* A type as the Foliage panel's Add type makes it, then its properties set. */
+static KlyFoliageType jac_type(const char *name, KlyFoliageShape shape, uint32_t layer, float density, float max_slope,
+                               float min_height, float size, float r, float g, float b, bool hlod) {
+    KlyFoliageType f = { .layer = layer, .density = density, .max_slope_deg = max_slope, .min_height = min_height,
+                         .max_height = 96.0f, .min_scale = 0.75f, .max_scale = 1.3f, .size = size, .shape = (uint32_t)shape,
+                         .color = { r, g, b, 1.0f }, .hlod = hlod,
+                         .clearance = shape == KLY_FOLIAGE_GRASS || shape == KLY_FOLIAGE_FLOWER ? 0.0f : 6.0f };
+    snprintf(f.name, sizeof f.name, "%s", name);
+    return f;
+}
+
+/* The walkthrough's "Add the terrain settings" through the editor: World
+ * Settings' resolution and heights, the Terrain panel's layers and the
+ * Foliage panel's types give the example's `terrain` node. */
+KLY_TEST(editor_settings_recreate_jac_terrain_and_foliage) {
+    EdT t;
+    edt_init(&t, "settings_jac_terrain", 1280, 800, false);
+    char root[600];
+    new_project(&t, "jac", root, sizeof root);
+    KlyEditorWorldDesc o = world_desc("Outdoors", 8, kly_iv3(64, 32, 64), 16.0f, "terrain");
+    KLY_EXPECT(kly_editor_new_world(t.ed, &o));
+    KLY_EXPECT(kly_editor_set_active_zone(t.ed, "Outdoors", kly_iv3(0, 0, 0)));
+    KlyTerrainSettings s;
+    KLY_REQUIRE(kly_editor_terrain_settings(t.ed, "Outdoors", &s));
+    /* World Settings: 1 m samples over 64 m cells, -32 to 96 m */
+    s.resolution = 65, s.height_min = -32, s.height_max = 96;
+    /* Terrain panel: the four default layers renamed and recoloured, mud added */
+    s.layers[0] = jac_layer("grass", 0.22f, 0.40f, 0.11f, 0.35f, KLY_TERRAIN_STYLE_GRASS);
+    s.layers[1] = jac_layer("dirt", 0.40f, 0.30f, 0.18f, 0.30f, KLY_TERRAIN_STYLE_DIRT);
+    s.layers[2] = jac_layer("rock", 0.45f, 0.44f, 0.42f, 0.50f, KLY_TERRAIN_STYLE_ROCK);
+    s.layers[3] = jac_layer("meadow", 0.36f, 0.47f, 0.15f, 0.40f, KLY_TERRAIN_STYLE_GRASS);
+    KLY_EXPECT(kly_editor_set_terrain_settings(t.ed, "Outdoors", &s));
+    KlyTerrainLayer mud = jac_layer("mud", 0.33f, 0.2f, 0.09f, 0.30f, KLY_TERRAIN_STYLE_DIRT);
+    KLY_EXPECT_EQ_INT(kly_editor_terrain_add_layer(t.ed, "Outdoors", &mud), 4);
+    /* Foliage panel: the fifteen types */
+    const float dry = -0.1f;
+    KlyFoliageType f[15];
+    f[0] = jac_type("tuft", KLY_FOLIAGE_GRASS, 0, 0.3f, 30, dry, 0.55f, 0.27f, 0.50f, 0.13f, false);
+    f[1] = jac_type("flower", KLY_FOLIAGE_FLOWER, 3, 0.2f, 25, dry, 0.5f, 0.95f, 0.78f, 0.22f, false);
+    f[2] = jac_type("bush", KLY_FOLIAGE_BUSH, 0, 0.002f, 25, dry, 1.3f, 0.20f, 0.40f, 0.13f, true);
+    f[3] = jac_type("pine", KLY_FOLIAGE_PINE, 0, 0.0009f, 35, 5, 10.0f, 0.12f, 0.27f, 0.12f, true);
+    f[3].min_scale = 0.5f, f[3].max_scale = 1.2f;
+    f[4] = jac_type("boulder", KLY_FOLIAGE_ROCK, 2, 0.004f, 60, dry, 1.2f, 0.52f, 0.50f, 0.47f, true);
+    f[5] = jac_type("oak", KLY_FOLIAGE_TREE, 0, 0.0007f, 25, 2, 8.5f, 0.22f, 0.42f, 0.12f, true);
+    f[5].min_scale = 0.55f, f[5].max_scale = 1.25f;
+    f[6] = jac_type("meadow grass", KLY_FOLIAGE_GRASS, 3, 0.4f, 25, dry, 0.45f, 0.36f, 0.54f, 0.14f, false);
+    f[7] = jac_type("bluebell", KLY_FOLIAGE_FLOWER, 3, 0.08f, 25, dry, 0.4f, 0.45f, 0.48f, 0.95f, false);
+    f[8] = jac_type("spruce", KLY_FOLIAGE_SPRUCE, 0, 0.0006f, 30, 8, 11.0f, 0.09f, 0.22f, 0.13f, true);
+    f[8].min_scale = 0.5f, f[8].max_scale = 1.2f;
+    f[9] = jac_type("kaykit stone", KLY_FOLIAGE_ROCK, 2, 0.002f, 60, dry, 6.0f, 1, 1, 1, true);
+    f[9].mesh = 15045886345244223577ull; /* the model picked in the asset field */
+    f[10] = jac_type("reed", KLY_FOLIAGE_GRASS, 4, 1.4f, 40, -0.5f, 1.2f, 0.36f, 0.43f, 0.15f, false);
+    f[10].max_height = -0.04f, f[10].min_scale = 0.6f;
+    f[11] = jac_type("marsh marigold", KLY_FOLIAGE_FLOWER, 4, 0.12f, 40, -0.2f, 0.4f, 0.98f, 0.8f, 0.12f, false);
+    f[11].max_height = 0.02f;
+    f[12] = jac_type("birch", KLY_FOLIAGE_BIRCH, 0, 0.00025f, 25, 1, 10.0f, 0.36f, 0.54f, 0.16f, true);
+    f[12].min_scale = 0.6f, f[12].max_scale = 1.2f;
+    f[13] = jac_type("hawthorn", KLY_FOLIAGE_ROUND_TREE, 0, 0.00025f, 25, 1, 5.0f, 0.25f, 0.44f, 0.12f, true);
+    f[13].min_scale = 0.6f, f[13].max_scale = 1.2f;
+    f[14] = jac_type("snag", KLY_FOLIAGE_DEAD_TREE, 0, 0.00008f, 30, 3, 7.0f, 0.4f, 0.36f, 0.3f, true);
+    f[14].min_scale = 0.7f, f[14].max_scale = 1.1f;
+    for (uint32_t i = 0; i < 15; ++i) KLY_EXPECT_EQ_INT(kly_editor_foliage_add_type(t.ed, "Outdoors", &f[i]), i);
+    KLY_EXPECT(kly_editor_save(t.ed));
+    KLY_EXPECT_EQ_INT(unsaved(&t), 0);
+    char *text = read_text(root, "worlds/Outdoors/Outdoors.kworld"), *ex = example_text("worlds/Outdoors/Outdoors.kworld");
+    char *ta = node_text(text, "terrain"), *tb = node_text(ex, "terrain");
+    KLY_EXPECT(ta && tb);
+    if (ta && tb) KLY_EXPECT_STR(ta, tb);
+    kly_free(ta);
+    kly_free(tb);
+    kly_free(text);
+    kly_free(ex);
+    /* undo steps back through the types and layers to the defaults */
+    for (int i = 0; i < 17; ++i) KLY_EXPECT(kly_editor_undo(t.ed));
+    KLY_REQUIRE(kly_editor_terrain_settings(t.ed, "Outdoors", &s));
+    KLY_EXPECT_EQ_INT(s.foliage_count, 0);
+    KLY_EXPECT_EQ_INT(s.layer_count, 4);
+    KLY_EXPECT_STR(s.layers[3].name, "sand");
+    edt_fini(&t);
+}
+
 /* ---- the panels (screenshots) ---- */
 
 KLY_TEST(editor_settings_panel_shots) {

@@ -251,6 +251,7 @@ static const char *purpose_name(EdDialogPurpose p) {
     case ED_DIALOG_OPEN_PROJECT: return "open_project";
     case ED_DIALOG_NEW_LOCATION: return "new_project_location";
     case ED_DIALOG_IMPORT_ASSETS: return "import_assets";
+    case ED_DIALOG_HEIGHTMAP: return "terrain_heightmap";
     default: return "";
     }
 }
@@ -268,6 +269,10 @@ void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose) {
         { "glTF models", "gltf;glb" },
         { "Images", "png;jpg;jpeg;tga;hdr;ktx2" },
         { "Audio", "wav;ogg;flac;mp3" },
+        { "All files", "*" },
+    };
+    static const KlyEditorDialogFilter heightmap_filters[] = {
+        { "Heightmaps (16-bit PNG, RAW)", "png;raw;r16" },
         { "All files", "*" },
     };
     char loc[600];
@@ -299,6 +304,14 @@ void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose) {
         req.filter_count = KLY_ARRAY_COUNT(import_filters);
         loc[0] = 0;
         break;
+    case ED_DIALOG_HEIGHTMAP:
+        if (!ed->project) return;
+        req.kind = KLY_EDITOR_DIALOG_OPEN_FILE;
+        req.title = "Import Heightmap";
+        req.filters = heightmap_filters;
+        req.filter_count = KLY_ARRAY_COUNT(heightmap_filters);
+        snprintf(loc, sizeof loc, "%s", ed->root);
+        break;
     default: return;
     }
     p->dialog = purpose;
@@ -307,7 +320,7 @@ void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose) {
     if (!ed->host.show_dialog || !ed->host.show_dialog(ed->host.user, ed, &req)) {
         p->dialog_id = 0;
         p->dialog = ED_DIALOG_NONE;
-        open_path_prompt(ed, purpose, purpose == ED_DIALOG_IMPORT_ASSETS ? "" : loc);
+        open_path_prompt(ed, purpose, purpose == ED_DIALOG_IMPORT_ASSETS || purpose == ED_DIALOG_HEIGHTMAP ? "" : loc);
     }
 }
 
@@ -336,6 +349,7 @@ static void path_done(KlyEditor *ed, EdDialogPurpose purpose, const char *path) 
         break;
     }
     case ED_DIALOG_NEW_LOCATION: snprintf(ed->new_location, sizeof ed->new_location, "%s", path); break;
+    case ED_DIALOG_HEIGHTMAP: ed_terrain_heightmap_picked(ed, path); break;
     case ED_DIALOG_IMPORT_ASSETS: {
         const char *one[1] = { path };
         uint32_t n = ed_import_assets(ed, one, 1, NULL);
@@ -621,7 +635,7 @@ static void draw_path(KlyEditor *ed) {
     centre_next();
     if (!igBeginPopupModal(id, NULL, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ed_kui_anchor("prompt.path");
-    static const char *what[] = { "", "Project folder to open", "Folder to create the project in", "File to import" };
+    static const char *what[] = { "", "Project folder to open", "Folder to create the project in", "File to import", "Heightmap to import" };
     kui_text_accent(KUI_ICON_FOLDER_OPEN "  %s", what[p->path_purpose]);
     kui_text_dim("No system file dialog is available here: type or paste the path.");
     igSetNextItemWidth(520);
