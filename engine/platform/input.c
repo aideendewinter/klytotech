@@ -10,6 +10,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 /* ======================================================================
  * Input map
@@ -47,14 +48,10 @@ void kly_input_map_set_clamp(KlyInputMap *m, uint32_t action, bool clamp) {
     m->actions.data[action].clamp = clamp;
 }
 
+static KlyBinding normalized(const KlyBinding *b);
 void kly_input_map_bind(KlyInputMap *m, uint32_t action, const KlyBinding *b) {
     KLY_CHECK(action < m->actions.len);
-    KlyBinding nb = *b;
-    if (nb.scale == 0.0f) nb.scale = 1.0f;
-    if (nb.threshold <= 0.0f) nb.threshold = 0.5f;
-    if (nb.deadzone < 0.0f) nb.deadzone = 0.0f;
-    if (nb.deadzone > 0.99f) nb.deadzone = 0.99f;
-    kly_vec_push(&m->actions.data[action].bindings, nb);
+    kly_vec_push(&m->actions.data[action].bindings, normalized(b));
 }
 
 uint32_t kly_input_map_action_count(const KlyInputMap *m) { return m->actions.len; }
@@ -70,6 +67,64 @@ KlyActionKind kly_input_map_action_kind(const KlyInputMap *m, uint32_t action) {
 
 uint32_t kly_input_map_binding_count(const KlyInputMap *m, uint32_t action) {
     return action < m->actions.len ? m->actions.data[action].bindings.len : 0;
+}
+
+bool kly_input_map_action_clamp(const KlyInputMap *m, uint32_t action) {
+    return action < m->actions.len ? m->actions.data[action].clamp : true;
+}
+
+KlyBinding kly_input_map_binding(const KlyInputMap *m, uint32_t action, uint32_t i) {
+    if (action >= m->actions.len || i >= m->actions.data[action].bindings.len) return (KlyBinding){ .gamepad = -1, .scale = 1, .threshold = 0.5f };
+    return m->actions.data[action].bindings.data[i];
+}
+
+static KlyBinding normalized(const KlyBinding *b) {
+    KlyBinding nb = *b;
+    if (nb.scale == 0.0f) nb.scale = 1.0f;
+    if (nb.threshold <= 0.0f) nb.threshold = 0.5f;
+    if (nb.deadzone < 0.0f) nb.deadzone = 0.0f;
+    if (nb.deadzone > 0.99f) nb.deadzone = 0.99f;
+    return nb;
+}
+
+bool kly_input_map_set_binding(KlyInputMap *m, uint32_t action, uint32_t i, const KlyBinding *b) {
+    if (action >= m->actions.len || i >= m->actions.data[action].bindings.len) return false;
+    m->actions.data[action].bindings.data[i] = normalized(b);
+    return true;
+}
+
+bool kly_input_map_remove_binding(KlyInputMap *m, uint32_t action, uint32_t i) {
+    if (action >= m->actions.len || i >= m->actions.data[action].bindings.len) return false;
+    kly_vec_remove_at(&m->actions.data[action].bindings, i);
+    return true;
+}
+
+bool kly_input_map_remove_action(KlyInputMap *m, uint32_t action) {
+    if (action >= m->actions.len) return false;
+    kly_vec_free(&m->actions.data[action].bindings);
+    kly_vec_remove_at(&m->actions, action);
+    return true;
+}
+
+bool kly_input_map_rename_action(KlyInputMap *m, uint32_t action, const char *name) {
+    if (action >= m->actions.len || !name || !name[0]) return false;
+    uint32_t other = kly_input_map_find(m, name);
+    if (other != KLY_ACTION_NONE && other != action) return false;
+    m->actions.data[action].name = kly_intern_c(name);
+    return true;
+}
+
+void kly_input_map_set_kind(KlyInputMap *m, uint32_t action, KlyActionKind kind) {
+    KLY_CHECK(action < m->actions.len);
+    m->actions.data[action].kind = kind;
+}
+
+bool kly_input_map_move_action(KlyInputMap *m, uint32_t from, uint32_t to) {
+    if (from >= m->actions.len || to >= m->actions.len) return false;
+    InputAction a = m->actions.data[from];
+    kly_vec_remove_at(&m->actions, from);
+    kly_vec_insert_at(&m->actions, to, a);
+    return true;
 }
 
 static uint64_t hash_f32(uint64_t h, float f) {
@@ -125,6 +180,17 @@ static int32_t parse_code(KlyBindingSource src, const char *name) {
     }
     return -1;
 }
+
+const char *kly_binding_source_name(KlyBindingSource src) {
+    for (size_t i = 0; i < KLY_ARRAY_COUNT(binding_nodes); ++i)
+        if (binding_nodes[i].source == src) return binding_nodes[i].node;
+    return "";
+}
+
+int32_t kly_binding_code_from_name(KlyBindingSource src, const char *name) { return name ? parse_code(src, name) : -1; }
+
+static const char *code_name(KlyBindingSource src, int32_t code);
+const char *kly_binding_code_name(KlyBindingSource src, int32_t code) { return code_name(src, code); }
 
 static const char *code_name(KlyBindingSource src, int32_t code) {
     switch (src) {
@@ -197,6 +263,14 @@ bool kly_input_map_load_file(KlyInputMap *m, const char *path, char *err, size_t
     return ok;
 }
 
+/* The float as the shortest decimal that reads back as it (0.1, not
+ * 0.10000000149011612). */
+static double short_float(float f) {
+    char buf[32];
+    kly_format_float(f, buf, sizeof buf);
+    return strtod(buf, NULL);
+}
+
 void kly_input_map_write_kdl(const KlyInputMap *m, KlyKdlDoc *doc, KlyKdlNode *root) {
     kly_vec_foreach(const InputAction, a, &m->actions) {
         KlyKdlNode *an = kly_kdl_add(doc, root, "action");
@@ -209,9 +283,9 @@ void kly_input_map_write_kdl(const KlyInputMap *m, KlyKdlDoc *doc, KlyKdlNode *r
                 if (binding_nodes[i].source == b->source) node = binding_nodes[i].node;
             KlyKdlNode *bn = kly_kdl_add(doc, an, node);
             kly_kdl_arg(doc, bn, kly_kdl_str(doc, code_name(b->source, b->code)));
-            if (b->scale != 1.0f) kly_kdl_prop(doc, bn, "scale", kly_kdl_float(b->scale));
-            if (b->deadzone != 0.0f) kly_kdl_prop(doc, bn, "deadzone", kly_kdl_float(b->deadzone));
-            if (b->threshold != 0.5f) kly_kdl_prop(doc, bn, "threshold", kly_kdl_float(b->threshold));
+            if (b->scale != 1.0f) kly_kdl_prop(doc, bn, "scale", kly_kdl_float(short_float(b->scale)));
+            if (b->deadzone != 0.0f) kly_kdl_prop(doc, bn, "deadzone", kly_kdl_float(short_float(b->deadzone)));
+            if (b->threshold != 0.5f) kly_kdl_prop(doc, bn, "threshold", kly_kdl_float(short_float(b->threshold)));
             if (b->gamepad >= 0) kly_kdl_prop(doc, bn, "gamepad", kly_kdl_int(b->gamepad));
         }
     }
