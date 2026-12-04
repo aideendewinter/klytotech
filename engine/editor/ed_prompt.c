@@ -26,7 +26,7 @@
 
 #include <stdio.h>
 
-typedef enum Act { ACT_NONE, ACT_QUIT, ACT_CLOSE, ACT_OPEN, ACT_OPEN_DIALOG, ACT_NEW } Act;
+typedef enum Act { ACT_NONE, ACT_QUIT, ACT_CLOSE, ACT_OPEN, ACT_OPEN_DIALOG, ACT_NEW, ACT_CLOSE_CODE } Act;
 
 typedef struct EdPrompt {
     /* unsaved changes */
@@ -85,6 +85,7 @@ bool ed_save(KlyEditor *ed, uint32_t scope) {
         ok &= ed_shader_save(ed);
         ok &= ed_fx_save(ed);
         ok &= ed_char_doc_save(ed);
+        ok &= ed_code_save_all(ed);
     }
     ed_layout_save(ed);
     ed_files_adopt_all(ed); /* what was just written is the new baseline */
@@ -135,6 +136,7 @@ static void perform(KlyEditor *ed, Act act, const char *arg) {
         kly_editor_close_project(ed);
         ed->screen = ED_SCREEN_WELCOME;
         break;
+    case ACT_CLOSE_CODE: ed_code_close_file(ed, arg); break;
     default: break;
     }
 }
@@ -158,6 +160,17 @@ static bool guard(KlyEditor *ed, Act act, const char *arg) {
 }
 
 bool kly_editor_request_quit(KlyEditor *ed) { return guard(ed, ACT_QUIT, NULL); }
+
+/* A code tab with unsaved text being closed: Save writes that file only. */
+void ed_prompt_close_code(KlyEditor *ed, const char *abs) {
+    EdPrompt *p = pr(ed);
+    kly_sb_clear(&p->names);
+    kly_sb_append_c(&p->names, ed_files_rel(ed, abs));
+    p->unsaved = true;
+    p->act = ACT_CLOSE_CODE;
+    snprintf(p->arg, sizeof p->arg, "%s", abs);
+    p->error[0] = 0;
+}
 bool kly_editor_request_close_project(KlyEditor *ed) { return ed->project ? guard(ed, ACT_CLOSE, NULL) : false; }
 bool kly_editor_request_open_project(KlyEditor *ed, const char *root) {
     return guard(ed, root && root[0] ? ACT_OPEN : ACT_OPEN_DIALOG, root);
@@ -200,7 +213,12 @@ bool kly_editor_prompt_choose(KlyEditor *ed, KlyEditorChoice choice) {
             p->act = ACT_NONE;
             return true;
         }
-        if (choice == KLY_EDITOR_CHOICE_SAVE) {
+        if (choice == KLY_EDITOR_CHOICE_SAVE && act == ACT_CLOSE_CODE) {
+            if (!ed_code_save_file(ed, arg)) {
+                snprintf(p->error, sizeof p->error, "%s could not be saved; it stays open.", ed_files_rel(ed, arg));
+                return false;
+            }
+        } else if (choice == KLY_EDITOR_CHOICE_SAVE) {
             if (!kly_editor_save(ed) || ed_unsaved(ed, NULL, true)) {
                 snprintf(p->error, sizeof p->error, "Not everything could be saved; nothing was closed.");
                 return false;
@@ -604,9 +622,12 @@ static void draw_unsaved(KlyEditor *ed) {
     if (!igBeginPopupModal(id, NULL, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ed_kui_anchor("prompt.unsaved");
     static const char *what[] = { "", "quitting", "closing the project", "opening another project", "opening another project",
-                                  "creating a new project" };
-    kui_text_accent(KUI_ICON_SAVE "  Save changes to %s before %s?", ed->project ? kly_project_name(ed->project) : "the project",
-                    what[p->act]);
+                                  "creating a new project", "closing it" };
+    if (p->act == ACT_CLOSE_CODE)
+        kui_text_accent(KUI_ICON_SAVE "  Save changes to %s before closing it?", kly_sb_cstr(&p->names));
+    else
+        kui_text_accent(KUI_ICON_SAVE "  Save changes to %s before %s?",
+                        ed->project ? kly_project_name(ed->project) : "the project", what[p->act]);
     kui_text_dim("Unsaved:");
     igBeginChild_Str("##names", ed_v2(520, KLY_MIN(igGetTextLineHeightWithSpacing() * 8, 200.0f)), ImGuiChildFlags_Borders, 0);
     igTextUnformatted(kly_sb_cstr(&p->names), NULL);

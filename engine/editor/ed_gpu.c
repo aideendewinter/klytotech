@@ -523,6 +523,12 @@ uint64_t ed_gpu_scene_texture(EdGpu *g, const EdScene *scene) {
     return ED_TEX_SCENE;
 }
 
+void ed_gpu_frame_begin(EdGpu *g) {
+    if (!g) return;
+    g->scene = NULL;
+    g->panel_scene = NULL;
+}
+
 uint64_t ed_gpu_panel_scene_texture(EdGpu *g, const EdScene *scene) {
     if (!g || !scene || !scene->width || !scene->height || !g->scene_gpu) return 0;
     g->panel_scene = scene;

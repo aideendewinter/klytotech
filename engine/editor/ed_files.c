@@ -3,7 +3,7 @@
  *
  * The ledger. For every project file of a kind the editor reads or writes
  * (zones, worlds, links, the project, clips, timelines, graphs, terrain
- * tiles, materials ...; never sidecars or cooked data) it keeps the content
+ * tiles, materials, C sources ...; never sidecars or cooked data) it keeps the content
  * hash and mtime of the file as the editor last saw it: when the project
  * opened, when the editor wrote it, or when it adopted a change. For the
  * files the editor itself serializes (project.kproj, links.klinks, every
@@ -53,7 +53,8 @@ struct EdFiles {
 };
 
 static const char *const k_watched[] = { "kproj", "klinks", "kworld", "kzone", "kanim", "ktimeline", "kgraph", "kterr",
-                                         "kmat",  "kchar",  "kspline", "kfx",  "kui",   "kstyle",    "ktiles", "kdl" };
+                                         "kmat",  "kchar",  "kspline", "kfx",  "kui",   "kstyle",    "ktiles", "kdl",
+                                         "c",     "h" };
 
 static bool watched(KlyStr name) {
     KlyStr ext = kly_path_extension(name);
@@ -444,6 +445,7 @@ uint32_t ed_unsaved(KlyEditor *ed, KlyStrBuf *names, bool deep) {
     n += ed_graph_view_unsaved(ed, names);
     n += ed_fx_unsaved(ed, names);
     n += ed_char_doc_unsaved(ed, names);
+    n += ed_code_unsaved(ed, names);
     if (ed->settings) {
         n += ed_settings_deleted_count(ed, names);
     }
@@ -511,12 +513,12 @@ static void changed(KlyEditor *ed, FileRec *rec) {
     } else {
         bool dirty = false;
         if (ed_anim_holds(ed, kly_sb_cstr(&p), &dirty) || ed_graph_view_holds(ed, kly_sb_cstr(&p), &dirty) ||
-            ed_char_doc_holds(ed, kly_sb_cstr(&p), &dirty)) {
+            ed_char_doc_holds(ed, kly_sb_cstr(&p), &dirty) || ed_code_holds(ed, kly_sb_cstr(&p), &dirty)) {
             if (dirty) {
                 add_conflict(ed, rel, ED_CONFLICT_DOC, true, 0);
             } else {
                 bool ok = ed_anim_reload_file(ed, kly_sb_cstr(&p)) || ed_graph_view_reload(ed, kly_sb_cstr(&p)) ||
-                          ed_char_doc_reload(ed, kly_sb_cstr(&p));
+                          ed_char_doc_reload(ed, kly_sb_cstr(&p)) || ed_code_reload(ed, kly_sb_cstr(&p));
                 adopt(ed, rec_get(f, rel));
                 if (ok) {
                     f->stats.reloads++;
@@ -574,7 +576,8 @@ uint32_t ed_files_poll(KlyEditor *ed, bool force) {
             rec_get(f, *s);
             KlyStrBuf p = { 0 };
             abs_path(ed, *s, &p);
-            bool held = ed_anim_holds(ed, kly_sb_cstr(&p), NULL) || ed_graph_view_holds(ed, kly_sb_cstr(&p), NULL);
+            bool held = ed_anim_holds(ed, kly_sb_cstr(&p), NULL) || ed_graph_view_holds(ed, kly_sb_cstr(&p), NULL) ||
+                        ed_code_holds(ed, kly_sb_cstr(&p), NULL);
             kly_sb_free(&p);
             if (held) adopt(ed, &f->recs.data[idx]); /* a new file the editor holds: one it just made */
             else changed(ed, &f->recs.data[idx]);
@@ -660,7 +663,12 @@ bool ed_files_show_both(KlyEditor *ed, const char **disk, const char **mine) {
         disk_hash(ed, c->rel, NULL, &t, &n);
         f->both_disk = t ? t : kly_strdup("(the file was deleted)");
         KlyStrBuf g = { 0 };
-        if (gen_text(ed, c->rel, &g)) f->both_mine = kly_strdup(kly_sb_cstr(&g));
+        KlyStrBuf ap = { 0 };
+        abs_path(ed, c->rel, &ap);
+        char *code = ed_code_text_of(ed, kly_sb_cstr(&ap));
+        kly_sb_free(&ap);
+        if (code) f->both_mine = code;
+        else if (gen_text(ed, c->rel, &g)) f->both_mine = kly_strdup(kly_sb_cstr(&g));
         else f->both_mine = kly_strdup(c->dirty ? "(the editor's version is written when you save)" : "(no unsaved changes to this file)");
         kly_sb_free(&g);
     }
@@ -685,7 +693,8 @@ bool ed_files_resolve(KlyEditor *ed, EdResolve how) {
             ed_zones_reload(ed, c.zone);
             adopt(ed, rec_get(f, c.rel));
         } else if (c.kind == ED_CONFLICT_DOC &&
-                   (ed_anim_reload_file(ed, kly_sb_cstr(&p)) || ed_graph_view_reload(ed, kly_sb_cstr(&p)))) {
+                   (ed_anim_reload_file(ed, kly_sb_cstr(&p)) || ed_graph_view_reload(ed, kly_sb_cstr(&p)) ||
+                    ed_code_reload(ed, kly_sb_cstr(&p)))) {
             adopt(ed, rec_get(f, c.rel));
         } else {
             f->stats.reloads++;
@@ -702,7 +711,11 @@ bool ed_files_resolve(KlyEditor *ed, EdResolve how) {
         /* ... and the next save writes the editor's version over it. */
         if (c.kind == ED_CONFLICT_ZONE && c.zone) ed_zones_mark_dirty(ed, c.zone);
         else if (c.kind == ED_CONFLICT_PROJECT) r->gen = 0;
-        else if (c.kind == ED_CONFLICT_DOC) ed_anim_mark_unsaved(ed, kly_sb_cstr(&p)), ed_graph_view_mark_unsaved(ed, kly_sb_cstr(&p));
+        else if (c.kind == ED_CONFLICT_DOC) {
+            ed_anim_mark_unsaved(ed, kly_sb_cstr(&p));
+            ed_graph_view_mark_unsaved(ed, kly_sb_cstr(&p));
+            ed_code_mark_unsaved(ed, kly_sb_cstr(&p));
+        }
         ed_toast(ed, "Keeping the editor's %s (Save writes it)", c.rel);
         break;
     }
