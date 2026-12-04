@@ -97,12 +97,16 @@ KLY_TEST(editor_material_instances_edit_and_undo) {
         for (int i = 0; i < 10 && lit < 200; i++) {
             edt_frames(&t, 1);
             KLY_REQUIRE(kly_editor_ui_find(t.ed, "material.preview", &pr));
-            /* the sphere in the material's green, inside the preview */
+            /* the lit sphere inside the preview: the material's green, or
+             * the default material's white where shaders can't be compiled
+             * at runtime (no slangc, as in sanitizer builds) */
             lit = 0;
             for (int y = (int)pr.y; y < (int)(pr.y + pr.h) && t.px; y++)
                 for (int x = (int)pr.x; x < (int)(pr.x + pr.w); x++) {
                     const uint8_t *px = &t.px[((size_t)y * t.w + (size_t)x) * 4];
-                    lit += px[1] > 90 && px[1] > px[2] + 30 && px[1] > px[0];
+                    bool green = px[1] > 90 && px[1] > px[2] + 30 && px[1] > px[0];
+                    bool white = px[0] > 170 && px[1] > 170 && px[2] > 170;
+                    lit += green || white;
                 }
         }
         KLY_EXPECT(lit >= 200);
