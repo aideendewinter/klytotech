@@ -70,6 +70,14 @@ typedef struct KlyTextDesc {
 
 /* NULL desc = defaults. */
 KlyText *kly_text_create(const KlyTextDesc *desc);
+
+/* The engine's default UI face, Inter Regular (SIL Open Font License 1.1,
+ * see CREDITS.md), built into the engine: what kgui text uses when a game or
+ * project ships no fonts. Static bytes; *size gets their length. */
+const void *kly_text_default_font(size_t *size);
+/* Adds the default face and a font "default" over it (the first font, so
+ * kgui's default when none was added before). Returns the font id. */
+uint32_t kly_text_add_default_font(KlyText *t);
 void kly_text_destroy(KlyText *t);
 /* The kgui font backend (valid while t lives). */
 const KlyGuiFontBackend *kly_text_backend(KlyText *t);

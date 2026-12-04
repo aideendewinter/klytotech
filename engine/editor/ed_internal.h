@@ -605,7 +605,9 @@ void ed_gpu_frame_begin(EdGpu *g);
 const EdScene *ed_char_panel_scene(const KlyEditor *ed);
 const KlyMat4 *ed_char_view_models(const KlyEditor *ed, KlyEntity e, uint32_t *count);
 /* ImTextureID of a CPU image (play-mode frames), re-uploaded when its
- * generation changes. */
+ * generation changes. Slots: 0 play mode, 3 the Character panel, 4 the UI
+ * Preview's text. */
+#define ED_CPU_SLOT_UI_PREVIEW 4
 uint64_t ed_gpu_cpu_texture(EdGpu *g, uint32_t slot, const uint8_t *rgba, uint32_t w, uint32_t h, uint64_t gen);
 /* Play mode's zero-copy frames: whether the editor's device can import
  * external memory (and its UUIDs), and the latest frame from the child's

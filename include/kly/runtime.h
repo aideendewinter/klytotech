@@ -921,7 +921,8 @@ bool kly_runtime_set_window(KlyRuntime *rt, KlyWindow *window);
  *             simulation ECS ("player.JacVitals.health")
  *   text      text.h (FreeType, HarfBuzz, MSDF atlases) with desc.fonts (the
  *             first face first in the fallback chain), else the project's
- *             ui/fonts/ *.ttf|otf, else kgui's built-in font
+ *             ui/fonts/ *.ttf|otf, else the engine's default face
+ *             (Inter, kly_text_default_font)
  *   content   the project's .kstyle sheets in ui/ over a default look,
  *             then ui/hud.kui (the HUD), at creation; with
  *             KlyRuntimeDesc.hot_reload they load again when any of them
@@ -946,7 +947,7 @@ KlyGuiCtx *kly_runtime_gui(const KlyRuntime *rt);          /* NULL without ui */
 typedef struct KlyGuiEvent KlyGuiEvent;
 typedef void (*KlyRuntimeUiEventFn)(void *user, const KlyGuiEvent *ev);
 void kly_runtime_ui_set_event_handler(KlyRuntime *rt, KlyRuntimeUiEventFn fn, void *user);
-KlyText *kly_runtime_text(const KlyRuntime *rt);           /* NULL: built-in font */
+KlyText *kly_runtime_text(const KlyRuntime *rt);           /* NULL without ui */
 KlyEntity kly_runtime_ui_hud(const KlyRuntime *rt);        /* root of ui/hud.kui, if any */
 /* Loads the project's style sheets and ui/hud.kui again (a new HUD root);
  * false without ui. reloads: how many times (hot reload included). */

@@ -22,13 +22,15 @@
  * child node (`radius 6`) or a property of the rule (`radius=6`), both
  * read, child nodes written.
  *
- * Preview. A kgui context of its own (built-in font, as klyto-player
- * without fonts) loads the project's sheets (the open sheet's live text in
- * place of its file) and the layout (the open one, else ui/hud.kui), at a
- * chosen resolution scaled into the panel. Bindings show their field
- * ("Health <health>"): the editor has no running game. Text is drawn with
- * the editor's font at kgui's size and position. A click selects the
- * widget under it.
+ * Preview. A kgui context of its own, with the fonts the game gets (the
+ * project's ui/fonts, else the engine's default face, as klyto-player),
+ * loads the project's sheets (the open sheet's live text in place of its
+ * file) and the layout (the open one, else ui/hud.kui), at a chosen
+ * resolution scaled into the panel. Bindings show their field
+ * ("Health <health>"): the editor has no running game. Glyphs are shaded
+ * from the MSDF atlas on the CPU at the panel's scale into a text layer
+ * drawn over the boxes (without a GPU: the editor's font at kgui's size and
+ * position). A click selects the widget under it.
  *
  * UI anchors: ui.new_layout, ui.new_style, ui.new.name, ui.new.create,
  * ui.file, ui.tree.<i>, ui.add, ui.add.<kind>, ui.up, ui.down, ui.delete,
@@ -46,8 +48,10 @@
 #include "kly/kgui.h"
 #include "kly/log.h"
 #include "kly/reflect.h"
+#include "kly/text.h"
 
 #include <float.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -70,6 +74,10 @@ struct EdUi {
     /* preview */
     KlyEcs *pecs;
     KlyGuiCtx *gui;
+    KlyText *fonts;            /* the preview's fonts */
+    uint8_t *text_px;          /* the text layer (RGBA8, straight alpha) */
+    uint32_t text_w, text_h;
+    uint64_t text_hash, text_gen;
     uint64_t built_hash;
     bool preview_open_layout;  /* the preview shows the open layout (selection maps) */
     KlyVec(KlyEntity) map;     /* widget index -> preview node (index 0 unused) */
@@ -91,8 +99,14 @@ static EdUi *st(KlyEditor *ed) {
 static void preview_drop(EdUi *u) {
     if (u->gui) kly_gui_destroy(u->gui);
     if (u->pecs) kly_ecs_destroy(u->pecs);
+    if (u->fonts) kly_text_destroy(u->fonts);
+    kly_free(u->text_px);
     u->gui = NULL;
     u->pecs = NULL;
+    u->fonts = NULL;
+    u->text_px = NULL;
+    u->text_w = u->text_h = 0;
+    u->text_hash = 0;
     u->built_hash = 0;
     kly_vec_clear(&u->map);
 }
@@ -840,6 +854,52 @@ static void map_tree(EdUi *u, KlyEntity e, uint32_t depth, bool lines) {
     kly_vec_free(&depths);
 }
 
+/* The project's ui/fonts/ *.ttf|otf (sorted, a fallback chain, as the
+ * runtime loads them), else the engine's default face. hash: their names
+ * and times (a change rebuilds the preview). */
+static uint64_t preview_font_hash(KlyEditor *ed, KlyPathList *files) {
+    KlyStrBuf dir = { 0 };
+    abs_of(ed, "ui/fonts", &dir);
+    KlyPathList names = { 0 };
+    uint64_t h = 0x666f6e74ull;
+    if (kly_fs_list(kly_sb_cstr(&dir), &names)) {
+        kly_vec_foreach(char *, n, &names) {
+            KlyStr ext = kly_path_extension(kly_str(*n));
+            if (!kly_str_eq_c(ext, "ttf") && !kly_str_eq_c(ext, "otf")) continue;
+            KlyStrBuf p = { 0 };
+            kly_path_join(&p, kly_sb_cstr(&dir), *n);
+            uint64_t mtime = kly_fs_mtime(kly_sb_cstr(&p));
+            h = kly_hash_bytes(*n, strlen(*n), h);
+            h = kly_hash_bytes(&mtime, sizeof mtime, h);
+            if (files) kly_vec_push(files, kly_strdup(kly_sb_cstr(&p)));
+            kly_sb_free(&p);
+        }
+    }
+    kly_fs_list_free(&names);
+    kly_sb_free(&dir);
+    return h;
+}
+
+static KlyText *preview_fonts(KlyEditor *ed) {
+    KlyPathList files = { 0 };
+    preview_font_hash(ed, &files);
+    KlyText *t = kly_text_create(NULL);
+    KlyVec(uint32_t) faces = { 0 };
+    kly_vec_foreach(char *, f, &files) {
+        size_t n = 0;
+        char *data = kly_fs_read(*f, &n);
+        uint32_t face = data ? kly_text_face_add(t, data, n, 0) : KLY_TEXT_INVALID;
+        if (face != KLY_TEXT_INVALID) kly_vec_push(&faces, face);
+        else kly_log_warn("UI Preview: font %s did not load", *f);
+        kly_free(data);
+    }
+    if (faces.len) kly_text_font_add(t, "default", faces.data, faces.len);
+    else kly_text_add_default_font(t);
+    kly_vec_free(&faces);
+    kly_fs_list_free(&files);
+    return t;
+}
+
 /* (Re)builds the preview context when the sheets or the layout changed. */
 static void preview_build(KlyEditor *ed) {
     EdUi *u = st(ed);
@@ -875,12 +935,14 @@ static void preview_build(KlyEditor *ed) {
     }
     h = layout ? kly_hash_bytes(layout, strlen(layout), h ^ 1) : h;
     h = kly_hash_bytes(layout_name, strlen(layout_name), h);
+    h ^= preview_font_hash(ed, NULL);
     if (h != u->built_hash || !u->gui) {
         preview_drop(u);
         u->built_hash = h;
         u->preview_err[0] = 0;
         u->pecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
-        u->gui = kly_gui_create(&(KlyGuiDesc){ .ecs = u->pecs });
+        u->fonts = preview_fonts(ed);
+        u->gui = kly_gui_create(&(KlyGuiDesc){ .ecs = u->pecs, .fonts = kly_text_backend(u->fonts) });
         for (uint32_t i = 0; i < texts.len; i++) {
             if (!kly_gui_load_style(u->gui, kly_str(texts.data[i]), sheets.data[i]) && texts.data[i][0])
                 snprintf(u->preview_err, sizeof u->preview_err, "%s has errors (see the Console)", sheets.data[i]);
@@ -958,6 +1020,68 @@ const char *kly_editor_ui_preview_tree(KlyEditor *ed) {
     return kly_sb_cstr(&u->tree);
 }
 
+/* "Over" in straight alpha. */
+static void text_blend(uint8_t *p, uint32_t rgba, float cover) {
+    float a = (float)(rgba & 0xFF) / 255.0f * cover;
+    if (a <= 0) return;
+    float da = (float)p[3] / 255.0f, oa = a + da * (1 - a);
+    float c[3] = { (float)(rgba >> 24), (float)((rgba >> 16) & 0xFF), (float)((rgba >> 8) & 0xFF) };
+    for (int i = 0; i < 3; i++) p[i] = (uint8_t)lroundf((c[i] * a + (float)p[i] * da * (1 - a)) / oa);
+    p[3] = (uint8_t)lroundf(255.0f * oa);
+}
+
+/* The glyphs of the draw list shaded from the atlas at scale s into an
+ * image of the panel's size (as the runtime's reference rasteriser does),
+ * redrawn when they or the scale change. 0 without a GPU. */
+static uint64_t text_layer(KlyEditor *ed, const KlyGuiDrawList *gl, float s, ImVec2 size) {
+    EdUi *u = st(ed);
+    if (!ed->gpu || !u->fonts) return 0;
+    uint32_t w = (uint32_t)ceilf(size.x), h = (uint32_t)ceilf(size.y);
+    if (!w || !h || w > 8192 || h > 8192) return 0;
+    uint64_t hash = kly_hash_bytes(&s, sizeof s, (uint64_t)w << 32 | h);
+    kly_vec_foreach(const KlyGuiBatch, b, &gl->batches) {
+        if (b->surface != 0 || b->texture < KLY_TEXT_TEXTURE_BASE) continue;
+        hash = kly_hash_bytes(b, sizeof *b, hash);
+        for (uint32_t i = b->first; i < b->first + b->count && i < gl->quads.len; i++)
+            if (gl->quads.data[i].flags & KLY_GUI_QUAD_GLYPH) hash = kly_hash_bytes(&gl->quads.data[i], sizeof gl->quads.data[i], hash);
+    }
+    if (hash != u->text_hash || w != u->text_w || h != u->text_h || !u->text_px) {
+        if (w != u->text_w || h != u->text_h || !u->text_px) {
+            kly_free(u->text_px);
+            u->text_px = kly_alloc((size_t)w * h * 4);
+            u->text_w = w;
+            u->text_h = h;
+        }
+        memset(u->text_px, 0, (size_t)w * h * 4);
+        kly_vec_foreach(const KlyGuiBatch, b, &gl->batches) {
+            KlyTextAtlasPage page;
+            if (b->surface != 0 || b->texture < KLY_TEXT_TEXTURE_BASE ||
+                !kly_text_atlas_page(u->fonts, b->texture - KLY_TEXT_TEXTURE_BASE, &page))
+                continue;
+            float cx0 = b->clip.x * s, cy0 = b->clip.y * s, cx1 = (b->clip.x + b->clip.w) * s, cy1 = (b->clip.y + b->clip.h) * s;
+            for (uint32_t i = b->first; i < b->first + b->count && i < gl->quads.len; i++) {
+                const KlyGuiQuad *q = &gl->quads.data[i];
+                if (!(q->flags & KLY_GUI_QUAD_GLYPH)) continue;
+                float x0 = q->x0 * s, y0 = q->y0 * s, x1 = q->x1 * s, y1 = q->y1 * s, qw = x1 - x0, qh = y1 - y0;
+                if (!(qw > 0) || !(qh > 0)) continue;
+                float range = kly_text_screen_px_range(u->fonts, qh);
+                int ix0 = (int)floorf(fmaxf(fmaxf(x0, cx0), 0)), iy0 = (int)floorf(fmaxf(fmaxf(y0, cy0), 0));
+                int ix1 = (int)ceilf(fminf(fminf(x1, cx1), (float)w)), iy1 = (int)ceilf(fminf(fminf(y1, cy1), (float)h));
+                for (int y = iy0; y < iy1; y++)
+                    for (int x = ix0; x < ix1; x++) {
+                        float sx = (float)x + 0.5f, sy = (float)y + 0.5f;
+                        if (sx < x0 || sx >= x1 || sy < y0 || sy >= y1 || sx < cx0 || sx >= cx1 || sy < cy0 || sy >= cy1) continue;
+                        float uu = q->u0 + (q->u1 - q->u0) * (sx - x0) / qw, vv = q->v0 + (q->v1 - q->v0) * (sy - y0) / qh;
+                        text_blend(&u->text_px[((size_t)y * w + (size_t)x) * 4], q->color, kly_text_sdf_coverage(&page, uu, vv, range));
+                    }
+            }
+        }
+        u->text_hash = hash;
+        u->text_gen++;
+    }
+    return ed_gpu_cpu_texture(ed->gpu, ED_CPU_SLOT_UI_PREVIEW, u->text_px, w, h, u->text_gen);
+}
+
 void ed_ui_preview_panel(KlyEditor *ed, void *user) {
     KLY_UNUSED(user);
     EdUi *u = st(ed);
@@ -1009,12 +1133,18 @@ void ed_ui_preview_panel(KlyEditor *ed, void *user) {
                     ImDrawList_AddRect(dl, a, c, ed_rgba(q->border_color), q->radius * s, KLY_MAX(q->border * s, 1.0f), 0);
             }
         }
-        ImFont *font = igGetFont();
-        kly_vec_foreach(const KlyGuiTextRun, r, &gl->runs) {
-            float fs = r->size * s;
-            const char *t = gl->text.data + r->text_offset;
-            ImDrawList_AddText_FontPtr(dl, font, fs, ed_v2(o.x + r->x * s, o.y + r->y * s - fs * 0.8f), ed_rgba(r->color), t,
-                                       t + r->text_len, 0, NULL);
+        uint64_t tex = text_layer(ed, gl, s, size);
+        if (tex) {
+            ImTextureRef_c ref = { NULL, tex };
+            ImDrawList_AddImage(dl, ref, o, ed_v2_add(o, size), ed_v2(0, 0), ed_v2(1, 1), 0xffffffff);
+        } else {
+            ImFont *font = igGetFont();
+            kly_vec_foreach(const KlyGuiTextRun, r, &gl->runs) {
+                float fs = r->size * s;
+                const char *t = gl->text.data + r->text_offset;
+                ImDrawList_AddText_FontPtr(dl, font, fs, ed_v2(o.x + r->x * s, o.y + r->y * s - fs * 0.8f), ed_rgba(r->color), t,
+                                           t + r->text_len, 0, NULL);
+            }
         }
     }
     /* the selected widget */
