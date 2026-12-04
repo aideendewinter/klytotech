@@ -1539,3 +1539,46 @@ static void rule(const KlyGraph *g, KlyGraphDiagList *out, void *user) {
 }
 
 void sg_register_rules(KlyGraphType *t) { kly_graph_type_add_rule(t, rule, NULL); }
+
+/* The type a node's output evaluates to (dynamic "vector" pins resolved
+ * from their inputs), as a pin type name; NULL when it can't be told. In
+ * a subgraph, its input ports take their declared types. */
+const char *kly_shader_graph_pin_type(const KlyGraph *g, KlyGraphId node, const char *pin) {
+    if (!g || !pin || strcmp(kly_graph_type_name(kly_graph_get_type(g)), KLY_SHADER_GRAPH_TYPE) != 0) return NULL;
+    KlyGraphDiagList diags = { 0 };
+    Gen gen = { .root = kly_graph_root(g), .diags = &diags };
+    kly_arena_init(&gen.arena, 4096);
+    collect_params(&gen);
+    Chunk body = { 0 };
+    Fn f = { .gen = &gen, .g = g, .sub = kly_graph_subgraph_id(g), .stage = SG_FRAGMENT, .ctx = "p", .out = &body };
+    PortVec in = { 0 };
+    const char *names[64];
+    Val vals[64];
+    if (f.sub) {
+        ports(g, false, &in);
+        uint32_t n = 0;
+        kly_vec_foreach(Port, p, &in) {
+            if (n >= 64) break;
+            names[n] = p->name;
+            vals[n] = expr_val(p->type ? (uint8_t)p->type : SG_T_FLOAT, afmt(&gen, "a_%s", p->name));
+            n++;
+        }
+        f.port_names = names;
+        f.port_vals = vals;
+        f.port_count = n;
+    }
+    Val v = eval(&f, node, pin);
+    const char *name = v.t && v.t != SG_T_DYN ? sg_type_pin_name(v.t) : NULL;
+    kly_vec_free(&in);
+    kly_map_free(&f.memo);
+    kly_vec_free(&f.vals);
+    chunk_free(&body);
+    kly_vec_foreach(Chunk, c, &gen.chunks) chunk_free(c);
+    kly_vec_free(&gen.chunks);
+    kly_map_free(&gen.done);
+    kly_map_free(&gen.emitted);
+    kly_vec_free(&gen.params);
+    kly_arena_free(&gen.arena);
+    kly_vec_free(&diags);
+    return name;
+}

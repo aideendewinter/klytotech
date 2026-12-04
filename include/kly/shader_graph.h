@@ -146,6 +146,12 @@ void kly_shader_graph_map_errors(const KlyGraph *g, KlyShaderGraphOutput *out, c
 bool kly_shader_graph_diagnose(KlyStr kgraph_text, const char *log, KlyGraphDiagList *out);
 /* generate + compile. */
 bool kly_shader_graph_build(const KlyGraph *g, const KlyShaderCompileDesc *desc, KlyShaderGraphOutput *out);
+/* The type a node's output pin evaluates to, as a pin type name ("float",
+ * "vec3", "color", ...): dynamic "vector" pins resolved from what feeds
+ * them; in a subgraph, input ports take their declared types. NULL when it
+ * can't be told. (The graph editor's collapse-to-subgraph types its ports
+ * with it, see kly_graph_collapse.) */
+const char *kly_shader_graph_pin_type(const KlyGraph *g, KlyGraphId node, const char *pin);
 /* The hash naming a module's SPIR-V in the cache (source, contract, flags). */
 uint64_t kly_shader_graph_cache_key(const char *source);
 /* The shipped shader cache: a directory committed with the project

@@ -5,6 +5,8 @@
  * open transaction, so undo and redo are just "set the item back". */
 #include "graph_internal.h"
 
+#include <stdio.h>
+
 /* ---- sorted item vectors ---- */
 
 static uint32_t lower_bound(const KlyVecRaw *v, size_t elem_size, KlyGraphId id) {
@@ -678,4 +680,196 @@ KlyGraphId kly_graph_add_subgraph(KlyGraph *g, const char *name) {
     graph_set_item(root, ITEM_SUBGRAPH, s->sub_id, &it);
     kly_graph_end(root);
     return s->sub_id;
+}
+
+KlyGraphId kly_graph_add_instance(KlyGraph *g, KlyGraphId subgraph, KlyVec2 pos) {
+    if (!graph_sub_ptr(g->root, subgraph)) return 0;
+    Node n;
+    graph_node_init(g, &n, graph_alloc_id(g), g->type->node_subgraph, KLY_GRAPH_NODE_SUBGRAPH);
+    n.pos = pos;
+    ((KlyGraphSubgraphRef *)n.props)->subgraph = subgraph;
+    kly_graph_begin(g, "Add subgraph instance");
+    set_node(g, &n);
+    kly_graph_end(g);
+    node_init_release(g, &n);
+    return n.id;
+}
+
+/* ---- collapse to subgraph ---- */
+
+typedef struct CollapsePort {
+    KlyGraphId src;     /* source node (outside for inputs, inside for outputs) */
+    char *src_pin;
+    char *name, *type;
+    KlyGraphId node;    /* the port node in the subgraph */
+} CollapsePort;
+typedef KlyVec(CollapsePort) CollapsePortVec;
+
+typedef struct CrossLink {
+    KlyGraphId from, to;
+    char *from_pin, *to_pin;
+} CrossLink;
+typedef KlyVec(CrossLink) CrossLinkVec;
+
+static CollapsePort *port_of(CollapsePortVec *v, KlyGraphId src, const char *pin) {
+    kly_vec_foreach(CollapsePort, p, v) if (p->src == src && !strcmp(p->src_pin, pin)) return p;
+    return NULL;
+}
+
+static bool port_name_taken(const CollapsePortVec *v, const char *name) {
+    kly_vec_foreach(const CollapsePort, p, v) if (p->name && !strcmp(p->name, name)) return true;
+    return false;
+}
+
+static char *unique_port_name(const CollapsePortVec *v, const char *want) {
+    char buf[96];
+    snprintf(buf, sizeof buf, "%s", want && want[0] ? want : "value");
+    for (uint32_t k = 2; port_name_taken(v, buf) && k < 1000; k++) snprintf(buf, sizeof buf, "%s_%u", want, k);
+    return kly_strdup(buf);
+}
+
+static char *pin_type_of(const KlyGraph *g, KlyGraphId node, const char *pin, KlyGraphPinTypeFn resolve, void *user,
+                         const char *fallback) {
+    const char *t = resolve ? resolve(user, g, node, pin) : NULL;
+    if (!t || !t[0]) {
+        const KlyGraphPin *p = kly_graph_node_pin(g, node, pin);
+        t = p ? p->type : NULL;
+    }
+    if ((!t || !t[0] || !strcmp(t, KLY_GRAPH_PIN_ANY)) && fallback) t = fallback;
+    return kly_strdup(t ? t : KLY_GRAPH_PIN_ANY);
+}
+
+static void link_raw(KlyGraph *g, KlyGraphId from, const char *from_pin, KlyGraphId to, const char *to_pin) {
+    KlyGraphConnectResult r = kly_graph_connect(g, from, from_pin, to, to_pin, NULL);
+    if (r == KLY_GRAPH_CONNECTED || r == KLY_GRAPH_CONNECTED_CONVERTED) return;
+    /* keep the structure even where the framework can't type-check it */
+    Item it = { .kind = ITEM_LINK, .link = { graph_alloc_id(g), from, to, (char *)from_pin, (char *)to_pin } };
+    graph_set_item(g, ITEM_LINK, it.link.id, &it);
+}
+
+KlyGraphId kly_graph_collapse(KlyGraph *g, const KlyGraphId *nodes, uint32_t count, const char *name,
+                              KlyGraphPinTypeFn resolve, void *user, KlyGraphId *out_instance) {
+    if (out_instance) *out_instance = 0;
+    KlyMap sel = { 0 };
+    KlyVec2 mn = kly_v2(1e30f, 1e30f), mx = kly_v2(-1e30f, -1e30f);
+    for (uint32_t i = 0; i < count; ++i) {
+        const Node *n = graph_node_ptr(g, nodes[i]);
+        if (!n || n->type == g->type->node_input || n->type == g->type->node_output) continue;
+        kly_map_set(&sel, n->id, 1);
+        mn = kly_v2(KLY_MIN(mn.x, n->pos.x), KLY_MIN(mn.y, n->pos.y));
+        mx = kly_v2(KLY_MAX(mx.x, n->pos.x), KLY_MAX(mx.y, n->pos.y));
+    }
+    if (!sel.count) {
+        kly_map_free(&sel);
+        return 0;
+    }
+    /* the crossing links and their ports, before anything changes */
+    CollapsePortVec ins = { 0 }, outs = { 0 };
+    CrossLinkVec in_links = { 0 }, out_links = { 0 };
+    kly_vec_foreach(Link, l, &g->links) {
+        bool a = kly_map_has(&sel, l->from), b = kly_map_has(&sel, l->to);
+        if (a == b) continue;
+        CrossLink c = { l->from, l->to, kly_strdup(l->from_pin), kly_strdup(l->to_pin) };
+        if (b) { /* entering */
+            kly_vec_push(&in_links, c);
+            if (!port_of(&ins, l->from, l->from_pin)) {
+                const KlyGraphPin *inner = kly_graph_node_pin(g, l->to, l->to_pin);
+                const char *want = strcmp(l->from_pin, "out") && strcmp(l->from_pin, "value") ? l->from_pin : l->to_pin;
+                CollapsePort p = { l->from, kly_strdup(l->from_pin), unique_port_name(&ins, want),
+                                   pin_type_of(g, l->from, l->from_pin, resolve, user, inner ? inner->type : NULL), 0 };
+                kly_vec_push(&ins, p);
+            }
+        } else { /* leaving */
+            kly_vec_push(&out_links, c);
+            if (!port_of(&outs, l->from, l->from_pin)) {
+                const KlyGraphPin *outer = kly_graph_node_pin(g, l->to, l->to_pin);
+                const char *want = strcmp(l->from_pin, "out") ? l->from_pin : "value";
+                CollapsePort p = { l->from, kly_strdup(l->from_pin), unique_port_name(&outs, want),
+                                   pin_type_of(g, l->from, l->from_pin, resolve, user, outer ? outer->type : NULL), 0 };
+                kly_vec_push(&outs, p);
+            }
+        }
+    }
+    KlyGraph *root = g->root;
+    kly_graph_begin(g, "Collapse to subgraph");
+    if (root != g) kly_graph_begin(root, "Collapse to subgraph");
+    KlyGraphId sid = kly_graph_add_subgraph(root, name && name[0] ? name : "subgraph");
+    if (root != g) kly_graph_end(root);
+    KlyGraph *sub = kly_graph_subgraph(root, sid);
+    /* the nodes, moved (new ids: ids are unique across the file) */
+    KlyMap remap = { 0 };
+    KlyVec2 shift = kly_v2(220.0f - mn.x, -mn.y);
+    for (uint32_t i = 0; i < g->nodes.len; ++i) {
+        const Node *n = &g->nodes.data[i];
+        if (!kly_map_has(&sel, n->id)) continue;
+        Item tmp;
+        live_copy(g, ITEM_NODE, n->id, &tmp);
+        KlyGraphId nid = graph_alloc_id(g);
+        kly_map_set(&remap, n->id, nid);
+        tmp.node.id = nid;
+        tmp.node.group = 0;
+        tmp.node.pos = kly_v2(tmp.node.pos.x + shift.x, tmp.node.pos.y + shift.y);
+        graph_set_item(sub, ITEM_NODE, nid, &tmp);
+        graph_item_free(g, &tmp);
+    }
+    for (uint32_t i = 0; i < g->links.len; ++i) {
+        const Link *l = &g->links.data[i];
+        if (!kly_map_has(&sel, l->from) || !kly_map_has(&sel, l->to)) continue;
+        Item it = { .kind = ITEM_LINK, .link = { graph_alloc_id(g), (KlyGraphId)kly_map_get_or(&remap, l->from, 0),
+                                                 (KlyGraphId)kly_map_get_or(&remap, l->to, 0), l->from_pin, l->to_pin } };
+        graph_set_item(sub, ITEM_LINK, it.link.id, &it);
+    }
+    /* the ports, wired inside */
+    for (uint32_t pass = 0; pass < 2; ++pass) {
+        CollapsePortVec *v = pass ? &outs : &ins;
+        for (uint32_t i = 0; i < v->len; ++i) {
+            CollapsePort *p = &v->data[i];
+            Node n;
+            graph_node_init(sub, &n, graph_alloc_id(g), pass ? sub->type->node_output : sub->type->node_input,
+                            pass ? KLY_GRAPH_NODE_OUTPUT : KLY_GRAPH_NODE_INPUT);
+            KlyGraphPort *pp = n.props;
+            pp->name = kly_strdup(p->name);
+            pp->type = kly_strdup(p->type);
+            n.pos = pass ? kly_v2(mx.x + shift.x + 260.0f, 110.0f * (float)i) : kly_v2(0, 110.0f * (float)i);
+            set_node(sub, &n);
+            node_init_release(sub, &n);
+            p->node = n.id;
+        }
+    }
+    kly_vec_foreach(CrossLink, c, &in_links) {
+        CollapsePort *p = port_of(&ins, c->from, c->from_pin);
+        link_raw(sub, p->node, "value", (KlyGraphId)kly_map_get_or(&remap, c->to, 0), c->to_pin);
+    }
+    kly_vec_foreach(CollapsePort, p, &outs)
+        link_raw(sub, (KlyGraphId)kly_map_get_or(&remap, p->src, 0), p->src_pin, p->node, "value");
+    kly_graph_clear_history(sub); /* its content comes and goes with the subgraph item */
+    /* the instance where the nodes were, wired to the same outside pins */
+    for (uint32_t i = 0; i < count; ++i)
+        if (kly_map_has(&sel, nodes[i])) kly_graph_remove(g, nodes[i]);
+    KlyGraphId inst = kly_graph_add_instance(g, sid, kly_v2((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f));
+    kly_vec_foreach(CollapsePort, p, &ins) link_raw(g, p->src, p->src_pin, inst, p->name);
+    kly_vec_foreach(CrossLink, c, &out_links) {
+        CollapsePort *p = port_of(&outs, c->from, c->from_pin);
+        link_raw(g, inst, p->name, c->to, c->to_pin);
+    }
+    kly_graph_end(g);
+    if (out_instance) *out_instance = inst;
+    for (uint32_t pass = 0; pass < 2; ++pass) {
+        CollapsePortVec *v = pass ? &outs : &ins;
+        kly_vec_foreach(CollapsePort, p, v) {
+            kly_free(p->src_pin);
+            kly_free(p->name);
+            kly_free(p->type);
+        }
+        kly_vec_free(v);
+        CrossLinkVec *cl = pass ? &out_links : &in_links;
+        kly_vec_foreach(CrossLink, c, cl) {
+            kly_free(c->from_pin);
+            kly_free(c->to_pin);
+        }
+        kly_vec_free(cl);
+    }
+    kly_map_free(&remap);
+    kly_map_free(&sel);
+    return sid;
 }
