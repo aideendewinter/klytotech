@@ -11,6 +11,7 @@
 #include "editor/ed_ipc.h"
 #include "kly/ecs.h"
 #include "kly/editor_play.h"
+#include "kly/editor_ui.h"
 #include "kly/rhi.h"
 #include "kly/terrain.h"
 
@@ -171,6 +172,61 @@ KLY_TEST(editor_play_runs_in_a_child_process) {
     KLY_EXPECT_EQ_U64(kly_editor_play_ticks(t.ed), ticks + 1);
     KLY_REQUIRE(kly_editor_run_command(t.ed, "play.stop"));
     KLY_EXPECT(is_stopped(t.ed));
+    edt_fini(&t);
+}
+
+static const char *g_ui_want;
+static bool ui_has(const KlyEditor *ed) {
+    const char *v = kly_editor_play_component_text(ed, 0, "@ui");
+    return v && strstr(v, g_ui_want) != NULL;
+}
+
+/* Asks the child for its HUD's widget tree until it holds want. */
+static bool wait_ui(EdT *t, const char *want) {
+    g_ui_want = want;
+    for (int i = 0; i < 300 && !ui_has(t->ed); i++) {
+        kly_editor_play_request_component(t->ed, 0, "@ui");
+        kly_editor_play_wait(t->ed, ui_has, 50);
+    }
+    bool ok = ui_has(t->ed);
+    if (!ok) fprintf(stderr, "    @ui: %s\n", kly_editor_play_component_text(t->ed, 0, "@ui"));
+    return ok;
+}
+
+/* The project's HUD (ui/hud.kui, made in the UI Layout editor) runs in
+ * Play as in klyto-player: loaded, bound to the player's components, and
+ * reloaded when the layout is edited while playing. */
+KLY_TEST(editor_play_shows_the_hud_and_reloads_it) {
+    use_engine_headers();
+    EdT t;
+    play_editor(&t, "play_hud", true);
+    KLY_REQUIRE(kly_editor_new_project(t.ed, "Hud", t.dir, KLY_EDITOR_TEMPLATE_FIRST_PERSON));
+    KLY_REQUIRE(kly_editor_ui_new_layout(t.ed, "ui/hud.kui"));
+    KLY_REQUIRE(kly_editor_layout_set(t.ed, 1, "position", "absolute"));
+    KLY_REQUIRE(kly_editor_layout_set(t.ed, 1, "left", "16"));
+    KLY_REQUIRE(kly_editor_layout_set(t.ed, 1, "top", "16"));
+    KLY_REQUIRE(kly_editor_layout_set(t.ed, 1, "background", "#20304080"));
+    uint32_t hello = kly_editor_layout_add(t.ed, 1, "text", UINT32_MAX);
+    KLY_REQUIRE(kly_editor_layout_set_text(t.ed, hello, "Hello HUD"));
+    uint32_t y = kly_editor_layout_add(t.ed, 1, "text", UINT32_MAX);
+    KLY_REQUIRE(kly_editor_layout_set(t.ed, y, "id", "height"));
+    KLY_REQUIRE(kly_editor_layout_bind(t.ed, y, "player.KlyTransform.pos.y", "Height {0:.1}"));
+    edt_frames(&t, 2);
+    KLY_REQUIRE(kly_editor_play_start(t.ed));
+    KLY_REQUIRE(wait_running(&t));
+    KLY_EXPECT(wait_ui(&t, "0 box #hud"));
+    KLY_EXPECT(wait_ui(&t, "1 text # \"Hello HUD\""));
+    KLY_EXPECT(wait_ui(&t, "1 text #height \"Height ")); /* bound to the player */
+    if (t.rhi) {
+        KLY_EXPECT(kly_editor_play_wait(t.ed, has_frames, START_WAIT_MS));
+        kly_editor_show_panel(t.ed, "Viewport", true);
+        edt_frames(&t, 6);
+        edt_shot(&t, "play_hud");
+    }
+    /* edited while playing: the child reloads it */
+    KLY_EXPECT(kly_editor_layout_set_text(t.ed, hello, "Changed while playing"));
+    KLY_EXPECT(wait_ui(&t, "\"Changed while playing\""));
+    KLY_REQUIRE(kly_editor_run_command(t.ed, "play.stop"));
     edt_fini(&t);
 }
 

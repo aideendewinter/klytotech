@@ -45,6 +45,11 @@ struct RtUi {
     KlyRuntimeUiEventFn on_event;  /* the game's handler of the events the runtime leaves */
     void *on_event_user;
     uint64_t updates;
+    /* the project's content: its sheets, and a hash of the files (hot reload) */
+    KlyVec(KlyGuiSheetId) sheets;
+    uint64_t content_hash;
+    float poll_time;
+    uint32_t reloads;
     /* GPU draw data of the last rt_ui_draw */
     KlyVec(KlyUiQuad) gpu_quads;
     KlyVec(KlyUiBatch) gpu_batches;
@@ -108,9 +113,9 @@ static void load_project_fonts(RtUi *ui, const char *project) {
     kly_sb_free(&dir);
 }
 
-static void load_project_ui(RtUi *ui, const char *project) {
-    kly_gui_load_style(ui->gui, KLY_STR(default_style), "runtime");
-    if (!project) return;
+/* The project's UI files in load order: ui/ *.kstyle (sorted), then
+ * ui/hud.kui (last; it may not exist). */
+static void project_ui_files(const char *project, KlyPathList *out) {
     KlyStrBuf dir = { 0 };
     kly_sb_appendf(&dir, "%s/ui", project);
     KlyPathList names = { 0 };
@@ -119,16 +124,61 @@ static void load_project_ui(RtUi *ui, const char *project) {
             if (!kly_str_eq_c(kly_path_extension(kly_str(*n)), "kstyle")) continue;
             KlyStrBuf p = { 0 };
             kly_path_join(&p, kly_sb_cstr(&dir), *n);
-            kly_gui_load_style_file(ui->gui, kly_sb_cstr(&p));
+            kly_vec_push(out, kly_strdup(kly_sb_cstr(&p)));
             kly_sb_free(&p);
         }
     }
     kly_fs_list_free(&names);
-    kly_sb_clear(&dir);
-    kly_sb_appendf(&dir, "%s/ui/hud.kui", project);
-    if (kly_fs_exists(kly_sb_cstr(&dir))) ui->hud = kly_gui_load_kui_file(ui->gui, KLY_ENTITY_NULL, kly_sb_cstr(&dir));
+    kly_sb_appendf(&dir, "/hud.kui");
+    kly_vec_push(out, kly_strdup(kly_sb_cstr(&dir)));
     kly_sb_free(&dir);
 }
+
+/* Hash of the names and bytes of the project's UI files. */
+static uint64_t project_ui_hash(const char *project) {
+    KlyPathList files = { 0 };
+    project_ui_files(project, &files);
+    uint64_t h = 0x6b75696bull;
+    kly_vec_foreach(char *, f, &files) {
+        size_t n = 0;
+        char *text = kly_fs_read(*f, &n);
+        h = kly_hash_bytes(*f, strlen(*f), h);
+        h = text ? kly_hash_bytes(text, n, h) : h + 1;
+        kly_free(text);
+    }
+    kly_fs_list_free(&files);
+    return h;
+}
+
+static void load_project_ui(RtUi *ui, const char *project) {
+    if (!project) return;
+    KlyPathList files = { 0 };
+    project_ui_files(project, &files);
+    for (uint32_t i = 0; i + 1 < files.len; ++i) {
+        KlyGuiSheetId id = kly_gui_load_style_file(ui->gui, files.data[i]);
+        if (id) kly_vec_push(&ui->sheets, id);
+    }
+    const char *hud = files.data[files.len - 1];
+    if (kly_fs_exists(hud)) ui->hud = kly_gui_load_kui_file(ui->gui, KLY_ENTITY_NULL, hud);
+    kly_fs_list_free(&files);
+    ui->content_hash = project_ui_hash(project);
+}
+
+/* Loads the project's style sheets and HUD again (the options screen and
+ * anything the game built stay). */
+bool kly_runtime_ui_reload(KlyRuntime *rt) {
+    RtUi *ui = rt->ui;
+    if (!ui) return false;
+    kly_vec_foreach(KlyGuiSheetId, id, &ui->sheets) kly_gui_unload_style(ui->gui, *id);
+    kly_vec_clear(&ui->sheets);
+    if (ui->hud) kly_gui_node_destroy(ui->gui, ui->hud);
+    ui->hud = KLY_ENTITY_NULL;
+    load_project_ui(ui, rt->project_path);
+    ui->reloads++;
+    return true;
+}
+
+uint32_t kly_runtime_ui_reloads(const KlyRuntime *rt) { return rt->ui ? rt->ui->reloads : 0; }
 
 RtUi *rt_ui_create(KlyRuntime *rt, const KlyRuntimeFont *fonts, uint32_t font_count) {
     RtUi *ui = KLY_NEW(RtUi);
@@ -145,6 +195,7 @@ RtUi *rt_ui_create(KlyRuntime *rt, const KlyRuntimeFont *fonts, uint32_t font_co
     ui->width = 1280;
     ui->height = 720;
     kly_gui_set_viewport(ui->gui, (float)ui->width, (float)ui->height, (KlyGuiInsets){ 0 });
+    kly_gui_load_style(ui->gui, KLY_STR(default_style), "runtime");
     load_project_ui(ui, rt->project_path);
     return ui;
 }
@@ -157,6 +208,7 @@ void rt_ui_destroy(RtUi *ui) {
     kly_vec_free(&ui->enum_names);
     kly_vec_free(&ui->gpu_quads);
     kly_vec_free(&ui->gpu_batches);
+    kly_vec_free(&ui->sheets);
     kly_gui_destroy(ui->gui);
     kly_gui_strings_destroy(ui->strings);
     kly_ecs_destroy(ui->ecs);
@@ -334,6 +386,11 @@ void kly_runtime_ui_update(KlyRuntime *rt, float dt, uint32_t width, uint32_t he
         ui->width = width;
         ui->height = height;
         kly_gui_set_viewport(ui->gui, (float)width, (float)height, (KlyGuiInsets){ 0 });
+    }
+    /* hot reload: the project's UI files are checked twice a second */
+    if (rt->desc.hot_reload && rt->project_path && (ui->poll_time += dt) >= 0.5f) {
+        ui->poll_time = 0;
+        if (project_ui_hash(rt->project_path) != ui->content_hash) kly_runtime_ui_reload(rt);
     }
     kly_gui_update(ui->gui, dt);
     KlyGuiEvent e;

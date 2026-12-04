@@ -38,6 +38,7 @@
 #include "ed_imgui.h"
 #include "ed_internal.h"
 #include "kly/ecs.h"
+#include "kly/editor_play.h"
 #include "kly/editor_ui.h"
 #include "kly/editor_undo.h"
 #include "kly/fs.h"
@@ -265,8 +266,8 @@ static void show_panels(KlyEditor *ed) {
         p->open = true;
         p->focus = 3;
     }
-    p = ed_find_panel(ed, "UI Preview");
-    if (p) p->open = true;
+    p = ed_find_panel(ed, "UI Preview"); /* shares the viewport's dock: not over a running game */
+    if (p && kly_editor_play_state(ed) == KLY_PLAY_STOPPED) p->open = true;
 }
 
 bool kly_editor_ui_open_file(KlyEditor *ed, const char *project_rel) {
