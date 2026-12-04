@@ -74,6 +74,11 @@ void ed_recents_load(KlyEditor *ed) {
                 ed->recent_stamp = KLY_MAX(ed->recent_stamp, r.opened);
             } else if (strcmp(n->name, "theme") == 0) {
                 ed->light = strcmp(kly_kdl_as_str(kly_kdl_get_arg(n, 0), "dark"), "light") == 0;
+            } else if (strcmp(n->name, "code-editor") == 0) {
+                /* "built-in", or "external" with the command to run */
+                bool ext = strcmp(kly_kdl_as_str(kly_kdl_get_arg(n, 0), "built-in"), "external") == 0;
+                snprintf(ed->code_external, sizeof ed->code_external, "%s",
+                         ext ? kly_kdl_as_str(kly_kdl_get_prop(n, "command"), "") : "");
             }
         }
     }
@@ -99,6 +104,9 @@ void ed_recents_save(KlyEditor *ed) {
     }
     KlyKdlNode *t = kly_kdl_add(&doc, &doc.root, "theme");
     kly_kdl_arg(&doc, t, kly_kdl_str(&doc, ed->light ? "light" : "dark"));
+    KlyKdlNode *ce = kly_kdl_add(&doc, &doc.root, "code-editor");
+    kly_kdl_arg(&doc, ce, kly_kdl_str(&doc, ed->code_external[0] ? "external" : "built-in"));
+    if (ed->code_external[0]) kly_kdl_prop(&doc, ce, "command", kly_kdl_str(&doc, ed->code_external));
     KlyStrBuf p = { 0 };
     recents_path(ed, &p);
     kly_kdl_write_file(&doc, kly_sb_cstr(&p));
@@ -406,7 +414,9 @@ void ed_project_reload(KlyEditor *ed) {
         return;
     }
     kly_sb_free(&err);
+    ed->code_keep_tabs = true;
     kly_editor_close_project(ed);
+    ed->code_keep_tabs = false;
     ed->ecs = ecs;
     ed->project = p;
     begin_project(ed, root);
@@ -421,6 +431,7 @@ void ed_project_reload(KlyEditor *ed) {
 void kly_editor_close_project(KlyEditor *ed) {
     if (!ed->project) return;
     ed_layout_save(ed);
+    if (!ed->code_keep_tabs) ed_code_close_all(ed); /* a reload keeps them (their files are still there) */
     ed_files_close(ed);
     ed_modules_destroy(ed->modules); /* joins a build in flight */
     ed->modules = NULL;
