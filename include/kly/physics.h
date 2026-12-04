@@ -70,6 +70,9 @@ typedef enum KlyPhysicsLayer {
 } KlyPhysicsLayer;
 
 #define KLY_LAYER_BIT(l) (1u << (l))
+/* Their names (KLY_ENUM), for the editor. */
+#define KLY_PHYSICS_LAYER_NAMES \
+    "Auto Static Dynamic Kinematic Sensor Character User6 User7 User8 User9 User10 User11 User12 User13 User14 User15"
 
 /* ---- worlds ------------------------------------------------------------ */
 
@@ -523,8 +526,8 @@ KLY_EXTERN_C_BEGIN
  * them and `asleep` up to date, so a saved body resumes where it was (an
  * asleep body is recreated asleep). */
 #define KLY_RIGID_BODY_FIELDS(F)                                    \
-    F(uint32_t, motion, KLY_NONE)                                   \
-    F(uint32_t, layer, KLY_NONE)                                    \
+    F(uint32_t, motion, KLY_ENUM("Static Kinematic Dynamic"))       \
+    F(uint32_t, layer, KLY_ENUM(KLY_PHYSICS_LAYER_NAMES))           \
     F(float, mass, KLY_RANGE(0.0, 1e9) KLY_UNITS("kg"))             \
     F(float, friction, KLY_RANGE(0.0, 10.0))                        \
     F(float, restitution, KLY_RANGE(0.0, 1.0))                      \
@@ -545,7 +548,7 @@ KLY_COMPONENT(KlyRigidBody, KLY_RIGID_BODY_FIELDS)
  * cooked model's meshes: hull, triangles, top-surface heightfield, one hull
  * per mesh node). */
 #define KLY_COLLIDER_FIELDS(F)                                      \
-    F(uint32_t, type, KLY_NONE)                                     \
+    F(uint32_t, type, KLY_ENUM("Sphere Box Capsule Cylinder ConvexHull Mesh Heightfield Compound")) \
     F(KlyVec3, half_extents, KLY_UNITS("m") KLY_HALF_EXTENTS)       \
     F(float, radius, KLY_RANGE(0.0, 1e6) KLY_UNITS("m"))            \
     F(float, half_height, KLY_RANGE(0.0, 1e6) KLY_UNITS("m"))       \

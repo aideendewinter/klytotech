@@ -57,6 +57,11 @@ struct EdGraphView {
     const KlyGraphDiagList *extra; /* more diagnostics to badge (not owned) */
     EdGraphNodeHook hook;
     void *hook_user;
+    /* the subgraph name prompt: collapsing the selection (name_sub 0) or
+     * renaming subgraph name_sub */
+    bool name_open;
+    KlyGraphId name_sub;
+    char name_buf[64];
 };
 
 void ed_graph_view_set_extra_diags(KlyEditor *ed, const KlyGraphDiagList *diags) {
@@ -203,22 +208,35 @@ uint32_t kly_editor_graph_selection(const KlyEditor *ed, const KlyGraphId **node
     return v ? v->sel.len : 0;
 }
 
+static bool subgraph_name_taken(KlyGraph *root, const char *name, KlyGraphId except) {
+    for (uint32_t i = 0; i < kly_graph_subgraph_count(root); i++) {
+        KlyGraph *sg = kly_graph_subgraph_at(root, i);
+        if (kly_graph_subgraph_id(sg) != except && !strcmp(kly_graph_subgraph_name(sg), name)) return true;
+    }
+    return false;
+}
+
+/* The first free "subgraph_N". */
+static void free_subgraph_name(KlyGraph *root, char *out, size_t cap) {
+    for (uint32_t k = 1; k < 100000; k++) {
+        snprintf(out, cap, "subgraph_%u", k);
+        if (!subgraph_name_taken(root, out, 0)) return;
+    }
+}
+
 KlyGraphId kly_editor_graph_collapse(KlyEditor *ed, const char *name) {
     EdGraphView *v = ed->graph_view;
     KlyGraph *cur = v ? shown(v) : NULL;
     if (!cur || !v->sel.len || v->moving || v->link_from) return 0;
     char nm[64];
     if (name && name[0]) {
-        snprintf(nm, sizeof nm, "%s", name);
-    } else { /* the first free "subgraph_N" */
-        KlyGraph *root = v->g;
-        for (uint32_t k = 1; k < 1000; k++) {
-            snprintf(nm, sizeof nm, "subgraph_%u", k);
-            bool taken = false;
-            for (uint32_t i = 0; i < kly_graph_subgraph_count(root) && !taken; i++)
-                taken = !strcmp(kly_graph_subgraph_name(kly_graph_subgraph_at(root, i)), nm);
-            if (!taken) break;
+        if (subgraph_name_taken(v->g, name, 0)) {
+            ed_toast(ed, "There is a subgraph named %s already", name);
+            return 0;
         }
+        snprintf(nm, sizeof nm, "%s", name);
+    } else {
+        free_subgraph_name(v->g, nm, sizeof nm);
     }
     KlyGraphId inst = 0;
     KlyGraphId sid = kly_graph_collapse(cur, v->sel.data, v->sel.len, nm, resolve_pin, NULL, &inst);
@@ -227,6 +245,63 @@ KlyGraphId kly_editor_graph_collapse(KlyEditor *ed, const char *name) {
     ed->graph_sel_frame = ed->frame_index + 1;
     if (sid) ed_toast(ed, "Collapsed into subgraph %s: double-click the instance to edit it", nm);
     return sid;
+}
+
+bool kly_editor_graph_rename_subgraph(KlyEditor *ed, KlyGraphId subgraph, const char *name) {
+    EdGraphView *v = ed->graph_view;
+    if (!v || !v->g || !kly_graph_subgraph(v->g, subgraph) || !name || !name[0]) return false;
+    if (subgraph_name_taken(v->g, name, subgraph)) {
+        ed_toast(ed, "There is a subgraph named %s already", name);
+        return false;
+    }
+    return kly_graph_rename_subgraph(v->g, subgraph, name);
+}
+
+void kly_editor_graph_name_prompt(KlyEditor *ed, KlyGraphId subgraph) {
+    EdGraphView *v = ed->graph_view;
+    if (!v || !v->g) return;
+    if (subgraph && !kly_graph_subgraph(v->g, subgraph)) return;
+    v->name_open = true;
+    v->name_sub = subgraph;
+    if (subgraph) snprintf(v->name_buf, sizeof v->name_buf, "%s", kly_graph_subgraph_name(kly_graph_subgraph(v->g, subgraph)));
+    else free_subgraph_name(v->g, v->name_buf, sizeof v->name_buf);
+}
+
+bool kly_editor_graph_name_prompt_open(const KlyEditor *ed) { return ed->graph_view && ed->graph_view->name_open; }
+
+/* The subgraph name prompt: a modal with the name, Collapse / Rename and
+ * Cancel. */
+static void name_popup(KlyEditor *ed, EdGraphView *v) {
+    if (v->name_open && !igIsPopupOpen_Str("graph_subgraph_name", 0)) igOpenPopup_Str("graph_subgraph_name", 0);
+    if (!igBeginPopupModal("graph_subgraph_name", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
+        v->name_open = false;
+        return;
+    }
+    kui_text_accent(v->name_sub ? "Rename subgraph" : "Collapse to subgraph");
+    if (igIsWindowAppearing()) igSetKeyboardFocusHere(0);
+    igSetNextItemWidth(260);
+    bool enter = igInputText("##subgraph_name", v->name_buf, sizeof v->name_buf, ImGuiInputTextFlags_EnterReturnsTrue, NULL, NULL);
+    ed_kui_anchor("graph.subgraph.name");
+    bool taken = v->name_buf[0] && subgraph_name_taken(v->g, v->name_buf, v->name_sub);
+    if (taken) kui_text_error("Another subgraph has this name.");
+    bool ok_enabled = v->name_buf[0] && !taken;
+    igBeginDisabled(!ok_enabled);
+    bool ok = igButton(v->name_sub ? "Rename" : "Collapse", ed_v2(0, 0));
+    igEndDisabled();
+    ed_kui_anchor("graph.subgraph.ok");
+    igSameLine(0, -1);
+    bool cancel = igButton("Cancel", ed_v2(0, 0)) || igIsKeyPressed_Bool(ImGuiKey_Escape, false);
+    ed_kui_anchor("graph.subgraph.cancel");
+    if ((ok || enter) && ok_enabled) {
+        if (v->name_sub) kly_editor_graph_rename_subgraph(ed, v->name_sub, v->name_buf);
+        else kly_editor_graph_collapse(ed, v->name_buf);
+        cancel = true;
+    }
+    if (cancel) {
+        v->name_open = false;
+        igCloseCurrentPopup();
+    }
+    igEndPopup();
 }
 
 KlyGraphId kly_editor_graph_add_instance(KlyEditor *ed, KlyGraphId subgraph, KlyVec2 pos) {
@@ -463,6 +538,9 @@ void ed_graph_panel(KlyEditor *ed, void *user) {
         igSameLine(0, 6);
         kui_text_accent("> %s", kly_graph_subgraph_name(v->cur));
         ed_kui_anchor("graph.crumb.sub");
+        igSameLine(0, 4);
+        if (kui_icon_button(KUI_ICON_PEN, "Rename this subgraph", false)) kly_editor_graph_name_prompt(ed, v->sub);
+        ed_kui_anchor("graph.crumb.rename");
     } else {
         kui_text_accent(KUI_ICON_GRAPH " %s graph", kly_graph_type_name(gt));
     }
@@ -750,12 +828,15 @@ void ed_graph_panel(KlyEditor *ed, void *user) {
             return;
         }
         ed_kui_anchor("graph.menu.open");
+        if (igMenuItem_Bool("Rename subgraph...", NULL, false, sid != 0)) kly_editor_graph_name_prompt(ed, sid);
+        ed_kui_anchor("graph.menu.rename");
         char label[64];
-        snprintf(label, sizeof label, "Collapse to subgraph (%u node%s)", v->sel.len, v->sel.len == 1 ? "" : "s");
-        if (igMenuItem_Bool(label, NULL, false, v->sel.len > 0)) kly_editor_graph_collapse(ed, NULL);
+        snprintf(label, sizeof label, "Collapse to subgraph (%u node%s)...", v->sel.len, v->sel.len == 1 ? "" : "s");
+        if (igMenuItem_Bool(label, NULL, false, v->sel.len > 0)) kly_editor_graph_name_prompt(ed, 0);
         ed_kui_anchor("graph.menu.collapse");
         igEndPopup();
     }
+    name_popup(ed, v);
     /* Keys (panel focused). */
     if (v->focused && !io->WantTextInput) {
         if (igIsKeyPressed_Bool(ImGuiKey_Delete, false) && v->sel.len) {
@@ -764,7 +845,7 @@ void ed_graph_panel(KlyEditor *ed, void *user) {
             kly_graph_end(v->cur);
             kly_vec_clear(&v->sel);
         }
-        if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_G) && v->sel.len) kly_editor_graph_collapse(ed, NULL);
+        if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_G) && v->sel.len) kly_editor_graph_name_prompt(ed, 0);
         if (igIsKeyChordPressed_Nil(ImGuiMod_Ctrl | ImGuiKey_C) && v->sel.len) {
             kly_sb_clear(&ed->clipboard);
             kly_graph_copy(v->cur, v->sel.data, v->sel.len, &ed->clipboard);

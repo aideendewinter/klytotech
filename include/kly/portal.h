@@ -85,7 +85,7 @@ KLY_EXTERN_C_BEGIN
     F(uint64_t, mesh, KLY_ASSET_REF_OF("model"))                   \
     F(uint32_t, face, KLY_NONE)                                    \
     F(uint64_t, guid, KLY_READ_ONLY)                               \
-    F(uint32_t, quality, KLY_NONE)                                 \
+    F(uint32_t, quality, KLY_ENUM("Default Full Reduced"))         \
     F(KlyVec4, plane, KLY_TRANSIENT KLY_HIDDEN)                    \
     F(KlyVec3, center, KLY_TRANSIENT KLY_HIDDEN)                   \
     F(KlyVec3, right, KLY_TRANSIENT KLY_HIDDEN)                    \

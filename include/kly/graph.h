@@ -260,6 +260,9 @@ uint32_t kly_graph_subgraph_count(const KlyGraph *g);
 KlyGraph *kly_graph_subgraph_at(KlyGraph *g, uint32_t index);
 KlyGraph *kly_graph_subgraph(KlyGraph *g, KlyGraphId id);
 const char *kly_graph_subgraph_name(const KlyGraph *subgraph);
+/* Renames a subgraph of g's root (undoable on the root). False for an
+ * unknown subgraph, an empty name or one another subgraph has. */
+bool kly_graph_rename_subgraph(KlyGraph *g, KlyGraphId subgraph, const char *name);
 
 /* ---- editing (undoable) ---- */
 

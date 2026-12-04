@@ -19,6 +19,7 @@
  * time and matches answers by id. */
 #include "ed_imgui.h"
 #include "ed_internal.h"
+#include "kly/editor_links.h"
 #include "kly/fs.h"
 #include "kly/log.h"
 #include "kly/platform.h"
@@ -26,7 +27,7 @@
 
 #include <stdio.h>
 
-typedef enum Act { ACT_NONE, ACT_QUIT, ACT_CLOSE, ACT_OPEN, ACT_OPEN_DIALOG, ACT_NEW, ACT_CLOSE_CODE } Act;
+typedef enum Act { ACT_NONE, ACT_QUIT, ACT_CLOSE, ACT_OPEN, ACT_OPEN_DIALOG, ACT_NEW, ACT_CLOSE_CODE, ACT_OPEN_EFFECT } Act;
 
 typedef struct EdPrompt {
     /* unsaved changes */
@@ -139,6 +140,7 @@ static void perform(KlyEditor *ed, Act act, const char *arg) {
         ed->screen = ED_SCREEN_WELCOME;
         break;
     case ACT_CLOSE_CODE: ed_code_close_file(ed, arg); break;
+    case ACT_OPEN_EFFECT: ed_fx_open_replacing(ed, arg); break;
     default: break;
     }
 }
@@ -171,6 +173,17 @@ void ed_prompt_close_code(KlyEditor *ed, const char *abs) {
     p->unsaved = true;
     p->act = ACT_CLOSE_CODE;
     snprintf(p->arg, sizeof p->arg, "%s", abs);
+    p->error[0] = 0;
+}
+/* Another effect opened while the open one has unsaved changes: Save
+ * writes that effect only, Discard drops its changes. */
+void ed_prompt_open_effect(KlyEditor *ed, const char *rel) {
+    EdPrompt *p = pr(ed);
+    kly_sb_clear(&p->names);
+    ed_fx_unsaved(ed, &p->names);
+    p->unsaved = true;
+    p->act = ACT_OPEN_EFFECT;
+    snprintf(p->arg, sizeof p->arg, "%s", rel);
     p->error[0] = 0;
 }
 bool kly_editor_request_close_project(KlyEditor *ed) { return ed->project ? guard(ed, ACT_CLOSE, NULL) : false; }
@@ -218,6 +231,11 @@ bool kly_editor_prompt_choose(KlyEditor *ed, KlyEditorChoice choice) {
         if (choice == KLY_EDITOR_CHOICE_SAVE && act == ACT_CLOSE_CODE) {
             if (!ed_code_save_file(ed, arg)) {
                 snprintf(p->error, sizeof p->error, "%s could not be saved; it stays open.", ed_files_rel(ed, arg));
+                return false;
+            }
+        } else if (choice == KLY_EDITOR_CHOICE_SAVE && act == ACT_OPEN_EFFECT) {
+            if (!kly_editor_effect_save(ed)) {
+                snprintf(p->error, sizeof p->error, "The effect could not be saved; it stays open.");
                 return false;
             }
         } else if (choice == KLY_EDITOR_CHOICE_SAVE) {
@@ -637,9 +655,9 @@ static void draw_unsaved(KlyEditor *ed) {
     if (!igBeginPopupModal(id, NULL, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ed_kui_anchor("prompt.unsaved");
     static const char *what[] = { "", "quitting", "closing the project", "opening another project", "opening another project",
-                                  "creating a new project", "closing it" };
-    if (p->act == ACT_CLOSE_CODE)
-        kui_text_accent(KUI_ICON_SAVE "  Save changes to %s before closing it?", kly_sb_cstr(&p->names));
+                                  "creating a new project", "closing it", "opening another effect" };
+    if (p->act == ACT_CLOSE_CODE || p->act == ACT_OPEN_EFFECT)
+        kui_text_accent(KUI_ICON_SAVE "  Save changes to %s before %s?", kly_sb_cstr(&p->names), what[p->act]);
     else
         kui_text_accent(KUI_ICON_SAVE "  Save changes to %s before %s?",
                         ed->project ? kly_project_name(ed->project) : "the project", what[p->act]);

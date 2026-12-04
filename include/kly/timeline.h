@@ -215,7 +215,7 @@ KLY_COMPONENT(KlyTimelineBinding, KLY_TIMELINE_BINDING_FIELDS)
     F(float, time, KLY_UNITS("s"))                                      \
     F(float, speed, KLY_RANGE(-100.0, 100.0))                           \
     F(bool, playing, KLY_NONE)                                          \
-    F(uint32_t, wrap, KLY_NONE)                                         \
+    F(uint32_t, wrap, KLY_ENUM("None Hold Loop"))                       \
     F(KlyVec(KlyTimelineBinding), bindings, KLY_NONE)                   \
     F(uint32_t, loops, KLY_READ_ONLY)                                   \
     F(bool, finished, KLY_READ_ONLY)                                    \

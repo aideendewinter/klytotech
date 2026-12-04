@@ -34,11 +34,11 @@ never collided with. The example ships its own
 
 ## Fonts
 
-Built into the editor, or used by tests only.
+Built into the engine or the editor, or used by tests only.
 
 | Font | Author | License | Used for |
 | --- | --- | --- | --- |
-| [Inter 4.1](https://github.com/rsms/inter) | The Inter Project Authors | [SIL OFL 1.1](https://openfontlicense.org) | The editor's text |
+| [Inter 4.1](https://github.com/rsms/inter) | The Inter Project Authors | [SIL OFL 1.1](https://openfontlicense.org) | The editor's text; the default game UI text (built into the engine and every game, used when a project ships no fonts) |
 | [JetBrains Mono 2.304](https://github.com/JetBrains/JetBrainsMono) | The JetBrains Mono Project Authors | [SIL OFL 1.1](https://openfontlicense.org) | Code and numbers in the editor |
 | [Font Awesome Free 6.7.2](https://fontawesome.com) | Fonticons, Inc. | Icons [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), font [SIL OFL 1.1](https://openfontlicense.org) | Editor icons (the solid style) |
 | [Source Sans 3](https://github.com/adobe-fonts/source-sans) | Adobe | [SIL OFL 1.1](https://openfontlicense.org) | Text tests |

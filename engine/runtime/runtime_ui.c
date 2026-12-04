@@ -3,8 +3,8 @@
  * UI nodes live in an ECS of their own, so creating, animating and destroying
  * them never touches simulation state, digests, saves or entity ids; data
  * bindings read the simulation ECS. The text backend is text.h (FreeType,
- * HarfBuzz, MSDF atlases) when fonts are given, kgui's built-in font
- * otherwise. Presentation only: nothing here feeds the simulation except the
+ * HarfBuzz, MSDF atlases) with the given fonts, else the project's
+ * ui/fonts, else the engine's default face (Inter, kly_text_default_font). Presentation only: nothing here feeds the simulation except the
  * input the UI leaves to the game and the settings the player changes, which
  * apply at frame boundaries.
  *
@@ -32,7 +32,7 @@ typedef struct RtSettingChange {
 struct RtUi {
     KlyRuntime *rt;
     KlyEcs *ecs;              /* UI nodes only */
-    KlyText *text;            /* NULL: kgui's built-in font */
+    KlyText *text;            /* the given, the project's or the default font */
     KlyGuiCtx *gui;
     KlyGuiStrings *strings;
     KlyEntity hud, options;
@@ -186,6 +186,10 @@ RtUi *rt_ui_create(KlyRuntime *rt, const KlyRuntimeFont *fonts, uint32_t font_co
     ui->ecs = kly_ecs_create(&(KlyEcsDesc){ 0 });
     if (font_count) load_fonts(ui, fonts, font_count);
     else load_project_fonts(ui, rt->project_path);
+    /* none (or none that loaded): the engine's default face, so a new
+     * project's HUD has readable text */
+    if (!ui->text) ui->text = kly_text_create(NULL);
+    if (kly_text_font_find(ui->text, NULL) == KLY_TEXT_INVALID) kly_text_add_default_font(ui->text);
     ui->gui = kly_gui_create(&(KlyGuiDesc){ .ecs = ui->ecs, .data_ecs = rt->ecs,
                                             .fonts = ui->text ? kly_text_backend(ui->text) : NULL });
     ui->strings = kly_gui_strings_create("en", NULL);

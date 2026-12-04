@@ -24,8 +24,10 @@ typedef struct ShiftPush {
     uint32_t sampler; /* linear clamp (custom composites sample by uv) */
     uint32_t pad;
     float params[4];
+    float from_post[4], to_post[4]; /* rgb tint multiplier, a desaturation */
+    float distortion[4];            /* x from, y to: ripple amplitude in uv */
 } ShiftPush;
-_Static_assert(sizeof(ShiftPush) == 64, "layout shared with shaders/shift.slang");
+_Static_assert(sizeof(ShiftPush) == 112, "layout shared with shaders/shift.slang");
 
 /* ---- Pipelines ------------------------------------------------------------------- */
 
@@ -1626,7 +1628,20 @@ static void exec_shift(KlyCmd *cmd, const KlyRgContext *ctx, const void *data) {
         .height = d->height,
         .sampler = kly_rhi_sampler_bindless(rhi, d->r->linear_clamp),
         .params = { d->c.params.x, d->c.params.y, d->c.params.z, d->c.params.w },
+        .from_post = { 1, 1, 1, 0 },
+        .to_post = { 1, 1, 1, 0 },
     };
+    if (d->c.post) {
+        const KlyShiftPost *in[2] = { &d->c.from_post, &d->c.to_post };
+        float *out[2] = { pc.from_post, pc.to_post };
+        for (int i = 0; i < 2; i++) {
+            out[i][0] = in[i]->tint.x;
+            out[i][1] = in[i]->tint.y;
+            out[i][2] = in[i]->tint.z;
+            out[i][3] = KLY_CLAMP(in[i]->desaturate, 0.0f, 1.0f);
+            pc.distortion[i] = KLY_MAX(in[i]->distortion, 0.0f);
+        }
+    }
     kly_cmd_bind_pipeline(cmd, d->pipeline);
     kly_cmd_push_constants(cmd, &pc, sizeof pc, 0);
     kly_cmd_draw(cmd, 3, 1, 0, 0);
@@ -1676,6 +1691,8 @@ static const char g_shift_module[] =
     "    uint width, height;\n"
     "    uint sampler, pad;\n"
     "    float4 params;\n"
+    "    float4 from_post, to_post;\n"
+    "    float4 distortion;\n"
     "};\n"
     "[[vk::push_constant]] ConstantBuffer<KlyShiftPush> kly_shift_pc;\n"
     "\n"
@@ -1690,15 +1707,40 @@ static const char g_shift_module[] =
     "public float2 shift_center() { return kly_shift_pc.center; }\n"
     "public uint2 shift_size() { return uint2(kly_shift_pc.width, kly_shift_pc.height); }\n"
     "public float2 shift_uv(float4 pos) { return pos.xy / float2(kly_shift_pc.width, kly_shift_pc.height); }\n"
+    "// each world's post (the effect's `post`, scaled by the blend): a ripple,\n"
+    "// desaturation and tint, applied by the colour reads below\n"
+    "float2 shift_ripple(float2 uv, float amp) {\n"
+    "    float t = kly_shift_pc.t;\n"
+    "    return amp * float2(sin(uv.y * 40.0 + t * 20.0), cos(uv.x * 28.0 + t * 17.0));\n"
+    "}\n"
+    "float4 shift_post(float4 c, float4 p) {\n"
+    "    float l = dot(c.rgb, float3(0.2126, 0.7152, 0.0722));\n"
+    "    return float4(lerp(c.rgb, float3(l, l, l), p.a) * p.rgb, c.a);\n"
+    "}\n"
+    "int2 shift_px(int2 px, float amp) {\n"
+    "    if (amp <= 0.0) return px;\n"
+    "    float2 size = float2(kly_shift_pc.width, kly_shift_pc.height);\n"
+    "    return int2((float2(px) + 0.5) + shift_ripple((float2(px) + 0.5) / size, amp) * size);\n"
+    "}\n"
     "// texel loads of either view (clamped to the image)\n"
-    "public float4 from_color(int2 px) { return shift_tex(kly_shift_pc.from_color).Load(int3(shift_clamp(px), 0)); }\n"
-    "public float4 to_color(int2 px) { return shift_tex(kly_shift_pc.to_color).Load(int3(shift_clamp(px), 0)); }\n"
+    "public float4 from_color(int2 px) {\n"
+    "    px = shift_px(px, kly_shift_pc.distortion.x);\n"
+    "    return shift_post(shift_tex(kly_shift_pc.from_color).Load(int3(shift_clamp(px), 0)), kly_shift_pc.from_post);\n"
+    "}\n"
+    "public float4 to_color(int2 px) {\n"
+    "    px = shift_px(px, kly_shift_pc.distortion.y);\n"
+    "    return shift_post(shift_tex(kly_shift_pc.to_color).Load(int3(shift_clamp(px), 0)), kly_shift_pc.to_post);\n"
+    "}\n"
     "// bilinear by uv (clamped)\n"
     "public float4 sample_from(float2 uv) {\n"
-    "    return shift_tex(kly_shift_pc.from_color).SampleLevel(kly_shift_samplers[NonUniformResourceIndex(kly_shift_pc.sampler)], uv, 0);\n"
+    "    uv += shift_ripple(uv, kly_shift_pc.distortion.x);\n"
+    "    return shift_post(shift_tex(kly_shift_pc.from_color).SampleLevel(kly_shift_samplers[NonUniformResourceIndex(kly_shift_pc.sampler)], uv, 0),\n"
+    "                      kly_shift_pc.from_post);\n"
     "}\n"
     "public float4 sample_to(float2 uv) {\n"
-    "    return shift_tex(kly_shift_pc.to_color).SampleLevel(kly_shift_samplers[NonUniformResourceIndex(kly_shift_pc.sampler)], uv, 0);\n"
+    "    uv += shift_ripple(uv, kly_shift_pc.distortion.y);\n"
+    "    return shift_post(shift_tex(kly_shift_pc.to_color).SampleLevel(kly_shift_samplers[NonUniformResourceIndex(kly_shift_pc.sampler)], uv, 0),\n"
+    "                      kly_shift_pc.to_post);\n"
     "}\n"
     "// device depth of either view (1 = background)\n"
     "public float from_depth(int2 px) {\n"

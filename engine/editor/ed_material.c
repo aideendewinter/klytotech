@@ -703,7 +703,14 @@ void ed_material_panel(KlyEditor *ed, void *user) {
         ImTextureRef_c ref = { NULL, tex };
         igImage(ref, ed_v2(160, 160), ed_v2(0, 0), ed_v2(1, 1));
     } else {
+        /* the image is drawn by the GPU after this frame's panels (and its
+         * mesh uploads first): a placeholder until it is ready */
+        ImVec2 p = igGetCursorScreenPos();
         igDummy(ed_v2(160, 160));
+        ImDrawList *dl = igGetWindowDrawList();
+        ImDrawList_AddRectFilled(dl, p, ed_v2(p.x + 160, p.y + 160), ed_rgba(0x2a2f38ffu), 0, 0);
+        const char *msg = !sh ? "No shader" : ed->gpu ? "Rendering preview..." : "No preview (no GPU)";
+        ImDrawList_AddText_Vec2(dl, ed_v2(p.x + 10, p.y + 72), ed_rgba(0x9098a8ffu), msg, NULL);
     }
     ed_kui_anchor("material.preview");
     if (igBeginDragDropSource(0)) { /* the material itself, onto a mesh */

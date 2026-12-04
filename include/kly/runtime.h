@@ -166,7 +166,7 @@ KLY_TAG(KlyDynamic)
     F(float, step_height, KLY_RANGE(0.0, 2.0) KLY_UNITS("m"))        \
     F(KlyVec3, move, KLY_UNITS("m/s"))                               \
     F(float, fall_speed, KLY_UNITS("m/s") KLY_READ_ONLY)             \
-    F(uint32_t, ground, KLY_READ_ONLY)
+    F(uint32_t, ground, KLY_READ_ONLY KLY_ENUM("OnGround OnSteepGround NotSupported InAir"))
 KLY_COMPONENT(KlyCharacterBody, KLY_CHARACTER_BODY_FIELDS)
 
 /* Static mesh: mesh `mesh` of a model asset, drawn at the entity's transform.
@@ -246,7 +246,7 @@ KLY_COMPONENT(KlyEnvironment, KLY_ENVIRONMENT_FIELDS)
  * KLY_RUNTIME_MAX_LIGHTS whose range reaches within 250 m of the camera.
  * Presentation only. */
 #define KLY_LIGHT_FIELDS(F)                                     \
-    F(uint32_t, type, KLY_RANGE(0.0, 1.0))                      \
+    F(uint32_t, type, KLY_ENUM("Point Spot"))                   \
     F(KlyVec3, color, KLY_COLOR)                                \
     F(float, intensity, KLY_RANGE(0.0, 100000.0))               \
     F(float, range, KLY_RANGE(0.0, 1000.0) KLY_UNITS("m"))      \
@@ -940,7 +940,8 @@ bool kly_runtime_set_window(KlyRuntime *rt, KlyWindow *window);
  *             simulation ECS ("player.JacVitals.health")
  *   text      text.h (FreeType, HarfBuzz, MSDF atlases) with desc.fonts (the
  *             first face first in the fallback chain), else the project's
- *             ui/fonts/ *.ttf|otf, else kgui's built-in font
+ *             ui/fonts/ *.ttf|otf, else the engine's default face
+ *             (Inter, kly_text_default_font)
  *   content   the project's .kstyle sheets in ui/ over a default look,
  *             then ui/hud.kui (the HUD), at creation; with
  *             KlyRuntimeDesc.hot_reload they load again when any of them
@@ -965,7 +966,7 @@ KlyGuiCtx *kly_runtime_gui(const KlyRuntime *rt);          /* NULL without ui */
 typedef struct KlyGuiEvent KlyGuiEvent;
 typedef void (*KlyRuntimeUiEventFn)(void *user, const KlyGuiEvent *ev);
 void kly_runtime_ui_set_event_handler(KlyRuntime *rt, KlyRuntimeUiEventFn fn, void *user);
-KlyText *kly_runtime_text(const KlyRuntime *rt);           /* NULL: built-in font */
+KlyText *kly_runtime_text(const KlyRuntime *rt);           /* NULL without ui */
 KlyEntity kly_runtime_ui_hud(const KlyRuntime *rt);        /* root of ui/hud.kui, if any */
 /* Loads the project's style sheets and ui/hud.kui again (a new HUD root);
  * false without ui. reloads: how many times (hot reload included). */

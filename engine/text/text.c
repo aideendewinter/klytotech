@@ -200,6 +200,23 @@ void kly_text_destroy(KlyText *t) {
 
 const KlyGuiFontBackend *kly_text_backend(KlyText *t) { return &t->backend; }
 
+/* kly_ui_font.c (build_deps.zig, ui_font): Inter Regular. */
+extern const unsigned char kly_font_inter_regular[];
+extern const size_t kly_font_inter_regular_size;
+
+const void *kly_text_default_font(size_t *size) {
+    if (size) *size = kly_font_inter_regular_size;
+    return kly_font_inter_regular;
+}
+
+uint32_t kly_text_add_default_font(KlyText *t) {
+    size_t n = 0;
+    const void *data = kly_text_default_font(&n);
+    uint32_t face = kly_text_face_add(t, data, n, 0);
+    if (face == KLY_TEXT_INVALID) return KLY_TEXT_INVALID;
+    return kly_text_font_add(t, "default", &face, 1);
+}
+
 KlyTextStats kly_text_stats(const KlyText *t) {
     KlyTextStats s = t->stats;
     s.faces = t->faces.len;

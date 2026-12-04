@@ -259,10 +259,27 @@ uint64_t ed_anim_timeline_camera(EdAnim *a) {
 
 static void inspector(KlyEditor *ed, EdAnim *a);
 
-static void label_of(const KlyTimelineTrack *tr, char *out, size_t cap) {
-    if (tr->guid) snprintf(out, cap, "#%llu", (unsigned long long)tr->guid);
-    else if (tr->role) snprintf(out, cap, "@%s", tr->role);
-    else snprintf(out, cap, "director");
+/* A track's binding: the bound entity's name (#GUID when it has none or
+ * isn't loaded), @role, or the director. */
+static void label_of(EdAnim *a, const KlyTimelineTrack *tr, char *out, size_t cap) {
+    if (tr->guid) {
+        KlyEntity e = kly_entity_by_guid(a->ed->ecs, tr->guid);
+        const char *name = e ? kly_entity_name(a->ed->ecs, e) : NULL;
+        if (name && name[0]) snprintf(out, cap, "%s", name);
+        else snprintf(out, cap, "#%llu", (unsigned long long)tr->guid);
+    } else if (tr->role) {
+        snprintf(out, cap, "@%s", tr->role);
+    } else {
+        snprintf(out, cap, "director");
+    }
+}
+
+bool kly_editor_timeline_track_label(KlyEditor *ed, uint32_t track, char *out, size_t cap) {
+    EdAnim *a = ed_anim(ed);
+    KlyTimeline *t = a ? open_tl(a) : NULL;
+    if (!t || track >= t->tracks.len || !cap) return false;
+    label_of(a, &t->tracks.data[track], out, cap);
+    return true;
 }
 
 static void pick_timeline(EdAnim *a) {
@@ -447,10 +464,13 @@ void ed_anim_timeline_panel(KlyEditor *ed, void *user) {
                                  tsel ? ed_alpha(tc(ed, ED_COL_ACCENT), 0.3f) : tc(ed, ED_COL_PANEL_ALT), 0, 0);
         ImDrawList_AddRectFilled(dl, ed_v2(origin.x, y), ed_v2(origin.x + 4, y + ROW_H - 1), ed_rgba(type_colors[tr->type % KLY_TRACK_TYPE_COUNT]), 0, 0);
         char bind[48];
-        label_of(tr, bind, sizeof bind);
+        label_of(a, tr, bind, sizeof bind);
         char head[160];
         snprintf(head, sizeof head, "%s  (%s %s)", tr->name, type_names[tr->type % KLY_TRACK_TYPE_COUNT], bind);
         ImDrawList_AddText_Vec2(dl, ed_v2(origin.x + 26, y + 6), tc(ed, tr->muted ? ED_COL_TEXT_DIM : ED_COL_TEXT), head, NULL);
+        if (tr->guid && igIsMouseHoveringRect(ed_v2(origin.x + 26, y), ed_v2(origin.x + HEAD_W - 2, y + ROW_H - 1), true) &&
+            igIsWindowHovered(0))
+            igSetTooltip("Bound to entity GUID %llu", (unsigned long long)tr->guid); /* the name stands in the row */
         igSetCursorScreenPos(ed_v2(origin.x + 6, y + 4));
         igPushID_Int((int)i);
         bool muted = tr->muted;

@@ -94,7 +94,7 @@ void graph_item_free(const KlyGraph *g, Item *it) {
         break;
     case ITEM_COMMENT: kly_free(it->comment.text); break;
     case ITEM_GROUP: kly_free(it->group.title); break;
-    case ITEM_SUBGRAPH: break; /* the graph is owned by the root's list */
+    case ITEM_SUBGRAPH: kly_free(it->sub.name); break; /* the graph is owned by the root's list */
     default: break;
     }
     memset(it, 0, sizeof *it);
@@ -126,6 +126,7 @@ void graph_item_copy(const KlyGraph *g, Item *dst, const Item *src) {
         break;
     case ITEM_COMMENT: dst->comment.text = kly_strdup(src->comment.text ? src->comment.text : ""); break;
     case ITEM_GROUP: dst->group.title = kly_strdup(src->group.title ? src->group.title : ""); break;
+    case ITEM_SUBGRAPH: dst->sub.name = src->sub.name ? kly_strdup(src->sub.name) : NULL; break;
     default: break;
     }
 }
@@ -152,6 +153,10 @@ static void raw_set(const KlyGraph *g, ItemKind kind, KlyGraphId id, const Item 
         Item copy;
         graph_item_copy(g, &copy, value);
         memcpy((char *)v->data + es * i, &copy.node, es);
+        if (kind == ITEM_SUBGRAPH && copy.sub.name && copy.sub.graph) { /* the item carries the name */
+            kly_free(copy.sub.graph->name);
+            copy.sub.graph->name = kly_strdup(copy.sub.name);
+        }
     }
     g->root->epoch++;
 }
@@ -291,6 +296,7 @@ static void graph_free_contents(KlyGraph *g) {
     }
     kly_vec_foreach(Comment, c, &g->comments) kly_free(c->text);
     kly_vec_foreach(Group, gr, &g->groups) kly_free(gr->title);
+    kly_vec_foreach(Subgraph, sb, &g->subs) kly_free(sb->name);
     kly_vec_free(&g->nodes);
     kly_vec_free(&g->links);
     kly_vec_free(&g->comments);
@@ -675,11 +681,25 @@ KlyGraphId kly_graph_add_subgraph(KlyGraph *g, const char *name) {
     s->sub_id = graph_alloc_id(root);
     s->name = kly_strdup(name ? name : "");
     kly_vec_push(&root->all_subgraphs, s);
-    Item it = { .kind = ITEM_SUBGRAPH, .sub = { s->sub_id, s } };
+    Item it = { .kind = ITEM_SUBGRAPH, .sub = { s->sub_id, s, s->name } };
     kly_graph_begin(root, "Add subgraph");
     graph_set_item(root, ITEM_SUBGRAPH, s->sub_id, &it);
     kly_graph_end(root);
     return s->sub_id;
+}
+
+bool kly_graph_rename_subgraph(KlyGraph *g, KlyGraphId subgraph, const char *name) {
+    KlyGraph *root = g->root;
+    const Subgraph *cur = graph_sub_ptr(root, subgraph);
+    if (!cur || !name || !name[0]) return false;
+    for (uint32_t i = 0; i < root->subs.len; ++i)
+        if (root->subs.data[i].id != subgraph && !strcmp(kly_graph_subgraph_name(root->subs.data[i].graph), name)) return false;
+    if (!strcmp(kly_graph_subgraph_name(cur->graph), name)) return true;
+    Item it = { .kind = ITEM_SUBGRAPH, .sub = { subgraph, cur->graph, (char *)name } };
+    kly_graph_begin(root, "Rename subgraph");
+    graph_set_item(root, ITEM_SUBGRAPH, subgraph, &it);
+    kly_graph_end(root);
+    return true;
 }
 
 KlyGraphId kly_graph_add_instance(KlyGraph *g, KlyGraphId subgraph, KlyVec2 pos) {

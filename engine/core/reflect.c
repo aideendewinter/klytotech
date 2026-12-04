@@ -2,6 +2,7 @@
 #include "kly/log.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 
 /* Every registration produces an immutable snapshot that stays alive until
  * the registry is destroyed, so descriptors captured by fields (or by data
@@ -257,6 +258,7 @@ KlyTypeId kly_types_register(KlyTypeRegistry *reg, const KlyTypeDesc *in) {
             f.type_name = NULL;
             f.units = snap_str(s, f.units);
             f.asset_kind = snap_str(s, f.asset_kind);
+            f.enum_names = snap_str(s, f.enum_names);
             f.elem_type_name = NULL;
             if (f.count == 0) f.count = 1;
             f.type_desc = kly_types_get(reg, t);
@@ -582,6 +584,46 @@ bool kly_enum_value(const KlyTypeDesc *e, KlyStr name, int64_t *out) {
             return true;
         }
     }
+    return false;
+}
+
+static bool spec_space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == ',' || c == '|'; }
+
+uint32_t kly_enum_spec_parse(const char *spec, KlyStr *names, int64_t *values, uint32_t cap) {
+    uint32_t n = 0;
+    int64_t next = 0;
+    for (const char *p = spec ? spec : ""; *p;) {
+        while (*p && spec_space(*p)) p++;
+        if (!*p) break;
+        const char *b = p;
+        while (*p && !spec_space(*p) && *p != '=') p++;
+        KlyStr name = { b, (size_t)(p - b) };
+        int64_t v = next;
+        if (*p == '=') {
+            char *end = NULL;
+            v = (int64_t)strtoll(p + 1, &end, 0);
+            p = end && end > p + 1 ? end : p + 1;
+            while (*p && !spec_space(*p)) p++;
+        }
+        if (n < cap) {
+            if (names) names[n] = name;
+            if (values) values[n] = v;
+        }
+        n++;
+        next = v + 1;
+    }
+    return n;
+}
+
+bool kly_enum_spec_name(const char *spec, int64_t value, KlyStr *out) {
+    KlyStr names[64];
+    int64_t values[64];
+    uint32_t n = KLY_MIN(kly_enum_spec_parse(spec, names, values, 64), 64u);
+    for (uint32_t i = 0; i < n; i++)
+        if (values[i] == value) {
+            if (out) *out = names[i];
+            return true;
+        }
     return false;
 }
 

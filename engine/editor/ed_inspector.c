@@ -173,6 +173,37 @@ static void gather(DrawCtx *c) {
 
 static bool draw_value(DrawCtx *c, const char *label, const KlyFieldDesc *f, KlyTypeId type, void *p);
 
+/* An integer field with KLY_ENUM names: a list of them (a value without a
+ * name shows as its number). */
+static bool enum_field(DrawCtx *c, const char *label, const char *spec, KlyTypeId type, void *p) {
+    enum { MAX = 64 };
+    KlyStr ns[MAX];
+    int64_t values[MAX + 1];
+    uint32_t n = KLY_MIN(kly_enum_spec_parse(spec, ns, values, MAX), (uint32_t)MAX);
+    char buf[MAX + 1][48];
+    const char *names[MAX + 1];
+    int64_t v = kly_prim_get_i64(type, p);
+    bool known = false;
+    for (uint32_t i = 0; i < n; i++) {
+        snprintf(buf[i], sizeof buf[i], "%.*s", (int)ns[i].len, ns[i].ptr);
+        names[i] = buf[i];
+        known |= values[i] == v;
+    }
+    uint32_t count = n;
+    if (!known) {
+        snprintf(buf[n], sizeof buf[n], "%lld", (long long)v);
+        names[n] = buf[n];
+        values[n] = v;
+        count++;
+    }
+    bool ch = kui_prop_enum(label, &v, names, values, count);
+    char an[200];
+    snprintf(an, sizeof an, "inspector.field.%s.%s%s", c->comp_name, c->where, label);
+    ed_kui_anchor(an);
+    if (ch) kly_prim_set_i64(type, p, v);
+    return ch;
+}
+
 /* ---- reference pickers ----
  * Fields that reference something (reflect.h, "References") get a
  * drop-down of the things that fit, a pick button for entities (viewport,
@@ -546,6 +577,8 @@ static bool draw_value(DrawCtx *c, const char *label, const KlyFieldDesc *f, Kly
             ch = ref_field(c, label, f, p, REF_ZONE);
         } else if (f && f->asset_ref && kly_prim_size(type) == 8) {
             ch = ref_field(c, label, f, p, REF_ASSET);
+        } else if (f && f->enum_names && f->enum_names[0]) {
+            ch = enum_field(c, label, f->enum_names, type, p);
         } else {
             int64_t v = kly_prim_get_i64(type, p);
             int64_t mn = ranged ? (int64_t)lo : 0, mx = ranged ? (int64_t)hi : 0;

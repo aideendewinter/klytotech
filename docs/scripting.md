@@ -45,7 +45,10 @@ static void Door_on_update(KlyScript *s, Door *self, float dt) {
 
 Field annotations are the reflection ones (`KLY_RANGE`, `KLY_UNITS`,
 `KLY_READ_ONLY`, `KLY_HIDDEN`, `KLY_TRANSIENT`, `KLY_ENTITY_GUID`, ...;
-`kly/reflect.h`).
+`kly/reflect.h`). An integer field with `KLY_ENUM("Idle Patrol Chase")`
+shows those names in the Inspector instead of a number (0, 1, 2; a name
+may set its value, `"Idle Alert=10 Chase"`); it is still saved as the
+number.
 
 ## Callbacks
 
@@ -161,6 +164,7 @@ then `kly_find_with(s, Enemy)`).
 | `class Door : MonoBehaviour` | `KLY_SCRIPT(Door, DOOR_FIELDS, ...)` in `scripts/Door.c` |
 | `public float radius = 3;` | `F(float, radius, KLY_NONE)` + `KLY_DEFAULTS(Door, .radius = 3)` |
 | `[HideInInspector]`, `[Range(0, 10)]` | `KLY_HIDDEN`, `KLY_RANGE(0, 10)` |
+| `public Mode mode;` (a C# enum) | `F(uint32_t, mode, KLY_ENUM("Walk Run Swim"))` |
 | `Awake`, `OnEnable`, `Start` | `on_awake`, `on_enable`, `on_start` |
 | `Update`, `FixedUpdate`, `LateUpdate` | `on_update`, `on_fixed_update`, `on_late_update` |
 | `OnDisable`, `OnDestroy` | `on_disable`, `on_destroy` |

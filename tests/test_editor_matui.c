@@ -88,6 +88,28 @@ KLY_TEST(editor_material_instances_edit_and_undo) {
         KLY_EXPECT(kly_editor_ui_find(t.ed, "material.reset.base_color", NULL));
         KLY_EXPECT(kly_editor_ui_find(t.ed, "material.graph", NULL));
         KLY_EXPECT(kly_editor_ui_find(t.ed, "material.new", NULL));
+        /* The preview: requested by the panel, drawn by the GPU after the
+         * frame's panels once its mesh is resident, shown the frame after.
+         * Each edt_frames is one GPU frame, so a few of them. */
+        KlyEditorRect pr = { 0 };
+        KLY_REQUIRE(kly_editor_ui_find(t.ed, "material.preview", &pr));
+        uint32_t lit = 0;
+        for (int i = 0; i < 10 && lit < 200; i++) {
+            edt_frames(&t, 1);
+            KLY_REQUIRE(kly_editor_ui_find(t.ed, "material.preview", &pr));
+            /* the lit sphere inside the preview: the material's green, or
+             * the default material's white where shaders can't be compiled
+             * at runtime (no slangc, as in sanitizer builds) */
+            lit = 0;
+            for (int y = (int)pr.y; y < (int)(pr.y + pr.h) && t.px; y++)
+                for (int x = (int)pr.x; x < (int)(pr.x + pr.w); x++) {
+                    const uint8_t *px = &t.px[((size_t)y * t.w + (size_t)x) * 4];
+                    bool green = px[1] > 90 && px[1] > px[2] + 30 && px[1] > px[0];
+                    bool white = px[0] > 170 && px[1] > 170 && px[2] > 170;
+                    lit += green || white;
+                }
+        }
+        KLY_EXPECT(lit >= 200);
     }
     edt_shot(&t, "material_panel");
     edt_fini(&t);
@@ -162,7 +184,38 @@ KLY_TEST(editor_graph_collapse_to_subgraph_keeps_the_output) {
     /* collapse multiply, sin and remap (as the Graph panel's menu / Ctrl+G) */
     KlyGraphId sel[3] = { 4, 5, 6 };
     kly_editor_graph_select(t.ed, sel, 3);
-    KlyGraphId sub = kly_editor_graph_collapse(t.ed, "pulse");
+    /* the name prompt first, filled with the first free name */
+    KlyGraphId sub = 0;
+    if (t.rhi) {
+        kly_editor_graph_name_prompt(t.ed, 0);
+        edt_frames(&t, 3);
+        KLY_EXPECT(kly_editor_graph_name_prompt_open(t.ed));
+        KLY_EXPECT(kly_editor_ui_find(t.ed, "graph.subgraph.name", NULL));
+        edt_shot(&t, "graph_subgraph_name");
+        KLY_REQUIRE(edt_click(&t, "graph.subgraph.ok", false));
+        edt_frames(&t, 3);
+        KLY_EXPECT(!kly_editor_graph_name_prompt_open(t.ed));
+        KLY_REQUIRE(kly_graph_subgraph_count(g) == 1);
+        sub = kly_graph_subgraph_id(kly_graph_subgraph_at(g, 0));
+        KLY_EXPECT_STR(kly_graph_subgraph_name(kly_graph_subgraph_at(g, 0)), "subgraph_1");
+        /* renamed later: undoable on the root */
+        KLY_EXPECT(kly_editor_graph_rename_subgraph(t.ed, sub, "pulse"));
+        KLY_EXPECT_STR(kly_graph_subgraph_name(kly_graph_subgraph(g, sub)), "pulse");
+        KLY_EXPECT(kly_graph_undo(g));
+        KLY_EXPECT_STR(kly_graph_subgraph_name(kly_graph_subgraph(g, sub)), "subgraph_1");
+        KLY_EXPECT(kly_graph_redo(g));
+        KLY_EXPECT_STR(kly_graph_subgraph_name(kly_graph_subgraph(g, sub)), "pulse");
+        KLY_EXPECT(!kly_editor_graph_rename_subgraph(t.ed, sub, "")); /* refused */
+        /* the rename prompt (breadcrumb / instance menu) opens with its name */
+        kly_editor_graph_name_prompt(t.ed, sub);
+        edt_frames(&t, 3);
+        KLY_EXPECT(kly_editor_graph_name_prompt_open(t.ed));
+        KLY_REQUIRE(edt_click(&t, "graph.subgraph.cancel", false));
+        edt_frames(&t, 2);
+        KLY_EXPECT(!kly_editor_graph_name_prompt_open(t.ed));
+    } else {
+        sub = kly_editor_graph_collapse(t.ed, "pulse"); /* no GPU: no frames drawn, the API */
+    }
     KLY_REQUIRE(sub);
     KLY_EXPECT_EQ_INT(kly_graph_subgraph_count(g), 1);
     KlyGraph *sg = kly_graph_subgraph(g, sub);
@@ -186,6 +239,7 @@ KLY_TEST(editor_graph_collapse_to_subgraph_keeps_the_output) {
     KlyGraphId inst = kly_editor_graph_add_instance(t.ed, sub, kly_v2(300, 500));
     KLY_EXPECT(inst != 0);
     KLY_EXPECT(kly_graph_undo(g)); /* the instance */
+    if (t.rhi) KLY_EXPECT(kly_graph_undo(g)); /* the rename */
     /* one undo step back to the inline graph */
     KLY_EXPECT(kly_graph_undo(g));
     KlyStrBuf back = { 0 };
