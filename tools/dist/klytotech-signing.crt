@@ -1,0 +1,7 @@
+PLACEHOLDER: Klytotech's public code-signing certificate goes here.
+
+The maintainer replaces this file with the DER (or PEM) certificate of the
+self-signed key whose .pfx is the repository secret KLY_SIGN_PFX_BASE64.
+Its SHA-1 thumbprint is what users compare (docs/install.md), and
+tools/dist/check-signature.sh refuses to pass while this placeholder is
+here. Commit only the public certificate, never the .pfx or the key.

@@ -92,6 +92,32 @@ def license_check(name, path):
                 out.append(f"{file} mentions {bad!r}")
     return out
 
+# Third-party notices (build.zig): every package of build.zig.zon is either
+# shipped with a notice (player_licenses: linked into games; editor_notices:
+# linked into the editor; their licence file must be in the package), a
+# bundled tool whose notices `zig build dist` copies (dist_zig, dist_slang),
+# a content pack (CREDITS.md, above) or used by tests only.
+TEST_ONLY = {"source_sans", "noto_sans_arabic", "noto_sans_hebrew"}
+build_zig = open(os.path.join(os.path.dirname(os.path.abspath(zon_path)), "build.zig")).read()
+
+def table(name):
+    m = re.search(r"const " + name + r" = \.\{(.*?)\};", build_zig, re.S)
+    return re.findall(r'\.\{ "([^"]+)", "([^"]+)"', m.group(1)) if m else []
+
+NOTICES = dict(table("player_licenses") + table("editor_notices"))
+BUNDLED = {n for _, n in table("dist_zig") + table("dist_slang")}
+
+def notice_check(name, path):
+    """Problems with a package's third-party notice (top-level packages)."""
+    if name.startswith("art_") or name in TEST_ONLY or name in BUNDLED:
+        return []
+    if name not in NOTICES:
+        return ["no third-party notice: add it to player_licenses or editor_notices in build.zig "
+                "(or to TEST_ONLY in tools/check-deps.sh if nothing ships it)"]
+    if path and read_member(path, NOTICES[name]) is None:
+        return [f"licence file {NOTICES[name]} (build.zig) not found in the package"]
+    return []
+
 def deps_of(zon_text):
     """(name, url) of each dependency in a build.zig.zon."""
     out = []
@@ -209,6 +235,8 @@ while queue:
         sub = read_member(path, "build.zig.zon") if ("build.zig.zon", "file") in entries else None
     problems, warnings = check(name, entries)
     problems += license_check(name, path)
+    if parent == "build.zig.zon":
+        problems += notice_check(name, path)
     if name in CONTENT_LICENSES:
         note_license = f", content: {CONTENT_LICENSES[name][0]}"
     else:

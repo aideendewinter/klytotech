@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Klytotech Editor
+GenericName=Game Editor
+Comment=Make worlds of zones and portals, and build games from them
+Exec=klyto-editor %f
+Icon=klytotech
+Terminal=false
+Categories=Development;IDE;Graphics;3DGraphics;
+MimeType=application/x-klytotech-project;
+Keywords=game;engine;editor;3D;
+StartupWMClass=klyto-editor
