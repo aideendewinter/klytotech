@@ -65,12 +65,15 @@ A cooked build runs the same simulation as the project in the editor:
 
 ## Requirements
 
-Building needs the editor's install as shipped: its `toolchain/zig` (or
-`$ZIG`), the engine headers in `include/`, and the prebuilt players in
-`players/<target>/` (`zig build players` makes them in a source checkout;
-without them a development build uses the `klyto-player` next to the
-editor, for this system only). Shader graphs are compiled while cooking,
-with the `slangc` the editor uses (`$KLY_SLANGC` or `PATH`).
+Building needs the editor's install as shipped ([install guide](install.md)):
+its `toolchain/zig` (or `$ZIG`), the engine headers in `include/`, and the
+prebuilt players in `players/<target>/` (`zig build players` makes them in
+a source checkout; without them a development build uses the
+`klyto-player` next to the editor, for this system only). Shader graphs are
+compiled while cooking, with the `slangc` the editor uses (`$KLY_SLANGC`,
+else the install's `toolchain/slang`, else `PATH`).
 
 Players' machines need a Vulkan 1.3 driver (Windows 10 or later, or a
-desktop Linux with glibc).
+desktop Linux with glibc 2.28 or later). A game keeps its players'
+settings in their config folder (`%APPDATA%\<Game>\settings.user`,
+`~/.config/<Game>/settings.user`), never next to the game.

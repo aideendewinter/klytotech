@@ -144,9 +144,29 @@ regenerates them.
 | ![The shader graph editor with the portal glow graph and its node previews](docs/images/shader-graph.png) | ![The timeline editor with the intro cutscene, the viewport looking through its camera](docs/images/timeline.png) |
 | The portal frames' glow as a shader graph, with node previews | The intro cutscene's timeline, previewed through its camera |
 
+## Installing
+
+Download the editor from the
+[releases page](https://github.com/aideendewinter/klytotech/releases) or
+[klytotech.dev](https://klytotech.dev/download): a per-user installer or a
+portable `.zip` for Windows 10 and 11, an AppImage for Linux. It bundles
+everything it needs (Zig to compile your scripts and build your game for
+Windows and Linux, Slang, the engine headers, players for both systems,
+the example project and CC0 starter art), so no compiler, SDK or admin
+rights are needed; you need a GPU with a Vulkan 1.3 driver.
+
+The Windows files are signed with Klytotech's own (self-signed)
+certificate, so SmartScreen warns the first time: choose **More info >
+Run anyway**. [docs/install.md](docs/install.md) explains that, how to
+check the download's checksum and signature, and the Linux steps.
+
+Open the editor, choose **Open the Example**, then make your own with
+**New Project**. [CHANGELOG.md](CHANGELOG.md) lists what each release
+brings.
+
 ## Building
 
-Requires Git, [Zig 0.17.1](https://ziglang.org/download/), used as the build
+To build from source instead: requires Git, [Zig 0.17.1](https://ziglang.org/download/), used as the build
 system and C/C++ toolchain, and a Vulkan 1.3 driver to render. Third-party
 libraries are fetched by the build; no system compiler, Vulkan SDK or admin
 rights are needed. [docs/getting-started.md](docs/getting-started.md) has
@@ -160,6 +180,7 @@ zig build test -Dfilter=ecs        # suites whose name contains "ecs"
 zig build test -Dtest-filter=map   # test cases whose name contains "map"
 zig build bench -Doptimize=ReleaseFast
 zig build screenshots              # the README's images, into docs/images
+zig build dist -Ddist -Dtarget=x86_64-linux   # the install tree (tools/dist/ packages it)
 ```
 
 Developer scripts (bash, for Linux and WSL; `zig build` itself needs

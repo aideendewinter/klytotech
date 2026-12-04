@@ -5,8 +5,9 @@ Jac's First Session is the Klytotech example project. Its architecture kit
 textures under `assets/kit/`) is made by its generator, `gen_jac.c`, and shares
 Klytotech's license.
 
-The furniture and props come from these packs. `zig build example-assets
--Dfetch-art` fetches them into `assets/thirdparty/` (not committed); the
+The furniture and props come from these packs, in `assets/thirdparty/`. The
+installed editor's copy of the example has them; in a source checkout `zig build
+example-assets -Dfetch-art` fetches them (they aren't committed), and the
 project runs without them. Their authors ask for no attribution, and we give it
 anyway: when you ship something made from this project, keep these credits.
 
