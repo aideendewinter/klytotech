@@ -183,6 +183,38 @@ static bool tile_list(Parse *p, const KlyKdlNode *n, uint32_t first, KlyTileInde
     return true;
 }
 
+/* `spawn name=".." { offset x y z; <components> }`: kept as text. The
+ * components are only known to the runtime that spawns them; here the node
+ * must be well formed. */
+static bool parse_spawn(Parse *p, const KlyKdlNode *c, KlyTileDef *t) {
+    static const char *const sp[] = { "name", NULL };
+    if (!check_props(p, c, sp, 0)) return false;
+    bool bad = false;
+    prop_str(p, c, "name", &bad);
+    if (bad) return false;
+    if (t->spawn) {
+        tiles_error(p->err, c->line, "tile \"%s\": only one spawn", t->name);
+        return false;
+    }
+    const KlyKdlNode *off = kly_kdl_child(c, "offset");
+    if (off) {
+        for (uint32_t i = 0; i < 3; ++i)
+            if (!kly_kdl_is_number(kly_kdl_get_arg(off, i)) || off->arg_count != 3) {
+                tiles_error(p->err, off->line, "tile \"%s\": spawn offset needs three numbers", t->name);
+                return false;
+            }
+    }
+    KlyKdlDoc tmp;
+    kly_kdl_init(&tmp);
+    kly_kdl_copy_node(&tmp, NULL, c);
+    KlyStrBuf sb = { 0 };
+    kly_kdl_write(&tmp.root, &sb);
+    t->spawn = kly_strdup(kly_sb_cstr(&sb));
+    kly_sb_free(&sb);
+    kly_kdl_free(&tmp);
+    return true;
+}
+
 static bool parse_tile_body(Parse *p, const KlyKdlNode *tn, KlyTileDef *t) {
     static const char *const tile_props[] = { "layer", "mesh", "material", "weight", "rotations", "mirror", NULL };
     if (!check_props(p, tn, tile_props, 1)) return false;
@@ -311,6 +343,8 @@ static bool parse_tile_body(Parse *p, const KlyKdlNode *tn, KlyTileDef *t) {
             }
             if (!tile_list(p, c, 1, on ? &t->host : &t->not_host)) return false;
             if (on && !prop_bool(p, c, "align", &t->host_align)) return false;
+        } else if (strcmp(nm, "spawn") == 0) {
+            if (!parse_spawn(p, c, t)) return false;
         } else {
             tiles_error(p->err, c->line, "tile \"%s\": unknown node '%s'", t->name, nm);
             return false;
@@ -510,7 +544,7 @@ static void write_face_set(char *buf, size_t cap, uint8_t m) {
     }
 }
 
-void kly_tileset_write(const KlyTileset *ts, KlyStrBuf *out) {
+void tiles_write(const KlyTileset *ts, KlyStrBuf *out, bool spawns) {
     KlyKdlDoc doc;
     kly_kdl_init(&doc);
     KlyKdlNode *root = kly_kdl_add(&doc, NULL, "tileset");
@@ -603,6 +637,13 @@ void kly_tileset_write(const KlyTileset *ts, KlyStrBuf *out) {
                     add_str_arg(&doc, no, ts->tiles.data[t->not_host.data[i]].name);
             }
         }
+        if (t->spawn && spawns) {
+            KlyKdlDoc tmp;
+            kly_kdl_init(&tmp);
+            if (kly_kdl_parse(&tmp, kly_str(t->spawn)) && tmp.root.first_child)
+                kly_kdl_copy_node(&doc, n, tmp.root.first_child);
+            kly_kdl_free(&tmp);
+        }
     }
     kly_kdl_write(&doc.root, out);
     kly_kdl_free(&doc);
@@ -675,3 +716,5 @@ bool tiles_parse_cell(const KlyTileset *ts, const char *tok, KlyTileCell *out, u
     *out = kly_tile_cell((uint16_t)t, xf);
     return true;
 }
+
+void kly_tileset_write(const KlyTileset *ts, KlyStrBuf *out) { tiles_write(ts, out, true); }

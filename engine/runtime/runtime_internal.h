@@ -287,6 +287,7 @@ struct KlyRuntime {
     RtTileChunkVec tile_chunks; /* in creation order */
     bool tiles_dirty;
     uint64_t tile_builds;
+    uint64_t tile_spawns;
     uint32_t phys_restored, phys_unrestored; /* the last load's physics restore */
     /* A load in progress (kly_runtime_load*): worlds restoring a saved
      * state stay through its settle, resident or not yet. */
