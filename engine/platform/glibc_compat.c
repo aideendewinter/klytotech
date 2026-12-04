@@ -18,7 +18,7 @@ int sem_clockwait(sem_t *sem, clockid_t clock, const struct timespec *abstime);
 int sem_clockwait(sem_t *sem, clockid_t clock, const struct timespec *abstime) {
     if (clock == CLOCK_REALTIME) return sem_timedwait(sem, abstime);
     struct timespec now, real;
-    if (clock_gettime(clock, &now) != 0 || clock_gettime(CLOCK_REALTIME, &real) != 0) return -1;
+    if (clock_gettime(clock, &now) != 0 || clock_gettime(CLOCK_REALTIME, &real) != 0) return -1; // determinism: SDL semaphore timeouts only
     long long ns = (long long)(abstime->tv_sec - now.tv_sec) * 1000000000LL + (abstime->tv_nsec - now.tv_nsec);
     if (ns < 0) ns = 0;
     ns += (long long)real.tv_sec * 1000000000LL + real.tv_nsec;
