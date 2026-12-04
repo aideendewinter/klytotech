@@ -312,52 +312,6 @@ static uint64_t asset_id_of(const char *path, const char *rel) {
     return id ? id : kly_anim_asset_id(rel);
 }
 
-KlySpline *kly_spline_read_kdl(const KlyKdlNode *n, uint64_t *guid, KlyStrBuf *err) {
-    if (!n->name || strcmp(n->name, "kspline") != 0 || kly_kdl_as_int(kly_kdl_get_prop(n, "version"), 1) != 1) {
-        if (err) kly_sb_appendf(err, "line %u: expected a kspline version=1 node\n", n->line);
-        return NULL;
-    }
-    const char *type = kly_kdl_as_str(kly_kdl_get_prop(n, "type"), "catmull_rom");
-    uint32_t t = strcmp(type, "polyline") == 0 ? KLY_SPLINE_POLYLINE : strcmp(type, "bezier") == 0 ? KLY_SPLINE_BEZIER
-                                                                                                  : KLY_SPLINE_CATMULL_ROM;
-    if (strcmp(type, "polyline") && strcmp(type, "bezier") && strcmp(type, "catmull_rom")) {
-        if (err) kly_sb_appendf(err, "line %u: unknown spline type %s\n", n->line, type);
-        return NULL;
-    }
-    KlyVec(KlyVec3) pts = { 0 };
-    KlyVec(float) tilt = { 0 };
-    bool ok = true;
-    kly_kdl_foreach_child(n, c) {
-        if (strcmp(c->name, "point") != 0 || c->arg_count != 3 || pts.len >= 65536) {
-            ok = false;
-            break;
-        }
-        float v[3];
-        for (uint32_t i = 0; i < 3; i++) {
-            const KlyKdlValue *a = kly_kdl_get_arg(c, i);
-            double d = kly_kdl_as_float(a, NAN);
-            if (!kly_kdl_is_number(a) || !isfinite(d) || fabs(d) > 1e9) ok = false;
-            v[i] = (float)d;
-        }
-        double tl = kly_kdl_as_float(kly_kdl_get_prop(c, "tilt"), 0);
-        if (!isfinite(tl)) ok = false;
-        kly_vec_push(&pts, kly_v3(v[0], v[1], v[2]));
-        kly_vec_push(&tilt, (float)tl);
-    }
-    KlySpline *sp = NULL;
-    if (!ok || pts.len < 2 || (t == KLY_SPLINE_BEZIER && pts.len % 3 != 1)) {
-        if (err) kly_sb_appendf(err, "line %u: a spline needs 2+ finite points (bezier: 3n + 1)\n", n->line);
-    } else {
-        sp = kly_spline_create(&(KlySplineDesc){ .type = t, .points = pts.data, .point_count = pts.len,
-                                                 .closed = kly_kdl_as_bool(kly_kdl_get_prop(n, "closed"), false),
-                                                 .tilt = tilt.data });
-        if (guid) *guid = kly_kdl_as_uint(kly_kdl_get_prop(n, "guid"), 0);
-    }
-    kly_vec_free(&pts);
-    kly_vec_free(&tilt);
-    return sp;
-}
-
 /* A .kanim: its clip (if any) and its rig setups (top level or inside kanim). */
 static uint32_t load_kanim(KlyAnimLibrary *lib, const char *path, const char *rel) {
     KlyKdlDoc d;

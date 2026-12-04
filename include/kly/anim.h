@@ -169,9 +169,61 @@ uint32_t kly_anim_library_load_dir_ex(KlyAnimLibrary *lib, const char *dir, uint
  *       point 0.0 1.5 4.0
  *       point 2.0 1.5 2.0 tilt=0.1
  *   }
- * type: polyline, catmull_rom, bezier (anchors and handles as points).
+ * type: polyline, catmull_rom, bezier (anchors and handles as points:
+ * anchor, its out handle, the next anchor's in handle, the next anchor...;
+ * 3n + 1 points open, 3n closed, the last anchor's out and the first's in
+ * handle closing the loop). A point may carry tilt= (radians; on a bezier's
+ * anchors) and, on a bezier's anchors, handle="auto" / "aligned" / "free"
+ * (how editors keep its handles; the curve itself only reads the points).
  * NULL (message in err) on bad input. */
 KlySpline *kly_spline_read_kdl(const KlyKdlNode *n, uint64_t *guid, KlyStrBuf *err);
+
+/* A spline as editors hold it: anchors with their handles, tilt and handle
+ * mode, written back as the .kspline above (written deterministically:
+ * same data, same bytes). */
+typedef enum KlySplineHandle {
+    KLY_SPLINE_HANDLE_AUTO,      /* smooth, from the neighbours (kly_spline_data_update) */
+    KLY_SPLINE_HANDLE_ALIGNED,   /* the two handles stay opposite, each keeping its length */
+    KLY_SPLINE_HANDLE_FREE,      /* independent */
+    KLY_SPLINE_HANDLE_COUNT,
+} KlySplineHandle;
+
+typedef struct KlySplinePoint {
+    KlyVec3 pos;
+    KlyVec3 in, out;             /* bezier handles, relative to pos (unused by the other types) */
+    float tilt;                  /* radians */
+    uint32_t handle;             /* KlySplineHandle */
+} KlySplinePoint;
+
+typedef struct KlySplineData {
+    uint64_t guid;
+    uint32_t type;               /* KlySplineType */
+    bool closed;
+    KlyVec(KlySplinePoint) points;
+} KlySplineData;
+
+void kly_spline_data_init(KlySplineData *s, uint32_t type);
+void kly_spline_data_free(KlySplineData *s);
+void kly_spline_data_copy(KlySplineData *dst, const KlySplineData *src);
+bool kly_spline_data_equal(const KlySplineData *a, const KlySplineData *b);
+/* out is initialised either way (free it). */
+bool kly_spline_data_read_kdl(const KlyKdlNode *n, KlySplineData *out, KlyStrBuf *err);
+void kly_spline_data_write_kdl(const KlySplineData *s, KlyKdlDoc *doc, KlyKdlNode *parent);
+void kly_spline_data_to_text(const KlySplineData *s, KlyStrBuf *out);
+bool kly_spline_data_load(const char *path, KlySplineData *out);
+bool kly_spline_data_save(const KlySplineData *s, const char *path);
+/* Recomputes the handles of auto anchors (Catmull-Rom tangents: a third of
+ * the distance to each neighbour, along the line between the neighbours)
+ * and turns aligned anchors' `in` opposite their `out`. Call after moving
+ * anchors. */
+void kly_spline_data_update(KlySplineData *s);
+/* The evaluable curve (NULL below 2 anchors). */
+KlySpline *kly_spline_data_build(const KlySplineData *s);
+/* Segments as the curve lays them out (segment i runs from anchor i to
+ * anchor i + 1; closed: the last one back to anchor 0) and a point on one
+ * at its own parameter t in [0, 1] (editors: drawing, inserting points). */
+uint32_t kly_spline_data_segments(const KlySplineData *s);
+KlyVec3 kly_spline_data_eval_segment(const KlySplineData *s, uint32_t segment, float t);
 
 const KlySkeleton *kly_anim_library_skeleton(const KlyAnimLibrary *lib, uint64_t id);
 const KlyAnimMesh *kly_anim_library_mesh(const KlyAnimLibrary *lib, uint64_t id);
