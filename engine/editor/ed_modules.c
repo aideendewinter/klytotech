@@ -273,7 +273,7 @@ static void finish_job(EdModules *m) {
     }
     kly_module_host_clear_reports(m->host);
     if (loaded && ed->ecs) {
-        uint32_t adopted = kly_zone_raw_resolve(ed->ecs);
+        uint32_t adopted = ed_zones_adopt_raw(ed);
         if (adopted) console(ed, KLY_LOG_INFO, "[modules] %u kept component(s) now read by their module", adopted);
     }
     if (relayout && ed->undo) {
