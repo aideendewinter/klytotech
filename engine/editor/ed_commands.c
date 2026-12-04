@@ -170,6 +170,7 @@ void ed_builtin_commands(KlyEditor *ed) {
     reg(ed, "file.import_assets", KUI_ICON_FILE "  Import Assets...", "File", NULL, cmd_import, NULL, 0, 0);
     reg(ed, "file.close_project", KUI_ICON_FOLDER "  Close Project", "File", NULL, cmd_close, NULL, 0, 0);
     reg(ed, "file.project_settings", KUI_ICON_GEAR "  Project Settings...", "File", NULL, cmd_show_panel, (void *)"Project Settings", 0, 0);
+    reg(ed, "file.build_game", KUI_ICON_CUBES "  Build Game...", "File", NULL, cmd_show_panel, (void *)"Build Game", 0, 0);
     reg(ed, "file.new_world", KUI_ICON_GLOBE "  New World...", "File", NULL, cmd_new_world, NULL, 0, 0);
     reg(ed, "file.quit", "Quit", "File", "Ctrl+Q", cmd_quit, NULL, KLY_KEY_Q, ImGuiMod_Ctrl);
     reg(ed, "edit.undo", KUI_ICON_UNDO "  Undo", "Edit", "Ctrl+Z", cmd_undo, NULL, KLY_KEY_Z, ImGuiMod_Ctrl);
@@ -194,6 +195,7 @@ void ed_builtin_commands(KlyEditor *ed) {
         { "view.world_settings", "World Settings" }, { "view.environment", "Environment" }, { "view.input_map", "Input Map" },
         { "view.material", "Material" }, { "view.ui_layout", "UI Layout" }, { "view.ui_preview", "UI Preview" },
         { "view.links", "Links" }, { "view.effects", "Effects" }, { "view.code", "Code" },
+        { "view.build_game", "Build Game" },
     };
     for (uint32_t i = 0; i < KLY_ARRAY_COUNT(panels); i++)
         reg(ed, panels[i][0], panels[i][1], NULL, NULL, cmd_panel, (void *)panels[i][1], 0, 0);

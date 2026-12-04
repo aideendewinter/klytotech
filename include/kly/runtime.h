@@ -308,6 +308,17 @@ typedef struct KlyRuntimeDesc {
      * from here and never built. */
     const struct KlyStaticModule *static_modules;
     uint32_t static_module_count;
+    /* A cooked build (kly/gamebuild.h): project_path is its data folder.
+     * Assets come from its asset index and cooked files, shift composites
+     * from its compiled shaders, the character base from its cooked files,
+     * and the game modules are prebuilt libraries in module_dir
+     * (<name>.so / .dll; NULL = <project_path>/../modules). Nothing is
+     * cooked, compiled or built (cook_assets, build_modules and hot_reload
+     * are ignored), so no compiler, slangc or source file is needed.
+     * Creation fails (logged) when the index, a cooked file or a listed
+     * module is missing. */
+    bool cooked;
+    const char *module_dir;
     /* Game UI (kgui) drawn over the frame; see "game UI" below. */
     bool ui;
     const struct KlyRuntimeFont *fonts; /* faces for the text backend (copied) */
@@ -431,6 +442,14 @@ KlyShiftSystem *kly_runtime_shifts(const KlyRuntime *rt);
  * fails creation (logged). False (logged) on failure: the effect then
  * draws as a crossfade. Tooling: not simulation state. */
 bool kly_runtime_compile_shift_shader(KlyRuntime *rt, const char *name, const char *kfx_path);
+/* The same compile for a build step (kly/gamebuild.h): the compiled
+ * SPIR-V's path is appended to spv_path. A cooked build ships it as
+ * kly_runtime_shift_shader_file(name), relative to its data folder, and
+ * its runtime reads that file instead of compiling. */
+bool kly_runtime_shift_shader_spirv(KlyRuntime *rt, const char *name, const char *kfx_path, KlyStrBuf *spv_path);
+/* "shaders/shift/<name>.spv" with every character outside [A-Za-z0-9_-]
+ * of name replaced by '_' (appended to out). */
+void kly_runtime_shift_shader_file(const char *name, KlyStrBuf *out);
 /* Shader graphs whose module is in neither the project's cache nor its
  * shipped cache (shaders/compiled) cook without SPIR-V and compile in the
  * background (slangc on threads of their own; kly/shader_graph.h): their

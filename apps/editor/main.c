@@ -4,6 +4,9 @@
  *   klyto-editor --screenshot OUT.png [--project DIR] [--frames N]
  *                     renders offscreen (no window) and writes a PNG
  *   klyto-editor --play-child SHM   the play-mode child (started by the editor)
+ *   klyto-editor --build-game PROJECT [klyto-build options]
+ *                     builds a game (kly/gamebuild.h; the Build Game panel
+ *                     runs this in a child process)
  *
  * The windowed path: SDL3 window (platform layer), Vulkan swapchain through
  * the RHI, events fed to the editor, one frame built and presented per
@@ -11,6 +14,7 @@
  * extensions are loaded from <exe dir>/../extensions. */
 #include "kly/editor.h"
 #include "kly/fs.h"
+#include "kly/gamebuild.h"
 #include "kly/log.h"
 #include "kly/mem.h"
 #include "kly/platform.h"
@@ -175,6 +179,8 @@ static int windowed(const Args *a, KlyEditorDesc *desc) {
 int main(int argc, char **argv) {
     Args a = { 0 };
     for (int i = 1; i < argc; i++) {
+        /* the rest are klyto-build's arguments (argv[i] stands in for its name) */
+        if (strcmp(argv[i], "--build-game") == 0) return kly_game_build_main(argc - i, argv + i);
         if (strcmp(argv[i], "--play-child") == 0 && i + 1 < argc) a.play_child = argv[++i];
         else if (strcmp(argv[i], "--project") == 0 && i + 1 < argc) a.project = argv[++i];
         else if (strcmp(argv[i], "--theme") == 0 && i + 1 < argc) a.theme = argv[++i];

@@ -271,6 +271,7 @@ static const char *purpose_name(EdDialogPurpose p) {
     case ED_DIALOG_NEW_LOCATION: return "new_project_location";
     case ED_DIALOG_IMPORT_ASSETS: return "import_assets";
     case ED_DIALOG_HEIGHTMAP: return "terrain_heightmap";
+    case ED_DIALOG_BUILD_OUTPUT: return "build_output";
     default: return "";
     }
 }
@@ -331,6 +332,12 @@ void ed_dialog_request(KlyEditor *ed, EdDialogPurpose purpose) {
         req.filter_count = KLY_ARRAY_COUNT(heightmap_filters);
         snprintf(loc, sizeof loc, "%s", ed->root);
         break;
+    case ED_DIALOG_BUILD_OUTPUT:
+        if (!ed->project) return;
+        req.kind = KLY_EDITOR_DIALOG_OPEN_FOLDER;
+        req.title = "Build Output Folder";
+        snprintf(loc, sizeof loc, "%s", ed_gamebuild_output(ed));
+        break;
     default: return;
     }
     p->dialog = purpose;
@@ -369,6 +376,7 @@ static void path_done(KlyEditor *ed, EdDialogPurpose purpose, const char *path) 
     }
     case ED_DIALOG_NEW_LOCATION: snprintf(ed->new_location, sizeof ed->new_location, "%s", path); break;
     case ED_DIALOG_HEIGHTMAP: ed_terrain_heightmap_picked(ed, path); break;
+    case ED_DIALOG_BUILD_OUTPUT: ed_gamebuild_output_picked(ed, path); break;
     case ED_DIALOG_IMPORT_ASSETS: {
         const char *one[1] = { path };
         uint32_t n = ed_import_assets(ed, one, 1, NULL);

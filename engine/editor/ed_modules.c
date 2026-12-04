@@ -567,6 +567,9 @@ uint32_t kly_editor_problem_count(const KlyEditor *ed, uint32_t *errors) {
             n++;
             e += d->severity == KLY_DIAG_ERROR;
         }
+    uint32_t be = 0;
+    n += ed_gamebuild_problem_count(ed, &be); /* the last game build's */
+    e += be;
     if (errors) *errors = e;
     return n;
 }
@@ -575,8 +578,10 @@ void ed_problems_panel(KlyEditor *ed, void *user) {
     KLY_UNUSED(user);
     EdModules *m = ed->modules;
     uint32_t errors = 0, n = kly_editor_problem_count(ed, &errors);
+    int row = 0;
     if (!m || !m->mods.len) {
-        kui_text_dim("No game modules or scripts in this project.");
+        if (!ed_gamebuild_problem_count(ed, NULL)) kui_text_dim("No game modules or scripts in this project.");
+        ed_gamebuild_problems(ed, &row);
         return;
     }
     if (kly_editor_modules_busy(ed)) kui_text_dim("Building...");
@@ -592,7 +597,7 @@ void ed_problems_panel(KlyEditor *ed, void *user) {
         kui_text_dim("click a problem to open it at its line");
     }
     kui_separator();
-    int row = 0;
+    ed_gamebuild_problems(ed, &row);
     kly_vec_foreach(EdModule *, xp, &m->mods) {
         EdModule *x = *xp;
         kly_vec_foreach(KlyModuleDiagnostic, d, &x->diags) {

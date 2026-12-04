@@ -91,6 +91,13 @@ typedef enum KlyCookState {
 typedef struct KlyAssetDbDesc {
     const char *project_dir;   /* holds assets/ and .klyto/ */
     KlyJobSystem *jobs;        /* background cooking; NULL = cook on the calling thread */
+    /* A cooked build (kly/gamebuild.h): the assets are the ones this index
+     * lists (kly_assets_write_index), their cooked files are in cooked_dir
+     * and nothing is scanned, cooked or written: no source file, sidecar or
+     * importer is needed. Opening fails (NULL, logged) when the index can't
+     * be read or names a cooked file that isn't there. */
+    const char *index_path;
+    const char *cooked_dir;    /* NULL = <project_dir>/.klyto/cooked */
 } KlyAssetDbDesc;
 
 /* Opens the database and runs an initial scan (creating missing sidecars). */
@@ -174,6 +181,24 @@ uint32_t kly_assets_cooking(const KlyAssetDb *db);
  * kly_assets_cook. Unchanged inputs still cook to the same file, so this
  * never invalidates mappings of a current cooked file. */
 bool kly_assets_reimport(KlyAssetDb *db, KlyAssetRef ref);
+
+/* The asset index of a cooked build: every asset with its GUID, type,
+ * path and current cook key, in path order, as KDL:
+ *
+ *   kidx version=1
+ *   asset 0x5c1e3a0f9b2d4e71 type="model" path="props/chair.glb" key=0x... hash=0x...
+ *
+ * Assets without an importer have key 0 (their files ship as they are).
+ * False (with the reason in err, may be NULL) when an asset with an
+ * importer it lists isn't cooked (call kly_assets_cook and kly_assets_wait first)
+ * or the file can't be written. */
+typedef bool (*KlyAssetFilterFn)(void *user, const KlyAssetInfo *info);
+/* keep (may be NULL: every asset) picks the assets to list. */
+bool kly_assets_write_index(const KlyAssetDb *db, const char *path, KlyAssetFilterFn keep, void *user, KlyStrBuf *err);
+/* Whether the database was opened from an index (KlyAssetDbDesc.index_path). */
+bool kly_assets_indexed(const KlyAssetDb *db);
+/* The directory cooked files are in. */
+const char *kly_assets_cooked_dir(const KlyAssetDb *db);
 
 /* Path of an asset's latest successfully cooked file (appended to sb),
  * named <guid>-<cook key>.kc; false if it was never cooked. While a recook

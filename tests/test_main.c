@@ -107,6 +107,15 @@ int main(int argc, char **argv) {
 #else
             setenv("KLY_TEST_CHAR_BASE", argv[i] + 12, 1);
 #endif
+        } else if (strncmp(argv[i], "--players=", 10) == 0 || strncmp(argv[i], "--licenses=", 11) == 0) {
+            /* game build suites: a player per target, the licence files (kly/gamebuild.h) */
+            bool players = argv[i][2] == 'p';
+            const char *v = argv[i] + (players ? 10 : 11);
+#if defined(_WIN32)
+            _putenv_s(players ? "KLY_PLAYERS_DIR" : "KLY_LICENSES_DIR", v);
+#else
+            setenv(players ? "KLY_PLAYERS_DIR" : "KLY_LICENSES_DIR", v, 1);
+#endif
         } else if (strcmp(argv[i], "--log-to-report") == 0) {
             log_to_report = true;
         } else if (strcmp(argv[i], "--quick") == 0) {

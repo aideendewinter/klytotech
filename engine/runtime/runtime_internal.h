@@ -307,6 +307,7 @@ struct KlyRuntime {
     /* game modules */
     KlyGameApi game_api;      /* ctx->host_user of every module */
     KlyVec(KlyHotReload *) hot_reloads;
+    uint32_t modules_missing;  /* a cooked build's listed modules that weren't there */
     struct RtScripts *scripts; /* component scripts (runtime_scripts.c), NULL until one registers */
 
     /* record / replay */
@@ -544,6 +545,9 @@ bool rt_session_recording(const KlyRuntime *rt);
  * visible: true, with that tick in *tick (UINT64_MAX: never). */
 bool rt_session_char_base_tick(const KlyRuntime *rt, uint64_t *tick);
 
+/* The project's cooked files: <project>/.klyto/cooked, or a cooked build's
+ * <data>/cooked (kly/gamebuild.h). Appended to out. */
+void rt_cooked_dir(const KlyRuntime *rt, KlyStrBuf *out);
 
 static inline int rt_key_cmp(const void *a, const void *b) {
     uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;

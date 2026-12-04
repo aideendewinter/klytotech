@@ -141,8 +141,10 @@ static uint64_t lib_id(const RtCharSlot *s, const char *what) { return kly_hash_
 /* ---- the base ---- */
 
 static void base_paths(const KlyRuntime *rt, KlyStrBuf *core, KlyStrBuf *anat) {
-    KlyStrBuf dir = { 0 };
-    kly_path_join(&dir, rt->project_path ? rt->project_path : ".", ".klyto/cooked/character");
+    KlyStrBuf cooked = { 0 }, dir = { 0 };
+    rt_cooked_dir(rt, &cooked);
+    kly_path_join(&dir, kly_sb_cstr(&cooked), "character");
+    kly_sb_free(&cooked);
     kly_path_join(core, kly_sb_cstr(&dir), "humanoid.kcbase");
     kly_path_join(anat, kly_sb_cstr(&dir), "humanoid_anatomy.kcbase");
     kly_sb_free(&dir);

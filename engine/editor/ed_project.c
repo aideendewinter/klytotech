@@ -433,6 +433,7 @@ void kly_editor_close_project(KlyEditor *ed) {
     ed_layout_save(ed);
     if (!ed->code_keep_tabs) ed_code_close_all(ed); /* a reload keeps them (their files are still there) */
     ed_files_close(ed);
+    ed_gamebuild_free(ed); /* stops a game build in flight */
     ed_modules_destroy(ed->modules); /* joins a build in flight */
     ed->modules = NULL;
     ed_build_destroy(ed->build);

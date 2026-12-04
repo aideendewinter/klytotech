@@ -341,6 +341,10 @@ char *kly_platform_clipboard_get(KlyPlatform *p);
 /* Opens a URL (file://, https://...) with the system's handler, without
  * waiting for it. Callable without a platform. */
 bool kly_platform_open_url(const char *url);
+/* A modal error box with an OK button (a game that can't start says why
+ * even without a console). False when none could be shown. Callable
+ * without a platform. */
+bool kly_platform_error_box(const char *title, const char *message);
 
 /* ---- User folders ----
  * Paths with '/' separators and no trailing separator; false if the OS

@@ -24,10 +24,24 @@ static const char *default_compiler(KlyCompiler c, char *buf, size_t cap) {
     return cc && strstr(cc, "clang") ? cc : "clang";
 }
 
+/* The library extension of the build's target. */
+static const char *lib_extension(const KlyBuildDesc *d) {
+    if (d->compiler == KLY_COMPILER_ZIG_CC && d->target && d->target[0]) {
+        if (strstr(d->target, "windows")) return ".dll";
+        if (strstr(d->target, "macos")) return ".dylib";
+        return ".so";
+    }
+    return kly_module_lib_extension();
+}
+
 void kly_module_build_argv(const KlyBuildDesc *d, const char *output_path, KlyArgv *a) {
     char zig[768];
     arg(a, d->compiler_path ? d->compiler_path : default_compiler(d->compiler, zig, sizeof zig));
     if (d->compiler == KLY_COMPILER_ZIG_CC) arg(a, "cc");
+    if (d->compiler == KLY_COMPILER_ZIG_CC && d->target && d->target[0]) {
+        arg(a, "-target");
+        arg(a, d->target);
+    }
     arg(a, "-shared");
     arg(a, "-fPIC");
     arg(a, "-std=c17");
@@ -80,7 +94,7 @@ bool kly_module_build(const KlyBuildDesc *d, uint32_t *build_number, KlyBuildRes
     uint32_t n = *build_number;
     for (;; ++n) {
         kly_sb_clear(&out->output_path);
-        kly_sb_appendf(&out->output_path, "%s/%s.%u%s", d->out_dir, d->name, n, kly_module_lib_extension());
+        kly_sb_appendf(&out->output_path, "%s/%s.%u%s", d->out_dir, d->name, n, lib_extension(d));
         if (!kly_fs_exists(kly_sb_cstr(&out->output_path))) break;
     }
     out->build_number = n;

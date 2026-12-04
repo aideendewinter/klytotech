@@ -51,11 +51,13 @@ const modules = .{
     @import("engine/character/module.zig"),
     @import("engine/shadergraph/module.zig"),
     @import("engine/runtime/module.zig"),
+    @import("engine/gamebuild/module.zig"),
 };
 
 /// Executables: name and sources (main first), linked with the engine and installed.
 const apps = .{
     .{ "klyto-player", .{"apps/player/main.c"} },
+    .{ "klyto-build", .{"apps/gamebuild/main.c"} },
     .{ "klyto-example-jac", .{ "apps/example-jac/main.c", "examples/jac/gen_jac.c" } },
 };
 
@@ -105,47 +107,22 @@ pub fn build(b: *std.Build) void {
     if (werror) flags.append(b.allocator, "-Werror") catch @panic("OOM");
     const cflags = flags.items;
 
-    // ---- SDL3 and media libraries (third_party/deps.zig) ----
-    const media = media_build.add(b, target, deps_optimize);
+    // ---- engine library (SDL3 and media libraries: third_party/deps.zig) ----
+    var third_party = deps.ThirdParty.init(b, target, deps_optimize);
+    const opts = EngineOptions{ .optimize = optimize, .deps_optimize = deps_optimize, .jolt_optimize = jolt_optimize, .cflags = cflags, .werror = werror };
+    const eng = addEngine(b, target, opts, &third_party);
+    const media = eng.media;
+    const engine = eng.lib;
     // Installs the prebuilt archives; tools/sanitize.sh links them into its
     // system-compiler builds.
     const tp_step = b.step("third-party", "Install SDL3 and media static libraries");
     tp_step.dependOn(&b.addInstallArtifact(media.sdl, .{}).step);
     tp_step.dependOn(&b.addInstallArtifact(media.third_party, .{}).step);
-
-    // ---- engine library ----
-    const engine_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
-    engine_mod.addIncludePath(b.path("include"));
-    engine_mod.addIncludePath(b.path("engine"));
-    var third_party = deps.ThirdParty.init(b, target, deps_optimize);
-    inline for (modules) |m| {
-        engine_mod.addCSourceFiles(.{ .files = &m.files, .flags = cflags });
-        if (@hasDecl(m, "cxx_files")) engine_mod.addCSourceFiles(.{ .files = &m.cxx_files, .flags = &deps.cxx_flags });
-        if (@hasDecl(m, "uses")) for (m.uses) |dep| third_party.use(engine_mod, dep);
-    }
-
-    // ---- Jolt and the C++ backend files that include it ----
-    const jolt = jolt_build.build(b, target, jolt_optimize);
-    engine_mod.addIncludePath(jolt.include);
-    engine_mod.link_libcpp = true;
-    var cxx: std.ArrayList([]const u8) = .empty;
-    cxx.appendSlice(b.allocator, &jolt_build.cxx_flags) catch @panic("OOM");
-    cxx.appendSlice(b.allocator, &.{ "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers" }) catch @panic("OOM");
-    if (werror) cxx.append(b.allocator, "-Werror") catch @panic("OOM");
-    inline for (modules) |m| if (@hasDecl(m, "jolt_files")) engine_mod.addCSourceFiles(.{ .files = &m.jolt_files, .flags = cxx.items });
-    engine_mod.linkLibrary(jolt.lib);
-
-    // ---- SDL3 and media libraries (cgltf, stb, miniaudio) ----
-    media.use(engine_mod);
-    if (target.result.os.tag == .windows) {
-        engine_mod.linkSystemLibrary("bcrypt", .{});
-    } else {
-        engine_mod.linkSystemLibrary("pthread", .{});
-        engine_mod.linkSystemLibrary("m", .{});
-        engine_mod.linkSystemLibrary("dl", .{});
-    }
-    const engine = b.addLibrary(.{ .name = "klytotech", .root_module = engine_mod });
     b.installArtifact(engine);
+    // The licences a game build ships (kly/gamebuild.h): the engine's and the
+    // third-party libraries' linked into klyto-player.
+    const licenses = addLicenses(b);
+    b.installDirectory(.{ .source_dir = licenses, .install_dir = .prefix, .install_subdir = "share/klytotech/licenses" });
     // Public headers, for game modules built outside this build (the runtime
     // and the editor's play mode look in <prefix>/include).
     b.installDirectory(.{ .source_dir = b.path("include/kly"), .install_dir = .header, .install_subdir = "kly" });
@@ -220,6 +197,7 @@ pub fn build(b: *std.Build) void {
     }
 
     // ---- apps: apps/<name>/main.c ----
+    var host_player: ?*std.Build.Step.Compile = null;
     inline for (apps) |app| {
         const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
         mod.addIncludePath(b.path("include"));
@@ -229,6 +207,34 @@ pub fn build(b: *std.Build) void {
         const exe = b.addExecutable(.{ .name = app[0], .root_module = mod });
         b.installArtifact(exe);
         if (comptime std.mem.eql(u8, app[0], "klyto-example-jac")) addExampleAssets(b, exe);
+        if (comptime std.mem.eql(u8, app[0], "klyto-player")) host_player = exe;
+    }
+
+    // ---- players for game builds: <prefix>/players/<target>/klyto-player[.exe] ----
+    // What an installed editor builds games with (kly/gamebuild.h): one
+    // prebuilt player per target, cross-compiled from any host.
+    const players_step = b.step("players", "Build klyto-player for every game target into <prefix>/players/<target>/ (-Dplayer-optimize)");
+    const player_optimize = b.option(std.builtin.OptimizeMode, "player-optimize", "Optimisation mode of `zig build players` (default: fast)") orelse .fast;
+    // Game build tests (suites in game_build_suites) get a player for every
+    // target in one folder, the host's and a cross-compiled one, built in
+    // the tests' mode (--players=DIR; KLY_PLAYERS_DIR).
+    const test_players = b.addWriteFiles();
+    inline for (game_targets) |gt| {
+        const t = gameTarget(b, gt[1]);
+        {
+            var tp = deps.ThirdParty.init(b, t, deps_optimize);
+            const po = EngineOptions{ .optimize = player_optimize, .deps_optimize = deps_optimize, .jolt_optimize = jolt_optimize, .cflags = cflags, .werror = werror };
+            const exe = addPlayer(b, t, po, addEngine(b, t, po, &tp));
+            players_step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "players/" ++ gt[0] } } }).step);
+        }
+        const exe_name = "klyto-player" ++ (if (gt[1] == .windows) ".exe" else "");
+        if (target.result.os.tag == gt[1] and target.result.cpu.arch == .x86_64) {
+            _ = test_players.addCopyFile(host_player.?.getEmittedBin(), gt[0] ++ "/" ++ exe_name);
+        } else {
+            var tp = deps.ThirdParty.init(b, t, deps_optimize);
+            const exe = addPlayer(b, t, opts, addEngine(b, t, opts, &tp));
+            _ = test_players.addCopyFile(exe.getEmittedBin(), gt[0] ++ "/" ++ exe_name);
+        }
     }
 
     // ---- generated character base: files written at build time, never committed ----
@@ -308,6 +314,13 @@ pub fn build(b: *std.Build) void {
                 // zig through $ZIG: default it to the zig running this build so
                 // they run rather than skip under a plain `zig build test`.
                 if (b.graph.environ_map.get("ZIG") == null) run.setEnvironmentVariable("ZIG", b.graph.zig_exe);
+                // Game build suites: a player per target and the licences
+                // a build ships (tests/test_main.c sets KLY_PLAYERS_DIR and
+                // KLY_LICENSES_DIR).
+                if (listed(game_build_suites, suite)) {
+                    run.addPrefixedDirectoryArg("--players=", test_players.getDirectory());
+                    run.addPrefixedDirectoryArg("--licenses=", licenses);
+                }
                 // Editor suites load the example extension from <prefix>/extensions.
                 if (is_editor) for (ext_installs.items) |s| {
                     run.step.dependOn(s);
@@ -334,8 +347,12 @@ fn shardCount(suite: []const u8) usize {
     return 1;
 }
 
+/// Test suites that build games (kly/gamebuild.h): they get players for
+/// every target and the licence files.
+const game_build_suites = "gamebuild,editor_build";
+
 /// Test suites that read the build's generated character base (tests/char_base.h).
-const char_base_suites = "character_anim,character_render,editor_char,editor_modules,runtime_char,runtime_example,runtime_physics,story";
+const char_base_suites = "character_anim,character_render,editor_build,editor_char,editor_modules,gamebuild,runtime_char,runtime_example,runtime_physics,story";
 
 /// Whether `name` is one of the comma-separated names in `list`.
 fn listed(list: []const u8, name: []const u8) bool {
@@ -371,4 +388,122 @@ fn addExampleAssets(b: *std.Build, exe: *std.Build.Step.Compile) void {
     }
     run.has_side_effects = true;
     if (all) step.dependOn(&run.step);
+}
+
+const EngineOptions = struct {
+    optimize: std.builtin.OptimizeMode,
+    deps_optimize: std.builtin.OptimizeMode,
+    jolt_optimize: std.builtin.OptimizeMode,
+    cflags: []const []const u8,
+    werror: bool,
+};
+
+const Engine = struct {
+    lib: *std.Build.Step.Compile,
+    media: media_build.Deps,
+};
+
+/// The engine library for a target: every module in `modules`, Jolt and
+/// the C++ backend files that include it, SDL3 and the media libraries.
+fn addEngine(b: *std.Build, target: std.Build.ResolvedTarget, o: EngineOptions, third_party: *deps.ThirdParty) Engine {
+    const media = media_build.add(b, target, o.deps_optimize);
+    const engine_mod = b.createModule(.{ .target = target, .optimize = o.optimize, .link_libc = true });
+    engine_mod.addIncludePath(b.path("include"));
+    engine_mod.addIncludePath(b.path("engine"));
+    inline for (modules) |m| {
+        engine_mod.addCSourceFiles(.{ .files = &m.files, .flags = o.cflags });
+        if (@hasDecl(m, "cxx_files")) engine_mod.addCSourceFiles(.{ .files = &m.cxx_files, .flags = &deps.cxx_flags });
+        if (@hasDecl(m, "uses")) for (m.uses) |dep| third_party.use(engine_mod, dep);
+    }
+
+    // Jolt and the C++ backend files that include it.
+    const jolt = jolt_build.build(b, target, o.jolt_optimize);
+    engine_mod.addIncludePath(jolt.include);
+    engine_mod.link_libcpp = true;
+    var cxx: std.ArrayList([]const u8) = .empty;
+    cxx.appendSlice(b.allocator, &jolt_build.cxx_flags) catch @panic("OOM");
+    cxx.appendSlice(b.allocator, &.{ "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers" }) catch @panic("OOM");
+    if (o.werror) cxx.append(b.allocator, "-Werror") catch @panic("OOM");
+    inline for (modules) |m| if (@hasDecl(m, "jolt_files")) engine_mod.addCSourceFiles(.{ .files = &m.jolt_files, .flags = cxx.items });
+    engine_mod.linkLibrary(jolt.lib);
+
+    // SDL3 and media libraries (cgltf, stb, miniaudio).
+    media.use(engine_mod);
+    if (target.result.os.tag == .windows) {
+        engine_mod.linkSystemLibrary("bcrypt", .{});
+    } else {
+        engine_mod.linkSystemLibrary("pthread", .{});
+        engine_mod.linkSystemLibrary("m", .{});
+        engine_mod.linkSystemLibrary("dl", .{});
+    }
+    return .{ .lib = b.addLibrary(.{ .name = "klytotech", .root_module = engine_mod }), .media = media };
+}
+
+/// klyto-player linked against an engine library.
+fn addPlayer(b: *std.Build, target: std.Build.ResolvedTarget, o: EngineOptions, eng: Engine) *std.Build.Step.Compile {
+    const mod = b.createModule(.{ .target = target, .optimize = o.optimize, .link_libc = true });
+    mod.addIncludePath(b.path("include"));
+    mod.addCSourceFiles(.{ .files = &.{"apps/player/main.c"}, .flags = o.cflags });
+    mod.linkLibrary(eng.lib);
+    eng.media.use(mod);
+    return b.addExecutable(.{ .name = "klyto-player", .root_module = mod });
+}
+
+/// The targets a game is built for (kly/gamebuild.h, KlyBuildTarget):
+/// folder name under <prefix>/players/ and the target.
+const game_targets = .{
+    .{ "x86_64-linux", std.Target.Os.Tag.linux },
+    .{ "x86_64-windows", std.Target.Os.Tag.windows },
+};
+
+fn gameTarget(b: *std.Build, os: std.Target.Os.Tag) std.Build.ResolvedTarget {
+    return b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = os, .abi = .gnu });
+}
+
+/// Licence files of the libraries linked into klyto-player (and so into
+/// every game): the dependency, its licence file, the licence's name.
+const player_licenses = .{
+    .{ "sdl", "LICENSE.txt", "SDL", "zlib", "https://github.com/libsdl-org/SDL" },
+    .{ "jolt", "LICENSE", "Jolt Physics", "MIT", "https://github.com/jrouwe/JoltPhysics" },
+    .{ "volk", "LICENSE.md", "volk", "MIT", "https://github.com/zeux/volk" },
+    .{ "vulkan_headers", "LICENSE.md", "Vulkan-Headers", "Apache-2.0 OR MIT", "https://github.com/KhronosGroup/Vulkan-Headers" },
+    .{ "vma", "LICENSE.txt", "Vulkan Memory Allocator", "MIT", "https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator" },
+    .{ "meshoptimizer", "LICENSE.md", "meshoptimizer", "MIT", "https://github.com/zeux/meshoptimizer" },
+    .{ "cgltf", "LICENSE", "cgltf", "MIT", "https://github.com/jkuhlmann/cgltf" },
+    .{ "stb", "LICENSE", "stb", "MIT OR Unlicense", "https://github.com/nothings/stb" },
+    .{ "miniaudio", "LICENSE", "miniaudio", "MIT-0 OR Unlicense", "https://github.com/mackron/miniaudio" },
+    .{ "freetype", "LICENSE.TXT", "FreeType", "FTL OR GPL-2.0", "https://freetype.org" },
+    .{ "harfbuzz", "COPYING", "HarfBuzz", "MIT", "https://github.com/harfbuzz/harfbuzz" },
+    .{ "sheenbidi", "LICENSE", "SheenBidi", "Apache-2.0", "https://github.com/Tehreer/SheenBidi" },
+};
+
+/// share/klytotech/licenses: LICENSE (GPL-3.0), LINKING-EXCEPTION and
+/// third-party/<library>.txt with an index (README.txt).
+fn addLicenses(b: *std.Build) std.Build.LazyPath {
+    const wf = b.addWriteFiles();
+    _ = wf.addCopyFile(b.path("LICENSE"), "LICENSE");
+    _ = wf.addCopyFile(b.path("LINKING-EXCEPTION"), "LINKING-EXCEPTION");
+    var readme: std.ArrayList(u8) = .empty;
+    readme.appendSlice(b.allocator,
+        \\This game is made with Klytotech (https://klytotech.dev), licensed under the
+        \\GNU General Public License version 3 (../LICENSE) with a linking exception
+        \\(../LINKING-EXCEPTION) that lets games built with it use any licence.
+        \\
+        \\The engine includes these libraries; their licences are in this folder:
+        \\
+        \\
+    ) catch @panic("OOM");
+    inline for (player_licenses) |l| {
+        _ = wf.addCopyFile(b.dependency(l[0], .{}).path(l[1]), "third-party/" ++ l[0] ++ ".txt");
+        readme.appendSlice(b.allocator, b.fmt("  {s}: {s} ({s}), {s}.txt\n", .{ l[2], l[3], l[4], l[0] })) catch @panic("OOM");
+    }
+    readme.appendSlice(b.allocator,
+        \\
+        \\The C++ runtime (LLVM libc++, libc++abi, libunwind and compiler-rt, Apache-2.0
+        \\WITH LLVM-exception) and, on Windows, the mingw-w64 runtime come with the Zig
+        \\toolchain the engine is built with (https://ziglang.org).
+        \\
+    ) catch @panic("OOM");
+    _ = wf.add("third-party/README.txt", readme.items);
+    return wf.getDirectory();
 }

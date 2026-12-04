@@ -56,6 +56,7 @@ struct KlyAssetDb {
     char *assets_dir;
     char *cooked_dir;
     KlyJobSystem *jobs;
+    bool indexed;              /* opened from a cooked build's index: read-only */
     AssetPtrVec assets;        /* sorted by path */
     KlyMap by_guid;            /* guid -> Asset * (lookup only, never iterated) */
     KlyVec(KlyAssetEvent) events;
