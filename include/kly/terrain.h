@@ -54,6 +54,7 @@ KLY_EXTERN_C_BEGIN
 typedef struct KlyWorld KlyWorld;
 typedef struct KlyProject KlyProject;
 typedef struct KlyPhysicsWorld KlyPhysicsWorld;
+typedef struct KlyJobSystem KlyJobSystem;
 typedef uint64_t KlyZoneKey;
 
 typedef struct KlyTerrain KlyTerrain;
@@ -183,6 +184,11 @@ typedef struct KlyFoliageType {
      * KlyFoliageMesh); HLOD bakes place the model itself. 0 = the shape.
      * Settings text: `mesh=<guid>`. */
     uint64_t mesh;
+    /* Scattered instances of this type keep this far (metres, measured
+     * across the ground) from the pinned instances of their zone, so
+     * hand-planted trees aren't crowded by scattered ones; 0 = no limit.
+     * Settings text: `clearance=`. */
+    float clearance;
 } KlyFoliageType;
 
 /* The wind foliage sways in (presentation only: it never moves anything
@@ -267,9 +273,26 @@ KlyTerrain *kly_terrain_create(const KlyTerrainDesc *desc);
 /* Destroys physics bodies too (detach first if the physics world is gone). */
 void kly_terrain_destroy(KlyTerrain *t);
 const KlyTerrainSettings *kly_terrain_settings(const KlyTerrain *t);
-/* Changes layers and foliage rules (resolution and height range must stay:
- * changing them is an offline migration). */
+/* Changes layers and foliage rules (resolution, height range and the layer
+ * count must stay while there are tiles: changing them is an offline
+ * migration; a terrain without tiles takes any valid settings). */
 bool kly_terrain_set_settings(KlyTerrain *t, const KlyTerrainSettings *s);
+/* New settings with other splat layers (added, removed, reordered): every
+ * resident tile's weights move with their layers. from[k] is the old index
+ * of new layer k, or -1 for a new layer, which starts with no weight; a
+ * sample whose whole weight was in removed layers goes to layer 0. Weights
+ * of a pure reorder come through unchanged. Resolution and height range
+ * must stay. Tiles are marked changed; files of columns that aren't
+ * resident keep the old layout, so load them first
+ * (kly_terrain_load_columns). */
+bool kly_terrain_remap_layers(KlyTerrain *t, const KlyTerrainSettings *s, const int32_t *from);
+/* Replaces a resident tile's splat weights (res * res * layer_count bytes,
+ * in the current layout), e.g. to restore them exactly. The caller keeps
+ * shared edges consistent (restore every tile). */
+bool kly_terrain_tile_set_splat(KlyTerrain *t, KlyTerrainColumn c, const uint8_t *splat);
+/* The .kterr files of a world (worlds/<W>/terrain/), columns sorted by key.
+ * Returns the total, copies up to cap. */
+uint32_t kly_terrain_file_columns(const KlyWorld *w, const char *root, KlyTerrainColumn *out, uint32_t cap);
 KlyWorld *kly_terrain_world(const KlyTerrain *t);
 /* Sample spacing in metres (x, z) and the tile size (cell x, z). */
 KlyVec2 kly_terrain_spacing(const KlyTerrain *t);
@@ -429,6 +452,13 @@ KlyTerrainStroke *kly_terrain_stroke_begin(KlyTerrain *t);
 KlyTerrainDabResult kly_terrain_stroke_dab(KlyTerrainStroke *s, const KlyTerrainBrush *b, double x, double z);
 /* Ends the stroke. Returns its undo record (NULL when nothing changed). */
 KlyTerrainUndo *kly_terrain_stroke_end(KlyTerrainStroke *s);
+/* Sets sculpted heights over the inclusive global sample rect starting at
+ * (gx0, gz0), w x h samples row-major (NaN = leave the sample), as part of
+ * the stroke: only editable samples change (the others are counted as
+ * blocked), and editable columns without a tile get a flat one first.
+ * Heights are clamped to the world's range. */
+KlyTerrainDabResult kly_terrain_stroke_heights(KlyTerrainStroke *s, int64_t gx0, int64_t gz0, uint32_t w, uint32_t h,
+                                               const float *heights);
 /* One dab as its own stroke; *undo (optional) receives the record. */
 KlyTerrainDabResult kly_terrain_apply(KlyTerrain *t, const KlyTerrainBrush *b, double x, double z,
                                       KlyTerrainUndo **undo);
@@ -554,6 +584,10 @@ typedef struct KlyFoliageInstance {
     float yaw;                /* radians */
     float scale;
     uint32_t type;            /* index into the settings' foliage */
+    /* Placed by hand: scattering keeps it (and keeps scattered instances of
+     * types with a clearance away from it). Stored as a `p` row instead of
+     * `i`. */
+    bool pinned;
 } KlyFoliageInstance;
 typedef KlyVec(KlyFoliageInstance) KlyFoliageVec;
 
@@ -566,8 +600,15 @@ void kly_terrain_scatter_column(const KlyTerrain *t, KlyTerrainColumn c, KlyFoli
  * belongs to the zone are kept (zone-local); where no zone owns the cell
  * (ground below a column's lowest zone, a pond under the floor of a zone
  * at y = 0), the column's nearest zone takes them, as its HLOD does
- * (kly_terrain_column_hlod_zone). Returns the count. */
+ * (kly_terrain_column_hlod_zone). The zone's pinned instances stay (after
+ * the scattered ones, in their order), and scattered instances of a type
+ * with a clearance closer than that to one of them are dropped. Returns
+ * the count of scattered instances. */
 uint32_t kly_terrain_scatter_zone(KlyTerrain *t, KlyZoneKey zone);
+/* The same for several zones, each column scattered once, on the job
+ * system's workers when js is given (NULL: this thread). The result is the
+ * same whatever the worker count. Returns the scattered total. */
+uint32_t kly_terrain_scatter_zones(KlyTerrain *t, const KlyZoneKey *zones, uint32_t count, KlyJobSystem *js);
 /* Instances stored for a zone (resident zones and zones read from files). */
 const KlyFoliageInstance *kly_terrain_foliage(const KlyTerrain *t, KlyZoneKey zone, uint32_t *count);
 void kly_terrain_set_foliage(KlyTerrain *t, KlyZoneKey zone, const KlyFoliageInstance *inst, uint32_t count);
@@ -577,7 +618,9 @@ uint32_t kly_terrain_foliage_revision(const KlyTerrain *t);
 /* Whether foliage of this terrain sways (a wind blowing, a type with a
  * wind weight, instances stored): views draw its motion vectors then. */
 bool kly_terrain_foliage_sways(const KlyTerrain *t);
-/* The "foliage" zone section (registered on the world's project). */
+/* The "foliage" zone section (registered on the world's project): per type
+ * its scattered instances as `i` rows, pinned ones as `p` rows, in stored
+ * order. */
 void kly_terrain_foliage_write(const KlyFoliageInstance *inst, uint32_t count, const KlyTerrainSettings *s,
                                KlyKdlDoc *doc, KlyKdlNode *section);
 bool kly_terrain_foliage_read(const KlyKdlNode *section, const KlyTerrainSettings *s, KlyFoliageVec *out,

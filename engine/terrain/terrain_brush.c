@@ -408,6 +408,48 @@ KlyTerrainDabResult kly_terrain_stroke_dab(KlyTerrainStroke *s, const KlyTerrain
     return res;
 }
 
+KlyTerrainDabResult kly_terrain_stroke_heights(KlyTerrainStroke *s, int64_t gx0, int64_t gz0, uint32_t w, uint32_t h,
+                                               const float *heights) {
+    KlyTerrainDabResult res = { 0 };
+    KlyTerrain *t = s->t;
+    if (!w || !h || !heights) return res;
+    int64_t gx1 = gx0 + w - 1, gz1 = gz0 + h - 1;
+    res.tiles_created = create_tiles(s, gx0, gz0, gx1, gz1, KLY_CLAMP(0.0f, t->s.height_min, t->s.height_max));
+    Dab d = { .t = t, .s = s, .x0 = gx0, .z0 = gz0, .x1 = gx1, .z1 = gz1, .w = w, .h = h };
+    dab_columns(&d);
+    uint32_t slot[4], local[4];
+    int64_t rect[4] = { INT64_MAX, INT64_MAX, INT64_MIN, INT64_MIN };
+    for (uint32_t j = 0; j < h; ++j)
+        for (uint32_t i = 0; i < w; ++i) {
+            float v = heights[(size_t)j * w + i];
+            if (isnan(v)) continue;
+            int64_t gx = gx0 + i, gz = gz0 + j;
+            bool editable;
+            uint32_t owners = dab_owners(&d, gx, gz, slot, local, &editable);
+            if (!editable || !owners) {
+                res.blocked++;
+                continue;
+            }
+            uint16_t qn = kly_terrain_quantize(&t->s, (double)v);
+            bool changed = false;
+            for (uint32_t m = 0; m < owners; ++m) {
+                KlyTerrainTile *tile = d.tile[slot[m]];
+                if (tile->data.heights[local[m]] == qn) continue;
+                dab_touch(&d, slot[m])->data.heights[local[m]] = qn;
+                tile->revision++;
+                tile->dirty = true;
+                changed = true;
+            }
+            if (!changed) continue;
+            rect[0] = KLY_MIN(rect[0], gx), rect[1] = KLY_MIN(rect[1], gz);
+            rect[2] = KLY_MAX(rect[2], gx), rect[3] = KLY_MAX(rect[3], gz);
+            res.changed++;
+        }
+    if (res.changed) terrain_touch_rect(t, rect[0], rect[1], rect[2], rect[3], true, false, false);
+    dab_free(&d);
+    return res;
+}
+
 /* ---- undo records ---- */
 
 static void undo_tile_free(UndoTile *u) {
