@@ -76,9 +76,9 @@ KLY_COMPONENT(JacDoor, JAC_DOOR_FIELDS)
 KLY_COMPONENT_IMPL(JacDoor, JAC_DOOR_FIELDS)
 
 #define JAC_DEATH_ZONE_FIELDS(F)                                  \
-    F(KlyVec3, half_extents, KLY_UNITS("m"))                      \
+    F(KlyVec3, half_extents, KLY_UNITS("m") KLY_HALF_EXTENTS)     \
     F(uint64_t, respawn_zone, KLY_ZONE_REF)                       \
-    F(KlyVec3, respawn_pos, KLY_UNITS("m"))                       \
+    F(KlyVec3, respawn_pos, KLY_UNITS("m") KLY_POINT_IN("respawn_zone")) \
     F(uint64_t, effect, KLY_ASSET_REF_OF("kfx"))                  \
     F(float, duration, KLY_RANGE(0.0, 60.0) KLY_UNITS("s"))
 KLY_COMPONENT(JacDeathZone, JAC_DEATH_ZONE_FIELDS)
