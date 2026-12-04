@@ -211,6 +211,10 @@ KlyTileGrid *kly_tile_build_grid(KlyTileBuild *b);
 const KlyTileDirty *kly_tile_build_dirty(const KlyTileBuild *b);
 void kly_tile_build_set_mode(KlyTileBuild *b, KlyTileBuildMode mode);
 KlyTileBuildMode kly_tile_build_mode(const KlyTileBuild *b);
+/* Base seed of later solves (a world's seed, so a tool reproduces what a
+ * generator with the same seed solves). Tiles already placed are kept. */
+void kly_tile_build_set_seed(KlyTileBuild *b, uint64_t seed);
+uint64_t kly_tile_build_seed(const KlyTileBuild *b);
 
 /* Effective intent of a cell (all sources combined); flags == 0 if none. */
 KlyTileIntent kly_tile_build_intent(const KlyTileBuild *b, int32_t x, int32_t y, int32_t z);
