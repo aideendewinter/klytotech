@@ -5,11 +5,13 @@
 #
 # Runs Inno Setup's compiler: $ISCC, else ISCC.exe on PATH, else Inno
 # Setup 6 in Program Files (GitHub's Windows runners have it). On WSL a
-# Windows ISCC.exe runs through interop; elsewhere on Linux, wine (when
-# installed) runs it. With KLY_SIGN_CMD set (a command taking the file to
-# sign as its last argument, e.g. `signtool sign /f k.pfx /p ... /fd sha256
-# /tr http://timestamp.digicert.com /td sha256`), the installer and its
-# uninstaller are signed while they are built.
+# Windows ISCC.exe runs through interop (from a Windows drive: run from a
+# \\wsl$ path it can't load its preprocessor, ISPP.dll, and rejects /D);
+# elsewhere on Linux, wine (when installed) runs it. With KLY_SIGN_CMD set
+# (a command taking the file to sign as its last argument, e.g. `signtool
+# sign /f k.pfx /p ... /fd sha256 /tr http://timestamp.digicert.com /td
+# sha256`), the installer and its uninstaller are signed while they are
+# built.
 set -euo pipefail
 tree="$1"
 out="$2"

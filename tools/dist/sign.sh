@@ -39,6 +39,7 @@ for f in "${files[@]}"; do
         sleep $((attempt * 5))
     done
     [[ $ok == 1 ]] || { echo "sign: could not sign $f" >&2; exit 1; }
+    chmod --reference="$f" "$f.signed" 2>/dev/null || true  # keep the mode (an unpacked tree runs from WSL)
     mv -f "$f.signed" "$f"
     echo "signed $f"
 done
