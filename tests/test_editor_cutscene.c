@@ -456,6 +456,11 @@ KLY_TEST(editor_cutscene_timeline_inspectors_and_play) {
     tl = kly_editor_timeline(t.ed);
     KLY_REQUIRE(tl->tracks.len == 2);
     KLY_EXPECT_EQ_U64(tl->tracks.data[1].guid, cam_guid);
+    /* the row names the bound entity, not its GUID */
+    char lbl[64];
+    KLY_REQUIRE(kly_editor_timeline_track_label(t.ed, 1, lbl, sizeof lbl));
+    KLY_EXPECT_STR(lbl, kly_entity_name(ecs, cam));
+    KLY_EXPECT(lbl[0] != '#');
     /* the drop-down lists the bound entity's keyable fields; a path can be typed too */
     KLY_REQUIRE(click(&t, "tl.chan.add"));
     edt_frames(&t, 2);

@@ -212,6 +212,10 @@ bool kly_editor_anim_graph_new(KlyEditor *ed, const char *name);
  * plays it (KlyDirector playing, wrap none, saved per zone; one undo step)
  * and is selected. Returns the timeline's GUID, 0 on failure. */
 uint64_t kly_editor_timeline_new(KlyEditor *ed, const char *name, bool director);
+/* How the Timeline panel labels a track's binding: the bound entity's name
+ * (its GUID on hover; #GUID when it has no name or isn't loaded), @role,
+ * or "director". False without an open timeline or such a track. */
+bool kly_editor_timeline_track_label(KlyEditor *ed, uint32_t track, char *out, size_t cap);
 /* The Timeline panel's selection, which its inspector edits (-1 = none). */
 void kly_editor_timeline_select(KlyEditor *ed, int32_t track, int32_t clip, int32_t signal);
 /* Binds a role of the open timeline on its director (the selected one, or
