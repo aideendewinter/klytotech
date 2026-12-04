@@ -4,6 +4,7 @@
 #include "runtime_internal.h"
 #include "kly/agents.h"
 #include "kly/char_anim.h"
+#include "kly/gamebuild.h"
 #include "kly/module.h"
 #include "kly/portal.h"
 #include "kly/timeline.h"
@@ -204,9 +205,50 @@ static bool find_composite(const KlyRuntime *rt, const char *name, const char *k
     return false;
 }
 
+void rt_cooked_dir(const KlyRuntime *rt, KlyStrBuf *out) {
+    kly_path_join(out, rt->project_path ? rt->project_path : ".", rt->desc.cooked ? KLY_GAME_BUILD_COOKED_DIR : ".klyto/cooked");
+}
+
+void kly_runtime_shift_shader_file(const char *name, KlyStrBuf *out) {
+    kly_sb_append_c(out, "shaders/shift/");
+    for (const char *c = name ? name : ""; *c; c++) {
+        bool keep = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '_' || *c == '-';
+        kly_sb_append_char(out, keep ? *c : '_');
+    }
+    kly_sb_append_c(out, ".spv");
+}
+
+/* A cooked build: the composite compiled by its build (no source, no slangc). */
+static bool cooked_shift_shader(KlyRuntime *rt, const char *name) {
+    KlyStrBuf rel = { 0 }, path = { 0 };
+    kly_runtime_shift_shader_file(name, &rel);
+    kly_path_join(&path, rt->project_path, kly_sb_cstr(&rel));
+    size_t n = 0;
+    char *code = kly_fs_read(kly_sb_cstr(&path), &n);
+    bool ok = code != NULL;
+    if (!ok) kly_log_error("runtime: shift composite \"%s\": %s is missing from this build", name, kly_sb_cstr(&rel));
+    if (ok && rt->render) ok = rt_render_shift_shader(rt->render, name, code, n);
+    kly_free(code);
+    kly_sb_free(&rel);
+    kly_sb_free(&path);
+    return ok;
+}
+
+static bool compile_shift(KlyRuntime *rt, const char *name, const char *kfx_path, KlyStrBuf *spv_out);
+
 bool kly_runtime_compile_shift_shader(KlyRuntime *rt, const char *name, const char *kfx_path) {
     if (!rt->project_path || !name || !name[0]) return false;
     if (rt->render && rt_render_has_shift_shader(rt->render, name)) return true;
+    if (rt->desc.cooked) return cooked_shift_shader(rt, name);
+    return compile_shift(rt, name, kfx_path, NULL);
+}
+
+bool kly_runtime_shift_shader_spirv(KlyRuntime *rt, const char *name, const char *kfx_path, KlyStrBuf *spv_path) {
+    if (!rt->project_path || !name || !name[0] || rt->desc.cooked) return false;
+    return compile_shift(rt, name, kfx_path, spv_path);
+}
+
+static bool compile_shift(KlyRuntime *rt, const char *name, const char *kfx_path, KlyStrBuf *spv_out) {
     KlyStrBuf src = { 0 }, dir = { 0 }, spv = { 0 }, mod = { 0 }, log = { 0 };
     bool ok = false;
     if (kfx_path) kly_sb_append(&dir, kly_path_dirname(kly_str(kfx_path)));
@@ -266,6 +308,7 @@ bool kly_runtime_compile_shift_shader(KlyRuntime *rt, const char *name, const ch
     }
     kly_sb_free(&shipped);
     ok = true;
+    if (spv_out) kly_sb_append(spv_out, kly_sb_str(&spv));
     if (rt->render) {
         size_t n = 0;
         char *code = kly_fs_read(kly_sb_cstr(&spv), &n);
@@ -1395,6 +1438,17 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
     rt->desc.project_path = rt->project_path;
     rt->desc.routes = NULL; /* copied by the agents module below */
     /* borrowed strings and arrays: keep copies */
+    if (rt->desc.cooked) {
+        /* a cooked build: everything is prebuilt (kly/gamebuild.h) */
+        rt->desc.cook_assets = rt->desc.build_modules = rt->desc.hot_reload = false;
+        if (!rt->project_path) {
+            kly_log_error("runtime: a cooked build needs its data folder (project_path)");
+            kly_free(rt->project_path);
+            kly_free(rt);
+            return NULL;
+        }
+    }
+    rt->desc.module_dir = rt->desc.module_dir ? kly_strdup(rt->desc.module_dir) : NULL;
     rt->desc.engine_include = rt->desc.engine_include ? kly_strdup(rt->desc.engine_include) : NULL;
     rt->desc.compiler = rt->desc.compiler ? kly_strdup(rt->desc.compiler) : NULL;
     if (rt->desc.static_module_count) {
@@ -1478,14 +1532,31 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
          * background (runtime_shaders.c): startup never waits for slangc */
         kly_shader_graph_set_cook_compiles(false);
         KlyStrBuf shaders = { 0 };
-        kly_path_join(&shaders, rt->project_path, ".klyto/shaders");
-        kly_shader_graph_set_cache_dir(kly_sb_cstr(&shaders)); /* graph cooks compile with slangc into it */
-        kly_sb_clear(&shaders);
-        kly_path_join(&shaders, rt->project_path, "shaders/compiled");
-        kly_shader_graph_set_shipped_dir(kly_sb_cstr(&shaders)); /* committed SPIR-V: no slangc on a fresh copy */
-        kly_sb_free(&shaders);
+        if (!rt->desc.cooked) {
+            kly_path_join(&shaders, rt->project_path, ".klyto/shaders");
+            kly_shader_graph_set_cache_dir(kly_sb_cstr(&shaders)); /* graph cooks compile with slangc into it */
+            kly_sb_clear(&shaders);
+            kly_path_join(&shaders, rt->project_path, "shaders/compiled");
+            kly_shader_graph_set_shipped_dir(kly_sb_cstr(&shaders)); /* committed SPIR-V: no slangc on a fresh copy */
+        }
         if (rt->desc.cook_assets) kly_module_export_blends(rt->project_path, NULL, NULL); /* .blend files, through Blender */
-        rt->assets = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = rt->project_path, .jobs = rt->io });
+        KlyStrBuf index = { 0 }, cooked = { 0 };
+        if (rt->desc.cooked) {
+            /* a cooked build's graphs carry their SPIR-V: never compiled here */
+            kly_path_join(&index, rt->project_path, KLY_GAME_BUILD_ASSET_INDEX);
+            rt_cooked_dir(rt, &cooked);
+        }
+        rt->assets = kly_assets_open(&(KlyAssetDbDesc){ .project_dir = rt->project_path, .jobs = rt->io,
+                                                        .index_path = index.len ? kly_sb_cstr(&index) : NULL,
+                                                        .cooked_dir = cooked.len ? kly_sb_cstr(&cooked) : NULL });
+        kly_sb_free(&index);
+        kly_sb_free(&cooked);
+        kly_sb_free(&shaders);
+        if (!rt->assets && rt->desc.cooked) {
+            kly_log_error("runtime: the cooked build in %s has no usable asset index", rt->project_path);
+            kly_runtime_destroy(rt);
+            return NULL;
+        }
         if (rt->assets) {
             kly_assets_set_current(rt->assets);
             if (rt->desc.cook_assets) {
@@ -1561,7 +1632,12 @@ KlyRuntime *kly_runtime_create(const KlyRuntimeDesc *desc) {
 
     /* Game modules register their components and systems before any zone
      * (whose files use them) loads. */
-    if (rt->desc.build_modules || rt->desc.static_module_count) kly_runtime_load_project_modules(rt);
+    if (rt->desc.build_modules || rt->desc.static_module_count || rt->desc.cooked) kly_runtime_load_project_modules(rt);
+    if (rt->desc.cooked && rt->modules_missing) {
+        kly_log_error("runtime: the cooked build in %s is missing %u game module(s)", rt->project_path, rt->modules_missing);
+        kly_runtime_destroy(rt);
+        return NULL;
+    }
 
     if (desc && desc->ui) rt->ui = rt_ui_create(rt, desc->fonts, desc->font_count);
 
@@ -1691,6 +1767,7 @@ void kly_runtime_destroy(KlyRuntime *rt) {
     kly_free(rt->project_path);
     kly_free((char *)rt->desc.engine_include);
     kly_free((char *)rt->desc.compiler);
+    kly_free((char *)rt->desc.module_dir);
     for (uint32_t i = 0; i < rt->desc.static_module_count; ++i) kly_free((char *)rt->desc.static_modules[i].name);
     kly_free((KlyStaticModule *)rt->desc.static_modules);
     kly_free(rt);

@@ -55,7 +55,7 @@ static bool tried(const RtShaders *s, uint64_t key) {
 /* Graph assets loaded without SPIR-V get a compile (asset order). */
 static void start_compiles(KlyRuntime *rt, RtShaders *s) {
     KlySceneAssets *lib = rt->render ? rt_render_scene(rt->render) : NULL;
-    if (!lib || !rt->assets) return;
+    if (!lib || !rt->assets || rt->desc.cooked) return; /* a cooked build compiled its graphs */
     KlyAssetType graph = (KlyAssetType)kly_shader_graph_register_importers();
     uint32_t n = kly_assets_count(rt->assets);
     for (uint32_t i = 0; i < n; i++) {

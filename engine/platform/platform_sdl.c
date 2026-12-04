@@ -1034,6 +1034,10 @@ char *kly_platform_clipboard_get(KlyPlatform *p) {
 
 bool kly_platform_open_url(const char *url) { return url && url[0] && SDL_OpenURL(url); }
 
+bool kly_platform_error_box(const char *title, const char *message) {
+    return SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title ? title : "", message ? message : "", NULL);
+}
+
 /* ---- user folders ---- */
 
 bool kly_platform_user_folder(KlyUserFolder folder, char *buf, size_t cap) {

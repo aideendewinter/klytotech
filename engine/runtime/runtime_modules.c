@@ -154,9 +154,49 @@ static uint32_t build_and_open(KlyRuntime *rt, const char *name) {
     return id;
 }
 
+/* A cooked build's prebuilt library: <module_dir>/<name>.so|.dll (written
+ * into a path buffer by the caller). */
+static void prebuilt_path(const KlyRuntime *rt, const char *name, KlyStrBuf *out) {
+    if (rt->desc.module_dir) {
+        kly_sb_append_c(out, rt->desc.module_dir);
+    } else {
+        kly_sb_append(out, kly_path_dirname(kly_str(rt->project_path)));
+        if (out->len) kly_sb_append_char(out, '/');
+        kly_sb_append_c(out, "modules");
+    }
+    kly_sb_appendf(out, "/%s%s", name, kly_module_lib_extension());
+}
+
+static uint32_t open_prebuilt(KlyRuntime *rt, const char *name) {
+    KlyStrBuf path = { 0 };
+    prebuilt_path(rt, name, &path);
+    uint32_t id = 0;
+    if (!kly_fs_exists(kly_sb_cstr(&path))) {
+        kly_log_error("runtime: game module '%s': %s is missing from this build", name, kly_sb_cstr(&path));
+        rt->modules_missing++;
+    } else {
+        id = kly_module_host_open(rt->modules, name, kly_sb_cstr(&path));
+        if (!id) {
+            kly_log_error("runtime: game module '%s': %s did not load", name, kly_sb_cstr(&path));
+            rt->modules_missing++;
+        }
+    }
+    kly_sb_free(&path);
+    return id;
+}
+
+static bool prebuilt_exists(const KlyRuntime *rt, const char *name) {
+    KlyStrBuf path = { 0 };
+    prebuilt_path(rt, name, &path);
+    bool ok = kly_fs_exists(kly_sb_cstr(&path));
+    kly_sb_free(&path);
+    return ok;
+}
+
 static bool load_one(KlyRuntime *rt, const char *name) {
     if (kly_module_host_find(rt->modules, name)) return true;
     uint32_t id = open_static(rt, name);
+    if (!id && rt->desc.cooked) return open_prebuilt(rt, name) != 0;
     if (!id && rt->desc.build_modules) id = build_and_open(rt, name);
     if (!id) kly_log_warn("runtime: game module '%s' is not running", name);
     return id != 0;
@@ -175,7 +215,8 @@ uint32_t kly_runtime_load_project_modules(KlyRuntime *rt) {
     bool static_scripts = false;
     for (uint32_t i = 0; i < rt->desc.static_module_count; ++i)
         static_scripts |= rt->desc.static_modules[i].name && strcmp(rt->desc.static_modules[i].name, KLY_SCRIPTS_MODULE) == 0;
-    if (!scripts_listed && (static_scripts || (rt->desc.build_modules && kly_module_project_has_scripts(rt->project_path))))
+    if (!scripts_listed && (static_scripts || (rt->desc.build_modules && kly_module_project_has_scripts(rt->project_path)) ||
+                            (rt->desc.cooked && prebuilt_exists(rt, KLY_SCRIPTS_MODULE))))
         running += load_one(rt, KLY_SCRIPTS_MODULE);
     return running;
 }

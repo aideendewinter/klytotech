@@ -3,6 +3,8 @@
  * the same code. */
 #include "runtime_internal.h"
 
+#include "kly/gamebuild.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -13,8 +15,9 @@ typedef struct PlayerArgs {
     bool ticks_set;
     uint32_t workers;
     const char *record, *replay, *load, *save;
-    bool verify, bench, quiet;
+    bool verify, bench, quiet, digest;
     bool modules, hot_reload, no_ui, tick_while_lost;
+    bool cooked;               /* project is a cooked build's data folder (kly/gamebuild.h) */
     const char *fonts[4];
     uint32_t font_count;
 } PlayerArgs;
@@ -24,13 +27,16 @@ static void usage(void) {
             "usage: klyto-player [PROJECT] [--headless] [--ticks N] [--workers N]\n"
             "                    [--record FILE | --replay FILE [--verify]] [--load SAVE] [--save SAVE]\n"
             "                    [--modules [--hot-reload]] [--no-ui] [--font FILE]... [--tick-while-lost]\n"
-            "                    [--bench] [--quiet]\n"
+            "                    [--bench] [--quiet] [--digest]\n"
+            "  PROJECT is a project folder or a cooked build's data folder (kly/gamebuild.h); without\n"
+            "  one, the cooked build next to the executable (data/) runs, if there is one.\n"
             "  A replay must start like its recording did: a new game, or the same --load.\n"
             "  --modules builds the project's game modules and scripts/ with zig cc ($ZIG; engine headers from\n"
             "  $KLY_INCLUDE_DIR); --hot-reload rebuilds them when their sources change. The game UI\n"
             "  runs with a window; --font gives it font files (else the project's ui/fonts).\n"
             "  --tick-while-lost (or KLY_RECONNECT_TICK=1) keeps the game ticking while a lost display\n"
-            "  reconnects (up to KLY_RECONNECT_SECONDS, default 30); otherwise it pauses.\n");
+            "  reconnects (up to KLY_RECONNECT_SECONDS, default 30); otherwise it pauses.\n"
+            "  --digest prints the simulation's state digest at the end (\"digest <tick> <hash>\").\n");
 }
 
 static bool parse_u64(const char *s, uint64_t *out) {
@@ -51,6 +57,7 @@ static bool parse_args(int argc, char **argv, PlayerArgs *a) {
         else if (strcmp(s, "--verify") == 0) a->verify = true;
         else if (strcmp(s, "--bench") == 0) a->bench = true;
         else if (strcmp(s, "--quiet") == 0) a->quiet = true;
+        else if (strcmp(s, "--digest") == 0) a->digest = true;
         else if (strcmp(s, "--modules") == 0) a->modules = true;
         else if (strcmp(s, "--hot-reload") == 0) a->modules = a->hot_reload = true;
         else if (strcmp(s, "--no-ui") == 0) a->no_ui = true;
@@ -141,14 +148,19 @@ static int run(const PlayerArgs *a) {
     KlyRuntime *rt = kly_runtime_create(&(KlyRuntimeDesc){
         .project_path = a->project, .workers = a->workers, .renderer = !a->headless, .audio = !a->headless,
         .assets = true, .cook_assets = true, /* source projects: cook what's stale before playing */
+        .cooked = a->cooked,                  /* a cooked build: nothing cooked or built (ignored) */
         .window = window, .build_modules = a->modules, .hot_reload = a->hot_reload,
         .ui = !a->headless && !a->no_ui, .fonts = fonts, .font_count = a->font_count });
     for (uint32_t i = 0; i < a->font_count; ++i) kly_free(font_data[i]); /* the runtime copied them */
     if (!rt) {
+        if (a->cooked && window) kly_platform_error_box("Can't start the game", "The game's data or code is damaged or incomplete. "
+                                                         "Reinstall the game, or build it again.");
         kly_window_destroy(window);
         kly_platform_destroy(platform);
         return 1;
     }
+    if (a->cooked && window && kly_project_name(kly_runtime_project(rt)))
+        kly_window_set_title(window, kly_project_name(kly_runtime_project(rt)));
     KlyAudioDevice *audio = platform && kly_runtime_audio(rt)
                                 ? kly_platform_audio_open(platform, kly_audio_sample_rate(kly_runtime_audio(rt)),
                                                           kly_audio_channels(kly_runtime_audio(rt)),
@@ -225,6 +237,12 @@ static int run(const PlayerArgs *a) {
         kly_runtime_replay_stop(rt);
     }
     if (a->save && !status && !kly_runtime_save(rt, a->save)) status = 1;
+    if (a->digest && !status) {
+        KlyStateDigest d = { 0 };
+        kly_runtime_digest(rt, 0, &d);
+        printf("digest %llu %016llx\n", (unsigned long long)kly_runtime_tick_index(rt), (unsigned long long)d.hash);
+        kly_digest_free(&d);
+    }
     if (a->bench && ticks)
         printf("%llu ticks, %.3f ms per tick\n", (unsigned long long)ticks, (double)(t1 - t0) / 1e6 / (double)ticks);
     else if (!a->quiet && !status)
@@ -243,5 +261,29 @@ int kly_player_main(int argc, char **argv) {
         return 1;
     }
     if (a.quiet) kly_log_set_level(KLY_LOG_WARN);
-    return run(&a);
+    /* A cooked build: named, or next to the executable when no project is. */
+    KlyStrBuf data = { 0 };
+    if (a.project && kly_game_build_is_cooked(a.project)) a.cooked = true;
+    else if (!a.project && kly_game_build_find_data(&data)) a.project = kly_sb_cstr(&data), a.cooked = true;
+    if (a.cooked) {
+        KlyStrBuf why = { 0 };
+        int bad = 0;
+        if (a.modules) {
+            kly_sb_append_c(&why, "--modules and --hot-reload need a source project: a cooked build's modules are prebuilt");
+            bad = 1;
+        } else if (!kly_game_build_check(a.project, &why)) {
+            bad = 2;
+        }
+        if (bad) {
+            fprintf(stderr, "klyto-player: %s\n", kly_sb_cstr(&why));
+            if (!a.headless) kly_platform_error_box("Can't start the game", kly_sb_cstr(&why));
+            kly_sb_free(&why);
+            kly_sb_free(&data);
+            return bad;
+        }
+        kly_sb_free(&why);
+    }
+    int status = run(&a);
+    kly_sb_free(&data);
+    return status;
 }
