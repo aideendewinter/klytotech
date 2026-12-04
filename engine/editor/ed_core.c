@@ -294,6 +294,8 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_register_panel(ed, "Graph Editor", KUI_ICON_CHART, ed_anim_graph_panel, NULL, 0);
     ed_register_panel(ed, "Character", KUI_ICON_HAND, ed_char_panel, NULL, 0);
     ed_register_panel(ed, "Shader Graph", KUI_ICON_BRUSH, ed_shader_panel, NULL, 0);
+    ed_register_panel(ed, "Links", KUI_ICON_LINK, ed_links_panel, NULL, 0);
+    ed_register_panel(ed, "Effects", "\xef\x83\x90", ed_fx_panel, NULL, 0); /* wand-magic */
     ed_register_panel(ed, "Project Settings", KUI_ICON_GEAR, ed_settings_panel, NULL, 0);
     ed_register_panel(ed, "World Settings", KUI_ICON_GLOBE, ed_world_settings_panel, NULL, 0);
     ed_register_panel(ed, "Environment", KUI_ICON_EYE, ed_environment_panel, NULL, 0);
@@ -308,6 +310,8 @@ KlyEditor *kly_editor_create(const KlyEditorDesc *desc) {
     ed_find_panel(ed, "Graph")->open = false;
     ed_find_panel(ed, "Character")->open = false; /* opened from the View menu or kly_editor_show_panel */
     ed_find_panel(ed, "Shader Graph")->open = false;
+    ed_find_panel(ed, "Links")->open = false;   /* opened from the View menu, Edit > Link Portals... */
+    ed_find_panel(ed, "Effects")->open = false;
     ed_find_panel(ed, "Code")->open = false; /* opens with the first script */
     ed->open_source = ed_code_open_source;   /* kly_editor_set_source_opener replaces it */
     ed_builtin_commands(ed);
@@ -785,6 +789,7 @@ static void project_shell(KlyEditor *ed, float dt, float w, float h) {
             igEndPopup();
         }
     }
+    ed_portals_frame(ed); /* the Add Portal dialog */
     ed_prompt_draw(ed);
     toast_and_message(ed, dt, w, h);
     if (!ed_prompt_open(ed)) shortcuts(ed);
@@ -818,6 +823,7 @@ bool kly_editor_frame(KlyEditor *ed, float dt, uint32_t width, uint32_t height) 
     if (ed->project) ed_asset_db_update(ed);
     if (ed->project) ed_anim_update(ed, io->DeltaTime);
     ed_shader_update(ed);
+    if (ed->project) ed_fx_update(ed, io->DeltaTime);
 
     if (ed->gpu) ed_gpu_frame_begin(ed->gpu);
     igNewFrame();

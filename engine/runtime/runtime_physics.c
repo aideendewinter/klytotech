@@ -12,7 +12,9 @@
  *                    columns of an instantiated zone, from the stored solve
  *                    in the world's tile grid (tile meshes placed exactly
  *                    like the render path does). Opening-layer tiles (doors,
- *                    windows) get no collider: gameplay owns those. Chunks
+ *                    windows) get no collider here: gameplay owns those (a
+ *                    door tile's spawn brings its own moving box,
+ *                    runtime_loader.c). Chunks
  *                    remember a hash of their tiles, so an edit rebuilds
  *                    only chunks whose content changed.
  *   characters       a KlyCharacter per entity with KlyCharacterBody, moved
@@ -545,6 +547,7 @@ KlyRuntimePhysicsStats kly_runtime_physics_stats(const KlyRuntime *rt) {
     s.tile_chunks = rt->tile_chunks.len;
     kly_vec_foreach(const RtTileChunk, ch, &rt->tile_chunks) s.tile_bodies += ch->body != KLY_BODY_NONE;
     s.tile_builds = rt->tile_builds;
+    s.tile_spawns = rt->tile_spawns;
     s.asset_shapes = rt->asset_shapes.count;
     kly_vec_foreach(const RtCharacter, c, &rt->chars) s.characters += c->ch != NULL;
     s.restored = rt->phys_restored;

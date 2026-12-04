@@ -401,6 +401,106 @@ static void spawn_generated(KlyRuntime *rt, RtWorld *rw, const KlyZoneRef *z, co
     KLY_UNUSED(z);
 }
 
+/* ---- tile entities ----
+ * A tile whose definition has a `spawn` (KlyTileDef.spawn: a door's
+ * collision box and door component) brings an entity with it: made here
+ * for every such tile of a zone as the zone is instantiated, placed like
+ * the tile's mesh (the spawn's offset turned and mirrored with the tile),
+ * in the zone like its authored entities, so it goes with the zone. Its
+ * GUID comes from the world, the tile cell and the layer
+ * (kly_tile_spawn_guid), so saves and replays find it again. Tiles are
+ * visited in grid order, so entity ids are a function of the session. */
+
+typedef struct TileSpawnCtx {
+    KlyRuntime *rt;
+    RtWorld *rw;
+    const RtTileset *t;
+    KlyDVec3 origin;          /* zone origin (metres) */
+    KlyEntity zone_e;
+    uint32_t count;
+} TileSpawnCtx;
+
+static void spawn_components(KlyRuntime *rt, KlyEntity e, const KlyKdlNode *n, const char *what) {
+    KlyEcs *ecs = rt->ecs;
+    KlySerialCtx ctx = kly_serial_ctx(kly_ecs_types(ecs));
+    kly_kdl_foreach_child(n, c) {
+        if (strcmp(c->name, "offset") == 0) continue;
+        KlyId id = kly_component_lookup(ecs, c->name);
+        const KlyTypeDesc *t = id ? kly_component_type(ecs, id) : NULL;
+        if (!t) {
+            kly_log_warn("runtime: %s: unknown component \"%s\" in its spawn (skipped)", what, c->name);
+            continue;
+        }
+        if (!t->size) {
+            kly_add_id(ecs, e, id);
+            continue;
+        }
+        void *tmp = kly_alloc_aligned(t->size, t->align);
+        kly_value_init(ctx.types, t->id, tmp, 1);
+        if (kly_serial_read_kdl(&ctx, t->id, tmp, c)) kly_set_id(ecs, e, id, tmp);
+        else kly_log_warn("runtime: %s: invalid %s in its spawn (skipped)", what, c->name);
+        kly_value_fini(ctx.types, t->id, tmp, 1);
+        kly_free_aligned(tmp);
+    }
+}
+
+static void spawn_tile(void *user, int32_t x, int32_t y, int32_t z, uint32_t layer, KlyTileCell c) {
+    TileSpawnCtx *sc = user;
+    if (c.tile >= sc->t->ts.tiles.len) return;
+    const KlyTileDef *def = &sc->t->ts.tiles.data[c.tile];
+    if (!def->spawn) return;
+    KlyEcs *ecs = sc->rt->ecs;
+    uint64_t guid = kly_tile_spawn_guid(kly_world_key(sc->rw->world), x, y, z, layer);
+    if (kly_entity_by_guid(ecs, guid)) return; /* already live (moved here and kept) */
+    KlyKdlDoc doc;
+    kly_kdl_init(&doc);
+    if (!kly_kdl_parse(&doc, kly_str(def->spawn)) || !doc.root.first_child) {
+        kly_kdl_free(&doc);
+        return;
+    }
+    const KlyKdlNode *n = doc.root.first_child;
+    char what[160];
+    snprintf(what, sizeof what, "tileset %s, tile %s", sc->t->name, def->name);
+    /* Placed exactly like the tile's mesh (tile_instance). */
+    const double *g = sc->t->ts.grid;
+    KlyVec3 pos = kly_v3((float)((x + 0.5) * g[0] - sc->origin.x), (float)(y * g[1] - sc->origin.y),
+                         (float)((z + 0.5) * g[2] - sc->origin.z));
+    uint8_t xf = c.xform & KLY_XFORM_MASK;
+    KlyQuat rot = kly_quat_axis_angle(kly_v3(0, 1, 0), (float)(xf & KLY_XFORM_ROT_MASK) * (KLY_PI * 0.5f));
+    float off[3] = { 0, 0, 0 };
+    const KlyKdlNode *on = kly_kdl_child(n, "offset");
+    if (on) read_floats(on, off, 3);
+    if (xf & KLY_XFORM_MIRROR) off[0] = -off[0];
+    pos = kly_v3_add(pos, kly_quat_rotate(rot, kly_v3(off[0], off[1], off[2])));
+    KlyEntity e = kly_entity_new(ecs);
+    kly_entity_set_guid(ecs, e, guid);
+    const char *name = kly_kdl_as_str(kly_kdl_get_prop(n, "name"), def->name);
+    if (name && name[0]) kly_entity_set_name(ecs, e, name);
+    spawn_components(sc->rt, e, n, what);
+    KlyTransform *t = kly_ensure(ecs, e, KlyTransform);
+    t->pos = pos;
+    t->rot = kly_quat_norm(kly_quat_mul(rot, t->rot));
+    kly_add_id(ecs, e, kly_pair(KLY_ID(InZone), sc->zone_e));
+    if (sc->rw->entity) kly_add_id(ecs, e, kly_pair(KLY_ID(InWorld), sc->rw->entity));
+    sc->count++;
+    kly_kdl_free(&doc);
+}
+
+/* The spawns of the tiles a zone owns. */
+static void spawn_tile_entities(KlyRuntime *rt, RtWorld *rw, const KlyZoneRef *z, KlyEntity zone_e) {
+    const RtTileset *t = world_grid_tileset(rt, rw);
+    int32_t per[3];
+    if (!t || !kly_tile_grid_count(rw->tiles) || !tiles_per_cell(rw->world, &t->ts, per)) return;
+    bool any = false;
+    kly_vec_foreach(const KlyTileDef, d, &t->ts.tiles) any |= d->spawn != NULL;
+    if (!any) return;
+    TileSpawnCtx sc = { rt, rw, t, kly_world_cell_origin(rw->world, z->anchor), zone_e, 0 };
+    uint32_t n;
+    const KlyIVec3 *cells = kly_world_zone_cells(rw->world, z->key, &n);
+    for (uint32_t i = 0; i < n; ++i) kly_tile_grid_visit(rw->tiles, cell_tile_box(per, cells[i]), spawn_tile, &sc);
+    rt->tile_spawns += sc.count;
+}
+
 /* A zone file whose entities include one that is already live: a
  * zone-local entity that left this zone for a neighbour, which stayed
  * loaded while this zone was unloaded. The live entity wins (it carries the
@@ -632,6 +732,7 @@ static bool ld_instantiate(void *user, const KlyZoneRef *z, const KlyZoneBlob *b
     if (b && b->text && !zone_read(rt, z, b->text, b->text_len)) return false;
     if (b && b->generated) spawn_generated(rt, rw, z, b, zone_e);
     rt_tiles_zone_loaded(rt, rw, z->key);
+    spawn_tile_entities(rt, rw, z, zone_e);
     if (rw->terrain) kly_terrain_zone_loaded(rw->terrain, z->key, b ? &b->terrain : NULL);
     /* Authored state is the baseline; then the save's chunk and parked
      * globals, then agents that live here. */

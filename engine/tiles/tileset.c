@@ -140,6 +140,7 @@ void tiles_tiledef_free(KlyTileDef *t) {
     kly_free(t->name);
     kly_free(t->mesh);
     kly_free(t->material);
+    kly_free(t->spawn);
     kly_vec_free(&t->needs);
     kly_vec_free(&t->host);
     kly_vec_free(&t->not_host);
@@ -188,6 +189,7 @@ void kly_tileset_copy(KlyTileset *dst, const KlyTileset *src) {
         t.name = kly_strdup(s->name);
         t.mesh = s->mesh ? kly_strdup(s->mesh) : NULL;
         t.material = s->material ? kly_strdup(s->material) : NULL;
+        t.spawn = s->spawn ? kly_strdup(s->spawn) : NULL;
         copy_list(&t.needs, &s->needs);
         copy_list(&t.host, &s->host);
         copy_list(&t.not_host, &s->not_host);
@@ -338,6 +340,13 @@ void tiles_compiled_free(KlyTilesetCompiled *c) {
 }
 
 bool kly_tileset_is_compiled(const KlyTileset *ts) { return ts->compiled != NULL; }
+uint64_t kly_tile_spawn_guid(const char *world_key, int32_t x, int32_t y, int32_t z, uint32_t layer) {
+    uint64_t h = kly_hash_combine(kly_hash_cstr(world_key ? world_key : ""), 0x74696c6573706177ull); /* "tilespaw" */
+    h = kly_hash_combine(h, ((uint64_t)(uint32_t)x << 32) | (uint32_t)z);
+    h = kly_hash_combine(h, ((uint64_t)(uint32_t)y << 8) | layer);
+    return h ? h : 1;
+}
+
 uint64_t kly_tileset_hash(const KlyTileset *ts) { return ts->compiled ? ts->compiled->hash : 0; }
 
 uint32_t kly_tileset_variant_count(const KlyTileset *ts, uint32_t layer) {
@@ -615,7 +624,7 @@ bool kly_tileset_compile(KlyTileset *ts, KlyTilesetError *err) {
 
     ts->compiled = c;
     KlyStrBuf sb = { 0 };
-    kly_tileset_write(ts, &sb);
+    tiles_write(ts, &sb, false); /* the solve's inputs: spawns aren't */
     c->hash = kly_hash_bytes(sb.data, sb.len, 0x6b74696c6573ull);
     kly_sb_free(&sb);
     return true;

@@ -75,6 +75,9 @@ KlyKdlNode *kly_kdl_add(KlyKdlDoc *doc, KlyKdlNode *parent, const char *name);
 void kly_kdl_arg(KlyKdlDoc *doc, KlyKdlNode *n, KlyKdlValue v);
 /* Sets (replaces) a property. */
 void kly_kdl_prop(KlyKdlDoc *doc, KlyKdlNode *n, const char *key, KlyKdlValue v);
+/* Deep copy of a node (from any document) as the last child of parent
+ * (NULL = top level). */
+KlyKdlNode *kly_kdl_copy_node(KlyKdlDoc *doc, KlyKdlNode *parent, const KlyKdlNode *src);
 static inline KlyKdlValue kly_kdl_int(int64_t i) { KlyKdlValue v = { .type = KLY_KDL_INT }; v.i = i; return v; }
 static inline KlyKdlValue kly_kdl_uint(uint64_t u) {
     KlyKdlValue v = { .type = KLY_KDL_INT }; v.i = (int64_t)u; v.is_unsigned = u > (uint64_t)INT64_MAX; return v;

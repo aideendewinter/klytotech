@@ -443,6 +443,7 @@ uint32_t ed_unsaved(KlyEditor *ed, KlyStrBuf *names, bool deep) {
     n += ed_terrain_unsaved(ed, names);
     n += ed_anim_unsaved(ed, names);
     n += ed_graph_view_unsaved(ed, names);
+    n += ed_fx_unsaved(ed, names);
     n += ed_char_doc_unsaved(ed, names);
     n += ed_code_unsaved(ed, names);
     if (ed->settings) {

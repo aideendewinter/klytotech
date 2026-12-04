@@ -75,5 +75,14 @@ tileset "interior" version=1 {
     tile "door" layer="opening" mesh="kit/door.gltf" weight=10 rotations=2 {
         faces px="open" nx="open" py="v" ny="v" pz="open" nz="open"
         on "structure" "wall_door" align=#true
+        spawn name="door" {
+            offset 0.0 1.5 0.0
+            KlyRigidBody motion=1 friction=0.5 gravity_factor=1.0
+            KlyCollider type=1 {
+                half_extents 0.5 1.3 0.1
+            }
+            JacDoor radius=3.0 open_height=2.7 speed=2.0
+            SaveProfile kind="ZoneLocal"
+        }
     }
 }

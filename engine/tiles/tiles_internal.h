@@ -104,6 +104,8 @@ static inline int32_t tiles_variant_of(const KlyTileset *ts, KlyTileCell c) {
 }
 
 void tiles_compiled_free(KlyTilesetCompiled *c);
+/* kly_tileset_write; without spawns for the solve hash (spawns don't change a solve). */
+void tiles_write(const KlyTileset *ts, KlyStrBuf *out, bool spawns);
 void tiles_error(KlyTilesetError *err, uint32_t line, const char *fmt, ...) KLY_PRINTF(3, 4);
 bool tiles_socket_match(const KlyTileset *ts, KlySocketRef a, KlySocketRef b, bool vertical);
 uint8_t tiles_canonical_orient(uint8_t orient, uint8_t symmetry);

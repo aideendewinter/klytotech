@@ -64,7 +64,7 @@ static bool focused(const KlyEditor *ed, const char *panel) { return strcmp(ed->
 uint32_t ed_save_scope_focused(KlyEditor *ed) {
     if (focused(ed, "Graph") || focused(ed, "Shader Graph") || focused(ed, "Anim Graphs") || focused(ed, "Timeline") ||
         focused(ed, "Animation") || focused(ed, "Dope Sheet") || focused(ed, "Graph Editor") || focused(ed, "Rig Setup") ||
-        focused(ed, "Shape Keys") || focused(ed, "Character"))
+        focused(ed, "Shape Keys") || focused(ed, "Character") || focused(ed, "Effects"))
         return ED_SAVE_DOCS;
     return ED_SAVE_SCENE;
 }
@@ -83,6 +83,7 @@ bool ed_save(KlyEditor *ed, uint32_t scope) {
     if (scope & ED_SAVE_DOCS) {
         ok &= ed_anim_save(ed);
         ok &= ed_shader_save(ed);
+        ok &= ed_fx_save(ed);
         ok &= ed_char_doc_save(ed);
         ok &= ed_code_save_all(ed);
     }
