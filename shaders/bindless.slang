@@ -14,8 +14,12 @@ public Texture2D tex(uint index) { return g_textures[NonUniformResourceIndex(ind
 public SamplerState smp(uint index) { return g_samplers[NonUniformResourceIndex(index)]; }
 public RWTexture2D<float> img_r32f(uint index) { return g_images_r32f[NonUniformResourceIndex(index)]; }
 
-// Three words at a byte offset, read one by one. (slangc -O2 turns
-// RWByteAddressBuffer.Load3 at a constant offset that is a multiple of 12
-// into an element of a uint3 array whose stride is 16, so Load3(912) read
-// the 12 bytes at 1216: every 12-byte read goes through this instead.)
+// Constant-style data (view constants, material parameters, placements,
+// instances, the terrain's materials) keeps its vectors in 16-byte slots
+// and reads them with Load4 (Load / Load2 for scalars and pairs). slangc
+// -O2 turns RWByteAddressBuffer.Load3 at a constant offset that is a
+// multiple of 12 into an element of a uint3 array whose stride is 16
+// (Load3(912) read the 12 bytes at 1216), so no shader uses Load3: the
+// tightly packed streams that remain (foliage and terrain vertices, the
+// skin's rest vertices and morph entries) read three words one by one.
 public uint3 load3(RWByteAddressBuffer b, uint offset) { return uint3(b.Load(offset), b.Load(offset + 4), b.Load(offset + 8)); }
