@@ -772,6 +772,12 @@ typedef struct KlyTextureResidency {
 } KlyTextureResidency;
 
 bool kly_renderer_texture_residency(const KlyRenderer *r, uint64_t guid, KlyTextureResidency *out);
+/* Blocks until the loader threads have read every load started so far and
+ * every copy recorded so far has finished on the GPU, so a streaming step
+ * takes a fixed number of frames however busy the machine is: a load
+ * started in a frame is copied the next frame and published the frame
+ * after. For tests and captures that count frames; nothing else needs it. */
+void kly_renderer_wait_textures(KlyRenderer *r);
 /* Resident bytes of every streamed texture, and of those still uploading. */
 void kly_renderer_texture_memory(const KlyRenderer *r, uint64_t *resident, uint64_t *uploading);
 void kly_renderer_set_texture_budget(KlyRenderer *r, uint64_t bytes);

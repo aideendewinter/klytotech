@@ -641,6 +641,14 @@ void kly_renderer_texture_memory(const KlyRenderer *r, uint64_t *resident, uint6
     if (uploading) *uploading = b;
 }
 
+void kly_renderer_wait_textures(KlyRenderer *r) {
+    if (!r || !r->streaming) return;
+    kly_vec_foreach(RenderTexture, t, &r->textures) {
+        if (t->load) load_wait(r, t->load);
+        if (t->pending.id) kly_rhi_sync_wait(r->rhi, t->pending_sync);
+    }
+}
+
 void kly_renderer_texture_set_need_floor(KlyRenderer *r, uint64_t key, float px) {
     uint64_t at = kly_map_get_or(&r->texture_index, key, 0);
     if (at) r->textures.data[at - 1].need_floor = px;

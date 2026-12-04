@@ -1429,7 +1429,11 @@ KLY_TEST(render_world_shift_composite) {
 
 /* Acquire never blocks; the small mips arrive first, then the mips the
  * zone's size on screen needs; far away (or over budget) only the tail
- * stays. Pixels show the material constant until the first upload lands. */
+ * stays. Pixels show the material constant until the first upload lands.
+ * Every frame waits for the loader threads (kly_renderer_wait_textures):
+ * they run at low priority, so on a busy machine a load could otherwise
+ * still be in flight frames later and the frame counts below would not
+ * hold (a stale near load landing after the zone went far). */
 KLY_TEST(render_texture_streaming_by_screen_need) {
     KlyRhi *rhi = gpu();
     if (!rhi) return;
@@ -1487,6 +1491,7 @@ KLY_TEST(render_texture_streaming_by_screen_need) {
         const Rgba8 *img = kly_rhi_buffer_map(rhi, px);
         if (f == 0) first = img[(H / 2) * W + W / 2];
         if (f == 5) last = img[(H / 2) * W + W / 2];
+        kly_renderer_wait_textures(r); /* the next frame copies this frame's loads, the one after shows them */
         KLY_REQUIRE(kly_renderer_texture_residency(r, guid, &res));
         if (f == 5) resident_near = res.resident_mip;
         if (f == 11) resident_far = res.resident_mip;
@@ -1506,16 +1511,15 @@ KLY_TEST(render_texture_streaming_by_screen_need) {
      * its mips while the zone is far away or out of every view */
     kly_renderer_set_texture_budget(r, 0);
     kly_renderer_texture_set_need_floor(r, guid, (float)TS);
-    for (int f = 0; f < 400; f++) { /* no zone in the view */
+    for (int f = 0; f < 3; f++) { /* no zone in the view: loaded, copied, published */
         KlyRenderView v = { .view = kly_mat4_identity(), .proj = proj, .width = W, .height = H, .clear_color = { 0, 0, 0, 1 } };
         kly_rhi_frame_begin(rhi);
         kly_rg_reset(g);
         KlyViewOutputs vo = kly_render_add_view(g, r, &v, "main");
         readback_tex(g, vo.color, px);
         run_graph(rhi, g);
+        kly_renderer_wait_textures(r);
         KLY_REQUIRE(kly_renderer_texture_residency(r, guid, &res));
-        if (res.resident_mip == 0) break;
-        kly_thread_sleep_ms(2);
     }
     KLY_EXPECT_EQ_INT(res.resident_mip, 0);
     kly_rg_destroy(g);
@@ -1582,6 +1586,7 @@ static bool streamed_frames(KlyRhi *rhi, uint32_t loaders, uint8_t *out, uint32_
         kly_rg_reset(g);
         readback_tex(g, kly_render_add_view(g, r, &v, "main").color, px);
         run_graph(rhi, g);
+        kly_renderer_wait_textures(r);
         uint64_t resident, uploading;
         kly_renderer_texture_memory(r, &resident, &uploading);
         bool settled = uploading == 0;
