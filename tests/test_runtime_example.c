@@ -49,9 +49,10 @@ KLY_TEST(example_matches_its_generator) {
     bool shaders = kly_shader_graph_slangc_available();
     uint32_t i = 0, j = 0, differ = 0;
     while (i < want.len || j < have.len) {
-        /* the game module's sources (src/) are written by hand, not generated;
-         * the art packs are fetched (zig build example-assets), not generated */
-        if (j < have.len && (strncmp(have.data[j], "src/", 4) == 0 || strncmp(have.data[j], RF_EXAMPLE_ART, strlen(RF_EXAMPLE_ART)) == 0 ||
+        /* the scripts (scripts/) and any game module sources (src/) are
+         * written by hand, not generated; the art packs are fetched (zig
+         * build example-assets), not generated */
+        if (j < have.len && (strncmp(have.data[j], "src/", 4) == 0 || strncmp(have.data[j], "scripts/", 8) == 0 || strncmp(have.data[j], RF_EXAMPLE_ART, strlen(RF_EXAMPLE_ART)) == 0 ||
                              (!shaders && strncmp(have.data[j], "shaders/compiled/", 17) == 0))) {
             j++;
             continue;
