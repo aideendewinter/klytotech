@@ -32,6 +32,30 @@ static const char *engine_headers(void) {
     return inc;
 }
 
+/* Whether the zig module builds use runs here (not under every Windows
+ * test setup: tests that build modules skip then, like test_module's). */
+static bool zig_runs(void) {
+    static int state; /* 0 unknown, 1 yes, 2 no */
+    if (!state) {
+        char zig[1024];
+        kly_module_find_zig(zig, sizeof zig);
+        const char *argv[] = { zig, "version", NULL };
+        KlyStrBuf out = { 0 };
+        int code = -1;
+        state = kly_module_run_process(argv, &out, &code) && code == 0 ? 1 : 2;
+        kly_sb_free(&out);
+    }
+    return state == 1;
+}
+
+#define REQUIRE_ZIG()                                                                  \
+    do {                                                                               \
+        if (!zig_runs()) {                                                             \
+            fprintf(stderr, "    skip: zig doesn't run here (set ZIG)\n");             \
+            return;                                                                    \
+        }                                                                              \
+    } while (0)
+
 /* An editor that hosts game modules (the suite helpers turn them off). */
 static void modules_editor(EdT *t, const char *name) {
     KlyEditorDesc d = { 0 };
@@ -194,6 +218,7 @@ KLY_TEST(editor_saves_the_example_unchanged_without_its_module) {
  * edit to one door changes only that door's zone. Play's snapshot carries
  * the module components, the same the player reads. */
 KLY_TEST(editor_hosts_the_example_module_and_saves_an_edit) {
+    REQUIRE_ZIG();
     char src[512], root[512];
     rf_copy_example(rf_dir("edmod-host-src", src, sizeof src));
     rf_copy_example(rf_dir("edmod-host", root, sizeof root));
@@ -358,6 +383,7 @@ static bool wait_loaded(EdT *t, const char *name, uint32_t generation) {
  * (hot reload), and a reload that changes a component's layout keeps the
  * editor's values. */
 KLY_TEST(editor_keeps_components_of_a_module_that_fails_to_build) {
+    REQUIRE_ZIG();
     char src[512], root[512];
     rf_copy_example(rf_dir("edmod-fail-src", src, sizeof src));
     rf_copy_example(rf_dir("edmod-fail", root, sizeof root));
