@@ -149,7 +149,7 @@ bool kly_game_build_is_cooked(const char *data_dir);
  * False with a message for players in why. */
 bool kly_game_build_check(const char *data_dir, KlyStrBuf *why);
 
-/* The klyto-build command line (apps/build/main.c; also the editor's
+/* The klyto-build command line (apps/gamebuild/main.c; also the editor's
  * `--build-game`):
  *   klyto-build PROJECT [-o DIR] [--target linux|windows] [--debug]
  *               [--zip] [--player FILE] [--workers N] [--log FILE]

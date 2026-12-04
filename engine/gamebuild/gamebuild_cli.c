@@ -1,5 +1,5 @@
 /* Klytotech — klyto-build: the game build's command line (kly/gamebuild.h).
- * apps/build/main.c only forwards argc/argv here; the editor runs the same
+ * apps/gamebuild/main.c only forwards argc/argv here; the editor runs the same
  * code in a child process (klyto-editor --build-game), reading the --log
  * file as it grows. */
 #include "kly/gamebuild.h"
