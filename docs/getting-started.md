@@ -164,7 +164,8 @@ MyGame/
   worlds/Main/zones/x+0000.y+0000.z+0000.kzone
   assets/                source assets with .kmeta sidecars
   tilesets/              .ktiles
-  src/                   game module C sources
+  scripts/               component scripts (Spinner.c in the templates)
+  src/                   game module C sources (optional)
 ```
 
 The active zone is always shown in the toolbar breadcrumb, outlined in the
@@ -186,25 +187,33 @@ only re-solves the neighbours it actually invalidates.
 
 ## 5. Write gameplay code
 
-Gameplay is C, compiled into game modules that hot-reload while the game runs:
+Gameplay is C, written as **component scripts**: one file per component in
+the project's `scripts/` folder, with Unity-style callbacks. In the
+Inspector, **Add Component > New Script...** creates one from a template and
+adds it to the selected entity; saving the file rebuilds and hot-reloads it.
 
 ```c
-#include "kly/module.h"
+/* scripts/Spinner.c */
+#include "kly/script.h"
 
-#define HEALTH_FIELDS(F)                          \
-    F(float, current, KLY_RANGE(0.0f, 10000.0f)) \
-    F(float, max,     KLY_RANGE(1.0f, 10000.0f))
-KLY_COMPONENT(Health, HEALTH_FIELDS)
-KLY_COMPONENT_IMPL(Health, HEALTH_FIELDS)
+#define SPINNER_FIELDS(F) F(float, degrees_per_second, KLY_RANGE(0, 720))
+KLY_SCRIPT(Spinner, SPINNER_FIELDS, on_update)
+KLY_DEFAULTS(Spinner, .degrees_per_second = 90)
 
-KLY_EXPORT void kly_module_load(KlyModuleCtx *ctx)   { /* register types and systems */ }
-KLY_EXPORT void kly_module_unload(KlyModuleCtx *ctx) { /* release non-ECS resources */ }
+static void Spinner_on_update(KlyScript *s, Spinner *self, float dt) {
+    KlyTransform *t = kly_transform(s);
+    t->rot = kly_quat_mul(kly_quat_axis_angle(kly_v3(0, 1, 0), self->degrees_per_second * dt * 0.0174533f), t->rot);
+}
 ```
 
-All persistent state lives in ECS components, so a reload never loses it;
-changed component layouts are migrated field by field by name. Randomness
-comes from named streams (`kly_rng_stream("loot.chest")`) so simulation stays
-deterministic.
+All persistent state lives in component fields, so a reload never loses it;
+changed layouts are migrated field by field by name. Callbacks run on the
+main thread in a fixed order, so the game stays deterministic; randomness
+comes from named streams (`kly_rng_stream("loot.chest")`).
+[scripting.md](scripting.md) has the callbacks, their order, the API and a
+Unity cheat sheet. Underneath, `scripts/` is one game module (`kly/module.h`);
+hand-written modules in `src/` (listed in `project.kproj`) are still there
+for systems of your own.
 
 ## 6. Check your work
 
@@ -221,4 +230,5 @@ tools/check-symbols.sh       # after sanitize.sh: duplicate symbols, header list
 ```
 
 See [conventions.md](conventions.md) for code style and
-[architecture.md](architecture.md) for how the modules fit together.
+[architecture.md](architecture.md) for how the modules fit together, and
+[scripting.md](scripting.md) to write gameplay as component scripts.

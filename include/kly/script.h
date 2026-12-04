@@ -1,0 +1,608 @@
+/* Klytotech — component scripts.
+ *
+ * A script is one C file in the project's scripts/ folder holding one
+ * component: its fields (shown and edited in the Inspector, saved in zone
+ * files) and the engine callbacks it implements. Every .c file there builds
+ * into one hot-reloadable game module, glue generated: no module, system or
+ * registration code to write.
+ *
+ *   #include "kly/script.h"
+ *
+ *   #define DOOR_FIELDS(F)                                       \
+ *       F(float, radius, KLY_RANGE(0, 100) KLY_UNITS("m"))       \
+ *       F(float, openness, KLY_READ_ONLY)
+ *   KLY_SCRIPT(Door, DOOR_FIELDS, on_start, on_update)
+ *   KLY_DEFAULTS(Door, .radius = 3)                 // optional
+ *
+ *   static void Door_on_start(KlyScript *s, Door *self) { ... }
+ *   static void Door_on_update(KlyScript *s, Door *self, float dt) { ... }
+ *
+ * KLY_SCRIPT(T, FIELDS, callbacks...) declares the struct T (FIELDS, then
+ * `bool enabled` and the engine's hidden `script_flags`), registers it and
+ * hooks up the callbacks it lists, each a static function named T_<callback>
+ * with the signature below. A listed callback that isn't defined is a
+ * compile error; one that is defined but not listed never runs (and the
+ * compiler warns that it's unused).
+ *
+ * Callbacks (s: this call's context, self: this entity's component):
+ *   on_awake(s, self)                 first sight, once (also while disabled)
+ *   on_enable(s, self)                enabled (after on_awake, and on re-enable)
+ *   on_start(s, self)                 once, before its first update
+ *   on_fixed_update(s, self, dt)      every physics step (one per tick), before on_update
+ *   on_update(s, self, dt)            every tick
+ *   on_late_update(s, self, dt)       every tick, after every on_update
+ *   on_disable(s, self)               disabled, or before on_destroy
+ *   on_destroy(s, self)               the component or its entity goes away
+ *   on_trigger_enter/stay/exit(s, self, KlyEntity other)       sensor contacts
+ *   on_collision_enter/stay/exit(s, self, const KlyCollision *c) solid contacts
+ *   on_shift(s, self, const KlyShiftEvent *ev)                  world shift events
+ *
+ * Order (the same in every run, whatever the worker count): every callback
+ * runs on the main thread. Within a tick:
+ *   PreUpdate    scripts with .player are added to the player
+ *   Update       on_shift (last tick's shift events, in order), then for
+ *                every script: on_awake / on_enable / on_disable, then
+ *                on_start, then on_fixed_update, then on_update
+ *   PostUpdate   on_late_update
+ *   PhysicsSync  after every world has stepped: contacts, world by world
+ *                (by world key), each pair in the physics' sorted order,
+ *                the first entity's scripts, then the second's; then
+ *                character controllers (by entity GUID) and what they touch
+ * Each pass goes script by script (by KlyScriptOptions.order, then by
+ * name) and, within a script, entity by entity in GUID order. on_destroy
+ * runs when the component is removed (its entity deleted, its zone
+ * unloaded), never when the game shuts down.
+ *
+ * Callbacks run inside ECS systems, which are deferred (kly/ecs.h):
+ * structural changes (kly_add, kly_remove, kly_set, kly_spawn,
+ * kly_destroy) land at the end of the phase, and reads see the state from
+ * before it. `self` points at the live component: write to it directly.
+ *
+ * State: keep everything in fields. A hot reload keeps every component and
+ * its values (migrated by field name), and saves store them; a static
+ * variable is lost on reload. A field that only the script should see:
+ * KLY_HIDDEN (KLY_TRANSIENT also keeps it out of saves).
+ *
+ * Options and defaults, both optional, after KLY_SCRIPT:
+ *   KLY_DEFAULTS(T, .radius = 3, .speed = 2)   values a new component starts
+ *       with (in the editor's Add Component too). Strings and vectors start
+ *       empty.
+ *   KLY_SCRIPT_OPTIONS(T, .order = -10, .player = true)
+ *       order   lower runs first (default 0; then by name)
+ *       player  added to the player when it appears (as if the player's
+ *               prefab had it)
+ *
+ * `enabled` and `script_flags` are reserved field names.
+ *
+ * Script files reach the engine through this header only: a script module
+ * links no engine symbols (kly/module.h), so use the functions below (or
+ * the low-level s->ctx->api and s->game tables), never the engine's own.
+ * The engine's components (KlyTransform, KlyPlayer, KlyRigidBody, ...: the
+ * list in KLY_SCRIPT_ENGINE_COMPONENTS) work with kly_get and friends. */
+#ifndef KLY_SCRIPT_H
+#define KLY_SCRIPT_H
+
+#include "agents.h"
+#include "anim.h"
+#include "anim_graph.h"
+#include "camera.h"
+#include "character.h"
+#include "module.h"
+#include "physics.h"
+#include "portal.h"
+#include "runtime.h"
+#include "shift.h"
+#include "timeline.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+
+KLY_EXTERN_C_BEGIN
+
+/* ======================================================================
+ * Callback context
+ * ====================================================================== */
+
+typedef struct KlyCollision {
+    KlyEntity other;
+    KlyVec3 point;       /* average contact point, zone-local to self (0 for exits) */
+    KlyVec3 normal;      /* from self towards other */
+    float penetration;
+} KlyCollision;
+
+struct KlyScript {
+    KlyEntity entity;           /* the entity this component is on */
+    float dt;                   /* the fixed step, seconds */
+    double time;                /* simulated seconds */
+    uint64_t tick;              /* ticks so far */
+    /* Low level: the ECS through ctx->api (kly/module.h), the runtime
+     * through game (KlyGameApi, kly/runtime.h). */
+    KlyModuleCtx *ctx;
+    const KlyGameApi *game;
+    KlyEcs *ecs;
+    const KlyScriptDef *def;    /* this script */
+};
+
+typedef void (*KlyScriptFn)(KlyScript *s, void *self);
+typedef void (*KlyScriptStepFn)(KlyScript *s, void *self, float dt);
+typedef void (*KlyScriptTriggerFn)(KlyScript *s, void *self, KlyEntity other);
+typedef void (*KlyScriptCollisionFn)(KlyScript *s, void *self, const KlyCollision *c);
+typedef void (*KlyScriptShiftFn)(KlyScript *s, void *self, const KlyShiftEvent *ev);
+
+typedef struct KlyScriptOptions {
+    int32_t order;   /* execution order: lower first, then by name */
+    bool player;     /* added to the player entity when it appears */
+} KlyScriptOptions;
+
+/* script_flags bits (engine-owned). */
+enum {
+    KLY_SCRIPT_AWAKE = 1u << 0,
+    KLY_SCRIPT_ACTIVE = 1u << 1,   /* on_enable ran, on_disable didn't since */
+    KLY_SCRIPT_STARTED = 1u << 2,
+};
+
+/* What KLY_SCRIPT produces; the runtime reads it (KlyGameApi.script_register). */
+struct KlyScriptDef {
+    uint32_t size;                 /* sizeof(KlyScriptDef) */
+    const char *name;
+    const KlyTypeDesc *(*desc)(void);
+    KlyTypeId *type;               /* the component id, set at registration */
+    uint32_t enabled_offset;       /* bool enabled */
+    uint32_t flags_offset;         /* uint8_t script_flags */
+    const KlyScriptOptions *options;
+    KlyScriptFn on_awake, on_start, on_enable, on_disable, on_destroy;
+    KlyScriptStepFn on_update, on_fixed_update, on_late_update;
+    KlyScriptTriggerFn on_trigger_enter, on_trigger_stay, on_trigger_exit;
+    KlyScriptCollisionFn on_collision_enter, on_collision_stay, on_collision_exit;
+    KlyScriptShiftFn on_shift;
+};
+
+/* ======================================================================
+ * Declaring a script
+ * ====================================================================== */
+
+#define KLY_SCRIPT(T, ...) KLY__SCRIPT(T, __VA_ARGS__, kly__end)
+
+#define KLY_DEFAULTS(T, ...) static T T##__kly_defaults = { __VA_ARGS__ };
+#define KLY_SCRIPT_OPTIONS(T, ...) static KlyScriptOptions T##__kly_options = { __VA_ARGS__ };
+/* A script with no fields of its own: KLY_SCRIPT(T, KLY_NO_FIELDS, ...). */
+#define KLY_NO_FIELDS(F)
+
+#define KLY__SCRIPT(T, FIELDS, ...)                                                              \
+    KLY_SCRIPT_TYPE(T, FIELDS)                                                                   \
+    KLY__SCRIPT_BODY(T, FIELDS, __VA_ARGS__)
+
+/* A script other scripts use (kly_get(s, e, Door)): its type in a header,
+ *   KLY_SCRIPT_TYPE(Door, DOOR_FIELDS)
+ * and in Door.c, which includes that header, KLY_SCRIPT_DEFINE instead of
+ * KLY_SCRIPT (same arguments). */
+#define KLY_SCRIPT_TYPE(T, FIELDS)                                                               \
+    typedef struct T {                                                                           \
+        FIELDS(KLY_DECL_FIELD_)                                                                  \
+        bool enabled;                                                                            \
+        uint8_t script_flags;                                                                    \
+    } T;                                                                                         \
+    extern KlyTypeId T##__kly_type;
+#define KLY_SCRIPT_DEFINE(T, ...) KLY__SCRIPT_BODY(T, __VA_ARGS__, kly__end)
+
+#define KLY__SCRIPT_BODY(T, FIELDS, ...)                                                         \
+    KlyTypeId T##__kly_type;                                                                     \
+    static T T##__kly_defaults;                                                                  \
+    static KlyScriptOptions T##__kly_options;                                                    \
+    static void T##__kly_ctor(void *p, uint32_t n, const KlyTypeDesc *type) {                    \
+        kly_script_construct_(p, n, type, &T##__kly_defaults, offsetof(T, enabled));             \
+    }                                                                                            \
+    const KlyTypeDesc *T##__kly_desc(void);                                                      \
+    const KlyTypeDesc *T##__kly_desc(void) {                                                     \
+        typedef T KLY_CUR_TYPE_;                                                                 \
+        static const KlyFieldDesc fields[] = { FIELDS(KLY_DESC_FIELD_)                           \
+                                               KLY_DESC_FIELD_(bool, enabled, KLY_NONE)          \
+                                               KLY_DESC_FIELD_(uint8_t, script_flags, KLY_HIDDEN) }; \
+        static const KlyTypeDesc desc = {                                                        \
+            .name = #T, .kind = KLY_KIND_STRUCT, .size = sizeof(T), .align = _Alignof(T),        \
+            .fields = fields, .field_count = KLY_ARRAY_COUNT(fields),                            \
+            .hooks = { .ctor = T##__kly_ctor } };                                                \
+        return &desc;                                                                            \
+    }                                                                                            \
+    KLY__EACH(KLY__CB_DECL, T, __VA_ARGS__)                                                      \
+    extern const KlyScriptDef T##__kly_script;                                                   \
+    const KlyScriptDef T##__kly_script = {                                                       \
+        .size = sizeof(KlyScriptDef), .name = #T, .desc = T##__kly_desc, .type = &T##__kly_type, \
+        .enabled_offset = (uint32_t)offsetof(T, enabled),                                        \
+        .flags_offset = (uint32_t)offsetof(T, script_flags), .options = &T##__kly_options,       \
+        KLY__EACH(KLY__CB_SET, T, __VA_ARGS__) };
+
+/* New values: the defaults (heap fields left empty: the module can't
+ * allocate engine memory), enabled. */
+static inline void kly_script_construct_(void *p, uint32_t n, const KlyTypeDesc *type, const void *defaults,
+                                         size_t enabled_offset) {
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t *v = (uint8_t *)p + (size_t)type->size * i;
+        memcpy(v, defaults, type->size);
+        for (uint32_t k = 0; k < type->field_count; k++) {
+            const KlyFieldDesc *f = &type->fields[k];
+            uint32_t count = f->count > 1 ? f->count : 1;
+            const KlyTypeDesc *ft = f->type_desc;
+            size_t sz = 0;
+            if (f->type == KLY_TYPE_STRING) sz = sizeof(char *);
+            else if (f->type >= KLY_TYPE_BUILTIN_COUNT || f->type == KLY_TYPE_NONE)
+                sz = !ft ? 0 : ft->kind == KLY_KIND_VECTOR || ft->has_heap ? ft->size : 0;
+            if (sz) memset(v + f->offset, 0, sz * count);
+        }
+        v[enabled_offset] = 1;
+    }
+}
+
+/* ---- callback plumbing: a forward declaration of T_<cb> and a typed
+ * thunk per listed callback, and its slot in the definition ---- */
+#define KLY__CB0(T, cb)                                                                          \
+    static void T##_##cb(KlyScript *s, T *self);                                                 \
+    static void T##__kly_##cb(KlyScript *s, void *self) { T##_##cb(s, (T *)self); }
+#define KLY__CB1(T, cb, A)                                                                       \
+    static void T##_##cb(KlyScript *s, T *self, A arg);                                          \
+    static void T##__kly_##cb(KlyScript *s, void *self, A arg) { T##_##cb(s, (T *)self, arg); }
+
+#define KLY__CB_DECL(T, cb) KLY__CB_DECL_##cb(T)
+#define KLY__CB_DECL_on_awake(T) KLY__CB0(T, on_awake)
+#define KLY__CB_DECL_on_start(T) KLY__CB0(T, on_start)
+#define KLY__CB_DECL_on_enable(T) KLY__CB0(T, on_enable)
+#define KLY__CB_DECL_on_disable(T) KLY__CB0(T, on_disable)
+#define KLY__CB_DECL_on_destroy(T) KLY__CB0(T, on_destroy)
+#define KLY__CB_DECL_on_update(T) KLY__CB1(T, on_update, float)
+#define KLY__CB_DECL_on_fixed_update(T) KLY__CB1(T, on_fixed_update, float)
+#define KLY__CB_DECL_on_late_update(T) KLY__CB1(T, on_late_update, float)
+#define KLY__CB_DECL_on_trigger_enter(T) KLY__CB1(T, on_trigger_enter, KlyEntity)
+#define KLY__CB_DECL_on_trigger_stay(T) KLY__CB1(T, on_trigger_stay, KlyEntity)
+#define KLY__CB_DECL_on_trigger_exit(T) KLY__CB1(T, on_trigger_exit, KlyEntity)
+#define KLY__CB_DECL_on_collision_enter(T) KLY__CB1(T, on_collision_enter, const KlyCollision *)
+#define KLY__CB_DECL_on_collision_stay(T) KLY__CB1(T, on_collision_stay, const KlyCollision *)
+#define KLY__CB_DECL_on_collision_exit(T) KLY__CB1(T, on_collision_exit, const KlyCollision *)
+#define KLY__CB_DECL_on_shift(T) KLY__CB1(T, on_shift, const KlyShiftEvent *)
+#define KLY__CB_DECL_kly__end(T)
+
+#define KLY__CB_SET(T, cb) KLY__CB_SET_##cb(T)
+#define KLY__CB_SET_on_awake(T) .on_awake = T##__kly_on_awake,
+#define KLY__CB_SET_on_start(T) .on_start = T##__kly_on_start,
+#define KLY__CB_SET_on_enable(T) .on_enable = T##__kly_on_enable,
+#define KLY__CB_SET_on_disable(T) .on_disable = T##__kly_on_disable,
+#define KLY__CB_SET_on_destroy(T) .on_destroy = T##__kly_on_destroy,
+#define KLY__CB_SET_on_update(T) .on_update = T##__kly_on_update,
+#define KLY__CB_SET_on_fixed_update(T) .on_fixed_update = T##__kly_on_fixed_update,
+#define KLY__CB_SET_on_late_update(T) .on_late_update = T##__kly_on_late_update,
+#define KLY__CB_SET_on_trigger_enter(T) .on_trigger_enter = T##__kly_on_trigger_enter,
+#define KLY__CB_SET_on_trigger_stay(T) .on_trigger_stay = T##__kly_on_trigger_stay,
+#define KLY__CB_SET_on_trigger_exit(T) .on_trigger_exit = T##__kly_on_trigger_exit,
+#define KLY__CB_SET_on_collision_enter(T) .on_collision_enter = T##__kly_on_collision_enter,
+#define KLY__CB_SET_on_collision_stay(T) .on_collision_stay = T##__kly_on_collision_stay,
+#define KLY__CB_SET_on_collision_exit(T) .on_collision_exit = T##__kly_on_collision_exit,
+#define KLY__CB_SET_on_shift(T) .on_shift = T##__kly_on_shift,
+#define KLY__CB_SET_kly__end(T)
+
+/* M(T, x) for each of up to 16 arguments. */
+#define KLY__CAT(a, b) KLY__CAT_(a, b)
+#define KLY__CAT_(a, b) a##b
+#define KLY__NARGS(...) KLY__NARGS_(__VA_ARGS__, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
+#define KLY__NARGS_(_1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15, _16, N, ...) N
+#define KLY__EACH(M, T, ...) KLY__CAT(KLY__EACH_, KLY__NARGS(__VA_ARGS__))(M, T, __VA_ARGS__)
+#define KLY__EACH_1(M, T, a) M(T, a)
+#define KLY__EACH_2(M, T, a, ...) M(T, a) KLY__EACH_1(M, T, __VA_ARGS__)
+#define KLY__EACH_3(M, T, a, ...) M(T, a) KLY__EACH_2(M, T, __VA_ARGS__)
+#define KLY__EACH_4(M, T, a, ...) M(T, a) KLY__EACH_3(M, T, __VA_ARGS__)
+#define KLY__EACH_5(M, T, a, ...) M(T, a) KLY__EACH_4(M, T, __VA_ARGS__)
+#define KLY__EACH_6(M, T, a, ...) M(T, a) KLY__EACH_5(M, T, __VA_ARGS__)
+#define KLY__EACH_7(M, T, a, ...) M(T, a) KLY__EACH_6(M, T, __VA_ARGS__)
+#define KLY__EACH_8(M, T, a, ...) M(T, a) KLY__EACH_7(M, T, __VA_ARGS__)
+#define KLY__EACH_9(M, T, a, ...) M(T, a) KLY__EACH_8(M, T, __VA_ARGS__)
+#define KLY__EACH_10(M, T, a, ...) M(T, a) KLY__EACH_9(M, T, __VA_ARGS__)
+#define KLY__EACH_11(M, T, a, ...) M(T, a) KLY__EACH_10(M, T, __VA_ARGS__)
+#define KLY__EACH_12(M, T, a, ...) M(T, a) KLY__EACH_11(M, T, __VA_ARGS__)
+#define KLY__EACH_13(M, T, a, ...) M(T, a) KLY__EACH_12(M, T, __VA_ARGS__)
+#define KLY__EACH_14(M, T, a, ...) M(T, a) KLY__EACH_13(M, T, __VA_ARGS__)
+#define KLY__EACH_15(M, T, a, ...) M(T, a) KLY__EACH_14(M, T, __VA_ARGS__)
+#define KLY__EACH_16(M, T, a, ...) M(T, a) KLY__EACH_15(M, T, __VA_ARGS__)
+
+/* ======================================================================
+ * The scripts module (generated glue; kly_module_project_build_init)
+ * ====================================================================== */
+
+/* Engine components scripts can name in kly_get and friends: the module
+ * keeps their ids (looked up by name at load). */
+#define KLY_SCRIPT_ENGINE_COMPONENTS(X)                                                          \
+    X(ChildOf) X(InWorld) X(InZone) X(KlyName) X(KlyGuid) X(KlyTransform) X(KlyDynamic)          \
+    X(KlyPlayer) X(KlyCharacterBody) X(KlyCamera) X(KlyCameraFocus) X(KlyLight) X(KlyStaticMesh) \
+    X(KlyEnvironment) X(KlyRigidBody) X(KlyCollider) X(KlyPortal) X(KlyPortalTraveller)          \
+    X(KlyCharacterAsset) X(KlyDirector) X(KlyAnimPlayer) X(KlyVisibility) X(KlyFollowPath)       \
+    X(KlyAnimator) X(KlyVirtualCamera) X(KlyCameraBrain) X(KlyAgent)
+
+/* Registers the scripts: through the runtime when there is a game (its
+ * callbacks then run), as plain components in a types-only host (the
+ * editor). */
+static inline void kly_scripts_load(KlyModuleCtx *ctx, const KlyScriptDef *const *defs, uint32_t count) {
+#ifndef KLY_MODULE_STATIC
+#define KLY__LOOKUP_(T) KLY_MOD_LOOKUP(ctx, T);
+    KLY_SCRIPT_ENGINE_COMPONENTS(KLY__LOOKUP_)
+#undef KLY__LOOKUP_
+#endif
+    const KlyGameApi *g = (const KlyGameApi *)ctx->host_user;
+    bool types_only = (ctx->flags & KLY_MODULE_TYPES_ONLY) != 0;
+    bool game = !types_only && g && g->version == KLY_GAME_API_VERSION && g->size >= sizeof(KlyGameApi);
+    if (!types_only && !game)
+        kly_mod_logf(ctx, KLY_LOG_ERROR, "%s: scripts need the runtime's game API (version %u)", ctx->name,
+                     KLY_GAME_API_VERSION);
+    for (uint32_t i = 0; i < count; i++) {
+        const KlyScriptDef *d = defs[i];
+        if (!d) continue;
+        if (game) g->script_register(g->rt, ctx, d);
+        else *d->type = (KlyTypeId)ctx->api->component_register(ctx, &(KlyComponentDesc){ .type = d->desc() });
+    }
+}
+
+static inline void kly_scripts_unload(KlyModuleCtx *ctx) {
+    const KlyGameApi *g = (const KlyGameApi *)ctx->host_user;
+    if (!(ctx->flags & KLY_MODULE_TYPES_ONLY) && g && g->version == KLY_GAME_API_VERSION && g->size >= sizeof(KlyGameApi))
+        g->scripts_unload(g->rt, ctx);
+}
+
+/* The module's entry points over an array of script definitions (the
+ * generated glue; a hand-written module can do the same, or call
+ * kly_scripts_load from its own load()). */
+#define KLY_SCRIPTS_MODULE_DEFINE(defs)                                                             \
+    KLY_MODULE_DECLARE()                                                                         \
+    KLY_SCRIPT_ENGINE_COMPONENTS(KLY_MODULE_USES)                                                \
+    KLY_EXPORT void kly_module_load(KlyModuleCtx *ctx);                                          \
+    KLY_EXPORT void kly_module_unload(KlyModuleCtx *ctx);                                        \
+    KLY_EXPORT void kly_module_load(KlyModuleCtx *ctx) {                                         \
+        kly_scripts_load(ctx, defs, (uint32_t)KLY_ARRAY_COUNT(defs));                            \
+    }                                                                                            \
+    KLY_EXPORT void kly_module_unload(KlyModuleCtx *ctx) { kly_scripts_unload(ctx); }
+
+/* ======================================================================
+ * The script API
+ * ====================================================================== */
+
+/* ---- this entity ---- */
+
+static inline KlyEntity kly_self(const KlyScript *s) { return s->entity; }
+/* Its transform (zone-local, writable), NULL if it has none. */
+static inline KlyTransform *kly_transform(KlyScript *s) {
+    return (KlyTransform *)s->ctx->api->get_mut_id(s->ecs, s->entity, KLY_ID(KlyTransform));
+}
+static inline KlyTransform *kly_transform_of(KlyScript *s, KlyEntity e) {
+    return (KlyTransform *)s->ctx->api->get_mut_id(s->ecs, e, KLY_ID(KlyTransform));
+}
+
+/* ---- components (scripts' and the engine's) ----
+ * kly_get(s, e, T)        const T *, NULL if e has none
+ * kly_get_mut(s, e, T)    T *, writable
+ * kly_has(s, e, T)
+ * kly_add(s, e, T)        T *: the value being added (defaults applied);
+ *                         fill it in now, it lands at the end of the phase
+ *                         (an existing one is returned as is)
+ * kly_set(s, e, T, {...}) replaces (or adds) the whole value
+ * kly_remove(s, e, T)
+ * The first argument may also be a KlyEcs * (engine code): these are the
+ * ecs.h macros then. */
+#define KLY__SCRIPT_OR_ECS(x, script_expr, ecs_expr) _Generic((x), KlyScript *: script_expr, default: ecs_expr)
+#undef kly_get
+#undef kly_get_mut
+#undef kly_has
+#undef kly_add
+#undef kly_remove
+#undef kly_ensure
+#undef kly_set
+#define kly_get(x, e, T)                                                                         \
+    ((const T *)KLY__SCRIPT_OR_ECS((x), kly_script_get_id_((KlyScript *)(x), (e), KLY_ID(T)),    \
+                                   kly_get_id((const KlyEcs *)(x), (e), KLY_ID(T))))
+#define kly_get_mut(x, e, T)                                                                     \
+    ((T *)KLY__SCRIPT_OR_ECS((x), kly_script_get_mut_id_((KlyScript *)(x), (e), KLY_ID(T)),      \
+                             kly_get_mut_id((KlyEcs *)(x), (e), KLY_ID(T))))
+#define kly_has(x, e, T)                                                                         \
+    KLY__SCRIPT_OR_ECS((x), kly_script_has_id_((KlyScript *)(x), (e), KLY_ID(T)),                \
+                       kly_has_id((const KlyEcs *)(x), (e), KLY_ID(T)))
+#define kly_ensure(x, e, T)                                                                      \
+    ((T *)KLY__SCRIPT_OR_ECS((x), kly_script_ensure_id_((KlyScript *)(x), (e), KLY_ID(T)),       \
+                             kly_ensure_id((KlyEcs *)(x), (e), KLY_ID(T))))
+#define kly_add(x, e, T)                                                                         \
+    KLY__SCRIPT_OR_ECS((x), (T *)kly_script_ensure_id_((KlyScript *)(x), (e), KLY_ID(T)),        \
+                       kly_add_id_void_((KlyEcs *)(x), (e), KLY_ID(T)))
+#define kly_remove(x, e, T)                                                                      \
+    KLY__SCRIPT_OR_ECS((x), kly_script_remove_id_((KlyScript *)(x), (e), KLY_ID(T)),             \
+                       kly_remove_id((KlyEcs *)(x), (e), KLY_ID(T)))
+#define kly_set(x, e, T, ...)                                                                    \
+    KLY__SCRIPT_OR_ECS((x), kly_script_set_id_((KlyScript *)(x), (e), KLY_ID(T), &(T)__VA_ARGS__), \
+                       kly_set_id((KlyEcs *)(x), (e), KLY_ID(T), &(T)__VA_ARGS__))
+
+static inline const void *kly_script_get_id_(KlyScript *s, KlyEntity e, KlyId id) {
+    return id && e ? s->ctx->api->get_id(s->ecs, e, id) : NULL;
+}
+static inline void *kly_script_get_mut_id_(KlyScript *s, KlyEntity e, KlyId id) {
+    return id && e ? s->ctx->api->get_mut_id(s->ecs, e, id) : NULL;
+}
+static inline bool kly_script_has_id_(KlyScript *s, KlyEntity e, KlyId id) {
+    return id && e && s->ctx->api->has_id(s->ecs, e, id);
+}
+static inline void *kly_script_ensure_id_(KlyScript *s, KlyEntity e, KlyId id) {
+    return id && e ? s->ctx->api->ensure_id(s->ecs, e, id) : NULL;
+}
+static inline void kly_script_remove_id_(KlyScript *s, KlyEntity e, KlyId id) {
+    if (id && e) s->ctx->api->remove_id(s->ecs, e, id);
+}
+static inline void kly_script_set_id_(KlyScript *s, KlyEntity e, KlyId id, const void *v) {
+    if (id && e) s->ctx->api->set_id(s->ecs, e, id, v);
+}
+/* kly_add on a KlyEcs keeps ecs.h's meaning (no value). */
+static inline void *kly_add_id_void_(KlyEcs *ecs, KlyEntity e, KlyId id) {
+    kly_add_id(ecs, e, id);
+    return NULL;
+}
+
+/* ---- entities ---- */
+
+static inline bool kly_alive(KlyScript *s, KlyEntity e) { return e && s->ctx->api->entity_alive(s->ecs, e); }
+static inline const char *kly_name(KlyScript *s, KlyEntity e) { return s->ctx->api->entity_name(s->ecs, e); }
+static inline uint64_t kly_guid(KlyScript *s, KlyEntity e) { return s->game->entity_guid(s->game->rt, e); }
+static inline KlyEntity kly_by_guid(KlyScript *s, uint64_t guid) {
+    return guid ? s->game->entity_by_guid(s->game->rt, guid) : KLY_ENTITY_NULL;
+}
+/* The first live entity with this name (lowest index), or 0. */
+static inline KlyEntity kly_find(KlyScript *s, const char *name) { return s->ctx->api->entity_lookup(s->ctx, name); }
+/* Entities with a component (a tag is a component too: an empty script,
+ * or KLY_TAG), lowest GUID first: writes up to cap, returns how many there
+ * are. kly_find_with: the first of them, or 0. */
+static inline uint32_t kly_find_all_id(KlyScript *s, KlyId id, KlyEntity *out, uint32_t cap) {
+    return id ? s->game->find_all(s->game->rt, id, out, cap) : 0;
+}
+#define kly_find_all_with(s, T, out, cap) kly_find_all_id((s), KLY_ID(T), (out), (cap))
+static inline KlyEntity kly_find_with_id(KlyScript *s, KlyId id) {
+    KlyEntity e = KLY_ENTITY_NULL;
+    return kly_find_all_id(s, id, &e, 1) ? e : KLY_ENTITY_NULL;
+}
+#define kly_find_with(s, T) kly_find_with_id((s), KLY_ID(T))
+/* The player (kly_runtime_spawn_player), or 0. */
+static inline KlyEntity kly_player(KlyScript *s) { return kly_by_guid(s, KLY_RUNTIME_PLAYER_GUID); }
+
+/* A new entity in self's zone at a zone-local position: a copy of
+ * `original`'s components (Instantiate; 0 = an empty entity with a
+ * transform), with a GUID of its own. The handle is valid until the end of
+ * the phase (it is provisional, kly/ecs.h); keep kly_guid's value instead,
+ * which kly_by_guid finds from the next phase on. */
+static inline KlyEntity kly_spawn(KlyScript *s, KlyEntity original, KlyVec3 pos) {
+    return s->game->spawn(s->game->rt, original, s->entity, pos);
+}
+/* Deletes the entity (at the end of the phase; on_destroy runs then). */
+static inline void kly_destroy(KlyScript *s, KlyEntity e) {
+    if (e) s->ctx->api->entity_delete(s->ecs, e);
+}
+
+/* ---- positions ---- */
+
+/* An entity's position in its world (metres, double precision): world
+ * coordinates compare across zones. */
+static inline bool kly_world_pos(KlyScript *s, KlyEntity e, KlyWorld **world, KlyDVec3 *out) {
+    return e && s->game->entity_world_pos(s->game->rt, e, world, out);
+}
+/* Distance between two entities, INFINITY when they are in different
+ * worlds (or either has no position). */
+static inline float kly_distance(KlyScript *s, KlyEntity a, KlyEntity b) {
+    KlyWorld *wa, *wb;
+    KlyDVec3 pa, pb;
+    if (!kly_world_pos(s, a, &wa, &pa) || !kly_world_pos(s, b, &wb, &pb) || wa != wb) return INFINITY;
+    double dx = pa.x - pb.x, dy = pa.y - pb.y, dz = pa.z - pb.z;
+    return (float)sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+/* ---- input (actions of the project's input map) ---- */
+
+static inline float kly_action(KlyScript *s, const char *action) { return s->game->action_value(s->game->rt, action); }
+static inline bool kly_action_down(KlyScript *s, const char *action) { return s->game->action_down(s->game->rt, action); }
+static inline bool kly_action_pressed(KlyScript *s, const char *action) {
+    return s->game->action_pressed(s->game->rt, action);
+}
+
+/* ---- physics queries (self's world; positions zone-local to self) ---- */
+
+typedef KlyGameHit KlyHit;
+/* Closest hit along origin + t * dir (dir normalised here), t <= max_dist,
+ * ignoring self. Character controllers aren't bodies: rays pass them. */
+static inline bool kly_raycast(KlyScript *s, KlyVec3 origin, KlyVec3 dir, float max_dist, KlyHit *hit) {
+    return s->game->raycast(s->game->rt, s->entity, origin, dir, max_dist, hit);
+}
+/* Entities whose bodies overlap the sphere, by body id; returns how many
+ * (writes up to cap). */
+static inline uint32_t kly_overlap_sphere(KlyScript *s, KlyVec3 center, float radius, KlyEntity *out, uint32_t cap) {
+    return s->game->overlap_sphere(s->game->rt, s->entity, center, radius, out, cap);
+}
+
+/* ---- worlds and shifts ---- */
+
+/* Shifts e to a zone-local point of any zone (any world, KLY_ZONE_REF
+ * field) with a .kfx effect (0 = crossfade) over duration seconds (0 = the
+ * effect's), waiting for the destination to be resident. 0 on failure. */
+static inline KlyShift kly_shift_to(KlyScript *s, KlyEntity e, uint64_t zone, KlyVec3 pos, uint64_t effect,
+                                    float duration) {
+    KlyWorld *to;
+    KlyGlobalPos at;
+    if (!s->game->zone_point(s->game->rt, zone, pos, &to, &at)) return 0;
+    return s->game->world_shift(s->game->rt, e, &(KlyShiftDesc){ .to_world = to, .position = kly_shift_target(at),
+                                                                 .effect = effect, .duration_s = duration,
+                                                                 .on_ready = KLY_SHIFT_WAIT,
+                                                                 .flags = KLY_SHIFT_CARRY_ATTACHED });
+}
+/* The shift finished (or never existed). */
+static inline bool kly_shift_done(KlyScript *s, KlyShift sh) {
+    KlyShiftState st = s->game->shift_state(s->game->rt, sh);
+    return st == KLY_SHIFT_DONE || st == KLY_SHIFT_INVALID;
+}
+static inline const char *kly_world_name(KlyScript *s, KlyWorld *w) { return w ? s->game->world_key(w) : ""; }
+/* The world a zone (KLY_ZONE_REF) is in, NULL if none. */
+static inline KlyWorld *kly_zone_world(KlyScript *s, uint64_t zone) {
+    KlyWorld *w = NULL;
+    KlyGlobalPos at;
+    return s->game->zone_point(s->game->rt, zone, kly_v3(0, 0, 0), &w, &at) ? w : NULL;
+}
+
+/* ---- timelines, animation, cameras, assets ---- */
+
+/* Plays / skips a director (a KlyDirector entity, by handle or name). */
+static inline bool kly_play(KlyScript *s, KlyEntity director) {
+    return director && s->game->director_play(s->game->rt, director);
+}
+static inline bool kly_skip(KlyScript *s, KlyEntity director) {
+    return director && s->game->director_skip(s->game->rt, director);
+}
+static inline bool kly_playing(KlyScript *s, KlyEntity director) {
+    const KlyDirector *d = director ? (const KlyDirector *)kly_script_get_id_(s, director, KLY_ID(KlyDirector)) : NULL;
+    return d && d->playing;
+}
+/* An animator parameter (its animation graph's). */
+static inline bool kly_anim_set(KlyScript *s, KlyEntity e, const char *param, float value) {
+    return s->game->animator_set(s->game->rt, e, param, value);
+}
+static inline float kly_anim_get(KlyScript *s, KlyEntity e, const char *param) {
+    float v = 0;
+    return s->game->animator_get(s->game->rt, e, param, &v) ? v : 0.0f;
+}
+/* View `view` renders the camera entity named so (a camera brain). */
+static inline void kly_follow_camera(KlyScript *s, uint32_t view, const char *camera_name) {
+    s->game->view_follow_camera(s->game->rt, view, camera_name);
+}
+/* An asset's GUID from its path under assets/ (0 if none). */
+static inline uint64_t kly_asset_of(KlyScript *s, const char *path) { return s->game->asset(s->game->rt, path); }
+
+/* ---- logging (the Console, the log file) ---- */
+
+static inline void kly_logv_(KlyScript *s, KlyLogLevel level, const char *fmt, va_list ap) {
+    char buf[1024];
+    int n = snprintf(buf, sizeof buf, "[%s] ", s->def ? s->def->name : "script");
+    if (n < 0 || (size_t)n >= sizeof buf) n = 0;
+    vsnprintf(buf + n, sizeof buf - (size_t)n, fmt, ap);
+    s->ctx->api->log(s->ctx, level, buf);
+}
+static inline void kly_print(KlyScript *s, const char *fmt, ...) KLY_PRINTF(2, 3);
+static inline void kly_print(KlyScript *s, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    kly_logv_(s, KLY_LOG_INFO, fmt, ap);
+    va_end(ap);
+}
+static inline void kly_warn(KlyScript *s, const char *fmt, ...) KLY_PRINTF(2, 3);
+static inline void kly_warn(KlyScript *s, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    kly_logv_(s, KLY_LOG_WARN, fmt, ap);
+    va_end(ap);
+}
+static inline void kly_error(KlyScript *s, const char *fmt, ...) KLY_PRINTF(2, 3);
+static inline void kly_error(KlyScript *s, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    kly_logv_(s, KLY_LOG_ERROR, fmt, ap);
+    va_end(ap);
+}
+
+KLY_EXTERN_C_END
+
+#endif
